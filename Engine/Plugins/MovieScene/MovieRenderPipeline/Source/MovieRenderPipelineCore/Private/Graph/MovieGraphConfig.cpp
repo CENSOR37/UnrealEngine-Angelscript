@@ -12,6 +12,7 @@
 #include "Graph/Nodes/MovieGraphGlobalOutputSettingNode.h"
 #include "Graph/Nodes/MovieGraphRemoveRenderSettingNode.h"
 #include "Graph/Nodes/MovieGraphRenderLayerNode.h"
+#include "Graph/Nodes/MovieGraphRerouteNode.h"
 #include "Graph/Nodes/MovieGraphSubgraphNode.h"
 #include "Graph/Nodes/MovieGraphVariableNode.h"
 #include "Graph/Nodes/MovieGraphSelectNode.h"
@@ -782,7 +783,7 @@ bool UMovieGraphConfig::RemoveNode(UMovieGraphNode* InNode)
 	{
 		FFrame::KismetExecutionMessage(
 			*FString::Printf(
-				TEXT("%hs: Could not remove invalid InNode"), __FUNCTION__),
+				TEXT("%hs: Could not remove invalid node. Is it from a plugin that's not currently loaded?"), __FUNCTION__),
 				ELogVerbosity::Error);
 		return false;
 	}
@@ -906,6 +907,20 @@ UMovieGraphVariable* UMovieGraphConfig::GetVariableByGuid(const FGuid& InGuid) c
 	for (UMovieGraphVariable* Variable : GetVariables(bIncludeGlobal))
 	{
 		if (Variable->GetGuid() == InGuid)
+		{
+			return Variable;
+		}
+	}
+
+	return nullptr;
+}
+
+UMovieGraphVariable* UMovieGraphConfig::GetVariableByName(const FString& InVariableName) const
+{
+	constexpr bool bIncludeGlobal = true;
+	for (UMovieGraphVariable* Variable : GetVariables(bIncludeGlobal))
+	{
+		if (Variable->GetMemberName() == InVariableName)
 		{
 			return Variable;
 		}
@@ -1291,6 +1306,137 @@ void UMovieGraphConfig::RecurseUpGlobalsBranchToFindOutputDirectory(const UMovie
 	}
 };
 
+TArray<FName> UMovieGraphConfig::GetBranchNames() const
+{
+	TArray<FName> BranchNames;
+	for (const UMovieGraphOutput* Output : GetOutputs())
+	{
+		BranchNames.AddUnique(FName(Output->GetMemberName()));
+	}
+	return BranchNames;
+}
+
+UMovieGraphNode* UMovieGraphConfig::GetNodeForBranch(UClass* InClass, const FName& InBranchName, bool bExactMatch) const
+{
+	TArray<UMovieGraphNode*> ResultNodes = GetNodesForBranch(InClass, InBranchName, bExactMatch);
+	if (ResultNodes.Num() > 0)
+	{
+		return ResultNodes[0];
+	}
+
+	return nullptr;
+}
+
+TArray<UMovieGraphNode*> UMovieGraphConfig::GetNodesForBranch(UClass* InClass, const FName& InBranchName, bool bExactMatch) const
+{
+	TArray<UMovieGraphNode*> ResultNodes;
+
+	// We need to be able to detect when we've reached the end of traversal for the current branch,
+	// which will either be at the input node, or when there's nothing connected to the left of it.
+	bool bIsTraversingBranch = false;
+	UMovieGraphNode* LocalInputNode = GetInputNode();
+
+	VisitUpstreamNodes(GetOutputNode(), UMovieGraphConfig::FVisitNodesCallback::CreateLambda(
+		[&InBranchName, &bIsTraversingBranch, &ResultNodes, LocalInputNode, bExactMatch, InClass](const UMovieGraphNode* VisitedNode, const UMovieGraphPin* VisitedPin)
+		{
+			check(VisitedNode);
+			constexpr bool bFollowRerouteNodes = true;
+
+			// If we return true from this function, then we will follow that pin. Unfortunately it only visits the first
+			// child (ie: not the output node), so we have to check if the downstream pin was their desired pin
+			if (!bIsTraversingBranch)
+			{
+				UMovieGraphPin* FirstOutputPin = VisitedNode->GetFirstConnectedOutputPin();
+				if (FirstOutputPin)
+				{
+					for (UMovieGraphEdge* Edge : FirstOutputPin->Edges)
+					{
+						UMovieGraphPin* OtherPin = Edge->GetOtherPin(FirstOutputPin, bFollowRerouteNodes);
+						if (OtherPin)
+						{
+							const bool bBranchMatch = OtherPin->Properties.Label == InBranchName;
+							if (bBranchMatch)
+							{
+								bIsTraversingBranch = true;
+							}
+						}
+					}
+				}
+			}
+
+			if (bIsTraversingBranch)
+			{
+				// If there's nothing to our left on this node (or we're the Input node) then we've fully explored this branch
+				if (VisitedNode->GetInputPins().Num() == 0 || VisitedNode == LocalInputNode)
+				{
+					bIsTraversingBranch = false;
+				}
+				else
+				{
+					// If we started traversing the branch, we need to keep adding all the nodes we find, even if they're not directly connected
+					bool bMatches = bExactMatch ? VisitedNode->GetClass() == InClass : VisitedNode->IsA(InClass);
+					if (bMatches)
+					{
+						ResultNodes.AddUnique(const_cast<UMovieGraphNode*>(VisitedNode));
+					}
+				}
+			}
+
+			// We return true here anywhere on the correct branch so that we keep going.
+			return bIsTraversingBranch; 
+		}));
+
+	return ResultNodes;
+}
+
+UMovieGraphNode* UMovieGraphConfig::GetNodeForTag(const FString& ScriptTag, UClass* OptionalClassFilter, const FName OptionalBranchFilter, bool bExactMatch) const
+{
+	TArray<UMovieGraphNode*> ResultNodes = GetNodesForTag(ScriptTag, OptionalClassFilter, OptionalBranchFilter, bExactMatch);
+	if (ResultNodes.Num() > 0)
+	{
+		return ResultNodes[0];
+	}
+
+	return nullptr;
+}
+
+TArray<UMovieGraphNode*> UMovieGraphConfig::GetNodesForTag(const FString& ScriptTag, UClass* OptionalClassFilter, const FName OptionalBranchFilter, bool bExactMatch) const
+{
+	TArray<UMovieGraphNode*> AllNodesToConsider;
+	if (OptionalBranchFilter != NAME_None)
+	{
+		UClass* ClassFilter = OptionalClassFilter ? OptionalClassFilter : UMovieGraphNode::StaticClass();
+		AllNodesToConsider = GetNodesForBranch(ClassFilter, OptionalBranchFilter, bExactMatch);
+	}
+	else
+	{
+		AllNodesToConsider.Reserve(GetNodes().Num());
+		for (const TObjectPtr<UMovieGraphNode>& Node : GetNodes())
+		{
+			AllNodesToConsider.Add(Node.Get());
+		}
+	}
+
+	TArray<UMovieGraphNode*> AllNodesWithTag;
+	for (UMovieGraphNode* GraphNode : AllNodesToConsider)
+	{
+		// We re-run the class filter here because if they weren't using branch filters, they didn't get class-filtered yet.
+		const bool bHasClassFilter = OptionalClassFilter != nullptr;
+		const bool bPassesClassFilter = bExactMatch ? GraphNode->GetClass() == OptionalClassFilter : GraphNode->IsA(OptionalClassFilter);
+
+		const bool bConsider = bHasClassFilter ? bPassesClassFilter : true;
+		if (bConsider)
+		{
+			if (GraphNode->ScriptTags.Contains(ScriptTag))
+			{
+				AllNodesWithTag.Add(GraphNode);
+			}
+		}
+	}
+
+	return AllNodesWithTag;
+}
+
 void UMovieGraphConfig::GetOutputDirectory(FString& OutOutputDirectory) const
 {
 	check (OutputNode);
@@ -1309,7 +1455,7 @@ void UMovieGraphConfig::GetOutputDirectory(FString& OutOutputDirectory) const
 		if (OutOutputDirectory.IsEmpty())
 		{
 			// If we didn't find any overrides, use the CDO values
-			UMovieGraphGlobalOutputSettingNode* CDO = Cast<UMovieGraphGlobalOutputSettingNode>(UMovieGraphGlobalOutputSettingNode::StaticClass()->ClassDefaultObject);
+			UMovieGraphGlobalOutputSettingNode* CDO = Cast<UMovieGraphGlobalOutputSettingNode>(UMovieGraphGlobalOutputSettingNode::StaticClass()->GetDefaultObject(false));
 			check(CDO);
 			
 			OutOutputDirectory = CDO->OutputDirectory.Path;
@@ -1563,53 +1709,14 @@ void UMovieGraphConfig::CopyOverriddenProperties(UMovieGraphNode* FromNode, UMov
 				TArray<UMovieGraphPin*> ConnectionPath;
 				
 				// Iterate up the connection chain and find all pins which might have a value that can be resolved.
-				FMovieGraphEvaluationContext ValueConnectionContext;
+				FMovieGraphEvaluationContext ValueConnectionContext = InEvaluationContext;
 				ValueConnectionContext.PinBeingFollowed = InputPin;
-				ValueConnectionContext.SubgraphStack = InEvaluationContext.SubgraphStack;
 				TArray<UMovieGraphPin*> ConnectedValuePins = InputPin->Node->EvaluatePinsToFollow(ValueConnectionContext);
-				while (!ConnectedValuePins.IsEmpty())
+
+				FString ResolvedValue;
+				const bool bFoundResolvedValue = UE::MovieGraph::ResolveConnectedPinValue(InputPin, ConnectedValuePins, ValueConnectionContext, ResolvedValue);
+				if (bFoundResolvedValue)
 				{
-					UMovieGraphPin* ConnectedValuePin = ConnectedValuePins[0];
-					if (!ensureMsgf(ConnectedValuePin, TEXT("Found an invalid pin on node '%s'."), *InputPin->Node->GetName()))
-					{
-						// Can't continue following the connection chain if an invalid pin was found
-						break;
-					}
-					
-					if (ConnectionPath.Contains(ConnectedValuePin))
-					{
-						// Recursive connection found
-						UE_LOG(LogMovieRenderPipeline, Warning, TEXT("Found a cycle when following the data connection on pin '%s' for node '%s'. Value will not be resolved."),
-							*ConnectedValuePin->Properties.Label.ToString(), *FromNode->GetName());
-						break;
-					}
-
-					// For the connected value to be used, the type must match and the node the value is originating from must be enabled
-					if ((ConnectedValuePin->Properties.Type == InputPin->Properties.Type) && ConnectedValuePin->Node && !ConnectedValuePin->Node->IsDisabled())
-					{
-						ConnectionPath.Add(ConnectedValuePin);
-					}
-
-					ValueConnectionContext.PinBeingFollowed = ConnectedValuePin;
-					ConnectedValuePins = ConnectedValuePin->Node->EvaluatePinsToFollow(ValueConnectionContext);
-				}
-
-				// Work backwards and use the most upstream value that can be resolved. The most upstream values wins. For example, if a node has an
-				// exposed pin, that pin is connected to a subgraph's input, and that input is then connected to a variable node in the parent graph.
-				// The variable node's value should be used if it can be resolved, not the subgraph's input value.
-				bool bFoundResolvedValue = false;
-				for (int32 Index = ConnectionPath.Num() - 1; Index >= 0; --Index)
-				{
-					const UMovieGraphPin* ConnectedPin = ConnectionPath[Index];
-					
-					const FString ResolvedValue = ConnectedPin->Node->GetResolvedValueForOutputPin(ConnectedPin->Properties.Label, &InEvaluationContext.UserContext);
-					if (ResolvedValue.IsEmpty())
-					{
-						continue;
-					}
-
-					bFoundResolvedValue = true;
-					
 					if (bIsDynamic)
 					{
 						ToNode->SetDynamicPropertyValue(PropertyName, ResolvedValue);
@@ -1621,13 +1728,7 @@ void UMovieGraphConfig::CopyOverriddenProperties(UMovieGraphNode* FromNode, UMov
 						EditConditionProperty->SetPropertyValue_InContainer(ToNode, true);
 					}
 
-					// Resolved a value for this pin; stop iterating over the connection chain
-					break;
-				}
-				
-				// The property value was set via a connected pin; move on to the next property
-				if (bFoundResolvedValue)
-				{
+					// The property value was set via a connected pin; move on to the next property
 					continue;
 				}
 			}
@@ -1752,29 +1853,35 @@ bool UMovieGraphConfig::CreateFlattenedGraph_Recursive(UMovieGraphEvaluatedConfi
 			}
 		}
 #endif
-		const UMovieGraphSettingNode* NodeAsSetting = CastChecked<UMovieGraphSettingNode>(Node);
-		const FString& NodeInstanceName = NodeAsSetting->GetNodeInstanceName();
-		
-		UMovieGraphSettingNode* ExistingNode = Cast<UMovieGraphSettingNode>(OutBranchConfig.GetNodeByClassExactMatch(Node->GetClass(), NodeInstanceName));
-		if (!ExistingNode)
+
+		// Initialize (or copy properties to) the node in the evaluated graph. Reroute nodes aren't included in this because they're
+		// passthrough and have no properties.
+		if (!Node->IsA<UMovieGraphRerouteNode>())
 		{
-			// Create a new instance of this node inside our flattened eval graph
-			ExistingNode = NewObject<UMovieGraphSettingNode>(InOwningConfig, Node->GetClass());
-			OutBranchConfig.NamedNodes.FindOrAdd(NodeInstanceName).NodeInstances.Add(ExistingNode);
+			const UMovieGraphSettingNode* NodeAsSetting = CastChecked<UMovieGraphSettingNode>(Node);
+			const FString& NodeInstanceName = NodeAsSetting->GetNodeInstanceName();
+		
+			UMovieGraphSettingNode* ExistingNode = Cast<UMovieGraphSettingNode>(OutBranchConfig.GetNodeByClassExactMatch(Node->GetClass(), NodeInstanceName));
+			if (!ExistingNode)
+			{
+				// Create a new instance of this node inside our flattened eval graph
+				ExistingNode = NewObject<UMovieGraphSettingNode>(InOwningConfig, Node->GetClass());
+				OutBranchConfig.NamedNodes.FindOrAdd(NodeInstanceName).NodeInstances.Add(ExistingNode);
 
-			// This shouldn't be abused by nodes, but in some very rare cases the flattened node needs to be "primed" before being put through the
-			// evaluation process.
-			ExistingNode->PrepareForFlattening(NodeAsSetting);
+				// This shouldn't be abused by nodes, but in some very rare cases the flattened node needs to be "primed" before being put through the
+				// evaluation process.
+				ExistingNode->PrepareForFlattening(NodeAsSetting);
 
-			// Set all of the boolean edit condition values to false, so we can use "true" to indicate
-			// that the value was overridden already during traversal.
-			InitializeFlattenedNode(ExistingNode);
+				// Set all of the boolean edit condition values to false, so we can use "true" to indicate
+				// that the value was overridden already during traversal.
+				InitializeFlattenedNode(ExistingNode);
+			}
+
+			// Now do a property-copy from this node onto our flattened one. We don't use the generic property
+			// copy routines in the engine because we have special handling (we want to check if the property
+			// is actually marked for override, and also skip if this has already been overridden).
+			CopyOverriddenProperties(Node, ExistingNode, InEvaluationContext);
 		}
-
-		// Now do a property-copy from this node onto our flattened one. We don't use the generic property
-		// copy routines in the engine because we have special handling (we want to check if the property
-		// is actually marked for override, and also skip if this has already been overridden).
-		CopyOverriddenProperties(Node, ExistingNode, InEvaluationContext);
 	}
 
 	// If this is a special "removal" node, keep track of the type that should be removed. Since this method is recursive,
@@ -1815,7 +1922,17 @@ bool UMovieGraphConfig::CreateFlattenedGraph_Recursive(UMovieGraphEvaluatedConfi
 	{
 		for (UMovieGraphEdge* Edge : Pin->Edges)
 		{
-			UMovieGraphPin* OtherPin = Edge->GetOtherPin(Pin);
+			// If the edge is invalid, it's most likely due to a node from an unloaded plugin. Graph evaluation can't continue at this point.
+			// Ideally we could provide the branch name here, but it isn't available currently.
+			if (!IsValid(Edge))
+			{
+				InEvaluationContext.TraversalError = LOCTEXT("TraversalError_InvalidConnectionInBranch", "Found an invalid connection, likely from an invalid node. Aborting graph evaluation.");
+
+				return false;
+			}
+			
+			constexpr bool bFollowRerouteConnections = true;
+			UMovieGraphPin* OtherPin = Edge->GetOtherPin(Pin, bFollowRerouteConnections);
 			if (!OtherPin)
 			{
 				continue;
@@ -1876,7 +1993,13 @@ void UMovieGraphConfig::VisitUpstreamNodes_Recursive(UMovieGraphNode* FromNode,	
 	{
 		for (const UMovieGraphPin* ConnectedPin : Pin->GetAllConnectedPins())
 		{
-			if (ConnectedPin->Properties.bIsBranch)
+			if (!ConnectedPin)
+			{
+				continue;
+			}
+
+			// Branches are followed during traversal, but we also want to traverse reroute nodes as well since they're passthrough
+			if (ConnectedPin->Properties.bIsBranch || (Pin->Node && Pin->Node->IsA<UMovieGraphRerouteNode>()))
 			{
 				bool bContinueVisiting = true;
 				if (VisitCallback.IsBound())
@@ -1912,7 +2035,13 @@ void UMovieGraphConfig::VisitDownstreamNodes_Recursive(UMovieGraphNode* FromNode
 	{
 		for (const UMovieGraphPin* ConnectedPin : Pin->GetAllConnectedPins())
 		{
-			if (ConnectedPin->Properties.bIsBranch)
+			if (!ConnectedPin)
+			{
+				continue;
+			}
+
+			// Branches are followed during traversal, but we also want to traverse reroute nodes as well since they're passthrough
+			if (ConnectedPin->Properties.bIsBranch || (Pin->Node && Pin->Node->IsA<UMovieGraphRerouteNode>()))
 			{
 				bool bContinueVisiting = true;
 				if (VisitCallback.IsBound())
@@ -1969,6 +2098,14 @@ UMovieGraphEvaluatedConfig* UMovieGraphConfig::CreateFlattenedGraph(const FMovie
 			// Follow the branch connected to this pin
 			for (UMovieGraphEdge* Edge : InputPin->Edges)
 			{
+				if (!IsValid(Edge))
+				{
+					const FText InvalidNodeError = FText::Format(LOCTEXT("TraversalError_InvalidNodeInBranch", "Found an invalid node in branch [{0}]. Aborting graph evaluation."), { FText::FromName(BranchName) });
+					UE_LOG(LogMovieRenderPipeline, Error, TEXT("%s"), *InvalidNodeError.ToString());
+					OutError = InvalidNodeError.ToString();
+					return nullptr;
+				}
+				
 				UMovieGraphPin* OtherPin = Edge->GetOtherPin(InputPin);
 				if (OtherPin)
 				{
@@ -1993,6 +2130,11 @@ UMovieGraphEvaluatedConfig* UMovieGraphConfig::CreateFlattenedGraph(const FMovie
 				GlobalStackContext.UserContext = InContext;
 				for (UMovieGraphEdge* Edge : GlobalsPin->Edges)
 				{
+					if (!IsValid(Edge))
+					{
+						continue;
+					}
+					
 					UMovieGraphPin* OtherPin = Edge->GetOtherPin(GlobalsPin);
 					if (OtherPin)
 					{
@@ -2009,6 +2151,20 @@ UMovieGraphEvaluatedConfig* UMovieGraphConfig::CreateFlattenedGraph(const FMovie
 		}		
 	}
 
+	// Now that we have traversed the graph and flattened it, we need to give nodes a chance to perform a Post-Load type upgrade to the flattened graph.
+	// This is because their scripting pipeline may have modified the source graph this flattened graph was created from to set legacy properties,
+	// so we need to give the flattened graphs a chance to migrate that data and warn the user of the need to update their scripts.
+	for (const TPair<FName, FMovieGraphEvaluatedBranchConfig>& Pair : NewContext->BranchConfigMapping)
+	{
+		for (UMovieGraphNode* Node : Pair.Value.GetNodes())
+		{
+			if (UMovieGraphSettingNode* Setting = Cast<UMovieGraphSettingNode>(Node))
+			{
+				Setting->PostFlatten();	
+			}
+		}
+	}
+	
 	bool bHasRenderLayerNode = false;
 
 	for (const TPair<FName, FMovieGraphEvaluatedBranchConfig>& Pair : NewContext->BranchConfigMapping)

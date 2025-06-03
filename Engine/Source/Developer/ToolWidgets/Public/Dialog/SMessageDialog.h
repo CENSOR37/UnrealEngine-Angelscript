@@ -5,11 +5,13 @@
 #include "CoreMinimal.h"
 #include "SCustomDialog.h"
 
+#define UE_API TOOLWIDGETS_API
+
 /**
  * Special case of SCustomDialog dedicated to only displaying text messages.
  * This class enforces uniform style and also adds a button for copying the message.
  */
-class TOOLWIDGETS_API SMessageDialog : public SCustomDialog
+class SMessageDialog : public SCustomDialog
 {
 public:
 	// Convenience for code using this class
@@ -21,7 +23,7 @@ public:
 		, _DecoratorStyleSet(nullptr)
 		, _Icon(nullptr)
 		, _UseScrollBox(true)
-		, _ScrollBoxMaxHeight(300)
+		, _ScrollBoxMaxHeight(300.f)
 		, _WrapMessageAt(512.f)
 	{}
 
@@ -63,7 +65,7 @@ public:
 		SLATE_ARGUMENT(bool, UseScrollBox)
 
 		/** Max height for the scroll box (default: 300) */
-		SLATE_ARGUMENT(int32, ScrollBoxMaxHeight)
+		SLATE_ARGUMENT(float, ScrollBoxMaxHeight)
 
 		/** When to wrap the message text (default: 512) */
 		SLATE_ATTRIBUTE(float, WrapMessageAt)
@@ -73,11 +75,11 @@ public:
 
 	SLATE_END_ARGS()
 	
-	void Construct(const FArguments& InArgs);
+	UE_API void Construct(const FArguments& InArgs);
 
-	virtual	FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
+	UE_API virtual	FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
 
-	virtual	FReply OnCopyMessage();
+	UE_API virtual	FReply OnCopyMessage();
 
 private:
 
@@ -85,3 +87,5 @@ private:
 	
 	void CopyMessageToClipboard();
 };
+
+#undef UE_API

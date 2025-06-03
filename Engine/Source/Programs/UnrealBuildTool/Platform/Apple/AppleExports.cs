@@ -17,6 +17,18 @@ namespace UnrealBuildTool
 	{
 		private static bool bForceModernXcode = Environment.CommandLine.Contains("-modernxcode", StringComparison.OrdinalIgnoreCase);
 		private static bool bForceLegacyXcode = Environment.CommandLine.Contains("-legacyxcode", StringComparison.OrdinalIgnoreCase);
+		private static bool bNoEntitlements = Environment.CommandLine.Contains("-noEntitlements", StringComparison.OrdinalIgnoreCase);
+
+		private static DirectoryReference? _MobileProvisionDir;
+
+		/// <summary>
+		///  True if we should force disable entitlements based on "-noEntitlements"
+		/// </summary>
+		/// <returns>bool</returns>
+		public static bool ForceNoEntitlements()
+		{
+			return bNoEntitlements;
+		}
 
 		/// <summary>
 		/// Is the current project using modern xcode?
@@ -59,14 +71,23 @@ namespace UnrealBuildTool
 		/// Get the given project's Swift settings
 		/// </summary>
 		/// <param name="ProjectFile"></param>
+		/// <param name="TargetType"></param>
 		/// <param name="Platform"></param>
 		/// <param name="bUseSwiftUIMain"></param>
 		/// <param name="bCreateBridgingHeader"></param>
-		public static void GetSwiftIntegrationSettings(FileReference? ProjectFile, UnrealTargetPlatform Platform, out bool bUseSwiftUIMain, out bool bCreateBridgingHeader)
+		public static void GetSwiftIntegrationSettings(FileReference? ProjectFile, TargetType TargetType, UnrealTargetPlatform Platform, out bool bUseSwiftUIMain, out bool bCreateBridgingHeader)
 		{
-			ConfigHierarchy Ini = ConfigCache.ReadHierarchy(ConfigHierarchyType.Engine, ProjectFile?.Directory, Platform);
-			Ini.TryGetValue("/Script/VisionOSRuntimeSettings.VisionOSRuntimeSettings", "bUseSwiftUIMain", out bUseSwiftUIMain);
-			Ini.TryGetValue("/Script/VisionOSRuntimeSettings.VisionOSRuntimeSettings", "bCreateBridgingHeader", out bCreateBridgingHeader);
+			if (TargetType == TargetType.Editor)
+			{
+				bUseSwiftUIMain = false;
+			}
+			else
+			{
+				ConfigHierarchy Ini = ConfigCache.ReadHierarchy(ConfigHierarchyType.Engine, ProjectFile?.Directory, Platform);
+				Ini.TryGetValue("/Script/MacTargetPlatform.XcodeProjectSettings", "bUseSwiftUIMain", out bUseSwiftUIMain);
+			}
+			// for now always create bridging headers (which let's cpp call into swift)
+			bCreateBridgingHeader = true;
 		}
 
 		/// <summary>
@@ -201,19 +222,21 @@ namespace UnrealBuildTool
 		/// <param name="Logger"></param>
 		/// <param name="ExtraOptions">Any extra options to pass to xcodebuild</param>
 		/// <param name="bForceDummySigning">If true, force signing with the - identity</param>
+		/// <param name="DestinationIds">Optional list of devices to target, mainly for adding to provision if needed</param>
 		/// <returns>xcode's exit code</returns>
 		public static int BuildWithStubXcodeProject(FileReference? ProjectFile, UnrealTargetPlatform Platform, UnrealArchitectures Architectures, UnrealTargetConfiguration Configuration,
-			string TargetName, XcodeBuildMode BuildMode, ILogger Logger, string ExtraOptions = "", bool bForceDummySigning = false)
+			string TargetName, XcodeBuildMode BuildMode, ILogger Logger, string ExtraOptions = "", bool bForceDummySigning = false, List<string>? DestinationIds = null)
 		{
 			DirectoryReference? GeneratedProjectFile;
 			// we don't use distro flag when making a modern project
-			AppleExports.GenerateRunOnlyXcodeProject(ProjectFile, Platform, TargetName, bForDistribution: false, Logger, out GeneratedProjectFile);
+			AppleExports.GenerateRunOnlyXcodeProject(ProjectFile, Platform, TargetName, bForDistribution: false, bNoEntitlements: bNoEntitlements, Logger, out GeneratedProjectFile);
 
 			if (GeneratedProjectFile == null)
 			{
 				return 1;
 			}
 
+			bool bUseAutomaticCodeSigning = false;
 			if (bForceDummySigning)
 			{
 				ExtraOptions += " CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY= PROVISIONING_PROFILE_SPECIFIER=";
@@ -222,7 +245,6 @@ namespace UnrealBuildTool
 			{
 				// look for the special app store connect key information
 				ConfigHierarchy SharedPlatformIni = ConfigCache.ReadHierarchy(ConfigHierarchyType.Engine, ProjectFile?.Directory, UnrealTargetPlatform.Mac);
-				bool bUseAutomaticCodeSigning;
 				SharedPlatformIni.TryGetValue("/Script/MacTargetPlatform.XcodeProjectSettings", "bUseAutomaticCodeSigning", out bUseAutomaticCodeSigning);
 
 				// disable automatic signing, if some extra options imply manual
@@ -242,7 +264,7 @@ namespace UnrealBuildTool
 
 			// run xcodebuild on the generated project to make the .app
 			string XcodeBuildAction = BuildMode == XcodeBuildMode.Distribute ? "archive" : "build";
-			return AppleExports.FinalizeAppWithXcode(GeneratedProjectFile!, Platform, Architectures, TargetName, Configuration.ToString(), XcodeBuildAction, ExtraOptions + $" UE_XCODE_BUILD_MODE={BuildMode}", Logger);
+			return AppleExports.FinalizeAppWithXcode(GeneratedProjectFile!, Platform, Architectures, bUseAutomaticCodeSigning, TargetName, Configuration.ToString(), XcodeBuildAction, ExtraOptions + $" UE_XCODE_BUILD_MODE={BuildMode}", Logger, DestinationIds);
 		}
 
 		/// <summary>
@@ -252,11 +274,12 @@ namespace UnrealBuildTool
 		/// <param name="Platform">The platform to generate a project for</param>
 		/// <param name="TargetName">The name of the target being built, so we can generate a more minimal project</param>
 		/// <param name="bForDistribution">True if this is making a bild for uploading to app store</param>
+		/// <param name="bNoEntitlements">True if we should disable entitlements</param>
 		/// <param name="Logger">Logging object</param>
 		/// <param name="GeneratedProjectFile">Returns the .xcworkspace that was made</param>
-		public static void GenerateRunOnlyXcodeProject(FileReference? UProjectFile, UnrealTargetPlatform Platform, string TargetName, bool bForDistribution, ILogger Logger, out DirectoryReference? GeneratedProjectFile)
+		public static void GenerateRunOnlyXcodeProject(FileReference? UProjectFile, UnrealTargetPlatform Platform, string TargetName, bool bForDistribution, bool bNoEntitlements, ILogger Logger, out DirectoryReference? GeneratedProjectFile)
 		{
-			AppleToolChain.GenerateRunOnlyXcodeProject(UProjectFile, Platform, TargetName, bForDistribution, Logger, out GeneratedProjectFile);
+			AppleToolChain.GenerateRunOnlyXcodeProject(UProjectFile, Platform, TargetName, bForDistribution, bNoEntitlements, Logger, out GeneratedProjectFile);
 		}
 
 		/// <summary>
@@ -265,15 +288,17 @@ namespace UnrealBuildTool
 		/// <param name="XcodeProject">The .xcworkspace file to build</param>
 		/// <param name="Platform">THe platform to make the .app for</param>
 		/// <param name="Architectures">The architecture we are targeting (really, this is for Simulator to pass in the -destination field)</param>
+		/// <param name="bUseAutomaticCodeSigning">True when using automatic codesigning via xcodebuild</param>
 		/// <param name="SchemeName">The name of the scheme (basically the target on the .xcworkspace)</param>
 		/// <param name="Configuration">Which configuration to make (Debug, etc)</param>
 		/// <param name="Action">Action (build, archive, etc)</param>
 		/// <param name="ExtraOptions">Extra options to pass to xcodebuild</param>
 		/// <param name="Logger">Logging object</param>
+		/// <param name="DestinationIds">Optional list of devices to target, mainly for adding to provision if needed</param>
 		/// <returns>xcode's exit code</returns>
-		public static int FinalizeAppWithXcode(DirectoryReference XcodeProject, UnrealTargetPlatform Platform, UnrealArchitectures Architectures, string SchemeName, string Configuration, string Action, string ExtraOptions, ILogger Logger)
+		public static int FinalizeAppWithXcode(DirectoryReference XcodeProject, UnrealTargetPlatform Platform, UnrealArchitectures Architectures, bool bUseAutomaticCodeSigning, string SchemeName, string Configuration, string Action, string ExtraOptions, ILogger Logger, List<string>? DestinationIds=null)
 		{
-			return AppleToolChain.FinalizeAppWithXcode(XcodeProject, Platform, Architectures, SchemeName, Configuration, Action, ExtraOptions, Logger);
+			return AppleToolChain.FinalizeAppWithXcode(XcodeProject, Platform, Architectures, bUseAutomaticCodeSigning, SchemeName, Configuration, Action, ExtraOptions, Logger, DestinationIds);
 		}
 
 		/// <summary>
@@ -294,7 +319,7 @@ namespace UnrealBuildTool
 		}
 
 		/// <summary>
-		/// FInds the latest .xcarchive for a given Target name (the .xcarchive will start with this name then have a data appended)
+		/// Finds the latest .xcarchive for a given Target name (the .xcarchive will start with this name then have a data appended)
 		/// </summary>
 		/// <param name="TargetName">Name of the target to look for, this will be the prefix for the .xcarchive to search for</param>
 		/// <param name="SearchPath">If null, look in Xcode Archives library, otherwiwse, look here</param>
@@ -324,6 +349,63 @@ namespace UnrealBuildTool
 			}
 
 			return null;
+		}
+		
+		/// <summary>
+		/// Returns the location of the Mobile Provisioning directory. Handles Mac and Windows.
+		/// On mac, this value changed starting with Xcode16
+		/// </summary>
+		/// <returns>The location of the Mobile Provisioning directory</returns>
+		public static DirectoryReference GetProvisionDirectory()
+		{
+			if (!String.IsNullOrEmpty(_MobileProvisionDir?.FullName))
+			{
+				return _MobileProvisionDir!;
+			}
+			
+			if (OperatingSystem.IsMacOS())
+			{
+				// Default to the Xcode15 and less location
+				string MobileProvisionDir = "/Library/MobileDevice/Provisioning Profiles/";
+				
+				// Find out the version number in Xcode.app/Contents/Info.plist
+				int ExitCode;
+				string XcodeVersion = Utils.RunLocalProcessAndReturnStdOut("/bin/sh",
+					$"-c 'plutil -extract CFBundleShortVersionString raw $(xcode-select -p)/../Info.plist'", out ExitCode);
+				if (ExitCode == 0 && XcodeVersion != null)
+				{
+					// parse it into Major/Minor version numbers
+					int Major = 15;
+					int Minor = 0;
+					try
+					{
+						string[] Tokens = XcodeVersion!.Split(".".ToCharArray());
+						if (Tokens.Length >= 2)
+						{
+							Major = Int32.Parse(Tokens[0]);
+							Minor = Int32.Parse(Tokens[1]);
+						}
+					}
+					catch (Exception)
+					{
+					}
+
+					if (Major >= 16)
+					{
+						MobileProvisionDir = "/Library/Developer/Xcode/UserData/Provisioning Profiles/";
+					}
+				}
+
+				_MobileProvisionDir = new DirectoryReference(Environment.GetEnvironmentVariable("HOME") + MobileProvisionDir);
+				Console.WriteLine(" Setting Mobile Provision Profile Dir: {0}", _MobileProvisionDir?.FullName ?? "Not set");
+				return _MobileProvisionDir!;
+			}
+			else
+			{
+				_MobileProvisionDir = new DirectoryReference(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) + "/Apple Computer/MobileDevice/Provisioning Profiles/");
+				Console.WriteLine(" Setting Mobile Provision Profile Dir: {0}", _MobileProvisionDir?.FullName ?? "Not set");
+				return _MobileProvisionDir!;
+			}
 		}
 	}
 }

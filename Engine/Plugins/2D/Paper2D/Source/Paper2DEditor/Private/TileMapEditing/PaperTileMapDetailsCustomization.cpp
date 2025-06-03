@@ -79,7 +79,7 @@ void FPaperTileMapDetailsCustomization::CustomizeDetails(IDetailLayoutBuilder& D
 	TileMapComponentPtr = TileComponent;
 
 	// Make sure the Tile Map category is right below the Transform
-	IDetailCategoryBuilder& TileMapCategory = DetailLayout.EditCategory("Tile Map", FText::GetEmpty(), ECategoryPriority::Important);
+	IDetailCategoryBuilder& TileMapCategory = DetailLayout.EditCategory("Tile Map", LOCTEXT("TileMapDetailCategory", "Tile Map"), ECategoryPriority::Important);
 
 	// Add the 'instanced' versus 'asset' indicator to the tile map header
 	TileMapCategory.HeaderContent
@@ -194,7 +194,11 @@ void FPaperTileMapDetailsCustomization::CustomizeDetails(IDetailLayoutBuilder& D
 	}
 
 	// Try to get the hosting command list from the details view
-	TSharedPtr<FUICommandList> CommandList = DetailLayout.GetDetailsView()->GetHostCommandList();
+	TSharedPtr<FUICommandList> CommandList;
+	if (TSharedPtr<IDetailsView> DetailsView = DetailLayout.GetDetailsViewSharedPtr())
+	{
+		CommandList = DetailsView->GetHostCommandList();
+	}
 	if (!CommandList.IsValid())
 	{
 		CommandList = MakeShareable(new FUICommandList);

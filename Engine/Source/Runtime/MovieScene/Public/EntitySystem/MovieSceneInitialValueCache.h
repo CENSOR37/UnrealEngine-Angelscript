@@ -104,6 +104,18 @@ public:
 		return NewStorage;
 	}
 
+	/**
+	 * Retrieve the initial value storage for a given property type, creating it if necessary
+	 *
+	 * @param PropertyComponents    The property component definitions for the storage including its traits
+	 * @return Property storage for the initial values or nullptr if none exists
+	 */
+	template<typename PropertyTraits>
+	TPropertyValueStorage<PropertyTraits>* GetStorage(const TPropertyComponents<PropertyTraits>& PropertyComponents)
+	{
+		return GetStorage<PropertyTraits>(PropertyComponents.InitialValueType);
+	}
+
 
 	/**
 	 * Retrieve the initial value storage for a given initial value type.
@@ -124,6 +136,19 @@ public:
 		}
 
 		return nullptr;
+	}
+
+
+	/**
+	 * Retrieve the initial value storage for a given property type.
+	 *
+	 * @param PropertyComponents    The property component definitions for the storage including its traits
+	 * @return Property storage for the initial values or nullptr if none exists
+	 */
+	template<typename PropertyTraits>
+	TPropertyValueStorage<PropertyTraits>* FindStorage(const TPropertyComponents<PropertyTraits>& PropertyComponents)
+	{
+		return FindStorage<PropertyTraits>(PropertyComponents.InitialValue);
 	}
 
 private:
@@ -205,6 +230,23 @@ struct TPropertyValueStorage : IPropertyValueStorage
 	FInitialValueIndex AddInitialValue(UObject* BoundObject, const StorageType& InValue, FTrackInstancePropertyBindings* SlowBindings)
 	{
 		FKeyType Key{ FObjectKey(BoundObject), FPropertyKey(TInPlaceType<FName>(), SlowBindings->GetPropertyPath())};
+
+		return AddInitialValue(Key, InValue);
+	}
+
+
+	/**
+	 * Add a cached value for the specified object and a propertypath, returning a unique index for the value
+	 * @note: Value must not have been cached previously - doing so will result in a failed assertion
+	 *
+	 * @param BoundObject            The object instance to cache the property from.
+	 * @param InValue                The value to cache
+	 * @param PropertyPath           The path of the property
+	 * @return A tuple containing the cached value and its index
+	 */
+	FInitialValueIndex AddInitialValue(UObject* BoundObject, const StorageType& InValue, const FName& PropertyPath)
+	{
+		FKeyType Key{ FObjectKey(BoundObject), FPropertyKey(TInPlaceType<FName>(), PropertyPath)};
 
 		return AddInitialValue(Key, InValue);
 	}

@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "UbaPlatform.h"
 #include "UbaStringBuffer.h"
 #include <algorithm>
 
@@ -14,6 +15,10 @@
 
 namespace uba
 {
+	struct BinaryInfo
+	{
+	};
+
 	// These dlls should _always_ exist on all machines so we can filter them out from the list of imports to copy
 	static const wchar_t* g_knownSystemFiles[] = // Sorted lowercase
 	{
@@ -27,6 +32,7 @@ namespace uba
 		L"dbghelp.dll",
 		L"dnsapi.dll",
 		L"dwmapi.dll",
+		L"dxcore.dll",
 		L"dxgi.dll",
 		L"fwpuclnt.dll",
 		L"gdi32.dll",
@@ -39,6 +45,7 @@ namespace uba
 		L"kernelbase.dll",
 		L"mscoree.dll",
 		L"msvcp_win.dll",
+		L"msvcr120.dll",
 		L"msvcrt.dll",
 		L"mswsock.dll",
 		L"ncrypt.dll",
@@ -97,6 +104,8 @@ namespace uba
 		return rva - seh->VirtualAddress + seh->PointerToRawData;
 	} 
 
+	DWORD UbaExceptionHandlerAllowAccessViolation(DWORD code, _EXCEPTION_POINTERS* info, const tchar* fileName);
+
 	inline bool FindImportsInMem(const tchar* fileName, void* mem, const Function<void(const tchar* import, bool isKnown, const char* const* importLoaderPaths)>& func)
 	{
 		auto hdrs = (PIMAGE_NT_HEADERS)(PCHAR(mem) + PIMAGE_DOS_HEADER(mem)->e_lfanew);   
@@ -117,19 +126,18 @@ namespace uba
 				++importDesc;
 			}
 		}
-		__except(GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+		__except(UbaExceptionHandlerAllowAccessViolation(GetExceptionCode(), GetExceptionInformation(), fileName))
 		{
-			StringBuffer<> buf;
-			buf.Appendf(L"Access violation reading %s", fileName);
-			UbaAssert(buf.data, __FILE__, __LINE__, "", GetExceptionCode());
 			return false;
 		}
 		return true;
 	}
 
-	inline bool FindImports(const tchar* fileName, const Function<void(const tchar* import, bool isKnown, const char* const* importLoaderPaths)>& func, StringBufferBase& outError)
+	inline bool ParseBinary(const StringView& filePath, const StringView& originalPath, BinaryInfo& outInfo, const Function<void(const tchar* import, bool isKnown, const char* const* importLoaderPaths)>& func, StringBufferBase& outError)
 	{
-		HANDLE fileHandle = True_CreateFileW(fileName, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, 0);
+		if (filePath.EndsWith(TCV(".bat")))
+			return true;
+		HANDLE fileHandle = True_CreateFileW(filePath.data, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, 0);
 		if (fileHandle == INVALID_HANDLE_VALUE)
 			return true;
 		auto closeFileHandle = MakeGuard([&]() { CloseHandle(fileHandle); });
@@ -142,6 +150,6 @@ namespace uba
 			return false;
 		auto unmap = MakeGuard([&]() { True_UnmapViewOfFile(mem); });
 
-		return FindImportsInMem(fileName, mem, func);
+		return FindImportsInMem(filePath.data, mem, func);
 	}
 }

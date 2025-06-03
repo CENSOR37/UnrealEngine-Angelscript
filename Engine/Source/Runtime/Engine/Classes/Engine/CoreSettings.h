@@ -121,6 +121,8 @@ protected:
 	//~ End UObject Interface
 };
 
+/** Whether to use unified TimeBudget to manage ProcessAsyncLoading and UpdateLevelStreaming */
+extern ENGINE_API int32 GUseUnifiedTimeBudgetForStreaming;
 /** Whether to allow background level streaming. */
 extern ENGINE_API int32 GUseBackgroundLevelStreaming;
 /** Maximum amount of time to spend doing asynchronous loading (ms per frame). */
@@ -141,6 +143,8 @@ extern ENGINE_API int32 GLevelStreamingAddPrimitiveGranularity;
 extern ENGINE_API int32 GLevelStreamingComponentsUnregistrationGranularity;
 /** Batching granularity used to initialize actors during level streaming. If this is zero, we process all actors and stages in one pass. */
 extern ENGINE_API int32 GLevelStreamingRouteActorInitializationGranularity;
+/** Batching granularity used to call EndPlay on actors when removing streaming level. If this is zero, we process all actors in one pass. */
+extern ENGINE_API int32 GLevelStreamingRouteActorEndPlayForRemoveFromWorldGranularity;
 /** Maximum allowed time to spend for actor unregistration steps during level streaming (ms per frame). If this is 0.0 then we don't timeslice.*/
 extern ENGINE_API float GLevelStreamingUnregisterComponentsTimeLimit;
 /** Whether to force a GC after levels are streamed out to instantly reclaim the memory at the expensive of a hitch. */

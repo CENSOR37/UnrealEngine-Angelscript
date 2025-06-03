@@ -420,6 +420,27 @@ namespace AutomationTool.Tests
 		}
 
 		[TestMethod]
+		public void CompileWarningErrorMacroMatcher()
+		{
+			// Visual C++ error & warning emitted via COMPILE_WARNING & COMPILE_ERROR
+			{
+				string[] lines =
+				{
+					MakeAbsolutePath(@"Engine\Plugins\Experimental\VirtualCamera\Source\VirtualCamera\Private\VCamBlueprintFunctionLibrary.cpp") + @"(249): warning: Some developer's custom warning message.",
+					MakeAbsolutePath(@"Engine\Plugins\Experimental\VirtualCamera\Source\VirtualCamera\Private\VCamBlueprintFunctionLibrary.cpp") + @"(250): error: Some developer's custom error message.",
+				};
+
+				List<LogEvent> logEvents = Parse(String.Join("\n", lines));
+				Assert.AreEqual(2, logEvents.Count);
+
+				Assert.AreEqual(LogLevel.Warning, logEvents[0].Level);
+				Assert.AreEqual(KnownLogEvents.Compiler, logEvents[0].Id);
+				Assert.AreEqual(LogLevel.Error, logEvents[1].Level);
+				Assert.AreEqual(KnownLogEvents.Compiler, logEvents[1].Id);
+			}
+		}
+
+		[TestMethod]
 		public void WarningsAsErrorsEventMatcher()
 		{
 			// Visual C++ error
@@ -779,6 +800,29 @@ namespace AutomationTool.Tests
 		}
 
 		[TestMethod]
+		public void ThreadSanitizerErrorMatcher_SummaryWithSourceFileFromLibrary()
+		{
+			string[] lines =
+			{
+				@"==================",
+				@"WARNING: ThreadSanitizer: data race (pid=66092)",
+				@"SUMMARY: ThreadSanitizer: data race (/mnt/horde/++Fortnite/Sync/Samples/Showcases/CitySample/Binaries/Linux/../../../../../Engine/Binaries/ThirdParty/FreeImage/Linux/libfreeimage-3.18.0.so+0x3e5ad5) (BuildId: c695478f660e26fac50341783e39865323ee3eea) in std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>::find(char, unsigned long) const",
+				@"=================="
+			};
+
+			List<LogEvent> logEvents = Parse(lines);
+			Assert.AreEqual(4, logEvents[0].LineCount);
+			CheckEventGroup(logEvents, 0, 4, LogLevel.Warning, KnownLogEvents.Sanitizer_Thread);
+
+			// Summary
+			const int SummaryIndex = 2;
+			Assert.IsTrue(logEvents[SummaryIndex].Message.StartsWith("SUMMARY: ThreadSanitizer"));
+			Assert.AreEqual("/mnt/horde/++Fortnite/Sync/Samples/Showcases/CitySample/Binaries/Linux/../../../../../Engine/Binaries/ThirdParty/FreeImage/Linux/libfreeimage-3.18.0.so+0x3e5ad5", logEvents[SummaryIndex].GetProperty("SummarySourceFile").ToString());
+			Assert.AreEqual("std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>::find(char, unsigned long) const", logEvents[SummaryIndex].GetProperty("Symbol").ToString());
+			Assert.AreEqual("data race", logEvents[SummaryIndex].GetProperty("SummaryReason").ToString());
+		}
+
+		[TestMethod]
 		public void AddressSanitizerErrorMatcher()
 		{
 			string[] lines =
@@ -847,6 +891,206 @@ namespace AutomationTool.Tests
 			Assert.AreEqual("10", column.ToString());
 			Assert.AreEqual("UObjectBase::GetFName() const", logEvents[12].GetProperty("Symbol").ToString());
 			Assert.AreEqual("heap-use-after-free", logEvents[12].GetProperty("SummaryReason").ToString());
+		}
+
+		[TestMethod]
+		public void AddressSanitizerErrorMatcher2()
+		{
+			string[] lines =
+			{
+				@"=================================================================",
+				@"==85[0x18ca8]==ERROR: AddressSanitizer: use-after-poison on address 0x00d0572d5090 at pc 0x0000268d15d3 bp 0x0007effc1b90 sp 0x0007effc1b88",
+				@"READ of size 2 at 0x00d0572d5090 thread T0",
+				@"    #0 0x0000268d15d3  (eboot.bin+0x4c55d3)",
+				@"    #1 0x0000268cb2ee  (eboot.bin+0x4bf2ee)",
+				@"    #2 0x0000268d06b9  (eboot.bin+0x4c46b9)",
+				@"    #3 0x0000268d072a  (eboot.bin+0x4c472a)",
+				@"    #4 0x000026904cf7  (eboot.bin+0x4f8cf7)",
+				@"    #5 0x0000268d2fd1  (eboot.bin+0x4c6fd1)",
+				@"    #6 0x0000268d486c  (eboot.bin+0x4c886c)",
+				@"    #7 0x0000268caf3e  (eboot.bin+0x4bef3e)",
+				@"    #8 0x00002642a55f  (eboot.bin+0x1e55f)",
+				@"    #9 0x00002642a2cd  (eboot.bin+0x1e2cd)",
+				@"    #10 0x0000268ca9d9  (eboot.bin+0x4be9d9)",
+				@"    #11 0x0000267c663d  (eboot.bin+0x3ba63d)",
+				@"    #12 0x0000267433e9  (eboot.bin+0x3373e9)",
+				@"    #13 0x00004005f913  (eboot.bin+0x19c53913)",
+				@"    #14 0x00004005f7a1  (eboot.bin+0x19c537a1)",
+				@"    #15 0x000036b55372  (eboot.bin+0x10749372)",
+				@"    #16 0x000036bbc84e  (eboot.bin+0x107b084e)",
+				@"    #17 0x00002a5e38ec  (eboot.bin+0x41d78ec)",
+				@"    #18 0x000036b2bd70  (eboot.bin+0x1071fd70)",
+				@"    #19 0x000036b2b1d9  (eboot.bin+0x1071f1d9)",
+				@"    #20 0x000036bcd8e6  (eboot.bin+0x107c18e6)",
+				@"    #21 0x000036bcd55b  (eboot.bin+0x107c155b)",
+				@"    #22 0x000036b315a7  (eboot.bin+0x107255a7)",
+				@"    #23 0x000036b32697  (eboot.bin+0x10726697)",
+				@"    #24 0x000036b9dfde  (eboot.bin+0x10791fde)",
+				@"    #25 0x000036bd751c  (eboot.bin+0x107cb51c)",
+				@"    #26 0x000036bd72cb  (eboot.bin+0x107cb2cb)",
+				@"    #27 0x0000265cc963  (eboot.bin+0x1c0963)",
+				@"    #28 0x000031b40ed6  (eboot.bin+0xb734ed6)",
+				@"    #29 0x000031ac8d2e  (eboot.bin+0xb6bcd2e)",
+				@"    #30 0x000031b7c352  (eboot.bin+0xb770352)",
+				@"    #31 0x000031b7bfa0  (eboot.bin+0xb76ffa0)",
+				@"    #32 0x000029fdd12f  (eboot.bin+0x3bd112f)",
+				@"    #33 0x000031a5885e  (eboot.bin+0xb64c85e)",
+				@"    #34 0x00002a014420  (eboot.bin+0x3c08420)",
+				@"    #35 0x00002a0140d5  (eboot.bin+0x3c080d5)",
+				@"    #36 0x000029fdd12f  (eboot.bin+0x3bd112f)",
+				@"    #37 0x000029fed56c  (eboot.bin+0x3be156c)",
+				@"    #38 0x00002a014420  (eboot.bin+0x3c08420)",
+				@"    #39 0x00002a0140d5  (eboot.bin+0x3c080d5)",
+				@"    #40 0x000029fdd12f  (eboot.bin+0x3bd112f)",
+				@"    #41 0x000029fc93f0  (eboot.bin+0x3bbd3f0)",
+				@"    #42 0x000029fc902c  (eboot.bin+0x3bbd02c)",
+				@"    #43 0x000029fe3f84  (eboot.bin+0x3bd7f84)",
+				@"    #44 0x00002648e9c9  (eboot.bin+0x829c9)",
+				@"    #45 0x000026541ad9  (eboot.bin+0x135ad9)",
+				@"    #46 0x00002652a6bb  (eboot.bin+0x11e6bb)",
+				@"    #47 0x00002653ea89  (eboot.bin+0x132a89)",
+				@"    #48 0x00002652a6bb  (eboot.bin+0x11e6bb)",
+				@"    #49 0x000030e67257  (eboot.bin+0xaa5b257)",
+				@"    #50 0x000030e606e6  (eboot.bin+0xaa546e6)",
+				@"    #51 0x000030e69fea  (eboot.bin+0xaa5dfea)",
+				@"    #52 0x00002640c0bf  (eboot.bin+0xbf)",
+				@"",
+				@"Address 0x00d0572d5090 is a wild pointer inside of access range of size 0x000000000002.",
+				@"SUMMARY: AddressSanitizer: use-after-poison (eboot.bin+0x4c55d3) at (eboot.bin+0x4c55d3)",
+				@"Shadow bytes around the buggy address:",
+				@"  0x00d0572d4e00: f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7",
+				@"  0x00d0572d4e80: f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7",
+				@"  0x00d0572d4f00: f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7",
+				@"  0x00d0572d4f80: f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7",
+				@"  0x00d0572d5000: f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7",
+				@"=>0x00d0572d5080: f7 f7[f7]f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7",
+				@"  0x00d0572d5100: f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7",
+				@"  0x00d0572d5180: f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7",
+				@"  0x00d0572d5200: f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7",
+				@"  0x00d0572d5280: f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7",
+				@"  0x00d0572d5300: f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7",
+				@"Shadow byte legend (one shadow byte represents 8 application bytes):",
+				@"  Addressable:           00",
+				@"  Partially addressable: 01 02 03 04 05 06 07 ",
+				@"  Heap left redzone:       fa",
+				@"  Freed heap region:       fd",
+				@"  Stack left redzone:      f1",
+				@"  Stack mid redzone:       f2",
+				@"  Stack right redzone:     f3",
+				@"  Stack after return:      f5",
+				@"  Stack use after scope:   f8",
+				@"  Global redzone:          f9",
+				@"  Global init order:       f6",
+				@"  Poisoned by user:        f7",
+				@"  Container overflow:      fc",
+				@"  Array cookie:            ac",
+				@"  Intra object redzone:    bb",
+				@"  ASan internal:           fe",
+				@"  Left alloca redzone:     ca",
+				@"  Right alloca redzone:    cb",
+				@"Fatal error: [File:Z:/UEVFS/Root/Engine/Platforms/Source/Runtime/Core/Private/PlatformMemory.cpp] [Line: 520] ",
+				@"ASan Error: =================================================================",
+				@"==85[0x18ca8]==ERROR: AddressSanitizer: use-after-poison on address 0x00d0572d5090 at pc 0x0000268d15d3 bp 0x0007effc1b90 sp 0x0007effc1b88",
+				@"READ of size 2 at 0x00d0572d5090 thread T0",
+				@"    #0 0x0000268d15d3  (eboot.bin+0x4c55d3)",
+				@"    #1 0x0000268cb2ee  (eboot.bin+0x4bf2ee)",
+				@"    #2 0x0000268d06b9  (eboot.bin+0x4c46b9)",
+				@"    #3 0x0000268d072a  (eboot.bin+0x4c472a)",
+				@"    #4 0x000026904cf7  (eboot.bin+0x4f8cf7)",
+				@"    #5 0x0000268d2fd1  (eboot.bin+0x4c6fd1)",
+				@"    #6 0x0000268d486c  (eboot.bin+0x4c886c)",
+				@"    #7 0x0000268caf3e  (eboot.bin+0x4bef3e)",
+				@"    #8 0x00002642a55f  (eboot.bin+0x1e55f)",
+				@"    #9 0x00002642a2cd  (eboot.bin+0x1e2cd)",
+				@"    #10 0x0000268ca9d9  (eboot.bin+0x4be9d9)",
+				@"    #11 0x0000267c663d  (eboot.bin+0x3ba63d)",
+				@"    #12 0x0000267433e9  (eboot.bin+0x3373e9)",
+				@"    #13 0x00004005f913  (eboot.bin+0x19c53913)",
+				@"    #14 0x00004005f7a1  (eboot.bin+0x19c537a1)",
+				@"    #15 0x000036b55372  (eboot.bin+0x10749372)",
+				@"    #16 0x000036bbc84e  (eboot.bin+0x107b084e)",
+				@"    #17 0x00002a5e38ec  (eboot.bin+0x41d78ec)",
+				@"    #18 0x000036b2bd70  (eboot.bin+0x1071fd70)",
+				@"    #19 0x000036b2b1d9  (eboot.bin+0x1071f1d9)",
+				@"    #20 0x000036bcd8e6  (eboot.bin+0x107c18e6)",
+				@"    #21 0x000036bcd55b  (eboot.bin+0x107c155b)",
+				@"    #22 0x000036b315a7  (eboot.bin+0x107255a7)",
+				@"    #23 0x000036b32697  (eboot.bin+0x10726697)",
+				@"    #24 0x000036b9dfde  (eboot.bin+0x10791fde)",
+				@"    #25 0x000036bd751c  (eboot.bin+0x107cb51c)",
+				@"    #26 0x000036bd72cb  (eboot.bin+0x107cb2cb)",
+				@"    #27 0x0000265cc963  (eboot.bin+0x1c0963)",
+				@"    #28 0x000031b40ed6  (eboot.bin+0xb734ed6)",
+				@"    #29 0x000031ac8d2e  (eboot.bin+0xb6bcd2e)",
+				@"    #30 0x000031b7c352  (eboot.bin+0xb770352)",
+				@"    #31 0x000031b7bfa0  (eboot.bin+0xb76ffa0)",
+				@"    #32 0x000029fdd12f  (eboot.bin+0x3bd112f)",
+				@"    #33 0x000031a5885e  (eboot.bin+0xb64c85e)",
+				@"    #34 0x00002a014420  (eboot.bin+0x3c08420)",
+				@"    #35 0x00002a0140d5  (eboot.bin+0x3c080d5)",
+				@"    #36 0x000029fdd12f  (eboot.bin+0x3bd112f)",
+				@"    #37 0x000029fed56c  (eboot.bin+0x3be156c)",
+				@"    #38 0x00002a014420  (eboot.bin+0x3c08420)",
+				@"    #39 0x00002a0140d5  (eboot.bin+0x3c080d5)",
+				@"    #40 0x000029fdd12f  (eboot.bin+0x3bd112f)",
+				@"    #41 0x000029fc93f0  (eboot.bin+0x3bbd3f0)",
+				@"    #42 0x000029fc902c  (eboot.bin+0x3bbd02c)",
+				@"    #43 0x000029fe3f84  (eboot.bin+0x3bd7f84)",
+				@"    #44 0x00002648e9c9  (eboot.bin+0x829c9)",
+				@"    #45 0x000026541ad9  (eboot.bin+0x135ad9)",
+				@"    #46 0x00002652a6bb  (eboot.bin+0x11e6bb)",
+				@"    #47 0x00002653ea89  (eboot.bin+0x132a89)",
+				@"    #48 0x00002652a6bb  (eboot.bin+0x11e6bb)",
+				@"    #49 0x000030e67257  (eboot.bin+0xaa5b257)",
+				@"    #50 0x000030e606e6  (eboot.bin+0xaa546e6)",
+				@"    #51 0x000030e69fea  (eboot.bin+0xaa5dfea)",
+				@"    #52 0x00002640c0bf  (eboot.bin+0xbf)",
+				@"",
+				@"Address 0x00d0572d5090 is a wild pointer inside of access range of size 0x000000000002.",
+				@"SUMMARY: AddressSanitizer: use-after-poison (eboot.bin+0x4c55d3) at (eboot.bin+0x4c55d3)",
+				@"Shadow bytes around the buggy address:",
+				@"  0x00d0572d4e00: f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7",
+				@"  0x00d0572d4e80: f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7",
+				@"  0x00d0572d4f00: f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7",
+				@"  0x00d0572d4f80: f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7",
+				@"  0x00d0572d5000: f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7",
+				@"=>0x00d0572d5080: f7 f7[f7]f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7",
+				@"  0x00d0572d5100: f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7",
+				@"  0x00d0572d5180: f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7",
+				@"  0x00d0572d5200: f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7",
+				@"  0x00d0572d5280: f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7",
+				@"  0x00d0572d5300: f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7 f7",
+				@"Shadow byte legend (one shadow byte represents 8 application bytes):",
+				@"  Addressable:           00",
+				@"  Partially addressable: 01 02 03 04 05 06 07 ",
+				@"  Heap left redzone:       fa",
+				@"  Freed heap region:       fd",
+				@"  Stack left redzone:      f1",
+				@"  Stack mid redzone:       f2",
+				@"  Stack right redzone:     f3",
+				@"  Stack after return:      f5",
+				@"  Stack use after scope:   f8",
+				@"  Global redzone:          f9",
+				@"  Global init order:       f6",
+				@"  Poisoned by user:        f7",
+				@"  Container overflow:      fc",
+				@"  Array cookie:            ac",
+				@"  Intra object redzone:    bb",
+				@"  ASan internal:           fe",
+				@"  Left alloca redzone:     ca",
+				@"  Right alloca redzone:    cb",
+				@"",
+				@"End of Address Sanitizer report",
+			};
+
+			List<LogEvent> logEvents = Parse(lines);
+			Assert.AreEqual(183, logEvents[0].LineCount);
+			CheckEventGroup(logEvents, 0, 183, LogLevel.Error, KnownLogEvents.Sanitizer_Address);
+
+			// Summary
+			Assert.AreEqual("eboot.bin+0x4c55d3", logEvents[58].GetProperty("SummarySourceFile").ToString());
+			Assert.AreEqual("eboot.bin+0x4c55d3", logEvents[58].GetProperty("Symbol").ToString());
+			Assert.AreEqual("use-after-poison", logEvents[58].GetProperty("SummaryReason").ToString());
 		}
 
 		[TestMethod]
@@ -997,6 +1241,40 @@ namespace AutomationTool.Tests
 			List<LogEvent> logEvents = Parse(lines);
 			Assert.AreEqual(5, logEvents.Count);
 			CheckEventGroup(logEvents, 3, 5, LogLevel.Error, KnownLogEvents.MSTest);
+		}
+
+
+		[TestMethod]
+		public void ZenCliEventMatcher()
+		{
+			string[] lines =
+			{
+				@"[2025-03-14 09:17:37.209] [warning] HttpClient request failed (session: 07e58d18351114f0452d7a10): Url: http://use-corp.jupiter.devtools.epicgames.com:8080/api/v2/builds/fortnite.oplog/FortniteGame.staged-build.fortnite-main.Windows-Server/07e58d18f6299c5324851bb7/blobs/255310fd5b5048ba3e4a7a7e64d97b8756037419, Status: 504, Bytes: 1807567166/19 (Up/Down), Elapsed: 109.533087s, Reponse: '{""error_code"": 504}', Reason: 'Gateway Time-out'",
+				@"[2025-03-14 09:17:37.209] [info] Retry: HTTP error 504 Gateway Timeout ({""error_code"": 504}) Attempt 2/3",
+				@"Uploading blobs   47% (5m20s): Compressed 15/15 (45.4G/45.4G) chunks. Uploaded 250/254 (25.3G/52.9G) blobs (12.0G 0bits/s)",
+				@"Uploading blobs   47% (5m25s): Compressed 15/15 (45.4G/45.4G) chunks. Uploaded 250/254 (25.3G/52.9G) blobs (12.0G 0bits/s)",
+				@"[2025-03-14 09:18:42.123] [warning] HttpClient request failed (session: 07e58d18351114f0452d7a10): Url: http://use-corp.jupiter.devtools.epicgames.com:8080/api/v2/builds/fortnite.oplog/FortniteGame.staged-build.fortnite-main.Windows-Server/07e58d18f6299c5324851bb7/blobs/808890007cea205213cd3b41768601baa8e7b7ec, Status: 504, Bytes: 1522307998/19 (Up/Down), Elapsed: 88.734826s, Reponse: '{""error_code"": 504}', Reason: 'Gateway Time-out'",
+				@"Uploading blobs   47% (5m30s): Compressed 15/15 (45.4G/45.4G) chunks. Uploaded 250/254 (25.3G/52.9G) blobs (12.0G 0bits/s)",
+				@"Uploading blobs   47% (5m35s): Compressed 15/15 (45.4G/45.4G) chunks. Uploaded 250/254 (25.3G/52.9G) blobs (12.0G 0bits/s)",
+				@"Uploading blobs   47% (5m40s): Compressed 15/15 (45.4G/45.4G) chunks. Uploaded 250/254 (25.3G/52.9G) blobs (12.0G 0bits/s)",
+				@"[2025-03-14 09:18:58.492] [warning] HttpClient request failed (session: 07e58d18351114f0452d7a10): Url: http://use-corp.jupiter.devtools.epicgames.com:8080/api/v2/builds/fortnite.oplog/FortniteGame.staged-build.fortnite-main.Windows-Server/07e58d18f6299c5324851bb7/blobs/c4fd36d11b830735f28cbe23096eb7c79f030cad, Status: 504, Bytes: 1523839912/19 (Up/Down), Elapsed: 102.125895s, Reponse: '{""error_code"": 504}', Reason: 'Gateway Time-out'",
+				@"[2025-03-14 09:19:00.902] [warning] HttpClient request failed (session: 07e58d18351114f0452d7a10): Url: http://use-corp.jupiter.devtools.epicgames.com:8080/api/v2/builds/fortnite.oplog/FortniteGame.staged-build.fortnite-main.Windows-Server/07e58d18f6299c5324851bb7/blobs/6a12b6c4dfaf7eeafe0259fde410c4b25bb3be64, Status: 504, Bytes: 1522162526/19 (Up/Down), Elapsed: 104.317546s, Reponse: '{""error_code"": 504}', Reason: 'Gateway Time-out'",
+				@"Uploading blobs   47% (5m45s): Compressed 15/15 (45.4G/45.4G) chunks. Uploaded 250/254 (25.3G/52.9G) blobs (12.0G 0bits/s)",
+				@"Uploading blobs   47% (6m00s): Compressed 15/15 (45.4G/45.4G) chunks. Uploaded 250/254 (25.3G/52.9G) blobs (12.0G 0bits/s)",
+				@"[2025-03-14 09:19:20.663] [warning] HttpClient request failed (session: 07e58d18351114f0452d7a10): Url: http://use-corp.jupiter.devtools.epicgames.com:8080/api/v2/builds/fortnite.oplog/FortniteGame.staged-build.fortnite-main.Windows-Server/07e58d18f6299c5324851bb7/blobs/255310fd5b5048ba3e4a7a7e64d97b8756037419, Status: 504, Bytes: 1807567166/19 (Up/Down), Elapsed: 103.452505s, Reponse: '{""error_code"": 504}', Reason: 'Gateway Time-out'",
+				@"Generated 0 (0B 0B/s) and uploaded 239 (7.46G) blocks. Compressed 15 (10.5G 0B/s) and uploaded 11 (4.59G) chunks. Transferred 12.1G (0bits/s) in 6m05s",
+				@"[2025-03-14 09:19:23.225] [error] [builds_cmd.cpp:6643] Multiple errors:",
+				@"    Failed putting build part: JupiterSession::PutBuildBlob: HTTP error 504 Gateway Timeout ({""error_code"": 504}) (504)",
+				@"    Failed putting build part: JupiterSession::PutBuildBlob: HTTP error 504 Gateway Timeout ({""error_code"": 504}) (504)",
+				@"    Failed putting build part: JupiterSession::PutBuildBlob: HTTP error 504 Gateway Timeout ({""error_code"": 504}) (504)",
+				@"    Failed putting build part: JupiterSession::PutBuildBlob: HTTP error 504 Gateway Timeout ({""error_code"": 504}) (504)"
+			};
+
+			List<LogEvent> logEvents = Parse(lines);
+			Assert.AreEqual(7, logEvents.Count);
+
+			// the last event is an error on line 15
+			CheckEventGroup(logEvents.Slice(logEvents.Count - 1, 1), 14, 1, LogLevel.Error, KnownLogEvents.ZenCli_Event);
 		}
 
 		static List<LogEvent> Parse(IEnumerable<string> lines)

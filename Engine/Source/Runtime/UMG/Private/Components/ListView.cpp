@@ -362,16 +362,43 @@ void UListView::OnListViewScrolledInternal(float ItemOffset, float DistanceRemai
 	BP_OnListViewScrolled.Broadcast(ItemOffset, DistanceRemaining);
 }
 
+void UListView::OnListViewFinishedScrollingInternal()
+{
+	ITypedUMGListView::OnListViewFinishedScrollingInternal();
+	BP_OnListViewFinishedScrolling.Broadcast();
+}
+
+bool UListView::OnIsSelectableOrNavigableInternal(UObject* FirstSelectedItem)
+{
+	return BP_OnIsItemSelectableOrNavigable.IsBound() ? BP_OnIsItemSelectableOrNavigable.Execute(FirstSelectedItem) : ITypedUMGListView::OnIsSelectableOrNavigableInternal(FirstSelectedItem);
+}
+
+void UListView::SetVerticalEntrySpacing(float InVerticalEntrySpacing)
+{
+	if (VerticalEntrySpacing != InVerticalEntrySpacing)
+	{
+		VerticalEntrySpacing = InVerticalEntrySpacing;
+		RequestRefresh();
+	}
+}
+
+void UListView::SetHorizontalEntrySpacing(float InHorizontalEntrySpacing)
+{
+	if (HorizontalEntrySpacing != InHorizontalEntrySpacing)
+	{
+		HorizontalEntrySpacing = InHorizontalEntrySpacing;
+		RequestRefresh();
+	}
+}
+
 void UListView::InitHorizontalEntrySpacing(float InHorizontalEntrySpacing)
 {
-	ensureMsgf(!MyListView.IsValid(), TEXT("The SWidget is already created."));
-	HorizontalEntrySpacing = InHorizontalEntrySpacing;
+	SetHorizontalEntrySpacing(InHorizontalEntrySpacing);
 }
 
 void UListView::InitVerticalEntrySpacing(float InVerticalEntrySpacing)
 {
-	ensureMsgf(!MyListView.IsValid(), TEXT("The SWidget is already created."));
-	VerticalEntrySpacing = InVerticalEntrySpacing;
+	SetVerticalEntrySpacing(InVerticalEntrySpacing);
 }
 
 void UListView::PostLoad()

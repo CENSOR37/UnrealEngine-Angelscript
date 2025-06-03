@@ -37,6 +37,15 @@ namespace DisplayClusterMediaHelpers
 	/** Generates viewport tile IDs */
 	FString GenerateTileViewportName(const FString& InViewportId, const FIntPoint& InTilePos);
 
+	/** Generates viewport tile IDs for an ICVFX camera */
+	FString GenerateICVFXTileViewportName(const FString& ClusterNodeId, const FString& ICVFXCameraName, const FIntPoint& InTilePos);
+
 	/** Copy and resize an RHI texture */
 	void ResampleTexture_RenderThread(FRHICommandListImmediate& RHICmdList, FRHITexture* SrcTexture, FRHITexture* DstTexture, const FIntRect& SrcRect, const FIntRect& DstRect);
+
+	/** Checks whether a tile layout is valid */
+	bool IsValidLayout(const FIntPoint& TileLayout, const FIntPoint& MaxLayout);
+
+	/** Checks the correctness of the coordinates of the tile in the given layout */
+	bool IsValidTileCoordinate(const FIntPoint& TilePosition, const FIntPoint& TileLayout);
 }

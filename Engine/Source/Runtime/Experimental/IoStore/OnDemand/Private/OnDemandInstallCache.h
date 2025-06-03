@@ -13,6 +13,7 @@ namespace UE::IoStore
 
 class FOnDemandIoStore;
 struct FOnDemandContainer;
+struct FOnDemandInstallCacheUsage;
 
 struct FOnDemandInstallCacheStorageUsage
 {
@@ -28,17 +29,20 @@ public:
 	virtual										~IOnDemandInstallCache() = default;
 	virtual bool								IsChunkCached(const FIoHash& ChunkHash) = 0;
 	virtual FIoStatus							PutChunk(FIoBuffer&& Chunk, const FIoHash& ChunkHash) = 0;
-	virtual FIoStatus							Purge(TMap<FIoHash, uint64>&& ChunksToInstall) = 0;
-	virtual FIoStatus							PurgeAllUnreferenced() = 0;
+	virtual FIoStatus							Purge(TSet<FIoHash>&& ChunksToInstall) = 0;
+	virtual FIoStatus							PurgeAllUnreferenced(bool bDefrag, const uint64* BytesToPurge = nullptr) = 0;
+	virtual FIoStatus							DefragAll(const uint64* BytesToFree = nullptr) = 0;
+	virtual FIoStatus							Verify() = 0;
 	virtual FIoStatus							Flush() = 0;
-	virtual FOnDemandInstallCacheStorageUsage	GetStorageUsage() = 0;
+	virtual FOnDemandInstallCacheUsage			GetCacheUsage() = 0;
 };
 
 struct FOnDemandInstallCacheConfig
 {
 	FString RootDirectory;
-	uint64	DiskQuota = 1ull << 30;
-	bool	bDropCache = false;
+	uint64	DiskQuota		= 1ull << 30;
+	uint64	JournalMaxSize	= 2ull << 20;
+	bool	bDropCache		= false;
 };
 
 TSharedPtr<IOnDemandInstallCache> MakeOnDemandInstallCache(

@@ -5,10 +5,9 @@
 #include "Algo/Sort.h"
 #include "Async/UniqueLock.h"
 #include "Async/WordMutex.h"
+#include "AutoRTFM.h"
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
-#include "HAL/Allocators/AnsiAllocator.h"
-#include "HAL/MallocAnsi.h"
 #include "HAL/PlatformManualResetEvent.h"
 #include "Templates/RefCounting.h"
 #include <atomic>
@@ -18,48 +17,13 @@ namespace UE::ParkingLot::Private
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-/** A low-level allocator that maintains a free list for a given object type. Memory is never released. */
-template <typename ObjectType>
-class TObjectAllocator
-{
-	static_assert(sizeof(ObjectType) >= sizeof(void*));
-	static_assert(alignof(ObjectType) >= alignof(void*));
-
-public:
-	static void* Malloc(SIZE_T Size = sizeof(ObjectType), uint32 Alignment = alignof(ObjectType))
-	{
-		if (TUniqueLock Lock(FreeListMutex); void* Mem = FreeListHead)
-		{
-			FreeListHead = *(void**)Mem;
-			return Mem;
-		}
-		constexpr SIZE_T MinSize = sizeof(ObjectType);
-		constexpr uint32 MinAlignment = alignof(ObjectType);
-		return AnsiMalloc(FPlatformMath::Max(Size, MinSize), FPlatformMath::Max(Alignment, MinAlignment));
-	}
-
-	static void Free(void* Mem)
-	{
-		TUniqueLock Lock(FreeListMutex);
-		void* Next = FreeListHead;
-		*(void**)Mem = Next;
-		FreeListHead = Mem;
-	}
-
-private:
-	inline static FWordMutex FreeListMutex;
-	inline static void* FreeListHead = nullptr;
-};
-
-///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-
 /**
  * A thread as stored in the wait queue.
  */
 struct alignas(PLATFORM_CACHE_LINE_SIZE) FThread final
 {
 	FThread* Next = nullptr;
-	const void* WaitAddress = nullptr;
+	std::atomic<const void*> WaitAddress = nullptr;
 	uint64 WakeToken = 0;
 	FPlatformManualResetEvent Event;
 	std::atomic<uint32> ReferenceCount = 0;
@@ -73,31 +37,16 @@ struct alignas(PLATFORM_CACHE_LINE_SIZE) FThread final
 	{
 		if (ReferenceCount.fetch_sub(1, std::memory_order_acq_rel) == 1)
 		{
-			this->~FThread();
-			Allocator.Free(this);
+			delete this;
 		}
 	}
 
-	inline static FThread* New()
-	{
-		// Performance is very sensitive to how this is aligned.
-		// This value likely needs to be tuned for different hardware/platforms.
-		constexpr SIZE_T ThreadAlignment = 2048;
-
-		return new(Allocator.Malloc(sizeof(FThread), ThreadAlignment)) FThread;
-	}
-
-private:
 	FThread() = default;
 	~FThread() = default;
 
 	FThread(const FThread&) = delete;
 	FThread& operator=(const FThread&) = delete;
-
-	static TObjectAllocator<FThread> Allocator;
 };
-
-TObjectAllocator<FThread> FThread::Allocator;
 
 class FThreadLocalData
 {
@@ -108,8 +57,6 @@ public:
 
 	static TRefCountPtr<FThread> Get()
 	{
-        // This static will appear as memory leaks when comparing AnsiMalloc and AnsiFree
-        // But since this only grows as new threads created, it won't grow indefinitely
 		static thread_local FThreadLocalData ThreadLocalData;
 		FThreadLocalData& LocalThreadLocalData = ThreadLocalData;
 		if (LIKELY(LocalThreadLocalData.Thread))
@@ -118,9 +65,9 @@ public:
 		}
 		if (LocalThreadLocalData.bDestroyed)
 		{
-			return FThread::New();
+			return new FThread;
 		}
-		LocalThreadLocalData.Thread = FThread::New();
+		LocalThreadLocalData.Thread = new FThread;
 		return LocalThreadLocalData.Thread;
 	}
 
@@ -158,17 +105,6 @@ enum class EQueueAction
 class alignas(PLATFORM_CACHE_LINE_SIZE) FBucket final
 {
 public:
-	static FBucket* Create()
-	{
-		return new(Allocator.Malloc()) FBucket;
-	}
-
-	static void Destroy(FBucket* Bucket)
-	{
-		Bucket->~FBucket();
-		Allocator.Free(Bucket);
-	}
-
 	[[nodiscard]] inline TDynamicUniqueLock<FWordMutex> LockDynamic() { return TDynamicUniqueLock(Mutex); }
 
 	inline void Lock() { Mutex.Lock(); }
@@ -190,21 +126,17 @@ public:
 	template <typename VisitorType>
 	void DequeueIf(VisitorType&& Visitor);
 
-private:
 	FBucket() = default;
 	~FBucket() = default;
 
+private:
 	FBucket(const FBucket&) = delete;
 	FBucket& operator=(const FBucket&) = delete;
 
 	FWordMutex Mutex;
 	FThread* Head = nullptr;
 	FThread* Tail = nullptr;
-
-	static TObjectAllocator<FBucket> Allocator;
 };
-
-TObjectAllocator<FBucket> FBucket::Allocator;
 
 void FBucket::Enqueue(FThread* Thread)
 {
@@ -308,7 +240,7 @@ private:
 	static void Destroy(FTable& Table);
 
 	/** Try to lock the whole table by locking every one of its buckets. */
-	static bool TryLock(FTable& Table, TArray<FBucket*, FAnsiAllocator>& OutBuckets);
+	static bool TryLock(FTable& Table, TArray<FBucket*>& OutBuckets);
 	/** Unlock an array of buckets that was filled by TryLock. */
 	static void Unlock(TConstArrayView<FBucket*> LockedBuckets);
 
@@ -340,7 +272,7 @@ FBucket& FTable::FindOrCreateBucket(const void* Address, TDynamicUniqueLock<FWor
 	{
 		FTable& Table = CreateOrGet();
 		const uint32 Index = Hash % Table.BucketCount;
-		FBucket& Bucket = Table.FindOrCreateBucket(Index, [] { return FBucket::Create(); });
+		FBucket& Bucket = Table.FindOrCreateBucket(Index, [] { return new FBucket; });
 		OutLock = Bucket.LockDynamic();
 
 		if (LIKELY(&Table == GlobalTable.load(std::memory_order_acquire)))
@@ -394,7 +326,7 @@ FBucket& FTable::FindOrCreateBucket(uint32 Index, AllocatorType&& BucketAllocato
 		}
 		else
 		{
-			FBucket::Destroy(NewBucket);
+			delete NewBucket;
 		}
 		checkSlow(Bucket);
 	}
@@ -426,7 +358,7 @@ FTable& FTable::CreateOrGet()
 FTable& FTable::Create(const uint32 Size)
 {
 	const SIZE_T MemorySize = sizeof(FTable) + sizeof(FBucket*) * SIZE_T(Size);
-	void* const Memory = AnsiMalloc(MemorySize, alignof(FTable));
+	void* const Memory = FMemory::Malloc(MemorySize, alignof(FTable));
 	FMemory::Memzero(Memory, MemorySize);
 	FTable& Table = *new(Memory) FTable;
 	Table.BucketCount = Size;
@@ -436,13 +368,13 @@ FTable& FTable::Create(const uint32 Size)
 void FTable::Destroy(FTable& Table)
 {
 	Table.~FTable();
-	AnsiFree(&Table);
+	FMemory::Free(&Table);
 }
 
 void FTable::Reserve(const uint32 ThreadCount)
 {
 	const uint32 TargetBucketCount = FMath::RoundUpToPowerOfTwo(ThreadCount);
-	TArray<FBucket*, FAnsiAllocator> ExistingBuckets;
+	TArray<FBucket*> ExistingBuckets;
 
 	for (;;)
 	{
@@ -462,7 +394,7 @@ void FTable::Reserve(const uint32 ThreadCount)
 
 		// Gather waiting threads to be redistributed into the buckets of the new table.
 		// Threads with the same address remain in the same relative order as they were queued.
-		TArray<FThread*, FAnsiAllocator> Threads;
+		TArray<FThread*> Threads;
 		for (FBucket* Bucket : ExistingBuckets)
 		{
 			while (FThread* Thread = Bucket->Dequeue())
@@ -474,16 +406,16 @@ void FTable::Reserve(const uint32 ThreadCount)
 		FTable& NewTable = Create(TargetBucketCount);
 
 		// Reuse existing now-empty buckets when populating the new table.
-		TArray<FBucket*, FAnsiAllocator> AvailableBuckets = ExistingBuckets;
+		TArray<FBucket*> AvailableBuckets = ExistingBuckets;
 		const auto AllocateBucket = [&AvailableBuckets]() -> FBucket*
 		{
-			return !AvailableBuckets.IsEmpty() ? AvailableBuckets.Pop(EAllowShrinking::No) : FBucket::Create();
+			return !AvailableBuckets.IsEmpty() ? AvailableBuckets.Pop(EAllowShrinking::No) : new FBucket;
 		};
 
 		// Add waiting threads to the new table.
 		for (FThread* Thread : Threads)
 		{
-			const uint32 Hash = HashAddress(Thread->WaitAddress);
+			const uint32 Hash = HashAddress(Thread->WaitAddress.load(std::memory_order_relaxed));
 			const uint32 Index = Hash % NewTable.BucketCount;
 			FBucket& Bucket = NewTable.FindOrCreateBucket(Index, AllocateBucket);
 			Bucket.Enqueue(Thread);
@@ -506,14 +438,14 @@ void FTable::Reserve(const uint32 ThreadCount)
 	}
 }
 
-bool FTable::TryLock(FTable& Table, TArray<FBucket*, FAnsiAllocator>& OutBuckets)
+bool FTable::TryLock(FTable& Table, TArray<FBucket*>& OutBuckets)
 {
 	OutBuckets.Reset(Table.BucketCount);
 
 	// Gather buckets from the table, creating them as needed because the lock is on the bucket.
 	for (uint32 Index = 0; Index < Table.BucketCount; ++Index)
 	{
-		OutBuckets.Add(&Table.FindOrCreateBucket(Index, [] { return FBucket::Create(); }));
+		OutBuckets.Add(&Table.FindOrCreateBucket(Index, [] { return new FBucket; }));
 	}
 
 	// Lock the buckets in order by address to ensure consistent ordering regardless of the table being locked.
@@ -578,6 +510,7 @@ FWaitState WaitFor(const void* Address, const TFunctionRef<bool()>& CanWait, con
 	return WaitUntil(Address, CanWait, BeforeWait, FMonotonicTimePoint::Now() + WaitTime);
 }
 
+UE_AUTORTFM_NOAUTORTFM
 FWaitState WaitUntil(const void* Address, const TFunctionRef<bool()>& CanWait, const TFunctionRef<void()>& BeforeWait, FMonotonicTimePoint WaitTime)
 {
 	using namespace Private;
@@ -586,7 +519,7 @@ FWaitState WaitUntil(const void* Address, const TFunctionRef<bool()>& CanWait, c
 
 	TRefCountPtr<FThread> Self = FThreadLocalData::Get();
 
-	checkfSlow(!Self->WaitAddress, TEXT("WaitAddress must be null. This can happen if Wait is called by BeforeWait."));
+	checkfSlow(!Self->WaitAddress.load(std::memory_order_relaxed), TEXT("WaitAddress must be null. This can happen if Wait is called by BeforeWait."));
 	checkfSlow(Self->WakeToken == 0, TEXT("WakeToken must be 0. This is an error in ParkingLot."));
 
 	FWaitState State;
@@ -600,7 +533,7 @@ FWaitState WaitUntil(const void* Address, const TFunctionRef<bool()>& CanWait, c
 		{
 			return State;
 		}
-		Self->WaitAddress = Address;
+		Self->WaitAddress.store(Address, std::memory_order_relaxed);
 		Self->Event.Reset();
 		Bucket.Enqueue(&*Self);
 	}
@@ -612,7 +545,7 @@ FWaitState WaitUntil(const void* Address, const TFunctionRef<bool()>& CanWait, c
 	Self->Event.WaitUntil(WaitTime);
 
 	// WaitAddress is reset when the thread is dequeued.
-	if (!Self->WaitAddress)
+	if (!Self->WaitAddress.load(std::memory_order_relaxed))
 	{
 		State.bDidWake = true;
 		State.WakeToken = Self->WakeToken;
@@ -630,7 +563,7 @@ FWaitState WaitUntil(const void* Address, const TFunctionRef<bool()>& CanWait, c
 			if (Thread == Self)
 			{
 				bDequeued = true;
-				Thread->WaitAddress = nullptr;
+				Thread->WaitAddress.store(nullptr, std::memory_order_relaxed);
 				return EQueueAction::RemoveAndStop;
 			}
 			return EQueueAction::Continue;
@@ -650,6 +583,7 @@ FWaitState WaitUntil(const void* Address, const TFunctionRef<bool()>& CanWait, c
 	return State;
 }
 
+UE_AUTORTFM_NOAUTORTFM
 void WakeOne(const void* Address, const TFunctionRef<uint64(FWakeState)>& OnWakeState)
 {
 	using namespace Private;
@@ -662,7 +596,7 @@ void WakeOne(const void* Address, const TFunctionRef<uint64(FWakeState)>& OnWake
 		FBucket& Bucket = FTable::FindOrCreateBucket(Address, BucketLock);
 		Bucket.DequeueIf([Address, &WakeThread](FThread* Thread)
 		{
-			if (Thread->WaitAddress == Address)
+			if (Thread->WaitAddress.load(std::memory_order_relaxed) == Address)
 			{
 				WakeThread = Thread;
 				return EQueueAction::RemoveAndStop;
@@ -677,9 +611,9 @@ void WakeOne(const void* Address, const TFunctionRef<uint64(FWakeState)>& OnWake
 
 	if (WakeThread)
 	{
-		checkSlow(WakeThread->WaitAddress == Address);
+		checkSlow(WakeThread->WaitAddress.load(std::memory_order_relaxed) == Address);
 		WakeThread->WakeToken = WakeToken;
-		WakeThread->WaitAddress = nullptr;
+		WakeThread->WaitAddress.store(nullptr, std::memory_order_relaxed);
 		WakeThread->Event.Notify();
 	}
 }
@@ -700,17 +634,18 @@ FWakeState WakeOne(const void* Address)
 	return OutState;
 }
 
+UE_AUTORTFM_NOAUTORTFM
 uint32 WakeMultiple(const void* const Address, const uint32 WakeCount)
 {
 	using namespace Private;
 
-	TArray<TRefCountPtr<FThread>, TInlineAllocator<128, FAnsiAllocator>> WakeThreads;
+	TArray<TRefCountPtr<FThread>, TInlineAllocator<128>> WakeThreads;
 
 	if (TDynamicUniqueLock<FWordMutex> BucketLock; FBucket* Bucket = FTable::FindBucket(Address, BucketLock))
 	{
 		Bucket->DequeueIf([Address, &WakeThreads, WakeCount](FThread* Thread)
 		{
-			if (Thread->WaitAddress == Address)
+			if (Thread->WaitAddress.load(std::memory_order_relaxed) == Address)
 			{
 				const uint32 Count = uint32(WakeThreads.Add(Thread) + 1);
 				return Count == WakeCount ? EQueueAction::RemoveAndStop : EQueueAction::RemoveAndContinue;
@@ -721,17 +656,17 @@ uint32 WakeMultiple(const void* const Address, const uint32 WakeCount)
 
 	for (FThread* WakeThread : WakeThreads)
 	{
-		checkSlow(WakeThread->WaitAddress == Address);
-		WakeThread->WaitAddress = nullptr;
+		checkSlow(WakeThread->WaitAddress.load(std::memory_order_relaxed) == Address);
+		WakeThread->WaitAddress.store(nullptr, std::memory_order_relaxed);
 		WakeThread->Event.Notify();
 	}
 
 	return uint32(WakeThreads.Num());
 }
 
-void WakeAll(const void* Address)
+uint32 WakeAll(const void* Address)
 {
-	WakeMultiple(Address, MAX_uint32);
+	return WakeMultiple(Address, MAX_uint32);
 }
 
 } // UE::ParkingLot

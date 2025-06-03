@@ -1,17 +1,13 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Processors/MassEnvQueryGeneratorProcessor_MassEntityHandles.h"
-
 #include "MassExecutionContext.h"
 #include "MassCommonFragments.h"
 #include "MassObserverRegistry.h"
-
 #include "MassEQSUtils.h"
 #include "MassEQSSubsystem.h"
-
-#include "EnvironmentQuery/EnvQueryTypes.h"
-#include "Items/EnvQueryItemType_MassEntityHandle.h"
 #include "Generators/MassEnvQueryGenerator_MassEntityHandles.h"
+
 
 UMassEnvQueryGeneratorProcessor_MassEntityHandles::UMassEnvQueryGeneratorProcessor_MassEntityHandles()
 	: EntityQuery(*this)
@@ -19,7 +15,7 @@ UMassEnvQueryGeneratorProcessor_MassEntityHandles::UMassEnvQueryGeneratorProcess
 	CorrespondingRequestClass = UMassEnvQueryGenerator_MassEntityHandles::StaticClass();
 }
 
-void UMassEnvQueryGeneratorProcessor_MassEntityHandles::ConfigureQueries()
+void UMassEnvQueryGeneratorProcessor_MassEntityHandles::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	EntityQuery.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly);
 	ProcessorRequirements.AddSubsystemRequirement<UMassEQSSubsystem>(EMassFragmentAccess::ReadWrite);
@@ -47,27 +43,25 @@ void UMassEnvQueryGeneratorProcessor_MassEntityHandles::Execute(FMassEntityManag
 	TArray<FMassEnvQueryEntityInfo> Items = {};
 	if (SearchRadius <= 0)
 	{
-		EntityQuery.ForEachEntityChunk(EntityManager, Context, [&GeneratorData, &Items, &SearchRadius, &ContextPositions](FMassExecutionContext& ChunkContext)
+		EntityQuery.ForEachEntityChunk(Context, [&GeneratorData, &Items, &SearchRadius, &ContextPositions](FMassExecutionContext& ChunkContext)
 		{
 			const TConstArrayView<FTransformFragment> TransformFragmentList = ChunkContext.GetFragmentView<FTransformFragment>();
-			const int32 NumEntities = ChunkContext.GetNumEntities();
-			for (int32 EntityIndex = 0; EntityIndex < NumEntities; ++EntityIndex)
+			for (FMassExecutionContext::FEntityIterator EntityIt = ChunkContext.CreateEntityIterator(); EntityIt; ++EntityIt)
 			{
-				FMassEntityHandle EntityHandle = ChunkContext.GetEntity(EntityIndex);
-				Items.Emplace(EntityHandle.Index, EntityHandle.SerialNumber, TransformFragmentList[EntityIndex].GetTransform());
+				FMassEntityHandle EntityHandle = ChunkContext.GetEntity(EntityIt);
+				Items.Emplace(EntityHandle.Index, EntityHandle.SerialNumber, TransformFragmentList[EntityIt].GetTransform());
 			}
 		});
 	}
 	else
 	{
 		FVector::FReal SearchRadiusSqr = FMath::Square(SearchRadius);
-		EntityQuery.ForEachEntityChunk(EntityManager, Context, [&GeneratorData, &Items, &SearchRadiusSqr, &ContextPositions](FMassExecutionContext& ChunkContext)
+		EntityQuery.ForEachEntityChunk(Context, [&GeneratorData, &Items, &SearchRadiusSqr, &ContextPositions](FMassExecutionContext& ChunkContext)
 		{
 			const TConstArrayView<FTransformFragment> TransformFragmentList = ChunkContext.GetFragmentView<FTransformFragment>();
-			const int32 NumEntities = ChunkContext.GetNumEntities();
-			for (int32 EntityIndex = 0; EntityIndex < NumEntities; ++EntityIndex)
+			for (FMassExecutionContext::FEntityIterator EntityIt = ChunkContext.CreateEntityIterator(); EntityIt; ++EntityIt)
 			{
-				const FTransformFragment& TransformFragment = TransformFragmentList[EntityIndex];
+				const FTransformFragment& TransformFragment = TransformFragmentList[EntityIt];
 				const FVector& EntityPosition = TransformFragment.GetTransform().GetTranslation();
 				for (const FVector& ContextPosition : ContextPositions)
 				{
@@ -75,8 +69,8 @@ void UMassEnvQueryGeneratorProcessor_MassEntityHandles::Execute(FMassEntityManag
 
 					if (ContextDistanceToEntitySqr <= SearchRadiusSqr)
 					{
-						FMassEntityHandle EntityHandle = ChunkContext.GetEntity(EntityIndex);
-						Items.Emplace(EntityHandle.Index, EntityHandle.SerialNumber, TransformFragmentList[EntityIndex].GetTransform());
+						FMassEntityHandle EntityHandle = ChunkContext.GetEntity(EntityIt);
+						Items.Emplace(EntityHandle.Index, EntityHandle.SerialNumber, TransformFragmentList[EntityIt].GetTransform());
 						break;
 					}
 				}

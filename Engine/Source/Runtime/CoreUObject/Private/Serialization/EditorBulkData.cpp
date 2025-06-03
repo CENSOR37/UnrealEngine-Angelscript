@@ -95,7 +95,7 @@ static bool ShouldSaveToPackageSidecar()
 }
 
 /** 
- * Returns true if the project wants to log if an editor bulkdata is cooked or uncooked annd returns
+ * Returns true if the project wants to log if an editor bulkdata is cooked or uncooked and returns
  * false if the project does not care. The engine ini file defaults to false 
  */
 static bool ShouldLogCookedStatus()
@@ -140,7 +140,7 @@ static void LogPackageOpenFailureMessage(const FPackagePath& PackagePath, EPacka
 	if (SystemError != 0)
 	{
 		TCHAR SystemErrorMsg[2048] = { 0 };
-		FPlatformMisc::GetSystemErrorMessage(SystemErrorMsg, sizeof(SystemErrorMsg), SystemError);
+		FPlatformMisc::GetSystemErrorMessage(SystemErrorMsg, UE_ARRAY_COUNT(SystemErrorMsg), SystemError);
 		UE_LOG(LogSerialization, Error, TEXT("Could not open the file '%s' for reading due to system error: '%s' (%d))"), *PackagePath.GetLocalFullPath(PackageSegment), SystemErrorMsg, SystemError);
 	}
 	else
@@ -239,10 +239,17 @@ FString GetDebugNameFromOwner(UObject* Owner)
  * be added to themselves. The duplication will load the editor bulkdata to a transient package before
  * it is re-parented.
  */
-bool ShouldGenerateNewIdentifier(FLinkerLoad* LinkerLoad, UObject* Owner)
+bool ShouldGenerateNewIdentifier(FArchive& Ar, UObject* Owner)
 {
 	UPackage* Package = Owner != nullptr ? Owner->GetPackage() : nullptr;
 	if (Package != nullptr && Package->HasAnyFlags(RF_Transient))
+	{
+		return true;
+	}
+
+	const FLinkerLoad* LinkerLoad = Cast<FLinkerLoad>(Ar.GetLinker());
+
+	if (Ar.HasAllPortFlags(PPF_Duplicate) || (LinkerLoad && LinkerLoad->GetInstancingContext().IsInstanced()))
 	{
 		return true;
 	}
@@ -463,6 +470,9 @@ FEditorBulkData::~FEditorBulkData()
 		AttachedAr = nullptr;
 	}
 
+	// If we have registered with the BulkData registry, keep our ownership of our guid registered,
+	// and possibly loadable from our on-disk location, but let the BulkDataRegistry know that we
+	// no longer have an in-memory copy of the data.
 	OnExitMemory();
 }
 
@@ -665,7 +675,6 @@ void FEditorBulkData::OnExitMemory()
 	{
 		check(!EnumHasAnyFlags(Flags, EFlags::IsTornOff));
 		IBulkDataRegistry::Get().OnExitMemory(*this);
-		EnumRemoveFlags(Flags, EFlags::HasRegistered);
 	}
 #endif
 }
@@ -1154,19 +1163,9 @@ void FEditorBulkData::Serialize(FArchive& Ar, UObject* Owner, bool bAllowRegiste
 		}
 		else if (Ar.IsLoading())
 		{
-			if (BulkDataId.IsValid())
+			if (BulkDataId.IsValid() && ShouldGenerateNewIdentifier(Ar, Owner))
 			{
-				FLinkerLoad* LinkerLoad = Cast<FLinkerLoad>(Ar.GetLinker());
-
-				if (ShouldGenerateNewIdentifier(LinkerLoad, Owner))
-				{
-					BulkDataId = FGuid::NewGuid();
-				}
-				else if (Ar.HasAllPortFlags(PPF_Duplicate) || (LinkerLoad && LinkerLoad->GetInstancingContext().IsInstanced()))
-				{
-					// When duplicating BulkDatas we need to create a new BulkDataId to respect the uniqueness contract
-					BulkDataId = CreateUniqueGuid(BulkDataId, Owner, TEXT("PPF_Duplicate serialization"));
-				}
+				BulkDataId = FGuid::NewGuid();
 			}
 
 			OffsetInFile = INDEX_NONE;
@@ -1788,7 +1787,7 @@ void FEditorBulkData::DetachFromDisk(FArchive* Ar, bool bEnsurePayloadIsLoaded)
 			else
 			{
 				// The package is unloading; we should instruct the bulkdataregistry to keep our old packagepath information,
-				// but will drop our is-registered flag
+				// but let it know that we no longer have an in-memory copy of the data.
 				OnExitMemory();
 			}
 		}

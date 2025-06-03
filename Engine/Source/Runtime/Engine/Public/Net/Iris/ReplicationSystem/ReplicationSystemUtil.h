@@ -12,14 +12,16 @@
 
 class AActor;
 class UActorComponent;
-struct FActorReplicationParams;
+class UEngine;
 class UEngineReplicationBridge;
 class UObject;
-class FRepChangedPropertyTracker;
 class UReplicationSystem;
 class UWorld;
 class UNetConnection;
 class UNetDriver;
+class FRepChangedPropertyTracker;
+
+struct FActorReplicationParams;
 
 namespace UE::Net
 {
@@ -32,26 +34,32 @@ namespace UE::Net
 // Helper methods to interact with ReplicationSystem from engine code
 struct FReplicationSystemUtil
 {
+	/** Call a function on all ReplicationSystems of a specific world. */
+	ENGINE_API static void ForEachReplicationSystem(const UEngine* Engine, const UWorld* World, TFunctionRef<void(UReplicationSystem*)> Function);
+
+	/** Call a function on all existing ReplicationSystems. This could include systems from other clients (e.g. PIE worlds) */
+	ENGINE_API static void ForEachReplicationSystem(TFunctionRef<void(UReplicationSystem*)> Function);
+
 	/** Returns the UReplicationSystem for the main NetDriver assigned to the Actor. Note that an Actor may be replicated by multiple ReplicationSystems. May return null. */
 	ENGINE_API static UReplicationSystem* GetReplicationSystem(const AActor* Actor);
 
 	/** Returns the UReplicationSystem for a specific NetDriver. May return null. */
 	ENGINE_API static UReplicationSystem* GetReplicationSystem(const UNetDriver* NetDriver);
 
-	/** Returns the UEngineReplicationBridge of the UReplicationSystem belogning to the main NetDriver assigned to the Actor. May return null. */
+	/** Returns the UReplicationSystem for the main NetDriver of this World. May return null. */
+	ENGINE_API static UReplicationSystem* GetReplicationSystem(const UWorld* World);
+
+	/** Returns the UEngineReplicationBridge of the UReplicationSystem belonging to the main NetDriver assigned to the Actor. May return null. */
 	ENGINE_API static UEngineReplicationBridge* GetActorReplicationBridge(const AActor* Actor);
 
 	/** Returns the UReplicationSystem of the UNetDriver the UNetConnection belongs to. */
 	ENGINE_API static UEngineReplicationBridge* GetActorReplicationBridge(const UNetConnection* NetConnection);
 
-	/** Returns the NetHandle for the actor. The returned handle may be invalid. */
-	ENGINE_API static FNetHandle GetNetHandle(const AActor* Actor);
+	/** Returns the UEngineReplicationBridge of the UReplicationSystem belonging to the main NetDriver of this World. May return null. */
+	ENGINE_API static UEngineReplicationBridge* GetEngineReplicationBridge(const UWorld* World);
 
-	/** Returns the NetHandle for an actor component. The returned handle may be invalid. */
-	ENGINE_API static FNetHandle GetNetHandle(const UActorComponent* SubObject);
-
-	/** Returns the NetHandle for an object. The returned handle may be invalid. */
-	ENGINE_API static FNetHandle GetNetHandle(const UObject* Object);
+		/** Returns the NetHandle for any replicated object. The returned handle may be invalid. */
+	ENGINE_API static FNetHandle GetNetHandle(const UObject* ReplicatedObject);
 
 	/** Begins replication of an actor and all of its registered subobjects. If any ReplicationSystem wants to replicate the actor a NetHandle will be created. */
 	ENGINE_API static void BeginReplication(AActor* Actor, const FActorReplicationParams& Params);
@@ -82,13 +90,20 @@ struct FReplicationSystemUtil
 
 	/** Stop replicating an ActorComponent and its associated SubObjects. */
 	ENGINE_API static void EndReplicationForActorComponentSubObject(UActorComponent* ActorComponent, UObject* SubObject);
+
+	/** 
+	 * Set subobject NetCondition for a subobject, the conditions is used to determine if the SubObject should be replicated or not.
+	 * @note: As the filtering is done at the serialization level it is typically more efficient to use a separate object for connection 
+	 * specific data as filtering can be done at a higher level.
+	 */
+	ENGINE_API static void SetNetConditionForActorSubObject(const AActor* Actor, UObject* SubObject, ELifetimeCondition NetCondition);
 	
 	/** 
 	 * Set subobject NetCondition for a subobject, the conditions is used to determine if the SubObject should be replicated or not.
 	 * @note: As the filtering is done at the serialization level it is typically more efficient to use a separate object for connection 
 	 * specific data as filtering can be done at a higher level.
 	 */
-	ENGINE_API static void SetActorComponentNetCondition(const UActorComponent* SubObject, ELifetimeCondition Condition);
+	ENGINE_API static void SetNetConditionForActorComponent(const UActorComponent* SubObject, ELifetimeCondition Condition);
 
 	/** Update group memberships used by COND_Group sub object filtering for the specified SubObject */
 	ENGINE_API static void UpdateSubObjectGroupMemberships(const UObject* SubObject, const UWorld* World);
@@ -111,8 +126,8 @@ struct FReplicationSystemUtil
 	/** Remove dependent actor from parent. The dependent actor will function as a standard standalone replicated actor. */
 	ENGINE_API static void RemoveDependentActor(const AActor* Parent, AActor* Child);
 
-	/** Begin replication for all networked actors in the world. */
-	ENGINE_API static void BeginReplicationForActorsInWorld(UWorld* World);
+	/** Begin replication for all networked actors that belong to a specific driver in the world. */
+	ENGINE_API static void BeginReplicationForActorsInWorldForNetDriver(UWorld* World, UNetDriver* NetDriver);
 
 	/** Notify the ReplicationSystem of a dormancy change. */
 	ENGINE_API static void NotifyActorDormancyChange(UReplicationSystem* ReplicationSystem, AActor* Actor, ENetDormancy OldDormancyState);
@@ -129,11 +144,11 @@ struct FReplicationSystemUtil
 	 */
 	ENGINE_API static void SetStaticPriority(const AActor* Actor, float Priority);
 
-	/** Set the squared cull distance for an actor. This will cause affected code to ignore the NetCullDistanceSquared property. */
-	ENGINE_API static void SetCullDistanceSqrOverride(const AActor* Actor, float CullDistSqr);
+	/** Set the cull distance for an actor. This will cause affected code to ignore the NetCullDistanceSquared property. */
+	ENGINE_API static void SetCullDistanceOverride(const AActor* Actor, float CullDistSqr);
 
-	/** Clears any previously set squared cull distance for an actor. This will cause affected code to respect the NetCullDistanceSquared property. */
-	ENGINE_API static void ClearCullDistanceSqrOverride(const AActor* Actor);
+	/** Clears any previously set cull distance override for an actor. This will cause affected code to respect the NetCullDistanceSquared property. */
+	ENGINE_API static void ClearCullDistanceOverride(const AActor* Actor);
 
 	/** Set the poll frequency for an object and its subobjects. */
 	ENGINE_API static void SetPollFrequency(const UObject* Object, float PollFrequency);

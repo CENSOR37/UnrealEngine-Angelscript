@@ -4,10 +4,13 @@
 
 #include "Dataflow/DataflowNode.h"
 #include "Dataflow/DataflowCoreNodes.h"
+#include "Dataflow/DataflowImageNodes.h"
 #include "Dataflow/DataflowMathNodes.h"
 #include "Dataflow/DataflowVectorNodes.h"
+#include "Dataflow/DataflowConvertNodes.h"
 #include "Misc/MessageDialog.h"
 #include "Logging/LogMacros.h"
+#include "Dataflow/DataflowCoreNodeAndPinTypeColors.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogDataflowFactory, Warning, All);
 
@@ -17,9 +20,16 @@ namespace UE::Dataflow
 
 	void FNodeFactory::RegisterDefaultNodes()
 	{
+		// anytypes need to be at the top as the connection registration in the nodes are using it
+		UE::Dataflow::RegisterAnyTypes();
+
+		UE::Dataflow::RegisterDataflowCoreColors();
+
 		RegisterCoreNodes();
 		RegisterDataflowMathNodes();
 		RegisterDataflowVectorNodes();
+		RegisterDataflowImageNodes();
+		RegisterDataflowConvertNodes();
 	}
 
 	TSharedPtr<FDataflowNode> FNodeFactory::NewNodeFromRegisteredType(FGraph& Graph, const FNewNodeParameters& Param)
@@ -52,9 +62,8 @@ namespace UE::Dataflow
 		// gets modified to NewDisplayName = DisplayName + _v<VERSION>
 		// 
 		// Update DisplayName with version from TypeName
-		FString NewDisplayNameString = Parameters.DisplayName.ToString() + "_" + Parameters.NodeVersion.ToString();
-
-		FFactoryParameters NewParameters(Parameters.TypeName, FName(*NewDisplayNameString), Parameters.Category, Parameters.Tags, Parameters.ToolTip, Parameters.bIsDeprecated, Parameters.bIsExperimental, Parameters.NodeVersion);
+		FFactoryParameters NewParameters{ Parameters };
+		NewParameters.DisplayName = FName(Parameters.DisplayName.ToString() + "_" + Parameters.NodeVersion.ToString());
 
 		if (ClassMap.Contains(NewParameters.TypeName))
 		{
@@ -93,6 +102,29 @@ namespace UE::Dataflow
 			const FName TypeNameNoVersion = GetTypeNameNoVersion(NewParameters.TypeName);
 			VersionMap.FindOrAdd(TypeNameNoVersion).AddUnique(NewParameters.TypeName);
 		}
+	}
+
+	void FNodeFactory::RegisterGetterNodeForAssetType(FName AssetTypeName, FName NodeTypeName)
+	{
+		if (ensure(!GetterNodesByAssetType.Contains(AssetTypeName)))
+		{
+			GetterNodesByAssetType.Emplace(AssetTypeName, NodeTypeName);
+		}
+
+	}
+
+	FName FNodeFactory::GetGetterNodeFromAssetClass(const UClass& AssetClass) const
+	{
+		if (const FName* GetterNodeTypeName = GetterNodesByAssetType.Find(AssetClass.GetFName()))
+		{
+			return *GetterNodeTypeName;
+		}
+		// serach for compatible types up in the class hierarchy
+		if (const UClass* AssetParentClass = AssetClass.GetSuperClass())
+		{
+			return GetGetterNodeFromAssetClass(*AssetParentClass);
+		}
+		return {};
 	}
 
 	FName FNodeFactory::GetVersionFromTypeName(const FName& TypeName)
@@ -333,13 +365,6 @@ namespace UE::Dataflow
 				// Do not display version in DisplayName
 				//
 				ParametersArray[0].DisplayName = GetDisplayNameNoVersion(ParametersArray[0].DisplayName);
-				
-				if (ParametersArray[0].bIsExperimental)
-				{
-					FString NewDisplayName = ParametersArray[0].DisplayName.ToString() + " (Experimental)";
-					ParametersArray[0].DisplayName = FName(*NewDisplayName);
-				}
-
 				RetVal.Add(ParametersArray[0]);
 			}
 			else if (ParametersArray.Num() > 1)
@@ -347,18 +372,13 @@ namespace UE::Dataflow
 				// 
 				// There are multiple versions of the node
 				// DisplayName: DisplayName (v2)
-				//
+				// TODO: Should this be removed? 
+				//       Adding (v2) to the name instead of the menu text could cause mismatched name issues.
+				//       Previous versions should already be deprecated anyway (which seems to be the standard practice).
 				for (FFactoryParameters& FactoryParameters : ParametersArray)
 				{
-					FString NewDisplayName = GetDisplayNameNoVersion(FactoryParameters.DisplayName).ToString() + " (v" + FString::FromInt(GetNumVersionFromVersion(FactoryParameters.NodeVersion)) + ")";
+					const FString NewDisplayName = GetDisplayNameNoVersion(FactoryParameters.DisplayName).ToString() + " (v" + FString::FromInt(GetNumVersionFromVersion(FactoryParameters.NodeVersion)) + ")";
 					FactoryParameters.DisplayName = FName(*NewDisplayName);
-
-					if (FactoryParameters.bIsExperimental)
-					{
-						NewDisplayName = FactoryParameters.DisplayName.ToString() + " (Experimental)";
-						FactoryParameters.DisplayName = FName(*NewDisplayName);
-					}
-
 					RetVal.Add(FactoryParameters);
 				}
 			}

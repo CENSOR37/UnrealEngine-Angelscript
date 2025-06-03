@@ -21,6 +21,7 @@
 #include "Modules/ModuleManager.h"
 #include "MessageLogModule.h"
 #include "Logging/MessageLog.h"
+#include "Graph/MovieGraphBlueprintLibrary.h"
 #include "Graph/MovieGraphPipeline.h"
 #include "Graph/Nodes/MovieGraphGlobalGameOverrides.h"
 #include "LevelSequence.h"
@@ -72,6 +73,7 @@ UMoviePipelinePIEExecutor::UMoviePipelinePIEExecutor()
 	, RemainingInitializationFrames(-1)
 	, bPreviousUseFixedTimeStep(false)
 	, PreviousFixedTimeStepDelta(1 / 30.0)
+	, bAllowUnsavedLevels(false)
 {
 	if (!IsTemplate() && FSlateApplication::IsInitialized())
 	{
@@ -80,6 +82,13 @@ UMoviePipelinePIEExecutor::UMoviePipelinePIEExecutor()
 			SetIsRenderingOffscreen(true);
 		}
 	}
+}
+
+void UMoviePipelinePIEExecutor::SetAllowUsingUnsavedLevels(const bool bShouldAllow)
+{
+	UE_LOG(LogMovieRenderPipeline, Log, TEXT("Updating the PIE Executor to allow using unsaved levels."));
+	
+	bAllowUnsavedLevels = bShouldAllow;
 }
 
 void UMoviePipelinePIEExecutor::Start(const UMoviePipelineExecutorJob* InJob)
@@ -103,8 +112,9 @@ void UMoviePipelinePIEExecutor::Start(const UMoviePipelineExecutorJob* InJob)
 	// Check for unsaved maps. It's pretty rare that someone actually wants to execute on an unsaved map,
 	// and it catches the much more common case of adding the job to an unsaved map and then trying to render
 	// from a newly loaded map, PIE startup will fail because the map is no longer valid.
+	// Note that opting-in to allowing unsaved levels is permitted (Quick Render is a good example of when this is OK).
 	const bool bAllMapsValid = UMoviePipelineEditorBlueprintLibrary::IsMapValidForRemoteRender(Queue->GetJobs());
-	if (!bAllMapsValid)
+	if (!bAllMapsValid && !bAllowUnsavedLevels)
 	{
 		if(!IsRenderingOffscreen())
 		{
@@ -121,12 +131,33 @@ void UMoviePipelinePIEExecutor::Start(const UMoviePipelineExecutorJob* InJob)
 
 	FVector2D WindowSize = FVector2D(1280, 720);
 
+	// Allow creating the PIE window at the size of the output to work around UMG scaling bugs when the main viewport is one resolution and then we re-render it at another.
 	const UMoviePipelinePIEExecutorSettings* ExecutorSettings = GetDefault<UMoviePipelinePIEExecutorSettings>();
 	if (ExecutorSettings->bResizePIEWindowToOutputResolution)
 	{
-		// Allow creating the PIE window at the size of the output to work around UMG scaling bugs when the main viewport is one resolution and then we re-render it at another.
-		UMoviePipelineOutputSetting* OutputSetting = Cast<UMoviePipelineOutputSetting>(InJob->GetConfiguration()->FindOrAddSettingByClass(UMoviePipelineOutputSetting::StaticClass()));
-		WindowSize = FVector2D(OutputSetting->OutputResolution.X, OutputSetting->OutputResolution.Y);
+		UMovieGraphConfig* GraphConfig = InJob->GetGraphPreset();
+		if (InJob->IsUsingGraphConfiguration() && GraphConfig)
+		{
+			// Like the GameMode below, this isn't a perfect evaluation, and is further complicated by things like Adapt Output Resolution and Overscan
+			// but it should work in the basic case.
+			FMovieGraphTraversalContext TraversalContext;
+			TraversalContext.Job = const_cast<UMoviePipelineExecutorJob*>(InJob);
+
+			FString OutTraversalError;
+			if (UMovieGraphEvaluatedConfig* EvaluatedGraph = GraphConfig->CreateFlattenedGraph(TraversalContext, OutTraversalError))
+			{
+				WindowSize = UMovieGraphBlueprintLibrary::GetOverscannedResolution(EvaluatedGraph);
+			}
+			else
+			{
+				UE_LOG(LogMovieRenderPipeline, Warning, TEXT("Failed to evaluate graph to determine output resolution. Traversal error: %s"), *OutTraversalError);
+			}
+		}
+		else
+		{
+			UMoviePipelineOutputSetting* OutputSetting = Cast<UMoviePipelineOutputSetting>(InJob->GetConfiguration()->FindOrAddSettingByClass(UMoviePipelineOutputSetting::StaticClass()));
+			WindowSize = FVector2D(OutputSetting->OutputResolution.X, OutputSetting->OutputResolution.Y);
+		}
 	}
 
 
@@ -224,10 +255,18 @@ void UMoviePipelinePIEExecutor::OnPIEStartupFinished(bool)
 		return;
 	}
 
+	// Ensure the pipeline class we're using is compatible with the job's configuration type
 	const UMoviePipelineExecutorJob* CurrentJob = Queue->GetJobs()[CurrentPipelineIndex];
-	if (CurrentJob->IsUsingGraphConfiguration())
+	const bool bIsUsingGraph = CurrentJob->IsUsingGraphConfiguration();
+	if (bIsUsingGraph && !PipelineClass->IsChildOf(UMovieGraphPipeline::StaticClass()))
 	{
+		UE_LOG(LogMovieRenderPipeline, Log, TEXT("Using the default MovieGraphPipeline; the pipeline specified in Project Settings (%s) is not compatible with graphs."), *PipelineClass->GetName());
 		PipelineClass = UMovieGraphPipeline::StaticClass();
+	}
+	else if (!bIsUsingGraph && !PipelineClass->IsChildOf(UMoviePipeline::StaticClass()))
+	{
+		UE_LOG(LogMovieRenderPipeline, Log, TEXT("Using the default MoviePipeline; the pipeline specified in Project Settings (%s) is not compatible with normal (non-graph) presets."), *PipelineClass->GetName());
+		PipelineClass = UMoviePipeline::StaticClass();
 	}
 
 	// This Pipeline belongs to the world being created so that they have context for things they execute.
@@ -371,7 +410,6 @@ void UMoviePipelinePIEExecutor::OnPIEEnded(bool)
 	FEditorDelegates::EndPIE.RemoveAll(this);
 
 	CachedOutputDataParams = FMoviePipelineOutputData();
-	UMoviePipeline* PipelineAsLegacy = Cast<UMoviePipeline>(ActiveMoviePipeline);
 
 	// Only call Shutdown if the pipeline hasn't been finished.
 	if (ActiveMoviePipeline && ActiveMoviePipeline->GetPipelineState() != EMovieRenderPipelineState::Finished)
@@ -382,10 +420,16 @@ void UMoviePipelinePIEExecutor::OnPIEEnded(bool)
 		ActiveMoviePipeline->Shutdown(true);
 		UE_LOG(LogMovieRenderPipeline, Log, TEXT("MoviePipelinePIEExecutor: Stalling finished, pipeline has shut down."));
 	}
-	if (PipelineAsLegacy)
+
+	// Cache off the output data so we can use it in DelayedFinishNotification, at which point ActiveMoviePipeline is null.	
+	if (UMoviePipeline* PipelineAsLegacy = Cast<UMoviePipeline>(ActiveMoviePipeline))
 	{
-		// Cache this off so we can use it in DelayedFinishNotification, at which point ActiveMoviePipeline is null.
 		CachedOutputDataParams = PipelineAsLegacy->GetOutputDataParams();
+	}
+	else if (UMovieGraphPipeline* GraphPipeline = Cast<UMovieGraphPipeline>(ActiveMoviePipeline))
+	{
+		// We only set GraphData for the graph pipeline
+		CachedOutputDataParams.GraphData = GraphPipeline->GetGeneratedOutputData();
 	}
 
 	// We need to null out this reference this frame, otherwise we try to hold onto a PIE

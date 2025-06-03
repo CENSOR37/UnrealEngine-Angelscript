@@ -76,7 +76,7 @@ SingleLayerWaterCompositeOutput SingleLayerWaterComposite(float2 BufferUV, float
 
 	float4 EffectiveSceneNoWaterMinMaxUV = SceneNoWaterMinMaxUV;
 
-#if SUBSTRATE_ENABLED
+#if SUBTRATE_GBUFFER_FORMAT==1
 
 	// Water do nto read the classification data to avoid running it a second time when water is enabled.
 	FSubstrateAddressing SubstrateAddressing = GetSubstratePixelDataByteOffset(SvPosition.xy, uint2(View.BufferSizeAndInvSize.xy), Substrate.MaxBytesPerPixel);
@@ -128,9 +128,9 @@ SingleLayerWaterCompositeOutput SingleLayerWaterComposite(float2 BufferUV, float
 			#if FEATURE_LEVEL >= FEATURE_LEVEL_SM5
 				float2 LocalPosition = SvPosition.xy - View.ViewRectMin.xy;
 
-				uint GridIndex = ComputeLightGridCellIndex(uint2(LocalPosition.x, LocalPosition.y), WaterDepth);
+				uint GridIndex = ComputeLightGridCellIndex(uint2(LocalPosition.x, LocalPosition.y), WaterDepth, 0);
 
-				FCulledReflectionCapturesGridHeader CulledReflectionCapturesGridHeader = GetCulledReflectionCapturesGridHeader(GridIndex, 0);
+				FCulledReflectionCapturesGridHeader CulledReflectionCapturesGridHeader = GetCulledReflectionCapturesGridHeader(GridIndex);
 				uint NumCulledReflectionCaptures = CulledReflectionCapturesGridHeader.NumReflectionCaptures;
 				uint CaptureDataStartIndex = CulledReflectionCapturesGridHeader.DataStartIndex;
 			#else
@@ -168,7 +168,7 @@ SingleLayerWaterCompositeOutput SingleLayerWaterComposite(float2 BufferUV, float
 			// The specular over the water in completely in the hand of the user. We do not fade out metalness for instance.
 			float3 EnvBrdfValue = BSDFCoverage * EnvBRDF(F0, SafeRoughness, saturate(NoV));
 
-#else // SUBSTRATE_ENABLED
+#else // SUBTRATE_GBUFFER_FORMAT==1
 
 	// Sample scene textures.
 	FGBufferData GBuffer = GetGBufferDataFromSceneTextures(BufferUV);
@@ -204,9 +204,9 @@ SingleLayerWaterCompositeOutput SingleLayerWaterComposite(float2 BufferUV, float
 			#if FEATURE_LEVEL >= FEATURE_LEVEL_SM5
 				float2 LocalPosition = SvPosition.xy - View.ViewRectMin.xy;
 
-				uint GridIndex = ComputeLightGridCellIndex(uint2(LocalPosition.x, LocalPosition.y), WaterDepth);
+				uint GridIndex = ComputeLightGridCellIndex(uint2(LocalPosition.x, LocalPosition.y), WaterDepth, 0);
 
-				FCulledReflectionCapturesGridHeader CulledReflectionCapturesGridHeader = GetCulledReflectionCapturesGridHeader(GridIndex, 0);
+				FCulledReflectionCapturesGridHeader CulledReflectionCapturesGridHeader = GetCulledReflectionCapturesGridHeader(GridIndex);
 				uint NumCulledReflectionCaptures = CulledReflectionCapturesGridHeader.NumReflectionCaptures;
 				uint CaptureDataStartIndex = CulledReflectionCapturesGridHeader.DataStartIndex;
 			#else
@@ -249,7 +249,7 @@ SingleLayerWaterCompositeOutput SingleLayerWaterComposite(float2 BufferUV, float
 				SeparatedMainDirLightContribution = SeparatedMainDirLightTexture[PixelPos].rgb;
 			}
 
-#endif // SUBSTRATE_ENABLED
+#endif // SUBTRATE_GBUFFER_FORMAT==1 
 
 			Reflection *= EnvBrdfValue;
 
@@ -309,7 +309,7 @@ bool DoesPixelContainWater(uint2 PixelPos)
 	uint Stencil = WaterDepthStencilTexture.Load(uint3(PixelPos, 0)) STENCIL_COMPONENT_SWIZZLE;
 	return (Stencil & 1U) != 0U;
 #else // !USE_WATER_PRE_PASS_STENCIL
-#if SUBSTRATE_ENABLED
+#if SUBTRATE_GBUFFER_FORMAT==1
 	FSubstrateAddressing SubstrateAddressing = GetSubstratePixelDataByteOffset(PixelPos, uint2(View.BufferSizeAndInvSize.xy), Substrate.MaxBytesPerPixel);
 	FSubstratePixelHeader SubstratePixelHeader = UnpackSubstrateHeaderIn(Substrate.MaterialTextureArray, SubstrateAddressing, Substrate.TopLayerTexture);
 	return (SubstratePixelHeader.ClosureCount > 0 && SubstratePixelHeader.IsSingleLayerWater());
@@ -452,15 +452,22 @@ void WaterTileCatergorisationMarkCS(uint3 ThreadId : SV_DispatchThreadID, uint3 
 
 } 
 
+int2 FullTiledViewRes;
 uint VertexCountPerInstanceIndirect;
 RWBuffer<uint> DrawIndirectDataUAV;
 RWBuffer<uint> DispatchIndirectDataUAV;
+RWBuffer<uint> DispatchClearIndirectDataUAV;
 RWBuffer<uint> WaterTileListDataUAV;
+RWBuffer<uint> ClearTileListDataUAV;
 StructuredBuffer<uint> TileMaskBuffer;
 
 groupshared uint SharedNumTiles;
+groupshared uint SharedNumClearTiles;
 groupshared uint SharedTileData[THREADGROUP_SIZE * THREADGROUP_SIZE];
 groupshared uint SharedGlobalTileOffset;
+groupshared uint SharedGlobalClearTileOffset;
+
+#ifdef WaterTileClassificationBuildListsCS
 
 /**
  * Every group checks 64 tiles and builds a spatially coherent compacted list of water tiles
@@ -475,19 +482,28 @@ void WaterTileClassificationBuildListsCS(
 
 	if (all(DispatchThreadId == 0))
 	{
+	#if DOWNSAMPLE_FACTOR_X == 1 && DOWNSAMPLE_FACTOR_Y == 1
 		// TODO compute clear myself
 		DrawIndirectDataUAV[0] = VertexCountPerInstanceIndirect;		// VertexCountPerInstance
 		//DrawIndirectDataUAV[1]		// InstanceCount			already cleared to 0
 		//DrawIndirectDataUAV[2] = 0;	// StartVertexLocation			"			"
 		//DrawIndirectDataUAV[3] = 0;	// StartInstanceLocation		"			"
+	#endif
 
 		DispatchIndirectDataUAV[1] = 1;
 		DispatchIndirectDataUAV[2] = 1;
+	#if OUTPUT_CLEAR_TILES
+		DispatchClearIndirectDataUAV[1] = 1;
+		DispatchClearIndirectDataUAV[2] = 1;
+	#endif
 	}
 
 	if (LinearThreadIndex == 0)
 	{
 		SharedNumTiles = 0;
+	#if OUTPUT_CLEAR_TILES
+		SharedNumClearTiles = 0;
+	#endif
 	}
 
 	GroupMemoryBarrierWithGroupSync();
@@ -496,6 +512,9 @@ void WaterTileClassificationBuildListsCS(
 	if (LinearThreadIndex == 0)
 	{
 		SharedNumTiles = 0;
+	#if OUTPUT_CLEAR_TILES
+		SharedNumClearTiles = 0;
+	#endif
 
 		for (uint LocalTileIndex = 0; LocalTileIndex < THREADGROUP_SIZE * THREADGROUP_SIZE; ++LocalTileIndex)
 		{
@@ -506,15 +525,45 @@ void WaterTileClassificationBuildListsCS(
 
 			if (all(TileCoordinate < TiledViewRes))
 			{
-				uint MaskLinearIndex = TiledViewRes.x * TileCoordinate.y + TileCoordinate.x;
-				uint Mask = 1u << (MaskLinearIndex % 32u);
-				bool bTileUsed = (TileMaskBuffer[MaskLinearIndex / 32u] & Mask) != 0;
+				uint2 FullTileCoord00 = TileCoordinate * uint2(DOWNSAMPLE_FACTOR_X, DOWNSAMPLE_FACTOR_Y);
+				bool bTileUsed = false;
+
+				for (uint OffsetY = 0; OffsetY < DOWNSAMPLE_FACTOR_Y; ++OffsetY)
+				{
+					uint2 FullTileCoord = FullTileCoord00 + uint2(0, OffsetY);
+
+					if (FullTileCoord.y < FullTiledViewRes.y)
+					{
+						uint MaskLinearIndex = FullTiledViewRes.x * FullTileCoord.y + FullTileCoord.x;
+						uint Mask = 1u << (MaskLinearIndex % 32u);
+						uint MaskDword = TileMaskBuffer[MaskLinearIndex / 32u];
+					#if DOWNSAMPLE_FACTOR_X == 2
+						Mask |= select(FullTileCoord.x + 1 < FullTiledViewRes.x, Mask << 1u, Mask);
+					#endif
+						bTileUsed |= (MaskDword & Mask) != 0;
+
+						if (bTileUsed)
+						{
+							break;
+						}
+					}
+				}
+
 				if (bTileUsed)
 				{
 					uint TileOffset = SharedNumTiles;
 					// Encoding needs to match Lumen reflection tile encoding (see LumenReflection.usf)
 					SharedTileData[TileOffset] = PackTileCoord12bits(TileCoordinate);
 					SharedNumTiles = TileOffset + 1;
+				}
+				else
+				{
+				#if OUTPUT_CLEAR_TILES
+					// Pack clear tiles from the other end
+					uint TileOffset = SharedNumClearTiles;
+					SharedTileData[THREADGROUP_SIZE * THREADGROUP_SIZE - 1 - TileOffset] = PackTileCoord12bits(TileCoordinate);
+					SharedNumClearTiles = TileOffset + 1;
+				#endif
 				}
 			}
 		}
@@ -525,9 +574,18 @@ void WaterTileClassificationBuildListsCS(
 	// Allocate space in the tile list
 	if (LinearThreadIndex == 0 && SharedNumTiles > 0)
 	{
-		InterlockedAdd(DrawIndirectDataUAV[1], SharedNumTiles, SharedGlobalTileOffset);
-		InterlockedAdd(DispatchIndirectDataUAV[0], SharedNumTiles);
+	#if DOWNSAMPLE_FACTOR_X == 1 && DOWNSAMPLE_FACTOR_Y == 1
+		InterlockedAdd(DrawIndirectDataUAV[1], SharedNumTiles);
+	#endif
+		InterlockedAdd(DispatchIndirectDataUAV[0], SharedNumTiles, SharedGlobalTileOffset);
 	}
+
+#if OUTPUT_CLEAR_TILES
+	if (LinearThreadIndex == 0 && SharedNumClearTiles > 0)
+	{
+		InterlockedAdd(DispatchClearIndirectDataUAV[0], SharedNumClearTiles, SharedGlobalClearTileOffset);
+	}
+#endif
 
 	GroupMemoryBarrierWithGroupSync();
 
@@ -536,7 +594,19 @@ void WaterTileClassificationBuildListsCS(
 	{
 		WaterTileListDataUAV[SharedGlobalTileOffset + LinearThreadIndex] = SharedTileData[LinearThreadIndex];
 	}
+	else
+	{
+	#if OUTPUT_CLEAR_TILES
+		uint LocalThreadIndex = LinearThreadIndex - SharedNumTiles;
+		if (LocalThreadIndex < SharedNumClearTiles)
+		{
+			ClearTileListDataUAV[SharedGlobalClearTileOffset + LocalThreadIndex] = SharedTileData[THREADGROUP_SIZE * THREADGROUP_SIZE - 1 - LocalThreadIndex];
+		}
+	#endif
+	}
 }
+
+#endif //WaterTileClassificationBuildListsCS
 
 #elif defined(TILE_VERTEX_SHADER)
 
@@ -592,16 +662,31 @@ SamplerState      SceneDepthCopyDownsampleSampler;
 float2 SVPositionToSourceTextureUV;
 
 void WaterRefractionCopyPS(
-	in float4 SVPosition : SV_Position,
-	out float OutSceneDepth : SV_Target0
-#if DOWNSAMPLE_COLOR
+	in float4 SVPosition : SV_Position
+#if COPY_DEPTH
+	, out float OutSceneDepth : SV_Target0
+#elif COPY_COLOR
+	, out float4 OutSceneColor : SV_Target0
+#endif
+#if COPY_DEPTH && COPY_COLOR
 	, out float4 OutSceneColor : SV_Target1
 #endif
 )
 {
 	float2 BufferUV = SVPosition.xy * SVPositionToSourceTextureUV;
 
-#if DOWNSAMPLE_COLOR
+#if COPY_DEPTH
+	#if DOWNSAMPLE_REFRACTION
+		// Pick furthermost depth to minimize downsampling artifacts (UE4 is using reverse-z)
+		float4 Depth4 = SceneDepthCopyDownsampleTexture.Gather(SceneDepthCopyDownsampleSampler, BufferUV);
+		float DeviceDepthZ = min(min(min(Depth4.x, Depth4.y), Depth4.z), Depth4.w);
+	#else
+		float DeviceDepthZ = Texture2DSampleLevel(SceneDepthCopyDownsampleTexture, SceneDepthCopyDownsampleSampler, BufferUV, 0).x;
+	#endif
+	OutSceneDepth = DeviceDepthZ;
+#endif
+
+#if COPY_COLOR
 	#if DOWNSAMPLE_REFRACTION || !SUPPORTS_INDEPENDENT_SAMPLERS
 		// Downsample and average all 2x2 quads
 		OutSceneColor.xyz = Texture2DSampleLevel(SceneColorCopyDownsampleTexture, SceneColorCopyDownsampleSampler, BufferUV, 0).xyz;
@@ -611,21 +696,6 @@ void WaterRefractionCopyPS(
 	#endif
 
 	OutSceneColor.w = 1.0f;
-#endif
-
-	float DeviceDepthZ = 0.0f;
-#if DOWNSAMPLE_REFRACTION
-	// Pick furthermost depth to minimize downsampling artifacts (UE4 is using reverse-z)
-	float4 Depth4 = SceneDepthCopyDownsampleTexture.Gather(SceneDepthCopyDownsampleSampler, BufferUV);
-	DeviceDepthZ = min(min(min(Depth4.x, Depth4.y), Depth4.z), Depth4.w);
-#else
-	DeviceDepthZ = Texture2DSampleLevel(SceneDepthCopyDownsampleTexture, SceneDepthCopyDownsampleSampler, BufferUV, 0).x;
-#endif
-	OutSceneDepth = DeviceDepthZ;
-
-#if METAL_PROFILE
-	// Clamp on iOS to avoid #inf
-    OutSceneDepth = min(OutSceneDepth, 65500.0f);
 #endif
 }
 

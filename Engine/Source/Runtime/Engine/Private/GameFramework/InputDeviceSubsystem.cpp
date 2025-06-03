@@ -494,19 +494,54 @@ FHardwareDeviceIdentifier UInputDeviceSubsystem::GetMostRecentlyUsedHardwareDevi
 {
 	if (const FLatestInputDeviceData* FoundDevice = LatestUserDeviceIdentifiers.Find(InUserId))
 	{
-		return FoundDevice->HardwareDeviceId;
+		if (const FHardwareDeviceIdentifier* ExistingDeviceId = LatestInputDeviceIdentifiers.Find(FoundDevice->LatestDeviceId))
+		{
+			return *ExistingDeviceId;
+		}
 	}
 		
 	return FHardwareDeviceIdentifier::Invalid;
 }
 
-FInputDeviceId UInputDeviceSubsystem::GetMostRecentlyUsedInputDeviceId(const FPlatformUserId InUserId) const
+FInputDeviceId UInputDeviceSubsystem::GetMostRecentlyUsedInputDeviceId(const FPlatformUserId InUserId, const EHardwareDevicePrimaryType OfType /*= EHardwareDevicePrimaryType::Unspecified*/) const
 {
 	if (const FLatestInputDeviceData* FoundDevice = LatestUserDeviceIdentifiers.Find(InUserId))
 	{
-		return FoundDevice->LatestDeviceId;
+		// If we didn't specific a hardware device type, then just return the latest one that has been used
+		if (OfType == EHardwareDevicePrimaryType::Unspecified)
+		{
+			return FoundDevice->LatestDeviceId;	
+		}
+
+		// Attempt to find a device of that specific type
+		if (const FInputDeviceId* FoundDeviceOfType = FoundDevice->LatestDevices.Find(OfType))
+		{
+			return *FoundDeviceOfType;
+		}
 	}
 		
+	return INPUTDEVICEID_NONE;
+}
+
+FInputDeviceId UInputDeviceSubsystem::GetLatestDeviceOfType(const FPlatformUserId InUserId, const EHardwareDevicePrimaryType OfType) const
+{
+	// TODO: In the future, we may provide an interface to specify a specify a specific
+	// input device to play force feedback on. We would implement that here. For example, it could
+	// be useful to be able to play different force feedback events on multiple devices for a given user
+	// or otherwise allow a game to specify how a force feedback effect behaves when played.
+	// For example, you may want to play a force feedback event on multiple input devices if you have a racing sim
+	// or HOTAS setup, with multiple HID's connected at once. 
+	
+	// Query what the most recently used devices are for the given user...
+	if (const FLatestInputDeviceData* FoundDevice = LatestUserDeviceIdentifiers.Find(InUserId))
+	{
+		// And then return the most recently used device of this type for them.
+		if (const FInputDeviceId* FoundDeviceOfType = FoundDevice->LatestDevices.Find(OfType))
+		{
+			return *FoundDeviceOfType;
+		}
+	}
+	
 	return INPUTDEVICEID_NONE;
 }
 
@@ -522,36 +557,32 @@ FHardwareDeviceIdentifier UInputDeviceSubsystem::GetInputDeviceHardwareIdentifie
 
 void UInputDeviceSubsystem::SetMostRecentlyUsedHardwareDevice(const FInputDeviceId InDeviceId, const FHardwareDeviceIdentifier& InHardwareId)
 {	
-	const FPlatformUserId OwningUserId = IPlatformInputDeviceMapper::Get().GetUserForInputDevice(InDeviceId);
-
-	// If this hardware is the same as what the platform user already has, then there is no need to fire this event
-	if (FLatestInputDeviceData* ExistingDevice = LatestUserDeviceIdentifiers.Find(OwningUserId))
-	{
-		// We always want to update the device ID
-		ExistingDevice->LatestDeviceId = InDeviceId;
-		
-		// If they are exactly the same, do nothing
-		if (InHardwareId == ExistingDevice->HardwareDeviceId)
-		{
-			return;
-		}
-		// If they are the same device but different input API's, just update the data but don't broadcast the delegate
-		// This can happen if there are multiple input interfaces sending messages for the same device (such as a keyboard)
-		// Which your gameplay code doesn't really care about switching which API the input came from
-		else if (InHardwareId.HardwareDeviceIdentifier == ExistingDevice->HardwareDeviceId.HardwareDeviceIdentifier)
-		{
-			ExistingDevice->HardwareDeviceId = InHardwareId;
-			return;
-		}
-	}
-
-	// Keep track of each input device's latest hardware id
+	// Store or update the most recent hardware information about this FInputDeviceId.
+	// We always want this to be up to date no matter what. This data doesn't care about the owning platform user,
+	// it is only about the actual Input Device itself.
 	LatestInputDeviceIdentifiers.Add(InDeviceId, InHardwareId);
 
+	// Next, we will track information per platform user about which input devices that user has been
+	// We want to broadcast the OnInputHardwareDeviceChanged delegate if the user's most recent input device
+	// has changed to something else.
+	const FPlatformUserId OwningUserId = IPlatformInputDeviceMapper::Get().GetUserForInputDevice(InDeviceId);
+	
 	// Keep a map to platform users so that we can easily get their most recent hardware
-	LatestUserDeviceIdentifiers.Add(OwningUserId, { .LatestDeviceId = InDeviceId, .HardwareDeviceId = InHardwareId });
+	FLatestInputDeviceData& LatestUserData = LatestUserDeviceIdentifiers.FindOrAdd(OwningUserId);
 
-	if (OnInputHardwareDeviceChanged.IsBound())
+	// Check the last known input device ID. If it is the same as the one we are currently
+	// processing then there is no need to broadcast the "changed" delegate,  because it hasnt.
+	bool bRequiresDelegateUpdate = true;
+	if (LatestUserData.LatestDeviceId == InDeviceId)
+	{
+		bRequiresDelegateUpdate = false;
+	}
+
+	// Keep track of the latest hardware device and the latest of this type for the given user
+	LatestUserData.LatestDevices.FindOrAdd(InHardwareId.PrimaryDeviceType, InDeviceId);
+	LatestUserData.LatestDeviceId = InDeviceId;
+	
+	if (OnInputHardwareDeviceChanged.IsBound() && bRequiresDelegateUpdate)
 	{
 		OnInputHardwareDeviceChanged.Broadcast(OwningUserId, InDeviceId);
 	}

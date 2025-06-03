@@ -52,6 +52,17 @@
 		_Pragma("clang diagnostic pop")
 #endif // PRAGMA_ENABLE_SHADOW_VARIABLE_WARNINGS
 
+#ifndef PRAGMA_DISABLE_CPP20_EXTENSION_WARNINGS
+	#define PRAGMA_DISABLE_CPP20_EXTENSION_WARNINGS \
+		_Pragma("clang diagnostic push") \
+		_Pragma("clang diagnostic ignored \"-Wc++20-extensions\"")
+#endif // PRAGMA_DISABLE_CPP20_EXTENSION_WARNINGS
+
+#ifndef PRAGMA_ENABLE_CPP20_EXTENSION_WARNINGS
+	#define PRAGMA_ENABLE_CPP20_EXTENSION_WARNINGS \
+		_Pragma("clang diagnostic pop")
+#endif // PRAGMA_ENABLE_CPP20_EXTENSION_WARNINGS
+
 // Unreachable not being evaluated on clang... yet
 #ifndef PRAGMA_DISABLE_UNREACHABLE_CODE_WARNINGS
 	#define PRAGMA_DISABLE_UNREACHABLE_CODE_WARNINGS
@@ -111,6 +122,17 @@
 #ifndef PRAGMA_RESTORE_UNSAFE_TYPECAST_WARNINGS
 	#define PRAGMA_RESTORE_UNSAFE_TYPECAST_WARNINGS \
 	_Pragma("clang diagnostic pop")
+#endif // PRAGMA_RESTORE_UNSAFE_TYPECAST_WARNINGS
+
+#ifndef PRAGMA_DISABLE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS
+	#define PRAGMA_DISABLE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS \
+		_Pragma("clang diagnostic push") \
+		_Pragma("clang diagnostic ignored \"-Wswitch-enum\"")
+#endif // PRAGMA_DISABLE_UNSAFE_TYPECAST_WARNINGS
+
+#ifndef PRAGMA_RESTORE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS
+	#define PRAGMA_RESTORE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS \
+		_Pragma("clang diagnostic pop")
 #endif // PRAGMA_RESTORE_UNSAFE_TYPECAST_WARNINGS
 
 #if __has_warning("-Wordered-compare-function-pointers")
@@ -246,6 +268,23 @@
 #define PRAGMA_ENABLE_DEPRECATED_COPY_WITH_USER_DEFINED_COPY_WARNINGS \
 		_Pragma("clang diagnostic pop")
 #endif // PRAGMA_ENABLE_DEPRECATED_COPY_WITH_USER_DEFINED_COPY_WARNINGS
+
+#if __has_warning("-Wnonportable-include-path")
+#define DISABLE_NONPORTABLE_INCLUDE_PATH _Pragma("clang diagnostic ignored \"-Wnonportable-include-path\"")
+#else
+#define DISABLE_NONPORTABLE_INCLUDE_PATH
+#endif
+
+#ifndef PRAGMA_DISABLE_NONPORTABLE_INCLUDE_PATH_WARNING
+#define PRAGMA_DISABLE_NONPORTABLE_INCLUDE_PATH_WARNING \
+		_Pragma("clang diagnostic push") \
+        DISABLE_NONPORTABLE_INCLUDE_PATH
+#endif // PRAGMA_DISABLE_NONPORTABLE_INCLUDE_PATH_WARNING
+
+#ifndef PRAGMA_ENABLE_NONPORTABLE_INCLUDE_PATH_WARNING
+#define PRAGMA_ENABLE_NONPORTABLE_INCLUDE_PATH_WARNING \
+		_Pragma("clang diagnostic pop")
+#endif // PRAGMA_ENABLE_NONPORTABLE_INCLUDE_PATH_WARNING
 
 
 #ifndef PRAGMA_POP

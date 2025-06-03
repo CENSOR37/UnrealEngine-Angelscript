@@ -6,8 +6,10 @@
 #include "GeometryCacheMeshData.h"
 #include "GroomAsset.h"
 #include "GroomBindingAsset.h"
+#include "Logging/StructuredLog.h"
 #include "Rendering/SkeletalMeshLODRenderData.h"
 #include "Rendering/SkeletalMeshRenderData.h"
+#include "Rendering/SkeletalMeshAttributeVertexBuffer.h"
 #include "HairStrandsMeshProjection.h"
 #include "Async/ParallelFor.h"
 #include "GlobalShader.h"
@@ -17,8 +19,6 @@
 #include "GroomRBFDeformer.h"
 #include "Engine/SkinnedAssetAsyncCompileUtils.h"
 #include "Interfaces/ITargetPlatform.h"
-
-#if WITH_EDITORONLY_DATA
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 // Eigen for large matrix inversion
@@ -44,8 +44,6 @@ PRAGMA_DEFAULT_VISIBILITY_END
 #pragma warning(pop)
 #endif
 
-#endif
-
 // Run the binding asset building in parallel (faster)
 #define BINDING_PARALLEL_BUILDING 1
 
@@ -58,12 +56,43 @@ DEFINE_LOG_CATEGORY_STATIC(LogGroomBindingBuilder, Log, All);
 static int32 GHairStrandsBindingBuilderWarningEnable = 1;
 static FAutoConsoleVariableRef CVarHairStrandsBindingBuilderWarningEnable(TEXT("r.HairStrands.Log.BindingBuilderWarning"), GHairStrandsBindingBuilderWarningEnable, TEXT("Enable/disable warning during groom binding builder"));
 
+static TAutoConsoleVariable<int32> CVarHairStrandsBFLocalSpace(
+	TEXT("r.HairStrands.RBFLocalSpace"),
+	1,
+	TEXT("Enable/disable rbf computation in local space."),
+	ECVF_ReadOnly | ECVF_RenderThreadSafe);
+
+namespace UE::Groom
+{
+	bool IsRBFLocalSpaceEnabled()
+	{
+		return CVarHairStrandsBFLocalSpace.GetValueOnAnyThread() > 0;
+	}
+}
+
 ///////////////////////////////////////////////////////////////////////////////////////////////////
+
+FGroomBindingBuilder::FInput::FInput(UGroomBindingAsset* BindingAsset, const ITargetPlatform* TargetPlatform, int32 InSourceMeshLOD, int32 InTargetMeshMinLOD)
+: BindingType(BindingAsset->GetGroomBindingType())
+, NumInterpolationPoints(BindingAsset->GetNumInterpolationPoints())
+, MatchingSection(BindingAsset->GetMatchingSection())
+, TargetBindingAttribute(BindingAsset->GetTargetBindingAttribute())
+, SourceMeshLOD(InSourceMeshLOD)
+, TargetMeshMinLOD(InTargetMeshMinLOD)
+, bHasValidTarget(BindingAsset->HasValidTarget())
+, GroomAsset(BindingAsset->GetGroom())
+, SourceSkeletalMesh(BindingAsset->GetSourceSkeletalMesh())
+, TargetSkeletalMesh(BindingAsset->GetTargetSkeletalMesh())
+, SourceGeometryCache(BindingAsset->GetSourceGeometryCache())
+, TargetGeometryCache(BindingAsset->GetTargetGeometryCache())
+{
+	check(BindingType == EGroomBindingMeshType::SkeletalMesh || (SourceMeshLOD == 0 && TargetMeshMinLOD == 0));
+}
 
 FString FGroomBindingBuilder::GetVersion()
 {
 	// Important to update the version when groom building changes
-	return TEXT("4f");
+	return TEXT("6c");
 }
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
@@ -125,6 +154,60 @@ static float PackNormalToFloat(const FVector3f& InN)
 
 namespace GroomBinding_Mesh
 {
+////////////////////////////////////////////////////////////////////////////////////////
+// Data structures to allow curves to be read from either bulk data or mesh description
+////////////////////////////////////////////////////////////////////////////////////////
+
+struct FHairStrandRootPositions
+{
+	FHairStrandRootPositions() = default;
+	explicit FHairStrandRootPositions(const FHairStrandsDatas& Source)
+	{
+		RootPositions.Reserve(Source.GetNumCurves());
+
+		for (uint32 CurveIndex = 0; CurveIndex < Source.GetNumCurves(); CurveIndex++)
+		{
+			const uint32 PointIndex = Source.StrandsCurves.CurvesOffset[CurveIndex];
+			RootPositions.Add(Source.StrandsPoints.PointsPosition[PointIndex]);
+		}
+
+		BoundingBox = Source.BoundingBox;
+	}
+
+	explicit FHairStrandRootPositions(const FHairStrandsBulkData& Source)
+	{
+		const uint32 NumPoints = Source.GetNumPoints();
+		const uint32 NumCurves = Source.GetNumCurves();
+		RootPositions.Reserve(NumCurves);
+
+		const FVector BoundingBoxCenter = Source.GetPositionOffset();
+
+		const FHairStrandsCurveFormat::Type* Curves = reinterpret_cast<const FHairStrandsCurveFormat::Type*>(Source.Data.Curves.Data.LockReadOnly());
+		check(Source.Data.Curves.GetBulkDataSize() == NumCurves * sizeof(FHairStrandsCurveFormat::Type));
+
+		const FHairStrandsPositionFormat::Type* Positions = reinterpret_cast<const FHairStrandsPositionFormat::Type*>(Source.Data.Positions.Data.LockReadOnly());
+		check(Source.Data.Positions.GetBulkDataSize() == NumPoints * sizeof(FHairStrandsPositionFormat::Type));
+
+		for (uint32 CurveIndex = 0; CurveIndex < NumCurves; CurveIndex++)
+		{
+			const uint32 PointIndex = Curves[CurveIndex].PointOffset;
+			const FHairStrandsPositionFormat::Type& Vertex = Positions[PointIndex];
+			RootPositions.Add(FVector3f(BoundingBoxCenter + FVector(Vertex.X, Vertex.Y, Vertex.Z)));
+		}
+
+		Source.Data.Positions.Data.Unlock();
+		Source.Data.Curves.Data.Unlock();
+
+		BoundingBox = FBox3f(Source.GetBounds());
+	}
+
+	uint32 GetNumCurves() const { return RootPositions.Num(); }
+
+	TArray<FVector3f> RootPositions;
+
+	FBox3f BoundingBox = FBox3f(ForceInit);
+};
+
 //////////////////////////////////////////////////////////////////////////
 // Interfaces to query mesh data from different sources
 //////////////////////////////////////////////////////////////////////////
@@ -137,6 +220,7 @@ public:
 	virtual uint32 GetNumTriangles() const = 0;
 	virtual uint32 GetBaseIndex() const = 0;
 	virtual uint32 GetBaseVertexIndex() const = 0;
+	virtual uint32 GetMaterialIndex() const = 0;
 	virtual ~IMeshSectionData() {}
 };
 
@@ -153,7 +237,38 @@ public:
 	virtual FVector2f GetVertexUV(uint32 VertexIndex, uint32 ChannelIndex) const = 0;
 	virtual FVector3f GetVertexNormal(uint32 VertexIndex) const = 0;
 	virtual int32 GetSectionFromVertexIndex(uint32 InVertIndex) const = 0;
+	virtual bool HasVertexAttribute(FName In) const = 0;
+	virtual void AllocateVertexBindingData(FName In) = 0;
+	virtual void SetVertexBinding(uint32 VertexIt, float InterpolatedAttribute) = 0;
+	virtual float GetVertexBinding(uint32 VertexIt) const = 0;
 	virtual ~IMeshLODData() {}
+
+	bool IsValidMaterialIndex(int32 InMaterialIndex) const
+	{
+		for (int32 SectionIt = 0, NumSections = GetNumSections(); SectionIt < NumSections; ++SectionIt)
+		{
+			if (uint32(InMaterialIndex) == GetSection(SectionIt).GetMaterialIndex())
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	TArray<int32> GetSectionsMatchingMaterialIndex(int32 InMaterialIndex) const
+	{
+		// Find all the sections which are mapped onto the target material index
+		TArray<int32> Out;
+		Out.Reserve(GetNumSections());
+		for (int32 SectionIndex=0, NumSections = GetNumSections(); SectionIndex<NumSections; ++SectionIndex)
+		{
+			if (GetSection(SectionIndex).GetMaterialIndex() == InMaterialIndex)
+			{
+				Out.Add(SectionIndex);
+			}
+		}
+		return Out;
+	}
 };
 
 // Interface to wrap the mesh source and query its LOD data
@@ -161,8 +276,10 @@ class IMeshData
 {
 public:
 	virtual bool IsValid() const = 0;
-	virtual uint32 GetNumLODs() const = 0;
-	virtual const IMeshLODData& GetMeshLODData(uint32 LODIndex) const = 0;
+	virtual int32 GetNumLODs() const = 0;
+	virtual bool IsLODValid(int32 LODIndex) const = 0;
+	virtual const IMeshLODData& GetMeshLODData(int32 LODIndex) const = 0;
+	virtual IMeshLODData& GetMeshLODData(int32 LODIndex) = 0;
 	virtual ~IMeshData() {}
 };
 
@@ -207,6 +324,13 @@ public:
 		return MeshData->LODRenderData[LODIndex].RenderSections[SectionIndex].BaseVertexIndex;
 	}
 
+	virtual uint32 GetMaterialIndex() const override
+	{
+		check(MeshData->LODRenderData.IsValidIndex(LODIndex));
+		check(MeshData->LODRenderData[LODIndex].RenderSections.IsValidIndex(SectionIndex));
+		return MeshData->LODRenderData[LODIndex].RenderSections[SectionIndex].MaterialIndex;
+	}
+
 private:
 	int32 LODIndex = -1;
 	int32 SectionIndex = -1;
@@ -221,7 +345,7 @@ public:
 		LODIndex = InLODIndex;
 		MeshData = InMeshData;
 
-		if (MeshData && MeshData->LODRenderData.IsValidIndex(LODIndex))
+		if (IsSourceGeometryAvailable())
 		{
 			const uint32 SectionCount = MeshData->LODRenderData[LODIndex].RenderSections.Num();
 			Sections.Reserve(SectionCount);
@@ -301,18 +425,93 @@ public:
 		return OutSectionIndex;
 	}
 
+	bool IsSourceGeometryAvailable() const
+	{
+		return MeshData 
+			&& MeshData->LODRenderData.IsValidIndex(LODIndex)
+			&& MeshData->LODRenderData[LODIndex].StaticVertexBuffers.PositionVertexBuffer.GetVertexData() != nullptr;
+	}
+
+	bool HasVertexAttribute(FName In) const override
+	{
+		bool bHasAttribute = false;
+		if (MeshData)
+		{
+			check(MeshData->LODRenderData.IsValidIndex(LODIndex));
+			bHasAttribute = MeshData->LODRenderData[LODIndex].VertexAttributeBuffers.GetAttributeBuffer(In) != nullptr;
+		}
+		return bHasAttribute;
+	}
+
+	void AllocateVertexBindingData(FName In)
+	{
+		// If the skeletal mesh has the desired attribute, populate the vertex binding data with it
+		if (HasVertexAttribute(In))
+		{
+			check(MeshData);
+			check(MeshData->LODRenderData.IsValidIndex(LODIndex));
+			if (FSkeletalMeshAttributeVertexBuffer* VertexAttribute = MeshData->LODRenderData[LODIndex].VertexAttributeBuffers.GetAttributeBuffer(In))
+			{
+				const FSkeletalMeshAttributeVertexBuffer::FCPUData CPUData = VertexAttribute->GetCPUData();
+				if (CPUData.Data && CPUData.Data->GetNumVertices() > 0)
+				{
+					const uint32 NumVertices = CPUData.Data->GetNumVertices();
+					VertexBindingData.Init(0, NumVertices);
+
+					for (uint32 VertIt = 0; VertIt < NumVertices; ++VertIt)
+					{
+						const uint8* Element = CPUData.Data->GetDataPointer() + VertIt * CPUData.Data->GetStride();
+						switch (CPUData.PixelFormat)
+						{
+							case PF_R8:
+								VertexBindingData[VertIt] = (*Element) * (1.f / 255.f);
+								break;
+							case PF_R16F:
+								VertexBindingData[VertIt] = *(FFloat16*)Element;
+								break;
+							case PF_R32_FLOAT:
+								VertexBindingData[VertIt] = *(float*)Element;
+								break;
+						}
+					}
+				}
+			}
+		}
+
+		// Otherwise allocate dummy vertex binding data
+		const uint32 NumVertices = MeshData ? MeshData->LODRenderData[LODIndex].GetNumVertices() : 0u;
+		if (VertexBindingData.Num() != NumVertices)
+		{
+			VertexBindingData.Init(1.f, NumVertices);
+		}
+	}
+
+	void SetVertexBinding(uint32 InVertexIndex, float In) override
+	{
+		check(VertexBindingData.IsValidIndex(InVertexIndex));
+		VertexBindingData[InVertexIndex] = In;
+	}
+
+	float GetVertexBinding(uint32 InVertexIndex) const override
+	{
+		check(VertexBindingData.IsValidIndex(InVertexIndex));
+		return VertexBindingData[InVertexIndex];
+	}
+
 private:
 	int32 LODIndex = -1;
 	const FSkeletalMeshRenderData* MeshData = nullptr;
 
 	TArray<uint32> IndexBuffer;
 	TArray<FSkeletalMeshSection> Sections;
+
+	TArray<float> VertexBindingData;
 };
 
 class FSkeletalMeshData : public IMeshData
 {
 public:
-	FSkeletalMeshData(const USkeletalMesh* InSkeletalMesh, const FSkeletalMeshRenderData* InRenderData) 
+	FSkeletalMeshData(const USkeletalMesh* InSkeletalMesh, const FSkeletalMeshRenderData* InRenderData, int32 MeshMinLOD) 
 	{
 		SkeletalMesh = InSkeletalMesh;
 		MeshData = InRenderData;
@@ -322,9 +521,11 @@ public:
 			{
 				LODCount = SkeletalMesh->GetLODNum();
 				MeshesLODData.Reserve(LODCount);
-				for (uint32 LODIt=0; LODIt<LODCount; ++LODIt)
+				for (int32 LODIt = 0; LODIt < LODCount; ++LODIt)
 				{
-					MeshesLODData.Add(FSkeletalMeshLODData(MeshData, LODIt));
+					// Only pass in the mesh data if we're building for this LOD
+					const FSkeletalMeshRenderData* MeshDataForLOD = LODIt >= MeshMinLOD ? MeshData : nullptr;
+					MeshesLODData.Add(FSkeletalMeshLODData(MeshDataForLOD, LODIt));
 				}
 			}
 			else
@@ -339,19 +540,35 @@ public:
 		return SkeletalMesh != nullptr && MeshData != nullptr && MeshesLODData.Num() > 0;
 	}
 
-	virtual uint32 GetNumLODs() const override
+	virtual int32 GetNumLODs() const override
 	{
 		return LODCount;
 	}
 
-	virtual const IMeshLODData& GetMeshLODData(uint32 InLODIndex) const override
+	virtual bool IsLODValid(int32 LODIndex) const override
+	{
+		if (!MeshesLODData.IsValidIndex(LODIndex))
+		{
+			return false;
+		}
+
+		return MeshesLODData[LODIndex].IsSourceGeometryAvailable();
+	}
+
+	virtual const IMeshLODData& GetMeshLODData(int32 InLODIndex) const override
+	{
+		check(MeshesLODData.IsValidIndex(InLODIndex));
+		return MeshesLODData[InLODIndex];
+	}
+
+	virtual IMeshLODData& GetMeshLODData(int32 InLODIndex) override
 	{
 		check(MeshesLODData.IsValidIndex(InLODIndex));
 		return MeshesLODData[InLODIndex];
 	}
 
 private:
-	uint32 LODCount = 0;
+	int32 LODCount = 0;
 	const USkeletalMesh* SkeletalMesh = nullptr;
 	const FSkeletalMeshRenderData* MeshData = nullptr;
 	TArray<FSkeletalMeshLODData> MeshesLODData;
@@ -363,10 +580,11 @@ private:
 class FGeometryCacheSection : public IMeshSectionData
 {
 public:
-	FGeometryCacheSection(FGeometryCacheMeshBatchInfo& InSection, uint32 InNumVertices, uint32 InBaseVertexIdex)
+	FGeometryCacheSection(FGeometryCacheMeshBatchInfo& InSection, uint32 InNumVertices, uint32 InBaseVertexIdex, uint32 InMaterialIndex)
 		: Section(InSection)
 		, NumVertices(InNumVertices)
 		, BaseVertexIndex(InBaseVertexIdex)
+		, MaterialIndex(InMaterialIndex)
 	{
 	}
 
@@ -390,10 +608,16 @@ public:
 		return BaseVertexIndex;
 	}
 
+	virtual uint32 GetMaterialIndex() const override
+	{
+		return MaterialIndex;
+	}
+
 private:
 	FGeometryCacheMeshBatchInfo& Section;
 	uint32 NumVertices;
 	uint32 BaseVertexIndex;
+	uint32 MaterialIndex;
 };
 
 // GeometryCache have only one LOD so FGeometryCacheData provides both mesh source and mesh LOD data
@@ -429,7 +653,7 @@ public:
 						}
 						SectionRanges.Add(SectionRange);
 
-						Sections.Add(FGeometryCacheSection(BatchInfo, SectionRange.Num(), SectionRange.Min));
+						Sections.Add(FGeometryCacheSection(BatchInfo, SectionRange.Num(), SectionRange.Min, BatchInfo.MaterialIndex));
 					}
 				}
 				else
@@ -445,12 +669,23 @@ public:
 		return GeometryCache != nullptr && Sections.Num() > 0;
 	}
 
-	virtual uint32 GetNumLODs() const override
+	virtual int32 GetNumLODs() const override
 	{
 		return 1;
 	}
 
-	virtual const IMeshLODData& GetMeshLODData(uint32 LODIndex) const override
+	virtual bool IsLODValid(int32 LODIndex) const override
+	{
+		// There is only 1 LOD and it's always considered valid
+		return LODIndex == 0;
+	}
+
+	virtual IMeshLODData& GetMeshLODData(int32 LODIndex) override
+	{
+		return *this;
+	}
+
+	virtual const IMeshLODData& GetMeshLODData(int32 LODIndex) const override
 	{
 		return *this;
 	}
@@ -508,6 +743,29 @@ public:
 		return 0;
 	}
 
+	bool HasVertexAttribute(FName In) const override
+	{
+		return false;
+	}
+
+	void AllocateVertexBindingData(FName In)
+	{
+		const uint32 NumVertices = MeshData.Positions.Num();
+		VertexBindingData.Init(1.f, NumVertices);
+	}
+
+	void SetVertexBinding(uint32 InVertexIndex, float In) override
+	{
+		check(VertexBindingData.IsValidIndex(InVertexIndex));
+		VertexBindingData[InVertexIndex] = In;
+	}
+
+	float GetVertexBinding(uint32 InVertexIndex) const override
+	{
+		check(VertexBindingData.IsValidIndex(InVertexIndex));
+		return VertexBindingData[InVertexIndex];
+	}
+
 private:
 	UGeometryCache* GeometryCache;
 	FGeometryCacheMeshData MeshData;
@@ -526,6 +784,7 @@ private:
 	};
 
 	TArray<FRange> SectionRanges;
+	TArray<float> VertexBindingData;
 };
 
 }
@@ -606,28 +865,12 @@ namespace GroomBinding_RBFWeighting
 		}
 	}
 }
-#if WITH_EDITORONLY_DATA
+
 namespace GroomBinding_RBFWeighting
 {
-	struct FWeightsBuilder
-	{
-		FWeightsBuilder(const uint32 NumRows, const uint32 NumColumns,
-			const FVector3f* SourcePositions, const FVector3f* TargetPositions);
-
-		using EigenMatrix = Eigen::Map<Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>;
-
-		/** Compute the weights by inverting the matrix*/
-		void ComputeWeights(const uint32 NumRows, const uint32 NumColumns);
-
-		/** Entries in the dense structure */
-		TArray<float> MatrixEntries;
-
-		/** Entries of the matrix inverse */
-		TArray<float> InverseEntries;
-	};
 
 	FWeightsBuilder::FWeightsBuilder(const uint32 NumRows, const uint32 NumColumns,
-		const FVector3f* SourcePositions, const FVector3f* TargetPositions)
+		const FVector3f* SourcePositions, const FVector3f* TargetPositions, const bool bLocalSpace)
 	{
 		const uint32 PolyRows 	 = FGroomRBFDeformer::GetEntryCount(NumRows);
 		const uint32 PolyColumns = FGroomRBFDeformer::GetEntryCount(NumColumns);
@@ -652,9 +895,11 @@ namespace GroomBinding_RBFWeighting
 				PolyColumns,
 				SourcePositions,
 				TargetPositions,
-				&LocalEntries
+				&LocalEntries,
+				bLocalSpace
 			] (uint32 RowIndex)
 			{
+				const FVector3f PositionOffset = (bLocalSpace && (NumRows > 0))? SourcePositions[0] : FVector3f::Zero();
 				int32 EntryIndex = RowIndex * PolyColumns;
 				for (uint32 j = 0; j < NumColumns; ++j)
 				{
@@ -662,23 +907,23 @@ namespace GroomBinding_RBFWeighting
 					LocalEntries[EntryIndex++] = FMath::Sqrt(FunctionScale * FunctionScale + 1.0);
 				}
 				LocalEntries[EntryIndex++] = 1.0;
-				LocalEntries[EntryIndex++] = SourcePositions[RowIndex].X;
-				LocalEntries[EntryIndex++] = SourcePositions[RowIndex].Y;
-				LocalEntries[EntryIndex++] = SourcePositions[RowIndex].Z;
+				LocalEntries[EntryIndex++] = (SourcePositions[RowIndex].X-PositionOffset.X);
+				LocalEntries[EntryIndex++] = (SourcePositions[RowIndex].Y-PositionOffset.Y);
+				LocalEntries[EntryIndex++] = (SourcePositions[RowIndex].Z-PositionOffset.Z);
 
 				EntryIndex = NumRows * PolyColumns + RowIndex;
 				LocalEntries[EntryIndex] = 1.0;
 
 				EntryIndex += PolyColumns;
-				LocalEntries[EntryIndex] = SourcePositions[RowIndex].X;
+				LocalEntries[EntryIndex] = (SourcePositions[RowIndex].X-PositionOffset.X);
 
 				EntryIndex += PolyColumns;
-				LocalEntries[EntryIndex] = SourcePositions[RowIndex].Y;
+				LocalEntries[EntryIndex] = (SourcePositions[RowIndex].Y-PositionOffset.Y);
 
 				EntryIndex += PolyColumns;
-				LocalEntries[EntryIndex] = SourcePositions[RowIndex].Z;
+				LocalEntries[EntryIndex] = (SourcePositions[RowIndex].Z-PositionOffset.Z);
 			});
-		const float REGUL_VALUE = 1e-4;
+		static constexpr float REGUL_VALUE = 1e-4;
 		int32 EntryIndex = NumRows * PolyColumns + NumColumns;
 		LocalEntries[EntryIndex] = REGUL_VALUE;
 
@@ -696,6 +941,7 @@ namespace GroomBinding_RBFWeighting
 
 	void FWeightsBuilder::ComputeWeights(const uint32 NumRows, const uint32 NumColumns)
 	{
+		using EigenMatrix = Eigen::Map<Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>;
 		EigenMatrix WeightsMatrix(MatrixEntries.GetData(), NumRows, NumColumns);
 		EigenMatrix WeightsInverse(InverseEntries.GetData(), NumColumns, NumRows);
 
@@ -732,7 +978,7 @@ namespace GroomBinding_RBFWeighting
 
 	void FillLocalValidPoints(
 		const GroomBinding_Mesh::IMeshLODData& MeshLODData, 
-		const int32 TargetSection,
+		const int32 TargetMaterialIndex,
 		const FHairStrandsRootData& ProjectionLOD, 
 		TArray<bool>& OutValidPoints)
 	{
@@ -740,14 +986,15 @@ namespace GroomBinding_RBFWeighting
 
 		OutValidPoints.Init(false, MeshLODData.GetNumVertices());
 
-		const bool ValidSection = (TargetSection >= 0 && TargetSection < MeshLODData.GetNumSections());
-
+		const bool ValidMaterialIndex = (TargetMaterialIndex >= 0 && MeshLODData.IsValidMaterialIndex(TargetMaterialIndex));
+		const TArray<int32> MatchingSections = MeshLODData.GetSectionsMatchingMaterialIndex(TargetMaterialIndex);
+		
 		for (uint32 EncodedTriangleId : ProjectionLOD.UniqueTriangleIndexBuffer)
 		{
 			uint32 SectionIndex = 0;
 			uint32 TriangleIndex = 0;
 			FHairStrandsRootUtils::UnpackTriangleIndex(EncodedTriangleId, TriangleIndex, SectionIndex);
-			if (!ValidSection || (ValidSection && (SectionIndex == TargetSection)))
+			if (!ValidMaterialIndex || (ValidMaterialIndex && (MatchingSections.Find(SectionIndex) != INDEX_NONE)))
 			{
 				const GroomBinding_Mesh::IMeshSectionData& Section = MeshLODData.GetSection(SectionIndex);
 				for (uint32 VertexIt = 0; VertexIt < 3; ++VertexIt)
@@ -759,20 +1006,25 @@ namespace GroomBinding_RBFWeighting
 		}
 	}
 
-	void FillGlobalValidPoints(const GroomBinding_Mesh::IMeshLODData& MeshLODData, const int32 TargetSection, TArray<bool>& OutValidPoints)
+	void FillGlobalValidPoints(const GroomBinding_Mesh::IMeshLODData& MeshLODData, const int32 TargetMaterialIndex, TArray<bool>& OutValidPoints)
 	{
 		const TArray<uint32>& TriangleIndices = MeshLODData.GetIndexBuffer(); 
-		if (TargetSection >= 0 && TargetSection < MeshLODData.GetNumSections())
+		if (TargetMaterialIndex >= 0 && MeshLODData.IsValidMaterialIndex(TargetMaterialIndex))
 		{
+			const TArray<int32> MatchingSections = MeshLODData.GetSectionsMatchingMaterialIndex(TargetMaterialIndex);
+
 			OutValidPoints.Init(false, MeshLODData.GetNumVertices());
 
-			const GroomBinding_Mesh::IMeshSectionData& Section = MeshLODData.GetSection(TargetSection);
-			for (uint32 TriangleIt = 0; TriangleIt < Section.GetNumTriangles(); ++TriangleIt)
+			for (int32 MatchingSectionIt : MatchingSections)
 			{
-				for (uint32 VertexIt = 0; VertexIt < 3; ++VertexIt)
+				const GroomBinding_Mesh::IMeshSectionData& Section = MeshLODData.GetSection(MatchingSectionIt);
+				for (uint32 TriangleIt = 0; TriangleIt < Section.GetNumTriangles(); ++TriangleIt)
 				{
-					const uint32 VertexIndex = TriangleIndices[Section.GetBaseIndex() + 3 * TriangleIt + VertexIt];
-					OutValidPoints[VertexIndex] = true;
+					for (uint32 VertexIt = 0; VertexIt < 3; ++VertexIt)
+					{
+						const uint32 VertexIndex = TriangleIndices[Section.GetBaseIndex() + 3 * TriangleIt + VertexIt];
+						OutValidPoints[VertexIndex] = true;
+					}
 				}
 			}
 		}
@@ -794,24 +1046,32 @@ namespace GroomBinding_RBFWeighting
 		FHairRootGroupData& Out, 
 		const bool bNeedStrandsRoot,
 		const uint32 NumInterpolationPoints, 
-		const int32 MatchingSection, 
-		const GroomBinding_Mesh::IMeshData* MeshData)
+		const int32 MatchingMaterialIndex,
+		const GroomBinding_Mesh::IMeshData* MeshData,
+		const int32 TargetMeshMinLOD)
 	{
-		const uint32 MeshLODCount= MeshData->GetNumLODs();
+		const int32 MeshLODCount = MeshData->GetNumLODs();
 		const uint32 MaxSamples  = NumInterpolationPoints;
 
-		for (uint32 MeshLODIndex = 0; MeshLODIndex < MeshLODCount; ++MeshLODIndex)
+		for (int32 MeshLODIndex = 0; MeshLODIndex < MeshLODCount; ++MeshLODIndex)
 		{
+			if (MeshLODIndex < TargetMeshMinLOD)
+			{
+				check(!Out.SimRootDatas[MeshLODIndex].IsValid());
+				check(!bNeedStrandsRoot || !Out.RenRootDatas[MeshLODIndex].IsValid());
+				continue;
+			}
+
 			const GroomBinding_Mesh::IMeshLODData& MeshLODData = MeshData->GetMeshLODData(MeshLODIndex);
 
-			int32 TargetSection = -1;
+			int32 TargetMaterialIndex = -1;
 			bool GlobalSamples = false;
 			const FVector3f* PositionsPointer = nullptr;
 			if (Out.MeshPositions_Transferred.Num() == MeshLODCount)
 			{
 				PositionsPointer = Out.MeshPositions_Transferred[MeshLODIndex].GetData();
 				GlobalSamples = true;
-				TargetSection = MatchingSection;
+				TargetMaterialIndex = MatchingMaterialIndex;				
 			}
 			else
 			{
@@ -822,12 +1082,12 @@ namespace GroomBinding_RBFWeighting
 			{
 				TArray<bool> ValidPoints;
 				{
-					FillLocalValidPoints(MeshLODData, TargetSection, Out.SimRootDatas[MeshLODIndex], ValidPoints);
+					FillLocalValidPoints(MeshLODData, TargetMaterialIndex, Out.SimRootDatas[MeshLODIndex], ValidPoints);
 
 					FPointsSampler PointsSampler(ValidPoints, PositionsPointer, MaxSamples);
 					const uint32 SampleCount = PointsSampler.SamplePositions.Num();
 
-					FWeightsBuilder InterpolationWeights(SampleCount, SampleCount, PointsSampler.SamplePositions.GetData(), PointsSampler.SamplePositions.GetData());
+					FWeightsBuilder InterpolationWeights(SampleCount, SampleCount, PointsSampler.SamplePositions.GetData(), PointsSampler.SamplePositions.GetData(), UE::Groom::IsRBFLocalSpaceEnabled());
 
 					// Guides
 					UpdateInterpolationWeights(InterpolationWeights, PointsSampler, MeshLODData, Out.SimRootDatas[MeshLODIndex]);
@@ -844,12 +1104,12 @@ namespace GroomBinding_RBFWeighting
 			{
 				TArray<bool> ValidPoints;
 
-				FillGlobalValidPoints(MeshLODData, TargetSection, ValidPoints);
+				FillGlobalValidPoints(MeshLODData, TargetMaterialIndex, ValidPoints);
 
 				FPointsSampler PointsSampler(ValidPoints, PositionsPointer, MaxSamples);
 				const uint32 SampleCount = PointsSampler.SamplePositions.Num();
 
-				FWeightsBuilder InterpolationWeights(SampleCount, SampleCount, PointsSampler.SamplePositions.GetData(), PointsSampler.SamplePositions.GetData());
+				FWeightsBuilder InterpolationWeights(SampleCount, SampleCount, PointsSampler.SamplePositions.GetData(), PointsSampler.SamplePositions.GetData(), UE::Groom::IsRBFLocalSpaceEnabled());
 
 				// Guides
 				UpdateInterpolationWeights(InterpolationWeights, PointsSampler, MeshLODData, Out.SimRootDatas[MeshLODIndex]);
@@ -864,8 +1124,6 @@ namespace GroomBinding_RBFWeighting
 		}
 	}
 }// namespace GroomBinding_RBFWeighting
-
-#endif
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 // Root projection
@@ -899,6 +1157,10 @@ namespace GroomBinding_RootProjection
 			FVector2f UV0;
 			FVector2f UV1;
 			FVector2f UV2;
+
+			float Attribute0;
+			float Attribute1;
+			float Attribute2;
 		};
 
 		struct FCell
@@ -907,18 +1169,29 @@ namespace GroomBinding_RootProjection
 		};
 		typedef TArray<const FCell*> FCells;
 
-		FTriangleGrid(const FVector3f& InMinBound, const FVector3f& InMaxBound, float InVoxelWorldSize)
+		FTriangleGrid(const FVector3f& InMinBound, const FVector3f& InMaxBound)
 		{
+			static const int32 CellsLimitCount = 1 << 27; // 134M
+			float InVoxelWorldSize = 2; //cm
+
 			MinBound = InMinBound;
 			MaxBound = InMaxBound;
 
 			// Compute the voxel volume resolution, and snap the max bound to the voxel grid
+			// Increase voxel size until the total allocation fit into CellsLimitCount budget
 			GridResolution = FIntVector::ZeroValue;
-			FVector3f VoxelResolutionF = (MaxBound - MinBound) / InVoxelWorldSize;
-			GridResolution = FIntVector(FMath::CeilToInt(VoxelResolutionF.X), FMath::CeilToInt(VoxelResolutionF.Y), FMath::CeilToInt(VoxelResolutionF.Z));
+			InVoxelWorldSize *= 0.5;
+			do
+			{
+				InVoxelWorldSize *= 2;
+				FVector3f VoxelResolutionF = (MaxBound - MinBound) / InVoxelWorldSize;
+				GridResolution = FIntVector(FMath::CeilToInt(VoxelResolutionF.X), FMath::CeilToInt(VoxelResolutionF.Y), FMath::CeilToInt(VoxelResolutionF.Z));
+			} while (static_cast<int64>(GridResolution.X) * GridResolution.Y * GridResolution.Z > CellsLimitCount);
+
 			MaxBound = MinBound + FVector3f(GridResolution) * InVoxelWorldSize;
 
-			Cells.SetNum(GridResolution.X * GridResolution.Y * GridResolution.Z);
+			const uint32 CellCount = GridResolution.X * GridResolution.Y * GridResolution.Z;
+			Cells.SetNum(CellCount);
 		}
 
 		FORCEINLINE bool IsValid(const FIntVector& P) const
@@ -960,7 +1233,7 @@ namespace GroomBinding_RootProjection
 			return CellIndex;
 		}
 
-		FCells ToCells(const FVector3f& P)
+		FCells ToCells(const FVector3f& P) const
 		{
 			FCells Out;
 
@@ -1172,18 +1445,314 @@ namespace GroomBinding_RootProjection
 		return Out;
 	}
 
+	struct FQueryResult
+	{
+		FTriangleGrid::FTriangle Triangle;
+		FTrianglePoint Point;
+		bool bValid = false;
+	};
+
+	FQueryResult QueryClosestPoint(const FTriangleGrid& InGrid, const FVector3f& InQueryP)
+	{
+		FQueryResult Out;
+
+		const FTriangleGrid::FCells Cells = InGrid.ToCells(InQueryP);
+		if (Cells.Num() > 0)
+		{
+			float ClosestDistance = FLT_MAX;
+			FTrianglePoint ClosestPointOnTriangle = {};
+			FTriangleGrid::FTriangle ClosestTriangle = {};
+			for (const FTriangleGrid::FCell* Cell : Cells)
+			{
+				for (const FTriangleGrid::FTriangle& CellTriangle : Cell->Triangles)
+				{
+					const FTrianglePoint PointOnTriangle = ComputeClosestPoint(CellTriangle, InQueryP);
+					const float Distance = FVector3f::Distance(PointOnTriangle.P, InQueryP);
+					if (Distance < ClosestDistance)
+					{
+						ClosestDistance = Distance;
+						ClosestTriangle = CellTriangle;
+						ClosestPointOnTriangle = PointOnTriangle;
+					}
+				}
+			}
+			check(ClosestDistance < FLT_MAX);
+
+			Out.Triangle = ClosestTriangle;
+			Out.Point = ClosestPointOnTriangle;
+			Out.bValid = true;
+		}
+
+		return Out;
+	}
+
+	FBox3f ComputeMeshLODBound(const GroomBinding_Mesh::IMeshLODData& MeshLODData, const TArray<FVector3f>& InTransferredPositions, const FVector3f& InRootsCenter, float& OutClosestTrianglePoint, bool bFilterBindableTriangle)
+	{
+		FBox3f Out;
+		Out.Init();
+
+		const uint32 SectionCount = MeshLODData.GetNumSections();
+		const bool bHasTransferredPosition = InTransferredPositions.Num() > 0;
+
+		const uint32 MaxSectionCount = GetHairStrandsMaxSectionCount();
+		const uint32 MaxTriangleCount = GetHairStrandsMaxTriangleCount();
+		const TArray<uint32>& IndexBuffer = MeshLODData.GetIndexBuffer();
+
+		OutClosestTrianglePoint = FLT_MAX;
+		check(SectionCount > 0);
+		for (uint32 SectionIt = 0; SectionIt < SectionCount; ++SectionIt)
+		{
+			// 2.2.1 Compute the bounding box of the skeletal mesh
+			const GroomBinding_Mesh::IMeshSectionData& Section = MeshLODData.GetSection(SectionIt);
+			const uint32 TriangleCount = Section.GetNumTriangles();
+			const uint32 SectionBaseIndex = Section.GetBaseIndex();
+
+			check(TriangleCount < MaxTriangleCount);
+			check(SectionCount < MaxSectionCount);
+			check(TriangleCount > 0);
+
+			for (uint32 TriangleIt = 0; TriangleIt < TriangleCount; ++TriangleIt)
+			{
+				FTriangleGrid::FTriangle T;
+				T.TriangleIndex = TriangleIt;
+				T.SectionIndex = SectionIt;
+				T.SectionBaseIndex = SectionBaseIndex;
+
+				T.I0 = IndexBuffer[T.SectionBaseIndex + T.TriangleIndex * 3 + 0];
+				T.I1 = IndexBuffer[T.SectionBaseIndex + T.TriangleIndex * 3 + 1];
+				T.I2 = IndexBuffer[T.SectionBaseIndex + T.TriangleIndex * 3 + 2];
+			
+				const bool bBindableTriangle = bFilterBindableTriangle ? (MeshLODData.GetVertexBinding(T.I0) > 0 || MeshLODData.GetVertexBinding(T.I1) > 0 || MeshLODData.GetVertexBinding(T.I2) > 0) : true;
+				if (!bBindableTriangle)
+				{
+					continue;
+				}
+
+				if (bHasTransferredPosition)
+				{
+					T.P0 = InTransferredPositions[T.I0];
+					T.P1 = InTransferredPositions[T.I1];
+					T.P2 = InTransferredPositions[T.I2];
+				}
+				else
+				{
+					T.P0 = MeshLODData.GetVertexPosition(T.I0);
+					T.P1 = MeshLODData.GetVertexPosition(T.I1);
+					T.P2 = MeshLODData.GetVertexPosition(T.I2);
+				}
+
+				Out += T.P0;
+				Out += T.P1;
+				Out += T.P2;
+
+				// Track closest point to the groom bound
+				OutClosestTrianglePoint = FMath::Min(OutClosestTrianglePoint, (T.P0 - InRootsCenter).Length());
+				OutClosestTrianglePoint = FMath::Min(OutClosestTrianglePoint, (T.P1 - InRootsCenter).Length());
+				OutClosestTrianglePoint = FMath::Min(OutClosestTrianglePoint, (T.P2 - InRootsCenter).Length());
+			}
+		}
+
+		return Out;
+	}
+
+	FBox3f ComputeMeshLODBound(const GroomBinding_Mesh::IMeshLODData& MeshLODData, bool bFilterBindableTriangle)
+	{
+		TArray<FVector3f> DummyTransferredPositions;
+		float DummyClosestTrianglePoint;
+		FVector3f DummyRootsCenter = FVector3f::ZeroVector; 		
+		return ComputeMeshLODBound(MeshLODData, DummyTransferredPositions, DummyRootsCenter, DummyClosestTrianglePoint, bFilterBindableTriangle);
+	}
+
+	bool BuildMeshLODTriangleGrid(const GroomBinding_Mesh::IMeshLODData& MeshLODData, const TArray<FVector3f>& InTransferredPositions, FTriangleGrid& OutGrid, bool bFilterBindableTriangle)
+	{
+		const uint32 SectionCount = MeshLODData.GetNumSections();
+		const bool bHasTransferredPosition = InTransferredPositions.Num() > 0;
+		const uint32 ChannelIndex = 0;
+
+		const uint32 MaxSectionCount = GetHairStrandsMaxSectionCount();
+		const uint32 MaxTriangleCount = GetHairStrandsMaxTriangleCount();
+		const TArray<uint32>& IndexBuffer = MeshLODData.GetIndexBuffer();
+
+		bool bIsGridPopulated = false;
+		for (uint32 SectionIt = 0; SectionIt < SectionCount; ++SectionIt)
+		{
+			// 2.2.2 Insert all triangle within the grid
+			const GroomBinding_Mesh::IMeshSectionData& Section = MeshLODData.GetSection(SectionIt);
+			const uint32 TriangleCount = Section.GetNumTriangles();
+			const uint32 SectionBaseIndex = Section.GetBaseIndex();
+
+			check(TriangleCount < MaxTriangleCount);
+			check(SectionCount < MaxSectionCount);
+			check(TriangleCount > 0);
+
+			for (uint32 TriangleIt = 0; TriangleIt < TriangleCount; ++TriangleIt)
+			{
+				FTriangleGrid::FTriangle T;
+				T.TriangleIndex = TriangleIt;
+				T.SectionIndex = SectionIt;
+				T.SectionBaseIndex = SectionBaseIndex;
+
+				T.I0 = IndexBuffer[T.SectionBaseIndex + T.TriangleIndex * 3 + 0];
+				T.I1 = IndexBuffer[T.SectionBaseIndex + T.TriangleIndex * 3 + 1];
+				T.I2 = IndexBuffer[T.SectionBaseIndex + T.TriangleIndex * 3 + 2];
+
+				const bool bBindableTriangle = bFilterBindableTriangle ? (MeshLODData.GetVertexBinding(T.I0) > 0 || MeshLODData.GetVertexBinding(T.I1) > 0 || MeshLODData.GetVertexBinding(T.I2) > 0) : true;
+				if (!bBindableTriangle)
+				{
+					continue;
+				}
+
+				if (bHasTransferredPosition)
+				{
+					T.P0 = InTransferredPositions[T.I0];
+					T.P1 = InTransferredPositions[T.I1];
+					T.P2 = InTransferredPositions[T.I2];
+				}
+				else
+				{
+					T.P0 = MeshLODData.GetVertexPosition(T.I0);
+					T.P1 = MeshLODData.GetVertexPosition(T.I1);
+					T.P2 = MeshLODData.GetVertexPosition(T.I2);
+				}
+
+				// Store non-transfered position as well for RBF remapping
+				T.P0_NonTransfered = MeshLODData.GetVertexPosition(T.I0);
+				T.P1_NonTransfered = MeshLODData.GetVertexPosition(T.I1);
+				T.P2_NonTransfered = MeshLODData.GetVertexPosition(T.I2);
+
+				T.UV0 = MeshLODData.GetVertexUV(T.I0, ChannelIndex);
+				T.UV1 = MeshLODData.GetVertexUV(T.I1, ChannelIndex);
+				T.UV2 = MeshLODData.GetVertexUV(T.I2, ChannelIndex);
+
+				T.N0 = MeshLODData.GetVertexNormal(T.I0);
+				T.N1 = MeshLODData.GetVertexNormal(T.I1);
+				T.N2 = MeshLODData.GetVertexNormal(T.I2);
+
+				T.Attribute0 = MeshLODData.GetVertexBinding(T.I0);
+				T.Attribute1 = MeshLODData.GetVertexBinding(T.I1);
+				T.Attribute2 = MeshLODData.GetVertexBinding(T.I2);
+					
+				bIsGridPopulated = OutGrid.Insert(T) || bIsGridPopulated;
+			}
+		}
+
+		return bIsGridPopulated;
+	}
+
+	bool BuildMeshLODTriangleGrid(const GroomBinding_Mesh::IMeshLODData& MeshLODData, FTriangleGrid& OutGrid, bool bFilterBindableTriangle)
+	{
+		TArray<FVector3f> DummyTransferredPositions;
+		return BuildMeshLODTriangleGrid(MeshLODData, DummyTransferredPositions, OutGrid, bFilterBindableTriangle);
+	}
+
+	void TransfertMeshAttribute(
+		FName InAttributeName,
+		GroomBinding_Mesh::IMeshData* InMeshData)
+	{
+		// Check if the attribute exist on any/all LODs to see if any transfer from LOD to LOD is necessary
+		int32 SourceLODIndex = INDEX_NONE;
+		bool bAny = false;
+		bool bAll = true;
+		const int32 MeshLODCount = InMeshData->GetNumLODs();
+		for (int32 MeshLODIt = 0; MeshLODIt < MeshLODCount; ++MeshLODIt)
+		{
+			const bool bHasAttribute = InMeshData->GetMeshLODData(MeshLODIt).HasVertexAttribute(InAttributeName);
+			bAny = bAny || bHasAttribute;
+			bAll = bAll && bHasAttribute;
+
+			if (SourceLODIndex == INDEX_NONE && bHasAttribute)
+			{
+				SourceLODIndex = MeshLODIt;
+			}
+
+			InMeshData->GetMeshLODData(MeshLODIt).AllocateVertexBindingData(InAttributeName);
+		}
+
+		// If no transfer is needed, early out (i.e., all LODs have the attribute, or no LOD has the attribute)
+		const bool bNeedTransfer = bAny && !bAll;
+		if (!bNeedTransfer || SourceLODIndex == INDEX_NONE)
+		{
+			return;
+		}
+
+		// 1. Build source grid for transfer
+		FTriangleGrid* TriangleGrid = nullptr;
+		{
+			GroomBinding_Mesh::IMeshLODData& MeshLODData = InMeshData->GetMeshLODData(SourceLODIndex);
+
+			if (MeshLODData.GetNumSections() == 0)
+			{
+				UE_LOG(LogHairStrands, Error, TEXT("[Groom] Binding asset could not be built. MeshLODData has 0 sections."));
+				return;
+			}
+
+			// Compute mesh bound
+			// Take the smallest bounding box between the groom and the skeletal mesh
+			const FBox3f MeshBound = ComputeMeshLODBound(MeshLODData, false /*bFIlterBindableTriangle*/);
+			const FVector3f MeshExtent = MeshBound.Max - MeshBound.Min;
+			const FVector3f GridMin = MeshBound.Min - MeshExtent * 0.1f;
+			const FVector3f GridMax = MeshBound.Max + MeshExtent * 0.1f;
+			
+			// Build grid
+			TriangleGrid = new FTriangleGrid(GridMin, GridMax);
+			const bool bIsGridPopulated = BuildMeshLODTriangleGrid(MeshLODData, *TriangleGrid, false /*bFilterBindableTriangle*/);
+
+			if (!bIsGridPopulated)
+			{
+				delete TriangleGrid;
+				return;
+			}
+		}
+
+		// 2. Transfer the attribute to all the LODs
+		for (int32 MeshLODIt = 0; MeshLODIt < MeshLODCount; ++MeshLODIt)
+		{
+			const bool bHasAttribute = InMeshData->GetMeshLODData(MeshLODIt).HasVertexAttribute(InAttributeName);
+			if (bHasAttribute)
+			{
+				continue;
+			}
+
+			GroomBinding_Mesh::IMeshLODData& MeshLODData = InMeshData->GetMeshLODData(MeshLODIt);
+			const uint32 SectionCount = MeshLODData.GetNumSections();
+			for (uint32 SectionIt = 0; SectionIt < SectionCount; ++SectionIt)
+			{
+				// 2.2.2 Insert all triangle within the grid
+				const GroomBinding_Mesh::IMeshSectionData& Section = MeshLODData.GetSection(SectionIt);
+				const uint32 VertexCount = Section.GetNumVertices();
+				const uint32 BaseVertexIndex = Section.GetBaseVertexIndex();
+				
+				GroomBinding_Mesh::IMeshLODData* LocalMeshLODData = &MeshLODData;
+				ParallelFor(VertexCount, [InAttributeName, SectionIt, TriangleGrid, LocalMeshLODData, BaseVertexIndex] (uint32 VertexIt)
+				{
+					const uint32 VertexIndex = BaseVertexIndex + VertexIt;
+					const FVector3f P = LocalMeshLODData->GetVertexPosition(VertexIndex);
+					const FQueryResult Q = QueryClosestPoint(*TriangleGrid, P);
+
+					const float InterpolatedAttribute = 
+						Q.Triangle.Attribute0 * Q.Point.Barycentric.X +
+						Q.Triangle.Attribute1 * Q.Point.Barycentric.Y +
+						Q.Triangle.Attribute2 * Q.Point.Barycentric.Z;
+
+					LocalMeshLODData->SetVertexBinding(VertexIndex,  InterpolatedAttribute);
+				});
+			}
+		}
+
+		delete TriangleGrid;
+	} // Transfer attribute
+
 	static bool Project(
-		const FHairStrandsDatas& InStrandsData,
+		const GroomBinding_Mesh::FHairStrandRootPositions& InRootPositions,
 		const GroomBinding_Mesh::IMeshData* InMeshData,
+		int32 TargetMeshMinLOD,
 		const TArray<TArray<FVector3f>>& InTransferredPositions,
-		TArray<FHairStrandsRootData>& OutRootData,
-		uint32 InMatchingSection)
+		TArray<FHairStrandsRootData>& OutRootData)
 	{
 		// 2. Project root for each mesh LOD
-		const uint32 CurveCount = InStrandsData.GetNumCurves();
+		const uint32 CurveCount = InRootPositions.GetNumCurves();
 		const uint32 ChannelIndex = 0;
-		const float VoxelWorldSize = 2; //cm
-		const uint32 MeshLODCount = InMeshData->GetNumLODs();
+		const int32 MeshLODCount = InMeshData->GetNumLODs();
 		check(MeshLODCount == OutRootData.Num());
 
 		const bool bHasTransferredPosition = InTransferredPositions.Num() > 0;
@@ -1192,9 +1761,15 @@ namespace GroomBinding_RootProjection
 			check(InTransferredPositions.Num() == MeshLODCount);
 		}
 
-		for (uint32 MeshLODIt = 0; MeshLODIt < MeshLODCount; ++MeshLODIt)
+		for (int32 MeshLODIt = 0; MeshLODIt < MeshLODCount; ++MeshLODIt)
 		{
 			check(MeshLODIt == OutRootData[MeshLODIt].LODIndex);
+
+			if (MeshLODIt < TargetMeshMinLOD)
+			{
+				check(!OutRootData[MeshLODIt].IsValid());
+				continue;
+			}
 
 			// 2.1. Build a grid around the hair AABB
 			const GroomBinding_Mesh::IMeshLODData& MeshLODData = InMeshData->GetMeshLODData(MeshLODIt);
@@ -1203,91 +1778,19 @@ namespace GroomBinding_RootProjection
 			const uint32 MaxSectionCount = GetHairStrandsMaxSectionCount();
 			const uint32 MaxTriangleCount = GetHairStrandsMaxTriangleCount();
 
-			FBox3f MeshBound;
-			MeshBound.Init();
 			const uint32 SectionCount = MeshLODData.GetNumSections();
-			
 			if ( SectionCount == 0 )
 			{
 				UE_LOG(LogHairStrands, Error, TEXT("[Groom] Binding asset could not be built. MeshLODData has 0 sections."));
 				return false;
 			}
 
-			// Only cull section if the 'matching section' exist
-			// For now, never cull section as this can cause binding issue. The 'section' can be shuffled/reindexed 
-			// based on project settings, causing the binding on a wrong surface
-			const bool bCullSection = false; //InMatchingSection > 0 && InMatchingSection < SectionCount;
-
 			float ClosestTrianglePoint = FLT_MAX;
-			check(SectionCount > 0);
-			for (uint32 SectionIt = 0; SectionIt < SectionCount; ++SectionIt)
-			{
-				// Cull out sections which don't match
-				if (bCullSection && SectionIt != InMatchingSection)
-				{
-					continue;
-				}
-
-				// 2.2.1 Compute the bounding box of the skeletal mesh
-				const GroomBinding_Mesh::IMeshSectionData& Section = MeshLODData.GetSection(SectionIt);
-				const uint32 TriangleCount = Section.GetNumTriangles();
-				const uint32 SectionBaseIndex = Section.GetBaseIndex();
-
-				check(TriangleCount < MaxTriangleCount);
-				check(SectionCount < MaxSectionCount);
-				check(TriangleCount > 0);
-
-				for (uint32 TriangleIt = 0; TriangleIt < TriangleCount; ++TriangleIt)
-				{
-					FTriangleGrid::FTriangle T;
-					T.TriangleIndex = TriangleIt;
-					T.SectionIndex = SectionIt;
-					T.SectionBaseIndex = SectionBaseIndex;
-
-					T.I0 = IndexBuffer[T.SectionBaseIndex + T.TriangleIndex * 3 + 0];
-					T.I1 = IndexBuffer[T.SectionBaseIndex + T.TriangleIndex * 3 + 1];
-					T.I2 = IndexBuffer[T.SectionBaseIndex + T.TriangleIndex * 3 + 2];
-
-					if (bHasTransferredPosition)
-					{
-						T.P0 = InTransferredPositions[MeshLODIt][T.I0];
-						T.P1 = InTransferredPositions[MeshLODIt][T.I1];
-						T.P2 = InTransferredPositions[MeshLODIt][T.I2];
-					}
-					else
-					{
-						T.P0 = MeshLODData.GetVertexPosition(T.I0);
-						T.P1 = MeshLODData.GetVertexPosition(T.I1);
-						T.P2 = MeshLODData.GetVertexPosition(T.I2);
-					}
-
-					// Store non-transfered position as well for RBF remapping
-					T.P0_NonTransfered = MeshLODData.GetVertexPosition(T.I0);
-					T.P1_NonTransfered = MeshLODData.GetVertexPosition(T.I1);
-					T.P2_NonTransfered = MeshLODData.GetVertexPosition(T.I2);
-
-					T.UV0 = MeshLODData.GetVertexUV(T.I0, ChannelIndex);
-					T.UV1 = MeshLODData.GetVertexUV(T.I1, ChannelIndex);
-					T.UV2 = MeshLODData.GetVertexUV(T.I2, ChannelIndex);
-
-					T.N0 = MeshLODData.GetVertexNormal(T.I0);
-					T.N1 = MeshLODData.GetVertexNormal(T.I1);
-					T.N2 = MeshLODData.GetVertexNormal(T.I2);
-
-					MeshBound += T.P0;
-					MeshBound += T.P1;
-					MeshBound += T.P2;
-
-					// Track closest point to the groom bound
-					ClosestTrianglePoint = FMath::Min(ClosestTrianglePoint, (T.P0 - InStrandsData.BoundingBox.GetCenter()).Length());
-					ClosestTrianglePoint = FMath::Min(ClosestTrianglePoint, (T.P1 - InStrandsData.BoundingBox.GetCenter()).Length());
-					ClosestTrianglePoint = FMath::Min(ClosestTrianglePoint, (T.P2 - InStrandsData.BoundingBox.GetCenter()).Length());
-				}
-			}
+			const FBox3f MeshBound = ComputeMeshLODBound(MeshLODData, bHasTransferredPosition ? InTransferredPositions[MeshLODIt] : TArray<FVector3f>(), InRootPositions.BoundingBox.GetCenter(), ClosestTrianglePoint, true /*bFIlterBindableTriangle*/);
 
 			// Take the smallest bounding box between the groom and the skeletal mesh
 			const FVector3f MeshExtent = MeshBound.Max - MeshBound.Min;
-			const FVector3f HairExtent = InStrandsData.BoundingBox.Max - InStrandsData.BoundingBox.Min;
+			const FVector3f HairExtent = InRootPositions.BoundingBox.Max - InRootPositions.BoundingBox.Min;
 			FVector3f GridMin;
 			FVector3f GridMax;
 			if (MeshExtent.Size() < HairExtent.Size())
@@ -1297,8 +1800,8 @@ namespace GroomBinding_RootProjection
 			}
 			else
 			{
-				GridMin = InStrandsData.BoundingBox.Min;
-				GridMax = InStrandsData.BoundingBox.Max;
+				GridMin = InRootPositions.BoundingBox.Min;
+				GridMax = InRootPositions.BoundingBox.Max;
 
 				// By nature, it is possible that coarser LOD have positions which ressemble only very coarsly to 
 				// LOD0. In this case we increase the hair bound to ensure that skel. mesh triangles will be intersect 
@@ -1310,66 +1813,8 @@ namespace GroomBinding_RootProjection
 				}
 			}
 
-			FTriangleGrid Grid(GridMin, GridMax, VoxelWorldSize);
-			bool bIsGridPopulated = false;
-			for (uint32 SectionIt = 0; SectionIt < SectionCount; ++SectionIt)
-			{
-				// 2.2.2 Insert all triangle within the grid
-				const GroomBinding_Mesh::IMeshSectionData& Section = MeshLODData.GetSection(SectionIt);
-				const uint32 TriangleCount = Section.GetNumTriangles();
-				const uint32 SectionBaseIndex = Section.GetBaseIndex();
-
-				check(TriangleCount < MaxTriangleCount);
-				check(SectionCount < MaxSectionCount);
-				check(TriangleCount > 0);
-
-				// Cull out sections which don't match
-				if (bCullSection && SectionIt != InMatchingSection)
-				{
-					continue;
-				}
-
-				for (uint32 TriangleIt = 0; TriangleIt < TriangleCount; ++TriangleIt)
-				{
-					FTriangleGrid::FTriangle T;
-					T.TriangleIndex = TriangleIt;
-					T.SectionIndex = SectionIt;
-					T.SectionBaseIndex = SectionBaseIndex;
-
-					T.I0 = IndexBuffer[T.SectionBaseIndex + T.TriangleIndex * 3 + 0];
-					T.I1 = IndexBuffer[T.SectionBaseIndex + T.TriangleIndex * 3 + 1];
-					T.I2 = IndexBuffer[T.SectionBaseIndex + T.TriangleIndex * 3 + 2];
-
-					if (bHasTransferredPosition)
-					{
-						T.P0 = InTransferredPositions[MeshLODIt][T.I0];
-						T.P1 = InTransferredPositions[MeshLODIt][T.I1];
-						T.P2 = InTransferredPositions[MeshLODIt][T.I2];
-					}
-					else
-					{
-						T.P0 = MeshLODData.GetVertexPosition(T.I0);
-						T.P1 = MeshLODData.GetVertexPosition(T.I1);
-						T.P2 = MeshLODData.GetVertexPosition(T.I2);
-					}
-
-					// Store non-transfered position as well for RBF remapping
-					T.P0_NonTransfered = MeshLODData.GetVertexPosition(T.I0);
-					T.P1_NonTransfered = MeshLODData.GetVertexPosition(T.I1);
-					T.P2_NonTransfered = MeshLODData.GetVertexPosition(T.I2);
-
-					T.UV0 = MeshLODData.GetVertexUV(T.I0, ChannelIndex);
-					T.UV1 = MeshLODData.GetVertexUV(T.I1, ChannelIndex);
-					T.UV2 = MeshLODData.GetVertexUV(T.I2, ChannelIndex);
-
-					T.N0 = MeshLODData.GetVertexNormal(T.I0);
-					T.N1 = MeshLODData.GetVertexNormal(T.I1);
-					T.N2 = MeshLODData.GetVertexNormal(T.I2);
-
-					bIsGridPopulated = Grid.Insert(T) || bIsGridPopulated;
-				}
-			}
-
+			FTriangleGrid Grid(GridMin, GridMax);
+			const bool bIsGridPopulated = BuildMeshLODTriangleGrid(MeshLODData, bHasTransferredPosition ? InTransferredPositions[MeshLODIt] : TArray<FVector3f>(), Grid, true /*bFIlterBindableTriangle*/);
 			if (!bIsGridPopulated)
 			{
 				UE_LOG(LogHairStrands, Error, TEXT("[Groom] Binding asset could not be built. The target skeletal mesh could be missing UVs."));
@@ -1396,7 +1841,7 @@ namespace GroomBinding_RootProjection
 			ParallelFor(CurveCount,
 				[
 					MeshLODIt,
-					&InStrandsData,
+					&InRootPositions,
 					&Grid,
 					&RootTriangleIndexBuffer,
 					&RestRootTrianglePositionBuffer,
@@ -1408,37 +1853,18 @@ namespace GroomBinding_RootProjection
 			for (uint32 CurveIndex = 0; CurveIndex < CurveCount; ++CurveIndex)
 		#endif
 			{
-				const uint32 Offset = InStrandsData.StrandsCurves.CurvesOffset[CurveIndex];
-				const FVector3f& RootP = InStrandsData.StrandsPoints.PointsPosition[Offset];
-				const FTriangleGrid::FCells Cells = Grid.ToCells(RootP);
-
-				if (Cells.Num() == 0)
+				const FVector3f& RootP = InRootPositions.RootPositions[CurveIndex];
+				const FQueryResult QueryResult = QueryClosestPoint(Grid, RootP);
+				if (!QueryResult.bValid)
 				{
-				#if BINDING_PARALLEL_BUILDING
+					#if BINDING_PARALLEL_BUILDING
 					bIsValid = 0; return;
-				#else
+					#else
 					return false;
-				#endif
+					#endif
 				}
-
-				float ClosestDistance = FLT_MAX;
-				FTriangleGrid::FTriangle ClosestTriangle = {};
-				FVector2f ClosestBarycentrics = FVector2f::ZeroVector;
-				for (const FTriangleGrid::FCell* Cell : Cells)
-				{
-					for (const FTriangleGrid::FTriangle& CellTriangle : Cell->Triangles)
-					{
-						const FTrianglePoint Tri = ComputeClosestPoint(CellTriangle, RootP);
-						const float Distance = FVector3f::Distance(Tri.P, RootP);
-						if (Distance < ClosestDistance)
-						{
-							ClosestDistance = Distance;
-							ClosestTriangle = CellTriangle;
-							ClosestBarycentrics = FVector2f(Tri.Barycentric.X, Tri.Barycentric.Y);
-						}
-					}
-				}
-				check(ClosestDistance < FLT_MAX);
+				const FTriangleGrid::FTriangle& ClosestTriangle = QueryResult.Triangle;
+				const FVector2f ClosestBarycentrics(QueryResult.Point.Barycentric.X, QueryResult.Point.Barycentric.Y);
 
 				// Record closest triangle and the root's barycentrics
 				const uint32 EncodedBarycentrics = FHairStrandsRootUtils::PackBarycentrics(FVector2f(ClosestBarycentrics));	// LWC_TODO: Precision loss
@@ -1754,7 +2180,7 @@ namespace GroomBinding_Transfer
 		float VC = D1 * D4 - D3 * D2;
 		if (VC <= 0.f && D1 >= 0.f && D3 <= 0.f)
 		{
-			float V = D1 / (D1 - D3);
+			float V = FMath::Abs(D1 - D3) > 0.0001f? D1 / (D1 - D3) : 0.f;
 
 			FTrianglePoint Out;
 			Out.P = A + V * AB;
@@ -1810,56 +2236,63 @@ namespace GroomBinding_Transfer
 	bool Transfer(
 		const GroomBinding_Mesh::IMeshData* InSourceMeshData,
 		const GroomBinding_Mesh::IMeshData* InTargetMeshData,
+		int32 TargetMeshMinLOD,
+		int32 SourceMeshLODIndex,
 		TArray<TArray<FVector3f>>& OutPositions_Original, 
 		TArray<TArray<FVector3f>>& OutPositions_Transferred,
-		const int32 MatchingSection)
+		const int32 InMatchingMaterialIndex)
 	{
-
 		// 1. Insert triangles into a 2D UV grid
 		auto BuildGrid = [InSourceMeshData](
 			int32 InSourceLODIndex,
-			int32 InSourceSectionId,
-			int32 InTargetSectionId,
+			int32 InSourceMaterialIndex,
 			int32 InChannelIndex,
 			FTriangleGrid2D& OutGrid)
 		{
-			// Notes:
-			// LODs are transfered using the LOD0 of the source mesh, as the LOD count can mismatch between source and target meshes.
-			// Assume that the section 0 contains the head section, which is where the hair/facial hair should be projected on
-			const GroomBinding_Mesh::IMeshLODData& MeshLODData = InSourceMeshData->GetMeshLODData(InSourceLODIndex);
-			const uint32 SourceTriangleCount = MeshLODData.GetSection(InSourceSectionId).GetNumTriangles();
-			const uint32 SourceSectionBaseIndex = MeshLODData.GetSection(InSourceSectionId).GetBaseIndex();
-
-			const TArray<uint32>& SourceIndexBuffer = MeshLODData.GetIndexBuffer();
-
 			OutGrid.Reset();
 
+			const GroomBinding_Mesh::IMeshLODData& MeshLODData = InSourceMeshData->GetMeshLODData(InSourceLODIndex);
+
+			// Find all the sections which are mapped onto the target material index
+			const TArray<int32> SourceTargetSections = MeshLODData.GetSectionsMatchingMaterialIndex(InSourceMaterialIndex);
+
 			bool bIsGridPopulated = false;
-			for (uint32 SourceTriangleIt = 0; SourceTriangleIt < SourceTriangleCount; ++SourceTriangleIt)
+			for (int32 SectionIndex : SourceTargetSections)
 			{
-				FTriangleGrid2D::FTriangle T;
-				T.SectionIndex = InSourceSectionId;
-				T.SectionBaseIndex = SourceSectionBaseIndex;
-				T.TriangleIndex = SourceTriangleIt;
+				// Notes:
+				// LODs are transfered using the LOD0 of the source mesh, as the LOD count can mismatch between source and target meshes.
+				// Assume that the selected sections contains the head part, which is where the hair/facial hair should be projected on
+				const uint32 SourceTriangleCount = MeshLODData.GetSection(SectionIndex).GetNumTriangles();
+				const uint32 SourceSectionBaseIndex = MeshLODData.GetSection(SectionIndex).GetBaseIndex();
 
-				T.I0 = SourceIndexBuffer[T.SectionBaseIndex + SourceTriangleIt * 3 + 0];
-				T.I1 = SourceIndexBuffer[T.SectionBaseIndex + SourceTriangleIt * 3 + 1];
-				T.I2 = SourceIndexBuffer[T.SectionBaseIndex + SourceTriangleIt * 3 + 2];
+				const TArray<uint32>& SourceIndexBuffer = MeshLODData.GetIndexBuffer();
 
-				T.P0 = MeshLODData.GetVertexPosition(T.I0);
-				T.P1 = MeshLODData.GetVertexPosition(T.I1);
-				T.P2 = MeshLODData.GetVertexPosition(T.I2);
+				for (uint32 SourceTriangleIt = 0; SourceTriangleIt < SourceTriangleCount; ++SourceTriangleIt)
+				{
+					FTriangleGrid2D::FTriangle T;
+					T.SectionIndex = SectionIndex;
+					T.SectionBaseIndex = SourceSectionBaseIndex;
+					T.TriangleIndex = SourceTriangleIt;
 
-				T.UV0 = MeshLODData.GetVertexUV(T.I0, InChannelIndex);
-				T.UV1 = MeshLODData.GetVertexUV(T.I1, InChannelIndex);
-				T.UV2 = MeshLODData.GetVertexUV(T.I2, InChannelIndex);
+					T.I0 = SourceIndexBuffer[T.SectionBaseIndex + SourceTriangleIt * 3 + 0];
+					T.I1 = SourceIndexBuffer[T.SectionBaseIndex + SourceTriangleIt * 3 + 1];
+					T.I2 = SourceIndexBuffer[T.SectionBaseIndex + SourceTriangleIt * 3 + 2];
 
-				// Needed??
-				//T.N0 = MeshLODData.GetVertexNormal(T.I0);
-				//T.N1 = MeshLODData.GetVertexNormal(T.I1);
-				//T.N2 = MeshLODData.GetVertexNormal(T.I2);
+					T.P0 = MeshLODData.GetVertexPosition(T.I0);
+					T.P1 = MeshLODData.GetVertexPosition(T.I1);
+					T.P2 = MeshLODData.GetVertexPosition(T.I2);
 
-				bIsGridPopulated = OutGrid.Insert(T) || bIsGridPopulated;
+					T.UV0 = MeshLODData.GetVertexUV(T.I0, InChannelIndex);
+					T.UV1 = MeshLODData.GetVertexUV(T.I1, InChannelIndex);
+					T.UV2 = MeshLODData.GetVertexUV(T.I2, InChannelIndex);
+
+					// Needed??
+					//T.N0 = MeshLODData.GetVertexNormal(T.I0);
+					//T.N1 = MeshLODData.GetVertexNormal(T.I1);
+					//T.N2 = MeshLODData.GetVertexNormal(T.I2);
+
+					bIsGridPopulated = OutGrid.Insert(T) || bIsGridPopulated;
+				}
 			}
 
 			return bIsGridPopulated;
@@ -1867,18 +2300,17 @@ namespace GroomBinding_Transfer
 
 		// 1. Insert triangles into a 2D UV grid
 		const uint32 ChannelIndex = 0;
-		const uint32 SourceLODIndex = 0;
-		const GroomBinding_Mesh::IMeshLODData& SourceMeshLODData = InSourceMeshData->GetMeshLODData(SourceLODIndex);
-		const bool bIsMatchingSectionValid = MatchingSection < SourceMeshLODData.GetNumSections();
-		const int32 SourceSectionId = bIsMatchingSectionValid ? MatchingSection : 0;
-		if (!bIsMatchingSectionValid && GHairStrandsBindingBuilderWarningEnable > 0)
+		const GroomBinding_Mesh::IMeshLODData& SourceMeshLODData = InSourceMeshData->GetMeshLODData(SourceMeshLODIndex);
+		const bool bIsMatchingMaterialValid = SourceMeshLODData.IsValidMaterialIndex(InMatchingMaterialIndex);
+		const int32 SourceMaterialIndex = bIsMatchingMaterialValid ? InMatchingMaterialIndex : 0;
+		const int32 TargetMaterialIndex = SourceMaterialIndex;
+		if (!bIsMatchingMaterialValid && GHairStrandsBindingBuilderWarningEnable > 0)
 		{
-			UE_LOG(LogHairStrands, Warning, TEXT("[Groom] Binding asset will not respect the requested 'Matching section' %d. The source skeletal mesh does not have such a section. Instead 'Matching Section' 0 will be used."), MatchingSection);
+			UE_LOG(LogHairStrands, Warning, TEXT("[Groom] Binding asset will not respect the requested 'Matching material' %d. The source skeletal mesh does not have such a material. Instead 'Matching material' 0 will be used."), InMatchingMaterialIndex);
 		}
-		const int32 TargetSectionId = SourceSectionId;
 		FTriangleGrid2D Grid(256);
 		{
-			const bool bIsGridPopulated = BuildGrid(SourceLODIndex, SourceSectionId, TargetSectionId, ChannelIndex, Grid);
+			const bool bIsGridPopulated = BuildGrid(SourceMeshLODIndex, SourceMaterialIndex, ChannelIndex, Grid);
 			if (!bIsGridPopulated)
 			{
 				UE_LOG(LogHairStrands, Error, TEXT("[Groom] Binding asset could not be built. The source skeletal mesh is missing or has invalid UVs."));
@@ -1888,18 +2320,25 @@ namespace GroomBinding_Transfer
 
 		// 2. Look for closest triangle point in UV space
 		// Make this run in parallel
-		const uint32 TargetLODCount = InTargetMeshData->GetNumLODs();
+		const int32 TargetLODCount = InTargetMeshData->GetNumLODs();
 		OutPositions_Original.SetNum(TargetLODCount);
 		OutPositions_Transferred.SetNum(TargetLODCount);
-		for (uint32 TargetLODIndex = 0; TargetLODIndex < TargetLODCount; ++TargetLODIndex)
+		for (int32 TargetLODIndex = 0; TargetLODIndex < TargetLODCount; ++TargetLODIndex)
 		{
+			if (TargetLODIndex < TargetMeshMinLOD)
+			{
+				OutPositions_Original[TargetLODIndex].Empty();
+				OutPositions_Transferred[TargetLODIndex].Empty();
+				continue;
+			}
+
 			// Check that the target SectionId is valid for the current LOD. 
 			// If this is not the case, then fall back to section 0 and rebuild the source triangle grid to match the same section ID (1.)
-			int32 LocalSourceSectionId = SourceSectionId;
-			int32 LocalTargetSectionId = TargetSectionId;
+			int32 LocalSourceMaterialIndex = SourceMaterialIndex;
+			int32 LocalTargetMaterialIndex = TargetMaterialIndex;
 			const GroomBinding_Mesh::IMeshLODData& TargetMeshLODData = InTargetMeshData->GetMeshLODData(TargetLODIndex);
 
-			if (LocalTargetSectionId >= TargetMeshLODData.GetNumSections())
+			if (!TargetMeshLODData.IsValidMaterialIndex(LocalTargetMaterialIndex))
 			{
 				if ( TargetMeshLODData.GetNumSections() == 0 )
 				{
@@ -1909,12 +2348,12 @@ namespace GroomBinding_Transfer
 
 				if (GHairStrandsBindingBuilderWarningEnable > 0)
 				{
-					UE_LOG(LogHairStrands, Warning, TEXT("[Groom] Binding asset will not respect the requested 'Matching section' %d for LOD %d. The target skeletal mesh does not have such a section for this LOD. Instead section 0 will be used for this given LOD."), TargetSectionId, TargetLODIndex);
+					UE_LOG(LogHairStrands, Warning, TEXT("[Groom] Binding asset will not respect the requested 'Matching material' %d for LOD %d. The target skeletal mesh does not have such a material for this LOD. Instead material 0 will be used for this given LOD."), TargetMaterialIndex, TargetLODIndex);
 				}
 
-				LocalTargetSectionId = 0;
-				LocalSourceSectionId = 0;
-				const bool bIsGridPopulated = BuildGrid(SourceLODIndex, LocalSourceSectionId, LocalTargetSectionId, ChannelIndex, Grid);
+				LocalTargetMaterialIndex = 0;
+				LocalSourceMaterialIndex = 0;
+				const bool bIsGridPopulated = BuildGrid(SourceMeshLODIndex, LocalSourceMaterialIndex, ChannelIndex, Grid);
 				if (!bIsGridPopulated)
 				{
 					UE_LOG(LogHairStrands, Error, TEXT("[Groom] Binding asset could not be built for LOD %d. The source skeletal mesh is missing or has invalid UVs."), TargetLODIndex);
@@ -1922,7 +2361,6 @@ namespace GroomBinding_Transfer
 				}
 			}
 
-			const uint32 TargetTriangleCount = TargetMeshLODData.GetSection(LocalTargetSectionId).GetNumTriangles();
 			const uint32 TargetVertexCount = TargetMeshLODData.GetNumVertices();
 
 			TSet<FVector2f> UVs;
@@ -1945,7 +2383,7 @@ namespace GroomBinding_Transfer
 #if BINDING_PARALLEL_BUILDING
 			ParallelFor(TargetVertexCount,
 				[
-					LocalTargetSectionId,
+					LocalTargetMaterialIndex,
 					ChannelIndex,
 					&TargetMeshLODData,
 					TargetLODIndex,
@@ -1958,7 +2396,8 @@ namespace GroomBinding_Transfer
 #endif
 			{
 				const int32 SectionIt = TargetMeshLODData.GetSectionFromVertexIndex(TargetVertexIt);
-				if (SectionIt != LocalTargetSectionId)
+				const int32 MaterialIndex = TargetMeshLODData.GetSection(SectionIt).GetMaterialIndex();
+				if (MaterialIndex != LocalTargetMaterialIndex)
 				{
 					
 					OutPositions_Original[TargetLODIndex][TargetVertexIt] = FVector3f(0,0,0);
@@ -2008,17 +2447,25 @@ namespace GroomBinding_Transfer
 }
 // namespace GroomBinding_Transfer
 
-static void InitHairStrandsRootData(TArray<FHairStrandsRootData>& Out, const FHairStrandsDatas* HairStrandsDatas, uint32 LODCount, uint32 NumSamples)
+static void InitHairStrandsRootData(TArray<FHairStrandsRootData>& Out, uint32 CurveCount, uint32 PointCount, uint32 LODCount, uint32 MinLOD, uint32 NumSamples)
 {
-	check(HairStrandsDatas);
-
 	Out.SetNum(LODCount);
 	uint32 LODIndex = 0;
 	for (FHairStrandsRootData& OutLOD : Out)
 	{
-		OutLOD.RootCount = HairStrandsDatas->GetNumCurves();
-		OutLOD.PointCount = HairStrandsDatas->GetNumPoints();
-		OutLOD.SampleCount = NumSamples;
+		if (LODIndex >= MinLOD)
+		{
+			OutLOD.RootCount = CurveCount;
+			OutLOD.PointCount = PointCount;
+			OutLOD.SampleCount = NumSamples;
+		}
+		else
+		{
+			OutLOD.RootCount = 0;
+			OutLOD.PointCount = 0;
+			OutLOD.SampleCount = 0;
+		}
+
 		OutLOD.MeshInterpolationWeightsBuffer.Empty();
 		OutLOD.MeshSampleIndicesBuffer.Empty();
 		OutLOD.RestSamplePositionsBuffer.Empty();
@@ -2200,42 +2647,54 @@ static void BuildRootData(
 }
 
 // Convert the root data into root bulk data
-static void BuildRootBulkData(
+static void BuildGroupPlatformData(
 	UGroomBindingAsset::FHairGroupPlatformData& Out,
 	const FHairRootGroupData& In)
 {
 	// Guides
 	{
-		const uint32 MeshLODCount = In.SimRootDatas.Num();
+		const int32 MeshLODCount = In.SimRootDatas.Num();
 		Out.SimRootBulkDatas.SetNum(MeshLODCount);
-		for (uint32 MeshLODIt = 0; MeshLODIt < MeshLODCount; ++MeshLODIt)
+		for (int32 MeshLODIt = In.TargetMeshMinLOD; MeshLODIt < MeshLODCount; ++MeshLODIt)
 		{
+			if (MeshLODIt < In.TargetMeshMinLOD)
+			{
+				continue;
+			}
+
 			BuildRootBulkData(Out.SimRootBulkDatas[MeshLODIt], In.SimRootDatas[MeshLODIt]);
 		}
 	}
 
 	// Strands
 	{
-		const uint32 MeshLODCount = In.RenRootDatas.Num();
+		const int32 MeshLODCount = In.RenRootDatas.Num();
 		Out.RenRootBulkDatas.SetNum(MeshLODCount);
-		for (uint32 MeshLODIt = 0; MeshLODIt < MeshLODCount; ++MeshLODIt)
+		for (int32 MeshLODIt = In.TargetMeshMinLOD; MeshLODIt < MeshLODCount; ++MeshLODIt)
 		{
+			if (MeshLODIt < In.TargetMeshMinLOD)
+			{
+				continue;
+			}
+
 			BuildRootBulkData(Out.RenRootBulkDatas[MeshLODIt], In.RenRootDatas[MeshLODIt]);
 		}
 	}
 
 	// Cards
-	const uint32 LODCount = In.CardsRootDatas.Num();
+	const int32 LODCount = In.CardsRootDatas.Num();
 	Out.CardsRootBulkDatas.SetNum(LODCount);
-	for (uint32 LODIt = 0; LODIt < LODCount; ++LODIt)
+	for (int32 LODIt = 0; LODIt < LODCount; ++LODIt)
 	{
-		const uint32 MeshLODCount = In.CardsRootDatas[LODIt].Num();
+		const int32 MeshLODCount = In.CardsRootDatas[LODIt].Num();
 		Out.CardsRootBulkDatas[LODIt].SetNum(MeshLODCount);
-		for (uint32 MeshLODIt = 0; MeshLODIt < MeshLODCount; ++MeshLODIt)
+		for (int32 MeshLODIt = In.TargetMeshMinLOD; MeshLODIt < MeshLODCount; ++MeshLODIt)
 		{
 			BuildRootBulkData(Out.CardsRootBulkDatas[LODIt][MeshLODIt], In.CardsRootDatas[LODIt][MeshLODIt]);
 		}
 	}
+
+	Out.TargetMeshMinLOD = In.TargetMeshMinLOD;
 }
 
 } // namespace GroomBinding_BulkCopy
@@ -2244,7 +2703,6 @@ static void BuildRootBulkData(
 // Main entry (CPU path)
 bool BuildHairRootGroupData(const FGroomBindingBuilder::FInput& In, uint32 InGroupIndex, const ITargetPlatform* TargetPlatform, FHairRootGroupData& OutData)
 {
-#if WITH_EDITORONLY_DATA
 	const bool bIsAssetValid = In.GroomAsset && In.bHasValidTarget && In.GroomAsset->GetNumHairGroups() > 0;
 	if (!bIsAssetValid)
 	{
@@ -2285,16 +2743,22 @@ bool BuildHairRootGroupData(const FGroomBindingBuilder::FInput& In, uint32 InGro
 		// will take care of finishing any groom binding that depends on the skeletal mesh being modified. So this is 
 		// safe to do asynchronously without locks on the render data. We assume that the skeletal mesh's render data is
 		// immutable once it has been built and can only be rebuilt throught a call to PreEditChange first.
-		const bool bAsyncCompiling = !IsInGameThread();
+#if WITH_EDITOR
+		const bool bUseRunningPlatform = In.bForceUseRunningPlatform || !IsInGameThread();
+#else
+		const bool bUseRunningPlatform = true;
+#endif
 
 		// * Only for SkeletalMesh: Take scoped lock on the skeletal render mesh data during the entire groom binding building
 		// * Then use an async build scope to allow accessing skeletal mesh property safely.
 		//   If skel.meshes are nullptr, this will act as a NOP
 		USkeletalMesh* InSourceSkeletalMesh = In.SourceSkeletalMesh == In.TargetSkeletalMesh ? nullptr : In.SourceSkeletalMesh;
+#if WITH_EDITOR
 		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		FScopedSkeletalMeshRenderData SourceSkeletalMeshScopedData(bAsyncCompiling ? nullptr : InSourceSkeletalMesh);
-		FScopedSkeletalMeshRenderData TargetSkeletalMeshScopedData(bAsyncCompiling ? nullptr : In.TargetSkeletalMesh);
+		FScopedSkeletalMeshRenderData SourceSkeletalMeshScopedData(bUseRunningPlatform ? nullptr : InSourceSkeletalMesh);
+		FScopedSkeletalMeshRenderData TargetSkeletalMeshScopedData(bUseRunningPlatform ? nullptr : In.TargetSkeletalMesh);
 		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+#endif
 
 		TUniquePtr<GroomBinding_Mesh::IMeshData> SourceMeshData;
 		TUniquePtr<GroomBinding_Mesh::IMeshData> TargetMeshData;
@@ -2302,50 +2766,62 @@ bool BuildHairRootGroupData(const FGroomBindingBuilder::FInput& In, uint32 InGro
 		{
 			if (InSourceSkeletalMesh)
 			{
-				if (bAsyncCompiling)
+				if (bUseRunningPlatform)
 				{
+#if WITH_EDITOR
 					const ITargetPlatform* RunningPlatform = GetTargetPlatformManagerRef().GetRunningTargetPlatform();
 					checkf(TargetPlatform == RunningPlatform, TEXT("It is only safe to query the running platform's render data asynchronously from the skeletal mesh"));
-					SourceMeshData = TUniquePtr<GroomBinding_Mesh::FSkeletalMeshData, TDefaultDelete<GroomBinding_Mesh::IMeshData>>(new GroomBinding_Mesh::FSkeletalMeshData(InSourceSkeletalMesh, InSourceSkeletalMesh->GetResourceForRendering()));
+#endif
+					SourceMeshData = TUniquePtr<GroomBinding_Mesh::FSkeletalMeshData, TDefaultDelete<GroomBinding_Mesh::IMeshData>>(new GroomBinding_Mesh::FSkeletalMeshData(InSourceSkeletalMesh, InSourceSkeletalMesh->GetResourceForRendering(), In.SourceMeshLOD));
 				}
+#if WITH_EDITOR
 				else
 				{
 					FSkinnedAssetAsyncBuildScope AsyncBuildScope(InSourceSkeletalMesh);
 					USkeletalMesh::GetPlatformSkeletalMeshRenderData(TargetPlatform, SourceSkeletalMeshScopedData);
 					PRAGMA_DISABLE_DEPRECATION_WARNINGS
-					SourceMeshData = TUniquePtr<GroomBinding_Mesh::FSkeletalMeshData, TDefaultDelete<GroomBinding_Mesh::IMeshData>>(new GroomBinding_Mesh::FSkeletalMeshData(InSourceSkeletalMesh, SourceSkeletalMeshScopedData.GetData()));
+					SourceMeshData = TUniquePtr<GroomBinding_Mesh::FSkeletalMeshData, TDefaultDelete<GroomBinding_Mesh::IMeshData>>(new GroomBinding_Mesh::FSkeletalMeshData(InSourceSkeletalMesh, SourceSkeletalMeshScopedData.GetData(), In.SourceMeshLOD));
 					PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				}
+#endif
 			}
 			else
 			{
-				SourceMeshData = TUniquePtr<GroomBinding_Mesh::FSkeletalMeshData, TDefaultDelete<GroomBinding_Mesh::IMeshData>>(new GroomBinding_Mesh::FSkeletalMeshData(nullptr, nullptr));
+				SourceMeshData = TUniquePtr<GroomBinding_Mesh::FSkeletalMeshData, TDefaultDelete<GroomBinding_Mesh::IMeshData>>(new GroomBinding_Mesh::FSkeletalMeshData(nullptr, nullptr, In.SourceMeshLOD));
 			}
 
 			if (In.TargetSkeletalMesh)
 			{
-				if (bAsyncCompiling)
+				if (bUseRunningPlatform)
 				{
+#if WITH_EDITOR
 					const ITargetPlatform* RunningPlatform = GetTargetPlatformManagerRef().GetRunningTargetPlatform();
 					checkf(TargetPlatform == RunningPlatform, TEXT("It is only safe to query the running platform's render data asynchronously from the skeletal mesh"));
-					TargetMeshData = TUniquePtr<GroomBinding_Mesh::FSkeletalMeshData, TDefaultDelete<GroomBinding_Mesh::IMeshData>>(new GroomBinding_Mesh::FSkeletalMeshData(In.TargetSkeletalMesh, In.TargetSkeletalMesh->GetResourceForRendering()));
+#endif
+					TargetMeshData = TUniquePtr<GroomBinding_Mesh::FSkeletalMeshData, TDefaultDelete<GroomBinding_Mesh::IMeshData>>(new GroomBinding_Mesh::FSkeletalMeshData(In.TargetSkeletalMesh, In.TargetSkeletalMesh->GetResourceForRendering(), In.TargetMeshMinLOD));
 				}
+#if WITH_EDITOR
 				else
 				{
 					FSkinnedAssetAsyncBuildScope AsyncBuildScope(In.TargetSkeletalMesh);
 					USkeletalMesh::GetPlatformSkeletalMeshRenderData(TargetPlatform, TargetSkeletalMeshScopedData);
 					PRAGMA_DISABLE_DEPRECATION_WARNINGS
-					TargetMeshData = TUniquePtr<GroomBinding_Mesh::FSkeletalMeshData, TDefaultDelete<GroomBinding_Mesh::IMeshData>>(new GroomBinding_Mesh::FSkeletalMeshData(In.TargetSkeletalMesh, TargetSkeletalMeshScopedData.GetData()));
+					TargetMeshData = TUniquePtr<GroomBinding_Mesh::FSkeletalMeshData, TDefaultDelete<GroomBinding_Mesh::IMeshData>>(new GroomBinding_Mesh::FSkeletalMeshData(In.TargetSkeletalMesh, TargetSkeletalMeshScopedData.GetData(), In.TargetMeshMinLOD));
 					PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				}
+#endif
 			}
 			else
 			{
-				TargetMeshData = TUniquePtr<GroomBinding_Mesh::FSkeletalMeshData, TDefaultDelete<GroomBinding_Mesh::IMeshData>>(new GroomBinding_Mesh::FSkeletalMeshData(nullptr, nullptr));
+				TargetMeshData = TUniquePtr<GroomBinding_Mesh::FSkeletalMeshData, TDefaultDelete<GroomBinding_Mesh::IMeshData>>(new GroomBinding_Mesh::FSkeletalMeshData(nullptr, nullptr, In.TargetMeshMinLOD));
 			}
 		}
 		else
 		{
+			// Geometry caches only have one LOD
+			check(In.SourceMeshLOD == 0);
+			check(In.TargetMeshMinLOD == 0);
+
 			In.TargetGeometryCache->ConditionalPostLoad();
 			if (In.SourceGeometryCache)
 			{
@@ -2361,12 +2837,31 @@ bool BuildHairRootGroupData(const FGroomBindingBuilder::FInput& In, uint32 InGro
 			UE_LOG(LogHairStrands, Error, TEXT("[Groom] Binding asset could not be built. Target mesh is not valid."));
 			return false;
 		}
+
 		const uint32 GroupCount = In.GroomAsset->GetNumHairGroups();
 		const uint32 MeshLODCount = TargetMeshData->GetNumLODs();
 
 		check(InGroupIndex < uint32(In.GroomAsset->GetHairGroupsPlatformData().Num()));
 
+		if (SourceMeshData->IsValid() && !SourceMeshData->IsLODValid(In.SourceMeshLOD))
+		{
+			UE_LOGFMT(LogHairStrands, Error, "[Groom] Binding asset could not be built. Source mesh LOD {0} is not valid.", In.SourceMeshLOD);
+			return false;
+		}
+
+		for (uint32 MeshLODIndex = In.TargetMeshMinLOD; MeshLODIndex < MeshLODCount; MeshLODIndex++)
+		{
+			if (!TargetMeshData->IsLODValid(MeshLODIndex))
+			{
+				UE_LOGFMT(LogHairStrands, Error, "[Groom] Binding asset could not be built. Target mesh LOD {0} is not valid.", MeshLODIndex);
+				return false;
+			}
+		}
+
 		// Check if root data are needs for strands
+		//
+		// For now we process all groom LODs here. In future we could skip any LODs that will be
+		// stripped on the target platform.
 		bool bNeedStrandsRoot = false;
 		for (const FHairLODSettings& LODSettings : In.GroomAsset->GetHairGroupsLOD()[InGroupIndex].LODs)
 		{
@@ -2376,22 +2871,42 @@ bool BuildHairRootGroupData(const FGroomBindingBuilder::FInput& In, uint32 InGro
 				break;
 			}
 		}
-		
+
+		const FHairGroupPlatformData& GroupData = In.GroomAsset->GetHairGroupsPlatformData()[InGroupIndex];
+
 		// 1.1 Build guide/strands data
-		FHairStrandsDatas StrandsData;
-		FHairStrandsDatas GuidesData;
-		In.GroomAsset->GetHairStrandsDatas(InGroupIndex, StrandsData, GuidesData);
+#if WITH_EDITORONLY_DATA
+		FHairStrandsDatas StrandsDataSource;
+		FHairStrandsDatas GuidesDataSource;
+		if (!In.GroomAsset->GetHairStrandsDatas(InGroupIndex, StrandsDataSource, GuidesDataSource))
+		{
+			UE_LOGFMT(LogHairStrands, Error, "[Groom] Binding asset could not be built. Failed to read from {0}", In.GroomAsset->GetFullName());
+			return false;
+		}
+#else
+		const FHairStrandsBulkData& StrandsDataSource = GroupData.Strands.BulkData;
+		const FHairStrandsBulkData& GuidesDataSource = GroupData.Guides.BulkData;
+
+		if (!GroupData.Strands.HasValidData())
+		{
+			// Strands have been cooked out
+			bNeedStrandsRoot = false;
+		}
+#endif
 
 		// 1.2 Init root data for guides/strands/cards
-		const FHairGroupPlatformData& GroupData = In.GroomAsset->GetHairGroupsPlatformData()[InGroupIndex];
 		{
 			// Guides
-			InitHairStrandsRootData(OutData.SimRootDatas, &GuidesData, MeshLODCount, In.NumInterpolationPoints);
+			const uint32 GuidesCurveCount = GuidesDataSource.GetNumCurves();
+			const uint32 GuidesPointCount = GuidesDataSource.GetNumPoints();
+			InitHairStrandsRootData(OutData.SimRootDatas, GuidesCurveCount, GuidesPointCount, MeshLODCount, In.TargetMeshMinLOD, In.NumInterpolationPoints);
 
 			// Strands
 			if (bNeedStrandsRoot)
 			{
-				InitHairStrandsRootData(OutData.RenRootDatas, &StrandsData, MeshLODCount, In.NumInterpolationPoints);
+				const uint32 StrandsCurveCount = StrandsDataSource.GetNumCurves();
+				const uint32 StrandsPointCount = StrandsDataSource.GetNumPoints();
+				InitHairStrandsRootData(OutData.RenRootDatas, StrandsCurveCount, StrandsPointCount, MeshLODCount, In.TargetMeshMinLOD, In.NumInterpolationPoints);
 			}
 
 			// Cards
@@ -2401,11 +2916,23 @@ bool BuildHairRootGroupData(const FGroomBindingBuilder::FInput& In, uint32 InGro
 			{
 				if (GroupData.Cards.IsValid(CardsLODIt))
 				{
+#if WITH_EDITORONLY_DATA
 					FHairStrandsDatas LODGuidesData;
 					const bool bIsValid = In.GroomAsset->GetHairCardsGuidesDatas(InGroupIndex, CardsLODIt, LODGuidesData);
+#else
+					const bool bIsValid = GroupData.Cards.LODs[CardsLODIt].BulkData.IsValid();
+#endif
 					if (bIsValid)
 					{
-						InitHairStrandsRootData(OutData.CardsRootDatas[CardsLODIt], &LODGuidesData, MeshLODCount, In.NumInterpolationPoints);
+#if WITH_EDITORONLY_DATA
+						const uint32 CardsCurveCount = LODGuidesData.GetNumCurves();
+						const uint32 CardsPointCount = LODGuidesData.GetNumPoints(); 
+#else
+						const uint32 CardsCurveCount = GroupData.Cards.LODs[CardsLODIt].GuideBulkData.GetNumCurves();
+						const uint32 CardsPointCount = GroupData.Cards.LODs[CardsLODIt].GuideBulkData.GetNumPoints();
+#endif
+
+						InitHairStrandsRootData(OutData.CardsRootDatas[CardsLODIt], CardsCurveCount, CardsPointCount, MeshLODCount, In.TargetMeshMinLOD, In.NumInterpolationPoints);
 					}
 				}
 			}
@@ -2435,6 +2962,8 @@ bool BuildHairRootGroupData(const FGroomBindingBuilder::FInput& In, uint32 InGro
 			if (!GroomBinding_Transfer::Transfer(
 				SourceMeshData.Get(),
 				TargetMeshData.Get(),
+				In.TargetMeshMinLOD,
+				In.SourceMeshLOD,
 				OutData.MeshPositions, 
 				OutData.MeshPositions_Transferred, 
 				In.MatchingSection))
@@ -2445,16 +2974,25 @@ bool BuildHairRootGroupData(const FGroomBindingBuilder::FInput& In, uint32 InGro
 			SlowTask.EnterProgressFrame();
 		}
 
+		// 1.3bis Populate binding attribute
+		{
+			GroomBinding_RootProjection::TransfertMeshAttribute(
+				In.TargetBindingAttribute,
+				TargetMeshData.Get());
+		}
+
 		// 1.4 Build root data for guides/strands/cards
 		{
 			// Guides
 			{
+				const GroomBinding_Mesh::FHairStrandRootPositions GuidesData(GuidesDataSource);
+
 				if (!GroomBinding_RootProjection::Project(
 					GuidesData,
 					TargetMeshData.Get(),
+					In.TargetMeshMinLOD,
 					OutData.MeshPositions_Transferred,
-					OutData.SimRootDatas,
-					In.MatchingSection))
+					OutData.SimRootDatas))
 				{
 					UE_LOG(LogHairStrands, Error, TEXT("[Groom] Binding asset could not be built. Some guide roots are not close enough to the target mesh to be projected onto it."));
 					return false; 
@@ -2465,12 +3003,14 @@ bool BuildHairRootGroupData(const FGroomBindingBuilder::FInput& In, uint32 InGro
 			// Strands
 			if (bNeedStrandsRoot)
 			{
+				const GroomBinding_Mesh::FHairStrandRootPositions StrandsData(StrandsDataSource);
+
 				if (!GroomBinding_RootProjection::Project(
 					StrandsData,
 					TargetMeshData.Get(),
+					In.TargetMeshMinLOD,
 					OutData.MeshPositions_Transferred,
-					OutData.RenRootDatas,
-					In.MatchingSection))
+					OutData.RenRootDatas))
 				{
 					UE_LOG(LogHairStrands, Error, TEXT("[Groom] Binding asset could not be built. Some strand roots are not close enough to the target mesh to be projected onto it."));
 					return false;
@@ -2484,16 +3024,23 @@ bool BuildHairRootGroupData(const FGroomBindingBuilder::FInput& In, uint32 InGro
 			{
 				if (In.GroomAsset->GetHairGroupsPlatformData()[InGroupIndex].Cards.IsValid(CardsLODIt))
 				{
-					FHairStrandsDatas LODGuidesData;
-					const bool bIsValid = In.GroomAsset->GetHairCardsGuidesDatas(InGroupIndex, CardsLODIt, LODGuidesData);
+#if WITH_EDITORONLY_DATA
+					FHairStrandsDatas LODGuidesDataSource;
+					const bool bIsValid = In.GroomAsset->GetHairCardsGuidesDatas(InGroupIndex, CardsLODIt, LODGuidesDataSource);
+#else
+					const bool bIsValid = GroupData.Cards.LODs[CardsLODIt].IsValid();
+					const FHairStrandsBulkData& LODGuidesDataSource = GroupData.Cards.LODs[CardsLODIt].GuideBulkData;
+#endif
 					if (bIsValid)
 					{
+						const GroomBinding_Mesh::FHairStrandRootPositions LODGuidesData(LODGuidesDataSource);
+
 						if (!GroomBinding_RootProjection::Project(
 							LODGuidesData,
 							TargetMeshData.Get(),
+							In.TargetMeshMinLOD,
 							OutData.MeshPositions_Transferred,
-							OutData.CardsRootDatas[CardsLODIt],
-							0/*In.MatchingSection*/))
+							OutData.CardsRootDatas[CardsLODIt]))
 						{
 							UE_LOG(LogHairStrands, Error, TEXT("[Groom] Binding asset could not be built. Some cards guide roots are not close enough to the target mesh to be projected onto it."));
 							return false; 
@@ -2506,36 +3053,38 @@ bool BuildHairRootGroupData(const FGroomBindingBuilder::FInput& In, uint32 InGro
 		
 		// 1.5 RBF building
 		{
-			GroomBinding_RBFWeighting::ComputeInterpolationWeights(OutData, bNeedStrandsRoot, In.NumInterpolationPoints, In.MatchingSection, TargetMeshData.Get());
+			GroomBinding_RBFWeighting::ComputeInterpolationWeights(OutData, bNeedStrandsRoot, In.NumInterpolationPoints, In.MatchingSection, TargetMeshData.Get(), In.TargetMeshMinLOD);
 			SlowTask.EnterProgressFrame();
 		}
 	}
-#endif
+
+	OutData.TargetMeshMinLOD = In.TargetMeshMinLOD;
 	return true;
 }
 
-
-bool FGroomBindingBuilder::BuildBinding(const FGroomBindingBuilder::FInput& In, uint32 InGroupIndex, const ITargetPlatform* TargetPlatform, UGroomBindingAsset::FHairGroupPlatformData& OutPlatformData)
+bool FGroomBindingBuilder::BuildBinding(
+	const FGroomBindingBuilder::FInput& In,
+	uint32 InGroupIndex,
+	const ITargetPlatform* TargetPlatform,
+	UGroomBindingAsset::FHairGroupPlatformData& OutPlatformData)
 {
-	bool bSucceed = true;
-#if WITH_EDITORONLY_DATA
 	// 1. Build root Data
 	FHairRootGroupData RootData;
-	bSucceed = BuildHairRootGroupData(In, InGroupIndex, TargetPlatform, RootData);
+	bool bSucceed = BuildHairRootGroupData(In, InGroupIndex, TargetPlatform, RootData);
 
 	// 2. Convert data to bulk data
 	if (bSucceed)
 	{
-		GroomBinding_BulkCopy::BuildRootBulkData(OutPlatformData, RootData);
+		GroomBinding_BulkCopy::BuildGroupPlatformData(OutPlatformData, RootData);
 	}
-#endif
+
 	return bSucceed;
 }
 
 bool FGroomBindingBuilder::BuildBinding(class UGroomBindingAsset* BindingAsset, bool bInitResource)
 {
 #if WITH_EDITORONLY_DATA
-	BindingAsset->CacheDerivedDatas();
+	BindingAsset->BeginCacheDerivedDatas();
 #endif
 	return true;
 }
@@ -2543,7 +3092,7 @@ bool FGroomBindingBuilder::BuildBinding(class UGroomBindingAsset* BindingAsset, 
 bool FGroomBindingBuilder::BuildBinding(class UGroomBindingAsset* BindingAsset, uint32 InGroupIndex)
 {
 #if WITH_EDITORONLY_DATA
-	BindingAsset->CacheDerivedDatas();
+	BindingAsset->BeginCacheDerivedDatas();
 #endif
 	return true;
 }

@@ -13,6 +13,7 @@
 #include "LandscapeEditorDetailCustomization_LayersBrushStack.h"
 
 class FLandscapeEditorDetailCustomization_AlphaBrush;
+class FLandscapeEditorDetailCustomization_Blueprint;
 class FLandscapeEditorDetailCustomization_CopyPaste;
 class FLandscapeEditorDetailCustomization_MiscTools;
 class FLandscapeEditorDetailCustomization_NewLandscape;
@@ -48,6 +49,7 @@ protected:
 	static FText GetLocalizedName(FString Name);
 
 	static EVisibility GetTargetLandscapeSelectorVisibility();
+	static FText GetLandscapeDisplayName(ALandscape* InLandscape);
 	static FText GetTargetLandscapeName();
 	static TSharedRef<SWidget> GetTargetLandscapeMenu();
 	static void OnChangeTargetLandscape(TWeakObjectPtr<ULandscapeInfo> LandscapeInfo);
@@ -79,6 +81,7 @@ protected:
 	TSharedPtr<FLandscapeEditorDetailCustomization_CopyPaste> Customization_CopyPaste;
 	TSharedPtr<FLandscapeEditorDetailCustomization_MiscTools> Customization_MiscTools;
 	TSharedPtr<FLandscapeEditorDetailCustomization_AlphaBrush> Customization_AlphaBrush;
+	TSharedPtr<FLandscapeEditorDetailCustomization_Blueprint> Customization_Blueprint;
 	TSharedPtr<FLandscapeEditorDetailCustomization_TargetLayers> Customization_TargetLayers;
 	TSharedPtr<FLandscapeEditorDetailCustomization_Layers> Customization_Layers;
 	TSharedPtr<FLandscapeEditorDetailCustomization_LayersBrushStack> Customization_LayersBrushStack;

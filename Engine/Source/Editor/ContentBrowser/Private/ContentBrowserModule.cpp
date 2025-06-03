@@ -1,6 +1,5 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-
 #include "ContentBrowserModule.h"
 
 #include "ContentBrowserDataSubsystem.h"
@@ -20,6 +19,7 @@
 
 IMPLEMENT_MODULE( FContentBrowserModule, ContentBrowser );
 DEFINE_LOG_CATEGORY(LogContentBrowser);
+
 const FName FContentBrowserModule::NumberOfRecentAssetsName(TEXT("NumObjectsInRecentList"));
 
 void FContentBrowserModule::StartupModule()

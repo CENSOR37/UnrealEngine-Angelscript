@@ -80,6 +80,7 @@ uint32 FReplicationInstanceOperationsInternal::QuantizeObjectStateData(FNetBitSt
 		{
 			IRIS_PROFILER_PROTOCOL_NAME(Object.Protocol->DebugName->Name);
 			UE_NET_IRIS_STATS_TIMER(Timer, SerializationContext.GetNetStatsContext());
+			UE_NET_TRACE_QUANTIZE_OBJECT_SCOPE(Object.RefHandle, Timer);
 
 			// if the object was scopable prev frame we can do partial copy
 			bool bShouldPropagateChangedStates = Object.bShouldPropagateChangedStates;
@@ -114,7 +115,7 @@ uint32 FReplicationInstanceOperationsInternal::QuantizeObjectStateData(FNetBitSt
 			{
 				const bool bIsOwnerScopable = NetRefHandleManager.IsScopableIndex(SubObjectOwnerIndex);
 				// Dependent objects should not ensure if the owner isn't scopable. Subobjects pending tear off is ok too.
-				ensureAlwaysMsgf(bIsOwnerScopable || Object.IsDependentObject() || Object.bTearOff, TEXT("SubObject ( InternaIndex: %u ) with NetRefHandle (Id=%u) is trying to dirty parent ( InternalIndex: %u ) not in scope."), InternalIndex, Object.RefHandle.GetId(), SubObjectOwnerIndex);
+				ensureAlwaysMsgf(bIsOwnerScopable || Object.IsDependentObject() || Object.bTearOff, TEXT("SubObject ( InternaIndex: %u ) with NetRefHandle (Id=%" UINT64_FMT ") is trying to dirty parent ( InternalIndex: %u ) not in scope."), InternalIndex, Object.RefHandle.GetId(), SubObjectOwnerIndex);
 				if (bIsOwnerScopable)
 				{
 					// Do we want to control this separately for subobjects? Or should they respect the setting on the owner?

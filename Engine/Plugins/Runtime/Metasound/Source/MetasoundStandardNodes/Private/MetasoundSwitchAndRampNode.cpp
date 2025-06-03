@@ -3,6 +3,7 @@
 
 #include "DSP/BufferVectorOperations.h"
 #include "Internationalization/Text.h"
+#include "MetasoundAudioBuffer.h"
 #include "MetasoundFacade.h"
 #include "MetasoundExecutableOperator.h"
 #include "MetasoundNodeRegistrationMacro.h"
@@ -10,6 +11,8 @@
 #include "MetasoundPrimitives.h"
 #include "MetasoundStandardNodesNames.h"
 #include "MetasoundStandardNodesCategories.h"
+#include "MetasoundTime.h"
+#include "MetasoundTrigger.h"
 
 #define LOCTEXT_NAMESPACE "MetasoundStandardNodes_SwitchAndRampNode"
 
@@ -77,8 +80,8 @@ namespace Metasound
 			using namespace SwitchAndRampVertexNames;
 			const FInputVertexInterfaceData& InputData = InParams.InputData;
 
-			FTriggerReadRef TriggerIn = InputData.GetOrConstructDataReadReference<FTrigger>(METASOUND_GET_PARAM_NAME(InputTrigger), InParams.OperatorSettings);
-			FAudioBufferReadRef AudioInput = InputData.GetOrConstructDataReadReference<FAudioBuffer>(METASOUND_GET_PARAM_NAME(InputAudio), InParams.OperatorSettings);
+			FTriggerReadRef TriggerIn = InputData.GetOrCreateDefaultDataReadReference<FTrigger>(METASOUND_GET_PARAM_NAME(InputTrigger), InParams.OperatorSettings);
+			FAudioBufferReadRef AudioInput = InputData.GetOrCreateDefaultDataReadReference<FAudioBuffer>(METASOUND_GET_PARAM_NAME(InputAudio), InParams.OperatorSettings);
 			FTimeReadRef SmoothTime = InputData.GetOrCreateDefaultDataReadReference<FTime>(METASOUND_GET_PARAM_NAME(InputSmoothTime), InParams.OperatorSettings);
 
 			return MakeUnique<FSwitchAndRampOperator>(InParams.OperatorSettings, TriggerIn, AudioInput, SmoothTime);
@@ -112,22 +115,6 @@ namespace Metasound
 			using namespace SwitchAndRampVertexNames;
 
 			InOutVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(OutputAudio), AudioOut);
-		}
-
-		virtual FDataReferenceCollection GetInputs() const override
-		{
-			// This should never be called. Bind(...) is called instead. This method
-			// exists as a stop-gap until the API can be deprecated and removed.
-			checkNoEntry();
-			return {};
-		}
-
-		virtual FDataReferenceCollection GetOutputs() const override
-		{
-			// This should never be called. Bind(...) is called instead. This method
-			// exists as a stop-gap until the API can be deprecated and removed.
-			checkNoEntry();
-			return {};
 		}
 
 		void Execute()
@@ -214,17 +201,7 @@ namespace Metasound
 		int32 RampSampleIndex = 0;
 	};
 
-	class METASOUNDSTANDARDNODES_API FSwitchAndRampNode : public FNodeFacade
-	{
-	public:
-		/**
-		 * Constructor used by the Metasound Frontend.
-		 */
-		FSwitchAndRampNode(const FNodeInitData& InitData)
-			: FNodeFacade(InitData.InstanceName, InitData.InstanceID, TFacadeOperatorClass<FSwitchAndRampOperator>())
-		{
-		}
-	};
+	using FSwitchAndRampNode = TNodeFacade<FSwitchAndRampOperator>;
 
 	METASOUND_REGISTER_NODE(FSwitchAndRampNode)
 }

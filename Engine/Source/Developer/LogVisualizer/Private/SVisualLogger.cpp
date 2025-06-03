@@ -89,6 +89,8 @@ SVisualLogger::SVisualLogger()
 { 
 	bPausedLogger = false;
 	bGotHistogramData = false;
+	bAutoScrollToLastItem = false;
+	bAutoScrollingToLastItem = false;
 
 	class FVisualLoggerDevice : public FVisualLogDevice
 	{
@@ -96,9 +98,9 @@ SVisualLogger::SVisualLogger()
 		FVisualLoggerDevice(SVisualLogger& InVisualLogger) : VisualLoggerWidget(InVisualLogger) {}
 
 		virtual ~FVisualLoggerDevice(){}
-		virtual void Serialize(const UObject* LogOwner, FName OwnerName, FName OwnerClassName, const FVisualLogEntry& LogEntry) override
+		virtual void Serialize(const UObject* InLogOwner, const FName& InOwnerName, const FName& InOwnerDisplayName, const FName& InOwnerClassName, const FVisualLogEntry& InLogEntry) override
 		{
-			VisualLoggerWidget.OnNewLogEntry(FVisualLogDevice::FVisualLogEntryItem(OwnerName, OwnerClassName, LogEntry));
+			VisualLoggerWidget.OnNewLogEntry(FVisualLogDevice::FVisualLogEntryItem(InOwnerName, InOwnerDisplayName, InOwnerClassName, InLogEntry));
 		}
 		
 		SVisualLogger& VisualLoggerWidget;
@@ -111,7 +113,7 @@ SVisualLogger::SVisualLogger()
 SVisualLogger::~SVisualLogger()
 {
 #if WITH_EDITOR
-	FEditorDelegates::PostPIEStarted.Remove(PostPIEStartedHandle);
+	FWorldDelegates::OnPostWorldInitialization.Remove(PostWorldInitializationHandle);
 	FGameDelegates::Get().GetEndPlayMapDelegate().RemoveAll(this);
 #endif
 		
@@ -124,8 +126,8 @@ SVisualLogger::~SVisualLogger()
 	InternalDevice.Reset();
 
 #if WITH_EDITOR
-	ULogVisualizerSettings::StaticClass()->GetDefaultObject<ULogVisualizerSettings>()->SavePersistentData();
-	ULogVisualizerSettings::StaticClass()->GetDefaultObject<ULogVisualizerSettings>()->OnSettingChanged().RemoveAll(this);
+	GetMutableDefault<ULogVisualizerSettings>()->SavePersistentData();
+	GetMutableDefault<ULogVisualizerSettings>()->OnSettingChanged().RemoveAll(this);
 #endif
 
 	if (LastUsedWorld.IsValid())
@@ -162,14 +164,16 @@ void SVisualLogger::Construct(const FArguments& InArgs, const TSharedRef<SDockTa
 {
 	bPausedLogger = false;
 	bGotHistogramData = false;
+	bAutoScrollToLastItem = false;
+	bAutoScrollingToLastItem = false;
 
 	FLogVisualizer::Get().SetCurrentVisualizer(SharedThis(this));
 	//////////////////////////////////////////////////////////////////////////
 	// Visual Logger Events
 	FLogVisualizer::Get().GetEvents().OnFiltersChanged.AddRaw(this, &SVisualLogger::OnFiltersChanged);
-	FLogVisualizer::Get().GetEvents().OnLogLineSelectionChanged = FOnLogLineSelectionChanged::CreateRaw(this, &SVisualLogger::OnLogLineSelectionChanged);
-	FLogVisualizer::Get().GetEvents().OnKeyboardEvent = FOnKeyboardEvent::CreateRaw(this, &SVisualLogger::OnKeyboardRedirection);
-	FLogVisualizer::Get().GetTimeSliderController().Get()->GetTimeSliderArgs().OnScrubPositionChanged = FVisualLoggerTimeSliderArgs::FOnScrubPositionChanged::CreateRaw(this, &SVisualLogger::OnScrubPositionChanged);
+	FLogVisualizer::Get().GetEvents().OnLogLineSelectionChanged = FOnLogLineSelectionChanged::CreateSP(this, &SVisualLogger::OnLogLineSelectionChanged);
+	FLogVisualizer::Get().GetEvents().OnKeyboardEvent = FOnKeyboardEvent::CreateSP(this, &SVisualLogger::OnKeyboardRedirection);
+	FLogVisualizer::Get().GetTimeSliderController().Get()->GetTimeSliderArgs().OnScrubPositionChanged = FVisualLoggerTimeSliderArgs::FOnScrubPositionChanged::CreateSP(this, &SVisualLogger::OnScrubPositionChanged);
 
 	FVisualLoggerDatabase::Get().GetEvents().OnRowSelectionChanged.AddRaw(this, &SVisualLogger::OnObjectSelectionChanged);
 	FVisualLoggerDatabase::Get().GetEvents().OnNewItem.AddRaw(this, &SVisualLogger::OnNewItemHandler);
@@ -180,7 +184,7 @@ void SVisualLogger::Construct(const FArguments& InArgs, const TSharedRef<SDockTa
 	ProcessFilterVolumes();
 
 #if WITH_EDITOR
-	PostPIEStartedHandle = FEditorDelegates::PostPIEStarted.AddLambda([this](const bool bIsSimulating)
+	PostWorldInitializationHandle = FWorldDelegates::OnPostWorldInitialization.AddLambda([this](UWorld*, const UWorld::InitializationValues)
 	{
 		UWorld* World = FVisualLoggerEditorInterface::Get()->GetWorld();
 		if (World != nullptr && World != LastUsedWorld)
@@ -201,7 +205,7 @@ void SVisualLogger::Construct(const FArguments& InArgs, const TSharedRef<SDockTa
 		}
 	});
 
-	ULogVisualizerSettings::StaticClass()->GetDefaultObject<ULogVisualizerSettings>()->OnSettingChanged().AddRaw(this, &SVisualLogger::OnSettingsChanged);
+	GetMutableDefault<ULogVisualizerSettings>()->OnSettingChanged().AddRaw(this, &SVisualLogger::OnSettingsChanged);
 #endif
 
 	GEngine->OnWorldAdded().AddRaw(this, &SVisualLogger::OnNewWorld);
@@ -215,64 +219,69 @@ void SVisualLogger::Construct(const FArguments& InArgs, const TSharedRef<SDockTa
 	const FVisualLoggerCommands& Commands = FVisualLoggerCommands::Get();
 	FUICommandList& ActionList = *CommandList;
 
-	ULogVisualizerSettings* Settings = ULogVisualizerSettings::StaticClass()->GetDefaultObject<ULogVisualizerSettings>();
+	ULogVisualizerSettings* Settings = GetMutableDefault<ULogVisualizerSettings>();
 	Settings->ConfigureVisLog();
 	Settings->LoadPersistentData();
 
-	ActionList.MapAction(Commands.StartRecording, FExecuteAction::CreateRaw(this, &SVisualLogger::HandleStartRecordingCommandExecute), FCanExecuteAction::CreateRaw(this, &SVisualLogger::HandleStartRecordingCommandCanExecute), FIsActionChecked(), FIsActionButtonVisible::CreateRaw(this, &SVisualLogger::HandleStartRecordingCommandIsVisible));
-	ActionList.MapAction(Commands.StopRecording, FExecuteAction::CreateRaw(this, &SVisualLogger::HandleStopRecordingCommandExecute), FCanExecuteAction::CreateRaw(this, &SVisualLogger::HandleStopRecordingCommandCanExecute), FIsActionChecked(), FIsActionButtonVisible::CreateRaw(this, &SVisualLogger::HandleStopRecordingCommandIsVisible));
-	ActionList.MapAction(Commands.Pause, FExecuteAction::CreateRaw(this, &SVisualLogger::HandlePauseCommandExecute), FCanExecuteAction::CreateRaw(this, &SVisualLogger::HandlePauseCommandCanExecute), FIsActionChecked(), FIsActionButtonVisible::CreateRaw(this, &SVisualLogger::HandlePauseCommandIsVisible));
-	ActionList.MapAction(Commands.Resume, FExecuteAction::CreateRaw(this, &SVisualLogger::HandleResumeCommandExecute), FCanExecuteAction::CreateRaw(this, &SVisualLogger::HandleResumeCommandCanExecute), FIsActionChecked(), FIsActionButtonVisible::CreateRaw(this, &SVisualLogger::HandleResumeCommandIsVisible));
-	ActionList.MapAction(Commands.LoadFromVLog, FExecuteAction::CreateRaw(this, &SVisualLogger::HandleLoadCommandExecute), FCanExecuteAction::CreateRaw(this, &SVisualLogger::HandleLoadCommandCanExecute), FIsActionChecked(), FIsActionButtonVisible::CreateRaw(this, &SVisualLogger::HandleLoadCommandCanExecute));
-	ActionList.MapAction(Commands.SaveToVLog, FExecuteAction::CreateRaw(this, &SVisualLogger::HandleSaveCommandExecute), FCanExecuteAction::CreateRaw(this, &SVisualLogger::HandleSaveCommandCanExecute), FIsActionChecked(), FIsActionButtonVisible::CreateRaw(this, &SVisualLogger::HandleSaveCommandCanExecute));
-	ActionList.MapAction(Commands.SaveAllToVLog, FExecuteAction::CreateRaw(this, &SVisualLogger::HandleSaveAllCommandExecute), FCanExecuteAction::CreateRaw(this, &SVisualLogger::HandleSaveCommandCanExecute), FIsActionChecked(), FIsActionButtonVisible::CreateRaw(this, &SVisualLogger::HandleSaveCommandCanExecute));
+	ActionList.MapAction(Commands.StartRecording, FExecuteAction::CreateSP(this, &SVisualLogger::HandleStartRecordingCommandExecute), FCanExecuteAction::CreateSP(this, &SVisualLogger::HandleStartRecordingCommandCanExecute), FIsActionChecked(), FIsActionButtonVisible::CreateSP(this, &SVisualLogger::HandleStartRecordingCommandIsVisible));
+	ActionList.MapAction(Commands.StopRecording, FExecuteAction::CreateSP(this, &SVisualLogger::HandleStopRecordingCommandExecute), FCanExecuteAction::CreateSP(this, &SVisualLogger::HandleStopRecordingCommandCanExecute), FIsActionChecked(), FIsActionButtonVisible::CreateSP(this, &SVisualLogger::HandleStopRecordingCommandIsVisible));
+	ActionList.MapAction(Commands.Pause, FExecuteAction::CreateSP(this, &SVisualLogger::HandlePauseCommandExecute), FCanExecuteAction::CreateSP(this, &SVisualLogger::HandlePauseCommandCanExecute), FIsActionChecked(), FIsActionButtonVisible::CreateSP(this, &SVisualLogger::HandlePauseCommandIsVisible));
+	ActionList.MapAction(Commands.Resume, FExecuteAction::CreateSP(this, &SVisualLogger::HandleResumeCommandExecute), FCanExecuteAction::CreateSP(this, &SVisualLogger::HandleResumeCommandCanExecute), FIsActionChecked(), FIsActionButtonVisible::CreateSP(this, &SVisualLogger::HandleResumeCommandIsVisible));
+	ActionList.MapAction(Commands.LoadFromVLog, FExecuteAction::CreateSP(this, &SVisualLogger::HandleLoadCommandExecute), FCanExecuteAction::CreateSP(this, &SVisualLogger::HandleLoadCommandCanExecute), FIsActionChecked(), FIsActionButtonVisible::CreateSP(this, &SVisualLogger::HandleLoadCommandCanExecute));
+	ActionList.MapAction(Commands.SaveToVLog, FExecuteAction::CreateSP(this, &SVisualLogger::HandleSaveCommandExecute), FCanExecuteAction::CreateSP(this, &SVisualLogger::HandleSaveCommandCanExecute), FIsActionChecked(), FIsActionButtonVisible::CreateSP(this, &SVisualLogger::HandleSaveCommandCanExecute));
+	ActionList.MapAction(Commands.SaveAllToVLog, FExecuteAction::CreateSP(this, &SVisualLogger::HandleSaveAllCommandExecute), FCanExecuteAction::CreateSP(this, &SVisualLogger::HandleSaveCommandCanExecute), FIsActionChecked(), FIsActionButtonVisible::CreateSP(this, &SVisualLogger::HandleSaveCommandCanExecute));
 	ActionList.MapAction(Commands.FreeCamera,
-		FExecuteAction::CreateRaw(this, &SVisualLogger::HandleCameraCommandExecute), 
-		FCanExecuteAction::CreateRaw(this, &SVisualLogger::HandleCameraCommandCanExecute), 
-		FIsActionChecked::CreateRaw(this, &SVisualLogger::HandleCameraCommandIsChecked),
-		FIsActionButtonVisible::CreateRaw(this, &SVisualLogger::HandleCameraCommandCanExecute));
+		FExecuteAction::CreateSP(this, &SVisualLogger::HandleCameraCommandExecute), 
+		FCanExecuteAction::CreateSP(this, &SVisualLogger::HandleCameraCommandCanExecute), 
+		FIsActionChecked::CreateSP(this, &SVisualLogger::HandleCameraCommandIsChecked),
+		FIsActionButtonVisible::CreateSP(this, &SVisualLogger::HandleCameraCommandCanExecute));
 	ActionList.MapAction(Commands.ToggleGraphs,
 		FExecuteAction::CreateLambda([](){bool& bEnableGraphsVisualization = ULogVisualizerSessionSettings::StaticClass()->GetDefaultObject<ULogVisualizerSessionSettings>()->bEnableGraphsVisualization; bEnableGraphsVisualization = !bEnableGraphsVisualization; }),
 		FCanExecuteAction::CreateLambda([this]()->bool{return FVisualLoggerGraphsDatabase::Get().ContainsHistogramGraphs(); }),
 		FIsActionChecked::CreateLambda([]()->bool{return ULogVisualizerSessionSettings::StaticClass()->GetDefaultObject<ULogVisualizerSessionSettings>()->bEnableGraphsVisualization; }),
 		FIsActionButtonVisible::CreateLambda([this]()->bool{return FVisualLoggerGraphsDatabase::Get().ContainsHistogramGraphs(); }));
 	ActionList.MapAction(Commands.ResetData, 
-		FExecuteAction::CreateRaw(this, &SVisualLogger::ResetData),
-		FCanExecuteAction::CreateRaw(this, &SVisualLogger::HandleSaveCommandCanExecute),
+		FExecuteAction::CreateSP(this, &SVisualLogger::ResetData),
+		FCanExecuteAction::CreateSP(this, &SVisualLogger::HandleSaveCommandCanExecute),
 		FIsActionChecked(), 
-		FIsActionButtonVisible::CreateRaw(this, &SVisualLogger::HandleSaveCommandCanExecute));
+		FIsActionButtonVisible::CreateSP(this, &SVisualLogger::HandleSaveCommandCanExecute));
 	ActionList.MapAction(Commands.Refresh,
-		FExecuteAction::CreateRaw(this, &SVisualLogger::HandleRefreshCommandExecute),
-		FCanExecuteAction::CreateRaw(this, &SVisualLogger::HandleRefreshCommandCanExecute),
+		FExecuteAction::CreateSP(this, &SVisualLogger::HandleRefreshCommandExecute),
+		FCanExecuteAction::CreateSP(this, &SVisualLogger::HandleRefreshCommandCanExecute),
 		FIsActionChecked(),
-		FIsActionButtonVisible::CreateRaw(this, &SVisualLogger::HandleRefreshCommandCanExecute));
+		FIsActionButtonVisible::CreateSP(this, &SVisualLogger::HandleRefreshCommandCanExecute));
+	ActionList.MapAction(Commands.AutoScroll,
+		FExecuteAction::CreateSP(this, &SVisualLogger::HandleAutoScrollCommandExecute),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateSP(this, &SVisualLogger::HandleAutoScrollIsChecked),
+		FIsActionButtonVisible());
 
 
 	// Tab Spawners
 	TabManager = FGlobalTabmanager::Get()->NewTabManager(ConstructUnderMajorTab);
 	TSharedRef<FWorkspaceItem> AppMenuGroup = TabManager->AddLocalWorkspaceMenuCategory(LOCTEXT("VisualLoggerGroupName", "Visual Logger"));
 
-	TabManager->RegisterTabSpawner(ToolbarTabId, FOnSpawnTab::CreateRaw(this, &SVisualLogger::HandleTabManagerSpawnTab, ToolbarTabId))
+	TabManager->RegisterTabSpawner(ToolbarTabId, FOnSpawnTab::CreateSP(this, &SVisualLogger::HandleTabManagerSpawnTab, ToolbarTabId))
 		.SetDisplayName(LOCTEXT("ToolbarTabTitle", "Toolbar"))
 		.SetGroup(AppMenuGroup)
 		.SetIcon(FSlateIcon(FLogVisualizerStyle::Get().GetStyleSetName(), "ToolbarTabIcon"));
 
-	TabManager->RegisterTabSpawner(FiltersTabId, FOnSpawnTab::CreateRaw(this, &SVisualLogger::HandleTabManagerSpawnTab, FiltersTabId))
+	TabManager->RegisterTabSpawner(FiltersTabId, FOnSpawnTab::CreateSP(this, &SVisualLogger::HandleTabManagerSpawnTab, FiltersTabId))
 		.SetDisplayName(LOCTEXT("FiltersTabTitle", "Filters"))
 		.SetGroup(AppMenuGroup)
 		.SetIcon(FSlateIcon(FLogVisualizerStyle::Get().GetStyleSetName(), "FiltersTabIcon"));
 
-	TabManager->RegisterTabSpawner(MainViewTabId, FOnSpawnTab::CreateRaw(this, &SVisualLogger::HandleTabManagerSpawnTab, MainViewTabId))
+	TabManager->RegisterTabSpawner(MainViewTabId, FOnSpawnTab::CreateSP(this, &SVisualLogger::HandleTabManagerSpawnTab, MainViewTabId))
 		.SetDisplayName(LOCTEXT("MainViewTabTitle", "MainView"))
 		.SetGroup(AppMenuGroup)
 		.SetIcon(FSlateIcon(FLogVisualizerStyle::Get().GetStyleSetName(), "MainViewTabIcon"));
 
-	TabManager->RegisterTabSpawner(LogsListTabId, FOnSpawnTab::CreateRaw(this, &SVisualLogger::HandleTabManagerSpawnTab, LogsListTabId))
+	TabManager->RegisterTabSpawner(LogsListTabId, FOnSpawnTab::CreateSP(this, &SVisualLogger::HandleTabManagerSpawnTab, LogsListTabId))
 		.SetDisplayName(LOCTEXT("LogsListTabTitle", "LogsList"))
 		.SetGroup(AppMenuGroup)
 		.SetIcon(FSlateIcon(FLogVisualizerStyle::Get().GetStyleSetName(), "LogsListTabIcon"));
 
-	TabManager->RegisterTabSpawner(StatusViewTabId, FOnSpawnTab::CreateRaw(this, &SVisualLogger::HandleTabManagerSpawnTab, StatusViewTabId))
+	TabManager->RegisterTabSpawner(StatusViewTabId, FOnSpawnTab::CreateSP(this, &SVisualLogger::HandleTabManagerSpawnTab, StatusViewTabId))
 		.SetDisplayName(LOCTEXT("StatusViewTabTitle", "StatusView"))
 		.SetGroup(AppMenuGroup)
 		.SetIcon(FSlateIcon(FLogVisualizerStyle::Get().GetStyleSetName(), "StatusViewTabIcon"));
@@ -322,7 +331,7 @@ void SVisualLogger::Construct(const FArguments& InArgs, const TSharedRef<SDockTa
 					)
 			)
 		);
-	TabManager->SetOnPersistLayout(FTabManager::FOnPersistLayout::CreateRaw(this, &SVisualLogger::HandleTabManagerPersistLayout));
+	TabManager->SetOnPersistLayout(FTabManager::FOnPersistLayout::CreateSP(this, &SVisualLogger::HandleTabManagerPersistLayout));
 
 	// Window Menu
 	FMenuBarBuilder MenuBarBuilder = FMenuBarBuilder(TSharedPtr<FUICommandList>());
@@ -343,7 +352,7 @@ void SVisualLogger::Construct(const FArguments& InArgs, const TSharedRef<SDockTa
 				ISettingsModule* SettingsModule = FModuleManager::GetModulePtr<ISettingsModule>("Settings");
 				if (SettingsModule != nullptr)
 				{
-					SettingsModule->ShowViewer("Editor", "General", "VisualLogger");
+					SettingsModule->ShowViewer("Editor", "Advanced", "VisualLogger");
 				}
 			}
 		)),
@@ -382,11 +391,6 @@ void SVisualLogger::OnNewLogEntry(const FVisualLogDevice::FVisualLogEntryItem& E
 	}
 
 	FVisualLoggerDatabase::Get().AddItem(Entry);
-
-	if (ULogVisualizerSettings::StaticClass()->GetDefaultObject<ULogVisualizerSettings>()->bStickToRecentData)
-	{
-		FLogVisualizer::Get().GetTimeSliderController()->CommitScrubPosition(Entry.Entry.TimeStamp, false);
-	}
 }
 
 void SVisualLogger::HandleMajorTabPersistVisualState()
@@ -476,7 +480,7 @@ void SVisualLogger::HandleStopRecordingCommandExecute()
 {
 	UWorld* World = FLogVisualizer::Get().GetWorld();
 
-	if (FParse::Param(FCommandLine::Get(), TEXT("LogNavOctree")) == true && ULogVisualizerSettings::StaticClass()->GetDefaultObject<ULogVisualizerSettings>()->bLogNavOctreeOnStop)
+	if (FParse::Param(FCommandLine::Get(), TEXT("LogNavOctree")) == true && GetDefault<ULogVisualizerSettings>()->bLogNavOctreeOnStop)
 	{
 		FVisualLogger::NavigationDataDump(World, LogNavigation, ELogVerbosity::Log, FBox());
 	}
@@ -507,7 +511,7 @@ bool SVisualLogger::HandlePauseCommandCanExecute() const
 
 void SVisualLogger::HandlePauseCommandExecute()
 {
-	if (ULogVisualizerSettings::StaticClass()->GetDefaultObject<ULogVisualizerSettings>()->bUsePlayersOnlyForPause)
+	if (GetDefault<ULogVisualizerSettings>()->bUsePlayersOnlyForPause)
 	{
 		const TIndirectArray<FWorldContext>& WorldContexts = GEngine->GetWorldContexts();
 		for (const FWorldContext& Context : WorldContexts)
@@ -534,7 +538,7 @@ bool SVisualLogger::HandleResumeCommandCanExecute() const
 
 void SVisualLogger::HandleResumeCommandExecute()
 {
-	if (ULogVisualizerSettings::StaticClass()->GetDefaultObject<ULogVisualizerSettings>()->bUsePlayersOnlyForPause)
+	if (GetDefault<ULogVisualizerSettings>()->bUsePlayersOnlyForPause)
 	{
 		const TIndirectArray<FWorldContext>& WorldContexts = GEngine->GetWorldContexts();
 		for (const FWorldContext& Context : WorldContexts)
@@ -601,6 +605,21 @@ void SVisualLogger::HandleRefreshCommandExecute()
 bool SVisualLogger::HandleLoadCommandCanExecute() const
 {
 	return true;
+}
+
+void SVisualLogger::HandleAutoScrollCommandExecute()
+{
+	bAutoScrollToLastItem = !bAutoScrollToLastItem;
+	if (bAutoScrollToLastItem)
+	{
+		TGuardValue<bool> Guard(bAutoScrollingToLastItem, true);
+		FLogVisualizer::Get().GotoLastItemAnyRow();
+	}
+}
+
+bool SVisualLogger::HandleAutoScrollIsChecked() const
+{
+	return bAutoScrollToLastItem;
 }
 
 void SVisualLogger::HandleLoadCommandExecute()
@@ -776,9 +795,9 @@ void SVisualLogger::ResetData()
 		}
 	}
 
-	FLogVisualizer::Get().GetEvents().OnLogLineSelectionChanged = FOnLogLineSelectionChanged::CreateRaw(this, &SVisualLogger::OnLogLineSelectionChanged);
-	FLogVisualizer::Get().GetEvents().OnKeyboardEvent = FOnKeyboardEvent::CreateRaw(this, &SVisualLogger::OnKeyboardRedirection);
-	FLogVisualizer::Get().GetTimeSliderController().Get()->GetTimeSliderArgs().OnScrubPositionChanged = FVisualLoggerTimeSliderArgs::FOnScrubPositionChanged::CreateRaw(this, &SVisualLogger::OnScrubPositionChanged);
+	FLogVisualizer::Get().GetEvents().OnLogLineSelectionChanged = FOnLogLineSelectionChanged::CreateSP(this, &SVisualLogger::OnLogLineSelectionChanged);
+	FLogVisualizer::Get().GetEvents().OnKeyboardEvent = FOnKeyboardEvent::CreateSP(this, &SVisualLogger::OnKeyboardRedirection);
+	FLogVisualizer::Get().GetTimeSliderController().Get()->GetTimeSliderArgs().OnScrubPositionChanged = FVisualLoggerTimeSliderArgs::FOnScrubPositionChanged::CreateSP(this, &SVisualLogger::OnScrubPositionChanged);
 }
 
 void SVisualLogger::CollectFilterVolumes()
@@ -852,7 +871,7 @@ void SVisualLogger::OnNewWorld(UWorld* NewWorld)
 
 	// Only reset data when activating a new game world, not when returning to the Editor world (i.e. after PIE)
 	if (!IsValid(NewWorld) ||
-		(NewWorld->IsGameWorld() && ULogVisualizerSettings::StaticClass()->GetDefaultObject<ULogVisualizerSettings>()->bResetDataWithNewSession))
+		(NewWorld->IsGameWorld() && GetDefault<ULogVisualizerSettings>()->bResetDataWithNewSession))
 	{
 		ResetData();
 	}
@@ -904,7 +923,6 @@ void SVisualLogger::OnItemsSelectionChanged(const FVisualLoggerDBRow& ChangedRow
 void SVisualLogger::OnFiltersChanged()
 {
 	const uint32 StartCycles = FPlatformTime::Cycles();
-	const FString QuickSearchStrng = FVisualLoggerFilters::Get().GetSearchString();
 
 	TArray<TFuture<void> > AllFutures;
 	for (auto Iterator = FVisualLoggerDatabase::Get().GetRowIterator(); Iterator; ++Iterator)
@@ -943,7 +961,7 @@ void SVisualLogger::OnFiltersChanged()
 	for (auto Iterator = FVisualLoggerDatabase::Get().GetRowIterator(); Iterator; ++Iterator)
 	{
 		FVisualLoggerDBRow& DBRow = *Iterator;
-		FVisualLoggerDatabase::Get().SetRowVisibility(DBRow.GetOwnerName(), DBRow.GetNumberOfHiddenItems() != DBRow.GetItems().Num());
+		FVisualLoggerDatabase::Get().SetRowVisibility(DBRow.GetOwnerName(), DBRow.IsRowVisible());
 	}
 
 	const int32 BlockingCycles = int32(FPlatformTime::Cycles() - StartCycles);
@@ -971,8 +989,6 @@ void SVisualLogger::OnFiltersSearchChanged(const FText& Filter)
 	const uint32 StartCycles = FPlatformTime::Cycles();
 
 	FVisualLoggerFilters::Get().SetSearchString(Filter.ToString());
-
-	const FString QuickSearchStrng = FVisualLoggerFilters::Get().GetSearchString();
 
 	TArray<TFuture<void> > AllFutures;
 	for (auto Iterator = FVisualLoggerDatabase::Get().GetRowIterator(); Iterator; ++Iterator)
@@ -1012,7 +1028,7 @@ void SVisualLogger::OnFiltersSearchChanged(const FText& Filter)
 	for (auto Iterator = FVisualLoggerDatabase::Get().GetRowIterator(); Iterator; ++Iterator)
 	{
 		FVisualLoggerDBRow& DBRow = *Iterator;
-		FVisualLoggerDatabase::Get().SetRowVisibility(DBRow.GetOwnerName(), DBRow.GetNumberOfHiddenItems() != DBRow.GetItems().Num());
+		FVisualLoggerDatabase::Get().SetRowVisibility(DBRow.GetOwnerName(), DBRow.IsRowVisible());
 	}
 
 	if (LogsList.IsValid())
@@ -1037,30 +1053,34 @@ void SVisualLogger::OnNewItemHandler(const FVisualLoggerDBRow& DBRow, int32 Item
 	// A new item can be hidden by the category filters by UpdateVisibilityForEntry.
 	// In such case, we might need to update row visibility/
 	// Note that this is not called within UpdateVisibilityForEntry since it can be called by async tasks.
-	FVisualLoggerDatabase::Get().SetRowVisibility(DBRow.GetOwnerName(), DBRow.GetNumberOfHiddenItems() != DBRow.GetItems().Num());
+	FVisualLoggerDatabase::Get().SetRowVisibility(DBRow.GetOwnerName(), DBRow.IsRowVisible());
+
+	if (bAutoScrollToLastItem)
+	{
+		TGuardValue<bool> Guard(bAutoScrollingToLastItem, true);
+		FLogVisualizer::Get().GotoLastItemAnyRow();
+	}
 }
 
 void SVisualLogger::UpdateVisibilityForEntry(const FVisualLoggerDBRow& DBRow, int32 ItemIndex)
 {
-	ULogVisualizerSettings* Settings = ULogVisualizerSettings::StaticClass()->GetDefaultObject<ULogVisualizerSettings>();
+	const ULogVisualizerSettings* Settings = GetDefault<ULogVisualizerSettings>();
 	const FVisualLogDevice::FVisualLogEntryItem& CurrentEntry = DBRow.GetItems()[ItemIndex];
-	FString SearchString = FVisualLoggerFilters::Get().GetSearchString();
+	const FString SearchString = FVisualLoggerFilters::Get().GetSearchString();
 
 	TArray<FVisualLoggerCategoryVerbosityPair> OutCategories;
 	FVisualLoggerHelpers::GetCategories(CurrentEntry.Entry, OutCategories);
 
-	bool bPassingFilter = true;
+	bool bPassingFilter = false;
 
-	bool bHasValidCategories = false;
 	for (FVisualLoggerCategoryVerbosityPair& CategoryPair : OutCategories)
 	{
-		if (FVisualLoggerFilters::Get().MatchCategoryFilters(CategoryPair.CategoryName.ToString(), CategoryPair.Verbosity))
+		if (FVisualLoggerFilters::Get().ShouldDisplayCategory(CategoryPair.CategoryName, CategoryPair.Verbosity))
 		{
-			bHasValidCategories = true;
+			bPassingFilter = true;
 			break;
 		}
 	}
-	bPassingFilter &= bHasValidCategories;
 
 	if (bPassingFilter && Settings->bUseFilterVolumes && FilterBoxes.Num() > 0 && CurrentEntry.Entry.bIsLocationValid)
 	{
@@ -1079,28 +1099,27 @@ void SVisualLogger::UpdateVisibilityForEntry(const FVisualLoggerDBRow& DBRow, in
 
 	if (bPassingFilter && Settings->bSearchInsideLogs && SearchString.Len() > 0)
 	{
-		bool bMatchSearchString = false;
+		bPassingFilter = false;
 		for (const FVisualLogLine& CurrentLine : CurrentEntry.Entry.LogLines)
 		{
 			if (CurrentLine.Line.Find(SearchString) != INDEX_NONE || CurrentLine.Category.ToString().Find(SearchString) != INDEX_NONE)
 			{
-				bMatchSearchString = true;
+				bPassingFilter = true;
 				break;
 			}
 		}
-		if (!bMatchSearchString)
+
+		if (!bPassingFilter)
 		{
 			for (const FVisualLogEvent& CurrentEvent : CurrentEntry.Entry.Events)
 			{
 				if (CurrentEvent.Name.Find(SearchString) != INDEX_NONE)
 				{
-					bMatchSearchString = true;
+					bPassingFilter = true;
 					break;
 				}
 			}
 		}
-
-		bPassingFilter &= bMatchSearchString;
 	}
 
 	FVisualLoggerDatabase::Get().GetRowByName(DBRow.GetOwnerName()).SetItemVisibility(ItemIndex, bPassingFilter);
@@ -1142,6 +1161,12 @@ void SVisualLogger::OnScrubPositionChanged(double NewScrubPosition, bool bScrubb
 		{
 			Extension->OnScrubPositionChanged(FVisualLoggerEditorInterface::Get(), NewScrubPosition, bScrubbing);
 		}
+	}
+
+	// Cancel auto-scrolling on scrub (except if it comes from within and the actual bAutoScroll behavior, which is guarded by bAutoScrollingToLastItem)
+	if (!bAutoScrollingToLastItem)
+	{
+		bAutoScrollToLastItem = false;
 	}
 }
 

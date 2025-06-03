@@ -12,7 +12,9 @@
 UCLASS(MinimalAPI)
 class UMaterialExpressionDivide : public UMaterialExpression
 {
-	GENERATED_UCLASS_BODY()
+	GENERATED_BODY()
+
+public:
 
 	UPROPERTY(meta = (RequiredInput = "false", ToolTip = "Defaults to 'ConstA' if not specified"))
 	FExpressionInput A;
@@ -22,18 +24,17 @@ class UMaterialExpressionDivide : public UMaterialExpression
 
 	/** only used if A is not hooked up */
 	UPROPERTY(EditAnywhere, Category=MaterialExpressionDivide, meta=(OverridingInputProperty = "A"))
-	float ConstA;
+	float ConstA = 1.0f;
 
 	/** only used if B is not hooked up */
 	UPROPERTY(EditAnywhere, Category=MaterialExpressionDivide, meta=(OverridingInputProperty = "B"))
-	float ConstB;
+	float ConstB = 2.0f;
 
 
 	//~ Begin UMaterialExpression Interface
 #if WITH_EDITOR
-	virtual void Build(UE::MIR::FEmitter& Emitter) override;
+	virtual void Build(MIR::FEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual FText GetKeywords() const override {return FText::FromString(TEXT("/"));}
 #endif // WITH_EDITOR

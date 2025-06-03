@@ -9,6 +9,7 @@
 class AActor;
 class APlayerController;
 class AGameSession;
+class UNetDriver;
 
 class AMultiServerBeaconHost;
 class AMultiServerBeaconHostObject;
@@ -65,6 +66,8 @@ public:
 
 	static void ParseCommandLineIntoCreateParams(FMultiServerNodeCreateParams& InOutParams);
 
+	virtual void BeginDestroy();
+
 	bool RegisterServer(const FMultiServerNodeCreateParams& Params);
 
 	AMultiServerBeaconClient* GetBeaconClientForRemotePeer(FStringView RemotePeerId);
@@ -83,6 +86,12 @@ public:
 	float GetRetryConnectMaxDelay() const { return RetryConnectMaxDelay; }
 
 	TSubclassOf<AMultiServerBeaconClient> GetUserBeaconClass() const { return UserBeaconClass; }
+
+	void ForEachBeaconClient(TFunctionRef<void(AMultiServerBeaconClient*)> Operation);
+
+	void ForEachNetDriver(TFunctionRef<void(UNetDriver*)> Operation);
+
+	int32 GetConnectionCount() const;
 
 private:
 	friend AMultiServerBeaconClient;
@@ -107,6 +116,23 @@ private:
 	float RetryConnectMaxDelay;
 
 	TSubclassOf<AMultiServerBeaconClient> UserBeaconClass;
+
+	// Multi-server nodes handle ticking of their NetDrivers directly instead of letting the world tick them.
+	// This allows us to control the timing of the Tick(Flush|Dispatch) and PostTick(Flush|Dispatch) functions
+	// to ensure they're always called as atomic units. Since MultiServer drivers might be ticked from within
+	// a NetDriver that's being ticked by the world, and the world ticks in passes (all netdrivers Tick, then
+	// all netdrivers PostTick), we could end up in a situation where a MultiServer driver has Ticked, and is
+	// Ticked again before the corresponding PostTick was called (if the world was allowed to tick
+	// the MultiServer drivers).
+	// Note UMultiServerNetDriver::SetWorld unregisters from world tick events. See UMultiServerNetDriver.
+	FDelegateHandle TickDispatchDelegateHandle;
+	FDelegateHandle TickFlushDelegateHandle;
+
+	void RegisterTickEvents();
+	void UnregisterTickEvents();
+
+	void InternalTickDispatch(float DeltaSeconds);
+	void InternalTickFlush(float DeltaSeconds);
 };
 
 template<class T>

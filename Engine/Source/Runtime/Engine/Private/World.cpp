@@ -17,6 +17,7 @@
 #include "Logging/LogScopedCategoryAndVerbosityOverride.h"
 #include "Logging/LogScopedVerbosityOverride.h"
 #include "Particles/ParticleSystemComponent.h"
+#include "StateStreamManager.h"
 #include "Stats/StatsMisc.h"
 #include "Misc/ScopedSlowTask.h"
 #include "SceneInterface.h"
@@ -26,6 +27,7 @@
 #include "UObject/ObjectSaveContext.h"
 #include "UObject/UObjectAnnotation.h"
 #include "Misc/PackageName.h"
+#include "Misc/DataValidation.h"
 #include "GameMapsSettings.h"
 #include "TimerManager.h"
 #include "AI/NavigationSystemBase.h"
@@ -81,6 +83,8 @@
 #include "Streaming/ServerStreamingLevelsVisibility.h"
 #include "Streaming/LevelStreamingDelegates.h"
 #include "Streaming/StreamingWorldSubsystemInterface.h"
+#include "Components/UnregisterComponentContext.h"
+#include "Misc/ScopeRWLock.h"
 
 #if WITH_EDITOR
 	#include "DerivedDataCacheInterface.h"
@@ -128,6 +132,7 @@
 #include "Net/NetPing.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "ProfilingDebugging/CountersTrace.h"
+#include "Streaming/AsyncRegisterLevelContext.h"
 
 #if UE_WITH_IRIS
 #include "Iris/ReplicationSystem/ReplicationSystem.h"
@@ -135,6 +140,8 @@
 #endif // UE_WITH_IRIS
 
 #include "ChaosSolversModule.h"
+#include "HAL/LowLevelMemStats.h"
+#include "ProfilingDebugging/AssetMetadataTrace.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(World)
 
@@ -151,6 +158,35 @@ TRACE_DECLARE_INT_COUNTER(NumStreamingLevelsToConsider, TEXT("LevelStreamingProf
 
 #define LOCTEXT_NAMESPACE "World"
 
+static int32 GMaximumMakingVisibleLevels = 1;
+static FAutoConsoleVariableRef CVarMaximumMakingVisibleLevels(
+	TEXT("LevelStreaming.MaximumMakingVisibleLevels"),
+	GMaximumMakingVisibleLevels,
+	TEXT("Sets the maximum number of levels in the process of being made visible (default is 1). \n")
+	TEXT("Can be used in conjunction with incremental component pre-registration & asynchronous physics state creation \n")
+	TEXT("and set to a value greater than 1 to maximize the usage of the time limit allowed by s.LevelStreamingActorsUpdateTimeLimit \n")
+	TEXT("(see p.Chaos.EnableAsyncInitBody and LevelStreaming.AllowIncrementalPreRegisterComponents)."),
+	ECVF_Default);
+
+static int32 GMaximumMakingInvisibleLevels = 1;
+static FAutoConsoleVariableRef CVarMaximumMakingInvisibleLevels(
+	TEXT("LevelStreaming.MaximumMakingInvisibleLevels"),
+	GMaximumMakingInvisibleLevels,
+	TEXT("Sets the maximum number of levels in the process of being made invisible (default is 1). \n")
+	TEXT("Can be used in conjunction with incremental component pre-unregistration & asynchronous physics state destruction \n")
+	TEXT("and set to a value greater than 1 to maximize the usage of the time limit allowed by s.UnregisterComponentsTimeLimit \n")
+	TEXT("(see p.Chaos.EnableAsyncInitBody and LevelStreaming.AllowIncrementalPreUnregisterComponents)."),
+	ECVF_Default);
+
+static int32 GLevelVisibilityPrioritySort = 0;
+FAutoConsoleVariableRef CVarLevelVisibilityPrioritySort(TEXT("LevelStreaming.VisibilityPrioritySort"), GLevelVisibilityPrioritySort,
+	TEXT("Defines how to sort the priority of handling different streaming level requests\n")
+	TEXT("-1 - Do not sort at all\n")
+	TEXT("0 - Default behavior of sorting all add to world requests before removes\n")
+	TEXT("1 - Sort removes before adds, this is better for memory usage\n")
+	TEXT("2 - Interleave adds and removes, starting with add\n")
+	TEXT("3 - Interleave adds and removes, starting with remove\n"));
+
 static int32 bDisableRemapScriptActors = 0;
 FAutoConsoleVariableRef CVarDisableRemapScriptActors(TEXT("net.DisableRemapScriptActors"), bDisableRemapScriptActors, TEXT("When set, disables name remapping of compiled script actors (for networking)"));
 
@@ -161,6 +197,22 @@ static bool bCreateStaticLevelCollection = false;
 FAutoConsoleVariableRef CVarCreateStaticLevelCollection(TEXT("s.World.CreateStaticLevelCollection"), bCreateStaticLevelCollection,
 	TEXT("When set, create a separate level collection for static streaming levels that will not be duplicated by DuplicateRequestedLevels.\n")
 	TEXT("If this is 0, static streaming levels will be part of the main DynamicSourceLevels collection."));
+
+// This cvar activates detection of incorrectly unregistered components after a world is cleaned-up.
+// This is important since components left as registered/renderstatecreated after their world is cleaned up will 
+// crash in FGlobalComponentRecreateRenderStateContext unless a GC happens before the recreate.
+//
+// Current intended config across builds....
+// Debug + Dev = LogError + an ensure() to prompt devs to fix
+// Test = LogFatalError so that hopefully it doesn't make it out of testing broken
+// Ship = LogError, and hope for a GC pass before usage of a FGlobalComponentRecreateRenderStateContext, or LogFatalError if turned on in the config
+#if UE_BUILD_TEST
+static bool bIncorrectComponentUnregistrationIsFatal = true;
+#else
+static bool bIncorrectComponentUnregistrationIsFatal = false;
+#endif
+
+FAutoConsoleVariableRef CVarIncorrectComponentUnregistrationIsFatal(TEXT("s.World.IncorrectComponentUnregistrationIsFatal"), bIncorrectComponentUnregistrationIsFatal, TEXT("When set, incorrect component unregistration will log a fatal error."));
 
 // Now that it's possible for subclasses of ULevelStreaming to indicate which async loads are necessary for loading,
 // it's possible existing subclasses haven't added their required loads to their StreamingLevel->GetAsyncRequestIDs() array. As a fallback,
@@ -173,6 +225,14 @@ static TAutoConsoleVariable<int32> CVarPurgeEditorSceneDuringPIE(
 	0,
 	TEXT("0 to keep editor scene fully initialized during PIE (default)\n")
 	TEXT("1 to purge editor scene from memory during PIE and restore when the session finishes."));
+
+static int32 GGroupedComponentMovementBufferSize = 20;
+static FAutoConsoleVariableRef CVarGroupedComponentMovementBufferSize(
+	TEXT("s.GroupedComponentMovement.BufferSize"),
+	GGroupedComponentMovementBufferSize,
+	TEXT("If s.GroupedComponentMovement.Enable is enabled, sets the max number of grouped component moves that can accumulate before it immediately flushes them.\n")
+	TEXT("It will always flush any remaining updates at the end of the current tick group"),
+	ECVF_Default);
 
 namespace UE::Private::World
 {
@@ -191,6 +251,28 @@ namespace UE::Private::World
 
 		FStreamingLevelsToConsider& StreamingLevelsToConsider;
 	};
+
+	void ParseAndSetClientHandshakeId(FURL& InUrl, UNetConnection* Connection)
+	{
+		if (const TCHAR* HandshakeIdStr = InUrl.GetOption(TEXT("HandshakeId="), nullptr))
+		{
+			TCHAR* EndStr = nullptr;
+			uint32 HandshakeId = FCString::Strtoi(HandshakeIdStr, &EndStr, 10);
+			if (HandshakeIdStr != EndStr && HandshakeId )
+			{
+				Connection->SetClientHandshakeId(HandshakeId);
+			}
+			else
+			{
+				UE_LOG(LogNet, Warning, TEXT("Connection %s received an invalid client handshake id."), *Connection->GetName());
+			}
+		}
+	}
+}
+
+namespace UE::Gameplay::CVars
+{
+	extern bool bDelayOnActorSpawnedUntilFinishedSpawning;
 }
 
 /*-----------------------------------------------------------------------------
@@ -597,6 +679,8 @@ FWorldDelegates::FWorldEvent FWorldDelegates::OnPreWorldFinishDestroy;
 FWorldDelegates::FOnLevelChanged FWorldDelegates::LevelAddedToWorld;
 FWorldDelegates::FOnLevelChanged FWorldDelegates::PreLevelRemovedFromWorld;
 FWorldDelegates::FOnLevelChanged FWorldDelegates::LevelRemovedFromWorld;
+FWorldDelegates::FLevelComponentsEvent FWorldDelegates::LevelComponentsCleared;
+FWorldDelegates::FLevelComponentsEvent FWorldDelegates::LevelComponentsUpdated;
 FWorldDelegates::FLevelOffsetEvent FWorldDelegates::PostApplyLevelOffset;
 FWorldDelegates::FLevelTransformEvent FWorldDelegates::PostApplyLevelTransform;
 PRAGMA_DISABLE_DEPRECATION_WARNINGS;
@@ -650,6 +734,9 @@ UWorld::UWorld( const FObjectInitializer& ObjectInitializer )
 ,	FXSystem(NULL)
 ,	FlushLevelStreamingType(EFlushLevelStreamingType::None)
 ,	NextTravelType(TRAVEL_Relative)
+#if WITH_EDITOR
+,	bWorldWasCleanedUp(false)
+#endif
 ,	CleanupWorldTag(0)
 
 {
@@ -677,6 +764,10 @@ UWorld::UWorld( const FObjectInitializer& ObjectInitializer )
 
 UWorld::~UWorld()
 {
+#if WITH_STATE_STREAM
+	check(!StateStreamManager);
+#endif
+
 	if (PerfTrackers)
 	{
 		delete PerfTrackers;
@@ -738,9 +829,11 @@ void UWorld::Serialize( FArchive& Ar )
 
 		Ar << NetDriver;
 		
-		Ar << LineBatcher;
-		Ar << PersistentLineBatcher;
-		Ar << ForegroundLineBatcher;  
+		for (TObjectPtr<ULineBatchComponent>& LineBatcher : LineBatchers)
+		{
+			Ar << LineBatcher;
+		}
+
 		Ar << PhysicsField;
 
 		Ar << MyParticleEventManager;
@@ -778,6 +871,7 @@ void UWorld::Serialize( FArchive& Ar )
 	{
 		Ar.ThisContainsMap();
 		GetOutermost()->ThisContainsMap();
+		GetOutermost()->ThisShouldLoadUncooked(Ar);
 	}
 
 #if WITH_EDITOR
@@ -809,9 +903,10 @@ void UWorld::AddReferencedObjects(UObject* InThis, FReferenceCollector& Collecto
 		Collector.AddReferencedObject( This->CurrentLevel, This );
 		Collector.AddReferencedObject( This->NetDriver, This );
 		Collector.AddReferencedObject( This->DemoNetDriver, This );
-		Collector.AddReferencedObject( This->LineBatcher, This );
-		Collector.AddReferencedObject( This->PersistentLineBatcher, This );
-		Collector.AddReferencedObject( This->ForegroundLineBatcher, This );
+		for (TObjectPtr<ULineBatchComponent>& LineBatcher : This->LineBatchers)
+		{
+			Collector.AddReferencedObject(LineBatcher, This);
+		}
 		Collector.AddReferencedObject( This->PhysicsField, This);
 		Collector.AddReferencedObject( This->MyParticleEventManager, This );
 		Collector.AddReferencedObject( This->GameState, This );
@@ -833,12 +928,32 @@ void UWorld::AddReferencedObjects(UObject* InThis, FReferenceCollector& Collecto
 EDataValidationResult UWorld::IsDataValid(FDataValidationContext& Context) const 
 {
 	EDataValidationResult Result = EDataValidationResult::NotValidated;
-	for (FActorIterator It(this); It; ++It)
+	// If the validation system wishes to validate specific actors, it will pass them in the context as associated external objects
+	// Otherwise we should assume that we came from a function such as UEditorValidatorSubsystem::IsObjectValid and we should validate whatever is loaded in the user's session
+	if (Context.GetAssociatedExternalObjects().Num() != 0)
 	{
-		AActor* Actor = *It;
-		if (Actor)
+		 for (const FAssetData& Asset : Context.GetAssociatedExternalObjects())
+		 {
+			if (AActor* Actor = Cast<AActor>(Asset.FastGetAsset(false)))
+			{
+				ensureMsgf(Actor->GetWorld() == this, TEXT("Attempting to validate actor %s whose owning world is %s and not this (%s)"), 
+					*GetPathNameSafe(Actor),
+					*GetPathNameSafe(Actor->GetWorld()),
+					*GetPathName());
+				Result = CombineDataValidationResults(Result, Actor->IsDataValid(Context));
+			}
+		 }
+	}
+	else
+	{
+		// Pass flags explicitly so we iterate non-active levels for data validation but continue to skip destroyed/deleted actors.
+		for (FActorIterator It(this, EActorIteratorFlags::SkipPendingKill); It; ++It)
 		{
-			Result = CombineDataValidationResults(Result, Actor->IsDataValid(Context));
+			AActor* Actor = *It;
+			if (Actor)
+			{
+				Result = CombineDataValidationResults(Result, Actor->IsDataValid(Context));
+			}
 		}
 	}
 	return CombineDataValidationResults(Result, Super::IsDataValid(Context));
@@ -885,10 +1000,23 @@ bool UWorld::Rename(const TCHAR* InName, UObject* NewOuter, ERenameFlags Flags)
 		return false;
 	}
 
+	const FWorldRenameFromRootContext PreRenameFromRootContext({ InName, NewOuter, Flags });
+	const FWorldRenameFromRootContext PostRenameFromRootContext({ GetFName(), GetOuter(), Flags });
+
+	if (!bTestRename)
+	{
+		PersistentLevel->PreRenameFromRoot(PreRenameFromRootContext);
+	}
+
 	// Rename the world itself
 	if ( !Super::Rename(InName, NewOuter, Flags) )
 	{
 		return false;
+	}
+
+	if (!bTestRename)
+	{
+		PersistentLevel->PostRenameFromRoot(PostRenameFromRootContext);
 	}
 
 	// We're moving the world to a new package, rename UObjects which are map data but don't have the UWorld in their Outer chain.  There are two cases:
@@ -958,7 +1086,7 @@ bool UWorld::Rename(const TCHAR* InName, UObject* NewOuter, ERenameFlags Flags)
 			TArray<UObject*> DependantObjects;
 			ForEachObjectWithPackage(ExternalPackage, [&DependantObjects](UObject* Object)
 			{
-				if (!Cast<UMetaData>(Object) && !Cast<UDeletedObjectPlaceholder>(Object))
+				if (!Cast<UDeletedObjectPlaceholder>(Object))
 				{
 					DependantObjects.Add(Object);
 				}
@@ -1198,24 +1326,34 @@ void UWorld::PostDuplicate(bool bDuplicateForPIE)
 				{
 					TRACE_CPUPROFILER_EVENT_SCOPE(ValidateTextureOverridesForPIE);
 
-					TSet<UMaterialInterface*> ProcessedMaterials;
-					for (TObjectIterator<UPrimitiveComponent> It; It; ++It)
+					TSet<UMaterialInterface*> ProcessedMaterials; 
+					TArray<UMaterialInterface*> Materials;
+					TArray<UPrimitiveComponent*> Components;
+
+					// When duplicating for PIE, duplicated objects will have RF_NeedPostLoad, and GetUsedMaterials might invoke ConditionalPostLoad on its MID, triggering a
+					// PostLoad chain from MID->Component->Actor->Level, which will remove null entries from the Actors array, resulting in an assert in the iterator.
+					TArray<TObjectPtr<AActor>> LocalActors(Level->Actors);
+
+					for (const TObjectPtr<AActor>& Actor : LocalActors)
 					{
-						UPrimitiveComponent* Component = *It;
-						AActor* Owner = Component->GetOwner();
-						if (Owner != nullptr && !Owner->HasAnyFlags(RF_ClassDefaultObject) && Owner->IsInLevel(Level))
+						if (Actor != nullptr)
 						{
-							TArray<UMaterialInterface*> Materials;
-							Component->GetUsedMaterials(Materials);
-							for (UMaterialInterface* Material : Materials)
+							Components.Reset();
+							Actor->GetComponents<UPrimitiveComponent>(Components);
+							for (UPrimitiveComponent* Component : Components)
 							{
-								bool bIsAlreadyInSet = false;
-								ProcessedMaterials.FindOrAdd(Material, &bIsAlreadyInSet);
-								if (!bIsAlreadyInSet)
+								Materials.Reset();
+								Component->GetUsedMaterials(Materials);
+								for (UMaterialInterface* Material : Materials)
 								{
-									if (UMaterialInstance* MaterialInstance = Cast<UMaterialInstance>(Material))
+									bool bIsAlreadyInSet = false;
+									ProcessedMaterials.FindOrAdd(Material, &bIsAlreadyInSet);
+									if (!bIsAlreadyInSet)
 									{
-										MaterialInstance->ValidateTextureOverrides(FeatureLevel);
+										if (UMaterialInstance* MaterialInstance = Cast<UMaterialInstance>(Material))
+										{
+											MaterialInstance->ValidateTextureOverrides(FeatureLevel);
+										}
 									}
 								}
 							}
@@ -1336,8 +1474,21 @@ void UWorld::FinishDestroy()
 		{
 			Scene->Release();
 			Scene = NULL;
+
+#if WITH_STATE_STREAM
+			StateStreamManager = nullptr;
+#endif
+
 		}
 	}
+
+#if WITH_STATE_STREAM
+	if (StateStreamManager)
+	{
+		GetRendererModule().FreeStateStream(StateStreamManager);
+		StateStreamManager = nullptr;
+	}
+#endif
 
 	// Clear GWorld pointer if it's pointing to this object.
 	if( GWorld == this )
@@ -1525,13 +1676,6 @@ void UWorld::PreDuplicate(FObjectDuplicationParameters& DupParams)
 	}
 }
 
-bool UWorld::PreSaveRoot(const TCHAR* Filename)
-{
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-	return Super::PreSaveRoot(Filename);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
-}
-
 void UWorld::PreSaveRoot(FObjectPreSaveRootContext ObjectSaveContext)
 {
 	if (!ObjectSaveContext.IsFirstConcurrentSave())
@@ -1546,26 +1690,15 @@ void UWorld::PreSaveRoot(FObjectPreSaveRootContext ObjectSaveContext)
 	// Execute all pending actor construction scripts
 	FActorDeferredScriptManager::Get().FinishAllCompilation();
 
-	// if we are cooking this world, convert its persistent level to internal actors before doing so
-	if (ObjectSaveContext.IsCooking())
+	if(!PersistentLevel->bAreComponentsCurrentlyRegistered)
 	{
-		PersistentLevel->DetachAttachAllActorsPackages(/*bReattach*/false);
+		// Even if the World has been CleanedUp we find ourselves in a state where we'll add the components back again (and clean it up afterwards), so we reset the CleanedUp state to allow registration of components to occur.
+		bWorldWasCleanedUp = IsCleanedUp();
+		ResetCleanedUpState();
 	}
 #endif
 
-	// Update components and keep track off whether we need to clean them up afterwards.
-	if(!PersistentLevel->bAreComponentsCurrentlyRegistered)
-	{
-		PersistentLevel->UpdateLevelComponents(true);
-		ObjectSaveContext.SetCleanupRequired(true);
-	}
-}
-
-void UWorld::PostSaveRoot(bool bCleanupIsRequired)
-{
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-	Super::PostSaveRoot(bCleanupIsRequired);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
+	PersistentLevel->PreSaveFromRoot(ObjectSaveContext);
 }
 
 void UWorld::PostSaveRoot( FObjectPostSaveRootContext ObjectSaveContext )
@@ -1576,17 +1709,16 @@ void UWorld::PostSaveRoot( FObjectPostSaveRootContext ObjectSaveContext )
 		return;
 	}
 
-	if( ObjectSaveContext.IsCleanupRequired() )
-	{
-		PersistentLevel->ClearLevelComponents();
-	}
+	PersistentLevel->PostSaveFromRoot(ObjectSaveContext);
 
 #if WITH_EDITOR
-	// if we are cooking this world, convert its persistent level back its proper loading strategy if needed
-	// NOTE: can't use bCleanupIsRequired since we don't want to unregister component if they were registered...
-	if (ObjectSaveContext.IsCooking())
+	if( ObjectSaveContext.IsCleanupRequired() )
 	{
-		PersistentLevel->DetachAttachAllActorsPackages(/*bReattach*/true);
+		if (!bWorldWasCleanedUp)
+		{
+			// If we resetted the CleanUp state to accommodate save we restore it here. 
+			CleanupWorldTag = ++CleanupWorldGlobalTag;
+		}
 	}
 
 	if (!ObjectSaveContext.IsProceduralSave() && !(ObjectSaveContext.GetSaveFlags() & SAVE_FromAutosave))
@@ -1763,8 +1895,20 @@ void UWorld::GetCollisionProfileChannelAndResponseParams(FName ProfileName, ECol
 
 UAISystemBase* UWorld::CreateAISystem()
 {
+	const bool bShouldHaveAISystemInThisNetMode = UAISystemBase::ShouldInstantiateInNetMode(GetNetMode());
+
+	// If we should not have an AI System in this NetMode, clean up possible one that could have been created already for this world BEFORE getting assigned a proper NetMode (could happens during Replays as follow:)	
+	// 1. During replay, a client World gets initialized and as its NetMode still unset and a call to CreateAISystem() is made to create it's AISystem.
+	// 2. Replay (demo) loads and calls UEngine::MovePendingLevel(FWorldContext &Context) which sets the Demo Net Driver that would have prevented the AISystem to get created initially.
+	// 3. CreateAISystem() gets called again and will correctly not create AI System because conditions aren't met this time but we should be clearing any previously created AISystem.
+	if (AISystem && !bShouldHaveAISystemInThisNetMode)
+	{
+		AISystem->CleanupWorld(/*bSessionEnded*/false, /*bCleanupResources*/true);
+		AISystem = nullptr;
+	}
+
 	// create navigation system for editor and server targets, but remove it from game clients
-	if (AISystem == NULL && UAISystemBase::ShouldInstantiateInNetMode(GetNetMode()) && PersistentLevel)
+	if (AISystem == nullptr && bShouldHaveAISystemInThisNetMode && PersistentLevel)
 	{
 		const FName AIModuleName = UAISystemBase::GetAISystemModuleName();
 		const AWorldSettings* WorldSettings = PersistentLevel->GetWorldSettings(false);
@@ -2107,6 +2251,9 @@ void UWorld::InitWorld(const InitializationValues IVS)
 	// Reset flags in case of world reuse
 	bIsLevelStreamingFrozen = false;
 	bShouldForceUnloadStreamingLevels = false;
+#if WITH_EDITOR
+	ResetCleanedUpState();
+#endif
 
 	FCoreUObjectDelegates::GetPostGarbageCollect().AddUObject(this, &UWorld::OnPostGC);
 
@@ -2136,6 +2283,11 @@ void UWorld::InitWorld(const InitializationValues IVS)
 		bRequiresHitProxies = IVS.bRequiresHitProxies;
 		GetRendererModule().AllocateScene(this, bRequiresHitProxies, IVS.bCreateFXSystem, GetFeatureLevel());
 	}
+
+#if WITH_STATE_STREAM
+	StateStreamManager = GetRendererModule().AllocateStateStream(this);
+	StateStreamManager->Game_BeginTick();
+#endif
 
 	// Prepare AI systems
 	if (WorldSettings)
@@ -2464,11 +2616,6 @@ void UWorld::MarkObjectsPendingKill()
 	auto MarkObjectPendingKill = [](UObject* Object)
 	{
 		Object->MarkAsGarbage();
-
-		if (ULevel* Level = Cast<ULevel>(Object))
-		{
-			Level->CleanupReferences();
-		}
 	};
 	ForEachObjectWithOuter(this, MarkObjectPendingKill, true, RF_NoFlags, EInternalObjectFlags::Garbage);
 
@@ -2553,6 +2700,9 @@ void UWorld::RemoveActor(AActor* Actor, bool bShouldModifyLevel) const
 
 			CheckLevel->Actors[ActorListIndex] = nullptr;
 
+			LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH(GetPackage(), ELLMTagSet::Assets);
+			LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH(GetClass(), ELLMTagSet::AssetClasses);
+			UE_TRACE_METADATA_SCOPE_ASSET(this, GetClass());
 			CheckLevel->ActorsForGC.RemoveSwap(Actor);
 		}
 	}
@@ -2587,19 +2737,12 @@ void UWorld::ClearWorldComponents()
 		Level->ClearLevelComponents();
 	}
 
-	if(LineBatcher && LineBatcher->IsRegistered())
+	for (TObjectPtr<ULineBatchComponent>& LineBatcher : LineBatchers)
 	{
-		LineBatcher->UnregisterComponent();
-	}
-
-	if(PersistentLineBatcher && PersistentLineBatcher->IsRegistered())
-	{
-		PersistentLineBatcher->UnregisterComponent();
-	}
-
-	if(ForegroundLineBatcher && ForegroundLineBatcher->IsRegistered())
-	{
-		ForegroundLineBatcher->UnregisterComponent();
+		if (LineBatcher && LineBatcher->IsRegistered())
+		{
+			LineBatcher->UnregisterComponent();
+		}
 	}
 
 	if (PhysicsField && PhysicsField->IsRegistered())
@@ -2619,37 +2762,21 @@ void UWorld::UpdateWorldComponents(bool bRerunConstructionScripts, bool bCurrent
 
 	if ( !IsRunningDedicatedServer() )
 	{
-		if(!LineBatcher)
+		for (TObjectPtr<ULineBatchComponent>& LineBatcher : LineBatchers)
 		{
-			LineBatcher = NewObject<ULineBatchComponent>();
-			LineBatcher->bCalculateAccurateBounds = false;
+			if (!LineBatcher)
+			{
+				LineBatcher = NewObject<ULineBatchComponent>();
+				LineBatcher->bCalculateAccurateBounds = false;
+			}
 		}
 
-		if(!LineBatcher->IsRegistered())
-		{	
-			LineBatcher->RegisterComponentWithWorld(this, Context);
-		}
-
-		if(!PersistentLineBatcher)
+		for (TObjectPtr<ULineBatchComponent>& LineBatcher : LineBatchers)
 		{
-			PersistentLineBatcher = NewObject<ULineBatchComponent>();
-			PersistentLineBatcher->bCalculateAccurateBounds = false;
-		}
-
-		if(!PersistentLineBatcher->IsRegistered())	
-		{
-			PersistentLineBatcher->RegisterComponentWithWorld(this, Context);
-		}
-
-		if(!ForegroundLineBatcher)
-		{
-			ForegroundLineBatcher = NewObject<ULineBatchComponent>();
-			ForegroundLineBatcher->bCalculateAccurateBounds = false;
-		}
-
-		if(!ForegroundLineBatcher->IsRegistered())	
-		{
-			ForegroundLineBatcher->RegisterComponentWithWorld(this, Context);
+			if (!LineBatcher->IsRegistered())
+			{
+				LineBatcher->RegisterComponentWithWorld(this, Context);
+			}
 		}
 
 		static IConsoleVariable* PhysicsFieldEnableClipmapCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.PhysicsField.EnableField"));
@@ -3032,25 +3159,36 @@ DEFINE_STAT(STAT_UpdateStreamingState);
  * @param	CurrentTask		Description of last task performed
  * @param	StartTime		StartTime, used to calculate time passed
  * @param	Level			Level work has been performed on
- * @param	TimeLimit		The amount of time that is allowed to be used
+ * @param	Timeout			The amount of time that is allowed to be used
  *
  * @return true if time limit has been exceeded, false otherwise
  */
-static bool IsTimeLimitExceeded( const TCHAR* CurrentTask, double StartTime, ULevel* Level, double TimeLimit )
+static bool IsTimeLimitExceeded(const UE::FTimeout& Timeout, const TCHAR* CurrentTask, ULevel* Level)
 {
-	bool bIsTimeLimitExceed = false;
+	const bool bIsTimeLimitExceed = Timeout.IsExpired();
 
-	double CurrentTime	= FPlatformTime::Seconds();
-	// Delta time in ms.
-	double DeltaTime	= (CurrentTime - StartTime) * 1000;
-	if( DeltaTime > TimeLimit )
+	if (UE_LOG_ACTIVE(LogStreaming, Display))
 	{
-		// Log if a single event took way too much time.
-		if( DeltaTime > 20.0 )
+		// We only want to warn for large gaps in time limit checks so store the previous elapsed time
+		static double LastElapsed = 0.0;
+		if (bIsTimeLimitExceed)
 		{
-			UE_LOG(LogStreaming, Display, TEXT("UWorld::AddToWorld: %s for %s took (less than) %5.2f ms"), CurrentTask, *Level->GetOutermost()->GetName(), DeltaTime );
+			if (LastElapsed > 0.0)
+			{
+				const double DeltaMS = (Timeout.GetElapsedSeconds() - LastElapsed) * 1000.0;
+				constexpr double WarningLimit = 20.0;
+				if (DeltaMS > WarningLimit)
+				{
+					// Log if a single event took way too much time, this could also activate after an unrelated stall
+					UE_LOG(LogStreaming, Display, TEXT("UWorld::AddToWorld: %s for %s took (less than) %5.2f ms"), CurrentTask, *Level->GetOutermost()->GetName(), float(DeltaMS) );
+				}
+				LastElapsed = 0.0;
+			}
 		}
-		bIsTimeLimitExceed = true;
+		else
+		{
+			LastElapsed = Timeout.GetElapsedSeconds();
+		}
 	}
 
 	return bIsTimeLimitExceed;
@@ -3114,6 +3252,32 @@ static void ResetLevelFlagsOnLevelAddedToWorld(ULevel* Level)
 	Level->ResetRouteActorInitializationState();
 }
 
+ULineBatchComponent* UWorld::GetLineBatcher(ELineBatcherType Type) const
+{
+	ULineBatchComponent* LineBatcher = nullptr;
+
+	if (ensure(Type < ELineBatcherType::NUM))
+	{
+		LineBatcher = LineBatchers[(int32)Type].Get();
+	}
+
+	return LineBatcher;
+}
+
+void UWorld::FlushLineBatchers(const TArrayView<const UWorld::ELineBatcherType>& TypesToFlush)
+{
+	for (const UWorld::ELineBatcherType& BatcherType : TypesToFlush)
+	{
+		if (ULineBatchComponent* LineBatcher = GetLineBatcher(BatcherType))
+		{
+			if (LineBatcher->BatchedLines.Num() || LineBatcher->BatchedPoints.Num() || LineBatcher->BatchedMeshes.Num())
+			{
+				LineBatcher->Flush();
+			}
+		}
+	}
+}
+
 bool UWorld::SupportsMakingVisibleTransactionRequests() const
 {
 	if (GetWorld()->IsGameWorld())
@@ -3148,7 +3312,151 @@ const AServerStreamingLevelsVisibility* UWorld::GetServerStreamingLevelsVisibili
 	return ServerStreamingLevelsVisibility;
 }
 
-void UWorld::AddToWorld( ULevel* Level, const FTransform& LevelTransform, bool bConsiderTimeLimit, FNetLevelVisibilityTransactionId TransactionId, ULevelStreaming* InOwningLevelStreaming)
+bool UWorld::HasAnyLevelMakingVisible() const
+{
+	UE::TReadScopeLock ReadLock(PendingVisibilityLock);
+	return MakingVisibleLevels.Num() > 0; 
+}
+
+bool UWorld::HasAnyLevelMakingInvisible() const
+{
+	UE::TReadScopeLock ReadLock(PendingVisibilityLock);
+	return MakingInvisibleLevels.Num() > 0; 
+}
+
+bool UWorld::IsLevelMakingVisible(const ULevel* InLevel) const
+{
+	UE::TReadScopeLock ReadLock(PendingVisibilityLock);
+	const bool bIsMakingVisible = InLevel && (InLevel->GetPendingVisibilityState() == ELevelPendingVisibilityState::MakingVisible);
+	check(bIsMakingVisible == MakingVisibleLevels.Contains(InLevel));
+	return bIsMakingVisible;
+}
+
+bool UWorld::IsLevelMakingInvisible(const ULevel* InLevel) const
+{
+	UE::TReadScopeLock ReadLock(PendingVisibilityLock);
+	const bool bIsMakingInvisible = InLevel && (InLevel->GetPendingVisibilityState() == ELevelPendingVisibilityState::MakingInvisible);
+	check(bIsMakingInvisible == MakingInvisibleLevels.Contains(InLevel));
+	return bIsMakingInvisible;
+}
+
+#if UE_SUPPORT_FOR_ACTOR_TICK_DISABLE
+void UWorld::EnableActorTickAndUserCallbacks(bool bEnable)
+{
+	if (bEnable)
+	{
+		UE_LOG(LogWorld, Warning, TEXT("EnableActorTickAndUserCallbacks: Enabling actor ticking and actor user callbacks."));
+	}
+	else
+	{
+		UE_LOG(LogWorld, Warning, TEXT("EnableActorTickAndUserCallbacks: Disabling actor ticking and actor user callbacks."));
+	}
+
+	bEnableActorTickAndUserCallbacks = bEnable;
+}
+#endif
+
+void UWorld::PushComponentGroupMove(const FScopedMovementUpdate* Scope)
+{
+	if (!ensure(USceneComponent::IsGroupedComponentMovementEnabled()))
+	{
+		return;
+	}
+
+	if (!Scope)
+	{
+		return;
+	}
+
+	check(IsInGameThread());
+	
+	FDeferredComponentMoveData& GroupedMoveData = DeferredComponentMoves.AddDefaulted_GetRef();
+
+	GroupedMoveData.ComponentToMove = MakeWeakObjectPtr<USceneComponent>(Scope->GetOwner());
+	GroupedMoveData.InitialTransform = Scope->GetInitialTransform();
+	GroupedMoveData.PendingOverlaps = Scope->GetPendingOverlaps();
+	GroupedMoveData.BlockingHits = Scope->GetPendingBlockingHits();
+	GroupedMoveData.bHasTransformMovedForGroupUpdate |= Scope->IsTransformDirty();
+	GroupedMoveData.bHasMoved |= Scope->GetHasMoved();
+	GroupedMoveData.OverlapState = Scope->GetOverlapState();
+	GroupedMoveData.TeleportType = Scope->GetTeleportType();
+	GroupedMoveData.FinalOverlapCandidatesIndex = Scope->GetFinalOverlapCandidatesIndex();
+
+	// Do an incremental update if needed
+	ProcessPendingGroupMoves(false);
+}
+
+void UWorld::ProcessPendingGroupMoves(bool bProcessAllMoves)
+{
+	if (bProcessAllMoves)
+	{
+		if (DeferredComponentMoves.Num() == 0)
+		{
+			return;
+		}
+	}
+	else if (DeferredComponentMoves.Num() < GGroupedComponentMovementBufferSize)
+	{
+		// Don't incrementally process until it hits the buffer size
+		return;
+	}
+
+	check(IsInGameThread());
+	ensure(USceneComponent::IsGroupedComponentMovementEnabled());
+	TRACE_CPUPROFILER_EVENT_SCOPE(ProcessPendingGroupMoves);
+
+	// Apply the movement updates of any component who has requested a move be deferred for later
+	for (const FDeferredComponentMoveData& MoveData : DeferredComponentMoves)
+	{
+		if (USceneComponent* SceneComp = MoveData.ComponentToMove.Get())
+		{
+			SceneComp->ProcessDeferredMovementGroup(MoveData);
+		}
+	}
+
+	DeferredComponentMoves.Reset();
+}
+
+void UWorld::SetLevelPendingVisibilityState(ULevel* InLevel, ELevelPendingVisibilityState InState)
+{
+	UE::TWriteScopeLock WriteLock(PendingVisibilityLock);
+
+	if (InLevel->GetPendingVisibilityState() == InState)
+	{
+		return;
+	}
+	FLevelPendingVisibilityStateAccessor::SetPendingVisibilityState(InLevel, InState);
+
+	switch (InState)
+	{
+	case ELevelPendingVisibilityState::None:
+	    {
+		    MakingVisibleLevels.Remove(InLevel);
+		    MakingInvisibleLevels.Remove(InLevel);
+		    check(!MakingVisibleLevels.Contains(InLevel));
+		    check(!MakingInvisibleLevels.Contains(InLevel));
+		    // Reset streaming level's priority so that it is no longer prioritized in the list
+		    if (ULevelStreaming* StreamingLevel = FLevelUtils::FindStreamingLevel(InLevel))
+		    {
+			    StreamingLevel->ResetPriorityOverride();
+		    }
+	    }
+		break;
+	case ELevelPendingVisibilityState::MakingVisible:
+		check(!MakingInvisibleLevels.Contains(InLevel));
+		MakingVisibleLevels.Add(InLevel);
+		check(MakingVisibleLevels.Num() <= FMath::Max<int32>(1, GMaximumMakingVisibleLevels));
+		break;
+	case ELevelPendingVisibilityState::MakingInvisible:
+		check(!MakingVisibleLevels.Contains(InLevel));
+		MakingInvisibleLevels.Add(InLevel);
+		check(!InLevel->bIncrementalUnregisterComponentsCompleted);
+		check(MakingInvisibleLevels.Num() <= FMath::Max<int32>(1, GMaximumMakingInvisibleLevels));
+		break;
+	}
+}
+
+void UWorld::AddToWorld(ULevel* Level, const FTransform& LevelTransform, bool bConsiderTimeLimit, const TOptional<const UE::FTimeout>& ExternalTimeout, FNetLevelVisibilityTransactionId TransactionId, ULevelStreaming* InOwningLevelStreaming)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(AddToWorld);
 	SCOPE_CYCLE_COUNTER(STAT_AddToWorldTime);
@@ -3168,14 +3476,15 @@ void UWorld::AddToWorld( ULevel* Level, const FTransform& LevelTransform, bool b
 
 	const double StartTime = FPlatformTime::Seconds();
 
-	bool bExecuteNextStep = CurrentLevelPendingVisibility == Level || CurrentLevelPendingVisibility == NULL;
+	const bool bIsLevelMakingVisible = IsLevelMakingVisible(Level);
+	bool bExecuteNextStep = bIsLevelMakingVisible || (MakingVisibleLevels.Num() < FMath::Max<int32>(1, GMaximumMakingVisibleLevels));
 	bool bPerformedLastStep	= false;
 	const bool bIsGameWorld = IsGameWorld();
 
 	if (bExecuteNextStep)
 	{
 		// Once CurrentLevelPendingVisibility is set, don't call CanAddLoadedLevelToWorld as we must finish processing CurrentLevelPendingVisibility
-		if ((CurrentLevelPendingVisibility == nullptr) && !CanAddLoadedLevelToWorld(Level))
+		if (!bIsLevelMakingVisible && !CanAddLoadedLevelToWorld(Level))
 		{
 			bExecuteNextStep = false;
 		}
@@ -3183,36 +3492,49 @@ void UWorld::AddToWorld( ULevel* Level, const FTransform& LevelTransform, bool b
 
 	// Don't consider the time limit if the match hasn't started as we need to ensure that the levels are fully loaded
 	bConsiderTimeLimit &= bMatchStarted && bIsGameWorld;
-	double TimeLimit = 0.0;
 
+	UE::FTimeout Timeout = UE::FTimeout::Never();
 	if (bExecuteNextStep && bConsiderTimeLimit)
 	{
-		float ExtraTimeLimit = 0.0f;
-		// Give the actor initialization code more time if we're performing a high priority load or are in seamless travel
-		if (AWorldSettings* WorldSettings = GetWorldSettings(false, false))
+		if (ExternalTimeout.IsSet())
 		{
-			if (WorldSettings->bHighPriorityLoading || WorldSettings->bHighPriorityLoadingLocal || IsInSeamlessTravel())
-			{
-				ExtraTimeLimit = GPriorityLevelStreamingActorsUpdateExtraTime;
-			}
-		}
-		if (GAdaptiveAddToWorld.IsEnabled())
-		{
-			GAdaptiveAddToWorld.SetExtraTimeSlice(ExtraTimeLimit);
-			TimeLimit = GAdaptiveAddToWorld.GetTimeSlice();
+			// Use the external timeout if specified, usually set from GetUnifiedTimeBudgetForStreaming
+			Timeout = ExternalTimeout.GetValue();
 		}
 		else
 		{
-			TimeLimit = GLevelStreamingActorsUpdateTimeLimit + ExtraTimeLimit;
-		}
+			double TimeLimit = 0.0;
+			float ExtraTimeLimit = 0.0f;
+			// Give the actor initialization code more time if we're performing a high priority load or are in seamless travel
+			if (AWorldSettings* WorldSettings = GetWorldSettings(false, false))
+			{
+				if (WorldSettings->bHighPriorityLoading || WorldSettings->bHighPriorityLoadingLocal || IsInSeamlessTravel())
+				{
+					ExtraTimeLimit = GPriorityLevelStreamingActorsUpdateExtraTime;
+				}
+			}
+			if (GAdaptiveAddToWorld.IsEnabled())
+			{
+				GAdaptiveAddToWorld.SetExtraTimeSlice(ExtraTimeLimit);
+				TimeLimit = GAdaptiveAddToWorld.GetTimeSlice();
+			}
+			else
+			{
+				TimeLimit = GLevelStreamingActorsUpdateTimeLimit + ExtraTimeLimit;
+			}
 
-		// Remove cumulated time since UpdateLevelStreaming
-		TimeLimit = FMath::Max<double>(0.0, TimeLimit - GAddToWorldTimeCumul);
+			// Remove cumulated time since UpdateLevelStreaming
+			TimeLimit = FMath::Max<double>(0.0, TimeLimit - GAddToWorldTimeCumul);
+			Timeout.SetTimeoutSeconds(TimeLimit / 1000.0);
+		}
+		// Make sure to test time limit (which includes GAddToWorldTimeCumul) before allowing to begin making visible a level
+		bExecuteNextStep = !IsTimeLimitExceeded(Timeout, TEXT("computing time limit"), Level);
 	}
 
 	// Don't make this level visible if it's currently being made invisible
-	if( bExecuteNextStep && CurrentLevelPendingVisibility == NULL && CurrentLevelPendingInvisibility != Level )
+	if( bExecuteNextStep && !bIsLevelMakingVisible && !IsLevelMakingInvisible(Level) )
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(AddToWorld_CurrentLevelPendingInvisibility);
 		TRACE_BEGIN_REGION(*WriteToString<256>(TEXT("AddToWorld: "), Level->GetOutermost()->GetName()));
 
 		Level->OwningWorld = this;
@@ -3222,8 +3544,9 @@ void UWorld::AddToWorld( ULevel* Level, const FTransform& LevelTransform, bool b
 			FLevelStreamingDelegates::OnLevelBeginMakingVisible.Broadcast(this, OwningLevelStreaming, Level);
 		}
 		
-		// Mark level as being the one in process of being made visible.
-		CurrentLevelPendingVisibility = Level;
+		// Mark level as being in process of being made visible.
+		SetLevelPendingVisibilityState(Level, ELevelPendingVisibilityState::MakingVisible);
+		FLevelRegistrationAccessor::CreateAsyncRegisterLevelContext(Level);
 
 		// Add to the UWorld's array of levels, which causes it to be rendered et al.
 		Levels.AddUnique( Level );
@@ -3241,13 +3564,14 @@ void UWorld::AddToWorld( ULevel* Level, const FTransform& LevelTransform, bool b
 		PerformLastStepTime = 0.0;
 #endif
 
-		bExecuteNextStep = (!bConsiderTimeLimit || !IsTimeLimitExceeded(TEXT("begin making visible"), StartTime, Level, TimeLimit));
+		bExecuteNextStep = (!bConsiderTimeLimit || !IsTimeLimitExceeded(Timeout, TEXT("begin making visible"), Level));
 	}
 
 	int32 StartWorkUnitsRemaining = Level->GetEstimatedAddToWorldWorkUnitsRemaining();
 
 	if( bExecuteNextStep && !Level->bAlreadyMovedActors )
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(AddToWorld_MoveActors);
 		CSV_SCOPED_TIMING_STAT(LevelStreamingDetail, AddToWorld_MoveActors);
 		QUICK_SCOPE_CYCLE_COUNTER(STAT_AddToWorldTime_MoveActors);
 		SCOPE_TIME_TO_VAR(&MoveActorTime);
@@ -3257,11 +3581,12 @@ void UWorld::AddToWorld( ULevel* Level, const FTransform& LevelTransform, bool b
 		FLevelUtils::ApplyLevelTransform(TransformParams);
 
 		Level->bAlreadyMovedActors = true;
-		bExecuteNextStep = (!bConsiderTimeLimit || !IsTimeLimitExceeded( TEXT("moving actors"), StartTime, Level, TimeLimit));
+		bExecuteNextStep = (!bConsiderTimeLimit || !IsTimeLimitExceeded( Timeout, TEXT("moving actors"), Level));
 	}
 
 	if( bExecuteNextStep && !Level->bAlreadyShiftedActors )
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(AddToWorld_ShiftActors);
 		CSV_SCOPED_TIMING_STAT(LevelStreamingDetail, AddToWorld_ShiftActors);
 		QUICK_SCOPE_CYCLE_COUNTER(STAT_AddToWorldTime_ShiftActors);
 		SCOPE_TIME_TO_VAR(&ShiftActorsTime);
@@ -3273,7 +3598,7 @@ void UWorld::AddToWorld( ULevel* Level, const FTransform& LevelTransform, bool b
 		}
 		
 		Level->bAlreadyShiftedActors = true;
-		bExecuteNextStep = (!bConsiderTimeLimit || !IsTimeLimitExceeded( TEXT("shifting actors"), StartTime, Level, TimeLimit ));
+		bExecuteNextStep = (!bConsiderTimeLimit || !IsTimeLimitExceeded( Timeout, TEXT("shifting actors"), Level));
 	}
 
 #if WITH_EDITOR
@@ -3320,6 +3645,7 @@ void UWorld::AddToWorld( ULevel* Level, const FTransform& LevelTransform, bool b
 	// Updates the level components (Actor components and UModelComponents).
 	if( bExecuteNextStep && !Level->bAlreadyUpdatedComponents )
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(AddToWorld_UpdateComponents);
 		CSV_SCOPED_TIMING_STAT(LevelStreamingDetail, AddToWorld_UpdateComponents);
 		QUICK_SCOPE_CYCLE_COUNTER(STAT_AddToWorldTime_UpdatingComponents);
 		SCOPE_TIME_TO_VAR(&UpdateComponentsTime);
@@ -3336,29 +3662,53 @@ void UWorld::AddToWorld( ULevel* Level, const FTransform& LevelTransform, bool b
 		// from disk rather than duplicated
 		const bool bRerunConstructionScript = !FPlatformProperties::RequiresCookedData() && (!bIsGameWorld || !Level->bHasRerunConstructionScripts);
 
-		// Prepare context used to store batch/parallelize AddPrimitive calls
-		FRegisterComponentContext Context(this);
-		FRegisterComponentContext* ContextPtr = GLevelStreamingAddPrimitiveGranularity == 0 ? nullptr : &Context;
-
-		// Incrementally update components.
-		int32 NumComponentsToUpdate = (!bConsiderTimeLimit || !bIsGameWorld || IsRunningCommandlet() ? 0 : GLevelStreamingComponentsRegistrationGranularity);
-		do
+		FAsyncRegisterLevelContext* AsyncRegisterLevelContext = FLevelRegistrationAccessor::GetAsyncRegisterLevelContext(Level);
+		auto SetLevelContextCanLaunchNewTasks = [AsyncRegisterLevelContext](bool bValue)
 		{
-			Level->IncrementalUpdateComponents( NumComponentsToUpdate, bRerunConstructionScript, ContextPtr);
-			// Process AddPrimitives if threshold is reached
-			if (Context.Count() > GLevelStreamingAddPrimitiveGranularity)
+			if (AsyncRegisterLevelContext)
 			{
-				Context.Process();
+				AsyncRegisterLevelContext->SetCanLaunchNewTasks(bValue);
 			}
+		};
+
+		// Incremental update components
+		{
+			// Prepare context used to store batch/parallelize AddPrimitive calls
+			FRegisterComponentContext Context = FRegisterComponentContext(this)
+				.SetIncrementalUpdateTimeout(Timeout)
+				.SetIncrementalUpdateAddPrimitiveBatchSize(FMath::Max<int32>(0, GLevelStreamingAddPrimitiveGranularity));
+
+			// Incrementally update components.
+			bool bTimeLimitExceeded = false;
+			bool bHasRunningTasks = false;
+			const int32 NumComponentsToUpdate = (!bConsiderTimeLimit || !bIsGameWorld || IsRunningCommandlet() ? 0 : GLevelStreamingComponentsRegistrationGranularity);
+			do
+			{
+				Level->IncrementalUpdateComponents(NumComponentsToUpdate, bRerunConstructionScript, &Context);
+				if (Level->bAreComponentsCurrentlyRegistered || FLevelRegistrationAccessor::HasPreRegisteringComponents(Level))
+				{
+					break;
+				}
+				bTimeLimitExceeded = IsTimeLimitExceeded(Timeout, TEXT("updating components"), Level);
+				bHasRunningTasks = AsyncRegisterLevelContext ? AsyncRegisterLevelContext->IsRunningAsync() : false;
+				if (AsyncRegisterLevelContext && bTimeLimitExceeded && bHasRunningTasks)
+				{
+					// Block level context to launch new tasks since we reached the time limit
+					SetLevelContextCanLaunchNewTasks(false);
+				}
+			} while (!bTimeLimitExceeded || bHasRunningTasks);
+			
+			// Block level context to launch new tasks since we exit the IncrementalUpdateComponents scope
+			SetLevelContextCanLaunchNewTasks(false);
 		}
-		while (!Level->bAreComponentsCurrentlyRegistered && !IsTimeLimitExceeded(TEXT("updating components"), StartTime, Level, TimeLimit));
-		
-		// Process remaining AddPrimitives
-		Context.Process();
+
+		check(!Level->bAreComponentsCurrentlyRegistered || !AsyncRegisterLevelContext || !AsyncRegisterLevelContext->HasRemainingWork());
+		// Allow level context to launch new tasks
+		SetLevelContextCanLaunchNewTasks(true);
 
 		// We are done once all components are attached.
 		Level->bAlreadyUpdatedComponents	= Level->bAreComponentsCurrentlyRegistered;
-		bExecuteNextStep					= Level->bAreComponentsCurrentlyRegistered && (!bConsiderTimeLimit || !IsTimeLimitExceeded(TEXT("updating components"), StartTime, Level, TimeLimit));
+		bExecuteNextStep					= Level->bAreComponentsCurrentlyRegistered && (!bConsiderTimeLimit || !IsTimeLimitExceeded(Timeout, TEXT("updating components"), Level));
 	}
 
 #if WITH_EDITOR
@@ -3372,6 +3722,7 @@ void UWorld::AddToWorld( ULevel* Level, const FTransform& LevelTransform, bool b
 		// Initialize all actors and start execution.
 		if (bExecuteNextStep && !(Level->bAlreadyInitializedNetworkActors && Level->bAlreadyClearedActorsSeamlessTravelFlag))
 		{
+			TRACE_CPUPROFILER_EVENT_SCOPE(AddToWorld_InitializeNetworkActors);
 			QUICK_SCOPE_CYCLE_COUNTER(STAT_AddToWorldTime_InitializeNetworkActors);
 			CSV_SCOPED_TIMING_STAT(LevelStreamingDetail, AddToWorld_InitNetworkActors);
 			SCOPE_TIME_TO_VAR(&InitActorTime);
@@ -3389,13 +3740,17 @@ void UWorld::AddToWorld( ULevel* Level, const FTransform& LevelTransform, bool b
 				Level->ClearActorsSeamlessTraveledFlag();
 			}
 
-			const double PreventNextStepTimeLimit = GLevelStreamingForceRouteActorInitializeNextFrame ? 0.0 : TimeLimit;
-			bExecuteNextStep = (!bConsiderTimeLimit || !IsTimeLimitExceeded( TEXT("initializing network actors"), StartTime, Level, PreventNextStepTimeLimit ));
+			if (bConsiderTimeLimit)
+			{
+				// Only check GLevelStreamingForceRouteActorInitializeNextFrame if this is an incremental add
+				bExecuteNextStep = !GLevelStreamingForceRouteActorInitializeNextFrame && !IsTimeLimitExceeded(Timeout, TEXT("initializing network actors"), Level);
+			}
 		}
 
 		// Route various initialization functions and set volumes.
 		if (bExecuteNextStep && !Level->IsFinishedRouteActorInitialization())
 		{
+			TRACE_CPUPROFILER_EVENT_SCOPE(AddToWorld_RouteActorInit);
 			CSV_SCOPED_TIMING_STAT(LevelStreamingDetail, AddToWorld_RouteActorInit);
 			QUICK_SCOPE_CYCLE_COUNTER(STAT_AddToWorldTime_RouteActorInitialize);
 			SCOPE_TIME_TO_VAR(&RouteActorInitializeTime);
@@ -3404,27 +3759,44 @@ void UWorld::AddToWorld( ULevel* Level, const FTransform& LevelTransform, bool b
 			do 
 			{
 				Level->RouteActorInitialize(NumActorsToProcess);
-			} while (!Level->IsFinishedRouteActorInitialization() && !IsTimeLimitExceeded(TEXT("routing Initialize on actors"), StartTime, Level, TimeLimit));
+			} while (!Level->IsFinishedRouteActorInitialization() && !IsTimeLimitExceeded(Timeout, TEXT("routing Initialize on actors"), Level));
 			bStartup = 0;
 
-			bExecuteNextStep = Level->IsFinishedRouteActorInitialization() && (!bConsiderTimeLimit || !IsTimeLimitExceeded( TEXT("routing Initialize on actors"), StartTime, Level, TimeLimit ));
+			bExecuteNextStep = Level->IsFinishedRouteActorInitialization() && (!bConsiderTimeLimit || !IsTimeLimitExceeded(Timeout,  TEXT("routing Initialize on actors"), Level ));
 		}
 		
-		// Sort the actor list; can't do this on save as the relevant properties for sorting might have been changed by code
-		if( bExecuteNextStep && !Level->bAlreadySortedActorList )
+		if( bExecuteNextStep )
 		{
-			CSV_SCOPED_TIMING_STAT(LevelStreamingDetail, AddToWorld_SortActorList);
-			SCOPE_TIME_TO_VAR(&SortActorListTime);
+		// Sort the actor list; can't do this on save as the relevant properties for sorting might have been changed by code
+			if (!Level->bAlreadySortedActorList)
+			{
+				TRACE_CPUPROFILER_EVENT_SCOPE(AddToWorld_SortActorList);
+				CSV_SCOPED_TIMING_STAT(LevelStreamingDetail, AddToWorld_SortActorList);
+				SCOPE_TIME_TO_VAR(&SortActorListTime);
 
-			Level->SortActorList();
-			Level->bAlreadySortedActorList = true;
-			bExecuteNextStep = (!bConsiderTimeLimit || !IsTimeLimitExceeded( TEXT("sorting actor list"), StartTime, Level, TimeLimit ));
+				Level->SortActorList();
+				Level->bAlreadySortedActorList = true;
+				bExecuteNextStep = (!bConsiderTimeLimit || !IsTimeLimitExceeded(Timeout, TEXT("sorting actor list"), Level));
+			}
+
 			bPerformedLastStep = true;
 		}
 	}
 	else
 	{
 		bPerformedLastStep = true;
+	}
+
+	if (IsLevelMakingVisible(Level))
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(AddToWorld_Extension);
+		bool bWaitForCompletion = !bConsiderTimeLimit;
+		bool bOutHasCompleted = true;
+		AddLevelToWorldExtensionEvent.Broadcast(Level, bWaitForCompletion, bOutHasCompleted);
+		if (!bOutHasCompleted)
+		{
+			bPerformedLastStep = false;
+		}
 	}
 
 	Level->bIsAssociatingLevel = false;
@@ -3438,7 +3810,8 @@ void UWorld::AddToWorld( ULevel* Level, const FTransform& LevelTransform, bool b
 		ResetLevelFlagsOnLevelAddedToWorld(Level);
 
 		// Finished making level visible - allow other levels to be added to the world.
-		CurrentLevelPendingVisibility = nullptr;
+		SetLevelPendingVisibilityState(Level, ELevelPendingVisibilityState::None);
+		FLevelRegistrationAccessor::DestroyAsyncRegisterLevelContext(Level);
 
 		if (bIsGameWorld && !Level->bClientOnlyVisible)
 		{
@@ -3536,15 +3909,25 @@ void UWorld::AddToWorld( ULevel* Level, const FTransform& LevelTransform, bool b
 }
 
 // Cumulated time doing IncrementalUnregisterComponents in UWorld::RemoveFromWorld since last call to UWorld::UpdateLevelStreaming.
-static double GRemoveFromWorldUnregisterComponentTimeCumul = 0.0;
+static double GRemoveFromWorldTimeCumul = 0.0;
 
-void UWorld::RemoveFromWorld( ULevel* Level, bool bAllowIncrementalRemoval, FNetLevelVisibilityTransactionId TransactionId, ULevelStreaming* InOwningLevelStreaming)
+void UWorld::RemoveFromWorld(ULevel* Level, bool bAllowIncrementalRemoval, const TOptional<const UE::FTimeout>& ExternalTimeout, FNetLevelVisibilityTransactionId TransactionId, ULevelStreaming* InOwningLevelStreaming)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(RemoveFromWorld);
 	SCOPE_CYCLE_COUNTER(STAT_RemoveFromWorldTime);
 	CSV_SCOPED_TIMING_STAT_EXCLUSIVE(RemoveFromWorld);
 
-	FScopeCycleCounterUObject Context(Level);
+	UE::FTimeout Timeout = UE::FTimeout::Never();
+	// Can't do an incremental removal if there is no time limit
+	bAllowIncrementalRemoval = bAllowIncrementalRemoval && (ExternalTimeout.IsSet() || GLevelStreamingUnregisterComponentsTimeLimit > 0.0);
+	if (bAllowIncrementalRemoval)
+	{
+		// Check external timeout or time limit (which includes GRemoveFromWorldTimeCumul) before allowing to begin making invisible a level
+		Timeout = ExternalTimeout.IsSet() ? ExternalTimeout.GetValue()
+			: UE::FTimeout(FMath::Max<double>(0.0, GLevelStreamingUnregisterComponentsTimeLimit - GRemoveFromWorldTimeCumul) / 1000.0);
+	}
+
+	FScopeCycleCounterUObject ScopeContext(Level);
 	check(IsValid(Level));
 	check(!Level->IsUnreachable());
 
@@ -3557,6 +3940,8 @@ void UWorld::RemoveFromWorld( ULevel* Level, bool bAllowIncrementalRemoval, FNet
 
 	auto BeginRemoval = [Level, bIsGameWorld, this, OwningLevelStreaming]()
 	{
+		check(!Level->bIsBeingRemoved);
+
 		FWorldDelegates::PreLevelRemovedFromWorld.Broadcast(Level, this);
 		Level->bIsBeingRemoved = true;
 
@@ -3587,168 +3972,191 @@ void UWorld::RemoveFromWorld( ULevel* Level, bool bAllowIncrementalRemoval, FNet
 	const bool bIsCandidateForRemoval = ULevelStreaming::AllowIncrementalRemovalWhilePendingVisibility() ? true : !bAllowIncrementalRemoval;
 	
 	// To be removed from the world a world must be visible and not pending being made visible (this may be redundent, but for safety)
-	if ( ((CurrentLevelPendingVisibility == nullptr) || (bIsCandidateForRemoval && (CurrentLevelPendingVisibility != Level))) && (Level->bIsVisible || Level->bIsBeingRemoved) )
+	if ( (!HasAnyLevelMakingVisible() || (bIsCandidateForRemoval && !IsLevelMakingVisible(Level))) && (Level->bIsVisible || Level->bIsBeingRemoved) )
 	{
-#if PERF_TRACK_DETAILED_ASYNC_STATS
-		// Keep track of timing.
-		double PerfTrackStartTime = FPlatformTime::Seconds();
-#endif
-
+		double StartTime = FPlatformTime::Seconds();
+		bool bWaitForCompletion = false;
 		bool bFinishRemovingLevel = true;
-		if ( bAllowIncrementalRemoval && GLevelStreamingUnregisterComponentsTimeLimit > 0.0 )
+
+		if (bAllowIncrementalRemoval)
 		{
 			bFinishRemovingLevel = false;
-			if (CurrentLevelPendingInvisibility == nullptr)
+			if (!IsLevelMakingInvisible(Level) && (MakingInvisibleLevels.Num() < FMath::Max<int32>(1, GMaximumMakingInvisibleLevels)))
 			{
-				double StartTime = FPlatformTime::Seconds();
-				// Mark level as being the one in process of being made invisible. 
-				// This will prevent this level from being unloaded or made visible in the meantime
-				CurrentLevelPendingInvisibility = Level;
+				if (!Timeout.IsExpired())
+				{
+					TRACE_BEGIN_REGION(*WriteToString<256>(TEXT("RemoveFromWorld: "), Level->GetPackage()->GetName()));
 
-				BeginRemoval();
+					// Mark level as being in process of being made invisible. 
+					// This will prevent this level from being unloaded or made visible in the meantime
+					SetLevelPendingVisibilityState(Level, ELevelPendingVisibilityState::MakingInvisible);
 
-				// Take into consideration time taken by BeginRemoval
-				double DeltaTime = (FPlatformTime::Seconds() - StartTime) * 1000;
-				GRemoveFromWorldUnregisterComponentTimeCumul += DeltaTime;
+					BeginRemoval();
+				}
 			}
 
-			if (CurrentLevelPendingInvisibility == Level)
+			if (IsLevelMakingInvisible(Level))
 			{
-				double TimeLimit = FMath::Max<double>(0.0, GLevelStreamingUnregisterComponentsTimeLimit - GRemoveFromWorldUnregisterComponentTimeCumul);
-				if (TimeLimit > 0.0)
+				if (!Timeout.IsExpired())
 				{
-					double StartTime = FPlatformTime::Seconds();
+					FUnregisterComponentContext Context = FUnregisterComponentContext(this)
+						.SetIncrementalRemoveTimeout(Timeout);
+
 					// Incrementally unregister actor components. 
 					// This avoids spikes on the renderthread and gamethread when we subsequently call ClearLevelComponents() further down
 					check(bIsGameWorld);
 					int32 NumComponentsToUnregister = GLevelStreamingComponentsUnregistrationGranularity;
 					do
 					{
-						if (Level->IncrementalUnregisterComponents(NumComponentsToUnregister))
+						if (Level->IncrementalUnregisterComponents(NumComponentsToUnregister, &Context))
 						{
-							// We're done, so the level can be removed
-							CurrentLevelPendingInvisibility = nullptr;
 							bFinishRemovingLevel = true;
 							break;
 						}
-					} while (!IsTimeLimitExceeded(TEXT("unregistering components"), StartTime, Level, TimeLimit));
-
-					double DeltaTime = (FPlatformTime::Seconds() - StartTime) * 1000;
-					GRemoveFromWorldUnregisterComponentTimeCumul += DeltaTime;
+						else if (FLevelRegistrationAccessor::HasPreUnregisteringComponents(Level))
+						{
+							break;
+						}
+					} while (!IsTimeLimitExceeded(Timeout, TEXT("unregistering components"), Level));
 				}
 			}
 		}
-		else if (Level == CurrentLevelPendingInvisibility)
+		else if (IsLevelMakingInvisible(Level))
 		{
 			// Finish current level pending invisibility without time limit
 			check(Level->bIsBeingRemoved);
 			while (!Level->IncrementalUnregisterComponents(MAX_int32)) {}
-			CurrentLevelPendingInvisibility = nullptr;
-			bFinishRemovingLevel = true;
+			bWaitForCompletion = true;
+			check(bFinishRemovingLevel);
 		}
-		else
+		else if (!Level->bIsBeingRemoved)
 		{
 			BeginRemoval();
+			bWaitForCompletion = true;
+			check(bFinishRemovingLevel);
+		}
+
+		if (Level->bIsBeingRemoved)
+		{
+			TRACE_CPUPROFILER_EVENT_SCOPE(RemoveFromWorld_Extension);
+			check(bWaitForCompletion == !bAllowIncrementalRemoval);
+			bool bOutHasCompleted = true;
+			RemoveLevelFromWorldExtensionEvent.Broadcast(Level, bWaitForCompletion, bOutHasCompleted);
+			if (!bOutHasCompleted)
+			{
+				bFinishRemovingLevel = false;
+			}
 		}
 
 		if (bFinishRemovingLevel)
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(RemoveFromWorld_FinishRemovingLevel);
-			double StartTime = FPlatformTime::Seconds();
 
-			for (int32 ActorIdx = 0; ActorIdx < Level->Actors.Num(); ActorIdx++)
+			// Route various initialization functions and set volumes.
+			if (!Timeout.IsExpired() && !FLevelRemoveFromWorldAccessor::IsFinishedRouteActorEndPlayForRemoveFromWorld(Level))
 			{
-				if (AActor* Actor = Level->Actors[ActorIdx])
+				TRACE_CPUPROFILER_EVENT_SCOPE(RemoveFromWorld_RouteActorEndPlay);
+				const int32 NumActorsToProcess = (!bAllowIncrementalRemoval || !bIsGameWorld || IsRunningCommandlet()) ? 0 : GLevelStreamingRouteActorEndPlayForRemoveFromWorldGranularity;
+				do
 				{
-					Actor->RouteEndPlay(EEndPlayReason::RemovedFromWorld);
-				}
+					FLevelRemoveFromWorldAccessor::RouteActorEndPlayForRemoveFromWorld(Level, NumActorsToProcess);
+				} while (!FLevelRemoveFromWorldAccessor::IsFinishedRouteActorEndPlayForRemoveFromWorld(Level) && !IsTimeLimitExceeded(Timeout, TEXT("routing actor EndPlay"), Level));
 			}
 
-			// Remove any pawns from the pawn list that are about to be streamed out
-			for (APawn* Pawn : TActorRange<APawn>(this))
+			if (!Timeout.IsExpired() && FLevelRemoveFromWorldAccessor::IsFinishedRouteActorEndPlayForRemoveFromWorld(Level))
 			{
-				if (Pawn->IsInLevel(Level))
+				// The level can be removed from the pending visibility state
+				SetLevelPendingVisibilityState(Level, ELevelPendingVisibilityState::None);
+
+				// Remove any pawns from the pawn list that are about to be streamed out
+				for (APawn* Pawn : TActorRange<APawn>(this))
 				{
-					AController* Controller = Pawn->GetController();
-					// This should have happened as part of the RouteEndPlay above, but ensuring to validate this assumption and maintain behavior
-					// with RemovePawn having been deprecated
-					if (!ensure(Controller == nullptr || (Controller->GetPawn() == Pawn)))
+					if (Pawn->IsInLevel(Level))
 					{
-						Controller->UnPossess();
+						AController* Controller = Pawn->GetController();
+						// This should have happened as part of the RouteEndPlay above, but ensuring to validate this assumption and maintain behavior
+						// with RemovePawn having been deprecated
+						if (!ensure(Controller == nullptr || (Controller->GetPawn() == Pawn)))
+						{
+							Controller->UnPossess();
+						}
+					}
+					else if (UCharacterMovementComponent* CharacterMovement = Cast<UCharacterMovementComponent>(Pawn->GetMovementComponent()))
+					{
+						// otherwise force floor check in case the floor was streamed out from under it
+						CharacterMovement->bForceNextFloorCheck = true;
 					}
 				}
-				else if (UCharacterMovementComponent* CharacterMovement = Cast<UCharacterMovementComponent>(Pawn->GetMovementComponent()))
+
+				Level->ReleaseRenderingResources();
+
+				// Remove from the world's level array and destroy actor components.
+				IStreamingManager::Get().RemoveLevel(Level);
+
+				Level->ClearLevelComponents();
+
+				if (bIsGameWorld && !Level->bClientOnlyVisible)
 				{
-					// otherwise force floor check in case the floor was streamed out from under it
-					CharacterMovement->bForceNextFloorCheck = true;
-				}
-			}
+					FUpdateLevelVisibilityLevelInfo LevelVisibility(Level, false);
+					const FName UnmappedPackageName = LevelVisibility.PackageName;
 
-			Level->ReleaseRenderingResources();
-
-			// Remove from the world's level array and destroy actor components.
-			IStreamingManager::Get().RemoveLevel(Level);
-
-			Level->ClearLevelComponents();
-
-			if (bIsGameWorld && !Level->bClientOnlyVisible)
-			{
-				FUpdateLevelVisibilityLevelInfo LevelVisibility(Level, false);
-				const FName UnmappedPackageName = LevelVisibility.PackageName;
-
-				// notify server that the client has removed this level
-				for (FLocalPlayerIterator It(GEngine, this); It; ++It)
-				{
-					if (APlayerController* LocalPlayerController = It->GetPlayerController(this))
+					// notify server that the client has removed this level
+					for (FLocalPlayerIterator It(GEngine, this); It; ++It)
 					{
-						LevelVisibility.PackageName = LocalPlayerController->NetworkRemapPath(UnmappedPackageName, false);
-						LevelVisibility.VisibilityRequestId = TransactionId;
-						LocalPlayerController->ServerUpdateLevelVisibility(LevelVisibility);
+						if (APlayerController* LocalPlayerController = It->GetPlayerController(this))
+						{
+							LevelVisibility.PackageName = LocalPlayerController->NetworkRemapPath(UnmappedPackageName, false);
+							LevelVisibility.VisibilityRequestId = TransactionId;
+							LocalPlayerController->ServerUpdateLevelVisibility(LevelVisibility);
+						}
 					}
 				}
+
+				// We expect level that use the bRequireFullVisibilityToRender flag to already be !visible at this point
+				check(!Level->bRequireFullVisibilityToRender || !Level->bIsVisible);
+				Level->bIsVisible = false;
+
+				// Notify world composition: will place a level at original position
+				if (WorldComposition)
+				{
+					WorldComposition->OnLevelRemovedFromWorld(Level);
+				}
+
+				// Make sure level always has OwningWorld in the editor
+				if (bIsGameWorld)
+				{
+					Levels.Remove(Level);
+					Level->OwningWorld = nullptr;
+				}
+
+				// let the universe know we have removed a level
+				FWorldDelegates::LevelRemovedFromWorld.Broadcast(Level, this);
+				BroadcastLevelsChanged();
+
+				// If the level requires full visibility to be rendered, we already made it non visible in BeginRemoval()
+				if (!Level->bRequireFullVisibilityToRender)
+				{
+					ULevelStreaming::BroadcastLevelVisibleStatus(this, Level->GetOutermost()->GetFName(), false);
+				}
+
+				FLevelRemoveFromWorldAccessor::ResetRouteActorEndPlayForRemoveFromWorld(Level);
+				Level->bIsBeingRemoved = false;
+
+				TRACE_END_REGION(*WriteToString<256>(TEXT("RemoveFromWorld: "), Level->GetPackage()->GetName()));
 			}
 
-			// We expect level that use the bRequireFullVisibilityToRender flag to already be !visible at this point
-			check(!Level->bRequireFullVisibilityToRender || !Level->bIsVisible);
-			Level->bIsVisible = false;
-
-			// Notify world composition: will place a level at original position
-			if (WorldComposition)
-			{
-				WorldComposition->OnLevelRemovedFromWorld(Level);
-			}
-
-			// Make sure level always has OwningWorld in the editor
-			if (bIsGameWorld)
-			{
-				Levels.Remove(Level);
-				Level->OwningWorld = nullptr;
-			}
-
-			// let the universe know we have removed a level
-			FWorldDelegates::LevelRemovedFromWorld.Broadcast(Level, this);
-			BroadcastLevelsChanged();
-
-			// If the level requires full visibility to be rendered, we already made it non visible in BeginRemoval()
-			if (!Level->bRequireFullVisibilityToRender)
-			{
-				ULevelStreaming::BroadcastLevelVisibleStatus(this, Level->GetOutermost()->GetFName(), false);
-			}
-
-			Level->bIsBeingRemoved = false;
-
-			// Keep track of time spent completing the incremental removal of the level
-			if (bAllowIncrementalRemoval)
-			{
-				double DeltaTime = (FPlatformTime::Seconds() - StartTime) * 1000;
-				GRemoveFromWorldUnregisterComponentTimeCumul += DeltaTime;
-			}
 		} // if ( bFinishRemovingLevel )
 
-		Level->bIsDisassociatingLevel = false;
+		// Keep track of time spent for entire incremental removal
+		if (bAllowIncrementalRemoval)
+		{
+			double DeltaTime = (FPlatformTime::Seconds() - StartTime) * 1000;
+			GRemoveFromWorldTimeCumul += DeltaTime;
+		}
 
+		Level->bIsDisassociatingLevel = false;
 #if PERF_TRACK_DETAILED_ASYNC_STATS
-		UE_LOG(LogStreaming, Display, TEXT("UWorld::RemoveFromWorld for %s took %5.2f ms"), *Level->GetOutermost()->GetName(), (FPlatformTime::Seconds() - PerfTrackStartTime) * 1000.0);
+		UE_LOG(LogStreaming, Display, TEXT("UWorld::RemoveFromWorld for %s took %5.2f ms"), *Level->GetOutermost()->GetName(), (FPlatformTime::Seconds() - StartTime) * 1000.0);
 #endif // PERF_TRACK_DETAILED_ASYNC_STATS
 	}
 }
@@ -4278,20 +4686,28 @@ void UWorld::InternalUpdateStreamingState()
 	});
 }
 
+#if WITH_STATE_STREAM
+void* UWorld::InternalGetStateStream(uint32 Id)
+{
+	check(StateStreamManager);
+	return StateStreamManager->Game_GetStreamPointer(Id);
+}
+#endif
+
 bool UWorld::CanAddLoadedLevelToWorld(ULevel* Level) const
 {
-	if (CurrentLevelPendingVisibility == nullptr)
+	check(!IsLevelMakingVisible(Level))
+
+	// Allow world partition to decide wether a level should be added or not to the world
+	if (const IWorldPartitionCell* Cell = Level->GetWorldPartitionRuntimeCell())
 	{
-		// Allow world partition to decide wether a level should be added or not to the world
-		if (const IWorldPartitionCell* Cell = Level->GetWorldPartitionRuntimeCell())
+		const UWorld* OuterWorld = Cell->GetOuterWorld();
+		if (UWorldPartition* OuterWorldPartition = OuterWorld ? OuterWorld->GetWorldPartition() : nullptr)
 		{
-			const UWorld* OuterWorld = Cell->GetOuterWorld();
-			if (UWorldPartition* OuterWorldPartition = OuterWorld ? OuterWorld->GetWorldPartition() : nullptr)
-			{
-				return OuterWorldPartition->CanAddCellToWorld(Cell);
-			}
+			return OuterWorldPartition->CanAddCellToWorld(Cell);
 		}
 	}
+
 	return true;
 }
 
@@ -4373,16 +4789,20 @@ void UWorld::FlushAsyncLevelRequests()
 	}
 }
 
-void UWorld::UpdateLevelStreaming()
+void UWorld::UpdateLevelStreaming(const TOptional<const UE::FTimeout>& ExternalTimeout)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UWorld::UpdateLevelStreaming);
 	SCOPE_CYCLE_COUNTER(STAT_UpdateLevelStreamingTime);
 	CSV_SCOPED_TIMING_STAT_EXCLUSIVE(UpdateLevelStreaming);
 	LLM_SCOPE(ELLMTag::LoadMapMisc);
 
+	static bool bIsReentrant = false;
+	UE_CLOG(bIsReentrant, LogWorld, Fatal, TEXT("Attempted to call UWorld::UpdateLevelStreaming while already inside UWorld::UpdateLevelStreaming."));
+	TGuardValue<bool> ReentrantGuard(bIsReentrant, true);
+
 	// Reset counters
 	GAddToWorldTimeCumul = 0.0;
-	GRemoveFromWorldUnregisterComponentTimeCumul = 0.0;
+	GRemoveFromWorldTimeCumul = 0.0;
 
 	// do nothing if level streaming is frozen
 	if (bIsLevelStreamingFrozen)
@@ -4399,6 +4819,64 @@ void UWorld::UpdateLevelStreaming()
 
 	// Store current number of pending unload levels, it may change in loop bellow
 	const int32 NumLevelsPendingPurge = FLevelStreamingGCHelper::GetNumLevelsPendingPurge();
+
+	if (GLevelVisibilityPrioritySort >= 0)
+	{
+		// Make sure to respect the order of making visible and making invisible queues
+		TRACE_CPUPROFILER_EVENT_SCOPE(UpdateLevelVisibilityPriority);
+		static constexpr int32 MaxPriority = MAX_int32;
+		int32 Priority = MaxPriority;
+
+		// Use GLevelVisibilityPrioritySort to iterate the arrays (rules described above)
+		check(GLevelVisibilityPrioritySort <= 3);
+		const bool bAlternatePriority = GLevelVisibilityPrioritySort >= 2;
+		bool bVisibleNext = (GLevelVisibilityPrioritySort == 0 || GLevelVisibilityPrioritySort == 2);
+		int32 VisibleIndex = 0, InvisibleIndex = 0;
+		ULevel* NextLevel = nullptr;
+		
+		// Sets NextLevel and returns true if it was a valid index that was incremented (it could still be null)
+		auto SetNextLevel = [&]() -> bool
+		{
+			if (bVisibleNext)
+			{
+				if (MakingVisibleLevels.IsValidIndex(VisibleIndex))
+				{
+					NextLevel = MakingVisibleLevels[VisibleIndex++];
+					return true;
+				}
+			}
+			else if (MakingInvisibleLevels.IsValidIndex(InvisibleIndex))
+			{
+				NextLevel = MakingInvisibleLevels[InvisibleIndex++];
+				return true;
+			}
+			return false;
+		};
+
+		while (true)
+		{
+			if (!SetNextLevel())
+			{
+				// Try other array, break if that is also empty
+				bVisibleNext = !bVisibleNext;
+				if (!SetNextLevel())
+				{
+					break;
+				}
+			}
+
+			if (ULevelStreaming* StreamingLevel = ULevelStreaming::FindStreamingLevel(NextLevel))
+			{
+				check(StreamingLevelsToConsider.GetStreamingLevels().Contains(StreamingLevel));
+				StreamingLevel->SetPriorityOverride(Priority--);
+			}
+
+			if (bAlternatePriority)
+			{
+				bVisibleNext = !bVisibleNext;
+			}
+		}
+	}
 
 	{
 		UE::Private::World::FStreamingLevelsToConsiderIterationScope Scope(StreamingLevelsToConsider);
@@ -4420,7 +4898,7 @@ void UWorld::UpdateLevelStreaming()
 				while (bUpdateAgain && bShouldContinueToConsider)
 				{
 					bool bRedetermineTarget = false;
-					FStreamingLevelPrivateAccessor::UpdateStreamingState(StreamingLevel, bUpdateAgain, bRedetermineTarget);
+					FStreamingLevelPrivateAccessor::UpdateStreamingState(StreamingLevel, bUpdateAgain, bRedetermineTarget, ExternalTimeout);
 
 					if (bRedetermineTarget)
 					{
@@ -4755,7 +5233,7 @@ void UWorld::ConditionallyBuildStreamingData()
 
 bool UWorld::IsVisibilityRequestPending() const
 {
-	return (CurrentLevelPendingVisibility != nullptr || CurrentLevelPendingInvisibility != nullptr);
+	return HasAnyLevelMakingVisible() || HasAnyLevelMakingInvisible();
 }
 
 bool UWorld::AreAlwaysLoadedLevelsLoaded() const
@@ -5016,7 +5494,8 @@ bool UWorld::HandleTraceTagCommand( const TCHAR* Cmd, FOutputDevice& Ar )
 
 bool UWorld::HandleFlushPersistentDebugLinesCommand( const TCHAR* Cmd, FOutputDevice& Ar )
 {
-	PersistentLineBatcher->Flush();
+	GetLineBatcher(ELineBatcherType::WorldPersistent)->Flush();
+	GetLineBatcher(ELineBatcherType::ForegroundPersistent)->Flush();
 	return true;
 }
 
@@ -5498,6 +5977,41 @@ void UWorld::CleanupWorld(bool bSessionEnded, bool bCleanupResources, UWorld* Ne
 	bIsWorldInitialized = false;
 }
 
+void ValidateComponentsRegistration(UWorld* World)
+{
+#if !WITH_EDITOR
+	TStringBuilder<2048>	Errors;
+
+	for (UActorComponent* Component : TObjectRange<UActorComponent>())
+	{
+		UWorld* ComponentWorld = Component->GetWorld();
+		if (ComponentWorld == World)
+		{
+			bool bComponentUnregisteredIncorrectly = Component->IsRegistered() && Component->IsRenderStateCreated();
+			
+			if (bComponentUnregisteredIncorrectly)
+			{
+				Errors.Appendf(TEXT("Component %s (Outer: %s) still registered and renderstate created after world cleanup. It was either re-registered during clean up or registered in the world without being owned by an actor and never unregistered.\n"), * Component->GetFullName(), * Component->GetOuter()->GetFullName());
+			}
+		}
+	}
+
+	if (Errors.Len())
+	{
+		if (bIncorrectComponentUnregistrationIsFatal)
+		{
+			UE_LOG(LogWorld, Fatal, TEXT("Found components to be incorrectly unregistered: \n%s"), Errors.GetData());
+		}
+		else
+		{
+			UE_LOG(LogWorld, Error, TEXT("Found components to be incorrectly unregistered: \n%s"), Errors.GetData());
+		}
+	}
+
+	ensureMsgf(Errors.Len() == 0, TEXT("Found components to be incorrectly unregistered: \n%s"), Errors.GetData());
+#endif
+}
+
 void UWorld::CleanupWorldInternal(bool bSessionEnded, bool bCleanupResources, bool bWorldChanged)
 {
 	TGuardValue<bool> IsBeingCleanedUp(bIsBeingCleanedUp, true);
@@ -5571,6 +6085,10 @@ void UWorld::CleanupWorldInternal(bool bSessionEnded, bool bCleanupResources, bo
 	// Tell actors to remove their components from the scene.
 	ClearWorldComponents();
 
+#if WITH_STATE_STREAM
+	StateStreamManager->Game_EndTick(RealTimeSeconds);
+#endif
+
 	if (bCleanupResources && PersistentLevel)
 	{
 		PersistentLevel->ReleaseRenderingResources();
@@ -5624,7 +6142,6 @@ void UWorld::CleanupWorldInternal(bool bSessionEnded, bool bCleanupResources, bo
 	if (PersistentLevel)
 	{
 		PersistentLevel->CleanupLevel(bCleanupResources, bUnloadFromEditor);
-		PersistentLevel->CleanupReferences();
 	}
 
 	if (GetNumLevels() > 1)
@@ -5634,7 +6151,6 @@ void UWorld::CleanupWorldInternal(bool bSessionEnded, bool bCleanupResources, bo
 		{
 			ULevel* Level = GetLevel(LevelIndex);
 			Level->CleanupLevel(bCleanupResources, bUnloadFromEditor);
-			Level->CleanupReferences();
 		}
 	}
 
@@ -5690,6 +6206,8 @@ void UWorld::CleanupWorldInternal(bool bSessionEnded, bool bCleanupResources, bo
 		Scene->SetFXSystem(NULL);
 		FXSystem = NULL;
 	}
+
+	ValidateComponentsRegistration(this);
 }
 
 UGameViewportClient* UWorld::GetGameViewport() const
@@ -5884,6 +6402,18 @@ void UWorld::RemoveOnActorSpawnedHandler(FDelegateHandle InHandle) const
 	OnActorSpawned.Remove(InHandle);
 }
 
+void UWorld::OnActorFinishedSpawning(AActor* Actor)
+{
+	if (UE::Gameplay::CVars::bDelayOnActorSpawnedUntilFinishedSpawning)
+	{
+		// Broadcast notification of spawn
+		OnActorSpawned.Broadcast(Actor);
+
+		// Add this newly spawned actor to the network actor list
+		AddNetworkActor(Actor);
+	}
+}
+
 FDelegateHandle UWorld::AddOnActorPreSpawnInitialization(const FOnActorSpawned::FDelegate& InHandler) const
 {
 	return OnActorPreSpawnInitialization.Add(InHandler);
@@ -5941,7 +6471,7 @@ void UWorld::RemoveOnPreUnregisterAllActorComponentsHandler(FDelegateHandle InHa
 void UWorld::NotifyPreUnregisterAllActorComponents(AActor* Actor)
 {
 	// This may be called on inactive/GCing worlds, if so ignore it.
-	if (WorldType != EWorldType::Inactive && IsValid(this))
+	if (WorldType != EWorldType::Inactive && IsValidChecked(this))
 	{
 		OnPreUnregisterAllActorComponents.Broadcast(Actor);
 	}
@@ -5991,7 +6521,15 @@ bool UWorld::AreActorsInitialized() const
 void UWorld::CreatePhysicsScene(const AWorldSettings* Settings)
 {
 #if CHAOS_DEBUG_NAME
-	const FName PhysicsName = IsNetMode(NM_DedicatedServer) ? TEXT("ServerPhysics") : TEXT("ClientPhysics");
+	TStringBuilder<128> PhysicsSceneNameBuilder;
+ 	PhysicsSceneNameBuilder.Appendf(TEXT("%s | World Type [%s]"), IsNetMode(NM_DedicatedServer) ? TEXT("Server Physics") : TEXT("Client Physics"), LexToString(WorldType));
+ 
+	#if UE_WITH_REMOTE_OBJECT_HANDLE
+ 		PhysicsSceneNameBuilder.Appendf(TEXT(" | Remote Server ID [%u]"), UE::RemoteObject::GetGlobalServerId().GetIdNumber()); 
+	#endif
+
+	const FName PhysicsName = FName(PhysicsSceneNameBuilder);
+ 
 	FPhysScene* NewScene = new FPhysScene(nullptr, PhysicsName);
 #else
 	FPhysScene* NewScene = new FPhysScene(nullptr);
@@ -6097,7 +6635,7 @@ AWorldSettings* UWorld::K2_GetWorldSettings()
 
 AWorldSettings* UWorld::GetWorldSettings( const bool bCheckStreamingPersistent, const bool bChecked ) const
 {
-	checkSlow(!IsInActualRenderingThread());
+	//checkSlow(!IsInActualRenderingThread());
 	AWorldSettings* WorldSettings = nullptr;
 	if (PersistentLevel)
 	{
@@ -6179,7 +6717,7 @@ float UWorld::GetDefaultGravityZ() const
 }
 
 /** This is our global function for retrieving the current MapName **/
-ENGINE_API const FString GetMapNameStatic()
+const FString GetMapNameStatic()
 {
 	FString Retval;
 
@@ -6361,7 +6899,7 @@ void UWorld::WelcomePlayer(UNetConnection* Connection)
 	if (FParse::Value(FCommandLine::Get(), TEXT("ClientNetPingICMPAddress="), ClientNetPingICMPAddress) && ClientNetPingICMPAddress.Len() > 0)
 	{
 		const uint32 PingType = static_cast<uint32>(EPingType::ICMP);
-		const ENetPingControlMessage MessageType = ENetPingControlMessage::SetPingAddress;
+		ENetPingControlMessage MessageType = ENetPingControlMessage::SetPingAddress;
 		FString MessageStr = FString::Printf(TEXT("%i=%s"), PingType, ToCStr(ClientNetPingICMPAddress));
 
 		FNetControlMessage<NMT_NetPing>::Send(Connection, MessageType, MessageStr);
@@ -6370,7 +6908,7 @@ void UWorld::WelcomePlayer(UNetConnection* Connection)
 	if (FParse::Value(FCommandLine::Get(), TEXT("ClientNetPingUDPAddress="), ClientNetPingUDPAddress) && ClientNetPingUDPAddress.Len() > 0)
 	{
 		const uint32 PingType = static_cast<uint32>(EPingType::UDPQoS);
-		const ENetPingControlMessage MessageType = ENetPingControlMessage::SetPingAddress;
+		ENetPingControlMessage MessageType = ENetPingControlMessage::SetPingAddress;
 		FString MessageStr = FString::Printf(TEXT("%i=%s"), PingType, ToCStr(ClientNetPingUDPAddress));
 
 		FNetControlMessage<NMT_NetPing>::Send(Connection, MessageType, MessageStr);
@@ -6642,6 +7180,11 @@ void UWorld::NotifyControlMessage(UNetConnection* Connection, uint8 MessageType,
 						break;
 					}
 
+					if (InURL.HasOption(TEXT("AutonomousAsSimulated")))
+					{
+						NetDriver->ReplicateAutonomousAsSimulated(true);
+					}
+
 					int32 SplitscreenCount = FMath::Min(Connection->Children.Num() + 1, 255);
 
 					// Don't allow clients to specify this value
@@ -6698,7 +7241,9 @@ void UWorld::NotifyControlMessage(UNetConnection* Connection, uint8 MessageType,
 						break;
 					}
 
-					Connection->PlayerController = SpawnPlayActor( Connection, ROLE_AutonomousProxy, InURL, Connection->PlayerId, ErrorMsg );
+					UE::Private::World::ParseAndSetClientHandshakeId(InURL, Connection);
+
+					Connection->PlayerController = SpawnPlayActor( Connection, ROLE_AutonomousProxy, InURL, Connection->PlayerId, ErrorMsg, 0 );
 					if (Connection->PlayerController == NULL)
 					{
 						// Failed to connect.
@@ -6760,8 +7305,8 @@ void UWorld::NotifyControlMessage(UNetConnection* Connection, uint8 MessageType,
 
 					UE_LOG(LogNet, Log, TEXT("Join splitscreen request: %s userId: %s parentUserId: %s"),
 						NewRequestURL,
-						SplitRequestUniqueIdRepl.IsValid() ? *SplitRequestUniqueIdRepl->ToString() : TEXT("Invalid"),
-						Connection->PlayerId.IsValid() ? *Connection->PlayerId->ToString() : TEXT("Invalid"));
+						SplitRequestUniqueIdRepl.IsValid() ? *SplitRequestUniqueIdRepl.ToString() : TEXT("Invalid"),
+						Connection->PlayerId.IsValid() ? *Connection->PlayerId.ToString() : TEXT("Invalid"));
 
 					// Compromise for passing splitscreen playercount through to gameplay login code,
 					// without adding a lot of extra unnecessary complexity throughout the login code.
@@ -6802,6 +7347,113 @@ void UWorld::NotifyControlMessage(UNetConnection* Connection, uint8 MessageType,
 					{
 						OnComplete.ExecuteIfBound(FString());
 					}
+				}
+
+				break;
+			}
+			case NMT_JoinNoPawn:
+			{
+				if (NetDriver->HasSupportForNoPawnConnection())
+				{
+					FURL InURL(NULL, *Connection->RequestURL, TRAVEL_Absolute);
+
+					if (!InURL.Valid)
+					{
+						UE_LOG(LogNet, Error, TEXT("NMT_JoinNoPawn: Invalid URL %s"), *Connection->RequestURL);
+						Bunch.SetError();
+						break;
+					}
+
+					UE::Private::World::ParseAndSetClientHandshakeId(InURL, Connection);
+
+					FActorSpawnParameters SpawnInfo;
+					SpawnInfo.ObjectFlags |= RF_Transient;
+					SpawnInfo.bDeferConstruction = true;
+					
+					Connection->PlayerController = GetWorld()->SpawnActor<APlayerController>(ANoPawnPlayerController::StaticClass(), FVector(), FRotator(), SpawnInfo);
+					Connection->PlayerController->SetRole(ROLE_Authority);
+					Connection->PlayerController->SetReplicates(true);
+					Connection->PlayerController->SetAutonomousProxy(true);
+					Connection->PlayerController->FinishSpawning(FTransform());
+					Connection->PlayerController->NetPlayerIndex = 0;
+					Connection->PlayerController->NetConnection = Connection;
+					Connection->PlayerController->SetClientHandshakeId(Connection->GetClientHandshakeId());
+
+					Connection->OwningActor = Connection->PlayerController;
+
+#if WITH_EDITORONLY_DATA
+					check(CurrentLevel);
+#else
+					ULevel* CurrentLevel = PersistentLevel;
+#endif
+
+					Connection->SetClientWorldPackageName(CurrentLevel->GetOutermost()->GetFName());
+				}
+				else
+				{
+					FString Msg(TEXT("Server doesn't support NMT_JoinNoPawn."));
+					Connection->SendCloseReason(ENetCloseResult::JoinFailure);
+					FNetControlMessage<NMT_Failure>::Send(Connection, Msg);
+					Connection->FlushNet(true);
+					Connection->Close(ENetCloseResult::JoinFailure);
+				}
+
+				break;
+			}
+			case NMT_JoinNoPawnSplit:
+			{
+				if (NetDriver->HasSupportForNoPawnConnection())
+				{
+					FString SplitRequestURL;
+					FUniqueNetIdRepl UniqueIdRepl;
+					if (FNetControlMessage<NMT_JoinNoPawnSplit>::Receive(Bunch, SplitRequestURL, UniqueIdRepl))
+					{
+						FURL InURL(NULL, *SplitRequestURL, TRAVEL_Absolute);
+
+						if (!InURL.Valid)
+						{
+							UE_LOG(LogNet, Error, TEXT("NMT_JoinNoPawnSplit: Invalid URL %s"), *SplitRequestURL);
+							Bunch.SetError();
+							break;
+						}
+
+						FActorSpawnParameters SpawnInfo;
+						SpawnInfo.ObjectFlags |= RF_Transient;
+						SpawnInfo.bDeferConstruction = true;
+					
+						UChildConnection* ChildConnection = NetDriver->CreateChild(Connection);
+						ChildConnection->PlayerId = UniqueIdRepl;
+						
+						UE::Private::World::ParseAndSetClientHandshakeId(InURL, ChildConnection);
+
+						ChildConnection->PlayerController = GetWorld()->SpawnActor<APlayerController>(ANoPawnPlayerController::StaticClass(), FVector(), FRotator(), SpawnInfo);
+						ChildConnection->PlayerController->SetRole(ROLE_Authority);
+						ChildConnection->PlayerController->SetReplicates(true);
+						ChildConnection->PlayerController->SetAutonomousProxy(true);
+						ChildConnection->PlayerController->FinishSpawning(FTransform());
+						ChildConnection->PlayerController->NetPlayerIndex = Connection->Children.Num();
+						ChildConnection->PlayerController->NetConnection = ChildConnection;
+						ChildConnection->PlayerController->SetClientHandshakeId(ChildConnection->GetClientHandshakeId());
+
+						ChildConnection->OwningActor = ChildConnection->PlayerController;
+
+#if WITH_EDITORONLY_DATA
+						check(CurrentLevel);
+#else
+						ULevel* CurrentLevel = PersistentLevel;
+#endif
+
+						ChildConnection->SetClientWorldPackageName(CurrentLevel->GetOutermost()->GetFName());
+					}
+				}
+				else
+				{
+					UE_LOG(LogNet, Log, TEXT("Server doesn't support NMT_JoinNoPawnSplit (enable with UNetDriver::SetSupportForNoPawnConnection() or net.EnableSupportForNoPawnConnection)."));
+					FString Msg(TEXT("Server doesn't support NMT_JoinNoPawnSplit."));
+					Connection->SendCloseReason(ENetCloseResult::JoinFailure);
+					FNetControlMessage<NMT_Failure>::Send(Connection, Msg);
+					Connection->FlushNet(true);
+					Connection->Close(ENetCloseResult::JoinFailure);
 				}
 
 				break;
@@ -6912,6 +7564,8 @@ void UWorld::PreLoginCompleteSplit(const FString& ErrorMsg, TWeakObjectPtr<UNetC
 	// create URL from string
 	FURL JoinSplitURL(NULL, *SplitRequestURL, TRAVEL_Absolute);
 
+	UE::Private::World::ParseAndSetClientHandshakeId(JoinSplitURL, ChildConn);
+
 	UE_LOG(LogNet, Log, TEXT("JOINSPLIT: Join request: URL=%s"), *JoinSplitURL.ToString());
 	FString SpawnErrorMsg;
 	APlayerController* PC = SpawnPlayActor(ChildConn, ROLE_AutonomousProxy, JoinSplitURL, ChildConn->PlayerId, SpawnErrorMsg, uint8(Connection->Children.Num()));
@@ -6950,7 +7604,13 @@ bool UWorld::Listen( FURL& InURL )
 	}
 
 	// Create net driver.
-	if (GEngine->CreateNamedNetDriver(this, NAME_GameNetDriver, NAME_GameNetDriver))
+	FName NetDriverDefinition = NAME_GameNetDriver; 
+	if (InURL.HasOption(TEXT("NetDriverDef=")))
+	{
+		NetDriverDefinition = InURL.GetOption(TEXT("NetDriverDef="), nullptr);
+	}
+
+	if (GEngine->CreateNamedNetDriver(this, NAME_GameNetDriver, NetDriverDefinition))
 	{
 		NetDriver = GEngine->FindNamedNetDriver(this, NAME_GameNetDriver);
 		NetDriver->SetWorld(this);
@@ -7148,19 +7808,12 @@ bool UWorld::SetNewWorldOrigin(FIntVector InNewOriginLocation)
 		}
 	}
 			
-	if (LineBatcher)
+	for (TObjectPtr<ULineBatchComponent>& LineBatcher : LineBatchers)
 	{
-		LineBatcher->ApplyWorldOffset(Offset, true);
-	}
-	
-	if (PersistentLineBatcher)
-	{
-		PersistentLineBatcher->ApplyWorldOffset(Offset, true);
-	}
-	
-	if (ForegroundLineBatcher)
-	{
-		ForegroundLineBatcher->ApplyWorldOffset(Offset, true);
+		if(LineBatcher)
+		{
+			LineBatcher->ApplyWorldOffset(Offset, true);
+		}
 	}
 
 	if (PhysicsField)
@@ -9100,7 +9753,7 @@ void UWorld::ChangeFeatureLevel(ERHIFeatureLevel::Type InFeatureLevel, bool bSho
 {
 	if (InFeatureLevel != GetFeatureLevel() || bForceUpdate)
 	{
-		UE_LOG(LogWorld, Log, TEXT("Changing Feature Level (Enum) from %i to %i%s"), (int)GetFeatureLevel(), (int)InFeatureLevel, bForceUpdate ? TEXT(" (forced)") : TEXT(""));
+		UE_LOG(LogWorld, Log, TEXT("Changing Feature Level (Enum) from %s to %s%s"), *LexToString(GetFeatureLevel()), *LexToString(InFeatureLevel), bForceUpdate ? TEXT(" (forced)") : TEXT(""));
 		FScopedSlowTask SlowTask(100.f, NSLOCTEXT("Engine", "ChangingPreviewRenderingLevelMessage", "Changing Preview Rendering Level"), bShowSlowProgressDialog);
 		SlowTask.MakeDialog();
 		{
@@ -9344,6 +9997,13 @@ void UWorld::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 	FWorldDelegates::GetAssetTagsWithContext.Broadcast(this, Context);
 }
 
+void UWorld::GetAssetRegistryTagMetadata(TMap<FName, FAssetRegistryTagMetadata>& OutMetadata) const
+{
+	Super::GetAssetRegistryTagMetadata(OutMetadata);
+
+	OutMetadata.Add("DateModified").SetDisplayName(LOCTEXT("DateModifiedLabel", "Date Modified"));
+}
+
 void UWorld::GetExtendedAssetRegistryTagsForSave(const ITargetPlatform* TargetPlatform, TArray<FAssetRegistryTag>& OutTags) const
 {
 	Super::GetExtendedAssetRegistryTagsForSave(TargetPlatform, OutTags);
@@ -9417,15 +10077,23 @@ FPrimaryAssetId UWorld::GetPrimaryAssetId() const
 void UWorld::InsertPostProcessVolume(IInterface_PostProcessVolume* InVolume)
 {
 	const int32 NumVolumes = PostProcessVolumes.Num();
-	float TargetPriority = InVolume->GetProperties().Priority;
+	FPostProcessVolumeProperties TargetProperties = InVolume->GetProperties();
 	int32 InsertIndex = 0;
 	// TODO: replace with binary search.
 	for (; InsertIndex < NumVolumes; InsertIndex++)
 	{
 		IInterface_PostProcessVolume* CurrentVolume = PostProcessVolumes[InsertIndex];
-		float CurrentPriority = CurrentVolume->GetProperties().Priority;
+		FPostProcessVolumeProperties CurrentProperties = CurrentVolume->GetProperties();
 
-		if (TargetPriority < CurrentPriority)
+		if (TargetProperties.Priority < CurrentProperties.Priority)
+		{
+			break;
+		}
+		else if (TargetProperties.Priority > CurrentProperties.Priority)
+		{
+			continue;
+		}
+		if (TargetProperties.bIsUnbound && !CurrentProperties.bIsUnbound)
 		{
 			break;
 		}

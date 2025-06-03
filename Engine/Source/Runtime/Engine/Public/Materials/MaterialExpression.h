@@ -8,6 +8,7 @@
 #include "UObject/UnrealType.h"
 #include "Misc/Guid.h"
 #include "MaterialExpressionIO.h"
+#include "MaterialValueType.h"
 
 #include "MaterialExpression.generated.h"
 
@@ -15,6 +16,7 @@ class UEdGraphNode;
 class UMaterial;
 class UTexture;
 class UTextureCollection;
+struct FGraphActionMenuBuilder;
 struct FPropertyChangedEvent;
 struct FMaterialParameterMetadata;
 struct FMaterialShadingModelField;
@@ -23,29 +25,15 @@ struct FSubstrateOperator;
 
 class UMaterialExpression;
 class UMaterialExpressionComment;
-class UMaterialExpressionExecBegin;
-class UMaterialExpressionExecEnd;
 class FMaterialExpressionKey;
 
-class FMaterialHLSLGenerator;
-enum class EMaterialNewScopeFlag : uint8;
+enum EEdGraphPinDirection : int;
 enum class EMaterialParameterType : uint8;
-
-namespace UE
-{
-
-namespace HLSLTree
-{
-class FScope;
-class FStatement;
-class FExpression;
-}
 
 namespace MIR
 {
 	class FEmitter;
-}
-
+	struct FValue;
 }
 
 //@warning: FExpressionInput is mirrored in MaterialShared.h and manually "subclassed" in Material.h (FMaterialInput)
@@ -119,36 +107,6 @@ struct FExpressionOutput
 };
 #endif
 
-USTRUCT()
-struct FExpressionExecOutput
-{
-	GENERATED_BODY()
-public:
-#if WITH_EDITOR
-	ENGINE_API int32 Compile(class FMaterialCompiler* Compiler) const;
-
-	ENGINE_API void Connect(class UMaterialExpression* InExpression);
-
-	inline class UMaterialExpression* GetExpression() const { return Expression; }
-
-	/** Returns the statement for the expression connected to this input */ 
-	ENGINE_API bool GenerateHLSLStatements(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope) const;
-
-	/** Creates a new scope, and populates it with the expression connected to this input */
-	ENGINE_API UE::HLSLTree::FScope* NewOwnedScopeWithStatements(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FStatement& Owner) const;
-	ENGINE_API UE::HLSLTree::FScope* NewScopeWithStatements(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, EMaterialNewScopeFlag Flags) const;
-#endif // WITH_EDITOR
-private:
-	UPROPERTY()
-	TObjectPtr<class UMaterialExpression> Expression = nullptr;
-};
-
-struct FExpressionExecOutputEntry
-{
-	FName Name;
-	FExpressionExecOutput* Output = nullptr;
-};
-
 enum class EMaterialExpressionSetParameterValueFlags : uint32
 {
 	None = 0u,
@@ -179,22 +137,18 @@ struct FMaterialExpressionCollection
 
 	/** The execution begin expression, if material is using an exec wire */
 	UPROPERTY()
-	TObjectPtr<UMaterialExpressionExecBegin> ExpressionExecBegin = nullptr;
+	TObjectPtr<UMaterialExpression> ExpressionExecBegin = nullptr;
 
 	UPROPERTY()
-	TObjectPtr<UMaterialExpressionExecEnd> ExpressionExecEnd = nullptr;
+	TObjectPtr<UMaterialExpression> ExpressionExecEnd = nullptr;
 };
 
-UCLASS(abstract, Optional, BlueprintType, hidecategories=Object, MinimalAPI)
+UCLASS(abstract, Optional, BlueprintType, Config=MaterialExpressions, hidecategories=Object, MinimalAPI)
 class UMaterialExpression : public UObject
 {
 	GENERATED_UCLASS_BODY()
 
 	static constexpr int32 CompileExecutionOutputIndex = -2;
-
-#if WITH_EDITOR
-	static ENGINE_API void InitializeNumExecutionInputs(TArrayView<UMaterialExpression*> Expressions);
-#endif
 
 	UPROPERTY(BlueprintReadWrite, Category = MaterialEditing)
 	int32 MaterialExpressionEditorX;
@@ -271,7 +225,7 @@ class UMaterialExpression : public UObject
 	uint32 bCollapsed:1;
 
 	/** Whether the node represents an input to the shader or not.  Used to color the node's background. */
-	UPROPERTY()
+	UPROPERTY(config)
 	uint32 bShaderInputData:1;
 
 	/** Whether to draw the expression's inputs. */
@@ -283,7 +237,7 @@ class UMaterialExpression : public UObject
 	uint32 bShowOutputs:1;
 
 	/** Localized categories to sort this expression into... */
-	UPROPERTY()
+	UPROPERTY(config)
 	TArray<FText> MenuCategories;
 
 	/** The expression's outputs, which are set in default properties by derived classes. */
@@ -317,15 +271,6 @@ class UMaterialExpression : public UObject
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) { return INDEX_NONE; }
 	virtual int32 CompilePreview(class FMaterialCompiler* Compiler, int32 OutputIndex) { return Compile(Compiler, OutputIndex); }
 
-	/**
-	 * A given UMaterial implementation should implement at least one of these methods in order to generate HLSL code
-	 * It's valid to implement more than one, if the expression can be used in multiple ways.
-	 * For example, a for-loop expression might generate a statement for the execution input, but also generate an expression to access the loop index
-	 * These methods replace the Compile() method; once we switch over to the new system, Compile() will be removed
-	 */
-	ENGINE_API virtual bool GenerateHLSLStatements(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope) const;
-	ENGINE_API virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const;
-
 	ENGINE_API bool IsUsingNewHLSLGenerator() const;
 
 	/**
@@ -334,9 +279,25 @@ class UMaterialExpression : public UObject
 	 * This function is responsible for doing the semantic analysis on this error, error checking and reporting and
 	 * implementing this expression's logic by emitting appropriate material IR values.
 	 */
-	ENGINE_API virtual void Build(UE::MIR::FEmitter& Emitter);
+	ENGINE_API virtual void Build(MIR::FEmitter& Emitter);
 
+	/* Material expressions can add shader tags that to a material.  Adding a shader tag helps to identify materials
+	 *  that use certain material expressions, and can be used to limit shader generation to only materials that have
+	 *  use that material expression
+	 */
+	virtual void GetShaderTags(TArray<FName>& ShaderTagsOut) {}
+
+	virtual TSharedPtr<class SGraphNodeMaterialBase> CreateCustomGraphNodeWidget() { return nullptr; }
 #endif // WITH_EDITOR
+
+	/**
+	* Returns whether the creation of this expression is allowed in a given material or material function
+	*
+	* @param MaterialOrFunction - The material or function for this expression to test against
+	* @return True if this expression can be created in this material or function, false otherwise.
+	*/
+	ENGINE_API virtual bool IsAllowedIn(const UObject* MaterialOrFunction) const;
+
 
 	/**
 	* Fill the array with all textures dependence that should trig a recompile of the material.
@@ -367,14 +328,14 @@ class UMaterialExpression : public UObject
 	/**
 	 * Returns the output at specified index is valid
 	 */
-	ENGINE_API FExpressionOutput* GetOutput(int32 OutputIndex) { return Outputs.IsValidIndex(OutputIndex) ? &Outputs[OutputIndex] : nullptr; }
+	FExpressionOutput* GetOutput(int32 OutputIndex) { return Outputs.IsValidIndex(OutputIndex) ? &Outputs[OutputIndex] : nullptr; }
 
 	/**
 	 * Returns the input at index InputIndex if valid, nullptr otherwise.
 	 * Note: Implementations are required to return nullptr for invalid input indices.
 	 */
 	ENGINE_API virtual FExpressionInput* GetInput(int32 InputIndex);
-	ENGINE_API const FExpressionInput* GetInput(int32 InputIndex) const { return const_cast<UMaterialExpression*>(this)->GetInput(InputIndex); }
+	const FExpressionInput* GetInput(int32 InputIndex) const { return const_cast<UMaterialExpression*>(this)->GetInput(InputIndex); }
 
 	UE_DEPRECATED(5.5, "Use FExpressionInputIterator instead or GetInput() directly.")
 	ENGINE_API virtual TArrayView<FExpressionInput*> GetInputsView();
@@ -383,10 +344,27 @@ class UMaterialExpression : public UObject
 	
 	ENGINE_API virtual bool IsInputConnectionRequired(int32 InputIndex) const;
 		
+	UE_DEPRECATED(5.6, "Use EMaterialValueType GetInputValueType(...) instead")
 	ENGINE_API virtual uint32 GetInputType(int32 InputIndex);
 
 	ENGINE_API virtual TArray<FExpressionOutput>& GetOutputs();
+
+	UE_DEPRECATED(5.6, "Use EMaterialValueType GetOutputValueType(...) instead")
 	ENGINE_API virtual uint32 GetOutputType(int32 OutputIndex);
+	
+	virtual EMaterialValueType GetInputValueType(int32 InputIndex)
+	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		return static_cast<EMaterialValueType>(GetInputType(InputIndex));
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+	
+	virtual EMaterialValueType GetOutputValueType(int32 OutputIndex)
+	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		return static_cast<EMaterialValueType>(GetOutputType(OutputIndex));
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
 
 	virtual bool CanUserDeleteExpression() const { return true; }
 
@@ -399,10 +377,6 @@ class UMaterialExpression : public UObject
 	ENGINE_API virtual void RefreshNode(bool bUpdatePreview = true);
 	ENGINE_API virtual FString GetInputPinDefaultValue(int32 PinIndex);
 	ENGINE_API virtual TArray<FProperty*> GetPropertyInputs() const;
-
-	ENGINE_API virtual void GetExecOutputs(TArray<FExpressionExecOutputEntry>& Outputs);
-
-	ENGINE_API virtual bool HasExecInput();
 
 	ENGINE_API virtual FText GetCreationDescription() const;
 	ENGINE_API virtual FText GetCreationName() const;
@@ -607,6 +581,28 @@ class UMaterialExpression : public UObject
 	/** This overload accepts the set of visited expressions to avoid visiting them again when checking at once whether multiple expressions contain a loop. */
 	ENGINE_API bool ContainsInputLoop(TSet<UMaterialExpression*>& VisitedExpressions, const bool bStopOnFunctionCall = true);
 
+	/** 
+	 * Checks if a pin of specified PinDirection and PinIndex can be deleted 
+	 * @param PinDirection direction of the pin
+	 * @param PinIndex index of the pin 
+	 * @return returns true if the pin can be deleted
+	 */
+	virtual bool CanDeletePin(EEdGraphPinDirection PinDirection, int32 PinIndex) const { return false; }
+
+	/**
+	 * Deletes the pin of specified PinDirection and PinIndex. Should only be used if CanDeletePin returns true for that pin
+	 * @param PinDirection direction of the pin
+	 * @param PinIndex index of the pin
+	 */
+	virtual void DeletePin(EEdGraphPinDirection PinDirection, int32 PinIndex) {}
+
+	/**
+	 * Allows Material Expressions to register additional actions in the context menu
+	 * @param ActionMenuBuilder action menu builder to add actions to
+	 * @param CategoryName category name for actions
+	 */
+	virtual void RegisterAdditionalMenuActions(FGraphActionMenuBuilder& ActionMenuBuilder, const FText& CategoryName) {}
+
 protected:
 	/** Caches the list of fixed expression inputs this expression has. */
 	TArray<FExpressionInput*> CachedInputs;
@@ -751,9 +747,3 @@ struct FExpressionOutputIterator
 };
 
 #endif // WITH_EDITOR
-
-#ifndef ENABLE_MATERIAL_LAYER_PROTOTYPE
-//WIP Internal Only - Please do not enable + use this in any projects other than for iterating the new layering prototype system until further notice
-//Temporarily placed here for the best possible catch all position when in use - will be removed for 5.5
-#define ENABLE_MATERIAL_LAYER_PROTOTYPE 0
-#endif

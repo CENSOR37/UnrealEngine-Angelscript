@@ -27,13 +27,6 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FLocalVertexFactoryUniformShaderParameters,
 	SHADER_PARAMETER_SRV(Buffer<float4>, VertexFetch_ColorComponentsBuffer)
 END_GLOBAL_SHADER_PARAMETER_STRUCT()
 
-BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FLocalVertexFactoryLooseParameters,)
-	SHADER_PARAMETER(uint32, FrameNumber)
-	SHADER_PARAMETER_SRV(Buffer<float>, GPUSkinPassThroughPositionBuffer)
-	SHADER_PARAMETER_SRV(Buffer<float>, GPUSkinPassThroughPreviousPositionBuffer)
-	SHADER_PARAMETER_SRV(Buffer<float4>, GPUSkinPassThroughPreSkinnedTangentBuffer)
-END_GLOBAL_SHADER_PARAMETER_STRUCT()
-
 extern ENGINE_API void GetLocalVFUniformShaderParameters(
 	FLocalVertexFactoryUniformShaderParameters& UniformParameters,
 	const class FLocalVertexFactory* VertexFactory, 
@@ -59,12 +52,9 @@ class FLocalVertexFactory : public FVertexFactory
 	DECLARE_VERTEX_FACTORY_TYPE_API(FLocalVertexFactory, ENGINE_API);
 public:
 
-	FLocalVertexFactory(ERHIFeatureLevel::Type InFeatureLevel, const char* InDebugName)
-		: FVertexFactory(InFeatureLevel)
-		, ColorStreamIndex(INDEX_NONE)
-		, DebugName(InDebugName)
-	{
-	}
+	ENGINE_API FLocalVertexFactory(ERHIFeatureLevel::Type InFeatureLevel, const char* InDebugName);
+
+	ENGINE_API virtual ~FLocalVertexFactory();
 
 	struct FDataType : public FStaticMeshDataType
 	{
@@ -105,7 +95,6 @@ public:
 	virtual void ReleaseRHI() override
 	{
 		UniformBuffer.SafeRelease();
-		LooseParametersUniformBuffer.SafeRelease();
 		FVertexFactory::ReleaseRHI();
 	}
 
@@ -123,6 +112,11 @@ public:
 		checkf(IsInitialized() && EnumHasAnyFlags(EVertexStreamUsage::Overridden, Data.ColorComponent.VertexStreamUsage) && ColorStreamIndex > 0, TEXT("Per-mesh colors with bad stream setup! Name %s"), *ColorVertexBuffer->GetFriendlyName());
 
 		VertexStreams.Add(FVertexInputStream(ColorStreamIndex, 0, ColorVertexBuffer->VertexBufferRHI));
+	}
+
+	virtual FShaderResourceViewRHIRef GetTriangleSortingPositionSRV() const override
+	{
+		return GetPositionsSRV();
 	}
 
 	inline FRHIShaderResourceView* GetPositionsSRV() const
@@ -193,8 +187,7 @@ protected:
 
 	FDataType Data;
 	TUniformBufferRef<FLocalVertexFactoryUniformShaderParameters> UniformBuffer;
-	TUniformBufferRef<FLocalVertexFactoryLooseParameters> LooseParametersUniformBuffer;
-
+	
 	int32 ColorStreamIndex;
 
 	bool bGPUSkinPassThrough = false;
@@ -218,11 +211,11 @@ protected:
  */
 class FLocalVertexFactoryShaderParametersBase : public FVertexFactoryShaderParameters
 {
-	DECLARE_TYPE_LAYOUT(FLocalVertexFactoryShaderParametersBase, NonVirtual);
+	DECLARE_EXPORTED_TYPE_LAYOUT(FLocalVertexFactoryShaderParametersBase, ENGINE_API, NonVirtual);
 public:
-	void Bind(const FShaderParameterMap& ParameterMap);
+	ENGINE_API void Bind(const FShaderParameterMap& ParameterMap);
 
-	void GetElementShaderBindingsBase(
+	ENGINE_API void GetElementShaderBindingsBase(
 		const class FSceneInterface* Scene,
 		const FSceneView* View,
 		const FMeshMaterialShader* Shader,
@@ -250,7 +243,7 @@ public:
 /** Shader parameter class used by FLocalVertexFactory only - no derived classes. */
 class FLocalVertexFactoryShaderParameters : public FLocalVertexFactoryShaderParametersBase
 {
-	DECLARE_TYPE_LAYOUT(FLocalVertexFactoryShaderParameters, NonVirtual);
+	DECLARE_EXPORTED_TYPE_LAYOUT(FLocalVertexFactoryShaderParameters, ENGINE_API, NonVirtual);
 public:
 	void Bind(const FShaderParameterMap& ParameterMap);
 

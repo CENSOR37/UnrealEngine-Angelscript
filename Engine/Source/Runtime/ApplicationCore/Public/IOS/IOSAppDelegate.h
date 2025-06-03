@@ -142,7 +142,9 @@ APPLICATIONCORE_API
 
 @property (retain) FIOSView* IOSView;
 
+#ifndef SWIFT_IMPORT
 @property class FIOSApplication* IOSApplication;
+#endif
 
 /** The controller to handle rotation of the view */
 @property (readonly) UIViewController* IOSController;
@@ -191,7 +193,7 @@ APPLICATIONCORE_API
 #endif
 
 /** True if the engine has been initialized */
-@property (readonly) bool bEngineInit;
+@property (atomic) bool bEngineInit;
 
 /** Delays game initialization slightly in case we have a URL launch to handle */
 @property (retain) NSTimer* CommandLineParseTimer;
@@ -214,7 +216,7 @@ APPLICATIONCORE_API
 @property (assign) int RequestedResX;
 @property (assign) int RequestedResY;
 @property (assign) bool bUpdateAvailable;
-
+@property (retain) NSString* PendingActivationProtocol;
 /**
  * @return the single app delegate object
  */
@@ -239,8 +241,9 @@ APPLICATIONCORE_API
 -(void)CheckForZoomAccessibility;
 -(float)GetBackgroundingMainThreadBlockTime;
 -(void)OverrideBackgroundingMainThreadBlockTime:(float)BlockTime;
+-(NSString*)GetPendingActivationProtocol;
 
-#if !PLATFORM_TVOS && !PLATFORM_VISIONOS
+#if !PLATFORM_TVOS && !PLATFORM_VISIONOS && !defined(SWIFT_IMPORT)
   +(EDeviceScreenOrientation) ConvertFromUIInterfaceOrientation:(UIInterfaceOrientation)Orientation;
 #endif
 

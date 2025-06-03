@@ -209,7 +209,7 @@ public:
 		ParentVertices.Resize(ElementCount());
 
 		// Remap and compact triangle element indices.
-		int32 MaxNewTID = 0;
+		int32 MaxNewTID = -1;
 		for (int TID = 0, OldMaxTID = ElementTriangles.Num() / 3; TID < OldMaxTID; TID++)
 		{
 			const int32 OldStart = TID * 3;
@@ -245,6 +245,47 @@ public:
 		ElementTriangles.Resize((MaxNewTID + 1) * 3);
 
 		checkSlow(IsCompact());
+	}
+
+	void Append(const TDynamicMeshOverlay& ToAppend, const FDynamicMesh3::FAppendInfo& AppendInfo)
+	{
+		// We expect to be appending s.t. the intial ElementTriangles map to the pre-append triangles
+		if (!ensure(ElementTriangles.Num() == AppendInfo.TriangleOffset * 3))
+		{
+			ElementTriangles.SetNum(AppendInfo.TriangleOffset * 3);
+		}
+		check(ToAppend.ElementTriangles.Num() == AppendInfo.NumTriangle * 3);
+
+		int32 ElementIDOffset = ElementsRefCounts.GetMaxIndex();
+		int32 ElementTrianglesOffset = ElementTriangles.Num();
+		ElementTriangles.Add(ToAppend.ElementTriangles);
+		for (int32 Idx = ElementTrianglesOffset, N = ElementTriangles.Num(); Idx < N; ++Idx)
+		{
+			int32& ElID = ElementTriangles[Idx];
+			if (ElID != IndexConstants::InvalidID)
+			{
+				ElID += ElementIDOffset;
+			}
+		}
+
+		checkSlow(ElementIDOffset == ParentVertices.Num()); // ParentVertices must be 1:1 with Element IDs
+		ParentVertices.Add(ToAppend.ParentVertices);
+		for (int32 Idx = 0; Idx < ToAppend.ParentVertices.Num(); ++Idx)
+		{
+			int32& Parent = ParentVertices[Idx + ElementIDOffset];
+			if (Parent != IndexConstants::InvalidID)
+			{
+				Parent += AppendInfo.VertexOffset;
+			}
+		}
+		ElementsRefCounts.Append(ToAppend.ElementsRefCounts);
+		Elements.Add(ToAppend.Elements);
+	}
+	void AppendDefaulted(const FDynamicMesh3::FAppendInfo& AppendInfo)
+	{
+		// Note: ElementRefCounts, Elements and ParentVertices remain unchanged, since the new triangles are unset
+		checkSlow(ElementTriangles.Num() * 3 == AppendInfo.TriangleOffset);
+		ElementTriangles.Resize(3 * (AppendInfo.TriangleOffset + AppendInfo.NumTriangle), IndexConstants::InvalidID);
 	}
 
 	/** Discard all elements. */
@@ -530,6 +571,8 @@ public:
 	bool IsSeamEndEdge(int EdgeID) const;
 	/** Returns true if the parent-mesh vertex is connected to any seam edges */
 	bool IsSeamVertex(int VertexID, bool bBoundaryIsSeam = true) const;
+	/** Returns true if the parent-mesh vertex is at a seam 'intersection' -- i.e., the end of a seam, or the intersection w/ another seam. */
+	bool IsSeamIntersectionVertex(int32 VertexID) const;
 
 	/**
 	 * Determines whether the base-mesh vertex has "bowtie" topology in the Overlay.
@@ -610,6 +653,11 @@ public:
 	 * @param bUseCompression Use compression for serializing bulk data.
 	 */
 	void Serialize(FArchive& Ar, const FCompactMaps* CompactMaps, bool bUseCompression);
+
+	SIZE_T GetByteCount() const
+	{
+		return ElementsRefCounts.GetByteCount() + Elements.GetByteCount() + ParentVertices.GetByteCount() + ElementTriangles.GetByteCount();
+	}
 
 public:
 	/** Set a triangle's element indices to InvalidID */

@@ -18,7 +18,7 @@ enum class EStateTreeCompare : uint8
  * Base struct for all conditions.
  */
 USTRUCT(meta = (Hidden))
-struct STATETREEMODULE_API FStateTreeConditionBase : public FStateTreeNodeBase
+struct FStateTreeConditionBase : public FStateTreeNodeBase
 {
 	GENERATED_BODY()
 	
@@ -79,7 +79,7 @@ struct STATETREEMODULE_API FStateTreeConditionBase : public FStateTreeNodeBase
  * This allows schemas to safely include all conditions child of this struct. 
  */
 USTRUCT(meta = (Hidden))
-struct STATETREEMODULE_API FStateTreeConditionCommonBase : public FStateTreeConditionBase
+struct FStateTreeConditionCommonBase : public FStateTreeConditionBase
 {
 	GENERATED_BODY()
 };
@@ -96,8 +96,3 @@ struct TStructOpsTypeTraits<Type> : public TStructOpsTypeTraitsBase2<Type> \
 		WithNoDestructor = true, \
 	}; \
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "StateTreeExecutionContext.h"
-#include "StateTreePropertyBindings.h"
-#endif

@@ -18,6 +18,8 @@
 
 #include "PCGMeshSampler.generated.h"
 
+#define UE_API PCGGEOMETRYSCRIPTINTEROP_API
+
 template <typename T>
 class FPCGMetadataAttribute;
 
@@ -51,31 +53,33 @@ enum class EPCGColorChannel
 /**
 * Sample points on a mesh.
 */
-UCLASS(BlueprintType, ClassGroup = (Procedural))
-class PCGGEOMETRYSCRIPTINTEROP_API UPCGMeshSamplerSettings : public UPCGSettings
+UCLASS(MinimalAPI, BlueprintType, ClassGroup = (Procedural))
+class UPCGMeshSamplerSettings : public UPCGSettings
 {
 	GENERATED_BODY()
 
 public:
+	UE_API UPCGMeshSamplerSettings();
+
 	//~Begin UObject interface
-	virtual void PostLoad() override;
+	UE_API virtual void PostLoad() override;
 	//~End UObject interface
 
 	//~Begin UPCGSettings interface
 #if WITH_EDITOR
 	virtual FName GetDefaultNodeName() const override { return FName(TEXT("MeshSampler")); }
 	virtual FText GetDefaultNodeTitle() const override { return NSLOCTEXT("PCGMeshSamplerSettings", "NodeTitle", "Mesh Sampler"); }
-	virtual FText GetNodeTooltipText() const override;
+	UE_API virtual FText GetNodeTooltipText() const override;
 	virtual EPCGSettingsType GetType() const override { return EPCGSettingsType::Sampler; }
 	virtual bool CanDynamicallyTrackKeys() const override { return bExtractMeshFromInput; }
-	virtual void GetStaticTrackedKeys(FPCGSelectionKeyToSettingsMap& OutKeysToSettings, TArray<TObjectPtr<const UPCGGraph>>& OutVisitedGraphs) const override;
+	UE_API virtual void GetStaticTrackedKeys(FPCGSelectionKeyToSettingsMap& OutKeysToSettings, TArray<TObjectPtr<const UPCGGraph>>& OutVisitedGraphs) const override;
 #endif
 	virtual bool UseSeed() const override { return true; }
-	virtual TArray<FPCGPinProperties> InputPinProperties() const override;
-	virtual TArray<FPCGPinProperties> OutputPinProperties() const override;
+	UE_API virtual TArray<FPCGPinProperties> InputPinProperties() const override;
+	UE_API virtual TArray<FPCGPinProperties> OutputPinProperties() const override;
 
 protected:
-	virtual FPCGElementPtr CreateElement() const override;
+	UE_API virtual FPCGElementPtr CreateElement() const override;
 	// ~End UPCGSettings interface
 
 public:
@@ -183,11 +187,14 @@ protected:
 struct FPCGMeshSamplerContext : public FPCGLoadObjectsFromPathContext
 {
 public:
-	~FPCGMeshSamplerContext();
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	FPCGMeshSamplerContext() = default;
+	virtual ~FPCGMeshSamplerContext();
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	using SetPointDensityFunc = void(*)(const FLinearColor&, FPCGPoint&);
 
-	void SetAttributeValues(int32 UVChannel, int32 TriangleId, const FVector& BarycentricCoord, FPCGPoint& OutPoint, int32 DataIndex);
+	void SetAttributeValues(int32 UVChannel, int32 TriangleId, const FVector& BarycentricCoord, int64& MetadataEntry, int32 DataIndex);
 	void SetPointColorAndDensity(SetPointDensityFunc SetPointDensityFuncPtr, int32 TriangleId, const FVector& BarycentricCoord, FPCGPoint& OutPoint, int32 DataIndex);
 
 protected:
@@ -204,7 +211,10 @@ public:
 	TArray<FGeometryScriptIndexList> TriangleIds;
 
 	// Output point data.
+	UE_DEPRECATED(5.6, "Use OutputData instead")
 	TArray<UPCGPointData*> OutPointData;
+
+	TArray<UPCGBasePointData*> OutputData;
 
 	// Optional attributes.
 	TArray<FPCGMetadataAttribute<FVector2D>*> UVAttributes;
@@ -240,3 +250,5 @@ protected:
 	virtual bool PrepareDataInternal(FPCGContext* InContext) const override;
 	virtual bool ExecuteInternal(FPCGContext* InContext) const override;
 };
+
+#undef UE_API

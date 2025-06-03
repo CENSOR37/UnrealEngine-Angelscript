@@ -17,9 +17,11 @@ class FContentBrowserCommands
 {
 public:
 
+	static const FName GenericCommandsName;
+
 	/** Default constructor. */
 	FContentBrowserCommands()
-		: TCommands<FContentBrowserCommands>(TEXT("ContentBrowser"), NSLOCTEXT( "ContentBrowser", "ContentBrowser", "Content Browser" ), NAME_None, FAppStyle::GetAppStyleSetName() )
+		: TCommands<FContentBrowserCommands>(TEXT("ContentBrowser"), NSLOCTEXT( "ContentBrowser", "ContentBrowser", "Content Browser" ), (FInputBindingManager::Get().GetContextByName(GenericCommandsName).IsValid() ? GenericCommandsName : NAME_None), FAppStyle::GetAppStyleSetName())
 	{ }
 
 public:
@@ -32,6 +34,7 @@ public:
 
 	TSharedPtr<FUICommandInfo> CreateNewFolder;
 	TSharedPtr<FUICommandInfo> OpenAssetsOrFolders;
+	TSharedPtr<FUICommandInfo> GoUpToParentFolder;
 	TSharedPtr<FUICommandInfo> PreviewAssets;
 	TSharedPtr<FUICommandInfo> SaveSelectedAsset;
 	TSharedPtr<FUICommandInfo> SaveAllCurrentFolder;
@@ -39,4 +42,7 @@ public:
 	TSharedPtr<FUICommandInfo> EditPath;
 	TSharedPtr<FUICommandInfo> AssetViewCopyObjectPath;
 	TSharedPtr<FUICommandInfo> AssetViewCopyPackageName;
+	TSharedPtr<FUICommandInfo> GridViewShortcut;
+	TSharedPtr<FUICommandInfo> ListViewShortcut;
+	TSharedPtr<FUICommandInfo> ColumnViewShortcut;
 };

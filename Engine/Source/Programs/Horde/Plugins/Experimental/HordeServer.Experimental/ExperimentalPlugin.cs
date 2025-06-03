@@ -1,11 +1,12 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-using System.Diagnostics.CodeAnalysis;
+using HordeServer.Experimental.Notifications;
 using HordeServer.Notifications;
 using HordeServer.Notifications.Sinks;
 using HordeServer.Plugins;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
+using System.Diagnostics.CodeAnalysis;
 
 namespace HordeServer
 {
@@ -28,9 +29,10 @@ namespace HordeServer
 		}
 
 		/// <inheritdoc/>
-		public void ConfigureServices(IServiceCollection services)
+		public void ConfigureServices(IServiceCollection serviceCollection)
 		{
-			services.AddSingleton<INotificationSink, ExperimentalSlackNotificationSink>();
+			serviceCollection.AddSingleton<IJobNotificationCollection, JobNotificationCollection>();
+			serviceCollection.AddSingleton<INotificationSink, ExperimentalSlackNotificationSink>();
 		}
 	}
 
@@ -40,19 +42,19 @@ namespace HordeServer
 	public static class ExperimentalPluginExtensions
 	{
 		/// <summary>
-		/// Configures the build plugin
+		/// Configures the experimental plugin
 		/// </summary>
 		public static void AddExperimentalConfig(this IDictionary<PluginName, IPluginConfig> dictionary, ExperimentalConfig experimentalConfig)
 			=> dictionary[new PluginName("Experimental")] = experimentalConfig;
 
 		/// <summary>
-		/// Gets configuration for the build plugin
+		/// Gets configuration for the experimental plugin
 		/// </summary>
 		public static ExperimentalConfig GetExperimentalConfig(this IDictionary<PluginName, IPluginConfig> dictionary)
 			=> (ExperimentalConfig)dictionary[new PluginName("Experimental")];
 
 		/// <summary>
-		/// Gets configuration for the build plugin
+		/// Gets configuration for the experimental plugin
 		/// </summary>
 		public static bool TryGetExperimentalConfig(this IDictionary<PluginName, IPluginConfig> dictionary, [NotNullWhen(true)] out ExperimentalConfig? experimentalConfig)
 		{

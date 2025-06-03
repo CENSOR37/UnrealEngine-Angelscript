@@ -5,9 +5,25 @@
 #include "PCGComponent.h"
 #include "PCGParamData.h"
 #include "Helpers/PCGDynamicTrackingHelpers.h"
+#include "Helpers/PCGHelpers.h"
 #include "Helpers/PCGPropertyHelpers.h"
 
+#include "UObject/FortniteReleaseBranchCustomObjectVersion.h"
+
 #define LOCTEXT_NAMESPACE "PCGGetPropertyFromObjectPathElement"
+
+UPCGGetPropertyFromObjectPathSettings::UPCGGetPropertyFromObjectPathSettings()
+{
+	// Default was None, but for new objects it will be @Source
+	if (PCGHelpers::IsNewObjectAndNotDefault(this))
+	{
+		OutputAttributeName.SetAttributeName(PCGMetadataAttributeConstants::SourceAttributeName);
+	}
+	else
+	{
+		OutputAttributeName.SetAttributeName(NAME_None);
+	}
+}
 
 #if WITH_EDITOR
 void UPCGGetPropertyFromObjectPathSettings::GetStaticTrackedKeys(FPCGSelectionKeyToSettingsMap& OutKeysToSettings, TArray<TObjectPtr<const UPCGGraph>>& OutVisitedGraphs) const
@@ -69,6 +85,19 @@ bool UPCGGetPropertyFromObjectPathSettings::CanEditChange(const FProperty* InPro
 	return true;
 }
 #endif // WITH_EDITOR
+
+void UPCGGetPropertyFromObjectPathSettings::PostLoad()
+{
+	Super::PostLoad();
+
+#if WITH_EDITOR
+	if (GetLinkerCustomVersion(FFortniteReleaseBranchCustomObjectVersion::GUID) < FFortniteReleaseBranchCustomObjectVersion::OptionSanitizeOutputAttributeNamesPCG)
+	{
+		// For all previous nodes, we'll force this option to false. for retro-compatibility
+		bSanitizeOutputAttributeName = false;
+	}
+#endif // WITH_EDITOR
+}
 
 FString UPCGGetPropertyFromObjectPathSettings::GetAdditionalTitleInformation() const
 {
@@ -168,7 +197,7 @@ bool FPCGGetPropertyFromObjectPathElement::ExecuteInternal(FPCGContext* Context)
 
 #if WITH_EDITOR
 	FPCGDynamicTrackingHelper DynamicTrackingHelper;
-	UPCGComponent* SourceComponent = Context->SourceComponent.Get();
+	UPCGComponent* SourceComponent = Cast<UPCGComponent>(Context->ExecutionSource.Get());
 	const bool IsDynamicallyTracking = (SourceComponent && Context->Node) ? Context->Node->IsInputPinConnected(PCGPinConstants::DefaultInputLabel) : false;
 	if (IsDynamicallyTracking)
 	{
@@ -204,7 +233,10 @@ bool FPCGGetPropertyFromObjectPathElement::ExecuteInternal(FPCGContext* Context)
 			continue;
 		}
 
-		PCGPropertyHelpers::FExtractorParameters Parameters(Object, Object->GetClass(), Settings->PropertyName.ToString(), Settings->OutputAttributeName, Settings->bForceObjectAndStructExtraction, /*bPropertyNeedsToBeVisible=*/true);
+		const FName OutputAttributeName = Settings->OutputAttributeName.GetName();
+
+		PCGPropertyHelpers::FExtractorParameters Parameters(Object, Object->GetClass(), Settings->PropertyName.ToString(), OutputAttributeName, Settings->bForceObjectAndStructExtraction, /*bPropertyNeedsToBeVisible=*/true);
+		Parameters.bStrictSanitizeOutputAttributeNames = Settings->bSanitizeOutputAttributeName;
 
 		if (UPCGParamData* ParamData = PCGPropertyHelpers::ExtractPropertyAsAttributeSet(Parameters, Context))
 		{

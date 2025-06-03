@@ -53,30 +53,39 @@ struct FPCGSplineMeshParams
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Spline Mesh Params", meta = (PCG_Overridable))
 	bool bSmoothInterpRollScale = true;
 
-	// Below properties are not exposed for edit because they are computed internally.
+	/** Starting offset of the mesh from the spline, in component space. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Spline Mesh Params", meta = (PCG_Overridable))
+	FVector2D StartOffset = FVector2D::ZeroVector;
 
-	UPROPERTY()
+	/** Ending offset of the mesh from the spline, in component space. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Spline Mesh Params", meta = (PCG_Overridable))
+	FVector2D EndOffset = FVector2D::ZeroVector;
+
+	// Below properties are not exposed for edit because they are computed internally.
+	UPROPERTY(meta = (PCG_NotOverridable))
 	FVector StartPosition = FVector::ZeroVector;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PCG_NotOverridable))
 	FVector StartTangent = FVector::ZeroVector;
 
-	UPROPERTY()
+	/** Start roll of the mesh. Computed automatically so can't be set there, but can be overridden in the Spline Mesh Params Overrides, if needed. */
+	UPROPERTY(VisibleAnywhere, Category = "Spline Mesh Params", meta = (PCG_NotOverridable))
 	float StartRollDegrees = 0.0f;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PCG_NotOverridable))
 	FVector2D StartScale = FVector2D::ZeroVector;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PCG_NotOverridable))
 	FVector EndPosition = FVector::ZeroVector;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PCG_NotOverridable))
 	FVector EndTangent = FVector::ZeroVector;
 
-	UPROPERTY()
+	/** End roll of the mesh. Computed automatically so can't be set there, but can be overridden in the Spline Mesh Params Overrides, if needed. */
+	UPROPERTY(VisibleAnywhere, Category = "Spline Mesh Params", meta = (PCG_NotOverridable))
 	float EndRollDegrees = 0.0f;
 
-	UPROPERTY()
+	UPROPERTY(meta = (PCG_NotOverridable))
 	FVector2D EndScale = FVector2D::ZeroVector;
 
 	friend uint32 GetTypeHash(const FPCGSplineMeshParams& Key);

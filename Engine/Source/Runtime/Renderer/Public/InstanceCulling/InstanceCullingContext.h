@@ -90,12 +90,12 @@ public:
 	static constexpr uint32 IndirectArgsNumWords = 5;
 	static constexpr uint32 CompactionBlockNumInstances = 64;
 	RENDERER_API static uint32 GetInstanceIdBufferStride(EShaderPlatform ShaderPlatform);
-	RENDERER_API static FUniformBufferStaticSlot GetUniformBufferViewStaticSlot(EShaderPlatform ShaderPlatform);
+	RENDERER_API static FUniformBufferStaticSlot GetStaticUniformBufferSlot(EShaderPlatform ShaderPlatform);
 	
 	FInstanceCullingContext() {}
 
 	UE_DEPRECATED(5.4, "Use constructor which provides pass name as first argument")
-	RENDERER_API FInstanceCullingContext(		
+	FInstanceCullingContext(		
 		EShaderPlatform ShaderPlatform,
 		FInstanceCullingManager* InInstanceCullingManager,
 		TArrayView<const int32> InViewIds,
@@ -113,7 +113,7 @@ public:
 	 *                  NOTE: only one PrevHZB target is allowed accross all passes currently, so either must be atlased or otherwise the same.
 	 */
 	RENDERER_API FInstanceCullingContext(
-		FName PassName,
+		const TCHAR* PassName,
 		EShaderPlatform ShaderPlatform,
 		FInstanceCullingManager* InInstanceCullingManager, 
 		TArrayView<const int32> InViewIds, 
@@ -214,7 +214,7 @@ public:
 	 */
 	static FInstanceCullingDeferredContext* CreateDeferredContext(
 		FRDGBuilder& GraphBuilder,
-		FGPUScene& GPUScene,
+		const FGPUScene& GPUScene,
 		FInstanceCullingManager& InstanceCullingManager);
 
 	/**
@@ -350,9 +350,9 @@ public:
 	// Processing mode to use for single-instance primitives, default to skip culling, as this is already done on CPU. 
 	EBatchProcessingMode SingleInstanceProcessingMode = EBatchProcessingMode::UnCulled;
 
-	// A valid uniform buffer slot in case shader platform supplies instance data trhough a global UB binding
-	FUniformBufferStaticSlot BatchedPrimitiveSlot;
-	// Whether current platform uses Uniform Buffer View path
+	// Static uniform buffer slot for InstanceCulling/BatchedPrimitive UB. Only valid for a mobile renderer, which needs to handle cases with a manualy merged render-passes
+	FUniformBufferStaticSlot InstanceCullingStaticSlot;
+	// Whether current platform uses 'Uniform Buffer View' path
 	bool bUsesUniformBufferView;
 	
 #if MESH_DRAW_COMMAND_STATS

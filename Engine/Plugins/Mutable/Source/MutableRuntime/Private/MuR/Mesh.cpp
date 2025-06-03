@@ -9,6 +9,8 @@
 #include "HAL/UnrealMemory.h"
 #include "MuR/MeshPrivate.h"
 #include "MuR/MutableTrace.h"
+#include "MuR/OpMeshClipWithMesh.h"
+#include "Spatial/PointHashGrid3.h"
 
 namespace mu
 {
@@ -19,19 +21,19 @@ MUTABLE_IMPLEMENT_ENUM_SERIALISABLE(EShapeBindingMethod);
 MUTABLE_IMPLEMENT_ENUM_SERIALISABLE(EVertexColorUsage);
 
 
-void Mesh::Serialise(const Mesh* MeshPtr, OutputArchive& Arch)
+void FMesh::Serialise(const FMesh* MeshPtr, FOutputArchive& Arch)
 {
     //MeshPtr->m_pD->CheckIntegrity();
     Arch << *MeshPtr;
 }
 
 
-Ptr<Mesh> Mesh::StaticUnserialise(InputArchive& Arch)
+TSharedPtr<FMesh> FMesh::StaticUnserialise(FInputArchive& Arch)
 {
     MUTABLE_CPUPROFILER_SCOPE(MeshUnserialise)
 	LLM_SCOPE_BYNAME(TEXT("MutableRuntime"));
 
-    Ptr<Mesh> Result = new Mesh();
+    TSharedPtr<FMesh> Result = MakeShared<FMesh>();
     Arch >> *Result;
 
     //Result->m_pD->CheckIntegrity();
@@ -40,9 +42,9 @@ Ptr<Mesh> Mesh::StaticUnserialise(InputArchive& Arch)
 }
 
 
-Ptr<Mesh> Mesh::CreateAsReference(uint32 ID,  bool bForceLoad)
+TSharedPtr<FMesh> FMesh::CreateAsReference(uint32 ID,  bool bForceLoad)
 {
-	Ptr<Mesh> Result = new Mesh;
+	TSharedPtr<FMesh> Result = MakeShared<FMesh>();
 	Result->ReferenceID = ID;
 
 	EnumAddFlags(Result->Flags, EMeshFlags::IsResourceReference);
@@ -55,161 +57,58 @@ Ptr<Mesh> Mesh::CreateAsReference(uint32 ID,  bool bForceLoad)
 }
 
 
-bool Mesh::IsReference() const
+bool FMesh::IsReference() const
 {
 	return EnumHasAnyFlags(Flags, EMeshFlags::IsResourceReference);
 }
 
 
-bool Mesh::IsForceLoad() const
+bool FMesh::IsForceLoad() const
 {
 	return EnumHasAnyFlags(Flags, EMeshFlags::IsResourceForceLoad);
 }
 
 
-uint32 Mesh::GetReferencedMesh() const
+uint32 FMesh::GetReferencedMesh() const
 {
 	ensure(IsReference());
 	return ReferenceID;
 }
 
 
-Ptr<Mesh> Mesh::Clone() const
+void FMesh::SetReferencedMorph(const FString& MorphName)
+{
+	ReferencedMorph = MorphName;
+}
+
+
+const FString& FMesh::GetReferencedMorph() const
+{
+	return ReferencedMorph;
+}
+
+
+TSharedPtr<FMesh> FMesh::Clone() const
+{
+    //MUTABLE_CPUPROFILER_SCOPE(MeshClone);
+	return Clone(EMeshCopyFlags::AllFlags);
+}
+
+
+TSharedPtr<FMesh> FMesh::Clone(EMeshCopyFlags InFlags) const
 {
     //MUTABLE_CPUPROFILER_SCOPE(MeshClone);
 	LLM_SCOPE_BYNAME(TEXT("MutableRuntime"));
 
-    Ptr<Mesh> Result = new Mesh();
+	TSharedPtr<FMesh> Result = MakeShared<FMesh>();
 
-    Result->InternalId = InternalId;
-	Result->Flags = Flags;
-	Result->ReferenceID = ReferenceID;
-	Result->Surfaces = Surfaces;
-	Result->Skeleton = Skeleton;
-	Result->PhysicsBody = PhysicsBody;
-	Result->Tags = Tags;
-	Result->StreamedResources = StreamedResources;
-	Result->MeshIDPrefix = MeshIDPrefix;
+	Result->CopyFrom(*this, InFlags);
 
-    // Clone the main buffers
-    Result->VertexBuffers = VertexBuffers;
-    Result->IndexBuffers = IndexBuffers;
-
-	// Clone additional buffers
-	Result->AdditionalBuffers = AdditionalBuffers;
-
-    // Clone the layouts
-	Result->Layouts = Layouts;
-
-    // The skeleton is not cloned because it is not owned by this mesh and it is always assumed
-    // to be shared.
-
-	// physics body doen't need to be deep cloned either as they are also assumed to be shared.
-	
-	// Clone bone poses
-	Result->BonePoses = BonePoses;
-	Result->BoneMap = BoneMap;
-
-	// Clone SkeletonIDs
-	Result->SkeletonIDs = SkeletonIDs;
-	Result->AdditionalPhysicsBodies = AdditionalPhysicsBodies;
-
-    return Result;
+	return Result;
 }
 
 
-Ptr<Mesh> Mesh::Clone(EMeshCopyFlags InFlags) const
-{
-    //MUTABLE_CPUPROFILER_SCOPE(MeshClone);
-	LLM_SCOPE_BYNAME(TEXT("MutableRuntime"));
-
-	Ptr<Mesh> Result = new Mesh();
-
-    Result->InternalId = InternalId;
-	Result->MeshIDPrefix = MeshIDPrefix;
-	Result->Flags = Flags;
-	Result->ReferenceID = ReferenceID;
-
-	if (EnumHasAnyFlags(InFlags, EMeshCopyFlags::WithSurfaces))
-	{
-		Result->Surfaces = Surfaces;
-	}
-
-	if (EnumHasAnyFlags(InFlags, EMeshCopyFlags::WithSkeleton))
-	{
-		Result->Skeleton = Skeleton;
-	}
-
-	if (EnumHasAnyFlags(InFlags, EMeshCopyFlags::WithPhysicsBody))
-	{
-		Result->PhysicsBody = PhysicsBody;
-	}
-
-	if (EnumHasAnyFlags(InFlags, EMeshCopyFlags::WithTags))
-	{
-		Result->Tags = Tags;
-	}
-
-	if (EnumHasAnyFlags(InFlags, EMeshCopyFlags::WithStreamedResources))
-	{
-		Result->StreamedResources = StreamedResources;
-	}
-
-    // Clone the main buffers
-	if (EnumHasAnyFlags(InFlags, EMeshCopyFlags::WithVertexBuffers))
-    {
-		Result->VertexBuffers = VertexBuffers;
-	}
-
-	if (EnumHasAnyFlags(InFlags, EMeshCopyFlags::WithIndexBuffers))
-    {
-		Result->IndexBuffers = IndexBuffers;
-	}
-
-	// Clone additional buffers
-	if (EnumHasAnyFlags(InFlags, EMeshCopyFlags::WithAdditionalBuffers))
-	{
-		Result->AdditionalBuffers = AdditionalBuffers;
-	}
-
-    // Clone the layout	
-	if (EnumHasAnyFlags(InFlags, EMeshCopyFlags::WithLayouts))
-	{
-		Result->Layouts = Layouts;
-	}
-    // The skeleton is not cloned because it is not owned by this mesh and it is always assumed
-    // to be shared.
-
-	// physics body doen't need to be deep cloned either as they are also assumed to be shared.
-	
-	// Clone bone poses
-	if (EnumHasAnyFlags(InFlags, EMeshCopyFlags::WithPoses))
-	{
-		Result->BonePoses = BonePoses;
-	}
-
-	// Clone BoneMap
-	if (EnumHasAnyFlags(InFlags, EMeshCopyFlags::WithBoneMap))
-	{
-		Result->BoneMap = BoneMap;
-	}
-
-	// Clone SkeletonIDs
-	if (EnumHasAnyFlags(InFlags, EMeshCopyFlags::WithSkeletonIDs))
-	{
-		Result->SkeletonIDs = SkeletonIDs;
-	}
-
-	if (EnumHasAnyFlags(InFlags, EMeshCopyFlags::WithAdditionalPhysics))
-	{
-		Result->AdditionalPhysicsBodies = AdditionalPhysicsBodies;
-	}
-
-    return Result;
-}
-
-
-void Mesh::CopyFrom(const Mesh& From, EMeshCopyFlags InFlags)
+void FMesh::CopyFrom(const FMesh& From, EMeshCopyFlags InFlags)
 {
     //MUTABLE_CPUPROFILER_SCOPE(CopyFrom);
 
@@ -297,51 +196,51 @@ void Mesh::CopyFrom(const Mesh& From, EMeshCopyFlags InFlags)
 }
 
 
-uint32 Mesh::GetId() const
+uint32 FMesh::GetId() const
 {
     return InternalId;
 }
 
 
-int Mesh::GetVertexCount() const
+int FMesh::GetVertexCount() const
 {
     return GetVertexBuffers().GetElementCount();
 }
 
 
-FMeshBufferSet& Mesh::GetVertexBuffers()
+FMeshBufferSet& FMesh::GetVertexBuffers()
 {
     return VertexBuffers;
 }
 
 
-const FMeshBufferSet& Mesh::GetVertexBuffers() const
+const FMeshBufferSet& FMesh::GetVertexBuffers() const
 {
     return VertexBuffers;
 }
 
 
-bool Mesh::AreVertexIdsImplicit() const
+bool FMesh::AreVertexIdsImplicit() const
 {
 	// Is there a buffer for vertex ids?
 	int32 BufferIndex = -1;
 	int32 ChannelIndex = -1;
-	VertexBuffers.FindChannel(MBS_VERTEXINDEX, 0, &BufferIndex, &ChannelIndex);
+	VertexBuffers.FindChannel(EMeshBufferSemantic::VertexIndex, 0, &BufferIndex, &ChannelIndex);
 
 	return (MeshIDPrefix != 0) && (BufferIndex < 0) && (ChannelIndex < 0);
 }
 
 
-bool Mesh::AreVertexIdsExplicit() const
+bool FMesh::AreVertexIdsExplicit() const
 {
 	// Is there a buffer for vertex ids?
 	int32 BufferIndex = -1;
 	int32 ChannelIndex = -1;
-	VertexBuffers.FindChannel(MBS_VERTEXINDEX, 0, &BufferIndex, &ChannelIndex);
+	VertexBuffers.FindChannel(EMeshBufferSemantic::VertexIndex, 0, &BufferIndex, &ChannelIndex);
 
 	bool bExplicit = 
 			(BufferIndex >= 0) && (ChannelIndex >= 0) && 
-			(VertexBuffers.Buffers[BufferIndex].Channels[ChannelIndex].Format == MBF_UINT64);
+			(VertexBuffers.Buffers[BufferIndex].Channels[ChannelIndex].Format == EMeshBufferFormat::UInt64);
 
 	if (bExplicit)
 	{
@@ -352,15 +251,15 @@ bool Mesh::AreVertexIdsExplicit() const
 }
 
 
-void Mesh::MakeVertexIdsRelative()
+void FMesh::MakeVertexIdsRelative()
 {
 	check(AreVertexIdsImplicit());
 
 	int32 NewBuffer = VertexBuffers.GetBufferCount();
 	VertexBuffers.SetBufferCount(NewBuffer + 1);
-	EMeshBufferSemantic Semantic = MBS_VERTEXINDEX;
+	EMeshBufferSemantic Semantic = EMeshBufferSemantic::VertexIndex;
 	int32 SemanticIndex = 0;
-	EMeshBufferFormat Format = MBF_UINT32;
+	EMeshBufferFormat Format = EMeshBufferFormat::UInt32;
 	int32 Components = 1;
 	int32 Offset = 0;
 	VertexBuffers.SetBuffer(NewBuffer, sizeof(uint32), 1, &Semantic, &SemanticIndex, &Format, &Components, &Offset);
@@ -374,7 +273,7 @@ void Mesh::MakeVertexIdsRelative()
 }
 
 
-void Mesh::MakeIdsExplicit()
+void FMesh::MakeIdsExplicit()
 {
 	MUTABLE_CPUPROFILER_SCOPE(Mesh_MakeIdsExplicit);
 
@@ -387,14 +286,14 @@ void Mesh::MakeIdsExplicit()
 
 		int32 OldBufferIndex = -1;
 		int32 OldChannelIndex = -1;
-		VertexBuffers.FindChannel(MBS_VERTEXINDEX, 0, &OldBufferIndex, &OldChannelIndex);
+		VertexBuffers.FindChannel(EMeshBufferSemantic::VertexIndex, 0, &OldBufferIndex, &OldChannelIndex);
 		bool bHasVertexIndices = (OldBufferIndex >= 0 && OldChannelIndex >= 0);
 		if (bHasVertexIndices)
 		{
 			check(OldChannelIndex == 0 && VertexBuffers.Buffers[OldBufferIndex].Channels.Num() == 1);
 
 			FMeshBuffer& Buffer = VertexBuffers.Buffers[OldBufferIndex];
-			Buffer.Channels[0].Format = MBF_UINT64;
+			Buffer.Channels[0].Format = EMeshBufferFormat::UInt64;
 			Buffer.ElementSize = sizeof(uint64);
 		}
 
@@ -405,9 +304,9 @@ void Mesh::MakeIdsExplicit()
 			FMeshBuffer& Buffer = VertexBuffers.Buffers.Emplace_GetRef();
 			Buffer.ElementSize = sizeof(uint64);
 			FMeshBufferChannel& Channel = Buffer.Channels.Emplace_GetRef();
-			Channel.Semantic = MBS_VERTEXINDEX;
+			Channel.Semantic = EMeshBufferSemantic::VertexIndex;
 			Channel.SemanticIndex= 0;
-			Channel.Format = MBF_UINT64;
+			Channel.Format = EMeshBufferFormat::UInt64;
 			Channel.ComponentCount = 1;
 			Channel.Offset = 0;
 		}
@@ -419,7 +318,7 @@ void Mesh::MakeIdsExplicit()
 		{
 			for (FMeshBufferChannel& Channel : Buffer.Channels)
 			{
-				if (Channel.Semantic != MBS_LAYOUTBLOCK)
+				if (Channel.Semantic != EMeshBufferSemantic::LayoutBlock)
 				{
 					continue;
 				}
@@ -427,7 +326,7 @@ void Mesh::MakeIdsExplicit()
 				check(Buffer.Channels.Num() == 1);
 				check(Buffer.Channels[0].Offset == 0);
 
-				Buffer.Channels[0].Format = MBF_UINT64;
+				Buffer.Channels[0].Format = EMeshBufferFormat::UInt64;
 				Buffer.ElementSize = sizeof(uint64);
 			}
 		}
@@ -438,37 +337,37 @@ void Mesh::MakeIdsExplicit()
 }
 
 
-mu::Ptr<const Skeleton> Mesh::GetSkeleton() const
+TSharedPtr<const FSkeleton> FMesh::GetSkeleton() const
 {
     return Skeleton;
 }
 
 
-void Mesh::SetSkeleton(Ptr<const mu::Skeleton> InSkeleton)
+void FMesh::SetSkeleton(TSharedPtr<const FSkeleton> InSkeleton)
 {
     Skeleton = InSkeleton;
 }
 
 
-mu::Ptr<const PhysicsBody> Mesh::GetPhysicsBody() const
+TSharedPtr<const FPhysicsBody> FMesh::GetPhysicsBody() const
 {
     return PhysicsBody;
 }
 
 
-void Mesh::SetPhysicsBody(Ptr<const mu::PhysicsBody> InPhysicsBody)
+void FMesh::SetPhysicsBody(TSharedPtr<const FPhysicsBody> InPhysicsBody)
 {
     PhysicsBody = InPhysicsBody;
 }
 
 
-int32 Mesh::AddAdditionalPhysicsBody(Ptr<const mu::PhysicsBody> Body)
+int32 FMesh::AddAdditionalPhysicsBody(TSharedPtr<const FPhysicsBody> Body)
 {
 	return AdditionalPhysicsBodies.Add(Body);
 }
 
 
-Ptr<const PhysicsBody> Mesh::GetAdditionalPhysicsBody(int32 Index) const
+TSharedPtr<const FPhysicsBody> FMesh::GetAdditionalPhysicsBody(int32 Index) const
 {
 	check(AdditionalPhysicsBodies.IsValidIndex(Index));
 
@@ -476,37 +375,37 @@ Ptr<const PhysicsBody> Mesh::GetAdditionalPhysicsBody(int32 Index) const
 }
 
 
-int32 Mesh::GetFaceCount() const
+int32 FMesh::GetFaceCount() const
 {
     return GetIndexBuffers().GetElementCount() / 3;
 }
 
 
-int32 Mesh::GetIndexCount() const
+int32 FMesh::GetIndexCount() const
 {
     return GetIndexBuffers().GetElementCount();
 }
 
 
-FMeshBufferSet& Mesh::GetIndexBuffers()
+FMeshBufferSet& FMesh::GetIndexBuffers()
 {
     return IndexBuffers;
 }
 
 
-const FMeshBufferSet& Mesh::GetIndexBuffers() const
+const FMeshBufferSet& FMesh::GetIndexBuffers() const
 {
     return IndexBuffers;
 }
 
 
-int32 Mesh::GetSurfaceCount() const
+int32 FMesh::GetSurfaceCount() const
 {
     return Surfaces.Num();
 }
 
 
-void Mesh::GetSurface(
+void FMesh::GetSurface(
 		int32 SurfaceIndex,
         int32& OutFirstVertex, int32& OutVertexCount,
     	int32& OutFirstIndex, int32& OutIndexCount,
@@ -558,7 +457,7 @@ void Mesh::GetSurface(
 }
 
 
-uint32 Mesh::GetSurfaceId(int32 SurfaceIndex) const
+uint32 FMesh::GetSurfaceId(int32 SurfaceIndex) const
 {
     if (SurfaceIndex >= 0 && SurfaceIndex < Surfaces.Num())
     {
@@ -570,28 +469,28 @@ uint32 Mesh::GetSurfaceId(int32 SurfaceIndex) const
 }
 
 
-void Mesh::AddLayout(Ptr<const Layout> InLayout)
+void FMesh::AddLayout(TSharedPtr<const FLayout> InLayout)
 {
 	LLM_SCOPE_BYNAME(TEXT("MutableRuntime"));
     Layouts.Add(InLayout);
 }
 
 
-int32 Mesh::GetLayoutCount() const
+int32 FMesh::GetLayoutCount() const
 {
     return Layouts.Num();
 }
 
 
-const Layout* Mesh::GetLayout(int32 LayoutIndex) const
+TSharedPtr<const FLayout> FMesh::GetLayout(int32 LayoutIndex) const
 {
     check(Layouts.IsValidIndex(LayoutIndex));
 
-    return Layouts[LayoutIndex].get();
+    return Layouts[LayoutIndex];
 }
 
 
-void Mesh::SetLayout(int32 LayoutIndex, Ptr<const Layout> InLayout)
+void FMesh::SetLayout(int32 LayoutIndex, TSharedPtr<const FLayout> InLayout)
 {
     check(Layouts.IsValidIndex(LayoutIndex));
 
@@ -599,20 +498,20 @@ void Mesh::SetLayout(int32 LayoutIndex, Ptr<const Layout> InLayout)
 }
 
 
-int32 Mesh::GetTagCount() const
+int32 FMesh::GetTagCount() const
 {
     return Tags.Num();
 }
 
 
-void Mesh::SetTagCount(int32 Count)
+void FMesh::SetTagCount(int32 Count)
 {
 	LLM_SCOPE_BYNAME(TEXT("MutableRuntime"));
     Tags.SetNum(Count);
 }
 
 
-const FString& Mesh::GetTag(int32 TagIndex) const
+const FString& FMesh::GetTag(int32 TagIndex) const
 {
     check(Tags.IsValidIndex(TagIndex));
 
@@ -628,7 +527,7 @@ const FString& Mesh::GetTag(int32 TagIndex) const
 }
 
 
-void Mesh::SetTag(int32 TagIndex, const FString& Name)
+void FMesh::SetTag(int32 TagIndex, const FString& Name)
 {
     check(Tags.IsValidIndex(TagIndex));
 	LLM_SCOPE_BYNAME(TEXT("MutableRuntime"));
@@ -640,38 +539,38 @@ void Mesh::SetTag(int32 TagIndex, const FString& Name)
 }
 
 
-void Mesh::AddStreamedResource(uint64 ResourceId)
+void FMesh::AddStreamedResource(uint64 ResourceId)
 {
 	StreamedResources.AddUnique(ResourceId);
 }
 
 
-const TArray<uint64>& Mesh::GetStreamedResources() const
+const TArray<uint64>& FMesh::GetStreamedResources() const
 {
 	return StreamedResources;
 }
 
 
-int32 Mesh::FindBonePose(const FBoneName& BoneId) const
+int32 FMesh::FindBonePose(const FBoneName& BoneId) const
 {
 	return BonePoses.IndexOfByPredicate([BoneId](const FBonePose& Pose) { return Pose.BoneId == BoneId; });
 }
 
 
-void mu::Mesh::SetBonePoseCount(int32 count)
+void mu::FMesh::SetBonePoseCount(int32 count)
 {
 	LLM_SCOPE_BYNAME(TEXT("MutableRuntime"));
 	BonePoses.SetNum(count);
 }
 
 
-int32 mu::Mesh::GetBonePoseCount() const
+int32 mu::FMesh::GetBonePoseCount() const
 {
 	return BonePoses.Num();
 }
 
 
-void mu::Mesh::SetBonePose(int32 Index, const FBoneName& BoneId, FTransform3f Transform, EBoneUsageFlags BoneUsageFlags)
+void mu::FMesh::SetBonePose(int32 Index, const FBoneName& BoneId, FTransform3f Transform, EBoneUsageFlags BoneUsageFlags)
 {
 	check(BonePoses.IsValidIndex(Index));
 	if (BonePoses.IsValidIndex(Index))
@@ -681,59 +580,59 @@ void mu::Mesh::SetBonePose(int32 Index, const FBoneName& BoneId, FTransform3f Tr
 }
 
 
-const FBoneName& Mesh::GetBonePoseId(int32 Index) const
+const FBoneName& FMesh::GetBonePoseId(int32 Index) const
 {
 	check(BonePoses.IsValidIndex(Index));
 	return BonePoses[Index].BoneId;
 }
 
 
-void mu::Mesh::GetBonePoseTransform(int32 BoneIndex, FTransform3f& Transform) const
+void mu::FMesh::GetBonePoseTransform(int32 BoneIndex, FTransform3f& Transform) const
 {
 	check(BoneIndex >= 0 && BoneIndex < BonePoses.Num());
 	Transform = BoneIndex > INDEX_NONE ? BonePoses[BoneIndex].BoneTransform : FTransform3f::Identity;
 }
 
 
-EBoneUsageFlags Mesh::GetBoneUsageFlags(int32 BoneIndex) const
+EBoneUsageFlags FMesh::GetBoneUsageFlags(int32 BoneIndex) const
 {
 	check(BoneIndex >= 0 && BoneIndex < BonePoses.Num());
 	return BoneIndex > INDEX_NONE ? BonePoses[BoneIndex].BoneUsageFlags : EBoneUsageFlags::None;
 }
 
 
-void Mesh::SetBoneMap(const TArray<FBoneName>& InBoneMap)
+void FMesh::SetBoneMap(const TArray<FBoneName>& InBoneMap)
 {
 	BoneMap = InBoneMap;
 }
 
 
-const TArray<FBoneName>& Mesh::GetBoneMap() const
+const TArray<FBoneName>& FMesh::GetBoneMap() const
 {
 	return BoneMap;
 }
 
 
-int32 Mesh::GetSkeletonIDsCount() const
+int32 FMesh::GetSkeletonIDsCount() const
 {
     return SkeletonIDs.Num();
 }
 
 
-int32 Mesh::GetSkeletonID(int32 SkeletonIndex) const
+int32 FMesh::GetSkeletonID(int32 SkeletonIndex) const
 {
 	return SkeletonIDs.IsValidIndex(SkeletonIndex) ? SkeletonIDs[SkeletonIndex] : INDEX_NONE;
 }
 
 
-void Mesh::AddSkeletonID(int32 SkeletonID)
+void FMesh::AddSkeletonID(int32 SkeletonID)
 {
 	check(SkeletonID != INDEX_NONE);
 	SkeletonIDs.AddUnique(SkeletonID);
 }
 
 
-int32 Mesh::GetDataSize() const
+int32 FMesh::GetDataSize() const
 {
 	// TODO: review if other mesh fields like additional physics assets
 	// are relevant and add them to the count.
@@ -745,7 +644,7 @@ int32 Mesh::GetDataSize() const
 		AdditionalBuffersSize += AdditionalBuffer.Value.GetDataSize();
 	}
 
-	return sizeof(Mesh)
+	return sizeof(FMesh)
 		+ IndexBuffers.GetDataSize()
 		+ VertexBuffers.GetDataSize()
 		+ BonePoses.Num() * sizeof(FBonePose)
@@ -753,7 +652,7 @@ int32 Mesh::GetDataSize() const
 }
 
 
-bool Mesh::HasCompatibleFormat(const Mesh* Other) const
+bool FMesh::HasCompatibleFormat(const FMesh* Other) const
 {
     bool bCompatible = true;
 
@@ -798,11 +697,11 @@ bool Mesh::HasCompatibleFormat(const Mesh* Other) const
 }
 
 
-UE::Math::TIntVector3<uint32> Mesh::GetFaceVertexIndices(int32 FaceIndex) const
+UE::Math::TIntVector3<uint32> FMesh::GetFaceVertexIndices(int32 FaceIndex) const
 {
 	UE::Math::TIntVector3<uint32> Result;
 
-    MeshBufferIteratorConst<MBF_UINT32, uint32, 1> Iter(IndexBuffers, MBS_VERTEXINDEX);
+    MeshBufferIteratorConst<EMeshBufferFormat::UInt32, uint32, 1> Iter(IndexBuffers, EMeshBufferSemantic::VertexIndex);
     Iter += FaceIndex*3;
 
     Result[0] = (*Iter)[0];
@@ -818,7 +717,7 @@ UE::Math::TIntVector3<uint32> Mesh::GetFaceVertexIndices(int32 FaceIndex) const
 }
 
 
-bool Mesh::FVertexMatchMap::DoMatch(int32 Vertex, int32 OtherVertex) const
+bool FMesh::FVertexMatchMap::DoMatch(int32 Vertex, int32 OtherVertex) const
 {
 	if (Vertex >= 0 && Vertex < FirstMatch.Num())
 	{
@@ -843,7 +742,7 @@ bool Mesh::FVertexMatchMap::DoMatch(int32 Vertex, int32 OtherVertex) const
 }
 
 
-void Mesh::GetVertexMap(const Mesh& Other, FVertexMatchMap& VertexMap, float Tolerance) const
+void FMesh::GetVertexMap(const FMesh& Other, FVertexMatchMap& VertexMap, float Tolerance) const
 {
     int32 VertexCount = VertexBuffers.GetElementCount();
     VertexMap.FirstMatch.SetNum(VertexCount);
@@ -857,8 +756,8 @@ void Mesh::GetVertexMap(const Mesh& Other, FVertexMatchMap& VertexMap, float Tol
     }
 
 
-    MeshBufferIteratorConst<MBF_FLOAT32, float, 3> ItPosition(VertexBuffers, MBS_POSITION);
-    MeshBufferIteratorConst<MBF_FLOAT32, float, 3> ItOtherPositionBegin(Other.VertexBuffers, MBS_POSITION);
+    MeshBufferIteratorConst<EMeshBufferFormat::Float32, float, 3> ItPosition(VertexBuffers, EMeshBufferSemantic::Position);
+    MeshBufferIteratorConst<EMeshBufferFormat::Float32, float, 3> ItOtherPositionBegin(Other.VertexBuffers, EMeshBufferSemantic::Position);
 
 
     // Bucket the other mesh
@@ -867,7 +766,7 @@ void Mesh::GetVertexMap(const Mesh& Other, FVertexMatchMap& VertexMap, float Tol
 
     float RangeMin = TNumericLimits<float>::Max();
     float RangeMax = -TNumericLimits<float>::Max();
-    MeshBufferIteratorConst< MBF_FLOAT32, float, 3 >  ItOtherPosition = ItOtherPositionBegin;
+    MeshBufferIteratorConst< EMeshBufferFormat::Float32, float, 3 >  ItOtherPosition = ItOtherPositionBegin;
     
 	for (int32 OtherVertex = 0; OtherVertex < OtherVertexCount; ++OtherVertex)
     {
@@ -944,7 +843,7 @@ void Mesh::GetVertexMap(const Mesh& Other, FVertexMatchMap& VertexMap, float Tol
 }
 
 
-void Mesh::EnsureSurfaceData()
+void FMesh::EnsureSurfaceData()
 {
 	if (!Surfaces.Num() && VertexBuffers.GetElementCount())
 	{
@@ -961,7 +860,7 @@ void Mesh::EnsureSurfaceData()
 }
 
 
-void Mesh::ResetBufferIndices()
+void FMesh::ResetBufferIndices()
 {
 	VertexBuffers.ResetBufferIndices();
 	IndexBuffers.ResetBufferIndices();
@@ -970,7 +869,7 @@ void Mesh::ResetBufferIndices()
 MUTABLE_IMPLEMENT_POD_SERIALISABLE(FSurfaceSubMesh);
 MUTABLE_IMPLEMENT_POD_VECTOR_SERIALISABLE(FSurfaceSubMesh);
 
-void FMeshSurface::Serialise(OutputArchive& Arch) const
+void FMeshSurface::Serialise(FOutputArchive& Arch) const
 {
 	Arch << SubMeshes;
 
@@ -980,7 +879,7 @@ void FMeshSurface::Serialise(OutputArchive& Arch) const
 }
 
 
-void FMeshSurface::Unserialise(InputArchive& Arch)
+void FMeshSurface::Unserialise(FInputArchive& Arch)
 {
 	Arch >> SubMeshes;
 
@@ -990,7 +889,7 @@ void FMeshSurface::Unserialise(InputArchive& Arch)
 }
 
 
-void Mesh::FBonePose::Serialise(OutputArchive& Arch) const
+void FMesh::FBonePose::Serialise(FOutputArchive& Arch) const
 {
 	Arch << BoneId;
 	Arch << BoneUsageFlags;
@@ -998,7 +897,7 @@ void Mesh::FBonePose::Serialise(OutputArchive& Arch) const
 }
 
 
-void Mesh::FBonePose::Unserialise(InputArchive& Arch)
+void FMesh::FBonePose::Unserialise(FInputArchive& Arch)
 {
 	Arch >> BoneId;
 	Arch >> BoneUsageFlags;
@@ -1006,11 +905,8 @@ void Mesh::FBonePose::Unserialise(InputArchive& Arch)
 }
 
 
-void Mesh::Serialise(OutputArchive& Arch) const
+void FMesh::Serialise(FOutputArchive& Arch) const
 {
-	uint32 Version = 23;
-	Arch << Version;
-
 	Arch << IndexBuffers;
 	Arch << VertexBuffers;
 	Arch << AdditionalBuffers;
@@ -1033,16 +929,17 @@ void Mesh::Serialise(OutputArchive& Arch) const
 	Arch << AdditionalPhysicsBodies;
 
 	Arch << MeshIDPrefix;
-	Arch << ReferenceID;
+
+	if ( IsReference() )
+	{
+		Arch << ReferenceID;
+		Arch << ReferencedMorph;
+	}
 }
 
 
-void Mesh::Unserialise(InputArchive& Arch)
+void FMesh::Unserialise(FInputArchive& Arch)
 {
-	uint32 Version;
-	Arch >> Version;
-	check(Version == 23);
-
 	Arch >> IndexBuffers;
 	Arch >> VertexBuffers;
 	Arch >> AdditionalBuffers;
@@ -1068,11 +965,16 @@ void Mesh::Unserialise(InputArchive& Arch)
 	Arch >> AdditionalPhysicsBodies;
 
 	Arch >> MeshIDPrefix;
-	Arch >> ReferenceID;
+
+	if (IsReference())
+	{
+		Arch >> ReferenceID;
+		Arch >> ReferencedMorph;
+	}
 }
 
 
-bool Mesh::IsSimilar(const Mesh& Other, bool bCompareLayouts) const
+bool FMesh::IsSimilar(const FMesh& Other) const
 {
 	// Some meshes are just vertex indices (masks) we don't consider them for similarity,
 	// because the kind of vertex channel data they store is the kind that is ignored.
@@ -1083,11 +985,6 @@ bool Mesh::IsSimilar(const Mesh& Other, bool bCompareLayouts) const
 
 	bool bEqual = IndexBuffers == Other.IndexBuffers;
 	bEqual = bEqual && (ReferenceID == Other.ReferenceID);
-	
-	if (bEqual && bCompareLayouts) 
-	{
-		bEqual = (Layouts.Num() == Other.Layouts.Num());
-	}
 
 	if (bEqual && Skeleton != Other.Skeleton)
 	{
@@ -1116,43 +1013,32 @@ bool Mesh::IsSimilar(const Mesh& Other, bool bCompareLayouts) const
 	bEqual = bEqual && (Surfaces == Other.Surfaces);
 	bEqual = bEqual && (Tags == Other.Tags);
 
-	// Special comparison for layouts
-	if (bCompareLayouts)
-	{
-		const int32 NumLayouts = Layouts.Num();
-		for (int32 LayoutIndex = 0; bEqual && LayoutIndex < NumLayouts; ++LayoutIndex)
-		{
-			bEqual &= Layouts[LayoutIndex]->IsSimilar(*Other.Layouts[LayoutIndex]);
-		}
-	}
-
 	// Special comparison for vertex buffers
 	if (bEqual)
 	{
-		bEqual = VertexBuffers.IsSimilarRobust(Other.VertexBuffers, bCompareLayouts);
+		bEqual = VertexBuffers.IsSimilarRobust(Other.VertexBuffers, false);
 	}
 
 	return bEqual;
-
 }
 
 
-void Mesh::CheckIntegrity() const
+void FMesh::CheckIntegrity() const
 {
 #ifdef MUTABLE_DEBUG
 
 	{
 		int32 BufferIndex = -1;
 		int32 ChannelIndex = -1;
-		VertexBuffers.FindChannel(MBS_VERTEXINDEX, 0, &BufferIndex, &ChannelIndex);
+		VertexBuffers.FindChannel(EMeshBufferSemantic::VertexIndex, 0, &BufferIndex, &ChannelIndex);
 		if (BufferIndex >= 0 && ChannelIndex >= 0)
 		{
 			EMeshBufferFormat IdFormat = VertexBuffers.m_buffers[BufferIndex].m_channels[ChannelIndex].m_format;
-			if (IdFormat == MBF_UINT64)
+			if (IdFormat == EMeshBufferFormat::UInt64)
 			{
 				check(MeshIDPrefix==0);
 			}
-			else if (IdFormat == MBF_UINT32)
+			else if (IdFormat == EMeshBufferFormat::UInt32)
 			{
 				check(MeshIDPrefix != 0);
 			}
@@ -1178,7 +1064,7 @@ void Mesh::CheckIntegrity() const
                 int32 offset = 0;
                 IndexBuffers.GetChannel( b, c, &semantic, &semanticIndex, &format, &components, &offset );
 
-                if ( semantic==MBS_VERTEXINDEX )
+                if ( semantic==EMeshBufferSemantic::VertexIndex )
                 {
                     int32 icount = IndexBuffers.GetElementCount();
                     int32 elemCount = VertexBuffers.GetElementCount();
@@ -1188,19 +1074,19 @@ void Mesh::CheckIntegrity() const
 
                         switch (format)
                         {
-                        case MBF_UINT32:
+                        case EMeshBufferFormat::UInt32:
                         {
                             uint32 index = *(const uint32*)pData;
                             check( index < uint32( elemCount ) );
                             break;
                         }
-                        case MBF_UINT16:
+                        case EMeshBufferFormat::UInt16:
                         {
                             uint16 index = *(const uint16*)pData;
                             check( index < uint16( elemCount ) );
                             break;
                         }
-                        case MBF_UINT8:
+                        case EMeshBufferFormat::UInt8:
                         {
                             uint8 index = *(const uint8*)pData;
                             check( index < uint8( elemCount ) );
@@ -1236,13 +1122,13 @@ void Mesh::CheckIntegrity() const
 
                 // If it is not one of the relevant semantics
                 if (
-                        //semantic!=MBS_POSITION &&
-                        //semantic!=MBS_TEXCOORDS &&
-                        //semantic!=MBS_NORMAL &&
-                        //semantic!=MBS_TANGENT &&
-                        //semantic!=MBS_BINORMAL &&
-                        semantic!=MBS_BONEINDICES
-                        // && semantic!=MBS_BONEWEIGHTS
+                        //semantic!=EMeshBufferSemantic::Position &&
+                        //semantic!=EMeshBufferSemantic::TexCoords &&
+                        //semantic!=EMeshBufferSemantic::Normal &&
+                        //semantic!=EMeshBufferSemantic::Tangent &&
+                        //semantic!=EMeshBufferSemantic::Binormal &&
+                        semantic!=EMeshBufferSemantic::BoneIndices
+                        // && semantic!=EMeshBufferSemantic::BoneWeights
                         )
                 {
                     continue;
@@ -1257,7 +1143,7 @@ void Mesh::CheckIntegrity() const
 
                     switch (format)
                     {
-                    case MBF_UINT8:
+                    case EMeshBufferFormat::UInt8:
                     {
                         for ( int32 d = 0; d < components; ++d )
                         {
@@ -1268,7 +1154,7 @@ void Mesh::CheckIntegrity() const
                         break;
                     }
 
-                    case MBF_UINT16:
+                    case EMeshBufferFormat::UInt16:
                     {
                         for ( int32 d = 0; d < components; ++d )
                         {
@@ -1279,7 +1165,7 @@ void Mesh::CheckIntegrity() const
                         break;
                     }
 
-                    case MBF_UINT32:
+                    case EMeshBufferFormat::UInt32:
                     {
                         for ( int32 d = 0; d < components; ++d )
                         {
@@ -1301,7 +1187,13 @@ void Mesh::CheckIntegrity() const
 }
 
 
-static bool StaticMeshFormatIdentify_Project(const Mesh* InMesh)
+bool FMesh::IsClosed() const
+{
+	return IsMeshClosed(this);
+}
+
+
+static bool StaticMeshFormatIdentify_Project(const FMesh* InMesh)
 {
     // This format is used internally for the mesh project
     bool bResult = true;
@@ -1319,8 +1211,8 @@ static bool StaticMeshFormatIdentify_Project(const Mesh* InMesh)
     {
         const FMeshBufferChannel& Channel = InMesh->VertexBuffers.Buffers[0].Channels[0];
 
-        bResult &= Channel.Semantic == MBS_TEXCOORDS;
-        bResult &= Channel.Format == MBF_FLOAT32;
+        bResult &= Channel.Semantic == EMeshBufferSemantic::TexCoords;
+        bResult &= Channel.Format == EMeshBufferFormat::Float32;
         bResult &= Channel.ComponentCount == 2;
         //we don't really care about the semantic index
         //bResult &= Channel.SemanticIndex == 0;
@@ -1331,8 +1223,8 @@ static bool StaticMeshFormatIdentify_Project(const Mesh* InMesh)
     {
         const FMeshBufferChannel& Channel = InMesh->VertexBuffers.Buffers[0].Channels[1];
 
-        bResult &= Channel.Semantic == MBS_POSITION;
-        bResult &= Channel.Format == MBF_FLOAT32;
+        bResult &= Channel.Semantic == EMeshBufferSemantic::Position;
+        bResult &= Channel.Format == EMeshBufferFormat::Float32;
         bResult &= Channel.ComponentCount == 3;
         bResult &= Channel.SemanticIndex == 0;
         bResult &= Channel.Offset == 8;
@@ -1342,35 +1234,42 @@ static bool StaticMeshFormatIdentify_Project(const Mesh* InMesh)
     {
         const FMeshBufferChannel& Channel = InMesh->VertexBuffers.Buffers[0].Channels[2];
 
-        bResult &= Channel.Semantic == MBS_NORMAL;
-        bResult &= Channel.Format == MBF_FLOAT32;
+        bResult &= Channel.Semantic == EMeshBufferSemantic::Normal;
+        bResult &= Channel.Format == EMeshBufferFormat::Float32;
         bResult &= Channel.ComponentCount == 3;
         bResult &= Channel.SemanticIndex == 0;
         bResult &= Channel.Offset == 20;
     }
 
     // The first index buffer must be just index buffers u32
-    if (bResult)
-    {
-        bResult &= InMesh->IndexBuffers.Buffers[0].Channels.Num() >= 1;
-    }
+	if (!InMesh->IndexBuffers.Buffers.IsEmpty())
+	{
+		if (bResult)
+		{
+			bResult &= InMesh->IndexBuffers.Buffers[0].Channels.Num() >= 1;
+		}
 
-    if (bResult)
-    {
-        const FMeshBufferChannel& Channel = InMesh->IndexBuffers.Buffers[0].Channels[0];
+		if (bResult)
+		{
+			const FMeshBufferChannel& Channel = InMesh->IndexBuffers.Buffers[0].Channels[0];
 
-        bResult &= Channel.Semantic == MBS_VERTEXINDEX;
-        bResult &= Channel.Format == MBF_UINT32;
-        bResult &= Channel.ComponentCount == 1;
-        bResult &= Channel.SemanticIndex == 0;
-        bResult &= Channel.Offset == 0;
-    }
+			bResult &= Channel.Semantic == EMeshBufferSemantic::VertexIndex;
+			bResult &= Channel.Format == EMeshBufferFormat::UInt32;
+			bResult &= Channel.ComponentCount == 1;
+			bResult &= Channel.SemanticIndex == 0;
+			bResult &= Channel.Offset == 0;
+		}
+	}
+	else
+	{
+		bResult = false;
+	}
 
     return bResult;
 }
 
 
-static bool StaticMeshFormatIdentify_ProjectWrapping(const Mesh* InMesh)
+static bool StaticMeshFormatIdentify_ProjectWrapping(const FMesh* InMesh)
 {
     // This format is used internally for the mesh project
     bool bResult = true;
@@ -1388,8 +1287,8 @@ static bool StaticMeshFormatIdentify_ProjectWrapping(const Mesh* InMesh)
     {
         const FMeshBufferChannel& Channel = InMesh->VertexBuffers.Buffers[0].Channels[0];
 
-        bResult &= Channel.Semantic == MBS_TEXCOORDS;
-        bResult &= Channel.Format == MBF_FLOAT32;
+        bResult &= Channel.Semantic == EMeshBufferSemantic::TexCoords;
+        bResult &= Channel.Format == EMeshBufferFormat::Float32;
         bResult &= Channel.ComponentCount == 2;
         // we don't really care about the semantic index as long as there is only one
         // bResult &= Channel.SemanticIndex == 0;
@@ -1400,8 +1299,8 @@ static bool StaticMeshFormatIdentify_ProjectWrapping(const Mesh* InMesh)
     {
         const FMeshBufferChannel& Channel = InMesh->VertexBuffers.Buffers[0].Channels[1];
 
-        bResult &= Channel.Semantic == MBS_POSITION;
-        bResult &= Channel.Format == MBF_FLOAT32;
+        bResult &= Channel.Semantic == EMeshBufferSemantic::Position;
+        bResult &= Channel.Format == EMeshBufferFormat::Float32;
         bResult &= Channel.ComponentCount == 3;
         bResult &= Channel.SemanticIndex == 0;
         bResult &= Channel.Offset == 8;
@@ -1411,8 +1310,8 @@ static bool StaticMeshFormatIdentify_ProjectWrapping(const Mesh* InMesh)
     {
         const FMeshBufferChannel& Channel = InMesh->VertexBuffers.Buffers[0].Channels[2];
 
-        bResult &= Channel.Semantic == MBS_NORMAL;
-        bResult &= Channel.Format == MBF_FLOAT32;
+        bResult &= Channel.Semantic == EMeshBufferSemantic::Normal;
+        bResult &= Channel.Format == EMeshBufferFormat::Float32;
         bResult &= Channel.ComponentCount == 3;
         bResult &= Channel.SemanticIndex == 0;
         bResult &= Channel.Offset == 20;
@@ -1423,9 +1322,9 @@ static bool StaticMeshFormatIdentify_ProjectWrapping(const Mesh* InMesh)
     {
         const FMeshBufferChannel& Channel = InMesh->VertexBuffers.Buffers[1].Channels[0];
 
-        bResult &= Channel.Semantic == MBS_LAYOUTBLOCK;
+        bResult &= Channel.Semantic == EMeshBufferSemantic::LayoutBlock;
 		// We don't care about the layout block id format. We need to support them all.
-        //bResult &= Channel.Format == MBF_UINT64;
+        //bResult &= Channel.Format == EMeshBufferFormat::UInt64;
         bResult &= Channel.ComponentCount == 1;
         // we don't really care about the semantic index as long as there is only one
         // bResult &= Channel.SemanticIndex == 0;
@@ -1442,8 +1341,8 @@ static bool StaticMeshFormatIdentify_ProjectWrapping(const Mesh* InMesh)
     {
         const FMeshBufferChannel& Channel = InMesh->IndexBuffers.Buffers[0].Channels[0];
 
-        bResult &= Channel.Semantic == MBS_VERTEXINDEX;
-        bResult &= Channel.Format == MBF_UINT32;
+        bResult &= Channel.Semantic == EMeshBufferSemantic::VertexIndex;
+        bResult &= Channel.Format == EMeshBufferFormat::UInt32;
         bResult &= Channel.ComponentCount == 1;
         bResult &= Channel.SemanticIndex == 0;
         bResult &= Channel.Offset == 0;
@@ -1453,7 +1352,7 @@ static bool StaticMeshFormatIdentify_ProjectWrapping(const Mesh* InMesh)
 }
 
 
-void Mesh::ResetStaticFormatFlags() const
+void FMesh::ResetStaticFormatFlags() const
 {
 	EnumRemoveFlags(Flags, EMeshFlags::ProjectFormat);
 	EnumRemoveFlags(Flags, EMeshFlags::ProjectWrappingFormat);
@@ -1469,7 +1368,6 @@ void Mesh::ResetStaticFormatFlags() const
 	}
 }
 
-
 namespace
 {
     void LogBuffer(FString& Out, const FMeshBufferSet& BufferSet, int32 BufferElementLimit)
@@ -1482,6 +1380,11 @@ namespace
             Out += FString::Printf(TEXT("    Buffer with %d channels and %d elementsize\n"), Buffer.Channels.Num(), Buffer.ElementSize);
             
 			const uint8* DataPtr = Buffer.Data.GetData();
+			if (!DataPtr)
+			{
+				continue;
+			}
+
             for (const FMeshBufferChannel& Channel : Buffer.Channels)
             {
 				Out += FString::Printf(TEXT("      Channel with format: %d semantic: %d %d, components: %d, offset: %d\n"),
@@ -1498,36 +1401,37 @@ namespace
                         
 						switch (Channel.Format)
                         {
-                        case MBF_UINT32:
-                        case MBF_NUINT32:
+                        case EMeshBufferFormat::UInt32:
+                        case EMeshBufferFormat::NUInt32:
 						{
 							Out += FString::Printf(TEXT("%d"), *(const uint32*)ChanDataPtr); 
 							ChanDataPtr += 4; 
 							break;
 						}
-                        case MBF_UINT16:
-                        case MBF_NUINT16: 
+                        case EMeshBufferFormat::UInt16:
+                        case EMeshBufferFormat::NUInt16: 
 						{
 							Out += FString::Printf(TEXT("%d"), *(const uint16*)ChanDataPtr); 
 							ChanDataPtr += 2; 
 							break;
 						}
-                        case MBF_UINT8:
-                        case MBF_NUINT8: 
+                        case EMeshBufferFormat::UInt8:
+                        case EMeshBufferFormat::NUInt8: 
 						{
 							Out += FString::Printf(TEXT("%d"), *(const uint8*)ChanDataPtr); 
 							ChanDataPtr += 1; 
 							break;
 						}
-						case MBF_FLOAT32: 
+						case EMeshBufferFormat::Float32: 
 						{
 							Out += FString::Printf(TEXT("%.3f"), *(const float*)ChanDataPtr); 
 							ChanDataPtr += 4; 
 							break;
 						}
-                        case MBF_FLOAT16: 
+                        case EMeshBufferFormat::Float16: 
 						{
-							Out += FString::Printf(TEXT("%d"), *(const uint16*)ChanDataPtr); 
+							float Converted = *((const FFloat16*)ChanDataPtr);
+							Out += FString::Printf(TEXT("%.3f"), Converted); 
 							ChanDataPtr += 2; 
 							break;
 						}
@@ -1545,7 +1449,7 @@ namespace
 }
 
 
-void Mesh::Log( FString& out, int32 BufferElementLimit)
+void FMesh::Log( FString& out, int32 BufferElementLimit) const
 {
     out += "Mesh:\n";
 
@@ -1554,6 +1458,168 @@ void Mesh::Log( FString& out, int32 BufferElementLimit)
 
     out += "Vertices:\n";
     LogBuffer( out, VertexBuffers, BufferElementLimit);
+}
+
+
+void GetUVIsland(TArray<FTriangleInfo>& InTriangles,
+	const uint32 InFirstTriangle,
+	TArray<uint32>& OutTriangleIndices,
+	const TArray<FVector2f>& InUVs,
+	const TMultiMap<int32, uint32>& InVertexToTriangleMap)
+{
+	MUTABLE_CPUPROFILER_SCOPE(GetUVIsland);
+
+	const uint32 NumTriangles = (uint32)InTriangles.Num();
+
+	OutTriangleIndices.Reserve(NumTriangles);
+	OutTriangleIndices.Add(InFirstTriangle);
+
+	TArray<bool> SkipTriangles;
+	SkipTriangles.Init(false, NumTriangles);
+
+	TArray<uint32> PendingTriangles;
+	PendingTriangles.Reserve(NumTriangles / 64);
+	PendingTriangles.Add(InFirstTriangle);
+
+	while (!PendingTriangles.IsEmpty())
+	{
+		const uint32 TriangleIndex = PendingTriangles.Pop();
+
+		// Triangle about to be proccessed, mark as skip;
+		SkipTriangles[TriangleIndex] = true;
+
+		bool ConnectedEdges[3] = { false, false, false };
+
+		const FTriangleInfo& Triangle = InTriangles[TriangleIndex];
+
+		// Find Triangles connected to edges 0 and 2
+		int32 CollapsedVertex1 = Triangle.CollapsedIndices[1];
+		int32 CollapsedVertex2 = Triangle.CollapsedIndices[2];
+
+		TArray<uint32> FoundTriangleIndices;
+		InVertexToTriangleMap.MultiFind(Triangle.CollapsedIndices[0], FoundTriangleIndices);
+
+		for (uint32 OtherTriangleIndex : FoundTriangleIndices)
+		{
+			const FTriangleInfo& OtherTriangle = InTriangles[OtherTriangleIndex];
+
+			for (int32 OtherIndex = 0; OtherIndex < 3; ++OtherIndex)
+			{
+				const int32 OtherCollapsedIndex = OtherTriangle.CollapsedIndices[OtherIndex];
+				if (OtherCollapsedIndex == CollapsedVertex1)
+				{
+					// Check if the vertex is in the same UV Island 
+					if (!SkipTriangles[OtherTriangleIndex]
+						&& InUVs[Triangle.Indices[1]].Equals(InUVs[OtherTriangle.Indices[OtherIndex]], 0.00001f))
+					{
+						OutTriangleIndices.Add(OtherTriangleIndex);
+						PendingTriangles.Add(OtherTriangleIndex);
+						SkipTriangles[OtherTriangleIndex] = true;
+					}
+
+					// Connected but already processed or in another island
+					break;
+				}
+
+				if (OtherCollapsedIndex == CollapsedVertex2)
+				{
+					// Check if the vertex is in the same UV Island 
+					if (!SkipTriangles[OtherTriangleIndex]
+						&& InUVs[Triangle.Indices[2]].Equals(InUVs[OtherTriangle.Indices[OtherIndex]], 0.00001f))
+					{
+						OutTriangleIndices.Add(OtherTriangleIndex);
+						PendingTriangles.Add(OtherTriangleIndex);
+						SkipTriangles[OtherTriangleIndex] = true;
+					}
+
+					// Connected but already processed or in another UV Island
+					break;
+				}
+			}
+
+		}
+
+		// Find the triangle connected to edge 1
+		FoundTriangleIndices.Reset();
+		InVertexToTriangleMap.MultiFind(CollapsedVertex1, FoundTriangleIndices);
+
+		for (uint32 OtherTriangleIndex : FoundTriangleIndices)
+		{
+			const FTriangleInfo& OtherTriangle = InTriangles[OtherTriangleIndex];
+
+			for (int32 OtherIndex = 0; OtherIndex < 3; ++OtherIndex)
+			{
+				const int32 OtherCollapsedIndex = OtherTriangle.CollapsedIndices[OtherIndex];
+				if (OtherCollapsedIndex == CollapsedVertex2)
+				{
+					// Check if the vertex belong to the same UV island
+					if (!SkipTriangles[OtherTriangleIndex]
+						&& InUVs[Triangle.Indices[2]].Equals(InUVs[OtherTriangle.Indices[OtherIndex]], 0.00001f))
+					{
+						OutTriangleIndices.Add(OtherTriangleIndex);
+						PendingTriangles.Add(OtherTriangleIndex);
+						SkipTriangles[OtherTriangleIndex] = true;
+					}
+
+					// Connected but already processed or in another island
+					break;
+				}
+			}
+		}
+	}
+}
+
+
+void MeshCreateCollapsedVertexMap(const mu::FMesh* Mesh, TArray<int32>& CollapsedVertices)
+{
+	MUTABLE_CPUPROFILER_SCOPE(LayoutUV_CreateCollapsedVertexMap);
+
+	const int32 NumVertices = Mesh->GetVertexCount();
+	CollapsedVertices.Reserve(NumVertices);
+
+	UE::Geometry::TPointHashGrid3f<int32> VertHash(0.01f, INDEX_NONE);
+	VertHash.Reserve(NumVertices);
+
+	TArray<FVector3f> Vertices;
+	Vertices.SetNumUninitialized(NumVertices);
+
+	mu::UntypedMeshBufferIteratorConst ItPosition = mu::UntypedMeshBufferIteratorConst(Mesh->GetVertexBuffers(), mu::EMeshBufferSemantic::Position);
+
+	FVector3f* VertexData = Vertices.GetData();
+
+	for (int32 VertexIndex = 0; VertexIndex < NumVertices; ++VertexIndex)
+	{
+		*VertexData = ItPosition.GetAsVec3f();
+		VertHash.InsertPointUnsafe(VertexIndex, *VertexData);
+
+		++ItPosition;
+		++VertexData;
+	}
+
+	// Find unique vertices
+	CollapsedVertices.Init(INDEX_NONE, NumVertices);
+
+	TArray<int32> NearbyVertices;
+	for (int32 VertexIndex = 0; VertexIndex < NumVertices; ++VertexIndex)
+	{
+		if (CollapsedVertices[VertexIndex] != INDEX_NONE)
+		{
+			continue;
+		}
+
+		const FVector3f& Vertex = Vertices[VertexIndex];
+
+		NearbyVertices.Reset();
+		VertHash.FindPointsInBall(Vertex, 0.00001,
+			[&Vertex, &Vertices](const int32& Other) -> float {return FVector3f::DistSquared(Vertices[Other], Vertex); },
+			NearbyVertices);
+
+		// Find equals
+		for (int32 NearbyVertexIndex : NearbyVertices)
+		{
+			CollapsedVertices[NearbyVertexIndex] = VertexIndex;
+		}
+	}
 }
 
 	

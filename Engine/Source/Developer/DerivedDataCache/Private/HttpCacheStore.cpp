@@ -27,6 +27,7 @@
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformProcess.h"
 #include "Http/HttpClient.h"
+#include "Http/HttpHostBuilder.h"
 #include "IO/IoHash.h"
 #include "Memory/SharedBuffer.h"
 #include "Misc/App.h"
@@ -220,9 +221,11 @@ struct FHttpCacheStoreParams
 {
 	FString Name;
 	FString Host;
+	FString DiscoveryHost;
 	FString HostPinnedPublicKeys;
 	FString Namespace;
 	FString HttpVersion;
+	FString UnixSocketPath;
 	FString OAuthProvider;
 	FString OAuthClientId;
 	FString OAuthSecret;
@@ -294,16 +297,15 @@ public:
 
 	const FString& GetDomain() const { return Domain; }
 	const FString& GetNamespace() const { return Namespace; }
+
 	const FString GetAccessToken() const
 	{
 		TAnsiStringBuilder<128> AccessTokenBuilder;
-
 		if (Access.IsValid())
 		{
 			AccessTokenBuilder << *Access;
 		}
-
-		return FString(ANSI_TO_TCHAR(AccessTokenBuilder.ToString()));
+		return FString(AccessTokenBuilder);
 	}
 
 private:
@@ -317,6 +319,7 @@ private:
 	FString OAuthProviderIdentifier;
 	FString OAuthAccessToken;
 	FString HttpVersion;
+	FString UnixSocketPath;
 	FString AuthScheme;
 
 	FAnsiStringBuilderBase EffectiveDomain;
@@ -426,6 +429,7 @@ public:
 	// Prepare Request
 
 	void SetUri(FAnsiStringView Uri) { Request->SetUri(Uri); }
+	void SetUnixSocketPath(FAnsiStringView SocketPath) { Request->SetUnixSocketPath(SocketPath); }
 	void SetMethod(EHttpMethod Method) { Request->SetMethod(Method); }
 	void AddHeader(FAnsiStringView Name, FAnsiStringView Value) { Request->AddHeader(Name, Value); }
 	void SetBody(const FCompositeBuffer& Body) { Request->SetBody(Body); }
@@ -674,7 +678,7 @@ FString FHttpCacheStore::FHttpOperation::GetBodyAsString() const
 			TUtf8StringBuilder<1024> JsonStringBuilder;
 			const FCbObject ResponseObject(ResponseBody);
 			CompactBinaryToCompactJson(ResponseObject, JsonStringBuilder);
-			return JsonStringBuilder.ToString();
+			return FString(JsonStringBuilder);
 		}
 		return FString::Printf(TEXT("Invalid compact binary object of size %" UINT64_FMT), ResponseBodySize);
 	case EHttpMediaType::CompressedBinary:
@@ -702,7 +706,7 @@ TSharedPtr<FJsonObject> FHttpCacheStore::FHttpOperation::GetBodyAsJson() const
 void FHttpCacheStore::FHttpOperation::GetStats(FRequestStats& OutStats) const
 {
 	const FHttpResponseStats& Stats = Response->GetStats();
-	TUniqueLock Lock(OutStats.Mutex);
+	TUniqueLock Lock(OutStats.Mutex.Get());
 	OutStats.PhysicalReadSize += Stats.RecvSize;
 	OutStats.PhysicalWriteSize += Stats.SendSize;
 	if (const EHttpMethod Method = Response->GetMethod(); Method == EHttpMethod::Get || Method == EHttpMethod::Head)
@@ -723,6 +727,7 @@ public:
 		, NodeName(*CacheStore.NodeName)
 	{
 		Operation.SetUri(WriteToAnsiString<256>(CacheStore.EffectiveDomain, ANSITEXTVIEW("/health/ready")));
+		Operation.SetUnixSocketPath(StringCast<ANSICHAR>(*CacheStore.UnixSocketPath));
 		Operation.SendAsync(Owner, []{});
 	}
 
@@ -766,7 +771,7 @@ public:
 		return new FPutPackageOp(CacheStore, Owner, Name);
 	}
 
-	void Put(const FCacheKey& Key, FCbPackage&& Package, FOnPackageComplete&& OnComplete);
+	void Put(const FCacheKey& Key, const FCacheRecordPolicy& Policy, FCbPackage&& Package, FOnPackageComplete&& OnComplete);
 
 	const FRequestStats& ReadStats() const { return RequestStats; }
 	FRequestStats& EditStats() { return RequestStats; }
@@ -796,10 +801,10 @@ private:
 
 	FPutPackageOp(FHttpCacheStore& CacheStore, IRequestOwner& Owner, const FSharedString& Name);
 
-	void BeginOperation(bool bFinalize, FOnCachePutRefComplete&& OnComplete);
+	void BeginOperation(bool bFinalize, bool bAllowOverwrite, FOnCachePutRefComplete&& OnComplete);
 
-	void BeginPutRef(TUniquePtr<FHttpOperation> Operation, bool bFinalize, FOnCachePutRefComplete&& OnComplete);
-	void EndPutRef(TUniquePtr<FHttpOperation> Operation, bool bFinalize, FOnCachePutRefComplete&& OnComplete);
+	void BeginPutRef(TUniquePtr<FHttpOperation> Operation, bool bFinalize, bool bAllowOverwrite, FOnCachePutRefComplete&& OnComplete);
+	void EndPutRef(TUniquePtr<FHttpOperation> Operation, bool bFinalize, bool bAllowOverwrite, FOnCachePutRefComplete&& OnComplete);
 
 	void BeginPutBlobs(FCbPackage&& Package, FCachePutRefResponse&& Response);
 	void EndPutBlob(FHttpOperation* Operation, uint64 LogicalSize);
@@ -817,27 +822,30 @@ FHttpCacheStore::FPutPackageOp::FPutPackageOp(FHttpCacheStore& InCacheStore, IRe
 	RequestStats.Name = Name;
 }
 
-void FHttpCacheStore::FPutPackageOp::Put(const FCacheKey& InKey, FCbPackage&& Package, FOnPackageComplete&& OnComplete)
+void FHttpCacheStore::FPutPackageOp::Put(const FCacheKey& InKey, const FCacheRecordPolicy& Policy, FCbPackage&& Package, FOnPackageComplete&& OnComplete)
 {
+	ECachePolicy RecordPolicy = Policy.GetRecordPolicy();
+	const bool bAllowOverwrite = !EnumHasAnyFlags(RecordPolicy, ECachePolicy::QueryRemote);
 	Key = InKey;
 	Object = Package.GetObject();
 	ObjectHash = Package.GetObjectHash();
 	OnPackageComplete = MoveTemp(OnComplete);
-	BeginOperation(/*bFinalize*/ false, [Self = TRefCountPtr(this), Package = MoveTemp(Package)](FCachePutRefResponse&& Response) mutable
+	BeginOperation(/*bFinalize*/ false, bAllowOverwrite, [Self = TRefCountPtr(this), Package = MoveTemp(Package)](FCachePutRefResponse&& Response) mutable
 	{
 		Self->BeginPutBlobs(MoveTemp(Package), MoveTemp(Response));
 	});
 }
 
-void FHttpCacheStore::FPutPackageOp::BeginOperation(bool bFinalize, FOnCachePutRefComplete&& OnComplete)
+void FHttpCacheStore::FPutPackageOp::BeginOperation(bool bFinalize, bool bAllowOverwrite, FOnCachePutRefComplete&& OnComplete)
 {
-	CacheStore.WaitForHttpOperationAsync(Owner, bFinalize ? EOperationCategory::PutFinalize : EOperationCategory::PutRef, [Self = TRefCountPtr(this), bFinalize, OnComplete = MoveTemp(OnComplete)](TUniquePtr<FHttpOperation>&& Operation) mutable
+	CacheStore.WaitForHttpOperationAsync(Owner, bFinalize ? EOperationCategory::PutFinalize : EOperationCategory::PutRef,
+	[Self = TRefCountPtr(this), bFinalize, bAllowOverwrite, OnComplete = MoveTemp(OnComplete)](TUniquePtr<FHttpOperation>&& Operation) mutable
 	{
-		Self->BeginPutRef(MoveTemp(Operation), bFinalize, MoveTemp(OnComplete));
+		Self->BeginPutRef(MoveTemp(Operation), bFinalize, bAllowOverwrite, MoveTemp(OnComplete));
 	});
 }
 
-void FHttpCacheStore::FPutPackageOp::BeginPutRef(TUniquePtr<FHttpOperation> Operation, bool bFinalize, FOnCachePutRefComplete&& OnComplete)
+void FHttpCacheStore::FPutPackageOp::BeginPutRef(TUniquePtr<FHttpOperation> Operation, bool bFinalize, bool bAllowOverwrite, FOnCachePutRefComplete&& OnComplete)
 {
 	if (UNLIKELY(!Operation))
 	{
@@ -859,6 +867,7 @@ void FHttpCacheStore::FPutPackageOp::BeginPutRef(TUniquePtr<FHttpOperation> Oper
 
 	FHttpOperation& LocalOperation = *Operation;
 	LocalOperation.SetUri(RefsUri);
+	LocalOperation.SetUnixSocketPath(StringCast<ANSICHAR>(*CacheStore.UnixSocketPath));
 	if (bFinalize)
 	{
 		LocalOperation.SetMethod(EHttpMethod::Post);
@@ -870,28 +879,57 @@ void FHttpCacheStore::FPutPackageOp::BeginPutRef(TUniquePtr<FHttpOperation> Oper
 		LocalOperation.SetContentType(EHttpMediaType::CbObject);
 		LocalOperation.AddHeader(ANSITEXTVIEW("X-Jupiter-IoHash"), WriteToAnsiString<48>(ObjectHash));
 		LocalOperation.SetBody(Object.GetBuffer());
+
+		// Only specify the X-Jupiter-Allow-Overwrite header if we are specifically allowing overwrites.
+		// If we are not allowing overwrites, we leave the header unspecified.  This is both to avoid
+		// sending excess bytes with every put, but also to allow the server to apply its own default
+		// behavior instead of having the client specify the overwrite behavior explicitly.
+		if (bAllowOverwrite)
+		{
+			LocalOperation.AddHeader(ANSITEXTVIEW("X-Jupiter-Allow-Overwrite"), WriteToAnsiString<8>(bAllowOverwrite));
+		}
+		else
+		{
+			LocalOperation.SetExpectedStatusCodes({409});
+		}
 	}
 	LocalOperation.AddAcceptType(EHttpMediaType::Json);
 
 	RequestTimer.Stop();
-	LocalOperation.SendAsync(Owner, [Self = TRefCountPtr(this), Operation = MoveTemp(Operation), bFinalize, OnComplete = MoveTemp(OnComplete)]() mutable
+	LocalOperation.SendAsync(Owner, [Self = TRefCountPtr(this), Operation = MoveTemp(Operation), bFinalize, bAllowOverwrite, OnComplete = MoveTemp(OnComplete)]() mutable
 	{
 		Operation->GetStats(Self->RequestStats);
-		Self->EndPutRef(MoveTemp(Operation), bFinalize, MoveTemp(OnComplete));
+		Self->EndPutRef(MoveTemp(Operation), bFinalize, bAllowOverwrite, MoveTemp(OnComplete));
 	});
 }
 
 void FHttpCacheStore::FPutPackageOp::EndPutRef(
 	TUniquePtr<FHttpOperation> Operation,
 	bool bFinalize,
+	bool bAllowOverwrite,
 	FOnCachePutRefComplete&& OnComplete)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(HttpDDC_PutPackage_EndPutRef);
 
+	if (const EHttpErrorCode ErrorCode = Operation->GetErrorCode(); ErrorCode != EHttpErrorCode::None)
+	{
+		if (ErrorCode != EHttpErrorCode::Canceled)
+		{
+			UE_LOG(LogDerivedDataCache, Display, TEXT("%s: Cache put failed due to error or retry exhaustion on record for %s from '%s'"),
+				*CacheStore.NodeName, *WriteToString<96>(Key), *Name);
+		}
+		OnComplete({{}, ErrorCode == EHttpErrorCode::Canceled ? EStatus::Canceled : EStatus::Error});
+		return;
+	}
+
 	if (const int32 StatusCode = Operation->GetStatusCode(); StatusCode < 200 || StatusCode > 204)
 	{
-		const EStatus Status = Operation->GetErrorCode() == EHttpErrorCode::Canceled ? EStatus::Canceled : EStatus::Error;
-		OnComplete({{}, Status});
+		if (!bAllowOverwrite && (StatusCode == 409))
+		{
+			UE_LOG(LogDerivedDataCache, Display, TEXT("%s: Cache put found non-deterministic record for %s from '%s'"),
+				*CacheStore.NodeName, *WriteToString<96>(Key), *Name);
+		}
+		OnComplete({{}, EStatus::Error});
 		return;
 	}
 
@@ -1016,6 +1054,7 @@ void FHttpCacheStore::FPutPackageOp::BeginPutBlobs(FCbPackage&& Package, FCacheP
 
 			FHttpOperation& LocalOperation = *Operation;
 			LocalOperation.SetUri(WriteToAnsiString<256>(Self->CacheStore.EffectiveDomain, ANSITEXTVIEW("/api/v1/compressed-blobs/"), Self->CacheStore.Namespace, '/', Blob.GetRawHash()));
+			LocalOperation.SetUnixSocketPath(StringCast<ANSICHAR>(*Self->CacheStore.UnixSocketPath));
 			LocalOperation.SetMethod(EHttpMethod::Put);
 			LocalOperation.SetContentType(EHttpMediaType::CompressedBinary);
 			LocalOperation.SetBody(Blob.GetCompressed());
@@ -1033,10 +1072,10 @@ void FHttpCacheStore::FPutPackageOp::EndPutBlob(FHttpOperation* Operation, uint6
 	if (Operation)
 	{
 		const int32 StatusCode = Operation->GetStatusCode();
-		if (StatusCode >= 200 && StatusCode <= 204)
+		if (Operation->GetErrorCode() == EHttpErrorCode::None && StatusCode >= 200 && StatusCode <= 204)
 		{
 			SuccessfulBlobUploads.fetch_add(1, std::memory_order_relaxed);
-			TUniqueLock Lock(RequestStats.Mutex);
+			TUniqueLock Lock(RequestStats.Mutex.Get());
 			RequestStats.LogicalWriteSize += LogicalSize;
 		}
 	}
@@ -1050,7 +1089,7 @@ void FHttpCacheStore::FPutPackageOp::EndPutBlob(FHttpOperation* Operation, uint6
 		}
 		else if (LocalSuccessfulBlobUploads == TotalBlobUploads)
 		{
-			BeginOperation(/*bFinalize*/ true, [Self = TRefCountPtr(this)](FCachePutRefResponse&& Response)
+			BeginOperation(/*bFinalize*/ true, /*bAllowOverwrite*/ false, [Self = TRefCountPtr(this)](FCachePutRefResponse&& Response)
 			{
 				Self->EndPutRefFinalize(MoveTemp(Response));
 			});
@@ -1211,6 +1250,7 @@ void FHttpCacheStore::FGetRecordOp::GetRecordOnly(const FCacheKey& InKey, const 
 
 		FHttpOperation& LocalOperation = *Operation;
 		LocalOperation.SetUri(WriteToAnsiString<256>(Self->CacheStore.EffectiveDomain, ANSITEXTVIEW("/api/v1/refs/"), Self->CacheStore.Namespace, '/', Bucket, '/', Self->Key.Hash));
+		LocalOperation.SetUnixSocketPath(StringCast<ANSICHAR>(*Self->CacheStore.UnixSocketPath));
 		LocalOperation.SetMethod(EHttpMethod::Get);
 		LocalOperation.AddAcceptType(EHttpMediaType::CbObject);
 		LocalOperation.SetExpectedStatusCodes({404});
@@ -1249,6 +1289,17 @@ void FHttpCacheStore::FGetRecordOp::EndGetRef(TUniquePtr<FHttpOperation> Operati
 		return;
 	}
 
+	if (const EHttpErrorCode ErrorCode = Operation->GetErrorCode(); ErrorCode != EHttpErrorCode::None)
+	{
+		if (ErrorCode != EHttpErrorCode::Canceled)
+		{
+			UE_LOG(LogDerivedDataCache, Display, TEXT("%s: Cache miss due to error or retry exhaustion on record for %s from '%s'"),
+				*CacheStore.NodeName, *WriteToString<96>(Key), *Name);
+		}
+		Status = ErrorCode == EHttpErrorCode::Canceled ? EStatus::Canceled : EStatus::Error;
+		return;
+	}
+
 	const int32 StatusCode = Operation->GetStatusCode();
 	if (StatusCode < 200 || StatusCode > 204)
 	{
@@ -1258,6 +1309,20 @@ void FHttpCacheStore::FGetRecordOp::EndGetRef(TUniquePtr<FHttpOperation> Operati
 	}
 
 	FSharedBuffer Body = Operation->GetBody();
+
+	if (FAnsiStringView ReceivedHashStr = Operation->GetHeader("X-Jupiter-IoHash"); !ReceivedHashStr.IsEmpty())
+	{
+		FIoHash ReceivedHash(ReceivedHashStr);
+		FIoHash ComputedHash = FIoHash::HashBuffer(Body.GetView());
+		if (ReceivedHash != ComputedHash)
+		{
+			UE_LOG(LogDerivedDataCache, Display,
+				TEXT("%s: Cache miss with corrupted record received hash %s when expected hash %s for %s from '%s'"),
+				*CacheStore.NodeName, *WriteToString<48>(ComputedHash),
+				*WriteToString<48>(ReceivedHash), *WriteToString<96>(Key), *Name);
+			return;
+		}
+	}
 
 	if (ValidateCompactBinary(Body, ECbValidateMode::Default) != ECbValidateError::None)
 	{
@@ -1458,6 +1523,7 @@ void FHttpCacheStore::FGetRecordOp::BeginGetValue(
 
 	FHttpOperation& LocalOperation = *Operation;
 	LocalOperation.SetUri(WriteToAnsiString<256>(CacheStore.EffectiveDomain, ANSITEXTVIEW("/api/v1/compressed-blobs/"), CacheStore.Namespace, '/', Value.GetRawHash()));
+	LocalOperation.SetUnixSocketPath(StringCast<ANSICHAR>(*CacheStore.UnixSocketPath));
 	LocalOperation.SetMethod(EHttpMethod::Get);
 	LocalOperation.AddAcceptType(EHttpMediaType::Any);
 	LocalOperation.SetExpectedStatusCodes({404});
@@ -1476,7 +1542,7 @@ void FHttpCacheStore::FGetRecordOp::EndGetValue(FHttpOperation& Operation, const
 
 	bool bHit = false;
 	FCompressedBuffer CompressedBuffer;
-	if (Operation.GetStatusCode() == 200)
+	if (Operation.GetErrorCode() == EHttpErrorCode::None && Operation.GetStatusCode() == 200)
 	{
 		switch (Operation.GetContentType())
 		{
@@ -1493,7 +1559,7 @@ void FHttpCacheStore::FGetRecordOp::EndGetValue(FHttpOperation& Operation, const
 			break;
 		}
 
-		TUniqueLock Lock(RequestStats.Mutex);
+		TUniqueLock Lock(RequestStats.Mutex.Get());
 		RequestStats.LogicalReadSize += CompressedBuffer.GetRawSize();
 	}
 
@@ -1501,6 +1567,21 @@ void FHttpCacheStore::FGetRecordOp::EndGetValue(FHttpOperation& Operation, const
 
 	if (bHit)
 	{
+		if (FAnsiStringView ReceivedHashStr = Operation.GetHeader("X-Jupiter-IoHash"); !ReceivedHashStr.IsEmpty())
+		{
+			FIoHash ReceivedHash(ReceivedHashStr);
+			FIoHash ComputedHash = FIoHash::HashBuffer(Operation.GetBody().GetView());
+			if (ReceivedHash != ComputedHash)
+			{
+				UE_LOG(LogDerivedDataCache, Display,
+					TEXT("%s: Cache miss with corrupted value %s received hash %s when expected hash %s for %s from '%s'"),
+					*CacheStore.NodeName, *WriteToString<32>(Value.GetId()), *WriteToString<48>(ComputedHash),
+					*WriteToString<48>(ReceivedHash), *WriteToString<96>(Key), *Name);
+				OnComplete({ Value, EStatus::Error });
+				return;
+			}
+		}
+
 		if (CompressedBuffer.GetRawHash() == Value.GetRawHash() && CompressedBuffer.GetRawSize() == Value.GetRawSize())
 		{
 			OnComplete({FValueWithId(Value.GetId(), MoveTemp(CompressedBuffer)), EStatus::Ok});
@@ -1520,10 +1601,18 @@ void FHttpCacheStore::FGetRecordOp::EndGetValue(FHttpOperation& Operation, const
 	}
 	else
 	{
-		UE_LOG(LogDerivedDataCache, Verbose,
-			TEXT("%s: Cache miss with missing value %s with hash %s for %s from '%s'"),
-			*CacheStore.NodeName, *WriteToString<32>(Value.GetId()), *WriteToString<48>(Value.GetRawHash()),
-			*WriteToString<96>(Key), *Name);
+		if (Operation.GetErrorCode() != EHttpErrorCode::None)
+		{
+			UE_LOG(LogDerivedDataCache, Display, TEXT("%s: Cache miss due to error or retry exhaustion on value %s for %s from '%s'"),
+				*CacheStore.NodeName, *WriteToString<32>(Value.GetId()), *WriteToString<96>(Key), *Name);
+		}
+		else
+		{
+			UE_LOG(LogDerivedDataCache, Verbose,
+				TEXT("%s: Cache miss with missing value %s with hash %s for %s from '%s'"),
+				*CacheStore.NodeName, *WriteToString<32>(Value.GetId()), *WriteToString<48>(Value.GetRawHash()),
+				*WriteToString<96>(Key), *Name);
+		}
 		OnComplete({Value, EStatus::Error});
 	}
 }
@@ -1576,6 +1665,7 @@ void FHttpCacheStore::FGetRecordOp::BeginGetValuesExist(TUniquePtr<FHttpOperatio
 
 	FHttpOperation& LocalOperation = *Operation;
 	LocalOperation.SetUri(Uri);
+	LocalOperation.SetUnixSocketPath(StringCast<ANSICHAR>(*CacheStore.UnixSocketPath));
 	LocalOperation.SetMethod(EHttpMethod::Post);
 	LocalOperation.SetContentType(EHttpMediaType::FormUrlEncoded);
 	LocalOperation.AddAcceptType(EHttpMediaType::Json);
@@ -1605,6 +1695,11 @@ void FHttpCacheStore::FGetRecordOp::EndGetValuesExist(FHttpOperation* Operation,
 	{
 		DefaultMessage = TEXT("Cache exists miss with canceled request for");
 		DefaultStatus = EStatus::Canceled;
+	}
+	else if (Operation->GetErrorCode() != EHttpErrorCode::None)
+	{
+		DefaultMessage = TEXT("Cache exists miss with error or retry exhaustion during request for");
+		DefaultStatus = EStatus::Error;
 	}
 	else if (const int32 StatusCode = Operation->GetStatusCode(); StatusCode < 200 || StatusCode > 204)
 	{
@@ -1744,6 +1839,7 @@ void FHttpCacheStore::FGetValueOp::BeginGetRef(TUniquePtr<FHttpOperation>&& Oper
 
 	FHttpOperation& LocalOperation = *Operation;
 	LocalOperation.SetUri(WriteToAnsiString<256>(CacheStore.EffectiveDomain, ANSITEXTVIEW("/api/v1/refs/"), CacheStore.Namespace, '/', Bucket, '/', Key.Hash));
+	LocalOperation.SetUnixSocketPath(StringCast<ANSICHAR>(*CacheStore.UnixSocketPath));
 	LocalOperation.SetMethod(EHttpMethod::Get);
 	if (bSkipData)
 	{
@@ -1770,6 +1866,16 @@ void FHttpCacheStore::FGetValueOp::EndGetRef(FHttpOperation& Operation)
 
 	const bool bSkipData = EnumHasAnyFlags(Policy, ECachePolicy::SkipData);
 
+	if (const EHttpErrorCode ErrorCode = Operation.GetErrorCode(); ErrorCode != EHttpErrorCode::None)
+	{
+		if (ErrorCode != EHttpErrorCode::Canceled)
+		{
+			UE_LOG(LogDerivedDataCache, Display, TEXT("%s: Cache miss due to error or retry exhaustion for %s from '%s'"),
+				*CacheStore.NodeName, *WriteToString<96>(Key), *Name);
+		}
+		return EndGet({Name, Key, {}, ErrorCode == EHttpErrorCode::Canceled ? EStatus::Canceled : EStatus::Error});
+	}
+
 	const int32 StatusCode = Operation.GetStatusCode();
 	if (StatusCode < 200 || StatusCode > 204)
 	{
@@ -1782,6 +1888,22 @@ void FHttpCacheStore::FGetValueOp::EndGetRef(FHttpOperation& Operation)
 
 	if (bSkipData)
 	{
+		if (FAnsiStringView ReceivedHashStr = Operation.GetHeader("X-Jupiter-IoHash"); !ReceivedHashStr.IsEmpty())
+		{
+			FRequestTimer RequestTimer(RequestStats);
+			FIoHash ReceivedHash(ReceivedHashStr);
+			FIoHash ComputedHash = FIoHash::HashBuffer(Body.GetView());
+			if (ReceivedHash != ComputedHash)
+			{
+				RequestTimer.Stop();
+				UE_LOG(LogDerivedDataCache, Display,
+					TEXT("%s: Cache miss with corrupted value reference received hash %s when expected hash %s for %s from '%s'"),
+					*CacheStore.NodeName, *WriteToString<48>(ComputedHash),
+					*WriteToString<48>(ReceivedHash), *WriteToString<96>(Key), *Name);
+				return EndGet({ Name, Key, {}, EStatus::Error });
+			}
+		}
+
 		if (ValidateCompactBinary(Body, ECbValidateMode::Default) != ECbValidateError::None)
 		{
 			UE_LOG(LogDerivedDataCache, Display, TEXT("%s: Cache miss with invalid package for %s from '%s'"),
@@ -1805,18 +1927,25 @@ void FHttpCacheStore::FGetValueOp::EndGetRef(FHttpOperation& Operation)
 	{
 		FCompressedBuffer CompressedBuffer = FCompressedBuffer::FromCompressed(Body);
 
-		if (!CompressedBuffer)
+		if (FAnsiStringView ReceivedHashStr = Operation.GetHeader("X-Jupiter-InlinePayloadHash"); !ReceivedHashStr.IsEmpty())
 		{
 			FRequestTimer RequestTimer(RequestStats);
-			if (FAnsiStringView ReceivedHashStr = Operation.GetHeader("X-Jupiter-InlinePayloadHash"); !ReceivedHashStr.IsEmpty())
+			FIoHash ReceivedHash(ReceivedHashStr);
+			FIoHash ComputedHash = FIoHash::HashBuffer(Body.GetView());
+			if (ReceivedHash != ComputedHash)
 			{
-				FIoHash ReceivedHash(ReceivedHashStr);
-				FIoHash ComputedHash = FIoHash::HashBuffer(Body.GetView());
-				if (ReceivedHash == ComputedHash)
-				{
-					CompressedBuffer = FCompressedBuffer::Compress(Body);
-				}
+				RequestTimer.Stop();
+				UE_LOG(LogDerivedDataCache, Display,
+					TEXT("%s: Cache miss with corrupted value received hash %s when expected hash %s for %s from '%s'"),
+					*CacheStore.NodeName, *WriteToString<48>(ComputedHash),
+					*WriteToString<48>(ReceivedHash), *WriteToString<96>(Key), *Name);
+				return EndGet({Name, Key, {}, EStatus::Error});
 			}
+		}
+
+		if (!CompressedBuffer)
+		{
+			CompressedBuffer = FCompressedBuffer::Compress(Body);
 		}
 
 		if (!CompressedBuffer)
@@ -1967,6 +2096,7 @@ void FHttpCacheStore::FExistsBatchOp::BeginExists(TUniquePtr<FHttpOperation>&& O
 
 	FHttpOperation& LocalOperation = *Operation;
 	LocalOperation.SetUri(WriteToAnsiString<256>(CacheStore.EffectiveDomain, ANSITEXTVIEW("/api/v1/refs/"), CacheStore.Namespace));
+	LocalOperation.SetUnixSocketPath(StringCast<ANSICHAR>(*CacheStore.UnixSocketPath));
 	LocalOperation.SetMethod(EHttpMethod::Post);
 	LocalOperation.SetContentType(EHttpMediaType::CbObject);
 	LocalOperation.AddAcceptType(EHttpMediaType::CbObject);
@@ -2001,13 +2131,29 @@ void FHttpCacheStore::FExistsBatchOp::EndExists(FHttpOperation& Operation)
 	RequestStats.Type = ERequestType::Value;
 	RequestStats.Op = ERequestOp::Get;
 
+	if (const EHttpErrorCode ErrorCode = Operation.GetErrorCode(); ErrorCode != EHttpErrorCode::None)
+	{
+		RequestTimer.Stop();
+		for (const FCacheGetValueRequest& Request : Requests)
+		{
+			if (ErrorCode != EHttpErrorCode::Canceled)
+			{
+				UE_LOG(LogDerivedDataCache, Display, TEXT("%s: Cache miss with failed HTTP request due to error or retry exhaustion on record for %s from '%s'"),
+					*CacheStore.NodeName, *WriteToString<96>(Request.Key), *Request.Name);
+			}
+			RequestStats.Bucket = Request.Key.Bucket;
+			EndRequest(Request, {}, EStatus::Error);
+		}
+		return;
+	}
+
 	const int32 OverallStatusCode = Operation.GetStatusCode();
 	if (OverallStatusCode < 200 || OverallStatusCode > 204)
 	{
 		RequestTimer.Stop();
 		for (const FCacheGetValueRequest& Request : Requests)
 		{
-			UE_LOG(LogDerivedDataCache, Verbose, TEXT("%s: Cache miss with failed HTTP request for %s from '%s'"),
+			UE_LOG(LogDerivedDataCache, Verbose, TEXT("%s: Cache miss with failed non-success status code for %s from '%s'"),
 				*CacheStore.NodeName, *WriteToString<96>(Request.Key), *Request.Name);
 			RequestStats.Bucket = Request.Key.Bucket;
 			EndRequest(Request, {}, EStatus::Error);
@@ -2037,7 +2183,7 @@ void FHttpCacheStore::FExistsBatchOp::EndExists(FHttpOperation& Operation)
 	if (Results.Num() != Requests.Num())
 	{
 		UE_LOG(LogDerivedDataCache, Log,
-			TEXT("%s: Cache exists returned unexpected quantity of results (expected %d, got %d)."),
+			TEXT("%s: Cache exists returned unexpected quantity of results (expected %d, got %" UINT64_FMT ")."),
 			*CacheStore.NodeName, Requests.Num(), Results.Num());
 		for (const FCacheGetValueRequest& Request : Requests)
 		{
@@ -2112,6 +2258,7 @@ FHttpCacheStore::FHttpCacheStore(const FHttpCacheStoreParams& Params, ICacheStor
 	, OAuthProviderIdentifier(Params.OAuthProviderIdentifier)
 	, OAuthAccessToken(Params.OAuthAccessToken)
 	, HttpVersion(Params.HttpVersion)
+	, UnixSocketPath(Params.UnixSocketPath)
 	, AuthScheme(Params.AuthScheme)
 	, StoreOwner(Owner)
 	, bReadOnly(Params.bReadOnly)
@@ -2123,6 +2270,33 @@ FHttpCacheStore::FHttpCacheStore(const FHttpCacheStoreParams& Params, ICacheStor
 	while (Domain.RemoveFromEnd(TEXT("/")));
 
 	EffectiveDomain.Append(Domain);
+
+	TAnsiStringBuilder<256> ResolvedHost;
+	double ResolvedLatency;
+	FHttpHostBuilder HostBuilder;
+	HostBuilder.AddFromString(EffectiveDomain);
+	if (!Params.DiscoveryHost.IsEmpty())
+	{
+		TAnsiStringBuilder<256> DiscoveryHost;
+		DiscoveryHost.Append(Params.DiscoveryHost);
+		AcquireAccessToken();
+		HostBuilder.AddFromEndpoint(DiscoveryHost, WriteToAnsiString<1024>(*Access));
+	}
+	if (HostBuilder.ResolveHost(/* Warning timeout */ 1.0, 4.0 /* Max duration timeout*/, ResolvedHost, ResolvedLatency))
+	{
+		EffectiveDomain.Reset();
+		EffectiveDomain.Append(ResolvedHost);
+	}
+	else
+	{
+		// even if we fail to resolve a host to use the returned host will at least contain the first of the possible hosts which we can attempt to use
+		EffectiveDomain.Reset();
+		EffectiveDomain.Append(ResolvedHost);
+
+		FString HostCandidates = HostBuilder.GetHostCandidatesString();
+		UE_LOG(LogDerivedDataCache, Warning, TEXT("%s: Unable to resolve best host candidate to use, most likely none of the suggested hosts was reachable. Attempted hosts were: '%s' ."), *NodeName, *HostCandidates);
+	}
+
 	TAnsiStringBuilder<256> ResolvedDomain;
 	if (Params.bResolveHostCanonicalName && TryResolveCanonicalHost(EffectiveDomain, ResolvedDomain))
 	{
@@ -2181,11 +2355,12 @@ FHttpCacheStore::FHttpCacheStore(const FHttpCacheStoreParams& Params, ICacheStor
 		{
 			const ECacheStoreFlags Flags = ECacheStoreFlags::Remote | ECacheStoreFlags::Query |
 				(Params.bReadOnly ? ECacheStoreFlags::None : ECacheStoreFlags::Store);
-			TStringBuilder<256> Path(InPlace, Domain, TEXTVIEW(" ("), Namespace, TEXTVIEW(")"));
+			TStringBuilder<256> Path(InPlace, ResolvedHost, TEXTVIEW(" ("), Namespace, TEXTVIEW(")"));
 			StoreOwner->Add(this, Flags);
 			StoreStats = StoreOwner->CreateStats(this, Flags, TEXTVIEW("Unreal Cloud DDC"), Params.Name, Path);
 
 			StoreStats->SetAttribute(TEXTVIEW("Domain"), Domain);
+			StoreStats->SetAttribute(TEXTVIEW("ResolvedDomain"), WriteToString<128>(ResolvedHost));
 			StoreStats->SetAttribute(TEXTVIEW("EffectiveDomain"), WriteToString<128>(EffectiveDomain));
 			StoreStats->SetAttribute(TEXTVIEW("Namespace"), Namespace);
 			StoreStats->SetAttribute(TEXTVIEW("LoginAttempts"), WriteToString<16>(LoginAttempts));
@@ -2541,9 +2716,6 @@ void FHttpCacheStore::PutCacheRecordAsync(IRequestOwner& Owner, const FCachePutR
 		return OnComplete(Request.MakeResponse(EStatus::Error));
 	}
 
-	// TODO: Jupiter currently always overwrites.  It doesn't have a "write if not present" feature (for records or attachments),
-	//		 but would require one to implement all policy correctly.
-
 	TRefCountPtr<FPutPackageOp> Op = FPutPackageOp::New(*this, Owner, Request.Name);
 
 	FCbPackage Package;
@@ -2557,7 +2729,7 @@ void FHttpCacheStore::PutCacheRecordAsync(IRequestOwner& Owner, const FCachePutR
 		Package = Request.Record.Save();
 	}
 
-	Op->Put(Key, MoveTemp(Package), [Op, Request, OnComplete = MoveTemp(OnComplete)](FPutPackageOp::FResponse&& Response)
+	Op->Put(Key, Request.Policy, MoveTemp(Package), [Op, Request, OnComplete = MoveTemp(OnComplete)](FPutPackageOp::FResponse&& Response)
 	{
 		if (Response.Status == EStatus::Ok)
 		{
@@ -2597,9 +2769,6 @@ void FHttpCacheStore::PutCacheValueAsync(IRequestOwner& Owner, const FCachePutVa
 		return OnComplete(Request.MakeResponse(EStatus::Error));
 	}
 
-	// TODO: Jupiter currently always overwrites.  It doesn't have a "write if not present" feature (for records or attachments),
-	//		 but would require one to implement all policy correctly.
-
 	TRefCountPtr<FPutPackageOp> Op = FPutPackageOp::New(*this, Owner, Request.Name);
 
 	FCbPackage Package;
@@ -2621,7 +2790,7 @@ void FHttpCacheStore::PutCacheValueAsync(IRequestOwner& Owner, const FCachePutVa
 		Package.AddAttachment(FCbAttachment(Request.Value.GetData()));
 	}
 
-	Op->Put(Request.Key, MoveTemp(Package), [Op, Request, OnComplete = MoveTemp(OnComplete)](FPutPackageOp::FResponse&& Response)
+	Op->Put(Request.Key, Request.Policy, MoveTemp(Package), [Op, Request, OnComplete = MoveTemp(OnComplete)](FPutPackageOp::FResponse&& Response)
 	{
 		TRACE_COUNTER_ADD(HttpDDC_BytesReceived, Op->ReadStats().PhysicalReadSize);
 		TRACE_COUNTER_ADD(HttpDDC_BytesSent, Op->ReadStats().PhysicalWriteSize);
@@ -3024,8 +3193,11 @@ void FHttpCacheStore::GetValue(
 	TRACE_CPUPROFILER_EVENT_SCOPE(HttpDDC_GetValue);
 	TRACE_COUNTER_ADD(HttpDDC_Get, Requests.Num());
 
+	// NOTE: Both the 'if' and the 'else' branch handle SkipData - see how FHttpCacheStore::FGetValueOp::BeginGetRef chooses to send
+	//		 or not send x-jupiter-inline as an accept type depending on whether the request has SkipData - we just choose to use
+	//		 the batch existence operation so we avoid multiple round trips when there is more than one existence check being requested.
 	const auto HasSkipData = [](const FCacheGetValueRequest& Request) { return EnumHasAnyFlags(Request.Policy, ECachePolicy::SkipData); };
-	if (Algo::AllOf(Requests, HasSkipData))
+	if ((Requests.Num() > 1) && Algo::AllOf(Requests, HasSkipData))
 	{
 		TRefCountPtr<FExistsBatchOp> Op = FExistsBatchOp::New(*this, Owner);
 		Op->Exists(Requests, [this, OnComplete = MoveTemp(OnComplete)](FCacheGetValueResponse&& Response)
@@ -3112,6 +3284,10 @@ void FHttpCacheStore::GetChunks(
 
 void FHttpCacheStoreParams::Parse(const TCHAR* NodeName, const TCHAR* Config)
 {
+	auto RegisterInheritedCommandlineArg = [](const FStringView ArgName)
+	{
+		FCommandLine::RegisterArgument(ArgName, ECommandLineArgumentFlags::EditorContext | ECommandLineArgumentFlags::CommandletContext | ECommandLineArgumentFlags::Inherit);
+	};
 	Name = NodeName;
 
 	FString ServerId;
@@ -3152,9 +3328,12 @@ void FHttpCacheStoreParams::Parse(const TCHAR* NodeName, const TCHAR* Config)
 	{
 		if (FParse::Value(FCommandLine::Get(), *(OverrideName + TEXT("=")), Host))
 		{
+			RegisterInheritedCommandlineArg(OverrideName);
 			UE_LOG(LogDerivedDataCache, Log, TEXT("%s: Found command line override for Host %s=%s"), NodeName, *OverrideName, *Host);
 		}
 	}
+
+	FParse::Value(Config, TEXT("DiscoveryHost="), DiscoveryHost);
 
 	FParse::Value(Config, TEXT("HostPinnedPublicKeys="), HostPinnedPublicKeys);
 
@@ -3176,7 +3355,28 @@ void FHttpCacheStoreParams::Parse(const TCHAR* NodeName, const TCHAR* Config)
 	{
 		if (FParse::Value(FCommandLine::Get(), *(OverrideName + TEXT("=")), HttpVersion))
 		{
+			RegisterInheritedCommandlineArg(OverrideName);
 			UE_LOG(LogDerivedDataCache, Log, TEXT("%s: Found command line override for HttpVersion %s=%s"), NodeName, *OverrideName, *HttpVersion);
+		}
+	}
+
+	// Unix Socket Params
+	FParse::Value(Config, TEXT("UnixSocketPath="), UnixSocketPath);
+	if (FParse::Value(Config, TEXT("EnvUnixSocketPathOverride="), OverrideName))
+	{
+		FString UnixSocketPathEnv = FPlatformMisc::GetEnvironmentVariable(*OverrideName);
+		if (!UnixSocketPathEnv.IsEmpty())
+		{
+			UnixSocketPath = UnixSocketPathEnv;
+			UE_LOG(LogDerivedDataCache, Log, TEXT("%s: Found environment override for UnixSocketPath %s=%s"), NodeName, *OverrideName, *UnixSocketPath);
+		}
+	}
+	if (FParse::Value(Config, TEXT("CommandLineUnixSocketPathOverride="), OverrideName))
+	{
+		if (FParse::Value(FCommandLine::Get(), *(OverrideName + TEXT("=")), UnixSocketPath))
+		{
+			RegisterInheritedCommandlineArg(OverrideName);
+			UE_LOG(LogDerivedDataCache, Log, TEXT("%s: Found command line override for UnixSocketPath %s=%s"), NodeName, *OverrideName, *UnixSocketPath);
 		}
 	}
 
@@ -3196,6 +3396,7 @@ void FHttpCacheStoreParams::Parse(const TCHAR* NodeName, const TCHAR* Config)
 	{
 		if (FParse::Value(FCommandLine::Get(), *(OverrideName + TEXT("=")), OAuthProvider))
 		{
+			RegisterInheritedCommandlineArg(OverrideName);
 			UE_LOG(LogDerivedDataCache, Log, TEXT("%s: Found command line override for OAuthProvider %s=%s"), NodeName, *OverrideName, *OAuthProvider);
 		}
 	}
@@ -3216,6 +3417,7 @@ void FHttpCacheStoreParams::Parse(const TCHAR* NodeName, const TCHAR* Config)
 	{
 		if (FParse::Value(FCommandLine::Get(), *(OverrideName + TEXT("=")), OAuthSecret))
 		{
+			RegisterInheritedCommandlineArg(OverrideName);
 			UE_LOG(LogDerivedDataCache, Log, TEXT("%s: Found command line override for OAuthSecret %s={SECRET}"), NodeName, *OverrideName);
 		}
 	}
@@ -3249,6 +3451,7 @@ void FHttpCacheStoreParams::Parse(const TCHAR* NodeName, const TCHAR* Config)
 	{
 		if (FParse::Value(FCommandLine::Get(), *(OverrideName + TEXT("=")), OAuthProviderIdentifier))
 		{
+			RegisterInheritedCommandlineArg(OverrideName);
 			UE_LOG(LogDerivedDataCache, Log, TEXT("%s: Found command line override for OAuthProviderIdentifier %s=%s"), NodeName, *OverrideName, *OAuthProviderIdentifier);
 		}
 	}
@@ -3312,7 +3515,7 @@ ILegacyCacheStore* CreateHttpCacheStore(const TCHAR* NodeName, const TCHAR* Conf
 		UE_LOG(LogDerivedDataCache, Warning, TEXT("%s: Missing required parameter 'StructuredNamespace', falling back to '%s'"), NodeName, *Params.Namespace);
 	}
 
-	if (bValidParams && !Params.Host.StartsWith(TEXT("http://localhost")))
+	if (bValidParams && (!Params.Host.StartsWith(TEXT("http://localhost")) || !Params.Host.StartsWith(TEXT("https://localhost"))))
 	{
 		bool bValidOAuthAccessToken = !Params.OAuthAccessToken.IsEmpty();
 

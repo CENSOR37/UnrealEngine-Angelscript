@@ -4,10 +4,11 @@
 
 #include "AssetRegistry/AssetRegistryState.h"
 #include "AssetRegistryPrivate.h"
+#include "Misc/StringBuilder.h"
 
 void FDependsNode::PrintNode() const
 {
-	UE_LOG(LogAssetRegistry, Log, TEXT("*** Printing DependsNode: %s ***"), *Identifier.ToString());
+	UE_LOG(LogAssetRegistry, Log, TEXT("*** Printing DependsNode: %s ***"), *GetIdentifier().ToString());
 	UE_LOG(LogAssetRegistry, Log, TEXT("*** Dependencies:"));
 	PrintDependencies();
 	UE_LOG(LogAssetRegistry, Log, TEXT("*** Referencers:"));
@@ -28,8 +29,85 @@ void FDependsNode::PrintReferencers() const
 	PrintReferencersRecursive(TEXT(""), VisitedNodes);
 }
 
-template <uint32 FlagWidth>
-void IterateDependencyList(const FDependsNode::FIterateDependenciesCallback& InCallback,
+void FDependsNode::SetIdentifier(const FAssetIdentifier& InIdentifier)
+{
+	Identifier = InIdentifier;
+	if (!InIdentifier.PackageName.IsNone())
+	{
+		TStringBuilder<FName::StringBufferSize> PackageNameStr(InPlace, InIdentifier.PackageName);
+		bScriptPath = PackageNameStr.ToView().StartsWith(TEXT("/Script/"), ESearchCase::CaseSensitive) ? 1 : 0;
+	}
+	else
+	{
+		bScriptPath = 0;
+	}
+}
+
+/**
+ * Helper function for IterateDependencyList, which itself is a helper function for FDependsNode functions.
+ * This function is given an index into one of the lists. All of the data for the list and how to interpret it is also
+ * passed in.
+ * The function looks of the set of DependencyProperty flag groups for the index, and iterates over that set, and
+ * calls the callback on each flag group that matches the requested SearchFlags.
+ */
+template <uint32 FlagWidth, typename VisitorType>
+void EnumerateMatchingDependencyFlags(const TBitArray<>* FlagBits, UE::AssetRegistry::EDependencyProperty CategoryMask,
+	UE::AssetRegistry::EDependencyProperty(*ByteToProperties)(uint8),
+	int32 ListIndex, const UE::AssetRegistry::FDependencyQuery& SearchFlags, VisitorType&& Visitor)
+{
+	using namespace UE::AssetRegistry;
+
+	typedef TPropertyCombinationSet<FlagWidth> FCombinationSet;
+	constexpr uint32 FlagSetWidth = FCombinationSet::StorageBitCount;
+
+	EDependencyProperty RequiredProperties = SearchFlags.Required & CategoryMask;
+	EDependencyProperty ExcludedProperties = SearchFlags.Excluded & CategoryMask;
+
+	FCombinationSet DependsNodeFlagsSet(*FlagBits, ListIndex * FlagSetWidth);
+	bool bDuplicate = false;
+	for (uint32 DependencyFlagBits : DependsNodeFlagsSet)
+	{
+		EDependencyProperty DependencyProperties = ByteToProperties(static_cast<uint8>(DependencyFlagBits));
+		if (!EnumHasAllFlags(DependencyProperties, RequiredProperties))
+		{
+			continue;
+		}
+		if (EnumHasAnyFlags(DependencyProperties, ExcludedProperties))
+		{
+			continue;
+		}
+		bool bPassesRequiredUnions = true;
+		for (EDependencyProperty RequiredUnion : SearchFlags.RequiredUnions)
+		{
+			EDependencyProperty RequiredUnionProperty = RequiredUnion & CategoryMask;
+			if (RequiredUnionProperty != EDependencyProperty::None &&
+				!EnumHasAnyFlags(DependencyProperties, RequiredUnionProperty))
+			{
+				bPassesRequiredUnions = false;
+				break;
+			}
+		}
+		if (!bPassesRequiredUnions)
+		{
+			continue;
+		}
+
+		Visitor(DependencyProperties, bDuplicate);
+		bDuplicate = true;
+	}
+}
+
+/**
+ * Helper function for GetDependencies, IterateOverDependencies, and others that need to find dependencies in
+ * each of an FDependsNode's list of dependencies, while filtering by the list of DependencyProperties associated with
+ * each dependency.
+ * This function is given all of the data for the list and how to interpret it, and a requested SearchFlags.
+ * The function iterates over all dependencies in the list, and iterates over the set of DependencyProperty flag
+ * groups for each dependency, and calls the callback with the dependency and with each flag group on the dependency
+ * that matches the requested SearchFlags.
+ */
+template <uint32 FlagWidth, typename CallbackType>
+void IterateDependencyList(CallbackType&& InCallback,
 	UE::AssetRegistry::EDependencyCategory SearchCategory,
 	const UE::AssetRegistry::FDependencyQuery& SearchFlags,
 	UE::AssetRegistry::EDependencyCategory ListCategory,
@@ -54,51 +132,31 @@ void IterateDependencyList(const FDependsNode::FIterateDependenciesCallback& InC
 	}
 	else
 	{
-		EDependencyProperty RequiredProperties = SearchFlags.Required & CategoryMask;
-		EDependencyProperty ExcludedProperties = SearchFlags.Excluded & CategoryMask;
-		typedef TPropertyCombinationSet<FlagWidth> FCombinationSet;
-		constexpr uint32 FlagSetWidth = FCombinationSet::StorageBitCount;
 		for (int32 ListIndex = 0; ListIndex < Dependencies.Num(); ++ListIndex)
 		{
 			FDependsNode* DependsNode = Dependencies[ListIndex];
-			FCombinationSet DependsNodeFlagsSet(*FlagBits, ListIndex * FlagSetWidth);
-			bool bDuplicate = false;
-			for (uint32 DependencyFlagBits : DependsNodeFlagsSet)
-			{
-				EDependencyProperty DependencyProperties = ByteToProperties(static_cast<uint8>(DependencyFlagBits));
-				if (!EnumHasAllFlags(DependencyProperties, RequiredProperties))
+			EnumerateMatchingDependencyFlags<FlagWidth>(
+				FlagBits, CategoryMask, ByteToProperties, ListIndex, SearchFlags,
+				[&InCallback, DependsNode, ListCategory](EDependencyProperty MatchingDependencyProperties, bool bDuplicate)
 				{
-					continue;
-				}
-				if (EnumHasAnyFlags(DependencyProperties, ExcludedProperties))
-				{
-					continue;
-				}
-				bool bPassesRequiredUnions = true;
-				for (EDependencyProperty RequiredUnion : SearchFlags.RequiredUnions)
-				{
-					EDependencyProperty RequiredUnionProperty = RequiredUnion & CategoryMask;
-					if (RequiredUnionProperty != EDependencyProperty::None &&
-						!EnumHasAnyFlags(DependencyProperties, RequiredUnionProperty))
-					{
-						bPassesRequiredUnions = false;
-						break;
-					}
-				}
-				if (!bPassesRequiredUnions)
-				{
-					continue;
-				}
-
-				InCallback(DependsNode, ListCategory, DependencyProperties, bDuplicate);
-				bDuplicate = true;
-			}
+					InCallback(DependsNode, ListCategory, MatchingDependencyProperties, bDuplicate);
+				});
 		}
 	}
 }
 
-template <uint32 FlagWidth>
-void IterateDependencyList(const FDependsNode::FIterateDependenciesCallback& InCallback,
+/**
+ * Helper function for IterateOverDependencies, ContainsDependency, and others that need to find a given dependency in
+ * one of an FDependsNode's list of dependencies, while filtering by the list of DependencyProperties associated with
+ * each dependency.
+ * This function is given all of the data for the list and how to interpret it, and a requested SearchNode and
+ * SearchFlags.
+ * The function looks up the SearchNode in the list of dependencies, and iterates over the set of DependencyProperty flag
+ * groups for each dependency, and calls the callback with each flag group on the dependency that matches the requested
+ * SearchFlags.
+ */
+template <uint32 FlagWidth, typename CallbackType>
+void IterateDependencyList(CallbackType&& InCallback,
 	const FDependsNode* SearchNode,
 	UE::AssetRegistry::EDependencyCategory SearchCategory,
 	const UE::AssetRegistry::FDependencyQuery& SearchFlags,
@@ -123,42 +181,13 @@ void IterateDependencyList(const FDependsNode::FIterateDependenciesCallback& InC
 		}
 		else
 		{
-			EDependencyProperty RequiredProperties = SearchFlags.Required & CategoryMask;
-			EDependencyProperty ExcludedProperties = SearchFlags.Excluded & CategoryMask;
-			typedef TPropertyCombinationSet<FlagWidth> FCombinationSet;
-			constexpr uint32 FlagSetWidth = FCombinationSet::StorageBitCount;
 			FDependsNode* DependsNode = Dependencies[ListIndex];
-			FCombinationSet DependsNodeFlagsSet(*FlagBits, ListIndex * FlagSetWidth);
-			bool bDuplicate = false;
-			for (uint32 DependencyFlagBits : DependsNodeFlagsSet)
-			{
-				EDependencyProperty DependencyProperties = ByteToProperties(static_cast<uint8>(DependencyFlagBits));
-				if (!EnumHasAllFlags(DependencyProperties, RequiredProperties))
+			EnumerateMatchingDependencyFlags<FlagWidth>(
+				FlagBits, CategoryMask, ByteToProperties, ListIndex, SearchFlags,
+				[&InCallback, DependsNode, ListCategory](EDependencyProperty MatchingDependencyProperties, bool bDuplicate)
 				{
-					continue;
-				}
-				if (EnumHasAnyFlags(DependencyProperties, ExcludedProperties))
-				{
-					continue;
-				}
-				bool bPassesRequiredUnions = true;
-				for (EDependencyProperty RequiredUnion : SearchFlags.RequiredUnions)
-				{
-					EDependencyProperty RequiredUnionProperty = RequiredUnion & CategoryMask;
-					if (RequiredUnionProperty != EDependencyProperty::None &&
-						!EnumHasAnyFlags(DependencyProperties, RequiredUnionProperty))
-					{
-						bPassesRequiredUnions = false;
-						break;
-					}
-				}
-				if (!bPassesRequiredUnions)
-				{
-					continue;
-				}
-				InCallback(DependsNode, ListCategory, DependencyProperties, bDuplicate);
-				bDuplicate = true;
-			}
+					InCallback(DependsNode, ListCategory, MatchingDependencyProperties, bDuplicate);
+				});
 		}
 	};
 
@@ -632,31 +661,56 @@ void FDependsNode::RemoveLinks(const TUniqueFunction<bool(const FDependsNode*)>&
 }
 
 
-bool FDependsNode::ContainsDependency(FDependsNode* InDependency,
-	UE::AssetRegistry::EDependencyCategory Category) const
+bool FDependsNode::ContainsDependency(const FDependsNode* InDependency,
+	UE::AssetRegistry::EDependencyCategory Category, const UE::AssetRegistry::FDependencyQuery& Flags) const
 {
 	using namespace UE::AssetRegistry;
-	auto ListContains = [InDependency](const TArray<FDependsNode*>& List, bool IsSorted)
-	{
-		return (IsSorted ? Algo::BinarySearch(List, InDependency) : List.Find(InDependency)) != INDEX_NONE;
-	};
+
+	bool bExists = false;
 	if (!!(Category & EDependencyCategory::Package))
 	{
-		if (ListContains(PackageDependencies, PackageIsSorted))
+		IterateDependencyList<PackageFlagWidth>([&bExists]
+		(const FDependsNode* DependsNode, EDependencyCategory MatchingCategory,
+			EDependencyProperty MatchingDependencyProperties, bool bDuplicate)
+			{
+				bExists = true;
+			},
+			InDependency, Category, Flags, EDependencyCategory::Package,
+			EDependencyProperty::PackageMask, PackageDependencies, &PackageFlags,
+			ByteToPackageProperties, PackageIsSorted);
+		if (bExists)
 		{
 			return true;
 		}
 	}
 	if (!!(Category & EDependencyCategory::SearchableName))
 	{
-		if (ListContains(NameDependencies, SearchableNameIsSorted))
+		IterateDependencyList<SearchableNameFlagWidth>([&bExists]
+		(const FDependsNode* DependsNode, EDependencyCategory MatchingCategory,
+			EDependencyProperty MatchingDependencyProperties, bool bDuplicate)
+			{
+				bExists = true;
+			},
+			InDependency, Category, Flags, EDependencyCategory::SearchableName,
+			EDependencyProperty::SearchableNameMask, NameDependencies, nullptr,
+			nullptr, SearchableNameIsSorted);
+		if (bExists)
 		{
 			return true;
 		}
 	}
 	if (!!(Category & EDependencyCategory::Manage))
 	{
-		if (ListContains(ManageDependencies, ManageIsSorted))
+		IterateDependencyList<ManageFlagWidth>([&bExists]
+		(const FDependsNode* DependsNode, EDependencyCategory MatchingCategory,
+			EDependencyProperty MatchingDependencyProperties, bool bDuplicate)
+			{
+				bExists = true;
+			},
+			InDependency, Category, Flags, EDependencyCategory::Manage,
+			EDependencyProperty::ManageMask, ManageDependencies, &ManageFlags,
+			ByteToManageProperties, ManageIsSorted);
+		if (bExists)
 		{
 			return true;
 		}
@@ -666,17 +720,19 @@ bool FDependsNode::ContainsDependency(FDependsNode* InDependency,
 
 void FDependsNode::PrintDependenciesRecursive(const FString& Indent, TSet<const FDependsNode*>& VisitedNodes) const
 {
-	if ( this == NULL )
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	if (!IsThisNotNull(this, "FDependsNode::PrintDependenciesRecursive"))
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{
 		UE_LOG(LogAssetRegistry, Log, TEXT("%sNULL"), *Indent);
 	}
 	else if ( VisitedNodes.Contains(this) )
 	{
-		UE_LOG(LogAssetRegistry, Log, TEXT("%s[CircularReferenceTo]%s"), *Indent, *Identifier.ToString());
+		UE_LOG(LogAssetRegistry, Log, TEXT("%s[CircularReferenceTo]%s"), *Indent, *GetIdentifier().ToString());
 	}
 	else
 	{
-		UE_LOG(LogAssetRegistry, Log, TEXT("%s%s"), *Indent, *Identifier.ToString());
+		UE_LOG(LogAssetRegistry, Log, TEXT("%s%s"), *Indent, *GetIdentifier().ToString());
 		VisitedNodes.Add(this);
 
 		IterateOverDependencies([&Indent, &VisitedNodes](FDependsNode* InDependency,
@@ -694,17 +750,19 @@ void FDependsNode::PrintDependenciesRecursive(const FString& Indent, TSet<const 
 
 void FDependsNode::PrintReferencersRecursive(const FString& Indent, TSet<const FDependsNode*>& VisitedNodes) const
 {
-	if ( this == NULL )
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	if (!IsThisNotNull(this, "FDependsNode::PrintReferencersRecursive"))
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{
 		UE_LOG(LogAssetRegistry, Log, TEXT("%sNULL"), *Indent);
 	}
 	else if ( VisitedNodes.Contains(this) )
 	{
-		UE_LOG(LogAssetRegistry, Log, TEXT("%s[CircularReferenceTo]%s"), *Indent, *Identifier.ToString());
+		UE_LOG(LogAssetRegistry, Log, TEXT("%s[CircularReferenceTo]%s"), *Indent, *GetIdentifier().ToString());
 	}
 	else
 	{
-		UE_LOG(LogAssetRegistry, Log, TEXT("%s%s"), *Indent, *Identifier.ToString());
+		UE_LOG(LogAssetRegistry, Log, TEXT("%s%s"), *Indent, *GetIdentifier().ToString());
 		VisitedNodes.Add(this);
 
 		for (FDependsNode* Node : Referencers)
@@ -789,6 +847,7 @@ void FDependsNode::SerializeLoad(FArchive& Ar,
 	FLoadScratch& Scratch)
 {
 	Ar << Identifier;
+	SetIdentifier(Identifier);
 
 	auto ReadDependencies = [&Ar, &GetNodeFromSerializeIndex, &Scratch](TArray<FDependsNode*>& OutDependencies,
 		TBitArray<>* OutFlagBits,
@@ -873,6 +932,7 @@ void FDependsNode::SerializeLoad_BeforeFlags(FArchive& Ar,
 	uint32 SoftManageBits)
 {
 	Ar << Identifier;
+	SetIdentifier(Identifier);
 
 	int32 NumHard, NumSoft, NumName, NumSoftManage, NumHardManage, NumReferencers;
 	Ar << NumHard;

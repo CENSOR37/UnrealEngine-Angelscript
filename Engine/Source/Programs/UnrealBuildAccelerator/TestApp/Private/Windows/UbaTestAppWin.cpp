@@ -1,5 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+#define WINDOWS_LEAN_AND_MEAN
 #include <Windows.h>
 #include <wchar.h> 
 #include <stdarg.h>
@@ -236,6 +237,12 @@ int wmain(int argc, wchar_t* argv[])
 		}
 
 		return 0;
+	}
+	else if (wcsncmp(argv[1], L"-GetFileAttributes=", 6) == 0)
+	{
+		const wchar_t* str = argv[1] + 19;
+		DWORD attr = GetFileAttributesW(str);
+		return attr == INVALID_FILE_ATTRIBUTES ? 255 : attr;
 	}
 	else if (wcsncmp(argv[1], L"-stdout=", 8) == 0)
 	{

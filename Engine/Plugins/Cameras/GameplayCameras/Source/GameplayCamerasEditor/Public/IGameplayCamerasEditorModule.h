@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "Core/CameraBuildLog.h"
+#include "Build/CameraBuildLog.h"
 #include "CoreTypes.h"
 #include "Delegates/Delegate.h"
 #include "Modules/ModuleInterface.h"
@@ -15,6 +15,8 @@ class UCameraRigAsset;
 class UCameraRigAssetEditor;
 class UCameraRigProxyAsset;
 class UCameraRigProxyAssetEditor;
+class UCameraShakeAsset;
+class UCameraShakeAssetEditor;
 class UCameraVariableCollection;
 class UCameraVariableCollectionEditor;
 
@@ -23,7 +25,6 @@ namespace UE::Cameras
 
 class FCameraBuildLog;
 class FCameraDirectorAssetEditorMode;
-struct FCameraRigPickerConfig;
 struct FCameraVariablePickerConfig;
 
 struct FCameraDebugCategoryInfo
@@ -37,8 +38,6 @@ struct FCameraDebugCategoryInfo
 }  // namespace UE::Cameras
 
 DECLARE_DELEGATE_RetVal_OneParam(TSharedPtr<UE::Cameras::FCameraDirectorAssetEditorMode>, FOnCreateCameraDirectorAssetEditorMode, UCameraAsset*);
-DECLARE_DELEGATE_TwoParams(FOnBuildCameraAsset, UCameraAsset*, UE::Cameras::FCameraBuildLog&);
-DECLARE_DELEGATE_TwoParams(FOnBuildCameraRigAsset, UCameraRigAsset*, UE::Cameras::FCameraBuildLog&);
 DECLARE_DELEGATE_RetVal_OneParam(TSharedRef<SWidget>, FOnCreateDebugCategoryPanel, const FString&);
 
 /**
@@ -57,7 +56,6 @@ public:
 
 public:
 
-	using FCameraRigPickerConfig = UE::Cameras::FCameraRigPickerConfig;
 	using FCameraVariablePickerConfig = UE::Cameras::FCameraVariablePickerConfig;
 
 	/** Creates an editor for the given camera asset */
@@ -69,11 +67,11 @@ public:
 	/** Creates an editor for the given camera rig proxy asset */
 	virtual UCameraRigProxyAssetEditor* CreateCameraRigProxyEditor(const EToolkitMode::Type Mode, const TSharedPtr<IToolkitHost>& InitToolkitHost, UCameraRigProxyAsset* CameraRigProxy) = 0;
 
+	/** Creates an editor for the given camera shake asset */
+	virtual UCameraShakeAssetEditor* CreateCameraShakeEditor(const EToolkitMode::Type Mode, const TSharedPtr<IToolkitHost>& InitToolkitHost, UCameraShakeAsset* CameraShake) = 0;
+
 	/** Creates an editor for the given variable collection */
 	virtual UCameraVariableCollectionEditor* CreateCameraVariableCollectionEditor(const EToolkitMode::Type Mode, const TSharedPtr<IToolkitHost>& InitToolkitHost, UCameraVariableCollection* VariableCollection) = 0;
-
-	/** Creates a new camera rig asset picker widget */
-	virtual TSharedRef<SWidget> CreateCameraRigPicker(const FCameraRigPickerConfig& InPickerConfig) = 0;
 
 	/** Creates a new camera varable asset picker widget */
 	virtual TSharedRef<SWidget> CreateCameraVariablePicker(const FCameraVariablePickerConfig& InPickerConfig) = 0;
@@ -86,20 +84,6 @@ public:
 	virtual TArrayView<const FOnCreateCameraDirectorAssetEditorMode> GetCameraDirectorEditorCreators() const = 0;
 	/** Unregisters a camera director editor creator. */
 	virtual void UnregisterCameraDirectorEditor(FDelegateHandle InHandle) = 0;
-
-	/** Registers a custom camera asset builder. */
-	virtual FDelegateHandle RegisterCameraAssetBuilder(FOnBuildCameraAsset InOnBuildCameraAsset) = 0;
-	/** Gets the registered custom camera asset builders. */
-	virtual TArrayView<const FOnBuildCameraAsset> GetCameraAssetBuilders() const = 0;
-	/** Unregisters a custom camera asset builder. */
-	virtual void UnregisterCameraAssetBuilder(FDelegateHandle InHandle) = 0;
-
-	/** Registers a custom camera rig builder. */
-	virtual FDelegateHandle RegisterCameraRigAssetBuilder(FOnBuildCameraRigAsset InOnBuildCameraRigAsset) = 0;
-	/** Gets the registered custom camera rig builders. */
-	virtual TArrayView<const FOnBuildCameraRigAsset> GetCameraRigAssetBuilders() const = 0;
-	/** Unregisters a custom camera rig builder. */
-	virtual void UnregisterCameraRigAssetBuilder(FDelegateHandle InHandle) = 0;
 
 public:
 

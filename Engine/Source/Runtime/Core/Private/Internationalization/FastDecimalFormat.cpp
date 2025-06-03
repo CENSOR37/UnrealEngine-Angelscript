@@ -27,6 +27,12 @@ static FAutoConsoleVariableRef CVarFastDecimalFormatLargeFloatSupport(
 	bFastDecimalFormatLargeFloatSupport,
 	TEXT("True implies we perform additional processing for floating point types over 9223372036854775807 to prevent clipping to this value."));
 
+static int32 bFastDecimalFormatCanIndicateIfNearlyInteger = 1;
+static FAutoConsoleVariableRef CVarIndicateIfNearlyInteger(
+	TEXT("Core.bFastDecimalFormatCanIndicateIfNearlyInteger"),
+	bFastDecimalFormatCanIndicateIfNearlyInteger,
+	TEXT("True implies we will indicate nearly integer values with '...' - such as 1e-16 which would normally be displayed as 0."));
+
 static const uint64 Pow10Table[] = {
 	1,						// 10^0
 	10,						// 10^1
@@ -59,32 +65,16 @@ enum class EDecimalNumberSigningStringsFlags : uint8
 };
 ENUM_CLASS_FLAGS(EDecimalNumberSigningStringsFlags);
 
-struct FDecimalNumberSigningStrings
+class FDecimalNumberSigningStrings
 {
 public:
-	FDecimalNumberSigningStrings()
-	{
-	}
-
 	FDecimalNumberSigningStrings(const FDecimalNumberFormattingRules& InFormattingRules, const EDecimalNumberSigningStringsFlags InFlags)
 	{
 		// Resolve out the default cases
-		if (InFormattingRules.NegativePrefixString.Len() > 0)
-		{
-			NegativePrefixStringPtr = &InFormattingRules.NegativePrefixString;
-		}
-		if (InFormattingRules.NegativeSuffixString.Len() > 0)
-		{
-			NegativeSuffixStringPtr = &InFormattingRules.NegativeSuffixString;
-		}
-		if (InFormattingRules.PositivePrefixString.Len() > 0)
-		{
-			PositivePrefixStringPtr = &InFormattingRules.PositivePrefixString;
-		}
-		if (InFormattingRules.PositiveSuffixString.Len() > 0)
-		{
-			PositiveSuffixStringPtr = &InFormattingRules.PositiveSuffixString;
-		}
+		NegativePrefixStringPtr = &InFormattingRules.NegativePrefixString;
+		NegativeSuffixStringPtr = &InFormattingRules.NegativeSuffixString;
+		PositivePrefixStringPtr = &InFormattingRules.PositivePrefixString;
+		PositiveSuffixStringPtr = &InFormattingRules.PositiveSuffixString;
 
 		// If we should always sign this number we can use the negative signing strings to synthesize a positive version
 		if (EnumHasAnyFlags(InFlags, EDecimalNumberSigningStringsFlags::AlwaysSign))
@@ -117,74 +107,50 @@ public:
 			GeneratedPositivePrefixString = GetPositivePrefixString().Replace(*InFormattingRules.PlusString,  TEXT("+"), ESearchCase::CaseSensitive);
 			GeneratedPositiveSuffixString = GetPositiveSuffixString().Replace(*InFormattingRules.PlusString,  TEXT("+"), ESearchCase::CaseSensitive);
 
-			if (InFormattingRules.NegativePrefixString.Len() > 0)
+			if (!InFormattingRules.NegativePrefixString.IsEmpty())
 			{
 				NegativePrefixStringPtr = &GeneratedNegativePrefixString;
 			}
-			if (InFormattingRules.NegativeSuffixString.Len() > 0)
+			if (!InFormattingRules.NegativeSuffixString.IsEmpty())
 			{
 				NegativeSuffixStringPtr = &GeneratedNegativeSuffixString;
 			}
-			if (InFormattingRules.PositivePrefixString.Len() > 0)
+			if (!InFormattingRules.PositivePrefixString.IsEmpty())
 			{
 				PositivePrefixStringPtr = &GeneratedPositivePrefixString;
 			}
-			if (InFormattingRules.PositiveSuffixString.Len() > 0)
+			if (!InFormattingRules.PositiveSuffixString.IsEmpty())
 			{
 				PositiveSuffixStringPtr = &GeneratedPositiveSuffixString;
 			}
 		}
 	}
 
-	bool HasNegativePrefixString() const
-	{
-		return NegativePrefixStringPtr && NegativePrefixStringPtr->Len() > 0;
-	}
-
 	const FString& GetNegativePrefixString() const
 	{
-		static const FString EmptyStr = FString();
-		return NegativePrefixStringPtr ? *NegativePrefixStringPtr : EmptyStr;
-	}
-
-	bool HasNegativeSuffixString() const
-	{
-		return NegativeSuffixStringPtr && NegativeSuffixStringPtr->Len() > 0;
+		return *NegativePrefixStringPtr;
 	}
 
 	const FString& GetNegativeSuffixString() const
 	{
-		static const FString EmptyStr = FString();
-		return NegativeSuffixStringPtr ? *NegativeSuffixStringPtr : EmptyStr;
-	}
-
-	bool HasPositivePrefixString() const
-	{
-		return PositivePrefixStringPtr && PositivePrefixStringPtr->Len() > 0;
+		return *NegativeSuffixStringPtr;
 	}
 
 	const FString& GetPositivePrefixString() const
 	{
-		static const FString EmptyStr = FString();
-		return PositivePrefixStringPtr ? *PositivePrefixStringPtr : EmptyStr;
-	}
-
-	bool HasPositiveSuffixString() const
-	{
-		return PositiveSuffixStringPtr && PositiveSuffixStringPtr->Len() > 0;
+		return *PositivePrefixStringPtr;
 	}
 
 	const FString& GetPositiveSuffixString() const
 	{
-		static const FString EmptyStr = FString();
-		return PositiveSuffixStringPtr ? *PositiveSuffixStringPtr : EmptyStr;
+		return *PositiveSuffixStringPtr;
 	}
 
 private:
-	const FString* NegativePrefixStringPtr = nullptr;
-	const FString* NegativeSuffixStringPtr = nullptr;
-	const FString* PositivePrefixStringPtr = nullptr;
-	const FString* PositiveSuffixStringPtr = nullptr;
+	const FString* NegativePrefixStringPtr;
+	const FString* NegativeSuffixStringPtr;
+	const FString* PositivePrefixStringPtr;
+	const FString* PositiveSuffixStringPtr;
 
 	FString GeneratedNegativePrefixString;
 	FString GeneratedNegativeSuffixString;
@@ -529,7 +495,7 @@ FString CultureInvariantDecimalToString(const double InVal, const TCHAR*& InBuff
 	OutStr.InsertAt(0, FinalPrefixStr);
 	OutStr += FinalSuffixStr;
 	
-	return OutStr.ToString();
+	return FString(OutStr);
 }
 
 void FractionalToString(const double InVal, const FDecimalNumberFormattingRules& InFormattingRules, FNumberFormattingOptions InFormattingOptions, FString& OutString)
@@ -547,6 +513,12 @@ void FractionalToString(const double InVal, const FDecimalNumberFormattingRules&
 	double IntegralPart = 0.0;
 	double FractionalPart = 0.0;
 	FractionalToString_SplitAndRoundNumber(bIsNegative, InVal, InFormattingOptions.MaximumFractionalDigits, InFormattingOptions.RoundingMode, IntegralPart, FractionalPart);
+
+	// Capture if nearly integer so we can warn users about denorms / near zero values being displayed as zero (Ex: 1e-16)
+	const bool bNearlyInteger = bFastDecimalFormatCanIndicateIfNearlyInteger 
+		&& InFormattingOptions.IndicateNearlyInteger 
+		&& FMath::IsNearlyEqual(IntegralPart, InVal) 
+		&& IntegralPart != InVal;
 
 	if (bIsNegative)
 	{
@@ -612,6 +584,15 @@ void FractionalToString(const double InVal, const FDecimalNumberFormattingRules&
 		{
 			FractionalPartBuffer[FractionalPartLen++] = InFormattingRules.DigitCharacters[0];
 		}
+		FractionalPartBuffer[FractionalPartLen] = TCHAR('\0');
+	}
+
+	// Append an '...' if the value is nearly an integer
+	if (bNearlyInteger && FractionalPartLen + 3 < UE_ARRAY_COUNT(FractionalPartBuffer))
+	{
+		FractionalPartBuffer[FractionalPartLen++] = '.';
+		FractionalPartBuffer[FractionalPartLen++] = '.';
+		FractionalPartBuffer[FractionalPartLen++] = '.';
 		FractionalPartBuffer[FractionalPartLen] = TCHAR('\0');
 	}
 

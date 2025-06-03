@@ -399,9 +399,9 @@ FText UNiagaraStackRendererItem::GetInheritanceMessage() const
 	return LOCTEXT("RendererItemInheritanceMessage", "This renderer is inherited from a parent emitter.  Inherited\nrenderers can only be deleted while editing the parent emitter.");
 }
 
-FNiagaraHierarchyIdentity UNiagaraStackRendererItem::DetermineSummaryIdentity() const
+FHierarchyElementIdentity UNiagaraStackRendererItem::DetermineSummaryIdentity() const
 {
-	FNiagaraHierarchyIdentity Identity;
+	FHierarchyElementIdentity Identity;
 	Identity.Guids.Add(GetRendererProperties()->GetMergeId());
 	return Identity;
 }
@@ -681,6 +681,39 @@ void UNiagaraStackRendererItem::RendererChanged()
 		{
 			GetSystemViewModel()->GetEmitterHandleViewModelForEmitter(GetEmitterViewModel()->GetEmitter()).Get()->GetEmitterStackViewModel()->RequestValidationUpdate();
 		}
+	}
+}
+
+bool UNiagaraStackRendererItem::SupportsDebugDraw() const
+{
+	UNiagaraRendererProperties* Renderer = RendererProperties.Get();
+	return Renderer ? Renderer->SupportsDebugDraw() : false;
+}
+
+TOptional<FText> UNiagaraStackRendererItem::GetDebugDrawTooltip() const
+{
+	UNiagaraRendererProperties* Renderer = RendererProperties.Get();
+	return Renderer ? Renderer->GetDebugDrawTooltip() : TOptional<FText>();
+}
+
+bool UNiagaraStackRendererItem::IsDebugDrawEnabled() const
+{
+	UNiagaraRendererProperties* Renderer = RendererProperties.Get();
+	return Renderer ? Renderer->IsDebugDrawEnabled() : false;
+}
+
+void UNiagaraStackRendererItem::SetDebugDrawEnabled(bool bInEnabled)
+{
+	if (UNiagaraRendererProperties* Renderer = RendererProperties.Get())
+	{
+		FScopedTransaction ScopedTransaction(LOCTEXT("SetRendererDebugDrawEnabledState", "Set renderer debug draw enabled state."));
+		Renderer->Modify();
+		Renderer->SetDebugDrawEnabled(bInEnabled);
+
+		TArray<UObject*> ChangedObjects;
+		ChangedObjects.Add(Renderer);
+		OnDataObjectModified().Broadcast(ChangedObjects, ENiagaraDataObjectChange::Changed);
+		RefreshChildren();
 	}
 }
 

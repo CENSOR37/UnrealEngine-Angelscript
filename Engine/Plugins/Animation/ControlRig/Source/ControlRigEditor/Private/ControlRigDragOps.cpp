@@ -7,7 +7,7 @@
 /// FRigElementHierarchyDragDropOp
 ///////////////////////////////////////////////////////////
 
-TSharedRef<FRigElementHierarchyDragDropOp> FRigElementHierarchyDragDropOp::New(const TArray<FRigElementKey>& InElements)
+TSharedRef<FRigElementHierarchyDragDropOp> FRigElementHierarchyDragDropOp::New(const TArray<FRigHierarchyKey>& InElements)
 {
 	TSharedRef<FRigElementHierarchyDragDropOp> Operation = MakeShared<FRigElementHierarchyDragDropOp>();
 	Operation->Elements = InElements;
@@ -30,9 +30,9 @@ TSharedPtr<SWidget> FRigElementHierarchyDragDropOp::GetDefaultDecorator() const
 FString FRigElementHierarchyDragDropOp::GetJoinedElementNames() const
 {
 	TArray<FString> ElementNameStrings;
-	for (const FRigElementKey& Element: Elements)
+	for (const FRigHierarchyKey& Element: Elements)
 	{
-		ElementNameStrings.Add(Element.Name.ToString());
+		ElementNameStrings.Add(Element.GetName());
 	}
 	return FString::Join(ElementNameStrings, TEXT(","));
 }
@@ -41,7 +41,10 @@ bool FRigElementHierarchyDragDropOp::IsDraggingSingleConnector() const
 {
 	if(Elements.Num() == 1)
 	{
-		return Elements[0].Type == ERigElementType::Connector;
+		if(Elements[0].IsElement())
+		{
+			return Elements[0].GetElement().Type == ERigElementType::Connector;
+		}
 	}
 	return false;
 }
@@ -50,7 +53,10 @@ bool FRigElementHierarchyDragDropOp::IsDraggingSingleSocket() const
 {
 	if(Elements.Num() == 1)
 	{
-		return Elements[0].Type == ERigElementType::Socket;
+		if(Elements[0].IsElement())
+		{
+			return Elements[0].GetElement().Type == ERigElementType::Socket;
+		}
 	}
 	return false;
 }
@@ -83,10 +89,10 @@ TSharedPtr<SWidget> FRigHierarchyTagDragDropOp::GetDefaultDecorator() const
 /// FModularRigModuleDragDropOp
 ///////////////////////////////////////////////////////////
 
-TSharedRef<FModularRigModuleDragDropOp> FModularRigModuleDragDropOp::New(const TArray<FString>& InElements)
+TSharedRef<FModularRigModuleDragDropOp> FModularRigModuleDragDropOp::New(const TArray<FName>& InModuleNames)
 {
 	TSharedRef<FModularRigModuleDragDropOp> Operation = MakeShared<FModularRigModuleDragDropOp>();
-	Operation->Elements = InElements;
+	Operation->ModuleNames = InModuleNames;
 	Operation->Construct();
 	return Operation;
 }
@@ -98,17 +104,17 @@ TSharedPtr<SWidget> FModularRigModuleDragDropOp::GetDefaultDecorator() const
 		.BorderImage(FAppStyle::GetBrush("Menu.Background"))
 		[
 			SNew(STextBlock)
-			.Text(FText::FromString(GetJoinedElementNames()))
+			.Text(FText::FromString(GetJoinedModuleNames()))
 			//.Font(FAppStyle::Get().GetFontStyle("FontAwesome.10"))
 		];
 }
 
-FString FModularRigModuleDragDropOp::GetJoinedElementNames() const
+FString FModularRigModuleDragDropOp::GetJoinedModuleNames() const
 {
 	TArray<FString> ElementNameStrings;
-	for (const FString& Element: Elements)
+	for (const FName& ModuleName: ModuleNames)
 	{
-		ElementNameStrings.Add(Element);
+		ElementNameStrings.Add(ModuleName.ToString());
 	}
 	return FString::Join(ElementNameStrings, TEXT(","));
 }

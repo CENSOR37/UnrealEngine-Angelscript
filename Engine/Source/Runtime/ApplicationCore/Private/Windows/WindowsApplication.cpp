@@ -20,6 +20,8 @@
 #include "Null/NullPlatformApplicationMisc.h"
 #include "Stats/Stats.h"
 #include "HAL/IConsoleManager.h"
+#include "Tasks/Task.h"
+#include "Tasks/Pipe.h"
 
 #if WITH_EDITOR
 #include "Modules/ModuleManager.h"
@@ -42,6 +44,7 @@ THIRD_PARTY_INCLUDES_START
 #include <cfgmgr32.h>
 #include <windowsx.h>
 #include <VersionHelpers.h>
+#include "winuser.h"
 THIRD_PARTY_INCLUDES_END
 
 // Platform code uses IsMaximized which is defined to IsZoomed by windowsx.h
@@ -64,6 +67,746 @@ FAutoConsoleVariableRef	CVarPreventDuplicateMouseEventsForTouch(
 	TEXT("Hack to get around multiple mouse events being triggered for touch events on Windows 7 and lower.  Enabling this will prevent pen tablets from working on windows 7 since until we switch to the windows 8 sdk (and can use WM_POINTER* events) we cannot detect the difference")
 );
 
+namespace UE::WindowsApplication::TouchpadSensitivity
+{
+	DECLARE_LOG_CATEGORY_EXTERN(LogWindowsTouchpad, Display, VeryVerbose);
+	DEFINE_LOG_CATEGORY(LogWindowsTouchpad);
+
+	static bool bForceMaxTouchpadSensitivity = false;
+	FAutoConsoleVariableRef	CVarForceMaxTouchpadSensitivity(
+		TEXT("WindowsApplication.ForceMaxTouchpadSensitivity"),
+		bForceMaxTouchpadSensitivity,
+		TEXT("Force Touchpad sensitivity to maximum in game when the app is active (aka has focus)."
+			" The sensitivity setting can reject touchpad touches while typing on the theory that they are accidental, but that is not a good assumption for games."
+			" The setting defaults to 'Medium'. The 'Most sensitive' setting does not reject any touches, so that is what we want.."
+			" On Windows10 22H2 we force the global system setting to 'Most Sensitive', but do not write that to the registry persistently."
+			" We will set it back when the app loses focus and on exit, but it may not happen in the case of a crash leaving the setting altered until a reboot."
+			" On Window11 24H2 (excepting very early installs of 24H2) a new api SetMaxTouchpadSensitivity exists and we use that."
+			" SetMaxTouchpadSensitivity changes the setting only for this app, so we do not need to handle clean-up."
+			" When the cvar is changed a CVarSinkHandler will attempt to apply or remove max sensitivity.")
+	);
+
+	static void CVarSinkHandler();
+	static FAutoConsoleVariableSink CVarSink(FConsoleCommandDelegate::CreateStatic(&CVarSinkHandler));
+
+	static bool bDisableForceMaxTouchpadSensitivity_SetTouchpadParameters = false;
+	FAutoConsoleVariableRef	CVarDisableForceMaxTouchpadSensitivity_SetTouchpadParameters(
+		TEXT("WindowsApplication.DisableForceMaxTouchpadSensitivity_SetTouchpadParameters"),
+		bDisableForceMaxTouchpadSensitivity_SetTouchpadParameters,
+		TEXT("Disable use of the legacy SetTouchpadParameters API for ForceMaxTouchpadSensitivity.")
+	);
+
+	static bool bDisableForceMaxTouchpadSensitivity_SetMaxTouchpadSensitivity = false;
+	FAutoConsoleVariableRef	CVarDisableForceMaxTouchpadSensitivity_SetMaxTouchpadSensitivity(
+		TEXT("WindowsApplication.DisableForceMaxTouchpadSensitivity_SetMaxTouchpadSensitivity"),
+		bDisableForceMaxTouchpadSensitivity_SetMaxTouchpadSensitivity,
+		TEXT("Disable use of the new SetMaxTouchpadSensitivity API for ForceMaxTouchpadSensitivity.")
+	);
+
+	static bool bWriteSavedTouchpadSensitivityToRegistry = false;
+	FAutoConsoleVariableRef	CVarWriteSavedTouchpadSensitivityToRegistry(
+		TEXT("WindowsApplication.WriteSavedTouchpadSensitivityToRegistry"),
+		bWriteSavedTouchpadSensitivityToRegistry,
+		TEXT("If true and we are using the SetTouchpadParameters API for ForceMaxTouchpadSensitivity the saved touchpad sensitivity value will be written to the registry so that we can attempt to restore it even if the application crashes.")
+
+	);
+
+	static bool bRestoreTouchpadSensitivityFromRegistry = false;
+	FAutoConsoleVariableRef	CVarRestoreTouchpadSensitivityFromRegistry(
+		TEXT("WindowsApplication.RestoreTouchpadSensitivityFromRegistry"),
+		bRestoreTouchpadSensitivityFromRegistry,
+		TEXT("If true and we are using the SetTouchpadParameters API for ForceMaxTouchpadSensitivity and we find that the system is currently set to MOST_SENSITIVE and there is saved sensitivity setting previously written to the registry behave as if that is the setting we need to restore.")
+	);
+
+	enum class EForceMaxTouchpadSensitivityMode
+	{
+		NotCached,
+		DoNothing,
+		SetTouchpadParameters,
+		SetMaxTouchpadSensitivity
+	};
+
+	static EForceMaxTouchpadSensitivityMode CachedForceMaxTouchpadSensitivityMode = EForceMaxTouchpadSensitivityMode::NotCached;
+
+	typedef BOOL (*SetMaxTouchpadSensitivityProc)(_In_ BOOL enable);
+	static SetMaxTouchpadSensitivityProc SetMaxTouchpadSensitivityProcCached = nullptr;
+
+	bool SetMaxTouchpadSensitivity(bool Enable)
+	{
+		check(SetMaxTouchpadSensitivityProcCached);
+		if (SetMaxTouchpadSensitivityProcCached)
+		{
+			return SetMaxTouchpadSensitivityProcCached(Enable);
+		}
+		return false;
+	}
+
+	bool TryCacheSetMaxTouchpadSensitivityProc()
+	{
+		if (void* User32Dll = GetModuleHandle(L"user32.dll"))
+		{
+			// We are using the very new SetMaxTouchpadSensitivity(BOOL) api function which was added to windows 11 24H2, but after its release.  So some early installs of 24H2 will be missing the function.
+			// It will also be added to some version of 23H2.
+			// We will need to check for existance and then check for function to be sure we can use the new API.
+			// Info from Microsoft:
+			//		The function was renamed to SetMaxTouchpadSensitivity(BOOL) in API review. You can check for its existence by probing user32.dll for export #2806
+			//		If the API is present but disabled (due to gradual rollout over months), calling the API will fail with an error of ERROR_INVALID_STATE.
+			// Notes:
+			//		We are looking the function up by export ordinal because it is possible that when the name is officially exposed the signature will be different, but the ordinal function
+			//		version would be maintained.
+			//SetMaxTouchpadSensitivityProcCached = static_cast<SetMaxTouchpadSensitivityProc>(FPlatformProcess::GetDllExport(User32Dll, TEXT("SetMaxTouchpadSensitivity"))); // For reference, see comment above.
+			if (SetMaxTouchpadSensitivityProcCached == nullptr)
+			{
+				// Calling GetProcAddress directly here because MAKEINTRESOURCEW (or MAKEINTRESOURCEA) gives us what is essentially an opaque handle that can be passed into certain winapi
+				// functions.  We can't use it as an array of characters and convert it to ANSI as FPlatformProcess::GetDllExport would do.
+				SetMaxTouchpadSensitivityProcCached = static_cast<SetMaxTouchpadSensitivityProc>((void*)::GetProcAddress((HMODULE)User32Dll, MAKEINTRESOURCEA(2806)));
+			}
+			if (SetMaxTouchpadSensitivityProcCached)
+			{
+				UE_LOG(LogWindowsTouchpad, Log, TEXT("TryCacheSetMaxTouchpadSensitivityProc calling SetMaxTouchpadSensitivityProcCached."));
+				BOOL bSuccess = SetMaxTouchpadSensitivityProcCached(false);
+				if (!bSuccess)
+				{
+					DWORD LastError = GetLastError();
+					if (LastError == ERROR_INVALID_STATE)
+					{
+						UE_LOG(LogWindowsTouchpad, Display, TEXT("TryCacheSetMaxTouchpadSensitivityProc: SetMaxTouchpadSensitivity failed with Code %d ERROR_INVALID_STATE, which means it is not available in this version of windows.  We will try to use the fallback path for touchpad sensitivity, if available."), LastError);
+					}
+					else
+					{
+						UE_LOG(LogWindowsTouchpad, Warning, TEXT("TryCacheSetMaxTouchpadSensitivityProc: SetMaxTouchpadSensitivity failed with Code %d, which is unexpected.  We will try to use the fallback path for touchpad sensitivity, if available."), LastError);
+					}
+
+					SetMaxTouchpadSensitivityProcCached = nullptr;
+					return false;
+				}
+				else
+				{
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
+
+	void CacheForceMaxTouchpadSensitivityMode()
+	{
+		// Do nothing if we already cached it.
+		if (CachedForceMaxTouchpadSensitivityMode != EForceMaxTouchpadSensitivityMode::NotCached)
+		{
+			return;
+		}
+
+		if (!bDisableForceMaxTouchpadSensitivity_SetMaxTouchpadSensitivity && FPlatformMisc::VerifyWindowsVersion(10, 0, 22631)) //WINDOWS 11 23H2+
+		{
+			// Windows 11 23H2 and early installs of 24H2 might be missing the new api, because it was added after the release
+			// so we also have to test that the function is actually available.
+			if (TryCacheSetMaxTouchpadSensitivityProc())
+			{
+				CachedForceMaxTouchpadSensitivityMode = EForceMaxTouchpadSensitivityMode::SetMaxTouchpadSensitivity;
+				UE_LOG(LogWindowsTouchpad, Display, TEXT("CacheForceMaxTouchpadSensitivityMode SetMaxTouchpadSensitivity"));
+				return;
+			}
+		}
+
+		if (!bDisableForceMaxTouchpadSensitivity_SetTouchpadParameters && FPlatformMisc::VerifyWindowsVersion(10, 0, 19045)) // WINDOWS 10 22H2+
+		{
+			CachedForceMaxTouchpadSensitivityMode = EForceMaxTouchpadSensitivityMode::SetTouchpadParameters;
+			UE_LOG(LogWindowsTouchpad, Display, TEXT("CacheForceMaxTouchpadSensitivityMode SetTouchpadParameters"));
+		}
+		else
+		{
+			CachedForceMaxTouchpadSensitivityMode = EForceMaxTouchpadSensitivityMode::DoNothing;
+			UE_LOG(LogWindowsTouchpad, Display, TEXT("CacheForceMaxTouchpadSensitivityMode DoNothing"));
+		}
+	}
+
+	EForceMaxTouchpadSensitivityMode GetForceMaxTouchpadSensitivityMode()
+	{
+		check(CachedForceMaxTouchpadSensitivityMode != EForceMaxTouchpadSensitivityMode::NotCached);
+
+		UE_LOG(LogWindowsTouchpad, VeryVerbose, TEXT("GetForceMaxTouchpadSensitivityMode %i"), CachedForceMaxTouchpadSensitivityMode);
+		return CachedForceMaxTouchpadSensitivityMode;
+	}
+
+	bool SupportsForceMaxTouchpadSensitivity()
+	{
+		CacheForceMaxTouchpadSensitivityMode();
+		EForceMaxTouchpadSensitivityMode Mode = GetForceMaxTouchpadSensitivityMode();
+		return Mode != EForceMaxTouchpadSensitivityMode::DoNothing;
+	}
+
+	// Define constants, enums, and structs so that we can use the SetTouchpadParameters api on versions of windows
+	// where it was not yet public.
+
+	// In Windows 10, version 22H2, and later versions, "version 0" of the TOUCHPAD_PARAMETERS
+	// settings structure can be used to query and update the user's touchpad settings.
+
+	// IMPORTANT: In some later versions, new settings were introduced to this structure. These
+	// settings are omitted from the below definition, since there is no way to distinguish when
+	// retrieving the settings whether they are supported by that OS version. To ensure that these
+	// settings are preserved when updating other settings, the structure  passed with
+	// SPI_SETTOUCHPADPARAMETERS should first be populated using SPI_GETTOUCHPADPARAMETERS, with the
+	// desired settings updates then applied to that structure.
+
+	// The following are from the 24H2 winuser.h public header.
+
+	const UINT SPI_GETTOUCHPADPARAMETERS = 0x00AE;
+	const UINT SPI_SETTOUCHPADPARAMETERS = 0x00AF;
+
+	typedef enum LEGACY_TOUCHPAD_FEATURES {
+		LEGACY_TOUCHPAD_FEATURE_NONE = 0x00000000,
+		LEGACY_TOUCHPAD_FEATURE_ENABLE_DISABLE = 0x00000001,
+		LEGACY_TOUCHPAD_FEATURE_REVERSE_SCROLL_DIRECTION = 0x00000004,
+	} LEGACY_TOUCHPAD_FEATURES;
+
+	typedef enum TOUCHPAD_SENSITIVITY_LEVEL {
+		TOUCHPAD_SENSITIVITY_LEVEL_MOST_SENSITIVE = 0x00000000,
+		TOUCHPAD_SENSITIVITY_LEVEL_HIGH_SENSITIVITY = 0x00000001,
+		TOUCHPAD_SENSITIVITY_LEVEL_MEDIUM_SENSITIVITY = 0x00000002,
+		TOUCHPAD_SENSITIVITY_LEVEL_LOW_SENSITIVITY = 0x00000003,
+		TOUCHPAD_SENSITIVITY_LEVEL_LEAST_SENSITIVE = 0x00000004,
+		TOUCHPAD_SENSITIVITY_LEVEL_NOT_SET = 0x0000000F, // Special value used to indicate no value has been set.
+	} TOUCHPAD_SENSITIVITY_LEVEL;
+	static_assert((int32)FWindowsApplication::EForceMaxTouchpadSensitivityRestorationValues::TOUCHPAD_SENSITIVITY_LEVEL_MOST_SENSITIVE == (int32)TOUCHPAD_SENSITIVITY_LEVEL::TOUCHPAD_SENSITIVITY_LEVEL_MOST_SENSITIVE);
+	static_assert((int32)FWindowsApplication::EForceMaxTouchpadSensitivityRestorationValues::TOUCHPAD_SENSITIVITY_LEVEL_LEAST_SENSITIVE == (int32)TOUCHPAD_SENSITIVITY_LEVEL::TOUCHPAD_SENSITIVITY_LEVEL_LEAST_SENSITIVE);
+
+	// This is the v0 structure for getting/setting touchpad settings prior to Win11 24H2.
+	typedef struct tagTOUCHPAD_PARAMETERS_V0 {
+		UINT versionNumber;
+		LEGACY_TOUCHPAD_FEATURES legacyTouchpadFeatures;
+		TOUCHPAD_SENSITIVITY_LEVEL sensitivityLevel;
+		BOOL touchpadEnabled : 1;
+		BOOL Reserved1 : 1;
+		BOOL Reserved2 : 1;
+		BOOL scrollDirectionReversed : 1;
+		BOOL legacyTouchpadPresent : 1;
+		BOOL Reserved3 : 1;
+		BOOL touchpadPresent : 1;
+		BOOL panEnabled : 1;
+		BOOL zoomEnabled : 1;
+		BOOL tapEnabled : 1;
+		BOOL twoFingerTapEnabled : 1;
+		BOOL Reserved4 : 21;
+		UINT cursorSpeed;
+		BOOL allowActiveWhenMousePresent : 1;
+		BOOL rightClickZoneEnabled : 1;
+		BOOL tapAndDragEnabled : 1;
+		BOOL touchpadActive : 1;
+		BOOL externalMousePresent : 1;
+		BOOL fourFingersSupported : 1;
+		BOOL mouseAccelSettingHonored : 1;
+		BOOL Reserved5 : 25;
+	} TOUCHPAD_PARAMETERS_V0, * PTOUCHPAD_PARAMETERS_V0;
+	static_assert(sizeof(TOUCHPAD_PARAMETERS_V0) == 0x18);
+
+	void GetRegistryStoreIdAndSection(FString& OutStoreId, FString& OutSectionName)
+	{
+		{
+			static FString ProjectName;
+			if (ProjectName.IsEmpty())
+			{
+				// First try to use the ProjectName field.
+				if (!GConfig->GetString(TEXT("/Script/EngineSettings.GeneralProjectSettings"), TEXT("ProjectName"), ProjectName, GGameIni))
+				{
+					// Fallback to FApp and then just the executable name.
+					// These are pretty likely to not work with a separate process crash recovery, but they may work if this executable ends up trying
+					// to restore the system setting after a crash or process kill.
+					ProjectName = FApp::HasProjectName() ? FApp::GetProjectName() : FPlatformProcess::ExecutableName();
+				}
+			}
+			OutSectionName = ProjectName;
+		}
+
+		{
+			static FString CompanyName;
+			if (CompanyName.IsEmpty())
+			{
+				// First try to use the CompanyDistinguishedName CN field.
+				if (GConfig->GetString(TEXT("/Script/EngineSettings.GeneralProjectSettings"), TEXT("CompanyDistinguishedName"), CompanyName, GGameIni))
+				{
+					const int32 CNIndex = CompanyName.Find(TEXT("CN="));
+					if (CNIndex != -1)
+					{
+						const int32 StartIndex = CNIndex + 3;
+						const int32 EndIndex = CompanyName.Find(TEXT(","), ESearchCase::IgnoreCase, ESearchDir::FromStart, StartIndex);
+						const int32 Count = EndIndex - StartIndex;
+						CompanyName.MidInline(StartIndex, Count);
+						CompanyName.TrimEndInline();
+					}
+				}
+
+				// Next try to use the CompanyName field.
+				if (CompanyName.IsEmpty() && !GConfig->GetString(TEXT("/Script/EngineSettings.GeneralProjectSettings"), TEXT("CompanyName"), CompanyName, GGameIni))
+				{
+					CompanyName = OutSectionName;
+				}
+
+				// Finally re-use the project name we found before.
+				if (CompanyName.IsEmpty())
+				{
+					CompanyName = OutSectionName;
+				}
+			}
+			OutStoreId = CompanyName;
+		}
+	}
+
+	void WriteSavedSensitivityToRegistry(TOUCHPAD_SENSITIVITY_LEVEL SavedSensitivity)
+	{
+		if (bWriteSavedTouchpadSensitivityToRegistry)
+		{
+			FString Value = FString::FromInt(SavedSensitivity);
+			FString StoreId;
+			FString SectionName;
+			GetRegistryStoreIdAndSection(StoreId, SectionName);
+			FPlatformMisc::SetStoredValue(
+				StoreId,
+				SectionName,
+				TEXT("SavedTouchpadSensitivitySetting"),
+				Value
+			);
+		}
+	}
+
+	void ReadSavedSensitivityFromRegistry(TOUCHPAD_SENSITIVITY_LEVEL& OutSavedSensitivity, bool& OutbSuccess)
+	{
+		if (bWriteSavedTouchpadSensitivityToRegistry)
+		{
+			FString OutValue;
+			FString StoreId;
+			FString SectionName;
+			GetRegistryStoreIdAndSection(StoreId, SectionName);
+			OutbSuccess = FPlatformMisc::GetStoredValue(
+				StoreId,
+				SectionName,
+				TEXT("SavedTouchpadSensitivitySetting"),
+				OutValue
+			);
+			int32 ReadValue = FCString::Atoi(*OutValue);
+			if (ReadValue < TOUCHPAD_SENSITIVITY_LEVEL_MOST_SENSITIVE || ReadValue > TOUCHPAD_SENSITIVITY_LEVEL_LEAST_SENSITIVE)
+			{
+				OutbSuccess = false;
+				return;
+			}
+			OutSavedSensitivity = static_cast<TOUCHPAD_SENSITIVITY_LEVEL>(ReadValue);
+		}
+	}
+
+	void ClearSavedSensitivityFromRegistry()
+	{
+		if (bWriteSavedTouchpadSensitivityToRegistry)
+		{
+			FString StoreId;
+			FString SectionName;
+			GetRegistryStoreIdAndSection(StoreId, SectionName);
+			FPlatformMisc::DeleteStoredValue(
+				StoreId,
+				SectionName,
+				TEXT("SavedTouchpadSensitivitySetting")
+			);
+		}
+	}
+
+	static std::atomic<TOUCHPAD_SENSITIVITY_LEVEL> ForceMaxTouchpadSensitivity_SavedSensitivity = TOUCHPAD_SENSITIVITY_LEVEL_NOT_SET;
+	static bool bRegistrySavedValueConsumed = false;
+
+	FWindowsApplication::EForceMaxTouchpadSensitivityRestorationValues GetForceMaxTouchpadSensitivityRestorationValue()
+	{
+		CacheForceMaxTouchpadSensitivityMode();
+
+		if (GetForceMaxTouchpadSensitivityMode() == EForceMaxTouchpadSensitivityMode::SetTouchpadParameters)
+		{
+			// If we have a cached value return that.
+			TOUCHPAD_SENSITIVITY_LEVEL LocalSavedSensitivity = ForceMaxTouchpadSensitivity_SavedSensitivity.load();
+			if (LocalSavedSensitivity != TOUCHPAD_SENSITIVITY_LEVEL_NOT_SET)
+			{
+				UE_LOG(LogWindowsTouchpad, Verbose, TEXT("GetForceMaxTouchpadSensitivityRestorationValue returning SavedSensitivity %i"), LocalSavedSensitivity);
+				return static_cast<FWindowsApplication::EForceMaxTouchpadSensitivityRestorationValues>(LocalSavedSensitivity);
+			}
+			else
+			{
+				// If no cached value return the current system setting.
+				// Get the user's touchpad settings.
+				TOUCHPAD_PARAMETERS_V0 params = {};
+				params.versionNumber = 0;
+				BOOL bSuccess = ::SystemParametersInfo(SPI_GETTOUCHPADPARAMETERS, sizeof(params), &params, 0 /*fWinIni*/);
+				if (!bSuccess)
+				{
+					UE_LOG(LogWindowsTouchpad, Warning, TEXT("GetForceMaxTouchpadSensitivityRestorationValue SystemParametersInfo SPI_GETTOUCHPADPARAMETERS failed"));
+					return FWindowsApplication::EForceMaxTouchpadSensitivityRestorationValues::SystemCallFailed;
+				}
+
+				if (params.sensitivityLevel == TOUCHPAD_SENSITIVITY_LEVEL_MOST_SENSITIVE)
+				{
+					UE_LOG(LogWindowsTouchpad, Verbose, TEXT("GetForceMaxTouchpadSensitivityRestorationValue returning RestorationNotNeeded because the system setting was already MostSensitive."));
+					return FWindowsApplication::EForceMaxTouchpadSensitivityRestorationValues::RestorationNotNeeded;
+				}
+				else
+				{
+					UE_LOG(LogWindowsTouchpad, Verbose, TEXT("GetPreExistingTouchpadSensitivity returning Current System Sensitivity %i"), params.sensitivityLevel);
+					return static_cast<FWindowsApplication::EForceMaxTouchpadSensitivityRestorationValues>(params.sensitivityLevel);
+				}
+			}
+		}
+		else
+		{
+			UE_LOG(LogWindowsTouchpad, Verbose, TEXT("GetForceMaxTouchpadSensitivityRestorationValue returning RestorationNotNeeded"));
+			return FWindowsApplication::EForceMaxTouchpadSensitivityRestorationValues::RestorationNotNeeded;
+		}
+	}
+
+	void OnWMSettingChangeSetTouchpadParameters()
+	{
+		// Note: we do not use GetForceMaxTouchpadSensitivityMode() here because in this case it is not an error if the mode has not yet been cached.
+		if (bForceMaxTouchpadSensitivity && CachedForceMaxTouchpadSensitivityMode == EForceMaxTouchpadSensitivityMode::SetTouchpadParameters)
+		{
+			// We got the windows message telling us that the touchpad settings have changed
+			// We don't know which settings have changed, but we can go ahead and use whatever the value is right now
+			// as our new restore value, and also ensure that our registry saved value matches.
+			// This relies on the fact that we never send the settings change message, so we are not talking to ourselves here.
+			UE_LOG(LogWindowsTouchpad, Verbose, TEXT("OnWMSettingChangeSetTouchpadParameters touchpad parameters have changed."));
+
+			// Get the user's touchpad settings.
+			TOUCHPAD_PARAMETERS_V0 params = {};
+			params.versionNumber = 0;
+			BOOL bSuccess = ::SystemParametersInfo(SPI_GETTOUCHPADPARAMETERS, sizeof(params), &params, 0);
+			if (!bSuccess)
+			{
+				UE_LOG(LogWindowsTouchpad, Warning, TEXT("OnWMSettingChangeSetTouchpadParameters SystemParametersInfo SPI_GETTOUCHPADPARAMETERS failed"));
+				return;
+			}
+
+			UE_LOG(LogWindowsTouchpad, Log, TEXT("OnWMSettingChangeSetTouchpadParameters changing saved senstivity to %i"), params.sensitivityLevel);
+			ForceMaxTouchpadSensitivity_SavedSensitivity.store(params.sensitivityLevel);
+			if (params.sensitivityLevel == TOUCHPAD_SENSITIVITY_LEVEL_MOST_SENSITIVE)
+			{
+				ClearSavedSensitivityFromRegistry();
+			}
+			else
+			{
+				WriteSavedSensitivityToRegistry(params.sensitivityLevel);
+			}
+		}
+	}
+
+	void ApplyForceMaxTouchpadSensitivity()
+	{
+		UE_LOG(LogWindowsTouchpad, Verbose, TEXT("ApplyForceMaxTouchpadSensitivity Starting."));
+		check(IsInGameThread());
+
+		switch (GetForceMaxTouchpadSensitivityMode())
+		{
+		case EForceMaxTouchpadSensitivityMode::NotCached:
+			UE_LOG(LogWindowsTouchpad, Warning, TEXT("ApplyForceMaxTouchpadSensitivity NotCached, this is a bug"));
+			check(false);
+			break;
+		case EForceMaxTouchpadSensitivityMode::DoNothing:
+			UE_LOG(LogWindowsTouchpad, Verbose, TEXT("ApplyForceMaxTouchpadSensitivity DoNothing"));
+			break;
+		case EForceMaxTouchpadSensitivityMode::SetTouchpadParameters:
+		{
+			// Note: we will get the params, change just the one, then write them back so that the reserved param block is preserved.
+			UE_LOG(LogWindowsTouchpad, Verbose, TEXT("ApplyForceMaxTouchpadSensitivity setting sensitivity to MOST_SENSITIVE"));
+
+			// Get the user's touchpad settings.
+			TOUCHPAD_PARAMETERS_V0 params = {};
+			params.versionNumber = 0;
+			BOOL bSuccess = ::SystemParametersInfo(SPI_GETTOUCHPADPARAMETERS, sizeof(params), &params, 0);
+			if (!bSuccess)
+			{
+				UE_LOG(LogWindowsTouchpad, Warning, TEXT("ApplyForceMaxTouchpadSensitivity SystemParametersInfo SPI_GETTOUCHPADPARAMETERS failed"));
+				return;
+			}
+
+			// If we previously exited without restoring (crashed, killed in debugger, etc) the sensitivity the system's current sensitivity will already be MOST, but we may
+			// have saved some other value into the registry so that we can restore it.
+			// We only want to read that registry value once per run of the app.
+			// So first we will mark that we did that, then we might apply it.
+			if (bRestoreTouchpadSensitivityFromRegistry && !bRegistrySavedValueConsumed)
+			{
+				// We only want to attempt to read the registry value once.
+				bRegistrySavedValueConsumed = true;
+
+				// Only if our current sensitivity is already MOST we suspect we might have crashed and want to use the registry value as our saved sensitivity.
+				if (params.sensitivityLevel == TOUCHPAD_SENSITIVITY_LEVEL_MOST_SENSITIVE)
+				{
+					TOUCHPAD_SENSITIVITY_LEVEL RegistrySensitivity = TOUCHPAD_SENSITIVITY_LEVEL_MOST_SENSITIVE;
+					bool bReadSuccess = false;
+					ReadSavedSensitivityFromRegistry(RegistrySensitivity, bReadSuccess);
+					if (bReadSuccess && RegistrySensitivity != TOUCHPAD_SENSITIVITY_LEVEL_MOST_SENSITIVE)
+					{
+						UE_LOG(LogWindowsTouchpad, Log, TEXT("ApplyForceMaxTouchpadSensitivity restoring saved sensitivity %i from registry, we are already in MostSensitive and do not need to change the setting now."), (int32)RegistrySensitivity);
+						ForceMaxTouchpadSensitivity_SavedSensitivity.store(RegistrySensitivity);
+						// The sensitivity setting is already MOST, so we are done now.
+						return;
+					}
+				}
+				else
+				{
+					// We are not already in MOST, so we can ignore the registry saved value and restore to the current value.
+					// We already marked the registry value consumed, so we can proceed as normal.
+				}
+			}
+
+			if (params.sensitivityLevel == TOUCHPAD_SENSITIVITY_LEVEL_MOST_SENSITIVE)
+			{
+				UE_LOG(LogWindowsTouchpad, Log, TEXT("ApplyForceMaxTouchpadSensitivity found that sensitivity is already MOST_SENSITIVE. Doing nothing."));
+				return;
+			}
+
+			// When we first try to change the sensitivity we will store the value we want to restore to.
+			if (ForceMaxTouchpadSensitivity_SavedSensitivity.load() == TOUCHPAD_SENSITIVITY_LEVEL_NOT_SET)
+			{
+				UE_LOG(LogWindowsTouchpad, Verbose, TEXT("ApplyForceMaxTouchpadSensitivity setting ForceMaxTouchpadSensitivity_SavedSensitivity to %i"), params.sensitivityLevel);
+				ForceMaxTouchpadSensitivity_SavedSensitivity.store(params.sensitivityLevel);
+				WriteSavedSensitivityToRegistry(params.sensitivityLevel);
+			}
+
+			// Change the sensitivity level.
+			// Leave all other bytes in the struct untouched.
+			params.sensitivityLevel = TOUCHPAD_SENSITIVITY_LEVEL_MOST_SENSITIVE;
+
+			// Do not specify SPIF_UPDATEINIFILE so that the registry is not updated.
+			// We will revert this update later, and not writing to the registry is a
+			// failsafe in case we fail to do so (e.g. due to a crash).
+			// Do not specify SPIF_SENDCHANGE because the message will be sent to every window and then this
+			// function will block until the other windows handle it.
+			bSuccess = ::SystemParametersInfo(SPI_SETTOUCHPADPARAMETERS, sizeof(params), &params, 0);
+			if (!bSuccess)
+			{
+				UE_LOG(LogWindowsTouchpad, Warning, TEXT("ApplyForceMaxTouchpadSensitivity SystemParametersInfo SPI_SETTOUCHPADPARAMETERS failed"));
+				return;
+			}
+
+			// If we want to send the WM_SETTINGCHANGE message without blocking this should do it:
+			//SendNotifyMessage(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETTOUCHPADPARAMETERS, 0);
+
+			UE_LOG(LogWindowsTouchpad, Log, TEXT("ApplyForceMaxTouchpadSensitivity sucessfully set sensitivity to MOST_SENSITIVE"));
+		}
+		break;
+		case EForceMaxTouchpadSensitivityMode::SetMaxTouchpadSensitivity:
+		{
+			if (!SetMaxTouchpadSensitivity(true))
+			{
+				UE_LOG(LogWindowsTouchpad, Warning, TEXT("ApplyForceMaxTouchpadSensitivity SetMaxTouchpadSensitivity Failed"));
+			}
+			else
+			{
+				UE_LOG(LogWindowsTouchpad, Log, TEXT("ApplyForceMaxTouchpadSensitivity SetMaxTouchpadSensitivity set to true"));
+			}
+		}
+		break;
+		default:
+			check(false);
+			break;
+		}
+		UE_LOG(LogWindowsTouchpad, Verbose, TEXT("ApplyForceMaxTouchpadSensitivity Completed."));
+	}
+
+	void RemoveForceMaxTouchpadSensitivity()
+	{
+		UE_LOG(LogWindowsTouchpad, Verbose, TEXT("RemoveForceMaxTouchpadSensitivity Starting."));
+		check(IsInGameThread());
+
+		switch (GetForceMaxTouchpadSensitivityMode())
+		{
+		case EForceMaxTouchpadSensitivityMode::NotCached:
+			check(false);
+			break;
+		case EForceMaxTouchpadSensitivityMode::DoNothing:
+			UE_LOG(LogWindowsTouchpad, Verbose, TEXT("RemoveForceMaxTouchpadSensitivity DoNothing"));
+			break;
+		case EForceMaxTouchpadSensitivityMode::SetTouchpadParameters:
+		{
+			TOUCHPAD_SENSITIVITY_LEVEL LocalSavedSensitivity = ForceMaxTouchpadSensitivity_SavedSensitivity.load();
+
+			if (LocalSavedSensitivity <= TOUCHPAD_SENSITIVITY_LEVEL_MOST_SENSITIVE || LocalSavedSensitivity > TOUCHPAD_SENSITIVITY_LEVEL_LEAST_SENSITIVE)
+			{
+				// No restore needed (saved value is MOST_SENSITIVE), NOT_SET, or somehow an invalid value.
+				return;
+			}
+
+			// Note: we will get the params, change just the one, then write them back so that the reserved param block is preserved.
+			UE_LOG(LogWindowsTouchpad, Verbose, TEXT("RemoveForceMaxTouchpadSensitivity reverting to SavedSensitivity %i"), LocalSavedSensitivity);
+
+			// Get the user's touchpad settings.
+			TOUCHPAD_PARAMETERS_V0 params = {};
+			params.versionNumber = 0;
+			BOOL bSuccess = ::SystemParametersInfo(SPI_GETTOUCHPADPARAMETERS, sizeof(params), &params, 0);
+			if (!bSuccess)
+			{
+				UE_LOG(LogWindowsTouchpad, Warning, TEXT("RemoveForceMaxTouchpadSensitivity SystemParametersInfo SPI_GETTOUCHPADPARAMETERS failed"));
+				return;
+			}
+
+			// Restore the saved sensitivity level.
+			// Leave all other bytes in the struct untouched.
+			params.sensitivityLevel = LocalSavedSensitivity;
+
+			// Do not specify SPIF_UPDATEINIFILE so that the registry is not updated.
+			// We will revert this update later, and not writing to the registry is a
+			// failsafe in case we fail to do so (e.g. due to a crash).
+			// Do not specify SPIF_SENDCHANGE because the message will be sent to every window and then this
+			// function will block until the other windows handle it.
+			bSuccess = ::SystemParametersInfo(SPI_SETTOUCHPADPARAMETERS, sizeof(params), &params, 0);
+			if (!bSuccess)
+			{
+				UE_LOG(LogWindowsTouchpad, Warning, TEXT("RemoveForceMaxTouchpadSensitivity SystemParametersInfo SPI_SETTOUCHPADPARAMETERS failed"));
+				return;
+			}
+
+			// If we want to send the WM_SETTINGCHANGE message without blocking this should do it:
+			//SendNotifyMessage(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETTOUCHPADPARAMETERS, 0);
+
+			// We have removed our sensitivity change, so we can clear the registry saved value.
+			ClearSavedSensitivityFromRegistry();
+
+			UE_LOG(LogWindowsTouchpad, Log, TEXT("RemoveForceMaxTouchpadSensitivity sucessfully reverted to SavedSensitivity %i"), LocalSavedSensitivity);
+
+		}
+		break;
+		case EForceMaxTouchpadSensitivityMode::SetMaxTouchpadSensitivity:
+		{
+			if (!SetMaxTouchpadSensitivity(false))
+			{
+				UE_LOG(LogWindowsTouchpad, Warning, TEXT("RemoveForceMaxTouchpadSensitivity SetMaxTouchpadSensitivity Failed"));
+			}
+			else
+			{
+				UE_LOG(LogWindowsTouchpad, Log, TEXT("ApplyForceMaxTouchpadSensitivity SetMaxTouchpadSensitivity set to false"));
+			}		
+		}
+		break;
+		default:
+			check(false);
+			break;
+		}
+		UE_LOG(LogWindowsTouchpad, Verbose, TEXT("RemoveForceMaxTouchpadSensitivity Completed."));
+	}
+
+	// Note: this function could be called from threads other than the main game thread.
+	// If an async change task is already running it is possible for us to end up in a bad state, but I don't want to add locks or waits to this case
+	// should still be available.
+	void RemoveForceMaxTouchpadSensitivityOnErrorShutdown()
+	{
+		if (bForceMaxTouchpadSensitivity)
+		{
+			UE_LOG(LogWindowsTouchpad, Verbose, TEXT("RemoveForceMaxTouchpadSensitivityOnErrorShutdown Starting."));
+
+			TOUCHPAD_SENSITIVITY_LEVEL LocalSavedSensitivity = ForceMaxTouchpadSensitivity_SavedSensitivity.load();
+
+			if (LocalSavedSensitivity <= TOUCHPAD_SENSITIVITY_LEVEL_MOST_SENSITIVE || LocalSavedSensitivity > TOUCHPAD_SENSITIVITY_LEVEL_LEAST_SENSITIVE)
+			{
+				// No restore needed, NOT_SET, or somehow an invalid value.
+				return;
+			}
+
+			// At this point we have a saved sensitivity value that it makes sense to restore.
+
+			// Note: we will get the params, change just the one, then write them back so that the reserved param block is preserved.
+			UE_LOG(LogWindowsTouchpad, Verbose, TEXT("RemoveForceMaxTouchpadSensitivityOnErrorShutdown reverting to SavedSensitivity %i"), LocalSavedSensitivity);
+
+			// Get the user's touchpad settings.
+			TOUCHPAD_PARAMETERS_V0 params = {};
+			params.versionNumber = 0;
+			BOOL bSuccess = ::SystemParametersInfo(SPI_GETTOUCHPADPARAMETERS, sizeof(params), &params, 0 /*fWinIni*/);
+			if (!bSuccess)
+			{
+				UE_LOG(LogWindowsTouchpad, Warning, TEXT("RemoveForceMaxTouchpadSensitivityOnErrorShutdown SystemParametersInfo SPI_GETTOUCHPADPARAMETERS failed"));
+				return;
+			}
+
+			// Restore the saved sensitivity level.
+			// Leave all other bytes in the struct untouched.
+			params.sensitivityLevel = LocalSavedSensitivity;
+
+			// Do not specify SPIF_UPDATEINIFILE so that the registry is not updated.
+			// We will revert this update later, and not writing to the registry is a
+			// failsafe in case we fail to do so (e.g. due to a crash).
+			bSuccess = ::SystemParametersInfo(SPI_SETTOUCHPADPARAMETERS, sizeof(params), &params, 0);
+			if (!bSuccess)
+			{
+				UE_LOG(LogWindowsTouchpad, Warning, TEXT("RemoveForceMaxTouchpadSensitivityOnErrorShutdown SystemParametersInfo SPI_SETTOUCHPADPARAMETERS failed"));
+				return;
+			}
+			UE_LOG(LogWindowsTouchpad, Log, TEXT("RemoveForceMaxTouchpadSensitivityOnErrorShutdown sucessfully reverted to SavedSensitivity %i"), LocalSavedSensitivity);
+		}
+		UE_LOG(LogWindowsTouchpad, Verbose, TEXT("RemoveForceMaxTouchpadSensitivityOnErrorShutdown Completed."));
+	}
+
+	// Note that the other thee app event hooks only need to do anything in EForceMaxTouchpadSensitivityMode::SetTouchpadParameters
+	void HandleStartupApp()
+	{
+		UE_LOG(LogWindowsTouchpad, Verbose, TEXT("HandleStartupApp"));
+		CacheForceMaxTouchpadSensitivityMode();
+		if (bForceMaxTouchpadSensitivity)
+		{
+			ApplyForceMaxTouchpadSensitivity();
+		}
+	}
+
+	void HandleActivateApp( bool bActivate)
+	{
+		if (bForceMaxTouchpadSensitivity && (GetForceMaxTouchpadSensitivityMode() == EForceMaxTouchpadSensitivityMode::SetTouchpadParameters))
+		{
+			UE_LOG(LogWindowsTouchpad, Verbose, TEXT("HandleActivateApp %i"), bActivate);
+			if (bActivate)
+			{
+				ApplyForceMaxTouchpadSensitivity();
+			}
+			else
+			{
+				RemoveForceMaxTouchpadSensitivity();
+			}
+		}
+	}
+
+	void HandleDestroyApplication()
+	{
+		if (bForceMaxTouchpadSensitivity && (GetForceMaxTouchpadSensitivityMode() == EForceMaxTouchpadSensitivityMode::SetTouchpadParameters))
+		{
+			UE_LOG(LogWindowsTouchpad, Verbose, TEXT("HandleDestroyApplication"));
+			RemoveForceMaxTouchpadSensitivity();
+		}
+	}
+
+	void HandleShutDownAfterError()
+	{
+		if (bForceMaxTouchpadSensitivity && (GetForceMaxTouchpadSensitivityMode() == EForceMaxTouchpadSensitivityMode::SetTouchpadParameters))
+		{
+			UE_LOG(LogWindowsTouchpad, Verbose, TEXT("HandleShutDownAfterError"));
+			RemoveForceMaxTouchpadSensitivityOnErrorShutdown();
+		}
+	}
+
+	void CVarSinkHandler()
+	{
+		check(IsInGameThread());
+
+		static bool CachedbForceMaxTouchpadSensitivity = false;
+		bool ForceMaxTouchpadSensitivity = bForceMaxTouchpadSensitivity;
+
+		if (bForceMaxTouchpadSensitivity != CachedbForceMaxTouchpadSensitivity)
+		{
+			CachedbForceMaxTouchpadSensitivity = bForceMaxTouchpadSensitivity;
+
+			// If the cvar value has been changed we need to put it into effect.
+			if (bForceMaxTouchpadSensitivity)
+			{
+				UE_LOG(LogWindowsTouchpad, Verbose, TEXT("WindowsApplication.ForceMaxTouchpadSensitivity CVarSinkHandler calling ApplyForceMaxTouchpadSensitivity"));
+				CacheForceMaxTouchpadSensitivityMode();
+				ApplyForceMaxTouchpadSensitivity();
+			}
+			else
+			{
+				UE_LOG(LogWindowsTouchpad, Verbose, TEXT("WindowsApplication.ForceMaxTouchpadSensitivity CVarSinkHandler calling RemoveForceMaxTouchpadSensitivity"));
+				RemoveForceMaxTouchpadSensitivity();
+			}
+		}
+	}
+}
 
 #if !UE_BUILD_SHIPPING
 static int32 EnableRawInputSimulationOverRDP = true;
@@ -248,6 +991,28 @@ FWindowsApplication::FWindowsApplication( const HINSTANCE HInstance, const HICON
 	}	
 	IConsoleManager::Get().RegisterConsoleCommand(TEXT("WindowsApplication.ApplyLowLevelMouseFilter"), TEXT("Applies Low Level mouse filter that filters out mouse inputs that act like touch inputs"), FConsoleCommandDelegate::CreateRaw(this, &FWindowsApplication::ApplyLowLevelMouseFilter));
 	IConsoleManager::Get().RegisterConsoleCommand(TEXT("WindowsApplication.RemoveLowLevelMouseFilter"), TEXT("Removes Low Level mouse filter that filters out mouse inputs that act like touch inputs"), FConsoleCommandDelegate::CreateRaw(this, &FWindowsApplication::RemoveLowLevelMouseFilter));
+
+	UE::WindowsApplication::TouchpadSensitivity::HandleStartupApp();
+}
+
+bool FWindowsApplication::SupportsForceMaxTouchpadSensitivity()
+{
+	return UE::WindowsApplication::TouchpadSensitivity::SupportsForceMaxTouchpadSensitivity();
+}
+
+void FWindowsApplication::ApplyForceMaxTouchpadSensitivity()
+{
+	UE::WindowsApplication::TouchpadSensitivity::ApplyForceMaxTouchpadSensitivity();
+}
+
+void FWindowsApplication::RemoveForceMaxTouchpadSensitivity()
+{
+	UE::WindowsApplication::TouchpadSensitivity::RemoveForceMaxTouchpadSensitivity();
+}
+
+FWindowsApplication::EForceMaxTouchpadSensitivityRestorationValues FWindowsApplication::GetForceMaxTouchpadSensitivityRestorationValue()
+{
+	return UE::WindowsApplication::TouchpadSensitivity::GetForceMaxTouchpadSensitivityRestorationValue();
 }
 
 void FWindowsApplication::ApplyLowLevelMouseFilter()
@@ -326,6 +1091,7 @@ void FWindowsApplication::DestroyApplication()
 	RemoveLowLevelMouseFilter();
 	IConsoleManager::Get().UnregisterConsoleObject(TEXT("WindowsApplication.ApplyLowLevelMouseFilter"));
 	IConsoleManager::Get().UnregisterConsoleObject(TEXT("WindowsApplication.RemoveLowLevelMouseFilter"));
+	UE::WindowsApplication::TouchpadSensitivity::HandleDestroyApplication();
 }
 
 void FWindowsApplication::ShutDownAfterError()
@@ -339,6 +1105,7 @@ void FWindowsApplication::ShutDownAfterError()
 	RemoveLowLevelMouseFilter();
 	IConsoleManager::Get().UnregisterConsoleObject(TEXT("WindowsApplication.ApplyLowLevelMouseFilter"));
 	IConsoleManager::Get().UnregisterConsoleObject(TEXT("WindowsApplication.RemoveLowLevelMouseFilter"));
+	UE::WindowsApplication::TouchpadSensitivity::HandleShutDownAfterError();
 }
 
 bool FWindowsApplication::RegisterClass( const HINSTANCE HInstance, const HICON HIcon )
@@ -372,6 +1139,8 @@ bool FWindowsApplication::RegisterClass( const HINSTANCE HInstance, const HICON 
 
 FWindowsApplication::~FWindowsApplication()
 {
+	FCoreDelegates::OnShutdownAfterError.RemoveAll(this);
+
 	if (TextInputMethodSystem.IsValid())
 	{
 		TextInputMethodSystem->Terminate();
@@ -815,6 +1584,14 @@ static void GetMonitorsInfo(TArray<FMonitorInfo>& OutMonitorInfo)
 
 					if (GetSizeForDevID(Info.Name, Info.NativeWidth, Info.NativeHeight, Info.DPI))
 					{
+						// usually expected: 4:3=1.333, 16:9=1.777, 16:10=1.6, multi-monitor-wide: >2
+						bool bIsPortrait = Info.NativeWidth < Info.NativeHeight;
+						// special case to detect specific platform display possibly rotated by the OS but the rotation is not reported in the EDID data
+						if (bIsPortrait && (Info.DisplayRect.Bottom == Info.NativeWidth) && (Info.DisplayRect.Right == Info.NativeHeight))
+						{
+							Swap(Info.NativeWidth, Info.NativeHeight);
+						}
+
 						Info.ID = Monitor.DeviceID;
 						Info.bIsPrimary = (DisplayDevice.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) > 0;
 
@@ -1692,6 +2469,10 @@ int32 FWindowsApplication::ProcessMessage( HWND hwnd, uint32 msg, WPARAM wParam,
 				{
 					DeferMessage(CurrentNativeEventWindowPtr, hwnd, msg, wParam, lParam);
 				}
+				if (wParam == UE::WindowsApplication::TouchpadSensitivity::SPI_SETTOUCHPADPARAMETERS)
+				{
+					DeferMessage(CurrentNativeEventWindowPtr, hwnd, msg, wParam, lParam);
+				}
 			}
 			break;
 
@@ -2478,6 +3259,7 @@ int32 FWindowsApplication::ProcessDeferredMessage( const FDeferredWindowsMessage
 		case WM_ACTIVATEAPP:
 			UpdateAllModifierKeyStates();
 			MessageHandler->OnApplicationActivationChanged( !!wParam );
+			UE::WindowsApplication::TouchpadSensitivity::HandleActivateApp(!!wParam);
 			break;
 
 		case WM_SETTINGCHANGE:
@@ -2485,6 +3267,11 @@ int32 FWindowsApplication::ProcessDeferredMessage( const FDeferredWindowsMessage
 			{
 				MessageHandler->OnConvertibleLaptopModeChanged();
 			}
+			if (wParam == UE::WindowsApplication::TouchpadSensitivity::SPI_SETTOUCHPADPARAMETERS)
+			{
+				UE::WindowsApplication::TouchpadSensitivity::OnWMSettingChangeSetTouchpadParameters();
+			}
+
 			break;
 	
 		case WM_NCACTIVATE:

@@ -10,6 +10,8 @@
 
 #include "PCGStaticMeshSpawnerContext.generated.h"
 
+#define UE_API PCG_API
+
 class AActor;
 class UPCGSpatialData;
 
@@ -20,18 +22,20 @@ struct FPCGInstancesAndWeights
 };
 
 USTRUCT(BlueprintType)
-struct PCG_API FPCGStaticMeshSpawnerContext : public FPCGContext, public IPCGAsyncLoadingContext
+struct FPCGStaticMeshSpawnerContext : public FPCGContext, public IPCGAsyncLoadingContext
 {
 	GENERATED_BODY()
 
-	struct PCG_API FPackedInstanceListData
+	struct FPackedInstanceListData
 	{
-		FPackedInstanceListData();
-		~FPackedInstanceListData();
+		UE_API FPackedInstanceListData();
+		UE_API ~FPackedInstanceListData();
 		AActor* TargetActor = nullptr;
 		const UPCGSpatialData* SpatialData = nullptr;
 		TArray<FPCGMeshInstanceList> MeshInstances;
 		TArray<FPCGPackedCustomData> PackedCustomData;
+		FPCGCrc DataCrc;
+		bool bSkippedDueToReuse = false;
 	};
 
 	TArray<FPackedInstanceListData> MeshInstancesData;
@@ -42,22 +46,24 @@ struct PCG_API FPCGStaticMeshSpawnerContext : public FPCGContext, public IPCGAsy
 
 	// Whole-execution variables
 	bool bReuseCheckDone = false;
-	bool bSkippedDueToReuse = false;
+	bool bSkippedDueToReuse = false; // fully skipped
 
 	// Per-input context variables
 	bool bCurrentInputSetup = false;
 	bool bSelectionDone = false;
 	bool bPartitionDone = false;
+	bool bCurrentDataSkippedDueToReuse = false;
 
-	const UPCGPointData* CurrentPointData = nullptr;
-	UPCGPointData* CurrentOutputPointData = nullptr;
+	const UPCGBasePointData* CurrentPointData = nullptr;
+	UPCGBasePointData* CurrentOutputPointData = nullptr;
 	FPCGMeshMaterialOverrideHelper MaterialOverrideHelper;
 	int32 CurrentPointIndex = 0;
+	int32 CurrentWriteIndex = 0;
 
 	// Used in all selectors if we have to change the out points bounds by the mesh bounds. Will be empty otherwise.
 	// We need to keep all point indices that will spawn this mesh, in all output point data.
 
-	TMap<TSoftObjectPtr<UStaticMesh>, TMap<UPCGPointData*, TArray<int32>>> MeshToOutPoints;
+	TMap<TSoftObjectPtr<UStaticMesh>, TMap<UPCGBasePointData*, TArray<int32>>> MeshToOutPoints;
 
 	// Used in weighted selector
 	TArray<TArray<FPCGMeshInstanceList>> WeightedMeshInstances;
@@ -74,5 +80,7 @@ struct PCG_API FPCGStaticMeshSpawnerContext : public FPCGContext, public IPCGAsy
 	// Keeping track of all touched resources to allow for correct cleanup on abort
 	TArray<TWeakObjectPtr<UPCGManagedISMComponent>> TouchedResources;
 
-	void ResetInputIterationData();
+	UE_API void ResetInputIterationData();
 };
+
+#undef UE_API

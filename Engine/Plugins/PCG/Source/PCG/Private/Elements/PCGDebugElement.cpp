@@ -37,13 +37,13 @@ bool FPCGDebugElement::ExecuteInternal(FPCGContext* Context) const
 
 #if WITH_EDITOR
 	// Early validation: if we don't have a valid PCG component, we're not going to add the debug display info.
-	if (!Context->SourceComponent.IsValid())
+	if (!Context->ExecutionSource.IsValid())
 	{
 		return true;
 	}
 
 	const FPCGDataVisualizationRegistry& DataVisRegistry = FPCGModule::GetConstPCGDataVisualizationRegistry();
-	TArray<FPCGTaggedData> Inputs = Context->InputData.GetInputs();
+	TArray<FPCGTaggedData> Inputs = Context->InputData.GetInputsByPin(PCGPinConstants::DefaultInputLabel);
 
 	for (const FPCGTaggedData& Input : Inputs)
 	{

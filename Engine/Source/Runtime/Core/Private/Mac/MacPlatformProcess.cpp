@@ -543,7 +543,7 @@ FProcHandle FMacPlatformProcess::CreateProcInternal(const TCHAR* URL, const TCHA
 
 	if (PosixSpawnErrNo != 0)
 	{
-		UE_LOG(LogHAL, Fatal, TEXT("FMacPlatformProcess::CreateProc: posix_spawn() failed (%d, %s)"), PosixSpawnErrNo, UTF8_TO_TCHAR(strerror(PosixSpawnErrNo)));
+		UE_LOG(LogHAL, Fatal, TEXT("FMacPlatformProcess::CreateProc: posix_spawn(\"%s\") failed (%d, %s)"), *ProcessPath, PosixSpawnErrNo, UTF8_TO_TCHAR(strerror(PosixSpawnErrNo)));
 		return FProcHandle();	// produce knowingly invalid handle if for some reason Fatal log (above) returns
 	}
 
@@ -1042,8 +1042,8 @@ const TCHAR* FMacPlatformProcess::BaseDir()
 			}
 #endif
 
-			FCString::Strcpy(Result, MAC_MAX_PATH, *FString(BasePath));
-			FCString::Strcat(Result, TEXT("/"));
+			FCString::Strncpy(Result, *FString(BasePath), MAC_MAX_PATH);
+			FCString::StrncatTruncateDest(Result, MAC_MAX_PATH, TEXT("/"));
 		}
 	}
 	return Result;
@@ -1218,7 +1218,7 @@ bool FMacPlatformProcess::LaunchFileInDefaultExternalApplication( const TCHAR* F
 
 void FMacPlatformProcess::ExploreFolder( const TCHAR* FilePath )
 {
-    extern void MainThreadCall(dispatch_block_t Block, NSString* WaitMode, bool const bWait);
+    extern void MainThreadCall(dispatch_block_t Block, bool const bWait, NSString* WaitMode);
 
 	SCOPED_AUTORELEASE_POOL;
 	__block CFStringRef CFFilePath = FPlatformString::TCHARToCFString( FilePath );
@@ -1238,7 +1238,7 @@ void FMacPlatformProcess::ExploreFolder( const TCHAR* FilePath )
 		}
 	}
 	CFRelease( CFFilePath );
-    }, NSDefaultRunLoopMode, false);
+    }, false, nullptr);
 }
 
 void FMacPlatformProcess::ClosePipe( void* ReadPipe, void* WritePipe )

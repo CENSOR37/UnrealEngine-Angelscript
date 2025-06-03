@@ -5,6 +5,7 @@
 #include "AssetCompilingManager.h"
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/AssetDataTagMap.h"
+#include "AssetRegistry/AssetRegistryHelpers.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #if WITH_EDITOR
 #include "AssetToolsModule.h"
@@ -23,6 +24,7 @@
 #include "InterchangeEngineLogPrivate.h"
 #include "InterchangeFactoryBase.h"
 #include "InterchangeHelper.h"
+#include "InterchangeAnalyticsHelper.h"
 #include "InterchangeProjectSettings.h"
 #include "InterchangePythonPipelineBase.h"
 #include "InterchangeSceneImportAsset.h"
@@ -39,6 +41,7 @@
 #include "Misc/ScopedSlowTask.h"
 #include "Misc/DateTime.h"
 #include "Nodes/InterchangeBaseNodeContainer.h"
+#include "Nodes/InterchangeSourceNode.h"
 #include "PackageUtils/PackageUtils.h"
 #include "Policies/CondensedJsonPrintPolicy.h"
 #include "Serialization/JsonSerializer.h"
@@ -213,6 +216,31 @@ namespace UE::Interchange::Private
 		return FJsonFragment(MoveTemp(ReturnValue));
 	}
 
+	FJsonFragment AnalyticsPrimarySourceDataMetadataToJsonFragment(const UInterchangeSourceData* InSourceData, const UInterchangeSourceNode* InSourceNode)
+	{
+		using namespace UE::Interchange;
+		FString ReturnValue;
+		FAnalyticsJsonWriter JsonWriter(&ReturnValue);
+		
+		TMap<FString, FString> ExtraInfoMap;
+		InSourceNode->GetExtraInformation(ExtraInfoMap);
+
+		const FString DefaultValue(TEXT("N/A"));
+
+		const FString ApplicationVendor = ExtraInfoMap.FindRef(FSourceNodeExtraInfoStaticData::GetApplicationVendorExtraInfoKey(), DefaultValue);
+		const FString ApplicationName = ExtraInfoMap.FindRef(FSourceNodeExtraInfoStaticData::GetApplicationNameExtraInfoKey(), DefaultValue);
+		const FString ApplicationVersion = ExtraInfoMap.FindRef(FSourceNodeExtraInfoStaticData::GetApplicationVersionExtraInfoKey(), DefaultValue);
+
+		JsonWriter.WriteObjectStart();
+		JsonWriter.WriteValue(TEXT("SourceExtension"), FPaths::GetExtension(InSourceData->GetFilename()));
+		JsonWriter.WriteValue(TEXT("ApplicationVendor"), ApplicationVendor);
+		JsonWriter.WriteValue(TEXT("ApplicationName"), ApplicationName);
+		JsonWriter.WriteValue(TEXT("ApplicationVersion"), ApplicationVersion);
+		JsonWriter.WriteObjectEnd();
+		JsonWriter.Close();
+		return FJsonFragment(MoveTemp(ReturnValue));
+	}
+
 	bool ExtractNamespace(const FText& Text, FString& OutTextNamespaceId)
 	{
 		FText TextToUse = Text;
@@ -286,6 +314,21 @@ UE::Interchange::FScopedTranslator::~FScopedTranslator()
 UInterchangeTranslatorBase* UE::Interchange::FScopedTranslator::GetTranslator()
 {
 	return ScopedTranslatorPtr.Get();
+}
+
+UE::Interchange::FScopedBaseNodeContainer::FScopedBaseNodeContainer()
+{
+	ScopedBaseNodeContainerPtr = TStrongObjectPtr<UInterchangeBaseNodeContainer>(NewObject<UInterchangeBaseNodeContainer>(GetTransientPackage()));
+}
+
+UE::Interchange::FScopedBaseNodeContainer::~FScopedBaseNodeContainer()
+{
+	ScopedBaseNodeContainerPtr.Reset();
+}
+
+UInterchangeBaseNodeContainer* UE::Interchange::FScopedBaseNodeContainer::GetBaseNodeContainer()
+{
+	return ScopedBaseNodeContainerPtr.Get();
 }
 
 UE::Interchange::FImportAsyncHelper::FImportAsyncHelper()
@@ -534,6 +577,13 @@ void UE::Interchange::FImportAsyncHelper::SendAnalyticImportEndData()
 	if (bCancel)
 	{
 		return;
+	}
+
+	const UInterchangeBaseNodeContainer* PrimaryBaseNodeContainer = BaseNodeContainers[0].Get();
+	if(const UInterchangeSourceNode* PrimarySourceNode = UInterchangeSourceNode::GetUniqueInstance(PrimaryBaseNodeContainer))
+	{
+		using namespace UE::Interchange::Private;
+		Attribs.Add(FAnalyticsEventAttribute(TEXT("PrimarySourceDataMetadata"), AnalyticsPrimarySourceDataMetadataToJsonFragment(SourceDatas[0], PrimarySourceNode)));
 	}
 
 	int32 ImportedObjectCount = 0;
@@ -921,6 +971,9 @@ UInterchangePipelineBase* UE::Interchange::GeneratePipelineInstance(const FSoftO
 		if (BlueprintPipeline->GeneratedClass.Get())
 		{
 			GeneratedPipeline = NewObject<UInterchangePipelineBase>(PipelineInstancePackage, BlueprintPipeline->GeneratedClass);
+#if WITH_EDITORONLY_DATA
+			GeneratedPipeline->OriginalPipelinePath = FSoftObjectPath(BlueprintPipeline);
+#endif
 		}
 		else
 		{
@@ -933,6 +986,9 @@ UInterchangePipelineBase* UE::Interchange::GeneratePipelineInstance(const FSoftO
 		if (PythonPipeline->GeneratedPipeline)
 		{
 			GeneratedPipeline = DuplicateObject<UInterchangePipelineBase>(PythonPipeline->GeneratedPipeline.Get(), PipelineInstancePackage);
+#if WITH_EDITORONLY_DATA
+			GeneratedPipeline->OriginalPipelinePath = FSoftObjectPath(PythonPipeline);
+#endif
 		}
 		else
 		{
@@ -943,6 +999,16 @@ UInterchangePipelineBase* UE::Interchange::GeneratePipelineInstance(const FSoftO
 	else if (const UInterchangePipelineBase* DefaultPipeline = Cast<UInterchangePipelineBase>(ReferenceInstance))
 	{
 		GeneratedPipeline = DuplicateObject<UInterchangePipelineBase>(DefaultPipeline, PipelineInstancePackage);
+#if WITH_EDITORONLY_DATA
+		if (DefaultPipeline->OriginalPipelinePath.IsValid())
+		{
+			GeneratedPipeline->OriginalPipelinePath = DefaultPipeline->OriginalPipelinePath;
+		}
+		else
+		{
+			GeneratedPipeline->OriginalPipelinePath = FSoftObjectPath(DefaultPipeline);
+		}
+#endif
 	}
 	else
 	{
@@ -952,7 +1018,7 @@ UInterchangePipelineBase* UE::Interchange::GeneratePipelineInstance(const FSoftO
 	if(GeneratedPipeline)
 	{
 		// Make sure that the instance does not carry over standalone and public flags as they are not actual assets to be persisted
-		GeneratedPipeline->ClearFlags(EObjectFlags::RF_Standalone|EObjectFlags::RF_Public);
+		GeneratedPipeline->ClearFlags(EObjectFlags::RF_Standalone|EObjectFlags::RF_Public|EObjectFlags::RF_Transactional);
 	}
 
 	return GeneratedPipeline;
@@ -1054,8 +1120,8 @@ UInterchangeManager& UInterchangeManager::GetInterchangeManager()
 				InterchangeManager->WaitUntilAllTasksDone(bCancel);
 			}
 
-			//Task should have been cancel in the Engine pre exit callback
-			ensure(InterchangeManager->ImportTasks.Num() == 0);
+			//Task should have been cancel in the Engine pre exit callback.
+			ensure(InterchangeManager->GetImportTaskCount() == 0);
 			InterchangeManager->OnPreDestroyInterchangeManager.Broadcast();
 
 			if (InterchangeManager->QueuedPostImportTasksTickerHandle.IsValid())
@@ -1481,7 +1547,7 @@ void UInterchangeManager::StartQueuedTasks(bool bCancelAllTasks /*= false*/)
 
 		if (Notification.IsValid())
 		{
-			int32 ImportTaskNumber = ImportTasks.Num() + QueueTaskCount;
+			int32 ImportTaskNumber = GetImportTaskCount() + QueueTaskCount;
 			FString ImportTaskNumberStr = TEXT(" (") + FString::FromInt(ImportTaskNumber) + TEXT(")");
 			Notification->SetProgressText(FText::FromString(ImportTaskNumberStr));
 		}
@@ -1489,10 +1555,10 @@ void UInterchangeManager::StartQueuedTasks(bool bCancelAllTasks /*= false*/)
 		{
 			bool bCanShowNotification = false;
 			{
-				int32 ImportTaskCount = ImportTasks.Num();
+				int32 ImportTaskCount = GetImportTaskCount();
 				for (int32 TaskIndex = 0; TaskIndex < ImportTaskCount; ++TaskIndex)
 				{
-					TSharedPtr<UE::Interchange::FImportAsyncHelper, ESPMode::ThreadSafe> AsyncHelper = ImportTasks[TaskIndex];
+					TSharedPtr<UE::Interchange::FImportAsyncHelper, ESPMode::ThreadSafe> AsyncHelper = GetImportTaskForIndex(TaskIndex);
 					if (AsyncHelper.IsValid())
 					{
 						//Allow notification if at least one task is not automated
@@ -1558,7 +1624,7 @@ void UInterchangeManager::StartQueuedTasks(bool bCancelAllTasks /*= false*/)
 		}
 	}
 
-	while (!QueuedTasks.IsEmpty() && (ImportTasks.Num() < MaxNumWorker || bCancelAllTasks))
+	while (!QueuedTasks.IsEmpty() && (GetImportTaskCount() < MaxNumWorker || bCancelAllTasks))
 	{
 		FQueuedTaskData QueuedTaskData;
 		if (QueuedTasks.Dequeue(QueuedTaskData))
@@ -1566,7 +1632,7 @@ void UInterchangeManager::StartQueuedTasks(bool bCancelAllTasks /*= false*/)
 			QueueTaskCount = FMath::Clamp(QueueTaskCount-1, 0, MAX_int32);
 			check(QueuedTaskData.AsyncHelper.IsValid());
 
-			int32 AsyncHelperIndex = ImportTasks.Add(QueuedTaskData.AsyncHelper);
+			int32 AsyncHelperIndex = AddImportTask(QueuedTaskData.AsyncHelper);
 			SetActiveMode(true);
 			//Update the asynchronous notification
 			UpdateNotification();
@@ -1664,6 +1730,63 @@ bool UInterchangeManager::ScriptedImportAssetAsync(const FString& ContentPath, c
 	return InterchangeResult->IsValid();
 }
 
+TOptional<FString> UInterchangeManager::ValidateReimportParameter(UObject* ObjectToReimport, const FImportAssetParameters& ImportAssetParameters, bool bRunSynchronous)
+{
+
+	TArray<FString> Filenames;
+	if (!ObjectToReimport || !CanReimport(ObjectToReimport, Filenames))
+	{
+		return TOptional<FString>();
+	}
+	int32 ReimportIndex = ImportAssetParameters.ReimportSourceIndex == INDEX_NONE ? 0 : ImportAssetParameters.ReimportSourceIndex;
+	if (!Filenames.IsValidIndex(ReimportIndex))
+	{
+		return TOptional<FString>();
+	}
+	if (FImportAssetParameters* MutableImportAssetParameters = const_cast<FImportAssetParameters*>(&ImportAssetParameters))
+	{
+		MutableImportAssetParameters->bRunSynchronous = bRunSynchronous;
+		MutableImportAssetParameters->ReimportAsset = ObjectToReimport;
+	}
+	return Filenames[ReimportIndex];
+}
+
+bool UInterchangeManager::ReimportAsset(UObject* ObjectToReimport, const FImportAssetParameters& ImportAssetParameters, TArray<UObject*>& OutImportedObjects)
+{
+	constexpr bool bRunSynchronousTrue = true;
+	TOptional<FString> Filename = ValidateReimportParameter(ObjectToReimport, ImportAssetParameters, bRunSynchronousTrue);
+	if (!Filename.IsSet())
+	{
+		return false;
+	}
+	UE::Interchange::FScopedSourceData SourceData(Filename.GetValue());
+	UE::Interchange::FAssetImportResultRef InterchangeResult = ImportInternal(FString(), SourceData.GetSourceData(), ImportAssetParameters, UE::Interchange::EImportType::ImportType_Asset).Get<0>();
+	InterchangeResult->WaitUntilDone(ImportAssetParameters.bRunSynchronous);
+	OutImportedObjects = InterchangeResult->GetImportedObjects();
+	return InterchangeResult->IsValid();
+}
+
+UE::Interchange::FAssetImportResultRef UInterchangeManager::ReimportAssetAsync(UObject* ObjectToReimport, const FImportAssetParameters& ImportAssetParameters)
+{
+	UE::Interchange::FAssetImportResultRef ErrorImportResult = UE::Interchange::FAssetImportResultRef { MakeShared< UE::Interchange::FImportResult, ESPMode::ThreadSafe >() };
+	ErrorImportResult->SetDone();
+	constexpr bool bRunSynchronousFalse = false;
+	TOptional<FString> Filename = ValidateReimportParameter(ObjectToReimport, ImportAssetParameters, bRunSynchronousFalse);
+	if (!Filename.IsSet())
+	{
+		return ErrorImportResult;
+	}
+	UE::Interchange::FScopedSourceData SourceData(Filename.GetValue());
+	return ImportInternal(FString(), SourceData.GetSourceData(), ImportAssetParameters, UE::Interchange::EImportType::ImportType_Asset).Get<0>();
+}
+
+bool UInterchangeManager::ScriptedReimportAssetAsync(UObject* ObjectToReimport, const FImportAssetParameters& ImportAssetParameters)
+{
+	UE::Interchange::FAssetImportResultRef InterchangeResult = ReimportAssetAsync(ObjectToReimport, ImportAssetParameters);
+	return InterchangeResult->IsValid();
+}
+
+
 bool UInterchangeManager::ImportScene(const FString& ContentPath, const UInterchangeSourceData* SourceData, const FImportAssetParameters& ImportAssetParameters)
 {
 	ImportAssetParameters.bRunSynchronous = true;
@@ -1706,14 +1829,11 @@ UInterchangeManager::ImportInternal(const FString& ContentPath, const UInterchan
 	static int32 GeneratedUniqueID = 0;
 	int32 UniqueId = ++GeneratedUniqueID;
 
-	TArray<FAnalyticsEventAttribute> Attribs;
-	auto PreReturn = [&Attribs]()
+	TSharedPtr<UE::Interchange::FAnalyticsHelper, ESPMode::ThreadSafe> AnalyticsHelper = MakeShared< UE::Interchange::FAnalyticsHelper, ESPMode::ThreadSafe>();
+	const FString UsageImportAnalayticsId = TEXT("Interchange.Usage.Import");
+	auto PreReturn = [&AnalyticsHelper]()
 	{
-		if (FEngineAnalytics::IsAvailable())
-		{
-			FString EventString = TEXT("Interchange.Usage.Import");
-			FEngineAnalytics::GetProvider().RecordEvent(EventString, Attribs);
-		}
+		AnalyticsHelper->SendAnalytics();
 	};
 
 	auto EarlyExit = [&PreReturn]()
@@ -1725,24 +1845,20 @@ UInterchangeManager::ImportInternal(const FString& ContentPath, const UInterchan
 		return ImportResult;
 	};
 
-	if (FEngineAnalytics::IsAvailable())
+	AnalyticsHelper->Add(UsageImportAnalayticsId, FAnalyticsEventAttribute(TEXT("UniqueId"), UniqueId));
+	AnalyticsHelper->Add(UsageImportAnalayticsId, FAnalyticsEventAttribute(TEXT("ImportType"), ImportType == UE::Interchange::EImportType::ImportType_Asset ? TEXT("Asset") : TEXT("Scene")));
+	AnalyticsHelper->Add(UsageImportAnalayticsId, FAnalyticsEventAttribute(TEXT("Parameters.IsAutomated"), ImportAssetParameters.bIsAutomated));
+	AnalyticsHelper->Add(UsageImportAnalayticsId, FAnalyticsEventAttribute(TEXT("Parameters.IsReimport"), ImportAssetParameters.ReimportAsset != nullptr));
+	if (ImportAssetParameters.ReimportAsset != nullptr)
 	{
-		Attribs.Add(FAnalyticsEventAttribute(TEXT("UniqueId"), UniqueId));
-		Attribs.Add(FAnalyticsEventAttribute(TEXT("ImportType"), ImportType == UE::Interchange::EImportType::ImportType_Asset ? TEXT("Asset") : TEXT("Scene")));
-		Attribs.Add(FAnalyticsEventAttribute(TEXT("Parameters.IsAutomated"), ImportAssetParameters.bIsAutomated));
-		const bool bIsReimport = ImportAssetParameters.ReimportAsset != nullptr;
-		Attribs.Add(FAnalyticsEventAttribute(TEXT("Parameters.IsReimport"), bIsReimport));
-		if (ImportAssetParameters.ReimportAsset != nullptr)
-		{
-			Attribs.Add(FAnalyticsEventAttribute(TEXT("Parameters.ReimportSourceIndex"), ImportAssetParameters.ReimportSourceIndex));
-		}
-		const bool bIsPipelineOverride = ImportAssetParameters.OverridePipelines.Num() > 0;
-		Attribs.Add(FAnalyticsEventAttribute(TEXT("Parameters.IsPipelineOverrided"), bIsPipelineOverride));
-		Attribs.Add(FAnalyticsEventAttribute(TEXT("Parameters.bReplaceExisting"), ImportAssetParameters.bReplaceExisting));
-		if(!ImportAssetParameters.DestinationName.IsEmpty())
-		{
-			Attribs.Add(FAnalyticsEventAttribute(TEXT("Parameters.DestinationName"), ImportAssetParameters.DestinationName));
-		}
+		AnalyticsHelper->Add(UsageImportAnalayticsId, FAnalyticsEventAttribute(TEXT("Parameters.ReimportSourceIndex"), ImportAssetParameters.ReimportSourceIndex));
+	}
+	const bool bIsPipelineOverride = ImportAssetParameters.OverridePipelines.Num() > 0;
+	AnalyticsHelper->Add(UsageImportAnalayticsId, FAnalyticsEventAttribute(TEXT("Parameters.IsPipelineOverrided"), bIsPipelineOverride));
+	AnalyticsHelper->Add(UsageImportAnalayticsId, FAnalyticsEventAttribute(TEXT("Parameters.bReplaceExisting"), ImportAssetParameters.bReplaceExisting));
+	if (!ImportAssetParameters.DestinationName.IsEmpty())
+	{
+		AnalyticsHelper->Add(UsageImportAnalayticsId, FAnalyticsEventAttribute(TEXT("Parameters.DestinationName"), ImportAssetParameters.DestinationName));
 	}
 
 	if (this != &GetInterchangeManager())
@@ -1767,10 +1883,7 @@ UInterchangeManager::ImportInternal(const FString& ContentPath, const UInterchan
 		Translator->ReleaseSource();
 	}
 
-	if (FEngineAnalytics::IsAvailable())
-	{
-		Attribs.Add(FAnalyticsEventAttribute(TEXT("SourceExtension"), FPaths::GetExtension(SourceData->GetFilename())));
-	}
+	AnalyticsHelper->Add(UsageImportAnalayticsId, FAnalyticsEventAttribute(TEXT("SourceExtension"), FPaths::GetExtension(SourceData->GetFilename())));
 
 	bool bImportScene = ImportType == UE::Interchange::EImportType::ImportType_Scene;
 	const FInterchangeImportSettings& InterchangeImportSettings = FInterchangeProjectSettingsUtils::GetDefaultImportSettings(bImportScene);
@@ -1856,7 +1969,6 @@ UInterchangeManager::ImportInternal(const FString& ContentPath, const UInterchan
 							{
 								MutableImportAssetParameters->ReimportAsset = ExistingAsset;
 								MutableImportAssetParameters->ReimportSourceIndex = INDEX_NONE;
-								MutableImportAssetParameters->ImportLevel = (bImportScene && SceneImportAsset) ? SceneImportAsset->GetOriginalLevel() : nullptr;
 								MutableImportAssetParameters->bReplaceExisting |= bImportScene;
 							}
 							UInterchangeAssetImportData* MutableOriginalAssetImportData = UInterchangeAssetImportData::GetFromObject(ImportAssetParameters.ReimportAsset);
@@ -1867,10 +1979,7 @@ UInterchangeManager::ImportInternal(const FString& ContentPath, const UInterchan
 							}
 
 							//Add an analytic so we can know if a not re-import was turn into a re-import
-							if (FEngineAnalytics::IsAvailable())
-							{
-								Attribs.Add(FAnalyticsEventAttribute(TEXT("Parameters.ConvertToReimport"), true));
-							}
+							AnalyticsHelper->Add(UsageImportAnalayticsId, FAnalyticsEventAttribute(TEXT("Parameters.ConvertToReimport"), true));
 						}
 					}
 				}
@@ -1897,6 +2006,37 @@ UInterchangeManager::ImportInternal(const FString& ContentPath, const UInterchan
 	else
 	{
 		ContentBasePath = FPaths::GetPath(ImportAssetParameters.ReimportAsset->GetPathName());
+
+		// Check whether asset has been imported with a sub-folder
+		FString SubPath;
+		if (UInterchangeAssetImportData* ImportData = UInterchangeAssetImportData::GetFromObject(ImportAssetParameters.ReimportAsset))
+		{
+			UInterchangeBaseNodeContainer* AssetContainer = ImportData->GetNodeContainer();
+			ensure(AssetContainer);
+
+			FSoftObjectPath AssetObjectPath(ImportAssetParameters.ReimportAsset);
+
+			AssetContainer->IterateNodesOfType<UInterchangeFactoryBaseNode>([&SubPath, &AssetObjectPath](const FString& NodeUid, UInterchangeFactoryBaseNode* FactoryNode)
+				{
+					if (SubPath.IsEmpty())
+					{
+						FSoftObjectPath ObjectPath;
+						if (FactoryNode->GetCustomReferenceObject(ObjectPath))
+						{
+							if (ObjectPath == AssetObjectPath)
+							{
+								FactoryNode->GetCustomSubPath(SubPath);
+							}
+						}
+					}
+				});
+		}
+
+		// Remove sub-path from ContentBasePath
+		if (!SubPath.IsEmpty())
+		{
+			ContentBasePath.LeftChopInline(SubPath.EndsWith(TEXT("/")) ? SubPath.Len() : SubPath.Len() + 1, EAllowShrinking::No);
+		}
 	}
 
 	const bool bIsReimport = OriginalAssetImportData && OriginalAssetImportData->GetPipelines().Num() > 0;
@@ -1935,6 +2075,9 @@ UInterchangeManager::ImportInternal(const FString& ContentPath, const UInterchan
 		{
 			return EarlyExit();
 		}
+
+		SourceTranslator->AnalyticsHelper = AnalyticsHelper;
+
 		if (bIsReimport)
 		{
 			//Set translator settings if we are doing a reimport
@@ -2005,7 +2148,6 @@ UInterchangeManager::ImportInternal(const FString& ContentPath, const UInterchan
 				Context = bImportScene ? EInterchangePipelineContext::SceneImport : EInterchangePipelineContext::AssetImport;
 			}
 			Pipeline->ContentImportPath = ContentBasePath;
-			Pipeline->ReimportLevel = bIsReimport && bImportScene ? TaskData.ImportLevel : nullptr;
 			FInterchangePipelineContextParams ContextParams;
 			ContextParams.ContextType = Context;
 			ContextParams.ReimportAsset = TaskData.ReimportObject;
@@ -2038,10 +2180,8 @@ UInterchangeManager::ImportInternal(const FString& ContentPath, const UInterchan
 #else
 		bool bShowPipelineStacksConfigurationDialog = false;
 #endif
-		if (FEngineAnalytics::IsAvailable())
-		{
-			Attribs.Add(FAnalyticsEventAttribute(TEXT("ShowImportDialog"), bShowPipelineStacksConfigurationDialog));
-		}
+		
+		AnalyticsHelper->AddThreadSafe(UsageImportAnalayticsId, FAnalyticsEventAttribute(TEXT("ShowImportDialog"), bShowPipelineStacksConfigurationDialog));
 
 		//If we need to display the dialog we want to translate the source file before showing it
 		if (RegisteredPipelineConfiguration && bShowPipelineStacksConfigurationDialog)
@@ -2207,7 +2347,7 @@ UInterchangeManager::ImportInternal(const FString& ContentPath, const UInterchan
 			if (RegisteredPipelineConfiguration && bShowPipelineStacksConfigurationDialog && !bIsUnattended)
 			{
 				//Show the dialog, a plugin should have registered this dialog. We use a plugin to be able to use editor code when doing UI
-				EInterchangePipelineConfigurationDialogResult DialogResult = RegisteredPipelineConfiguration->ScriptedShowReimportPipelineConfigurationDialog(PipelineStacks, OutPipelines, DuplicateSourceData, AsyncTranslator, BaseNodeContainer, ImportAssetParameters.ReimportAsset);
+				EInterchangePipelineConfigurationDialogResult DialogResult = RegisteredPipelineConfiguration->ScriptedShowReimportPipelineConfigurationDialog(PipelineStacks, OutPipelines, DuplicateSourceData, AsyncTranslator, BaseNodeContainer, ImportAssetParameters.ReimportAsset, bImportScene);
 				if (DialogResult == EInterchangePipelineConfigurationDialogResult::Cancel)
 				{
 					bImportCanceled = true;
@@ -2308,10 +2448,7 @@ UInterchangeManager::ImportInternal(const FString& ContentPath, const UInterchan
 	//Cancel the import do not queue task
 	if (bImportCanceled || bImportAborted)
 	{
-		if (FEngineAnalytics::IsAvailable())
-		{
-			Attribs.Add(FAnalyticsEventAttribute(TEXT("Canceled"), bImportCanceled));
-		}
+		AnalyticsHelper->AddThreadSafe(UsageImportAnalayticsId, FAnalyticsEventAttribute(TEXT("Canceled"), bImportCanceled));
 
 		AsyncHelper->InitCancel();
 		AsyncHelper->CleanUp();
@@ -2389,13 +2526,28 @@ UInterchangeEditorUtilitiesBase* UInterchangeManager::GetEditorUtilities() const
 	return EditorUtilities.Get();
 }
 
+bool UInterchangeManager::CanUseTranslator(UInterchangeTranslatorBase* Translator) const
+{
+	bool bCanTranslate = true;
+	if (!Translator->IsThreadSafe())
+	{
+		const bool* NonParallelTranslatorLock = NonParallelTranslatorLocks.Find(Translator->GetClass());
+		if (NonParallelTranslatorLock && *NonParallelTranslatorLock)
+		{
+			bCanTranslate = false;
+		}
+	}
+	return bCanTranslate;
+}
+
 bool UInterchangeManager::IsObjectBeingImported(UObject* Object) const
 {
 	if (!ensure(IsInGameThread()))
 	{
 		return false;
 	}
-
+	FScopeLock Lock(&ImportTasksLock);
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	for (const TSharedPtr < UE::Interchange::FImportAsyncHelper, ESPMode::ThreadSafe>& AsyncHelper : ImportTasks)
 	{
 		if (AsyncHelper->IsImportingObject(Object))
@@ -2403,6 +2555,7 @@ bool UInterchangeManager::IsObjectBeingImported(UObject* Object) const
 			return true;
 		}
 	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	return false;
 }
@@ -2425,7 +2578,7 @@ bool UInterchangeManager::EnqueuePostImportTask(TSharedPtr<FInterchangePostImpor
 				while (!QueuedPostImportTasks.IsEmpty())
 				{
 					//Wait next frame if we are importing assets or scenes
-					if (!QueuedTasks.IsEmpty() || ImportTasks.Num() > 0)
+					if (!QueuedTasks.IsEmpty() || GetImportTaskCount() > 0)
 					{
 						break;
 					}
@@ -2631,7 +2784,7 @@ void UInterchangeManager::ReleaseAsyncHelper(TWeakPtr<UE::Interchange::FImportAs
 		ForEachResult(AsyncHelperPtr->SceneImportResult->GetResults()->GetResults());
 	}
 
-	ImportTasks.RemoveSingle(AsyncHelper.Pin());
+	RemoveImportTask(AsyncHelper.Pin());
 	//Make sure the async helper is destroy, if not destroy its because we are canceling the import and we still have a shared ptr on it
 	{
 		TSharedPtr<UE::Interchange::FImportAsyncHelper, ESPMode::ThreadSafe> AsyncHelperSharedPtr = AsyncHelper.Pin();
@@ -2641,7 +2794,7 @@ void UInterchangeManager::ReleaseAsyncHelper(TWeakPtr<UE::Interchange::FImportAs
 		}
 	}
 
-	int32 ImportTaskNumber = ImportTasks.Num() + QueueTaskCount;
+	int32 ImportTaskNumber = GetImportTaskCount() + QueueTaskCount;
 	FString ImportTaskNumberStr = TEXT(" (") + FString::FromInt(ImportTaskNumber) + TEXT(")");
 	if (ImportTaskNumber == 0)
 	{
@@ -2695,6 +2848,21 @@ void UInterchangeManager::ReleaseAsyncHelper(TWeakPtr<UE::Interchange::FImportAs
 	StartQueuedTasks();
 }
 
+TSharedPtr<UE::Interchange::FImportAsyncHelper, ESPMode::ThreadSafe> UInterchangeManager::GetAsyncHelper(int32 UniqueId)
+{
+	FScopeLock Lock(&ImportTasksLock);
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	for (TSharedPtr<UE::Interchange::FImportAsyncHelper, ESPMode::ThreadSafe> AsyncHelper : ImportTasks)
+	{
+		if (AsyncHelper.IsValid() && AsyncHelper->UniqueId == UniqueId)
+		{
+			return AsyncHelper;
+		}
+	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	return nullptr;
+}
+
 UInterchangeTranslatorBase* UInterchangeManager::GetTranslatorForSourceData(const UInterchangeSourceData* SourceData) const
 {
 	// Find the translator
@@ -2730,6 +2898,11 @@ bool UInterchangeManager::WarnIfInterchangeIsActive()
 		WarnNotification->SetCompletionState(SNotificationItem::CS_Fail);
 	}
 	return true;
+}
+
+UInterchangeAssetImportData* UInterchangeManager::GetAssetImportData(UObject* Asset) const
+{
+	return UInterchangeAssetImportData::GetFromObject(Asset);
 }
 
 bool UInterchangeManager::CanTranslateSourceDataWithPayloadInterface(const UInterchangeSourceData* SourceData, const UClass* PayloadInterfaceClass) const
@@ -2770,17 +2943,14 @@ bool UInterchangeManager::IsAttended()
 	return true;
 }
 
+// #todo_interchange: TODO: Can be costly on large project. Using a cache and using the AssetRegistry to monitor addition will be more efficient.
+// This code could also be moved to a utility class.
 void UInterchangeManager::FindPipelineCandidate(TArray<UClass*>& PipelineCandidates)
 {
 	//Find in memory pipeline class
 	for (TObjectIterator< UClass > ClassIt; ClassIt; ++ClassIt)
 	{
 		UClass* Class = *ClassIt;
-		// Only interested in native C++ classes
-// 		if (!Class->IsNative())
-// 		{
-// 			continue;
-// 		}
 		// Ignore deprecated
 		if (Class->HasAnyClassFlags(CLASS_Deprecated | CLASS_NewerVersionExists))
 		{
@@ -2804,23 +2974,23 @@ void UInterchangeManager::FindPipelineCandidate(TArray<UClass*>& PipelineCandida
 
 	TArray< FString > ContentPaths;
 	ContentPaths.Add(TEXT("/Game"));
-	//TODO do we have an other alternative, this call is synchronous and will wait unitl the registry database have finish the initial scan. If there is a lot of asset it can take multiple second the first time we call it.
+	//#todo_interchange: TODO do we have an other alternative, this call is synchronous and will wait unitl the registry database have finish the initial scan. If there is a lot of asset it can take multiple second the first time we call it.
 	AssetRegistry.ScanPathsSynchronous(ContentPaths);
 
-	FTopLevelAssetPath BaseClassName = UInterchangePipelineBase::StaticClass()->GetClassPathName();
 
 	// Use the asset registry to get the set of all class names deriving from Base
 	TSet< FTopLevelAssetPath > DerivedNames;
 	{
-		TArray< FTopLevelAssetPath > BaseNames;
-		BaseNames.Add(BaseClassName);
-
+		FTopLevelAssetPath BaseClassName = UInterchangePipelineBase::StaticClass()->GetClassPathName();
 		TSet< FTopLevelAssetPath > Excluded;
-		AssetRegistry.GetDerivedClassNames(BaseNames, Excluded, DerivedNames);
+
+		AssetRegistry.GetDerivedClassNames({ BaseClassName }, Excluded, DerivedNames);
 	}
 
+	// Iterate over retrieved blueprint and python pipeline assets
 	FARFilter Filter;
 	Filter.ClassPaths.Add(UBlueprint::StaticClass()->GetClassPathName());
+	Filter.ClassPaths.Add(UInterchangePythonPipelineAsset::StaticClass()->GetClassPathName());
 	Filter.bRecursiveClasses = true;
 	Filter.bRecursivePaths = true;
 
@@ -2830,23 +3000,25 @@ void UInterchangeManager::FindPipelineCandidate(TArray<UClass*>& PipelineCandida
 	// Iterate over retrieved blueprint assets
 	for (const FAssetData& Asset : AssetList)
 	{
-		//Only get the asset with the native parent class using UInterchangePipelineBase
-		FAssetDataTagMapSharedView::FFindTagResult GeneratedClassPath = Asset.TagsAndValues.FindTag(TEXT("GeneratedClass"));
-		if (GeneratedClassPath.IsSet())
+		if (UAssetRegistryHelpers::IsAssetDataBlueprintOfClassSet(Asset, DerivedNames))
 		{
-			// Convert path to just the name part
-			const FTopLevelAssetPath ClassObjectPath(FPackageName::ExportTextPathToObjectPath(*GeneratedClassPath.GetValue()));
-
-			// Check if this class is in the derived set
-			if (!DerivedNames.Contains(ClassObjectPath))
-			{
-				continue;
-			}
-
 			UBlueprint* Blueprint = Cast<UBlueprint>(Asset.GetAsset());
-			check(Blueprint);
-			check(Blueprint->ParentClass == UInterchangePipelineBase::StaticClass());
-			PipelineCandidates.AddUnique(Blueprint->GeneratedClass);
+
+			if (ensure(Blueprint) && ensure(Blueprint->ParentClass->IsChildOf<UInterchangePipelineBase>()))
+			{
+				PipelineCandidates.AddUnique(Blueprint->GeneratedClass);
+			}
+		}
+		else if (UClass* AssetClass = Asset.GetClass())
+		{
+			if (AssetClass->IsChildOf<UInterchangePythonPipelineAsset>())
+			{
+				UInterchangePythonPipelineAsset* PythonPipeline = Cast<UInterchangePythonPipelineAsset>(Asset.GetAsset());
+				if (PythonPipeline && PythonPipeline->PythonClass.Get()->IsChildOf<UInterchangePipelineBase>())
+				{
+					PipelineCandidates.AddUnique(PythonPipeline->GetClass());
+				}
+			}
 		}
 	}
 }
@@ -2861,13 +3033,16 @@ void UInterchangeManager::CancelAllTasks()
 	StartQueuedTasks(bCancelAllTasks);
 
 	//Set the cancel state on all running tasks
-	int32 ImportTaskCount = ImportTasks.Num();
-	for (int32 TaskIndex = 0; TaskIndex < ImportTaskCount; ++TaskIndex)
 	{
-		TSharedPtr<UE::Interchange::FImportAsyncHelper, ESPMode::ThreadSafe> AsyncHelper = ImportTasks[TaskIndex];
-		if (AsyncHelper.IsValid())
+		FScopeLock Lock(&ImportTasksLock);
+		int32 ImportTaskCount = GetImportTaskCount();
+		for (int32 TaskIndex = 0; TaskIndex < ImportTaskCount; ++TaskIndex)
 		{
-			AsyncHelper->InitCancel();
+			TSharedPtr<UE::Interchange::FImportAsyncHelper, ESPMode::ThreadSafe> AsyncHelper = GetImportTaskForIndex(TaskIndex);
+			if (AsyncHelper.IsValid())
+			{
+				AsyncHelper->InitCancel();
+			}
 		}
 	}
 	for (TPair<UClass*, TArray<FQueuedTaskData>>& ClassAndTasks : NonParallelTranslatorQueueTasks)
@@ -2897,9 +3072,9 @@ void UInterchangeManager::WaitUntilAllTasksDone(bool bCancel)
 		CancelAllTasks();
 	}
 
-	while (ImportTasks.Num() > 0)
+	while (GetImportTaskCount())
 	{
-		TSharedPtr<UE::Interchange::FImportAsyncHelper, ESPMode::ThreadSafe> AsyncHelper = ImportTasks[0];
+		TSharedPtr<UE::Interchange::FImportAsyncHelper, ESPMode::ThreadSafe> AsyncHelper = GetImportTaskForIndex(0);
 		if (AsyncHelper.IsValid())
 		{
 			TWeakPtr<UE::Interchange::FImportAsyncHelper, ESPMode::ThreadSafe> WeakAsyncHelper = AsyncHelper;
@@ -2958,4 +3133,82 @@ TOptional<bool> UInterchangeManager::GetReplaceExistingAlldialogAnswer()
 		Result = (UE::Interchange::Private::StaticHelpers::bReplaceExistingAllDialogAnswer == 1);
 	}
 	return Result;
+}
+
+int32 UInterchangeManager::GetImportTaskCount() const
+{
+	FScopeLock Lock(&ImportTasksLock);
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	return ImportTasks.Num();
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+
+TSharedPtr<UE::Interchange::FImportAsyncHelper, ESPMode::ThreadSafe> UInterchangeManager::GetImportTaskForIndex(int32 Index) const
+{
+	FScopeLock Lock(&ImportTasksLock);
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	if (ImportTasks.IsValidIndex(Index))
+	{
+		return ImportTasks[Index];
+	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	return nullptr;
+}
+
+TSharedPtr<UE::Interchange::FImportAsyncHelper, ESPMode::ThreadSafe> UInterchangeManager::GetImportTaskForAsyncHelperUniqueId(int32 AsyncHelperUniqueId) const
+{
+	FScopeLock Lock(&ImportTasksLock);
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	for(TSharedPtr<UE::Interchange::FImportAsyncHelper, ESPMode::ThreadSafe> AsyncHelper : ImportTasks)
+	{
+		if (AsyncHelper.IsValid() && AsyncHelper->UniqueId == AsyncHelperUniqueId)
+		{
+			return AsyncHelper;
+		}
+	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	return nullptr;
+}
+
+int32 UInterchangeManager::AddImportTask(TSharedPtr<UE::Interchange::FImportAsyncHelper, ESPMode::ThreadSafe> ImportTask)
+{
+	if (!ImportTask.IsValid())
+	{
+		return INDEX_NONE;
+	}
+	FScopeLock Lock(&ImportTasksLock);
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	return ImportTasks.Add(ImportTask);
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+
+void UInterchangeManager::RemoveImportTask(TSharedPtr<UE::Interchange::FImportAsyncHelper, ESPMode::ThreadSafe> ImportTask)
+{
+	FScopeLock Lock(&ImportTasksLock);
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	if (ImportTask.IsValid())
+	{
+		ImportTasks.RemoveSingle(ImportTask);
+	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+
+void UInterchangeManager::RemoveImportTask(int32 AsyncHelperUniqueId)
+{
+	FScopeLock Lock(&ImportTasksLock);
+	TSharedPtr<UE::Interchange::FImportAsyncHelper, ESPMode::ThreadSafe> ToRemoveAsyncHelper;
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	for(TSharedPtr<UE::Interchange::FImportAsyncHelper, ESPMode::ThreadSafe> AsyncHelper : ImportTasks)
+	{
+		if (AsyncHelper.IsValid() && AsyncHelper->UniqueId == AsyncHelperUniqueId)
+		{
+			ToRemoveAsyncHelper = AsyncHelper;
+			break;
+		}
+	}
+	if (ToRemoveAsyncHelper.IsValid())
+	{
+		ImportTasks.Remove(ToRemoveAsyncHelper);
+	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }

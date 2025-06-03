@@ -1,9 +1,11 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "MassEntityTemplate.h"
+#include "MassCommonTypes.h"
 #include "VisualLogger/VisualLoggerTypes.h"
 #include "MassDebugger.h"
 #include "Algo/Find.h"
+#include "MassEntityBuilder.h"
 
 //----------------------------------------------------------------------//
 //  FMassEntityTemplateID
@@ -54,6 +56,20 @@ bool FMassEntityTemplateData::SlowIsEquivalent(const FMassEntityTemplateData& Ot
 		}
 	}
 	return true;
+}
+
+UE::Mass::FEntityBuilder FMassEntityTemplateData::CreateEntityBuilder(const TSharedRef<FMassEntityManager>& InEntityManager) const
+{
+	UE::Mass::FEntityBuilder Builder = UE::Mass::FEntityBuilder::Make(InEntityManager, Composition
+		, InitialFragmentValues
+		, SharedFragmentValues.GetConstSharedFragments()
+		, SharedFragmentValues.GetSharedFragments());
+
+	Builder.ConfigureArchetypeCreation(CreationParams);
+
+	ensureMsgf(ObjectInitializers.Num() == 0, TEXT("%hs: EntityBuilder doesn't support object initializers (yet)."), __FUNCTION__);
+
+	return Builder;
 }
 
 uint32 GetTypeHash(const FMassEntityTemplateData& Template)
@@ -151,6 +167,11 @@ FString FMassEntityTemplate::DebugGetDescription(FMassEntityManager* EntityManag
 
 #endif // WITH_MASSGAMEPLAY_DEBUG
 	return MoveTemp(Ar);
+}
+
+UE::Mass::FEntityBuilder FMassEntityTemplate::CreateEntityBuilder(const TSharedRef<FMassEntityManager>& InEntityManager) const
+{
+	return TemplateData.CreateEntityBuilder(InEntityManager);
 }
 
 //-----------------------------------------------------------------------------

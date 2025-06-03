@@ -8,6 +8,7 @@
 #include "Animation/AnimCurveTypes.h"
 #include "Animation/SkeletonRemappingRegistry.h"
 #include "Animation/SkeletonRemapping.h"
+#include "AnimationRuntime.h"
 
 LLM_DEFINE_TAG(BoneContainer);
 
@@ -74,17 +75,17 @@ FBoneContainer::FBoneContainer(const TArrayView<const FBoneIndexType>& InRequire
 	Initialize(InCurveFilterSettings);
 }
 
-void FBoneContainer::InitializeTo(const TArrayView<const FBoneIndexType>& InRequiredBoneIndexArray, const FCurveEvaluationOption& CurveEvalOption, UObject& InAsset)
+void FBoneContainer::InitializeTo(const TArrayView<const FBoneIndexType>& InRequiredBoneIndexArray, const FCurveEvaluationOption& CurveEvalOption, const UObject& InAsset)
 {
 	const UE::Anim::FCurveFilterSettings CurveFilterSettings(CurveEvalOption.bAllowCurveEvaluation ? UE::Anim::ECurveFilterMode::DisallowFiltered : UE::Anim::ECurveFilterMode::DisallowAll, CurveEvalOption.DisallowedList, CurveEvalOption.LODIndex);
 	InitializeTo(InRequiredBoneIndexArray, CurveFilterSettings, InAsset);
 }
 
-void FBoneContainer::InitializeTo(const TArrayView<const FBoneIndexType>& InRequiredBoneIndexArray, const UE::Anim::FCurveFilterSettings& CurveFilterSettings, UObject& InAsset)
+void FBoneContainer::InitializeTo(const TArrayView<const FBoneIndexType>& InRequiredBoneIndexArray, const UE::Anim::FCurveFilterSettings& CurveFilterSettings, const UObject& InAsset)
 {
 	LLM_SCOPE_BYNAME(TEXT("Animation/BoneContainer"));
 	BoneIndicesArray = InRequiredBoneIndexArray;
-	Asset = &InAsset;
+	Asset = const_cast<UObject*>(&InAsset);
 
 	Initialize(CurveFilterSettings);
 }
@@ -444,7 +445,17 @@ const FRetargetSourceCachedData& FBoneContainer::GetRetargetSourceCachedData(
 			const int32 TargetSkeletonBoneIndex = CompactPoseToSkeletonIndex[CompactBoneIndex];
 			const int32 SourceSkeletonBoneIndex = InRemapping.IsValid() ? InRemapping.GetSourceSkeletonBoneIndex(TargetSkeletonBoneIndex) : TargetSkeletonBoneIndex;
 
-			if (AssetSkeleton.GetEvenIfUnreachable()->GetBoneTranslationRetargetingMode(TargetSkeletonBoneIndex, bDisableRetargeting) == EBoneTranslationRetargetingMode::OrientAndScale)
+			// Check what retarget mode to use for the translational retargeting for this specific bone.
+			const bool bUseSourceRetargetModes = AssetSkeleton.GetEvenIfUnreachable()->GetUseRetargetModesFromCompatibleSkeleton();
+			const EBoneTranslationRetargetingMode::Type RetargetMode = FAnimationRuntime::GetBoneTranslationRetargetingMode(
+				bUseSourceRetargetModes,
+				SourceSkeletonBoneIndex,
+				TargetSkeletonBoneIndex,
+				SourceSkeleton,
+				AssetSkeleton.GetEvenIfUnreachable(),
+				bDisableRetargeting);
+
+			if (RetargetMode == EBoneTranslationRetargetingMode::OrientAndScale)
 			{
 				if(AuthoredOnRefSkeleton.IsValidIndex(SourceSkeletonBoneIndex))
 				{

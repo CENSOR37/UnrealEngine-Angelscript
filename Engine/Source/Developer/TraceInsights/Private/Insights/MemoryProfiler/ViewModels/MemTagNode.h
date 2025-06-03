@@ -8,12 +8,14 @@
 #include "TraceServices/Model/Memory.h"
 
 // TraceInsightsCore
-#include "InsightsCore/Table/ViewModels/BaseTreeNode.h"
+#include "InsightsCore/Table/ViewModels/TableTreeNode.h"
+#include "InsightsCore/Table/ViewModels/TreeNodeGrouping.h"
 
 // TraceInsights
 #include "Insights/MemoryProfiler/ViewModels/MemorySharedState.h"
 #include "Insights/MemoryProfiler/ViewModels/MemoryTag.h"
 #include "Insights/MemoryProfiler/ViewModels/MemoryTracker.h"
+#include "Insights/MemoryProfiler/ViewModels/MemTagTable.h"
 
 namespace TraceServices
 {
@@ -33,94 +35,161 @@ namespace UE::Insights::MemoryProfiler
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-enum class EMemTagNodeType
+struct FMemTagStats
 {
-	/** The MemTagNode is a Low Level Memory Tag. */
-	MemTag,
+	int64 SizeA = 0; // memory size, in [bytes], for current LLM tag, at time marker A
+	int64 SizeB = 0; // memory size, in [bytes], for current LLM tag, at time marker B
+	int64 SizeBudget = 0;
+	int64 SampleCount = 0;
+	int64 SizeMin = 0;
+	int64 SizeMax = 0;
+	int64 SizeAverage = 0;
+};
 
-	/** The MemTagNode is a group node. */
-	Group,
+////////////////////////////////////////////////////////////////////////////////////////////////////
+/**
+ * Class used to store information about an LLM tag node (used in the SMemTagTreeView).
+ */
+class FMemTagNode : public FTableTreeNode
+{
+	INSIGHTS_DECLARE_RTTI(FMemTagNode, FTableTreeNode)
 
-	/** Invalid enum type, may be used as a number of enumerations. */
-	InvalidOrMax,
+public:
+	/** Initialization constructor for the MemTag node. */
+	explicit FMemTagNode(TWeakPtr<FMemTagTable> InParentTable, FMemoryTag& InMemTag)
+		: FTableTreeNode(FName("tag", InMemTag.GetIndex() + 1), InParentTable, InMemTag.GetIndex())
+		, MemTag(&InMemTag)
+	{
+	}
+
+	/** Initialization constructor for the group node. */
+	explicit FMemTagNode(TWeakPtr<FMemTagTable> InParentTable, const FName InGroupName)
+		: FTableTreeNode(InGroupName, InParentTable)
+		, MemTag(nullptr)
+	{
+	}
+
+	bool IsValidMemTag() const { return MemTag != nullptr; }
+	FMemoryTag* GetMemTag() const { return MemTag; }
+
+	FMemoryTagId GetMemTagId() const { return MemTag ? MemTag->GetId() : FMemoryTag::InvalidTagId; }
+	FText GetTagText() const;
+	const TCHAR* GetTagName() const;
+
+	FMemoryTrackerId GetMemTrackerId() const { return MemTag ? MemTag->GetTrackerId() : FMemoryTracker::InvalidTrackerId; }
+	FText GetTrackerText() const;
+	const TCHAR* GetTrackerName() const;
+
+	FMemoryTagSetId GetMemTagSetId() const { return MemTag ? MemTag->GetTagSetId() : FMemoryTagSet::InvalidTagSetId; }
+	FText GetTagSetText() const;
+	const TCHAR* GetTagSetName() const;
+
+	virtual const FText GetDisplayName() const override;
+	virtual const FText GetExtraDisplayName() const override;
+	virtual bool HasExtraDisplayName() const override;
+	virtual const FText GetTooltipText() const override;
+
+	bool IsAddedToGraph() const { return MemTag && MemTag->IsAddedToGraph(); }
+
+	virtual const FSlateBrush* GetIcon() const override;
+	virtual FLinearColor GetIconColor() const override;
+	virtual FLinearColor GetColor() const override;
+
+	const FMemTagStats& GetStats() const { return Stats; }
+	FMemTagStats& GetStats() { return Stats; }
+
+	int64 GetSizeA() const { return Stats.SizeA; }
+	int64 GetSizeB() const { return Stats.SizeB; }
+	int64 GetSizeDiff() const { return Stats.SizeB - Stats.SizeA; }
+	int64 GetSizeBudget() const { return Stats.SizeBudget; }
+	int64 GetSampleCount() const { return Stats.SampleCount; }
+	int64 GetSizeMin() const { return Stats.SizeMin; }
+	int64 GetSizeMax() const { return Stats.SizeMax; }
+	int64 GetSizeAverage() const { return Stats.SizeAverage; }
+
+	bool HasSizeBudget() const { return Stats.SizeBudget != 0; }
+	void ResetSizeBudget() { Stats.SizeBudget = 0; }
+	void SetSizeBudget(int64 InSizeBudget) { Stats.SizeBudget = InSizeBudget; }
+	void ResetAggregatedStats();
+
+private:
+	FMemoryTag* MemTag = nullptr;
+	FMemTagStats Stats;
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-class FMemTagNode;
-
-/** Type definition for shared pointers to instances of FMemTagNode. */
-typedef TSharedPtr<class FMemTagNode> FMemTagNodePtr;
-
-/** Type definition for shared references to instances of FMemTagNode. */
-typedef TSharedRef<class FMemTagNode> FMemTagNodeRef;
-
-/** Type definition for shared references to const instances of FMemTagNode. */
-typedef TSharedRef<const class FMemTagNode> FMemTagNodeRefConst;
-
-/** Type definition for weak references to instances of FMemTagNode. */
-typedef TWeakPtr<class FMemTagNode> FMemTagNodeWeak;
-
-////////////////////////////////////////////////////////////////////////////////////////////////////
-/**
- * Class used to store information about an llm tag node (used in the SMemTagTreeView).
- */
-class FMemTagNode : public FBaseTreeNode
+class FSystemMemTagNode : public FMemTagNode
 {
-	INSIGHTS_DECLARE_RTTI(FMemTagNode, FBaseTreeNode)
+	INSIGHTS_DECLARE_RTTI(FSystemMemTagNode, FMemTagNode)
 
 public:
-	/** Initialization constructor for the MemTag node. */
-	explicit FMemTagNode(FMemoryTag* InMemTag)
-		: FBaseTreeNode(FName(InMemTag->GetStatFullName(), 0), false)
-		, Type(EMemTagNodeType::MemTag)
-		, MemTag(InMemTag)
+	/** Initialization constructor for the Asset MemTag node. */
+	explicit FSystemMemTagNode(TWeakPtr<FMemTagTable> InParentTable, FMemoryTag& InMemTag)
+		: FMemTagNode(InParentTable, InMemTag)
 	{
-		ResetAggregatedStats();
 	}
 
-	/** Initialization constructor for the group node. */
-	explicit FMemTagNode(const FName InGroupName)
-		: FBaseTreeNode(InGroupName, true)
-		, Type(EMemTagNodeType::Group)
-		, MemTag(nullptr)
-	{
-		ResetAggregatedStats();
-	}
+	virtual const FSlateBrush* GetIcon() const override;
 
-	/**
-	 * @return a type of this MemTag node or EMemTagNodeType::Group for group nodes.
-	 */
-	EMemTagNodeType GetType() const { return Type; }
-
-	bool IsValidStat() const { return MemTag != nullptr; }
-	FMemoryTag* GetMemTag() const { return MemTag; }
-
-	FMemoryTagId GetMemTagId() const { return MemTag ? MemTag->GetId() : FMemoryTag::InvalidTagId; }
-
-	FMemoryTrackerId GetMemTrackerId() const { return MemTag ? MemTag->GetTrackerId() : FMemoryTracker::InvalidTrackerId; }
-	FText GetTrackerText() const;
-
-	FLinearColor GetColor() const { return MemTag ? MemTag->GetColor() : FLinearColor(0.5f, 0.5f, 0.5f, 1.0f); }
-	bool IsAddedToGraph() const { return MemTag ? MemTag->IsAddedToGraph() : false; }
-
-	FMemTagNodePtr GetParentTagNode() const { return ParentTagNode; }
+	TSharedPtr<FMemTagNode> GetParentTagNode() const { return ParentTagNode; }
 	FMemoryTag* GetParentMemTag() const { return ParentTagNode.IsValid() ? ParentTagNode->GetMemTag() : nullptr; }
-	void SetParentTagNode(FMemTagNodePtr NodePtr) { ParentTagNode = NodePtr; }
-
-	/**
-	 * @return the aggregated stats for this MemTag node.
-	 */
-	const TraceServices::FMemoryProfilerAggregatedStats& GetAggregatedStats() const { return AggregatedStats; }
-
-	void ResetAggregatedStats();
-	//TODO: void SetAggregatedStats(const TraceServices::FMemoryProfilerAggregatedStats& AggregatedStats);
+	void SetParentTagNode(TSharedPtr<FMemTagNode> NodePtr) { ParentTagNode = NodePtr; }
 
 private:
-	const EMemTagNodeType Type;
-	FMemoryTag* MemTag;
-	FMemTagNodePtr ParentTagNode;
-	TraceServices::FMemoryProfilerAggregatedStats AggregatedStats;
+	TSharedPtr<FMemTagNode> ParentTagNode = nullptr;
+};
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+class FAssetMemTagNode : public FMemTagNode
+{
+	INSIGHTS_DECLARE_RTTI(FAssetMemTagNode, FMemTagNode)
+
+public:
+	/** Initialization constructor for the Asset MemTag node. */
+	explicit FAssetMemTagNode(TWeakPtr<FMemTagTable> InParentTable, FMemoryTag& InMemTag)
+		: FMemTagNode(InParentTable, InMemTag)
+	{
+	}
+
+	virtual const FSlateBrush* GetIcon() const override;
+
+	int32 GetObjectSerial() const { return ObjectSerial; }
+	void SetObjectSerial(int32 InObjectSerial) { ObjectSerial = InObjectSerial; }
+
+	int64 GetInclusiveSizeA() const { return InclusiveSizeA; }
+	void SetInclusiveSizeA(int64 Size) { InclusiveSizeA = Size; }
+
+	int64 GetInclusiveSizeB() const { return InclusiveSizeB; }
+	void SetInclusiveSizeB(int64 Size) { InclusiveSizeB = Size; }
+
+private:
+	int32 ObjectSerial = 0;
+	int64 InclusiveSizeA = 0;
+	int64 InclusiveSizeB = 0;
+};
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+class FClassMemTagNode : public FMemTagNode
+{
+	INSIGHTS_DECLARE_RTTI(FClassMemTagNode, FMemTagNode)
+
+public:
+	/** Initialization constructor for the Asset MemTag node. */
+	explicit FClassMemTagNode(TWeakPtr<FMemTagTable> InParentTable, FMemoryTag& InMemTag)
+		: FMemTagNode(InParentTable, InMemTag)
+	{
+	}
+
+	virtual const FSlateBrush* GetIcon() const override;
+
+	void SetClassSerial(int32 InClassSerial) { ClassSerial = InClassSerial; }
+	int32 GetClassSerial() const { return ClassSerial; }
+
+private:
+	int32 ClassSerial = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

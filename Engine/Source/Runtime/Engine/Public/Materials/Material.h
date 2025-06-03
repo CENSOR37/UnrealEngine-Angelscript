@@ -25,6 +25,7 @@
 #include "Material.generated.h"
 
 enum EMaterialDomain : int;
+enum class EMaterialTranslateValidationFlags : uint32;
 class ITargetPlatform;
 class UMaterialExpressionComment;
 class UPhysicalMaterial;
@@ -194,7 +195,7 @@ struct FColorMaterialInput : public FMaterialInput
 	uint32 UseConstant : 1;
 
 	UPROPERTY()
-	FColor Constant;
+	FLinearColor Constant;
 
 	FColorMaterialInput() :
 		UseConstant(0) {}
@@ -405,8 +406,19 @@ public:
 	UPROPERTY()
 	int32 SubstrateConversionVersion;
 
+	/** Store the version of the Substrate code used by this material (default, no version =-1). */
+	UPROPERTY()
+	int32 SubstrateVersion;
+
+	/** Whether the material has been auto - converted at load time, and hasn't been saved. */
+	UPROPERTY()
+	bool bIsSubsutrateAutoConvertedAndNotSaved = false;
+
 	/** Reset the version of the Substrate's auto-conversion applied to this material */
 	ENGINE_API void ResetSubstrateConversionVersion();
+
+	/** Return true if the Substrate's auto-conversion applied to this material */
+	ENGINE_API bool IsSubstrateAutoConverted() const;
 };
 
 /**
@@ -554,7 +566,7 @@ public:
 	uint8 bHasPixelAnimation : 1;
 	
 	/** Whether tessellation is enabled on the material. NOTE: Required for displacement to work. */
-	UPROPERTY(EditAnywhere, Category=Nanite)
+	UPROPERTY(EditAnywhere, Category=Nanite, meta = (Keywords = "Displacement"))
 	uint8 bEnableTessellation : 1;
 
 	/** Enables fading out and disabling of dynamic displacement in the distance, as displacement becomes unnoticeable */
@@ -659,6 +671,12 @@ public:
 	UPROPERTY(duplicatetransient)
 	uint8 bUsedAsSpecialEngineMaterial : 1;
 
+	/**
+	 * This can be used to disable roughness tracking. When this is done, top layers roughness will no longer impact bottom layer roughness.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (DisplayName = "Roughness Tracking"), Category = Substrate)
+	uint8 bSubstrateRoughnessTracking : 1;
+
 	/** 
 	 * Indicates that the material and its instances can be used with skeletal meshes.  
 	 * This will result in the shaders required to support skeletal meshes being compiled which will increase shader compile time and memory usage.
@@ -710,6 +728,9 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Usage)
 	uint8 bUsedWithGeometryCache : 1;
+	
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Usage)
+	uint8 bUsedWithMaterialCache : 1;
 
 	/** 
 	 * Indicates that the material and its instances can be used with static lighting
@@ -815,7 +836,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Usage)
 	uint32 bUsedWithHeterogeneousVolumes : 1;
 
-	/** 
+	/**
+	 * Indicates that the material and its instances can be used on StaticMeshes, which is true by default on all Materials
+	 * This can be used to remove shaders which are not required, reducing shader compile time and memory usage
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Usage, AdvancedDisplay)
+	uint32 bUsedWithStaticMesh : 1;
+
+	/**
 	 * Indicates that the material and its instances can be used with Slate UI and UMG
 	 * This will result in the shaders required to support UI materials being compiled which will increase shader compile time and memory usage.
 	 */
@@ -864,10 +892,6 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=Mobile)
 	uint8 bUseLightmapDirectionality : 1;
 
-	/* Use the high quality brdf functions on mobile to get better visual effects but adds GPU cost. */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=Mobile, meta = (DisplayName = "Mobile High Quality BRDF"))
-	uint8 bMobileEnableHighQualityBRDF : 1;
-
 	/* Use alpha to coverage for masked material on mobile, make sure MSAA is enabled as well. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=Mobile, AdvancedDisplay, meta = (EditCondition = "BlendMode != EBlendMode::BLEND_Opaque"))
 	uint8 bUseAlphaToCoverage : 1;
@@ -904,9 +928,25 @@ public:
 	UPROPERTY(EditAnywhere, Category = Translucency, AdvancedDisplay, meta = (DisplayName = "Allow Front Layer Translucency"))
 	uint8 bAllowFrontLayerTranslucency : 1;
 
+	/** When true, allows to share Lumen Cards between different instances even when material uses world position or per instance data, which may change material look per instance. All materials on a component needs this flag set for sharing to work. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=Material, AdvancedDisplay)
+	uint8 bCompatibleWithLumenCardSharing : 1;
+
 	/** Enables a wireframe view of the mesh the material is applied to.  */
 	UPROPERTY(EditAnywhere, Category=Material, AdvancedDisplay)
 	uint8 Wireframe : 1;
+
+	/** Allows a translucent material to receive local light shadows. */
+	UPROPERTY(EditAnywhere, Category = Translucency, AdvancedDisplay, meta = (DisplayName = "Allow Local Light Shadow"))
+	uint8 bAllowTranslucentLocalLightShadow : 1;
+
+	/** Set local light shadow quality received by translucent material. */
+	UPROPERTY(EditAnywhere, Category = Translucency, AdvancedDisplay, meta = (DisplayName = "Local Light Shadow Quality", UIMin = "0", UIMax = "1", ClampMin = "0", ClampMax = "1", SliderExponent = 1.0))
+	float TranslucentLocalLightShadowQuality = 0;
+
+	/** Set directional light shadow quality received by translucent material. */
+	UPROPERTY(EditAnywhere, Category = Translucency, AdvancedDisplay, meta = (DisplayName = "Directional Light Shadow Quality", UIMin = "0", UIMax = "1", ClampMin = "0", ClampMax = "1", SliderExponent = 1.0))
+	float TranslucentDirectionalLightShadowQuality = 0;
 
 	/**
 	 * Select what shading rate to apply, on platforms that support variable rate shading.
@@ -954,6 +994,7 @@ public:
 	UPROPERTY(EditAnywhere, Category=Material)
 	uint8 bUseMaterialAttributes : 1;
 
+	UE_DEPRECATED(5.8, "Experimental bEnableExecWire is no longer supported.")
 	UPROPERTY(EditAnywhere, Category = Material)
 	uint8 bEnableExecWire : 1;
 
@@ -984,6 +1025,13 @@ public:
 	UPROPERTY(EditAnywhere, Category = Translucency, meta = (DisplayName = "Output Depth and Velocity"))
 	uint8 bOutputTranslucentVelocity : 1;
 
+	/** 
+	 * When true, translucent materials that write velocity will calculate it only based on the written depth and camera movement. 
+	 * This can be useful for translucent volume raycasts which write pixel depth offset and want to calculate velocity based on the output depth.
+	 */
+	UPROPERTY(EditAnywhere, Category = Translucency, meta = (DisplayName = "Velocity From Depth Only", editcondition = "bOutputTranslucentVelocity"))
+	uint8 bIsTranslucencyVelocityFromDepth : 1;
+
 	/** If true the compilation environment will be changed to remove the global COMPILE_SHADERS_FOR_DEVELOPMENT flag. */
 	UPROPERTY(transient, duplicatetransient)
 	uint8 bAllowDevelopmentShaderCompile : 1;
@@ -991,6 +1039,16 @@ public:
 	/** true if this is a special material used for stats by the material editor. */
 	UPROPERTY(transient, duplicatetransient)
 	uint8 bIsMaterialEditorStatsMaterial : 1;
+
+	/** 
+	 * Relax restrictions on Runtime Virtual Texture output compilation.
+	 * Normally we give a compilation error whenever a Runtime Virtual Texture Output reads from a Virtual Texture. 
+	 * This is because there is no feedback from Runtime Virtual Texture Output passes and no guarantee that Virtual Textures will be ready.
+	 * If allowed then Runtime Virtual Texture pages can contain stale low resolution data that is not evicted until the pages are flushed.
+	 */
+	UPROPERTY(EditAnywhere, Category = VirtualTexture)
+	uint8 bRelaxRuntimeVirtualTextureRestrictions : 1;
+	uint8 bRelaxRuntimeVirtualTextureRestrictionsForOldContent : 1;
 	
 	/** Where the node is inserted in the (post processing) graph, only used if domain is PostProcess */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=PostProcessMaterial, meta=(DisplayName = "Blendable Location"))
@@ -1156,6 +1214,9 @@ private:
 #endif // WITH_EDITORONLY_DATA
 public:
 
+	ENGINE_API UMaterial();
+	ENGINE_API UMaterial(FVTableHelper& Helper);
+
 	//~ Begin UMaterialInterface Interface.
 	ENGINE_API virtual UMaterial* GetMaterial() override;
 	ENGINE_API virtual const UMaterial* GetMaterial() const override;
@@ -1201,6 +1262,7 @@ public:
 	ENGINE_API virtual bool IsDitheredLODTransition() const override;
 	ENGINE_API virtual bool IsTranslucencyWritingCustomDepth() const override;
 	ENGINE_API virtual bool IsTranslucencyWritingVelocity() const override;
+	ENGINE_API virtual bool IsTranslucencyVelocityFromDepth() const override;
 	ENGINE_API virtual bool IsTranslucencyWritingFrontLayerTransparency() const override;
 	ENGINE_API virtual bool IsMasked() const override;
 	ENGINE_API virtual bool IsDeferredDecal() const override;
@@ -1227,6 +1289,8 @@ public:
 	ENGINE_API virtual bool WritesToRuntimeVirtualTexture() const override;
 	ENGINE_API virtual bool HasMeshPaintTexture() const override;
 	ENGINE_API virtual bool HasCustomPrimitiveData() const override;
+	ENGINE_API virtual bool HasSubstrateRoughnessTracking() const override;
+	ENGINE_API virtual bool IsCompatibleWithLumenCardSharing() const override;
 
 	ENGINE_API virtual FGraphEventArray PrecachePSOs(const FPSOPrecacheVertexFactoryDataList& VertexFactoryDataList, const FPSOPrecacheParams& PreCacheParams, EPSOPrecachePriority Priority, TArray<FMaterialPSOPrecacheRequestID>& OutMaterialPSORequestIDs) override;
 
@@ -1238,6 +1302,8 @@ public:
 #if WITH_EDITORONLY_DATA
 	/** Return true if the material support shading model override */
 	ENGINE_API bool SupportsShadingModelOverride() const;
+
+	ENGINE_API virtual void SyncLayersRuntimeGraphCache(FMaterialLayersFunctions* OverrideLayers) override;
 #endif
 
 #if WITH_EDITOR
@@ -1262,11 +1328,10 @@ public:
 	//~ End UMaterialInterface Interface.
 
 	//~ Begin UObject Interface
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS // Suppress compiler warning on override of deprecated function
-	UE_DEPRECATED(5.0, "Use version that takes FObjectPreSaveContext instead.")
-	ENGINE_API virtual void PreSave(const class ITargetPlatform* TargetPlatform) override;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	ENGINE_API virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
+#if WITH_EDITOR
+	ENGINE_API virtual void OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext) override;
+#endif
 	ENGINE_API virtual void PostInitProperties() override;
 	ENGINE_API virtual void Serialize(FArchive& Ar) override;
 	ENGINE_API virtual void PostDuplicate(bool bDuplicateForPIE) override;
@@ -1293,8 +1358,6 @@ public:
 	ENGINE_API static void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
 	ENGINE_API virtual bool CanBeClusterRoot() const override;
 	ENGINE_API virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
-	UE_DEPRECATED(5.4, "Implement the version that takes FAssetRegistryTagsContext instead.")
-	ENGINE_API virtual void GetAssetRegistryTags(TArray<FAssetRegistryTag>& OutTags) const override;
 	//~ End UObject Interface
 
 	enum class EPostEditChangeEffectOnShaders
@@ -1339,8 +1402,6 @@ public:
 
 #if WITH_EDITOR
 	ENGINE_API TConstArrayView<TObjectPtr<UMaterialExpressionComment>> GetEditorComments() const;
-	ENGINE_API UMaterialExpressionExecBegin* GetExpressionExecBegin() const;
-	ENGINE_API UMaterialExpressionExecEnd* GetExpressionExecEnd() const;
 	ENGINE_API const FMaterialExpressionCollection& GetExpressionCollection() const;
 	ENGINE_API FMaterialExpressionCollection& GetExpressionCollection();
 	ENGINE_API void AssignExpressionCollection(const FMaterialExpressionCollection& InCollection);
@@ -1349,6 +1410,7 @@ public:
 	ENGINE_API bool SetVectorParameterValueEditorOnly(FName ParameterName, FLinearColor InValue);
 	ENGINE_API bool SetScalarParameterValueEditorOnly(FName ParameterName, float InValue);
 	ENGINE_API bool SetTextureParameterValueEditorOnly(FName ParameterName, class UTexture* InValue);
+	ENGINE_API bool SetTextureCollectionParameterValueEditorOnly(FName ParameterName, class UTextureCollection* InValue);
 	ENGINE_API bool SetRuntimeVirtualTextureParameterValueEditorOnly(FName ParameterName, class URuntimeVirtualTexture* InValue);
 	ENGINE_API bool SetSparseVolumeTextureParameterValueEditorOnly(FName ParameterName, class USparseVolumeTexture* InValue);
 	ENGINE_API bool SetFontParameterValueEditorOnly(FName ParameterName, class UFont* InFontValue, int32 InFontPage);
@@ -1393,6 +1455,7 @@ public:
 	
 private:
 
+	void SetInitialValues();
 
 	/** Handles setting up an annotation for this object if a flag has changed value */
 	void MarkUsageFlagDirty(EMaterialUsage Usage, bool CurrentValue, bool NewValue);
@@ -1407,18 +1470,20 @@ private:
 	void BackwardsCompatibilityInputConversion();
 	void BackwardsCompatibilityVirtualTextureOutputConversion();
 	void BackwardsCompatibilityDecalConversion();
-	bool ConvertMaterialToSubstrateMaterial(bool bAllowEmptyMaterialUpdate);
+	bool ConvertMaterialToSubstrateMaterial(bool bAllowEmptyMaterialUpdate, bool bRequestedByUser = false);
 
 	/** Marks the material's package dirty in order to make a material usage change set during map load persistent. 
 	  * This couldn't be done during map load as loading cannot mark packages dirty. Invoked manually by the user 
 	  * from the Map Check message log.
 	  */
 	void FixupMaterialUsageAfterLoad();
-
-	void CreateExecutionFlowExpressions();
 #endif
 
 public:
+
+#if WITH_EDITOR
+	ENGINE_API bool UserRequestsConvertMaterialToSubstrateMaterial();
+#endif
 
 	/** @return the name of the given usage flag. */
 	FString GetUsageName(const EMaterialUsage Usage) const;
@@ -1853,6 +1918,8 @@ public:
 
 #if WITH_EDITOR
 	ENGINE_API virtual void GetShaderTypes(EShaderPlatform Platform, const ITargetPlatform* TargetPlatform, TArray<FDebugShaderTypeInfo>& OutShaderInfo) override;
+
+	ENGINE_API virtual void AppendCompileStateDebugInfo(FStringBuilderBase& OutDebugInfo) const override;
 #endif // WITH_EDITOR
 
 	ENGINE_API bool IsPropertyConnected(EMaterialProperty Property) const;
@@ -1923,6 +1990,13 @@ public:
 	 * Set the array of physical materials associated with the RenderTrace material outputs.
 	 */
 	ENGINE_API void SetRenderTracePhysicalMaterialOutputs(TArrayView<TObjectPtr<UPhysicalMaterial>> PhysicalMaterials);
+
+#if WITH_EDITOR
+	/** Get collection of shader tags from this material's expressions. */
+	ENGINE_API void GetShaderTags(TArray<FName>& OutShaderTags) const;
+	/** Get user flags on the material that influence translation validation errors. */
+	ENGINE_API EMaterialTranslateValidationFlags GetMaterialTranslateValidationFlags() const;
+#endif
 
 private:
 #if WITH_EDITOR
@@ -1996,11 +2070,11 @@ private:
 	UPROPERTY()
 	TArray<TObjectPtr<class UMaterialExpressionComment>> EditorComments_DEPRECATED;
 
-	UPROPERTY()
-	TObjectPtr<class UMaterialExpressionExecBegin> ExpressionExecBegin_DEPRECATED;
-
-	UPROPERTY()
-	TObjectPtr<class UMaterialExpressionExecEnd> ExpressionExecEnd_DEPRECATED;
+	// UPROPERTY()
+	// TObjectPtr<class UMaterialExpression> ExpressionExecBegin_DEPRECATED; // maxtodo
+	
+	// UPROPERTY()
+	// TObjectPtr<class UMaterialExpression> ExpressionExecEnd_DEPRECATED; // // maxtodo
 
 	UPROPERTY()
 	TArray<TObjectPtr<class UMaterialExpression>> Expressions_DEPRECATED;

@@ -6,7 +6,7 @@ namespace UnrealBuildTool.Rules
 	{
 		public MassAIBehavior(ReadOnlyTargetRules Target) : base(Target)
 		{
-			UnsafeTypeCastWarningLevel = WarningLevel.Warning;
+			CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Warning;
 
 			PrivateIncludePathModuleNames.AddRange(
 				new string[] {
@@ -20,12 +20,14 @@ namespace UnrealBuildTool.Rules
 					"Core",
 					"CoreUObject",
 					"Engine",
+					"DeveloperSettings",
 					"GameplayTags",
 					"MassActors",
 					"MassCommon",
 					"MassLOD",
 					"MassMovement",
 					"MassNavigation",
+					"MassNavMeshNavigation",
 					"MassZoneGraphNavigation",
 					"MassRepresentation",
 					"MassSignals",
@@ -37,7 +39,8 @@ namespace UnrealBuildTool.Rules
 					"StateTreeModule",
 					"ZoneGraph",
 					"ZoneGraphAnnotations",
-					"MassGameplayExternalTraits"
+					"MassGameplayExternalTraits",
+					"NavCorridor"
 				}
 			);
 

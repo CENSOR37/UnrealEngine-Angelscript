@@ -2,17 +2,20 @@
 
 #include "MuT/CodeOptimiser.h"
 
-#include "MuT/ErrorLogPrivate.h"
+#include "MuT/ErrorLog.h"
 #include "MuT/AST.h"
 #include "MuT/ASTOpInstanceAdd.h"
 #include "MuT/ASTOpConditional.h"
 #include "MuT/ASTOpSwitch.h"
 #include "MuT/ASTOpConstantResource.h"
 #include "MuT/ASTOpConstantBool.h"
+#include "MuT/ASTOpConstantColor.h"
 #include "MuT/ASTOpMeshApplyShape.h"
 #include "MuT/ASTOpMeshBindShape.h"
 #include "MuT/ASTOpMeshClipMorphPlane.h"
 #include "MuT/ASTOpMeshApplyPose.h"
+#include "MuT/ASTOpMeshPrepareLayout.h"
+#include "MuT/ASTOpMeshAddTags.h"
 #include "MuT/ASTOpImageRasterMesh.h"
 #include "MuT/ASTOpReferenceResource.h"
 
@@ -23,9 +26,7 @@
 #include "MuR/MutableRuntimeModule.h"
 
 #include "Tasks/Task.h"
-
-#include <unordered_set>
-
+#include "Math/NumericLimits.h"
 
 namespace mu
 {
@@ -35,7 +36,7 @@ namespace mu
 
 		struct FMeshEntry
 		{
-			Ptr<const Mesh> Mesh;
+			TSharedPtr<const FMesh> Mesh;
 			Ptr<ASTOpConstantResource> Op;
 
 			bool operator==(const FMeshEntry& o) const
@@ -46,7 +47,7 @@ namespace mu
 
 		struct FImageEntry
 		{
-			Ptr< const Image> Image;
+			TSharedPtr<const FImage> Image;
 			Ptr<ASTOpConstantResource> Op;
 
 			bool operator==(const FImageEntry& o) const
@@ -57,7 +58,7 @@ namespace mu
 
 		struct FLayoutEntry
 		{
-			Ptr< const Layout> Layout;
+			TSharedPtr< const FLayout> Layout;
 			Ptr<ASTOpConstantResource> Op;
 
 			bool operator==(const FLayoutEntry& o) const
@@ -68,7 +69,7 @@ namespace mu
 
 		struct custom_mesh_equal
 		{
-			bool operator()( const MeshPtrConst& a, const MeshPtrConst& b ) const
+			bool operator()( const TSharedPtr<const FMesh>& a, const TSharedPtr<const FMesh>& b ) const
 			{
 				return a==b || *a==*b;
 			}
@@ -76,7 +77,7 @@ namespace mu
 
 		struct custom_image_equal
 		{
-			bool operator()( const ImagePtrConst& a, const ImagePtrConst& b ) const
+			bool operator()( const TSharedPtr<const FImage>& a, const TSharedPtr<const FImage>& b ) const
 			{
 				return a==b || *a==*b;
 			}
@@ -84,7 +85,7 @@ namespace mu
 
 		struct custom_layout_equal
 		{
-			bool operator()( const Ptr<const Layout>& a, const Ptr<const Layout>& b ) const
+			bool operator()( const TSharedPtr<const FLayout>& a, const TSharedPtr<const FLayout>& b ) const
 			{
 				return a==b || *a==*b;
 			}
@@ -92,14 +93,15 @@ namespace mu
 	}
 
 
-	//-------------------------------------------------------------------------------------------------
-	void DuplicatedDataRemoverAST( ASTOpList& roots )
+	bool DuplicatedDataRemoverAST( ASTOpList& roots )
 	{
 		MUTABLE_CPUPROFILER_SCOPE(DuplicatedDataRemoverAST);
 
 		TArray<Ptr<ASTOpConstantResource>> AllMeshOps;
 		TArray<Ptr<ASTOpConstantResource>> AllImageOps;
 		TArray<Ptr<ASTOpConstantResource>> AllLayoutOps;
+
+		bool bModified = false;
 
 		// Gather constants
 		{
@@ -110,21 +112,21 @@ namespace mu
 				switch ( n->GetOpType() )
 				{
 
-				case OP_TYPE::ME_CONSTANT:
+				case EOpType::ME_CONSTANT:
 				{
 					ASTOpConstantResource* typedNode = static_cast<ASTOpConstantResource*>(n.get());
 					AllMeshOps.Add(typedNode);
 					break;
 				}
 
-				case OP_TYPE::IM_CONSTANT:
+				case EOpType::IM_CONSTANT:
 				{
 					ASTOpConstantResource* typedNode = static_cast<ASTOpConstantResource*>(n.get());
 					AllImageOps.Add(typedNode);
 					break;
 				}
 
-				case OP_TYPE::LA_CONSTANT:
+				case EOpType::LA_CONSTANT:
 				{
 					ASTOpConstantResource* typedNode = static_cast<ASTOpConstantResource*>(n.get());
 					AllLayoutOps.Add(typedNode);
@@ -133,12 +135,12 @@ namespace mu
 
 				//    These should be part of the duplicated code removal, in AST.
 				//            // Names
-				//            case OP_TYPE::IN_ADDMESH:
-				//            case OP_TYPE::IN_ADDIMAGE:
-				//            case OP_TYPE::IN_ADDVECTOR:
-				//            case OP_TYPE::IN_ADDSCALAR:
-				//            case OP_TYPE::IN_ADDCOMPONENT:
-				//            case OP_TYPE::IN_ADDSURFACE:
+				//            case EOpType::IN_ADDMESH:
+				//            case EOpType::IN_ADDIMAGE:
+				//            case EOpType::IN_ADDVECTOR:
+				//            case EOpType::IN_ADDSCALAR:
+				//            case EOpType::IN_ADDCOMPONENT:
+				//            case EOpType::IN_ADDSURFACE:
 
 				default:
 					break;
@@ -166,13 +168,13 @@ namespace mu
 
 				if (!Candidates.IsEmpty())
 				{
-					Ptr<const Mesh> mesh = static_cast<const Mesh*>(typedNode->GetValue().get());
+					TSharedPtr<const FMesh> mesh = StaticCastSharedPtr<const FMesh>(typedNode->GetValue());
 
 					for (FMeshEntry* It : Candidates)
 					{
 						if (!It->Mesh)
 						{
-							It->Mesh = static_cast<const Mesh*>(It->Op->GetValue().get());
+							It->Mesh = StaticCastSharedPtr<const FMesh>(It->Op->GetValue());
 						}
 
 						if (custom_mesh_equal()(mesh, It->Mesh))
@@ -186,6 +188,7 @@ namespace mu
 				if (Found)
 				{
 					ASTOp::Replace(typedNode, Found);
+					bModified = true;
 				}
 				else
 				{
@@ -214,13 +217,13 @@ namespace mu
 				
 				if (!Candidates.IsEmpty())
 				{
-					Ptr<const Image> image = static_cast<const Image*>(typedNode->GetValue().get());
+					TSharedPtr<const FImage> image = StaticCastSharedPtr<const FImage>(typedNode->GetValue());
 
 					for (FImageEntry* It: Candidates)
 					{
 						if (!It->Image)
 						{
-							It->Image = static_cast<const Image*>(It->Op->GetValue().get());
+							It->Image = StaticCastSharedPtr<const FImage>(It->Op->GetValue());
 						}
 
 						if (custom_image_equal()(image, It->Image))
@@ -234,6 +237,7 @@ namespace mu
 				if (Found)
 				{
 					ASTOp::Replace(typedNode, Found);
+					bModified = true;
 				}
 				else
 				{
@@ -262,13 +266,13 @@ namespace mu
 
 				if (!Candidates.IsEmpty())
 				{
-					Ptr<const Layout> layout = static_cast<const Layout*>(typedNode->GetValue().get());
+					TSharedPtr<const FLayout> layout = StaticCastSharedPtr<const FLayout>(typedNode->GetValue());
 
 					for (FLayoutEntry* It : Candidates)
 					{
 						if (!It->Layout)
 						{
-							It->Layout = static_cast<const Layout*>(It->Op->GetValue().get());
+							It->Layout = StaticCastSharedPtr<const FLayout>(It->Op->GetValue());
 						}
 
 						if (custom_layout_equal()(layout, It->Layout))
@@ -282,6 +286,7 @@ namespace mu
 				if (Found)
 				{
 					ASTOp::Replace(typedNode, Found);
+					bModified = true;
 				}
 				else
 				{
@@ -292,150 +297,57 @@ namespace mu
 			}
 		}
 
+		return bModified;
 	}
 
 
-	//-------------------------------------------------------------------------------------------------
-	//-------------------------------------------------------------------------------------------------
-	//-------------------------------------------------------------------------------------------------
-	namespace
-	{
-		struct op_pointer_hash
-		{
-			inline size_t operator() (const mu::Ptr<ASTOp>& n) const
-			{
-				return n->Hash();
-			}
-		};
-
-		struct op_pointer_equal
-		{
-			inline bool operator() (const mu::Ptr<ASTOp>& a, const mu::Ptr<ASTOp>& b) const
-			{
-				return *a==*b;
-			}
-		};
-	}
-
-	void DuplicatedCodeRemoverAST( ASTOpList& roots )
+	bool DuplicatedCodeRemoverAST( ASTOpList& roots )
 	{
 		MUTABLE_CPUPROFILER_SCOPE(DuplicatedCodeRemoverAST);
 
+		bool bModified = false;
+
+		struct FKeyFuncs : BaseKeyFuncs<Ptr<ASTOp>, Ptr<ASTOp>, false>
+		{
+			static KeyInitType GetSetKey(ElementInitType Element) { return Element; }
+			static bool Matches(const Ptr<ASTOp>& lhs, const Ptr<ASTOp>& rhs) { return lhs == rhs || *lhs == *rhs; }
+			static uint32 GetKeyHash(const Ptr<ASTOp>& Key) { return Key->Hash(); }
+		};
+
 		// Visited nodes, per type
-		std::unordered_set<Ptr<ASTOp>,op_pointer_hash,op_pointer_equal> visited[int32(OP_TYPE::COUNT)];
+		TSet<Ptr<ASTOp>, FKeyFuncs, TInlineSetAllocator<32>> Visited[int32(EOpType::COUNT)];
 
-		ASTOp::Traverse_BottomUp_Unique_NonReentrant( roots, [&](Ptr<ASTOp>& n)
-		{
-			auto& container = visited[(int32)n->GetOpType()];
-
-			// Insert will tell us if it was already there
-			auto it = container.insert(n);
-			if( !it.second )
+		ASTOp::Traverse_BottomUp_Unique_NonReentrant( roots, 
+			[&bModified,&Visited, &roots]
+			(Ptr<ASTOp>& n)
 			{
-				// It wasn't inserted, so it was already there
-				ASTOp::Replace(n,*it.first);
-			}
-		});
-	}
+				TSet<Ptr<ASTOp>, FKeyFuncs, TInlineSetAllocator<32>>& Container = Visited[(int32)n->GetOpType()];
 
-
-	//---------------------------------------------------------------------------------------------
-	//---------------------------------------------------------------------------------------------
-	//---------------------------------------------------------------------------------------------
-	bool FindOpTypeVisitor::Apply( FProgram& program, OP::ADDRESS rootAt )
-	{
-		bool found = false;
-
-		// If the program added new operations, we haven't visited them.
-		m_visited.SetNumZeroed( program.m_opAddress.Num() );
-
-		m_pending.Reset();
-		m_pending.Reserve( program.m_opAddress.Num()/4 );
-		m_pending.Add({ false,rootAt });
-
-		// Don't early out to be able to complete parent op cached flags
-		while ( !m_pending.IsEmpty() )
-		{
-			TPair<bool,int32> item = m_pending.Pop();
-			OP::ADDRESS at = item.Value;
-
-			// Not cached?
-			if (m_visited[at]<=1)
-			{
-				if (item.Key)
+				// Insert will tell us if it was already there
+				bool bIsAlreadyInSet = false;
+				Ptr<ASTOp>& Found = Container.FindOrAdd(n, &bIsAlreadyInSet);
+				if( bIsAlreadyInSet)
 				{
-					// Item indicating we finished with all the children of a parent
-					check(m_visited[at]==1);
+					// It wasn't inserted, so it was already there
+					ASTOp::Replace(n, Found);
 
-					bool subtreeFound = false;
-					ForEachReference( program, at, [&](OP::ADDRESS ref)
+					// Is it one of the roots? Then we also need to update it
+					for (Ptr<ASTOp>& Root : roots)
 					{
-						subtreeFound = subtreeFound || m_visited[ref]==3;
-					});
-
-					m_visited[at] = subtreeFound ? 3 : 2;
-				}
-				else if (!found)
-				{
-					if (m_typesToFind.Find(program.GetOpType(at)) != INDEX_NONE )
-					{
-						m_visited[at] = 3; // visited, ops found
-						found = true;
-					}
-					else
-					{
-						check(m_visited[at]==0);
-
-						m_visited[at] = 1;
-						m_pending.Add({ true,at });
-
-						ForEachReference( program, at, [&](OP::ADDRESS ref)
+						if (Root == n)
 						{
-							if (ref && m_visited[ref]==0)
-							{
-								m_pending.Add({ false,ref });
-							}
-						});
+							Root = Found;
+						}
 					}
+
+					bModified = true;
 				}
-				else
-				{
-					// We won't process it.
-					m_visited[at] = 0;
-				}
-			}
-		}
+			});
 
-		return m_visited[rootAt]==3;
+		return bModified;
 	}
 
 
-	//---------------------------------------------------------------------------------------------
-	//---------------------------------------------------------------------------------------------
-	//---------------------------------------------------------------------------------------------
-	IsConstantVisitor::IsConstantVisitor()
-	{
-		TArray<OP_TYPE> parameterTypes;
-		parameterTypes.Add( OP_TYPE::BO_PARAMETER );
-		parameterTypes.Add( OP_TYPE::NU_PARAMETER );
-		parameterTypes.Add( OP_TYPE::SC_PARAMETER );
-		parameterTypes.Add( OP_TYPE::CO_PARAMETER );
-		parameterTypes.Add( OP_TYPE::PR_PARAMETER );
-		parameterTypes.Add( OP_TYPE::IM_PARAMETER );
-		m_findOpTypeVisitor = MakeUnique<FindOpTypeVisitor>(parameterTypes);
-	}
-
-
-	//---------------------------------------------------------------------------------------------
-	bool IsConstantVisitor::Apply( FProgram& program, OP::ADDRESS at )
-	{
-		return !m_findOpTypeVisitor->Apply(program,at);
-	}
-
-
-	//---------------------------------------------------------------------------------------------
-	//---------------------------------------------------------------------------------------------
-	//---------------------------------------------------------------------------------------------
 	class FConstantTask 
 	{
 	public:
@@ -445,7 +357,8 @@ namespace mu
 		FProxyFileContext* DiskCacheContext = nullptr;
 		int32 ImageCompressionQuality = 0;
 		int32 OptimizationPass = 0;
-		FReferencedResourceFunc ReferencedResourceProvider;
+		FReferencedMeshResourceFunc ReferencedMeshResourceProvider;
+		FReferencedImageResourceFunc ReferencedImageResourceProvider;
 
 		// Intermediate
 		Ptr<ASTOp> SourceCloned;
@@ -461,7 +374,8 @@ namespace mu
 			Source = InSource;
 			DiskCacheContext = InOptions->OptimisationOptions.DiskCacheContext;
 			ImageCompressionQuality = InOptions->ImageCompressionQuality;
-			ReferencedResourceProvider = InOptions->OptimisationOptions.ReferencedResourceProvider;
+			ReferencedMeshResourceProvider = InOptions->OptimisationOptions.ReferencedMeshResourceProvider;
+			ReferencedImageResourceProvider = InOptions->OptimisationOptions.ReferencedImageResourceProvider;
 		}
 
 		void Run(FImageOperator ImOp)
@@ -470,18 +384,18 @@ namespace mu
 
 			// This runs in a worker thread
 
-			OP_TYPE type = SourceCloned->GetOpType();
-			DATATYPE DataType = GetOpDataType(type);
+			EOpType type = SourceCloned->GetOpType();
+			EDataType DataType = GetOpDataType(type);
 
-			Ptr<Settings> pSettings = new Settings;
-			pSettings->SetProfile( false );
-			pSettings->SetImageCompressionQuality( ImageCompressionQuality );
-			SystemPtr pSystem = new System( pSettings );
+			FSettings Settings;
+			Settings.SetProfile( false );
+			Settings.SetImageCompressionQuality( ImageCompressionQuality );
+			TSharedPtr<FSystem> System = MakeShared<FSystem>(Settings);
 
-			pSystem->GetPrivate()->ImagePixelFormatOverride = ImOp.FormatImageOverride;
+			System->GetPrivate()->ImagePixelFormatOverride = ImOp.FormatImageOverride;
 
 			FSourceDataDescriptor SourceDataDescriptor;
-			if (DataType == DT_IMAGE || DataType == DT_MESH)
+			if (DataType == EDataType::Image || DataType == EDataType::Mesh)
 			{
 				SourceDataDescriptor = SourceCloned->GetSourceDataDescriptor();
 				check(!SourceDataDescriptor.IsInvalid());
@@ -492,106 +406,97 @@ namespace mu
 			LinkerOptions.MinTextureResidentMipCount = 255;
 			LinkerOptions.bSeparateImageMips = false;
 
-			TSharedPtr<const Model> model = MakeShared<Model>();
-			OP::ADDRESS at = ASTOp::FullLink(SourceCloned, model->GetPrivate()->m_program, &LinkerOptions);
+			TSharedPtr<const FModel> model = MakeShared<FModel>();
+			OP::ADDRESS at = ASTOp::FullLink(SourceCloned, model->GetPrivate()->Program, &LinkerOptions);
 
 			FProgram::FState state;
-			state.m_root = at;
-			model->GetPrivate()->m_program.m_states.Add(state);
+			state.Root = at;
+			model->GetPrivate()->Program.States.Add(state);
 
-			Ptr<Parameters> LocalParams = Model::NewParameters(model);
-			pSystem->GetPrivate()->BeginBuild( model );
+			TSharedPtr<FParameters> LocalParams = FModel::NewParameters(model);
+			System->GetPrivate()->BeginBuild( model );
 
 			// Calculate the value and replace this op by a constant
 			switch( DataType )
 			{
-			case DT_MESH:
+			case EDataType::Mesh:
 			{
 				MUTABLE_CPUPROFILER_SCOPE(ConstantMesh);
 
-				mu::Ptr<const Mesh> pMesh = pSystem->GetPrivate()->BuildMesh( model, LocalParams.get(), at );
+				TSharedPtr<const FMesh> MeshBuild = System->GetPrivate()->BuildMesh(model, LocalParams.Get(), at, EMeshContentFlags::AllFlags);
 
-				if (pMesh)
+				if (MeshBuild)
 				{
 					mu::Ptr<ASTOpConstantResource> ConstantOp = new ASTOpConstantResource();
 					ConstantOp->SourceDataDescriptor = SourceDataDescriptor;
-					ConstantOp->Type = OP_TYPE::ME_CONSTANT;
-					ConstantOp->SetValue( pMesh, DiskCacheContext );
+					ConstantOp->Type = EOpType::ME_CONSTANT;
+					ConstantOp->SetValue(MeshBuild, DiskCacheContext);
 					Result = ConstantOp;
 				  }
 				break;
 			}
 
-			case DT_IMAGE:
+			case EDataType::Image:
 			{
 				MUTABLE_CPUPROFILER_SCOPE(ConstantImage);
 
-				mu::Ptr<const Image> pImage = pSystem->GetPrivate()->BuildImage( model, LocalParams.get(), at, 0, 0 );
+				TSharedPtr<const FImage> pImage = System->GetPrivate()->BuildImage( model, LocalParams.Get(), at, 0, 0 );
 
 				if (pImage)
 				{
 					mu::Ptr<ASTOpConstantResource> ConstantOp = new ASTOpConstantResource();
 					ConstantOp->SourceDataDescriptor = SourceDataDescriptor;
-					ConstantOp->Type = OP_TYPE::IM_CONSTANT;
+					ConstantOp->Type = EOpType::IM_CONSTANT;
 					ConstantOp->SetValue( pImage, DiskCacheContext );
 					Result = ConstantOp;
 				}
 				break;
 			}
 
-			case DT_LAYOUT:
+			case EDataType::Layout:
 			{
 				MUTABLE_CPUPROFILER_SCOPE(ConstantLayout);
 
-				mu::Ptr<const Layout> pLayout = pSystem->GetPrivate()->BuildLayout( model, LocalParams.get(), at );
+				TSharedPtr<const FLayout> pLayout = System->GetPrivate()->BuildLayout( model, LocalParams.Get(), at );
 
 				if (pLayout)
 				{
 					mu::Ptr<ASTOpConstantResource> constantOp = new ASTOpConstantResource();
-					constantOp->Type = OP_TYPE::LA_CONSTANT;
+					constantOp->Type = EOpType::LA_CONSTANT;
 					constantOp->SetValue( pLayout, DiskCacheContext);
 					Result = constantOp;
 				}
 				break;
 			}
 
-			case DT_BOOL:
+			case EDataType::Bool:
 			{
 				MUTABLE_CPUPROFILER_SCOPE(ConstantBool);
 
-				bool value = pSystem->GetPrivate()->BuildBool( model, LocalParams.get(), at );
-
-				{
-					mu::Ptr<ASTOpConstantBool> constantOp = new ASTOpConstantBool();
-					constantOp->value = value;
-					Result = constantOp;
-				}
+				bool value = System->GetPrivate()->BuildBool( model, LocalParams.Get(), at );
+				Result = new ASTOpConstantBool(value);
 				break;
 			}
 
-			case DT_COLOUR:
+			case EDataType::Color:
 			{
 				MUTABLE_CPUPROFILER_SCOPE(ConstantBool);
 
 				FVector4f ResultColor(0, 0, 0, 0);
-				ResultColor = pSystem->GetPrivate()->BuildColour( model, LocalParams.get(), at );
+				ResultColor = System->GetPrivate()->BuildColour( model, LocalParams.Get(), at );
 
 				{
-					mu::Ptr<ASTOpFixed> constantOp = new ASTOpFixed();
-					constantOp->op.type = OP_TYPE::CO_CONSTANT;
-					constantOp->op.args.ColourConstant.value[0] = ResultColor[0];
-					constantOp->op.args.ColourConstant.value[1] = ResultColor[1];
-					constantOp->op.args.ColourConstant.value[2] = ResultColor[2];
-					constantOp->op.args.ColourConstant.value[3] = ResultColor[3];
-					Result = constantOp;
+					mu::Ptr<ASTOpConstantColor> ConstantOp = new ASTOpConstantColor();
+					ConstantOp->Value = ResultColor;
+					Result = ConstantOp;
 				}
 				break;
 			}
 
-			case DT_INT:
-			case DT_SCALAR:
-			case DT_STRING:
-			case DT_PROJECTOR:
+			case EDataType::Int:
+			case EDataType::Scalar:
+			case EDataType::String:
+			case EDataType::Projector:
 				// TODO
 				break;
 
@@ -599,14 +504,13 @@ namespace mu
 				break;
 			}
 
-			pSystem->GetPrivate()->EndBuild();
+			System->GetPrivate()->EndBuild();
 		}
 
 	};
 
 
-	//---------------------------------------------------------------------------------------------
-	bool ConstantGeneratorAST( const CompilerOptions::Private* InOptions, Ptr<ASTOp>& Root, int32 Pass )
+	bool ConstantGenerator( const CompilerOptions::Private* InOptions, Ptr<ASTOp>& Root, int32 Pass )
 	{
 		MUTABLE_CPUPROFILER_SCOPE(ConstantGenerator);
 
@@ -621,11 +525,6 @@ namespace mu
 		{
 			Ptr<ASTOp> Root;
 			UE::Tasks::FTaskEvent CompletedEvent;
-
-			// This is only necessary for non-concurrent execution
-			TArray< UE::Tasks::FTask, TInlineAllocator<8> > Requisites;
-			TFunction<void()> NonConcurrentTask;
-			TUniquePtr<FConstantTask> TaskData;
 		};
 		TArray< FConstantSubgraph > ConstantSubgraphs;
 		ConstantSubgraphs.Reserve(256);
@@ -636,18 +535,21 @@ namespace mu
 				[&ConstantSubgraphs, Pass]
 				(Ptr<ASTOp>& SubgraphRoot)
 				{
-					OP_TYPE SubgraphType = SubgraphRoot->GetOpType();
+					EOpType SubgraphType = SubgraphRoot->GetOpType();
+
+					bool bGetFromChildren = false;
 
 					bool bIsConstantSubgraph = true;
 					switch (SubgraphType)
 					{
-					case OP_TYPE::BO_PARAMETER:
-					case OP_TYPE::NU_PARAMETER:
-					case OP_TYPE::SC_PARAMETER:
-					case OP_TYPE::CO_PARAMETER:
-					case OP_TYPE::PR_PARAMETER:
-					case OP_TYPE::IM_PARAMETER:
-					case OP_TYPE::MA_PARAMETER:
+					case EOpType::BO_PARAMETER:
+					case EOpType::NU_PARAMETER:
+					case EOpType::SC_PARAMETER:
+					case EOpType::CO_PARAMETER:
+					case EOpType::PR_PARAMETER:
+					case EOpType::IM_PARAMETER:
+					case EOpType::ME_PARAMETER:
+					case EOpType::MA_PARAMETER:
 						bIsConstantSubgraph = false;
 						break;
 					default:
@@ -669,19 +571,35 @@ namespace mu
 					bool bHasSpecialOpInSubgraph = false;
 					switch (SubgraphType)
 					{
-					case OP_TYPE::IM_BLANKLAYOUT:
-					case OP_TYPE::IM_COMPOSE:
-					case OP_TYPE::ME_MERGE:
-					case OP_TYPE::ME_CLIPWITHMESH:
-					case OP_TYPE::ME_CLIPMORPHPLANE:
-					case OP_TYPE::ME_APPLYPOSE:
-					case OP_TYPE::ME_REMOVEMASK:
-					case OP_TYPE::ME_ADDTAGS:
-					case OP_TYPE::IM_PLAINCOLOUR:
+					case EOpType::IM_BLANKLAYOUT:
+					case EOpType::IM_COMPOSE:
+					case EOpType::ME_MERGE:
+					case EOpType::ME_CLIPWITHMESH:
+					case EOpType::ME_CLIPMORPHPLANE:
+					case EOpType::ME_APPLYPOSE:
+					case EOpType::ME_REMOVEMASK:
+					case EOpType::ME_PREPARELAYOUT:
+					case EOpType::IM_PLAINCOLOUR:
 						bHasSpecialOpInSubgraph = true;
 						break;
 
-					case OP_TYPE::IM_RASTERMESH:
+					case EOpType::ME_ADDTAGS:
+					{
+						const ASTOpMeshAddTags* AddTags = static_cast<const ASTOpMeshAddTags*>(SubgraphRoot.get());
+						if (AddTags->Source && AddTags->Source->GetParentCount()==1)
+						{
+							// We could resolve the constant if there are no other constraints since this op's mesh op is only referenced once.
+							bGetFromChildren = true;
+						}
+						else
+						{
+							// Don't reduce constant to avoid duplicating mesh data.
+							bHasSpecialOpInSubgraph = true;
+						}
+						break;
+					}
+
+					case EOpType::IM_RASTERMESH:
 					{
 						const ASTOpImageRasterMesh* Raster = static_cast<const ASTOpImageRasterMesh*>(SubgraphRoot.get());
 						// If this operation is only rastering the mesh UVs, reduce it to constant. Otherwise avoid reducing it
@@ -691,8 +609,17 @@ namespace mu
 						break;
 					}
 
-					case OP_TYPE::ME_REFERENCE:
-					case OP_TYPE::IM_REFERENCE:
+					case EOpType::LA_FROMMESH:
+					case EOpType::ME_EXTRACTLAYOUTBLOCK:
+					case EOpType::ME_APPLYLAYOUT:
+					{
+						// We want to reduce this type of operation regardless of it having special ops below.
+						bHasSpecialOpInSubgraph = false;
+						break;
+					}
+
+					case EOpType::ME_REFERENCE:
+					case EOpType::IM_REFERENCE:
 						// If we are in a reference-resolution optimization phase, then the ops are not special.
 						if (Pass < 2)
 						{
@@ -706,6 +633,12 @@ namespace mu
 						break;
 
 					default:
+						bGetFromChildren = true;
+						break;
+					}
+
+					if (bGetFromChildren)
+					{
 						// Propagate from children
 						SubgraphRoot->ForEachChild([&](ASTChild& c)
 							{
@@ -714,19 +647,19 @@ namespace mu
 									bHasSpecialOpInSubgraph = bHasSpecialOpInSubgraph || c->bHasSpecialOpInSubgraph;
 								}
 							});
-						break;
 					}
+
 					SubgraphRoot->bHasSpecialOpInSubgraph = bHasSpecialOpInSubgraph;
 
 					bool bIsDataTypeThanCanTurnIntoConst = false;
-					DATATYPE DataType = GetOpDataType(SubgraphType);
+					EDataType DataType = GetOpDataType(SubgraphType);
 					switch (DataType)
 					{
-					case DT_MESH:
-					case DT_IMAGE:
-					case DT_LAYOUT:
-					case DT_BOOL:
-					case DT_COLOUR:
+					case EDataType::Mesh:
+					case EDataType::Image:
+					case EDataType::Layout:
+					case EDataType::Bool:
+					case EDataType::Color:
 						bIsDataTypeThanCanTurnIntoConst = true;
 						break;
 					default:
@@ -746,7 +679,7 @@ namespace mu
 						bool bCanBeGenerated = true;
 
 						// Check source data incompatiblities: when generating constants don't mix data that has different source descriptors (tags and other properties).
-						if (DataType == DT_IMAGE || DataType == DT_MESH)
+						if (DataType == EDataType::Image || DataType == EDataType::Mesh)
 						{
 							FSourceDataDescriptor SourceDescriptor = SubgraphRoot->GetSourceDataDescriptor();
 							if (SourceDescriptor.IsInvalid())
@@ -790,113 +723,10 @@ namespace mu
 				});
 		};
 
-		bool bUseConcurrency = InOptions->bUseConcurrency;
 
-		if (bUseConcurrency)
-		{
-			// Launch the tasks.
-			UE::Tasks::FTask LaunchTask = UE::Tasks::Launch(TEXT("ConstantGeneratorLaunchTasks"), 
-				[&ConstantSubgraphs, &GetRequisites, Pass, InOptions]()
-				{
-					MUTABLE_CPUPROFILER_SCOPE(ConstantGenerator_LaunchTasks);
-
-					FImageOperator ImOp = FImageOperator::GetDefault(InOptions->ImageFormatFunc);
-
-					// Traverse list of constants to generate. It is ordered in a bottom-up way.
-					int32 SubgraphCount = ConstantSubgraphs.Num();
-					for (int32 OrderIndex = 0; OrderIndex < SubgraphCount; ++OrderIndex)
-					{
-						int32 Index = SubgraphCount - 1 - OrderIndex;
-
-						Ptr<ASTOp> SubgraphRoot = ConstantSubgraphs[Index].Root;
-						UE::Tasks::FTaskEvent& SubgraphCompletionEvent = ConstantSubgraphs[Index].CompletedEvent;
-
-						// Referenced images are resolved in its own task to prevent requesting them twice (and loading them twice)
-						bool bIsCompileTimeReferenceImage = (SubgraphRoot->GetOpType() == OP_TYPE::IM_REFERENCE);
-
-						// Launch the task with its dependencies
-						if (bIsCompileTimeReferenceImage)
-						{
-							// Instead of generating the constant we resolve the reference, which also replaces the ASTOp.
-							const ASTOpReferenceResource* Typed = static_cast<const ASTOpReferenceResource*>(SubgraphRoot.get());
-							uint32 ImageID = Typed->ID;
-
-							TSharedPtr< Ptr<Image> > ResolveImage = MakeShared<Ptr<Image>>();
-
-							constexpr bool bRunImmediatlyIfPossible = false;
-							UE::Tasks::FTask ReferenceCompletion = InOptions->OptimisationOptions.ReferencedResourceProvider(ImageID, ResolveImage, bRunImmediatlyIfPossible);
-
-							UE::Tasks::FTask CompleteTask = UE::Tasks::Launch(TEXT("MutableResolveComplete"),
-								[SubgraphRoot, InOptions, ResolveImage]()
-								{
-									Ptr<ASTOpConstantResource> ConstantOp;
-									{
-										MUTABLE_CPUPROFILER_SCOPE(MutableResolveComplete_CreateConstant);
-										ConstantOp = new ASTOpConstantResource;
-										ConstantOp->Type = OP_TYPE::IM_CONSTANT;
-										{
-											MUTABLE_CPUPROFILER_SCOPE(GetSourceDataDescriptor);
-											ConstantOp->SourceDataDescriptor = SubgraphRoot->GetSourceDataDescriptor();
-										}
-										ConstantOp->SetValue(ResolveImage->get(), InOptions->OptimisationOptions.DiskCacheContext);
-									}
-									{
-										MUTABLE_CPUPROFILER_SCOPE(MutableResolveComplete_Replace);
-										ASTOp::Replace(SubgraphRoot, ConstantOp);
-									}
-								},
-								ReferenceCompletion,
-								LowLevelTasks::ETaskPriority::BackgroundNormal);
-
-							SubgraphCompletionEvent.AddPrerequisites(CompleteTask);
-						}
-
-						else
-						{
-							// Scan for requisites
-							TArray< UE::Tasks::FTask, TInlineAllocator<8> > Requisites;
-							GetRequisites(SubgraphRoot,Requisites);
-
-							TUniquePtr<FConstantTask> Task(new FConstantTask(SubgraphRoot, InOptions, Pass));
-
-							// Launch the preparation on the AST-modification pipe
-							UE::Tasks::FTask CompleteTask = UE::Tasks::Launch(TEXT("MutableConstant"), [TaskPtr = MoveTemp(Task), ImOp]()
-								{
-									MUTABLE_CPUPROFILER_SCOPE(MutableConstantPrepare);
-
-									// We need the clone because linking modifies ASTOp state and also to be safe for concurrency.
-									TaskPtr->SourceCloned = ASTOp::DeepClone(TaskPtr->Source);
-
-									TaskPtr->Run(ImOp);
-
-									ASTOp::Replace(TaskPtr->Source, TaskPtr->Result);
-									TaskPtr->Result = nullptr;
-									TaskPtr->Source = nullptr;
-								},
-								Requisites,
-								LowLevelTasks::ETaskPriority::BackgroundHigh);
-
-							SubgraphCompletionEvent.AddPrerequisites(CompleteTask);
-						}
-
-						ConstantSubgraphs[Index].Root = nullptr;
-						SubgraphCompletionEvent.Trigger();
-						
-						UE::Tasks::AddNested(SubgraphCompletionEvent);
-					}
-
-				});
-
-			// Wait for pending tasks
-			{
-				MUTABLE_CPUPROFILER_SCOPE(Waiting);
-				LaunchTask.Wait();
-			}
-		}
-
-		else
-		{
-			// Non-concurrent version: Prepare the tasks.
+		// Launch the tasks.
+		UE::Tasks::FTask LaunchTask = UE::Tasks::Launch(TEXT("ConstantGeneratorLaunchTasks"),
+			[&ConstantSubgraphs, &GetRequisites, Pass, InOptions]()
 			{
 				MUTABLE_CPUPROFILER_SCOPE(ConstantGenerator_LaunchTasks);
 
@@ -911,237 +741,257 @@ namespace mu
 					Ptr<ASTOp> SubgraphRoot = ConstantSubgraphs[Index].Root;
 					UE::Tasks::FTaskEvent& SubgraphCompletionEvent = ConstantSubgraphs[Index].CompletedEvent;
 
-					// Referenced images are resolved in its own task to prevent requesting them twice (and loading them twice)
-					bool bIsCompileTimeReferenceImage = (SubgraphRoot->GetOpType() == OP_TYPE::IM_REFERENCE);
+					bool bIsReference = false;
+					EOpType SubgraphType = SubgraphRoot->GetOpType();
 
-					// Launch the task with its dependencies
-					if (bIsCompileTimeReferenceImage)
+					if (SubgraphType == EOpType::IM_REFERENCE
+						||
+						SubgraphType == EOpType::IM_CONSTANT)
 					{
-						// Instead of generating the constant we resolve the reference, which also replaces the ASTOp.
-						const ASTOpReferenceResource* Typed = static_cast<const ASTOpReferenceResource*>(SubgraphRoot.get());
-						uint32 ImageID = Typed->ID;
-
-						auto ImmediateCompleteFunc = [SubgraphRoot, InOptions, ImageID]()
+						uint32 ImageID = 0;
+						if (SubgraphType == EOpType::IM_REFERENCE)
+						{
+							bIsReference = true;
+							const ASTOpReferenceResource* Typed = static_cast<const ASTOpReferenceResource*>(SubgraphRoot.get());
+							ImageID = Typed->ID;
+						}
+						else if (SubgraphType == EOpType::IM_CONSTANT)
+						{
+							const ASTOpConstantResource* Typed = static_cast<const ASTOpConstantResource*>(SubgraphRoot.get());
+							const FImage* Value = static_cast<const FImage*>(Typed->GetValue().Get());
+							bIsReference = Value->IsReference();
+							if (bIsReference)
 							{
-								TSharedPtr< Ptr<Image> > ResolveImage = MakeShared<Ptr<Image>>();
-								constexpr bool bRunImmediatlyIfPossible = true;
-								UE::Tasks::FTask ReferenceCompletion = InOptions->OptimisationOptions.ReferencedResourceProvider(ImageID, ResolveImage, bRunImmediatlyIfPossible);
-								ReferenceCompletion.Wait();
-								Ptr<ASTOpConstantResource> ConstantOp = new ASTOpConstantResource;
-								ConstantOp->SourceDataDescriptor = SubgraphRoot->GetSourceDataDescriptor();
-								ConstantOp->Type = OP_TYPE::IM_CONSTANT;
-								ConstantOp->SetValue(ResolveImage->get(), InOptions->OptimisationOptions.DiskCacheContext);
-								ASTOp::Replace(SubgraphRoot, ConstantOp);
-							};
-						ConstantSubgraphs[Index].NonConcurrentTask = ImmediateCompleteFunc;
+								ImageID = Value->GetReferencedTexture();
+							}
+						}
+
+						// Instead of generating the constant we resolve the reference, which also replaces the ASTOp.
+						if (bIsReference)
+						{
+							TSharedPtr< TSharedPtr<FImage> > ResolveImage = MakeShared<TSharedPtr<FImage>>();
+
+							constexpr bool bRunImmediatlyIfPossible = false;
+							UE::Tasks::FTask ReferenceCompletion = InOptions->OptimisationOptions.ReferencedImageResourceProvider(ImageID, ResolveImage, bRunImmediatlyIfPossible);
+
+							UE::Tasks::FTask CompleteTask = UE::Tasks::Launch(TEXT("MutableResolveComplete"),
+								[SubgraphRoot, InOptions, ResolveImage]()
+								{
+									Ptr<ASTOpConstantResource> ConstantOp;
+									{
+										MUTABLE_CPUPROFILER_SCOPE(MutableResolveComplete_CreateConstant);
+										ConstantOp = new ASTOpConstantResource;
+										ConstantOp->Type = EOpType::IM_CONSTANT;
+										{
+											MUTABLE_CPUPROFILER_SCOPE(GetSourceDataDescriptor);
+											ConstantOp->SourceDataDescriptor = SubgraphRoot->GetSourceDataDescriptor();
+										}
+										ConstantOp->SetValue(*ResolveImage, InOptions->OptimisationOptions.DiskCacheContext);
+									}
+									{
+										MUTABLE_CPUPROFILER_SCOPE(MutableResolveComplete_Replace);
+										ASTOp::Replace(SubgraphRoot, ConstantOp);
+									}
+								},
+								ReferenceCompletion,
+								LowLevelTasks::ETaskPriority::BackgroundNormal);
+
+							SubgraphCompletionEvent.AddPrerequisites(CompleteTask);
+						}
+
 					}
 
-					else
+					if (SubgraphType == EOpType::ME_REFERENCE
+						||
+						SubgraphType == EOpType::ME_CONSTANT)
+					{
+						uint32 MeshID = 0;
+						FString MeshMorph;
+						if (SubgraphType == EOpType::ME_REFERENCE)
+						{
+							bIsReference = true;
+							const ASTOpReferenceResource* Typed = static_cast<const ASTOpReferenceResource*>(SubgraphRoot.get());
+							MeshID = Typed->ID;
+						}
+						else if (SubgraphType == EOpType::ME_CONSTANT)
+						{
+							const ASTOpConstantResource* Typed = static_cast<const ASTOpConstantResource*>(SubgraphRoot.get());
+							const FMesh* Value = static_cast<const FMesh*>(Typed->GetValue().Get());
+							bIsReference = Value->IsReference();
+							if (bIsReference)
+							{
+								MeshID = Value->GetReferencedMesh();
+								MeshMorph = Value->GetReferencedMorph();
+							}
+						}
+
+						// Instead of generating the constant we resolve the reference, which also replaces the ASTOp.
+						if (bIsReference)
+						{
+							TSharedPtr< TSharedPtr<FMesh> > ResolveMesh = MakeShared<TSharedPtr<FMesh>>();
+
+							constexpr bool bRunImmediatlyIfPossible = false;
+							UE::Tasks::FTask ReferenceCompletion = InOptions->OptimisationOptions.ReferencedMeshResourceProvider(MeshID, MeshMorph, ResolveMesh, bRunImmediatlyIfPossible);
+
+							UE::Tasks::FTask CompleteTask = UE::Tasks::Launch(TEXT("MutableResolveComplete"),
+								[SubgraphRoot, InOptions, ResolveMesh]()
+								{
+									Ptr<ASTOpConstantResource> ConstantOp;
+									{
+										MUTABLE_CPUPROFILER_SCOPE(MutableResolveComplete_CreateConstant);
+										ConstantOp = new ASTOpConstantResource;
+										ConstantOp->Type = EOpType::ME_CONSTANT;
+										{
+											MUTABLE_CPUPROFILER_SCOPE(GetSourceDataDescriptor);
+											ConstantOp->SourceDataDescriptor = SubgraphRoot->GetSourceDataDescriptor();
+										}
+										ConstantOp->SetValue(*ResolveMesh, InOptions->OptimisationOptions.DiskCacheContext);
+									}
+									{
+										MUTABLE_CPUPROFILER_SCOPE(MutableResolveComplete_Replace);
+										ASTOp::Replace(SubgraphRoot, ConstantOp);
+									}
+								},
+								ReferenceCompletion,
+								LowLevelTasks::ETaskPriority::BackgroundNormal);
+
+							SubgraphCompletionEvent.AddPrerequisites(CompleteTask);
+						}
+					}
+
+					if (!bIsReference)
 					{
 						// Scan for requisites
 						TArray< UE::Tasks::FTask, TInlineAllocator<8> > Requisites;
 						GetRequisites(SubgraphRoot, Requisites);
 
 						TUniquePtr<FConstantTask> Task(new FConstantTask(SubgraphRoot, InOptions, Pass));
-						FConstantTask* TaskPtr = Task.Get();
 
-						ConstantSubgraphs[Index].Requisites = Requisites;
-						ConstantSubgraphs[Index].TaskData = MoveTemp(Task);
-						ConstantSubgraphs[Index].NonConcurrentTask = [TaskPtr, ImOp]()
+						// Launch the preparation on the AST-modification pipe
+						UE::Tasks::FTask CompleteTask = UE::Tasks::Launch(TEXT("MutableConstant"), [TaskPtr = MoveTemp(Task), ImOp]()
 							{
+								MUTABLE_CPUPROFILER_SCOPE(MutableConstantPrepare);
+
+								// We need the clone because linking modifies ASTOp state and also to be safe for concurrency.
 								TaskPtr->SourceCloned = ASTOp::DeepClone(TaskPtr->Source);
+
 								TaskPtr->Run(ImOp);
+
 								ASTOp::Replace(TaskPtr->Source, TaskPtr->Result);
-							};
+								TaskPtr->Result = nullptr;
+								TaskPtr->Source = nullptr;
+							},
+							Requisites,
+							LowLevelTasks::ETaskPriority::BackgroundHigh);
+
+						SubgraphCompletionEvent.AddPrerequisites(CompleteTask);
 					}
 
 					ConstantSubgraphs[Index].Root = nullptr;
+					SubgraphCompletionEvent.Trigger();
+
+					UE::Tasks::AddNested(SubgraphCompletionEvent);
 				}
-			}
 
-			auto TryRunFunc = [&ConstantSubgraphs](int32 Index) -> bool
-				{
-					bool bCanRun = true;
-					for (const UE::Tasks::FTask& Req : ConstantSubgraphs[Index].Requisites)
-					{
-						if (!Req.IsCompleted())
-						{
-							bCanRun = false;
-							break;
-						}
-					}
+			});
 
-					if (bCanRun)
-					{
-						ConstantSubgraphs[Index].NonConcurrentTask();
-						ConstantSubgraphs[Index].NonConcurrentTask.Reset();
-						ConstantSubgraphs[Index].TaskData.Reset();
-						ConstantSubgraphs[Index].CompletedEvent.Trigger();
-					}
-
-					return bCanRun;
-				};
-
-			// Resolve tasks top-down while as long as they have the prerequisites completed.
-			int32 SubgraphCount = ConstantSubgraphs.Num();
-			TArray<int32> Pending;
-			for (int32 OrderIndex = 0; OrderIndex < SubgraphCount; ++OrderIndex)
-			{
-				int32 Index = SubgraphCount - 1 - OrderIndex;
-
-				bool bRan = TryRunFunc(Index);
-
-				if (bRan)
-				{
-					// We may have unlocked one of the pending tasks. Review them all.
-					bool bModified = true;
-					while (bModified)
-					{
-						bModified = false;
-						for (int32 PendingIndexIndex = 0; PendingIndexIndex < Pending.Num(); )
-						{
-							int32 PendingIndex = Pending[PendingIndexIndex];
-							bRan = TryRunFunc(PendingIndex);
-							if (bRan)
-							{
-								bModified = true;
-								Pending.RemoveAtSwap(PendingIndexIndex);
-								break;
-							}
-							else
-							{
-								++PendingIndexIndex;
-							}
-						}
-					}
-				}
-				else
-				{
-					// We couldn't run the task yet, remember it for later.
-					Pending.Add(Index);
-				}
-			}
-
-			check(Pending.IsEmpty());
+		// Wait for pending tasks
+		{
+			MUTABLE_CPUPROFILER_SCOPE(Waiting);
+			LaunchTask.Wait();
 		}
+
 
 		bool bSomethingModified = ConstantSubgraphs.Num() > 0;
 		return bSomethingModified;
 	}
 
 
-	//-------------------------------------------------------------------------------------------------
-	//-------------------------------------------------------------------------------------------------
-	//-------------------------------------------------------------------------------------------------
 	CodeOptimiser::CodeOptimiser(Ptr<CompilerOptions> InOptions, TArray<FStateCompilationData>& InStates )
-		: m_states( InStates )
+		: States( InStates )
 	{
-		m_options = InOptions;
+		Options = InOptions;
 	}
 
 
-	//-------------------------------------------------------------------------------------------------
 	void CodeOptimiser::FullOptimiseAST( ASTOpList& roots, int32 Pass )
 	{
-		bool modified = true;
-		int32 numIterations = 0;
-		while (modified && (!m_optimizeIterationsMax || (m_optimizeIterationsLeft>0) || !numIterations) )
+		bool bModified = true;
+		int32 NumIterations = 0;
+		while (bModified && (OptimizeIterationsLeft>0 || !NumIterations))
 		{
-			--m_optimizeIterationsLeft;
-			++numIterations;
-			UE_LOG(LogMutableCore, Verbose, TEXT("Main optimise iteration %d, max %d, left %d"),
-					numIterations, m_optimizeIterationsMax, m_optimizeIterationsLeft);
-
-			modified = false;
-
-			// All kind of optimisations that depend on the meaning of each operation
-			// \TODO: We are doing it for all states.
-			UE_LOG(LogMutableCore, Verbose, TEXT(" - semantic optimiser"));
-			modified |= SemanticOptimiserAST( roots, m_options->GetPrivate()->OptimisationOptions, Pass );
-			//AXE_INT_VALUE("Mutable", Verbose, "ast size", (int64_t)ASTOp::CountNodes(roots));
-			//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
-			ASTOp::LogHistogram(roots);
-
-			UE_LOG(LogMutableCore, Verbose, TEXT(" - sink optimiser"));
-			modified |= SinkOptimiserAST( roots, m_options->GetPrivate()->OptimisationOptions );
-			//AXE_INT_VALUE("Mutable", Verbose, "ast size", (int64_t)ASTOp::CountNodes(roots));
-			ASTOp::LogHistogram(roots);
-
-			// Image size operations are treated separately
-			UE_LOG(LogMutableCore, Verbose, TEXT(" - size optimiser"));
-			modified |= SizeOptimiserAST( roots );
-			//AXE_INT_VALUE("Mutable", Verbose, "ast size", (int64_t)ASTOp::CountNodes(roots));
-
-			// We cannot run the logic optimiser here because the constant memory explodes.
-			// TODO: Conservative logic optimiser
-			if (!modified)
+			bool bModifiedInInnerLoop = true;
+			while (bModifiedInInnerLoop && (OptimizeIterationsLeft>0 || !NumIterations))
 			{
-	//                AXE_INT_VALUE("Mutable", Verbose, "program size", (int64_t)program.m_opAddress.Num());
-	//                UE_LOG(LogMutableCore, Verbose, " - logic optimiser");
-	//                LocalLogicOptimiser log;
-	//                modified |= log.Apply( program, (int)s );
-			}
-		}
+				--OptimizeIterationsLeft;
+				++NumIterations;
+				UE_LOG(LogMutableCore, Verbose, TEXT("Main optimise iteration %d, left %d"), NumIterations, OptimizeIterationsLeft);
 
-	//    ASTOp::LogHistogram(roots);
+				bModifiedInInnerLoop = false;
 
-		UE_LOG(LogMutableCore, Verbose, TEXT(" - duplicated code remover"));
-		DuplicatedCodeRemoverAST( roots );
-		//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
-
-		ASTOp::LogHistogram(roots);
-
-		UE_LOG(LogMutableCore, Verbose, TEXT(" - duplicated data remover"));
-		DuplicatedDataRemoverAST( roots );
-		//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
-
-		ASTOp::LogHistogram(roots);
-
-		// Generate constants
-		for ( Ptr<ASTOp>& Root: roots )
-		{
-			//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
-			UE_LOG(LogMutableCore, Verbose, TEXT(" - constant generator"));
-
-			// Constant subtree generation
-			modified = ConstantGeneratorAST( m_options->GetPrivate(), Root, Pass );
-		}
-
-		//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
-
-	//    ASTOp::LogHistogram(roots);
-
-		// \todo: this code deduplication here, takes very long and doesn't do much... investigate!
-	//    UE_LOG(LogMutableCore, Verbose, " - duplicated code remover");
-	//    DuplicatedCodeRemoverAST( roots );
-	//    AXE_INT_VALUE("Mutable", Verbose, "ast size", (int64_t)ASTOp::CountNodes(roots));
-
-		ASTOp::LogHistogram(roots);
-
-		UE_LOG(LogMutableCore, Verbose, TEXT(" - duplicated data remover"));
-		DuplicatedDataRemoverAST( roots );
-		//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
-
-		//if (!modified)
-		{
-			//for ( size_t s=0;  s<program.m_states.size(); ++s )
-			{
+				// All kind of optimisations that depend on the meaning of each operation
+				// \TODO: We are doing it for all states.
+				UE_LOG(LogMutableCore, Verbose, TEXT(" - semantic optimiser"));
+				bModifiedInInnerLoop |= SemanticOptimiserAST(roots, Options->GetPrivate()->OptimisationOptions, Pass);
 				ASTOp::LogHistogram(roots);
+
+				UE_LOG(LogMutableCore, Verbose, TEXT(" - sink optimiser"));
+				bModifiedInInnerLoop |= SinkOptimiserAST(roots, Options->GetPrivate()->OptimisationOptions);
+				ASTOp::LogHistogram(roots);
+
+				// Image size operations are treated separately
+				UE_LOG(LogMutableCore, Verbose, TEXT(" - size optimiser"));
+				bModifiedInInnerLoop |= SizeOptimiserAST(roots);
+			}
+
+			bModified = bModifiedInInnerLoop;
+
+			UE_LOG(LogMutableCore, Verbose, TEXT(" - duplicated code remover"));
+			bModified |= DuplicatedCodeRemoverAST(roots);
+			//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
+
+			ASTOp::LogHistogram(roots);
+
+			UE_LOG(LogMutableCore, Verbose, TEXT(" - duplicated data remover"));
+			bModified |= DuplicatedDataRemoverAST(roots);
+			//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
+
+			ASTOp::LogHistogram(roots);
+
+			// Generate constants
+			bool bModifiedInConstants = false;
+			for (Ptr<ASTOp>& Root : roots)
+			{
+				//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
+				UE_LOG(LogMutableCore, Verbose, TEXT(" - constant generator"));
+
+				// Constant subtree generation
+				bModifiedInConstants |= ConstantGenerator(Options->GetPrivate(), Root, Pass);
+			}
+
+			ASTOp::LogHistogram(roots);
+
+			if (bModifiedInConstants)
+			{
+				bModified = true;
+
+				UE_LOG(LogMutableCore, Verbose, TEXT(" - duplicated data remover"));
+				DuplicatedDataRemoverAST(roots);
+			}
+
+			//if (!bModified)
+			{
 				UE_LOG(LogMutableCore, Verbose, TEXT(" - logic optimiser"));
-				modified |= LocalLogicOptimiserAST( roots );
-				ASTOp::LogHistogram(roots);
+				bModified |= LocalLogicOptimiserAST(roots);
 			}
 
-			//AXE_INT_VALUE("Mutable", Verbose, "ast size", (int64_t)ASTOp::CountNodes(roots));
+			ASTOp::LogHistogram(roots);
 		}
-
-		ASTOp::LogHistogram(roots);
 	}
 
 
-	//---------------------------------------------------------------------------------------------
 	// The state represents if there is a parent operation requiring skeleton for current mesh subtree.
-	class CollectAllMeshesForSkeletonVisitorAST : public Visitor_TopDown_Unique_Const<uint8_t>
+	class CollectAllMeshesForSkeletonVisitorAST : public Visitor_TopDown_Unique_Const<uint8>
 	{
 	public:
 
@@ -1165,7 +1015,7 @@ namespace mu
 			switch (node->GetOpType())
 			{
 
-			case OP_TYPE::ME_CONSTANT:
+			case EOpType::ME_CONSTANT:
 			{
 				mu::Ptr<ASTOpConstantResource> typedOp = static_cast<ASTOpConstantResource*>(node.get());
 
@@ -1177,32 +1027,30 @@ namespace mu
 				return false;
 			}
 
-			case OP_TYPE::ME_CLIPMORPHPLANE:
+			case EOpType::ME_CLIPMORPHPLANE:
 			{
 				ASTOpMeshClipMorphPlane* typedOp = static_cast<ASTOpMeshClipMorphPlane*>(node.get());
 				if (typedOp->VertexSelectionType == EClipVertexSelectionType::BoneHierarchy)
 				{
 					// We need the skeleton for the source mesh
-					RecurseWithState( typedOp->source.child(), true );
+					RecurseWithState( typedOp->Source.child(), true );
 					return false;
 				}
 
 				return true;
 			}
 
-			case OP_TYPE::ME_APPLYPOSE:
+			case EOpType::ME_APPLYPOSE:
 			{
 				ASTOpMeshApplyPose* typedOp = static_cast<ASTOpMeshApplyPose*>(node.get());
 
 				// We need the skeleton for both meshes
-				RecurseWithState(typedOp->base.child(), true);
-				RecurseWithState(typedOp->pose.child(), true);
+				RecurseWithState(typedOp->Base.child(), true);
+				RecurseWithState(typedOp->Pose.child(), true);
 				return false;
-
-				break;
 			}
 
-			case OP_TYPE::ME_BINDSHAPE:
+			case EOpType::ME_BINDSHAPE:
 			{
 				ASTOpMeshBindShape* typedOp = static_cast<ASTOpMeshBindShape*>(node.get());
 				if (typedOp->bReshapeSkeleton)
@@ -1214,7 +1062,7 @@ namespace mu
 				break;
 			}
 
-			case OP_TYPE::ME_APPLYSHAPE:
+			case EOpType::ME_APPLYSHAPE:
 			{
 				ASTOpMeshApplyShape* typedOp = static_cast<ASTOpMeshApplyShape*>(node.get());
 				if (typedOp->bReshapeSkeleton)
@@ -1236,27 +1084,25 @@ namespace mu
 	};
 
 
-	//---------------------------------------------------------------------------------------------
 	// This stores an ADD_MESH op with the child meshes collected and the final skeleton to use
 	// for this op.
 	struct FAddMeshSkeleton
 	{
-		mu::Ptr<ASTOp> m_pAddMeshOp;
-		TArray<mu::Ptr<ASTOpConstantResource>> m_contributingMeshes;
-		mu::Ptr<Skeleton> m_pFinalSkeleton;
+		mu::Ptr<ASTOp> AddMeshOp;
+		TArray<mu::Ptr<ASTOpConstantResource>> ContributingMeshes;
+		TSharedPtr<FSkeleton> FinalSkeleton;
 
-		FAddMeshSkeleton( const mu::Ptr<ASTOp>& pAddMeshOp,
-						  TArray<mu::Ptr<ASTOpConstantResource>>& contributingMeshes,
-						  const mu::Ptr<Skeleton>& pFinalSkeleton )
+		FAddMeshSkeleton( const mu::Ptr<ASTOp>& InAddMeshOp,
+						  TArray<mu::Ptr<ASTOpConstantResource>>& InContributingMeshes,
+						  const TSharedPtr<FSkeleton>& InFinalSkeleton )
 		{
-			m_pAddMeshOp = pAddMeshOp;
-			m_contributingMeshes = MoveTemp(contributingMeshes);
-			m_pFinalSkeleton = pFinalSkeleton;
+			AddMeshOp = InAddMeshOp;
+			ContributingMeshes = MoveTemp(InContributingMeshes);
+			FinalSkeleton = InFinalSkeleton;
 		}
 	};
 
 
-	//---------------------------------------------------------------------------------------------
 	void SkeletonCleanerAST( TArray<mu::Ptr<ASTOp>>& roots, const FModelOptimizationOptions& options )
 	{
 		// This collects all the meshes that require a skeleton because they are used in operations
@@ -1268,9 +1114,9 @@ namespace mu
 		ASTOp::Traverse_TopDown_Unique_Imprecise( roots, [&](mu::Ptr<ASTOp>& at )
 		{
 			// Only recurse instance construction ops.
-			bool processChildren = GetOpDataType(at->GetOpType())==DT_INSTANCE;
+			bool processChildren = GetOpDataType(at->GetOpType())== EDataType::Instance;
 
-			if ( at->GetOpType() == OP_TYPE::IN_ADDMESH )
+			if ( at->GetOpType() == EOpType::IN_ADDMESH )
 			{
 				ASTOpInstanceAdd* typedNode = static_cast<ASTOpInstanceAdd*>(at.get());
 				mu::Ptr<ASTOp> meshRoot = typedNode->value.child();
@@ -1284,7 +1130,7 @@ namespace mu
 					ASTOp::Traverse_TopDown_Unique_Imprecise( tempRoots, [&](mu::Ptr<ASTOp>& lat )
 					{
 						// \todo: refine to avoid instruction branches with irrelevant skeletons.
-						if ( lat->GetOpType() == OP_TYPE::ME_CONSTANT )
+						if ( lat->GetOpType() == EOpType::ME_CONSTANT )
 						{
 							mu::Ptr<ASTOpConstantResource> typedOp = static_cast<ASTOpConstantResource*>(lat.get());
 							if ( subtreeMeshes.Find(typedOp)
@@ -1298,18 +1144,18 @@ namespace mu
 					});
 
 					// Create a mesh just with the unified skeleton
-					SkeletonPtr pFinalSkeleton = new Skeleton;
+					TSharedPtr<FSkeleton> FinalSkeleton = MakeShared<FSkeleton>();
 					for (const auto& meshAt: subtreeMeshes)
 					{
-						MeshPtrConst pMesh = static_cast<const Mesh*>(meshAt->GetValue().get());
-						mu::Ptr<const Skeleton> sourceSkeleton = pMesh ? pMesh->GetSkeleton() : nullptr;
-						if (sourceSkeleton)
+						TSharedPtr<const FMesh> pMesh = StaticCastSharedPtr<const FMesh>(meshAt->GetValue());
+						TSharedPtr<const FSkeleton> SourceSkeleton = pMesh ? pMesh->GetSkeleton() : nullptr;
+						if (SourceSkeleton)
 						{
-							ExtendSkeleton(pFinalSkeleton.get(),sourceSkeleton.get());
+							ExtendSkeleton(FinalSkeleton.Get(),SourceSkeleton.Get());
 						}
 					}
 
-					replacementsFound.Emplace( at, subtreeMeshes, pFinalSkeleton );
+					replacementsFound.Emplace( at, subtreeMeshes, FinalSkeleton );
 				}
 			}
 
@@ -1320,26 +1166,26 @@ namespace mu
 		// Iterate all meshes again
 		ASTOp::Traverse_TopDown_Unique_Imprecise( roots, [&](mu::Ptr<ASTOp>& at )
 		{
-			if (at->GetOpType()==OP_TYPE::ME_CONSTANT)
+			if (at->GetOpType()==EOpType::ME_CONSTANT)
 			{
 				ASTOpConstantResource* typedOp = static_cast<ASTOpConstantResource*>(at.get());
 
 				for(FAddMeshSkeleton& Rep: replacementsFound)
 				{
-					if (Rep.m_contributingMeshes.Contains(at))
+					if (Rep.ContributingMeshes.Contains(at))
 					{
-						mu::Ptr<const Mesh> pMesh =  static_cast<const Mesh*>(typedOp->GetValue().get());
+						TSharedPtr<const FMesh> pMesh = StaticCastSharedPtr<const FMesh>(typedOp->GetValue());
 						pMesh->CheckIntegrity();
 
-						Ptr<Mesh> NewMesh = new Mesh();
+						TSharedPtr<FMesh> NewMesh = MakeShared<FMesh>();
 						bool bOutSuccess = false;
-						MeshRemapSkeleton(NewMesh.get(), pMesh.get(), Rep.m_pFinalSkeleton.get(), bOutSuccess);
+						MeshRemapSkeleton(NewMesh.Get(), pMesh.Get(), Rep.FinalSkeleton, bOutSuccess);
 
 						if (bOutSuccess)
 						{
 							NewMesh->CheckIntegrity();
 							mu::Ptr<ASTOpConstantResource> newOp = new ASTOpConstantResource();
-							newOp->Type = OP_TYPE::ME_CONSTANT;
+							newOp->Type = EOpType::ME_CONSTANT;
 							newOp->SetValue(NewMesh, options.DiskCacheContext);
 							newOp->SourceDataDescriptor = at->GetSourceDataDescriptor();
 
@@ -1350,54 +1196,28 @@ namespace mu
 			}
 			return true;
 		});
-
-	//    for( auto& rep: replacementsFound )
-	//    {
-	//        check(rep.m_pAddMeshOp->GetOpType()==OP_TYPE::IN_ADDMESH);
-	//        auto newAddMeshRootTyped = dynamic_cast<ASTOpInstanceAdd*>(rep.m_pAddMeshOp.get());
-	//        auto meshRoot = newAddMeshRootTyped->value.child();
-
-	//        // Add new skeleton constant instruction
-	//        Ptr<ASTOpConstantResource> cop = new ASTOpConstantResource();
-	//        cop->type = OP_TYPE::ME_CONSTANT;
-	//        cop->SetValue( rep.m_pFinalSkeleton, options.bUseDiskCache );
-
-	//        // Add new "apply skeleton" instruction
-	//        Ptr<ASTOpFixed> skop = new ASTOpFixed();
-	//        skop->op.type = OP_TYPE::ME_SETSKELETON;
-	//        skop->SetChild( skop->op.args.MeshSetSkeleton.source, meshRoot);
-	//        skop->SetChild( skop->op.args.MeshSetSkeleton.skeleton, cop);
-
-	//        // We need a new mesh add instruction, it is not safe to edit the current one.
-	//        auto newOp = mu::Clone<ASTOpInstanceAdd>(newAddMeshRootTyped);
-	//        newOp->value = skop;
-
-	//        // TODO BLEH UNSAFE?
-	//        ASTOp::Replace(rep.m_pAddMeshOp,newOp);
-	//    }
 	}
 
 
-	//---------------------------------------------------------------------------------------------
-	void CodeOptimiser::OptimiseAST()
+	void CodeOptimiser::Optimise()
 	{
-		MUTABLE_CPUPROFILER_SCOPE(OptimiseAST);
+		MUTABLE_CPUPROFILER_SCOPE(Optimise);
 
 		// Gather all the roots (one for each state)
 		TArray<Ptr<ASTOp>> roots;
-		for(const FStateCompilationData& s:m_states)
+		for(const FStateCompilationData& s:States)
 		{
 			roots.Add(s.root);
 		}
 
 		//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
 
-		if ( m_options->GetPrivate()->OptimisationOptions.bEnabled )
+		if ( Options->GetPrivate()->OptimisationOptions.bEnabled )
 		{
 			// We use 4 times the count because at the time we moved to sharing this count it
 			// was being used 4 times, and we want to keep the tests consistent.
-			m_optimizeIterationsLeft = m_options->GetPrivate()->OptimisationOptions.MaxOptimisationLoopCount * 4;
-			m_optimizeIterationsMax = m_optimizeIterationsLeft;
+			int32 MaxIterations = Options->GetPrivate()->OptimisationOptions.MaxOptimisationLoopCount;
+			OptimizeIterationsLeft = MaxIterations ? MaxIterations * 4 : TNumericLimits<int32>::Max();
 
 			// The first duplicated data remover has the special mission of removing
 			// duplicated data (meshes) that may have been specified in the source
@@ -1405,58 +1225,47 @@ namespace mu
 			// creation
 			UE_LOG(LogMutableCore, Verbose, TEXT(" - duplicated data remover"));
 			DuplicatedDataRemoverAST( roots );
-			//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
 
 			ASTOp::LogHistogram(roots);
 
 			UE_LOG(LogMutableCore, Verbose, TEXT(" - duplicated code remover"));
 			DuplicatedCodeRemoverAST( roots );
-			//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
 
 			// Special optimization stages
-			if ( m_options->GetPrivate()->OptimisationOptions.bUniformizeSkeleton )
+			if ( Options->GetPrivate()->OptimisationOptions.bUniformizeSkeleton )
 			{
 				UE_LOG(LogMutableCore, Verbose, TEXT(" - skeleton cleaner"));
 				ASTOp::LogHistogram(roots);
 
-				SkeletonCleanerAST( roots, m_options->GetPrivate()->OptimisationOptions );
-				//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
+				SkeletonCleanerAST( roots, Options->GetPrivate()->OptimisationOptions );
 				ASTOp::LogHistogram(roots);
 			}
 
 			// First optimisation stage. It tries to resolve all the image sizes. This is necessary
 			// because some operations cannot be applied correctly until the image size is known
 			// like the grow-map generation.
-			bool modified = true;
-			int32 numIterations = 0;
-			while (modified)
+			bool bModified = true;
+			int32 NumIterations = 0;
+			while (bModified)
 			{
 				MUTABLE_CPUPROFILER_SCOPE(FirstStage);
 
-				--m_optimizeIterationsLeft;
-				++numIterations;
-				UE_LOG(LogMutableCore, Verbose, TEXT("First optimise iteration %d, max %d, left %d"),
-						numIterations, m_optimizeIterationsMax, m_optimizeIterationsLeft);
+				--OptimizeIterationsLeft;
+				++NumIterations;
+				UE_LOG(LogMutableCore, Verbose, TEXT("First optimise iteration %d, left %d"), NumIterations, OptimizeIterationsLeft);
 
-				modified = false;
+				bModified = false;
 
 				UE_LOG(LogMutableCore, Verbose, TEXT(" - size optimiser"));
-				modified |= SizeOptimiserAST( roots );
+				bModified |= SizeOptimiserAST( roots );
 			}
-
-			//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
-			ASTOp::LogHistogram(roots);
 
 			// Main optimisation stage
 			{
 				MUTABLE_CPUPROFILER_SCOPE(MainStage);
 				FullOptimiseAST( roots, 0 );
-				//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
-				ASTOp::LogHistogram(roots);
 
 				FullOptimiseAST( roots, 1 );
-				//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
-				ASTOp::LogHistogram(roots);
 			}
 
 			// Constant resolution stage: resolve referenced assets.
@@ -1471,7 +1280,7 @@ namespace mu
 				for (Ptr<ASTOp>& Root : roots)
 				{
 					// Constant subtree generation
-					modified = ConstantGeneratorAST(m_options->GetPrivate(), Root, Pass);
+					bModified = ConstantGenerator(Options->GetPrivate(), Root, Pass);
 				}
 
 				DuplicatedDataRemoverAST(roots);
@@ -1481,32 +1290,30 @@ namespace mu
 			{
 				MUTABLE_CPUPROFILER_SCOPE(FinalStage);
 				FullOptimiseAST(roots, 0);
-				//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
 				ASTOp::LogHistogram(roots);
 
 				FullOptimiseAST(roots, 1);
-				//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
 				ASTOp::LogHistogram(roots);
 			}
 
 			// Analyse mesh constants to see which of them are in optimised mesh formats, and set the flags.
 			ASTOp::Traverse_BottomUp_Unique_NonReentrant( roots, [&](Ptr<ASTOp>& n)
 			{
-				if (n->GetOpType()==OP_TYPE::ME_CONSTANT)
+				if (n->GetOpType()==EOpType::ME_CONSTANT)
 				{
 					ASTOpConstantResource* typed = static_cast<ASTOpConstantResource*>(n.get());
-					auto pMesh = static_cast<const Mesh*>(typed->GetValue().get());
+					auto pMesh = StaticCastSharedPtr<const FMesh>(typed->GetValue());
 					pMesh->ResetStaticFormatFlags();
-					typed->SetValue( pMesh, m_options->GetPrivate()->OptimisationOptions.DiskCacheContext);
+					typed->SetValue( pMesh, Options->GetPrivate()->OptimisationOptions.DiskCacheContext);
 				}
 			});
 
 			ASTOp::LogHistogram(roots);
 
 			// Reset the state root operations in case they have changed due to optimization
-			for (int32 RootIndex = 0; RootIndex < m_states.Num(); ++RootIndex)
+			for (int32 RootIndex = 0; RootIndex < States.Num(); ++RootIndex)
 			{
-				m_states[RootIndex].root = roots[RootIndex];
+				States[RootIndex].root = roots[RootIndex];
 			}
 
 			{
@@ -1523,7 +1330,7 @@ namespace mu
 		}
 
 		// Minimal optimisation of constant subtrees
-		else if ( m_options->GetPrivate()->OptimisationOptions.bConstReduction )
+		else if ( Options->GetPrivate()->OptimisationOptions.bConstReduction )
 		{
 			// The first duplicated data remover has the special mission of removing
 			// duplicated data (meshes) that may have been specified in the source
@@ -1531,11 +1338,9 @@ namespace mu
 			// creation
 			UE_LOG(LogMutableCore, Verbose, TEXT(" - duplicated data remover"));
 			DuplicatedDataRemoverAST( roots );
-			//AXE_INT_VALUE("Mutable", Verbose, "ast size", (int64_t)ASTOp::CountNodes(roots));
 
 			UE_LOG(LogMutableCore, Verbose, TEXT(" - duplicated code remover"));
 			DuplicatedCodeRemoverAST( roots );
-			//UE_LOG(LogMutableCore, Verbose, TEXT("(int) %s : %ld"), TEXT("ast size"), int64(ASTOp::CountNodes(roots)));
 
 			// Constant resolution stage: resolve referenced assets.
 			{
@@ -1543,27 +1348,24 @@ namespace mu
 				FullOptimiseAST(roots, 2);
 			}
 
-			for ( int32 StateIndex=0; StateIndex <m_states.Num(); ++StateIndex)
+			for ( int32 StateIndex=0; StateIndex <States.Num(); ++StateIndex)
 			{
 				constexpr int32 Pass = 1;
 
 				UE_LOG(LogMutableCore, Verbose, TEXT(" - constant generator"));
-				ConstantGeneratorAST( m_options->GetPrivate(), roots[StateIndex], Pass);
-				//AXE_INT_VALUE("Mutable", Verbose, "ast size", (int64_t)ASTOp::CountNodes(roots));
+				ConstantGenerator( Options->GetPrivate(), roots[StateIndex], Pass);
 			}
 
 			UE_LOG(LogMutableCore, Verbose, TEXT(" - duplicated data remover"));
 			DuplicatedDataRemoverAST( roots );
-			//AXE_INT_VALUE("Mutable", Verbose, "ast size", (int64_t)ASTOp::CountNodes(roots));
 
 			UE_LOG(LogMutableCore, Verbose, TEXT(" - duplicated code remover"));
 			DuplicatedCodeRemoverAST( roots );
-			//AXE_INT_VALUE("Mutable", Verbose, "ast size", (int64_t)ASTOp::CountNodes(roots));
 
 			// Reset the state root operations in case they have changed due to optimization
-			for (int32 RootIndex = 0; RootIndex < m_states.Num(); ++RootIndex)
+			for (int32 RootIndex = 0; RootIndex < States.Num(); ++RootIndex)
 			{
-				m_states[RootIndex].root = roots[RootIndex];
+				States[RootIndex].root = roots[RootIndex];
 			}
 		}
 

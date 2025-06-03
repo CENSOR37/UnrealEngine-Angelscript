@@ -62,12 +62,12 @@ namespace UE
 		{
 			switch (Event)
 			{
-			case IE_Pressed: return TEXT("IE_Pressed"); break;
-			case IE_Released: return TEXT("IE_Released"); break;
-			case IE_Repeat: return TEXT("IE_Repeat"); break;
-			case IE_DoubleClick: return TEXT("IE_DoubleClick"); break;
-			case IE_Axis: return TEXT("IE_Axis"); break;
-			case IE_MAX: return TEXT("IE_MAX"); break;
+			case IE_Pressed: return TEXT("IE_Pressed");
+			case IE_Released: return TEXT("IE_Released");
+			case IE_Repeat: return TEXT("IE_Repeat");
+			case IE_DoubleClick: return TEXT("IE_DoubleClick");
+			case IE_Axis: return TEXT("IE_Axis");
+			case IE_MAX: return TEXT("IE_MAX");
 			default: return TEXT("Unknown");
 			}
 		}
@@ -161,8 +161,9 @@ void UPlayerInput::FlushPressedKeys()
 			for (int32 KeyIndex = 0; KeyIndex < PressedKeys.Num(); KeyIndex++)
 			{
 				FKey& Key = PressedKeys[KeyIndex];
-				FInputKeyParams Params(Key, IE_Released, 0.0);
-				Params.NumSamples = 1;
+				
+				FInputKeyEventArgs Params = FInputKeyEventArgs::CreateSimulated(Key, IE_Released, 0.0f, 1);
+
 				InputKey(Params);
 			}
 		}
@@ -224,7 +225,7 @@ void UPlayerInput::FlushPressedActionBindingKeys(FName ActionName)
 		//go through all the keys, releasing them
 		for (const FKey& Key : AssociatedPressedKeys)
 		{
-			InputKey(FInputKeyParams(Key, IE_Released, 0.0));
+			InputKey(FInputKeyEventArgs::CreateSimulated(Key, IE_Released, 0.0f));
 		}
 
 		UWorld* World = GetWorld();
@@ -246,17 +247,39 @@ void UPlayerInput::FlushPressedActionBindingKeys(FName ActionName)
 	}
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 bool UPlayerInput::InputKey(const FInputKeyParams& Params)
 {
-	UE_LOG(LogPlayerInput, VeryVerbose, TEXT("[%hs] %s (outer: %s) received input : Key: %s Value: %s Event:  %s"),
+	if (Params.Delta.Y != 0.0 || Params.Delta.Z != 0.0)
+	{
+		UE_LOG(LogPlayerInput, Warning, TEXT("Call to the deprecated version of UPlayerInput::InputKey will no longer consider the YZ components of the input delta. Use paired key axis instead."));
+	}
+	
+	FInputKeyEventArgs NewArgs(
+		/*Viewport*/ nullptr,
+		Params.InputDevice,
+		Params.Key,
+		/*Delta*/Params.Delta.X,
+		Params.DeltaTime,
+		Params.NumSamples,
+		/*timestamp*/0u);
+
+	NewArgs.Event = Params.Event;
+	
+	return InputKey(NewArgs);
+}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+bool UPlayerInput::InputKey(const FInputKeyEventArgs& Params)
+{
+	UE_LOG(LogPlayerInput, VeryVerbose, TEXT("[%hs] Frame: %llu %s (outer: %s) received input : Key: %s Value: %.4f Event:  %s"),
 		__func__,
+		GFrameCounter,
 		*GetNameSafe(this),
 		*GetNameSafe(GetOuter()),
 		*Params.Key.GetFName().ToString(),
-		*Params.Delta.ToString(),
+		Params.AmountDepressed,
 		UE::Input::LexToString(Params.Event));
-	
-	const bool bGamepad = Params.IsGamepad();
 
 	// MouseX and MouseY should not be treated as analog if there are no samples, as they need their EventAccumulator to be incremented 
 	// in the case of a IE_Pressed or IE_Released
@@ -271,11 +294,11 @@ bool UPlayerInput::InputKey(const FInputKeyParams& Params)
 		auto TestEventEdges = [this, &Params](FKeyState& TestKeyState, float EdgeValue)
 		{
 			// look for event edges
-			if (EdgeValue == 0.f && Params.Delta.Size() != 0.f)
+			if (EdgeValue == 0.f && Params.AmountDepressed != 0.0f)
 			{
 				TestKeyState.EventAccumulator[IE_Pressed].Add(++EventCount);
 			}
-			else if (EdgeValue != 0.f && Params.Delta.Size() == 0.f)
+			else if (EdgeValue != 0.f && Params.AmountDepressed == 0.0f)
 			{
 				TestKeyState.EventAccumulator[IE_Released].Add(++EventCount);
 			}
@@ -293,7 +316,7 @@ bool UPlayerInput::InputKey(const FInputKeyParams& Params)
 
 			// accumulate deltas until processed next
 			KeyState.SampleCountAccumulator += Params.NumSamples;
-			KeyState.RawValueAccumulator += Params.Delta;
+			KeyState.RawValueAccumulator.X += Params.AmountDepressed;
 		}
 
 		// Mirror the key press to any associated paired axis
@@ -380,7 +403,7 @@ bool UPlayerInput::InputKey(const FInputKeyParams& Params)
 			//
 			// Without this, the key will incorrectly evaluate as being released/pressed
 			// every frame, even if you are just holding it
-			KeyState.RawValueAccumulator.X = Params.Delta.X;
+			KeyState.RawValueAccumulator.X = Params.AmountDepressed;
 			KeyState.EventAccumulator[IE_Pressed].Add(++EventCount);
 			KeyState.LastUpDownTransitionTime = WorldRealTimeSeconds;
 			KeyState.SampleCountAccumulator++;
@@ -394,7 +417,7 @@ bool UPlayerInput::InputKey(const FInputKeyParams& Params)
 		{
 		case IE_Pressed:
 		case IE_Repeat:
-			KeyState.RawValueAccumulator.X = Params.Delta.X;
+			KeyState.RawValueAccumulator.X = Params.AmountDepressed;
 			KeyState.EventAccumulator[Params.Event].Add(++EventCount);
 			if (KeyState.bDownPrevious == false)
 			{
@@ -414,12 +437,15 @@ bool UPlayerInput::InputKey(const FInputKeyParams& Params)
 			KeyState.EventAccumulator[IE_Released].Add(++EventCount);
 			break;
 		case IE_DoubleClick:
-			KeyState.RawValueAccumulator.X = Params.Delta.X;
+			KeyState.RawValueAccumulator.X = Params.AmountDepressed;
 			KeyState.EventAccumulator[IE_Pressed].Add(++EventCount);
 			KeyState.EventAccumulator[IE_DoubleClick].Add(++EventCount);
 			break;
 		}
 		KeyState.SampleCountAccumulator++;
+
+		// We have now processed this key's state, so we can clear its "just flushed" flag and treat it normally
+		KeyState.bWasJustFlushed = false;
 
 	#if !UE_BUILD_SHIPPING
 		CurrentEvent		= Params.Event;
@@ -436,14 +462,31 @@ bool UPlayerInput::InputKey(const FInputKeyParams& Params)
 			return IsKeyHandledByAction( Params.Key);
 		}
 
-		// We have now processed this key's state, so we can clear its "just flushed" flag and treat it normally
-		KeyState.bWasJustFlushed = false;
-
 		return true;
 	}
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 bool UPlayerInput::InputTouch(uint32 Handle, ETouchType::Type Type, const FVector2D& TouchLocation, float Force, FDateTime DeviceTimestamp, uint32 TouchpadIndex)
+{
+	// No way to get the input device from deprecated code here
+	const FInputDeviceId DeviceId = INPUTDEVICEID_NONE;
+
+	// A timestamp of 0 is invalid because we don't have any way to accurately get one here from deprecated callsites.
+	constexpr uint64 Timestamp = 0u;
+	
+	return InputTouch(DeviceId, Handle, Type, TouchLocation, Force, TouchpadIndex, Timestamp);
+}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+bool UPlayerInput::InputTouch(
+		const FInputDeviceId DeviceId,
+		uint32 Handle,
+		ETouchType::Type Type,
+		const FVector2D& TouchLocation,
+		float Force,
+		uint32 TouchpadIndex,
+		const uint64 Timestamp)
 {
 	// if touch disabled from the command line, consume the input and do nothing
 	static bool bTouchDisabled = FParse::Param(FCommandLine::Get(), TEXT("DisableTouch"));
@@ -519,7 +562,26 @@ bool UPlayerInput::InputTouch(uint32 Handle, ETouchType::Type Type, const FVecto
 	return true;
 }
 
-bool UPlayerInput::InputMotion(const FVector& InTilt, const FVector& InRotationRate, const FVector& InGravity, const FVector& InAcceleration)
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+bool UPlayerInput::InputMotion(const FVector& Tilt, const FVector& RotationRate, const FVector& Gravity, const FVector& Acceleration)
+{
+	// No way to get the input device from deprecated code here
+	const FInputDeviceId DeviceId = INPUTDEVICEID_NONE;
+
+	// A timestamp of 0 is invalid because we don't have any way to accurately get one here from deprecated callsites.
+	constexpr uint64 Timestamp = 0u;
+
+	return InputMotion(DeviceId, Tilt, RotationRate, Gravity, Acceleration, Timestamp);
+}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+bool UPlayerInput::InputMotion(
+	const FInputDeviceId DeviceId,
+	const FVector& InTilt,
+	const FVector& InRotationRate,
+	const FVector& InGravity,
+	const FVector& InAcceleration,
+	const uint64 Timestamp)
 {
 	FKeyState& KeyStateTilt = KeyStateMap.FindOrAdd(EKeys::Tilt);
 	KeyStateTilt.RawValueAccumulator += InTilt;
@@ -546,7 +608,25 @@ bool UPlayerInput::InputMotion(const FVector& InTilt, const FVector& InRotationR
 	return true;
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 bool UPlayerInput::InputGesture(const FKey Gesture, const EInputEvent Event, const float Value)
+{
+	// No way to get the input device from deprecated code here
+	const FInputDeviceId DeviceId = INPUTDEVICEID_NONE;
+
+	// A timestamp of 0 is invalid because we don't have any way to accurately get one here from deprecated callsites.
+	constexpr uint64 Timestamp = 0u;
+
+	return InputGesture(DeviceId, Gesture, Event, Value, Timestamp);	
+}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+bool UPlayerInput::InputGesture(
+		const FInputDeviceId DeviceId,
+		const FKey Gesture,
+		const EInputEvent Event,
+		const float Value,
+		const uint64 Timestamp)
 {
 	FKeyState& KeyState = KeyStateMap.FindOrAdd(Gesture);
 
@@ -1763,8 +1843,26 @@ void UPlayerInput::DisplayDebug(class UCanvas* Canvas, const FDebugDisplayInfo& 
 			FKeyState const* const KeyState = &It.Value();
 			FKey const Key = It.Key();
 
+			auto GetKeyStateString = [Key, KeyState]() -> FString
+			{
+				if (Key.IsAxis3D())
+				{
+					return FString::Printf(TEXT(" %s: X: %.2f Y: %.2f Z: %.2f (raw X: %.2f Y: %.2f Z: %.2f)"), *(Key.GetDisplayName().ToString()),
+						KeyState->Value.X, KeyState->Value.Y, KeyState->Value.Z,
+						KeyState->RawValue.X, KeyState->RawValue.Y, KeyState->RawValue.Z);
+				}
+				else if (Key.IsAxis2D())
+				{
+					return FString::Printf(TEXT(" %s: X: %.2f Y: %.2f (raw X: %.2f Y: %.2f)"), *(Key.GetDisplayName().ToString()),
+						KeyState->Value.X, KeyState->Value.Y,
+						KeyState->RawValue.X, KeyState->RawValue.Y);
+				}
+				return FString::Printf(TEXT(" %s: %.2f (raw %.2f)"), *(Key.GetDisplayName().ToString()), KeyState->Value.X, KeyState->RawValue.X);
+			};
+
 			// used cached mouse values, since they were flushed already
-			FString Str = FString::Printf(TEXT(" %s: %.2f (raw %.2f)"), *(Key.GetDisplayName().ToString()), KeyState->Value.X, KeyState->RawValue.X);
+			
+			FString Str = GetKeyStateString();
 
 			if ( KeyState->bDown || (KeyState->Value.X != 0.f) )
 			{
@@ -2191,6 +2289,12 @@ bool UPlayerInput::IsKeyHandledByAction( FKey Key ) const
 	}
 
 	return false;
+}
+
+void UPlayerInput::GetActionsBoundToKey(UInputComponent* InputComponent, FKey Key, TArray<TSharedPtr<FInputActionBinding>>& Actions)
+{
+	InputComponent->ConditionalBuildKeyMap(this);
+	FGetActionsBoundToKey::Get(InputComponent, this, Key, Actions);
 }
 
 const TArray<FInputActionKeyMapping>& UPlayerInput::GetKeysForAction(const FName ActionName) const

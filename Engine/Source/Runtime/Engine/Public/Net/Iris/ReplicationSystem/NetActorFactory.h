@@ -89,6 +89,7 @@ public:
 	FNetObjectReference LevelReference; // Only when bUsePersistentLevel is false
 	
 	bool bUsePersistentLevel = false;
+	bool bIsPreRegistered = false;
 
 	bool Serialize(const FCreationHeaderContext& Context, UE::Net::Private::EActorNetSpawnInfoFlags SpawnFlags, const FActorNetSpawnInfo& DefaultSpawnInfo) const;
 	bool Deserialize(const FCreationHeaderContext& Context, const FActorNetSpawnInfo& DefaultSpawnInfo);
@@ -122,6 +123,12 @@ public:
 	virtual void PostInstantiation(const FPostInstantiationContext& Context) override;
 
 	virtual void PostInit(const FPostInitContext& Context) override;
+
+	virtual void SubObjectCreatedFromReplication(UE::Net::FNetRefHandle RootObject, UE::Net::FNetRefHandle SubObjectCreated) override;
+
+	virtual void DestroyReplicatedObject(const FDestroyedContext& Context) override;
+
+	virtual void GetWorldInfo(const FWorldInfoContext& Context, FWorldInfoData& OutData) override;
 
 protected:
 

@@ -122,4 +122,29 @@ namespace BuildSettings
 	 * Returns the name of the machine which created these binaries
 	 */
 	BUILDSETTINGS_API const TCHAR* GetBuildMachine();
+
+	/**
+	 * Returns the live coding engine dir. Only set in monolithic builds (live coding engine dir is calculated differently in modular builds)
+	 */
+	BUILDSETTINGS_API const TCHAR* GetLiveCodingEngineDir();
+
+	/**
+	 * Returns the live coding project. Only set in monolithic builds
+	 */
+	BUILDSETTINGS_API const TCHAR* GetLiveCodingProject();
+
+	/**
+	 * Persistent linear allocator reserve size. Stored here to prevent rebuilds of Core when switching between projects
+	 */
+	BUILDSETTINGS_API uint64 GetPersistentAllocatorReserveSize();
+
+	/**
+	 * Semicolon separated string containing virtual;local;virtual;local; paths. Ends with semicolon
+	 */
+	BUILDSETTINGS_API const char* GetVfsPaths();
+
+	/**
+	 * Semicolon separated string containing virtual;local;virtual;local; paths. Ends with semicolon
+	 */
+	BUILDSETTINGS_API const TCHAR* GetVfsPathsWide();
 }

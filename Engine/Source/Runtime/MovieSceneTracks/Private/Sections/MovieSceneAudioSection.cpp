@@ -1,6 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Sections/MovieSceneAudioSection.h"
+#include "Decorations/MovieSceneLanguagePreviewDecoration.h"
+#include "Decorations/MovieSceneSectionAnchorsDecoration.h"
 #include "Tracks/MovieSceneAudioTrack.h"
 #include "Sound/SoundBase.h"
 #include "UObject/SequencerObjectVersion.h"
@@ -10,6 +12,7 @@
 #include "MovieSceneCommonHelpers.h"
 #include "Misc/FrameRate.h"
 #include "Misc/GeneratedTypeName.h"
+#include "Misc/PackageName.h"
 #include "EntitySystem/BuiltInComponentTypes.h"
 #include "MovieSceneTracksComponentTypes.h"
 
@@ -43,6 +46,9 @@ namespace
 
 namespace UE::MovieScene
 {
+
+// Built-in float channels used by audio tracks
+enum class EBuiltinFloatChannel : uint8 { VolumeChannel, PitchChannel, Count };
 
 /* 
  * Entity IDs are an encoded type and index, with the upper bit being the type (scalar iputs vs audio trigger),
@@ -105,13 +111,6 @@ namespace MovieSceneAudioSectionPrivate
 	}
 }
 
-void UMovieSceneAudioSection::PostEditImport()
-{
-	Super::PostEditImport();
-
-	CacheChannelProxy();
-}
-
 EMovieSceneChannelProxyType  UMovieSceneAudioSection::CacheChannelProxy()
 {
 	// Set up the channel proxy
@@ -154,6 +153,50 @@ EMovieSceneChannelProxyType  UMovieSceneAudioSection::CacheChannelProxy()
 	ChannelProxy = MakeShared<FMovieSceneChannelProxy>(MoveTemp(Channels));
 
 	return EMovieSceneChannelProxyType::Dynamic;
+}
+
+USoundBase* UMovieSceneAudioSection::GetPlaybackSound() const
+{
+	return UMovieSceneLanguagePreviewDecoration::FindLocalizedAsset(Sound, this);
+}
+
+void UMovieSceneAudioSection::PopulateInitialAnchors(TMap<FGuid, FMovieSceneScalingAnchor>& OutAnchors)
+{
+	UMovieSceneSectionAnchorsDecoration* Decoration = FindDecoration<UMovieSceneSectionAnchorsDecoration>();
+	if (Decoration && HasStartFrame() && HasEndFrame())
+	{
+		FFrameNumber StartTime = GetInclusiveStartFrame();
+		OutAnchors.Add(Decoration->StartAnchor, FMovieSceneScalingAnchor{ StartTime, (GetExclusiveEndFrame() - StartTime).Value });
+	}
+}
+
+void UMovieSceneAudioSection::PopulateAnchors(TMap<FGuid, FMovieSceneScalingAnchor>& OutAnchors)
+{
+	UMovieSceneSectionAnchorsDecoration* Decoration = FindDecoration<UMovieSceneSectionAnchorsDecoration>();
+	if (Decoration && HasStartFrame() && HasEndFrame())
+	{
+		USoundBase* ReferenceSound = GetSound();
+		USoundBase* PlaybackSound  = GetPlaybackSound();
+
+		if (PlaybackSound && ReferenceSound && ReferenceSound != PlaybackSound)
+		{
+			const UMovieScene* MovieScene = GetTypedOuter<UMovieScene>();
+			const float ReferenceDuration = MovieSceneHelpers::GetSoundDuration(ReferenceSound);
+			const float PlaybackDuration  = MovieSceneHelpers::GetSoundDuration(PlaybackSound);
+
+			FFrameNumber StartTime = GetInclusiveStartFrame();
+			FFrameNumber EndTime   = GetExclusiveEndFrame();
+
+			int32 SectionLength = FMath::CeilToInt32((EndTime.Value - StartTime.Value) * double(PlaybackDuration / ReferenceDuration));
+
+			OutAnchors.Add(Decoration->StartAnchor, FMovieSceneScalingAnchor{ StartTime, SectionLength });
+		}
+	}
+}
+
+UObject* UMovieSceneAudioSection::GetSourceObject() const
+{
+	return GetSound();
 }
 
 void UMovieSceneAudioSection::SetupSoundInputParameters(USoundBase* InSoundBase)
@@ -265,8 +308,6 @@ void UMovieSceneAudioSection::PostLoad()
 {
 	Super::PostLoad();
 
-	CacheChannelProxy();
-
 	if (AudioDilationFactor_DEPRECATED != AudioDeprecatedMagicNumber)
 	{
 		PitchMultiplier.SetDefault(AudioDilationFactor_DEPRECATED);
@@ -318,8 +359,6 @@ TOptional<TRange<FFrameNumber> > UMovieSceneAudioSection::GetAutoSizeRange() con
 		return TRange<FFrameNumber>();
 	}
 
-	const float SoundDuration = MovieSceneHelpers::GetSoundDuration(Sound);
-
 	const FFrameRate FrameRate = GetTypedOuter<UMovieScene>()->GetTickResolution();
 
 	// determine initial duration
@@ -327,12 +366,19 @@ TOptional<TRange<FFrameNumber> > UMovieSceneAudioSection::GetAutoSizeRange() con
 	// @todo ^^ Why? Infinte sections would mean there's no starting time?
 	FFrameTime DurationToUse = 1.f * FrameRate; // if all else fails, use 1 second duration
 
-	if (SoundDuration != INDEFINITELY_LOOPING_DURATION && SoundDuration > 0)
+	// Only one-shot non-procedural sounds have a known duration
+	if (Sound->IsOneShot() && !Sound->IsProcedurallyGenerated())
 	{
-		DurationToUse = FMath::Max(SoundDuration * FrameRate - StartFrameOffset, FFrameTime(1));
+		const float SoundDuration = MovieSceneHelpers::GetSoundDuration(Sound);
+		// This should not hit if the sound has returned true for IsOneShot()
+		check(SoundDuration != INDEFINITELY_LOOPING_DURATION);
+		if (SoundDuration > 0)
+		{
+			DurationToUse = FMath::Max(SoundDuration * FrameRate - StartFrameOffset, FFrameTime(1));
+		}
 	}
 
-	const int32 IFrameNumber = DurationToUse.FrameNumber.Value + (int)(DurationToUse.GetSubFrame() + 0.5f);
+	const int32 IFrameNumber = DurationToUse.FrameNumber.Value + static_cast<int32>(DurationToUse.GetSubFrame() + 0.5f);
 	return TRange<FFrameNumber>(GetInclusiveStartFrame(), GetInclusiveStartFrame() + IFrameNumber);
 }
 
@@ -374,7 +420,16 @@ UMovieSceneSection* UMovieSceneAudioSection::SplitSection(FQualifiedFrameTime Sp
 void UMovieSceneAudioSection::SetSound(USoundBase* InSound)
 {
 	Sound = InSound;
-	CacheChannelProxy();
+
+	// For a procedurally generated sound, only have the section loop if it's specifically a looping sound
+	// this is because there's no way to determine a duration for the sound so the user has no way of
+	// now when to end the region to avoid retriggering the one-shot procedural asset.
+	if (Sound->IsProcedurallyGenerated())
+	{
+		bLooping = !Sound->IsOneShot();
+	}
+
+	InvalidateChannelProxy();
 }
 
 USceneComponent* UMovieSceneAudioSection::GetAttachComponent(const AActor* InParentActor, const FMovieSceneActorReferenceKey& Key) const
@@ -496,8 +551,8 @@ void UMovieSceneAudioSection::ImportEntityImpl(UMovieSceneEntitySystemLinker* En
 			.AddConditional(BuiltInComponents->GenericObjectBinding, ObjectBindingID, ObjectBindingID.IsValid())
 			.AddTagConditional(BuiltInComponents->Tags.Root, !ObjectBindingID.IsValid())
 			.Add(TrackComponents->Audio, FMovieSceneAudioComponentData{ this })
-			.Add(BuiltInComponents->FloatChannel[0], &SoundVolume)
-			.Add(BuiltInComponents->FloatChannel[1], &PitchMultiplier)
+			.Add(BuiltInComponents->FloatChannel[static_cast<int32>(EBuiltinFloatChannel::VolumeChannel)], &SoundVolume)
+			.Add(BuiltInComponents->FloatChannel[static_cast<int32>(EBuiltinFloatChannel::PitchChannel)], &PitchMultiplier)
 		);
 	}
 	else if (EntityType == EAudioSectionEntityType::InputsEntity)
@@ -508,14 +563,22 @@ void UMovieSceneAudioSection::ImportEntityImpl(UMovieSceneEntitySystemLinker* En
 
 		// There are up to 9 float channels per entity, and we know that all entities are fully packed
 		// until the last one. So add as many as we can for the given entity we're building.
-		int32 FloatInputStartIndex = EntityIndex * 9;
+
+		// In addition, there are two float channels allocated for SoundVolume and PitchMultiplier for each section, and we need to not
+		// overwrite those channels with float inputs, therefore each entity can only have 9 - 2 = 7 unique float channels per entity and
+		// they must be written in the slots 2 - 8 (ex. FloatInputs[9] = {"", "", "In0", "In1", "In2", "In3", "In4", "In5", "In6"}
+
+		constexpr int32 NumFloatChannelsPerEntity = 9;
+		constexpr int32 NumUniqueFloatChannelsPerEntity = NumFloatChannelsPerEntity - static_cast<int32>(EBuiltinFloatChannel::Count);
+
+		int32 FloatInputStartIndex = EntityIndex * NumUniqueFloatChannelsPerEntity;
 		if (FloatInputStartIndex < Inputs_Float.Num())
 		{
-			int32 FloatInputNum = FMath::Min(9, Inputs_Float.Num() - FloatInputStartIndex);
+			int32 FloatInputNum = FMath::Min(NumUniqueFloatChannelsPerEntity, Inputs_Float.Num() - FloatInputStartIndex);
 			Inputs_Float.GetKeys(InputNames);
 			for (int32 Offset = 0; Offset < FloatInputNum; ++Offset)
 			{
-				InputData.FloatInputs[Offset] = InputNames[FloatInputStartIndex + Offset];
+				InputData.FloatInputs[Offset + static_cast<int32>(EBuiltinFloatChannel::Count)] = InputNames[FloatInputStartIndex + Offset];
 			}
 		}
 
@@ -549,7 +612,7 @@ void UMovieSceneAudioSection::ImportEntityImpl(UMovieSceneEntitySystemLinker* En
 			.Add(TrackComponents->Audio, FMovieSceneAudioComponentData{ this })
 			.Add(TrackComponents->AudioInputs, InputData)
 		);
-		for (int32 Index = 0; Index < 9; ++Index)
+		for (int32 Index = static_cast<int32>(EBuiltinFloatChannel::Count); Index < NumFloatChannelsPerEntity; ++Index)
 		{
 			FName InputName = InputData.FloatInputs[Index];
 			if (!InputName.IsNone())
@@ -598,14 +661,3 @@ void UMovieSceneAudioSection::ImportEntityImpl(UMovieSceneEntitySystemLinker* En
 		);
 	}
 }
-
-#if WITH_EDITOR
-
-void UMovieSceneAudioSection::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
-{
-	Super::PostEditChangeProperty(PropertyChangedEvent);
-
-	CacheChannelProxy();
-}
-
-#endif

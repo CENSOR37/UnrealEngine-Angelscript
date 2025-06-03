@@ -16,6 +16,11 @@ PFNEGLDESTROYSYNCKHRPROC eglDestroySyncKHR_p = NULL;
 PFNEGLCLIENTWAITSYNCKHRPROC eglClientWaitSyncKHR_p = NULL;
 PFNEGLGETSYNCATTRIBKHRPROC eglGetSyncAttribKHR_p = NULL;
 
+PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC eglGetNativeClientBufferANDROID_p = nullptr;
+PFNEGLCREATEIMAGEKHRPROC eglCreateImageKHR_p = nullptr;
+PFNEGLDESTROYIMAGEKHRPROC eglDestroyImageKHR_p = nullptr;
+PFNGLEGLIMAGETARGETTEXTURE2DOESPROC glEGLImageTargetTexture2DOES_p = nullptr;
+
 namespace GLFuncPointers
 {
 	// Offscreen MSAA rendering
@@ -40,6 +45,10 @@ namespace GLFuncPointers
 	PFNGLGETOBJECTLABELKHRPROC				glGetObjectLabelKHR = NULL;
 	PFNGLOBJECTPTRLABELKHRPROC				glObjectPtrLabelKHR = NULL;
 	PFNGLGETOBJECTPTRLABELKHRPROC			glGetObjectPtrLabelKHR = NULL;
+
+	// GL_EXT_disjoint_timer_query
+	PFNGLQUERYCOUNTEREXTPROC                glQueryCounterEXT = nullptr;
+	PFNGLGETQUERYOBJECTUI64VEXTPROC         glGetQueryObjectui64vEXT = nullptr;
 
 	// ES 3.2
 	PFNGLTEXBUFFEREXTPROC					glTexBufferEXT = nullptr;

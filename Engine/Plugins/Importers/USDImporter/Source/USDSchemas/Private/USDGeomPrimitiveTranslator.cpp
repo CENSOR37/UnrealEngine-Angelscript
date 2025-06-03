@@ -4,12 +4,13 @@
 
 #if USE_USD_SDK
 
+#include "Objects/USDInfoCache.h"
+#include "Objects/USDPrimLinkCache.h"
 #include "UnrealUSDWrapper.h"
 #include "USDConversionUtils.h"
 #include "USDDrawModeComponent.h"
 #include "USDGeomMeshConversion.h"
 #include "USDGeomMeshTranslator.h"
-#include "USDInfoCache.h"
 #include "USDMemory.h"
 #include "USDTypesConversion.h"
 
@@ -161,20 +162,7 @@ USceneComponent* FUsdGeomPrimitiveTranslator::CreateComponents()
 					ExistingAssignments.Add(StaticMaterial.MaterialInterface);
 				}
 
-				MeshTranslationImpl::SetMaterialOverrides(
-					GetPrim(),
-					ExistingAssignments,
-					*StaticMeshComponent,
-					*Context->UsdAssetCache,
-					*Context->UsdInfoCache,
-					*Context->PrimLinkCache,
-					Context->Time,
-					Context->ObjectFlags,
-					Context->bAllowInterpretingLODs,
-					Context->RenderContext,
-					Context->MaterialPurpose,
-					Context->bShareAssetsForIdenticalPrims
-				);
+				MeshTranslationImpl::SetMaterialOverrides(GetPrim(), ExistingAssignments, *StaticMeshComponent, *Context);
 			}
 		}
 	}

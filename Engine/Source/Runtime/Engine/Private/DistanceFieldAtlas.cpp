@@ -17,7 +17,7 @@
 #include "Engine/StaticMesh.h"
 #include "Misc/AutomationTest.h"
 #include "GlobalShader.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "TextureResource.h"
 #include "MeshCardBuild.h"
 #include "MeshCardRepresentation.h"
@@ -120,6 +120,12 @@ static FAutoConsoleVariableRef CVarHFVisibilityAtlasDownSampleLevel(
 	TEXT("Max number of times a suballocation can be down-sampled"),
 	ECVF_RenderThreadSafe);
 
+static TAutoConsoleVariable<bool> CVarDistanceFieldsEstimate(
+	TEXT("r.CookMemory.DistanceFieldsEstimate"), true,
+	TEXT("Enable memory estimates for distance field asset cooks"),
+	ECVF_ReadOnly
+); 
+
 TGlobalResource<FLandscapeTextureAtlas> GHeightFieldTextureAtlas(FLandscapeTextureAtlas::SAT_Height);
 TGlobalResource<FLandscapeTextureAtlas> GHFVisibilityTextureAtlas(FLandscapeTextureAtlas::SAT_Visibility);
 
@@ -127,8 +133,28 @@ FDistanceFieldAsyncQueue* GDistanceFieldAsyncQueue = NULL;
 
 #if WITH_EDITOR
 
+FAsyncCardRepresentationTask* BeginCacheMeshCardRepresentationInternal(
+	UStaticMesh* StaticMeshAsset,
+	FStaticMeshRenderData& RenderData,
+	const FString& DistanceFieldKey,
+	FSourceMeshDataForDerivedDataTask&& OptionalSourceMeshData);
+
 // DDC key for distance field data, must be changed when modifying the generation code or data format
-#define DISTANCEFIELD_DERIVEDDATA_VER TEXT("4BD0E980-7212-4093-A14D-2E468CD9FAF3")
+#define DISTANCEFIELD_DERIVEDDATA_VER TEXT("DC2427EE-AD20-4226-ADAD-15CAEB4FC9AB")
+
+void AppendDistanceFieldConstantsToClassSchema(FAppendToClassSchemaContext& Context)
+{
+	IConsoleManager& CM = IConsoleManager::Get();
+	const int32 PerMeshMax
+		= CM.FindTConsoleVariableDataInt(TEXT("r.DistanceFields.MaxPerMeshResolution"))->GetValueOnAnyThread();
+	const float VoxelDensity
+		= CM.FindTConsoleVariableDataFloat(TEXT("r.DistanceFields.DefaultVoxelDensity"))->GetValueOnAnyThread();
+	FStringView VersionString(DISTANCEFIELD_DERIVEDDATA_VER);
+
+	Context.Update(&PerMeshMax, sizeof(PerMeshMax));
+	Context.Update(&VoxelDensity, sizeof(VoxelDensity));
+	Context.Update(VersionString.GetData(), VersionString.Len() * sizeof(VersionString[0]));
+}
 
 FString BuildDistanceFieldDerivedDataKey(const FString& InMeshKey)
 {
@@ -182,14 +208,20 @@ void BuildSignedDistanceFieldBuildSectionData(UStaticMesh* Mesh, uint32 LODIndex
 
 void FDistanceFieldVolumeData::CacheDerivedData(const FString& InStaticMeshDerivedDataKey, const ITargetPlatform* TargetPlatform, UStaticMesh* Mesh, FStaticMeshRenderData& RenderData, UStaticMesh* GenerateSource, float DistanceFieldResolutionScale, bool bGenerateDistanceFieldAsIfTwoSided)
 {
+	CacheDerivedData(Mesh, GenerateSource, DistanceFieldResolutionScale, bGenerateDistanceFieldAsIfTwoSided);
+}
+
+void FDistanceFieldVolumeData::CacheDerivedData(UStaticMesh* Mesh, UStaticMesh* GenerateSource, float DistanceFieldResolutionScale, bool bGenerateDistanceFieldAsIfTwoSided)
+{
 	TRACE_CPUPROFILER_EVENT_SCOPE(FDistanceFieldVolumeData::CacheDerivedData);
+	COOK_STAT(auto Timer = DistanceFieldCookStats::UsageStats.TimeSyncWork());
 
 	TArray<FSignedDistanceFieldBuildSectionData> BuildSectionData;
 
 	const uint32 LODIndex = 0;
 	BuildSignedDistanceFieldBuildSectionData(Mesh, LODIndex, BuildSectionData);
 
-	FString DistanceFieldKey = BuildDistanceFieldDerivedDataKey(InStaticMeshDerivedDataKey);
+	FString DistanceFieldKey = BuildDistanceFieldDerivedDataKey(Mesh->GetRenderData()->DerivedDataKey);
 
 	for (int32 SectionIndex = 0; SectionIndex < BuildSectionData.Num(); SectionIndex++)
 	{
@@ -201,24 +233,30 @@ void FDistanceFieldVolumeData::CacheDerivedData(const FString& InStaticMeshDeriv
 
 	TArray<uint8> DerivedData;
 
-	COOK_STAT(auto Timer = DistanceFieldCookStats::UsageStats.TimeSyncWork());
 	if (GetDerivedDataCacheRef().GetSynchronous(*DistanceFieldKey, DerivedData, Mesh->GetPathName()))
 	{
 		COOK_STAT(Timer.AddHit(DerivedData.Num()));
 		FMemoryReader Ar(DerivedData, /*bIsPersistent=*/ true);
 		Serialize(Ar, Mesh);
 
-		BeginCacheMeshCardRepresentation(TargetPlatform, Mesh, RenderData, DistanceFieldKey, /*OptionalSourceMeshData*/ nullptr);
+		BeginCacheMeshCardRepresentation(Mesh, *Mesh->GetRenderData(), DistanceFieldKey);
 	}
 	else if (GDistanceFieldAsyncQueue)
 	{
 		check(Mesh && GenerateSource);
 
+		// Mark that this resource is async building
+		bAsyncBuilding = true;
+
 		// We don't actually build the resource until later, so only track the cycles used here.
 		COOK_STAT(Timer.TrackCyclesOnly());
 		FAsyncDistanceFieldTask* NewTask = new FAsyncDistanceFieldTask;
 		NewTask->DDCKey = DistanceFieldKey;
-		NewTask->TargetPlatform = TargetPlatform;
+
+		// Always use GetRunningTargetPlatform() here (the cooker's platform, typically Windows Editor), as the data is intended to be platform independent.
+		// Besides that, TargetPlatform is only used to fetch an IMeshBuilderModule interface, and in practice the BuildMeshVertexPositions function on
+		// that interface doesn't vary per platform (all platforms internally use FStaticMeshBuilder::BuildMeshVertexPositions).
+		NewTask->TargetPlatform = GetTargetPlatformManagerRef().GetRunningTargetPlatform();
 		NewTask->StaticMesh = Mesh;
 		NewTask->GenerateSource = GenerateSource;
 		NewTask->DistanceFieldResolutionScale = DistanceFieldResolutionScale;
@@ -231,9 +269,15 @@ void FDistanceFieldVolumeData::CacheDerivedData(const FString& InStaticMeshDeriv
 		// Nanite overrides source static mesh with a coarse representation. Need to load original data before we build the mesh SDF.
 		if (Mesh->IsNaniteEnabled())
 		{
-			IMeshBuilderModule& MeshBuilderModule = IMeshBuilderModule::GetForPlatform(TargetPlatform);
+			IMeshBuilderModule& MeshBuilderModule = IMeshBuilderModule::GetForPlatform(NewTask->TargetPlatform);
 			if (!MeshBuilderModule.BuildMeshVertexPositions(Mesh, NewTask->SourceMeshData.TriangleIndices, NewTask->SourceMeshData.VertexPositions, NewTask->SourceMeshData.Sections))
 			{
+				if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+				{
+					delete NewTask;
+					return;
+				}
+
 				UE_LOG(LogStaticMesh, Error, TEXT("Failed to build static mesh. See previous line(s) for details."));
 			}
 		}
@@ -401,6 +445,36 @@ void FDistanceFieldAsyncQueue::FinishCompilationForObjects(TArrayView<UObject* c
 	}
 }
 
+void FDistanceFieldAsyncQueue::MarkCompilationAsCanceled(TArrayView<UObject* const> InObjects)
+{
+	TSet<UStaticMesh*> StaticMeshes;
+	for (UObject* Object : InObjects)
+	{
+		if (UStaticMesh* StaticMesh = Cast<UStaticMesh>(Object))
+		{
+			StaticMeshes.Add(StaticMesh);
+		}
+	}
+
+	if (StaticMeshes.Num())
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FDistanceFieldAsyncQueue::MarkCompilationAsCanceled);
+
+		CancelAndDeleteTaskByPredicate(
+			[&StaticMeshes](FAsyncDistanceFieldTask* Task)
+			{
+				// Mark canceled is only a hint and should be non-blocking so only remove or cancel tasks that are either not started or already finished.
+				if (Task->AsyncTask == nullptr || Task->AsyncTask->IsDone())
+				{
+					return StaticMeshes.Contains(Task->GenerateSource) || StaticMeshes.Contains(Task->StaticMesh);
+				}
+
+				return false;
+			}
+		);
+	}
+}
+
 bool FDistanceFieldAsyncQueue::IsTaskInvalid(FAsyncDistanceFieldTask* Task) const
 {
 	return (Task->StaticMesh && Task->StaticMesh->IsUnreachable()) || (Task->GenerateSource && Task->GenerateSource->IsUnreachable());
@@ -483,12 +557,32 @@ void FDistanceFieldAsyncQueue::CancelAndDeleteTask(const TSet<FAsyncDistanceFiel
 		delete Task;
 	}
 }
-
+ 
 void FDistanceFieldAsyncQueue::StartBackgroundTask(FAsyncDistanceFieldTask* Task)
 {
 	check(Task->AsyncTask == nullptr);
 	Task->AsyncTask = MakeUnique<FAsyncTask<FAsyncDistanceFieldTaskWorker>>(*Task);
-	int64 RequiredMemory = -1; // @todo RequiredMemory
+
+	int64 RequiredMemory = -1;
+
+#if WITH_EDITOR
+	if (CVarDistanceFieldsEstimate.GetValueOnAnyThread())
+	{
+		const FStaticMeshLODResources& LODModel = Task->GenerateSource->GetRenderData()->LODResources[0];
+
+		FMeshDataForDerivedDataTask MeshData;
+		MeshData.SourceMeshData = &Task->SourceMeshData;
+		MeshData.LODModel = &LODModel;
+		MeshData.SectionData = Task->SectionData;
+		MeshData.Bounds = (FBoxSphereBounds3f)Task->GenerateSource->GetRenderData()->Bounds;
+
+
+		RequiredMemory = MeshUtilities.load(std::memory_order_relaxed)->MemoryForGenerateSignedDistanceFieldVolumeData(
+			MeshData,
+			Task->DistanceFieldResolutionScale);
+	}
+#endif
+
 	Task->AsyncTask->StartBackgroundTask(ThreadPool.Get(), EQueuedWorkPriority::Lowest, EQueuedWorkFlags::DoNotRunInsideBusyWait, RequiredMemory, TEXT("DistanceField") );
 }
 
@@ -724,16 +818,36 @@ void FDistanceFieldAsyncQueue::Build(FAsyncDistanceFieldTask* Task, FQueuedThrea
 		TRACE_CPUPROFILER_EVENT_SCOPE(FDistanceFieldAsyncQueue::Build);
 
 		const FStaticMeshLODResources& LODModel = Task->GenerateSource->GetRenderData()->LODResources[0];
+
+		FMeshDataForDerivedDataTask MeshData;
+		MeshData.SourceMeshData = &Task->SourceMeshData;
+		MeshData.LODModel = &LODModel;
+		MeshData.SectionData = Task->SectionData;
+		MeshData.Bounds = (FBoxSphereBounds3f)Task->GenerateSource->GetRenderData()->Bounds;
+
 		MeshUtilities.load(std::memory_order_relaxed)->GenerateSignedDistanceFieldVolumeData(
 			Task->StaticMesh->GetName(),
-			Task->SourceMeshData,
-			LODModel,
-			BuildThreadPool,
-			Task->SectionData,
-			(FBoxSphereBounds3f)Task->GenerateSource->GetRenderData()->Bounds,
+			MeshData,
 			Task->DistanceFieldResolutionScale,
 			Task->bGenerateDistanceFieldAsIfTwoSided,
 			*Task->GeneratedVolumeData);
+
+		// If cooking, build the dependent mesh card representation data immediately in the existing worker task
+		if (IsRunningCookCommandlet())
+		{
+			FAsyncCardRepresentationTask* CardTask = BeginCacheMeshCardRepresentationInternal(
+				Task->StaticMesh,
+				*Task->StaticMesh->GetRenderData(),
+				Task->DDCKey,
+				MoveTemp(Task->SourceMeshData));
+
+			if (CardTask)
+			{
+				GCardRepresentationAsyncQueue->RunImmediateTask(CardTask);
+			}
+
+			Task->bGeneratedCardRepresentation = true;
+		}
 	}
 
 	{
@@ -845,12 +959,14 @@ void FDistanceFieldAsyncQueue::ProcessAsyncTasks(bool bLimitExecutionTime)
 				COOK_STAT(Timer.AddMiss(DerivedData.Num()));
 			}
 
-			BeginCacheMeshCardRepresentation(
-				Task->TargetPlatform,
-				Task->StaticMesh,
-				Task->StaticMesh->GetPlatformStaticMeshRenderData(Task->StaticMesh, Task->TargetPlatform),
-				Task->DDCKey,
-				&Task->SourceMeshData);
+			if (!Task->bGeneratedCardRepresentation)
+			{
+				BeginCacheMeshCardRepresentation(
+					Task->StaticMesh,
+					*Task->StaticMesh->GetRenderData(),
+					Task->DDCKey,
+					MoveTemp(Task->SourceMeshData));
+			}
 		}
 
 		delete Task;

@@ -5,17 +5,22 @@
 #include "Containers/Map.h"
 #include "Containers/Set.h"
 #include "Core/CameraVariableTableFwd.h"
+#include "Core/CameraVariableTableAllocationInfo.h"
 #include "CoreTypes.h"
 #include "GameplayCameras.h"
 #include "Misc/EnumClassFlags.h"
 #include "Templates/UnrealTypeTraits.h"
-#include "UObject/NameTypes.h"
+
+#define UE_API GAMEPLAYCAMERAS_API
 
 namespace UE::Cameras
 {
 
 template<typename ValueType>
-struct TCameraVariableTraits;
+struct TCameraVariableTraits
+{
+	static const ECameraVariableType Type = ECameraVariableType::BlendableStruct;
+};
 
 template<typename ValueType>
 struct TCameraVariableInterpolation;
@@ -26,19 +31,14 @@ struct TCameraVariableInterpolation;
 enum class ECameraVariableTableFilter
 {
 	None = 0,
-	/** Include input variables. */
-	Input = 1 << 0,
-	/** Include output variables (i.e. anything not an input). */
-	Output = 1 << 1,
-	/** Include private variables. */
-	Private = 1 << 3,
-	/** Include changed variables. */
-	ChangedOnly = 1 << 2,
-
-	/** All variables. */
-	AllPublic = Input | Output,
-	/** All changed variables. */
-	AllPublicChanged = Input | Output | ChangedOnly
+	/** Don't include private variables. */
+	PublicOnly = 1 << 0,
+	/** Only include input variables. */
+	InputOnly = 1 << 1,
+	/** Only include data that is common to both tables. */
+	KnownOnly = 1 << 2,
+	/** Only include variables that were written this frame. */
+	ChangedOnly = 1 << 3
 };
 ENUM_CLASS_FLAGS(ECameraVariableTableFilter)
 
@@ -68,27 +68,27 @@ struct FCameraVariableTableFlags
  * a map of metadata keyed by variable ID. A variable ID can be anything, but will
  * generally be the hash of the variable name.
  */
-class GAMEPLAYCAMERAS_API FCameraVariableTable
+class FCameraVariableTable
 {
 public:
 
-	FCameraVariableTable();
-	FCameraVariableTable(FCameraVariableTable&& Other);
-	FCameraVariableTable& operator=(FCameraVariableTable&& Other);
-	~FCameraVariableTable();
+	UE_API FCameraVariableTable();
+	UE_API FCameraVariableTable(FCameraVariableTable&& Other);
+	UE_API FCameraVariableTable& operator=(FCameraVariableTable&& Other);
+	UE_API ~FCameraVariableTable();
 
 	FCameraVariableTable(const FCameraVariableTable&) = delete;
 	FCameraVariableTable& operator=(const FCameraVariableTable&) = delete;
 
 	/** Initializes the variable table so that it fits the provided allocation info. */
-	void Initialize(const FCameraVariableTableAllocationInfo& AllocationInfo);
+	UE_API void Initialize(const FCameraVariableTableAllocationInfo& AllocationInfo);
 
 	/** Adds a variable to the table.
 	 *
 	 * This may re-allocate the internal memory buffer. It's recommended to pre-compute
 	 * the allocation information needed for a table, and initialize it once.
 	 */
-	void AddVariable(const FCameraVariableDefinition& VariableDefinition);
+	UE_API void AddVariable(const FCameraVariableDefinition& VariableDefinition);
 
 public:
 
@@ -112,7 +112,7 @@ public:
 	template<typename VariableAssetType>
 	bool TryGetValue(const VariableAssetType* VariableAsset, typename VariableAssetType::ValueType& OutValue) const;
 
-	bool ContainsValue(FCameraVariableID VariableID) const;
+	UE_API bool ContainsValue(FCameraVariableID VariableID) const;
 
 public:
 
@@ -140,46 +140,68 @@ public:
 
 	// Interpolation.
 	
-	void OverrideAll(const FCameraVariableTable& OtherTable);
-	void Override(const FCameraVariableTable& OtherTable, ECameraVariableTableFilter Filter);
-	void Override(const FCameraVariableTable& OtherTable, ECameraVariableTableFilter Filter, const FCameraVariableTableFlags& InMask, bool bInvertMask, FCameraVariableTableFlags& OutMask);
+	UE_API void OverrideAll(const FCameraVariableTable& OtherTable, bool bIncludePrivateValues = false);
+	UE_API void Override(const FCameraVariableTable& OtherTable, ECameraVariableTableFilter Filter);
+	UE_API void Override(const FCameraVariableTable& OtherTable, ECameraVariableTableFilter Filter, const FCameraVariableTableFlags& InMask, bool bInvertMask, FCameraVariableTableFlags& OutMask);
 
-	void LerpAll(const FCameraVariableTable& ToTable, float Factor);
-	void Lerp(const FCameraVariableTable& ToTable, ECameraVariableTableFilter Filter, float Factor);
-	void Lerp(const FCameraVariableTable& ToTable, ECameraVariableTableFilter Filter, float Factor, const FCameraVariableTableFlags& InMask, bool bInvertMask, FCameraVariableTableFlags& OutMask);
+	UE_API void LerpAll(const FCameraVariableTable& ToTable, float Factor, bool bIncludePrivateValues = false);
+	UE_API void Lerp(const FCameraVariableTable& ToTable, ECameraVariableTableFilter Filter, float Factor);
+	UE_API void Lerp(const FCameraVariableTable& ToTable, ECameraVariableTableFilter Filter, float Factor, const FCameraVariableTableFlags& InMask, bool bInvertMask, FCameraVariableTableFlags& OutMask);
 
 public:
 
 	// Lower level API.
 
-	void SetValue(
+	UE_API const uint8* GetValue(
+			FCameraVariableID VariableID,
+			ECameraVariableType ExpectedVariableType,
+			const UScriptStruct* ExpectedBlendableStructType) const;
+
+	UE_API const uint8* TryGetValue(
+			FCameraVariableID VariableID,
+			ECameraVariableType ExpectedVariableType,
+			const UScriptStruct* ExpectedBlendableStructType) const;
+
+	UE_API uint8* TryGetMutableValue(
+			FCameraVariableID VariableID,
+			ECameraVariableType ExpectedVariableType,
+			const UScriptStruct* ExpectedBlendableStructType);
+
+	UE_API void SetValue(
 			FCameraVariableID VariableID, 
 			ECameraVariableType ExpectedVariableType, 
+			const UScriptStruct* ExpectedBlendableStructType,
 			const uint8* InRawValuePtr,
 			bool bMarkAsWrittenThisFrame = true);
 
-	bool TrySetValue(
+	UE_API bool TrySetValue(
 			FCameraVariableID VariableID, 
 			ECameraVariableType ExpectedVariableType, 
+			const UScriptStruct* ExpectedBlendableStructType,
 			const uint8* InRawValuePtr,
 			bool bMarkAsWrittenThisFrame = true);
 
-	bool IsValueWritten(FCameraVariableID VariableID) const;
-	void UnsetValue(FCameraVariableID VariableID);
-	void UnsetAllValues();
+	UE_API bool IsValueWritten(FCameraVariableID VariableID) const;
+	UE_API void UnsetValue(FCameraVariableID VariableID);
+	UE_API void UnsetAllValues();
 
-	bool IsValueWrittenThisFrame(FCameraVariableID VariableID) const;
-	void ClearAllWrittenThisFrameFlags();
+	UE_API bool IsValueWrittenThisFrame(FCameraVariableID VariableID) const;
+	UE_API void ClearAllWrittenThisFrameFlags();
 
-	bool TryGetVariableDefinition(FCameraVariableID VariableID, FCameraVariableDefinition& OutVariableDefinition) const;
+	UE_API void AutoResetValues();
 
-	void Serialize(FArchive& Ar);
+	UE_API bool TryGetVariableDefinition(FCameraVariableID VariableID, FCameraVariableDefinition& OutVariableDefinition) const;
+
+	UE_API void Serialize(FArchive& Ar);
 
 private:
 
 	struct FEntry;
 
-	static bool GetVariableTypeAllocationInfo(ECameraVariableType VariableType, uint32& OutSizeOf, uint32& OutAlignOf);
+	static UE_API void CacheBlendableStructs();
+	static UE_API FBlendableStructTypeErasedInterpolator GetBlendableStructInterpolator(const UScriptStruct* StructType);
+
+	static UE_API bool GetVariableTypeAllocationInfo(ECameraVariableType VariableType, const UScriptStruct* StructType, uint32& OutSizeOf, uint32& OutAlignOf);
 
 	template<typename ValueType>
 	static bool CheckVariableType(ECameraVariableType InType)
@@ -187,13 +209,13 @@ private:
 		return ensure(TCameraVariableTraits<ValueType>::Type == InType);
 	}
 
-	void ReallocateBuffer(uint32 MinRequired = 0);
+	UE_API void ReallocateBuffer(uint32 MinRequired = 0);
 
-	FEntry* FindEntry(FCameraVariableID VariableID);
-	const FEntry* FindEntry(FCameraVariableID VariableID) const;
+	UE_API FEntry* FindEntry(FCameraVariableID VariableID);
+	UE_API const FEntry* FindEntry(FCameraVariableID VariableID) const;
 
-	void InternalOverride(const FCameraVariableTable& OtherTable, ECameraVariableTableFilter Filter, const FCameraVariableTableFlags* InMask, bool bInvertMask, FCameraVariableTableFlags* OutMask);
-	void InternalLerp(const FCameraVariableTable& ToTable, ECameraVariableTableFilter Filter, float Factor, const FCameraVariableTableFlags* InMask, bool bInvertMask, FCameraVariableTableFlags* OutMask);
+	UE_API void InternalOverride(const FCameraVariableTable& OtherTable, ECameraVariableTableFilter Filter, const FCameraVariableTableFlags* InMask, bool bInvertMask, FCameraVariableTableFlags* OutMask);
+	UE_API void InternalLerp(const FCameraVariableTable& ToTable, ECameraVariableTableFilter Filter, float Factor, const FCameraVariableTableFlags* InMask, bool bInvertMask, FCameraVariableTableFlags* OutMask);
 
 private:
 
@@ -202,8 +224,9 @@ private:
 		None = 0,
 		Private = 1 << 0,
 		Input = 1 << 1,
-		Written = 1 << 2,
-		WrittenThisFrame = 1 << 3
+		AutoReset = 1 << 2,
+		Written = 1 << 3,
+		WrittenThisFrame = 1 << 4
 	};
 	FRIEND_ENUM_CLASS_FLAGS(EEntryFlags)
 
@@ -211,8 +234,9 @@ private:
 	{
 		FCameraVariableID ID;
 		ECameraVariableType Type;
+		const UScriptStruct* StructType = nullptr;
 		uint32 Offset;
-		mutable EEntryFlags Flags;
+		EEntryFlags Flags;
 #if WITH_EDITORONLY_DATA
 		FString DebugName;
 #endif
@@ -224,6 +248,9 @@ private:
 	uint8* Memory = nullptr;
 	uint32 Capacity = 0;
 	uint32 Used = 0;
+
+	static UE_API TArray<FBlendableStructInfo> CachedBlendableStructs;
+	static UE_API bool bCachedBlendableStructs;
 
 	template<typename T>
 	friend struct TCameraVariableInterpolation;
@@ -425,3 +452,4 @@ struct TCameraVariableInterpolation<UE::Math::TTransform<T>>
 
 }  // namespace UE::Cameras
 
+#undef UE_API

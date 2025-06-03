@@ -15,6 +15,7 @@
 #if !WITH_EDITOR
 #include "AudioInsightsComponent.h"
 #include "Views/MixerSourceDashboardViewFactory.h"
+#include "Views/SoundDashboardViewFactory.h"
 #include "Views/VirtualLoopDashboardViewFactory.h"
 #endif // !WITH_EDITOR
 
@@ -30,7 +31,10 @@ namespace UE::Audio::Insights
 		if (!IsRunningCommandlet())
 		{
 			TraceModule = MakeUnique<FTraceModule>();
+			RewindDebuggerExtension = MakeUnique<FRewindDebugger>();
+
 			IModularFeatures::Get().RegisterModularFeature(TraceServices::ModuleFeatureName, TraceModule.Get());
+			IModularFeatures::Get().RegisterModularFeature(IRewindDebuggerRuntimeExtension::ModularFeatureName, RewindDebuggerExtension.Get());
 
 			DashboardFactory = MakeShared<FDashboardFactory>();
 			
@@ -39,6 +43,7 @@ namespace UE::Audio::Insights
 #if !WITH_EDITOR
 			IModularFeatures::Get().RegisterModularFeature(UE::Insights::Timing::TimingViewExtenderFeatureName, &AudioInsightsTimingViewExtender);
 
+			DashboardFactory->RegisterViewFactory(MakeShared<FSoundDashboardViewFactory>());
 			DashboardFactory->RegisterViewFactory(MakeShared<FMixerSourceDashboardViewFactory>());
 			DashboardFactory->RegisterViewFactory(MakeShared<FVirtualLoopDashboardViewFactory>());
 			
@@ -80,6 +85,7 @@ namespace UE::Audio::Insights
 			DashboardFactory.Reset();
 
 			IModularFeatures::Get().UnregisterModularFeature(TraceServices::ModuleFeatureName, TraceModule.Get());
+			IModularFeatures::Get().UnregisterModularFeature(IRewindDebuggerRuntimeExtension::ModularFeatureName, RewindDebuggerExtension.Get());
 		}
 	}
 
@@ -100,7 +106,17 @@ namespace UE::Audio::Insights
 
 	FAudioInsightsModule& FAudioInsightsModule::GetChecked()
 	{
-		return static_cast<FAudioInsightsModule&>(FModuleManager::GetModuleChecked<IAudioInsightsModule>("AudioInsights"));
+		return static_cast<FAudioInsightsModule&>(FModuleManager::LoadModuleChecked<IAudioInsightsModule>("AudioInsights"));
+	}
+
+	FAudioInsightsModule* FAudioInsightsModule::GetModulePtr()
+	{
+		if (IAudioInsightsModule* AudioInsightsModulePtr = FModuleManager::LoadModulePtr<IAudioInsightsModule>("AudioInsights"))
+		{
+			return static_cast<FAudioInsightsModule*>(AudioInsightsModulePtr);
+		}
+
+		return nullptr;
 	}
 
 	TSharedRef<FDashboardFactory> FAudioInsightsModule::GetDashboardFactory()

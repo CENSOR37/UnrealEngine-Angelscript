@@ -72,14 +72,14 @@ public:
 	void GetPoint(int32 PointIndex, FPCGPoint& OutPoint, UPCGMetadata* OutMetadata) const;
 	void GetPointHeightOnly(int32 PointIndex, FPCGPoint& OutPoint) const;
 	void GetInterpolatedPoint(const FVector2D& LocalPoint, FPCGPoint& OutPoint, UPCGMetadata* OutMetadata) const;
-	void GetInterpolatedPointMetadataOnly(const FVector2D& LocalPoint, FPCGPoint& OutPoint, UPCGMetadata* OutMetadata) const;
+	void GetInterpolatedPointMetadataOnly(const FVector2D& LocalPoint, int64& OutMetadataEntry, UPCGMetadata* OutMetadata) const;
 	void GetInterpolatedPointHeightOnly(const FVector2D& LocalPoint, FPCGPoint& OutPoint, UPCGMetadata* OutMetadata) const;
 	void GetInterpolatedLayerWeights(const FVector2D& LocalPoint, TArray<FPCGLandscapeLayerWeight>& OutLayerWeights) const;
 
 private:
 	// Private API to remove boilerplate
 	void GetInterpolatedPointInternal(const PCGLandscapeCache::FSafeIndices& Indices, FPCGPoint& OutPoint, bool bHeightOnly = false) const;
-	void GetInterpolatedPointMetadataInternal(const PCGLandscapeCache::FSafeIndices& Indices, FPCGPoint& OutPoint, UPCGMetadata* OutMetadata) const;
+	void GetInterpolatedPointMetadataInternal(const PCGLandscapeCache::FSafeIndices& Indices, int64& OutMetadataEntry, UPCGMetadata* OutMetadata) const;
 
 	// Private API for UPCGLandscapeCache usage
 	bool TouchAndLoad(int32 Touch) const;
@@ -124,42 +124,45 @@ public:
 	//~Begin UObject interface
 	virtual void BeginDestroy() override;
 	virtual void Serialize(FArchive& Archive) override;
+#if WITH_EDITOR
+	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+#endif
 	//~End UObject interface
 
 	/** Initialize cache. Can be safely called multiple times. */
 	void Initialize();
 
-	UFUNCTION(CallInEditor, Category = "Cache")
+	UFUNCTION(CallInEditor, Category = "Landscape Cache")
 	void PrimeCache();
 
-	UFUNCTION(CallInEditor, Category = "Cache")
+	UFUNCTION(CallInEditor, Category = "Landscape Cache")
 	void ClearCache();
 
 	void TakeOwnership(UPCGLandscapeCache* InLandscapeCache);
 
 	void Tick(float DeltaSeconds);
 
-#if WITH_EDITOR
-	/** Gets (and creates if needed) the cache entry - available only in Editor */
-	const FPCGLandscapeCacheEntry* GetCacheEntry(ULandscapeComponent* LandscapeComponent, const FIntPoint& ComponentKey);
-#endif
+	const bool AreCacheEntriesReady(const ULandscapeInfo* InLandscapeInfo, const FIntPoint& InMinComponentKey, const FIntPoint& InMaxComponentKey);
 
-	/** Gets landscape cache entry, works both in editor (but does not create) but works in game mode too. */
-	const FPCGLandscapeCacheEntry* GetCacheEntry(AActor* HintActor, const FGuid& LandscapeGuid, const FIntPoint& ComponentKey);
+	/** Gets landscape cache entry for specified component key */
+	const FPCGLandscapeCacheEntry* GetCacheEntry(const ULandscapeInfo* InLandscapeInfo, const FIntPoint& InComponentKey, ALandscapeProxy* InLandscapeProxy = nullptr, bool bInAllowLoadOrCreate = true);
+
+	/** Load/Create cache entries between Min/Max component key inclusively */
+	void PrimeCache(const ULandscapeInfo* InLandscapeInfo, const FIntPoint& InMinComponentKey, const FIntPoint& InMaxComponentKey);
 
 	TArray<FName> GetLayerNames(ALandscapeProxy* Landscape);
 
 	/** Convenience method to get metadata from the landscape for a given pair of landscape and position */
-	void SampleMetadataOnPoint(ALandscapeProxy* Landscape, FPCGPoint& OutPoint, UPCGMetadata* OutMetadata);
+	void SampleMetadataOnPoint(ALandscapeProxy* Landscape, const FTransform& InTransform, int64& OutMetadataEntry, UPCGMetadata* OutMetadata);
 
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Cache")
-	EPCGLandscapeCacheSerializationMode SerializationMode = EPCGLandscapeCacheSerializationMode::SerializeOnlyAtCook;
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Landscape Cache")
+	EPCGLandscapeCacheSerializationMode SerializationMode = EPCGLandscapeCacheSerializationMode::NeverSerialize;
 
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Cache")
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Landscape Cache")
 	EPCGLandscapeCacheSerializationContents CookedSerializedContents = EPCGLandscapeCacheSerializationContents::SerializeAll;
 
 #if WITH_EDITORONLY_DATA
-	UPROPERTY(Transient, BlueprintReadOnly, VisibleAnywhere, Category = "Cache")
+	UPROPERTY(Transient, BlueprintReadOnly, VisibleAnywhere, Category = "Landscape Cache")
 	int32 CacheEntryCount = 0;
 #endif
 
@@ -175,7 +178,13 @@ private:
 	void CacheLayerNames(ALandscapeProxy* InLandscape);
 	void CacheLayerNames();
 	void RemoveComponentFromCache(const ALandscapeProxy* LandscapeProxy);
+
+	/** Gets (and creates if needed) the cache entry - available only in Editor */
+	const FPCGLandscapeCacheEntry* GetOrCreateCacheEntryInternal(const ULandscapeInfo* InLandscapeInfo, const FIntPoint& InComponentKey, bool bInAllowLoadOrCreate, bool& bOutValidEntry);
 #endif
+	/** Gets landscape cache entry, works both in editor (but does not create) but works in game mode too. */
+	const FPCGLandscapeCacheEntry* GetCacheEntryInternal(AActor* InHintActor, const FGuid& InLandscapeGuid, const FIntPoint& InComponentKey, bool bInAllowLoad);
+	const FPCGLandscapeCacheEntry* GetCacheEntryInternal(const ULandscapeInfo* InLandscapeInfo, const FIntPoint& InComponentKey, ALandscapeProxy* InLandscapeProxy, bool bInAllowLoadOrCreate, bool& bOutValidEntry);
 
 	struct CacheMapKey
 	{
@@ -218,13 +227,14 @@ private:
 	TMap<CacheMapKey, FPCGLandscapeCacheEntry*> CachedData;
 
 	//TODO: separate by landscape
-	UPROPERTY(VisibleAnywhere, Category = "Cache")
+	UPROPERTY(VisibleAnywhere, Category = "Landscape Cache")
 	TSet<FName> CachedLayerNames;
 
 	std::atomic<int32> CacheMemorySize = 0;
 	std::atomic<int32> CacheTouch = 0;
 	float TimeSinceLastCleanupInSeconds = 0;
 	bool bInitialized = false;
+	bool bLoggedNoCacheError = false;
 
 #if WITH_EDITOR
 	TSet<TWeakObjectPtr<ALandscapeProxy>> Landscapes;

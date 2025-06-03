@@ -11,6 +11,7 @@
 #include "EngineLogs.h"
 #include "PhysicalMaterials/PhysicalMaterial.h"
 #include "PhysicsEngine/PhysicsSettings.h"
+#include "PhysicsEngine/PhysicsBodyInstanceOwnerInterface.h"
 
 #include "Physics/Experimental/ChaosInterfaceWrapper.h"
 
@@ -135,10 +136,15 @@ static void SetHitResultFromShapeAndFaceIndex(const FPhysicsShape& Shape,  const
 	const int32 ShapeIndex = Shape.GetShapeIndex();
 	CHAOS_CHECK(ShapeIndex < (int32)TNumericLimits<uint8>::Max()); // I could just write < 256, but this makes it more clear *why*
 	OutResult.ElementIndex = (uint8)ShapeIndex;
-	
+
 	TWeakObjectPtr<UPrimitiveComponent> OwningComponent;
 	OutResult.PhysicsObject = nullptr;
-	if(const FBodyInstance* BodyInst = GetUserData(Actor))
+	
+	if (!HasValidUserData(Actor))
+	{
+		return;
+	}
+	else if (const FBodyInstance* BodyInst = GetUserData(Actor))
 	{
 		BodyInst = FPhysicsInterface::ShapeToOriginalBodyInstance(BodyInst, &Shape);
 
@@ -151,7 +157,7 @@ static void SetHitResultFromShapeAndFaceIndex(const FPhysicsShape& Shape,  const
 		}
 
 		OwningComponent = BodyInst->OwnerComponent;
-		OutResult.PhysicsObject = BodyInst->ActorHandle ? BodyInst->ActorHandle->GetPhysicsObject() : nullptr;
+		OutResult.PhysicsObject = BodyInst->GetPhysicsActor() ? BodyInst->GetPhysicsActor()->GetPhysicsObject() : nullptr;
 	}
 	else
 	{
@@ -196,13 +202,16 @@ static void SetHitResultFromShapeAndFaceIndex(const FPhysicsShape& Shape,  const
 	OutResult.PhysMaterial = nullptr;
 
 	// Grab actor/component
-	if (!OwningComponent.IsExplicitlyNull())
+	if (!OwningComponent.IsExplicitlyNull() || IPhysicsBodyInstanceOwner::GetPhysicsBodyInstandeOwnerFromHitResult(OutResult))
 	{
-		OutResult.Component = OwningComponent;
+		if (!OwningComponent.IsExplicitlyNull())
+		{
+			OutResult.Component = OwningComponent;
 
-		// Create a handle that needs to be resolved later when accessed in game thread,
-		// since resolving FActorInstanceHandle may require to access related UObjects (e.g. owner actor), which is not safe outside game thread.
-		OutResult.HitObjectHandle = FActorInstanceHandle::MakeActorHandleToResolve(OwningComponent, OutResult.Item);
+			// Create a handle that needs to be resolved later when accessed in game thread,
+			// since resolving FActorInstanceHandle may require to access related UObjects (e.g. owner actor), which is not safe outside game thread.
+			OutResult.HitObjectHandle = FActorInstanceHandle::MakeActorHandleToResolve(OwningComponent, OutResult.Item);
+		}
 
 		if (bReturnPhysMat)
 		{
@@ -294,11 +303,20 @@ EConvertQueryResult ConvertQueryImpactHitImp(const UWorld* World, const THitLoca
 
 		if(pHitShape)
 		{
-			const bool bTriMesh = GetGeometryType(*pHitShape) == ECollisionShapeType::Trimesh;
+			const ECollisionShapeType GeometryType = GetGeometryType(*pHitShape);
+			const bool bTriMesh = GeometryType == ECollisionShapeType::Trimesh;
+			const bool bHeightField = GeometryType == ECollisionShapeType::Heightfield;
 			const bool bValidInternalFace = InternalFaceIndex != GetInvalidPhysicsFaceIndex();
-			if(bReturnFaceIndex && bTriMesh && bValidInternalFace)
+			if(bReturnFaceIndex && bValidInternalFace)
 			{
-				OutResult.FaceIndex = GetTriangleMeshExternalFaceIndex(*pHitShape, InternalFaceIndex);
+				if (bTriMesh)
+				{
+					OutResult.FaceIndex = GetTriangleMeshExternalFaceIndex(*pHitShape, InternalFaceIndex);
+				}
+				else if (bHeightField)
+				{
+					OutResult.FaceIndex = InternalFaceIndex;
+				}
 			}
 		}
 
@@ -409,18 +427,31 @@ EConvertQueryResult ConvertQueryImpactHitImp(const UWorld* World, const THitLoca
 
 	if(GeomType == ECollisionShapeType::Heightfield)
 	{
-		// Lookup physical material for heightfields
-		if (bReturnPhysMat && InternalFaceIndex != GetInvalidPhysicsFaceIndex() && GTActor && GTShape)
+		if (InternalFaceIndex != GetInvalidPhysicsFaceIndex())
 		{
-			if (const FPhysicsMaterial* Material = GetMaterialFromInternalFaceIndex(*GTShape, *GTActor, InternalFaceIndex))
+			// Lookup physical material for heightfields
+			if (bReturnPhysMat && GTActor && GTShape)
 			{
-				OutResult.PhysMaterial = GetUserData(*Material);
+				if (const FPhysicsMaterial* Material = GetMaterialFromInternalFaceIndex(*GTShape, *GTActor, InternalFaceIndex))
+				{
+					OutResult.PhysMaterial = GetUserData(*Material);
+				}
+			}
+			if (bReturnFaceIndex)
+			{
+				OutResult.FaceIndex = InternalFaceIndex;
 			}
 		}
 	}
 	else if (bReturnFaceIndex && GeomType == ECollisionShapeType::Trimesh && InternalFaceIndex != GetInvalidPhysicsFaceIndex() && GTShape)
 	{
 		OutResult.FaceIndex = GetTriangleMeshExternalFaceIndex(*GTShape, InternalFaceIndex);
+	}
+	else if (GeomType == ECollisionShapeType::Convex)
+	{
+		// Convex gets a face index set so that an impact normal can be set for sweeps.
+		// This isn't a true face index that matches to anything a user would expect, so clear this away.
+		OutResult.FaceIndex = INDEX_NONE;
 	}
 
 	return EConvertQueryResult::Valid;
@@ -448,7 +479,7 @@ EConvertQueryResult ConvertTraceResults(bool& OutHasValidBlockingHit, const UWor
 		HitType& Hit = Hits[i];
 		if(GetDistance(Hit) <= MaxDistance)
 		{
-			if constexpr (std::is_same_v<HitType, FHitSweep>)
+			if constexpr (std::is_same_v<HitType, FHitSweep> || std::is_same_v<HitType, ChaosInterface::FPTSweepHit>)
 			{
 				if (!HadInitialOverlap(Hit))
 				{
@@ -481,7 +512,7 @@ template <typename Hit>
 EConvertQueryResult ConvertTraceResults(bool& OutHasValidBlockingHit, const UWorld* World, int32 NumHits, Hit* Hits, float CheckLength, const FCollisionFilterData& QueryFilter, FHitResult& OutHit, const FVector& StartLoc, const FVector& EndLoc, const FPhysicsGeometry* Geom, const FTransform& QueryTM, float MaxDistance, bool bReturnFaceIndex, bool bReturnPhysMat)
 {
 	const FVector Dir = (EndLoc - StartLoc).GetSafeNormal();
-	if constexpr (std::is_same_v<Hit, FHitSweep>)
+	if constexpr (std::is_same_v<Hit, FHitSweep> || std::is_same_v<Hit, ChaosInterface::FPTSweepHit>)
 	{
 		if (!HadInitialOverlap(Hits[0]))
 		{
@@ -559,7 +590,8 @@ static bool ConvertOverlappedShapeToImpactHit(const UWorld* World, const THitLoc
 
 	const FVector HitNormal = GetNormal(Hit);
 	const bool bFiniteNormal = !HitNormal.ContainsNaN();
-	const bool bValidNormal = (GetFlags(Hit) & EHitFlags::Normal) && bFiniteNormal;
+	const bool bHasNormal = (GetFlags(Hit) & EHitFlags::Normal) != EHitFlags::None;
+	const bool bValidNormal = bHasNormal && bFiniteNormal;
 
 	// Use MTD result if possible. We interpret the MTD vector as both the direction to move and the opposing normal.
 	if (bValidNormal)
@@ -600,7 +632,18 @@ static bool ConvertOverlappedShapeToImpactHit(const UWorld* World, const THitLoc
 		if (!bValidNormal)
 		{
 			OutResult.ImpactNormal = (StartLoc - EndLoc).GetSafeNormal();
-			ensure(OutResult.ImpactNormal.IsNormalized());
+			// Since zero-length sweeps are allowed, it is possible that we could compute a zero vector for the normal.
+			// We want to always return a valid normal, however we only want to assert if a normal is requested but not able to be computed.
+			const bool bIsNormalized = OutResult.ImpactNormal.IsNormalized();
+			if (!bIsNormalized)
+			{
+				if (bHasNormal)
+				{
+					ensureMsgf(false, TEXT("Unable to compute valid normal from start/end when normal was requested. Start: %s, End: %s."), 
+						*StartLoc.ToString(), *EndLoc.ToString());
+				}
+				OutResult.ImpactNormal = FVector::UpVector;
+			}
 		}
 	}
 
@@ -626,10 +669,15 @@ void ConvertQueryOverlap(const FPhysicsShape& Shape, const FPhysicsActor& Actor,
 
 	// Grab actor/component
 	OutOverlap.PhysicsObject = nullptr;
-	// Try body instance
-	if (const FBodyInstance* BodyInst = GetUserData(Actor))
+	
+	if (!HasValidUserData(Actor))
 	{
-        BodyInst = FPhysicsInterface::ShapeToOriginalBodyInstance(BodyInst, &Shape);
+		return;
+	}
+	// Try body instance
+	else if (const FBodyInstance* BodyInst = GetUserData(Actor))
+	{
+		BodyInst = FPhysicsInterface::ShapeToOriginalBodyInstance(BodyInst, &Shape);
 		if (const UPrimitiveComponent* OwnerComponent = BodyInst->OwnerComponent.Get())
 		{
 			// Create a handle that needs to be resolved later when accessed in game thread,
@@ -638,7 +686,7 @@ void ConvertQueryOverlap(const FPhysicsShape& Shape, const FPhysicsActor& Actor,
 			OutOverlap.Component = BodyInst->OwnerComponent; // Copying weak pointer is faster than assigning raw pointer.
 			OutOverlap.ItemIndex = OwnerComponent->bMultiBodyOverlap ? BodyInst->InstanceBodyIndex : INDEX_NONE;
 		}
-		OutOverlap.PhysicsObject = BodyInst->ActorHandle ? BodyInst->ActorHandle->GetPhysicsObject() : nullptr;
+		OutOverlap.PhysicsObject = BodyInst->GetPhysicsActor() ? BodyInst->GetPhysicsActor()->GetPhysicsObject() : nullptr;
 
 		if (OutOverlap.PhysicsObject != nullptr)
 		{

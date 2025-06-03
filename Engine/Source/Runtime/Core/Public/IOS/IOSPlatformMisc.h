@@ -85,6 +85,8 @@ struct CORE_API FIOSPlatformMisc : public FApplePlatformMisc
 	};
 	static EIOSAuthNotificationStatus GetNotificationAuthorizationStatus();
     
+	static FString GetPendingActivationProtocol();
+	
     static bool IsEntitlementEnabled(const char *EntitlementToCheck);
 	
 	static class IPlatformChunkInstall* GetPlatformChunkInstall();
@@ -102,6 +104,7 @@ struct CORE_API FIOSPlatformMisc : public FApplePlatformMisc
 
 	static void EnableVoiceChat(bool bEnable);
 	static bool IsVoiceChatEnabled();
+	static bool HasRecordPermission();
 
 	//////// Platform specific
 	static int GetDefaultStackSize();
@@ -242,9 +245,13 @@ struct CORE_API FIOSPlatformMisc : public FApplePlatformMisc
 	static bool CPUHasHwCrcSupport();
 	static bool CPUHasHwAesSupport();
 
+	static FString GetDiscardableCacheDir();
+
 #if !UE_BUILD_SHIPPING
 	static bool IsConsoleOpen();
 #endif
+
+	static const class TMap<FString, FString>& GetConfigRuleVars();
 };
 
 typedef FIOSPlatformMisc FPlatformMisc;

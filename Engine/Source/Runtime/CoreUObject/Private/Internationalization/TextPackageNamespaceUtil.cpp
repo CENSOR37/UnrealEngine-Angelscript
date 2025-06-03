@@ -38,11 +38,11 @@ FString FindOrAddPackageNamespace(UPackage* InPackage, const bool bCanAdd)
 		else
 		{
 			// Other packages store their package namespace as meta-data
-			UMetaData* PackageMetaData = InPackage->GetMetaData();
+			FMetaData& PackageMetaData = InPackage->GetMetaData();
 
 			if (bCanAdd && !bIsTransientPackage)
 			{
-				FString& PackageLocalizationNamespaceValue = PackageMetaData->RootMetaDataMap.FindOrAdd(PackageLocalizationNamespaceKey);
+				FString& PackageLocalizationNamespaceValue = PackageMetaData.RootMetaDataMap.FindOrAdd(PackageLocalizationNamespaceKey);
 				if (PackageLocalizationNamespaceValue.IsEmpty())
 				{
 					PackageLocalizationNamespaceValue = TextNamespaceUtil::GenerateDeterministicPackageNamespace(InPackage);
@@ -51,7 +51,7 @@ FString FindOrAddPackageNamespace(UPackage* InPackage, const bool bCanAdd)
 			}
 			else
 			{
-				const FString* PackageLocalizationNamespaceValue = PackageMetaData->RootMetaDataMap.Find(PackageLocalizationNamespaceKey);
+				const FString* PackageLocalizationNamespaceValue = PackageMetaData.RootMetaDataMap.Find(PackageLocalizationNamespaceKey);
 				if (PackageLocalizationNamespaceValue)
 				{
 					return *PackageLocalizationNamespaceValue;
@@ -71,8 +71,8 @@ void ClearPackageNamespace(UPackage* InPackage)
 
 		if (!FPackageName::IsScriptPackage(PackageName))
 		{
-			UMetaData* PackageMetaData = InPackage->GetMetaData();
-			PackageMetaData->RootMetaDataMap.Remove(PackageLocalizationNamespaceKey);
+			FMetaData& PackageMetaData = InPackage->GetMetaData();
+			PackageMetaData.RootMetaDataMap.Remove(PackageLocalizationNamespaceKey);
 		}
 	}
 }
@@ -85,9 +85,8 @@ void ForcePackageNamespace(UPackage* InPackage, const FString& InNamespace)
 
 		if (!FPackageName::IsScriptPackage(PackageName))
 		{
-			UMetaData* PackageMetaData = InPackage->GetMetaData();
-
-			FString& PackageLocalizationNamespaceValue = PackageMetaData->RootMetaDataMap.FindOrAdd(PackageLocalizationNamespaceKey);
+			FMetaData& PackageMetaData = InPackage->GetMetaData();
+			FString& PackageLocalizationNamespaceValue = PackageMetaData.RootMetaDataMap.FindOrAdd(PackageLocalizationNamespaceKey);
 			PackageLocalizationNamespaceValue = InNamespace;
 		}
 	}
@@ -194,7 +193,7 @@ FString TextNamespaceUtil::GenerateDeterministicTextKey(UObject* InTextOwner, co
 	auto GetNameKeyHash = [](const FName Name)
 	{
 		FNameBuilder Builder(Name);
-		return TextKeyUtil::HashString(Builder.ToString(), Builder.Len());
+		return TextKeyUtil::HashString(Builder.ToView());
 	};
 
 	auto GetObjectKeyHash = [](const UObject* Obj)
@@ -204,7 +203,7 @@ FString TextNamespaceUtil::GenerateDeterministicTextKey(UObject* InTextOwner, co
 		{
 			Obj->GetPathName(nullptr, Builder);
 		}
-		return TextKeyUtil::HashString(Builder.ToString(), Builder.Len());
+		return TextKeyUtil::HashString(Builder.ToView());
 	};
 
 	// Build a (hopefully) unique and deterministic key from a combination of the text owner and text property info

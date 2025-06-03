@@ -98,7 +98,7 @@ namespace
 			Copy = reinterpret_cast<char*>(FMemory::Malloc(StrLen + 1));
 			if (Copy)
 			{
-				FCStringAnsi::Strcpy(Copy, StrLen, ZeroTerminatedString);
+				FCStringAnsi::Strncpy(Copy, ZeroTerminatedString, StrLen + 1);
 				check(FCStringAnsi::Strcmp(Copy, ZeroTerminatedString) == 0);
 			}
 		}
@@ -135,9 +135,7 @@ namespace
 /**
  * Curl implementation of an HTTP request
  */
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
 class FCurlHttpRequest : public FHttpRequestCommon
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 {
 public:
 
@@ -145,7 +143,6 @@ public:
 	friend class FCurlHttpResponse;
 
 	//~ Begin IHttpBase Interface
-	virtual FString GetURL() const override;
 	virtual FString GetHeader(const FString& HeaderName) const override;
 	virtual TArray<FString> GetAllHeaders() const override;
 	virtual FString GetContentType() const override;
@@ -156,7 +153,6 @@ public:
 	//~ Begin IHttpRequest Interface
 	virtual FString GetVerb() const override;
 	virtual void SetVerb(const FString& InVerb) override;
-	virtual void SetURL(const FString& InURL) override;
 	virtual void SetOption(const FName Option, const FString& OptionValue) override;
 	virtual void SetContent(const TArray<uint8>& ContentPayload) override;
 	virtual void SetContent(TArray<uint8>&& ContentPayload) override;
@@ -364,14 +360,15 @@ private:
 	virtual FHttpResponsePtr CreateResponse() override;
 	virtual void MockResponseData() override;
 
+	void SetupOptionUnixSocketPath();
+	void SetupOptionHttpVersion();
+
 private:
 
 	/** Pointer to an easy handle specific to this request */
 	CURL *			EasyHandle;	
 	/** List of custom headers to be passed to CURL */
 	curl_slist *	HeaderList;
-	/** Cached URL */
-	FString			URL;
 	/** Cached verb */
 	FString			Verb;
 	/** Set to true when request has been completed */
@@ -413,9 +410,7 @@ private:
 /**
  * Curl implementation of an HTTP response
  */
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
 class FCurlHttpResponse : public FHttpResponseCommon
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 {
 public:
 	// implementation friends

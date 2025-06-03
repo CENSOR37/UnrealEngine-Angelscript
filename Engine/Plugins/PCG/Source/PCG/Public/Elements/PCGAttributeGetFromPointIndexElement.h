@@ -27,6 +27,8 @@ class UPCGAttributeGetFromPointIndexSettings : public UPCGSettings
 	GENERATED_BODY()
 
 public:
+	UPCGAttributeGetFromPointIndexSettings();
+
 	//~Begin UObject interface
 	virtual void PostLoad() override;
 	//~End UObject interface
@@ -53,8 +55,8 @@ public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta = (PCG_Overridable))
 	int32 Index = 0;
 
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings)
-	FName OutputAttributeName = NAME_None;
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta = (PCG_Overridable, PCG_DiscardPropertySelection, PCG_DiscardExtraSelection))
+	FPCGAttributePropertyOutputSelector OutputAttributeName;
 
 #if WITH_EDITORONLY_DATA
 	UPROPERTY()
@@ -68,4 +70,5 @@ class FPCGAttributeGetFromPointIndexElement : public IPCGElement
 protected:
 	virtual bool ExecuteInternal(FPCGContext* Context) const override;
 	virtual EPCGElementExecutionLoopMode ExecutionLoopMode(const UPCGSettings* Settings) const override { return EPCGElementExecutionLoopMode::SinglePrimaryPin; }
+	virtual bool SupportsBasePointDataInputs(FPCGContext* InContext) const override { return true; }
 };

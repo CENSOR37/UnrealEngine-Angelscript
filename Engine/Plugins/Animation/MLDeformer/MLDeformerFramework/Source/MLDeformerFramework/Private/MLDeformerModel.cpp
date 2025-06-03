@@ -17,6 +17,7 @@
 #include "AssetRegistry/AssetData.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "UObject/AssetRegistryTagsContext.h"
+#include "Misc/TransactionObjectEvent.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MLDeformerModel)
 
@@ -26,18 +27,26 @@ namespace UE::MLDeformer
 	{
 		if (VertexMap.Num() > 0)
 		{
-			FRHIResourceCreateInfo CreateInfo(TEXT("UMLDeformerModel::FVertexMapBuffer"));
+			const FRHIBufferCreateDesc CreateDesc =
+				FRHIBufferCreateDesc::CreateVertex<uint32>(TEXT("UMLDeformerModel::FVertexMapBuffer"), VertexMap.Num())
+				.AddUsage(EBufferUsageFlags::Static | EBufferUsageFlags::ShaderResource)
+				.DetermineInitialState()
+				.SetInitActionInitializer();
 
-			VertexBufferRHI = RHICmdList.CreateVertexBuffer(VertexMap.Num() * sizeof(uint32), BUF_Static | BUF_ShaderResource, CreateInfo);
-			uint32* Data = reinterpret_cast<uint32*>(RHICmdList.LockBuffer(VertexBufferRHI, 0, VertexMap.Num() * sizeof(uint32), RLM_WriteOnly));
+			TRHIBufferInitializer<uint32> InitialData = RHICmdList.CreateBufferInitializer(CreateDesc);
+
 			for (int32 Index = 0; Index < VertexMap.Num(); ++Index)
 			{
-				Data[Index] = static_cast<uint32>(VertexMap[Index]);
+				InitialData[Index] = static_cast<uint32>(VertexMap[Index]);
 			}
-			RHICmdList.UnlockBuffer(VertexBufferRHI);
 			VertexMap.Empty();
 
-			ShaderResourceViewRHI = RHICmdList.CreateShaderResourceView(VertexBufferRHI, 4, PF_R32_UINT);
+			VertexBufferRHI = InitialData.Finalize();
+			ShaderResourceViewRHI = RHICmdList.CreateShaderResourceView(
+				VertexBufferRHI, 
+				FRHIViewDesc::CreateBufferSRV()
+					.SetType(FRHIViewDesc::EBufferType::Typed)
+					.SetFormat(PF_R32_UINT));
 		}
 		else
 		{
@@ -54,7 +63,7 @@ FString UMLDeformerModel::GetDisplayName() const
 
 UMLDeformerInputInfo* UMLDeformerModel::CreateInputInfo()
 { 
-	return NewObject<UMLDeformerInputInfo>(this);
+	return NewObject<UMLDeformerInputInfo>(this, NAME_None, RF_Transactional);
 }
 
 UMLDeformerModelInstance* UMLDeformerModel::CreateModelInstance(UMLDeformerComponent* Component)
@@ -151,6 +160,8 @@ void UMLDeformerModel::PostLoad()
 	#if WITH_EDITOR
 		UpdateMemoryUsage();
 	#endif
+
+	SetFlags(RF_Transactional);
 }
 
 // Used for the FBoenReference, so it knows what skeleton to pick bones from.
@@ -357,8 +368,28 @@ void UMLDeformerModel::SetTrainingDevice(const FString& DeviceName)
 		}
 	}
 
+	void UMLDeformerModel::PostTransacted(const FTransactionObjectEvent& Event)
+	{
+		Super::PostTransacted(Event);
+		OnPostTransacted().Broadcast(Event);
+	}
+
+	void UMLDeformerModel::PreEditUndo()
+	{
+		Super::PreEditUndo();
+		OnPreEditUndo().Broadcast();
+	}
+
+	void UMLDeformerModel::PostEditUndo()
+	{
+		Super::PostEditUndo();
+		OnPostEditUndo().Broadcast();
+	}
+
 	void UMLDeformerModel::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 	{
+		Super::PostEditChangeProperty(PropertyChangedEvent);
+
 		const FProperty* Property = PropertyChangedEvent.Property;
 		if (Property == nullptr)
 		{

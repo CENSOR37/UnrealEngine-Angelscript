@@ -54,8 +54,11 @@ enum class EDaySequenceModifierMode : uint8
 	// Blend weight is always 1.0.
 	Global,
 
-	// Blend weight smoothly moves between 0.0 and 1.0 as the blend target crosses the volume boundary.
-	Volume
+	// Blend weight smoothly moves between 0.0 and 1.0 according to how far the blend target is from the volume boundary.
+	Volume,
+
+	// Blend weight smoothly moves between 0.0 and 1.0 at a fixed rate according to when the blend target last crossed the volume boundary.
+	Time
 };
 
 /** Enum specifying how the modifier resolves the user specified blend weight against the internal blend weight. */
@@ -176,6 +179,9 @@ public:
 	DAYSEQUENCE_API void SetDayNightCycle(EDayNightCycleMode NewMode);
 	DAYSEQUENCE_API EDayNightCycleMode GetDayNightCycle() const;
 
+	DAYSEQUENCE_API void SetBias(int32 NewBias);
+	DAYSEQUENCE_API int32 GetBias() const;
+	
 	DAYSEQUENCE_API void SetDayNightCycleTime(float Time);
 	DAYSEQUENCE_API float GetDayNightCycleTime() const;
 	
@@ -199,6 +205,10 @@ public:
 
 	void EmptyVolumeShapeComponents();
 	void AddVolumeShapeComponent(const FComponentReference& InShapeReference);
+
+	/*~ Begin UObject interface */
+	virtual void PostLoad() override;
+	/*~ End UObject interface */
 	
 	/*~ Begin UActorComponent interface */
 	virtual void BeginPlay() override;
@@ -251,7 +261,7 @@ protected:
 	TArray<FComponentReference> VolumeShapeComponents;
 
 	/** The actor to use for distance-based volume blend calculations */
-	UPROPERTY(Transient)
+	UPROPERTY(Transient, DuplicateTransient)
 	TWeakObjectPtr<APlayerController> WeakBlendTarget;
 
 	/** The user provided Day Sequence. */
@@ -263,14 +273,19 @@ protected:
     TObjectPtr<UDaySequence> TransientSequence;
 	
 	/** The user provided collection. This is an alternative to UserDaySequence. */
-	UPROPERTY(EditAnywhere, Category="Day Sequence", meta=(EditCondition="bUseCollection", EditConditionHides, DisplayAfter="bUseCollection"))
+	UE_DEPRECATED(5.6, "DaySequenceCollection is deprecated in favor of the array property. Please use DaySequenceCollections instead.")
+	UPROPERTY()
 	TObjectPtr<UDaySequenceCollectionAsset> DaySequenceCollection;
+	
+	/** The user provided collection. This is an alternative to UserDaySequence. */
+	UPROPERTY(EditAnywhere, Category="Day Sequence", meta=(EditCondition="bUseCollection", EditConditionHides, DisplayAfter="bUseCollection"))
+	TArray<TObjectPtr<UDaySequenceCollectionAsset>> DaySequenceCollections;
 
 	UPROPERTY(Instanced, Transient)
 	TObjectPtr<UDaySequenceModifierEasingFunction> EasingFunction;
 	
 	/** User-defined bias. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category="Day Sequence", meta=(EditCondition="!bIgnoreBias"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Setter, Getter, Category="Day Sequence", meta=(EditCondition="!bIgnoreBias"))
 	int32 Bias;
 
 	/** The time to use for the day/night cycle. */
@@ -281,8 +296,12 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Day Sequence", meta=(DisplayAfter="Mode", EditCondition="Mode==EDaySequenceModifierMode::Volume", EditConditionHides))
 	float BlendAmount;
 
+	/** Defines the amount of time (in seconds) that it takes for blend weight to move across the full range (0.0, 1.0) when Mode == EDaySequenceModifierMode::Time. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Day Sequence", meta=(DisplayAfter="Mode", EditCondition="Mode==EDaySequenceModifierMode::Time", EditConditionHides))
+	float BlendTime;
+
 	/** User specified blend weight. The final blend weight is determined by BlendPolicy. */
-	UPROPERTY(Transient, EditAnywhere, BlueprintReadWrite, Setter, Getter, Category="Day Sequence", meta=(DisplayAfter="BlendPolicy", EditCondition="BlendPolicy!=EDaySequenceModifierUserBlendPolicy::Ignored", EditConditionHides))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Setter, Getter, Category="Day Sequence", meta=(DisplayAfter="BlendPolicy", EditCondition="BlendPolicy!=EDaySequenceModifierUserBlendPolicy::Ignored", EditConditionHides))
 	float UserBlendWeight;
 
 	/** Changes the way the modifier controls the day/night cycle time when enabled. */
@@ -329,6 +348,10 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category="Day Sequence")
 	uint8 bSmoothBlending : 1;
 
+	/** If true, day sequence evaluation will be smooth regardless of blend weight. Note: Is always be very expensive! */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category="Day Sequence", meta=(EditCondition="bSmoothBlending", EditConditionHides))
+	uint8 bForceSmoothBlending : 1;
+
 private:
 	
 	/**
@@ -355,6 +378,9 @@ private:
 	 * Used to compute effective blend weight along with BlendPolicy and UserBlendWeight.
 	 */
 	float InternalBlendWeight;
+
+	/** Used by UpdateInternalBlendWeight to compute time delta between InternalBlendWeight updates. */
+	float TimedBlendingLastUpdated;
 	
 	/**
 	 * Creates and adds or marks for preserve all subsections that the modifier is responsible for.

@@ -56,6 +56,14 @@
 #define SUBSTRATE_SSS_TRANSMISSION 0
 #endif
 
+#ifndef SUBSTRATE_DIFFUSE_COLOR_BOOST
+#define SUBSTRATE_DIFFUSE_COLOR_BOOST 0
+#endif
+
+#ifndef SUBSTRATE_USE_FULLYSIMPLIFIED_MATERIAL
+#define SUBSTRATE_USE_FULLYSIMPLIFIED_MATERIAL 0
+#endif
+
 ///////////////////////////////////////////////////////////////////////////////
 // Substrate Macros for reducing permutation boiler plate
 // 
@@ -66,7 +74,8 @@
 //		FSubstrateBSDF BSDF = UnpackSubstrateBSDF(MaterialBuffer, SubstrateAddressing, SubstratePixelHeader);
 //		...
 // }
-#if SUBSTRATE_FASTPATH == 0 && SUBSTRATE_SINGLEPATH == 0
+
+#if (SUBSTRATE_FASTPATH == 0 && SUBSTRATE_SINGLEPATH == 0 && SUBSTRATE_USE_FULLYSIMPLIFIED_MATERIAL == 0 && SUBSTRATE_MATERIAL_CLOSURE_COUNT > 1)
 	#if COMPILER_FXC
 		#define Substrate_for(X,Y,Z) [loop] for(X;Y;Z)
 	#else
@@ -86,14 +95,8 @@
 // Point lobe in off-specular peak direction
 float3 SubstrateGetOffSpecularPeakReflectionDir(float3 Normal, float3 ReflectionVector, float Roughness)
 {
-	// This function is used for both regular & mobile path. For performance reason, mobile 
-	// version uses (optionally) a simplifed version.
-#if !SHADING_PATH_MOBILE || MOBILE_HIGH_QUALITY_BRDF
 	float a = Square(Roughness);
 	return lerp(Normal, ReflectionVector, (1 - a) * (sqrt(1 - a) + a));
-#else
-	return ReflectionVector;
-#endif
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -189,6 +192,11 @@ FSubstrateBSDFContext SubstrateCreateBSDFContext(FSubstratePixelHeader Substrate
 	return SubstrateCreateBSDFContext(TangentBasis, BSDF, V, L, true, SubstrateAddressing.PixelCoords);
 }
 
+FSubstrateBSDFContext SubstrateCreateBSDFContext(FSubstrateBSDF BSDF, const float3x3 TangentBasis, float3 V, float3 L)
+{
+	return SubstrateCreateBSDFContext(TangentBasis, BSDF, V, L, true, 0/*SubstrateAddressing.PixelCoords*/);
+}
+
 void FSubstrateBSDFContext::SubstrateUpdateBSDFContext(float3 NewL)
 {
 	// Update all the data related to L
@@ -248,13 +256,9 @@ float3 LuminanceWeight(in FSubstrateBSDFContext InContext, in FSubstrateBSDF InB
 	return LuminanceWeight(SatNoL, InBSDF);
 }
 
-half Substrate_D_GGX(half Roughness, half a2, half NoH)
+float Substrate_D_GGX(half Roughness, half a2, half NoH)
 {
-#if SHADING_PATH_MOBILE
-	return D_GGX_Mobile(Roughness, NoH);
-#else
 	return D_GGX(a2, NoH);
-#endif
 }
 
 half Substrate_D_GGX_Aniso(float ax, float ay, float NoH, float XoH, float YoH)
@@ -264,9 +268,7 @@ half Substrate_D_GGX_Aniso(float ax, float ay, float NoH, float XoH, float YoH)
 
 half Substrate_Vis_GGX(half Roughness, half a2, half NoV, half NoL)
 {
-#if SHADING_PATH_MOBILE && !MOBILE_HIGH_QUALITY_BRDF
-	return (Roughness * 0.25 + 0.25);
-#elif SUBSTRATE_SHADING_QUALITY > 1
+#if SUBSTRATE_SHADING_QUALITY > 1
 	return Vis_SmithJoint(a2, NoV, NoL);
 #else
 	return Vis_SmithJointApprox(a2, NoV, NoL);
@@ -279,16 +281,104 @@ half Substrate_Vis_GGX_Aniso(float ax, float ay, float NoV, float NoL, float XoV
 	return Vis_SmithJointAniso(ax, ay, NoV, NoL, XoV, XoL, YoV, YoL);
 }
 
-half3 Substrate_F_GGX(half3 F0, half3 F90, half VoH)
+float3 Substrate_F_GGX(half3 F0, half3 F90, half VoH)
 {
-// SUBSTRATE_TODO: Legacy mobile path use EnvBRDFApprox in place of Fresnel evaluation. However its cost seems higher. Need reevaluate if this is needed.
-//#if SHADING_PATH_MOBILE && !MOBILE_HIGH_QUALITY_BRDF
-//	return EnvBRDFApprox(F0, F90, Roughness, NoV);
-//#else
 	return F_Schlick(F0, F90, VoH);
-//#endif
 }
 
+// Transition from Glint to GGX (0=Glint <-> 1=GGX)
+float SubstrateTransitionGlintToGGX(float GlintValue)
+{
+#if SUBSTRATE_GLINTS_ALLOWED && SUBSTRATE_GLINTS_ENABLED
+	return saturate(saturate(GlintValue - 0.95f) / 0.05f);
+#else
+	return 1.f;
+#endif
+}
+
+float Substrate_D_Glint(FSubstrateBSDFContext BSDFContext, float SafeRoughness, float GGX_D)
+{
+	float OutD = GGX_D;
+
+	#if SUBSTRATE_GLINTS_ALLOWED && SUBSTRATE_GLINTS_ENABLED
+	BRANCH
+	if (BSDF_GETHASGLINT(BSDFContext.BSDF))
+	{
+		FBeckmannDesc Beckmann = GGXToBeckmann(SafeRoughness);
+		const float Glint_D = f_P(BSDFContext.TangentV, BSDFContext.TangentL, float3(Beckmann.Sigma.xx, Beckmann.Rho), SLAB_GLINT_VALUE(BSDFContext.BSDF), SLAB_GLINT_UV(BSDFContext.BSDF), SLAB_GLINT_UVDDX(BSDFContext.BSDF), SLAB_GLINT_UVDDY(BSDFContext.BSDF));
+
+		// Transition from Glint to GGX
+		OutD = lerp(Glint_D, GGX_D, SubstrateTransitionGlintToGGX(SLAB_GLINT_VALUE(BSDFContext.BSDF)));
+	}
+	#endif // SUBSTRATE_COMPLEXPATH
+
+	return OutD;
+}
+
+float EvaluateGlintRect(FSubstrateBSDFContext BSDFContext, float SafeRoughness, float3 MeanLightWorldDirection)
+{
+	float Out = 1.0f;
+
+	#if SUBSTRATE_GLINTS_ALLOWED && SUBSTRATE_GLINTS_ENABLED
+	BRANCH
+	if (BSDF_GETHASGLINT(BSDFContext.BSDF))
+	{
+		float3 MeanLightLocalDirection = normalize(mul(BSDFContext.TangentBasis, MeanLightWorldDirection));
+		FBeckmannDesc Beckmann = GGXToBeckmann(SafeRoughness);
+
+		// It is wrong to multiply again the GGXevaluation together with the glint function (representing Beckmann D function).
+		// But visually it works and that is an acceptable solution in the meantime we find something more correct.
+		const float GlintSpec = f_P(BSDFContext.TangentV, MeanLightLocalDirection, float3(Beckmann.Sigma.xx, Beckmann.Rho),SLAB_GLINT_VALUE(BSDFContext.BSDF), SLAB_GLINT_UV(BSDFContext.BSDF), SLAB_GLINT_UVDDX(BSDFContext.BSDF), SLAB_GLINT_UVDDY(BSDFContext.BSDF));
+
+		// Transition from Glint to GGX
+		Out = lerp(GlintSpec, 1.f, SubstrateTransitionGlintToGGX(SLAB_GLINT_VALUE(BSDFContext.BSDF)));
+
+	}
+	#endif // SUBSTRATE_COMPLEXPATH
+
+	return Out;
+}
+
+float EvaluateGlintEnv(FSubstrateBSDFContext BSDFContext, float SafeRoughness, inout float3 OutSpecularDirection)
+{
+	float Out = 1.0f;
+
+#if SUBSTRATE_GLINTS_ALLOWED && SUBSTRATE_GLINTS_ENABLED
+	BRANCH
+	if (BSDF_GETHASGLINT(BSDFContext.BSDF))
+	{
+		FBeckmannDesc Beckmann = GGXToBeckmann(SafeRoughness);
+		const float TransitionGlintToGGX = SubstrateTransitionGlintToGGX(SLAB_GLINT_VALUE(BSDFContext.BSDF));
+		float3 MeanLightLocalDirection = normalize(mul(BSDFContext.TangentBasis, OutSpecularDirection));
+
+		// Importance sampling
+		#if SUBSTRATE_GLINTS_IS
+		{
+			const float3 Random = float3(BlueNoiseVec2(BSDFContext.PixelCoord, View.StateFrameIndex), BlueNoiseScalar(BSDFContext.PixelCoord, View.StateFrameIndex));
+					
+			// Sample and refect view according the sampled m
+			const float3 m_local = Sample_P(Random, BSDFContext.TangentV, float3(Beckmann.Sigma, Beckmann.Rho), \
+							SLAB_GLINT_VALUE(BSDFContext.BSDF), SLAB_GLINT_UV(BSDFContext.BSDF), SLAB_GLINT_UVDDX(BSDFContext.BSDF), SLAB_GLINT_UVDDY(BSDFContext.BSDF));
+			MeanLightLocalDirection =  normalize(2 * dot(BSDFContext.TangentV, m_local) * m_local - BSDFContext.TangentV);
+			const float MeanLightWorldDirection = mul(transpose(BSDFContext.TangentBasis), MeanLightLocalDirection);
+			OutSpecularDirection = normalize(lerp(OutSpecularDirection, MeanLightWorldDirection, TransitionGlintToGGX));
+		}
+		#endif
+
+		// It is wrong to multiply again the split env lighting (for split-sum approxiation) together with the glint function (representing Beckmann D function).
+		// But visually it works and that is an acceptable solution in the meantime we find something more correct.
+		float GlintD = f_P(BSDFContext.TangentV, MeanLightLocalDirection, float3(Beckmann.Sigma, Beckmann.Rho), 
+							SLAB_GLINT_VALUE(BSDFContext.BSDF), SLAB_GLINT_UV(BSDFContext.BSDF), SLAB_GLINT_UVDDX(BSDFContext.BSDF), SLAB_GLINT_UVDDY(BSDFContext.BSDF));
+		
+		// We need a way to lerp to the glint direction with a roughness of 0. 
+		// SUBSTRATE_TODO recover glint direction.
+		Out = lerp(saturate(GlintD), 1.f, TransitionGlintToGGX);
+		// We keep the same SpecularSafeRoughness for single glint environment sampling to match the roughness of the surface overall, especially when the glints becomes infinitely small and thus invisible.
+	}
+#endif // SUBSTRATE_GLINTS_ALLOWED && SUBSTRATE_GLINTS_ENABLED
+
+	return Out;
+}
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 // BSDF evaluation (punctual/area)
 
@@ -329,6 +419,32 @@ struct FSubstrateEvaluateResult
 #define INTEGRATION_AREA_LIGHT_CAPSULE	1
 #define INTEGRATION_AREA_LIGHT_RECT		2
 
+void SubstrateSetupBSDFContext(inout FSubstrateBSDFContext BSDFContext, in bool bHasAnisotropy, inout float NoV, inout float VoH, inout float NoH, in float3 AreaLightL, in float SphereSinAlpha)
+{
+#if SUBSTRATE_COMPLEXPATH
+	BRANCH
+	if (bHasAnisotropy)
+	{
+		Init(BSDFContext.Context, BSDFContext.N, BSDFContext.X, BSDFContext.Y, BSDFContext.V, AreaLightL);
+
+		NoV = BSDFContext.Context.NoV;
+		VoH = BSDFContext.Context.VoH;
+		NoH = BSDFContext.Context.NoH;
+	}
+	else
+#endif
+	{
+		Init(BSDFContext.Context, BSDFContext.N, BSDFContext.V, AreaLightL);
+
+		NoV = BSDFContext.Context.NoV;
+		VoH = BSDFContext.Context.VoH;
+		NoH = BSDFContext.Context.NoH;
+
+		SphereMaxNoH(BSDFContext.Context, SphereSinAlpha, true);
+	}
+	BSDFContext.Context.NoV = saturate(max(abs(BSDFContext.Context.NoV), SUBSTRATE_EPSILON));
+}
+
 FSubstrateEvaluateResult SubstrateEvaluateBSDFCommon(FSubstrateBSDFContext BSDFContext, FShadowTerms ShadowTerms, FAreaLightIntegrateContext AreaLightContext, FSubstrateIntegrationSettings Settings, int IntegrationType)
 {
 	FSubstrateEvaluateResult Sample = (FSubstrateEvaluateResult)0;
@@ -358,31 +474,35 @@ FSubstrateEvaluateResult SubstrateEvaluateBSDFCommon(FSubstrateBSDFContext BSDFC
 				EnvBRDFApproxFullyRough(DiffuseColor, F0, F90);
 			}
 
+		#if SUBSTRATE_DIFFUSE_COLOR_BOOST
+			DiffuseColor = ApplyDiffuseColorBoost(DiffuseColor, LumenHardwareRayTracingUniformBuffer.DiffuseColorBoost);
+		#endif
+
+
+		#if SUBSTRATE_FASTPATH==0 && CLEAR_COAT_BOTTOM_NORMAL
+			float  bUseBottomNormal = false;
+			float3 TopNormal = BSDFContext.N;
+			BRANCH
+			if (BSDF_GETHASHAZINESS(BSDFContext.BSDF))
+			{
+				FHaziness Haziness = UnpackHaziness(SLAB_HAZINESS(BSDFContext.BSDF));
+				const bool  bHazeAsSimpleClearCoat = Haziness.bSimpleClearCoat;
+				BRANCH
+				if (bHazeAsSimpleClearCoat && Haziness.HasBottomNormal())
+				{
+					float3 BottomNormal = SubstrateGetSimpleCoatBottomNormal(Haziness.BottomNormalOct, BSDFContext.N);
+					bUseBottomNormal = true;
+
+					BSDFContext.N = BottomNormal;
+					BSDFContext.TangentBasis[2] = BottomNormal;
+				}
+			}
+		#endif
+
 			float Alpha2Spec = Pow4(SafeRoughness);
 
 			float NoV, VoH, NoH;
-		#if SUBSTRATE_COMPLEXPATH
-			BRANCH
-			if (bHasAnisotropy)
-			{
-				Init(BSDFContext.Context, BSDFContext.N, BSDFContext.X, BSDFContext.Y, BSDFContext.V, AreaLightContext.L);
-
-				NoV = BSDFContext.Context.NoV;
-				VoH = BSDFContext.Context.VoH;
-				NoH = BSDFContext.Context.NoH;
-			}
-			else
-		#endif
-			{
-				Init(BSDFContext.Context, BSDFContext.N, BSDFContext.V, AreaLightContext.L);
-
-				NoV = BSDFContext.Context.NoV;
-				VoH = BSDFContext.Context.VoH;
-				NoH = BSDFContext.Context.NoH;
-
-				SphereMaxNoH(BSDFContext.Context, AreaLightContext.AreaLight.SphereSinAlpha, true);
-			}
-			BSDFContext.Context.NoV = saturate(max(abs(BSDFContext.Context.NoV), SUBSTRATE_EPSILON));
+			SubstrateSetupBSDFContext(BSDFContext, bHasAnisotropy, NoV, VoH, NoH, AreaLightContext.L, AreaLightContext.AreaLight.SphereSinAlpha);
 
 			////
 			//// Evaluate the diffuse component.
@@ -425,31 +545,6 @@ FSubstrateEvaluateResult SubstrateEvaluateBSDFCommon(FSubstrateBSDFContext BSDFC
 					DirectionalAlbedo_SpecularTransmission = ComputeEnergyPreservation(EnergyTerms);
 					MSScale = ComputeEnergyConservation(EnergyTerms);
 				}
-
-				#if MATERIAL_ROUGHDIFFUSE && SUBSTRATE_SHADING_QUALITY <= 1
-				// We remove the Chan model baked transmittance specular directional albedo assuming F=0.04.
-				// Then we apply the transmittance according to the current surface setup.
-				// To make this a safe operation:
-				//	- We clamp SpecularTChan to a threshold to avoid div by 0 when the material is a metal. 
-				//	- When the material tends to be metal, DirectionalAlbedo_SpecularTransmission will naturally tend to be 0
-				// Bypass this correction when SUBSTRATE_SHADING_QUALITY > 1 (i.e., med/low quality), for trading accuracy for speed
-				// We also do not apply that correction when rendering SIMPLE_VOLUME slabs:
-				//	- In this case there is no specular transmission baked in the participating media scattering model we use for coating layer.
-				//	- And specular throughput needs to be applied on the surface transmittance too to be energy conservative.
-				if (Settings.bRoughDiffuseEnabled && BSDF_GETSSSTYPE(BSDFContext.BSDF) != SSS_TYPE_SIMPLEVOLUME)
-				{
-					const float ChanF0 = 0.04;
-					FBxDFEnergyTerms EnergyTerms = ComputeGGXSpecEnergyTerms(SafeRoughness, BSDFContext.Context.NoV, ChanF0, 1.0f);
-					const float SpecularTransmitionChanF0ToMaterialF0 = DirectionalAlbedo_SpecularTransmission / max(SUBSTRATE_EPSILON, ComputeEnergyPreservation(EnergyTerms));
-					DirectionalAlbedo_SpecularTransmission = SpecularTransmitionChanF0ToMaterialF0;
-				}
-				#endif
-
-				// Apply energy conservation on the diffuse component
-				// If the specular layer is anisotropic, the energy term is computed onto the 'main' roughness [Kulla 2019]
-				//
-				Sample.DiffusePathValue *= DirectionalAlbedo_SpecularTransmission;
-				Sample.IntegratedDiffuseValue *= DirectionalAlbedo_SpecularTransmission;
 			
 				float D = 0;
 				float Vis = 0;
@@ -465,20 +560,14 @@ FSubstrateEvaluateResult SubstrateEvaluateBSDFCommon(FSubstrateBSDFContext BSDFC
 						float2 AlphaXY = 0;
 						GetAnisotropicRoughness(Alpha, SLAB_ANISOTROPY(BSDFContext.BSDF), AlphaXY.x, AlphaXY.y);
 				
-					#if SUBSTRATE_COMPLEXSPECIALPATH && SUBSTRATE_GLINTS_ALLOWED && SUBSTRATE_GLINTS_ENABLED
-						// Glint shading only in the complex path
-						BRANCH
-						if (BSDF_GETHASGLINT(BSDFContext.BSDF))
-						{
-							const float2 GGXRoughnessXY = float2(sqrtFast(AlphaXY.x), sqrtFast(AlphaXY.y));
-							FBeckmannDesc Beckmann = GGXToBeckmann(GGXRoughnessXY);
-							D = f_P(BSDFContext.TangentV, BSDFContext.TangentL, float3(Beckmann.Sigma, Beckmann.Rho),
-								SLAB_GLINT_VALUE(BSDFContext.BSDF), SLAB_GLINT_UV(BSDFContext.BSDF), SLAB_GLINT_UVDDX(BSDFContext.BSDF), SLAB_GLINT_UVDDY(BSDFContext.BSDF));
-						}
-						else
-					#endif
+						// GGX lobe
 						{
 							D = Substrate_D_GGX_Aniso(AlphaXY.x, AlphaXY.y, BSDFContext.Context.NoH, BSDFContext.Context.XoH, BSDFContext.Context.YoH);
+						}
+
+						// Glint shading only in the complex path
+						{
+							D = Substrate_D_Glint(BSDFContext, SafeRoughness, D);
 						}
 
 						Vis = Substrate_Vis_GGX_Aniso(AlphaXY.x, AlphaXY.y, BSDFContext.Context.NoV, BSDFContext.SatNoL, BSDFContext.Context.XoV, BSDFContext.Context.XoL, BSDFContext.Context.YoV, BSDFContext.Context.YoL);
@@ -495,22 +584,16 @@ FSubstrateEvaluateResult SubstrateEvaluateBSDFCommon(FSubstrateBSDFContext BSDFC
 						// In this case, we set D to 1 and Vis will contain the area light / GGX integration
 						{
 							float3 MeanLightWorldDirection = 0.0f;
-							RectLightSpec = RectGGXApproxLTC(SafeRoughness, F0, F90, BSDFContext.N, BSDFContext.V, AreaLightContext.AreaLight.Rect, AreaLightContext.AreaLight.Texture, MeanLightWorldDirection);
-							
-							// Now combine the rectangular area light with Glints.
-						#if SUBSTRATE_COMPLEXSPECIALPATH && SUBSTRATE_GLINTS_ALLOWED && SUBSTRATE_GLINTS_ENABLED
-							BRANCH
-							if (BSDF_GETHASGLINT(BSDFContext.BSDF))
-							{
-								float3 MeanLightLocalDirection = normalize(mul(BSDFContext.TangentBasis, MeanLightWorldDirection));
-								FBeckmannDesc Beckmann = GGXToBeckmann(SafeRoughness);
 
-								// It is wrong to multiply again the GGXevaluation together with the glint function (representing Beckmann D function).
-								// But visually it works and that is an acceptable solution in the meantime we find something more correct.
-								RectLightSpec *= f_P(BSDFContext.TangentV, MeanLightLocalDirection, float3(Beckmann.Sigma.xx, Beckmann.Rho), 
-									SLAB_GLINT_VALUE(BSDFContext.BSDF), SLAB_GLINT_UV(BSDFContext.BSDF), SLAB_GLINT_UVDDX(BSDFContext.BSDF), SLAB_GLINT_UVDDY(BSDFContext.BSDF));
+							// GGX lobe
+							{
+								RectLightSpec = RectGGXApproxLTC(SafeRoughness, F0, F90, BSDFContext.N, BSDFContext.V, AreaLightContext.AreaLight.Rect, AreaLightContext.AreaLight.Texture, MeanLightWorldDirection);
 							}
-						#endif // SUBSTRATE_COMPLEXPATH
+							
+							// Glint shading only in the complex path
+							{
+								RectLightSpec *= EvaluateGlintRect(BSDFContext, SafeRoughness, MeanLightWorldDirection);
+							}
 
 							const float H_PDF = VisibleGGXPDF(BSDFContext.TangentV, BSDFContext.TangentH, Alpha2Spec);
 							PDF = RayPDFToReflectionRayPDF(BSDFContext.Context.VoH, H_PDF);
@@ -524,36 +607,33 @@ FSubstrateEvaluateResult SubstrateEvaluateBSDFCommon(FSubstrateBSDFContext BSDFC
 						{
 							if(IntegrationType == INTEGRATION_PUNCTUAL_LIGHT)
 							{
-							#if SUBSTRATE_COMPLEXSPECIALPATH && SUBSTRATE_GLINTS_ALLOWED && SUBSTRATE_GLINTS_ENABLED
-								BRANCH
-								if (BSDF_GETHASGLINT(BSDFContext.BSDF))
-								{
-									FBeckmannDesc Beckmann = GGXToBeckmann(SafeRoughness);
-									D = f_P(BSDFContext.TangentV, BSDFContext.TangentL, float3(Beckmann.Sigma.xx, Beckmann.Rho),
-										SLAB_GLINT_VALUE(BSDFContext.BSDF), SLAB_GLINT_UV(BSDFContext.BSDF), SLAB_GLINT_UVDDX(BSDFContext.BSDF), SLAB_GLINT_UVDDY(BSDFContext.BSDF));
-								}
-								else
-							#endif // SUBSTRATE_COMPLEXPATH
+								// GGX lobe
 								{
 									D = Substrate_D_GGX(SafeRoughness, Alpha2Spec, BSDFContext.Context.NoH);
+								}
+
+								// Glint shading only in the complex path
+								{
+									D = Substrate_D_Glint(BSDFContext, SafeRoughness, D);
 								}
 							}
 							else
 							{
-								const float Energy = EnergyNormalization(Alpha2Spec, BSDFContext.Context.VoH, AreaLightContext.AreaLight);
 							
-							#if SUBSTRATE_COMPLEXSPECIALPATH && SUBSTRATE_GLINTS_ALLOWED && SUBSTRATE_GLINTS_ENABLED
-								BRANCH
-								if (BSDF_GETHASGLINT(BSDFContext.BSDF))
+								// GGX lobe
 								{
-									FBeckmannDesc Beckmann = GGXToBeckmann(SafeRoughness);
-									D = Energy * f_P(BSDFContext.TangentV, BSDFContext.TangentL, float3(Beckmann.Sigma.xx, Beckmann.Rho),
-										SLAB_GLINT_VALUE(BSDFContext.BSDF), SLAB_GLINT_UV(BSDFContext.BSDF), SLAB_GLINT_UVDDX(BSDFContext.BSDF), SLAB_GLINT_UVDDY(BSDFContext.BSDF));
+									D = Substrate_D_GGX(SafeRoughness, Alpha2Spec, BSDFContext.Context.NoH);
 								}
-								else
-							#endif // SUBSTRATE_COMPLEXPATH
+
+								// Glint shading only in the complex path
 								{
-									D = Energy * Substrate_D_GGX(SafeRoughness, Alpha2Spec, BSDFContext.Context.NoH);
+									D = Substrate_D_Glint(BSDFContext, SafeRoughness, D);
+								}
+
+								// Area light energy compensation
+								{
+									const float Energy = EnergyNormalization(Alpha2Spec, BSDFContext.Context.VoH, AreaLightContext.AreaLight);
+									D *= Energy;
 								}
 							}
 
@@ -579,6 +659,16 @@ FSubstrateEvaluateResult SubstrateEvaluateBSDFCommon(FSubstrateBSDFContext BSDFC
 				Sample.IntegratedSpecularValue = Sample.SpecularPathValue;
 			}
 
+		#if SUBSTRATE_FASTPATH==0 && CLEAR_COAT_BOTTOM_NORMAL
+			if (bUseBottomNormal)
+			{
+				SubstrateSetupBSDFContext(BSDFContext, bHasAnisotropy, NoV, VoH, NoH, AreaLightContext.L, AreaLightContext.AreaLight.SphereSinAlpha);
+
+				BSDFContext.N = TopNormal;
+				BSDFContext.TangentBasis[2] = TopNormal;
+			}
+		#endif
+
 			// Secondary highlight
 			float HazePDF = 0;
 			#if SUBSTRATE_FASTPATH==0
@@ -603,6 +693,7 @@ FSubstrateEvaluateResult SubstrateEvaluateBSDFCommon(FSubstrateBSDFContext BSDFC
 
 				FBxDFEnergyTerms EnergyTerms = ComputeGGXSpecEnergyTerms(HazeSafeRoughness, BSDFContext.Context.NoV, HazeF0, HazeF90);
 				FBxDFEnergyType HazeMSScale = ComputeEnergyConservation(EnergyTerms);
+				DirectionalAlbedo_SpecularTransmission = lerp(DirectionalAlbedo_SpecularTransmission, ComputeEnergyPreservation(EnergyTerms), HazeWeight);
 
 				float HazeD = 0;
 				float HazeVis = 0;
@@ -698,8 +789,36 @@ FSubstrateEvaluateResult SubstrateEvaluateBSDFCommon(FSubstrateBSDFContext BSDFC
 			}
 			#endif
 
+			// Specular to Diffuse energy preservation
+			{
+				#if MATERIAL_ROUGHDIFFUSE && SUBSTRATE_SHADING_QUALITY <= 1	
+				// We remove the Chan model baked transmittance specular directional albedo assuming F=0.04.
+				// Then we apply the transmittance according to the current surface setup.
+				// To make this a safe operation:
+				//	- We clamp SpecularTChan to a threshold to avoid div by 0 when the material is a metal. 
+				//	- When the material tends to be metal, DirectionalAlbedo_SpecularTransmission will naturally tend to be 0
+				// Bypass this correction when SUBSTRATE_SHADING_QUALITY > 1 (i.e., med/low quality), for trading accuracy for speed
+				// We also do not apply that correction when rendering SIMPLE_VOLUME slabs:
+				//	- In this case there is no specular transmission baked in the participating media scattering model we use for coating layer.
+				//	- And specular throughput needs to be applied on the surface transmittance too to be energy conservative.
+				if (Settings.bRoughDiffuseEnabled && BSDF_GETSSSTYPE(BSDFContext.BSDF) != SSS_TYPE_SIMPLEVOLUME)
+				{
+					const float ChanF0 = 0.04;
+					FBxDFEnergyTermsA EnergyTerms = ComputeGGXSpecEnergyTermsA(SafeRoughness, BSDFContext.Context.NoV, ChanF0, 1.0f);
+					const float SpecularTransmitionChanF0ToMaterialF0 = DirectionalAlbedo_SpecularTransmission / max(SUBSTRATE_EPSILON, ComputeEnergyPreservation(EnergyTerms));
+					DirectionalAlbedo_SpecularTransmission = SpecularTransmitionChanF0ToMaterialF0;
+				}
+				#endif
+
+				// Apply energy conservation on the diffuse component
+				// If the specular layer is anisotropic, the energy term is computed onto the 'main' roughness [Kulla 2019]
+				//
+				Sample.DiffusePathValue *= DirectionalAlbedo_SpecularTransmission;
+				Sample.IntegratedDiffuseValue *= DirectionalAlbedo_SpecularTransmission;
+			}
+
 			// Lighting LUT
-			#if SUBSTRATE_FASTPATH==0 && SUBSTRATE_COMPLEXSPECIALPATH && SUBSTRATE_SPECPROFILE_ENABLED
+			#if SUBSTRATE_FASTPATH==0 && SUBSTRATE_SPECPROFILE_ENABLED
 			BRANCH
 			if (BSDF_GETHASSPECPROFILE(BSDFContext.BSDF))
 			{
@@ -739,19 +858,19 @@ FSubstrateEvaluateResult SubstrateEvaluateBSDFCommon(FSubstrateBSDFContext BSDFC
 			////
 
 			#if SUBSTRATE_FASTPATH==0
-			if (BSDF_GETSSSTYPE(BSDFContext.BSDF) == SSS_TYPE_WRAP)
+			if (BSDF_GETSSSTYPE(BSDFContext.BSDF) == SSS_TYPE_WRAP || BSDF_GETSSSTYPE(BSDFContext.BSDF) == SSS_TYPE_TWO_SIDED_WRAP)
 			{
 				// The wrap lighting is a non-physically based shading which intends to match legacy behavior.
 				// For doing so the look MFP & phase function anisotropy are respectively reinterpreted as 'SubSurfaceColor' and 'Opacity', per legacy shading model
-				const bool bIsThin = BSDF_GETISTHIN(BSDFContext.BSDF);
+				const bool bTwoSided = BSDF_GETSSSTYPE(BSDFContext.BSDF) == SSS_TYPE_TWO_SIDED_WRAP;
 				const float TransmittanceNoL = 1.0f;
-				const float3 SlabDiffuseColor = bIsThin ? DiffuseColor : float3(1, 1, 1);
+				const float3 SlabDiffuseColor = bTwoSided ? DiffuseColor : float3(1, 1, 1);
 				const FParticipatingMedia PM = SubstrateSlabCreateParticipatingMedia(SlabDiffuseColor, SLAB_SSSMFP(BSDFContext.BSDF));
 				const float3 SubSurfaceColor = IsotropicMediumSlabTransmittance(PM, SUBSTRATE_SIMPLEVOLUME_THICKNESS_M, TransmittanceNoL);
 				const float Opacity = 1.f - abs(SLAB_SSSPHASEANISOTROPY(BSDFContext.BSDF));
 
 				float3 TransmissionThroughput = 0;
-				if (bIsThin)
+				if (bTwoSided)
 				{
 					// Legacy Foliage
 					
@@ -805,7 +924,7 @@ FSubstrateEvaluateResult SubstrateEvaluateBSDFCommon(FSubstrateBSDFContext BSDFC
 			#if SUBSTRATE_FASTPATH==0
 			const bool bIsSubsurfaceDiffusionProfile = BSDF_GETSSSTYPE(BSDFContext.BSDF) == SSS_TYPE_DIFFUSION_PROFILE;
 			const bool bIsSubsurfaceDiffusionMFP = BSDF_GETSSSTYPE(BSDFContext.BSDF) == SSS_TYPE_DIFFUSION;
-			Sample.bPostProcessSubsurface = bIsSubsurfaceDiffusionProfile || bIsSubsurfaceDiffusionMFP;
+			Sample.bPostProcessSubsurface = (bIsSubsurfaceDiffusionProfile || bIsSubsurfaceDiffusionMFP) && SUBSTRATE_SSS_MATERIAL_OVERRIDE;
 			#if SUBSTRATE_SSS_TRANSMISSION
 			if (bIsSubsurfaceDiffusionProfile || bIsSubsurfaceDiffusionMFP)
 			{
@@ -879,22 +998,7 @@ FSubstrateEvaluateResult SubstrateEvaluateBSDFCommon(FSubstrateBSDFContext BSDFC
 
 				const float3 SlabDirectionalAlbedo = PhaseFunction * IsotropicMediumSlabPunctualDirectionalAlbedo(PM, BSDFContext.Context.NoV, BSDFContext.Context.NoL);
 
-			#if 1
-				// For transmittance, we must account the fact that the view ray is going to be refracted at the interface of the slab.
-				// Otherwise, at tangent view direction, the path length traveled within the medium will tend towards infinity. That result in too dark edges and is unrealistic.
-				// To simplifiy things, we refract the view ray as if it was coming from a air interface into a medium of IOR deducted from F0.
-				// If we do this computation once for each slab, it is equivalent to have each layered slab having the same IOR with a single view vector refraction at the top interface.
-				// This is an aproximation we accept for the sake of performance today. 
-				// RefractedTransmittanceNoV is used to build ThroughputV that will be used when processing the substrate tree to get correct throughput to layers below.
-				// Ideas for later (requires an update of the substrate tree evaluation)
-				//  1- we could compute IOR for each layers (gather IOR for each slab horizontally integrated) and refract V according to the from/to IOR a the interface.
-				//  2- we could have V from a layer propagated to the next layer in order to have better specular match. 
-				//  3- we could also store extra data in the closure in order to be able to account for that effect for the Lighting vector too.
-				float3 RefractedV = refract(BSDFContext.V, -BSDFContext.N, 1.0 / DielectricF0ToIor(F0.y));
-				const float RefractedTransmittanceNoV = dot(RefractedV, BSDFContext.N);
-			#else
-				const float RefractedTransmittanceNoV = BSDFContext.Context.NoV;
-			#endif
+				const float RefractedTransmittanceNoV = SubstrateComputeTransmittanceNoV(F0, BSDFContext.V, BSDFContext.N, BSDFContext.Context.NoV);
 
 				// Shading point <-> View throughput
 				const float3 SlabTransmittanceV = IsotropicMediumSlabTransmittance(PM, SUBSTRATE_SIMPLEVOLUME_THICKNESS_M, RefractedTransmittanceNoV);
@@ -964,7 +1068,7 @@ FSubstrateEvaluateResult SubstrateEvaluateBSDFCommon(FSubstrateBSDFContext BSDFC
 				#else
 				// Charlie cloth modle for D and Ashikhmin for visibility (more efficient than Charlie).
 				{
-					// ComputeEnergyConservation(EnergyTerms) is not taken into account because we do not white white fuzz to reflect all incoming energy
+					// ComputeEnergyConservation(EnergyTerms) is not taken into account because we do not want white fuzz to reflect all incoming energy
 					// The fuzz should have some transmission to the lower lobes. In order to pass a furnace test, a combination of white diffuse+white fuzz is required
 					EnergyTerms = ComputeClothEnergyTermsA(FuzzRoughness, BSDFContext.Context.NoV);
 
@@ -1090,7 +1194,7 @@ FSubstrateEvaluateResult SubstrateEvaluateBSDFCommon(FSubstrateBSDFContext BSDFC
 
 			Sample.DiffuseColor		= DiffuseColor;
 			Sample.DiffusePDF		= BSDFContext.SatNoL / PI;
-			Sample.bPostProcessSubsurface = BSDF_GETSSSTYPE(BSDFContext.BSDF) == SSS_TYPE_DIFFUSION || BSDF_GETSSSTYPE(BSDFContext.BSDF) == SSS_TYPE_DIFFUSION_PROFILE;
+			Sample.bPostProcessSubsurface = (BSDF_GETSSSTYPE(BSDFContext.BSDF) == SSS_TYPE_DIFFUSION || BSDF_GETSSSTYPE(BSDFContext.BSDF) == SSS_TYPE_DIFFUSION_PROFILE) && SUBSTRATE_SSS_MATERIAL_OVERRIDE;
 
 			//
 			// Apply energy conservation on the diffuse component
@@ -1284,23 +1388,19 @@ FSubstrateImportanceSampleResult SubstrateImportanceSampleBSDF(FSubstrateBSDFCon
 			// Sample Specular lobe
 			if (Out.Term == SHADING_TERM_SPECULAR)
 			{
-				float2 Alpha = 0;
+				float2 Alpha = Pow2(SpecularRoughness);
 				if (bHasAnisotropy)
 				{
-					GetAnisotropicRoughness(SpecularRoughness, SLAB_ANISOTROPY(BSDFContext.BSDF), Alpha.x, Alpha.y);
+					GetAnisotropicRoughness(Alpha.x, SLAB_ANISOTROPY(BSDFContext.BSDF), Alpha.x, Alpha.y);
 				}
-				else
-				{
-					Alpha = Pow2(SpecularRoughness);
-				}
-				float4 TangentH = ImportanceSampleVisibleGGX(E, Alpha, BSDFContext.TangentV);
 
-				const float HPDF = TangentH.w;
-				const float3 H = mul(TangentH.xyz, BSDFContext.TangentBasis);
-				const float VoH = saturate(dot(BSDFContext.V, H));
-
-				Out.L   = 2 * dot(BSDFContext.V, H) * H - BSDFContext.V;
-				Out.PDF = RayPDFToReflectionRayPDF(VoH, HPDF);
+				float4 GGXSample	= ImportanceSampleVisibleGGX(E, Alpha, BSDFContext.TangentV);
+				const float HPDF	= GGXSample.w;
+				const float3 H		= mul(GGXSample.xyz, BSDFContext.TangentBasis);
+				const float VoH		= saturate(dot(BSDFContext.V, H));
+	
+				Out.L				= 2 * dot(BSDFContext.V, H) * H - BSDFContext.V;
+				Out.PDF				= RayPDFToReflectionRayPDF(VoH, HPDF);
 			}
 
 			// Evaluate lobes
@@ -1489,15 +1589,14 @@ FSubstrateEnvLightResult SubstrateEvaluateForEnvLight(FSubstrateBSDFContext BSDF
 				FBxDFEnergyTermsRGB DiffuseEnergyTerms  = ComputeDiffuseEnergyTermsRGB(SafeRoughness, BSDFContext.Context.NoV);
 				EvalEnvBRDF								= SpecularEnergyTerms.E;
 				DirectionalAlbedo_SpecularTransmission	= ComputeEnergyPreservation(SpecularEnergyTerms);
-				SubstrateEnvLightResult.DiffuseWeight	= DiffuseColor * DiffuseEnergyTerms.E * DirectionalAlbedo_SpecularTransmission;
+				SubstrateEnvLightResult.DiffuseWeight	= DiffuseColor * DiffuseEnergyTerms.E;
 				SubstrateEnvLightResult.DiffuseColor	= DiffuseColor;
 			}
 
 			#if SUBSTRATE_FASTPATH==0
 			const bool bIsSubsurfaceDiffusionProfile = BSDF_GETSSSTYPE(BSDFContext.BSDF) == SSS_TYPE_DIFFUSION_PROFILE;
 			const bool bIsSubsurfaceDiffusionMFP = BSDF_GETSSSTYPE(BSDFContext.BSDF) == SSS_TYPE_DIFFUSION;
-			const bool bIsThin = BSDF_GETISTHIN(BSDFContext.BSDF);
-			SubstrateEnvLightResult.bPostProcessSubsurface = bIsSubsurfaceDiffusionProfile || bIsSubsurfaceDiffusionMFP;
+			SubstrateEnvLightResult.bPostProcessSubsurface = (bIsSubsurfaceDiffusionProfile || bIsSubsurfaceDiffusionMFP) && SUBSTRATE_SSS_MATERIAL_OVERRIDE;
 
 			BRANCH
 			if (BSDF_GETSSSTYPE(BSDFContext.BSDF) == SSS_TYPE_SIMPLEVOLUME)
@@ -1505,7 +1604,7 @@ FSubstrateEnvLightResult SubstrateEvaluateForEnvLight(FSubstrateBSDFContext BSDF
 				FParticipatingMedia PM = SubstrateSlabCreateParticipatingMedia(DiffuseColor, SLAB_SSSMFP(BSDFContext.BSDF));
 				const float DiffuseToVolumeBlend = SubstrateSlabDiffuseToVolumeBlend(PM);
 
-				float3 SlabDirectionalAlbedo = IsotropicMediumSlabEnvDirectionalAlbedo(PM, BSDFContext.Context.NoV);
+				float3 SlabDirectionalAlbedo = IsotropicMediumSlabEnvDirectionalAlbedo(PM, BSDFContext.Context.NoV, BSDFContext.PixelCoord);
 
 			#if 1
 				// Because the default EnvBRDF does not account for multiple scattering, we rescale the participating media response according to EnvBRDF.
@@ -1519,9 +1618,6 @@ FSubstrateEnvLightResult SubstrateEvaluateForEnvLight(FSubstrateBSDFContext BSDF
 					SlabDirectionalAlbedo *= MaxDiffuseWeight / MaxSlabDirectionalAlbedo;
 				}
 			#endif
-
-				// The diffuse is attenuated by the GGX interface SpecularTransmission.
-				SlabDirectionalAlbedo *= DirectionalAlbedo_SpecularTransmission;
 
 				SubstrateEnvLightResult.DiffuseWeight = lerp(SubstrateEnvLightResult.DiffuseWeight, SlabDirectionalAlbedo, DiffuseToVolumeBlend);
 				// We keep the same normal
@@ -1552,47 +1648,21 @@ FSubstrateEnvLightResult SubstrateEvaluateForEnvLight(FSubstrateBSDFContext BSDF
 				SubstrateEnvLightResult.SpecularSafeRoughness = SafeRoughness;
 				SubstrateEnvLightResult.SpecularColor = F0;
 
-				// SUBSTRATE_TODO environment light importance sampling
-				// Glints
-			#if SUBSTRATE_COMPLEXSPECIALPATH && SUBSTRATE_GLINTS_ALLOWED && SUBSTRATE_GLINTS_ENABLED
-				BRANCH
-				if (BSDF_GETHASGLINT(BSDFContext.BSDF))
+				// Glint shading
+			#if SUBSTRATE_GLINTS_ALLOWED && SUBSTRATE_GLINTS_ENABLED
 				{
-					FBeckmannDesc Beckmann = GGXToBeckmann(SafeRoughness);
-
-					float3 MeanLightLocalDirection = normalize(mul(BSDFContext.TangentBasis, SubstrateEnvLightResult.SpecularDirection));
-					#if SUBSTRATE_GLINTS_IS
-					{
-						const float3 Random = float3(BlueNoiseVec2(BSDFContext.PixelCoord, View.StateFrameIndex), BlueNoiseScalar(BSDFContext.PixelCoord, View.StateFrameIndex));
-					
-						// Sample and refect view according the sampled m
-						const float3 m_local = Sample_P(Random, BSDFContext.TangentV, float3(Beckmann.Sigma, Beckmann.Rho), \
-										SLAB_GLINT_VALUE(BSDFContext.BSDF), SLAB_GLINT_UV(BSDFContext.BSDF), SLAB_GLINT_UVDDX(BSDFContext.BSDF), SLAB_GLINT_UVDDY(BSDFContext.BSDF));
-						MeanLightLocalDirection =  normalize(2 * dot(BSDFContext.TangentV, m_local) * m_local - BSDFContext.TangentV);	
-						SubstrateEnvLightResult.SpecularDirection = normalize(mul(transpose(BSDFContext.TangentBasis), MeanLightLocalDirection));
-					}
-					#endif
-
-					// It is wrong to multiply again the split env lighting (for split-sum approxiation) together with the glint function (representing Beckmann D function).
-					// But visually it works and that is an acceptable solution in the meantime we find something more correct.
-					float GlintD = f_P(BSDFContext.TangentV, MeanLightLocalDirection, float3(Beckmann.Sigma, Beckmann.Rho), 
-										SLAB_GLINT_VALUE(BSDFContext.BSDF), SLAB_GLINT_UV(BSDFContext.BSDF), SLAB_GLINT_UVDDX(BSDFContext.BSDF), SLAB_GLINT_UVDDY(BSDFContext.BSDF));
-		
-					// We need a way to lerp to the glint direction with a roughness of 0. 
-					// SUBSTRATE_TODO recover glint direction.
-					SubstrateEnvLightResult.SpecularWeight *= saturate(GlintD);
-					// We keep the same SpecularSafeRoughness for single glint environment sampling to match the roughness of the surface overall, especially when the glints becomes infinitely small and thus invisible.
+					SubstrateEnvLightResult.SpecularWeight *= EvaluateGlintEnv(BSDFContext, SubstrateEnvLightResult.SpecularSafeRoughness, SubstrateEnvLightResult.SpecularDirection);
 				}
-			#endif // SUBSTRATE_COMPLEXSPECIALPATH && SUBSTRATE_GLINTS_ALLOWED && SUBSTRATE_GLINTS_ENABLED
+			#endif
 
-			#if SUBSTRATE_COMPLEXSPECIALPATH && SUBSTRATE_SPECPROFILE_ENABLED
 				// Specular profile
+			#if SUBSTRATE_SPECPROFILE_ENABLED
 				BRANCH
 				if (BSDF_GETHASSPECPROFILE(BSDFContext.BSDF))
 				{
 					SubstrateEnvLightResult.SpecularWeight *= EvaluateSpecularProfileEnv(SLAB_SPECPROFILEID(BSDFContext.BSDF), BSDFContext.SatNoV, SubstrateEnvLightResult.SpecularSafeRoughness);
 				}
-			#endif // SUBSTRATE_COMPLEXSPECIALPATH
+			#endif
 
 				SubstrateEnvLightResult.SSRSpecularWeight = SubstrateEnvLightResult.SpecularWeight;
 
@@ -1610,8 +1680,9 @@ FSubstrateEnvLightResult SubstrateEvaluateForEnvLight(FSubstrateBSDFContext BSDF
 					BRANCH
 					if (bHazeAsSimpleClearCoat)
 					{
-						BxDFContext ClearCoatContext = RefractClearCoatContext(BSDFContext.Context);
-						const float3 HazeClearCoatTransmittance = SimpleClearCoatTransmittance(ClearCoatContext.NoL, ClearCoatContext.NoV, SubstrateGetBSDFMetallic(BSDFContext.BSDF), SubstrateGetBSDFBaseColor(BSDFContext.BSDF));
+						// Hazy specular is top specular, non hazy is bottom with potentially bottom normal.
+						BxDFContext ClearCoatBottomContext = RefractClearCoatContext(BSDFContext.Context);
+						const float3 HazeClearCoatTransmittance = SimpleClearCoatTransmittance(ClearCoatBottomContext.NoL, ClearCoatBottomContext.NoV, SubstrateGetBSDFMetallic(BSDFContext.BSDF), SubstrateGetBSDFBaseColor(BSDFContext.BSDF));
 
 						const float HazeF0 = 0.04f;
 						const float HazeF90= 1.0f;
@@ -1624,17 +1695,34 @@ FSubstrateEnvLightResult SubstrateEvaluateForEnvLight(FSubstrateBSDFContext BSDF
 
 						SubstrateEnvLightResult.SpecularWeight *= BottomLayerFactors;
 						SubstrateEnvLightResult.DiffuseWeight  *= BottomLayerFactors;
+						
+					#if CLEAR_COAT_BOTTOM_NORMAL
+						if (Haziness.HasBottomNormal())
+						{
+							// Haze is top specular
+							SubstrateEnvLightResult.SpecularHazeDirection = SubstrateEnvLightResult.SpecularDirection;
+
+							// Now compute the bottom specular direction.
+							float3 SpecularBottomNormal = SubstrateGetSimpleCoatBottomNormal(Haziness.BottomNormalOct, BSDFContext.N);
+							float3 SpecularBottomR = 2 * dot(BSDFContext.V, SpecularBottomNormal) * SpecularBottomNormal - BSDFContext.V;
+							SubstrateEnvLightResult.SpecularDirection = SubstrateGetOffSpecularPeakReflectionDir(SpecularBottomNormal, SpecularBottomR, SubstrateEnvLightResult.SpecularSafeRoughness);
+						}
+					#endif
 
 						SubstrateEnvLightResult.SpecularHazeWeight = TopLayerCoverage * EvalEnvBRDFHaze;
 						SubstrateEnvLightResult.SpecularHazeSafeRoughness = HazeSafeRoughness;
 
 						SubstrateEnvLightResult.SSRSpecularWeight = lerp(SubstrateEnvLightResult.SpecularWeight, SubstrateEnvLightResult.SpecularHazeWeight, TopLayerCoverage);
+
+						const float DirectionalAlbedo_SpecularHazeTransmission	= ComputeEnergyPreservation(EnergyTerms);
+						DirectionalAlbedo_SpecularTransmission	= lerp(DirectionalAlbedo_SpecularTransmission, DirectionalAlbedo_SpecularHazeTransmission, TopLayerCoverage);
 					}
 					else
 					{
 						// Smoothly fade in haziness while fading out SSR to make sure we do not add energy and avoid popping.
 						const float HazinessFadeIn = saturate(HazeWeight / 0.1f);
-						SubstrateEnvLightResult.SSRReduction = lerp(0.0f, HazeWeight, HazinessFadeIn);
+						const float HazeWeightWithFadeIn = lerp(0.0f, HazeWeight, HazinessFadeIn);
+						SubstrateEnvLightResult.SSRReduction = HazeWeightWithFadeIn;
 
 						// Apply blend factor on the sharp specular contribution
 						const float BlendFactor = lerp(1.0f, (1.0f - HazeWeight), HazinessFadeIn);
@@ -1646,29 +1734,36 @@ FSubstrateEnvLightResult SubstrateEvaluateForEnvLight(FSubstrateBSDFContext BSDF
 						const float3 EvalEnvBRDFHaze = EnergyTerms.E;
 						SubstrateEnvLightResult.SpecularHazeWeight = lerp(0.0f, HazeWeight, HazinessFadeIn) * EvalEnvBRDFHaze;
 						SubstrateEnvLightResult.SpecularHazeSafeRoughness = HazeSafeRoughness;
+
+						const float DirectionalAlbedo_SpecularHazeTransmission	= ComputeEnergyPreservation(EnergyTerms);
+						DirectionalAlbedo_SpecularTransmission	= lerp(DirectionalAlbedo_SpecularTransmission, DirectionalAlbedo_SpecularHazeTransmission, HazeWeightWithFadeIn);
 					}
 
 					// Specular profile for haze
-				#if SUBSTRATE_COMPLEXSPECIALPATH && SUBSTRATE_SPECPROFILE_ENABLED
+				#if SUBSTRATE_SPECPROFILE_ENABLED
 					BRANCH
 					if (BSDF_GETHASSPECPROFILE(BSDFContext.BSDF))
 					{
 						SubstrateEnvLightResult.SpecularHazeWeight *= EvaluateSpecularProfileEnv(SLAB_SPECPROFILEID(BSDFContext.BSDF), BSDFContext.SatNoV, SubstrateEnvLightResult.SpecularHazeSafeRoughness);
 					}
-				#endif // SUBSTRATE_COMPLEXSPECIALPATH
+				#endif
 
 				}
 				#endif // SUBSTRATE_FASTPATH==0
 
 			} // if (bEnableSpecular)
 
+			// Specular to diffuse energy preservation
+			{
+				SubstrateEnvLightResult.DiffuseWeight *= DirectionalAlbedo_SpecularTransmission;
+			}
 
 			#if SUBSTRATE_FASTPATH==0
 			BRANCH
-			if (BSDF_GETSSSTYPE(BSDFContext.BSDF) == SSS_TYPE_WRAP)
+				if (BSDF_GETSSSTYPE(BSDFContext.BSDF) == SSS_TYPE_WRAP || BSDF_GETSSSTYPE(BSDFContext.BSDF) == SSS_TYPE_TWO_SIDED_WRAP)
 			{
-				const bool bIsThin = BSDF_GETISTHIN(BSDFContext.BSDF);
-				const float3 SlabDiffuseColor = bIsThin ? DiffuseColor : float3(1, 1, 1);
+				const bool bTwoSided = BSDF_GETSSSTYPE(BSDFContext.BSDF) == SSS_TYPE_TWO_SIDED_WRAP;
+				const float3 SlabDiffuseColor = bTwoSided ? DiffuseColor : float3(1, 1, 1);
 				FParticipatingMedia PM = SubstrateSlabCreateParticipatingMedia(SlabDiffuseColor, SLAB_SSSMFP(BSDFContext.BSDF));
 			
 				// We consider single scattering and perpendicular to the surface light transmittance.
@@ -1676,7 +1771,7 @@ FSubstrateEnvLightResult SubstrateEvaluateForEnvLight(FSubstrateBSDFContext BSDF
 				const float TransmittanceNoL = 1.0f;
 				const float3 SlabTransmittance = IsotropicMediumSlabTransmittance(PM, SUBSTRATE_SIMPLEVOLUME_THICKNESS_M, TransmittanceNoL);
 			
-				if (bIsThin)
+				if (bTwoSided)
 				{
 					// We recover the transmitted luminance from as the back face Lambert affected by the transmittance.
 					// The MFP is specified on the slab node and then transmittance recoved from it.
@@ -1722,12 +1817,12 @@ FSubstrateEnvLightResult SubstrateEvaluateForEnvLight(FSubstrateBSDFContext BSDF
 				#endif // SUBSTRATE_SHEEN_QUALITY
 
 				// The specular and diffuse components below the fuzz are only attenuated linearly according to the amount of fuzz.
-				const float Cloth_DirectionalAlbedo_SpecularTransmission = lerp(1.0, ComputeEnergyPreservation(ClothEnergyTerms), FuzzAmount);
+				const float Cloth_DirectionalAlbedo_SpecularTransmission = 1 - ClothEnergyTerms.E * FuzzAmount; // equivalent to: lerp(1.0, ComputeEnergyPreservation(ClothEnergyTerms), FuzzAmount);
 
 				SubstrateEnvLightResult.DiffuseColor		*= Cloth_DirectionalAlbedo_SpecularTransmission;
 				SubstrateEnvLightResult.DiffuseWeight		*= Cloth_DirectionalAlbedo_SpecularTransmission;
 				SubstrateEnvLightResult.SpecularWeight		*= Cloth_DirectionalAlbedo_SpecularTransmission;
-				SubstrateEnvLightResult.SpecularHazeWeight *= Cloth_DirectionalAlbedo_SpecularTransmission;
+				SubstrateEnvLightResult.SpecularHazeWeight	*= Cloth_DirectionalAlbedo_SpecularTransmission;
 				SubstrateEnvLightResult.SSRSpecularWeight	*= Cloth_DirectionalAlbedo_SpecularTransmission;
 				
 				// We currently send the cloth environment lighting to be taken into account by the diffuse term.
@@ -1780,7 +1875,7 @@ FSubstrateEnvLightResult SubstrateEvaluateForEnvLight(FSubstrateBSDFContext BSDF
 			}
 
 			SubstrateEnvLightResult.DiffuseNormal			= BSDFContext.N;
-			SubstrateEnvLightResult.bPostProcessSubsurface	= BSDF_GETSSSTYPE(BSDFContext.BSDF) == SSS_TYPE_DIFFUSION || BSDF_GETSSSTYPE(BSDFContext.BSDF) == SSS_TYPE_DIFFUSION_PROFILE;
+			SubstrateEnvLightResult.bPostProcessSubsurface	= (BSDF_GETSSSTYPE(BSDFContext.BSDF) == SSS_TYPE_DIFFUSION || BSDF_GETSSSTYPE(BSDFContext.BSDF) == SSS_TYPE_DIFFUSION_PROFILE) && SUBSTRATE_SSS_MATERIAL_OVERRIDE;
 
 			float SafeRoughness = MakeRoughnessSafe(SLAB_ROUGHNESS(BSDFContext.BSDF));
 

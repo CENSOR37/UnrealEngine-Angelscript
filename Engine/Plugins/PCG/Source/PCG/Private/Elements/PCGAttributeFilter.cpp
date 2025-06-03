@@ -6,7 +6,7 @@
 #include "PCGCustomVersion.h"
 #include "PCGParamData.h"
 #include "PCGPin.h"
-#include "Data/PCGPointData.h"
+#include "Data/PCGBasePointData.h"
 #include "Data/PCGSpatialData.h"
 #include "Helpers/PCGHelpers.h"
 #include "Metadata/Accessors/IPCGAttributeAccessorTpl.h"
@@ -17,11 +17,6 @@
 
 namespace PCGAttributeFilterConstants
 {
-	const FName DataToFilterLabel = TEXT("In");
-	const FName FilterLabel = TEXT("Filter");
-	const FName FilterMinLabel = TEXT("FilterMin");
-	const FName FilterMaxLabel = TEXT("FilterMax");
-
 	constexpr int32 ChunkSize = 256;
 
 #if WITH_EDITOR
@@ -30,69 +25,14 @@ namespace PCGAttributeFilterConstants
 	const FText FilterPinTooltip = LOCTEXT("FilterPinTooltip", "This pin accepts Statial data and Attribute Sets. If the data is Spatial, it will automatically sample input points in it. "
 		"If it is points, it will sample if \"Spatial Query\" is enabled, otherwise points number need to match with input.");
 #endif // WITH_EDITOR
+
+	constexpr int32 DefaultAliasIndex = 0;
+	constexpr int32 PointFilterAliasIndex = 1;
+	constexpr int32 AttributeFilterAliasIndex = 2;
 }
 
 namespace PCGAttributeFilterHelpers
 {
-	template <typename T>
-	bool ApplyCompare(const T& Input1, const T& Input2, EPCGAttributeFilterOperator Operation)
-	{
-		if (Operation == EPCGAttributeFilterOperator::Equal)
-		{
-			return PCG::Private::MetadataTraits<T>::Equal(Input1, Input2);
-		}
-		else if (Operation == EPCGAttributeFilterOperator::NotEqual)
-		{
-			return !PCG::Private::MetadataTraits<T>::Equal(Input1, Input2);
-		}
-
-		if constexpr (PCG::Private::MetadataTraits<T>::CanCompare)
-		{
-			switch (Operation)
-			{
-			case EPCGAttributeFilterOperator::Greater:
-				return PCG::Private::MetadataTraits<T>::Greater(Input1, Input2);
-			case EPCGAttributeFilterOperator::GreaterOrEqual:
-				return PCG::Private::MetadataTraits<T>::GreaterOrEqual(Input1, Input2);
-			case EPCGAttributeFilterOperator::Lesser:
-				return PCG::Private::MetadataTraits<T>::Less(Input1, Input2);
-			case EPCGAttributeFilterOperator::LesserOrEqual:
-				return PCG::Private::MetadataTraits<T>::LessOrEqual(Input1, Input2);
-			default:
-				break;
-			}
-		}
-
-		if constexpr (PCG::Private::MetadataTraits<T>::CanSearchString)
-		{
-			switch (Operation)
-			{
-			case EPCGAttributeFilterOperator::Substring:
-				return PCG::Private::MetadataTraits<T>::Substring(Input1, Input2);
-			case EPCGAttributeFilterOperator::Matches:
-				return PCG::Private::MetadataTraits<T>::Matches(Input1, Input2);
-			default:
-				break;
-			}
-		}
-
-		return false;
-	}
-
-	template <typename T>
-	bool ApplyRange(const T& Input, const T& InMin, const T& InMax, bool bMinIncluded, bool bMaxIncluded)
-	{
-		if constexpr (PCG::Private::MetadataTraits<T>::CanCompare)
-		{
-			return (bMinIncluded ? PCG::Private::MetadataTraits<T>::GreaterOrEqual(Input, InMin) : PCG::Private::MetadataTraits<T>::Greater(Input, InMin)) &&
-				(bMaxIncluded ? PCG::Private::MetadataTraits<T>::LessOrEqual(Input, InMax) : PCG::Private::MetadataTraits<T>::Less(Input, InMax));
-		}
-		else
-		{
-			return false;
-		}
-	}
-
 	struct ThresholdInfo
 	{
 		TUniquePtr<const IPCGAttributeAccessor> ThresholdAccessor;
@@ -100,7 +40,7 @@ namespace PCGAttributeFilterHelpers
 		bool bUseInputDataForThreshold = false;
 		bool bUseSpatialQuery = false;
 
-		UPCGPointData* ThresholdPointData = nullptr;
+		UPCGBasePointData* ThresholdPointData = nullptr;
 		const UPCGSpatialData* ThresholdSpatialData = nullptr;
 	};
 
@@ -130,7 +70,7 @@ namespace PCGAttributeFilterHelpers
 					// If the threshold is spatial or points (and spatial query is enabled), we'll use spatial query (meaning we'll have to sample points).
 					// Don't create an accessor yet (ThresholdData = nullptr), it will be created further down.
 					OutThresholdInfo.ThresholdSpatialData = ThresholdSpatialData;
-					if (!ThresholdSpatialData->IsA<UPCGPointData>() || ThresholdSettings.bUseSpatialQuery)
+					if (!ThresholdSpatialData->IsA<UPCGBasePointData>() || ThresholdSettings.bUseSpatialQuery)
 					{
 						OutThresholdInfo.bUseSpatialQuery = true;
 						ThresholdData = nullptr;
@@ -176,9 +116,14 @@ namespace PCGAttributeFilterHelpers
 				// Reset the point data and reserving some points
 				// No need to reserve the full number of points, since we'll go by chunk
 				// Only allocate the chunk size
-				InOutThresholdInfo.ThresholdPointData = FPCGContext::NewObject_AnyThread<UPCGPointData>(InContext);
-				InOutThresholdInfo.ThresholdPointData->InitializeFromData(InOutThresholdInfo.ThresholdSpatialData);
-				InOutThresholdInfo.ThresholdPointData->GetMutablePoints().SetNum(PCGAttributeFilterConstants::ChunkSize);
+				InOutThresholdInfo.ThresholdPointData = FPCGContext::NewPointData_AnyThread(InContext);
+
+				FPCGInitializeFromDataParams InitializeFromDataParams(InOutThresholdInfo.ThresholdSpatialData);
+				InitializeFromDataParams.bInheritSpatialData = false;
+
+				InOutThresholdInfo.ThresholdPointData->InitializeFromDataWithParams(InitializeFromDataParams);
+				InOutThresholdInfo.ThresholdPointData->SetNumPoints(PCGAttributeFilterConstants::ChunkSize);
+				InOutThresholdInfo.ThresholdPointData->AllocateProperties(EPCGPointNativeProperties::All);
 			}
 
 			// Accessor will be valid, but keys will point to default points. But since it is a view, it will be updated when we sample the points.
@@ -283,7 +228,7 @@ EPCGDataType UPCGAttributeFilteringSettings::GetCurrentPinTypes(const UPCGPin* I
 TArray<FPCGPinProperties> UPCGAttributeFilteringSettings::InputPinProperties() const
 {
 	TArray<FPCGPinProperties> PinProperties;
-	FPCGPinProperties& DataToFilterPinProperty = PinProperties.Emplace_GetRef(PCGAttributeFilterConstants::DataToFilterLabel, EPCGDataType::PointOrParam);
+	FPCGPinProperties& DataToFilterPinProperty = PinProperties.Emplace_GetRef(PCGPinConstants::DefaultInputLabel, EPCGDataType::PointOrParam);
 	DataToFilterPinProperty.SetRequiredPin();
 
 #if WITH_EDITOR
@@ -349,8 +294,9 @@ UPCGAttributeFilteringSettings::UPCGAttributeFilteringSettings()
 TArray<FPCGPreConfiguredSettingsInfo> UPCGAttributeFilteringSettings::GetPreconfiguredInfo() const
 {
 	TArray<FPCGPreConfiguredSettingsInfo> PreconfiguredInfo;
-	PreconfiguredInfo.Emplace(0, GetDefaultNodeTitle());
-	PreconfiguredInfo.Emplace(1, LOCTEXT("PointNodeTitle", "Point Filter"));
+	PreconfiguredInfo.Emplace(PCGAttributeFilterConstants::DefaultAliasIndex, GetDefaultNodeTitle());
+	PreconfiguredInfo.Emplace(PCGAttributeFilterConstants::PointFilterAliasIndex, LOCTEXT("PointNodeTitle", "Point Filter"));
+	PreconfiguredInfo.Emplace(PCGAttributeFilterConstants::AttributeFilterAliasIndex, LOCTEXT("AttributeNodeTitle", "Attribute Filter"));
 
 	return PreconfiguredInfo;
 }
@@ -359,7 +305,7 @@ TArray<FPCGPreConfiguredSettingsInfo> UPCGAttributeFilteringSettings::GetPreconf
 void UPCGAttributeFilteringSettings::ApplyPreconfiguredSettings(const FPCGPreConfiguredSettingsInfo& PreconfigureInfo)
 {
 	// If index is 1, it is the default ($Density)
-	if (PreconfigureInfo.PreconfiguredIndex == 0)
+	if (PreconfigureInfo.PreconfiguredIndex != PCGAttributeFilterConstants::PointFilterAliasIndex)
 	{
 		TargetAttribute.SetAttributeName(PCGMetadataAttributeConstants::LastAttributeName);
 		ThresholdAttribute.SetAttributeName(PCGMetadataAttributeConstants::LastAttributeName);
@@ -405,8 +351,9 @@ void UPCGAttributeFilteringRangeSettings::PostLoad()
 TArray<FPCGPreConfiguredSettingsInfo> UPCGAttributeFilteringRangeSettings::GetPreconfiguredInfo() const
 {
 	TArray<FPCGPreConfiguredSettingsInfo> PreconfiguredInfo;
-	PreconfiguredInfo.Emplace(0, GetDefaultNodeTitle());
-	PreconfiguredInfo.Emplace(1, LOCTEXT("PointRangeNodeTitle", "Point Filter Range"));
+	PreconfiguredInfo.Emplace(PCGAttributeFilterConstants::DefaultAliasIndex, GetDefaultNodeTitle());
+	PreconfiguredInfo.Emplace(PCGAttributeFilterConstants::PointFilterAliasIndex, LOCTEXT("PointRangeNodeTitle", "Point Filter Range"));
+	PreconfiguredInfo.Emplace(PCGAttributeFilterConstants::AttributeFilterAliasIndex, LOCTEXT("AttributeRangeNodeTitle", "Attribute Filter Range"));
 
 	return PreconfiguredInfo;
 }
@@ -415,7 +362,7 @@ TArray<FPCGPreConfiguredSettingsInfo> UPCGAttributeFilteringRangeSettings::GetPr
 void UPCGAttributeFilteringRangeSettings::ApplyPreconfiguredSettings(const FPCGPreConfiguredSettingsInfo& PreconfigureInfo)
 {
 	// If index is 1, it is the default ($Density)
-	if (PreconfigureInfo.PreconfiguredIndex == 0)
+	if (PreconfigureInfo.PreconfiguredIndex != PCGAttributeFilterConstants::PointFilterAliasIndex)
 	{
 		TargetAttribute.SetAttributeName(PCGMetadataAttributeConstants::LastAttributeName);
 		MinThreshold.ThresholdAttribute.SetAttributeName(PCGMetadataAttributeConstants::LastAttributeName);
@@ -485,7 +432,7 @@ EPCGDataType UPCGAttributeFilteringRangeSettings::GetCurrentPinTypes(const UPCGP
 TArray<FPCGPinProperties> UPCGAttributeFilteringRangeSettings::InputPinProperties() const
 {
 	TArray<FPCGPinProperties> PinProperties;
-	FPCGPinProperties& DataToFilterPinProperty = PinProperties.Emplace_GetRef(PCGAttributeFilterConstants::DataToFilterLabel, EPCGDataType::PointOrParam);
+	FPCGPinProperties& DataToFilterPinProperty = PinProperties.Emplace_GetRef(PCGPinConstants::DefaultInputLabel, EPCGDataType::PointOrParam);
 	DataToFilterPinProperty.SetRequiredPin();
 
 #if WITH_EDITOR
@@ -533,9 +480,9 @@ bool FPCGAttributeFilterElementBase::DoFiltering(FPCGContext* Context, EPCGAttri
 
 	struct FOperationData
 	{
-		const TArray<FPCGPoint>* OriginalPoints = nullptr;
-		TArray<FPCGPoint>* InFilterPoints = nullptr;
-		TArray<FPCGPoint>* OutFilterPoints = nullptr;
+		const UPCGBasePointData* OriginalPointData = nullptr;
+		UPCGBasePointData* InFilterPointData = nullptr;
+		UPCGBasePointData* OutFilterPointData = nullptr;
 		TBitArray<TInlineAllocator<2048>> FilterBitArray;
 
 		const UPCGMetadata* OriginalMetadata = nullptr;
@@ -545,7 +492,7 @@ bool FPCGAttributeFilterElementBase::DoFiltering(FPCGContext* Context, EPCGAttri
 		bool bIsInputPointData = false;
 	} OperationData;
 
-	TArray<FPCGTaggedData> DataToFilter = Context->InputData.GetInputsByPin(PCGAttributeFilterConstants::DataToFilterLabel);
+	TArray<FPCGTaggedData> DataToFilter = Context->InputData.GetInputsByPin(PCGPinConstants::DefaultInputLabel);
 	TArray<FPCGTaggedData>& Outputs = Context->OutputData.TaggedData;
 	TArray<FPCGTaggedData> FirstFilterData = SecondThreshold ? Context->InputData.GetInputsByPin(PCGAttributeFilterConstants::FilterMinLabel) : Context->InputData.GetInputsByPin(PCGAttributeFilterConstants::FilterLabel);
 	TArray<FPCGTaggedData> SecondFilterData = SecondThreshold ? Context->InputData.GetInputsByPin(PCGAttributeFilterConstants::FilterMaxLabel) : TArray<FPCGTaggedData>{};
@@ -588,13 +535,13 @@ bool FPCGAttributeFilterElementBase::DoFiltering(FPCGContext* Context, EPCGAttri
 
 		if (const UPCGSpatialData* SpatialInput = Cast<const UPCGSpatialData>(OriginalData))
 		{
-			if (!SpatialInput->IsA<UPCGPointData>())
+			if (!SpatialInput->IsA<UPCGBasePointData>())
 			{
-				const UPCGPointData* OriginalPointData = nullptr;
+				const UPCGBasePointData* OriginalPointData = nullptr;
 
 				if (bHasSpatialToPointDeprecation)
 				{
-					OriginalPointData = SpatialInput->ToPointData(Context);
+					OriginalPointData = SpatialInput->ToBasePointData(Context);
 				}
 
 				if (!OriginalPointData)
@@ -617,6 +564,7 @@ bool FPCGAttributeFilterElementBase::DoFiltering(FPCGContext* Context, EPCGAttri
 			// Disable Spatial Queries
 			FirstThresholdInfo.bUseSpatialQuery = false;
 			SecondThresholdInfo.bUseSpatialQuery = false;
+			OperationData.bIsInputPointData = false;
 		}
 		else
 		{
@@ -686,19 +634,23 @@ bool FPCGAttributeFilterElementBase::DoFiltering(FPCGContext* Context, EPCGAttri
 
 		if (OperationData.bIsInputPointData)
 		{
-			const UPCGPointData* OriginalPointData = CastChecked<UPCGPointData>(OriginalData);
-			UPCGPointData* InFilterPointData = FPCGContext::NewObject_AnyThread<UPCGPointData>(Context);
-			UPCGPointData* OutFilterPointData = FPCGContext::NewObject_AnyThread<UPCGPointData>(Context);
+			const UPCGBasePointData* OriginalPointData = CastChecked<UPCGBasePointData>(OriginalData);
+			UPCGBasePointData* InFilterPointData = FPCGContext::NewPointData_AnyThread(Context);
+			UPCGBasePointData* OutFilterPointData = FPCGContext::NewPointData_AnyThread(Context);
 
-			OperationData.OriginalPoints = &OriginalPointData->GetPoints();
+			OperationData.OriginalPointData = OriginalPointData;
 
-			InFilterPointData->InitializeFromData(OriginalPointData);
-			OutFilterPointData->InitializeFromData(OriginalPointData);
-			OperationData.InFilterPoints = &InFilterPointData->GetMutablePoints();
-			OperationData.OutFilterPoints = &OutFilterPointData->GetMutablePoints();
+			FPCGInitializeFromDataParams InitializeFromDataParams(OriginalPointData);
+			InitializeFromDataParams.bInheritSpatialData = false;
+
+			InFilterPointData->InitializeFromDataWithParams(InitializeFromDataParams);
+			OutFilterPointData->InitializeFromDataWithParams(InitializeFromDataParams);
+
+			OperationData.InFilterPointData = InFilterPointData;
+			OperationData.OutFilterPointData = OutFilterPointData;
 
 			// Will be set individually in batches
-			OperationData.FilterBitArray.SetNumUninitialized(OriginalPointData->GetPoints().Num());
+			OperationData.FilterBitArray.SetNumUninitialized(OriginalPointData->GetNumPoints());
 
 			InFilterData = InFilterPointData;
 			OutFilterData = OutFilterPointData;
@@ -717,6 +669,9 @@ bool FPCGAttributeFilterElementBase::DoFiltering(FPCGContext* Context, EPCGAttri
 			OperationData.OutFilterMetadata = OutFilterParamData->Metadata;
 			OperationData.InFilterMetadata->AddAttributesFiltered(OriginalParamData->Metadata, TSet<FName>(), EPCGMetadataFilterMode::ExcludeAttributes);
 			OperationData.OutFilterMetadata->AddAttributesFiltered(OriginalParamData->Metadata, TSet<FName>(), EPCGMetadataFilterMode::ExcludeAttributes);
+
+			// Will be set individually in batches
+			OperationData.FilterBitArray.SetNumUninitialized(OriginalParamData->Metadata ? OriginalParamData->Metadata->GetItemCountForChild() : 0);
 
 			InFilterData = InFilterParamData;
 			OutFilterData = OutFilterParamData;
@@ -764,22 +719,24 @@ bool FPCGAttributeFilterElementBase::DoFiltering(FPCGContext* Context, EPCGAttri
 				}
 
 				// Sampling the points if needed
-				auto SamplePointData = [Range, StartIndex, &OperationData, &SkipTests](UPCGPointData* InPointData, const UPCGSpatialData* InSpatialData)
+				auto SamplePointData = [Range, StartIndex, &OperationData, &SkipTests](UPCGBasePointData* InPointData, const UPCGSpatialData* InSpatialData)
 				{
 					if (InPointData != nullptr)
 					{
+						const FConstPCGPointValueRanges OriginalRanges(OperationData.OriginalPointData);
+						FPCGPointValueRanges ThresholdRanges(InPointData, /*bAllocate=*/false);
+
 						// Threshold points only have "ChunkSize" points.
-						TArray<FPCGPoint>& ThresholdPoints = InPointData->GetMutablePoints();
-						check(OperationData.OriginalPoints);
 						for (int32 j = 0; j < Range; ++j)
 						{
 							FPCGPoint ThresholdPoint;
-							const FPCGPoint& SourcePoint = (*OperationData.OriginalPoints)[StartIndex + j];
+							const FPCGPoint SourcePoint = OriginalRanges.GetPoint(StartIndex + j);
+
 							// If we already mark this point to skip test, don't even try to sample.
 							// If the sample fails, mark the point to skip test.
 							if (!SkipTests[j] && InSpatialData->SamplePoint(SourcePoint.Transform, SourcePoint.GetLocalBounds(), ThresholdPoint, InPointData->Metadata))
 							{
-								ThresholdPoints[j] = ThresholdPoint;
+								ThresholdRanges.SetFromPoint(j, ThresholdPoint);
 							}
 							else
 							{
@@ -808,26 +765,12 @@ bool FPCGAttributeFilterElementBase::DoFiltering(FPCGContext* Context, EPCGAttri
 					return false;
 				}
 
-				auto AddElement = [&OperationData](bool bInFilter, int32 Index)
-				{
-					if (OperationData.bIsInputPointData)
-					{
-						OperationData.FilterBitArray[Index] = bInFilter;
-					}
-					else
-					{
-						UPCGMetadata* Metadata = bInFilter ? OperationData.InFilterMetadata : OperationData.OutFilterMetadata;
-						check(Metadata && OperationData.OriginalMetadata);
-						PCGMetadataEntryKey EntryKey = Metadata->AddEntry();
-						Metadata->SetAttributes(Index, OperationData.OriginalMetadata, EntryKey);
-					}
-				};
-
+				check(Range == 0 || OperationData.FilterBitArray.IsValidIndex(StartIndex + Range - 1));
 				for (int32 j = 0; j < Range; ++j)
 				{
 					if (bShouldSample && SkipTests[j])
 					{
-						AddElement(true, StartIndex + j);
+						OperationData.FilterBitArray[StartIndex + j] = true;
 						continue;
 					}
 
@@ -835,14 +778,7 @@ bool FPCGAttributeFilterElementBase::DoFiltering(FPCGContext* Context, EPCGAttri
 						PCGAttributeFilterHelpers::ApplyRange(TargetValues[j], FirstThresholdValues[j], SecondThresholdValues[j], FirstThreshold.bInclusive, SecondThreshold->bInclusive) : 
 						PCGAttributeFilterHelpers::ApplyCompare(TargetValues[j], FirstThresholdValues[j], Operator));
 
-					if (bShouldKeep)
-					{
-						AddElement(true, StartIndex + j);
-					}
-					else
-					{
-						AddElement(false, StartIndex + j);
-					}
+					OperationData.FilterBitArray[StartIndex + j] = bShouldKeep;
 				}
 			}
 
@@ -853,24 +789,68 @@ bool FPCGAttributeFilterElementBase::DoFiltering(FPCGContext* Context, EPCGAttri
 		{
 			if (OperationData.bIsInputPointData)
 			{
-				check(OperationData.OriginalPoints);
-
 				const int32 NumInFilterPoints = OperationData.FilterBitArray.CountSetBits();
-				const int32 NumOutFilterPoints = OperationData.OriginalPoints->Num() - NumInFilterPoints;
+				const int32 NumOutFilterPoints = OperationData.OriginalPointData->GetNumPoints() - NumInFilterPoints;
 
-				OperationData.InFilterPoints->Reserve(NumInFilterPoints);
-				OperationData.OutFilterPoints->Reserve(NumOutFilterPoints);
+				int32 InFilterWriteIndex = 0;
+				OperationData.InFilterPointData->SetNumPoints(NumInFilterPoints);
+				OperationData.InFilterPointData->AllocateProperties(OperationData.OriginalPointData->GetAllocatedProperties());
+				OperationData.InFilterPointData->CopyUnallocatedPropertiesFrom(OperationData.OriginalPointData);
 
+				int32 OutFilterWriteIndex = 0;
+				OperationData.OutFilterPointData->SetNumPoints(NumOutFilterPoints);
+				OperationData.OutFilterPointData->AllocateProperties(OperationData.OriginalPointData->GetAllocatedProperties());
+				OperationData.OutFilterPointData->CopyUnallocatedPropertiesFrom(OperationData.OriginalPointData);
+
+				const FConstPCGPointValueRanges OriginalRanges(OperationData.OriginalPointData);
+				FPCGPointValueRanges InFilterRanges(OperationData.InFilterPointData, /*bAllocate=*/false);
+				FPCGPointValueRanges OutFilterRanges(OperationData.OutFilterPointData, /*bAllocate=*/false);
+								
 				for (int32 Index = 0; Index < OperationData.FilterBitArray.Num(); ++Index)
 				{
 					if (OperationData.FilterBitArray[Index])
 					{
-						OperationData.InFilterPoints->Add((*OperationData.OriginalPoints)[Index]);
+						InFilterRanges.SetFromValueRanges(InFilterWriteIndex, OriginalRanges, Index);						
+						++InFilterWriteIndex;
 					}
 					else
 					{
-						OperationData.OutFilterPoints->Add((*OperationData.OriginalPoints)[Index]);
+						OutFilterRanges.SetFromValueRanges(OutFilterWriteIndex, OriginalRanges, Index);
+						++OutFilterWriteIndex;
 					}
+				}
+			}
+			else
+			{
+				check(OperationData.OriginalMetadata);
+
+				if (!OperationData.FilterBitArray.IsEmpty())
+				{
+					check(OperationData.FilterBitArray.Num() == OperationData.OriginalMetadata->GetItemCountForChild())
+
+					TArray<PCGMetadataEntryKey, TInlineAllocator<256>> InEntryKeys;
+					TArray<PCGMetadataEntryKey, TInlineAllocator<256>> OutEntryKeys;
+
+					const int32 NumInFilterMetadata = OperationData.FilterBitArray.CountSetBits();
+					const int32 NumOutFilterMetadata = OperationData.OriginalMetadata->GetItemCountForChild() - NumInFilterMetadata;
+
+					InEntryKeys.Reserve(NumInFilterMetadata);
+					OutEntryKeys.Reserve(NumOutFilterMetadata);
+
+					for (int32 Index = 0; Index < OperationData.FilterBitArray.Num(); ++Index)
+					{
+						if (OperationData.FilterBitArray[Index])
+						{
+							InEntryKeys.Add(Index);
+						}
+						else
+						{
+							OutEntryKeys.Add(Index);
+						}
+					}
+
+					OperationData.InFilterMetadata->SetAttributes(InEntryKeys, OperationData.OriginalMetadata, /*InOutOptionalKeys=*/nullptr, Context);
+					OperationData.OutFilterMetadata->SetAttributes(OutEntryKeys, OperationData.OriginalMetadata, /*InOutOptionalKeys=*/nullptr, Context);
 				}
 			}
 

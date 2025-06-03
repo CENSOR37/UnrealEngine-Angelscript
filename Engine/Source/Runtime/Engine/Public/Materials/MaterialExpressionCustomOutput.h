@@ -13,7 +13,9 @@
 UCLASS(abstract,collapsecategories, hidecategories = Object, MinimalAPI)
 class UMaterialExpressionCustomOutput : public UMaterialExpression
 {
-	GENERATED_UCLASS_BODY()
+	GENERATED_BODY()
+
+public:
 
 	// Override to enable multiple outputs
 	virtual int32 GetNumOutputs() const { return 1; };
@@ -29,11 +31,16 @@ class UMaterialExpressionCustomOutput : public UMaterialExpression
 	virtual bool NeedsCustomOutputDefines() { return true; }
 	virtual bool ShouldCompileBeforeAttributes() { return false; }
 	virtual bool NeedsPreviousFrameEvaluation() { return false; }
-	virtual EShaderFrequency GetShaderFrequency() { return SF_Pixel; }
 
-	// This is currently only needed by the new HLSL translator
-	// Should probably be merged with UMaterialExpression base interface, which already provides GetInputType/GetOutputType
-	virtual UE::Shader::EValueType GetCustomOutputType(int32 OutputIndex) const { return UE::Shader::EValueType::Void; }
+	UE_DEPRECATED(5.6, "Use GetShaderFrequency(uint32 OutputIndex) instead")
+	virtual EShaderFrequency GetShaderFrequency() { return SF_Pixel; }
+	
+	virtual EShaderFrequency GetShaderFrequency(uint32 OutputIndex)
+	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		return GetShaderFrequency();
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
 #endif
 };
 

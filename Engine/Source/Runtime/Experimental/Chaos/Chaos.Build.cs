@@ -13,15 +13,18 @@ namespace UnrealBuildTool.Rules
 
             PublicDependencyModuleNames.AddRange(
                 new string[] {
+				"AutoRTFM",
                 "Core",
                 "CoreUObject",
 				"ChaosCore",
                 "IntelISPC",
 				"TraceLog",
                 "Voronoi",
-				"GeometryCore"
+				"GeometryCore",
+				"ChaosVDRuntime",
+				"NNE",
 				}
-            );
+			);
 			PrivateDependencyModuleNames.AddRange(
 				new string[] {
 				"Eigen"
@@ -30,6 +33,8 @@ namespace UnrealBuildTool.Rules
 
 			PublicDefinitions.Add("COMPILE_WITHOUT_UNREAL_SUPPORT=0");
 			PrivateDefinitions.Add("CHAOS_INCLUDE_LEVEL_1=1");
+
+			PrivateIncludePathModuleNames.Add("PhysicsCore"); // Needed because we include "ChaosEngineInterface.h"
 
 			if (Target.bUseChaosMemoryTracking == true)
 			{
@@ -42,7 +47,7 @@ namespace UnrealBuildTool.Rules
 
 			SetupModuleChaosVisualDebuggerSupport(Target);
 			
-			UnsafeTypeCastWarningLevel = WarningLevel.Error;
+			CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Error;
 
 			StaticAnalyzerDisabledCheckers.Add("cplusplus.NewDeleteLeaks"); // To be reevalulated, believed to be invalid warnings.
 			StaticAnalyzerDisabledCheckers.Add("core.UndefinedBinaryOperatorResult"); // Invalid warning in mass property calculation.

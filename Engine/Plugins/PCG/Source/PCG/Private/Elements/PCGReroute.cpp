@@ -3,11 +3,33 @@
 #include "Elements/PCGReroute.h"
 
 #include "PCGContext.h"
-#include "PCGEdge.h"
+#include "PCGGraph.h"
 #include "PCGModule.h"
 #include "PCGNode.h"
 #include "PCGPin.h"
 #include "Compute/PCGDataForGPU.h"
+#include "Helpers/PCGConversion.h"
+
+#define LOCTEXT_NAMESPACE "PCGRerouteElement"
+
+namespace PCGReroute::Constants::Conversion
+{
+	constexpr int32 RerouteToNamedDeclarationIndex = 0;
+	constexpr int32 RerouteToNamedPairingIndex = 1;
+	constexpr int32 NamedDeclarationToRerouteIndex = 0;
+	constexpr int32 NamedUsageToRerouteIndex = 0;
+
+	const FText ToRerouteLabel = LOCTEXT("ToRerouteLabel", "Reroute Node");
+	const FText ToNamedDeclarationLabel = LOCTEXT("ToNamedDeclarationLabel", "Named Declaration");
+	const FText ToNamedPairingLabel = LOCTEXT("ToNamedPairingLabel", "Named Pairing");
+
+	const FText ToRerouteTooltip = LOCTEXT("ToRerouteTooltip", "Converts the named reroute to a normal reroute node.");
+	const FText ToNamedDeclarationTooltip = LOCTEXT("ToNamedDeclarationTooltip", "Converts the reroute node to a named reroute declaration.");
+	const FText ToNamedPairingTooltip = LOCTEXT("ToNamedPairingTooltip", "Converts the reroute node to a named reroute pair (declaration & usage).");
+
+	const FName DefaultRerouteTitle(LOCTEXT("DefaultRerouteTitle", "Reroute").ToString());
+	const FName DefaultNamedRerouteTitle(LOCTEXT("DefaultNamedRerouteTitle", "NamedReroute").ToString());
+}
 
 UPCGRerouteSettings::UPCGRerouteSettings()
 {
@@ -20,6 +42,25 @@ UPCGRerouteSettings::UPCGRerouteSettings()
 	bEnabled = true;
 	bDebug = false;
 #endif
+}
+
+TOptional<FName> UPCGRerouteSettings::GetCollisionFreeNodeName(const UPCGGraph* InGraph, FName BaseName)
+{
+	FName NamedRerouteTitle(BaseName);
+
+	uint64 TitleIteration = 1;
+	while (InGraph->FindNodeByTitleName(NamedRerouteTitle))
+	{
+		constexpr uint64 MaxIterationsBeforeAbort = 100;
+		if (TitleIteration > MaxIterationsBeforeAbort)
+		{
+			return {};
+		}
+
+		NamedRerouteTitle.SetNumber(++TitleIteration);
+	}
+
+	return NamedRerouteTitle;
 }
 
 TArray<FPCGPinProperties> UPCGRerouteSettings::InputPinProperties() const
@@ -46,17 +87,94 @@ FPCGElementPtr UPCGRerouteSettings::CreateElement() const
 	return MakeShared<FPCGRerouteElement>();
 }
 
-bool UPCGRerouteSettings::ComputeOutputPinDataDesc(const UPCGPin* OutputPin, const UPCGDataBinding* Binding, FPCGDataCollectionDesc& OutDesc) const
+#if WITH_EDITOR
+TArray<FPCGPreconfiguredInfo> UPCGRerouteSettings::GetConversionInfo() const
 {
-	// Reroutes always trivially forward data. Reroutes are culled and not visible to compute graph compilation and therefore we
-	// transparently forward the data here.
-	if (const UPCGNode* Node = Cast<UPCGNode>(GetOuter()))
+	using namespace PCGReroute::Constants::Conversion;
+	TArray<FPCGPreconfiguredInfo> ConversionInfo;
+
+	ConversionInfo.Emplace(RerouteToNamedDeclarationIndex, ToNamedDeclarationLabel, ToNamedDeclarationTooltip);
+	ConversionInfo.Emplace(RerouteToNamedPairingIndex, ToNamedPairingLabel, ToNamedPairingTooltip);
+
+	return ConversionInfo;
+}
+#endif // WITH_EDITOR
+
+bool UPCGRerouteSettings::ConvertNode(const FPCGPreconfiguredInfo& ConversionInfo)
+{
+	using namespace PCGReroute::Constants::Conversion;
+	UPCGNode* Node = CastChecked<UPCGNode>(GetOuter());
+	UPCGGraph* Graph = CastChecked<UPCGGraph>(Node->GetOuter());
+
+	switch (ConversionInfo.PreconfiguredIndex)
 	{
-		if (const UPCGPin* Pin = Node->GetInputPin(PCGPinConstants::DefaultInputLabel))
+		case RerouteToNamedDeclarationIndex:
 		{
-			OutDesc = PCGDataForGPUHelpers::ComputeInputPinDataDesc(Pin, Binding);
-			return true;
+			if (TOptional<FName> NamedRerouteTitle = GetCollisionFreeNodeName(Graph, DefaultNamedRerouteTitle))
+			{
+				Node->NodeTitle = *NamedRerouteTitle;
+			}
+			else
+			{
+				return false;
+			}
+
+			FPCGSingleNodeConverter NodeConverter(Node, UPCGNamedRerouteDeclarationSettings::StaticClass());
+			if (!NodeConverter.IsGraphInitialized() || !NodeConverter.IsSourceInitialized())
+			{
+				PCGLog::Settings::LogInvalidPreconfigurationWarning(ConversionInfo.PreconfiguredIndex, ToRerouteLabel);
+				return false;
+			}
+
+			NodeConverter.PrepareData();
+			NodeConverter.ApplyStructural();
+			NodeConverter.Finalize();
+
+			if (NodeConverter.IsComplete())
+			{
+				return true;
+			}
+			else
+			{
+				// Back out the title change
+				Node->NodeTitle = NAME_None;
+				return false;
+			}
 		}
+
+		case RerouteToNamedPairingIndex:
+		{
+			TOptional<FName> NamedRerouteTitle = GetCollisionFreeNodeName(Graph, DefaultNamedRerouteTitle);
+			if (!NamedRerouteTitle)
+			{
+				return false;
+			}
+
+			FPCGReroutePairNodeConverter NodeConverter(Node, *NamedRerouteTitle);
+			if (!NodeConverter.IsGraphInitialized() || !NodeConverter.IsSourceInitialized())
+			{
+				PCGLog::Settings::LogInvalidPreconfigurationWarning(ConversionInfo.PreconfiguredIndex, ToRerouteLabel);
+				return false;
+			}
+
+			NodeConverter.PrepareData();
+
+			UPCGNamedRerouteDeclarationSettings* DeclarationSettings = CastChecked<UPCGNamedRerouteDeclarationSettings>(NodeConverter.GetGeneratedDeclarationSettings());
+			// TODO: Intentionally handled here as it will be in the future, when the builder replaces the converter class. Remove this comment at that time.
+			for (UPCGSettings* Settings : NodeConverter.GetGeneratedUsageSettings())
+			{
+				UPCGNamedRerouteUsageSettings* UsageSettings = CastChecked<UPCGNamedRerouteUsageSettings>(Settings);
+				UsageSettings->Declaration = DeclarationSettings;
+			}
+
+			NodeConverter.ApplyStructural();
+			NodeConverter.Finalize();
+
+			return NodeConverter.IsComplete();
+		}
+
+		default:
+			break;
 	}
 
 	return false;
@@ -80,6 +198,41 @@ TArray<FPCGPinProperties> UPCGNamedRerouteDeclarationSettings::OutputPinProperti
 	InvisiblePin.bInvisiblePin = true;
 	
 	return PinProperties;
+}
+
+#if WITH_EDITOR
+TArray<FPCGPreconfiguredInfo> UPCGNamedRerouteDeclarationSettings::GetConversionInfo() const
+{
+	using namespace PCGReroute::Constants::Conversion;
+	TArray<FPCGPreconfiguredInfo> ConversionInfo;
+
+	ConversionInfo.Emplace(NamedDeclarationToRerouteIndex, ToRerouteLabel, ToRerouteLabel);
+
+	return ConversionInfo;
+}
+#endif // WITH_EDITOR
+
+bool UPCGNamedRerouteDeclarationSettings::ConvertNode(const FPCGPreconfiguredInfo& ConversionInfo)
+{
+	using namespace PCGReroute::Constants::Conversion;
+	UPCGNode* Node = CastChecked<UPCGNode>(GetOuter());
+	if (ConversionInfo.PreconfiguredIndex == NamedDeclarationToRerouteIndex)
+	{
+		FPCGRerouteDeclarationConverter NodeConverter(Node, DefaultRerouteTitle);
+		if (!NodeConverter.IsGraphInitialized() || !NodeConverter.IsSourceInitialized())
+		{
+			PCGLog::Settings::LogInvalidPreconfigurationWarning(ConversionInfo.PreconfiguredIndex, ToNamedDeclarationLabel);
+			return false;
+		}
+
+		NodeConverter.PrepareData();
+		NodeConverter.ApplyStructural();
+		NodeConverter.Finalize();
+
+		return NodeConverter.IsComplete();
+	}
+
+	return false;
 }
 
 TArray<FPCGPinProperties> UPCGNamedRerouteUsageSettings::InputPinProperties() const
@@ -115,3 +268,5 @@ bool FPCGRerouteElement::ExecuteInternal(FPCGContext* Context) const
 
 	return true;
 }
+
+#undef LOCTEXT_NAMESPACE

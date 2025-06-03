@@ -34,7 +34,7 @@ public:
 	FPreflightService(
 		const FHordeParameters& InSettings,
 		FModelInterface* InModelInterface,
-		TSharedRef<FSubmitToolServiceProvider> InServiceProvider);
+		TWeakPtr<FSubmitToolServiceProvider> InServiceProvider);
 	~FPreflightService();
 
 	void RequestPreflight();
@@ -60,8 +60,15 @@ public:
 	{
 		return Definition.HordeServerAddress;
 	}
+	const FString& GetDefaultPreflightTemplate() const
+	{
+		return Definition.DefaultPreflightTemplate;
+	}
+
+	bool SelectPreflightTemplate(FPreflightTemplateDefinition& OutTemplate) const;
 
 	FOnPreflightDataUpdated OnPreflightDataUpdated;
+	FSimpleMulticastDelegate OnHordeConnectionFailed;
 
 private:
 	void QueueFetch(bool bRequeue, float InSeconds);
@@ -69,7 +76,6 @@ private:
 	void Requeue();
 
 	void StartPreflight();
-	bool SelectPreflightTemplate(FPreflightTemplateDefinition& OutTemplate) const;
 	FString GetAdditionalTasksString(const FPreflightTemplateDefinition& InTemplate) const;
 
 	void FetchUnlinkedPreflight(const FString& InPreflightId, bool bRequeue, const FString& InOAuthToken);
@@ -86,7 +92,7 @@ private:
 	const FHordeParameters Definition;
 
 	// services we depend on
-	TSharedRef<FSubmitToolServiceProvider> ServiceProvider;
+	TWeakPtr<FSubmitToolServiceProvider> ServiceProvider;
 	FTag* PreflightTag;
 	FModelInterface* ModelInterface;
 

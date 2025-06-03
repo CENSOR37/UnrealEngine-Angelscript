@@ -72,12 +72,12 @@ class SAssetTileItem;
 struct FAssetViewItemHelper
 {
 public:
-	static TSharedRef<SWidget> CreateListItemContents(SAssetListItem* const InListItem, const TSharedRef<SWidget>& InThumbnail, FName& OutItemShadowBorder);
-	static TSharedRef<SWidget> CreateTileItemContents(SAssetTileItem* const InTileItem, const TSharedRef<SWidget>& InThumbnail, FName& OutItemShadowBorder);
+	static TSharedRef<SWidget> CreateListItemContents(SAssetListItem* const InListItem, const TSharedRef<SWidget>& InThumbnail, FName& OutItemShadowBorder, const FMargin& InFolderOverlayPadding = FMargin(0.f));
+	static TSharedRef<SWidget> CreateTileItemContents(SAssetTileItem* const InTileItem, const TSharedRef<SWidget>& InThumbnail, FName& OutItemShadowBorder, const FMargin& InFolderOverlayPadding = FMargin(0.f));
 
 private:
 	template <typename T>
-	static TSharedRef<SWidget> CreateListTileItemContents(T* const InTileOrListItem, const TSharedRef<SWidget>& InThumbnail, FName& OutItemShadowBorder);
+	static TSharedRef<SWidget> CreateListTileItemContents(T* const InTileOrListItem, const TSharedRef<SWidget>& InThumbnail, FName& OutItemShadowBorder, const FMargin& InFolderOverlayPadding);
 };
 
 /** The tile view mode of the asset view */
@@ -217,6 +217,9 @@ protected:
 	/** Generate a widget to inject extra external state indicator on the asset tooltip. */
 	TSharedRef<SWidget> GenerateExtraStateTooltipWidget() const;
 
+	/** Generate a widget to inject extra external state indicator on the asset tooltip. Need to be TSharedPtr for AssetThumbnail */
+	TSharedPtr<SWidget> GenerateExtraStateTooltipWidgetNewStyle() const;
+
 	/** Gets the visibility for the thumbnail edit mode UI */
 	EVisibility GetThumbnailEditModeUIVisibility() const;
 
@@ -264,6 +267,9 @@ protected:
 
 	/** Caches the ExternalPackagesText */
 	void CacheDirtyExternalPackageInfo();
+
+	/** If true it will expand the tooltip by default */
+	bool ShouldExpandTooltip() const;
 
 protected:
 	/** Data for a cached display tag for this item (used in the tooltip, and also as the display string in column views) */
@@ -349,6 +355,9 @@ protected:
 	/** Widget for the source control state */
 	TSharedPtr<SLayeredImage> SCCStateWidget;
 
+	/** Thumbnail tooltip widget used for asset if no given custom widget is passed */
+	TSharedPtr<IToolTip> ThumbnailWidgetITooltip;
+
 	/** Whether the item has a valid scc state brush (not empty) */
 	bool bHasCCStateBrush = false;
 
@@ -369,6 +378,7 @@ public:
 	SLATE_BEGIN_ARGS( SAssetListItem )
 		: _ThumbnailPadding(0)
 		, _ThumbnailLabel( EThumbnailLabel::ClassName )
+		, _CurrentThumbnailSize(EThumbnailSize::Medium)
 		, _ThumbnailHintColorAndOpacity( FLinearColor( 0.0f, 0.0f, 0.0f, 0.0f ) )
 		, _ItemHeight(16)
 		, _ShouldAllowToolTip(true)
@@ -387,6 +397,9 @@ public:
 
 		/** The contents of the label displayed on the thumbnail */
 		SLATE_ARGUMENT( EThumbnailLabel::Type, ThumbnailLabel )
+
+		/** Current size of the thumbnail that was generated */
+		SLATE_ATTRIBUTE(EThumbnailSize, CurrentThumbnailSize)
 
 		/**  */
 		SLATE_ATTRIBUTE( FLinearColor, ThumbnailHintColorAndOpacity )
@@ -457,14 +470,30 @@ public:
 	bool CanDisplayPrimitiveTools() const { return false; }
 
 	/** Generates a widget for a particular column */
-	virtual TSharedRef<SWidget> GenerateWidgetForColumn( const FName& ColumnName, FIsSelected InIsSelected );
+	virtual TSharedRef<SWidget> GenerateWidgetForColumn(const FName& ColumnName, FIsSelected InIsSelected);
+
+protected:
+	/** Generic ThumbnailSize for the Thumbnail */
+	int32 GetGenericThumbnailSize() const;
+
+	/** Get if AssetStatus should be visible */
+	bool ShouldAllowAssetStatusOverlay(bool bForceGenericThumbnail) const;
+
+	/** Get if AssetAction should be visible */
+	bool ShouldAllowAssetActionOverlay(bool bForceGenericThumbnail) const;
+
+	/** Get if the AssetAction indicator should be visible */
+	bool ShouldAllowAssetActionOverlayIndicator(bool bForceGenericThumbnail) const;
 
 private:
+	/** New Style columns generation */
+	TSharedRef<SWidget> GenerateWidgetForColumnNewStyle(const FName& ColumnName, FIsSelected InIsSelected);
+	
 	/** Get the expected width of an extra state icon. */
 	float GetExtraStateIconWidth() const;
 
-	/** Returns the max width size to be used by extra state icons. */
-	FOptionalSize GetExtraStateIconMaxWidth() const;
+	/** Returns the max size to be used by extra state icons. */
+	FOptionalSize GetExtraStateIconMaxSize() const;
 
 	/** Returns the size of the state icon box widget (i.e dirty image, scc)*/
 	FOptionalSize GetStateIconImageSize() const;
@@ -474,6 +503,19 @@ private:
 
 	/** Get the text color for the columns */
 	FSlateColor GetColumnTextColor(FIsSelected InIsSelected) const;
+	
+	/** Gets the path to this asset */
+	FText GetAssetPathText() const;
+
+	/** Gets the value for the specified tag in this asset */
+	FText GetAssetTagText(FName InTag) const;
+
+	/** Get the index to use for the Thumbnail WidgetSwitcher, based on the ThumbnailSize */
+	int32 GetWidgetSwitcherIndex() const;
+
+	/** Get the visibility of the dirty badge in the list view based on the current size */
+	EVisibility GetDirtyBadgeVisibility() const;
+
 private:
 	/** The handle to the thumbnail that this item is rendering */
 	TSharedPtr<FAssetThumbnail> AssetThumbnail;
@@ -492,16 +534,25 @@ private:
 
 	/** Whether the item is selected in the view without anything else being selected*/
 	FIsSelected IsSelectedExclusively;
+	
+	/** Current thumbnail size when this widget was generated */
+	TAttribute<EThumbnailSize> CurrentThumbnailSize;
+
+	/** Path text widget, need to be updated when the AssetData changes */
+	TSharedPtr<STextBlock> PathTextWidget;
 };
 
 class SAssetListViewRow : public SMultiColumnTableRow< TSharedPtr<FAssetViewItem> >
 {
 public:
 	SLATE_BEGIN_ARGS( SAssetListViewRow )
+		: _Padding(FMargin(0.f))
 		{}
-
+		
+		SLATE_STYLE_ARGUMENT( FTableRowStyle, Style )
 		SLATE_EVENT( FOnDragDetected, OnDragDetected )
 		SLATE_ARGUMENT( TSharedPtr<SAssetListItem>, AssetListItem )
+		SLATE_ATTRIBUTE( FMargin, Padding )
 
 	SLATE_END_ARGS()
 
@@ -513,7 +564,8 @@ public:
 
 		SMultiColumnTableRow< TSharedPtr<FAssetViewItem> >::Construct( 
 			FSuperRowType::FArguments()
-				.Style(FAppStyle::Get(), "ContentBrowser.AssetListView.ColumnListTableRow")
+				.Style(InArgs._Style)
+				.Padding(InArgs._Padding)
 				.OnDragDetected(InArgs._OnDragDetected), 
 			InOwnerTableView);
 		Content = this->AssetListItem;
@@ -706,20 +758,29 @@ public:
 	static float GetSmallFontHeight() { return SmallFontHeight; }
 
 protected:
+	/** Called when requesting renaming */
+	virtual void OnRequestingRename();
+
 	/** SAssetViewItem interface */
 	virtual float GetNameTextWrapWidth() const override { return LastGeometry.GetLocalSize().X - 15.f; }
 
 	/** Get the expected width of an extra state icon. */
 	float GetExtraStateIconWidth() const;
 
-	/** Returns the max width size to be used by extra state icons. */
-	FOptionalSize GetExtraStateIconMaxWidth() const;
+	/** Returns the max size to be used by extra state icons. */
+	FOptionalSize GetExtraStateIconMaxSize() const;
 
 	/** Returns the size of the state icon box widget (i.e dirty image, scc)*/
 	FOptionalSize GetStateIconImageSize() const;
 
 	/** Returns the size of the thumbnail widget */
 	FOptionalSize GetThumbnailBoxSize() const;
+
+	/** Returns the width of the tiny folder name overlay widget */
+	FOptionalSize GetTinyFolderNameWidth() const;
+
+	/** Gets the visibility of the folder name overlay on the folder icon */
+	EVisibility GetTinyFolderNameOverlayVisibility() const;
 
 	/** Gets the visibility of the asset class label in thumbnails */
 	EVisibility GetAssetClassLabelVisibility() const;
@@ -730,19 +791,17 @@ protected:
 	/** Returns the font to use for the thumbnail label */
 	FSlateFontInfo GetThumbnailFont() const;
 
-	/** Gets the max size of the name area for an asset */
-	FOptionalSize GetMaxAssetNameHeight() const;
-
+	const FSlateBrush* GetFolderSlotBackgroundImage() const;
 	const FSlateBrush* GetFolderBackgroundImage() const;
 	const FSlateBrush* GetFolderBackgroundShadowImage() const;
 
 	const FSlateBrush* GetNameAreaBackgroundImage() const;
 	const FSlateBrush* GetAssetAreaOverlayBackgroundImage() const;
-	FSlateColor GetChipBackgroundColor() const;
 	FSlateColor GetNameAreaTextColor() const;
 
 	FOptionalSize GetNameAreaMaxDesiredHeight() const;
 
+	/** Generic ThumbnailSize for the Thumbnail */
 	int32 GetGenericThumbnailSize() const;
 
 	/** Gets the visibility of the SCC icons */
@@ -755,6 +814,9 @@ protected:
 	FOptionalSize GetSourceControlIconSize() const;
 
 private:
+	/** Thumbnail Widget or Folder image holder */
+	TSharedPtr<SWidget> Thumbnail;
+
 	/** If false, the tooltip will not be displayed */
 	bool bShowType;
 

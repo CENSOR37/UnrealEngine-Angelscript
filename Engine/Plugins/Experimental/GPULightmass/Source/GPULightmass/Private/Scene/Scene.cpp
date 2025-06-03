@@ -56,19 +56,19 @@ FScene::FScene(FGPULightmass* InGPULightmass)
 	RenderState.FeatureLevel = FeatureLevel;
 
 	ENQUEUE_RENDER_COMMAND(RenderThreadInit)(
-		[&RenderState = RenderState](FRHICommandListImmediate&) mutable
+		[&RenderState = RenderState](FRHICommandListImmediate& RHICmdList) mutable
 	{
-		RenderState.RenderThreadInit();
+		RenderState.RenderThreadInit(RHICmdList);
 	});
 }
 
-void FSceneRenderState::RenderThreadInit()
+void FSceneRenderState::RenderThreadInit(FRHICommandList& RHICmdList)
 {
 	check(IsInRenderingThread());
 
-	LightmapRenderer = MakeUnique<FLightmapRenderer>(this);
+	LightmapRenderer = MakeUnique<FLightmapRenderer>(RHICmdList, this);
 	VolumetricLightmapRenderer = MakeUnique<FVolumetricLightmapRenderer>(this);
-	IrradianceCache = MakeUnique<FIrradianceCache>(Settings->IrradianceCacheQuality, Settings->IrradianceCacheSpacing, Settings->IrradianceCacheCornerRejection);
+	IrradianceCache = MakeUnique<FIrradianceCache>(RHICmdList, Settings->IrradianceCacheQuality, Settings->IrradianceCacheSpacing, Settings->IrradianceCacheCornerRejection);
 	IrradianceCache->CurrentRevision = LightmapRenderer->GetCurrentRevision();
 }
 
@@ -1272,9 +1272,10 @@ void FScene::AddGeometryInstanceFromComponent(ULandscapeComponent* InComponent)
 		InstanceRenderState.SharedBuffers = FLandscapeComponentSceneProxy::SharedBuffersMap.FindRef(InstanceRenderState.SharedBuffersKey);
 		if (InstanceRenderState.SharedBuffers == nullptr)
 		{
+			int NumRTSections = 1;
 			InstanceRenderState.SharedBuffers = new FLandscapeSharedBuffers(
 				RHICmdList,
-				InstanceRenderState.SharedBuffersKey, Initializer.SubsectionSizeQuads, Initializer.NumSubsections,
+				InstanceRenderState.SharedBuffersKey, Initializer.SubsectionSizeQuads, Initializer.NumSubsections, NumRTSections,
 				LocalFeatureLevel);
 
 			FLandscapeComponentSceneProxy::SharedBuffersMap.Add(InstanceRenderState.SharedBuffersKey, InstanceRenderState.SharedBuffers);
@@ -1568,8 +1569,10 @@ void FScene::BackgroundTick()
 				bNeedsVoxelization = false;
 			}
 
-			ENQUEUE_RENDER_COMMAND(BackgroundTickRenderThread)([&RenderState = RenderState](FRHICommandListImmediate&) mutable {
-				RenderState.BackgroundTick();
+			ENQUEUE_RENDER_COMMAND(BackgroundTickRenderThread)(
+			[&RenderState = RenderState](FRHICommandListImmediate& RHICmdList) mutable
+			{
+				RenderState.BackgroundTick(RHICmdList);
 			});
 		}
 	}
@@ -1585,11 +1588,11 @@ void FScene::BackgroundTick()
 	}
 }
 
-void FSceneRenderState::BackgroundTick()
+void FSceneRenderState::BackgroundTick(FRHICommandList& RHICmdList)
 {
 	if (IrradianceCache->CurrentRevision != LightmapRenderer->GetCurrentRevision())
 	{
-		IrradianceCache = MakeUnique<FIrradianceCache>(Settings->IrradianceCacheQuality, Settings->IrradianceCacheSpacing, Settings->IrradianceCacheCornerRejection);
+		IrradianceCache = MakeUnique<FIrradianceCache>(RHICmdList, Settings->IrradianceCacheQuality, Settings->IrradianceCacheSpacing, Settings->IrradianceCacheCornerRejection);
 		IrradianceCache->CurrentRevision = LightmapRenderer->GetCurrentRevision();
 	}
 
@@ -1875,8 +1878,7 @@ void FScene::ApplyFinishedLightmapsToWorld()
 {
 	UWorld* World = GPULightmass->World;
 
-	static const auto CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.VirtualTexturedLightmaps"));
-	const bool bUseVirtualTextures = (CVar->GetValueOnAnyThread() != 0) && UseVirtualTexturing(GetFeatureLevelShaderPlatform(World->GetFeatureLevel()));
+	const bool bUseVirtualTextures = UseVirtualTextureLightmap(GetFeatureLevelShaderPlatform(World->GetFeatureLevel()));
 
 	bool bHasSkyShadowing = LightScene.SkyLight.IsSet() && LightScene.SkyLight->CastsStationaryShadow();
 	

@@ -43,6 +43,7 @@
 #include "GameFramework/PlayerController.h"
 #include "CineCameraActor.h"
 #include "CineCameraComponent.h"
+#include "MoviePipelineHighResSetting.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MoviePipelineBlueprintLibrary)
 
@@ -596,6 +597,12 @@ void UMoviePipelineBlueprintLibrary::UpdateJobShotListFromSequence(ULevelSequenc
 									}
 								}
 							}
+							else
+							{
+								// If the content is set up wrong and doesn't have a valid parent, we need to break out of the loop
+								UE_LOG(LogMovieRenderPipeline, Error, TEXT("A camera binding was found while calculating multi-camera support, but the binding had an invalid parent (ParentGuid %s), skipping..."), *ParentGuid.ToString());
+								break;
+							}
 						}
 
 						if (bAddCamera)
@@ -902,31 +909,74 @@ int32 UMoviePipelineBlueprintLibrary::GetCurrentVersionNumber(const UMoviePipeli
 
 FIntPoint UMoviePipelineBlueprintLibrary::GetEffectiveOutputResolution(UMoviePipelinePrimaryConfig* InPrimaryConfig, UMoviePipelineExecutorShot* InPipelineExecutorShot, float DefaultOverscan)
 {
-	if (InPrimaryConfig && InPipelineExecutorShot)
+	return GetOverscannedResolution(InPrimaryConfig, InPipelineExecutorShot, DefaultOverscan);
+}
+
+FIntPoint UMoviePipelineBlueprintLibrary::GetDesiredOutputResolution(const UMoviePipelinePrimaryConfig* InPrimaryConfig)
+{
+	if (InPrimaryConfig)
 	{
 		const UMoviePipelineOutputSetting* OutputSetting = InPrimaryConfig->FindSetting<UMoviePipelineOutputSetting>();
-		const UMoviePipelineCameraSetting* CameraSetting = Cast<const UMoviePipelineCameraSetting>(UMoviePipelineBlueprintLibrary::FindOrGetDefaultSettingForShot(UMoviePipelineCameraSetting::StaticClass(), InPrimaryConfig, InPipelineExecutorShot));
 		check(OutputSetting);
-		check(CameraSetting);
-		return Utility_GetEffectiveOutputResolution(CameraSetting->bOverrideCameraOverscan ? CameraSetting->OverscanPercentage : DefaultOverscan, OutputSetting->OutputResolution);
+		return OutputSetting->OutputResolution;
 	}
 
 	return FIntPoint();
 }
 
-FIntPoint UMoviePipelineBlueprintLibrary::Utility_GetEffectiveOutputResolution(const float OverscanPercentage, const FIntPoint& InOutputResolution)
+FIntPoint UMoviePipelineBlueprintLibrary::GetOverscannedResolution(const UMoviePipelinePrimaryConfig* InPrimaryConfig, const UMoviePipelineExecutorShot* InPipelineExecutorShot, float InDefaultOverscan)
 {
-	const float ClampedOverscanPercentage = FMath::Clamp(OverscanPercentage, 0.0f, 1.0f);
-	FIntPoint EffectiveResolution(InOutputResolution);
-	if (ClampedOverscanPercentage > 0.f)
+	if (InPrimaryConfig && InPipelineExecutorShot)
 	{
-		const float Scale = 1.f + ClampedOverscanPercentage;
-		EffectiveResolution.X = FMath::CeilToInt(static_cast<float>(EffectiveResolution.X) * Scale);
-		EffectiveResolution.Y = FMath::CeilToInt(static_cast<float>(EffectiveResolution.Y) * Scale);
+		const FIntPoint DesiredOutputResolution = GetDesiredOutputResolution(InPrimaryConfig);
+		
+		const UMoviePipelineCameraSetting* CameraSettings = Cast<const UMoviePipelineCameraSetting>(FindOrGetDefaultSettingForShot(UMoviePipelineCameraSetting::StaticClass(), InPrimaryConfig, InPipelineExecutorShot));
+		check(CameraSettings);
+		const float Overscan = CameraSettings->bOverrideCameraOverscan ? CameraSettings->OverscanPercentage : InDefaultOverscan;
+		return UE::MoviePipeline::ScaleResolutionByOverscan(Overscan, DesiredOutputResolution);
 	}
 
-	return EffectiveResolution;
+	return FIntPoint();
 }
+
+FIntPoint UMoviePipelineBlueprintLibrary::GetBackbufferResolution(const UMoviePipelinePrimaryConfig* InPrimaryConfig, const UMoviePipelineExecutorShot* InPipelineExecutorShot, float InDefaultOverscan)
+{
+	if (InPrimaryConfig && InPipelineExecutorShot)
+	{
+		const FIntPoint OverscannedResolution = GetOverscannedResolution(InPrimaryConfig, InPipelineExecutorShot, InDefaultOverscan);
+
+		const UMoviePipelineHighResSetting* HighResSettings = Cast<const UMoviePipelineHighResSetting>(FindOrGetDefaultSettingForShot(UMoviePipelineHighResSetting::StaticClass(), InPrimaryConfig, InPipelineExecutorShot));
+		check(HighResSettings);
+		
+		FIntPoint TileResolution = FIntPoint(
+			FMath::CeilToInt((float)OverscannedResolution.X / (float)HighResSettings->TileCount),
+			FMath::CeilToInt((float)OverscannedResolution.Y / (float)HighResSettings->TileCount));
+
+		return HighResSettings->CalculatePaddedBackbufferSize(TileResolution);
+	}
+
+	return FIntPoint();
+}
+
+FIntRect UMoviePipelineBlueprintLibrary::GetOverscanCropRectangle(const UMoviePipelinePrimaryConfig* InPrimaryConfig, const UMoviePipelineExecutorShot* InPipelineExecutorShot, float DefaultOverscan)
+{
+	if (InPrimaryConfig && InPipelineExecutorShot)
+	{
+		const FIntPoint DesiredOutputResolution = GetDesiredOutputResolution(InPrimaryConfig);
+		const FIntPoint OverscannedResolution = GetOverscannedResolution(InPrimaryConfig, InPipelineExecutorShot, DefaultOverscan);
+		
+		FIntRect CropRect;
+
+		// Overscan is symmetrical, so this difference is always evenly divisible by 2.
+		CropRect.Min = (OverscannedResolution - DesiredOutputResolution) / 2;
+		CropRect.Max = CropRect.Min + DesiredOutputResolution;
+
+		return CropRect;
+	}
+
+	return FIntRect();
+}
+
 
 UCineCameraComponent* UMoviePipelineBlueprintLibrary::Utility_GetCurrentCineCamera(const UWorld* InWorld)
 {

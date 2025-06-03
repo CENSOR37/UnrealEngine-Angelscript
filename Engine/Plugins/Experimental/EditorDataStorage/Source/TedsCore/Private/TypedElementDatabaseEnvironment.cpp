@@ -9,11 +9,14 @@ namespace UE::Editor::DataStorage
 		FMassEntityManager& InMassEntityManager, FMassProcessingPhaseManager& InMassPhaseManager)
 		: DataStorage(InDataStorage)
 		, DirectDeferredCommands(*this)
+		, MappingTable(InDataStorage)
+		, Queries(DynamicColumnGenerator)
 		, MementoSystem(InDataStorage)
 		, ValueTagManager(DynamicColumnGenerator)
 		, MassEntityManager(InMassEntityManager)
 		, MassPhaseManager(InMassPhaseManager)
 	{
+		DynamicColumnGenerator.SetQueryStore(Queries);
 	}
 
 	Legacy::FCommandBuffer& FEnvironment::GetDirectDeferredCommands()
@@ -26,14 +29,14 @@ namespace UE::Editor::DataStorage
 		return DirectDeferredCommands;
 	}
 
-	FIndexTable& FEnvironment::GetIndexTable()
+	FMappingTable& FEnvironment::GetMappingTable()
 	{
-		return IndexTable;
+		return MappingTable;
 	}
 
-	const FIndexTable& FEnvironment::GetIndexTable() const
+	const FMappingTable& FEnvironment::GetMappingTable() const
 	{
-		return IndexTable;
+		return MappingTable;
 	}
 
 	FScratchBuffer& FEnvironment::GetScratchBuffer()
@@ -93,7 +96,7 @@ namespace UE::Editor::DataStorage
 
 	const UScriptStruct* FEnvironment::FindDynamicColumn(const UScriptStruct& Template, const FName& Identifier)
 	{
-		return DynamicColumnGenerator.FindColumn(Template, Identifier);
+		return DynamicColumnGenerator.FindByTemplateId(Template, Identifier);
 	}
 
 	const UScriptStruct* FEnvironment::GenerateDynamicColumn(const UScriptStruct& Template, const FName& Identifier)
@@ -111,11 +114,24 @@ namespace UE::Editor::DataStorage
 		return ValueTagManager.GenerateColumnType(Tag);
 	}
 
+	void FEnvironment::ForEachDynamicColumn(const UScriptStruct& Template, TFunctionRef<void(const UScriptStruct& Type)> Callback) const
+	{
+		DynamicColumnGenerator.ForEachDynamicColumn(Template, [Callback](const FDynamicColumnGeneratorInfo& Info)
+    		{
+    			if (Info.Type)
+    			{
+    				Callback(*Info.Type);
+    			}
+    		});
+	}
+
 	void FEnvironment::NextUpdateCycle()
 	{
 		Queries.UpdateActivatableQueries();
 		FlushCommands();
 		ScratchBuffer.BatchDelete();
+		MappingTable.RemoveInvalidRows();
+
 		UpdateCycleId++;
 	}
 

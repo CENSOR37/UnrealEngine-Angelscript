@@ -351,7 +351,7 @@ public:
 	 *	 the level editor creates.
 	 *   @see FGenericFilter on how to create generic filters
 	 */
-	void AddCustomFilterToOutliner(FLevelEditorOutlinerSettings::FOutlinerFilterFactory InCreateCustomFilter);
+	virtual void AddCustomFilterToOutliner(FLevelEditorOutlinerSettings::FOutlinerFilterFactory InCreateCustomFilter);
 
 	/**  Add a custom class filter to the outliner filter bar. These represent asset/actor type filters and are OR'd
 	 *   @see FLevelEditorOutlinerSettings
@@ -432,10 +432,7 @@ private:
 	// Callback for persisting the Level Editor's layout.
 	void HandleTabManagerPersistLayout( const TSharedRef<FTabManager::FLayout>& LayoutToSave )
 	{
-		if (FUnrealEdMisc::Get().IsSavingLayoutOnClosedAllowed())
-		{
-			FLayoutSaveRestore::SaveToConfig(GEditorLayoutIni, LayoutToSave);
-		}
+		FLayoutSaveRestore::SaveToConfig(GEditorLayoutIni, LayoutToSave);
 	}
 
 	/** Spawn the main level editor tab */

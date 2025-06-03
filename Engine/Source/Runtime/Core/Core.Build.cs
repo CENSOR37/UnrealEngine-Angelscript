@@ -3,8 +3,6 @@
 using UnrealBuildTool;
 using System;
 using System.IO;
-using EpicGames.Core;
-using Microsoft.Extensions.Logging;
 
 public class Core : ModuleRules
 {
@@ -20,26 +18,43 @@ public class Core : ModuleRules
 		if (Target.Platform == UnrealTargetPlatform.Android)
 		{
 			PrivateDependencyModuleNames.Add("GoogleGameSDK");
+			
+			PrivateIncludePathModuleNames.Add("VulkanRHI"); 				// Required for AndroidPlatformMisc
 
 			if (Target.Configuration != UnrealTargetConfiguration.Shipping)
 			{
-				PrivateDependencyModuleNames.Add("HWCPipe");        // Performance counters for ARM CPUs and ARM Mali GPUs
+				PrivateDependencyModuleNames.Add("libGPUCounters");        // Performance counters for ARM CPUs and ARM Mali GPUs
 				PrivateDependencyModuleNames.Add("heapprofd");      // Exposes custom allocators to Google's Memory Profiler
 			}
+			string ModulePath = Utils.MakePathRelativeTo(ModuleDirectory, Target.RelativeEnginePath);
+			AdditionalPropertiesForReceipt.Add("AndroidPlugin", Path.Combine(ModulePath, "Core_APL.xml"));
 		}
 
 		PrivateDependencyModuleNames.Add("AtomicQueue");
+		PrivateDependencyModuleNames.Add("AutoRTFM");
 		PrivateDependencyModuleNames.Add("BLAKE3");
 		PrivateDependencyModuleNames.Add("OodleDataCompression");
 		PrivateDependencyModuleNames.Add("xxhash");
 
 		PublicDependencyModuleNames.Add("GuidelinesSupportLibrary");
 		PublicDependencyModuleNames.Add("TraceLog");
+		PublicDependencyModuleNames.Add("AtomicQueue");
 
 		PrivateIncludePathModuleNames.AddRange(
 			new string[] {
 				"DerivedDataCache",
 				"TargetPlatform",
+
+				"Json",
+				"RSA"
+
+			}
+			);
+
+		PublicIncludePathModuleNames.AddRange(
+			new string[] {
+				"AutoRTFM",
+				"ImageCore"
 			}
 			);
 
@@ -105,7 +120,7 @@ public class Core : ModuleRules
 				"zlib",
 				"PLCrashReporter"
 				);
-			PublicFrameworks.AddRange(new string[] { "Cocoa", "Carbon", "IOKit", "Security", "UniformTypeIdentifiers", "Network" });
+			PublicFrameworks.AddRange(new string[] { "Cocoa", "Carbon", "IOKit", "Security", "UniformTypeIdentifiers", "Network", "ScreenCaptureKit", "SystemConfiguration" });
 
 			PrivateDependencyModuleNames.Add("mimalloc");
 			PrivateDefinitions.Add("PLATFORM_BUILDS_MIMALLOC=1");
@@ -129,13 +144,18 @@ public class Core : ModuleRules
 				AddEngineThirdPartyPrivateStaticDependencies(Target,
 					"PLCrashReporter"
 					);
+
+				PrivateIncludePathModuleNames.Add("MarketplaceKit");
 			}
 			if (Target.Platform == UnrealTargetPlatform.VisionOS)
 			{
 				PublicFrameworks.Add("CoreMotion");
 			}
 
-			PrivateIncludePathModuleNames.Add("ApplicationCore");
+			if (Target.bCompileAgainstApplicationCore)
+			{
+				PrivateIncludePathModuleNames.Add("ApplicationCore");
+			}
 
 			bool bSupportAdvertising = Target.Platform == UnrealTargetPlatform.IOS;
 			if (bSupportAdvertising)
@@ -153,6 +173,7 @@ public class Core : ModuleRules
 					PublicDefinitions.Add("UE_MEMORY_TRACE_AVAILABLE=1");
 					PublicDefinitions.Add("UE_MEMORY_TAGS_TRACE_ENABLED=1");
 					PublicDefinitions.Add("UE_CALLSTACK_TRACE_ENABLED=1");
+					PublicDefinitions.Add("UE_CALLSTACK_TRACE_MAX_FRAMES=64");
 				}
 			}
 		}
@@ -169,6 +190,7 @@ public class Core : ModuleRules
 				PublicDefinitions.Add("UE_MEMORY_TRACE_AVAILABLE=1");
 				PublicDefinitions.Add("UE_MEMORY_TAGS_TRACE_ENABLED=1");
 				PublicDefinitions.Add("UE_CALLSTACK_TRACE_ENABLED=1");
+				PublicDefinitions.Add("UE_CALLSTACK_TRACE_MAX_FRAMES=64");
 				PrivateDefinitions.Add("UE_CALLSTACK_TRACE_ANDROID_USE_STACK_FRAMES_WALKING=1");
 
 				// Support for memory tracing libc.so malloc
@@ -215,97 +237,17 @@ public class Core : ModuleRules
 			// Enabling more crash information on Desktop platforms.
 			PublicDefinitions.Add("WITH_ADDITIONAL_CRASH_CONTEXTS=1");
 		}
-		
-		// On Windows platform, VSPerfExternalProfiler.cpp needs access to "VSPerf.h".  This header is included with Visual Studio, but it's not in a standard include path.
-		if (Target.Platform.IsInGroup(UnrealPlatformGroup.Windows))
+
+		if (Target.Platform.IsInGroup(UnrealPlatformGroup.Windows) && Target.Configuration != UnrealTargetConfiguration.Shipping)
 		{
-			bool VSPerfDefined = false;
-			string VisualStudioInstallation = Target.WindowsPlatform.IDEDir;
-			if (VisualStudioInstallation != null && VisualStudioInstallation != string.Empty && Directory.Exists(VisualStudioInstallation))
-			{
-				string SubFolderName = "x64/PerfSDK/";
-				string PerfIncludeDirectory = Path.Combine(VisualStudioInstallation, String.Format("Team Tools/Performance Tools/{0}", SubFolderName));
-
-				if (File.Exists(Path.Combine(PerfIncludeDirectory, "VSPerf.h"))
-					&& Target.Configuration != UnrealTargetConfiguration.Shipping)
-				{
-					PrivateIncludePaths.Add(PerfIncludeDirectory);
-					PublicDefinitions.Add("WITH_VS_PERF_PROFILER=1");
-					VSPerfDefined = true;
-				}
-			}
-
-			if (!VSPerfDefined)
-			{
-				PublicDefinitions.Add("WITH_VS_PERF_PROFILER=0");
-			}
-		}
-
-		// Superluminal instrumentation support, if one has it installed
-		if (Target.Platform.IsInGroup(UnrealPlatformGroup.Windows))
-		{
-			string SuperluminalInstallDir = OperatingSystem.IsWindows() ? Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Superluminal\Performance", "InstallDir", null) as string : null;
-			if (String.IsNullOrEmpty(SuperluminalInstallDir))
-			{
-				SuperluminalInstallDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Superluminal/Performance");
-			}
-
-			string SuperluminalApiDir = Path.Combine(SuperluminalInstallDir, "API/");
-			string SubFolderName = "lib/x64/";
-			string SuperluminalLibDir = Path.Combine(SuperluminalApiDir, SubFolderName);
-
-			if (Target.Configuration != UnrealTargetConfiguration.Shipping &&
-				File.Exists(Path.Combine(SuperluminalApiDir, "include/Superluminal/PerformanceAPI_capi.h")))
-			{
-				if (Target.bDebugBuildsActuallyUseDebugCRT == true && Target.Configuration == UnrealTargetConfiguration.Debug)
-				{
-					PublicAdditionalLibraries.Add(Path.Combine(SuperluminalLibDir, "PerformanceAPI_MDd.lib"));
-				}
-				else
-				{
-					PublicAdditionalLibraries.Add(Path.Combine(SuperluminalLibDir, "PerformanceAPI_MD.lib"));
-				}
-				PrivateDefinitions.Add("WITH_SUPERLUMINAL_PROFILER=1");
-				PrivateIncludePaths.Add(Path.Combine(SuperluminalApiDir, "include/"));
-			}
-			else
-			{
-				PrivateDefinitions.Add("WITH_SUPERLUMINAL_PROFILER=0");
-			}
-		}
-
-		// Detect if the Concurrency Viewer Extension is installed
-		if (Target.Platform.IsInGroup(UnrealPlatformGroup.Windows))
-		{
-			bool VSCVDefined = false;
-			string VisualStudioInstallation = Target.WindowsPlatform.IDEDir;
-			if (VisualStudioInstallation != null && VisualStudioInstallation != string.Empty && Directory.Exists(VisualStudioInstallation))
-			{
-				string SubFolderName = @"Common7\IDE\Extensions\jcn3iwfw.vp2\SDK\Native\Inc";
-				string IncludeDirectory = Path.Combine(VisualStudioInstallation, SubFolderName);
-
-				if (File.Exists(Path.Combine(IncludeDirectory, "cvmarkers.h"))
-					&& Target.Configuration != UnrealTargetConfiguration.Shipping)
-				{
-					PrivateIncludePaths.Add(IncludeDirectory);
-					PublicDefinitions.Add("WITH_CONCURRENCYVIEWER_PROFILER=1");
-					VSCVDefined = true;
-				}
-			}
-
-			if (!VSCVDefined)
-			{
-				PublicDefinitions.Add("WITH_CONCURRENCYVIEWER_PROFILER=0");
-			}
-		}
-
-		if (Target.bWithDirectXMath && Target.Platform == UnrealTargetPlatform.Win64)
-		{
-			PublicDefinitions.Add("WITH_DIRECTXMATH=1");
-		}
-		else
-		{
-			PublicDefinitions.Add("WITH_DIRECTXMATH=0");
+			// Concurrency visualizer extension for visual studio
+			PrivateDependencyModuleNames.Add("ConcurrencyVisualizer");
+			
+			// Super Luminal.
+			PrivateDependencyModuleNames.Add("SuperLuminal");
+			
+			// Visual studio profiler
+			PrivateDependencyModuleNames.Add("VSPerfExternalProfiler");
 		}
 
 		if (Target.IsInPlatformGroup(UnrealPlatformGroup.Apple) ||
@@ -355,18 +297,23 @@ public class Core : ModuleRules
 
 		PrivateDefinitions.Add("UE_DEFINE_LEGACY_MATH_CONSTANT_MACRO_NAMES=0");
 
-		UnsafeTypeCastWarningLevel = WarningLevel.Error;
+		PrivateDependencyModuleNames.Add("AutoRTFM");
+
+		CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Error;
 
 		IWYUSupport = IWYUSupport.KeepAsIs;
 
-		PrivateDefinitions.Add("UE_PERSISTENT_ALLOCATOR_RESERVE_SIZE=" + GetPersistentAllocatorReserveSize().ToString() + "ULL");
+		if (Target.WindowsPlatform.bEnableInstrumentation)
+		{
+			PrivateDependencyModuleNames.Add("Detours");
+		}
 
 		PublicDefinitions.Add("UE_MERGED_MODULES=" + (Target.bMergeModules ? "1" : "0"));
 	}
 
 	protected virtual bool SupportsBinaryConfig(ReadOnlyTargetRules Target)
 	{
-		return Target.Platform != UnrealTargetPlatform.Android;
+		return true;// Target.Platform != UnrealTargetPlatform.Android;
 	}
 
 	// Decide if validating memory allocator (aka MallocStomp) can be used on the current plVatform.
@@ -379,31 +326,5 @@ public class Core : ModuleRules
 			 Target.Platform == UnrealTargetPlatform.Linux ||
 			 Target.Platform == UnrealTargetPlatform.LinuxArm64 ||
 			 Target.Platform == UnrealTargetPlatform.Win64);
-	}
-
-	private ulong ReadPersistentAllocatorReserveSize(ConfigHierarchyType ConfigHierarchy)
-	{
-		ConfigHierarchy Ini = ConfigCache.ReadHierarchy(ConfigHierarchy, DirectoryReference.FromFile(Target.ProjectFile), Target.Platform);
-		int SizeOfPermanentObjectPool = 0;
-		if (Ini.GetInt32("/Script/Engine.GarbageCollectionSettings", "gc.SizeOfPermanentObjectPool", out SizeOfPermanentObjectPool))
-		{
-			Target.Logger.LogWarning("/Script/Engine.GarbageCollectionSettings, gc.SizeOfPermanentObjectPool ini for Project {0} setting was deprecated in a favor of MemoryPools, PersistentAllocatorReserveSizeMB", Target.ProjectFile.ToString());
-		}
-		int PersistentAllocatorReserveSizeMB = 0;
-		Ini.GetInt32("MemoryPools", "PersistentAllocatorReserveSizeMB", out PersistentAllocatorReserveSizeMB);
-		return (ulong)PersistentAllocatorReserveSizeMB * 1024 * 1024;
-	}
-
-	private ulong GetPersistentAllocatorReserveSize()
-	{
-		ConfigHierarchyType ConfigHierarchy = Target.Type == TargetType.Editor ? ConfigHierarchyType.Editor : ConfigHierarchyType.Engine;
-		ulong PersistentAllocatorReserveSizeMB = ReadPersistentAllocatorReserveSize(ConfigHierarchy);
-		if (PersistentAllocatorReserveSizeMB == 0 && ConfigHierarchy == ConfigHierarchyType.Editor)
-		{
-			// if Editor doesn't define PersistentAllocatorReserveSizeMB, read the one from the Engine and simply double it
-			PersistentAllocatorReserveSizeMB = ReadPersistentAllocatorReserveSize(ConfigHierarchyType.Engine) * 2;
-		}
-
-		return PersistentAllocatorReserveSizeMB;
 	}
 }

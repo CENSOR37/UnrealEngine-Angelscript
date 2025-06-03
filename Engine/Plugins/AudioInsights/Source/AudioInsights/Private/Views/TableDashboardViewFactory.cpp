@@ -6,6 +6,7 @@
 #include "Containers/Array.h"
 #include "Framework/Commands/UICommandList.h"
 #include "Templates/SharedPointer.h"
+#include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/SBoxPanel.h"
 
 #if WITH_EDITOR
@@ -34,10 +35,10 @@ namespace UE::Audio::Insights
 
 	TSharedRef<SWidget> FTraceTableDashboardViewFactory::GenerateWidgetForColumn(TSharedRef<IDashboardDataViewEntry> InRowData, const FName& Column)
 	{
-		const IDashboardDataViewEntry& RowData = InRowData.Get();
 		const FColumnData& ColumnData = GetColumns()[Column];
-		const FText Label = ColumnData.GetDisplayValue(RowData);
-		if (Label.IsEmpty())
+		const FText ValueText = ColumnData.GetDisplayValue(InRowData.Get());
+
+		if (ValueText.IsEmpty())
 		{
 			return SNullWidget::NullWidget;
 		}
@@ -45,7 +46,14 @@ namespace UE::Audio::Insights
 		return SNew(SHorizontalBox)
 		+ SHorizontalBox::Slot().Padding(2)
 		[
-			SNew(STextBlock).Text(Label)
+			SNew(STextBlock)
+			.Text_Lambda([this, InRowData, Column]()
+			{
+				const FColumnData& ColumnData = GetColumns()[Column];
+				const FText ValueText = ColumnData.GetDisplayValue(InRowData.Get());
+
+				return ValueText;
+			})
 		];
 	}
 
@@ -98,7 +106,7 @@ namespace UE::Audio::Insights
 			[](const TPair<FName, FColumnData>& ColumnInfo) { return ColumnInfo.Value.bDefaultHidden; },
 			[](const TPair<FName, FColumnData>& ColumnInfo) { return ColumnInfo.Key; });
 
-		TSharedRef<SHeaderRow> HeaderRowWidget = SNew(SHeaderRow)
+		SAssignNew(HeaderRowWidget, SHeaderRow)
 		.CanSelectGeneratedColumn(true); // Allows for showing/hiding columns
 
 		// This only works if header row columns are added with slots and not programmatically
@@ -123,10 +131,10 @@ namespace UE::Audio::Insights
 			HeaderRowWidget->AddColumn(*NewColumn);
 		}
 
-		return HeaderRowWidget;
+		return HeaderRowWidget.ToSharedRef();
 	}
 
-	TSharedRef<SWidget> FTraceTableDashboardViewFactory::MakeWidget()
+	TSharedRef<SWidget> FTraceTableDashboardViewFactory::MakeWidget(TSharedRef<SDockTab> OwnerTab, const FSpawnTabArgs& SpawnTabArgs)
 	{
 		if (!DashboardWidget.IsValid())
 		{
@@ -169,7 +177,15 @@ namespace UE::Audio::Insights
 			.FillHeight(1.0f)
 			.Padding(0, 2)
 			[
-				FilteredEntriesListView->AsShared()
+				SNew(SScrollBox)
+				.Orientation(EOrientation::Orient_Horizontal)
+				+ SScrollBox::Slot()
+				.Padding(0)
+				.FillSize(1.0f)
+				.HAlign(HAlign_Fill)
+				[
+					FilteredEntriesListView->AsShared()
+				]
 			];
 		}
 
@@ -183,11 +199,11 @@ namespace UE::Audio::Insights
 	}
 
 
-	void FTraceTableDashboardViewFactory::RebuildFilteredEntriesListView()
+	void FTraceTableDashboardViewFactory::RefreshFilteredEntriesListView()
 	{
 		if (FilteredEntriesListView.IsValid())
 		{
-			FilteredEntriesListView->RebuildList();
+			FilteredEntriesListView->RequestListRefresh();
 		}
 	}
 
@@ -228,7 +244,7 @@ namespace UE::Audio::Insights
 				}
 			}
 
-			RebuildFilteredEntriesListView();
+			RefreshFilteredEntriesListView();
 			UpdateFilterReason = EProcessReason::None;
 		}
 
@@ -287,34 +303,41 @@ namespace UE::Audio::Insights
 
 	TSharedRef<SWidget> FTraceObjectTableDashboardViewFactory::GenerateWidgetForColumn(TSharedRef<IDashboardDataViewEntry> InRowData, const FName& Column)
 	{
-		const IDashboardDataViewEntry& RowData = InRowData.Get();
 		const FColumnData& ColumnData = GetColumns()[Column];
-		const FText Label = ColumnData.GetDisplayValue(RowData);
-		if (Label.IsEmpty())
+		const FText ValueText = ColumnData.GetDisplayValue(InRowData.Get());
+
+		if (ValueText.IsEmpty())
 		{
 			return SNullWidget::NullWidget;
 		}
 
-		TSharedPtr<IDashboardDataViewEntry> RowDataPtr = InRowData;
 		return SNew(SHorizontalBox)
 		+ SHorizontalBox::Slot().Padding(2)
 		[
-			SNew(STextBlock).Text(Label)
-			.ColorAndOpacity(GetRowColor(RowDataPtr))
-			.OnDoubleClicked_Lambda([this, RowDataPtr](const FGeometry& MyGeometry, const FPointerEvent& PointerEvent)
+			SNew(STextBlock)
+			.Text_Lambda([this, InRowData, Column]()
+			{
+				const FColumnData& ColumnData = GetColumns()[Column];
+				const FText ValueText = ColumnData.GetDisplayValue(InRowData.Get());
+
+				return ValueText;
+			})
+			.ColorAndOpacity_Lambda([this, InRowData]()
+			{
+				return GetRowColor(InRowData.ToSharedPtr());
+			})
+			.OnDoubleClicked_Lambda([this, InRowData](const FGeometry& MyGeometry, const FPointerEvent& PointerEvent)
 			{
 #if WITH_EDITOR
 				if (GEditor)
 				{
-					TSharedPtr<IObjectDashboardEntry> ObjectData = StaticCastSharedPtr<IObjectDashboardEntry>(RowDataPtr);
-					if (ObjectData.IsValid())
+					const TSharedRef<IObjectDashboardEntry> ObjectData = StaticCastSharedRef<IObjectDashboardEntry>(InRowData);
+					const TObjectPtr<UObject> Object = ObjectData->GetObject();
+
+					if (Object && Object->IsAsset())
 					{
-						const UObject* Object = ObjectData->GetObject();
-						if (Object && Object->IsAsset())
-						{
-							GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(Object);
-							return FReply::Handled();
-						}
+						GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(Object);
+						return FReply::Handled();
 					}
 				}
 #endif // WITH_EDITOR
@@ -354,7 +377,7 @@ namespace UE::Audio::Insights
 		return FReply::Unhandled();
 	}
 
-	TSharedRef<SWidget> FTraceObjectTableDashboardViewFactory::MakeWidget()
+	TSharedRef<SWidget> FTraceObjectTableDashboardViewFactory::MakeWidget(TSharedRef<SDockTab> OwnerTab, const FSpawnTabArgs& SpawnTabArgs)
 	{
 		if (!DashboardWidget.IsValid())
 		{
@@ -376,7 +399,7 @@ namespace UE::Audio::Insights
 			.AutoHeight()
 			.HAlign(HAlign_Fill)
 			[
-				FTraceTableDashboardViewFactory::MakeWidget()
+				FTraceTableDashboardViewFactory::MakeWidget(OwnerTab, SpawnTabArgs)
 			];
 
 			if (FilteredEntriesListView.IsValid())

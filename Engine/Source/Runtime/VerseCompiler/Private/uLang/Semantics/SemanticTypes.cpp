@@ -51,8 +51,12 @@ SmallDefinitionArray CNormalType::FindTypeMember(const CSymbol& MemberName, EMem
 // CNominalType
 //=======================================================================================
 
-CUTF8String CNominalType::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const
+CUTF8String CNominalType::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const
 {
+    if (Flag == ETypeStringFlag::Qualified)
+    {
+        return GetQualifiedNameString(*Definition());
+    }
     return Definition()->AsNameStringView();
 }
 
@@ -87,13 +91,13 @@ COptionType::COptionType(CSemanticProgram& Program, const CTypeBase* ValueType)
 //=======================================================================================
 // CTypeType
 //=======================================================================================
-CUTF8String CTypeType::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const
+CUTF8String CTypeType::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const
 {
     const CNormalType& NegativeType = _NegativeType->GetNormalType();
     const CNormalType& PositiveType = _PositiveType->GetNormalType();
     if (!bLinkable && &NegativeType == &PositiveType)
     {
-        return NegativeType.AsCodeRecursive(OuterPrecedence, VisitedFlowTypes, bLinkable).AsCString();
+        return NegativeType.AsCodeRecursive(OuterPrecedence, VisitedFlowTypes, bLinkable, Flag).AsCString();
     }
     if (&NegativeType == &GetProgram()._falseType)
     {
@@ -101,17 +105,18 @@ CUTF8String CTypeType::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TA
         {
             return "type";
         }
-        return CUTF8String("subtype(%s)", PositiveType.AsCodeRecursive(ETypeSyntaxPrecedence::List, VisitedFlowTypes, bLinkable).AsCString());
+        const char* const KeywordString = RequiresCastable() ? "castable_subtype" : "subtype";
+        return CUTF8String("%s(%s)", KeywordString, PositiveType.AsCodeRecursive(ETypeSyntaxPrecedence::List, VisitedFlowTypes, bLinkable, Flag).AsCString());
     }
     if (_PositiveType == &GetProgram()._anyType)
     {
-        return CUTF8String("supertype(%s)", NegativeType.AsCodeRecursive(ETypeSyntaxPrecedence::List, VisitedFlowTypes, bLinkable).AsCString());
+        return CUTF8String("supertype(%s)", NegativeType.AsCodeRecursive(ETypeSyntaxPrecedence::List, VisitedFlowTypes, bLinkable, Flag).AsCString());
     }
     // There isn't a good single expression to represent this.
     return CUTF8String(
         "type(%s, %s)",
-        NegativeType.AsCodeRecursive(ETypeSyntaxPrecedence::List, VisitedFlowTypes, bLinkable).AsCString(),
-        PositiveType.AsCodeRecursive(ETypeSyntaxPrecedence::List, VisitedFlowTypes, bLinkable).AsCString());
+        NegativeType.AsCodeRecursive(ETypeSyntaxPrecedence::List, VisitedFlowTypes, bLinkable, Flag).AsCString(),
+        PositiveType.AsCodeRecursive(ETypeSyntaxPrecedence::List, VisitedFlowTypes, bLinkable, Flag).AsCString());
 }
 
 
@@ -119,21 +124,21 @@ CUTF8String CTypeType::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TA
 // CTupleType
 //=======================================================================================
 
-CUTF8String CTupleType::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const
+CUTF8String CTupleType::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const
 {
     CUTF8StringBuilder DestCode;
     DestCode.Append("tuple(");
-    DestCode.Append(AsParamsCode(OuterPrecedence, VisitedFlowTypes, false, bLinkable));
+    DestCode.Append(AsParamsCode(OuterPrecedence, VisitedFlowTypes, false, bLinkable, Flag));
     DestCode.Append(')');
     return DestCode.MoveToString();
 }
 
-CUTF8String CTupleType::AsParamsCode(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool WithColon) const
+CUTF8String CTupleType::AsParamsCode(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool WithColon, ETypeStringFlag Flag) const
 {
-    return AsParamsCode(OuterPrecedence, VisitedFlowTypes, WithColon, false);
+    return AsParamsCode(OuterPrecedence, VisitedFlowTypes, WithColon, false, Flag);
 }
 
-CUTF8String CTupleType::AsParamsCode(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool WithColon, bool bLinkable) const
+CUTF8String CTupleType::AsParamsCode(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool WithColon, bool bLinkable, ETypeStringFlag Flag) const
 {
     CUTF8StringBuilder DestCode;
     for (int32_t ElementIndex = 0; ElementIndex < _Elements.Num(); ++ElementIndex)
@@ -143,7 +148,7 @@ CUTF8String CTupleType::AsParamsCode(ETypeSyntaxPrecedence OuterPrecedence, TArr
         {
             DestCode.Append(':');
         }
-        DestCode.Append(Element->AsCodeRecursive(ETypeSyntaxPrecedence::List, VisitedFlowTypes, bLinkable));
+        DestCode.Append(Element->AsCodeRecursive(ETypeSyntaxPrecedence::List, VisitedFlowTypes, bLinkable, Flag));
         if (ElementIndex + 1 < _Elements.Num())
         {
             DestCode.Append(',');
@@ -187,9 +192,16 @@ CTupleType::ElementArray CTupleType::ElementsWithSortedNames() const
     Algo::Sort(TRangeView{Elements.begin() + GetFirstNamedIndex(), Elements.end()}, 
         [] (const CTypeBase* Type1, const CTypeBase* Type2)
         {
-            const CNamedType& NamedType1 = Type1->GetNormalType().AsChecked<CNamedType>();
-            const CNamedType& NamedType2 = Type2->GetNormalType().AsChecked<CNamedType>();
-            return NamedType1.GetName() < NamedType2.GetName();
+            const CNamedType* NamedType1 = Type1->GetNormalType().AsNullable<CNamedType>();
+            const CNamedType* NamedType2 = Type2->GetNormalType().AsNullable<CNamedType>();
+            if (NamedType1 && NamedType2)
+            {
+                return NamedType1->GetName() < NamedType2->GetName();
+            }
+            else // Something is not as expected, in all known cases a glitch has already been reported, try to limp along without crashing.
+            {
+                return NamedType1 < NamedType2;
+            }
         });
     return Elements;
 }
@@ -231,7 +243,7 @@ const CTypeBase* CFunctionType::GetOrCreateParamType(CSemanticProgram& Program, 
     return GetOrCreateParamTypeImpl(Program, uLang::Move(ParamTypes), FirstNamedIndex);
 }
 
-void CFunctionType::BuildTypeVariableCode(CUTF8StringBuilder& Builder, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const
+void CFunctionType::BuildTypeVariableCode(CUTF8StringBuilder& Builder, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const
 {
     const char* TypeVariableSeparator = " where ";
     for (const CTypeVariable* TypeVariable : GetTypeVariables())
@@ -242,7 +254,7 @@ void CFunctionType::BuildTypeVariableCode(CUTF8StringBuilder& Builder, TArray<co
         }
         Builder.Append(TypeVariableSeparator);
         TypeVariableSeparator = ",";
-        Builder.Append(TypeVariable->AsCodeRecursive(ETypeSyntaxPrecedence::Min, VisitedFlowTypes, bLinkable).AsCString());
+        Builder.Append(TypeVariable->AsCodeRecursive(ETypeSyntaxPrecedence::Min, VisitedFlowTypes, bLinkable, Flag).AsCString());
     }
 }
 
@@ -259,7 +271,7 @@ void CFunctionType::BuildEffectAttributeCode(CUTF8StringBuilder& Builder) const
     }
 }
 
-void CFunctionType::BuildParameterBlockCode(CUTF8StringBuilder& Builder, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const
+void CFunctionType::BuildParameterBlockCode(CUTF8StringBuilder& Builder, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const
 {
     Builder.Append('(');
 
@@ -268,27 +280,26 @@ void CFunctionType::BuildParameterBlockCode(CUTF8StringBuilder& Builder, TArray<
     {
         Builder.Append(ParamSeparator);
         ParamSeparator = ",";
-
         Builder.Append(':');
-        Builder.Append(ParamType->AsCodeRecursive(ETypeSyntaxPrecedence::Definition, VisitedFlowTypes, false));
+        Builder.Append(ParamType->AsCodeRecursive(ETypeSyntaxPrecedence::Definition, VisitedFlowTypes, false, Flag));
     }
 
-    BuildTypeVariableCode(Builder, VisitedFlowTypes, bLinkable);
+    BuildTypeVariableCode(Builder, VisitedFlowTypes, bLinkable, Flag);
 
     Builder.Append(')');
 
     BuildEffectAttributeCode(Builder);
 }
 
-CUTF8String CFunctionType::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const
+CUTF8String CFunctionType::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const
 {
     CUTF8StringBuilder DestCode;
     if (_TypeVariables.Num() || _Effects != EffectSets::FunctionDefault)
     {
         DestCode.Append("type{_");
-        BuildParameterBlockCode(DestCode, VisitedFlowTypes, bLinkable);
+        BuildParameterBlockCode(DestCode, VisitedFlowTypes, bLinkable, Flag);
         DestCode.Append(':');
-        DestCode.Append(_ReturnType.AsCodeRecursive(ETypeSyntaxPrecedence::Definition, VisitedFlowTypes, bLinkable));
+        DestCode.Append(_ReturnType.AsCodeRecursive(ETypeSyntaxPrecedence::Definition, VisitedFlowTypes, bLinkable, Flag));
         DestCode.Append('}');
     }
     else
@@ -298,9 +309,9 @@ CUTF8String CFunctionType::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence
         {
             DestCode.Append('(');
         }
-        DestCode.Append(_ParamsType->AsCodeRecursive(ETypeSyntaxPrecedence::To, VisitedFlowTypes, bLinkable));
+        DestCode.Append(_ParamsType->AsCodeRecursive(ETypeSyntaxPrecedence::To, VisitedFlowTypes, bLinkable, Flag));
         DestCode.Append("->");
-        DestCode.Append(_ReturnType.AsCodeRecursive(ETypeSyntaxPrecedence::To, VisitedFlowTypes, bLinkable));
+        DestCode.Append(_ReturnType.AsCodeRecursive(ETypeSyntaxPrecedence::To, VisitedFlowTypes, bLinkable, Flag));
         if (bNeedsParentheses)
         {
             DestCode.Append(')');
@@ -310,38 +321,49 @@ CUTF8String CFunctionType::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence
     return DestCode.MoveToString();
 }
 
+bool CFunctionType::CanBeCalledFromPredicts() const
+{
+    const SEffectSet Effects = GetEffects();
+    return !Effects[EEffect::dictates];
+}
+
 //=======================================================================================
 // CIntType
 //=======================================================================================
 
-CUTF8String CIntType::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const
+CUTF8String CIntType::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const
 {
-    if ((!GetMin() || GetMin() == INT64_MIN) &&
-        (!GetMax() || GetMax() == INT64_MAX))
+    if (GetMin().IsInfinity() && GetMax().IsInfinity())
     {
         return "int";
+    }
+
+    if (!IsInhabitable())
+    {
+        return "false";
     }
 
     CUTF8StringBuilder DestCode;
     if (GetMin() == GetMax())
     {
-        DestCode.AppendFormat("type{%ld}", *GetMin());
+        ULANG_ASSERT(GetMin().IsFinite()); // There shouldn't be a way to get a CIntType where both sides are the same infinity.
+        DestCode.AppendFormat("type{%ld}", GetMin().GetFiniteInt());
         return DestCode.MoveToString();
     }
 
     DestCode.Append("type{_X:int where ");
     const char* Separator = "";
 
-    if (GetMin() && GetMin() != INT64_MIN)
+    if (GetMin().IsFinite())
     {
-        DestCode.AppendFormat("%ld <= _X", *GetMin());
+        DestCode.AppendFormat("%ld <= _X", GetMin().GetFiniteInt());
         Separator = ", ";
     }
 
-    if (GetMax() && GetMax() != INT64_MAX)
+    if (GetMax().IsFinite())
     {
         DestCode.Append(Separator);
-        DestCode.AppendFormat("_X <= %ld", *GetMax());
+        DestCode.AppendFormat("_X <= %ld", GetMax().GetFiniteInt());
     }
     DestCode.Append("}");
     return DestCode.MoveToString();
@@ -351,7 +373,7 @@ CUTF8String CIntType::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TAr
 // CFloatType
 //=======================================================================================
 
-CUTF8String CFloatType::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const
+CUTF8String CFloatType::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const
 {
     if (GetMin() == -INFINITY && std::isnan(GetMax()))
     {
@@ -499,7 +521,7 @@ const CNormalType& CFlowType::GetNormalType() const
     return GetChild()->GetNormalType();
 }
 
-CUTF8String CFlowType::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const
+CUTF8String CFlowType::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const
 {
     // Guard against trying to print types that have cycles via flow types.
     if (VisitedFlowTypes.Contains(this))
@@ -510,14 +532,14 @@ CUTF8String CFlowType::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TA
     else
     {
         const int32_t Index = VisitedFlowTypes.Add(this);
-        const CUTF8String Result = GetChild()->AsCodeRecursive(OuterPrecedence, VisitedFlowTypes, bLinkable);
+        const CUTF8String Result = GetChild()->AsCodeRecursive(OuterPrecedence, VisitedFlowTypes, bLinkable, Flag);
         ULANG_ASSERT(Index == VisitedFlowTypes.Num() - 1);
         VisitedFlowTypes.Pop();
         return Result;
     }
 }
 
-CUTF8String CNamedType::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const
+CUTF8String CNamedType::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const
 {
     CUTF8StringBuilder Builder;
     bool bNeedsParentheses = OuterPrecedence >= ETypeSyntaxPrecedence::Definition;
@@ -528,7 +550,7 @@ CUTF8String CNamedType::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, T
     Builder.Append('?')
            .Append(_Name.AsStringView())
            .Append(':')
-           .Append(_ValueType->AsCodeRecursive(ETypeSyntaxPrecedence::Definition, VisitedFlowTypes, bLinkable));
+           .Append(_ValueType->AsCodeRecursive(ETypeSyntaxPrecedence::Definition, VisitedFlowTypes, bLinkable, Flag));
     if (_HasValue)
     {
         Builder.Append(" = ...");
@@ -553,12 +575,12 @@ const CTupleType& CNamedType::ToTupleType() const
 const CClass* SemanticTypeUtils::AsSingleClass(const CNormalType& NegativeType, const CNormalType& PositiveType)
 {
     const CClass* NegativeClass = NegativeType.AsNullable<CClass>();
-    if (!NegativeClass)
+    if (!NegativeClass || NegativeClass->_StructOrClass != EStructOrClass::Class)
     {
         return nullptr;
     }
     const CClass* PositiveClass = PositiveType.AsNullable<CClass>();
-    if (!PositiveClass)
+    if (!PositiveClass || PositiveClass->_StructOrClass != EStructOrClass::Class)
     {
         return nullptr;
     }
@@ -612,7 +634,7 @@ const CTypeBase* SemanticTypeUtils::Substitute(const CTypeBase& Type, ETypePolar
         // types and need not be instantiated.  This will cease to be true once
         // non-constructor closed-world functions are supported (the result type
         // of such a function may point to a negative type if the result is an
-        // instantiated parameteric function); or if the `type` macro is
+        // instantiated parametric function); or if the `type` macro is
         // supported with arbitrary values.  For example,
         // @code
         // Identity(X:t):t = X
@@ -701,7 +723,7 @@ const CTypeBase* SemanticTypeUtils::Substitute(const CTypeBase& Type, ETypePolar
         const CTypeBase* InstPositiveType = Substitute(*PositiveType, Polarity, InstTypeVariables);
         return NegativeType == InstNegativeType && PositiveType == InstPositiveType
             ? &TypeType
-            : &Program.GetOrCreateTypeType(InstNegativeType, InstPositiveType);
+            : &Program.GetOrCreateTypeType(InstNegativeType, InstPositiveType, TypeType.GetRequiresCastableSetting());
     }
     case ETypeKind::Class:
         return &Program.CreateInstantiatedClass(
@@ -1615,19 +1637,58 @@ namespace {
         return true;
     }
 
-    template <typename Function>
-    bool MatchInterfaceInterface(const CInterface& Interface1, const CInterface& Interface2, Function F)
+    template <typename TSuperInterfaces, typename TFunction, typename TVisited>
+    bool MatchAncestorInterfaces(const TSuperInterfaces& SuperInterfaces1, const CInterface& Interface2, TFunction F, bool& Matched, TVisited& Visited)
+    {
+        for (const CInterface* Interface1 : SuperInterfaces1)
+        {
+            if (Visited.Contains(Interface1))
+    {
+                continue;
+            }
+            Visited.Insert(Interface1);
+            if (Interface1->_GeneralizedInterface == Interface2._GeneralizedInterface)
+        {
+                if (!uLang::Invoke(F, Interface1, &Interface2))
+            {
+                    // Bail out on failure.  If this is from a `Constrain`
+                    // invocation, flow types may have been mutated.
+                    return false;
+                }
+                // Note that a matching interface has been found, but continue
+                // searching for repeated inheritance of the same interface with
+                // different type arguments.
+                Matched = true;
+            }
+            else if (!MatchAncestorInterfaces(Interface1->_SuperInterfaces, Interface2, F, Matched, Visited))
+                {
+                // Recursive call's use of `F` failed.  Bail out.
+                return false;
+            }
+        }
+                    return true;
+                }
+
+    template <typename TSuperInterfaces, typename TFunction>
+    bool MatchAncestorInterfaces(const TSuperInterfaces& SuperInterfaces1, const CInterface& Interface2, TFunction F, bool& Matched)
+    {
+        TSet<const CInterface*> Visited;
+        return MatchAncestorInterfaces(SuperInterfaces1, Interface2, F, Matched, Visited);
+            }
+
+    template <typename TSuperInterfaces, typename TFunction>
+    bool MatchAncestorInterfaces(const TSuperInterfaces& SuperInterfaces1, const CInterface& Interface2, TFunction F)
+    {
+        bool Matched = false;
+        return MatchAncestorInterfaces(SuperInterfaces1, Interface2, F, Matched) && Matched;
+    }
+
+    template <typename TFunction>
+    bool MatchInterfaceInterface(const CInterface& Interface1, const CInterface& Interface2, TFunction F)
     {
         if (Interface1._GeneralizedInterface != Interface2._GeneralizedInterface)
         {
-            for (const CInterface* SuperInterface : Interface1._SuperInterfaces)
-            {
-                if (uLang::Invoke(F, SuperInterface, &Interface2))
-                {
-                    return true;
-                }
-            }
-            return false;
+            return MatchAncestorInterfaces(Interface1._SuperInterfaces, Interface2, F);
         }
         if (&AsPositiveInterface(Interface1) == &AsPositiveInterface(Interface2))
         {
@@ -1667,17 +1728,16 @@ namespace {
     template <typename Function>
     bool MatchClassInterface(const CClass& Class1, const CInterface& Interface2, Function F)
     {
+        bool Matched = false;
+        TSet<const CInterface*> Visited;
         for (const CClass* I = &Class1; I; I = I->_Superclass)
         {
-            for (const CInterface* SuperInterface : I->_SuperInterfaces)
+            if (!MatchAncestorInterfaces(I->_SuperInterfaces, Interface2, F, Matched, Visited))
             {
-                if (uLang::Invoke(F, SuperInterface, &Interface2))
-                {
-                    return true;
-                }
+                return false;
             }
         }
-        return false;
+        return Matched;
     }
 
     template <typename Function>
@@ -1846,6 +1906,10 @@ namespace {
             return true;
         }
         if (NormalType2.IsA<CPersistableType>() && NormalType1.IsPersistable())
+        {
+            return true;
+        }
+        if (NormalType2.IsA<CRationalType>() && NormalType1.IsA<CIntType>())
         {
             return true;
         }
@@ -2703,6 +2767,55 @@ const CClass* JoinClasses(const CClass& Class1, const CClass& Class2)
     return nullptr;
 }
 
+const CTypeBase& JoinInt(CSemanticProgram& Program, const CIntType& IntType1, const CNormalType& Type2)
+{
+    if (const CIntType* IntType2 = Type2.AsNullable<CIntType>())
+    {
+        FIntOrNegativeInfinity Min = CMath::Min(IntType1.GetMin(), IntType2->GetMin());
+        FIntOrPositiveInfinity Max = CMath::Max(IntType1.GetMax(), IntType2->GetMax());
+        return Program.GetOrCreateConstrainedIntType(Min, Max);
+    }
+    if (Type2.IsA<CRationalType>())
+    {
+        return Type2;
+    }
+    if (Type2.GetComparability() != EComparability::Incomparable)
+    {
+        return Program._comparableType;
+    }
+    return Program._anyType;
+}
+
+const CTypeBase* JoinTypeVariable(const CTypeVariable* Type1, const CTypeBase* Type2)
+{
+    // These `IsSubtype` calls hold in general for `Join`, but are
+    // necessary here to emulate
+    // @code
+    // Type1 /\ Type2 == Type1 <=> Type2 <= Type1
+    // @endcode
+    if (IsSubtype(Type2, Type1))
+    {
+        return Type1;
+    }
+    // and
+    // @code
+    // Type1 /\ Type2 == Type2 <=> Type1 <= Type2
+    // @endcode
+    if (IsSubtype(Type1, Type2))
+    {
+        return Type2;
+    }
+    if (const CDataDefinition* ExplicitParam = Type1->_ExplicitParam)
+    {
+        Type1 = ExplicitParam->_ImplicitParam;
+    }
+    const CTypeType* PositiveTypeType1 = Type1->GetType()->GetNormalType().AsNullable<CTypeType>();
+    if (!PositiveTypeType1)
+    {
+        PositiveTypeType1 = Type1->GetProgram()._typeType;
+    }
+    return SemanticTypeUtils::Join(PositiveTypeType1->PositiveType(), Type2);
+}
 }
 
 const CTypeBase* SemanticTypeUtils::Join(const CTypeBase* Type1, const CTypeBase* Type2)
@@ -2788,58 +2901,11 @@ const CTypeBase* SemanticTypeUtils::Join(const CTypeBase* Type1, const CTypeBase
     else if (NormalType2.IsA<CFalseType>()) { return Type1; }
     else if (const CTypeVariable* TypeVariable1 = NormalType1.AsNullable<CTypeVariable>())
     {
-        if (const CDataDefinition* ExplicitParam = TypeVariable1->_ExplicitParam)
-        {
-            TypeVariable1 = ExplicitParam->_ImplicitParam;
-        }
-        if (const CTypeVariable* TypeVariable2 = NormalType2.AsNullable<CTypeVariable>())
-        {
-            if (const CDataDefinition* ExplicitParam = TypeVariable2->_ExplicitParam)
-            {
-                Type2 = ExplicitParam->_ImplicitParam;
-                if (Type1 == Type2)
-                {
-                    return Type1;
-                }
-            }
-        }
-        const CTypeType* NegativeTypeType1 = TypeVariable1->_NegativeType->GetNormalType().AsNullable<CTypeType>();
-        if (!NegativeTypeType1)
-        {
-            NegativeTypeType1 = Program._typeType;
-        }
-        if (Join(NegativeTypeType1->NegativeType(), Type2) == NegativeTypeType1->NegativeType())
-        {
-            return Type1;
-        }
-        const CTypeType* PositiveTypeType1 = TypeVariable1->GetType()->GetNormalType().AsNullable<CTypeType>();
-        if (!PositiveTypeType1)
-        {
-            PositiveTypeType1 = Program._typeType;
-        }
-        return Join(PositiveTypeType1->PositiveType(), Type2);
+        return JoinTypeVariable(TypeVariable1, Type2);
     }
     else if (const CTypeVariable* TypeVariable2 = NormalType2.AsNullable<CTypeVariable>())
     {
-        if (const CDataDefinition* ExplicitParam = TypeVariable2->_ExplicitParam)
-        {
-            TypeVariable2 = ExplicitParam->_ImplicitParam;
-        }
-        const CTypeType* NegativeTypeType2 = TypeVariable2->_NegativeType->GetNormalType().AsNullable<CTypeType>();
-        if (!NegativeTypeType2)
-        {
-            NegativeTypeType2 = Program._typeType;
-        }
-        if (Join(&NormalType1, NegativeTypeType2->NegativeType()) == NegativeTypeType2->NegativeType())
-        {
-            return Type2;
-        }
-        const CTypeType* PositiveTypeType2 = TypeVariable2->GetType()->GetNormalType().AsNullable<CTypeType>();
-        if (!PositiveTypeType2)
-        {
-            PositiveTypeType2 = Program._typeType;
-        }
-        return Join(Type1, PositiveTypeType2->PositiveType());
+        return JoinTypeVariable(TypeVariable2, Type1);
     }
     else if (const CTupleType* TupleType1 = NormalType1.AsNullable<CTupleType>())
     {
@@ -2878,6 +2944,8 @@ const CTypeBase* SemanticTypeUtils::Join(const CTypeBase* Type1, const CTypeBase
         }
         return &Program._anyType;
     }
+    else if (const CIntType* IntType1 = NormalType1.AsNullable<CIntType>()) { return &JoinInt(Program, *IntType1, NormalType2); }
+    else if (const CIntType* IntType2 = NormalType2.AsNullable<CIntType>()) { return &JoinInt(Program, *IntType2, NormalType1); }
     else if (NormalType1.GetKind() != NormalType2.GetKind())
     {
         if (NormalType1.GetComparability() != EComparability::Incomparable && NormalType2.GetComparability() != EComparability::Incomparable)
@@ -3016,17 +3084,6 @@ const CTypeBase* SemanticTypeUtils::Join(const CTypeBase* Type1, const CTypeBase
         case ETypeKind::Named:
             return &JoinNamed(Program, NormalType1.AsChecked<CNamedType>(), NormalType2.AsChecked<CNamedType>());
 
-        case ETypeKind::Int:
-        {
-            const CIntType& IntType1 = NormalType1.AsChecked<CIntType>();
-            const CIntType& IntType2 = NormalType2.AsChecked<CIntType>();
-
-            CIntType::Constraint Min = CMath::Min(IntType1.GetMin(), IntType2.GetMin());
-            CIntType::Constraint Max = CMath::Max(IntType1.GetMax(), IntType2.GetMax());
-
-            return &Program.GetOrCreateConstrainedIntType(Min, Max);
-        }
-
         case ETypeKind::Float:
         {
             const CFloatType& FloatType1 = NormalType1.AsChecked<CFloatType>();
@@ -3054,6 +3111,7 @@ const CTypeBase* SemanticTypeUtils::Join(const CTypeBase* Type1, const CTypeBase
             // It shouldn't be possible to reach here for one of the global types; it should be
             // handled by the first Type1==Type2 case.
             ULANG_FALLTHROUGH;
+        case ETypeKind::Int:
         case ETypeKind::Tuple:
         case ETypeKind::Variable:
         default:
@@ -3183,6 +3241,52 @@ TOptional<CTupleType::ElementArray> MeetElements(CSemanticProgram& Program, cons
     int32_t FirstNamedIndex2 = Type2->GetNormalType().IsA<CNamedType>() ? 0 : 1;
     return MeetElements(Program, Type1.ElementsWithSortedNames(), Type1.GetFirstNamedIndex(), ElementTypes2, FirstNamedIndex2);
 }
+
+const CTypeBase& MeetInt(CSemanticProgram& Program, const CIntType& IntType1, const CNormalType& Type2)
+{
+    if (const CIntType* IntType2 = Type2.AsNullable<CIntType>())
+    {
+        FIntOrNegativeInfinity Min = CMath::Max(IntType1.GetMin(), IntType2->GetMin());
+        FIntOrPositiveInfinity Max = CMath::Min(IntType1.GetMax(), IntType2->GetMax());
+        return Program.GetOrCreateConstrainedIntType(Min, Max);
+    }
+    if (Type2.IsA<CRationalType>())
+    {
+        return IntType1;
+    }
+    return Program._falseType;
+}
+
+const CTypeBase* MeetTypeVariable(const CTypeVariable* Type1, const CTypeBase* Type2)
+{
+    // These `IsSubtype` calls hold in general for `Meet`, but are
+    // necessary here to emulate
+    // @code
+    // Type1 \/ Type2 == Type1 <=> Type1 <= Type2
+    // @endcode
+    if (IsSubtype(Type1, Type2))
+    {
+        return Type1;
+    }
+    // and
+    // @code
+    // Type1 \/ Type2 == Type2 <=> Type2 <= Type1
+    // @endcode
+    if (IsSubtype(Type2, Type1))
+    {
+        return Type2;
+    }
+    if (const CDataDefinition* ExplicitParam = Type1->_ExplicitParam)
+    {
+        Type1 = ExplicitParam->_ImplicitParam;
+    }
+    const CTypeType* PositiveTypeType1 = Type1->GetType()->GetNormalType().AsNullable<CTypeType>();
+    if (!PositiveTypeType1)
+    {
+        PositiveTypeType1 = Type1->GetProgram()._typeType;
+    }
+    return SemanticTypeUtils::Meet(PositiveTypeType1->NegativeType(), Type2);
+}
 }
 
 const CTypeBase* SemanticTypeUtils::Meet(const CTypeBase* Type1, const CTypeBase* Type2)
@@ -3194,7 +3298,6 @@ const CTypeBase* SemanticTypeUtils::Meet(const CTypeBase* Type1, const CTypeBase
         Type1->AsCode().AsCString(),
         Type2->AsCode().AsCString());
     CSemanticProgram& Program = Type1->GetProgram();
-
 
     if (const CFlowType* FlowType1 = Type1->AsFlowType())
     {
@@ -3294,48 +3397,11 @@ const CTypeBase* SemanticTypeUtils::Meet(const CTypeBase* Type1, const CTypeBase
     else if (NormalType2.IsA<CUnknownType>()) { return Type2; }
     else if (const CTypeVariable* TypeVariable1 = NormalType1.AsNullable<CTypeVariable>())
     {
-        if (const CDataDefinition* ExplicitParam = TypeVariable1->_ExplicitParam)
-        {
-            TypeVariable1 = ExplicitParam->_ImplicitParam;
-        }
-        if (const CTypeVariable* TypeVariable2 = NormalType2.AsNullable<CTypeVariable>())
-        {
-            if (const CDataDefinition* ExplicitParam = TypeVariable2->_ExplicitParam)
-            {
-                Type2 = ExplicitParam->_ImplicitParam;
-                if (Type1 == Type2)
-                {
-                    return Type1;
-                }
-            }
-        }
-        const CTypeType* NegativeTypeType1 = TypeVariable1->_NegativeType->GetNormalType().AsNullable<CTypeType>();
-        if (!NegativeTypeType1)
-        {
-            NegativeTypeType1 = Program._typeType;
-        }
-        if (Meet(NegativeTypeType1->PositiveType(), Type2) == NegativeTypeType1->PositiveType())
-        {
-            return TypeVariable1;
-        }
-        return Meet(NegativeTypeType1->NegativeType(), Type2);
+        return MeetTypeVariable(TypeVariable1, Type2);
     }
     else if (const CTypeVariable* TypeVariable2 = NormalType2.AsNullable<CTypeVariable>())
     {
-        if (const CDataDefinition* ExplicitParam = TypeVariable2->_ExplicitParam)
-        {
-            TypeVariable2 = ExplicitParam->_ImplicitParam;
-        }
-        const CTypeType* NegativeTypeType2 = TypeVariable2->_NegativeType->GetNormalType().AsNullable<CTypeType>();
-        if (!NegativeTypeType2)
-        {
-            NegativeTypeType2 = Program._typeType;
-        }
-        if (Meet(&NormalType1, NegativeTypeType2->PositiveType()) == NegativeTypeType2->PositiveType())
-        {
-            return TypeVariable2;
-        }
-        return Meet(&NormalType1, NegativeTypeType2->NegativeType());
+        return MeetTypeVariable(TypeVariable2, Type1);
     }
     else if (const CTupleType* TupleType1 = NormalType1.AsNullable<CTupleType>())
     {
@@ -3386,6 +3452,8 @@ const CTypeBase* SemanticTypeUtils::Meet(const CTypeBase* Type1, const CTypeBase
         }
         return &Program.GetOrCreateTupleType(Move(*Elements), TupleType2->GetFirstNamedIndex());
     }
+    else if (const CIntType* IntType1 = NormalType1.AsNullable<CIntType>()) { return &MeetInt(Program, *IntType1, NormalType2); }
+    else if (const CIntType* IntType2 = NormalType2.AsNullable<CIntType>()) { return &MeetInt(Program, *IntType2, NormalType1); }
     else if (NormalType1.GetKind() != NormalType2.GetKind())
     {
         return &Program._falseType;
@@ -3488,17 +3556,6 @@ const CTypeBase* SemanticTypeUtils::Meet(const CTypeBase* Type1, const CTypeBase
         case ETypeKind::Named:
             return &MeetNamed(Program, NormalType1.AsChecked<CNamedType>(), NormalType2.AsChecked<CNamedType>());
 
-        case ETypeKind::Int:
-        {
-            const CIntType& IntType1 = NormalType1.AsChecked<CIntType>();
-            const CIntType& IntType2 = NormalType2.AsChecked<CIntType>();
-
-            CIntType::Constraint Min = CMath::Max(IntType1.GetMin(), IntType2.GetMin());
-			CIntType::Constraint Max = CMath::Min(IntType1.GetMax(), IntType2.GetMax());
-
-            return &Program.GetOrCreateConstrainedIntType(Min, Max);
-        }
-
         case ETypeKind::Float:
         {
             const CFloatType& FloatType1 = NormalType1.AsChecked<CFloatType>();
@@ -3526,6 +3583,7 @@ const CTypeBase* SemanticTypeUtils::Meet(const CTypeBase* Type1, const CTypeBase
             // It shouldn't be possible to reach here for one of the global types; it should be
             // handled by the first Type1==Type2 case.
             ULANG_FALLTHROUGH;
+        case ETypeKind::Int:
         case ETypeKind::Tuple:
         case ETypeKind::Variable:
         default:
@@ -3817,7 +3875,7 @@ bool IsIntDistinct(const CNormalType& Type1, const CIntType& Int2)
             || (Int1->GetMin() < Int2.GetMin() && Int1->GetMax() < Int2.GetMin())
             || (Int2.GetMin() < Int1->GetMin() && Int2.GetMax() < Int1->GetMin());
     }
-    return true;
+    return !Type1.IsA<CRationalType>();
 }
 
 bool IsFloatDistinct(const CNormalType& Type1, const CFloatType& Float2)
@@ -4111,15 +4169,61 @@ void SemanticTypeUtils::VisitAllDefinitions(const CTypeBase* Type, const TFuncti
 
     case ETypeKind::Interface:
     {
-        const CInterface* Interface = NormalType.AsChecked<CInterface>()._GeneralizedInterface;
-        Functor(*Interface->Definition(), Interface->Definition()->GetName());
+        const CInterface& Interface = NormalType.AsChecked<CInterface>();
+        Functor(*Interface._GeneralizedInterface, Interface.GetName());
+        if (&Interface == Interface._GeneralizedInterface)
+        {
+            return;
+        }
+        if (!VerseFN::UploadedAtFNVersion::DetectInaccessibleTypeArguments(Interface.GetPackage()->_UploadedAtFNVersion))
+        {
+            return;
+        }
+        for (auto [TypeVariable, NegativeType, PositiveType] : Interface._TypeVariableSubstitutions)
+        {
+            VisitAllDefinitions(NegativeType, Functor);
+            VisitAllDefinitions(PositiveType, Functor);
+        }
         return;
     }
 
     case ETypeKind::Class:
+    {
+        const CClass& Class = NormalType.AsChecked<CClass>();
+        Functor(*Class.Definition(), Class.Definition()->GetName());
+        if (&Class == Class._GeneralizedClass)
+        {
+            return;
+        }
+        if (!VerseFN::UploadedAtFNVersion::DetectInaccessibleTypeArguments(Class.GetPackage()->_UploadedAtFNVersion))
+        {
+            return;
+        }
+        for (auto [TypeVariable, NegativeType, PositiveType] : Class._TypeVariableSubstitutions)
+        {
+            VisitAllDefinitions(NegativeType, Functor);
+            VisitAllDefinitions(PositiveType, Functor);
+        }
+        return;
+    }
+
+    case ETypeKind::Variable:
+    {
+        const CTypeVariable& TypeVariable = NormalType.AsChecked<CTypeVariable>();
+        if (!VerseFN::UploadedAtFNVersion::DetectInaccessibleTypeArguments(TypeVariable._EnclosingScope.GetPackage()->_UploadedAtFNVersion))
+        {
+            return;
+        }
+        if (!TypeVariable._NegativeTypeVariable)
+        {
+            return;
+        }
+        VisitAllDefinitions(TypeVariable.GetType(), Functor);
+        return;
+    }
+
     case ETypeKind::Module:
     case ETypeKind::Enumeration:
-    case ETypeKind::Variable:
     {
         const CNominalType& NominalType = *NormalType.AsNominalType();
         Functor(*NominalType.Definition(), NominalType.Definition()->GetName());
@@ -4194,6 +4298,14 @@ void SemanticTypeUtils::VisitAllDefinitions(const CTypeBase* Type, const TFuncti
         const CFunctionType& FunctionType = NormalType.AsChecked<CFunctionType>();
         VisitAllDefinitions(&FunctionType.GetParamsType(), Functor);
         VisitAllDefinitions(&FunctionType.GetReturnType(), Functor);
+        for (const CTypeVariable* TypeVariable : FunctionType.GetTypeVariables())
+        {
+            if (!VerseFN::UploadedAtFNVersion::DetectInaccessibleTypeArguments(TypeVariable->_EnclosingScope.GetPackage()->_UploadedAtFNVersion))
+            {
+                continue;
+            }
+            VisitAllDefinitions(TypeVariable, Functor);
+        }
         return;
     }
 
@@ -4343,12 +4455,12 @@ const char* SemanticTypeUtils::IsEditableToCMessage(EIsEditable IsEditable)
 {
     switch (IsEditable)
     {
+    case SemanticTypeUtils::EIsEditable::CastableTypesNotEditable:
+        return "The editable attribute is not supported for types that require the castable attribute.";
     case SemanticTypeUtils::EIsEditable::NotEditableType:
         return "The editable attribute is not supported for data definitions of this type.";
     case SemanticTypeUtils::EIsEditable::MissingConcrete:
-        return "The editable attribute is not supported for classes that aren't concrete.";
-    case SemanticTypeUtils::EIsEditable::MissingConcreteOrEditable:
-        return "The editable_non_concrete attribute is not supported for classes that are either not concrete or have uninitialized members that are not editable.";
+        return "The editable attribute is not supported for structs that aren't concrete.";
     case SemanticTypeUtils::EIsEditable::Yes:
         return "The editable attribute can be used here.";
     default:
@@ -4356,9 +4468,16 @@ const char* SemanticTypeUtils::IsEditableToCMessage(EIsEditable IsEditable)
     }
 }
 
-SemanticTypeUtils::EIsEditable SemanticTypeUtils::IsEditableType(const uLang::CTypeBase* Type, bool bAllowNonConcreteClasses)
+SemanticTypeUtils::EIsEditable SemanticTypeUtils::IsEditableType(const uLang::CTypeBase* Type, const CAstPackage* ContextPackage)
 {
     using namespace uLang;
+
+    // SOL-7338 - We can't support @editable for castable_subtypes until we can enforce the castability
+    // constraint in either the UnrealEd chooser or the content cooker.
+    if (Type->RequiresCastable())
+    {
+        return EIsEditable::CastableTypesNotEditable;
+    }
 
     const CNormalType& NormalType = Type->GetNormalType();
     if (NormalType.GetKind() == Cases<
@@ -4377,36 +4496,55 @@ SemanticTypeUtils::EIsEditable SemanticTypeUtils::IsEditableType(const uLang::CT
     }
     else if (const CArrayType* ArrayType = NormalType.AsNullable<CArrayType>())
     {
-        return IsEditableType(ArrayType->GetElementType(), bAllowNonConcreteClasses);
+        return IsEditableType(ArrayType->GetElementType(), ContextPackage);
     }
     else if (const CMapType* MapType = NormalType.AsNullable<CMapType>())
     {
-        return Combine(IsEditableType(MapType->GetKeyType(), bAllowNonConcreteClasses),
-            IsEditableType(MapType->GetValueType(), bAllowNonConcreteClasses));
+        return Combine(IsEditableType(MapType->GetKeyType(), ContextPackage),
+            IsEditableType(MapType->GetValueType(), ContextPackage));
     }
     else if (const CPointerType* PointerType = NormalType.AsNullable<CPointerType>())
     {
-        return Combine(IsEditableType(PointerType->PositiveValueType(), bAllowNonConcreteClasses),
-            IsEditableType(PointerType->NegativeValueType(), bAllowNonConcreteClasses));
+        return Combine(IsEditableType(PointerType->PositiveValueType(), ContextPackage),
+            IsEditableType(PointerType->NegativeValueType(), ContextPackage));
     }
     else if (const CTypeType* TypeType = NormalType.AsNullable<CTypeType>())
     {
-        // We don't allow the type of `any` as this doesn't have clear use cases as an @editable yet (ie: identifier:type is not @editable)
-        return TypeType->PositiveType()->GetNormalType().GetKind() != ETypeKind::Any ? EIsEditable::Yes : EIsEditable::NotEditableType;
+        const CNormalType* NormalPositiveType = &TypeType->PositiveType()->GetNormalType();
+        if (NormalPositiveType->GetKind() == ETypeKind::Any)
+        {
+            // We don't allow the type of `any` as this doesn't have clear use cases as an @editable yet (ie: identifier:type is not @editable)
+            return EIsEditable::NotEditableType;
+        }
+
+        // Is this a subtype?
+        if (TypeType->NegativeType()->GetNormalType().IsA<CFalseType>()
+            && !TypeType->PositiveType()->GetNormalType().IsA<CAnyType>())
+        {
+            if (VerseFN::UploadedAtFNVersion::DisallowNonClassEditableSubtypes(ContextPackage->_UploadedAtFNVersion))
+            {
+                // We don't allow editable subtypes other than classes
+                return IsEditableClassType(TypeType->PositiveType());
+            }
+            else
+            {
+                // COMPATIBILITY - kept around for compatibility with pre-3400 versions- see SOL-7508
+                // We don't allow the type of `any` as this doesn't have clear use cases as an @editable yet (ie: identifier:type is not @editable)
+                return TypeType->PositiveType()->GetNormalType().GetKind() != ETypeKind::Any ? EIsEditable::Yes : EIsEditable::NotEditableType;
+            }
+        }
+
+        return EIsEditable::Yes;
     }
-    else if (const CClass* Class = NormalType.AsNullable<CClass>())
+    else if (const CTypeVariable* TypeVariable = NormalType.AsNullable<CTypeVariable>())
     {
-        return (bAllowNonConcreteClasses || Class->IsConcrete()) ? EIsEditable::Yes : EIsEditable::MissingConcrete;
-    }
-    else if (NormalType.IsA<CInterface>())
-    {
-        return bAllowNonConcreteClasses ? EIsEditable::Yes : EIsEditable::NotEditableType;
+        return IsEditableType(TypeVariable->GetType()->GetNormalType().AsChecked<CTypeType>().PositiveType(), ContextPackage);
     }
     else if (const CTupleType* Tuple = NormalType.AsNullable<CTupleType>())
     {
         for (const CTypeBase* ElementType : Tuple->GetElements())
         {
-            EIsEditable Result = IsEditableType(ElementType, bAllowNonConcreteClasses);
+            EIsEditable Result = IsEditableType(ElementType, ContextPackage);
             if (Result != EIsEditable::Yes)
             {
                 return Result;
@@ -4419,10 +4557,79 @@ SemanticTypeUtils::EIsEditable SemanticTypeUtils::IsEditableType(const uLang::CT
         // Optional types are allowed-editable if their internal value type is allowed.
         if (const uLang::CTypeBase* ValueType = OptionType->GetValueType())
         {
-            return IsEditableType(ValueType, bAllowNonConcreteClasses);
+            return IsEditableType(ValueType, ContextPackage);
         }
     }
+
+    return IsEditableClassType(Type);
+}
+
+SemanticTypeUtils::EIsEditable SemanticTypeUtils::IsEditableClassType(const uLang::CTypeBase* Type)
+{
+    using namespace uLang;
+
+    const CNormalType& NormalType = Type->GetNormalType();
+    if (const CClass* Class = NormalType.AsNullable<CClass>())
+    {
+        return (Class->IsStruct() && !Class->IsConcrete()) ? EIsEditable::MissingConcrete : EIsEditable::Yes;
+    }
+    else if (NormalType.IsA<CInterface>())
+    {
+        return EIsEditable::Yes;
+    }
+    else if (const CTypeVariable* TypeVariable = NormalType.AsNullable<CTypeVariable>())
+    {
+        return IsEditableClassType(TypeVariable->GetType()->GetNormalType().AsChecked<CTypeType>().PositiveType());
+    }
+
     return EIsEditable::NotEditableType;
+}
+
+const CTypeBase* SemanticTypeUtils::RemovePointer(const CTypeBase* Type, ETypePolarity Polarity)
+{
+    if (!Type)
+    {
+        return nullptr;
+    }
+
+    if (auto PointerType = Type->GetNormalType().AsNullable<CPointerType>())
+    {
+        Type = Polarity == ETypePolarity::Negative
+            ? PointerType->NegativeValueType() : PointerType->PositiveValueType();
+    }
+    return Type;
+}
+
+const CTypeBase* SemanticTypeUtils::RemoveReference(const CTypeBase* Type, ETypePolarity Polarity)
+{
+    if (!Type)
+    {
+        return nullptr;
+    }
+
+    if (auto RefType = Type->GetNormalType().AsNullable<CReferenceType>())
+    {
+        Type = Polarity == ETypePolarity::Negative
+            ? RefType->NegativeValueType() : RefType->PositiveValueType();
+    }
+    return Type;
+}
+
+CClassDefinition* SemanticTypeUtils::EnclosingClassOfDataDefinition(const CDataDefinition* Def)
+{
+    if (!Def)
+    {
+        return nullptr;
+    }
+    if (CDefinition* MaybeClass = const_cast<CDefinition*>(Def->_EnclosingScope.ScopeAsDefinition()))
+    {
+        if (auto* ClassDef = MaybeClass->AsNullable<CClassDefinition>();
+            ClassDef && ClassDef->_StructOrClass == EStructOrClass::Class)
+        {
+            return ClassDef;
+        }
+    }
+    return nullptr;
 }
 
 } // namespace uLang

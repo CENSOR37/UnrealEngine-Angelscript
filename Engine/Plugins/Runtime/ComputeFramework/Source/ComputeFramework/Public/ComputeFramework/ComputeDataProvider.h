@@ -7,21 +7,26 @@
 #include "Containers/StridedView.h"
 #include "ComputeDataProvider.generated.h"
 
+class UComputeDataInterface;
 class FComputeDataProviderRenderProxy;
 struct FComputeKernelPermutationVector;
 class FRDGBuilder;
+class FRDGExternalAccessQueue;
 
 /**
  * Compute Framework Data Provider.
  * A concrete instance of this is responsible for supplying data declared by a UComputeDataInterface.
  * One of these must be created for each UComputeDataInterface object in an instance of a Compute Graph.
  */
-UCLASS(Abstract)
-class COMPUTEFRAMEWORK_API UComputeDataProvider : public UObject
+UCLASS(MinimalAPI, Abstract)
+class UComputeDataProvider : public UObject
 {
 	GENERATED_BODY()
 
 public:
+	/** Set up the data provider from the given data interface and binding. */
+	virtual void Initialize(const UComputeDataInterface* InDataInterface, UObject* InBinding, uint64 InInputMask, uint64 InOutputMask) {}
+
 	/** Return false if the provider has not been fully initialized. */
 	UE_DEPRECATED(5.2, "Implement any validation in FComputeDataProviderRenderProxy::IsValid().")
 	virtual bool IsValid() const { return true; }
@@ -31,13 +36,16 @@ public:
 	 * Currently these are created and destroyed per frame by the FComputeGraphInstance.
 	 */
 	virtual FComputeDataProviderRenderProxy* GetRenderProxy() { return nullptr; }
+
+	/** Reset state and release any held resources. */
+	virtual void Reset() {}
 };
 
 /**
  * Compute Framework Data Provider Proxy. 
  * A concrete instance of this is created by the UComputeDataProvider gathering of data for a Compute Kernel on the render thread. 
  */
-class COMPUTEFRAMEWORK_API FComputeDataProviderRenderProxy
+class FComputeDataProviderRenderProxy
 {
 public:
 	virtual ~FComputeDataProviderRenderProxy() {}
@@ -78,7 +86,9 @@ public:
 	/** Setup needed to allocate resources. */
 	struct FAllocationData
 	{
-		int32 NumGraphKernels;
+		int32 NumGraphKernels = 0;
+		/** Queue for AllocateResources() to add any resources that need to be externally (non-RDG) managed at the end of compute graph execution. */
+		FRDGExternalAccessQueue& ExternalAccessQueue;
 	};
 
 	// todo: Fix up derived classes to implement new AllocateResources().
@@ -124,8 +134,11 @@ public:
 	/** Data for any readbacks that should be performed. */
 	virtual void GetReadbackData(TArray<FReadbackData>& OutReadbackData) const {}
 
-	/** Called after graph dispatched. */
-	virtual void PostGraphDispatch(FRDGBuilder& GraphBuilder) const {}
+	/** Called immediately prior to every kernel dispatch that outputs to this data. */
+	virtual void PreSubmit(FRDGBuilder& InGraphBuilder) const {}
+
+	/** Called immediately after every kernel dispatch that outputs to this data. */
+	virtual void PostSubmit(FRDGBuilder& InGraphBuilder) const {}
 
 protected:
 	/** Helper for making an FStridedView over the FDispatchData. */
@@ -162,4 +175,8 @@ protected:
 	UE_DEPRECATED(5.2, "Convert to using the new GatherDispatchData() that takes FDispatchData.")
 	virtual void GatherDispatchData(FDispatchSetup const& InDispatchSetup, FCollectedDispatchData& InOutDispatchData) {}
 	//~ End deprecation of old GatherDispatchData() interface.
+
+public:
+	UE_DEPRECATED(5.6, "Use PostSubmit instead.")
+	virtual void PostGraphDispatch(FRDGBuilder& GraphBuilder) const {}
 };

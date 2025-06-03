@@ -592,32 +592,16 @@ void UNiagaraSpriteRendererProperties::GetAdditionalVariables(TArray<FNiagaraVar
 
 void UNiagaraSpriteRendererProperties::GetRendererWidgets(const FNiagaraEmitterInstance* InEmitter, TArray<TSharedPtr<SWidget>>& OutWidgets, TSharedPtr<FAssetThumbnailPool> InThumbnailPool) const
 {
-	TSharedRef<SWidget> ThumbnailWidget = SNullWidget::NullWidget;
-	int32 ThumbnailSize = 32;
 	TArray<UMaterialInterface*> Materials;
 	GetUsedMaterials(InEmitter, Materials);
-	for (UMaterialInterface* PreviewedMaterial : Materials)
-	{
-		TSharedPtr<FAssetThumbnail> AssetThumbnail = MakeShareable(new FAssetThumbnail(PreviewedMaterial, ThumbnailSize, ThumbnailSize, InThumbnailPool));
-		if (AssetThumbnail)
-		{
-			ThumbnailWidget = AssetThumbnail->MakeThumbnailWidget();
-		}
-		OutWidgets.Add(ThumbnailWidget);
-	}
 
-	if (Materials.Num() == 0)
-	{
-		TSharedRef<SWidget> SpriteWidget = SNew(SImage)
-			.Image(FSlateIconFinder::FindIconBrushForClass(GetClass()));
-		OutWidgets.Add(SpriteWidget);
-	}
+	CreateRendererWidgetsForAssets(Materials, InThumbnailPool, OutWidgets);
 }
-
 
 void UNiagaraSpriteRendererProperties::GetRendererFeedback(const FVersionedNiagaraEmitter& InEmitter, TArray<FText>& OutErrors, TArray<FText>& OutWarnings, TArray<FText>& OutInfo) const
 {
 	Super::GetRendererFeedback(InEmitter, OutErrors, OutWarnings, OutInfo);
+
 	if (InEmitter.GetEmitterData()->SpawnScriptProps.Script->GetVMExecutableData().IsValid())
 	{
 		if (bUseMaterialCutoutTexture || CutoutTexture)
@@ -639,11 +623,27 @@ void UNiagaraSpriteRendererProperties::GetRendererFeedback(const FVersionedNiaga
 {
 	Super::GetRendererFeedback(InEmitter, OutErrors, OutWarnings, OutInfo);
 
+	GetMaterialUsageFeedback(MATUSAGE_NiagaraSprites, OutWarnings);
+
 	if (MaterialParameters.HasAnyBindings())
 	{
 		TArray<UMaterialInterface*> Materials;
 		GetUsedMaterials(nullptr, Materials);
 		MaterialParameters.GetFeedback(Materials, OutWarnings);
+	}
+
+	// If sprite material is transluscent and subimage size is not (1,1) and cutout texture is not used, display note
+	if (Material && Material->GetBlendMode() == BLEND_Translucent 
+		&& (SubImageSize.X != 1.0f || SubImageSize.Y != 1.0f)
+		&& (!bUseMaterialCutoutTexture && CutoutTexture == nullptr))
+	{
+		OutInfo.Emplace(
+			LOCTEXT("MissingCutoutTexture", "Missing Cutout Texture for Sub UV Image, which might lead to overdraw and reduce performance.\nEnable Use Material Cutout Texture or set Cutout Texture"),
+			LOCTEXT("RequiredCutoutTexture", "Cutout Texture is not set for Sub UV Image"),
+			FText(),
+			FNiagaraRendererFeedbackFix(),
+			true
+		);
 	}
 }
 

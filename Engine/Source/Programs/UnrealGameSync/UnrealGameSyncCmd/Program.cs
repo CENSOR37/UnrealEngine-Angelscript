@@ -131,7 +131,11 @@ namespace UnrealGameSyncCmd
 			new CommandInfo("upgrade", typeof(UpgradeCommand), typeof(UpgradeCommandOptions),
 				"ugs upgrade",
 				"Upgrades the current installation with the latest build of UGS."
-			)
+			),
+			new CommandInfo("tools", typeof(ToolsCommand), typeof(ToolsCommandCommandOptions),
+				"ugs tools",
+				"Install a Custom Tool. Only available for windows."
+			),
 		};
 
 		class CommandContext
@@ -139,17 +143,23 @@ namespace UnrealGameSyncCmd
 			public CommandLineArguments Arguments { get; }
 			public ILogger Logger { get; }
 			public ILoggerFactory LoggerFactory { get; }
+
+			public UserSettings? GlobalSettings { get; }
+
 			public GlobalSettingsFile UserSettings { get; }
 
 			public IHordeClient? HordeClient { get; }
+			public ICloudStorage? CloudStorage { get; }
 
-			public CommandContext(CommandLineArguments arguments, ILogger logger, ILoggerFactory loggerFactory, GlobalSettingsFile userSettings, IHordeClient? hordeClient)
+			public CommandContext(CommandLineArguments arguments, ILogger logger, ILoggerFactory loggerFactory, GlobalSettingsFile userSettings, UserSettings? globalSettings, IHordeClient? hordeClient, ICloudStorage? cloudStorage)
 			{
 				Arguments = arguments;
 				Logger = logger;
 				LoggerFactory = loggerFactory;
+				GlobalSettings = globalSettings;
 				UserSettings = userSettings;
 				HordeClient = hordeClient;
+				CloudStorage = cloudStorage;
 			}
 		}
 
@@ -251,13 +261,19 @@ namespace UnrealGameSyncCmd
 				{
 					services.AddHorde(options => options.ServerUrl = new Uri(launcherSettings.HordeServer));
 				}
+
+				services.AddCloudStorage();
+
 				ServiceProvider serviceProvider = services.BuildServiceProvider();
 				IHordeClient? hordeClient = serviceProvider.GetService<IHordeClient>();
+				ICloudStorage? cloudStorage = serviceProvider.GetService<ICloudStorage>();
 
+				UserSettings? globalSettings = null;
 				GlobalSettingsFile settings;
 				if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
 				{
-					settings = UserSettings.Create(globalConfigFolder, logger);
+					globalSettings = UserSettings.Create(globalConfigFolder, logger);
+					settings = globalSettings as GlobalSettingsFile;
 				}
 				else
 				{
@@ -328,7 +344,7 @@ namespace UnrealGameSyncCmd
 				}
 
 				Command instance = (Command)Activator.CreateInstance(command.Type)!;
-				await instance.ExecuteAsync(new CommandContext(args, logger, loggerFactory, settings, hordeClient));
+				await instance.ExecuteAsync(new CommandContext(args, logger, loggerFactory, settings, globalSettings, hordeClient, cloudStorage));
 				return 0;
 			}
 			catch (UserErrorException ex)
@@ -544,12 +560,12 @@ namespace UnrealGameSyncCmd
 			return ConnectAsync(settings.ServerAndPort, settings.UserName, settings.ClientName, loggerFactory);
 		}
 
-		static string[] ReadSyncFilter(UserWorkspaceSettings workspaceSettings, GlobalSettingsFile userSettings, ConfigFile projectConfig)
+		static string[] ReadSyncFilter(UserWorkspaceSettings workspaceSettings, GlobalSettingsFile userSettings, ConfigFile projectConfig, string projectIdentifier)
 		{
 			Dictionary<Guid, WorkspaceSyncCategory> syncCategories = ConfigUtils.GetSyncCategories(projectConfig);
 
 			// check if any category is from the role
-			IDictionary<string, Preset> roles = ConfigUtils.GetPresets(projectConfig);
+			IDictionary<string, Preset> roles = ConfigUtils.GetPresets(projectConfig, projectIdentifier);
 			if (roles.TryGetValue(workspaceSettings.Preset, out Preset? role))
 			{
 				foreach (RoleCategory roleCategory in role.Categories.Values)
@@ -632,15 +648,15 @@ namespace UnrealGameSyncCmd
 				// Create the perforce connection
 				if (initName != null)
 				{
-					await InitNewClientAsync(perforce, initName, hostName, options, logger);
+					await InitNewClientAsync(perforce, initName, hostName, options, context.GlobalSettings, logger);
 				}
 				else
 				{
-					await InitExistingClientAsync(perforce, hostName, options, logger);
+					await InitExistingClientAsync(perforce, hostName, options, context.GlobalSettings, logger);
 				}
 			}
 
-			static async Task InitNewClientAsync(IPerforceConnection perforce, string streamName, string hostName, InitCommandOptions options, ILogger logger)
+			static async Task InitNewClientAsync(IPerforceConnection perforce, string streamName, string hostName, InitCommandOptions options, UserSettings? globalSettings, ILogger logger)
 			{
 				logger.LogInformation("Checking stream...");
 
@@ -694,6 +710,20 @@ namespace UnrealGameSyncCmd
 				options.ApplyTo(settings);
 				settings.Save(logger);
 
+				if (globalSettings != null)
+				{
+					UserSelectedProjectSettings selectedProjectSettings =
+						new UserSelectedProjectSettings(
+							null, 
+							null, 
+							UserSelectedProjectType.Client, 
+							$"//{client.Name}{projectPath}",
+							$"{client.Root}{projectPath}".Replace("/", @"\", StringComparison.Ordinal));
+					globalSettings.OpenProjects.Add(selectedProjectSettings);
+					globalSettings.RecentProjects.Add(selectedProjectSettings);
+					globalSettings.Save(logger);
+				}
+
 				logger.LogInformation("Initialized {ClientName} with root at {RootDir}", clientName, clientDir);
 			}
 
@@ -709,7 +739,7 @@ namespace UnrealGameSyncCmd
 				}
 			}
 
-			static async Task InitExistingClientAsync(IPerforceConnection perforce, string hostName, InitCommandOptions options, ILogger logger)
+			static async Task InitExistingClientAsync(IPerforceConnection perforce, string hostName, InitCommandOptions options, UserSettings? globalSettings, ILogger logger)
 			{
 				DirectoryReference currentDir = DirectoryReference.GetCurrentDirectory();
 
@@ -752,6 +782,20 @@ namespace UnrealGameSyncCmd
 				settings.Init(perforce.Settings.ServerAndPort, perforce.Settings.UserName, clientName, branchPath, projectPath);
 				options.ApplyTo(settings);
 				settings.Save(logger);
+
+				if (globalSettings != null)
+				{
+					UserSelectedProjectSettings selectedProjectSettings =
+						new UserSelectedProjectSettings(
+							null,
+							null,
+							UserSelectedProjectType.Client,
+							$"//{client.Name}{projectPath}",
+							$"{client.Root}{projectPath}".Replace("/", @"\", StringComparison.Ordinal));
+					globalSettings.OpenProjects.Add(selectedProjectSettings);
+					globalSettings.RecentProjects.Add(selectedProjectSettings);
+					globalSettings.Save(logger);
+				}
 
 				logger.LogInformation("Initialized workspace at {RootDir} for {ClientProject}", clientDir, settings.ClientProjectPath);
 			}
@@ -892,7 +936,7 @@ namespace UnrealGameSyncCmd
 				options |= WorkspaceUpdateContext.GetOptionsFromConfig(context.UserSettings.Global, settings);
 				options |= WorkspaceUpdateOptions.RemoveFilteredFiles;
 
-				string[] syncFilter = ReadSyncFilter(settings, context.UserSettings, projectConfig);
+				string[] syncFilter = ReadSyncFilter(settings, context.UserSettings, projectConfig, state.Current.ProjectIdentifier);
 
 				using WorkspaceLock? workspaceLock = CreateWorkspaceLock(settings.RootDir);
 				if (workspaceLock != null && !await workspaceLock.TryAcquireAsync())
@@ -906,9 +950,9 @@ namespace UnrealGameSyncCmd
 
 				if (syncOptions.Binaries)
 				{
-					List<BaseArchiveChannel> archives = await BaseArchive.EnumerateChannelsAsync(perforceClient, context.HordeClient, projectConfig, state.Current.ProjectIdentifier, CancellationToken.None);
+					List<BaseArchiveChannel> archives = await BaseArchive.EnumerateChannelsAsync(perforceClient, context.HordeClient, context.CloudStorage, projectConfig, state.Current.ProjectIdentifier, CancellationToken.None);
 
-					BaseArchiveChannel? editorArchiveInfo = archives.FirstOrDefault(x => x.Name == IArchiveChannel.EditorArchiveType);
+					BaseArchiveChannel? editorArchiveInfo = archives.FirstOrDefault(x => x.Type == IArchiveChannel.EditorArchiveType);
 					if (editorArchiveInfo == null)
 					{
 						throw new UserErrorException("No editor archives found for project");
@@ -1222,7 +1266,7 @@ namespace UnrealGameSyncCmd
 				FilterSettings globalFilter = context.UserSettings.Global.Filter;
 				FilterSettings workspaceFilter = workspaceSettings.Filter;
 
-				IDictionary<string, Preset> roles = ConfigUtils.GetPresets(projectConfig);
+				IDictionary<string, Preset> roles = ConfigUtils.GetPresets(projectConfig, workspaceState.Current.ProjectIdentifier);
 
 				roles.TryGetValue(workspaceSettings.Preset, out Preset? role);
 				
@@ -1299,7 +1343,7 @@ namespace UnrealGameSyncCmd
 					}
 				}
 
-				string[] filter = ReadSyncFilter(workspaceSettings, context.UserSettings, projectConfig);
+				string[] filter = ReadSyncFilter(workspaceSettings, context.UserSettings, projectConfig, workspaceState.Current.ProjectIdentifier);
 
 				logger.LogInformation("");
 				logger.LogInformation("Combined view:");
@@ -1394,37 +1438,88 @@ namespace UnrealGameSyncCmd
 
 				ProjectInfo projectInfo = new ProjectInfo(settings.RootDir, state.Current);
 
+				UserProjectSettings projectSettings = context.UserSettings.FindOrAddProjectSettings(projectInfo, settings, logger);
+
+				ConfigFile projectConfig = await ConfigUtils.ReadProjectConfigFileAsync(perforceClient, projectInfo, logger, CancellationToken.None);
+				FileReference editorTarget = ConfigUtils.GetEditorTargetFile(projectInfo, projectConfig);
+
+				Dictionary<Guid, ConfigObject> buildStepObjects = ConfigUtils.GetDefaultBuildStepObjects(projectInfo, editorTarget.GetFileNameWithoutAnyExtensions(), EditorConfig, projectConfig, false);
+
+				if (context.GlobalSettings != null)
+				{
+					BuildStep.MergeBuildStepObjects(buildStepObjects, projectConfig.GetValues("Build.Step", Array.Empty<string>()).Select(x => new ConfigObject(x)));
+					BuildStep.MergeBuildStepObjects(buildStepObjects, projectSettings.BuildSteps);
+				}
+
 				if (options.ListOnly)
 				{
-					ConfigFile projectConfig = await ConfigUtils.ReadProjectConfigFileAsync(perforceClient, projectInfo, logger, CancellationToken.None);
+					List<BuildStep> buildSteps = buildStepObjects.Values.Select(x => new BuildStep(x)).OrderBy(x => x.NormalSync).ToList();
 
-					FileReference editorTarget = ConfigUtils.GetEditorTargetFile(projectInfo, projectConfig);
-
-					Dictionary<Guid, ConfigObject> buildStepObjects = ConfigUtils.GetDefaultBuildStepObjects(projectInfo, editorTarget.GetFileNameWithoutAnyExtensions(), EditorConfig, projectConfig, false);
+					int longestDescription = buildSteps.Max(b => String.IsNullOrWhiteSpace(b.Description) ? 0 : b.Description.Length);
+					string descriptionHeader = "Description";
+					string descriptionSpace = new string(Enumerable.Repeat(' ', longestDescription + 1 - descriptionHeader.Length).ToArray());
+					string descriptionDashes = new string(Enumerable.Repeat('-', longestDescription + 2).ToArray());
+					string format = $"  {{Id,-36}} | {{Name,-{longestDescription}}} | {{Type,-10}} | {{Enabled,-8}}";
 
 					logger.LogInformation("Available build steps:");
 					logger.LogInformation("");
-					logger.LogInformation("  Id                                   | Description                              | Type       | Enabled");
-					logger.LogInformation("  -------------------------------------|------------------------------------------|------------|-----------------");
-					foreach (BuildStep buildStep in buildStepObjects.Values.Select(x => new BuildStep(x)).OrderBy(x => x.OrderIndex))
+					logger.LogInformation("  Id                                   | {descriptionHeader}{descriptionSpace}| Type       | Enabled", descriptionHeader, descriptionSpace);
+					logger.LogInformation("  -------------------------------------|{descriptionDashes}|------------|-----------------", descriptionDashes);
+					foreach (BuildStep buildStep in buildStepObjects.Values.Select(x => new BuildStep(x)).OrderBy(x => x.NormalSync))
 					{
-						logger.LogInformation("  {Id,-36} | {Name,-40} | {Type,-10} | {Enabled,-8}", buildStep.UniqueId, buildStep.Description, buildStep.Type, buildStep.NormalSync);
+						logger.LogInformation(format, buildStep.UniqueId, buildStep.Description, buildStep.Type, buildStep.NormalSync);
 					}
 					return;
 				}
 
-				HashSet<Guid>? steps = null;
+				HashSet<Guid>? steps = new HashSet<Guid>();
 				if (target != null)
 				{
-					Guid id;
-					if (!Guid.TryParse(target, out id))
+					if (!Guid.TryParse(target, out Guid id))
 					{
 						logger.LogError("Unable to parse '{Target}' as a GUID. Pass -List to show all available build steps and their identifiers.", target);
+						return;
 					}
-					steps = new HashSet<Guid> { id };
+
+					steps.Add(id);
 				}
 
-				WorkspaceUpdateContext updateContext = new WorkspaceUpdateContext(state.Current.CurrentChangeNumber, WorkspaceUpdateOptions.Build, BuildConfig.Development, null, new List<ConfigObject>(), steps);
+				// check that the tools are installed
+				List<Guid> uninstalledTools = new List<Guid>();
+				if (context.GlobalSettings != null)
+				{
+					using ToolUpdateMonitor? toolsMonitor = await GetToolsMonitor(logger, context, perforceClient);
+
+					if (toolsMonitor != null)
+					{
+						foreach (Guid step in steps)
+						{
+							if (buildStepObjects.TryGetValue(step, out ConfigObject? config))
+							{
+								BuildStep buildStep = new BuildStep(config);
+								if (CanRunStep(buildStep, toolsMonitor))
+								{
+									continue;
+								}
+
+								logger.LogWarning($"Build step '{buildStep.Description}' cannot be run as the tool is not installed.");
+								uninstalledTools.Add(step);
+							}
+						}
+					}
+				}
+
+				foreach (Guid uninstalledTool in uninstalledTools)
+				{
+					steps.Remove(uninstalledTool);
+				}
+
+				WorkspaceUpdateContext updateContext = new WorkspaceUpdateContext(
+					state.Current.CurrentChangeNumber,
+					WorkspaceUpdateOptions.Build,
+					BuildConfig.Development,
+					null,
+					projectSettings.BuildSteps, steps);
 
 				WorkspaceUpdate update = new WorkspaceUpdate(updateContext);
 				(WorkspaceUpdateResult result, string message) = await update.ExecuteAsync(perforceClient.Settings, projectInfo, state, context.Logger, CancellationToken.None);
@@ -1433,6 +1528,62 @@ namespace UnrealGameSyncCmd
 				{
 					throw new UserErrorException("{Message}", message);
 				}
+			}
+
+			private async Task<ToolUpdateMonitor?> GetToolsMonitor(ILogger logger, CommandContext context, IPerforceConnection perforceClient)
+			{
+				ToolsCommandCommandOptions options = context.Arguments.ApplyTo<ToolsCommandCommandOptions>(logger);
+				context.Arguments.CheckAllArgumentsUsed();
+
+				DirectoryReference dataFolder = DirectoryReference.Combine(DirectoryReference.GetSpecialFolder(Environment.SpecialFolder.LocalApplicationData)!, "UnrealGameSync");
+				DirectoryReference.CreateDirectory(dataFolder);
+
+				// create a temporary service provider for the tool update monitor
+				ServiceCollection services = new ServiceCollection();
+				services.AddSingleton<IAsyncDisposer, AsyncDisposer>();
+				services.AddSingleton(sp => TokenStoreFactory.CreateTokenStore());
+				services.AddSingleton<OidcTokenManager>();
+
+				LauncherSettings launcherSettings = new LauncherSettings();
+				launcherSettings.Read();
+
+				if (launcherSettings.HordeServer != null)
+				{
+					services.AddHorde(options =>
+					{
+						options.ServerUrl = new Uri(launcherSettings.HordeServer);
+						options.AllowAuthPrompt = false;
+					});
+				}
+
+				ServiceProvider serviceProvider = services.BuildServiceProvider();
+
+				ToolUpdateMonitor toolUpdateMonitor =
+					new ToolUpdateMonitor(perforceClient.Settings, dataFolder, context.GlobalSettings!, logger, serviceProvider);
+
+				// get the list of tools available
+				logger.LogInformation("Retrieving tools information, please wait.");
+				await toolUpdateMonitor.GetDataFromBackendAsync();
+
+				return toolUpdateMonitor;
+			}
+
+			private bool CanRunStep(BuildStep step, ToolUpdateMonitor toolsMonitor)
+			{
+				if (step.ToolId != Guid.Empty)
+				{
+					string? toolName = toolsMonitor.GetToolName(step.ToolId);
+					if (toolName == null)
+					{
+						return false;
+					}
+
+					if (toolsMonitor.GetToolPath(toolName) == null)
+					{
+						return false;
+					}
+				}
+				return true;
 			}
 		}
 
@@ -1797,6 +1948,167 @@ namespace UnrealGameSyncCmd
 							}
 						}
 					}
+				}
+			}
+		}
+
+		class ToolsCommandCommandOptions
+		{
+			[CommandLine("-Install=", ListSeparator = ',')]
+			public List<string> Install { get; set; }  = new List<string>();
+
+			[CommandLine("-Uninstall=", ListSeparator = ',')]
+			public List<string> Uninstall { get; set; } = new List<string>();
+
+			[CommandLine("-List")]
+			public bool List { get; set; }
+
+			[CommandLine("-Update")]
+			public bool Update { get; set; }
+		}
+
+		class ToolsCommand : Command
+		{
+			public override async Task ExecuteAsync(CommandContext context)
+			{
+				ILogger logger = context.Logger;
+				if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+				{
+					logger.LogInformation("This command is only available for Windows.");
+					return;
+				}
+	
+				context.Arguments.TryGetPositionalArgument(out string? toolId);
+
+				ToolsCommandCommandOptions options = context.Arguments.ApplyTo<ToolsCommandCommandOptions>(logger);
+				context.Arguments.CheckAllArgumentsUsed();
+
+				UserWorkspaceSettings settings = ReadRequiredUserWorkspaceSettings();
+				using IPerforceConnection perforceClient = await ConnectAsync(settings, context.LoggerFactory);
+
+				if (context.GlobalSettings == null)
+				{
+					logger.LogError("Could not retrieve user settings.");
+					return;
+				}
+
+				DirectoryReference dataFolder = DirectoryReference.Combine(DirectoryReference.GetSpecialFolder(Environment.SpecialFolder.LocalApplicationData)!, "UnrealGameSync");
+				DirectoryReference.CreateDirectory(dataFolder);
+
+				// create a temporary service provider for the tool update monitor
+				ServiceCollection services = new ServiceCollection();
+				services.AddSingleton<IAsyncDisposer, AsyncDisposer>();
+				services.AddSingleton(sp => TokenStoreFactory.CreateTokenStore());
+				services.AddSingleton<OidcTokenManager>();
+
+				LauncherSettings launcherSettings = new LauncherSettings();
+				launcherSettings.Read();
+
+				if (launcherSettings.HordeServer != null)
+				{
+					services.AddHorde(options =>
+					{
+						options.ServerUrl = new Uri(launcherSettings.HordeServer);
+						options.AllowAuthPrompt = false;
+					});
+				}
+
+				ServiceProvider serviceProvider = services.BuildServiceProvider();
+
+				using ToolUpdateMonitor toolUpdateMonitor =
+					new ToolUpdateMonitor(perforceClient.Settings, dataFolder, context.GlobalSettings, logger, serviceProvider);
+
+				// get the list of tools available
+				logger.LogInformation("Retrieving tools information, please wait.");
+				await toolUpdateMonitor.GetDataFromBackendAsync();
+
+				// only list the tools
+				if (options.List)
+				{
+					logger.LogInformation("Available Tools:");
+					logger.LogInformation("");
+					logger.LogInformation("  Id                                   | Name                                 | Enabled         | Description                                      ");
+					logger.LogInformation("  -------------------------------------| -------------------------------------| ----------------| -------------------------------------------------");
+
+					IReadOnlyList<ToolInfo> enabled = toolUpdateMonitor.GetEnabledTools();
+
+					foreach (ToolInfo toolInfo in toolUpdateMonitor.GetTools().OrderBy(t => enabled.All( e => t.Id != e.Id)))
+					{
+						logger.LogInformation("  {Id,-36} | {Name,-36} | {Enabled,-16}| {Description,-48} ", toolInfo.Id, toolInfo.Name, enabled.Any( t => t.Id == toolInfo.Id), toolInfo.Description);
+					}
+				}
+
+				// update the list of enabled tools and update (this will update all the tools)
+				if (options.Install.Any() || options.Uninstall.Any())
+				{
+					IReadOnlyList<ToolInfo> enabled = toolUpdateMonitor.GetEnabledTools();
+					HashSet<Guid> newEnabledTools = new HashSet<Guid>(enabled.Select(t => t.Id));
+					
+					foreach (string id in options.Install.Select(id => id.Trim()))
+					{
+						if (Guid.TryParse(id, out Guid guid))
+						{
+							foreach (ToolInfo toolInfo in toolUpdateMonitor.GetTools())
+							{
+								if (toolInfo.Id == guid)
+								{
+									logger.LogInformation("Adding tool '{Id}' - '{Name}' to the list of enabled tools", id, toolInfo.Name);
+									newEnabledTools.Add(guid);
+									break;
+								}
+							}
+
+							if (!newEnabledTools.Contains(guid))
+							{
+								logger.LogError("Could not install tool '{Id}'", id);
+							}
+						}
+						else
+						{
+							logger.LogError("'{Id}' is not a valid guid", id);
+						}
+					}
+
+					foreach (string id in options.Uninstall.Select(id => id.Trim()))
+					{
+						if (Guid.TryParse(id, out Guid guid))
+						{
+							foreach (ToolInfo toolInfo in toolUpdateMonitor.GetTools())
+							{
+								if (toolInfo.Id == guid)
+								{
+									logger.LogInformation("Removing tool '{Id}' - '{Name}' from the list of enabled tools", id, toolInfo.Name);
+									newEnabledTools.Remove(guid);
+									break;
+								}
+							}
+
+							if (newEnabledTools.Contains(guid))
+							{
+								logger.LogError("Could not uninstall tool '{Id}'", id);
+							}
+						}
+						else
+						{
+							logger.LogError("'{Id}' is not a valid guid", id);
+						}
+					}
+
+					if (!newEnabledTools.SequenceEqual(context.GlobalSettings.EnabledTools))
+					{
+						context.GlobalSettings.EnabledTools.Clear();
+						context.GlobalSettings.EnabledTools.UnionWith(newEnabledTools);
+						context.GlobalSettings.Save(logger);
+
+						logger.LogInformation("Updating tools");
+						await toolUpdateMonitor.UpdateToolsAsync();
+					}
+				}
+
+				// update the all the enabled tools
+				if (options.Update)
+				{
+					await toolUpdateMonitor.UpdateToolsAsync();
 				}
 			}
 		}

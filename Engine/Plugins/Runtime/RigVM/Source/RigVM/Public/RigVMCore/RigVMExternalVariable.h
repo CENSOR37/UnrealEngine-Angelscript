@@ -20,7 +20,7 @@
  * memory into the VM and back out
  */
 USTRUCT(BlueprintType)
-struct RIGVM_API FRigVMExternalVariableDef
+struct FRigVMExternalVariableDef
 {
 	GENERATED_BODY()
 
@@ -66,7 +66,7 @@ struct RIGVM_API FRigVMExternalVariableDef
 };
 
 USTRUCT()
-struct RIGVM_API FRigVMExternalVariable : public FRigVMExternalVariableDef
+struct FRigVMExternalVariable : public FRigVMExternalVariableDef
 {
 	GENERATED_BODY()
 	
@@ -110,12 +110,9 @@ struct RIGVM_API FRigVMExternalVariable : public FRigVMExternalVariableDef
 			ExternalVariable.Memory = (uint8*)Property->ContainerPtrToValuePtr<uint8>(InContainer);
 		}
 
-		FString TypePrefix, TypeSuffix;
 		if (const FArrayProperty* ArrayProperty = CastField<FArrayProperty>(Property))
 		{
 			ExternalVariable.bIsArray = true;
-			TypePrefix = TEXT("TArray<");
-			TypeSuffix = TEXT(">");
 			Property = ArrayProperty->Inner;
 		}
 
@@ -469,7 +466,7 @@ struct RIGVM_API FRigVMExternalVariable : public FRigVMExternalVariableDef
 			&& (bAllowNullPtr || Memory != nullptr);
 	}
 
-	TRigVMTypeIndex GetTypeIndex() const;
+	RIGVM_API TRigVMTypeIndex GetTypeIndex() const;
 
 
 	template<typename VarType>

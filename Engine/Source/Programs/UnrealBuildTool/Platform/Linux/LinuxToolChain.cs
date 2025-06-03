@@ -98,10 +98,6 @@ namespace UnrealBuildTool
 					throw new BuildException("Unable to find system llvm-objcopy; cannot instantiate Linux toolchain");
 				}
 
-				// When compiling on Linux, use a faster way to relink circularly dependent libraries.
-				// Race condition between actions linking to the .so and action overwriting it is avoided thanks to inodes
-				bUseFixdeps = false;
-
 				bIsCrossCompiling = false;
 
 				return new LinuxToolChainInfo(null, null, ClangPath, LlvmArPath, ObjcopyPath, Logger);
@@ -128,13 +124,18 @@ namespace UnrealBuildTool
 				if (Options.HasFlag(ClangToolChainOptions.UseAutoRTFMCompiler))
 				{
 					DirectoryReference AutoRTFMDir = DirectoryReference.Combine(Unreal.EngineDirectory, "Restricted", "NotForLicensees", "Binaries", BuildHostPlatform.Current.Platform.ToString(), "AutoRTFM", "bin");
-
+					
 					// set up the path to our toolchain
-					ClangPath = FileReference.Combine(AutoRTFMDir, $"verse-clang-cl{BuildHostPlatform.Current.BinarySuffix}");
+					if (BuildHostPlatform.Current.Platform == UnrealTargetPlatform.Linux)
+					{
+						ClangPath = FileReference.Combine(AutoRTFMDir, $"verse-clang++{BuildHostPlatform.Current.BinarySuffix}");
+					}
+					else
+					{
+						// We use verse-clang-cl when the host is Windows just to keep the number of compilers deployed to a minimum.
+						ClangPath = FileReference.Combine(AutoRTFMDir, $"verse-clang-cl{BuildHostPlatform.Current.BinarySuffix}");
+					}
 				}
-
-				// When cross-compiling on Windows, use old FixDeps. It is slow, but it does not have timing issues
-				bUseFixdeps = BuildHostPlatform.Current.Platform == UnrealTargetPlatform.Win64;
 
 				if (BuildHostPlatform.Current.Platform == UnrealTargetPlatform.Linux)
 				{
@@ -152,16 +153,30 @@ namespace UnrealBuildTool
 			return bIsCrossCompiling;
 		}
 
-		protected internal virtual string GetDumpEncodeDebugCommand(LinkEnvironment LinkEnvironment, FileItem OutputFile)
+		protected internal virtual string GetDumpEncodeDebugCommand(LinkEnvironment LinkEnvironment, FileItem OutputFile, Action action)
 		{
 			bool bUseCmdExe = BuildHostPlatform.Current.Platform == UnrealTargetPlatform.Win64;
 			string DumpCommand = bUseCmdExe ? "\"{0}\" \"{1}\" \"{2}\" 2>NUL" : "\"{0}\" -c -o \"{2}\" \"{1}\"";
+			
+			Func<string, string> DeleteCommand = fileName =>
+				{
+					if (bUseCmdExe)
+					{
+						return $"if exist \"{fileName}\" del /F \"{fileName}\"";
+					}
+					else
+					{
+						return $"rm \"{fileName}\"";
+					}
+				};
+
 			FileItem EncodedBinarySymbolsFile = FileItem.GetItemByPath(Path.Combine(LinkEnvironment.OutputDirectory!.FullName, OutputFile.Location.GetFileNameWithoutExtension() + ".sym"));
-			FileItem SymbolsFile = FileItem.GetItemByPath(Path.Combine(LinkEnvironment.LocalShadowDirectory!.FullName, OutputFile.Location.GetFileName() + ".psym"));
-			FileItem StrippedFile = FileItem.GetItemByPath(Path.Combine(LinkEnvironment.LocalShadowDirectory.FullName, OutputFile.Location.GetFileName() + "_nodebug"));
+			FileItem SymbolsFile = FileItem.GetItemByPath(Path.Combine(LinkEnvironment.IntermediateDirectory!.FullName, OutputFile.Location.GetFileName() + ".psym"));
+			FileItem StrippedFile = FileItem.GetItemByPath(Path.Combine(LinkEnvironment.IntermediateDirectory.FullName, OutputFile.Location.GetFileName() + "_nodebug"));
 			FileItem DebugFile = FileItem.GetItemByPath(Path.Combine(LinkEnvironment.OutputDirectory.FullName, OutputFile.Location.GetFileNameWithoutExtension() + ".debug"));
 
-			if (Options.HasFlag(ClangToolChainOptions.PreservePSYM))
+			bool preservePsym = Options.HasFlag(ClangToolChainOptions.PreservePSYM);
+			if (preservePsym)
 			{
 				SymbolsFile = FileItem.GetItemByPath(Path.Combine(LinkEnvironment.OutputDirectory.FullName, OutputFile.Location.GetFileNameWithoutExtension() + ".psym"));
 			}
@@ -184,13 +199,23 @@ namespace UnrealBuildTool
 					SymbolsFile.AbsolutePath,
 					EncodedBinarySymbolsFile.AbsolutePath
 				);
+
+				if (preservePsym)
+				{
+					action.ProducedItems.Add(SymbolsFile);
+				}
+				else
+				{
+					Out.WriteLine(DeleteCommand(SymbolsFile.AbsolutePath));
+				}
 			}
 			else
 			{
 				// we have to create dummy files to prevent packaging errors
-				Out.WriteLine("echo DummyPSym >> \"{0}\"", SymbolsFile.AbsolutePath);
 				Out.WriteLine("echo DummySyms>> \"{0}\"", EncodedBinarySymbolsFile.AbsolutePath);
 			}
+
+			action.ProducedItems.Add(EncodedBinarySymbolsFile);
 
 			if (LinkEnvironment.bCreateDebugInfo)
 			{
@@ -218,21 +243,17 @@ namespace UnrealBuildTool
 				);
 
 				// objcopy link debug file to final so
-				Out.WriteLine("\"{0}\" --add-gnu-debuglink=\"{1}\" \"{2}\" \"{3}.temp\"",
+				Out.WriteLine("\"{0}\" --add-gnu-debuglink=\"{1}\" \"{2}\" \"{3}\"",
 					LinuxInfo.Objcopy,
 					DebugFile.AbsolutePath,
 					StrippedFile.AbsolutePath,
 					OutputFile.AbsolutePath
 				);
 
+				Out.WriteLine(DeleteCommand(StrippedFile.AbsolutePath));
+
 				if (bUseCmdExe)
 				{
-					// Only move the temp final elf file once its done being linked by objcopy
-					Out.WriteLine("move /Y \"{0}.temp\" \"{1}\"",
-						OutputFile.AbsolutePath,
-						OutputFile.AbsolutePath
-					);
-
 					if (MaxBinarySizeOverrideForObjcopy > 0)
 					{
 						// If we have an override size, then we need to create a dummy file if that size is exceeded
@@ -243,12 +264,6 @@ namespace UnrealBuildTool
 				}
 				else
 				{
-					// Only move the temp final elf file once its done being linked by objcopy
-					Out.WriteLine("mv \"{0}.temp\" \"{1}\"",
-						OutputFile.AbsolutePath,
-						OutputFile.AbsolutePath
-					);
-
 					// Change the debug file to normal permissions. It was taking on the +x rights from the output file
 					Out.WriteLine("chmod 644 \"{0}\"",
 						DebugFile.AbsolutePath
@@ -263,22 +278,9 @@ namespace UnrealBuildTool
 				);
 			}
 
+			action.ProducedItems.Add(DebugFile);
+
 			return Out.ToString();
-		}
-
-		/// <summary>
-		/// Architecture-specific compiler switches
-		/// </summary>
-		static string ArchitectureSpecificSwitches(UnrealArch Architecture)
-		{
-			string Result = "";
-
-			if (Architecture == UnrealArch.Arm64)
-			{
-				Result += "-fsigned-char";
-			}
-
-			return Result;
 		}
 
 		private static bool ShouldUseLibcxx()
@@ -298,6 +300,7 @@ namespace UnrealBuildTool
 			base.GetCompileArguments_WarningsAndErrors(CompileEnvironment, Arguments);
 
 			//Arguments.Add("-Wunreachable-code");            // additional warning not normally included in Wall: warns if there is code that will never be executed - not helpful due to bIsGCC and similar
+			Arguments.Add("-Wno-dangling");		// kinda scary, but matches what we currently do on MS platforms when clang is used
 
 			Arguments.Add("-Wno-undefined-bool-conversion"); // hides checking if 'this' pointer is null
 		}
@@ -310,7 +313,7 @@ namespace UnrealBuildTool
 				{
 					if (bForLinker)
 					{
-						Arguments.Add(String.Format("-flto=thin -Wl,--thinlto-jobs={0}, -Wl,-mllvm,-disable-auto-upgrade-debug-info, -Wl,-mllvm,-enable-ext-tsp-block-placement=1", Utils.GetPhysicalProcessorCount()));
+						Arguments.Add( "-flto=thin -Wl,--thinlto-jobs=all, -Wl,-mllvm,-disable-auto-upgrade-debug-info, -Wl,-mllvm,-enable-ext-tsp-block-placement=1");
 					}
 					else
 					{
@@ -380,14 +383,18 @@ namespace UnrealBuildTool
 					else if (CompileEnvironment.OptimizationLevel == OptimizationMode.SizeAndSpeed)
 					{
 						Arguments.Add("-Os");
-						if (Architecture == UnrealArch.Arm64)
-						{
-							Arguments.Add("-moutline");
-						}
 					}
 					else
 					{
-						Arguments.Add("-O3");
+						if (CompileEnvironment.bPGOOptimize || CompileEnvironment.bPGOProfile)
+						{
+							// -Os tends to be both faster and smaller than -O3 when PGO is enabled
+							Arguments.Add("-Os");
+						}
+						else
+						{
+							Arguments.Add("-O3");
+						}
 					}
 				}
 			}
@@ -396,8 +403,10 @@ namespace UnrealBuildTool
 				|| Options.HasFlag(ClangToolChainOptions.EnableAddressSanitizer) || Options.HasFlag(ClangToolChainOptions.EnableMemorySanitizer) || Options.HasFlag(ClangToolChainOptions.EnableThreadSanitizer)
 				|| CompileEnvironment.Configuration == CppConfiguration.Debug;
 
+
 			if (CompileEnvironment.Configuration == CppConfiguration.Shipping)
 			{
+
 				if (!bRetainFramePointers)
 				{
 					Arguments.Add("-fomit-frame-pointer");
@@ -458,20 +467,6 @@ namespace UnrealBuildTool
 		{
 			base.GetCompilerArguments_Sanitizers(CompileEnvironment, Arguments);
 
-			// ASan
-			if (Options.HasFlag(ClangToolChainOptions.EnableAddressSanitizer))
-			{
-				// Force using the ANSI allocator if ASan is enabled
-				Arguments.Add("-DFORCE_ANSI_ALLOCATOR=1");
-			}
-
-			// TSan
-			if (Options.HasFlag(ClangToolChainOptions.EnableThreadSanitizer))
-			{
-				// Force using the ANSI allocator if TSan is enabled
-				Arguments.Add("-DFORCE_ANSI_ALLOCATOR=1");
-			}
-
 			// UBSan
 			if (Options.HasFlag(ClangToolChainOptions.EnableUndefinedBehaviorSanitizer))
 			{
@@ -485,7 +480,6 @@ namespace UnrealBuildTool
 				// -fsanitize-memory-track-origins adds a 1.5x-2.5x slow down ontop of MSan normal amount of overhead
 				// -fsanitize-memory-track-origins=1 is faster but collects only allocation points but not intermediate stores
 				Arguments.Add("-fsanitize-memory-track-origins");
-				Arguments.Add("-DFORCE_ANSI_ALLOCATOR=1");
 			}
 
 			// LibFuzzer
@@ -498,8 +492,6 @@ namespace UnrealBuildTool
 		/// <inheritdoc/>
 		protected override void GetCompileArguments_Global(CppCompileEnvironment CompileEnvironment, List<string> Arguments)
 		{
-			base.GetCompileArguments_Global(CompileEnvironment, Arguments);
-
 			// build up the commandline common to C and C++
 
 			// These aren't supported on Linux at this time
@@ -517,8 +509,24 @@ namespace UnrealBuildTool
 			if (ShouldUseLibcxx())
 			{
 				Arguments.Add("-nostdinc++");
-				Arguments.Add(GetSystemIncludePathArgument(DirectoryReference.Combine(Unreal.EngineSourceDirectory, "ThirdParty", "Unix", "LibCxx", "include")));
-				Arguments.Add(GetSystemIncludePathArgument(DirectoryReference.Combine(Unreal.EngineSourceDirectory, "ThirdParty", "Unix", "LibCxx", "include", "c++", "v1")));
+				if (PlatformSDK.ForceUseLegacyLibCxx())
+				{
+					Arguments.Add(GetSystemIncludePathArgument(DirectoryReference.Combine(Unreal.EngineSourceDirectory, "ThirdParty", "Unix", "LibCxx", "include"), CompileEnvironment));
+					Arguments.Add(GetSystemIncludePathArgument(DirectoryReference.Combine(Unreal.EngineSourceDirectory, "ThirdParty", "Unix", "LibCxx", "include", "c++", "v1"), CompileEnvironment));
+				}
+				else
+				{
+					if (!PlatformSDK.ForceUseSystemCompiler())
+					{
+						// LinuxInfo.BaseLinuxPath should only be null in the case that we've been forced to use the system compiler.
+						// In that case, project build.cs files should be adjusted to include the relevant directories to the system include paths
+						if(LinuxInfo.BaseLinuxPath != null)
+						{
+							Arguments.Add(GetSystemIncludePathArgument(DirectoryReference.Combine(LinuxInfo.BaseLinuxPath, "include"), CompileEnvironment));
+							Arguments.Add(GetSystemIncludePathArgument(DirectoryReference.Combine(LinuxInfo.BaseLinuxPath, "include", "c++", "v1"), CompileEnvironment));
+						}
+					}
+				}
 			}
 
 			if (CompilerVersionGreaterOrEqual(12, 0, 0))
@@ -530,8 +538,6 @@ namespace UnrealBuildTool
 			{
 				Arguments.Add("-funwind-tables");               // generate unwind tables as they are needed for backtrace (on x86(64) they are generated implicitly)
 			}
-
-			Arguments.Add(ArchitectureSpecificSwitches(CompileEnvironment.Architecture));
 
 			Arguments.Add("-fno-math-errno");               // do not assume that math ops have side effects
 
@@ -583,8 +589,10 @@ namespace UnrealBuildTool
 			if (CrossCompiling())
 			{
 				Arguments.Add($"-target {CompileEnvironment.Architecture.LinuxName}");        // Set target triple
-				Arguments.Add($"--sysroot=\"{NormalizeCommandLinePath(LinuxInfo.BaseLinuxPath!)}\"");
+				Arguments.Add($"--sysroot=\"{NormalizeCommandLinePath(LinuxInfo.BaseLinuxPath!, CompileEnvironment.RootPaths)}\"");
 			}
+
+			base.GetCompileArguments_Global(CompileEnvironment, Arguments);
 		}
 
 		/// <inheritdoc/>
@@ -773,7 +781,6 @@ namespace UnrealBuildTool
 
 			// @FIXME: Workaround for generating RPATHs for launching on devices UE-54136
 			Arguments.Add("-Wl,-rpath=${ORIGIN}/../../../Engine/Binaries/ThirdParty/PhysX3/Unix/x86_64-unknown-linux-gnu");
-			Arguments.Add("-Wl,-rpath=${ORIGIN}/../../../Engine/Binaries/ThirdParty/Intel/Embree/Embree2140/Linux/x86_64-unknown-linux-gnu/lib");
 
 			// Some OS ship ld with new ELF dynamic tags, which use DT_RUNPATH vs DT_RPATH. Since DT_RUNPATH do not propagate to dlopen()ed DSOs,
 			// this breaks the editor on such systems. See https://kenai.com/projects/maxine/lists/users/archive/2011-01/message/12 for details
@@ -840,6 +847,12 @@ namespace UnrealBuildTool
 					Arguments.Add($"-L\"{NormalizeCommandLinePath(DirectoryReference.Combine(SysRootPath, "usr", "lib64"))}\"");
 				}
 			}
+
+			if (LinkEnvironment.Configuration == CppConfiguration.Shipping)
+			{
+				Arguments.Add("-Wl,--icf=all"); // Enables ICF (Identical Code Folding). [all, safe] safe == fold functions that can be proven not to have their address taken.
+				Arguments.Add("-Wl,-O3");
+			}
 		}
 
 		string GetArchiveArguments(LinkEnvironment LinkEnvironment)
@@ -849,21 +862,12 @@ namespace UnrealBuildTool
 
 		// cache the location of NDK tools
 		protected bool bIsCrossCompiling;
-		/// <summary>
-		/// Whether to use old, slower way to relink circularly dependent libraries.
-		/// It makes sense to use it when cross-compiling on Windows due to race conditions between actions reading and modifying the libs.
-		/// </summary>
-		private bool bUseFixdeps = false;
 
 		/// <summary>
-		/// Track which scripts need to be deleted before appending to
+		/// Contains converter from output file to temporary output file (the one that will be relinked)
 		/// </summary>
-		private bool bHasWipedFixDepsScript = false;
+		private Dictionary<FileItem, FileItem> LinkToPrelinkFileList = new();
 
-		/// <summary>
-		/// Holds all the binaries for a particular target (except maybe the executable itself).
-		/// </summary>
-		private static Dictionary<ReadOnlyTargetRules, List<FileItem>> AllBinaries = new();
 
 		/// <summary>
 		/// Tracks that information about used C++ library is only printed once
@@ -899,22 +903,12 @@ namespace UnrealBuildTool
 				Logger.LogInformation("{SanitizerInfo}", SanitizerInfo);
 			}
 
-			// Also print other once-per-build information
-			if (bUseFixdeps)
-			{
-				Logger.LogInformation("Using old way to relink circularly dependent libraries (with a FixDeps step).");
-			}
-			else
-			{
-				Logger.LogInformation("Using fast way to relink  circularly dependent libraries (no FixDeps).");
-			}
-
 			if (Options.HasFlag(ClangToolChainOptions.CompressDebugFile))
 			{
 				Logger.LogInformation("Compressing debug files");
 			}
 
-			Logger.LogInformation("Targeted minimum CPU architecture: {0}", (CompileEnvironment.Architecture == UnrealArch.X64) ? CompileEnvironment.MinCpuArchX64 : "default");
+			Logger.LogInformation("Targeted minimum CPU architecture: {0}", (CompileEnvironment.Architecture == UnrealArch.X64) ? CompileEnvironment.MinCpuArchX64 : CompileEnvironment.MinArm64CpuTarget);
 
 			if (CompileEnvironment.bPGOOptimize)
 			{
@@ -933,9 +927,16 @@ namespace UnrealBuildTool
 				Logger.LogInformation("Using PGI (profile guided instrumentation).");
 			}
 
-			if (CompileEnvironment.bAllowLTCG)
+			if (Options.HasFlag(ClangToolChainOptions.EnableLinkTimeOptimization))
 			{
-				Logger.LogInformation("Using LTO (link-time optimization).");
+				if (Options.HasFlag(ClangToolChainOptions.EnableThinLTO))
+				{
+					Logger.LogInformation("Using ThinLTO (link-time optimization).");
+				}
+				else
+				{
+					Logger.LogInformation("Using LTO (link-time optimization).");
+				}
 			}
 
 			if (CompileEnvironment.bUsePIE)
@@ -978,6 +979,11 @@ namespace UnrealBuildTool
 			}
 
 			return Result;
+		}
+
+		public FileItem GetPrelinkOutput(DirectoryReference intermediateDir, FileItem output)
+		{
+			return FileItem.GetItemByFileReference(FileReference.Combine(intermediateDir, "Prelink", output.Name));
 		}
 
 		/// <summary>
@@ -1039,71 +1045,6 @@ namespace UnrealBuildTool
 			return OutputFile;
 		}
 
-		public FileItem? FixDependencies(ReadOnlyTargetRules Target, LinkEnvironment LinkEnvironment, FileItem Executable, IActionGraphBuilder Graph, ILogger Logger)
-		{
-			if (bUseFixdeps)
-			{
-				Logger.LogDebug("Adding postlink step");
-
-				bool bUseCmdExe = BuildHostPlatform.Current.ShellType == ShellType.Cmd;
-				FileReference ShellBinary = BuildHostPlatform.Current.Shell;
-				string ExecuteSwitch = bUseCmdExe ? " /C" : ""; // avoid -c so scripts don't need +x
-				string ScriptName = bUseCmdExe ? "FixDependencies.bat" : "FixDependencies.sh";
-
-				FileItem FixDepsScript = FileItem.GetItemByFileReference(FileReference.Combine(LinkEnvironment.LocalShadowDirectory!, ScriptName));
-
-				// if we never generated one we did not have a circular depends that needed fixing up
-				if (!FixDepsScript.Exists)
-				{
-					return null;
-				}
-
-				Action PostLinkAction = Graph.CreateAction(ActionType.Link);
-				PostLinkAction.WorkingDirectory = Unreal.EngineSourceDirectory;
-				PostLinkAction.CommandPath = ShellBinary;
-				PostLinkAction.StatusDescription = String.Format("{0}", Path.GetFileName(Executable.AbsolutePath));
-				PostLinkAction.CommandDescription = "FixDeps";
-				PostLinkAction.bCanExecuteRemotely = false;
-				PostLinkAction.bCanExecuteInUBA = OperatingSystem.IsWindows(); // Linker on native linux uses vfork/exec which is not handled in uba right now
-				PostLinkAction.CommandArguments = ExecuteSwitch;
-
-				PostLinkAction.CommandArguments += bUseCmdExe ? " \"" : " -c '";
-
-				FileItem OutputFile = FileItem.GetItemByFileReference(FileReference.Combine(LinkEnvironment.LocalShadowDirectory!, Path.GetFileNameWithoutExtension(Executable.AbsolutePath) + ".link"));
-
-				// Make sure we don't run this script until the all executables and shared libraries
-				// have been built.
-				PostLinkAction.PrerequisiteItems.Add(Executable);
-				foreach (FileItem Dependency in AllBinaries.GetValueOrDefault(Target, new()))
-				{
-					PostLinkAction.PrerequisiteItems.Add(Dependency);
-				}
-
-				PostLinkAction.CommandArguments += ShellBinary + ExecuteSwitch + " \"" + FixDepsScript.AbsolutePath + "\" && ";
-
-				// output file should not be empty or it will be rebuilt next time
-				string Touch = bUseCmdExe ? "echo \"Dummy\" >> \"{0}\" && copy /b \"{0}\" +,," : "echo \"Dummy\" >> \"{0}\"";
-
-				PostLinkAction.CommandArguments += String.Format(Touch, OutputFile.AbsolutePath);
-				PostLinkAction.CommandArguments += bUseCmdExe ? "\"" : "'";
-
-				System.Console.WriteLine("{0} {1}", PostLinkAction.CommandPath, PostLinkAction.CommandArguments);
-
-				PostLinkAction.ProducedItems.Add(OutputFile);
-				return OutputFile;
-			}
-			else
-			{
-				return null;
-			}
-		}
-
-		// allow sub-platforms to modify the name of the output file
-		protected virtual FileItem GetLinkOutputFile(LinkEnvironment LinkEnvironment)
-		{
-			return FileItem.GetItemByFileReference(LinkEnvironment.OutputFilePath);
-		}
-
 		public override FileItem LinkFiles(LinkEnvironment LinkEnvironment, bool bBuildImportLibraryOnly, IActionGraphBuilder Graph)
 		{
 			Debug.Assert(!bBuildImportLibraryOnly);
@@ -1117,7 +1058,7 @@ namespace UnrealBuildTool
 
 			// Create an action that invokes the linker.
 			Action LinkAction = Graph.CreateAction(ActionType.Link);
-			LinkAction.RootPaths.AddRange(GetEnvironmentBasePaths(LinkEnvironment));
+			LinkAction.RootPaths = LinkEnvironment.RootPaths;
 			LinkAction.WorkingDirectory = Unreal.EngineSourceDirectory;
 
 			string LinkCommandString;
@@ -1132,9 +1073,26 @@ namespace UnrealBuildTool
 			// ignored as a prerequisite for other actions
 			LinkAction.bProducesImportLibrary = LinkEnvironment.bIsBuildingDLL;
 
+			// Add profdata as a prerequisite for pgo optimize
+			if (LinkEnvironment.bPGOOptimize && LinkEnvironment.PGODirectory != null && LinkEnvironment.PGOFilenamePrefix != null)
+			{
+				DirectoryReference PGODir = new DirectoryReference(LinkEnvironment.PGODirectory);
+				LinkAction.PrerequisiteItems.Add(FileItem.GetItemByFileReference(FileReference.Combine(PGODir, LinkEnvironment.PGOFilenamePrefix)));
+			}
+
+			bool needsRelink = LinkEnvironment.bIsBuildingDLL && LinkEnvironment.bIsCrossReferenced;
+
+			// If there will be a relink we let the link step write to a file under intermediate folder
+			FileItem RealOutputFile = FileItem.GetItemByFileReference(LinkEnvironment.OutputFilePath);
+			FileItem OutputFile = RealOutputFile;
+			if (needsRelink)
+			{
+				OutputFile = GetPrelinkOutput(LinkEnvironment.IntermediateDirectory!, OutputFile);
+			}
+
 			// Add the output file as a production of the link action.
-			FileItem OutputFile = GetLinkOutputFile(LinkEnvironment);
 			LinkAction.ProducedItems.Add(OutputFile);
+
 			// LTO/PGO can take a lot of time, make it clear for the user
 			if (LinkEnvironment.bPGOProfile)
 			{
@@ -1153,15 +1111,21 @@ namespace UnrealBuildTool
 				LinkAction.CommandDescription = "Link";
 			}
 
-			if (!OperatingSystem.IsWindows())
+			if (Options.HasFlag(ClangToolChainOptions.EnableLinkTimeOptimization) && Options.HasFlag(ClangToolChainOptions.EnableThinLTO))
 			{
-				LinkAction.bCanExecuteInUBA = false; // Linker on native linux uses vfork/exec which is not handled in uba right now
+				// Set the weight to number of logical cores as lld can max out the available cores
+				LinkAction.Weight = Utils.GetLogicalProcessorCount();
+
+				// Disallow remote to prevent this long running action from running on an agent if remote linking is enabled
+				LinkAction.bCanExecuteRemotely = false;
 			}
 
 			// because the logic choosing between lld and ld is somewhat messy atm (lld fails to link .DSO due to bugs), make the name of the linker clear
 			LinkAction.CommandDescription += (LinkCommandString.Contains("-fuse-ld=lld")) ? " (lld)" : " (ld)";
 			LinkAction.CommandVersion = Info.ClangVersionString;
 			LinkAction.StatusDescription = Path.GetFileName(OutputFile.AbsolutePath);
+			LinkAction.CacheBucket = GetCacheBucket(TargetRules, null);
+			LinkAction.ArtifactMode = ArtifactMode.Enabled;
 
 			// Add the output file to the command-line.
 			LinkCommandString += String.Format(" -o \"{0}\"", OutputFile.AbsolutePath);
@@ -1170,9 +1134,9 @@ namespace UnrealBuildTool
 			List<string> ResponseLines = new List<string>();
 			foreach (FileItem InputFile in LinkEnvironment.InputFiles)
 			{
-				if (InputFile.HasExtension(".dynlist"))
+				if (InputFile.HasExtension(".ldscript"))
 				{
-					ResponseLines.Add($"--dynamic-list=\"{NormalizeCommandLinePath(InputFile)}\"");
+					ResponseLines.Add($"--version-script=\"{NormalizeCommandLinePath(InputFile)}\"");
 				}
 				else
 				{
@@ -1204,9 +1168,9 @@ namespace UnrealBuildTool
 					}
 				}
 
-				if ((AdditionalLibrary.Contains("Plugins") || AdditionalLibrary.Contains("Binaries/ThirdParty") || AdditionalLibrary.Contains("Binaries\\ThirdParty")) && Path.GetDirectoryName(AdditionalLibrary) != Path.GetDirectoryName(OutputFile.AbsolutePath))
+				if ((AdditionalLibrary.Contains("Plugins") || AdditionalLibrary.Contains("Binaries/ThirdParty") || AdditionalLibrary.Contains("Binaries\\ThirdParty")) && Path.GetDirectoryName(AdditionalLibrary) != Path.GetDirectoryName(RealOutputFile.AbsolutePath))
 				{
-					string RelativePath = new FileReference(AdditionalLibrary).Directory.MakeRelativeTo(OutputFile.Location.Directory);
+					string RelativePath = new FileReference(AdditionalLibrary).Directory.MakeRelativeTo(RealOutputFile.Location.Directory);
 
 					if (LinkEnvironment.bIsBuildingDLL)
 					{
@@ -1214,7 +1178,7 @@ namespace UnrealBuildTool
 						string AdditionalLibraryRootPath = new FileReference(AdditionalLibrary).Directory.MakeRelativeTo(Unreal.RootDirectory);
 
 						// Figure out how many dirs we need to go back
-						string RelativeRootPath = Unreal.RootDirectory.MakeRelativeTo(OutputFile.Location.Directory);
+						string RelativeRootPath = Unreal.RootDirectory.MakeRelativeTo(RealOutputFile.Location.Directory);
 
 						// Combine the two together ie. number of ../ + the path after the root
 						RelativePath = Path.Combine(RelativeRootPath, AdditionalLibraryRootPath);
@@ -1249,7 +1213,7 @@ namespace UnrealBuildTool
 						string RuntimeLibraryRootPath = new DirectoryReference(RuntimeLibaryPath).MakeRelativeTo(Unreal.RootDirectory);
 
 						// Figure out how many dirs we need to go back
-						string RelativeRootPath = Unreal.RootDirectory.MakeRelativeTo(OutputFile.Location.Directory);
+						string RelativeRootPath = Unreal.RootDirectory.MakeRelativeTo(RealOutputFile.Location.Directory);
 
 						// Combine the two together ie. number of ../ + the path after the root
 						RelativePath = Path.Combine(RelativeRootPath, RuntimeLibraryRootPath);
@@ -1279,7 +1243,7 @@ namespace UnrealBuildTool
 				}
 			}
 
-			ResponseLines.Add(String.Format(" -rpath-link=\"{0}\"", Path.GetDirectoryName(OutputFile.AbsolutePath)));
+			ResponseLines.Add(String.Format(" -rpath-link=\"{0}\"", Path.GetDirectoryName(RealOutputFile.AbsolutePath)));
 
 			// Add the library paths to the argument list.
 			foreach (DirectoryReference LibraryPath in AllLibraryPaths)
@@ -1335,6 +1299,12 @@ namespace UnrealBuildTool
 					// dependencies.
 					FileItem LibraryDependency = FileItem.GetItemByPath(AdditionalLibrary);
 
+					if (LinkToPrelinkFileList.TryGetValue(LibraryDependency, out FileItem? ToRelinkItem))
+					{
+						LibraryDependency = ToRelinkItem;
+						ExternalLibraries += $" -L\"{ToRelinkItem.Directory.FullName.Replace("\\", "/")}\"";
+					}
+
 					string LibName = Path.GetFileNameWithoutExtension(AdditionalLibrary);
 					if (LibName.StartsWith("lib"))
 					{
@@ -1350,7 +1320,7 @@ namespace UnrealBuildTool
 					}
 					string LibLinkFlag = String.Format(" -l{0}", LibName);
 
-					if (LinkEnvironment.bIsBuildingDLL && LinkEnvironment.bIsCrossReferenced)
+					if (needsRelink)
 					{
 						// We are building a cross referenced DLL so we can't actually include
 						// dependencies at this point. Instead we add it to the list of
@@ -1397,9 +1367,13 @@ namespace UnrealBuildTool
 			{
 				// libc++ and its abi lib
 				LinkCommandString += " -nodefaultlibs";
-				LinkCommandString += " -L" + "ThirdParty/Unix/LibCxx/lib/Unix/" + LinkEnvironment.Architecture.LinuxName + "/";
-				LinkCommandString += " " + "ThirdParty/Unix/LibCxx/lib/Unix/" + LinkEnvironment.Architecture.LinuxName + "/libc++.a";
-				LinkCommandString += " " + "ThirdParty/Unix/LibCxx/lib/Unix/" + LinkEnvironment.Architecture.LinuxName + "/libc++abi.a";
+				string LibCxxLibDir = LinuxInfo.BaseLinuxPath + "/lib64/";
+				if(PlatformSDK.ForceUseLegacyLibCxx())
+				{
+					LibCxxLibDir = "ThirdParty/Unix/LibCxx/lib/Unix/" + LinkEnvironment.Architecture.LinuxName + "/";
+				}
+				LinkCommandString += " " +  LibCxxLibDir + "libc++.a";
+				LinkCommandString += " " +  LibCxxLibDir + "libc++abi.a";
 				LinkCommandString += " -lm";
 				LinkCommandString += " -lc";
 				LinkCommandString += " -lpthread"; // pthread_mutex_trylock is missing from libc stubs
@@ -1432,12 +1406,13 @@ namespace UnrealBuildTool
 				LinkCommandString = LinkCommandString.Replace("$'{", "'${");    // fixing $'{ORIGIN}' to be '${ORIGIN}'
 			}
 
-			string LinkScriptName = String.Format((bUseCmdExe ? "Link-{0}.link.bat" : "Link-{0}.link.sh"), OutputFile.Location.GetFileName());
-			string LinkScriptFullPath = Path.Combine(LinkEnvironment.LocalShadowDirectory!.FullName, LinkScriptName);
-			Logger.LogDebug("Creating link script: {LinkScriptFullPath}", LinkScriptFullPath);
-			Directory.CreateDirectory(Path.GetDirectoryName(LinkScriptFullPath)!);
-			using (StreamWriter LinkWriter = File.CreateText(LinkScriptFullPath))
+			string LinkScriptName = String.Format((bUseCmdExe ? "Link-{0}.bat" : "Link-{0}.sh"), OutputFile.Location.GetFileName());
+			FileReference LinkScriptFullPath = FileReference.Combine(LinkEnvironment.IntermediateDirectory!, LinkScriptName);
+
+			LinkAction.PrerequisiteItems.Add(FileItem.GetItemByFileReference(LinkScriptFullPath));
+
 			{
+				StringWriter LinkWriter = new();
 				if (bUseCmdExe)
 				{
 					LinkWriter.NewLine = "\r\n";
@@ -1447,10 +1422,13 @@ namespace UnrealBuildTool
 					LinkWriter.WriteLine();
 					LinkWriter.WriteLine("set Retries=0");
 					LinkWriter.WriteLine(":linkloop");
-					LinkWriter.WriteLine("if %Retries% GEQ 10 goto failedtorelink");
+					LinkWriter.WriteLine("if %Retries% GEQ 1 goto failedtorelink");
 					LinkWriter.WriteLine(LinkCommandString);
 					LinkWriter.WriteLine("if %errorlevel% neq 0 goto sleepandretry");
-					LinkWriter.WriteLine(GetDumpEncodeDebugCommand(LinkEnvironment, OutputFile));
+					if (!needsRelink)
+					{
+						LinkWriter.WriteLine(GetDumpEncodeDebugCommand(LinkEnvironment, OutputFile, LinkAction));
+					}
 					LinkWriter.WriteLine("exit 0");
 					LinkWriter.WriteLine(":sleepandretry");
 					LinkWriter.WriteLine("ping 127.0.0.1 -n 1 -w 5000 >NUL 2>NUL");     // timeout complains about lack of redirection
@@ -1469,241 +1447,128 @@ namespace UnrealBuildTool
 					LinkWriter.WriteLine();
 					LinkWriter.WriteLine("set -o errexit");
 					LinkWriter.WriteLine(LinkCommandString);
-					LinkWriter.WriteLine(GetDumpEncodeDebugCommand(LinkEnvironment, OutputFile));
+					if (!needsRelink)
+					{
+						LinkWriter.WriteLine(GetDumpEncodeDebugCommand(LinkEnvironment, OutputFile, LinkAction));
+					}
 				}
+				Directory.CreateDirectory(Path.GetDirectoryName(LinkScriptFullPath.FullName)!);
+				Graph.CreateIntermediateTextFile(LinkScriptFullPath, LinkWriter.ToString());
 			}
 
 			LinkAction.CommandPath = ShellBinary;
 
 			// This must maintain the quotes around the LinkScriptFullPath
-			LinkAction.CommandArguments = ExecuteSwitch + " \"" + LinkScriptFullPath + "\"";
-
-			// prepare a linker script
-			FileReference LinkerScriptPath = FileReference.Combine(LinkEnvironment.LocalShadowDirectory, "remove-sym.ldscript");
-			if (!DirectoryReference.Exists(LinkEnvironment.LocalShadowDirectory))
-			{
-				DirectoryReference.CreateDirectory(LinkEnvironment.LocalShadowDirectory);
-			}
-			if (FileReference.Exists(LinkerScriptPath))
-			{
-				FileReference.Delete(LinkerScriptPath);
-			}
+			LinkAction.CommandArguments = ExecuteSwitch + " \"" + LinkScriptFullPath.FullName + "\"";
 
 			// Only execute linking on the local PC.
 			LinkAction.bCanExecuteRemotely = false;
 
 			// Prepare a script that will run later, once all shared libraries and the executable
 			// are created. This script will be called by action created in FixDependencies()
-			if (LinkEnvironment.bIsCrossReferenced && LinkEnvironment.bIsBuildingDLL)
+			if (needsRelink)
 			{
-				if (bUseFixdeps)
+				// Create the action to relink the library. This actions does not overwrite the source file so it can be executed in parallel
+				Action RelinkAction = Graph.CreateAction(ActionType.Link);
+				RelinkAction.RootPaths = LinkEnvironment.RootPaths;
+				RelinkAction.WorkingDirectory = LinkAction.WorkingDirectory;
+				RelinkAction.StatusDescription = LinkAction.StatusDescription;
+				RelinkAction.CommandDescription = "Relink";
+				RelinkAction.bCanExecuteRemotely = false;
+				RelinkAction.CacheBucket = GetCacheBucket(TargetRules, null);
+				RelinkAction.ArtifactMode = ArtifactMode.Enabled;
+				RelinkAction.ProducedItems.Add(RealOutputFile);
+
+				foreach (FileItem Dependency in EngineAndGameLibrariesFiles)
 				{
-					string ScriptName = bUseCmdExe ? "FixDependencies.bat" : "FixDependencies.sh";
+					RelinkAction.PrerequisiteItems.Add(Dependency);
+				}
+				RelinkAction.PrerequisiteItems.Add(OutputFile); // also depend on the first link action's output
 
-					string FixDepsScriptPath = Path.Combine(LinkEnvironment.LocalShadowDirectory.FullName, ScriptName);
-					if (!bHasWipedFixDepsScript)
-					{
-						bHasWipedFixDepsScript = true;
-						Logger.LogDebug("Creating script: {FixDepsScriptPath}", FixDepsScriptPath);
-						Directory.CreateDirectory(Path.GetDirectoryName(FixDepsScriptPath)!);
-						using (StreamWriter Writer = File.CreateText(FixDepsScriptPath))
-						{
-							if (bUseCmdExe)
-							{
-								Writer.NewLine = "\r\n";
-								Writer.WriteLine("@echo off");
-								Writer.WriteLine("rem Automatically generated by UnrealBuildTool");
-								Writer.WriteLine("rem *DO NOT EDIT*");
-								Writer.WriteLine();
-							}
-							else
-							{
-								Writer.NewLine = "\n";
-								Writer.WriteLine("#!/bin/sh");
-								Writer.WriteLine("# Automatically generated by UnrealBuildTool");
-								Writer.WriteLine("# *DO NOT EDIT*");
-								Writer.WriteLine();
-								Writer.WriteLine("set -o errexit");
-							}
-						}
-					}
+				string LinkOutputFileForwardSlashes = OutputFile.AbsolutePath.Replace("\\", "/");
+				string RelinkedFileForwardSlashes = RealOutputFile.AbsolutePath.Replace("\\", "/");
 
-					StreamWriter FixDepsScript = File.AppendText(FixDepsScriptPath);
-					FixDepsScript.NewLine = bUseCmdExe ? "\r\n" : "\n";
+				string EngineAndGameLibrariesString = "";
+				foreach (string Library in EngineAndGameLibrariesLinkFlags)
+				{
+					EngineAndGameLibrariesString += Library;
+				}
 
-					string EngineAndGameLibrariesString = "";
-					foreach (string Library in EngineAndGameLibrariesLinkFlags)
-					{
-						EngineAndGameLibrariesString += Library;
-					}
+				// create the relinking step
+				string RelinkScriptName = String.Format((bUseCmdExe ? "Relink-{0}.bat" : "Relink-{0}.sh"), RealOutputFile.Location.GetFileName());
+				FileReference RelinkScriptFullPath = FileReference.Combine(LinkEnvironment.IntermediateDirectory!, RelinkScriptName);
 
-					FixDepsScript.WriteLine("echo Fixing {0}", Path.GetFileName(OutputFile.AbsolutePath));
-					if (!bUseCmdExe)
-					{
-						FixDepsScript.WriteLine("TIMESTAMP=`stat --format %y \"{0}\"`", OutputFile.AbsolutePath);
-					}
-					string FixDepsLine = LinkCommandString;
+				RelinkAction.PrerequisiteItems.UnionWith(LinkAction.PrerequisiteItems);
+				RelinkAction.PrerequisiteItems.Add(FileItem.GetItemByFileReference(RelinkScriptFullPath));
+
+				
+				{
+					StringWriter RelinkWriter = new();
+					string RelinkInvocation = LinkCommandString;
 					string Replace = "-Wl,--allow-shlib-undefined";
+					RelinkInvocation = RelinkInvocation.Replace(Replace, EngineAndGameLibrariesString);
 
-					FixDepsLine = FixDepsLine.Replace(Replace, EngineAndGameLibrariesString);
-					string OutputFileForwardSlashes = OutputFile.AbsolutePath.Replace("\\", "/");
-					FixDepsLine = FixDepsLine.Replace(OutputFileForwardSlashes, OutputFileForwardSlashes + ".fixed");
-					FixDepsLine = FixDepsLine.Replace("$", "\\$");
-					FixDepsScript.WriteLine(FixDepsLine);
+					// should be the same as RelinkedFileRef
+					RelinkInvocation = RelinkInvocation.Replace(LinkOutputFileForwardSlashes, RelinkedFileForwardSlashes);
+					RelinkInvocation = RelinkInvocation.Replace("$", "\\$");
+
 					if (bUseCmdExe)
 					{
-						FixDepsScript.WriteLine("move /Y \"{0}.fixed\" \"{0}\"", OutputFile.AbsolutePath);
+						RelinkWriter.WriteLine("@echo off");
+						RelinkWriter.WriteLine("rem Automatically generated by UnrealBuildTool");
+						RelinkWriter.WriteLine("rem *DO NOT EDIT*");
+						RelinkWriter.WriteLine();
+						RelinkWriter.WriteLine("set Retries=0");
+						RelinkWriter.WriteLine(":relinkloop");
+						RelinkWriter.WriteLine("if %Retries% GEQ 10 goto failedtorelink");
+						RelinkWriter.WriteLine(RelinkInvocation);
+						RelinkWriter.WriteLine("if %errorlevel% neq 0 goto sleepandretry");
+						RelinkWriter.WriteLine(GetDumpEncodeDebugCommand(LinkEnvironment, RealOutputFile, RelinkAction));
+						RelinkWriter.WriteLine("exit 0");
+						RelinkWriter.WriteLine(":sleepandretry");
+						RelinkWriter.WriteLine("ping 127.0.0.1 -n 1 -w 5000 >NUL 2>NUL");     // timeout complains about lack of redirection
+						RelinkWriter.WriteLine("set /a Retries+=1");
+						RelinkWriter.WriteLine("goto relinkloop");
+						RelinkWriter.WriteLine(":failedtorelink");
+						RelinkWriter.WriteLine("echo Failed to relink {0} after %Retries% retries", OutputFile.AbsolutePath);
+						RelinkWriter.WriteLine("exit 1");
 					}
 					else
 					{
-						FixDepsScript.WriteLine("mv \"{0}.fixed\" \"{0}\"", OutputFile.AbsolutePath);
-						FixDepsScript.WriteLine("touch -d \"$TIMESTAMP\" \"{0}\"", OutputFile.AbsolutePath);
-						FixDepsScript.WriteLine();
+						RelinkWriter.NewLine = "\n";
+						RelinkWriter.WriteLine("#!/bin/sh");
+						RelinkWriter.WriteLine("# Automatically generated by UnrealBuildTool");
+						RelinkWriter.WriteLine("# *DO NOT EDIT*");
+						RelinkWriter.WriteLine();
+						RelinkWriter.WriteLine("set -o errexit");
+						RelinkWriter.WriteLine(RelinkInvocation);
+						RelinkWriter.WriteLine(GetDumpEncodeDebugCommand(LinkEnvironment, RealOutputFile, RelinkAction));
 					}
-					FixDepsScript.Close();
+
+					Directory.CreateDirectory(Path.GetDirectoryName(RelinkScriptFullPath.FullName)!);
+					Graph.CreateIntermediateTextFile(RelinkScriptFullPath, RelinkWriter.ToString());
 				}
-				else
-				{
-					// Create the action to relink the library. This actions does not overwrite the source file so it can be executed in parallel
-					Action RelinkAction = Graph.CreateAction(ActionType.Link);
-					RelinkAction.RootPaths.AddRange(GetEnvironmentBasePaths(LinkEnvironment));
-					RelinkAction.WorkingDirectory = LinkAction.WorkingDirectory;
-					RelinkAction.StatusDescription = LinkAction.StatusDescription;
-					RelinkAction.CommandDescription = "Relink";
-					RelinkAction.bCanExecuteRemotely = false;
-					RelinkAction.bCanExecuteInUBA = OperatingSystem.IsWindows(); // Linker on native linux uses vfork/exec which is not handled in uba right now
-					RelinkAction.ProducedItems.Clear();
-					RelinkAction.PrerequisiteItems = new SortedSet<FileItem>(LinkAction.PrerequisiteItems);
-					foreach (FileItem Dependency in EngineAndGameLibrariesFiles)
-					{
-						RelinkAction.PrerequisiteItems.Add(Dependency);
-					}
-					RelinkAction.PrerequisiteItems.Add(OutputFile); // also depend on the first link action's output
 
-					string LinkOutputFileForwardSlashes = OutputFile.AbsolutePath.Replace("\\", "/");
-					string RelinkedFileForwardSlashes = Path.Combine(LinkEnvironment.LocalShadowDirectory.FullName, OutputFile.Location.GetFileName()) + ".relinked";
-
-					// cannot use the real product because we need to maintain the timestamp on it
-					FileReference RelinkActionDummyProductRef = FileReference.Combine(LinkEnvironment.LocalShadowDirectory, LinkEnvironment.OutputFilePath.GetFileNameWithoutExtension() + ".relinked_action_ran");
-					RelinkAction.ProducedItems.Add(FileItem.GetItemByFileReference(RelinkActionDummyProductRef));
-
-					string EngineAndGameLibrariesString = "";
-					foreach (string Library in EngineAndGameLibrariesLinkFlags)
-					{
-						EngineAndGameLibrariesString += Library;
-					}
-
-					// create the relinking step
-					string RelinkScriptName = String.Format((bUseCmdExe ? "Relink-{0}.bat" : "Relink-{0}.sh"), OutputFile.Location.GetFileName());
-					string RelinkScriptFullPath = Path.Combine(LinkEnvironment.LocalShadowDirectory.FullName, RelinkScriptName);
-
-					Logger.LogDebug("Creating script: {RelinkScriptFullPath}", RelinkScriptFullPath);
-					Directory.CreateDirectory(Path.GetDirectoryName(RelinkScriptFullPath)!);
-					using (StreamWriter RelinkWriter = File.CreateText(RelinkScriptFullPath))
-					{
-						string RelinkInvocation = LinkCommandString;
-						string Replace = "-Wl,--allow-shlib-undefined";
-						RelinkInvocation = RelinkInvocation.Replace(Replace, EngineAndGameLibrariesString);
-
-						// should be the same as RelinkedFileRef
-						RelinkInvocation = RelinkInvocation.Replace(LinkOutputFileForwardSlashes, RelinkedFileForwardSlashes);
-						RelinkInvocation = RelinkInvocation.Replace("$", "\\$");
-
-						if (bUseCmdExe)
-						{
-							RelinkWriter.WriteLine("@echo off");
-							RelinkWriter.WriteLine("rem Automatically generated by UnrealBuildTool");
-							RelinkWriter.WriteLine("rem *DO NOT EDIT*");
-							RelinkWriter.WriteLine();
-							RelinkWriter.WriteLine("set Retries=0");
-							RelinkWriter.WriteLine(":relinkloop");
-							RelinkWriter.WriteLine("if %Retries% GEQ 10 goto failedtorelink");
-							RelinkWriter.WriteLine(RelinkInvocation);
-							RelinkWriter.WriteLine("if %errorlevel% neq 0 goto sleepandretry");
-							RelinkWriter.WriteLine("copy /B \"{0}\" \"{1}.temp\" >NUL 2>NUL", RelinkedFileForwardSlashes, OutputFile.AbsolutePath);
-							RelinkWriter.WriteLine("if %errorlevel% neq 0 goto sleepandretry");
-							RelinkWriter.WriteLine("move /Y \"{0}.temp\" \"{1}\" >NUL 2>NUL", OutputFile.AbsolutePath, OutputFile.AbsolutePath);
-							RelinkWriter.WriteLine("if %errorlevel% neq 0 goto sleepandretry");
-							RelinkWriter.WriteLine(GetDumpEncodeDebugCommand(LinkEnvironment, OutputFile));
-							RelinkWriter.WriteLine("echo \"Dummy\" >> \"{0}\" && copy /b \"{0}\" +,,", RelinkActionDummyProductRef.FullName);
-							RelinkWriter.WriteLine("echo Relinked {0} successfully after %Retries% retries", OutputFile.AbsolutePath);
-							RelinkWriter.WriteLine("exit 0");
-							RelinkWriter.WriteLine(":sleepandretry");
-							RelinkWriter.WriteLine("ping 127.0.0.1 -n 1 -w 5000 >NUL 2>NUL");     // timeout complains about lack of redirection
-							RelinkWriter.WriteLine("set /a Retries+=1");
-							RelinkWriter.WriteLine("goto relinkloop");
-							RelinkWriter.WriteLine(":failedtorelink");
-							RelinkWriter.WriteLine("echo Failed to relink {0} after %Retries% retries", OutputFile.AbsolutePath);
-							RelinkWriter.WriteLine("exit 1");
-						}
-						else
-						{
-							RelinkWriter.NewLine = "\n";
-							RelinkWriter.WriteLine("#!/bin/sh");
-							RelinkWriter.WriteLine("# Automatically generated by UnrealBuildTool");
-							RelinkWriter.WriteLine("# *DO NOT EDIT*");
-							RelinkWriter.WriteLine();
-							RelinkWriter.WriteLine("set -o errexit");
-							RelinkWriter.WriteLine(RelinkInvocation);
-							RelinkWriter.WriteLine("TIMESTAMP=`stat --format %y \"{0}\"`", OutputFile.AbsolutePath);
-							RelinkWriter.WriteLine("cp \"{0}\" \"{1}.temp\"", RelinkedFileForwardSlashes, OutputFile.AbsolutePath);
-							RelinkWriter.WriteLine("mv \"{0}.temp\" \"{1}\"", OutputFile.AbsolutePath, OutputFile.AbsolutePath);
-							RelinkWriter.WriteLine(GetDumpEncodeDebugCommand(LinkEnvironment, OutputFile));
-							RelinkWriter.WriteLine("touch -d \"$TIMESTAMP\" \"{0}\"", OutputFile.AbsolutePath);
-							RelinkWriter.WriteLine();
-							RelinkWriter.WriteLine("echo \"Dummy\" >> \"{0}\"", RelinkActionDummyProductRef.FullName);
-						}
-					}
-
-					RelinkAction.CommandPath = ShellBinary;
-					RelinkAction.CommandArguments = ExecuteSwitch + " \"" + RelinkScriptFullPath + "\"";
-				}
+				RelinkAction.CommandPath = ShellBinary;
+				RelinkAction.CommandArguments = ExecuteSwitch + " \"" + RelinkScriptFullPath + "\"";
 			}
-			return OutputFile;
+			return RealOutputFile;
 		}
 
 		public override void SetupBundleDependencies(ReadOnlyTargetRules Target, IEnumerable<UEBuildBinary> Binaries, string GameName)
 		{
-			if (bUseFixdeps)
+			// Populate the lookup table from real output to prelink output
+			lock (LinkToPrelinkFileList)
 			{
-				if (!AllBinaries.ContainsKey(Target))
+				foreach (UEBuildBinary binary in Binaries)
 				{
-					AllBinaries.Add(Target, new());
-				}
-				foreach (UEBuildBinary Binary in Binaries)
-				{
-					AllBinaries[Target].Add(FileItem.GetItemByFileReference(Binary.OutputFilePath));
+					if (binary.bCreateImportLibrarySeparately)
+					{
+						FileItem output = FileItem.GetItemByFileReference(binary.OutputFilePath);
+						LinkToPrelinkFileList.Add(output, GetPrelinkOutput(binary.IntermediateDirectory, output));
+					}
 				}
 			}
-		}
-
-		public override ICollection<FileItem> PostBuild(ReadOnlyTargetRules Target, FileItem Executable, LinkEnvironment BinaryLinkEnvironment, IActionGraphBuilder Graph)
-		{
-			ICollection<FileItem> OutputFiles = base.PostBuild(Target, Executable, BinaryLinkEnvironment, Graph);
-
-			if (bUseFixdeps)
-			{
-				if (BinaryLinkEnvironment.bIsBuildingDLL || BinaryLinkEnvironment.bIsBuildingLibrary)
-				{
-					return OutputFiles;
-				}
-
-				FileItem? FixDepsOutputFile = FixDependencies(Target, BinaryLinkEnvironment, Executable, Graph, Logger);
-				if (FixDepsOutputFile != null)
-				{
-					OutputFiles.Add(FixDepsOutputFile);
-				}
-			}
-			else
-			{
-				// make build product of cross-referenced DSOs to be *.relinked_action_ran, so the relinking steps are executed
-				if (BinaryLinkEnvironment.bIsBuildingDLL && BinaryLinkEnvironment.bIsCrossReferenced)
-				{
-					FileReference RelinkedMapRef = FileReference.Combine(BinaryLinkEnvironment.LocalShadowDirectory!, BinaryLinkEnvironment.OutputFilePath.GetFileNameWithoutExtension() + ".relinked_action_ran");
-					OutputFiles.Add(FileItem.GetItemByFileReference(RelinkedMapRef));
-				}
-			}
-			return OutputFiles;
 		}
 
 		public void StripSymbols(FileReference SourceFile, FileReference TargetFile, ILogger Logger)
@@ -1738,7 +1603,7 @@ namespace UnrealBuildTool
 
 		public override string GetExtraLinkFileExtension()
 		{
-			return "dynlist";
+			return "ldscript";
 		}
 	}
 }

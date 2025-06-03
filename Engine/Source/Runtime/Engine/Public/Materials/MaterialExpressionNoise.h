@@ -117,10 +117,24 @@ class UMaterialExpressionNoise : public UMaterialExpression
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-	virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
 #endif
 	//~ End UMaterialExpression Interface
 };
 
+UCLASS(MinimalAPI)
+class UMaterialExpressionScalarBlueNoise : public UMaterialExpression
+{
+	GENERATED_UCLASS_BODY()
 
+	// Later, we could add a 2D Position input if needed to overide pixel position
 
+	//~ Begin UMaterialExpression Interface
+#if WITH_EDITOR
+	virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
+	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
+	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
+	virtual void GetExpressionToolTip(TArray<FString>& OutToolTip) override;
+	virtual void GetConnectorToolTip(int32 InputIndex, int32 OutputIndex, TArray<FString>& OutToolTip) override;
+#endif
+	//~ End UMaterialExpression Interface
+};

@@ -19,8 +19,6 @@
 
 // Main control for Screen Probe tracing resolution.  8 = 8x8 traces per probe
 uint ScreenProbeTracingOctahedronResolution;
-// Analytical light samples, in each dimension
-uint ScreenProbeLightSampleResolutionXY;
 // Screen probe traces are re-sampled to this resolution before filtering / BRDF integration
 uint ScreenProbeGatherOctahedronResolution;
 uint ScreenProbeGatherOctahedronResolutionWithBorder;
@@ -48,6 +46,9 @@ uint ScreenProbeDownsampleFactor;
 uint NumUniformScreenProbes;
 uint MaxNumAdaptiveProbes;
 int FixedJitterIndex;
+
+float ExtraAOMaxDistanceWorldSpace; 
+float ExtraAOExponent;
 
 // Screen Probe GBuffers.  These are indexed by ScreenProbeAtlasCoord and adaptive probes are placed at the bottom of the texture.
 // Note: negative if unlit
@@ -161,13 +162,13 @@ float2 GetScreenUVFromScreenProbePosition(uint2 ScreenProbeScreenPosition)
 	return (ScreenCoord + .5f) * View.BufferSizeAndInvSize.zw;
 }
 
-uint EncodeScreenProbeSpeed(float ProbeSpeed, bool bTwoSidedFoliage, bool bSupportsScreenTraces)
+uint EncodeScreenProbeSpeed(float ProbeSpeed, bool bTwoSidedFoliage, bool bHair)
 {
 	// Value stored as f16
 	// * Sign bit stores bTwoSidedFoliage
-	// * LSB of mantissa stores bSupportsScreenTraces
+	// * LSB of mantissa stores bHair
 	// 0111 1111 1111 1110
-	return (f32tof16(ProbeSpeed) & 0x7FFE)  | (bTwoSidedFoliage ? 0x8000 : 0) | (bSupportsScreenTraces ? 0x1 : 0);
+	return (f32tof16(ProbeSpeed) & 0x7FFE)  | (bTwoSidedFoliage ? 0x8000 : 0) | (bHair ? 0x1 : 0);
 }
 
 bool GetScreenProbeIsTwoSidedFoliage(uint2 ScreenProbeAtlasCoord)
@@ -176,7 +177,7 @@ bool GetScreenProbeIsTwoSidedFoliage(uint2 ScreenProbeAtlasCoord)
 	return (Encoded & 0x8000) != 0;
 }
 
-bool GetScreenProbeSupportsScreenTraces(uint2 ScreenProbeAtlasCoord)
+bool GetScreenProbeIsHair(uint2 ScreenProbeAtlasCoord)
 {
 	uint Encoded = ScreenProbeWorldSpeed.Load(int3(ScreenProbeAtlasCoord, 0));
 	return (Encoded & 0x1) != 0;
@@ -197,7 +198,6 @@ float GetScreenProbeMoving(uint2 ScreenProbeAtlasCoord)
 
 Buffer<uint> CompactedTraceTexelAllocator;
 Buffer<uint> CompactedTraceTexelData;
-StructuredBuffer<uint> CompactedLightSampleTraceTexelData;
 
 uint EncodeScreenProbeTraceTexel(uint ScreenProbeIndex, uint2 TraceTexelCoord)
 {
@@ -215,7 +215,11 @@ Texture2D<uint> LightingChannelsTexture;
 
 bool HasDistanceFieldRepresentation(float2 ScreenUV)
 {
+#if USE_DISTANCE_FIELD_REPRESENTATION_BIT
 	return (LightingChannelsTexture[(int2)(ScreenUV * View.BufferSizeAndInvSize.xy)] & (1 << LIGHTING_CHANNELS_TEXTURE_DISTANCE_FIELD_REPRESENTATION_BIT)) != 0;
+#else
+	return true;
+#endif
 }
 
 float GetScreenTraceDepthThresholdScale(float2 ScreenUV)
@@ -227,28 +231,23 @@ float GetScreenTraceDepthThresholdScale(float2 ScreenUV)
 	return ScreenTraceNoFallbackThicknessScale;
 }
 
-Texture2D ScreenProbeLightSampleDirection;
-Texture2D<uint> ScreenProbeLightSampleFlags;
-Texture2D<float3> ScreenProbeLightSampleRadiance;
-Texture2D<uint> LightSampleTraceHit;
-
-
 float GetProbeMaxHitDistance()
 {
 	return MaxHalfFloat;
 }
-
-#define PROBE_RAY_DISTANCE_ENCODE_SCALE 0.1f
 
 uint EncodeProbeRayDistance(float HitDistance, bool bHit, bool bMoving, bool bReachedRadianceCache)
 {
 	HitDistance = max(HitDistance, 0.0f);
 
 	uint EncodedRay = 0;
-	EncodedRay = clamp(uint(HitDistance * PROBE_RAY_DISTANCE_ENCODE_SCALE + 0.5f), 0, 0x1FFFFFFF);
-	EncodedRay |= bHit ? (1 << 29) : 0;
-	EncodedRay |= bMoving ? (1 << 30) : 0;
+
+	// Encode extra data in sign bit and in the least important bits of mantissa
+	EncodedRay = asuint(HitDistance) & 0x7FFFFFFC;
+	EncodedRay |= bHit ? (1 << 0) : 0;
+	EncodedRay |= bMoving ? (1 << 1) : 0;
 	EncodedRay |= bReachedRadianceCache ? (1 << 31) : 0;
+
 	return EncodedRay;
 }
 
@@ -263,20 +262,9 @@ struct FProbeRayDistance
 FProbeRayDistance DecodeProbeRayDistance(uint Encoded)
 {
 	FProbeRayDistance ProbeRayDistance;
-	ProbeRayDistance.bHit = (Encoded & (1 << 29)) != 0;
-	ProbeRayDistance.bMoving = (Encoded & (1 << 30)) != 0;
+	ProbeRayDistance.bHit = (Encoded & (1 << 0)) != 0;
+	ProbeRayDistance.bMoving = (Encoded & (1 << 1)) != 0;
 	ProbeRayDistance.bReachedRadianceCache = (Encoded & (1 << 31)) != 0;
-	ProbeRayDistance.HitDistance = (Encoded & 0x1FFFFFFF) / PROBE_RAY_DISTANCE_ENCODE_SCALE;
+	ProbeRayDistance.HitDistance = asfloat(Encoded & 0x7FFFFFFC);
 	return ProbeRayDistance;
-}
-
-uint EncodeLightSampleFlags(bool bValid, bool bCastShadow)
-{
-	return (bValid ? 1 : 0) | (bCastShadow ? 2 : 0);
-}
-
-void DecodeLightSampleFlags(uint Encoded, out bool bValid, out bool bCastShadow)
-{
-	bValid = (Encoded & 1) != 0;
-	bCastShadow = (Encoded & 2) != 0;
 }

@@ -2,9 +2,16 @@
 
 #pragma once
 
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "PropertyBindingPath.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+
+#include "PropertyBindingDataView.h"
 #include "StructUtils/PropertyBag.h"
 #include "GameplayTagContainer.h"
+#include "StateTreeDelegate.h"
 #include "StateTreeIndexTypes.h"
+#include "StateTreeTasksStatus.h"
 #include "StateTreeTypes.generated.h"
 
 STATETREEMODULE_API DECLARE_LOG_CATEGORY_EXTERN(LogStateTree, Warning, All);
@@ -80,7 +87,7 @@ enum class EStateTreeTransitionType : uint8
 	/** Transition to the next selectable sibling state */
 	NextSelectableState,
 
-	NotSet UE_DEPRECATED(5.0, "Use None instead."),
+	NotSet UE_DEPRECATED(all, "Use None instead."),
 };
 
 /** Operand in an expression */
@@ -171,6 +178,9 @@ enum class EStateTreeTransitionTrigger : uint8
 	/** Try trigger transition on specific State Tree event. */
 	OnEvent = 0x8,
 
+	/** Try trigger transition on specific State Tree delegate. */
+	OnDelegate = 0x10,
+
 	MAX
 };
 ENUM_CLASS_FLAGS(EStateTreeTransitionTrigger)
@@ -207,7 +217,7 @@ inline bool operator!=(const EStateTreeTransitionPriority Lhs, const EStateTreeT
 
 /** Handle to a StateTree state */
 USTRUCT(BlueprintType)
-struct STATETREEMODULE_API FStateTreeStateHandle
+struct FStateTreeStateHandle
 {
 	GENERATED_BODY()
 
@@ -216,11 +226,11 @@ struct STATETREEMODULE_API FStateTreeStateHandle
 	static constexpr uint16 FailedIndex = uint16(-3);		// Index value indicating a Failed state.
 	static constexpr uint16 StoppedIndex = uint16(-4);		// Index value indicating a Stopped state.
 	
-	static const FStateTreeStateHandle Invalid;
-	static const FStateTreeStateHandle Succeeded;
-	static const FStateTreeStateHandle Failed;
-	static const FStateTreeStateHandle Stopped;
-	static const FStateTreeStateHandle Root;
+	static STATETREEMODULE_API const FStateTreeStateHandle Invalid;
+	static STATETREEMODULE_API const FStateTreeStateHandle Succeeded;
+	static STATETREEMODULE_API const FStateTreeStateHandle Failed;
+	static STATETREEMODULE_API const FStateTreeStateHandle Stopped;
+	static STATETREEMODULE_API const FStateTreeStateHandle Root;
 
 	/** @return true if the given index can be represented by the type. */
 	static bool IsValidIndex(const int32 Index)
@@ -244,23 +254,13 @@ struct STATETREEMODULE_API FStateTreeStateHandle
 	bool IsValid() const { return Index != InvalidIndex; }
 	void Invalidate() { Index = InvalidIndex; }
 	bool IsCompletionState() const { return Index == SucceededIndex || Index == FailedIndex || Index == StoppedIndex; }
-	EStateTreeRunStatus ToCompletionStatus() const;
-	static FStateTreeStateHandle FromCompletionStatus(const EStateTreeRunStatus Status);
+	STATETREEMODULE_API EStateTreeRunStatus ToCompletionStatus() const;
+	static STATETREEMODULE_API FStateTreeStateHandle FromCompletionStatus(const EStateTreeRunStatus Status);
 
 	bool operator==(const FStateTreeStateHandle& RHS) const { return Index == RHS.Index; }
 	bool operator!=(const FStateTreeStateHandle& RHS) const { return Index != RHS.Index; }
 
-	FString Describe() const
-	{
-		switch (Index)
-		{
-		case InvalidIndex:		return TEXT("Invalid");
-		case SucceededIndex:	return TEXT("Succeeded");
-		case FailedIndex: 		return TEXT("Failed");
-		case StoppedIndex: 		return TEXT("Stopped");
-		default: 				return FString::Printf(TEXT("%d"), Index);
-		}
-	}
+	STATETREEMODULE_API FString Describe() const;
 
 	UPROPERTY()
 	uint16 Index = InvalidIndex;
@@ -311,15 +311,34 @@ enum class EStateTreeDataSourceType : uint8
 
 	/** Event used in state selection. */
 	StateEvent,
+
+	/** Global parameters provided externally */
+	ExternalGlobalParameterData,
 };
+
+/** Data type the global parameter type uses. */
+UENUM()
+enum class EStateTreeParameterDataType : uint8
+{
+	GlobalParameterData,
+	ExternalGlobalParameterData,
+};
+
+namespace UE::StateTree
+{
+	static EStateTreeDataSourceType CastToDataSourceType(EStateTreeParameterDataType Value)
+	{
+		return Value == EStateTreeParameterDataType::ExternalGlobalParameterData ? EStateTreeDataSourceType::ExternalGlobalParameterData : EStateTreeDataSourceType::GlobalParameterData;
+	}
+}
 
 /** Handle to a StateTree data */
 USTRUCT(BlueprintType)
-struct STATETREEMODULE_API FStateTreeDataHandle
+struct FStateTreeDataHandle
 {
 	GENERATED_BODY()
 
-	static const FStateTreeDataHandle Invalid;
+	static STATETREEMODULE_API const FStateTreeDataHandle Invalid;
 	static constexpr uint16 InvalidIndex = MAX_uint16;
 
 	/** @return true if the given index can be represented by the type. */
@@ -335,9 +354,9 @@ struct STATETREEMODULE_API FStateTreeDataHandle
 		Hash = HashCombineFast(Hash, GetTypeHash(Handle.StateHandle));
 		return Hash;
 	}
-	
+
 	FStateTreeDataHandle() = default;
-	
+
 	explicit FStateTreeDataHandle(const EStateTreeDataSourceType InSource, const uint16 InIndex, const FStateTreeStateHandle InStateHandle = FStateTreeStateHandle::Invalid)
 		: Source(InSource)
 		, Index(InIndex)
@@ -346,7 +365,7 @@ struct STATETREEMODULE_API FStateTreeDataHandle
 		// Require valid state for active instance data
 		check(Source != EStateTreeDataSourceType::ActiveInstanceData || (Source == EStateTreeDataSourceType::ActiveInstanceData && StateHandle.IsValid()));
 		check(Source != EStateTreeDataSourceType::ActiveInstanceDataObject || (Source == EStateTreeDataSourceType::ActiveInstanceDataObject && StateHandle.IsValid()));
-		check(Source == EStateTreeDataSourceType::GlobalParameterData || IsValidIndex(InIndex));
+		check(Source == EStateTreeDataSourceType::GlobalParameterData || Source == EStateTreeDataSourceType::ExternalGlobalParameterData || IsValidIndex(InIndex));
 	}
 
 	explicit FStateTreeDataHandle(const EStateTreeDataSourceType InSource, const int32 InIndex, const FStateTreeStateHandle InStateHandle = FStateTreeStateHandle::Invalid)
@@ -356,7 +375,7 @@ struct STATETREEMODULE_API FStateTreeDataHandle
 		// Require valid state for active instance data
 		check(Source != EStateTreeDataSourceType::ActiveInstanceData || (Source == EStateTreeDataSourceType::ActiveInstanceData && StateHandle.IsValid()));
 		check(Source != EStateTreeDataSourceType::ActiveInstanceDataObject || (Source == EStateTreeDataSourceType::ActiveInstanceDataObject && StateHandle.IsValid()));
-		check(Source == EStateTreeDataSourceType::GlobalParameterData || IsValidIndex(InIndex));
+		check(Source == EStateTreeDataSourceType::GlobalParameterData || Source == EStateTreeDataSourceType::ExternalGlobalParameterData || IsValidIndex(InIndex));
 		Index = static_cast<uint16>(InIndex);
 	}
 
@@ -380,7 +399,7 @@ struct STATETREEMODULE_API FStateTreeDataHandle
 	{
 		return Source == RHS.Source && Index == RHS.Index && StateHandle == RHS.StateHandle;
 	}
-	
+
 	bool operator!=(const FStateTreeDataHandle& RHS) const
 	{
 		return !(*this == RHS);
@@ -407,7 +426,7 @@ struct STATETREEMODULE_API FStateTreeDataHandle
 			|| Source == EStateTreeDataSourceType::ActiveInstanceDataObject
 			|| Source == EStateTreeDataSourceType::SharedInstanceDataObject;
 	}
-	
+
 	FStateTreeDataHandle ToObjectSource() const
 	{
 		switch (Source)
@@ -422,39 +441,9 @@ struct STATETREEMODULE_API FStateTreeDataHandle
 			return *this;
 		}
 	}
-	
-	FString Describe() const
-	{
 
-		switch (Source)
-		{
-		case EStateTreeDataSourceType::None:
-			return TEXT("None");
-		case EStateTreeDataSourceType::GlobalInstanceData:
-			return FString::Printf(TEXT("Global[%d]"), Index);
-		case EStateTreeDataSourceType::GlobalInstanceDataObject:
-			return FString::Printf(TEXT("GlobalO[%d]"), Index);
-		case EStateTreeDataSourceType::ActiveInstanceData:
-			return FString::Printf(TEXT("Active[%d]"), Index);
-		case EStateTreeDataSourceType::ActiveInstanceDataObject:
-			return FString::Printf(TEXT("ActiveO[%d]"), Index);
-		case EStateTreeDataSourceType::SharedInstanceData:
-			return FString::Printf(TEXT("Shared[%d]"), Index);
-		case EStateTreeDataSourceType::SharedInstanceDataObject:
-			return FString::Printf(TEXT("SharedO[%d]"), Index);
-		case EStateTreeDataSourceType::ContextData:
-			return FString::Printf(TEXT("Context[%d]"), Index);
-		case EStateTreeDataSourceType::GlobalParameterData:
-			return FString::Printf(TEXT("GlobalParam"));
-		case EStateTreeDataSourceType::SubtreeParameterData:
-			return FString::Printf(TEXT("SubtreeParam[%d]"), Index);
-		case EStateTreeDataSourceType::StateParameterData:
-			return FString::Printf(TEXT("LinkedParam[%d]"), Index);
-		default:
-			return TEXT("---");
-		}
-	}
-	
+	STATETREEMODULE_API FString Describe() const;
+
 private:
 	UPROPERTY()
 	EStateTreeDataSourceType Source = EStateTreeDataSourceType::None;
@@ -472,7 +461,7 @@ private:
  * The variance is symmetric (+-) around the specified duration.
  */
 USTRUCT()
-struct STATETREEMODULE_API FStateTreeRandomTimeDuration
+struct FStateTreeRandomTimeDuration
 {
 	GENERATED_BODY()
 
@@ -551,7 +540,7 @@ enum class EStateTreeSelectionFallback : uint8
  *  Runtime representation of an event description.
  */
 USTRUCT()
-struct STATETREEMODULE_API FCompactEventDesc
+struct FCompactEventDesc
 {
 	GENERATED_BODY()
 
@@ -589,14 +578,14 @@ struct STATETREEMODULE_API FCompactEventDesc
 	}
 
 	/** Returns true provided event matches description. */
-	bool DoesEventMatchDesc(const FStateTreeEvent& Event) const;
+	STATETREEMODULE_API bool DoesEventMatchDesc(const FStateTreeEvent& Event) const;
 };
 
 /**
  *  Runtime representation of a StateTree transition.
  */
 USTRUCT()
-struct STATETREEMODULE_API FCompactStateTransition
+struct FCompactStateTransition
 {
 	GENERATED_BODY()
 
@@ -613,6 +602,10 @@ struct STATETREEMODULE_API FCompactStateTransition
 	/** Event Description */
 	UPROPERTY()
 	FCompactEventDesc RequiredEvent;
+
+	/** Delegate dispatcher the transition is waiting for. */
+	UPROPERTY()
+	FStateTreeDelegateDispatcher RequiredDelegateDispatcher;
 
 	/** Index to first condition to test */
 	UPROPERTY()
@@ -652,18 +645,77 @@ struct STATETREEMODULE_API FCompactStateTransition
 };
 
 /**
+ *  Runtime representation of a StateTree frame.
+ */
+USTRUCT()
+struct FCompactStateTreeFrame
+{
+	GENERATED_BODY()
+
+	/** The root state of the frame (e.g. Root state or a subtree). */
+	UPROPERTY()
+	FStateTreeStateHandle RootState = FStateTreeStateHandle::Invalid;
+
+	/**
+	 * The max number of masks needed by the frame.
+	 * It is the worst case of all the possible active state combinations for the frame.
+	 * It includes the global tasks.
+	 */
+	UPROPERTY()
+	uint8 NumberOfTasksStatusMasks = 0;
+};
+
+/**
  *  Runtime representation of a StateTree state.
  */
 USTRUCT()
-struct STATETREEMODULE_API FCompactStateTreeState
+struct FCompactStateTreeState
 {
 	GENERATED_BODY()
 	
 	/** @return Index to the next sibling state. */
-	uint16 GetNextSibling() const { return ChildrenEnd; }
+	uint16 GetNextSibling() const
+	{
+		return ChildrenEnd;
+	}
 
 	/** @return True if the state has any child states */
-	bool HasChildren() const { return ChildrenEnd > ChildrenBegin; }
+	bool HasChildren() const
+	{
+		return ChildrenEnd > ChildrenBegin;
+	}
+
+	/** @return True if the state has any tasks that need ticking. */
+	bool DoesRequestTickTasks(bool bHasEvent) const
+	{
+		return bCachedRequestTick || (bHasEvent && bCachedRequestTickOnlyOnEvents);
+	}
+
+	/** @return True if the state has any tasks that ticks. */
+	bool ShouldTickTasks(bool bHasEvent) const
+	{
+		return bHasTickTasks || (bHasEvent && bHasTickTasksOnlyOnEvents);
+	}
+
+	/** @return True if the state has any transitions that need ticking. */
+	bool ShouldTickTransitions(bool bHasEvent, bool bHasBroadcastedDelegates) const
+	{
+		return bHasTickTriggerTransitions || (bHasEvent && bHasEventTriggerTransitions) || (bHasBroadcastedDelegates && bHasDelegateTriggerTransitions);
+	}
+
+	/**
+	 * A state can complete with Stopped, Succeeded, and Failed.
+	 * The state can contain transitions that trigger on any completes, or only if the state succeeded, or only if the state failed.
+	 * @param bSucceeded Whenever the state completion succeeded.
+	 * @param bFailed Whenever the state completion failed.
+	 * @return True if the state has any transitions that tick on completion.
+	 */
+	bool ShouldTickCompletionTransitions(bool bSucceeded, bool bFailed) const
+	{
+		return bHasCompletedTriggerTransitions
+			|| (bHasSucceededTriggerTransitions && bSucceeded)
+			|| (bHasFailedTriggerTransitions && bFailed);
+	}
 
 	/** Description of an event required to enter the state. */
 	UPROPERTY()
@@ -725,6 +777,41 @@ struct STATETREEMODULE_API FCompactStateTreeState
 	UPROPERTY()
 	FStateTreeIndex16 EventDataIndex = FStateTreeIndex16::Invalid;
 
+	/** Weight used to scale the normalized final utility score for this state */
+	UPROPERTY()
+	float Weight = 1.f;
+
+	/**
+	 * Tick rate in seconds the state tasks and transitions should tick
+	 * If set the state cannot sleep.
+	 * Must be greater than or equal to 0.
+	 */
+	UPROPERTY()
+	float CustomTickRate = 0.f;
+
+	/** Mask used to test the tasks completion. */
+	UPROPERTY()
+	uint32 CompletionTasksMask = 0;
+
+	/**
+	 * Index in the mask buffer used by the state. 
+	 * CompletionTasksMaskBufferIndex = (Final Task Bit) / (size of mask:32)
+	 */
+	UPROPERTY()
+	uint8 CompletionTasksMaskBufferIndex = 0;
+	
+	/**
+	 * Offset, in bits, of the first flag inside the mask.
+	 * Used to access the bit from the state task index.
+	 * CompletionTasksMaskBitsOffset = (Final Task Bit) % (size of mask:32)
+	 */
+	UPROPERTY()
+	uint8 CompletionTasksMaskBitsOffset = 0;
+
+	/** How the tasks control the completion of the state. */
+	UPROPERTY()
+	EStateTreeTaskCompletionType CompletionTasksControl = EStateTreeTaskCompletionType::Any;
+
 	/** Number of enter conditions */
 	UPROPERTY()
 	uint8 EnterConditionsNum = 0;
@@ -740,6 +827,13 @@ struct STATETREEMODULE_API FCompactStateTreeState
 	/** Number of tasks */
 	UPROPERTY()
 	uint8 TasksNum = 0;
+
+	/**
+	 * Number of enabled tasks
+	 * todo: this should be removed once we finished only compiling enabled elements for StateTree Compiler 
+	 */
+	UPROPERTY()
+	uint8 EnabledTasksNum = 0;
 
 	/** Number of instance data */
 	UPROPERTY()
@@ -765,13 +859,52 @@ struct STATETREEMODULE_API FCompactStateTreeState
 	UPROPERTY()
 	uint8 bHasStateChangeConditions : 1 = false;
 
+	/** True if any task has bShouldCallTick. */
+	uint8 bHasTickTasks : 1 = false;
+
+	/**
+	 * True if any task has bShouldCallTickOnlyOnEvents.
+	 * No effect if bHasTickTasks is true.
+	 */
+	uint8 bHasTickTasksOnlyOnEvents : 1 = false;
+	
+	
+	/** True if any state tasks request a tick every frame. */
+	uint8 bCachedRequestTick : 1 = false;
+
+	/**
+	 * True if any state tasks request a tick every frame but only if there are events.
+	 * No effect if bCachedRequestTick is true.
+	 */
+	uint8 bCachedRequestTickOnlyOnEvents : 1 = false;
+
+	/** True if the state contains transitions with tick trigger. */
+	UPROPERTY()
+	uint8 bHasTickTriggerTransitions : 1 = false;
+
+	/** True if the state contains transitions with event trigger. */
+	UPROPERTY()	
+	uint8 bHasEventTriggerTransitions : 1 = false;
+
+	/** True if the state contains transitions with delegate trigger. */
+	UPROPERTY()	
+	uint8 bHasDelegateTriggerTransitions : 1 = false;
+
+	/** True if the state contains transitions with completed trigger. */
+	UPROPERTY()
+	uint8 bHasCompletedTriggerTransitions : 1 = false;
+
+	/** True if the state contains transitions with Succeeded trigger. */
+	UPROPERTY()
+	uint8 bHasSucceededTriggerTransitions : 1 = false;
+	
+	/** True if the state contains transitions with Succeeded trigger. */
+	UPROPERTY()
+	uint8 bHasFailedTriggerTransitions : 1 = false;
+
 	/** Should state's required event and enter conditions be evaluated when transition leads directly to it's child. */
 	UPROPERTY()
 	uint8 bCheckPrerequisitesWhenActivatingChildDirectly : 1 = false;
-	
-	/** Weight used to scale the normalized final utility score for this state */
-	UPROPERTY()
-	float Weight = 1.f;
 
 	/** True if the state is Enabled (i.e. not explicitly marked as disabled). */
 	UPROPERTY()
@@ -780,10 +913,14 @@ struct STATETREEMODULE_API FCompactStateTreeState
 	/** If set to true, the required event is consumed (later state selection cannot react to it) if state selection can be made. */
 	UPROPERTY()
 	uint8 bConsumeEventOnSelect : 1 = true;
+
+	/** If set to true, the state has a custom tick rate. */
+	UPROPERTY()
+	uint8 bHasCustomTickRate : 1 = false;
 };
 
 USTRUCT()
-struct STATETREEMODULE_API FCompactStateTreeParameters
+struct FCompactStateTreeParameters
 {
 	GENERATED_BODY()
 
@@ -820,7 +957,7 @@ enum class EStateTreePropertyUsage : uint8
  * Pair of state guid and its associated state handle created at compilation.
  */
 USTRUCT()
-struct STATETREEMODULE_API FStateTreeStateIdToHandle
+struct FStateTreeStateIdToHandle
 {
 	GENERATED_BODY()
 
@@ -842,7 +979,7 @@ struct STATETREEMODULE_API FStateTreeStateIdToHandle
  * Pair of node id and its associated node index created at compilation.
  */
 USTRUCT()
-struct STATETREEMODULE_API FStateTreeNodeIdToIndex
+struct FStateTreeNodeIdToIndex
 {
 	GENERATED_BODY()
 
@@ -864,7 +1001,7 @@ struct STATETREEMODULE_API FStateTreeNodeIdToIndex
  * Pair of transition id and its associated compact transition index created at compilation.
  */
 USTRUCT()
-struct STATETREEMODULE_API FStateTreeTransitionIdToIndex
+struct FStateTreeTransitionIdToIndex
 {
 	GENERATED_BODY()
 
@@ -907,7 +1044,7 @@ struct STATETREEMODULE_API FStateTreeTransitionIdToIndex
  *	}
  */
 USTRUCT(BlueprintType)
-struct STATETREEMODULE_API FStateTreeStructRef
+struct FStateTreeStructRef
 {
 	GENERATED_BODY()
 
@@ -965,178 +1102,19 @@ protected:
 
 
 /**
- * Short lived pointer to an UOBJECT() or USTRUCT().
- * The data view expects a type (UStruct) when you pass in a valid memory. In case of null, the type can be empty too.
+ * Helper struct to facilitate transition to FPropertyBindingDataView in the StateTree module.
+ * @see FPropertyBindingDataView
  */
-struct STATETREEMODULE_API FStateTreeDataView
+struct FStateTreeDataView : public FPropertyBindingDataView
 {
-	FStateTreeDataView() = default;
-
-	// USTRUCT() constructor.
-	FStateTreeDataView(const UStruct* InStruct, uint8* InMemory) : Struct(InStruct), Memory(InMemory)
-	{
-		// Must have type with valid pointer.
-		check(!Memory || (Memory && Struct));
-	}
-
-	// UOBJECT() constructor.
-	FStateTreeDataView(UObject* Object) : Struct(Object ? Object->GetClass() : nullptr), Memory(reinterpret_cast<uint8*>(Object))
-	{
-		// Must have type with valid pointer.
-		check(!Memory || (Memory && Struct));
-	}
-
-	// USTRUCT() from a StructView.
-	FStateTreeDataView(FStructView StructView) : Struct(StructView.GetScriptStruct()), Memory(StructView.GetMemory())
-	{
-		// Must have type with valid pointer.
-		check(!Memory || (Memory && Struct));
-	}
-
-	/**
-	 * Check is the view is valid (both pointer and type are set). On valid views it is safe to call the Get<>() methods returning a reference.
-	 * @return True if the view is valid.
-	*/
-	bool IsValid() const
-	{
-		return Memory != nullptr && Struct != nullptr;
-	}
-
-	/*
-	 * UOBJECT() getters (reference & pointer, const & mutable)
-	 */
-	template <typename T>
-    typename TEnableIf<TIsDerivedFrom<T, UObject>::IsDerived, const T&>::Type Get() const
-	{
-		check(Memory != nullptr);
-		check(Struct != nullptr);
-		check(Struct->IsChildOf(T::StaticClass()));
-		return *((T*)Memory);
-	}
-
-	template <typename T>
-	typename TEnableIf<TIsDerivedFrom<T, UObject>::IsDerived, T&>::Type GetMutable() const
-	{
-		check(Memory != nullptr);
-		check(Struct != nullptr);
-		check(Struct->IsChildOf(T::StaticClass()));
-		return *((T*)Memory);
-	}
-
-	template <typename T>
-	typename TEnableIf<TIsDerivedFrom<T, UObject>::IsDerived, const T*>::Type GetPtr() const
-	{
-		// If Memory is set, expect Struct too. Otherwise, let nulls pass through.
-		check(!Memory || (Memory && Struct));
-		check(!Struct || Struct->IsChildOf(T::StaticClass()));
-		return ((T*)Memory);
-	}
-
-	template <typename T>
-    typename TEnableIf<TIsDerivedFrom<T, UObject>::IsDerived, T*>::Type GetMutablePtr() const
-	{
-		// If Memory is set, expect Struct too. Otherwise, let nulls pass through.
-		check(!Memory || (Memory && Struct));
-		check(!Struct || Struct->IsChildOf(T::StaticClass()));
-		return ((T*)Memory);
-	}
-
-	/*
-	 * USTRUCT() getters (reference & pointer, const & mutable)
-	 */
-	template <typename T>
-	typename TEnableIf<!TIsDerivedFrom<T, UObject>::IsDerived && !TIsIInterface<T>::Value, const T&>::Type Get() const
-	{
-		check(Memory != nullptr);
-		check(Struct != nullptr);
-		check(Struct->IsChildOf(T::StaticStruct()));
-		return *((T*)Memory);
-	}
-
-	template <typename T>
-    typename TEnableIf<!TIsDerivedFrom<T, UObject>::IsDerived && !TIsIInterface<T>::Value, T&>::Type GetMutable() const
-	{
-		check(Memory != nullptr);
-		check(Struct != nullptr);
-		check(Struct->IsChildOf(T::StaticStruct()));
-		return *((T*)Memory);
-	}
-
-	template <typename T>
-    typename TEnableIf<!TIsDerivedFrom<T, UObject>::IsDerived && !TIsIInterface<T>::Value, const T*>::Type GetPtr() const
-	{
-		// If Memory is set, expect Struct too. Otherwise, let nulls pass through.
-		check(!Memory || (Memory && Struct));
-		check(!Struct || Struct->IsChildOf(T::StaticStruct()));
-		return ((T*)Memory);
-	}
-
-	template <typename T>
-    typename TEnableIf<!TIsDerivedFrom<T, UObject>::IsDerived && !TIsIInterface<T>::Value, T*>::Type GetMutablePtr() const
-	{
-		// If Memory is set, expect Struct too. Otherwise, let nulls pass through.
-		check(!Memory || (Memory && Struct));
-		check(!Struct || Struct->IsChildOf(T::StaticStruct()));
-		return ((T*)Memory);
-	}
-
-	/*
-	 * IInterface() getters (reference & pointer, const & mutable)
-	 */
-	template <typename T>
-	typename TEnableIf<TIsIInterface<T>::Value, const T&>::Type Get() const
-	{
-		check(!Memory || (Memory && Struct));
-		check(Struct->IsChildOf(UObject::StaticClass()) && ((UClass*)Struct)->ImplementsInterface(T::UClassType::StaticClass()));
-		return *(T*)((UObject*)Memory)->GetInterfaceAddress(T::UClassType::StaticClass());
-	}
-
-	template <typename T>
-    typename TEnableIf<TIsIInterface<T>::Value, T&>::Type GetMutable() const
-	{
-		check(!Memory || (Memory && Struct));
-		check(Struct->IsChildOf(UObject::StaticClass()) && ((UClass*)Struct)->ImplementsInterface(T::UClassType::StaticClass()));
-		return *(T*)((UObject*)Memory)->GetInterfaceAddress(T::UClassType::StaticClass());
-	}
-
-	template <typename T>
-    typename TEnableIf<TIsIInterface<T>::Value, const T*>::Type GetPtr() const
-	{
-		check(!Memory || (Memory && Struct));
-		check(Struct->IsChildOf(UObject::StaticClass()) && ((UClass*)Struct)->ImplementsInterface(T::UClassType::StaticClass()));
-		return (T*)((UObject*)Memory)->GetInterfaceAddress(T::UClassType::StaticClass());
-	}
-
-	template <typename T>
-    typename TEnableIf<TIsIInterface<T>::Value, T*>::Type GetMutablePtr() const
-	{
-		check(!Memory || (Memory && Struct));
-		check(Struct->IsChildOf(UObject::StaticClass()) && ((UClass*)Struct)->ImplementsInterface(T::UClassType::StaticClass()));
-		return (T*)((UObject*)Memory)->GetInterfaceAddress(T::UClassType::StaticClass());
-	}
-
-	/** @return Struct describing the data type. */
-	const UStruct* GetStruct() const { return Struct; }
-
-	/** @return Raw const pointer to the data. */
-	const uint8* GetMemory() const { return Memory; }
-
-	/** @return Raw mutable pointer to the data. */
-	uint8* GetMutableMemory() const { return Memory; }
-	
-protected:
-	/** UClass or UScriptStruct of the data. */
-	const UStruct* Struct = nullptr;
-
-	/** Memory pointing at the class or struct */
-	uint8* Memory = nullptr;
+	using FPropertyBindingDataView::FPropertyBindingDataView;
 };
 
 /**
  * Link to another state in StateTree
  */
 USTRUCT(BlueprintType)
-struct STATETREEMODULE_API FStateTreeStateLink
+struct FStateTreeStateLink
 {
 	GENERATED_BODY()
 
@@ -1144,11 +1122,6 @@ struct STATETREEMODULE_API FStateTreeStateLink
 
 #if WITH_EDITORONLY_DATA
 	FStateTreeStateLink(const EStateTreeTransitionType InType) : LinkType(InType) {}
-
-	UE_DEPRECATED(5.2, "Use UStateTreeState::GetLinkToState() instead.")
-	void Set(const EStateTreeTransitionType InType, const class UStateTreeState* InState = nullptr) {}
-	UE_DEPRECATED(5.2, "Use UStateTreeState::GetLinkToState() instead.")
-	void Set(const class UStateTreeState* InState) {}
 #endif // WITH_EDITORONLY_DATA
 	
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
@@ -1156,15 +1129,12 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	FStateTreeStateLink(FStateTreeStateLink&& Other) = default;
 	FStateTreeStateLink& operator=(FStateTreeStateLink const& Other) = default;
 	FStateTreeStateLink& operator=(FStateTreeStateLink&& Other) = default;
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+STATETREEMODULE_API PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	
 	bool Serialize(FStructuredArchive::FSlot Slot);
-	void PostSerialize(const FArchive& Ar);
+	STATETREEMODULE_API void PostSerialize(const FArchive& Ar);
 
 #if WITH_EDITORONLY_DATA
-	UE_DEPRECATED(5.2, "Will be removed in later releases.")
-	bool IsValid() const { return ID.IsValid(); }
-	
 	/** Name of the state at the time of linking, used for error reporting. */
 	UPROPERTY(EditDefaultsOnly, Category = "Link")
 	FName Name;
@@ -1177,14 +1147,18 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	UPROPERTY(EditDefaultsOnly, Category = "Link")
 	EStateTreeTransitionType LinkType = EStateTreeTransitionType::None;
 
-	UE_DEPRECATED(5.2, "Use LinkType instead.")
+	UE_DEPRECATED(all, "Use LinkType instead.")
 	UPROPERTY()
 	EStateTreeTransitionType Type_DEPRECATED = EStateTreeTransitionType::GotoState;
 #endif // WITH_EDITORONLY_DATA
 
 	/** Handle of the linked state. */
 	UPROPERTY()
-	FStateTreeStateHandle StateHandle; 
+	FStateTreeStateHandle StateHandle;
+
+	/** Fallback of the transition if it fails to select the target state */
+	UPROPERTY()
+	EStateTreeSelectionFallback Fallback = EStateTreeSelectionFallback::None;
 };
 
 template<>

@@ -42,6 +42,23 @@ const TMap<FName, FCookDependencyFunction>& GetCookDependencyFunctions();
 namespace UE::Cook
 {
 
+namespace ResultProjection
+{
+
+FName All(TEXT("UE_Cook_ResultProjection_All"));
+FName PackageAndClass(TEXT("UE_Cook_ResultProjection_PackageAndClass"));
+FName None(TEXT("UE_Cook_ResultProjection_None"));
+
+}
+
+namespace BuildResult
+{
+
+FName NAME_Save(TEXT("Save"));
+FName NAME_Load(TEXT("Load"));
+
+}
+
 FCookDependency FCookDependency::File(FStringView InFileName)
 {
 	FCookDependency Result(ECookDependency::File);
@@ -54,7 +71,14 @@ FCookDependency FCookDependency::Function(FName InFunctionName, FCbFieldIterator
 	FCookDependency Result(ECookDependency::Function);
 	Result.FunctionData.Name = InFunctionName;
 	Result.FunctionData.Args = MoveTemp(InArgs);
-	Result.FunctionData.Args.MakeOwned();
+	Result.FunctionData.Args.MakeRangeOwned();
+	return Result;
+}
+
+FCookDependency FCookDependency::TransitiveBuild(FName PackageName)
+{
+	FCookDependency Result(ECookDependency::TransitiveBuild);
+	Result.TransitiveBuildData.PackageName = PackageName;
 	return Result;
 }
 
@@ -62,7 +86,9 @@ FCookDependency FCookDependency::TransitiveBuildAndRuntime(FName PackageName)
 {
 	FCookDependency Result(ECookDependency::TransitiveBuild);
 	Result.TransitiveBuildData.PackageName = PackageName;
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
 	Result.TransitiveBuildData.bAlsoAddRuntimeDependency = true;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
 	return Result;
 }
 
@@ -152,15 +178,17 @@ FCookDependency FCookDependency::NativeClass(const UClass* InClass)
 {
 	if (InClass)
 	{
-		if (!InClass->IsNative())
+		while (!InClass->IsNative())
 		{
-			UE_LOG(LogCore, Error, TEXT("Invalid FCookDependency::NativeClass(%s). The class is not native. ")
-				TEXT("The dependency will be ignored."),
-				InClass ? *InClass->GetPathName() : TEXT("<null>"));
-			InClass = nullptr;
+			InClass = InClass->GetSuperClass();
+			check(InClass); // Every class other than UObject has a super class, and UObject is native.
 		}
+		return NativeClass(InClass->GetPathName());
 	}
-	return NativeClass(InClass ? InClass->GetPathName() : FStringView());
+	else
+	{
+		return NativeClass(FStringView());
+	}
 }
 
 FCookDependency FCookDependency::NativeClass(FStringView ClassPath)
@@ -178,13 +206,21 @@ FCookDependency FCookDependency::AssetRegistryQuery(FARFilter Filter)
 	return Result;
 }
 
+FCookDependency FCookDependency::RedirectionTarget(FName PackageName)
+{
+	FCookDependency Result(ECookDependency::RedirectionTarget);
+	Result.NameData = PackageName;
+	return Result;
+}
+
 FCookDependency::FCookDependency()
 	: Type(ECookDependency::None)
-{
-}
+	, HashedValue()
+{}
 
 FCookDependency::FCookDependency(ECookDependency InType)
 	: Type(InType)
+	, HashedValue()
 {
 	Construct();
 }
@@ -210,6 +246,7 @@ FCookDependency& FCookDependency::operator=(const FCookDependency& Other)
 {
 	Destruct();
 	Type = Other.Type;
+	HashedValue = Other.HashedValue;
 	Construct();
 	switch (Type)
 	{
@@ -240,6 +277,9 @@ FCookDependency& FCookDependency::operator=(const FCookDependency& Other)
 	case ECookDependency::AssetRegistryQuery:
 		ARFilter.Reset(Other.ARFilter.IsValid() ? new FARFilter(*Other.ARFilter) : nullptr);
 		break;
+	case ECookDependency::RedirectionTarget:
+		NameData = Other.NameData;
+		break;
 	default:
 		checkNoEntry();
 		break;
@@ -251,6 +291,7 @@ FCookDependency& FCookDependency::operator=(FCookDependency&& Other)
 {
 	Destruct();
 	Type = Other.Type;
+	HashedValue = Other.HashedValue;
 	Construct();
 	switch (Type)
 	{
@@ -279,11 +320,20 @@ FCookDependency& FCookDependency::operator=(FCookDependency&& Other)
 	case ECookDependency::AssetRegistryQuery:
 		ARFilter = MoveTemp(Other.ARFilter);
 		break;
+	case ECookDependency::RedirectionTarget:
+		NameData = MoveTemp(Other.NameData);
+		break;
 	default:
 		checkNoEntry();
 		break;
 	}
 	return *this;
+}
+
+UE::ConfigAccessTracking::FConfigAccessData FCookDependency::GetConfigAccessData() const
+{
+	return Type == ECookDependency::Config && ConfigAccessData.IsValid() ?
+		*ConfigAccessData : UE::ConfigAccessTracking::FConfigAccessData();
 }
 
 FString FCookDependency::GetConfigPath() const
@@ -292,7 +342,12 @@ FString FCookDependency::GetConfigPath() const
 		ConfigAccessData->FullPathToString() : FString();
 }
 
-void FCookDependency::UpdateHash(FCookDependencyContext& Context) const
+const uint8* FCookDependency::GetRawValue() const
+{
+	return RawValue;
+}
+
+void FCookDependency::UpdateHash(FCookDependencyContext& Context)
 {
 	switch (GetType())
 	{
@@ -316,20 +371,26 @@ void FCookDependency::UpdateHash(FCookDependencyContext& Context) const
 		const int64 Size = Ar->TotalSize();
 		int64 Position = 0;
 		// Read in BufferSize chunks
+
+		FBlake3 Hasher;
 		while (Position < Size)
 		{
 			const int64 ReadNum = FMath::Min(Size - Position, (int64)Buffer.Num());
 			Ar->Serialize(Buffer.GetData(), static_cast<uint64>(ReadNum));
-			Context.Update(Buffer.GetData(), ReadNum);
+			Hasher.Update(Buffer.GetData(), ReadNum);
 			Position += ReadNum;
 		}
+
+		FBlake3Hash Hash = Hasher.Finalize();
+		SetValue(Hash);
+		Context.Update(GetRawValue(), ValueSizeInBytes);
+
 		break;
 	}
 	case ECookDependency::Function:
 	{
 		const TMap<FName, FCookDependencyFunction>& CookDependencyFunctions =
 			UE::Cook::Dependency::Private::GetCookDependencyFunctions();
-
 		const FCookDependencyFunction* Function = CookDependencyFunctions.Find(GetFunctionName());
 		if (!Function)
 		{
@@ -338,12 +399,23 @@ void FCookDependency::UpdateHash(FCookDependencyContext& Context) const
 				*GetFunctionName().ToString()));
 			return;
 		}
+
 		FCookDependencyContext::FErrorHandlerScope Scope = Context.ErrorHandlerScope([this](FString&& Message)
 			{
 				return FString::Printf(TEXT("FCookDependency::Function('%s') failed to UpdateHash: %s"),
 				*GetFunctionName().ToString(), *Message);
 			});
+
+		FBlake3 NewHasher;
+		void* OldHasher = Context.SetHasher(&NewHasher);
 		(*Function)(GetFunctionArgs(), Context);
+		
+		Context.SetHasher(OldHasher);
+
+		FBlake3Hash Hash = NewHasher.Finalize();
+		SetValue(Hash);
+		Context.Update(GetRawValue(), ValueSizeInBytes);
+
 		return;
 	}
 	case ECookDependency::TransitiveBuild:
@@ -366,7 +438,10 @@ void FCookDependency::UpdateHash(FCookDependencyContext& Context) const
 			return;
 		}
 		FString VariableAsString = VariableInstance->GetString();
-		Context.Update(VariableAsString.GetCharArray().GetData(), VariableAsString.GetCharArray().Num() * sizeof(FString::ElementType));
+
+		SetValue(FUtf8String(VariableAsString));
+		Context.Update(GetRawValue(), ValueSizeInBytes);
+
 		return;
 	}
 	case ECookDependency::Config:
@@ -399,18 +474,67 @@ void FCookDependency::UpdateHash(FCookDependencyContext& Context) const
 				PackageNames.Sort(FNameLexicalLess());
 				PackageNames.SetNum(Algo::Unique(PackageNames));
 				TStringBuilder<256> PackageNameStr;
+
+				FBlake3 Hasher;
 				for (FName PackageName : PackageNames)
 				{
 					PackageNameStr.Reset();
 					PackageNameStr << PackageName;
-					Context.Update(*PackageNameStr, sizeof(**PackageNameStr) * PackageNameStr.Len());
+					Hasher.Update(*PackageNameStr, sizeof(**PackageNameStr) * PackageNameStr.Len());
 				}
+
+				FBlake3Hash Hash = Hasher.Finalize();
+				SetValue(Hash);
+				Context.Update(GetRawValue(), ValueSizeInBytes);
 			}
 		}
+		return;
+	case ECookDependency::RedirectionTarget:
+		Context.LogError(FString::Printf(
+			TEXT("FCookDependency::RedirectionTarget('%s') failed to UpdateHash: RedirectionTarget dependencies do not implement UpdateHash and it should not be called on them."),
+			*NameData.ToString()));
 		return;
 	default:
 		checkNoEntry();
 		return;
+	}
+}
+
+void FCookDependency::SetValue(const FIoHash& Hash)
+{
+	static_assert(sizeof(Hash) <= ValueSizeInBytes);
+	FMemory::Memcpy(RawValue, &Hash, sizeof(Hash));
+
+	if constexpr (sizeof(Hash) < ValueSizeInBytes)
+	{
+		FMemory::Memzero(RawValue + sizeof(Hash), ValueSizeInBytes - sizeof(Hash));
+	}
+}
+
+void FCookDependency::SetValue(const FBlake3Hash& Hash)
+{
+	static_assert(sizeof(Hash) == ValueSizeInBytes);
+	HashedValue = Hash;
+}
+
+void FCookDependency::SetValue(const FUtf8String& String)
+{
+	SIZE_T StringNumBytes = String.NumBytesWithoutNull();
+	if (StringNumBytes > ValueSizeInBytes)
+	{
+		FUtf8StringView View(String);
+
+		FBlake3 Hasher;
+		HashedValue = Hasher.HashBuffer(View.GetData(), View.NumBytes());
+	}
+	else
+	{
+		FMemory::Memcpy(RawValue, String.GetCharArray().GetData(), StringNumBytes);
+
+		if (StringNumBytes < ValueSizeInBytes)
+		{
+			FMemory::Memzero(RawValue + StringNumBytes, ValueSizeInBytes - StringNumBytes);
+		}
 	}
 }
 
@@ -444,6 +568,9 @@ void FCookDependency::Construct()
 	case ECookDependency::AssetRegistryQuery:
 		// Set the union's bytes equal to a TUniquePtr with a null internal pointer
 		new(&ARFilter) TUniquePtr<FARFilter>(nullptr);
+		break;
+	case ECookDependency::RedirectionTarget:
+		new(&NameData) FName();
 		break;
 	default:
 		checkNoEntry();
@@ -482,6 +609,9 @@ void FCookDependency::Destruct()
 		// TUniquePtr's destructor will also destruct its internal pointer
 		ARFilter.~TUniquePtr<FARFilter>();
 		break;
+	case ECookDependency::RedirectionTarget:
+		NameData.~FName();
+		break;
 	default:
 		checkNoEntry();
 		break;
@@ -503,14 +633,15 @@ void FCookDependency::Save(FCbWriter& Writer) const
 		break;
 	case ECookDependency::Function:
 		Writer << FunctionData.Name;
+		Writer.BeginArray();
 		for (FCbFieldViewIterator Iter(FunctionData.Args); Iter; ++Iter)
 		{
 			Writer << Iter;
 		}
+		Writer.EndArray();
 		break;
 	case ECookDependency::TransitiveBuild:
 		Writer << TransitiveBuildData.PackageName;
-		Writer << TransitiveBuildData.bAlsoAddRuntimeDependency;
 		break;
 	case ECookDependency::Package:
 		Writer << NameData;
@@ -531,10 +662,16 @@ void FCookDependency::Save(FCbWriter& Writer) const
 		}
 		break;
 	}
+	case ECookDependency::RedirectionTarget:
+		Writer << NameData;
+		break;
 	default:
 		checkNoEntry();
 		break;
 	}
+
+	Writer.AddBinary(FMemoryView(RawValue, ValueSizeInBytes));
+	
 	Writer.EndArray();
 }
 
@@ -557,7 +694,8 @@ bool FCookDependency::Load(FCbFieldView Value)
 	switch (LocalType)
 	{
 	case ECookDependency::None:
-		return true;
+		break;
+
 	case ECookDependency::File:
 	{
 		FUtf8StringView LocalFilename = Field.AsString();
@@ -566,8 +704,9 @@ bool FCookDependency::Load(FCbFieldView Value)
 			return false;
 		}
 		*this = FCookDependency::File(WriteToString<256>(LocalFilename));
-		return true;
 	}
+	break;
+
 	case ECookDependency::Function:
 	{
 		FName LocalFuncName;
@@ -575,10 +714,23 @@ bool FCookDependency::Load(FCbFieldView Value)
 		{
 			return false;
 		}
-		*this = FCookDependency::Function(LocalFuncName, FCbFieldIterator::CloneRange(Field));
-		FunctionData.Args.MakeOwned();
-		return true;
+
+		if (Field.IsArray())
+		{
+			FCbFieldViewIterator FunctionArgumentsIterator = Field.CreateViewIterator();
+			*this = FCookDependency::Function(LocalFuncName, FCbFieldIterator::CloneRange(FunctionArgumentsIterator));
+			FunctionData.Args.MakeRangeOwned();
+			++Field;
+		}
+		else // If the arguments are not in an array, then this is the old format and all the fields until the end are function parameters
+		{
+			*this = FCookDependency::Function(LocalFuncName, FCbFieldIterator::CloneRange(Field));
+			FunctionData.Args.MakeRangeOwned();
+			Field.Reset(); // In the old format, all the fields are arguments of the function so there is nothing to read after.
+		}
 	}
+	break;
+
 	case ECookDependency::TransitiveBuild:
 	{
 		FName LocalPackageName;
@@ -586,15 +738,10 @@ bool FCookDependency::Load(FCbFieldView Value)
 		{
 			return false;
 		}
-		bool bLocalAlsoAddRuntimeDependency = Field.AsBool();
-		if ((Field++).HasError())
-		{
-			return false;
-		}
-		*this = FCookDependency::TransitiveBuildAndRuntime(LocalPackageName);
-		TransitiveBuildData.bAlsoAddRuntimeDependency = bLocalAlsoAddRuntimeDependency;
-		return true;
+		*this = FCookDependency::TransitiveBuild(LocalPackageName);
 	}
+	break;
+
 	case ECookDependency::Package:
 	{
 		FName LocalPackageName;
@@ -603,8 +750,9 @@ bool FCookDependency::Load(FCbFieldView Value)
 			return false;
 		}
 		*this = FCookDependency::Package(LocalPackageName);
-		return true;
 	}
+	break;
+
 	case ECookDependency::ConsoleVariable:
 	{
 		FString LocalConsoleVariableName;
@@ -613,8 +761,9 @@ bool FCookDependency::Load(FCbFieldView Value)
 			return false;
 		}
 		*this = FCookDependency::ConsoleVariable(LocalConsoleVariableName);
-		return true;
 	}
+	break;
+
 	case ECookDependency::Config:
 	{
 		FString LocalConfigPath;
@@ -630,14 +779,16 @@ bool FCookDependency::Load(FCbFieldView Value)
 		{
 			*this = FCookDependency::Config(UE::ConfigAccessTracking::FConfigAccessData::Parse(LocalConfigPath));
 		}
-		return true;
 	}
+	break;
+
 	case ECookDependency::SettingsObject:
 	{
 		// Settings objects are not persistable; construct an empty SettingsObject dependency
 		*this = FCookDependency::SettingsObject(nullptr);
-		return true;
 	}
+	break;
+
 	case ECookDependency::NativeClass:
 	{
 		FString LocalClassPath;
@@ -646,8 +797,9 @@ bool FCookDependency::Load(FCbFieldView Value)
 			return false;
 		}
 		*this = FCookDependency::NativeClass(LocalClassPath);
-		return true;
 	}
+	break;
+
 	case ECookDependency::AssetRegistryQuery:
 	{
 		bool bValid;
@@ -668,13 +820,33 @@ bool FCookDependency::Load(FCbFieldView Value)
 			}
 			*this = FCookDependency::AssetRegistryQuery(MoveTemp(LocalARFilter));
 		}
-		return true;
 	}
+	break;
+
+	case ECookDependency::RedirectionTarget:
+	{
+		FName LocalPackageName;
+		if (!LoadFromCompactBinary(Field++, LocalPackageName))
+		{
+			return false;
+		}
+		*this = FCookDependency::RedirectionTarget(LocalPackageName);
+	}
+	break;
+
 	default:
 		break;
 	}
-	checkNoEntry();
-	return false;
+
+	FMemoryView View = Field.AsBinaryView();
+	if (View.GetSize() != ValueSizeInBytes)
+	{
+		return false;
+	}
+
+	FMemory::Memcpy(RawValue, View.GetData(), ValueSizeInBytes);
+	
+	return true;
 }
 
 bool FCookDependency::ConfigAccessDataLessThan(const UE::ConfigAccessTracking::FConfigAccessData& A,
@@ -705,13 +877,23 @@ void FCookDependencyContext::Update(const void* Data, uint64 Size)
 	Blake3Hasher.Update(Data, Size);
 }
 
-void FCookDependencyContext::LogError(FString Message)
+void FCookDependencyContext::ReportInvalidated()
+{
+	OnInvalidated(ELogVerbosity::Display);
+}
+
+void FCookDependencyContext::ReportError()
+{
+	OnInvalidated(ELogVerbosity::Error);
+}
+
+void FCookDependencyContext::Log(ELogVerbosity::Type Verbosity, FString Message)
 {
 	for (TUniqueFunction<FString(FString&&)>& Handler : ErrorHandlers)
 	{
 		Message = Handler(MoveTemp(Message));
 	}
-	OnLogError(MoveTemp(Message));
+	OnLog(Verbosity, MoveTemp(Message));
 }
 
 FCookDependencyContext::FErrorHandlerScope::FErrorHandlerScope(FCookDependencyContext& InContext)
@@ -731,6 +913,13 @@ FCookDependencyContext::FErrorHandlerScope FCookDependencyContext::ErrorHandlerS
 	ErrorHandlers.Add(MoveTemp(ErrorHandler));
 	// We rely on Copy elision to not move-construct this scope, so that it only calls the destructor once.
 	return FErrorHandlerScope(*this);
+}
+
+void* FCookDependencyContext::SetHasher(void* NewHasher)
+{
+	void* Temp = Hasher;
+	Hasher = NewHasher;
+	return Temp;
 }
 
 } // namespace UE::Cook

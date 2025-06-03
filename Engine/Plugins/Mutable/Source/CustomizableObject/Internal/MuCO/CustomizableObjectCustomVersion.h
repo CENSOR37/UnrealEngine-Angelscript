@@ -4,10 +4,12 @@
 
 #include "HAL/Platform.h"
 
+#define UE_API CUSTOMIZABLEOBJECT_API
+
 struct FGuid;
 
 // Custom serialization version for assets/classes in the CustomizableObject and CustomizableObjectEditor modules
-struct CUSTOMIZABLEOBJECT_API FCustomizableObjectCustomVersion
+struct FCustomizableObjectCustomVersion
 {
 	enum Type
 	{
@@ -164,7 +166,34 @@ struct CUSTOMIZABLEOBJECT_API FCustomizableObjectCustomVersion
 
 		SnapToBoneComponentIndexToName,
 
+		SetDisplayNamePropertyAsPinNameOfTableNodes,
+
 		FixedNoPinsInRerouteNodes,
+
+		TableNoneOptionsMovedToUnrealCode,
+
+		UpdatedNodesPinName,
+
+		UpdatedNodesPinName2,
+
+		UpdatedNodesPinName3,
+
+		TextureVariationsToVariations,
+
+		MovedLODSettingsToMeshComponentNode,
+
+		AddedTableNodeCompilationFilters,
+
+		ChangedComponentsInheritance,
+
+		ChangedSwitchNodesInputPinsFriendlyNames,
+
+		TableNodeCompilationFilterArray,
+
+		EnableMutableMacros,
+			
+		EnableMutableMacrosNewVersion,
+
 
 		// -----<new versions can be added above this line>-------------------------------------------------
 		VersionPlusOne,
@@ -172,8 +201,10 @@ struct CUSTOMIZABLEOBJECT_API FCustomizableObjectCustomVersion
 	};
 
 	// The GUID for this custom version number
-	const static FGuid GUID;
+	UE_API const static FGuid GUID;
 
 	private:
 		FCustomizableObjectCustomVersion() {}
 };
+
+#undef UE_API

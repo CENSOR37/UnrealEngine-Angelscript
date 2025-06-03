@@ -12,31 +12,13 @@
 void SScrollBox::FSlot::Construct(const FChildren& SlotOwner, FSlotArguments&& InArgs)
 {
 	TBasicLayoutWidgetSlot<FSlot>::Construct(SlotOwner, MoveTemp(InArgs));
-	if (InArgs._MinSize.IsSet())
-	{
-		SetMinSize(MoveTemp(InArgs._MinSize));
-	}
-	if (InArgs._MaxSize.IsSet())
-	{
-		SetMaxSize(MoveTemp(InArgs._MaxSize));
-	}
-	if (InArgs._SizeParam.IsSet())
-	{
-		SetSizeParam(MoveTemp(InArgs._SizeParam.GetValue()));
-	}
+	TResizingWidgetSlotMixin<FSlot>::ConstructMixin(SlotOwner, MoveTemp(InArgs));
 }
 
 void SScrollBox::FSlot::RegisterAttributes(FSlateWidgetSlotAttributeInitializer& AttributeInitializer)
 {
 	TBasicLayoutWidgetSlot<FSlot>::RegisterAttributes(AttributeInitializer);
-	SLATE_ADD_SLOT_ATTRIBUTE_DEFINITION_WITH_NAME(FSlot, AttributeInitializer, "Slot.MinSize", MinSize, EInvalidateWidgetReason::Layout);
-	SLATE_ADD_SLOT_ATTRIBUTE_DEFINITION_WITH_NAME(FSlot, AttributeInitializer, "Slot.MaxSize", MaxSize, EInvalidateWidgetReason::Layout);
-	SLATE_ADD_SLOT_ATTRIBUTE_DEFINITION_WITH_NAME(FSlot, AttributeInitializer, "Slot.SizeValue", SizeValue, EInvalidateWidgetReason::Layout)
-		.UpdatePrerequisite("Slot.MinSize")
-		.UpdatePrerequisite("Slot.MaxSize");
-	SLATE_ADD_SLOT_ATTRIBUTE_DEFINITION_WITH_NAME(FSlot, AttributeInitializer, "Slot.ShrinkSizeValue", ShrinkSizeValue, EInvalidateWidgetReason::Layout)
-		.UpdatePrerequisite("Slot.MinSize")
-		.UpdatePrerequisite("Slot.MaxSize");
+	TResizingWidgetSlotMixin<FSlot>::RegisterAttributesMixin(AttributeInitializer);
 }
 
 SScrollBox::FSlot::FSlotArguments SScrollBox::Slot()
@@ -135,10 +117,14 @@ void SScrollBox::Construct( const FArguments& InArgs )
 	bAnimateWheelScrolling = InArgs._AnimateWheelScrolling;
 	WheelScrollMultiplier = InArgs._WheelScrollMultiplier;
 	bEnableTouchScrolling = InArgs._EnableTouchScrolling;
+	bConsumePointerInput = InArgs._ConsumePointerInput;
 	NavigationScrollPadding = InArgs._NavigationScrollPadding;
 	NavigationDestination = InArgs._NavigationDestination;
 	ScrollWhenFocusChanges = InArgs._ScrollWhenFocusChanges;
+	OnScrollBoxFocusReceived = InArgs._OnFocusReceived;
+	OnScrollBoxFocusLost = InArgs._OnFocusLost;
 	bTouchPanningCapture = false;
+	bIsFocusable = false;
 	bVolatilityAlwaysInvalidatesPrepass = true;
 
 	if (InArgs._ExternalScrollbar.IsValid())
@@ -355,6 +341,65 @@ float SScrollBox::GetScrollOffset() const
 	return DesiredScrollOffset;
 }
 
+float SScrollBox::GetOverscrollOffset() const
+{
+	if (AllowOverscroll != EAllowOverscroll::Yes)
+	{
+		return 0.0f;
+	}
+
+	const float ScrollOffset = ScrollPanel->PhysicalOffset;
+	if (ScrollOffset < 0.0f)
+	{
+		// Negative overscroll (before the start of the ScrollBox)
+		return ScrollOffset;
+	}
+
+	const float ContentSize = GetScrollComponentFromVector(ScrollPanel->GetDesiredSize());
+	const float ViewSize = GetScrollComponentFromVector(CachedGeometry.GetLocalSize());
+	if (ScrollOffset > ContentSize - ViewSize)
+	{
+		// Positive overscroll (past the end of the ScrollBox)
+		return ScrollOffset - (ContentSize - ViewSize);
+	}
+
+	// No overscroll
+	return 0.0f;
+}
+
+float SScrollBox::GetOverscrollPercentage() const
+{
+	if (AllowOverscroll != EAllowOverscroll::Yes)
+	{
+		return 0.0f;
+	}
+
+	const float ViewSize = GetScrollComponentFromVector(CachedGeometry.GetLocalSize());
+	if (ViewSize <= 0.0f)
+	{
+		// Avoid division by zero
+		return 0.0f;
+	}
+	
+	const float ScrollOffset = ScrollPanel->PhysicalOffset;
+	if (ScrollOffset < 0.0f)
+	{
+		// Negative overscroll (before the start of the ScrollBox)
+		return (ScrollOffset / ViewSize) * 100.0f;
+	}
+
+	const float ContentSize = GetScrollComponentFromVector(ScrollPanel->GetDesiredSize());
+	if (ScrollOffset > ContentSize - ViewSize)
+	{
+		// Positive overscroll (past the end of the ScrollBox)
+		const float OverscrollAmount = ScrollOffset - (ContentSize - ViewSize);
+		return (OverscrollAmount / ViewSize) * 100.0f;
+	}
+
+	// No overscroll
+	return 0.0f;
+}
+
 float SScrollBox::GetScrollOffsetOfEnd() const
 {
 	const FGeometry ScrollPanelGeometry = FindChildGeometry(CachedGeometry, ScrollPanel.ToSharedRef());
@@ -533,6 +578,17 @@ void SScrollBox::SetNavigationDestination(const EDescendantScrollDestination New
 void SScrollBox::SetConsumeMouseWheel(EConsumeMouseWheel NewConsumeMouseWheel)
 {
 	ConsumeMouseWheel = NewConsumeMouseWheel;
+}
+
+void SScrollBox::SetAnalogMouseWheelKey(FKey InAnalogKey)
+{
+	ensure(!InAnalogKey.IsValid() || InAnalogKey.IsAnalog());
+	AnalogMouseWheelKey = InAnalogKey;
+}
+
+void SScrollBox::SetIsFocusable(bool bInIsFocusable)
+{
+	bIsFocusable = bInIsFocusable;
 }
 
 void SScrollBox::SetOrientation(EOrientation InOrientation)
@@ -736,7 +792,7 @@ FReply SScrollBox::OnMouseButtonDown( const FGeometry& MyGeometry, const FPointe
 
 	if ( MouseEvent.IsTouchEvent() )
 	{
-		return FReply::Handled();
+		return bConsumePointerInput ? FReply::Handled() : SWidget::OnMouseButtonDown(MyGeometry, MouseEvent);
 	}
 	else
 	{
@@ -746,7 +802,7 @@ FReply SScrollBox::OnMouseButtonDown( const FGeometry& MyGeometry, const FPointe
 
 			Invalidate(EInvalidateWidget::Layout);
 
-			return FReply::Handled();
+			return bConsumePointerInput ? FReply::Handled() : SWidget::OnMouseButtonDown(MyGeometry, MouseEvent);
 		}
 	}
 
@@ -768,7 +824,7 @@ FReply SScrollBox::OnMouseButtonUp( const FGeometry& MyGeometry, const FPointerE
 
 		Invalidate(EInvalidateWidget::Layout);
 
-		FReply Reply = FReply::Handled().ReleaseMouseCapture();
+		FReply Reply = bConsumePointerInput ? FReply::Handled().ReleaseMouseCapture() : SWidget::OnMouseButtonUp(MyGeometry, MouseEvent).ReleaseMouseCapture();
 		bShowSoftwareCursor = false;
 
 		// If we have mouse capture, snap the mouse back to the closest location that is within the panel's bounds
@@ -784,7 +840,7 @@ FReply SScrollBox::OnMouseButtonUp( const FGeometry& MyGeometry, const FPointerE
 
 			Reply.SetMousePos(BestPositionInPanel);
 		}
-
+		
 		return Reply;
 	}
 
@@ -814,11 +870,11 @@ FReply SScrollBox::OnMouseMove( const FGeometry& MyGeometry, const FPointerEvent
 					// The user has moved the list some amount; they are probably
 					// trying to scroll. From now on, the list assumes the user is scrolling
 					// until they lift their finger.
-					Reply = FReply::Handled().CaptureMouse(AsShared());
+					Reply = bConsumePointerInput ? FReply::Handled().CaptureMouse(AsShared()) : SWidget::OnMouseMove(MyGeometry, MouseEvent).CaptureMouse(AsShared()) ;
 				}
 				else
 				{
-					Reply = FReply::Handled();
+					Reply = bConsumePointerInput ? FReply::Handled() : SWidget::OnMouseMove(MyGeometry, MouseEvent);
 				}
 			}
 		}
@@ -830,7 +886,7 @@ FReply SScrollBox::OnMouseMove( const FGeometry& MyGeometry, const FPointerEvent
 				InertialScrollManager.AddScrollSample(-ScrollByAmountScreen, FSlateApplication::Get().GetCurrentTime());
 				ScrollBy(MyGeometry, -ScrollByAmountLocal, EAllowOverscroll::Yes, false);
 
-				Reply = FReply::Handled();
+				Reply = bConsumePointerInput ? FReply::Handled() : SWidget::OnMouseMove(MyGeometry, MouseEvent);
 			}
 		}
 
@@ -851,7 +907,7 @@ FReply SScrollBox::OnMouseMove( const FGeometry& MyGeometry, const FPointerEvent
 				InertialScrollManager.AddScrollSample(-ScrollByAmountScreen, FPlatformTime::Seconds());
 				const bool bDidScroll = ScrollBy(MyGeometry, -ScrollByAmountLocal, AllowOverscroll, false);
 
-				FReply Reply = FReply::Handled();
+				FReply Reply = bConsumePointerInput ? FReply::Handled() : SWidget::OnMouseMove(MyGeometry, MouseEvent);
 
 				// Capture the mouse if we need to
 				if ( HasMouseCapture() == false )
@@ -933,6 +989,38 @@ FReply SScrollBox::OnMouseWheel( const FGeometry& MyGeometry, const FPointerEven
 	}
 }
 
+FReply SScrollBox::OnAnalogValueChanged(const FGeometry& MyGeometry, const FAnalogInputEvent& InAnalogInputEvent)
+{
+	const float AnalogInputThreshold = 0.2f;
+	if ((ScrollBar->IsNeeded() && ConsumeMouseWheel != EConsumeMouseWheel::Never) || ConsumeMouseWheel == EConsumeMouseWheel::Always)
+	{
+		const FKey& AnalogKey   = InAnalogInputEvent.GetKey();
+		const float AnalogValue = InAnalogInputEvent.GetAnalogValue();
+
+		// If not the correct input, or not within input thresholds, ignore.
+		if (AnalogKey != AnalogMouseWheelKey || (AnalogValue < AnalogInputThreshold && AnalogValue > -AnalogInputThreshold))
+		{
+			return FReply::Unhandled();
+		}
+		
+		// Make sure scroll velocity is cleared so it doesn't fight with the mouse wheel input
+		InertialScrollManager.ClearScrollVelocity();
+
+		const float ScrollAmount = GetGlobalScrollAmount() * GetGlobalGamepadScrollMultiplier() * WheelScrollMultiplier;
+		const bool bScrollWasHandled = ScrollBy(MyGeometry, -AnalogValue * ScrollAmount, EAllowOverscroll::No, bAnimateWheelScrolling);
+
+		if ( bScrollWasHandled && !bIsScrollingActiveTimerRegistered )
+		{
+			// Register the active timer to handle the inertial scrolling
+			CachedGeometry = MyGeometry;
+			BeginInertialScrolling();
+		}
+
+		return bScrollWasHandled ? FReply::Handled() : FReply::Unhandled();
+	}
+	return FReply::Unhandled();
+}
+
 bool SScrollBox::ScrollBy(const FGeometry& AllottedGeometry, float LocalScrollAmount, EAllowOverscroll Overscrolling, bool InAnimateScroll)
 {
 	Invalidate(EInvalidateWidget::LayoutAndVolatility);
@@ -988,7 +1076,7 @@ FReply SScrollBox::OnTouchEnded(const FGeometry& MyGeometry, const FPointerEvent
 		
 		BeginInertialScrolling();
 
-		return FReply::Handled().ReleaseMouseCapture();
+		return bConsumePointerInput ? FReply::Handled().ReleaseMouseCapture() : SWidget::OnTouchEnded(MyGeometry, InTouchEvent).ReleaseMouseCapture() ;
 	}
 
 	return FReply::Unhandled();
@@ -1085,6 +1173,21 @@ FNavigationReply SScrollBox::OnNavigation(const FGeometry& MyGeometry, const FNa
 	}
 
 	return SCompoundWidget::OnNavigation(MyGeometry, InNavigationEvent);
+}
+
+FReply SScrollBox::OnFocusReceived(const FGeometry& MyGeometry, const FFocusEvent& InFocusEvent)
+{
+	if (OnScrollBoxFocusReceived.IsBound())
+	{
+		OnScrollBoxFocusReceived.ExecuteIfBound();
+		return FReply::Handled();
+	}
+	return FReply::Unhandled();
+}
+
+void SScrollBox::OnFocusLost(const FFocusEvent& InFocusEvent)
+{
+	OnScrollBoxFocusLost.ExecuteIfBound();
 }
 
 void SScrollBox::OnFocusChanging(const FWeakWidgetPath& PreviousFocusPath, const FWidgetPath& NewWidgetPath, const FFocusEvent& InFocusEvent)

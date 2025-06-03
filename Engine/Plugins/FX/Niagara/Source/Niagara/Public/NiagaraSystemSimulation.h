@@ -264,6 +264,9 @@ public:
 	/** Second phase of system sim tick that can run on any thread. */
 	void Tick_Concurrent(FNiagaraSystemSimulationTickContext& Context);
 
+	/** Processes multiple ticks at once on the game thread. */
+	void MultiTick_GameThread(int32 TicksToProcess, float DeltaSecondsPerTick, float MaxSimTime, const FGraphEventRef& MyCompletionGraphEvent);
+
 	/** Update TickGroups for pending instances and execute tick group promotions. */
 	void UpdateTickGroups_GameThread();
 	/** Spawn any pending instances, assumes that you have update tick groups ahead of time. */
@@ -340,8 +343,8 @@ protected:
 		TUniquePtr<FNiagaraScriptExecutionContextBase>& ExecContext,
 		FScriptExecutionConstantBufferTable& ConstantBufferTable) const;
 
-	void AddSystemToTickBatch(FNiagaraSystemInstance* Instance, FNiagaraSystemSimulationTickContext& Context);
-	void FlushTickBatch(FNiagaraSystemSimulationTickContext& Context);
+	void AddSystemToTickBatch(FNiagaraSystemSimulationTickContext& Context, FNiagaraSystemInstance* Instance, bool bIsLastInstance);
+	void FlushTickBatch(FNiagaraSystemSimulationTickContext& Context, bool bIsLastInstance);
 
 	void Tick_GameThread_Internal(float DeltaSeconds, const FGraphEventRef& MyCompletionGraphEvent);
 

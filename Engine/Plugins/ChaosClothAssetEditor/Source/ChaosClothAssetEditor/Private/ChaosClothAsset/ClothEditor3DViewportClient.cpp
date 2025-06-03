@@ -10,7 +10,7 @@
 #include "Dataflow/DataflowObject.h"
 #include "Dataflow/DataflowActor.h"
 #include "Dataflow/DataflowRenderingFactory.h"
-#include "EdModeInteractiveToolsContext.h"
+#include "Tools/EdModeInteractiveToolsContext.h"
 #include "BaseGizmos/TransformProxy.h"
 #include "BaseGizmos/CombinedTransformGizmo.h"
 #include "BaseGizmos/TransformGizmoUtil.h"
@@ -18,6 +18,7 @@
 #include "EngineUtils.h"
 #include "Animation/SkeletalMeshActor.h"
 #include "AssetViewerSettings.h"
+#include "ClothEditorCommands.h"
 #include "Editor/EditorPerProjectUserSettings.h"
 #include "Transforms/TransformGizmoDataBinder.h"
 #include "BaseBehaviors/ClickDragBehavior.h"
@@ -62,9 +63,6 @@ FChaosClothAssetEditor3DViewportClient::FChaosClothAssetEditor3DViewportClient(F
 
 	InPreviewScene->SetGizmoDataBinder(DataBinder);
 
-	// Set correct flags according to current profile settings
-	SetAdvancedShowFlagsForScene(UAssetViewerSettings::Get()->Profiles[GetMutableDefault<UEditorPerProjectUserSettings>()->AssetViewerProfileIndex].bPostProcessingEnabled);
-
 	//
 	// Input behaviors
 	//
@@ -82,10 +80,6 @@ FChaosClothAssetEditor3DViewportClient::FChaosClothAssetEditor3DViewportClient(F
 
 void FChaosClothAssetEditor3DViewportClient::RegisterDelegates()
 {
-	// Remove any existing delegate in case this function is called twice
-	UAssetViewerSettings::Get()->OnAssetViewerSettingsChanged().RemoveAll(this);
-	UAssetViewerSettings::Get()->OnAssetViewerSettingsChanged().AddSP(this, &FChaosClothAssetEditor3DViewportClient::OnAssetViewerSettingsChanged);
-
 	USelection* const SelectedComponents = ModeTools->GetSelectedComponents();
 	SelectedComponents->SelectionChangedEvent.RemoveAll(this);
 	SelectedComponents->SelectionChangedEvent.AddSP(this, &FChaosClothAssetEditor3DViewportClient::ComponentSelectionChanged);
@@ -94,8 +88,7 @@ void FChaosClothAssetEditor3DViewportClient::RegisterDelegates()
 FChaosClothAssetEditor3DViewportClient::~FChaosClothAssetEditor3DViewportClient()
 {
 	DeleteViewportGizmo();
-
-	UAssetViewerSettings::Get()->OnAssetViewerSettingsChanged().RemoveAll(this);
+	
 	if (USelection* const SelectedComponents = ModeTools->GetSelectedComponents())
 	{
 		SelectedComponents->SelectionChangedEvent.RemoveAll(this);
@@ -207,7 +200,7 @@ bool FChaosClothAssetEditor3DViewportClient::IsSimulationEnabled() const
 	return false;
 }
 
-void FChaosClothAssetEditor3DViewportClient::SetLODModel(int32 LODIndex)
+void FChaosClothAssetEditor3DViewportClient::SetLODLevel(int32 LODIndex)
 {
 	if (ClothEdMode)
 	{
@@ -215,7 +208,7 @@ void FChaosClothAssetEditor3DViewportClient::SetLODModel(int32 LODIndex)
 	}
 }
 
-bool FChaosClothAssetEditor3DViewportClient::IsLODModelSelected(int32 LODIndex) const
+bool FChaosClothAssetEditor3DViewportClient::IsLODSelected(int32 LODIndex) const
 {
 	if (ClothEdMode)
 	{
@@ -224,7 +217,7 @@ bool FChaosClothAssetEditor3DViewportClient::IsLODModelSelected(int32 LODIndex) 
 	return false;
 }
 
-int32 FChaosClothAssetEditor3DViewportClient::GetLODModel() const
+int32 FChaosClothAssetEditor3DViewportClient::GetCurrentLOD() const
 {
 	if (ClothEdMode)
 	{
@@ -233,13 +226,19 @@ int32 FChaosClothAssetEditor3DViewportClient::GetLODModel() const
 	return INDEX_NONE;
 }
 
-int32 FChaosClothAssetEditor3DViewportClient::GetNumLODs() const
+int32 FChaosClothAssetEditor3DViewportClient::GetLODCount() const
 {
 	if (ClothEdMode)
 	{
 		return ClothEdMode->GetNumLODs();
 	}
 	return 0;
+}
+
+void FChaosClothAssetEditor3DViewportClient::FillLODCommands(TArray<TSharedPtr<FUICommandInfo>>& Commands)
+{
+	Commands.Add(FChaosClothAssetEditorCommands::Get().LODAuto);
+	Commands.Add(FChaosClothAssetEditorCommands::Get().LOD0);
 }
 
 void FChaosClothAssetEditor3DViewportClient::Draw(const FSceneView* View, FPrimitiveDrawInterface* PDI)
@@ -442,33 +441,4 @@ void FChaosClothAssetEditor3DViewportClient::ComponentSelectionChanged(UObject* 
 	}
 }
 
-
-void FChaosClothAssetEditor3DViewportClient::OnAssetViewerSettingsChanged(const FName& InPropertyName)
-{
-	if (InPropertyName == GET_MEMBER_NAME_CHECKED(FPreviewSceneProfile, bPostProcessingEnabled) || InPropertyName == NAME_None)
-	{
-		const UAssetViewerSettings* const Settings = UAssetViewerSettings::Get();
-		const TSharedPtr<const FChaosClothPreviewScene> PinnedClothPreviewScene = ClothPreviewScene.Pin();
-		if (Settings && PinnedClothPreviewScene)
-		{
-			const int32 ProfileIndex = PinnedClothPreviewScene->GetCurrentProfileIndex();
-			if (Settings->Profiles.IsValidIndex(ProfileIndex))
-			{
-				SetAdvancedShowFlagsForScene(Settings->Profiles[ProfileIndex].bPostProcessingEnabled);
-			}
-		}
-	}
-}
-
-void FChaosClothAssetEditor3DViewportClient::SetAdvancedShowFlagsForScene(const bool bAdvancedShowFlags)
-{
-	if (bAdvancedShowFlags)
-	{
-		EngineShowFlags.EnableAdvancedFeatures();
-	}
-	else
-	{
-		EngineShowFlags.DisableAdvancedFeatures();
-	}
-}
 } // namespace UE::Chaos::ClothAsset

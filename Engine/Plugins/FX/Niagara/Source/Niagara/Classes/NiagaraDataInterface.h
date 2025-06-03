@@ -576,11 +576,13 @@ public:
 	NIAGARA_API virtual ~UNiagaraDataInterface() override;
 
 	// UObject Interface
-	NIAGARA_API virtual void PostLoad() override;
 #if WITH_EDITOR
 	NIAGARA_API virtual void PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent) override;
+#endif
+	NIAGARA_API virtual void PostLoad() override;
 	// UObject Interface END
 
+#if WITH_EDITOR
 	/** Does this data interface need setup and teardown for each stage when working a sim stage sim source? */
 	virtual bool SupportsSetupAndTeardownHLSL() const { return false; }
 	/** Generate the necessary HLSL to set up data when being added as a sim stage sim source. */
@@ -741,9 +743,9 @@ public:
 	{
 	}
 	
-	NIAGARA_API virtual void GetParameterDefinitionHLSL(FNiagaraDataInterfaceHlslGenerationContext& HlslGenContext, FString& OutHLSL);
+	NIAGARA_API virtual void GetParameterDefinitionHLSL(const FNiagaraDataInterfaceHlslGenerationContext& HlslGenContext, FString& OutHLSL);
 
-	NIAGARA_API virtual bool GetFunctionHLSL(FNiagaraDataInterfaceHlslGenerationContext& HlslGenContext, FString& OutHLSL);
+	NIAGARA_API virtual bool GetFunctionHLSL(const FNiagaraDataInterfaceHlslGenerationContext& HlslGenContext, FString& OutHLSL);
 
 	virtual void GetParameterDefinitionHLSL(const FNiagaraDataInterfaceGPUParamInfo& ParamInfo, FString& OutHLSL)
 	{
@@ -848,6 +850,8 @@ public:
 	*/
 	virtual void SetShaderParameters(const FNiagaraDataInterfaceSetShaderParametersContext& Context) const {}
 
+	static NIAGARA_API EObjectFlags BuildObjectFlagsForOwner(UObject* OwnerObject, EObjectFlags DefaultFlags = RF_NoFlags);
+
 protected:
 	virtual void PushToRenderThreadImpl() {}
 
@@ -936,6 +940,11 @@ protected:
 private:
 #if WITH_EDITOR
 	FSimpleMulticastDelegate OnErrorsRefreshedDelegate;
+#endif
+
+#if WITH_EDITORONLY_DATA
+	mutable FRWLock CachedFunctionSignatureLock;
+	mutable TArray<FNiagaraFunctionSignature> CachedFunctionSignatures;
 #endif
 };
 

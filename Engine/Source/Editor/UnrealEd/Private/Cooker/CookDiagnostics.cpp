@@ -101,7 +101,7 @@ public:
 };
 
 void FDiagnostics::AnalyzeHiddenDependencies(UCookOnTheFlyServer& COTFS, FPackageData& PackageData,
-	TMap<FPackageData*, EInstigator>&& UnsolicitedForPackage, TMap<FPackageData*, EInstigator>& SaveReferences,
+	TMap<FPackageData*, EInstigator>* DiscoveredDependencies, TMap<FPackageData*, EInstigator>& SaveReferences,
 	TConstArrayView<const ITargetPlatform*> ReachablePlatforms, bool bOnlyEditorOnlyDebug,
 	bool bHiddenDependenciesDebug)
 {
@@ -119,9 +119,13 @@ void FDiagnostics::AnalyzeHiddenDependencies(UCookOnTheFlyServer& COTFS, FPackag
 	// This function investigates each unsolicited package that was not added and writes information about
 	// why it was not added. Each of these needs to be investigated, and either fixed somehow so that it is
 	// referenced from the cooked SavePackage, or marked as an expected correct difference using FCookLoadScope.
-	for (const TPair<FPackageData*, EInstigator>& UnsolicitedPair : UnsolicitedForPackage)
+	if (!DiscoveredDependencies)
 	{
-		FPackageData* Unsolicited = UnsolicitedPair.Key;
+		return;
+	}
+	for (const TPair<FPackageData*, EInstigator>& UnsolicitedPair : *DiscoveredDependencies)
+	{
+		const FPackageData* Unsolicited = UnsolicitedPair.Key;
 		EInstigator Instigator = UnsolicitedPair.Value;
 		if (!bHiddenDependenciesDebug && SaveReferences.Contains(Unsolicited))
 		{
@@ -233,7 +237,7 @@ void FDiagnostics::AnalyzeHiddenDependencies(UCookOnTheFlyServer& COTFS, FPackag
 		if (Resave.Realms[0].bValid)
 		{
 			FPackageReaderResults& Realm = Resave.Realms[0];
-			FSoftObjectPath PackagePath(UnsolicitedPackageName, NAME_None, FString());
+			FSoftObjectPath PackagePath(FTopLevelAssetPath(UnsolicitedPackageName, NAME_None), FString());
 			FSoftObjectPath PackageClassPath(UPackage::StaticClass());
 			bool bIsImportOfResavedPackage = false;
 			bool bIsEditorOnlyImportOfResavedPackage = false;

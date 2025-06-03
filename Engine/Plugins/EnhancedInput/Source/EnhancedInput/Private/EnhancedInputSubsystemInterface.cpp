@@ -13,6 +13,7 @@
 #include "PlayerMappableInputConfig.h"
 #include "PlayerMappableKeySettings.h"
 #include "Engine/LocalPlayer.h"
+#include "Engine/World.h"
 #include "GenericPlatform/GenericPlatformInputDeviceMapper.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(EnhancedInputSubsystemInterface)
@@ -224,7 +225,7 @@ void IEnhancedInputSubsystemInterface::ClearAllMappings()
 {
 	if (UEnhancedPlayerInput* PlayerInput = GetPlayerInput())
 	{
-		PlayerInput->AppliedInputContexts.Empty();
+		PlayerInput->AppliedInputContextData.Empty();
 		RequestRebuildControlMappings();
 	}
 }
@@ -236,8 +237,29 @@ void IEnhancedInputSubsystemInterface::AddMappingContext(const UInputMappingCont
 	{
 		if (UEnhancedPlayerInput* PlayerInput = GetPlayerInput())
 		{
-			PlayerInput->AppliedInputContexts.Add(MappingContext, Priority);
-			RequestRebuildControlMappings(Options);
+			const EMappingContextRegistrationTrackingMode TrackingMode = MappingContext->GetRegistrationTrackingMode();
+			if (TrackingMode == EMappingContextRegistrationTrackingMode::Untracked)
+			{
+				PlayerInput->AppliedInputContextData.Add(MappingContext, { Priority });
+				RequestRebuildControlMappings(Options);
+			}
+			else if (TrackingMode == EMappingContextRegistrationTrackingMode::CountRegistrations)
+			{
+				if (FAppliedInputContextData* IMCDataPtr = PlayerInput->AppliedInputContextData.Find(MappingContext))
+				{
+					IMCDataPtr->RegistrationCount++;
+				}
+				else
+				{
+					constexpr int32 InitialRegistrationCount = 1;
+					PlayerInput->AppliedInputContextData.Add(MappingContext, { Priority, InitialRegistrationCount });
+					RequestRebuildControlMappings(Options);
+				}
+			}
+			else
+			{
+				checkNoEntry(); // Unhandled tracking mode
+			}
 		}
 
 		if (Options.bNotifyUserSettings)
@@ -258,13 +280,37 @@ void IEnhancedInputSubsystemInterface::RemoveMappingContext(const UInputMappingC
 {
 	if (MappingContext)
 	{
+		bool bDidRemoveMappingContext = false;
 		if (UEnhancedPlayerInput* PlayerInput = GetPlayerInput())
 		{
-			PlayerInput->AppliedInputContexts.Remove(MappingContext);
-			RequestRebuildControlMappings(Options);
+			const EMappingContextRegistrationTrackingMode TrackingMode = MappingContext->GetRegistrationTrackingMode();
+			if (TrackingMode == EMappingContextRegistrationTrackingMode::Untracked)
+			{
+				PlayerInput->AppliedInputContextData.Remove(MappingContext);
+				RequestRebuildControlMappings(Options);
+				bDidRemoveMappingContext = true;
+			}
+			else if (TrackingMode == EMappingContextRegistrationTrackingMode::CountRegistrations)
+			{
+				if (FAppliedInputContextData* IMCDataPtr = PlayerInput->AppliedInputContextData.Find(MappingContext))
+				{
+					const int32 RegistrationCount = --(IMCDataPtr->RegistrationCount);
+					ensureMsgf(RegistrationCount >= 0, TEXT("Input Mapping Context [%s] has a negative registration count without being removed"), *MappingContext->GetName());
+					if (RegistrationCount <= 0)
+					{
+						PlayerInput->AppliedInputContextData.Remove(MappingContext);
+						RequestRebuildControlMappings(Options);
+						bDidRemoveMappingContext = true;
+					}
+				}
+			}
+			else
+			{
+				checkNoEntry(); // Unhandled tracking mode
+			}
 		}
 
-		if (Options.bNotifyUserSettings)
+		if (bDidRemoveMappingContext && Options.bNotifyUserSettings)
 		{
 			if (UEnhancedInputUserSettings* Settings = GetUserSettings())
 			{
@@ -272,6 +318,86 @@ void IEnhancedInputSubsystemInterface::RemoveMappingContext(const UInputMappingC
 			}
 		}
 	}
+}
+
+FGameplayTagContainer IEnhancedInputSubsystemInterface::GetInputMode() const
+{
+	UE_CLOG(!GetDefault<UEnhancedInputDeveloperSettings>()->bEnableInputModeFiltering,		
+		LogEnhancedInput, Warning, TEXT("[%hs] bEnableInputModeFiltering is false in the Enhanced Input developer settings. Nothing will happen."),
+		__func__);
+	
+	if (const UEnhancedPlayerInput* Input = GetPlayerInput())
+	{
+		return Input->GetCurrentInputMode();
+	}
+
+	UE_LOG(LogEnhancedInput, Error, TEXT("[%hs] Null player input, cannot get the current input mode."), __func__);
+	
+	return FGameplayTagContainer {};
+}
+
+void IEnhancedInputSubsystemInterface::SetInputMode(const FGameplayTagContainer& NewMode, const FModifyContextOptions& Options)
+{
+	UE_CLOG(!GetDefault<UEnhancedInputDeveloperSettings>()->bEnableInputModeFiltering,
+		LogEnhancedInput, Warning, TEXT("[%hs] bEnableInputModeFiltering is false in the Enhanced Input developer settings. Nothing will happen."),
+		__func__);
+	
+	UEnhancedPlayerInput* Input = GetPlayerInput();
+	if (!Input)
+	{
+		UE_LOG(LogEnhancedInput, Error, TEXT("[%hs] Null player input, unable to set the input mode to '%s'"), __func__, *NewMode.ToString());
+		return;
+	}
+	
+	Input->SetCurrentInputMode(NewMode);
+
+	RequestRebuildControlMappings(Options);
+}
+
+void IEnhancedInputSubsystemInterface::AppendTagsToInputMode(const FGameplayTagContainer& TagsToAdd, const FModifyContextOptions& Options)
+{
+	UE_CLOG(!GetDefault<UEnhancedInputDeveloperSettings>()->bEnableInputModeFiltering,
+		LogEnhancedInput, Warning, TEXT("[%hs] bEnableInputModeFiltering is false in the Enhanced Input developer settings. Nothing will happen."),
+		__func__);
+	
+	UEnhancedPlayerInput* Input = GetPlayerInput();
+	if (!Input)
+	{
+		UE_LOG(LogEnhancedInput, Error, TEXT("[%hs] Null player input, unable to append tags '%s' to the input mode"), __func__, *TagsToAdd.ToString());
+		return;
+	}
+	
+	Input->GetCurrentInputMode().AppendTags(TagsToAdd);
+	
+	RequestRebuildControlMappings(Options);
+}
+
+void IEnhancedInputSubsystemInterface::AddTagToInputMode(const FGameplayTag& TagToAdd, const FModifyContextOptions& Options)
+{
+	AppendTagsToInputMode(FGameplayTagContainer { TagToAdd }, Options);
+}
+
+void IEnhancedInputSubsystemInterface::RemoveTagsFromInputMode(const FGameplayTagContainer& TagsToRemove, const FModifyContextOptions& Options)
+{
+	UE_CLOG(!GetDefault<UEnhancedInputDeveloperSettings>()->bEnableInputModeFiltering,
+		LogEnhancedInput, Warning, TEXT("[%hs] bEnableInputModeFiltering is false in the Enhanced Input developer settings. Nothing will happen."),
+		__func__);
+	
+	UEnhancedPlayerInput* Input = GetPlayerInput();
+	if (!Input)
+	{
+		UE_LOG(LogEnhancedInput, Error, TEXT("[%hs] Null player input, unable to remove tags '%s' from the input mode"), __func__, *TagsToRemove.ToString());
+		return;
+	}
+
+	Input->GetCurrentInputMode().RemoveTags(TagsToRemove);
+	
+	RequestRebuildControlMappings(Options);
+}
+
+void IEnhancedInputSubsystemInterface::RemoveTagFromInputMode(const FGameplayTag& TagToRemove, const FModifyContextOptions& Options)
+{
+	RemoveTagsFromInputMode(FGameplayTagContainer { TagToRemove }, Options);
 }
 
 void IEnhancedInputSubsystemInterface::RequestRebuildControlMappings(const FModifyContextOptions& Options, EInputMappingRebuildType MappingRebuildType)
@@ -295,12 +421,12 @@ EMappingQueryResult IEnhancedInputSubsystemInterface::QueryMapKeyInActiveContext
 	}
 
 	// TODO: Inefficient, but somewhat forgivable as the mapping context count is likely to be single figure.
-	TMap<TObjectPtr<const UInputMappingContext>, int32> OrderedInputContexts = PlayerInput->AppliedInputContexts;
-	OrderedInputContexts.ValueSort([](const int32& A, const int32& B) { return A > B; });
+	TMap<TObjectPtr<const UInputMappingContext>, FAppliedInputContextData> OrderedInputContexts = PlayerInput->AppliedInputContextData;
+	OrderedInputContexts.ValueSort([](const FAppliedInputContextData& A, const FAppliedInputContextData& B) { return A.Priority > B.Priority; });
 
 	TArray<UInputMappingContext*> Applied;
 	Applied.Reserve(OrderedInputContexts.Num());
-	for (const TPair<TObjectPtr<const UInputMappingContext>, int32>& ContextPair : OrderedInputContexts)
+	for (const TPair<TObjectPtr<const UInputMappingContext>, FAppliedInputContextData>& ContextPair : OrderedInputContexts)
 	{
 		Applied.Add(const_cast<UInputMappingContext*>(ToRawPtr(ContextPair.Key)));
 	}
@@ -545,9 +671,9 @@ bool IEnhancedInputSubsystemInterface::HasMappingContext(const UInputMappingCont
 	
 	if (const UEnhancedPlayerInput* const Input = GetPlayerInput())
 	{
-		if (const int32* const FoundPriority = Input->AppliedInputContexts.Find(MappingContext))
+		if (const FAppliedInputContextData* const FoundInputContextData = Input->AppliedInputContextData.Find(MappingContext))
 		{
-			OutFoundPriority = *FoundPriority;
+			OutFoundPriority = FoundInputContextData->Priority;
 			bResult = true;
 		}
 	}
@@ -592,6 +718,21 @@ TArray<FEnhancedActionKeyMapping> IEnhancedInputSubsystemInterface::GetAllPlayer
     }
 	
 	return PlayerMappableMappings;
+}
+
+void IEnhancedInputSubsystemInterface::ValidateTrackedMappingContextsAreUnregistered() const
+{
+	if (UEnhancedPlayerInput* PlayerInput = GetPlayerInput())
+	{
+		for (const TPair<TObjectPtr<const UInputMappingContext>, FAppliedInputContextData>& Pair : PlayerInput->GetAppliedInputContextData())
+		{
+			if (IsValid(Pair.Key) && Pair.Key->GetRegistrationTrackingMode() != EMappingContextRegistrationTrackingMode::Untracked)
+			{
+				UE_LOG(LogEnhancedInput, Warning, TEXT("Input Mapping Context [%s] has tracking mode [%s] but is still applied and might be leaking, unregister it before deinitialization."),
+					*Pair.Key->GetName(), *UEnum::GetValueAsString(Pair.Key->GetRegistrationTrackingMode()));
+			}
+		}
+	}
 }
 
 // TODO: This should be a delegate (along with InjectChordBlockers), moving chording out of the underlying subsystem and enabling implementation of custom mapping handlers.
@@ -724,7 +865,10 @@ void IEnhancedInputSubsystemInterface::RebuildControlMappings()
 		// TODO: Prefer to reset MappingRebuildPending here?
 		return;
 	}
-
+	
+	const FGameplayTagContainer& CurrentInputMode = PlayerInput->GetCurrentInputMode();
+	const bool bInputModeFilteringEnabled = GetDefault<UEnhancedInputDeveloperSettings>()->bEnableInputModeFiltering;
+	
 	// Clear existing mappings, but retain the mapping array for later processing
 	TArray<FEnhancedActionKeyMapping> OldMappings(MoveTemp(PlayerInput->EnhancedActionMappings));
 	PlayerInput->ClearAllMappings();
@@ -732,7 +876,7 @@ void IEnhancedInputSubsystemInterface::RebuildControlMappings()
 	AppliedContextRedirects.Reset();
 
 	// Order contexts by priority
-	TMap<TObjectPtr<const UInputMappingContext>, int32> OrderedInputContexts = PlayerInput->AppliedInputContexts;
+	TMap<TObjectPtr<const UInputMappingContext>, FAppliedInputContextData> OrderedInputContexts = PlayerInput->AppliedInputContextData;
 	
 	// Replace any mapping contexts that may have a redirect on this platform
 	if (UEnhancedInputPlatformSettings* PlatformSettings = UEnhancedInputPlatformSettings::Get())
@@ -743,15 +887,15 @@ void IEnhancedInputSubsystemInterface::RebuildControlMappings()
 		{
 			if (!Pair.Key || !Pair.Value)
 			{
-				UE_LOG(LogEnhancedInput, Error, TEXT("An invalid Mappping Context Redirect specified in '%s'"), PlatformSettings->GetConfigOverridePlatform());
+				UE_LOG(LogEnhancedInput, Error, TEXT("An invalid Mapping Context Redirect specified in '%s'"), PlatformSettings->GetConfigOverridePlatform());
 				continue;
 			}
 			
 			// Replace the existing IMC with the one that it should be redirected to on the PlayerInput 
-			if (const int32* ExistingIMCPriority = OrderedInputContexts.Find(Pair.Key))
+			if (const FAppliedInputContextData* ExistingIMCData = OrderedInputContexts.Find(Pair.Key))
 			{
 				OrderedInputContexts.Remove(Pair.Key);
-				OrderedInputContexts.Add(Pair.Value, *ExistingIMCPriority);
+				OrderedInputContexts.Add(Pair.Value, *ExistingIMCData);
 				AppliedContextRedirects.Add(Pair);
 
 				// Optional logging that may be helpful for debugging purposes
@@ -769,7 +913,7 @@ void IEnhancedInputSubsystemInterface::RebuildControlMappings()
 	}
 	
 	// Order contexts by priority
-	OrderedInputContexts.ValueSort([](const int32& A, const int32& B) { return A > B; });
+	OrderedInputContexts.ValueSort([](const FAppliedInputContextData& A, const FAppliedInputContextData& B) { return A.Priority > B.Priority; });
 
 	TSet<FKey> AppliedKeys;
 
@@ -779,18 +923,31 @@ void IEnhancedInputSubsystemInterface::RebuildControlMappings()
 	PlayerInput->DependentChordActions.Reset();
 
 	UEnhancedInputUserSettings* CurrentUserSettings = GetUserSettings();
-	UEnhancedPlayerMappableKeyProfile* PlayerKeyProfile = CurrentUserSettings ? CurrentUserSettings->GetCurrentKeyProfile() : nullptr;
+	UEnhancedPlayerMappableKeyProfile* PlayerKeyProfile = CurrentUserSettings ? CurrentUserSettings->GetActiveKeyProfile() : nullptr;
 
 	// An array of keys that are mapped to a given Action.
 	// This is populated by any player mapped keys if they exist, or the default mapping from
 	// an input mapping context.
 	TArray<FKey> MappedKeysToActionName;
 	
-	for (const TPair<TObjectPtr<const UInputMappingContext>, int32>& ContextPair : OrderedInputContexts)
+	for (const TPair<TObjectPtr<const UInputMappingContext>, FAppliedInputContextData>& ContextPair : OrderedInputContexts)
 	{
 		// Don't apply context specific keys immediately, allowing multiple mappings to the same key within the same context if required.
 		TArray<FKey> ContextAppliedKeys;
 		const UInputMappingContext* MappingContext = ContextPair.Key;
+		
+		// Check if this mapping context can be applied in our current input mode on the player
+		// If it can't, then we will not process its mappings..
+		if (bInputModeFilteringEnabled &&
+			MappingContext->ShouldFilterMappingByInputMode() &&
+			!MappingContext->GetInputModeQuery().Matches(CurrentInputMode))
+		{
+			UE_LOG(LogEnhancedInput, Log, TEXT("[%hs] Not applying mappings from IMC '%s' because it does not meet the requirements of the current input mode '%s'"),
+				__func__, *GetNameSafe(MappingContext), *CurrentInputMode.ToString());
+				
+			continue;
+		}
+		
 		TArray<FEnhancedActionKeyMapping> OrderedMappings = ReorderMappings(MappingContext->GetMappings(), PlayerInput->DependentChordActions);
 
 		for (FEnhancedActionKeyMapping& Mapping : OrderedMappings)
@@ -801,7 +958,7 @@ void IEnhancedInputSubsystemInterface::RebuildControlMappings()
 			const UPlayerMappableKeySettings* KeySettings = Mapping.GetPlayerMappableKeySettings();
 
 			// If this mapping has specified a specific key profile, and the current profile isn't it, then don't add this key mapping
-			if (KeySettings && PlayerKeyProfile && !KeySettings->SupportedKeyProfiles.IsEmpty() && !KeySettings->SupportedKeyProfiles.HasTag(PlayerKeyProfile->GetProfileIdentifer()))
+			if (KeySettings && PlayerKeyProfile && !KeySettings->SupportedKeyProfileIds.IsEmpty() && !KeySettings->SupportedKeyProfileIds.Contains(PlayerKeyProfile->GetProfileIdString()))
 			{
 				continue;			
 			}
@@ -968,18 +1125,35 @@ void IEnhancedInputSubsystemInterface::RebuildControlMappings()
 }
 
 template<typename T>
-void InjectKey(T* InjectVia, FKey Key, const FInputActionValue& Value, float DeltaTime)
+void InjectKey(T* InjectVia, FKey Key, const FInputActionValue& Value, float DeltaTime, const FPlatformUserId OwningUser, const EInputEvent Event = IE_Pressed)
 {
-	// TODO: Overwrite PlayerInput->KeyStateMap directly to block device inputs whilst these are active?
-	// TODO: Multi axis FKey support
-	if (Key.IsAnalog())
+	const FInputDeviceId DeviceToSimulate = IPlatformInputDeviceMapper::Get().GetPrimaryInputDeviceForUser(OwningUser);
+	
+	auto SimulateKeyPress = [InjectVia, DeltaTime, DeviceToSimulate, Event](const FKey& KeyToSim, const float Value)
 	{
-		InjectVia->InputKey(FInputKeyParams(Key, Value.Get<FVector>(), DeltaTime, 1, Key.IsGamepadKey()));
+		FInputKeyEventArgs Args = FInputKeyEventArgs::CreateSimulated(
+			KeyToSim,
+			Event,
+			Value,
+			KeyToSim.IsAnalog() ? 1 : 0,
+			DeviceToSimulate);
+
+		Args.DeltaTime = DeltaTime;
+		
+		InjectVia->InputKey(Args);
+	};
+
+	if (const EKeys::FPairedKeyDetails* PairDetails = EKeys::GetPairedKeyDetails(Key))
+	{
+		// For paired axis keys, send a key press for each 
+		const FVector ValueVector = Value.Get<FVector>();
+		SimulateKeyPress(PairDetails->XKeyDetails->GetKey(), static_cast<float>(ValueVector.X));
+		SimulateKeyPress(PairDetails->YKeyDetails->GetKey(), static_cast<float>(ValueVector.Y));
 	}
 	else
 	{
 		// TODO: IE_Repeat support. Ideally ticking at whatever rate the application platform is sending repeat key messages.
-		InjectVia->InputKey(FInputKeyParams(Key, IE_Pressed, static_cast<double>(Value.Get<float>()), Key.IsGamepadKey()));
+		SimulateKeyPress(Key, Value.Get<float>());
 	}
 }
 
@@ -1018,11 +1192,11 @@ void IEnhancedInputSubsystemInterface::TickForcedInput(float DeltaTime)
 		// Prefer sending the key pressed event via a player controller if one is available.
 		if (APlayerController* Controller = Cast<APlayerController>(PlayerInput->GetOuter()))
 		{
-			InjectKey(Controller, ForcedKeyPair.Key, ForcedKeyPair.Value.InputValue, DeltaTime);
+			InjectKey(Controller, ForcedKeyPair.Key, ForcedKeyPair.Value.InputValue, DeltaTime, Controller->GetPlatformUserId());
 		}
 		else
 		{
-			InjectKey(PlayerInput, ForcedKeyPair.Key, ForcedKeyPair.Value.InputValue, DeltaTime);
+			InjectKey(PlayerInput, ForcedKeyPair.Key, ForcedKeyPair.Value.InputValue, DeltaTime, PLATFORMUSERID_NONE);
 		}
 
 		// Keep track of the fact that we have injected this input value so we can check
@@ -1074,8 +1248,9 @@ void IEnhancedInputSubsystemInterface::RemoveForcedInput(FKey Key)
 	// Otherwise, we need to inject a release event tos player input
 	if (UEnhancedPlayerInput* PlayerInput = GetPlayerInput())
 	{
-		FInputKeyParams Params;
-		Params.Key = Key;
+		// Set the input device id to the platform user's default input device
+		const FPlatformUserId UserId = PlayerInput->GetOwningLocalPlayer()->GetPlatformUserId();
+		const float DeltaTime = PlayerInput->GetWorld()->GetDeltaSeconds();
 
 		// We want to inject the opposite of whatever we were previously injecting for this key
 		// in order to get it back to providing a fake value of zero. For example, if we were injecting (.5,.5)
@@ -1083,22 +1258,16 @@ void IEnhancedInputSubsystemInterface::RemoveForcedInput(FKey Key)
 		// for analog keys.
 		//
 		// Any digital key we always want a value of zero to ensure it is treated as a release event.
-		Params.Delta = Key.IsAnalog() ? -InjectedKeyData->LastInjectedValue.Get<FVector>() : FVector::ZeroVector;
-		Params.Event = EInputEvent::IE_Released;
-		Params.NumSamples = Key.IsAnalog() ? 1 : 0;
-
-		// Set the input device id to the platform user's default input device
-		const FPlatformUserId UserId = PlayerInput->GetOwningLocalPlayer()->GetPlatformUserId();
-		Params.InputDevice = IPlatformInputDeviceMapper::Get().GetPrimaryInputDeviceForUser(UserId);
+		const FInputActionValue ValueToInject = Key.IsAnalog() ? -InjectedKeyData->LastInjectedValue.Get<FVector>() : FVector::ZeroVector;
 	
 		// Prefer sending the key released event via a player controller if one is available.
 		if (APlayerController* Controller = Cast<APlayerController>(PlayerInput->GetOuter()))
 		{
-			Controller->InputKey(Params);
+			InjectKey(Controller, Key, ValueToInject, DeltaTime, UserId, IE_Released);
 		}
 		else
 		{
-			PlayerInput->InputKey(Params);
+			InjectKey(PlayerInput, Key, ValueToInject, DeltaTime, UserId, IE_Released);
 		}
 	
 		// Flush the player's pressed keys to ensure that the removed event is read

@@ -3,10 +3,12 @@
 #include "LiveLinkHubSettingsCustomization.h"
 
 #include "Config/LiveLinkHubTemplateTokens.h"
-#include "DetailCategoryBuilder.h"
 #include "DetailLayoutBuilder.h"
 #include "DetailWidgetRow.h"
+#include "Engine/Engine.h"
 #include "LiveLinkHubSettings.h"
+#include "NamingTokensEngineSubsystem.h"
+#include "Widgets/Input/SEditableText.h"
 #include "Widgets/Text/STextBlock.h"
 
 #define LOCTEXT_NAMESPACE "LiveLinkHubSettingsCustomization"
@@ -27,25 +29,6 @@ void FLiveLinkHubSettingsCustomization::CustomizeDetails(IDetailLayoutBuilder& D
 	IDetailPropertyRow* AutomaticTokensRow = DetailBuilder.EditDefaultProperty(AutomaticTokensHandle);
 	check(AutomaticTokensRow);
 	
-	const FLiveLinkHubAutomaticTokens& AutomaticTokens = FLiveLinkHubAutomaticTokens::GetStaticTokens();
-	FString FormattedTokensString;
-	
-	for (TFieldIterator<FProperty> It(FLiveLinkHubAutomaticTokens::StaticStruct()); It; ++It)
-	{
-		FProperty* Property = *It;
-		if (const FStrProperty* StrProperty = CastField<FStrProperty>(Property))
-		{
-			const FString PropertyValue = StrProperty->GetPropertyValue_InContainer(&AutomaticTokens);
-			const FString Token = UE::LiveLinkHub::Tokens::Private::CreateToken(PropertyValue);
-
-			const FString Tooltip = Property->GetToolTipText().ToString();
-			if (!Tooltip.IsEmpty())
-			{
-				FormattedTokensString += FString::Printf(TEXT("%s - %s\n"), *Token, *Tooltip);
-			}
-		}
-	}
-
 	AutomaticTokensRow->CustomWidget()
 	.WholeRowContent()
 	[
@@ -61,11 +44,27 @@ void FLiveLinkHubSettingsCustomization::CustomizeDetails(IDetailLayoutBuilder& D
 		+ SVerticalBox::Slot()
 		.AutoHeight()
 		[
-			SNew(STextBlock)
-			.Text(FText::FromString(FormattedTokensString))
+			SNew(SEditableText)
+			.IsReadOnly(true)
+			.Text_Raw(this, &FLiveLinkHubSettingsCustomization::GetDisplayTokenText)
 			.Font(IDetailLayoutBuilder::GetDetailFont())
 		]
 	];
+}
+
+FText FLiveLinkHubSettingsCustomization::GetDisplayTokenText() const
+{
+	FString FormattedTokensString = TEXT("None");
+	if (GEngine)
+	{
+		FNamingTokenFilterArgs Args;
+		if (const TObjectPtr<ULiveLinkHubNamingTokens> Tokens = GetDefault<ULiveLinkHubSettings>()->GetNamingTokens())
+		{
+			Args.AdditionalNamespacesToInclude.Add(Tokens->GetNamespace());
+		}
+		FormattedTokensString = GEngine->GetEngineSubsystem<UNamingTokensEngineSubsystem>()->GetFormattedTokensStringForDisplay(MoveTemp(Args));
+	}
+	return FText::FromString(FormattedTokensString);
 }
 
 #undef LOCTEXT_NAMESPACE

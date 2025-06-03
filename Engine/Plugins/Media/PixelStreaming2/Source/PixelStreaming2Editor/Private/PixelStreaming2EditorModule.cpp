@@ -6,12 +6,13 @@
 #include "PixelStreaming2Toolbar.h"
 #include "AssetTypeActions_VideoProducer.h"
 #include "Engine/GameViewportClient.h"
-#include "CoreUtils.h"
+#include "UtilsCore.h"
 #include "Editor/EditorPerformanceSettings.h"
 #include "Framework/Application/SlateApplication.h"
-#include "IPixelStreaming2Module.h"
+#include "IPixelStreaming2RTCModule.h"
 #include "IPixelStreaming2Streamer.h"
 #include "VideoProducerBackBufferComposited.h"
+#include "VideoProducerPIEViewport.h"
 #include "VideoProducerViewport.h"
 #include "PixelStreaming2PluginSettings.h"
 #include "UnrealEngine.h"
@@ -29,10 +30,39 @@
 #include "Framework/Notifications/NotificationManager.h"
 #include "Widgets/Notifications/SNotificationList.h"
 #include "Logging.h"
+#include "IPixelStreaming2Module.h"
+#include "UtilsAsync.h"
 
 #define LOCTEXT_NAMESPACE "PixelStreaming2EditorModule"
 
 #define IMAGE_BRUSH_SVG(Style, RelativePath, ...) FSlateVectorImageBrush(Style.RootToContentDir(RelativePath, TEXT(".svg")), __VA_ARGS__)
+
+namespace
+{
+	void ResizeEditor(int Width, int Height)
+	{
+		TSharedPtr<SWindow> ParentWindow = IMainFrameModule::Get().GetParentWindow();
+		ParentWindow->Resize(FVector2D(Width, Height));
+		FSlateApplication::Get().OnSizeChanged(ParentWindow->GetNativeWindow().ToSharedRef(), Width, Height);
+		// Triggers the NullApplication to rebuild its DisplayMetrics with the new resolution and inform slate
+		// about the updated virtual desktop size
+		FSystemResolution::RequestResolutionChange(Width, Height, GSystemResolution.WindowMode);
+		IConsoleManager::Get().CallAllConsoleVariableSinks();
+	}
+	void ResizeViewport(int Width, int Height)
+	{
+		FLevelEditorModule& LevelEditorModule = FModuleManager::GetModuleChecked<FLevelEditorModule>("LevelEditor");
+		const TSharedPtr<SLevelViewport>  Viewport = LevelEditorModule.GetFirstActiveLevelViewport();
+		const FLevelEditorViewportClient* ViewportClient = Viewport ? &Viewport->GetLevelViewportClient() : nullptr;
+		const TSharedPtr<SEditorViewport> ViewportWidget = ViewportClient ? ViewportClient->GetEditorViewportWidget() : nullptr;
+		const TSharedPtr<FSceneViewport>  SceneViewport = ViewportClient ? ViewportWidget->GetSceneViewport() : nullptr;
+		if (SceneViewport)
+		{
+			SceneViewport->SetFixedViewportSize(Width, Height);
+		}
+	}
+
+}	// namespace
 
 namespace UE::EditorPixelStreaming2
 {
@@ -106,7 +136,7 @@ namespace UE::EditorPixelStreaming2
 			}),
 			ECVF_Default);
 
-		IPixelStreaming2Module& Module = IPixelStreaming2Module::Get();
+		IPixelStreaming2RTCModule& Module = IPixelStreaming2RTCModule::Get();
 		Module.OnReady().AddRaw(this, &FPixelStreaming2EditorModule::InitEditorStreaming);
 	}
 
@@ -120,7 +150,7 @@ namespace UE::EditorPixelStreaming2
 		StopStreaming();
 	}
 
-	void FPixelStreaming2EditorModule::InitEditorStreaming(IPixelStreaming2Module& Module)
+	void FPixelStreaming2EditorModule::InitEditorStreaming(IPixelStreaming2RTCModule& Module)
 	{
 		FString EditorStreamerID;
 		if (!FParse::Value(FCommandLine::Get(), TEXT("PixelStreamingID="), EditorStreamerID))
@@ -128,7 +158,7 @@ namespace UE::EditorPixelStreaming2
 			EditorStreamerID = "Editor";
 		}
 
-		EditorStreamer = Module.CreateStreamer(EditorStreamerID);
+		EditorStreamer = IPixelStreaming2Module::Get().CreateStreamer(EditorStreamerID);
 
 		// Bind to start/stop streaming so we disable/restore relevant editor settings
 		EditorStreamer->OnStreamingStarted().AddLambda([this](IPixelStreaming2Streamer* Streamer) {
@@ -145,21 +175,21 @@ namespace UE::EditorPixelStreaming2
 		 * Called before the engine exits. Separate from OnPreExit as OnEnginePreExit occurs before shutting down any core modules.
 		 */
 		FCoreDelegates::OnEnginePreExit.AddLambda([this]() {
-			RestoreCPUThrottlingSetting();
+			RestoreCPUThrottlingSetting(true);
 		});
 
 		// Give the editor streamer the default url if the user hasn't specified one when launching the editor
-		if (EditorStreamer->GetSignallingServerURL().IsEmpty())
+		if (EditorStreamer->GetConnectionURL().IsEmpty())
 		{
 			// No URL was passed on the command line, initialize defaults
 			StreamerPort = 8888;
 			SignallingDomain = TEXT("ws://127.0.0.1");
 
-			EditorStreamer->SetSignallingServerURL(FString::Printf(TEXT("%s:%d"), *SignallingDomain, StreamerPort));
+			EditorStreamer->SetConnectionURL(FString::Printf(TEXT("%s:%d"), *SignallingDomain, StreamerPort));
 		}
 		else
 		{
-			FString			  SpecifiedSignallingURL = EditorStreamer->GetSignallingServerURL();
+			FString			  SpecifiedSignallingURL = EditorStreamer->GetConnectionURL();
 			TOptional<uint16> ExtractedStreamerPort = FGenericPlatformHttp::GetUrlPort(SpecifiedSignallingURL);
 			StreamerPort = (int32)ExtractedStreamerPort.Get(8888);
 
@@ -185,6 +215,11 @@ namespace UE::EditorPixelStreaming2
 				StartStreaming(Source);
 			}
 		});
+
+#if WITH_EDITOR
+		FEditorDelegates::PostPIEStarted.AddRaw(this, &FPixelStreaming2EditorModule::OnBeginPIE);
+		FEditorDelegates::EndPIE.AddRaw(this, &FPixelStreaming2EditorModule::OnEndPIE);
+#endif
 	}
 
 	void FPixelStreaming2EditorModule::StartStreaming(EPixelStreaming2EditorStreamTypes InStreamType)
@@ -204,7 +239,7 @@ namespace UE::EditorPixelStreaming2
 		// Add custom handle for { type: "Command", Resolution.Width: "1920", Resolution.Height: "1080" } when doing Editor streaming
 		// because we cannot resize the game viewport, but instead want to resize the parent window.
 		InputHandler->SetCommandHandler("Resolution.Width",
-			[](FString, FString Descriptor, FString WidthString) {
+			[InStreamType](FString, FString Descriptor, FString WidthString) {
 				bool	bSuccess;
 				FString HeightString;
 				UE::PixelStreaming2::ExtractJsonFromDescriptor(Descriptor, TEXT("Resolution.Height"), HeightString, bSuccess);
@@ -215,13 +250,14 @@ namespace UE::EditorPixelStreaming2
 					return;
 				}
 
-				TSharedPtr<SWindow> ParentWindow = IMainFrameModule::Get().GetParentWindow();
-				ParentWindow->Resize(FVector2D(Width, Height));
-				FSlateApplication::Get().OnSizeChanged(ParentWindow->GetNativeWindow().ToSharedRef(), Width, Height);
-				// Triggers the NullApplication to rebuild its DisplayMetrics with the new resolution and inform slate
-				// about the updated virtual desktop size
-				FSystemResolution::RequestResolutionChange(Width, Height, GSystemResolution.WindowMode);
-				IConsoleManager::Get().CallAllConsoleVariableSinks();
+				if (InStreamType == EPixelStreaming2EditorStreamTypes::LevelEditorViewport)
+				{
+					ResizeViewport(Width, Height);
+				}
+				else
+				{
+					ResizeEditor(Width, Height);
+				}
 			});
 
 		switch (InStreamType)
@@ -264,9 +300,19 @@ namespace UE::EditorPixelStreaming2
 
 		if (!UPixelStreaming2PluginSettings::CVarEditorUseRemoteSignallingServer.GetValueOnAnyThread())
 		{
-			EditorStreamer->SetSignallingServerURL(FString::Printf(TEXT("%s:%d"), *SignallingDomain, StreamerPort));
+			EditorStreamer->SetConnectionURL(FString::Printf(TEXT("%s:%d"), *SignallingDomain, StreamerPort));
 			StartSignalling();
 		}
+
+		// If the level viewport has resized from the stream, this will reset it.
+		EditorStreamer->OnStreamingStopped().AddLambda([InStreamType](IPixelStreaming2Streamer*) {
+			if (InStreamType == EPixelStreaming2EditorStreamTypes::LevelEditorViewport)
+			{
+				DoOnGameThread([]() {
+					ResizeViewport(0, 0);
+				});
+			}
+		});
 
 		EditorStreamer->StartStreaming();
 	}
@@ -324,7 +370,9 @@ namespace UE::EditorPixelStreaming2
 		LaunchArgs.bPollUntilReady = false;
 		LaunchArgs.ReconnectionTimeoutSeconds = 30.0f;
 		LaunchArgs.ReconnectionIntervalSeconds = 2.0f;
-		LaunchArgs.ProcessArgs = FString::Printf(TEXT("--HttpPort=%d --StreamerPort=%d"), ViewerPort, StreamerPort);
+
+		FString CertificateArgs = FString::Printf(TEXT("--CertificatePath=%s --PrivateKeyPath=%s"), *SSLCertificatePath, *SSLPrivateKeyPath);
+		LaunchArgs.ProcessArgs = FString::Printf(TEXT("--HttpPort=%d --StreamerPort=%d --ServeHttps=%s %s"), ViewerPort, StreamerPort, bServeHttps ? TEXT("true") : TEXT("false"), bServeHttps ? *CertificateArgs : TEXT(""));
 
 		SignallingServer->Launch(LaunchArgs);
 	}
@@ -360,6 +408,20 @@ namespace UE::EditorPixelStreaming2
 	void FPixelStreaming2EditorModule::SetViewerPort(int32 InViewerPort)
 	{
 		ViewerPort = InViewerPort;
+	}
+
+	void FPixelStreaming2EditorModule::SetServeHttps(bool bInServeHttps)
+	{
+		bServeHttps = bInServeHttps;
+	}
+
+	void FPixelStreaming2EditorModule::SetSSLCertificatePath(const FString& Path)
+	{
+		SSLCertificatePath = Path;
+	}
+	void FPixelStreaming2EditorModule::SetSSLPrivateKeyPath(const FString& Path)
+	{
+		SSLPrivateKeyPath = Path;
 	}
 
 	bool FPixelStreaming2EditorModule::ParseResolution(const TCHAR* InResolution, uint32& OutX, uint32& OutY)
@@ -439,33 +501,101 @@ namespace UE::EditorPixelStreaming2
 		}
 	}
 
-	void FPixelStreaming2EditorModule::RestoreCPUThrottlingSetting()
+	void FPixelStreaming2EditorModule::RestoreCPUThrottlingSetting(bool bForce)
 	{
-		UEditorPerformanceSettings* Settings = GetMutableDefault<UEditorPerformanceSettings>();
-		Settings->bThrottleCPUWhenNotForeground = bOldCPUThrottlingSetting;
-		Settings->PostEditChange();
+		// Test the set count, it can be zero because the restore callback fires on destruct
+		// If bForce is set, this doesn't correspond to a particular call, but should only occur if a disable has occured
+		if (CpuThrottlingSetCount && (bForce || (--CpuThrottlingSetCount == 0)))
+		{
+			UEditorPerformanceSettings* Settings = GetMutableDefault<UEditorPerformanceSettings>();
+			Settings->bThrottleCPUWhenNotForeground = bOldCPUThrottlingSetting;
+			Settings->PostEditChange();
+		}
 	}
 
 	void FPixelStreaming2EditorModule::DisableCPUThrottlingSetting()
 	{
-		// Update editor settings so that editor won't slow down if not in focus
-		UEditorPerformanceSettings* Settings = GetMutableDefault<UEditorPerformanceSettings>();
-
-		// Store whatever value the user had in here so we can restore it when we are done streaming.
-		bOldCPUThrottlingSetting = Settings->bThrottleCPUWhenNotForeground;
-
-		if (Settings->bThrottleCPUWhenNotForeground)
+		if (++CpuThrottlingSetCount == 1)
 		{
-			Settings->bThrottleCPUWhenNotForeground = false;
-			Settings->PostEditChange();
+			// Update editor settings so that editor won't slow down if not in focus
+			UEditorPerformanceSettings* Settings = GetMutableDefault<UEditorPerformanceSettings>();
 
-			// Let the user know we are forcing this editor setting (so they know why their setting is not working potentially)
-			// We can also use the new keyword here because the notification manager will call delete once the notification has been displayed
-			FNotificationInfo* Info = new FNotificationInfo(LOCTEXT("PixelStreaming2EditorModule_CPUThrottlingNotification", "Pixel Streaming: Disabling setting \"Use less CPU in background\" for streaming performance."));
-			Info->ExpireDuration = 5.0f;
-			FSlateNotificationManager::Get().QueueNotification(Info);
+			// Store whatever value the user had in here so we can restore it when we are done streaming.
+			bOldCPUThrottlingSetting = Settings->bThrottleCPUWhenNotForeground;
+
+			if (Settings->bThrottleCPUWhenNotForeground)
+			{
+				Settings->bThrottleCPUWhenNotForeground = false;
+				Settings->PostEditChange();
+
+				// Let the user know we are forcing this editor setting (so they know why their setting is not working potentially)
+				// We can also use the new keyword here because the notification manager will call delete once the notification has been displayed
+				FNotificationInfo* Info = new FNotificationInfo(LOCTEXT("PixelStreaming2EditorModule_CPUThrottlingNotification", "Pixel Streaming: Disabling setting \"Use less CPU in background\" for streaming performance."));
+				Info->ExpireDuration = 5.0f;
+				FSlateNotificationManager::Get().QueueNotification(Info);
+			}
 		}
 	}
+
+#if WITH_EDITOR
+	void FPixelStreaming2EditorModule::OnBeginPIE(bool bIsSimulating)
+	{
+		IPixelStreaming2Module& Module = IPixelStreaming2Module::Get();
+		PIEStreamer = Module.CreateStreamer(Module.GetDefaultStreamerID());
+		// Give the PIE streamer the default url if the user hasn't specified one when launching the editor
+		if (PIEStreamer->GetConnectionURL().IsEmpty())
+		{
+			// No URL was passed on the command line, initialize defaults
+			PIEStreamer->SetConnectionURL(FString::Printf(TEXT("%s:%d"), *SignallingDomain, StreamerPort));
+		}
+
+		// Bind to start/stop streaming so we disable/restore relevant editor settings
+		PIEStreamer->OnStreamingStarted().AddLambda([this](IPixelStreaming2Streamer* Streamer) {
+			DisableCPUThrottlingSetting();
+		});
+		PIEStreamer->OnStreamingStopped().AddLambda([this](IPixelStreaming2Streamer* Streamer) {
+			if (!IsEngineExitRequested())
+			{
+				RestoreCPUThrottlingSetting();
+			}
+		});
+
+		PIEStreamer->SetVideoProducer(FVideoProducerPIEViewport::Create());
+
+		TSharedPtr<IPixelStreaming2InputHandler> InputHandler = PIEStreamer->GetInputHandler().Pin();
+		if (!InputHandler.IsValid())
+		{
+			return;
+		}
+
+		FWorldContext* PIEWorldContext = GEditor->GetPIEWorldContext();
+		if (!PIEWorldContext)
+		{
+			UE_LOGFMT(LogPixelStreaming2Editor, Warning, "Failed to get editor PIE world context. PIE streamer will not stream!");
+			return;
+		}
+
+		UWorld* World = PIEWorldContext->World();
+		if (!World)
+		{
+			UE_LOGFMT(LogPixelStreaming2Editor, Warning, "Failed to get editor PIE world. PIE streamer will not stream!");
+			return;
+		}
+
+		UGameViewportClient* Viewport = World->GetGameViewport();
+		InputHandler->SetTargetViewport(Viewport->GetGameViewportWidget());
+		InputHandler->SetTargetWindow(Viewport->GetWindow());
+		InputHandler->SetInputType(EPixelStreaming2InputType::RouteToWindow);
+		PIEStreamer->StartStreaming();
+	}
+
+	void FPixelStreaming2EditorModule::OnEndPIE(bool bIsSimulating)
+	{
+		PIEStreamer->StopStreaming();
+
+		IPixelStreaming2Module::Get().DeleteStreamer(PIEStreamer);
+	}
+#endif
 } // namespace UE::EditorPixelStreaming2
 
 #undef IMAGE_BRUSH_SVG

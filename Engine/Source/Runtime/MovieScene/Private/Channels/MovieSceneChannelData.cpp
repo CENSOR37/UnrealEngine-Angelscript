@@ -9,6 +9,7 @@ namespace UE
 {
 namespace MovieScene
 {
+
 	void EvaluateTime(TArrayView<const FFrameNumber> InTimes, FFrameTime InTime, int32& OutIndex1, int32& OutIndex2)
 	{
 		const int32 Index2 = Algo::UpperBound(InTimes, InTime.FrameNumber);

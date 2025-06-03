@@ -17,17 +17,15 @@ class FIKRetargetHierarchyElement : public TSharedFromThis<FIKRetargetHierarchyE
 {
 public:
 	
-	FIKRetargetHierarchyElement(
-		const FName& InName,
-		const FName& InChainName,
-		const TSharedRef<FIKRetargetEditorController>& InEditorController);
+	FIKRetargetHierarchyElement(const FName& InName, const TSharedRef<FIKRetargetEditorController>& InEditorController);
 
 	FText Key;
 	TSharedPtr<FIKRetargetHierarchyElement> Parent;
 	TArray<TSharedPtr<FIKRetargetHierarchyElement>> Children;
 	FName Name;
-	FName ChainName;
 	bool bIsHidden = false;
+
+	FName GetChainName() const;
 
 private:
 	
@@ -84,7 +82,7 @@ public:
 
 	void ShowItemAfterSelection(FName ItemKey);
 
-	void RefreshPoseList() const { EditPoseView.Get()->Refresh(); };
+	void RefreshPoseList() const { EditPoseView.Get()->RefreshPoseNames(); };
 
 private:
 	

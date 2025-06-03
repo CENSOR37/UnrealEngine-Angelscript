@@ -27,6 +27,7 @@
 #include "XmlParser.h"
 #include "Containers/Map.h"
 #include "CrashReportAnalyticsSessionSummary.h"
+#include "Stats/StatsSystem.h"
 
 #if !CRASH_REPORT_UNATTENDED_ONLY
 	#include "SCrashReportClient.h"
@@ -55,6 +56,12 @@ const FVector2D InitialWindowDimensions(740, 560);
 
 /** Simple dialog window size */
 const FVector2D InitialSimpleWindowDimensions(740, 300);
+
+/** Default main window size with screenshot present */
+const FVector2D InitialWindowDimensionsWithScreenshot(740, 1000);
+
+/** Simple dialog window size with screenshot present */
+const FVector2D InitialSimpleWindowDimensionsWithScreenshot(920, 700);
 
 /** Average tick rate the app aims for */
 const float IdealTickRate = 30.f;
@@ -294,7 +301,7 @@ SubmitCrashReportResult RunWithUI(FPlatformErrorReport ErrorReport, bool bImplic
 	// Try to initialize the renderer. It's possible that we launched when the driver crashed so try a few times before giving up.
 	bool bRendererInitialized = false;
 	bool bRendererFailedToInitializeAtLeastOnce = false;
-	do 
+	do
 	{
 		SlateRendererInitRetryCount--;
 		bRendererInitialized = FSlateApplication::Get().InitializeRenderer(SlateRenderer, true);
@@ -328,8 +335,20 @@ SubmitCrashReportResult RunWithUI(FPlatformErrorReport ErrorReport, bool bImplic
 	// set the normal IsEngineExitRequested() when outer frame is closed
 	FSlateApplication::Get().SetExitRequestedHandler(FSimpleDelegate::CreateStatic(&OnRequestExit));
 
-	// Prepare the custom Slate styles
-	FCrashReportClientStyle::Initialize();
+	// Prepare the custom Slate styles.
+	// If there's an optional screenshot attachment, ensure Slate loads it so that we can show it as part of the dialog.
+	FCrashReportClientStyleOptions StyleOptions = {};
+	FString CrashScreenshotPath = FPaths::Combine(ErrorReport.GetReportDirectory(), FGenericCrashContext::CrashReportOptionalAttachmentsDirName, TEXT("CrashCapture.jpg"));
+	bool bHasScreenshot = FPaths::FileExists(CrashScreenshotPath);
+	FVector2D CrashScreenshotSize{ 0, 0 };
+	if (bHasScreenshot && FPrimaryCrashProperties::Get()->IsValid())
+	{
+		StyleOptions.OptionalCrashScreenshot.Filepath = CrashScreenshotPath;
+		StyleOptions.OptionalCrashScreenshot.ImageSize = FVector2D(FPrimaryCrashProperties::Get()->CrashScreenshotWidth, FPrimaryCrashProperties::Get()->CrashScreenshotHeight);
+
+		bHasScreenshot = !StyleOptions.OptionalCrashScreenshot.ImageSize.IsZero();
+	}
+	FCrashReportClientStyle::Initialize(StyleOptions);
 
 	// Create the main implementation object
 	TSharedRef<FCrashReportClient> CrashReportClient = MakeShared<FCrashReportClient>(ErrorReport, bImplicitSend);
@@ -361,11 +380,21 @@ SubmitCrashReportResult RunWithUI(FPlatformErrorReport ErrorReport, bool bImplic
 		FText::Format(NSLOCTEXT("CrashReportClient", "CrashReportClientAppName", "Unreal Engine {0} Crash Reporter"), MajorEngineVersion) :
 		CrashedAppText;
 
+	FVector2D WindowDimensions;
+	if (bImplicitSend)
+	{
+		WindowDimensions = bHasScreenshot ? InitialSimpleWindowDimensionsWithScreenshot : InitialSimpleWindowDimensions;
+	}
+	else
+	{
+		WindowDimensions = bHasScreenshot ? InitialWindowDimensionsWithScreenshot : InitialWindowDimensions;
+	}
+
 	TSharedRef<SWindow> Window = FSlateApplication::Get().AddWindow(
 		SNew(SWindow)
 		.Title(WindowTitle)
 		.HasCloseButton(FCrashReportCoreConfig::Get().IsAllowedToCloseWithoutSending())
-		.ClientSize(bImplicitSend ? InitialSimpleWindowDimensions : InitialWindowDimensions)
+		.ClientSize(WindowDimensions)
 		[
 			ClientControl
 		]);
@@ -514,6 +543,7 @@ FPlatformErrorReport CollectErrorReport(FRecoveryService* RecoveryService, uint3
 		SharedCrashContext.EnabledPluginsNum > 0 ? &SharedCrashContext.DynamicData[SharedCrashContext.EnabledPluginsOffset] : nullptr,
 		SharedCrashContext.EngineDataNum > 0 ? &SharedCrashContext.DynamicData[SharedCrashContext.EngineDataOffset] : nullptr,
 		SharedCrashContext.GameDataNum > 0 ? &SharedCrashContext.DynamicData[SharedCrashContext.GameDataOffset] : nullptr,
+		SharedCrashContext.FilePathsNum > 0 ? &SharedCrashContext.DynamicData[SharedCrashContext.FilePathsOffset] : nullptr,
 		&SharedCrashContext.GPUBreadcrumbs
 	);
 	// Next create a crash context for the crashed process.
@@ -968,6 +998,92 @@ static bool LoadTempCrashContextFromFile(FSharedCrashContext& CrashContext, uint
 	FindAndParseValue(ContextProperties, TEXT("SendUsageData"), UserSettings.bSendUsageData);
 	FindAndCopyValue(ContextProperties, TEXT("LogFilePath"), UserSettings.LogFilePath);
 
+	// Dynamic data
+
+	// When encoding the plugins list and engine and game data key/value pairs into the dynamic data segment
+	// we use 1 and 2 to denote delimiter and equals respectively. This is necessary since the values could 
+	// contain any characters normally used for delimiting.
+	const TCHAR* CR_PAIR_DELIM = TEXT("\x01");
+	const TCHAR* CR_PAIR_EQ = TEXT("\x02");
+
+	FStringBuilderBase DynamicDataBuilder;
+	DynamicDataBuilder.Reserve(CR_MAX_DYNAMIC_BUFFER_CHARS);
+
+	// Enabled Plugins
+	CrashContext.EnabledPluginsOffset = (uint32)DynamicDataBuilder.Len();
+	if (const FXmlNode* EnabledPluginsNode = File.GetRootNode()->FindChildNode(TEXT("EnabledPlugins")))
+	{
+		const TArray<FXmlNode*>& EnabledPlugins = EnabledPluginsNode->GetChildrenNodes();
+		CrashContext.EnabledPluginsNum = EnabledPlugins.Num();
+		for (const FXmlNode* Node : EnabledPlugins)
+		{
+			DynamicDataBuilder.Append(Node->GetContent());
+			DynamicDataBuilder.Append(CR_PAIR_DELIM);
+		}
+	}
+	else
+	{
+		CrashContext.EnabledPluginsNum = 0;
+	}
+	
+	// Engine Data
+	CrashContext.EngineDataOffset = (uint32)DynamicDataBuilder.Len();
+	if (const FXmlNode* EngineDataNode = File.GetRootNode()->FindChildNode(TEXT("EngineData")))
+	{
+		const TArray<FXmlNode*>& EngineDataEntries = EngineDataNode->GetChildrenNodes();
+		CrashContext.EngineDataNum = EngineDataEntries.Num();
+		for (const FXmlNode* Node : EngineDataEntries)
+		{
+			DynamicDataBuilder.Append(Node->GetTag());
+			DynamicDataBuilder.Append(CR_PAIR_EQ);
+			DynamicDataBuilder.Append(Node->GetContent());
+			DynamicDataBuilder.Append(CR_PAIR_DELIM);
+		}
+	}
+	else
+	{
+		CrashContext.EngineDataNum = 0;
+	}
+	
+	// Game Data
+	CrashContext.GameDataOffset = (uint32)DynamicDataBuilder.Len();
+	if (const FXmlNode* GameDataNode = File.GetRootNode()->FindChildNode(TEXT("GameData")))
+	{
+		const TArray<FXmlNode*>& GameDataEntries = GameDataNode->GetChildrenNodes();
+		CrashContext.GameDataNum = GameDataEntries.Num();
+		for (const FXmlNode* Node : GameDataEntries)
+		{
+			DynamicDataBuilder.Append(Node->GetTag());
+			DynamicDataBuilder.Append(CR_PAIR_EQ);
+			DynamicDataBuilder.Append(Node->GetContent());
+			DynamicDataBuilder.Append(CR_PAIR_DELIM);
+		}
+	}
+	else
+	{
+		CrashContext.GameDataNum = 0;
+	}
+	
+	// File Paths
+	CrashContext.FilePathsOffset = (uint32)DynamicDataBuilder.Len();
+	if (const FXmlNode* FilePathsNode = File.GetRootNode()->FindChildNode(TEXT("FilePaths")))
+	{
+		const TArray<FXmlNode*>& FilePaths = FilePathsNode->GetChildrenNodes();
+		CrashContext.FilePathsNum = FilePaths.Num();
+		for (const FXmlNode* Node : FilePaths)
+		{
+			DynamicDataBuilder.Append(Node->GetContent());
+			DynamicDataBuilder.Append(CR_PAIR_DELIM);
+		}
+	}
+	else
+	{
+		CrashContext.FilePathsNum = 0;
+	}
+
+	FCString::Strncpy(CrashContext.DynamicData, DynamicDataBuilder.ToString(), CR_MAX_DYNAMIC_BUFFER_CHARS - 1);
+	CrashContext.DynamicData[CR_MAX_DYNAMIC_BUFFER_CHARS - 1] = 0;
+
 	return true;
 }
 
@@ -1061,9 +1177,7 @@ static void HandleAbnormalShutdown(FSharedCrashContext& CrashContext, uint64 Pro
 
 void RunCrashReportClient(const TCHAR* CommandLine)
 {
-#if !PLATFORM_MAC
 	FTaskTagScope ThreadScope(ETaskTag::EGameThread); // Main thread is the game thread.
-#endif
 
 #if !(UE_BUILD_SHIPPING)
 
@@ -1238,7 +1352,7 @@ void RunCrashReportClient(const TCHAR* CommandLine)
 			FTSTicker::GetCoreTicker().Tick(DeltaTime);
 
 			GFrameCounter++;
-			FStats::AdvanceFrame(false);
+			UE::Stats::FStats::AdvanceFrame(false);
 
 			// Run garbage collection for the UObjects for the rest of the frame or at least to 2 ms, but never more than 1 second.
 			const float PurgeSeconds = IdealFrameTime - static_cast<float>(FPlatformTime::Seconds() - CurrLoopStartTime);

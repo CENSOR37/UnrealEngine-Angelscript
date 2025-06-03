@@ -4,25 +4,27 @@
 
 #include "MassLODTypes.h"
 #include "MassEntityTypes.h"
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "MassEntityManager.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "MassActorSpawnerSubsystem.h"
 #include "MassRepresentationTypes.h"
 #include "MassRepresentationActorManagement.h"
 #include "MassLODCalculator.h"
-
 #include "MassRepresentationFragments.generated.h"
+
 
 class UMassRepresentationSubsystem;
 class UMassRepresentationActorManagement;
 
 USTRUCT()
-struct MASSREPRESENTATION_API FMassStaticRepresentationTag : public FMassTag
+struct FMassStaticRepresentationTag : public FMassTag
 {
 	GENERATED_BODY(); 
 };
 
 USTRUCT()
-struct MASSREPRESENTATION_API FMassRepresentationLODFragment : public FMassFragment
+struct FMassRepresentationLODFragment : public FMassFragment
 {
 	GENERATED_BODY()
 
@@ -46,7 +48,7 @@ struct MASSREPRESENTATION_API FMassRepresentationLODFragment : public FMassFragm
 };
 
 USTRUCT()
-struct MASSREPRESENTATION_API FMassRepresentationFragment : public FMassFragment
+struct FMassRepresentationFragment : public FMassFragment
 {
 	GENERATED_BODY()
 

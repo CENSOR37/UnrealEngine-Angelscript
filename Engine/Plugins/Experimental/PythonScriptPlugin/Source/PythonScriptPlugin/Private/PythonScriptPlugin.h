@@ -90,7 +90,7 @@ struct IPythonCommandMenu
 };
 #endif	// WITH_PYTHON
 
-class FPythonScriptPlugin 
+class FPythonScriptPlugin final
 	: public IPythonScriptPlugin
 	, public FSelfRegisteringExec
 	, public FEnumEditorUtils::INotifyOnEnumChanged
@@ -106,9 +106,14 @@ public:
 
 	//~ IPythonScriptPlugin interface
 	virtual bool IsPythonAvailable() const override;
+	virtual bool IsPythonConfigured() const override;
+	virtual bool IsPythonInitialized() const override;
+	virtual bool ForceEnablePythonAtRuntime(UE::FSourceLocation Location = UE::FSourceLocation::Current()) override;
+	bool ForceEnablePythonAtRuntime(const FString& Location);
 	virtual bool ExecPythonCommand(const TCHAR* InPythonCommand) override;
 	virtual bool ExecPythonCommandEx(FPythonCommandEx& InOutPythonCommand) override;
 	virtual FString GetInterpreterExecutablePath() const override;
+	virtual FSimpleMulticastDelegate& OnPythonConfigured() override;
 	virtual FSimpleMulticastDelegate& OnPythonInitialized() override;
 	virtual FSimpleMulticastDelegate& OnPythonShutdown() override;
 
@@ -122,8 +127,6 @@ public:
 
 #if WITH_PYTHON
 	void RunStartupScripts();
-
-	void OnPostEngineInit();
 
 	/** Sync the remote execution environment to the current settings, starting or stopping it as required */
 	void SyncRemoteExecutionToSettings();
@@ -156,6 +159,10 @@ protected:
 
 private:
 #if WITH_PYTHON
+	void OnPostEngineInit();
+
+	void ConfigureAndInitializePython();
+
 	void InitializePython();
 
 	void ShutdownPython();
@@ -194,6 +201,8 @@ private:
 
 	void OnAssetUpdated(const UObject* InObj);
 
+	void OnPreGarbageCollect();
+
 #if WITH_EDITOR
 	void OnPrepareToCleanseEditorObject(UObject* InObject);
 
@@ -205,9 +214,11 @@ private:
 	TUniquePtr<FPythonScriptRemoteExecution> RemoteExecution;
 	FPythonCommandExecutor CmdExec;
 	FPythonREPLCommandExecutor CmdREPLExec;
-	IPythonCommandMenu* CmdMenu;
+	IPythonCommandMenu* CmdMenu = nullptr;
 	FTSTicker::FDelegateHandle TickHandle;
+	FTSTicker::FDelegateHandle TickOnceHandle;
 	FTSTicker::FDelegateHandle ModuleDelayedHandle;
+	TArray<FString> DeferredCommands;
 
 	PyUtil::FPyApiBuffer PyProgramName;
 	PyUtil::FPyApiBuffer PyHomePath;
@@ -217,8 +228,12 @@ private:
 	FPyObjectPtr PyConsoleLocalDict;
 	FPyObjectPtr PyUnrealModule;
 	PyThreadState* PyMainThreadState = nullptr;
-	bool bInitialized;
-	bool bRanStartupScripts;
+	bool bIsConfigured = false;
+	bool bIsInterpreterInitialized = false; // Python interpreter is available; may not yet have run startup scripts
+	bool bIsFullyInitialized = false; // Python interpreter is available, and start-up scripts have run
+	bool bIsEnabled = false;
+	bool bIsForceEnabledAtRuntime = false;
+	bool bHasTicked = false;
 
 #if PY_MAJOR_VERSION >= 3 && PY_MINOR_VERSION >= 11
 	PyConfig ModulePyConfig;
@@ -226,6 +241,7 @@ private:
 #endif // 3.11 upgrade
 #endif	// WITH_PYTHON
 
+	FSimpleMulticastDelegate OnPythonConfiguredDelegate;
 	FSimpleMulticastDelegate OnPythonInitializedDelegate;
 	FSimpleMulticastDelegate OnPythonShutdownDelegate;
 };

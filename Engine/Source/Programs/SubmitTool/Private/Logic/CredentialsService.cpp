@@ -29,6 +29,16 @@ FCredentialsService::FCredentialsService(const FOAuthTokenParams& InOAuthParamet
 	LoadCredentials();
 }
 
+FCredentialsService::~FCredentialsService()
+{
+	if(OIDCProcess.IsValid())
+	{
+		OIDCProcess->Stop();
+	}
+
+	GetOIDCTask.Wait();
+}
+
 void FCredentialsService::LoadKey()
 {
 	if(!IFileManager::Get().FileExists(*GetKeyFilepath()))
@@ -135,38 +145,49 @@ const FString FCredentialsService::GetCredentialsFilepath() const
 void FCredentialsService::GetOIDCToken()
 {	
 	UE_LOG(LogSubmitTool, Log, TEXT("Obtaining new OIDCToken"));
-	GetOIDCTask = UE::Tasks::Launch(UE_SOURCE_LOCATION,
-		[this] {
-			FOnOutputLine OutputLineProcess = FOnOutputLine::CreateLambda([this](const FString& OutputLine, const EProcessOutputType& OutputType) {
-				if(OutputType == EProcessOutputType::ProcessError)
-				{
-					UE_LOG(LogSubmitTool, Error, TEXT("%s"), *OutputLine);
-				}
-				else
-				{
-					// OIDCToken console output token starts with a {
-					if(OutputLine.StartsWith(TEXT("{")))
+
+	if (!GetOIDCTask.IsValid() || GetOIDCTask.IsCompleted())
+	{
+		GetOIDCTask = UE::Tasks::Launch(UE_SOURCE_LOCATION,
+			[this] {
+				FString FullOutput;
+				FOnOutputLine OutputLineProcess = FOnOutputLine::CreateLambda([&FullOutput](const FString& OutputLine, const EProcessOutputType& OutputType) {
+					if(OutputType == EProcessOutputType::ProcessError)
 					{
-						ParseOIDCTokenData(OutputLine);
+						UE_LOG(LogSubmitTool, Error, TEXT("%s"), *OutputLine);
 					}
 					else
 					{
+						if (OutputType == EProcessOutputType::SDTOutput)
+						{
+							FullOutput += OutputLine;
+						}
+
 						UE_LOG(LogSubmitToolDebug, Log, TEXT("%s"), *OutputLine);
 					}
+					});
+
+				FOnCompleted OnCompleted = FOnCompleted::CreateLambda([this, &FullOutput](const int32 InExitCode) {
+					ParseOIDCTokenData(FullOutput);
+					});
+
+				OIDCProcess = MakeUnique<FProcessWrapper>(TEXT("Oidc"), Parameters.OAuthTokenTool, FString::Printf(TEXT("%s"), *Parameters.OAuthArgs), OnCompleted, OutputLineProcess);
+				OIDCProcess->Start(true);
+
+				if(!OIDCProcess.IsValid() || OIDCProcess->ExitCode != 0)
+				{
+					UE_LOG(LogSubmitTool, Warning, TEXT("Couldn't obtain OIDC credentials"));
+					if(OIDCProcess.IsValid())
+					{
+						OIDCProcess = nullptr;
+					}
+					return false;
 				}
-				});
 
-			FProcessWrapper GetToken = FProcessWrapper(TEXT("Oidc"), Parameters.OAuthTokenTool, FString::Printf(TEXT("%s"), *Parameters.OAuthArgs), FOnCompleted(), OutputLineProcess);
-			GetToken.Start(true);
-
-			if(GetToken.ExitCode != 0)
-			{
-				UE_LOG(LogSubmitTool, Warning, TEXT("Couldn't obtain OIDC credentials"));
-				return false;
-			}
-
-			return true;
-		});
+				OIDCProcess = nullptr;
+				return true;
+			});
+	}
 }
 
 bool FCredentialsService::ParseOIDCTokenData(const FString& InToken)
@@ -185,6 +206,8 @@ bool FCredentialsService::ParseOIDCTokenData(const FString& InToken)
 		UE_LOG(LogSubmitTool, Log, TEXT("OIDC Token loaded correctly"));
 		return true;
 	}
+
+	UE_LOG(LogSubmitTool, Error, TEXT("Couldn't parse OIDC Token from string: '%s'"), *InToken);
 
 	return false;
 }

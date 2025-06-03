@@ -4,113 +4,42 @@
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
+#include "Templates/TypeHash.h"
 #include "VVMCell.h"
 #include "VVMContext.h"
 #include "VVMLog.h"
+#include "VVMPtrVariant.h"
 #include "VVMWriteBarrier.h"
 #include <Containers/Array.h>
 #include <Containers/Set.h>
-#include <bit>
 
 namespace Verse
 {
 
 struct FMarkStack;
 
-template <typename T, typename... Ts>
-struct TagOf;
-
-template <typename T, typename... Ts>
-struct TagOf<T, T, Ts...>
-{
-	static constexpr uintptr_t Value = 0;
-};
-
-template <typename T, typename U, typename... Ts>
-struct TagOf<T, U, Ts...>
-{
-	static constexpr uintptr_t Value = 1 + TagOf<T, Ts...>::Value;
-};
-
-// Ts... are types which are ultimately pointers.
-// We tag which of Ts... the variant holds by tagging the lower bits, so the pointers
-// must be at least log(sizeof(Ts)...) + 1 byte aligned.
-template <typename... Ts>
-struct TPtrVariant
-{
-	static_assert(((sizeof(Ts) == sizeof(uintptr_t)) && ...));
-
-	static constexpr uintptr_t Mask = std::bit_ceil(sizeof...(Ts)) - 1;
-
-	template <typename T>
-	TPtrVariant(T InT)
-	{
-		uintptr_t IncomingPtr = BitCast<uintptr_t>(InT);
-		uintptr_t TTag = TagOf<T, Ts...>::Value;
-		checkSlow(!(IncomingPtr & Mask));
-		Ptr = IncomingPtr | TTag;
-	}
-
-	template <typename T>
-	bool Is()
-	{
-		static_assert((std::is_same_v<T, Ts> || ...));
-		return (Ptr & Mask) == TagOf<T, Ts...>::Value;
-	}
-
-	template <typename T>
-	T As()
-	{
-		static_assert((std::is_same_v<T, Ts> || ...));
-		checkSlow(Is<T>());
-		return BitCast<T>(Ptr & ~Mask);
-	}
-
-	bool operator==(TPtrVariant Other) const
-	{
-		return Ptr == Other.Ptr;
-	}
-
-	uintptr_t RawPtr() const { return Ptr; }
-
-private:
-	uintptr_t Ptr;
-};
-
-template <typename... Ts>
-inline uint32 GetTypeHash(TPtrVariant<Ts...> Ptr)
-{
-	return PointerHash(BitCast<void*>(Ptr.RawPtr()));
-}
-
-using FAuxOrCell = TPtrVariant<VCell*, UObject*, TAux<void>>;
-
 struct FTransactionLog
 {
-public:
 	struct FEntry
 	{
 		uintptr_t Key() { return Slot.RawPtr(); }
 
 		using FSlot = TPtrVariant<TWriteBarrier<VValue>*, TWriteBarrier<TAux<void>>*>;
 
-		FAuxOrCell Owner; // The object that needs to remain alive so that we can write OldValue into Slot on abort.
-		FSlot Slot;       // The memory location we write OldValue to into on abort.
-		uint64 OldValue;  // VValue or TAux<void> depending on how Slot is encoded.
+		FSlot Slot;      // The memory location we write OldValue to into on abort.
+		uint64 OldValue; // VValue or TAux<void> depending on how Slot is encoded.
 		static_assert(sizeof(OldValue) == sizeof(VValue));
 		static_assert(sizeof(OldValue) == sizeof(TAux<void>));
 
-		FEntry(FAuxOrCell Owner, TWriteBarrier<VValue>& InSlot, VValue OldValue)
-			: Owner(Owner)
-			, Slot(&InSlot)
+		FEntry(TWriteBarrier<VValue>& InSlot, VValue OldValue)
+			: Slot(&InSlot)
 			, OldValue(OldValue.GetEncodedBits())
 		{
 		}
 
-		FEntry(FAuxOrCell Owner, TWriteBarrier<TAux<void>>& InSlot, TAux<void> OldValue)
-			: Owner(Owner)
-			, Slot(&InSlot)
+		FEntry(TWriteBarrier<TAux<void>>& InSlot, TAux<void> OldValue)
+			: Slot(&InSlot)
 			, OldValue(BitCast<uint64>(OldValue.GetPtr()))
 		{
 		}
@@ -132,72 +61,162 @@ public:
 		void MarkReferencedCells(FMarkStack&);
 	};
 
-	TSet<uintptr_t> IsInLog; // TODO: We should probably use something like AutoRTFM's HitSet
-	TSet<FAuxOrCell> Roots;
-	TArray<FEntry> Log;
+	FTransactionLog(const FTransactionLog&) = delete;
+	FTransactionLog& operator=(const FTransactionLog&) = delete;
+
+	static constexpr uint32 InitialCapacity = 4;
+
+	uint64* Table = InlineTable;
+	FEntry* Log = BitCast<FEntry*>(static_cast<char*>(InlineLog));
+
+	uint64 InlineTable[InitialCapacity];
+	alignas(alignof(FEntry)) char InlineLog[InitialCapacity * sizeof(FEntry)];
+
+	uint32 Num = 0;
+	uint32 TableCapacity = InitialCapacity;
+	// TODO: It's conceivable we could make LogCapacity a function of TableCapacity.
+	// But we're just doing the simple thing for now.
+	uint32 LogCapacity = InitialCapacity;
+
+private:
+	FORCEINLINE bool IsInline() { return Table == InlineTable; }
+
+	FORCEINLINE bool ShouldGrowTable()
+	{
+		return 2 * Num > TableCapacity;
+	}
+
+	static uint64* FindBucket(uint64 Entry, uint64* Table, uint32 Capacity, bool& bIsNewEntry)
+	{
+		checkSlow(Capacity
+				  && (Capacity & (Capacity - 1)) == 0);
+		// We use a simple linear probing hash table.
+		uint32 Mask = Capacity - 1;
+		uint32 Index = ::GetTypeHash(Entry) & Mask;
+		while (1)
+		{
+			if (!Table[Index] || Table[Index] == Entry)
+			{
+				bIsNewEntry = !Table[Index];
+				return &Table[Index];
+			}
+			Index = (Index + 1) & Mask;
+		}
+	}
+
+	FORCENOINLINE void GrowTable(FAllocationContext Context)
+	{
+		uint32 NewCapacity = TableCapacity * 2;
+		if (TableCapacity == InitialCapacity)
+		{
+			NewCapacity *= 2;
+		}
+
+		size_t AllocationSize = sizeof(uint64) * NewCapacity;
+		uint64* NewTable = BitCast<uint64*>(Context.AllocateAuxCell(AllocationSize));
+		memset(NewTable, 0, AllocationSize);
+
+		for (uint32 I = 0; I < Num; ++I)
+		{
+			bool bIsNewEntry;
+			*FindBucket(Log[I].Key(), NewTable, NewCapacity, bIsNewEntry) = Log[I].Key();
+		}
+
+		TableCapacity = NewCapacity;
+		Table = NewTable;
+	}
+
+	void AddToInlineHashTable(FAllocationContext Context, FEntry Entry)
+	{
+		for (uint32 I = 0; I < InitialCapacity; ++I)
+		{
+			if (!Table[I])
+			{
+				Table[I] = Entry.Key();
+				AppendToLog(Context, Entry);
+				return;
+			}
+			if (Entry.Key() == Table[I])
+			{
+				return;
+			}
+		}
+
+		GrowTable(Context);
+		AddToHashTable(Context, Entry);
+	}
+
+	void AddToHashTable(FAllocationContext Context, FEntry Entry)
+	{
+		bool bIsNewEntry;
+		uint64* Bucket = FindBucket(Entry.Key(), Table, TableCapacity, bIsNewEntry);
+		if (bIsNewEntry)
+		{
+			*Bucket = Entry.Key();
+			AppendToLog(Context, Entry);
+			if (ShouldGrowTable())
+			{
+				GrowTable(Context);
+			}
+		}
+	}
+
+	void AppendToLog(FAllocationContext Context, FEntry Entry)
+	{
+		if (Num == LogCapacity)
+		{
+			uint32 NewCapacity = LogCapacity * 2;
+			FEntry* NewLog = BitCast<FEntry*>(Context.AllocateAuxCell(NewCapacity * sizeof(FEntry)));
+			memcpy(NewLog, Log, Num * sizeof(FEntry));
+			LogCapacity = NewCapacity;
+			Log = NewLog;
+		}
+
+		Log[Num] = Entry;
+		++Num;
+	}
+
+	void AddImpl(FAllocationContext Context, FEntry Entry)
+	{
+		checkSlow(Entry.Key() != 0);
+		if (IsInline())
+		{
+			AddToInlineHashTable(Context, Entry);
+		}
+		else
+		{
+			AddToHashTable(Context, Entry);
+		}
+	}
 
 public:
-	void Add(FEntry Entry)
+	FTransactionLog()
 	{
-		bool AlreadyHasEntry;
-		IsInLog.FindOrAdd(Entry.Key(), &AlreadyHasEntry);
-		if (!AlreadyHasEntry)
-		{
-			Log.Add(MoveTemp(Entry));
-		}
-	}
-
-	// This version avoids loading from Slot until we need it.
-	template <typename T>
-	void AddImpl(FAuxOrCell Owner, TWriteBarrier<T>& Slot)
-	{
-		bool AlreadyHasEntry;
-		IsInLog.FindOrAdd(FEntry::FSlot(&Slot).RawPtr(), &AlreadyHasEntry);
-		if (!AlreadyHasEntry)
-		{
-			Log.Add(FEntry{Owner, Slot, Slot.Get()});
-		}
+		checkSlow(IsInline());
+		memset(Table, 0, InitialCapacity * sizeof(uint64));
 	}
 
 	template <typename T>
-	void Add(VCell* Owner, TWriteBarrier<T>& Slot)
+	void Add(FAllocationContext Context, TWriteBarrier<T>& Slot)
 	{
-		AddImpl(FAuxOrCell(Owner), Slot);
+		AddImpl(Context, FEntry{Slot, Slot.Get()});
 	}
 
-	void Add(UObject* Owner, TWriteBarrier<VValue>& Slot)
+	void Join(FAllocationContext Context, FTransactionLog& Child)
 	{
-		AddImpl(FAuxOrCell(Owner), Slot);
-	}
-
-	template <typename T>
-	void Add(TAux<T> Owner, TWriteBarrier<VValue>& Slot)
-	{
-		AddImpl(FAuxOrCell(BitCast<TAux<void>>(Owner)), Slot);
-	}
-
-	void AddRoot(FAuxOrCell Root)
-	{
-		Roots.Add(Root);
-	}
-
-	void Join(FTransactionLog& Child)
-	{
-		for (FEntry Entry : Child.Log)
+		for (uint32 I = 0; I < Child.Num; ++I)
 		{
-			Add(MoveTemp(Entry));
+			AddImpl(Context, Child.Log[I]);
 		}
 	}
 
 	void Abort(FAccessContext Context)
 	{
-		for (FEntry Entry : Log)
+		for (uint32 I = 0; I < Num; ++I)
 		{
-			Entry.Abort(Context);
+			Log[I].Abort(Context);
 		}
 	}
-
-	void MarkReferencedCells(FMarkStack&);
 };
 
 struct FTransaction
@@ -236,7 +255,7 @@ struct FTransaction
 		AutoRTFM::ForTheRuntime::CommitTransaction();
 		if (Parent)
 		{
-			Parent->Log.Join(Log);
+			Parent->Log.Join(Context, Log);
 		}
 		Context.SetCurrentTransaction(Parent);
 	}
@@ -250,7 +269,7 @@ struct FTransaction
 		if (bHasStarted)
 		{
 			V_DIE_UNLESS(Context.CurrentTransaction() == this);
-			AutoRTFM::AbortTransaction();
+			AutoRTFM::ForTheRuntime::RollbackTransaction();
 			AutoRTFM::ForTheRuntime::ClearTransactionStatus();
 			Log.Abort(Context);
 			Context.SetCurrentTransaction(Parent);
@@ -262,39 +281,10 @@ struct FTransaction
 	}
 
 	template <typename T>
-	void LogBeforeWrite(FAccessContext Context, VCell* Owner, TWriteBarrier<T>& Slot)
+	void LogBeforeWrite(FAllocationContext Context, TWriteBarrier<T>& Slot)
 	{
-		Log.Add(Owner, Slot);
+		Log.Add(Context, Slot);
 	}
-
-	void LogBeforeWrite(FAccessContext Context, UObject* Owner, TWriteBarrier<VValue>& Slot)
-	{
-		Log.Add(Owner, Slot);
-	}
-
-	template <typename T>
-	void LogBeforeWrite(FAccessContext Context, TAux<T> Owner, TWriteBarrier<VValue>& Slot)
-	{
-		Log.Add(Owner, Slot);
-	}
-
-	void AddRoot(FAccessContext Context, VCell* Root)
-	{
-		Log.AddRoot(FAuxOrCell(Root));
-	}
-
-	void AddRoot(FAccessContext Context, UObject* Root)
-	{
-		Log.AddRoot(FAuxOrCell(Root));
-	}
-
-	template <typename T>
-	void AddAuxRoot(FAccessContext Context, TAux<T> Root)
-	{
-		Log.AddRoot(FAuxOrCell(BitCast<TAux<void>>(Root)));
-	}
-
-	static void MarkReferencedCells(FTransaction&, FMarkStack&);
 };
 
 } // namespace Verse

@@ -72,6 +72,7 @@ void SScalabilitySettings::OnGroupQualityLevelChanged(ECheckBoxState NewState, c
 	Scalability::SetQualityLevels(CachedQualityLevels);
 	Scalability::SaveState(GEditorSettingsIni);
 	GEditor->RedrawAllViewports();
+	GEditor->RedrawLevelEditingViewports();
 }
 
 void SScalabilitySettings::OnResolutionScaleChanged(float InValue)
@@ -86,6 +87,7 @@ void SScalabilitySettings::OnResolutionScaleChanged(float InValue)
 	Scalability::SetQualityLevels(CachedQualityLevels);
 	Scalability::SaveState(GEditorSettingsIni);
 	GEditor->RedrawAllViewports();
+	GEditor->RedrawLevelEditingViewports();
 }
 
 float SScalabilitySettings::GetResolutionScale() const
@@ -111,6 +113,7 @@ FReply SScalabilitySettings::OnResolutionPresetClicked(int32 PresetId)
 	Scalability::SetQualityLevels(CachedQualityLevels);
 	Scalability::SaveState(GEditorSettingsIni);
 	GEditor->RedrawAllViewports();
+	GEditor->RedrawLevelEditingViewports();
 
 	return FReply::Handled();
 }
@@ -148,8 +151,10 @@ TSharedRef<SWidget> SScalabilitySettings::MakeButtonWidget(const FText& InName, 
 
 TSharedRef<SWidget> SScalabilitySettings::MakeHeaderButtonWidget(const FText& InName, int32 InQualityLevel, const FText& InToolTip, Scalability::EQualityLevelBehavior Behavior)
 {
-	return SNew(SButton)
-		.OnClicked(this, &SScalabilitySettings::OnHeaderClicked, InQualityLevel, Behavior)
+	return SNew(SCheckBox)
+		.Style(FAppStyle::Get(), "DetailsView.SectionButton")
+		.OnCheckStateChanged(this, &SScalabilitySettings::OnHeaderClicked, InQualityLevel, Behavior)
+		.IsChecked(this, &SScalabilitySettings::GetHeaderChecked, InQualityLevel, Behavior)
 		.ToolTipText(InToolTip)
 		.Content()
 		[
@@ -170,7 +175,28 @@ TSharedRef<SWidget> SScalabilitySettings::MakeAutoButtonWidget()
 		];
 }
 
-FReply SScalabilitySettings::OnHeaderClicked(int32 InQualityLevel, Scalability::EQualityLevelBehavior Behavior)
+TSharedRef<SWidget> SScalabilitySettings::MakeDefaultButtonWidget()
+{
+	return SNew(SCheckBox)
+		.Style(FAppStyle::Get(), "DetailsView.SectionButton")
+		.OnCheckStateChanged(this, &SScalabilitySettings::OnDefaultClicked)
+		.IsChecked(this, &SScalabilitySettings::GetDefaultCheckState)
+		.ToolTipText_Lambda([]
+		{
+			if (GEditor && GEditor->IsFeatureLevelPreviewActive())
+			{
+				return LOCTEXT("DefaultButtonWithProfileTooltip", "Resets the Quality Levels to what the Device Profile sets");
+			}
+			return LOCTEXT("DefaultButtonTooltip", "Resets the Quality Levels to the default.");
+		})
+		.Content()
+		[
+			SNew(STextBlock)
+				.Text(LOCTEXT("DefaultLabel", "Default"))
+		];
+}
+
+void SScalabilitySettings::OnHeaderClicked(ECheckBoxState CheckState, int32 InQualityLevel, Scalability::EQualityLevelBehavior Behavior)
 {
 	Scalability::FQualityLevels LevelCounts = Scalability::GetQualityLevelCounts();
 	switch (Behavior)
@@ -186,7 +212,34 @@ FReply SScalabilitySettings::OnHeaderClicked(int32 InQualityLevel, Scalability::
 	Scalability::SetQualityLevels(CachedQualityLevels);
 	Scalability::SaveState(GEditorSettingsIni);
 	GEditor->RedrawAllViewports();
-	return FReply::Handled();
+	GEditor->RedrawLevelEditingViewports();
+}
+
+ECheckBoxState SScalabilitySettings::GetHeaderChecked(int32 InQualityLevel, Scalability::EQualityLevelBehavior Behavior) const
+{
+	Scalability::FQualityLevels CurrentLevels = Scalability::GetQualityLevels();
+	
+	Scalability::FQualityLevels TargetLevels;
+	switch (Behavior)
+	{
+	case Scalability::EQualityLevelBehavior::ERelativeToMax:
+		TargetLevels.SetFromSingleQualityLevelRelativeToMax(InQualityLevel);
+		break;		
+	case Scalability::EQualityLevelBehavior::EAbsolute:
+	default:
+		TargetLevels.SetFromSingleQualityLevel(InQualityLevel);
+		break;
+	}
+	
+	if (FMath::IsNearlyZero(CurrentLevels.ResolutionQuality))
+	{
+		// Resolution quality gets initialized to 0.0 in a fresh project, thereby using project defaults.
+		// This should not affect whether a column header is highlighted.
+		CurrentLevels.ResolutionQuality = 0.f;
+		TargetLevels.ResolutionQuality = 0.f;
+	}
+	
+	return CurrentLevels == TargetLevels ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
 }
 
 FReply SScalabilitySettings::OnAutoClicked()
@@ -198,7 +251,35 @@ FReply SScalabilitySettings::OnAutoClicked()
 	CachedQualityLevels = Settings->EngineBenchmarkResult;
 
 	GEditor->RedrawAllViewports();
+	GEditor->RedrawLevelEditingViewports();
 	return FReply::Handled();
+}
+
+void SScalabilitySettings::OnDefaultClicked(ECheckBoxState CheckState)
+{
+	Scalability::ResetQualityLevelsToDefault();
+	CachedQualityLevels = Scalability::GetQualityLevels();
+	Scalability::SetQualityLevels(CachedQualityLevels);
+	Scalability::SaveState(GEditorSettingsIni);
+
+	GEditor->RedrawAllViewports();
+	GEditor->RedrawLevelEditingViewports();
+}
+
+ECheckBoxState SScalabilitySettings::GetDefaultCheckState() const
+{
+	Scalability::FQualityLevels CurrentLevels = Scalability::GetQualityLevels();
+	Scalability::FQualityLevels TargetLevels = Scalability::GetDefaultQualityLevels();
+
+	if (FMath::IsNearlyZero(CurrentLevels.ResolutionQuality))
+	{
+		// Resolution quality gets initialized to 0.0 in a fresh project, thereby using project defaults.
+		// This should still show up as "defaulted"
+		CurrentLevels.ResolutionQuality = 0.f;
+		TargetLevels.ResolutionQuality = 0.f;
+	}
+
+	return CurrentLevels == TargetLevels ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
 }
 
 SGridPanel::FSlot::FSlotArguments SScalabilitySettings::MakeGridSlot(int32 InCol, int32 InRow, int32 InColSpan /*= 1*/, int32 InRowSpan /*= 1*/)
@@ -400,6 +481,7 @@ void SScalabilitySettings::Construct( const FArguments& InArgs )
 			SNew(SGridPanel)
 			.FillColumn(0, QualityColumnCoeff)
 
+			+MakeGridSlot(0,0) [ MakeDefaultButtonWidget() ]
 			+MakeGridSlot(1,0) [ MakeHeaderButtonWidget(NamesLow, 0, LOCTEXT("QualityLow", "Set all groups to low quality"), Scalability::EQualityLevelBehavior::EAbsolute) ]
 			+MakeGridSlot(2,0) [ MakeHeaderButtonWidget(NamesMedium, 3, LOCTEXT("QualityMedium", "Set all groups to medium quality"), Scalability::EQualityLevelBehavior::ERelativeToMax) ]
 			+MakeGridSlot(3,0) [ MakeHeaderButtonWidget(NamesHigh, 2, LOCTEXT("QualityHigh", "Set all groups to high quality"), Scalability::EQualityLevelBehavior::ERelativeToMax) ]

@@ -21,14 +21,21 @@ void FNiagaraCutoutVertexBuffer::InitRHI(FRHICommandListBase& RHICmdList)
 	if (Data.Num())
 	{
 		// create a static vertex buffer
-		FRHIResourceCreateInfo CreateInfo(TEXT("FNiagaraCutoutVertexBuffer"));
+		const FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::CreateVertex<FVector2f>(TEXT("FNiagaraCutoutVertexBuffer"), Data.Num())
+			.AddUsage(EBufferUsageFlags::Static | EBufferUsageFlags::ShaderResource)
+			.SetInitialState(ERHIAccess::VertexOrIndexBuffer | ERHIAccess::SRVMask)
+			.SetInitActionInitializer();
 
-		const int32 DataSize = Data.Num() * sizeof(FVector2f);
-		VertexBufferRHI = RHICmdList.CreateBuffer(DataSize, BUF_Static | BUF_VertexBuffer | BUF_ShaderResource, 0, ERHIAccess::VertexOrIndexBuffer | ERHIAccess::SRVMask, CreateInfo);
-		void* BufferData = RHICmdList.LockBuffer(VertexBufferRHI, 0, DataSize, RLM_WriteOnly);
-		FMemory::Memcpy(BufferData, Data.GetData(), DataSize);
-		RHICmdList.UnlockBuffer(VertexBufferRHI);
-		VertexBufferSRV = RHICmdList.CreateShaderResourceView(VertexBufferRHI, sizeof(FVector2f), PF_G32R32F);
+		TRHIBufferInitializer<FVector2f> Initializer = RHICmdList.CreateBufferInitializer(CreateDesc);
+		Initializer.WriteArray(MakeConstArrayView(Data));
+
+		VertexBufferRHI = Initializer.Finalize();
+		VertexBufferSRV = RHICmdList.CreateShaderResourceView(
+			VertexBufferRHI, 
+			FRHIViewDesc::CreateBufferSRV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(PF_G32R32F));
 
 		Data.Empty();
 	}

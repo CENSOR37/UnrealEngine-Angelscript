@@ -6,9 +6,6 @@
 #include "CoreTypes.h"
 #include "HAL/CriticalSection.h"
 #include "IPixelStreaming2VideoSink.h"
-#include "RendererInterface.h"
-
-#include "epic_rtc/core/video/video_frame.h"
 
 namespace UE::PixelStreaming2
 {
@@ -17,29 +14,20 @@ namespace UE::PixelStreaming2
 	public:
 		virtual ~FVideoSink();
 
-		virtual void AddVideoConsumer(IPixelStreaming2VideoConsumer* VideoConsumer) override;
-		virtual void RemoveVideoConsumer(IPixelStreaming2VideoConsumer* VideoConsumer) override;
+		virtual void AddVideoConsumer(const TWeakPtrVariant<IPixelStreaming2VideoConsumer>& VideoConsumer) override;
+		virtual void RemoveVideoConsumer(const TWeakPtrVariant<IPixelStreaming2VideoConsumer>& VideoConsumer) override;
 
 		bool HasVideoConsumers();
 
-		void OnVideoData(const EpicRtcVideoFrame& Frame);
-
 		void SetMuted(bool bIsMuted);
 
+		void OnVideoData(FTextureRHIRef Frame);
+
 	protected:
-		FCriticalSection					 VideoConsumersCS;
-		TSet<IPixelStreaming2VideoConsumer*> VideoConsumers;
+		FCriticalSection									   VideoConsumersCS;
+		TArray<TWeakPtrVariant<IPixelStreaming2VideoConsumer>> VideoConsumers;
 
 		bool bIsMuted = false;
-
-		FCriticalSection				  RenderSyncContext;
-		FPooledRenderTargetDesc			  RenderTargetDescriptor;
-		TRefCountPtr<IPooledRenderTarget> RenderTarget;
-		TArray<uint8_t>					  Buffer;
-		FTextureRHIRef					  SourceTexture;
-
-	private:
-		void CallConsumeFrame(FTextureRHIRef Frame);
 	};
 
 } // namespace UE::PixelStreaming2

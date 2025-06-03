@@ -8,16 +8,20 @@
 #include "VerseVM/VVMConservativeStackEntryFrame.h"
 #include "VerseVM/VVMConservativeStackExitFrame.h"
 #include "VerseVM/VVMContext.h"
+#include "VerseVM/VVMDebugger.h"
 #include "VerseVM/VVMFailureContext.h"
 #include "VerseVM/VVMFrame.h"
 #include "VerseVM/VVMHardHandshakeContext.h"
 #include "VerseVM/VVMLog.h"
 #include "VerseVM/VVMNeverDestroyed.h"
+#include "VerseVM/VVMSamplingProfiler.h"
 #include "VerseVM/VVMSanitizers.h"
 #include "VerseVM/VVMTask.h"
 #include "VerseVM/VVMThreadLocalContextHolder.h"
 #include "VerseVM/VVMTransaction.h"
 #include "VerseVM/VVMTrue.h"
+#include "VerseVM/VVMVerseHangDetection.h"
+#include "VerseVM/VVMWeakCellMap.h"
 #include "verse_heap_ue.h"
 
 namespace Verse
@@ -134,10 +138,7 @@ FContextImpl::FContextImpl()
 
 FContextImpl::~FContextImpl()
 {
-	if (bGTrue)
-	{
-		V_DIE("Contexts should be pooled, never destroyed");
-	}
+	V_DIE_IF_MSG(bGTrue, "Contexts should be pooled, never destroyed");
 }
 
 void FContextImpl::ValidateUnclaimedContext()
@@ -162,6 +163,13 @@ FContextImpl* FContextImpl::ClaimOrAllocateContext(EContextHeapRole HeapRole)
 	using namespace UE;
 	FContextImpl* Result;
 	Result = CurrentThreadContext.Get();
+	auto ApplyDebuggingBits = [](FContextImpl* Context) {
+		if (GetDebugger())
+		{
+			Context->State |= HasDebuggerBit;
+		}
+	};
+
 	if (Result)
 	{
 		TUniqueLock StateLock(Result->StateMutex);
@@ -169,6 +177,7 @@ FContextImpl* FContextImpl::ClaimOrAllocateContext(EContextHeapRole HeapRole)
 		V_DIE_UNLESS(Result->LifecycleState == EContextLifecycleState::LiveButUnused);
 		V_DIE_UNLESS(Result->HeapRole == HeapRole);
 		Result->LifecycleState = EContextLifecycleState::LiveAndInUse;
+		ApplyDebuggingBits(Result);
 	}
 	else
 	{
@@ -191,6 +200,7 @@ FContextImpl* FContextImpl::ClaimOrAllocateContext(EContextHeapRole HeapRole)
 			Result->ThreadLocalCacheNode = verse_heap_get_thread_local_cache_node();
 			Result->ThreadLocalCacheNodeVersion = pas_thread_local_cache_node_version(Result->ThreadLocalCacheNode);
 			Result->HeapRole = HeapRole;
+			ApplyDebuggingBits(Result);
 		}
 		LiveContexts->Add(Result);
 		CurrentThreadContext.Set(Result);
@@ -229,6 +239,7 @@ void FContextImpl::FreeContextDueToThreadDeath()
 		LifecycleState = EContextLifecycleState::Free;
 		ThreadLocalCacheNode = nullptr;
 		ThreadLocalCacheNodeVersion = 0;
+		StopComputationWatchdog();
 	}
 	LiveContexts->Remove(this);
 	FreeContexts->Push(this);
@@ -403,6 +414,20 @@ void FContextImpl::CancelStop()
 	StateConditionVariable.NotifyAll();
 }
 
+void FContextImpl::RequestRuntimeError()
+{
+	using namespace UE;
+	TUniqueLock Lock(StateMutex);
+	State |= RuntimeErrorRequestedBit;
+}
+
+void FContextImpl::ClearRuntimeErrorRequest()
+{
+	using namespace UE;
+	TUniqueLock Lock(StateMutex);
+	State &= ~RuntimeErrorRequestedBit;
+}
+
 void FContextImpl::PairHandshake(FContextImpl* TargetContext, TFunctionRef<void(FHandshakeContext)> HandshakeAction)
 {
 	using namespace UE;
@@ -540,7 +565,7 @@ void FContextImpl::StopAllocators()
 	}
 }
 
-V_NO_SANITIZE_ADDRESS void FContextImpl::MarkReferencedCells()
+V_NO_SANITIZE_ADDRESS void FContextImpl::MarkConservativeStack()
 {
 	// The thread that this context belongs to might not be the thread that calls this function. But no
 	// matter whether that's the case or not, it must be the case that the thread is not in a conservative
@@ -605,11 +630,14 @@ V_NO_SANITIZE_ADDRESS void FContextImpl::MarkReferencedCells()
 	{
 		UE_LOG(LogVerseGC, Verbose, TEXT("Conservatively marked %zu cells in %p"), NumMarked, this);
 	}
+}
 
-	if (FTransaction* Transaction = CurrentTransaction())
-	{
-		FTransaction::MarkReferencedCells(*Transaction, MarkStack);
-	}
+void FContextImpl::MarkReferencedCells()
+{
+#if WITH_EDITORONLY_DATA
+	MarkStack.Mark(CellToPackage);
+	MarkStack.Mark(CurrentPackage);
+#endif
 }
 
 void FContextImpl::AcquireAccessSlow()
@@ -744,41 +772,170 @@ void* FContextImpl::RunAuxWeakReadBarrierNonNullSlow(void* Aux)
 	return RunWeakReadBarrierUnmarkedWhenActive(Aux, [this](const void* Aux) { MarkStack.MarkAuxNonNull(Aux); });
 }
 
-FNativeContext FContextImpl::MakeNewNativeContext()
+template <typename Function>
+void FContextImpl::AttachedOrDetachedDebuggerOrProfilerImpl(Function F)
 {
-	check(!AutoRTFM::IsClosed());
-	extern FOpErr StopInterpreterSentry;
-	FAllocationContext Context(this, EIsInHandshake::No);
+	using namespace UE;
+	TUniqueLock CreationLock(ContextCreationMutex);
 
-	VTask* Task = _NativeContext.Task;
-	VFailureContext* FailureContext = _NativeContext.FailureContext;
-	if (!FailureContext)
+	TSet<FContextImpl*> Contexts;
 	{
-		// We're at top level - create a new outer task
-		Task = &VTask::New(Context, &StopInterpreterSentry, VFrame::GlobalEmptyFrame.Get(), /*YieldTask*/ nullptr, /*Parent*/ nullptr);
+		TUniqueLock Lock(LiveAndFreeContextsMutex);
+		Contexts = *LiveContexts;
 	}
-	return {
-		&VFailureContext::New(
-			Context,
-			Task,
-			FailureContext,
-			*VFrame::GlobalEmptyFrame.Get(),
-			VValue(), // IncomingEffectToken doesn't matter here, since we bail out if we fail.
-			&StopInterpreterSentry),
-		Task};
+
+	for (FContextImpl* Context : Contexts)
+	{
+		TUniqueLock StateLock(Context->StateMutex);
+		F(Context);
+	}
 }
 
-void FNativeContext::Start(FRunningContext Context) const
+void FContextImpl::AttachedDebugger()
+{
+	AttachedOrDetachedDebuggerOrProfilerImpl([](FContextImpl* Context) {
+		Context->State |= HasDebuggerBit;
+	});
+}
+void FContextImpl::DetachedDebugger()
+{
+	AttachedOrDetachedDebuggerOrProfilerImpl([](FContextImpl* Context) {
+		Context->State &= ~HasDebuggerBit;
+	});
+}
+
+void FNativeFrame::Start(FRunningContext Context) const
 {
 	FailureContext->Transaction.Start(Context);
 }
 
-void FNativeContext::Commit(FRunningContext Context) const
+void FNativeFrame::CommitIfNoAbort(FRunningContext Context) const
 {
 	if (!FailureContext->Transaction.bHasAborted)
 	{
 		FailureContext->Transaction.Commit(Context);
 	}
+}
+
+void FContextImpl::StartComputationWatchdog()
+{
+	checkSlow(HeapRole == EContextHeapRole::Mutator);
+
+	if (StartTime == 0.0)
+	{
+		auto WatchdogLambda = [this] {
+			while (true)
+			{
+				if (!bVerseIsRunning)
+				{
+					WaitForVerseCondition.Wait(WaitMutex);
+					continue;
+				}
+
+				if (bStopRequested)
+				{
+					return;
+				}
+
+				// Every 3s, check if the current transaction has exceeded the computation time limit
+				FPlatformProcess::Sleep(3.0f);
+
+				if (bVerseIsRunning && VerseHangDetection::IsComputationLimitExceeded(StartTime))
+				{
+					RequestRuntimeError();
+					UE_LOG(LogVerseVM, Log, TEXT("Current top-level transaction has exceeded its maximum running time. Possible infinite loop or excessive computation."));
+				}
+			}
+		};
+
+		// FThread does not spawn a real OS thread when UE is set to single thread mode (ie: `-nothreading`)
+		// and thus the watchdog does not work. We use std::thread when this is the case.
+		if (FPlatformProcess::SupportsMultithreading())
+		{
+			ComputationWatchdog = FThread(TEXT("VVMComputationWatchdog"), WatchdogLambda);
+		}
+		else
+		{
+			StdComputationWatchdog = std::thread(WatchdogLambda);
+		}
+	}
+
+	bVerseIsRunning.store(true, std::memory_order_seq_cst);
+	StartTime.store(FPlatformTime::Seconds(), std::memory_order_seq_cst);
+	WaitForVerseCondition.NotifyAll();
+}
+
+void FContextImpl::StopComputationWatchdog()
+{
+	StartTime.store(0.0, std::memory_order_seq_cst);
+	bStopRequested.store(true, std::memory_order_seq_cst);
+	bVerseIsRunning.store(true, std::memory_order_seq_cst);
+	WaitForVerseCondition.NotifyAll();
+	if (StdComputationWatchdog.joinable())
+	{
+		StdComputationWatchdog.join();
+	}
+}
+
+FNativeFrame::~FNativeFrame()
+{
+	if (FSamplingProfiler* SamplingProfiler = GetSamplingProfiler())
+	{
+		SamplingProfiler->CachedNativeFrameCallstacks.Remove(this);
+	}
+}
+
+VPackage* FContextImpl::SetCurrentPackage(VPackage* Package)
+{
+#if WITH_EDITORONLY_DATA
+	// CellToPackage is currently only used by the cooker.
+	// Disabling it elsewhere enables GC tests to ignore this VWeakCellMap.
+	if (!IsRunningCookCommandlet())
+	{
+		return CurrentPackage;
+	}
+
+	if (CellToPackage == nullptr && Package != nullptr)
+	{
+		FAllocationContext Context(this, EIsInHandshake::No);
+		CellToPackage = &VWeakCellMap::New(Context);
+		RunWriteBarrierNonNull(CellToPackage);
+	}
+
+	VPackage* OldPackage = CurrentPackage;
+	CurrentPackage = Package;
+	RunWriteBarrier(Package);
+	return OldPackage;
+#else
+	return nullptr;
+#endif
+}
+
+void FContextImpl::RecordCell(VCell* Cell)
+{
+#if WITH_EDITORONLY_DATA
+	if (CurrentPackage != nullptr && Cell->GetEmergentType()->CppClassInfo->SerializeIdentity)
+	{
+		FAllocationContext Context(this, EIsInHandshake::No);
+		CellToPackage->Add(Context, Cell, CurrentPackage);
+	}
+#endif
+}
+
+VPackage* FContextImpl::PackageForCell(VCell* Cell)
+{
+#if WITH_EDITORONLY_DATA
+	if (CellToPackage != nullptr)
+	{
+		FAccessContext Context(this, EIsInHandshake::No);
+		if (VCell* Package = CellToPackage->Find(Context, Cell))
+		{
+			return &Package->StaticCast<VPackage>();
+		}
+	}
+#endif
+
+	return nullptr;
 }
 
 } // namespace Verse

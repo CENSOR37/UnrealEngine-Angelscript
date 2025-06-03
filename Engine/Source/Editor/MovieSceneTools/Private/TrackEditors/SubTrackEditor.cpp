@@ -29,6 +29,7 @@
 #include "MovieSceneSequence.h"
 #include "MovieSceneToolHelpers.h"
 #include "MovieSceneToolsProjectSettings.h"
+#include "Misc/AxisDisplayInfo.h"
 #include "Misc/QualifiedFrameTime.h"
 #include "MovieSceneTimeHelpers.h"
 #include "EngineAnalytics.h"
@@ -41,7 +42,9 @@
 #include "IDetailsView.h"
 #include "IKeyArea.h"
 #include "IStructureDetailsView.h"
+#include "LevelEditorViewport.h"
 #include "PropertyEditorModule.h"
+#include "Selection.h"
 #include "Compilation/MovieSceneCompiledDataManager.h"
 #include "EditModes/SubTrackEditorMode.h"
 #include "EntitySystem/BuiltInComponentTypes.h"
@@ -173,15 +176,43 @@ public:
 		MenuBuilder.AddSubMenu(
 			LOCTEXT("AllTranslation", "Translation"), LOCTEXT("AllTranslation_ToolTip", "Causes this section to affect the translation of the transform"),
 			FNewMenuDelegate::CreateLambda([Sequencer, MakeUIAction](FMenuBuilder& SubMenuBuilder){
-				SubMenuBuilder.AddMenuEntry(
-					LOCTEXT("TranslationX", "X"), LOCTEXT("TranslationX_ToolTip", "Causes this section to affect the X channel of the transform's translation"),
-					FSlateIcon(), MakeUIAction(EMovieSceneTransformChannel::TranslationX, Sequencer), NAME_None, EUserInterfaceActionType::ToggleButton);
-				SubMenuBuilder.AddMenuEntry(
-					LOCTEXT("TranslationY", "Y"), LOCTEXT("TranslationY_ToolTip", "Causes this section to affect the Y channel of the transform's translation"),
-					FSlateIcon(), MakeUIAction(EMovieSceneTransformChannel::TranslationY, Sequencer), NAME_None, EUserInterfaceActionType::ToggleButton);
-				SubMenuBuilder.AddMenuEntry(
-					LOCTEXT("TranslationZ", "Z"), LOCTEXT("TranslationZ_ToolTip", "Causes this section to affect the Z channel of the transform's translation"),
-					FSlateIcon(), MakeUIAction(EMovieSceneTransformChannel::TranslationZ, Sequencer), NAME_None, EUserInterfaceActionType::ToggleButton);
+
+				const EAxisList::Type XAxis = EAxisList::Forward;
+				const EAxisList::Type YAxis = EAxisList::Left;
+				const EAxisList::Type ZAxis = EAxisList::Up;
+
+				const int32 NumMenuItems = 3;
+				TStaticArray<TFunction<void()>, NumMenuItems> MenuConstructors = {
+					[&SubMenuBuilder, MakeUIAction, Sequencer, XAxis]()
+					{
+						SubMenuBuilder.AddMenuEntry(
+							AxisDisplayInfo::GetAxisDisplayName(XAxis),
+							FText::Format(LOCTEXT("ActivateTranslationChannel_Tooltip", "Causes this section to affect the {0} channel of the transform's translation"), AxisDisplayInfo::GetAxisDisplayName(XAxis)),
+							FSlateIcon(), MakeUIAction(EMovieSceneTransformChannel::TranslationX, Sequencer), NAME_None, EUserInterfaceActionType::ToggleButton);
+
+					},
+					[&SubMenuBuilder, MakeUIAction, Sequencer, YAxis]()
+					{				
+						SubMenuBuilder.AddMenuEntry(
+							AxisDisplayInfo::GetAxisDisplayName(YAxis),
+							FText::Format(LOCTEXT("ActivateTranslationChannel_Tooltip", "Causes this section to affect the {0} channel of the transform's translation"), AxisDisplayInfo::GetAxisDisplayName(YAxis)),
+							FSlateIcon(), MakeUIAction(EMovieSceneTransformChannel::TranslationY, Sequencer), NAME_None, EUserInterfaceActionType::ToggleButton);
+					},
+					[&SubMenuBuilder, MakeUIAction, Sequencer, ZAxis]()
+					{
+						SubMenuBuilder.AddMenuEntry(
+						AxisDisplayInfo::GetAxisDisplayName(ZAxis),
+						FText::Format(LOCTEXT("ActivateTranslationChannel_Tooltip", "Causes this section to affect the {0} channel of the transform's translation"), AxisDisplayInfo::GetAxisDisplayName(ZAxis)),
+						FSlateIcon(), MakeUIAction(EMovieSceneTransformChannel::TranslationZ, Sequencer), NAME_None, EUserInterfaceActionType::ToggleButton);
+					}
+				};
+
+				const FIntVector4 Swizzle = AxisDisplayInfo::GetTransformAxisSwizzle();
+				for (int32 MenuItemIndex = 0; MenuItemIndex < NumMenuItems; MenuItemIndex++)
+				{
+					const int32 SwizzledComponentIndex = Swizzle[MenuItemIndex];
+					MenuConstructors[SwizzledComponentIndex]();
+				}
 			}),
 			MakeUIAction(EMovieSceneTransformChannel::Translation, Sequencer),
 			NAME_None,
@@ -191,13 +222,13 @@ public:
 			LOCTEXT("AllRotation", "Rotation"), LOCTEXT("AllRotation_ToolTip", "Causes this section to affect the rotation of the transform"),
 			FNewMenuDelegate::CreateLambda([Sequencer, MakeUIAction](FMenuBuilder& SubMenuBuilder){
 				SubMenuBuilder.AddMenuEntry(
-					LOCTEXT("RotationX", "Roll (X)"), LOCTEXT("RotationX_ToolTip", "Causes this section to affect the roll (X) channel the transform's rotation"),
+					LOCTEXT("RotationX", "Roll"), LOCTEXT("RotationX_ToolTip", "Causes this section to affect the roll channel the transform's rotation"),
 					FSlateIcon(), MakeUIAction(EMovieSceneTransformChannel::RotationX, Sequencer), NAME_None, EUserInterfaceActionType::ToggleButton);
 				SubMenuBuilder.AddMenuEntry(
-					LOCTEXT("RotationY", "Pitch (Y)"), LOCTEXT("RotationY_ToolTip", "Causes this section to affect the pitch (Y) channel the transform's rotation"),
+					LOCTEXT("RotationY", "Pitch"), LOCTEXT("RotationY_ToolTip", "Causes this section to affect the pitch channel the transform's rotation"),
 					FSlateIcon(), MakeUIAction(EMovieSceneTransformChannel::RotationY, Sequencer), NAME_None, EUserInterfaceActionType::ToggleButton);
 				SubMenuBuilder.AddMenuEntry(
-					LOCTEXT("RotationZ", "Yaw (Z)"), LOCTEXT("RotationZ_ToolTip", "Causes this section to affect the yaw (Z) channel the transform's rotation"),
+					LOCTEXT("RotationZ", "Yaw"), LOCTEXT("RotationZ_ToolTip", "Causes this section to affect the yaw channel the transform's rotation"),
 					FSlateIcon(), MakeUIAction(EMovieSceneTransformChannel::RotationZ, Sequencer), NAME_None, EUserInterfaceActionType::ToggleButton);
 			}),
 			MakeUIAction(EMovieSceneTransformChannel::Rotation, Sequencer),
@@ -292,7 +323,7 @@ FSubTrackEditor::FSubTrackEditor(TSharedRef<ISequencer> InSequencer)
 void FSubTrackEditor::BuildAddTrackMenu(FMenuBuilder& MenuBuilder)
 {
 	MenuBuilder.AddMenuEntry(
-		FText::Join(FText::FromString(" "), GetSubTrackName(), LOCTEXT("TrackText", "Track")),
+		GetSubTrackName(),
 		GetSubTrackToolTip(),
 		FSlateIcon(FAppStyle::GetAppStyleSetName(), GetSubTrackBrushName()),
 		FUIAction(
@@ -308,7 +339,7 @@ TSharedPtr<SWidget> FSubTrackEditor::BuildOutlinerEditWidget(const FGuid& Object
 }
 
 
-void FSubTrackEditor::GetOriginKeys(const FVector& CurrentPosition, const FRotator& CurrentRotation, UMovieSceneSection* Section, FGeneratedTrackKeys& OutGeneratedKeys)
+void FSubTrackEditor::GetOriginKeys(const FVector& CurrentPosition, const FRotator& CurrentRotation, const EMovieSceneTransformChannel ChannelsToKey, UMovieSceneSection* Section, FGeneratedTrackKeys& OutGeneratedKeys)
 {
 	FMovieSceneChannelProxy& SectionChannelProxy = Section->GetChannelProxy();
 	TMovieSceneChannelHandle<FMovieSceneDoubleChannel> ChannelHandles[] = {
@@ -320,12 +351,12 @@ void FSubTrackEditor::GetOriginKeys(const FVector& CurrentPosition, const FRotat
 		SectionChannelProxy.GetChannelByName<FMovieSceneDoubleChannel>("Override.Rotation.Z")
 	};
 	
-	OutGeneratedKeys.Add(FMovieSceneChannelValueSetter::Create<FMovieSceneDoubleChannel>(ChannelHandles[0].GetChannelIndex(), CurrentPosition.X, true));
-	OutGeneratedKeys.Add(FMovieSceneChannelValueSetter::Create<FMovieSceneDoubleChannel>(ChannelHandles[1].GetChannelIndex(), CurrentPosition.Y, true));
-	OutGeneratedKeys.Add(FMovieSceneChannelValueSetter::Create<FMovieSceneDoubleChannel>(ChannelHandles[2].GetChannelIndex(), CurrentPosition.Z, true));
-	OutGeneratedKeys.Add(FMovieSceneChannelValueSetter::Create<FMovieSceneDoubleChannel>(ChannelHandles[3].GetChannelIndex(), CurrentRotation.Roll, true));
-	OutGeneratedKeys.Add(FMovieSceneChannelValueSetter::Create<FMovieSceneDoubleChannel>(ChannelHandles[4].GetChannelIndex(), CurrentRotation.Pitch, true));
-	OutGeneratedKeys.Add(FMovieSceneChannelValueSetter::Create<FMovieSceneDoubleChannel>(ChannelHandles[5].GetChannelIndex(), CurrentRotation.Yaw, true));
+	OutGeneratedKeys.Add(FMovieSceneChannelValueSetter::Create<FMovieSceneDoubleChannel>(ChannelHandles[0].GetChannelIndex(), CurrentPosition.X,     EnumHasAnyFlags(ChannelsToKey, EMovieSceneTransformChannel::TranslationX)));
+	OutGeneratedKeys.Add(FMovieSceneChannelValueSetter::Create<FMovieSceneDoubleChannel>(ChannelHandles[1].GetChannelIndex(), CurrentPosition.Y,     EnumHasAnyFlags(ChannelsToKey, EMovieSceneTransformChannel::TranslationY)));
+	OutGeneratedKeys.Add(FMovieSceneChannelValueSetter::Create<FMovieSceneDoubleChannel>(ChannelHandles[2].GetChannelIndex(), CurrentPosition.Z,     EnumHasAnyFlags(ChannelsToKey, EMovieSceneTransformChannel::TranslationZ)));
+	OutGeneratedKeys.Add(FMovieSceneChannelValueSetter::Create<FMovieSceneDoubleChannel>(ChannelHandles[3].GetChannelIndex(), CurrentRotation.Roll,  EnumHasAnyFlags(ChannelsToKey, EMovieSceneTransformChannel::RotationX)));
+	OutGeneratedKeys.Add(FMovieSceneChannelValueSetter::Create<FMovieSceneDoubleChannel>(ChannelHandles[4].GetChannelIndex(), CurrentRotation.Pitch, EnumHasAnyFlags(ChannelsToKey, EMovieSceneTransformChannel::RotationY)));
+	OutGeneratedKeys.Add(FMovieSceneChannelValueSetter::Create<FMovieSceneDoubleChannel>(ChannelHandles[5].GetChannelIndex(), CurrentRotation.Yaw,   EnumHasAnyFlags(ChannelsToKey, EMovieSceneTransformChannel::RotationZ)));
 }
 
 TSharedRef<ISequencerTrackEditor> FSubTrackEditor::CreateTrackEditor(TSharedRef<ISequencer> InSequencer)
@@ -365,17 +396,27 @@ double FSubTrackEditor::UnwindChannel(const double& OldValue, double NewValue)
 	return NewValue;
 }
 
-void FSubTrackEditor::ProcessKeyOperation(FFrameNumber InKeyTime, const UE::Sequencer::FKeyOperation& Operation, ISequencer& InSequencer)
+FText FSubTrackEditor::GetDisplayName() const
 {
-	auto Iterator = [this, InKeyTime, &InSequencer](UMovieSceneTrack* Track, TArrayView<const UE::Sequencer::FKeySectionOperation> Operations)
+	return LOCTEXT("SubsequenceTrackEditor_DisplayName", "Subsequence");
+}
+
+void FSubTrackEditor::ProcessKeyOperation(FFrameNumber InKeyTime, const UE::Sequencer::FKeyOperation& Operation, ISequencer& InSequencer, TArray<UE::Sequencer::FAddKeyResult>* OutResults)
+{
+	using namespace UE::Sequencer;
+
+	auto Iterator = [this, InKeyTime, &InSequencer, OutResults](UMovieSceneTrack* Track, TArrayView<const UE::Sequencer::FKeySectionOperation> Operations)
 	{
-		this->ProcessKeyOperationInternal(Operations, InSequencer, InKeyTime);
+		this->ProcessKeyOperationInternal(Operations, InSequencer, InKeyTime, OutResults);
 	};
 
 	Operation.IterateOperations(Iterator);
 }
-void FSubTrackEditor::ProcessKeyOperationInternal(TArrayView<const UE::Sequencer::FKeySectionOperation> SectionsToKey, ISequencer& InSequencer, FFrameNumber KeyTime)
+
+void FSubTrackEditor::ProcessKeyOperationInternal(TArrayView<const UE::Sequencer::FKeySectionOperation> SectionsToKey, ISequencer& InSequencer, FFrameNumber KeyTime, TArray<UE::Sequencer::FAddKeyResult>* OutResults)
 {
+	using namespace UE::Sequencer;
+
 	for (int32 Index = 0; Index < SectionsToKey.Num(); ++Index)
 	{
 		for (TSharedPtr<IKeyArea> KeyArea : SectionsToKey[Index].KeyAreas)
@@ -431,12 +472,28 @@ void FSubTrackEditor::ProcessKeyOperationInternal(TArrayView<const UE::Sequencer
 					}
 
 					EMovieSceneKeyInterpolation Interpolation = GetInterpolationMode(Channel, KeyTime, InSequencer.GetKeyInterpolation());
-					AddKeyToChannel(Channel, KeyTime, Value, Interpolation);
+					FKeyHandle KeyHandle = AddKeyToChannel(Channel, KeyTime, Value, Interpolation);
+
+					if (OutResults)
+					{
+						FAddKeyResult Result;
+						Result.KeyArea = KeyArea;
+						Result.KeyHandle = KeyHandle;
+						OutResults->Add(Result);
+					}
 				}
 			}
 			else
 			{
-				KeyArea->AddOrUpdateKey(KeyTime, FGuid(), InSequencer);
+				FKeyHandle KeyHandle = KeyArea->AddOrUpdateKey(KeyTime, FGuid(), InSequencer);
+				
+				if (OutResults)
+				{
+					FAddKeyResult Result;
+					Result.KeyArea = KeyArea;
+					Result.KeyHandle = KeyHandle;
+					OutResults->Add(Result);
+				}
 			}
 		}
 	}
@@ -484,7 +541,7 @@ bool FSubTrackEditor::HandleAssetAdded(UObject* Asset, const FGuid& TargetObject
 
 	if (CanAddSubSequence(*Sequence))
 	{
-		const FScopedTransaction Transaction(FText::Join(FText::FromString(" "), LOCTEXT("AddText", "Add"), GetSubTrackName(), LOCTEXT("TrackText", "Track")));
+		const FScopedTransaction Transaction(FText::Join(FText::FromString(" "), LOCTEXT("AddText", "Add"), GetSubTrackName()));
 
 		int32 RowIndex = INDEX_NONE;
 		UMovieSceneTrack* Track = nullptr;
@@ -701,6 +758,190 @@ bool FSubTrackEditor::GetDefaultExpansionState(UMovieSceneTrack* InTrack) const
 }
 
 
+bool FSubTrackEditor::CanAddTransformKeysForSelectedObjects() const
+{
+	// WASD hotkeys to fly the viewport can conflict with hotkeys for setting keyframes (ie. s). 
+	// If the viewport is moving, disregard setting keyframes.
+	for (FLevelEditorViewportClient* LevelVC : GEditor->GetLevelViewportClients())
+	{
+		if (LevelVC && LevelVC->IsMovingCamera())
+		{
+			return false;
+		}
+	}
+
+	if (USelection* SelectedActors = GEditor->GetSelectedActors())
+	{
+		if(SelectedActors->Num() > 0)
+		{
+			return false;
+		}
+	}
+
+	const TSharedPtr<ISequencer> PinnedSequencer = GetSequencer();
+
+	if (!PinnedSequencer.IsValid())
+	{
+		return false;
+	}
+
+	TArray<UMovieSceneSection*> OutSections;
+	PinnedSequencer->GetSelectedSections(OutSections);
+
+	for (UMovieSceneSection* Section : OutSections)
+	{
+		if (const UMovieSceneSubSection* SubSection = Cast<UMovieSceneSubSection>(Section))
+		{
+			UMovieSceneTrack* OuterTrack = Cast<UMovieSceneTrack>(SubSection->GetOuter());
+			if (OuterTrack && OuterTrack->GetSectionToKey())
+			{
+				if (OuterTrack->GetSectionToKey() == SubSection && SubSection->IsTransformOriginEditable())
+				{
+					return true;
+				}
+			}
+			else if (SubSection->IsTransformOriginEditable())
+			{
+				return true;
+			}
+		}
+	}
+
+	TArray<UMovieSceneTrack*> OutTracks;
+	PinnedSequencer->GetSelectedTracks(OutTracks);
+
+	for (UMovieSceneTrack* Track : OutTracks)
+	{
+		if (const UMovieSceneSubTrack* SubTrack = Cast<UMovieSceneSubTrack>(Track))
+		{
+			if (const UMovieSceneSection* SectionToKey = SubTrack->GetSectionToKey())
+			{
+				const UMovieSceneSubSection* SubSectionToKey = Cast<UMovieSceneSubSection>(SectionToKey);
+				if (SubSectionToKey && SubSectionToKey->IsTransformOriginEditable())
+				{
+					return true;
+				}
+			}
+			else if (SubTrack->GetAllSections().Num())
+			{
+				for (UMovieSceneSection* Section : SubTrack->FindAllSections(PinnedSequencer.Get()->GetLocalTime().Time.FrameNumber))
+				{
+					UMovieSceneSubSection* SubSection = Cast<UMovieSceneSubSection>(Section);
+					if (SubSection && SubSection->IsTransformOriginEditable())
+					{
+						return true;
+					}
+				}
+			}
+		}
+	}
+
+	return false;
+}
+
+void FSubTrackEditor::GetSectionsToKey(TArray<UMovieSceneSubSection*>& OutSectionsToKey) const
+{
+	const TSharedPtr<ISequencer> PinnedSequencer = GetSequencer();
+
+	if (!PinnedSequencer.IsValid())
+	{
+		return;
+	}
+
+	TArray<UMovieSceneSection*> OutSections;
+	PinnedSequencer->GetSelectedSections(OutSections);
+
+	for (UMovieSceneSection* Section : OutSections)
+	{
+		if (UMovieSceneSubSection* SubSection = Cast<UMovieSceneSubSection>(Section))
+		{
+			const UMovieSceneTrack* OwningTrack = Cast<UMovieSceneTrack>(SubSection->GetOuter());
+
+			if(OwningTrack && OwningTrack->GetSectionToKey())
+			{
+				if (SubSection == OwningTrack->GetSectionToKey() && SubSection->IsTransformOriginEditable())
+				{
+					OutSectionsToKey.Add(SubSection);
+				}
+			}
+			else if (SubSection->IsTransformOriginEditable())
+			{
+				OutSectionsToKey.Add(SubSection);
+			}
+		}
+	}
+	
+	TArray<UMovieSceneTrack*> OutTracks;
+	PinnedSequencer->GetSelectedTracks(OutTracks);
+
+	for (const UMovieSceneTrack* Track : OutTracks)
+	{
+		if (const UMovieSceneSubTrack* SubTrack = Cast<UMovieSceneSubTrack>(Track))
+		{
+			UMovieSceneSubSection* SubSectionToKey = Cast<UMovieSceneSubSection>(SubTrack->GetSectionToKey());
+			if (SubSectionToKey && SubSectionToKey->IsTransformOriginEditable())
+			{
+				OutSectionsToKey.AddUnique(SubSectionToKey);
+			}
+			else if (SubTrack->GetAllSections().Num())
+			{
+				for (UMovieSceneSection* Section : SubTrack->FindAllSections(PinnedSequencer.Get()->GetLocalTime().Time.FrameNumber))
+				{
+					UMovieSceneSubSection* SubSection = Cast<UMovieSceneSubSection>(Section);
+					if (SubSection && SubSection->IsTransformOriginEditable())
+					{
+						OutSectionsToKey.AddUnique(SubSection);
+					}
+				}
+			}
+		}
+	}
+}
+
+void FSubTrackEditor::OnAddTransformKeysForSelectedObjects(EMovieSceneTransformChannel Channel)
+{
+	// WASD hotkeys to fly the viewport can conflict with hotkeys for setting keyframes (ie. s). 
+	// If the viewport is moving, disregard setting keyframes.
+	for (FLevelEditorViewportClient* LevelVC : GEditor->GetLevelViewportClients())
+	{
+		if (LevelVC && LevelVC->IsMovingCamera())
+		{
+			return;
+		}
+	}
+
+	if (USelection* SelectedActors = GEditor->GetSelectedActors())
+	{
+		if(SelectedActors->Num() > 0)
+		{
+			return;
+		}
+	}
+	
+	const TSharedPtr<ISequencer> PinnedSequencer = GetSequencer();
+
+	// Create a transaction record because we are about to add keys
+	const bool bShouldActuallyTransact = !GIsTransacting;		// Don't transact if we're recording in a PIE world.  That type of keyframe capture cannot be undone.
+	FScopedTransaction AutoKeyTransaction( NSLOCTEXT("AnimatablePropertyTool", "PropertyChanged", "Animatable Property Changed"), bShouldActuallyTransact);
+
+	TArray<UMovieSceneSubSection*> SectionsToKey;
+
+	GetSectionsToKey(SectionsToKey);
+
+	for(UMovieSceneSubSection* SubSection : SectionsToKey)
+	{
+		FTransform CurrentTransform = GetTransformOriginDataForSubSection(SubSection);
+		
+		FGeneratedTrackKeys GeneratedKeys;
+		
+		GetOriginKeys(CurrentTransform.GetLocation(), CurrentTransform.Rotator(), Channel, SubSection, GeneratedKeys);
+		
+		FKeyPropertyResult KeyResults = AddKeysToSection(SubSection, GetTimeForKey(), GeneratedKeys, ESequencerKeyMode::ManualKeyForced);
+		
+		SubSection->Modify(true);
+	}
+}
+
 void FSubTrackEditor::InsertSection(UMovieSceneTrack* Track)
 {
 	FFrameTime NewSectionStartTime = GetSequencer()->GetLocalTime().Time;
@@ -843,11 +1084,6 @@ void FSubTrackEditor::CreateNewTake(UMovieSceneSubSection* Section)
 			GetSequencer()->ThrobSectionSelection();
 		}
 	}
-}
-
-void FSubTrackEditor::SwitchTake(UObject* TakeObject)
-{
-	ChangeTake(Cast<UMovieSceneSequence>(TakeObject));
 }
 
 void FSubTrackEditor::ChangeTake(UMovieSceneSequence* Sequence)
@@ -1063,7 +1299,7 @@ bool FSubTrackEditor::CanAddSubSequence(const UMovieSceneSequence& Sequence) con
 
 FText FSubTrackEditor::GetSubTrackName() const
 {
-	return LOCTEXT("SubTrackName", "Subsequence");
+	return LOCTEXT("SubTrackName", "Subsequence Track");
 }
 
 FText FSubTrackEditor::GetSubTrackToolTip() const
@@ -1124,69 +1360,19 @@ void FSubTrackEditor::UpdateOrigin(FVector InPosition, FRotator InRotation)
 	FScopedTransaction AutoKeyTransaction( NSLOCTEXT("AnimatablePropertyTool", "PropertyChanged", "Animatable Property Changed"), bShouldActuallyTransact);
 
 	TArray<UMovieSceneSubSection*> SectionsToKey;
-	
-	TArray<UMovieSceneSection*> SelectedSections;
-	GetSequencer()->GetSelectedSections(SelectedSections);
 
-	// Gather selected sections first, since they may be part of a track as well, and they may need to be removed if section to key is set.
-	for(UMovieSceneSection* Section : SelectedSections)
-	{
-		if(UMovieSceneSubSection* SubSection = Cast<UMovieSceneSubSection>(Section))
-		{
-			if(SubSection->IsTransformOriginEditable())
-			{
-				SectionsToKey.AddUnique(SubSection);
-			}
-		}
-	}
-	
-	TArray<UMovieSceneTrack*> SelectedTracks;
-	GetSequencer()->GetSelectedTracks(SelectedTracks);
-	for (UMovieSceneTrack* Track : SelectedTracks)
-	{
-		if(UMovieSceneSubTrack* SubTrack = Cast<UMovieSceneSubTrack>(Track))
-		{
-			FGeneratedTrackKeys GeneratedTrackKeys;
-			UMovieSceneSubSection* SectionToKey = Cast<UMovieSceneSubSection>(SubTrack->GetSectionToKey());
-			if(SectionToKey)
-			{
-				// Remove other sections from this track, since section to key takes precedence.
-				for(UMovieSceneSection* Section : SubTrack->GetAllSections())
-				{
-					if(UMovieSceneSubSection* SubSection = Cast<UMovieSceneSubSection>(Section))
-					{
-						SectionsToKey.Remove(SubSection);
-					}
-				}
-				SectionsToKey.AddUnique(SectionToKey);
-			}
-			else
-			{
-				for(UMovieSceneSection* Section : SubTrack->GetAllSections())
-				{
-					if(UMovieSceneSubSection* SubSection = Cast<UMovieSceneSubSection>(Section))
-					{
-						if(SubSection->IsTransformOriginEditable())
-						{
-							SectionsToKey.AddUnique(SubSection);
-						}
-					}
-				}
-			}
-		}
-	}
+	GetSectionsToKey(SectionsToKey);
 	
 	for(UMovieSceneSubSection* SubSection : SectionsToKey)
 	{
-		EMovieSceneTransformChannel ExistingChannels = SubSection->GetMask().GetChannels();
-
 		FTransform PreviousTransform = GetTransformOriginDataForSubSection(SubSection);
 		
 		// Default to dirtying the section, since we may be adding keys 
 		bool bShouldMarkDirty = true;
 		
 		FGeneratedTrackKeys GeneratedKeys;
-		GetOriginKeys(PreviousTransform.GetLocation() + InPosition, PreviousTransform.Rotator() + InRotation, SubSection, GeneratedKeys);
+		
+		GetOriginKeys(PreviousTransform.GetLocation() + InPosition, (PreviousTransform * FTransform(InRotation)).Rotator(), EMovieSceneTransformChannel::Translation | EMovieSceneTransformChannel::Rotation, SubSection, GeneratedKeys);
 		
 		FKeyPropertyResult KeyResults = AddKeysToSection(SubSection, GetTimeForKey(), GeneratedKeys, ESequencerKeyMode::AutoKey);
 
@@ -1196,7 +1382,7 @@ void FSubTrackEditor::UpdateOrigin(FVector InPosition, FRotator InRotation)
 			// Preview key data is transient, and should not dirty the sequence.
 			bShouldMarkDirty = false;
 			SubSection->SetKeyPreviewPosition(PreviousTransform.GetLocation() + InPosition);
-			SubSection->SetKeyPreviewRotation(PreviousTransform.Rotator() + InRotation);
+			SubSection->SetKeyPreviewRotation((PreviousTransform * FTransform(InRotation)).Rotator());
 
 			// Preview data needs to be reverted when playing the sequence, scrubbing the sequence, or navigating to a different sequence
 			// This array keeps track of sections with preview data and reverts them in FSubTrackEditor::RevertSectionPreviews
@@ -1231,6 +1417,13 @@ void FSubTrackEditor::ResetSectionPreviews()
 		bSectionReverted = true;
 	}
 
+	FSubTrackEditorMode* EditorMode = static_cast<FSubTrackEditorMode*>(GLevelEditorModeTools().GetActiveMode(FSubTrackEditorMode::ModeName));
+
+	if (EditorMode)
+	{
+		EditorMode->ClearCachedCoordinates();
+	}
+	
 	if(bSectionReverted)
 	{
 		GetSequencer()->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::TrackValueChanged);		
@@ -1350,7 +1543,7 @@ void FSubTrackEditor::HandleAddSubTrackMenuEntryExecute()
 		return;
 	}
 
-	const FScopedTransaction Transaction(FText::Join(FText::FromString(" "), LOCTEXT("AddText", "Add"), GetSubTrackName(), LOCTEXT("TrackText", "Track")));
+	const FScopedTransaction Transaction(FText::Join(FText::FromString(" "), LOCTEXT("AddText", "Add"), GetSubTrackName()));
 	FocusedMovieScene->Modify();
 
 	UMovieSceneSubTrack* NewTrack = FindOrCreateSubTrack(FocusedMovieScene, nullptr);
@@ -1408,7 +1601,9 @@ TSharedRef<SWidget> FSubTrackEditor::HandleAddSubSequenceComboButtonGetMenuConte
 			AssetPickerConfig.OnAssetEnterPressed = FOnAssetEnterPressed::CreateRaw( this, &FSubTrackEditor::HandleAddSubSequenceComboButtonMenuEntryEnterPressed, Track);
 			AssetPickerConfig.bAllowNullSelection = false;
 			AssetPickerConfig.bAddFilterUI = true;
+			AssetPickerConfig.bShowTypeInColumnView = false;
 			AssetPickerConfig.InitialAssetViewType = EAssetViewType::List;
+			AssetPickerConfig.Filter.bRecursiveClasses = true;
 			GetSupportedSequenceClassPaths(AssetPickerConfig.Filter.ClassPaths);
 			AssetPickerConfig.SaveSettingsName = TEXT("SequencerAssetPicker");
 			AssetPickerConfig.AdditionalReferencingAssets.Add(FAssetData(Sequence));

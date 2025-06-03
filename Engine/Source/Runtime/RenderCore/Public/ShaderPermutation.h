@@ -14,6 +14,35 @@ inline constexpr bool bLogPermutations = false;
 
 struct FShaderCompilerEnvironment;
 
+// Flags that can specialize shader permutations compiled for specific platforms
+enum class EShaderPermutationFlags : uint32
+{
+	None = 0u,
+	HasEditorOnlyData = (1u << 0),
+	IsODSCOnly = (1u << 1),
+};
+ENUM_CLASS_FLAGS(EShaderPermutationFlags);
+
+struct FShaderPermutationParameters
+{
+	// Shader platform to compile to.
+	const EShaderPlatform Platform;
+
+	// Unique permutation identifier of the material shader type.
+	const int32 PermutationId;
+
+	// Flags that describe the permutation
+	const EShaderPermutationFlags Flags;
+
+	// Default to include editor-only shaders, to maintain backwards-compatibility
+	explicit FShaderPermutationParameters(EShaderPlatform InPlatform, int32 InPermutationId = 0, EShaderPermutationFlags InFlags = EShaderPermutationFlags::HasEditorOnlyData)
+		: Platform(InPlatform)
+		, PermutationId(InPermutationId)
+		, Flags(InFlags)
+	{
+	}
+};
+
 /** Defines at compile time a boolean permutation dimension. */
 struct FShaderPermutationBool
 {
@@ -273,7 +302,7 @@ struct TShaderPermutationDomain
 
 // C++11 doesn't allow partial specialization of templates method or function. So we spetialise class that have
 // non spetialised static method, but leave templated static function.
-template<bool BooleanSpetialization>
+template<bool BooleanSpecialization>
 class TShaderPermutationDomainSpetialization
 {
 public:
@@ -380,6 +409,13 @@ struct TShaderPermutationDomain<TDimension, Ts...>
 	}
 
 
+	/** Get the tail of the dimensions. */
+	FORCEINLINE const typename Super::Type& GetTail() const
+	{
+		return Tail;
+	}
+
+
 	/** Modify the shader's compilation environment. */
 	void ModifyCompilationEnvironment(FShaderCompilerEnvironment& OutEnvironment) const
 	{
@@ -419,7 +455,7 @@ struct TShaderPermutationDomain<TDimension, Ts...>
 	}
 
 private:
-	template<bool BooleanSpetialization>
+	template<bool BooleanSpecialization>
 	friend class TShaderPermutationDomainSpetialization;
 
 	typename TDimension::Type DimensionValue;

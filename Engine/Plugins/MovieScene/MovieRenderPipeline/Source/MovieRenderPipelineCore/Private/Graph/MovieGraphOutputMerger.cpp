@@ -64,15 +64,25 @@ namespace UE::MovieGraph
 			FString FinalFilePath;
 			{
 				// TODO: Add Tile X/Y when tiling is available
-				const FString OutputName = FString::Printf(TEXT("%s_%s_%s_%s_%s_SS_%d_TS_%d.%d"),
-					*TraversalContext.Shot->OuterName,
-					*TraversalContext.RenderDataIdentifier.LayerName,
-					*TraversalContext.RenderDataIdentifier.RendererName,
-					*TraversalContext.RenderDataIdentifier.SubResourceName,
-					*TraversalContext.RenderDataIdentifier.CameraName,
-					TraversalContext.Time.SpatialSampleIndex,
-					TraversalContext.Time.TemporalSampleIndex,
-					TraversalContext.Time.OutputFrameNumber);
+				FString OutputName;
+				if (Payload->Debug_OverrideFilename.IsEmpty())
+				{
+
+					OutputName = FString::Printf(TEXT("%s_%s_%s_%s_%s_SS_%d_TS_%d.%d"),
+						*TraversalContext.Shot->OuterName,
+						*TraversalContext.RenderDataIdentifier.LayerName,
+						*TraversalContext.RenderDataIdentifier.RendererName,
+						*TraversalContext.RenderDataIdentifier.SubResourceName,
+						*TraversalContext.RenderDataIdentifier.CameraName,
+						TraversalContext.Time.SpatialSampleIndex,
+						TraversalContext.Time.TemporalSampleIndex,
+						TraversalContext.Time.OutputFrameNumber);
+				}
+				else
+				{
+					// If provided, we assume they've already resolved the formatting for the exact name they want.
+					OutputName = Payload->Debug_OverrideFilename;
+				}
 
 				const UMovieGraphGlobalOutputSettingNode* OutputSettings =
 					EvaluatedConfig->GetSettingForBranch<UMovieGraphGlobalOutputSettingNode>(UMovieGraphNode::GlobalsPinName);
@@ -142,10 +152,13 @@ namespace UE::MovieGraph
 		
 		if (FinishedPasses == TotalPasses)
 		{
-			// Merge in any metadata produced by the render
-			for (const TPair<FString, FString>& Metadata : Payload->AdditionalFileMetadata)
+			// Merge in any metadata produced by the render (there may be multiple passes that need to be merged)
+			for (const FMovieGraphPassData& PassData : OutputFrame->ImageOutputData)
 			{
-				OutputFrame->FileMetadata.Add(Metadata);
+				const FMovieGraphSampleState* PassPayload = PassData.Value->GetPayload<FMovieGraphSampleState>();
+				check(PassPayload);
+
+				OutputFrame->FileMetadata.Append(PassPayload->AdditionalFileMetadata);
 			}
 			
 			// Sort the output frames. This is only really important for multi-channel formats like EXR, but it lets passes

@@ -3,13 +3,19 @@
 #pragma once
 
 #include "UbaLogWriter.h"
-#include "UbaSynchronization.h"
+#include "UbaMemory.h"
 #include <stdarg.h>
 
 #define UBA_DEBUG_LOGGER 0
+#define UBA_LOG_STALLS 0
 
 namespace uba
 {
+	class StringBufferBase;
+	struct BinaryReader;
+	struct StringView;
+	using TraverseThreadErrorFunc = Function<void(const StringView& error)>;
+
 	struct LogEntry
 	{
 		LogEntryType type;
@@ -21,17 +27,20 @@ namespace uba
 	public:
 		Logger() {}
 		bool Error(const tchar* format, ...);
-		void Warning(const tchar* format, ...);
-		void Info(const tchar* format, ...);
-		void Detail(const tchar* format, ...);
-		void Debug(const tchar* format, ...);
+		bool Warning(const tchar* format, ...);
+		Logger& Info(const tchar* format, ...);
+		Logger& Detail(const tchar* format, ...);
+		Logger& Debug(const tchar* format, ...);
 		void Logf(LogEntryType type, const tchar* format, ...);
 		void LogArg(LogEntryType type, const tchar* format, va_list& args);
+		void Log(LogEntryType type, const StringView& str);
 
 		virtual void BeginScope() = 0;
 		virtual void EndScope() = 0;
 		virtual void Log(LogEntryType type, const tchar* str, u32 strLen) = 0;
 		virtual ~Logger() {}
+
+		bool ToFalse() { return false; }
 	};
 
 	class LoggerWithWriter : public Logger
@@ -42,6 +51,7 @@ namespace uba
 		virtual void EndScope() { m_writer.EndScope(); }
 		virtual void Log(LogEntryType type, const tchar* str, u32 strLen) { m_writer.Log(type, str, strLen, m_prefix, m_prefixLen); }
 
+		using Logger::Log;
 		LogWriter& m_writer;
 		const tchar* m_prefix;
 		u32 m_prefixLen;
@@ -51,6 +61,7 @@ namespace uba
 	{
 		MutableLogger(LogWriter& writer, const tchar* prefix) : LoggerWithWriter(writer, prefix) {}
 		virtual void Log(LogEntryType type, const tchar* str, u32 strLen) override { if (!isMuted) LoggerWithWriter::Log(type, str, strLen); }
+		using LoggerWithWriter::Log;
 		Atomic<u32> isMuted;
 	};
 
@@ -82,10 +93,32 @@ namespace uba
 
 
 	#if UBA_DEBUG_LOGGER
-	bool StartDebugLogger(Logger& outerLogger, const tchar* fileName);
-	void StopDebugLogger();
-	extern LoggerWithWriter g_debugLogger;
+	Logger* StartDebugLogger(Logger& outerLogger, const tchar* fileName);
+	Logger* StopDebugLogger(Logger* logger);
 	#endif
 
+	void ParseCallstackInfo(StringBufferBase& out, BinaryReader& reader, const tchar* executable, const StringView* searchPaths);
 	void PrintContentionSummary(class Logger& logger);
+
+	struct CallstackInfo { Vector<u8> data; Vector<u32> threadIds; TString desc; };
+	void TraverseAllCallstacks(const Function<void(const CallstackInfo&)>& func, const TraverseThreadErrorFunc& errorFunc);
+	void PrintAllCallstacks(Logger& logger);
+
+
+	struct LogStallScope
+	{
+		LogStallScope(Logger& logger, LogEntryType type, u64 timeSeconds, const tchar* messageFormat);
+		~LogStallScope();
+		void Leave();
+		Logger& logger;
+		LogEntryType type;
+		u64 timeSeconds;
+		u64 timeStart;
+		const tchar* messageFormat;
+	};
+	#if UBA_LOG_STALLS
+	#define LOG_STALL_SCOPE(logger, timeSeconds, messageFormat) LogStallScope lss(logger, LogEntryType_Error, timeSeconds, messageFormat);
+	#else
+	#define LOG_STALL_SCOPE(logger, timeSeconds, messageFormat)
+	#endif
 }

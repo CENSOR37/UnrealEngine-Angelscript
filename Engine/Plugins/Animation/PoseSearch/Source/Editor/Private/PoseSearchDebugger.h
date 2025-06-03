@@ -30,7 +30,7 @@ public:
 	static FDebugger* Get() { return Debugger; }
 	static void Initialize();
 	static void Shutdown();
-	static const FName ModularFeatureName;
+	virtual FString GetName() { return TEXT("PoseSearchDebugger"); }
 
 	// Shared data from the Rewind Debugger singleton
 	static bool IsPIESimulating();
@@ -118,6 +118,12 @@ private:
 	virtual TSharedPtr<RewindDebugger::FRewindDebuggerTrack> CreateTrackInternal(uint64 ObjectId) const override;
 	virtual bool HasDebugInfoInternal(uint64 ObjectId) const override;
 	virtual int32 GetSortOrderPriorityInternal() const override { return 10; };
+};
+
+class FAnimNextDebuggerTrackCreator : public FDebuggerTrackCreator
+{
+private:
+	virtual FName GetTargetTypeNameInternal() const override { return "AnimNextComponent"; }
 };
 
 } // namespace UE::PoseSearch

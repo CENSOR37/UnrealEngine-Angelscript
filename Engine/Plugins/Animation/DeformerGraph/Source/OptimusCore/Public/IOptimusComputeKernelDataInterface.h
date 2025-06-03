@@ -8,8 +8,8 @@
 
 class UOptimusComponentSourceBinding;
 
-UINTERFACE()
-class OPTIMUSCORE_API UOptimusComputeKernelDataInterface :
+UINTERFACE(MinimalAPI)
+class UOptimusComputeKernelDataInterface :
 	public UInterface
 {
 	GENERATED_BODY()
@@ -18,11 +18,16 @@ class OPTIMUSCORE_API UOptimusComputeKernelDataInterface :
 /**
  * Interface that provides a mechanism for compute kernel to setup its kernel data interface
  */
-class OPTIMUSCORE_API IOptimusComputeKernelDataInterface
+class IOptimusComputeKernelDataInterface
 {
 public:
 	GENERATED_BODY()
+	
 	virtual void SetExecutionDomain(const FString& InExecutionDomain) = 0;
 	virtual void SetComponentBinding(const UOptimusComponentSourceBinding* InBinding) = 0;
+	virtual const FString& GetExecutionDomain() const = 0;
+	virtual const TCHAR* GetReadNumThreadsFunctionName() const = 0;
+	virtual const TCHAR* GetReadNumThreadsPerInvocationFunctionName() const = 0;
+	virtual const TCHAR* GetReadThreadIndexOffsetFunctionName() const = 0;
 	
 };

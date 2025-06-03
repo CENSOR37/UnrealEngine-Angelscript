@@ -26,16 +26,17 @@
 #include "AssetRegistry/AssetData.h"
 #include "ContentStreaming.h"
 #include "Animation/MorphTarget.h"
+#include "MuCO/MutableStreamableManager.h"
 #include "UObject/StrongObjectPtr.h"
 
 #include "Tasks/Task.h"
 
 #include "CustomizableObjectSystemPrivate.generated.h"
 
-#if WITH_EDITORONLY_DATA
-class UEditorImageProvider;
-#endif
+#define UE_API CUSTOMIZABLEOBJECT_API
 
+class FMutableStreamRequest;
+class UEditorImageProvider;
 class UCustomizableObjectSystem;
 namespace LowLevelTasks { enum class ETaskPriority : int8; }
 struct FTexturePlatformData;
@@ -44,8 +45,132 @@ struct FTexturePlatformData;
 #define MUTABLE_STREAMED_DATA_MAXCHUNKSIZE		(512 * 1024 * 1024)
 
 
+extern TAutoConsoleVariable<bool> CVarMutableHighPriorityLoading;
+
+
+/** Serialized Morph data. */
+struct FMorphTargetMeshData
+{
+	/** Names of the Morph Targets. */
+	TArray<FName> NameResolutionMap;
+
+	/** Vertex data. Each vertex contains an index to the NameResolutionMap. */
+	TArray<FMorphTargetVertexData> Data;
+};
+
+
+/** Serialized Cloth data. */
+struct FClothingMeshData
+{
+	int32 ClothingAssetIndex = INDEX_NONE;
+	int32 ClothingAssetLOD = INDEX_NONE;
+
+	/** Per vertex data. */
+	TArray<FCustomizableObjectMeshToMeshVertData> Data;
+};
+
+
+/** Mapping of FMorphTargetVertexData local names to global names. */
+struct FMappedMorphTargetMeshData
+{
+	/** Index is the local name. Value is the index to a global name table. */
+	TArray<int32> NameResolutionMap;
+
+	/** Pointer to the original data with indices to local names. */
+	const TArray<FMorphTargetVertexData>* DataView = nullptr;
+};
+
+
+/* Reconstruct the final Morph Targets using the global names.
+ * @param Mesh Used to know which MappedMorphTargets vertices must be removed.
+ * @param GlobalNames
+ * @param OutMorphTargets resulting Morph Targets with the indices pointing to GlobalNames. */
+void ReconstructMorphTargets(const mu::FMesh& Mesh, const TArray<FName>& GlobalNames, const TMap<uint32, FMappedMorphTargetMeshData>& MappedMorphTargets, TArray<FMorphTargetLODModel>& OutMorphTargets);
+
+
+/** Request the Mutable Data Streamer to load Morph Target blocks. Does not stream them.
+ *  @param MutableDataStreamer Streamer to request the blocks.
+ *  @param Mesh Mutable mesh to obtain which blocks to load.
+ *  @param StreamingResult Key is the block. Value is the container where the data will be deserialized once streamed. */
+void LoadMorphTargetsData(FMutableStreamRequest& MutableDataStreamer, const TSharedRef<const mu::FMesh>& Mesh, TMap<uint32, FMorphTargetMeshData>& StreamingResult);
+
+void LoadMorphTargetsMetadata(const FMutableStreamRequest& MutableDataStreamer, const TSharedRef<const mu::FMesh>& Mesh, TMap<uint32, FMorphTargetMeshData>& StreamingResult);
+
+
+/** Request the Mutable Data Streamer to load Cloth blocks. Does not stream them.
+ *  @param MutableDataStreamer Streamer to request the blocks.
+ *  @param Mesh Mutable mesh to obtain which blocks to load.
+ *  @param StreamingResult Key is the block. Value is the container where the data will be deserialized once streamed. */
+void LoadClothing(FMutableStreamRequest& MutableDataStreamer, const TSharedRef<const mu::FMesh>& Mesh, TMap<uint32, FClothingMeshData>& StreamingResult);
+
+
 /** End a Customizable Object Instance Update. All code paths of an update have to end here. */
 void FinishUpdateGlobal(const TSharedRef<FUpdateContextPrivate>& Context);
+
+
+#if WITH_EDITOR
+
+/**
+ * Class used to hold some MutableSystem settings to be used during the update of a given instance.
+ * It will store the settings used by the system during the setup of this object and so later can be reverted back.
+ */
+class FMutableSystemSettingsOverrides
+{
+public:
+	UE_API FMutableSystemSettingsOverrides(bool bUseProgressiveMipStreaming, bool bOnlyGenerateRequestedLODs, mu::FImageOperator::FImagePixelFormatFunc InImagePixelFormatFunc);
+	
+	/** Apply the settings set in this object to the mutable system. */
+	UE_API void ApplySettingsOverrides() const;
+
+	/** Restore the mutable system settings to a state prior to the setup of this object */
+	UE_API void RestoreSettings() const;
+
+
+private:
+	
+	// Requested values
+	bool bIsProgressiveMipStreamingEnabled = false;
+	bool bIsOnlyGenerateRequestedLODsEnabled = false;
+	mu::FImageOperator::FImagePixelFormatFunc ImagePixelFormatFunc;
+	
+	// previous values. Cached at the time of creating this object
+	bool bOldIsProgressiveMipStreamingEnabled = false;
+	bool bOldIsOnlyGenerateRequestedLODsEnabled = false;
+	mu::FImageOperator::FImagePixelFormatFunc OldImagePixelFormatFunc;
+};
+
+#endif
+
+
+/** Strongly typed index for the index of a component in a UCustomizableObjectInstance. */
+class FCustomizableObjectInstanceComponentIndex
+{
+private:
+
+	int32 Index = 0;
+
+public:
+
+	explicit FCustomizableObjectInstanceComponentIndex(int32 InIndex = 0)
+		: Index(InIndex)
+	{
+	}
+
+	inline void Invalidate()
+	{
+		Index = INDEX_NONE;
+	}
+
+	inline bool IsValid() const
+	{
+		return Index != INDEX_NONE;
+	}
+
+	inline int32 GetValue() const
+	{
+		return Index;
+	}
+};
 
 
 class FMutableUpdateCandidate
@@ -56,18 +181,20 @@ public:
 	EQueuePriorityType Priority = EQueuePriorityType::Med;
 
 	// These are the LODs that would be applied if this candidate is chosen
-	int32 MinLOD = 0;
+	TMap<FName, uint8> MinLOD;
 
-	/** Array of RequestedLODs per component to generate if this candidate is chosen */
-	TArray<uint16> RequestedLODLevels;
+	// These are the LODs that would be copied to the descriptor to trigger mesh updates on quality setting changes.
+	TMap<FName, uint8> QualitySettingMinLODs;
+
+	TMap<FName, uint8> FirstRequestedLOD;
 
 	FMutableUpdateCandidate(UCustomizableObjectInstance* InCustomizableObjectInstance);
-
-
-	FMutableUpdateCandidate(const UCustomizableObjectInstance* InCustomizableObjectInstance, const int32 InMinLOD,
-		const TArray<uint16>& InRequestedLODLevels) :
-		CustomizableObjectInstance(const_cast<UCustomizableObjectInstance*>(InCustomizableObjectInstance)), MinLOD(InMinLOD),
-		RequestedLODLevels(InRequestedLODLevels) {}
+	
+	FMutableUpdateCandidate(const UCustomizableObjectInstance* InCustomizableObjectInstance, const TMap<FName, uint8>& InMinLOD,
+		const TMap<FName, uint8>& InFirstRequestedLOD) :
+		CustomizableObjectInstance(const_cast<UCustomizableObjectInstance*>(InCustomizableObjectInstance)),
+		MinLOD(InMinLOD),
+		FirstRequestedLOD(InFirstRequestedLOD) {}
 
 	bool HasBeenIssued() const;
 
@@ -157,7 +284,7 @@ class FMutablePendingInstanceWork
 
 	TSet<FMutablePendingInstanceDiscard, FPendingInstanceDiscardKeyFuncs> PendingInstanceDiscards;
 
-	TSet<mu::Instance::ID> PendingIDsToRelease;
+	TSet<mu::FInstance::FID> PendingIDsToRelease;
 
 public:
 	// Returns the number of pending instance updates, LOD Updates and discards.
@@ -185,13 +312,13 @@ public:
 		return PendingInstanceDiscards.CreateIterator();
 	}
 
-	TSet<mu::Instance::ID>::TIterator GetIDsToReleaseIterator()
+	TSet<mu::FInstance::FID>::TIterator GetIDsToReleaseIterator()
 	{
 		return PendingIDsToRelease.CreateIterator();
 	}
 
 	void AddDiscard(const FMutablePendingInstanceDiscard& TaskToEnqueue);
-	void AddIDRelease(mu::Instance::ID IDToRelease);
+	void AddIDRelease(mu::FInstance::FID IDToRelease);
 
 	void RemoveAllUpdatesAndDiscardsAndReleases();
 };
@@ -269,37 +396,24 @@ struct FGeneratedMaterial
 	// Index of the material to instantiate (UCustomizableObject::ReferencedMaterials)
 	uint32 MaterialIndex = 0;
 
+#if WITH_EDITORONLY_DATA
+	// Name of the component that contains this material
+	UPROPERTY(Category = NoCategory, VisibleAnywhere)
+	FName ComponentName;
+#endif
+
 	bool operator==(const FGeneratedMaterial& Other) const { return SurfaceId == Other.SurfaceId && MaterialIndex == Other.MaterialIndex; };
 };
 
 
-DECLARE_DELEGATE(FMutableTaskDelegate);
-struct FMutableTask
+/** Final data per component. */
+struct FSkeletalMeshMorphTargets
 {
-	/** Actual function to perform in this task. */
-	FMutableTaskDelegate Function;
+	/** Name of the Morph Target. */
+	TArray<FName> RealTimeMorphTargetNames;
 
-	TArray<UE::Tasks::FTask, TFixedAllocator<2>> Dependencies; 
-	
-	/** Check if all the dependencies of this task have been completed. */
-	FORCEINLINE bool AreDependenciesComplete() const
-	{
-		for (const UE::Tasks::FTask& Dependency : Dependencies)
-		{
-			if (!Dependency.IsCompleted())
-			{
-				return false;
-			}
-		}
-
-		return true;
-	}
-
-	/** Free the handles for any dependency of this task. */
-	FORCEINLINE void ClearDependencies()
-	{
-		Dependencies.Empty();
-	}
+	/** First index is the Morph Target (in sync with RealTimeMorphTargetNames). Second index is the LOD. */
+	TArray<TArray<FMorphTargetLODModel>> RealTimeMorphsLODData; 
 };
 
 
@@ -317,8 +431,10 @@ struct FInstanceUpdateData
 		int32 BaseMip;
 		
 		uint16 FullImageSizeX, FullImageSizeY;
-		mu::Ptr<const mu::Image> Image;
+		TSharedPtr<const mu::FImage> Image;
 		TWeakObjectPtr<UTexture2D> Cached;
+
+		TArray<int32> ConstantImagesNeededToGenerate;
 
 		bool bIsPassThrough = false;
 		bool bIsNonProgressive = false;
@@ -365,8 +481,8 @@ struct FInstanceUpdateData
 
 	struct FLOD
 	{		
-		mu::FResourceID MeshID;
-		mu::Ptr<const mu::Mesh> Mesh;
+		mu::FResourceID MeshID = TNumericLimits<mu::FResourceID>::Max();
+		TSharedPtr<const mu::FMesh> Mesh;
 
 		/** Range in the Surfaces array */
 		uint16 FirstSurface = 0;
@@ -379,18 +495,18 @@ struct FInstanceUpdateData
 		/** Range in the external Bones array */
 		uint32 FirstBoneMap = 0;
 		uint32 BoneMapCount = 0;
-
-		// True if the Mesh is valid
-		bool bGenerated = false;
 	};
 
 	struct FComponent
 	{
-		uint16 Id = 0;
+		FCustomizableObjectComponentIndex Id = FCustomizableObjectComponentIndex(0);
 		
 		/** Range in the LODs array */
 		uint16 FirstLOD = 0;
 		uint16 LODCount = 0;
+
+		/** Overlay material. Only one per mesh, if any. */
+		int32 OverlayMaterial = INDEX_NONE;
 	};
 
 	TArray<FComponent> Components;
@@ -410,35 +526,14 @@ struct FInstanceUpdateData
 
 		bool operator==(const mu::FBoneName& OtherName) const { return Name == OtherName; };
 	};
-
 	
-	struct FMorphTargetMeshData
-	{
-		TArray<FName> NameResolutionMap;
-		TArray<FMorphTargetVertexData> Data;
-	};
-
+	/** Key is the Block Id. Value is the LoadAdditionalAssetsAndData read destination. */
 	TMap<uint32, FMorphTargetMeshData> RealTimeMorphTargetMeshData;
+	
+	/** Key is the Component Name. Value is the final Morph Target data to copy into the Skeletal Mesh. */
+	TMap<FName, FSkeletalMeshMorphTargets> RealTimeMorphTargets;
 
-
-	struct FRealTimeMorphsComponentData
-	{
-		int32 ObjectComponentIndex = INDEX_NONE;
-
-		TArray<FName> RealTimeMorphTargetNames;
-		TArray<TArray<FMorphTargetLODModel>> RealTimeMorphsLODData; 
-	};
-
-	TArray<FRealTimeMorphsComponentData> RealTimeMorphTargets;
-
-	struct FClothingMeshData
-	{
-		int32 ClothingAssetIndex = INDEX_NONE;
-		int32 ClothingAssetLOD = INDEX_NONE;
-		int32 PhysicsAssetIndex = INDEX_NONE;
-		TArray<FCustomizableObjectMeshToMeshVertData> Data;
-	};
-
+	/** Key is the Block Id. Value is the LoadAdditionalAssetsAndData read destination. */
 	TMap<uint32, FClothingMeshData> ClothingMeshData;
 
 	struct FSkeletonData
@@ -451,11 +546,11 @@ struct FInstanceUpdateData
 	};
 
 	// Access by instance component index
-	TArray<FSkeletonData> Skeletons;
+	TArray<FSkeletonData> SkeletonsPerInstanceComponent;
 
 	struct FNamedExtensionData
 	{
-		mu::ExtensionDataPtrConst Data;
+		TSharedPtr<const mu::FExtensionData> Data;
 		FName Name;
 	};
 	TArray<FNamedExtensionData> ExtendedInputPins;
@@ -470,7 +565,7 @@ struct FInstanceUpdateData
 		Scalars.Empty();
 		Vectors.Empty();
 		RealTimeMorphTargets.Empty();
-		Skeletons.Empty();
+		SkeletonsPerInstanceComponent.Empty();
 		ExtendedInputPins.Empty();
 	}
 };
@@ -485,16 +580,19 @@ public:
 	FUpdateContextPrivate(UCustomizableObjectInstance& InInstance, const FCustomizableObjectInstanceDescriptor& Descriptor);
 
 	FUpdateContextPrivate(UCustomizableObjectInstance& InInstance);
+
 	~FUpdateContextPrivate();
 
-	int32 GetMinLOD() const;
-
-	void SetMinLOD(int32 MinLOD);
+	bool IsContextValid() const;
+	
+	void SetMinLOD(const TMap<FName, uint8>& MinLOD);
 
 	/** Return an array of LODs per object component. */
-	const TArray<uint16>& GetRequestedLODs() const;
+	const TMap<FName, uint8>& GetFirstRequestedLOD() const;
+	
+	void SetFirstRequestedLOD(const TMap<FName, uint8>& RequestedLODs);
 
-	void SetRequestedLODs(TArray<uint16>& RequestedLODs);
+	void SetQualitySettingMinLODs(const TMap<FName, uint8>& FirstLODs);
 
 	const FCustomizableObjectInstanceDescriptor& GetCapturedDescriptor() const;
 
@@ -511,6 +609,12 @@ public:
 	 *It is weak because we don't want to lock it in case it becomes irrelevant in the game while operations are pending and it needs to be destroyed. */
 	TWeakObjectPtr<UCustomizableObjectInstance> Instance;
 
+	/** Customizable Object we are operating on. It can be destroyed between Game Thread tasks. */
+	TWeakObjectPtr<UCustomizableObject> Object;
+
+	/** Return the object component index associated with a component in this instance. */
+	FCustomizableObjectComponentIndex GetObjectComponentIndex(FCustomizableObjectInstanceComponentIndex InstanceComponentIndex);
+	
 private:
 	/** Descriptor which the update will be performed on. */
 	FCustomizableObjectInstanceDescriptor CapturedDescriptor;
@@ -520,8 +624,8 @@ private:
 
 public:
 	/** Instance parameters at the time of the operation request. */
-	mu::Ptr<mu::Parameters> Parameters; 
-	mu::Ptr<mu::System> MutableSystem;
+	TSharedPtr<mu::FParameters> Parameters; 
+	TSharedPtr<mu::FSystem> MutableSystem;
 
 	bool bOnlyUpdateIfNotGenerated = false;
 	bool bIgnoreCloseDist = false;
@@ -529,6 +633,8 @@ public:
 	
 	FInstanceUpdateData InstanceUpdateData;
 	TArray<int32> RelevantParametersInProgress;
+
+	const FInstanceUpdateData::FComponent* GetComponentUpdateData(FCustomizableObjectInstanceComponentIndex InstanceComponentIndex);
 
 	TArray<FString> LowPriorityTextures;
 
@@ -546,13 +652,16 @@ public:
 	/** true if the Update has blocked Low Priority Tasks from launching. */
 	bool bLowPriorityTasksBlocked = false;
 
+	/** The Context has been successfully created. */
+	bool bValid = false; 
+
 	/** This option comes from the operation request. It is used to reduce the number of mipmaps that mutable must generate for images.  */
 	int32 MipsToSkip = 0;
 
-	mu::Instance::ID InstanceID = 0; // Redundant
-	mu::Ptr<const mu::Instance> MutableInstance;
+	mu::FInstance::FID InstanceID = 0; // Redundant
+	TSharedPtr<const mu::FInstance> MutableInstance;
 
-	TSharedPtr<mu::Model> Model;
+	TSharedPtr<mu::FModel> Model;
 
 	// Number of possible components in the entire CO
 	// TODO: Redundant because it is in the CO
@@ -562,12 +671,21 @@ public:
 	// TODO: Redundant to store it here because it is implicit in the size of some arrays or in the MutableInstance while it is valid.
 	uint8 NumInstanceComponents = 0;
 
-	// Index with ObjectComponent index
-	// \TODO: Wasteful: it only needs to be as big as NumInstanceComponents
-	TArray<uint8> NumLODsAvailablePerComponent;
+	/** List of component names. Index is the ObjectComponentIndex. */
+	TArray<FName> ComponentNames;
 
-	uint8 FirstLODAvailable = 0;
-	uint8 FirstResidentLOD = 0;
+	/** Index of the resource in the StreamedResourceData array of the Model Resources. */
+	TArray<int32> StreamedResourceIndex;
+
+	/** Index of the resource in the ExtensionStreamedResourceData array of the Model Resources. */
+	TArray<int32> ExtensionStreamedResourceIndex;
+	
+	TMap<FName, uint8> NumLODsAvailable;
+
+	/** Copy of UModelResources::ComponentFirstLODAvailable. First compiled LOD per component for the running platform. Constant. */
+	TMap<FName, uint8> FirstLODAvailable;
+	
+	TMap<FName, uint8> FirstResidentLOD;
 
 	TMap<mu::FResourceID, FTexturePlatformData*> ImageToPlatformDataMap;
 
@@ -575,13 +693,21 @@ public:
 
 	mu::FImageOperator::FImagePixelFormatFunc PixelFormatOverride;
 
+private:
+
 	/** Mutable Meshes required for each component. Outermost index is the object component index, inner index is the LOD. */
 	TArray<TArray<mu::FResourceID>> MeshDescriptors;
+
+public:
+
+	void InitMeshDescriptors(int32 Size);
+	const TArray<TArray<mu::FResourceID>>& GetMeshDescriptors() const;
+	TArray<mu::FResourceID>* GetMeshDescriptors(FCustomizableObjectComponentIndex Index);
 
 	/** Used to know if the updated instances' meshes are different from the previous ones. 
 	  * The index of the array is the instance component's index.
 	  * @return true if the mesh is new or new to this instance (e.g. mesh cached by another instance). */
-	TArray<bool> MeshChanged;
+	TArray<bool> MeshChangedPerInstanceComponent;
 	
 	bool UpdateStarted = false;
 	bool bLevelBegunPlay = false;
@@ -612,6 +738,10 @@ public:
 	
 	/** Hard references to objects. Avoids GC to collect them. */
 	TArray<TStrongObjectPtr<const UObject>> Objects;
+
+#if WITH_EDITORONLY_DATA
+	TSharedPtr<class FMutableSystemSettingsOverrides> UpdateSettingsOverride = nullptr;
+#endif
 };
 
 
@@ -635,6 +765,79 @@ struct FPendingReleaseSkeletalMeshInfo
 };
 
 
+#if WITH_EDITORONLY_DATA
+
+UENUM()
+enum class ECustomizableObjectDDCPolicy : uint8
+{
+	None = 0,
+	Local,
+	Default
+};
+
+
+// Struct used to keep a copy of the EditorSettings needed to compile Customizable Objects.
+struct FEditorCompileSettings
+{
+	// General case
+	bool bIsMutableEnabled = true;
+
+	// Auto Compile 
+	bool bEnableAutomaticCompilation = true;
+	bool bCompileObjectsSynchronously = true;
+	bool bCompileRootObjectsOnStartPIE = false;
+
+	// DDC settings
+	ECustomizableObjectDDCPolicy EditorDerivedDataCachePolicy = ECustomizableObjectDDCPolicy::Default;
+	ECustomizableObjectDDCPolicy CookDerivedDataCachePolicy = ECustomizableObjectDDCPolicy::Default;
+};
+
+#endif
+
+/** Private part, hidden from outside the plugin.
+ *
+ * UE STREAMING:
+ * 
+ * [- NumLODsAvailable -----------------------------] = 8 (State and platform dependent)
+ * [- Stripped --[- Packaged -----------------------]
+ * 0      1      2      3      4      5      6      7    
+ * |------|------|------|------|------|------|------|
+ *               [- Streaming --------[- Residents -]
+ *               ^                    ^
+ *               |                    |
+ *               FirstLODAvailable    FirstResidentLOD
+ *                                    FirstRequestedLOD (LODs generated by Core)
+ * 
+ * [- NumLODsToStream ----------------] = 5 (Compiled constant, ModelResources)
+ *
+ *
+ * HACKY MUTABLE STREAMING:
+ * 
+ * [- NumLODsAvailable -----------------------------] = 8
+ * [- Stripped --[- Packaged -----------------------]
+ * 0      1      2      3      4      5      6      7    
+ * |------|------|------|------|------|------|------|
+ *               [- Residents ----------------------]
+ *               [------] Data copied from FirstRequestedLODs. Hacky Mutable LOD Streaming.
+ *               ^      ^         
+ *               |      |
+ *               |      FirstRequestedLOD (LODs generated by Core)
+ *               |      
+ *               FirstLODAvailable (Compilation constant)
+ *               FirstResidentLOD
+ *               MinLOD
+ * 
+ * NumLODsToStream = 0
+ *
+ *
+ * DEFINITIONS:
+ * 
+ * QualitySettingMinLODs =	MinLOD based on the active quality settings.													COI Descriptor.
+ * MinLOD =					From user. Artificial limit.											                     	Skeletal Mesh Component.
+ * FirstLODAvailable =	    First available lod per platform.																Skeletal Mesh Component.
+ * FirstResidentLOD =       First LOD generated with geometry.																Skeletal Mesh Component.
+ * FirstRequestedLOD =		From user. Usually from USkeletalMeshComponent::GetPredictedLODLevel							Skeletal Mesh Component. 
+ */
 UCLASS()
 class UCustomizableObjectSystemPrivate : public UObject, public IStreamingManager
 {
@@ -645,7 +848,7 @@ public:
 	static UCustomizableObjectSystem* SSystem;
 
 	// Pointer to the lower level mutable system that actually does the work.
-	mu::Ptr<mu::System> MutableSystem;
+	TSharedPtr<mu::FSystem> MutableSystem;
 
 	/** Store the last streaming memory size in bytes, to change it when it is safe. */
 	uint64 LastWorkingMemoryBytes = 0;
@@ -653,9 +856,7 @@ public:
 
 	// This object is responsible for streaming data to the MutableSystem.
 	TSharedPtr<class FUnrealMutableModelBulkReader> Streamer;
-
-	TSharedPtr<class FUnrealExtensionDataStreamer> ExtensionDataStreamer;
-
+	
 	// This object is responsible for providing custom images and meshes to mutable (for image parameters, etc.)
 	// This object is called from the mutable thread, and it should only access data already safely submitted from
 	// the game thread and stored in FUnrealMutableImageProvider::GlobalExternalImages.
@@ -671,10 +872,7 @@ public:
 
 	// The pending instance updates, discards or releases
 	FMutablePendingInstanceWork MutablePendingInstanceWork;
-
-	// Queue of game-thread tasks that need to be executed for the current operation. TQueue is thread safe
-	TQueue<FMutableTask> PendingTasks;
-
+	
 	static int32 EnableMutableProgressiveMipStreaming;
 	static int32 EnableMutableLiveUpdate;
 	static int32 EnableReuseInstanceTextures;
@@ -700,8 +898,6 @@ public:
 
 	UCustomizableObjectSystem* GetPublic() const;
 	
-	void AddGameThreadTask(const FMutableTask& Task);
-
 	// Remove references to cached objects that have been deleted in the unreal
 	// side, and cannot be cached anyway.
 	// This should only happen in the game thread
@@ -727,7 +923,7 @@ public:
 	void InitDiscardResourcesSkeletalMesh(UCustomizableObjectInstance* InCustomizableObjectInstance);
 
 	// Init the async release of a Mutable Core Instance ID and all the temp resources associated with it
-	void InitInstanceIDRelease(mu::Instance::ID IDToRelease);
+	void InitInstanceIDRelease(mu::FInstance::FID IDToRelease);
 
 	void GetMipStreamingConfig(const UCustomizableObjectInstance& Instance, bool& bOutNeverStream, int32& OutMipsToSkip) const;
 	
@@ -750,8 +946,7 @@ public:
 	TSharedPtr<FUpdateContextPrivate> CurrentMutableOperation = nullptr;
 
 	// Handle to the registered TickDelegate.
-	FTSTicker::FDelegateHandle TickDelegateHandle;
-	FTickerDelegate TickDelegate;
+	FTSTicker::FDelegateHandle TickWarningsDelegateHandle;
 
 	/** Change the current status of Mutable. Enabling/Disabling core features.	
 	 * Disabling Mutable will turn off compilation, generation, and streaming and will remove the system ticker. */
@@ -774,17 +969,37 @@ public:
 	 * Used for stats that are costly to update. */
 	void UpdateStats();
 
-	void CacheTextureParameters(const TArray<FCustomizableObjectTextureParameterValue>& TextureParameters) const;
+	void CacheTextureParameters(const TArray<FCustomizableObjectAssetParameterValue>& TextureParameters) const;
 
-	void UnCacheTextureParameters(const TArray<FCustomizableObjectTextureParameterValue>& TextureParameters) const;
+	void UnCacheTextureParameters(const TArray<FCustomizableObjectAssetParameterValue>& TextureParameters) const;
+
+#if WITH_EDITOR
+	/** Add a CO to the pending - load list.COs need to wait until all related objects are fully loaded before being able
+	 * to do things like check-if-up-to-date or compile.
+	 */
+	void AddPendingLoad(UCustomizableObject*);
+
+#endif
+
+	// Unprotect the resources in the instances of this object of being garbage collector
+	// while an instance is being built or updated, so that they can be reused.
+	void ClearResourceCacheProtected();
 	
 	/** Mutable TaskGraph system (Mutable Thread). */
 	FMutableTaskGraph MutableTaskGraph;
+
+	/** Last Mutable task from the previous update. The next update can not start until this task has has completed. */
+	UE::Tasks::FTask LastUpdateMutableTask = UE::Tasks::MakeCompletedTask<void>();
 	
 #if WITH_EDITORONLY_DATA
 	/** Mutable default image provider. Used by the COIEditor and Instance/Descriptor APIs. */
 	UPROPERTY(Transient)
 	TObjectPtr<UEditorImageProvider> EditorImageProvider = nullptr;
+
+	/** List of CustomizableObjects pending to complete loading. */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UCustomizableObject>> ObjectsPendingLoad;
+
 #endif
 
 	FLogBenchmarkUtil LogBenchmarkUtil;
@@ -807,9 +1022,13 @@ public:
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UTexture2D>> ProtectedCachedTextures;
 	
-	// For async material loading
-	FStreamableManager StreamableManager;
-	
+	TSharedRef<FMutableStreamableManager> StreamableManager = MakeShared<FMutableStreamableManager>();
+
+#if WITH_EDITOR
+	// Copy of the Mutable Editor Settings tied to CO compilation. They are updated whenever changed
+	FEditorCompileSettings EditorSettings;
+#endif
+
 #if WITH_EDITORONLY_DATA
 	// Array to keep track of cached objects
 	TArray<FGuid> UncompiledCustomizableObjectIds;
@@ -823,6 +1042,11 @@ public:
 
 	int32 NumLODUpdatesLastTick = 0;
 
+	/** Time when the "Started Update Skeletal Mesh Async" log will be unmuted (in seconds). */
+	float LogStartedUpdateUnmute = 0.0;
+
+	/** Time of the last "Started Update Skeletal Mesh Async" log (in seconds). */
+	float LogStartedUpdateLast = 0;
 
 public:
 	/**
@@ -859,5 +1083,10 @@ namespace impl
 
 
 /** Set OnlyLOD to -1 to generate all mips */
-CUSTOMIZABLEOBJECT_API FTexturePlatformData* MutableCreateImagePlatformData(mu::Ptr<const mu::Image> MutableImage, int32 OnlyLOD, uint16 FullSizeX, uint16 FullSizeY);
+CUSTOMIZABLEOBJECT_API FTexturePlatformData* MutableCreateImagePlatformData(TSharedPtr<const mu::FImage> MutableImage, int32 OnlyLOD, uint16 FullSizeX, uint16 FullSizeY);
 
+
+/** Return true if Streaming is enabled for the given Object. */
+bool IsStreamingEnabled(const UCustomizableObject& Object);
+
+#undef UE_API

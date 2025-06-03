@@ -74,14 +74,14 @@ void FSceneExtensions::CreateUpdaters(FUpdaterList& OutUpdaters)
 	}
 }
 
-void FSceneExtensions::CreateRenderers(FRendererList& OutRenderers)
+void FSceneExtensions::CreateRenderers(FSceneRendererBase& InSceneRenderer, const FEngineShowFlags& EngineShowFlags, FRendererList& OutRenderers)
 {
 	OutRenderers.Empty(Extensions.Num());
 	for (auto It = Extensions.CreateIterator(); It; ++It)
 	{
 		const int32 Index = It.GetIndex();
 		check(Index <= FSceneExtensionRegistry::Get().GetMaxRegistrationID());
-		if (auto Renderer = Extensions[Index]->CreateRenderer())
+		if (auto Renderer = Extensions[Index]->CreateRenderer(InSceneRenderer, EngineShowFlags))
 		{
 			OutRenderers.EmplaceAt(Index, Renderer);
 		}
@@ -113,22 +113,25 @@ void FSceneExtensionsUpdaters::End()
 }
 
 
-void FSceneExtensionsRenderers::Begin(FSceneRendererBase& InSceneRenderer)
+void FSceneExtensionsRenderers::Begin(FSceneRendererBase& InSceneRenderer, const FEngineShowFlags& EngineShowFlags, bool bInValidateCallbacks)
 {
+	bValidateCallbacks = false;//bInValidateCallbacks;
+	ValidateAdvanceCallbackStage(ECallbackStage::Begin);
 	checkf(!IsRendering(), TEXT("Detected FSceneExtensionsRenderer Begin() without matching End()"));
 
 	SceneRenderer = &InSceneRenderer;
 	check(SceneRenderer->Scene != nullptr);
 
-	SceneRenderer->Scene->SceneExtensions.CreateRenderers(Renderers);
+	SceneRenderer->Scene->SceneExtensions.CreateRenderers(InSceneRenderer, EngineShowFlags, Renderers);
 	for (auto Renderer : Renderers)
 	{
-		Renderer->Begin(InSceneRenderer);
+		Renderer->Begin(&InSceneRenderer);
 	}
 }
 
 void FSceneExtensionsRenderers::End()
 {
+	ValidateAdvanceCallbackStage(ECallbackStage::End);
 	for (auto Renderer : Renderers)
 	{
 		Renderer->End();

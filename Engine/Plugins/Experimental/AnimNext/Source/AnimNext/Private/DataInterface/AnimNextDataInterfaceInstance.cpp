@@ -1,8 +1,13 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "DataInterface/AnimNextDataInterfaceInstance.h"
 #include "Logging/StructuredLog.h"
 #include "Param/ParamUtils.h"
+
+#if ANIMNEXT_TRACE_ENABLED
+volatile int64 FAnimNextDataInterfaceInstance::NextUniqueId = 1;
+#endif
+
 
 namespace UE::AnimNext::Private
 {
@@ -271,13 +276,15 @@ namespace UE::AnimNext::Private
 
 		const FStructProperty* StructProperty = CastFieldChecked<FStructProperty>(InProperty);
 		check(StructProperty->Struct);
+		check(RequestedStruct);
 
-		if (RequestedStruct != nullptr && CanCastTo(StructProperty->Struct, RequestedStruct) == false)
+		if (CanCastTo(StructProperty->Struct, RequestedStruct) == false)
 		{
 			return EPropertyBagResult::TypeMismatch;
 		}
 
-		StructProperty->CopyCompleteValue(OutValue, Address);
+		// We dont use the property here to avoid copying more than we need if we are 'casting' from derived to base
+		RequestedStruct->CopyScriptStruct(OutValue, Address, 1);
 
 		return EPropertyBagResult::Success;
 	}
@@ -566,7 +573,14 @@ EPropertyBagResult FAnimNextDataInterfaceInstance::GetVariableInternal(FName InV
 	const FPropertyBagPropertyDesc* Desc = PropertyBag->FindPropertyDescByName(InVariableName);
 	if(Desc == nullptr)
 	{
-		return EPropertyBagResult::PropertyNotFound;
+		if(HostInstance)
+		{
+			return HostInstance->GetVariableInternal(InVariableName, InType, OutResult);
+		}
+		else
+		{
+			return EPropertyBagResult::PropertyNotFound;
+		}
 	}
 
 	const int32 DescIndex = Desc - &PropertyBag->GetPropertyDescs()[0];
@@ -580,6 +594,50 @@ EPropertyBagResult FAnimNextDataInterfaceInstance::GetVariableInternal(FName InV
 
 	Desc->CachedProperty->CopyCompleteValue(OutResult.GetData(), Memory);
 	return EPropertyBagResult::Success;
+}
+
+EPropertyBagResult FAnimNextDataInterfaceInstance::SetVariableInternal(FName InVariableName, const FAnimNextParamType& InType, TConstArrayView<uint8> InNewValue)
+{
+	// @TODO: Combine w/ GetVariable since they're almost identical.
+	using namespace UE::AnimNext;
+
+	const UPropertyBag* PropertyBag = Variables.GetPropertyBagStruct();
+	if(PropertyBag == nullptr)
+	{
+		return EPropertyBagResult::PropertyNotFound;
+	}
+
+	const FPropertyBagPropertyDesc* Desc = PropertyBag->FindPropertyDescByName(InVariableName);
+	if(Desc == nullptr)
+	{
+		if(HostInstance)
+		{
+			return HostInstance->SetVariableInternal(InVariableName, InType, InNewValue);
+		}
+		else
+		{
+			return EPropertyBagResult::PropertyNotFound;
+		}
+	}
+
+	const int32 DescIndex = Desc - &PropertyBag->GetPropertyDescs()[0];
+	uint8* Memory = ExtendedExecuteContext.ExternalVariableRuntimeData[DescIndex].Memory;
+
+	const FAnimNextParamType InternalType(Desc->ValueType, Desc->ContainerTypes.GetFirstContainerType(), Desc->ValueTypeObject);
+	if(InternalType != InType)
+	{
+		return Private::GetVariableFromMismatchedType(Desc, InternalType, InType, InNewValue.GetData(), Memory);
+	}
+
+	Desc->CachedProperty->CopyCompleteValue(Memory, InNewValue.GetData());
+	return EPropertyBagResult::Success;
+}
+
+FAnimNextDataInterfaceInstance::FAnimNextDataInterfaceInstance()
+{
+#if ANIMNEXT_TRACE_ENABLED
+	UniqueId = FPlatformAtomics::InterlockedIncrement(&NextUniqueId);
+#endif
 }
 
 uint8* FAnimNextDataInterfaceInstance::GetMemoryForVariable(int32 InVariableIndex, FName InVariableName, const FProperty* InVariableProperty) const

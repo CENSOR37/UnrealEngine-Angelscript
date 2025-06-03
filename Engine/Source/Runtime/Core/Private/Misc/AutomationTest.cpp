@@ -4,6 +4,7 @@
 
 #include <inttypes.h>
 
+#include "AutoRTFM.h"
 #include "Algo/Copy.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformStackWalk.h"
@@ -19,6 +20,7 @@
 #include "Misc/Paths.h"
 #include "Misc/ScopedSlowTask.h"
 #include "Misc/ScopeRWLock.h"
+#include "Misc/TextFilterExpressionEvaluator.h"
 #include "Modules/ModuleManager.h"
 
 DEFINE_LOG_CATEGORY(LogLatentCommands);
@@ -475,8 +477,8 @@ bool FAutomationTestFramework::RunSmokeTests()
 	// Skip running on cooked platforms like mobile
 	//@todo - better determination of whether to run than requires cooked data
 	// Ensure there isn't another slow task in progress when trying to run unit tests
-	const bool bRequiresCookedData = FPlatformProperties::RequiresCookedData();
-	if ((!bRequiresCookedData && !GIsSlowTask && !GIsPlayInEditorWorld && !FPlatformProperties::IsProgram() && !IsRunningCommandlet()) || bForceSmokeTests)
+	constexpr bool bRequiresCookedData = FPlatformProperties::RequiresCookedData();
+	if ((!bRequiresCookedData & !GIsSlowTask & !GIsPlayInEditorWorld & !FPlatformProperties::IsProgram() & !IsRunningCommandlet()) || bForceSmokeTests)
 	{
 		TArray<FAutomationTestInfo> TestInfo;
 
@@ -527,7 +529,7 @@ bool FAutomationTestFramework::RunSmokeTests()
 			FAutomationTestFramework::DumpAutomationTestExecutionInfo( OutExecutionInfoMap );
 		}
 	}
-	else if( bRequiresCookedData || IsRunningCommandlet())
+	else if (IsRunningCommandlet() || bRequiresCookedData)
 	{
 		UE_LOG( LogAutomationTest, Log, TEXT( "Skipping unit tests for the cooked build and commandlet." ) );
 	}
@@ -803,24 +805,24 @@ void FAutomationTestFramework::GetValidTestNames( TArray<FAutomationTestInfo>& T
 		const bool bPassesFeatureRequirements = !CurTestFeatureFlags || !!(CurTestFeatureFlags & FeatureSupportFlags);
 
 		const bool bEnabled = !(CurTestFlags & EAutomationTestFlags::Disabled);
-
-		const double GenerateTestNamesStartTime = FPlatformTime::Seconds();
-		
 		if (bEnabled && bPassesApplicationRequirements && bPassesFeatureRequirements && bPassesFilterRequirement)
 		{
+			// Make sure people are not writing complex tests that take forever to return the names of the tests
+			// otherwise the session frontend locks up when looking at your local tests.
+			const double GenerateTestNamesStartTime = FPlatformTime::Seconds();
+
 			TArray<FAutomationTestInfo> TestsToAdd;
 			CurTest->GenerateTestNames(TestsToAdd);
-			TestInfo.Append(TestsToAdd);
-		}
+		
+			const double GenerateTestNamesEndTime = FPlatformTime::Seconds();
+			const double TimeForGetTests = GenerateTestNamesEndTime - GenerateTestNamesStartTime;
+			if (TimeForGetTests > 10.0)
+			{
+				// Emit a warning if GetTests() takes too long.
+				UE_LOG(LogAutomationTest, Warning, TEXT("Automation Test '%s' took > 10 seconds to return from GetTests(...): %.2fs"), *CurTest->GetTestName(), (float)TimeForGetTests);
+			}
 
-		// Make sure people are not writing complex tests that take forever to return the names of the tests
-		// otherwise the session frontend locks up when looking at your local tests.
-		const double GenerateTestNamesEndTime = FPlatformTime::Seconds();
-		const double TimeForGetTests = static_cast<float>(GenerateTestNamesEndTime - GenerateTestNamesStartTime);
-		if (TimeForGetTests > 10.0f)
-		{
-			//force a failure if a smoke test takes too long
-			UE_LOG(LogAutomationTest, Warning, TEXT("Automation Test '%s' took > 10 seconds to return from GetTests(...): %.2fs"), *CurTest->GetTestName(), (float)TimeForGetTests);
+			TestInfo.Append(TestsToAdd);
 		}
 	}
 }
@@ -1011,7 +1013,7 @@ void FAutomationTestFramework::DumpAutomationTestExecutionInfo( const TMap<FStri
 		const FString& CurTestName = MapIter.Key();
 		const FAutomationTestExecutionInfo& CurExecutionInfo = MapIter.Value();
 
-		UE_LOG(LogAutomationTest, Log, TEXT("%s: %s"), *CurTestName, CurExecutionInfo.bSuccessful ? *SuccessMessage : *FailMessage);
+		UE_LOG(LogAutomationTest, Log, TEXT("%s: %s (%.2fms)"), *CurTestName, CurExecutionInfo.bSuccessful ? *SuccessMessage : *FailMessage, 1000.0 * CurExecutionInfo.Duration);
 
 		for ( const FAutomationExecutionEntry& Entry : CurExecutionInfo.GetEntries() )
 		{
@@ -1417,6 +1419,7 @@ void FAutomationTestBase::ClearExecutionInfo()
 	ExecutionInfo.Clear();
 }
 
+UE_AUTORTFM_ALWAYS_OPEN
 void FAutomationTestBase::AddError(const FString& InError, int32 StackOffset)
 {
 	if( !IsExpectedMessage(InError, ELogVerbosity::Warning))
@@ -1426,6 +1429,7 @@ void FAutomationTestBase::AddError(const FString& InError, int32 StackOffset)
 	}
 }
 
+UE_AUTORTFM_ALWAYS_OPEN
 bool FAutomationTestBase::AddErrorIfFalse(bool bCondition, const FString& InError, int32 StackOffset)
 {
 	if (!bCondition)
@@ -1435,6 +1439,7 @@ bool FAutomationTestBase::AddErrorIfFalse(bool bCondition, const FString& InErro
 	return bCondition;
 }
 
+UE_AUTORTFM_ALWAYS_OPEN
 void FAutomationTestBase::AddErrorS(const FString& InError, const FString& InFilename, int32 InLineNumber)
 {
 	if ( !IsExpectedMessage(InError, ELogVerbosity::Warning))
@@ -1444,6 +1449,7 @@ void FAutomationTestBase::AddErrorS(const FString& InError, const FString& InFil
 	}
 }
 
+UE_AUTORTFM_ALWAYS_OPEN
 void FAutomationTestBase::AddWarningS(const FString& InWarning, const FString& InFilename, int32 InLineNumber)
 {
 	if ( !IsExpectedMessage(InWarning, ELogVerbosity::Warning))
@@ -1453,6 +1459,7 @@ void FAutomationTestBase::AddWarningS(const FString& InWarning, const FString& I
 	}
 }
 
+UE_AUTORTFM_ALWAYS_OPEN
 void FAutomationTestBase::AddWarning( const FString& InWarning, int32 StackOffset )
 {
 	if ( !IsExpectedMessage(InWarning, ELogVerbosity::Warning))
@@ -1462,6 +1469,7 @@ void FAutomationTestBase::AddWarning( const FString& InWarning, int32 StackOffse
 	}
 }
 
+UE_AUTORTFM_ALWAYS_OPEN
 void FAutomationTestBase::AddInfo( const FString& InLogItem, int32 StackOffset, bool bCaptureStack )
 {
 	if ( !IsExpectedMessage(InLogItem, ELogVerbosity::Display))
@@ -1471,18 +1479,21 @@ void FAutomationTestBase::AddInfo( const FString& InLogItem, int32 StackOffset, 
 	}
 }
 
+UE_AUTORTFM_ALWAYS_OPEN
 void FAutomationTestBase::AddAnalyticsItem(const FString& InAnalyticsItem)
 {
 	FWriteScopeLock Lock(ActionCS);
 	ExecutionInfo.AnalyticsItems.Add(InAnalyticsItem);
 }
 
+UE_AUTORTFM_ALWAYS_OPEN
 void FAutomationTestBase::AddTelemetryData(const FString& DataPoint, double Measurement, const FString& Context)
 {
 	FWriteScopeLock Lock(ActionCS);
 	ExecutionInfo.TelemetryItems.Add(FAutomationTelemetryData(DataPoint, Measurement, Context));
 }
 
+UE_AUTORTFM_ALWAYS_OPEN
 void FAutomationTestBase::AddTelemetryData(const TMap <FString, double>& ValuePairs, const FString& Context)
 {
 	FWriteScopeLock Lock(ActionCS);
@@ -1497,6 +1508,7 @@ void FAutomationTestBase::SetTelemetryStorage(const FString& StorageName)
 	ExecutionInfo.TelemetryStorage = StorageName;
 }
 
+UE_AUTORTFM_ALWAYS_OPEN
 void FAutomationTestBase::AddEvent(const FAutomationEvent& InEvent, int32 StackOffset, bool bCaptureStack)
 {
 	ELogVerbosity::Type LogType = ELogVerbosity::Display;
@@ -1539,8 +1551,7 @@ bool FAutomationTestBase::HasMetExpectedMessages(ELogVerbosity::Type VerbosityTy
 		// Avoid ambiguity of the messages below when the verbosity is "All"
 		const TCHAR* LogVerbosityString = ExpectedMessage.Verbosity == ELogVerbosity::All ? TEXT("Any") : ToString(ExpectedMessage.Verbosity);
 
-		const bool bExpectsOneOrMore = ExpectedMessage.ExpectedNumberOfOccurrences == 0;
-		if (!bExpectsOneOrMore && (ExpectedMessage.ExpectedNumberOfOccurrences != ExpectedMessage.ActualNumberOfOccurrences))
+		if (ExpectedMessage.ExpectedNumberOfOccurrences > 0 && (ExpectedMessage.ExpectedNumberOfOccurrences != ExpectedMessage.ActualNumberOfOccurrences))
 		{
 			FWriteScopeLock WLock(ActionCS);
 			bHasMetAllExpectedMessages = false;
@@ -1554,7 +1565,7 @@ bool FAutomationTestBase::HasMetExpectedMessages(ELogVerbosity::Type VerbosityTy
 					, ExpectedMessage.ActualNumberOfOccurrences)
 				, ExecutionInfo.GetContext()));
 		}
-		else if (bExpectsOneOrMore)
+		else if (ExpectedMessage.ExpectedNumberOfOccurrences == 0)
 		{
 			FWriteScopeLock WLock(ActionCS);
 			if (ExpectedMessage.ActualNumberOfOccurrences == 0)
@@ -1608,7 +1619,7 @@ FString FAutomationTestBase::GetStringValueToDisplay(FUtf8StringView Value) cons
 {
 	if (Value.GetData())
 	{
-		return FString::Printf(TEXT("\"%.*hs\""), Value.Len(), Value.GetData());
+		return FString::Printf(TEXT("\"%s\""), *WriteToString<128>(Value));
 	}
 	else
 	{
@@ -1633,15 +1644,8 @@ void FAutomationTestBase::AddExpectedMessage(
 	int32 Occurrences,
 	bool IsRegex)
 {
-	if (Occurrences >= 0)
-	{
-		FWriteScopeLock Lock(ActionCS);
-		ExpectedMessages.Add(FAutomationExpectedMessage(ExpectedPatternString, ExpectedVerbosity, CompareType, Occurrences, IsRegex));
-	}
-	else
-	{
-		UE_LOG(LogAutomationTest, Error, TEXT("Adding expected log message matching '%s' failed: number of expected occurrences must be >= 0"), *ExpectedPatternString);
-	}
+	FWriteScopeLock Lock(ActionCS);
+	ExpectedMessages.Add(FAutomationExpectedMessage(ExpectedPatternString, ExpectedVerbosity, CompareType, Occurrences, IsRegex));
 }
 
 void FAutomationTestBase::AddExpectedMessage(
@@ -1674,18 +1678,21 @@ void FAutomationTestBase::GetExpectedMessages(
 	TArray<FAutomationExpectedMessage>& OutInfo,
 	ELogVerbosity::Type Verbosity) const
 {
-	if (Verbosity == ELogVerbosity::All)
-	{
-		OutInfo = ExpectedMessages.Array();
-	}
-	else
-	{
-		OutInfo.Reserve(ExpectedMessages.Num());
-		Algo::CopyIf(ExpectedMessages, OutInfo, [Verbosity](const FAutomationExpectedMessage& Message)
+	// Do not include any suppressed messages
+	GetExpectedMessages(OutInfo, false, Verbosity);
+}
+
+void FAutomationTestBase::GetExpectedMessages(
+	TArray<FAutomationExpectedMessage>& OutInfo,
+	bool IncludeSuppressed,
+	ELogVerbosity::Type Verbosity) const
+{
+	OutInfo.Reserve(ExpectedMessages.Num());
+	Algo::CopyIf(ExpectedMessages, OutInfo, [IncludeSuppressed, Verbosity](const FAutomationExpectedMessage& Message)
 		{
-			return FAutomationTestBase::LogCategoryMatchesSeverityInclusive(Message.Verbosity, Verbosity);
+			const bool bIsIncluded = (Message.ExpectedNumberOfOccurrences < 0) ? IncludeSuppressed : true;
+			return bIsIncluded && FAutomationTestBase::LogCategoryMatchesSeverityInclusive(Message.Verbosity, Verbosity);
 		});
-	}
 	OutInfo.Sort();
 }
 
@@ -1915,6 +1922,28 @@ bool FAutomationTestBase::TestEqual(const TCHAR* What, FStringView Actual, FStri
 	return true;
 }
 
+bool FAutomationTestBase::TestEqual(const TCHAR* What, const FText Actual, const FText Expected)
+{
+	if (!Actual.EqualToCaseIgnored(Actual))
+	{
+		AddError(FString::Printf(TEXT("Expected '%s' to be %s, but it was %s."), What, *Expected.ToString(), *Actual.ToString()), 1);
+		return false;
+	}
+
+	return true;
+}
+
+bool FAutomationTestBase::TestEqual(const TCHAR* What, const FName Actual, const FName Expected)
+{
+	if (!Actual.IsEqual(Expected))
+	{
+		AddError(FString::Printf(TEXT("Expected '%s' to be %s, but it was %s."), What, *Expected.ToString(), *Actual.ToString()), 1);
+		return false;
+	}
+
+	return true;
+}
+
 bool FAutomationTestBase::TestNotEqual(const TCHAR* What, const TCHAR* Actual, const TCHAR* Expected)
 {
 	bool bAreDifferent = (Actual && Expected) ? (FCString::Stricmp(Actual, Expected) != 0) : (Actual != Expected);
@@ -1966,6 +1995,28 @@ bool FAutomationTestBase::TestNotEqual(const TCHAR* What, const double Actual, c
 		AddError(FString::Printf(TEXT("Expected '%s' to be unequal to %f, but it was %f and within tolerance %f."), What, Expected, Actual, Tolerance), 1);
 		return false;
 	}
+	return true;
+}
+
+bool FAutomationTestBase::TestNotEqual(const TCHAR* What, const FText Actual, const FText Expected)
+{
+	if (Actual.EqualToCaseIgnored(Actual))
+	{
+		AddError(FString::Printf(TEXT("Expected '%s' to differ from %s, but it was %s."), What, *Expected.ToString(), *Actual.ToString()), 1);
+		return false;
+	}
+
+	return true;
+}
+
+bool FAutomationTestBase::TestNotEqual(const TCHAR* What, const FName Actual, const FName Expected)
+{
+	if (Actual.IsEqual(Expected))
+	{
+		AddError(FString::Printf(TEXT("Expected '%s' to differ from %s, but it was %s."), What, *Expected.ToString(), *Actual.ToString()), 1);
+		return false;
+	}
+
 	return true;
 }
 

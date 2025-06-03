@@ -34,7 +34,6 @@ FMemAllocGroupingByTag::FMemAllocGroupingByTag(const TraceServices::IAllocations
 		LOCTEXT("Grouping_ByTag_ShortName", "Tag"),
 		LOCTEXT("Grouping_ByTag_TitleName", "By Tag"),
 		LOCTEXT("Grouping_Tag_Desc", "Creates a tree based on Tag hierarchy."),
-		TEXT("Icons.Group.TreeItem"),
 		nullptr)
 	, TagProvider(InTagProvider)
 {
@@ -325,31 +324,27 @@ void FMemTagTableTreeNode::UpdateLLMSize() const
 	}
 
 	const TraceServices::IMemoryProvider* MemoryProvider = TraceServices::ReadMemoryProvider(*Session.Get());
-	if (!MemoryProvider)
+	if (MemoryProvider)
 	{
-		return;
-	}
+		TraceServices::FProviderReadScopeLock _(*MemoryProvider);
 
-	TraceServices::FAnalysisSessionReadScope SessionReadScope(*Session.Get());
-
-	const uint64 TotalSampleCount = MemoryProvider->GetTagSampleCount(TrackerId, TagId);
-	if (TotalSampleCount == 0)
-	{
-		return;
-	}
-
-	int64 LocalLLMSize = INT64_MAX;
-	MemoryProvider->EnumerateTagSamples(TrackerId, TagId, Time, Time, true,
-		[&LocalLLMSize](double Time, double Duration, const TraceServices::FMemoryTagSample& Sample)
+		const uint64 TotalSampleCount = MemoryProvider->GetTagSampleCount(TrackerId, TagId);
+		if (TotalSampleCount > 0)
 		{
-			if (LocalLLMSize == INT64_MAX)
+			int64 LocalLLMSize = INT64_MAX;
+			MemoryProvider->EnumerateTagSamples(TrackerId, TagId, Time, Time, true,
+				[&LocalLLMSize](double Time, double Duration, const TraceServices::FMemoryTagSample& Sample)
+				{
+					if (LocalLLMSize == INT64_MAX)
+					{
+						LocalLLMSize = Sample.Value;
+					}
+				});
+			if (LocalLLMSize != INT64_MAX)
 			{
-				LocalLLMSize = Sample.Value;
+				LLMSize = LocalLLMSize;
 			}
-		});
-	if (LocalLLMSize != INT64_MAX)
-	{
-		LLMSize = LocalLLMSize;
+		}
 	}
 }
 

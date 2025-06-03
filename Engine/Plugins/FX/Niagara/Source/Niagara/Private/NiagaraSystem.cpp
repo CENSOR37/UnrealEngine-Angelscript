@@ -3,6 +3,7 @@
 
 #include "NiagaraSystem.h"
 
+#include "Containers/StridedView.h"
 #include "EngineAnalytics.h"
 #include "Components/PrimitiveComponent.h"
 #include "NiagaraSystemImpl.h"
@@ -38,6 +39,7 @@
 #include "Algo/RemoveIf.h"
 #include "Algo/StableSort.h"
 #include "Cooker/CookDependency.h"
+#include "Cooker/CookEvents.h"
 #include "HAL/LowLevelMemTracker.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
@@ -94,10 +96,20 @@ namespace NiagaraSystemPrivate
 	static const FName NAME_FixedBoundsSize("FixedBoundsSize");
 	static const FName NAME_NumEmitters("NumEmitters");
 
+#if WITH_EDITORONLY_DATA
+	bool GMarkPackageDirtyWhenNotSynchronized = false;
+	static FAutoConsoleVariableRef CVarMarkPackageDirtyWhenNotSynchronized(
+		TEXT("fx.Niagara.MarkPackageDirtyWhenNotSynchronized"),
+		GMarkPackageDirtyWhenNotSynchronized,
+		TEXT("When running a commandlet will mark the package dirty if the system or emitter scripts are not synchronized."),
+		ECVF_Default
+	);
+#endif
+
 #if WITH_EDITOR
 	constexpr int32 CookDependenciesArgsVersion = 1;
 	void HashDependenciesForCook(FCbFieldViewIterator Args, UE::Cook::FCookDependencyContext& Context);
-	void RegisterCookDependencies(FObjectPreSaveContext ObjectSaveContext, bool bIncludeGpuTarget);
+	void RegisterCookDependencies(UE::Cook::FCookEventContext& CookContext, bool bIncludeGpuTarget);
 
 	struct FCookDependency
 	{
@@ -180,11 +192,11 @@ FAutoConsoleVariableRef CVarNiagaraPrecachePSOAtAssetLoadingTime(
 	ECVF_Default);
 
 #if WITH_EDITORONLY_DATA
-static int GNiagaraOnDemandCompileEnabled = 1;
+static int GNiagaraOnDemandCompileEnabled = 2;
 static FAutoConsoleVariableRef CVarNiagaraOnDemandCompileEnabled(
 	TEXT("fx.Niagara.OnDemandCompileEnabled"),
 	GNiagaraOnDemandCompileEnabled,
-	TEXT("Compiles Niagara Systems on demand rather than on post load."),
+	TEXT("Compiles Niagara Systems on demand rather than on post load.  1 - Will defer when in editor; 2 - Will defer in editor & game"),
 	ECVF_Default
 );
 
@@ -258,11 +270,9 @@ UNiagaraSystem::UNiagaraSystem(const FObjectInitializer& ObjectInitializer)
 , bIgnoreParticleReadsForAttributeTrim(false)
 , bDisableDebugSwitches(false)
 , bDisableDebugSwitchesOnCook(true)
-, bNeedsRequestCompile(false)
 , bCompileForEdit(false)
 #endif
 , bSupportLargeWorldCoordinates(true)
-, bDisableExperimentalVM(false)
 , CustomDepthStencilWriteMask(ERendererStencilMask::ERSM_Default)
 , bFixedBounds(false)
 #if WITH_EDITORONLY_DATA
@@ -352,17 +362,20 @@ void UNiagaraSystem::PreSave(FObjectPreSaveContext ObjectSaveContext)
 #if WITH_EDITORONLY_DATA
 	WaitForCompilationComplete();
 #endif
-
-#if WITH_EDITOR
-	if (ObjectSaveContext.IsCooking())
-	{
-		UpdateHasGPUEmitters();
-		NiagaraSystemPrivate::RegisterCookDependencies(ObjectSaveContext, bHasAnyGPUEmitters);
-	}
-#endif
 }
 
 #if WITH_EDITOR
+void UNiagaraSystem::OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext)
+{
+	Super::OnCookEvent(CookEvent, CookContext);
+
+	if (CookEvent == UE::Cook::ECookEvent::PlatformCookDependencies && CookContext.IsCooking())
+	{
+		UpdateHasGPUEmitters();
+		NiagaraSystemPrivate::RegisterCookDependencies(CookContext, bHasAnyGPUEmitters);
+	}
+}
+
 void UNiagaraSystem::BeginCacheForCookedPlatformData(const ITargetPlatform *TargetPlatform)
 {
 	//UE_LOG(LogNiagara, Display, TEXT("UNiagaraSystem::BeginCacheForCookedPlatformData %s %s"), *GetFullName(), GIsSavingPackage ? TEXT("Saving...") : TEXT("Not Saving..."));
@@ -370,7 +383,7 @@ void UNiagaraSystem::BeginCacheForCookedPlatformData(const ITargetPlatform *Targ
 	
 	EnsureFullyLoaded();
 
-	if (bNeedsRequestCompile)
+	if (NeedsRequestCompile())
 	{
 		RequestCompile(false, nullptr, TargetPlatform);
 	}
@@ -603,6 +616,11 @@ bool UNiagaraSystem::UsesCollection(const UNiagaraParameterCollection* Collectio
 	return false;
 }
 
+ENiagaraLwcTileUpdateMode UNiagaraSystem::GetLargeWorldCoordinateTileUpdateMode() const
+{
+	return LargeWorldCoordinateTileUpdateMode.Get(GetDefault<UNiagaraSettings>()->LargeWorldCoordinateTileUpdateMode);
+}
+
 #if 0
 namespace FNiagaraSystemParameterUtilities
 {
@@ -750,7 +768,7 @@ void UNiagaraSystem::UpdateSystemAfterLoad()
 
 #if WITH_EDITORONLY_DATA
 	// check if the system needs to be compiled and start a compile task if necessary
-	bNeedsRequestCompile = false;
+	RequestCompileStatus = ERequestCompileStatus::None;
 	if (GetOutermost()->HasAnyPackageFlags(EPackageFlags::PKG_Cooked) == false)
 	{
 		bool bSystemScriptsAreSynchronized = true;
@@ -780,17 +798,29 @@ void UNiagaraSystem::UpdateSystemAfterLoad()
 
 		if (bSystemScriptsAreSynchronized == false || bEmitterScriptsAreSynchronized == false)
 		{
-			bNeedsRequestCompile = true;
-			if (IsRunningCommandlet())
+			RequestCompileStatus = ERequestCompileStatus::RequestPendingOnDemand;
+
+			if (NiagaraSystemPrivate::GMarkPackageDirtyWhenNotSynchronized && IsRunningCommandlet())
 			{
 				// Call modify here so that the system will resave the compile ids and script vm when running the resave
 				// commandlet. We don't need it for normal post-loading.
 				Modify();
 			}
-			if ( !GIsEditor || GNiagaraOnDemandCompileEnabled == 0 )
+
+			const bool CompileOnLoad = !GNiagaraOnDemandCompileEnabled || (!GIsEditor && GNiagaraOnDemandCompileEnabled == 1);
+
+			if (CompileOnLoad)
 			{
 				RequestCompile(false);
 			}
+		}
+	}
+
+	if (bUpdateTagsAfterLoad)
+	{
+		if (IAssetRegistry* AssetRegistry = IAssetRegistry::Get())
+		{
+			AssetRegistry->AssetUpdateTags(this, EAssetRegistryTagsCaller::FullUpdate);
 		}
 	}
 #endif
@@ -1021,10 +1051,9 @@ void UNiagaraSystem::RecomputeExecutionOrderForDataInterface(class UNiagaraDataI
 	}
 }
 
-bool UNiagaraSystem::SupportsStatScopedPerformanceMode() const
+ENiagaraPerformanceStateScopeMode UNiagaraSystem::GetPerformanceStateScopeMode() const
 {
-	const UNiagaraSettings* Settings = GetDefault<UNiagaraSettings>();
-	return bDisableExperimentalVM || !Settings || !Settings->bExperimentalVMEnabled;
+	return ENiagaraPerformanceStateScopeMode::Basic;
 }
 
 #endif
@@ -1484,8 +1513,18 @@ void UNiagaraSystem::RefreshSystemParametersFromEmitter(const FNiagaraEmitterHan
 	{
 		if (FVersionedNiagaraEmitterData* EmitterData = EmitterHandle.GetEmitterData())
 		{
-			EmitterData->EmitterSpawnScriptProps.Script->RapidIterationParameters.CopyParametersTo(SystemSpawnScript->RapidIterationParameters, false, FNiagaraParameterStore::EDataInterfaceCopyMethod::None);
-			EmitterData->EmitterUpdateScriptProps.Script->RapidIterationParameters.CopyParametersTo(SystemUpdateScript->RapidIterationParameters, false, FNiagaraParameterStore::EDataInterfaceCopyMethod::None);
+			if (EmitterHandle.GetIsEnabled())
+			{
+				EmitterData->EmitterSpawnScriptProps.Script->RapidIterationParameters.CopyParametersTo(SystemSpawnScript->RapidIterationParameters, false, FNiagaraParameterStore::EDataInterfaceCopyMethod::None);
+				EmitterData->EmitterUpdateScriptProps.Script->RapidIterationParameters.CopyParametersTo(SystemUpdateScript->RapidIterationParameters, false, FNiagaraParameterStore::EDataInterfaceCopyMethod::None);
+			}
+			else
+			{
+				EmitterData->EmitterSpawnScriptProps.Script->RapidIterationParameters.RemoveParameters(SystemSpawnScript->RapidIterationParameters);
+				EmitterData->EmitterUpdateScriptProps.Script->RapidIterationParameters.RemoveParameters(SystemUpdateScript->RapidIterationParameters);
+			}
+
+			ForEachScript([&](UNiagaraScript* Script) { Script->InvalidateExecutionReadyParameterStores(); });
 		}
 	}
 }
@@ -1501,6 +1540,8 @@ void UNiagaraSystem::RemoveSystemParametersForEmitter(const FNiagaraEmitterHandl
 			EmitterData->EmitterSpawnScriptProps.Script->RapidIterationParameters.RemoveParameters(SystemSpawnScript->RapidIterationParameters);
 			EmitterData->EmitterUpdateScriptProps.Script->RapidIterationParameters.RemoveParameters(SystemUpdateScript->RapidIterationParameters);
 		}
+
+		ForEachScript([&](UNiagaraScript* Script) { Script->InvalidateExecutionReadyParameterStores(); });
 	}
 }
 #endif
@@ -1616,9 +1657,15 @@ void UNiagaraSystem::GetAssetRegistryTags(TArray<FAssetRegistryTag>& OutTags) co
 
 void UNiagaraSystem::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 {
-	if (HasAnyFlags(RF_ClassDefaultObject) == false)
+	if (!bFullyLoaded && !HasAnyFlags(RF_ClassDefaultObject))
 	{
-		EnsureFullyLoaded();
+		// We're currently not fully loaded and can't do so in the context of asset tags, as it could cause a deadlock with emitter merging.
+		// The system will update the asset registry manually once fully loaded. The CDO is an exception to this, because otherwise the content browser can't display any of the tags.
+#if WITH_EDITORONLY_DATA
+		bUpdateTagsAfterLoad = true;
+#endif
+		Super::GetAssetRegistryTags(Context);
+		return;
 	}
 
 #if WITH_EDITOR
@@ -1918,7 +1965,7 @@ void UNiagaraSystem::GetAssetRegistryTagMetadata(TMap<FName, FAssetRegistryTagMe
 
 bool UNiagaraSystem::HasOutstandingCompilationRequests(bool bIncludingGPUShaders) const
 {
-	if (bNeedsRequestCompile)
+	if (NeedsRequestCompile())
 	{
 		return true;
 	}
@@ -2798,7 +2845,7 @@ FNiagaraEmitterHandle UNiagaraSystem::DuplicateEmitterHandle(const FNiagaraEmitt
 	UNiagaraStatelessEmitter* DuplicateStatelessEmitter = EmitterHandleToDuplicate.GetStatelessEmitter() ? EmitterHandleToDuplicate.GetStatelessEmitter()->CreateAsDuplicate(EmitterName, *this) : nullptr;
 	if (DuplicateEmitter)
 	{
-		EmitterHandles.Emplace_GetRef(*DuplicateEmitter, EmitterHandleToDuplicate.GetInstance().Version);
+		EmitterHandles.Emplace(*DuplicateEmitter, EmitterHandleToDuplicate.GetInstance().Version);
 	}
 	else
 	{
@@ -2825,11 +2872,16 @@ void UNiagaraSystem::RemoveEmitterHandle(const FNiagaraEmitterHandle& EmitterHan
 
 void UNiagaraSystem::RemoveEmitterHandlesById(const TSet<FGuid>& HandlesToRemove)
 {
-	auto RemovePredicate = [&](const FNiagaraEmitterHandle& EmitterHandle)
+	for (auto It=EmitterHandles.CreateIterator(); It; ++It)
 	{
-		return HandlesToRemove.Contains(EmitterHandle.GetId());
-	};
-	EmitterHandles.RemoveAll(RemovePredicate);
+		const FNiagaraEmitterHandle& EmitterHandle = *It;
+		if (!HandlesToRemove.Contains(EmitterHandle.GetId()))
+		{
+			continue;
+		}
+		RemoveSystemParametersForEmitter(EmitterHandle);
+		It.RemoveCurrent();
+	}
 
 	InitEmitterCompiledData();
 	InvalidateCachedData();
@@ -2856,8 +2908,16 @@ const UNiagaraScript* UNiagaraSystem::GetSystemUpdateScript() const
 	return SystemUpdateScript;
 }
 
+const FNiagaraSystemStateData& UNiagaraSystem::GetSystemStateData() const
+{
+	static const FNiagaraSystemStateData DefaultSystemStateData;
+	const FNiagaraSystemStateData* SystemStateData = SystemStateDataStruct.GetPtr<const FNiagaraSystemStateData>();
+	return SystemStateData ? *SystemStateData : DefaultSystemStateData;
+}
+
 const TCHAR* UNiagaraSystem::GetSystemStateModeString() const
 {
+	const FNiagaraSystemStateData& SystemStateData = GetSystemStateData();
 	if ( SystemStateData.bRunUpdateScript == false )
 	{
 		return SystemStateData.bRunSpawnScript ? TEXT("[Fast-U]") : TEXT("[Fast-SU]");
@@ -2922,7 +2982,7 @@ void UNiagaraSystem::SetCompileForEdit(bool bNewCompileForEdit)
 	if (bNewCompileForEdit != bCompileForEdit)
 	{
 		bCompileForEdit = bNewCompileForEdit;
-		bNeedsRequestCompile = true;
+		RequestCompileStatus = ERequestCompileStatus::RequestPending;
 	}
 }
 
@@ -2933,7 +2993,7 @@ void UNiagaraSystem::WaitForCompilationComplete(bool bIncludingGPUShaders, bool 
 	TRACE_CPUPROFILER_EVENT_SCOPE_TEXT_ON_CHANNEL(*GetPathName(), NiagaraChannel);
 	COOK_STAT(FScopedDurationTimer DurationTimer(NiagaraScriptCookStats::NiagaraSystemWaitForCompilationCompleteTime));
 
-	if (bNeedsRequestCompile)
+	if (NeedsRequestCompile())
 	{
 		RequestCompile(false);
 	}
@@ -3003,6 +3063,14 @@ void UNiagaraSystem::WaitForCompilationComplete(bool bIncludingGPUShaders, bool 
 	}
 }
 
+void UNiagaraSystem::WaitForCompilationComplete_SkipPendingOnDemand(bool bIncludingGPUShaders, bool bShowProgress)
+{
+	if (RequestCompileStatus != ERequestCompileStatus::RequestPendingOnDemand)
+	{
+		WaitForCompilationComplete(bIncludingGPUShaders, bShowProgress);
+	}
+}
+
 void UNiagaraSystem::InvalidateActiveCompiles()
 {
 	for (TUniquePtr<FNiagaraActiveCompilation>& ActiveCompilation : ActiveCompilations)
@@ -3018,7 +3086,7 @@ bool UNiagaraSystem::HasActiveCompilations() const
 
 bool UNiagaraSystem::PollForCompilationComplete(bool bFlushRequestCompile)
 {
-	if (bNeedsRequestCompile && bFlushRequestCompile)
+	if (NeedsRequestCompile() && bFlushRequestCompile)
 	{
 		RequestCompile(false);
 	}
@@ -3150,7 +3218,7 @@ void UNiagaraSystem::EvaluateCompileResultDependencies() const
 			ParticleUpdateVisitOrder.Add(ParticleUpdateScriptIdx);
 
 			// If the spawn script is interpolated, allow the particle update script to resolve dependencies for spawn events and spawn sim stages.
-			if (EmitterData->bInterpolatedSpawning)
+			if (EmitterData->UsesInterpolatedSpawning())
 			{
 				ParticleSpawnVisitOrder.Add(ParticleUpdateScriptIdx);
 			}
@@ -3306,8 +3374,9 @@ bool UNiagaraSystem::QueryCompileComplete(bool bWait)
 	const bool ResultsConsistent = CurrentCompilation->ValidateConsistentResults(Options);
 	if (!ResultsConsistent && !CurrentCompilation->WasForced())
 	{
-		RequestCompile(true, nullptr);
-		return false;
+		ForceGraphToRecompileOnNextCheck();
+		RequestCompileStatus = ERequestCompileStatus::RequestPendingForcedRetry;
+		return true;
 	}
 
 	CurrentCompilation->Apply(Options);
@@ -3490,7 +3559,7 @@ void UNiagaraSystem::PrepareRapidIterationParametersForCompilation()
 					ScriptsToIterate.Emplace(ComputeScript, VersionedEmitter);
 				}
 			}
-			else if (EmitterData && EmitterData->bInterpolatedSpawning)
+			else if (EmitterData && EmitterData->UsesInterpolatedSpawning())
 			{
 				Scripts.AddUnique(EmitterData->SpawnScriptProps.Script);
 				ScriptDependencyMap.Add(CompiledScript, EmitterData->SpawnScriptProps.Script);
@@ -3526,7 +3595,12 @@ bool UNiagaraSystem::RequestCompile(bool bForce, FNiagaraSystemUpdateContext* Op
 	check(IsInGameThread());
 	TRACE_CPUPROFILER_EVENT_SCOPE(UNiagaraSystem::RequestCompile)
 
-	bNeedsRequestCompile = false;
+	if (RequestCompileStatus == ERequestCompileStatus::RequestPendingForcedRetry)
+	{
+		bForce = true;
+	}
+
+	RequestCompileStatus = ERequestCompileStatus::None;
 
 	// We remove emitters and scripts on dedicated servers, so skip further work.
 	const bool bIsDedicatedServer = !GIsClient && GIsServer;
@@ -3825,12 +3899,10 @@ void UNiagaraSystem::AddToInstanceCountStat(int32 NumInstances, bool bSolo)const
 		if (bSolo)
 		{
 			FThreadStats::AddMessage(StatID_InstanceCountSolo.GetName(), EStatOperation::Add, int64(NumInstances));
-			TRACE_STAT_ADD(StatID_InstanceCountSolo.GetName(), int64(NumInstances));
 		}
 		else
 		{
 			FThreadStats::AddMessage(StatID_InstanceCount.GetName(), EStatOperation::Add, int64(NumInstances));
-			TRACE_STAT_ADD(StatID_InstanceCount.GetName(), int64(NumInstances));
 		}
 	}
 #endif
@@ -3984,15 +4056,16 @@ void UNiagaraSystem::GatherStaticVariables(TArray<FNiagaraVariable>& OutVars, TA
 void UNiagaraSystem::ResolveRequiresScripts()
 {
 #if WITH_EDITORONLY_DATA
+	SystemStateDataStruct.Reset();
 	if (bAllowSystemStateFastPath)
 	{
 		INiagaraModule& NiagaraModule = FModuleManager::GetModuleChecked<INiagaraModule>("Niagara");
 		const INiagaraEditorOnlyDataUtilities& EditorOnlyDataUtilities = NiagaraModule.GetEditorOnlyDataUtilities();
-		SystemStateData = EditorOnlyDataUtilities.GetSystemStateData(*this);
-	}
-	else
-	{
-		SystemStateData = FNiagaraSystemStateData();
+		TOptional<FNiagaraSystemStateData> SystemStateData = EditorOnlyDataUtilities.GetSystemStateData(*this);
+		if (SystemStateData.IsSet())
+		{
+			SystemStateDataStruct = FInstancedStruct::Make(SystemStateData.GetValue());
+		}
 	}
 #endif //WITH_EDITORONLY_DATA
 }
@@ -4408,9 +4481,9 @@ void HashDependenciesForCook(FCbFieldViewIterator Args, UE::Cook::FCookDependenc
 	}
 }
 
-void RegisterCookDependencies(FObjectPreSaveContext ObjectSaveContext, bool bIncludeGpuTarget)
+void RegisterCookDependencies(UE::Cook::FCookEventContext& CookContext, bool bIncludeGpuTarget)
 {
-	const ITargetPlatform* TargetPlatform = ObjectSaveContext.GetTargetPlatform();
+	const ITargetPlatform* TargetPlatform = CookContext.GetTargetPlatform();
 
 	FCookDependency CookDependency;
 	if (bIncludeGpuTarget)
@@ -4427,7 +4500,7 @@ void RegisterCookDependencies(FObjectPreSaveContext ObjectSaveContext, bool bInc
 
 	CookDependency.Save(Writer);
 
-	ObjectSaveContext.AddCookBuildDependency(
+	CookContext.AddLoadBuildDependency(
 		UE::Cook::FCookDependency::Function(
 			UE_COOK_DEPENDENCY_FUNCTION_CALL(HashNiagaraSystemDependenciesForCook), Writer.Save()));
 }

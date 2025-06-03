@@ -53,6 +53,7 @@
 #include "DetailCategoryBuilder.h"
 #include "DetailWidgetRow.h"
 #include "Misc/GameVisibilityColumnToggler.h"
+#include "Replication/Misc/DetailRowExtensionHandler.h"
 
 
 #include "Widgets/SConcertBrowser.h"
@@ -634,6 +635,10 @@ public:
 		if (GIsEditor)
 		{
 			VisibilityColumnToggler = MakeUnique<UE::MultiUserClient::FGameVisibilityColumnToggler>(MultiUserClient.ToSharedRef());
+			DetailReplicationRowExtensionHandler = MakeUnique<UE::MultiUserClient::Replication::FDetailRowExtensionHandler>(
+				MultiUserClient.ToSharedRef(), ReplicationManager.ToSharedRef(),
+				UE::MultiUserClient::FGetConcertBrowserWidget::CreateRaw(this, &FMultiUserClientModule::GetOrOpenBrowserTabContent)
+				);
 		}
 #endif
 	}
@@ -642,6 +647,7 @@ public:
 	{
 #if WITH_EDITOR
 		VisibilityColumnToggler.Reset();
+		DetailReplicationRowExtensionHandler.Reset();
 #endif
 		
 		// Unhook AppPreExit and call it
@@ -1057,6 +1063,13 @@ private:
 		FGlobalTabmanager::Get()->TryInvokeTab(FTabId(ConcertBrowserTabName));
 	}
 
+	TSharedPtr<SConcertBrowser> GetOrOpenBrowserTabContent() const
+	{
+		// If the tab is already open, it's ok that its flashed. Some UI code is getting the content of the tab to show something in it.
+		FGlobalTabmanager::Get()->TryInvokeTab(FTabId(ConcertBrowserTabName));
+		return BrowserTab.Pin();
+	}
+	
 	/**
 	 * Creates a new Concert Browser front-end tab.
 	 *
@@ -1068,7 +1081,7 @@ private:
 		return SNew(SDockTab)
 			.TabRole(NomadTab)
 			[
-				SNew(SConcertBrowser, MultiUserClient.ToSharedRef(), ReplicationManager.ToSharedRef())
+				SAssignNew(BrowserTab, SConcertBrowser, MultiUserClient.ToSharedRef(), ReplicationManager.ToSharedRef())
 			];
 	}
 
@@ -1422,9 +1435,15 @@ private:
 	/** Interacts with the replication system on behalf of Multi-User. */
 	TSharedPtr<UE::MultiUserClient::Replication::FMultiUserReplicationManager> ReplicationManager;
 
+	/** The content of the MU tab, if open. Invalid or stale if closed. */
+	TWeakPtr<SConcertBrowser> BrowserTab;
+
 #if WITH_EDITOR
 	/** Toggles the game visibility column in the Levels tab when joining & leaving sessions. */
 	TUniquePtr<UE::MultiUserClient::FGameVisibilityColumnToggler> VisibilityColumnToggler;
+
+	/** Adds UI to Details panel rows for quickly adding properties to replication. */
+	TUniquePtr<UE::MultiUserClient::Replication::FDetailRowExtensionHandler> DetailReplicationRowExtensionHandler;
 #endif
 
 	/** True if the tab spawners have been registered for this module */

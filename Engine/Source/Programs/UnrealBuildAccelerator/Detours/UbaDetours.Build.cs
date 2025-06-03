@@ -8,19 +8,19 @@ public class UbaDetours : ModuleRules
 {
 	public UbaDetours(ReadOnlyTargetRules Target) : base(Target)
 	{
-		UnsafeTypeCastWarningLevel = WarningLevel.Error;
+		CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Error;
 		StaticAnalyzerDisabledCheckers.Clear();
 		bUseUnity = false;
 
 		PrivateDependencyModuleNames.AddRange(new string[] {
-			"UbaCore"
+			"UbaCore",
+			"OodleDataCompression",
 		});
 
 		if (Target.Platform.IsInGroup(UnrealPlatformGroup.Windows))
 		{
 			PrivateDependencyModuleNames.AddRange(new string[] {
 				"Detours",
-				"OodleDataCompression",
 			});
 
 			PublicSystemLibraries.AddRange(new string[] {

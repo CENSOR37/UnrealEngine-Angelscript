@@ -25,7 +25,7 @@ namespace UE::Editor::RevisionControl::Private
 	void UpdateSCCOverlayStates(UScriptStruct* InColumn)
 	{
 		using namespace UE::Editor::DataStorage;
-		IEditorDataStorageProvider* DataStorage = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName);
+		ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
 
 		if(const URevisionControlDataStorageFactory* Factory = DataStorage->FindFactory<URevisionControlDataStorageFactory>())
 		{
@@ -37,7 +37,7 @@ namespace UE::Editor::RevisionControl::Private
 	void UpdateOverlayColors()
 	{
 		using namespace UE::Editor::DataStorage;
-		IEditorDataStorageProvider* DataStorage = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName);
+		ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
 
 		if(const URevisionControlDataStorageFactory* Factory = DataStorage->FindFactory<URevisionControlDataStorageFactory>())
 		{
@@ -155,7 +155,7 @@ namespace UE::Editor::RevisionControl::Private
 	#if ENABLE_OVERLAY_DEBUG
 		if (int32 Force = CVarDebugForceColorOnAll.GetValueOnGameThread())
 		{
-			int32 Alpha = FMath::Lerp<float>(0.f, 255.f, gOverlayAlpha / 100.f);
+			uint8 Alpha = FMath::Lerp<uint8>(static_cast<uint8>(0), static_cast<uint8>(255), static_cast<float>(gOverlayAlpha) / 100.f);
 			switch(Force)
 			{
 			case 1:
@@ -176,7 +176,7 @@ namespace UE::Editor::RevisionControl::Private
 		if (!bIgnored && !bSelected)
 		{
 			// Convert CVar value from [0..100] to [0..255] range.
-			int32 Alpha = FMath::Lerp<float>(0.f, 255.f, CVarOverlayAlpha.GetValueOnGameThread() / 100.f);
+			uint8 Alpha = FMath::Lerp<uint8>(static_cast<uint8>(0), static_cast<uint8>(255), static_cast<float>(CVarOverlayAlpha.GetValueOnGameThread()) / 100.f);
 
 			// Check if the package is outdated because there is a newer version available.
 			if (SCCContext.HasColumn<FSCCNotCurrentTag>())
@@ -229,8 +229,9 @@ namespace UE::Editor::RevisionControl::Private
 	}
 } // namespace UE::Editor::RevisionControl::Private
 
-void URevisionControlDataStorageFactory::RegisterTables(IEditorDataStorageProvider& DataStorage)
+void URevisionControlDataStorageFactory::RegisterTables(UE::Editor::DataStorage::ICoreProvider& DataStorage)
 {
+	using namespace UE::Editor::DataStorage;
 	DataStorage.RegisterTable(
 		TTypedElementColumnTypeList<
 			FTypedElementPackagePathColumn, FTypedElementPackageLoadedPathColumn,
@@ -238,7 +239,7 @@ void URevisionControlDataStorageFactory::RegisterTables(IEditorDataStorageProvid
 		FName("Editor_RevisionControlTable"));
 }
 
-void URevisionControlDataStorageFactory::RegisterQueries(IEditorDataStorageProvider& DataStorage)
+void URevisionControlDataStorageFactory::RegisterQueries(UE::Editor::DataStorage::ICoreProvider& DataStorage)
 {
 	using namespace UE::Editor::DataStorage;
 	using namespace UE::Editor::RevisionControl::Private;
@@ -254,6 +255,9 @@ void URevisionControlDataStorageFactory::RegisterQueries(IEditorDataStorageProvi
 			{
 				DataStorage.UnregisterQuery(FetchUpdates);
 				FetchUpdates = InvalidQueryHandle;
+				
+				DataStorage.UnregisterQuery(StopFetchUpdates);
+				StopFetchUpdates = InvalidQueryHandle;
 			}
 		}
 	);
@@ -310,17 +314,17 @@ void URevisionControlDataStorageFactory::RegisterQueries(IEditorDataStorageProvi
 	RegisterGeneralQueries(DataStorage);
 }
 
-void URevisionControlDataStorageFactory::UpdateOverlaysForSCCState(IEditorDataStorageProvider* DataStorage, const UScriptStruct* Column) const
+void URevisionControlDataStorageFactory::UpdateOverlaysForSCCState(UE::Editor::DataStorage::ICoreProvider* DataStorage, const UScriptStruct* Column) const
 {
 	DataStorage->ActivateQueries(TEXT("UpdateSCCForActors"));
 }
 
-void URevisionControlDataStorageFactory::UpdateOverlayColors(IEditorDataStorageProvider* DataStorage) const
+void URevisionControlDataStorageFactory::UpdateOverlayColors(UE::Editor::DataStorage::ICoreProvider* DataStorage) const
 {
 	DataStorage->ActivateQueries(TEXT("UpdateOverlayForActors"));
 }
 
-void URevisionControlDataStorageFactory::RegisterFetchUpdates(IEditorDataStorageProvider& DataStorage)
+void URevisionControlDataStorageFactory::RegisterFetchUpdates(UE::Editor::DataStorage::ICoreProvider& DataStorage)
 {
 	using namespace UE::Editor::DataStorage::Queries;
 	
@@ -346,9 +350,28 @@ void URevisionControlDataStorageFactory::RegisterFetchUpdates(IEditorDataStorage
 				})
 			.Compile());
 	}
+	
+	if (StopFetchUpdates == InvalidQueryHandle)
+	{
+		StopFetchUpdates = DataStorage.RegisterQuery(
+			Select(
+				TEXT("Stop monitoring source control statuses for objects with resolved package paths"),
+				FObserver::OnRemove<FTypedElementPackageUnresolvedReference>()
+					.SetExecutionMode(EExecutionMode::GameThread),
+				[this, &FileStatusMonitor](IQueryContext& Context, const FTypedElementPackageUnresolvedReference& UnresolvedReference)
+				{
+					static FSourceControlFileStatusMonitor::FOnSourceControlFileStatus EmptyDelegate{};
+				
+					FileStatusMonitor.StopMonitoringFile(
+						reinterpret_cast<uintptr_t>(this),
+						UnresolvedReference.PathOnDisk
+					);
+				})
+			.Compile());
+	}
 }
 
-void URevisionControlDataStorageFactory::RegisterApplyOverlays(IEditorDataStorageProvider& DataStorage)
+void URevisionControlDataStorageFactory::RegisterApplyOverlays(UE::Editor::DataStorage::ICoreProvider& DataStorage)
 {
 	using namespace UE::Editor::DataStorage::Queries;
 	using namespace UE::Editor::RevisionControl::Private;
@@ -545,7 +568,7 @@ void URevisionControlDataStorageFactory::RegisterApplyOverlays(IEditorDataStorag
 	}
 }
 
-void URevisionControlDataStorageFactory::RegisterRemoveOverlays(IEditorDataStorageProvider& DataStorage)
+void URevisionControlDataStorageFactory::RegisterRemoveOverlays(UE::Editor::DataStorage::ICoreProvider& DataStorage)
 {
 	using namespace UE::Editor::DataStorage::Queries;
 	
@@ -572,7 +595,7 @@ void URevisionControlDataStorageFactory::RegisterRemoveOverlays(IEditorDataStora
 	}
 }
 
-void URevisionControlDataStorageFactory::RegisterGeneralQueries(IEditorDataStorageProvider& DataStorage)
+void URevisionControlDataStorageFactory::RegisterGeneralQueries(UE::Editor::DataStorage::ICoreProvider& DataStorage)
 {
 	using namespace UE::Editor::DataStorage::Queries;
 	using namespace UE::Editor::RevisionControl::Private;

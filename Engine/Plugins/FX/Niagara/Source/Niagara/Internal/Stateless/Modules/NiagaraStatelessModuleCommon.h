@@ -16,6 +16,7 @@ namespace NiagaraStateless
 
 		ENiagaraCoordinateSpace			VelocityCoordinateSpace = ENiagaraCoordinateSpace::Local;
 		FNiagaraStatelessRangeVector3	VelocityRange = FNiagaraStatelessRangeVector3(FVector3f::ZeroVector);
+		FNiagaraStatelessRangeFloat		LinearVelocityScale = FNiagaraStatelessRangeFloat(1.0f);
 
 		ENiagaraCoordinateSpace			WindCoordinateSpace = ENiagaraCoordinateSpace::Local;
 		FNiagaraStatelessRangeVector3	WindRange = FNiagaraStatelessRangeVector3(FVector3f::ZeroVector);
@@ -39,13 +40,8 @@ namespace NiagaraStateless
 		float							PointVelocityMax = 0.0f;
 		FVector3f						PointOrigin = FVector3f::ZeroVector;
 
-		bool		bNoiseEnabled = false;
-		float		NoiseAmplitude = 0.0f;
-		float		NoiseFrequency = 0.0f;
-		UObject*	NoiseTexture = nullptr;
-		int32		NoiseMode = 0;
-		int32		NoiseLUTOffset = 0;
-		int32		NoiseLUTNumChannel = 0;
-		int32		NoiseLUTChannelWidth = 0;
+		bool							bNoiseEnabled = false;
+		float							NoiseStrength = 0.0f;
+		float							NoiseFrequency = 0.0f;
 	};
 }

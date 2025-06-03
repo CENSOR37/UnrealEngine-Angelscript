@@ -16,6 +16,7 @@
 #include "Misc/OutputDeviceError.h"
 #include "ObjectMacros.h"
 #include "Serialization/ArchiveCookData.h"
+#include "Serialization/ArchiveUObject.h"
 #include "Serialization/FileRegions.h"
 #include "Serialization/PackageWriter.h"
 #include "Templates/Function.h"
@@ -41,6 +42,7 @@ class FPackagePath;
 class FSavePackageContext;
 class IPackageWriter;
 namespace UE { class FLogRecord; }
+struct FArchiveSavePackageData;
 struct FObjectSaveContextData;
 
 /**
@@ -59,9 +61,6 @@ struct FPackageSaveInfo
  */
 struct FSavePackageArgs
 {
-	UE_DEPRECATED(5.1, "TargetPlatform is now on the ArchiveCookData, use GetTargetPlatform() or IsCooking()")
-	const ITargetPlatform* TargetPlatform = nullptr;
-
 	/* nullptr if not cooking, passed to the FArchive */
 	FArchiveCookData* ArchiveCookData = nullptr;
 
@@ -91,8 +90,6 @@ struct FSavePackageArgs
 	FOutputDevice* Error = GError;
 	/** Structure to hold longer-lifetime parameters that apply to multiple saves */
 	FSavePackageContext* SavePackageContext = nullptr;
-	UE_DEPRECATED(4.27, "UPackage::Guid has not been used by the engine for a long time and it will be removed.")
-	TOptional<FGuid> OutputPackageGuid;
 
 	/**
 	 * In/Out list of property overrides per object to apply to during save. This list can be extended by PreSave functions
@@ -100,13 +97,13 @@ struct FSavePackageArgs
 	 */
 	TMap<UObject*, FObjectSaveOverride>* InOutSaveOverrides = nullptr;
 
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
 	FSavePackageArgs() = default;
 	FSavePackageArgs(const FSavePackageArgs&) = default;
 	FSavePackageArgs(FSavePackageArgs&&) = default;
 	FSavePackageArgs& operator=(const FSavePackageArgs&) = default;
 	FSavePackageArgs& operator=(FSavePackageArgs&&) = default;
 
+	UE_DEPRECATED(5.6, "Use the default constructor and assign elements individually.")
 	FSavePackageArgs(
 		const ITargetPlatform* InTargetPlatform,
 		FArchiveCookData* InArchiveCookData,
@@ -119,8 +116,7 @@ struct FSavePackageArgs
 		FOutputDevice* InError,
 		FSavePackageContext* InSavePackageContext = nullptr
 	)
-	: TargetPlatform(InTargetPlatform)
-	, ArchiveCookData(InArchiveCookData)
+	: ArchiveCookData(InArchiveCookData)
 	, TopLevelFlags(InTopLevelFlags)
 	, SaveFlags(InSaveFlags)
 	, bForceByteSwapping(bInForceByteSwapping)
@@ -131,7 +127,6 @@ struct FSavePackageArgs
 	, SavePackageContext(InSavePackageContext)
 	{
 	}
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
 };
 
 /** Interface for SavePackage to test for caller-specific errors. */
@@ -304,6 +299,11 @@ namespace UE::SavePackageUtilities
 	/** Call the PreSave function on the given object and log a warning if there is an incorrect override. */
 	COREUOBJECT_API void CallPreSave(UObject* Object, FObjectSaveContextData& ObjectSaveContext);
 
+#if WITH_EDITOR
+	/** Call the CookEvent UE::Cook::ECookEvent::PlatformCookDependencies on the given object. */
+	COREUOBJECT_API void CallCookEventPlatformCookDependencies(UObject* Object, FObjectSaveContextData& ObjectSaveContext);
+#endif
+
 	/** Call the PreSaveRoot function on the given object. */
 	COREUOBJECT_API void CallPreSaveRoot(UObject* Object, FObjectSaveContextData& ObjectSaveContext);
 
@@ -319,17 +319,25 @@ namespace UE::SavePackageUtilities
 	COREUOBJECT_API void ResetCookStats();
 	COREUOBJECT_API int32 GetNumPackagesSaved();
 
+	UE_DEPRECATED(5.6, "Functionality has moved into private cooker implementation; contact Epic if you need this functionality.")
 	COREUOBJECT_API void StartSavingEDLCookInfoForVerification();
 	using FEDLMessageCallback = TFunction<void(ELogVerbosity::Type, FStringView)>;
 	using FEDLLogRecordCallback = TFunction<void(UE::FLogRecord&& Record)>;
+	UE_DEPRECATED(5.6, "Functionality has moved into private cooker implementation; contact Epic if you need this functionality.")
 	COREUOBJECT_API void VerifyEDLCookInfo(bool bFullReferencesExpected = true);
-	UE_DEPRECATED(5.5, "Use version that takes FEDLLogRecordCallback")
+	UE_DEPRECATED(5.5, "Functionality has moved into private cooker implementation; contact Epic if you need this functionality.")
 	COREUOBJECT_API void VerifyEDLCookInfo(const FEDLMessageCallback& MessageCallback, bool bFullReferencesExpected = true);
+	UE_DEPRECATED(5.6, "Functionality has moved into private cooker implementation; contact Epic if you need this functionality.")
 	COREUOBJECT_API void VerifyEDLCookInfo(const FEDLLogRecordCallback& MessageCallback, bool bFullReferencesExpected = true);
+	UE_DEPRECATED(5.6, "Functionality has moved into private cooker implementation; contact Epic if you need this functionality.")
 	COREUOBJECT_API void EDLCookInfoAddIterativelySkippedPackage(FName LongPackageName);
+	UE_DEPRECATED(5.6, "Functionality has moved into private cooker implementation; contact Epic if you need this functionality.")
 	COREUOBJECT_API void EDLCookInfoMoveToCompactBinaryAndClear(FCbWriter& Writer, bool& bOutHasData);
+	UE_DEPRECATED(5.6, "Functionality has moved into private cooker implementation; contact Epic if you need this functionality.")
 	COREUOBJECT_API void EDLCookInfoMoveToCompactBinaryAndClear(FCbWriter& Writer, bool& bOutHasData, FName PackageName);
+	UE_DEPRECATED(5.6, "Functionality has moved into private cooker implementation; contact Epic if you need this functionality.")
 	COREUOBJECT_API bool EDLCookInfoAppendFromCompactBinary(FCbFieldView Field);
+
 	UE_DEPRECATED(5.5, "No longer used; skiponlyeditoronly is used instead and tracks editoronly references via savepackage results.")
 	inline bool CanSkipEditorReferencedPackagesWhenCooking() { return false; }
 
@@ -343,6 +351,34 @@ namespace UE::SavePackageUtilities
 	 */
 	extern COREUOBJECT_API FAddResaveOnDemandPackage OnAddResaveOnDemandPackage;
 #endif
+
+}
+
+namespace UE::SavePackageUtilities::Private
+{
+
+/**
+ * Base archive class for Archives used during SavePackage to implement the flags used for SavePackage Serialization
+ * used to setup all the common flags. This type is an implementation detail of SavePackage (placed in this public
+ * header so it can be shared with some SavePackage implementation present in the cooker) and might change without deprecation.
+ */
+class FArchiveSavePackageCollector : public FArchiveUObject
+{
+public:
+	/** The default constructor sets no flags and relies on subclass calling SetArchiveFlags later instead. */
+	FArchiveSavePackageCollector() = default;
+	/** Convenience constructor that calls SetArchiveFlags. */
+	COREUOBJECT_API FArchiveSavePackageCollector(FArchiveSavePackageData& InSavePackageData,
+		bool bFilterEditorOnly, bool bSaveUnversioned, bool bCooking);
+
+	/** Set up the Archive with flags and properties needed to act as a collector of references during SavePackage. */
+	COREUOBJECT_API void SetArchiveFlags(FArchiveSavePackageData& InSavePackageData,
+		bool bFilterEditorOnly, bool bSaveUnversioned, bool bCooking);
+};
+
+/** The portflags used for SavePackage archives. */
+COREUOBJECT_API uint32 GetSavePackagePortFlags();
+
 }
 
 COREUOBJECT_API DECLARE_LOG_CATEGORY_EXTERN(LogSavePackage, Log, All);

@@ -7,6 +7,7 @@ Field.h: Declares FField property system fundamentals
 #pragma once
 
 #include "Containers/Array.h"
+#include "Containers/LinkedListBuilder.h"
 #include "Containers/Map.h"
 #include "Containers/StringFwd.h"
 #include "Containers/UnrealString.h"
@@ -202,7 +203,7 @@ public: \
 	{ \
 	} \
 	static TRequiredAPI FFieldClass* StaticClass(); \
-	static FField* Construct(const FFieldVariant& InOwner, const FName& InName, EObjectFlags InObjectFlags); \
+	static TRequiredAPI FField* Construct(const FFieldVariant& InOwner, const FName& InName, EObjectFlags InObjectFlags); \
 	inline static constexpr uint64 StaticClassCastFlagsPrivate() \
 	{ \
 		return uint64(TStaticFlags); \
@@ -695,7 +696,9 @@ public:
 
 	FORCEINLINE FName GetFName() const
 	{
-		if (this != nullptr)
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		if (IsThisNotNull(this, "FField::GetFName"))
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		{
 			return NamePrivate;
 		}
@@ -707,7 +710,9 @@ public:
 
 	FORCEINLINE FString GetName() const
 	{
-		if (this != nullptr)
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		if (IsThisNotNull(this, "FField::GetName"))
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		{
 			return NamePrivate.ToString();
 		}
@@ -719,7 +724,9 @@ public:
 
 	FORCEINLINE void GetName(FString& OutName) const
 	{
-		if (this != nullptr)
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		if (IsThisNotNull(this, "FField::GetName"))
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		{
 			return NamePrivate.ToString(OutName);
 		}
@@ -952,6 +959,8 @@ public:
 
 	/** Generates a name for a Field of a given type. Each generated name is unique in the current runtime */
 	static COREUOBJECT_API FName GenerateFFieldName(FFieldVariant InOwner, FFieldClass* InClass);
+
+	using FLinkedListBuilder = TLinkedListBuilder<FField>;
 };
 
 // Support for casting between different FFIeld types
@@ -1113,7 +1122,3 @@ inline FieldType* FindFProperty(const TCHAR* InFieldPath)
 	FField* FoundField = FindFPropertyByPath(InFieldPath);
 	return CastField<FieldType>(FoundField);
 }
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

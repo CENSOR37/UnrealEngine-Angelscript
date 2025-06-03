@@ -8,7 +8,7 @@ public class UbaCoordinatorHorde : ModuleRules
 {
 	public UbaCoordinatorHorde(ReadOnlyTargetRules Target) : base(Target)
 	{
-		UnsafeTypeCastWarningLevel = WarningLevel.Error;
+		CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Error;
 		StaticAnalyzerDisabledCheckers.Clear();
 
 		PrivateDependencyModuleNames.AddRange(new string[]
@@ -20,6 +20,13 @@ public class UbaCoordinatorHorde : ModuleRules
 			"HTTP",
 			"Json",
 			"Sockets",
+			"SSL",
+			"OpenSSL",
+			"XmlParser",
+		});
+
+		PrivateIncludePathModuleNames.AddRange(new string[] {
+			"HTTPServer",
 		});
 
 		string UbaSourcePath = Path.Combine(EngineDirectory, "Source", "Programs", "UnrealBuildAccelerator");

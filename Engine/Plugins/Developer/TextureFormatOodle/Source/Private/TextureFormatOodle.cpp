@@ -14,8 +14,6 @@
 #include "Misc/SecureHash.h"
 #include "Async/ParallelFor.h"
 #include "Async/TaskGraphInterfaces.h"
-#include "IImageWrapper.h"
-#include "IImageWrapperModule.h"
 #include "Misc/FileHelper.h"
 #include "Runtime/Launch/Resources/Version.h"
 #include "Serialization/CompactBinary.h"
@@ -849,7 +847,7 @@ public:
 		return true;
 	}
 
-	virtual bool SupportsEncodeSpeed(FName Format) const override
+	virtual bool SupportsEncodeSpeed(FName Format, const ITargetPlatformSettings* TargetPlatform) const override
 	{
 		return true;
 	}
@@ -884,7 +882,8 @@ public:
 			TEXT("2.9.9"),
 			TEXT("2.9.10"),
 			TEXT("2.9.11"),
-			TEXT("2.9.12")
+			TEXT("2.9.12"),
+			TEXT("2.9.13"),
 		};
 		const int32 OodleTextureVersionsCount = (int32)( sizeof(OodleTextureVersions)/sizeof(OodleTextureVersions[0]) );
 
@@ -1035,11 +1034,27 @@ public:
 		const FOodleTextureVTable * VTable = GetOodleTextureVTable(DesiredOodleTextureSdkVersion);
 		if (VTable == nullptr)
 		{
-			UE_LOG(LogTextureFormatOodle,Warning,
-				TEXT("Unsupported OodleTextureSdkVersion: %s ; instead using: %s"),
-				*DesiredOodleTextureSdkVersion.ToString(),
-				*OodleTextureVersionLatest.ToString()
-				);
+			// This gets called every time a key gets generated, which is every time IsCachedForPlatformData gets called by
+			// the cooker. It gets out of hand quickly, and we don't really need to see it more than once for each one that's
+			// wrong. This technically means that in the editor, if they hit it twice rebuilding separate things they'll only
+			// see the warning once. Hopefully that's good enough. This should be a rare thing.
+			static UE::FMutex BadVersionLock;
+			static TSet<FName> SeenBadVersion;
+
+			bool bAlreadySeen = false;
+			
+			BadVersionLock.Lock();
+			SeenBadVersion.Add(DesiredOodleTextureSdkVersion, &bAlreadySeen);
+			BadVersionLock.Unlock();
+			
+			if (!bAlreadySeen)
+			{
+				UE_LOG(LogTextureFormatOodle,Display,
+					TEXT("Unsupported OodleTextureSdkVersion: %s ; instead using: %s"),
+					*DesiredOodleTextureSdkVersion.ToString(),
+					*OodleTextureVersionLatest.ToString()
+					);
+			}
 			
 			return OodleTextureVersionLatest;
 		}
@@ -1625,7 +1640,7 @@ public:
 		OutImage.RawData.AddUninitialized(OutBytesTotal);
 		}
 
-		UE_LOG(LogTextureFormatOodle, Verbose, TEXT("TFO out size=%dx%d stride=%d total=%d"),
+		UE_LOG(LogTextureFormatOodle, Verbose, TEXT("TFO out size=%dx%d stride=%d total=%" PTRINT_FMT),
 			OutImage.SizeX,OutImage.SizeY,
 			NumBlocksX * BytesPerBlock,
 			OutBytesTotal);

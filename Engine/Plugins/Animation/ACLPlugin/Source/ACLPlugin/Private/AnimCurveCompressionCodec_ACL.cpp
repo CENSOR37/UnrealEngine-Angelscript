@@ -9,8 +9,10 @@
 
 #include "AnimationCompression.h"
 #include "Animation/AnimCurveUtils.h"
+#include "AnimationCompression.h"
 
 #if WITH_EDITORONLY_DATA
+#include "Animation/AnimSequence.h"
 #include "Animation/MorphTarget.h"
 #include "Engine/SkeletalMesh.h"
 #include "Rendering/SkeletalMeshModel.h"
@@ -169,7 +171,7 @@ bool UAnimCurveCompressionCodec_ACL::Compress(const FCompressibleAnimData& AnimS
 		// If the delta is zero, any error is irrelevant as it will have no measurable impact.
 		// By dividing the precision value we want with the delta length, we can control how much precision our blend weight needs.
 		// If we want 0.01 cm precision and our largest vertex displacement is 3 cm, the blend weight precision needs to be:
-		// 0.01 cm / 3.00 cm = 0.0033 (with the units cancelling out just like we need)
+		// 0.01 cm / 3.00 cm = 0.0033 (with the units canceling out just like we need)
 		// Another way to think about it is that every 0.0033 increment of the blend weight results in an increment of 0.01 cm
 		// when our displacement delta is 3 cm.
 		// 0.01 cm / 50.00 cm = 0.0002 (if our delta increases, we need to retain more blend weight precision)
@@ -256,7 +258,7 @@ bool UAnimCurveCompressionCodec_ACL::Compress(const FCompressibleAnimData& AnimS
 	OutResult.Codec = this;
 
 #if !NO_LOGGING
-	if (bEnableErrorReporting)
+	if (bEnableErrorReporting && LogAnimationCompression.GetVerbosity() >= ELogVerbosity::Verbose)
 	{
 		acl::decompression_context<acl::debug_scalar_decompression_settings> Context;
 		Context.initialize(*CompressedTracks);
@@ -269,6 +271,23 @@ bool UAnimCurveCompressionCodec_ACL::Compress(const FCompressibleAnimData& AnimS
 
 	ACLAllocatorImpl.deallocate(CompressedTracks, CompressedDataSize);
 	return true;
+}
+
+int64 UAnimCurveCompressionCodec_ACL::EstimateCompressionMemoryUsage(const UAnimSequence& AnimSequence) const
+{
+	const int64 NumCurves = AnimSequence.GetDataModelInterface()->GetFloatCurves().Num();
+	const int64 NumSamples = AnimSequence.GetNumberOfSampledKeys();
+
+	const int64 RawDataSize = NumCurves * NumSamples;
+
+	int64 EstimatedMemoryUsage = 0;
+	EstimatedMemoryUsage += RawDataSize;	// We copy the raw data into the ACL format
+	EstimatedMemoryUsage *= 2;				// Internally, ACL copies the raw data into a different format than the input because the input is not modified
+	EstimatedMemoryUsage += RawDataSize;	// ACL keeps a mutable copy of the lossy data that it modifies during compression
+	EstimatedMemoryUsage += RawDataSize;	// ACL will allocate the output buffer, assume that it's as large as the raw data
+	EstimatedMemoryUsage += 100 * 1024;		// Reserve 100 KB for internal bookkeeping and other required metadata
+
+	return EstimatedMemoryUsage;
 }
 #endif // WITH_EDITORONLY_DATA
 

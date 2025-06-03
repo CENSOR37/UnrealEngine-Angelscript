@@ -168,18 +168,27 @@ void CreateBuffer(FRHICommandListBase& RHICmdList, const TArray<typename FormatT
 	const uint32 DataCount = InData.Num();
 	const uint32 DataSizeInBytes = FormatType::SizeInByte * DataCount;
 
-	if (DataSizeInBytes == 0) return;
+	if (DataSizeInBytes == 0)
+	{
+		return;
+	}
 
-	FRHIResourceCreateInfo CreateInfo(DebugName);
-	CreateInfo.ResourceArray = nullptr;
+	const FRHIBufferCreateDesc CreateDesc =
+		FRHIBufferCreateDesc::CreateVertex(DebugName, DataSizeInBytes)
+		.AddUsage(EBufferUsageFlags::Static | EBufferUsageFlags::ShaderResource)
+		.SetInitialState(InitialAccess)
+		.SetOwnerName(OwnerName)
+		.SetInitActionInitializer();
 
-	OutBuffer.VertexBufferRHI = RHICmdList.CreateVertexBuffer(DataSizeInBytes, BUF_Static | BUF_ShaderResource, InitialAccess, CreateInfo);
-	OutBuffer.VertexBufferRHI->SetOwnerName(OwnerName);
+	FRHIBufferInitializer Initializer = RHICmdList.CreateBufferInitializer(CreateDesc);
+	Initializer.WriteData(InData.GetData(), DataSizeInBytes);
 
-	void* BufferData = RHICmdList.LockBuffer(OutBuffer.VertexBufferRHI, 0, DataSizeInBytes, RLM_WriteOnly);
-	FMemory::Memcpy(BufferData, InData.GetData(), DataSizeInBytes);
-	RHICmdList.UnlockBuffer(OutBuffer.VertexBufferRHI);
-	OutBuffer.ShaderResourceViewRHI = RHICmdList.CreateShaderResourceView(OutBuffer.VertexBufferRHI, FormatType::SizeInByte, FormatType::Format);
+	OutBuffer.VertexBufferRHI = Initializer.Finalize();
+	OutBuffer.ShaderResourceViewRHI = RHICmdList.CreateShaderResourceView(
+		OutBuffer.VertexBufferRHI, 
+		FRHIViewDesc::CreateBufferSRV()
+			.SetType(FRHIViewDesc::EBufferType::Typed)
+			.SetFormat(FormatType::Format));
 }
 
 /////////////////////////////////////////////////////////////////////////////////////////
@@ -987,14 +996,16 @@ FHairCardIndexBuffer::FHairCardIndexBuffer(const TArray<FHairCardsIndexFormat::T
 
 void FHairCardIndexBuffer::InitRHI(FRHICommandListBase& RHICmdList)
 {
-	const uint32 DataSizeInBytes = FHairCardsIndexFormat::SizeInByte * Indices.Num();
+	FResourceArrayUploadArrayView UploadView(MakeConstArrayView(Indices));
 
-	FRHIResourceCreateInfo CreateInfo(TEXT("FHairCardIndexBuffer"));
-	IndexBufferRHI = RHICmdList.CreateBuffer(DataSizeInBytes, BUF_Static | BUF_IndexBuffer, FHairCardsIndexFormat::SizeInByte, ERHIAccess::VertexOrIndexBuffer, CreateInfo);
-	void* Buffer = RHICmdList.LockBuffer(IndexBufferRHI, 0, DataSizeInBytes, RLM_WriteOnly);
-	FMemory::Memcpy(Buffer, Indices.GetData(), DataSizeInBytes);
-	RHICmdList.UnlockBuffer(IndexBufferRHI);
-	IndexBufferRHI->SetOwnerName(GetOwnerName());
+	const FRHIBufferCreateDesc CreateDesc =
+		FRHIBufferCreateDesc::CreateIndex<FHairCardsIndexFormat::Type>(TEXT("FHairCardIndexBuffer"), Indices.Num())
+		.AddUsage(EBufferUsageFlags::Static | EBufferUsageFlags::ShaderResource)
+		.SetOwnerName(GetOwnerName())
+		.SetInitActionResourceArray(&UploadView)
+		.SetInitialState(ERHIAccess::VertexOrIndexBuffer | ERHIAccess::SRVCompute);
+
+	IndexBufferRHI = RHICmdList.CreateBuffer(CreateDesc);
 }
 
 FHairCardsRestResource::FHairCardsRestResource(const FHairCardsBulkData& InBulkData, const FHairResourceName& InResourceName, const FName& InOwnerName) :
@@ -1004,6 +1015,7 @@ FHairCardsRestResource::FHairCardsRestResource(const FHairCardsBulkData& InBulkD
 	NormalsBuffer(),
 	UVsBuffer(),
 	MaterialsBuffer(),
+	VertexColorsBuffer(),
 	BulkData(InBulkData)
 {
 
@@ -1020,6 +1032,10 @@ void FHairCardsRestResource::InternalAllocate()
 	CreateBuffer<FHairCardsNormalFormat>(RHICmdList, BulkData.Normals, NormalsBuffer, ToHairResourceDebugName(TEXT("Hair.CardsRest_NormalBuffer"), ResourceName), OwnerName, InitialAccess);
 	CreateBuffer<FHairCardsUVFormat>(RHICmdList, BulkData.UVs, UVsBuffer, ToHairResourceDebugName(TEXT("Hair.CardsRest_UVBuffer"), ResourceName), OwnerName, InitialAccess);
 	CreateBuffer<FHairCardsMaterialFormat>(RHICmdList, BulkData.Materials, MaterialsBuffer, ToHairResourceDebugName(TEXT("Hair.CardsRest_MaterialBuffer"), ResourceName), OwnerName, InitialAccess);
+	if (BulkData.Header.bVertexColor)
+	{
+		CreateBuffer<FHairCardsMaterialFormat>(RHICmdList, BulkData.VertexColors, VertexColorsBuffer, ToHairResourceDebugName(TEXT("Hair.CardsRest_VertexColorBuffer"), ResourceName), OwnerName, InitialAccess);
+	}
 }
 
 void FHairCardsRestResource::InternalRelease()
@@ -1034,6 +1050,10 @@ void FHairCardsRestResource::InitResource(FRHICommandListBase& RHICmdList)
 	NormalsBuffer.InitResource(RHICmdList);
 	UVsBuffer.InitResource(RHICmdList);
 	MaterialsBuffer.InitResource(RHICmdList);
+	if (BulkData.Header.bVertexColor)
+	{
+		VertexColorsBuffer.InitResource(RHICmdList);
+	}
 }
 
 void FHairCardsRestResource::ReleaseResource()
@@ -1044,6 +1064,7 @@ void FHairCardsRestResource::ReleaseResource()
 	NormalsBuffer.ReleaseResource();
 	UVsBuffer.ReleaseResource();
 	MaterialsBuffer.ReleaseResource();
+	VertexColorsBuffer.ReleaseResource();
 }
 
 /////////////////////////////////////////////////////////////////////////////////////////
@@ -1071,7 +1092,7 @@ void FHairCardsDeformedResource::InternalAllocate(FRDGBuilder& GraphBuilder)
 
 		// Manually transit to SRVs, in case of the cards are rendered not visible, but still rendered (in shadows for instance). In such a case, the cards deformation pass is not called, and thus the 
 		// buffers are never transit from UAV (clear) to SRV for rasterization. 
-		GraphBuilder.UseExternalAccessMode(Register(GraphBuilder, DeformedPositionBuffer[0], ERDGImportedBufferFlags::CreateSRV).Buffer, ERHIAccess::SRVMask);
+		GraphBuilder.UseExternalAccessMode(Register(GraphBuilder, DeformedPositionBuffer[0], ERDGImportedBufferFlags::CreateSRV).Buffer, ERHIAccess::SRVMask, ERHIPipeline::All);
 		GraphBuilder.UseExternalAccessMode(Register(GraphBuilder, DeformedPositionBuffer[1], ERDGImportedBufferFlags::CreateSRV).Buffer, ERHIAccess::SRVMask);
 	}
 
@@ -1094,6 +1115,7 @@ FHairMeshesRestResource::FHairMeshesRestResource(const FHairMeshesBulkData& InBu
 	IndexBuffer(InBulkData.Indices, InOwnerName),
 	NormalsBuffer(),
 	UVsBuffer(),
+	VertexColorsBuffer(),
 	BulkData(InBulkData)
 {
 	check(BulkData.GetNumVertices() > 0);
@@ -1110,6 +1132,10 @@ void FHairMeshesRestResource::InternalAllocate()
 	CreateBuffer<FHairCardsPositionFormat>(RHICmdList, BulkData.Positions, RestPositionBuffer, ToHairResourceDebugName(TEXT("Hair.MeshesRest_Positions"), ResourceName), OwnerName, InitialAccess);
 	CreateBuffer<FHairCardsNormalFormat>(RHICmdList, BulkData.Normals, NormalsBuffer, ToHairResourceDebugName(TEXT("Hair.MeshesRest_Normals"), ResourceName), OwnerName, InitialAccess);
 	CreateBuffer<FHairCardsUVFormat>(RHICmdList, BulkData.UVs, UVsBuffer, ToHairResourceDebugName(TEXT("Hair.MeshesRest_UVs"), ResourceName), OwnerName, InitialAccess);
+	if (BulkData.Header.bVertexColor)
+	{
+		CreateBuffer<FHairCardsMaterialFormat>(RHICmdList, BulkData.VertexColors, VertexColorsBuffer, ToHairResourceDebugName(TEXT("Hair.MeshesRest_VertexColors"), ResourceName), OwnerName, InitialAccess);
+	}
 }
 
 void FHairMeshesRestResource::InternalRelease()
@@ -1124,6 +1150,10 @@ void FHairMeshesRestResource::InitResource(FRHICommandListBase& RHICmdList)
 	RestPositionBuffer.InitResource(RHICmdList);
 	NormalsBuffer.InitResource(RHICmdList);
 	UVsBuffer.InitResource(RHICmdList);
+	if (BulkData.Header.bVertexColor)
+	{
+		VertexColorsBuffer.InitResource(RHICmdList);
+	}
 }
 
 void FHairMeshesRestResource::ReleaseResource()
@@ -1133,7 +1163,7 @@ void FHairMeshesRestResource::ReleaseResource()
 	RestPositionBuffer.ReleaseResource();
 	NormalsBuffer.ReleaseResource();
 	UVsBuffer.ReleaseResource();
-
+	VertexColorsBuffer.ReleaseResource();
 }
 
 /////////////////////////////////////////////////////////////////////////////////////////
@@ -1167,7 +1197,7 @@ void FHairMeshesDeformedResource::InternalRelease()
 
 FHairStrandsRestResource::FHairStrandsRestResource(FHairStrandsBulkData& InBulkData, EHairStrandsResourcesType InCurveType, const FHairResourceName& InResourceName, const FName& InOwnerName) :
 	FHairCommonResource(EHairStrandsAllocationType::Deferred, InResourceName, InOwnerName),
-	PositionBuffer(), PointAttributeBuffer(), CurveAttributeBuffer(), PointToCurveBuffer(), BulkData(InBulkData), CurveType(InCurveType)
+	PositionBuffer(), PointAttributeBuffer(), CurveAttributeBuffer(), CurveMappingBuffer(), PointMappingBuffer(), PointToCurveBuffer(), BulkData(InBulkData), CurveType(InCurveType)
 {
 	MaxAvailableCurveCount = 0;
 
@@ -1179,7 +1209,19 @@ bool FHairStrandsRestResource::InternalGetOrRequestData(uint32 InRequestedCurveC
 {
 	if (StreamingRequest.IsNone())
 	{
-		StreamingRequest.Request(InRequestedCurveCount, InRequestedPointCount, BulkData, false, false, false, OwnerName);
+#if !WITH_EDITORONLY_DATA
+		if (BulkData.IsCookedBulkDataLoadedForCPUAccess())
+		{
+			// Data is already in memory
+			StreamingRequest.CurveCount = InRequestedCurveCount; 
+			StreamingRequest.PointCount = InRequestedPointCount;
+			return true;
+		}
+		else
+#endif
+		{
+			StreamingRequest.Request(InRequestedCurveCount, InRequestedPointCount, BulkData, false, false, false, OwnerName);
+		}
 	}
 	return StreamingRequest.IsCompleted();
 }
@@ -1237,6 +1279,30 @@ void FHairStrandsRestResource::InternalAllocate(FRDGBuilder& GraphBuilder)
 		InternalCreateByteAddressBufferRDG(GraphBuilder, DummyAttribute, EPixelFormat::PF_R32_UINT, PointAttributeBuffer, ToHairResourceDebugName(HAIRSTRANDS_RESOUCE_NAME(CurveType, Hair.StrandsRest_PointAttributeBuffer), ResourceName), OwnerName, EHairResourceUsageType::Static);
 		GraphBuilder.UseExternalAccessMode(Register(GraphBuilder, PointAttributeBuffer, ERDGImportedBufferFlags::CreateSRV).Buffer, ERHIAccess::SRVMask);
 	}
+	if (!!(BulkData.Header.Flags & FHairStrandsBulkData::DataFlags_HasPointMapping))
+	{
+		InternalCreateByteAddressBufferRDG_FromHairBulkData(GraphBuilder, BulkData.Data.PointMapping, PointMappingBuffer, ToHairResourceDebugName(HAIRSTRANDS_RESOUCE_NAME(CurveType, Hair.StrandsRest_PointMappingBuffer), ResourceName), OwnerName, EHairResourceUsageType::Static);
+	}
+	else
+	{
+		TArray<uint32> DummyAttribute;
+		DummyAttribute.Add(0u);
+		InternalCreateByteAddressBufferRDG(GraphBuilder, DummyAttribute, EPixelFormat::PF_R32_UINT, PointMappingBuffer, ToHairResourceDebugName(HAIRSTRANDS_RESOUCE_NAME(CurveType, Hair.StrandsRest_PointMappingBuffer), ResourceName), OwnerName, EHairResourceUsageType::Static);
+		GraphBuilder.UseExternalAccessMode(Register(GraphBuilder, PointMappingBuffer, ERDGImportedBufferFlags::CreateSRV).Buffer, ERHIAccess::SRVMask);
+	}
+
+	if (!!(BulkData.Header.Flags & FHairStrandsBulkData::DataFlags_HasCurveMapping))
+	{
+		InternalCreateByteAddressBufferRDG_FromHairBulkData(GraphBuilder, BulkData.Data.CurveMapping, CurveMappingBuffer, ToHairResourceDebugName(HAIRSTRANDS_RESOUCE_NAME(CurveType, Hair.StrandsRest_CurveMappingBuffer), ResourceName), OwnerName, EHairResourceUsageType::Static);
+	}
+	else if(CurveMappingBuffer.Buffer == nullptr)
+	{
+		TArray<uint32> DummyAttribute;
+		DummyAttribute.Add(0u);
+		InternalCreateByteAddressBufferRDG(GraphBuilder, DummyAttribute, EPixelFormat::PF_R32_UINT, CurveMappingBuffer, ToHairResourceDebugName(HAIRSTRANDS_RESOUCE_NAME(CurveType, Hair.StrandsRest_CurveMappingBuffer), ResourceName), OwnerName, EHairResourceUsageType::Static);
+		GraphBuilder.UseExternalAccessMode(Register(GraphBuilder, CurveMappingBuffer, ERDGImportedBufferFlags::CreateSRV).Buffer, ERHIAccess::SRVMask);
+	}
+	
 	InternalCreateByteAddressBufferRDG_FromHairBulkData(GraphBuilder, BulkData.Data.Curves, CurveBuffer, ToHairResourceDebugName(HAIRSTRANDS_RESOUCE_NAME(CurveType, Hair.StrandsRest_CurveBuffer), ResourceName), OwnerName, EHairResourceUsageType::Static);
 
 	InternalCreateByteAddressBufferRDG_FromHairBulkData(GraphBuilder, BulkData.Data.PointToCurve, PointToCurveBuffer, ToHairResourceDebugName(HAIRSTRANDS_RESOUCE_NAME(CurveType, Hair.StrandsRest_PointToCurveBuffer), ResourceName), OwnerName, EHairResourceUsageType::Static);
@@ -1305,8 +1371,15 @@ void FHairStrandsRestResource::InternalRelease()
 	PointToCurveBuffer.Release();
 	TangentBuffer.Release();
 	CurveBuffer.Release();
+	CurveMappingBuffer.Release();
+	PointMappingBuffer.Release();
 	MaxAvailableCurveCount = 0;
 	CachedTangentPointCount = 0;
+	
+	for (TPair<FString, FRDGExternalBuffer>& ExternalBuffer : ExternalBuffers)
+	{
+		ExternalBuffer.Value.Release();
+	}
 }
 
 void FHairStrandsRestResource::InternalResetLoadedSize()
@@ -1398,6 +1471,11 @@ void FHairStrandsDeformedResource::InternalRelease()
 
 	DeformedOffsetBuffer[0].Release();
 	DeformedOffsetBuffer[1].Release();
+
+	for (TPair<FString, FRDGExternalBuffer>& ExternalBuffer : ExternalBuffers)
+	{
+		ExternalBuffer.Value.Release();
+	}
 }
 
 /////////////////////////////////////////////////////////////////////////////////////////
@@ -1413,7 +1491,19 @@ bool FHairStrandsClusterResource::InternalGetOrRequestData(uint32 InRequestedCur
 {
 	if (StreamingRequest.IsNone())
 	{
-		StreamingRequest.Request(InRequestedCurveCount, InRequestedPointCount, BulkData, false, false, false, OwnerName);
+#if !WITH_EDITORONLY_DATA
+		if (BulkData.IsCookedBulkDataLoadedForCPUAccess())
+		{
+			// Data is already in memory
+			StreamingRequest.CurveCount = InRequestedCurveCount;
+			StreamingRequest.PointCount = InRequestedPointCount;
+			return true;
+		}
+		else
+#endif
+		{
+			StreamingRequest.Request(InRequestedCurveCount, InRequestedPointCount, BulkData, false, false, false, OwnerName);
+		}
 	}
 	return StreamingRequest.IsCompleted();
 }
@@ -1520,9 +1610,9 @@ void FHairStrandsCullingResource::InternalRelease()
 
 /////////////////////////////////////////////////////////////////////////////////////////
 
-FHairStrandsLODRestRootResource::FHairStrandsLODRestRootResource(FHairStrandsRootBulkData& InBulkData, EHairStrandsResourcesType InCurveType, uint32 InMeshLODIndex, const FHairResourceName& InResourceName, const FName& InOwnerName) :
+FHairStrandsLODRestRootResource::FHairStrandsLODRestRootResource(TArray<FHairStrandsRootBulkData>& InBulkDataArray, int32 InBulkDataIndex, EHairStrandsResourcesType InCurveType, uint32 InMeshLODIndex, const FHairResourceName& InResourceName, const FName& InOwnerName) :
 	FHairCommonResource(EHairStrandsAllocationType::Deferred, InResourceName, InOwnerName),
-	BulkData(InBulkData), CurveType(InCurveType), MeshLODIndex(InMeshLODIndex)
+	BulkDataArray(InBulkDataArray), BulkDataIndex(InBulkDataIndex), CurveType(InCurveType), MeshLODIndex(InMeshLODIndex)
 {
 	// MaxAvailableCurveCount is not set to 0, as we need to track the loaded curve data *per LOD*. 
 	// This is done through callback to InternalIsLODDataLoaded()
@@ -1533,16 +1623,29 @@ FHairStrandsLODRestRootResource::FHairStrandsLODRestRootResource(FHairStrandsRoo
 
 void FHairStrandsLODRestRootResource::Reset()
 {
-	check(MeshLODIndex == BulkData.Header.LODIndex);
+	check(MeshLODIndex == GetBulkData().Header.LODIndex);
 	Status 		= EStatus::Invalid;
-	SampleCount = BulkData.Header.SampleCount;
+	SampleCount = GetBulkData().Header.SampleCount;
 }
 
 bool FHairStrandsLODRestRootResource::InternalGetOrRequestData(uint32 InRequestedCurveCount, uint32 InRequestedPointCount)
 {
 	if (StreamingRequest.IsNone())
 	{
-		StreamingRequest.Request(InRequestedCurveCount, InRequestedPointCount, BulkData, false, false, false, OwnerName);
+		FHairStrandsRootBulkData& BulkData = GetBulkData();
+#if !WITH_EDITORONLY_DATA
+		if (BulkData.IsCookedBulkDataLoadedForCPUAccess())
+		{
+			// Data is already in memory
+			StreamingRequest.CurveCount = InRequestedCurveCount;
+			StreamingRequest.PointCount = InRequestedPointCount;
+			return true;
+		}
+		else
+#endif
+		{
+			StreamingRequest.Request(InRequestedCurveCount, InRequestedPointCount, BulkData, false, false, false, OwnerName);
+		}
 	}
 	return StreamingRequest.IsCompleted();
 }
@@ -1555,7 +1658,7 @@ void FHairStrandsLODRestRootResource::InternalAllocate(FRDGBuilder& GraphBuilder
 	{
 		Reset();
 	}
-
+	FHairStrandsRootBulkData& BulkData = GetBulkData();
 	check(BulkData.Header.PointCount > 0);
 	{
 		// Clamp to the max supported
@@ -1608,7 +1711,13 @@ void FHairStrandsLODRestRootResource::InternalRelease()
 
 void FHairStrandsLODRestRootResource::InternalResetLoadedSize()
 {
-	BulkData.ResetLoadedSize();
+	// Conditionnaly reset loaded size at under certain circumpstances, the bulk data array might having reset 
+	// (due to pending build, while some resource are still in flight/being destroyed). This shouldn't be needed, 
+	// but can't figure out why we end in such a case at the moment.
+	if (IsBulkDataValid())
+	{
+		GetBulkData().ResetLoadedSize();
+	}
 }
 
 /////////////////////////////////////////////////////////////////////////////////////////
@@ -1616,9 +1725,11 @@ void FHairStrandsLODRestRootResource::InternalResetLoadedSize()
 FHairStrandsRestRootResource::FHairStrandsRestRootResource(TArray<FHairStrandsRootBulkData>& InBulkDatas, EHairStrandsResourcesType InCurveType, const FHairResourceName& InResourceName, const FName& InOwnerName)
 : CurveType(InCurveType)
 {
+	int32 Index = 0;
 	for (FHairStrandsRootBulkData& LODBulkData : InBulkDatas)
 	{
-		LODs.Add(new FHairStrandsLODRestRootResource(LODBulkData, InCurveType, LODBulkData.Header.LODIndex, InResourceName, InOwnerName));
+		LODs.Add(new FHairStrandsLODRestRootResource(InBulkDatas, Index, InCurveType, LODBulkData.Header.LODIndex, InResourceName, InOwnerName));
+		Index++;
 	}
 }
 
@@ -1688,10 +1799,14 @@ FHairStrandsLODDeformedRootResource::FHairStrandsLODDeformedRootResource(FHairSt
 ,	CurveType(InCurveType)
 {
 	check(InRestResources);
-	check(InRestResources->IsDataValid(InMeshLODIndex));
-	FHairStrandsLODRestRootResource* LODData = InRestResources->GetLOD(InMeshLODIndex);
-	RootCount = LODData->BulkData.Header.RootCount;
-	SampleCount = LODData->BulkData.Header.SampleCount;
+
+	if (InRestResources->IsDataValid(InMeshLODIndex))
+	{
+		FHairStrandsLODRestRootResource* LODData = InRestResources->GetLOD(InMeshLODIndex);
+		RootCount = LODData->GetBulkData().Header.RootCount;
+		SampleCount = LODData->GetBulkData().Header.SampleCount;
+	}
+
 	Status = EStatus::Invalid;
 }
 
@@ -1807,7 +1922,19 @@ bool FHairStrandsInterpolationResource::InternalGetOrRequestData(uint32 InReques
 {
 	if (StreamingRequest.IsNone())
 	{
-		StreamingRequest.Request(InRequestedCurveCount, InRequestedPointCount, BulkData, false, false, false, OwnerName);
+#if !WITH_EDITORONLY_DATA
+		if (BulkData.IsCookedBulkDataLoadedForCPUAccess())
+		{
+			// Data is already in memory
+			StreamingRequest.CurveCount = InRequestedCurveCount;
+			StreamingRequest.PointCount = InRequestedPointCount;
+			return true;
+		}
+		else
+#endif
+		{
+			StreamingRequest.Request(InRequestedCurveCount, InRequestedPointCount, BulkData, false, false, false, OwnerName);
+		}
 	}
 	return StreamingRequest.IsCompleted();
 }

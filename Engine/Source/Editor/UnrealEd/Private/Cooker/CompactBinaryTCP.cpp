@@ -214,7 +214,7 @@ bool FCompactBinaryTCPImpl::TryCreatePayload(TArray<FMarshalledMessage>& Pending
 	}
 }
 
-EConnectionStatus FCompactBinaryTCPImpl::PollSendBytes(FSocket* Socket, const void* Data, 
+EConnectionStatus FCompactBinaryTCPImpl::PollSendBytes(FSocket* Socket, const void* Data,
 	uint64 DataSize, uint64& InOutBytesWritten)
 {
 	check(DataSize <= MAX_int32);
@@ -226,23 +226,39 @@ EConnectionStatus FCompactBinaryTCPImpl::PollSendBytes(FSocket* Socket, const vo
 	bool bResult = Socket->Send(WriteData, WriteSize, BytesSent);
 	if (BytesSent < WriteSize)
 	{
+		ESocketErrors Error = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM)->GetLastErrorCode();
 		if (BytesSent >= 0)
 		{
 			InOutBytesWritten += BytesSent;
 		}
 
-		// Return values of false indicate the socket send failed with an error, but the error
-		// might be temporary, such as EWOULDBLOCK. Even when return value is false, return incomplete
-		// unless socket's ConnectionState has been set to error
-		if (!bResult && Socket->GetConnectionState() == SCS_ConnectionError)
+		if (!bResult)
 		{
-			UE_LOG(LogSockets, Error, TEXT("Could not WritePacket to Socket. Socket is in the error state."));
-			return EConnectionStatus::Failed;
+			if (Socket->GetConnectionState() != SCS_ConnectionError &&
+				(Error == SE_EWOULDBLOCK || Error == SE_TRY_AGAIN))
+			{
+				// Not an error, this can occur if the process on the other end of the socket is not
+				// reading fast enough (breakpoint or a busy tick) and the socket's buffers have filled up.
+				return EConnectionStatus::Incomplete;
+			}
+
+			UE_LOG(LogSockets, Log, TEXT("FCompactBinaryTCPImpl::PollSendBytes: Socket->Send(WriteSize==%d) failed with error %d and BytesSent == %d."),
+				WriteSize, (int32)Error, BytesSent);
+
+			// Return values of false indicate the socket send failed with an error, but the error
+			// might be temporary, such as EWOULDBLOCK. Even when return value is false, return incomplete
+			// unless socket's ConnectionState has been set to error
+			if (Socket->GetConnectionState() == SCS_ConnectionError)
+			{
+				UE_LOG(LogSockets, Error, TEXT("Could not WritePacket to Socket. Socket is in the error state."));
+				return EConnectionStatus::Failed;
+			}
+
+			// TODO: Decide which errors are fatal even if the socket is still connected. We have seen one case
+			// where the socket send fails forever, but we were not able to see what error it was returning.
 		}
-		else
-		{
-			return EConnectionStatus::Incomplete;
-		}
+
+		return EConnectionStatus::Incomplete;
 	}
 	InOutBytesWritten = 0;
 	return EConnectionStatus::Okay;

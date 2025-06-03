@@ -5,14 +5,16 @@
 #include "Engine/DeveloperSettings.h"
 #include "DataRegistrySettings.generated.h"
 
+#define UE_API DATAREGISTRY_API
+
 struct FDirectoryPath;
 
 struct FPropertyChangedEvent;
 
 
 /** Settings for the Data Registry subsystem, these settings are used to scan for registry assets and set runtime access rules */
-UCLASS(config = Game, defaultconfig, meta = (DisplayName = "Data Registry"))
-class DATAREGISTRY_API UDataRegistrySettings : public UDeveloperSettings
+UCLASS(MinimalAPI, config = Game, defaultconfig, meta = (DisplayName = "Data Registry"))
+class UDataRegistrySettings : public UDeveloperSettings
 {
 	GENERATED_BODY()
 
@@ -30,16 +32,18 @@ public:
 	UPROPERTY(config, EditAnywhere, Category = "Data Registry")
 	bool bIgnoreMissingCookedAssetRegistryData = false;
 
+	/** If true, in the editor data registry assets will be loaded before the first PIE instead of during startup */
+	UPROPERTY(config, EditAnywhere, Category = "Data Registry")
+	bool bDelayLoadingDataRegistriesUntilPIE = false;
+
 
 	/** Return true if we are allowed to ignore missing asset registry data based on settings and build */
-	bool CanIgnoreMissingAssetData() const;
+	UE_API bool CanIgnoreMissingAssetData() const;
 
 #if WITH_EDITOR
-	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 #endif
 
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "DataRegistryTypes.h"
-#endif
+#undef UE_API

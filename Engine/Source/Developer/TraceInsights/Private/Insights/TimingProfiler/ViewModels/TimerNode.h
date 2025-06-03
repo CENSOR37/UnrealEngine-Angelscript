@@ -18,14 +18,14 @@ namespace UE::Insights::TimingProfiler
 
 enum class ETimerNodeType
 {
-	/** The TimerNode is a CPU Scope timer. */
-	CpuScope,
-
 	/** The TimerNode is a GPU Scope timer. */
 	GpuScope,
 
-	/** The TimerNode is a Compute Scope timer. */
-	ComputeScope,
+	/** The TimerNode is a Verse Scope timer. */
+	VerseScope,
+
+	/** The TimerNode is a CPU Scope timer. */
+	CpuScope,
 
 	/** The TimerNode is a group node. */
 	Group,
@@ -62,6 +62,7 @@ public:
 	static constexpr uint32 InvalidTimerId = uint32(-1);
 
 	static const FName GpuGroup;
+	static const FName VerseGroup;
 	static const FName CpuGroup;
 
 public:
@@ -98,18 +99,12 @@ public:
 
 	bool IsAddedToGraph() const
 	{
-		return NumGraphs > 0;
+		return bIsAddedToGraphs;
 	}
 
-	void OnAddedToGraph()
+	void SetAddedToGraphsFlag(bool bInIsAddedToGraphs)
 	{
-		++NumGraphs;
-	}
-
-	void OnRemovedFromGraph()
-	{
-		ensure(NumGraphs > 0);
-		--NumGraphs;
+		bIsAddedToGraphs = bInIsAddedToGraphs;
 	}
 
 	/**
@@ -138,12 +133,12 @@ private:
 
 	/** Color of the node. */
 	FLinearColor Color;
-	
-	/** The number of graphs created for this timer. */
-	int32 NumGraphs;
+
+	/** True if the timer is added to a frame track or to a graph track. */
+	bool bIsAddedToGraphs = false;
 
 	/** True if this tree node is on the hot path. */
-	bool bIsHotPath;
+	bool bIsHotPath = false;
 
 	/** Aggregated stats. */
 	TraceServices::FTimingProfilerAggregatedStats AggregatedStats;

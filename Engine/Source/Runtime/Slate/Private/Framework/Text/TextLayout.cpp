@@ -411,24 +411,42 @@ void FTextLayout::CreateLineViewBlocks( int32 LineModelIndex, const int32 StopIn
 			OutSoftLine = MoveTemp(VisualSoftLine);
 		}
 
+		float MaxLineWidth = 0.f;
+		float PrevBlockOutlineWidth = 0.f;
 		float CurrentHorizontalPos = 0.0f;
 		for (int32 Index = 0; Index < OutSoftLine.Num(); Index++)
 		{
 			const TSharedRef< ILayoutBlock > Block = OutSoftLine[ Index ];
 			const TSharedRef< IRun > Run = Block->GetRun();
 
+			const FTextRange BlockTextRange = Block->GetTextRange();
+
 			const int16 BlockBaseline = Run->GetBaseLine(Scale);
 			const int16 VerticalOffset = MaxAboveBaseline - Block->GetSize().Y - BlockBaseline;
-			const int8 BlockKerning = Run->GetKerning(Block->GetTextRange().BeginIndex, Scale, RunTextContext);
+			const int8 BlockKerning = Run->GetKerning(BlockTextRange.BeginIndex, Scale, RunTextContext);
 
+			const FVector2d BlockShadowSize = Run->GetShadowSize(BlockTextRange.BeginIndex, BlockTextRange.EndIndex, Scale);
+			const FVector2d BlockOutlineSize = Run->GetOutlineSize(BlockTextRange.BeginIndex, BlockTextRange.EndIndex, Scale);
+		
+			if (Index > 0)
+			{
+				// Scooch adjacent blocks with different outline sizes as needed to keep the actual glyph spacing correct 
+				const float PrevBlockOutlineAdjustment = (PrevBlockOutlineWidth - BlockOutlineSize.X) * 0.5f;
+				CurrentHorizontalPos += PrevBlockOutlineAdjustment;
+			}
 			Block->SetLocationOffset(FVector2D(CurrentOffset.X + CurrentHorizontalPos + BlockKerning, CurrentOffset.Y + VerticalOffset));
 
-			CurrentHorizontalPos += Block->GetSize().X;
+			// Track what the final width would be as each block is added, on the off-chance that one has
+			// such a dramatic outline or shadow that it extends beyond the extent of the final block
+			MaxLineWidth = FMath::Max(MaxLineWidth, CurrentHorizontalPos + Block->GetSize().X);
+			CurrentHorizontalPos += Block->GetSize().X - BlockShadowSize.X - BlockOutlineSize.X;
+
+			PrevBlockOutlineWidth = BlockOutlineSize.X;
 		}
 
 		UnscaleLineHeight = MaxAboveBaseline + MaxBelowBaseline;
 
-		LineSize.X = CurrentHorizontalPos;
+		LineSize.X = MaxLineWidth;
 		LineSize.Y = UnscaleLineHeight * LineHeightPercentage;
 
 		FTextLayout::FLineView LineView;
@@ -773,7 +791,7 @@ void FTextLayout::FlowLineLayout(const int32 LineModelIndex, const float Wrappin
 			}
 		}
 	}
-	if (!ApplyLineHeightToBottomLine)
+	if (!ApplyLineHeightToBottomLine && LineModelIndex == LineModels.Num() - 1)
 	{
 		TextLayoutSize.Height -= OverHeight;
 	}
@@ -808,12 +826,12 @@ void FTextLayout::FlowHighlights()
 			}
 
 			FLineViewHighlight LineViewHighlight;
-			LineViewHighlight.OffsetX = 0.0f;
+			LineViewHighlight.Offset = FVector2D(0.0f, 0.0f);
 			LineViewHighlight.Width = 0.0f;
 			LineViewHighlight.Highlighter = LineHighlight.Highlighter;
 
 			bool bHasStartedHighlighting = false;
-			float RunningBlockOffset = LineViewHighlight.OffsetX;
+			float RunningBlockOffset = LineViewHighlight.Offset.X;
 
 			auto AppendLineViewHighlight = [&LineHighlight, &LineView, &LineViewHighlight, &LineViewHighlightRange]()
 			{
@@ -834,18 +852,31 @@ void FTextLayout::FlowHighlights()
 			{
 				AppendLineViewHighlight();
 
-				LineViewHighlight.OffsetX = RunningBlockOffset;
+				LineViewHighlight.Offset.X = RunningBlockOffset;
 				LineViewHighlight.Width = 0.0f;
 			};
 
+			float PrevBlockOutlineWidth = 0.f;
 			for (int32 CurrentBlockIndex = 0; CurrentBlockIndex < LineView.Blocks.Num(); ++CurrentBlockIndex)
 			{
 				const TSharedRef<ILayoutBlock>& Block = LineView.Blocks[CurrentBlockIndex];
 				const FTextRange& BlockTextRange = Block->GetTextRange();
 				const TSharedRef<IRun> Run = Block->GetRun();
 
+				const FVector2d BlockShadowSize = Run->GetShadowSize(BlockTextRange.BeginIndex, BlockTextRange.EndIndex, Scale);
+				const FVector2d BlockOutlineSize = Run->GetOutlineSize(BlockTextRange.BeginIndex, BlockTextRange.EndIndex, Scale);
+				
+				if (CurrentBlockIndex > 0)
+				{
+					// Scooch adjacent blocks with different outline sizes as needed to keep the actual glyph spacing correct 
+					const float PrevBlockOutlineAdjustment = (PrevBlockOutlineWidth - BlockOutlineSize.X) * 0.5f;
+					RunningBlockOffset += PrevBlockOutlineAdjustment;
+				}
+				PrevBlockOutlineWidth = BlockOutlineSize.X;
+
 				const float CurrentBlockRunningOffset = RunningBlockOffset;
-				RunningBlockOffset += Block->GetSize().X;
+
+				RunningBlockOffset += Block->GetSize().X - BlockShadowSize.X - BlockOutlineSize.X;
 
 				const FTextRange IntersectedRange = BlockTextRange.Intersect(LineViewHighlightRange);
 				const bool bBlockIsHighlighted = !IntersectedRange.IsEmpty() || IntersectedRange == LineViewHighlightRange;
@@ -859,7 +890,8 @@ void FTextLayout::FlowHighlights()
 						// This block is the start of the highlight
 						bHasStartedHighlighting = true;
 
-						LineViewHighlight.OffsetX = CurrentBlockRunningOffset;
+						LineViewHighlight.Offset.X = CurrentBlockRunningOffset;
+						LineViewHighlight.Offset.Y = Block->GetLocationOffset().Y - LineView.Offset.Y;
 
 						// The width always includes size of the intersecting text
 						if (!IntersectedRange.IsEmpty())
@@ -870,18 +902,31 @@ void FTextLayout::FlowHighlights()
 							// In RTL text, the space after the end of the text (which is visually on the left) is added as an offset
 							if (Block->GetTextContext().TextDirection == TextBiDi::ETextDirection::LeftToRight)
 							{
-								LineViewHighlight.OffsetX += Run->Measure(BlockTextRange.BeginIndex, IntersectedRange.BeginIndex, Scale, RunTextContext).X;
+								const FVector2d ShadowSize = Run->GetShadowSize(BlockTextRange.BeginIndex, IntersectedRange.BeginIndex, Scale);
+								const FVector2d OutlineSize = Run->GetOutlineSize(BlockTextRange.BeginIndex, IntersectedRange.BeginIndex, Scale);
+
+								LineViewHighlight.Offset.X += Run->Measure(BlockTextRange.BeginIndex, IntersectedRange.BeginIndex, Scale, RunTextContext).X - ShadowSize.X - OutlineSize.X;
 							}
 							else
 							{
-								LineViewHighlight.OffsetX += Run->Measure(IntersectedRange.EndIndex, BlockTextRange.EndIndex, Scale, RunTextContext).X;
+								const FVector2d ShadowSize = Run->GetShadowSize(IntersectedRange.EndIndex, BlockTextRange.EndIndex, Scale);
+								const FVector2d OutlineSize = Run->GetOutlineSize(IntersectedRange.EndIndex, BlockTextRange.EndIndex, Scale);
+
+								LineViewHighlight.Offset.X += Run->Measure(IntersectedRange.EndIndex, BlockTextRange.EndIndex, Scale, RunTextContext).X - ShadowSize.X - OutlineSize.X;
 							}
 						}
 					}
 					else
 					{
+
+						// For the y offset, we'll use the smallest LocationOffset included in the highlighted area. This should align any highlights with the tallest block
+						if (Block->GetLocationOffset().Y < LineViewHighlight.Offset.Y + LineView.Offset.Y)
+						{
+							LineViewHighlight.Offset.Y = Block->GetLocationOffset().Y - LineView.Offset.Y;
+						}
+
 						// Test to see whether the current highlight covered the RHS of the previous block
-						const bool bPrevBlockHighlightedRHS = (LineViewHighlight.OffsetX + LineViewHighlight.Width) >= CurrentBlockRunningOffset;
+						const bool bPrevBlockHighlightedRHS = (LineViewHighlight.Offset.X + LineViewHighlight.Width) >= CurrentBlockRunningOffset;
 
 						// This block is part of an existing highlight... but should it split the current visual highlight?
 						if (bBlockIsFullyHighlighted)
@@ -896,7 +941,7 @@ void FTextLayout::FlowHighlights()
 								// Fully highlighted blocks following a visual gap highlighted block have to start a new visual highlight
 								AppendLineViewHighlightAndReset();
 
-								LineViewHighlight.OffsetX = CurrentBlockRunningOffset;
+								LineViewHighlight.Offset.X = CurrentBlockRunningOffset;
 								LineViewHighlight.Width += Block->GetSize().X;
 							}
 						}
@@ -941,7 +986,7 @@ void FTextLayout::FlowHighlights()
 							{
 								// There's a visual gap, so we need to end this visual highlight and start another
 								AppendLineViewHighlightAndReset();
-								LineViewHighlight.OffsetX = CurrentBlockRunningOffset + BlockHighlightOffsetAdjustment;
+								LineViewHighlight.Offset.X = CurrentBlockRunningOffset + BlockHighlightOffsetAdjustment;
 								LineViewHighlight.Width += BlockHighlightWidth;
 							}
 						}
@@ -2131,6 +2176,12 @@ bool FTextLayout::RemoveLine(int32 LineIndex)
 
 void FTextLayout::AddLine( const FNewLineData& NewLine )
 {
+	// Adjust the layout height to account for the last line OverHeight now that we're adding more lines to the layout
+	if (!LineModels.IsEmpty() && !ApplyLineHeightToBottomLine)
+	{
+		TextLayoutSize.Height += OverHeight;
+	}
+
 	{
 		FLineModel LineModel( NewLine.Text );
 		TransformLineText(LineModel);
@@ -2189,6 +2240,12 @@ void FTextLayout::AddLine( const FNewLineData& NewLine )
 
 void FTextLayout::AddLines( const TArray<FNewLineData>& NewLines )
 {
+	// Adjust the layout height to account for the last line OverHeight now that we're adding more lines to the layout
+	if (!LineModels.IsEmpty() && !ApplyLineHeightToBottomLine)
+	{
+		TextLayoutSize.Height += OverHeight;
+	}
+
 	LineModels.Reserve(NewLines.Num());
 	for (const auto& NewLine : NewLines)
 	{

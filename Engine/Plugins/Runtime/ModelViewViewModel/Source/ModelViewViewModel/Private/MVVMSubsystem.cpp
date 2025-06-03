@@ -9,6 +9,10 @@
 #include "Types/MVVMAvailableBinding.h"
 #include "Kismet/KismetMathLibrary.h"
 
+#if WITH_EDITORONLY_DATA
+#include "Engine/Blueprint.h"
+#endif
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MVVMSubsystem)
 
 #define LOCTEXT_NAMESPACE "MVVMSubsystem"
@@ -32,32 +36,26 @@ bool UMVVMSubsystem::K2_CompareFloatValues(EMVVMConditionOperation Operation, fl
 	{
 		return UKismetMathLibrary::NearlyEqual_FloatFloat(Value, CompareValue);
 	}
-	break;
 	case EMVVMConditionOperation::NotEqual:
 	{
 		return !UKismetMathLibrary::NearlyEqual_FloatFloat(Value, CompareValue);
 	}
-	break;
 	case EMVVMConditionOperation::MoreThan:
 	{
 		return UKismetMathLibrary::Greater_DoubleDouble(Value, CompareValue);
 	}
-	break;
 	case EMVVMConditionOperation::MoreThanOrEqual:
 	{
 		return UKismetMathLibrary::GreaterEqual_DoubleDouble(Value, CompareValue);
 	}
-	break;
 	case EMVVMConditionOperation::LessThan:
 	{
 		return UKismetMathLibrary::Less_DoubleDouble(Value, CompareValue);
 	}
-	break;
 	case EMVVMConditionOperation::LessThanOrEqual:
 	{
 		return UKismetMathLibrary::LessEqual_DoubleDouble(Value, CompareValue);
 	}
-	break;
 	case EMVVMConditionOperation::BetweenExclusive:
 	case EMVVMConditionOperation::BetweenInclusive:
 	{
@@ -77,7 +75,6 @@ bool UMVVMSubsystem::K2_CompareFloatValues(EMVVMConditionOperation Operation, fl
 			return UKismetMathLibrary::GreaterEqual_DoubleDouble(Value, Smallest) && UKismetMathLibrary::LessEqual_DoubleDouble(Value, Largest);
 		}
 	}
-	break;
 	default : 
 		break;
 	}
@@ -309,6 +306,17 @@ namespace UE::MVVM::Private
 		const UClass* OwnerClass = Cast<UClass>(FieldVariant.GetOwner());
 		if (OwnerClass && OwnerClass->ImplementsInterface(UNotifyFieldValueChanged::StaticClass()))
 		{
+#if WITH_EDITORONLY_DATA
+			// Can't access the CDO while changing layout, fallback to skeleton
+			if (OwnerClass->bLayoutChanging)
+			{
+				const UBlueprint* OwnerBlueprint = Cast<UBlueprint>(OwnerClass->ClassGeneratedBy);
+				if (OwnerBlueprint && OwnerBlueprint->SkeletonGeneratedClass)
+				{
+					OwnerClass = OwnerBlueprint->SkeletonGeneratedClass;
+				}
+			}
+#endif
 			TScriptInterface<INotifyFieldValueChanged> DefaultObject = OwnerClass->GetDefaultObject();
 			const UE::FieldNotification::IClassDescriptor& ClassDescriptor = DefaultObject->GetFieldNotificationDescriptor();
 			return GetAvailableBinding(FieldVariant, InAccessor, &ClassDescriptor, bIsBindingToEvent);

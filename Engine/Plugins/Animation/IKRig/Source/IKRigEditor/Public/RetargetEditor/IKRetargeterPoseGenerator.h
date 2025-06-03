@@ -9,7 +9,7 @@
 
 class UIKRetargeterController;
 class FIKRetargetEditorController;
-class UIKRetargetProcessor;
+struct FIKRetargetProcessor;
 enum class ERetargetSourceOrTarget : uint8;
 
 // A Note on Determining the "Direction" of a Bone...
@@ -32,30 +32,27 @@ enum class ERetargetAutoAlignMethod : uint8
 	ChainToChain,
 	// use mesh direction as source, and mesh direction as the target to align
 	MeshToMesh,
+	// match the local rotation axes of each bone individually (will be horribly wrong if characters don't share axis orientations)
+	LocalRotationAxes,
+	// match the global rotation axes of each bone individually (will be horribly wrong if characters don't share axis orientations)
+	GlobalRotationAxes
 };
 
 // a sub-system used by the IKRetargetEditorController for automatically generating a retarget pose
-struct FRetargetAutoPoseGenerator : public FGCObject
+struct FRetargetAutoPoseGenerator
 {
 	// created and owned by the retarget editor controller
 	FRetargetAutoPoseGenerator(const TWeakObjectPtr<UIKRetargeterController> InController);
-
-	// FGCObject interface
-	virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
-	virtual FString GetReferencerName() const override { return TEXT("FRetargetAutoPoseGenerator"); }
-	// End FGCObject interface
-
-	// align all bones bones on the specified skeleton to the OTHER skeleton
-	void AlignAllBones(const ERetargetSourceOrTarget SourceOrTarget, const bool bSuppressWarnings) const;
 	
 	// align the specified bones on the current skeleton to the OTHER skeleton, using the specified method
+	// NOTE: if BonesToAlign is empty, it will align ALL bones in the skeleton
 	void AlignBones(
 		const TArray<FName>& BonesToAlign,
 		const ERetargetAutoAlignMethod Method,
 		const ERetargetSourceOrTarget SourceOrTarget,
 		const bool bSuppressWarnings) const;
 
-	// adjust the vertical height of the retarget root to place the character back on the ground
+	// adjust the vertical height of the pelvis to place the character back on the ground
 	// if BoneToPutOnGround is not specified (NAME_None), then will find the lowest bone and use that
 	void SnapToGround(const FName BoneToPutOnGround, const ERetargetSourceOrTarget SourceOrTarget) const;
 
@@ -67,8 +64,8 @@ private:
 		const ERetargetAutoAlignMethod Method,
 		const ERetargetSourceOrTarget SourceOrTarget) const;
 
-	// generates a local rotation offset to align the retarget root based on the spine orientation
-	void AlignRetargetRootBone(const ERetargetSourceOrTarget SourceOrTarget) const;
+	// generates a local rotation offset to align the pelvis based on the spine orientation
+	void AlignPelvisBone(const ERetargetSourceOrTarget SourceOrTarget) const;
 
 	// get the chain most likely to be the spine
 	bool GetSpineChain(const ERetargetSourceOrTarget SourceOrTarget, FName& OutChainName) const;
@@ -134,6 +131,6 @@ private:
 	bool CheckReadyToAlignBones() const;
 
 	TWeakObjectPtr<UIKRetargeterController> Controller;
-	TObjectPtr<UIKRetargetProcessor> Processor;
+	TSharedPtr<FIKRetargetProcessor> Processor;
 	static constexpr float ParamStepSize = 0.1f;
 };

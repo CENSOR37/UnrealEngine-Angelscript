@@ -13,7 +13,7 @@ namespace EpicGames.Core
 	/// </summary>
 	public sealed class AsyncQueue : IAsyncDisposable
 	{
-		readonly List<Task> _workerTasks = new List<Task>();
+		readonly List<Task> _workerTasks = [];
 		readonly Channel<Func<CancellationToken, Task>> _queuedTasks = Channel.CreateUnbounded<Func<CancellationToken, Task>>();
 		readonly CancellationTokenSource _cancellationSource = new CancellationTokenSource();
 
@@ -42,12 +42,7 @@ namespace EpicGames.Core
 		/// <inheritdoc/>
 		public async ValueTask DisposeAsync()
 		{
-#if NET8_0_OR_GREATER
 			await _cancellationSource.CancelAsync();
-#else
-			_cancellationSource.Cancel();
-#endif
-
 			await StopAsync(CancellationToken.None).ConfigureAwait(false);
 
 			_cancellationSource.Dispose();

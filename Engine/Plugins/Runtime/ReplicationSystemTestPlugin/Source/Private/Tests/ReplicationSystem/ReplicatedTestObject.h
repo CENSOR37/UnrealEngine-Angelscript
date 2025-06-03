@@ -12,6 +12,7 @@
 #include "Iris/ReplicationSystem/TypedReplicationFragment.h"
 #include "Templates/UniquePtr.h"
 #include "Net/Core/NetBitArray.h"
+#include "Net/Core/PushModel/PushModelMacros.h"
 #include "Iris/ReplicationState/ReplicationStateDescriptorMacros.h"
 #include "ReplicatedTestObject.generated.h"
 
@@ -28,11 +29,15 @@ UCLASS()
 class UReplicatedTestObject : public UObject
 {
 	GENERATED_BODY()
+	REPLICATED_BASE_CLASS(UReplicatedTestObject)
 
 public:
 	// Register the fragments for this object
 	virtual void RegisterReplicationFragments(UE::Net::FFragmentRegistrationContext& Fragments, UE::Net::EFragmentRegistrationFlags RegistrationFlags) override {}
 	virtual bool IsSupportedForNetworking() const override { return true; }
+
+	virtual void OnSubObjectCreated(UObject* SubObject) {}
+	virtual void OnSubObjectDestroyed(UObject* SubObject) {}
 
 	/** Cached NetRefHandle to simplify testing. DO NOT use this for multi-system tests. */
 	UE::Net::FNetRefHandle NetRefHandle;
@@ -326,8 +331,16 @@ public:
 	UPROPERTY(Transient, Replicated)
 	int8 IntC;
 
+	UPROPERTY(Transient, ReplicatedUsing=OnRep_IntD)
+	int32 IntDWithOnRep;
+	bool bIntDHitOnRep = false;
+
 	UPROPERTY(Transient, Replicated)
 	FTestReplicatedIrisObject_Struct StructD;
+
+protected:
+	UFUNCTION()
+	void OnRep_IntD();
 
 public:
 	TArray<TStrongObjectPtr<UTestReplicatedIrisPropertyComponent>> Components;
@@ -433,12 +446,59 @@ public:
 		LastRepOrderCounter = ++RepOrderCounter;
 	}
 
+	int32 CreationOrder = INDEX_NONE;
+
 public:
 	static uint32 RepOrderCounter;
 
 	// Network data only for test
 	TArray<UE::Net::FReplicationFragment*> ReplicationFragments;
 };
+
+UCLASS()
+class UReplicatedObjectTestSubObjectCreationOrder : public UReplicatedTestObject
+{
+	GENERATED_BODY()
+
+public:
+	UReplicatedObjectTestSubObjectCreationOrder() {}
+
+	// Network interface must be part of base.
+	virtual void RegisterReplicationFragments(UE::Net::FFragmentRegistrationContext& Fragments, UE::Net::EFragmentRegistrationFlags RegistrationFlags) {};
+
+public:
+	virtual void OnSubObjectCreated(UObject* SubObject) override
+	{
+		if (UReplicatedSubObjectOrderObject* SubObjectOrder = Cast<UReplicatedSubObjectOrderObject>(SubObject))
+		{
+			SubObjectOrder->CreationOrder = ++CurrentCreationOrder;
+		}
+	}
+
+	int32 CurrentCreationOrder = 0;
+};
+
+UCLASS()
+class UReplicatedSubObjectDestroyOrderObject : public UReplicatedSubObjectOrderObject
+{
+	GENERATED_BODY()
+public:
+
+public:
+	void SetObjectExpectedToBeDestroyed(UReplicatedSubObjectDestroyOrderObject* OtherObject);
+
+	virtual void BeginDestroy() override;
+
+	virtual void PreNetReceive() override;
+
+	virtual void PostNetReceive() override;
+
+	TOptional<TWeakObjectPtr<UReplicatedSubObjectDestroyOrderObject>> ObjectToWatch;
+
+	bool bObjectExistedInPreNetReceive = false;
+	bool bObjectExistedInPostNetReceive = false;
+};
+
 
 UCLASS()
 class UTestReplicatedObjectWithRepNotifies : public UReplicatedTestObject
@@ -536,7 +596,7 @@ public:
 
 	virtual void Initialize(UReplicationSystem* InReplicationSystem) override;
 	
-	void SetCreatedObjectsOnNode(TArray<TStrongObjectPtr<UObject>>* InCreatedObjectsOnNode) { CreatedObjectsOnNode = InCreatedObjectsOnNode; }
+	void SetCreatedObjectsOnNode(TArray<TStrongObjectPtr<UObject>>* InCreatedObjectsOnNode);
 
 	// This is the local Interface, it is up to each bridge implementation to define the interface for that type
 	// In this example we have methods that directly uses UReplicatedTestObject;
@@ -550,7 +610,6 @@ public:
 	const UE::Net::FReplicationInstanceProtocol* GetReplicationInstanceProtocol(FNetRefHandle Handle) const;
 
 	void SetExternalWorldLocationUpdateFunctor(TFunction<void(FNetRefHandle NetHandle, const UObject* ReplicatedObject, FVector& OutLocation, float& OutCullDistance)> LocUpdateFunctor);
-	TFunction<void(FNetRefHandle, const UObject*, FVector&, float&)> GetExternalWorldLocationUpdateFunctor() const;
 
 	void SetExternalPreUpdateFunctor(TFunction<void(TArrayView<UObject*>, const UReplicationBridge*)> PreUpdateFunctor);
 
@@ -575,15 +634,10 @@ public:
 		bool bSuppressCreateInstanceFailedEnsure;
 	};
 
-public:
-
-	TArray<TStrongObjectPtr<UObject>>* CreatedObjectsOnNode;
-
 protected:
 
 	friend FSupressCreateInstanceFailedEnsureScope;
 
-	virtual void DestroyInstanceFromRemote(const FDestroyInstanceParams& Params) override;
 	virtual bool IsAllowedToDestroyInstance(const UObject* Instance) const override;
 
 	TFunction<void(FNetRefHandle NetHandle, const UObject* ReplicatedObject, FVector& OutLocation, float& OutCullDistance)> WorldLocationUpdateFunc;

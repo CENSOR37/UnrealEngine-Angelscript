@@ -113,6 +113,12 @@ public:
 	CONSTRAINTS_API FConstraintTickFunction& GetTickFunction(UWorld* InWorld);
 	CONSTRAINTS_API const FConstraintTickFunction& GetTickFunction(UWorld* InWorld) const;
 
+	// UObject interface
+	CONSTRAINTS_API virtual void PostLoad() override;
+	CONSTRAINTS_API virtual void PostDuplicate(bool bDuplicateForPIE) override;
+	CONSTRAINTS_API virtual void PostInitProperties() override;
+	// End of UObject interface
+	
 #if WITH_EDITOR
 	/** Returns the constraint's label used for UI. */
 	CONSTRAINTS_API virtual FString GetLabel() const;
@@ -121,14 +127,11 @@ public:
 	/** Returns the constraint's type label used for UI. */
 	CONSTRAINTS_API virtual FString GetTypeLabel() const;
 
-	// UObject interface
+	// UObject editor only interface
 	CONSTRAINTS_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	CONSTRAINTS_API virtual void PostEditUndo() override;
-	CONSTRAINTS_API virtual void PostLoad() override;
-	CONSTRAINTS_API virtual void PostDuplicate(bool bDuplicateForPIE) override;
-	CONSTRAINTS_API virtual void PostInitProperties() override;
-
-	// End of UObject interface
+	// End of UObject editor only interface
+	
 #endif
 	/** @todo documentation. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, DisplayName="Active State", Category="Constraint")
@@ -171,13 +174,13 @@ public:
 	CONSTRAINTS_API virtual ~UConstraintsManager();
 	
 	//UObjects
-	CONSTRAINTS_API virtual void PostLoad() override;
+	CONSTRAINTS_API virtual void	PostLoad() override;
 
 	CONSTRAINTS_API void Init(UWorld* InWorld);
 	CONSTRAINTS_API void Clear(UWorld* World);
 
-	CONSTRAINTS_API void RemoveStaticConstraint(UTickableConstraint* InConstraint) { Constraints.Remove(InConstraint); }
-	CONSTRAINTS_API bool IsStaticConstraint(UTickableConstraint* InConstraint) const { return Constraints.Contains(InConstraint); }
+	void RemoveStaticConstraint(UTickableConstraint* InConstraint) { Constraints.Remove(InConstraint); }
+	bool IsStaticConstraint(UTickableConstraint* InConstraint) const { return Constraints.Contains(InConstraint); }
 
 	/** Find the existing Constraints Manager. */
 	static CONSTRAINTS_API UConstraintsManager* Find(const UWorld* InWorld);
@@ -230,6 +233,7 @@ enum class EConstraintsManagerNotifyType
 	ConstraintRemoved,					/** A constraint has been removed. */
 	ConstraintRemovedWithCompensation,	/** A constraint has been removed and needs compensation. */
 	ManagerUpdated,						/** The manager has been updated/reset. */
+	GraphUpdated						/** The evaluation graph has been updated/reset. */
 };
 
 DECLARE_MULTICAST_DELEGATE_TwoParams(FConstraintsManagerNotifyDelegate, EConstraintsManagerNotifyType /* type */, UObject* /* subject */);
@@ -261,6 +265,9 @@ public:
 
 	/** Remove constraint by ptr*/
 	CONSTRAINTS_API bool RemoveConstraint(UTickableConstraint* InConstraint, bool bDoNotCompensate = false);
+	
+	/** Disable a constraint and remove it from the subsystem. */
+	CONSTRAINTS_API bool UnregisterConstraint(UTickableConstraint* InConstraint);
 
 	/** Remove All Constraints*/
 	CONSTRAINTS_API bool RemoveAllConstraints(bool bDoNotCompensate = false);

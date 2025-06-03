@@ -277,8 +277,8 @@ FORCEINLINE bool IsRunningDLCCookCommandlet()
 #endif
 }
 
-/** Returns running commandlet name 
- * 
+/**
+ * Returns the UClass of the currently running commandlet.
  */
 FORCEINLINE UClass* GetRunningCommandletClass()
 {
@@ -288,6 +288,20 @@ FORCEINLINE UClass* GetRunningCommandletClass()
 	return nullptr;
 #endif
 }
+
+/**
+ * Returns the name of the commandlet that was set on the command line by
+ * the arg '-Run=<CommandletName>'.
+ * 
+ * This should be used by code that needs to know the commandlet name
+ * early on during engine startup, before the commandlet has been initialized.
+ * If possible, code should prefer calling GetRunningCommandletClass()->GetName()
+ * instead.
+ * 
+ * @return The name of the commandlet that will end up running. If there is
+ * no commandlet then an empty string will be returned.
+ */
+CORE_API FString GetCommandletNameFromCmdline();
 
 /**
  * Check to see if we should initialise RHI and set up scene for rendering even when running a commandlet.
@@ -337,7 +351,7 @@ public:
 extern CORE_API bool GEdSelectionLock;
 extern CORE_API bool GIsClient;
 extern CORE_API bool GIsServer;
-extern CORE_API bool GIsCriticalError;
+extern CORE_API TSAN_ATOMIC(bool) GIsCriticalError;
 extern CORE_API TSAN_ATOMIC(bool) GIsRunning;
 extern CORE_API FIsDuplicatingClassForReinstancing GIsDuplicatingClassForReinstancing;
 
@@ -589,7 +603,7 @@ extern CORE_API bool GIsGameThreadIdInitialized;
 extern CORE_API FLazyName GCurrentTraceName;
 
 /** How to print the time in log output. */
-extern CORE_API ELogTimes::Type GPrintLogTimes;
+extern CORE_API TSAN_ATOMIC(ELogTimes::Type) GPrintLogTimes;
 
 /** How to print the category in log output. */
 extern CORE_API TSAN_ATOMIC(bool) GPrintLogCategory;
@@ -663,7 +677,7 @@ ENUM_CLASS_FLAGS(ETaskTag);
 
 
 /**
- * This class can be used to Tag an execution context aka Thead or Job and allows us to later querry the state when we are in the callstack
+ * This class can be used to Tag an execution context aka Thead or Job and allows us to later query the state when we are in the callstack
  * It is usually used for the IsInRendering/GamethreadFunctions.
  *
  * @param CtorSignature InTag the Tag to use
@@ -697,15 +711,8 @@ public:
 	*/
 	static ETaskTag CORE_API SwapTag(ETaskTag Tag);
 
-protected:
-	CORE_API FTaskTagScope(bool InTagOnlyIfNone, ETaskTag InTag);
-
 public:
-	FTaskTagScope(ETaskTag InTag = ETaskTag::ENone) : FTaskTagScope(false, InTag)
-	{
-
-	}
-
+	CORE_API FTaskTagScope(ETaskTag InTag);
 	CORE_API ~FTaskTagScope();
 
 	static CORE_API ETaskTag GetCurrentTag();
@@ -719,12 +726,11 @@ public:
  *
  * @param CtorSignature InTag the Tag to use
  */
-class FOptionalTaskTagScope : public FTaskTagScope
+class UE_DEPRECATED(5.6, "Use FTaskTagScope instead which is now always optional by default.") FOptionalTaskTagScope : public FTaskTagScope
 {
 public:
-	FOptionalTaskTagScope(ETaskTag InTag = ETaskTag::ENone) : FTaskTagScope(true, InTag)
+	FOptionalTaskTagScope(ETaskTag InTag = ETaskTag::ENone) : FTaskTagScope(InTag)
 	{
-
 	}
 };
 
@@ -756,6 +762,9 @@ extern CORE_API bool IsInRenderingThread();
 
 /** @return True if called from the rendering thread, or if called from ANY thread that isn't the game thread, except that during single threaded rendering the game thread is ok too.*/
 extern CORE_API bool IsInParallelRenderingThread();
+
+/** @return True if called from any of the rendering thread. Can be called from any thread without asserting. */
+extern CORE_API bool IsInAnyRenderingThread();
 
 /** @return True if called from the rendering thread. */
 // Unlike IsInRenderingThread, this will always return false if we are running single threaded. It only returns true if this is actually a separate rendering thread. Mostly useful for checks
@@ -836,3 +845,10 @@ bool CORE_API IsRunningCookOnTheFly();
 namespace UE {
 	bool CORE_API IsUsingZenPakFileStreaming();
 }
+
+/* Used to wrap around null checks with `this` which should be optimized out when not using -fno-delete-null-pointer-checks.
+ * The aim is to give the opportunity to the client code to fix any potential causes of `this` being null and stop relying
+ * on undefined behavior.
+ */
+UE_DEPRECATED(5.6, "IsThisNotNull has been deprecated.")
+CORE_API FORCENOINLINE bool IsThisNotNull(const void* This, const ANSICHAR* Function);

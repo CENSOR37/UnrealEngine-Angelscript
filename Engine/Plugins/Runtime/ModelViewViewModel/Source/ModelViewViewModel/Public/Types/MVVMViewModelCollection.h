@@ -6,23 +6,25 @@
 #include "Types/MVVMViewModelContextInstance.h" // IWYU pragma: keep
 #include "MVVMViewModelCollection.generated.h"
 
+#define UE_API MODELVIEWVIEWMODEL_API
+
 class UMVVMViewModelBase;
 
 /** */
 USTRUCT()
-struct MODELVIEWVIEWMODEL_API FMVVMViewModelCollection
+struct FMVVMViewModelCollection
 {
 	GENERATED_BODY()
 
 public:
-	UMVVMViewModelBase* FindViewModelInstance(FMVVMViewModelContext Context) const;
-	UMVVMViewModelBase* FindFirstViewModelInstanceOfType(const TSubclassOf<UMVVMViewModelBase>& ViewModelClass) const;
+	UE_API UMVVMViewModelBase* FindViewModelInstance(FMVVMViewModelContext Context) const;
+	UE_API UMVVMViewModelBase* FindFirstViewModelInstanceOfType(const TSubclassOf<UMVVMViewModelBase>& ViewModelClass) const;
 
-	bool AddInstance(FMVVMViewModelContext Context, UMVVMViewModelBase* ViewModel);
-	bool RemoveInstance(FMVVMViewModelContext Context);
-	int32 RemoveAllInstances(UMVVMViewModelBase* ViewModel);
+	UE_API bool AddInstance(FMVVMViewModelContext Context, UMVVMViewModelBase* ViewModel);
+	UE_API bool RemoveInstance(FMVVMViewModelContext Context);
+	UE_API int32 RemoveAllInstances(UMVVMViewModelBase* ViewModel);
 
-	void Reset();
+	UE_API void Reset();
 
 	FSimpleMulticastDelegate& OnCollectionChanged()
 	{
@@ -38,8 +40,8 @@ private:
 
 
 /** */
-UCLASS(meta = (DisplayName = "MVVM View Model Collection Object"))
-class MODELVIEWVIEWMODEL_API UMVVMViewModelCollectionObject : public UObject
+UCLASS(MinimalAPI, meta = (DisplayName = "MVVM View Model Collection Object"))
+class UMVVMViewModelCollectionObject : public UObject
 {
 	GENERATED_BODY()
 
@@ -88,6 +90,4 @@ private:
 	FMVVMViewModelCollection ViewModelCollection;
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif
+#undef UE_API

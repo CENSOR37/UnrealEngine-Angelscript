@@ -16,9 +16,8 @@
 #include "RayTracingPayloadType.h"
 #include "RayTracing/RayTracing.h"
 #include "ShaderParameterStruct.h"
+#include "SceneRendering.h"
 #include <type_traits>
-
-enum class ERayTracingMeshCommandsMode : uint8;
 
 FRHIRayTracingShader* GetRayTracingDefaultMissShader(const FGlobalShaderMap* ShaderMap);
 FRHIRayTracingShader* GetRayTracingDefaultOpaqueShader(const FGlobalShaderMap* ShaderMap);
@@ -27,19 +26,19 @@ FRHIRayTracingShader* GetRayTracingDefaultHiddenShader(const FGlobalShaderMap* S
 class FRayTracingMeshProcessor
 {
 public:
-	RENDERER_API FRayTracingMeshProcessor(FRayTracingMeshCommandContext* InCommandContext, const FScene* InScene, const FSceneView* InViewIfDynamicMeshCommand, ERayTracingMeshCommandsMode InRayTracingMeshCommandsMode);
-	RENDERER_API virtual ~FRayTracingMeshProcessor();
+	RENDERER_API FRayTracingMeshProcessor(FRayTracingMeshCommandContext* InCommandContext, const FScene* InScene, const FSceneView* InViewIfDynamicMeshCommand, ERayTracingType InRayTracingType);
+	RENDERER_API ~FRayTracingMeshProcessor();
 
 	RENDERER_API void AddMeshBatch(const FMeshBatch& RESTRICT MeshBatch, uint64 BatchElementMask, const FPrimitiveSceneProxy* RESTRICT PrimitiveSceneProxy);
 
-protected:
+private:
 	FRayTracingMeshCommandContext* CommandContext;
 	const FScene* Scene;
 	const FSceneView* ViewIfDynamicMeshCommand;
 	ERHIFeatureLevel::Type FeatureLevel;
-	ERayTracingMeshCommandsMode RayTracingMeshCommandsMode;
+	ERayTracingType RayTracingType;
 
-	RENDERER_API bool Process(
+	bool Process(
 		const FMeshBatch& RESTRICT MeshBatch,
 		uint64 BatchElementMask,
 		const FPrimitiveSceneProxy* RESTRICT PrimitiveSceneProxy,
@@ -55,8 +54,7 @@ protected:
 		const FMaterialRenderProxy& RESTRICT MaterialRenderProxy,
 		const FMaterial& RESTRICT MaterialResource,
 		const TShaderRef<RayTracingShaderType>& RayTracingShader,
-		const ShaderElementDataType& ShaderElementData,
-		ERayTracingViewMaskMode MaskMode)
+		const ShaderElementDataType& ShaderElementData)
 	{
 		const FVertexFactory* RESTRICT VertexFactory = MeshBatch.VertexFactory;
 
@@ -64,7 +62,7 @@ protected:
 
 		FRayTracingMeshCommand SharedCommand;
 
-		SetupRayTracingMeshCommandMaskAndStatus(SharedCommand, MeshBatch, PrimitiveSceneProxy, MaterialResource, MaskMode);
+		SetupRayTracingMeshCommandMaskAndStatus(SharedCommand, MeshBatch, PrimitiveSceneProxy, MaterialResource, RayTracingType);
 
 		if (GRHISupportsRayTracingShaders)
 		{
@@ -93,6 +91,9 @@ protected:
 				{
 					FMeshDrawSingleShaderBindings RayHitGroupShaderBindings = RayTracingMeshCommand.ShaderBindings.GetSingleShaderBindings(SF_RayHitGroup);
 					FMeshMaterialShader::GetElementShaderBindings(RayTracingShader, Scene, ViewIfDynamicMeshCommand, VertexFactory, EVertexInputStreamType::Default, FeatureLevel, PrimitiveSceneProxy, MeshBatch, BatchElement, ShaderElementData, RayHitGroupShaderBindings, VertexStreams);
+
+					// Command can only be cached if no global/static uniform buffers are used - if all platforms use SBTLayout for all RT shaders then this could be a check
+					RayTracingMeshCommand.bCanBeCached = !RayTracingMeshCommand.HasGlobalUniformBufferBindings();
 				}
 
 				RayTracingMeshCommand.GeometrySegmentIndex = uint32(MeshBatch.SegmentIndex) + BatchElementIndex;
@@ -102,15 +103,14 @@ protected:
 		}
 	}
 
-private:
-	RENDERER_API bool ProcessPathTracing(
+	bool ProcessPathTracing(
 		const FMeshBatch& RESTRICT MeshBatch,
 		uint64 BatchElementMask,
 		const FPrimitiveSceneProxy* RESTRICT PrimitiveSceneProxy,
 		const FMaterialRenderProxy& RESTRICT MaterialRenderProxy,
 		const FMaterial& RESTRICT MaterialResource);
 
-	RENDERER_API bool TryAddMeshBatch(
+	bool TryAddMeshBatch(
 		const FMeshBatch& RESTRICT MeshBatch,
 		uint64 BatchElementMask,
 		const FPrimitiveSceneProxy* RESTRICT PrimitiveSceneProxy,
@@ -291,12 +291,43 @@ private:
 	}
 };
 
-void MergeAndSetRayTracingBindings(
-	FRHICommandList& RHICmdList,
-	FSceneRenderingBulkObjectAllocator& Allocator,
-	FRHIShaderBindingTable* SBT,
-	FRayTracingPipelineState* Pipeline,
-	TConstArrayView<FRayTracingLocalShaderBindingWriter*> Bindings,
-	ERayTracingBindingType BindingType);
+template <typename FunctionType>
+void AddRayTracingLocalShaderBindingWriterTasks(
+	FRDGBuilder& GraphBuilder,
+	TConstArrayView<FRayTracingShaderBindingData> DirtyPersistentRayTracingShaderBindings,
+	TArray<FRayTracingLocalShaderBindingWriter*, SceneRenderingAllocator>& ShaderBindingWriters,
+	FunctionType SetupBindingsFunction)
+{	
+	const uint32 NumTotalDirtyBindings = DirtyPersistentRayTracingShaderBindings.Num();
+	const uint32 TargetBindingsPerTask = 1024;
+	const uint32 NumTasks = FMath::Max(1u, FMath::DivideAndRoundUp(NumTotalDirtyBindings, TargetBindingsPerTask));
+	const uint32 BindingsPerTask = FMath::DivideAndRoundUp(NumTotalDirtyBindings, NumTasks); // Evenly divide commands between tasks (avoiding potential short last task)
+
+	ShaderBindingWriters.SetNum(NumTasks);
+
+	for (uint32 TaskIndex = 0; TaskIndex < NumTasks; ++TaskIndex)
+	{
+		const uint32 FirstTaskBindingIndex = TaskIndex * BindingsPerTask;
+		const FRayTracingShaderBindingData* RTShaderBindings = DirtyPersistentRayTracingShaderBindings.GetData() + FirstTaskBindingIndex;
+		const uint32 NumBindings = FMath::Min(BindingsPerTask, NumTotalDirtyBindings - FirstTaskBindingIndex);
+
+		FRayTracingLocalShaderBindingWriter* BindingWriter = new FRayTracingLocalShaderBindingWriter();
+		ShaderBindingWriters[TaskIndex] = BindingWriter;
+
+		GraphBuilder.AddSetupTask(
+			[BindingWriter, RTShaderBindings, NumBindings, SetupBindingsFunction]()
+			{
+				TRACE_CPUPROFILER_EVENT_SCOPE(BuildRayTracingMaterialBindingsTask);
+
+				for (uint32 BindingIndex = 0; BindingIndex < NumBindings; ++BindingIndex)
+				{
+					const FRayTracingShaderBindingData& RTShaderBindingData = RTShaderBindings[BindingIndex];
+					SetupBindingsFunction(RTShaderBindingData, BindingWriter);
+				}
+			});
+	}
+}
+
+void SetRaytracingShaderBindings(FRHICommandList& RHICmdList, FSceneRenderingBulkObjectAllocator& Allocator, FViewInfo::FRayTracingData& RayTracingData);
 
 #endif // RHI_RAYTRACING

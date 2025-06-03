@@ -29,7 +29,7 @@ FReply SDetailTableRowBase::OnMouseButtonUp(const FGeometry& MyGeometry, const F
 
 					UDetailRowMenuContext* RowMenuContext = NewObject<UDetailRowMenuContext>();					
 					RowMenuContext->PropertyHandles = GetPropertyHandles(true);
-					RowMenuContext->DetailsView = OwnerTreeNode.Pin()->GetDetailsView();
+					RowMenuContext->DetailsView = OwnerTreeNode.Pin()->GetDetailsViewSharedPtr();
 					RowMenuContext->ForceRefreshWidget().AddSPLambda(this, [this]
 					{
 						ForceRefresh();						
@@ -64,13 +64,16 @@ int32 SDetailTableRowBase::GetIndentLevelForBackgroundColor() const
 		IndentLevel = GetIndentLevel() - 1;
 	}
 
-	TSharedPtr<FDetailTreeNode> DetailTreeNode = OwnerTreeNode.Pin();
-	if (DetailTreeNode.IsValid() && 
-		DetailTreeNode->GetDetailsView() != nullptr && 
-		DetailTreeNode->GetDetailsView()->ContainsMultipleTopLevelObjects())
+	if (TSharedPtr<FDetailTreeNode> DetailTreeNode = OwnerTreeNode.Pin())
 	{
-		// if the row is in a multiple top level object display (eg. Project Settings), don't display an indent for the initial level
-		--IndentLevel;
+		if (TSharedPtr<IDetailsViewPrivate> DetailsView = DetailTreeNode->GetDetailsViewSharedPtr())
+		{
+			if (DetailsView->ContainsMultipleTopLevelObjects())
+			{
+				// if the row is in a multiple top level object display (eg. Project Settings), don't display an indent for the initial level
+				--IndentLevel;
+			}
+		}
 	}
 
 	return FMath::Max(0, IndentLevel);
@@ -167,7 +170,7 @@ TArray<TSharedPtr<IPropertyHandle>> SDetailTableRowBase::GetPropertyHandles(cons
 		return true;
 	};
 
-	TArray<TSharedPtr<IPropertyHandle>> PropertyHandles;	
+	TArray<TSharedPtr<IPropertyHandle>> PropertyHandles;
 	if (const TSharedPtr<FDetailTreeNode> OwnerTreeNodePtr = OwnerTreeNode.Pin())
 	{
 		AppendPropertyHandles(OwnerTreeNodePtr, PropertyHandles);
@@ -178,12 +181,34 @@ TArray<TSharedPtr<IPropertyHandle>> SDetailTableRowBase::GetPropertyHandles(cons
 	return PropertyHandles;
 }
 
+TSharedPtr<IPropertyHandle> SDetailTableRowBase::GetPrimaryPropertyHandle() const
+{
+	if (const TSharedPtr<FDetailTreeNode> OwnerTreeNodePtr = OwnerTreeNode.Pin())
+	{
+		TSharedPtr<IPropertyHandle> PropertyHandle = OwnerTreeNodePtr->CreatePropertyHandle();
+		if (PropertyHandle.IsValid() && PropertyHandle->IsValidHandle())
+		{
+			return PropertyHandle;
+		}
+
+		// If the primary property handle can't be retrieved from the associated node, try to get it from the children
+		// This is less than ideal - the primary property handle should always be available from the node, except for category headers, etc.
+		const TArray<TSharedPtr<IPropertyHandle>> PropertyHandles = GetPropertyHandles(false);
+		if (!PropertyHandles.IsEmpty())
+		{
+			return PropertyHandles[0];
+		}
+	}
+
+	return nullptr;
+}
+
 void SDetailTableRowBase::ForceRefresh()
 {
 	if (const TSharedPtr<FDetailTreeNode> Owner = OwnerTreeNode.Pin();
 		Owner.IsValid())
 	{
-		if (IDetailsViewPrivate* DetailsView = Owner->GetDetailsView())
+		if (TSharedPtr<IDetailsViewPrivate> DetailsView = Owner->GetDetailsViewSharedPtr())
 		{
 			DetailsView->ForceRefresh();
 		}

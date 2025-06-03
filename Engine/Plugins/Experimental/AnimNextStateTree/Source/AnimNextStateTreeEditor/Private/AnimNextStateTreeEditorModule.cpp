@@ -13,14 +13,20 @@
 #include "StateTreeEditorMode.h"
 #include "WorkspaceItemMenuContext.h"
 #include "Toolkits/AssetEditorToolkitMenuContext.h"
-#include "EdModeInteractiveToolsContext.h"
+#include "Tools/EdModeInteractiveToolsContext.h"
 #include "AnimNextStateTreeEditorHost.h"
 #include "StateTreeEditingSubsystem.h"
 #include "StateTreeEditorStyle.h"
+#include "UncookedOnlyUtils.h"
 #include "Framework/Docking/LayoutExtender.h"
 #include "Toolkits/AssetEditorModeUILayer.h"
 #include "ToolMenus.h"
 #include "Framework/MultiBox/ToolMenuBase.h"
+#include "AnimNextRigVMAssetEditorData.h"
+#include "AnimNextStateTreeEditorData.h"
+#include "AnimNextStateTreeSchema.h"
+#include "StateTreeAssetCompilationHandler.h"
+#include "StateTreeEditorModule.h"
 
 #define LOCTEXT_NAMESPACE "AnimNextStateTreeEditorModule"
 
@@ -31,6 +37,12 @@ void FAnimNextStateTreeEditorModule::StartupModule()
 	// Register StateTree as supported asset in AnimNext workspaces
 	Editor::IAnimNextEditorModule& AnimNextEditorModule = FModuleManager::Get().LoadModuleChecked<Editor::IAnimNextEditorModule>("AnimNextEditor");	
 	AnimNextEditorModule.AddWorkspaceSupportedAssetClass(UAnimNextStateTree::StaticClass()->GetClassPathName());
+	AnimNextEditorModule.RegisterAssetCompilationHandler(UAnimNextStateTree::StaticClass()->GetClassPathName(), Editor::FAssetCompilationHandlerFactoryDelegate::CreateLambda([](UObject* InAsset)
+	{
+		TSharedRef<FStateTreeAssetCompilationHandler> CompilationHandler = MakeShared<FStateTreeAssetCompilationHandler>(InAsset);
+		CompilationHandler->Initialize();
+		return CompilationHandler;
+	}));
 
 	// Extend Workspace Editor layout to deal with StateTreeEditorMode tabs
 	Workspace::IWorkspaceEditorModule& WorkspaceEditorModule = FModuleManager::Get().LoadModuleChecked<Workspace::IWorkspaceEditorModule>("WorkspaceEditor");
@@ -61,7 +73,7 @@ void FAnimNextStateTreeEditorModule::StartupModule()
 	Workspace::FObjectDocumentArgs StateTreeDocumentArgs(
 		Workspace::FOnMakeDocumentWidget::CreateLambda([](const Workspace::FWorkspaceEditorContext& InContext)-> TSharedRef<SWidget>
 		{
-			UAnimNextStateTree* AnimNextStateTree = CastChecked<UAnimNextStateTree>(InContext.Object);
+			UAnimNextStateTree* AnimNextStateTree = InContext.Document.GetTypedObject<UAnimNextStateTree>();
 			UStateTree* StateTree = AnimNextStateTree->StateTree;
 
 			TWeakPtr<Workspace::IWorkspaceEditor> WeakWorkspaceEditor = InContext.WorkspaceEditor;
@@ -96,7 +108,13 @@ void FAnimNextStateTreeEditorModule::StartupModule()
 							}
 						}
 
-						SharedWorkspaceEditor->SetGlobalSelection(WeakStateTreeViewWidget, UE::Workspace::FOnClearGlobalSelection::CreateLambda([WeakViewModel](){ if (const TSharedPtr<FStateTreeViewModel> SharedViewModel = WeakViewModel.Pin()) { SharedViewModel->ClearSelection(); } }));						
+						SharedWorkspaceEditor->SetGlobalSelection(WeakStateTreeViewWidget, UE::Workspace::FOnClearGlobalSelection::CreateLambda([WeakViewModel]()
+						{ 
+							if (const TSharedPtr<FStateTreeViewModel> SharedViewModel = WeakViewModel.Pin()) 
+							{ 
+								SharedViewModel->ClearSelection();
+							} 
+						}));						
 						SharedWorkspaceEditor->SetDetailsObjects(Selected);
 					}					
 				});
@@ -115,7 +133,7 @@ void FAnimNextStateTreeEditorModule::StartupModule()
 	
 	StateTreeDocumentArgs.OnGetTabName = Workspace::FOnGetTabName::CreateLambda([](const Workspace::FWorkspaceEditorContext& InContext)
 	{
-		UAnimNextStateTree* AnimNextStateTree = CastChecked<UAnimNextStateTree>(InContext.Object);
+		UAnimNextStateTree* AnimNextStateTree = InContext.Document.GetTypedObject<UAnimNextStateTree>();
 		return FText::FromName(AnimNextStateTree->GetFName());
 	});
 
@@ -123,7 +141,7 @@ void FAnimNextStateTreeEditorModule::StartupModule()
 
 	StateTreeDocumentArgs.OnGetDocumentBreadcrumbTrail = Workspace::FOnGetDocumentBreadcrumbTrail::CreateLambda([](const Workspace::FWorkspaceEditorContext& InContext, TArray<TSharedPtr<Workspace::FWorkspaceBreadcrumb>>& OutBreadcrumbs)
 	{
-		if (const UAnimNextStateTree* AnimNextStateTree = CastChecked<UAnimNextStateTree>(InContext.Object))
+		if (UAnimNextStateTree* AnimNextStateTree = InContext.Document.GetTypedObject<UAnimNextStateTree>())
 		{
 			const TSharedPtr<Workspace::FWorkspaceBreadcrumb>& GraphCrumb = OutBreadcrumbs.Add_GetRef(MakeShared<Workspace::FWorkspaceBreadcrumb>());
 			GraphCrumb->OnGetLabel = Workspace::FWorkspaceBreadcrumb::FOnGetBreadcrumbLabel::CreateLambda([StateTreeName = AnimNextStateTree->GetFName()]{ return FText::FromName(StateTreeName); });
@@ -134,6 +152,18 @@ void FAnimNextStateTreeEditorModule::StartupModule()
 					return AnimNextStateTree->GetPackage()->IsDirty();
 				}
 			);
+
+			TWeakPtr<Workspace::IWorkspaceEditor> WeakWorkspaceEditor = InContext.WorkspaceEditor;
+			TWeakObjectPtr<UAnimNextStateTree> WeakStateTree = AnimNextStateTree;
+			GraphCrumb->OnClicked = Workspace::FWorkspaceBreadcrumb::FOnBreadcrumbClicked::CreateLambda(
+			[WeakWorkspaceEditor, Export = InContext.Document.Export]
+			{
+				if (const TSharedPtr<Workspace::IWorkspaceEditor> SharedWorkspaceEditor = WeakWorkspaceEditor.Pin())
+				{
+					SharedWorkspaceEditor->OpenExports({ Export });
+				}
+			}
+		);
 		}
 	});
 
@@ -173,6 +203,102 @@ void FAnimNextStateTreeEditorModule::StartupModule()
 			
 			return FSlateColor::UseForeground();
 		}
+
+		static void SelectStateExports(TConstArrayView<FWorkspaceOutlinerItemExport> StateExports)
+		{
+			if(UStateTreeEditingSubsystem* EditingSubsystem = GEditor->GetEditorSubsystem<UStateTreeEditingSubsystem>())
+			{
+				UAnimNextStateTree* SelectionStateTree = [StateExports]() -> UAnimNextStateTree*
+				{
+					UAnimNextStateTree* FoundTree = nullptr;
+
+					for (const FWorkspaceOutlinerItemExport& SelectedExport : StateExports)
+					{
+						if (UAnimNextStateTree* LoadedStateTree = Cast<UAnimNextStateTree>(SelectedExport.GetFirstAssetPath().ResolveObject()))
+						{
+							if (FoundTree == nullptr)
+							{
+								FoundTree = LoadedStateTree;
+							}
+							if (FoundTree != LoadedStateTree)
+							{
+								FoundTree = nullptr;
+								break;
+							}
+						}
+					}
+
+					return FoundTree;
+				}();
+
+				if (SelectionStateTree)
+				{
+					TSharedPtr<FStateTreeViewModel> ViewModel = EditingSubsystem->FindOrAddViewModel(SelectionStateTree->StateTree.Get());
+					check(ViewModel.IsValid());
+			
+					TArray<TWeakObjectPtr<UStateTreeState>> ToBeSelectedStates;
+					for (const FWorkspaceOutlinerItemExport& SelectedExport : StateExports)
+					{
+						if (SelectedExport.GetData().GetScriptStruct() == FAnimNextStateTreeStateOutlinerData::StaticStruct())
+						{
+							if (UAnimNextStateTree* LoadedStateTree = Cast<UAnimNextStateTree>(SelectedExport.GetFirstAssetPath().ResolveObject()))
+							{
+								const FAnimNextStateTreeStateOutlinerData& StateData = SelectedExport.GetData().Get<FAnimNextStateTreeStateOutlinerData>();		
+								ensure(LoadedStateTree == SelectionStateTree);
+								if (UStateTreeState* State = ViewModel->GetMutableStateByID(StateData.StateId))
+								{
+									ToBeSelectedStates.Add(State);
+								}
+							}
+						}
+					}
+
+					ViewModel->SetSelection(ToBeSelectedStates);
+				}
+			}	
+		}
+		
+		virtual bool HandleDoubleClick(const FToolMenuContext& ToolMenuContext) const override
+		{
+			const UWorkspaceItemMenuContext* WorkspaceItemContext = ToolMenuContext.FindContext<UWorkspaceItemMenuContext>();
+			const UAssetEditorToolkitMenuContext* AssetEditorContext = ToolMenuContext.FindContext<UAssetEditorToolkitMenuContext>(); 
+			if (WorkspaceItemContext && AssetEditorContext)
+			{				
+				if(const TSharedPtr<UE::Workspace::IWorkspaceEditor> WorkspaceEditor = StaticCastSharedPtr<UE::Workspace::IWorkspaceEditor>(AssetEditorContext->Toolkit.Pin()))
+				{
+					const uint32 NumSelectedExports = WorkspaceItemContext->SelectedExports.Num();				
+					if (NumSelectedExports == 1)
+					{
+						const FWorkspaceOutlinerItemExport& SelectedExport = WorkspaceItemContext->SelectedExports[0].GetResolvedExport();
+
+						if(SelectedExport.GetData().GetScriptStruct() == FAnimNextStateTreeOutlinerData::StaticStruct())
+						{
+							if (UAnimNextStateTree* LoadedStateTree = SelectedExport.GetFirstAssetOfType<UAnimNextStateTree>())
+							{
+								WorkspaceEditor->OpenExports({ WorkspaceItemContext->SelectedExports[0] });
+
+								return true;
+							}
+						}
+						else if (SelectedExport.GetData().GetScriptStruct() == FAnimNextStateTreeStateOutlinerData::StaticStruct())
+						{
+							if (UAnimNextStateTree* SelectionStateTree = SelectedExport.GetFirstAssetOfType<UAnimNextStateTree>())
+							{
+								// First open editor for state-tree
+								WorkspaceEditor->OpenExports({ WorkspaceItemContext->SelectedExports[0] });
+
+								// Then select the double-clicked state
+								SelectStateExports(WorkspaceItemContext->SelectedExports);
+								
+								return true;
+							}								
+						}							
+					}					
+				}			
+			}
+
+			return false;
+		}
 		
 		virtual bool HandleSelected(const FToolMenuContext& ToolMenuContext) const override
 		{
@@ -186,67 +312,17 @@ void FAnimNextStateTreeEditorModule::StartupModule()
 					if (NumSelectedExports >= 1)
 					{
 						// Selecting AnimStateTree asset itself
-						if (NumSelectedExports == 1 && WorkspaceItemContext->SelectedExports[0].GetData().GetScriptStruct() == FAnimNextStateTreeOutlinerData::StaticStruct())
+						if (NumSelectedExports == 1 && WorkspaceItemContext->SelectedExports[0].GetResolvedExport().GetData().GetScriptStruct() == FAnimNextStateTreeOutlinerData::StaticStruct())
 						{
-							const FWorkspaceOutlinerItemExport& SelectedExport = WorkspaceItemContext->SelectedExports[0];
-							if (UAnimNextStateTree* LoadedStateTree = Cast<UAnimNextStateTree>(SelectedExport.GetAssetPath().ResolveObject()))
+							const FWorkspaceOutlinerItemExport& SelectedExport = WorkspaceItemContext->SelectedExports[0].GetResolvedExport();
+							if (UAnimNextStateTree* LoadedStateTree = Cast<UAnimNextStateTree>(SelectedExport.GetFirstAssetPath().ResolveObject()))
 							{
 								WorkspaceEditor->SetDetailsObjects({ LoadedStateTree->StateTree->EditorData } );
 								return true;
 							}
 						}
 
-						if(UStateTreeEditingSubsystem* EditingSubsystem = GEditor->GetEditorSubsystem<UStateTreeEditingSubsystem>())
-						{
-							UAnimNextStateTree* SelectionStateTree = [WorkspaceItemContext]() -> UAnimNextStateTree*
-							{
-								UAnimNextStateTree* FoundTree = nullptr;
-
-								for (const FWorkspaceOutlinerItemExport& SelectedExport : WorkspaceItemContext->SelectedExports)
-								{
-									if (UAnimNextStateTree* LoadedStateTree = Cast<UAnimNextStateTree>(SelectedExport.GetAssetPath().ResolveObject()))
-									{
-										if (FoundTree == nullptr)
-										{
-											FoundTree = LoadedStateTree;
-										}
-										if (FoundTree != LoadedStateTree)
-										{
-											FoundTree = nullptr;
-											break;
-										}
-									}
-								}
-
-								return FoundTree;
-							}();
-
-							if (SelectionStateTree)
-							{
-								TSharedPtr<FStateTreeViewModel> ViewModel = EditingSubsystem->FindOrAddViewModel(SelectionStateTree->StateTree.Get());
-								check(ViewModel.IsValid());
-								
-								TArray<TWeakObjectPtr<UStateTreeState>> ToBeSelectedStates;
-								for (const FWorkspaceOutlinerItemExport& SelectedExport : WorkspaceItemContext->SelectedExports)
-								{
-									if (SelectedExport.GetData().GetScriptStruct() == FAnimNextStateTreeStateOutlinerData::StaticStruct())
-									{
-										if (UAnimNextStateTree* LoadedStateTree = Cast<UAnimNextStateTree>(SelectedExport.GetAssetPath().ResolveObject()))
-										{
-											const FAnimNextStateTreeStateOutlinerData& StateData = SelectedExport.GetData().Get<FAnimNextStateTreeStateOutlinerData>();		
-											ensure(LoadedStateTree == SelectionStateTree);
-											if (UStateTreeState* State = ViewModel->GetMutableStateByID(StateData.StateId))
-											{
-												ToBeSelectedStates.Add(State);
-											}
-										}
-									}
-								}
-
-								ViewModel->SetSelection(ToBeSelectedStates);
-								return true;
-							}
-						}						
+						SelectStateExports(WorkspaceItemContext->SelectedExports);
 					}
 				}			
 			}
@@ -257,21 +333,33 @@ void FAnimNextStateTreeEditorModule::StartupModule()
 	TSharedPtr<FStateTreeAssetOutlinerItemDetails> StateItemDetails = MakeShareable<FStateTreeAssetOutlinerItemDetails>(new FStateTreeAssetOutlinerItemDetails());
 	WorkspaceEditorModule.RegisterWorkspaceItemDetails(Workspace::FOutlinerItemDetailsId(FAnimNextStateTreeOutlinerData::StaticStruct()->GetFName()), StaticCastSharedPtr<UE::Workspace::IWorkspaceOutlinerItemDetails>(StateItemDetails));	
 	WorkspaceEditorModule.RegisterWorkspaceItemDetails(Workspace::FOutlinerItemDetailsId(FAnimNextStateTreeStateOutlinerData::StaticStruct()->GetFName()), StaticCastSharedPtr<UE::Workspace::IWorkspaceOutlinerItemDetails>(StateItemDetails));
+
+	FStateTreeEditorModule& StateTreeEditorModule = FStateTreeEditorModule::GetModule();
+	StateTreeEditorModule.RegisterEditorDataClass(UStateTreeAnimNextSchema::StaticClass(), UAnimNextStateTreeTreeEditorData::StaticClass());		
 }
 
 void FAnimNextStateTreeEditorModule::ShutdownModule()
 {
-	if(Workspace::IWorkspaceEditorModule* WorkspaceEditorModule = FModuleManager::Get().GetModulePtr<Workspace::IWorkspaceEditorModule>("WorkspaceEditor"))
+	if (UObjectInitialized())
 	{
-		WorkspaceEditorModule->UnregisterObjectDocumentType(UAnimNextStateTree::StaticClass()->GetClassPathName());
-		WorkspaceEditorModule->UnregisterWorkspaceItemDetails(Workspace::FOutlinerItemDetailsId(FAnimNextStateTreeOutlinerData::StaticStruct()->GetFName()));
-		WorkspaceEditorModule->UnregisterWorkspaceItemDetails(Workspace::FOutlinerItemDetailsId(FAnimNextStateTreeStateOutlinerData::StaticStruct()->GetFName()));
-	}
+		if(Workspace::IWorkspaceEditorModule* WorkspaceEditorModule = FModuleManager::Get().GetModulePtr<Workspace::IWorkspaceEditorModule>("WorkspaceEditor"))
+		{
+				WorkspaceEditorModule->UnregisterObjectDocumentType(UAnimNextStateTree::StaticClass()->GetClassPathName());
+				WorkspaceEditorModule->UnregisterWorkspaceItemDetails(Workspace::FOutlinerItemDetailsId(FAnimNextStateTreeOutlinerData::StaticStruct()->GetFName()));
+				WorkspaceEditorModule->UnregisterWorkspaceItemDetails(Workspace::FOutlinerItemDetailsId(FAnimNextStateTreeStateOutlinerData::StaticStruct()->GetFName()));
+		}
 	
-	if( Editor::IAnimNextEditorModule* AnimNextEditorModule = FModuleManager::Get().GetModulePtr<Editor::IAnimNextEditorModule>("AnimNextEditor"))
-	{
-		AnimNextEditorModule->RemoveWorkspaceSupportedAssetClass(UStateTree::StaticClass()->GetClassPathName());
-	}
+		if( Editor::IAnimNextEditorModule* AnimNextEditorModule = FModuleManager::Get().GetModulePtr<Editor::IAnimNextEditorModule>("AnimNextEditor"))
+		{
+			AnimNextEditorModule->RemoveWorkspaceSupportedAssetClass(UStateTree::StaticClass()->GetClassPathName());
+			AnimNextEditorModule->UnregisterAssetCompilationHandler(UAnimNextStateTree::StaticClass()->GetClassPathName());
+		}
+
+		if(FStateTreeEditorModule* StateTreeEditorModule = FStateTreeEditorModule::GetModulePtr())
+		{
+			StateTreeEditorModule->UnregisterEditorDataClass(UStateTreeAnimNextSchema::StaticClass());			
+		}
+    }
 }
 
 IMPLEMENT_MODULE(FAnimNextStateTreeEditorModule, AnimNextStateTreeEditor)

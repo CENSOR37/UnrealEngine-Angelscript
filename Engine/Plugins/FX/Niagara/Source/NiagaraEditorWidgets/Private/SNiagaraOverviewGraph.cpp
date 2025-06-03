@@ -1,6 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "SNiagaraOverviewGraph.h"
+#include "ClassViewerModule.h"
+#include "ClassViewerFilter.h"
 #include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphNode.h"
 #include "EdGraphSchema_Niagara.h"
@@ -24,6 +26,7 @@
 #include "SNiagaraStack.h"
 #include "ScopedTransaction.h"
 #include "Interfaces/IMainFrameModule.h"
+#include "Stateless/NiagaraStatelessEmitter.h"
 #include "Templates/SharedPointer.h"
 #include "ViewModels/NiagaraEmitterHandleViewModel.h"
 #include "ViewModels/NiagaraOverviewGraphViewModel.h"
@@ -45,7 +48,7 @@ void SNiagaraOverviewGraph::Construct(const FArguments& InArgs, TSharedRef<FNiag
 
 	SGraphEditor::FGraphEditorEvents Events;
 	Events.OnSelectionChanged = SGraphEditor::FOnSelectionChanged::CreateSP(this, &SNiagaraOverviewGraph::GraphSelectionChanged);
-	Events.OnCreateActionMenu = SGraphEditor::FOnCreateActionMenu::CreateSP(this, &SNiagaraOverviewGraph::OnCreateGraphActionMenu);
+	Events.OnCreateActionMenuAtLocation = SGraphEditor::FOnCreateActionMenuAtLocation::CreateSP(this, &SNiagaraOverviewGraph::OnCreateGraphActionMenu);
 	Events.OnVerifyTextCommit = FOnNodeVerifyTextCommit::CreateSP(this, &SNiagaraOverviewGraph::OnVerifyNodeTitle);
 	Events.OnTextCommitted = FOnNodeTextCommitted::CreateSP(this, &SNiagaraOverviewGraph::OnNodeTitleCommitted);
 
@@ -207,7 +210,7 @@ void SNiagaraOverviewGraph::PreClose()
 {
 	if (ViewModel.IsValid() && GraphEditor.IsValid())
 	{
-		FVector2D Location;
+		FVector2f Location;
 		float Zoom;
 		GraphEditor->GetViewLocation(Location, Zoom);
 		ViewModel->SetViewSettings(FNiagaraGraphViewSettings(Location, Zoom));
@@ -228,7 +231,7 @@ bool SNiagaraOverviewGraph::CanAddEmitters() const
 	return ViewModel->GetSystemViewModel()->GetEditMode() == ENiagaraSystemViewModelEditMode::SystemAsset ? true : false;
 }
 
-FActionMenuContent SNiagaraOverviewGraph::OnCreateGraphActionMenu(UEdGraph* InGraph, const FVector2D& InNodePosition, const TArray<UEdGraphPin*>& InDraggedPins, bool bAutoExpand, SGraphEditor::FActionMenuClosed InOnMenuClosed)
+FActionMenuContent SNiagaraOverviewGraph::OnCreateGraphActionMenu(UEdGraph* InGraph, const FVector2f& InNodePosition, const TArray<UEdGraphPin*>& InDraggedPins, bool bAutoExpand, SGraphEditor::FActionMenuClosed InOnMenuClosed)
 {
 	if (ViewModel->GetSystemViewModel()->GetEditMode() == ENiagaraSystemViewModelEditMode::SystemAsset)
 	{
@@ -244,9 +247,13 @@ FActionMenuContent SNiagaraOverviewGraph::OnCreateGraphActionMenu(UEdGraph* InGr
 				FExecuteAction::CreateSP(this, &SNiagaraOverviewGraph::OnCreateEmptyEmitter));
 			MenuBuilder.AddMenuEntry(
 				LOCTEXT("AddStatelessEmitter", "Add lightweight emitter"),
-				LOCTEXT("AddStatelessEmitterToolTip", "Adds a lightweight emitter without any modules or renderers."),
+				GetCreateStatelessEmitterTooltip(),
 				FSlateIcon(),
-				FExecuteAction::CreateSP(this, &SNiagaraOverviewGraph::OnCreateStatelessEmitter));
+				FUIAction(
+					FExecuteAction::CreateSP(this, &SNiagaraOverviewGraph::OnCreateStatelessEmitter),
+					FCanExecuteAction::CreateSP(this, &SNiagaraOverviewGraph::CanCreateStatelessEmitter)
+				)
+			);
 			MenuBuilder.AddMenuEntry(
 				LOCTEXT("CommentsLabel", "Add Comment"),
 				LOCTEXT("AddCommentBoxToolTip", "Add a comment box"),
@@ -286,6 +293,25 @@ void SNiagaraOverviewGraph::OnCreateEmptyEmitter()
 	ViewModel->GetSystemViewModel()->AddMinimalEmitter();
 }
 
+bool SNiagaraOverviewGraph::CanCreateStatelessEmitter() const
+{
+	FClassViewerModule* ClassViewerModule = FModuleManager::GetModulePtr<FClassViewerModule>("ClassViewer");
+	const TSharedPtr<IClassViewerFilter> GlobalClassFilter = ClassViewerModule ? ClassViewerModule->GetGlobalClassViewerFilter() : TSharedPtr<IClassViewerFilter>();
+	if (GlobalClassFilter.IsValid())
+	{
+		return GlobalClassFilter->IsClassAllowed(FClassViewerInitializationOptions(), UNiagaraStatelessEmitter::StaticClass(), ClassViewerModule->CreateFilterFuncs());
+	}
+
+	return true;
+}
+
+FText SNiagaraOverviewGraph::GetCreateStatelessEmitterTooltip() const
+{
+	return CanCreateStatelessEmitter() ?
+		LOCTEXT("AddStatelessEmitterToolTip", "Adds a lightweight emitter without any modules or renderers.") :
+		LOCTEXT("AddStatelessEmitterNotAllowedToolTip", "Lightweight emitters are not available due to project restrictions.");
+}
+
 void SNiagaraOverviewGraph::OnCreateStatelessEmitter()
 {
 	ViewModel->GetSystemViewModel()->AddStatelessEmitter();
@@ -297,7 +323,7 @@ void SNiagaraOverviewGraph::OnCreateComment()
 	if (ViewModel->GetSystemViewModel()->GetEditMode() != ENiagaraSystemViewModelEditMode::EmitterAsset)
 	{
 		FNiagaraSchemaAction_NewComment CommentAction = FNiagaraSchemaAction_NewComment(GraphEditor);
-		CommentAction.PerformAction(ViewModel->GetGraph(), nullptr, GraphEditor->GetPasteLocation(), false);
+		CommentAction.PerformAction(ViewModel->GetGraph(), nullptr, GraphEditor->GetPasteLocation2f(), false);
 	}
 }
 
@@ -367,7 +393,7 @@ void SNiagaraOverviewGraph::NodesPasted(const TSet<UEdGraphNode*>& PastedNodes)
 
 void SNiagaraOverviewGraph::PositionPastedNodes(const TSet<UEdGraphNode*>& PastedNodes)
 {
-	FVector2D AvgNodePosition(0.0f, 0.0f);
+	FVector2f AvgNodePosition(0.0f, 0.0f);
 
 	for (UEdGraphNode* PastedNode : PastedNodes)
 	{
@@ -379,7 +405,7 @@ void SNiagaraOverviewGraph::PositionPastedNodes(const TSet<UEdGraphNode*>& Paste
 	AvgNodePosition.X *= InvNumNodes;
 	AvgNodePosition.Y *= InvNumNodes;
 
-	FVector2D PasteLocation = GraphEditor->GetPasteLocation();
+	FVector2f PasteLocation = GraphEditor->GetPasteLocation2f();
 	for (UEdGraphNode* PastedNode : PastedNodes)
 	{
 		
@@ -445,7 +471,7 @@ void SNiagaraOverviewGraph::OnNodesCreated(const FEdGraphEditAction& Action)
 {
 	if((Action.Action & GRAPHACTION_AddNode) != 0)
 	{
-		FVector2D PasteLocation = GraphEditor->GetPasteLocation();
+		FVector2f PasteLocation = GraphEditor->GetPasteLocation2f();
 		int32 NodeCounter = 0;
 
 		for(const UEdGraphNode* NewNode : Action.Nodes)

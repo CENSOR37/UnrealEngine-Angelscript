@@ -11,12 +11,8 @@
 
 // TraceInsights
 #include "Insights/ITimingViewExtender.h"
-#include "Insights/MemoryProfiler/ViewModels/MemoryGraphTrack.h"
+#include "Insights/MemoryProfiler/Tracks/MemoryGraphTrack.h"
 #include "Insights/MemoryProfiler/ViewModels/MemoryTag.h"
-
-class FTimingEventSearchParameters;
-class FTimingGraphSeries;
-class FTimingGraphTrack;
 
 namespace UE::Insights::TimingProfiler { class STimingView; }
 
@@ -100,19 +96,29 @@ public:
 	FMemorySharedState();
 	virtual ~FMemorySharedState();
 
-	TSharedPtr<TimingProfiler::STimingView> GetTimingView() const { return TimingView; }
-	void SetTimingView(TSharedPtr<TimingProfiler::STimingView> InTimingView) { TimingView = InTimingView; }
+	//////////////////////////////////////////////////
+	// Memory Tags
+
+	void ResetMemoryTags();
+	void UpdateMemoryTags();
 
 	const FMemoryTagList& GetTagList() { return TagList; }
 
-	const TArray<TSharedPtr<FMemoryTracker>>& GetTrackers()  const { return Trackers; }
+	const TArray<TSharedPtr<FMemoryTracker>>& GetTrackers() const { return Trackers; }
 	FString TrackersToString(uint64 Flags, const TCHAR* Conjunction) const;
 	const FMemoryTracker* GetTrackerById(FMemoryTrackerId InMemTrackerId) const;
+	FMemoryTrackerId GetDefaultTrackerId() const
+	{
+		return DefaultTracker.IsValid() ? DefaultTracker->GetId() : FMemoryTracker::InvalidTrackerId;
+	}
+	FMemoryTrackerId GetPlatformTrackerId() const
+	{
+		return PlatformTracker.IsValid() ? PlatformTracker->GetId() : FMemoryTracker::InvalidTrackerId;
+	}
 
-	TSharedPtr<FMemoryGraphTrack> GetMainGraphTrack() const { return MainGraphTrack; }
-
-	EMemoryTrackHeightMode GetTrackHeightMode() const { return TrackHeightMode; }
-	void SetTrackHeightMode(EMemoryTrackHeightMode InTrackHeightMode);
+	uint32 GetNumTagSets() const { return NumValidTagSets; }
+	void EnumerateTagSets(TFunctionRef<void(const FMemoryTagSet& InTagSet)> Callback) const;
+	const FMemoryTagSet* GetTagSetById(FMemoryTagSetId InMemTagSetId) const;
 
 	//////////////////////////////////////////////////
 	// ITimingViewExtender interface
@@ -123,8 +129,24 @@ public:
 	virtual void ExtendOtherTracksFilterMenu(Timing::ITimingViewSession& InSession, FMenuBuilder& InOutMenuBuilder) override;
 
 	//////////////////////////////////////////////////
+	// Timing View
 
-	void BindCommands();
+	void ResetTimingView();
+
+	TSharedPtr<TimingProfiler::STimingView> GetTimingView() const
+	{
+		return TimingViewWeak.Pin();
+	}
+	void SetTimingView(TWeakPtr<TimingProfiler::STimingView> InTimingView)
+	{
+		TimingViewWeak = InTimingView;
+		ResetTimingView();
+	}
+
+	TSharedPtr<FMemoryGraphTrack> GetMainGraphTrack() const { return MainGraphTrack; }
+
+	EMemoryTrackHeightMode GetTrackHeightMode() const { return TrackHeightMode; }
+	void SetTrackHeightMode(EMemoryTrackHeightMode InTrackHeightMode);
 
 	bool IsAllMemoryTracksToggleOn() const { return bShowHideAllMemoryTracks; }
 	void SetAllMemoryTracksToggle(bool bOnOff);
@@ -142,15 +164,15 @@ public:
 	void RemoveTrackFromMemTags(TSharedPtr<FMemoryGraphTrack>& GraphTrack);
 	int32 RemoveMemTagGraphTrack(FMemoryTrackerId InMemTrackerId, FMemoryTagId InMemTagId);
 	int32 RemoveAllMemTagGraphTracks();
+	void ResetAllMemTagGraphTracks();
 
 	TSharedPtr<FMemoryGraphSeries> ToggleMemTagGraphSeries(TSharedPtr<FMemoryGraphTrack> InGraphTrack, FMemoryTrackerId InMemTrackerId, FMemoryTagId InMemTagId);
 
-	void CreateTracksFromReport(const FString& Filename);
-	void CreateTracksFromReport(const FReportConfig& ReportConfig);
-	void CreateTracksFromReport(const FReportTypeConfig& ReportTypeConfig);
+	//////////////////////////////////////////////////
+	// Memory Investigation
 
 	const TArray<TSharedPtr<FMemoryRuleSpec>>& GetMemoryRules() const { return MemoryRules; }
-	
+
 	TSharedPtr<FMemoryRuleSpec> GetCurrentMemoryRule() const { return CurrentMemoryRule; }
 	void SetCurrentMemoryRule(TSharedPtr<FMemoryRuleSpec> InRule) { CurrentMemoryRule = InRule; OnMemoryRuleChanged(); }
 
@@ -161,21 +183,43 @@ public:
 	void AddQueryTarget(TSharedPtr<FQueryTargetWindowSpec> InPtr);
 	void RemoveQueryTarget(TSharedPtr<FQueryTargetWindowSpec> InPtr);
 
+	//////////////////////////////////////////////////
+	// Misc
+
+	void BindCommands();
+
+	void CreateTracksFromReport(const FString& Filename);
+	void CreateTracksFromReport(const FReportConfig& ReportConfig);
+	void CreateTracksFromReport(const FReportTypeConfig& ReportTypeConfig);
+
+	//////////////////////////////////////////////////
+
 private:
 	void SyncTrackers();
+	void UpdateTagSets();
 	int32 GetNextMemoryGraphTrackOrder();
 	TSharedPtr<FMemoryGraphTrack> CreateGraphTrack(const FReportTypeGraphConfig& ReportTypeGraphConfig, bool bIsPlatformTracker);
 	void InitMemoryRules();
 	void OnMemoryRuleChanged();
 
 private:
-	TSharedPtr<TimingProfiler::STimingView> TimingView;
+	//////////////////////////////////////////////////
+	// Memory Tags
 
 	FMemoryTagList TagList;
 
 	TArray<TSharedPtr<FMemoryTracker>> Trackers;
 	TSharedPtr<FMemoryTracker> DefaultTracker;
 	TSharedPtr<FMemoryTracker> PlatformTracker;
+
+	TArray<TSharedPtr<FMemoryTagSet>> TagSets;
+	uint32 NumSyncedTagSets = 0;
+	uint32 NumValidTagSets = 0;
+
+	//////////////////////////////////////////////////
+	// Timing View
+
+	TWeakPtr<TimingProfiler::STimingView> TimingViewWeak;
 
 	TSharedPtr<FMemoryGraphTrack> MainGraphTrack; // the Main Memory Graph track; also hosts the Total Allocated Memory series
 	TSharedPtr<FMemoryGraphTrack> LiveAllocsGraphTrack; // the graph track for the Live Allocation Count series
@@ -184,17 +228,23 @@ private:
 	TSharedPtr<FMemoryGraphTrack> PageSwapGraphTrack; // the graph track for the Page In Event Count and the Page Out Event Count series
 	TSet<TSharedPtr<FMemoryGraphTrack>> AllTracks;
 
-	EMemoryTrackHeightMode TrackHeightMode;
+	EMemoryTrackHeightMode TrackHeightMode = EMemoryTrackHeightMode::Medium;
 
-	bool bShowHideAllMemoryTracks;
+	bool bShowHideAllMemoryTracks = false;
 
 	TBitArray<> CreatedDefaultTracks;
+	uint32 LastTagCountForDefaultTracks = 0;
+
+	//////////////////////////////////////////////////
+	// Memory Investigation
 
 	TArray<TSharedPtr<FMemoryRuleSpec>> MemoryRules;
 	TSharedPtr<FMemoryRuleSpec> CurrentMemoryRule;
 
 	TSharedPtr<FQueryTargetWindowSpec> CurrentQueryTarget;
 	TArray<TSharedPtr<FQueryTargetWindowSpec>> QueryTargetSpecs;
+
+	//////////////////////////////////////////////////
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

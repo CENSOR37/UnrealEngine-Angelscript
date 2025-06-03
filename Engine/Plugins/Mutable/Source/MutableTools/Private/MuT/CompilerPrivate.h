@@ -5,19 +5,30 @@
 #include "MuT/Compiler.h"
 
 #include "MuT/AST.h"
-#include "MuT/ErrorLogPrivate.h"
-#include "MuT/NodeObjectPrivate.h"
+#include "MuT/ErrorLog.h"
 #include "MuR/Operations.h"
+#include "Templates/SharedPointer.h"
 
 
 namespace mu
 {
+
+	/** Generic data about a Mutable operation that is needed at compile time. */
+	struct FOpToolsDesc
+	{
+		/** True if the instruction is worth caching when generating models. */
+		bool bCached;
+
+		/** For image instructions, for every image format, true if it is supported as the base format of the operation. */
+		bool bSupportedBasePixelFormats[uint8(EImageFormat::Count)];
+	};
+
+	extern const FOpToolsDesc& GetOpToolsDesc(EOpType type);
+
 	/** Statistics about the proxy file usage. */
 	struct FProxyFileContext
 	{
 		FProxyFileContext();
-
-		/** Options */
 
 		/** Minimum data size in bytes to dump it to the disk. */
 		uint64 MinProxyFileSize = 64 * 1024;
@@ -54,9 +65,6 @@ namespace mu
         int32 ImageCompressionQuality = 0;
 		int32 ImageTiling = 0 ;
 
-		/** If this flag is enabled, the compiler can use concurrency to reduce compile time at the cost of higher CPU and memory usage. */
-		bool bUseConcurrency = false;
-
 		bool bIgnoreStates = false;
 		bool bLog = false;
 
@@ -88,31 +96,19 @@ namespace mu
 
         Private()
         {
-            ErrorLog = new mu::ErrorLog();
+            ErrorLog = MakeShared<FErrorLog>();
         }
 
-        Ptr<ErrorLog> ErrorLog;
+        TSharedPtr<FErrorLog> ErrorLog;
 
         /** */
-        Ptr<CompilerOptions> m_options;
+        Ptr<CompilerOptions> Options;
 
-		/** Store for additional data generated during compilation, but not necessary for the runtime. */
-		struct FAdditionalData
-		{
-			/** Source data descriptor for every image constant that has been generated. 
-			* It must have the same size than the Program::ConstantImages array.
-			*/
-			TArray<FSourceDataDescriptor> SourceImagePerConstant;
+		/** */
+		TFunction<void()> WaitCallback;
 
-			/** Source data descriptor for every mesh constant that has been generated.
-			* It must have the same size than the Program::ConstantMeshes array.
-			*/
-			TArray<FSourceDataDescriptor> SourceMeshPerConstant;
-		};
-
-		//!
-		void GenerateRoms(Model*, const CompilerOptions*, const FLinkerOptions::FAdditionalData&);
-
+		/** */
+		void GenerateRoms(FModel*, const FLinkerOptions::FAdditionalData&);
     };
 
 }

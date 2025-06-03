@@ -259,6 +259,24 @@ struct FLandscapePatternBrushWorldSpaceSettings
 	{}
 };
 
+USTRUCT()
+struct FLandscapeTargetLayerAssetFilePath
+{
+	GENERATED_USTRUCT_BODY()
+
+	UPROPERTY(Category = "Target Layers", EditAnywhere, NonTransactional, meta=(InlineEditConditionToggle))
+	bool bUseAssetDirectoryPath = false;
+
+	UPROPERTY(Category = "Target Layers", EditAnywhere, NonTransactional, meta = (EditCondition = bUseAssetDirectoryPath, LongPackageName))
+	FDirectoryPath DirectoryPath;
+
+	FLandscapeTargetLayerAssetFilePath()
+		: bUseAssetDirectoryPath(false)
+		, DirectoryPath()
+	{
+	}
+};
+
 UENUM()
 enum class ELandscapeImportExportMode
 {
@@ -616,9 +634,13 @@ public:
 	UPROPERTY(Category="New Landscape", EditAnywhere, NonTransactional, meta=(DisplayName="Layer Alphamap Type", ShowForTools="NewLandscape,ImportExport"))
 	ELandscapeImportAlphamapType ImportLandscape_AlphamapType;
 
-	// The landscape layers that will be created. Only layer names referenced in the material assigned above are shown here. Modify the material to add more layers.
-	UPROPERTY(Category="New Landscape", EditAnywhere, NonTransactional, EditFixedSize, meta=(DisplayName="Layers", ShowForTools="NewLandscape,ImportExport"))
+	// The landscape layers that will be created via Import tab. Only layer names referenced in the material assigned above are shown here. Modify the material to add more layers.
+	UPROPERTY(Category="New Landscape", EditAnywhere, NonTransactional, EditFixedSize, meta=(DisplayName="Layers", ShowForTools="ImportExport"))
 	TArray<FLandscapeImportLayer> ImportLandscape_Layers;
+
+	// The landscape layers that will be created via New tab. Only layer names referenced in the material assigned above are shown here. Modify the material to add more layers.
+	UPROPERTY(Category="New Landscape", EditAnywhere, NonTransactional, EditFixedSize, meta=(DisplayName="Layers", ShowForTools="NewLandscape"))
+	TArray<FLandscapeImportLayer> NewLandscape_Layers;
 
 	// Common Brush Settings:
 
@@ -641,6 +663,14 @@ public:
 	// Selects the Clay Brush painting mode
 	UPROPERTY(Category="Brush Settings", EditAnywhere, NonTransactional, meta=(ShowForTools="Sculpt", ShowForBrushes="BrushSet_Circle,BrushSet_Alpha,BrushSet_Pattern"))
 	bool bUseClayBrush;
+
+	// Apply brush continuously while held stationary, after a small delay
+	UPROPERTY(Category = "Brush Settings", EditAnywhere, NonTransactional, meta=(DisplayName = "Apply Without Moving", ShowForTargetTypes = "Heightmap", ShowForTools = "Sculpt,Erase,Smooth,Flatten,Erosion,HydraErosion,Noise,Mask,CopyPaste", ShowForBrushes = "BrushSet_Circle,BrushSet_Alpha,BrushSet_Gizmo,BrushSet_Pattern,BrushSet_Component"))
+	bool bApplyWithoutMovingSculpt;
+
+	// Apply brush continuously while held stationary, after a small delay
+	UPROPERTY(Category = "Brush Settings", EditAnywhere, NonTransactional, meta=(DisplayName = "Apply Without Moving", ShowForTargetTypes = "Weightmap", ShowForTools = "Paint,Smooth,Flatten,Noise,Mask", ShowForBrushes = "BrushSet_Circle,BrushSet_Alpha,BrushSet_Pattern,BrushSet_Component"))
+	bool bApplyWithoutMovingPaint;   // Internally, store a separate "Apply without Moving" value for paint mode
 
 	// Alpha/Pattern Brush:
 
@@ -702,6 +732,9 @@ public:
 	UPROPERTY(Category = "Target Layers", EditAnywhere, NonTransactional, meta=(ShowForTargetTypes="Weightmap,Visibility"))
 	ELandscapeLayerPaintingRestriction PaintingRestriction;
 
+	UPROPERTY(Category = "Target Layers", EditAnywhere, NonTransactional, meta = (ShowForTargetTypes = "Weightmap"))
+	FLandscapeTargetLayerAssetFilePath TargetLayerAssetFilePath;
+
 	// This allows to hide layer names that do not match the filter
 	UPROPERTY(Transient)
 	FString TargetLayersFilterString;
@@ -713,9 +746,6 @@ public:
 	// Show layers that are not currently being painted anywhere
 	UPROPERTY(Category = "Target Layers", EditAnywhere)
 	bool ShowUnusedLayers;	
-
-	UPROPERTY(Transient)
-	int32 CurrentLayerIndex;
 
 #if WITH_EDITOR
 	//~ Begin UObject Interface
@@ -744,7 +774,8 @@ public:
 	void ClearImportLandscapeData() { ImportLandscape_Data.Empty(); }
 	void ChooseBestComponentSizeForImport();
 	void ImportLandscapeData();
-	void RefreshImportLayersList(bool bRefreshFromTarget = false);
+	void RefreshImportLayersList(bool bRefreshFromTarget = false, bool bRegenerateThumbnails = false);
+	void AutoFillTargetLayers(const FString& DefaultTargetLayerAssetPath, const bool bCreateAssetForEmptyLayers);
 	ELandscapeImportResult CreateImportLayersInfo(TArray<FLandscapeImportLayerInfo>& OutImportLayerInfos);
 	ELandscapeImportResult CreateNewLayersInfo(TArray<FLandscapeImportLayerInfo>& OutNewLayerInfos);
 	void InitializeDefaultHeightData(TArray<uint16>& OutData);

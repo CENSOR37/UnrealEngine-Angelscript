@@ -37,6 +37,7 @@ public:
 public:
 	virtual void Initialize() override;
 	virtual void Shutdown() override;
+	virtual void SetCellularPreference(int32 Value) override;
 	virtual bool IsGenericImplementation() const override { return false; }
 	bool Tick(float DeltaTime);
 	
@@ -67,7 +68,6 @@ protected:
 	void HandleJavaWorkerReconciliation();
 
 	const FString GetFullFileNameForDownloadDescriptionList() const;
-	const FString GetBaseFileNameForDownloadDescriptionListWithAppendedInt(int IntToAppend) const;
 
 	//Handlers for our download progressing in the underlying java implementation so that we can bubble it up to UE code.
 	void Java_OnWorkerStart(FString WorkID, jobject UnderlyingWorker);
@@ -128,6 +128,7 @@ protected:
 	void OnNetworkConnectionChanged(ENetworkConnectionType ConnectionType);
 	FDelegateHandle OnNetworkConnectionChangedDelegateHandle;
 
+	int32 CellularPreference = 0;
 protected:
 	//Used to determine the state of AndroidBackgroundHTTP in our configrules
 	enum class EAndroidBackgroundDownloadConfigRulesSetting : uint8
@@ -158,6 +159,8 @@ protected:
 		FPolyglotTextData DefaultNotificationText_Complete;
 		FPolyglotTextData DefaultNotificationText_Cancel;
 		FPolyglotTextData DefaultNotificationText_NoInternet;
+		FPolyglotTextData DefaultNotificationText_AirplaneMode;
+		FPolyglotTextData DefaultNotificationText_DataSaverEnabled;
 		FPolyglotTextData DefaultNotificationText_WaitingForCellular;
 		FPolyglotTextData DefaultNotificationText_Approve;
 
@@ -229,6 +232,8 @@ public:
 	static const FString NOTIFICATION_CONTENT_TEXT_KEY;
 	static const FString NOTIFICATION_CONTENT_CANCEL_DOWNLOAD_TEXT_KEY;
 	static const FString NOTIFICATION_CONTENT_NO_INTERNET_TEXT_KEY;
+	static const FString NOTIFICATION_CONTENT_AIRPLANE_MODE_TEXT_KEY;
+	static const FString NOTIFICATION_CONTENT_DATA_SAVER_ENABLED_TEXT_KEY;
 	static const FString NOTIFICATION_CONTENT_COMPLETE_TEXT_KEY;
 	static const FString NOTIFICATION_CONTENT_WAITING_FOR_CELLULAR_TEXT_KEY;
 	static const FString NOTIFICATION_CONTENT_APPROVE_TEXT_KEY;

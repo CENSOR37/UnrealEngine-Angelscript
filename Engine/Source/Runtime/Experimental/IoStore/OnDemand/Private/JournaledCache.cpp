@@ -55,6 +55,15 @@ TRACE_DECLARE_INT_COUNTER(IasOpCount,   TEXT("Ias/CacheOpCount"));
 TRACE_DECLARE_INT_COUNTER(IasReadCursor,TEXT("Ias/CacheReadCursor"));
 
 ////////////////////////////////////////////////////////////////////////////////
+int32 CloneCachedIOBufferData = 0;
+static FAutoConsoleVariableRef CloneCachedIOBufferDataCVar(
+	TEXT("ias.CloneCachedIOBufferData"),
+	CloneCachedIOBufferData,
+	TEXT("Clone cached io buffer data, speculative fix for a read after free happening in FIoChunkEncoding::Decode. Disabled by default"),
+	ECVF_Default
+);
+
+////////////////////////////////////////////////////////////////////////////////
 static int32 LoadCache(class FDiskCache&);
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -124,6 +133,7 @@ public:
 	uint32			GetMax() const		{ return MaxSize; }
 	const FIoBuffer*Get(uint64 Key) const;
 	bool			Put(uint64 Key, FIoBuffer&& Data);
+	bool			Evict(uint64 Key, bool bAlways);
 	int32			Peel(int32 PeelThreshold, PeelItems& Out);
 	uint32			DebugVisit(void* Param, FDebugCacheEntry::Callback* Callback);
 
@@ -155,7 +165,7 @@ const FIoBuffer* FMemCache::Get(uint64 Key) const
 	{
 		if (Item.Key == Key)
 		{
-			return &(Item.Data);
+			return (Item.Data.GetSize() > 0) ? &(Item.Data) : nullptr;
 		}
 	}
 
@@ -193,18 +203,58 @@ bool FMemCache::Put(uint64 Key, FIoBuffer&& Data)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+bool FMemCache::Evict(uint64 Key, bool bAlways)
+{
+	bool bEviction = false;
+	for (uint32 i = 0, n = Items.Num(); i < n; ++i)
+	{
+		FItem& Item = Items[i];
+		if (Item.Key != Key)
+		{
+			continue;
+		}
+
+		UsedSize -= int32(Item.Data.GetSize());
+		bEviction = true;
+
+		Item = MoveTemp(Items[n - 1]);
+		Items.Pop();
+		break;
+	}
+
+	// Even if there was no item cached in memory we may want to flow a dataless
+	// item through such that a record is made of the eviction.
+	if (bAlways)
+	{
+		Items.Add({ Key });
+	}
+
+	return bEviction;
+}
+
+////////////////////////////////////////////////////////////////////////////////
 int32 FMemCache::Peel(int32 PeelThreshold, PeelItems& Out)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(IasCache::Peel);
 
-	Algo::Sort(Items, [] (const FItem& Lhs, const FItem& Rhs) {
-		return Lhs.Data.GetSize() < Rhs.Data.GetSize();
+	// Items are sorted so that those we want to peel first are at the end. At
+	// the time of writing, largest items peel first. The exception is evicted
+	// items which have no data. Said evictions peeling priority.
+	Algo::Sort(Items, [] (const FItem& Lhs, const FItem& Rhs)
+	{
+		uint32 OpL = uint32(Lhs.Data.GetSize());
+		uint32 OpR = uint32(Rhs.Data.GetSize());
+		if (!OpL || !OpR)
+		{
+			return OpL > OpR;
+		}
+		return OpL < OpR;
 	});
 
 	// Add large items
 	int32 NumItems = Items.Num();
 	int32 DropSize = 0;
-	for (int32 i=Items.Num() - 1; i >= 0 && DropSize < PeelThreshold; --i)
+	for (int32 i = NumItems - 1; i >= 0 && DropSize < PeelThreshold; --i)
 	{
 		FItem& Item = Items[i];
 
@@ -565,11 +615,13 @@ public:
 	FDiskPhrase				OpenPhrase(uint32 DataSize);
 	void					ClosePhrase(FDiskPhrase&& Phrase);
 	bool					Has(uint64 Key) const;
+	bool					Evict(uint64 Key);
 	EIoErrorCode			Materialize(uint64 Key, FIoBuffer& Out, uint32 Offset=0) const;
 	int32					Flush();
 	void					Drop();
 	uint64					RemainingUntilWrap();
 	uint32					DebugVisit(void* Param, FDebugCacheEntry::Callback* Callback);
+	void					Usage(uint64& OutMappedBytes, uint64& OutMaxSize);
 
 private:
 	struct FMapEntry
@@ -585,7 +637,7 @@ private:
 	void					OpenDataFile();
 	void					Wrap();
 	void					Spam();
-	uint64					Insert(uint64 DataBase, const FDataEntry& Entry);
+	int64					Insert(uint64 DataBase, const FDataEntry& Entry);
 	uint64					Insert(uint64 DataBase, const FDataEntry* Entries, uint32 EntryCount);
 	void					Prune(uint64 DataBase, uint32 Size);
 	mutable FRWLock			Lock;
@@ -706,6 +758,25 @@ bool FDiskCache::Has(uint64 Key) const
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+bool FDiskCache::Evict(uint64 Key)
+{
+	FWriteScopeLock _(Lock);
+
+	FSetElementId Id = DataMap.FindId(Key);
+	if (!Id.IsValidId())
+	{
+		return false;
+	}
+
+	const TPair<uint64, FMapEntry>& Element = DataMap.Get(Id);
+	MappedBytes -= Element.Value.Size;
+	FOnDemandIoBackendStats::Get()->OnCachePersistedBytes(MappedBytes);
+
+	DataMap.Remove(Id);
+	return true;
+}
+
+////////////////////////////////////////////////////////////////////////////////
 EIoErrorCode FDiskCache::Materialize(uint64 Key, FIoBuffer& Out, uint32 Offset) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(IasCache::Materialize_Disk);
@@ -750,11 +821,23 @@ EIoErrorCode FDiskCache::Materialize(uint64 Key, FIoBuffer& Out, uint32 Offset) 
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-uint64 FDiskCache::Insert(uint64 DataBase, const FDataEntry& Entry)
+int64 FDiskCache::Insert(uint64 DataBase, const FDataEntry& Entry)
 {
 	if (Entry.Key == 0)
 	{
 		return 0;
+	}
+
+	if (Entry.Size == 0)
+	{
+		int64 Ret = 0;
+		if (const FMapEntry* Existing = DataMap.Find(Entry.Key); Existing != nullptr)
+		{
+			Ret = -int64(Existing->Size);
+		}
+
+		DataMap.Remove(Entry.Key);
+		return Ret;
 	}
 
 	FMapEntry Value;
@@ -774,7 +857,7 @@ uint64 FDiskCache::Insert(uint64 DataBase, const FDataEntry* Entries, uint32 Ent
 		PartialBias = Entries[0].Offset;
 	}
 
-	uint64 TotalSize = 0;
+	int64 TotalSize = 0;
 	for (uint32 i = 0; i < EntryCount; ++i)
 	{
 		check(int64(DataBase - PartialBias) >= 0);
@@ -904,7 +987,14 @@ uint32 FDiskCache::DebugVisit(void* Param, FDebugCacheEntry::Callback* Callback)
 	return DataMap.Num();
 }
 
+////////////////////////////////////////////////////////////////////////////////
+void FDiskCache::Usage(uint64& OutMappedBytes, uint64& OutMaxSize)
+{
+	FReadScopeLock _(Lock);
 
+	OutMappedBytes	= MappedBytes;
+	OutMaxSize		= MaxDataSize;
+}
 
 // {{{1 loader .................................................................
 
@@ -968,8 +1058,15 @@ static int32 LoadCache(FDiskCache& DiskCache)
 			return nullptr;
 		}
 
+		Cursor += sizeof(FPhraseDesc);
+
 		const auto* FirstEntry = Header->Entries;
-		const uint32 BytesToConsume = sizeof(FDataEntry) * (FirstEntry->EntryCount + 1); //Entries + PhraseDesc
+		if (IsOob(Cursor + sizeof(FDataEntry)))
+		{
+			return nullptr;
+		}
+
+		const uint32 BytesToConsume = sizeof(FDataEntry) * (FirstEntry->EntryCount);
 		if (IsOob(Cursor + BytesToConsume))
 		{
 			return nullptr;
@@ -1198,10 +1295,12 @@ public:
 	bool			Has(uint64 Key) const;
 	FGetToken		Get(uint64 Key, FIoBuffer& OutData) const;
 	bool			Put(uint64 Key, FIoBuffer& Data);
+	bool			Evict(uint64 Key);
 	EIoErrorCode	Materialize(FGetToken Token, FIoBuffer& OutData, uint32 Offset=0) const;
 	uint32			Flush();
 	uint32			WriteMemToDisk(int32 Allowance);
 	uint32			DebugVisit(void* Param, FDebugCacheEntry::Callback* Callback);
+	void			GetDiskUsage(uint64& OutDiskUsage, uint64& OutMaxDiskSize);
 
 private:
 	struct FPartial
@@ -1288,14 +1387,31 @@ FCache::FGetToken FCache::Get(uint64 Key, FIoBuffer& OutData) const
 
 	// Nothing's on disk, so lets try the memory cache
 	FReadScopeLock _(MemLock);
-	if (const FIoBuffer* Data = MemCache.Get(Key); Data != nullptr)
-	{
-		OutData = *Data;
-	}
 
-	if (Partial.Key == Key)
+
+	if (CloneCachedIOBufferData > 0)
 	{
-		OutData = Partial.Data;
+		// Speculative fix for a read after free happening in FIoChunkEncoding::Decode
+		if (Partial.Key == Key)
+		{
+			OutData = FIoBuffer(FIoBuffer::Clone, Partial.Data.Data(), Partial.Data.GetSize());
+		}
+		else if (const FIoBuffer* Data = MemCache.Get(Key); Data != nullptr)
+		{
+			OutData = FIoBuffer(FIoBuffer::Clone, Data->Data(), Data->GetSize());
+		}
+	}
+	else
+	{
+		if (const FIoBuffer* Data = MemCache.Get(Key); Data != nullptr)
+		{
+			OutData = *Data;
+		}
+
+		if (Partial.Key == Key)
+		{
+			OutData = Partial.Data;
+		}
 	}
 
 	return 0;
@@ -1313,6 +1429,24 @@ bool FCache::Put(uint64 Key, FIoBuffer& Data)
 		Demand.store(NewDemand, std::memory_order_relaxed);
 	}
 	return Ok;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+bool FCache::Evict(uint64 Key)
+{
+	bool Ok = DiskCache.Evict(Key);
+	{
+		FWriteScopeLock _(MemLock);
+		Ok |= MemCache.Evict(Key, Ok);
+	}
+
+	if (Partial.Key == Key)
+	{
+		Partial = FPartial();
+		Ok = true;
+	}
+
+	return (Ok != 0);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1450,6 +1584,11 @@ uint32 FCache::DebugVisit(void* Param, FDebugCacheEntry::Callback* Callback)
 	return Count;
 }
 
+////////////////////////////////////////////////////////////////////////////////
+void FCache::GetDiskUsage(uint64& OutDiskUsage, uint64& OutMaxDiskSize)
+{
+	DiskCache.Usage(OutDiskUsage, OutMaxDiskSize);
+}
 
 
 // {{{1 governor ...............................................................
@@ -1495,7 +1634,7 @@ FGovernor::FGovernor()
 ////////////////////////////////////////////////////////////////////////////////
 void FGovernor::Set(uint32 Allowance, uint32 Ops, uint32 Seconds)
 {
-	int64 CycleFreq	= int64(1.0 / FPlatformTime::GetSecondsPerCycle());
+	int64 CycleFreq	= int64(1.0 / FPlatformTime::GetSecondsPerCycle64());
 	return Set(Allowance, Ops, Seconds, CycleFreq);
 }
 
@@ -1511,7 +1650,17 @@ void FGovernor::Set(uint32 Allowance, uint32 Ops, uint32 Seconds, int64 CycleFre
 		return;
 	}
 
-	int32 BlockCount = Allowance / CommitBufferSize;
+	// A small commit buffer will make us op bound
+	if (uint32 CommitWidth = CommitBufferSize * Ops; CommitWidth < Allowance)
+	{
+		OpAllowance = CommitBufferSize;
+		OpInterval = (Seconds * CycleFreq * 3) / Ops;
+		MaxOpCount = 1;
+		return;
+	}
+
+	// Allowance bound.
+	int32 BlockCount = FMath::Max<int32>(1, Allowance / CommitBufferSize);
 	int32 CommitOpCost = BlockCount * 3;
 	MaxOpCount = (Ops - CommitOpCost) / BlockCount;
 
@@ -1634,10 +1783,10 @@ public:
 	void					SetGovernorDemand(uint32 Threshold, uint32 Boost, uint32 SuperBoost);
 	uint32					ClaimReadId();
 	void					BeginRead(const FCache* Cache, const FReadRequest& Request);
-	void					CancelRead(const void* GivenDest);
+	void					CancelRead(const FIoBuffer* GivenDest);
 
 private:
-	struct FWork
+	union FWork
 	{
 		enum {
 			Work_Register,
@@ -1648,36 +1797,38 @@ private:
 			Work_Cancel,
 		};
 
-		void	SetPtr(const void* In)	{ Ptr = UPTRINT(In) >> 3; check((UPTRINT(In) & 0x7) == 0); }
-		void*	GetPtr() const			{ return (FCache*)(Ptr << 3); }
-
-		union {
-			struct {			// reg / unreg / read / cancel
-				UPTRINT			What : 3;
-				UPTRINT			Ptr : 45;
-				UPTRINT			ReadId : 16;
-			};
-			struct {			// rate
-				uint16			_What0 : 3;
-				uint16			Ops : 13;
-				uint16			Seconds;
-				uint32			Allowance;
-			};
-			struct {			// demand
-				uint16			_What1 : 3;
-				uint16			_Unused1 : 13;
-				uint16			Threshold;
-				uint16			Boost;
-				uint16			SuperBoost;
-			};
-			FReadSink*			Sink;
+		template <typename Type>
+		struct TField
+		{
+			void	operator = (auto In)	{ ::memcpy(Value, &In, sizeof(Value)); }
+					operator Type () const	{ Type Ret; ::memcpy(&Ret, Value, sizeof(Ret)); return Ret; }
+			uint16	Value[sizeof(Type) / sizeof(uint16)];
 		};
-		union {
-			uint64				Key;	// read
-			FIoBuffer*			Dest;	// read.param
+
+		struct {				// reg / unreg / read / cancel
+			uint16				What;
+			TField<FCache*>		Cache;
+			TField<uint64>		Key;
+		};
+		struct {				// read.param
+			uint16				ReadId;
+			TField<FReadSink*>	Sink;
+			TField<FIoBuffer*>	Dest;
+		};
+		struct {				// rate
+			uint16				_What0;
+			uint16				Ops;
+			uint16				Seconds;
+			TField<uint32>		Allowance;
+		};
+		struct {				// demand
+			uint16				_What1;
+			uint16				Threshold;
+			uint16				Boost;
+			uint16				SuperBoost;
 		};
 	};
-	static_assert(sizeof(FWork) == sizeof(UPTRINT) * 2);
+	static_assert(sizeof(FWork) == sizeof(uint16) * 9);
 
 	void						StartThread();
 	int32						Update();
@@ -1737,7 +1888,7 @@ void FServiceThread::RegisterCache(TUniquePtr<FCache> Cache)
 
 	FWork Work;
 	Work.What = FWork::Work_Register;
-	Work.SetPtr(RawPtr);
+	Work.Cache = RawPtr;
 	SubmitWork(&Work, 1);
 
 	if (PrevRunCount == 0)
@@ -1751,7 +1902,7 @@ void FServiceThread::UnregisterCache(FCache* Cache)
 {
 	FWork Work;
 	Work.What = FWork::Work_Unregister;
-	Work.SetPtr(Cache);
+	Work.Cache = Cache;
 	SubmitWork(&Work, 1);
 
 	int32 PrevRunCount = RunCount.fetch_sub(1, std::memory_order_relaxed);
@@ -1794,9 +1945,7 @@ void FServiceThread::SetGovernorDemand(uint32 Threshold, uint32 Boost, uint32 Su
 uint32 FServiceThread::ClaimReadId()
 {
 	++ReadIdCounter;
-	FWork BitfieldNarrowing;
-	BitfieldNarrowing.ReadId = ReadIdCounter;
-	return BitfieldNarrowing.ReadId;
+	return uint16(ReadIdCounter);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1804,11 +1953,11 @@ void FServiceThread::BeginRead(const FCache* Cache, const FReadRequest& Request)
 {
 	FWork Works[2] = {};
 
-	Works[0].SetPtr(Cache);
+	Works[0].Cache = Cache;
 	Works[0].What = FWork::Work_Read;
 	Works[0].Key = Request.Key;
-	Works[0].ReadId = Request.ReadId;
 
+	Works[1].ReadId = uint16(Request.ReadId);
 	Works[1].Sink = Request.Sink;
 	Works[1].Dest = Request.Dest;
 
@@ -1816,11 +1965,11 @@ void FServiceThread::BeginRead(const FCache* Cache, const FReadRequest& Request)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void FServiceThread::CancelRead(const void* GivenData)
+void FServiceThread::CancelRead(const FIoBuffer* GivenData)
 {
 	FWork Work;
 	Work.What = FWork::Work_Cancel;
-	Work.SetPtr(GivenData);
+	Work.Dest = GivenData;
 	SubmitWork(&Work, 1);
 }
 
@@ -1838,7 +1987,7 @@ uint32 FServiceThread::Run()
 {
 	LLM_SCOPE_BYTAG(Ias);
 
-	int64 CycleFreq	= int64(1.0 / FPlatformTime::GetSecondsPerCycle());
+	int64 CycleFreq	= int64(1.0 / FPlatformTime::GetSecondsPerCycle64());
 
 	while (RunCount.load(std::memory_order_relaxed))
 	{
@@ -1916,12 +2065,13 @@ int32 FServiceThread::Update()
 		EIoErrorCode Status = EIoErrorCode::Cancelled;
 		if (Param.Dest != nullptr)
 		{
-			auto* Cache = (FCache*)(Work.GetPtr());
+			FCache* Cache = Work.Cache;
 			Status = Cache->Materialize(Work.Key, *Param.Dest);
 		}
 
-		FReadSink::FReadResult Result = { uint16(Work.ReadId), uint16(Status) };
-		Param.Sink->OnRead(&Result, 1);
+		auto Sink = (FReadSink*)(Param.Sink);
+		FReadSink::FReadResult Result = { uint16(Param.ReadId), uint16(Status) };
+		Sink->OnRead(&Result, 1);
 
 		Cycle = FPlatformTime::Cycles64();
 		if (Cycle >= StopReadsCycle)
@@ -1953,23 +2103,26 @@ void FServiceThread::ReceiveWork()
 	PendingPrev = PendingLoad;
 
 	// Unregisters first
-	for (const FWork& Work : InboundWork)
+	for (uint32 i = 0, n = InboundWork.Num(); i < n; ++i)
 	{
+		const FWork& Work = InboundWork[i];
+
 		if (Work.What != FWork::Work_Unregister)
 		{
+			i += (Work.What == FWork::Work_Read); // Consume parameter work item too.
 			continue;
 		}
 
-		auto* CachePtr = (FCache*)(Work.GetPtr());
+		FCache* CachePtr = Work.Cache;
 		bool bFound = false;
-		for (int32 i = 0, n = Caches.Num(); i < n; ++i)
+		for (int32 j = 0, m = Caches.Num(); j < m; ++j)
 		{
-			if (Caches[i].Get() != CachePtr)
+			if (Caches[j].Get() != CachePtr)
 			{
 				continue;
 			}
 
-			Caches.RemoveAtSwap(i);
+			Caches.RemoveAtSwap(j);
 			bFound = true;
 			break;
 		}
@@ -1980,7 +2133,7 @@ void FServiceThread::ReceiveWork()
 		{
 			for(const FWork& RegWork : InboundWork)
 			{
-				if (RegWork.What == FWork::Work_Register && RegWork.GetPtr() == CachePtr)
+				if (RegWork.What == FWork::Work_Register && RegWork.Cache == CachePtr)
 				{
 					SubmitWork(&Work, 1);
 				}
@@ -2000,7 +2153,7 @@ void FServiceThread::ReceiveWork()
 
 		if (Work.What == FWork::Work_Register)
 		{
-			auto* Cache = (FCache*)(Work.GetPtr());
+			FCache* Cache = Work.Cache;
 			Cache->Load();
 			Caches.Add(TUniquePtr<FCache>(Cache));
 			continue;
@@ -2024,19 +2177,22 @@ void FServiceThread::ReceiveWork()
 	}
 
 	// ...and finally the cancels
-	for (const FWork& Work : InboundWork)
+	for (uint32 i = 0, n = InboundWork.Num(); i < n; ++i)
 	{
+		const FWork& Work = InboundWork[i];
+
 		if (Work.What != FWork::Work_Cancel)
 		{
+			i += (Work.What == FWork::Work_Read); // Consume parameter work item too.
 			continue;
 		}
 
-		const void* ToCancel = Work.GetPtr();
-		for (uint32 i = 1, n = ActiveReads.Num(); i < n; i += 2)
+		const void* ToCancel = Work.Dest;
+		for (uint32 j = 1, m = ActiveReads.Num(); j < m; j += 2)
 		{
-			if (ActiveReads[i].Dest == ToCancel)
+			if (ActiveReads[j].Dest == ToCancel)
 			{
-				ActiveReads[i].Dest = nullptr;
+				ActiveReads[j].Dest = nullptr;
 				break;
 			}
 		}
@@ -2106,6 +2262,8 @@ public:
 	virtual void				Materialize(const FIoHash& Key, FIoBuffer& Dest, EIoErrorCode& Status, UE::Tasks::FTaskEvent DoneEvent) override;
 	virtual void				Cancel(FIoBuffer& GivenDest) override;
 	virtual FIoStatus			Put(const FIoHash& Key, FIoBuffer& Data) override;
+	virtual void				GetCacheUsage(uint64& OutDiskSize, uint64& OutMaxDiskSize) const override;
+	virtual FIoStatus			Evict(const FIoHash& Key) override;
 
 private:
 	struct FMaterialOp
@@ -2225,9 +2383,10 @@ void FJournaledCache::Materialize(
 
 	FServiceThread& ServiceThread = FServiceThread::Get();
 
-	uint32 ReadId = ServiceThread.ClaimReadId();
+	uint32 ReadId;
 	{
 		FScopeLock _(&Lock);
+		ReadId = ServiceThread.ClaimReadId();
 		PendingMaterializes.Add(ReadId, { MoveTemp(DoneEvent), &Status });
 	}
 
@@ -2270,6 +2429,20 @@ FIoStatus FJournaledCache::Put(const FIoHash& Key, FIoBuffer& Data)
 {
 	uint64 InnerKey = ReduceKey(Key);
 	bool Ok = Cache->Put(InnerKey, Data);
+	return Ok ? FIoStatus::Ok : FIoStatus(EIoErrorCode::Unknown);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+void FJournaledCache::GetCacheUsage(uint64& OutDiskSize, uint64& OutMaxDiskSize) const
+{
+	Cache->GetDiskUsage(OutDiskSize, OutMaxDiskSize);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+FIoStatus FJournaledCache::Evict(const FIoHash& Key)
+{
+	uint64 InnerKey = ReduceKey(Key);
+	bool Ok = Cache->Evict(InnerKey);
 	return Ok ? FIoStatus::Ok : FIoStatus(EIoErrorCode::Unknown);
 }
 
@@ -2668,6 +2841,58 @@ static void CacheTests(FSupport& Support)
 		NewCache(true);
 	}
 
+	// eviction
+	{
+		FIoBuffer Data;
+		Data = Support.DummyData(5); Cache->Put(5, Data);
+		Data = Support.DummyData(6); Cache->Put(6, Data);
+		Data = Support.DummyData(7); Cache->Put(7, Data);
+		Data = Support.DummyData(8); Cache->Put(8, Data);
+
+		// mem-cache evict
+		{
+			Data = FIoBuffer();
+			Cache->Get(6, Data); check(Data.GetData() != nullptr);
+			Cache->Evict(6);
+			Data = FIoBuffer();
+			check(!Cache->Has(6));
+		}
+
+		// disk-cache evict
+		{
+			Cache->WriteMemToDisk(uint32(1_Ki));
+			Cache->Flush();
+
+			Data = FIoBuffer();
+			check(Cache->Get(7, Data) != 0);
+			Cache->Evict(7);
+			Data = FIoBuffer();
+			check(!Cache->Has(7));
+
+			Cache->WriteMemToDisk(uint32(1_Ki));
+			Cache->Flush();
+
+			NewCache();
+			Cache->Load();
+			check( Cache->Has(5));
+			check(!Cache->Has(6));
+			check(!Cache->Has(7));
+			check( Cache->Has(8));
+		}
+
+		// partial evict
+		{
+			Data = Support.DummyData(2_Ki); Cache->Put(9, Data);
+			Cache->WriteMemToDisk(uint32(1_Ki));
+			Cache->Flush();
+			check(Cache->Has(9));
+			Cache->Evict(9);
+			check(!Cache->Has(9));
+		}
+
+		NewCache(true);
+	}
+
 	// journal wrap
 	{
 		FCache::FConfig Config;
@@ -2993,6 +3218,71 @@ static void MiscTests(FSupport& Support)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+static void Truncation(FSupport& Support)
+{
+	// To really stress-test truncated .jrn file, use -stompmalloc
+
+	using namespace JournaledCache;
+
+	const ANSICHAR* CacheName = "truncate";
+	FString CachePath = Support.TestDir / CacheName;
+
+	for (uint32 i = 0; i < 512; ++i)
+	{
+		Support.CleanFs();
+
+		auto NewCache = [&CachePath] {
+			FCache::FConfig Config;
+			Config.Path = CachePath;
+			Config.MemoryQuota = uint32(2_Mi);
+			Config.DiskQuota = 512_Mi;
+			Config.JournalQuota = uint32(128_Ki);
+			Config.DropCache = false;
+			return new FCache(MoveTemp(Config));
+		};
+
+		// Fill
+		FCache* Cache = NewCache();
+		enum { PhraseNum = 31, EntryNum = 13 };
+		for (uint32 p = 0; p < PhraseNum; ++p)
+		{
+			for (uint32 e = 0; e < EntryNum; ++e)
+			{
+				uint32 Size = (e & 1) ? 37 : 11;
+				FIoBuffer Data = Support.DummyData(Size);
+				Cache->Put(KeyGen(Data), Data);
+				Cache->WriteMemToDisk(1 << 30);
+			}
+			Cache->Flush();
+		}
+		delete Cache;
+
+		// Ordinary load
+		Cache = NewCache();
+		Cache->Load();
+		delete Cache;
+
+		// Truncate .jrn file
+		FString JrnPath = Support.TestDir;
+		JrnPath /= FString(CacheName);
+		JrnPath += GetCacheJrnSuffix();
+
+		IPlatformFile& Ipf = IPlatformFile::GetPlatformPhysical();
+		IFileHandle* JrnFile = Ipf.OpenWrite(*JrnPath, true, true);
+		uint64 JrnSize = JrnFile->Size();
+		check(JrnSize > i);
+		JrnSize -= i;
+		JrnFile->Truncate(JrnSize);
+		delete JrnFile;
+
+		// Survive the truncation
+		Cache = NewCache();
+		Cache->Load();
+		delete Cache;
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////
 IOSTOREONDEMAND_API void Tests(const TCHAR* CacheDir=nullptr)
 {
 	FSupport Support(CacheDir);
@@ -3000,6 +3290,7 @@ IOSTOREONDEMAND_API void Tests(const TCHAR* CacheDir=nullptr)
 	MemCacheTests(Support);
 	CacheTests(Support);
 	BigCache(Support);
+	Truncation(Support);
 }
 
 } // namespace IasJournaledFileCacheTest

@@ -273,6 +273,7 @@ void FLevelEditorModule::StartupModule()
 	NotificationBarExtensibilityManager = MakeShared<FExtensibilityManager>();
 
 	// Note this must come before any tab spawning because that can create the SLevelEditor and attempt to map commands
+	FGenericCommands::Register();
 	FGlobalEditorCommonCommands::Register();
 	FEditorViewportCommands::Register();
 	FLevelViewportCommands::Register();
@@ -308,6 +309,7 @@ void FLevelEditorModule::StartupModule()
 	MessageLogModule.RegisterLogListing("BuildAndSubmitErrors", LOCTEXT("BuildAndSubmitErrors", "Build and Submit Errors"));
 
 	OutlinerSettings = MakeShared<FLevelEditorOutlinerSettings>();
+	OutlinerSettings->Initialize();
 	OutlinerSettings->SetupBuiltInCategories();
 }
 
@@ -592,9 +594,9 @@ void FLevelEditorModule::GoImmersiveWithActiveLevelViewport( const bool bForceGa
 				const bool bWantImmersive = true;
 				const bool bAllowAnimation = false;
 				ActiveLevelViewport->MakeImmersive( bWantImmersive, bAllowAnimation );
-				FVector2D WindowSize = Window->GetSizeInScreen();
+				FVector2f WindowSize = Window->GetSizeInScreen();
 				// Set the initial size of the viewport to be the size of the window. This must be done because Slate has not ticked yet so the viewport will have no initial size
-				ActiveLevelViewport->GetActiveViewport()->SetInitialSize( FIntPoint( FMath::TruncToInt( WindowSize.X ), FMath::TruncToInt( WindowSize.Y ) ) );
+				ActiveLevelViewport->GetActiveViewport()->SetInitialSize( FIntPoint( FMath::TruncToInt32( WindowSize.X ), FMath::TruncToInt32( WindowSize.Y ) ) );
 			}
 		}
 	}
@@ -767,6 +769,12 @@ void FLevelEditorModule::BindGlobalLevelEditorCommands()
 		Commands.CopyActorFilePathtoClipboard,
 		FExecuteAction::CreateStatic(&FLevelEditorActionCallbacks::CopyActorFilePathtoClipboard_Clicked)
 		);
+
+	ActionList.MapAction(
+		Commands.OpenActorInReferenceViewer,
+		FExecuteAction::CreateStatic(&FLevelEditorActionCallbacks::ViewActorReferences_Clicked),
+		FCanExecuteAction::CreateStatic(&FLevelEditorActionCallbacks::ViewActorReferences_CanExecute)
+	);
 
 	ActionList.MapAction(
 		Commands.SaveActor,
@@ -986,19 +994,19 @@ void FLevelEditorModule::BindGlobalLevelEditorCommands()
 	ActionList.MapAction(
 		Commands.MirrorActorX,
 		FExecuteAction::CreateStatic( &FLevelEditorActionCallbacks::ExecuteExecCommand, FString( TEXT("ELEMENT MIRROR X=-1") ) ),
-		FCanExecuteAction::CreateStatic(&FLevelEditorActionCallbacks::ElementSelected_CanExecuteMove)
+		FCanExecuteAction::CreateStatic(&FLevelEditorActionCallbacks::ElementSelected_CanExecuteScale)
 		);
 
 	ActionList.MapAction(
 		Commands.MirrorActorY,
 		FExecuteAction::CreateStatic( &FLevelEditorActionCallbacks::ExecuteExecCommand, FString( TEXT("ELEMENT MIRROR Y=-1") ) ),
-		FCanExecuteAction::CreateStatic(&FLevelEditorActionCallbacks::ElementSelected_CanExecuteMove)
+		FCanExecuteAction::CreateStatic(&FLevelEditorActionCallbacks::ElementSelected_CanExecuteScale)
 		);
 
 	ActionList.MapAction(
 		Commands.MirrorActorZ,
 		FExecuteAction::CreateStatic( &FLevelEditorActionCallbacks::ExecuteExecCommand, FString( TEXT("ELEMENT MIRROR Z=-1") ) ),
-		FCanExecuteAction::CreateStatic(&FLevelEditorActionCallbacks::ElementSelected_CanExecuteMove)
+		FCanExecuteAction::CreateStatic(&FLevelEditorActionCallbacks::ElementSelected_CanExecuteScale)
 		);
 
 	ActionList.MapAction(
@@ -1784,11 +1792,12 @@ void FLevelEditorModule::BindGlobalLevelEditorCommands()
 		FCanExecuteAction(),
 		FIsActionChecked::CreateStatic(FLevelEditorActionCallbacks::ScaleGridSnap_IsChecked)
 		);
+	
 	ActionList.MapAction(
 		Commands.ToggleHideViewportUI,
-		FExecuteAction::CreateStatic( &FLevelEditorActionCallbacks::OnToggleHideViewportUI ),
+		FExecuteAction::CreateStatic( &FLevelEditorActionCallbacks::OnToggleShowViewportUI ),
 		FCanExecuteAction(),
-		FIsActionChecked::CreateStatic( &FLevelEditorActionCallbacks::IsViewportUIHidden ) 
+		FIsActionChecked::CreateStatic( &FLevelEditorActionCallbacks::IsViewportUIVisible ) 
 		);
 
 	ActionList.MapAction( 
@@ -1819,6 +1828,61 @@ void FLevelEditorModule::BindGlobalLevelEditorCommands()
 		FIsActionChecked::CreateStatic(&FLevelEditorActionCallbacks::IsFeatureLevelPreviewActive),
 		FIsActionButtonVisible::CreateStatic(FLevelEditorActionCallbacks::IsPreviewModeButtonVisible));
 
+	ActionList.MapAction(
+		Commands.OrbitCameraAroundSelection,
+		FExecuteAction::CreateStatic(&FLevelEditorActionCallbacks::ToggleOrbitCameraAroundSelection),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateStatic(&FLevelEditorActionCallbacks::IsOrbitCameraAroundSelectionChecked));
+
+	ActionList.MapAction(
+		Commands.LinkOrthographicViewports,
+		FExecuteAction::CreateStatic(&FLevelEditorActionCallbacks::ToggleLinkOrthographicViewports),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateStatic(&FLevelEditorActionCallbacks::IsLinkOrthographicViewportsChecked));
+
+	ActionList.MapAction(
+		Commands.OrthoZoomToCursor,
+		FExecuteAction::CreateStatic(&FLevelEditorActionCallbacks::ToggleOrthoZoomToCursor),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateStatic(&FLevelEditorActionCallbacks::IsOrthoZoomToCursorChecked));
+
+	ActionList.MapAction(
+		Commands.InvertMiddleMousePan,
+		FExecuteAction::CreateStatic(&FLevelEditorActionCallbacks::ToggleInvertMiddleMousePan),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateStatic(&FLevelEditorActionCallbacks::IsInvertMiddleMousePanChecked));
+	ActionList.MapAction(
+		Commands.InvertOrbitYAxis,
+		FExecuteAction::CreateStatic(&FLevelEditorActionCallbacks::ToggleInvertOrbitYAxis),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateStatic(&FLevelEditorActionCallbacks::IsInvertOrbitYAxisChecked));
+	ActionList.MapAction(
+		Commands.InvertRightMouseDollyYAxis,
+		FExecuteAction::CreateStatic(&FLevelEditorActionCallbacks::ToggleInvertRightMouseDollyYAxis),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateStatic(&FLevelEditorActionCallbacks::IsInvertRightMouseDollyYAxisChecked));
+
+	ActionList.MapAction(
+		Commands.AllowArcballRotation,
+		FExecuteAction::CreateStatic(&FLevelEditorActionCallbacks::ToggleAllowArcballRotation),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateStatic(&FLevelEditorActionCallbacks::IsAllowArcballRotationChecked)
+	);
+
+	ActionList.MapAction(
+		Commands.AllowScreenspaceRotation,
+		FExecuteAction::CreateStatic(&FLevelEditorActionCallbacks::ToggleAllowScreenspaceRotation),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateStatic(&FLevelEditorActionCallbacks::IsAllowScreenspaceRotationChecked)
+	);
+
+	ActionList.MapAction(
+		Commands.EnableViewportHoverFeedback,
+		FExecuteAction::CreateStatic(&FLevelEditorActionCallbacks::ToggleEnableViewportHoverFeedback),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateStatic(&FLevelEditorActionCallbacks::IsEnableViewportHoverFeedbackChecked)
+	);
+
 	const TArray<FPreviewPlatformMenuItem>& MenuItems = FDataDrivenPlatformInfoRegistry::GetAllPreviewPlatformMenuItems();
 	// We need one extra slot for the Disable Preview option
 	check(MenuItems.Num() == Commands.PreviewPlatformOverrides.Num());
@@ -1836,7 +1900,7 @@ void FLevelEditorModule::BindGlobalLevelEditorCommands()
 			{
 				if (bIsDefaultShaderPlatform)
 				{
-					return FPreviewPlatformInfo(GMaxRHIFeatureLevel, GMaxRHIShaderPlatform, NAME_None, NAME_None, NAME_None, true, NAME_None);
+					return FPreviewPlatformInfo(GMaxRHIFeatureLevel, GMaxRHIShaderPlatform, NAME_None, NAME_None, NAME_None, false, NAME_None);
 				}
 
 				const ERHIFeatureLevel::Type FeatureLevel = GetMaxSupportedFeatureLevel(ShaderPlatform);

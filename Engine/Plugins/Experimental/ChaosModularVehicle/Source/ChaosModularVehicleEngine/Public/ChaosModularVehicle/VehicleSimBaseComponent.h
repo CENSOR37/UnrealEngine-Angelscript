@@ -10,6 +10,8 @@
 
 #include "VehicleSimBaseComponent.generated.h"
 
+#define UE_API CHAOSMODULARVEHICLEENGINE_API
+
 namespace Chaos
 {
 	class ISimulationModuleBase;
@@ -54,6 +56,7 @@ public:
 	virtual Chaos::ISimulationModuleBase* CreateNewCoreModule() const { return nullptr; }
 	virtual FName GetBoneName() const { return NAME_None; }
 	virtual const FVector& GetAnimationOffset() const { return FVector::ZeroVector; }
+	virtual void SetAnimationEnabled(bool AnimationEnabledIn) { }
 	virtual bool GetAnimationEnabled() const { return false; }
 	virtual TArray<FModuleInputSetup> GetInputConfig() const { return TArray<FModuleInputSetup>(); }
 	virtual int32 GetAnimationSetupIndex() const { return INDEX_NONE; }
@@ -62,8 +65,8 @@ public:
 };
 
 /** This if for sim components that need scene component properties along with rendering and collision. */
-UCLASS(BlueprintType, Blueprintable)
-class CHAOSMODULARVEHICLEENGINE_API UVehicleSimBaseComponent 
+UCLASS(MinimalAPI, BlueprintType, Blueprintable)
+class UVehicleSimBaseComponent 
 	: public UPrimitiveComponent
 	, public IVehicleSimBaseComponentInterface
 {
@@ -91,17 +94,18 @@ public:
 	/** IVehicleSimBaseComponentInterface overrides */
 	virtual FName GetBoneName() const override { return BoneName; }
 	virtual const FVector& GetAnimationOffset() const override { return AnimationOffset; }
+	virtual void SetAnimationEnabled(bool AnimationEnabledIn) override { bAnimationEnabled = AnimationEnabledIn; }
 	virtual bool GetAnimationEnabled() const override { return bAnimationEnabled; }
 	virtual TArray<FModuleInputSetup> GetInputConfig() const override { return InputConfig; }
 	virtual int32 GetAnimationSetupIndex() const override { return AnimationSetupIndex; }
-	virtual void SetTreeIndex(const int32 NewValue) override;
+	UE_API virtual void SetTreeIndex(const int32 NewValue) override;
 	virtual int32 GetTreeIndex() const override { return TreeIndex; }
 	/** END IVehicleSimBaseComponentInterface overrides */
 };
 
 /** This if for sim components that need transform and attachment, no rendering, no collision. */
-UCLASS(BlueprintType, Blueprintable)
-class CHAOSMODULARVEHICLEENGINE_API UVehicleSimBaseSceneComponent 
+UCLASS(MinimalAPI, BlueprintType, Blueprintable)
+class UVehicleSimBaseSceneComponent 
 	: public USceneComponent
 	, public IVehicleSimBaseComponentInterface
 {
@@ -118,3 +122,5 @@ public:
 	virtual TArray<FModuleInputSetup> GetInputConfig() const override { return InputConfig; }
 	/** END IVehicleSimBaseComponentInterface overrides */
 };
+
+#undef UE_API

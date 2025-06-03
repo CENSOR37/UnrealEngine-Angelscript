@@ -3,7 +3,7 @@
 #include "Elements/PCGMakeConcreteElement.h"
 
 #include "PCGContext.h"
-#include "Data/PCGPointData.h"
+#include "Data/PCGBasePointData.h"
 #include "Data/PCGSpatialData.h"
 
 #define LOCTEXT_NAMESPACE "PCGMakeConcreteElement"
@@ -40,7 +40,7 @@ bool FPCGMakeConcreteElement::ExecuteInternal(FPCGContext* InContext) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGMakeConcreteElement::Execute);
 
-	TArray<FPCGTaggedData> SpatialInputs = InContext->InputData.GetInputs();
+	TArray<FPCGTaggedData> SpatialInputs = InContext->InputData.GetAllSpatialInputs();
 	for (const FPCGTaggedData& Input : SpatialInputs)
 	{
 		const UPCGSpatialData* InputSpatialData = Cast<UPCGSpatialData>(Input.Data);
@@ -58,7 +58,7 @@ bool FPCGMakeConcreteElement::ExecuteInternal(FPCGContext* InContext) const
 		Output.Pin = PCGPinConstants::DefaultOutputLabel;
 		if (!bDataIsConcrete)
 		{
-			Output.Data = InputSpatialData->ToPointData(InContext);
+			Output.Data = InputSpatialData->ToBasePointData(InContext);
 		}
 	}
 

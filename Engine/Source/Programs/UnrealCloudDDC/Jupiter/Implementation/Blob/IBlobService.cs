@@ -7,6 +7,7 @@ using System.Net.Mime;
 using System.Threading;
 using System.Threading.Tasks;
 using EpicGames.AspNet;
+using EpicGames.Core;
 using EpicGames.Horde.Storage;
 using Jupiter.Common.Implementation;
 using Microsoft.Extensions.DependencyInjection;
@@ -17,20 +18,20 @@ namespace Jupiter.Implementation;
 public interface IBlobService
 {
 	Task<ContentHash> VerifyContentMatchesHashAsync(Stream content, ContentHash identifier, CancellationToken cancellationToken = default);
-	Task<BlobId> PutObjectKnownHashAsync(NamespaceId ns, IBufferedPayload content, BlobId identifier, BucketId? bucketHint = null, CancellationToken cancellationToken = default);
-	Task<BlobId> PutObjectAsync(NamespaceId ns, IBufferedPayload payload, BlobId identifier, BucketId? bucketHint = null, CancellationToken cancellationToken = default);
-	Task<BlobId> PutObjectAsync(NamespaceId ns, byte[] payload, BlobId identifier, BucketId? bucketHint = null, CancellationToken cancellationToken = default);
+	Task<BlobId> PutObjectKnownHashAsync(NamespaceId ns, IBufferedPayload content, BlobId identifier, BucketId? bucketHint = null, bool? bypassCache = null, CancellationToken cancellationToken = default);
+	Task<BlobId> PutObjectAsync(NamespaceId ns, IBufferedPayload payload, BlobId identifier, BucketId? bucketHint = null, bool? bypassCache = null, CancellationToken cancellationToken = default);
+	Task<BlobId> PutObjectAsync(NamespaceId ns, byte[] payload, BlobId identifier, BucketId? bucketHint = null, bool? bypassCache = null, CancellationToken cancellationToken = default);
 	Task<Uri?> MaybePutObjectWithRedirectAsync(NamespaceId ns, BlobId identifier, BucketId? bucketHint = null, CancellationToken cancellationToken = default);
 
-	Task<BlobContents> GetObjectAsync(NamespaceId ns, BlobId blob, List<string>? storageLayers = null, bool supportsRedirectUri = false, bool allowOndemandReplication = true, BucketId? bucketHint = null, CancellationToken cancellationToken = default);
+	Task<BlobContents> GetObjectAsync(NamespaceId ns, BlobId blob, List<string>? storageLayers = null, bool supportsRedirectUri = false, bool allowOndemandReplication = true, BucketId? bucketHint = null, bool bypassCache = false, CancellationToken cancellationToken = default);
 
 	Task<Uri?> GetObjectWithRedirectAsync(NamespaceId ns, BlobId blobIdentifier, List<string>? storageLayers = null, CancellationToken cancellationToken = default);
 
 	Task<BlobMetadata> GetObjectMetadataAsync(NamespaceId ns, BlobId blobId, CancellationToken cancellationToken = default);
 
-	Task<BlobContents> ReplicateObjectAsync(NamespaceId ns, BlobId blob, bool force = false, BucketId? bucketHint = null, CancellationToken cancellationToken = default);
+	Task<BlobContents> ReplicateObjectAsync(NamespaceId ns, BlobId blob, bool supportsRedirectUri = false, bool force = false, BucketId? bucketHint = null, CancellationToken cancellationToken = default);
 
-	Task<bool> ExistsAsync(NamespaceId ns, BlobId blob, List<string>? storageLayers = null, CancellationToken cancellationToken = default);
+	Task<bool> ExistsAsync(NamespaceId ns, BlobId blob, List<string>? storageLayers = null, bool ignoreRemoteBlobs = false, CancellationToken cancellationToken = default);
 
 	/// <summary>
 	/// Checks that the blob exists in the root store, the store which is last in the list and thus is intended to have every blob in it
@@ -61,6 +62,15 @@ public interface IBlobService
 	Task<BlobContents> GetObjectsAsync(NamespaceId ns, BlobId[] refRequestBlobReferences, CancellationToken cancellationToken = default);
 
 	bool ShouldFetchBlobOnDemand(NamespaceId ns);
+
+	bool IsMultipartUploadSupported(NamespaceId ns);
+	Task<(string?, string?)> StartMultipartUploadAsync(NamespaceId ns);
+	Task CompleteMultipartUploadAsync(NamespaceId ns, string blobName, string uploadId, List<string> partIds);
+	Task PutMultipartUploadAsync(NamespaceId ns, string blobName, string uploadId, string partIdentifier, byte[] blobData);
+	Task<Uri?> MaybePutMultipartUploadWithRedirectAsync(NamespaceId ns, string blobName, string uploadId, string partId);
+	Task<(ContentId, BlobId)> VerifyMultipartUpload(NamespaceId ns, BlobId blobId, string blobName, bool isCompressed, CancellationToken cancellationToken = default);
+	List<MultipartByteRange> GetMultipartRanges(NamespaceId ns, string blobName, string uploadId, ulong blobLength);
+	MultipartLimits? GetMultipartLimits(NamespaceId ns);
 }
 
 public class BlobMetadata
@@ -77,16 +87,17 @@ public class BlobMetadata
 
 public static class BlobServiceExtensions
 {
-	public static async Task<ContentId> PutCompressedObjectAsync(this IBlobService blobService, NamespaceId ns, IBufferedPayload payload, ContentId? id, IServiceProvider provider, CancellationToken cancellationToken, BucketId? bucketHint = null)
+	public static async Task<(ContentId, BlobId)> PutCompressedObjectMetadataAsync(this IBlobService blobService, NamespaceId ns, IBufferedPayload payload, ContentId? id, IServiceProvider provider, CancellationToken cancellationToken)
 	{
 		IContentIdStore contentIdStore = provider.GetService<IContentIdStore>()!;
 		CompressedBufferUtils compressedBufferUtils = provider.GetService<CompressedBufferUtils>()!;
 		Tracer tracer = provider.GetService<Tracer>()!;
 
-		// decompress the content and generate a identifier from it to verify the identifier we got
-		await using Stream decompressStream = payload.GetStream();
-
-		using IBufferedPayload bufferedPayload = await compressedBufferUtils.DecompressContentAsync(decompressStream, (ulong)payload.Length, cancellationToken);
+		await using Stream payloadStream = payload.GetStream();
+		// decompress the content and generate an identifier from it to verify the identifier we got
+		(IBufferedPayload, IoHash) decompressResult = await compressedBufferUtils.DecompressContentAsync(payloadStream, (ulong)payload.Length, cancellationToken);
+		using IBufferedPayload bufferedPayload = decompressResult.Item1;
+		IoHash rawHash = decompressResult.Item2;
 		await using Stream decompressedStream = bufferedPayload.GetStream();
 
 		ContentId identifierDecompressedPayload;
@@ -105,6 +116,11 @@ public static class BlobServiceExtensions
 			identifierDecompressedPayload = ContentId.FromContentHash(blobHash);
 		}
 
+		ContentId rawHashCid = ContentId.FromIoHash(rawHash);
+		if (!identifierDecompressedPayload.Equals(rawHashCid))
+		{
+			throw new HashMismatchException(identifierDecompressedPayload, rawHashCid);
+		}
 		BlobId identifierCompressedPayload;
 		{
 			using TelemetrySpan _ = tracer.StartActiveSpan("web.hash").SetAttribute("operation.name", "web.hash");
@@ -115,19 +131,23 @@ public static class BlobServiceExtensions
 		// commit the mapping from the decompressed hash to the compressed hash, we run this in parallel with the blob store submit
 		// TODO: let users specify weight of the blob compared to previously submitted content ids
 		int contentIdWeight = (int)payload.Length;
-		Task contentIdStoreTask = contentIdStore.PutAsync(ns, identifierDecompressedPayload, identifierCompressedPayload, contentIdWeight, cancellationToken);
+		await contentIdStore.PutAsync(ns, identifierDecompressedPayload, identifierCompressedPayload, contentIdWeight, cancellationToken);
 
-		// we still commit the compressed buffer to the object store using the hash of the compressed content
-		{
-			await blobService.PutObjectKnownHashAsync(ns, payload, identifierCompressedPayload, bucketHint, cancellationToken);
-		}
-
-		await contentIdStoreTask;
-
-		return identifierDecompressedPayload;
+		return (identifierDecompressedPayload, identifierCompressedPayload);
 	}
 
-	public static async Task<(BlobContents, string)> GetCompressedObjectAsync(this IBlobService blobService, NamespaceId ns, ContentId contentId, IServiceProvider provider, bool supportsRedirectUri = false, CancellationToken cancellationToken = default)
+	public static async Task<ContentId> PutCompressedObjectAsync(this IBlobService blobService, NamespaceId ns, IBufferedPayload payload, ContentId? id, IServiceProvider provider, CancellationToken cancellationToken, BucketId? bucketHint = null, bool? bypassCache = null)
+	{
+		(ContentId cid, BlobId identifierCompressedPayload) = await PutCompressedObjectMetadataAsync(blobService, ns, payload, id, provider, cancellationToken);
+		// we still commit the compressed buffer to the object store using the hash of the compressed content
+		{
+			await blobService.PutObjectKnownHashAsync(ns, payload, identifierCompressedPayload, bucketHint, bypassCache: bypassCache, cancellationToken: cancellationToken);
+		}
+
+		return cid;
+	}
+
+	public static async Task<(BlobContents, string, BlobId?)> GetCompressedObjectAsync(this IBlobService blobService, NamespaceId ns, ContentId contentId, IServiceProvider provider, bool supportsRedirectUri = false, CancellationToken cancellationToken = default)
 	{
 		IContentIdStore contentIdStore = provider.GetService<IContentIdStore>()!;
 		Tracer tracer = provider.GetService<Tracer>()!;
@@ -149,7 +169,7 @@ public static class BlobServiceExtensions
 				mimeType = MediaTypeNames.Application.Octet;
 			}
 
-			return (await blobService.GetObjectAsync(ns, blobToReturn, supportsRedirectUri: supportsRedirectUri, cancellationToken: cancellationToken), mimeType);
+			return (await blobService.GetObjectAsync(ns, blobToReturn, supportsRedirectUri: supportsRedirectUri, cancellationToken: cancellationToken), mimeType, blobToReturn);
 		}
 
 		// chunked content, combine the chunks into a single stream
@@ -171,7 +191,20 @@ public static class BlobServiceExtensions
 
 		ms.Seek(0, SeekOrigin.Begin);
 
+		// TODO: A chunked blob does not store the hash of the full object so we are unable to return it, only used for a header so okay for now but should be fixed
 		// chunking could not have happened for a non compressed buffer so assume it is compressed
-		return (new BlobContents(ms, ms.Length), CustomMediaTypeNames.UnrealCompressedBuffer);
+		return (new BlobContents(ms, ms.Length), CustomMediaTypeNames.UnrealCompressedBuffer, null);
+	}
+}
+
+public class HashMismatchException : Exception
+{
+	public ContentHash SuppliedHash { get; }
+	public ContentHash ContentHash { get; }
+
+	public HashMismatchException(ContentHash suppliedHash, ContentHash contentHash) : base($"ID was not a hash of the content uploaded. Supplied hash was: {suppliedHash} but hash of content was {contentHash}")
+	{
+		SuppliedHash = suppliedHash;
+		ContentHash = contentHash;
 	}
 }

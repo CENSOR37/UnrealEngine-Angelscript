@@ -3,6 +3,7 @@
 #include "Dataflow/DataflowGraphEditor.h"
 
 #include "BoneDragDropOp.h"
+#include "Dataflow/DataflowAssetEditUtils.h"
 #include "Dataflow/DataflowEditor.h"
 #include "Dataflow/DataflowEditorToolkit.h"
 #include "Dataflow/DataflowEngine.h"
@@ -10,25 +11,124 @@
 #include "Dataflow/DataflowSNodeFactories.h"
 #include "Dataflow/DataflowSCommentNode.h"
 #include "Dataflow/DataflowNodeParameters.h"
-#include "Dataflow/DataflowXml.h"
-#include "Dataflow/DataflowSNode.h"
+#include "Dataflow/DataflowGraphSchemaAction.h"
 #include "Dataflow/DataflowSelectionNodes.h"
+#include "Dataflow/DataflowSubGraphNodes.h"
 #include "Dataflow/DataflowSchema.h"
+#include "Dataflow/DataflowSubGraph.h"
 #include "HAL/PlatformApplicationMisc.h"
 #include "ScopedTransaction.h"
 #include "IStructureDetailsView.h"
+
+#include "SGraphEditorActionMenu.h"
 #include "SGraphPanel.h"
+
+#include "Widgets/Input/SEditableTextBox.h"
+#include "Widgets/Notifications/SProgressBar.h"
 
 #define LOCTEXT_NAMESPACE "DataflowGraphEditor"
 
+namespace DataflowGraphEditor::Private
+{
+	struct FDataflowZoomLevelEntry
+	{
+	public:
+		FDataflowZoomLevelEntry(float InZoomAmount, const FText& InDisplayText, EGraphRenderingLOD::Type InLOD)
+			: DisplayText(FText::Format(LOCTEXT("Zoom", "Zoom {0}"), InDisplayText))
+			, ZoomAmount(InZoomAmount)
+			, LOD(InLOD)
+		{}
+
+	public:
+		FText DisplayText;
+		float ZoomAmount;
+		EGraphRenderingLOD::Type LOD;
+	};
+
+	struct FDataflowZoomLevelsContainer : public FZoomLevelsContainer
+	{
+		FDataflowZoomLevelsContainer()
+		{
+			ZoomLevels.Append({
+					FDataflowZoomLevelEntry(0.025f, FText::FromString(TEXT("-14")), EGraphRenderingLOD::LowestDetail),
+					FDataflowZoomLevelEntry(0.070f, FText::FromString(TEXT("-13")), EGraphRenderingLOD::LowestDetail),
+					FDataflowZoomLevelEntry(0.100f, FText::FromString(TEXT("-12")), EGraphRenderingLOD::LowestDetail),
+					FDataflowZoomLevelEntry(0.125f, FText::FromString(TEXT("-11")), EGraphRenderingLOD::LowestDetail),
+					FDataflowZoomLevelEntry(0.150f, FText::FromString(TEXT("-10")), EGraphRenderingLOD::LowestDetail),
+					FDataflowZoomLevelEntry(0.175f, FText::FromString(TEXT("-9")), EGraphRenderingLOD::LowestDetail),
+					FDataflowZoomLevelEntry(0.200f, FText::FromString(TEXT("-8")), EGraphRenderingLOD::LowestDetail),
+					FDataflowZoomLevelEntry(0.225f, FText::FromString(TEXT("-7")), EGraphRenderingLOD::LowDetail),
+					FDataflowZoomLevelEntry(0.250f, FText::FromString(TEXT("-6")), EGraphRenderingLOD::LowDetail),
+					FDataflowZoomLevelEntry(0.375f, FText::FromString(TEXT("-5")), EGraphRenderingLOD::MediumDetail),
+					FDataflowZoomLevelEntry(0.500f, FText::FromString(TEXT("-4")), EGraphRenderingLOD::MediumDetail),
+					FDataflowZoomLevelEntry(0.675f, FText::FromString(TEXT("-3")), EGraphRenderingLOD::MediumDetail),
+					FDataflowZoomLevelEntry(0.750f, FText::FromString(TEXT("-2")), EGraphRenderingLOD::DefaultDetail),
+					FDataflowZoomLevelEntry(0.875f, FText::FromString(TEXT("-1")), EGraphRenderingLOD::DefaultDetail),
+					FDataflowZoomLevelEntry(1.000f, FText::FromString(TEXT("1:1")), EGraphRenderingLOD::DefaultDetail), // default #14
+					FDataflowZoomLevelEntry(1.250f, FText::FromString(TEXT("+1")), EGraphRenderingLOD::DefaultDetail),
+					FDataflowZoomLevelEntry(1.375f, FText::FromString(TEXT("+2")), EGraphRenderingLOD::DefaultDetail),
+					FDataflowZoomLevelEntry(1.500f, FText::FromString(TEXT("+3")), EGraphRenderingLOD::FullyZoomedIn),
+					FDataflowZoomLevelEntry(1.675f, FText::FromString(TEXT("+4")), EGraphRenderingLOD::FullyZoomedIn),
+					FDataflowZoomLevelEntry(1.750f, FText::FromString(TEXT("+5")), EGraphRenderingLOD::FullyZoomedIn),
+					FDataflowZoomLevelEntry(1.875f, FText::FromString(TEXT("+6")), EGraphRenderingLOD::FullyZoomedIn),
+					FDataflowZoomLevelEntry(2.000f, FText::FromString(TEXT("+7")), EGraphRenderingLOD::FullyZoomedIn),
+				});
+		}
+
+		float GetZoomAmount(int32 InZoomLevel) const override
+		{
+			checkSlow(ZoomLevels.IsValidIndex(InZoomLevel));
+			return ZoomLevels[InZoomLevel].ZoomAmount;
+		}
+
+		int32 GetNearestZoomLevel(float InZoomAmount) const override
+		{
+			for (int32 ZoomLevelIndex = 0; ZoomLevelIndex < GetNumZoomLevels(); ++ZoomLevelIndex)
+			{
+				if (InZoomAmount <= GetZoomAmount(ZoomLevelIndex))
+				{
+					return ZoomLevelIndex;
+				}
+			}
+
+			return GetDefaultZoomLevel();
+		}
+
+		FText GetZoomText(int32 InZoomLevel) const override
+		{
+			checkSlow(ZoomLevels.IsValidIndex(InZoomLevel));
+			return ZoomLevels[InZoomLevel].DisplayText;
+		}
+
+		int32 GetNumZoomLevels() const override
+		{
+			return ZoomLevels.Num();
+		}
+
+		int32 GetDefaultZoomLevel() const override
+		{
+			return 14;
+		}
+
+		EGraphRenderingLOD::Type GetLOD(int32 InZoomLevel) const override
+		{
+			checkSlow(ZoomLevels.IsValidIndex(InZoomLevel));
+			return ZoomLevels[InZoomLevel].LOD;
+		}
+
+		TArray<FDataflowZoomLevelEntry> ZoomLevels;
+	};
+}
+
 TSharedPtr<FDataflowGraphEditorNodeFactory> SDataflowGraphEditor::NodeFactory;
 TWeakPtr<SDataflowGraphEditor> SDataflowGraphEditor::SelectedGraphEditor;
+TWeakPtr<SDataflowGraphEditor> SDataflowGraphEditor::LastActionMenuGraphEditor;
 
 void SDataflowGraphEditor::Construct(const FArguments& InArgs, UObject* InAssetOwner)
 {
 	check(InArgs._GraphToEdit);
 	AssetOwner = InAssetOwner; // nullptr is valid
-	DataflowAsset = Cast<UDataflow>(InArgs._GraphToEdit);
+	EdGraphWeakPtr = InArgs._GraphToEdit;
 	DetailsView = InArgs._DetailsView;
 	EvaluateGraphCallback = InArgs._EvaluateGraph;
 	OnDragDropEventCallback = InArgs._OnDragDropEvent;
@@ -42,6 +142,10 @@ void SDataflowGraphEditor::Construct(const FArguments& InArgs, UObject* InAssetO
 	{
 		GraphEditorCommands = MakeShareable(new FUICommandList);
 		{
+			GraphEditorCommands->MapAction(FGenericCommands::Get().SelectAll,
+				FExecuteAction::CreateSP(this, &SDataflowGraphEditor::SelectAllNodes)
+			);
+
 			GraphEditorCommands->MapAction(
 				FGenericCommands::Get().Delete,
 				FExecuteAction::CreateSP(this, &SDataflowGraphEditor::DeleteNode)
@@ -49,6 +153,14 @@ void SDataflowGraphEditor::Construct(const FArguments& InArgs, UObject* InAssetO
 			GraphEditorCommands->MapAction(
 				FDataflowEditorCommands::Get().EvaluateNode,
 				FExecuteAction::CreateSP(this, &SDataflowGraphEditor::EvaluateNode)
+			);
+			GraphEditorCommands->MapAction(
+				FDataflowEditorCommands::Get().FreezeNodes,
+				FExecuteAction::CreateSP(this, &SDataflowGraphEditor::FreezeNodes)
+			);
+			GraphEditorCommands->MapAction(
+				FDataflowEditorCommands::Get().UnfreezeNodes,
+				FExecuteAction::CreateSP(this, &SDataflowGraphEditor::UnfreezeNodes)
 			);
 			GraphEditorCommands->MapAction(
 				FGraphEditorCommands::Get().CreateComment,
@@ -147,6 +259,24 @@ void SDataflowGraphEditor::Construct(const FArguments& InArgs, UObject* InAssetO
 				FExecuteAction::CreateSP(this, &SDataflowGraphEditor::RenameNode),
 				FCanExecuteAction::CreateSP(this, &SDataflowGraphEditor::CanRenameNode)
 			);
+			GraphEditorCommands->MapAction(
+				FDataflowEditorCommands::Get().AddNewVariable,
+				FExecuteAction::CreateSP(this, &SDataflowGraphEditor::AddNewVariable)
+			);
+			GraphEditorCommands->MapAction(
+					FDataflowEditorCommands::Get().AddNewSubGraph,
+					FExecuteAction::CreateSP(this, &SDataflowGraphEditor::AddNewSubGraph)
+			);
+			GraphEditorCommands->MapAction(FGraphEditorCommands::Get().StartWatchingPin,
+				FExecuteAction::CreateSP(this, &SDataflowGraphEditor::OnStartWatchingPin),
+				FCanExecuteAction::CreateSP(this, &SDataflowGraphEditor::CanStartWatchingPin)
+			);
+
+			GraphEditorCommands->MapAction(FGraphEditorCommands::Get().StopWatchingPin,
+				FExecuteAction::CreateSP(this, &SDataflowGraphEditor::OnStopWatchingPin),
+				FCanExecuteAction::CreateSP(this, &SDataflowGraphEditor::CanStopWatchingPin)
+			);
+
 		}
 	}
 
@@ -160,9 +290,113 @@ void SDataflowGraphEditor::Construct(const FArguments& InArgs, UObject* InAssetO
 	ensureMsgf(!Arguments._GraphEvents.OnSelectionChanged.IsBound(), TEXT("DataflowGraphEditor::OnSelectionChanged rebound during construction."));
 	Arguments._GraphEvents.OnSelectionChanged = SGraphEditor::FOnSelectionChanged::CreateSP(this, &SDataflowGraphEditor::OnSelectedNodesChanged);
 
+	Arguments._GraphEvents.OnCreateActionMenuAtLocation = SGraphEditor::FOnCreateActionMenuAtLocation::CreateSP(this, &SDataflowGraphEditor::OnCreateActionMenu);
+
+
 	SGraphEditor::Construct(Arguments);
 
 	SetNodeFactory( MakeShared<FDataflowGraphNodeFactory>(this) );
+	GetGraphPanel()->SetZoomLevelsContainer<DataflowGraphEditor::Private::FDataflowZoomLevelsContainer>();
+
+	InitGraphEditorMessageBar();
+	InitEvaluationProgressBar();
+
+	// Take the existing graph panel widget and add it to a new SOverlay so we can place the message bar over top of it
+	if (ChildSlot.Num() > 0)
+	{
+		TSharedRef<SWidget> ChildWidget = ChildSlot.GetChildAt(0);
+
+		this->ChildSlot
+		[
+			SNew(SOverlay)
+				+ SOverlay::Slot()
+				[
+					ChildWidget
+				]
+				+ SOverlay::Slot()
+				[
+					MessageBar.ToSharedRef()
+				]
+				+ SOverlay::Slot()
+				[
+					EvaluationProgressBar.ToSharedRef()
+				]
+		];
+	}
+}
+
+SDataflowGraphEditor::~SDataflowGraphEditor()
+{
+	if (IConsoleVariable* const ConsoleVar = IConsoleManager::Get().FindConsoleVariable(TEXT("p.Dataflow.EnableGraphEval")))
+	{
+		ConsoleVar->OnChangedDelegate().Remove(CVarChangedDelegateHandle);
+	}
+}
+
+FActionMenuContent SDataflowGraphEditor::OnCreateActionMenu(UEdGraph* Graph, const FVector2f& Position, const TArray<UEdGraphPin*>& DraggedPins, bool bAutoExpandActionMenu, SGraphEditor::FActionMenuClosed OnClosed)
+{
+	LastActionMenuGraphEditor = StaticCastSharedRef<SDataflowGraphEditor>(AsShared()).ToWeakPtr();
+
+	TSharedRef<SGraphEditorActionMenu> ActionMenu =
+		SNew(SGraphEditorActionMenu)
+		.GraphObj(EdGraphObj)
+		.NewNodePosition(FVector2f{ (float)Position.X, (float)Position.Y })
+		.DraggedFromPins(DraggedPins)
+		.AutoExpandActionMenu(bAutoExpandActionMenu)
+		.OnClosedCallback(OnClosed)
+		;
+
+	TSharedRef<SWidget> ActionMenuWithOptions =
+		SNew(SVerticalBox)
+		+ SVerticalBox::Slot()
+		.Padding(2)
+		.AutoHeight()
+		[
+			SNew(SHorizontalBox)
+
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.HAlign(HAlign_Right)
+			.AutoWidth()
+			.Padding(2.f)
+			[
+				SNew(SCheckBox)
+				.OnCheckStateChanged(this, &SDataflowGraphEditor::OnActionMenuFilterByAssetTypeChanged, ActionMenu.ToWeakPtr())
+				.IsChecked(this, &SDataflowGraphEditor::IsActionMenuFilterByAssetTypeChecked)
+			]
+
+			+ SHorizontalBox::Slot()
+			.HAlign(HAlign_Right)
+			.AutoWidth()
+			.Padding(2.f)
+			[
+				SNew(STextBlock)
+				.Text(LOCTEXT("DataflowActionMenu_FilterByAssetType", "Filter by asset type"))
+			]
+		]
+		+ SVerticalBox::Slot()
+		.Padding(2)
+		.AutoHeight()
+		[
+			ActionMenu
+		];
+
+	return FActionMenuContent(ActionMenuWithOptions, ActionMenu->GetFilterTextBox());
+}
+
+void SDataflowGraphEditor::OnActionMenuFilterByAssetTypeChanged(ECheckBoxState NewState, const TWeakPtr<SGraphEditorActionMenu> WeakActionMenu)
+{
+	bFilterActionMenyByAssetType = (NewState == ECheckBoxState::Checked);
+
+	if (TSharedPtr<SGraphEditorActionMenu> ActionMenu = WeakActionMenu.Pin())
+	{
+		ActionMenu->RefreshAllActions();
+	}
+}
+
+ECheckBoxState SDataflowGraphEditor::IsActionMenuFilterByAssetTypeChecked() const
+{
+	return bFilterActionMenyByAssetType ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
 }
 
 TSharedPtr<UE::Dataflow::FContext> SDataflowGraphEditor::GetDataflowContext() const
@@ -177,6 +411,22 @@ TSharedPtr<UE::Dataflow::FContext> SDataflowGraphEditor::GetDataflowContext() co
 	return TSharedPtr<UE::Dataflow::FContext>();
 }
 
+UDataflow* SDataflowGraphEditor::GetDataflowAsset() const
+{
+	if (TStrongObjectPtr<UEdGraph> EdGraph = EdGraphWeakPtr.Pin())
+	{
+		return UDataflow::GetDataflowAssetFromEdGraph(EdGraph.Get());
+	}
+	return nullptr;
+}
+
+void SDataflowGraphEditor::OnRenderToggleChanged() const
+{
+	// need to refresh the UI by refreshing the selection
+	FGraphPanelSelectionSet SelectionSet = GetSelectedNodes();
+	GetGraphPanel()->SelectionManager.SetSelectionSet(SelectionSet);
+}
+
 void SDataflowGraphEditor::EvaluateNode()
 {
 	UE_LOG(LogChaosDataflow, VeryVerbose, TEXT("SDataflowGraphEditor::EvaluateNode(): Nodes [%s]"),
@@ -188,8 +438,6 @@ void SDataflowGraphEditor::EvaluateNode()
 
 	using namespace UE::Dataflow;
 
-	TOptional<FContextThreaded> DefaultContext(EvaluateGraphCallback ? TOptional<FContextThreaded>() : TOptional<FContextThreaded>(FContextThreaded()));
-
 	for (UObject* Node : GetSelectedNodes())
 	{
 		if (UDataflowEdNode* const EdNode = Cast<UDataflowEdNode>(Node))
@@ -198,7 +446,7 @@ void SDataflowGraphEditor::EvaluateNode()
 			{
 				if (const TSharedPtr<FDataflowNode> DataflowNode = DataflowGraph->FindBaseNode(EdNode->GetDataflowNodeGuid()))
 				{
-					if (DataflowNode->bActive)
+					if (DataflowNode->IsActive())
 					{
 						DataflowNode->Invalidate();  // Force evaluation
 
@@ -208,8 +456,8 @@ void SDataflowGraphEditor::EvaluateNode()
 						}
 						else
 						{
-							check(DefaultContext);
-							DefaultContext->Evaluate(DataflowNode.Get(), nullptr);
+							FContextThreaded DefaultContext;
+							DefaultContext.Evaluate(DataflowNode.Get(), nullptr);
 						}
 					}
 				}
@@ -218,9 +466,25 @@ void SDataflowGraphEditor::EvaluateNode()
 	}
 }
 
+void SDataflowGraphEditor::FreezeNodes()
+{
+	if (UE::Dataflow::FContext* const DataflowContext = GetDataflowContext().Get())
+	{
+		FDataflowEditorCommands::FreezeNodes(*DataflowContext, GetSelectedNodes());
+	}
+}
+
+void SDataflowGraphEditor::UnfreezeNodes()
+{
+	if (UE::Dataflow::FContext* const DataflowContext = GetDataflowContext().Get())
+	{
+		FDataflowEditorCommands::UnfreezeNodes(*DataflowContext, GetSelectedNodes());
+	}
+}
+
 void SDataflowGraphEditor::DeleteNode()
 {
-	if (DataflowAsset.Get())
+	if (TStrongObjectPtr<UEdGraph> EdGraph = EdGraphWeakPtr.Pin())
 	{
 		if (DetailsView)
 		{
@@ -230,28 +494,15 @@ void SDataflowGraphEditor::DeleteNode()
 		const FGraphPanelSelectionSet& SelectedNodes = GetSelectedNodes();
 		if (SelectedNodes.Num() > 0)
 		{
-			if (UDataflow* const Graph = DataflowAsset.Get())
-			{
-				const FScopedTransaction Transaction(LOCTEXT("DeleteSelectedNodes", "Delete selected nodes"));
-
-				Graph->Modify();
-
-				for (FGraphPanelSelectionSet::TConstIterator It(SelectedNodes); It; ++It)
-				{
-					(*It)->Modify();
-				}
-
-				FDataflowEditorCommands::DeleteNodes(Graph, SelectedNodes);
-
-				OnNodeDeletedMulticast.Broadcast(SelectedNodes);
-			}
+			FDataflowEditorCommands::DeleteNodes(EdGraph.Get(), SelectedNodes);
+			OnNodeDeletedMulticast.Broadcast(SelectedNodes);
 		}
 	}
 }
 
 void SDataflowGraphEditor::RenameNode()
 {
-	if (UDataflow* Graph = DataflowAsset.Get())
+	if (TStrongObjectPtr<UEdGraph> EdGraph = EdGraphWeakPtr.Pin())
 	{
 		const TSharedPtr<SDataflowGraphEditor>& DataflowGraphEditor = SharedThis(this);
 		const FGraphPanelSelectionSet& SelectedNodes = GetSelectedNodes();
@@ -291,6 +542,32 @@ bool SDataflowGraphEditor::CanRenameNode() const
 	return false;
 }
 
+void SDataflowGraphEditor::AddNewVariable() const
+{
+	if (UDataflow* DataflowAsset = GetDataflowAsset())
+	{
+		UE::Dataflow::FEditAssetUtils::AddNewVariable(DataflowAsset);
+	}
+}
+
+void SDataflowGraphEditor::AddNewSubGraph() const
+{
+	if (UDataflow* DataflowAsset = GetDataflowAsset())
+	{
+		const FName NewSubGraphName = UE::Dataflow::FEditAssetUtils::AddNewSubGraph(DataflowAsset);
+		if (UDataflowSubGraph* SubGraph = DataflowAsset->FindSubGraphByName(NewSubGraphName))
+		{
+			static const FName InputNodeName = "Input";
+			static const FVector2D InputNodePos { -100, 0 };
+			UE::Dataflow::FEditAssetUtils::AddNewNode(SubGraph, InputNodePos, InputNodeName, FDataflowSubGraphInputNode::StaticType(), nullptr);
+
+			static const FName OutputNodeName = "Output";
+			static const FVector2D OutputNodePos{ +100, 0 };
+			UE::Dataflow::FEditAssetUtils::AddNewNode(SubGraph, OutputNodePos, OutputNodeName, FDataflowSubGraphOutputNode::StaticType(), nullptr);
+		}
+	}
+}
+
 void SDataflowGraphEditor::OnSelectedNodesChanged(const TSet<UObject*>& NewSelection)
 {
 	// Set the currently selected graph editor before running any callback
@@ -299,14 +576,17 @@ void SDataflowGraphEditor::OnSelectedNodesChanged(const TSet<UObject*>& NewSelec
 
 	OnSelectionChangedMulticast.Broadcast(NewSelection);
 
-	if (DataflowAsset.Get() && DetailsView)
+	if (DetailsView)
 	{
-		auto AsObjectPointers = [](const TSet<UObject*>& Set) {
-			TSet<TObjectPtr<UObject> > Objs; for (UObject* Elem : Set) Objs.Add(Elem);
-			return Objs;
-		};
+		if (UDataflow* DataflowAsset = GetDataflowAsset())
+		{
+			auto AsObjectPointers = [](const TSet<UObject*>& Set) {
+				TSet<TObjectPtr<UObject> > Objs; for (UObject* Elem : Set) Objs.Add(Elem);
+				return Objs;
+				};
 
-		FDataflowEditorCommands::OnSelectedNodesChanged(DetailsView, AssetOwner.Get(), DataflowAsset.Get(), AsObjectPointers(NewSelection) );
+			FDataflowEditorCommands::OnSelectedNodesChanged(DetailsView, AssetOwner.Get(), DataflowAsset, AsObjectPointers(NewSelection));
+		}
 	}
 
 	// Clear the current selected editor
@@ -353,23 +633,6 @@ bool SDataflowGraphEditor::IsAltDown() const
 
 FReply SDataflowGraphEditor::OnKeyUp(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
 {
-	// process paste
-	if ( (VKeyDown && LeftControlKeyDown) || (VKeyDown && RightControlKeyDown) )
-	{
-		if (InKeyEvent.GetKey() == EKeys::LeftControl
-			|| InKeyEvent.GetKey() == EKeys::RightControl
-			|| InKeyEvent.GetKey() == EKeys::V)
-		{
-			FString XmlBuffer;
-			FPlatformApplicationMisc::ClipboardPaste(XmlBuffer);
-			FDataflowXmlRead Xml(this); 
-			if (Xml.LoadFromBuffer(XmlBuffer))
-			{
-				Xml.ParseXmlFile();
-			}
-		}
-	}
-
 	if (InKeyEvent.GetKey() == EKeys::LeftControl)
 	{
 		LeftControlKeyDown = false;
@@ -447,34 +710,12 @@ void SDataflowGraphEditor::OnDragLeave(const FDragDropEvent& DragDropEvent)
 
 void SDataflowGraphEditor::CreateComment()
 {
-	UDataflow* Graph = DataflowAsset.Get();
-	const TSharedPtr<SGraphEditor>& InGraphEditor = SharedThis(GetGraphEditor());
-
-	TSharedPtr<FAssetSchemaAction_Dataflow_CreateCommentNode_DataflowEdNode> CommentAction = FAssetSchemaAction_Dataflow_CreateCommentNode_DataflowEdNode::CreateAction(Graph, InGraphEditor);
-	CommentAction->PerformAction(Graph, nullptr, GetGraphEditor()->GetPasteLocation(), false);
-}
-
-void SDataflowGraphEditor::CreateVertexSelectionNode(const FString & InArray)
-{
-	UDataflow* Graph = DataflowAsset.Get();
-	const TSharedPtr<SGraphEditor>& InGraphEditor = SharedThis(GetGraphEditor());
-
-	if (TSharedPtr<FAssetSchemaAction_Dataflow_CreateNode_DataflowEdNode> NodeAction = FAssetSchemaAction_Dataflow_CreateNode_DataflowEdNode::CreateAction(Graph, "FSelectionSetDataflowNode"))
+	if (TStrongObjectPtr<UEdGraph> EdGraph = EdGraphWeakPtr.Pin())
 	{
-		if (UEdGraphNode* NewEdNode = NodeAction->PerformAction(Graph, nullptr, GetGraphEditor()->GetPasteLocation(), false))
-		{
-			FDataflowAssetEdit Edit = Graph->EditDataflow();
-			if (UE::Dataflow::FGraph* DataflowGraph = Edit.GetGraph())
-			{
-				if (TSharedPtr<FDataflowNode> Node = DataflowGraph->FindBaseNode(((UDataflowEdNode*)NewEdNode)->DataflowNodeGuid))
-				{
-					if (FSelectionSetDataflowNode * SelectionNode = Node->AsType<FSelectionSetDataflowNode>())
-					{
-						SelectionNode->Indices = InArray;
-					}
-				}
-			}
-		}
+		const TSharedPtr<SGraphEditor>& InGraphEditor = SharedThis(GetGraphEditor());
+
+		TSharedPtr<FAssetSchemaAction_Dataflow_CreateCommentNode_DataflowEdNode> CommentAction = FAssetSchemaAction_Dataflow_CreateCommentNode_DataflowEdNode::CreateAction(EdGraph.Get(), InGraphEditor);
+		CommentAction->PerformAction(EdGraph.Get(), nullptr, GetGraphEditor()->GetPasteLocation2f(), false);
 	}
 }
 
@@ -525,34 +766,43 @@ void SDataflowGraphEditor::DistributeVertically()
 
 void SDataflowGraphEditor::ToggleEnabledState()
 {
-	FDataflowEditorCommands::ToggleEnabledState(DataflowAsset.Get());
+	if (UDataflow* DataflowAsset = GetDataflowAsset())
+	{
+		FDataflowEditorCommands::ToggleEnabledState(DataflowAsset);
+	}
 }
 
 void SDataflowGraphEditor::OnAddOptionPin()
 {
-	UDataflow* const Graph = DataflowAsset.Get();
-	FDataflowAssetEdit Edit = Graph->EditDataflow();
-	if (UE::Dataflow::FGraph* const DataflowGraph = Edit.GetGraph())
+	if (TStrongObjectPtr<UEdGraph> EdGraph = EdGraphWeakPtr.Pin())
 	{
-		const FGraphPanelSelectionSet& SelectedNodes = GetSelectedNodes();
-
-		// Iterate over all nodes, and add the pin
-		for (FGraphPanelSelectionSet::TConstIterator It(SelectedNodes); It; ++It)
+		if (UDataflow* DataflowAsset = UDataflow::GetDataflowAssetFromEdGraph(EdGraph.Get()))
 		{
-			UDataflowEdNode* const EdNode = CastChecked<UDataflowEdNode>(*It);
-
-			if (const TSharedPtr<FDataflowNode> Node = DataflowGraph->FindBaseNode(EdNode->DataflowNodeGuid))
+			FDataflowAssetEdit Edit = DataflowAsset->EditDataflow();
+			if (UE::Dataflow::FGraph* const DataflowGraph = Edit.GetGraph())
 			{
-				if (Node->CanAddPin())
+				const FGraphPanelSelectionSet& SelectedNodes = GetSelectedNodes();
+
+				// Iterate over all nodes, and add the pin
+				for (FGraphPanelSelectionSet::TConstIterator It(SelectedNodes); It; ++It)
 				{
-					const FScopedTransaction Transaction(LOCTEXT("AddOptionPin", "Add Option Pin"));
-					Graph->Modify();
-					EdNode->Modify();
+					UDataflowEdNode* const EdNode = CastChecked<UDataflowEdNode>(*It);
 
-					EdNode->AddOptionPin();
+					if (const TSharedPtr<FDataflowNode> Node = DataflowGraph->FindBaseNode(EdNode->DataflowNodeGuid))
+					{
+						if (Node->CanAddPin())
+						{
+							const FScopedTransaction Transaction(LOCTEXT("AddOptionPin", "Add Option Pin"));
+							DataflowAsset->Modify();
+							EdGraph->Modify();
+							EdNode->Modify();
 
-					const UDataflowSchema* const Schema = CastChecked<UDataflowSchema>(Graph->GetSchema());
-					Schema->ReconstructNode(*EdNode);
+							EdNode->AddOptionPin();
+
+							const UDataflowSchema* const Schema = CastChecked<UDataflowSchema>(EdGraph->GetSchema());
+							Schema->ReconstructNode(*EdNode);
+						}
+					}
 				}
 			}
 		}
@@ -563,28 +813,33 @@ bool SDataflowGraphEditor::CanAddOptionPin() const
 {
 	bool bCanAddOptionPin = false;
 
-	const UDataflow* const Graph = DataflowAsset.Get();
-	if (const UE::Dataflow::FGraph* const DataflowGraph = Graph->GetDataflow().Get())
+	if (TStrongObjectPtr<UEdGraph> EdGraph = EdGraphWeakPtr.Pin())
 	{
-		const FGraphPanelSelectionSet& SelectedNodes = GetSelectedNodes();
-
-		// Iterate over all nodes, and add the pin
-		for (FGraphPanelSelectionSet::TConstIterator It(SelectedNodes); It; ++It)
+		if (UDataflow* DataflowAsset = UDataflow::GetDataflowAssetFromEdGraph(EdGraph.Get()))
 		{
-			if (const UDataflowEdNode* const EdNode = Cast<UDataflowEdNode>(*It))
+			if (const UE::Dataflow::FGraph* const DataflowGraph = DataflowAsset->GetDataflow().Get())
 			{
-				if (const TSharedPtr<const FDataflowNode> Node = DataflowGraph->FindBaseNode(EdNode->DataflowNodeGuid))
-				{
-					bCanAddOptionPin = Node->CanAddPin();
-				}
-				else
-				{
-					bCanAddOptionPin = false;
-				}
+				const FGraphPanelSelectionSet& SelectedNodes = GetSelectedNodes();
 
-				if (!bCanAddOptionPin)
+				// Iterate over all nodes, and add the pin
+				for (FGraphPanelSelectionSet::TConstIterator It(SelectedNodes); It; ++It)
 				{
-					break;  // One bad node is good enough to return false
+					if (const UDataflowEdNode* const EdNode = Cast<UDataflowEdNode>(*It))
+					{
+						if (const TSharedPtr<const FDataflowNode> Node = DataflowGraph->FindBaseNode(EdNode->DataflowNodeGuid))
+						{
+							bCanAddOptionPin = Node->CanAddPin();
+						}
+						else
+						{
+							bCanAddOptionPin = false;
+						}
+
+						if (!bCanAddOptionPin)
+						{
+							break;  // One bad node is good enough to return false
+						}
+					}
 				}
 			}
 		}
@@ -595,29 +850,35 @@ bool SDataflowGraphEditor::CanAddOptionPin() const
 
 void SDataflowGraphEditor::OnRemoveOptionPin()
 {
-	UDataflow* const Graph = DataflowAsset.Get();
-	FDataflowAssetEdit Edit = Graph->EditDataflow();
-	if (UE::Dataflow::FGraph* const DataflowGraph = Edit.GetGraph())
+	if (TStrongObjectPtr<UEdGraph> EdGraph = EdGraphWeakPtr.Pin())
 	{
-		const FGraphPanelSelectionSet& SelectedNodes = GetSelectedNodes();
-
-		// Iterate over all nodes, and remove a pin
-		for (FGraphPanelSelectionSet::TConstIterator It(SelectedNodes); It; ++It)
+		if (UDataflow* DataflowAsset = UDataflow::GetDataflowAssetFromEdGraph(EdGraph.Get()))
 		{
-			UDataflowEdNode* const EdNode = CastChecked<UDataflowEdNode>(*It);
-
-			if (const TSharedPtr<FDataflowNode> Node = DataflowGraph->FindBaseNode(EdNode->DataflowNodeGuid))
+			FDataflowAssetEdit Edit = DataflowAsset->EditDataflow();
+			if (UE::Dataflow::FGraph* const DataflowGraph = Edit.GetGraph())
 			{
-				if (Node->CanRemovePin())
+				const FGraphPanelSelectionSet& SelectedNodes = GetSelectedNodes();
+
+				// Iterate over all nodes, and remove a pin
+				for (FGraphPanelSelectionSet::TConstIterator It(SelectedNodes); It; ++It)
 				{
-					const FScopedTransaction Transaction(LOCTEXT("RemoveOptionPin", "Remove Option Pin"));
-					Graph->Modify();
-					EdNode->Modify();
+					UDataflowEdNode* const EdNode = CastChecked<UDataflowEdNode>(*It);
 
-					EdNode->RemoveOptionPin();
+					if (const TSharedPtr<FDataflowNode> Node = DataflowGraph->FindBaseNode(EdNode->DataflowNodeGuid))
+					{
+						if (Node->CanRemovePin())
+						{
+							const FScopedTransaction Transaction(LOCTEXT("RemoveOptionPin", "Remove Option Pin"));
+							DataflowAsset->Modify();
+							EdGraph->Modify();
+							EdNode->Modify();
 
-					const UDataflowSchema* const Schema = CastChecked<UDataflowSchema>(Graph->GetSchema());
-					Schema->ReconstructNode(*EdNode);
+							EdNode->RemoveOptionPin();
+
+							const UDataflowSchema* const Schema = CastChecked<UDataflowSchema>(EdGraph->GetSchema());
+							Schema->ReconstructNode(*EdNode);
+						}
+					}
 				}
 			}
 		}
@@ -628,28 +889,33 @@ bool SDataflowGraphEditor::CanRemoveOptionPin() const
 {
 	bool bCanRemoveOptionPin = false;
 
-	const UDataflow* const Graph = DataflowAsset.Get();
-	if (const UE::Dataflow::FGraph* const DataflowGraph = Graph->GetDataflow().Get())
+	if (TStrongObjectPtr<UEdGraph> EdGraph = EdGraphWeakPtr.Pin())
 	{
-		const FGraphPanelSelectionSet& SelectedNodes = GetSelectedNodes();
-
-		// Iterate over all nodes, and add the pin
-		for (FGraphPanelSelectionSet::TConstIterator It(SelectedNodes); It; ++It)
+		if (UDataflow* DataflowAsset = UDataflow::GetDataflowAssetFromEdGraph(EdGraph.Get()))
 		{
-			if (const UDataflowEdNode* const EdNode = Cast<UDataflowEdNode>(*It))
+			if (const UE::Dataflow::FGraph* const DataflowGraph = DataflowAsset->GetDataflow().Get())
 			{
-				if (const TSharedPtr<const FDataflowNode> Node = DataflowGraph->FindBaseNode(EdNode->DataflowNodeGuid))
-				{
-					bCanRemoveOptionPin = Node->CanRemovePin();
-				}
-				else
-				{
-					bCanRemoveOptionPin = false;
-				}
+				const FGraphPanelSelectionSet& SelectedNodes = GetSelectedNodes();
 
-				if (!bCanRemoveOptionPin)
+				// Iterate over all nodes, and add the pin
+				for (FGraphPanelSelectionSet::TConstIterator It(SelectedNodes); It; ++It)
 				{
-					break;  // One bad node is good enough to return false
+					if (const UDataflowEdNode* const EdNode = Cast<UDataflowEdNode>(*It))
+					{
+						if (const TSharedPtr<const FDataflowNode> Node = DataflowGraph->FindBaseNode(EdNode->DataflowNodeGuid))
+						{
+							bCanRemoveOptionPin = Node->CanRemovePin();
+						}
+						else
+						{
+							bCanRemoveOptionPin = false;
+						}
+
+						if (!bCanRemoveOptionPin)
+						{
+							break;  // One bad node is good enough to return false
+						}
+					}
 				}
 			}
 		}
@@ -660,14 +926,14 @@ bool SDataflowGraphEditor::CanRemoveOptionPin() const
 
 void SDataflowGraphEditor::DuplicateSelectedNodes()
 {
-	if (UDataflow* Graph = DataflowAsset.Get())
+	if (TStrongObjectPtr<UEdGraph> EdGraph = EdGraphWeakPtr.Pin())
 	{
 		const TSharedPtr<SDataflowGraphEditor>& DataflowGraphEditor = SharedThis(this);
 		const FGraphPanelSelectionSet& SelectedNodes = GetSelectedNodes();
 
 		if (SelectedNodes.Num() > 0)
 		{
-			FDataflowEditorCommands::DuplicateNodes(Graph, DataflowGraphEditor, SelectedNodes);
+			FDataflowEditorCommands::DuplicateNodes(EdGraph.Get(), DataflowGraphEditor, SelectedNodes);
 		}
 	}
 }
@@ -689,48 +955,265 @@ bool SDataflowGraphEditor::GetPinVisibility(SGraphEditor::EPinVisibility PinVisi
 
 void SDataflowGraphEditor::AddReferencedObjects(FReferenceCollector& Collector)
 {
-	Collector.AddReferencedObject(DataflowAsset);
+	Collector.AddReferencedObject(EdGraphWeakPtr);
 	Collector.AddReferencedObject(AssetOwner);
 }
 
 void SDataflowGraphEditor::CopySelectedNodes()
 {
-	if (UDataflow* Graph = DataflowAsset.Get())
+	if (TStrongObjectPtr<UEdGraph> EdGraph = EdGraphWeakPtr.Pin())
 	{
 		const TSharedPtr<SDataflowGraphEditor>& DataflowGraphEditor = SharedThis(this);
 		const FGraphPanelSelectionSet& SelectedNodes = GetSelectedNodes();
 
 		if (SelectedNodes.Num() > 0)
 		{
-			FDataflowEditorCommands::CopyNodes(Graph, DataflowGraphEditor, SelectedNodes);
+			FDataflowEditorCommands::CopyNodes(EdGraph.Get(), DataflowGraphEditor, SelectedNodes);
 		}
 	}
 }
 
 void SDataflowGraphEditor::CutSelectedNodes()
 {
-	if (UDataflow* Graph = DataflowAsset.Get())
+	if (TStrongObjectPtr<UEdGraph> EdGraph = EdGraphWeakPtr.Pin())
 	{
 		const TSharedPtr<SDataflowGraphEditor>& DataflowGraphEditor = SharedThis(this);
 		const FGraphPanelSelectionSet& SelectedNodes = GetSelectedNodes();
 
 		if (SelectedNodes.Num() > 0)
 		{
-			FDataflowEditorCommands::CopyNodes(Graph, DataflowGraphEditor, SelectedNodes);
+			FDataflowEditorCommands::CopyNodes(EdGraph.Get(), DataflowGraphEditor, SelectedNodes);
 
-			FDataflowEditorCommands::DeleteNodes(DataflowAsset.Get(), SelectedNodes);
+			FDataflowEditorCommands::DeleteNodes(EdGraph.Get(), SelectedNodes);
 		}
 	}
 }
 
 void SDataflowGraphEditor::PasteSelectedNodes()
 {
-	if (UDataflow* Graph = DataflowAsset.Get())
+	if (TStrongObjectPtr<UEdGraph> EdGraph = EdGraphWeakPtr.Pin())
 	{
 		const TSharedPtr<SDataflowGraphEditor>& DataflowGraphEditor = SharedThis(this);
 
-		FDataflowEditorCommands::PasteNodes(Graph, DataflowGraphEditor);
+		FDataflowEditorCommands::PasteNodes(EdGraph.Get(), DataflowGraphEditor);
 	}
+}
+
+void SDataflowGraphEditor::OnStartWatchingPin()
+{
+	if (const UEdGraphPin* Pin = GetGraphPinForMenu())
+	{
+		if (UDataflowEdNode* EdNode = Cast<UDataflowEdNode>(Pin->GetOwningNode()))
+		{
+			EdNode->WatchPin(Pin, true);
+		}
+	}
+}
+
+bool SDataflowGraphEditor::CanStartWatchingPin() const
+{
+	return !CanStopWatchingPin();
+}
+
+void SDataflowGraphEditor::OnStopWatchingPin()
+{
+	if (const UEdGraphPin* Pin = GetGraphPinForMenu())
+	{
+		if (UDataflowEdNode* EdNode = Cast<UDataflowEdNode>(Pin->GetOwningNode()))
+		{
+			EdNode->WatchPin(Pin, false);
+		}
+	}
+}
+
+bool SDataflowGraphEditor::CanStopWatchingPin() const
+{
+	if (UEdGraphPin* Pin = const_cast<SDataflowGraphEditor*>(this)->GetGraphPinForMenu())
+	{
+		if (const UDataflowEdNode* EdNode = Cast<UDataflowEdNode>(Pin->GetOwningNode()))
+		{
+			return EdNode->IsPinWatched(Pin);
+		}
+	}
+	return false;
+}
+
+void SDataflowGraphEditor::InitGraphEditorMessageBar()
+{
+	SAssignNew(MessageBar, SHorizontalBox)
+		+ SHorizontalBox::Slot()
+		.HAlign(HAlign_Center)
+		.VAlign(VAlign_Bottom)
+		.FillWidth(1.0f)
+		.Padding(FMargin(0.0f, 0.0f, 0.f, 15.f))
+		[
+			SNew(SBorder)
+				.BorderImage(FCoreStyle::Get().GetBrush(TEXT("BlackBrush")))
+				.BorderBackgroundColor(FLinearColor::Red)
+				.Padding(FMargin(20.f, 5.0f, 20.f, 5.0f))
+				[
+					SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot()
+						.VAlign(VAlign_Center)
+						.Padding(FMargin(0.f, 0.f, 0.f, 0.f))
+						.FillWidth(1.0f)
+						[
+							SNew(STextBlock)
+								.Text(this, &SDataflowGraphEditor::GetGraphEditorOverlayText)
+								.Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
+						]
+				]
+		];
+
+	auto UpdateGraphForEvalEnabled = [this](bool bGraphEvalEnabled)
+	{
+		if (EdGraphObj)
+		{
+			for (UEdGraphNode* const Node : EdGraphObj->Nodes)
+			{
+				Node->SetForceDisplayAsDisabled(!bGraphEvalEnabled);
+			}
+		}
+
+		if (MessageBar)
+		{
+			MessageBar->SetVisibility(bGraphEvalEnabled ? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible);
+		}
+		MessageBarText = bGraphEvalEnabled ? FText() : LOCTEXT("DataflowGraphEditorOverlayTextPaused", "GRAPH EVALUATION PAUSED");
+	};
+
+	IConsoleVariable* const ConsoleVar = IConsoleManager::Get().FindConsoleVariable(TEXT("p.Dataflow.EnableGraphEval"));
+	const bool bDataflowEnableGraphEval = ConsoleVar ? ConsoleVar->GetBool() : true;
+	UpdateGraphForEvalEnabled(bDataflowEnableGraphEval);
+
+	if (ConsoleVar)
+	{
+		CVarChangedDelegateHandle = ConsoleVar->OnChangedDelegate().AddLambda([this, UpdateGraphForEvalEnabled](IConsoleVariable* Var)
+		{
+			const bool bEvalEnabled = Var->GetBool();
+			UpdateGraphForEvalEnabled(bEvalEnabled);
+		});
+	}
+}
+
+void SDataflowGraphEditor::InitEvaluationProgressBar()
+{
+	const FSlateBrush* OverlayBrush = FAppStyle::Get().GetBrush("EditorViewport.OverlayBrush");
+
+	auto GetBarVisibility = [this]() ->EVisibility
+		{
+			bool bVisible = false;
+			if (TSharedPtr<UE::Dataflow::FContext> Context = GetDataflowContext())
+			{
+				bVisible = Context->IsAsyncEvaluating();
+			}
+			return bVisible ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+		};
+
+	auto GetProgressText = [this]() -> FText
+		{
+			FText ProgressText;
+			if (TSharedPtr<UE::Dataflow::FContext> Context = GetDataflowContext())
+			{
+				int32 NumPendingTasks = 0;
+				int32 NumRunningTasks = 0;
+				int32 NumCompletedTasks = 0;
+				Context->GetAsyncEvaluationStats(NumPendingTasks, NumRunningTasks, NumCompletedTasks);
+
+				ProgressText = FText::Format(
+					LOCTEXT("DataflowGraphEditor_ProgressText", "Pending: {1} | Running: {0} | Completed: {2}"),
+					NumPendingTasks,
+					NumRunningTasks,
+					NumCompletedTasks
+				);
+			}
+			return ProgressText;
+		};
+
+	auto GetProgressPercent = [this]() -> float
+		{
+			float Percent = 0.f;
+			if (TSharedPtr<UE::Dataflow::FContext> Context = GetDataflowContext())
+			{
+				int32 NumPendingTasks = 0;
+				int32 NumRunningTasks = 0;
+				int32 NumCompletedTasks = 0;
+				Context->GetAsyncEvaluationStats(NumPendingTasks, NumRunningTasks, NumCompletedTasks);
+
+				const int32 TotalTasks = (NumPendingTasks + NumRunningTasks + NumCompletedTasks);
+				Percent = static_cast<float>(NumCompletedTasks) / static_cast<float>(TotalTasks);
+			}
+			return Percent;
+		};
+
+	auto OnCancel = [this]() -> FReply
+		{
+			if (TSharedPtr<UE::Dataflow::FContext> Context = GetDataflowContext())
+			{
+				Context->CancelAsyncEvaluation();
+			}
+			return FReply::Handled();
+		};
+
+	SAssignNew(EvaluationProgressBar, SHorizontalBox)
+	.Visibility_Lambda(GetBarVisibility)
+
+	+SHorizontalBox::Slot()
+		.HAlign(HAlign_Center)
+		.VAlign(VAlign_Bottom)
+		.FillWidth(1.0)
+		.Padding(FMargin(0.0f, 0.0f, 0.f, 15.f))
+		[
+			SNew(SBorder)
+			.BorderImage(OverlayBrush)
+			[
+				SNew(SHorizontalBox)
+				
+				// Text + progress bar 
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.Padding(8)
+				[
+					SNew(SVerticalBox)
+
+					// Progress text
+					+ SVerticalBox::Slot()
+					.VAlign(VAlign_Center)
+					.Padding(4)
+					[
+						SNew(STextBlock)
+						.Text_Lambda(GetProgressText)
+					]
+
+					// Progress bar 
+					+ SVerticalBox::Slot()
+					.VAlign(VAlign_Center)
+					.Padding(4)
+					[
+						SNew(SProgressBar)
+						.Percent_Lambda(GetProgressPercent)
+					]
+				]
+
+				// Cancel button
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.Padding(8)
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("DataflowGraphEditor_CancelText", "Cancel"))
+					.ToolTipText(LOCTEXT("DataflowGraphEditor_CancelTooltip", "Cancel current evaluation"))
+					.HAlign(HAlign_Center)
+					.VAlign(VAlign_Center)
+					.OnClicked_Lambda(OnCancel)
+				]
+			]
+		];
+}
+
+FText SDataflowGraphEditor::GetGraphEditorOverlayText() const
+{
+	return MessageBarText;
 }
 
 #undef LOCTEXT_NAMESPACE

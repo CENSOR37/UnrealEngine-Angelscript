@@ -172,6 +172,18 @@ void UAnimNextVariableEntry::SetBindingType(UScriptStruct* InBindingTypeStruct, 
 	BroadcastModified(EAnimNextEditorDataNotifType::VariableBindingChanged);
 }
 
+void UAnimNextVariableEntry::SetBinding(TInstancedStruct<FAnimNextVariableBindingData>&& InBinding, bool bSetupUndoRedo)
+{
+	if(bSetupUndoRedo)
+	{
+		Modify();
+	}
+
+	Binding.BindingData = MoveTemp(InBinding);
+
+	BroadcastModified(EAnimNextEditorDataNotifType::VariableBindingChanged);
+}
+
 TConstStructView<FAnimNextVariableBindingData> UAnimNextVariableEntry::GetBinding() const
 {
 	return Binding.BindingData;
@@ -226,3 +238,20 @@ void UAnimNextVariableEntry::PostLoad()
 		}
 	}
 }
+
+#if WITH_EDITOR
+
+void UAnimNextVariableEntry::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
+{
+	if(PropertyChangedEvent.Property && PropertyChangedEvent.Property->GetName() == GET_MEMBER_NAME_CHECKED(UAnimNextVariableEntry, Type))
+	{
+		SetType(Type);
+	}
+	else
+	{
+		// Call super to broadcast general changed event
+		Super::PostEditChangeProperty(PropertyChangedEvent);
+	}
+}
+
+#endif

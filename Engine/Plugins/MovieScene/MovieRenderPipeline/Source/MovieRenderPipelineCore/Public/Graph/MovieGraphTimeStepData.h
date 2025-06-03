@@ -24,6 +24,7 @@ public:
 		, RenderedFrameNumber(0)
 		, FrameDeltaTime(0.f)
 		, WorldTimeDilation(0.f)
+		, bHasRelativeTimeBeenUsed(false)
 		, WorldSeconds(0.f)
 		, MotionBlurFraction(0.f)
 		, FrameRate(0, 0)
@@ -57,6 +58,10 @@ public:
 	
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Movie Graph")
 	float WorldTimeDilation;
+
+	/** True if time dilation was used on this frame, or any in the past, even if WorldTimeDilation has returned to 1.0 */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Movie Graph")
+	bool bHasRelativeTimeBeenUsed;
 	
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Movie Graph")
 	float WorldSeconds;

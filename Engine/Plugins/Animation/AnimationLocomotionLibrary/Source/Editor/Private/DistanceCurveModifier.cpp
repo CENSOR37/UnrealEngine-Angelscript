@@ -49,7 +49,8 @@ void UDistanceCurveModifier::OnApply_Implementation(UAnimSequence* Animation)
 			const float Time = Step * SampleInterval;
 
 			const bool bAllowLooping = false;
-			const FVector RootMotionTranslation = Animation->ExtractRootMotion(Time, SampleInterval, bAllowLooping).GetTranslation();
+			const FAnimExtractContext Context(static_cast<double>(Time), true, FDeltaTimeRecord(SampleInterval), bAllowLooping);
+			const FVector RootMotionTranslation = Animation->ExtractRootMotion(Context).GetTranslation();
 			const float RootMotionSpeedSq = CalculateMagnitudeSq(RootMotionTranslation, Axis) / SampleInterval;
 
 			if (RootMotionSpeedSq < MinSpeedSq)
@@ -71,7 +72,7 @@ void UDistanceCurveModifier::OnApply_Implementation(UAnimSequence* Animation)
 		// TODO: This works for clips that are broken into starts/stops/pivots, but needs to be rethought for more complex clips.
 		const float ValueSign = (Time < TimeOfMinSpeed) ? -1.0f : 1.0f;
 
-		const FVector RootMotionTranslation = Animation->ExtractRootMotionFromRange(TimeOfMinSpeed, Time).GetTranslation();
+		const FVector RootMotionTranslation = Animation->ExtractRootMotionFromRange(TimeOfMinSpeed, Time, FAnimExtractContext()).GetTranslation();
 		UAnimationBlueprintLibrary::AddFloatCurveKey(Animation, CurveName, Time, ValueSign * CalculateMagnitude(RootMotionTranslation, Axis));
 	}
 }
@@ -86,10 +87,10 @@ float UDistanceCurveModifier::CalculateMagnitude(const FVector& Vector, EDistanc
 {
 	switch (Axis)
 	{
-	case EDistanceCurve_Axis::X:		return FMath::Abs(Vector.X); break;
-	case EDistanceCurve_Axis::Y:		return FMath::Abs(Vector.Y); break;
-	case EDistanceCurve_Axis::Z:		return FMath::Abs(Vector.Z); break;
-	default: return FMath::Sqrt(CalculateMagnitudeSq(Vector, Axis)); break;
+	case EDistanceCurve_Axis::X:		return FMath::Abs(Vector.X);
+	case EDistanceCurve_Axis::Y:		return FMath::Abs(Vector.Y);
+	case EDistanceCurve_Axis::Z:		return FMath::Abs(Vector.Z);
+	default: return FMath::Sqrt(CalculateMagnitudeSq(Vector, Axis));
 	}
 }
 
@@ -97,13 +98,13 @@ float UDistanceCurveModifier::CalculateMagnitudeSq(const FVector& Vector, EDista
 {
 	switch (Axis)
 	{
-	case EDistanceCurve_Axis::X:		return FMath::Square(FMath::Abs(Vector.X)); break;
-	case EDistanceCurve_Axis::Y:		return FMath::Square(FMath::Abs(Vector.Y)); break;
-	case EDistanceCurve_Axis::Z:		return FMath::Square(FMath::Abs(Vector.Z)); break;
-	case EDistanceCurve_Axis::XY:		return Vector.X * Vector.X + Vector.Y * Vector.Y; break;
-	case EDistanceCurve_Axis::XZ:		return Vector.X * Vector.X + Vector.Z * Vector.Z; break;
-	case EDistanceCurve_Axis::YZ:		return Vector.Y * Vector.Y + Vector.Z * Vector.Z; break;
-	case EDistanceCurve_Axis::XYZ:		return Vector.X * Vector.X + Vector.Y * Vector.Y + Vector.Z * Vector.Z; break;
+	case EDistanceCurve_Axis::X:		return FMath::Square(FMath::Abs(Vector.X));
+	case EDistanceCurve_Axis::Y:		return FMath::Square(FMath::Abs(Vector.Y));
+	case EDistanceCurve_Axis::Z:		return FMath::Square(FMath::Abs(Vector.Z));
+	case EDistanceCurve_Axis::XY:		return Vector.X * Vector.X + Vector.Y * Vector.Y;
+	case EDistanceCurve_Axis::XZ:		return Vector.X * Vector.X + Vector.Z * Vector.Z;
+	case EDistanceCurve_Axis::YZ:		return Vector.Y * Vector.Y + Vector.Z * Vector.Z;
+	case EDistanceCurve_Axis::XYZ:		return Vector.X * Vector.X + Vector.Y * Vector.Y + Vector.Z * Vector.Z;
 	default: check(false); break;
 	}
 

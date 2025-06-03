@@ -10,6 +10,7 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Math/UnrealMathUtility.h"
 #include "Math/NumericLimits.h"
+#include "Misc/AxisDisplayInfo.h"
 
 // yuck global value set by Editor
 static const FSceneView* GlobalCurrentSceneView = nullptr;
@@ -82,6 +83,15 @@ UViewAdjustedStaticMeshGizmoComponent* UE::GizmoRenderingUtil::CreateDefaultMate
 	// Not sure that this actually gets respected in any way for non-PDI calls, but just in case
 	Component->DepthPriorityGroup = SDPG_Foreground;
 
+	Component->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+	// Important: make it so that typical world line traces don't hit this gizmo component. 
+	Component->SetCollisionResponseToAllChannels(ECR_Ignore);
+	// The LineTraceComponent calls that UGizmoComponentHitTarget uses work even without us being bound
+	//  to a particular collision channel (so the following two lines are not strictly speaking necessary),
+	//  but let's go ahead and associate ourselves with the COLLISION_GIZMO channel (modeled on UGizmoHandleGroup::CreateMeshHandle).
+	Component->SetCollisionResponseToChannel(COLLISION_GIZMO, ECollisionResponse::ECR_Block);
+	Component->SetCollisionObjectType(COLLISION_GIZMO);
+
 	Component->SetAllMaterials(UE::GizmoRenderingUtil::GetDefaultGizmoComponentMaterial(Color, Component));
 	if (bAddHoverMaterial)
 	{
@@ -106,9 +116,9 @@ float UE::GizmoRenderingUtil::CalculateLocalPixelToWorldScale(
 {
 	using namespace GizmoRenderingUtilLocals;
 
-	if (!View)
+	if (!ensure(View))
 	{
-		return 0.0f;
+		return 1.0f;
 	}
 
 	UE::GizmoRenderingUtil::FSceneViewWrapper Wrapper(*View);
@@ -145,12 +155,26 @@ float UE::GizmoRenderingUtil::CalculateViewDependentScaleAndFlatten(
 	const float InScale,
 	FVector& OutFlattenScale)
 {
-	const FMatrix& ViewMatrix = View->ViewMatrices.GetViewMatrix();
-	bool bIsPerspective = View->ViewMatrices.GetProjectionMatrix().M[3][3] < 1.0f;
+	if (!ensure(View))
+	{
+		return 1.0f;
+	}
+	UE::GizmoRenderingUtil::FSceneViewWrapper Wrapper(*View);
+	return CalculateViewDependentScaleAndFlatten(View, Location, InScale, OutFlattenScale);
+}
+
+float UE::GizmoRenderingUtil::CalculateViewDependentScaleAndFlatten(
+	const UE::GizmoRenderingUtil::ISceneViewInterface* View, 
+	const FVector& Location, 
+	const float InScale, 
+	FVector& OutFlattenScale)
+{
+	const FMatrix& ViewMatrix = View->GetViewMatrix();
+	bool bIsPerspective = View->GetProjectionMatrix().M[3][3] < 1.0f;
 	bool bIsOrthoXY = !bIsPerspective && FMath::Abs(ViewMatrix.M[2][2]) > 0.0f;
 	bool bIsOrthoXZ = !bIsPerspective && FMath::Abs(ViewMatrix.M[1][2]) > 0.0f;
 	bool bIsOrthoYZ = !bIsPerspective && FMath::Abs(ViewMatrix.M[0][2]) > 0.0f;
-	float UniformScale = static_cast<float> (InScale * View->WorldToScreen(Location).W * (4.0 / View->UnscaledViewRect.Width() / View->ViewMatrices.GetProjectionMatrix().M[0][0]));
+	float UniformScale = static_cast<float> (InScale * View->WorldToScreen(Location).W * (4.0 / View->GetUnscaledViewRect().Width() / View->GetProjectionMatrix().M[0][0]));
 
 	// Clamp to tolerance to prevent division by zero.
 	// @todo change to use MathUtil<RealType>::ZeroTolerance and TMathUtil<RealType>::SignNonZero(Value)
@@ -186,7 +210,13 @@ float UE::GizmoRenderingUtil::CalculateViewDependentScaleAndFlatten(
 
 UMaterialInterface* UE::GizmoRenderingUtil::GetDefaultGizmoComponentMaterial(const FLinearColor& Color, UObject* Outer)
 {
-	UMaterialInterface* Material = LoadObject<UMaterial>(nullptr, TEXT("/MeshModelingToolsetExp/Materials/GizmoComponentMaterial"));
+	return GetDefaultGizmoComponentMaterial(Color, FDefaultGizmoMaterialExtraParams(), Outer);
+}
+
+UMaterialInterface* UE::GizmoRenderingUtil::GetDefaultGizmoComponentMaterial(const FLinearColor & Color, const FDefaultGizmoMaterialExtraParams & Params, UObject * Outer)
+{
+	UMaterialInterface* Material = Params.bDimOccluded ? LoadObject<UMaterial>(nullptr, TEXT("/Engine/InteractiveToolsFramework/Materials/GizmoComponentMaterial"))
+		: LoadObject<UMaterial>(nullptr, TEXT("/Engine/InteractiveToolsFramework/Materials/GizmoComponentMaterial_NotDimmed"));
 	if (Material == nullptr)
 	{
 		return nullptr;
@@ -204,11 +234,11 @@ FLinearColor UE::GizmoRenderingUtil::GetDefaultAxisColor(EAxis::Type Axis)
 	switch (Axis)
 	{
 	case EAxis::X:
-		return FLinearColor(0.594f, 0.0197f, 0.0f);
+		return AxisDisplayInfo::GetAxisColor(EAxisList::X);
 	case EAxis::Y:
-		return FLinearColor(0.1349f, 0.3959f, 0.0f);
+		return AxisDisplayInfo::GetAxisColor(EAxisList::Y);
 	case EAxis::Z:
-		return FLinearColor(0.0251f, 0.207f, 0.85f);
+		return AxisDisplayInfo::GetAxisColor(EAxisList::Z);
 	default:
 		return FLinearColor::White;
 	}

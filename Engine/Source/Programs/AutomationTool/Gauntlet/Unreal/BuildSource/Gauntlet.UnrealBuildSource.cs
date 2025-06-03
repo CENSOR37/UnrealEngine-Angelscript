@@ -8,6 +8,9 @@ using System.Text.RegularExpressions;
 using System.IO;
 using System.Linq;
 using EpicGames.Core;
+using System.Text.Json.Serialization;
+using System.Text.Json;
+using UnrealGame;
 
 namespace Gauntlet
 {
@@ -29,9 +32,40 @@ namespace Gauntlet
 
 		public int Changelist { get; protected set; }
 
+		public int Preflight { get; protected set; }
+
 		public bool EditorValid { get; protected set; }
 
 		protected Dictionary<UnrealTargetPlatform, List<IBuild>> DiscoveredBuilds;
+
+		protected class ArtifactMetadata
+		{
+			[JsonPropertyName("change")]
+			public string Change { get; set; }
+			[JsonPropertyName("preflight")]
+			public string Preflight { get; set; }
+			[JsonPropertyName("branch")]
+			public string Branch { get; set; }
+			[JsonPropertyName("buildName")]
+			public string BuildName { get; set; }
+			[JsonPropertyName("configuration")]
+			public string Configuration { get; set; }
+			[JsonPropertyName("platform")]
+			public string Platform { get; set; }
+			[JsonPropertyName("type")]
+			public string Type { get; set; }
+
+			public static ArtifactMetadata LoadFromJson(string FilePath)
+			{
+				JsonSerializerOptions Options = new JsonSerializerOptions
+				{
+					PropertyNameCaseInsensitive = true
+				};
+				string JsonString = File.ReadAllText(FilePath);
+				ArtifactMetadata JsonTestPassResults = JsonSerializer.Deserialize<ArtifactMetadata>(JsonString, Options);
+				return JsonTestPassResults;
+			}
+		}
 
 		public UnrealBuildSource(string InProjectName, FileReference InProjectPath, DirectoryReference InUnrealPath, bool InUsesSharedBuildType, string BuildReference) 
 		{
@@ -105,9 +139,56 @@ namespace Gauntlet
 				Changelist = 0;
 			}
 
+			// Preflight?
+			M = Regex.Match(BuildName, @"-PF-(\d+)");
+			Preflight = M.Success? Convert.ToInt32(M.Groups[1].Value) : 0;
+
+			// Look if the build has an artifact metadata file
+			string ArtifactMetadataFilePath = Path.Combine(InBuildArgument, "artifactmetadata.json");
+			if (File.Exists(ArtifactMetadataFilePath))
+			{
+				ArtifactMetadata Metadata = null;
+				try
+				{
+					Metadata = ArtifactMetadata.LoadFromJson(ArtifactMetadataFilePath);
+				}
+				catch (Exception Ex)
+				{
+					Log.Warning("Could not parse ArtifactMetadata file '{File}': {Exception}", ArtifactMetadataFilePath, Ex.Message);
+				}
+				if (Metadata != null)
+				{
+					if (!string.IsNullOrEmpty(Metadata.Branch))
+					{
+						Branch = Metadata.Branch;
+					}
+					if (!string.IsNullOrEmpty(Metadata.Change))
+					{
+						int MetaChange;
+						if (int.TryParse(Metadata.Change, out MetaChange))
+						{
+							Changelist = MetaChange;
+						}
+					}
+					if (!string.IsNullOrEmpty(Metadata.Preflight))
+					{
+						int MetaPreflight;
+						if (int.TryParse(Metadata.Preflight, out MetaPreflight))
+						{
+							Preflight = MetaPreflight;
+						}
+					}
+					if (!string.IsNullOrEmpty(Metadata.BuildName))
+					{
+						BuildName = Metadata.BuildName;
+					}
+				}
+			}
+
 			// allow user overrides (TODO - centralize all this!)
 			Branch = Globals.Params.ParseValue("branch", Branch);
 			Changelist = Convert.ToInt32(Globals.Params.ParseValue("changelist", Changelist.ToString()));
+			Preflight = Convert.ToInt32(Globals.Params.ParseValue("preflight", Preflight.ToString()));
 
 			// We resolve these on demand
 			DiscoveredBuilds = new Dictionary<UnrealTargetPlatform, List<IBuild>>();
@@ -287,6 +368,9 @@ namespace Gauntlet
 					DiscoveredBuilds[NewBuild.Platform] = new List<IBuild>();
 				}
 
+				string Flavor = string.IsNullOrEmpty(NewBuild.Flavor) ? "None" : NewBuild.Flavor;
+				Log.Info("Adding {Platform} {BuildType} | Configuration: {Configuration} | Flavor: {Flavor} | Flags: {Flags} | PreferenceOrder: {PreferenceOrder}", 
+					NewBuild.Platform, NewBuild.GetType().Name, NewBuild.Configuration, Flavor, NewBuild.Flags, NewBuild.PreferenceOrder);
 				DiscoveredBuilds[NewBuild.Platform].Add(NewBuild);
 			}
 		}
@@ -311,18 +395,22 @@ namespace Gauntlet
 			if (InUnrealPath != null)
 			{
 				// check for the editor
-				string EditorExe = Path.Combine(InUnrealPath.FullName, GetRelativeExecutablePath(UnrealTargetRole.Editor, BuildHostPlatform.Current.Platform, InConfiguration));
-
+				string EditorExe  = Path.Combine(InUnrealPath.FullName, GetRelativeExecutablePath(UnrealTargetRole.Editor, BuildHostPlatform.Current.Platform, InConfiguration));
+				string OverlayExe = Path.Combine(InUnrealPath.FullName, GetModuleOverlayExecutablePath(UnrealTargetRole.Editor, BuildHostPlatform.Current.Platform));
+				
 				if (Utils.SystemHelpers.ApplicationExists(EditorExe))
 				{
 					EditorBuild NewBuild = new EditorBuild(EditorExe, InConfiguration);
 
 					return NewBuild;
 				}
-				else
+				
+				if (Utils.SystemHelpers.ApplicationExists(OverlayExe))
 				{
-					Log.Info("No editor binaries found at {0}. Unable to create an editor build source.", EditorExe);
+					return new EditorBuild(OverlayExe, InConfiguration);
 				}
+				
+				Log.Info("No editor binaries found at {0}. Unable to create an editor build source.", EditorExe);
 			}
 			else
 			{
@@ -375,7 +463,7 @@ namespace Gauntlet
 				{
 					foreach (string Path in BuildPaths)
 					{
-						IEnumerable<IFolderBuildSource> BuildSources = Gauntlet.Utils.InterfaceHelpers.FindImplementations<IFolderBuildSource>()
+						IEnumerable<IFolderBuildSource> BuildSources = Gauntlet.Utils.InterfaceHelpers.FindImplementations<IFolderBuildSource>(true)
 																			.Where(BS => BS.CanSupportPlatform(InPlatform));
 
 						foreach (var BS in BuildSources)
@@ -389,7 +477,6 @@ namespace Gauntlet
 
 							foreach (IBuild Build in Builds)
 							{
-								Log.Info("Adding build {0} with flags {1} priority {2}", BS.BuildName, Build.Flags, Build.PreferenceOrder);
 								AddBuild(Build);
 							}
 						}
@@ -528,6 +615,8 @@ namespace Gauntlet
 				Issues.ForEach(S => Log.Error(S));
 				return null;
 			}
+			
+			UnrealTestConfiguration TestConfig = Role.Options as UnrealTestConfiguration;
 
 			UnrealAppConfig Config = new UnrealAppConfig();
 
@@ -539,6 +628,7 @@ namespace Gauntlet
 			Config.Configuration = Role.Configuration;
 			Config.CommandLineParams = new GauntletCommandLine(Role.CommandLineParams);
             Config.FilesToCopy = new List<UnrealFileToCopy>();
+            Config.MaxDuration = (int)(TestConfig?.MaxDuration ?? 0);
 
 			// new system of retrieving and encapsulating the info needed to install/launch. Android & Mac
 			Config.Build = GetMatchingBuilds(Role.RoleType, Role.Platform, Role.Configuration, Role.RequiredBuildFlags, Role.RequiredFlavor).OrderBy(B => B.PreferenceOrder).FirstOrDefault();
@@ -693,6 +783,18 @@ namespace Gauntlet
 			Gauntlet.Log.Verbose(string.Format("Post-formatting Commandline: {0}", CommandlineToReturn));
 
 			return CommandlineToReturn;
+		}
+
+
+		/// <summary>
+		/// Get the module overlay binary path for a particular configuration
+		/// </summary>
+		private string GetModuleOverlayExecutablePath(UnrealTargetRole role, UnrealTargetPlatform platform)
+		{
+			return Path.Join(
+				"Engine", "Binaries", platform.ToString(),
+				UnrealHelpers.CustomModuleToRoles.FirstOrDefault(module => module.Value == role).Key
+			);
 		}
 
 		/// <summary>

@@ -11,12 +11,16 @@ namespace UE::Online {
 struct FOnlineServicesCommonConfig
 {
 	int32 MaxConcurrentOperations = 16;
+	float SecondsToSleepForOutstandingOperations = 0.01;
+	float SecondsToFlushForOutstandingOperations = 0;
 };
 
 namespace Meta {
 
 BEGIN_ONLINE_STRUCT_META(FOnlineServicesCommonConfig)
-	ONLINE_STRUCT_FIELD(FOnlineServicesCommonConfig, MaxConcurrentOperations)
+	ONLINE_STRUCT_FIELD(FOnlineServicesCommonConfig, MaxConcurrentOperations),
+	ONLINE_STRUCT_FIELD(FOnlineServicesCommonConfig, SecondsToSleepForOutstandingOperations),
+	ONLINE_STRUCT_FIELD(FOnlineServicesCommonConfig, SecondsToFlushForOutstandingOperations)
 END_ONLINE_STRUCT_META()
 
 }
@@ -31,10 +35,13 @@ FOnlineServicesCommon::FOnlineServicesCommon(const FString& InServiceConfigName,
 	, ConfigProvider(MakeUnique<FOnlineConfigProviderGConfig>(GEngineIni))
 	, ServiceConfigName(InServiceConfigName)
 	, SerialQueue(ParallelQueue)
+	, bPreShutdownComplete(false)
 {
 }
 
-FOnlineServicesCommon::~FOnlineServicesCommon() = default;
+FOnlineServicesCommon::~FOnlineServicesCommon()
+{
+}
 
 void FOnlineServicesCommon::Init()
 {
@@ -47,11 +54,66 @@ void FOnlineServicesCommon::Init()
 	RegisterComponents();
 	Initialize();
 	PostInitialize();
+
+	UE_LOG(LogOnlineServices, Log, TEXT("%p %s online services instance initialize"), this, LexToString(GetServicesProvider()));
+}
+
+void FOnlineServicesCommon::Flush(EAsyncOpFlushReason FlushReason)
+{
+	UE_LOG(LogOnlineServices, Log, TEXT("%p %s online services instance flushing remain operations"), this, LexToString(GetServicesProvider()));
+
+	FOnlineServicesCommonConfig Config;
+	LoadConfig(Config);
+
+	float SecondsToSleep = Config.SecondsToSleepForOutstandingOperations;
+	double CurrentTime = FPlatformTime::Seconds();
+	double LastFlushTickTime = CurrentTime;
+	double BeginWaitTime = CurrentTime;
+	double TimeToWaitBeforeCanceling = Config.SecondsToFlushForOutstandingOperations;
+
+	while (OpCache.HasAnyRunningOperation() && (CurrentTime - BeginWaitTime) < TimeToWaitBeforeCanceling)
+	{
+		FlushTick(CurrentTime - LastFlushTickTime);
+		LastFlushTickTime = CurrentTime;
+		FPlatformProcess::Sleep(SecondsToSleep);
+		CurrentTime = FPlatformTime::Seconds();
+	}
+
+	if (OpCache.HasAnyRunningOperation())
+	{
+		UE_LOG(LogOnlineServices, Warning, TEXT("%p %s online services flush timed out, cancelling all operations"), this, LexToString(GetServicesProvider()));
+
+		if (FlushReason == EAsyncOpFlushReason::Shutdown)
+		{
+			OpCache.ClearAllCallbacks();
+		}
+
+		OpCache.CancelAll();
+	}
+}
+
+void FOnlineServicesCommon::FlushTick(float DeltaSeconds)
+{
+	Tick(DeltaSeconds);
+
+	// In case any AsyncOp relies on CoreTicker
+	FTSTicker::GetCoreTicker().Tick(DeltaSeconds);
+
+	// TaskGraph also needs to be ticked to process messages that come back to the game thread
+	FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
 }
 
 void FOnlineServicesCommon::Destroy()
 {
+	if (OpCache.HasAnyRunningOperation())
+	{
+		Flush(EAsyncOpFlushReason::Shutdown);
+	}
+
+	UE_LOG(LogOnlineServices, Log, TEXT("%p %s online services instance destroy"), this, LexToString(GetServicesProvider()));
+
 	PreShutdown();
+
 	Shutdown();
 }
 
@@ -186,6 +248,8 @@ bool FOnlineServicesCommon::Tick(float DeltaSeconds)
 void FOnlineServicesCommon::PreShutdown()
 {
 	Components.Visit(&IOnlineComponent::PreShutdown);
+
+	bPreShutdownComplete = true;
 }
 
 void FOnlineServicesCommon::Shutdown()

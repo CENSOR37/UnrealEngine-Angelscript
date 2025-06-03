@@ -36,7 +36,7 @@ void FCustomizableObjectPopulationClassGenerator::GenerateParameters(
 			{
 				const bool SampledValue = BoolSamplers[SamplerIndex.SamplerIndex].Sample(Rand);
 
-				if (Instance->FindBoolParameterNameIndex(ParamName) != INDEX_NONE)
+				if (Instance->ContainsBoolParameter(ParamName))
 				{
 					Instance->SetBoolParameterSelectedOption(ParamName, SampledValue);
 				}
@@ -49,7 +49,7 @@ void FCustomizableObjectPopulationClassGenerator::GenerateParameters(
 				if (IntParamSampler.IsValidSampler())
 				{
 					const FString& OptionName = IntParamSampler.GetOptionName(IntParamSampler.Sample(Rand));
-					if (Instance->FindIntParameterNameIndex(ParamName) != INDEX_NONE)
+					if (Instance->ContainsIntParameter(ParamName))
 					{
 						if (!CustomizableObject->IsParameterMultidimensional(ParamName))
 						{
@@ -66,7 +66,7 @@ void FCustomizableObjectPopulationClassGenerator::GenerateParameters(
 			case EPopulationSamplerType::UNIFORM_FLOAT:
 			{
 				const float SampledValue = UniformFloatSamplers[SamplerIndex.SamplerIndex].Sample(Rand);
-				if (Instance->FindFloatParameterNameIndex(ParamName) != INDEX_NONE)
+				if (Instance->ContainsFloatParameter(ParamName))
 				{
 					if (!CustomizableObject->IsParameterMultidimensional(ParamName))
 					{
@@ -82,7 +82,7 @@ void FCustomizableObjectPopulationClassGenerator::GenerateParameters(
 			case EPopulationSamplerType::CURVE:
 			{
 				const float SampledValue = CurveSamplers[SamplerIndex.SamplerIndex].Sample(Rand);
-				if (Instance->FindFloatParameterNameIndex(ParamName) != INDEX_NONE)
+				if (Instance->ContainsFloatParameter(ParamName))
 				{
 					Instance->SetFloatParameterSelectedOption(ParamName, SampledValue);
 				}
@@ -91,7 +91,7 @@ void FCustomizableObjectPopulationClassGenerator::GenerateParameters(
 			case EPopulationSamplerType::RANGE:
 			{
 				const float SampledValue = RangesSamplers[SamplerIndex.SamplerIndex].Sample(Rand);
-				if (Instance->FindFloatParameterNameIndex(ParamName) != INDEX_NONE)
+				if (Instance->ContainsFloatParameter(ParamName))
 				{
 					Instance->SetFloatParameterSelectedOption(ParamName, SampledValue);
 				}
@@ -100,7 +100,7 @@ void FCustomizableObjectPopulationClassGenerator::GenerateParameters(
 			case EPopulationSamplerType::UNIFORM_CURVE_COLOR:
 			{
 				const FLinearColor SampledValue = UniformColorSamplers[SamplerIndex.SamplerIndex].Sample(Rand);
-				if (Instance->FindVectorParameterNameIndex(ParamName) != INDEX_NONE)
+				if (Instance->ContainsVectorParameter(ParamName))
 				{
 					Instance->SetColorParameterSelectedOption(ParamName, SampledValue);
 				}
@@ -108,7 +108,7 @@ void FCustomizableObjectPopulationClassGenerator::GenerateParameters(
 			}
 			case EPopulationSamplerType::CONSTANT_COLOR:
 			{
-				if (Instance->FindVectorParameterNameIndex(ParamName) != INDEX_NONE)
+				if (Instance->ContainsVectorParameter(ParamName))
 				{
 					Instance->SetColorParameterSelectedOption(ParamName, ConstantColors[SamplerIndex.SamplerIndex]);
 				}
@@ -201,7 +201,7 @@ void UCustomizableObjectPopulationGenerator::Init(TArray<UCustomizableObject*> _
 	}
 }
 
-bool UCustomizableObjectPopulationGenerator::IsCompiledForCook()
+bool UCustomizableObjectPopulationGenerator::IsCompiledForCook() const
 {
 	return Private.IsValid() && Private->bPopulationCompiledForCook;
 }
@@ -239,10 +239,10 @@ void UCustomizableObjectPopulationGenerator::Generate(
 		}
 	}
 
-	// Needed to keep the index of the eddited instance in the inner loops
+	// Needed to keep the index of the edited instance in the inner loops
 	int InstanceIndex = 0;
 
-	// Set Intances Objects.
+	// Set Instance Objects.
 	for (int32 I = 0; I < NumClasses; ++I)
 	{
 		UCustomizableObject* ClassObject = PopulationObjects[I];
@@ -253,14 +253,14 @@ void UCustomizableObjectPopulationGenerator::Generate(
 			OutPopulationInstances[C + InstanceIndex]->SetObject(ClassObject);
 		}
 
-		InstanceIndex = NumClassInstances;
+		InstanceIndex += NumClassInstances;
 	}
 
 	FRandomStream ParamRand(Seed);
 
 	InstanceIndex = 0;
 
-	// Generate Intances Parameters.
+	// Generate Instance Parameters.
 	for (int32 I = 0; I < NumClasses; ++I)
 	{
 		FCustomizableObjectPopulationClassGenerator& ClassGenerator = Private->ClassGenerators[I];
@@ -271,6 +271,6 @@ void UCustomizableObjectPopulationGenerator::Generate(
 			ClassGenerator.GenerateParameters(ParamRand, OutPopulationInstances[C + InstanceIndex]);
 		}
 
-		InstanceIndex = NumClassInstances;
+		InstanceIndex += NumClassInstances;
 	}
 }

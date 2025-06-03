@@ -3,11 +3,14 @@
 #pragma once
 
 #include "CoreTypes.h"
+#include "Delegates/Delegate.h"
 #include "GenericPlatform/GenericPlatformProcess.h"
 #include "Windows/WindowsSystemIncludes.h"
 
 class FEvent;
 class FRunnableThread;
+
+DECLARE_DELEGATE_OneParam(FLaunchURLOverride, const TCHAR*)
 
 /** Windows implementation of the process handle. */
 struct FProcHandle : public TProcHandle<Windows::HANDLE, nullptr>
@@ -139,13 +142,16 @@ public:
 	static CORE_API uint32 GetCurrentCoreNumber();
 	static CORE_API void SetThreadAffinityMask( uint64 AffinityMask );
 	static CORE_API void SetThreadName( const TCHAR* ThreadName );
+	static CORE_API void SetThreadPriority(EThreadPriority NewPriority);
 	static CORE_API const TCHAR* BaseDir();
 	static CORE_API const TCHAR* UserDir();
 	static CORE_API const TCHAR* UserTempDir();
 	static CORE_API const TCHAR* UserSettingsDir();
+	static CORE_API const TCHAR* UserHomeDir();
 	static CORE_API const TCHAR* UserSettingsDirMediumIntegrity();
 	static CORE_API const TCHAR* ApplicationSettingsDir();
 	static CORE_API FString GetApplicationSettingsDir(const ApplicationSettingsContext& Settings);
+	static CORE_API const TCHAR* WindowsSystemDir();
 	static CORE_API const TCHAR* ComputerName();
 	static CORE_API const TCHAR* UserName(bool bOnlyAlphaNumeric = true);
 	static CORE_API void SetCurrentWorkingDirectoryToBaseDir();
@@ -154,11 +160,10 @@ public:
 	static CORE_API const TCHAR* ExecutablePath();
 	static CORE_API const TCHAR* ExecutableName(bool bRemoveExtension = true);
 	static CORE_API FString GenerateApplicationPath( const FString& AppName, EBuildConfiguration BuildConfiguration);
+	static CORE_API const TCHAR* GetArchitectureSuffix();
 	static CORE_API const TCHAR* GetModuleExtension();
 	static CORE_API const TCHAR* GetBinariesSubdirectory();
 	static CORE_API const FString GetModulesDirectory();
-	static CORE_API bool CanLaunchURL(const TCHAR* URL);
-	static CORE_API void LaunchURL( const TCHAR* URL, const TCHAR* Parms, FString* Error );
 	static CORE_API FProcHandle CreateProc( const TCHAR* URL, const TCHAR* Parms, bool bLaunchDetached, bool bLaunchHidden, bool bLaunchReallyHidden, uint32* OutProcessID, int32 PriorityModifier, const TCHAR* OptionalWorkingDirectory, void* PipeWriteChild, void* PipeReadChild = nullptr);
 	static CORE_API FProcHandle CreateProc( const TCHAR* URL, const TCHAR* Parms, bool bLaunchDetached, bool bLaunchHidden, bool bLaunchReallyHidden, uint32* OutProcessID, int32 PriorityModifier, const TCHAR* OptionalWorkingDirectory, void* PipeWriteChild, void* PipeReadChild, void* PipeStdErrChild);
 	static CORE_API bool SetProcPriority(FProcHandle & InProcHandle, int32 PriorityModifier);
@@ -219,6 +224,13 @@ public:
 	 */
 	static CORE_API bool ShouldExpectLowIntegrityLevel();
 
+	/*
+	* Allows us to add an alternative route for launching URLs
+	*/
+	static CORE_API FLaunchURLOverride LaunchURLOverrideDelegate;
+	static CORE_API bool CanLaunchURL(const TCHAR* URL);	
+	static CORE_API void LaunchURL(const TCHAR* URL, const TCHAR* Parms, FString* Error);
+
 protected:
 
 	/**
@@ -231,6 +243,8 @@ protected:
 	static CORE_API void ReadFromPipes(FString* OutStrings[], Windows::HANDLE InPipes[], int32 PipeCount);
 
 private:
+
+	static void LaunchURLInternal(const TCHAR* URL, const TCHAR* Parms, FString* Error);
 
 	/**
 	 * Since Windows can only have one directory at a time,

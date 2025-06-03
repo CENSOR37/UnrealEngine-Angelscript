@@ -9,6 +9,7 @@
 #include "HAL/PlatformApplicationMisc.h"
 #include "IDetailChildrenBuilder.h"
 #include "IDetailGroup.h"
+#include "InstancedStructDetails.h"
 #include "Internationalization/Text.h"
 #include "MetasoundDataReference.h"
 #include "MetasoundDataReferenceMacro.h"
@@ -20,6 +21,7 @@
 #include "MetasoundFrontendDataTypeRegistry.h"
 #include "MetasoundFrontendRegistries.h"
 #include "MetasoundEditorSettings.h"
+#include "MetasoundNodeConfigurationCustomization.h"
 #include "Modules/ModuleManager.h"
 #include "PropertyCustomizationHelpers.h"
 #include "PropertyEditorDelegates.h"
@@ -1063,6 +1065,69 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			}
 		}
 
+		void FMetaSoundNodeDetailCustomization::CustomizeDetails(IDetailLayoutBuilder& InDetailLayout)
+		{
+			TArray<TWeakObjectPtr<UObject>> Objects;
+			InDetailLayout.GetObjectsBeingCustomized(Objects);
+			if (!Objects.IsEmpty())
+			{
+				UMetasoundEditorGraphNode* Node = Cast<UMetasoundEditorGraphNode>(Objects.Last().Get());
+				const UEdGraph* EdGraph = Node->GetGraph();
+				const UMetasoundEditorGraph* MetasoundGraph = CastChecked<UMetasoundEditorGraph>(EdGraph);
+				const FMetaSoundFrontendDocumentBuilder& DocBuilder = MetasoundGraph->GetBuilderChecked().GetBuilder();
+				// Only add configuration details customization if node has valid configuration
+				if (DocBuilder.FindNodeConfiguration(Node->GetNodeID()).IsValid())
+				{
+					// Walk the property path to find the node configuration handle
+					TSharedPtr<IPropertyHandle> DocumentHandle = InDetailLayout.AddObjectPropertyData({ MetasoundGraph->GetMetasound() }, FName(TEXT("RootMetasoundDocument")));
+					check(DocumentHandle);
+					TSharedPtr<IPropertyHandle> RootGraphHandle = DocumentHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FMetasoundFrontendDocument, RootGraph));
+					TSharedPtr<IPropertyHandle> PagedGraphsHandle = RootGraphHandle->GetChildHandle(FName(TEXT("PagedGraphs")));
+
+					const FGuid& PageID = DocBuilder.GetBuildPageID();
+					const int32 PageIndex = DocBuilder.FindPageIndex(PageID);
+					TSharedRef<IPropertyHandle> GraphHandle = PagedGraphsHandle->AsArray()->GetElement(PageIndex);
+					TSharedPtr<IPropertyHandle> NodesHandle = GraphHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FMetasoundFrontendGraph, Nodes));
+
+					const int32* NodeIndex = DocBuilder.FindNodeIndex(Node->GetNodeID());
+					if (NodeIndex != nullptr)
+					{
+						TSharedRef<IPropertyHandle> NodeHandle = NodesHandle->AsArray()->GetElement(*NodeIndex);
+						TSharedPtr<IPropertyHandle> ConfigurationHandle = NodeHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FMetasoundFrontendNode, Configuration));
+
+						// Use a custom details builder to add custom child property update behavior
+						// and hide the struct picker since users should only be able edit child values, not the struct type 
+						if (ConfigurationHandle && ConfigurationHandle->IsValidHandle())
+						{
+							const IMetasoundEditorModule& MetaSoundEditorModule = FModuleManager::GetModuleChecked<IMetasoundEditorModule>("MetaSoundEditor");
+
+							// Get underlying struct name
+							FName StructName;
+							ConfigurationHandle->EnumerateRawData([&StructName](void* RawData, const int32 DataIndex, const int32 /*NumDatas*/)
+							{
+								if (FInstancedStruct* InstancedStruct = static_cast<FInstancedStruct*>(RawData))
+								{
+									StructName = InstancedStruct->GetScriptStruct()->GetFName();
+								}
+								return true;
+							});
+
+							const FCreateNodeConfigurationDetails* CreateDetailsFunc = !StructName.IsNone() ? 
+								MetaSoundEditorModule.FindCreateCustomNodeConfigurationDetailsCustomization(StructName) : nullptr;
+
+							TSharedRef<IDetailCustomNodeBuilder> DataDetailsBuilder = CreateDetailsFunc ? 
+								// User custom registered details 
+								(*CreateDetailsFunc)(ConfigurationHandle, TWeakObjectPtr<UMetasoundEditorGraphNode>(Node)) : 
+								// Default details
+								MakeShared<FMetaSoundNodeConfigurationDataDetails>(ConfigurationHandle, TWeakObjectPtr<UMetasoundEditorGraphNode>(Node));
+
+							InDetailLayout.EditCategory("General").AddCustomBuilder(DataDetailsBuilder);
+						}
+					}
+				}
+			}
+		}
+
 		void FMetasoundMemberDetailCustomization::UpdateRenameDelegate(UMetasoundEditorGraphMember& InMember)
 		{
 			if (InMember.CanRename())
@@ -1275,19 +1340,6 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			return FText::GetEmpty();
 		}
 
-		Frontend::FDocumentHandle FMetasoundMemberDetailCustomization::GetDocumentHandle() const
-		{
-			if (GraphMember.IsValid())
-			{
-				if (UMetasoundEditorGraph* Graph = GraphMember->GetOwningGraph())
-				{
-					return Graph->GetDocumentHandle();
-				}
-			}
-
-			return Frontend::IDocumentController::GetInvalidHandle();
-		}
-
 		bool FMetasoundMemberDetailCustomization::IsGraphEditable() const
 		{
 			if (GraphMember.IsValid())
@@ -1366,7 +1418,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 					return;
 				}
 
-				const FText TransactionLabel = FText::Format(LOCTEXT("RenameGraphMember_Format", "Set MetaSound {0}'s Name"), GraphMember->GetGraphMemberLabel());
+				const FText SetMemberNameTransactionLabelFormat = LOCTEXT("Commit_RenameGraphVertexMemberNameFormat", "Set MetaSound {0} Namespace and Name from '{1}' to '{2}' (DisplayName cleared)");
+				const FText TransactionLabel = FText::Format(SetMemberNameTransactionLabelFormat, GraphMember->GetGraphMemberLabel(), FText::FromName(GraphMember->GetMemberName()), InNewName);
 				const FScopedTransaction Transaction(TransactionLabel);
 
 				constexpr bool bPostTransaction = false;
@@ -1544,11 +1597,13 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		bool FMetasoundInputDetailCustomization::GetInputInheritsDefault() const
 		{
-			if (UMetasoundEditorGraphInput* Input = Cast<UMetasoundEditorGraphInput>(GraphMember.Get()))
+			if (const UMetasoundEditorGraphInput* Input = Cast<UMetasoundEditorGraphInput>(GraphMember.Get()))
 			{
-				const TSet<FName>& InputsInheritingDefault = GetDocumentHandle()->GetRootGraph()->GetInputsInheritingDefault();
-				FName NodeName = Input->GetConstNodeHandle()->GetNodeName();
-				return InputsInheritingDefault.Contains(NodeName);
+				if (const TSet<FName>* InputsInheritingDefault = Input->GetFrontendBuilderChecked().GetGraphInputsInheritingDefault())
+				{
+					FName MemberName = Input->GetMemberName();
+					return InputsInheritingDefault->Contains(MemberName);
+				}
 			}
 
 			return false;
@@ -1563,13 +1618,19 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 					FScopedTransaction Transaction(LOCTEXT("SetPresetInputOverrideTransaction", "Set MetaSound Preset Input Overridden"));
 
 					Input->GetOutermost()->Modify();
+					Input->GetOutermostObject()->Modify();
 					Input->Modify();
 					MemberDefaultLiteral->Modify();
 
 					constexpr bool bDefaultIsInherited = true;
-					const FName NodeName = Input->GetConstNodeHandle()->GetNodeName();
-					GetDocumentHandle()->GetRootGraph()->SetInputInheritsDefault(NodeName, bDefaultIsInherited);
+					const FName MemberName = Input->GetMemberName();
+					FMetaSoundFrontendDocumentBuilder& DocumentBuilder = GraphMember->GetFrontendBuilderChecked();
+					DocumentBuilder.SetGraphInputInheritsDefault(MemberName, bDefaultIsInherited);
 
+					Input->UpdateFrontendDefaultLiteral(false /* bPostTransaction */);
+
+					MemberDefaultLiteral->ForceRefresh();
+					
 					if (UObject* Metasound = Input->GetOutermostObject())
 					{
 						FGraphBuilder::RegisterGraphWithFrontend(*Metasound);
@@ -1587,12 +1648,14 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 					FScopedTransaction Transaction(LOCTEXT("ClearPresetInputOverrideTransaction", "Clear MetaSound Preset Input Overridden"));
 
 					Input->GetOutermost()->Modify();
+					Input->GetOutermostObject()->Modify();
 					Input->Modify();
 					MemberDefaultLiteral->Modify();
 
 					constexpr bool bDefaultIsInherited = false;
-					const FName NodeName = Input->GetConstNodeHandle()->GetNodeName();
-					GetDocumentHandle()->GetRootGraph()->SetInputInheritsDefault(NodeName, bDefaultIsInherited);
+					const FName MemberName = Input->GetMemberName();
+					FMetaSoundFrontendDocumentBuilder& DocumentBuilder = GraphMember->GetFrontendBuilderChecked();
+					DocumentBuilder.SetGraphInputInheritsDefault(MemberName, bDefaultIsInherited);
 
 					Input->UpdateFrontendDefaultLiteral(false /* bPostTransaction */);
 
@@ -1662,13 +1725,13 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		{
 			if (InGraphVertex.IsValid() && AdvancedPinCheckbox.IsValid())
 			{
-				bool Checked = InNewState == ECheckBoxState::Checked;		
+				const bool Checked = InNewState == ECheckBoxState::Checked;
 				InGraphVertex->SetIsAdvancedDisplay(Checked);
 
 				if (FMetasoundAssetBase* MetasoundAsset = Metasound::IMetasoundUObjectRegistry::Get().GetObjectAsAssetBase(GraphMember->GetOutermostObject()))
 				{
 					MetasoundAsset->GetModifyContext().AddMemberIDsModified({ GraphMember->GetMemberID() });
-				}				
+				}
 			}
 		}
 #endif // WITH_EDITORONLY_DATA
@@ -1690,7 +1753,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			}
 
 			// Build preset row first if graph has managed interface, not default constructed, & not a trigger
-			const bool bIsPreset = GetDocumentHandle()->GetRootGraphClass().PresetOptions.bIsPreset;
+			const bool bIsPreset = GraphMember->GetFrontendBuilderChecked().IsPreset();
 			const bool bIsDefaultConstructed = MemberDefaultLiteral->GetLiteralType() == EMetasoundFrontendLiteralType::None;
 			const bool bIsTriggerDataType = GraphMember->GetDataType() == GetMetasoundDataTypeName<FTrigger>();
 

@@ -18,6 +18,9 @@
 #include "LevelInstance/LevelInstanceActor.h"
 #include "LevelInstance/LevelInstanceComponent.h"
 #include "Components/PrimitiveComponent.h"
+#include "UObject/OverridableManager.h"
+#include "UObject/SoftObjectPath.h"
+#include "UObject/WeakObjectPtr.h"
 
 #if WITH_EDITOR
 	#include "Editor.h"
@@ -42,17 +45,31 @@ static TAutoConsoleVariable<int32> CVarIgnoreTransactionIncludeFilter(TEXT("Conc
 static TAutoConsoleVariable<int32> CVarAlwaysSuspendBroadcastUndoRedo(TEXT("Concert.AlwaysSuspendBroadcastUndoRedo"), 0,
 																	  TEXT("Always suspend the undo/redo broadcast message. Can help with transactions that steal user focus."));
 
+UClass* LoadClassHelper(const FSoftClassPath& ClassPath)
+{
+	static TMap<FSoftClassPath, TWeakObjectPtr<UClass>> ClassCache;
+	if (TWeakObjectPtr<UClass>* ExistingClass = ClassCache.Find(ClassPath))
+	{
+		if (ExistingClass->IsStale())
+		{
+			*ExistingClass = ClassPath.TryLoadClass<UObject>();
+		}
+		return ExistingClass->Get();
+	}
+	return ClassCache.Add(ClassPath, ClassPath.TryLoadClass<UObject>()).Get();
+}
+	
 bool RunTransactionFilters(const TArray<FTransactionClassFilter>& InFilters, UObject* InObject)
 {
 	bool bMatchFilter = false;
 	for (const FTransactionClassFilter& TransactionFilter : InFilters)
 	{
-		UClass* TransactionOuterClass = TransactionFilter.ObjectOuterClass.TryLoadClass<UObject>();
+		UClass* TransactionOuterClass = LoadClassHelper(TransactionFilter.ObjectOuterClass);
 		if (!TransactionOuterClass || InObject->IsInA(TransactionOuterClass))
 		{
 			for (const FSoftClassPath& ObjectClass : TransactionFilter.ObjectClasses)
 			{
-				UClass* TransactionClass = ObjectClass.TryLoadClass<UObject>();
+				UClass* TransactionClass = LoadClassHelper(ObjectClass);
 				if (TransactionClass && InObject->IsA(TransactionClass))
 				{
 					bMatchFilter = true;
@@ -549,6 +566,7 @@ void ProcessTransactionEvent(const FConcertTransactionEventBase& InEvent, const 
 				FEditPropertyChain PropertyChain;
 				PropertyChain.AddHead(TransactionProp);
 				FCoreUObjectDelegates::OnPreObjectPropertyChanged.Broadcast(TransactionObject, PropertyChain);
+				FOverridableManager::Get().PreOverrideProperty(TransactionObject, PropertyChain);
 			}
 		}
 	}
@@ -619,6 +637,13 @@ void ProcessTransactionEvent(const FConcertTransactionEventBase& InEvent, const 
 		}
 
 #if WITH_EDITOR
+		// Ensure any scene components have an up-to-date ComponentToWorld before invoking their PostEdit logic, as this 
+		// update may have dirtied it, and PostEdit may try and read it (eg, to get the world position of an actor)
+		if (USceneComponent* TransactionSceneComponent = Cast<USceneComponent>(TransactionObject))
+		{
+			TransactionSceneComponent->UpdateComponentToWorld();
+		}
+
 		// We need to manually call OnObjectPropertyChanged as PostEditUndo calls the PostEditChange version that skips it, but we have things that rely on it being called
 		// For snapshot events this also triggers PostEditChange directly since we can skip the call to PostEditUndo
 		for (const FConcertSerializedPropertyData& PropertyData : ObjectUpdate.PropertyDatas)
@@ -634,6 +659,9 @@ void ProcessTransactionEvent(const FConcertTransactionEventBase& InEvent, const 
 
 				FPropertyChangedEvent PropertyChangedEvent(TransactionProp, bIsSnapshot ? EPropertyChangeType::Interactive : EPropertyChangeType::Unspecified);
 				FCoreUObjectDelegates::OnObjectPropertyChanged.Broadcast(TransactionObject, PropertyChangedEvent);
+				FEditPropertyChain PropertyChain;
+				PropertyChain.AddHead(TransactionProp);
+				FOverridableManager::Get().PostOverrideProperty(TransactionObject, PropertyChangedEvent, PropertyChain);
 			}
 		}
 
@@ -707,27 +735,12 @@ FConcertClientTransactionBridge::FConcertClientTransactionBridge()
 	, bIncludeNonPropertyObjectData(true)
 	, bIncludeAnnotationObjectChanges(GetDefault<UConcertSyncConfig>()->bIncludeAnnotationObjectChanges)
 {
-	ConditionalBindUnderlyingLocalTransactionEvents();
-
-	FCoreDelegates::OnFEngineLoopInitComplete.AddRaw(this, &FConcertClientTransactionBridge::OnEngineInitComplete);
 	FCoreDelegates::OnEndFrame.AddRaw(this, &FConcertClientTransactionBridge::OnEndFrame);
 }
 
 FConcertClientTransactionBridge::~FConcertClientTransactionBridge()
 {
-#if WITH_EDITOR
-	// Unregister Object Transaction events
-	if (GUnrealEd)
-	{
-		if (UTransBuffer* TransBuffer = Cast<UTransBuffer>(GUnrealEd->Trans))
-		{
-			TransBuffer->OnTransactionStateChanged().RemoveAll(this);
-		}
-	}
-	FCoreUObjectDelegates::OnObjectTransacted.RemoveAll(this);
-#endif
-
-	FCoreDelegates::OnFEngineLoopInitComplete.RemoveAll(this);
+	StopBridge();
 	FCoreDelegates::OnEndFrame.RemoveAll(this);
 }
 
@@ -1307,6 +1320,43 @@ void FConcertClientTransactionBridge::ConditionalBindUnderlyingLocalTransactionE
 		}
 	}
 #endif
+}
+
+void FConcertClientTransactionBridge::StartBridge()
+{
+	if (GIsRunning)
+	{
+		ConditionalBindUnderlyingLocalTransactionEvents();
+	}
+	else
+	{
+		// Wait until the engine init has been completed to bind to transaction events.
+		FCoreDelegates::OnFEngineLoopInitComplete.AddRaw(this, &FConcertClientTransactionBridge::OnEngineInitComplete);
+	}
+}
+
+
+void FConcertClientTransactionBridge::StopBridge()
+{
+	FCoreDelegates::OnFEngineLoopInitComplete.RemoveAll(this);
+
+	if (!bHasBoundUnderlyingLocalTransactionEvents)
+	{
+		return;
+	}
+	
+#if WITH_EDITOR
+	// Unregister Object Transaction events
+	if (GUnrealEd)
+	{
+		if (UTransBuffer* TransBuffer = Cast<UTransBuffer>(GUnrealEd->Trans))
+		{
+			TransBuffer->OnTransactionStateChanged().RemoveAll(this);
+		}
+	}
+	FCoreUObjectDelegates::OnObjectTransacted.RemoveAll(this);
+#endif
+	bHasBoundUnderlyingLocalTransactionEvents = false;
 }
 
 void FConcertClientTransactionBridge::OnEngineInitComplete()

@@ -63,7 +63,7 @@ public class AgentServiceTest : BuildTestSetup
 	public async Task LastOnlineChangeDuringSessionCreateAsync()
 	{
 		// No session created yet, status change timestamp is empty
-		IAgent agent = await AgentService.CreateAgentAsync(new CreateAgentOptions(new AgentId("agent1"), false, ""));
+		IAgent agent = await AgentService.CreateAgentAsync(new CreateAgentOptions(new AgentId("agent1"), AgentMode.Dedicated, false, ""));
 		Assert.AreEqual(AgentStatus.Stopped, agent.Status);
 		Assert.IsTrue(agent.LastOnlineTime.HasValue);
 
@@ -78,7 +78,7 @@ public class AgentServiceTest : BuildTestSetup
 	private static int s_agentId = 1;
 	private async Task<IAgent> CreateAgentSessionAsync()
 	{
-		IAgent agent = await AgentService.CreateAgentAsync(new CreateAgentOptions(new AgentId("agentServiceTest-" + s_agentId++), false, ""));
+		IAgent agent = await AgentService.CreateAgentAsync(new CreateAgentOptions(new AgentId("agentServiceTest-" + s_agentId++), AgentMode.Dedicated, false, ""));
 		agent = await AgentService.CreateSessionAsync(agent, new RpcAgentCapabilities(), "v1");
 		return agent;
 	}
@@ -135,8 +135,8 @@ public class AgentServiceTest : BuildTestSetup
 	[TestMethod]
 	public async Task GetAgentRateTestAsync()
 	{
-		IAgent agent1 = await AgentService.CreateAgentAsync(new CreateAgentOptions(new AgentId("agent1"), false, ""));
-		IAgent agent2 = await AgentService.CreateAgentAsync(new CreateAgentOptions(new AgentId("agent2"), false, ""));
+		IAgent agent1 = await AgentService.CreateAgentAsync(new CreateAgentOptions(new AgentId("agent1"), AgentMode.Dedicated, false, ""));
+		IAgent agent2 = await AgentService.CreateAgentAsync(new CreateAgentOptions(new AgentId("agent2"), AgentMode.Dedicated, false, ""));
 		await AgentService.CreateSessionAsync(agent1, new RpcAgentCapabilities(new List<string>() { "aws-instance-type=c5.24xlarge", "osfamily=windows" }), "test");
 		await AgentService.CreateSessionAsync(agent2, new RpcAgentCapabilities(new List<string>() { "aws-instance-type=c4.4xLARge", "osfamily=WinDowS" }), "test");
 
@@ -146,7 +146,7 @@ public class AgentServiceTest : BuildTestSetup
 			new AgentRateConfig() { Condition = "aws-instance-type == 'c4.4xlarge' && osfamily == 'windows'", Rate = 300 }
 		};
 
-		UpdateConfig(x => ((ComputeConfig)x.Plugins[new PluginName("compute")]).Rates = agentRateConfigs);
+		await UpdateConfigAsync(x => ((ComputeConfig)x.Plugins[new PluginName("compute")]).Rates = agentRateConfigs);
 
 		double? rate1 = await AgentService.GetRateAsync(agent1.Id);
 		Assert.AreEqual(200, rate1!.Value, 0.1);
@@ -156,9 +156,22 @@ public class AgentServiceTest : BuildTestSetup
 	}
 	
 	[TestMethod]
+	[DataRow($"unset=null", true)]
+	[DataRow($"{KnownPropertyNames.AutoUpdate}=true", true)]
+	[DataRow($"{KnownPropertyNames.AutoUpdate}=TrUE", true)]
+	[DataRow($"{KnownPropertyNames.AutoUpdate}=false", false)]
+	[DataRow($"{KnownPropertyNames.AutoUpdate}=FaLse", false)]
+	public async Task Properties_AutoUpdate_Async(string property, bool expected)
+	{
+		IAgent newAgent = await AgentService.CreateAgentAsync(new CreateAgentOptions(new AgentId("agent1"), AgentMode.Dedicated, false, ""));
+		IAgent agent = await AgentService.CreateSessionAsync(newAgent, new RpcAgentCapabilities([property]), "test");
+		Assert.AreEqual(expected, agent.IsAutoUpdateEnabled());
+	}
+	
+	[TestMethod]
 	public async Task Properties_ServerDefined_AgentCannotOverride_Async()
 	{
-		IAgent newAgent = await AgentService.CreateAgentAsync(new CreateAgentOptions(new AgentId("agent1"), false, ""));
+		IAgent newAgent = await AgentService.CreateAgentAsync(new CreateAgentOptions(new AgentId("agent1"), AgentMode.Dedicated, false, ""));
 		IAgent agent = await AgentService.CreateSessionAsync(newAgent, new RpcAgentCapabilities(["foo=bar", $"{KnownPropertyNames.Trusted}=true", $"{KnownPropertyNames.Trusted}"]), "test");
 		
 		Assert.AreEqual(0, newAgent.Properties.Count);
@@ -171,7 +184,7 @@ public class AgentServiceTest : BuildTestSetup
 	[TestMethod]
 	public async Task Properties_ServerDefined_PropagatedToAgent_Async()
 	{
-		CreateAgentOptions options = new(new AgentId("agent1"), false, "", ["server=foo"]);
+		CreateAgentOptions options = new(new AgentId("agent1"), AgentMode.Dedicated, false, "", ["server=foo"]);
 		IAgent newAgent = await AgentService.CreateAgentAsync(options);
 		IAgent agent = await AgentService.CreateSessionAsync(newAgent, new RpcAgentCapabilities(["agent=bar"]), "test");
 		

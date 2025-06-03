@@ -13,11 +13,14 @@
 #include "UObject/UObjectArray.h"
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/WeakObjectPtrFwd.h"
-
+#include "UObject/ObjectHandleDefines.h"
+#include "UObject/RemoteObjectTypes.h"
 #include <type_traits>
 
 class FArchive;
 class UObject;
+template <class, class>
+struct TWeakObjectPtr;
 
 /** Invalid FWeakObjectPtr ObjectIndex values must be 0 to support zeroed initialization (this used to be INDEX_NONE, leading to subtle bugs). */
 #ifndef UE_WEAKOBJECTPTR_ZEROINIT_FIX
@@ -46,7 +49,8 @@ struct FWeakObjectPtr
 {
 public:
 
-	friend struct FFieldPath;
+	template <class, class>
+	friend struct TWeakObjectPtr;
 
 #if UE_WEAKOBJECTPTR_ZEROINIT_FIX
 	FWeakObjectPtr() = default;
@@ -72,17 +76,33 @@ public:
 	}
 #endif
 
+	UE_DEPRECATED(5.6, "Constructing a FWeakObjectPtr from NULL has been deprecated - please use nullptr instead.")
+	FORCEINLINE FWeakObjectPtr(int)
+	{
+		(*this) = nullptr;
+	}
+
 	/**  
 	 * Construct from an object pointer or something that can be implicitly converted to an object pointer
 	 * @param Object object to create a weak pointer to
 	 */
-	template <
-		typename U
-		UE_REQUIRES(std::is_convertible_v<U, const UObject*>)
-	>
-	FORCEINLINE FWeakObjectPtr(U&& Object)
+	FORCEINLINE FWeakObjectPtr(FObjectPtr Object)
 	{
-		(*this) = ImplicitConv<const UObject*>(Object);
+		*this = Object;
+	}
+	FORCEINLINE FWeakObjectPtr(const UObject* Object)
+		: FWeakObjectPtr(FObjectPtr(const_cast<UObject*>(Object)))
+	{
+	}
+	template <typename T>
+	FORCEINLINE FWeakObjectPtr(TObjectPtr<T> Object)
+		: FWeakObjectPtr(FObjectPtr(const_cast<UObject*>(ImplicitConv<const UObject*>(Object.Get()))))
+	{
+		// This needs to be a template instead of TObjectPtr<const UObject> because C++ does derived-to-base
+		// pointer conversions ('standard conversion sequences') in situations that TSmartPtr<Derived>-to-TSmartPtr<Base>
+		// conversions ('user-defined conversions') doesn't, meaning it won't auto-convert in many real use cases.
+		//
+		// https://en.cppreference.com/w/cpp/language/implicit_conversion
 	}
 
 	/**  
@@ -90,6 +110,18 @@ public:
 	 * @param Other weak pointer to copy from
 	 */
 	FWeakObjectPtr(const FWeakObjectPtr& Other) = default;
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	explicit FWeakObjectPtr(FRemoteObjectId RemoteId)
+	{
+		// When using remote object handles both ObjectIndex and SerialNumber are not used when comparing weak object pointers
+		// ObjectIndex is used for performance only and will be updated when this weak pointer is accessed
+		// SerialNumber will also get updated when this weak pointer is resolved
+		ObjectIndex = 0;		
+		ObjectSerialNumber = 0;
+		ObjectRemoteId = RemoteId;
+	}
+#endif // UE_WITH_REMOTE_OBJECT_HANDLE
 
 	/**
 	 * Reset the weak pointer back to the null state
@@ -100,14 +132,31 @@ public:
 
 		ObjectIndex = InvalidWeakObjectIndex;
 		ObjectSerialNumber = 0;
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		ObjectRemoteId = FRemoteObjectId();
+#endif
 	}
 
 	/**  
 	 * Copy from an object pointer
 	 * @param Object object to create a weak pointer to
 	 */
-	COREUOBJECT_API void operator=(const class UObject* Object);
-	COREUOBJECT_API void operator=(TObjectPtr<UObject> Object);
+	COREUOBJECT_API void operator=(FObjectPtr Object);
+	FORCEINLINE void operator=(const UObject* Object)
+	{
+		*this = FObjectPtr(const_cast<UObject*>(Object));
+	}
+	template <typename T>
+	FORCEINLINE void operator=(TObjectPtr<T> Object)
+	{
+		// This needs to be a template instead of TObjectPtr<const UObject> because C++ does derived-to-base
+		// pointer conversions ('standard conversion sequences') in situations that TSmartPtr<Derived>-to-TSmartPtr<Base>
+		// conversions ('user-defined conversions') doesn't, meaning it won't auto-convert in many real use cases.
+		//
+		// https://en.cppreference.com/w/cpp/language/implicit_conversion
+
+		*this = FObjectPtr(Object);
+	}
 
 	/**  
 	 * Construct from another weak pointer
@@ -123,7 +172,11 @@ public:
 	FORCEINLINE bool operator==(const FWeakObjectPtr& Other) const
 	{
 		return 
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+			ObjectRemoteId == Other.ObjectRemoteId ||
+#else
 			(ObjectIndex == Other.ObjectIndex && ObjectSerialNumber == Other.ObjectSerialNumber) ||
+#endif
 			(!IsValid() && !Other.IsValid());
 	}
 
@@ -135,7 +188,11 @@ public:
 	FORCEINLINE bool operator!=(const FWeakObjectPtr& Other) const
 	{
 		return 
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+			ObjectRemoteId != Other.ObjectRemoteId &&
+#else
 			(ObjectIndex != Other.ObjectIndex || ObjectSerialNumber != Other.ObjectSerialNumber) &&
+#endif
 			(IsValid() || Other.IsValid());
 	}
 #endif
@@ -146,7 +203,11 @@ public:
 	 */
 	FORCEINLINE bool HasSameIndexAndSerialNumber(const FWeakObjectPtr& Other) const
 	{
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		return ObjectRemoteId == Other.ObjectRemoteId;
+#else
 		return ObjectIndex == Other.ObjectIndex && ObjectSerialNumber == Other.ObjectSerialNumber;
+#endif
 	}
 
 	/**  
@@ -183,6 +244,29 @@ public:
 	 * @return TStrongObjectPtr will be invalid if this object is gone or the weak pointer is explicitly null, otherwise a valid TStrongObjectPtr
 	 */
 	COREUOBJECT_API class TStrongObjectPtr<UObject> PinEvenIfUnreachable() const;
+
+
+	/**
+	 * Attempt to get a strong object ptr to the weak pointer, but only if garbage collection is not in progress.
+	 * @param bEvenIfGarbage if this is true, Garbage objects are considered valid
+	 * @param bOutPinValid will be true if the pin attempt was successful, and false if it was blocked by garbage collection
+	 * @return TStrongObjectPtr will be invalid if this object is gone or the weak pointer is explicitly null, otherwise a valid TStrongObjectPtr
+	 */
+	COREUOBJECT_API class TStrongObjectPtr<UObject> TryPin(bool& bOutPinValid, bool bEvenIfGarbage) const;
+
+	/**
+	 * Attempt to get a strong object ptr to the weak pointer, but only if garbage collection is not in progress. This is an optimized version implying bEvenIfGarbage=false.
+	 * @param bOutPinValid will be true if the pin attempt was successful, and false if it was blocked by garbage collection
+	 * @return TStrongObjectPtr will be invalid if this object is gone or the weak pointer is explicitly null, otherwise a valid TStrongObjectPtr
+	 */
+	COREUOBJECT_API class TStrongObjectPtr<UObject> TryPin(bool& bOutPinValid /*, bool bEvenIfGarbage = false*/) const;
+
+	/*
+	 * Attempt to get a strong object ptr even if it is marked as Garbage or Unreachable, but only if garbage collection is not in progress
+	 * @param OutResult will be invalid if this object is gone, or the weak pointer is explicitly null, or garbage collection is in progress. Otherwise a valid TStrongObjectPtr
+	 * @return  true if garbage collection was not in progress, and OutResult was successfully captured, false if garbage collection was in progress and OutResult was not captured 
+	 */
+	COREUOBJECT_API bool TryPinEvenIfUnreachable(class TStrongObjectPtr<UObject>& OutResult) const;
 
 	// This is explicitly not added to avoid resolving weak pointers too often - use Get() once in a function.
 	explicit operator bool() const = delete;
@@ -226,18 +310,53 @@ public:
 	FORCEINLINE bool IsExplicitlyNull() const
 	{
 		using namespace UE::Core::Private;
-
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		return !ObjectRemoteId.IsValid();
+#else
 #if UE_WEAKOBJECTPTR_ZEROINIT_FIX
 		return ObjectIndex == InvalidWeakObjectIndex && ObjectSerialNumber == 0;
 #else
 		return ObjectIndex == InvalidWeakObjectIndex;
 #endif
+#endif // UE_WITH_REMOTE_OBJECT_HANDLE
 	}
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	/**
+	* Returns remote Id of the object this pointer is referencing
+	*/
+	FORCEINLINE FRemoteObjectId GetRemoteId() const
+	{
+		return ObjectRemoteId;
+	}
+
+	/**
+	* Returns true if this weak pointer resolves to the specified object
+	*/
+	COREUOBJECT_API bool HasSameObject(const UObject* Other) const;
+
+	/**
+	* Returns true if the object this weak pointer represents is owned by another server
+	*/
+	FORCEINLINE bool IsRemote() const
+	{
+		return UE::RemoteObject::Handle::IsRemote(ObjectRemoteId);
+	}
+#else
+	FORCEINLINE bool IsRemote() const
+	{
+		return false;
+	}
+#endif // UE_WITH_REMOTE_OBJECT_HANDLE
 
 	/** Hash function. */
 	FORCEINLINE uint32 GetTypeHash() const
 	{
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		return ::GetTypeHash(ObjectRemoteId);
+#else
 		return uint32(ObjectIndex ^ ObjectSerialNumber);
+#endif
 	}
 
 	/**
@@ -258,36 +377,93 @@ protected:
 private:
 	FORCEINLINE int32 GetObjectIndex_Private() const
 	{
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		using namespace UE::Core::Private;
+		if ((ObjectIndex == InvalidWeakObjectIndex) && ObjectRemoteId.IsValid())
+		{
+			TryResolveRemoteObject();
+		}
+#endif
 		return ObjectIndex;
 	}
 
 private:
 	friend struct FObjectKey;
 	
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	COREUOBJECT_API FUObjectItem* TryResolveRemoteObject() const;
+	COREUOBJECT_API bool CanBeResolved() const;
+#endif
+
 	/**  
 	 * internal function to test for serial number matches
 	 * @return true if the serial number in this matches the central table
 	 */
 	FORCEINLINE_DEBUGGABLE bool SerialNumbersMatch() const
 	{
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		checkSlow(ObjectIndex >= 0); // otherwise this is a corrupted weak pointer
+		FRemoteObjectId ActualId = GUObjectArray.GetRemoteId(ObjectIndex);
+		return ActualId == ObjectRemoteId;
+#else
 		checkSlow(ObjectSerialNumber > FUObjectArray::START_SERIAL_NUMBER && ObjectIndex >= 0); // otherwise this is a corrupted weak pointer
 		int32 ActualSerialNumber = GUObjectArray.GetSerialNumber(ObjectIndex);
 		checkSlow(!ActualSerialNumber || ActualSerialNumber >= ObjectSerialNumber); // serial numbers should never shrink
 		return ActualSerialNumber == ObjectSerialNumber;
+#endif
 	}
 
 	FORCEINLINE_DEBUGGABLE bool SerialNumbersMatch(FUObjectItem* ObjectItem) const
 	{
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		checkSlow(ObjectIndex >= 0); // otherwise this is a corrupted weak pointer
+		FRemoteObjectId ActualId = ObjectItem->GetRemoteId();
+		return ActualId == ObjectRemoteId;
+#else
 		checkSlow(ObjectSerialNumber > FUObjectArray::START_SERIAL_NUMBER && ObjectIndex >= 0); // otherwise this is a corrupted weak pointer
 		const int32 ActualSerialNumber = ObjectItem->GetSerialNumber();
 		checkSlow(!ActualSerialNumber || ActualSerialNumber >= ObjectSerialNumber); // serial numbers should never shrink
 		return ActualSerialNumber == ObjectSerialNumber;
+#endif
 	}
 
 	FORCEINLINE FUObjectItem* Internal_GetObjectItem() const
 	{
 		using namespace UE::Core::Private;
 
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		if (IsExplicitlyNull())
+		{
+			return nullptr;
+		}
+		if (ObjectIndex < 0)
+		{
+			return nullptr;
+		}
+
+		FUObjectItem* ObjectItem = GUObjectArray.IndexToObject(ObjectIndex);
+		bool bResolved = false;
+		// if an existing object is marked as Remote it needs to be resolved before its ObjectItem is returned
+		if (!ObjectItem || ObjectItem->HasAnyFlags(EInternalObjectFlags::Remote))
+		{
+			ObjectItem = TryResolveRemoteObject();
+			if (!ObjectItem)
+			{
+				return nullptr;
+			}
+			bResolved = true;
+		}
+		// TryResolveRemoteObject already validated the serial number
+		if (!bResolved && !SerialNumbersMatch(ObjectItem))
+		{
+			ObjectItem = TryResolveRemoteObject();
+			if (!ObjectItem)
+			{
+				return nullptr;
+			}
+		}
+		return ObjectItem;
+#else
 		if (ObjectSerialNumber == 0)
 		{
 #if UE_WEAKOBJECTPTR_ZEROINIT_FIX
@@ -313,8 +489,39 @@ private:
 			return nullptr;
 		}
 		return ObjectItem;
+#endif // UE_WITH_REMOTE_OBJECT_HANDLE
 	}
 
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	/** 
+	* Private (inlined) version for internal use only. Remote object version of IsValid does not try to resolve remote objects. 
+	* WeakObjectPtr is considered valid if it points to an existing local object or to a remote object.
+	*/
+	FORCEINLINE_DEBUGGABLE bool Internal_IsValid(bool bEvenIfGarbage, bool bThreadsafeTest) const
+	{
+		using namespace UE::Core::Private;
+
+		if (IsExplicitlyNull())
+		{
+			return false;
+		}
+		if (ObjectIndex < 0)
+		{
+			return false;
+		}
+
+		FUObjectItem* ObjectItem = GUObjectArray.IndexToObject(ObjectIndex);
+		if (!ObjectItem || !SerialNumbersMatch(ObjectItem))
+		{
+			return CanBeResolved();
+		}
+		else if (bThreadsafeTest)
+		{
+			return true;
+		}
+		return GUObjectArray.IsValid(ObjectItem, bEvenIfGarbage);
+	}
+#else
 	/** Private (inlined) version for internal use only. */
 	FORCEINLINE_DEBUGGABLE bool Internal_IsValid(bool bEvenIfGarbage, bool bThreadsafeTest) const
 	{
@@ -328,15 +535,17 @@ private:
 			return (ObjectItem != nullptr) && GUObjectArray.IsValid(ObjectItem, bEvenIfGarbage);
 		}
 	}
+#endif
 
 	/** Private (inlined) version for internal use only. */
 	FORCEINLINE_DEBUGGABLE UObject* Internal_Get(bool bEvenIfGarbage) const
 	{
 		FUObjectItem* const ObjectItem = Internal_GetObjectItem();
-		return ((ObjectItem != nullptr) && GUObjectArray.IsValid(ObjectItem, bEvenIfGarbage)) ? (UObject*)ObjectItem->Object : nullptr;
+		return ((ObjectItem != nullptr) && GUObjectArray.IsValid(ObjectItem, bEvenIfGarbage)) ? (UObject*)ObjectItem->GetObject() : nullptr;
 	}
 
 	COREUOBJECT_API TStrongObjectPtr<UObject> Internal_Pin(bool bEvenIfGarbage) const;
+	COREUOBJECT_API TStrongObjectPtr<UObject> Internal_TryPin(bool& bOutPinValid, bool bEvenIfGarbage) const;
 	
 #if UE_WEAKOBJECTPTR_ZEROINIT_FIX
 	int32		ObjectIndex = UE::Core::Private::InvalidWeakObjectIndex;
@@ -344,7 +553,11 @@ private:
 #else
 	int32		ObjectIndex;
 	int32		ObjectSerialNumber;
-#endif
+#endif // UE_WEAKOBJECTPTR_ZEROINIT_FIX
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	FRemoteObjectId ObjectRemoteId;
+#endif // UE_WITH_REMOTE_OBJECT_HANDLE
+
 };
 
 /** Hash function. */
@@ -352,7 +565,3 @@ FORCEINLINE uint32 GetTypeHash(const FWeakObjectPtr& WeakObjectPtr)
 {
 	return WeakObjectPtr.GetTypeHash();
 }
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

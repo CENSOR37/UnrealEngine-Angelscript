@@ -7,10 +7,10 @@
 namespace UE { namespace Color {
 
 /** Increment upon breaking changes to the EEncoding enum. Note that changing this forces a rebuild of textures that rely on it. */
-constexpr uint32 ENCODING_TYPES_VER = 4;
+inline constexpr uint32 ENCODING_TYPES_VER = 4;
 
 /** Increment upon breaking changes to the EColorSpace and EChromaticAdaptationMethod enums. Note that changing this forces a rebuild of textures that rely on it.*/
-constexpr uint32 COLORSPACE_VER = 2;
+inline constexpr uint32 COLORSPACE_VER = 2;
 
 /** List of available encodings/transfer functions.
 * 
@@ -59,6 +59,7 @@ enum class EColorSpace : uint8
 	GoProProtuneNative = 12,
 	PanasonicVGamut = 13,
 	PLASA_E1_54 = 14,
+	ACESCAM16 = 15,
 	Max,
 };
 
@@ -74,6 +75,9 @@ enum class EChromaticAdaptationMethod : uint8
 	CAT02 = 2,
 	Max,
 };
+
+/** Default method used across the engine for chromatic adaptation. */
+constexpr EChromaticAdaptationMethod DEFAULT_CHROMATIC_ADAPTATION_METHOD = EChromaticAdaptationMethod::Bradford;
 
 /** List of standard white points. */
 enum class EWhitePoint : uint8

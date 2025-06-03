@@ -7,6 +7,7 @@
 #include "Graph/MovieGraphConfig.h"
 #include "Graph/Nodes/MovieGraphVariableNode.h"
 #include "EdGraph/EdGraphPin.h"
+#include "Interfaces/IPluginManager.h"
 #include "Misc/TransactionObjectEvent.h"
 #include "MovieEdGraph.h"
 #include "MovieGraphSchema.h"
@@ -57,7 +58,7 @@ void UMoviePipelineEdGraphNodeBase::PostTransacted(const FTransactionObjectEvent
 	}
 }
 
-FEdGraphPinType UMoviePipelineEdGraphNodeBase::GetPinType(EMovieGraphValueType ValueType, bool bIsBranch, const UObject* InValueTypeObject)
+FEdGraphPinType UMoviePipelineEdGraphNodeBase::GetPinType(EMovieGraphValueType ValueType, bool bIsBranch, bool bIsWildcard, const UObject* InValueTypeObject)
 {
 	FEdGraphPinType EdPinType;
 	EdPinType.ResetToDefaults();
@@ -69,6 +70,13 @@ FEdGraphPinType UMoviePipelineEdGraphNodeBase::GetPinType(EMovieGraphValueType V
 	if (bIsBranch)
 	{
 		EdPinType.PinCategory = UMovieGraphSchema::PC_Branch;
+		return EdPinType;
+	}
+
+	// Special case for wildcard pins
+	if (bIsWildcard)
+	{
+		EdPinType.PinCategory = UMovieGraphSchema::PC_Wildcard;
 		return EdPinType;
 	}
 
@@ -137,7 +145,7 @@ FEdGraphPinType UMoviePipelineEdGraphNodeBase::GetPinType(EMovieGraphValueType V
 
 FEdGraphPinType UMoviePipelineEdGraphNodeBase::GetPinType(const UMovieGraphPin* InPin)
 {
-	return GetPinType(InPin->Properties.Type, InPin->Properties.bIsBranch, InPin->Properties.TypeObject);
+	return GetPinType(InPin->Properties.Type, InPin->Properties.bIsBranch, InPin->Properties.bIsWildcard, InPin->Properties.TypeObject);
 }
 
 EMovieGraphValueType UMoviePipelineEdGraphNodeBase::GetValueTypeFromPinType(const FEdGraphPinType& InPinType)
@@ -252,7 +260,10 @@ FText UMoviePipelineEdGraphNode::GetNodeTitle(ENodeTitleType::Type TitleType) co
 		return RuntimeNode->GetNodeTitle(bGetDescriptive);
 	}
 
-	return LOCTEXT("UnknownNodeTitle", "Unknown");
+	// We don't know 100% that the null node is from an unknown plugin, but it's the only known reason why this could happen.
+	const FText PluginName = OriginPluginName.IsEmpty() ? LOCTEXT("UnknownPluginName", "Unknown") : FText::FromString(OriginPluginName);
+	const FText UnknownPluginNodeTitle = FText::Format(LOCTEXT("NodeTitle_UnknownPlugin", "Node from Unknown Plugin [{0}]\nSaving the graph will result in data loss for this node!\nCan be disconnected, but not deleted."), { PluginName });
+	return UnknownPluginNodeTitle;
 }
 
 FText UMoviePipelineEdGraphNode::GetTooltipText() const
@@ -348,6 +359,53 @@ void UMoviePipelineEdGraphNode::GetPropertyPromotionContextMenuActions(UToolMenu
 				FCanExecuteAction::CreateLambda([]() { return false; }))
 		);
 	}
+
+	// Show legacy/deprecated properties as pins so they can be unchecked (to remove the pin), as they no longer show up in the OverrideablePropertyInfo
+	// Unfortunately, the only way we know a legacy property is if there's already a pin exposed for it, but it's no longer in the OverrideablePropertyInfo
+	// list. Once unchecked, the pin cannot be re-added anymore.
+	TArray<FMovieGraphPropertyInfo> DeprecatedProperties;
+	for (const FMovieGraphPropertyInfo& ExposedProperty : RuntimeNode->GetExposedProperties())
+	{
+		// For each of our actually exposed properties, check them against the properties that are overrideable.
+		// If we find a match, then we know that the exposed property is still overrideable, thus not a deprecated one.
+		bool bIsRealProperty = OverrideablePropertyInfo.ContainsByPredicate([ExposedProperty](const FMovieGraphPropertyInfo& OverrideableProperty)
+			{
+				return ExposedProperty == OverrideableProperty;
+			});
+
+		if (!bIsRealProperty)
+		{
+			// This adds a copy but the only thing we need from it below are the name and context menu name.
+			DeprecatedProperties.Add(ExposedProperty);
+		}
+	}
+
+	if (DeprecatedProperties.Num() > 0)
+	{
+		FToolMenuSection& DeprecatedPropertiesSection = Menu->AddSection("DeprecatedProperties", LOCTEXT("DeprecatedProperties", "Deprecated Properties"));
+		for (const FMovieGraphPropertyInfo& PropertyInfo : DeprecatedProperties)
+		{
+			DeprecatedPropertiesSection.AddMenuEntry(
+				PropertyInfo.Name,
+				PropertyInfo.ContextMenuName.IsEmpty() ? FText::FromName(PropertyInfo.Name) : PropertyInfo.ContextMenuName,
+				LOCTEXT("UnPromoteLegacyProperty", "Remove this deprecated pin (which cannot be re-added once removed due to being deprecated)"),
+				FSlateIcon(),
+				FUIAction(
+					// This can still call Toggle because toggle will see that it is a exposed property and allow untoggling it, even if
+					// it's no longer a overrideable property (because it's deprecated).
+					FExecuteAction::CreateUObject(this, &UMoviePipelineEdGraphNode::TogglePromotePropertyToPin, PropertyInfo.Name),
+					FCanExecuteAction(),
+					FGetActionCheckState::CreateLambda([this, PropertyInfo]()
+						{
+							const TArray<FMovieGraphPropertyInfo>& ExposedProperties = RuntimeNode->GetExposedProperties();
+							return ExposedProperties.Contains(PropertyInfo) ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+						})),
+				EUserInterfaceActionType::ToggleButton
+			);
+
+		}
+	}
+
 }
 
 void UMoviePipelineEdGraphNode::PromotePropertyToVariable(const FMovieGraphPropertyInfo& TargetProperty) const
@@ -385,7 +443,7 @@ void UMoviePipelineEdGraphNode::PromotePropertyToVariable(const FMovieGraphPrope
 		NewAction->NodeClass = UMovieGraphVariableNode::StaticClass();
 
 		// Put the new node in a roughly ok-ish position relative to this node
-		const FVector2d NewLocation(NodePosX - 200, NodePosY);
+		const FVector2f NewLocation(NodePosX - 200.0f, NodePosY);
 
 		// Note: Providing FromPin will trigger the action to connect the new node and this node
 		UEdGraphPin* FromPin = FindPin(TargetProperty.Name, EGPD_Input);
@@ -448,10 +506,31 @@ void UMoviePipelineEdGraphNodeBase::CreatePins(const TArray<UMovieGraphPin*>& In
 FString UMoviePipelineEdGraphNodeBase::GetPinTooltip(const UMovieGraphPin* InPin) const
 {
 	const EMovieGraphValueType PinType = InPin->Properties.Type;
-	const FText TypeText = InPin->Properties.bIsBranch
-		? LOCTEXT("PinTypeTooltip_Branch", "Branch")
-		: StaticEnum<EMovieGraphValueType>()->GetDisplayNameTextByValue(static_cast<int64>(PinType));
 	const FText TypeObjectText = InPin->Properties.TypeObject ? FText::FromString(InPin->Properties.TypeObject.Get()->GetName()) : FText::GetEmpty();
+
+	FText TypeText;
+	if (InPin->Properties.bIsBranch)
+	{
+		TypeText = LOCTEXT("PinTypeTooltip_Branch", "Branch");
+	}
+	else if (InPin->Properties.bIsWildcard)
+	{
+		TypeText = LOCTEXT("PinTypeTooltip_Wildcard", "Any");
+	}
+	else if (InPin->Properties.Type == EMovieGraphValueType::Float)
+	{
+		// Floats and doubles are compatible with each other in MRG, so to the user, make them both appear as "float" (and give the extra hint about
+		// precision for the people who really care)
+		TypeText = LOCTEXT("PinTypeTooltip_Float", "Float (single-precision)");
+	}
+	else if (InPin->Properties.Type == EMovieGraphValueType::Double)
+	{
+		TypeText = LOCTEXT("PinTypeTooltip_Double", "Float (double-precision)");
+	}
+	else
+	{
+		TypeText = StaticEnum<EMovieGraphValueType>()->GetDisplayNameTextByValue(static_cast<int64>(PinType));
+	}
 
 	const FText PinTooltipFormat = LOCTEXT("PinTypeTooltip_NoValueTypeObject", "Type: {ValueType}");
 	const FText PinTooltipFormatWithTypeObject = LOCTEXT("PinTypeTooltip_WithValueTypeObject", "Type: {ValueType} ({ValueTypeObject})");
@@ -484,9 +563,12 @@ void UMoviePipelineEdGraphNodeBase::AutowireNewNode(UEdGraphPin* FromPin)
 		check(OtherPin);
 
 		const FName& OtherPinName = OtherPin->Properties.Label;
-		UEdGraphPin* ToPin = FindPinChecked(OtherPinName, bFromPinIsInput ? EEdGraphPinDirection::EGPD_Output : EEdGraphPinDirection::EGPD_Input);
+		UEdGraphPin* ToPin = FindPinChecked(OtherPinName, bFromPinIsInput ? EGPD_Output : EGPD_Input);
 		if (ToPin && GetSchema()->TryCreateConnection(FromPin, ToPin))
 		{
+			// The pin (or owning node) may have been re-generated after the connection was made (eg, this happens with Reroute nodes)
+			ToPin = FindPinChecked(OtherPinName, bFromPinIsInput ? EGPD_Output : EGPD_Input);
+			
 			// Connection succeeded. Notify our other node that their connections changed.
 			if (ToPin->GetOwningNode())
 			{
@@ -521,8 +603,8 @@ FSlateIcon UMoviePipelineEdGraphNodeBase::GetIconAndTint(FLinearColor& OutColor)
 		return RuntimeNode->GetIconAndTint(OutColor);
 	}
 
-	OutColor = FLinearColor::White;
-	return FSlateIcon();
+	OutColor = FLinearColor::Yellow;
+	return FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Alert");
 }
 
 bool UMoviePipelineEdGraphNodeBase::ShowPaletteIconOnNode() const
@@ -573,6 +655,24 @@ void UMoviePipelineEdGraphNodeBase::PostLoad()
 {
 	Super::PostLoad();
 
+	// This might be a node that came from a plugin that's not loaded; if that's the case, skip PostLoad().
+	if (!IsValid(RuntimeNode))
+	{
+		// This should really be a warning, but currently you cannot delete an invalid node. So even if a user bypasses/disconnects an invalid node,
+		// they'll see this warning every time they render, which isn't ideal. There will be plenty of other warnings/errors that show up if they
+		// do not bypass the node.
+		UE_LOG(LogMovieRenderPipeline, Log, TEXT("Found an invalid node during PostLoad(). It's probably from a plugin which is not currently loaded."));
+		return;
+	}
+
+	// If the plugin this node came from can be determined, cache it. If the plugin is unloaded at some point, we can display this cached plugin name
+	// in the UI as a hint.
+	const FString NodePackageName = FPackageName::GetShortName(RuntimeNode->GetClass()->GetPackage());
+	if (const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().GetModuleOwnerPlugin(FName(NodePackageName)))
+	{
+		OriginPluginName = Plugin->GetFriendlyName();
+	}
+
 	// Some older nodes did not have the pin type properly set on the editor pin (specifically the value type object).
 	for (UEdGraphPin* Pin : GetAllPins())
 	{
@@ -596,6 +696,12 @@ void UMoviePipelineEdGraphNodeBase::ReconstructNode()
 	// then the editor graph reconstructs connections to previous nodes that were
 	// not included in the copy/paste. This does not affect connections within the copy/pasted nodes.
 	if (bDisableReconstructNode)
+	{
+		return;
+	}
+
+	// Also don't reconstruct if the runtime node is nullptr. This is most likely because the node is from an unloaded plugin.
+	if (!GetRuntimeNode())
 	{
 		return;
 	}
@@ -745,11 +851,20 @@ void UMoviePipelineEdGraphNodeBase::GetNodeContextMenuActions(UToolMenu* Menu, U
 
 	{
 		FToolMenuSection& Section = Menu->AddSection("EdGraphSchemaNodeActions", LOCTEXT("NodeActionsHeader", "Node Actions"));
-		Section.AddMenuEntry(FGraphEditorCommands::Get().BreakNodeLinks);
-		Section.AddMenuEntry(FGenericCommands::Get().Delete);
-		Section.AddMenuEntry(FGenericCommands::Get().Cut);
-		Section.AddMenuEntry(FGenericCommands::Get().Copy);
-		Section.AddMenuEntry(FGenericCommands::Get().Duplicate);
+
+		// The runtime node must be valid in order to be manipulated. If it's nullptr (likely from an unloaded plugin) then it cannot be changed.
+		if (const UMoviePipelineEdGraphNodeBase* GraphNode = Cast<const UMoviePipelineEdGraphNodeBase>(Context->Node))
+		{
+			if (GraphNode->GetRuntimeNode())
+			{
+				Section.AddMenuEntry(FGraphEditorCommands::Get().BreakNodeLinks);
+				Section.AddMenuEntry(FGenericCommands::Get().Delete);
+				Section.AddMenuEntry(FGenericCommands::Get().Cut);
+				Section.AddMenuEntry(FGenericCommands::Get().Copy);
+				Section.AddMenuEntry(FGenericCommands::Get().Duplicate);
+			}
+		}
+
 		Section.AddMenuEntry(FGraphEditorCommands::Get().EnableNodes);
 		Section.AddMenuEntry(FGraphEditorCommands::Get().DisableNodes);
 	}

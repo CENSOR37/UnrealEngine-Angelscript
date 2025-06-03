@@ -188,6 +188,10 @@ class UPhysicsAsset : public UObject, public IInterface_PreviewMeshProvider
 	UPROPERTY(EditAnywhere, Category = Profiles, meta=(DisableCopyPaste))
 	TArray<FName> ConstraintProfiles;
 
+	/** A set of flags for each physics body. Used to store persistent per body editor data. */
+	UPROPERTY()
+	TArray<int32> EditorBodyFlags;
+
 	UPROPERTY(transient)
 	FName CurrentPhysicalAnimationProfileName;
 
@@ -321,12 +325,12 @@ public:
 #endif
 
 	// @todo document
-	void GetCollisionMesh(int32 ViewIndex, FMeshElementCollector& Collector, const FReferenceSkeleton& RefSkeleton, const TArray<FTransform>& SpaceBases, const FTransform& LocalToWorld, const FVector& Scale3D);
+	void GetCollisionMesh(int32 ViewIndex, FMeshElementCollector& Collector, const FReferenceSkeleton& RefSkeleton, const TArray<FTransform>& SpaceBases, const FTransform& LocalToWorld, const FVector& Scale3D) const;
 
 	// @todo document
-	void DrawConstraints(int32 ViewIndex, FMeshElementCollector& Collector, const FReferenceSkeleton& RefSkeleton, const TArray<FTransform>& SpaceBases, const FTransform& LocalToWorld, float Scale);
+	void DrawConstraints(int32 ViewIndex, FMeshElementCollector& Collector, const FReferenceSkeleton& RefSkeleton, const TArray<FTransform>& SpaceBases, const FTransform& LocalToWorld, float Scale) const;
 
-	void GetUsedMaterials(TArray<UMaterialInterface*>& Materials);
+	ENGINE_API void GetUsedMaterials(TArray<UMaterialInterface*>& Materials);
 
 	// Disable collsion between the bodies specified by index
 	ENGINE_API void DisableCollision(int32 BodyIndexA, int32 BodyIndexB);

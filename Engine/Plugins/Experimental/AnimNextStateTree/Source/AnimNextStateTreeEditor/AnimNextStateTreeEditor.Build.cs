@@ -19,6 +19,8 @@ namespace UnrealBuildTool.Rules
 				    "AssetDefinition",
 				    "AnimNextAnimGraph",
 				    "RigVM",
+				    "StructUtilsEditor",
+				    "PropertyEditor",
 					"ToolMenus"
 			    });
 
@@ -30,6 +32,7 @@ namespace UnrealBuildTool.Rules
 					"WorkspaceEditor",
 					"StateTreeEditorModule",
 					"StateTreeModule",
+					"PropertyBindingUtils",
 					"AnimNextStateTreeUncookedOnly",
 					"AnimNextEditor",
 					"SlateCore",

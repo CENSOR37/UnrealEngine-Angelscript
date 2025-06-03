@@ -24,6 +24,8 @@ class UPCGCreateSplineSettings : public UPCGSettings
 	GENERATED_BODY()
 
 public:
+	UPCGCreateSplineSettings();
+
 	//~Begin UPCGSettings interface
 #if WITH_EDITOR
 	virtual FName GetDefaultNodeName() const override { return FName(TEXT("CreateSpline")); }
@@ -77,5 +79,6 @@ public:
 
 protected:	
 	virtual bool ExecuteInternal(FPCGContext* Context) const override;
+	virtual bool SupportsBasePointDataInputs(FPCGContext* InContext) const override { return true; }
 	virtual EPCGElementExecutionLoopMode ExecutionLoopMode(const UPCGSettings* Settings) const override { return EPCGElementExecutionLoopMode::SinglePrimaryPin; }
 };

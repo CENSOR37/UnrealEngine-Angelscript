@@ -78,10 +78,14 @@ namespace EpicGames.UHT.Parsers
 					classObj.SourceName = topScope.TokenReader.GetIdentifier().Value.ToString();
 
 					// Parse the inheritance
-					topScope.TokenReader.OptionalInheritance((ref UhtToken identifier) =>
+					UhtParserHelpers.ParseInheritance(parentScope.HeaderParser, topScope.Session.Config!, out UhtInheritance inheritance);
+					classObj.SuperIdentifier = inheritance.SuperIdentifier;
+					classObj.VerseInterfaceIdentifiers = inheritance.VerseInterfaceIdentifiers;
+					classObj.VerseInterfacesLine = inheritance.VerseInterfacesLine;
+					if (inheritance.BaseIdentifiers.Count > 0)
 					{
-						classObj.SuperIdentifier = identifier;
-					});
+						topScope.TokenReader.LogError($"Interfaces can not contain any extra base classes");
+					}
 
 					// Split the source name into the different parts
 					UhtEngineNameParts nameParts = UhtUtilities.GetEngineNameParts(classObj.SourceName);
@@ -105,6 +109,12 @@ namespace EpicGames.UHT.Parsers
 					}
 
 					specifiers.ParseDeferred();
+
+					// Handle verse default settings
+					if (classObj.IsVerseField)
+					{
+						classObj.ClassFlags |= EClassFlags.EditInlineNew | EClassFlags.HasInstancedReference;
+					}
 
 					classObj.Outer?.AddChild(classObj);
 

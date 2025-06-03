@@ -97,6 +97,11 @@ public:
 		return NotifyFieldValueClass != nullptr;
 	}
 
+	bool CanRename() const
+	{
+		return bCanRename && !bUseAsInterface;
+	}
+
 #if WITH_EDITOR
 	[[nodiscard]] TObjectPtr<UMVVMViewModelContextResolver> CreateDefaultResolver(UPackage* Package) const;
 #endif
@@ -143,14 +148,14 @@ public:
 	 * Generate a public setter for this viewmodel.
 	 * @note Always true when the Creation Type is Manual.
 	 */
-	UPROPERTY(EditAnywhere, Category = "Viewmodel", AdvancedDisplay, meta = (DisplanName="Create Public Setter"))
+	UPROPERTY(EditAnywhere, Category = "Viewmodel", AdvancedDisplay, meta = (DisplayName="Create Public Setter"))
 	bool bCreateSetterFunction = false;
 
 	/**
 	 * Generate a public getter for this viewmodel.
 	 * @note Always false when using a Instanced viewmodel.
 	 */
-	UPROPERTY(EditAnywhere, Category = "Viewmodel", AdvancedDisplay, meta = (DisplanName = "Create Public Getter"))
+	UPROPERTY(EditAnywhere, Category = "Viewmodel", AdvancedDisplay, meta = (DisplayName = "Create Public Getter"))
 	bool bCreateGetterFunction = true;
 
 	/**
@@ -191,6 +196,10 @@ public:
 	UPROPERTY()
 	bool bCanRemove = true;
 
+	/** Will the viewmodel be handled as a property or as an interface in Verse. */
+	UPROPERTY(EditAnywhere, Category = "View")
+	bool bUseAsInterface = false;
+
 private:
 	UPROPERTY()
 	bool bCreateSetterFunction_Deprecation = false;
@@ -204,7 +213,3 @@ struct TStructOpsTypeTraits<FMVVMBlueprintViewModelContext> : public TStructOpsT
 		WithPostSerialize = true,
 	};
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

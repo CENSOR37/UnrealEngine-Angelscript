@@ -10,7 +10,9 @@
 #include "CoreMinimal.h"
 #include "CoreTypes.h"
 #include "Delegates/Delegate.h"
+#include "EditorSequenceNavigationDefs.h"
 #include "EventHandlers/MovieSceneDataEventContainer.h"
+#include "Decorations/MovieSceneDecorationContainer.h"
 #include "HAL/PlatformCrt.h"
 #include "Internationalization/Text.h"
 #include "Math/Color.h"
@@ -47,6 +49,7 @@
 class FArchive;
 class FObjectPreSaveContext;
 class UClass;
+class UMovieSceneClock;
 class UK2Node;
 class UMovieSceneFolder;
 class UMovieSceneSection;
@@ -127,6 +130,18 @@ struct FMovieSceneEditorData
 	FFloatRange WorkingRange_DEPRECATED;
 	UPROPERTY()
 	FFloatRange ViewRange_DEPRECATED;
+
+	/** Saved Navigation Tool state to restore */
+	UPROPERTY()
+	FNavigationToolSaveState NavigationToolState;
+
+	/** Nodes currently marked Solo, stored as node tree paths */
+	UPROPERTY(Transient)
+	TArray<FString> SoloNodes;
+
+	/** Nodes currently marked Mute, stored as node tree paths */
+	UPROPERTY(Transient)
+	TArray<FString> MuteNodes;
 };
 
 
@@ -339,7 +354,7 @@ public:
  */
 UCLASS(DefaultToInstanced, MinimalAPI)
 class UMovieScene
-	: public UMovieSceneSignedObject
+	: public UMovieSceneDecorationContainerObject
 {
 	GENERATED_UCLASS_BODY()
 
@@ -720,7 +735,7 @@ public:
 	* @return			Pointer to the binding, otherwise nullptr.
 	*/
 	MOVIESCENE_API const FMovieSceneBinding* FindBinding(const FGuid& ForGuid) const;
-	
+
 public:
 
 	// @todo sequencer: the following methods really shouldn't be here
@@ -799,10 +814,7 @@ public:
 	/**
 	 * Directly set the tick resolution for this movie scene without applying any conversion whatsoever, or modifying the data
 	 */
-	void SetTickResolutionDirectly(FFrameRate InTickResolution)
-	{
-		TickResolution = InTickResolution;
-	}
+	MOVIESCENE_API void SetTickResolutionDirectly(FFrameRate InTickResolution);
 
 	/**
 	 * Retrieve the display frame rate for this data, in which frame numbers should be displayed on UI, and interacted with in movie scene players
@@ -849,6 +861,17 @@ public:
 		return ClockSource;
 	}
 
+	UMovieSceneClock* GetCustomClock() const
+	{
+		return ClockSource == EUpdateClockSource::Custom ? CustomClock : nullptr;
+	}
+
+	template<typename T>
+	T* GetCustomClockAs() const
+	{
+		return Cast<T>(GetCustomClock());
+	}
+
 	/**
 	 * Retrieve a time controller from this sequence instance, if the clock source is set to custom
 	 */
@@ -857,23 +880,15 @@ public:
 	/**
 	 * Assign the clock source to be used for this moviescene
 	 */
-	void SetClockSource(EUpdateClockSource InNewClockSource)
-	{
-		ClockSource = InNewClockSource;
-		if (ClockSource != EUpdateClockSource::Custom)
-		{
-			CustomClockSourcePath.Reset();
-		}
-	}
+	MOVIESCENE_API void SetClockSource(EUpdateClockSource InNewClockSource);
 
 	/**
 	 * Assign the clock source to be used for this moviescene
 	 */
-	void SetClockSource(UObject* InNewClockSource)
-	{
-		ClockSource = EUpdateClockSource::Custom;
-		CustomClockSourcePath = InNewClockSource;
-	}
+	UE_DEPRECATED(5.6, "Please call SetCustomClock with an instance of UMovieSceneExternalClock")
+	MOVIESCENE_API void SetClockSource(UObject* InNewClockSource);
+
+	MOVIESCENE_API void SetCustomClock(UMovieSceneClock* InNewClockSource);
 
 	/**
 	 * Get the earliest timecode source out of all of the movie scene sections contained within this movie scene.
@@ -956,14 +971,14 @@ public:
 	MOVIESCENE_API void EmptyRootFolders();
 
 	/**
-	 * Gets the nodes marked as solo in the editor, as node tree paths
+	 * Gets the nodes marked as transient solo in the editor, as node tree paths
 	 */
-	TArray<FString>& GetSoloNodes() { return SoloNodes; }
+	TArray<FString>& GetSoloNodes() { return EditorData.SoloNodes; }
 
 	/**
-	 * Gets the nodes marked as muted in the editor, as node tree paths
+	 * Gets the nodes marked as transient muted in the editor, as node tree paths
 	 */
-	TArray<FString>& GetMuteNodes() { return MuteNodes; }
+	TArray<FString>& GetMuteNodes() { return EditorData.MuteNodes; }
 	
 	//WIP Set of Delegates
 	/** Gets a multicast delegate which is executed whenever a channel is changed, currently only set by Python/BP actions.
@@ -1240,6 +1255,8 @@ protected:
 
 	/** Called before this object is being deserialized. */
 	MOVIESCENE_API virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
+	MOVIESCENE_API virtual void OnDecorationAdded(UObject* NewDecoration) override;
+	MOVIESCENE_API virtual void OnDecorationRemoved(UObject* NewDecoration) override;
 
 	/** Perform legacy upgrade of time ranges */
 	MOVIESCENE_API void UpgradeTimeRanges();
@@ -1281,6 +1298,10 @@ private:
 	UPROPERTY(Instanced)
 	TObjectPtr<UMovieSceneTrack> CameraCutTrack;
 
+	/** A custom clock implementation */
+	UPROPERTY(Instanced)
+	TObjectPtr<UMovieSceneClock> CustomClock;
+
 	/** User-defined selection range. */
 	UPROPERTY()
 	FMovieSceneFrameRange SelectionRange;
@@ -1304,8 +1325,10 @@ private:
 	UPROPERTY()
 	EUpdateClockSource ClockSource;
 
+#if WITH_EDITORONLY_DATA
 	UPROPERTY()
-	FSoftObjectPath CustomClockSourcePath;
+	FSoftObjectPath CustomClockSourcePath_DEPRECATED;
+#endif
 
 	/** The set of user-marked frames */
 	UPROPERTY()
@@ -1346,12 +1369,12 @@ private:
 	TArray<TObjectPtr<UMovieSceneFolder>> RootFolders;
 
 	/** Nodes currently marked Solo, stored as node tree paths */
-	UPROPERTY()
-	TArray<FString> SoloNodes;
-	
+	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "Solo nodes are now saved in FMovieSceneEditorData as transient"))
+	TArray<FString> SoloNodes_DEPRECATED;
+
 	/** Nodes currently marked Mute, stored as node tree paths */
-	UPROPERTY()
-	TArray<FString> MuteNodes;
+	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "Mute nodes are now saved in FMovieSceneEditorData as transient"))
+	TArray<FString> MuteNodes_DEPRECATED;
 
 	/** Groups of sections which should maintain the same relative offset */
 	UPROPERTY()

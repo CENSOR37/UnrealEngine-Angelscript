@@ -30,6 +30,8 @@ struct FStaticMeshComponentLODInfo;
 class UMeshVertexPaintingToolProperties;
 class UBrushBaseProperties;
 struct FMeshDescription;
+class UInteractiveTool;
+class UInteractiveToolPropertySet;
 
 enum class EMeshPaintDataColorViewMode : uint8;
 
@@ -81,6 +83,18 @@ struct FInstanceTexturePaintSettings
 	}
 };
 
+/** Struct for some static helper functions to store tool properties. */
+class FMeshPaintToolSettingHelpers
+{
+public:
+	/** Store properties in a property set for later restore in a session. This saves settings per base class so that different class hierachies can share their base class data. */
+	static void SavePropertiesForClassHeirachy(UInteractiveTool* InTool, UInteractiveToolPropertySet* InProperties);
+	/** Restore properties in a property that were saved in this session. This restores settings per base class so that different class hierachies can share their base class data. */
+	static void RestorePropertiesForClassHeirachy(UInteractiveTool* InTool, UInteractiveToolPropertySet* InProperties);
+private:
+	/** Get unique string used to identify property set in cache. */
+	static TCHAR const* GetCacheIdentifier();
+};
 
 UENUM()
 enum class ETexturePaintWeightTypes : uint8
@@ -125,8 +139,8 @@ DECLARE_DELEGATE_ThreeParams(FPerTrianglePaintAction, IMeshPaintComponentAdapter
 UCLASS()
 class MESHPAINTINGTOOLSET_API UMeshPaintingSubsystem : public UEngineSubsystem
 {
-
 	GENERATED_BODY()
+
 public:
 	UMeshPaintingSubsystem();
 
@@ -201,7 +215,7 @@ public:
 	bool TryGetNumberOfLODs(const UMeshComponent* MeshComponent, int32& OutNumLODs);
 	
 	/** Returns the number of Texture Coordinates for the given MeshComponent */
-	int32 GetNumberOfUVs(const UMeshComponent* MeshComponent, int32 LODIndex);
+	int32 GetNumberOfUVs(const UMeshComponent* MeshComponent, int32 LODIndex) const;
 
 	/** Checks whether or not the mesh components contains per lod colors (for all LODs)*/
 	bool DoesMeshComponentContainPerLODColors(const UMeshComponent* MeshComponent);
@@ -257,7 +271,7 @@ public:
 	TArray<FPerComponentVertexColorData> GetCopiedColorsByComponent() const;
 	void SetCopiedColorsByComponent(TArray<FPerComponentVertexColorData>& InCopiedColors);
 	void CacheSelectionData(const int32 PaintLODIndex, const int32 UVChannel);
-	int32 GetMaxUVIndexToPaint() const;
+	FIntPoint GetMinMaxUVChannelsToPaint() const;
 	void ResetState();
 	void Refresh();
 	bool SelectionContainsPerLODColors() const { return bSelectionContainsPerLODColors; }
@@ -317,12 +331,3 @@ void UMeshPaintingSubsystem::ApplyBrushToVertex(const FVector& VertexPosition, c
 		InOutValue = FMath::LerpStable(OldValue, PaintValue, PaintStrength);
 	}	
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "EdModeInteractiveToolsContext.h"
-#include "IMeshPaintComponentAdapter.h"
-#include "InteractiveToolManager.h"
-#include "Kismet/BlueprintFunctionLibrary.h"
-#include "MeshPaintingToolsetTypes.h"
-#endif

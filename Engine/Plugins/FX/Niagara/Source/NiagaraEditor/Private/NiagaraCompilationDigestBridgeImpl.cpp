@@ -57,12 +57,7 @@ void FNiagaraCompilationDigestBridge::CustomHlslReferencesTokens(const FCustomHl
 
 	for (int32 i = 0; i < TokenStrings.Num(); i++)
 	{
-		FNameBuilder NameBuilder(TokenStrings[i]);
-		FStringView NameString(NameBuilder.ToView());
-		Results[i] = CustomNode->Tokens.ContainsByPredicate([NameString](const FString& Token) -> bool
-			{
-				return Token.Contains(NameString);
-			});
+		Results[i] = CustomNode->TokensContainsName(TokenStrings[i]);
 	}
 }
 
@@ -124,6 +119,11 @@ TArray<FNiagaraVariableBase> FNiagaraCompilationDigestBridge::GraphGetStaticSwit
 void FNiagaraCompilationDigestBridge::FindOutputNodes(const FGraph* Graph, ENiagaraScriptUsage ScriptUsage, TArray<const FOutputNode*>& OutputNodes)
 {
 	Graph->FindOutputNodes(ScriptUsage, OutputNodes);
+}
+
+const FNiagaraCompilationDigestBridge::FOutputNode* FNiagaraCompilationDigestBridge::FindOutputNode(const FGraph* Graph, ENiagaraScriptUsage ScriptUsage, const FGuid& UsageId)
+{
+	return Graph->FindOutputNode(ScriptUsage, UsageId);
 }
 
 void FNiagaraCompilationDigestBridge::FindOutputNodes(const FGraph* Graph, TArray<const FOutputNode*>& OutputNodes)
@@ -434,6 +434,29 @@ UObject* FNiagaraCompilationDigestBridge::GetCollectionUObject(FParameterCollect
 {
 	check(false);
 	return nullptr;
+}
+
+FNiagaraCompilationDigestBridge::FParameterCollection FNiagaraCompilationDigestBridge::IsParameterCollectionParameter(const FParamMapHistory& ParamMapHistory, const FNiagaraVariable& InVar, bool& bMissingParameter)
+{
+	if (ParamMapHistory.bParameterCollectionsSkipped)
+	{
+		UE_LOG(LogNiagaraEditor, Error, TEXT("NiagaraParameterCollection was skipped during history building.  History which require NPC data can not be generated during PostLoad()."));
+		return nullptr;
+	}
+
+	bMissingParameter = false;
+	FNameBuilder VarName(InVar.GetName());
+	for (const FNiagaraCompilationNPCHandle& CollectionHandle : ParamMapHistory.EncounteredParameterCollections.Handles)
+	{
+		FNameBuilder CollectionName(CollectionHandle.Namespace);
+		if (VarName.ToView().StartsWith(CollectionName.ToView()))
+		{
+			bMissingParameter = CollectionHandle.Resolve()->Variables.Contains(InVar);
+			return CollectionHandle;
+		}
+	}
+
+	return FNiagaraCompilationNPCHandle();
 }
 
 FNiagaraCompilationDigestBridge::FBuilderExtraData::FBuilderExtraData()

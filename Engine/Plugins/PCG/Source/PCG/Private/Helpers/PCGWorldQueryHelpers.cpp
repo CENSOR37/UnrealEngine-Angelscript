@@ -8,8 +8,11 @@
 #include "Data/PCGWorldData.h"
 #include "Grid/PCGLandscapeCache.h"
 #include "Helpers/PCGHelpers.h"
+#include "Metadata/PCGMetadataDomain.h"
 
 #include "LandscapeProxy.h"
+#include "StaticMeshResources.h"
+#include "Algo/AnyOf.h"
 #include "Components/BrushComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Engine/HitResult.h"
@@ -38,7 +41,8 @@ namespace PCGWorldQueryHelpers
 	bool FilterCommonQueryResults(
 		const FPCGWorldCommonQueryParams* QueryParams,
 		const UPrimitiveComponent* TriggeredComponent,
-		const TWeakObjectPtr<UPCGComponent> OriginatingComponent)
+		const TWeakObjectPtr<UPCGComponent> OriginatingComponent,
+		const TSet<TObjectKey<AActor>>& FilteredActorReferences)
 	{
 		check(QueryParams && TriggeredComponent);
 
@@ -73,26 +77,52 @@ namespace PCGWorldQueryHelpers
 		}
 
 		// Additional filter as provided in the QueryParams base class
-		if (QueryParams->ActorTagFilter != EPCGWorldQueryFilterByTag::NoTagFilter)
+		if (QueryParams->ActorTagFilter != EPCGWorldQueryFilter::None
+			|| QueryParams->ActorClassFilter != EPCGWorldQueryFilter::None
+			|| QueryParams->ActorFilterFromInput != EPCGWorldQueryFilter::None)
 		{
-			if (AActor* Actor = TriggeredComponent->GetOwner())
+			AActor* Actor = TriggeredComponent->GetOwner();
+			if (!Actor)
 			{
-				bool bFoundMatch = false;
-				for (const FName& Tag : Actor->Tags)
-				{
-					if (QueryParams->ParsedActorTagsList.Contains(Tag))
-					{
-						bFoundMatch = true;
-						break;
-					}
-				}
-
-				if (bFoundMatch != (QueryParams->ActorTagFilter == EPCGWorldQueryFilterByTag::IncludeTagged))
-				{
-					return false;
-				}
+				return false;
 			}
-			else if (QueryParams->ActorTagFilter == EPCGWorldQueryFilterByTag::IncludeTagged)
+			
+			bool bSoftInclude = false;
+			bool bHasIncludeFilter = false;
+			bool bHardExclude = false;
+
+			// Exclude and requires will force the exclude if the criteria doesn't match (Hard exclude)
+			// Include and requires will have a soft include if the criteria does match
+			// Also keep track if we have an include filter. If we didn't, and we have not a hard exclude, it should be included (if we had just exclude filters).
+			auto UpdateIncludeExcludeStates = [&bSoftInclude, &bHardExclude, &bHasIncludeFilter](const EPCGWorldQueryFilter Filter, const bool bFoundMatch)
+			{
+				bHardExclude |= ((Filter == EPCGWorldQueryFilter::Exclude && bFoundMatch) || (Filter == EPCGWorldQueryFilter::Require && !bFoundMatch));
+				
+				const bool bIsIncludeFilter = (Filter == EPCGWorldQueryFilter::Include) || (Filter == EPCGWorldQueryFilter::Require);
+				bSoftInclude |= (bIsIncludeFilter && bFoundMatch);
+				bHasIncludeFilter |= bIsIncludeFilter;
+			};
+
+			if (QueryParams->ActorTagFilter != EPCGWorldQueryFilter::None)
+			{
+				const bool bFoundMatch = Algo::AnyOf(Actor->Tags, [QueryParams](const FName Tag) { return QueryParams->ParsedActorTagsList.Contains(Tag); });
+				UpdateIncludeExcludeStates(QueryParams->ActorTagFilter, bFoundMatch);
+			}
+
+			// No need to check if we already know we are going to discard it.
+			if (!bHardExclude && QueryParams->ActorClassFilter != EPCGWorldQueryFilter::None)
+			{
+				const bool bFoundMatch = Actor->GetClass() && Actor->GetClass()->IsChildOf(QueryParams->ActorClass);
+				UpdateIncludeExcludeStates(QueryParams->ActorClassFilter, bFoundMatch);
+			}
+
+			if (!bHardExclude && QueryParams->ActorFilterFromInput != EPCGWorldQueryFilter::None)
+			{
+				const bool bFoundMatch = FilteredActorReferences.Contains(TObjectKey<AActor>(Actor));
+				UpdateIncludeExcludeStates(QueryParams->ActorFilterFromInput, bFoundMatch);
+			}
+
+			if (bHardExclude || (!bSoftInclude && bHasIncludeFilter))
 			{
 				return false;
 			}
@@ -119,7 +149,8 @@ namespace PCGWorldQueryHelpers
 	TOptional<FHitResult> FilterRayHitResults(
 		const FPCGWorldRaycastQueryParams* QueryParams,
 		const TWeakObjectPtr<UPCGComponent> OriginatingComponent,
-		const TArray<FHitResult>& HitResults)
+		const TArray<FHitResult>& HitResults,
+		const TSet<TObjectKey<AActor>>& FilteredActorReferences)
 	{
 		check(QueryParams);
 
@@ -127,7 +158,7 @@ namespace PCGWorldQueryHelpers
 		{
 			const UPrimitiveComponent* HitComponent = Hit.GetComponent();
 
-			if (!FilterCommonQueryResults(QueryParams, HitComponent, OriginatingComponent))
+			if (!FilterCommonQueryResults(QueryParams, HitComponent, OriginatingComponent, FilteredActorReferences))
 			{
 				continue;
 			}
@@ -151,7 +182,8 @@ namespace PCGWorldQueryHelpers
 	TOptional<FOverlapResult> FilterOverlapResults(
 		const FPCGWorldVolumetricQueryParams* QueryParams,
 		const TWeakObjectPtr<UPCGComponent> OriginatingComponent,
-		const TArray<FOverlapResult>& OverlapResults)
+		const TArray<FOverlapResult>& OverlapResults,
+		const TSet<TObjectKey<AActor>>& FilteredActorReferences)
 	{
 		check(QueryParams);
 
@@ -159,7 +191,7 @@ namespace PCGWorldQueryHelpers
 		{
 			const UPrimitiveComponent* OverlappedComponent = Overlap.GetComponent();
 
-			if (!FilterCommonQueryResults(QueryParams, OverlappedComponent, OriginatingComponent))
+			if (!FilterCommonQueryResults(QueryParams, OverlappedComponent, OriginatingComponent, FilteredActorReferences))
 			{
 				continue;
 			}
@@ -172,6 +204,16 @@ namespace PCGWorldQueryHelpers
 
 	bool CreateRayHitAttributes(const FPCGWorldRaycastQueryParams& QueryParams, UPCGMetadata* OutMetadata)
 	{
+		return CreateRayHitAttributes(QueryParams, OutMetadata ? OutMetadata->GetDefaultMetadataDomain() : nullptr);
+	}
+
+	bool CreateRayHitAttributes(const FPCGWorldRaycastQueryParams& QueryParams, FPCGMetadataDomain* OutMetadata)
+	{
+		if (!OutMetadata)
+		{
+			return false;
+		}
+
 		auto CreateAttribute = [OutMetadata]<typename Type>(FName AttributeName, bool bShouldCreate, const Type& DefaultValue) -> bool
 		{
 			return !bShouldCreate || OutMetadata->FindOrCreateAttribute<Type>(AttributeName, DefaultValue, /*bAllowsInterpolation=*/true, /*bOverrideParent=*/false, /*bOverwriteIfTypeMismatch=*/true);
@@ -188,15 +230,17 @@ namespace PCGWorldQueryHelpers
 		bResult &= CreateAttribute(PCGPointDataConstants::ActorReferenceAttribute, QueryParams.bGetReferenceToActorHit, FSoftObjectPath());
 		bResult &= CreateAttribute(PCGWorldQueryConstants::PhysicalMaterialReferenceAttribute, QueryParams.bGetReferenceToPhysicalMaterial, FSoftObjectPath());
 		bResult &= CreateAttribute(PCGWorldQueryConstants::RenderMaterialReferenceAttribute, QueryParams.bGetReferenceToRenderMaterial, FSoftObjectPath());
+		bResult &= CreateAttribute(PCGWorldQueryConstants::RenderMaterialIndexAttribute, QueryParams.bTraceComplex && QueryParams.bGetRenderMaterialIndex, int32{0});
 		bResult &= CreateAttribute(PCGWorldQueryConstants::StaticMeshReferenceAttribute, QueryParams.bGetReferenceToStaticMesh, FSoftObjectPath());
 		bResult &= CreateAttribute(PCGWorldQueryConstants::ElementIndexAttribute, QueryParams.bGetElementIndex, int32{0});
 		bResult &= CreateAttribute(PCGWorldQueryConstants::UVCoordAttribute, QueryParams.bTraceComplex && QueryParams.bGetUVCoords, FVector2D::ZeroVector);
 		bResult &= CreateAttribute(PCGWorldQueryConstants::FaceIndexAttribute, QueryParams.bTraceComplex && QueryParams.bGetFaceIndex, int32{0});
+		bResult &= CreateAttribute(PCGWorldQueryConstants::SectionIndexAttribute, QueryParams.bTraceComplex && QueryParams.bGetSectionIndex, int32{0});
 
 		return bResult;
 	}
 
-	bool ApplyRayMissMetadata(const FPCGWorldRaycastQueryParams& QueryParams, FPCGPoint& OutPoint, UPCGMetadata* OutMetadata)
+	bool ApplyRayMissMetadata(const FPCGWorldRaycastQueryParams& QueryParams, int64& OutMetadataEntry, UPCGMetadata* OutMetadata)
 	{
 		if (!QueryParams.bGetImpact)
 		{
@@ -210,8 +254,8 @@ namespace PCGWorldQueryHelpers
 
 		if (FPCGMetadataAttribute<bool>* Attribute = OutMetadata->FindOrCreateAttribute<bool>(PCGWorldQueryConstants::ImpactAttribute, true, /*bAllowsInterpolation=*/true, /*bOverrideParent=*/false, /*bOverwriteIfTypeMismatch=*/true))
 		{
-			OutMetadata->InitializeOnSet(OutPoint.MetadataEntry);
-			Attribute->SetValue(OutPoint.MetadataEntry, false);
+			OutMetadata->InitializeOnSet(OutMetadataEntry);
+			Attribute->SetValue(OutMetadataEntry, false);
 			return true;
 		}
 
@@ -223,7 +267,8 @@ namespace PCGWorldQueryHelpers
 		const FHitResult& HitResult,
 		const FPCGWorldRaycastQueryParams& QueryParams,
 		const FVector& RayDirection,
-		FPCGPoint& OutPoint,
+		const FTransform& InTransform, 
+		int64& OutMetadataEntry,
 		UPCGMetadata* OutMetadata,
 		TWeakObjectPtr<UWorld> World)
 	{
@@ -232,17 +277,17 @@ namespace PCGWorldQueryHelpers
 			return false;
 		}
 
-		auto ApplyAttribute = [&OutPoint, OutMetadata]<typename Type>(FName AttributeName, const Type& Value, bool bShouldApply = true)
+		auto ApplyAttribute = [&OutMetadataEntry, OutMetadata]<typename Type>(FName AttributeName, const Type& Value, bool bShouldApply = true)
 		{
 			if (!bShouldApply)
 			{
 				return true;
 			}
 
-			if (FPCGMetadataAttribute<Type>* Attribute = OutMetadata->GetMutableTypedAttribute<Type>(AttributeName))
+			if (FPCGMetadataAttribute<Type>* Attribute = OutMetadata->FindOrCreateAttribute<Type>(AttributeName))
 			{
-				OutMetadata->InitializeOnSet(OutPoint.MetadataEntry);
-				Attribute->SetValue(OutPoint.MetadataEntry, Value);
+				OutMetadata->InitializeOnSet(OutMetadataEntry);
+				Attribute->SetValue(OutMetadataEntry, Value);
 				return true;
 			}
 
@@ -268,6 +313,7 @@ namespace PCGWorldQueryHelpers
 		bResult &= ApplyAttribute(PCGWorldQueryConstants::PhysicalMaterialReferenceAttribute, FSoftObjectPath(Hit.PhysMaterial.Get()), QueryParams.bGetReferenceToPhysicalMaterial);
 		bResult &= ApplyAttribute(PCGWorldQueryConstants::ElementIndexAttribute, static_cast<int32>(Hit.ElementIndex), QueryParams.bGetElementIndex);
 
+		// Handle landscape related hit result
 		if (ALandscapeProxy* Landscape = Cast<ALandscapeProxy>(Hit.GetActor()))
 		{
 			if (const UMaterialInterface* RenderMaterial = Landscape->GetLandscapeMaterial())
@@ -279,32 +325,26 @@ namespace PCGWorldQueryHelpers
 			{
 				if (UPCGLandscapeCache* LandscapeCache = World->GetSubsystem<UPCGSubsystem>()->GetLandscapeCache())
 				{
-					// TODO: This is not ideal, but we won't have the Landscape until execution and the LandscapeCache intends on requiring it
 					const TArray<FName> Layers = LandscapeCache->GetLayerNames(Landscape);
 					for (const FName& Layer : Layers)
 					{
-						// Use Threadsafe version for on the fly attribute creation.
-						OutMetadata->FindOrCreateAttribute<float>(Layer, float());
+						OutMetadata->FindOrCreateAttribute<float>(Layer);
 					}
 
-					LandscapeCache->SampleMetadataOnPoint(Landscape, OutPoint, OutMetadata);
+					LandscapeCache->SampleMetadataOnPoint(Landscape, InTransform, OutMetadataEntry, OutMetadata);
 				}
 			}
 		}
+		// Handle primitive component related hit result
 		else if (UPrimitiveComponent* HitComponent = Hit.GetComponent())
 		{
-			if (QueryParams.bGetReferenceToRenderMaterial)
-			{
-				const UMaterialInterface* RenderMaterial = HitComponent->GetMaterial(QueryParams.RenderMaterialIndex);
-				bResult &= RenderMaterial && ApplyAttribute(PCGWorldQueryConstants::RenderMaterialReferenceAttribute, FSoftObjectPath(RenderMaterial));
-			}
-
 			if (QueryParams.bGetLocalImpactPoint)
 			{
 				const FVector LocalHitLocation = HitComponent->GetComponentToWorld().InverseTransformPosition(Hit.ImpactPoint);
 				bResult &= ApplyAttribute(PCGWorldQueryConstants::LocalImpactPointAttribute, LocalHitLocation);
 			}
 
+			// Handle static mesh component related hit result
 			if (const UStaticMeshComponent* StaticMeshComponent = Cast<UStaticMeshComponent>(HitComponent))
 			{
 				if (UStaticMesh* StaticMesh = StaticMeshComponent->GetStaticMesh())
@@ -315,12 +355,72 @@ namespace PCGWorldQueryHelpers
 				// Implementation note: FaceIndex will return -1 if complex queries are disabled
 				bResult &= ApplyAttribute(PCGWorldQueryConstants::FaceIndexAttribute, Hit.FaceIndex, QueryParams.bTraceComplex && QueryParams.bGetFaceIndex);
 
-				if (QueryParams.bTraceComplex && QueryParams.bGetUVCoords && UPhysicsSettings::Get()->bSupportUVFromHitResults)
+				if (QueryParams.bTraceComplex)
 				{
-					FVector2D UVCoords;
-					if (UGameplayStatics::FindCollisionUV(Hit, QueryParams.UVChannel, UVCoords))
+					int32 SectionIndex = INDEX_NONE;
+					int32 MaterialIndex = INDEX_NONE;
+					UMaterialInterface* RenderMaterial = nullptr;
+
+					// Attempt to get these values from LOD0, only if needed.
+					if (QueryParams.bGetSectionIndex
+						|| QueryParams.bGetRenderMaterialIndex
+						|| (QueryParams.bGetReferenceToRenderMaterial && !QueryParams.bUseRenderMaterialIndex))
 					{
-						bResult &= ApplyAttribute(PCGWorldQueryConstants::UVCoordAttribute, UVCoords);
+						if (Hit.FaceIndex != INDEX_NONE
+							&& StaticMeshComponent->GetStaticMesh()
+							&& StaticMeshComponent->GetStaticMesh()->GetRenderData()
+							&& !StaticMeshComponent->GetStaticMesh()->GetRenderData()->LODResources.IsEmpty())
+						{
+							const FStaticMeshLODResources& LOD = StaticMeshComponent->GetStaticMesh()->GetRenderData()->LODResources[0];
+							for (int32 CurrentIndex = 0; CurrentIndex < LOD.Sections.Num(); ++CurrentIndex)
+							{
+								const FStaticMeshSection& Section = LOD.Sections[CurrentIndex];
+								const uint32 HitFaceIndex = static_cast<uint32>(Hit.FaceIndex);
+
+								// Find the section by iterating through the indices 3 at a time.
+								const uint32 FirstFaceIndex = Section.FirstIndex / 3u;
+								const uint32 LastFaceIndex = FirstFaceIndex + Section.NumTriangles;
+
+								// Find the section index
+								if (HitFaceIndex >= FirstFaceIndex && HitFaceIndex <= LastFaceIndex)
+								{
+									SectionIndex = CurrentIndex;
+									MaterialIndex = Section.MaterialIndex;
+									break;
+								}
+							}
+						}
+					}
+
+					if (QueryParams.bUseRenderMaterialIndex)  // Use explicit Render Material Index
+					{
+						RenderMaterial = HitComponent->GetMaterial(QueryParams.RenderMaterialIndex);
+						bResult &= ApplyAttribute(PCGWorldQueryConstants::RenderMaterialIndexAttribute, QueryParams.RenderMaterialIndex, QueryParams.bGetRenderMaterialIndex);
+					}
+					else
+					{
+						RenderMaterial = HitComponent->GetMaterialFromCollisionFaceIndex(Hit.FaceIndex, SectionIndex);
+						bResult &= ApplyAttribute(PCGWorldQueryConstants::RenderMaterialIndexAttribute, MaterialIndex, QueryParams.bGetRenderMaterialIndex);
+					}
+
+					bResult &= ApplyAttribute(PCGWorldQueryConstants::SectionIndexAttribute, SectionIndex, QueryParams.bGetSectionIndex);
+					bResult &= ApplyAttribute(PCGWorldQueryConstants::RenderMaterialReferenceAttribute, FSoftObjectPath(RenderMaterial), QueryParams.bGetReferenceToRenderMaterial);
+
+					if (QueryParams.bGetUVCoords && UPhysicsSettings::Get()->bSupportUVFromHitResults)
+					{
+						FVector2D UVCoords;
+						if (UGameplayStatics::FindCollisionUV(Hit, QueryParams.UVChannel, UVCoords))
+						{
+							bResult &= ApplyAttribute(PCGWorldQueryConstants::UVCoordAttribute, UVCoords);
+						}
+					}
+				}
+				else // @todo_pcg: Address other primitive types here
+				{
+					if (QueryParams.bGetReferenceToRenderMaterial)
+					{
+						const UMaterialInterface* RenderMaterial = HitComponent->GetMaterial(QueryParams.RenderMaterialIndex);
+						bResult &= RenderMaterial && ApplyAttribute(PCGWorldQueryConstants::RenderMaterialReferenceAttribute, FSoftObjectPath(RenderMaterial));
 					}
 				}
 			}

@@ -7,7 +7,6 @@
 #include "IIdentifiableXRDevice.h"
 #include "UObject/ObjectMacros.h"
 #include "Features/IModularFeature.h"
-#include "IXRInput.h"
 #include "StereoRendering.h"
 
 class IXRCamera;
@@ -119,13 +118,6 @@ public:
 	 * @return true if the system currently has valid tracking info for the given device ID.
 	 */
 	virtual bool IsTracking(int32 DeviceId) = 0;
-
-	/**
-	 * Refresh poses. Tells the system to update the poses for its tracked devices.
-	 * May be called both from the game and the render thread.
-	 */
-	UE_DEPRECATED(4.19, "This functionality is no longer supported.")
-	virtual void RefreshPoses() {}
 
 	/** 
 	 * Temporary method until Morpheus controller code has been refactored.
@@ -334,11 +326,14 @@ public:
 	}
 
 	/**
+	 * Deprecated, and will be removed in a future release.
+	 
 	 * Access optional HMD input override interface.
 	 *
 	 * @return a IXRInput pointer or a nullptr if not supported
 	 */
-	virtual IXRInput* GetXRInput() { return nullptr; }
+	UE_DEPRECATED(5.6, "IXRInput is deprecated and will be removed in a future release.")
+	virtual class IXRInput* GetXRInput() { return nullptr; }
 
 
 	/**
@@ -409,17 +404,28 @@ public:
 	 * Called just before rendering the current frame on the render thread. Invoked before applying late update, so plugins that want to refresh poses on the
 	 * render thread prior to late update. Use this to perform any initializations prior to rendering.
 	 */
-	virtual void OnBeginRendering_RenderThread(FRHICommandListImmediate& RHICmdList, FSceneViewFamily& ViewFamily) {}
+	UE_DEPRECATED(5.6, "Use the FRDGBuilder overload instead")
+	virtual void OnBeginRendering_RenderThread(FRHICommandListImmediate& RHICmdList, FSceneViewFamily& ViewFamily) final {}
+	HEADMOUNTEDDISPLAY_API virtual void OnBeginRendering_RenderThread(FRDGBuilder& GraphBuilder, FSceneViewFamily& ViewFamily);
 
 	/**
 	 * Called just before rendering the current frame on the game frame.
 	 */
-	virtual void OnBeginRendering_GameThread() {}
+	UE_DEPRECATED(5.6, "Use the FSceneViewFamily overload instead")
+	virtual void OnBeginRendering_GameThread() final {}
+	virtual void OnBeginRendering_GameThread(FSceneViewFamily& InViewFamily)
+	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		OnBeginRendering_GameThread();
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
 
 	/**
 	 * Called just after the late update on the render thread passing back the current relative transform.
 	 */
-	virtual void OnLateUpdateApplied_RenderThread(FRHICommandListImmediate& RHICmdList, const FTransform& NewRelativeTransform) {}
+	UE_DEPRECATED(5.6, "Use the FRDGBuilder overload instead")
+	virtual void OnLateUpdateApplied_RenderThread(FRHICommandListImmediate& RHICmdList, const FTransform& NewRelativeTransform) final {}
+	HEADMOUNTEDDISPLAY_API virtual void OnLateUpdateApplied_RenderThread(FRDGBuilder& GraphBuilder, const FTransform& NewRelativeTransform);
 
 	/**
 	 * Platform Agnostic Query about HMD details
@@ -434,9 +440,6 @@ public:
 	virtual void GetMotionControllerState(UObject* WorldContext, const EXRSpaceType XRSpaceType, const EControllerHand Hand, const EXRControllerPoseType XRControllerPoseType, FXRMotionControllerState& MotionControllerState) = 0;
 	virtual void GetHandTrackingState(UObject* WorldContext, const EXRSpaceType XRSpaceType, const EControllerHand Hand, FXRHandTrackingState& HandTrackingState) = 0;
 	virtual bool GetCurrentInteractionProfile(const EControllerHand Hand, FString& InteractionProfile) = 0;
-
-	UE_DEPRECATED(5.3, "The only implementation for this function was removed many UE releases ago.")
-	virtual bool ConfigureGestures(const struct FXRGestureConfig& GestureConfig) { return false; };
 
 	virtual EXRDeviceConnectionResult::Type ConnectRemoteXRDevice(const FString& IpAddress, const int32 BitRate)
 	{ 

@@ -1,9 +1,11 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Misc/FileHelper.h"
+#include "AutoRTFM.h"
 #include "Containers/StringConv.h"
 #include "Logging/LogMacros.h"
 #include "CoreGlobals.h"
+#include "HAL/PlatformMath.h"
 #include "Memory/MemoryView.h"
 #include "Memory/SharedBuffer.h"
 #include "Misc/ByteSwap.h"
@@ -11,10 +13,13 @@
 #include "Misc/Paths.h"
 #include "Math/IntRect.h"
 #include "Misc/OutputDeviceFile.h"
+#include "Misc/StringBuilder.h"
 #include "ProfilingDebugging/ProfilingHelpers.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/SecureHash.h"
 #include "HAL/FileManagerGeneric.h"
+#include "Templates/Function.h"
+#include "Templates/UniquePtr.h"
 
 #define LOCTEXT_NAMESPACE "FileHelper"
 
@@ -58,9 +63,9 @@ bool FFileHelper::LoadFileToArray( TArray<uint8>& Result, const TCHAR* Filename,
 	Result.Reset( TotalSize + 2 );
 	Result.AddUninitialized( TotalSize );
 	Reader->Serialize(Result.GetData(), Result.Num());
-	bool Success = Reader->Close();
+	bool bSuccess = Reader->Close();
 	delete Reader;
-	return Success;
+	return bSuccess;
 }
 
 /**
@@ -85,9 +90,50 @@ bool FFileHelper::LoadFileToArray(TArray64<uint8>& Result, const TCHAR* Filename
 	Result.Reset(TotalSize + 2);
 	Result.AddUninitialized(TotalSize);
 	Reader->Serialize(Result.GetData(), Result.Num());
-	bool Success = Reader->Close();
+	bool bSuccess = Reader->Close();
 	delete Reader;
-	return Success;
+	return bSuccess;
+}
+
+bool FFileHelper::LoadFileInBlocks(FStringView Filename, TFunctionRef<void(FMemoryView)> BlockVisitor,
+	int64 Offset, int64 Size, uint32 Flags, int64 BlockSize)
+{
+	TUniquePtr<FArchive> FileReader(IFileManager::Get().CreateFileReader(*WriteToString<256>(Filename), Flags));
+	if (!FileReader)
+	{
+		return false;
+	}
+
+	const int64 DiskSize = FileReader->TotalSize();;
+	Offset = FMath::Clamp(Offset, (int64)0, DiskSize);
+	int64 RemainingLength = DiskSize - Offset;
+	RemainingLength = Size < 0 ? RemainingLength : FMath::Min(Size, RemainingLength);
+
+	if (RemainingLength > 0)
+	{
+		if (Offset > 0)
+		{
+			FileReader->Seek(Offset);
+		}
+
+		constexpr int64 DefaultMaxBufferSize = 1024 * 1024;
+		const int64 MaxBufferSize = BlockSize <= 0 ? DefaultMaxBufferSize : BlockSize;
+		int64 BufferSize = FMath::Min(MaxBufferSize, RemainingLength);
+		TUniquePtr<uint8[]> Buffer(new uint8[BufferSize]);
+		while (RemainingLength > 0)
+		{
+			int64 ReadLength = FMath::Min(RemainingLength, BufferSize);
+			FileReader->Serialize(Buffer.Get(), ReadLength);
+			RemainingLength -= ReadLength;
+			BlockVisitor(FMemoryView(Buffer.Get(), ReadLength));
+		}
+		if (FileReader->IsError())
+		{
+			return false;
+		}
+	}
+
+	return true;
 }
 
 /**
@@ -172,23 +218,23 @@ bool FFileHelper::LoadFileToString(FString& Result, FArchive& Reader, EHashOptio
 
 	uint8* Ch = (uint8*)FMemory::Malloc(Size);
 	Reader.Serialize(Ch, Size);
-	bool Success = Reader.Close();
+	bool bSuccess = !Reader.IsError();
 
 	BufferToString(Result, Ch, (int32)Size);
 
-	// handle SHA verify of the file
+	// Handle SHA verification of the file.
 	if (EnumHasAnyFlags(VerifyFlags, EHashOptions::EnableVerify) && (EnumHasAnyFlags(VerifyFlags, EHashOptions::ErrorMissingHash) || FSHA1::GetFileSHAHash(*Reader.GetArchiveName(), nullptr)))
 	{
-		// kick off SHA verify task. this frees the buffer on close
+		// Kick off SHA verify task. This frees the buffer on close.
 		FBufferReaderWithSHA Ar(Ch, Size, true, *Reader.GetArchiveName(), false, true);
 	}
 	else
 	{
-		// free manually since not running SHA task
+		// Free manually, since the SHA task is not being run.
 		FMemory::Free(Ch);
 	}
 
-	return Success;
+	return bSuccess;
 }
 
 /**
@@ -198,47 +244,59 @@ bool FFileHelper::LoadFileToString(FString& Result, FArchive& Reader, EHashOptio
  * @param Filename name of the file to load
  * @param VerifyFlags flags controlling the hash verification behavior ( see EHashOptions )
  */
-bool FFileHelper::LoadFileToString( FString& Result, const TCHAR* Filename, EHashOptions VerifyFlags, uint32 ReadFlags)
+bool FFileHelper::LoadFileToString(FString& Result, const TCHAR* Filename, EHashOptions VerifyFlags, uint32 ReadFlags)
 {
-	TUniquePtr<FArchive> Reader(IFileManager::Get().CreateFileReader(Filename, ReadFlags));
-	if (!Reader)
-	{
-		return false;
-	}
+	bool bSuccess = false;
 
-	return LoadFileToString(Result, *Reader.Get(), VerifyFlags);
+	Result = AutoRTFM::Open([Filename, VerifyFlags, ReadFlags, &bSuccess]() -> FString
+	{
+		FString FileData;
+
+		if (TUniquePtr<FArchive> Reader(IFileManager::Get().CreateFileReader(Filename, ReadFlags)); Reader)
+		{
+			bSuccess = LoadFileToString(FileData, *Reader, VerifyFlags);
+		}
+
+		return FileData;
+	});
+
+	return bSuccess;
 }
 
 bool FFileHelper::LoadFileToString(FString& Result, IPlatformFile* PlatformFile, const TCHAR* Filename, EHashOptions VerifyFlags /*= EHashOptions::None*/, uint32 ReadFlags /*= 0*/)
 {
-	if (!PlatformFile)
-	{
-		return false;
-	}
+	bool bSuccess = false;
 
-	IFileHandle* File = PlatformFile->OpenRead(Filename);
-	if (!File)
+	if (PlatformFile)
 	{
-		if (ReadFlags & FILEREAD_NoFail)
+		Result = AutoRTFM::Open([PlatformFile, Filename, VerifyFlags, ReadFlags, &bSuccess]() -> FString
 		{
-			UE_LOG(LogStreaming, Fatal, TEXT("Failed to read file: %s"), Filename);
-		}
+			FString FileData;
 
-		if (!(ReadFlags & FILEREAD_Silent))
-		{
-			UE_LOG(LogStreaming, Warning, TEXT("Failed to read file '%s' error."), Filename);
-		}
+			if (IFileHandle* File = PlatformFile->OpenRead(Filename))
+			{
+				FArchiveFileReaderGeneric Reader{File, Filename, File->Size()};
+				bSuccess = LoadFileToString(FileData, Reader, VerifyFlags);
+			}
+			else
+			{
+				if (ReadFlags & FILEREAD_NoFail)
+				{
+					UE_LOG(LogStreaming, Fatal, TEXT("Failed to read file: %s"), Filename);
+				}
 
-		return false;
+				if (!(ReadFlags & FILEREAD_Silent))
+				{
+					UE_LOG(LogStreaming, Warning, TEXT("Failed to read file '%s' error."), Filename);
+				}
+			}
+
+			return FileData;
+		});
+
 	}
 
-	TUniquePtr<FArchive> Reader = MakeUnique<FArchiveFileReaderGeneric>(File, Filename, File->Size());
-	if (!Reader)
-	{
-		return false;
-	}
-
-	return LoadFileToString(Result, *Reader.Get(), VerifyFlags);
+	return bSuccess;
 }
 
 bool FFileHelper::LoadFileToStringArray( TArray<FString>& Result, const TCHAR* Filename )

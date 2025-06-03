@@ -258,6 +258,7 @@ FDetailCategoryImpl::~FDetailCategoryImpl()
 	{
 		RemoveTickableNode(*AdvancedChildNode);
 	}
+	RemoveTickableNode(*this);
 }
 
 
@@ -291,22 +292,25 @@ void FDetailCategoryImpl::AddCustomBuilder(TSharedRef<IDetailCustomNodeBuilder> 
 		NewCustomization.CustomBuilderRow->SetOriginalPath(PathToNode.ToString());
 	}
 
-	if (GetDetailsView() != nullptr && !bFavoriteCategory)
+	if (!bFavoriteCategory)
 	{
-		if (GetDetailsView()->IsCustomBuilderFavorite(NewCustomization.CustomBuilderRow->GetOriginalPath()))
+		if (TSharedPtr<IDetailsViewPrivate> DetailsView = GetDetailsViewSharedPtr())
 		{
-			TSharedPtr<FDetailLayoutBuilderImpl> ParentLayout = GetParentLayoutImpl();
-			if (ParentLayout.IsValid())
+			if (DetailsView->IsCustomBuilderFavorite(NewCustomization.CustomBuilderRow->GetOriginalPath()))
 			{
-				static const FName FavoritesCategoryName(TEXT("Favorites"));
-				FDetailCategoryImpl& FavoritesCategory = ParentLayout->DefaultCategory(FavoritesCategoryName);
+				TSharedPtr<FDetailLayoutBuilderImpl> ParentLayout = GetParentLayoutImpl();
+				if (ParentLayout.IsValid())
+				{
+					static const FName FavoritesCategoryName(TEXT("Favorites"));
+					FDetailCategoryImpl& FavoritesCategory = ParentLayout->DefaultCategory(FavoritesCategoryName);
 
-				FDetailLayoutCustomization FavoritesCustomization;
-				FavoritesCustomization.bCustom = true;
-				FavoritesCustomization.bAdvanced = false;
-				FavoritesCustomization.CustomBuilderRow = MakeShareable(new FDetailCustomBuilderRow(InCustomBuilder));
-				FavoritesCustomization.CustomBuilderRow->SetOriginalPath(NewCustomization.CustomBuilderRow->GetOriginalPath());
-				FavoritesCategory.AddCustomLayout(FavoritesCustomization);
+					FDetailLayoutCustomization FavoritesCustomization;
+					FavoritesCustomization.bCustom = true;
+					FavoritesCustomization.bAdvanced = false;
+					FavoritesCustomization.CustomBuilderRow = MakeShareable(new FDetailCustomBuilderRow(InCustomBuilder));
+					FavoritesCustomization.CustomBuilderRow->SetOriginalPath(NewCustomization.CustomBuilderRow->GetOriginalPath());
+					FavoritesCategory.AddCustomLayout(FavoritesCustomization);
+				}
 			}
 		}
 	}
@@ -385,9 +389,9 @@ void FDetailCategoryImpl::SetCategoryVisibility(bool bIsVisible)
 	{
 		bIsCategoryVisible = bIsVisible;
 
-		if (GetDetailsView())
+		if (TSharedPtr<IDetailsViewPrivate> DetailsView = GetDetailsViewSharedPtr())
 		{
-			GetDetailsView()->RerunCurrentFilter();
+			DetailsView->RerunCurrentFilter();
 		}
 
 		TSharedPtr<FDetailLayoutBuilderImpl> ParentLayout = GetParentLayoutImpl();
@@ -736,9 +740,9 @@ bool FDetailCategoryImpl::ShouldAdvancedBeVisible() const
 
 void FDetailCategoryImpl::RequestItemExpanded(TSharedRef<FDetailTreeNode> TreeNode, bool bShouldBeExpanded)
 {
-	if (GetDetailsView())
+	if (TSharedPtr<IDetailsViewPrivate> DetailsView = GetDetailsViewSharedPtr())
 	{		
-		GetDetailsView()->RequestItemExpanded(TreeNode, bShouldBeExpanded);
+		DetailsView->RequestItemExpanded(TreeNode, bShouldBeExpanded);
 	}
 }
 
@@ -781,9 +785,9 @@ void FDetailCategoryImpl::RefreshTreeInternal(bool bRefilterCategory)
 	}
 	else
 	{
-		if (GetDetailsView())
+		if (TSharedPtr<IDetailsViewPrivate> DetailsView = GetDetailsViewSharedPtr())
 		{
-			GetDetailsView()->RefreshTree();
+			DetailsView->RefreshTree();
 		}
 	}
 }
@@ -881,12 +885,12 @@ void FDetailCategoryImpl::SetDisplayName(FName InCategoryName, const FText& Loca
 	}
 }
 
-IDetailsViewPrivate* FDetailCategoryImpl::GetDetailsView() const
+TSharedPtr<IDetailsViewPrivate> FDetailCategoryImpl::GetDetailsViewSharedPtr() const
 {
 	TSharedPtr<FDetailLayoutBuilderImpl> ParentLayout = GetParentLayoutImpl();
 	if (ParentLayout.IsValid())
 	{
-		return ParentLayout->GetDetailsView();
+		return StaticCastSharedPtr<IDetailsViewPrivate>(ParentLayout->GetDetailsViewSharedPtr());
 	}
 
 	return nullptr;
@@ -902,13 +906,29 @@ TSharedRef<ITableRow> FDetailCategoryImpl::GenerateWidgetForTableView(const TSha
 		HeaderContent = Row.ValueWidget.Widget;
 	}
 
-	InitializeObjectName();
 	TSharedPtr<FDetailLayoutBuilderImpl> ParentLayout = GetParentLayoutImpl();
+	
+	TArray<TWeakObjectPtr<UObject>> Objects;
+	TSharedPtr<FComplexPropertyNode> Node = DetailLayoutBuilder.Pin()->GetRootNode();
+	if (Node.IsValid())
+	{
+		if (FObjectPropertyNode* Object = Node->AsObjectNode())
+		{
+			Objects.Reserve(Object->GetNumObjects());
+			for(int32 Index = 0, End = Object->GetNumObjects(); Index < End; ++Index)
+			{
+				if (UObject* CategoryObject = Object->GetUObject(Index))
+				{
+					Objects.Add(CategoryObject);
+				}
+			}			
+		}
+	}
 
 	TSharedRef<SDetailCategoryTableRow> RowWidget =
 		SNew(SDetailCategoryTableRow, AsShared(), OwnerTable)
 		.PasteFromText(OnPasteFromText())
-		.ObjectName( ObjectName )
+		.Objects(&Objects)
 		.IsEmpty( bIsEmpty )
 		.InnerCategory(ParentLayout.IsValid() ? ParentLayout->IsLayoutForExternalRoot() : false)
 		.DisplayName(GetDisplayName())
@@ -921,31 +941,6 @@ TSharedRef<ITableRow> FDetailCategoryImpl::GenerateWidgetForTableView(const TSha
 	}
 
 	return RowWidget;
-}
-
-void FDetailCategoryImpl::InitializeObjectName()
-{
-	if (!DetailLayoutBuilder.IsValid())
-	{
-		return;
-	}
-	
-	const TSharedPtr<FComplexPropertyNode> Node = DetailLayoutBuilder.Pin()->GetRootNode();
-	
-	if (Node.IsValid())
-	{
-		if (const FObjectPropertyNode* Object = Node->AsObjectNode())
-		{
-			if (Object->GetNumObjects() > 0)
-			{
-				if (const UObject* CategoryObject = Object->GetUObject(0))
-				{
-					const FName Name{ CategoryObject->GetName() };
-					ObjectName = Name;
-				}
-			}
-		}
-	}	
 }
 
 bool FDetailCategoryImpl::GenerateStandaloneWidget(FDetailWidgetRow& OutRow) const
@@ -1140,7 +1135,7 @@ void FDetailCategoryImpl::GenerateNodesFromCustomizations(const TArray<FDetailLa
 				// parent struct node (eg ShowOnlyInnerProperties). Both the node and it's container must pass the filter.
 				if (FPropertyEditorPermissionList::Get().IsEnabled() && (NewNode->GetNodeType() == EDetailNodeType::Object || NewNode->GetNodeType() == EDetailNodeType::Item))
 				{
-					if (!FPropertyEditorPermissionList::Get().DoesPropertyPassFilter(NewNode->GetParentBaseStructure(), NewNode->GetNodeName()) || !PassesInlineFilters(NewNode.Get()))
+					if (!FPropertyEditorPermissionList::Get().DoesDetailTreeNodePassFilter(NewNode->GetParentBaseStructure(), NewNode) || !PassesInlineFilters(NewNode.Get()))
 					{
 						continue;
 					}
@@ -1211,11 +1206,6 @@ void FDetailCategoryImpl::GenerateChildrenForLayouts()
 void FDetailCategoryImpl::GetChildren(FDetailNodeList& OutChildren, const bool& bInIgnoreVisibility)
 {
 	GetGeneratedChildren(OutChildren, bInIgnoreVisibility, false);
-}
-
-FName FDetailCategoryImpl::GetObjectName() const
-{
-	return ObjectName;
 }
 
 void FDetailCategoryImpl::GetGeneratedChildren(FDetailNodeList& OutChildren, bool bIgnoreVisibility, bool bIgnoreAdvanced)
@@ -1366,7 +1356,7 @@ void FDetailCategoryImpl::GenerateLayout()
 
 bool FDetailCategoryImpl::IsParentEnabled() const
 {
-	IDetailsViewPrivate* DetailsView = GetDetailsView();
+	TSharedPtr<IDetailsViewPrivate> DetailsView = GetDetailsViewSharedPtr();
 	return !DetailsView || DetailsView->IsPropertyEditingEnabled();
 }
 

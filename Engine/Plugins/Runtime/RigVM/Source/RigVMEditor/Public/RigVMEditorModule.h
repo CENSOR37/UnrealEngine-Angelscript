@@ -9,13 +9,37 @@
 #include "CoreMinimal.h"
 #include "Modules/ModuleInterface.h"
 #include "Logging/LogMacros.h"
-#include "Editor/RigVMEditor.h"
 #include "EdGraph/RigVMEdGraphPanelNodeFactory.h"
 #include "EdGraph/RigVMEdGraphPanelPinFactory.h"
 #include "Toolkits/AssetEditorToolkit.h"
 #include "Kismet2/StructureEditorUtils.h"
+#include "Modules/ModuleManager.h"
+
+class URigVMUserWorkflowOptions;
+class URigVMPin;
+class URigVMNode;
+class URigVMEdGraphNode;
+class IRigVMClientHost;
+class URigVMBlueprint;
+class URigVMEdGraphSchema;
+class FRigVMEditorBase;
+class FBlueprintActionDatabaseRegistrar;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogRigVMEditor, Log, All);
+
+extern RIGVMEDITOR_API TAutoConsoleVariable<bool> CVarRigVMUseNewEditor;
+extern RIGVMEDITOR_API TAutoConsoleVariable<bool> CVarRigVMUseDualEditor;
+
+/** Describes the reason for Refreshing the editor */
+namespace ERefreshRigVMEditorReason
+{
+	enum Type
+	{
+		BlueprintCompiled,
+		PostUndo,
+		UnknownReason
+	};
+}
 
 // shallow interface declaration for use within RigVMDeveloper 
 class IRigVMEditorModule : public IModuleInterface, public IHasMenuExtensibility, public IHasToolBarExtensibility, public FStructureEditorUtils::INotifyOnStructChanged
@@ -69,7 +93,7 @@ public:
 	virtual void PostChange(const UUserDefinedStruct* Changed, FStructureEditorUtils::EStructureEditorChangeInfo ChangedType) override;
 
 	/** Get all toolbar extenders */
-	DECLARE_DELEGATE_RetVal_TwoParams(TSharedRef<FExtender>, FRigVMEditorToolbarExtender, const TSharedRef<FUICommandList> /*InCommandList*/, TSharedRef<FRigVMEditor> /*InRigVMEditor*/);
+	DECLARE_DELEGATE_RetVal_TwoParams(TSharedRef<FExtender>, FRigVMEditorToolbarExtender, const TSharedRef<FUICommandList> /*InCommandList*/, TSharedRef<FRigVMEditorBase> /*InRigVMEditor*/);
 	virtual TArray<FRigVMEditorToolbarExtender>& GetAllRigVMEditorToolbarExtenders();
 
 	virtual void GetContextMenuActions(const URigVMEdGraphSchema* Schema, class UToolMenu* Menu, class UGraphNodeContextMenuContext* Context) const override;

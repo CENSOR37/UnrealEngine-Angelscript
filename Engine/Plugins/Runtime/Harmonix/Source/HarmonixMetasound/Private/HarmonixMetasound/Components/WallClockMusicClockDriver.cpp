@@ -1,7 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #include "WallClockMusicClockDriver.h"
 #include "Harmonix.h"
-#include "Engine/World.h"
 
 bool FWallClockMusicClockDriver::CalculateSongPosWithOffset(float MsOffset, ECalibratedMusicTimebase Timebase, FMidiSongPos& OutResult) const
 {
@@ -15,14 +14,14 @@ bool FWallClockMusicClockDriver::CalculateSongPosWithOffset(float MsOffset, ECal
 	switch (Timebase)
 	{
 	case ECalibratedMusicTimebase::AudioRenderTime:
-		OutResult.SetByTime((ClockComponent->CurrentSmoothedAudioRenderSongPos.SecondsIncludingCountIn * 1000.0f) + MsOffset, *Maps);
+		OutResult.SetByTime((CurrentSmoothedAudioRenderSongPos.SecondsIncludingCountIn * 1000.0f) + MsOffset, *Maps);
 		break;
 	case ECalibratedMusicTimebase::ExperiencedTime:
-		OutResult.SetByTime((ClockComponent->CurrentPlayerExperiencedSongPos.SecondsIncludingCountIn * 1000.0f) + MsOffset, *Maps);
+		OutResult.SetByTime((CurrentPlayerExperiencedSongPos.SecondsIncludingCountIn * 1000.0f) + MsOffset, *Maps);
 		break;
 	case ECalibratedMusicTimebase::VideoRenderTime:
 	default:
-		OutResult.SetByTime((ClockComponent->CurrentVideoRenderSongPos.SecondsIncludingCountIn * 1000.0f) + MsOffset, *Maps);
+		OutResult.SetByTime((CurrentVideoRenderSongPos.SecondsIncludingCountIn * 1000.0f) + MsOffset, *Maps);
 		break;
 	}
 
@@ -37,51 +36,35 @@ void FWallClockMusicClockDriver::Disconnect()
 bool FWallClockMusicClockDriver::RefreshCurrentSongPos()
 {
 	check(IsInGameThread());
-	check(ClockComponent);
-	check(ClockComponent->GetWorld());
-
-	bool TempoChanged = ClockComponent->CurrentSmoothedAudioRenderSongPos.Tempo != ClockComponent->Tempo;
-
-	double RunTime = ClockComponent->GetWorld()->GetTimeSeconds() - StartTimeSecs;
+	double RunTime = GetWallClockTime() - StartTimeSecs;
 
 	const ISongMapEvaluator* Maps = GetCurrentSongMapEvaluator();
 	check(Maps);
 
-	ClockComponent->CurrentSmoothedAudioRenderSongPos.SetByTime((float)(RunTime * 1000.0), *Maps);
-	ClockComponent->CurrentPlayerExperiencedSongPos.SetByTime(ClockComponent->CurrentSmoothedAudioRenderSongPos.SecondsIncludingCountIn * 1000.0f - FHarmonixModule::GetMeasuredUserExperienceAndReactionToAudioRenderOffsetMs(), *Maps);
-	ClockComponent->CurrentVideoRenderSongPos.SetByTime(ClockComponent->CurrentSmoothedAudioRenderSongPos.SecondsIncludingCountIn * 1000.0f - FHarmonixModule::GetMeasuredVideoToAudioRenderOffsetMs(), *Maps);
-
-	if (TempoChanged)
-	{
-		ClockComponent->Tempo = ClockComponent->CurrentSmoothedAudioRenderSongPos.Tempo;
-		ClockComponent->CurrentBeatDurationSec = (60.0f / ClockComponent->Tempo) / ClockComponent->CurrentClockAdvanceRate;
-		ClockComponent->CurrentBarDurationSec = ((ClockComponent->TimeSignatureNum * ClockComponent->CurrentBeatDurationSec) / (ClockComponent->TimeSignatureDenom / 4.0f)) / ClockComponent->CurrentClockAdvanceRate;
-	}
-
+	CurrentSmoothedAudioRenderSongPos.SetByTime((float)(RunTime * 1000.0), *Maps);
+	CurrentPlayerExperiencedSongPos.SetByTime(CurrentSmoothedAudioRenderSongPos.SecondsIncludingCountIn * 1000.0f - FHarmonixModule::GetMeasuredUserExperienceAndReactionToAudioRenderOffsetMs(), *Maps);
+	CurrentVideoRenderSongPos.SetByTime(CurrentSmoothedAudioRenderSongPos.SecondsIncludingCountIn * 1000.0f - FHarmonixModule::GetMeasuredVideoToAudioRenderOffsetMs(), *Maps);
+	UpdateMusicPlaybackRate(CurrentSmoothedAudioRenderSongPos.Tempo, CurrentClockAdvanceRate, CurrentSmoothedAudioRenderSongPos.TimeSigNumerator, CurrentSmoothedAudioRenderSongPos.TimeSigDenominator);
 	return true;
-
 }
 
 void FWallClockMusicClockDriver::OnStart()
 {
 	check(IsInGameThread());
-	check(ClockComponent);
-	StartTimeSecs = ClockComponent->GetWorld()->GetTimeSeconds();
+	StartTimeSecs = GetWallClockTime();
 	PauseTimeSecs = 0.0;
 }
 
 void FWallClockMusicClockDriver::OnPause()
 {
 	check(IsInGameThread());
-	check(ClockComponent);
-	PauseTimeSecs = ClockComponent->GetWorld()->GetTimeSeconds();
+	PauseTimeSecs = GetWallClockTime();
 }
 
 void FWallClockMusicClockDriver::OnContinue()
 {
 	check(IsInGameThread());
-	check(ClockComponent);
-	double CurrentTime = ClockComponent->GetWorld()->GetTimeSeconds();
+	double CurrentTime = GetWallClockTime();
 	StartTimeSecs += (CurrentTime - PauseTimeSecs);
 	PauseTimeSecs = 0.0;
 	RefreshCurrentSongPos();
@@ -94,6 +77,5 @@ const ISongMapEvaluator* FWallClockMusicClockDriver::GetCurrentSongMapEvaluator(
 	{
 		return TempoMapMidi->GetSongMaps();
 	}
-	check(ClockComponent);
-	return &ClockComponent->DefaultMaps;
+	return &DefaultMaps;
 }

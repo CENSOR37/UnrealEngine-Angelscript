@@ -3,9 +3,11 @@
 #include "Editors/SObjectTreeGraphEditor.h"
 
 #include "Algo/AnyOf.h"
+#include "Commands/ObjectTreeGraphEditorCommands.h"
 #include "EdGraph/EdGraphPin.h"
 #include "EdGraph/EdGraphSchema.h"
 #include "Editor.h"
+#include "Editors/ObjectTreeDragDropOp.h"
 #include "Editors/ObjectTreeGraph.h"
 #include "Editors/ObjectTreeGraphNode.h"
 #include "Editors/ObjectTreeGraphSchema.h"
@@ -22,6 +24,25 @@
 #include "Widgets/Input/SEditableTextBox.h"
 
 #define LOCTEXT_NAMESPACE "SObjectTreeGraphEditor"
+
+TMap<UObjectTreeGraph*, TSharedPtr<SObjectTreeGraphEditor>> SObjectTreeGraphEditor::ActiveGraphEditors;
+
+TSharedPtr<SObjectTreeGraphEditor> SObjectTreeGraphEditor::FindGraphEditor(UObjectTreeGraph* InGraph)
+{
+	return ActiveGraphEditors.FindRef(InGraph);
+}
+
+void SObjectTreeGraphEditor::OnBeginEditingGraph(UObjectTreeGraph* InGraph, TSharedRef<SObjectTreeGraphEditor> InGraphEditor)
+{
+	ActiveGraphEditors.Add(InGraph, InGraphEditor);
+}
+
+void SObjectTreeGraphEditor::OnEndEditingGraph(UObjectTreeGraph* InGraph, TSharedRef<SObjectTreeGraphEditor> InGraphEditor)
+{
+	TSharedPtr<SObjectTreeGraphEditor> RemovedGraphEditor;
+	ActiveGraphEditors.RemoveAndCopyValue(InGraph, RemovedGraphEditor);
+	ensure(RemovedGraphEditor == InGraphEditor);
+}
 
 void SObjectTreeGraphEditor::Construct(const FArguments& InArgs)
 {
@@ -73,8 +94,26 @@ SObjectTreeGraphEditor::~SObjectTreeGraphEditor()
 	GEditor->UnregisterForUndo(this);
 }
 
+void SObjectTreeGraphEditor::RegisterEditor()
+{
+	if (UObjectTreeGraph* CurrentGraph = Cast<UObjectTreeGraph>(GraphEditor->GetCurrentGraph()))
+	{
+		OnBeginEditingGraph(CurrentGraph, SharedThis(this));
+	}
+}
+
+void SObjectTreeGraphEditor::UnregisterEditor()
+{
+	if (UObjectTreeGraph* CurrentGraph = Cast<UObjectTreeGraph>(GraphEditor->GetCurrentGraph()))
+	{
+		OnEndEditingGraph(CurrentGraph, SharedThis(this));
+	}
+}
+
 void SObjectTreeGraphEditor::InitializeBuiltInCommands()
 {
+	using namespace UE::Cameras;
+
 	if (BuiltInCommands.IsValid())
 	{
 		return;
@@ -82,6 +121,7 @@ void SObjectTreeGraphEditor::InitializeBuiltInCommands()
 
 	const FGenericCommands& GenericCommands = FGenericCommands::Get();
 	const FGraphEditorCommandsImpl& GraphEditorCommands = FGraphEditorCommands::Get();
+	const FObjectTreeGraphEditorCommands& ObjectTreeGraphEditorCommands = FObjectTreeGraphEditorCommands::Get();
 
 	BuiltInCommands = MakeShared<FUICommandList>();
 
@@ -157,6 +197,17 @@ void SObjectTreeGraphEditor::InitializeBuiltInCommands()
 	BuiltInCommands->MapAction(GraphEditorCommands.DistributeNodesVertically,
 			FExecuteAction::CreateSP(this, &SObjectTreeGraphEditor::OnDistributeNodesVertically)
 			);
+
+	// Custom commands.
+	BuiltInCommands->MapAction(ObjectTreeGraphEditorCommands.InsertArrayItemPinBefore,
+			FExecuteAction::CreateSP(this, &SObjectTreeGraphEditor::OnInsertArrayItemPinBefore)
+			);
+	BuiltInCommands->MapAction(ObjectTreeGraphEditorCommands.InsertArrayItemPinAfter,
+			FExecuteAction::CreateSP(this, &SObjectTreeGraphEditor::OnInsertArrayItemPinAfter)
+			);
+	BuiltInCommands->MapAction(ObjectTreeGraphEditorCommands.RemoveArrayItemPin,
+			FExecuteAction::CreateSP(this, &SObjectTreeGraphEditor::OnRemoveArrayItemPin)
+			);
 }
 
 void SObjectTreeGraphEditor::JumpToNode(UEdGraphNode* InNode)
@@ -174,34 +225,7 @@ FReply SObjectTreeGraphEditor::OnDragOver(const FGeometry& MyGeometry, const FDr
 	TSharedPtr<FObjectTreeClassDragDropOp> ObjectClassOp = DragDropEvent.GetOperationAs<FObjectTreeClassDragDropOp>();
 	if (ObjectClassOp)
 	{
-		TArray<UClass*> PlaceableClasses = FilterPlaceableObjectClasses(ObjectClassOp->GetObjectClasses());
-		if (PlaceableClasses.Num() == ObjectClassOp->GetObjectClasses().Num())
-		{
-			const FSlateBrush* OKIcon = FAppStyle::GetBrush(TEXT("Graph.ConnectorFeedback.OK"));
-			ObjectClassOp->SetToolTip(
-					FText::Format(
-						LOCTEXT("OnDragOver_Success", "Create {0} node(s) from the dragged object classes"),
-						ObjectClassOp->GetObjectClasses().Num()),
-					OKIcon);
-		}
-		else if (PlaceableClasses.Num() > 0)
-		{
-			const FSlateBrush* WarnIcon = FAppStyle::GetBrush(TEXT("Graph.ConnectorFeedback.OKWarn"));
-			ObjectClassOp->SetToolTip(
-					FText::Format(
-						LOCTEXT("OnDragOver_Warning", "Create {0} node(s) from the dragged object classes, ignoring {1} that can't be created in this graph"),
-						PlaceableClasses.Num(), (ObjectClassOp->GetObjectClasses().Num() - PlaceableClasses.Num())),
-					WarnIcon);
-		}
-		else
-		{
-			const FSlateBrush* ErrorIcon = FAppStyle::GetBrush(TEXT("Graph.ConnectorFeedback.Error"));
-			ObjectClassOp->SetToolTip(
-					LOCTEXT("OnDragOver_Error", "The dragged object classes can't be created in this graph"),
-					ErrorIcon);
-		}
-
-		return FReply::Handled();
+		return ObjectClassOp->ExecuteDragOver(GraphEditor);
 	}
 
 	return SCompoundWidget::OnDragOver(MyGeometry, DragDropEvent);
@@ -212,40 +236,13 @@ FReply SObjectTreeGraphEditor::OnDrop(const FGeometry& MyGeometry, const FDragDr
 	TSharedPtr<FObjectTreeClassDragDropOp> ObjectClassOp = DragDropEvent.GetOperationAs<FObjectTreeClassDragDropOp>();
 	if (ObjectClassOp)
 	{
-		const FScopedTransaction Transaction(LOCTEXT("DropObjectClasses", "Drop New Nodes"));
-
-		TArray<UClass*> PlaceableClasses = FilterPlaceableObjectClasses(ObjectClassOp->GetObjectClasses());
-		UEdGraph* Graph = GraphEditor->GetCurrentGraph();
-
-		GraphEditor->ClearSelectionSet();
-
 		SGraphPanel* GraphPanel = GraphEditor->GetGraphPanel();
-		FVector2D NewLocation = GraphPanel->PanelCoordToGraphCoord(MyGeometry.AbsoluteToLocal(DragDropEvent.GetScreenSpacePosition()));
+		FSlateCompatVector2f NewLocation = GraphPanel->PanelCoordToGraphCoord(MyGeometry.AbsoluteToLocal(DragDropEvent.GetScreenSpacePosition()));
 
-		for (UClass* PlaceableClass : PlaceableClasses)
-		{
-			FObjectGraphSchemaAction_NewNode Action;
-			Action.ObjectClass = PlaceableClass;
-			UEdGraphNode* NewNode = Action.PerformAction(Graph, nullptr, NewLocation, false);
-			GraphEditor->SetNodeSelection(NewNode, true);
-
-			NewLocation += FVector2D(20, 20);
-		}
+		return ObjectClassOp->ExecuteDrop(GraphEditor, NewLocation);
 	}
 
 	return SCompoundWidget::OnDrop(MyGeometry, DragDropEvent);
-}
-
-TArray<UClass*> SObjectTreeGraphEditor::FilterPlaceableObjectClasses(TArrayView<UClass* const> InObjectClasses)
-{
-	UObjectTreeGraph* Graph = CastChecked<UObjectTreeGraph>(GraphEditor->GetCurrentGraph());
-	const FObjectTreeGraphConfig& GraphConfig = Graph->GetConfig();
-	TArray<UClass*> PlaceableClasses = InObjectClasses.FilterByPredicate(
-			[&GraphConfig](UClass* ObjectClass)
-			{
-				return GraphConfig.IsConnectable(ObjectClass);
-			});
-	return PlaceableClasses;
 }
 
 void SObjectTreeGraphEditor::PostUndo(bool bSuccess)
@@ -327,7 +324,7 @@ FString SObjectTreeGraphEditor::ExportNodesToText(const FGraphPanelSelectionSet&
 	return Schema->ExportNodesToText(Nodes, bOnlyCanDuplicateNodes, bOnlyCanDeleteNodes);
 }
 
-void SObjectTreeGraphEditor::ImportNodesFromText(const FVector2D& Location, const FString& TextToImport)
+void SObjectTreeGraphEditor::ImportNodesFromText(const FSlateCompatVector2f& Location, const FString& TextToImport)
 {
 	// Start a transaction and flag things as modified.
 	const FScopedTransaction Transaction(LOCTEXT("PasteNodes", "Paste Nodes"));
@@ -389,14 +386,14 @@ bool SObjectTreeGraphEditor::CanImportNodesFromText(const FString& TextToImport)
 	return Schema->CanImportNodesFromText(CurrentGraph, TextToImport);
 }
 
-void SObjectTreeGraphEditor::DeleteNodes(TArrayView<UObjectTreeGraphNode*> NodesToDelete)
+void SObjectTreeGraphEditor::DeleteNodes(TArrayView<UEdGraphNode*> NodesToDelete)
 {
 	UEdGraph* CurrentGraph = GraphEditor->GetCurrentGraph();
 	const UEdGraphSchema* Schema = CurrentGraph->GetSchema();
 
 	const FScopedTransaction Transaction(LOCTEXT("DeleteNode", "Delete Node(s)"));
 
-	for (UObjectTreeGraphNode* Node : NodesToDelete)
+	for (UEdGraphNode* Node : NodesToDelete)
 	{
 		if (Node)
 		{
@@ -419,7 +416,7 @@ bool SObjectTreeGraphEditor::CanSelectAllNodes()
 
 void SObjectTreeGraphEditor::DeleteSelectedNodes()
 {
-	TArray<UObjectTreeGraphNode*> NodesToDelete;
+	TArray<UEdGraphNode*> NodesToDelete;
 	const FGraphPanelSelectionSet SelectedNodes = GraphEditor->GetSelectedNodes();
 
 	for (FGraphPanelSelectionSet::TConstIterator NodeIt(SelectedNodes); NodeIt; ++NodeIt)
@@ -427,7 +424,7 @@ void SObjectTreeGraphEditor::DeleteSelectedNodes()
 		UEdGraphNode* GraphNode = Cast<UEdGraphNode>(*NodeIt);
 		if (GraphNode && GraphNode->CanUserDeleteNode())
 		{
-			NodesToDelete.Add(Cast<UObjectTreeGraphNode>(*NodeIt));
+			NodesToDelete.Add(GraphNode);
 		}
 	}
 	
@@ -494,7 +491,12 @@ void SObjectTreeGraphEditor::PasteNodes()
 	FString TextToImport;
 	FPlatformApplicationMisc::ClipboardPaste(TextToImport);
 	
-	ImportNodesFromText(GraphEditor->GetPasteLocation(), TextToImport);
+#if UE_VERSION_NEWER_THAN_OR_EQUAL(5,6,0)
+	FVector2f PasteLocation = GraphEditor->GetPasteLocation2f();
+#else
+	FVector2D PasteLocation = GraphEditor->GetPasteLocation();
+#endif
+	ImportNodesFromText(PasteLocation, TextToImport);
 }
 
 bool SObjectTreeGraphEditor::CanPasteNodes()
@@ -591,6 +593,51 @@ void SObjectTreeGraphEditor::OnDistributeNodesHorizontally()
 void SObjectTreeGraphEditor::OnDistributeNodesVertically()
 {
 	GraphEditor->OnDistributeNodesV();
+}
+
+void SObjectTreeGraphEditor::OnInsertArrayItemPinBefore()
+{
+	if (UEdGraphPin* SelectedPin = GraphEditor->GetGraphPinForMenu())
+	{
+		UEdGraph* CurrentGraph = GraphEditor->GetCurrentGraph();
+		const UObjectTreeGraphSchema* Schema = CastChecked<UObjectTreeGraphSchema>(CurrentGraph->GetSchema());
+
+		Schema->InsertArrayItemPinBefore(SelectedPin);
+
+		GraphEditor->RefreshNode(*SelectedPin->GetOwningNode());
+	}
+}
+
+void SObjectTreeGraphEditor::OnInsertArrayItemPinAfter()
+{
+	if (UEdGraphPin* SelectedPin = GraphEditor->GetGraphPinForMenu())
+	{
+		UEdGraph* CurrentGraph = GraphEditor->GetCurrentGraph();
+		const UObjectTreeGraphSchema* Schema = CastChecked<UObjectTreeGraphSchema>(CurrentGraph->GetSchema());
+
+		Schema->InsertArrayItemPinAfter(SelectedPin);
+
+		GraphEditor->RefreshNode(*SelectedPin->GetOwningNode());
+	}
+}
+
+void SObjectTreeGraphEditor::OnRemoveArrayItemPin()
+{
+	if (UEdGraphPin* SelectedPin = GraphEditor->GetGraphPinForMenu())
+	{
+		UEdGraph* CurrentGraph = GraphEditor->GetCurrentGraph();
+		const UObjectTreeGraphSchema* Schema = CastChecked<UObjectTreeGraphSchema>(CurrentGraph->GetSchema());
+
+		// Get owning node before we remove the pin.
+		UEdGraphNode* OwningNode = SelectedPin->GetOwningNode();
+		
+		Schema->RemoveArrayItemPin(SelectedPin);
+
+		if (ensure(OwningNode))
+		{
+			GraphEditor->RefreshNode(*OwningNode);
+		}
+	}
 }
 
 #undef LOCTEXT_NAMESPACE

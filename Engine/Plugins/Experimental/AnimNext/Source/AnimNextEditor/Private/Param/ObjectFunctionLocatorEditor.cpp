@@ -3,7 +3,6 @@
 #include "ObjectFunctionLocatorEditor.h"
 
 #include "ClassViewerModule.h"
-#include "IAnimNextModuleInterface.h"
 #include "UniversalObjectLocatorFragmentTypeHandle.h"
 #include "UniversalObjectLocator.h"
 #include "IUniversalObjectLocatorCustomization.h"
@@ -14,6 +13,7 @@
 #include "Widgets/Input/SComboButton.h"
 #include "Modules/ModuleManager.h"
 #include "Framework/PropertyViewer/IFieldIterator.h"
+#include "Kismet/BlueprintFunctionLibrary.h"
 #include "Widgets/PropertyViewer/SPropertyViewer.h"
 #include "Param/ParamUtils.h"
 #include "Widgets/Layout/SBox.h"
@@ -30,7 +30,7 @@ class SObjectFunctionLocatorEditor : public SCompoundWidget
 
 	class FFieldIterator : public UE::PropertyViewer::IFieldIterator
 	{
-		virtual TArray<FFieldVariant> GetFields(const UStruct* InStruct) const override
+		virtual TArray<FFieldVariant> GetFields(const UStruct* InStruct, const FName InFieldName, const UStruct* InContainerStruct) const override
 		{
 			TArray<FFieldVariant> Result;
 			for (TFieldIterator<UFunction> FunctionIt(InStruct, EFieldIteratorFlags::IncludeSuper); FunctionIt; ++FunctionIt)
@@ -154,7 +154,7 @@ UE::UniversalObjectLocator::ELocatorFragmentEditorType FObjectFunctionLocatorEdi
 
 bool FObjectFunctionLocatorEditor::IsAllowedInContext(FName InContextName) const
 {
-	return InContextName == "AnimNextContext";
+	return InContextName == "UAFContext";
 }
 
 bool FObjectFunctionLocatorEditor::IsDragSupported(TSharedPtr<FDragDropOperation> DragOperation, UObject* Context) const

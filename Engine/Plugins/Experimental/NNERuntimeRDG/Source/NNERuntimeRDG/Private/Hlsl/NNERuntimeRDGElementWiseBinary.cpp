@@ -2,11 +2,11 @@
 
 #include "NNERuntimeRDGElementWiseBinary.h"
 
+#include "Helper/NNERuntimeRDGHelperElementWiseBinary.h"
 #include "NNEHlslShadersElementWiseBinaryCS.h"
 #include "NNEHlslShadersLog.h"
-#include "NNERuntimeRDGHelperElementWiseBinary.h"
 #include "NNERuntimeRDGHlslHelper.h"
-#include "NNETensor.h"
+#include "NNERuntimeRDGTensor.h"
 #include "NNETypes.h"
 
 namespace UE::NNERuntimeRDG::Private::Hlsl
@@ -15,11 +15,12 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 
 	using TElementWiseBinaryCS = typename UE::NNEHlslShaders::Internal::TElementWiseBinaryCS;
 	using FElementWiseBinaryConstants = UE::NNEHlslShaders::Internal::FElementWiseBinaryConstants;
+	using EElementWiseBinaryOperatorType = UE::NNEHlslShaders::Internal::EElementWiseBinaryOperatorType;
 
 	/**
 	 * Binary element-wise operator implementation
 	 */
-	template<NNE::Internal::EElementWiseBinaryOperatorType OpType>
+	template<EElementWiseBinaryOperatorType OpType>
 	class TElementWiseBinary : public FOperatorHlsl
 	{
 	public:
@@ -29,7 +30,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 
 	public:
 
-		virtual int PrepareOutputs(TConstArrayView<NNE::Internal::FTensorRef> InputTensors, TArrayView<NNE::Internal::FTensorRef> OutputTensors) override
+		virtual int PrepareOutputs(TConstArrayView<FTensorRef> InputTensors, TArrayView<FTensorRef> OutputTensors) override
 		{
 			check(InputTensors.Num() == 2);
 			check(OutputTensors.Num() == 1);
@@ -60,7 +61,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 			
 			OutputTensors[0]->SetShape(OutputShape);
 
-			Internal::CPUHelper::ElementWiseBinary::Apply(OpType, *InputTensors[0], *InputTensors[1], *OutputTensors[0]);
+			CPUHelper::ElementWiseBinary::Apply(OpType, *InputTensors[0], *InputTensors[1], *OutputTensors[0]);
 
 			if (OutputTensors[0]->GetDataType() != ENNETensorDataType::Float && !OutputTensors[0]->HasPreparedData())
 			{
@@ -71,7 +72,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 			return 0;
 		}
 		
-		virtual bool Initialize(TConstArrayView<NNE::FTensorDesc> InputTensorDescs, TConstArrayView<NNE::FTensorDesc> OutputTensorDescs, const NNE::FAttributeMap& Attributes) override
+		virtual bool Initialize(TConstArrayView<NNE::FTensorDesc> InputTensorDescs, TConstArrayView<NNE::FTensorDesc> OutputTensorDescs, const NNERuntimeRDGData::Internal::FAttributeMap& Attributes) override
 		{
 			check(InputTensorDescs.Num() == 2);
 			check(OutputTensorDescs.Num() == 1);
@@ -129,7 +130,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 		}
 	};
 
-	bool ValidateElementWiseBinaryOperator(const NNE::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputShapes)
+	bool ValidateElementWiseBinaryOperator(const NNERuntimeRDGData::Internal::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputShapes)
 	{
 		bool bIsValid = true;
 
@@ -147,7 +148,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 		return bIsValid;
 	}
 
-	template<NNE::Internal::EElementWiseBinaryOperatorType OpType>
+	template<EElementWiseBinaryOperatorType OpType>
 	FOperatorHlsl* CreateElementWiseBinaryOperator()
 	{
 		return new TElementWiseBinary<OpType>();
@@ -156,7 +157,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 	bool RegisterElementWiseBinaryOperators(FOperatorRegistryHlsl& Registry)
 	{
 		// Note: support of a particular version is partial with respect to tensor data types (only the most typical ones are usually supported).
-#define OP(Name, Version) Registry.OpAdd({{TEXT(#Name), TEXT("Onnx")}, Version}, CreateElementWiseBinaryOperator<NNE::Internal::EElementWiseBinaryOperatorType::Name>, ValidateElementWiseBinaryOperator);
+#define OP(Name, Version) Registry.OpAdd({{TEXT(#Name), TEXT("Onnx")}, Version}, CreateElementWiseBinaryOperator<EElementWiseBinaryOperatorType::Name>, ValidateElementWiseBinaryOperator);
 #define OP_ALL_VERSIONS(Name) \
 OP(Name, 6) \
 OP(Name, 7) \

@@ -27,6 +27,23 @@ class SDragAndDropVerticalBox;
  * Slate widgets customizer for the target layers list in the Landscape Editor
  */
 
+class FLandscapeEditorStructCustomization_FTargetLayerAssetPath : public FLandscapeEditorStructCustomization_Base
+{
+public:
+	static TSharedRef<IPropertyTypeCustomization> MakeInstance();
+
+	virtual void CustomizeHeader(TSharedRef<IPropertyHandle> StructPropertyHandle, class FDetailWidgetRow& HeaderRow, IPropertyTypeCustomizationUtils& StructCustomizationUtils) override;
+	virtual void CustomizeChildren(TSharedRef<IPropertyHandle> StructPropertyHandle, class IDetailChildrenBuilder& ChildBuilder, IPropertyTypeCustomizationUtils& StructCustomizationUtils) override;
+
+private: 
+	static FText GetTargetLayerAssetFilePath();
+	static FReply OnSetTargetLayerAssetFilePath();
+
+	static bool IsUseTargetLayerAssetPathEnabled();
+	static ECheckBoxState GetUseTargetLayerAssetPathCheckState();
+	static void OnUseTargetLayerAssetPathCheckStateChanged(ECheckBoxState NewCheckedState);
+};
+
 class FLandscapeEditorDetailCustomization_TargetLayers : public FLandscapeEditorDetailCustomization_Base
 {
 public:
@@ -41,6 +58,7 @@ protected:
 	static EVisibility GetPaintingRestrictionVisibility();
 	static EVisibility GetVisibilityMaskTipVisibility();
 	static EVisibility GetPopulateTargetLayersInfoTipVisibility();
+	static EVisibility GetTargetLayersInvalidInfoAssetTipVisibility();
 	static EVisibility GetFilteredTargetLayersListInfoTipVisibility();
 };
 
@@ -53,8 +71,8 @@ public:
 	virtual void SetOnRebuildChildren( FSimpleDelegate InOnRegenerateChildren ) override;
 	virtual void GenerateHeaderRowContent( FDetailWidgetRow& NodeRow ) override;
 	virtual void GenerateChildContent( IDetailChildrenBuilder& ChildrenBuilder ) override;
-	virtual void Tick( float DeltaTime ) override {}
-	virtual bool RequiresTick() const override { return false; }
+	virtual void Tick(float DeltaTime) override;
+	virtual bool RequiresTick() const override { return true; }
 	virtual bool InitiallyCollapsed() const override { return false; }
 	virtual FName GetName() const override { return "TargetLayers"; }
 
@@ -65,6 +83,8 @@ protected:
 	TSharedRef<IPropertyHandle> TargetDisplayOrderPropertyHandle;
 	TSharedRef<IPropertyHandle> TargetShowUnusedLayersPropertyHandle;
 	TSharedPtr<SSearchBox> LayersFilterSearchBox;
+	/** Widgets for displaying and editing the target layer name */
+	TArray<TSharedPtr<SInlineEditableTextBlock>> InlineTextBlocks;
 
 	static class FEdModeLandscape* GetEditorMode();
 
@@ -72,24 +92,23 @@ protected:
 
 	static bool GetTargetLayerIsSelected(const TSharedRef<FLandscapeTargetListInfo> Target);
 	static void OnTargetSelectionChanged(const TSharedRef<FLandscapeTargetListInfo> Target);
-	static TSharedPtr<SWidget> OnTargetLayerContextMenuOpening(const TSharedRef<FLandscapeTargetListInfo> Target);
+	static void OnTargetLayerDoubleClicked(const TSharedRef<FLandscapeTargetListInfo> Target);
+	TSharedPtr<SWidget> OnTargetLayerContextMenuOpening(const TSharedRef<FLandscapeTargetListInfo> Target, const int32 InLayerIndex);
+	void OnRenameLayer(const int32 InLayerIndex);
 	static void OnExportLayer(const TSharedRef<FLandscapeTargetListInfo> Target);
 	static void OnImportLayer(const TSharedRef<FLandscapeTargetListInfo> Target);
 	static void OnReimportLayer(const TSharedRef<FLandscapeTargetListInfo> Target);
 	static void OnHeightmapLayerContextMenu(const TSharedRef<FLandscapeTargetListInfo> Target);
 	static void OnFillLayer(const TSharedRef<FLandscapeTargetListInfo> Target);
-	static void FillEmptyLayers(ULandscapeInfo* LandscapeInfo, ULandscapeLayerInfoObject* LandscapeInfoObject);
 	static void OnClearLayer(const TSharedRef<FLandscapeTargetListInfo> Target);
 	static void OnRebuildMICs(const TSharedRef<FLandscapeTargetListInfo> Target);
 	static bool ShouldFilterLayerInfo(const struct FAssetData& AssetData, FName LayerName);
-	static void OnTargetLayerSetObject(const FAssetData& AssetData, const TSharedRef<FLandscapeTargetListInfo> Target);
+	static void OnTargetLayerSetObject(const FAssetData& AssetData, const TSharedRef<FLandscapeTargetListInfo> Target); 
 	static EVisibility GetTargetLayerInfoSelectorVisibility(const TSharedRef<FLandscapeTargetListInfo> Target);
 	static bool GetTargetLayerCreateEnabled(const TSharedRef<FLandscapeTargetListInfo> Target);
-	static EVisibility GetTargetLayerMakePublicVisibility(const TSharedRef<FLandscapeTargetListInfo> Target);
-	static EVisibility GetTargetLayerDeleteVisibility(const TSharedRef<FLandscapeTargetListInfo> Target);
 	static TSharedRef<SWidget> OnGetTargetLayerCreateMenu(const TSharedRef<FLandscapeTargetListInfo> Target);
 	static void OnTargetLayerCreateClicked(const TSharedRef<FLandscapeTargetListInfo> Target, bool bNoWeightBlend);
-	static FReply OnTargetLayerMakePublicClicked(const TSharedRef<FLandscapeTargetListInfo> Target);
+	static void CreateTargetLayerInfoAsset(const TSharedRef<FLandscapeTargetListInfo> Target, const FString& PackageName, const FString& FileName, const bool bNoWeightBlend);
 	static FReply OnTargetLayerDeleteClicked(const TSharedRef<FLandscapeTargetListInfo> Target);
 	static FSlateColor GetLayerUsageDebugColor(const TSharedRef<FLandscapeTargetListInfo> Target);
 	static EVisibility GetDebugModeLayerUsageVisibility(const TSharedRef<FLandscapeTargetListInfo> Target);
@@ -105,10 +124,18 @@ protected:
 
 	// Drag/Drop handling
 	FReply HandleDragDetected(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent, int32 SlotIndex, SVerticalBox::FSlot* Slot);
-	TOptional<SDragAndDropVerticalBox::EItemDropZone> HandleCanAcceptDrop(const FDragDropEvent& DragDropEvent, SDragAndDropVerticalBox::EItemDropZone DropZone, SVerticalBox::FSlot* Slot);
+	TOptional<SDragAndDropVerticalBox::EItemDropZone> HandleCanAcceptDrop(const FDragDropEvent& DragDropEvent, SDragAndDropVerticalBox::EItemDropZone DropZone, int32 SlotIndex, SVerticalBox::FSlot* Slot);
 	FReply HandleAcceptDrop(FDragDropEvent const& DragDropEvent, SDragAndDropVerticalBox::EItemDropZone DropZone, int32 SlotIndex, SVerticalBox::FSlot* Slot);
 
-	FReply HandleCreateLayersFromMaterials();
+	// Create Layers From Materials
+	const TArray<const TSharedRef<FLandscapeTargetListInfo>> GetUnassignedTargetLayersFromMaterial() const;
+	bool HasUnassignedTargetLayers() const;
+	FReply HandleCreateLayersFromMaterials() const;
+
+	// Auto-Fill Target layers
+	FReply ShowAutoFillTargetLayerDialog() const;
+	FReply HandleAutoFillTargetLayers(const bool bUpdateAllLayers, const bool bCreateTargetLayers) const;
+
 	void HandleCreateLayer();
 	const FSlateBrush* GetTargetLayerDisplayOrderBrush() const;
 	TSharedRef<SWidget> GetTargetLayerDisplayOrderButtonMenuContent();
@@ -123,6 +150,8 @@ protected:
 
 	void OnFilterTextChanged(const FText& InFilterText);
 	void OnFilterTextCommitted(const FText& InFilterText, ETextCommit::Type InCommitType);
+	int32 GetWeightmapTargetLayerCount() const;
+	bool HasWeightmapTargetLayers() const;
 	EVisibility GetLayersFilterVisibility() const;
 	FText GetLayersFilterText() const;
 };
@@ -144,18 +173,21 @@ public:
 
 		SLATE_EVENT(FOnContextMenuOpening, OnContextMenuOpening)
 		SLATE_EVENT(FSimpleDelegate, OnSelected)
+		SLATE_EVENT(FSimpleDelegate, OnDoubleClick)
 		SLATE_ATTRIBUTE(bool, IsSelected)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
 
 	virtual FReply OnMouseButtonUp(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent);
+	virtual FReply OnMouseDoubleClick(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent);
 	const FSlateBrush* GetBorder() const;
 
 protected:
 	FOnContextMenuOpening OnContextMenuOpening;
 	FSimpleDelegate OnSelected;
 	TAttribute<bool> IsSelected;
+	FSimpleDelegate OnDoubleClick;
 };
 
 class FTargetLayerDragDropOp : public FDragAndDropVerticalBoxOp

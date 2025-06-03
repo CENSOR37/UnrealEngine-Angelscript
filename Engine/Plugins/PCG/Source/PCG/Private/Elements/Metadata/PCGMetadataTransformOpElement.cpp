@@ -182,7 +182,7 @@ FText UPCGMetadataTransformSettings::GetDefaultNodeTitle() const
 
 TArray<FPCGPreConfiguredSettingsInfo> UPCGMetadataTransformSettings::GetPreconfiguredInfo() const
 {
-	return PCGMetadataElementCommon::FillPreconfiguredSettingsInfoFromEnum<EPCGMetadataTransformOperation>();
+	return FPCGPreConfiguredSettingsInfo::PopulateFromEnum<EPCGMetadataTransformOperation>();
 }
 #endif // WITH_EDITOR
 
@@ -194,6 +194,29 @@ void UPCGMetadataTransformSettings::ApplyPreconfiguredSettings(const FPCGPreConf
 		{
 			Operation = EPCGMetadataTransformOperation(PreconfiguredInfo.PreconfiguredIndex);
 		}
+	}
+}
+
+bool UPCGMetadataTransformSettings::IsPinDefaultValueEnabled(const FName PinLabel) const
+{
+	// @todo_pcg: Add transforms when they are supported.
+	return PinLabel == PCGMetadataSettingsBaseConstants::LerpRatioLabel && Super::IsPinDefaultValueEnabled(PinLabel);
+}
+
+EPCGMetadataTypes UPCGMetadataTransformSettings::GetPinDefaultValueType(const FName PinLabel) const
+{
+	return GetPinInitialDefaultValueType(PinLabel);
+}
+
+EPCGMetadataTypes UPCGMetadataTransformSettings::GetPinInitialDefaultValueType(const FName PinLabel) const
+{
+	if (PinLabel == PCGMetadataSettingsBaseConstants::LerpRatioLabel)
+	{
+		return EPCGMetadataTypes::Double;
+	}
+	else
+	{
+		return EPCGMetadataTypes::Transform;
 	}
 }
 

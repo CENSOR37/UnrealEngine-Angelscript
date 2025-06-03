@@ -21,6 +21,8 @@
 #include "IImageWrapperModule.h"
 #include "Engine/Engine.h"
 #include "Interfaces/ITargetPlatform.h"
+#include "Interfaces/ITargetPlatformManagerModule.h"
+#include "AssetCompilingManager.h"
 #include "Engine/TextureLODSettings.h"
 #include "RenderUtils.h"
 #include "ObjectCacheContext.h"
@@ -41,6 +43,7 @@
 #include "DeviceProfiles/DeviceProfile.h"
 #include "DeviceProfiles/DeviceProfileManager.h"
 #include "Async/ParallelFor.h"
+#include "VirtualTextureEnum.h"
 
 #if WITH_EDITOR
 #include "Cooker/CookDeterminismHelper.h"
@@ -61,21 +64,21 @@
 
 static TAutoConsoleVariable<int32> CVarVirtualTextures(
 	TEXT("r.VirtualTextures"),
-	0,
-	TEXT("Is virtual texture streaming enabled?"),
+	1,
+	TEXT("Enable virtual texture support"),
 	ECVF_RenderThreadSafe | ECVF_ReadOnly);
 
 static TAutoConsoleVariable<int32> CVarMobileVirtualTextures(
 	TEXT("r.Mobile.VirtualTextures"),
 	0,
-	TEXT("Whether virtual texture streaming is enabled on mobile platforms. Requires r.VirtualTextures enabled as well. \n"),
+	TEXT("Enable virtual texture suppport on mobile platforms.\nAlso requires r.VirtualTextures enabled."),
 	ECVF_RenderThreadSafe | ECVF_ReadOnly
 );
 
 static TAutoConsoleVariable<int32> CVarVirtualTexturesAutoImport(
 	TEXT("r.VT.EnableAutoImport"),
-	1,
-	TEXT("Enable virtual texture on texture import"),
+	0,
+	TEXT("Import new textures as streaming virtual textures"),
 	ECVF_Default);
 
 static TAutoConsoleVariable<int32> CVarVirtualTexturesMenuRestricted(
@@ -150,6 +153,7 @@ UTexture::UTexture(const FObjectInitializer& ObjectInitializer)
 	SRGB = true;
 	Filter = TF_Default;
 	MipLoadOptions = ETextureMipLoadOptions::Default;
+	VirtualTextureStreamingPriority = EVTProducerPriority::Normal;
 #if WITH_EDITORONLY_DATA
 	LoadedMainStreamObjectVersion = FUE5MainStreamObjectVersion::LatestVersion;
 	SourceColorSettings = FTextureSourceColorSettings();
@@ -258,8 +262,19 @@ FTextureResource* UTexture::GetResource()
 	return nullptr;
 }
 
+FTextureSourceColorSettings::FTextureSourceColorSettings()
+	: EncodingOverride(ETextureSourceEncoding::TSE_None)
+	, ColorSpace(ETextureColorSpace::TCS_None)
+	, RedChromaticityCoordinate(FVector2D::ZeroVector)
+	, GreenChromaticityCoordinate(FVector2D::ZeroVector)
+	, BlueChromaticityCoordinate(FVector2D::ZeroVector)
+	, WhiteChromaticityCoordinate(FVector2D::ZeroVector)
+	, ChromaticAdaptationMethod(static_cast<ETextureChromaticAdaptationMethod>(UE::Color::DEFAULT_CHROMATIC_ADAPTATION_METHOD))
+{}
+
 UTexture::UTexture(FVTableHelper& Helper)
-	: TextureReference(*new FTextureReference())
+	: Super(Helper)
+	, TextureReference(*new FTextureReference())
 {
 }
 
@@ -313,7 +328,7 @@ void UTexture::ReleaseResource()
 	}
 }
 
-void UTexture::UpdateResource()
+void UTexture::UpdateResourceWithParams(EUpdateResourceFlags InFlags)
 {
 	// Release the existing texture resource.
 	ReleaseResource();
@@ -398,6 +413,26 @@ void UTexture::UpdateResource()
 				}
 			}
 
+			if (FVirtualTexture2DResource* VirtualTextureResource = NewResource->GetVirtualTexture2DResource())
+			{
+				const uint8 NonStreamingMips = FMath::FloorLog2(VirtualTextureResource->GetTileSize());
+				const uint8 NumMips = FMath::Min(VirtualTextureResource->GetNumMips(), FStreamableRenderResourceState::MAX_LOD_COUNT);
+				const uint8 MaxStreamingMip = FMath::Min(VirtualTexturePrefetchMips, NumMips);
+				
+				if (MaxStreamingMip > NonStreamingMips)
+				{
+					CachedSRRState.Data = 0;
+					CachedSRRState.bSupportsStreaming = 1;
+					CachedSRRState.bSupportsVirtualStreaming = 1;
+					CachedSRRState.NumNonStreamingLODs = NonStreamingMips;
+					CachedSRRState.NumResidentLODs = NonStreamingMips;
+					CachedSRRState.NumRequestedLODs = NonStreamingMips;
+					CachedSRRState.NumNonOptionalLODs = MaxStreamingMip;
+					CachedSRRState.MaxNumLODs = MaxStreamingMip;
+					CachedSRRState.bHasPendingInitHint = true;
+				}
+			}
+
 			PrivateResource = NewResource;
 
 #if RHI_ENABLE_RESOURCE_INFO
@@ -469,23 +504,17 @@ bool UTexture::IsPostLoadThreadSafe() const
 
 /*static*/ bool UTexture::IsVirtualTexturingEnabled( const ITargetPlatformSettings * TargetPlatform /*= nullptr*/ )
 {
-	// check the project setting cvar for overall VT being on/off :
-	//	(this is in the host platform config)
-	if ( ! CVarVirtualTextures.GetValueOnAnyThread() )
+	// Check the host platform config.
+	if (!UseVirtualTexturing(GMaxRHIShaderPlatform))
 	{
 		return false;
 	}
-	
-	// note: rendering code (UseVirtualTexturing) also checks FPlatformProperties::SupportsVirtualTextureStreaming()
-	//	that has historically not been checked in the texture code, so we continue to not check it here
 
-	// optionally could do: if ! TargetPlatform , TargetPlatform = CurrentRunning ?
-
-	if ( TargetPlatform )
+	// Check the target platform config.	
+	// Optionally could do: if ! TargetPlatform , TargetPlatform = CurrentRunning ?
+	if (TargetPlatform != nullptr)
 	{
-		// this will wind up checking "r.Mobile.VirtualTextures" if TargetPlatform is a mobile platform
-		const bool bPlatformSupportsVirtualTextureStreaming = TargetPlatform->SupportsFeature(ETargetPlatformFeatures::VirtualTextureStreaming);
-		if ( ! bPlatformSupportsVirtualTextureStreaming )
+		if (!UseVirtualTexturing(TargetPlatform))
 		{
 			return false;
 		}
@@ -520,6 +549,12 @@ void UTexture::BlockOnAnyAsyncBuild()
 
 bool UTexture::Modify(bool bAlwaysMarkDirty)
 {
+	if (!IsAsyncCacheComplete())
+	{
+		// try to throw away the data since we're going to invalidate it anyway
+		//FAssetCompilingManager::Get().MarkCompilationAsCanceled({ this });
+	}
+
 	// Before applying any modification to the texture
 	// make sure no compilation is still ongoing.
 	BlockOnAnyAsyncBuild();
@@ -722,7 +757,7 @@ void UTexture::ValidateSettingsAfterImportOrEdit(bool * pRequiresNotifyMaterials
 			{
 				if ( bLargeTextureMustBeVT || Source.GetNumBlocks() > 1 )
 				{
-					UE_LOG(LogTexture, Warning, TEXT("Large VT \"%s\", must be padded to power-of-2 for VT support (%dx%d)"), *GetName(), Source.GetSizeX(),Source.GetSizeY());
+					UE_LOG(LogTexture, Warning, TEXT("Large VT \"%s\", must be padded to power-of-2 for VT support (%" INT64_FMT "x%" INT64_FMT ")"), *GetName(), Source.GetSizeX(),Source.GetSizeY());
 					// VT nonpow2 will fail to build
 					// force it into a state that will succeed? or just let it fail?
 					// you can either pad to pow2 or set MaxTextureSize and turn off VT
@@ -991,8 +1026,19 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{
 		if (Datum != nullptr)
 		{
-			Datum->PostEditChangeOwner();
+			Datum->PostEditChangeOwner(PropertyChangedEvent);
 		}
+	}
+}
+
+void UTexture::SetVirtualTextureStreaming(bool bVirtualTextureStreaming)
+{
+	if (VirtualTextureStreaming != bVirtualTextureStreaming)
+	{
+		VirtualTextureStreaming = bVirtualTextureStreaming;
+
+		FPropertyChangedEvent PropertyChangedEvent(UTexture::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UTexture, VirtualTextureStreaming)));
+		PostEditChangeProperty(PropertyChangedEvent);
 	}
 }
 
@@ -1105,7 +1151,7 @@ void UTexture::Serialize(FArchive& Ar)
 
 	if (Ar.IsCooking() && VirtualTextureStreaming)
 	{
-		if (UseVirtualTexturing(GMaxRHIShaderPlatform, Ar.CookingTarget()) == false)
+		if (IsVirtualTexturingEnabled(Ar.CookingTarget()) == false)
 		{
 			UE_LOG(LogTexture, Display, TEXT("%s is marked for virtual streaming but virtual texture streaming is not available."), *GetPathName());
 		}
@@ -1380,13 +1426,6 @@ void UTexture::FinishDestroy()
 #endif
 }
 
-void UTexture::PreSave(const class ITargetPlatform* TargetPlatform)
-{
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-	Super::PreSave(TargetPlatform);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
-}
-
 #if WITH_EDITOR
 class FTextureDeterminismHelper : public UE::Cook::IDeterminismHelper
 {
@@ -1613,6 +1652,14 @@ TextureMipGenSettings UTexture::GetMipGenSettingsFromString(const TCHAR* InStr, 
 
 bool UTexture::IsCookPlatformTilingDisabled(const ITargetPlatformSettings* TargetPlatformSettings) const
 {
+	if (const UTextureMipDataProviderFactory* MipProvider = const_cast<UTexture*>(this)->GetAssetUserData<UTextureMipDataProviderFactory>())
+	{
+		if (!MipProvider->ShouldAllowPlatformTiling(this))
+		{
+			return true;
+		}
+	}
+
 	if (CookPlatformTilingSettings.GetValue() == TextureCookPlatformTilingSettings::TCPTS_FromTextureGroup)
 	{
 		const UTextureLODSettings* TextureLODSettings = nullptr;
@@ -1827,8 +1874,9 @@ bool UTexture::IsPossibleToStream() const
 // Based on target platform, returns whether texture is candidate to be streamed.
 bool UTexture::IsCandidateForTextureStreamingOnPlatformDuringCook(const ITargetPlatform* InTargetPlatform) const
 {
-	const bool bIsVirtualTextureStreaming = InTargetPlatform->SupportsFeature(ETargetPlatformFeatures::VirtualTextureStreaming) ? VirtualTextureStreaming : false;
-	const bool bIsCandidateForTextureStreaming = InTargetPlatform->SupportsFeature(ETargetPlatformFeatures::TextureStreaming) && !bIsVirtualTextureStreaming;
+	const bool bIsVirtualTextureStreaming = IsVirtualTexturingEnabled(InTargetPlatform) ? VirtualTextureStreaming : false;
+	const bool bIsVirtualTextureStreamingWithNoPrefetching = bIsVirtualTextureStreaming && VirtualTexturePrefetchMips == 0;
+	const bool bIsCandidateForTextureStreaming = InTargetPlatform->SupportsFeature(ETargetPlatformFeatures::TextureStreaming) && !bIsVirtualTextureStreamingWithNoPrefetching;
 
 	if (bIsCandidateForTextureStreaming &&
 		IsPossibleToStream())
@@ -1873,10 +1921,12 @@ FStreamableRenderResourceState UTexture::GetResourcePostInitState(const FTexture
 	//		in a cooked run, it is zero
 
 	// in Editor the mips that will be dropped in cook are still present
-	//	dropping them is simulated by treating them as streamable
+	//	dropping them is simulated by treating them as streamable (even for textures that are NeverStream)
 	if ( ExpectedAssetLODBias > 0 && ! bTextureIsStreamable )
 	{
-		check( ! FPlatformProperties::RequiresCookedData() ); // ExpectedAssetLODBias should have been zero
+		// ExpectedAssetLODBias should be zero except in Editor builds
+		//  but not sure that's actually true on non-Windows client platforms
+		//check( ! FPlatformProperties::RequiresCookedData() ); 
 		NumOfNonStreamingMips = FullMipCount - ExpectedAssetLODBias;
 	}
 
@@ -3934,7 +3984,8 @@ void UTexture::GetBuiltTextureSize(const ITargetPlatformSettings* TargetPlatform
 	int32 SizeX=0,SizeY=0,SizeZ=0;
 
 #if WITH_EDITORONLY_DATA
-	if (Source.IsValid())
+	// TargetPlatformControls not currently used
+	if ( Source.IsValid() && TargetPlatformSettings )
 	{
 		FIntPoint SourceSize = Source.GetLogicalSize();
 		SizeX = SourceSize.X;
@@ -3988,37 +4039,70 @@ void UTexture::GetBuiltTextureSize(const ITargetPlatformSettings* TargetPlatform
 			SizeZ = FMath::Max<int32>(SizeZ >> LODBiasNoCinematics, 1);
 		}
 	}
-#else // WITH_EDITORONLY_DATA
-
-	// no Editor data
-	//	can't support a query about arbitrary target platform
-	//	must be a query of current running platform
-
-	// note that using PlatformData size is not right in Editor
-	//	because of the different way that LODBias acts in Editor vs cook (as a mip selection, not a size change)
-
-	FTexturePlatformData ** PPlatformData = const_cast<UTexture *>(this)->GetRunningPlatformData();
-	if ( PPlatformData && *PPlatformData )
-	{
-		SizeX = (*PPlatformData)->SizeX;
-		SizeY = (*PPlatformData)->SizeY;
-		SizeZ = (*PPlatformData)->GetNumSlices();
-	}
-	else
-	{
-		SizeX = SizeY = SizeZ = 0;
-	}
-
 #endif // WITH_EDITORONLY_DATA
+
+	if ( SizeX == 0 ) //-V547
+	{
+		// no Editor data
+		//	can't support a query about arbitrary target platform
+		//	must be a query of current running platform
+
+		// note that using PlatformData size is not right in Editor
+		//	because of the different way that LODBias acts in Editor vs cook (as a mip selection, not a size change)
+
+		FTexturePlatformData ** PPlatformData = const_cast<UTexture *>(this)->GetRunningPlatformData();
+		if ( PPlatformData && *PPlatformData )
+		{
+			SizeX = (*PPlatformData)->SizeX;
+			SizeY = (*PPlatformData)->SizeY;
+			SizeZ = (*PPlatformData)->GetNumSlices();
+		}
+	}
 
 	OutSizeX = SizeX;
 	OutSizeY = SizeY;
 	OutSizeZ = SizeZ;
 }
+
 void UTexture::GetBuiltTextureSize(const ITargetPlatform* TargetPlatform, int32& OutSizeX, int32& OutSizeY, int32& OutSizeZ) const
 {
-	return GetBuiltTextureSize(TargetPlatform->GetTargetPlatformSettings(), TargetPlatform->GetTargetPlatformControls(), OutSizeX, OutSizeY, OutSizeZ);
+	const ITargetPlatformSettings* TargetPlatformSettings = nullptr;
+	const ITargetPlatformControls* TargetPlatformControls = nullptr;
+	
+	if ( TargetPlatform )
+	{
+		TargetPlatformSettings = TargetPlatform->GetTargetPlatformSettings();
+		TargetPlatformControls = TargetPlatform->GetTargetPlatformControls();
+	}
+
+	GetBuiltTextureSize(TargetPlatformSettings,TargetPlatformControls, OutSizeX, OutSizeY, OutSizeZ);
 }
+
+
+FVector3f UTexture::Blueprint_GetBuiltTextureSize()
+{
+	const ITargetPlatformSettings* TargetPlatformSettings = nullptr;
+	const ITargetPlatformControls* TargetPlatformControls = nullptr;
+
+	#if WITH_EDITOR
+	{
+		const ITargetPlatform* TargetPlatform = GetTargetPlatformManagerRef().GetRunningTargetPlatform();
+		if ( TargetPlatform )
+		{
+			TargetPlatformSettings = TargetPlatform->GetTargetPlatformSettings();
+			TargetPlatformControls = TargetPlatform->GetTargetPlatformControls();
+		}
+	}
+	#endif
+
+	// when called in non-Editor context, GetBuiltTextureSize will return the cooked data size in PlatformData
+
+	int32 OutSizeX=0, OutSizeY=0, OutSizeZ=0;
+	GetBuiltTextureSize(TargetPlatformSettings,TargetPlatformControls,OutSizeX,OutSizeY,OutSizeZ);
+
+	return FVector3f(OutSizeX,OutSizeY,OutSizeZ);
+}
+
 // this should not be called directly; it is called from TargetPlatform GetTextureFormats
 //	entry point API is GetPlatformTextureFormatNamesWithPrefix
 FName GetDefaultTextureFormatName( const ITargetPlatformSettings* TargetPlatformSettings, const ITargetPlatformControls* TargetPlatformControls, const UTexture* Texture, int32 LayerIndex, 
@@ -4075,7 +4159,7 @@ FName GetDefaultTextureFormatName( const ITargetPlatformSettings* TargetPlatform
 	if (!bNoCompression)
 	{
 		int32 SizeX,SizeY;
-		Texture->GetBuiltTextureSize(TargetPlatformSettings, TargetPlatformControls,SizeX,SizeY);
+		Texture->GetBuiltTextureSize(TargetPlatformSettings,TargetPlatformControls,SizeX,SizeY);
 
 	
 		// Don't compress textures smaller than the DXT block size.
@@ -4132,6 +4216,10 @@ FName GetDefaultTextureFormatName( const ITargetPlatformSettings* TargetPlatform
 	else if (FormatSettings.CompressionSettings == TC_Grayscale || 
 		FormatSettings.CompressionSettings == TC_Displacementmap)
 	{
+		// TC_Displacementmap and TC_Grayscale are almost identical
+		//	EXCEPT Grayscale sets bReplicateRed (R -> RGB) and DisplacementMap sets bReplicateAlpha (A -> RGBA)
+		//	Grayscale reads source R, Displacementmap reads source A
+		
 		// Grayscale is G8 output, unless source is specifically G16
 		//	(eg. RGBA16 source still uses G8 output, not G16)
 		if (SourceFormat == TSF_G16)

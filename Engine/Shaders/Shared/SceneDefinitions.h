@@ -6,6 +6,7 @@
 
 #pragma once
 
+#define ENABLE_SCENE_DATA_DX11_UB_ERROR_WORKAROUND 1
 
 // GPUCULL_TODO: Eventually we need to remove this workaround
 #define VF_TREAT_INSTANCE_ID_OFFSET_AS_PRIMITIVE_ID_FLAG (1U << 31U)
@@ -15,13 +16,16 @@
 #define INSTANCE_SCENE_DATA_FLAGS_NUM_BITS	(12u) // Max of 12 flags
 #define INSTANCE_RELATIVE_ID_NUM_BITS		(24u) // Max of 16,777,216 instances per primitive
 #define INSTANCE_CUSTOM_DATA_COUNT_NUM_BITS	 (8u) // Max of 255 custom data floats per instance
+#define LIGHT_ID_NUM_BITS					(24u) // Max of 16,777,216 lights in the buffer
 
 #define MAX_PRIMITIVE_ID					(1U << PRIMITIVE_ID_NUM_BITS)
 #define MAX_INSTANCE_ID						(1U << INSTANCE_ID_NUM_BITS)
+#define MAX_LIGHT_ID						(1U << LIGHT_ID_NUM_BITS)
 
 #define PRIMITIVE_ID_MASK			((1u << PRIMITIVE_ID_NUM_BITS) - 1u)
 #define INSTANCE_ID_MASK			((1u << INSTANCE_ID_NUM_BITS) - 1u)
 #define INSTANCE_RELATIVE_ID_MASK	((1u << INSTANCE_RELATIVE_ID_NUM_BITS) - 1u)
+#define LIGHT_ID_MASK				((1u << LIGHT_ID_NUM_BITS) - 1u)
 
 #define INVALID_PRIMITIVE_ID PRIMITIVE_ID_MASK
 
@@ -56,7 +60,7 @@
 #define PRIMITIVE_SCENE_DATA_FLAG_RAYTRACING_FAR_FIELD						0x8000000
 #define PRIMITIVE_SCENE_DATA_FLAG_RAYTRACING_HAS_GROUPID					0x10000000
 #define PRIMITIVE_SCENE_DATA_FLAG_PER_CLUSTER_DISPLACEMENT_FALLBACK_RASTER	0x20000000
-#define PRIMITIVE_SCENE_DATA_FLAG_IS_FIRST_PERSON_PRIMITIVE					0x40000000
+#define PRIMITIVE_SCENE_DATA_FLAG_IS_FIRST_PERSON							0x40000000
 
 
 // Primitive visibility flags
@@ -77,7 +81,7 @@
 #define PRIMITIVE_SCENE_DATA_FLAG_REVERSE_CULLING						NOTE: Out of flags
 #endif
 // Stride of a single primitive's data in float4's
-#define PRIMITIVE_SCENE_DATA_STRIDE 43
+#define PRIMITIVE_SCENE_DATA_STRIDE 44
 
 // Currently limited by # of bits for size in primitive scene data
 #define PRIMITIVE_SCENE_DATA_MAX_PAYLOAD_EXTENSION_SIZE 255

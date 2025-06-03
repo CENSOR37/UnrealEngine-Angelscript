@@ -336,7 +336,7 @@ namespace UnrealBuildTool
 			DirectoryReference? SysRootPath = null;
 			if (OperatingSystem.IsWindows())
 			{
-				VCEnvironment Environment = VCEnvironment.Create(WindowsPlatform.GetDefaultCompiler(null, Target.Rules.WindowsPlatform.Architecture, Logger, true), WindowsCompiler.Default, Target.Platform, Target.Rules.WindowsPlatform.Architecture, null, null, Target.Rules.WindowsPlatform.WindowsSdkVersion, null, Target.Rules.WindowsPlatform.bUseCPPWinRT, Target.Rules.WindowsPlatform.bAllowClangLinker, Logger);
+				VCEnvironment Environment = VCEnvironment.Create(WindowsPlatform.GetDefaultCompiler(null, Target.Rules.WindowsPlatform.Architecture, Logger, true), WindowsCompiler.Default, Target.Platform, Target.Rules.WindowsPlatform.Architecture, null, null, Target.Rules.WindowsPlatform.WindowsSdkVersion, null, Target.Rules.WindowsPlatform.bUseCPPWinRT, Target.Rules.WindowsPlatform.bAllowClangLinker, Target.Rules.WindowsPlatform.bAllowRadLinker, Logger);
 				CompilerPath = FileReference.FromString(Environment.CompilerPath.FullName);
 				UsingClang = false;
 			}
@@ -353,7 +353,7 @@ namespace UnrealBuildTool
 			{
 				MacToolChainSettings Settings = new MacToolChainSettings(false, Logger);
 				CompilerPath = FileReference.Combine(Settings.ToolchainDir, "clang++");
-				SysRootPath = Settings.GetSDKPath();
+				SysRootPath = Settings.GetSDKPath(UnrealArch.Host.Value);
 			}
 			else
 			{
@@ -542,7 +542,6 @@ namespace UnrealBuildTool
 					{
 						CsProjectInfo? Info = VCSharpProject.GetProjectInfo(Config)!;
 
-						if (Info.Properties.ContainsKey("OutputPath"))
 						{
 							ProjectData.EOutputType OutputType;
 							string? OutputTypeName;
@@ -560,9 +559,10 @@ namespace UnrealBuildTool
 								OutputType = ProjectData.EOutputType.Exe;
 							}
 
+							DirectoryReference OutputPath = Info.GetOutputDir(VCSharpProject.ProjectFilePath.Directory);
 							FileReference? OutputFile = null;
 							HashSet<FileReference> ProjectBuildProducts = new HashSet<FileReference>();
-							Info.FindCompiledBuildProducts(DirectoryReference.Combine(VCSharpProject.ProjectFilePath.Directory, Info.Properties["OutputPath"]), ProjectBuildProducts);
+							Info.FindCompiledBuildProducts(OutputPath, ProjectBuildProducts);
 							foreach (FileReference ProjectBuildProduct in ProjectBuildProducts)
 							{
 								if ((OutputType == ProjectData.EOutputType.Exe && ProjectBuildProduct.GetExtension() == FrameworkExecutableExtension) ||
@@ -708,10 +708,6 @@ namespace UnrealBuildTool
 
 			switch (CppStandard)
 			{
-				case CppStandardVersion.Cpp14:
-					OutFile.AddField("cStandard", "c11");
-					OutFile.AddField("cppStandard", "c++14");
-					break;
 				case CppStandardVersion.Cpp17:
 					OutFile.AddField("cStandard", "c17");
 					OutFile.AddField("cppStandard", "c++17");
@@ -725,14 +721,10 @@ namespace UnrealBuildTool
 					throw new BuildException($"Unsupported C++ standard type set: {CppStandard}");
 			}
 
-			if (HostPlatform == UnrealTargetPlatform.Win64)
-			{
-				OutFile.AddField("intelliSenseMode", "msvc-x64");
-			}
-			else
-			{
-				OutFile.AddField("intelliSenseMode", "clang-x64");
-			}
+			string CompilerPrefix = HostPlatform == UnrealTargetPlatform.Win64 ? "msvc" : "clang";
+			string ArchSuffix = UnrealArch.Host.Value.bIsX64 ? "x64" : "arm64";
+			// make msvc-x64, clang-arm64, etc
+			OutFile.AddField("intelliSenseMode", $"{CompilerPrefix}-{ArchSuffix}");
 
 			if (bUseVSCodeExtension)
 			{
@@ -1405,13 +1397,32 @@ namespace UnrealBuildTool
 						OutFile.AddField("type", "lldb");
 					}
 
-					if (UnrealBuildTool.OriginalCompilationRootDirectory != ProjectRoot)
+					Dictionary<DirectoryReference, DirectoryReference> SourceFileMap = new();
+					if (Unreal.OriginalCompilationRootDirectory != ProjectRoot)
+					{
+						SourceFileMap.Add(Unreal.OriginalCompilationRootDirectory, ProjectRoot);
+					}
+					CppRootPaths RootPaths = new();
+					RootPaths[CppRootPathFolder.Root] = Unreal.RootDirectory;
+					if (BuildProduct.UProjectFile != null)
+					{
+						RootPaths[CppRootPathFolder.Project] = BuildProduct.UProjectFile.Directory;
+					}
+					foreach ((uint id, DirectoryReference vfs, DirectoryReference local) entry in RootPaths)
+					{
+						SourceFileMap.Add(entry.vfs, entry.local);
+					}
+
+					if (SourceFileMap.Any())
 					{
 						OutFile.BeginObject("sourceFileMap");
 						{
-							OutFile.AddField(
-								MakeUnquotedPathString(UnrealBuildTool.OriginalCompilationRootDirectory, EPathType.Absolute),
-								MakeUnquotedPathString(ProjectRoot, EPathType.Absolute));
+							foreach (KeyValuePair<DirectoryReference, DirectoryReference> entry in SourceFileMap)
+							{
+								OutFile.AddField(
+									MakeUnquotedPathString(entry.Key, EPathType.Absolute),
+									MakeUnquotedPathString(entry.Value, EPathType.Absolute));
+							}
 						}
 						OutFile.EndObject();
 					}
@@ -1770,7 +1781,7 @@ namespace UnrealBuildTool
 
 		private void GetExcludePathsCPP(DirectoryReference BaseDir, List<string> PathsToExclude)
 		{
-			string[] DirAllowList = { "Binaries", "Build", "Config", "Plugins", "Source", "Private", "Public", "Internal", "Classes", "Resources" };
+			string[] DirAllowList = { "Binaries", "Build", "Config", "Plugins", "Source", "Private", "Public", "Internal", "Classes", "Resources", "Restricted" };
 			foreach (DirectoryReference SubDir in DirectoryReference.EnumerateDirectories(BaseDir, "*", SearchOption.TopDirectoryOnly))
 			{
 				if (Array.Find(DirAllowList, Dir => Dir == SubDir.GetDirectoryName()) == null)

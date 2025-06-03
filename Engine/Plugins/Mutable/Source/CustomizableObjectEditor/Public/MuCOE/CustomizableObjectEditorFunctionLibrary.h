@@ -7,14 +7,6 @@
 #include "CustomizableObjectEditorFunctionLibrary.generated.h"
 
 // This mirrors the logic in CustomizableObjectEditor.cpp
-UENUM(BlueprintType)
-enum class ECustomizableObjectOptimizationLevel : uint8
-{
-	None,
-	Minimal,
-	Maximum
-};
-
 
 UENUM()
 enum class ECustomizableObjectCompilationState : uint8
@@ -54,12 +46,13 @@ struct FNewCustomizableObjectParameters
  * be exposed to cook as well.
  */
 UCLASS()
-class UCustomizableObjectEditorFunctionLibrary : public UBlueprintFunctionLibrary
+class CUSTOMIZABLEOBJECTEDITOR_API UCustomizableObjectEditorFunctionLibrary : public UBlueprintFunctionLibrary
 {
 	GENERATED_BODY()
 
 public:
-	/** 
+	/** DEPRECATED. Use UCustomizableObject::Compile instead.
+	 * 
 	 *	Synchronously compiles the provided CustomizableObject, LogMutable will contain intermittent updates on
 	 *	progress.
 	 * 
@@ -70,7 +63,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "CustomizableObject")
 	static ECustomizableObjectCompilationState CompileCustomizableObjectSynchronously(
 		UCustomizableObject* CustomizableObject, 
-		ECustomizableObjectOptimizationLevel OptimizationLevel = ECustomizableObjectOptimizationLevel::Minimal, 
+		ECustomizableObjectOptimizationLevel OptimizationLevel = ECustomizableObjectOptimizationLevel::None, 
 		ECustomizableObjectTextureCompression TextureCompression = ECustomizableObjectTextureCompression::Fast,
 		bool bGatherReferences = false);
 
@@ -78,3 +71,4 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "CustomizableObject")
 	static UCustomizableObject* NewCustomizableObject(const FNewCustomizableObjectParameters& Parameters);
 };
+

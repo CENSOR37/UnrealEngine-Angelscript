@@ -7,13 +7,22 @@
 
 #define LOCTEXT_NAMESPACE "PCGGatherElement"
 
-TArray<FPCGPinProperties> UPCGGatherSettings::InputPinProperties() const
+#if WITH_EDITOR
+void UPCGGatherSettings::ApplyDeprecationBeforeUpdatePins(UPCGNode* InOutNode, TArray<TObjectPtr<UPCGPin>>& InputPins, TArray<TObjectPtr<UPCGPin>>& OutputPins)
+{
+	Super::ApplyDeprecationBeforeUpdatePins(InOutNode, InputPins, OutputPins);
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	InOutNode->RenameInputPin(PCGPinConstants::DefaultDependencyOnlyLabel, PCGPinConstants::DefaultExecutionDependencyLabel, /*bInBroadcastUpdate=*/false);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+#endif // WITH_EDITOR
+
+TArray<FPCGPinProperties> UPCGGatherSettings::StaticInputPinProperties() const
 {
 	TArray<FPCGPinProperties> PinProperties;
-	FPCGPinProperties& InputPinProperty = PinProperties.Emplace_GetRef(PCGPinConstants::DefaultInputLabel, EPCGDataType::Any);
-	InputPinProperty.SetRequiredPin();
-	PinProperties.Emplace(PCGPinConstants::DefaultDependencyOnlyLabel, EPCGDataType::Any, /*bAllowMultipleConnections=*/true, /*bAllowMultipleData=*/true, LOCTEXT("DependencyPinTooltip", "Data passed to this pin will be used to order execution but will otherwise not contribute to the results of this node."));
-
+	// Do not explicitly mark the static input pin as required, as data on any input pin should prevent culling.
+	PinProperties.Emplace(PCGPinConstants::DefaultInputLabel, EPCGDataType::Any);
 	return PinProperties;
 }
 
@@ -29,6 +38,22 @@ FPCGElementPtr UPCGGatherSettings::CreateElement() const
 {
 	return MakeShared<FPCGGatherElement>();
 }
+
+FName UPCGGatherSettings::GetDynamicInputPinsBaseLabel() const
+{
+	return PCGPinConstants::DefaultInputLabel;
+}
+
+#if WITH_EDITOR
+void UPCGGatherSettings::AddDefaultDynamicInputPin()
+{
+	FPCGPinProperties SecondaryPinProperties(
+		FName(GetDynamicInputPinsBaseLabel().ToString() + FString::FromInt(DynamicInputPinProperties.Num() + 2)),
+		EPCGDataType::Any,
+		/*bInAllowMultipleConnections=*/false);
+	AddDynamicInputPin(std::move(SecondaryPinProperties));
+}
+#endif // WITH_EDITOR
 
 namespace PCGGather
 {
@@ -51,7 +76,7 @@ namespace PCGGather
 			Output.TaggedData = MoveTemp(GatheredData);
 		}
 
-		for(FPCGTaggedData& TaggedData : Output.TaggedData)
+		for (FPCGTaggedData& TaggedData : Output.TaggedData)
 		{
 			TaggedData.Pin = OutputLabel;
 		}
@@ -64,7 +89,18 @@ bool FPCGGatherElement::ExecuteInternal(FPCGContext* Context) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGGatherElement::Execute);
 
-	Context->OutputData = PCGGather::GatherDataForPin(Context->InputData);
+	if (const UPCGGatherSettings* Settings = Context->GetInputSettings<UPCGGatherSettings>())
+	{
+		for (FName PinLabel : Settings->GetNodeDefinedPinLabels())
+		{
+			Context->OutputData += PCGGather::GatherDataForPin(Context->InputData, PinLabel);
+		}
+	}
+	else
+	{
+		// If running settings-less, just gather from default primary input pin.
+		Context->OutputData = PCGGather::GatherDataForPin(Context->InputData, PCGPinConstants::DefaultInputLabel);
+	}
 
 	return true;
 }

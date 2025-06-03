@@ -98,6 +98,8 @@ DECLARE_FLOAT_ACCUMULATOR_STAT(TEXT("Total PostLoadObjects time GT"), STAT_FAsyn
 DECLARE_FLOAT_ACCUMULATOR_STAT( TEXT( "Async loading block time" ), STAT_AsyncIO_AsyncLoadingBlockingTime, STATGROUP_AsyncIO );
 DECLARE_FLOAT_ACCUMULATOR_STAT( TEXT( "Async package precache wait time" ), STAT_AsyncIO_AsyncPackagePrecacheWaitTime, STATGROUP_AsyncIO );
 
+LLM_DEFINE_TAG(UObject_FAsyncPackage);
+
 struct FEDLBootObjectState
 {
 	ENotifyRegistrationType NotifyRegistrationType;
@@ -3456,6 +3458,7 @@ void FAsyncPackage::MarkNewObjectForLoadIfItIsAnExport(UObject *Object)
 void FAsyncPackage::EventDrivenSerializeExport(int32 LocalExportIndex)
 {
 	LLM_SCOPE(ELLMTag::UObject);
+	LLM_SCOPE_BYTAG(UObject_FAsyncPackage);
 	SCOPED_LOADTIMER(Package_PreLoadObjects);
 
 	FObjectExport& Export = Linker->ExportMap[LocalExportIndex];
@@ -4284,7 +4287,9 @@ void FAsyncLoadingThread::InsertPackage(FAsyncPackage* Package, bool bReinsert, 
 			}
 		}
 	}
+#if DO_CHECK || USING_CODE_ANALYSIS
 	check(!GEventDrivenLoaderEnabled || GetPackage(WeakPtr) == Package);
+#endif
 }
 
 void FAsyncLoadingThread::AddToLoadedPackages(FAsyncPackage* Package)
@@ -5429,7 +5434,7 @@ void FAsyncLoadingThread::CancelAsyncLoadingInternal()
 
 	{
 #if THREADSAFE_UOBJECTS
-		FScopeLock Lock(&PendingRequestsCritical);
+		UE::TScopeLock Lock(PendingRequestsCritical);
 #endif
 		PendingRequests.Empty();
 	}
@@ -6257,7 +6262,13 @@ EAsyncPackageState::Type FAsyncPackage::CreateLinker()
 
 					if (!FLinkerLoad::IsKnownMissingPackage(NameToLoadFName))
 					{
-						UE_LOGFMT(LogStreaming, Error, "Couldn't find file for package {Package} requested by async loading code. NameToLoad: {NameToLoad}", UE::FAssetLog(*Desc.Name.ToString()), UE::FAssetLog(Desc.PackagePath));
+#if UE_WITH_PACKAGE_ACCESS_TRACKING
+						UE_LOGFMT(LogStreaming, Error, "Couldn't find file for package {Package} requested by async loading code. NameToLoad: {NameToLoad}. Referencer package: {Referencer}",
+							UE::FAssetLog(*Desc.Name.ToString()), UE::FAssetLog(Desc.PackagePath), UE::FAssetLog(*Desc.ReferencerPackageName.ToString()));
+#else
+						UE_LOGFMT(LogStreaming, Error, "Couldn't find file for package {Package} requested by async loading code. NameToLoad: {NameToLoad}",
+							UE::FAssetLog(*Desc.Name.ToString()), UE::FAssetLog(Desc.PackagePath));
+#endif
 
 #if !WITH_EDITORONLY_DATA
 						UE_CLOG(bUseTimeLimit, LogStreaming, Error, TEXT("This will hitch streaming because it ends up searching the disk instead of finding the file in the pak file."));
@@ -6405,7 +6416,7 @@ void FAsyncPackage::AddImportDependency(const FName& PendingImport, const FName&
 		Info.ReferencerPackageOp = PackageAccessTrackingOps::NAME_Load;
 #endif
 #if WITH_EDITOR
-		Info.CookLoadType = ECookLoadType::Unexpected;
+		Info.CookLoadType = ECookLoadType::Unspecified;
 #endif
 		Info.SetInstancingContext(MoveTemp(InstancingContext));
 		PackageToStream = new FAsyncPackage(AsyncLoadingThread, Info, EDLBootNotificationManager);
@@ -7483,7 +7494,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	// Generate new request ID and add it immediately to the global request list (it needs to be there before we exit
 	// this function, otherwise it would be added when the packages are being processed on the async thread).
-	int32 RequestID = IAsyncPackageLoader::GetNextRequestId();
+	const int32 RequestID = IAsyncPackageLoader::GetNextRequestId();
 	TRACE_LOADTIME_BEGIN_REQUEST(RequestID);
 	AddPendingRequest(RequestID);
 

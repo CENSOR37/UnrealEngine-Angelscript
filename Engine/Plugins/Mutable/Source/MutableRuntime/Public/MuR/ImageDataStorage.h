@@ -11,13 +11,20 @@
 
 #include <atomic>
 
+#define UE_API MUTABLERUNTIME_API
+
 namespace mu::MemoryCounters
 {
-	struct MUTABLERUNTIME_API FImageMemoryCounter
+	struct  FImageMemoryCounter
 	{
-		alignas(8) static inline std::atomic<SSIZE_T> Counter {0};
+		MUTABLERUNTIME_API static std::atomic<SSIZE_T>& Get()
+		{
+			static std::atomic<SSIZE_T> Counter{0};
+			return Counter;
+		}
 	};
 }
+
 
 namespace mu
 {
@@ -34,13 +41,13 @@ namespace mu::FImageDataStorageInternal
 
 namespace mu
 {
-class MUTABLERUNTIME_API FImageDataStorage
+class FImageDataStorage
 {
 public:
 	TArray<FImageArray, TInlineAllocator<1>> Buffers;
 	
 	FImageSize ImageSize = FImageSize(0, 0);
-	EImageFormat ImageFormat = EImageFormat::IF_NONE;
+	EImageFormat ImageFormat = EImageFormat::None;
 	uint8 NumLODs = 0;
 
 	static constexpr int32 NumLODsInCompactedTail = 7;
@@ -51,16 +58,16 @@ public:
 
 public:
 
-	FImageDataStorage();
-	FImageDataStorage(const FImageDesc& Desc);
+	UE_API FImageDataStorage();
+	UE_API FImageDataStorage(const FImageDesc& Desc);
 
-	FImageDataStorage(const FImageDataStorage& Other);
-	FImageDataStorage& operator=(const FImageDataStorage& Other);
+	UE_API FImageDataStorage(const FImageDataStorage& Other);
+	UE_API FImageDataStorage& operator=(const FImageDataStorage& Other);
 	
 	FImageDataStorage(FImageDataStorage&& Other) = default;
 	FImageDataStorage& operator=(FImageDataStorage&& Other) = default;
 
-	bool operator==(const FImageDataStorage& Other) const;
+	UE_API bool operator==(const FImageDataStorage& Other) const;
 
 	FORCEINLINE FImageDesc MakeImageDesc() const
 	{
@@ -82,10 +89,10 @@ public:
 		return Buffers.IsEmpty() && CompactedTailOffsets[0] == TNumericLimits<uint16>::Max();
 	}
 
-	void InitInternalArray(int32 Index, int32 Size, EInitializationType InitType);
-	void Init(const FImageDesc& ImageDesc, EInitializationType InitType);
+	UE_API void InitInternalArray(int32 Index, int32 Size, EInitializationType InitType);
+	UE_API void Init(const FImageDesc& ImageDesc, EInitializationType InitType);
 
-	void CopyFrom(const FImageDataStorage& Other);
+	UE_API void CopyFrom(const FImageDataStorage& Other);
 
 	FORCEINLINE int32 GetNumLODs() const
 	{
@@ -132,17 +139,17 @@ public:
 	 * Change the number of lods in the image. If InNumLODs is smaller than the current lod count, 
 	 * LODs are dropped from the tail up.
 	 */
-	void SetNumLODs(int32 InNumLODs, EInitializationType InitType = EInitializationType::NotInitialized);
+	UE_API void SetNumLODs(int32 InNumLODs, EInitializationType InitType = EInitializationType::NotInitialized);
 
 	/**
 	 * Remove NumLODsToDrop starting form LOD 0. The resulting image will be smaller. 
 	 */
-	void DropLODs(int32 NumLODsToDrop);
+	UE_API void DropLODs(int32 NumLODsToDrop);
 
 	/**
 	 * Resizes LODIndex Data to NewSizeBytes
 	 */
-	void ResizeLOD(int32 LODIndex, int32 NewSizeBytes);
+	UE_API void ResizeLOD(int32 LODIndex, int32 NewSizeBytes);
 
 	FORCEINLINE const FImageArray& GetInternalArray(int32 LODIndex) const
 	{	
@@ -400,8 +407,10 @@ public:
 		return true;
 	}
 
-	void Serialise(OutputArchive& Arch) const;
-	void Unserialise(InputArchive& Arch);
+	UE_API void Serialise(FOutputArchive& Arch) const;
+	UE_API void Unserialise(FInputArchive& Arch);
 };
 
 }
+
+#undef UE_API

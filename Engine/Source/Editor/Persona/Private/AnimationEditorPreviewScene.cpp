@@ -25,10 +25,12 @@
 #include "Factories/PreviewMeshCollectionFactory.h"
 #include "AnimPreviewAttacheInstance.h"
 #include "AnimCustomInstanceHelper.h"
+#include "AnimViewportPlaybackCommands.h"
 #include "Animation/PreviewCollectionInterface.h"
 #include "ScopedTransaction.h"
 #include "Preferences/PersonaOptions.h"
 #include "ISkeletonTreeItem.h"
+#include "UICommandList_Pinnable.h"
 #include "Engine/SkeletalMeshSocket.h"
 
 #define LOCTEXT_NAMESPACE "AnimationEditorPreviewScene"
@@ -101,6 +103,8 @@ FAnimationEditorPreviewScene::FAnimationEditorPreviewScene(const ConstructionVal
 	// Disable killing actors outside of the world
 	AWorldSettings* WorldSettings = GetWorld()->GetWorldSettings(true);
 	WorldSettings->bEnableWorldBoundsChecks = false;
+
+	BindCommands();
 }
 
 FAnimationEditorPreviewScene::~FAnimationEditorPreviewScene()
@@ -316,18 +320,20 @@ void FAnimationEditorPreviewScene::SetPreviewMeshInternal(USkeletalMesh* NewPrev
 
 	// Setting the skeletal mesh to in the PreviewScene can change AnimScriptInstance so we must re register it
 	// with the AnimBlueprint
-	UAnimBlueprint* SourceBlueprint = PersonaToolkit.Pin()->GetAnimBlueprint();
-	if (SourceBlueprint)
+	if (const TSharedPtr<IPersonaToolkit>& PersonaToolkitPinned = PersonaToolkit.Pin())
 	{
-		if (DebuggedSkeletalMeshComponent && DebuggedSkeletalMeshComponent->GetAnimInstance() && DebuggedSkeletalMeshComponent->GetAnimInstance()->IsA(SourceBlueprint->GeneratedClass))
+		if (UAnimBlueprint* SourceBlueprint = PersonaToolkitPinned->GetAnimBlueprint())
 		{
-			PersonaUtils::SetObjectBeingDebugged(SourceBlueprint, DebuggedSkeletalMeshComponent->GetAnimInstance());
-		}
+			if (DebuggedSkeletalMeshComponent && DebuggedSkeletalMeshComponent->GetAnimInstance() && DebuggedSkeletalMeshComponent->GetAnimInstance()->IsA(SourceBlueprint->GeneratedClass))
+			{
+				PersonaUtils::SetObjectBeingDebugged(SourceBlueprint, DebuggedSkeletalMeshComponent->GetAnimInstance());
+			}
 
-		// If we didn't have a preview mesh before and we select one now, set it up as the object being debugged
-		if (DebuggedSkeletalMeshComponent == nullptr && NewPreviewMesh != nullptr && SkeletalMeshComponent->GetAnimInstance() && SkeletalMeshComponent->GetAnimInstance()->IsA(SourceBlueprint->GeneratedClass))
-		{
-			PersonaUtils::SetObjectBeingDebugged(SourceBlueprint, SkeletalMeshComponent->GetAnimInstance());
+			// If we didn't have a preview mesh before and we select one now, set it up as the object being debugged
+			if (DebuggedSkeletalMeshComponent == nullptr && NewPreviewMesh != nullptr && SkeletalMeshComponent->GetAnimInstance() && SkeletalMeshComponent->GetAnimInstance()->IsA(SourceBlueprint->GeneratedClass))
+			{
+				PersonaUtils::SetObjectBeingDebugged(SourceBlueprint, SkeletalMeshComponent->GetAnimInstance());
+			}
 		}
 	}
 
@@ -843,35 +849,72 @@ void FAnimationEditorPreviewScene::ClearSelectedBone()
 		SkeletalMeshComponent->BonesOfInterest.Empty();
 	}
 
-	OnSelectedBoneChanged.Broadcast(NAME_None, ESelectInfo::Direct);
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	OnSelectedBoneChanged_DEPRECATED.Broadcast({NAME_None}, ESelectInfo::Direct);
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	
+	OnSelectedBonesChanged.Broadcast({NAME_None}, ESelectInfo::Direct);
 
 	InvalidateViews();
 }
 
 void FAnimationEditorPreviewScene::SetSelectedBone(const FName& BoneName, ESelectInfo::Type InSelectInfo)
 {
-	TGuardValue<bool> RecursionGuard(bSelecting, true);
-
 	const int32 BoneIndex = GetEditableSkeleton().IsValid() ? GetEditableSkeleton()->GetSkeleton().GetReferenceSkeleton().FindBoneIndex(BoneName) : INDEX_NONE;
 	if (BoneIndex != INDEX_NONE)
 	{
-		ClearSelectedBone();
-		ClearSelectedSocket();
-		ClearSelectedActor();
+		SetSelectedBones({BoneName}, InSelectInfo);
 
-		// need to get mesh bone base since BonesOfInterest is saved in SkeletalMeshComponent
-		// and it is used by renderer. It is not Skeleton base
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+        OnSelectedBoneChanged_DEPRECATED.Broadcast(BoneName, InSelectInfo);
+        PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+}
+
+void FAnimationEditorPreviewScene::SetSelectedBones(const TArray<FName>& InBoneNames, ESelectInfo::Type InSelectInfo)
+{
+	if (!GetEditableSkeleton().IsValid())
+	{
+		return;
+	}
+
+	const FReferenceSkeleton& ReferenceSkeleton = GetEditableSkeleton()->GetSkeleton().GetReferenceSkeleton();
+	
+	TArray<FName> BoneNames;
+	Algo::CopyIf(InBoneNames, BoneNames, [&ReferenceSkeleton](const FName& BoneName)
+	{
+		return ReferenceSkeleton.FindBoneIndex(BoneName) != INDEX_NONE;
+	});
+
+	if (BoneNames.IsEmpty())
+	{
+		return;
+	}
+	
+	TGuardValue<bool> RecursionGuard(bSelecting, true);
+	
+	ClearSelectedBone();
+	ClearSelectedSocket();
+	ClearSelectedActor();
+	
+	// need to get mesh bone base since BonesOfInterest is saved in SkeletalMeshComponent
+	// and it is used by renderer. It is not Skeleton base
+	for (const FName& BoneName : BoneNames)
+	{
 		const int32 MeshBoneIndex = SkeletalMeshComponent->GetBoneIndex(BoneName);
 		if (MeshBoneIndex != INDEX_NONE)
 		{
-			SelectedBoneIndex = MeshBoneIndex;
+			if (SelectedBoneIndex == INDEX_NONE)
+			{
+				SelectedBoneIndex = MeshBoneIndex;
+			}
 			SkeletalMeshComponent->BonesOfInterest.Add(SelectedBoneIndex);
 		}
-		
-		InvalidateViews();
-
-		OnSelectedBoneChanged.Broadcast(BoneName, InSelectInfo);
 	}
+
+	InvalidateViews();
+	
+	OnSelectedBonesChanged.Broadcast(BoneNames, InSelectInfo);
 }
 
 void FAnimationEditorPreviewScene::SetSelectedSocket(const FSelectedSocketInfo& SocketInfo)
@@ -1051,6 +1094,41 @@ TWeakObjectPtr<AWindDirectionalSource> FAnimationEditorPreviewScene::CreateWindA
 	//initial wind strength value 
 	Wind->GetComponent()->Speed = PrevWindStrength;
 	return Wind;
+}
+
+void FAnimationEditorPreviewScene::OnSetPlaybackSpeed(int32 InPlaybackSpeedMode)
+{
+	SetAnimationPlaybackSpeedMode(static_cast<EAnimationPlaybackSpeeds::Type>(InPlaybackSpeedMode));
+}
+
+void FAnimationEditorPreviewScene::BindCommands()
+{
+	IPersonaPreviewScene::BindCommands();
+
+	FUICommandList_Pinnable& CommandList = *GetPinnedCommandList();
+	FAnimViewportPlaybackCommands::Register();
+	const FAnimViewportPlaybackCommands& ViewportPlaybackCommands = FAnimViewportPlaybackCommands::Get();
+
+	// Create a menu item for each playback speed in EAnimationPlaybackSpeeds
+	for (int32 i = 0; i < static_cast<int>(EAnimationPlaybackSpeeds::NumPlaybackSpeeds); ++i)
+	{
+		CommandList.FUICommandList::MapAction(
+			ViewportPlaybackCommands.PlaybackSpeedCommands[i],
+			FExecuteAction::CreateRaw(this, &FAnimationEditorPreviewScene::OnSetPlaybackSpeed, i),
+			FCanExecuteAction(),
+			FIsActionChecked::CreateRaw(this, &FAnimationEditorPreviewScene::IsPlaybackSpeedSelected, i)
+		);
+	}
+}
+
+TSharedRef<FUICommandList> FAnimationEditorPreviewScene::CreateCommandList()
+{
+	return MakeShared<FUICommandList_Pinnable>();
+}
+
+TSharedPtr<FUICommandList_Pinnable> FAnimationEditorPreviewScene::GetPinnedCommandList() const
+{
+	return StaticCastSharedPtr<FUICommandList_Pinnable>(UICommandList);
 }
 
 void FAnimationEditorPreviewScene::EnableWind(bool bEnableWind)
@@ -1299,6 +1377,40 @@ TOptional<float> FAnimationEditorPreviewScene::GetCurrentTime() const
 		return SkeletalMeshComponent->PreviewInstance->GetCurrentTime();
 	}
 	return {};
+}
+
+void FAnimationEditorPreviewScene::SetCustomAnimationSpeed(float InAnimationSpeed)
+{
+	CustomAnimationSpeed = InAnimationSpeed;
+	SetAnimationPlaybackSpeedMode(EAnimationPlaybackSpeeds::Custom);
+}
+
+float FAnimationEditorPreviewScene::GetCustomAnimationSpeed() const
+{
+	return CustomAnimationSpeed;
+}
+
+EAnimationPlaybackSpeeds::Type FAnimationEditorPreviewScene::GetAnimationPlaybackSpeedMode() const
+{
+	return AnimationPlaybackSpeedMode;
+}
+
+void FAnimationEditorPreviewScene::SetAnimationPlaybackSpeedMode(EAnimationPlaybackSpeeds::Type InMode)
+{
+	AnimationPlaybackSpeedMode = InMode;
+
+	if (GetWorld())
+	{
+		const float AnimationSpeed = (InMode == EAnimationPlaybackSpeeds::Custom)
+									   ? GetCustomAnimationSpeed()
+									   : EAnimationPlaybackSpeeds::Values[AnimationPlaybackSpeedMode];
+		GetWorld()->GetWorldSettings()->TimeDilation = AnimationSpeed;
+	}
+}
+
+bool FAnimationEditorPreviewScene::IsPlaybackSpeedSelected(int32 InPlaybackSpeedMode) const
+{
+	return InPlaybackSpeedMode == AnimationPlaybackSpeedMode;
 }
 
 #undef LOCTEXT_NAMESPACE

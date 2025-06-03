@@ -114,7 +114,8 @@ public:
 	/** Simulation Interface */
 	virtual FThreadingProxy* NewProxy() override;
 	virtual FDataMapValue NewDeformableData() override;
-	virtual void UpdateFromSimulation(const FDataMapValue* SimualtionBuffer) override;
+	virtual void UpdateFromSimulation(const FDataMapValue* SimulationBuffer) override;
+	virtual FDataMapValue WriteRestartDataToSimulation() override;
 
 	/** RestCollection */
 	UFUNCTION(BlueprintCallable, Category = "Physics")
@@ -139,8 +140,11 @@ public:
 	
 	//~ Begin IDataflowGeometryCachable Interface
 	virtual TArray<FVector3f> GetGeometryCachePositions(const USkeletalMesh* SkeletalMesh) const override;
+	virtual TArray<FVector3f> GetGeometryCachePositions(const UStaticMesh* StaticMesh) const override;
 
 	virtual TOptional<TArray<int32>> GetMeshImportVertexMap(const USkinnedAsset& SkinnedMeshAsset) const override;
+
+	virtual bool IsSkeletalMeshAnimationCompatible(const USkeletalMeshComponent* SkeletalMeshComponent) const override;
 	//~ End IDataflowGeometryCachable Interface
 
 	virtual void SetMaterial(int32 Index, UMaterialInterface* InMaterial) override

@@ -28,11 +28,15 @@
 #include "Widgets/Colors/SComplexGradient.h"
 #include "Widgets/SBoxPanel.h"
 #include "Modules/ModuleManager.h"
+#include "IPreviewProfileController.h"
 #include "ISettingsModule.h"
 #include "ShowFlagMenuCommands.h"
+#include "ViewportToolbar/UnrealEdViewportToolbar.h"
 #if WITH_DUMPGPU
 	#include "RenderGraph.h"
 #endif
+#include "LevelEditorViewport.h"
+#include "SEditorViewportGridPanel.h"
 
 #define LOCTEXT_NAMESPACE "EditorViewport"
 
@@ -58,6 +62,8 @@ SEditorViewport::~SEditorViewport()
 
 void SEditorViewport::Construct( const FArguments& InArgs )
 {
+	CreatePreviewProfileController();
+
 	// Create Viewport Widget
 
 	// clang-format off
@@ -104,24 +110,6 @@ void SEditorViewport::Construct( const FArguments& InArgs )
 	];
 	// clang-format on
 
-	if (TSharedPtr<SWidget> ViewportToolbar = MakeViewportToolbar())
-	{
-		ViewportOverlay->AddSlot()
-			// clang-format off
-			.VAlign(VAlign_Top)
-			[
-				ViewportToolbar.ToSharedRef()
-			];
-			// clang-format on
-	}
-
-	// This makes a gradient that displays whether or not a viewport is active
-	FLinearColor ActiveBorderColor = FAppStyle::Get().GetSlateColor("EditorViewport.ActiveBorderColor").GetSpecifiedColor();
-	FLinearColor ActiveBorderColorTransparent = ActiveBorderColor;
-	ActiveBorderColorTransparent.A = 0.0f;
-
-	static TArray<FLinearColor> GradientStops{ ActiveBorderColorTransparent, ActiveBorderColor, ActiveBorderColorTransparent };
-
 	// clang-format off
 	ViewportOverlay->AddSlot()
 	.VAlign(VAlign_Top)
@@ -131,9 +119,9 @@ void SEditorViewport::Construct( const FArguments& InArgs )
 		.MaxDesiredHeight(1.0f)
 		.MinDesiredHeight(1.0f)
 		[
-			SNew(SComplexGradient)
-			.GradientColors(GradientStops)
-			.Orientation(EOrientation::Orient_Vertical)
+			CreateViewportIndicatorWidget(
+				TAttribute<EVisibility>::CreateSP(this, &SEditorViewport::OnGetFocusedViewportIndicatorVisibility)
+				).ToSharedRef()
 		]
 	];
 	// clang-format on
@@ -146,30 +134,145 @@ void SEditorViewport::Construct( const FArguments& InArgs )
 	];
 	// clang-format on
 
-	// If new toolbar is available, let's add it on top of viewport
-	if (TSharedPtr<SWidget> NewViewportToolbar = BuildViewportToolbar())
+	// Set up viewport toolbars.
 	{
-		// clang-format off
-		VerticalBox->AddSlot()
-		.AutoHeight()
-		[
-			NewViewportToolbar.ToSharedRef()
-		];
-		// clang-format on
+		const TSharedPtr<SWidget> OldViewportToolbar = MakeViewportToolbar();
+		TSharedPtr<SWidget> NewViewportToolbar = BuildViewportToolbar();
+		
+		// Allow programatically-migrated viewports (e.g. SCommonEditorViewportToolbarBase) to register themselves on construction as supporting either position
+		// This indirection is done to minimize API changes (e.g. using a specific toolbar interface). The goal is that clients do nothing and get upgrades.
+		if (!NewViewportToolbar && OldViewportToolbar)
+		{
+			// Overrides of SCommonEditorViewportToolbarBase can construct the full base toolbar and then overwrite the child slot with their own content.
+			// This check ensures that the automatic upgrade is only allowed if we end up with a widget containing the child that we expected to have
+			// when the upgrade was requested.
+			if (TSharedPtr<SWidget> ExpectedChild = AutoUpgradeWidgetChild.Pin())
+			{
+				if (OldViewportToolbar->GetChildren()->Num() == 1 && OldViewportToolbar->GetChildren()->GetChildAt(0) == ExpectedChild)
+				{
+					bLegacyToolbarIsAutomaticallyUpgradable = true;
+					NewViewportToolbar = OldViewportToolbar;
+				}
+			}
+		}
+
+		if (OldViewportToolbar)
+		{
+			const bool bHasNewViewportToolbar = NewViewportToolbar.IsValid();
+
+			// clang-format off
+			ViewportOverlay->AddSlot()
+				.VAlign(VAlign_Top)
+				[
+					SNew(SBox)
+					.Visibility_Lambda(
+						[bHasNewViewportToolbar]() -> EVisibility
+						{
+							// Always show the old viewport toolbar if there is no new one.
+							if (!bHasNewViewportToolbar)
+							{
+								return EVisibility::Visible;
+							}
+							
+							return UE::UnrealEd::ShowOldViewportToolbars() ? EVisibility::Visible: EVisibility::Collapsed;
+						}
+					)
+					[
+						OldViewportToolbar.ToSharedRef()
+					]
+				];
+			// clang-format on
+		}
+
+		// If new toolbar is available, let's add it on top of viewport
+		if (NewViewportToolbar)
+		{
+			const bool bHasOldViewportToolbar = OldViewportToolbar.IsValid();
+
+			// clang-format off
+			VerticalBox->AddSlot()
+			.AutoHeight()
+			[
+				SNew(SBox)
+				.Visibility_Lambda(
+					[bHasOldViewportToolbar, bHasLegacyUpgradedToolbar = bLegacyToolbarIsAutomaticallyUpgradable]() -> EVisibility
+					{
+						// Always show the new viewport toolbar if there is no old one.
+						if (!bHasOldViewportToolbar)
+						{
+							return EVisibility::Visible;
+						}
+						// In the case of the old toolbar being upgraded, don't show it twice
+						return (UE::UnrealEd::ShowNewViewportToolbars() && (!bHasLegacyUpgradedToolbar || !UE::UnrealEd::ShowOldViewportToolbars())) ? EVisibility::Visible: EVisibility::Collapsed;
+					}
+				)
+				[
+					NewViewportToolbar.ToSharedRef()
+				]
+			];
+			// clang-format on
+		}
 	}
 
 	// clang-format off
-	VerticalBox->AddSlot()
-	[
-		SNew(SGlobalPlayWorldActions)
-		[
-			ViewportWidget.ToSharedRef()
-		]
-	];
+	
+	bool bIsMainViewport = false;
+	float MainViewportX = 0;
+	float MainViewportY = 0;
+	TSharedPtr<FEditorViewportClient> EditorViewportClient = GetViewportClient();
+	if (EditorViewportClient.IsValid())
+	{
+		if (EditorViewportClient->IsLevelEditorClient())
+		{
+			const FLevelEditorViewportClient* LevelClient = static_cast<FLevelEditorViewportClient*>(EditorViewportClient.Get());
+			if (LevelClient->IsPerspective())
+			{
+				bIsMainViewport = true;
+			}
+
+			if (LevelClient->Viewport != nullptr)
+			{
+				MainViewportX = LevelClient->Viewport->GetSizeXY().X;
+				MainViewportY = LevelClient->Viewport->GetSizeXY().Y;
+			}
+		}
+	}
+
+	if (bIsMainViewport)
+	{
+		// We wrap the main editor viewport in the middle of a 3x3 grid in order to restrict aspect ratio for preview platforms that request it.
+		VerticalBox->AddSlot()
+			[
+				SNew(SGlobalPlayWorldActions)
+					[
+						SNew(SEditorViewportGridPanel)
+						.ViewportWidget(ViewportWidget)
+					]
+			];
+	}
+	else
+	{
+		VerticalBox->AddSlot()
+			[
+				SNew(SGlobalPlayWorldActions)
+					[
+						ViewportWidget.ToSharedRef()
+					]
+			];
+	}
 	// clang-format on
 
 	
 	PopulateViewportOverlays(ViewportOverlay.ToSharedRef());
+
+	// Any code retrieving DPI scale before this point might have done that too soon, when the parent Window of the
+	// Viewport Widget is not valid yet. This causes the Viewport Client to cache a default DPI scale instead of the
+	// correct and expected value.
+	// An example of this happening would be FEditorViewportClient::GetPreviewScreenPercentage() which is called when
+	// creating Screen Percentage menus in Asset Editors (e.g. Level, Static Mesh, etc.)
+	// The following RequestUpdateDPIScale() call marks the DPI value for refresh.
+	// This ensures CachedDPIScale value can be properly retrieved at the right time, once the Widget is fully setup and its parent window can be accessed.
+	GetViewportClient()->RequestUpdateDPIScale();
 }
 
 FReply SEditorViewport::OnKeyDown( const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent )
@@ -255,39 +358,39 @@ void SEditorViewport::BindCommands()
 
 	CommandListRef.MapAction( 
 		Commands.Front,
-		FExecuteAction::CreateSP( ClientRef, &FEditorViewportClient::SetViewportType, LVT_OrthoNegativeYZ ),
+		FExecuteAction::CreateSP( ClientRef, &FEditorViewportClient::SetViewportType, LVT_OrthoFront ),
 		FCanExecuteAction(),
-		FIsActionChecked::CreateSP(ClientRef, &FEditorViewportClient::IsActiveViewportType, LVT_OrthoNegativeYZ));
+		FIsActionChecked::CreateSP(ClientRef, &FEditorViewportClient::IsActiveViewportType, LVT_OrthoFront));
 
 	CommandListRef.MapAction( 
 		Commands.Left,
-		FExecuteAction::CreateSP( ClientRef, &FEditorViewportClient::SetViewportType, LVT_OrthoNegativeXZ ),
+		FExecuteAction::CreateSP(ClientRef, &FEditorViewportClient::SetViewportType, LVT_OrthoLeft),
 		FCanExecuteAction(),
-		FIsActionChecked::CreateSP(ClientRef, &FEditorViewportClient::IsActiveViewportType, LVT_OrthoNegativeXZ));
+		FIsActionChecked::CreateSP(ClientRef, &FEditorViewportClient::IsActiveViewportType, LVT_OrthoLeft));
 
 	CommandListRef.MapAction( 
 		Commands.Top,
-		FExecuteAction::CreateSP( ClientRef, &FEditorViewportClient::SetViewportType, LVT_OrthoXY ),
+		FExecuteAction::CreateSP( ClientRef, &FEditorViewportClient::SetViewportType, LVT_OrthoTop ),
 		FCanExecuteAction(),
-		FIsActionChecked::CreateSP(ClientRef, &FEditorViewportClient::IsActiveViewportType, LVT_OrthoXY));
+		FIsActionChecked::CreateSP(ClientRef, &FEditorViewportClient::IsActiveViewportType, LVT_OrthoTop));
 
 	CommandListRef.MapAction(
 		Commands.Back,
-		FExecuteAction::CreateSP(ClientRef, &FEditorViewportClient::SetViewportType, LVT_OrthoYZ),
+		FExecuteAction::CreateSP(ClientRef, &FEditorViewportClient::SetViewportType, LVT_OrthoBack),
 		FCanExecuteAction(),
-		FIsActionChecked::CreateSP(ClientRef, &FEditorViewportClient::IsActiveViewportType, LVT_OrthoYZ));
+		FIsActionChecked::CreateSP(ClientRef, &FEditorViewportClient::IsActiveViewportType, LVT_OrthoBack));
 
 	CommandListRef.MapAction(
 		Commands.Right,
-		FExecuteAction::CreateSP(ClientRef, &FEditorViewportClient::SetViewportType, LVT_OrthoXZ),
+		FExecuteAction::CreateSP(ClientRef, &FEditorViewportClient::SetViewportType, LVT_OrthoRight),
 		FCanExecuteAction(),
-		FIsActionChecked::CreateSP(ClientRef, &FEditorViewportClient::IsActiveViewportType, LVT_OrthoXZ));
+		FIsActionChecked::CreateSP(ClientRef, &FEditorViewportClient::IsActiveViewportType, LVT_OrthoRight));
 
 	CommandListRef.MapAction(
 		Commands.Bottom,
-		FExecuteAction::CreateSP(ClientRef, &FEditorViewportClient::SetViewportType, LVT_OrthoNegativeXY),
+		FExecuteAction::CreateSP(ClientRef, &FEditorViewportClient::SetViewportType, LVT_OrthoBottom),
 		FCanExecuteAction(),
-		FIsActionChecked::CreateSP(ClientRef, &FEditorViewportClient::IsActiveViewportType, LVT_OrthoNegativeXY));
+		FIsActionChecked::CreateSP(ClientRef, &FEditorViewportClient::IsActiveViewportType, LVT_OrthoBottom));
 
 	CommandListRef.MapAction(
 		Commands.Next,
@@ -380,6 +483,20 @@ void SEditorViewport::BindCommands()
 		);
 
 	CommandListRef.MapAction(
+		Commands.RelativeCoordinateSystem_Parent,
+		FExecuteAction::CreateSP(ClientRef, &FEditorViewportClient::SetWidgetCoordSystemSpace, COORD_Parent),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateSP(this, &SEditorViewport::IsCoordSystemActive, COORD_Parent)
+	);
+
+	CommandListRef.MapAction(
+		Commands.RelativeCoordinateSystem_Explicit,
+		FExecuteAction::CreateSP(ClientRef, &FEditorViewportClient::SetWidgetCoordSystemSpace, COORD_Explicit),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateSP(this, &SEditorViewport::IsCoordSystemActive, COORD_Explicit)
+	);
+	
+	CommandListRef.MapAction(
 		Commands.CycleTransformGizmos,
 		FExecuteAction::CreateSP( this, &SEditorViewport::OnCycleWidgetMode ),
 		FCanExecuteAction::CreateSP( ClientRef, &FEditorViewportClient::CanCycleWidgetMode )
@@ -407,7 +524,7 @@ void SEditorViewport::BindCommands()
 	CommandListRef.MapAction(
 		Commands.RotateToSurfaceNormal,
 		FExecuteAction::CreateStatic( &SEditorViewport::OnToggleRotateToSurfaceNormal ),
-		FCanExecuteAction::CreateStatic( &SEditorViewport::OnIsSurfaceSnapEnabled ),
+		FCanExecuteAction(),
 		FIsActionChecked::CreateStatic( &SEditorViewport::IsRotateToSurfaceNormalEnabled ) 
 		);
 
@@ -436,6 +553,12 @@ void SEditorViewport::BindCommands()
 	CommandListRef.MapAction(
 		Commands.OpenEditorPerformanceEditorPreferences,
 		FExecuteAction::CreateSP(this, &SEditorViewport::OnOpenViewportPerformanceEditorPreferences));
+
+	CommandListRef.MapAction(
+		Commands.ToggleDistanceBasedCameraSpeed,
+		FExecuteAction::CreateStatic(&SEditorViewport::OnToggleDistanceBasedCameraSpeed),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateStatic(&SEditorViewport::IsDistanceBasedCameraSpeedEnabled));
 
 	// Simple macro for binding many view mode UI commands
 
@@ -478,7 +601,6 @@ void SEditorViewport::BindCommands()
 	MAP_VIEWMODE_ACTION( Commands.TexStreamAccMeshUVDensityMode, VMI_MeshUVDensityAccuracy);
 	MAP_VIEWMODE_ACTION( Commands.TexStreamAccMaterialTextureScaleMode, VMI_MaterialTextureScaleAccuracy );
 	MAP_VIEWMODE_ACTION( Commands.RequiredTextureResolutionMode, VMI_RequiredTextureResolution);
-	MAP_VIEWMODE_ACTION( Commands.VirtualTexturePendingMipsMode, VMI_VirtualTexturePendingMips );
 	MAP_VIEWMODE_ACTION( Commands.StationaryLightOverlapMode, VMI_StationaryLightOverlap );
 
 	if (IsStaticLightingAllowed())
@@ -496,6 +618,7 @@ void SEditorViewport::BindCommands()
 	MAP_VIEWMODE_ACTION( Commands.VisualizeSubstrateMode, VMI_VisualizeSubstrate);
 	MAP_VIEWMODE_ACTION( Commands.VisualizeGroomMode, VMI_VisualizeGroom);
 	MAP_VIEWMODE_ACTION( Commands.VisualizeVirtualShadowMapMode, VMI_VisualizeVirtualShadowMap );
+	MAP_VIEWMODE_ACTION( Commands.VisualizeVirtualTextureMode, VMI_VisualizeVirtualTexture);
 	MAP_VIEWMODE_ACTION( Commands.CollisionPawn, VMI_CollisionPawn);
 	MAP_VIEWMODE_ACTION( Commands.CollisionVisibility, VMI_CollisionVisibility);
 
@@ -530,7 +653,10 @@ void SEditorViewport::BindShowCommands( FUICommandList& OutCommandList )
 
 EVisibility SEditorViewport::OnGetViewportContentVisibility() const
 {
-	return GLevelEditorModeTools().IsViewportUIHidden() ? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible;
+	FEditorModeTools* EditorModeTools = Client->GetModeTools();
+	const bool bIsViewportUIHidden = EditorModeTools && EditorModeTools->IsViewportUIHidden();
+
+	return bIsViewportUIHidden ? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible;
 }
 
 void SEditorViewport::OnToggleRealtime()
@@ -865,7 +991,12 @@ void SEditorViewport::OnCycleCoordinateSystem()
 	++CoordSystemAsInt;
 
 	// parent mode is only supported with new trs gizmos for now
-	const int CoordMax = UEditorInteractiveGizmoManager::UsesNewTRSGizmos() ? COORD_Max : COORD_Parent;
+	int CoordMax = COORD_Parent;
+	if (UEditorInteractiveGizmoManager::UsesNewTRSGizmos())
+	{
+		CoordMax = UEditorInteractiveGizmoManager::IsExplicitModeEnabled() ? COORD_Max : COORD_Explicit;
+	}
+	
 	if( CoordSystemAsInt >= CoordMax )
 	{
 		CoordSystemAsInt = COORD_World;
@@ -895,12 +1026,55 @@ void SEditorViewport::OnToggleRotateToSurfaceNormal()
 {
 	auto& Settings = GetMutableDefault<ULevelEditorViewportSettings>()->SnapToSurface;
 	Settings.bSnapRotation = !Settings.bSnapRotation;
+
+	// If user is editing snapping settings, we assume they also want snapping turned on
+	if (!Settings.bEnabled)
+	{
+		Settings.bEnabled = true;
+	}
 }
 
 bool SEditorViewport::IsRotateToSurfaceNormalEnabled()
 {
 	const auto& Settings = GetDefault<ULevelEditorViewportSettings>()->SnapToSurface;
 	return Settings.bSnapRotation;
+}
+
+void SEditorViewport::OnToggleDistanceBasedCameraSpeed()
+{
+	if (ULevelEditorViewportSettings* ViewportSettings = GetMutableDefault<ULevelEditorViewportSettings>())
+	{
+		ViewportSettings->bUseDistanceScaledCameraSpeed = !ViewportSettings->bUseDistanceScaledCameraSpeed;
+	}
+}
+
+bool SEditorViewport::IsDistanceBasedCameraSpeedEnabled()
+{
+	if (const ULevelEditorViewportSettings* const ViewportSettings = GetDefault<ULevelEditorViewportSettings>())
+	{
+		return ViewportSettings->bUseDistanceScaledCameraSpeed;
+	}
+
+	return false;
+}
+
+TSharedPtr<SWidget> SEditorViewport::CreateViewportIndicatorWidget(const TAttribute<EVisibility>& InVisibility)
+{
+	// This makes a gradient that displays whether a viewport is active
+	static FLinearColor ActiveBorderColor =
+		FAppStyle::Get().GetSlateColor("EditorViewport.ActiveBorderColor").GetSpecifiedColor();
+	static FLinearColor ActiveBorderColorTransparent(ActiveBorderColor.R, ActiveBorderColor.G, ActiveBorderColor.B, 0.0f);
+	static TArray<FLinearColor> GradientStops{ ActiveBorderColorTransparent, ActiveBorderColor, ActiveBorderColorTransparent };
+
+	return SNew(SBox)
+		.Visibility(InVisibility)
+		.MaxDesiredHeight(1.0f)
+		.MinDesiredHeight(1.0f)
+		[
+			SNew(SComplexGradient)
+			.GradientColors(GradientStops)
+			.Orientation(EOrientation::Orient_Vertical)
+		];
 }
 
 bool SEditorViewport::IsPreviewingScreenPercentage() const
@@ -921,6 +1095,21 @@ void SEditorViewport::OnOpenViewportPerformanceProjectSettings()
 void SEditorViewport::OnOpenViewportPerformanceEditorPreferences()
 {
 	FModuleManager::LoadModuleChecked<ISettingsModule>("Settings").ShowViewer("Editor", "General", "EditorPerformanceSettings");
+}
+
+TSharedPtr<IPreviewProfileController> SEditorViewport::GetPreviewProfileController()
+{
+	if (!PreviewProfileController)
+	{
+		PreviewProfileController = CreatePreviewProfileController();
+	}
+
+	return PreviewProfileController;
+}
+
+void SEditorViewport::MarkLegacyToolbarChildAsAutomaticallyUpgradable(const TSharedRef<SWidget>& ExpectedChild)
+{
+	AutoUpgradeWidgetChild = ExpectedChild;
 }
 
 EActiveTimerReturnType SEditorViewport::EnsureTick( double InCurrentTime, float InDeltaTime )

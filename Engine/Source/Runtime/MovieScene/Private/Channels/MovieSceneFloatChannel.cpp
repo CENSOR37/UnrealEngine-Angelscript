@@ -16,6 +16,42 @@ static_assert(
 		"The size of the float channel value has changed. You need to update the padding byte at the end of the structure. "
 		"You also need to update the layout in FMovieSceneDoubleValue so that they match!");
 
+
+namespace UE::MovieScene
+{
+	void OnRemapChannelKeyTime(const FMovieSceneChannel* Channel, const IRetimingInterface& Retimer, FFrameNumber PreviousTime, FFrameNumber CurrentTime, FMovieSceneFloatValue& InOutValue)
+	{
+		if (InOutValue.InterpMode == ERichCurveInterpMode::RCIM_Cubic)
+		{
+			// This is a bit of a hack, but we scale tangents if the remapper has stretched the time around the key that was remapped
+			//    We figure out this stretch factor by retiming a time slightly ahead (1/4 of a second) of the key, and seeing how it differs from the new key time
+			FFrameTime Diff = 0.25 * static_cast<const FMovieSceneFloatChannel*>(Channel)->GetTickResolution();
+
+			const double StretchFactor = (Retimer.RemapTime(FFrameTime(PreviousTime + Diff)) - CurrentTime).AsDecimal() / Diff.AsDecimal();
+			if (!FMath::IsNearlyEqual(StretchFactor, 1.0) && !FMath::IsNearlyEqual(StretchFactor, 0.0))
+			{
+				if (InOutValue.Tangent.ArriveTangent != 0.0)
+				{
+					InOutValue.Tangent.ArriveTangent = static_cast<float>(InOutValue.Tangent.ArriveTangent / StretchFactor);
+				}
+				else
+				{
+					InOutValue.Tangent.ArriveTangentWeight = static_cast<float>(InOutValue.Tangent.ArriveTangentWeight * StretchFactor);
+				}
+
+				if (InOutValue.Tangent.LeaveTangent != 0.0)
+				{
+					InOutValue.Tangent.LeaveTangent  = static_cast<float>(InOutValue.Tangent.LeaveTangent  / StretchFactor);
+				}
+				else
+				{
+					InOutValue.Tangent.LeaveTangentWeight = static_cast<float>(InOutValue.Tangent.LeaveTangentWeight * StretchFactor);
+				}
+			}
+		}
+	}
+} // namespace UE::MovieScene
+
 bool FMovieSceneFloatValue::Serialize(FArchive& Ar)
 {
 	return TMovieSceneCurveChannelImpl<FMovieSceneFloatChannel>::SerializeChannelValue(*this, Ar);
@@ -29,6 +65,89 @@ bool FMovieSceneFloatValue::operator==(const FMovieSceneFloatValue& FloatValue) 
 bool FMovieSceneFloatValue::operator!=(const FMovieSceneFloatValue& Other) const
 {
 	return !(*this == Other);
+}
+
+FMovieSceneFloatChannel::FMovieSceneFloatChannel()
+	: PreInfinityExtrap(RCCE_Constant)
+	, PostInfinityExtrap(RCCE_Constant)
+	, DefaultValue(0.f)
+	, bHasDefaultValue(false)
+#if WITH_EDITORONLY_DATA
+	, bShowCurve(false)
+#endif
+{
+}
+
+FMovieSceneFloatChannel::~FMovieSceneFloatChannel() = default;
+
+UE::MovieScene::FPiecewiseCurve FMovieSceneFloatChannel::AsPiecewiseCurve(bool bWithPreAndPostInfinityExtrap) const
+{
+	using namespace UE::MovieScene;
+	using namespace UE::MovieScene::Interpolation;
+
+	FPiecewiseCurve Curve;
+
+	if (Times.IsEmpty())
+	{
+		if (bHasDefaultValue)
+		{
+			Curve.Values.Add(FCachedInterpolation(FCachedInterpolationRange::Infinite(), FConstantValue(0, DefaultValue)));
+		}
+		return Curve;
+	}
+
+	if (bWithPreAndPostInfinityExtrap && PreInfinityExtrap != RCCE_None)
+	{
+		Interpolation::FCachedInterpolation PreExtrap;
+		if (FMovieSceneFloatChannelImpl::CacheExtrapolation(this, Times[0] - 1, PreExtrap))
+		{
+			Curve.Values.Emplace(PreExtrap);
+		}
+		else
+		{
+			ensureMsgf(false, TEXT("Unrepresentable extrapolation mode encountered for piecewise curve"));
+		}
+	}
+
+	Curve.Values.Reserve(Times.Num());
+	for (int32 Index = 0; Index < Times.Num() - 1; ++Index)
+	{
+		using namespace UE::MovieScene::Interpolation;
+
+		// Add a constant interp if this is the index of the last key, or if the next key sits on the same frame
+		const bool bNoRange =
+			Index == Times.Num() - 1 ||
+			Times[Index] == Times[Index + 1];
+
+		if (bNoRange)
+		{
+			FCachedInterpolationRange Range = FCachedInterpolationRange::Only(Times[Index]);
+			Curve.Values.Emplace(Range, FConstantValue(Range.Start, Values[Index].Value));
+		}
+		else
+		{
+			Interpolation::FCachedInterpolation Interp = FMovieSceneFloatChannelImpl::GetInterpolationForKey(this, Index);
+			if (ensure(Interp.IsValid()))
+			{
+				Curve.Values.Add(MoveTemp(Interp));
+			}
+		}
+	}
+	
+	if (bWithPreAndPostInfinityExtrap && PostInfinityExtrap != RCCE_None)
+	{
+		Interpolation::FCachedInterpolation PostExtrap;
+		if (FMovieSceneFloatChannelImpl::CacheExtrapolation(this, Times.Last() + 1, PostExtrap))
+		{
+			Curve.Values.Emplace(PostExtrap);
+		}
+		else
+		{
+			ensureMsgf(false, TEXT("Unrepresentable extrapolation mode encountered for piecewise curve"));
+		}
+	}
+
+	return Curve;
 }
 
 int32 FMovieSceneFloatChannel::AddConstantKey(FFrameNumber InTime, float InValue)
@@ -114,9 +233,9 @@ void FMovieSceneFloatChannel::DeleteKeysFrom(FFrameNumber InTime, bool bDeleteKe
 	AutoSetTangents();
 }
 
-void FMovieSceneFloatChannel::ChangeFrameResolution(FFrameRate SourceRate, FFrameRate DestinationRate)
+void FMovieSceneFloatChannel::RemapTimes(const UE::MovieScene::IRetimingInterface& Retimer)
 {
-	FMovieSceneFloatChannelImpl::ChangeFrameResolution(this, SourceRate, DestinationRate);
+	FMovieSceneFloatChannelImpl::RemapTimes(this, Retimer);
 }
 
 TRange<FFrameNumber> FMovieSceneFloatChannel::ComputeEffectiveRange() const
@@ -208,6 +327,13 @@ void FMovieSceneFloatChannel::AddKeys(const TArray<FFrameNumber>& InTimes, const
 	{
 		KeyHandles.AllocateHandle(Index);
 	}
+	AutoSetTangents();
+}
+
+void FMovieSceneFloatChannel::UpdateOrAddKeys(const TArrayView<const FFrameNumber> InTimes, const TArrayView<FMovieSceneFloatValue> InValues)
+{
+	GetData().UpdateOrAddKeys(InTimes, InValues);
+
 	AutoSetTangents();
 }
 

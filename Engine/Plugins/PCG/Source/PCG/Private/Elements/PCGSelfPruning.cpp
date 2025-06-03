@@ -4,6 +4,7 @@
 
 #include "PCGContext.h"
 #include "PCGCustomVersion.h"
+#include "Data/PCGBasePointData.h"
 #include "Data/PCGPointData.h"
 #include "Data/PCGSpatialData.h"
 #include "Metadata/Accessors/IPCGAttributeAccessor.h"
@@ -22,17 +23,20 @@
 
 namespace PCGSelfPruningAlgorithms
 {
-	bool RandomSort(const FPCGPointRef& A, const FPCGPointRef& B)
+	bool RandomSort(const UPCGBasePointData* PointData, const PCGPointOctree::FPointRef& A, const PCGPointOctree::FPointRef& B)
 	{
-		return A.Point->Seed < B.Point->Seed;
+		const int32 SeedA = PointData->GetSeed(A.Index);
+		const int32 SeedB = PointData->GetSeed(B.Index);
+
+		return SeedA < SeedB;
 	}
 
-	bool SortSmallToLargeNoRandom(const FPCGPointRef& A, const FPCGPointRef& B, FVector::FReal SquaredRadiusEquality)
+	bool SortSmallToLargeNoRandom(const UPCGBasePointData* PointData, const PCGPointOctree::FPointRef& A, const PCGPointOctree::FPointRef& B, FVector::FReal SquaredRadiusEquality)
 	{
 		return A.Bounds.BoxExtent.SquaredLength() * SquaredRadiusEquality < B.Bounds.BoxExtent.SquaredLength();
 	}
 
-	bool SortSmallToLargeWithRandom(const FPCGPointRef& A, const FPCGPointRef& B, FVector::FReal SquaredRadiusEquality)
+	bool SortSmallToLargeWithRandom(const UPCGBasePointData* PointData, const PCGPointOctree::FPointRef& A, const PCGPointOctree::FPointRef& B, FVector::FReal SquaredRadiusEquality)
 	{
 		const FVector::FReal SqrLenA = A.Bounds.BoxExtent.SquaredLength();
 		const FVector::FReal SqrLenB = B.Bounds.BoxExtent.SquaredLength();
@@ -46,14 +50,14 @@ namespace PCGSelfPruningAlgorithms
 		}
 		else
 		{
-			return RandomSort(A, B);
+			return RandomSort(PointData, A, B);
 		}
 	}
 
 	/**
 	* Keep Extents sort alive since it is a bit faster than the SortByAttribute.
 	*/
-	void SortExtents(TArray<FPCGPointRef>& SortedPoints, const FPCGSelfPruningParameters& Parameters, FVector::FReal SquaredRadiusEquality)
+	void SortExtents(const UPCGBasePointData* PointData, TArray<PCGPointOctree::FPointRef>& SortedPointRefs, const FPCGSelfPruningParameters& Parameters, FVector::FReal SquaredRadiusEquality)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FPCGSelfPruningElement::Execute::SortExtents);
 
@@ -61,22 +65,22 @@ namespace PCGSelfPruningAlgorithms
 		{
 			if (Parameters.bRandomizedPruning)
 			{
-				Algo::Sort(SortedPoints, [SquaredRadiusEquality](const FPCGPointRef& A, const FPCGPointRef& B) { return !PCGSelfPruningAlgorithms::SortSmallToLargeWithRandom(A, B, SquaredRadiusEquality); });
+				Algo::Sort(SortedPointRefs, [PointData, SquaredRadiusEquality](const PCGPointOctree::FPointRef& A, const PCGPointOctree::FPointRef& B) { return !PCGSelfPruningAlgorithms::SortSmallToLargeWithRandom(PointData, A, B, SquaredRadiusEquality); });
 			}
 			else
 			{
-				Algo::Sort(SortedPoints, [SquaredRadiusEquality](const FPCGPointRef& A, const FPCGPointRef& B) { return !PCGSelfPruningAlgorithms::SortSmallToLargeNoRandom(A, B, SquaredRadiusEquality); });
+				Algo::Sort(SortedPointRefs, [PointData, SquaredRadiusEquality](const PCGPointOctree::FPointRef& A, const PCGPointOctree::FPointRef& B) { return !PCGSelfPruningAlgorithms::SortSmallToLargeNoRandom(PointData, A, B, SquaredRadiusEquality); });
 			}
 		}
 		else //if (Parameters.PruningType == EPCGSelfPruningType::SmallToLarge)
 		{
 			if (Parameters.bRandomizedPruning)
 			{
-				Algo::Sort(SortedPoints, [SquaredRadiusEquality](const FPCGPointRef& A, const FPCGPointRef& B) { return PCGSelfPruningAlgorithms::SortSmallToLargeWithRandom(A, B, SquaredRadiusEquality); });
+				Algo::Sort(SortedPointRefs, [PointData, SquaredRadiusEquality](const PCGPointOctree::FPointRef& A, const PCGPointOctree::FPointRef& B) { return PCGSelfPruningAlgorithms::SortSmallToLargeWithRandom(PointData, A, B, SquaredRadiusEquality); });
 			}
 			else
 			{
-				Algo::Sort(SortedPoints, [SquaredRadiusEquality](const FPCGPointRef& A, const FPCGPointRef& B) { return PCGSelfPruningAlgorithms::SortSmallToLargeNoRandom(A, B, SquaredRadiusEquality); });
+				Algo::Sort(SortedPointRefs, [PointData, SquaredRadiusEquality](const PCGPointOctree::FPointRef& A, const PCGPointOctree::FPointRef& B) { return PCGSelfPruningAlgorithms::SortSmallToLargeNoRandom(PointData, A, B, SquaredRadiusEquality); });
 			}
 		}
 	}
@@ -84,24 +88,21 @@ namespace PCGSelfPruningAlgorithms
 
 namespace PCGSelfPruningElement
 {
-	void FPointBitSet::Initialize(const TArray<FPCGPoint>& Points)
+	void FPointBitSet::Initialize(int32 NumPoints)
 	{
-		Bits.SetNumZeroed(Points.Num() / 32 + 1);
-		FirstPoint = Points.Num() > 0 ? &Points[0] : nullptr;
+		Bits.SetNumZeroed(NumPoints / 32 + 1);
 	}
 
-	void FPointBitSet::Add(const FPCGPoint* Point)
+	void FPointBitSet::Add(int32 Index)
 	{
-		const uint32 Index = Point - FirstPoint;
 		const uint32 BitsIndex = Index / 32;
 		const uint32 Bit = Index % 32;
 
 		Bits[BitsIndex] |= (1 << Bit);
 	}
 
-	bool FPointBitSet::Contains(const FPCGPoint* Point)
+	bool FPointBitSet::Contains(int32 Index)
 	{
-		const uint32 Index = Point - FirstPoint;
 		const uint32 BitsIndex = Index / 32;
 		const uint32 Bit = Index % 32;
 
@@ -119,12 +120,12 @@ namespace PCGSelfPruningElement
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FPCGSelfPruningElement::Execute::DensityBoundsExclusion);
 
-		check(IterationState.InputPointData);
-		const UPCGPointData::PointOctree& Octree = IterationState.InputPointData->GetOctree();
+		check(IterationState.InputData);
+		const PCGPointOctree::FPointOctree& Octree = IterationState.InputData->GetPointOctree();
 
 		int32 CheckTimeSlicingCount = 0;
 
-		while (IterationState.CurrentPointIndex < IterationState.SortedPoints.Num())
+		while (IterationState.CurrentPointIndex < IterationState.SortedPointRefs.Num())
 		{
 			// Don't check too many times. Pre-increment will make sure we always at least process "TimeSliceFrequencyCheck" elements at each iteration.
 			if (++CheckTimeSlicingCount >= TimeSliceFrequencyCheck)
@@ -137,20 +138,20 @@ namespace PCGSelfPruningElement
 				CheckTimeSlicingCount = 0;
 			}
 
-			const FPCGPointRef& PointRef = IterationState.SortedPoints[IterationState.CurrentPointIndex++];
-			if (IterationState.ExcludedPoints.Contains(PointRef.Point))
+			const PCGPointOctree::FPointRef& PointRef = IterationState.SortedPointRefs[IterationState.CurrentPointIndex++];
+			if (IterationState.ExcludedPoints.Contains(PointRef.Index))
 			{
 				continue;
 			}
 
-			IterationState.ExclusionPoints.Add(PointRef.Point);
+			IterationState.ExclusionPoints.Add(PointRef.Index);
 
-			Octree.FindElementsWithBoundsTest(FBoxCenterAndExtent(PointRef.Bounds.Origin, PointRef.Bounds.BoxExtent), [&IterationState](const FPCGPointRef& InPointRef)
+			Octree.FindElementsWithBoundsTest(FBoxCenterAndExtent(PointRef.Bounds.Origin, PointRef.Bounds.BoxExtent), [&IterationState](const PCGPointOctree::FPointRef& InPointRef)
 			{
 				// TODO: check on an oriented-box basis?
-				if (!IterationState.ExclusionPoints.Contains(InPointRef.Point))
+				if (!IterationState.ExclusionPoints.Contains(InPointRef.Index))
 				{
-					IterationState.ExcludedPoints.Add(InPointRef.Point);
+					IterationState.ExcludedPoints.Add(InPointRef.Index);
 				}
 			});
 		}
@@ -163,16 +164,17 @@ namespace PCGSelfPruningElement
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FPCGSelfPruningElement::Execute::CollisionExclusion);
 
-		check(IterationState.InputPointData);
-		const UPCGPointData::PointOctree& Octree = IterationState.InputPointData->GetOctree();
+		check(IterationState.InputData);
+		const PCGPointOctree::FPointOctree& Octree = IterationState.InputData->GetPointOctree();
+		const TConstPCGValueRange<FTransform> TransformRange = IterationState.InputData->GetConstTransformValueRange();
 
 		int32 CheckTimeSlicingCount = 0;
 
-		TArray<const FPCGPointRef*, TInlineAllocator<256>> ElementsToTest;
+		TArray<const PCGPointOctree::FPointRef*, TInlineAllocator<256>> ElementsToTest;
 
-		auto SetupQueryInfo = [&IterationState](const FPCGPointRef& PointRef, FBodyInstance* OtherBodyInstance, EPCGCollisionQueryFlag CollisionQueryFlag, FBodyInstance*& OutInstance, PhysicsInterfaceTypes::FInlineShapeArray& OutShapes, FCollisionShape& OutSimpleShape)
+		auto SetupQueryInfo = [&IterationState, &TransformRange](const PCGPointOctree::FPointRef& PointRef, FBodyInstance* OtherBodyInstance, EPCGCollisionQueryFlag CollisionQueryFlag, FBodyInstance*& OutInstance, PhysicsInterfaceTypes::FInlineShapeArray& OutShapes, FCollisionShape& OutSimpleShape)
 		{
-			const int32 EntryIndex = PointRef.Point - IterationState.InputPointData->GetPoints().GetData();
+			const int32 EntryIndex = PointRef.Index;
 			OutInstance = IterationState.CollisionWrapper.GetBodyInstance(EntryIndex);
 			bool bHasComplexShapes = false;
 
@@ -196,7 +198,7 @@ namespace PCGSelfPruningElement
 					}
 				}
 
-				OutInstance->UpdateBodyScale(PointRef.Point->Transform.GetScale3D());
+				OutInstance->UpdateBodyScale(TransformRange[PointRef.Index].GetScale3D());
 				const bool bFirstChoice = FPCGCollisionWrapper::GetShapeArray(OutInstance, CollisionQueryFlag, OutShapes);
 
 				if (OutShapes.IsEmpty())
@@ -220,7 +222,7 @@ namespace PCGSelfPruningElement
 			return bHasComplexShapes;
 		};
 
-		while (IterationState.CurrentPointIndex < IterationState.SortedPoints.Num())
+		while (IterationState.CurrentPointIndex < IterationState.SortedPointRefs.Num())
 		{
 			// Don't check too many times. Pre-increment will make sure we always at least process "TimeSliceFrequencyCheck" elements at each iteration.
 			if (++CheckTimeSlicingCount >= TimeSliceFrequencyCheck)
@@ -233,20 +235,20 @@ namespace PCGSelfPruningElement
 				CheckTimeSlicingCount = 0;
 			}
 
-			const FPCGPointRef& PointRef = IterationState.SortedPoints[IterationState.CurrentPointIndex++];
-			if (IterationState.ExcludedPoints.Contains(PointRef.Point))
+			const PCGPointOctree::FPointRef& PointRef = IterationState.SortedPointRefs[IterationState.CurrentPointIndex++];
+			if (IterationState.ExcludedPoints.Contains(PointRef.Index))
 			{
 				continue; // Point discarded from previous iteration
 			}
 
 			// Select point
-			IterationState.ExclusionPoints.Add(PointRef.Point);
+			IterationState.ExclusionPoints.Add(PointRef.Index);
 
 			// 1. Gather point refs to test against - similar to the DensityBoundsExclusion, except we write to an array temporarily
 			ElementsToTest.Reset();
-			Octree.FindElementsWithBoundsTest(FBoxCenterAndExtent(PointRef.Bounds.Origin, PointRef.Bounds.BoxExtent), [&IterationState, &ElementsToTest](const FPCGPointRef& OtherPointRef)
+			Octree.FindElementsWithBoundsTest(FBoxCenterAndExtent(PointRef.Bounds.Origin, PointRef.Bounds.BoxExtent), [&IterationState, &ElementsToTest](const PCGPointOctree::FPointRef& OtherPointRef)
 			{
-				if (!IterationState.ExclusionPoints.Contains(OtherPointRef.Point) && !IterationState.ExcludedPoints.Contains(OtherPointRef.Point))
+				if (!IterationState.ExclusionPoints.Contains(OtherPointRef.Index) && !IterationState.ExcludedPoints.Contains(OtherPointRef.Index))
 				{
 					ElementsToTest.Add(&OtherPointRef);
 				}
@@ -267,19 +269,21 @@ namespace PCGSelfPruningElement
 			PhysicsInterfaceTypes::FInlineShapeArray OtherShapes;
 			FCollisionShape OtherSimpleShape;
 
+			const FTransform& PointTransform = TransformRange[PointRef.Index];
 			const bool bThisHasComplexShapes = SetupQueryInfo(PointRef, nullptr, InCollisionQueryFlag, ThisInstance, ThisShapes, ThisSimpleShape);
-			FTransform TransformNoScale = FTransform(PointRef.Point->Transform.GetRotation(), PointRef.Point->Transform.GetLocation());
+			FTransform TransformNoScale = FTransform(PointTransform.GetRotation(), PointTransform.GetLocation());
 
 			// We must force the other collision flag to simple if we have complex shapes in the leading shape here, because complex-complex overlaps aren't supported.
 			EPCGCollisionQueryFlag OtherCollisionQueryFlag = (bThisHasComplexShapes ? EPCGCollisionQueryFlag::Simple : InCollisionQueryFlag);
 
-			for (const FPCGPointRef* OtherPointRef : ElementsToTest)
+			for (const PCGPointOctree::FPointRef* OtherPointRef : ElementsToTest)
 			{
 				bool bOverlaps = false;
 
 				bool bOtherHasComplexShapes = SetupQueryInfo(*OtherPointRef, ThisInstance, OtherCollisionQueryFlag, OtherInstance, OtherShapes, OtherSimpleShape);
 
-				FTransform OtherTransformNoScale = FTransform(OtherPointRef->Point->Transform.GetRotation(), OtherPointRef->Point->Transform.GetLocation());
+				const FTransform& OtherPointTransform = TransformRange[OtherPointRef->Index];
+				FTransform OtherTransformNoScale = FTransform(OtherPointTransform.GetRotation(), OtherPointTransform.GetLocation());
 
 				// Four cases here:
 				// 1 - shapes vs shapes
@@ -359,13 +363,13 @@ namespace PCGSelfPruningElement
 
 				if (bOverlaps)
 				{
-					IterationState.ExcludedPoints.Add(OtherPointRef->Point);
+					IterationState.ExcludedPoints.Add(OtherPointRef->Index);
 				}
 			}
 		}
 
 		// Clean up temporary instances
-		if (IterationState.CurrentPointIndex == IterationState.SortedPoints.Num())
+		if (IterationState.CurrentPointIndex == IterationState.SortedPointRefs.Num())
 		{
 			for (TPair<FBodyInstance*, FBodyInstance*>& TemporaryInstance : IterationState.TemporaryBodyInstances)
 			{
@@ -381,12 +385,16 @@ namespace PCGSelfPruningElement
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FPCGSelfPruningElement::Execute::DuplicatePointsExclusion);
 
-		check(IterationState.InputPointData);
-		const UPCGPointData::PointOctree& Octree = IterationState.InputPointData->GetOctree();
+		check(IterationState.InputData);
+		const PCGPointOctree::FPointOctree& Octree = IterationState.InputData->GetPointOctree();
 
 		int32 CheckTimeSlicingCount = 0;
 
-		while (IterationState.CurrentPointIndex < IterationState.SortedPoints.Num())
+		const TConstPCGValueRange<FTransform> TransformRange = IterationState.InputData->GetConstTransformValueRange();
+		const TConstPCGValueRange<FVector> BoundsMinRange = IterationState.InputData->GetConstBoundsMinValueRange();
+		const TConstPCGValueRange<FVector> BoundsMaxRange = IterationState.InputData->GetConstBoundsMaxValueRange();
+
+		while (IterationState.CurrentPointIndex < IterationState.SortedPointRefs.Num())
 		{
 			// Don't check too many times. Pre-increment will make sure we always at least process "TimeSliceFrequencyCheck" elements at each iteration.
 			if (++CheckTimeSlicingCount >= TimeSliceFrequencyCheck)
@@ -399,20 +407,22 @@ namespace PCGSelfPruningElement
 				CheckTimeSlicingCount = 0;
 			}
 
-			const FPCGPointRef& PointRef = IterationState.SortedPoints[IterationState.CurrentPointIndex++];
-			if (IterationState.ExcludedPoints.Contains(PointRef.Point))
+			const PCGPointOctree::FPointRef& PointRef = IterationState.SortedPointRefs[IterationState.CurrentPointIndex++];
+			if (IterationState.ExcludedPoints.Contains(PointRef.Index))
 			{
 				continue;
 			}
 
-			IterationState.ExclusionPoints.Add(PointRef.Point);
+			IterationState.ExclusionPoints.Add(PointRef.Index);
+			const FTransform& PointTransform = TransformRange[PointRef.Index];
+			const FVector PointLocalCenter = PCGPointHelpers::GetLocalCenter(BoundsMinRange[PointRef.Index], BoundsMaxRange[PointRef.Index]);
 
-			Octree.FindElementsWithBoundsTest(FBoxCenterAndExtent(PointRef.Point->Transform.TransformPosition(PointRef.Point->GetLocalCenter()), FVector::Zero()), [&IterationState, PointRef](const FPCGPointRef& InPointRef)
+			Octree.FindElementsWithBoundsTest(FBoxCenterAndExtent(PointTransform.TransformPosition(PointLocalCenter), FVector::Zero()), [&IterationState, &PointTransform, &TransformRange](const PCGPointOctree::FPointRef InPointRef)
 			{
-				if ((PointRef.Point->Transform.GetLocation() - InPointRef.Point->Transform.GetLocation()).SquaredLength() <= SMALL_NUMBER &&
-				!IterationState.ExclusionPoints.Contains(InPointRef.Point))
+				const FTransform& OtherPointTransform = TransformRange[InPointRef.Index];
+				if ((PointTransform.GetLocation() - OtherPointTransform.GetLocation()).SquaredLength() <= SMALL_NUMBER && !IterationState.ExclusionPoints.Contains(InPointRef.Index))
 				{
-					IterationState.ExcludedPoints.Add(InPointRef.Point);
+					IterationState.ExcludedPoints.Add(InPointRef.Index);
 				}
 			});
 		}
@@ -442,7 +452,7 @@ namespace PCGSelfPruningElement
 			return;
 		}
 
-		TArray<FPCGTaggedData> Inputs = Context->InputData.GetInputs();
+		TArray<FPCGTaggedData> Inputs = Context->InputData.GetInputsByPin(PCGPinConstants::DefaultInputLabel);
 		for (const FPCGTaggedData& Input : Inputs)
 		{
 			const UPCGSpatialData* SpatialInput = Cast<UPCGSpatialData>(Input.Data);
@@ -453,16 +463,19 @@ namespace PCGSelfPruningElement
 				continue;
 			}
 
-			const UPCGPointData* InputPointData = SpatialInput->ToPointData(Context);
+			const UPCGBasePointData* InputData = SpatialInput->ToBasePointData(Context);
 			FIterationState IterationState;
-			IterationState.InputPointData = InputPointData;
+			IterationState.InputData = InputData;
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+			IterationState.InputPointData = Cast<UPCGPointData>(InputData);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 			while (!ExecuteSlice(IterationState, InParameters, Context)) {}
 
 			FPCGTaggedData& Output = Context->OutputData.TaggedData.Add_GetRef(Input);
-			if (IterationState.OutputPointData != nullptr)
+			if (IterationState.OutputData != nullptr)
 			{
-				Output.Data = IterationState.OutputPointData;
+				Output.Data = IterationState.OutputData;
 			}
 		}
 	}
@@ -481,11 +494,11 @@ namespace PCGSelfPruningElement
 
 		const FVector::FReal RadiusEquality = 1.0f + InParameters.RadiusSimilarityFactor;
 		const FVector::FReal SquaredRadiusEquality = FMath::Square(RadiusEquality);
-		const TArray<FPCGPoint>& Points = InState.InputPointData->GetPoints();
+		const int32 InputNumPoints = InState.InputData->GetNumPoints();
 
 		// Force octree computation, and check if we need to stop after that if it was dirty in the first place.
-		const bool bOctreeWasDirty = InState.InputPointData->IsOctreeDirty();
-		const UPCGPointData::PointOctree& Octree = InState.InputPointData->GetOctree();
+		const bool bOctreeWasDirty = InState.InputData->IsPointOctreeDirty();
+		const PCGPointOctree::FPointOctree& Octree = InState.InputData->GetPointOctree();
 		if (bOctreeWasDirty && ShouldStop(InOptionalContext))
 		{
 			return false;
@@ -499,14 +512,21 @@ namespace PCGSelfPruningElement
 		if (!InState.bSortDone)
 		{
 			// In the case of the collision-driven self-pruning, we have to populate the sorted points array earlier since we're playing with the bounds.
-			InState.SortedPoints.Empty();
-			InState.SortedPoints.Reserve(Points.Num());
-			for (const FPCGPoint& Point : Points)
+			InState.SortedPointRefs.Empty();
+			InState.SortedPointRefs.Reserve(InputNumPoints);
+
+			const TConstPCGValueRange<FTransform> TransformRange = InState.InputData->GetConstTransformValueRange();
+			const TConstPCGValueRange<FVector> BoundsMinRange = InState.InputData->GetConstBoundsMinValueRange();
+			const TConstPCGValueRange<FVector> BoundsMaxRange = InState.InputData->GetConstBoundsMaxValueRange();
+			const TConstPCGValueRange<float> SteepnessRange = InState.InputData->GetConstSteepnessValueRange();
+			const TConstPCGValueRange<int32> SeedRange = InState.InputData->GetConstSeedValueRange();
+
+			for (int32 PointIndex = 0; PointIndex < InputNumPoints; ++PointIndex)
 			{
-				InState.SortedPoints.Emplace(Point);
+				InState.SortedPointRefs.Emplace(PCGPointOctree::FPointRef(PointIndex, PCGPointHelpers::GetDensityBounds(TransformRange[PointIndex], SteepnessRange[PointIndex], BoundsMinRange[PointIndex], BoundsMaxRange[PointIndex])));
 			}
 
-			FPCGAttributePropertySelector ComparisonSource = InParameters.ComparisonSource.CopyAndFixLast(InState.InputPointData);
+			FPCGAttributePropertySelector ComparisonSource = InParameters.ComparisonSource.CopyAndFixLast(InState.InputData);
 
 			// First sort the points if we need sorting. 
 			// Randomize for other cases than LargeToSmall and SmallToLarge are just a seed sort, so special case for that.
@@ -518,12 +538,12 @@ namespace PCGSelfPruningElement
 			if (InParameters.bRandomizedPruning && !bSortAttribute)
 			{
 				TRACE_CPUPROFILER_EVENT_SCOPE(FPCGSelfPruningElement::Execute::SortingSeeds);
-				Algo::Sort(InState.SortedPoints, PCGSelfPruningAlgorithms::RandomSort);
+				Algo::Sort(InState.SortedPointRefs, [&InState](const PCGPointOctree::FPointRef& A, const PCGPointOctree::FPointRef& B) { return PCGSelfPruningAlgorithms::RandomSort(InState.InputData, A, B); });
 			}
-			else if (ComparisonSource.GetSelection() == EPCGAttributePropertySelection::PointProperty && ComparisonSource.GetPointProperty() == EPCGPointProperties::Extents && ComparisonSource.GetExtraNames().IsEmpty())
+			else if (ComparisonSource.GetSelection() == EPCGAttributePropertySelection::Property && ComparisonSource.GetPointProperty() == EPCGPointProperties::Extents && ComparisonSource.GetExtraNames().IsEmpty())
 			{
 				TRACE_CPUPROFILER_EVENT_SCOPE(FPCGSelfPruningElement::Execute::SortingExtents);
-				PCGSelfPruningAlgorithms::SortExtents(InState.SortedPoints, InParameters, SquaredRadiusEquality);
+				PCGSelfPruningAlgorithms::SortExtents(InState.InputData, InState.SortedPointRefs, InParameters, SquaredRadiusEquality);
 			}
 			else
 			{
@@ -531,7 +551,8 @@ namespace PCGSelfPruningElement
 
 				const bool bAscending = InParameters.PruningType != EPCGSelfPruningType::LargeToSmall;
 
-				TUniquePtr<const IPCGAttributeAccessor> InputAccessor = PCGAttributeAccessorHelpers::CreateConstAccessor(InState.InputPointData, ComparisonSource);
+				TUniquePtr<const IPCGAttributeAccessor> InputAccessor = PCGAttributeAccessorHelpers::CreateConstAccessor(InState.InputData, ComparisonSource);
+				TUniquePtr<const IPCGAttributeAccessorKeys> InputKeys = PCGAttributeAccessorHelpers::CreateConstKeys(InState.InputData, FPCGAttributePropertyInputSelector());
 
 				if (!InputAccessor.IsValid())
 				{
@@ -544,7 +565,7 @@ namespace PCGSelfPruningElement
 				{
 					// Force squared length extraction on vectors
 					ComparisonSource.GetExtraNamesMutable().Add(PCGAttributeExtractorConstants::VectorSquaredLength.ToString());
-					InputAccessor = PCGAttributeAccessorHelpers::CreateConstAccessor(InState.InputPointData, ComparisonSource);
+					InputAccessor = PCGAttributeAccessorHelpers::CreateConstAccessor(InState.InputData, ComparisonSource);
 				}
 
 				if (!PCG::Private::IsOfTypes<int32, int64, float, double, uint8>(InputAccessor->GetUnderlyingType()))
@@ -555,7 +576,7 @@ namespace PCGSelfPruningElement
 
 				if (InParameters.bRandomizedPruning)
 				{
-					auto CompareLessWithRandom = [SquaredRadiusEquality, &Points](const auto& A, const auto& B, int32 IndexA, int32 IndexB, bool)
+					auto CompareLessWithRandom = [SquaredRadiusEquality, SeedRange](const auto& A, const auto& B, int32 IndexA, int32 IndexB, bool)
 					{
 						static_assert(std::is_same_v<decltype(A), decltype(B)>);
 
@@ -587,10 +608,10 @@ namespace PCGSelfPruningElement
 							}
 						}
 
-						return Points[IndexA].Seed < Points[IndexB].Seed;
+						return SeedRange[IndexA] < SeedRange[IndexB];
 					};
 
-					PCGAttributeAccessorHelpers::SortByAttribute(*InputAccessor, FPCGAttributeAccessorKeysPoints(Points), InState.SortedPoints, bAscending, PCGAttributeAccessorHelpers::Private::DefaultIndexGetter, std::move(CompareLessWithRandom));
+					PCGAttributeAccessorHelpers::SortByAttribute(*InputAccessor, *InputKeys, InState.SortedPointRefs, bAscending, PCGAttributeAccessorHelpers::Private::DefaultIndexGetter, std::move(CompareLessWithRandom));
 				}
 				else
 				{
@@ -611,12 +632,12 @@ namespace PCGSelfPruningElement
 						return PCG::Private::MetadataTraits<ValueType>::Less(ACopy, B);
 					};
 
-					PCGAttributeAccessorHelpers::SortByAttribute(*InputAccessor, FPCGAttributeAccessorKeysPoints(Points), InState.SortedPoints, bAscending, PCGAttributeAccessorHelpers::Private::DefaultIndexGetter, std::move(CompareLess));
+					PCGAttributeAccessorHelpers::SortByAttribute(*InputAccessor, *InputKeys, InState.SortedPointRefs, bAscending, PCGAttributeAccessorHelpers::Private::DefaultIndexGetter, std::move(CompareLess));
 				}
 			}
 
-			InState.ExclusionPoints.Initialize(Points);
-			InState.ExcludedPoints.Initialize(Points);
+			InState.ExclusionPoints.Initialize(InputNumPoints);
+			InState.ExcludedPoints.Initialize(InputNumPoints);
 
 			InState.bSortDone = true;
 
@@ -646,29 +667,42 @@ namespace PCGSelfPruningElement
 		// Finally, output all points that are present in the ExclusionPoints. This part is not time sliced, should it be too?
 		if (bIsDone)
 		{
-			UPCGPointData* PrunedData = FPCGContext::NewObject_AnyThread<UPCGPointData>(InOptionalContext);
-			PrunedData->InitializeFromData(InState.InputPointData);
-			InState.OutputPointData = PrunedData;
+			UPCGBasePointData* PrunedData = FPCGContext::NewPointData_AnyThread(InOptionalContext);
 
-			TArray<FPCGPoint>& OutputPoints = PrunedData->GetMutablePoints();
+			FPCGInitializeFromDataParams InitializeFromDataParams(InState.InputData);
+			InitializeFromDataParams.bInheritSpatialData = false;
 
-			for (const FPCGPoint& Point : Points)
+			PrunedData->InitializeFromDataWithParams(InitializeFromDataParams);
+
+			InState.OutputData = PrunedData;
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+			InState.OutputPointData = Cast<UPCGPointData>(PrunedData);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+			
+			TArray<int32> Indices;
+			Indices.Reserve(InputNumPoints);
+			for (int32 PointIndex = 0; PointIndex < InputNumPoints; ++PointIndex)
 			{
-				if (InState.ExclusionPoints.Contains(&Point))
+				if (InState.ExclusionPoints.Contains(PointIndex))
 				{
-					OutputPoints.Add(Point);
+					Indices.Add(PointIndex);
 				}
+			}
+
+			if (Indices.Num() > 0)
+			{
+				UPCGBasePointData::SetPoints(InState.InputData, PrunedData, Indices, /*bCopyAll=*/false);
 			}
 
 			if (InOptionalContext)
 			{
 				if (bIsDuplicateTest)
 				{
-					PCGE_LOG_C(Verbose, LogOnly, InOptionalContext, FText::Format(LOCTEXT("GenerationInfoDuplicate", "Removed {0} duplicate points from {1} source points"), Points.Num() - OutputPoints.Num(), Points.Num()));
+					PCGE_LOG_C(Verbose, LogOnly, InOptionalContext, FText::Format(LOCTEXT("GenerationInfoDuplicate", "Removed {0} duplicate points from {1} source points"), InputNumPoints - PrunedData->GetNumPoints(), InputNumPoints));
 				}
 				else
 				{
-					PCGE_LOG_C(Verbose, LogOnly, InOptionalContext, FText::Format(LOCTEXT("GenerationInfo", "Generated {0} points from {1} source points"), OutputPoints.Num(), Points.Num()));
+					PCGE_LOG_C(Verbose, LogOnly, InOptionalContext, FText::Format(LOCTEXT("GenerationInfo", "Generated {0} points from {1} source points"), PrunedData->GetNumPoints(), InputNumPoints));
 				}
 			}
 		}
@@ -753,18 +787,22 @@ bool FPCGSelfPruningElement::PrepareDataInternal(FPCGContext* InContext) const
 		}
 
 		// Retro-compatibility
-		OutState.InputPointData = SpatialData->ToPointData();
-		if (!OutState.InputPointData)
+		OutState.InputData = SpatialData->ToBasePointData(InContext);
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		OutState.InputPointData = Cast<UPCGPointData>(OutState.InputData);
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+		if (!OutState.InputData)
 		{
 			return EPCGTimeSliceInitResult::NoOperation;
 		}
 
 		if (Settings->Parameters.PruningType != EPCGSelfPruningType::RemoveDuplicates && Settings->Parameters.bUseCollisionAttribute)
 		{
-			FPCGAttributePropertyInputSelector InputSelector = Settings->Parameters.CollisionAttribute.CopyAndFixLast(OutState.InputPointData);
+			FPCGAttributePropertyInputSelector InputSelector = Settings->Parameters.CollisionAttribute.CopyAndFixLast(OutState.InputData);
 
-			TUniquePtr<const IPCGAttributeAccessor> InputAccessor = PCGAttributeAccessorHelpers::CreateConstAccessor(OutState.InputPointData, InputSelector);
-			TUniquePtr<const IPCGAttributeAccessorKeys> InputKeys = PCGAttributeAccessorHelpers::CreateConstKeys(OutState.InputPointData, InputSelector);
+			TUniquePtr<const IPCGAttributeAccessor> InputAccessor = PCGAttributeAccessorHelpers::CreateConstAccessor(OutState.InputData, InputSelector);
+			TUniquePtr<const IPCGAttributeAccessorKeys> InputKeys = PCGAttributeAccessorHelpers::CreateConstKeys(OutState.InputData, InputSelector);
 
 			TArray<FSoftObjectPath> Meshes;
 			if (OutState.CollisionWrapper.Prepare(InputAccessor.Get(), InputKeys.Get(), Meshes))
@@ -805,16 +843,14 @@ bool FPCGSelfPruningElement::ExecuteInternal(FPCGContext* Context) const
 		if (bIsDone)
 		{
 			FPCGTaggedData& Output = Context->OutputData.TaggedData.Add_GetRef(Inputs[IterationIndex]);
-			if (IterState.OutputPointData != nullptr)
+			if (IterState.OutputData != nullptr)
 			{
-				Output.Data = IterState.OutputPointData;
+				Output.Data = IterState.OutputData;
 			}
 		}
 
 		return bIsDone;
 	});
-
-	return true;
 }
 
 bool FPCGSelfPruningElement::CanExecuteOnlyOnMainThread(FPCGContext* Context) const

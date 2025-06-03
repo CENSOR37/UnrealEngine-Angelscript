@@ -128,9 +128,7 @@ UPDATESESSIONS_TEST_CASE("If I call UpdateSessionSettings with an unregistered s
 
 UPDATESESSIONS_TEST_CASE("If I call UpdateSessionSettings with valid data, the operation completes successfully", SESSIONS_UPDATESESSIONSETTINGS_TAG)
 {
-	DestroyCurrentServiceModule();
-
-	int32 UserNumToLogin = 7;
+	int32 TestAccountIndex = 7;
 	FAccountId AccountId;
 
 	FCreateSession::Params OpCreateParams;
@@ -164,7 +162,7 @@ UPDATESESSIONS_TEST_CASE("If I call UpdateSessionSettings with valid data, the o
 	LeaveSessionHelperParams.OpParams->SessionName = TEXT("ValidUpdateSessionName");
 	LeaveSessionHelperParams.OpParams->bDestroySession = true;
 
-	FTestPipeline& LoginPipeline = GetLoginPipeline(UserNumToLogin, { AccountId });
+	FTestPipeline& LoginPipeline = GetLoginPipeline(TestAccountIndex, { AccountId });
 
 	CreateSessionHelperParams.OpParams->LocalAccountId = AccountId;
 	UpdateSessionSettingsHelperParams.OpParams->LocalAccountId = AccountId;
@@ -173,7 +171,7 @@ UPDATESESSIONS_TEST_CASE("If I call UpdateSessionSettings with valid data, the o
 	LoginPipeline
 		.EmplaceStep<FCreateSessionHelper>(MoveTemp(CreateSessionHelperParams))
 		.EmplaceStep<FUpdateSessionSettingsHelper>(MoveTemp(UpdateSessionSettingsHelperParams))
-		.EmplaceLambda([&OpGetByNameParams, &UpdateSessionSettingsHelperParams](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&OpGetByNameParams, &UpdateSessionSettingsHelperParams](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
 				TOnlineResult<FGetSessionByName> Result = SessionsInterface->GetSessionByName(MoveTemp(OpGetByNameParams));

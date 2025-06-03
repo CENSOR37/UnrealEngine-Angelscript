@@ -410,6 +410,51 @@ namespace EpicGames.UHT.Parsers
 			}
 		}
 
+		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.OptionalEqualsKeyValuePairList)]
+		private static void VerseSpecifier(UhtSpecifierContext specifierContext, List<KeyValuePair<StringView, StringView>> values)
+		{
+			UhtFunction functionObj = (UhtFunction)specifierContext.Type;
+
+			// Extract all the elements of the meta data
+			foreach (KeyValuePair<StringView, StringView> kvp in values)
+			{
+				ReadOnlySpan<char> key = kvp.Key.Span;
+				if (key.Equals("native_callable", StringComparison.OrdinalIgnoreCase))
+				{
+					functionObj.FunctionExportFlags |= UhtFunctionExportFlags.VerseNativeCallable;
+				}
+				else if (key.Equals("verse_callable", StringComparison.OrdinalIgnoreCase))
+				{
+					functionObj.FunctionExportFlags |= UhtFunctionExportFlags.VerseCallable;
+				}
+				else if (key.Equals("decides", StringComparison.OrdinalIgnoreCase))
+				{
+					functionObj.FunctionExportFlags |= UhtFunctionExportFlags.VerseDecides;
+				}
+				else if (key.Equals("no_rollback", StringComparison.OrdinalIgnoreCase))
+				{
+					functionObj.FunctionExportFlags |= UhtFunctionExportFlags.VerseNoRollback;
+				}
+				else if (key.Equals("rtfm_always_open", StringComparison.OrdinalIgnoreCase))
+				{
+					functionObj.FunctionExportFlags |= UhtFunctionExportFlags.VerseRTFMAlwaysOpen;
+				}
+				else if (key.Equals("name", StringComparison.OrdinalIgnoreCase))
+				{
+					functionObj.VerseName = kvp.Value.ToString();
+				}
+				else
+				{
+					functionObj.LogError($"Verse specifier option '{key}' is unknown");
+				}
+			}
+
+			if (String.IsNullOrEmpty(functionObj.VerseName))
+			{
+				functionObj.VerseName = functionObj.SourceName;
+			}
+		}
+
 		private static void ParseNetServiceIdentifiers(UhtSpecifierContext specifierContext, List<KeyValuePair<StringView, StringView>> identifiers)
 		{
 			IUhtTokenReader tokenReader = specifierContext.TokenReader;

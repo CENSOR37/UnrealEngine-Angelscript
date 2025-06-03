@@ -7,8 +7,14 @@
 #include "MassArchetypeTypes.h"
 #include "Containers/StaticArray.h"
 
+#define UE_API MASSENTITY_API
+
 
 class UMassProcessor;
+namespace UE::Mass
+{
+	struct FTypeManager;
+}
 
 namespace EMassAccessOperation
 {
@@ -58,13 +64,13 @@ struct TMassExecutionAccess<FMassConstSharedFragmentBitSet>
 	}
 };
 
-struct MASSENTITY_API FMassExecutionRequirements
+struct FMassExecutionRequirements
 {
-	void Append(const FMassExecutionRequirements& Other);
-	void CountResourcesUsed();
-	int32 GetTotalBitsUsedCount();
-	bool IsEmpty() const;
-	FMassArchetypeCompositionDescriptor AsCompositionDescriptor() const;
+	UE_API void Append(const FMassExecutionRequirements& Other);
+	UE_API void CountResourcesUsed();
+	UE_API int32 GetTotalBitsUsedCount();
+	UE_API bool IsEmpty() const;
+	UE_API FMassArchetypeCompositionDescriptor AsCompositionDescriptor() const;
 
 	TMassExecutionAccess<FMassFragmentBitSet> Fragments;
 	TMassExecutionAccess<FMassChunkFragmentBitSet> ChunkFragments;
@@ -79,7 +85,6 @@ struct MASSENTITY_API FMassExecutionRequirements
 
 struct FMassProcessorDependencySolver
 {
-private:
 	struct FNode
 	{
 		FNode(const FName InName, UMassProcessor* InProcessor, const int32 InNodeIndex = INDEX_NONE) 
@@ -87,7 +92,21 @@ private:
 		{}
 
 		bool IsGroup() const { return Processor == nullptr; }
-		void IncreaseWaitingNodesCount(TArrayView<FNode> InAllNodes);
+		/**
+		 * @return `true` when everything's fine, `false` when cycles have been encountered. If that
+		 *	happens `OutCycleIndices` gets filled with the relevant node indices.
+		 */
+		bool IncreaseWaitingNodesCount(TArrayView<FNode> InAllNodes, const int32 IterationsLimit, TArray<int32>& OutCycleIndices);
+		bool IncreaseWaitingNodesCountAndPriority(TArrayView<FNode> InAllNodes, const int32 IterationsLimit, TArray<int32>& OutCycleIndices
+			, const int32 InChildPriority = TNumericLimits<int32>::Min());
+		void UpdateExecutionPriority(const int32 ChildExecutionPriority)
+		{
+			// picking the max execution priority - note that we're increasing child
+			// priority to ensure dependencies  always have a higher stored priority
+			// than the nodes that depend on them
+			MaxExecutionPriority = FMath::Max(int32(ChildExecutionPriority) + 1, MaxExecutionPriority);
+		}
+
 
 		FName Name = TEXT("");
 		UMassProcessor* Processor = nullptr;
@@ -99,6 +118,14 @@ private:
 		int32 NodeIndex = INDEX_NONE;
 		/** indicates how often given node can be found in dependencies sequence for other nodes  */
 		int32 TotalWaitingNodes = 0;
+		/**
+		 * Indicates the maximum execution priority represented by this node or any od the nodes
+		 * that depend on it in a logical sense - i.e. it does not include the nodes that are dependencies just by blocing required resources
+		 * @todo reword this comment
+		 * Note that we're using a larger type than UMassProcessor.ExecutionPriority (int32 vs int16)
+		 * to not have to handle overflow in UpdateExecutionPriority
+		 */
+		int32 MaxExecutionPriority = 0;
 		/** 
 		 * indicates how deep within dependencies graph this give node is, or in other words, what's the longest sequence 
 		 * from this node to a dependency-less "parent" node 
@@ -108,6 +135,7 @@ private:
 		TArray<FMassArchetypeHandle> ValidArchetypes;
 	};
 
+private:
 	struct FResourceUsage
 	{
 		FResourceUsage(const TArray<FNode>& InAllNodes);
@@ -150,13 +178,15 @@ public:
 	struct FResult
 	{
 		FString DependencyGraphFileName;
-		TArray<TSubclassOf<UMassProcessor>> PrunedProcessorClasses;
+		TArray<TObjectPtr<UMassProcessor>> PrunedProcessors;
 		int32 MaxSequenceLength = 0;
 		uint32 ArchetypeDataVersion = 0;
+		UE_DEPRECATED(5.6, "This property is deprecated, replaced by PrunedProcessors")
+		TArray<TSubclassOf<UMassProcessor>> PrunedProcessorClasses;
 
 		void Reset()
 		{
-			PrunedProcessorClasses.Reset();
+			PrunedProcessors.Reset();
 			MaxSequenceLength = 0;
 			ArchetypeDataVersion = 0;
 		}
@@ -187,18 +217,17 @@ protected:
 	void BuildDependencies();
 	void Solve(TArray<FMassProcessorOrderInfo>& OutResult);
 	void LogNode(const FNode& Node, int Indent = 0);
-	
-	// @todo due to fundamental change to how nodes are organized the graph generation needs reimplementation
-	// friend struct FDumpGraphDependencyUtils;
-	// void DumpGraph(FArchive& LogFile) const;
 
+	/** Finds out which subsystems handle multithreaded RW operations, and caches the result in MultiThreadedSystemsBitSet */
+	void GatherSubsystemInformation(const UE::Mass::FTypeManager& TypeManager);
+	
 	TArrayView<UMassProcessor* const> Processors;
-	bool bAnyCyclesDetected = false;
+
 	/**
-	 * indicates whether we're generating processor order to be run in single- or multi-threaded environment (usually
-	 * this meas Dedicated Server vs Any other configuration). In Single-Threaded mode we can skip a bunch of expensive, 
-	 * fine tunning tests.
-	 * @Note: currently the value depends on MASS_DO_PARALLEL and there's no way to configure it otherwise, but there's 
+	 * indicates whether we're generating processor order to be run in single-threaded or multithreaded environment (usually
+	 * this means Dedicated Server vs Any other configuration). In Single-Threaded mode we can skip a bunch of expensive,
+	 * fine-tuning tests.
+	 * @Note currently the value depends on MASS_DO_PARALLEL and there's no way to configure it otherwise, but there's 
 	 * nothing inherently stopping us from letting users configure it.
 	 */
 	const bool bSingleThreadTarget = bool(!MASS_DO_PARALLEL);
@@ -206,4 +235,9 @@ protected:
 	FString DependencyGraphFileName;
 	TArray<FNode> AllNodes;
 	TMap<FName, int32> NodeIndexMap;
+
+	/** Stores the subsystems we know of that handle multithreaded access well - we filter those out, we don't need to consider them. */
+	FMassExternalSubsystemBitSet MultiThreadedSystemsBitSet;
 };
+
+#undef UE_API

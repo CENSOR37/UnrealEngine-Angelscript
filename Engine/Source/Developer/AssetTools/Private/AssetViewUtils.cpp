@@ -192,27 +192,24 @@ AssetViewUtils::ELoadAssetsResult AssetViewUtils::LoadAssetsIfNeeded(TConstArray
 	bool bAnySucceeded = false;
 
 	// Build a list of unloaded assets
-	TArray<FSoftObjectPath> UnloadedObjectPaths;
-	bool bAtLeastOneUnloadedMap = false;
+	TSet<FName> UnloadedObjectPaths;
 	for (const FAssetData& Asset : Assets)
 	{
-		UObject* FoundObject = Asset.FastGetAsset(false);
-		if (FoundObject)
+		if (UObject* FoundObject = Asset.FastGetAsset(false))
 		{
 			OutLoadedObjects.Add(FoundObject);
 			bAnySucceeded = true;
 			continue;
 		}
-		else if (!Settings.bLoadWorldPartitionMaps && ULevel::GetIsLevelPartitionedFromAsset(Asset))
+
+		if (Settings.bLoadWorldPartitionMaps || !ULevel::GetIsLevelPartitionedFromAsset(Asset))
 		{
-			// Skip
-			bAtLeastOneUnloadedMap = true;
-		}
-		else
-		{
-			UnloadedObjectPaths.Add(Asset.GetSoftObjectPath());
+			UnloadedObjectPaths.Add(Asset.GetOptionalOuterPathName());
+			UnloadedObjectPaths.Add(Asset.PackageName);
 		}
 	}
+
+	UnloadedObjectPaths.Remove(NAME_None);
 
 	if (UnloadedObjectPaths.Num() == 0)
 	{
@@ -250,9 +247,9 @@ AssetViewUtils::ELoadAssetsResult AssetViewUtils::LoadAssetsIfNeeded(TConstArray
 		TGuardValueAccessors<bool> IsEditorLoadingPackageGuard(UE::GetIsEditorLoadingPackage, UE::SetIsEditorLoadingPackage, true);
 		const ELoadFlags LoadFlags = Settings.bFollowRedirectors ? LOAD_None : LOAD_NoRedirects;
 
-		for (const FSoftObjectPath& ObjectPath : UnloadedObjectPaths)
+		for (const FName& ObjectPath : UnloadedObjectPaths)
 		{
-			SlowTask.EnterProgressFrame(1, FText::Format(LOCTEXT("LoadingAsset", "Loading {0}..."), FText::FromName(ObjectPath.GetLongPackageFName())));
+			SlowTask.EnterProgressFrame(1, FText::Format(LOCTEXT("LoadingAsset", "Loading {0}..."), FText::FromName(ObjectPath)));
 
 			// Load up the object
 			FLinkerInstancingContext InstancingContext(Settings.bLoadAllExternalObjects ? TSet<FName>{ ULevel::LoadAllExternalObjectsTag } : TSet<FName>());
@@ -434,6 +431,13 @@ bool AssetViewUtils::DeleteFolders(const TArray<FString>& PathsToDelete)
 	// Get a list of assets in the paths to delete
 	TArray<FAssetData> AssetDataList;
 	GetAssetsInPaths(PathsToDelete, AssetDataList);
+
+	// Add localized variants associated with the current assets to delete if the user wants to include them
+	if (!ObjectTools::AddExtraLocalizedVariantsToDelete(AssetDataList, AssetDataList))
+	{
+		// Either the user requested to cancel the current operation or an error occurred that requires interrupting the current operation...
+		return false;
+	}
 
 	const int32 NumAssetsInPaths = AssetDataList.Num();
 	bool bAllowFolderDelete = false;
@@ -961,7 +965,7 @@ void AssetViewUtils::CaptureThumbnailFromViewport(FViewport* InViewport, const T
 			const FString ObjectFullName = CurrentAsset.GetFullName();
 			const FString PackageName    = CurrentAsset.PackageName.ToString();
 
-			UPackage* AssetPackage = FindObject<UPackage>( NULL, *PackageName );
+			UPackage* AssetPackage = CurrentAsset.GetPackage();
 			if ( ensure(AssetPackage) )
 			{
 				FObjectThumbnail* NewThumbnail = ThumbnailTools::CacheThumbnail(ObjectFullName, &TempThumbnail, AssetPackage);
@@ -1150,10 +1154,10 @@ bool AssetViewUtils::IsValidFolderName(const FString& FolderName, FText& Reason)
 		return false;
 	}
 
-	if ( FolderName.Len() > FPlatformMisc::GetMaxPathLength() )
+	if ( FolderName.Len() > GetMaxCookPathLen())
 	{
 		Reason = FText::Format( LOCTEXT("InvalidFolderName_TooLongForCooking", "Filename '{0}' is too long; this may interfere with cooking for consoles. Unreal filenames should be no longer than {1} characters." ),
-			FText::FromString(FolderName), FText::AsNumber(FPlatformMisc::GetMaxPathLength()) );
+			FText::FromString(FolderName), FText::AsNumber(GetMaxCookPathLen()) );
 		return false;
 	}
 
@@ -1393,8 +1397,19 @@ FLinearColor AssetViewUtils::GetDefaultColor()
 
 namespace AssetViewUtils
 {
-static const TConsoleVariableData<int32>* CVarMaxFullPathLength = IConsoleManager::Get().RegisterConsoleVariable(TEXT("MaxAssetFullPath"), FPlatformMisc::GetMaxPathLength(), TEXT("Maximum full path name of an asset."))->AsVariableInt();
+static const TConsoleVariableData<int32>* CVarMaxFullPathLength = IConsoleManager::Get().RegisterConsoleVariable(TEXT("MaxAssetFullPath"), 0, TEXT("Maximum full path name of an asset, or <=0 to use GetMaxCookPathLen()."))->AsVariableInt();
 static const TConsoleVariableData<FString>* CVarExternalPluginCookedRootPath = IConsoleManager::Get().RegisterConsoleVariable(TEXT("ExternalPluginCookedAssetRootPath"), TEXT(""), TEXT("Root path to use when estimating the cooked path external plugin assets, or empty to use the standard engine/project root."))->AsVariableString();
+
+int32 GetMaxFullPathLength()
+{
+	int32 MaxFullPathLength = CVarMaxFullPathLength->GetValueOnGameThread();
+	if (MaxFullPathLength <= 0)
+	{
+		MaxFullPathLength = GetMaxCookPathLen();
+	}
+	return MaxFullPathLength;
+}
+
 }
 
 bool AssetViewUtils::IsValidObjectPathForCreate(const FString& ObjectPath, FText& OutErrorMessage, bool bAllowExistingAsset)
@@ -1437,11 +1452,12 @@ bool AssetViewUtils::IsValidObjectPathForCreate(const FString& ObjectPath, const
 	}
 
 	const FString FullPath = FPaths::ConvertRelativePathToFull(RelativePathFilename);	// path to file on disk
-	if (FullPath.Len() > CVarMaxFullPathLength->GetValueOnGameThread() )
+	if (int32 MaxFullPathLength = GetMaxFullPathLength();
+		FullPath.Len() > MaxFullPathLength)
 	{
 		// The full path for the asset is too long
 		OutErrorMessage = FText::Format(LOCTEXT("AssetPathTooLong", "The absolute file path for the asset is too long, the maximum is '{0}'. \nPlease choose a shorter name for the asset or create it in a shallower folder structure."),
-			FText::AsNumber(CVarMaxFullPathLength->GetValueOnGameThread()));
+			FText::AsNumber(MaxFullPathLength));
 		// Return false to indicate that the user should enter a new name
 		return false;
 	}
@@ -1492,7 +1508,7 @@ bool AssetViewUtils::IsValidObjectPathForCreate(const FString& ObjectPath, const
 	return true;
 }
 
-bool AssetViewUtils::IsValidFolderPathForCreate(const FString& InFolderPath, const FString& NewFolderName, FText& OutErrorMessage)
+bool AssetViewUtils::IsValidFolderPathForCreate(const FString& InFolderPath, const FString& NewFolderName, FText& OutErrorMessage, bool bAllowExistingFolder)
 {
 	if (!IsValidFolderName(NewFolderName, OutErrorMessage))
 	{
@@ -1501,18 +1517,18 @@ bool AssetViewUtils::IsValidFolderPathForCreate(const FString& InFolderPath, con
 
 	const FString NewFolderPath = InFolderPath / NewFolderName;
 
-	if (DoesFolderExist(NewFolderPath))
+	if (!bAllowExistingFolder && DoesFolderExist(NewFolderPath))
 	{
 		OutErrorMessage = LOCTEXT("RenameFolderAlreadyExists", "A folder already exists at this location with this name.");
 		return false;
 	}
 
 	// Make sure we are not creating a folder path that is too long
-	if (NewFolderPath.Len() > FPlatformMisc::GetMaxPathLength() - MAX_CLASS_NAME_LENGTH)
+	if (NewFolderPath.Len() > GetMaxCookPathLen() - MAX_CLASS_NAME_LENGTH)
 	{
 		// The full path for the folder is too long
 		OutErrorMessage = FText::Format(LOCTEXT("RenameFolderPathTooLong", "The full path for the folder is too deep, the maximum is '{0}'. Please choose a shorter name for the folder or create it in a shallower folder structure."),
-			FText::AsNumber(FPlatformMisc::GetMaxPathLength()));
+			FText::AsNumber(GetMaxCookPathLen()));
 		// Return false to indicate that the user should enter a new name for the folder
 		return false;
 	}
@@ -1544,7 +1560,7 @@ FString AssetViewUtils::GetPackagePathWithinRoot(const FString& PackageName)
 	return RelativePathToAsset;
 }
 
-int32 AssetViewUtils::GetPackageLengthForCooking(const FString& PackageName, bool bIsInternalBuild)
+int32 AssetViewUtils::GetPackageLengthForCooking(const FString& PackageName, bool bIsInternalBuild, FString CookSubPath)
 {
 	FString RelativePathToAsset;
 	if (!FPackageName::TryConvertLongPackageNameToFilename(PackageName, RelativePathToAsset, FPackageName::GetAssetPackageExtension()))
@@ -1557,9 +1573,17 @@ int32 AssetViewUtils::GetPackageLengthForCooking(const FString& PackageName, boo
 	const TSharedPtr<IPlugin> PluginContainingAsset = GetPluginForFolder(PackageName);
 	const bool bIsEngineAsset = IsEngineFolder(PackageName) || (PluginContainingAsset && PluginContainingAsset->GetLoadedFrom() == EPluginLoadedFrom::Engine);
 	const bool bIsProjectAsset = !bIsEngineAsset;
+	
+	// If the user didn't supply a custom cook sub path, we use "Android_ASTCClient" below as it's probably the longest platform name, so will also prove that any shorter platform names will validate correctly
+	if (CookSubPath.IsEmpty())
+	{
+		CookSubPath = FPaths::Combine(TEXT("Saved"), TEXT("Cooked"), TEXT("Android_ASTCClient"), bIsEngineAsset ? TEXT("Engine") : GameName, TEXT("")); // Trailing empty entry ensures a trailing slash
+	}	
+	else
+	{
+		CookSubPath = FPaths::Combine(CookSubPath, bIsEngineAsset ? TEXT("Engine") : GameName, TEXT("")); // Trailing empty entry ensures a trailing slash
+	}
 
-	// We use "LinuxArm64Server" below as it's probably the longest platform name, so will also prove that any shorter platform names will validate correctly
-	const FString CookSubPath = FPaths::Combine(TEXT("Saved"), TEXT("Cooked"), TEXT("LinuxArm64Server"), bIsEngineAsset ? TEXT("Engine") : GameName, TEXT("")); // Trailing empty entry ensures a trailing slash
 	const FString AbsolutePathToAsset = FPaths::ConvertRelativePathToFull(RelativePathToAsset);
 
 	FString AbsoluteTargetPath = FPaths::ConvertRelativePathToFull(bIsEngineAsset ? FPaths::EngineDir() : FPaths::ProjectDir());
@@ -1813,6 +1837,34 @@ void AssetViewUtils::SyncPackagesFromSourceControl(const TArray<FString>& Packag
 	}
 }
 
+static void FullyLoadAndResetLoaderForPackages(TArray<FString>& InPackageNamesToLoad, TArray<UPackage*>& OutLoadedPackages)
+{
+	TArray<UObject*, TInlineAllocator<32>> LoadedObjects;
+	TArray<int32, TInlineAllocator<32>> PendingPackageRequestIds;
+
+	LoadedObjects.Reserve(InPackageNamesToLoad.Num());
+	OutLoadedPackages.Reserve(InPackageNamesToLoad.Num());
+	PendingPackageRequestIds.Reserve(InPackageNamesToLoad.Num());
+	for (const FString& PackageName : InPackageNamesToLoad)
+	{
+		UPackage* Package = FindPackage(nullptr, *PackageName);
+		if (Package)
+		{
+			LoadedObjects.Emplace(Package);
+			OutLoadedPackages.Emplace(Package);
+
+			if (!Package->IsFullyLoaded())
+			{
+				PendingPackageRequestIds.Emplace(LoadPackageAsync(PackageName));
+			}
+		}
+	}
+
+	// Detach the linkers of any loaded packages so that SCC can overwrite the files...
+	FlushAsyncLoading(PendingPackageRequestIds);
+	ResetLoaders(LoadedObjects);
+}
+
 bool AssetViewUtils::SyncPackagesFromSourceControl(const TArray<FString>& PackageNames)
 {
 	if (PackageNames.Num() > 0)
@@ -1835,41 +1887,8 @@ bool AssetViewUtils::SyncPackagesFromSourceControl(const TArray<FString>& Packag
 		const TArray<FString> PackageFilenames = SourceControlHelpers::PackageFilenames(PackageNamesToSync);
 
 		// Form a list of loaded packages to reload...
-		TArray<UObject*> LoadedObjects;
 		TArray<UPackage*> LoadedPackages;
-		TArray<UPackage*> PendingPackages;
-		LoadedObjects.Reserve(PackageNamesToSync.Num());
-		LoadedPackages.Reserve(PackageNamesToSync.Num());
-		PendingPackages.Reserve(PackageNamesToSync.Num());
-		for (const FString& PackageName : PackageNamesToSync)
-		{
-			UPackage* Package = FindPackage(nullptr, *PackageName);
-			if (Package)
-			{
-				LoadedObjects.Emplace(Package);
-				LoadedPackages.Emplace(Package);
-
-				if (!Package->IsFullyLoaded())
-				{
-					PendingPackages.Emplace(Package);
-				}
-			}
-		}
-
-		// Detach the linkers of any loaded packages so that SCC can overwrite the files...
-		if (PendingPackages.Num() > 0)
-		{
-			FlushAsyncLoading();
-
-			for (UPackage* Package : PendingPackages)
-			{
-				Package->FullyLoad();
-			}
-		}
-		if (LoadedObjects.Num() > 0)
-		{
-			ResetLoaders(LoadedObjects);
-		}
+		FullyLoadAndResetLoaderForPackages(PackageNamesToSync, LoadedPackages);
 
 		// Sync everything...
 		TSharedRef<FSync> Operation = ISourceControlOperation::Create<FSync>();
@@ -2023,41 +2042,8 @@ static bool SyncPathsFromSourceControl(const FString& Revision, const TArray<FSt
 		}
 
 		// Form a list of loaded packages to reload...
-		TArray<UObject*> LoadedObjects;
 		TArray<UPackage*> LoadedPackages;
-		TArray<UPackage*> PendingPackages;
-		LoadedObjects.Reserve(PackageNamesToSync.Num());
-		LoadedPackages.Reserve(PackageNamesToSync.Num());
-		PendingPackages.Reserve(PackageNamesToSync.Num());
-		for (const FString& PackageName : PackageNamesToSync)
-		{
-			UPackage* Package = FindPackage(nullptr, *PackageName);
-			if (Package)
-			{
-				LoadedObjects.Emplace(Package);
-				LoadedPackages.Emplace(Package);
-
-				if (!Package->IsFullyLoaded())
-				{
-					PendingPackages.Emplace(Package);
-				}
-			}
-		}
-
-		// Detach the linkers of any loaded packages so that SCC can overwrite the files...
-		if (PendingPackages.Num() > 0)
-		{
-			FlushAsyncLoading();
-
-			for (UPackage* Package : PendingPackages)
-			{
-				Package->FullyLoad();
-			}
-		}
-		if (LoadedObjects.Num() > 0)
-		{
-			ResetLoaders(LoadedObjects);
-		}
+		FullyLoadAndResetLoaderForPackages(PackageNamesToSync, LoadedPackages);
 
 		// Group everything...
 		TArray<FString> PathsToSync;

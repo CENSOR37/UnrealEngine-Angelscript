@@ -120,12 +120,16 @@ FReply FPCGOverrideInstancedPropertyBagDataDetails::OnResetToDefaultValue(TShare
 	{
 		return FReply::Handled();
 	}
-
-	FScopedTransaction Transaction(FText::Format(LOCTEXT("OnResetToDefaultValue", "Reset Override for {0}"), FText::FromName(InPropertyHandle->GetProperty()->GetFName())));
-
+	
 	if (Owner.IsValid())
 	{
-		Owner->ResetPropertyToDefault(InPropertyHandle->GetProperty());
+		bool bHasChanged = false;
+		FString DefaultValue = Owner->GetDefaultPropertyValueForEditor(InPropertyHandle->GetProperty(), bHasChanged);
+		if (bHasChanged)
+		{
+			FScopedTransaction Transaction(FText::Format(LOCTEXT("OnResetToDefaultValue", "Reset Override for {0}"), FText::FromName(InPropertyHandle->GetProperty()->GetFName())));
+			InPropertyHandle->SetPerObjectValues({std::move(DefaultValue)});
+		}
 	}
 
 	return FReply::Handled();
@@ -213,15 +217,17 @@ void FPCGOverrideInstancedPropertyBagDataDetails::OnChildRowAdded(IDetailPropert
 	TAttribute<bool> EditConditionValue = TAttribute<bool>::CreateLambda([this, ChildPropertyHandle]() -> bool { return Owner.IsValid() && Owner->IsPropertyOverridden(ChildPropertyHandle->GetProperty()) && !IsPropertyOverriddenByPin(ChildPropertyHandle); });
 	FOnBooleanValueChanged OnEditConditionChanged = FOnBooleanValueChanged::CreateLambda([this, ChildPropertyHandle](bool bNewValue)
 	{
-		PropertiesIDsOverriddenHandle->NotifyPreChange();
-
-		FScopedTransaction Transaction(FText::Format(LOCTEXT("OnCheckStateChanged", "Change Override for {0}"), FText::FromName(ChildPropertyHandle->GetProperty()->GetFName())));
+		//We have to go through ImportText for the whole propagation to happen
 		if (Owner.IsValid())
 		{
-			Owner->UpdatePropertyOverride(ChildPropertyHandle->GetProperty(), bNewValue);
+			bool bHasChanged = false;
+			FString NewValue = Owner->ExportOverriddenPropertyIdsChangeForEditor(ChildPropertyHandle->GetProperty(), bNewValue, bHasChanged);
+			if (bHasChanged)
+			{
+				FScopedTransaction Transaction(FText::Format(LOCTEXT("OnCheckStateChanged", "Change Override for {0}"), FText::FromName(ChildPropertyHandle->GetProperty()->GetFName())));
+				PropertiesIDsOverriddenHandle->SetPerObjectValues({std::move(NewValue)});
+			}
 		}
-
-		PropertiesIDsOverriddenHandle->NotifyPostChange(EPropertyChangeType::ValueSet);
 	});
 
 	ChildRow.EditCondition(std::move(EditConditionValue), std::move(OnEditConditionChanged));

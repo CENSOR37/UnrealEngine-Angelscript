@@ -7,6 +7,9 @@ public class TedsAssetData : ModuleRules
 {
 	public TedsAssetData(ReadOnlyTargetRules Target) : base(Target)
 	{
+		// Enable truncation warnings in this module
+		CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Warning;
+
 		ShortName = "TEDSAssetD";
 
 		PCHUsage = ModuleRules.PCHUsageMode.UseExplicitOrSharedPCHs;
@@ -19,6 +22,7 @@ public class TedsAssetData : ModuleRules
 			PrivateDependencyModuleNames.AddRange(
 				new string[]
 				{
+					"AssetTools",
 					"AssetDefinition",
 					"AssetRegistry",
 					"ContentBrowserData",
@@ -27,17 +31,19 @@ public class TedsAssetData : ModuleRules
 					"Engine",
 					"Slate",
 					"SlateCore",
+					"TedsAlerts",
+					"ToolWidgets",
 					"TypedElementFramework",
 					"UnrealEd",
 					"UnrealEd",
 					"AssetDefinition",
-					"ContentBrowser"
 				});
 
 			PublicDependencyModuleNames.AddRange(
 				new string[]
 				{
 					"Projects",
+					"ContentBrowser"
 				});
 
 		}

@@ -52,7 +52,7 @@ struct FVertexFactoryInput
 	float4	Position	: ATTRIBUTE0;
 
 #if !MANUAL_VERTEX_FETCH
-	#if METAL_PROFILE
+	#if METAL_ES3_1_PROFILE
 		float3	TangentX	: ATTRIBUTE1;
 		// TangentZ.w contains sign of tangent basis determinant
 		float4	TangentZ	: ATTRIBUTE2;
@@ -109,10 +109,13 @@ struct FVertexFactoryInput
 #endif //USE_INSTANCING
 
 #if USE_INSTANCING
+	#undef GetInstanceIdFromVF
+	#define GetInstanceIdFromVF(VFInput)				(VFInput.InstanceId)
 	uint InstanceId	: SV_InstanceID;
 #else
 	VF_INSTANCED_STEREO_DECLARE_INPUT_BLOCK()
 #endif
+	VF_MOBILE_MULTI_VIEW_DECLARE_INPUT_BLOCK()
 
 #if SUPPORT_GPUSKIN_PASSTHROUGH && !MANUAL_VERTEX_FETCH
 	float4	PreSkinPosition	: ATTRIBUTE14;
@@ -157,7 +160,7 @@ FVertexFactoryInput LoadVertexFactoryInputForHGS(uint TriangleIndex, int VertexI
 	Input.Position = float4(Tri.LocalPositions[VertexIndex], 1.0f);
 #if VF_USE_PRIMITIVE_SCENE_DATA
 	const uint GPUSceneInstanceId = GetInstanceUserData();
-	const FInstanceSceneData InstanceSceneData = GetInstanceSceneData(GPUSceneInstanceId, Scene.GPUScene.InstanceDataSOAStride);
+	const FInstanceSceneData InstanceSceneData = GetInstanceSceneData(GPUSceneInstanceId);
 	VF_GPUSCENE_SET_INPUT_FOR_RT(Input, GPUSceneInstanceId, InstanceSceneData.RelativeId);
 
 #if USE_INSTANCING
@@ -186,9 +189,9 @@ FVertexFactoryInput LoadVertexFactoryInputForDynamicUpdate(uint TriangleIndex, i
 		// For the compute shader case we store the PositionBuffer SRV in the loose uniform buffer.
 		Input.VertexId = TriangleIndex * 3 + VertexIndex;
 		uint VertexOffset = LocalVF.VertexFetch_Parameters[VF_VertexOffset] + Input.VertexId;
-		Input.Position.x = LocalVFLooseParameters.GPUSkinPassThroughPositionBuffer[VertexOffset * 3 + 0];
-		Input.Position.y = LocalVFLooseParameters.GPUSkinPassThroughPositionBuffer[VertexOffset * 3 + 1];
-		Input.Position.z = LocalVFLooseParameters.GPUSkinPassThroughPositionBuffer[VertexOffset * 3 + 2];
+		Input.Position.x = GPUSkinPassThroughVFLooseParameters.PositionBuffer[VertexOffset * 3 + 0];
+		Input.Position.y = GPUSkinPassThroughVFLooseParameters.PositionBuffer[VertexOffset * 3 + 1];
+		Input.Position.z = GPUSkinPassThroughVFLooseParameters.PositionBuffer[VertexOffset * 3 + 2];
 	}
 	else
 	{
@@ -229,10 +232,13 @@ struct FPositionOnlyVertexFactoryInput
 #endif	// USE_INSTANCING
 
 #if USE_INSTANCING
+	#undef GetInstanceIdFromVF
+	#define GetInstanceIdFromVF(VFInput)				(VFInput.InstanceId)
 	uint InstanceId : SV_InstanceID;
 #else
 	VF_INSTANCED_STEREO_DECLARE_INPUT_BLOCK()
 #endif
+	VF_MOBILE_MULTI_VIEW_DECLARE_INPUT_BLOCK() 
 
 #if MANUAL_VERTEX_FETCH
 	uint VertexId : SV_VertexID;
@@ -258,10 +264,13 @@ struct FPositionAndNormalOnlyVertexFactoryInput
 #endif	// USE_INSTANCING
 
 #if USE_INSTANCING
+	#undef GetInstanceIdFromVF
+	#define GetInstanceIdFromVF(VFInput)				(VFInput.InstanceId)
 	uint InstanceId : SV_InstanceID;
 #else
 	VF_INSTANCED_STEREO_DECLARE_INPUT_BLOCK()
 #endif
+	VF_MOBILE_MULTI_VIEW_DECLARE_INPUT_BLOCK() 
 
 #if MANUAL_VERTEX_FETCH
 	uint VertexId : SV_VertexID;
@@ -402,7 +411,7 @@ FVertexFactoryInstanceInput ManualFetchInstanceInput(uint InstanceId)
 	return Result;
 }
 
-#define LOCALVF_GET_INSTANCE_INPUT(VFInput) ManualFetchInstanceInput(GetInstanceId(VFInput.InstanceId))
+#define LOCALVF_GET_INSTANCE_INPUT(VFInput) ManualFetchInstanceInput(GetInstanceId(GetInstanceIdFromVF(VFInput)))
 
 #else
 
@@ -646,7 +655,7 @@ FMaterialVertexParameters GetMaterialVertexParameters(
 	#if	NEEDS_PER_INSTANCE_PARAMS
 	Result.PerInstanceParams = Intermediates.PerInstanceParams;
 	#endif
-	Result.InstanceId = GetInstanceId(Input.InstanceId); 
+	Result.InstanceId = GetInstanceId(GetInstanceIdFromVF(Input));
 	Result.InstanceOffset = InstanceOffset;
 	Result.PrevFrameLocalToWorld = DFMultiply(GetInstancePrevTransform(Intermediates), PrimitiveData.PreviousLocalToWorld);
 	Result.PerInstanceRandom = GetInstanceRandom(Intermediates);
@@ -707,7 +716,7 @@ FMaterialVertexParameters GetMaterialVertexParameters(
 #if SUPPORT_GPUSKIN_PASSTHROUGH
 	if (IsGPUSkinPassThrough())
 	{
-		Result.PreSkinnedNormal = LocalVFLooseParameters.GPUSkinPassThroughPreSkinnedTangentBuffer[Input.VertexId * 2 + 1].xyz;
+		Result.PreSkinnedNormal = GPUSkinPassThroughVFLooseParameters.PreSkinnedTangentBuffer[Input.VertexId * 2 + 1].xyz;
 	}
 	else
 #endif
@@ -958,7 +967,7 @@ FVertexFactoryIntermediates GetVertexFactoryIntermediates(FVertexFactoryInput In
 #endif
 
 #if USE_INSTANCING && MANUAL_VERTEX_FETCH
-	uint InstanceId = GetInstanceId(Input.InstanceId);
+	uint InstanceId = GetInstanceIdFromVF(Input);
 	Intermediates.InstanceLightMapAndShadowMapUVBias = InstanceVF.VertexFetch_InstanceLightmapBuffer[(InstanceId + InstanceOffset)];
 #elif USE_INSTANCING
 	Intermediates.InstanceLightMapAndShadowMapUVBias = Input.InstanceLightMapAndShadowMapUVBias;
@@ -994,7 +1003,7 @@ FVertexFactoryIntermediates GetVertexFactoryIntermediates(FVertexFactoryInput In
 	
 		#if USES_PER_INSTANCE_CUSTOM_DATA
 			// index into instance CustomData
-			Intermediates.PerInstanceParams.w = asfloat(GetInstanceId(Input.InstanceId) + InstanceOffset);
+			Intermediates.PerInstanceParams.w = asfloat(GetInstanceId(GetInstanceIdFromVF(Input)) + InstanceOffset);
 		#endif
 
 		// Disable WPO if this instance is not visible for dithered LOD transition or instance fade reasons
@@ -1168,10 +1177,6 @@ FVertexFactoryInterpolantsVSToPS VertexFactoryGetInterpolantsVSToPS(FVertexFacto
 	#endif
 #endif
 
-#if INSTANCED_STEREO
-	Interpolants.EyeIndex = 0;
-#endif
-
 	SetPrimitiveId(Interpolants, Intermediates.Common.SceneData.PrimitiveId);
 
 #if HAS_INSTANCE_LOCAL_TO_WORLD_PS
@@ -1231,13 +1236,13 @@ float3 VertexFactoryGetPreviousInstanceSpacePosition(FVertexFactoryInput Input, 
 	if (IsGPUSkinPassThrough())
 	{
 		// Duplicates logic in FGPUSkinVertexFactoryShaderParameters::GetElementShaderBindings().
-		if (ResolvedView.FrameCounter == LocalVFLooseParameters.FrameNumber && ResolvedView.WorldIsPaused == 0)
+		if (ResolvedView.FrameCounter == GPUSkinPassThroughVFLooseParameters.FrameNumber && ResolvedView.WorldIsPaused == 0)
 		{
 			uint Offset = Input.VertexId * 3;
 			float3 PreviousPos;
-			PreviousPos.x = LocalVFLooseParameters.GPUSkinPassThroughPreviousPositionBuffer[Offset + 0];
-			PreviousPos.y = LocalVFLooseParameters.GPUSkinPassThroughPreviousPositionBuffer[Offset + 1];
-			PreviousPos.z = LocalVFLooseParameters.GPUSkinPassThroughPreviousPositionBuffer[Offset + 2];
+			PreviousPos.x = GPUSkinPassThroughVFLooseParameters.PreviousPositionBuffer[Offset + 0];
+			PreviousPos.y = GPUSkinPassThroughVFLooseParameters.PreviousPositionBuffer[Offset + 1];
+			PreviousPos.z = GPUSkinPassThroughVFLooseParameters.PreviousPositionBuffer[Offset + 2];
 			PrevLocalPosition = float4(PreviousPos, 1);	
 		}
 	}
@@ -1314,6 +1319,15 @@ float4 VertexFactoryGetPreviousWorldPosition(FVertexFactoryInput Input, FVertexF
 #if NEEDS_PER_INSTANCE_RANDOM_PS
 		O.InterpolantsVSToPS.PerInstanceRandom = a.InterpolantsVSToPS.PerInstanceRandom;
 #endif
+
+#if HAS_INSTANCE_LOCAL_TO_WORLD_PS
+		O.InterpolantsVSToPS.InstanceLocalToWorld = a.InterpolantsVSToPS.InstanceLocalToWorld;
+#endif
+
+#if HAS_INSTANCE_WORLD_TO_LOCAL_PS
+		O.InterpolantsVSToPS.InstanceWorldToLocal = a.InterpolantsVSToPS.InstanceWorldToLocal;
+#endif
+
 
 		// Do we really need to interpolate TangentToWorld2 here? It should be replaced by the
 		// interpolated normal from 'whatever' interpolation scheme we're using

@@ -16,7 +16,7 @@
 SESSIONS_TEST_CASE("If I call GetAllSessions with an invalid account id, I get an error", EG_SESSIONS_GETSESSIONS_TAG)
 {
 	GetPipeline()
-		.EmplaceLambda([](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				FGetAllSessions::Params OpGetAllParams;
 				OpGetAllParams.LocalAccountId = FAccountId();
@@ -32,12 +32,11 @@ SESSIONS_TEST_CASE("If I call GetAllSessions with an invalid account id, I get a
 
 SESSIONS_TEST_CASE("If I call GetAllSessions before creating or joining any sessions, I get a successful result which is an empty array", EG_SESSIONS_GETSESSIONS_TAG)
 {
-	DestroyCurrentServiceModule();
 	ReturnAccounts();
 
 	FAccountId AccountId;
 	GetLoginPipeline({ AccountId })
-		.EmplaceLambda([&AccountId](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&AccountId](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				FGetAllSessions::Params OpParams;
 				OpParams.LocalAccountId = AccountId;
@@ -76,11 +75,11 @@ SESSIONS_TEST_CASE("If I call GetAllSessions with valid conditions, I get a vali
 	CreateSessionHelperParams.OpParams->LocalAccountId = AccountId;
 	LeaveSessionHelperParams.OpParams->LocalAccountId = AccountId;
 
-	uint32_t ExpectedSessionsFound = 1;
+	constexpr uint32_t ExpectedSessionsFound = 1;
 
 	LoginPipeline
 		.EmplaceStep<FCreateSessionHelper>(MoveTemp(CreateSessionHelperParams))
-		.EmplaceLambda([&AccountId, &ExpectedSessionsFound](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&AccountId, &ExpectedSessionsFound](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				FGetAllSessions::Params OpGetAllParams;
 				OpGetAllParams.LocalAccountId = AccountId;
@@ -98,12 +97,10 @@ SESSIONS_TEST_CASE("If I call GetAllSessions with valid conditions, I get a vali
 
 SESSIONS_TEST_CASE("If I call GetSessionByName with an empty session name, I get an error", EG_SESSIONS_GETSESSIONS_TAG)
 {
-	DestroyCurrentServiceModule();
-
 	FAccountId AccountId;
 
 	GetLoginPipeline({ AccountId })
-		.EmplaceLambda([](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				FGetSessionByName::Params OpParams;
 				OpParams.LocalName = TEXT("");
@@ -122,7 +119,7 @@ SESSIONS_TEST_CASE("If I call GetSessionByName with an unregistered session name
 	FAccountId AccountId;
 
 	GetLoginPipeline({ AccountId })
-		.EmplaceLambda([](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				FGetSessionByName::Params OpGetByNameParams;
 				OpGetByNameParams.LocalName = TEXT("GetUnregisteredSessionName");
@@ -139,8 +136,6 @@ SESSIONS_TEST_CASE("If I call GetSessionByName with an unregistered session name
 SESSIONS_TEST_CASE("If I call GetSessionByName with valid information, it returns a valid session reference", EG_SESSIONS_GETSESSIONS_TAG)
 {
 	LOG_SCOPE_VERBOSITY_OVERRIDE(LogOnlineServices, ELogVerbosity::NoLogging);
-
-	DestroyCurrentServiceModule();
 
 	FAccountId AccountId;
 
@@ -165,7 +160,7 @@ SESSIONS_TEST_CASE("If I call GetSessionByName with valid information, it return
 	
 	LoginPipeline
 		.EmplaceStep<FCreateSessionHelper>(MoveTemp(CreateSessionHelperParams))
-		.EmplaceLambda([](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				FGetSessionByName::Params OpGetByNameParams;
 				OpGetByNameParams.LocalName = TEXT("GetSessionByNameValidName");
@@ -181,12 +176,10 @@ SESSIONS_TEST_CASE("If I call GetSessionByName with valid information, it return
 
 SESSIONS_TEST_CASE("If I call GetSessionById with an invalid session id, I get an error", EG_SESSIONS_GETSESSIONS_TAG)
 {
-	DestroyCurrentServiceModule();
-
 	FAccountId AccountId;
 
 	GetLoginPipeline({ AccountId })
-		.EmplaceLambda([](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				FGetSessionById::Params OpGetByIdParams;
 				OpGetByIdParams.SessionId = FOnlineSessionId();
@@ -203,8 +196,6 @@ SESSIONS_TEST_CASE("If I call GetSessionById with an invalid session id, I get a
 SESSIONS_TEST_CASE("If I call GetSessionById with a valid but unregistered session id, I get an error", EG_SESSIONS_GETSESSIONS_TAG)
 {
 	LOG_SCOPE_VERBOSITY_OVERRIDE(LogOnlineServices, ELogVerbosity::NoLogging);
-
-	DestroyCurrentServiceModule();
 
 	FAccountId AccountId;
 
@@ -231,7 +222,7 @@ SESSIONS_TEST_CASE("If I call GetSessionById with a valid but unregistered sessi
 
 	LoginPipeline
 		.EmplaceStep<FCreateSessionHelper>(MoveTemp(CreateSessionHelperParams))
-		.EmplaceLambda([&OpGetByIdParams](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&OpGetByIdParams](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
 				TOnlineResult<FGetSessionByName> Result = SessionsInterface->GetSessionByName({ TEXT("GetUnregisteredSessionByIdName") });
@@ -240,7 +231,7 @@ SESSIONS_TEST_CASE("If I call GetSessionById with a valid but unregistered sessi
 				OpGetByIdParams.SessionId = Result.GetOkValue().Session->GetSessionId();
 			})
 		.EmplaceStep<FLeaveSessionHelper>(MoveTemp(LeaveSessionHelperParams))
-		.EmplaceLambda([&OpGetByIdParams](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&OpGetByIdParams](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
 				TOnlineResult<FGetSessionById> Result = SessionsInterface->GetSessionById(MoveTemp(OpGetByIdParams));
@@ -279,7 +270,7 @@ SESSIONS_TEST_CASE("If I call GetSessionById with a valid id for a valid session
 
 	LoginPipeline
 		.EmplaceStep<FCreateSessionHelper>(MoveTemp(CreateSessionHelperParams))
-		.EmplaceLambda([&OpGetByIdParams](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&OpGetByIdParams](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
 				TOnlineResult<FGetSessionByName> Result = SessionsInterface->GetSessionByName({ TEXT("GetSessionByValidIdName") });
@@ -287,7 +278,7 @@ SESSIONS_TEST_CASE("If I call GetSessionById with a valid id for a valid session
 
 				OpGetByIdParams.SessionId = Result.GetOkValue().Session->GetSessionId();
 			})
-		.EmplaceLambda([&OpGetByIdParams](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&OpGetByIdParams](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
 				TOnlineResult<FGetSessionById> Result = SessionsInterface->GetSessionById(MoveTemp(OpGetByIdParams));
@@ -303,7 +294,7 @@ SESSIONS_TEST_CASE("If I call GetSessionById with a valid id for a valid session
 SESSIONS_TEST_CASE("If I call GetPresenceSession with an invalid id, I get an error", EG_SESSIONS_GETSESSIONS_TAG)
 {
 	GetPipeline()
-		.EmplaceLambda([](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				FGetPresenceSession::Params OpGetPresenceParams;
 				OpGetPresenceParams.LocalAccountId = FAccountId();
@@ -322,7 +313,7 @@ SESSIONS_TEST_CASE("If I call GetPresenceSession with an unregistered id, I get 
 	FAccountId AccountId;
 
 	GetLoginPipeline({ AccountId })
-		.EmplaceLambda([&AccountId](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&AccountId](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				FGetPresenceSession::Params OpGetPresenceParams;
 				OpGetPresenceParams.LocalAccountId = AccountId;
@@ -338,8 +329,6 @@ SESSIONS_TEST_CASE("If I call GetPresenceSession with an unregistered id, I get 
 
 SESSIONS_TEST_CASE("If I call GetPresenceSession with a valid id, I get a valid reference to the session", EG_SESSIONS_GETSESSIONS_TAG)
 {
-	DestroyCurrentServiceModule();
-
 	FAccountId AccountId;
 
 	FCreateSession::Params OpCreateParams;
@@ -363,7 +352,7 @@ SESSIONS_TEST_CASE("If I call GetPresenceSession with a valid id, I get a valid 
 
 	LoginPipeline
 		.EmplaceStep<FCreateSessionHelper>(MoveTemp(CreateSessionHelperParams))
-		.EmplaceLambda([&AccountId](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&AccountId](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				FGetPresenceSession::Params OpGetPresenceParams;
 				OpGetPresenceParams.LocalAccountId = AccountId;
@@ -383,7 +372,7 @@ SESSIONS_TEST_CASE("If I call GetSessionInviteById with an invalid account id, I
 	OpGetInviteByIdParams.LocalAccountId = FAccountId();
 
 	GetPipeline()
-		.EmplaceLambda([&OpGetInviteByIdParams](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&OpGetInviteByIdParams](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
 				TOnlineResult<FGetSessionInviteById> Result = SessionsInterface->GetSessionInviteById(MoveTemp(OpGetInviteByIdParams));
@@ -408,7 +397,7 @@ SESSIONS_TEST_CASE("If I call GetSessionInviteById with an invalid session invit
 	OpGetInviteByIdParams.LocalAccountId = AccountId;
 
 	LoginPipeline
-		.EmplaceLambda([&OpGetInviteByIdParams](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&OpGetInviteByIdParams](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
 				TOnlineResult<FGetSessionInviteById> Result = SessionsInterface->GetSessionInviteById(MoveTemp(OpGetInviteByIdParams));
@@ -423,9 +412,7 @@ SESSIONS_TEST_CASE("If I call GetSessionInviteById with an invalid session invit
 
 SESSIONS_TEST_CASE("If I call GetSessionInviteById with a valid account id, but without an existing invite, I get an error", EG_SESSIONS_GETSESSIONSEOS_TAG)
 {
-	DestroyCurrentServiceModule();
-
-	int32 UserNumToLogin = 7;
+	int32 TestAccountIndex = 7;
 	FAccountId FirstAccountId, SecondAccountId;
 
 	FCreateSession::Params OpCreateParams;
@@ -449,7 +436,7 @@ SESSIONS_TEST_CASE("If I call GetSessionInviteById with a valid account id, but 
 	LeaveSessionHelperParams.OpParams->SessionName = TEXT("GetInviteByIdWithValidAccountIdName");
 	LeaveSessionHelperParams.OpParams->bDestroySession = true;
 
-	FTestPipeline& LoginPipeline = GetLoginPipeline(UserNumToLogin, { FirstAccountId, SecondAccountId });
+	FTestPipeline& LoginPipeline = GetLoginPipeline(TestAccountIndex, { FirstAccountId, SecondAccountId });
 
 	OpGetInviteByIdParams.LocalAccountId = FirstAccountId;
 	CreateSessionHelperParams.OpParams->LocalAccountId = FirstAccountId;
@@ -465,7 +452,7 @@ SESSIONS_TEST_CASE("If I call GetSessionInviteById with a valid account id, but 
 				OpGetInviteByIdParams.SessionInviteId = InSessionInviteId;
 			})
 		.EmplaceStep<FTickForTime>(FTimespan::FromMilliseconds(1000))
-		.EmplaceLambda([&OpGetInviteByIdParams, &FirstAccountId](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&OpGetInviteByIdParams, &FirstAccountId](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
 				TOnlineResult<FGetSessionInviteById> Result = SessionsInterface->GetSessionInviteById(MoveTemp(OpGetInviteByIdParams));
@@ -482,9 +469,7 @@ SESSIONS_TEST_CASE("If I call GetSessionInviteById with valid invite id, but wit
 {
 	LOG_SCOPE_VERBOSITY_OVERRIDE(LogEOSSDK, ELogVerbosity::NoLogging);
 
-	DestroyCurrentServiceModule();
-
-	int32 UserNumToLogin = 7;
+	int32 TestAccountIndex = 7;
 	FAccountId FirstAccountId, SecondAccountId;
 
 	FCreateSession::Params OpCreateParams;
@@ -512,7 +497,7 @@ SESSIONS_TEST_CASE("If I call GetSessionInviteById with valid invite id, but wit
 	LeaveSessionHelperParams.OpParams->SessionName = TEXT("GetInviteByIdWithValidInviteIdName");
 	LeaveSessionHelperParams.OpParams->bDestroySession = true;
 
-	FTestPipeline& LoginPipeline = GetLoginPipeline(UserNumToLogin, { FirstAccountId, SecondAccountId });
+	FTestPipeline& LoginPipeline = GetLoginPipeline(TestAccountIndex, { FirstAccountId, SecondAccountId });
 
 	OpGetInviteByIdParams.LocalAccountId = SecondAccountId;
 	CreateSessionHelperParams.OpParams->LocalAccountId = FirstAccountId;
@@ -531,7 +516,7 @@ SESSIONS_TEST_CASE("If I call GetSessionInviteById with valid invite id, but wit
 			})
 		.EmplaceStep<FTickForTime>(FTimespan::FromMilliseconds(1000))
 		.EmplaceStep<FRejectSessionInviteHelper>(MoveTemp(RejectSessionInviteHelperParams))
-		.EmplaceLambda([&OpGetInviteByIdParams, &FirstAccountId](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&OpGetInviteByIdParams, &FirstAccountId](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
 				TOnlineResult<FGetSessionInviteById> Result = SessionsInterface->GetSessionInviteById(MoveTemp(OpGetInviteByIdParams));
@@ -546,9 +531,7 @@ SESSIONS_TEST_CASE("If I call GetSessionInviteById with valid invite id, but wit
 
 SESSIONS_TEST_CASE("If I call GetSessionInviteById with a valid data, I get a valid reference to the session invite", EG_SESSIONS_GETSESSIONSEOS_TAG)
 {
-	DestroyCurrentServiceModule();
-
-	int32 UserNumToLogin = 7;
+	int32 TestAccountIndex = 7;
 	FAccountId FirstAccountId, SecondAccountId;
 
 	FCreateSession::Params OpCreateParams;
@@ -572,7 +555,7 @@ SESSIONS_TEST_CASE("If I call GetSessionInviteById with a valid data, I get a va
 	LeaveSessionHelperParams.OpParams->SessionName = TEXT("GetInviteByIdValidName");
 	LeaveSessionHelperParams.OpParams->bDestroySession = true;
 
-	FTestPipeline& LoginPipeline = GetLoginPipeline(UserNumToLogin, { FirstAccountId, SecondAccountId });
+	FTestPipeline& LoginPipeline = GetLoginPipeline(TestAccountIndex, { FirstAccountId, SecondAccountId });
 
 	OpGetInviteByIdParams.LocalAccountId = SecondAccountId;
 	CreateSessionHelperParams.OpParams->LocalAccountId = FirstAccountId;
@@ -588,7 +571,7 @@ SESSIONS_TEST_CASE("If I call GetSessionInviteById with a valid data, I get a va
 				OpGetInviteByIdParams.SessionInviteId = InSessionInviteId;
 			})
 		.EmplaceStep<FTickForTime>(FTimespan::FromMilliseconds(1000))
-		.EmplaceLambda([&OpGetInviteByIdParams, &FirstAccountId](SubsystemType OnlineSubsystem)
+		.EmplaceLambda([&OpGetInviteByIdParams, &FirstAccountId](const IOnlineServicesPtr& OnlineSubsystem)
 			{
 				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
 				TOnlineResult<FGetSessionInviteById> Result = SessionsInterface->GetSessionInviteById(MoveTemp(OpGetInviteByIdParams));

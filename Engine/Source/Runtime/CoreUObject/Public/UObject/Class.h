@@ -9,6 +9,7 @@
 #include "Concepts/GetTypeHashable.h"
 #include "Concepts/StaticClassProvider.h"
 #include "Concepts/StaticStructProvider.h"
+#include "Concepts/StructSerializableWithDefaults.h"
 #include "Containers/Array.h"
 #include "Containers/EnumAsByte.h"
 #include "Containers/Map.h"
@@ -41,6 +42,7 @@
 #include "Misc/EnumClassFlags.h"
 #include "Misc/FallbackStruct.h"
 #include "Misc/Guid.h"
+#include "Misc/NotNull.h"
 #include "Misc/Optional.h"
 #include "Misc/ScopeRWLock.h"
 #include "Serialization/StructuredArchive.h"
@@ -73,12 +75,7 @@
 #include "UObject/UnrealNames.h"
 #include "UObject/ObjectPtr.h"
 #include <type_traits>
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Misc/PackageAccessTracking.h"
-#include "Misc/PackageAccessTrackingOps.h"
-#include "UObject/Package.h"
-#endif
+#include <atomic>
 
 class FArchive;
 class FEditPropertyChain;
@@ -86,8 +83,10 @@ class FField;
 class FOutputDevice;
 class FProperty;
 class FStructProperty;
+class FStructuredArchiveRecord;
 class UPropertyWrapper;
 struct CGetTypeHashable;
+struct FArchiveFieldName;
 struct FAssetData;
 struct FBlake3Hash;
 struct FColor;
@@ -115,11 +114,7 @@ enum class EPropertyObjectReferenceType : uint32;
 COREUOBJECT_API DECLARE_LOG_CATEGORY_EXTERN(LogClass, Log, All);
 COREUOBJECT_API DECLARE_LOG_CATEGORY_EXTERN(LogScriptSerialization, Log, All);
 
-#ifndef USE_UE_LOCK_FOR_UCLASS_FUNCTION_HANDLING
-	#define USE_UE_LOCK_FOR_UCLASS_FUNCTION_HANDLING 0
-#endif
-
-#if USE_UE_LOCK_FOR_UCLASS_FUNCTION_HANDLING
+#if PLATFORM_FORCE_UE_LOCK_USAGE
 	typedef UE::TUniqueLock<UE::FMutex> FUClassFuncScopeReadLock;
 	typedef UE::TUniqueLock<UE::FMutex> FUClassFuncScopeWriteLock;
 	typedef UE::FMutex FUClassFuncLock;
@@ -347,7 +342,22 @@ class UField : public UObject
 	 */
 	COREUOBJECT_API virtual void SetAssociatedFField(FField* InField);
 #endif // WITH_EDITORONLY_DATA
+
+	using FLinkedListBuilder = TLinkedListBuilder<UField>;
 };
+
+#if WITH_EDITORONLY_DATA
+/**
+ * Flags that are optionally tracked per property by struct and class instances.
+ */
+enum class EPropertyValueFlags : uint8
+{
+	/** Whether the property value is initialized. */
+	Initialized,
+	/** Whether the property value was written during serialization. */
+	Serialized,
+};
+#endif // WITH_EDITORONLY_DATA
 
 #if USTRUCT_FAST_ISCHILDOF_IMPL == USTRUCT_ISCHILDOF_STRUCTARRAY
 class FStructBaseChain
@@ -379,6 +389,7 @@ private:
 /*-----------------------------------------------------------------------------
 	UStruct.
 -----------------------------------------------------------------------------*/
+enum class EStructStateFlags : uint16;
 
 /**
  * Base class for all UObject types that contain fields.
@@ -406,8 +417,14 @@ public:
 	/** Total size of all UProperties, the allocated structure may be larger due to alignment */
 	int32 PropertiesSize;
 	/** Alignment of structure in memory, structure will be at least this large */
-	int32 MinAlignment;
-	
+	int16 MinAlignment;
+
+private:
+	/** State flags -- Access via HasAllStructStateFlags() **/
+	std::atomic<uint16> StructStateFlags;
+
+public:
+
 	/** Script bytecode associated with this object */
 	TArray<uint8> Script;
 
@@ -438,10 +455,10 @@ public:
 #endif
 
 	/** Cached schema for optimized unversioned and filtereditoronly property serialization, owned by this. */
-	mutable const struct FUnversionedStructSchema* UnversionedGameSchema = nullptr;
+	mutable std::atomic<const struct FUnversionedStructSchema*> UnversionedGameSchema = nullptr;
 #if WITH_EDITORONLY_DATA
 	/** Cached schema for optimized unversioned property serialization, with editor data, owned by this. */
-	mutable const struct FUnversionedStructSchema* UnversionedEditorSchema = nullptr;
+	mutable std::atomic<const struct FUnversionedStructSchema*> UnversionedEditorSchema = nullptr;
 
 	/** Get the Schema Hash for this struct - the hash of its property names and types. */
 	COREUOBJECT_API const FBlake3Hash& GetSchemaHash(bool bSkipEditorOnly) const;
@@ -479,6 +496,9 @@ public:
 	/** Searches property link chain for a property with the specified name */
 	COREUOBJECT_API FProperty* FindPropertyByName(FName InName) const;
 
+	 /** Internal API that searches the property link chain for a property with the specified offset */
+	UE_INTERNAL COREUOBJECT_API FProperty* FindPropertyByOffset(int32 Offset) const;
+
 	/**
 	 * Creates new copies of components
 	 * 
@@ -488,7 +508,7 @@ public:
 	 * @param	Owner						the object that contains the component currently located at Data
 	 * @param	InstanceGraph				contains the mappings of instanced objects and components to their templates
 	 */
-	COREUOBJECT_API void InstanceSubobjectTemplates( void* Data, void const* DefaultData, UStruct* DefaultStruct, UObject* Owner, FObjectInstancingGraph* InstanceGraph );
+	COREUOBJECT_API void InstanceSubobjectTemplates( TNotNull<void*> Data, void const* DefaultData, UStruct* DefaultStruct, TNotNull<UObject*> Owner, FObjectInstancingGraph* InstanceGraph );
 
 	/** Returns the structure used for inheritance, may be changed by child types */
 	virtual UStruct* GetInheritanceSuper() const {return GetSuperStruct();}
@@ -575,6 +595,11 @@ public:
 	 * @param	Stride		Stride of the array. If this default (0), then we will pull the size from the struct
 	 */
 	COREUOBJECT_API virtual void DestroyStruct(void* Dest, int32 ArrayDim = 1) const;
+
+#if DO_CHECK
+	/** Returns true if this object has been initialized to the point that its property chain data is available. */
+	bool DebugIsPropertyChainReady() const;
+#endif
 
 	/** Look up a property by an alternate name if it was not found in the first search, this is overridden for user structs */
 	virtual FProperty* CustomFindProperty(const FName InName) const { return nullptr; };
@@ -686,6 +711,31 @@ public:
 #endif // WITH_METADATA
 
 #if WITH_EDITORONLY_DATA
+	/**
+	 * Try to activate tracking of this type of flag for the instance.
+	 *
+	 * @return Whether the instance is tracking this type of flag.
+	 */
+	UE_INTERNAL COREUOBJECT_API virtual bool ActivateTrackingPropertyValueFlag(EPropertyValueFlags Flags, void* Data) const;
+
+	/** Query whether the instance is tracking this type of flag. */
+	UE_INTERNAL COREUOBJECT_API virtual bool IsTrackingPropertyValueFlag(EPropertyValueFlags Flags, const void* Data) const;
+
+	/** Query whether the instance has the flag set for the property. True if tracking is inactive. */
+	UE_INTERNAL COREUOBJECT_API virtual bool HasPropertyValueFlag(EPropertyValueFlags Flags, const void* Data, const FProperty* Property, int32 ArrayIndex = 0) const;
+
+	/** Set the value of the flag for the property on the instance. Ignored if tracking is inactive. */
+	UE_INTERNAL COREUOBJECT_API virtual void SetPropertyValueFlag(EPropertyValueFlags Flags, bool bValue, void* Data, const FProperty* Property, int32 ArrayIndex = 0) const;
+
+	/** Reset the flag to false for every property on the instance. */
+	UE_INTERNAL COREUOBJECT_API virtual void ResetPropertyValueFlags(EPropertyValueFlags Flags, void* Data) const;
+
+	/** Serialize the flag for every property on the instance. NOT FOR PERSISTENT SERIALIZATION! */
+	UE_INTERNAL COREUOBJECT_API virtual void SerializePropertyValueFlags(EPropertyValueFlags Flags, void* Data, FStructuredArchiveRecord Record, FArchiveFieldName Name) const;
+
+	/** Track the initialized properties of a default object. */
+	UE_INTERNAL COREUOBJECT_API virtual void TrackDefaultInitializedProperties(void* DefaultData) const;
+
 	/* Returns true if this struct has Asset Registry searchable properties */
 	FORCEINLINE bool HasAssetRegistrySearchableProperties() const
 	{
@@ -732,26 +782,28 @@ public:
 	 */
 	COREUOBJECT_API void CollectBytecodeAndPropertyReferencedObjectsRecursively();
 
-	/**
-	 * Visits this property and allows recursion into the inner properties
-	 * This method allows callers to visit inner properties without knowing about its container type as opposed to TPropertyIterator.
-	 * This visit property pattern facilitates the recursion into user defined properties and allows users to add specific visit logic on UStruct via traits. 
-	 * @param Data to the property to visit
-	 * @param InFunc to call on each visited property, the return value controls what is the next behavior once this property has been visited
-	 * @return the new action to take one visited this property
-	 */
+	UE_DEPRECATED(5.7, "Visit is deprecated, please use Visit with context instead.")
 	COREUOBJECT_API EPropertyVisitorControlFlow Visit(void* Data, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorPath& /*Path*/, const FPropertyVisitorData& /*Data*/)> InFunc) const;
 
 	/**
 	 * Visits this property and allows recursion into the inner properties
 	 * This method allows callers to visit inner properties without knowing about its container type as opposed to TPropertyIterator.
 	 * This visit property pattern facilitates the recursion into user defined properties and allows users to add specific visit logic on UStruct via traits. 
-	 * @param Path that was computed until we reached this property
 	 * @param Data to the property to visit
 	 * @param InFunc to call on each visited property, the return value controls what is the next behavior once this property has been visited
 	 * @return the new action to take one visited this property
 	 */
-	COREUOBJECT_API virtual EPropertyVisitorControlFlow Visit(FPropertyVisitorPath& Path, const FPropertyVisitorData& Data, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorPath& /*Path*/, const FPropertyVisitorData& /*Data*/)> InFunc) const;
+	COREUOBJECT_API EPropertyVisitorControlFlow Visit(void* Data, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorContext& /*Context*/)> InFunc, FPropertyVisitorContext::EScope InScope = FPropertyVisitorContext::EScope::All) const;
+
+	/**
+	 * Visits this property and allows recursion into the inner properties
+	 * This method allows callers to visit inner properties without knowing about its container type as opposed to TPropertyIterator.
+	 * This visit property pattern facilitates the recursion into user defined properties and allows users to add specific visit logic on UStruct via traits. 
+	 * @param Context which contains the path that was computed until we reached this property and the data to the property to visit
+	 * @param InFunc to call on each visited property, the return value controls what is the next behavior once this property has been visited
+	 * @return the new action to take one visited this property
+	 */
+	COREUOBJECT_API virtual EPropertyVisitorControlFlow Visit(FPropertyVisitorContext& Context, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorContext& /*Context*/)> InFunc) const;
 
 	/**
 	 * Attempt to resolve the given inner path info against this outer struct to get the inner property value.
@@ -790,6 +842,9 @@ private:
 	friend class FStructBaseChain;
 	friend class FBlueprintCompileReinstancer;
 #endif
+
+	/** This method is private to discourage extension of the StructStateFlags. Returns true if StructStateFlags contains all the TestStructStateFlags specified. */
+	bool HasAllStructStateFlags(EStructStateFlags TestStructStateFlags) const;
 
 	COREUOBJECT_API void SerializeVersionedTaggedProperties(FStructuredArchive::FSlot Slot, uint8* Data, UStruct* DefaultsStruct, uint8* Defaults, const UObject* BreakRecursionIfFullyLoad) const;
 };
@@ -1045,12 +1100,25 @@ public:
 		{
 			return GetCapabilities().HasStructuredSerializer;
 		}
-		/** 
-		 * Serialize this structure 
-		 * @return true if the package is new enough to support this, if false, it will fall back to ordinary script struct serialization
+
+		UE_DEPRECATED(5.6, "Use the overload of Serialize with defaults.")
+		virtual bool Serialize(FArchive& Ar, void* Data)
+		{
+			return Serialize(Ar, Data, nullptr, nullptr);
+		}
+
+		UE_DEPRECATED(5.6, "Use the overload of Serialize with defaults.")
+		virtual bool Serialize(FStructuredArchive::FSlot Slot, void* Data)
+		{
+			return Serialize(Slot, Data, nullptr, nullptr);
+		}
+
+		/**
+		 * Serialize this structure.
+		 * @return true if serialization was handled, false to fall back to standard script struct serialization.
 		 */
-		virtual bool Serialize(FArchive& Ar, void *Data) = 0;
-		virtual bool Serialize(FStructuredArchive::FSlot Slot, void *Data) = 0;
+		virtual bool Serialize(FArchive& Ar, void* Data, UStruct* DefaultsStruct, const void* Defaults) = 0;
+		virtual bool Serialize(FStructuredArchive::FSlot Slot, void* Data, UStruct* DefaultsStruct, const void* Defaults) = 0;
 
 		/** return true if this class implements a post serialize call **/
 		bool HasPostSerialize() const
@@ -1134,8 +1202,8 @@ public:
 			return GetCapabilities().HasIdentical;
 		}
 		/** 
-		 * Compare this structure 
-		 * @return true if the copy was handled, otherwise it will fall back to FStructProperty::Identical
+		 * Compare this structure
+		 * @return true if the comparison was performed. bOutResult contains the result of the comparison.
 		 */
 		virtual bool Identical(const void* A, const void* B, uint32 PortFlags, bool& bOutResult) = 0;
 
@@ -1261,7 +1329,7 @@ public:
 			return GetCapabilities().HasVisitor;
 		}
 		/** Structs property visitor signature */
-		virtual EPropertyVisitorControlFlow Visit(FPropertyVisitorPath& Path, const FPropertyVisitorData& Data, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorPath& /*Path*/, const FPropertyVisitorData& /*Data*/)> InFunc) const = 0;
+		virtual EPropertyVisitorControlFlow Visit(FPropertyVisitorContext& Context, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorContext& /*Context*/)> InFunc) const = 0;
 		virtual void* ResolveVisitedPathInfo(void* Data, const FPropertyVisitorInfo& Info) const = 0;
 
 	private:
@@ -1280,6 +1348,7 @@ public:
 		TCppStructOps()
 			: ICppStructOps(sizeof(CPPSTRUCT), alignof(CPPSTRUCT))
 		{
+			static_assert(!(TTraits::WithAddStructReferencedObjects && alignof(CPPSTRUCT) < alignof(UObject*)), "AddStructReferencedObjects() requires pointer alignment");
 		}
 
 		virtual FCapabilities GetCapabilities() const override
@@ -1333,11 +1402,11 @@ public:
 			{
 				if constexpr (TStructOpsTypeTraits<CPPSTRUCT>::WithNoInitConstructor)
 				{
-					new (Dest) CPPSTRUCT(ForceInit);
+					::new (Dest) CPPSTRUCT(ForceInit);
 				}
 				else
 				{
-					new (Dest) CPPSTRUCT();
+					::new (Dest) CPPSTRUCT();
 				}
 			}
 		}
@@ -1352,11 +1421,11 @@ public:
 			{
 				if constexpr (TStructOpsTypeTraits<CPPSTRUCT>::WithNoInitConstructor)
 				{
-					new (Dest) CPPSTRUCT(ForceInit);
+					::new (Dest) CPPSTRUCT(ForceInit);
 				}
 				else
 				{
-					new (Dest) CPPSTRUCT;
+					::new (Dest) CPPSTRUCT;
 				}
 			}
 		}
@@ -1365,26 +1434,40 @@ public:
 			check(!(TTraits::WithNoDestructor || TIsPODType<CPPSTRUCT>::Value)); // don't call this if we have indicated it is not necessary
 			// that could have been an if statement, but we might as well force optimization above the virtual call
 			// could also not attempt to call the destructor for types where this is not possible, but I didn't do that here
-			((CPPSTRUCT*)Dest)->~CPPSTRUCT();
+			DestructItem((CPPSTRUCT*)Dest);
 		}
-		virtual bool Serialize(FArchive& Ar, void *Data) override
+		virtual bool Serialize(FArchive& Ar, void* Data, UStruct* DefaultsStruct, const void* Defaults) override
 		{
 			check(TTraits::WithSerializer); // don't call this if we have indicated it is not necessary
 			if constexpr (TStructOpsTypeTraits<CPPSTRUCT>::WithSerializer)
 			{
-				return ((CPPSTRUCT*)Data)->Serialize(Ar);
+				if constexpr (TModels_V<CStructSerializableWithDefaults, CPPSTRUCT>)
+				{
+					return ((CPPSTRUCT*)Data)->Serialize(Ar, DefaultsStruct, Defaults);
+				}
+				else
+				{
+					return ((CPPSTRUCT*)Data)->Serialize(Ar);
+				}
 			}
 			else
 			{
 				return false;
 			}
 		}
-		virtual bool Serialize(FStructuredArchive::FSlot Slot, void *Data) override
+		virtual bool Serialize(FStructuredArchive::FSlot Slot, void* Data, UStruct* DefaultsStruct, const void* Defaults) override
 		{
 			check(TTraits::WithStructuredSerializer); // don't call this if we have indicated it is not necessary
 			if constexpr (TStructOpsTypeTraits<CPPSTRUCT>::WithStructuredSerializer)
 			{
-				return ((CPPSTRUCT*)Data)->Serialize(Slot);
+				if constexpr (TModels_V<CStructStructuredSerializableWithDefaults, CPPSTRUCT>)
+				{
+					return ((CPPSTRUCT*)Data)->Serialize(Slot, DefaultsStruct, Defaults);
+				}
+				else
+				{
+					return ((CPPSTRUCT*)Data)->Serialize(Slot);
+				}
 			}
 			else
 			{
@@ -1650,12 +1733,12 @@ public:
 		}
 #endif // WITH_EDITOR
 
-		virtual EPropertyVisitorControlFlow Visit(FPropertyVisitorPath& Path, const FPropertyVisitorData& Data, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorPath& /*Path*/, const FPropertyVisitorData& /*Data*/)> InFunc) const override
+		virtual EPropertyVisitorControlFlow Visit(FPropertyVisitorContext& Context, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorContext& Context)> InFunc) const override
 		{
 			if constexpr (TStructOpsTypeTraits<CPPSTRUCT>::WithVisitor)
 			{
-				CPPSTRUCT* Struct = (CPPSTRUCT*)Data.PropertyData;
-				return Struct->Visit(Path, Data, InFunc);
+				CPPSTRUCT* Struct = (CPPSTRUCT*)Context.Data.PropertyData;
+				return Struct->Visit(Context, InFunc);
 			}
 			else
 			{
@@ -1755,7 +1838,7 @@ public:
 	/** Returns the CppStructOps that can be used to do custom operations */
 	FORCEINLINE ICppStructOps* GetCppStructOps() const
 	{
-		checkf(bPrepareCppStructOpsCompleted, TEXT("GetCppStructOps: PrepareCppStructOps() has not been called for class %s"), *GetName());
+		checkf(bPrepareCppStructOpsCompleted, TEXT("GetCppStructOps: PrepareCppStructOps() has not been called for class %s"), *GetPathName());
 		return CppStructOps;
 	}
 
@@ -1924,7 +2007,7 @@ public:
 
 	/* Custom visit implementation for structs */
 	using Super::Visit;
-	virtual COREUOBJECT_API EPropertyVisitorControlFlow Visit(FPropertyVisitorPath& Path, const FPropertyVisitorData& Data, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorPath& /*Path*/, const FPropertyVisitorData& /*Data*/)> InFunc) const override;
+	virtual COREUOBJECT_API EPropertyVisitorControlFlow Visit(FPropertyVisitorContext& Context, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorContext& /*Context*/)> InFunc) const override;
 	virtual COREUOBJECT_API void* ResolveVisitedPathInfo(void* Data, const FPropertyVisitorInfo& Info) const override;
 };
 
@@ -2027,7 +2110,7 @@ public:
 	COREUOBJECT_API virtual void Link(FArchive& Ar, bool bRelinkExistingProperties) override;
 
 	/** Returns parent function if there is one, or null */
-	COREUOBJECT_API UFunction* GetSuperFunction() const;
+	UFunction* GetSuperFunction() const;
 
 	/** Returns the return value property if there is one, or null */
 	COREUOBJECT_API FProperty* GetReturnProperty() const;
@@ -2904,6 +2987,7 @@ public:
 	friend class FRestoreClassInfo;
 	friend class FBlueprintEditorUtils;
 	friend class FBlueprintCompileReinstancer;
+	friend struct FBlueprintCompilationManagerImpl;
 
 	typedef void		(*ClassConstructorType)				(const FObjectInitializer&);
 	typedef UObject*	(*ClassVTableHelperCtorCallerType)	(FVTableHelper& Helper);
@@ -3015,9 +3099,14 @@ public:
 #endif
 
 	/** The class default object; used for delta serialization and object initialization */
+	UE_DEPRECATED(5.6, "ClassDefaultObject will be made private in the next release. For general purpose access to the CDO consider using the global GetDefault<>() or GetMutableDefault<>() functions.")
 	TObjectPtr<UObject> ClassDefaultObject;
 
 protected:
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	TObjectPtr<UObject> ImmutableDefaultObject;
+#endif
+
 	/** This is where we store the data that is only changed per class instead of per instance */
 	void* SparseClassData;
 
@@ -3207,7 +3296,11 @@ public:
 	COREUOBJECT_API virtual void Serialize(FArchive& Ar) override;
 	COREUOBJECT_API virtual void PostLoad() override;
 	COREUOBJECT_API virtual void FinishDestroy() override;
-	COREUOBJECT_API virtual void DeferredRegister(UClass *UClassStaticClass,const TCHAR* PackageName,const TCHAR* InName) override;
+	COREUOBJECT_API virtual void DeferredRegister(UClass* UClassStaticClass, const TCHAR* PackageName, const TCHAR* InName
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		, FRemoteObjectId RemoteId
+#endif // UE_WITH_REMOTE_OBJECT_HANDLE
+	) override;
 	COREUOBJECT_API virtual bool Rename(const TCHAR* NewName = nullptr, UObject* NewOuter = nullptr, ERenameFlags Flags = REN_None) override;
 	COREUOBJECT_API virtual void TagSubobjects(EObjectFlags NewFlags) override;
 	COREUOBJECT_API virtual void PostInitProperties() override;
@@ -3239,6 +3332,15 @@ public:
 	COREUOBJECT_API virtual void SetSuperStruct(UStruct* NewSuperStruct) override;
 	COREUOBJECT_API virtual bool IsStructTrashed() const override;
 	// End of UStruct interface.
+
+#if WITH_EDITORONLY_DATA
+	UE_INTERNAL COREUOBJECT_API virtual bool ActivateTrackingPropertyValueFlag(EPropertyValueFlags Flags, void* Data) const override;
+	UE_INTERNAL COREUOBJECT_API virtual bool IsTrackingPropertyValueFlag(EPropertyValueFlags Flags, const void* Data) const override;
+	UE_INTERNAL COREUOBJECT_API virtual bool HasPropertyValueFlag(EPropertyValueFlags Flags, const void* Data, const FProperty* Property, int32 ArrayIndex = 0) const override;
+	UE_INTERNAL COREUOBJECT_API virtual void SetPropertyValueFlag(EPropertyValueFlags Flags, bool bValue, void* Data, const FProperty* Property, int32 ArrayIndex = 0) const override;
+	UE_INTERNAL COREUOBJECT_API virtual void ResetPropertyValueFlags(EPropertyValueFlags Flags, void* Data) const override;
+	UE_INTERNAL COREUOBJECT_API virtual void SerializePropertyValueFlags(EPropertyValueFlags Flags, void* Data, FStructuredArchiveRecord Record, FArchiveFieldName Name) const override;
+#endif // WITH_EDITORONLY_DATA
 
 	/**
 	 * Returns class path name as a package + class FName pair
@@ -3394,7 +3496,9 @@ public:
 	/** Returns amount of memory used by default object */
 	int32 GetDefaultsCount()
 	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		return ClassDefaultObject != nullptr ? GetPropertiesSize() : 0;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
 	/**
@@ -3404,12 +3508,48 @@ public:
 	 */
 	UObject* GetDefaultObject(bool bCreateIfNeeded = true) const
 	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		if (ClassDefaultObject == nullptr && bCreateIfNeeded)
 		{
 			InternalCreateDefaultObjectWrapper();
 		}
 
 		return ClassDefaultObject;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+
+	/**
+	 * Get the immutable default object from the class
+	 * @param bCreateIfNeeded if true (default) then the CDO is created if it is null
+	 * @return the immutable CDO for this class
+	 */
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	const UObject* GetImmutableDefaultObject(bool bCreateIfNeeded = true) const
+	{
+		if (ImmutableDefaultObject == nullptr && bCreateIfNeeded)
+		{
+			InternalCreateImmutableDefaultObject();
+		}
+		return ImmutableDefaultObject;
+	}
+#endif
+
+	/**
+	 * Sets the default object of the class
+	 * @param	InClassDefaultObject new class default object or null
+	 */
+	COREUOBJECT_API void SetDefaultObject(UObject* InClassDefaultObject);
+
+	/**
+	 * Checks if the class default object is valid (not null and its address is a properly aligned pointer)
+	 * @param	AlignmentCheck address alignment to check
+	 * @return	true if the CDO is valid
+	 */
+	FORCEINLINE bool CheckDefaultObjectIsValidLowLevelFast(const int32 AlignmentCheck) const
+	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		return ClassDefaultObject != nullptr && ((UPTRINT)ObjectPtr_Private::Friend::NoAccessTrackingGet(ClassDefaultObject) & AlignmentCheck) == 0;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
 	/**
@@ -3588,7 +3728,7 @@ public:
 	/** Wraps the PostLoad() call for the class default object.
 	 * @param Object the default object to call PostLoad() on
 	 */
-	virtual void PostLoadDefaultObject(UObject* Object) { Object->PostLoad(); }
+	COREUOBJECT_API virtual void PostLoadDefaultObject(UObject* Object);
 
 	/** 
 	 * Purges out the properties of this class in preparation for it to be regenerated
@@ -3681,6 +3821,12 @@ public:
 	COREUOBJECT_API FTopLevelAssetPath GetReinstancedClassPathName() const;
 #endif
 
+	/**
+	 * Returns true if the object instancing graph should analyze default data at runtime to determine which of its object
+	 * properties need to be instanced at construction time, rather than exclusively relying on reflected property semantics.
+	 */
+	COREUOBJECT_API bool ShouldUseDynamicSubobjectInstancing() const;
+
 private:
 	/** 
 	 * This signature intentionally hides the method declared in UObjectBaseUtility to make it private.
@@ -3722,15 +3868,27 @@ private:
 	/**
 	 * Tests if all properties tagged with Replicate were registered in GetLifetimeReplicatedProps
 	 */
-	COREUOBJECT_API void ValidateRuntimeReplicationData();
 	COREUOBJECT_API void AssembleReferenceTokenStreamInternal(bool bForce = false);
 	COREUOBJECT_API void InternalCreateDefaultObjectWrapper() const;
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	COREUOBJECT_API void InternalCreateImmutableDefaultObject() const;
+#endif
 protected:
 	/**
 	 * Get the default object from the class, creating it if missing, if requested or under a few other circumstances
 	 * @return		the CDO for this class
 	 **/
 	COREUOBJECT_API virtual UObject* CreateDefaultObject();
+
+	/**
+	 * Subtypes can optionally override to return true. This will enable dynamic subobject
+	 * instancing, which will use default data to determine which properties need instancing
+	 * at construction/serialization time rather than reflected property 'Instanced' semantics.
+	 */
+	virtual bool SupportsDynamicInstancedReference() const
+	{
+		return false;
+	}
 
 #if WITH_EDITOR
 	/**
@@ -3761,6 +3919,16 @@ UObject* InternalVTableHelperCtorCaller(FVTableHelper& Helper)
 }
 
 COREUOBJECT_API void InitializePrivateStaticClass(
+	class UClass* (*TClass_StaticClassFn)(),
+	class UClass* TClass_Super_StaticClass,
+	class UClass* TClass_PrivateStaticClass,
+	class UClass* TClass_WithinClass_StaticClass,
+	const TCHAR* PackageName,
+	const TCHAR* Name
+);
+
+UE_DEPRECATED(5.6, "Use the new method above and specify UClass::StaticClass as the first argument")
+COREUOBJECT_API void InitializePrivateStaticClass(
 	class UClass* TClass_Super_StaticClass,
 	class UClass* TClass_PrivateStaticClass,
 	class UClass* TClass_WithinClass_StaticClass,
@@ -3784,7 +3952,7 @@ COREUOBJECT_API void InitializePrivateStaticClass(
  * @param InClassVTableHelperCtorCaller Class constructor function for vtable pointer
  * @param InCppClassStaticFunctions Function pointers for the class's version of Unreal's reflected static functions
  * @param InSuperClassFn Super class function pointer
- * @param WithinClass Within class
+ * @param InWithinClassFn Within class function pointer
  */
 COREUOBJECT_API void GetPrivateStaticClassBody(
 	const TCHAR* PackageName,
@@ -3897,43 +4065,13 @@ public:
 	 * @param	CurrentValue		the component currently assigned as the value for the component property
 	 *								being instanced.  Used when updating archetypes to ensure that the new instanced component
 	 *								replaces the existing component instance in memory.
-	 * @param	CurrentObject		the object that owns the component property currently being instanced;  this is NOT necessarily the object
-	 *								that should be the Outer for the new component.
-	 * @param	bIsTransient		is this for a transient property?
-	 * @param	bCausesInstancing	if true, then this property causes an instance to be created...if false, this is just a pointer to a uobject that should be remapped if the object is instanced for some other property
-	 * @param	bAllowSelfReference If true, instance the reference to the subobjectroot, so far only delegates remap a self reference
-	 *
-	 * @return	As with GetInstancedSubobject, above, but also deals with archetype creation and a few other special cases
-	 */
-	UE_DEPRECATED(5.2, "This overload of InstancePropertyValue has been deprecated, please call the overload that takes flags instead.")
-	class UObject* InstancePropertyValue( class UObject* SourceComponent, class UObject* CurrentValue, class UObject* CurrentObject, bool bIsTransient, bool bCausesInstancing = false, bool bAllowSelfReference = false )
-	{
-		EInstancePropertyValueFlags Flags = EInstancePropertyValueFlags::None;
-		if (bCausesInstancing)
-		{
-			Flags |= EInstancePropertyValueFlags::CausesInstancing;
-		}
-		if (bAllowSelfReference)
-		{
-			Flags |= EInstancePropertyValueFlags::AllowSelfReference;
-		}
-		return InstancePropertyValue(SourceComponent, CurrentValue, CurrentObject, Flags);
-	}
-
-	/**
-	 * Returns the component that has SourceComponent as its archetype, instancing the component as necessary.
-	 *
-	 * @param	SourceComponent		the component to find the corresponding component instance for
-	 * @param	CurrentValue		the component currently assigned as the value for the component property
-	 *								being instanced.  Used when updating archetypes to ensure that the new instanced component
-	 *								replaces the existing component instance in memory.
-	 * @param	CurrentObject		the object that owns the component property currently being instanced;  this is NOT necessarily the object
+	 * @param	Owner				the object that owns the component property currently being instanced;  this is NOT necessarily the object
 	 *								that should be the Outer for the new component.
 	 * @param	Flags				reinstancing flags - see EInstancePropertyValueFlags
 	 *
 	 * @return	As with GetInstancedSubobject, above, but also deals with archetype creation and a few other special cases
 	 */
-	COREUOBJECT_API class UObject* InstancePropertyValue( class UObject* SourceComponent, class UObject* CurrentValue, class UObject* CurrentObject, EInstancePropertyValueFlags Flags = EInstancePropertyValueFlags::None );
+	COREUOBJECT_API class UObject* InstancePropertyValue( class UObject* SourceComponent, TNotNull<UObject*> CurrentValue, TNotNull<UObject*> Owner, EInstancePropertyValueFlags Flags = EInstancePropertyValueFlags::None );
 
 	/**
 	 * Adds a partially built object instance to the map(s) of source objects to their instances.
@@ -4021,6 +4159,14 @@ public:
 		return SubobjectInstantiationExclusionList.Contains(Property);
 	}
 
+	/**
+	 * Returns whether dynamic subobject instancing has been enabled for this object graph
+	 */
+	bool CanUseDynamicInstancing() const
+	{
+		return bCanUseDynamicInstancing;
+	}
+
 private:
 	/**
 	 * Returns whether DestinationRoot corresponds to an archetype object.
@@ -4068,7 +4214,7 @@ private:
 	 * - when creating an archetype, this would be the actor instance
 	 * - when duplicating an object, this would be the duplication source
 	 */
-	class		UObject*						SourceRoot;
+	class		UObject*						SourceRoot = nullptr;
 
 	/**
 	 * The root of the object tree that is the destination used for instancing components
@@ -4078,20 +4224,25 @@ private:
 	 * - when updating an archetype, this would be the source archetype
 	 * - when duplicating an object, this would be the copied object (destination)
 	 */
-	class		UObject*						DestinationRoot;
+	class		UObject*						DestinationRoot = nullptr;
 
 	/** Subobject instancing options */
-	EObjectInstancingGraphOptions				InstancingOptions;
+	EObjectInstancingGraphOptions				InstancingOptions = EObjectInstancingGraphOptions::None;
 
 	/**
 	 * Indicates whether we are currently instancing components for an archetype.  true if we are creating or updating an archetype.
 	 */
-	bool										bCreatingArchetype;
+	bool										bCreatingArchetype = false;
 
 	/**
 	 * true when loading object data from disk.
 	 */
-	bool										bLoadingObject;
+	bool										bLoadingObject = false;
+
+	/**
+	 * If true, allow instancing based on default data analysis at runtime when we can't instance based on reflected property semantics.
+	 */
+	bool										bCanUseDynamicInstancing = false;
 
 	/**
 	 * Maps the source (think archetype) to the destination (think instance)
@@ -4264,6 +4415,36 @@ template<> struct TBaseStructure<FFallbackStruct>
 	static COREUOBJECT_API UScriptStruct* Get();
 };
 
+template<> struct TBaseStructure<FInterpCurveFloat>
+{
+	static COREUOBJECT_API UScriptStruct* Get();
+};
+
+template<> struct TBaseStructure<FInterpCurveVector2D>
+{
+	static COREUOBJECT_API UScriptStruct* Get();
+};
+
+template<> struct TBaseStructure<FInterpCurveVector>
+{
+	static COREUOBJECT_API UScriptStruct* Get();
+};
+
+template<> struct TBaseStructure<FInterpCurveQuat>
+{
+	static COREUOBJECT_API UScriptStruct* Get();
+};
+
+template<> struct TBaseStructure<FInterpCurveTwoVectors>
+{
+	static COREUOBJECT_API UScriptStruct* Get();
+};
+
+template<> struct TBaseStructure<FInterpCurveLinearColor>
+{
+	static COREUOBJECT_API UScriptStruct* Get();
+};
+
 template<> struct TBaseStructure<FInterpCurvePointFloat>
 {
 	static COREUOBJECT_API UScriptStruct* Get();
@@ -4421,6 +4602,46 @@ template<> struct TBaseStructure<FTopLevelAssetPath>
 	static COREUOBJECT_API UScriptStruct* Get();
 };
 
+template<> struct TBaseStructure<FRemoteObjectId>
+{
+	static COREUOBJECT_API UScriptStruct* Get();
+};
+
+struct FRemoteObjectTables;
+template<> struct TBaseStructure<FRemoteObjectTables>
+{
+	static COREUOBJECT_API UScriptStruct* Get();
+};
+
+struct FPackedRemoteObjectPathName;
+template<> struct TBaseStructure<FPackedRemoteObjectPathName>
+{
+	static COREUOBJECT_API UScriptStruct* Get();
+};
+
+struct FRemoteObjectBytes;
+template<> struct TBaseStructure<FRemoteObjectBytes>
+{
+	static COREUOBJECT_API UScriptStruct* Get();
+};
+
+struct FRemoteObjectData;
+template<> struct TBaseStructure<FRemoteObjectData>
+{
+	static COREUOBJECT_API UScriptStruct* Get();
+};
+
+template<> struct TBaseStructure<FRemoteServerId>
+{
+	static COREUOBJECT_API UScriptStruct* Get();
+};
+
+struct FRemoteObjectReference;
+template<> struct TBaseStructure<FRemoteObjectReference>
+{
+	static COREUOBJECT_API UScriptStruct* Get();
+};
+
 // TBaseStructure for explicit core variant types only. e.g. FVector3d returns "Vector3d" struct. 
 template< class T > struct TVariantStructure
 {
@@ -4445,10 +4666,6 @@ UE_DECLARE_CORE_VARIANT_TYPE(Ray3,		Ray);
 UE_DECLARE_CORE_VARIANT_TYPE(Sphere3, Sphere);
 
 #undef UE_DECLARE_CORE_VARIANT_TYPE
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif
 
 #if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_5
 #include "Templates/IsTriviallyDestructible.h"

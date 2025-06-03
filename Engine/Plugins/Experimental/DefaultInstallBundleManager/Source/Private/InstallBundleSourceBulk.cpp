@@ -2,9 +2,11 @@
 
 #include "InstallBundleSourceBulk.h"
 
+#include "Algo/AnyOf.h"
 #include "DefaultInstallBundleManagerPrivate.h"
 #include "HAL/PlatformFileManager.h"
 #include "HAL/PlatformFile.h"
+#include "IO/IoStoreOnDemand.h"
 #include "IPlatformFilePak.h"
 #include "InstallBundleManagerUtil.h"
 #include "Misc/CommandLine.h"
@@ -266,19 +268,56 @@ void FInstallBundleSourceBulk::AsyncInit_MakeBundlesForBulkBuild()
 	InstallBundleUtil::StartInstallBundleAsyncIOTask(InitAsyncTasks,
 	[FoundFiles, PakSearchDirs=MoveTemp(PakSearchDirs), ContentDir=FPaths::ProjectContentDir(), bOnlyGatherPaksInBulkData]()
 	{
-		const FString PakFileExtension(TEXT(".pak"));
-		const TCHAR* FileExtension = bOnlyGatherPaksInBulkData ? *PakFileExtension : nullptr;
-		
+		// Custom visitor because we need to deal with multiple extensions
+		class FFindBulkFilesVisitor : public IPlatformFile::FDirectoryVisitor
+		{
+		public:
+			FRWLock FoundFilesLock;
+			TArray<FString>& FoundFiles;
+			bool bOnlyGatherPaksInBulkData;
+			FFindBulkFilesVisitor(TArray<FString>& InFoundFiles, bool bInOnlyGatherPaksInBulkData)
+				: IPlatformFile::FDirectoryVisitor(EDirectoryVisitorFlags::ThreadSafe)
+				, FoundFiles(InFoundFiles)
+				, bOnlyGatherPaksInBulkData(bInOnlyGatherPaksInBulkData)
+			{}
+
+			virtual bool Visit(const TCHAR* FilenameOrDirectory, bool bIsDirectory) override
+			{
+				const FStringView FileExtensions[] = { TEXTVIEW(".pak"), TEXTVIEW(".uondemandtoc") };
+
+				if (!bIsDirectory)
+				{
+					bool bFound = !bOnlyGatherPaksInBulkData;
+					if (!bFound)
+					{
+						FStringView PathExtension = FPathViews::GetExtension(FilenameOrDirectory, true);
+						for (FStringView Extension : FileExtensions)
+						{
+							if (PathExtension == Extension)
+							{
+								bFound = true;
+								break;
+							}
+						}
+					}
+
+					if (bFound)
+					{
+						FString FileName(FilenameOrDirectory);
+						FRWScopeLock ScopeLock(FoundFilesLock, SLT_Write);
+						FoundFiles.Emplace(MoveTemp(FileName));
+					}
+				}
+
+				return true;
+			}
+		};
+
+		FFindBulkFilesVisitor Visitor(*FoundFiles, bOnlyGatherPaksInBulkData);
 		for (const FString& SearchDir : PakSearchDirs)
 		{
-			FPlatformFileManager::Get().GetPlatformPhysical().FindFilesRecursively(*FoundFiles, *SearchDir, FileExtension);
+			FPlatformFileManager::Get().GetPlatformPhysical().IterateDirectoryRecursively(*SearchDir, Visitor);
 		}
-
-#if PLATFORM_IOS
-		// Only scan the root folder on IOS for shaderlibs.  Running this on windows is very expensive
-		// if the content dir contains loose assets which is common during development.
-		FPlatformFileManager::Get().GetPlatformPhysical().FindFiles(*FoundFiles, *ContentDir, TEXT(".metallib"));
-#endif // PLATFORM_IOS
 	},
 	[this, FoundFiles]()
 	{
@@ -448,6 +487,17 @@ void FInstallBundleSourceBulk::SerializeBulkBuildBundleMetadata(const TMap<FName
 	}
 }
 
+void FInstallBundleSourceBulk::GetOnDemandHostGroup(UE::IoStore::FOnDemandHostGroup& OutHostGroup)
+{
+	ensureAlwaysMsgf(false, TEXT("FInstallBundleSourceBulk::GetOnDemandHostGroup not implemented!"));
+}
+
+FString FInstallBundleSourceBulk::GetOnDemandTocRelativeURL()
+{
+	ensureAlwaysMsgf(false, TEXT("FInstallBundleSourceBulk::GetOnDemandTocRelativeURL not implemented!"));
+	return {};
+}
+
 EInstallBundleInstallState FInstallBundleSourceBulk::GetBundleInstallState(FName BundleName)
 {
 	return EInstallBundleInstallState::UpToDate;
@@ -501,6 +551,12 @@ void FInstallBundleSourceBulk::AsyncInit_QueryBundleInfo(FInstallBundleSourceQue
 
 			BundleInfo.BundleContentState = GetBundleInstallState(BundleInfo.BundleName);
 
+			if (TArray<FString>* FileList = BulkBuildBundles.Find(BundleInfo.BundleName))
+			{
+				BundleInfo.bContainsIoStoreOnDemandToc = Algo::AnyOf(
+					*FileList, [](FStringView File) { return File.EndsWith(TEXTVIEW(".uondemandtoc")); });
+			}
+
 			FName BundleName = BundleInfo.BundleName;
 			ResultInfo.SourceBundleInfoMap.Add(BundleName, MoveTemp(BundleInfo));
 		}
@@ -550,7 +606,12 @@ void FInstallBundleSourceBulk::GetContentState(TArrayView<const FName> BundleNam
 
 void FInstallBundleSourceBulk::RequestUpdateContent(FRequestUpdateContentBundleContext Context)
 {
-	LOG_SOURCE_BULK_OVERRIDE(Context.LogVerbosityOverride, Display, TEXT("Requesting Bundle %s"), *Context.BundleName.ToString());
+	FNameBuilder BundleNameBuilder(Context.BundleName);
+
+	LOG_SOURCE_BULK_OVERRIDE(Context.LogVerbosityOverride, Display, TEXT("Requesting Bundle %s"), BundleNameBuilder.ToString());
+
+	InstallBundleUtil::FConfigMountOptions OnDemandMountOptions;
+	InstallBundleUtil::GetMountOptionsFromConfig(BundleNameBuilder, OnDemandMountOptions);
 
 	FInstallBundleSourceUpdateContentResultInfo ResultInfo;
 	ResultInfo.BundleName = Context.BundleName;
@@ -561,18 +622,29 @@ void FInstallBundleSourceBulk::RequestUpdateContent(FRequestUpdateContentBundleC
 		ResultInfo.ContentPaths = *BundleFileList;
 	}
 
-	TArray<FString> NonUFSShaderLibPathsExtensions;
-	GConfig->GetArray(TEXT("InstallBundleManager.Shaderlib"), TEXT("ExtensionList"), NonUFSShaderLibPathsExtensions, GInstallBundleIni);
 	for (const FString& Path : ResultInfo.ContentPaths)
 	{
-		for (const FString& Ext : NonUFSShaderLibPathsExtensions)
+		if (Path.EndsWith(TEXTVIEW(".uondemandtoc")))
 		{
-			if (Path.EndsWith(*Ext))
+			TUniquePtr<UE::IoStore::FOnDemandMountArgs> MountArgs = MakeUnique<UE::IoStore::FOnDemandMountArgs>();
+			MountArgs->MountId = Context.BundleName.ToString();
+			GetOnDemandHostGroup(MountArgs->HostGroup);
+			MountArgs->TocRelativeUrl = GetOnDemandTocRelativeURL();
+			MountArgs->FilePath = Path;
+			MountArgs->Options = UE::IoStore::EOnDemandMountOptions::InstallOnDemand;
+
+			if (OnDemandMountOptions.bWithSoftReferences)
 			{
-				LOG_SOURCE_BULK_OVERRIDE(Context.LogVerbosityOverride, Display, TEXT("Found metallib %s for Bundle %s"), *Path, *Context.BundleName.ToString());
-				ResultInfo.NonUFSShaderLibPaths.Add(FPaths::GetPath(Path));
+				MountArgs->Options |= UE::IoStore::EOnDemandMountOptions::WithSoftReferences;
 			}
+
+			ResultInfo.OnDemandMountArgs.Add(MoveTemp(MountArgs));
 		}
+	}
+
+	if (OnDemandMountOptions.bWithSoftReferences)
+	{
+		ResultInfo.MountOptions.MountFlags |= FPakMountOptions::EMountFlags::WithSoftReferences;
 	}
 	
 	ResultInfo.ProjectName = FApp::GetProjectName();

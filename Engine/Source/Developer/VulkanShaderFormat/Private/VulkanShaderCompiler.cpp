@@ -249,17 +249,16 @@ struct FVulkanShaderParameterParserPlatformConfiguration : public FShaderParamet
 					IndexString = TEXTVIEW("VulkanHitGroupSystemParameters.BindlessHitGroupSystemVertexBuffer");
 				}
 			}
-
+						
+			// Raytracing shaders need NonUniformResourceIndex because bindless index can be divergent in hit/miss/callable shaders
 			return FString::Printf(TEXT("%.*s[NonUniformResourceIndex(%.*s)]"),
 				ArrayNameOverride.Len(), ArrayNameOverride.GetData(),
 				IndexString.Len(), IndexString.GetData());
 		}
-		else
-		{
-			return FString::Printf(TEXT("%.*s[%.*s]"),
-				ArrayNameOverride.Len(), ArrayNameOverride.GetData(),
-				IndexString.Len(), IndexString.GetData());
-		}
+
+		return FString::Printf(TEXT("%.*s[%.*s]"),
+			ArrayNameOverride.Len(), ArrayNameOverride.GetData(),
+			IndexString.Len(), IndexString.GetData());
 	}
 
 	// Fill the global with the value stored in the shader record
@@ -310,14 +309,10 @@ void CompileVulkanShader(const FShaderCompilerInput& Input, const FShaderPreproc
 
 	bool bSuccess = false;
 
-#if SHADER_SOURCE_ANSI
 	// Convert to ANSI prior to calling into ShaderConductor. This copy would have been incurred
 	// by SC itself anyways, but would (will?) also be unnecessary if (when) shader parameter parser
 	// is modified to operate on ANSI strings.
 	const FShaderSource::FStringType PreprocessedSourceToCompile(PreprocessedSource);
-#else
-	const FShaderSource::FStringType& PreprocessedSourceToCompile = PreprocessedSource;
-#endif
 
 #if PLATFORM_MAC || PLATFORM_WINDOWS || PLATFORM_LINUX
 	// HitGroup shaders might have multiple entrypoints that we combine into a single blob

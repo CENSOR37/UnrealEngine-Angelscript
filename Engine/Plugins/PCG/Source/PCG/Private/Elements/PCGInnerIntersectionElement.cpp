@@ -53,7 +53,7 @@ bool FPCGInnerIntersectionElement::ExecuteInternal(FPCGContext* Context) const
 	const UPCGInnerIntersectionSettings* Settings = Context->GetInputSettings<UPCGInnerIntersectionSettings>();
 	check(Settings);
 
-	TArray<FPCGTaggedData> Inputs = Context->InputData.GetInputs();
+	TArray<FPCGTaggedData> Inputs = Context->InputData.GetInputsByPin(PCGPinConstants::DefaultInputLabel);
 
 	const EPCGIntersectionDensityFunction DensityFunction = Settings->DensityFunction;
 	const bool bKeepZeroDensityPoints = Settings->bKeepZeroDensityPoints;
@@ -64,7 +64,7 @@ bool FPCGInnerIntersectionElement::ExecuteInternal(FPCGContext* Context) const
 	UPCGIntersectionData* IntersectionData = nullptr;
 	int32 IntersectionTaggedDataIndex = -1;
 
-	for (FPCGTaggedData& Input : Inputs)
+	for (const FPCGTaggedData& Input : Inputs)
 	{
 		const UPCGSpatialData* SpatialData = Cast<UPCGSpatialData>(Input.Data);
 

@@ -307,6 +307,7 @@ export type JobQuery = {
 	streamId?: string;
 	name?: string;
 	template?: string[];
+	t?: string[];
 	state?: string[];
 	outcome?: string[];
 	minChange?: number;
@@ -425,6 +426,12 @@ export enum AuthMethod {
 	Horde = "Horde"
 }
 
+/// Artifact type information
+export type GetDashboardArtifactTypeResponse = {
+	type: string;
+	keepDays?: number;
+}
+
 /** Setting information required by dashboard */
 export type GetDashboardConfigResponse = {
 
@@ -457,6 +464,9 @@ export type GetDashboardConfigResponse = {
 
 	/** Categories to display on the pools page */
 	artifactTypes: string[];
+
+	/** Artifact type information */
+	artifactTypeInfo: GetDashboardArtifactTypeResponse[];
 
 	/** Telemetry views */
 	telemetryViews: any[];
@@ -1324,6 +1334,13 @@ export type GetJobResponse = {
 
 	/**  Whether the current user is allowed to update this job */
 	canUpdate?: boolean;
+
+	/// The parent job id, if any
+	parentJobId?: string;
+
+	/// The parent job step id, if any
+	parentJobStepId?: string;
+
 }
 
 /**Request used to update a jobstep */
@@ -1442,6 +1459,9 @@ export type GetStepResponse = {
 
 	/// Annotations for this node
 	annotations?: Record<string, string>;
+
+	/// Spawned jobs
+	spawnedJobs?: string[];
 }
 
 //**Returns information about test data */
@@ -3706,6 +3726,15 @@ export type GetDeviceResponse = {
 
 	/** Utilization info */
 	utilization?: GetDeviceUtilizationResponse[];
+
+	/** The time the cleaning started */
+	cleanStartTime?: Date | string;
+
+	/** The time the cleaning finished */
+	cleanFinishTime?: Date | string;
+
+	/** Whether the device requires cleaning */
+	cleanRequird?: boolean;
 
 }
 

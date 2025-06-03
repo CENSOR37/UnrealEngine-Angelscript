@@ -114,6 +114,7 @@ TEST(CollisionTests, Collisions) {
 	ChaosTest::CollisionBoxPlaneRestitution();
 	ChaosTest::CollisionCubeCubeRestitution();
 	ChaosTest::CollisionBoxToStaticBox();
+	ChaosTest::CollisionCapsuleCapsule();
 	ChaosTest::CollisionConvexConvex();
 
 	// @ todo: Make this work at some point
@@ -244,6 +245,7 @@ TEST(GJK, GJKRaycastTests) {
 	ChaosTest::GJKBoxCapsuleSweep();
 	ChaosTest::GJKBoxBoxSweep();
 	ChaosTest::GJKCapsuleConvexInitialOverlapSweep();
+	ChaosTest::GJKConvexCapsule();
 	SUCCEED();
 }
 
@@ -289,6 +291,7 @@ TEST(Handles, FrameworkTests)
 	ChaosTest::Handles::HandleArrayTest();
 	ChaosTest::Handles::HandleHeapTest();
 	ChaosTest::Handles::HandleSerializeTest();
+	ChaosTest::Handles::HandleArrayIteratorTest();
 }
 
 TEST(TriangleMesh, TriangleMeshTests) {
@@ -539,7 +542,7 @@ class UEGTestPrinter : public ::testing::EmptyTestEventListener
     }
 };
 
-INT32_MAIN_INT32_ARGC_TCHAR_ARGV()
+int32 tchar_main(int32 ArgC, TCHAR* ArgV[])
 {
 	UE::Geometry::ExactPredicates::GlobalInit();
 
@@ -561,6 +564,44 @@ INT32_MAIN_INT32_ARGC_TCHAR_ARGV()
 	FEngineLoop::AppExit();
 
 	return 0;
+}
+
+// We need to provide a non-wide main otherwise we default to one inside gtest
+// which doesn't correctly initialise the tests.
+int32 main(int32 ArgC, ANSICHAR* Utf8ArgV[])
+{
+	// Allocated storage for TCHAR arguments
+	TCHAR** LocalArgs = new TCHAR* [ArgC];
+
+	// Gtest will directly modify the args array we pass in to the InitGoogleTest call
+	// so we need to pass it a copy of the pointers otherwise we lose track and leak
+	// the allocations for the args
+	TCHAR** PassthroughArgs = new TCHAR* [ArgC];
+
+	for(int32 ArgIndex = 0; ArgIndex < ArgC; ArgIndex++)
+	{
+		FUTF8ToTCHAR ConvertFromUtf8(Utf8ArgV[ArgIndex]);
+		LocalArgs[ArgIndex] = new TCHAR[ConvertFromUtf8.Length() + 1];
+
+		// Copy the pointer to give to Gtest
+		PassthroughArgs[ArgIndex] = LocalArgs[ArgIndex];
+
+		// Fill in the arg
+		FCString::Strncpy(LocalArgs[ArgIndex], ConvertFromUtf8.Get(), ConvertFromUtf8.Length() + 1);
+	}
+
+	// Run our actual test main
+	int32 Result = tchar_main(ArgC, PassthroughArgs);
+
+	for(int32 ArgIndex = 0; ArgIndex < ArgC; ArgIndex++)
+	{
+		delete[] LocalArgs[ArgIndex];
+	}
+
+	delete[] PassthroughArgs;
+	delete[] LocalArgs;
+
+	return Result;
 }
 
 #undef LOCTEXT_NAMESPACE

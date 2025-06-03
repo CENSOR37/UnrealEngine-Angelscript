@@ -49,6 +49,7 @@ AWaterBrushManager::AWaterBrushManager(const FObjectInitializer& ObjectInitializ
 	SceneCaptureComponent2D->CaptureSource = ESceneCaptureSource::SCS_SceneDepth;
 	SceneCaptureComponent2D->bCaptureEveryFrame = false;
 	SceneCaptureComponent2D->bCaptureOnMovement = false;
+	SceneCaptureComponent2D->bExcludeFromSceneTextureExtents = true;  // Don't let this influence the render target size used for other purposes.
 	SceneCaptureComponent2D->SetRelativeRotation(FRotator(-90.0f, 0.0f, -90.0f));
 	SceneCaptureComponent2D->SetRelativeScale3D(FVector(0.01f, 0.01f, 0.01f));
 
@@ -560,7 +561,6 @@ bool AWaterBrushManager::SetupRiverSplineRenderMIDs(const FBrushActorRenderConte
 		}
 		else
 		{
-			RiverSplineMIDs.IsValidIndex(MIDIndex);
 			RiverSplineMIDs[MIDIndex] = FWaterUtils::GetOrCreateTransientMID(RiverSplineMIDs[MIDIndex], TEXT("RiverSplineMID"), RenderRiverSplineDepthMaterial);
 			UMaterialInstanceDynamic* TempMID = RiverSplineMIDs[MIDIndex];
 			if (TempMID != nullptr)

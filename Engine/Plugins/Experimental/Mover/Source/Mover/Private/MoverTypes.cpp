@@ -4,6 +4,9 @@
 #include "MoverTypes.h"
 #include "Blueprint/BlueprintExceptionInfo.h"
 #include "MoverLog.h"
+#include "MoverModule.h"
+#include "UObject/ObjectKey.h"
+#include "HAL/IConsoleManager.h"
 
 #define LOCTEXT_NAMESPACE "MoverData"
 
@@ -14,6 +17,8 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(Mover_IsFlying, "Mover.IsFlying", "Default Mover 
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(Mover_IsSwimming, "Mover.IsSwimming", "Default Mover state flag indicating character is swimming.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(Mover_IsCrouching, "Mover.Stance.IsCrouching", "Default Mover state flag indicating character is crouching.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(Mover_IsNavWalking, "Mover.IsNavWalking", "Default Mover state flag indicating character is NavWalking.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(Mover_SkipAnimRootMotion, "Mover.SkipAnimRootMotion", "Default Mover state flag indicating Animation Root Motion proposed movement should be skipped.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(Mover_SkipVerticalAnimRootMotion, "Mover.SkipVerticalAnimRootMotion", "Default Mover state flag indicating Animation Root Motion proposed movements should not include a vertical velocity component (along the up/down axis).");
 
 FMoverOnImpactParams::FMoverOnImpactParams() 
 	: AttemptedMoveDelta(0) 
@@ -34,29 +39,34 @@ FMoverDataStructBase::FMoverDataStructBase()
 FMoverDataStructBase* FMoverDataStructBase::Clone() const
 {
 	// If child classes don't override this, collections will not work
-	checkf(false, TEXT("FMoverDataStructBase::Clone() being called erroneously. This should always be overridden in derived types!"));
+	checkf(false, TEXT("%hs is being called erroneously on [%s]. This must be overridden in derived types!"), __FUNCTION__, *GetScriptStruct()->GetName());
 	return nullptr;
 }
 
 UScriptStruct* FMoverDataStructBase::GetScriptStruct() const
 {
-	checkf(false, TEXT("FMoverDataStructBase::GetScriptStruct() being called erroneously. This should always be overridden in derived types!"));
+	checkf(false, TEXT("%hs is being called erroneously. This must be overridden in derived types!"), __FUNCTION__);
 	return FMoverDataStructBase::StaticStruct();
 }
 
-
 bool FMoverDataStructBase::ShouldReconcile(const FMoverDataStructBase& AuthorityState) const
 {
-	checkf(false, TEXT("FMoverDataStructBase::ShouldReconcile being called erroneously. This should always be overridden in derived types that comprise STATE data (sync/aux)!"));
+	checkf(false, TEXT("%hs is being called erroneously on [%s]. This must be overridden in derived types that comprise STATE data (sync/aux) "
+					"or INPUT data for use with physics-based movement"), __FUNCTION__, *GetScriptStruct()->GetName());
 	return false;
 }
 
 void FMoverDataStructBase::Interpolate(const FMoverDataStructBase& From, const FMoverDataStructBase& To, float Pct)
 {
-	checkf(false, TEXT("FMoverDataStructBase::Interpolate being called erroneously. This should always be overridden in derived types that comprise STATE data (sync/aux)!"));
+	checkf(false, TEXT("%hs is being called erroneously on [%s]. This must be overridden in derived types that comprise STATE data (sync/aux) "
+					"or INPUT data for use with physics-based movement"), __FUNCTION__, *GetScriptStruct()->GetName());
 }
 
-
+void FMoverDataStructBase::Merge(const FMoverDataStructBase& From)
+{
+	checkf(false, TEXT("%hs is being called erroneously on [%s]. This must be overridden in derived types that comprise INPUT data for use with physics-based movement"),
+		__FUNCTION__, *GetScriptStruct()->GetName());
+}
 
 
 FMoverDataCollection::FMoverDataCollection()
@@ -77,25 +87,120 @@ bool FMoverDataCollection::NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bO
 	return true;
 }
 
+struct FMoverDataDeleter
+{
+	FORCEINLINE void operator()(FMoverDataStructBase* Object) const
+	{
+		check(Object);
+		UScriptStruct* ScriptStruct = Object->GetScriptStruct();
+		check(ScriptStruct);
+		ScriptStruct->DestroyStruct(Object);
+		FMemory::Free(Object);
+	}
+};
 
+bool FMoverDataCollection::SerializeDebugData(FArchive& Ar)
+{
+	// DISCLAIMER: This serialization is not version independent, so it might not be good enough to be used for the Chaos Visual Debugger in the long run
+
+	// First serialize the number of structs in the collection
+	int32 NumDataStructs;
+	if (Ar.IsLoading())
+	{
+		Ar << NumDataStructs;
+		DataArray.SetNumZeroed(NumDataStructs);
+	}
+	else
+	{
+		NumDataStructs = DataArray.Num();
+		Ar << NumDataStructs;
+	}
+
+	if (Ar.IsLoading())
+	{
+		DataArray.Empty();
+		for (int32 i = 0; i < NumDataStructs && !Ar.IsError(); ++i)
+		{
+			FString StructName;
+			Ar << StructName;
+			if (UScriptStruct* MoveDataStruct = Cast<UScriptStruct>(FindObject<UStruct>(nullptr, *StructName)))
+			{
+				FMoverDataStructBase* NewMoverData = AddDataByType(MoveDataStruct);
+				MoveDataStruct->SerializeBin(Ar, NewMoverData);
+			}
+		}
+	}
+	else
+	{
+		for (int32 i = 0; i < DataArray.Num() && !Ar.IsError(); ++i)
+		{
+			FMoverDataStructBase* MoveDataStruct = DataArray[i].Get();
+			if (MoveDataStruct)
+			{
+				// The FullName of the script struct will be something like "ScriptStruct /Script/Mover.FCharacterDefaultInputs"
+				FString FullStructName = MoveDataStruct->GetScriptStruct()->GetFullName(nullptr);
+				// We don't need to save the first part since we only ever save UScriptStructs (C++ structs)
+				FString StructName = FullStructName.RightChop(13); // So we chop the "ScriptStruct " part (hence 13 characters)
+				Ar << StructName;
+				MoveDataStruct->GetScriptStruct()->SerializeBin(Ar, MoveDataStruct);
+			}
+		}
+	}
+
+	return true;
+}
 
 FMoverDataCollection& FMoverDataCollection::operator=(const FMoverDataCollection& Other)
 {
 	// Perform deep copy of this Group
 	if (this != &Other)
 	{
-		// Deep copy active data blocks
-		DataArray.Empty(Other.DataArray.Num());
-		for (int i = 0; i < Other.DataArray.Num(); ++i)
+		bool bCanCopyInPlace = (UE::Mover::DisableDataCopyInPlace == 0 && DataArray.Num() == Other.DataArray.Num());
+		if (bCanCopyInPlace)
 		{
-			if (Other.DataArray[i].IsValid())
+			// If copy in place is enabled and the arrays are the same size, copy by index
+			for (int32 i = 0; i < DataArray.Num(); ++i)
 			{
-				FMoverDataStructBase* CopyOfSourcePtr = Other.DataArray[i]->Clone();
-				DataArray.Add(TSharedPtr<FMoverDataStructBase>(CopyOfSourcePtr));
+				if (FMoverDataStructBase* SrcData = Other.DataArray[i].Get())
+				{
+					FMoverDataStructBase* DestData = DataArray[i].Get();
+					UScriptStruct* SourceStruct = SrcData->GetScriptStruct();
+
+					if (DestData && SourceStruct == DestData->GetScriptStruct())
+					{
+						// Same type so copy in place
+						SourceStruct->CopyScriptStruct(DestData, SrcData, 1);
+					}
+					else
+					{
+						// Different type so replace the shared ptr with a clone
+						DataArray[i] = TSharedPtr<FMoverDataStructBase>(SrcData->Clone());
+					}
+				}
+				else
+				{
+					// Found invalid source, fall back to full copy
+					bCanCopyInPlace = false;
+					break;
+				}
 			}
-			else
+		}
+		
+		if (!bCanCopyInPlace)
+		{
+			// Deep copy active data blocks
+			DataArray.Empty(Other.DataArray.Num());
+			for (int i = 0; i < Other.DataArray.Num(); ++i)
 			{
-				UE_LOG(LogMover, Warning, TEXT("FMoverDataCollection::operator= trying to copy invalid Other DataArray element"));
+				if (Other.DataArray[i].IsValid())
+				{
+					FMoverDataStructBase* CopyOfSourcePtr = Other.DataArray[i]->Clone();
+					DataArray.Add(TSharedPtr<FMoverDataStructBase>(CopyOfSourcePtr));
+				}
+				else
+				{
+					UE_LOG(LogMover, Warning, TEXT("FMoverDataCollection::operator= trying to copy invalid Other DataArray element"));
+				}
 			}
 		}
 	}
@@ -164,23 +269,57 @@ bool FMoverDataCollection::ShouldReconcile(const FMoverDataCollection& Other) co
 
 void FMoverDataCollection::Interpolate(const FMoverDataCollection& From, const FMoverDataCollection& To, float Pct)
 {
+	TSet<TObjectKey<UScriptStruct>> InterpolatedTypes;
+	
 	// Piece-wise interpolation of matching data blocks
-	for (int32 i = 0; i < From.DataArray.Num(); ++i)
+	for (const TSharedPtr<FMoverDataStructBase>& FromElement : From.DataArray)
 	{
-		const FMoverDataStructBase* FromElement = From.DataArray[i].Get();
-		
+		InterpolatedTypes.Add(FromElement->GetScriptStruct());
 		if (const FMoverDataStructBase* ToElement = To.FindDataByType(FromElement->GetScriptStruct()))
 		{
 			FMoverDataStructBase* InterpElement = FindOrAddDataByType(FromElement->GetScriptStruct());
 			InterpElement->Interpolate(*FromElement, *ToElement, Pct);
 		}
+		else
+		{
+			// If only present in From, add the block directly to this collection
+			AddOrOverwriteData(FromElement);
+		}
 	}
 
-	// TODO: What if From or To have any block types that are unique to them?
-
-
+	// Add any types present only in To as well
+	for (const TSharedPtr<FMoverDataStructBase>& ToElement : To.DataArray)
+	{
+		if (!InterpolatedTypes.Contains(ToElement->GetScriptStruct()))
+		{
+			AddOrOverwriteData(ToElement);
+		}
+	}
 }
 
+void FMoverDataCollection::Merge(const FMoverDataCollection& From)
+{
+	for (const TSharedPtr<FMoverDataStructBase>& FromElement : From.DataArray)
+	{
+		if (FMoverDataStructBase* ExistingElement = FindDataByType(FromElement->GetScriptStruct()))
+		{
+			ExistingElement->Merge(*FromElement);
+		}
+		else
+		{
+			// If only present in the previous block, copy it into this block
+			AddOrOverwriteData(FromElement);
+		}
+	}
+}
+
+void FMoverDataCollection::Decay(float DecayAmount)
+{
+	for (const TSharedPtr<FMoverDataStructBase>& Element : DataArray)
+	{
+		Element->Decay(DecayAmount);
+	}
+}
 
 void FMoverDataCollection::AddStructReferencedObjects(FReferenceCollector& Collector) const
 {
@@ -210,18 +349,6 @@ TArray<TSharedPtr<FMoverDataStructBase>>::TConstIterator FMoverDataCollection::G
 {
 	return DataArray.CreateConstIterator();
 }
-
-struct FMoverDataDeleter
-{
-	FORCEINLINE void operator()(FMoverDataStructBase* Object) const
-	{
-		check(Object);
-		UScriptStruct* ScriptStruct = Object->GetScriptStruct();
-		check(ScriptStruct);
-		ScriptStruct->DestroyStruct(Object);
-		FMemory::Free(Object);
-	}
-};
 
 //static 
 TSharedPtr<FMoverDataStructBase> FMoverDataCollection::CreateDataByType(const UScriptStruct* DataStructType)

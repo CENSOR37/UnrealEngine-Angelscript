@@ -23,10 +23,10 @@ public:
 	{
 	}
 
-	virtual FVector2D ComputeSplineTangent(const FVector2D& Start, const FVector2D& End) const override
+	virtual FVector2f ComputeSplineTangent(const FVector2f& Start, const FVector2f& End) const override
 	{
 		const int32 Tension = FMath::Abs<int32>(Start.X - End.X);
-		return Tension * FVector2D(1.0f, 0);
+		return Tension * FVector2f(1.0f, 0);
 	}
 
 	virtual void DetermineWiringStyle(UEdGraphPin* OutputPin, UEdGraphPin* InputPin, /*inout*/ FConnectionParams& Params) override
@@ -57,7 +57,11 @@ void UPluginReferenceViewerSchema::GetContextMenuActions(UToolMenu* Menu, UGraph
 
 	{
 		FToolMenuSection& Section = Menu->AddSection(TEXT("Plugin"), NSLOCTEXT("PluginReferenceViewerSchema", "PluginSectionLabel", "Plugin"));
+		
 		Section.AddMenuEntry(FPluginReferenceViewerCommands::Get().OpenPluginProperties);
+		
+		FToolMenuEntry& ShowInEntry = Section.AddMenuEntry(FPluginReferenceViewerCommands::Get().ShowInContentBrowser);
+		ShowInEntry.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "SystemWideCommands.FindInContentBrowser.Small");
 	}
 
 	{
@@ -171,7 +175,7 @@ FConnectionDrawingPolicy* UPluginReferenceViewerSchema::CreateConnectionDrawingP
 	return new FReferenceViewerConnectionDrawingPolicy(InBackLayerID, InFrontLayerID, InZoomFactor, InClippingRect, InDrawElements);
 }
 
-void UPluginReferenceViewerSchema::DroppedAssetsOnGraph(const TArray<FAssetData>& Assets, const FVector2D& GraphPosition, UEdGraph* Graph) const
+void UPluginReferenceViewerSchema::DroppedAssetsOnGraph(const TArray<FAssetData>& Assets, const FVector2f& GraphPosition, UEdGraph* Graph) const
 {
 }
 

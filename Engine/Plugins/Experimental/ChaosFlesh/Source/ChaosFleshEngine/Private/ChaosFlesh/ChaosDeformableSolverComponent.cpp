@@ -235,10 +235,8 @@ void UDeformableSolverComponent::ResetSimulationProperties(const FSolverTimingGr
 			, false /*SolverCollisions.SolverGridBasedCollisions.bUseGridBasedConstraints*/
 			, 25. /*SolverCollisions.SolverGridBasedCollisions.GridDx*/
 			, SolverEvolution.SolverQuasistatics.bDoQuasistatics
-			, SolverForces.YoungModulus
 			, SolverConstraints.CorotatedConstraints.bDoBlended
 			, SolverConstraints.CorotatedConstraints.BlendedZeta
-			, SolverForces.Damping
 			, SolverForces.bEnableGravity
 			, SolverConstraints.CorotatedConstraints.bEnableCorotatedConstraint
 			, SolverConstraints.bEnablePositionTargets
@@ -255,7 +253,8 @@ void UDeformableSolverComponent::ResetSimulationProperties(const FSolverTimingGr
 			, SolverConstraints.GaussSeidelConstraints.SphereRepulsion.bDoSphereRepulsion
 			, SolverConstraints.GaussSeidelConstraints.SphereRepulsion.SphereRepulsionRadius
 			, SolverConstraints.GaussSeidelConstraints.SphereRepulsion.SphereRepulsionStiffness
-			, SolverMuscleActivation.bDoMuscleActivation
+			, SolverMuscleActivation.GetDoLengthBasedMuscleActivation()
+			, SolverMuscleActivation.bOverrideMuscleActivationWithAnimatedCurves
 			, SolverConstraints.GaussSeidelConstraints.SpringCollision.bCollideWithFullmesh
 			, SolverConstraints.GaussSeidelConstraints.bEnableDynamicSprings
 		));
@@ -280,10 +279,8 @@ void UDeformableSolverComponent::BuildSimulationProxy()
 			, false /*SolverCollisions.SolverGridBasedCollisions.bUseGridBasedConstraints*/
 			, 25. /*SolverCollisions.SolverGridBasedCollisions.GridDx*/
 			, SolverEvolution.SolverQuasistatics.bDoQuasistatics
-			, SolverForces.YoungModulus
 			, SolverConstraints.CorotatedConstraints.bDoBlended
 			, SolverConstraints.CorotatedConstraints.BlendedZeta
-			, SolverForces.Damping
 			, SolverForces.bEnableGravity
 			, SolverConstraints.CorotatedConstraints.bEnableCorotatedConstraint
 			, SolverConstraints.bEnablePositionTargets
@@ -300,7 +297,8 @@ void UDeformableSolverComponent::BuildSimulationProxy()
 			, SolverConstraints.GaussSeidelConstraints.SphereRepulsion.bDoSphereRepulsion
 			, SolverConstraints.GaussSeidelConstraints.SphereRepulsion.SphereRepulsionRadius
 			, SolverConstraints.GaussSeidelConstraints.SphereRepulsion.SphereRepulsionStiffness
-			, SolverMuscleActivation.bDoMuscleActivation
+			, SolverMuscleActivation.GetDoLengthBasedMuscleActivation()
+			, SolverMuscleActivation.bOverrideMuscleActivationWithAnimatedCurves
 			, SolverConstraints.GaussSeidelConstraints.SpringCollision.bCollideWithFullmesh
 			, SolverConstraints.GaussSeidelConstraints.bEnableDynamicSprings
 		));
@@ -438,6 +436,32 @@ void UDeformableSolverComponent::ReadFromSimulation(float DeltaTime, const bool 
 				}
 			}
 		}
+	}
+}
+
+void UDeformableSolverComponent::ReadRestartData()
+{
+	if (FleshSolverProxy.Solver)
+	{
+		FDeformableSolver::FGameThreadAccess GameThreadSolver = GameThreadAccess();
+
+		Chaos::Softs::FDeformableDataMap DataMap;
+		for (TObjectPtr<UDeformablePhysicsComponent>& DeformableComponent : ConnectedObjects.DeformableComponents)
+		{
+			if (DeformableComponent)
+			{
+				if (IsSimulating(DeformableComponent))
+				{
+					DeformableComponent->PreSolverUpdate();
+					if (FDataMapValue Value = DeformableComponent->WriteRestartDataToSimulation())
+					{
+						DataMap.Add(DeformableComponent, Value);
+					}
+				}
+			}
+		}
+
+		GameThreadSolver.PushRestartPackage(GameThreadSolver.GetFrame(), MoveTemp(DataMap));
 	}
 }
 

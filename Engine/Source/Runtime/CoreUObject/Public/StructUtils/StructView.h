@@ -19,7 +19,7 @@
  * data can be mutated. Use FConstStructView to prevent mutation of the actual struct data.
  * See FConstStructView for examples.
  */
-struct FStructView
+struct [[nodiscard]] FStructView
 {
 public:
 
@@ -60,22 +60,6 @@ public:
 		return UE::StructUtils::GetStructPtr<T>(ScriptStruct, StructMemory);
 	}
 
-	/** Returns mutable reference to the struct, this getter assumes that all data is valid. */
-	template<typename T>
-	UE_DEPRECATED(5.3, "Use Get() instead")
-	T& GetMutable() const
-	{
-		return Get<T>();
-	}
-
-	/** Returns mutable pointer to the struct, or nullptr if cast is not valid. */
-	template<typename T>
-	UE_DEPRECATED(5.3, "Use GetPtr() instead")
-	T* GetMutablePtr() const
-	{
-		return GetPtr<T>();
-	}
-
 	/** Returns struct type. */
 	const UScriptStruct* GetScriptStruct() const
 	{
@@ -86,13 +70,6 @@ public:
 	uint8* GetMemory() const
 	{
 		return StructMemory;
-	}
-
-	/** Returns a mutable pointer to struct memory. */
-	UE_DEPRECATED(5.3, "Use GetMemory() instead")
-	uint8* GetMutableMemory()
-	{
-		return GetMemory();
 	}
 
 	/** Reset to empty. */
@@ -136,15 +113,15 @@ protected:
  *	TArray<TStructView<FTestStructBase>> TestArray;
  */
 template<typename BaseStructT>
-struct TStructView : FStructView
+struct [[nodiscard]] TStructView : FStructView
 {
 public:
 
 	explicit TStructView() = default;
 
 	template<typename T = BaseStructT, typename = std::enable_if_t<std::is_base_of_v<BaseStructT, std::decay_t<T>>>>
-	TStructView(BaseStructT& InStruct)
-		: FStructView(TBaseStructure<BaseStructT>::Get(), reinterpret_cast<uint8*>(&InStruct))
+	TStructView(T& InStruct)
+		: FStructView(T::StaticStruct(), reinterpret_cast<uint8*>(&InStruct))
 	{}
 
 	template<typename T = BaseStructT, typename = std::enable_if_t<std::is_base_of_v<BaseStructT, std::decay_t<T>>>>
@@ -166,14 +143,28 @@ public:
 	template<typename T = BaseStructT, typename = std::enable_if_t<std::is_base_of_v<BaseStructT, std::decay_t<T>>>>
 	T& Get() const
 	{
-		return UE::StructUtils::GetStructRef<BaseStructT>(ScriptStruct, StructMemory);
+		return UE::StructUtils::GetStructRef<T>(ScriptStruct, StructMemory);
 	}
 
 	/** Returns mutable pointer to the struct, or nullptr if cast is not valid. */
 	template<typename T = BaseStructT, typename = std::enable_if_t<std::is_base_of_v<BaseStructT, std::decay_t<T>>>>
 	T* GetPtr() const
 	{
-		return UE::StructUtils::GetStructPtr<T>(ScriptStruct, StructMemory);
+		if constexpr (std::is_same_v<BaseStructT, std::decay_t<T>>)
+		{
+			return ((T*)StructMemory);
+		}
+		else
+		{
+			return UE::StructUtils::GetStructPtr<T>(ScriptStruct, StructMemory);
+		}
+	}
+
+	/** Simplified accessor for members of the guaranteed minimum structure type */
+	BaseStructT* operator->() const
+	{
+		check(IsValid());
+		return GetPtr();
 	}
 
 	/** Comparison operators. Note: it does not compare the internal structure itself */
@@ -208,7 +199,7 @@ public:
  * e.g. FStructView A; const FStructView B; A = B; // compiles as the struct B is pointing to can't be made to point at something else but A isn't const.
  * e.g. const FStructView A; FStructView B; A = B; // doesn't compile as attempting to make const view point at something else
  */
-struct FConstStructView
+struct [[nodiscard]] FConstStructView
 {
 public:
 
@@ -254,22 +245,6 @@ public:
 	/** Returns const pointer to the struct, or nullptr if cast is not valid. */
 	template<typename T>
 	constexpr typename TEnableIf<TIsConst<T>::Value, T*>::Type GetPtr() const
-	{
-		return UE::StructUtils::GetStructPtr<T>(ScriptStruct, StructMemory);
-	}
-
-	/** Returns const reference to the struct, this getter assumes that all data is valid. */
-	template<typename T>
-	UE_DEPRECATED(5.3, "Use the version of this function which takes const in the template type")
-	constexpr typename TEnableIf<!TIsConst<T>::Value, const T&>::Type Get() const
-	{
-		return UE::StructUtils::GetStructRef<T>(ScriptStruct, StructMemory);
-	}
-
-	/** Returns const pointer to the struct, or nullptr if cast is not valid. */
-	template<typename T>
-	UE_DEPRECATED(5.3, "Use the version of this function which takes const in the template type")
-	constexpr typename TEnableIf<!TIsConst<T>::Value, const T*>::Type GetPtr() const
 	{
 		return UE::StructUtils::GetStructPtr<T>(ScriptStruct, StructMemory);
 	}
@@ -333,13 +308,13 @@ protected:
  *	TArray<TConstStructView<FTestStructBase>> TestArray;
  */
 template<typename BaseStructT>
-struct TConstStructView : FConstStructView
+struct [[nodiscard]] TConstStructView : FConstStructView
 {
 	explicit TConstStructView() = default;
 
 	template<typename T = BaseStructT, typename = std::enable_if_t<std::is_base_of_v<BaseStructT, std::decay_t<T>>>>
-	TConstStructView(const BaseStructT& InStruct)
-		: FConstStructView(TBaseStructure<T>::Get(), reinterpret_cast<const uint8*>(&InStruct))
+	TConstStructView(const T& InStruct)
+		: FConstStructView(T::StaticStruct(), reinterpret_cast<const uint8*>(&InStruct))
 	{}
 
 	template<typename T = BaseStructT, typename = std::enable_if_t<std::is_base_of_v<BaseStructT, std::decay_t<T>>>>
@@ -378,7 +353,21 @@ struct TConstStructView : FConstStructView
 	template<typename T = BaseStructT, typename = std::enable_if_t<std::is_base_of_v<BaseStructT, std::decay_t<T>>>>
 	constexpr const T* GetPtr() const
 	{
-		return UE::StructUtils::GetStructPtr<T>(ScriptStruct, StructMemory);
+		if constexpr (std::is_same_v<BaseStructT, std::decay_t<T>>)
+		{
+			return ((T*)StructMemory);
+		}
+		else
+		{
+			return UE::StructUtils::GetStructPtr<T>(ScriptStruct, StructMemory);
+		}
+	}
+
+	/** Simplified accessor for members of the guaranteed minimum structure type */
+	BaseStructT* operator->() const
+	{
+		check(IsValid());
+		return GetPtr();
 	}
 
 	/** Comparison operators. Note: it does not compare the internal structure itself */

@@ -3,15 +3,18 @@
 #include "DaySequenceModifierComponent.h"
 
 #include "DaySequence.h"
+#include "DaySequenceCameraModifier.h"
 #include "DaySequenceCollectionAsset.h"
 #include "DaySequenceModule.h"
 #include "DaySequencePlayer.h"
 #include "DaySequenceStaticTime.h"
+#include "DaySequenceSubsystem.h"
 #include "DaySequenceTrack.h"
 
 #include "MovieScene.h"
 #include "MovieSceneSection.h"
 #include "MovieSceneTrack.h"
+#include "Camera/CameraModifier.h"
 #include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SphereComponent.h"
@@ -20,6 +23,8 @@
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "Sections/MovieSceneSubSection.h"
 #include "Tracks/MovieSceneSubTrack.h"
+#include "Variants/MovieSceneTimeWarpVariant.h"
+#include "Variants/MovieSceneTimeWarpVariantPayloads.h"
 
 #define LOCTEXT_NAMESPACE "DaySequenceModifierComponent"
 
@@ -85,6 +90,14 @@ namespace UE::DaySequence
 		// @todo: unsupported shape?
 		return (InWorldPosition - ShapeComponent->GetComponentLocation()).Length();
 	}
+	
+	static TAutoConsoleVariable<bool> CVarModifierDisableWhenInvisible(
+		TEXT("DaySequence.Modifier.DisableWhenInvisible"),
+		false,
+		TEXT("When true, day sequence modifier components will automatically disable when they are made invisible."),
+		ECVF_Default
+	);
+	
 } // namespace UE::DaySequence
 
 void UDaySequenceModifierEasingFunction::Initialize(EEasingFunctionType EasingType)
@@ -260,6 +273,16 @@ void UDaySequenceModifierComponent::OnUnregister()
 void UDaySequenceModifierComponent::DaySequenceUpdate()
 {
 	CSV_SCOPED_TIMING_STAT(DaySequence, SequencePlayerUpdated);
+
+	bool bWantsOverride = false;
+
+	if (!OverrideUpdateIntervalHandle && TargetActor)
+	{
+		if (IDaySequencePlayer* Player = TargetActor->GetSequencePlayer())
+		{
+			OverrideUpdateIntervalHandle = Player->GetOverrideUpdateIntervalHandle();
+		}
+	}
 	
 	if (bIsComponentEnabled)
 	{
@@ -277,19 +300,40 @@ void UDaySequenceModifierComponent::DaySequenceUpdate()
 			DisableModifier();
 		}
 
-		if (OverrideUpdateIntervalHandle)
+		if (bIsEnabled && bSmoothBlending)
 		{
-			if (bIsEnabled && bSmoothBlending &&
-			FMath::IsWithin(GetBlendWeight(), 0.f + UE_KINDA_SMALL_NUMBER, 1.f - UE_KINDA_SMALL_NUMBER))
+			if (bForceSmoothBlending || FMath::IsWithin(GetBlendWeight(), 0.f + UE_KINDA_SMALL_NUMBER, 1.f - UE_KINDA_SMALL_NUMBER))
 			{
-				OverrideUpdateIntervalHandle->StartOverriding();
-			}
-			else
-			{
-				OverrideUpdateIntervalHandle->StopOverriding();
+				bWantsOverride = true;
 			}
 		}
 	}
+	
+	if (OverrideUpdateIntervalHandle)
+	{
+		if (bWantsOverride)
+		{
+			OverrideUpdateIntervalHandle->StartOverriding();
+		}
+		else
+		{
+			OverrideUpdateIntervalHandle->StopOverriding();
+		}
+	}
+}
+
+void UDaySequenceModifierComponent::PostLoad()
+{
+	Super::PostLoad();
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	// Transfer DaySequenceCollection (deprecated) to DaySequenceCollections
+	if (DaySequenceCollection)
+	{
+		DaySequenceCollections.Add(DaySequenceCollection);
+		DaySequenceCollection = nullptr;
+	}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 void UDaySequenceModifierComponent::BeginPlay()
@@ -402,12 +446,21 @@ void UDaySequenceModifierComponent::RemoveSubSequenceTrack()
 		}
 	};
 	
-	for (const TWeakObjectPtr<UMovieSceneSubSection> SubSection : SubSections)
+	for (const TWeakObjectPtr<UMovieSceneSubSection> WeakSubSection : SubSections)
 	{
+		const UMovieSceneSubSection* SubSection = WeakSubSection.Get();
+		
 #if WITH_EDITOR
-		ADaySequenceActor::OnSubSectionRemovedEvent.Broadcast(SubSection.Get());
+		ADaySequenceActor::OnSubSectionRemovedEvent.Broadcast(SubSection);
 #endif
-		RemoveSubTrack(SubSection.Get());
+
+		// When we untrack a subsection, we need to remove any associated resolve functions.
+		if (TargetActor && SubSection)
+		{
+			TargetActor->UnregisterBindingResolveFunction(SubSection->GetSequenceID());
+		}
+		
+		RemoveSubTrack(SubSection);
 	}
 	SubSections.Empty();
 
@@ -543,7 +596,7 @@ void UDaySequenceModifierComponent::SetInitialTimeOfDay()
 			{
 				auto WantsStaticTime = [this]() -> bool
 				{
-					return IsValid(this) && bIsEnabled && bIsComponentEnabled &&
+					return IsValidChecked(this) && bIsEnabled && bIsComponentEnabled &&
 						(DayNightCycle == EDayNightCycleMode::FixedTime || DayNightCycle == EDayNightCycleMode::RandomFixedTime);
 				};
 
@@ -551,7 +604,7 @@ void UDaySequenceModifierComponent::SetInitialTimeOfDay()
 				{
 					if (WantsStaticTime())
 					{
-						OutRequest.BlendWeight = Mode == EDaySequenceModifierMode::Volume ? GetBlendWeight() : 1.f;
+						OutRequest.BlendWeight = GetBlendWeight();
 						OutRequest.StaticTime = DayNightCycle == EDayNightCycleMode::RandomFixedTime ? RandomTime : DayNightCycleTime;
 						return true;
 					}
@@ -639,21 +692,34 @@ void UDaySequenceModifierComponent::ReinitializeSubSequence(ADaySequenceActor::F
 		
 		if (bUseCollection)
 		{
-			if (DaySequenceCollection)
+			for (UDaySequenceCollectionAsset* Collection : DaySequenceCollections)
 			{
-				for (const FDaySequenceCollectionEntry& Entry : DaySequenceCollection->DaySequences)
+				if (!Collection)
+				{
+					continue;
+				}
+				
+				for (const FDaySequenceCollectionEntry& Entry : Collection->DaySequences)
 				{
 					InitializeDaySequence(Entry);
 				}
 
-				for (TInstancedStruct<FProceduralDaySequence>& ProceduralEntry : DaySequenceCollection->ProceduralDaySequences)
+				for (TInstancedStruct<FProceduralDaySequence>& ProceduralEntry : Collection->ProceduralDaySequences)
 				{
 					if (!ProceduralEntry.IsValid())
 					{
 						continue;
 					}
 			
-					InitializeDaySequence(ProceduralEntry.GetMutable<FProceduralDaySequence>().GetSequence(TargetActor));
+					FProceduralDaySequence& ProceduralSequence = ProceduralEntry.GetMutable<FProceduralDaySequence>();
+ 
+					if (UDaySequence* Sequence = ProceduralSequence.GetSequence(TargetActor))
+					{
+						FDaySequenceCollectionEntry TempEntry(Sequence);
+						TempEntry.Conditions = ProceduralSequence.Conditions;
+  
+						InitializeDaySequence(TempEntry);
+					}
 				}
 			}
 		}
@@ -717,11 +783,31 @@ UMovieSceneSubSection* UDaySequenceModifierComponent::InitializeDaySequence(cons
 												| (bIgnoreBias ? EMovieSceneSubSectionFlags::IgnoreHierarchicalBias : EMovieSceneSubSectionFlags::None)
 												| (bBlendHierarchicalBias ? EMovieSceneSubSectionFlags::BlendHierarchicalBias : EMovieSceneSubSectionFlags::None);
 
+		const TRange<FFrameNumber> PlaybackRange = MovieScene->GetPlaybackRange();
 		SubSection->SetSequence(Sequence);
-		SubSection->SetRange(MovieScene->GetPlaybackRange());
+		SubSection->SetRange(PlaybackRange);
 		SubSection->SetIsActive(bActivate);
-		
-		TargetActor->UpdateSubSectionTimeScale(SubSection);
+
+		if (TargetActor->GetStaticTimeMode() == EDaySequenceStaticTimeMode::LocalTimeWarp)
+		{
+			if (FMovieSceneTimeWarpVariant* Variant = SubSection->GetTimeWarp())
+			{
+				UMovieScene* SubMovieScene = Sequence->GetMovieScene();
+				const FFrameRate TickResolution = SubMovieScene->GetTickResolution();
+				const FQualifiedFrameTime SubDuration = FQualifiedFrameTime(
+					UE::MovieScene::DiscreteSize(SubMovieScene->GetPlaybackRange()),
+					TickResolution);
+
+				const float TargetFixedRatio = FMath::Fmod(DayNightCycleTime / TargetActor->GetDayLength(), 1.0f);
+				const FTimecode TargetFixedTimecode = FTimecode(TargetFixedRatio * SubDuration.AsSeconds(), TickResolution, false, false);
+				const FFrameNumber TargetFrame = TargetFixedTimecode.ToFrameNumber(TickResolution);
+				Variant->Set(FMovieSceneTimeWarpFixedFrame{TargetFrame});
+			}
+		}
+		else
+		{
+			TargetActor->UpdateSubSectionTimeScale(SubSection);
+		}
 
 		RootTrack->AddSection(*SubSection);
 
@@ -730,7 +816,7 @@ UMovieSceneSubSection* UDaySequenceModifierComponent::InitializeDaySequence(cons
 		// width to facilitate blending, the label is clipped. So we use EaseOut here instead and
 		// ensure that the weight is inverted in Evaluate().
 		SubSection->Easing.bManualEaseOut = true;
-		SubSection->Easing.ManualEaseOutDuration = MovieScene->GetPlaybackRange().Size<FFrameNumber>().Value;
+		SubSection->Easing.ManualEaseOutDuration = PlaybackRange.Size<FFrameNumber>().Value;
 		EasingFunction->Initialize(UDaySequenceModifierEasingFunction::EEasingFunctionType::EaseOut);
 		SubSection->Easing.EaseOut = EasingFunction;
 
@@ -757,9 +843,26 @@ UMovieSceneSubSection* UDaySequenceModifierComponent::InitializeDaySequence(cons
 		SubSections.Add(SubSection);
 	}
 
+	if (Entry.Sequence)
+	{
+		if (const FGuid CameraModifierBindingGuid = Entry.Sequence->GetSpecializedBinding(EDaySequenceBindingReferenceSpecialization::CameraModifier); CameraModifierBindingGuid.IsValid())
+		{
+			TargetActor->RegisterBindingResolveFunction(SubSection->GetSequenceID(), CameraModifierBindingGuid, [this](TArray<UObject*, TInlineAllocator<1>>& InOutObjects) -> bool
+			{
+				if (TargetActor)
+				{
+					UObject* CameraModifier = TargetActor->GetCameraModifierManager()->GetCameraModifier(WeakBlendTarget.Get());
+					InOutObjects.Add(CameraModifier);
+				}
+						
+				return false; // don't allow default lookup
+			});
+		}
+	}
+	
 	const TFunction<void(void)> SetSubTrackMuteStateConditional = [this, SubSection, Conditions = Entry.Conditions.Conditions]()
 	{
-		if (!IsValid(this) || !IsValid(SubSection))
+		if (!IsValidChecked(this) || !IsValid(SubSection))
 		{
 			return;
 		}
@@ -780,7 +883,7 @@ UMovieSceneSubSection* UDaySequenceModifierComponent::InitializeDaySequence(cons
 
 	const TFunction<void(void)> SetSubTrackMuteStateUnconditional = [this, SubSection]()
 	{
-		if (!IsValid(this) || !IsValid(SubSection))
+		if (!IsValidChecked(this) || !IsValid(SubSection))
 		{
 			return;
 		}
@@ -890,6 +993,15 @@ void UDaySequenceModifierComponent::SetDayNightCycle(EDayNightCycleMode NewMode)
 EDayNightCycleMode UDaySequenceModifierComponent::GetDayNightCycle() const
 {
 	return DayNightCycle;
+}
+
+void UDaySequenceModifierComponent::SetBias(int32 NewBias)
+{
+	Bias = NewBias;
+}
+int32 UDaySequenceModifierComponent::GetBias() const
+{
+	return Bias;
 }
 
 void UDaySequenceModifierComponent::SetDayNightCycleTime(float Time)
@@ -1032,6 +1144,8 @@ float UDaySequenceModifierComponent::GetBlendWeight() const
 float UDaySequenceModifierComponent::UpdateInternalBlendWeight()
 {
 	CSV_SCOPED_TIMING_STAT(DaySequence, UpdateInternalBlendWeight);
+
+	const float PreviousBlendWeight = InternalBlendWeight;
 	
 	switch (Mode)
 	{
@@ -1039,7 +1153,9 @@ float UDaySequenceModifierComponent::UpdateInternalBlendWeight()
 	case EDaySequenceModifierMode::Global:
 		InternalBlendWeight = 1.f;
 		break;
-	
+
+	case EDaySequenceModifierMode::Time:
+		// Intentional fallthrough in order to determine if we are currently inside or outside the volume
 	case EDaySequenceModifierMode::Volume:
 		if (FVector BlendPosition; GetBlendPosition(BlendPosition))
 		{
@@ -1061,6 +1177,37 @@ float UDaySequenceModifierComponent::UpdateInternalBlendWeight()
 			InternalBlendWeight = 1.f;
 		}
 		break;
+	}
+
+	if (Mode == EDaySequenceModifierMode::Time)
+	{
+		if (const UWorld* World = GetWorld())
+		{
+			const float CurrentTime = World->GetTimeSeconds();
+            const float DeltaTime = CurrentTime - TimedBlendingLastUpdated;
+        	TimedBlendingLastUpdated = CurrentTime;
+            
+        	if (InternalBlendWeight > 0.f)
+        	{
+        		InternalBlendWeight = FMath::Clamp(PreviousBlendWeight + DeltaTime / FMath::Max(BlendTime, UE_SMALL_NUMBER), UE_SMALL_NUMBER, 1.f);
+        	}
+        	else
+        	{
+        		InternalBlendWeight = FMath::Clamp(PreviousBlendWeight - DeltaTime / FMath::Max(BlendTime, UE_SMALL_NUMBER), 0.f, 1.f);
+        	}
+		}
+		else
+		{
+			InternalBlendWeight = PreviousBlendWeight;
+		}
+	}
+	
+	if (UE::DaySequence::CVarModifierDisableWhenInvisible.GetValueOnAnyThread())
+	{
+		if (!IsVisible())
+		{
+			InternalBlendWeight = 0.f;
+		}
 	}
 
 	return InternalBlendWeight;

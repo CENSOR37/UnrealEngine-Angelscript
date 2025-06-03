@@ -28,6 +28,9 @@ class FPackagePath;
 class IAssetRegistry;
 class UPackage;
 
+namespace UE::Cook { class FCookDependency; }
+namespace UE::Cook { struct FCookDependencyContext; }
+
 namespace UE::DerivedData { struct FCacheKey; }
 
 namespace UE::EditorDomain
@@ -54,6 +57,9 @@ public:
 
 	bool bConstructed : 1 = false;
 	bool bConstructionComplete : 1 = false;
+
+	/** Whether or not this class is the source of a redirection.*/
+	bool bIsRedirected : 1 = false;
 };
 
 /** Threadsafe cache of ClassName -> Digest data for calculating EditorDomain Digests */
@@ -86,8 +92,9 @@ ESaveStorageResult SaveStorageResultFromString(FUtf8StringView Text);
  */
 FPackageDigest CalculatePackageDigest(IAssetRegistry& AssetRegistry, FName PackageName);
 FPackageDigest CalculatePackageDigest(const FAssetPackageData& PackageData, FName PackageName);
-/** FindOrAdd class digest for the given classpath, and append its hash onto the writer. Returns false if not found. */
-bool TryAppendClassDigests(FBlake3& Writer, TConstArrayView<FTopLevelAssetPath> ClassPaths, FString* OutErrorMessage);
+
+/** FindOrAdd class digests for the given class dependencies, and append hashes onto the writer. Returns false if not found. */
+bool TryAppendClassDigests(const TArrayView<UE::Cook::FCookDependency>& Dependencies, FBlake3& Writer, UE::Cook::FCookDependencyContext& Context);
 
 /** For any ClassNames not already in ClassDigests, look up their UStruct and add them. */
 void PrecacheClassDigests(TConstArrayView<FTopLevelAssetPath> ClassNames);
@@ -129,8 +136,8 @@ void UtilsCookInitialize();
  */
 FStringView RemoveConfigComment(FStringView Line);
 
-/** Parse Editor.ini:[TargetDomain]:IterativeClassDenyList */
-TSet<FTopLevelAssetPath> ConstructTargetIterativeClassBlockList();
+/** Parse Editor.ini:[CookSettings]:IncrementalClassDenyList */
+TSet<FTopLevelAssetPath> ConstructTargetIncrementalClassBlockList();
 
 #if ENABLE_COOK_STATS
 namespace CookStats

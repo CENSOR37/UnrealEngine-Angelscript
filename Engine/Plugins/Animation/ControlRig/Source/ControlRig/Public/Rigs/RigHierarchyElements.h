@@ -2,11 +2,13 @@
 
 #pragma once
 
-#include "CoreMinimal.h"
-#include "RigHierarchyDefines.h"
+#include "RigHierarchyComponents.h"
 #include "RigHierarchyMetadata.h"
 #include "RigConnectionRules.h"
+#include "RigReusableElementStorage.h"
 #include "RigHierarchyElements.generated.h"
+
+#define UE_API CONTROLRIG_API
 
 struct FRigVMExecuteContext;
 struct FRigBaseElement;
@@ -20,15 +22,16 @@ DECLARE_DELEGATE_ThreeParams(FRigElementMetadataTagChangedDelegate, const FRigEl
 DECLARE_DELEGATE_RetVal_ThreeParams(FTransform, FRigReferenceGetWorldTransformDelegate, const FRigVMExecuteContext*, const FRigElementKey& /* Key */, bool /* bInitial */);
 
 #define DECLARE_RIG_ELEMENT_METHODS(ElementType) \
+virtual UScriptStruct* GetScriptStruct() const override { return ElementType::StaticStruct(); } \
 template<typename T> \
 friend const T* Cast(const ElementType* InElement) \
 { \
-   return Cast<T>((const FRigBaseElement*) InElement); \
+	return Cast<T>((const FRigBaseElement*) InElement); \
 } \
 template<typename T> \
 friend T* Cast(ElementType* InElement) \
 { \
-   return Cast<T>((FRigBaseElement*) InElement); \
+	return Cast<T>((FRigBaseElement*) InElement); \
 } \
 template<typename T> \
 friend const T* CastChecked(const ElementType* InElement) \
@@ -39,6 +42,10 @@ template<typename T> \
 friend T* CastChecked(ElementType* InElement) \
 { \
 	return CastChecked<T>((FRigBaseElement*) InElement); \
+} \
+static bool IsClassOf(const FRigBaseElement* InElement) \
+{ \
+	return InElement->GetScriptStruct()->IsChildOf(StaticStruct()); \
 } \
 virtual int32 GetElementTypeIndex() const override { return (int32)ElementType::ElementTypeIndex; }
 
@@ -254,189 +261,41 @@ namespace ERigTransformStorageType
 	};
 }
 
-template<typename T>
-struct CONTROLRIG_API FRigReusableElementStorage
+class FRigCompactTransform
 {
-	TArray<T> Storage;
-	TArray<int32> FreeList;
+public:
+	UE_API FRigCompactTransform(FTransform& InTransform);
 
-	bool IsValidIndex(const int32& InIndex) const
+	enum ERepresentation : uint8
 	{
-		return Storage.IsValidIndex(InIndex);
-	}
+		Float_Zero_Identity_One = 0,
+		Float_Zero_Identity_Uniform = 1,
+		Float_Zero_Identity_NonUniform = 2,
+		Float_Zero_Quat_One = 3,
+		Float_Zero_Quat_Uniform = 4,
+		Float_Zero_Quat_NonUniform = 5,
+		Float_Position_Identity_One = 6,
+		Float_Position_Identity_Uniform = 7,
+		Float_Position_Identity_NonUniform = 8,
+		Float_Position_Quat_One = 9,
+		Float_Position_Quat_Uniform = 10,
+		Float_Position_Quat_NonUniform = 11,
+		Double_Complete = 12,
+		Last = Double_Complete,
+		Max = Last + 1 
+	};
 
-	int32 Num() const
-	{
-		return Storage.Num();
-	}
+	UE_API void Serialize(FArchive& Ar, const FRigHierarchySerializationSettings& InSettings, ERepresentation* OutRepresentation = nullptr);
+	UE_API void Save(FArchive& Ar, const FRigHierarchySerializationSettings& InSettings, ERepresentation* OutRepresentation = nullptr);
+	UE_API void Load(FArchive& Ar, const FRigHierarchySerializationSettings& InSettings, ERepresentation* OutRepresentation = nullptr);
 
-	T& operator[](int InIndex)
-	{
-		return Storage[InIndex];
-	}
+private:
 
-	const T& operator[](int InIndex) const
-	{
-		return Storage[InIndex];
-	}
-
-	typename TArray<T>::RangedForIteratorType begin() { return Storage.begin(); }
-	typename TArray<T>::RangedForIteratorType end() { return Storage.end(); }
-	typename TArray<T>::RangedForConstIteratorType begin() const { return Storage.begin(); }
-	typename TArray<T>::RangedForConstIteratorType end() const { return Storage.end(); }
-
-	const T* GetData() const
-	{
-		return Storage.GetData();
-	}
-
-	TArray<int32, TInlineAllocator<4>> Allocate(int32 InCount, const T& InDefault)
-	{
-		TArray<int32, TInlineAllocator<4>> Indices;
-	
-		const int32 NumToAllocate = InCount - FMath::Min(InCount, FreeList.Num());
-		if(NumToAllocate > 0)
-		{
-			Storage.Reserve(Storage.Num() + NumToAllocate);
-		}
-	
-		for(int32 Index = 0; Index < InCount; Index++)
-		{
-			if(FreeList.IsEmpty())
-			{
-				Indices.Push(Storage.Add(InDefault));
-			}
-			else
-			{
-				Indices.Push(FreeList.Pop(EAllowShrinking::No));
-				Storage[Indices.Last()] = InDefault;
-			}
-		}
-
-		return Indices;
-	}
-
-	void Deallocate(int32& InIndex, T** InStorage)
-	{
-		if(InIndex == INDEX_NONE)
-		{
-			return;
-		}
-#if WITH_EDITOR
-		check(Storage.IsValidIndex(InIndex));
-		check(!FreeList.Contains(InIndex));
-#endif
-		FreeList.Add(InIndex);
-		InIndex = INDEX_NONE;
-		if(InStorage)
-		{
-			*InStorage = nullptr;
-		}
-	}
-
-	void Deallocate(const TConstArrayView<int32>& InIndices)
-	{
-		if(InIndices.IsEmpty())
-		{
-			return;
-		}
-		FreeList.Reserve(FreeList.Num() + InIndices.Num());
-		for(int32 Index : InIndices)
-		{
-			if(Index != INDEX_NONE && !FreeList.Contains(Index))
-			{
-				Deallocate(Index, nullptr);
-			}
-		}
-	}
-
-	template<typename OwnerType>
-	void Deallocate(OwnerType* InOwner)
-	{
-		check(InOwner);
-		Deallocate(InOwner->StorageIndex, &InOwner->Storage);
-	}
-
-	void Reset(TFunction<void(int32, T&)> OnDestroyCallback = nullptr)
-	{
-		if(OnDestroyCallback)
-		{
-			for(int32 Index = 0; Index < Storage.Num(); Index++)
-			{
-				OnDestroyCallback(Index, Storage[Index]);
-			}
-		}
-		Storage.Reset();
-		FreeList.Reset();
-	}
-
-	bool Contains(int32 InIndex, const T* InStorage)
-	{
-		if(!IsValidIndex(InIndex))
-		{
-			return false;
-		}
-		return GetData() + InIndex == InStorage;
-	}
-
-	template<typename OwnerType>
-	bool Contains(const OwnerType* InOwner)
-	{
-		check(InOwner);
-		return Contains(InOwner->StorageIndex, InOwner->Storage);
-	}
-
-	TMap<int32, int32> Shrink(TFunction<void(int32, T&)> OnDestroyCallback = nullptr)
-	{
-		TMap<int32, int32> OldToNew;
-		
-		if(!FreeList.IsEmpty())
-		{
-			TArray<bool> ToRemove;
-
-			if(FreeList.Num() != Storage.Num() || OnDestroyCallback != nullptr)
-			{
-				ToRemove.AddZeroed(Storage.Num());
-				for(int32 FreeIndex : FreeList)
-				{
-					ToRemove[FreeIndex] = true;
-					if(OnDestroyCallback)
-					{
-						OnDestroyCallback(FreeIndex, Storage[FreeIndex]);
-					}
-				}
-			}
-
-			if(FreeList.Num() != Storage.Num())
-			{
-				TArray<T> NewStorage;
-				NewStorage.Reserve(FMath::Max(Storage.Num() - FreeList.Num(), 0));
-				for(int32 OldIndex = 0; OldIndex < Storage.Num(); OldIndex++)
-				{
-					if(!ToRemove[OldIndex])
-					{
-						OldToNew.Add(OldIndex, NewStorage.Add(Storage[OldIndex]));
-					}
-				}
-				Storage = NewStorage;
-			}
-			else
-			{
-				Storage.Reset();
-			}
-
-			FreeList.Reset();
-		}
-
-		FreeList.Shrink();
-		Storage.Shrink();
-
-		return OldToNew;
-	}
+	FTransform& Transform;
 };
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigTransformDirtyState
+struct FRigTransformDirtyState
 {
 public:
 
@@ -448,10 +307,10 @@ public:
 	{
 	}
 
-	const bool& Get() const;
-	bool& Get();
-	bool Set(bool InDirty);
-	FRigTransformDirtyState& operator =(const FRigTransformDirtyState& InOther);
+	UE_API const bool& Get() const;
+	UE_API bool& Get();
+	UE_API bool Set(bool InDirty);
+	UE_API FRigTransformDirtyState& operator =(const FRigTransformDirtyState& InOther);
 
 	int32 GetStorageIndex() const
 	{
@@ -460,8 +319,8 @@ public:
 
 private:
 
-	void LinkStorage(const TArrayView<bool>& InStorage);
-	void UnlinkStorage(FRigReusableElementStorage<bool>& InStorage);
+	UE_API void LinkStorage(const TArrayView<bool>& InStorage);
+	UE_API void UnlinkStorage(FRigReusableElementStorage<bool>& InStorage);
 
 	int32 StorageIndex;
 	bool* Storage;
@@ -475,7 +334,7 @@ private:
 };
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigLocalAndGlobalDirtyState
+struct FRigLocalAndGlobalDirtyState
 {
 	GENERATED_BODY()
 
@@ -485,7 +344,7 @@ public:
 	{
 	}
 
-	FRigLocalAndGlobalDirtyState& operator =(const FRigLocalAndGlobalDirtyState& InOther);
+	UE_API FRigLocalAndGlobalDirtyState& operator =(const FRigLocalAndGlobalDirtyState& InOther);
 
 	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = "DirtyState")
 	FRigTransformDirtyState Global;
@@ -495,14 +354,14 @@ public:
 
 private:
 
-	void LinkStorage(const TArrayView<bool>& InStorage);
-	void UnlinkStorage(FRigReusableElementStorage<bool>& InStorage);
+	UE_API void LinkStorage(const TArrayView<bool>& InStorage);
+	UE_API void UnlinkStorage(FRigReusableElementStorage<bool>& InStorage);
 
 	friend struct FRigCurrentAndInitialDirtyState;
 };
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigCurrentAndInitialDirtyState
+struct FRigCurrentAndInitialDirtyState
 {
 	GENERATED_BODY()
 
@@ -564,7 +423,7 @@ public:
 		GetDirtyFlag(InTransformType) = false;
 	}
 
-	FRigCurrentAndInitialDirtyState& operator =(const FRigCurrentAndInitialDirtyState& InOther);
+	UE_API FRigCurrentAndInitialDirtyState& operator =(const FRigCurrentAndInitialDirtyState& InOther);
 
 	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = "DirtyState")
 	FRigLocalAndGlobalDirtyState Current;
@@ -574,8 +433,8 @@ public:
 
 private:
 
-	void LinkStorage(const TArrayView<bool>& InStorage);
-	void UnlinkStorage(FRigReusableElementStorage<bool>& InStorage);
+	UE_API void LinkStorage(const TArrayView<bool>& InStorage);
+	UE_API void UnlinkStorage(FRigReusableElementStorage<bool>& InStorage);
 
 	friend class URigHierarchy;
 	friend class URigHierarchyController;
@@ -584,7 +443,7 @@ private:
 };
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigComputedTransform
+struct FRigComputedTransform
 {
 	GENERATED_BODY()
 
@@ -595,10 +454,10 @@ public:
 	, Storage(nullptr)
 	{}
 
-	void Save(FArchive& Ar, const FRigTransformDirtyState& InDirtyState);
-	void Load(FArchive& Ar, FRigTransformDirtyState& InDirtyState);
+	UE_API void Save(FArchive& Ar, const FRigHierarchySerializationSettings& InSettings, const FRigTransformDirtyState& InDirtyState);
+	UE_API void Load(FArchive& Ar, const FRigHierarchySerializationSettings& InSettings, FRigTransformDirtyState& InDirtyState);
 	
-	const FTransform& Get() const;
+	UE_API const FTransform& Get() const;
 
 	void Set(const FTransform& InTransform)
 	{
@@ -626,7 +485,7 @@ public:
 		return Equals(Get(), Other.Get());
 	}
 
-	FRigComputedTransform& operator =(const FRigComputedTransform& InOther);
+	UE_API FRigComputedTransform& operator =(const FRigComputedTransform& InOther);
 
 	int32 GetStorageIndex() const
 	{
@@ -635,8 +494,8 @@ public:
 
 private:
 
-	void LinkStorage(const TArrayView<FTransform>& InStorage);
-	void UnlinkStorage(FRigReusableElementStorage<FTransform>& InStorage);
+	UE_API void LinkStorage(const TArrayView<FTransform>& InStorage);
+	UE_API void UnlinkStorage(FRigReusableElementStorage<FTransform>& InStorage);
 	
 	int32 StorageIndex;
 	FTransform* Storage;
@@ -650,7 +509,7 @@ private:
 };
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigLocalAndGlobalTransform
+struct FRigLocalAndGlobalTransform
 {
 	GENERATED_BODY()
 
@@ -661,10 +520,10 @@ public:
     , Global()
 	{}
 
-	void Save(FArchive& Ar, const FRigLocalAndGlobalDirtyState& InDirtyState);
-	void Load(FArchive& Ar, FRigLocalAndGlobalDirtyState& OutDirtyState);
+	UE_API void Save(FArchive& Ar, const FRigHierarchySerializationSettings& InSettings, const FRigLocalAndGlobalDirtyState& InDirtyState);
+	UE_API void Load(FArchive& Ar, const FRigHierarchySerializationSettings& InSettings, FRigLocalAndGlobalDirtyState& OutDirtyState);
 
-	FRigLocalAndGlobalTransform& operator =(const FRigLocalAndGlobalTransform& InOther);
+	UE_API FRigLocalAndGlobalTransform& operator =(const FRigLocalAndGlobalTransform& InOther);
 
 	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = "Pose")
 	FRigComputedTransform Local;
@@ -674,14 +533,14 @@ public:
 
 private:
 	
-	void LinkStorage(const TArrayView<FTransform>& InStorage);
-	void UnlinkStorage(FRigReusableElementStorage<FTransform>& InStorage);
+	UE_API void LinkStorage(const TArrayView<FTransform>& InStorage);
+	UE_API void UnlinkStorage(FRigReusableElementStorage<FTransform>& InStorage);
 
 	friend struct FRigCurrentAndInitialTransform;
 };
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigCurrentAndInitialTransform
+struct FRigCurrentAndInitialTransform
 {
 	GENERATED_BODY()
 
@@ -750,8 +609,8 @@ public:
 		operator[](InTransformType).Set(InTransform);
 	}
 
-	void Save(FArchive& Ar, const FRigCurrentAndInitialDirtyState& InDirtyState);
-	void Load(FArchive& Ar, FRigCurrentAndInitialDirtyState& OutDirtyState);
+	UE_API void Save(FArchive& Ar, const FRigHierarchySerializationSettings& InSettings, const FRigCurrentAndInitialDirtyState& InDirtyState);
+	UE_API void Load(FArchive& Ar, const FRigHierarchySerializationSettings& InSettings, FRigCurrentAndInitialDirtyState& OutDirtyState);
 
 	bool operator == (const FRigCurrentAndInitialTransform& Other) const
 	{
@@ -761,7 +620,7 @@ public:
 			&& Initial.Global == Other.Initial.Global;
 	}
 
-	FRigCurrentAndInitialTransform& operator =(const FRigCurrentAndInitialTransform& InOther);
+	UE_API FRigCurrentAndInitialTransform& operator =(const FRigCurrentAndInitialTransform& InOther);
 
 	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = "Pose")
 	FRigLocalAndGlobalTransform Current;
@@ -771,8 +630,8 @@ public:
 	
 private:
 	
-	void LinkStorage(const TArrayView<FTransform>& InStorage);
-	void UnlinkStorage(FRigReusableElementStorage<FTransform>& InStorage);
+	UE_API void LinkStorage(const TArrayView<FTransform>& InStorage);
+	UE_API void UnlinkStorage(FRigReusableElementStorage<FTransform>& InStorage);
 
 	friend class URigHierarchy;
 	friend class URigHierarchyController;
@@ -781,7 +640,7 @@ private:
 };
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigPreferredEulerAngles
+struct FRigPreferredEulerAngles
 {
 	GENERATED_BODY()
 
@@ -793,8 +652,8 @@ struct CONTROLRIG_API FRigPreferredEulerAngles
 	, Initial(FVector::ZeroVector)
 	{}
 
-	void Save(FArchive& Ar);
-	void Load(FArchive& Ar);
+	UE_API void Save(FArchive& Ar);
+	UE_API void Load(FArchive& Ar);
 
 	bool operator == (const FRigPreferredEulerAngles& Other) const
 	{
@@ -803,18 +662,18 @@ struct CONTROLRIG_API FRigPreferredEulerAngles
 			Initial == Other.Initial;
 	}
 
-	void Reset();
+	UE_API void Reset();
 	FVector& Get(bool bInitial = false) { return bInitial ? Initial : Current; }
 	const FVector& Get(bool bInitial = false) const { return bInitial ? Initial : Current; }
-	FRotator GetRotator(bool bInitial = false) const;
-	FRotator SetRotator(const FRotator& InValue, bool bInitial = false, bool bFixEulerFlips = false);
-	FVector GetAngles(bool bInitial = false, EEulerRotationOrder InRotationOrder = DefaultRotationOrder) const;
-	void SetAngles(const FVector& InValue, bool bInitial = false, EEulerRotationOrder InRotationOrder = DefaultRotationOrder, bool bFixEulerFlips = false);
-	void SetRotationOrder(EEulerRotationOrder InRotationOrder);
+	UE_API FRotator GetRotator(bool bInitial = false) const;
+	UE_API FRotator SetRotator(const FRotator& InValue, bool bInitial = false, bool bFixEulerFlips = false);
+	UE_API FVector GetAngles(bool bInitial = false, EEulerRotationOrder InRotationOrder = DefaultRotationOrder) const;
+	UE_API void SetAngles(const FVector& InValue, bool bInitial = false, EEulerRotationOrder InRotationOrder = DefaultRotationOrder, bool bFixEulerFlips = false);
+	UE_API void SetRotationOrder(EEulerRotationOrder InRotationOrder);
 
 
-	FRotator GetRotatorFromQuat(const FQuat& InQuat) const;
-	FQuat GetQuatFromRotator(const FRotator& InRotator) const;
+	UE_API FRotator GetRotatorFromQuat(const FQuat& InQuat) const;
+	UE_API FQuat GetQuatFromRotator(const FRotator& InRotator) const;
 	
 	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = "Pose")
 	EEulerRotationOrder RotationOrder;
@@ -833,7 +692,7 @@ typedef TArray<FRigBaseElement*, TInlineAllocator<3>> FRigBaseElementChildrenArr
 //typedef TArray<FRigBaseElement*> FRigBaseElementParentArray;
 typedef TArray<FRigBaseElement*, TInlineAllocator<1>> FRigBaseElementParentArray;
 
-struct CONTROLRIG_API FRigElementHandle
+struct FRigElementHandle
 {
 public:
 
@@ -842,8 +701,8 @@ public:
 		, Key()
 	{}
 
-	FRigElementHandle(URigHierarchy* InHierarchy, const FRigElementKey& InKey);
-	FRigElementHandle(URigHierarchy* InHierarchy, const FRigBaseElement* InElement);
+	UE_API FRigElementHandle(URigHierarchy* InHierarchy, const FRigElementKey& InKey);
+	UE_API FRigElementHandle(URigHierarchy* InHierarchy, const FRigBaseElement* InElement);
 
 	bool IsValid() const { return Get() != nullptr; }
 	operator bool() const { return IsValid(); }
@@ -852,8 +711,8 @@ public:
 	URigHierarchy* GetHierarchy() { return Hierarchy.Get(); }
 	const FRigElementKey& GetKey() const { return Key; }
 
-	const FRigBaseElement* Get() const;
-	FRigBaseElement* Get();
+	UE_API const FRigBaseElement* Get() const;
+	UE_API FRigBaseElement* Get();
 
 	template<typename T>
 	T* Get()
@@ -885,8 +744,62 @@ private:
 	FRigElementKey Key;
 };
 
+struct FRigComponentHandle
+{
+public:
+
+	FRigComponentHandle()
+		: Key()
+	{
+	}
+
+	UE_API FRigComponentHandle(URigHierarchy* InHierarchy, const FRigComponentKey& InKey);
+	UE_API FRigComponentHandle(URigHierarchy* InHierarchy, const FRigBaseComponent* InComponent);
+
+	bool IsValid() const { return Get() != nullptr; }
+	operator bool() const { return IsValid(); }
+	
+	const URigHierarchy* GetHierarchy() const { return Hierarchy.Get(); }
+	URigHierarchy* GetHierarchy() { return Hierarchy.Get(); }
+	const FRigElementKey& GetElementKey() const { return Key.ElementKey; }
+	const FRigComponentKey& GetComponentKey() const { return Key; }
+	const FName& GetComponentName() const { return Key.Name; }
+
+	UE_API const FRigBaseComponent* Get() const;
+	UE_API FRigBaseComponent* Get();
+
+	template<typename T>
+	T* Get()
+	{
+		return Cast<T>(Get());
+	}
+
+	template<typename T>
+	const T* Get() const
+	{
+		return Cast<T>(Get());
+	}
+
+	template<typename T>
+	T* GetChecked()
+	{
+		return CastChecked<T>(Get());
+	}
+
+	template<typename T>
+	const T* GetChecked() const
+	{
+		return CastChecked<T>(Get());
+	}
+
+private:
+
+	TWeakObjectPtr<URigHierarchy> Hierarchy;
+	FRigComponentKey Key;
+};
+
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigBaseElement
+struct FRigBaseElement
 {
 	GENERATED_BODY()
 
@@ -902,7 +815,6 @@ public:
 		NullElement,
 		ControlElement,
 		CurveElement,
-		PhysicsElement,
 		ReferenceElement,
 		ConnectorElement,
 		SocketElement,
@@ -910,10 +822,10 @@ public:
 		Max
 	};
 
-	static const EElementIndex ElementTypeIndex;
+	static UE_API const EElementIndex ElementTypeIndex;
 
 	FRigBaseElement() = default;
-	virtual ~FRigBaseElement();
+	UE_API virtual ~FRigBaseElement();
 
 	FRigBaseElement(const FRigBaseElement& InOther)
 	{
@@ -927,6 +839,7 @@ public:
 		// with BP and details view wrappers. 
 		// These copies are solely intended for UControlRig::OnControlSelected_BP
 		Key = InOther.Key;
+		CachedNameString.Reset();
 		Index = InOther.Index;
 		SubIndex = InOther.SubIndex;
 		CreatedAtInstructionIndex = InOther.CreatedAtInstructionIndex;
@@ -936,12 +849,6 @@ public:
 	
 	virtual int32 GetElementTypeIndex() const { return ElementTypeIndex; }
 	static int32 GetElementTypeCount() { return EElementIndex::Max; }
-
-	enum ESerializationPhase
-	{
-		StaticData,
-		InterElementData
-	};
 
 protected:
 	// Only derived types should be able to construct this one.
@@ -983,15 +890,18 @@ protected:
 
 	// Index into the metadata storage for this element.
 	int32 MetadataStorageIndex = INDEX_NONE;
+
+	// The indices of the components on this element
+	TArray<int32> ComponentIndices;
 	
 	mutable FString CachedNameString;
 
 public:
 
-	UScriptStruct* GetElementStruct() const;
-	void Serialize(FArchive& Ar, ESerializationPhase SerializationPhase);
-	virtual void Save(FArchive& Ar, ESerializationPhase SerializationPhase);
-	virtual void Load(FArchive& Ar, ESerializationPhase SerializationPhase);
+	virtual UScriptStruct* GetScriptStruct() const { return FRigBaseElement::StaticStruct(); }
+	UE_API void Serialize(FArchive& Ar, const FRigHierarchySerializationSettings& InSettings);
+	UE_API virtual void Save(FArchive& Ar, const FRigHierarchySerializationSettings& InSettings);
+	UE_API virtual void Load(FArchive& Ar, const FRigHierarchySerializationSettings& InSettings);
 
 	const FName& GetFName() const { return Key.Name; }
 	const FString& GetName() const
@@ -1015,18 +925,45 @@ public:
 	URigHierarchy* GetOwner() { return Owner; }
 
 	// Metadata
-	FRigBaseMetadata* GetMetadata(const FName& InName, ERigMetadataType InType = ERigMetadataType::Invalid);
-	const FRigBaseMetadata* GetMetadata(const FName& InName, ERigMetadataType InType) const;
-	bool SetMetadata(const FName& InName, ERigMetadataType InType, const void* InData, int32 InSize);
-	FRigBaseMetadata* SetupValidMetadata(const FName& InName, ERigMetadataType InType);
-	bool RemoveMetadata(const FName& InName);
-	bool RemoveAllMetadata();
+	UE_API FRigBaseMetadata* GetMetadata(const FName& InName, ERigMetadataType InType = ERigMetadataType::Invalid);
+	UE_API const FRigBaseMetadata* GetMetadata(const FName& InName, ERigMetadataType InType) const;
+	UE_API bool SetMetadata(const FName& InName, ERigMetadataType InType, const void* InData, int32 InSize);
+	UE_API FRigBaseMetadata* SetupValidMetadata(const FName& InName, ERigMetadataType InType);
+	UE_API bool RemoveMetadata(const FName& InName);
+	UE_API bool RemoveAllMetadata();
 	
-	void NotifyMetadataTagChanged(const FName& InTag, bool bAdded);
+	UE_API void NotifyMetadataTagChanged(const FName& InTag, bool bAdded);
+
+	// Components
+	UE_API int32 NumComponents() const;
+	UE_API const FRigBaseComponent* GetComponent(int32 InIndex) const;
+	UE_API FRigBaseComponent* GetComponent(int32 InIndex);
+	UE_API const FRigBaseComponent* FindComponent(const FName& InName) const;
+	UE_API FRigBaseComponent* FindComponent(const FName& InName);
+	UE_API const FRigBaseComponent* GetFirstComponent(const UScriptStruct* InComponentStruct) const;
+	UE_API FRigBaseComponent* GetFirstComponent(const UScriptStruct* InComponentStruct);
+	UE_API TArray<FRigComponentKey> GetComponentKeys() const;
+
+	template<typename T>
+	const T* GetFirstComponent() const
+	{
+		return Cast<T>(GetFirstComponent(T::StaticStruct()));
+	}
+
+	template<typename T>
+	T* GetFirstComponent()
+	{
+		return Cast<T>(GetFirstComponent(T::StaticStruct()));
+	}
 
 	virtual int32 GetNumTransforms() const { return 0; }
 	virtual int32 GetNumCurves() const { return 0; }
-	
+
+	bool IsA(const UScriptStruct* InScriptStruct) const
+	{
+		return GetScriptStruct()->IsChildOf(InScriptStruct);
+	}
+
 	template<typename T>
 	bool IsA() const { return T::IsClassOf(this); }
 
@@ -1082,27 +1019,28 @@ public:
 protected:
 	// Used to initialize this base element during URigHierarchy::CopyHierarchy. Once all elements are
 	// initialized, the sub-class data copying is done using CopyFrom.
-	void InitializeFrom(const FRigBaseElement* InOther);
+	UE_API void InitializeFrom(const FRigBaseElement* InOther);
 
 	// helper function to be called as part of URigHierarchy::CopyHierarchy
-	virtual void CopyFrom(const FRigBaseElement* InOther);
+	UE_API virtual void CopyFrom(const FRigBaseElement* InOther);
 
 	virtual void LinkStorage(const TArrayView<FTransform>& InTransforms, const TArrayView<bool>& InDirtyStates, const TArrayView<float>& InCurves) {}
 	virtual void UnlinkStorage(FRigReusableElementStorage<FTransform>& InTransforms, FRigReusableElementStorage<bool>& InDirtyStates, FRigReusableElementStorage<float>& InCurves) {}
 
-	friend class FControlRigEditor;
+	friend class FControlRigBaseEditor;
 	friend class URigHierarchy;
 	friend class URigHierarchyController;
 	friend struct FRigElementKeyAndIndex;
+	friend class UControlRigWrapperObject;
 };
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigTransformElement : public FRigBaseElement
+struct FRigTransformElement : public FRigBaseElement
 {
 	GENERATED_BODY()
 	DECLARE_RIG_ELEMENT_METHODS(FRigTransformElement)
 
-	static const EElementIndex ElementTypeIndex;
+	static UE_API const EElementIndex ElementTypeIndex;
 
 	FRigTransformElement() = default;
 	FRigTransformElement(const FRigTransformElement& InOther)
@@ -1118,18 +1056,18 @@ struct CONTROLRIG_API FRigTransformElement : public FRigBaseElement
 	}
 	virtual ~FRigTransformElement() override {}
 
-	virtual void Save(FArchive& A, ESerializationPhase SerializationPhase) override;
-	virtual void Load(FArchive& Ar, ESerializationPhase SerializationPhase) override;
+	UE_API virtual void Save(FArchive& A, const FRigHierarchySerializationSettings& InSettings) override;
+	UE_API virtual void Load(FArchive& Ar, const FRigHierarchySerializationSettings& InSettings) override;
 
-	virtual void CopyPose(FRigBaseElement* InOther, bool bCurrent, bool bInitial, bool bWeights) override;
+	UE_API virtual void CopyPose(FRigBaseElement* InOther, bool bCurrent, bool bInitial, bool bWeights) override;
 
 	// Current and Initial, both in Local and Global
 	virtual int32 GetNumTransforms() const override { return 4; }
 
-	const FRigCurrentAndInitialTransform& GetTransform() const;
-	FRigCurrentAndInitialTransform& GetTransform();
-	const FRigCurrentAndInitialDirtyState& GetDirtyState() const;
-	FRigCurrentAndInitialDirtyState& GetDirtyState();
+	UE_API const FRigCurrentAndInitialTransform& GetTransform() const;
+	UE_API FRigCurrentAndInitialTransform& GetTransform();
+	UE_API const FRigCurrentAndInitialDirtyState& GetDirtyState() const;
+	UE_API FRigCurrentAndInitialDirtyState& GetDirtyState();
 
 protected:
 	
@@ -1173,40 +1111,30 @@ protected:
 	typedef TArray<FElementToDirty, TInlineAllocator<3>> FElementsToDirtyArray;  
 	FElementsToDirtyArray ElementsToDirty;
 
-	static bool IsClassOf(const FRigBaseElement* InElement)
-	{
-		return InElement->GetType() == ERigElementType::Bone ||
-			InElement->GetType() == ERigElementType::Null ||
-			InElement->GetType() == ERigElementType::Control ||
-			InElement->GetType() == ERigElementType::Physics ||
-			InElement->GetType() == ERigElementType::Reference ||
-			InElement->GetType() == ERigElementType::Socket;
-	}
+	UE_API virtual void CopyFrom(const FRigBaseElement* InOther) override;
 
-	virtual void CopyFrom(const FRigBaseElement* InOther) override;
-
-	virtual void LinkStorage(const TArrayView<FTransform>& InTransforms, const TArrayView<bool>& InDirtyStates, const TArrayView<float>& InCurves) override;
-	virtual void UnlinkStorage(FRigReusableElementStorage<FTransform>& InTransforms, FRigReusableElementStorage<bool>& InDirtyStates, FRigReusableElementStorage<float>& InCurves) override;
+	UE_API virtual void LinkStorage(const TArrayView<FTransform>& InTransforms, const TArrayView<bool>& InDirtyStates, const TArrayView<float>& InCurves) override;
+	UE_API virtual void UnlinkStorage(FRigReusableElementStorage<FTransform>& InTransforms, FRigReusableElementStorage<bool>& InDirtyStates, FRigReusableElementStorage<float>& InCurves) override;
 
 	friend class URigHierarchy;
 	friend class URigHierarchyController;
 	friend struct FRigBaseElement;
-	friend class FControlRigEditor;
+	friend class FControlRigBaseEditor;
 };
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigSingleParentElement : public FRigTransformElement
+struct FRigSingleParentElement : public FRigTransformElement
 {
 	GENERATED_BODY()
 	DECLARE_RIG_ELEMENT_METHODS(FRigSingleParentElement)
 
-	static const EElementIndex ElementTypeIndex;
+	static UE_API const EElementIndex ElementTypeIndex;
 
 	FRigSingleParentElement() = default;
 	virtual ~FRigSingleParentElement() override {}
 
-	virtual void Save(FArchive& A, ESerializationPhase SerializationPhase) override;
-	virtual void Load(FArchive& Ar, ESerializationPhase SerializationPhase) override;
+	UE_API virtual void Save(FArchive& A, const FRigHierarchySerializationSettings& InSettings) override;
+	UE_API virtual void Load(FArchive& Ar, const FRigHierarchySerializationSettings& InSettings) override;
 
 	FRigTransformElement* ParentElement = nullptr;
 
@@ -1215,22 +1143,14 @@ protected:
 		: FRigTransformElement(InOwner, InType)
 	{}
 
-	virtual void CopyFrom(const FRigBaseElement* InOther) override;
+	UE_API virtual void CopyFrom(const FRigBaseElement* InOther) override;
 
-	static bool IsClassOf(const FRigBaseElement* InElement)
-	{
-		return InElement->GetType() == ERigElementType::Bone ||
-			InElement->GetType() == ERigElementType::Physics ||
-			InElement->GetType() == ERigElementType::Reference ||
-			InElement->GetType() == ERigElementType::Socket;
-	}
-	
 	friend class URigHierarchy;
 	friend struct FRigBaseElement;
 };
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigElementWeight
+struct FRigElementWeight
 {
 public:
 	GENERATED_BODY()
@@ -1302,18 +1222,20 @@ public:
 };
 
 USTRUCT()
-struct CONTROLRIG_API FRigElementParentConstraint
+struct FRigElementParentConstraint
 {
 	GENERATED_BODY()
 
 	FRigTransformElement* ParentElement;
 	FRigElementWeight Weight;
 	FRigElementWeight InitialWeight;
+	FName DisplayLabel;
 	mutable FTransform Cache;
 	mutable bool bCacheIsDirty;
 		
 	FRigElementParentConstraint()
 		: ParentElement(nullptr)
+		, DisplayLabel(NAME_None)
 	{
 		Cache = FTransform::Identity;
 		bCacheIsDirty = true;
@@ -1345,20 +1267,20 @@ typedef TArray<FRigElementParentConstraint, TInlineAllocator<1>> FRigElementPare
 #endif
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigMultiParentElement : public FRigTransformElement
+struct FRigMultiParentElement : public FRigTransformElement
 {
 	GENERATED_BODY()
 	DECLARE_RIG_ELEMENT_METHODS(FRigMultiParentElement)
 
-	static const EElementIndex ElementTypeIndex;
+	static UE_API const EElementIndex ElementTypeIndex;
 
 	FRigMultiParentElement() = default;	
 	virtual ~FRigMultiParentElement() override {}
 
-	virtual void Save(FArchive& A, ESerializationPhase SerializationPhase) override;
-	virtual void Load(FArchive& Ar, ESerializationPhase SerializationPhase) override;
+	UE_API virtual void Save(FArchive& A, const FRigHierarchySerializationSettings& InSettings) override;
+	UE_API virtual void Load(FArchive& Ar, const FRigHierarchySerializationSettings& InSettings) override;
 
-	virtual void CopyPose(FRigBaseElement* InOther, bool bCurrent, bool bInitial, bool bWeights) override;
+	UE_API virtual void CopyPose(FRigBaseElement* InOther, bool bCurrent, bool bInitial, bool bWeights) override;
 	
 	FRigElementParentConstraintArray ParentConstraints;
 	TMap<FRigElementKey, int32> IndexLookup;
@@ -1368,14 +1290,9 @@ protected:
 		: FRigTransformElement(InOwner, InType)
 	{}
 
-	virtual void CopyFrom(const FRigBaseElement* InOther) override;
+	UE_API virtual void CopyFrom(const FRigBaseElement* InOther) override;
 	
 private:
-	static bool IsClassOf(const FRigBaseElement* InElement)
-	{
-		return InElement->GetType() == ERigElementType::Null ||
-			InElement->GetType() == ERigElementType::Control;
-	}
 
 	friend class URigHierarchy;
 	friend struct FRigBaseElement;
@@ -1383,14 +1300,14 @@ private:
 
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigBoneElement : public FRigSingleParentElement
+struct FRigBoneElement : public FRigSingleParentElement
 {
 public:
 	
 	GENERATED_BODY()
 	DECLARE_RIG_ELEMENT_METHODS(FRigBoneElement)
 
-	static const EElementIndex ElementTypeIndex;
+	static UE_API const EElementIndex ElementTypeIndex;
 
 	UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Category = RigElement)
 	ERigBoneType BoneType = ERigBoneType::User;
@@ -1410,34 +1327,29 @@ public:
 	
 	virtual ~FRigBoneElement() override {}
 
-	virtual void Save(FArchive& A, ESerializationPhase SerializationPhase) override;
-	virtual void Load(FArchive& Ar, ESerializationPhase SerializationPhase) override;
+	UE_API virtual void Save(FArchive& A, const FRigHierarchySerializationSettings& InSettings) override;
+	UE_API virtual void Load(FArchive& Ar, const FRigHierarchySerializationSettings& InSettings) override;
 
 private:
 	explicit FRigBoneElement(URigHierarchy* InOwner)
 		: FRigSingleParentElement(InOwner, ERigElementType::Bone)
 	{}
 
-	virtual void CopyFrom(const FRigBaseElement* InOther) override;
-
-	static bool IsClassOf(const FRigBaseElement* InElement)
-	{
-		return InElement->GetType() == ERigElementType::Bone;
-	}
+	UE_API virtual void CopyFrom(const FRigBaseElement* InOther) override;
 
 	friend class URigHierarchy;
 	friend struct FRigBaseElement;
 };
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigNullElement final : public FRigMultiParentElement
+struct FRigNullElement final : public FRigMultiParentElement
 {
 public:
 	
 	GENERATED_BODY()
 	DECLARE_RIG_ELEMENT_METHODS(FRigNullElement)
 
-	static const EElementIndex ElementTypeIndex;
+	static UE_API const EElementIndex ElementTypeIndex;
 
 	FRigNullElement() 
 		: FRigNullElement(nullptr)
@@ -1450,13 +1362,59 @@ private:
 		: FRigMultiParentElement(InOwner, ERigElementType::Null)
 	{}
 
-	static bool IsClassOf(const FRigBaseElement* InElement)
-	{
-		return InElement->GetType() == ERigElementType::Null;
-	}
-
 	friend class URigHierarchy;
 	friend struct FRigBaseElement;
+};
+
+USTRUCT(BlueprintType)
+struct FRigElementKeyWithLabel
+{
+	GENERATED_BODY()
+
+	FRigElementKeyWithLabel()
+		: Key()
+		, Label(NAME_None)
+	{
+	}
+	
+	explicit FRigElementKeyWithLabel(const FRigElementKey& InKey, const FName& InLabel = NAME_None)
+		: Key(InKey)
+		, Label(InLabel)
+	{
+	}
+
+	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Customization, meta=(DisplayName="Item"))
+	FRigElementKey Key;
+
+	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Customization)
+	FName Label;
+
+	const FName& GetLabel() const
+	{
+		return Label.IsNone() ? Key.Name : Label;
+	}
+
+	friend uint32 GetTypeHash(const FRigElementKeyWithLabel& InKeyWithLabel)
+	{
+		return GetTypeHash(InKeyWithLabel.Key);
+	}
+
+	bool operator ==(const FRigElementKeyWithLabel& InOther) const
+	{
+		return InOther.Key == Key && InOther.Label == Label;
+	}
+
+	bool operator ==(const FRigElementKey& InOther) const
+	{
+		return InOther == Key;
+	}
+
+	friend FArchive& operator<<(FArchive& Ar, FRigElementKeyWithLabel& KeyWithLabel)
+	{
+		Ar << KeyWithLabel.Key;
+		Ar << KeyWithLabel.Label;
+		return Ar;
+	}
 };
 
 USTRUCT(BlueprintType)
@@ -1465,7 +1423,7 @@ struct FRigControlElementCustomization
 	GENERATED_BODY()
 
 	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Customization)
-	TArray<FRigElementKey> AvailableSpaces;
+	TArray<FRigElementKeyWithLabel> AvailableSpaces;
 
 	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Customization)
 	TArray<FRigElementKey> RemovedSpaces;
@@ -1486,14 +1444,14 @@ enum class ERigControlTransformChannel : uint8
 };
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigControlSettings
+struct FRigControlSettings
 {
 	GENERATED_BODY()
 
-	FRigControlSettings();
+	UE_API FRigControlSettings();
 
-	void Save(FArchive& Ar);
-	void Load(FArchive& Ar);
+	UE_API void Save(FArchive& Ar);
+	UE_API void Load(FArchive& Ar);
 
 	friend uint32 GetTypeHash(const FRigControlSettings& Settings);
 
@@ -1642,6 +1600,12 @@ struct CONTROLRIG_API FRigControlSettings
 	UPROPERTY(meta=(DeprecatedProperty, DeprecationMessage = "Use animation_type or shape_visible instead."))
 	bool bShapeEnabled_DEPRECATED = true;
 #endif
+
+	/**
+	 * Transient storage for overrides when changing the shape transform
+	 */
+	UPROPERTY(BlueprintReadOnly, Transient, Category = Animation)
+	FTransform ShapeTransform;
 	
 	/** Applies the limits expressed by these settings to a value */
 	void ApplyLimits(FRigControlValue& InOutValue) const
@@ -1665,14 +1629,14 @@ struct CONTROLRIG_API FRigControlSettings
 		return Value;
 	}
 
-	bool operator == (const FRigControlSettings& InOther) const;
+	UE_API bool operator == (const FRigControlSettings& InOther) const;
 
 	bool operator != (const FRigControlSettings& InOther) const
 	{
 		return !(*this == InOther);
 	}
 
-	void SetupLimitArrayForType(bool bLimitTranslation = false, bool bLimitRotation = false, bool bLimitScale = false);
+	UE_API void SetupLimitArrayForType(bool bLimitTranslation = false, bool bLimitRotation = false, bool bLimitScale = false);
 
 	bool IsAnimatable() const
 	{
@@ -1748,14 +1712,14 @@ struct CONTROLRIG_API FRigControlSettings
 };
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigControlElement final : public FRigMultiParentElement
+struct FRigControlElement final : public FRigMultiParentElement
 {
 	public:
 	
 	GENERATED_BODY()
 	DECLARE_RIG_ELEMENT_METHODS(FRigControlElement)
 
-	static const EElementIndex ElementTypeIndex;
+	static UE_API const EElementIndex ElementTypeIndex;
 
 	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Control)
 	FRigControlSettings Settings;
@@ -1763,14 +1727,14 @@ struct CONTROLRIG_API FRigControlElement final : public FRigMultiParentElement
 	// Current and Initial, both in Local and Global, for Pose, Offset and Shape
 	virtual int32 GetNumTransforms() const override { return 12; }
 	
-	const FRigCurrentAndInitialTransform& GetOffsetTransform() const;
-	FRigCurrentAndInitialTransform& GetOffsetTransform();
-	const FRigCurrentAndInitialDirtyState& GetOffsetDirtyState() const;
-	FRigCurrentAndInitialDirtyState& GetOffsetDirtyState();
-	const FRigCurrentAndInitialTransform& GetShapeTransform() const;
-	FRigCurrentAndInitialTransform& GetShapeTransform();
-	const FRigCurrentAndInitialDirtyState& GetShapeDirtyState() const;
-	FRigCurrentAndInitialDirtyState& GetShapeDirtyState();
+	UE_API const FRigCurrentAndInitialTransform& GetOffsetTransform() const;
+	UE_API FRigCurrentAndInitialTransform& GetOffsetTransform();
+	UE_API const FRigCurrentAndInitialDirtyState& GetOffsetDirtyState() const;
+	UE_API FRigCurrentAndInitialDirtyState& GetOffsetDirtyState();
+	UE_API const FRigCurrentAndInitialTransform& GetShapeTransform() const;
+	UE_API FRigCurrentAndInitialTransform& GetShapeTransform();
+	UE_API const FRigCurrentAndInitialDirtyState& GetShapeDirtyState() const;
+	UE_API FRigCurrentAndInitialDirtyState& GetShapeDirtyState();
 
 	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = RigElement)
 	FRigPreferredEulerAngles PreferredEulerAngles;
@@ -1819,30 +1783,29 @@ struct CONTROLRIG_API FRigControlElement final : public FRigMultiParentElement
 		{
 			return false;
 		}
+		if (Settings.AnimationType == ERigControlAnimationType::ProxyControl)
+		{
+			return false;
+		}
 		return true;
 	}
 
-	virtual void Save(FArchive& A, ESerializationPhase SerializationPhase) override;
-	virtual void Load(FArchive& Ar, ESerializationPhase SerializationPhase) override;
+	UE_API virtual void Save(FArchive& A, const FRigHierarchySerializationSettings& InSettings) override;
+	UE_API virtual void Load(FArchive& Ar, const FRigHierarchySerializationSettings& InSettings) override;
 
-	virtual void CopyPose(FRigBaseElement* InOther, bool bCurrent, bool bInitial, bool bWeights) override;
+	UE_API virtual void CopyPose(FRigBaseElement* InOther, bool bCurrent, bool bInitial, bool bWeights) override;
 
 protected:
 
-	virtual void LinkStorage(const TArrayView<FTransform>& InTransforms, const TArrayView<bool>& InDirtyStates, const TArrayView<float>& InCurves) override;
-	virtual void UnlinkStorage(FRigReusableElementStorage<FTransform>& InTransforms, FRigReusableElementStorage<bool>& InDirtyStates, FRigReusableElementStorage<float>& InCurves) override;
+	UE_API virtual void LinkStorage(const TArrayView<FTransform>& InTransforms, const TArrayView<bool>& InDirtyStates, const TArrayView<float>& InCurves) override;
+	UE_API virtual void UnlinkStorage(FRigReusableElementStorage<FTransform>& InTransforms, FRigReusableElementStorage<bool>& InDirtyStates, FRigReusableElementStorage<float>& InCurves) override;
 	
 private:
 	explicit FRigControlElement(URigHierarchy* InOwner)
 		: FRigMultiParentElement(InOwner, ERigElementType::Control)
 	{ }
 
-	virtual void CopyFrom(const FRigBaseElement* InOther) override;
-
-	static bool IsClassOf(const FRigBaseElement* InElement)
-	{
-		return InElement->GetType() == ERigElementType::Control;
-	}
+	UE_API virtual void CopyFrom(const FRigBaseElement* InOther) override;
 
 	// Offset storage for this element.
 	FRigCurrentAndInitialTransform OffsetStorage;
@@ -1855,16 +1818,16 @@ private:
 	friend class URigHierarchy;
 	friend class URigHierarchyController;
 	friend struct FRigBaseElement;
-	friend class FControlRigEditor;
+	friend class FControlRigBaseEditor;
 };
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigCurveElement final : public FRigBaseElement
+struct FRigCurveElement final : public FRigBaseElement
 {
 	GENERATED_BODY()
 	DECLARE_RIG_ELEMENT_METHODS(FRigCurveElement)
 
-	static const EElementIndex ElementTypeIndex;
+	static UE_API const EElementIndex ElementTypeIndex;
 
 	FRigCurveElement()
 		: FRigCurveElement(nullptr)
@@ -1874,13 +1837,13 @@ struct CONTROLRIG_API FRigCurveElement final : public FRigBaseElement
 
 	virtual int32 GetNumCurves() const override { return 1; }
 
-	virtual void Save(FArchive& A, ESerializationPhase SerializationPhase) override;
-	virtual void Load(FArchive& Ar, ESerializationPhase SerializationPhase) override;
+	UE_API virtual void Save(FArchive& A, const FRigHierarchySerializationSettings& InSettings) override;
+	UE_API virtual void Load(FArchive& Ar, const FRigHierarchySerializationSettings& InSettings) override;
 
-	virtual void CopyPose(FRigBaseElement* InOther, bool bCurrent, bool bInitial, bool bWeights) override;
+	UE_API virtual void CopyPose(FRigBaseElement* InOther, bool bCurrent, bool bInitial, bool bWeights) override;
 
-	const float& Get() const;
-	void Set(const float& InValue, bool InValueIsSet = true);
+	UE_API const float& Get() const;
+	UE_API void Set(const float& InValue, bool InValueIsSet = true);
 
 	bool IsValueSet() const { return bIsValueSet; }
 
@@ -1891,20 +1854,15 @@ struct CONTROLRIG_API FRigCurveElement final : public FRigBaseElement
 
 protected:
 
-	virtual void LinkStorage(const TArrayView<FTransform>& InTransforms, const TArrayView<bool>& InDirtyStates, const TArrayView<float>& InCurves) override;
-	virtual void UnlinkStorage(FRigReusableElementStorage<FTransform>& InTransforms, FRigReusableElementStorage<bool>& InDirtyStates, FRigReusableElementStorage<float>& InCurves) override;
+	UE_API virtual void LinkStorage(const TArrayView<FTransform>& InTransforms, const TArrayView<bool>& InDirtyStates, const TArrayView<float>& InCurves) override;
+	UE_API virtual void UnlinkStorage(FRigReusableElementStorage<FTransform>& InTransforms, FRigReusableElementStorage<bool>& InDirtyStates, FRigReusableElementStorage<float>& InCurves) override;
 	
 private:
 	FRigCurveElement(URigHierarchy* InOwner)
 		: FRigBaseElement(InOwner, ERigElementType::Curve)
 	{}
 	
-	virtual void CopyFrom(const FRigBaseElement* InOther) override;
-
-	static bool IsClassOf(const FRigBaseElement* InElement)
-	{
-		return InElement->GetType() == ERigElementType::Curve;
-	}
+	UE_API virtual void CopyFrom(const FRigBaseElement* InOther) override;
 
 	// Set to true if the value was actually set. Used to carry back and forth blend curve
 	// value validity state.
@@ -1922,181 +1880,14 @@ private:
 };
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigPhysicsSolverID
-{
-public:
-	
-	GENERATED_BODY()
-	
-	FRigPhysicsSolverID()
-		: Guid()
-	{
-	}
-
-	explicit FRigPhysicsSolverID(const FGuid& InGuid)
-		: Guid(InGuid)
-	{
-	}
-
-	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Physics, meta=(ShowOnlyInnerProperties))
-	FGuid Guid;
-
-	bool IsValid() const
-	{
-		return Guid.IsValid();
-	}
-
-	FString ToString() const
-	{
-		return Guid.ToString();
-	}
-
-	bool operator == (const FRigPhysicsSolverID& InOther) const
-	{
-		return Guid == InOther.Guid;
-	}
-
-	bool operator != (const FRigPhysicsSolverID& InOther) const
-	{
-		return !(*this == InOther);
-	}
-
-	friend FArchive& operator <<(FArchive& Ar, FRigPhysicsSolverID& ID)
-	{
-		Ar << ID.Guid;
-		return Ar;
-	}
-
-	friend uint32 GetTypeHash(const FRigPhysicsSolverID& InID)
-	{
-		return GetTypeHash(InID.Guid);
-	}
-};
-
-USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigPhysicsSolverDescription
-{
-public:
-	
-	GENERATED_BODY()
-
-	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Physics, meta=(ShowOnlyInnerProperties))
-	FRigPhysicsSolverID ID;
-
-	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Physics, meta=(ShowOnlyInnerProperties))
-	FName Name;
-
-	FRigPhysicsSolverDescription()
-	: ID()
-	, Name(NAME_None)
-	{}
-	
-	FRigPhysicsSolverDescription(const FRigPhysicsSolverDescription& InOther)
-	{
-		*this = InOther;
-	}
-	
-	FRigPhysicsSolverDescription& operator=(const FRigPhysicsSolverDescription& InOther)
-	{
-		CopyFrom(&InOther);
-		return *this;
-	}
-
-	void Serialize(FArchive& Ar);
-	void Save(FArchive& Ar);
-	void Load(FArchive& Ar);
-	friend FArchive& operator<<(FArchive& Ar, FRigPhysicsSolverDescription& P)
-	{
-		P.Serialize(Ar);
-		return Ar;
-	}
-
-	static FGuid MakeGuid(const FString& InObjectPath, const FName& InSolverName);
-	static FRigPhysicsSolverID MakeID(const FString& InObjectPath, const FName& InSolverName);
-
-private:
-
-	void CopyFrom(const FRigPhysicsSolverDescription* InOther);
-};
-
-USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigPhysicsSettings
-{
-	GENERATED_BODY()
-
-	FRigPhysicsSettings();
-
-	void Save(FArchive& Ar);
-	void Load(FArchive& Ar);
-
-
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Control)
-	float Mass;
-};
-
-USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigPhysicsElement : public FRigSingleParentElement
-{
-public:
-	
-	GENERATED_BODY()
-	DECLARE_RIG_ELEMENT_METHODS(FRigPhysicsElement)
-
-	static const EElementIndex ElementTypeIndex;
-
-	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Physics, meta=(ShowOnlyInnerProperties))
-	FRigPhysicsSolverID Solver;
-
-	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Physics, meta=(ShowOnlyInnerProperties))
-	FRigPhysicsSettings Settings;
-	
-	FRigPhysicsElement()
-        : FRigPhysicsElement(nullptr)
-	{ }
-	
-	FRigPhysicsElement(const FRigPhysicsElement& InOther)
-	{
-		*this = InOther;
-	}
-	
-	FRigPhysicsElement& operator=(const FRigPhysicsElement& InOther)
-	{
-		Super::operator=(InOther);
-		Solver = InOther.Solver;
-		Settings = InOther.Settings;
-		return *this;
-	}
-	
-	virtual ~FRigPhysicsElement() override {}
-
-	virtual void Save(FArchive& A, ESerializationPhase SerializationPhase) override;
-	virtual void Load(FArchive& Ar, ESerializationPhase SerializationPhase) override;
-
-private:
-	explicit FRigPhysicsElement(URigHierarchy* InOwner)
-		: FRigSingleParentElement(InOwner, ERigElementType::Physics)
-	{ }
-	
-	virtual void CopyFrom(const FRigBaseElement* InOther) override;
-
-	static bool IsClassOf(const FRigBaseElement* InElement)
-	{
-		return InElement->GetType() == ERigElementType::Physics;
-	}
-
-	friend class URigHierarchy;
-	friend struct FRigBaseElement;
-};
-
-USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigReferenceElement final : public FRigSingleParentElement
+struct FRigReferenceElement final : public FRigSingleParentElement
 {
 public:
 	
 	GENERATED_BODY()
 	DECLARE_RIG_ELEMENT_METHODS(FRigReferenceElement)
 
-	static const EElementIndex ElementTypeIndex;
+	static UE_API const EElementIndex ElementTypeIndex;
 
     FRigReferenceElement()
         : FRigReferenceElement(nullptr)
@@ -2104,12 +1895,12 @@ public:
 	
 	virtual ~FRigReferenceElement() override {}
 
-	virtual void Save(FArchive& A, ESerializationPhase SerializationPhase) override;
-	virtual void Load(FArchive& Ar, ESerializationPhase SerializationPhase) override;
+	UE_API virtual void Save(FArchive& A, const FRigHierarchySerializationSettings& InSettings) override;
+	UE_API virtual void Load(FArchive& Ar, const FRigHierarchySerializationSettings& InSettings) override;
 
-	FTransform GetReferenceWorldTransform(const FRigVMExecuteContext* InContext, bool bInitial) const;
+	UE_API FTransform GetReferenceWorldTransform(const FRigVMExecuteContext* InContext, bool bInitial) const;
 
-	virtual void CopyPose(FRigBaseElement* InOther, bool bCurrent, bool bInitial, bool bWeights) override;
+	UE_API virtual void CopyPose(FRigBaseElement* InOther, bool bCurrent, bool bInitial, bool bWeights) override;
 
 private:
 	explicit FRigReferenceElement(URigHierarchy* InOwner)
@@ -2118,12 +1909,7 @@ private:
 
 	FRigReferenceGetWorldTransformDelegate GetWorldTransformDelegate;
 
-	virtual void CopyFrom(const FRigBaseElement* InOther) override;
-
-	static bool IsClassOf(const FRigBaseElement* InElement)
-	{
-		return InElement->GetType() == ERigElementType::Reference;
-	}
+	UE_API virtual void CopyFrom(const FRigBaseElement* InOther) override;
 
 	friend class URigHierarchy;
 	friend class URigHierarchyController;
@@ -2139,15 +1925,15 @@ enum class EConnectorType : uint8
 
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigConnectorSettings
+struct FRigConnectorSettings
 {
 	GENERATED_BODY()
 
-	FRigConnectorSettings();
-	static FRigConnectorSettings DefaultSettings();
+	UE_API FRigConnectorSettings();
+	static UE_API FRigConnectorSettings DefaultSettings();
 
-	void Save(FArchive& Ar);
-	void Load(FArchive& Ar);
+	UE_API void Save(FArchive& Ar);
+	UE_API void Load(FArchive& Ar);
 
 	friend uint32 GetTypeHash(const FRigConnectorSettings& Settings);
 
@@ -2160,10 +1946,14 @@ struct CONTROLRIG_API FRigConnectorSettings
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Connector)
 	bool bOptional;
 
+	// by enabling this the connector will be able to connect to more than one target
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Connector)
+	bool bIsArray;
+
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Connector)
 	TArray<FRigConnectionRuleStash> Rules;
 
-	bool operator == (const FRigConnectorSettings& InOther) const;
+	UE_API bool operator == (const FRigConnectorSettings& InOther) const;
 
 	bool operator != (const FRigConnectorSettings& InOther) const
 	{
@@ -2176,11 +1966,11 @@ struct CONTROLRIG_API FRigConnectorSettings
 		return Rules.Emplace(&InRule);
 	}
 
-	uint32 GetRulesHash() const;
+	UE_API uint32 GetRulesHash() const;
 };
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigConnectorState
+struct FRigConnectorState
 {
 	GENERATED_BODY()
 
@@ -2199,12 +1989,12 @@ struct CONTROLRIG_API FRigConnectorState
 };
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigConnectorElement final : public FRigBaseElement
+struct FRigConnectorElement final : public FRigBaseElement
 {
 	GENERATED_BODY()
 	DECLARE_RIG_ELEMENT_METHODS(FRigConnectorElement)
 
-	static const EElementIndex ElementTypeIndex;
+	static UE_API const EElementIndex ElementTypeIndex;
 
 	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Control)
 	FRigConnectorSettings Settings;
@@ -2225,37 +2015,33 @@ struct CONTROLRIG_API FRigConnectorElement final : public FRigBaseElement
 
 	virtual ~FRigConnectorElement() override {}
 	
-	virtual void Save(FArchive& A, ESerializationPhase SerializationPhase) override;
-	virtual void Load(FArchive& Ar, ESerializationPhase SerializationPhase) override;
+	UE_API virtual void Save(FArchive& A, const FRigHierarchySerializationSettings& InSettings) override;
+	UE_API virtual void Load(FArchive& Ar, const FRigHierarchySerializationSettings& InSettings) override;
 
-	FRigConnectorState GetConnectorState(const URigHierarchy* InHierarchy) const;
+	UE_API FRigConnectorState GetConnectorState(const URigHierarchy* InHierarchy) const;
 
 	bool IsPrimary() const { return Settings.Type == EConnectorType::Primary; }
 	bool IsSecondary() const { return Settings.Type == EConnectorType::Secondary; }
 	bool IsOptional() const { return IsSecondary() && Settings.bOptional; }
+	bool IsArrayConnector() const { return IsSecondary() && Settings.bIsArray; }
 
 private:
 	explicit FRigConnectorElement(URigHierarchy* InOwner)
 		: FRigBaseElement(InOwner, ERigElementType::Connector)
 	{ }
 	
-	virtual void CopyFrom(const FRigBaseElement* InOther) override;
-
-	static bool IsClassOf(const FRigBaseElement* InElement)
-	{
-		return InElement->GetType() == ERigElementType::Connector;
-	}
+	UE_API virtual void CopyFrom(const FRigBaseElement* InOther) override;
 
 	friend class URigHierarchy;
 	friend struct FRigBaseElement;
 };
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigSocketState
+struct FRigSocketState
 {
 	GENERATED_BODY()
 	
-	FRigSocketState();
+	UE_API FRigSocketState();
 	
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Connector)
 	FName Name;
@@ -2274,16 +2060,16 @@ struct CONTROLRIG_API FRigSocketState
 };
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigSocketElement final : public FRigSingleParentElement
+struct FRigSocketElement final : public FRigSingleParentElement
 {
 	GENERATED_BODY()
 	DECLARE_RIG_ELEMENT_METHODS(FRigSocketElement)
 
-	static const EElementIndex ElementTypeIndex;
-	static const FName ColorMetaName;
-	static const FName DescriptionMetaName;
-	static const FName DesiredParentMetaName;
-	static const FLinearColor SocketDefaultColor;
+	static UE_API const EElementIndex ElementTypeIndex;
+	static UE_API const FName ColorMetaName;
+	static UE_API const FName DescriptionMetaName;
+	static UE_API const FName DesiredParentMetaName;
+	static UE_API const FLinearColor SocketDefaultColor;
 
 	FRigSocketElement()
 		: FRigSocketElement(nullptr)
@@ -2291,28 +2077,23 @@ struct CONTROLRIG_API FRigSocketElement final : public FRigSingleParentElement
 			
 	virtual ~FRigSocketElement() override {}
 	
-	virtual void Save(FArchive& A, ESerializationPhase SerializationPhase) override;
-	virtual void Load(FArchive& Ar, ESerializationPhase SerializationPhase) override;
+	UE_API virtual void Save(FArchive& A, const FRigHierarchySerializationSettings& InSettings) override;
+	UE_API virtual void Load(FArchive& Ar, const FRigHierarchySerializationSettings& InSettings) override;
 
-	FRigSocketState GetSocketState(const URigHierarchy* InHierarchy) const;
+	UE_API FRigSocketState GetSocketState(const URigHierarchy* InHierarchy) const;
 
-	FLinearColor GetColor(const URigHierarchy* InHierarchy) const;
-	void SetColor(const FLinearColor& InColor, URigHierarchy* InHierarchy, bool bNotify = true);
+	UE_API FLinearColor GetColor(const URigHierarchy* InHierarchy) const;
+	UE_API void SetColor(const FLinearColor& InColor, URigHierarchy* InHierarchy, bool bNotify = true);
 
-	FString GetDescription(const URigHierarchy* InHierarchy) const;
-	void SetDescription(const FString& InDescription, URigHierarchy* InHierarchy, bool bNotify = true);
+	UE_API FString GetDescription(const URigHierarchy* InHierarchy) const;
+	UE_API void SetDescription(const FString& InDescription, URigHierarchy* InHierarchy, bool bNotify = true);
 
 private:
 	explicit FRigSocketElement(URigHierarchy* InOwner)
 		: FRigSingleParentElement(InOwner, ERigElementType::Socket)
 	{ }
 	
-	virtual void CopyFrom(const FRigBaseElement* InOther) override;
-
-	static bool IsClassOf(const FRigBaseElement* InElement)
-	{
-		return InElement->GetType() == ERigElementType::Socket;
-	}
+	UE_API virtual void CopyFrom(const FRigBaseElement* InOther) override;
 
 	friend class URigHierarchy;
 	friend struct FRigBaseElement;
@@ -2320,7 +2101,7 @@ private:
 
 
 USTRUCT()
-struct CONTROLRIG_API FRigHierarchyCopyPasteContentPerElement
+struct FRigHierarchyCopyPasteContentPerElement
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -2331,7 +2112,7 @@ struct CONTROLRIG_API FRigHierarchyCopyPasteContentPerElement
 	FString Content;
 
 	UPROPERTY()
-	TArray<FRigElementKey> Parents;
+	TArray<FRigElementKeyWithLabel> Parents;
 
 	UPROPERTY()
 	TArray<FRigElementWeight> ParentWeights;
@@ -2344,7 +2125,7 @@ struct CONTROLRIG_API FRigHierarchyCopyPasteContentPerElement
 };
 
 USTRUCT()
-struct CONTROLRIG_API FRigHierarchyCopyPasteContent
+struct FRigHierarchyCopyPasteContent
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -2364,3 +2145,5 @@ struct CONTROLRIG_API FRigHierarchyCopyPasteContent
 	UPROPERTY()
 	TArray<FTransform> GlobalTransforms;
 };
+
+#undef UE_API

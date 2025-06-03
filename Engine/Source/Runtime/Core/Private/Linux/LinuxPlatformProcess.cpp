@@ -25,9 +25,8 @@ const TCHAR* FLinuxPlatformProcess::BaseDir()
 		}
 		SelfPath[UE_ARRAY_COUNT(SelfPath) - 1] = 0;
 
-		FCString::Strncpy(CachedResult, UTF8_TO_TCHAR(dirname(SelfPath)), UE_ARRAY_COUNT(CachedResult) - 1);
-		CachedResult[UE_ARRAY_COUNT(CachedResult) - 1] = 0;
-		FCString::Strncat(CachedResult, TEXT("/"), UE_ARRAY_COUNT(CachedResult) - 1);
+		FCString::Strncpy(CachedResult, UTF8_TO_TCHAR(dirname(SelfPath)), UE_ARRAY_COUNT(CachedResult));
+		FCString::StrncatTruncateDest(CachedResult, UE_ARRAY_COUNT(CachedResult), TEXT("/"));
 
 #ifdef UE_RELATIVE_BASE_DIR
 		FString CollapseResult(CachedResult);
@@ -40,7 +39,7 @@ const TCHAR* FLinuxPlatformProcess::BaseDir()
 		}
 
 		FPaths::CollapseRelativeDirectories(CollapseResult);
-		FCString::Strcpy(CachedResult, UNIX_MAX_PATH, *CollapseResult);
+		FCString::Strncpy(CachedResult, *CollapseResult, UNIX_MAX_PATH);
 #endif
 
 		bHaveResult = true;

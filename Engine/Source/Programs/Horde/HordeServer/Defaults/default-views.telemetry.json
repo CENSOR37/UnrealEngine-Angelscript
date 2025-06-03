@@ -7,11 +7,18 @@
 			"variables": [
 				{
 					"name": "Stream",
-					"group": "Build_BranchName"
+					"group": "Build_BranchName",
+					"defaults": [
+						"++ue5+main"
+					]
 				},
 				{
 					"name": "Project",
-					"group": "ProjectName"
+					"group": "ProjectName",
+					"defaults": [
+						"Lyra",
+						"CitySample"
+					]
 				},
 				{
 					"name": "Map",
@@ -21,8 +28,7 @@
 					"name": "LoadingName",
 					"group": "LoadingName",
 					"defaults": [
-						"BootEditor",
-						"LoadMap",
+						"TimeToEdit",
 						"TimeToPIE"
 					]
 				},
@@ -33,6 +39,10 @@
 				{
 					"name": "Cook Platform",
 					"group": "Cook_Profile_TargetPlatforms"
+				},
+				{
+					"name": "Horde TemplateName",
+					"group": "Horde_TemplateName"
 				},
 				{
 					"name": "Horde JobName",
@@ -55,13 +65,28 @@
 					"group": "StepName"
 				},
 				{
+					"name": "Event",
+					"group": "EventName"
+				},
+				{
+					"name": "Label",
+					"group": "Session_Label"
+				},
+				{
 					"name": "Target",
-					"group": "Target"
+					"group": "Target",
+					"defaults": [
+						"CitySample",
+						"CityEditor",
+						"LyraEditor",
+						"LyraGame"
+					]
 				},
 				{
 					"name": "Mode",
 					"group": "Mode",
 					"defaults": [
+						"Build",
 						"Rebuild"
 					]
 				},
@@ -80,13 +105,17 @@
 					]
 				},
 				{
-					"name": "Hardware_Platform",
+					"name": "Hardware Platform",
 					"group": "Hardware_Platform"
+				},
+				{
+					"name": "Install Type",
+					"group": "InstallType"
 				}
 			],
 			"categories": [
 				{
-					"name": "Editor",
+					"name": "Live",
 					"charts": [
 						{
 							"name": "User Load Time (75th Percentile)",
@@ -101,21 +130,6 @@
 									"alias": "TimeToPIE",
 									"threshold": 360
 								}
-								/*,{
-									"id": "core-loading-user-editorboottime-percentile",
-									"alias": "BootEditor",
-									"threshold": 120
-								},
-								{
-									"id": "core-loading-user-loadmaptime-percentile",
-									"alias": "LoadMap",
-									"threshold": 240
-								},
-								{
-									"id": "core-loading-user-piestartuptime-percentile",
-									"alias": "PIEStartup",
-									"threshold": 360
-								}*/
 							],
 							"graph": "indicator",
 							"max": 720
@@ -125,7 +139,7 @@
 							"metrics": [
 								{
 									"id": "core-loading-user-timetoedit",
-									"alias": "TimeToPIE",
+									"alias": "TimeToEdit",
 									"threshold": 120
 								},
 								{
@@ -133,21 +147,6 @@
 									"alias": "TimeToPIE",
 									"threshold": 360
 								}
-								/*,{
-									"id": "core-loading-user-editorboottime",
-									"alias": "BootEditor",
-									"threshold": 120
-								},
-								{
-									"id": "core-loading-user-loadmaptime",
-									"alias": "LoadMap",
-									"threshold": 240
-								},
-								{
-									"id": "core-loading-user-piestartuptime",
-									"alias": "PIEStartup",
-									"threshold": 360
-								}*/
 							],
 							"graph": "indicator",
 							"max": 900
@@ -163,19 +162,6 @@
 									"id": "core-loading-user-timetopie-kpi",
 									"alias": "TimeToPIE"
 								}
-								/*,
-								{
-									"id": "core-loading-user-editorboottime-kpi",
-									"alias": "BootEditor"
-								},
-								{
-									"id": "core-loading-user-loadmaptime-kpi",
-									"alias": "LoadMap"
-								},
-								{
-									"id": "core-loading-user-piestartuptime-kpi",
-									"alias": "PIEStartup"
-								}*/
 							]
 						},
 						{
@@ -240,32 +226,52 @@
 					]
 				},
 				{
-					"name": "Memory",
+					"name": "Load",
 					"charts": [
 						{
-							"name": "Memory By System",
-							"display": "Value",
+							"name": "Load Time (75th Percentile)",
 							"metrics": [
 								{
-									"id": "core-memory-llm-systems"
+									"id": "core-loading-build-timetoedit-percentile",
+									"alias": "TimeToEdit",
+									"threshold": 120
+								},
+								{
+									"id": "core-loading-build-timetopie-percentile",
+									"alias": "TimeToPIE",
+									"threshold": 360
 								}
-							]
+							],
+							"graph": "indicator",
+							"max": 720
 						},
 						{
-							"name": "Memory By AssetClass",
-							"display": "Value",
+							"name": "Load Time (Average)",
 							"metrics": [
 								{
-									"id": "core-memory-llm-assetclasses"
+									"id": "core-loading-build-timetoedit",
+									"alias": "TimeToEdit",
+									"threshold": 120
+								},
+								{
+									"id": "core-loading-build-timetopie",
+									"alias": "TimeToPIE",
+									"threshold": 360
 								}
-							]
+							],
+							"graph": "indicator",
+							"max": 900
 						},
 						{
-							"name": "Memory By Asset",
-							"display": "Value",
+							"name": "Load Time (KPIs)",
 							"metrics": [
 								{
-									"id": "core-memory-llm-assets"
+									"id": "core-loading-build-timetoedit-kpi",
+									"alias": "TimeToEdit"
+								},
+								{
+									"id": "core-loading-build-timetopie-kpi",
+									"alias": "TimeToPIE"
 								}
 							]
 						}
@@ -507,40 +513,67 @@
 					]
 				},
 				{
-					"name": "Build",
+					"name": "Memory",
 					"charts": [
 						{
-							"name": "Incremental Build",
+							"name": "Memory By System",
+							"display": "Value",
 							"metrics": [
 								{
-									"id": "horde-incremental-build-jobs"
-								},
-								{
-									"id": "horde-incremental-ci-jobs"
+									"id": "core-memory-llm-systems"
 								}
 							]
 						},
 						{
-							"name": "AutoTest Build",
+							"name": "Memory By AssetClass",
+							"display": "Value",
 							"metrics": [
 								{
-									"id": "horde-autotest-ci-jobs"
+									"id": "core-memory-llm-assetclasses"
 								}
 							]
 						},
 						{
-							"name": "Package And Test Build",
+							"name": "Memory By Asset",
+							"display": "Value",
 							"metrics": [
 								{
-									"id": "horde-package-and-test-jobs"
+									"id": "core-memory-llm-assets"
+								}
+							]
+						}
+					]
+				},
+				{
+					"name": "Content",
+					"charts": [
+						{
+							"name": "Content Size Total",
+							"display": "Value",
+							"min": 0,
+							"metrics": [
+								{
+									"id": "core-content-totalsize"
 								}
 							]
 						},
 						{
-							"name": "Nighty Build",
+							"name": "Content Size By Mount Point",
+							"display": "Value",
+							"min": 0,
 							"metrics": [
 								{
-									"id": "horde-nightly-build-jobs"
+									"id": "core-content-totalsize-mp"
+								}
+							]
+						},
+						{
+							"name": "Virtualization By Mount Point",
+							"display": "Value",
+							"min": 0,
+							"metrics": [
+								{
+									"id": "core-content-virtualization-mp"
 								}
 							]
 						}
@@ -548,27 +581,6 @@
 				},
 				{
 					"name": "Compile",
-					"charts": [
-						{
-							"name": "Full Compile",
-							"metrics": [
-								{
-									"id": "horde-monolithic-compile-jobs"
-								}
-							]
-						},
-						{
-							"name": "Incremental Compile",
-							"metrics": [
-								{
-									"id": "horde-incremental-compile-jobs"
-								}
-							]
-						}
-					]
-				},
-				{
-					"name": "UBA",
 					"charts": [
 						{
 							"name": "Remote Distibution All (Average)",
@@ -633,7 +645,7 @@
 							"display": "Ratio",
 							"metrics": [
 								{
-									"id": "ubt-uba-cache-rate"
+									"id": "ubt-uba-cache-rate-avg"
 								}
 							]
 						},
@@ -677,14 +689,104 @@
 					]
 				},
 				{
-					"name": "UBT",
+					"name": "Build",
 					"charts": [
 						{
-							"name": "Wall Time (Average)",
+							"name": "Full Compile",
 							"metrics": [
 								{
-									"id": "ubt-completed-duration"
-
+									"id": "horde-monolithic-compile-jobs"
+								}
+							]
+						},
+						{
+							"name": "Incremental Compile",
+							"metrics": [
+								{
+									"id": "horde-incremental-compile-jobs"
+								}
+							]
+						},
+						{
+							"name": "Incremental Build",
+							"metrics": [
+								{
+									"id": "horde-incremental-build-jobs"
+								},
+								{
+									"id": "horde-incremental-ci-jobs"
+								}
+							]
+						},
+						{
+							"name": "AutoTest Build",
+							"metrics": [
+								{
+									"id": "horde-autotest-ci-jobs"
+								}
+							]
+						},
+						{
+							"name": "Package And Test Build",
+							"metrics": [
+								{
+									"id": "horde-package-and-test-jobs"
+								}
+							]
+						},
+						{
+							"name": "Nighty Build",
+							"metrics": [
+								{
+									"id": "horde-nightly-build-jobs"
+								}
+							]
+						}
+					]
+				},
+				{
+					"name": "Package",
+					"charts": [
+						{
+							"name": "Size By Install Type",
+							"display": "Value",
+							"min": 0,
+							"metrics": [
+								{
+									"id": "package-total-size"
+								}
+							]
+						},
+						{
+							"name": "Size Per Package",
+							"display": "Value",
+							"min": 0,
+							"metrics": [
+								{
+									"id": "package-size"
+								}
+							]
+						}
+					]
+				},
+				{
+					"name": "Debug",
+					"charts": [
+						{
+							"name": "Debug",
+							"display": "Value",
+							"metrics": [
+								{
+									"id": "debug-probe"
+								}
+							]
+						},
+						{
+							"name": "MountPoint Test",
+							"display": "Value",
+							"metrics": [
+								{
+									"id": "core-content-events"
 								}
 							]
 						}

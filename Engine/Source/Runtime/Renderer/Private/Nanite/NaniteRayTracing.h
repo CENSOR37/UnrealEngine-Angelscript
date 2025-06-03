@@ -27,6 +27,9 @@ namespace Nanite
 		FRayTracingManager();
 		~FRayTracingManager();
 
+		void Initialize();
+		void Shutdown();
+
 		virtual void InitRHI(FRHICommandListBase& RHICmdList) override;
 		virtual void ReleaseRHI() override;
 
@@ -44,6 +47,8 @@ namespace Nanite
 		// Commit pending BLAS builds. This allocates a transient scratch buffer internally.
 		bool ProcessBuildRequests(FRDGBuilder& GraphBuilder);
 
+		void EndFrame();
+
 		FRDGBufferSRV* GetAuxiliaryDataSRV(FRDGBuilder& GraphBuilder) const
 		{
 			return GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(AuxiliaryDataBuffer));
@@ -54,10 +59,17 @@ namespace Nanite
 		bool CheckModeChanged();
 		float GetCutError() const;
 
-		TUniformBufferRef<FNaniteRayTracingUniformParameters> GetUniformBuffer()
+		TRDGUniformBufferRef<FNaniteRayTracingUniformParameters> GetUniformBuffer() const
 		{
 			return UniformBuffer;
 		}
+
+		FRHIUniformBuffer* GetUniformBufferRHI(FRDGBuilder& GraphBuilder)
+		{
+			return GraphBuilder.ConvertToExternalUniformBuffer(GetUniformBuffer());
+		}
+
+		void UpdateUniformBuffer(FRDGBuilder& GraphBuilder, bool bShouldRenderNanite);
 
 	private:
 
@@ -128,13 +140,12 @@ namespace Nanite
 
 		// Geometries to be built this frame
 		TArray<uint32> ScheduledBuilds;
+		int32 ScheduledBuildsNumPrimitives = 0;
 
 		// Geometries pending BLAS build due to r.RayTracing.Nanite.MaxBlasBuildsPerFrame throttling
 		TArray<FPendingBuild> PendingBuilds;
 
-		TRefCountPtr<FRDGPooledBuffer> NodesAndClusterBatchesBuffer;
-
-		TUniformBufferRef<FNaniteRayTracingUniformParameters> UniformBuffer;
+		TRDGUniformBufferRef<FNaniteRayTracingUniformParameters> UniformBuffer;
 
 		const uint32 MaxReadbackBuffers = 4;
 
@@ -143,6 +154,18 @@ namespace Nanite
 
 		bool bUpdating = false;
 		bool bInitialized = false;
+
+#if !UE_BUILD_SHIPPING
+		FDelegateHandle ScreenMessageDelegate;
+
+		int32 NumVerticesHighWaterMark = 0;
+		int32 NumIndicesHighWaterMark = 0;
+		uint64 StagingBufferSizeHighWaterMark = 0;
+
+		int32 NumVerticesHighWaterMarkPrev = 0;
+		int32 NumIndicesHighWaterMarkPrev = 0;
+		uint64 StagingBufferSizeHighWaterMarkPrev = 0;
+#endif // UE_BUILD_SHIPPING
 	};
 
 	extern TGlobalResource<FRayTracingManager> GRayTracingManager;

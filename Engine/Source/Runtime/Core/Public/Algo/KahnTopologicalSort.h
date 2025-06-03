@@ -60,7 +60,7 @@ namespace Algo
 
 	/** Public entrypoint. Implements Algo::TopologicalSort using the Kahn Topological Sort algorithm. */
 	template <typename RangeType, typename GetElementDependenciesType>
-	bool KahnTopologicalSort(RangeType& UniqueRange, GetElementDependenciesType GetElementDependencies,
+	bool KahnTopologicalSort(RangeType&& UniqueRange, GetElementDependenciesType GetElementDependencies,
 		ETopologicalSort Flags)
 	{
 		using namespace AlgoImpl;
@@ -132,7 +132,9 @@ namespace Algo
 				int32 RemainingNum = RemainingVertices.Num();
 #endif
 				RemainingVertices.Remove(Vertex);
+#if DO_CHECK
 				check(RemainingVertices.Num() == RemainingNum - 1); // Confirm Vertex was in RemainingVertices
+#endif
 				SortedRange.Add(Vertex);
 			}
 			Swap(NewIndependentVertices, IndependentVertices);

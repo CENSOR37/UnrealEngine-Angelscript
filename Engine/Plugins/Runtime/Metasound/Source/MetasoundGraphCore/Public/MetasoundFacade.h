@@ -2,11 +2,13 @@
 
 #pragma once
 
+#include "MetasoundBasicNode.h"
 #include "MetasoundBuilderInterface.h"
-#include "MetasoundNode.h"
 #include "MetasoundNodeInterface.h"
 #include "MetasoundVertex.h"
 #include <type_traits>
+
+#define UE_API METASOUNDGRAPHCORE_API
 
 namespace Metasound
 {
@@ -20,12 +22,6 @@ namespace Metasound
 			private:
 				template<typename T, T> 
 				struct Helper;
-
-				PRAGMA_DISABLE_DEPRECATION_WARNINGS // Temporary for deprecation of FCreateOperatorParams
-				// Check for "static TUniquePtr<IOperator> U::CreateOperator(const FCreateOperatorParams& Inparams, FBuildErrorArray& OutErrors)"
-				template<typename T>
-				static uint8 Check(Helper<TUniquePtr<IOperator>(*)(const FCreateOperatorParams& InParams, FBuildErrorArray& OutErrors), &T::CreateOperator>*);
-				PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 				// Check for "static TUniquePtr<IOperator> U::CreateOperator(const FBuildOperatorParams& Inparams, FBuildErrorArray& OutErrors)"
 				template<typename T>
@@ -51,6 +47,10 @@ namespace Metasound
 				// Check for "static const FNodeClassMetadata& U::GetNodeInfo()"
 				template<typename T>
 				static uint8 Check(Helper<const FNodeClassMetadata&(*)(), &T::GetNodeInfo>*);
+
+				// Check for "static FNodeClassMetadata U::GetNodeInfo()"
+				template<typename T>
+				static uint8 Check(Helper<FNodeClassMetadata(*)(), &T::GetNodeInfo>*);
 
 				template<typename T> static uint16 Check(...);
 
@@ -88,81 +88,63 @@ namespace Metasound
 	 * The type of the concrete IOperator class to instantiate is defined in the
 	 * FNodeFacade constructors TFacadeOperatorClass<>.
 	 */
-	class METASOUNDGRAPHCORE_API FNodeFacade : public FNode
+	class FNodeFacade : public FBasicNode
 	{
-			// Factory class for create an IOperator by using a TFunction matching
-			// the signature of the CreateOperator function.
-			class METASOUNDGRAPHCORE_API FFactory : public IOperatorFactory
-			{
-				using FCreateOperatorFunction = TFunction<TUniquePtr<IOperator>(const FBuildOperatorParams& InParams, FBuildResults& OutResults)>;
+		// Factory class for create an IOperator by using a TFunction matching
+		// the signature of the CreateOperator function.
+		class FFactory : public IOperatorFactory
+		{
+			using FCreateOperatorFunction = TFunction<TUniquePtr<IOperator>(const FBuildOperatorParams& InParams, FBuildResults& OutResults)>;
 
-				PRAGMA_DISABLE_DEPRECATION_WARNINGS // Temporary for deprecation of FCreateOperatorParams
-				using FOriginalCreateOperatorFunction = TFunction<TUniquePtr<IOperator>(const FCreateOperatorParams& InParams, FBuildErrorArray& OutErrors)>;
-				PRAGMA_ENABLE_DEPRECATION_WARNINGS
+			public:
+				UE_API FFactory(FCreateOperatorFunction InCreateFunc);
 
-				public:
-					FFactory(FCreateOperatorFunction InCreateFunc);
-					FFactory(FOriginalCreateOperatorFunction InCreateFunc);
+				UE_API virtual TUniquePtr<IOperator> CreateOperator(const FBuildOperatorParams& InParams, FBuildResults& OutResults) override;
 
-					virtual TUniquePtr<IOperator> CreateOperator(const FBuildOperatorParams& InParams, FBuildResults& OutResults) override;
+			private:
 
-				private:
-					// Wrap the prior version of CreateOperator with the new version of CreateOperator
-					static FCreateOperatorFunction WrapOriginalCreateOperatorFunction(FOriginalCreateOperatorFunction InCreateFunc);
+				FCreateOperatorFunction CreateFunc;
+		};
 
-					FCreateOperatorFunction CreateFunc;
-			};
+	public: 
 
-		public: 
+		FNodeFacade() = delete;
 
-			FNodeFacade() = delete;
+		/** FNodeFacade constructor using the OperatorType template parameter
+		 * to get the node info, operator factory method and vertex interface. 
+		 *
+		 * @param InInstanceName - Instance name for the node.
+		 * @param InInstanceID - Instance ID for the node.
+		 * @param OperatorClass - Template class wrapper for the underlying 
+		 * 						  IOperator which is created by this node.
+		 */
+		template<typename OperatorType>
+		FNodeFacade(const FVertexName& InInstanceName, const FGuid& InInstanceID, TFacadeOperatorClass<OperatorType> OperatorClass)
+		:	FNodeFacade(FNodeData(InInstanceName, InInstanceID, OperatorType::GetNodeInfo().DefaultInterface), MakeShared<FNodeClassMetadata>(OperatorType::GetNodeInfo()), OperatorClass)
+		{
+		}
 
-			/** FNodeFacade constructor using the OperatorType template parameter
-			 * to get the node info, operator factory method and vertex interface. 
-			 *
-			 * @param InInstanceName - Instance name for the node.
-			 * @param InInstanceID - Instance ID for the node.
-			 * @param OperatorClass - Template class wrapper for the underlying 
-			 * 						  IOperator which is created by this node.
-			 */
-			template<typename OperatorType>
-			FNodeFacade(const FVertexName& InInstanceName, const FGuid& InInstanceID, TFacadeOperatorClass<OperatorType> OperatorClass)
-			:	FNode(InInstanceName, InInstanceID, OperatorType::GetNodeInfo())
-			, 	Factory(MakeShared<FFactory, ESPMode::ThreadSafe>(&OperatorType::CreateOperator))
-			{
-				VertexInterface = GetMetadata().DefaultInterface;
-			}
+		template<typename OperatorType>
+		FNodeFacade(FNodeInitData InInitData, TFacadeOperatorClass<OperatorType> OperatorClass)
+		:	FNodeFacade(FNodeData(InInitData.InstanceName, InInitData.InstanceID, OperatorType::GetNodeInfo().DefaultInterface), MakeShared<FNodeClassMetadata>(OperatorType::GetNodeInfo()), OperatorClass)
+		{
+		}
 
-			template<typename OperatorType>
-			FNodeFacade(FNodeInitData&& InInitData, TFacadeOperatorClass<OperatorType> OperatorClass)
-				: FNode(InInitData, OperatorType::GetNodeInfo())
-				, Factory(MakeShared<FFactory, ESPMode::ThreadSafe>(&OperatorType::CreateOperator))
-			{
-				VertexInterface = GetMetadata().DefaultInterface;
-			}
+		template<typename OperatorType>
+		FNodeFacade(FNodeData InNodeData, TSharedRef<const FNodeClassMetadata> InClassMetadata, TFacadeOperatorClass<OperatorType> OperatorClass)
+		: FBasicNode(MoveTemp(InNodeData), MoveTemp(InClassMetadata))
+		, Factory(MakeShared<FFactory, ESPMode::ThreadSafe>(&OperatorType::CreateOperator))
+		{
+		}
 
-			virtual ~FNodeFacade() = default;
+		virtual ~FNodeFacade() = default;
 
-			virtual const FVertexInterface& GetVertexInterface() const override;
+		/** Return a reference to the default operator factory. */
+		UE_API virtual FOperatorFactorySharedRef GetDefaultOperatorFactory() const override;
 
-			/** FNodeFacade has a static vertex interface. This will return true
-			 * only if the input interface is equal to the default interface.
-			 */
-			virtual bool SetVertexInterface(const FVertexInterface& InInterface) override;
+	private:
 
-			/** FNodeFacade has a static vertex interface. This will return true
-			 * only if the input interface is equal to the default interface.
-			 */
-			virtual bool IsVertexInterfaceSupported(const FVertexInterface& InInterface) const override;
-
-			/** Return a reference to the default operator factory. */
-			virtual FOperatorFactorySharedRef GetDefaultOperatorFactory() const override;
-
-		private:
-
-			TSharedRef<IOperatorFactory, ESPMode::ThreadSafe> Factory;
-
-			FVertexInterface VertexInterface;
+		TSharedRef<IOperatorFactory, ESPMode::ThreadSafe> Factory;
 	};
 
 
@@ -173,8 +155,26 @@ namespace Metasound
 	class TNodeFacade : public FNodeFacade
 	{
 	public:
+		TNodeFacade(const FName& InNodeName, const FGuid& InNodeID)
+		: TNodeFacade(FNodeInitData{InNodeName, InNodeID})
+		{
+		}
+
 		TNodeFacade(const FNodeInitData& InInitData)
-			: FNodeFacade(InInitData.InstanceName, InInitData.InstanceID, TFacadeOperatorClass<OperatorType>())
-		{}
+			: FNodeFacade(FNodeData(InInitData.InstanceName, InInitData.InstanceID, OperatorType::GetNodeInfo().DefaultInterface), MakeShared<FNodeClassMetadata>(OperatorType::GetNodeInfo()), TFacadeOperatorClass<OperatorType>())
+		{
+		}
+
+		TNodeFacade(FNodeData InNodeData, TSharedRef<const FNodeClassMetadata> InClassMetadata)
+			: FNodeFacade(MoveTemp(InNodeData), MoveTemp(InClassMetadata), TFacadeOperatorClass<OperatorType>())
+		{
+		}
+
+		static FNodeClassMetadata CreateNodeClassMetadata()
+		{
+			return OperatorType::GetNodeInfo();
+		}
 	};
 }
+
+#undef UE_API

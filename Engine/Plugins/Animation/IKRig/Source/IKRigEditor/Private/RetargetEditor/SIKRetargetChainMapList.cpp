@@ -5,19 +5,14 @@
 #include "ScopedTransaction.h"
 #include "Framework/Commands/UICommandList.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
-#include "IPersonaToolkit.h"
-#include "SKismetInspector.h"
-#include "Dialogs/Dialogs.h"
-#include "Widgets/Text/SInlineEditableTextBlock.h"
-#include "SPositiveActionButton.h"
 #include "Retargeter/IKRetargeter.h"
-#include "RigEditor/IKRigEditorStyle.h"
 #include "Widgets/Input/SComboBox.h"
 #include "SSearchableComboBox.h"
 #include "Misc/TextFilterExpressionEvaluator.h"
 #include "Widgets/Input/SSearchBox.h"
 #include "Retargeter/IKRetargetSettings.h"
 #include "RigEditor/IKRigController.h"
+#include "RigEditor/IKRigStructViewer.h"
 
 #define LOCTEXT_NAMESPACE "SIKRigRetargetChains"
 
@@ -47,7 +42,7 @@ void SIKRetargetChainMapRow::Construct(
 	// NOTE: cannot just use FName because "None" is considered a null entry and removed from ComboBox.
 	SourceChainOptions.Reset();
 	SourceChainOptions.Add(MakeShareable(new FString(TEXT("None"))));
-	const UIKRigDefinition* SourceIKRig = ChainMapList.Pin()->EditorController.Pin()->AssetController->GetIKRig(ERetargetSourceOrTarget::Source);
+	const UIKRigDefinition* SourceIKRig = ChainMapList.Pin()->Config.Controller->GetIKRig(ERetargetSourceOrTarget::Source);
 	if (SourceIKRig)
 	{
 		const TArray<FBoneChain>& Chains = SourceIKRig->GetRetargetChains();
@@ -73,7 +68,7 @@ TSharedRef< SWidget > SIKRetargetChainMapRow::GenerateWidgetForColumn(const FNam
 			.Padding(3.0f, 1.0f)
 			[
 				SNew(STextBlock)
-				.Text(FText::FromName(ChainMapElement.Pin()->ChainMap->TargetChain))
+				.Text(FText::FromName(ChainMapElement.Pin()->TargetChainName))
 				.Font(FAppStyle::GetFontStyle(TEXT("BoldFont")))
 			];
 		return NewWidget;
@@ -84,13 +79,16 @@ TSharedRef< SWidget > SIKRetargetChainMapRow::GenerateWidgetForColumn(const FNam
 		TSharedRef<SWidget> NewWidget =
 		SNew(SHorizontalBox)
 		+ SHorizontalBox::Slot()
-		.AutoWidth()
-		.HAlign(HAlign_Left)
+		.HAlign(HAlign_Fill)
 		.VAlign(VAlign_Center)
 		.Padding(3.0f, 1.0f)
 		[
 			SNew(SSearchableComboBox)
 			.OptionsSource(&SourceChainOptions)
+			.IsEnabled_Lambda([this]()
+			{
+				return ChainMapList.Pin()->Config.bEnableChainMapping;
+			})
 			.OnGenerateWidget_Lambda([](TSharedPtr<FString> InItem)
 			{
 				return SNew(STextBlock).Text(FText::FromString(*InItem.Get()));
@@ -151,56 +149,69 @@ TSharedRef< SWidget > SIKRetargetChainMapRow::GenerateWidgetForColumn(const FNam
 
 FReply SIKRetargetChainMapRow::OnResetToDefaultClicked()
 {
-	ChainMapList.Pin()->ResetChainSettings(ChainMapElement.Pin()->ChainMap.Get());
+	ChainMapList.Pin()->ResetChainSettings(ChainMapElement.Pin()->TargetChainName);
 	return FReply::Handled();
 }
 
 EVisibility SIKRetargetChainMapRow::GetResetToDefaultVisibility() const
 {
-	const FTargetChainSettings& DefaultSettings = FTargetChainSettings();
-	const FTargetChainSettings& Settings = ChainMapElement.Pin()->ChainMap->Settings;
-	return (Settings == DefaultSettings) ? EVisibility::Hidden : EVisibility::Visible;
+	UIKRetargeterController* RetargeterController = ChainMapList.Pin()->Config.Controller.Get();
+	if (!RetargeterController)
+	{
+		return EVisibility::Hidden; 
+	}
+
+	const FName TargetChainName = ChainMapElement.Pin()->TargetChainName;
+	const FName OpName = ChainMapList.Pin()->Config.OpWithChainSettings;
+	bool bAreSettingsAtDefault = RetargeterController->AreChainSettingsAtDefault(TargetChainName, OpName);
+	return bAreSettingsAtDefault ? EVisibility::Hidden : EVisibility::Visible;
 }
 
 void SIKRetargetChainMapRow::OnSourceChainComboSelectionChanged(TSharedPtr<FString> InName, ESelectInfo::Type SelectInfo)
 {
-	UIKRetargeterController* RetargeterController = ChainMapList.Pin()->GetRetargetController();
+	UIKRetargeterController* RetargeterController = ChainMapList.Pin()->Config.Controller.Get();
 	if (!RetargeterController)
 	{
 		return; 
 	}
 
 	const FName SourceChainName = FName(*InName.Get());
-	RetargeterController->SetSourceChain(SourceChainName, ChainMapElement.Pin()->ChainMap->TargetChain);
+	const FName TargetChainName = ChainMapElement.Pin()->TargetChainName;
+	const FName OpWithMappingName = ChainMapList.Pin()->Config.OpWithChainMapping;
+	RetargeterController->SetSourceChain(SourceChainName, TargetChainName, OpWithMappingName);
 }
 
 FText SIKRetargetChainMapRow::GetSourceChainName() const
 {
-	UIKRetargeterController* RetargeterController = ChainMapList.Pin()->GetRetargetController();
+	UIKRetargeterController* RetargeterController = ChainMapList.Pin()->Config.Controller.Get();
 	if (!RetargeterController)
 	{
 		return FText::FromName(NAME_None); 
 	}
 
-	return FText::FromName(ChainMapElement.Pin()->ChainMap->SourceChain);
+	const FName TargetChainName = ChainMapElement.Pin()->TargetChainName;
+	const FName OpName = ChainMapList.Pin()->Config.OpWithChainMapping;
+	const FName SourceChainName = RetargeterController->GetSourceChain(TargetChainName, OpName);
+	return FText::FromName(SourceChainName);
 }
 
 FText SIKRetargetChainMapRow::GetTargetIKGoalName() const
 {
-	UIKRetargeterController* RetargeterController = ChainMapList.Pin()->GetRetargetController();
+	UIKRetargeterController* RetargeterController = ChainMapList.Pin()->Config.Controller.Get();
 	if (!RetargeterController)
 	{
 		return FText(); 
 	}
 
-	const UIKRigDefinition* IKRig = RetargeterController->GetIKRig(ERetargetSourceOrTarget::Target);
+	const FName OpName = ChainMapList.Pin()->Config.OpWithChainMapping;
+	const UIKRigDefinition* IKRig = RetargeterController->GetTargetIKRigForOp(OpName);
 	if (!IKRig)
 	{
 		return FText(); 
 	}
 
 	const UIKRigController* RigController = UIKRigController::GetController(IKRig);
-	const FBoneChain* Chain = RigController->GetRetargetChainByName(ChainMapElement.Pin()->ChainMap->TargetChain);
+	const FBoneChain* Chain = RigController->GetRetargetChainByName(ChainMapElement.Pin()->TargetChainName);
 	if (!Chain)
 	{
 		return FText(); 
@@ -214,81 +225,85 @@ FText SIKRetargetChainMapRow::GetTargetIKGoalName() const
 	return FText::FromName(Chain->IKGoalName);
 }
 
-void SIKRetargetChainMapList::Construct(
-	const FArguments& InArgs,
-	TSharedRef<FIKRetargetEditorController> InEditorController)
+void SIKRetargetChainMapList::Construct(const FArguments& InArgs)
 {
-	EditorController = InEditorController;
-	EditorController.Pin()->SetChainsView(SharedThis(this));
-
+	Config = InArgs._InChainMapListConfig;
+	if (!ensure(Config.IsValid()))
+	{
+		return; // chain map editing must be associated with a particular op
+	}
+	
 	TextFilter = MakeShareable(new FTextFilterExpressionEvaluator(ETextFilterExpressionEvaluatorMode::BasicString));
+	
+	// create property view for the chain properties
+	FDetailsViewArgs DetailsViewArgs;
+	DetailsViewArgs.bAllowSearch = false;
+	DetailsViewArgs.bLockable = false;
+	DetailsViewArgs.bUpdatesFromSelection = false;
+	DetailsViewArgs.bAllowMultipleTopLevelObjects = false;
+	DetailsViewArgs.NameAreaSettings = FDetailsViewArgs::ENameAreaSettings::HideNameArea;
+
+	FPropertyEditorModule& PropertyModule = FModuleManager::LoadModuleChecked<FPropertyEditorModule>("PropertyEditor");
+	DetailsView = PropertyModule.CreateDetailView(DetailsViewArgs);
+
+	auto GenerateHeaderRow = [this]() -> TSharedPtr<SHeaderRow>
+	{
+		TSharedRef<SHeaderRow> HeaderRowWidget = SNew(SHeaderRow);
+		
+		HeaderRowWidget->AddColumn(SHeaderRow::Column(ColumnId_TargetChainLabel)
+			.HAlignHeader(HAlign_Center)
+			.DefaultLabel(LOCTEXT("TargetColumnLabel", "Target Chain"))
+			.DefaultTooltip(LOCTEXT("TargetChainToolTip", "The chain on the target skeleton to copy animation TO.")));
+
+		HeaderRowWidget->AddColumn(SHeaderRow::Column(ColumnId_IKGoalNameLabel)
+			.HAlignHeader(HAlign_Center)
+			.Visibility_Lambda([this]()
+			{
+				return Config.bEnableGoalColumn ? EVisibility::Visible : EVisibility::Collapsed;
+			})
+			.DefaultLabel(LOCTEXT("IKColumnLabel", "Target IK Goal"))
+			.DefaultTooltip(LOCTEXT("IKGoalToolTip",
+    								"The IK Goal assigned to the target chain (if any). Note, this goal should be on the LAST bone in the chain.")));
+
+		HeaderRowWidget->AddColumn(SHeaderRow::Column(ColumnId_SourceChainLabel)
+			.HAlignHeader(HAlign_Center)
+			.DefaultLabel(LOCTEXT("SourceColumnLabel", "Source Chain"))
+			.DefaultTooltip(LOCTEXT("SourceChainToolTip", "The chain on the source skeleton to copy animation FROM.")));
+
+		if (Config.ChainSettingsGetterFunc.IsSet())
+		{
+			HeaderRowWidget->AddColumn(SHeaderRow::Column(ColumnId_ResetLabel)
+			.HAlignHeader(HAlign_Center)
+			.FixedWidth(50.0f)
+			.DefaultLabel(LOCTEXT("ResetColumnLabel", "Reset"))
+			.DefaultTooltip(LOCTEXT("ResetChainToolTip", "Reset the settings for this chain on this op.")));
+		}
+			
+		return HeaderRowWidget;
+	};
 	
 	ChildSlot
     [
 	    SNew(SVerticalBox)
-		+SVerticalBox::Slot()
-		.AutoHeight()
-		[
-			SNew(SHorizontalBox)
-			
-			+ SHorizontalBox::Slot()
-			.AutoWidth()
-			.HAlign(HAlign_Left)
-			.VAlign(VAlign_Center)
-			[
-				SNew(STextBlock)
-				.Text(LOCTEXT("TargetRootLabel", "Target Root: "))
-				.TextStyle(FAppStyle::Get(), "NormalText")
-			]
-
-			+ SHorizontalBox::Slot()
-			.AutoWidth()
-			.Padding(5, 0)
-			.HAlign(HAlign_Left)
-			.VAlign(VAlign_Center)
-			[
-				SNew(STextBlock)
-				.Text(this, &SIKRetargetChainMapList::GetTargetRootBone)
-				.IsEnabled(false)
-			]
-				
-			+ SHorizontalBox::Slot()
-			.AutoWidth()
-			.HAlign(HAlign_Left)
-			.VAlign(VAlign_Center)
-			[
-				SNew(STextBlock)
-				.Text(LOCTEXT("SourceRootLabel", "Source Root: "))
-				.TextStyle(FAppStyle::Get(), "NormalText")
-			]
-
-			+ SHorizontalBox::Slot()
-			.AutoWidth()
-			.Padding(5, 0)
-			.HAlign(HAlign_Left)
-			.VAlign(VAlign_Center)
-			[
-				SNew(STextBlock)
-				.Text(this, &SIKRetargetChainMapList::GetSourceRootBone)
-				.IsEnabled(false)
-			]
-		]
 
 		+SVerticalBox::Slot()
 		.Padding(2.0f)
 		.AutoHeight()
 		[
 			SNew(SHorizontalBox)
-			
+
+			// filter list text field
 			+SHorizontalBox::Slot()
 			.FillWidth(1.0f)
 			[
 				SNew(SSearchBox)
+				.IsEnabled(this, &SIKRetargetChainMapList::IsListEnabled)
 				.SelectAllTextWhenFocused(true)
 				.OnTextChanged( this, &SIKRetargetChainMapList::OnFilterTextChanged )
 				.HintText( LOCTEXT( "SearchBoxHint", "Filter Chain List...") )
 			]
 
+			// filter list options
 			+SHorizontalBox::Slot()
 			.AutoWidth()
 			.Padding(FMargin(6.f, 0.0))
@@ -298,6 +313,7 @@ void SIKRetargetChainMapList::Construct(
 				.ComboButtonStyle(&FAppStyle::Get().GetWidgetStyle<FComboButtonStyle>("SimpleComboButton"))
 				.ForegroundColor(FSlateColor::UseStyle())
 				.ContentPadding(2.0f)
+				.IsEnabled(this, &SIKRetargetChainMapList::IsListEnabled)
 				.OnGetMenuContent( this, &SIKRetargetChainMapList::CreateFilterMenuWidget )
 				.ToolTipText( LOCTEXT("ChainMapFilterToolTip", "Filter list of chain mappings."))
 				.HasDownArrow(true)
@@ -309,6 +325,7 @@ void SIKRetargetChainMapList::Construct(
 				]
 			]
 
+			// chain mapping menu
 			+SHorizontalBox::Slot()
 			.AutoWidth()
 			.VAlign(VAlign_Center)
@@ -318,7 +335,7 @@ void SIKRetargetChainMapList::Construct(
 				.ComboButtonStyle(&FAppStyle::Get().GetWidgetStyle<FComboButtonStyle>("SimpleComboButton"))
 				.ForegroundColor(FSlateColor::UseStyle())
 				.ContentPadding(2.0f)
-				.Visibility(this, &SIKRetargetChainMapList::IsAutoMapButtonVisible)
+				.IsEnabled(this, &SIKRetargetChainMapList::IsChainMappingEnabled)
 				.ToolTipText(LOCTEXT("AutoMapButtonToolTip", "Automatically assign source chains based on matching rule."))
 				.OnGetMenuContent( this, &SIKRetargetChainMapList::CreateChainMapMenuWidget )
 				.HasDownArrow(true)
@@ -328,38 +345,34 @@ void SIKRetargetChainMapList::Construct(
 				]
 			]
 		]
-	    
+
+	    // chain list view
         +SVerticalBox::Slot()
         [
-			SAssignNew(ListView, SRetargetChainMapListViewType )
-			.SelectionMode(ESelectionMode::Multi)
-			.IsEnabled(this, &SIKRetargetChainMapList::IsChainMapEnabled)
-			.ListItemsSource( &ListViewItems )
-			.OnGenerateRow( this, &SIKRetargetChainMapList::MakeListRowWidget )
-			.OnMouseButtonClick_Lambda([this](TSharedPtr<FRetargetChainMapElement> Item)
-			{
-				OnItemClicked(Item);
-			})
-			.HeaderRow
-			(
-				SNew( SHeaderRow )
-				+ SHeaderRow::Column(ColumnId_TargetChainLabel)
-				.DefaultLabel(LOCTEXT("TargetColumnLabel", "Target Chain"))
-				.DefaultTooltip(LOCTEXT("TargetChainToolTip", "The chain on the target skeleton to copy animation TO."))
-				
-				+ SHeaderRow::Column(ColumnId_IKGoalNameLabel)
-				.DefaultLabel(LOCTEXT("IKColumnLabel", "Target IK Goal"))
-				.DefaultTooltip(LOCTEXT("IKGoalToolTip", "The IK Goal assigned to the target chain (if any). Note, this goal should be on the LAST bone in the chain."))
-
-				+ SHeaderRow::Column(ColumnId_SourceChainLabel)
-				.DefaultLabel(LOCTEXT("SourceColumnLabel", "Source Chain"))
-				.DefaultTooltip(LOCTEXT("SourceChainToolTip", "The chain on the source skeleton to copy animation FROM."))
-				
-				+ SHeaderRow::Column(ColumnId_ResetLabel)
-                .DefaultLabel(LOCTEXT("ResetColumnLabel", "Reset"))
-                .DefaultTooltip(LOCTEXT("ResetChainToolTip", "Reset the FK and IK settings for this chain."))
-			)
+        	SNew(SBox)
+			.MaxDesiredHeight(300.0f)
+			[
+				SAssignNew(ListView, SRetargetChainMapListViewType )
+        		.ScrollbarVisibility(EVisibility::Visible)
+				.SelectionMode(ESelectionMode::Multi)
+				.IsEnabled(this, &SIKRetargetChainMapList::IsListEnabled)
+				.ListItemsSource( &ListViewItems )
+				.OnGenerateRow( this, &SIKRetargetChainMapList::MakeListRowWidget )
+				.OnMouseButtonClick_Lambda([this](TSharedPtr<FRetargetChainMapElement> Item)
+				{
+					OnItemClicked(Item);
+				})
+				.HeaderRow
+				(
+					GenerateHeaderRow()
+				)
+			]
         ]
+    	+ SVerticalBox::Slot()
+		.AutoHeight()
+		[
+			DetailsView.ToSharedRef()
+		]
     ];
 
 	RefreshView();
@@ -370,68 +383,56 @@ void SIKRetargetChainMapList::ClearSelection() const
 	ListView->ClearSelection();
 }
 
-void SIKRetargetChainMapList::ResetChainSettings(URetargetChainSettings* ChainMap) const
+void SIKRetargetChainMapList::ResetChainSettings(const FName InTargetChainName) const
 {
-	FScopedTransaction Transaction(LOCTEXT("ResetChainSettings", "Reset Retarget Chain Settings"));
-	ChainMap->Modify();
-	ChainMap->Settings = FTargetChainSettings();
-	EditorController.Pin()->RefreshDetailsView();
-}
+	Config.Controller->ResetChainSettingsToDefault(InTargetChainName, Config.OpWithChainSettings);
 
-UIKRetargeterController* SIKRetargetChainMapList::GetRetargetController() const
-{
-	const TSharedPtr<FIKRetargetEditorController> Controller = EditorController.Pin();
-	if (!Controller.IsValid())
+	// update wrappers to show new values
+	for (TObjectPtr<UObject> Wrapper : AllStructWrappers)
 	{
-		return nullptr;
-	}
-
-	return Controller->AssetController;
-}
-
-FText SIKRetargetChainMapList::GetSourceRootBone() const
-{
-	UIKRetargeterController* RetargeterController = GetRetargetController();
-	if (!RetargeterController)
-	{
-		return FText::FromName(NAME_None); 
+		if (UIKRigStructWrapperBase* WrapperBase = Cast<UIKRigStructWrapperBase>(Wrapper))
+		{
+			WrapperBase->UpdateWrapperStructWithLatestValues();
+		}
 	}
 	
-	return FText::FromName(RetargeterController->GetRetargetRootBone(ERetargetSourceOrTarget::Source));
+	DetailsView->ForceRefresh();
 }
 
-FText SIKRetargetChainMapList::GetTargetRootBone() const
+void SIKRetargetChainMapList::AddReferencedObjects(FReferenceCollector& Collector)
 {
-	UIKRetargeterController* RetargeterController = GetRetargetController();
-	if (!RetargeterController)
-	{
-		return FText::FromName(NAME_None); 
-	}
-	
-	return FText::FromName(RetargeterController->GetRetargetRootBone(ERetargetSourceOrTarget::Target));
+	Collector.AddReferencedObjects(AllStructWrappers);
 }
 
-bool SIKRetargetChainMapList::IsChainMapEnabled() const
+bool SIKRetargetChainMapList::IsListEnabled() const
 {
-	UIKRetargeterController* RetargeterController = GetRetargetController();
-	if (!RetargeterController)
+	return Config.IsValid();
+}
+
+bool SIKRetargetChainMapList::IsChainMappingEnabled() const
+{
+	if (!Config.IsValid())
 	{
 		return false; 
 	}
-	
-	if (const UIKRigDefinition* IKRig = RetargeterController->GetAsset()->GetIKRig(ERetargetSourceOrTarget::Target))
+
+	if (!Config.bEnableChainMapping)
 	{
-		const TArray<FBoneChain>& Chains = IKRig->GetRetargetChains();
-		return Chains.Num() > 0;
+		return false;
+	}
+	
+	const FRetargetChainMapping* ChainMapping = Config.Controller->GetChainMapping(Config.OpWithChainMapping);
+	if (!ChainMapping)
+	{
+		return false;
 	}
 
-	return false;
+	return ChainMapping->IsReady();
 }
 
 void SIKRetargetChainMapList::RefreshView()
 {
-	UIKRetargeterController* AssetController = GetRetargetController();
-	if (!AssetController)
+	if (!Config.Controller.IsValid())
 	{
 		return; 
 	}
@@ -441,9 +442,9 @@ void SIKRetargetChainMapList::RefreshView()
 		return TextFilter->TestTextFilter(FBasicStringFilterExpressionContext(StringToTest));
 	};
 
-	auto DoesChainHaveIK = [AssetController](const FName TargetChainName) ->bool
+	auto DoesChainHaveIK = [this](const FName TargetChainName) ->bool
 	{
-		const UIKRigDefinition* IKRig = AssetController->GetIKRig(ERetargetSourceOrTarget::Target);
+		const UIKRigDefinition* IKRig = Config.Controller->GetTargetIKRigForOp(Config.OpWithChainMapping);
 		if (!IKRig)
 		{
 			return false;
@@ -459,47 +460,56 @@ void SIKRetargetChainMapList::RefreshView()
 		return Chain->IKGoalName != NAME_None;
 	};
 
-	const TArray<FName>& SelectedChains = EditorController.Pin()->GetSelectedChains();
-	const FName LiteralNone = FName("None");
-
 	// refresh items
 	ListViewItems.Reset();
-	const TArray<URetargetChainSettings*>& ChainMappings = AssetController->GetAllChainSettings();
-	for (const TObjectPtr<URetargetChainSettings> ChainMap : ChainMappings)
+
+	// get the chain mapping for the op
+	const FRetargetChainMapping* ChainMapping = Config.Controller->GetChainMapping(Config.OpWithChainMapping);
+	if (!ChainMapping->IsReady())
 	{
+		// invalid chain mapping means we don't display anything
+		// user must have valid source and target IK rigs to make a mapping and store settings
+		return;
+	}
+
+	// add list item for each target chain
+	static FName LiteralNone = FName("None");
+	const TArray<FRetargetChainPair>& ChainMap = ChainMapping->GetChainPairs();
+	for (const FRetargetChainPair& ChainPair : ChainMap)
+	{
+		const FName TargetChainName = ChainPair.TargetChainName;
+		const FName SourceChainName = ChainPair.SourceChainName;
+
 		// apply text filter to items
 		if (!(TextFilter->GetFilterText().IsEmpty() ||
-			FilterString(ChainMap->SourceChain.ToString()) ||
-			FilterString(ChainMap->TargetChain.ToString())))
+			FilterString(SourceChainName.ToString()) ||
+			FilterString(TargetChainName.ToString())))
 		{
 			continue;
 		}
 		
 		// apply "only IK" filter
-		if (ChainFilterOptions.bHideChainsWithoutIK && !DoesChainHaveIK(ChainMap->TargetChain))
+		const bool bFilterNonIKChains = Config.Filter.bHideChainsWithoutIK || Config.Filter.bNeverShowChainsWithoutIK;
+		if (bFilterNonIKChains && !DoesChainHaveIK(TargetChainName))
 		{
 			continue;
 		}
 
 		// apply "hide mapped chains" filter
-		if (ChainFilterOptions.bHideMappedChains && ChainMap->SourceChain != LiteralNone)
+		if (Config.Filter.bHideMappedChains && SourceChainName != LiteralNone)
 		{
 			continue;
 		}
 		
 		// apply "hide un-mapped chains" filter
-		if (ChainFilterOptions.bHideUnmappedChains && ChainMap->SourceChain == LiteralNone)
+		if (Config.Filter.bHideUnmappedChains && SourceChainName == LiteralNone)
 		{
 			continue;
 		}
 		
 		// create an item for this chain
-		TSharedPtr<FRetargetChainMapElement> ChainItem = FRetargetChainMapElement::Make(ChainMap);
+		TSharedPtr<FRetargetChainMapElement> ChainItem = FRetargetChainMapElement::Make(TargetChainName);
 		ListViewItems.Add(ChainItem);
-
-		// select/deselect it
-		const bool bIsSelected = SelectedChains.Contains(ChainMap->TargetChain);
-		ListView->SetItemSelection(ChainItem, bIsSelected, ESelectInfo::Direct);
 	}
 	
 	ListView->RequestListRefresh();
@@ -510,41 +520,44 @@ TSharedRef<SWidget> SIKRetargetChainMapList::CreateFilterMenuWidget()
 	const FUIAction FilterHideMappedAction = FUIAction(
 		FExecuteAction::CreateLambda([this]
 		{
-			ChainFilterOptions.bHideMappedChains = !ChainFilterOptions.bHideMappedChains;
+			Config.Filter.bHideMappedChains = !Config.Filter.bHideMappedChains;
 			RefreshView();
 		}),
 		FCanExecuteAction(),
 		FIsActionChecked::CreateLambda([this]()
 		{
-			return ChainFilterOptions.bHideMappedChains;
+			return Config.Filter.bHideMappedChains;
 		}));
 
 	const FUIAction FilterOnlyUnMappedAction = FUIAction(
 		FExecuteAction::CreateLambda([this]
 		{
-			ChainFilterOptions.bHideUnmappedChains = !ChainFilterOptions.bHideUnmappedChains;
+			Config.Filter.bHideUnmappedChains = !Config.Filter.bHideUnmappedChains;
 			RefreshView();
 		}),
 		FCanExecuteAction(),
 		FIsActionChecked::CreateLambda([this]()
 		{
-			return ChainFilterOptions.bHideUnmappedChains;
+			return Config.Filter.bHideUnmappedChains;
 		}));
 
 	const FUIAction FilterIKChainAction = FUIAction(
 		FExecuteAction::CreateLambda([this]
 		{
-			ChainFilterOptions.bHideChainsWithoutIK = !ChainFilterOptions.bHideChainsWithoutIK;
+			Config.Filter.bHideChainsWithoutIK = !Config.Filter.bHideChainsWithoutIK;
 			RefreshView();
 		}),
-		FCanExecuteAction(),
+		FCanExecuteAction::CreateLambda([this]()
+		{
+			return !Config.Filter.bNeverShowChainsWithoutIK;
+		}),
 		FIsActionChecked::CreateLambda([this]()
 		{
-			return ChainFilterOptions.bHideChainsWithoutIK;
+			return Config.Filter.bHideChainsWithoutIK;
 		}));
 	
 	static constexpr bool CloseAfterSelection = true;
-	FMenuBuilder MenuBuilder(CloseAfterSelection, CommandList);
+	FMenuBuilder MenuBuilder(CloseAfterSelection, MenuCommandList);
 
 	MenuBuilder.BeginSection("Chain Map Filters", LOCTEXT("ChainMapFiltersSection", "Filter Chain Mappings"));
 
@@ -582,7 +595,7 @@ TSharedRef<SWidget> SIKRetargetChainMapList::CreateFilterMenuWidget()
 		FSlateIcon(),
 		FUIAction(FExecuteAction::CreateLambda([this]
 		{
-			ChainFilterOptions = FChainMapFilterOptions();
+			Config.Filter.Reset();
 			RefreshView();
 		})));
 
@@ -607,19 +620,31 @@ TSharedRef<ITableRow> SIKRetargetChainMapList::MakeListRowWidget(
 		SharedThis(this));
 }
 
-void SIKRetargetChainMapList::OnItemClicked(TSharedPtr<FRetargetChainMapElement> InItem) const 
+void SIKRetargetChainMapList::OnItemClicked(TSharedPtr<FRetargetChainMapElement> InItem) 
 {
 	// get list of selected chains
 	TArray<FName> SelectedChains;
 	TArray<TSharedPtr<FRetargetChainMapElement>> SelectedItems = ListView.Get()->GetSelectedItems();
 	for (const TSharedPtr<FRetargetChainMapElement>& Item : SelectedItems)
 	{
-		SelectedChains.Add(Item.Get()->ChainMap->TargetChain);
+		SelectedChains.Add(Item.Get()->TargetChainName);
 	}
-	
-	// replace the chain selection
-	constexpr bool bEditFromChainsView = true;
-	EditorController.Pin()->EditChainSelection(SelectedChains, ESelectionEdit::Replace, bEditFromChainsView);
+
+	// get list of settings to edit for the selected chains
+	AllStructWrappers.Reset();
+	if (Config.ChainSettingsGetterFunc.IsSet())
+	{
+		for (const FName SelectedChainName : SelectedChains)
+		{
+			UObject* StructWrapper = Config.ChainSettingsGetterFunc(SelectedChainName);
+			if (IsValid(StructWrapper))
+			{
+				AllStructWrappers.Add(StructWrapper);
+			}
+		}
+	}
+
+	DetailsView->SetObjects(AllStructWrappers);
 }
 
 TSharedRef<SWidget> SIKRetargetChainMapList::CreateChainMapMenuWidget()
@@ -665,7 +690,7 @@ TSharedRef<SWidget> SIKRetargetChainMapList::CreateChainMapMenuWidget()
 		FCanExecuteAction(), FIsActionChecked());
 	
 	static constexpr bool CloseAfterSelection = true;
-	FMenuBuilder MenuBuilder(CloseAfterSelection, CommandList);
+	FMenuBuilder MenuBuilder(CloseAfterSelection, MenuCommandList);
 
 	MenuBuilder.BeginSection("Auto-Map Chains Fuzzy", LOCTEXT("FuzzyNameSection", "Fuzzy Name Matching"));
 
@@ -720,28 +745,10 @@ TSharedRef<SWidget> SIKRetargetChainMapList::CreateChainMapMenuWidget()
 	return MenuBuilder.MakeWidget();
 }
 
-EVisibility SIKRetargetChainMapList::IsAutoMapButtonVisible() const
-{
-	return IsChainMapEnabled() ? EVisibility::Visible : EVisibility::Hidden;
-}
-
 void SIKRetargetChainMapList::AutoMapChains(const EAutoMapChainType AutoMapType, const bool bForceRemap)
 {
-	const TSharedPtr<FIKRetargetEditorController> Controller = EditorController.Pin();
-	if (!Controller.IsValid())
-	{
-		return;
-	}
-	
-	UIKRetargeterController* RetargeterController = GetRetargetController();
-	if (!RetargeterController)
-	{
-		return;
-	}
-
-	Controller->ClearOutputLog();
-	RetargeterController->AutoMapChains(AutoMapType, bForceRemap);
-	Controller->HandleRetargeterNeedsInitialized();
+	// TODO EditorController->ClearOutputLog();
+	Config.Controller->AutoMapChains(AutoMapType, bForceRemap);
 }
 
 #undef LOCTEXT_NAMESPACE

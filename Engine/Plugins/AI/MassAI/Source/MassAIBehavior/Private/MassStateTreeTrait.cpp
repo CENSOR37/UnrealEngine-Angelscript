@@ -69,43 +69,43 @@ bool UMassStateTreeTrait::ValidateTemplate(const FMassEntityTemplateBuildContext
 				{
 					const TSubclassOf<UWorldSubsystem> SubClass = Cast<UClass>(const_cast<UStruct*>(ToRawPtr(ItemDesc.Struct)));
 					USubsystem* Subsystem = World.GetSubsystemBase(SubClass);
-					UE_CVLOG_ALWAYS_UELOG(!Subsystem, MassStateTreeSubsystem, LogMassBehavior, Error, TEXT("StateTree %s: Could not find required subsystem %s"), *GetNameSafe(StateTree), *GetNameSafe(ItemDesc.Struct));
+					UE_CVLOG_UELOG(!Subsystem, MassStateTreeSubsystem, LogMassBehavior, Error, TEXT("StateTree %s: Could not find required subsystem %s"), *GetNameSafe(StateTree), *GetNameSafe(ItemDesc.Struct));
 					bIssuesFound = bIssuesFound || !Subsystem;
 				}
 			}
-			else if (ItemDesc.Struct->IsChildOf(FMassFragment::StaticStruct()))
+			else if (UE::Mass::IsA<FMassFragment>(ItemDesc.Struct))
 			{
 				const UScriptStruct& FragmentType = *CastChecked<UScriptStruct>(ItemDesc.Struct);
 				if (BuildContext.HasFragment(FragmentType) == false)
 				{
 					OutTraitRequirements.Add(&FragmentType);
-					UE_VLOG_ALWAYS_UELOG(MassStateTreeSubsystem, LogMassBehavior, Error, TEXT("StateTree %s: Could not find required fragment %s"), *GetNameSafe(StateTree), *GetNameSafe(ItemDesc.Struct));
+					UE_VLOG_UELOG(MassStateTreeSubsystem, LogMassBehavior, Error, TEXT("StateTree %s: Could not find required fragment %s"), *GetNameSafe(StateTree), *GetNameSafe(ItemDesc.Struct));
 					bIssuesFound = true;
 				}
 			}
-			else if (ItemDesc.Struct->IsChildOf(FMassSharedFragment::StaticStruct()))
+			else if (UE::Mass::IsA<FMassSharedFragment>(ItemDesc.Struct))
 			{
 				const UScriptStruct& FragmentType = *CastChecked<UScriptStruct>(ItemDesc.Struct);
 				if (BuildContext.HasSharedFragment(FragmentType) == false)
 				{
 					OutTraitRequirements.Add(&FragmentType);
-					UE_VLOG_ALWAYS_UELOG(MassStateTreeSubsystem, LogMassBehavior, Error, TEXT("StateTree %s: Could not find required shared fragment %s"), *GetNameSafe(StateTree), *GetNameSafe(ItemDesc.Struct));
+					UE_VLOG_UELOG(MassStateTreeSubsystem, LogMassBehavior, Error, TEXT("StateTree %s: Could not find required shared fragment %s"), *GetNameSafe(StateTree), *GetNameSafe(ItemDesc.Struct));
 					bIssuesFound = true;
 				}
 			}
-			else if (ItemDesc.Struct->IsChildOf(FMassConstSharedFragment::StaticStruct()))
+			else if (UE::Mass::IsA<FMassConstSharedFragment>(ItemDesc.Struct))
 			{
 				const UScriptStruct& FragmentType = *CastChecked<UScriptStruct>(ItemDesc.Struct);
 				if (BuildContext.HasConstSharedFragment(FragmentType) == false)
 				{
 					OutTraitRequirements.Add(&FragmentType);
-					UE_VLOG_ALWAYS_UELOG(MassStateTreeSubsystem, LogMassBehavior, Error, TEXT("StateTree %s: Could not find required const shared fragment %s"), *GetNameSafe(StateTree), *GetNameSafe(ItemDesc.Struct));
+					UE_VLOG_UELOG(MassStateTreeSubsystem, LogMassBehavior, Error, TEXT("StateTree %s: Could not find required const shared fragment %s"), *GetNameSafe(StateTree), *GetNameSafe(ItemDesc.Struct));
 					bIssuesFound = true;
 				}
 			}
 			else
 			{
-				UE_VLOG_ALWAYS_UELOG(MassStateTreeSubsystem, LogMassBehavior, Error, TEXT("StateTree %s: Unsupported requirement %s"), *GetNameSafe(StateTree), *GetNameSafe(ItemDesc.Struct));
+				UE_VLOG_UELOG(MassStateTreeSubsystem, LogMassBehavior, Error, TEXT("StateTree %s: Unsupported requirement %s"), *GetNameSafe(StateTree), *GetNameSafe(ItemDesc.Struct));
 				bIssuesFound = true;
 			}
 		}

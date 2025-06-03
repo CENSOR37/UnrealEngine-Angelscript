@@ -9,6 +9,7 @@
 #include "Blueprint/WidgetTree.h"
 #include "Components/Widget.h"
 #include "Extensions/MVVMBlueprintViewExtension.h"
+#include "Extensions/UIComponent.h"
 #include "HAL/IConsoleManager.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "K2Node_ComponentBoundEvent.h"
@@ -88,18 +89,6 @@ FAutoConsoleCommand CVarTestGenerateSetter(
 static const FText CouldNotCreateSourceFieldPathFormat = LOCTEXT("CouldNotCreateSourceFieldPath", "Couldn't create the source field path '{0}'. {1}");
 static const FText CouldNotCreateDestinationFieldPathFormat = LOCTEXT("CouldNotCreateDestinationFieldPath", "Couldn't create the destination field path '{0}'. {1}");
 static const FText PropertyPathIsInvalidFormat = LOCTEXT("PropertyPathIsInvalid", "The property path '{0}' is invalid.");
-
-void RenameObjectToTransientPackage(UObject* ObjectToRename)
-{
-	const ERenameFlags RenFlags = REN_DoNotDirty | REN_DontCreateRedirectors;
-
-	ObjectToRename->SetFlags(RF_Transient);
-	ObjectToRename->ClearFlags(RF_Public | RF_Standalone | RF_ArchetypeObject);
-
-    // Rename will remove the renamed object's linker when moving to a new package so invalidate the export beforehand
-	FLinkerLoad::InvalidateExport(ObjectToRename);
-	ObjectToRename->Rename(nullptr, GetTransientPackage(), RenFlags);
-}
 
 FString PropertyPathToString(const UClass* InSelfContext, const UMVVMBlueprintView* BlueprintView, const FMVVMBlueprintPropertyPath& PropertyPath)
 {
@@ -370,7 +359,7 @@ void FMVVMViewBlueprintCompiler::CleanOldData(UWidgetBlueprintGeneratedClass* Cl
 
 		for (UObject* Child : Children)
 		{
-			RenameObjectToTransientPackage(Child);
+			FunctionGraphHelper::RenameObjectToTransientPackage(Child);
 		}
 
 		// Clean up the stale viewmodel instances.
@@ -397,7 +386,7 @@ void FMVVMViewBlueprintCompiler::CleanOldData(UWidgetBlueprintGeneratedClass* Cl
 					}
 					else
 					{
-						RenameObjectToTransientPackage(It->Value.Get());
+						FunctionGraphHelper::RenameObjectToTransientPackage(It->Value.Get());
 					}
 				}
 			}
@@ -411,6 +400,175 @@ void FMVVMViewBlueprintCompiler::CleanOldData(UWidgetBlueprintGeneratedClass* Cl
 		for (FGuid Guid : DeleteViewModelInstances)
 		{
 			SavedViewModelInstances.Remove(Guid);
+		}
+	}
+}
+
+
+void FMVVMViewBlueprintCompiler::GatherGeneratedVariables(const FWidgetBlueprintCompilerContext::FPopulateGeneratedVariablesContext& Context)
+{
+	if (!BlueprintView)
+	{
+		return;
+	}
+
+	if (!AreStepsValid())
+	{
+		return;
+	}
+	
+	CreateWidgetMap(Context);
+	CreateBindingList(Context);
+	CreateEventList(Context);
+	CreateConditionList(Context);
+	CreateExtensionList(Context);
+	CreateRequiredProperties(Context);
+
+	// Add Generated Variables
+	{
+		auto AddObjectVariable = [&Context](const FCompilerUserWidgetProperty& UserWidgetProperty)
+		{
+			FBPVariableDescription ObjectVariableDesc;
+			ObjectVariableDesc.VarName = UserWidgetProperty.Name;
+			ObjectVariableDesc.VarGuid = UserWidgetProperty.Guid;
+			ObjectVariableDesc.VarType = FEdGraphPinType(UEdGraphSchema_K2::PC_Object, NAME_None, UserWidgetProperty.AuthoritativeClass, EPinContainerType::None, false, FEdGraphTerminalType());
+			ObjectVariableDesc.FriendlyName = UserWidgetProperty.DisplayName.ToString();
+			ObjectVariableDesc.PropertyFlags = (CPF_BlueprintVisible | CPF_RepSkip);			
+
+			const bool bIsInstanceExposed = UserWidgetProperty.bInstanced && UserWidgetProperty.bInstanceExposed;
+			if (bIsInstanceExposed)
+			{
+				ObjectVariableDesc.PropertyFlags |= (CPF_Edit | CPF_ExportObject | CPF_PersistentInstance | CPF_InstancedReference | CPF_NonNullable | CPF_NoClear);
+
+				if (UserWidgetProperty.AuthoritativeClass->HasAnyClassFlags(CLASS_HasInstancedReference))
+				{
+					ObjectVariableDesc.PropertyFlags |= (CPF_ContainsInstancedReference);
+				}
+			}
+			else
+			{
+				ObjectVariableDesc.PropertyFlags |= (CPF_Transient | CPF_DuplicateTransient);
+			}
+
+			if (UserWidgetProperty.bExposeOnSpawn)
+			{
+				ObjectVariableDesc.PropertyFlags |= (CPF_ExposeOnSpawn);
+			}
+			else if (!bIsInstanceExposed)
+			{
+				ObjectVariableDesc.PropertyFlags |= (CPF_DisableEditOnInstance);
+			}
+
+			if (UserWidgetProperty.bReadOnly)
+			{
+				ObjectVariableDesc.PropertyFlags |= (CPF_BlueprintReadOnly);
+			}
+
+#if WITH_EDITOR
+			if (!UserWidgetProperty.BlueprintSetter.IsEmpty())
+			{
+				ObjectVariableDesc.SetMetaData(FBlueprintMetadata::MD_PropertySetFunction, *UserWidgetProperty.BlueprintSetter);
+			}
+			if (!UserWidgetProperty.DisplayName.IsEmpty())
+			{
+				ObjectVariableDesc.SetMetaData(FBlueprintMetadata::MD_DisplayName, *UserWidgetProperty.DisplayName.ToString());
+			}
+			if (!UserWidgetProperty.CategoryName.IsEmpty())
+			{
+				ObjectVariableDesc.SetMetaData(FBlueprintMetadata::MD_FunctionCategory, *UserWidgetProperty.CategoryName);
+			}
+			if (UserWidgetProperty.bExposeOnSpawn)
+			{
+				ObjectVariableDesc.SetMetaData(FBlueprintMetadata::MD_ExposeOnSpawn, TEXT("true"));
+			}
+			if (UserWidgetProperty.bPrivate)
+			{
+				ObjectVariableDesc.SetMetaData(FBlueprintMetadata::MD_Private, TEXT("true"));
+			}
+			if (bIsInstanceExposed)
+			{
+				ObjectVariableDesc.SetMetaData(FName("EditInline"), TEXT("true"));
+			}
+#endif
+
+			Context.AddGeneratedVariable(MoveTemp(ObjectVariableDesc));
+		};
+
+		for (FCompilerUserWidgetProperty& UserWidgetProperty : NeededUserWidgetProperties)
+		{
+			check(UserWidgetProperty.AuthoritativeClass);
+			check(!UserWidgetProperty.Name.IsNone());
+
+			// Check if the property already exists in parent classes
+			FMVVMConstFieldVariant UserWidgetPropertyField = BindingHelper::FindFieldByName(Context.GetWidgetBlueprint()->ParentClass, FMVVMBindingName(UserWidgetProperty.Name));
+			if (UserWidgetPropertyField.IsEmpty())
+			{
+				for (FField* Field = Context.GetWidgetBlueprint()->ParentClass->ChildProperties; Field != nullptr; Field = Field->Next)
+				{
+					if (Field->GetFName() == UserWidgetProperty.Name)
+					{
+						if (CastField<FProperty>(Field))
+						{
+							UserWidgetPropertyField = FMVVMFieldVariant(CastField<FProperty>(Field));
+						}
+						else
+						{
+							WidgetBlueprintCompilerContext.MessageLog.Error(*FText::Format(LOCTEXT("FieldIsNotProperty", "The field for source '{0}' exists but is not a property."), UserWidgetProperty.DisplayName).ToString());
+							bIsGatherGeneratedVariablesStepValid = false;
+						}
+						break;
+					}
+				}
+				for (UField* Field = Context.GetWidgetBlueprint()->ParentClass->Children; Field != nullptr; Field = Field->Next)
+				{
+					if (Field->GetFName() == UserWidgetProperty.Name)
+					{
+						WidgetBlueprintCompilerContext.MessageLog.Error(*FText::Format(LOCTEXT("FieldIsNotProperty", "The field for source '{0}' exists but is not a property."), UserWidgetProperty.DisplayName).ToString());
+						bIsGatherGeneratedVariablesStepValid = false;
+						break;
+					}
+				}
+			}
+			
+			const FBPVariableDescription* ExistingGeneratedVariablePtr = Context.GetWidgetBlueprint()->GeneratedVariables.FindByPredicate([&UserWidgetProperty](const FBPVariableDescription& VariableDesc)
+			{
+				return VariableDesc.VarName == UserWidgetProperty.Name;
+			});
+
+			// Will always create viewmodel properties.
+			// Will never create properties for animation or other Self.Object
+			// Will create properties for widget when they are not already created.
+			if (UserWidgetProperty.CreationType == FCompilerUserWidgetProperty::ECreationType::CreateOnlyIfDoesntExist)
+			{
+				if (ExistingGeneratedVariablePtr != nullptr)
+				{
+					WidgetBlueprintCompilerContext.MessageLog.Error(*FText::Format(LOCTEXT("VariableAlreadyExistsInBP", "There is already a variable named '{0}' in blueprint '{1}'."), UserWidgetProperty.DisplayName, FText::FromString(Context.GetWidgetBlueprint()->GetFriendlyName())).ToString());
+					bIsGatherGeneratedVariablesStepValid = false;
+					continue;
+				}
+				else if (!UserWidgetPropertyField.IsEmpty())
+				{
+					// Viewmodel property cannot already exist. It will create issues with initialization and with View::SetViewModel.
+					const UClass* OwnerClass = Cast<UClass>(UserWidgetPropertyField.GetOwner());
+					WidgetBlueprintCompilerContext.MessageLog.Error(*FText::Format(LOCTEXT("PropertyAlreadyExistInParent", "There is already a property named '{0}' in scope '{1}'."), UserWidgetProperty.DisplayName, (OwnerClass ? OwnerClass->GetDisplayNameText() : FText::GetEmpty())).ToString());
+					bIsGatherGeneratedVariablesStepValid = false;
+					continue;
+				}
+			}
+
+			if (ExistingGeneratedVariablePtr != nullptr && (ExistingGeneratedVariablePtr->VarType.PinCategory != UEdGraphSchema_K2::PC_Object || ExistingGeneratedVariablePtr->VarType.PinSubCategoryObject != UserWidgetProperty.AuthoritativeClass))
+			{
+				WidgetBlueprintCompilerContext.MessageLog.Error(*FText::Format(LOCTEXT("VariableExistsWithWrongType", "There is already a variable named '{0}' in blueprint '{1}' that does not have the expected type."), UserWidgetProperty.DisplayName, FText::FromString(Context.GetWidgetBlueprint()->GetFriendlyName())).ToString());
+				bIsGatherGeneratedVariablesStepValid = false;
+				continue;
+			}
+
+			const bool bCreateVariable = UserWidgetProperty.CreationType == FCompilerUserWidgetProperty::ECreationType::CreateOnlyIfDoesntExist
+				|| (UserWidgetProperty.CreationType == FCompilerUserWidgetProperty::ECreationType::CreateIfDoesntExist && UserWidgetPropertyField.IsEmpty());
+			if (bCreateVariable && ExistingGeneratedVariablePtr == nullptr)
+			{
+				AddObjectVariable(UserWidgetProperty);
+			}
 		}
 	}
 }
@@ -430,84 +588,11 @@ void FMVVMViewBlueprintCompiler::CreateVariables(const FWidgetBlueprintCompilerC
 
 	if (Context.GetCompileType() == EKismetCompileType::SkeletonOnly)
 	{
-		CreateWidgetMap(Context);
-		CreateBindingList(Context);
-		CreateEventList(Context);
-		CreateConditionList(Context);
-		CreateExtensionList(Context);
-		CreateRequiredProperties(Context);
 		CreatePublicFunctionsDeclaration(Context);
 	}
 
 	// Create variable
 	{
-		auto CreateObjectVariable = [&Context](const FCompilerUserWidgetProperty& UserWidgetProperty) -> FProperty*
-		{
-			FEdGraphPinType NewPropertyPinType(UEdGraphSchema_K2::PC_Object, NAME_None, UserWidgetProperty.AuthoritativeClass, EPinContainerType::None, false, FEdGraphTerminalType());
-			FProperty* NewProperty = Context.CreateVariable(UserWidgetProperty.Name, NewPropertyPinType);
-			if (NewProperty != nullptr)
-			{
-				NewProperty->SetPropertyFlags(CPF_BlueprintVisible | CPF_RepSkip);
-
-				const bool bIsInstanceExposed = UserWidgetProperty.bInstanced && UserWidgetProperty.bInstanceExposed;
-				if (bIsInstanceExposed)
-				{
-					NewProperty->SetPropertyFlags(CPF_Edit | CPF_ExportObject | CPF_PersistentInstance | CPF_InstancedReference | CPF_NonNullable | CPF_NoClear);
-
-					if (UserWidgetProperty.AuthoritativeClass->HasAnyClassFlags(CLASS_HasInstancedReference))
-					{
-						NewProperty->SetPropertyFlags(CPF_ContainsInstancedReference);
-					}
-				}
-				else
-				{
-					NewProperty->SetPropertyFlags(CPF_Transient | CPF_DuplicateTransient);
-				}
-
-				if (UserWidgetProperty.bExposeOnSpawn)
-				{
-					NewProperty->SetPropertyFlags(CPF_ExposeOnSpawn);
-				}
-				else if (!bIsInstanceExposed)
-				{
-					NewProperty->SetPropertyFlags(CPF_DisableEditOnInstance);
-				}
-
-				if (UserWidgetProperty.bReadOnly)
-				{
-					NewProperty->SetPropertyFlags(CPF_BlueprintReadOnly);
-				}
-
-#if WITH_EDITOR
-				if (!UserWidgetProperty.BlueprintSetter.IsEmpty())
-				{
-					NewProperty->SetMetaData(FBlueprintMetadata::MD_PropertySetFunction, *UserWidgetProperty.BlueprintSetter);
-				}
-				if (!UserWidgetProperty.DisplayName.IsEmpty())
-				{
-					NewProperty->SetMetaData(FBlueprintMetadata::MD_DisplayName, *UserWidgetProperty.DisplayName.ToString());
-				}
-				if (!UserWidgetProperty.CategoryName.IsEmpty())
-				{
-					NewProperty->SetMetaData(FBlueprintMetadata::MD_FunctionCategory, *UserWidgetProperty.CategoryName);
-				}
-				if (UserWidgetProperty.bExposeOnSpawn)
-				{
-					NewProperty->SetMetaData(FBlueprintMetadata::MD_ExposeOnSpawn, TEXT("true"));
-				}
-				if (UserWidgetProperty.bPrivate)
-				{
-					NewProperty->SetMetaData(FBlueprintMetadata::MD_Private, TEXT("true"));
-				}
-				if (bIsInstanceExposed)
-				{
-					NewProperty->SetMetaData(FName("EditInline"), TEXT("true"));
-				}
-#endif
-			}
-			return NewProperty;
-		};
-
 		for (FCompilerUserWidgetProperty& UserWidgetProperty : NeededUserWidgetProperties)
 		{
 			check(UserWidgetProperty.AuthoritativeClass);
@@ -555,18 +640,6 @@ void FMVVMViewBlueprintCompiler::CreateVariables(const FWidgetBlueprintCompilerC
 				}
 			}
 
-			// Will always create viewmodel properties.
-			// Will never create properties for animation or other Self.Object
-			// Will create properties for widget when they are not already created.
-			if (UserWidgetProperty.CreationType == FCompilerUserWidgetProperty::ECreationType::CreateOnlyIfDoesntExist && !UserWidgetPropertyField.IsEmpty())
-			{
-				// Viewmodel property cannot already exist. It will creates issue with initialization and with View::SetViewModel.
-				const UClass* OwnerClass = Cast<UClass>(UserWidgetPropertyField.GetOwner());
-				WidgetBlueprintCompilerContext.MessageLog.Error(*FText::Format(LOCTEXT("PropertyAlreadyExistInParent", "There is already a property named '{0}' in scope '{1}'."), UserWidgetProperty.DisplayName, (OwnerClass ? OwnerClass->GetDisplayNameText() : FText::GetEmpty())).ToString());
-				bIsCreateVariableStepValid = false;
-				continue;
-			}
-
 			if (!UserWidgetPropertyField.IsEmpty())
 			{
 				if (UserWidgetPropertyField.IsFunction())
@@ -593,26 +666,9 @@ void FMVVMViewBlueprintCompiler::CreateVariables(const FWidgetBlueprintCompilerC
 					bIsCreateVariableStepValid = false;
 					continue;
 				}
-
-				const bool bIsBindWidget = FWidgetBlueprintEditorUtils::IsBindWidgetProperty(ObjectProperty);
-				if (Context.GetGeneratedClass() != ObjectProperty->GetOwnerStruct() && !bIsBindWidget)
-				{
-					// Widget needs to be BindWidget to be reused as a property.
-					const UClass* OwnerClass = Cast<UClass>(ObjectProperty->GetOwnerStruct());
-					WidgetBlueprintCompilerContext.MessageLog.Error(*FText::Format(LOCTEXT("WidgetPropertyAlreadyExist", "There is already a property named '{0}' in scope '{1}' for the widget. Are you missing a BindWidget?."), UserWidgetProperty.DisplayName, (OwnerClass ? OwnerClass->GetDisplayNameText() : FText::GetEmpty())).ToString());
-					bIsCreateVariableStepValid = false;
-					continue;
-				}
 			}
 
-			// Can we reused the property or we need to create a new one.
-			bool bCreateVariable = UserWidgetProperty.CreationType == FCompilerUserWidgetProperty::ECreationType::CreateOnlyIfDoesntExist
-				|| (UserWidgetProperty.CreationType == FCompilerUserWidgetProperty::ECreationType::CreateIfDoesntExist && UserWidgetPropertyField.IsEmpty());
-			if (bCreateVariable)
-			{
-				UserWidgetProperty.Property = CreateObjectVariable(UserWidgetProperty);
-			}
-			else if (UserWidgetPropertyField.IsProperty())
+			if (UserWidgetPropertyField.IsProperty())
 			{
 				UserWidgetProperty.Property = UserWidgetPropertyField.GetProperty();
 			}
@@ -661,6 +717,8 @@ void FMVVMViewBlueprintCompiler::CreateVariables(const FWidgetBlueprintCompilerC
 	// Public function permissions
 	{
 		FPathPermissionList& FunctionPermissions = GetMutableDefault<UBlueprintEditorSettings>()->GetFunctionPermissions();
+		FPathPermissionList& GeneratedFunctionPermissions = GetMutableDefault<UMVVMDeveloperProjectSettings>()->GetGeneratedFunctionPermissions();
+
 		FName ContextName;
 		{
 			TStringBuilder<512> ContextNameStr;
@@ -669,16 +727,20 @@ void FMVVMViewBlueprintCompiler::CreateVariables(const FWidgetBlueprintCompilerC
 		}
 
 		FunctionPermissions.UnregisterOwner(ContextName);
+		GeneratedFunctionPermissions.UnregisterOwner(ContextName);
 
 		const bool bHasFiltering = GetMutableDefault<UBlueprintEditorSettings>()->GetFunctionPermissions().HasFiltering();
-		if (bHasFiltering)
+		for (FName FunctionName : FunctionPermissionsToAdd)
 		{
-			for (FName FunctionName : FunctionPermissionsToAdd)
+			TStringBuilder<512> FunctionPath;
+			FunctionPath << ContextName;
+			FunctionPath << TEXT(':');
+			FunctionPath << FunctionName;
+
+			GeneratedFunctionPermissions.AddAllowListItem(ContextName, FunctionPath);
+
+			if (bHasFiltering)
 			{
-				TStringBuilder<512> FunctionPath;
-				FunctionPath << ContextName;
-				FunctionPath << TEXT(':');
-				FunctionPath << FunctionName;
 				FunctionPermissions.AddAllowListItem(ContextName, FunctionPath);
 			}
 		}
@@ -686,7 +748,7 @@ void FMVVMViewBlueprintCompiler::CreateVariables(const FWidgetBlueprintCompilerC
 }
 
 
-void FMVVMViewBlueprintCompiler::CreateWidgetMap(const FWidgetBlueprintCompilerContext::FCreateVariableContext& Context)
+void FMVVMViewBlueprintCompiler::CreateWidgetMap(const FWidgetBlueprintCompilerContext::FPopulateGeneratedVariablesContext& Context)
 {
 	// The widget tree is not created yet for SKEL class.
 	//Context.GetGeneratedClass()->GetWidgetTreeArchetype()
@@ -711,14 +773,8 @@ void FMVVMViewBlueprintCompiler::CreateWidgetMap(const FWidgetBlueprintCompilerC
 }
 
 
-void FMVVMViewBlueprintCompiler::CreateBindingList(const FWidgetBlueprintCompilerContext::FCreateVariableContext& Context)
+void FMVVMViewBlueprintCompiler::CreateBindingList(const FWidgetBlueprintCompilerContext::FPopulateGeneratedVariablesContext& Context)
 {
-	ensure(Context.GetCompileType() == EKismetCompileType::SkeletonOnly);
-	if (Context.GetCompileType() != EKismetCompileType::SkeletonOnly)
-	{
-		return;
-	}
-
 	ValidBindings.Reset();
 
 	// Build the list of bindings that we should compile.
@@ -728,7 +784,7 @@ void FMVVMViewBlueprintCompiler::CreateBindingList(const FWidgetBlueprintCompile
 		if (BindingPtr == nullptr)
 		{
 			WidgetBlueprintCompilerContext.MessageLog.Error(*FText::Format(LOCTEXT("BindingInvalidIndex", "Internal error: Tried to fetch binding for invalid index {0}."), Index).ToString());
-			bIsCreateVariableStepValid = false;
+			bIsGatherGeneratedVariablesStepValid = false;
 			continue;
 		}
 
@@ -742,7 +798,7 @@ void FMVVMViewBlueprintCompiler::CreateBindingList(const FWidgetBlueprintCompile
 		if (bHasConversionFunction && Binding.BindingType == EMVVMBindingMode::TwoWay)
 		{
 			AddMessageForBinding(Binding, LOCTEXT("TwoWayBindingsWithConversion", "Two-way bindings are not allowed to use conversion functions."), Compiler::EMessageType::Error, FMVVMBlueprintPinId());
-			bIsCreateVariableStepValid = false;
+			bIsGatherGeneratedVariablesStepValid = false;
 			continue;
 		}
 
@@ -768,14 +824,14 @@ void FMVVMViewBlueprintCompiler::CreateBindingList(const FWidgetBlueprintCompile
 }
 
 
-void FMVVMViewBlueprintCompiler::CreateEventList(const FWidgetBlueprintCompilerContext::FCreateVariableContext& Context)
+void FMVVMViewBlueprintCompiler::CreateEventList(const FWidgetBlueprintCompilerContext::FPopulateGeneratedVariablesContext& Context)
 {
 	for (UMVVMBlueprintViewEvent* EventPtr : BlueprintView->GetEvents())
 	{
 		if (EventPtr == nullptr)
 		{
 			WidgetBlueprintCompilerContext.MessageLog.Error(*LOCTEXT("EventInvalid", "Internal error: An event is invalid.").ToString());
-			bIsCreateVariableStepValid = false;
+			bIsGatherGeneratedVariablesStepValid = false;
 			continue;
 		}
 
@@ -787,7 +843,7 @@ void FMVVMViewBlueprintCompiler::CreateEventList(const FWidgetBlueprintCompilerC
 		if (!EventPtr->GetEventPath().HasPaths())
 		{
 			AddMessageForEvent(EventPtr, LOCTEXT("EventInvalidEventPath", "The event path is invalid."), Compiler::EMessageType::Error, FMVVMBlueprintPinId());
-			bIsCreateVariableStepValid = false;
+			bIsGatherGeneratedVariablesStepValid = false;
 			continue;
 		}
 
@@ -798,7 +854,7 @@ void FMVVMViewBlueprintCompiler::CreateEventList(const FWidgetBlueprintCompilerC
 	}
 }
 
-void FMVVMViewBlueprintCompiler::CreateConditionList(const FWidgetBlueprintCompilerContext::FCreateVariableContext& Context)
+void FMVVMViewBlueprintCompiler::CreateConditionList(const FWidgetBlueprintCompilerContext::FPopulateGeneratedVariablesContext& Context)
 {
 	bool bAllowConditionBinding = GetDefault<UMVVMDeveloperProjectSettings>()->bAllowConditionBinding;
 
@@ -807,7 +863,7 @@ void FMVVMViewBlueprintCompiler::CreateConditionList(const FWidgetBlueprintCompi
 		if (ConditionPtr == nullptr)
 		{
 			WidgetBlueprintCompilerContext.MessageLog.Error(*LOCTEXT("ConditionInvalid", "Internal error: A condition is invalid.").ToString());
-			bIsCreateVariableStepValid = false;
+			bIsGatherGeneratedVariablesStepValid = false;
 			continue;
 		}
 
@@ -819,7 +875,7 @@ void FMVVMViewBlueprintCompiler::CreateConditionList(const FWidgetBlueprintCompi
 		if (!ConditionPtr->GetConditionPath().HasPaths())
 		{
 			AddMessageForCondition(ConditionPtr, LOCTEXT("ConditionInvalidConditionPath", "The condition path is invalid."), Compiler::EMessageType::Error, FMVVMBlueprintPinId());
-			bIsCreateVariableStepValid = false;
+			bIsGatherGeneratedVariablesStepValid = false;
 			continue;
 		}
 
@@ -832,7 +888,7 @@ void FMVVMViewBlueprintCompiler::CreateConditionList(const FWidgetBlueprintCompi
 
 
 
-void FMVVMViewBlueprintCompiler::CreateExtensionList(const FWidgetBlueprintCompilerContext::FCreateVariableContext& Context)
+void FMVVMViewBlueprintCompiler::CreateExtensionList(const FWidgetBlueprintCompilerContext::FPopulateGeneratedVariablesContext& Context)
 {
 	for (int32 Index = BlueprintView->GetOuterUMVVMWidgetBlueprintExtension_View()->BlueprintExtensions.Num() - 1; Index >= 0; --Index)
 	{
@@ -851,14 +907,8 @@ void FMVVMViewBlueprintCompiler::CreateExtensionList(const FWidgetBlueprintCompi
 }
 
 
-void FMVVMViewBlueprintCompiler::CreateRequiredProperties(const FWidgetBlueprintCompilerContext::FCreateVariableContext& Context)
+void FMVVMViewBlueprintCompiler::CreateRequiredProperties(const FWidgetBlueprintCompilerContext::FPopulateGeneratedVariablesContext& Context)
 {
-	ensure(Context.GetCompileType() == EKismetCompileType::SkeletonOnly);
-	if (Context.GetCompileType() != EKismetCompileType::SkeletonOnly)
-	{
-		return;
-	}
-
 	NeededBindingSources.Reset();
 	NeededUserWidgetProperties.Reset();
 	ViewModelCreatorContexts.Reset();
@@ -870,14 +920,14 @@ void FMVVMViewBlueprintCompiler::CreateRequiredProperties(const FWidgetBlueprint
 		if (!ViewModelContext.GetViewModelId().IsValid())
 		{
 			AddMessageForViewModel(ViewModelContext, LOCTEXT("ViewmodelInvalidGuid", "GUID is invalid."), Compiler::EMessageType::Error);
-			bIsCreateVariableStepValid = false;
+			bIsGatherGeneratedVariablesStepValid = false;
 			continue;
 		}
 
 		if (ViewModelGuids.Contains(ViewModelContext.GetViewModelId()))
 		{
 			AddMessageForViewModel(ViewModelContext, LOCTEXT("ViewmodelAlreadyAdded", "Identical viewmodel has already been added."), Compiler::EMessageType::Error);
-			bIsCreateVariableStepValid = false;
+			bIsGatherGeneratedVariablesStepValid = false;
 			continue;
 		}
 
@@ -886,7 +936,7 @@ void FMVVMViewBlueprintCompiler::CreateRequiredProperties(const FWidgetBlueprint
 		if (ViewModelContext.GetViewModelClass() == nullptr || !ViewModelContext.IsValid())
 		{
 			AddMessageForViewModel(ViewModelContext, LOCTEXT("ViewmodelInvalidClass", "Invalid class."), Compiler::EMessageType::Error);
-			bIsCreateVariableStepValid = false;
+			bIsGatherGeneratedVariablesStepValid = false;
 			continue;
 		}
 
@@ -933,6 +983,7 @@ void FMVVMViewBlueprintCompiler::CreateRequiredProperties(const FWidgetBlueprint
 			SourceVariable.Name = PropertyName;
 			SourceVariable.DisplayName = ViewModelContext.GetDisplayName();
 			SourceVariable.CategoryName = TEXT("Viewmodel");
+			SourceVariable.Guid = ViewModelContext.GetViewModelId();
 			SourceVariable.BlueprintSetter = SetterFunctionName;
 			SourceVariable.CreationType = FCompilerUserWidgetProperty::ECreationType::CreateOnlyIfDoesntExist;
 			SourceVariable.bExposeOnSpawn = bCreateSetterFunction;
@@ -951,23 +1002,45 @@ void FMVVMViewBlueprintCompiler::CreateRequiredProperties(const FWidgetBlueprint
 
 	TSet<FName> WidgetSourcesCreated;
 	TSet<FName> WidgetUserPropertyCreated;
-	const FName DefaultWidgetCategory = Context.GetWidgetBlueprint()->GetFName();
 	bool bSelfBindingSourceCreated = NeededBindingSources.ContainsByPredicate([](const TSharedRef<FCompilerBindingSource>& Other)
 		{
 			return Other->Type == FCompilerBindingSource::EType::Self;
 		});
 
-	auto GenerateCompilerContext = [Self = this, DefaultWidgetCategory, Class = Context.GetGeneratedClass(), &ViewModelGuids, &WidgetSourcesCreated, &WidgetUserPropertyCreated, &bSelfBindingSourceCreated](bool bInCreateSource, const FMVVMBlueprintPropertyPath& PropertyPath) -> TValueOrError<void, FText>
+	auto GenerateCompilerContext = [Self = this, WidgetBP = Context.GetWidgetBlueprint(), &ViewModelGuids, &WidgetSourcesCreated, &WidgetUserPropertyCreated, &bSelfBindingSourceCreated](bool bInCreateSource, const FMVVMBlueprintPropertyPath& PropertyPath) -> TValueOrError<void, FText>
 	{
+		auto CreateSourceForSelf = [Self, &bSelfBindingSourceCreated]() -> TSharedRef<FCompilerBindingSource>
+		{
+			TSharedRef<FCompilerBindingSource> SourceContext = MakeShared<FCompilerBindingSource>();
+			SourceContext->AuthoritativeClass = nullptr;
+			SourceContext->Name = Self->WidgetBlueprintCompilerContext.WidgetBlueprint()->GetFName();
+			SourceContext->Type = FCompilerBindingSource::EType::Self;
+			SourceContext->bIsOptional = false;
+
+			if (!bSelfBindingSourceCreated)
+			{
+				Self->NeededBindingSources.Add(SourceContext);
+				bSelfBindingSourceCreated = true;
+			}
+			return SourceContext;
+		};
 		FName PropertyPathWidgetName = PropertyPath.GetWidgetName();
 		FGuid PropertyPathViewModelId = PropertyPath.GetViewModelId();
+
+		bool bIsComponentOnSelf = false;
+		if (PropertyPath.IsComponent())
+		{
+			const UWidgetBlueprintGeneratedClass* WidgetBPGeneratedClass = Cast<UWidgetBlueprintGeneratedClass>(WidgetBP->GeneratedClass);
+			const UWidgetBlueprintGeneratedClass* ComponentOwningWidgetBlueprint = UE::MVVM::FieldPathHelper::GetComponentPropertyPathSource(PropertyPath.GetFields(WidgetBPGeneratedClass), WidgetBPGeneratedClass);
+			bIsComponentOnSelf = ComponentOwningWidgetBlueprint == WidgetBPGeneratedClass;
+		}
 
 		// If the path is "self.widget.property", "self.viewmodel.property", then remove the "self".
 		EMVVMBlueprintFieldPathSource FieldPathSource = PropertyPath.GetSource(Self->WidgetBlueprintCompilerContext.WidgetBlueprint());
 		if (FieldPathSource == EMVVMBlueprintFieldPathSource::SelfContext)
 		{
 			const TArrayView<const FMVVMBlueprintFieldPath> FieldPaths = PropertyPath.GetFieldPaths();
-			if (FieldPaths.Num() >= 2)
+			if (FieldPaths.Num() >= 2 && !bIsComponentOnSelf)
 			{
 				if (FieldPaths[0].GetBindingKind() == EBindingKind::Property && FieldPaths[0].IsFieldSelfContext())
 				{
@@ -990,17 +1063,7 @@ void FMVVMViewBlueprintCompiler::CreateRequiredProperties(const FWidgetBlueprint
 		{
 		case EMVVMBlueprintFieldPathSource::SelfContext:
 		{
-			if (!bSelfBindingSourceCreated)
-			{
-				bSelfBindingSourceCreated = true;
-
-				TSharedRef<FCompilerBindingSource> SourceContext = MakeShared<FCompilerBindingSource>();
-				SourceContext->AuthoritativeClass = nullptr;
-				SourceContext->Name = Self->WidgetBlueprintCompilerContext.WidgetBlueprint()->GetFName();
-				SourceContext->Type = FCompilerBindingSource::EType::Self;
-				SourceContext->bIsOptional = false;
-				Self->NeededBindingSources.Add(SourceContext);
-			}
+			CreateSourceForSelf();
 			return MakeValue();
 		}
 		case EMVVMBlueprintFieldPathSource::Widget:
@@ -1047,7 +1110,8 @@ void FMVVMViewBlueprintCompiler::CreateRequiredProperties(const FWidgetBlueprint
 					FCompilerUserWidgetProperty& SourceVariable = Self->NeededUserWidgetProperties.AddDefaulted_GetRef();
 					SourceVariable.AuthoritativeClass = Widget->GetClass();
 					SourceVariable.Name = PropertyPathWidgetName;
-					SourceVariable.DisplayName = FText::FromString(Widget->GetDisplayLabel());
+					SourceVariable.Guid = WidgetBP->WidgetVariableNameToGuidMap.FindRef(Widget->GetFName());
+					SourceVariable.DisplayName = Widget->IsGeneratedName() ? FText::FromString(Widget->GetName()) : Widget->GetLabelText();
 					SourceVariable.CategoryName = TEXT("Widget");
 					SourceVariable.CreationType = FCompilerUserWidgetProperty::ECreationType::CreateIfDoesntExist;
 					SourceVariable.bExposeOnSpawn = false;
@@ -1057,6 +1121,11 @@ void FMVVMViewBlueprintCompiler::CreateRequiredProperties(const FWidgetBlueprint
 					SourceVariable.bInstanceExposed = false;
 
 					WidgetUserPropertyCreated.Add(Widget->GetFName());
+				}
+
+				if (bIsComponentOnSelf)
+				{
+					CreateSourceForSelf();
 				}
 			}
 			break;
@@ -1093,7 +1162,7 @@ void FMVVMViewBlueprintCompiler::CreateRequiredProperties(const FWidgetBlueprint
 				if (SourceContextResult.HasError())
 				{
 					Self->AddMessageForBinding(Binding, SourceContextResult.StealError(), Compiler::EMessageType::Error, PinId);
-					Self->bIsCreateVariableStepValid = false;
+					Self->bIsGatherGeneratedVariablesStepValid = false;
 				}
 			};
 
@@ -1112,7 +1181,7 @@ void FMVVMViewBlueprintCompiler::CreateRequiredProperties(const FWidgetBlueprint
 							, Compiler::EMessageType::Error
 							, FMVVMBlueprintPinId()
 						);
-						bIsCreateVariableStepValid = false;
+						bIsGatherGeneratedVariablesStepValid = false;
 						continue;
 					}
 					RunGenerateCompilerSourceContext(true, Pin.GetPath(), Pin.GetId());
@@ -1143,7 +1212,7 @@ void FMVVMViewBlueprintCompiler::CreateRequiredProperties(const FWidgetBlueprint
 			if (SourceContextResult.HasError())
 			{
 				Self->AddMessageForEvent(EventPtr, SourceContextResult.StealError(), Compiler::EMessageType::Error, PinId);
-				Self->bIsCreateVariableStepValid = false;
+				Self->bIsGatherGeneratedVariablesStepValid = false;
 			}
 		};
 
@@ -1160,7 +1229,7 @@ void FMVVMViewBlueprintCompiler::CreateRequiredProperties(const FWidgetBlueprint
 						, Compiler::EMessageType::Error
 						, FMVVMBlueprintPinId()
 					);
-					bIsCreateVariableStepValid = false;
+					bIsGatherGeneratedVariablesStepValid = false;
 					continue;
 				}
 				RunGenerateCompilerSourceContext(true, Pin.GetPath(), Pin.GetId());
@@ -1178,7 +1247,7 @@ void FMVVMViewBlueprintCompiler::CreateRequiredProperties(const FWidgetBlueprint
 				if (SourceContextResult.HasError())
 				{
 					Self->AddMessageForCondition(ConditionPtr, SourceContextResult.StealError(), Compiler::EMessageType::Error, PinId);
-					Self->bIsCreateVariableStepValid = false;
+					Self->bIsGatherGeneratedVariablesStepValid = false;
 				}
 			};
 
@@ -1194,7 +1263,7 @@ void FMVVMViewBlueprintCompiler::CreateRequiredProperties(const FWidgetBlueprint
 						, Compiler::EMessageType::Error
 						, FMVVMBlueprintPinId()
 					);
-					bIsCreateVariableStepValid = false;
+					bIsGatherGeneratedVariablesStepValid = false;
 					continue;
 				}
 				RunGenerateCompilerSourceContext(true, Pin.GetPath(), Pin.GetId());
@@ -1220,6 +1289,7 @@ void FMVVMViewBlueprintCompiler::CreateRequiredProperties(const FWidgetBlueprint
 				CompilerUserWidgetProperty.bPrivate = Property.bPrivate;
 				CompilerUserWidgetProperty.bReadOnly = Property.bReadOnly;
 				CompilerUserWidgetProperty.CategoryName = Property.CategoryName;
+				CompilerUserWidgetProperty.Guid = Property.Guid;
 				CompilerUserWidgetProperty.CreationType = FCompilerUserWidgetProperty::ECreationType::CreateIfDoesntExist;
 			}
 
@@ -1234,13 +1304,13 @@ void FMVVMViewBlueprintCompiler::CreateRequiredProperties(const FWidgetBlueprint
 					if (SourceContextResult.HasError())
 					{
 						AddMessage(SourceContextResult.StealError(), Compiler::EMessageType::Error);
-						bIsCreateVariableStepValid = false;
+						bIsGatherGeneratedVariablesStepValid = false;
 					}
 				}
 				else
 				{
 					AddMessage(FText::Format(LOCTEXT("InvalidWidgetPropertyRequested", "Could not find the widget : {0} in the widget tree to make the property requested by viewmodel extension."), FText::FromName(WidgetProperty.WidgetName)), Compiler::EMessageType::Error);
-					bIsCreateVariableStepValid = false;
+					bIsGatherGeneratedVariablesStepValid = false;
 				}
 			}
 		}
@@ -1251,16 +1321,25 @@ void FMVVMViewBlueprintCompiler::CreateRequiredProperties(const FWidgetBlueprint
 void FMVVMViewBlueprintCompiler::CreatePublicFunctionsDeclaration(const FWidgetBlueprintCompilerContext::FCreateVariableContext& Context)
 {
 	// Clean all previous intermediate function graph. It should stay alive. The graph lives on the Blueprint not on the class and it's used to generate the UFunction.
+	for (UEdGraph* OldGraph : BlueprintView->TemporaryGraph)
 	{
-		for (UEdGraph* OldGraph : BlueprintView->TemporaryGraph)
+		if (OldGraph)
 		{
-			if (OldGraph)
-			{
-				RenameObjectToTransientPackage(OldGraph);
-			}
+			FunctionGraphHelper::RenameObjectToTransientPackage(OldGraph);
 		}
-		BlueprintView->TemporaryGraph.Reset();
 	}
+	// During deserialization for undo/redo, the existing graphs can get renamed to leave room for the serialized objects with the same name. When this happens, we basically don't have
+	// any pointers left on the graphs and nobody can clean them anymore.
+	for (FName OldGraphName : BlueprintView->TemporaryGraphNames)
+	{
+		UEdGraph* OldGraph = static_cast<UEdGraph*>(StaticFindObjectFastSafe(UEdGraph::StaticClass(), WidgetBlueprintCompilerContext.Blueprint, OldGraphName));
+		if (OldGraph)
+		{
+			FunctionGraphHelper::RenameObjectToTransientPackage(OldGraph);
+		}
+	}
+	BlueprintView->TemporaryGraph.Reset();
+	BlueprintView->TemporaryGraphNames.Reset();
 
 	if (GetDefault<UMVVMDeveloperProjectSettings>()->bAllowGeneratedViewModelSetter)
 	{
@@ -1283,23 +1362,25 @@ void FMVVMViewBlueprintCompiler::CreatePublicFunctionsDeclaration(const FWidgetB
 				);
 
 				if (Setter.SetterGraph != nullptr)
-				{ 
-					RenameObjectToTransientPackage(Setter.SetterGraph);
+				{
+					FunctionGraphHelper::RenameObjectToTransientPackage(Setter.SetterGraph);
 					Setter.SetterGraph = nullptr;
 				}
 				bIsCreateVariableStepValid = false;
 				continue;
 			}
 
+			Setter.SetterGraph->ClearFlags(RF_Transactional);
 			BlueprintView->TemporaryGraph.Add(Setter.SetterGraph);
-			FunctionPermissionsToAdd.AddUnique(Setter.SetterGraph->GetFName());
-			GeneratedFunctions.AddUnique(Setter.SetterGraph->GetFName());
+			FName GraphName = Setter.SetterGraph->GetFName();
+			BlueprintView->TemporaryGraphNames.Add(GraphName);
+			FunctionPermissionsToAdd.AddUnique(GraphName);
+			GeneratedFunctions.AddUnique(GraphName);
 
 			UE::MVVM::FunctionGraphHelper::AddFunctionArgument(Setter.SetterGraph, const_cast<UClass*>(Setter.Class), "Viewmodel");
 		}
 	}
 }
-
 
 void FMVVMViewBlueprintCompiler::CreateFunctions(const FWidgetBlueprintCompilerContext::FCreateFunctionContext& Context)
 {
@@ -1857,7 +1938,7 @@ bool FMVVMViewBlueprintCompiler::Compile(UWidgetBlueprintGeneratedClass* Class, 
 		ViewExtension->bInitializeBindingsOnConstruct = ViewExtension->bInitializeSourcesOnConstruct ? BlueprintView->GetSettings()->bInitializeBindingsOnConstruct : false;
 		ViewExtension->bInitializeEventsOnConstruct = BlueprintView->GetSettings()->bInitializeEventsOnConstruct;
 		ViewExtension->bListenToViewModelCollectionChanged = Algo::AnyOf(ViewExtension->Sources, [](const FMVVMViewClass_Source& Source){ return Source.RequireGlobalViewModelCollectionUpdate(); });
-
+		ViewExtension->bCreateViewWithoutBindings = BlueprintView->GetSettings()->bCreateViewWithoutBindings;
 	}
 	{
 		ViewExtension->OptionalSources = 0;
@@ -2120,7 +2201,14 @@ void FMVVMViewBlueprintCompiler::CreateReadFieldContexts(UWidgetBlueprintGenerat
 							bool bValidWidget = CreateFieldResult.GetValue()->Source->Type == FCompilerBindingSource::EType::Widget && PathSource == EMVVMBlueprintFieldPathSource::Widget;
 							bool bDynamic = CreateFieldResult.GetValue()->Source->Type == FCompilerBindingSource::EType::DynamicViewmodel;
 							bool bSelf = CreateFieldResult.GetValue()->Source->Type == FCompilerBindingSource::EType::Self && PathSource == EMVVMBlueprintFieldPathSource::SelfContext;
-							if (!(bValidViewModel || bValidWidget || bDynamic || bSelf))
+							bool bIsComponentOnSelf = false;
+							if (ReadFieldContext->bIsComponent)
+							{
+								const UWidgetBlueprintGeneratedClass* ComponentOwningWidgetBlueprint = UE::MVVM::FieldPathHelper::GetComponentPropertyPathSource(ReadFieldContext->SkeletalGeneratedFields, Class);
+								bIsComponentOnSelf = ComponentOwningWidgetBlueprint == Class;
+							}
+							bIsComponentOnSelf = bIsComponentOnSelf && CreateFieldResult.GetValue()->Source->Type == FCompilerBindingSource::EType::Self && PathSource == EMVVMBlueprintFieldPathSource::Widget;
+							if (!(bValidViewModel || bValidWidget || bDynamic || bSelf || bIsComponentOnSelf))
 							{
 								Self->AddMessageForBinding(Binding
 									, FText::Format(LOCTEXT("CreateNotifyFieldIdFailedInvalidInvalidContext", "Internal error. The property path '{0}' is invalid. The context is invalid."), PropertyPathToText(Class, Self->BlueprintView.Get(), PropertyPath))
@@ -2156,6 +2244,7 @@ void FMVVMViewBlueprintCompiler::CreateReadFieldContexts(UWidgetBlueprintGenerat
 				Found->GeneratedFields = MoveTemp(CreateSourceResult.GetValue().GeneratedFields);
 				Found->SkeletalGeneratedFields = MoveTemp(CreateSourceResult.GetValue().SkeletalGeneratedFields);
 				Found->GeneratedFrom = MoveTemp(CreateSourceResult.GetValue().GeneratedFrom);
+				Found->bIsComponent = MoveTemp(CreateSourceResult.GetValue().bIsComponent);
 
 				if (CreateFieldId(BindingSourcePath, Found, FMVVMBlueprintPinId()).HasError())
 				{
@@ -2193,6 +2282,7 @@ void FMVVMViewBlueprintCompiler::CreateReadFieldContexts(UWidgetBlueprintGenerat
 							Found->GeneratedFields = MoveTemp(CreateSourceResult.GetValue().GeneratedFields);
 							Found->SkeletalGeneratedFields = MoveTemp(CreateSourceResult.GetValue().SkeletalGeneratedFields);
 							Found->GeneratedFrom = MoveTemp(CreateSourceResult.GetValue().GeneratedFrom);
+							Found->bIsComponent = MoveTemp(CreateSourceResult.GetValue().bIsComponent);
 
 							if (CreateFieldId(Pin.GetPath(), Found, Pin.GetId()).HasError())
 							{
@@ -2229,6 +2319,7 @@ void FMVVMViewBlueprintCompiler::CreateReadFieldContexts(UWidgetBlueprintGenerat
 						, Pin.GetId()
 					);
 					bIsPreCompileStepValid = false;
+					continue;
 				}
 
 				TSharedPtr<FGeneratedReadFieldPathContext> Found = AlreadyExist(CreateSourceResult.GetValue().SkeletalGeneratedFields);
@@ -2239,6 +2330,7 @@ void FMVVMViewBlueprintCompiler::CreateReadFieldContexts(UWidgetBlueprintGenerat
 					Found->GeneratedFields = MoveTemp(CreateSourceResult.GetValue().GeneratedFields);
 					Found->GeneratedFrom = MoveTemp(CreateSourceResult.GetValue().GeneratedFrom);
 					Found->SkeletalGeneratedFields = MoveTemp(CreateSourceResult.GetValue().SkeletalGeneratedFields);
+					Found->bIsComponent = MoveTemp(CreateSourceResult.GetValue().bIsComponent);
 					GeneratedReadFieldPaths.Add(Found.ToSharedRef());
 				}
 
@@ -2274,6 +2366,8 @@ void FMVVMViewBlueprintCompiler::CreateReadFieldContexts(UWidgetBlueprintGenerat
 				FoundReadFieldPath->GeneratedFrom = MoveTemp(CreateConditionSourceResult.GetValue().GeneratedFrom);
 				FoundReadFieldPath->GeneratedFields = MoveTemp(CreateConditionSourceResult.GetValue().GeneratedFields);
 				FoundReadFieldPath->SkeletalGeneratedFields = MoveTemp(CreateConditionSourceResult.GetValue().SkeletalGeneratedFields);
+				FoundReadFieldPath->bIsComponent = MoveTemp(CreateConditionSourceResult.GetValue().bIsComponent);
+
 				GeneratedReadFieldPaths.Add(FoundReadFieldPath.ToSharedRef());
 			}
 
@@ -4138,10 +4232,16 @@ TValueOrError<FMVVMViewBlueprintCompiler::FGetFieldsResult, FText> FMVVMViewBlue
 	TArray<UE::MVVM::FMVVMConstFieldVariant> PropertyPathFields = PropertyPath.GetFields(Class);
 	FGuid ViewModelId = PropertyPath.GetViewModelId();
 	FName DestinationWidgetName = PropertyPath.GetWidgetName();
+	bool bIsComponentOnSelf = false;
+	if (PropertyPath.IsComponent())
+	{
+		const UWidgetBlueprintGeneratedClass* ComponentOwningWidgetBlueprint = UE::MVVM::FieldPathHelper::GetComponentPropertyPathSource(PropertyPath.GetFields(Class), Class);
+		bIsComponentOnSelf = ComponentOwningWidgetBlueprint == Class;
+	}
 
 	if (FieldPathSource == EMVVMBlueprintFieldPathSource::SelfContext)
 	{
-		if (PropertyPathFields.Num() >= 2 && PropertyPathFields[0].IsProperty())
+		if (PropertyPathFields.Num() >= 2 && PropertyPathFields[0].IsProperty() && !bIsComponentOnSelf)
 		{
 			FName FieldName = PropertyPathFields[0].GetName();
 			if (WidgetNameToWidgetPointerMap.Contains(FieldName))
@@ -4210,13 +4310,13 @@ TValueOrError<FMVVMViewBlueprintCompiler::FGetFieldsResult, FText> FMVVMViewBlue
 		const FCompilerUserWidgetProperty* FoundUserWidgetProperty = NeededUserWidgetProperties.FindByPredicate([DestinationWidgetName](const FCompilerUserWidgetProperty& Other) { return Other.Name == DestinationWidgetName; });
 		check(FoundUserWidgetProperty);
 
-		TValueOrError<TSharedPtr<FCompilerBindingSource>, FText> FindSourceResult = FindSource(DestinationWidgetName, FCompilerBindingSource::EType::Widget);
+		TValueOrError<TSharedPtr<FCompilerBindingSource>, FText> FindSourceResult = bIsComponentOnSelf ? FindSource(WidgetBlueprintCompilerContext.WidgetBlueprint()->GetFName(), FCompilerBindingSource::EType::Self) : FindSource(DestinationWidgetName, FCompilerBindingSource::EType::Widget);
 		if (FindSourceResult.HasError())
 		{
 			return MakeError(FindSourceResult.StealError());
 		}
 
-		Result.GeneratedFields = AppendBaseField(Class, DestinationWidgetName, PropertyPathFields);
+		Result.GeneratedFields = bIsComponentOnSelf ? AppendBaseField(Class, FName(), PropertyPathFields) : AppendBaseField(Class, DestinationWidgetName, PropertyPathFields);
 		Result.OptionalSource = FindSourceResult.StealValue();
 		break;
 	}
@@ -4260,6 +4360,7 @@ TValueOrError<FMVVMViewBlueprintCompiler::FCreateFieldsResult, FText> FMVVMViewB
 		Result.GeneratedFrom = MoveTemp(GetFieldResult.GetValue().GeneratedFrom);
 		Result.OptionalSource = MoveTemp(GetFieldResult.GetValue().OptionalSource);
 		Result.GeneratedFields = MoveTemp(GetFieldResult.GetValue().GeneratedFields);
+		Result.bIsComponent = PropertyPath.IsComponent();
 	}
 
 	if (!IsPropertyPathValid(WidgetBlueprintCompilerContext.WidgetBlueprint(), Result.GeneratedFields))
@@ -4327,14 +4428,25 @@ TValueOrError<TSharedPtr<FMVVMViewBlueprintCompiler::FCompilerNotifyFieldId>, FT
 		return nullptr;
 	};
 
+	// If the source type is Self, we don't include "self" as a field in SkeletalGeneratedFields, so the ViewModelIndex will not consider that. Meanwhile, we do include the widget if source type is Widget.
+	// So a ViewModelIndex of 0 with source type Self is equivalent to a ViewModelIndex of 1 with source type widget.
+ 	bool bIsSelf = ReadFieldContext->Source->Type == FCompilerBindingSource::EType::Self && ReadFieldContext->SkeletalGeneratedFields.Num() > 1;
+	bool bIsComponentOnSelf = false;
+	if (ReadFieldContext->bIsComponent)
+	{
+		const UWidgetBlueprintGeneratedClass* ComponentOwningWidgetBlueprint = UE::MVVM::FieldPathHelper::GetComponentPropertyPathSource(ReadFieldContext->SkeletalGeneratedFields, Class);
+		bIsComponentOnSelf = ComponentOwningWidgetBlueprint == Class;
+	}
+
+	int32 ViewModelIndexIncludingSource = (bIsSelf || bIsComponentOnSelf) ? BindingInfo.ViewModelIndex + 1 : BindingInfo.ViewModelIndex;
 	// Sanity check
 	{
 		const UClass* ExpectedClass = nullptr;
-		if (BindingInfo.ViewModelIndex < 1 && BindingInfo.NotifyFieldClass)
+		if (ViewModelIndexIncludingSource < 1 && BindingInfo.NotifyFieldClass)
 		{
 			ExpectedClass = ReadFieldContext->Source->AuthoritativeClass;
 		}
-		else if (BindingInfo.ViewModelIndex >= 0)
+		else if (ViewModelIndexIncludingSource >= 0 && BindingInfo.ViewModelIndex != INDEX_NONE)
 		{
 			ExpectedClass = GetClassFromField(ReadFieldContext->SkeletalGeneratedFields[BindingInfo.ViewModelIndex]);
 		}
@@ -4348,14 +4460,14 @@ TValueOrError<TSharedPtr<FMVVMViewBlueprintCompiler::FCompilerNotifyFieldId>, FT
 	// The INotifyFieldValueChanged/viewmodel is not the first and only INotifyFieldValueChanged/viewmodel property path.
 	//Create a new source in PropertyPath creator mode. Create a special binding to update the viewmodel when it changes.
 	//This binding (calling this function) will use the new source.
-	if (BindingInfo.ViewModelIndex >= 1)
+	if (ViewModelIndexIncludingSource >= 1)
 	{
 		if (!GetDefault<UMVVMDeveloperProjectSettings>()->bAllowLongSourcePath)
 		{
 			return MakeError(LOCTEXT("DynamicSourceEntryNotSupport", "Long source entry is not supported. Add the viewmodel manually."));
 		}
 
-		for (int32 DynamicIndex = 1; DynamicIndex <= BindingInfo.ViewModelIndex; ++DynamicIndex)
+		for (int32 DynamicIndex = (bIsSelf || bIsComponentOnSelf) && BindingInfo.ViewModelIndex == 0 ? 0 : 1 ; DynamicIndex <= BindingInfo.ViewModelIndex; ++DynamicIndex)
 		{
 			if (!ReadFieldContext->SkeletalGeneratedFields.IsValidIndex(DynamicIndex))
 			{
@@ -4398,6 +4510,11 @@ TValueOrError<TSharedPtr<FMVVMViewBlueprintCompiler::FCompilerNotifyFieldId>, FT
 				{
 					return MakeError(LOCTEXT("DVM_AuthoritativeClassInvalid", "Internal error. No authoritative class."));
 				}
+			}
+
+			if (bIsComponentOnSelf || bIsSelf)
+			{
+				NewParentSourceName = NewParentSourceName.IsNone() ? Class->ClassGeneratedBy->GetFName() : NewParentSourceName;
 			}
 
 			// Does the parent exist

@@ -29,6 +29,19 @@ enum class ETypeHintingMode : uint8
 	TypeChecker,
 };
 
+UENUM()
+enum class EPythonEnabledOverrideState : uint8
+{
+	/** Python will be enabled based on the current project settings and any command line overrides. */
+	None,
+
+	/** Enable Python, even if the project has it disabled by default (behaves like '-EnablePython' on the command line). Note: Does not take precedence over '-DisablePython' on the command line. */
+	Enable,
+
+	/** Disable Python, even if the project has it enabled by default (behaves like '-DisablePython' on the command line). Note: Does not take precedence over '-EnablePython' on the command line. */
+	Disable,
+};
+
 /**
  * Configure the Python plug-in.
  */
@@ -78,11 +91,10 @@ public:
 	bool bDeveloperMode;
 
 	/**
-	 * Should the pip install task be run on editor startup.
+	 * Should the pip install task be run on python engine initialization.
 	 *
 	 * NOTE: The project pip install directory: <ProjectDir>/Intermediate/PipInstall/Lib/site-packages
-	 *       will still be added to site package path, if it exists, to allow for pre-populated installs
-	 *       even auto-running UBT PipInstall is disabled.
+	 *       will still be added to site package path, to allow for pre-populated or deferred installs.
 	 *
 	 *       See <ProjectDir>/Intermediate/PipInstall/merged_requirements.in for listing of required packages.
 	 */
@@ -95,7 +107,7 @@ public:
 	UPROPERTY(config, EditAnywhere, Category=PythonPipInstall, AdvancedDisplay, meta=(ConfigRestartRequired=true))
 	bool bPipStrictHashCheck = true;
 
-	/** Only run pip to generate merged requiremnts and/or validate requested packages are installed */
+	/** Only run pip to generate merged requirements and/or validate requested packages are installed */
 	UPROPERTY(config, EditAnywhere, Category=PythonPipInstall, AdvancedDisplay, meta=(ConfigRestartRequired=true))
 	bool bOfflineOnly = false;
 
@@ -149,6 +161,12 @@ public:
 	//~ UDeveloperSettings interface
 	virtual FText GetSectionText() const override;
 #endif
+
+	/**
+	 * Should we override the default enabled state for Python for this project?
+	 */
+	UPROPERTY(config, EditAnywhere, Category=Python, meta=(ConfigRestartRequired=true))
+	EPythonEnabledOverrideState EnablePythonOverride = EPythonEnabledOverrideState::None;
 
 	/**
 	 * Should Developer Mode be enabled on the Python interpreter?

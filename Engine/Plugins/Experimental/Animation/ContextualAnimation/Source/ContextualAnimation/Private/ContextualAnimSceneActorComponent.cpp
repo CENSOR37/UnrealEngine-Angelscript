@@ -11,15 +11,17 @@
 #include "ContextualAnimUtilities.h"
 #include "AnimNotifyState_IKWindow.h"
 #include "GameFramework/Pawn.h"
+#include "MeshElementCollector.h"
 #include "Net/UnrealNetwork.h"
 #include "Rig/IKRigDataTypes.h"
 #include "Net/Core/PushModel/PushModel.h"
 #include "Physics/PhysicsInterfaceTypes.h"
 #include "PrimitiveSceneProxy.h"
 #include "PrimitiveViewRelevance.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "MotionWarpingComponent.h"
 #include "Engine/World.h"
+#include "SceneView.h"
 #include "TimerManager.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ContextualAnimSceneActorComponent)
@@ -75,9 +77,6 @@ UContextualAnimSceneActorComponent::UContextualAnimSceneActorComponent(const FOb
 	PrimaryComponentTick.bCanEverTick = false;
 	PrimaryComponentTick.bStartWithTickEnabled = false;
 	SetIsReplicatedByDefault(true);
-
-	SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	SetGenerateOverlapEvents(false);
 }
 
 void UContextualAnimSceneActorComponent::AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector)
@@ -136,36 +135,44 @@ void UContextualAnimSceneActorComponent::PlayAnimation_Internal(UAnimSequenceBas
 		// Cache AnimInstance so we don't have to look for it in the bindings in subsequent uses.
 		OwnerAnimInstance = AnimInstance;
 
-		//@TODO: Add support for dynamic montage
-		UAnimMontage* AnimMontage = Cast<UAnimMontage>(Animation);
-
-		// Keep track of this animation. Used as guarding mechanism in OnMonageBlendingOut to decide if is safe to leave the scene
-		AnimsPlayed.Add(AnimMontage);
-
-		AnimInstance->Montage_Play(AnimMontage, 1.f, EMontagePlayReturnType::MontageLength, StartTime);
-
-		AnimInstance->OnMontageBlendingOut.AddUniqueDynamic(this, &UContextualAnimSceneActorComponent::OnMontageBlendingOut);
-		AnimInstance->OnPlayMontageNotifyBegin.AddUniqueDynamic(this, &UContextualAnimSceneActorComponent::OnPlayMontageNotifyBegin);
-
-		if (bSyncPlaybackTime)
+		if (Animation)
 		{
-			if (FAnimMontageInstance* MontageInstance = AnimInstance->GetActiveMontageInstance())
-			{
-				if (const FContextualAnimSceneBinding* SyncLeader = Bindings.GetSyncLeader())
-				{
-					if (SyncLeader->GetActor() != GetOwner())
-					{
-						FAnimMontageInstance* LeaderMontageInstance = SyncLeader->GetAnimMontageInstance();
-						if (LeaderMontageInstance && LeaderMontageInstance->Montage == Bindings.GetAnimTrackFromBinding(*SyncLeader).Animation && MontageInstance->GetMontageSyncLeader() == nullptr)
-						{
-							UE_LOG(LogContextualAnim, VeryVerbose, TEXT("%-21s \t\tUContextualAnimSceneActorComponent::PlayAnimation_Internal Syncing Animation. Actor: %s Anim: %s StartTime: %f bSyncPlaybackTime: %d"),
-								*UEnum::GetValueAsString(TEXT("Engine.ENetRole"), GetOwner()->GetLocalRole()), *GetNameSafe(GetOwner()), *GetNameSafe(Animation), StartTime, bSyncPlaybackTime);
+			//@TODO: Add support for dynamic montage
+			UAnimMontage* AnimMontage = Cast<UAnimMontage>(Animation);
 
-							MontageInstance->MontageSync_Follow(LeaderMontageInstance);
+			// Keep track of this animation. Used as guarding mechanism in OnMonageBlendingOut to decide if is safe to leave the scene
+			AnimsPlayed.Add(AnimMontage);
+
+			AnimInstance->Montage_Play(AnimMontage, 1.f, EMontagePlayReturnType::MontageLength, StartTime);
+
+			AnimInstance->OnMontageBlendingOut.AddUniqueDynamic(this, &UContextualAnimSceneActorComponent::OnMontageBlendingOut);
+			AnimInstance->OnPlayMontageNotifyBegin.AddUniqueDynamic(this, &UContextualAnimSceneActorComponent::OnPlayMontageNotifyBegin);
+
+			if (bSyncPlaybackTime)
+			{
+				if (FAnimMontageInstance* MontageInstance = AnimInstance->GetActiveMontageInstance())
+				{
+					if (const FContextualAnimSceneBinding* SyncLeader = Bindings.GetSyncLeader())
+					{
+						if (SyncLeader->GetActor() != GetOwner())
+						{
+							FAnimMontageInstance* LeaderMontageInstance = SyncLeader->GetAnimMontageInstance();
+							if (LeaderMontageInstance && LeaderMontageInstance->Montage == Bindings.GetAnimTrackFromBinding(*SyncLeader).Animation && MontageInstance->GetMontageSyncLeader() == nullptr)
+							{
+								UE_LOG(LogContextualAnim, VeryVerbose, TEXT("%-21s \t\tUContextualAnimSceneActorComponent::PlayAnimation_Internal Syncing Animation. Actor: %s Anim: %s StartTime: %f bSyncPlaybackTime: %d"),
+									*UEnum::GetValueAsString(TEXT("Engine.ENetRole"), GetOwner()->GetLocalRole()), *GetNameSafe(GetOwner()), *GetNameSafe(Animation), StartTime, bSyncPlaybackTime);
+
+								MontageInstance->MontageSync_Follow(LeaderMontageInstance);
+							}
 						}
 					}
 				}
 			}
+		}
+		// if there is no animation for this actor we have to make sure we stop any currently playing animation.
+		else
+		{
+			AnimInstance->StopAllMontages(0.f);
 		}
 	}
 
@@ -336,7 +343,7 @@ void UContextualAnimSceneActorComponent::LateJoinScene(const FContextualAnimScen
 
 		SetCollisionState(*Binding);
 
-		SetMovementState(*Binding, AnimTrack->MovementMode, AnimTrack->CustomMovementMode);
+		SetMovementState(*Binding, *AnimTrack);
 
 		OnLateJoinScene(*Binding, SectionIdx, AnimSetIdx);
 
@@ -354,7 +361,8 @@ void UContextualAnimSceneActorComponent::OnRep_LateJoinData()
 	// This is received by the leader of the interaction on every remote client
 
 	UE_LOG(LogContextualAnim, Verbose, TEXT("%-21s UContextualAnimSceneActorComponent::OnRep_LateJoinData Owner: %s Bindings Id: %d Section: %d Asset: %s. Requester: %s Role: %s RepCounter: %d"),
-		*UEnum::GetValueAsString(TEXT("Engine.ENetRole"), GetOwner()->GetLocalRole()), *GetNameSafe(GetOwner()), Bindings.GetID(), Bindings.GetSectionIdx(), *GetNameSafe(Bindings.GetSceneAsset()), *GetNameSafe(RepLateJoinData.Actor), *RepLateJoinData.Role.ToString(), RepLateJoinData.RepCounter);
+		*UEnum::GetValueAsString(TEXT("Engine.ENetRole"), GetOwner()->GetLocalRole()),
+		*GetNameSafe(GetOwner()), Bindings.GetID(), Bindings.GetSectionIdx(), *GetNameSafe(Bindings.GetSceneAsset()), *GetNameSafe(RepLateJoinData.Actor.Get()), *RepLateJoinData.Role.ToString(), RepLateJoinData.RepCounter);
 
 	if (!RepLateJoinData.IsValid())
 	{
@@ -367,8 +375,13 @@ void UContextualAnimSceneActorComponent::OnRep_LateJoinData()
 		return;
 	}
 
+	AActor* Actor = RepLateJoinData.Actor.Get();
+	if (Actor == nullptr)
+	{
+		UE_LOG(LogContextualAnim, Warning, TEXT("%-21s UContextualAnimSceneActorComponent::OnRep_LateJoinData Invalid Actor in RepLateJoinData"), *UEnum::GetValueAsString(TEXT("Engine.ENetRole"), GetOwner()->GetLocalRole()));
+		return;
+	}
 
-	AActor* Actor = RepLateJoinData.Actor;
 	FName Role = RepLateJoinData.Role;
 
 	// Add actor to the bindings
@@ -439,6 +452,7 @@ bool UContextualAnimSceneActorComponent::TransitionContextualAnimScene(FName Sec
 			RepTransitionData.Id = Bindings.GetID();
 			RepTransitionData.SectionIdx = SectionIdx;
 			RepTransitionData.AnimSetIdx = AnimSetIdx;
+			RepTransitionData.bStopEveryone = false;
 			RepTransitionData.WarpPoints = MoveTemp(WarpPoints);
 			RepTransitionData.ExternalWarpTargets = ExternalWarpTargets;
 			RepTransitionData.IncrementRepCounter();
@@ -519,11 +533,14 @@ void UContextualAnimSceneActorComponent::HandleTransitionSelf(int32 NewSectionId
 
 	AddOrUpdateWarpTargets(NewSectionIdx, NewAnimSetIdx, WarpPoints, ExternalWarpTargets);
 
-	if (UCharacterMovementComponent* MovementComp = Binding.GetCharacterMovementComponent())
+	if (AnimTrack.bChangeMovementMode)
 	{
-		if (MovementComp->MovementMode != AnimTrack.MovementMode)
+		if (UCharacterMovementComponent* MovementComp = Binding.GetCharacterMovementComponent())
 		{
-			MovementComp->SetMovementMode(AnimTrack.MovementMode);
+			if (MovementComp->MovementMode != AnimTrack.MovementMode)
+			{
+				MovementComp->SetMovementMode(AnimTrack.MovementMode);
+			}
 		}
 	}
 
@@ -580,11 +597,14 @@ bool UContextualAnimSceneActorComponent::TransitionSingleActor(int32 SectionIdx,
 
 				AddOrUpdateWarpTargets(SectionIdx, AnimSetIdx, WarpPoints, ExternalWarpTargets);
 
-				if (UCharacterMovementComponent* MovementComp = OwnerBinding->GetCharacterMovementComponent())
+				if (AnimTrack->bChangeMovementMode)
 				{
-					if (MovementComp->MovementMode != AnimTrack->MovementMode)
+					if (UCharacterMovementComponent* MovementComp = OwnerBinding->GetCharacterMovementComponent())
 					{
-						MovementComp->SetMovementMode(AnimTrack->MovementMode);
+						if (MovementComp->MovementMode != AnimTrack->MovementMode)
+						{
+							MovementComp->SetMovementMode(AnimTrack->MovementMode);
+						}
 					}
 				}
 
@@ -593,6 +613,7 @@ bool UContextualAnimSceneActorComponent::TransitionSingleActor(int32 SectionIdx,
 				RepTransitionSingleActorData.Id = Bindings.GetID();
 				RepTransitionSingleActorData.SectionIdx = SectionIdx;
 				RepTransitionSingleActorData.AnimSetIdx = AnimSetIdx;
+				RepTransitionSingleActorData.bStopEveryone = false;
 				RepTransitionSingleActorData.WarpPoints = MoveTemp(WarpPoints);
 				RepTransitionSingleActorData.ExternalWarpTargets = ExternalWarpTargets;
 				RepTransitionSingleActorData.IncrementRepCounter();
@@ -636,11 +657,14 @@ void UContextualAnimSceneActorComponent::OnRep_RepTransitionSingleActor()
 
 					AddOrUpdateWarpTargets(RepTransitionSingleActorData.SectionIdx, RepTransitionSingleActorData.AnimSetIdx, RepTransitionSingleActorData.WarpPoints, RepTransitionSingleActorData.ExternalWarpTargets);
 
-					if (UCharacterMovementComponent* MovementComp = OwnerBinding->GetCharacterMovementComponent())
+					if (AnimTrack->bChangeMovementMode)
 					{
-						if (MovementComp->MovementMode != AnimTrack->MovementMode)
+						if (UCharacterMovementComponent* MovementComp = OwnerBinding->GetCharacterMovementComponent())
 						{
-							MovementComp->SetMovementMode(AnimTrack->MovementMode);
+							if (MovementComp->MovementMode != AnimTrack->MovementMode)
+							{
+								MovementComp->SetMovementMode(AnimTrack->MovementMode);
+							}
 						}
 					}
 
@@ -656,6 +680,25 @@ void UContextualAnimSceneActorComponent::OnRep_RepTransitionSingleActor()
 			// It is more likely this will do nothing since we listen to montage end also on Simulated Proxies to 'predict' the end of the interaction.
 			if (RepTransitionSingleActorData.Id == Bindings.GetID())
 			{
+				// Ensure that all other actors stop their animations if requested.
+				if (RepTransitionSingleActorData.bStopEveryone)
+				{
+					// @TODO: We copy bindings other we would be iterating over an array that would change in size due to LeveScene() updates the other's actor bindings.
+					// This should go away once we add the concept of a manager and keep bindings in a single place
+					FContextualAnimSceneBindings TempBindings = Bindings;
+
+					for (const FContextualAnimSceneBinding& OtherBinding : TempBindings)
+					{
+						if (OtherBinding.GetActor() != GetOwner())
+						{
+							if (UContextualAnimSceneActorComponent* Comp = OtherBinding.GetSceneActorComponent())
+							{
+								Comp->LeaveScene();
+							}
+						}
+					}
+				}
+
 				LeaveScene();
 			}
 		}
@@ -747,18 +790,37 @@ bool UContextualAnimSceneActorComponent::ServerStartContextualAnimScene_Validate
 	return true;
 }
 
-void UContextualAnimSceneActorComponent::EarlyOutContextualAnimScene()
+void UContextualAnimSceneActorComponent::EarlyOutContextualAnimScene(bool bStopEveryone)
 {
 	if (const FContextualAnimSceneBinding* Binding = Bindings.FindBindingByActor(GetOwner()))
 	{
 		const UAnimInstance* AnimInstance = Binding->GetAnimInstance();
 		const UAnimMontage* ActiveMontage = AnimInstance ? AnimInstance->GetCurrentActiveMontage() : nullptr;
-		UE_LOG(LogContextualAnim, Verbose, TEXT("%-21s UContextualAnimSceneActorComponent::EarlyOutContextualAnimScene Actor: %s ActiveMontage: %s"),
-			*UEnum::GetValueAsString(TEXT("Engine.ENetRole"), GetOwner()->GetLocalRole()), *GetNameSafe(GetOwner()), *GetNameSafe(ActiveMontage));
+		UE_LOG(LogContextualAnim, Verbose, TEXT("%-21s UContextualAnimSceneActorComponent::EarlyOutContextualAnimScene Actor: %s ActiveMontage: %s bStopEveryone: %d"),
+			*UEnum::GetValueAsString(TEXT("Engine.ENetRole"), GetOwner()->GetLocalRole()), *GetNameSafe(GetOwner()), *GetNameSafe(ActiveMontage), bStopEveryone);
 
 		if (Bindings.GetAnimTrackFromBinding(*Binding).Animation == ActiveMontage)
 		{
 			const uint8 BindingsId = Bindings.GetID();
+
+			// Ensure that all other actors stop their animations if requested. We do this first since the calling LeaveScene() clears all the bindings.
+			if (bStopEveryone)
+			{
+				// @TODO: We copy bindings other we would be iterating over an array that would change in size due to LeveScene() updates the other's actor bindings. 
+				// This should go away once we add the concept of a manager and keep bindings in a single place
+				FContextualAnimSceneBindings TempBindings = Bindings;
+
+				for (const FContextualAnimSceneBinding& OtherBinding : TempBindings)
+				{
+					if (OtherBinding.GetActor() != GetOwner())
+					{
+						if (UContextualAnimSceneActorComponent* Comp = OtherBinding.GetSceneActorComponent())
+						{
+							Comp->LeaveScene();
+						}
+					}
+				}
+			}
 
 			// Stop animation.
 			LeaveScene();
@@ -769,6 +831,8 @@ void UContextualAnimSceneActorComponent::EarlyOutContextualAnimScene()
 				RepTransitionSingleActorData.Id = BindingsId;
 				RepTransitionSingleActorData.SectionIdx = MAX_uint8;
 				RepTransitionSingleActorData.AnimSetIdx = MAX_uint8;
+				RepTransitionSingleActorData.bStopEveryone = bStopEveryone;
+				RepTransitionSingleActorData.WarpPoints.Reset();
 				RepTransitionSingleActorData.ExternalWarpTargets.Reset();
 				RepTransitionSingleActorData.IncrementRepCounter();
 
@@ -786,18 +850,18 @@ void UContextualAnimSceneActorComponent::EarlyOutContextualAnimScene()
 			// If local player, tell the server to stop the animation too
 			else if (GetOwner()->GetLocalRole() == ROLE_AutonomousProxy)
 			{
-				ServerEarlyOutContextualAnimScene();
+				ServerEarlyOutContextualAnimScene(bStopEveryone);
 			}
 		}
 	}
 }
 
-void UContextualAnimSceneActorComponent::ServerEarlyOutContextualAnimScene_Implementation()
+void UContextualAnimSceneActorComponent::ServerEarlyOutContextualAnimScene_Implementation(bool bStopEveryone)
 {
-	EarlyOutContextualAnimScene();
+	EarlyOutContextualAnimScene(bStopEveryone);
 }
 
-bool UContextualAnimSceneActorComponent::ServerEarlyOutContextualAnimScene_Validate()
+bool UContextualAnimSceneActorComponent::ServerEarlyOutContextualAnimScene_Validate(bool bStopEveryone)
 {
 	return true;
 }
@@ -860,13 +924,6 @@ void UContextualAnimSceneActorComponent::OnRep_Bindings()
 	}
 }
 
-FBoxSphereBounds UContextualAnimSceneActorComponent::CalcBounds(const FTransform& LocalToWorld) const
-{
-	// The option of having an SceneAsset and draw options on this component may go away in the future anyway, replaced by smart objects.
-	const float Radius = SceneAsset && SceneAsset->HasValidData() ? SceneAsset->GetRadius() : 0.f;
-	return FBoxSphereBounds(FSphere(GetComponentTransform().GetLocation(), Radius));
-}
-
 void UContextualAnimSceneActorComponent::SetIgnoreCollisionWithOtherActors(bool bValue) const
 {
 	const AActor* OwnerActor = GetOwner();
@@ -886,7 +943,37 @@ void UContextualAnimSceneActorComponent::SetIgnoreCollisionWithActor(AActor& Act
 	if (UPrimitiveComponent* RootPrimitiveComponent = Cast<UPrimitiveComponent>(GetOwner()->GetRootComponent()))
 	{
 		RootPrimitiveComponent->IgnoreActorWhenMoving(&Actor, bValue);
+
+		// MoveIgnoreActors is an array of hard references, so handle this actor receiving EndPlay (e.g. when it streams out)
+		//  so we explicitly remove its reference, which unblocks it from being cleaned up by garbage collection
+		if (bValue)
+		{
+			Actor.OnEndPlay.AddUniqueDynamic(this, &UContextualAnimSceneActorComponent::OnIgnoredActorEndPlay);
+		}
+		else
+		{
+			Actor.OnEndPlay.RemoveDynamic(this, &UContextualAnimSceneActorComponent::OnIgnoredActorEndPlay);
+		}
 	}
+}
+
+void UContextualAnimSceneActorComponent::OnIgnoredActorEndPlay(AActor* InEndPlayActor, EEndPlayReason::Type EndPlayReason)
+{
+	AActor* OwnerActor = GetOwner();
+	if (!OwnerActor)
+	{
+		return;
+	}
+
+	UPrimitiveComponent* RootPrimitiveComponent = Cast<UPrimitiveComponent>(OwnerActor->GetRootComponent());
+	if (!RootPrimitiveComponent)
+	{
+		return;
+	}
+
+	// If we were ignoring an Actor and it was removed from Play, remove it from our MoveIgnoreActors list immediately 
+	//  so that this hard reference to it doesn't block garbage collection, causing leaks
+	RootPrimitiveComponent->IgnoreActorWhenMoving(InEndPlayActor, false);
 }
 
 void UContextualAnimSceneActorComponent::SetCollisionState(const FContextualAnimSceneBinding& Binding)
@@ -976,7 +1063,7 @@ void UContextualAnimSceneActorComponent::JoinScene(const FContextualAnimSceneBin
 
 		SetCollisionState(*Binding);
 
-		SetMovementState(*Binding, AnimTrack.MovementMode, AnimTrack.CustomMovementMode);
+		SetMovementState(*Binding, AnimTrack);
 
 		OnJoinScene(*Binding);
 
@@ -1084,15 +1171,11 @@ void UContextualAnimSceneActorComponent::OnLeaveScene(const FContextualAnimScene
 	// For derived classes to override.
 }
 
-void UContextualAnimSceneActorComponent::SetMovementState(const FContextualAnimSceneBinding& Binding, EMovementMode DesiredMoveMode, uint8 CustomMode)
+void UContextualAnimSceneActorComponent::SetMovementState(const FContextualAnimSceneBinding& Binding, const FContextualAnimTrack& AnimTrack)
 {
 	if (UCharacterMovementComponent* MovementComp = Binding.GetCharacterMovementComponent())
 	{
 		// Save movement state before the interaction starts so we can restore it when it ends
-		CharacterPropertiesBackup.bAllowPhysicsRotationDuringAnimRootMotion = MovementComp->bAllowPhysicsRotationDuringAnimRootMotion;
-		CharacterPropertiesBackup.bUseControllerDesiredRotation = MovementComp->bUseControllerDesiredRotation;
-		CharacterPropertiesBackup.bOrientRotationToMovement = MovementComp->bOrientRotationToMovement;
-		CharacterPropertiesBackup.MovementMode = MovementComp->MovementMode;
 		CharacterPropertiesBackup.bSimulatePhysics = MovementComp->UpdatedPrimitive && MovementComp->UpdatedPrimitive->IsSimulatingPhysics();
 
 		// Disable movement correction if needed
@@ -1103,21 +1186,53 @@ void UContextualAnimSceneActorComponent::SetMovementState(const FContextualAnimS
 				CharacterPropertiesBackup.bIgnoreClientMovementErrorChecksAndCorrection = MovementComp->bIgnoreClientMovementErrorChecksAndCorrection;
 				MovementComp->bIgnoreClientMovementErrorChecksAndCorrection = true;
 			}
+
+			if (Asset->ShouldDisableMovementReplicationForSimulatedProxy())
+			{
+				AActor* OwnerActor = GetOwner();
+				if (OwnerActor && OwnerActor->HasAuthority() && OwnerActor->GetRemoteRole() == ROLE_SimulatedProxy)
+				{
+					CharacterPropertiesBackup.bReplicatingMovement = OwnerActor->IsReplicatingMovement();
+					OwnerActor->SetReplicateMovement(false);
+				}
+			}
 		}
 
-		// Prevent physics rotation. During the interaction we want to be fully root motion driven
-		MovementComp->bAllowPhysicsRotationDuringAnimRootMotion = false;
-		MovementComp->bUseControllerDesiredRotation = false;
-		MovementComp->bOrientRotationToMovement = false;
+		if (AnimTrack.bControlCharacterRotation)
+		{
+			CharacterPropertiesBackup.RotationProperties = FCharacterRotationProperties();
+			CharacterPropertiesBackup.RotationProperties->bAllowPhysicsRotationDuringAnimRootMotion = MovementComp->bAllowPhysicsRotationDuringAnimRootMotion;
+			CharacterPropertiesBackup.RotationProperties->bUseControllerDesiredRotation = MovementComp->bUseControllerDesiredRotation;
+			CharacterPropertiesBackup.RotationProperties->bOrientRotationToMovement = MovementComp->bOrientRotationToMovement;
+			
+			// Prevent physics rotation. During the interaction we want to be fully root motion driven
+			MovementComp->bAllowPhysicsRotationDuringAnimRootMotion = false;
+			MovementComp->bUseControllerDesiredRotation = false;
+			MovementComp->bOrientRotationToMovement = false;
+		}
+		else
+		{
+			CharacterPropertiesBackup.RotationProperties.Reset();
+		}
 
 		if (UPrimitiveComponent* const UpdatedPrimitive = MovementComp->UpdatedPrimitive)
 		{
 			UpdatedPrimitive->SetSimulatePhysics(false);
 		}
 
-		if (MovementComp->MovementMode != DesiredMoveMode)
+		if (AnimTrack.bChangeMovementMode)
 		{
-			MovementComp->SetMovementMode(DesiredMoveMode, CustomMode);
+			CharacterPropertiesBackup.MovementMode = MovementComp->MovementMode;
+			CharacterPropertiesBackup.CustomMovementMode = MovementComp->CustomMovementMode;
+			if (MovementComp->MovementMode != AnimTrack.MovementMode)
+			{
+				MovementComp->SetMovementMode(AnimTrack.MovementMode, AnimTrack.CustomMovementMode);
+			}
+		}
+		else
+		{
+			CharacterPropertiesBackup.MovementMode.Reset();
+			CharacterPropertiesBackup.CustomMovementMode = 0;
 		}
 	}
 }
@@ -1134,13 +1249,41 @@ void UContextualAnimSceneActorComponent::RestoreMovementState(const FContextualA
 			{
 				MovementComp->bIgnoreClientMovementErrorChecksAndCorrection = CharacterPropertiesBackup.bIgnoreClientMovementErrorChecksAndCorrection;
 			}
+
+			if (Asset->ShouldDisableMovementReplicationForSimulatedProxy())
+			{
+				AActor* OwnerActor = GetOwner();
+				if (OwnerActor && OwnerActor->HasAuthority() && OwnerActor->GetRemoteRole() == ROLE_SimulatedProxy)
+				{
+					OwnerActor->SetReplicateMovement(CharacterPropertiesBackup.bReplicatingMovement);
+				}
+			}
 		}
 
-		MovementComp->bAllowPhysicsRotationDuringAnimRootMotion = CharacterPropertiesBackup.bAllowPhysicsRotationDuringAnimRootMotion;
-		MovementComp->bUseControllerDesiredRotation = CharacterPropertiesBackup.bUseControllerDesiredRotation;
-		MovementComp->bOrientRotationToMovement = CharacterPropertiesBackup.bOrientRotationToMovement;
-		MovementComp->SetMovementMode(CharacterPropertiesBackup.MovementMode);
-		if(UPrimitiveComponent* const UpdatedPrimitive = MovementComp->UpdatedPrimitive)
+		if (CharacterPropertiesBackup.RotationProperties.IsSet())
+		{
+			MovementComp->bAllowPhysicsRotationDuringAnimRootMotion = CharacterPropertiesBackup.RotationProperties->bAllowPhysicsRotationDuringAnimRootMotion;
+			MovementComp->bUseControllerDesiredRotation = CharacterPropertiesBackup.RotationProperties->bUseControllerDesiredRotation;
+			MovementComp->bOrientRotationToMovement = CharacterPropertiesBackup.RotationProperties->bOrientRotationToMovement;
+		}
+		
+		if (CharacterPropertiesBackup.MovementMode.IsSet())
+		{
+			if (
+				(CharacterPropertiesBackup.MovementMode == MOVE_Walking || CharacterPropertiesBackup.MovementMode == MOVE_NavWalking) &&
+				(MovementComp->GetGroundMovementMode() == MOVE_Walking || MovementComp->GetGroundMovementMode() == MOVE_NavWalking))
+			{
+				// This is mostly for AIs, we want to make sure to not override their ground movement mode if it changes while the anim is playing
+				// @TODO: We should have a more robust mechanism around this to prevent the same problem with any of the movement properties that change during the interaction.
+				MovementComp->SetMovementMode(MovementComp->GetGroundMovementMode(), CharacterPropertiesBackup.CustomMovementMode);
+			}
+			else if (*CharacterPropertiesBackup.MovementMode)
+			{
+				MovementComp->SetMovementMode(*CharacterPropertiesBackup.MovementMode, CharacterPropertiesBackup.CustomMovementMode);
+			}
+		}
+		
+		if (UPrimitiveComponent* const UpdatedPrimitive = MovementComp->UpdatedPrimitive)
 		{
 			UpdatedPrimitive->SetSimulatePhysics(CharacterPropertiesBackup.bSimulatePhysics);
 		}
@@ -1164,7 +1307,13 @@ void UContextualAnimSceneActorComponent::OnMontageBlendingOut(UAnimMontage* Mont
 
 	if (const FContextualAnimSceneBinding* Binding = Bindings.FindBindingByActor(GetOwner()))
 	{
-		AnimsPlayed.RemoveSingleSwap(Montage);
+		//We fire this delegate only when an anim that's part of the state tree plays so we can allow player to play montages during SO interactions (if the SO allows it).
+		int32 NumAnimsRemoved = AnimsPlayed.RemoveSingleSwap(Montage);
+		if (NumAnimsRemoved > 0)
+		{
+			OnMontageBlendingOutDelegate.Broadcast(this, Montage, bInterrupted);
+		}
+
 		if (AnimsPlayed.Num() > 0)
 		{
 			UE_LOG(LogContextualAnim, Verbose, TEXT("%-21s \tUContextualAnimSceneActorComponent::OnMontageBlendingOut AnimsPlayed Num: %d"), *UEnum::GetValueAsString(TEXT("Engine.ENetRole"), GetOwner()->GetLocalRole()), AnimsPlayed.Num());
@@ -1187,6 +1336,7 @@ void UContextualAnimSceneActorComponent::OnMontageBlendingOut(UAnimMontage* Mont
 			RepTransitionSingleActorData.Id = BindingsId;
 			RepTransitionSingleActorData.SectionIdx = MAX_uint8;
 			RepTransitionSingleActorData.AnimSetIdx = MAX_uint8;
+			RepTransitionSingleActorData.bStopEveryone = false;
 			RepTransitionSingleActorData.WarpPoints.Reset();
 			RepTransitionSingleActorData.ExternalWarpTargets.Reset();
 			RepTransitionSingleActorData.IncrementRepCounter();
@@ -1370,121 +1520,4 @@ const FContextualAnimIKTarget& UContextualAnimSceneActorComponent::GetIKTargetBy
 	});
 
 	return IKTargetPtr ? *IKTargetPtr : FContextualAnimIKTarget::InvalidIKTarget;
-}
-
-FPrimitiveSceneProxy* UContextualAnimSceneActorComponent::CreateSceneProxy()
-{
-	class FSceneActorCompProxy final : public FPrimitiveSceneProxy
-	{
-	public:
-
-		SIZE_T GetTypeHash() const override
-		{
-			static size_t UniquePointer;
-			return reinterpret_cast<size_t>(&UniquePointer);
-		}
-
-		FSceneActorCompProxy(const UContextualAnimSceneActorComponent* InComponent)
-			: FPrimitiveSceneProxy(InComponent)
-			, SceneAssetPtr(InComponent->SceneAsset)
-		{
-		}
-
-		virtual void GetDynamicMeshElements(const TArray<const FSceneView*>& Views, const FSceneViewFamily& ViewFamily, uint32 VisibilityMap, FMeshElementCollector& Collector) const override
-		{
-			const UContextualAnimSceneAsset* Asset = SceneAssetPtr.Get();
-			if (Asset == nullptr)
-			{
-				return;
-			}
-
-			const FMatrix& LocalToWorld = GetLocalToWorld();
-			const FTransform ToWorldTransform = FTransform(LocalToWorld);
-
-			for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
-			{
-				if (VisibilityMap & (1 << ViewIndex))
-				{
-					const FSceneView* View = Views[ViewIndex];
-
-					// Taking into account the min and maximum drawing distance
-					const float DistanceSqr = (View->ViewMatrices.GetViewOrigin() - LocalToWorld.GetOrigin()).SizeSquared();
-					if (DistanceSqr < FMath::Square(GetMinDrawDistance()) || DistanceSqr > FMath::Square(GetMaxDrawDistance()))
-					{
-						continue;
-					}
-
-					FPrimitiveDrawInterface* PDI = Collector.GetPDI(ViewIndex);
-
-					//DrawCircle(PDI, ToWorldTransform.GetLocation(), FVector(1, 0, 0), FVector(0, 1, 0), FColor::Red, SceneAssetPtr->GetRadius(), 12, SDPG_World, 1.f);
-
-					SceneAssetPtr->ForEachAnimTrack([this, ToWorldTransform, PDI](const FContextualAnimTrack& AnimTrack)
-					{
-						if (AnimTrack.Role != SceneAssetPtr->GetPrimaryRole())
-						{
-							// Draw Entry Point
-							const FTransform EntryTransform = (SceneAssetPtr->GetAlignmentTransform(AnimTrack, 0, 0.f) * ToWorldTransform);
-							DrawCoordinateSystem(PDI, EntryTransform.GetLocation(), EntryTransform.Rotator(), 20.f, SDPG_World, 3.f);
-
-							// Draw Sync Point
-							const FTransform SyncPoint = SceneAssetPtr->GetAlignmentTransform(AnimTrack, 0, AnimTrack.GetSyncTimeForWarpSection(0)) * ToWorldTransform;
-							DrawCoordinateSystem(PDI, SyncPoint.GetLocation(), SyncPoint.Rotator(), 20.f, SDPG_World, 3.f);
-
-							FLinearColor DrawColor = FLinearColor::White;
-							for (const UContextualAnimSelectionCriterion* Criterion : AnimTrack.SelectionCriteria)
-							{
-								if (const UContextualAnimSelectionCriterion_TriggerArea* Spatial = Cast<UContextualAnimSelectionCriterion_TriggerArea>(Criterion))
-								{
-									const float HalfHeight = Spatial->Height / 2.f;
-									const int32 LastIndex = Spatial->PolygonPoints.Num() - 1;
-									for (int32 Idx = 0; Idx <= LastIndex; Idx++)
-									{
-										const FVector P0 = ToWorldTransform.TransformPositionNoScale(Spatial->PolygonPoints[Idx]);
-										const FVector P1 = ToWorldTransform.TransformPositionNoScale(Spatial->PolygonPoints[Idx == LastIndex ? 0 : Idx + 1]);
-
-										PDI->DrawLine(P0, P1, DrawColor, SDPG_Foreground, 2.f);
-										PDI->DrawLine(P0 + FVector::UpVector * Spatial->Height, P1 + FVector::UpVector * Spatial->Height, DrawColor, SDPG_Foreground, 2.f);
-
-										PDI->DrawLine(P0, P0 + FVector::UpVector * Spatial->Height, DrawColor, SDPG_Foreground, 2.f);
-									}
-								}
-							}
-						}
-
-						return UE::ContextualAnim::EForEachResult::Continue;
-					});
-				}
-			}
-		}
-
-		virtual FPrimitiveViewRelevance GetViewRelevance(const FSceneView* View) const override
-		{
-			const bool bShowForCollision = View->Family->EngineShowFlags.Collision;
-			FPrimitiveViewRelevance Result;
-			Result.bDrawRelevance = IsShown(View);
-			Result.bDynamicRelevance = true;
-			Result.bNormalTranslucency = Result.bSeparateTranslucency = IsShown(View);
-			return Result;
-		}
-
-		virtual uint32 GetMemoryFootprint(void) const override
-		{
-			return(sizeof(*this) + GetAllocatedSize());
-		}
-
-		uint32 GetAllocatedSize(void) const
-		{
-			return(FPrimitiveSceneProxy::GetAllocatedSize());
-		}
-
-	private:
-		TWeakObjectPtr<const UContextualAnimSceneAsset> SceneAssetPtr;
-	};
-
-	if(bEnableDebug)
-	{
-		return new FSceneActorCompProxy(this);
-	}
-
-	return nullptr;
 }

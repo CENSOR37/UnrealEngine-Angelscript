@@ -62,6 +62,7 @@ namespace Audio
 		int32 GetNumChannels() const { return NumChannels; }
 		uint32 GetNumFrames() const { return NumFrames; }
 		void InitSampleRate(const float InSampleRate) { SampleRate = InSampleRate; }
+		void InitNumFrames(const uint32 InNumFrames) { NumFrames = InNumFrames; }
 
 	private:
 
@@ -97,3 +98,17 @@ namespace Audio
 	};
 }
 
+inline const TCHAR* LexToString(const Audio::EBufferType::Type In)
+{
+#define CASE_TO_STRING(X) case X: return TEXT(#X);
+	using namespace Audio::EBufferType;
+	switch(In)
+	{
+		CASE_TO_STRING(Invalid);
+		CASE_TO_STRING(PCMPreview)
+		CASE_TO_STRING(PCMRealTime)
+		CASE_TO_STRING(Streaming)
+		default: return TEXT("Unknown");
+	}
+#undef CASE_TO_STRING
+}

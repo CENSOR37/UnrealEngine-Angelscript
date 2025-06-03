@@ -5,6 +5,7 @@
 #include "PCGData.h"
 #include "PCGPin.h"
 #include "Accessors/PCGAttributeAccessorHelpers.h"
+#include "Elements/Metadata/PCGMetadataElementCommon.h"
 #include "Metadata/PCGAttributePropertySelector.h"
 #include "Metadata/PCGMetadata.h"
 #include "Metadata/Accessors/IPCGAttributeAccessor.h"
@@ -48,12 +49,12 @@ struct FPCGObjectPropertyOverrideDescription
 namespace PCGObjectPropertyOverrideHelpers
 {
 	/** Create an advanced ParamData pin for capturing property overrides. */
-	FPCGPinProperties CreateObjectPropertiesOverridePin(FName Label, const FText& Tooltip);
+	PCG_API FPCGPinProperties CreateObjectPropertiesOverridePin(FName Label, const FText& Tooltip);
 
 	/** Apply property overrides to the TargetObject directly from the ObjectPropertiesOverride pin. Use CreateObjectPropertiesOverridePin(). */
-	void ApplyOverridesFromParams(const TArray<FPCGObjectPropertyOverrideDescription>& InObjectPropertyOverrideDescriptions, UObject* TargetObject, FName OverridesPinLabel, FPCGContext* Context);
+	PCG_API void ApplyOverridesFromParams(const TArray<FPCGObjectPropertyOverrideDescription>& InObjectPropertyOverrideDescriptions, UObject* TargetObject, FName OverridesPinLabel, FPCGContext* Context);
 
-	void ApplyOverrides(const TArray<FPCGObjectPropertyOverrideDescription>& InObjectPropertyOverrideDescriptions, const TArray<TPair<UObject*, int32>>& TargetObjectAndIndex, FName OverridesPinLabel, int32 InputDataIndex, FPCGContext* Context);
+	PCG_API void ApplyOverrides(const TArray<FPCGObjectPropertyOverrideDescription>& InObjectPropertyOverrideDescriptions, const TArray<TPair<UObject*, int32>>& TargetObjectAndIndex, FName OverridesPinLabel, int32 InputDataIndex, FPCGContext* Context);
 }
 
 /**
@@ -65,18 +66,23 @@ namespace PCGObjectPropertyOverrideHelpers
 struct FPCGObjectSingleOverride
 {
 	/** Initialize the single object override. Call before using Apply(InputKeyIndex, OutputKey). */
-	void Initialize(const FPCGAttributePropertySelector& InputSelector, const FString& OutputProperty, const UStruct* TemplateClass, const UPCGData* SourceData, FPCGContext* Context);
+	PCG_API void Initialize(const FPCGAttributePropertySelector& InputSelector, const FString& OutputProperty, const UStruct* TemplateClass, const UPCGData* SourceData, FPCGContext* Context);
 
 	/** Returns true if initialization succeeded in creating the accessors and accessor keys. */
-	bool IsValid() const;
+	PCG_API bool IsValid() const;
 
 	/** Applies a single property override to the object by reading from the InputAccessor at the given KeyIndex, and writing to the OutputKey which represents the object property. */
-	bool Apply(int32 InputKeyIndex, IPCGAttributeAccessorKeys& OutputKey);
+	PCG_API bool Apply(int32 InputKeyIndex, IPCGAttributeAccessorKeys& OutputKey);
+
+	/** Gathers overrides into an array, if they need loading. */
+	PCG_API void GatherAllOverridesToLoad(TArray<FSoftObjectPath>& OutObjectsToLoad) const;
 
 private:
 	TUniquePtr<const IPCGAttributeAccessorKeys> InputKeys;
 	TUniquePtr<const IPCGAttributeAccessor> ObjectOverrideInputAccessor;
 	TUniquePtr<IPCGAttributeAccessor> ObjectOverrideOutputAccessor;
+
+	bool bWillNeedLoading = false;
 
 	// InputKeyIndex, OutputKeys
 	using ApplyOverrideFunction = bool(FPCGObjectSingleOverride::*)(int32, IPCGAttributeAccessorKeys&);
@@ -125,6 +131,8 @@ struct FPCGObjectOverrides
 			return;
 		}
 
+		OutputKey = FPCGAttributeAccessorKeysSingleObjectPtr<T>(TemplateObject);
+
 		const UStruct* ClassObject = nullptr;
 		if constexpr (TIsDerivedFrom<T, UObject>::Value)
 		{
@@ -139,20 +147,7 @@ struct FPCGObjectOverrides
 
 		for (int32 i = 0; i < OverrideDescriptions.Num(); ++i)
 		{
-			FPCGAttributePropertyInputSelector InputSelector = OverrideDescriptions[i].InputSource.CopyAndFixLast(SourceData);
-
-			if (InputSelector.GetSelection() == EPCGAttributePropertySelection::Attribute)
-			{
-				const UPCGMetadata* Metadata = SourceData ? SourceData->ConstMetadata() : nullptr;
-				const FName AttributeName = InputSelector.GetAttributeName();
-
-				if (!Metadata || !Metadata->HasAttribute(AttributeName))
-				{
-					PCGLog::LogWarningOnGraph(FText::Format(NSLOCTEXT("PCGObjectPropertyOverride", "InvalidAttribute", "Tried to initialize ObjectOverride for input '{0}', but the attribute '{1}' does not exist."), InputSelector.GetDisplayText(), FText::FromName(AttributeName)), Context);
-					continue;
-				}
-			}
-
+			const FPCGAttributePropertyInputSelector InputSelector = OverrideDescriptions[i].InputSource.CopyAndFixLast(SourceData);
 			const FString& OutputProperty = OverrideDescriptions[i].PropertyTarget;
 
 			FPCGObjectSingleOverride Override;
@@ -184,8 +179,26 @@ struct FPCGObjectOverrides
 		return bAllSucceeded;
 	}
 
+	/** Update the template object, only if it was already initialized */
+	void UpdateTemplateObject(T* InTemplateObject)
+	{
+		if (IsValid())
+		{
+			OutputKey = FPCGAttributeAccessorKeysSingleObjectPtr<T>(InTemplateObject);
+		}
+	}
+
 	/** Returns true if we have any override to apply */
 	bool IsValid() const { return bInitialized && !ObjectSingleOverrides.IsEmpty(); }
+
+	/** Gathers overrides into an array, if they need loading. */
+	void GatherAllOverridesToLoad(TArray<FSoftObjectPath>& OutObjectsToLoad) const
+	{
+		for (const FPCGObjectSingleOverride& SingleOverride : ObjectSingleOverrides)
+		{
+			SingleOverride.GatherAllOverridesToLoad(OutObjectsToLoad);
+		}
+	}
 
 private:
 	FPCGAttributeAccessorKeysSingleObjectPtr<T> OutputKey;

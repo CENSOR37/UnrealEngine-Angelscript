@@ -82,9 +82,10 @@ class UConsole
 	/** Holds the scrollback buffer */
 	TArray<FString> Scrollback;
 
-	/**  Where in the scrollback buffer are we */
+	/** Index to the next slot to be filled in the scrollback buffer. NOTE: The most recent line is at (SBHead-1). */
 	int32 SBHead;
 
+	/** Scrollback position offset (0 = view newest entries, increases to view older entries) */
 	int32 SBPos;
 
 	/** Max number of command history entries */
@@ -214,18 +215,6 @@ class UConsole
 	
 	/** Update the auto complete indices from the typed string */
 	ENGINE_API virtual void UpdateCompleteIndices();
-	
-	/**
-	 * Process a character input event (typing) routed through unrealscript from another object. This method is assigned as the value for the
-	 * OnReceivedNativeInputKey delegate so that native input events are routed to this unrealscript function.
-	 *
-	 * @param	ControllerId	the controller that generated this character input event
-	 * @param	Unicode			the character that was typed
-	 *
-	 * @return	True to consume the character, false to pass it on.
-	 */
-	UE_DEPRECATED(5.1, "This version of InputChar_Typing is deprecated. Please use the version that takes a DeviceId instead.")
-	ENGINE_API virtual bool InputChar_Typing( int32 ControllerId, const FString& Unicode );
 
 	/**
 	 * Process a character input event (typing) routed through unrealscript from another object. This method is assigned as the value for the
@@ -248,31 +237,11 @@ class UConsole
 
 	/** Perform actions on transition from Typing state */
 	ENGINE_API virtual void EndState_Typing( FName NextStateName );
-	
-	/**
-	 * This state is used when the console is open.
-	 */
-	UE_DEPRECATED(5.1, "This version of InputChar_Open has been deprecated. Please use the version that takes a DeviceId instead.")
-	ENGINE_API virtual bool InputChar_Open( int32 ControllerId, const FString& Unicode );
 
 	/**
 	 * This state is used when the console is open.
 	 */
 	ENGINE_API virtual bool InputChar_Open( FInputDeviceId DeviceId, const FString& Unicode );
-	
-	/**
-	 * Process an input key event routed through unrealscript from another object. This method is assigned as the value for the
-	 * OnReceivedNativeInputKey delegate so that native input events are routed to this unrealscript function.
-	 *
-	 * @param	ControllerId	the controller that generated this input key event
-	 * @param	Key				the name of the key which an event occured for (KEY_Up, KEY_Down, etc.)
-	 * @param	EventType		the type of event which occured (pressed, released, etc.)
-	 * @param	AmountDepressed	for analog keys, the depression percent.
-	 *
-	 * @return	true to consume the key event, false to pass it on.
-	 */
-	UE_DEPRECATED(5.1, "This version of InputKey_Open has been deprecated. Please use the version that takes a DeviceId instead.")
-	ENGINE_API virtual bool InputKey_Open( int32 ControllerId, FKey Key, EInputEvent Event, float AmountDepressed = 1.f, bool bGamepad = false );
 
 	/**
 	 * Process an input key event routed through unrealscript from another object. This method is assigned as the value for the
@@ -297,21 +266,13 @@ class UConsole
 
 	/** Perform actions on transition from Open state */
 	ENGINE_API virtual void EndState_Open(FName NextStateName);
-
-	UE_DEPRECATED(5.1, "This version of InputChar has been deprecated. Please use the version that takes an FInputDeviceId instead")
-	ENGINE_API virtual bool InputChar(int32 ControllerId, const FString& Unicode);
+	
 	ENGINE_API virtual bool InputChar(FInputDeviceId DeviceId, const FString& Unicode);
 	
-	UE_DEPRECATED(5.1, "This version of InputKey has been deprecated. Please use the version that takes an FInputDeviceId instead")
-	ENGINE_API virtual bool InputKey(int32 ControllerId, FKey Key, EInputEvent Event, float AmountDepressed=1.f, bool bGamepad=false);
 	ENGINE_API virtual bool InputKey(FInputDeviceId DeviceId, FKey Key, EInputEvent Event, float AmountDepressed=1.f, bool bGamepad=false);
-
-	UE_DEPRECATED(5.1, "This version of InputAxis has been deprecated. Please use the version that takes an FInputDeviceId instead")
-	virtual bool InputAxis(int32 ControllerId, FKey Key, float Delta, float DeltaTime, int32 NumSamples=1, bool bGamepad=false) { return false; };
+	
 	virtual bool InputAxis(FInputDeviceId DevideId, FKey Key, float Delta, float DeltaTime, int32 NumSamples=1, bool bGamepad=false) { return false; };
-
-	UE_DEPRECATED(5.1, "This version of InputTouch has been deprecated. Please use the version that takes an FInputDeviceId instead")
-	virtual bool InputTouch(int32 ControllerId, uint32 Handle, ETouchType::Type Type, const FVector2D& TouchLocation, float Force, FDateTime DeviceTimestamp, uint32 TouchpadIndex) { return false; }
+	
 	virtual bool InputTouch(FInputDeviceId DevideId, uint32 Handle, ETouchType::Type Type, const FVector2D& TouchLocation, float Force, FDateTime DeviceTimestamp, uint32 TouchpadIndex) { return false; }
 
 	ENGINE_API virtual void MouseMove(FViewport* Viewport, int32 X, int32 Y);
@@ -373,6 +334,9 @@ private:
 
 	// Widget that was focused before the console was opened (focus will be restored to this if it's valid after the console closes)
 	TWeakPtr<SWidget> PreviousFocusedWidget;
+
+	// Previous mouse capture mode of the viewport before the console was opened (mouse capture mode must be restored to its previous state)
+	EMouseCaptureMode PreviousMouseCaptureMode = EMouseCaptureMode::CapturePermanently;
 
 	const bool bDPIAwareStringMeasurement = true;
 };

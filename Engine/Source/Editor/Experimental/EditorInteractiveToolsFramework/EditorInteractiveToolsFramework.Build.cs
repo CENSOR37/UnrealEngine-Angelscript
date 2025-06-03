@@ -6,6 +6,9 @@ public class EditorInteractiveToolsFramework : ModuleRules
 {
 	public EditorInteractiveToolsFramework(ReadOnlyTargetRules Target) : base(Target)
 	{
+		// Enable truncation warnings in this module
+		CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Warning;
+
 		PCHUsage = ModuleRules.PCHUsageMode.UseExplicitOrSharedPCHs;			
 		
 		PublicDependencyModuleNames.AddRange(
@@ -21,6 +24,7 @@ public class EditorInteractiveToolsFramework : ModuleRules
 			new string[]
 			{
 				"CoreUObject",
+				"DeveloperSettings",
 				"Engine",
 				"RenderCore",
 				"Slate",
@@ -35,9 +39,10 @@ public class EditorInteractiveToolsFramework : ModuleRules
 				"MeshDescription",
 				"StaticMeshDescription",
                 "EditorSubsystem",
-                "TypedElementRuntime"
-
-				// ... add private dependencies that you statically link with here ...	
+                "TypedElementRuntime",
+                "AnimationCore",
+                "ViewportSnapping", // For ISnappingPolicy support
+                // ... add private dependencies that you statically link with here ...
 			}
             );
 	}

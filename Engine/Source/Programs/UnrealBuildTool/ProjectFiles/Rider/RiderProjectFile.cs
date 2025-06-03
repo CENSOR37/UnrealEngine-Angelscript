@@ -69,8 +69,6 @@ namespace UnrealBuildTool
 			DirectoryReference ProjectRootFolder = RootPath;
 			List<TargetEntry> FileToTarget = new List<TargetEntry>();
 
-			HashSet<UnrealTargetPlatform> ServerPlatforms = Utils.GetPlatformsInClass(UnrealPlatformClass.Server).ToHashSet();
-
 			foreach (UnrealTargetPlatform Platform in InPlatforms)
 			{
 				foreach (UnrealTargetConfiguration Configuration in InConfigurations)
@@ -96,8 +94,8 @@ namespace UnrealBuildTool
 							continue;
 						}
 
-						// Skip Server for all invalid platforms
-						if (ProjectTarget.TargetRules.Type == TargetType.Server && !ServerPlatforms.Contains(Platform))
+						// Skip invalid platforms for the current TargetType
+						if (!ProjectTarget.SupportedPlatforms.Contains(Platform))
 						{
 							continue;
 						}
@@ -693,9 +691,6 @@ namespace UnrealBuildTool
 				// Do not use version.ToString(). See: https://youtrack.jetbrains.com/issue/RIDER-68030
 				switch (version)
 				{
-					case CppStandardVersion.Cpp14:
-						Writer.WriteValue(Name, "Cpp14");
-						break;
 					case CppStandardVersion.Cpp17:
 						Writer.WriteValue(Name, "Cpp17");
 						break;

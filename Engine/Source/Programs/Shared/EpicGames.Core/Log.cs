@@ -264,7 +264,6 @@ namespace EpicGames.Core
 		/// </summary>
 		/// <param name="name">Identifier for the writer</param>
 		/// <param name="outputFile">The file to write to</param>
-		/// <returns>The created trace listener</returns>
 		public static void AddFileWriter(string name, FileReference outputFile)
 		{
 			Logger.LogInformation("Log file: {OutputFile}", outputFile);
@@ -280,19 +279,9 @@ namespace EpicGames.Core
 		/// </summary>
 		/// <param name="name">Identifier for the writer</param>
 		/// <param name="outputFile">The file to write to</param>
-		/// <returns>The created trace listener</returns>
 		public static void AddFileWriterWithoutBackup(string name, FileReference outputFile)
 		{
-			TextWriterTraceListener firstTextWriter = s_defaultLogger.AddFileWriter(name, outputFile);
-			
-			// find the StartupTraceListener in the listeners that was added early on
-			IEnumerable<StartupTraceListener> startupListeners = Trace.Listeners.OfType<StartupTraceListener>();
-			if (startupListeners.Any())
-			{
-				StartupTraceListener startupListener = startupListeners.First();
-				startupListener.CopyTo(firstTextWriter);
-				Trace.Listeners.Remove(startupListener);
-			}
+			s_defaultLogger.AddFileWriterWithoutBackup(name, outputFile);
 		}
 
 		/// <summary>
@@ -314,12 +303,20 @@ namespace EpicGames.Core
 		}
 
 		/// <summary>
+		/// Removes a <see cref="StartupTraceListener"/> from the collection in a safe manner.
+		/// </summary>
+		public static void RemoveStartupTraceListener()
+		{
+			s_defaultLogger.RemoveStartupTraceListener();
+		}
+
+		/// <summary>
 		/// Determines if a TextWriterTraceListener has been added to the list of trace listeners
 		/// </summary>
 		/// <returns>True if a TextWriterTraceListener has been added</returns>
 		public static bool HasFileWriter()
 		{
-			return DefaultLogger.HasFileWriter();
+			return s_defaultLogger.HasFileWriter();
 		}
 
 		/// <summary>
@@ -798,7 +795,11 @@ namespace EpicGames.Core
 			public Scope(LoggerScopeCollection outer, object? value)
 			{
 				_outer = outer;
-				_properties = value as IEnumerable<KeyValuePair<string, object?>>;
+				_properties = value switch
+				{
+					IEnumerable<KeyValuePair<string, object?>> props => props,
+					_ => null
+				};
 
 				_outer._scopes.Add(this);
 			}
@@ -807,7 +808,7 @@ namespace EpicGames.Core
 				=> _outer._scopes.Remove(this);
 		}
 
-		readonly List<Scope> _scopes = new List<Scope>();
+		readonly List<Scope> _scopes = [];
 
 		/// <summary>
 		/// Tests whether the collection is empty
@@ -849,7 +850,7 @@ namespace EpicGames.Core
 		/// <summary>
 		/// List of captured events
 		/// </summary>
-		public List<LogEvent> Events { get; } = new List<LogEvent>();
+		public List<LogEvent> Events { get; } = [];
 
 		/// <summary>
 		/// Renders the captured events as a single string
@@ -868,6 +869,12 @@ namespace EpicGames.Core
 		/// </summary>
 		/// <returns>List of rendered log lines</returns>
 		public List<string> RenderLines() => Events.ConvertAll(x => x.ToString());
+
+		/// <summary>
+		/// Renders all the captured events to another logger
+		/// </summary>
+		/// <param name="logger"></param>
+		public void RenderTo(ILogger logger) => Events.ForEach( x => logger.Log(x.Level, x.Id, x, null, (s, e) => s.ToString()) );
 
 		/// <inheritdoc/>
 		public IDisposable? BeginScope<TState>(TState state) where TState : notnull => _scopeCollection.BeginScope(state);
@@ -1061,7 +1068,7 @@ namespace EpicGames.Core
 		/// <summary>
 		/// Output streams for structured log data
 		/// </summary>
-		private IReadOnlyList<FileStream> _jsonStreams = Array.Empty<FileStream>();
+		private IReadOnlyList<FileStream> _jsonStreams = [];
 
 		/// <summary>
 		/// Constructor
@@ -1111,7 +1118,7 @@ namespace EpicGames.Core
 		/// </summary>
 		async Task WriteFilesAsync()
 		{
-			byte[] newline = new byte[] { (byte)'\n' };
+			byte[] newline = [(byte)'\n'];
 			while (await _eventChannel.Reader.WaitToReadAsync())
 			{
 				IReadOnlyList<FileStream> streams = _jsonStreams;
@@ -1208,19 +1215,54 @@ namespace EpicGames.Core
 		}
 
 		/// <summary>
+		/// Removes <see cref="StartupTraceListener"/> from the collection in a safe manner.
+		/// </summary>
+		public void RemoveStartupTraceListener()
+		{
+			lock (_syncObject)
+			{
+				IEnumerable<StartupTraceListener> startupListeners = Trace.Listeners.OfType<StartupTraceListener>();
+				if (startupListeners.Any())
+				{
+					Trace.Listeners.Remove(startupListeners.First());
+				}
+			}
+		}
+
+		/// <summary>
+		/// Adds a trace listener that writes to a log file.
+		/// If a StartupTraceListener was in use, this function will copy its captured data to the log file(s)
+		/// and remove the startup listener from the list of registered listeners.
+		/// </summary>
+		/// <param name="name">Identifier for the writer</param>
+		/// <param name="outputFile">The file to write to</param>
+		public void AddFileWriterWithoutBackup(string name, FileReference outputFile)
+		{
+			TextWriterTraceListener firstTextWriter = AddFileWriter(name, outputFile);
+
+			lock (_syncObject)
+			{
+				// find the StartupTraceListener in the listeners that was added early on
+				IEnumerable<StartupTraceListener> startupListeners = Trace.Listeners.OfType<StartupTraceListener>();
+				if (startupListeners.Any())
+				{
+					StartupTraceListener startupListener = startupListeners.First();
+					startupListener.CopyTo(firstTextWriter);
+					Trace.Listeners.Remove(startupListeners.First());
+				}
+			}
+		}
+
+		/// <summary>
 		/// Determines if a TextWriterTraceListener has been added to the list of trace listeners
 		/// </summary>
 		/// <returns>True if a TextWriterTraceListener has been added</returns>
-		public static bool HasFileWriter()
+		public bool HasFileWriter()
 		{
-			foreach (TraceListener? listener in Trace.Listeners)
+			lock (_syncObject)
 			{
-				if (listener is TextWriterTraceListener)
-				{
-					return true;
-				}
+				return Trace.Listeners.OfType<TextWriterTraceListener>().Any();
 			}
-			return false;
 		}
 
 		/// <inheritdoc/>

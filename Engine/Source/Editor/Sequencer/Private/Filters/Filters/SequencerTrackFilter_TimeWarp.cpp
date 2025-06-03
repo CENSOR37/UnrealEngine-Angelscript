@@ -1,6 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "SequencerTrackFilter_TimeWarp.h"
+#include "Filters/Filters/SequencerTrackFilter_TimeWarp.h"
 #include "Filters/SequencerFilterBar.h"
 #include "Filters/SequencerTrackFilterCommands.h"
 #include "MovieSceneSection.h"
@@ -37,7 +37,7 @@ TSharedPtr<FUICommandInfo> FSequencerTrackFilter_TimeWarp::GetToggleCommand() co
 
 FText FSequencerTrackFilter_TimeWarp::GetDisplayName() const
 {
-	return LOCTEXT("FSequencerTrackFilter_TimeWarp", "TimeWarp");
+	return LOCTEXT("FSequencerTrackFilter_TimeWarp", "Time Warp");
 }
 
 FSlateIcon FSequencerTrackFilter_TimeWarp::GetIcon() const
@@ -47,7 +47,7 @@ FSlateIcon FSequencerTrackFilter_TimeWarp::GetIcon() const
 
 FString FSequencerTrackFilter_TimeWarp::GetName() const
 {
-	return TEXT("TimeWarp");
+	return StaticName();
 }
 
 bool FSequencerTrackFilter_TimeWarp::PassesFilter(FSequencerTrackFilterType InItem) const

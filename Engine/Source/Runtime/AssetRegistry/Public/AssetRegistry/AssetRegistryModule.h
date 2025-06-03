@@ -13,10 +13,6 @@
 #include "UObject/NameTypes.h"
 #include "UObject/Object.h"
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif
-
 class UPackage;
 
 namespace AssetRegistryConstants
@@ -75,14 +71,6 @@ public:
 	static void AssetRenamed(const UObject* RenamedAsset, const FString& OldObjectPath)
 	{
 		IAssetRegistry::GetChecked().AssetRenamed(RenamedAsset, OldObjectPath);
-	}
-
-	UE_DEPRECATED(5.2, "Use the new AssetsSaved function that takes FAssetData.")
-	static void AssetSaved(const UObject& SavedAsset)
-	{
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-		IAssetRegistry::GetChecked().AssetSaved(SavedAsset);
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS;
 	}
 
 	static void AssetsSaved(TArray<FAssetData>&& SavedAssets)

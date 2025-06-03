@@ -39,10 +39,21 @@ namespace Chaos
 		{
 			for (Private::FPBDIslandConstraint* IslandConstraint : IslandConstraints)
 			{
-				// We will only ever be given constraints from our container (asserts in non-shipping)
-				FCharacterGroundConstraintHandle* Constraint = IslandConstraint->GetConstraint()->AsUnsafe<FCharacterGroundConstraintHandle>();
+				FConstraintHandle* Constraint = IslandConstraint->GetConstraint();
+				
+				// Filter out sleeping constraints in any partially sleeping island
+				// @todo(chaos): This is not working correctly since IsSleeping() always returns false for this constraint type.
+				// As a result, the constraint is added to the solver, data is gathered and scattered, and the constraint correction is computed.
+				// Nevertheless, the two connected particles are considered kinematic and, thus, do not "feel" the effect of the constraint.
+				// Hence, the solve remains correct, but we do more work than needed.
+				// In the future, we should store sleep state of for this constraint type as well.
+				if (!Constraint->IsSleeping())
+				{
+					// We will only ever be given constraints from our container (asserts in non-shipping)
+					FCharacterGroundConstraintHandle* CharacterGroundConstraint = Constraint->AsUnsafe<FCharacterGroundConstraintHandle>();
 
-				AddConstraint(Constraint);
+					AddConstraint(CharacterGroundConstraint);
+				}
 			}
 		}
 

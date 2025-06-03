@@ -5,11 +5,11 @@
 #include "UObject/Interface.h"
 #include "PoseSearchTrajectoryPredictor.generated.h"
 
-struct FPoseSearchQueryTrajectory;
+struct FTransformTrajectory;
 
 
-UINTERFACE(BlueprintType, Experimental)
-class POSESEARCH_API UPoseSearchTrajectoryPredictorInterface : public UInterface
+UINTERFACE(MinimalAPI, BlueprintType, NotBlueprintable, Experimental)
+class UPoseSearchTrajectoryPredictorInterface : public UInterface
 {
 	GENERATED_BODY()
 };
@@ -22,17 +22,16 @@ class IPoseSearchTrajectoryPredictorInterface : public IInterface
 	GENERATED_BODY()
 
 public:
+	
+	UFUNCTION(BlueprintCallable, Category = "Animation|PoseSearch|Experimental")
+	virtual void Predict(FTransformTrajectory& InOutTrajectory, int32 NumPredictionSamples, float SecondsPerPredictionSample, int32 NumHistorySamples) = 0;
 
-	UFUNCTION(BlueprintNativeEvent)
-	void Predict(FPoseSearchQueryTrajectory& InOutTrajectory, int32 NumPredictionSamples, float SecondsPerPredictionSample, int32 NumHistorySamples);
+	UFUNCTION(BlueprintCallable, Category="Animation|PoseSearch|Experimental")
+	virtual void GetGravity(FVector& OutGravityAccel) = 0;
 
-	UFUNCTION(BlueprintCallable, BlueprintNativeEvent, Category="Animation|PoseSearch|Experimental")
-	void GetGravity(FVector& OutGravityAccel);
+	UFUNCTION(BlueprintCallable, Category = "Animation|PoseSearch|Experimental")
+	virtual void GetCurrentState(FVector& OutPosition, FQuat& OutFacing, FVector& OutVelocity) = 0;
 
-	UFUNCTION(BlueprintCallable, BlueprintNativeEvent, Category = "Animation|PoseSearch|Experimental")
-	void GetCurrentState(FVector& OutPosition, FQuat& OutFacing, FVector& OutVelocity);
-
-	UFUNCTION(BlueprintCallable, BlueprintNativeEvent, Category = "Animation|PoseSearch|Experimental")
-	void GetVelocity(FVector& OutVelocity);
-
+	UFUNCTION(BlueprintCallable, Category = "Animation|PoseSearch|Experimental")
+	virtual void GetVelocity(FVector& OutVelocity) = 0;
 };

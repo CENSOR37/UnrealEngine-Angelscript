@@ -343,32 +343,21 @@ TSharedPtr<FDragDropOperation> FVariablesOutlinerMode::CreateDragDropOperation(c
 	{
 		return nullptr;
 	}
-
+	
 	UAnimNextVariableEntry* Entry = Cast<UAnimNextVariableEntry>(VariableItem->WeakEntry.Get());
 	if(Entry == nullptr)
 	{
 		return nullptr;
 	}
 
-	URigVMHost* RigVMHost = Entry->GetTypedOuter<URigVMHost>();
+	URigVMHost* RigVMHost = VariableItem->WeakDataInterfaceEntry.IsValid() ? VariableItem->WeakDataInterfaceEntry.Get()->GetTypedOuter<URigVMHost>() : Entry->GetTypedOuter<URigVMHost>();
 	if(RigVMHost == nullptr)
 	{
 		return nullptr;
 	}
 
-	FName VariableName = Entry->GetVariableName();
-	TArray<FRigVMExternalVariable> ExternalVariables = RigVMHost->GetVM()->GetExternalVariables(RigVMHost->GetRigVMExtendedExecuteContext());
-	for (const FRigVMExternalVariable& ExternalVariable : ExternalVariables)
-	{
-		if(ExternalVariable.Name == VariableName)
-		{
-			const bool bIsGetter = !(MouseEvent.IsShiftDown() || MouseEvent.IsAltDown());
-			TSharedPtr<FAnimNextSchemaAction_Variable> Action = MakeShared<FAnimNextSchemaAction_Variable>(ExternalVariable, bIsGetter);
-			return FVariableDragDropOp::New(Action);
-		}
-	}
-
-	return nullptr;
+	TSharedPtr<FAnimNextSchemaAction_Variable> Action = MakeShared<FAnimNextSchemaAction_Variable>(Entry->GetVariableName(), Entry->GetType(), FAnimNextSchemaAction_Variable::EVariableAccessorChoice::Deferred);
+	return FVariableDragDropOp::New(Action);
 }
 
 }

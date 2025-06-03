@@ -155,7 +155,7 @@ private:
 	/** If the Memory Investigation (Alloc Queries) view is visible or hidden. */
 	bool bIsMemInvestigationViewVisible;
 
-	/** If the LLM Tags tree view is visible or hidden. */
+	/** If the Memory Tags tree view is visible or hidden. */
 	bool bIsMemTagTreeViewVisible;
 
 	/** If the Modules view is visible or hidden. */
@@ -166,6 +166,9 @@ private:
 
 	/** A shared pointer to the global instance of the Memory Profiler manager. */
 	static TSharedPtr<FMemoryProfilerManager> Instance;
+
+	/** If the tab is registered in the tab manager. */
+	bool bIsTabRegistered = false;
 };
 
 } // namespace UE::Insights::MemoryProfiler

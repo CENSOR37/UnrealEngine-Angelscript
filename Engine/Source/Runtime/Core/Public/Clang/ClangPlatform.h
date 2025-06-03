@@ -27,6 +27,8 @@
 
 #define UE_LIFETIMEBOUND [[clang::lifetimebound]]
 
+#define UE_NODEBUG [[gnu::nodebug]]
+
 // Clang supports the following GNU attributes to let us describe allocation functions.
 // `gnu::malloc` maps to the `noalias` function return on the caller in the LLVM IR.
 // `gnu::alloc_size` maps to the `allocsize` function attribute on the caller in the LLVM IR.
@@ -46,5 +48,15 @@
 #define PLATFORM_COMPILER_SUPPORTS_BUILTIN_BITCAST (__clang_major__ >= 9)
 
 #define FUNCTION_NON_NULL_RETURN_START [[gnu::returns_nonnull]]
+
+#if defined(__has_attribute)
+#	if __has_attribute(no_profile_instrument_function)
+#		define UE_NO_PROFILE_ATTRIBUTE __attribute__((no_profile_instrument_function))
+#	endif
+#endif
+
+#ifndef UE_NO_PROFILE_ATTRIBUTE
+#	define UE_NO_PROFILE_ATTRIBUTE
+#endif
 
 #endif//defined(__clang__)

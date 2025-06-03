@@ -206,6 +206,7 @@ void FWaterInfoTexturePassMeshProcessor::CollectPSOInitializers(const FSceneText
 				FeatureLevel,
 				false, // bRenderSkylight
 				false, // 128bit
+				false, // bIsDebug
 				GBL_Default, // Currently only Nanite supports non-default layout
 				&PassShaders.VertexShader,
 				&PassShaders.PixelShader
@@ -288,6 +289,7 @@ bool FWaterInfoTexturePassMeshProcessor::TryAddMeshBatch(const FMeshBatch& RESTR
 				FeatureLevel,
 				false, // bRenderSkylight
 				false, // 128bit
+				false, // bIsDebug
 				GBL_Default, // Currently only Nanite uses non-default layout
 				&PassShaders.VertexShader,
 				&PassShaders.PixelShader
@@ -835,9 +837,6 @@ void RenderWaterInfoTexture(
 				Initializer.ConstrainedViewRect = Viewport;
 				WaterView.ViewMatrices = FViewMatrices(Initializer);
 
-				TRefCountPtr<IPooledRenderTarget> NullRef;
-				FPlatformMemory::Memcpy(&WaterView.PrevViewInfo.HZB, &NullRef, sizeof(WaterView.PrevViewInfo.HZB));
-
 				WaterView.SetupCommonViewUniformBufferParameters(
 					*WaterView.CachedViewUniformShaderParameters, 
 					TextureSize, 
@@ -886,8 +885,7 @@ void RenderWaterInfoTexture(
 					int32 VisibleMeshDrawCommandsNum = 0;
 					int32 NewPassVisibleMeshDrawCommandsNum = 0;
 
-					static FName NAME_WaterInfoTexturePass("WaterInfoTexture");
-					PassDraws[PassIdx].InstanceCullingContext = GraphBuilder.AllocObject<FInstanceCullingContext>(NAME_WaterInfoTexturePass, WaterView.GetShaderPlatform(), nullptr, TArrayView<const int32>(&WaterView.GPUSceneViewId, 1), nullptr);
+					PassDraws[PassIdx].InstanceCullingContext = GraphBuilder.AllocObject<FInstanceCullingContext>(TEXT("WaterInfoTexture"), WaterView.GetShaderPlatform(), nullptr, TArrayView<const int32>(&WaterView.SceneRendererPrimaryViewId, 1), nullptr);
 
 					PassDraws[PassIdx].InstanceCullingContext->SetupDrawCommands(PassDraws[PassIdx].VisibleMeshCommands, false, Scene, MaxInstances, VisibleMeshDrawCommandsNum, NewPassVisibleMeshDrawCommandsNum);
 					// Not supposed to do any compaction here.

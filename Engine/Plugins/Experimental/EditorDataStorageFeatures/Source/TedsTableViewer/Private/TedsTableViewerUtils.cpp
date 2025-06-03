@@ -90,21 +90,15 @@ namespace UE::Editor::DataStorage::TableViewerUtils
 		return VerifiedColumnTypes;
 	}
 
-	TSharedPtr<FTypedElementWidgetConstructor> CreateHeaderWidgetConstructor(IEditorDataStorageUiProvider& StorageUi, const UE::Editor::DataStorage::FMetaDataView& InMetaData, TConstArrayView<TWeakObjectPtr<const UScriptStruct>> ColumnTypes, const TConstArrayView<FName> CellWidgetPurposes)
+	TSharedPtr<FTypedElementWidgetConstructor> CreateHeaderWidgetConstructor(IUiProvider& StorageUi,
+		const FMetaDataView& InMetaData, TConstArrayView<TWeakObjectPtr<const UScriptStruct>> ColumnTypes, RowHandle PurposeRow)
 	{
-		using MatchApproach = IEditorDataStorageUiProvider::EMatchApproach;
+		using MatchApproach = IUiProvider::EMatchApproach;
 
 		TArray<TWeakObjectPtr<const UScriptStruct>> VerifiedColumnTypes = CreateVerifiedColumnTypeArray(ColumnTypes);
-		TSharedPtr<FTypedElementWidgetConstructor> Constructor;
+		TSharedPtr<FTypedElementWidgetConstructor> Constructor = nullptr;
 
-		for (const FName& Purpose : CellWidgetPurposes)
-		{
-			// Extract the header purpose from the cell purpose (e.g "SceneOutliner.ItemLabel.Cell" -> "SceneOutliner.ItemLabel.Header")
-			FString HeaderPurpose, CellPurpose;
-			Purpose.ToString().Split(TEXT(".Cell"), &HeaderPurpose, &CellPurpose);
-			HeaderPurpose.Append(TEXT(".Header"));
-			
-			StorageUi.CreateWidgetConstructors(FName(HeaderPurpose), MatchApproach::ExactMatch, VerifiedColumnTypes, InMetaData,
+		StorageUi.CreateWidgetConstructors(PurposeRow, MatchApproach::ExactMatch, VerifiedColumnTypes, InMetaData,
 				[&Constructor, ColumnTypes](
 					TUniquePtr<FTypedElementWidgetConstructor> CreatedConstructor, 
 					TConstArrayView<TWeakObjectPtr<const UScriptStruct>> MatchedColumnTypes)
@@ -117,35 +111,11 @@ namespace UE::Editor::DataStorage::TableViewerUtils
 					// always be shorter in both cases just return.
 					return false;
 				});
-			if (Constructor)
-			{
-				return Constructor;
-			}
-		}
-		for (const FName& Purpose : CellWidgetPurposes)
-		{
-			// Extract the default header purpose from the cell purpose (e.g "SceneOutliner.ItemLabel.Cell" -> "SceneOutliner.ItemLabel.Header.Default")
-			FString HeaderPurpose, CellPurpose;
-			Purpose.ToString().Split(TEXT(".Cell"), &HeaderPurpose, &CellPurpose);
-			HeaderPurpose.Append(TEXT(".Header.Default"));
-
-			StorageUi.CreateWidgetConstructors(FName(HeaderPurpose), InMetaData,
-				[&Constructor, ColumnTypes](
-					TUniquePtr<FTypedElementWidgetConstructor> CreatedConstructor,
-					TConstArrayView<TWeakObjectPtr<const UScriptStruct>> MatchedColumnTypes)
-				{
-					Constructor = TSharedPtr<FTypedElementWidgetConstructor>(CreatedConstructor.Release());
-					return false;
-				});
-			if (Constructor)
-			{
-				return Constructor;
-			}
-		}
-		return nullptr;
+		
+		return Constructor;
 	}
 
-	const FSlateBrush* GetIconForRow(IEditorDataStorageProvider* DataStorage, RowHandle Row)
+	const FSlateBrush* GetIconForRow(ICoreProvider* DataStorage, RowHandle Row)
 	{
 		static TMap<FName, const FSlateBrush*> CachedIconMap;
 
@@ -201,7 +171,7 @@ namespace UE::Editor::DataStorage::TableViewerUtils
 	}
 }
 
-void UTypedElementTableViewerFactory::RegisterTables(IEditorDataStorageProvider& DataStorage)
+void UTypedElementTableViewerFactory::RegisterTables(UE::Editor::DataStorage::ICoreProvider& DataStorage)
 {
 	using namespace UE::Editor::DataStorage;
 	const TableHandle BaseWidgetTable = DataStorage.FindTable(FName(TEXT("Editor_WidgetTable")));

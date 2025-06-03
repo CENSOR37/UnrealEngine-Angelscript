@@ -3,6 +3,7 @@
 #include "NiagaraMeshRendererProperties.h"
 #include "Materials/Material.h"
 #include "NiagaraRendererMeshes.h"
+#include "NiagaraRenderableMeshArrayInterface.h"
 #include "NiagaraConstants.h"
 #include "NiagaraBoundsCalculatorHelper.h"
 #include "NiagaraCustomVersion.h"
@@ -13,11 +14,12 @@
 
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "Engine/Engine.h"
 #include "Materials/MaterialRenderProxy.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Modules/ModuleManager.h"
 #include "MaterialDomain.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraMeshRendererProperties)
 
@@ -89,27 +91,46 @@ public:
 		}
 	}
 
+#if RHI_RAYTRACING
 	virtual void GetRayTraceLODModelData(FLODModelData& OutLODModelData, int32 LODLevel) const override
 	{
-		GetLODModelData(OutLODModelData, LODLevel);
-		if (OutLODModelData.LODIndex == INDEX_NONE)
+		LODLevel = FMath::Max(MinLOD, LODLevel);
+
+		if (RenderData->RayTracingProxy != nullptr)
 		{
-			return;
-		}
+			FStaticMeshRayTracingProxyLODArray& RayTracingLODs = RenderData->RayTracingProxy->LODs;
 
-		const FStaticMeshLODResources& LODResources = RenderData->LODResources[OutLODModelData.LODIndex];
-		OutLODModelData.RayTracingGeometry = LODResources.RayTracingGeometry;
+			const int32 NumLODs = RayTracingLODs.Num();
+			const int32 RayTracingMinLOD = RenderData->RayTracingProxy->bUsingRenderingLODs ? RenderData->GetCurrentFirstLODIdx(LODLevel) : 0;
 
-		if (FStaticMeshRayTracingProxy* RayTracingProxy = RenderData->RayTracingProxy)
-		{
-			const int32 RayTracingLOD = RayTracingProxy->bUsingRenderingLODs ? OutLODModelData.LODIndex : 0;
-
-			if (RayTracingProxy->LODs.IsValidIndex(RayTracingLOD))
+			for (int32 LODIndex = RayTracingMinLOD; LODIndex < NumLODs; ++LODIndex)
 			{
-				OutLODModelData.RayTracingGeometry = RayTracingProxy->LODs[RayTracingLOD].RayTracingGeometry;
+				const FStaticMeshRayTracingProxyLOD& RayTracingLOD = RayTracingLODs[LODIndex];
+				const FRayTracingGeometry& RayTracingGeometry = *RayTracingLOD.RayTracingGeometry;
+
+				if (RayTracingGeometry.IsValid() && !RayTracingGeometry.IsEvicted() && !RayTracingGeometry.HasPendingBuildRequest())
+				{
+					OutLODModelData.LODIndex = LODIndex;
+					OutLODModelData.RayTracingGeometry = &RayTracingGeometry;
+					OutLODModelData.NumVertices = RayTracingLOD.VertexBuffers->StaticMeshVertexBuffer.GetNumVertices();
+					OutLODModelData.NumIndices = RayTracingLOD.IndexBuffer->GetNumIndices();
+					OutLODModelData.Sections = *RayTracingLOD.Sections;
+					OutLODModelData.IndexBuffer = RayTracingLOD.IndexBuffer;
+					OutLODModelData.VertexFactoryUserData = RenderData->RayTracingProxy->LODVertexFactories->IsValidIndex(OutLODModelData.LODIndex) ? (*RenderData->RayTracingProxy->LODVertexFactories)[OutLODModelData.LODIndex].VertexFactory.GetUniformBuffer() : nullptr;
+
+					return;
+				}
 			}
 		}
+		else
+		{
+#if DO_CHECK
+			const UStaticMesh* StaticMesh = WeakStaticMesh.Get();
+			check(!IsRayTracingAllowed() || StaticMesh == nullptr || !StaticMesh->bSupportRayTracing);
+#endif
+		}
 	}
+#endif
 
 	virtual FIntVector2 GetLODRange() const override
 	{
@@ -150,6 +171,15 @@ public:
 		InitVertexFactoryComponents(LODResources.VertexBuffers, &InVertexFactory, Data);
 		InVertexFactory.SetData(RHICmdList, Data);
 	}
+
+#if RHI_RAYTRACING
+	void SetupRayTraceVertexFactory(FRHICommandListBase& RHICmdList, class FNiagaraMeshVertexFactory& InVertexFactory, const FLODModelData& LODModelData) const override
+	{
+		FStaticMeshDataType Data;
+		InitVertexFactoryComponents(*RenderData->RayTracingProxy->LODs[LODModelData.LODIndex].VertexBuffers, &InVertexFactory, Data);
+		InVertexFactory.SetData(RHICmdList, Data);
+	}
+#endif
 
 	void GetUsedMaterials(TArray<UMaterialInterface*>& OutMaterials) const override
 	{
@@ -198,6 +228,47 @@ public:
 
 namespace NiagaraMeshRendererPropertiesInternal
 {
+	bool IsStaticMeshSafeToUse(const FNiagaraEmitterInstance* EmitterInstance, UStaticMesh* StaticMesh)
+	{
+		if (StaticMesh)
+		{
+			bool bInvalidDueToCompiling = false;
+		#if WITH_EDITOR
+			// During EOF updates we can not test GetRenderData as we will cause a wait / reregister to occur which is invalid while in EOF updates
+			// The assumption is that when we do hit this situation we are waiting on a static mesh build from reimport, etc, so we can just skip until
+			// we get the post build callback, ideally we would have a better way to handle this by not rendering while the build is in progress but
+			// that requires quite a large rework of how we handle reading from the static mesh data, especially around updating MICs in PostLoad.
+			if (StaticMesh->IsCompiling())
+			{
+				FNiagaraSystemInstance* SystemInstance = EmitterInstance ? EmitterInstance->GetParentSystemInstance() : nullptr;
+				UWorld* World = SystemInstance ? SystemInstance->GetWorld() : nullptr;
+				bInvalidDueToCompiling = World && World->bPostTickComponentUpdate;
+			}
+			else
+		#endif
+			{
+				const FNiagaraSystemInstance* SystemInstance = EmitterInstance ? EmitterInstance->GetParentSystemInstance() : nullptr;
+				const EShaderPlatform ShaderPlatform = SystemInstance != nullptr ? GShaderPlatformForFeatureLevel[SystemInstance->GetFeatureLevel()] : GMaxRHIShaderPlatform;
+
+				if (StaticMesh->HasValidNaniteData() && !StaticMesh->HasNaniteFallbackMesh(ShaderPlatform))
+				{
+					GEngine->AddOnScreenDebugMessage(uint64(EmitterInstance) ^ uint64(StaticMesh), 10.f, FColor::Yellow,
+						*FString::Printf(TEXT("NiagaraRenderableMesh does not have a fallback mesh. Enable Nanite fallback mesh to fix this issue. System: %s, Mesh: %s"), *GetFullNameSafe(SystemInstance ? SystemInstance->GetSystem() : nullptr), *GetFullNameSafe(StaticMesh)));
+					
+					if (FNiagaraUtilities::LogVerboseWarnings())
+					{
+						UE_LOG(LogNiagara, Warning, TEXT("NiagaraRenderableMesh does not have a fallback mesh. Enable Nanite fallback mesh to fix this issue. System: %s, Mesh: %s"), *GetFullNameSafe(SystemInstance ? SystemInstance->GetSystem() : nullptr), *GetFullNameSafe(StaticMesh));
+					}
+
+					return false;
+				}
+			}
+
+			return !bInvalidDueToCompiling && StaticMesh->GetRenderData();
+		}
+		return false;
+	}
+
 	void ResolveRenderableMeshInternal(const FNiagaraMeshRendererMeshProperties& MeshProperties, const FNiagaraEmitterInstance* EmitterInstance, INiagaraRenderableMeshInterface*& OutInterface, UStaticMesh*& OutStaticMesh)
 	{
 		OutInterface = nullptr;
@@ -217,32 +288,16 @@ namespace NiagaraMeshRendererPropertiesInternal
 				}
 
 				UStaticMesh* BoundMesh = Cast<UStaticMesh>(EmitterInstance->GetRendererBoundVariables().GetUObject(MeshParameter));
-				if (BoundMesh && BoundMesh->GetRenderData())
+				if (IsStaticMeshSafeToUse(EmitterInstance, BoundMesh))
 				{
 					OutStaticMesh = BoundMesh;
 					return;
 				}
 			}
 		}
-		if (MeshProperties.Mesh)
+		if (IsStaticMeshSafeToUse(EmitterInstance, MeshProperties.Mesh))
 		{
-			bool bInvalidForAsynCompiling = false;
-			#if WITH_EDITOR
-				// During EOF updates we can not test GetRenderData as we will cause a wait / reregister to occur which is invalid while in EOF updates
-				// The assumption is that when we do hit this situation we are waiting on a static mesh build from reimport, etc, so we can just skip until
-				// we get the post build callback, ideally we would have a better way to handle this by not rendering while the build is in progress but
-				// that requires quite a large rework of how we handle reading from the static mesh data, especially around updating MICs in PostLoad.
-				if (MeshProperties.Mesh->IsCompiling())
-				{
-					FNiagaraSystemInstance* SystemInstance = EmitterInstance ? EmitterInstance->GetParentSystemInstance() : nullptr;
-					UWorld* World = SystemInstance ? SystemInstance->GetWorld() : nullptr;
-					bInvalidForAsynCompiling = World && World->bPostTickComponentUpdate;
-				}
-			#endif
-			if (!bInvalidForAsynCompiling && MeshProperties.Mesh->GetRenderData())
-			{
-				OutStaticMesh = MeshProperties.Mesh;
-			}
+			OutStaticMesh = MeshProperties.Mesh;
 		}
 	}
 }
@@ -270,17 +325,11 @@ bool FNiagaraMeshMaterialOverride::SerializeFromMismatchedTag(const struct FProp
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 FNiagaraMeshRendererMeshProperties::FNiagaraMeshRendererMeshProperties()
-	: Mesh(nullptr)
-#if WITH_EDITORONLY_DATA
-	, UserParamBinding_DEPRECATED(FNiagaraTypeDefinition(UStaticMesh::StaticClass()))
-#endif
-	, LODRange(0, MAX_STATIC_MESH_LODS)
-	, Scale(1.0f, 1.0f, 1.0f)
-	, Rotation(FRotator::ZeroRotator)
-	, PivotOffset(ForceInitToZero)
-	, PivotOffsetSpace(ENiagaraMeshPivotOffsetSpace::Mesh)
 {
+	LODRange = FIntVector2(0, MAX_STATIC_MESH_LODS);
 #if WITH_EDITORONLY_DATA
+	UserParamBinding_DEPRECATED = FNiagaraUserParameterBinding(FNiagaraTypeDefinition(UStaticMesh::StaticClass()));
+
 	MeshParameterBinding.SetUsage(ENiagaraParameterBindingUsage::NotParticle);
 	MeshParameterBinding.SetAllowedInterfaces({UNiagaraRenderableMeshInterface::StaticClass()});
 	MeshParameterBinding.SetAllowedObjects({UStaticMesh::StaticClass()});
@@ -293,6 +342,11 @@ FNiagaraMeshRendererMeshProperties::FNiagaraMeshRendererMeshProperties()
 	LODBiasBinding.SetAllowedTypeDefinitions({ FNiagaraTypeDefinition::GetIntDef().ToStaticDef() });
 	LODBiasBinding.SetDefaultParameter(FNiagaraTypeDefinition::GetIntDef().ToStaticDef(), 0);
 #endif
+}
+
+bool FNiagaraMeshRendererMeshProperties::HasValidRenderableMesh() const
+{
+	return Mesh || MeshParameterBinding.ResolvedParameter.IsValid();
 }
 
 FNiagaraRenderableMeshPtr FNiagaraMeshRendererMeshProperties::ResolveRenderableMesh(const FNiagaraEmitterInstance* EmitterInstance) const
@@ -316,14 +370,10 @@ FNiagaraRenderableMeshPtr FNiagaraMeshRendererMeshProperties::ResolveRenderableM
 	return nullptr;
 }
 
-bool FNiagaraMeshRendererMeshProperties::HasValidRenderableMesh() const
-{
-	return Mesh || MeshParameterBinding.ResolvedParameter.IsValid();
-}
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 UNiagaraMeshRendererProperties::UNiagaraMeshRendererProperties()
 	: bOverrideMaterials(false)
-	, bUseHeterogeneousVolumes(false)
 	, bSortOnlyWhenTranslucent(true)
 	, bSubImageBlend(true)
 	, bLockedAxisEnable(false)
@@ -332,6 +382,9 @@ UNiagaraMeshRendererProperties::UNiagaraMeshRendererProperties()
 	FlipbookSuffixFormat = TEXT("_{frame_number}");
 	FlipbookSuffixNumDigits = 1;
 	NumFlipbookFrames = 1;
+
+	MeshesBinding.SetUsage(ENiagaraParameterBindingUsage::NotParticle);
+	MeshesBinding.SetAllowedInterfaces({ UNiagaraRenderableMeshArrayInterface::StaticClass() });
 #endif
 
 	AttributeBindings =
@@ -366,22 +419,32 @@ UNiagaraMeshRendererProperties::UNiagaraMeshRendererProperties()
 
 FNiagaraRenderer* UNiagaraMeshRendererProperties::CreateEmitterRenderer(ERHIFeatureLevel::Type FeatureLevel, const FNiagaraEmitterInstance* Emitter, const FNiagaraSystemInstanceController& InController)
 {
-	for (const auto& MeshProperties : Meshes)
+	const bool bMeshesBindingValid = MeshesBinding.ResolvedParameter.IsValid();
+	bool bShouldCreateRenderer = bMeshesBindingValid;
+	if (!bMeshesBindingValid)
 	{
-		if (MeshProperties.HasValidRenderableMesh())
+		for (const auto& MeshProperties : Meshes)
 		{
-			FNiagaraRendererMeshes* NewRenderer = new FNiagaraRendererMeshes(FeatureLevel, this, Emitter);
-			NewRenderer->Initialize(this, Emitter, InController);
-			if (NewRenderer->HasValidMeshes())
+			if (MeshProperties.HasValidRenderableMesh())
 			{
-				return NewRenderer;
+				bShouldCreateRenderer = true;
+				break;
 			}
-
-			// There are cases where we might end up with no meshes to render due to LODs or features not being enabled on that platform
-			// so we discard the renderer here, the cost to do this work in HasValidRenderableMesh makes it not worthwhile
-			delete NewRenderer;
-			return nullptr;
 		}
+	}
+
+	if (bShouldCreateRenderer)
+	{
+		FNiagaraRendererMeshes* NewRenderer = new FNiagaraRendererMeshes(FeatureLevel, this, Emitter);
+		NewRenderer->Initialize(this, Emitter, InController);
+		if (bMeshesBindingValid || NewRenderer->HasValidMeshes())
+		{
+			return NewRenderer;
+		}
+
+		// There are cases where we might end up with no meshes to render due to LODs or features not being enabled on that platform
+		// so we discard the renderer here, the cost to do this work in HasValidRenderableMesh makes it not worthwhile
+		delete NewRenderer;
 	}
 
 	return nullptr;
@@ -439,6 +502,12 @@ FNiagaraBoundsCalculator* UNiagaraMeshRendererProperties::CreateBoundsCalculator
 
 			LocalBounds += MeshBounds;
 		}
+	}
+
+	//-TODO: This is incorrect when using a binding as we don't know the meshes until later
+	if (!LocalBounds.IsValid && MeshesBinding.ResolvedParameter.IsValid())
+	{
+		LocalBounds = FBox(FVector::OneVector, FVector::OneVector);
 	}
 
 	if (LocalBounds.IsValid)
@@ -563,6 +632,10 @@ void UNiagaraMeshRendererProperties::UpdateSourceModeDerivates(ENiagaraRendererS
 	FVersionedNiagaraEmitter SrcEmitter = GetOuterEmitter();
 	if (SrcEmitter.Emitter)
 	{
+	#if WITH_EDITORONLY_DATA
+		MeshesBinding.OnRenameEmitter(SrcEmitter.Emitter->GetUniqueEmitterName());
+	#endif
+
 		for (FNiagaraMaterialAttributeBinding& MaterialParamBinding : MaterialParameters.AttributeBindings)
 		{
 			MaterialParamBinding.CacheValues(SrcEmitter.Emitter);
@@ -765,6 +838,25 @@ void UNiagaraMeshRendererProperties::ApplyMaterialOverrides(const FNiagaraEmitte
 	}
 }
 
+void UNiagaraMeshRendererProperties::ForEachMesh(FNiagaraSystemInstance* SystemInstance, TFunction<void(int32)> NumMeshesDelegate, TFunction<void(const FNiagaraMeshRendererMeshProperties&)> IterateDelegate) const
+{
+	NumMeshesDelegate(Meshes.Num());
+	for (const FNiagaraMeshRendererMeshProperties& MeshProperties : Meshes)
+	{
+		IterateDelegate(MeshProperties);
+	}
+}
+
+const INiagaraRenderableMeshArrayInterface* UNiagaraMeshRendererProperties::GetMeshArrayInterface(const FNiagaraEmitterInstance* EmitterInstance) const
+{
+	INiagaraRenderableMeshArrayInterface* ResolvedInterface = nullptr;
+	if (EmitterInstance)
+	{
+		ResolvedInterface = Cast<INiagaraRenderableMeshArrayInterface>(EmitterInstance->GetRendererBoundVariables().GetDataInterface(MeshesBinding.ResolvedParameter));
+	}
+	return ResolvedInterface ? ResolvedInterface : this;
+}
+
 const FVertexFactoryType* UNiagaraMeshRendererProperties::GetVertexFactoryType() const
 {
 	return &FNiagaraMeshVertexFactory::StaticType;
@@ -775,84 +867,93 @@ void UNiagaraMeshRendererProperties::GetUsedMaterials(const FNiagaraEmitterInsta
 	FNiagaraSystemInstance* SystemInstance = EmitterInstance ? EmitterInstance->GetParentSystemInstance() : nullptr;
 
 	TArray<UMaterialInterface*> OrderedMeshMaterials;
-	for (int32 MeshIndex=0; MeshIndex < Meshes.Num(); ++MeshIndex)
-	{
-		OrderedMeshMaterials.Reset(0);
 
-		INiagaraRenderableMeshInterface* RenderableMeshInterface = nullptr;
-		UStaticMesh* StaticMesh = nullptr;
-		NiagaraMeshRendererPropertiesInternal::ResolveRenderableMeshInternal(Meshes[MeshIndex], EmitterInstance, RenderableMeshInterface, StaticMesh);
-
-		if (RenderableMeshInterface && SystemInstance)
+	const INiagaraRenderableMeshArrayInterface* MeshArrayInterface = GetMeshArrayInterface(EmitterInstance);
+	MeshArrayInterface->ForEachMesh(
+		SystemInstance,
+		[&](const FNiagaraMeshRendererMeshProperties& MeshProperties)
 		{
-			RenderableMeshInterface->GetUsedMaterials(SystemInstance->GetId(), OrderedMeshMaterials);
-		}
-		else if (StaticMesh)
-		{
-			FNiagaraRenderableStaticMesh(StaticMesh).GetUsedMaterials(OrderedMeshMaterials);
-		}
+			OrderedMeshMaterials.Reset(0);
 
-		if (OrderedMeshMaterials.Num() > 0)
-		{
-			ApplyMaterialOverrides(EmitterInstance, OrderedMeshMaterials);
+			INiagaraRenderableMeshInterface* RenderableMeshInterface = nullptr;
+			UStaticMesh* StaticMesh = nullptr;
+			NiagaraMeshRendererPropertiesInternal::ResolveRenderableMeshInternal(MeshProperties, EmitterInstance, RenderableMeshInterface, StaticMesh);
 
-			OutMaterials.Reserve(OutMaterials.Num() + OrderedMeshMaterials.Num());
-			for (UMaterialInterface* MaterialInterface : OrderedMeshMaterials)
+			if (RenderableMeshInterface && SystemInstance)
 			{
-				if (MaterialInterface)
+				RenderableMeshInterface->GetUsedMaterials(SystemInstance->GetId(), OrderedMeshMaterials);
+			}
+			else if (StaticMesh)
+			{
+				FNiagaraRenderableStaticMesh(StaticMesh).GetUsedMaterials(OrderedMeshMaterials);
+			}
+
+			if (OrderedMeshMaterials.Num() > 0)
+			{
+				ApplyMaterialOverrides(EmitterInstance, OrderedMeshMaterials);
+
+				OutMaterials.Reserve(OutMaterials.Num() + OrderedMeshMaterials.Num());
+				for (TObjectPtr<UMaterialInterface> MaterialInterface : OrderedMeshMaterials)
 				{
-					OutMaterials.AddUnique(MaterialInterface);
+					if (MaterialInterface)
+					{
+						OutMaterials.AddUnique(MaterialInterface);
+					}
 				}
 			}
 		}
-	}
+	);
 }
 
 void UNiagaraMeshRendererProperties::CollectPSOPrecacheData(const FNiagaraEmitterInstance* InEmitter, FPSOPrecacheParamsList& OutParams) const
 {
 	const FVertexFactoryType* VFType = GetVertexFactoryType();
 	bool bSupportsManualVertexFetch = VFType->SupportsManualVertexFetch(GMaxRHIFeatureLevel);
-		
-	for (int32 MeshIndex = 0; MeshIndex < Meshes.Num(); ++MeshIndex)
-	{
-		INiagaraRenderableMeshInterface* RenderableMeshInterface = nullptr;
-		UStaticMesh* StaticMesh = nullptr;
-		NiagaraMeshRendererPropertiesInternal::ResolveRenderableMeshInternal(Meshes[MeshIndex], InEmitter, RenderableMeshInterface, StaticMesh);
-		if (StaticMesh)
+
+	const INiagaraRenderableMeshArrayInterface* MeshArrayInterface = GetMeshArrayInterface(InEmitter);
+	MeshArrayInterface->ForEachMesh(
+		InEmitter ? InEmitter->GetParentSystemInstance() : nullptr,
+		[&](const FNiagaraMeshRendererMeshProperties& MeshProperties)
 		{
-			TArray<UMaterialInterface*> OrderedMeshMaterials;
-			FNiagaraRenderableStaticMesh(StaticMesh).GetUsedMaterials(OrderedMeshMaterials);
-			if (OrderedMeshMaterials.Num())
+			INiagaraRenderableMeshInterface* RenderableMeshInterface = nullptr;
+			UStaticMesh* StaticMesh = nullptr;
+			NiagaraMeshRendererPropertiesInternal::ResolveRenderableMeshInternal(MeshProperties, InEmitter, RenderableMeshInterface, StaticMesh);
+			if (StaticMesh)
 			{
-				ApplyMaterialOverrides(nullptr, OrderedMeshMaterials);
-				for (UMaterialInterface* MeshMaterial : OrderedMeshMaterials)
+				TArray<UMaterialInterface*> OrderedMeshMaterials;
+				FNiagaraRenderableStaticMesh(StaticMesh).GetUsedMaterials(OrderedMeshMaterials);
+				if (OrderedMeshMaterials.Num())
 				{
-					if (MeshMaterial)
+					ApplyMaterialOverrides(nullptr, OrderedMeshMaterials);
+					for (UMaterialInterface* MeshMaterial : OrderedMeshMaterials)
 					{
-						FPSOPrecacheParams& PSOPrecacheParams = OutParams.AddDefaulted_GetRef();
-						PSOPrecacheParams.MaterialInterface = MeshMaterial;
-						if (!bSupportsManualVertexFetch)
+						if (MeshMaterial)
 						{
-							// Assuming here that all LOD use same vertex decl
-							int32 MeshLODIdx = StaticMesh->GetMinLODIdx();
-							if (StaticMesh->GetRenderData()->LODResources.IsValidIndex(MeshLODIdx))
+							FPSOPrecacheParams& PSOPrecacheParams = OutParams.AddDefaulted_GetRef();
+							PSOPrecacheParams.MaterialInterface = MeshMaterial;
+							if (!bSupportsManualVertexFetch)
 							{
-								FStaticMeshDataType Data;
-								FVertexDeclarationElementList Elements;
-								FNiagaraRenderableStaticMesh::InitVertexFactoryComponents(StaticMesh->GetRenderData()->LODResources[MeshLODIdx].VertexBuffers, nullptr, Data);
-								FNiagaraMeshVertexFactory::GetVertexElements(GMaxRHIFeatureLevel, bSupportsManualVertexFetch, Data, Elements);
-								PSOPrecacheParams.VertexFactoryDataList.Add(FPSOPrecacheVertexFactoryData(VFType, Elements));
+								// Assuming here that all LOD use same vertex decl
+								int32 MeshLODIdx = StaticMesh->GetMinLODIdx();
+								if (StaticMesh->GetRenderData()->LODResources.IsValidIndex(MeshLODIdx))
+								{
+									FStaticMeshDataType Data;
+									FVertexDeclarationElementList Elements;
+									FNiagaraRenderableStaticMesh::InitVertexFactoryComponents(StaticMesh->GetRenderData()->LODResources[MeshLODIdx].VertexBuffers, nullptr, Data);
+									FNiagaraMeshVertexFactory::GetVertexElements(GMaxRHIFeatureLevel, bSupportsManualVertexFetch, Data, Elements);
+									PSOPrecacheParams.VertexFactoryDataList.Add(FPSOPrecacheVertexFactoryData(VFType, Elements));
+								}
 							}
-						}
-						else
-						{
-							PSOPrecacheParams.VertexFactoryDataList.Add(FPSOPrecacheVertexFactoryData(VFType));
+							else
+							{
+								PSOPrecacheParams.VertexFactoryDataList.Add(FPSOPrecacheVertexFactoryData(VFType));
+							}
 						}
 					}
 				}
 			}
 		}
-	}
+	);
 }
 
 void UNiagaraMeshRendererProperties::GetStreamingMeshInfo(const FBoxSphereBounds& OwnerBounds, const FNiagaraEmitterInstance* InEmitter, TArray<FStreamingRenderAssetPrimitiveInfo>& OutStreamingRenderAssets) const
@@ -895,17 +996,9 @@ bool UNiagaraMeshRendererProperties::PopulateRequiredBindings(FNiagaraParameterS
 {
 	bool bAnyAdded = Super::PopulateRequiredBindings(InParameterStore);
 
-
-	if (bUseHeterogeneousVolumes)
+	if (MeshesBinding.ResolvedParameter.IsValid())
 	{
-		InParameterStore.AddParameter(
-			FNiagaraVariableBase(FNiagaraTypeDefinition::GetIntDef(), FName("User.ResolutionMaxAxis")),
-			false
-		);
-		InParameterStore.AddParameter(
-			FNiagaraVariableBase(FNiagaraTypeDefinition::GetVec3Def(), FName("User.WorldSpaceSize")),
-			false
-		);
+		InParameterStore.AddParameter(MeshesBinding.ResolvedParameter, false);
 		bAnyAdded = true;
 	}
 
@@ -1052,31 +1145,17 @@ void UNiagaraMeshRendererProperties::GetAdditionalVariables(TArray<FNiagaraVaria
 
 void UNiagaraMeshRendererProperties::GetRendererWidgets(const FNiagaraEmitterInstance* InEmitter, TArray<TSharedPtr<SWidget>>& OutWidgets, TSharedPtr<FAssetThumbnailPool> InThumbnailPool) const
 {	
-	int32 ThumbnailSize = 32;
+	TArray<UObject*> Assets;
 	for(const FNiagaraMeshRendererMeshProperties& MeshProperties : Meshes)
 	{
-		TSharedRef<SWidget> DefaultThumbnailWidget = SNew(SImage)
-		.Image(FSlateIconFinder::FindIconBrushForClass(StaticClass()));
-		
-		TSharedPtr<SWidget> ThumbnailWidget = DefaultThumbnailWidget;
-	
 		UStaticMesh* Mesh = MeshProperties.Mesh;
 		if (Mesh && Mesh->HasValidRenderData())
 		{
-			TSharedPtr<FAssetThumbnail> AssetThumbnail = MakeShareable(new FAssetThumbnail(Mesh, ThumbnailSize, ThumbnailSize, InThumbnailPool));
-			ThumbnailWidget = AssetThumbnail->MakeThumbnailWidget();
+			Assets.Add(Mesh);
 		}
-		
-		OutWidgets.Add(ThumbnailWidget);
 	}
 	
-	if (Meshes.Num() == 0)
-	{
-		TSharedRef<SWidget> DefaultThumbnailWidget = SNew(SImage)
-		.Image(FSlateIconFinder::FindIconBrushForClass(StaticClass()));
-		
-		OutWidgets.Add(DefaultThumbnailWidget);
-	}
+	CreateRendererWidgetsForAssets(Assets, InThumbnailPool, OutWidgets);
 }
 
 void UNiagaraMeshRendererProperties::GetRendererTooltipWidgets(const FNiagaraEmitterInstance* InEmitter, TArray<TSharedPtr<SWidget>>& OutWidgets, TSharedPtr<FAssetThumbnailPool> InThumbnailPool) const
@@ -1122,10 +1201,11 @@ void UNiagaraMeshRendererProperties::GetRendererTooltipWidgets(const FNiagaraEmi
 	}
 }
 
-
 void UNiagaraMeshRendererProperties::GetRendererFeedback(const FVersionedNiagaraEmitter& InEmitter, TArray<FNiagaraRendererFeedback>& OutErrors, TArray<FNiagaraRendererFeedback>& OutWarnings, TArray<FNiagaraRendererFeedback>& OutInfo) const
 {
 	Super::GetRendererFeedback(InEmitter, OutErrors, OutWarnings, OutInfo);
+
+	GetMaterialUsageFeedback(MATUSAGE_NiagaraMeshParticles, { MD_Volume }, OutWarnings);
 
 	if (MaterialParameters.HasAnyBindings())
 	{
@@ -1133,6 +1213,8 @@ void UNiagaraMeshRendererProperties::GetRendererFeedback(const FVersionedNiagara
 		GetUsedMaterials(nullptr, Materials);
 		MaterialParameters.GetFeedback(Materials, OutWarnings);
 	}
+
+	// TODO: Check if Nanite fallback mesh was generated
 }
 
 void UNiagaraMeshRendererProperties::BeginDestroy()
@@ -1298,6 +1380,7 @@ void UNiagaraMeshRendererProperties::RenameVariable(const FNiagaraVariableBase& 
 {
 	Super::RenameVariable(OldVariable, NewVariable, InEmitter);
 #if WITH_EDITORONLY_DATA
+	MeshesBinding.OnRenameVariable(OldVariable, NewVariable, InEmitter.Emitter->GetUniqueEmitterName());
 	MaterialParameters.RenameVariable(OldVariable, NewVariable, InEmitter, GetCurrentSourceMode());
 	for (FNiagaraMeshRendererMeshProperties& Mesh : Meshes)
 	{
@@ -1312,6 +1395,7 @@ void UNiagaraMeshRendererProperties::RemoveVariable(const FNiagaraVariableBase& 
 {
 	Super::RemoveVariable(OldVariable, InEmitter);
 #if WITH_EDITORONLY_DATA
+	MeshesBinding.OnRemoveVariable(OldVariable, InEmitter.Emitter->GetUniqueEmitterName());
 	MaterialParameters.RemoveVariable(OldVariable, InEmitter, GetCurrentSourceMode());
 	for (FNiagaraMeshRendererMeshProperties& Mesh : Meshes)
 	{
@@ -1356,9 +1440,12 @@ void UNiagaraMeshRendererProperties::CheckMaterialUsage()
 {
 	for (const auto& MeshProperties : Meshes)
 	{
-		if (MeshProperties.Mesh && MeshProperties.Mesh->GetRenderData())
+		const FStaticMeshRenderData* MeshRenderData = MeshProperties.Mesh ? MeshProperties.Mesh->GetRenderData() : nullptr;
+
+		constexpr int32 LodIndexForCheck = 0;
+		if (MeshRenderData && MeshRenderData->LODResources.IsValidIndex(LodIndexForCheck))
 		{
-			const FStaticMeshLODResources& LODModel = MeshProperties.Mesh->GetRenderData()->LODResources[0];
+			const FStaticMeshLODResources& LODModel = MeshRenderData->LODResources[LodIndexForCheck];
 			for (int32 SectionIndex = 0; SectionIndex < LODModel.Sections.Num(); SectionIndex++)
 			{
 				const FStaticMeshSection& Section = LODModel.Sections[SectionIndex];
@@ -1366,14 +1453,7 @@ void UNiagaraMeshRendererProperties::CheckMaterialUsage()
 				if (MaterialInterface)
 				{
 					const UMaterial* Material = MaterialInterface->GetMaterial();
-					if (UseHeterogeneousVolumes() && Material && Material->MaterialDomain == MD_Volume)
-					{
-						MaterialInterface->CheckMaterialUsage(MATUSAGE_HeterogeneousVolumes);
-					}
-					else
-					{
-						MaterialInterface->CheckMaterialUsage(MATUSAGE_NiagaraMeshParticles);
-					}
+					MaterialInterface->CheckMaterialUsage(MATUSAGE_NiagaraMeshParticles);
 				}
 			}
 		}

@@ -5,6 +5,8 @@
 #include "WorldConditionQuery.h"
 #include "WorldConditionSchema.h"
 
+#define UE_API WORLDCONDITIONS_API
+
 struct FWorldConditionBase;
 
 /**
@@ -51,7 +53,7 @@ struct FWorldConditionBase;
 /**
  * Container for World Condition context data for a specific schema.
  */
-struct WORLDCONDITIONS_API FWorldConditionContextData
+struct FWorldConditionContextData
 {
 	FWorldConditionContextData() = default;
 
@@ -109,8 +111,8 @@ struct WORLDCONDITIONS_API FWorldConditionContextData
 		check(Schema);
 		if (Ref.IsValid())
 		{
-			check(T::StaticStruct()->IsChildOf(Schema->GetContextDataDescByRef(Ref)->Struct));
-			Views[Ref.GetIndex()] = FWorldConditionDataView(T::StaticStruct(), reinterpret_cast<const uint8*>(Value), Schema->GetContextDataTypeByRef(Ref));
+			check(TBaseStructure<T>::Get()->IsChildOf(Schema->GetContextDataDescByRef(Ref)->Struct));
+			Views[Ref.GetIndex()] = FWorldConditionDataView(TBaseStructure<T>::Get(), reinterpret_cast<const uint8*>(Value), Schema->GetContextDataTypeByRef(Ref));
 			return true;
 		}
 		return false;
@@ -135,11 +137,11 @@ struct WORLDCONDITIONS_API FWorldConditionContextData
 	typename TEnableIf<!TIsDerivedFrom<T, UObject>::IsDerived, bool>::Type SetContextData(const FName Name, const T* Value)
 	{
 		check(Schema);
-		const int32 Index = Schema->GetContextDataIndexByName(Name, T::StaticStruct());
+		const int32 Index = Schema->GetContextDataIndexByName(Name, TBaseStructure<T>::Get());
 		if (Index != INDEX_NONE)
 		{
-			check(T::StaticStruct()->IsChildOf(Schema->GetContextDataDescByIndex(Index).Struct));
-			Views[Index] = FWorldConditionDataView(T::StaticStruct(), reinterpret_cast<const uint8*>(Value), Schema->GetContextDataTypeByIndex(Index));
+			check(TBaseStructure<T>::Get()->IsChildOf(Schema->GetContextDataDescByIndex(Index).Struct));
+			Views[Index] = FWorldConditionDataView(TBaseStructure<T>::Get(), reinterpret_cast<const uint8*>(Value), Schema->GetContextDataTypeByIndex(Index));
 			return true;
 		}
 		return false;
@@ -175,6 +177,14 @@ struct WORLDCONDITIONS_API FWorldConditionContextData
 		return Views[Ref.GetIndex()].template GetPtr<T>();
 	}
 
+	/** @return Pointer to referenced context data if the type is correct, else returns nullptr. */
+	template <typename T>
+	T* TryGetContextDataPtr(const FWorldConditionContextDataRef& Ref) const
+	{
+		check(Ref.IsValid());
+		return Views[Ref.GetIndex()].template TryGetPtr<T>();
+	}
+
 protected:
 	/** Pointer to schema used to initialize the context data. */
 	const UWorldConditionSchema* Schema = nullptr;
@@ -187,7 +197,7 @@ protected:
  * The World Condition context is used to activate, update, and deactivate a world condition.
  * It ties together the context data, query definition, and query state, and allows data access for the query conditions.
  */
-struct WORLDCONDITIONS_API FWorldConditionContext
+struct FWorldConditionContext
 {
 	explicit FWorldConditionContext(FWorldConditionQueryState& InQueryState, const FWorldConditionContextData& InContextData)
 		: QueryState(InQueryState)
@@ -224,6 +234,16 @@ struct WORLDCONDITIONS_API FWorldConditionContext
 		return ContextData.template GetContextDataPtr<T>(Ref);
 	}
 
+	/**
+	 * Usage Example : auto [Actor, Position] = Context.GetContextDataTuplePtr<AActor, FVector>(Ref);
+	 * @return a tuple of pointers of the given types to the property if possible, nullptr otherwise. 
+	 */
+	template <typename ...T>
+	TTuple<T*...> GetContextDataTuplePtr(const FWorldConditionContextDataRef& Ref) const
+	{
+		return TTuple<T*...>(ContextData.template TryGetContextDataPtr<T>(Ref)...);
+	}
+
 	/** @return Struct State data of the specific world condition. */
 	template <typename T>
 	typename T::FStateType& GetState(const T& Condition) const
@@ -258,7 +278,7 @@ struct WORLDCONDITIONS_API FWorldConditionContext
 	 * Calls Activate() on the world conditions in the query.
 	 * @return true of the activation succeeded, or false if failed. Failed queries will return false when IsTrue() is called.
 	 */
-	bool Activate() const;
+	UE_API bool Activate() const;
 
 	/**
 	 * Evaluates the result of the query.
@@ -266,12 +286,12 @@ struct WORLDCONDITIONS_API FWorldConditionContext
 	 * If a cached result is invalidated, or the query relies on dynamic context data, IsTrue() is called on the necessary conditions.
 	 * @return the value of the query condition expression.
 	 */
-	bool IsTrue() const;
+	UE_API bool IsTrue() const;
 
 	/**
 	 * Calls Deactivate() on the world conditions in the query.
 	 */
-	void Deactivate() const;
+	UE_API void Deactivate() const;
 	
 protected:
 	/** World of the QueryState.Owner. */
@@ -283,3 +303,5 @@ protected:
 	/** Reference to the context data for the query to be updated. */
 	const FWorldConditionContextData& ContextData;
 };
+
+#undef UE_API

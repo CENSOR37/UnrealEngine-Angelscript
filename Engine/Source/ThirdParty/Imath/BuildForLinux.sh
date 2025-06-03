@@ -5,6 +5,9 @@ set -e
 LIBRARY_NAME="Imath"
 REPOSITORY_NAME="Imath"
 
+# Informational, for the usage message.
+CURRENT_LIBRARY_VERSION=3.1.12
+
 BUILD_SCRIPT_NAME="$(basename $BASH_SOURCE)"
 BUILD_SCRIPT_DIR=`cd $(dirname "$BASH_SOURCE"); pwd`
 
@@ -18,11 +21,11 @@ UsageAndExit()
     echo
     echo "Usage examples:"
     echo
-    echo "    $BUILD_SCRIPT_NAME 3.1.9 x86_64-unknown-linux-gnu"
-    echo "      -- Installs $LIBRARY_NAME version 3.1.9 for x86_64 architecture."
+    echo "    $BUILD_SCRIPT_NAME $CURRENT_LIBRARY_VERSION x86_64-unknown-linux-gnu"
+    echo "      -- Installs $LIBRARY_NAME version $CURRENT_LIBRARY_VERSION for x86_64 architecture."
     echo
-    echo "    $BUILD_SCRIPT_NAME 3.1.9 aarch64-unknown-linux-gnueabi"
-    echo "      -- Installs $LIBRARY_NAME version 3.1.9 for arm64 architecture."
+    echo "    $BUILD_SCRIPT_NAME $CURRENT_LIBRARY_VERSION aarch64-unknown-linux-gnueabi"
+    echo "      -- Installs $LIBRARY_NAME version $CURRENT_LIBRARY_VERSION for arm64 architecture."
     echo
     exit 1
 }
@@ -41,8 +44,8 @@ then
 fi
 
 UE_MODULE_LOCATION=$BUILD_SCRIPT_DIR
-UE_THIRD_PARTY_LOCATION=`cd $UE_MODULE_LOCATION/..; pwd`
-UE_ENGINE_LOCATION=`cd $UE_THIRD_PARTY_LOCATION/../..; pwd`
+UE_SOURCE_THIRD_PARTY_LOCATION=`cd $UE_MODULE_LOCATION/..; pwd`
+UE_ENGINE_LOCATION=`cd $UE_SOURCE_THIRD_PARTY_LOCATION/../..; pwd`
 
 SOURCE_LOCATION="$UE_MODULE_LOCATION/$REPOSITORY_NAME-$LIBRARY_VERSION"
 
@@ -67,13 +70,15 @@ pushd $BUILD_LOCATION > /dev/null
 
 # Run Engine/Build/BatchFiles/Linux/SetupToolchain.sh first to ensure
 # that the toolchain is setup and verify that this name matches.
-TOOLCHAIN_NAME=v22_clang-16.0.6-centos7
+TOOLCHAIN_NAME=v25_clang-18.1.0-rockylinux8
 
 UE_TOOLCHAIN_LOCATION="$UE_ENGINE_LOCATION/Extras/ThirdPartyNotUE/SDKs/HostLinux/Linux_x64/$TOOLCHAIN_NAME"
+UE_TOOLCHAIN_ARCH_INCLUDE_LOCATION="$UE_TOOLCHAIN_LOCATION/$ARCH_NAME/include/c++/v1"
+UE_TOOLCHAIN_ARCH_LIB_LOCATION="$UE_TOOLCHAIN_LOCATION/$ARCH_NAME/lib64"
 
 C_FLAGS=""
-CXX_FLAGS="-I$UE_THIRD_PARTY_LOCATION/Unix/LibCxx/include/c++/v1"
-LINKER_FLAGS="-nodefaultlibs -L$UE_THIRD_PARTY_LOCATION/Unix/LibCxx/lib/Unix/$ARCH_NAME/ -lc++ -lc++abi -lm -lc -lgcc_s -lgcc"
+CXX_FLAGS="-nostdinc++ -I$UE_TOOLCHAIN_ARCH_INCLUDE_LOCATION"
+LINKER_FLAGS="-fuse-ld=lld -nodefaultlibs -stdlib=libc++ $UE_TOOLCHAIN_ARCH_LIB_LOCATION/libc++.a $UE_TOOLCHAIN_ARCH_LIB_LOCATION/libc++abi.a -lm -lc -lgcc_s -lgcc"
 
 # Determine whether we're cross compiling for an architecture that doesn't
 # match the host. This is the way that CMake determines the value for the

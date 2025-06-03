@@ -21,6 +21,7 @@ class FNiagaraCompileRequestDataBase;
 class FNiagaraCompileRequestDuplicateDataBase;
 class INiagaraMergeManager;
 class INiagaraEditorOnlyDataUtilities;
+class INiagaraVerseReflectionUtilities;
 struct FNiagaraParameterStore;
 class FCommonViewportClient;
 class FNiagaraDebuggerClient;
@@ -85,10 +86,12 @@ public:
 	NIAGARA_API void UnregisterMergeManager(TSharedRef<INiagaraMergeManager> InMergeManager);
 
 	NIAGARA_API const INiagaraEditorOnlyDataUtilities& GetEditorOnlyDataUtilities() const;
-
 	NIAGARA_API void RegisterEditorOnlyDataUtilities(TSharedRef<INiagaraEditorOnlyDataUtilities> InEditorOnlyDataUtilities);
-
 	NIAGARA_API void UnregisterEditorOnlyDataUtilities(TSharedRef<INiagaraEditorOnlyDataUtilities> InEditorOnlyDataUtilities);
+
+	NIAGARA_API const INiagaraVerseReflectionUtilities* GetVerseReflectionUtilities() const;
+	NIAGARA_API void RegisterVerseReflectionUtilities(TSharedRef<INiagaraVerseReflectionUtilities> InUtilities);
+	NIAGARA_API void UnregisterVerseReflectionUtilities(TSharedRef<INiagaraVerseReflectionUtilities> InUtilities);
 
 	NIAGARA_API int32 StartScriptCompileJob(const FNiagaraCompileRequestDataBase* InCompileData, const FNiagaraCompileRequestDuplicateDataBase* InCompileDuplicateData, const FNiagaraCompileOptions& InCompileOptions);
 	NIAGARA_API TSharedPtr<FNiagaraVMExecutableData> GetCompileJobResult(int32 JobID, bool bWait, FNiagaraScriptCompileMetrics& Metrics);
@@ -130,7 +133,7 @@ public:
 	NIAGARA_API void OnAssetLoaded(UObject* Asset);
 #endif
 
-	static NIAGARA_API void RequestRefreshDataChannels() { bDataChannelRefreshRequested = true; }
+	static void RequestRefreshDataChannels() { bDataChannelRefreshRequested = true; }
 	static NIAGARA_API void RefreshDataChannels();
 
 	const TArray<const FNiagaraAssetTagDefinition*>& GetInternalAssetTagDefinitions() { return InternalAssetTagDefinitions; }
@@ -276,6 +279,7 @@ public:
 #if WITH_EDITORONLY_DATA
 	TSharedPtr<INiagaraMergeManager> MergeManager;
 	TSharedPtr<INiagaraEditorOnlyDataUtilities> EditorOnlyDataUtilities;
+	TSharedPtr<INiagaraVerseReflectionUtilities> VerseReflectionUtilities;
 
 	FScriptCompiler ScriptCompilerDelegate;
 	FCheckCompilationResult CompilationResultDelegate;

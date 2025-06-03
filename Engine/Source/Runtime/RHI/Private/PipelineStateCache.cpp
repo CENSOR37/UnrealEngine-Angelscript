@@ -7,6 +7,7 @@ PipelineStateCache.cpp: Pipeline state cache implementation.
 #include "PipelineStateCache.h"
 #include "Async/AsyncWork.h"
 #include "Async/TaskGraphInterfaces.h"
+#include "Containers/Deque.h"
 #include "PipelineFileCache.h"
 #include "Misc/ScopeRWLock.h"
 #include "Misc/App.h"
@@ -64,6 +65,9 @@ static inline uint32 GetTypeHash(const FBoundShaderStateInput& Input)
 #if PLATFORM_SUPPORTS_MESH_SHADERS
 	Hash = HashCombineFast(Hash, GetTypeHash(Input.GetMeshShader()));
 	Hash = HashCombineFast(Hash, GetTypeHash(Input.GetAmplificationShader()));
+#endif
+#if PLATFORM_SUPPORTS_WORKGRAPH_SHADERS
+	Hash = HashCombineFast(Hash, GetTypeHash(Input.GetWorkGraphShader()));
 #endif
 #if PLATFORM_SUPPORTS_GEOMETRY_SHADERS
 	Hash = HashCombineFast(Hash, GetTypeHash(Input.GetGeometryShader()));
@@ -162,7 +166,7 @@ static TAutoConsoleVariable<int32> CVarPSOEvictionTime(
 	TEXT("r.pso.evictiontime"),
 	60,
 	TEXT("Time between checks to remove stale objects from the cache. 0 = no eviction (which may eventually OOM...)"),
-	ECVF_ReadOnly | ECVF_RenderThreadSafe
+	ECVF_RenderThreadSafe
 );
 
 static TAutoConsoleVariable<int32> CVarPSORuntimeCreationHitchThreshold(
@@ -226,7 +230,8 @@ struct FPSOCompilationDebugData
 {
 	FString PSOCompilationEventName;
 #if WITH_RHI_BREADCRUMBS
-	FRHIBreadcrumbNode* BreadcrumbNode = nullptr;
+	FRHIBreadcrumbNode const* BreadcrumbRoot = nullptr;
+	FRHIBreadcrumbNode const* BreadcrumbNode = nullptr;
 #endif // WITH_RHI_BREADCRUMBS
 };
 
@@ -340,7 +345,7 @@ static FAutoConsoleVariableRef CVarPSOPrecacheKeepInMemoryGraphicsMaxNum(
 	GPSOPrecacheKeepInMemoryGraphicsMaxNum,
 	TEXT("If r.PSOPrecache.KeepInMemoryUntilUsed is enabled, this value will control the maximum number of precached graphics PSOs that are kept in memory at a time.\n")
 	TEXT("If set to 0, no limit will be applied (not recommended outside of testing, as it can cause unbounded memory usage)."),
-	ECVF_ReadOnly);
+	ECVF_RenderThreadSafe);
 
 int32 GPSOPrecacheKeepInMemoryComputeMaxNum = 200;
 static FAutoConsoleVariableRef CVarPSOPrecacheKeepInMemoryComputeMaxNum(
@@ -348,7 +353,7 @@ static FAutoConsoleVariableRef CVarPSOPrecacheKeepInMemoryComputeMaxNum(
 	GPSOPrecacheKeepInMemoryComputeMaxNum,
 	TEXT("If r.PSOPrecache.KeepInMemoryUntilUsed is enabled, this value will control the maximum number of precached compute PSOs that are kept in memory at a time.\n")
 	TEXT("If set to 0, no limit will be applied (not recommended outside of testing, as it can cause unbounded memory usage)."),
-	ECVF_ReadOnly);
+	ECVF_RenderThreadSafe);
 
 bool ShouldKeepPrecachedPSOsInMemory()
 {
@@ -1371,6 +1376,8 @@ public:
 		FScopeVerifyIncrement S(VerifyMutex);
 #endif
 
+		FRWScopeLock InterruptGuard(InterruptLock, SLT_ReadOnly);
+
 		// Select the maps to use.
 		FPipelineStateCacheType* LocalCurrentMap = CurrentMap;
 		FPipelineStateCacheType* LocalBackfillMap = BackfillMap;
@@ -1420,6 +1427,9 @@ public:
 #if PIPELINESTATECACHE_VERIFYTHREADSAFE
 		FScopeVerifyIncrement S(VerifyMutex);
 #endif
+
+		FRWScopeLock InterruptGuard(InterruptLock, SLT_ReadOnly);
+		
 		// everything is added to the local cache then at end of frame we consolidate them all
 		TMap<TMyKey, TMyValue>& LocalCache = GetLocalCache();
 
@@ -1429,10 +1439,46 @@ public:
 		return true;
 	}
 
+	void GetResources(TArray<TRefCountPtr<FRHIResource>>& OutResources, bool bConsolidateWithInterrupt, UE::FTimeout ConsolidationTimeout)
+	{
+		FRWScopeLock InterruptGuard(InterruptLock, SLT_Write);
+
+		// Wait for any in-flight consolidation.
+		// Consolidation is predicated on command context completion, allow for a timeout in case it's blocked
+		if (bConsolidateWithInterrupt && WaitAndFinishAsyncCacheConsolidation(ConsolidationTimeout))
+		{
+			bIsInterrupt = true;
+			
+			// Kick off a new one
+			FlushResources(false);
+			WaitAndFinishAsyncCacheConsolidation(ConsolidationTimeout);
+
+			bIsInterrupt = false;
+		}
+		
+		for (auto&& [Desc, State] : *CurrentMap)
+		{
+			OutResources.Add(TRefCountPtr<FRHIResource>(State->RHIPipeline));
+		} 
+	}
+
 	// Call from the Render Thread
 	void FlushResources(bool bInDiscardAndSwap)
 	{
 		SCOPED_NAMED_EVENT(ConsolidateThreadedCaches, FColor::Turquoise);
+
+		if (!bIsInterrupt)
+		{
+			InterruptLock.ReadLock();
+		}
+		
+		ON_SCOPE_EXIT
+		{
+			if (!bIsInterrupt)
+			{
+				InterruptLock.ReadUnlock();
+			}
+		};
 
 		bPendingDiscardAndSwap |= bInDiscardAndSwap;
 
@@ -1542,6 +1588,22 @@ public:
 	}
 
 private:
+	bool WaitAndFinishAsyncCacheConsolidation(UE::FTimeout Timeout)
+	{
+		if (!RHICompletionEvent)
+		{
+			return true;
+		}
+
+		if (!RHICompletionEvent->FTaskBase::Wait(Timeout))
+		{
+			return false;
+		}
+
+		RHICompletionEvent = nullptr;
+		FinishAsyncCacheConsolidation();
+		return true;
+	}
 
 	void WaitTasksComplete(FPipelineStateCacheType* PipelineStateCache)
 	{
@@ -1637,8 +1699,13 @@ private:
 		RHICompletionEvent = FGraphEvent::CreateGraphEvent();
 		RHICompletionEvent->SetDebugName(TEXT("AsyncCacheConsolidation"));
 
-		// Add the completion of the RHI cache consolidation as a prerequisite for the next RHI dispatch.
-		GRHICommandList.AddNextDispatchPrerequisite(RHICompletionEvent);
+		FGraphEventArray Prerequisites;
+		if (!bIsInterrupt)
+		{
+			// Add the completion of the RHI cache consolidation as a prerequisite for the next RHI dispatch.
+			GRHICommandList.AddNextDispatchPrerequisite(RHICompletionEvent);
+			Prerequisites.Add(GRHICommandList.GetCompletionEvent());
+		}
 
 		// Flush Render Thread local caches and consolidate them into a single map.
 		ConsolidatePipelineStates(NewRenderThreadPipelineStates, RenderThreadsPipelineStateCache);
@@ -1655,7 +1722,7 @@ private:
 				RHIAsyncCacheConsolidation();
 			},
 			TStatId(),
-			GRHICommandList.GetCompletionEvent(),
+			&Prerequisites,
 			ENamedThreads::AnyHiPriThreadHiPriTask);
 	}
 
@@ -1835,6 +1902,28 @@ private:
 		Completed.Reset();
 	}
 
+	template<typename F>
+	void ExecuteImmediateCommand(F&& Functor)
+	{
+		if (IsInRenderingThread())
+		{
+			FRHICommandListImmediate::Get().EnqueueLambda([Functor](FRHICommandListImmediate& RHICmdList) mutable
+			{
+				Functor(RHICmdList);
+			});
+		}
+		else
+		{
+			FFunctionGraphTask::CreateAndDispatchWhenReady([Functor]() mutable
+			{
+				FRHICommandListImmediate::Get().EnqueueLambda([Functor = MoveTemp(Functor)](FRHICommandListImmediate& RHICmdList) mutable
+				{
+					Functor(RHICmdList);
+				});
+			}, TStatId{}, nullptr, ENamedThreads::ActualRenderingThread);
+		}
+	}
+
 	void ProcessDelayedCleanup()
 	{
 		if (DeleteArray.IsEmpty())
@@ -1842,7 +1931,7 @@ private:
 			return;
 		}
 
-		FRHICommandListImmediate::Get().EnqueueLambda([DeleteArray = MoveTemp(DeleteArray)](FRHICommandListImmediate& RHICmdList) mutable
+		ExecuteImmediateCommand([DeleteArray = MoveTemp(DeleteArray)](FRHICommandListImmediate& RHICmdList) mutable
 		{
 			for (TMyValue& OldPipelineState : DeleteArray)
 			{
@@ -1869,7 +1958,7 @@ private:
 		int32 Discarded = InOutBackfillMap->Num();
 		if (Discarded > 0)
 		{
-			FRHICommandListImmediate::Get().EnqueueLambda([DiscardMap = MoveTemp(*InOutBackfillMap)](FRHICommandListImmediate& RHICmdList) mutable
+			ExecuteImmediateCommand([DiscardMap = MoveTemp(*InOutBackfillMap)](FRHICommandListImmediate& RHICmdList) mutable
 			{
 				for (const auto& DiscardIterator : DiscardMap)
 				{
@@ -1925,6 +2014,13 @@ private:
 	TArray<FPipelineStateCacheType*> RenderThreadsPipelineStateCache;
 	TArray<FPipelineStateCacheType*> RHIThreadsPipelineStateCache;
 
+	/** Is an interrupt in progress? */
+	volatile bool bIsInterrupt = false;
+
+	/** While the pipeline cache activities are thread safe and mostly lock-free,
+	 *  we may need to interrupt/lock the work to properly consolidate the pending caches. */
+	FRWLock InterruptLock;
+
 	FGraphEventRef RHICompletionEvent;
 
 	int32 ReleasedEntries = 0;
@@ -1967,7 +2063,7 @@ public:
 	{
 		if (ShouldKeepPrecachedPSOsInMemory() && InMaxInMemoryPSOs > 0)
 		{
-			InMemoryPSOIndices.Init(kInvalidPSOIndex, InMaxInMemoryPSOs);
+			InMemoryPSOIndices.Reserve(InMaxInMemoryPSOs);
 		}
 	}
 
@@ -1975,6 +2071,30 @@ public:
 	{
 		// Wait for all precache tasks to have finished.
 		WaitTasksComplete();
+	}
+
+	// Sets a new maximum number of precached PSOs kept in memory. FIFO order of currently tracked PSOs is maintained.
+	// If the new maximum is smaller than the current maximum, the oldest PSOs are released.
+	void SetMaxInMemoryPSOs(uint32 NewMaxInMemoryPSOs)
+	{
+		if (!ShouldKeepPrecachedPSOsInMemory() || MaxInMemoryPSOs == NewMaxInMemoryPSOs)
+		{
+			return;
+		}
+
+		FRWScopeLock WriteLock(PrecachePSOsRWLock, SLT_Write);
+		MaxInMemoryPSOs = NewMaxInMemoryPSOs;
+		InMemoryPSOIndices.Reserve(MaxInMemoryPSOs);
+
+		// Release oldest PSOs.
+		while (static_cast<uint32>(InMemoryPSOIndices.Num()) > MaxInMemoryPSOs)
+		{
+			uint32 PSOIndex = InMemoryPSOIndices.First();
+			InMemoryPSOIndices.PopFirst();
+
+			// Enqueue the corresponding PSO for cleanup.
+			PrecachedPSOsToCleanup.Add(PrecachedPSOInitializers[PSOIndex]);
+		}
 	}
 	
 protected:
@@ -2066,21 +2186,19 @@ protected:
 			{
 				if (MaxInMemoryPSOs > 0)
 				{
-					uint32& PSOIndex = InMemoryPSOIndices[CurrentInMemoryPSOIndex];
+					check(static_cast<uint32>(InMemoryPSOIndices.Num()) <= MaxInMemoryPSOs);
 
-					// Check if we're evicting a valid index. In that case, enqueue the corresponding PSO for cleanup.
-					if (PSOIndex != kInvalidPSOIndex)
+					// Evict the oldest PSO if we're at maximum capacity.
+					if (InMemoryPSOIndices.Num() == MaxInMemoryPSOs)
 					{
+						uint32 PSOIndex = InMemoryPSOIndices.First();
+						InMemoryPSOIndices.PopFirst();
+
+						// Enqueue the corresponding PSO for cleanup.
 						PrecachedPSOsToCleanup.Add(PrecachedPSOInitializers[PSOIndex]);
 					}
-					PSOIndex = Result.RequestID.RequestID;
-
-					// Manage the circular buffer index.
-					CurrentInMemoryPSOIndex++;
-					if (CurrentInMemoryPSOIndex >= MaxInMemoryPSOs)
-					{
-						CurrentInMemoryPSOIndex = 0;
-					}
+					
+					InMemoryPSOIndices.PushLast(Result.RequestID.RequestID);
 				}
 				INC_DWORD_STAT(STAT_InMemoryPrecachedPSOCount);
 			}
@@ -2447,10 +2565,8 @@ protected:
 	TArray<uint64> PrecachedPSOsToCleanup;
 
 	// Circular buffer of indices of PSOs that are kept in memory if MaxInMemoryPSOs is non-zero.
-	TArray<uint32> InMemoryPSOIndices;
+	TDeque<uint32> InMemoryPSOIndices;
 	uint32 MaxInMemoryPSOs = 0;
-	uint32 CurrentInMemoryPSOIndex = 0;
-	static constexpr uint32 kInvalidPSOIndex = TNumericLimits<uint32>::Max();
 };
 
 struct FPrecacheComputeInitializer
@@ -2654,6 +2770,27 @@ public:
 		Result->AddHit();
 
 		return Result;
+	}
+
+	void GetResources(TArray<TRefCountPtr<FRHIResource>>& OutResources)
+	{
+		FScopeLock ScopeLock(&CriticalSection);
+
+		for (auto&& [Desc, State] : FullPipelines)
+		{
+			if (State)
+			{
+				OutResources.Add(TRefCountPtr<FRHIResource>(State->RHIPipeline));
+			}
+		}
+		
+		for (auto&& [Desc, State] : PartialPipelines)
+		{
+			if (State)
+			{
+				OutResources.Add(TRefCountPtr<FRHIResource>(State->RHIPipeline));
+			}
+		}
 	}
 
 	void Shutdown()
@@ -2899,12 +3036,15 @@ public:
 	void CompilePSO(const FGraphicsPipelineStateInitializer::EPSOPrecacheCompileType* OptionalPriorityOverride = nullptr)
 	{
 		LLM_SCOPE(ELLMTag::PSO);
-		FTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
+		FTaskTagScope Scope(GetDesiredThread() == ENamedThreads::RHIThread ? ETaskTag::EParallelRhiThread : ETaskTag::EParallelRenderingThread);
 
 #if WITH_RHI_BREADCRUMBS
 		if (PSOCompilationDebugData.BreadcrumbNode)
 		{
-			FRHIBreadcrumbNode::WalkIn(PSOCompilationDebugData.BreadcrumbNode);
+			FRHIBreadcrumbNode::WalkInRange(
+				PSOCompilationDebugData.BreadcrumbNode,
+				PSOCompilationDebugData.BreadcrumbRoot
+			);
 		}
 #endif // WITH_RHI_BREADCRUMBS
 
@@ -2939,7 +3079,10 @@ public:
 				FComputePipelineState* ComputePipeline = static_cast<FComputePipelineState*>(Pipeline);
 
 				uint64 StartTime = FPlatformTime::Cycles64();
-				ComputePipeline->RHIPipeline = RHICreateComputePipelineState(ComputePipeline->ComputeShader);
+				FComputePipelineStateInitializer ComputeInitializer = { ComputePipeline->ComputeShader, 0 };
+				ComputeInitializer.bFromPSOFileCache = Initializer.bFromPSOFileCache;
+				ComputeInitializer.bPSOPrecache = Initializer.bPSOPrecache;
+				ComputePipeline->RHIPipeline = RHICreateComputePipelineState(ComputeInitializer);
 				CheckAndUpdateHitchCountStat(FPSOPrecacheRequestID::EType::Compute, !IsPrecachedPSO(Initializer), PSOCompilationDebugData, StartTime, PSOPrecacheResult);
 
 				if (!ComputePipeline->RHIPipeline)
@@ -3089,7 +3232,10 @@ public:
 #if WITH_RHI_BREADCRUMBS
 		if (PSOCompilationDebugData.BreadcrumbNode)
 		{
-			FRHIBreadcrumbNode::WalkOut(PSOCompilationDebugData.BreadcrumbNode);
+			FRHIBreadcrumbNode::WalkOutRange(
+				PSOCompilationDebugData.BreadcrumbNode,
+				PSOCompilationDebugData.BreadcrumbRoot
+			);
 		}
 #endif // WITH_RHI_BREADCRUMBS
 		
@@ -3152,6 +3298,8 @@ void PipelineStateCache::FlushResources()
 	GGraphicsPipelineCache.FlushResources(bDiscardAndSwap);
 
 	check(GPrecacheGraphicsPipelineCache && GPrecacheComputePipelineCache);
+	GPrecacheGraphicsPipelineCache->SetMaxInMemoryPSOs(GPSOPrecacheKeepInMemoryGraphicsMaxNum);
+	GPrecacheComputePipelineCache->SetMaxInMemoryPSOs(GPSOPrecacheKeepInMemoryComputeMaxNum);
 	GPrecacheGraphicsPipelineCache->ProcessDelayedCleanup();
 	GPrecacheComputePipelineCache->ProcessDelayedCleanup();
 
@@ -3248,7 +3396,9 @@ static void InternalCreateComputePipelineState(FRHIComputeShader* ComputeShader,
 
 		check(GraphEvent == nullptr);
 		uint64 StartTime = FPlatformTime::Cycles64();
-		CachedState->RHIPipeline = RHICreateComputePipelineState(ComputeShader);
+		FComputePipelineStateInitializer ComputeInitializerRHI = { ComputeShader, 0 };
+		ComputeInitializerRHI.bFromPSOFileCache = bFromPSOFileCache;
+		CachedState->RHIPipeline = RHICreateComputePipelineState(ComputeInitializerRHI);
 		CheckAndUpdateHitchCountStat(FPSOPrecacheRequestID::EType::Compute, !bFromPSOFileCache, PSOCompilationDebugData, StartTime, PSOPrecacheResult);
 
 		if (!CachedState->RHIPipeline)
@@ -3272,11 +3422,13 @@ FComputePipelineState* PipelineStateCache::GetAndOrCreateComputePipelineState(FR
 		EPSOPrecacheResult PSOPrecacheResult = CheckPipelineStateInCache(ComputeShader);
 
 		bool bWasPSOPrecached = PSOPrecacheResult == EPSOPrecacheResult::Active || PSOPrecacheResult == EPSOPrecacheResult::Complete;
-		FPipelineFileCacheManager::CacheComputePSO(GetTypeHash(ComputeShader), ComputeShader, bWasPSOPrecached);
+		
+		FPipelineStateStats* Stats = nullptr;
+		FPipelineFileCacheManager::CacheComputePSO(GetTypeHash(ComputeShader), ComputeShader, bWasPSOPrecached, &Stats);
 
 		// create new compute state
 		OutCachedState = new FComputePipelineState(ComputeShader, nullptr);
-		OutCachedState->Stats = FPipelineFileCacheManager::RegisterPSOStats(GetTypeHash(ComputeShader));
+		OutCachedState->Stats = Stats;
 		if (DoAsyncCompile)
 		{
 			OutCachedState->SetCompletionEvent(FGraphEvent::CreateGraphEvent());
@@ -3295,7 +3447,13 @@ FComputePipelineState* PipelineStateCache::GetAndOrCreateComputePipelineState(FR
 
 		FPSOCompilationDebugData PSOCompilationDebugData;
 #if WITH_RHI_BREADCRUMBS
-		PSOCompilationDebugData.BreadcrumbNode = DoAsyncCompile ? RHICmdList.GetCurrentBreadcrumbRef() : nullptr;
+		if (DoAsyncCompile)
+		{
+			PSOCompilationDebugData.BreadcrumbRoot = FRHIBreadcrumbNode::GetNonNullRoot(RHICmdList.GetCurrentBreadcrumbRef());
+			PSOCompilationDebugData.BreadcrumbNode = PSOCompilationDebugData.BreadcrumbRoot
+				? RHICmdList.GetCurrentBreadcrumbRef()
+				: nullptr;
+		}
 #endif // WITH_RHI_BREADCRUMBS
 		
 		FGraphEventRef GraphEvent = OutCachedState->GetCompletionEvent();
@@ -3328,7 +3486,30 @@ FComputePipelineState* PipelineStateCache::GetAndOrCreateComputePipelineState(FR
 
 inline void ValidateWorkGraphPipelineStateInitializer(const FWorkGraphPipelineStateInitializer& Initializer)
 {
-	check(Initializer.GetShader() != nullptr);
+	check(Initializer.GetShaderTable().Num() > 0);
+}
+
+uint64 FWorkGraphPipelineStateInitializer::ComputeGraphicsPSOTableHash(const TArrayView<FGraphicsPipelineStateInitializer const*>& InGraphicsPSOTable, uint64 InitialHash)
+{
+	uint64 CombinedHash = InitialHash;
+	for (FGraphicsPipelineStateInitializer const* GraphicsPSO : InGraphicsPSOTable)
+	{
+		uint32 GraphicsPSOHash = 0;
+		if (GraphicsPSO != nullptr)
+		{
+			GraphicsPSOHash = GetTypeHash(GraphicsPSO->BoundShaderState);
+			GraphicsPSOHash = HashCombineFast(GraphicsPSOHash, GetTypeHash(GraphicsPSO->RasterizerState));
+			GraphicsPSOHash = HashCombineFast(GraphicsPSOHash, GetTypeHash(GraphicsPSO->DepthStencilState));
+			GraphicsPSOHash = HashCombineFast(GraphicsPSOHash, GetTypeHash(GraphicsPSO->PrimitiveType));
+			GraphicsPSOHash = HashCombineFast(GraphicsPSOHash, GetTypeHash(GraphicsPSO->RenderTargetsEnabled));
+			GraphicsPSOHash = HashCombineFast(GraphicsPSOHash, GetTypeHash(GraphicsPSO->RenderTargetFormats));
+			GraphicsPSOHash = HashCombineFast(GraphicsPSOHash, GetTypeHash(GraphicsPSO->DepthStencilTargetFormat));
+		}
+
+		// 64 bit hash combination as per boost::hash_combine_impl
+		CombinedHash ^= (uint64)GraphicsPSOHash + 0x9e3779b97f4a7c15ull + (CombinedHash << 12) + (CombinedHash >> 4);
+	}
+	return CombinedHash;
 }
 
 FWorkGraphPipelineState* PipelineStateCache::GetAndOrCreateWorkGraphPipelineState(FRHIComputeCommandList& RHICmdList, const FWorkGraphPipelineStateInitializer& Initializer)
@@ -3341,7 +3522,7 @@ FWorkGraphPipelineState* PipelineStateCache::GetAndOrCreateWorkGraphPipelineStat
 
 	if (!bWasFound)
 	{
-		OutCachedState = new FWorkGraphPipelineState(Initializer.GetShader());
+		OutCachedState = new FWorkGraphPipelineState(Initializer.GetShaderTable()[0]);
 		OutCachedState->RHIPipeline = RHICreateWorkGraphPipelineState(Initializer);
 		GWorkGraphPipelineCache.Add(Initializer, OutCachedState);
 	}
@@ -3388,13 +3569,19 @@ public:
 		Initializer.SetMissShaderTable(MissTable, InInitializer.GetRayMissHash());
 		Initializer.SetHitGroupTable(HitGroupTable, InInitializer.GetHitGroupHash());
 		Initializer.SetCallableTable(CallableTable, InInitializer.GetCallableHash());
+
+		// Also copy over the shader binding layout and update the reference to make sure the binding layout is kept alive
+		if (InInitializer.ShaderBindingLayout)
+		{
+			ShaderBindingLayout = *InInitializer.ShaderBindingLayout;
+			Initializer.ShaderBindingLayout = &ShaderBindingLayout;
+		}		
 	}
 
 	static ESubsequentsMode::Type GetSubsequentsMode() { return ESubsequentsMode::TrackSubsequents; }
 
 	void DoTask(ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent)
 	{
-		FTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
 		FRayTracingPipelineState* RayTracingPipeline = static_cast<FRayTracingPipelineState*>(Pipeline);
 		check(!RayTracingPipeline->RHIPipeline.IsValid());
 		RayTracingPipeline->RHIPipeline = RHICreateRayTracingPipelineState(Initializer);
@@ -3451,6 +3638,8 @@ private:
 	TArray<FRHIRayTracingShader*> MissTable;
 	TArray<FRHIRayTracingShader*> HitGroupTable;
 	TArray<FRHIRayTracingShader*> CallableTable;
+
+	FRHIShaderBindingLayout ShaderBindingLayout;
 };
 #endif // RHI_RAYTRACING
 
@@ -3793,11 +3982,13 @@ FGraphicsPipelineState* PipelineStateCache::GetAndOrCreateGraphicsPipelineState(
 		bool DoAsyncCompile = IsAsyncCompilationAllowed(RHICmdList, Initializer.bFromPSOFileCache);
 
 		bool bWasPSOPrecached = PSOPrecacheResult == EPSOPrecacheResult::Active || PSOPrecacheResult == EPSOPrecacheResult::Complete;
-		FPipelineFileCacheManager::CacheGraphicsPSO(GetTypeHash(Initializer), Initializer, bWasPSOPrecached);
+
+		FPipelineStateStats* Stats = nullptr;
+		FPipelineFileCacheManager::CacheGraphicsPSO(GetTypeHash(Initializer), Initializer, bWasPSOPrecached, &Stats);
 
 		// create new graphics state
 		OutCachedState = new FGraphicsPipelineState();
-		OutCachedState->Stats = FPipelineFileCacheManager::RegisterPSOStats(GetTypeHash(Initializer));
+		OutCachedState->Stats = Stats;
 		if (DoAsyncCompile)
 		{
 			OutCachedState->SetCompletionEvent(FGraphEvent::CreateGraphEvent());
@@ -3816,7 +4007,13 @@ FGraphicsPipelineState* PipelineStateCache::GetAndOrCreateGraphicsPipelineState(
 
 		FPSOCompilationDebugData PSOCompilationDebugData;
 #if WITH_RHI_BREADCRUMBS
-		PSOCompilationDebugData.BreadcrumbNode = DoAsyncCompile ? RHICmdList.GetCurrentBreadcrumbRef() : nullptr;
+		if (DoAsyncCompile)
+		{
+			PSOCompilationDebugData.BreadcrumbRoot = FRHIBreadcrumbNode::GetNonNullRoot(RHICmdList.GetCurrentBreadcrumbRef());
+			PSOCompilationDebugData.BreadcrumbNode = PSOCompilationDebugData.BreadcrumbRoot
+				? RHICmdList.GetCurrentBreadcrumbRef()
+				: nullptr;
+		}
 #endif // WITH_RHI_BREADCRUMBS
 
 		bool bPSOPrecache = Initializer.bFromPSOFileCache;
@@ -3989,7 +4186,9 @@ void FPrecacheComputePipelineCache::OnNewPipelineStateCreated(const FPrecacheCom
 	else
 	{
 		check(CachedState->GetCompletionEvent() == nullptr);
-		CachedState->RHIPipeline = RHICreateComputePipelineState(CachedState->ComputeShader);
+		FComputePipelineStateInitializer ComputeInitializerRHI = { CachedState->ComputeShader, 0 };
+		ComputeInitializerRHI.bPSOPrecache = true;
+		CachedState->RHIPipeline = RHICreateComputePipelineState(ComputeInitializerRHI);
 		GPrecacheComputePipelineCache->PrecacheFinished(ComputeInitializer, CachedState->RHIPipeline != nullptr);
 	}
 }
@@ -4318,4 +4517,14 @@ FRHIVertexDeclaration*	PipelineStateCache::GetOrCreateVertexDeclaration(const FV
 	NewDeclaration->AddRef();
 	GVertexDeclarationCache.Add(Key, NewDeclaration);
 	return NewDeclaration;
+}
+
+void PipelineStateCache::GetPipelineStates(TArray<TRefCountPtr<FRHIResource>>& Out, bool bConsolidateCaches, UE::FTimeout ConsolidationTimeout)
+{
+	GComputePipelineCache.GetResources(Out, bConsolidateCaches, ConsolidationTimeout);
+	GGraphicsPipelineCache.GetResources(Out, bConsolidateCaches, ConsolidationTimeout);
+	GWorkGraphPipelineCache.GetResources(Out, bConsolidateCaches, ConsolidationTimeout);
+#if RHI_RAYTRACING
+	GRayTracingPipelineCache.GetResources(Out);
+#endif // RHI_RAYTRACING
 }

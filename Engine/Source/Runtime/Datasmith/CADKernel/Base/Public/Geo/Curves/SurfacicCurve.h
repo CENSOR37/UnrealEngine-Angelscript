@@ -13,7 +13,6 @@ namespace UE::CADKernel
 class FCADKernelArchive;
 class FDatabase;
 class FEntityGeom;
-class FPoint2D;
 class FSurfacicPolyline;
 struct FCurvePoint2D;
 struct FCurvePoint;
@@ -110,7 +109,7 @@ public:
 	/**
 	 * Must not be call
 	 */
-	virtual void Offset(const FPoint& OffsetDirection) override
+	virtual void Offset(const FVector& OffsetDirection) override
 	{
 		ensureCADKernel(false);
 	}
@@ -122,7 +121,7 @@ public:
 		Curve2D->Evaluate2DPoint(Coordinate, OutPoint, DerivativeOrder);
 	}
 
-	virtual void Evaluate2DPoint(double Coordinate, FPoint2D& OutPoint) const override
+	virtual void Evaluate2DPoint(double Coordinate, FVector2d& OutPoint) const override
 	{
 		Curve2D->Evaluate2DPoint(Coordinate, OutPoint);
 	}
@@ -131,7 +130,7 @@ public:
 
 	void EvaluateSurfacicPolyline(FSurfacicPolyline& OutPolyline) const;
 
-	virtual void Evaluate2DPoints(const TArray<double>& Coordinates, TArray<FPoint2D>& OutPoints) const override
+	virtual void Evaluate2DPoints(const TArray<double>& Coordinates, TArray<FVector2d>& OutPoints) const override
 	{
 		Curve2D->Evaluate2DPoints(Coordinates, OutPoints);
 	}

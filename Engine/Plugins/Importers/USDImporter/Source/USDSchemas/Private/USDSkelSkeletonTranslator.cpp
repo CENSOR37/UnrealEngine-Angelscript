@@ -5,21 +5,21 @@
 #if USE_USD_SDK
 
 #include "MeshTranslationImpl.h"
+#include "Objects/USDInfoCache.h"
+#include "Objects/USDPrimLinkCache.h"
 #include "USDAssetCache3.h"
 #include "USDAssetUserData.h"
 #include "USDClassesModule.h"
 #include "USDConversionUtils.h"
 #include "USDDrawModeComponent.h"
+#include "USDErrorUtils.h"
 #include "USDGeomMeshConversion.h"
 #include "USDGroomTranslatorUtils.h"
-#include "USDInfoCache.h"
 #include "USDIntegrationUtils.h"
 #include "USDLayerUtils.h"
-#include "USDLog.h"
 #include "USDMemory.h"
 #include "USDObjectUtils.h"
 #include "USDPrimConversion.h"
-#include "USDPrimLinkCache.h"
 #include "USDSkeletalDataConversion.h"
 #include "USDTranslatorUtils.h"
 #include "USDTypesConversion.h"
@@ -139,9 +139,7 @@ namespace UsdSkelSkeletonTranslatorImpl
 			FSkeletalMeshLODInfo* LODInfo = SkeletalMesh->GetLODInfo(LODIndex);
 			if (!LODInfo)
 			{
-				UE_LOG(
-					LogUsd,
-					Error,
+				USD_LOG_ERROR(
 					TEXT("When processing materials for SkeletalMesh '%s', encountered no LOD info for LOD index %d!"),
 					*SkeletalMesh->GetName(),
 					LODIndex
@@ -169,9 +167,7 @@ namespace UsdSkelSkeletonTranslatorImpl
 				}
 				else
 				{
-					UE_LOG(
-						LogUsd,
-						Error,
+					USD_LOG_ERROR(
 						TEXT("Failed to resolve material '%s' for slot '%d' of LOD '%d' for mesh '%s'"),
 						*Slot.MaterialSource,
 						LODSlotIndex,
@@ -512,9 +508,8 @@ namespace UsdSkelSkeletonTranslatorImpl
 				}
 				else
 				{
-					UE_LOG(
-						LogUsd,
-						Log,
+					// TODO: Does this even make any sense? To be a "skinned prim" it *must* have the SkelBindingAPI, no?
+					USD_LOG_INFO(
 						TEXT("Ignoring skinned prim '%s' when generating Skeletal Mesh for Skeleton '%s' as the prim doesn't have the SkelBindingAPI"
 						),
 						*UsdToUnreal::ConvertPath(SkinningQuery.GetPrim().GetPrimPath()),
@@ -524,6 +519,7 @@ namespace UsdSkelSkeletonTranslatorImpl
 			}
 		}
 
+		bool bConvertedMeshData = false;
 		TFunction<bool(const pxr::UsdGeomMesh&, int32)> ConvertLOD = [&LODIndexToSkeletalMeshImportDataMap,
 																	  &LODIndexToMaterialInfoMap,
 																	  &LODMetadata,
@@ -534,8 +530,11 @@ namespace UsdSkelSkeletonTranslatorImpl
 																	  OutBlendShapes,
 																	  &StageInfo,
 																	  Options,
-																	  &MetadataOptions](const pxr::UsdGeomMesh& LODMesh, int32 LODIndex)
+																	  &MetadataOptions,
+																	  &bConvertedMeshData](const pxr::UsdGeomMesh& LODMesh, int32 LODIndex)
 		{
+			pxr::UsdPrim LODMeshPrim = LODMesh.GetPrim();
+
 			// Construct this and SkinningQuery every time so as to survive the prim reference invalidation caused by flipping LODs
 			pxr::UsdSkelSkeletonQuery SkeletonQuery = InSkelCache.GetSkelQuery(pxr::UsdSkelSkeleton{Stage->GetPrimAtPath(SkeletonPrimPath)});
 			if (!SkeletonQuery)
@@ -543,21 +542,21 @@ namespace UsdSkelSkeletonTranslatorImpl
 				return true;	// Continue trying other LODs
 			}
 
-			pxr::UsdSkelSkinningQuery SkinningQuery = UsdUtils::CreateSkinningQuery(LODMesh.GetPrim(), SkeletonQuery);
+			pxr::UsdSkelSkinningQuery SkinningQuery = UsdUtils::CreateSkinningQuery(LODMeshPrim, SkeletonQuery);
 			if (!SkinningQuery)
 			{
 				return true;
 			}
 
 			// Ignore prims from disabled purposes
-			if (!EnumHasAllFlags(Options.PurposesToLoad, IUsdPrim::GetPurpose(LODMesh.GetPrim())))
+			if (!EnumHasAllFlags(Options.PurposesToLoad, IUsdPrim::GetPurpose(LODMeshPrim)))
 			{
 				return true;
 			}
 
 			// If a skinned prim has an alt draw mode, let's prioritize showing the alt draw mode (that is, geommesh/geometrycache translators
 			// will handle it) and skip skinning it
-			EUsdDrawMode DrawMode = UsdUtils::GetAppliedDrawMode(LODMesh.GetPrim());
+			EUsdDrawMode DrawMode = UsdUtils::GetAppliedDrawMode(LODMeshPrim);
 			if (DrawMode != EUsdDrawMode::Default)
 			{
 				return true;
@@ -569,7 +568,9 @@ namespace UsdSkelSkeletonTranslatorImpl
 			}
 
 			FSkeletalMeshImportData& LODImportData = LODIndexToSkeletalMeshImportDataMap.FindOrAdd(LODIndex);
-			UsdUtils::FUsdPrimMaterialAssignmentInfo& LODMaterialInfo = LODIndexToMaterialInfoMap.FindOrAdd(LODIndex);
+			UsdUtils::FUsdPrimMaterialAssignmentInfo& LODMaterialInfo = LODIndexToMaterialInfoMap.FindOrAdd(
+				Options.bMergeIdenticalMaterialSlots ? 0 : LODIndex
+			);
 
 			// BlendShape data is respective to point indices for each mesh in isolation, but we combine all points
 			// into one FSkeletalMeshImportData per LOD, so we need to remap the indices using this
@@ -578,14 +579,16 @@ namespace UsdSkelSkeletonTranslatorImpl
 			bool bSuccess = UsdToUnreal::ConvertSkinnedMesh(SkinningQuery, SkeletonQuery, LODImportData, LODMaterialInfo, Options);
 			if (!bSuccess)
 			{
+				USD_LOG_WARNING(TEXT("Failed to convert skinned mesh '%s'"), *UsdToUnreal::ConvertPath(LODMeshPrim.GetPrimPath()));
 				return true;
 			}
+			bConvertedMeshData = true;
 
 			if (MetadataOptions.bCollectMetadata && MetadataOptions.bCollectFromEntireSubtrees)
 			{
 				// Collect metadata from this particular LOD mesh prim
 				UsdToUnreal::ConvertMetadata(
-					LODMesh.GetPrim(),
+					LODMeshPrim,
 					LODMetadata,
 					MetadataOptions.BlockedPrefixFilters,
 					MetadataOptions.bInvertFilters,
@@ -595,7 +598,9 @@ namespace UsdSkelSkeletonTranslatorImpl
 
 			if (OutBlendShapes)
 			{
-				pxr::SdfPath MeshPrimPath = LODMesh.GetPrim().GetPrimPath();
+				pxr::GfMatrix4d GeomBindTransform = SkinningQuery.GetGeomBindTransform(Options.TimeCode);
+
+				pxr::SdfPath MeshPrimPath = LODMeshPrim.GetPrimPath();
 
 				pxr::UsdSkelBindingAPI SkelBindingAPI{Stage->GetPrimAtPath(MeshPrimPath)};
 				if (pxr::UsdSkelBlendShapeQuery BlendShapeQuery{SkelBindingAPI})
@@ -608,7 +613,9 @@ namespace UsdSkelSkeletonTranslatorImpl
 							LODIndex,
 							NumPointsBeforeThisMesh,
 							InOutUsedMorphTargetNames,
-							*OutBlendShapes
+							*OutBlendShapes,
+							Options,
+							&GeomBindTransform
 						);
 					}
 				}
@@ -667,7 +674,11 @@ namespace UsdSkelSkeletonTranslatorImpl
 
 			const int32 OldLODIndex = Entry.Key;
 			const int32 NewLODIndex = OutLODIndexToSkeletalMeshImportData.Add(MoveTemp(ImportData));
-			OutLODIndexToMaterialInfo.Add(LODIndexToMaterialInfoMap[OldLODIndex]);
+
+			if (UsdUtils::FUsdPrimMaterialAssignmentInfo* FoundInfo = LODIndexToMaterialInfoMap.Find(OldLODIndex))
+			{
+				OutLODIndexToMaterialInfo.Add(*FoundInfo);
+			}
 
 			// Keep track of these to remap blendshapes
 			OldLODIndexToNewLODIndex.Add(OldLODIndex, NewLODIndex);
@@ -689,7 +700,7 @@ namespace UsdSkelSkeletonTranslatorImpl
 					}
 					else
 					{
-						UE_LOG(LogUsd, Error, TEXT("Failed to remap blend shape '%s's LOD index '%d'"), *BlendShape.Name, OldLODIndexUser);
+						USD_LOG_ERROR(TEXT("Failed to remap blend shape '%s's LOD index '%d'"), *BlendShape.Name, OldLODIndexUser);
 					}
 				}
 
@@ -697,7 +708,7 @@ namespace UsdSkelSkeletonTranslatorImpl
 			}
 		}
 
-		return true;
+		return bConvertedMeshData;
 	}
 
 	/** Warning: This function will temporarily switch the active LOD variant if one exists, so it's *not* thread safe! */
@@ -705,15 +716,7 @@ namespace UsdSkelSkeletonTranslatorImpl
 		const pxr::UsdSkelBinding& SkeletonBinding,
 		const TArray<UMaterialInterface*>& ExistingAssignments,
 		UMeshComponent& MeshComponent,
-		UUsdAssetCache3& AssetCache,
-		FUsdPrimLinkCache& PrimLinkCache,
-		float Time,
-		EObjectFlags Flags,
-		bool bInterpretLODs,
-		const FName& RenderContext,
-		const FName& MaterialPurpose,
-		const EUsdPurpose PurposesToLoad,
-		bool bShareAssetsForIdenticalPrims
+		FUsdSchemaTranslationContext& Context
 	)
 	{
 		FScopedUsdAllocs Allocs;
@@ -729,24 +732,25 @@ namespace UsdSkelSkeletonTranslatorImpl
 		pxr::UsdStageRefPtr Stage = SkeletonPrim.GetStage();
 
 		pxr::TfToken RenderContextToken = pxr::UsdShadeTokens->universalRenderContext;
-		if (!RenderContext.IsNone())
+		if (!Context.RenderContext.IsNone())
 		{
-			RenderContextToken = UnrealToUsd::ConvertToken(*RenderContext.ToString()).Get();
+			RenderContextToken = UnrealToUsd::ConvertToken(*Context.RenderContext.ToString()).Get();
 		}
 
 		pxr::TfToken MaterialPurposeToken = pxr::UsdShadeTokens->allPurpose;
-		if (!MaterialPurpose.IsNone())
+		if (!Context.MaterialPurpose.IsNone())
 		{
-			MaterialPurposeToken = UnrealToUsd::ConvertToken(*MaterialPurpose.ToString()).Get();
+			MaterialPurposeToken = UnrealToUsd::ConvertToken(*Context.MaterialPurpose.ToString()).Get();
 		}
 
 		TMap<int32, UsdUtils::FUsdPrimMaterialAssignmentInfo> LODIndexToMaterialInfoMap;
 		TMap<int32, TSet<UsdUtils::FUsdPrimMaterialSlot>> CombinedSlotsForLODIndex;
-		TFunction<bool(const pxr::UsdGeomMesh&, int32)> IterateLODsLambda =
-			[&LODIndexToMaterialInfoMap, &CombinedSlotsForLODIndex, Time, RenderContextToken, MaterialPurposeToken, PurposesToLoad](
-				const pxr::UsdGeomMesh& LODMesh,
-				int32 LODIndex
-			)
+
+		TFunction<bool(const pxr::UsdGeomMesh&, int32)> IterateLODsLambda = [&LODIndexToMaterialInfoMap,
+																			 &CombinedSlotsForLODIndex,
+																			 &Context,
+																			 RenderContextToken,
+																			 MaterialPurposeToken](const pxr::UsdGeomMesh& LODMesh, int32 LODIndex)
 		{
 			if (LODMesh && LODMesh.ComputeVisibility() == pxr::UsdGeomTokens->invisible)
 			{
@@ -755,19 +759,22 @@ namespace UsdSkelSkeletonTranslatorImpl
 
 			// Ignore prims with disabled purposes: We need to match the material slot ordering that was used
 			// to generate the mesh in the first place, so this is important
-			if (!EnumHasAllFlags(PurposesToLoad, IUsdPrim::GetPurpose(LODMesh.GetPrim())))
+			if (!EnumHasAllFlags(Context.PurposesToLoad, IUsdPrim::GetPurpose(LODMesh.GetPrim())))
 			{
 				return true;
 			}
 
-			TArray<UsdUtils::FUsdPrimMaterialSlot>& CombinedLODSlots = LODIndexToMaterialInfoMap.FindOrAdd(LODIndex).Slots;
-			TSet<UsdUtils::FUsdPrimMaterialSlot>& CombinedLODSlotsSet = CombinedSlotsForLODIndex.FindOrAdd(LODIndex);
+			// When merging slots, we share the same material info across all LODs
+			int32 LODIndexToUse = Context.bMergeIdenticalMaterialSlots ? 0 : LODIndex;
+
+			TArray<UsdUtils::FUsdPrimMaterialSlot>& CombinedLODSlots = LODIndexToMaterialInfoMap.FindOrAdd(LODIndexToUse).Slots;
+			TSet<UsdUtils::FUsdPrimMaterialSlot>& CombinedLODSlotsSet = CombinedSlotsForLODIndex.FindOrAdd(LODIndexToUse);
 
 			const bool bProvideMaterialIndices = false;	   // We have no use for material indices and it can be slow to retrieve, as it will iterate
 														   // all faces
 			UsdUtils::FUsdPrimMaterialAssignmentInfo LocalInfo = UsdUtils::GetPrimMaterialAssignments(
 				LODMesh.GetPrim(),
-				pxr::UsdTimeCode(Time),
+				pxr::UsdTimeCode(Context.Time),
 				bProvideMaterialIndices,
 				RenderContextToken,
 				MaterialPurposeToken
@@ -812,7 +819,7 @@ namespace UsdSkelSkeletonTranslatorImpl
 			FString ParentPrimPath = UsdToUnreal::ConvertPath(ParentPrim.GetPath());
 
 			bool bInterpretedLODs = false;
-			if (bInterpretLODs && UsdUtils::IsGeomMeshALOD(MeshPrim) && !ProcessedLODParentPaths.Contains(ParentPrimPath))
+			if (Context.bAllowInterpretingLODs && UsdUtils::IsGeomMeshALOD(MeshPrim) && !ProcessedLODParentPaths.Contains(ParentPrimPath))
 			{
 				ProcessedLODParentPaths.Add(ParentPrimPath);
 
@@ -849,7 +856,10 @@ namespace UsdSkelSkeletonTranslatorImpl
 		}
 		if (UserData)
 		{
-			LODIndexToAssignments[0].PrimvarToUVIndex = UserData->PrimvarToUVIndex;
+			if (LODIndexToAssignments.Num() > 0)
+			{
+				LODIndexToAssignments[0].PrimvarToUVIndex = UserData->PrimvarToUVIndex;
+			}
 		}
 		else
 		{
@@ -863,10 +873,10 @@ namespace UsdSkelSkeletonTranslatorImpl
 		TMap<const UsdUtils::FUsdPrimMaterialSlot*, UMaterialInterface*> ResolvedMaterials = MeshTranslationImpl::ResolveMaterialAssignmentInfo(
 			ValidSkeletonPrim,
 			LODIndexToAssignments,
-			AssetCache,
-			PrimLinkCache,
-			Flags,
-			bShareAssetsForIdenticalPrims
+			*Context.UsdAssetCache,
+			*Context.PrimLinkCache,
+			Context.ObjectFlags,
+			Context.bShareAssetsForIdenticalPrims
 		);
 
 		// Compare resolved materials with existing assignments, and create overrides if we need to
@@ -885,9 +895,7 @@ namespace UsdSkelSkeletonTranslatorImpl
 				}
 				else
 				{
-					UE_LOG(
-						LogUsd,
-						Error,
+					USD_LOG_ERROR(
 						TEXT("Lost track of resolved material for slot '%d' of LOD '%d' for skeletal mesh '%s'"),
 						LODSlotIndex,
 						LODIndex,
@@ -1061,11 +1069,10 @@ namespace UsdSkelSkeletonTranslatorImpl
 
 				if (AnimBP->TargetSkeleton->GetReferenceSkeleton().GetRefBoneInfo() != Skeleton->GetReferenceSkeleton().GetRefBoneInfo())
 				{
-					UE_LOG(
-						LogUsd,
-						Warning,
-						TEXT("Forcing AnimBlueprint '%s's Skeleton '%s' to be compatible with the Skeleton generated for prim '%s', but they may be "
-							 "different!"),
+					USD_LOG_WARNING(
+						TEXT(
+							"Forcing AnimBlueprint '%s's Skeleton '%s' to be compatible with the Skeleton generated for prim '%s', but they may be different!"
+						),
 						*AnimBP->GetPathName(),
 						*AnimBP->TargetSkeleton->GetPathName(),
 						*PrimName
@@ -1191,15 +1198,15 @@ namespace UsdSkelSkeletonTranslatorImpl
 
 			if (LiveLinkNodes.Num() > 1 && !ExistingAnimBP)
 			{
-				UE_LOG(
-					LogUsd,
-					Warning,
-					TEXT("Found more than one LiveLinkPose blueprint node on AnimBlueprint '%s's graphs."
-						 "Note that all of those nodes will have their LiveLink SubjectName's updated to '%s', as described for prim '%s'!"),
-					*AnimBP->GetPathName(),
-					*SubjectName,
-					*UsdToUnreal::ConvertPath(SkeletonPrim.GetPrimPath())
-				);
+				USD_LOG_USERWARNING(FText::Format(
+					LOCTEXT(
+						"MoreThanOneLiveLinkPose",
+						"Found more than one LiveLinkPose blueprint node on AnimBlueprint '{0}'s graphs. Note that all of those nodes will have their LiveLink SubjectName's updated to '{1}', as described for prim '{2}'!"
+					),
+					FText::FromString(AnimBP->GetPathName()),
+					FText::FromString(SubjectName),
+					FText::FromString(UsdToUnreal::ConvertPath(SkeletonPrim.GetPrimPath()))
+				));
 			}
 
 			for (UAnimGraphNode_LiveLinkPose* Node : LiveLinkNodes)
@@ -1225,15 +1232,14 @@ namespace UsdSkelSkeletonTranslatorImpl
 				{
 					if (!ExistingAnimBP)
 					{
-						UE_LOG(
-							LogUsd,
-							Warning,
-							TEXT("Failed to update a LiveLinkPose node's 'Subject Name' to '%s' on AnimBlueprint '%s', "
-								 "because the pin is already connected to some other node. Disconnect it if you want it to be updated automatically."
+						USD_LOG_USERWARNING(FText::Format(
+							LOCTEXT(
+								"PinAlreadyConnected",
+								"Failed to update a LiveLinkPose node's 'Subject Name' to '{0}' on AnimBlueprint '{1}', because the pin is already connected to some other node. Disconnect it if you want it to be updated automatically."
 							),
-							*SubjectName,
-							*AnimBP->GetPathName()
-						);
+							FText::FromString(SubjectName),
+							FText::FromString(AnimBP->GetPathName())
+						));
 					}
 
 					continue;
@@ -1354,9 +1360,7 @@ namespace UsdSkelSkeletonTranslatorImpl
 
 			if (!bSuccess)
 			{
-				UE_LOG(
-					LogUsd,
-					Warning,
+				USD_LOG_WARNING(
 					TEXT("Failed to find skeleton binding info for skeleton at path '%s'. Is it within a SkelRoot prim?"),
 					*InPrimPath.GetString()
 				);
@@ -1523,9 +1527,7 @@ namespace UsdSkelSkeletonTranslatorImpl
 
 					if (!bSuccess)
 					{
-						UE_LOG(
-							LogUsd,
-							Warning,
+						USD_LOG_WARNING(
 							TEXT("Failed to create SkeletalMesh for prim '%s'"),
 							*UsdToUnreal::ConvertPath(ClosestParentSkelRoot.Get().GetPrim().GetPrimPath())
 						);
@@ -1533,9 +1535,7 @@ namespace UsdSkelSkeletonTranslatorImpl
 
 						if (bSkeletonIsNew)
 						{
-							UE_LOG(
-								LogUsd,
-								Warning,
+							USD_LOG_WARNING(
 								TEXT("Failed to create Skeleton '%s' for prim '%s'"),
 								*SkeletonName.ToString(),
 								*UsdToUnreal::ConvertPath(ClosestParentSkelRoot.Get().GetPrim().GetPrimPath())
@@ -1658,13 +1658,12 @@ namespace UsdSkelSkeletonTranslatorImpl
 								}
 								if (!bSuccess)
 								{
-									UE_LOG(
-										LogUsd,
-										Warning,
-										TEXT("Failed to create PhysicsAsset for skeletal mesh '%s'"),
-										*SkeletalMesh->GetPathName()
+									USD_LOG_WARNING(TEXT("Failed to create PhysicsAsset for skeletal mesh '%s'"), *SkeletalMesh->GetPathName());
+									UsdUnreal::TranslatorUtils::AbandonFailedAsset(
+										PhysicsAsset,
+										Context->UsdAssetCache.Get(),
+										Context->PrimLinkCache
 									);
-									UsdUnreal::TranslatorUtils::AbandonFailedAsset(PhysicsAsset, Context->UsdAssetCache.Get(), Context->PrimLinkCache);
 								}
 							}
 						}
@@ -1859,7 +1858,7 @@ namespace UsdSkelSkeletonTranslatorImpl
 					if (!bSuccess
 						|| (AnimSequence->GetDataModel()->GetNumBoneTracks() == 0 && AnimSequence->GetDataModel()->GetNumberOfFloatCurves() == 0))
 					{
-						UE_LOG(LogUsd, Warning, TEXT("Failed to create AnimSequence for prim '%s'"), *SkelAnimationPrimPath);
+						USD_LOG_WARNING(TEXT("Failed to create AnimSequence for prim '%s'"), *SkelAnimationPrimPath);
 						UsdUnreal::TranslatorUtils::AbandonFailedAsset(AnimSequence, Context->UsdAssetCache.Get(), Context->PrimLinkCache);
 						AnimSequence = nullptr;
 					}
@@ -1947,9 +1946,7 @@ USceneComponent* FUsdSkelSkeletonTranslator::CreateComponents()
 	pxr::UsdPrim ClosestParentSkelRoot = UsdUtils::GetClosestParentSkelRoot(SkeletonPrim);
 	if (!ClosestParentSkelRoot)
 	{
-		UE_LOG(
-			LogUsd,
-			Warning,
+		USD_LOG_WARNING(
 			TEXT("Ignoring skeleton '%s' when creating components as it is not contained within a SkelRoot prim scope"),
 			*PrimPath.GetString()
 		);
@@ -2010,9 +2007,7 @@ void FUsdSkelSkeletonTranslator::UpdateComponents(USceneComponent* SceneComponen
 	UE::FUsdPrim ClosestSkelRootPrim = UsdUtils::GetClosestParentSkelRoot(SkeletonPrim);
 	if (!ClosestSkelRootPrim)
 	{
-		UE_LOG(
-			LogUsd,
-			Warning,
+		USD_LOG_WARNING(
 			TEXT("Ignoring skeleton '%s' when updating components as it is not contained within a SkelRoot prim scope"),
 			*PrimPath.GetString()
 		);
@@ -2030,14 +2025,13 @@ void FUsdSkelSkeletonTranslator::UpdateComponents(USceneComponent* SceneComponen
 
 		// Commenting the usual deprecation macro so that we can find this with search and replace later
 		// UE_DEPRECATED(5.4, "schemas")
-		UE_LOG(
-			LogUsd,
-			Warning,
-			TEXT("Placing integration schemas (Live Link, Control Rig, Groom Binding) on SkelRoot prims (like '%s') has been deprecated on "
-				 "version 5.4 and will be unsupported in a future release. Please place your integration schemas directly on the Skeleton "
-				 "prims instead!"),
-			*ClosestSkelRootPrim.GetPrimPath().GetString()
-		);
+		USD_LOG_USERWARNING(FText::Format(
+			LOCTEXT(
+				"DeprecatedSchemas",
+				"Placing integration schemas (Live Link, Control Rig, Groom Binding) on SkelRoot prims (like '{0}') has been deprecated on version 5.4 and will be unsupported in a future release. Please place your integration schemas directly on the Skeleton prims instead!"
+			),
+			FText::FromString(ClosestSkelRootPrim.GetPrimPath().GetString())
+		));
 	}
 	const bool bPrimHasLiveLinkSchema = static_cast<bool>(PrimWithLiveLinkSchema);
 
@@ -2114,20 +2108,7 @@ void FUsdSkelSkeletonTranslator::UpdateComponents(USceneComponent* SceneComponen
 				ExistingAssignments.Add(SkeletalMaterial.MaterialInterface);
 			}
 
-			UsdSkelSkeletonTranslatorImpl::SetMaterialOverrides(
-				SkeletonBindingForPrim.Get(),
-				ExistingAssignments,
-				*SkeletalMeshComponent,
-				*Context->UsdAssetCache,
-				*Context->PrimLinkCache,
-				Context->Time,
-				Context->ObjectFlags,
-				Context->bAllowInterpretingLODs,
-				Context->RenderContext,
-				Context->MaterialPurpose,
-				Context->PurposesToLoad,
-				Context->bShareAssetsForIdenticalPrims
-			);
+			UsdSkelSkeletonTranslatorImpl::SetMaterialOverrides(SkeletonBindingForPrim.Get(), ExistingAssignments, *SkeletalMeshComponent, *Context);
 		}
 	}
 
@@ -2218,14 +2199,13 @@ void FUsdSkelSkeletonTranslator::UpdateComponents(USceneComponent* SceneComponen
 		{
 			// Commenting the usual deprecation macro so that we can find this with search and replace later
 			// UE_DEPRECATED(5.4, "schemas")
-			UE_LOG(
-				LogUsd,
-				Warning,
-				TEXT("Placing integration schemas (Live Link, Control Rig, Groom Binding) on SkelRoot prims (like '%s') has been deprecated on "
-					 "version 5.4 and will be unsupported in a future release. Please place your integration schemas directly on the Skeleton "
-					 "prims instead!"),
-				*ClosestSkelRootPrim.GetPrimPath().GetString()
-			);
+			USD_LOG_USERWARNING(FText::Format(
+				LOCTEXT(
+					"DeprecatedSchemas",
+					"Placing integration schemas (Live Link, Control Rig, Groom Binding) on SkelRoot prims (like '{0}') has been deprecated on version 5.4 and will be unsupported in a future release. Please place your integration schemas directly on the Skeleton prims instead!"
+				),
+				FText::FromString(ClosestSkelRootPrim.GetPrimPath().GetString())
+			));
 			UsdGroomTranslatorUtils::SetGroomFromPrim(ClosestSkelRootPrim, *Context->PrimLinkCache, SceneComponent);
 		}
 	}

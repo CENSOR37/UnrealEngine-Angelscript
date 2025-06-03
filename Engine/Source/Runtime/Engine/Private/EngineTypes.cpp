@@ -4,6 +4,8 @@
 #include "UObject/UnrealType.h"
 #include "GameFramework/Actor.h"
 #include "Engine/CollisionProfile.h"
+#include "Hash/xxhash.h"
+#include "Serialization/MemoryHasher.h"
 
 #if WITH_EDITOR
 #include "Engine/Texture2D.h"
@@ -140,31 +142,22 @@ const TCHAR* LexToString(const EWorldType::Type Value)
 	{
 	case EWorldType::Type::Editor:
 		return TEXT("Editor");
-		break;
 	case EWorldType::Type::EditorPreview:
 		return TEXT("EditorPreview");
-		break;
 	case EWorldType::Type::Game:
 		return TEXT("Game");
-		break;
 	case EWorldType::Type::GamePreview:
 		return TEXT("GamePreview");
-		break;
 	case EWorldType::Type::GameRPC:
 		return TEXT("GameRPC");
-		break;
 	case EWorldType::Type::Inactive:
 		return TEXT("Inactive");
-		break;
 	case EWorldType::Type::PIE:
 		return TEXT("PIE");
-		break;
 	case EWorldType::Type::None:
 		return TEXT("None");
-		break;
 	default:
 		return TEXT("Unknown");
-		break;
 	}
 }
 
@@ -182,6 +175,7 @@ void SerializeNaniteSettingsForDDC(FArchive& Ar, FMeshNaniteSettings& NaniteSett
 	Ar << NaniteSettings.PositionPrecision;
 	Ar << NaniteSettings.NormalPrecision;
 	Ar << NaniteSettings.TangentPrecision;
+	Ar << NaniteSettings.BoneWeightPrecision;
 	Ar << NaniteSettings.TargetMinimumResidencyInKB;
 	Ar << NaniteSettings.KeepPercentTriangles;
 	Ar << NaniteSettings.TrimRelativeError;
@@ -190,6 +184,29 @@ void SerializeNaniteSettingsForDDC(FArchive& Ar, FMeshNaniteSettings& NaniteSett
 	Ar << NaniteSettings.FallbackRelativeError;
 	Ar << NaniteSettings.MaxEdgeLengthFactor;
 	Ar << NaniteSettings.DisplacementUVChannel;
+	
+	{
+		// TODO: Nanite-Assemblies: Changes to referenced static meshes currently won't invalidate DDC
+		TMemoryHasher<FXxHash64Builder, FXxHash64> HashAr;
+		HashAr.SetIsPersistent(true);
+		NaniteSettings.NaniteAssemblyData.SerializeForDDC(HashAr);
+		
+		uint64 AssemblyDataHash = HashAr.Finalize().Hash;
+		Ar << AssemblyDataHash;
+	}
+
+	if (NaniteSettings.bPreserveArea)
+	{
+		//VOXELTODO: Remove this
+		uint32 PreserveAreaVersion = 79812;
+		Ar << PreserveAreaVersion;
+		Ar << NaniteSettings.NumRays;
+		Ar << NaniteSettings.VoxelLevel;
+		Ar << NaniteSettings.RayBackUp;
+		FArchive_Serialize_BitfieldBool(Ar, NaniteSettings.bSeparable);
+		FArchive_Serialize_BitfieldBool(Ar, NaniteSettings.bVoxelNDF);
+		FArchive_Serialize_BitfieldBool(Ar, NaniteSettings.bVoxelOpacity);
+	}
 
 	for (auto& DisplacementMap : NaniteSettings.DisplacementMaps)
 	{
@@ -204,6 +221,16 @@ void SerializeNaniteSettingsForDDC(FArchive& Ar, FMeshNaniteSettings& NaniteSett
 		Ar << DisplacementMap.Magnitude;
 		Ar << DisplacementMap.Center;
 	}
+}
+
+void SerializeRayTracingProxySettingsForDDC(FArchive& Ar, FMeshRayTracingProxySettings& Settings)
+{
+	FArchive_Serialize_BitfieldBool(Ar, Settings.bEnabled);
+	Ar << Settings.FallbackTarget;
+	Ar << Settings.FallbackPercentTriangles;
+	Ar << Settings.FallbackRelativeError;
+	Ar << Settings.LOD1PercentTriangles;
+	Ar << Settings.FoliageOverOcclusionBias;
 }
 
 #endif

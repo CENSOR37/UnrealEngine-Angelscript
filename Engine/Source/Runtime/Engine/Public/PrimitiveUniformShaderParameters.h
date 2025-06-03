@@ -9,11 +9,6 @@
 #include "RenderResource.h"
 #include "ShaderParameters.h"
 #include "UniformBuffer.h"
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_3
-#include "InstanceUniformShaderParameters.h"
-#include "LightmapUniformShaderParameters.h"
-#include "UnifiedBuffer.h"
-#endif
 
 /** 
  * The uniform shader parameters associated with a primitive. 
@@ -48,6 +43,7 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FPrimitiveUniformShaderParameters,ENGINE_AP
 	SHADER_PARAMETER(uint32,		NaniteResourceID)
 	SHADER_PARAMETER(FVector3f,		PreSkinnedLocalBoundsMax)								// Local space bounds, pre-skinning
 	SHADER_PARAMETER(uint32,		NaniteHierarchyOffset)
+	SHADER_PARAMETER(uint32,		NaniteAssemblyTransformOffset)
 	SHADER_PARAMETER(FVector3f,		LocalObjectBoundsMin)									// This is used in a custom material function (ObjectLocalBounds.uasset)
 	SHADER_PARAMETER(float,			ObjectBoundsY)											// Only needed for editor/development
 	SHADER_PARAMETER(FVector3f,		LocalObjectBoundsMax)									// This is used in a custom material function (ObjectLocalBounds.uasset)
@@ -65,6 +61,7 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FPrimitiveUniformShaderParameters,ENGINE_AP
 	SHADER_PARAMETER(float,			PixelProgrammableDistanceSquared)
 	SHADER_PARAMETER(float,			MaterialDisplacementFadeOutSize)
 	SHADER_PARAMETER(FUintVector2,	MeshPaintTextureDescriptor)
+	SHADER_PARAMETER(FUintVector2,	MaterialCacheTextureDescriptor)
 	SHADER_PARAMETER(uint32,		NaniteRayTracingDataOffset)
 	SHADER_PARAMETER(float,			MaxWPOExtent)
 	SHADER_PARAMETER(uint32,		CustomStencilValueAndMask)

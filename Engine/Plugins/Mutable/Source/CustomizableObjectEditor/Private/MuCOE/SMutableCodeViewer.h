@@ -3,7 +3,6 @@
 #pragma once
 
 #include "MuR/ModelPrivate.h"
-#include "MuT/ErrorLog.h"
 #include "MuT/TypeInfo.h"
 #include "UObject/GCObject.h"
 #include "Widgets/SCompoundWidget.h"
@@ -59,8 +58,9 @@ public:
 		
 	SLATE_END_ARGS()
 
-	void Construct(const FArguments& InArgs, const TSharedPtr<mu::Model, ESPMode::ThreadSafe>& InMutableModel,
-		const TArray<TSoftObjectPtr<const UTexture>>& ReferencedTextures );
+	void Construct(const FArguments& InArgs, const TSharedPtr<mu::FModel, ESPMode::ThreadSafe>& InMutableModel,
+		const TArray<TSoftObjectPtr<const UTexture>>& ReferencedTextures,
+		const TArray<TSoftObjectPtr<const UStreamableRenderAsset>>& ReferencedMeshes);
 
 	// SWidget interface
 	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
@@ -75,16 +75,17 @@ public:
 private:
 
 	/** The Mutable Model that we are showing. */
-	TSharedPtr<mu::Model, ESPMode::ThreadSafe> MutableModel;
+	TSharedPtr<mu::FModel, ESPMode::ThreadSafe> MutableModel;
 	
 	/** Array of external referenced textures in MutableModel, indexed by id. */
 	TArray<TSoftObjectPtr<const UTexture>> ReferencedTextures;
+	TArray<TSoftObjectPtr<const UStreamableRenderAsset>> ReferencedMeshes;
 
 	/** Selected model operation for preview. */
 	mu::OP::ADDRESS SelectedOperationAddress = 0;
 
 	/** Mutable parameters used in the preview. */
-	mu::ParametersPtr PreviewParameters;
+	TSharedPtr<mu::FParameters> PreviewParameters;
 
 	/** Widget showing the parameters that affect the current preview. */
 	TSharedPtr<SMutableParametersWidget> ParametersWidget;
@@ -186,7 +187,7 @@ private:
 	TMap< mu::OP::ADDRESS, TSharedPtr<FMutableCodeTreeElement>> ExpandedElements;
 
 	/** Prepare the widget for the given model. */
-	void SetCurrentModel(const TSharedPtr<mu::Model, ESPMode::ThreadSafe>&, const TArray<TSoftObjectPtr<const UTexture>>& ReferencedTextures);
+	void SetCurrentModel(const TSharedPtr<mu::FModel, ESPMode::ThreadSafe>&, const TArray<TSoftObjectPtr<const UTexture>>& ReferencedTextures, const TArray<TSoftObjectPtr<const UStreamableRenderAsset>>& ReferencedMeshes);
 
 	/** Before any UI operation generate all the elements that may be navigable over the tree. No children of duplicated 
 	 * addresses will be generated.
@@ -214,25 +215,25 @@ private:
 	 */
 
 	/** Collection with all very expensive to run operation types */
-	const TArray<mu::OP_TYPE> VeryExpensiveOperationTypes
+	const TArray<mu::EOpType> VeryExpensiveOperationTypes
 	{
-		mu::OP_TYPE::ME_BINDSHAPE,
-		mu::OP_TYPE::ME_MASKCLIPMESH,
-		mu::OP_TYPE::ME_MASKCLIPUVMASK,
-		mu::OP_TYPE::ME_FORMAT,
-		mu::OP_TYPE::ME_MASKDIFF,
-		mu::OP_TYPE::ME_DIFFERENCE,
-		mu::OP_TYPE::ME_EXTRACTLAYOUTBLOCK,
-		mu::OP_TYPE::IM_MAKEGROWMAP,
+		mu::EOpType::ME_BINDSHAPE,
+		mu::EOpType::ME_MASKCLIPMESH,
+		mu::EOpType::ME_MASKCLIPUVMASK,
+		mu::EOpType::ME_FORMAT,
+		mu::EOpType::ME_MASKDIFF,
+		mu::EOpType::ME_DIFFERENCE,
+		mu::EOpType::ME_EXTRACTLAYOUTBLOCK,
+		mu::EOpType::IM_MAKEGROWMAP,
 	};
 
 	/** Collection with all expensive to run operation types */
-	const TArray<mu::OP_TYPE> ExpensiveOperationTypes
+	const TArray<mu::EOpType> ExpensiveOperationTypes
 	{
-		mu::OP_TYPE::IM_PIXELFORMAT,
-		mu::OP_TYPE::IM_SWIZZLE,
-		mu::OP_TYPE::ME_PROJECT,
-		mu::OP_TYPE::ME_TRANSFORMWITHMESH,
+		mu::EOpType::IM_PIXELFORMAT,
+		mu::EOpType::IM_SWIZZLE,
+		mu::EOpType::ME_PROJECT,
+		mu::EOpType::ME_TRANSFORMWITHMESH,
 	};
 	
 	/** Enum designed to be able to notify the row generation of the type of operation being generated */
@@ -248,8 +249,8 @@ private:
 	 */
 	const TArray<FSlateColor> ColorPerComputationalCost
 	{
-		FSlateColor(FLinearColor(1,1,1,1)),		// Standard cost color
-		FSlateColor(FLinearColor(1,0.4,0.2,1)),	// Expensive cost color
+		FSlateColor(FLinearColor(1,1,1,1)),			// Standard cost color
+		FSlateColor(FLinearColor(1,0.4,0.2,1)),		// Expensive cost color
 		FSlateColor(FLinearColor(1,0.1,0.1,1))		// Very Expensive cost color
 	};
 	
@@ -257,7 +258,7 @@ private:
 	 * @param OperationType The operation type you want to know the computational cost of
 	 * @return The enum value representing the computational cost of the operation type provided.
 	 */
-	EOperationComputationalCost GetOperationTypeComputationalCost(mu::OP_TYPE OperationType) const;
+	EOperationComputationalCost GetOperationTypeComputationalCost(mu::EOpType OperationType) const;
 	
 	
 	/*
@@ -282,11 +283,11 @@ private:
 	TSharedPtr<const FMutableOperationElement> CurrentlySelectedOperationTypeElement;
 	
 	/** Operation type we are using to search for tree nodes. Driven primarily by the UI */
-	mu::OP_TYPE OperationTypeToSearch = mu::OP_TYPE::NONE;
+	mu::EOpType OperationTypeToSearch = mu::EOpType::NONE;
 
 	/** Operation types present on the currently set mutable model.
 	 * The value of the TPair represents the amount of times operations using it have been found (not duplicates) */
-	TArray< TPair< mu::OP_TYPE,uint32>> ModelOperationTypes;
+	TArray< TPair< mu::EOpType,uint32>> ModelOperationTypes;
 	
 	/** Array with all the names for each of the operations available on mutable. Used by the UI  */
 	TArray<FString> ModelOperationTypeNames;
@@ -485,7 +486,8 @@ private:
 				uint32 ChildIndex = 0;
 				mu::ForEachReference(InProgram, InParentAddress, [this, &InParentAddress, &ChildIndex,&OutFoundChildrenData]( mu::OP::ADDRESS ChildAddress)
 				{
-					// If the parent does have a child then process it 
+					// If the parent does have a child then process it
+					// Ignoring child address 0 since those can not have children
 					if (ChildAddress) 
 					{
 						FItemCacheKey Key;
@@ -521,7 +523,7 @@ private:
 	 * the other. It also stores the found elements and other data.
 	 * @param InProgram The mutable program holding the data to be searched over
 	 */
-	void GetOperationsOfType(const mu::OP_TYPE& TargetOperationType,
+	void GetOperationsOfType(const mu::EOpType& TargetOperationType,
 	                         FElementsSearchCache& InSearchPayload,
 	                         const mu::FProgram& InProgram);
 
@@ -537,11 +539,11 @@ public:
 	 * @note The output of this operation will be cached onto NavigationOPAddresses so we can navigate over them.
 	 * @param ConstantDataType The constant data type to locate operations referencing it: It is required for the
 	 * system to know what operations should be checked for the usage of the provided constant resource. For example, a
-	 * type of mu::DATATYPE::DT_Curve will try to locate operations that we know operate with constant curves.
+	 * type of mu::EDataType::DT_Curve will try to locate operations that we know operate with constant curves.
 	 * @param IndexOnConstantsArray The index of the constant on its constants array. If it is, for example, a constant mesh
 	 * this value represents the index of the constant inside constantMeshes array on mu::program.
 	 */
-	void CacheAddressesRelatedWithConstantResource(const mu::DATATYPE ConstantDataType, const int32 IndexOnConstantsArray);
+	void CacheAddressesRelatedWithConstantResource(const mu::EDataType ConstantDataType, const int32 IndexOnConstantsArray);
 
 private:
 	
@@ -554,7 +556,7 @@ private:
 	 * resource
 	 * @param InProgram The mutable program containing all the operations of the graph.
 	 */
-	void GetOperationsReferencingConstantResource(const mu::DATATYPE ConstantDataType,
+	void GetOperationsReferencingConstantResource(const mu::EDataType ConstantDataType,
 	                                              const int32 IndexOnConstantsArray,
 	                                              FElementsSearchCache& InSearchPayload,
 	                                              const mu::FProgram& InProgram);
@@ -572,7 +574,7 @@ private:
 	 * @return True if the operation at OperationAddress does make use of the provided constant resource. False otherwise
 	 */
 	bool IsConstantResourceUsedByOperation(const int32 IndexOnConstantsArray,
-	                                       const mu::DATATYPE ConstantDataType, const mu::OP::ADDRESS OperationAddress,
+	                                       const mu::EDataType ConstantDataType, const mu::OP::ADDRESS OperationAddress,
 	                                       const mu::FProgram& InProgram) const;
 	
 
@@ -591,7 +593,7 @@ private:
 	/** Last search configuration -> Prevents recurrent searches with the same search parameters */
 	FString LastSearchedString;
 	bool bWasLastSearchRegEx = false;
-	TSharedPtr<mu::Model> LastSearchedModel;
+	TSharedPtr<mu::FModel> LastSearchedModel;
 
 	/** A collection with all the elements we have found to be related with the SearchString. */
 	TArray<TSharedPtr<FMutableCodeTreeElement>> NameBasedNavigationElements;
@@ -722,14 +724,14 @@ private:
 	*/
 	void TreeExpandElements(TArray<TSharedPtr<FMutableCodeTreeElement>>& InElementsToExpand,
 		bool bForceExpandDuplicates = false,
-		mu::DATATYPE FilteringDataType = mu::DATATYPE::DT_NONE,
+		mu::EDataType FilteringDataType = mu::EDataType::None,
 		TSharedPtr<FProcessedOperationsBuffer> InExpandedOperationsBuffer = nullptr);
 	
 
 	/** Expand only the unique elements (mot duplicates) */
 	void TreeExpandUnique();
 
-	/** Expand only the elements using as operation type DT_INSTANCE */
+	/** Expand only the elements using as operation type Instance */
 	void TreeExpandInstance();
 	
 	/** Grabs the selected element and expands all the elements inside the selected branch. Duplicates are ignored */
@@ -792,10 +794,11 @@ private:
 	 */
 
 public:
-	void PreviewMutableImage (mu::ImagePtrConst InImagePtr);
-	void PreviewMutableMesh (mu::MeshPtrConst InMeshPtr);
-	void PreviewMutableLayout(mu::Ptr<const mu::Layout> Layout);
-	void PreviewMutableSkeleton(mu::SkeletonPtrConst Skeleton);
+	void PreviewMutableImage (TSharedPtr<const mu::FImage> InImagePtr);
+	void PreviewMutableMesh (TSharedPtr<const mu::FMesh> InMeshPtr);
+	void PreviewMutableLayout(TSharedPtr<const mu::FLayout> Layout);
+	void PreviewMutableSkeleton(TSharedPtr<const mu::FSkeleton> Skeleton);
+	void PreviewMutablePhysics(TSharedPtr<const mu::FPhysicsBody> Physics);
 	void PreviewMutableString(const FString& InString);
 	void PreviewMutableProjector(const mu::FProjector* Projector);
 	void PreviewMutableMatrix(const FMatrix44f& Mat);
@@ -815,7 +818,7 @@ private:
 class FMutableOperationElement : public TSharedFromThis<FMutableOperationElement>
 {
 public:
-	FMutableOperationElement(mu::OP_TYPE InOperationType,FText OperationTypeName,uint32 OperationTypeInstanceCount,FSlateColor OperationColor)
+	FMutableOperationElement(mu::EOpType InOperationType,FText OperationTypeName,uint32 OperationTypeInstanceCount,FSlateColor OperationColor)
 	{
 		OperationType = InOperationType;
 		OperationTextColor = OperationColor;
@@ -832,14 +835,14 @@ public:
 	}
 
 public:
-	mu::OP_TYPE OperationType;
+	mu::EOpType OperationType;
 	FText OperationTypeText;
 	FSlateColor OperationTextColor;
 
 	/** Get the type of visibility an slate representing this objects should have. */
 	EVisibility GetEntryVisibility() const
 	{
-		return OperationType == mu::OP_TYPE::NONE ? EVisibility::Collapsed : EVisibility::Visible;
+		return OperationType == mu::EOpType::NONE ? EVisibility::Collapsed : EVisibility::Visible;
 	}
 };
 
@@ -849,7 +852,7 @@ public:
 class FMutableCodeTreeElement : public TSharedFromThis<FMutableCodeTreeElement>
 {
 public:
-	FMutableCodeTreeElement(int32 InIndexOnTree, const int32& InMutableStateIndex, const TSharedPtr<mu::Model, ESPMode::ThreadSafe>& InModel, mu::OP::ADDRESS InOperation, const FString& InCaption, const FSlateColor InLabelColor, const TSharedPtr<FMutableCodeTreeElement>* InDuplicatedOf = nullptr);
+	FMutableCodeTreeElement(int32 InIndexOnTree, const int32& InMutableStateIndex, const TSharedPtr<mu::FModel, ESPMode::ThreadSafe>& InModel, mu::OP::ADDRESS InOperation, const FString& InCaption, const FSlateColor InLabelColor, const TSharedPtr<FMutableCodeTreeElement>* InDuplicatedOf = nullptr);
 	
 	void SetElementCurrentState(const int32& InStateIndex);
 
@@ -860,7 +863,7 @@ public:
 public:
 
 	/** Model this operation is part of */
-	TSharedPtr<mu::Model, ESPMode::ThreadSafe> MutableModel;
+	TSharedPtr<mu::FModel, ESPMode::ThreadSafe> MutableModel;
 	
 	/** Mutable Graph Node represented in this tree row. */
 	mu::OP::ADDRESS MutableOperation;

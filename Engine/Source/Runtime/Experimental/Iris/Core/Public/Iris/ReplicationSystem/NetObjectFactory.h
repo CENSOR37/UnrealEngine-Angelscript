@@ -8,6 +8,8 @@
 #include "Iris/ReplicationSystem/ReplicationBridgeTypes.h"
 #include "Iris/ReplicationSystem/NetRefHandle.h"
 
+#include "Misc/EnumClassFlags.h"
+
 #include "NetObjectFactory.generated.h"
 
 class UObjectReplicationBridge;
@@ -80,11 +82,15 @@ public:
 
 	void Init(UE::Net::FNetObjectFactoryId InId, UObjectReplicationBridge* InBridge);
 	void Deinit();
+	void PostReceiveUpdate();
 
 	struct FInstantiateResult;
 	struct FInstantiateContext;
 	struct FPostInstantiationContext;
 	struct FPostInitContext;
+	struct FDestroyedContext;
+	struct FWorldInfoContext;
+	struct FWorldInfoData;
 
 	/**
 	 * Creates the header containing all information required to instantiate a remote version of the object represented by the handle.
@@ -131,6 +137,38 @@ public:
 	 * @param Context Gives you access to the new object.
 	 */
 	virtual void PostInit(const FPostInitContext& Context) {}
+
+	/**
+	 * Destroy a replicated object when it is detached from the remote authority.
+	 * A factory is not obligated to destroy the object for exemple if a TearOff is requested or the object is static and should only be hidden.
+	 * @param Context Gives access to the instance that should be destroyed along with details on what type of destruction is requested.
+	*/
+	virtual void DestroyReplicatedObject(const FDestroyedContext& Context) PURE_VIRTUAL(UNetObjectFactory::DestroyReplicatedObject, );
+
+	/** 
+	 * Optional callback triggered when a root object managed by this factory gets assigned a dynamic subobject. 
+	 * This callback is called on remotes only. 
+	 * At the time of the callback the RootObject will have the latest replicated properties set, but the subobject will only be default constructed and won't be assigned the replicated properties received alongside the creation request. 
+	 * @param RootObject The root object that owns the subobject
+	 * @param SubObjectCreated The subobject that was just instantiated
+	*/
+
+	virtual void SubObjectCreatedFromReplication(UE::Net::FNetRefHandle RootObject, UE::Net::FNetRefHandle SubObjectCreated) {}
+
+	/**
+	 * Optional callback triggered when a subobject is about to destroyed for the owner root object managed by this factory.
+	 * This callback is called on remotes only.
+	 * @param Context Gives access to the subobject about to be destroyed and the root object that owns him.
+	 */
+	virtual void SubObjectDestroyedFromReplication(const FDestroyedContext& Context) {}
+
+	/**
+	 * Fetch world information about a replicated object so it can be updated in the network engine.
+	 * Only called for root objects.
+	 * @param Context Gives access to the replicated object and which specific world information needs to be updated.
+	 * @param OutData Set in this the requested information.
+	 */
+	virtual void GetWorldInfo(const FWorldInfoContext& Context, FWorldInfoData& OutData) PURE_VIRTUAL(UNetObjectFactory::GetWorldInfo,);
 
 public:
 
@@ -181,10 +219,59 @@ public:
 		UE::Net::FNetRefHandle Handle;
 	};
 
+	/** Contextual information for the destroy callbacks */
+	struct FDestroyedContext
+	{
+		/** The object about to be destroyed */
+		UObject* DestroyedInstance = nullptr;
+		/** Optional pointer to the root object when the destroyed object is a subobject */
+		UObject* RootObject = nullptr;
+		EReplicationBridgeDestroyInstanceReason DestroyReason = EReplicationBridgeDestroyInstanceReason::DoNotDestroy;
+		EReplicationBridgeDestroyInstanceFlags DestroyFlags = EReplicationBridgeDestroyInstanceFlags::None;
+	};
+
+	/** Details which info needs to be updated in GetWorldInfo */
+	enum class EWorldInfoRequested : uint32
+	{
+		None = 0x0000,
+		Location = 0x0001,
+		CullDistance = 0x0002,
+		All = Location | CullDistance,
+	};
+
+	/** Context when asking the factory for information on a specific object */
+	struct FWorldInfoContext
+	{
+		/** The object instance we are requesting information about */
+		UObject* Instance = nullptr;
+
+		/** The handle of the object */
+		UE::Net::FNetRefHandle Handle;
+
+		/** Specify which info is requested to be updated. */
+		EWorldInfoRequested InfoRequested = EWorldInfoRequested::All;
+	};
+
+	/** The world data the factory needs to fill about a given object. */
+	struct FWorldInfoData
+	{
+		/** The current location of the object in the world. */
+		FVector WorldLocation = FVector::ZeroVector;
+
+		/** The network cull distance of the object. */
+		float CullDistance = 0.0f;
+	};
+
 protected:
 
+	/** Called when the netfactory is created */
 	virtual void OnInit() {}
+
+	/** Called before the netfactory will be destroyed */
 	virtual void OnDeinit() {}
+
+	/** Called after we finished processing all incoming packets */
+	virtual void OnPostReceiveUpdate() {}
 
 	/**
 	 * Create the correct header type for a given replicated object and fill the header with the information representing it.
@@ -214,3 +301,5 @@ protected:
 	UE::Net::FNetObjectFactoryId FactoryId = UE::Net::InvalidNetObjectFactoryId;
 
 };
+
+ENUM_CLASS_FLAGS(UNetObjectFactory::EWorldInfoRequested);

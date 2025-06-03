@@ -7,8 +7,10 @@
 #include "PoseSearch/PoseSearchRole.h"
 #include "PoseSearchInteractionAsset.generated.h"
 
+#define UE_API POSESEARCH_API
+
 USTRUCT(Experimental)
-struct POSESEARCH_API FPoseSearchInteractionAssetItem
+struct FPoseSearchInteractionAssetItem
 {
 	GENERATED_BODY()
 
@@ -35,15 +37,24 @@ struct POSESEARCH_API FPoseSearchInteractionAssetItem
 	// offset from the origin
 	UPROPERTY(EditAnywhere, Category = "Settings")
 	FTransform Origin = FTransform::Identity;
+
+#if WITH_EDITORONLY_DATA
+	// If null, the default preview mesh for the skeleton will be used. Otherwise, this will be used in preview scenes.
+	UPROPERTY(EditAnywhere, Category = "Preview", meta = (ExcludeFromHash))
+	TObjectPtr<USkeletalMesh> PreviewMesh = nullptr;
+#endif // WITH_EDITORONLY_DATA
 };
 
-UCLASS(Experimental, BlueprintType, Category = "Animation|Pose Search")
-class POSESEARCH_API UPoseSearchInteractionAsset : public UMultiAnimAsset
+UCLASS(MinimalAPI, Experimental, BlueprintType, Category = "Animation|Pose Search")
+class UPoseSearchInteractionAsset : public UMultiAnimAsset
 {
 	GENERATED_BODY()
 
 	UPROPERTY(EditAnywhere, Category = "Settings")
 	TArray<FPoseSearchInteractionAssetItem> Items;
+
+	UPROPERTY(EditAnywhere, Category = "Settings", meta = (ClampMin = "0", ClampMax = "1"))
+	float WarpingBankingWeight = 0.f;
 
 public:
 #if WITH_EDITORONLY_DATA
@@ -51,7 +62,7 @@ public:
 	UPROPERTY(Transient, EditAnywhere, Category = "Debug", meta = (EditCondition=bEnableDebugWarp, EditConditionHides))
 	TArray<FTransform> DebugWarpOffsets;
 
-	// used to test warping: 0 - no warping applied, 1 - full warping/aligment applied
+	// used to test warping: 0 - no warping applied, 1 - full warping/alignment applied
 	// test warping actors will be offsetted by Items::DebugWarpOffset transforms from the original
 	// UMultiAnimAsset::GetOrigin() definition and warped accordingly with CalculateWarpTransforms
 	// following the rotation and translation weights defined in Items::WarpingWeightRotation and
@@ -63,27 +74,28 @@ public:
 	bool bEnableDebugWarp = false;
 #endif // WITH_EDITORONLY_DATA
 
-	virtual bool IsLooping() const override;
-	virtual bool HasRootMotion() const override;
-	virtual float GetPlayLength() const override;
-
-#if WITH_EDITOR
-	virtual int32 GetFrameAtTime(float Time) const override;
-#endif // WITH_EDITOR
+	UE_API virtual bool IsLooping() const override;
+	UE_API virtual bool HasRootMotion() const override;
+	UE_API virtual float GetPlayLength(const FVector& BlendParameters) const override;
 
 	virtual int32 GetNumRoles() const override { return Items.Num(); }
 	virtual UE::PoseSearch::FRole GetRole(int32 RoleIndex) const override { return Items[RoleIndex].Role; }
 	
-	virtual UAnimationAsset* GetAnimationAsset(const FName /*UE::PoseSearch::FRole*/& Role) const override;
+	UE_API virtual UAnimationAsset* GetAnimationAsset(const UE::PoseSearch::FRole& Role) const override;
 
-	virtual FTransform GetOrigin(const UE::PoseSearch::FRole& Role) const override;
+	UE_API virtual FTransform GetOrigin(const UE::PoseSearch::FRole& Role) const override;
 
 #if WITH_EDITOR
-	FTransform GetDebugWarpOrigin(const UE::PoseSearch::FRole& Role, bool bComposeWithDebugWarpOffset) const;
+	UE_API FTransform GetDebugWarpOrigin(const UE::PoseSearch::FRole& Role, bool bComposeWithDebugWarpOffset) const;
+	UE_API virtual USkeletalMesh* GetPreviewMesh(const UE::PoseSearch::FRole& Role) const override;
 #endif // WITH_EDITOR
 
-	virtual void CalculateWarpTransforms(float Time, const TArrayView<const FTransform> ActorRootBoneTransforms, TArrayView<FTransform> FullAlignedActorRootBoneTransforms) const override;
-
-	FQuat FindReferenceOrientation(const TArrayView<const FTransform> Transforms, const TArrayView<int32> SortedByWarpingWeightRotationItemIndex) const;
-	FVector FindReferencePosition(const TArrayView<const FTransform> Transforms, const TArrayView<float> NormalizedWarpingWeightTranslation) const;
+	UE_API virtual void CalculateWarpTransforms(float Time, const TConstArrayView<const FTransform> ActorRootBoneTransforms, TArrayView<FTransform> FullAlignedActorRootBoneTransforms, const TConstArrayView<const UMirrorDataTable*> MirrorDataTables = TConstArrayView<const UMirrorDataTable*>(), const TConstArrayView<bool> RelevantRoleIndexes = TConstArrayView<bool>()) const override;
+	
+	UE_API FVector FindReferencePosition(const TArrayView<const FTransform> Transforms, const TArrayView<float> NormalizedWarpingWeightTranslation) const;
+	UE_API FQuat FindReferenceOrientation(const TArrayView<const FTransform> Transforms, const TArrayView<int32> SortedByWarpingWeightRotationItemIndex, const TArrayView<float> NormalizedWarpingWeightRotation) const;
+	UE_API FQuat FindReferenceOrientationNoBanking(const TArrayView<const FTransform> Transforms, const TArrayView<int32> SortedByWarpingWeightRotationItemIndex, const TArrayView<float> NormalizedWarpingWeightRotation) const;
+	UE_API FQuat FindReferenceOrientationFullBanking(const TArrayView<const FTransform> Transforms, const TArrayView<int32> SortedByWarpingWeightRotationItemIndex, const TArrayView<float> NormalizedWarpingWeightRotation) const;
 };
+
+#undef UE_API

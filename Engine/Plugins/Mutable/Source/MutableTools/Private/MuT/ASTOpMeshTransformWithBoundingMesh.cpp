@@ -20,7 +20,7 @@ mu::ASTOpMeshTransformWithBoundingMesh::~ASTOpMeshTransformWithBoundingMesh()
 
 uint64 mu::ASTOpMeshTransformWithBoundingMesh::Hash() const
 {
-	uint64 res = std::hash<OP_TYPE>()(GetOpType());
+	uint64 res = std::hash<EOpType>()(GetOpType());
 	hash_combine(res, source.child());
 	hash_combine(res, boundingMesh.child());
 	hash_combine(res, matrix.child());
@@ -58,23 +58,24 @@ void mu::ASTOpMeshTransformWithBoundingMesh::Link(FProgram& program, FLinkerOpti
 {
 	if (!linkedAddress)
 	{
-		OP::MeshTransformWithinMeshArgs args = {};
+		OP::MeshTransformWithinMeshArgs Args;
+		FMemory::Memzero(Args);
 		if (source)
 		{
-			args.sourceMesh = source->linkedAddress;
+			Args.sourceMesh = source->linkedAddress;
 		}
 		if (boundingMesh)
 		{
-			args.boundingMesh = boundingMesh->linkedAddress;
+			Args.boundingMesh = boundingMesh->linkedAddress;
 		}
 		if (matrix)
 		{
-			args.matrix = matrix->linkedAddress;
+			Args.matrix = matrix->linkedAddress;
 		}
-		linkedAddress = static_cast<OP::ADDRESS>(program.m_opAddress.Num());
-		program.m_opAddress.Add(program.m_byteCode.Num());
-		AppendCode(program.m_byteCode, OP_TYPE::ME_TRANSFORMWITHMESH);
-		AppendCode(program.m_byteCode, args);
+		linkedAddress = static_cast<OP::ADDRESS>(program.OpAddress.Num());
+		program.OpAddress.Add(program.ByteCode.Num());
+		AppendCode(program.ByteCode, EOpType::ME_TRANSFORMWITHMESH);
+		AppendCode(program.ByteCode, Args);
 	}
 }
 

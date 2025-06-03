@@ -4,6 +4,7 @@
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 
+#include "Containers/StringFwd.h"
 #include "CoreTypes.h"
 #include "HAL/Platform.h"
 #include "Misc/AssertionMacros.h"
@@ -20,7 +21,7 @@ namespace Verse
 struct VInt : VValue
 {
 	// Be careful using this! Only classes expecting a uninitialized int should use this such as:
-	//	TWriteBarrier, VConstrainedInt, etc.
+	//	TWriteBarrier, VIntType, etc.
 	explicit VInt()
 		: VValue()
 	{
@@ -84,12 +85,16 @@ struct VInt : VValue
 	static VInt Neg(FAllocationContext Context, VInt N);
 	static VInt Abs(FAllocationContext Context, VInt N);
 	static bool Eq(FAllocationContext Context, VInt Lhs, VInt Rhs);
+	static bool Eq(FAllocationContext Context, VInt Lhs, VValue Rhs);
 	static bool Gt(FAllocationContext Context, VInt Lhs, VInt Rhs);
 	static bool Lt(FAllocationContext Context, VInt Lhs, VInt Rhs);
 	static bool Gte(FAllocationContext Context, VInt Lhs, VInt Rhs);
 	static bool Lte(FAllocationContext Context, VInt Lhs, VInt Rhs);
 
 	friend uint32 GetTypeHash(VInt Int);
+
+	COREUOBJECT_API void AppendDecimalToString(FUtf8StringBuilderBase& Builder, FAllocationContext Context) const;
+	COREUOBJECT_API void AppendHexToString(FUtf8StringBuilderBase& Builder) const;
 
 private:
 	VFloat ConvertToFloatSlowPath() const;

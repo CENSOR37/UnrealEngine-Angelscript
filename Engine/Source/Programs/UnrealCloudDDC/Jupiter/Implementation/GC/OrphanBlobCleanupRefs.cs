@@ -21,6 +21,7 @@ namespace Jupiter.Implementation
 		private readonly IBlobService _blobService;
 		private readonly IRefService _refService;
 		private readonly IBlobIndex _blobIndex;
+		private readonly IBlockStore _blockStore;
 		private readonly ILeaderElection _leaderElection;
 		private readonly INamespacePolicyResolver _namespacePolicyResolver;
 		private readonly Tracer _tracer;
@@ -30,12 +31,13 @@ namespace Jupiter.Implementation
 		private readonly Counter<long> _deletedBlobCounter;
 
 		// ReSharper disable once UnusedMember.Global
-		public OrphanBlobCleanupRefs(IOptionsMonitor<GCSettings> gcSettings, IBlobService blobService, IRefService refService, IBlobIndex blobIndex, ILeaderElection leaderElection, INamespacePolicyResolver namespacePolicyResolver, Tracer tracer, ILogger<OrphanBlobCleanupRefs> logger, Meter meter)
+		public OrphanBlobCleanupRefs(IOptionsMonitor<GCSettings> gcSettings, IBlobService blobService, IRefService refService, IBlobIndex blobIndex, IBlockStore blockStore, ILeaderElection leaderElection, INamespacePolicyResolver namespacePolicyResolver, Tracer tracer, ILogger<OrphanBlobCleanupRefs> logger, Meter meter)
 		{
 			_gcSettings = gcSettings;
 			_blobService = blobService;
 			_refService = refService;
 			_blobIndex = blobIndex;
+			_blockStore = blockStore;
 			_leaderElection = leaderElection;
 			_namespacePolicyResolver = namespacePolicyResolver;
 			_tracer = tracer;
@@ -125,7 +127,8 @@ namespace Jupiter.Implementation
 			string storagePoolName = string.IsNullOrEmpty(storagePool) ? "default" : storagePool;
 			using TelemetrySpan removeBlobScope = _tracer.StartActiveSpan("gc.blob")
 				.SetAttribute("operation.name", "gc.blob")
-				.SetAttribute("resource.name", $"{storagePoolName}.{blob}");
+				.SetAttribute("resource.name", $"{storagePoolName}.{blob}")
+				.SetAttribute("wasBlock", false.ToString());
 
 			bool found = false;
 
@@ -176,6 +179,8 @@ namespace Jupiter.Implementation
 					}
 					else if (baseBlobReference is BlobToBlobReference blobReference)
 					{
+						removeBlobScope.SetAttribute("hadBlobReference", bool.TrueString);
+
 						BlobId referringBlob = blobReference.Blob;
 						bool blobFound = await _blobService.ExistsAsync(blobNamespace, referringBlob, cancellationToken: cancellationToken);
 						if (blobFound)
@@ -219,6 +224,26 @@ namespace Jupiter.Implementation
 			_deletedBlobCounter.Add(1);
 			_logger.LogInformation("GC Orphan blob {Blob} from {StoragePool} which was last modified at {LastModifiedTime}", blob, storagePoolName, lastModifiedTime);
 
+			if (lastModifiedTime > DateTime.Now.AddHours(-6.0))
+			{
+				// the blob was added within the last 6 hours and then deleted, emit warning as that indicates the blob likely wasn't needed by anything. This warning can help detect bugs were blobs that should be referenced are getting deleted for some reason
+				_logger.LogWarning("Recently added blob {Blob} from {StoragePool} was deleted. Indicates blob upload without anything that referenced it which is safe but can be a sign of an issue", blob, storagePoolName);
+			}
+
+			// delete block information if this blob is a block
+			foreach (NamespaceId namespaceId in namespacesThatSharePool)
+			{
+				BlobId? metadata = await _blockStore.GetBlockMetadataAsync(namespaceId, blob);
+				if (metadata != null)
+				{
+					removeBlobScope.SetAttribute("wasBlock", true.ToString());
+
+					// this blob is a block, GC the block unique tracking
+					await _blockStore.DeleteBlockAsync(namespaceId, metadata);
+				}
+			}
+
+			// delete the blob itself
 			try
 			{
 				await _blobService.DeleteObjectAsync(namespacesThatSharePool, blob, cancellationToken);

@@ -2,7 +2,7 @@
 #pragma once
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
-
+#include "Misc/AssertionMacros.h"
 #include "Templates/Casts.h"
 #include "UObject/Class.h"
 #include "VerseVM/Inline/VVMNativeStructInline.h"
@@ -11,6 +11,7 @@
 #include "VerseVM/VVMFunction.h"
 #include "VerseVM/VVMPackage.h"
 #include "VerseVM/VVMShape.h"
+#include "VerseVM/VVMVerseClass.h"
 #include "VerseVM/VVMVerseStruct.h"
 
 namespace Verse
@@ -35,70 +36,129 @@ inline uint32 FEmergentTypesCacheKeyFuncs::GetKeyHash(const VUniqueStringSet& Ke
 	return GetTypeHash(Key);
 }
 
-inline VConstructor::VEntry VConstructor::VEntry::Constant(FAllocationContext Context, FUtf8StringView InField, bool bInNative, VPropertyType* InPropertyType, VValue InValue)
+inline VArchetype& VArchetype::New(FAllocationContext Context, const TArray<VEntry>& InEntries)
 {
-	return Constant(Context, VUniqueString::New(Context, InField), bInNative, InPropertyType, InValue);
+	size_t NumBytes = offsetof(VArchetype, Entries) + InEntries.Num() * sizeof(Entries[0]);
+	return *new (Context.AllocateFastCell(NumBytes)) VArchetype(Context, InEntries);
 }
 
-inline VConstructor::VEntry VConstructor::VEntry::Constant(FAllocationContext Context, VUniqueString& InField, bool bInNative, VPropertyType* InPropertyType, VValue InValue)
+inline VArchetype::VArchetype(FAllocationContext Context, const TArray<VEntry>& InEntries)
+	: VCell(Context, &GlobalTrivialEmergentType.Get(Context))
+	, NumEntries(InEntries.Num())
 {
-	return VEntry{
-		{Context,        InField},
-		bInNative,
-		{Context, InPropertyType},
-		{Context,        InValue},
-		false
-    };
-}
-
-inline VFunction* VConstructor::VEntry::Initializer() const
-{
-	if (bDynamic && Value.Get())
+	for (uint32 Index = 0; Index < NumEntries; ++Index)
 	{
-		return &Value.Get().StaticCast<VFunction>();
-	}
-	else
-	{
-		return nullptr;
+		new (&Entries[Index]) VEntry(InEntries[Index]);
 	}
 }
 
-inline VConstructor::VEntry VConstructor::VEntry::Field(FAllocationContext Context, VUniqueString& InField, bool bInNative, VPropertyType* InType)
+inline VArchetype::VArchetype(FAllocationContext Context, const uint32 InNumEntries)
+	: VCell(Context, &GlobalTrivialEmergentType.Get(Context))
+	, NumEntries(InNumEntries)
 {
+	for (uint32 Index = 0; Index < NumEntries; ++Index)
+	{
+		new (&Entries[Index]) VEntry{};
+	}
+}
+
+inline VArchetype::VEntry VArchetype::VEntry::Constant(FAllocationContext Context, VUniqueString& InQualifiedField, bool bInNative, bool bIsInstanced, bool bUseCRCName, VValue InType, VValue InValue)
+{
+	checkSlow(InQualifiedField.AsStringView().Len() > 0);
+	EArchetypeEntryFlags Flags = EArchetypeEntryFlags::HasDefaultValueExpression;
+	if (bInNative)
+	{
+		Flags |= EArchetypeEntryFlags::Native;
+	}
+	if (bIsInstanced)
+	{
+		Flags |= EArchetypeEntryFlags::IsInstanced;
+	}
+	if (bUseCRCName)
+	{
+		Flags |= EArchetypeEntryFlags::UseCRCName;
+	}
 	return {
-		{Context, InField},
-		bInNative,
-		{Context, InType},
-		{},
-		true  // bDynamic
+		.Name = {Context, InQualifiedField},
+		.Type = {Context,           InType},
+		.Value = {Context,          InValue},
+		.Flags = Flags,
 	};
 }
 
-inline VConstructor::VEntry VConstructor::VEntry::FieldInitializer(FAllocationContext Context, FUtf8StringView InField, bool bInNative, VPropertyType* InPropertyType, VProcedure& InCode)
+inline VArchetype::VEntry VArchetype::VEntry::Field(FAllocationContext Context, VUniqueString& InQualifiedField, bool bInNative, bool bIsInstanced, bool bUseCRCName, VValue InType)
 {
-	return FieldInitializer(Context, VUniqueString::New(Context, InField), bInNative, InPropertyType, InCode);
+	checkSlow(InQualifiedField.AsStringView().Len() > 0);
+	EArchetypeEntryFlags Flags = EArchetypeEntryFlags::None;
+	if (bInNative)
+	{
+		Flags |= EArchetypeEntryFlags::Native;
+	}
+	if (bIsInstanced)
+	{
+		Flags |= EArchetypeEntryFlags::IsInstanced;
+	}
+	if (bUseCRCName)
+	{
+		Flags |= EArchetypeEntryFlags::UseCRCName;
+	}
+	return {
+		.Name = {Context, InQualifiedField},
+		.Type = {Context, InType},
+		.Value = {},
+		.Flags = Flags,
+	};
 }
 
-inline VConstructor::VEntry VConstructor::VEntry::FieldInitializer(FAllocationContext Context, VUniqueString& InField, bool bInNative, VPropertyType* InPropertyType, VProcedure& InCode)
+inline VArchetype::VEntry VArchetype::VEntry::InitializedField(FAllocationContext Context, VUniqueString& InQualifiedField, bool bInNative, bool bIsInstanced, bool bUseCRCName, VValue InType)
 {
+	checkSlow(InQualifiedField.AsStringView().Len() > 0);
+	EArchetypeEntryFlags Flags = EArchetypeEntryFlags::HasDefaultValueExpression;
+	if (bInNative)
+	{
+		Flags |= EArchetypeEntryFlags::Native;
+	}
+	if (bIsInstanced)
+	{
+		Flags |= EArchetypeEntryFlags::IsInstanced;
+	}
+	if (bUseCRCName)
+	{
+		Flags |= EArchetypeEntryFlags::UseCRCName;
+	}
 	return {
-		{Context,        InField},
-		bInNative,
-		{Context, InPropertyType},
-		{Context,         InCode},
-		true
-    };
+		.Name = {Context, InQualifiedField},
+		.Type = {Context, InType},
+		.Value = {}, // Uninitialized `VValue` here since the field data is just set by `UnifyField` when the class body procedure runs.
+		.Flags = Flags,
+	};
 }
 
-inline VConstructor::VEntry VConstructor::VEntry::Block(FAllocationContext Context, VProcedure& Code)
+inline bool VArchetype::VEntry::IsConstant() const
 {
-	return {
-		{},
-		false,
-		{},
-		{Context, Code},
-		true
-    };
+	return !Value.Get().IsUninitialized();
+}
+
+inline bool VArchetype::VEntry::IsNative() const
+{
+	return EnumHasAnyFlags(Flags, EArchetypeEntryFlags::Native);
+}
+
+inline bool VArchetype::VEntry::UseCRCName() const
+{
+	return EnumHasAnyFlags(Flags, EArchetypeEntryFlags::UseCRCName);
+}
+
+inline bool VArchetype::VEntry::HasDefaultValueExpression() const
+{
+	// It's not enough to check that the value is uninitialized, since there could be bytecode run later on in the body function
+	// that initializes the field.
+	return EnumHasAnyFlags(Flags, EArchetypeEntryFlags::HasDefaultValueExpression);
+}
+
+inline bool VArchetype::VEntry::IsInstanced() const
+{
+	return EnumHasAnyFlags(Flags, EArchetypeEntryFlags::IsInstanced);
 }
 
 template <class CppStructType>
@@ -108,31 +168,36 @@ inline VNativeStruct& VClass::NewNativeStruct(FAllocationContext Context, CppStr
 	return VNativeStruct::New(Context, EmergentType, Forward<CppStructType>(Struct));
 }
 
-inline VEmergentType& VClass::GetOrCreateEmergentTypeForNativeStruct(FAllocationContext Context)
+inline VClass& VClass::New(
+	FAllocationContext InContext,
+	VPackage* InPackage,
+	VArray* InRelativePath,
+	VArray* InClassName,
+	VArray* InAttributeIndices,
+	VArray* InAttributes,
+	UStruct* InImportStruct,
+	bool bInNativeBound,
+	EKind InKind,
+	EFlags InFlags,
+	const TArray<VClass*>& InInherited,
+	VArchetype& InArchetype,
+	VProcedure& InConstructor)
 {
-	V_DIE_UNLESS(IsNativeStruct());
-	V_DIE_UNLESS(AssociatedUStruct);
-
-	// Get the singleton emergent type for this native struct
-	if (UVerseStruct* VerseStruct = Cast<UVerseStruct>(AssociatedUStruct.Get().AsUObject()))
-	{
-		return *VerseStruct->EmergentType;
-	}
-
-	// None found, that means this is an imported native struct
-	return GetOrCreateEmergentTypeForImportedNativeStruct(Context);
+	const size_t NumBytes = offsetof(VClass, Inherited) + InInherited.Num() * sizeof(Inherited[0]);
+	return *new (InContext.Allocate(FHeap::DestructorSpace, NumBytes)) VClass(
+		InContext,
+		InPackage,
+		InRelativePath,
+		InClassName,
+		InAttributeIndices,
+		InAttributes,
+		InImportStruct,
+		bInNativeBound,
+		InKind,
+		InFlags,
+		InInherited,
+		InArchetype,
+		InConstructor);
 }
-
-inline VConstructor& VClass::GetConstructor() const
-{
-	return *Constructor.Get();
-}
-
-inline VClass& VClass::New(FAllocationContext Context, VPackage* Scope, VArray* Name, VArray* UEMangledName, UStruct* ImportStruct, bool bNative, EKind Kind, const TArray<VClass*>& Inherited, VConstructor& Constructor)
-{
-	const size_t NumBytes = offsetof(VClass, Inherited) + Inherited.Num() * sizeof(Inherited[0]);
-	return *new (Context.AllocateFastCell(NumBytes)) VClass(Context, Scope, Name, UEMangledName, ImportStruct, bNative, Kind, Inherited, Constructor);
-}
-
 } // namespace Verse
 #endif // WITH_VERSE_VM

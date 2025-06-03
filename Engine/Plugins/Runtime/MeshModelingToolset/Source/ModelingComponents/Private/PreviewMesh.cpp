@@ -167,7 +167,29 @@ void UPreviewMesh::ClearSecondaryRenderMaterial()
 	return DynamicMeshComponent->ClearSecondaryRenderMaterial();
 }
 
+void UPreviewMesh::SetOverrideWireframeRenderMaterial(UMaterialInterface* Material)
+{
+	check(DynamicMeshComponent);
+	return DynamicMeshComponent->SetOverrideWireframeRenderMaterial(Material);
+}
 
+void UPreviewMesh::ClearOverrideWireframeRenderMaterial()
+{
+	check(DynamicMeshComponent);
+	return DynamicMeshComponent->ClearOverrideWireframeRenderMaterial();
+}
+
+void UPreviewMesh::SetOverrideSecondaryWireframeRenderMaterial(UMaterialInterface* Material)
+{
+	check(DynamicMeshComponent);
+	return DynamicMeshComponent->SetOverrideSecondaryWireframeRenderMaterial(Material);
+}
+
+void UPreviewMesh::ClearOverrideSecondaryWireframeRenderMaterial()
+{
+	check(DynamicMeshComponent);
+	return DynamicMeshComponent->ClearOverrideSecondaryWireframeRenderMaterial();
+}
 
 void UPreviewMesh::EnableSecondaryTriangleBuffers(TUniqueFunction<bool(const FDynamicMesh3*, int32)> TriangleFilterFunc)
 {
@@ -393,13 +415,17 @@ TUniquePtr<FDynamicMesh3> UPreviewMesh::ExtractPreviewMesh() const
 
 
 
-bool UPreviewMesh::TestRayIntersection(const FRay3d& WorldRay)
+bool UPreviewMesh::TestRayIntersection(const FRay3d& WorldRay, TFunction<bool(int32 Tid)> TriangleFilterF)
 {
 	if (IsVisible() && TemporaryParentActor != nullptr && bBuildSpatialDataStructure)
 	{
 		FFrame3d TransformFrame(TemporaryParentActor->GetActorTransform());
 		FRay3d LocalRay = TransformFrame.ToFrame(WorldRay);
-		int HitTriID = MeshAABBTree.FindNearestHitTriangle(LocalRay);
+
+		UE::Geometry::IMeshSpatial::FQueryOptions QueryOptions;
+		QueryOptions.TriangleFilterF = TriangleFilterF;
+
+		int HitTriID = MeshAABBTree.FindNearestHitTriangle(LocalRay, QueryOptions);
 		if (HitTriID != FDynamicMesh3::InvalidID)
 		{
 			return true;
@@ -410,7 +436,7 @@ bool UPreviewMesh::TestRayIntersection(const FRay3d& WorldRay)
 
 
 
-bool UPreviewMesh::FindRayIntersection(const FRay3d& WorldRay, FHitResult& HitOut)
+bool UPreviewMesh::FindRayIntersection(const FRay3d& WorldRay, FHitResult& HitOut, TFunction<bool(int32)>TriangleFilterF)
 {
 	if (IsVisible() && TemporaryParentActor != nullptr && bBuildSpatialDataStructure)
 	{
@@ -418,7 +444,11 @@ bool UPreviewMesh::FindRayIntersection(const FRay3d& WorldRay, FHitResult& HitOu
 		FRay3d LocalRay(Transform.InverseTransformPosition(WorldRay.Origin),
 			Transform.InverseTransformVector(WorldRay.Direction));
 		UE::Geometry::Normalize(LocalRay.Direction);
-		int HitTriID = MeshAABBTree.FindNearestHitTriangle(LocalRay);
+
+		UE::Geometry::IMeshSpatial::FQueryOptions QueryOptions;
+		QueryOptions.TriangleFilterF = TriangleFilterF;
+
+		int HitTriID = MeshAABBTree.FindNearestHitTriangle(LocalRay, QueryOptions);
 		if (HitTriID != FDynamicMesh3::InvalidID)
 		{
 			const FDynamicMesh3* UseMesh = GetPreviewDynamicMesh();

@@ -282,11 +282,15 @@ struct FVersionedNiagaraEmitterData
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Emitter", meta = (EditCondition = "bDeterminism", EditConditionHides="true"))
 	int32 RandomSeed = 0;
 
-	/** When enabled, this will spawn using interpolated parameter values and perform a partial update at spawn time. This adds significant additional cost for spawning but will produce much smoother spawning for high spawn rates, erratic frame rates and fast moving emitters. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Emitter")
-	uint32 bInterpolatedSpawning : 1;
+	/** This defines if newly spawned particles run only the spawn script on the first frame or both spawn and update with optional parameter interpolation. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Emitter", meta = (SegmentedDisplay))
+	ENiagaraInterpolatedSpawnMode InterpolatedSpawnMode;
 
 #if WITH_EDITORONLY_DATA
+
+	UPROPERTY(meta = (DeprecatedProperty))
+	uint32 bInterpolatedSpawning_DEPRECATED : 1;
+	
 	/**
 	GPU scripts were incorrectly running both particle spawn & update, CPU only runs spawn when interpolated spawning is disabled.
 	This flag allows backwards compatability so content does not change post the fix.
@@ -376,13 +380,14 @@ struct FVersionedNiagaraEmitterData
 	NIAGARA_API bool IsReadyToRun() const;
 	const TArray<UNiagaraRendererProperties*>& GetRenderers() const { return RendererProperties; }
 	NIAGARA_API void GetScripts(TArray<UNiagaraScript*>& OutScripts, bool bCompilableOnly = true, bool bEnabledOnly = false) const;
-	NIAGARA_API UNiagaraScript* GetScript(ENiagaraScriptUsage Usage, FGuid UsageId);
+	NIAGARA_API UNiagaraScript* GetScript(ENiagaraScriptUsage Usage, FGuid UsageId) const;
 	UNiagaraScript* GetGPUComputeScript() { return GPUComputeScript; }
 	const UNiagaraScript* GetGPUComputeScript() const { return GPUComputeScript; }
 	FORCEINLINE const TArray<FNiagaraEventScriptProperties>& GetEventHandlers() const { return EventHandlerScriptProps; }
 	NIAGARA_API void CacheFromCompiledData(const FNiagaraDataSetCompiledData* CompiledData, const UNiagaraEmitter& Emitter);
 	NIAGARA_API void CacheFromShaderCompiled();
 	bool IsAllowedToExecute() const { return bIsAllowedToExecute; }
+	NIAGARA_API bool UsesInterpolatedSpawning() const;
 
 	NIAGARA_API FGraphEventArray PrecacheComputePSOs(const UNiagaraEmitter& NiagaraEmitter);
 	bool DidPSOPrecacheFail() const { return PSOPrecacheResult == EPSOPrecacheResult::NotSupported; }
@@ -660,6 +665,7 @@ public:
 
 	/** Get the cached parameter map traversal for this emitter.  */
 	NIAGARA_API const TSharedPtr<FNiagaraGraphCachedDataBase, ESPMode::ThreadSafe>& GetCachedTraversalData(const FGuid& EmitterVersion) const;
+	NIAGARA_API void InvalidateCachedTraversalData(const FGuid& EmitterVersion);
 #endif
 
 	bool IsEnabledOnPlatform(const FString& PlatformName) const;
@@ -907,7 +913,10 @@ public:
 	/** Merges in any changes from the parent emitter into this emitter. */
 	NIAGARA_API TArray<INiagaraMergeManager::FMergeEmitterResults> MergeChangesFromParent();	
 
-	/** Duplicates this emitter, but prevents the duplicate from merging in changes from the parent emitter.  The resulting duplicate will have no parent information. */
+	/**
+	Duplicates this emitter, but prevents the duplicate from merging in changes from the parent emitter.
+	The resulting duplicate will have no parent information and will clear RF_Standalone | RF_Public flags.
+	*/
 	NIAGARA_API UNiagaraEmitter* DuplicateWithoutMerging(UObject* InOuter);
 
 	NIAGARA_API void SetEditorData(UNiagaraEditorDataBase* InEditorData, const FGuid& VersionGuid);

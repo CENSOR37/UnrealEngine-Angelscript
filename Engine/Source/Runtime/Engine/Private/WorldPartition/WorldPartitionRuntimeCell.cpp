@@ -5,6 +5,7 @@
 #include "Engine/Level.h"
 #include "Algo/Transform.h"
 #include "Algo/Count.h"
+#include "Cooker/CookEvents.h"
 #include "Misc/HierarchicalLogArchive.h"
 #include "WorldPartition/WorldPartitionDebugHelper.h"
 #include "WorldPartition/DataLayer/DataLayerManager.h"
@@ -14,6 +15,7 @@
 #include "WorldPartition/DataLayer/WorldDataLayers.h"
 #include "WorldPartition/WorldPartitionStreamingSource.h"
 #include "WorldPartition/WorldPartitionRuntimeHash.h"
+#include "WorldPartition/WorldPartitionUtils.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WorldPartitionRuntimeCell)
 
@@ -59,17 +61,7 @@ void UWorldPartitionRuntimeCell::PostDuplicate(bool bDuplicateForPIE)
 
 		for (auto& [ActorName, Actor] : UnsavedActorsContainer->Actors)
 		{
-			if (ensure(Actor))
-			{
-				const FName FolderPath = Actor->GetFolderPath();
-				
-				// Don't use AActor::Rename here since the actor is not part of the world, it's only a duplication template.	
-				Actor->UObject::Rename(nullptr, UnsavedActorsContainer);
-				
-				// Mimic what AActor::Rename does under the hood to convert ActorFolders when changing the outer
-				const bool bBroadcastChange = false;
-				FSetActorFolderPath SetFolderPath(Actor, FolderPath, bBroadcastChange);
-			}
+			Actor->Rename(nullptr, UnsavedActorsContainer);
 		}
 	}
 }
@@ -125,6 +117,8 @@ void UWorldPartitionRuntimeCell::SetDataLayers(const TArray<const UDataLayerInst
 void UWorldPartitionRuntimeCell::DumpStateLog(FHierarchicalLogArchive& Ar) const
 {
 	Ar.Printf(TEXT("Actor Count: %d"), GetActorCount());
+	Ar.Printf(TEXT("Always Loaded: %s"), IsAlwaysLoaded() ? TEXT("True") : TEXT("False"));
+	Ar.Printf(TEXT("Spatially Loaded: %s"), IsSpatiallyLoaded() ? TEXT("True") : TEXT("False"));
 
 	RuntimeCellData->DumpStateLog(Ar);
 }
@@ -209,3 +203,37 @@ FString UWorldPartitionRuntimeCell::GetDebugName() const
 {
 	return RuntimeCellData->GetDebugName();
 }
+
+#if WITH_EDITOR
+
+void FWorldPartitionRuntimeCellObjectMapping::UpdateHash(FWorldPartitionPackageHashBuilder& Builder) const
+{	
+	UE::Private::WorldPartition::UpdateHash(Builder, Package);
+	UE::Private::WorldPartition::UpdateHash(Builder, Path);
+	UE::Private::WorldPartition::UpdateHash(Builder, BaseClass);
+	UE::Private::WorldPartition::UpdateHash(Builder, NativeClass);
+	UE::Private::WorldPartition::UpdateHash(Builder, ContainerID);
+	UE::Private::WorldPartition::UpdateHash(Builder, ContainerTransform);
+	UE::Private::WorldPartition::UpdateHash(Builder, EditorOnlyParentTransform);
+	UE::Private::WorldPartition::UpdateHash(Builder, ContainerPackage);
+	UE::Private::WorldPartition::UpdateHash(Builder, WorldPackage);
+	UE::Private::WorldPartition::UpdateHash(Builder, ActorInstanceGuid);
+	UE::Private::WorldPartition::UpdateHash(Builder, LoadedPath);
+	UE::Private::WorldPartition::UpdateHash(Builder, bIsEditorOnly);
+
+	for (const FWorldPartitionRuntimeCellPropertyOverride& Override : PropertyOverrides)
+	{
+		Override.UpdateHash(Builder);
+	}	
+}
+
+void FWorldPartitionRuntimeCellPropertyOverride::UpdateHash(FWorldPartitionPackageHashBuilder& Builder) const
+{
+	UE::Private::WorldPartition::UpdateHash(Builder, OwnerContainerID);
+	UE::Private::WorldPartition::UpdateHash(Builder, AssetPath);
+	UE::Private::WorldPartition::UpdateHash(Builder, PackageName);
+	UE::Private::WorldPartition::UpdateHash(Builder, ContainerPath.ContainerGuids);
+
+}
+#endif
+

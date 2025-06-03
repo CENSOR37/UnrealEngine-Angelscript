@@ -164,6 +164,40 @@ ETrackSupport ULevelSequence::IsTrackSupportedImpl(TSubclassOf<class UMovieScene
 	return Super::IsTrackSupportedImpl(InTrackClass);
 }
 
+bool ULevelSequence::IsFilterSupportedImpl(const FString& InFilterName) const
+{
+	static const TArray<FString> SupportedFilters = {
+		TEXT("Audio"),
+		TEXT("Camera"),
+		TEXT("CameraCut"),
+		TEXT("CinematicShot"),
+		TEXT("Condition"),
+		TEXT("ControlRigControl"),
+		TEXT("DataLayer"),
+		TEXT("Event"),
+		TEXT("Fade"),
+		TEXT("Folder"),
+		TEXT("Keyed"),
+		TEXT("Group"),
+		TEXT("Level"),
+		TEXT("LevelVisibility"),
+		TEXT("Light"),
+		TEXT("LiveLink"),
+		TEXT("Media"),
+		TEXT("Niagara"),
+		TEXT("Particle"),
+		TEXT("Selected"),
+		TEXT("SelectedAnimLayersFilter"),
+		TEXT("SelectedControlRigControl"),
+		TEXT("SkeletalMesh"),
+		TEXT("Subsequence"),
+		TEXT("TimeDilation"),
+		TEXT("TimeWarp"),
+		TEXT("Unbound")
+	};
+	return SupportedFilters.Contains(InFilterName);
+}
+
 void ULevelSequence::GetAssetRegistryTags(TArray<FAssetRegistryTag>& OutTags) const
 {
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
@@ -247,11 +281,11 @@ void PurgeLegacyBlueprints(UObject* InObject, UPackage* Package)
 			UObject* OldOuter   = BP->GeneratedClass->GetOuter();
 			UClass*  SuperClass = BP->GeneratedClass->GetSuperClass();
 
-			if( BP->GeneratedClass->ClassDefaultObject )
+			if (UObject* ClassDefaultObject = BP->GeneratedClass->GetDefaultObject(false))
 			{
-				BP->GeneratedClass->ClassDefaultObject->ClearFlags(RF_Public);
-				BP->GeneratedClass->ClassDefaultObject->SetFlags(RF_Transient);
-				BP->GeneratedClass->ClassDefaultObject->RemoveFromRoot();
+				ClassDefaultObject->ClearFlags(RF_Public);
+				ClassDefaultObject->SetFlags(RF_Transient);
+				ClassDefaultObject->RemoveFromRoot();
 			}
 
 			BP->GeneratedClass->ClearFlags(RF_Public);
@@ -432,7 +466,14 @@ void ULevelSequence::PostLoad()
 		}
 		if (bConvertedDynamicBinding && FixupDynamicBindingsEvent.IsBound())
 		{
-			FixupDynamicBindingsEvent.Broadcast(this);
+			if (!GetPackage()->GetHasBeenEndLoaded())
+			{
+				FCoreUObjectDelegates::OnEndLoadPackage.AddUObject(this, &ULevelSequence::OnEndLoadPackage);
+			}
+			else
+			{
+				FixupDynamicBindingsEvent.Broadcast(this);
+			}
 		}
 	}
 
@@ -440,6 +481,16 @@ void ULevelSequence::PostLoad()
 }
 
 #if WITH_EDITOR
+void ULevelSequence::OnEndLoadPackage(const FEndLoadPackageContext& Context)
+{
+	FCoreUObjectDelegates::OnEndLoadPackage.RemoveAll(this);
+
+	if (FixupDynamicBindingsEvent.IsBound())
+	{
+		FixupDynamicBindingsEvent.Broadcast(this);
+	}
+}
+
 
 bool ULevelSequence::ConvertOldSpawnables()
 {

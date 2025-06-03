@@ -121,8 +121,8 @@ class UParticleModuleParameterDynamic : public UParticleModuleParameterBase
 	//~ Begin UObject Interface
 
 	//~ Begin UParticleModule Interface
-	virtual void	Spawn(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, FBaseParticle* ParticleBase) override;
-	virtual void	Update(FParticleEmitterInstance* Owner, int32 Offset, float DeltaTime) override;
+	virtual void	Spawn(const FSpawnContext& Context) override;
+	virtual void	Update(const FUpdateContext& Context) override;
 	virtual uint32	RequiredBytes(UParticleModuleTypeDataBase* TypeData) override;
 	virtual void SetToSensibleDefaults(UParticleEmitter* Owner) override;
 	virtual void	GetCurveObjects(TArray<FParticleCurvePair>& OutCurves) override;
@@ -145,7 +145,7 @@ class UParticleModuleParameterDynamic : public UParticleModuleParameterBase
 	 *	@param	SpawnTime			The time of the spawn
 	 *	@param	InRandomStream		The random stream to use for retrieving random values
 	 */
-	void SpawnEx(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, struct FRandomStream* InRandomStream, FBaseParticle* ParticleBase);
+	void SpawnEx(const FSpawnContext& Context, struct FRandomStream* InRandomStream);
 	
 	/**
 	 *	Update the parameter names with the given material...
@@ -167,7 +167,7 @@ class UParticleModuleParameterDynamic : public UParticleModuleParameterBase
 	 *
 	 *	@return	float			The value for the parameter.
 	 */
-	FORCEINLINE float GetParameterValue(FEmitterDynamicParameter& InDynParams, FBaseParticle& Particle, FParticleEmitterInstance* Owner, struct FRandomStream* InRandomStream)
+	FORCEINLINE float GetParameterValue(const FContext& Context, FEmitterDynamicParameter& InDynParams, FBaseParticle& Particle, FParticleEmitterInstance* Owner, struct FRandomStream* InRandomStream)
 	{
 		float ScaleValue = 1.0f;
 		float DistributionValue = 1.0f;
@@ -194,7 +194,7 @@ class UParticleModuleParameterDynamic : public UParticleModuleParameterBase
 		if ((InDynParams.bScaleVelocityByParamValue == true) || (InDynParams.ValueMethod == EDPV_UserSet))
 		{
 			float TimeValue = InDynParams.bUseEmitterTime ? Owner->EmitterTime : Particle.RelativeTime;
-			DistributionValue = InDynParams.ParamValue.GetValue(TimeValue, Owner->Component, InRandomStream);
+			DistributionValue = InDynParams.ParamValue.GetValue(TimeValue, Context.GetDistributionData(), InRandomStream);
 		}
 
 		return DistributionValue * ScaleValue;
@@ -210,9 +210,9 @@ class UParticleModuleParameterDynamic : public UParticleModuleParameterBase
 	 *
 	 *	@return	float			The value for the parameter.
 	 */
-	FORCEINLINE float GetParameterValue_UserSet(FEmitterDynamicParameter& InDynParams, FBaseParticle& Particle, FParticleEmitterInstance* Owner, struct FRandomStream* InRandomStream)
+	FORCEINLINE float GetParameterValue_UserSet(const FContext& Context, FEmitterDynamicParameter& InDynParams, FBaseParticle& Particle, FParticleEmitterInstance* Owner, struct FRandomStream* InRandomStream)
 	{
-		return InDynParams.ParamValue.GetValue(InDynParams.bUseEmitterTime ? Owner->EmitterTime : Particle.RelativeTime, Owner->Component, InRandomStream);
+		return InDynParams.ParamValue.GetValue(InDynParams.bUseEmitterTime ? Owner->EmitterTime : Particle.RelativeTime, Context.GetDistributionData(), InRandomStream);
 	}
 
 	/**

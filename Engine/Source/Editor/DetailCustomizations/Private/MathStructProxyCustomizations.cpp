@@ -24,11 +24,13 @@
 #include "Math/UnrealMathSSE.h"
 #include "Math/VectorRegister.h"
 #include "Misc/AssertionMacros.h"
+#include "Misc/AxisDisplayInfo.h"
 #include "PropertyHandle.h"
 #include "ScopedTransaction.h"
 #include "SlotBase.h"
 #include "Templates/UnrealTemplate.h"
 #include "UObject/Object.h"
+#include "UObject/OverridableManager.h"
 #include "UObject/UnrealType.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
 #include "Widgets/Input/SNumericEntryBox.h"
@@ -49,7 +51,12 @@ void FMathStructProxyCustomization::MakeHeaderRow( TSharedRef<class IPropertyHan
 }
 
 template<typename ProxyType, typename NumericType>
-TSharedRef<SWidget> FMathStructProxyCustomization::MakeNumericProxyWidget(TSharedRef<IPropertyHandle>& StructPropertyHandle, TSharedRef< TProxyProperty<ProxyType, NumericType> >& ProxyValue, const FText& Label, bool bRotationInDegrees, const FLinearColor& LabelBackgroundColor)
+TSharedRef<SWidget> FMathStructProxyCustomization::MakeNumericProxyWidget(
+	TSharedRef<IPropertyHandle>& StructPropertyHandle,
+	TSharedRef< TProxyProperty<ProxyType, NumericType> >& ProxyValue,
+	const FText& Label,
+	bool bRotationInDegrees,
+	const FLinearColor& LabelBackgroundColor)
 {
 	TWeakPtr<IPropertyHandle> WeakHandlePtr = StructPropertyHandle;
 
@@ -70,7 +77,7 @@ TSharedRef<SWidget> FMathStructProxyCustomization::MakeNumericProxyWidget(TShare
 		.MaxSliderValue(bRotationInDegrees ? 360.0f : TOptional<NumericType>())
 		.MinSliderValue(bRotationInDegrees ? 0.0f : TOptional<NumericType>())
 		.LabelPadding(FMargin(3))
-		.ToolTipText(this, &FMathStructProxyCustomization::OnGetValueToolTip<ProxyType, NumericType>, WeakHandlePtr, ProxyValue, Label)
+		.ToolTipTextFormat(this, &FMathStructProxyCustomization::OnGetValueToolTipTextFormat, Label)
 		.LabelLocation(SNumericEntryBox<NumericType>::ELabelLocation::Inside)
 		.Label()
 		[
@@ -127,13 +134,19 @@ void FMathStructProxyCustomization::OnEndSliderMovement( NumericType NewValue, T
 template <typename ProxyType, typename NumericType>
 FText FMathStructProxyCustomization::OnGetValueToolTip(TWeakPtr<IPropertyHandle> WeakHandlePtr, TSharedRef<TProxyProperty<ProxyType, NumericType>> ProxyValue, FText Label) const
 {
-	TOptional<NumericType> Value = OnGetValue<ProxyType, NumericType>(WeakHandlePtr, ProxyValue);
-	if (Value.IsSet())
-	{
-		return FText::Format(LOCTEXT("ValueToolTip", "{0}: {1}"), Label, FText::AsNumber(Value.GetValue()));
-	}
-
 	return FText::GetEmpty();
+}
+
+TOptional<FTextFormat> FMathStructProxyCustomization::OnGetValueToolTipTextFormat(FText Label) const
+{
+	if (!Label.IsEmptyOrWhitespace())
+	{
+		TStringBuilder<32> ToolTipTextFormatString;
+		ToolTipTextFormatString.Append(Label.ToString());
+		ToolTipTextFormatString.Append(TEXT(": {0}"));
+		return TOptional<FTextFormat>(FText::FromString(ToolTipTextFormatString.ToString()));
+	}
+	return TOptional<FTextFormat>();
 }
 
 template<typename T>
@@ -167,7 +180,47 @@ void FMatrixStructCustomization<T>::CustomizeLocation(TSharedRef<class IProperty
 	{
 		Row.OnPasteFromTextDelegate.Pin()->AddSP(this, &FMatrixStructCustomization<T>::OnPasteFromText, FTransformField::Location, WeakHandlePtr);
 	}
-	
+
+	constexpr int32 NumComponents = 3;
+	TStaticArray<TFunction<TSharedRef<SWidget>()>, NumComponents> ComponentConstructors = {
+		[this, &StructPropertyHandle]()->TSharedRef<SWidget>
+		{
+			return MakeNumericProxyWidget<UE::Math::TVector<T>, T>(StructPropertyHandle, CachedTranslationX, AxisDisplayInfo::GetAxisToolTip(EAxisList::Forward), false, AxisDisplayInfo::GetAxisColor(EAxisList::Forward));
+		},
+		[this, &StructPropertyHandle]()->TSharedRef<SWidget>
+		{
+			return MakeNumericProxyWidget<UE::Math::TVector<T>, T>(StructPropertyHandle, CachedTranslationY, AxisDisplayInfo::GetAxisToolTip(EAxisList::Left), false, AxisDisplayInfo::GetAxisColor(EAxisList::Left));
+		},
+		[this, &StructPropertyHandle]()->TSharedRef<SWidget>
+		{
+			return MakeNumericProxyWidget<UE::Math::TVector<T>, T>(StructPropertyHandle, CachedTranslationZ, AxisDisplayInfo::GetAxisToolTip(EAxisList::Up), false, AxisDisplayInfo::GetAxisColor(EAxisList::Up));
+		}
+	};
+	const TStaticArray<FMargin, NumComponents> Paddings =
+	{
+		FMargin(0.0f, 2.0f, 3.0f, 2.0f),
+		FMargin(0.0f, 2.0f, 3.0f, 2.0f),
+		FMargin(0.0f, 2.0f, 0.0f, 2.0f)
+	};
+
+	TSharedRef<SHorizontalBox> HBox = MakeShared<SHorizontalBox>();
+	FIntVector4 Swizzle = GetSwizzle();
+	for (int32 ComponentIndex = 0; ComponentIndex < NumComponents; ComponentIndex++)
+	{
+		TSharedRef<SWidget> Widget = SNullWidget::NullWidget;
+		if (ensure(Swizzle[ComponentIndex] < NumComponents))
+		{
+			const int32 SwizzledComponentIndex = Swizzle[ComponentIndex];
+			Widget = ComponentConstructors[SwizzledComponentIndex]();
+		}
+
+		HBox->AddSlot()
+			.Padding(Paddings[ComponentIndex])
+			[
+				Widget
+			];
+	}
+
 	Row
 	.CopyAction(FUIAction(FExecuteAction::CreateSP(this, &FMatrixStructCustomization<T>::OnCopy, FTransformField::Location, WeakHandlePtr)))
 	.PasteAction(FUIAction(FExecuteAction::CreateSP(this, &FMatrixStructCustomization<T>::OnPaste, FTransformField::Location, WeakHandlePtr)))
@@ -179,22 +232,7 @@ void FMatrixStructCustomization<T>::CustomizeLocation(TSharedRef<class IProperty
 	.MinDesiredWidth(375.0f)
 	.MaxDesiredWidth(375.0f)
 	[
-		SNew(SHorizontalBox)
-		+ SHorizontalBox::Slot()
-		.Padding(FMargin(0.0f, 2.0f, 3.0f, 2.0f))
-		[
-			MakeNumericProxyWidget<UE::Math::TVector<T>, T>(StructPropertyHandle, CachedTranslationX, LOCTEXT("TranslationX", "X"), false, SNumericEntryBox<T>::RedLabelBackgroundColor)
-		]
-		+ SHorizontalBox::Slot()
-		.Padding(FMargin(0.0f, 2.0f, 3.0f, 2.0f))
-		[
-			MakeNumericProxyWidget<UE::Math::TVector<T>, T>(StructPropertyHandle, CachedTranslationY, LOCTEXT("TranslationY", "Y"), false, SNumericEntryBox<T>::GreenLabelBackgroundColor)
-		]
-		+ SHorizontalBox::Slot()
-		.Padding(FMargin(0.0f, 2.0f, 0.0f, 2.0f))
-		[
-			MakeNumericProxyWidget<UE::Math::TVector<T>, T>(StructPropertyHandle, CachedTranslationZ, LOCTEXT("TranslationZ", "Z"), false, SNumericEntryBox<T>::BlueLabelBackgroundColor)
-		]
+		HBox
 	];
 }
 
@@ -206,6 +244,46 @@ void FMatrixStructCustomization<T>::CustomizeRotation(TSharedRef<class IProperty
 	if (Row.IsPasteFromTextBound())
 	{
 		Row.OnPasteFromTextDelegate.Pin()->AddSP(this, &FMatrixStructCustomization<T>::OnPasteFromText, FTransformField::Rotation, WeakHandlePtr);
+	}
+	
+	constexpr int32 NumComponents = 3;
+	TStaticArray<TFunction<TSharedRef<SWidget>()>, NumComponents> ComponentConstructors = {
+		[this, &StructPropertyHandle]()->TSharedRef<SWidget>
+		{
+			return MakeNumericProxyWidget<UE::Math::TRotator<T>, T>(StructPropertyHandle, CachedRotationRoll, AxisDisplayInfo::GetRotationAxisToolTip(EAxisList::Forward), true, AxisDisplayInfo::GetAxisColor(EAxisList::Forward));
+		},
+		[this, &StructPropertyHandle]()->TSharedRef<SWidget>
+		{
+			return MakeNumericProxyWidget<UE::Math::TRotator<T>, T>(StructPropertyHandle, CachedRotationPitch, AxisDisplayInfo::GetRotationAxisToolTip(EAxisList::Left), true, AxisDisplayInfo::GetAxisColor(EAxisList::Left));
+		},
+		[this, &StructPropertyHandle]()->TSharedRef<SWidget>
+		{
+			return MakeNumericProxyWidget<UE::Math::TRotator<T>, T>(StructPropertyHandle, CachedRotationYaw, AxisDisplayInfo::GetRotationAxisToolTip(EAxisList::Up), true, AxisDisplayInfo::GetAxisColor(EAxisList::Up));
+		}
+	};
+	const TStaticArray<FMargin, NumComponents> Paddings =
+	{
+		FMargin(0.0f, 2.0f, 3.0f, 2.0f),
+		FMargin(0.0f, 2.0f, 3.0f, 2.0f),
+		FMargin(0.0f, 2.0f, 0.0f, 2.0f)
+	};
+
+	TSharedRef<SHorizontalBox> HBox = MakeShared<SHorizontalBox>();
+	FIntVector4 Swizzle = GetSwizzle();
+	for (int32 ComponentIndex = 0; ComponentIndex < NumComponents; ComponentIndex++)
+	{
+		TSharedRef<SWidget> Widget = SNullWidget::NullWidget;
+		if (ensure(Swizzle[ComponentIndex] < NumComponents))
+		{
+			const int32 SwizzledComponentIndex = Swizzle[ComponentIndex];
+			Widget = ComponentConstructors[SwizzledComponentIndex]();
+		}
+
+		HBox->AddSlot()
+			.Padding(Paddings[ComponentIndex])
+			[
+				Widget
+			];
 	}
 
 	Row
@@ -219,22 +297,7 @@ void FMatrixStructCustomization<T>::CustomizeRotation(TSharedRef<class IProperty
 	.MinDesiredWidth(375.0f)
 	.MaxDesiredWidth(375.0f)
 	[
-		SNew(SHorizontalBox)
-		+ SHorizontalBox::Slot()
-		.Padding(FMargin(0.0f, 2.0f, 3.0f, 2.0f))
-		[
-			MakeNumericProxyWidget<UE::Math::TRotator<T>, T>(StructPropertyHandle, CachedRotationRoll, LOCTEXT("RotationRoll", "X"), true, SNumericEntryBox<T>::RedLabelBackgroundColor)
-		]
-		+ SHorizontalBox::Slot()
-		.Padding(FMargin(0.0f, 2.0f, 3.0f, 2.0f))
-		[
-			MakeNumericProxyWidget<UE::Math::TRotator<T>, T>(StructPropertyHandle, CachedRotationPitch, LOCTEXT("RotationPitch", "Y"), true, SNumericEntryBox<T>::GreenLabelBackgroundColor)
-		]
-		+ SHorizontalBox::Slot()
-		.Padding(FMargin(0.0f, 2.0f, 0.0f, 2.0f))
-		[
-			MakeNumericProxyWidget<UE::Math::TRotator<T>, T>(StructPropertyHandle, CachedRotationYaw, LOCTEXT("RotationYaw", "Z"), true, SNumericEntryBox<T>::BlueLabelBackgroundColor)
-		]
+		HBox
 	];
 }
 
@@ -248,6 +311,46 @@ void FMatrixStructCustomization<T>::CustomizeScale(TSharedRef<class IPropertyHan
 		Row.OnPasteFromTextDelegate.Pin()->AddSP(this, &FMatrixStructCustomization<T>::OnPasteFromText, FTransformField::Scale, WeakHandlePtr);
 	}
 
+	constexpr int32 NumComponents = 3;
+	TStaticArray<TFunction<TSharedRef<SWidget>()>, NumComponents> ComponentConstructors = {
+		[this, &StructPropertyHandle]()->TSharedRef<SWidget>
+		{
+			return MakeNumericProxyWidget<UE::Math::TVector<T>, T>(StructPropertyHandle, CachedScaleX, AxisDisplayInfo::GetAxisToolTip(EAxisList::Forward), false, AxisDisplayInfo::GetAxisColor(EAxisList::Forward));
+		},
+		[this, &StructPropertyHandle]()->TSharedRef<SWidget>
+		{
+			return MakeNumericProxyWidget<UE::Math::TVector<T>, T>(StructPropertyHandle, CachedScaleY, AxisDisplayInfo::GetAxisToolTip(EAxisList::Left), false, AxisDisplayInfo::GetAxisColor(EAxisList::Left));
+		},
+		[this, &StructPropertyHandle]()->TSharedRef<SWidget>
+		{
+			return MakeNumericProxyWidget<UE::Math::TVector<T>, T>(StructPropertyHandle, CachedScaleZ, AxisDisplayInfo::GetAxisToolTip(EAxisList::Up), false, AxisDisplayInfo::GetAxisColor(EAxisList::Up));
+		}
+	};
+	const TStaticArray<FMargin, NumComponents> Paddings =
+	{
+		FMargin(0.0f, 2.0f, 3.0f, 2.0f),
+		FMargin(0.0f, 2.0f, 3.0f, 2.0f),
+		FMargin(0.0f, 2.0f, 0.0f, 2.0f)
+	};
+
+	TSharedRef<SHorizontalBox> HBox = MakeShared<SHorizontalBox>();
+	FIntVector4 Swizzle = GetSwizzle();
+	for (int32 ComponentIndex = 0; ComponentIndex < NumComponents; ComponentIndex++)
+	{
+		TSharedRef<SWidget> Widget = SNullWidget::NullWidget;
+		if (ensure(Swizzle[ComponentIndex] < NumComponents))
+		{
+			const int32 SwizzledComponentIndex = Swizzle[ComponentIndex];
+			Widget = ComponentConstructors[SwizzledComponentIndex]();
+		}
+
+		HBox->AddSlot()
+			.Padding(Paddings[ComponentIndex])
+			[
+				Widget
+			];
+	}
+
 	Row
 	.CopyAction(FUIAction(FExecuteAction::CreateSP(this, &FMatrixStructCustomization<T>::OnCopy, FTransformField::Scale, WeakHandlePtr)))
 	.PasteAction(FUIAction(FExecuteAction::CreateSP(this, &FMatrixStructCustomization<T>::OnPaste, FTransformField::Scale, WeakHandlePtr)))
@@ -259,22 +362,7 @@ void FMatrixStructCustomization<T>::CustomizeScale(TSharedRef<class IPropertyHan
 	.MinDesiredWidth(375.0f)
 	.MaxDesiredWidth(375.0f)
 	[
-		SNew(SHorizontalBox)
-		+ SHorizontalBox::Slot()
-		.Padding(FMargin(0.0f, 2.0f, 3.0f, 2.0f))
-		[
-			MakeNumericProxyWidget<UE::Math::TVector<T>, T>(StructPropertyHandle, CachedScaleX, LOCTEXT("ScaleX", "X"), false, SNumericEntryBox<T>::RedLabelBackgroundColor)
-		]
-		+ SHorizontalBox::Slot()
-		.Padding(FMargin(0.0f, 2.0f, 3.0f, 2.0f))
-		[
-			MakeNumericProxyWidget<UE::Math::TVector<T>, T>(StructPropertyHandle, CachedScaleY, LOCTEXT("ScaleY", "Y"), false, SNumericEntryBox<T>::GreenLabelBackgroundColor)
-		]
-		+ SHorizontalBox::Slot()
-		.Padding(FMargin(0.0f, 2.0f, 0.0f, 2.0f))
-		[
-			MakeNumericProxyWidget<UE::Math::TVector<T>, T>(StructPropertyHandle, CachedScaleZ, LOCTEXT("ScaleZ", "Z"), false, SNumericEntryBox<T>::BlueLabelBackgroundColor)
-		]
+		HBox
 	];
 }
 
@@ -285,6 +373,10 @@ void FMatrixStructCustomization<T>::CustomizeChildren(TSharedRef<class IProperty
 
 	TWeakPtr<IPropertyHandle> WeakHandlePtr = StructPropertyHandle;
 
+	bUseLeftUpForwardAxisDisplayCoordinateSystem =
+		AxisDisplayInfo::GetAxisDisplayCoordinateSystem() == EAxisList::LeftUpForward
+		&& !StructPropertyHandle->GetProperty()->HasAnyPropertyFlags(CPF_BlueprintVisible | CPF_BlueprintReadOnly);
+
 	CustomizeLocation(StructPropertyHandle, StructBuilder.AddCustomRow(LOCTEXT("RotationLabel", "Rotation")));
 	CustomizeRotation(StructPropertyHandle, StructBuilder.AddCustomRow(LOCTEXT("LocationLabel", "Location")));
 	CustomizeScale(StructPropertyHandle, StructBuilder.AddCustomRow(LOCTEXT("ScaleLabel", "Scale")));
@@ -293,7 +385,7 @@ void FMatrixStructCustomization<T>::CustomizeChildren(TSharedRef<class IProperty
 template<typename T>
 void FMatrixStructCustomization<T>::OnCopy(FTransformField::Type Type, TWeakPtr<IPropertyHandle> PropertyHandlePtr)
 {
-	auto PropertyHandle = PropertyHandlePtr.Pin();
+	TSharedPtr<IPropertyHandle> PropertyHandle = PropertyHandlePtr.Pin();
 
 	if (!PropertyHandle.IsValid())
 	{
@@ -360,7 +452,7 @@ void FMatrixStructCustomization<T>::PasteFromText(
 	FTransformField::Type Type,
 	TWeakPtr<IPropertyHandle> PropertyHandlePtr)
 {
-	auto PropertyHandle = PropertyHandlePtr.Pin();
+	TSharedPtr<IPropertyHandle> PropertyHandle = PropertyHandlePtr.Pin();
 	if (!PropertyHandle.IsValid())
 	{
 		return;
@@ -420,7 +512,7 @@ void FMatrixStructCustomization<T>::PasteFromText(
 template<typename T>
 bool FMatrixStructCustomization<T>::CacheValues( TWeakPtr<IPropertyHandle> PropertyHandlePtr ) const
 {
-	auto PropertyHandle = PropertyHandlePtr.Pin();
+	TSharedPtr<IPropertyHandle> PropertyHandle = PropertyHandlePtr.Pin();
 
 	if (!PropertyHandle.IsValid())
 	{
@@ -455,6 +547,10 @@ bool FMatrixStructCustomization<T>::CacheValues( TWeakPtr<IPropertyHandle> Prope
 	if(FirstMatrixValue)
 	{
 		CachedTranslation->Set(FirstMatrixValue->GetOrigin());
+		if (bUseLeftUpForwardAxisDisplayCoordinateSystem)
+		{
+			CachedTranslationY->Set(-CachedTranslationY->Get());
+		}
 		CachedRotation->Set(FirstMatrixValue->Rotator());
 		CachedScale->Set(FirstMatrixValue->GetScaleVector());
 		return true;
@@ -466,7 +562,7 @@ bool FMatrixStructCustomization<T>::CacheValues( TWeakPtr<IPropertyHandle> Prope
 template<typename T>
 bool FMatrixStructCustomization<T>::FlushValues( TWeakPtr<IPropertyHandle> PropertyHandlePtr ) const
 {
-	auto PropertyHandle = PropertyHandlePtr.Pin();
+	TSharedPtr<IPropertyHandle> PropertyHandle = PropertyHandlePtr.Pin();
 	if (!PropertyHandle.IsValid())
 	{
 		return false;
@@ -502,7 +598,9 @@ bool FMatrixStructCustomization<T>::FlushValues( TWeakPtr<IPropertyHandle> Prope
 				);
 			UE::Math::TVector<T> Translation(
 				CachedTranslationX->IsSet() ? CachedTranslationX->Get() : CurrentTranslation.X,
-				CachedTranslationY->IsSet() ? CachedTranslationY->Get() : CurrentTranslation.Y,
+				CachedTranslationY->IsSet()
+					? (bUseLeftUpForwardAxisDisplayCoordinateSystem ? -CachedTranslationY->Get() : CachedTranslationY->Get())
+					: CurrentTranslation.Y,
 				CachedTranslationZ->IsSet() ? CachedTranslationZ->Get() : CurrentTranslation.Z
 				);
 			UE::Math::TVector<T> Scale(
@@ -538,10 +636,13 @@ bool FMatrixStructCustomization<T>::FlushValues( TWeakPtr<IPropertyHandle> Prope
 				OuterObjects[ValueIndex]->GetArchetypeInstances(ArchetypeInstances);
 				for (UObject* ArchetypeInstance : ArchetypeInstances)
 				{
-					UE::Math::TMatrix<T>* CurrentValue = reinterpret_cast<UE::Math::TMatrix<T>*>(PropertyHandle->GetValueBaseAddress(reinterpret_cast<uint8*>(ArchetypeInstance)));
-					if (CurrentValue && CurrentValue->Equals(PreviousValue))
+					if (!FOverridableManager::Get().IsEnabled(ArchetypeInstance))
 					{
-						*CurrentValue = NewValue;
+						UE::Math::TMatrix<T>* CurrentValue = reinterpret_cast<UE::Math::TMatrix<T>*>(PropertyHandle->GetValueBaseAddress(reinterpret_cast<uint8*>(ArchetypeInstance)));
+						if (CurrentValue && CurrentValue->Equals(PreviousValue))
+						{
+							*CurrentValue = NewValue;
+						}
 					}
 				}
 			}
@@ -568,6 +669,12 @@ bool FMatrixStructCustomization<T>::FlushValues( TWeakPtr<IPropertyHandle> Prope
 	return true;
 }
 
+template <typename T>
+FIntVector4 FMatrixStructCustomization<T>::GetSwizzle() const
+{
+	return {0, 1, 2, 3};
+}
+
 template<typename T>
 TSharedRef<IPropertyTypeCustomization> FTransformStructCustomization<T>::MakeInstance() 
 {
@@ -577,7 +684,7 @@ TSharedRef<IPropertyTypeCustomization> FTransformStructCustomization<T>::MakeIns
 template<typename T>
 bool FTransformStructCustomization<T>::CacheValues( TWeakPtr<IPropertyHandle> PropertyHandlePtr ) const
 {
-	auto PropertyHandle = PropertyHandlePtr.Pin();
+	TSharedPtr<IPropertyHandle> PropertyHandle = PropertyHandlePtr.Pin();
 
 	if (!PropertyHandle.IsValid())
 	{
@@ -612,6 +719,10 @@ bool FTransformStructCustomization<T>::CacheValues( TWeakPtr<IPropertyHandle> Pr
 	if(FirstTransformValue)
 	{
 		this->CachedTranslation->Set(FirstTransformValue->GetTranslation());
+		if (this->bUseLeftUpForwardAxisDisplayCoordinateSystem)
+		{
+			this->CachedTranslationY->Set(-this->CachedTranslationY->Get());
+		}
 		this->CachedRotation->Set(FirstTransformValue->GetRotation().Rotator());
 		this->CachedScale->Set(FirstTransformValue->GetScale3D());
 		return true;
@@ -623,7 +734,7 @@ bool FTransformStructCustomization<T>::CacheValues( TWeakPtr<IPropertyHandle> Pr
 template<typename T>
 bool FTransformStructCustomization<T>::FlushValues( TWeakPtr<IPropertyHandle> PropertyHandlePtr ) const
 {
-	auto PropertyHandle = PropertyHandlePtr.Pin();
+	TSharedPtr<IPropertyHandle> PropertyHandle = PropertyHandlePtr.Pin();
 
 	if (!PropertyHandle.IsValid())
 	{
@@ -660,7 +771,9 @@ bool FTransformStructCustomization<T>::FlushValues( TWeakPtr<IPropertyHandle> Pr
 				);
 			UE::Math::TVector<T> Translation(
 				this->CachedTranslationX->IsSet() ? this->CachedTranslationX->Get() : CurrentTranslation.X,
-				this->CachedTranslationY->IsSet() ? this->CachedTranslationY->Get() : CurrentTranslation.Y,
+				this->CachedTranslationY->IsSet() 
+					? (this->bUseLeftUpForwardAxisDisplayCoordinateSystem ? -this->CachedTranslationY->Get() : this->CachedTranslationY->Get())
+					: CurrentTranslation.Y,
 				this->CachedTranslationZ->IsSet() ? this->CachedTranslationZ->Get() : CurrentTranslation.Z
 				);
 			UE::Math::TVector<T> Scale(
@@ -696,10 +809,13 @@ bool FTransformStructCustomization<T>::FlushValues( TWeakPtr<IPropertyHandle> Pr
 				OuterObjects[ValueIndex]->GetArchetypeInstances(ArchetypeInstances);
 				for (UObject* ArchetypeInstance : ArchetypeInstances)
 				{
-					UE::Math::TTransform<T>* CurrentValue = reinterpret_cast<UE::Math::TTransform<T>*>(PropertyHandle->GetValueBaseAddress(reinterpret_cast<uint8*>(ArchetypeInstance)));
-					if (CurrentValue && CurrentValue->Equals(PreviousValue))
+					if (!FOverridableManager::Get().IsEnabled(ArchetypeInstance))
 					{
-						*CurrentValue = NewValue;
+						UE::Math::TTransform<T>* CurrentValue = reinterpret_cast<UE::Math::TTransform<T>*>(PropertyHandle->GetValueBaseAddress(reinterpret_cast<uint8*>(ArchetypeInstance)));
+						if (CurrentValue && CurrentValue->Equals(PreviousValue))
+						{
+							*CurrentValue = NewValue;
+						}
 					}
 				}
 			}
@@ -726,6 +842,12 @@ bool FTransformStructCustomization<T>::FlushValues( TWeakPtr<IPropertyHandle> Pr
 	return true;
 }
 
+template <typename T>
+FIntVector4 FTransformStructCustomization<T>::GetSwizzle() const
+{
+	return AxisDisplayInfo::GetTransformAxisSwizzle();
+}
+
 template<typename T>
 TSharedRef<IPropertyTypeCustomization> FQuatStructCustomization<T>::MakeInstance()
 {
@@ -748,7 +870,7 @@ void FQuatStructCustomization<T>::CustomizeChildren(TSharedRef<class IPropertyHa
 template<typename T>
 bool FQuatStructCustomization<T>::CacheValues(TWeakPtr<IPropertyHandle> PropertyHandlePtr) const
 {
-	auto PropertyHandle = PropertyHandlePtr.Pin();
+	TSharedPtr<IPropertyHandle> PropertyHandle = PropertyHandlePtr.Pin();
 
 	if (!PropertyHandle.IsValid())
 	{
@@ -774,7 +896,7 @@ bool FQuatStructCustomization<T>::CacheValues(TWeakPtr<IPropertyHandle> Property
 template<typename T>
 bool FQuatStructCustomization<T>::FlushValues(TWeakPtr<IPropertyHandle> PropertyHandlePtr) const
 {
-	auto PropertyHandle = PropertyHandlePtr.Pin();
+	TSharedPtr<IPropertyHandle> PropertyHandle = PropertyHandlePtr.Pin();
 
 	if (!PropertyHandle.IsValid())
 	{
@@ -839,10 +961,13 @@ bool FQuatStructCustomization<T>::FlushValues(TWeakPtr<IPropertyHandle> Property
 				OuterObjects[ValueIndex]->GetArchetypeInstances(ArchetypeInstances);
 				for (UObject* ArchetypeInstance : ArchetypeInstances)
 				{
-					UE::Math::TQuat<T>* CurrentValue = reinterpret_cast<UE::Math::TQuat<T>*>(PropertyHandle->GetValueBaseAddress(reinterpret_cast<uint8*>(ArchetypeInstance)));
-					if (CurrentValue && CurrentValue->Equals(PreviousValue))
+					if (!FOverridableManager::Get().IsEnabled(ArchetypeInstance))
 					{
-						*CurrentValue = NewValue;
+						UE::Math::TQuat<T>* CurrentValue = reinterpret_cast<UE::Math::TQuat<T>*>(PropertyHandle->GetValueBaseAddress(reinterpret_cast<uint8*>(ArchetypeInstance)));
+						if (CurrentValue && CurrentValue->Equals(PreviousValue))
+						{
+							*CurrentValue = NewValue;
+						}
 					}
 				}
 			}

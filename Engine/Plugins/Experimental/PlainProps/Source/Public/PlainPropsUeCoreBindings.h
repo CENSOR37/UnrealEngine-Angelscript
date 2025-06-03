@@ -8,13 +8,14 @@
 #include "Math/Transform.h"
 #include "Misc/Optional.h"
 #include "PlainPropsBind.h"
-#include "PlainPropsBuild.h" // FMemberSchema for TSetDeltaBinding::SaveSet
 #include "PlainPropsIndex.h"
-#include "PlainPropsLoad.h"
-#include "PlainPropsRead.h"
+#include "PlainPropsLoadMember.h"
+#include "PlainPropsSaveMember.h"
 #include "PlainPropsStringUtil.h"
 #include "UObject/NameTypes.h"
 
+namespace Verse { class FNativeString; }
+using FVerseString = Verse::FNativeString;
 
 PP_REFLECT_STRUCT_TEMPLATE(, TTuple, void, Key, Value); // Todo handle TTuple and higher arities
 
@@ -48,12 +49,12 @@ namespace PlainProps::UE
 	//template<typename Ctti>
 	//FStructSchemaId			BindStructInterlaced(TConstArrayView<FMemberBinding> NonCttiMembers);
 	//FStructSchemaId			BindStruct(FStructSchemaId Id, const ICustomBinding& Custom);
-	//FStructSchemaId			BindStruct(FTypeId Type, FOptionalSchemaId Super, TConstArrayView<FNamedMemberBinding> Members, EMemberPresence Occupancy);
+	//FStructSchemaId			BindStruct(FType Type, FOptionalSchemaId Super, TConstArrayView<FNamedMemberBinding> Members, EMemberPresence Occupancy);
 	//void					DropStruct(FStructSchemaId Id) { Types.DropStruct(Id); }
 
 	//template<typename Ctti>
 	//FEnumSchemaId			BindEnum();
-	//FEnumSchemaId			BindEnum(FTypeId Type, EEnumMode Mode, ELeafWidth Width, TConstArrayView<FEnumerator> Enumerators);
+	//FEnumSchemaId			BindEnum(FType Type, EEnumMode Mode, ELeafWidth Width, TConstArrayView<FEnumerator> Enumerators);
 	//void					DropEnum(FEnumSchemaId Id) { Types.DropEnum(Id); }
 //};
 //
@@ -64,10 +65,10 @@ namespace PlainProps::UE
 //	static FMemberId		IndexMember(FAnsiStringView Name)			{ return GReflection.GetIds().NameMember(FName(Name)); }
 //	static FTypenameId		IndexTypename(FAnsiStringView Name)			{ return GReflection.GetIds().MakeTypename(FName(Name)); }
 //	static FScopeId			IndexCurrentModule()						{ return GReflection.GetIds().MakeScope(FName(UE_MODULE_NAME)); }
-//	static FTypeId			IndexNativeType(FAnsiStringView Typename)	{ return {IndexCurrentModule(), IndexTypename(Typename)}; }
-//	static FEnumSchemaId	IndexEnum(FTypeId Name)						;
+//	static FType			IndexNativeType(FAnsiStringView Typename)	{ return {IndexCurrentModule(), IndexTypename(Typename)}; }
+//	static FEnumSchemaId	IndexEnum(FType Name)						;
 //	static FEnumSchemaId	IndexEnum(FAnsiStringView Name)				;
-//	static FStructSchemaId	IndexStruct(FTypeId Name)					;
+//	static FStructSchemaId	IndexStruct(FType Name)					;
 //	static FStructSchemaId	IndexStruct(FAnsiStringView Name)			;
 //	
 //};
@@ -117,11 +118,13 @@ namespace PlainProps::UE
 {
 
 template <typename T, class Allocator>
-struct TArrayBinding : public IItemRangeBinding
+struct TArrayBinding : IItemRangeBinding
 {
 	using SizeType = int32;
 	using ItemType = T;
 	using ArrayType = TArray<T, Allocator>;
+	using IItemRangeBinding::IItemRangeBinding;
+	inline static constexpr std::string_view BindName = TTypename<ArrayType>::RangeBindName;
 
 	virtual void MakeItems(FLoadRangeContext& Ctx) const override
 	{
@@ -148,82 +151,104 @@ struct TArrayBinding : public IItemRangeBinding
 
 //////////////////////////////////////////////////////////////////////////
 
-struct FStringBinding : public ILeafRangeBinding
+template<class StringType>
+struct TStringBinding : ILeafRangeBinding
 {
 	using SizeType = int32;
 	using ItemType = char8_t;
-
+	using CharType = typename StringType::ElementType;
+	using ILeafRangeBinding::ILeafRangeBinding;
+	inline static constexpr std::string_view BindName = TTypename<StringType>::RangeBindName;
+	
 	virtual void SaveLeaves(const void* Range, FLeafRangeAllocator& Out) const override
 	{
-		const TArray<TCHAR>& Src = static_cast<const FString*>(Range)->GetCharArray();
-		int32 SrcLen = Src.Num() - 1;
+		const TArray<CharType>& SrcArray = static_cast<const StringType*>(Range)->GetCharArray();
+		const CharType* Src = SrcArray.GetData();
+		int32 SrcLen = SrcArray.Num() - 1;
 		if (SrcLen <= 0)
 		{
 		}
-		else if constexpr (sizeof(TCHAR) == sizeof(char8_t))
+		else if constexpr (sizeof(CharType) == sizeof(char8_t))
 		{
 			char8_t* Utf8 = Out.AllocateRange<char8_t>(SrcLen);
-			FMemory::Memcpy(Utf8, Src.GetData(), SrcLen);
+			FMemory::Memcpy(Utf8, Src, SrcLen);
 		}
 		else
 		{
-			int32 Utf8Len = FPlatformString::ConvertedLength<UTF8CHAR>(Src.GetData(), SrcLen);
+			int32 Utf8Len = FPlatformString::ConvertedLength<UTF8CHAR>(Src, SrcLen);
 			char8_t* Utf8 = Out.AllocateRange<char8_t>(Utf8Len);
-			UTF8CHAR* Utf8End = FPlatformString::Convert(reinterpret_cast<UTF8CHAR*>(Utf8), Utf8Len, Src.GetData(), SrcLen);	
-			check((char8_t*)Utf8End - Utf8 == Utf8Len);
+			if (Utf8Len == SrcLen)
+			{
+				for (int32 Idx = 0; Idx < SrcLen; ++Idx)
+				{
+					Utf8[Idx] = static_cast<char8_t>(Src[Idx]);
+				}
+			}
+			else
+			{
+				UTF8CHAR* Utf8End = FPlatformString::Convert(reinterpret_cast<UTF8CHAR*>(Utf8), Utf8Len, Src, SrcLen);	
+				check((char8_t*)Utf8End - Utf8 == Utf8Len);
+			}
 		}
 	}
 
 	virtual void LoadLeaves(void* Range, FLeafRangeLoadView Items) const override
 	{
-		TArray<TCHAR>& Dst = static_cast<FString*>(Range)->GetCharArray();
+		TArray<CharType>& Dst = static_cast<StringType*>(Range)->GetCharArray();
 		TRangeView<char8_t> Utf8 = Items.As<char8_t>();
+		// Todo: Better abstraction that hides internal representation
 		const UTF8CHAR* Src = reinterpret_cast<const UTF8CHAR*>(Utf8.begin());
 		int32 SrcLen = static_cast<int32>(Utf8.Num());
 		if (SrcLen == 0)
 		{
 			Dst.Reset();
 		}
-		else if constexpr (sizeof(TCHAR) == sizeof(char8_t))
+		else if constexpr (sizeof(CharType) == sizeof(char8_t))
 		{
-			Dst.SetNum(SrcLen + 1);
+			Dst.SetNumUninitialized(SrcLen + 1);
 			FMemory::Memcpy(Dst.GetData(), Src, SrcLen);
-			Dst[SrcLen] = '\0';	
+			Dst[SrcLen] = CharType('\0');	
 		}
 		else
 		{
-			int32 DstLen = FPlatformString::ConvertedLength<TCHAR>(Src, SrcLen);
-			Dst.SetNum(DstLen + 1);
-			TCHAR* DstEnd = FPlatformString::Convert(Dst.GetData(), DstLen, Src, SrcLen);
-			check(DstEnd - Dst.GetData() == DstLen);
-			*DstEnd = '\0';
+			int32 DstLen = FPlatformString::ConvertedLength<CharType>(Src, SrcLen);
+			Dst.SetNumUninitialized(DstLen + 1);
+			if (DstLen == SrcLen)
+			{
+				CharType* Out = Dst.GetData();
+				for (int32 Idx = 0; Idx < SrcLen; ++Idx)
+				{
+					Out[Idx] = static_cast<CharType>(Src[Idx]);
+				}
+				Out[SrcLen] = '\0';
+			}
+			else
+			{
+				CharType* DstEnd = FPlatformString::Convert(Dst.GetData(), DstLen, Src, SrcLen);
+				check(DstEnd - Dst.GetData() == DstLen);
+				*DstEnd = '\0';
+			}
 		}
 	}
 
-	virtual int64 DiffLeaves(const void* RangeA, const void* RangeB) const override
+	virtual bool DiffLeaves(const void* RangeA, const void* RangeB) const override
 	{
-		const FString& A = *static_cast<const FString*>(RangeA);
-		const FString& B = *static_cast<const FString*>(RangeB);
-		int32 ALen = A.Len();
-		int32 BLen = B.Len();
-
-		if (int32 LenDiff = ALen - BLen)
-		{
-			return LenDiff;
-		}
-
-		// Case-sensitive comparison
-		return ALen ? FMemory::Memcmp(A.GetCharArray().GetData(), B.GetCharArray().GetData(), ALen * sizeof(TCHAR)) : 0;
+		const StringType& A = *static_cast<const StringType*>(RangeA);
+		const StringType& B = *static_cast<const StringType*>(RangeB);
+		// Case-sensitive unnormalized comparison
+		return Diff(A.Len(), B.Len(), GetData(A), GetData(B), sizeof(CharType));
 	}
 };
 
 //////////////////////////////////////////////////////////////////////////
 
 template <typename T>
-struct TUniquePtrBinding : public IItemRangeBinding
+struct TUniquePtrBinding : IItemRangeBinding
 {
 	using SizeType = bool;
 	using ItemType = T;
+	using IItemRangeBinding::IItemRangeBinding;
+	inline static constexpr std::string_view BindName = "UniquePtr";
 
 	virtual void MakeItems(FLoadRangeContext& Ctx) const override
 	{
@@ -261,44 +286,37 @@ struct TUniquePtrBinding : public IItemRangeBinding
 //////////////////////////////////////////////////////////////////////////
 
 template <typename T>
-struct TOptionalBinding : public IItemRangeBinding
+struct TOptionalBinding : IItemRangeBinding
 {
 	using SizeType = bool;
 	using ItemType = T;
+	using IItemRangeBinding::IItemRangeBinding;
+	inline static constexpr std::string_view BindName = "Optional";
 
 	virtual void MakeItems(FLoadRangeContext& Ctx) const override
 	{
 		TOptional<T>& Opt = Ctx.Request.GetRange<TOptional<T>>();
-		
+		Opt.Reset();
+
 		if (Ctx.Request.NumTotal() == 0)
 		{
-			Opt.Reset();
+			return;
 		}
-		else if constexpr (std::is_default_constructible_v<T>)
+		
+		if constexpr (std::is_default_constructible_v<T>)
 		{
-			if (!Opt)
-			{
-				Opt.Emplace();
-			}
+			Opt.Emplace();
 			Ctx.Items.Set(reinterpret_cast<T*>(&Opt), 1);
 		}
-		else if (Opt)
+		else if (Ctx.Request.IsFirstCall())
 		{
-			Ctx.Items.Set(reinterpret_cast<T*>(&Opt), 1);
+			Ctx.Items.SetUnconstructed();
+			Ctx.Items.RequestFinalCall();
+			Ctx.Items.Set(reinterpret_cast<T*>(&Opt), 1);	
 		}
-		else
+		else // Move-construct from self reference
 		{
-			if (Ctx.Request.IsFirstCall())
-			{
-				Ctx.Items.SetUnconstructed();
-				Ctx.Items.RequestFinalCall();
-				Ctx.Items.Set(reinterpret_cast<T*>(&Opt), 1);	
-			}
-			else
-			{
-				// Move-construct from self reference
-				Opt.Emplace(reinterpret_cast<T&&>(Opt));
-			}
+			Opt.Emplace(reinterpret_cast<T&&>(Opt));
 		}
 	}
 
@@ -313,11 +331,13 @@ struct TOptionalBinding : public IItemRangeBinding
 //////////////////////////////////////////////////////////////////////////
 
 template <typename T, typename KeyFuncs, typename SetAllocator>
-struct TSetBinding : public IItemRangeBinding
+struct TSetBinding : IItemRangeBinding
 {
 	using SizeType = int32;
 	using ItemType = T;
 	using SetType = TSet<T, KeyFuncs, SetAllocator>;
+	using IItemRangeBinding::IItemRangeBinding;
+	inline static constexpr std::string_view BindName = TTypename<SetType>::RangeBindName;
 
 	virtual void MakeItems(FLoadRangeContext& Ctx) const override
 	{
@@ -389,7 +409,11 @@ struct TSetBinding : public IItemRangeBinding
 		static_assert(offsetof(TSetElement<T>, Value) == 0);
 		const TSparseArray<TSetElement<T>>& Elems = Ctx.Request.GetRange<TSparseArray<TSetElement<T>>>();
 
-		if (FExistingItemSlice LastRead = Ctx.Items.Slice)
+		if (Elems.IsEmpty())
+		{
+			Ctx.Items.SetAll(nullptr, 0, sizeof(TSetElement<T>));
+		}
+		else if (FExistingItemSlice LastRead = Ctx.Items.Slice)
 		{
 			// Continue partial response
 			const TSetElement<T>* NextElem = static_cast<const TSetElement<T>*>(LastRead.Data) + LastRead.Num + /* skip known invalid */ 1;
@@ -397,8 +421,7 @@ struct TSetBinding : public IItemRangeBinding
 		}
 		else if (Elems.IsCompact())
 		{
-			int32 Num = Elems.Num();
-			Ctx.Items.SetAll(Num ? &Elems[0] : nullptr, Num);
+			Ctx.Items.SetAll(&Elems[0], Elems.Num());
 		}
 		else
 		{
@@ -420,9 +443,63 @@ struct TSetBinding : public IItemRangeBinding
 
 //////////////////////////////////////////////////////////////////////////
 
+// Only used for non-default constructible pairs
+template <typename K, typename V>
+struct TPairBinding : ICustomBinding
+{
+	using Type = TPair<K,V>;
+
+	template<class Ids>
+	TPairBinding(TCustomInit<Ids> Init)
+	: MemberIds{Ids::IndexMember("Key"), Ids::IndexMember("Value")}
+	, Key(Init, { MemberIds[0] })
+	, Value(Init, { MemberIds[1] })
+	{}
+
+	void Save(FMemberBuilder& Dst, const TPair<K,V>& Src, const Type* Default, const FSaveContext& Ctx) const
+	{
+		Dst.Add(MemberIds[0], Key.SaveMember(Src.Key, Ctx));
+		Dst.Add(MemberIds[1], Value.SaveMember(Src.Value, Ctx));
+	}
+		
+	void Load(TPair<K,V>& Dst, FStructLoadView Src, ECustomLoadMethod Method) const
+	{
+		FMemberLoader Members(Src);
+		check(Members.PeekName() == MemberIds[0]);
+		if (Method == ECustomLoadMethod::Construct)
+		{
+			Key.ConstructAndLoadMember(/* out */ &Dst.Key, /* in-out */ Members);
+			Value.ConstructAndLoadMember(/* out */ &Dst.Value, /* in-out */ Members);		
+		}
+		else
+		{
+			Key.LoadMember(/* out */ Dst.Key, /* in-out */ Members);
+			Value.LoadMember(/* out */ Dst.Value, /* in-out */ Members);				
+		}
+	}
+
+	template<typename ContextType>
+	bool Diff(const TPair<K,V>& A, const TPair<K,V>& B, ContextType& Ctx) const
+	{
+		return Key.DiffMember(A.Key, B.Key, MemberIds[0], Ctx) || 
+			Value.DiffMember(A.Value, B.Value, MemberIds[1], Ctx);
+	}
+
+	const FMemberId				MemberIds[2];
+	const TMemberSerializer<K>	Key;
+	const TMemberSerializer<V>	Value;
+};
+
+//////////////////////////////////////////////////////////////////////////
+
 template <typename K, typename V, typename SetAllocator, typename KeyFuncs>
 struct TMapBinding : public TSetBinding<TPair<K, V>, KeyFuncs, SetAllocator>
-{};
+{
+	using MapType = TMap<K, V, SetAllocator, KeyFuncs>;
+	using Super = TSetBinding<TPair<K, V>, KeyFuncs, SetAllocator>;
+	using Super::Super;
+	inline static constexpr std::string_view BindName = TTypename<MapType>::RangeBindName;
+};
 
 //////////////////////////////////////////////////////////////////////////
 
@@ -430,220 +507,283 @@ struct TMapBinding : public TSetBinding<TPair<K, V>, KeyFuncs, SetAllocator>
 struct FTransformBinding : ICustomBinding
 {
 	using Type = FTransform;
-	inline static constexpr EMemberPresence Occupancy = EMemberPresence::AllowSparse;
 	enum class EMember : uint8 { Translate, Rotate, Scale };
-	const FMemberId MemberIds[3];
-	const FStructSchemaId VectorId;
-	const FStructSchemaId QuatId;
+	const FMemberId		MemberIds[3];
+	const FBindId		VectorId;
+	const FBindId		QuatId;
 
 	template<class Ids>
-	FTransformBinding(TCustomInit<Ids>/*, const FDeclarations& Declared*/)
+	FTransformBinding(TCustomInit<Ids>)
 	: MemberIds{Ids::IndexMember("Translate"), Ids::IndexMember("Rotate"), Ids::IndexMember("Scale")}
-	, VectorId(GetStructDeclId<Ids, FVector>())
-	, QuatId(GetStructDeclId<Ids, FQuat>())
+	, VectorId(GetStructBindId<Ids, FVector>())
+	, QuatId(GetStructBindId<Ids, FQuat>())
 	{}
 
 	PLAINPROPS_API void	Save(FMemberBuilder& Dst, const FTransform& Src, const FTransform* Default, const FSaveContext& Context) const;
-	PLAINPROPS_API void	Load(FTransform& Dst, FStructView Src, ECustomLoadMethod Method, const FLoadBatch& Batch) const;
-	inline static bool	Diff(const FTransform& A, const FTransform& B) { return !A.Equals(B, 0.0); }
+	PLAINPROPS_API void	Load(FTransform& Dst, FStructLoadView Src, ECustomLoadMethod Method) const;
+	PLAINPROPS_API bool Diff(const FTransform& A, const FTransform& B, FDiffContext& Ctx) const;
+	inline static  bool Diff(const FTransform& A, const FTransform& B, const FBindContext&) { return !A.Equals(B, 0.0); }
 };
 
 //////////////////////////////////////////////////////////////////////////
 
-struct FSetDeltaIds
+struct FGuidBinding : ICustomBinding
 {
-	enum class EMember : uint8 { Del, Add };
-	const FMemberId MemberIds[2];
+	using Type = FGuid;
+	const FMemberId MemberIds[4];
+
+	template<class Ids>
+	FGuidBinding(TCustomInit<Ids>)
+	: MemberIds{Ids::IndexMember("A"), Ids::IndexMember("B"), Ids::IndexMember("C"), Ids::IndexMember("D")}
+	{}
+
+	PLAINPROPS_API void	Save(FMemberBuilder& Dst, const FGuid& Src, const FGuid* Default, const FSaveContext&) const;
+	PLAINPROPS_API void	Load(FGuid& Dst, FStructLoadView Src, ECustomLoadMethod Method) const;
+	inline static  bool Diff(FGuid A, FGuid B, const FBindContext&) { return A != B; }
+};
+
+//////////////////////////////////////////////////////////////////////////
+
+struct FColorBinding : ICustomBinding
+{
+	using Type = FColor;
+	const FMemberId MemberIds[4];
+
+	template<class Ids>
+	FColorBinding(TCustomInit<Ids>)
+	: MemberIds{Ids::IndexMember("B"), Ids::IndexMember("G"), Ids::IndexMember("R"), Ids::IndexMember("A")}
+	{}
+
+	PLAINPROPS_API void	Save(FMemberBuilder& Dst, const FColor& Src, const FColor* Default, const FSaveContext&) const;
+	PLAINPROPS_API void	Load(FColor& Dst, FStructLoadView Src, ECustomLoadMethod Method) const;
+	inline static  bool Diff(FColor A, FColor B, const FBindContext&) { return A != B; }
+};
+
+//////////////////////////////////////////////////////////////////////////
+
+struct FLinearColorBinding : ICustomBinding
+{
+	using Type = FLinearColor;
+	const FMemberId MemberIds[4];
+
+	template<class Ids>
+	FLinearColorBinding(TCustomInit<Ids>)
+	: MemberIds{Ids::IndexMember("R"), Ids::IndexMember("G"), Ids::IndexMember("B"), Ids::IndexMember("A")}
+	{}
+
+	PLAINPROPS_API void	Save(FMemberBuilder& Dst, const FLinearColor& Src, const FLinearColor* Default, const FSaveContext&) const;
+	PLAINPROPS_API void	Load(FLinearColor& Dst, FStructLoadView Src, ECustomLoadMethod Method) const;
+	inline static  bool Diff(FLinearColor A, FLinearColor B, const FBindContext&) { return A != B; }
+};
+
+//////////////////////////////////////////////////////////////////////////
+
+struct FBaseDeltaBinding
+{
+	enum class EOp { Del, Add };
+	FMemberId MemberIds[2];
+	FMemberId DelId() const { return MemberIds[(uint32)EOp::Del]; }
+	FMemberId AddId() const { return MemberIds[(uint32)EOp::Add]; }
 	
 	template<class Ids>	
-	FSetDeltaIds(TCustomInit<Ids>)
+	FBaseDeltaBinding(TInit<Ids>)
 	: MemberIds{Ids::IndexMember("Del"), Ids::IndexMember("Add")}
 	{}
 
 	template<class Ids>	
-	static FSetDeltaIds Cache()
+	static FBaseDeltaBinding Cache()
 	{
-		static FSetDeltaIds Out(TCustomInit<Ids>{});
+		static FBaseDeltaBinding Out(TInit<Ids>{});
 		return Out;
 	}
 };
 
-template <typename T, typename KeyFuncs, typename SetAllocator>
-struct TSetDeltaBinding : ICustomBinding, FSetDeltaIds
+template <typename SetType, typename KeyType>
+struct TBaseDeltaBinding : ICustomBinding, FBaseDeltaBinding
 {
-	using Type = TSet<T, KeyFuncs, SetAllocator>;
-	using FSet = Type;
-	using FSetBinding = TSetBinding<T, KeyFuncs, SetAllocator>;
-	using FRangeMemberHelper = TRangeMemberHelper<FSetBinding>;
-	static constexpr EMemberPresence Occupancy = EMemberPresence::AllowSparse;
-	static constexpr uint16 NumInnerRanges = FRangeMemberHelper::NumRanges - 1;
-
-	struct FCustomTypename
-	{
-		inline static constexpr std::string_view DeclName = "SetDelta";
-		inline static constexpr std::string_view BindName = Concat<DeclName, ShortTypename<KeyFuncs>, ShortTypename<SetAllocator>>;
-		inline static constexpr std::string_view Namespace;
-		using Parameters = std::tuple<T>;
-	};
-
-	FRangeMemberHelper InnerRange;
+	using Type = SetType;
+	using ElemType = typename SetType::ElementType;
+	static constexpr ERangeSizeType MaxSize = ERangeSizeType::S32;
+	static constexpr bool bIsSet = std::is_same_v<KeyType, ElemType>;
 	
+	const TMemberSerializer<ElemType> Elems;
+
 	template<class Ids>	
-	TSetDeltaBinding(TCustomInit<Ids>)
-	: FSetDeltaIds(FSetDeltaIds::Cache<Ids>())
+	TBaseDeltaBinding(TCustomInit<Ids> Init)
+	: FBaseDeltaBinding(FBaseDeltaBinding::Cache<Ids>())
+	, Elems(Init, bIsSet ? MakeArrayView(MemberIds) : MakeArrayView({AddId()}))
+	{}
+
+	template<typename KeyOrElemType>
+	static const KeyOrElemType& Get(const ElemType& Elem)
 	{
-		InnerRange.template Init<Ids>();
+		if constexpr (std::is_same_v<KeyOrElemType, ElemType>)
+		{
+			return Elem;
+		}
+		else
+		{
+			return Elem.Key;
+		}
+	}
+
+	// Todo: Reimplement with Assign/Remove/Insert like SaveSetDelta in PlainPropsUObjectBindings.cpp
+	inline void SaveDelta(FMemberBuilder& Dst, const SetType& Src, const SetType* Default, const FSaveContext& Ctx, const TMemberSerializer<KeyType>& Keys) const
+	{
+		if (Src.IsEmpty())
+		{
+			if (Default && !Default->IsEmpty())
+			{
+				Dst.AddRange(DelId(), SaveAll<KeyType>(*Default, Keys, Ctx));
+			}
+		}
+		else if (Default && !Default->IsEmpty())
+		{
+			TBitArray<> DelSubset(false, Default->GetMaxIndex());
+			for (auto It = Default->CreateConstIterator(); It; ++It)
+			{
+				DelSubset[It.GetId().AsInteger()] = !Src.Contains(Get<KeyType>(*It));
+			}
+			if (DelSubset.Find(true) != INDEX_NONE)
+			{
+				Dst.AddRange(DelId(), SaveSome<KeyType>(*Default, DelSubset, Keys, Ctx));
+			}
+
+			TBitArray<> AddSubset(false, Src.GetMaxIndex());
+			for (auto It = Src.CreateConstIterator(); It; ++It)
+			{
+				AddSubset[It.GetId().AsInteger()] = !ContainsValue(*Default, *It);
+			}
+			if (AddSubset.Find(true) != INDEX_NONE)
+			{
+				Dst.AddRange(AddId(), SaveSome<ElemType>(Src, AddSubset, Elems, Ctx));
+			}
+		}
+		else
+		{
+			Dst.AddRange(AddId(), SaveAll<ElemType>(Src, Elems, Ctx));
+		}
+	}
+
+	template<typename ItemType>
+	FTypedRange SaveAll(const SetType& Set, const TMemberSerializer<ItemType>& Schema, const FSaveContext& Ctx) const
+	{
+		check(!Set.IsEmpty());
+
+		TRangeSaver<ItemType> Items(Ctx, static_cast<uint64>(Set.Num()), Schema);
+		for (const ElemType& Elem : Set)
+		{
+			Items.AddItem(Get<ItemType>(Elem));
+		}
+		return Items.Finalize(MaxSize);
 	}
 	
-	void Save(FMemberBuilder& Dst, const FSet& Src, const FSet* Default, const FSaveContext& Context) const
+	template<typename ItemType>
+	FTypedRange SaveSome(const SetType& Set, const TBitArray<>& Subset, const TMemberSerializer<ItemType>& Schema, const FSaveContext& Ctx) const
 	{
-		if (Default && !Default->IsEmpty())
+		TRangeSaver<ItemType> Items(Ctx, Subset.CountSetBits(), Schema);
+		for (int32 Idx = 0, Max = Set.GetMaxIndex(); Idx < Max; ++Idx)
 		{
-			// Inefficient, mimic FSetProperty::SerializeItem for better perf
-			SaveSet(Dst, MemberIds[(uint8)EMember::Del], Default->Difference(Src), Context);
-			SaveSet(Dst, MemberIds[(uint8)EMember::Add], Src.Difference(*Default), Context);
+			if (Subset[Idx])
+			{
+				const ElemType& Elem = Set.Get(FSetElementId::FromInteger(Idx));
+				Items.AddItem(Get<ItemType>(Elem));
+			}
 		}
-		else if (Src.Num())
-		{
-			SaveSet(Dst, MemberIds[(uint8)EMember::Add], Src, Context);
-		}
+		return Items.Finalize(MaxSize);
 	}
 
-	void SaveSet(FMemberBuilder& Dst, FMemberId Name, const FSet& Set, const FSaveContext& Ctx) const
+	inline void LoadDelta(Type& Dst, FStructLoadView Src, ECustomLoadMethod Method, const TMemberSerializer<KeyType>& Keys) const
 	{
-		if (int32 Num = Set.Num())
-		{
-			// Start of a more optimized version that saves typed values directly w/o leaning on TSetBinding
-			//
-			//FBuiltRange* Range;
-			//if constexpr (LeafType<T>)
-			//{
-			//	Range = FBuiltRange::Create(Ctx.Scratch, Num, sizeof(T));
-			//	T* OutIt = static_cast<T*>(Range->Data);
-			//	//const TSparseArray<TSetElement<T>& Elements = reinterpret_cast<const TSparseArray<TSetElement<T>>&>(Values);
-			//	//if (Elements.IsCompact())
-			//	//{
-			//	//	FMemory::Memcpy(Range->Data, Elements.GetData(), sizeof(T) * Num);
-			//	//}
-			//	//else 
-			//	for (T Leaf : Set)
-			//	{
-			//		*OutIt++ = Leaf;
-			//	}
-			//}
-			//else 
-			//{
-			//	Range = SaveRange(&Set, InnerRange.MakeBinding(/* offset*/ 0), Ctx);
-			//}
-
-			// Lean on TSetBinding for now, less efficient but simpler
-			FBuiltRange* Range = SaveRange(&Set, InnerRange.MakeBinding(/* offset*/ 0), Ctx);
-			FMemberSchema Schema = MakeNestedRangeSchema(InnerRange.MaxSize, InnerRange.InnerSchemaTypes, InnerRange.InnermostSchema);
-			Dst.AddRange(Name, { Schema, Range });	
-		}
-
-	}
-
-	inline void Load(FSet& Dst, FStructView Src, ECustomLoadMethod Method, const FLoadBatch& Batch) const
-	{
-		FMemberReader Members(Src);
+		FMemberLoader Members(Src);
 
 		if (Method == ECustomLoadMethod::Construct)
 		{
-			::new (&Dst) FSet;
+			::new (&Dst) SetType;
 		}
 				
-		if (Members.HasMore())
+		while (Members.HasMore())
 		{
-			if (Members.PeekName() == MemberIds[(uint8)EMember::Add])
+			if (Members.PeekNameUnchecked() == AddId())
 			{
-				ApplyItems<EMember::Add>(Dst, Members.GrabRange(), Batch);
-			}
-			else
-			{
-				check(Members.PeekName() == MemberIds[(uint8)EMember::Del]);
-				ApplyItems<EMember::Del>(Dst, Members.GrabRange(), Batch);
-		
-				if (Members.HasMore())
-				{
-					check(Members.PeekName() == MemberIds[(uint8)EMember::Add]);
-					ApplyItems<EMember::Add>(Dst, Members.GrabRange(), Batch);
-				}
+				ApplyItems<EOp::Add, ElemType>(Dst, Members.GrabRange(), Elems);
+				check(!Members.HasMore());
+				break;
 			}
 
-			check(!Members.HasMore());
+			check(Members.PeekNameUnchecked() == DelId());
+			ApplyItems<EOp::Del, KeyType>(Dst, Members.GrabRange(), Keys);
 		}
 	}
 
-	template<EMember Op>
-	void ApplyItems(FSet& Out, FRangeView Items, const FLoadBatch& Batch) const
+	template<EOp Op, typename T>
+	void ApplyItems(SetType& Out, FRangeLoadView Items, const TMemberSerializer<T>& Schema) const
 	{
 		check(!Items.IsEmpty());
-
-		if constexpr (Op == EMember::Add && !LeafType<T>)
+ 
+		if constexpr (Op == EOp::Add && !LeafType<T>)
 		{
 			Out.Reserve(static_cast<int32>(Items.Num()));
 		}
 
 		if constexpr (LeafType<T>)
 		{
-			ApplyLeaves<Op>(Out, Items.AsLeaves().As<T>());
+			ApplyLeaves<Op, T>(Out, Items.AsLeaves());
 		}
-		else if constexpr (NumInnerRanges)
+		else if constexpr (TMemberSerializer<T>::Kind == EMemberKind::Struct)
 		{
-			ApplyRanges<Op>(Out, Items.AsRanges(), Batch);
-		}
-		else 
-		{
-			ApplyStructs<Op>(Out, Items.AsStructs(), Batch);
-		}
-	}
-	
-	template<EMember Op>
-	void ApplyLeaves(FSet& Out, TRangeView<T> Items) const
-	{
-		if constexpr (Op == EMember::Add)
-		{
-			Out.Append(MakeArrayView(Items));
+			ApplyStructs<Op, T>(Out, Items.AsStructs());
 		}
 		else
 		{
-			for (T Item : Items)
-			{
-				Out.Remove(Item);
-			}
+			ApplyRanges<Op, T>(Out, Items.AsRanges(), Schema);
 		}
 	}
 
-	template<EMember Op>
-	void ApplyRanges(FSet& Out, FNestedRangeView Items, const FLoadBatch& Batch) const
+	template<EOp Op, typename T>
+	void ApplyLeaves(SetType& Out, FLeafRangeLoadView Items) const requires (Op == EOp::Add && !std::is_same_v<T, bool>)
+	{
+		Out.Append(MakeArrayView(Items.As<T>()));
+	}
+
+	template<EOp Op, typename T>
+	void ApplyLeaves(SetType& Out, FLeafRangeLoadView Items) const
+	{
+		for (T Item : Items.As<T>())
+		{
+			ApplyItem<Op>(Out, Item);
+		}
+	}
+
+	template<EOp Op, typename T>
+	void ApplyRanges(SetType& Out, FNestedRangeLoadView Items, const TMemberSerializer<T>& Schema) const
 	{
 		static_assert(std::is_default_constructible_v<T>, TEXT("Ranges must be default-constructible"));
 
-		TConstArrayView<FRangeBinding> InnerRangeBindings(InnerRange.RangeBindings + 1, NumInnerRanges);
-		for (FRangeView Item : Items)
+		TConstArrayView<FRangeBinding> Bindings(Schema.Bindings, Schema.NumRanges);
+		for (FRangeLoadView Item : Items)
 		{
 			T Tmp;
-			LoadRange(&Tmp, Item, InnerRange.MaxSize, InnerRangeBindings, Batch);
+			LoadRange(&Tmp, Item, Bindings);
 			ApplyItem<Op>(Out, MoveTemp(Tmp));
 		}
 	}
 	
-	template<EMember Op>
-	void ApplyStructs(FSet& Out, FStructRangeView Items, const FLoadBatch& Batch) const
+	template<EOp Op, typename T>
+	void ApplyStructs(SetType& Out, FStructRangeLoadView Items) const
 	{
-		for (FStructView Item : Items)
+		for (FStructLoadView Item : Items)
 		{
 			if constexpr (std::is_default_constructible_v<T>)
 			{
 				T Tmp;
-				LoadStruct(&Tmp, Item, Batch);
+				LoadStruct(&Tmp, Item);
 				ApplyItem<Op>(Out, MoveTemp(Tmp));
 			}
 			else
 			{
 				alignas(T) uint8 Buffer[sizeof(T)];
-				ConstructAndLoadStruct(Buffer, Item, Batch);
+				ConstructAndLoadStruct(Buffer, Item);
 				T& Tmp = *reinterpret_cast<T*>(Buffer);
 				ApplyItem<Op>(Out, MoveTemp(Tmp));
 				Tmp.~T();
@@ -651,12 +791,12 @@ struct TSetDeltaBinding : ICustomBinding, FSetDeltaIds
 		}
 	}
 	
-	template<EMember Op>
-	void ApplyItem(FSet& Out, T&& Item) const
+	template<EOp Op, typename T>
+	void ApplyItem(SetType& Out, T&& Item) const
 	{
-		if constexpr (Op == EMember::Add)
+		if constexpr (Op == EOp::Add)
 		{
-			Out.Emplace(MoveTemp(Item));
+			Out.Add(MoveTemp(Item));
 		}
 		else
 		{
@@ -664,16 +804,29 @@ struct TSetDeltaBinding : ICustomBinding, FSetDeltaIds
 		}
 	}
 
-	inline static bool Diff(const FSet& A, const FSet& B)
+	inline static bool ContainsValue(const Type& Set, const ElemType& Elem)
 	{
-		if (A.Num() != B.Num())
+		if constexpr (bIsSet)
+		{
+			return Set.Contains(Elem);
+		}
+		else
+		{
+			const auto* Value = Set.Find(Elem.Key);
+			return Value && *Value == Elem.Value;
+		}
+	}
+
+	inline static bool Diff(const Type& As, const Type& Bs, const FBindContext&)
+	{
+		if (As.Num() != Bs.Num())
 		{
 			return true;
 		}
 
-		for (const T& AKey : A)
+		for (const ElemType& A : As)
 		{
-			if (!B.Contains(AKey))
+			if (!ContainsValue(Bs, A))
 			{
 				return true;
 			}
@@ -682,6 +835,70 @@ struct TSetDeltaBinding : ICustomBinding, FSetDeltaIds
 		return false;
 	}
 };
+
+template <typename T, typename KeyFuncs, typename SetAllocator>
+struct TSetDeltaBinding : TBaseDeltaBinding<TSet<T, KeyFuncs, SetAllocator>, T>
+{
+	using SetType = TSet<T, KeyFuncs, SetAllocator>;
+	using Super = TBaseDeltaBinding<SetType, T>;
+
+	struct FCustomTypename
+	{
+		inline static constexpr std::string_view DeclName = "SetDelta";
+		inline static constexpr std::string_view BindName = Concat<DeclName, ShortTypename<KeyFuncs>, ShortTypename<SetAllocator>>;
+		inline static constexpr std::string_view Namespace;
+		using Parameters = std::tuple<T>;
+	};
+		
+	template<class Ids>	
+	TSetDeltaBinding(TCustomInit<Ids> Init)
+	: Super(Init)
+	{}
+	
+	inline void Save(FMemberBuilder& Dst, const SetType& Src, const SetType* Default, const FSaveContext& Ctx) const
+	{
+		Super::SaveDelta(Dst, Src, Default, Ctx, /* Keys */ Super::Elems);
+	}
+
+	inline void Load(SetType& Dst, FStructLoadView Src, ECustomLoadMethod Method) const
+	{
+		Super::LoadDelta(Dst, Src, Method, /* Keys */ Super::Elems);
+	}
+};
+
+template <typename K, typename V, typename SetAllocator, typename KeyFuncs>
+struct TMapDeltaBinding : TBaseDeltaBinding<TMap<K, V, SetAllocator, KeyFuncs>, K>
+{
+	using MapType = TMap<K, V, SetAllocator, KeyFuncs>;
+	using Super = TBaseDeltaBinding<MapType, K>;
+
+	struct FCustomTypename
+	{
+		inline static constexpr std::string_view DeclName = "MapDelta";
+		inline static constexpr std::string_view BindName = Concat<DeclName, ShortTypename<KeyFuncs>, ShortTypename<SetAllocator>>;
+		inline static constexpr std::string_view Namespace;
+		using Parameters = std::tuple<K, V>;
+	};
+	
+	const TMemberSerializer<K> Keys;
+	
+	template<class Ids>	
+	TMapDeltaBinding(TCustomInit<Ids> Init)
+	: Super(Init)
+	, Keys(Init, {FBaseDeltaBinding::DelId()})
+	{}
+	
+	inline void Save(FMemberBuilder& Dst, const MapType& Src, const MapType* Default, const FSaveContext& Ctx) const
+	{
+		Super::SaveDelta(Dst, Src, Default, Ctx, Keys);
+	}
+
+	inline void Load(MapType& Dst, FStructLoadView Src, ECustomLoadMethod Method) const
+	{
+		Super::LoadDelta(Dst, Src, Method, Keys);
+	}
+};
+
 
 //	template <typename T, typename VariantType>
 //	struct TVariantConstructFromMember
@@ -740,7 +957,7 @@ struct TSetDeltaBinding : ICustomBinding, FSetDeltaIds
 //		}
 //	}
 //
-//	virtual FBuiltStruct*	SaveStruct(const void* Src, const FDebugIds& Debug) const override
+//	virtual FBuiltStruct*	SaveStruct(const void* Src, FDebugIds Debug) const override
 //	{
 //		...
 //	}
@@ -751,33 +968,20 @@ struct TSetDeltaBinding : ICustomBinding, FSetDeltaIds
 namespace PlainProps
 {
 
-template <>
-struct TTypename<FName>
-{
-	inline static constexpr std::string_view DeclName = "Name";
-	inline static constexpr std::string_view Namespace;
-};
-
-template <>
-struct TTypename<FTransform>
-{
-	inline static constexpr std::string_view DeclName = "Transform";
-	inline static constexpr std::string_view Namespace;
-};
+template <> struct TTypename<FName>					{ inline static constexpr std::string_view DeclName = "Name"; };
+template <> struct TTypename<FTransform>			{ inline static constexpr std::string_view DeclName = "Transform"; };
+template <> struct TTypename<FGuid>					{ inline static constexpr std::string_view DeclName = "Guid"; };
+template <> struct TTypename<FColor>				{ inline static constexpr std::string_view DeclName = "Color"; };
+template <> struct TTypename<FLinearColor>			{ inline static constexpr std::string_view DeclName = "LinearColor"; };
+template <> struct TTypename<FString>				{ inline static constexpr std::string_view RangeBindName = "String"; };
+template <> struct TTypename<FUtf8String>			{ inline static constexpr std::string_view RangeBindName = "Utf8String"; };
+template <> struct TTypename<FAnsiString>			{ inline static constexpr std::string_view RangeBindName = "AnsiString"; };
 
 template <typename K, typename V>
 struct TTypename<TPair<K,V>>
 {
 	inline static constexpr std::string_view DeclName = "Pair";
-	inline static constexpr std::string_view Namespace;
 	using Parameters = std::tuple<K, V>;
-};
-
-template <>
-struct TTypename<FString>
-{
-	inline static constexpr std::string_view RangeBindName = "String";
-	inline static constexpr std::string_view Namespace;
 };
 
 inline static constexpr std::string_view UeArrayName = "Array";
@@ -788,7 +992,6 @@ template<typename T, typename Allocator>
 struct TTypename<TArray<T, Allocator>>
 {
 	inline static constexpr std::string_view RangeBindName = Concat<UeArrayName, ShortTypename<Allocator>>;
-	inline static constexpr std::string_view Namespace;
 };
 
 template<>
@@ -814,18 +1017,16 @@ template <typename T, typename KeyFuncs, typename SetAllocator>
 struct TTypename<TSet<T, KeyFuncs, SetAllocator>>
 {
 	inline static constexpr std::string_view RangeBindName = Concat<UeSetName, ShortTypename<KeyFuncs>, ShortTypename<SetAllocator>>;
-	inline static constexpr std::string_view Namespace;
 };
 
 template <typename K, typename V, typename SetAllocator, typename KeyFuncs>
 struct TTypename<TMap<K, V, SetAllocator, KeyFuncs>>
 {
 	inline static constexpr std::string_view RangeBindName = Concat<UeMapName, ShortTypename<SetAllocator>, ShortTypename<KeyFuncs>>;
-	inline static constexpr std::string_view Namespace;
 };
 
 template<>
-PLAINPROPS_API void AppendString(FString& Out, const FName& Name);
+PLAINPROPS_API void AppendString(FUtf8StringBuilderBase& Out, const FName& Name);
 
 template<typename T, typename Allocator>
 struct TRangeBind<TArray<T, Allocator>>
@@ -833,11 +1034,10 @@ struct TRangeBind<TArray<T, Allocator>>
 	using Type = UE::TArrayBinding<T, Allocator>;
 };
 
-template<>
-struct TRangeBind<FString>
-{
-	using Type = UE::FStringBinding;
-};
+template<> struct TRangeBind<FString> { using Type = UE::TStringBinding<FString>; };
+template<> struct TRangeBind<FAnsiString> {	using Type = UE::TStringBinding<FAnsiString>; };
+template<> struct TRangeBind<FUtf8String> {	using Type = UE::TStringBinding<FUtf8String>; };
+template<> struct TRangeBind<FVerseString> { using Type = UE::TStringBinding<FVerseString>; };
 
 template<typename T>
 struct TRangeBind<TUniquePtr<T>>
@@ -851,10 +1051,22 @@ struct TRangeBind<TSet<T, KeyFuncs, SetAllocator>>
 	using Type = UE::TSetBinding<T, KeyFuncs, SetAllocator>;
 };
 
+template <typename T, typename KeyFuncs, typename SetAllocator>
+struct TCustomDeltaBind<TSet<T, KeyFuncs, SetAllocator>>
+{
+	using Type = UE::TSetDeltaBinding<T, KeyFuncs, SetAllocator>;
+};
+
 template <typename K, typename V, typename SetAllocator, typename KeyFuncs>
 struct TRangeBind<TMap<K, V, SetAllocator, KeyFuncs>>
 {
 	using Type = UE::TMapBinding<K, V, SetAllocator, KeyFuncs>;
+};
+
+template <typename K, typename V, typename SetAllocator, typename KeyFuncs>
+struct TCustomDeltaBind<TMap<K, V, SetAllocator, KeyFuncs>>
+{
+	using Type = UE::TMapDeltaBinding<K, V, SetAllocator, KeyFuncs>;
 };
 
 template<typename T>
@@ -863,10 +1075,25 @@ struct TRangeBind<TOptional<T>>
 	using Type = UE::TOptionalBinding<T>;
 };
 
-template<>
-struct TCustomBind<FTransform>
+template<> struct TOccupancyOf<FQuat> : FRequireAll {};
+template<> struct TOccupancyOf<FVector> : FRequireAll {};
+template<> struct TOccupancyOf<FGuid> : FRequireAll {};
+template<> struct TOccupancyOf<FColor> : FRequireAll {};
+template<> struct TOccupancyOf<FLinearColor> : FRequireAll {};
+
+template<> struct TCustomBind<FTransform> {	using Type = UE::FTransformBinding; };
+template<> struct TCustomBind<FGuid> { using Type = UE::FGuidBinding; };
+template<> struct TCustomBind<FColor> { using Type = UE::FColorBinding; };
+template<> struct TCustomBind<FLinearColor> { using Type = UE::FLinearColorBinding; };
+
+
+template<typename K, typename V>
+struct TOccupancyOf<TPair<K, V>> : FRequireAll {};
+
+template<typename K, typename V> requires (!std::is_default_constructible_v<TPair<K,V>>)
+struct TCustomBind<TPair<K, V>>
 {
-	using Type = UE::FTransformBinding;
+	using Type = UE::TPairBinding<K, V>;
 };
 
 } // namespace PlainProps

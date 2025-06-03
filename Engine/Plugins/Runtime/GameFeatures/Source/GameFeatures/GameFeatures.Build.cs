@@ -24,12 +24,20 @@ namespace UnrealBuildTool.Rules
 					"AssetRegistry",
 					"GameplayTags",
 					"InstallBundleManager",
+					"IoStoreOnDemandCore",
 					"Json",
 					"JsonUtilities",
 					"PakFile",
 					"Projects",
 					"RenderCore", // required for FDeferredCleanupInterface
 					"TraceLog",
+				}
+			);
+
+			PublicIncludePathModuleNames.AddRange(
+				new string[]
+				{
+					"IoStoreOnDemandCore",
 				}
 			);
 

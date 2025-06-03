@@ -10,7 +10,6 @@
 #include "Misc/CommandLine.h"
 #include "Stats/Stats.h"
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
 namespace UE::HttpRequestCommon::Private
 {
 
@@ -22,13 +21,6 @@ TAutoConsoleVariable<bool> CVarHttpLogJsonResponseOnly(
 );
 
 }
-
-TAutoConsoleVariable<bool> CVarHttpSetGeneralFailureReasonFromCommonCode(
-	TEXT("http.SetGeneralFailureReasonFromCommonCode"),
-	true,
-	TEXT("Temporary hotfixable cvar: when enabled, set general failure reason from common code instead."),
-	ECVF_SaveForNextBoot
-);
 
 FHttpRequestCommon::FHttpRequestCommon()
 	: RequestStartTimeAbsoluteSeconds(FPlatformTime::Seconds())
@@ -63,6 +55,10 @@ EHttpFailureReason FHttpRequestCommon::GetFailureReason() const
 
 bool FHttpRequestCommon::PreCheck() const
 {
+#if !UE_HTTP_SUPPORT_VERB_CONNECT
+	checkf(!GetVerb().Equals(FString("CONNECT"), ESearchCase::IgnoreCase), TEXT("CONNECT verb is not supported on this platform."));
+#endif
+
 	// Disabled http request processing
 	if (!FHttpModule::Get().IsHttpEnabled())
 	{
@@ -105,7 +101,7 @@ bool FHttpRequestCommon::PreCheck() const
 	return true;
 }
 
-bool FHttpRequestCommon::WillTriggerMockFailure()
+bool FHttpRequestCommon::TriggerMockFailure()
 {
 	TOptional<int32> MockResponseCode = FHttpModule::Get().GetHttpManager().GetMockFailure(GetURL());
 	if (MockResponseCode.IsSet())
@@ -113,14 +109,16 @@ bool FHttpRequestCommon::WillTriggerMockFailure()
 		if (MockResponseCode.GetValue() == EHttpResponseCodes::Unknown)
 		{
 			int32 HttpConnectionTimeout = FHttpModule::Get().GetHttpConnectionTimeout();
-			TWeakPtr<FHttpRequestCommon> RequestWeakPtr(SharedThis(this));
-			FHttpModule::Get().GetHttpManager().AddHttpThreadTask([RequestWeakPtr]() {
-				if (TSharedPtr<FHttpRequestCommon> RequestPtr = RequestWeakPtr.Pin())
-				{
-					RequestPtr->SetFailureReason(EHttpFailureReason::ConnectionError);
-					RequestPtr->FinishRequestNotInHttpManager();
-				}
+			TSharedPtr<FHttpRequestCommon> RequestPtr(SharedThis(this));
+			FHttpModule::Get().GetHttpManager().AddHttpThreadTask([RequestPtr]() mutable {
+				RequestPtr->SetFailureReason(EHttpFailureReason::ConnectionError);
+				RequestPtr->FinishRequestNotInHttpManager();
+				RequestPtr.Reset();
 			}, HttpConnectionTimeout);
+
+			// Connect timeout mocking will trigger FinishRequest after a delay, still make sure total timeout 
+			// works when mocking connect timeout
+			StartTotalTimeoutTimer();
 		}
 		else
 		{
@@ -163,11 +161,8 @@ bool FHttpRequestCommon::PreProcess()
 		return false;
 	}
 
-	if (WillTriggerMockFailure())
+	if (TriggerMockFailure())
 	{
-		// Connect timeout mocking will trigger FinishRequest after a delay, still make sure total timeout 
-		// works when mocking connect timeout
-		StartTotalTimeoutTimer();
 		return false;
 	}
 
@@ -257,44 +252,56 @@ void FHttpRequestCommon::SetOption(const FName Option, const FString& OptionValu
 	Options.Add(Option, OptionValue);
 }
 
-void FHttpRequestCommon::HandleRequestSucceed(TSharedPtr<IHttpResponse> InResponse)
+void FHttpRequestCommon::HandleRequestSucceed()
 {
 	SetStatus(EHttpRequestStatus::Succeeded);
 
-	LogResponse(InResponse);
+	LogResponse(ResponseCommon);
 
-	OnProcessRequestComplete().ExecuteIfBound(SharedThis(this), InResponse, true);
 	FHttpModule::Get().GetHttpManager().RecordStatTimeToConnect(ConnectTime);
 }
 
-void FHttpRequestCommon::HandleRequestFailed(TSharedPtr<IHttpResponse> InResponse)
+void FHttpRequestCommon::HandleRequestFailed()
 {
-	if (CVarHttpSetGeneralFailureReasonFromCommonCode.GetValueOnAnyThread())
+	if (FailureReason == EHttpFailureReason::None) // Failure reason was not set by platform, will set it here
 	{
-		if (FailureReason == EHttpFailureReason::None) // Failure reason was not set by platform, will set it here
+		if (bCanceled)
 		{
-			if (bCanceled)
-			{
-				SetFailureReason(EHttpFailureReason::Cancelled);
-			}
-			else if (bTimedOut)
-			{
-				SetFailureReason(EHttpFailureReason::TimedOut);
-			}
-			else if (!bUsePlatformActivityTimeout && bActivityTimedOut)
-			{
-				SetFailureReason(EHttpFailureReason::ConnectionError);
-			}
-			else
-			{
-				SetFailureReason(EHttpFailureReason::Other);
-			}
+			SetFailureReason(EHttpFailureReason::Cancelled);
 		}
-
-		SetStatus(EHttpRequestStatus::Failed);
+		else if (bTimedOut)
+		{
+			SetFailureReason(EHttpFailureReason::TimedOut);
+		}
+		else if (!bUsePlatformActivityTimeout && bActivityTimedOut)
+		{
+			SetFailureReason(EHttpFailureReason::ConnectionError);
+		}
+		else
+		{
+			SetFailureReason(EHttpFailureReason::Other);
+		}
 	}
 
-	OnProcessRequestComplete().ExecuteIfBound(SharedThis(this), InResponse, false);
+	SetStatus(EHttpRequestStatus::Failed);
+
+	LogFailure();
+}
+
+#define UE_HTTP_LOG_AS_WARNING_IF(Condition, Format, ...) \
+	if (Condition) \
+	{ \
+		UE_LOG(LogHttp, Warning, Format, ##__VA_ARGS__); \
+	} \
+	else \
+	{ \
+		UE_LOG(LogHttp, Verbose, Format, ##__VA_ARGS__); \
+	}
+
+void FHttpRequestCommon::LogFailure() const
+{
+	const bool bAborted = (bCanceled || bTimedOut || bActivityTimedOut);
+	UE_HTTP_LOG_AS_WARNING_IF(!bAborted && !FHttpModule::Get().GetHttpManager().ShouldDisableFailedLog(GetURL()), TEXT("%p %s %s completed with reason '%s' after %.2fs"), this, *GetVerb(), *GetURL(), LexToString(GetFailureReason()), ElapsedTime);
 }
 
 void FHttpRequestCommon::SetStatus(EHttpRequestStatus::Type InCompletionStatus)
@@ -640,6 +647,22 @@ float FHttpRequestCommon::GetTimeStartedWaitingInQueue() const
 	return TimeStartedWaitingInQueue;
 }
 
+void FHttpRequestCommon::SetURL(const FString& InURL)
+{
+	if (CompletionStatus == EHttpRequestStatus::Processing)
+	{
+		UE_LOG(LogHttp, Warning, TEXT("FHttpRequestCommon::SetURL() - attempted to set url on a request that is inflight"));
+		return;
+	}
+
+	URL = InURL;
+}
+
+const FString& FHttpRequestCommon::GetURL() const
+{
+	return URL;
+}
+
 bool FHttpRequestCommon::PassReceivedDataToStream(void* Ptr, int64 Length)
 {
 	const FScopeLock StreamLock(&ResponseBodyReceiveStreamCriticalSection);
@@ -710,27 +733,17 @@ void FHttpRequestCommon::CloseRequestPayloadDefaultImpl()
 	}
 }
 
-#define UE_HTTP_LOG_RESPONSE_PRIVATE(Condition, Format, ...) \
-	if (Condition) \
-	{ \
-		UE_LOG(LogHttp, Warning, Format, ##__VA_ARGS__); \
-	} \
-	else \
-	{ \
-		UE_LOG(LogHttp, Verbose, Format, ##__VA_ARGS__); \
-	}
-
 void FHttpRequestCommon::LogResponse(const TSharedPtr<IHttpResponse>& InResponse)
 {
 	bool bShouldLogResponse = FHttpModule::Get().GetHttpManager().ShouldLogResponse(GetURL());
-	UE_HTTP_LOG_RESPONSE_PRIVATE(bShouldLogResponse, TEXT("%p %s %s completed with code %d after %.2fs. Content length: %ld"), this, *GetVerb(), *GetURL(), InResponse->GetResponseCode(), ElapsedTime, InResponse->GetContentLength());
+	UE_HTTP_LOG_AS_WARNING_IF(bShouldLogResponse, TEXT("%p %s %s completed with code %d after %.2fs. Content length: %ld"), this, *GetVerb(), *GetURL(), InResponse->GetResponseCode(), ElapsedTime, InResponse->GetContentLength());
 
 	TArray<FString> AllHeaders = InResponse->GetAllHeaders();
 	for (const FString& HeaderStr : AllHeaders)
 	{
 		if (!HeaderStr.StartsWith(TEXT("Authorization")) && !HeaderStr.StartsWith(TEXT("Set-Cookie")))
 		{
-			UE_HTTP_LOG_RESPONSE_PRIVATE(bShouldLogResponse, TEXT("%p Response Header %s"), this, *HeaderStr);
+			UE_HTTP_LOG_AS_WARNING_IF(bShouldLogResponse, TEXT("%p Response Header %s"), this, *HeaderStr);
 		}
 	}
 
@@ -769,4 +782,19 @@ void FHttpRequestCommon::LogResponse(const TSharedPtr<IHttpResponse>& InResponse
 		StartPos = EndPos + 1;
 	}
 }
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+void FHttpRequestCommon::OnFinishRequest(bool bSucceeded)
+{
+	// TODO: Move more code from impl into this common function
+
+	if (bSucceeded)
+	{
+		HandleRequestSucceed();
+	}
+	else
+	{
+		HandleRequestFailed();
+	}
+
+	OnProcessRequestComplete().ExecuteIfBound(SharedThis(this), ResponseCommon, bSucceeded);
+}

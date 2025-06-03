@@ -6,7 +6,6 @@
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Framework/Application/SlateApplication.h"
 #include "RigVMSettings.h"
-#include "Editor/RigVMEditorStyle.h"
 #include "Styling/AppStyle.h"
 
 #define LOCTEXT_NAMESPACE "SRigVMVariantTagWidget"
@@ -36,7 +35,7 @@ void SRigVMVariantCapsule::Construct(
 	SButton::FArguments ButtonArgs;
 	ButtonArgs
 	.ButtonStyle( &FRigVMEditorStyle::Get().GetWidgetStyle< FButtonStyle >( "TagButton" ) )
-	.ContentPadding(0)
+	.ContentPadding(0.f)
 	.HAlign(HAlign_Fill)
 	.OnClicked(InArgs._OnClicked)
 	.Content()
@@ -44,7 +43,7 @@ void SRigVMVariantCapsule::Construct(
 		SNew(SBorder)
 		.Padding(0.0f)
 		.HAlign(HAlign_Fill)
-		.BorderImage(FAppStyle::Get().GetBrush("FilterBar.FilterBackground"))
+		.BorderImage(InArgs._CapsuleTagBorder)
 		[
 			SNew(SHorizontalBox)
 			+SHorizontalBox::Slot()
@@ -140,6 +139,7 @@ void SRigVMVariantTagWidget::Construct(
 	EnableContextMenu = InArgs._EnableContextMenu;
 	LastTagHash = 0;
 	MinDesiredLabelWidth = InArgs._MinDesiredLabelWidth;
+	CapsuleTagBorder = InArgs._CapsuleTagBorder;
 
 	const TAttribute<EVisibility> BoxVisibilityAttribute = TAttribute<EVisibility>::CreateLambda([this]() -> EVisibility
 	{
@@ -288,7 +288,8 @@ void SRigVMVariantTagWidget::UpdateCapsules()
 		.ToolTipText(AssignedTag.ToolTip)
 		.EnableContextMenu(EnableContextMenu)
 		.MinDesiredLabelWidth(MinDesiredLabelWidth)
-		.OnRemoveTag(OnRemoveTag);
+		.OnRemoveTag(OnRemoveTag)
+		.CapsuleTagBorder(CapsuleTagBorder);
 
 		if(HorizontalCapsuleBox)
 		{

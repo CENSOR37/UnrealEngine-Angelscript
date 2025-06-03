@@ -38,6 +38,7 @@
 #include "IMeshReductionInterfaces.h"
 #include "ObjectTools.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/AxisDisplayInfo.h"
 #include "AssetToolsModule.h"
 #include "IAssetTools.h"
 #include "Misc/NamePermissionList.h"
@@ -210,7 +211,20 @@ FBXImportOptions* GetImportOptions( UnFbx::FFbxImporter* FbxImporter, UFbxImport
 			});
 			
 		}
-		
+
+		auto UpdateCoordinateSystemPolicy = [](UFbxAssetImportData* FbxAssetImportData)
+			{
+				if (FbxAssetImportData)
+				{
+					FbxAssetImportData->bUsingLUFCoordinateSysem = AxisDisplayInfo::GetAxisDisplayCoordinateSystem() == EAxisList::LeftUpForward;
+					FbxAssetImportData->CoordinateSystemPolicy = FbxAssetImportData->bConvertScene ? (FbxAssetImportData->bForceFrontXAxis ? ECoordinateSystemPolicy::MatchUpForwardAxes : ECoordinateSystemPolicy::MatchUpAxis) : ECoordinateSystemPolicy::KeepXYZAxes;
+				}
+			};
+
+		UpdateCoordinateSystemPolicy(ImportUI->StaticMeshImportData);
+		UpdateCoordinateSystemPolicy(ImportUI->SkeletalMeshImportData);
+		UpdateCoordinateSystemPolicy(ImportUI->AnimSequenceImportData);
+
 		TSharedPtr<SWindow> ParentWindow;
 
 		if( FModuleManager::Get().IsModuleLoaded( "MainFrame" ) )
@@ -283,20 +297,22 @@ FBXImportOptions* GetImportOptions( UnFbx::FFbxImporter* FbxImporter, UFbxImport
 
 		UFbxImportUI::SaveOptions(ImportUI);
 
-		if( ImportUI->StaticMeshImportData )
-		{
-			UFbxImportUI::SaveOptions(ImportUI->StaticMeshImportData);
-		}
+		auto SaveImportData = [](UFbxAssetImportData* FbxAssetImportData)
+			{
+				if (FbxAssetImportData)
+				{
+					if (FbxAssetImportData->bUsingLUFCoordinateSysem)
+					{
+						FbxAssetImportData->bConvertScene = FbxAssetImportData->CoordinateSystemPolicy != ECoordinateSystemPolicy::KeepXYZAxes;
+						FbxAssetImportData->bForceFrontXAxis = FbxAssetImportData->CoordinateSystemPolicy == ECoordinateSystemPolicy::MatchUpForwardAxes;
+					}
+					UFbxImportUI::SaveOptions(FbxAssetImportData);
+				}
+			};
 
-		if( ImportUI->SkeletalMeshImportData )
-		{
-			UFbxImportUI::SaveOptions(ImportUI->SkeletalMeshImportData);
-		}
-
-		if( ImportUI->AnimSequenceImportData )
-		{
-			UFbxImportUI::SaveOptions(ImportUI->AnimSequenceImportData);
-		}
+		SaveImportData(ImportUI->StaticMeshImportData);
+		SaveImportData(ImportUI->SkeletalMeshImportData);
+		SaveImportData(ImportUI->AnimSequenceImportData);
 
 		if( ImportUI->TextureImportData )
 		{
@@ -1337,7 +1353,7 @@ void FFbxImporter::EnsureNodeNameAreValid(const FString& BaseFilename)
 void FFbxImporter::RemoveFBXMetaData(const UObject* Object)
 {
 	TArray<FName> KeysToRemove;
-	if (const TMap<FName, FString>* ExistingUMetaDataTagValues = UMetaData::GetMapForObject(Object))
+	if (const TMap<FName, FString>* ExistingUMetaDataTagValues = FMetaData::GetMapForObject(Object))
 	{
 		for (const TPair<FName, FString>& KeyValue : *ExistingUMetaDataTagValues)
 		{
@@ -1350,11 +1366,10 @@ void FFbxImporter::RemoveFBXMetaData(const UObject* Object)
 
 	if (KeysToRemove.Num() > 0)
 	{
-		UMetaData* PackageMetaData = Object->GetOutermost()->GetMetaData();
-		checkSlow(PackageMetaData);
+		FMetaData& PackageMetaData = Object->GetPackage()->GetMetaData();
 		for (const FName& KeyToRemove : KeysToRemove)
 		{
-			PackageMetaData->RemoveValue(Object, KeyToRemove);
+			PackageMetaData.RemoveValue(Object, KeyToRemove);
 		}
 	}
 }
@@ -2013,7 +2028,7 @@ int32 GetNodeNameDiffScore(const char* MeshName, const FbxNode* FbxMeshNode)
 FbxNode* FFbxImporter::GetMeshNodesFromName(const FString& ReimportMeshName, TArray<FbxNode*>& FbxMeshArray)
 {
 	char MeshName[2048];
-	FCStringAnsi::Strcpy(MeshName, 2048, TCHAR_TO_UTF8(*ReimportMeshName));
+	FCStringAnsi::Strncpy(MeshName, TCHAR_TO_UTF8(*ReimportMeshName), UE_ARRAY_COUNT(MeshName));
 
 	// find the Fbx mesh node that the Unreal Mesh matches according to name
 	int32 BestMatchIndex = INDEX_NONE;
@@ -3394,7 +3409,7 @@ void FFbxImporter::ImportNodeCustomProperties(UObject* Object, FbxNode* Node, bo
 			MetadataTag = MetadataPrefix + MetadataTag;
 
 			FString MetadataValue = GetFbxPropertyStringValue(CurrentProperty);
-			Object->GetOutermost()->GetMetaData()->SetValue(Object, *MetadataTag, *MetadataValue);
+			Object->GetPackage()->GetMetaData().SetValue(Object, *MetadataTag, *MetadataValue);
 		}
 		CurrentProperty = Node->GetNextProperty(CurrentProperty);
 	}

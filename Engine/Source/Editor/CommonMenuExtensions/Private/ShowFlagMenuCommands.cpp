@@ -211,6 +211,23 @@ void FShowFlagMenuCommands::PopulateAllShowFlagsSection(FToolMenuSection& Sectio
 	);
 }
 
+const TArray<FShowFlagMenuCommands::FShowFlagCommand>& FShowFlagMenuCommands::GetCommands() const
+{
+	return ShowFlagCommands;
+}
+
+TSharedPtr<const FUICommandInfo> FShowFlagMenuCommands::FindCommandForFlag(FEngineShowFlags::EShowFlag FlagIndex) const
+{
+	for (int32 Index = 0; Index < ShowFlagCommands.Num(); ++Index)
+	{
+		if (ShowFlagCommands[Index].FlagIndex == FlagIndex)
+		{
+			return ShowFlagCommands[Index].ShowMenuItem;
+		}
+	}
+	return nullptr;
+}
+
 void FShowFlagMenuCommands::CreateSubMenuIfRequired(FToolMenuSection& Section, const FShowFlagFilter& Filter, EShowFlagGroup Group, const FName SubMenuName, const FText& MenuLabel, const FText& ToolTip, const FName IconName) const
 {
 	const FShowFlagFilter::FGroupedShowFlagIndices& GroupedFlagIndices = Filter.GetFilteredIndices();

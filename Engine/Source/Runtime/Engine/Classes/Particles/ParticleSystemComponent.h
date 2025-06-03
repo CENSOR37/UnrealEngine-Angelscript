@@ -14,6 +14,7 @@
 #include "Runtime/Launch/Resources/Version.h"
 #include "Particles/WorldPSCPool.h"
 #include "Particles/ParticlePerfStats.h"
+#include "StateStream/ParticleSystemStateStreamHandle.h"
 #include "ParticleSystemComponent.generated.h"
 
 class FParticleDynamicData;
@@ -838,7 +839,7 @@ public:
 	 * @see bAutoManageAttachment, AutoAttachParent, AutoAttachSocketName, AutoAttachLocationType
 	 */
 	UFUNCTION(BlueprintCallable, Category="Effects|Components|ParticleSystem", meta=(DeprecatedFunction, DeprecationMessage="Please use Set Auto Attachment Parameters"))
-	ENGINE_API void SetAutoAttachParams(USceneComponent* Parent, FName SocketName = NAME_None, EAttachLocation::Type LocationType = EAttachLocation::KeepRelativeOffset);
+	void SetAutoAttachParams(USceneComponent* Parent, FName SocketName = NAME_None, EAttachLocation::Type LocationType = EAttachLocation::KeepRelativeOffset);
 
 	/**
 	 * Set AutoAttachParent, AutoAttachSocketName, AutoAttachLocationRule, AutoAttachRotationRule, AutoAttachScaleRule to the specified parameters. Does not change bAutoManageAttachment; that must be set separately.
@@ -1313,6 +1314,10 @@ public:
 	/** Stream of random values to use with this component */
 	FRandomStream RandomStream;
 
+	/** Owner for particle emitter instances. Reroutes calls to this component. (This is used to abstract away dependency on UParticleSystemComponent) */
+	class FInstanceOwner;
+	TUniquePtr<FInstanceOwner> InstanceOwner;
+
 private:
 	/** In some cases the async work for this PSC can be created externally by the manager. */
 	FORCEINLINE void SetAsyncWork(FGraphEventRef& InAsyncWork) { AsyncWork = InAsyncWork; }
@@ -1331,6 +1336,10 @@ private:
 	uint32 NumSignificantEmitters;
 	/** Time in ms since a tick was last performed; used with MinTimeBetweenTicks (on UParticleSystem) to control tick rate */
 	uint32 TimeSinceLastTick;
+
+#if WITH_STATE_STREAM_ACTOR
+	FParticleSystemHandle ParticleSystemHandle;
+#endif
 
 public:
 
@@ -1360,6 +1369,10 @@ protected:
 	ENGINE_API virtual void OnUnregister()  override;
 	ENGINE_API virtual void SendRenderDynamicData_Concurrent() override;
 public:
+#if WITH_EDITORONLY_DATA
+	virtual bool RequiresGameThreadEndOfFrameUpdates() const override { return true; }
+	virtual bool RequiresGameThreadEndOfFrameRecreate() const override { return true; }
+#endif
 	//~ End UActorComponent Interface.
 
 	enum EForceAsyncWorkCompletion

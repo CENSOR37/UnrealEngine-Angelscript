@@ -1,8 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #include "MaterialExpressionMinus.h"
 #include "MaterialCompiler.h"
-#include "MaterialHLSLGenerator.h"
-#include "HLSLTree/HLSLTree.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialExpressionMinus)
 
@@ -42,7 +40,7 @@ int32 UMaterialExpressionMaterialXMinus::Compile(FMaterialCompiler* Compiler, in
 	int32 IndexAlpha = Alpha.GetTracedInput().Expression ? Alpha.Compile(Compiler) : Compiler->Constant(ConstAlpha);
 
 	int32 IndexB = B.Compile(Compiler);
-	int32 Sub = Compiler->Sub(A.Compile(Compiler), IndexB);
+	int32 Sub = Compiler->Sub(IndexB, A.Compile(Compiler));
 	return Compiler->Lerp(IndexB, Sub, IndexAlpha);
 }
 
@@ -51,27 +49,6 @@ void UMaterialExpressionMaterialXMinus::GetCaption(TArray<FString>& OutCaptions)
 	OutCaptions.Add(TEXT("MaterialX Minus"));
 }
 
-bool UMaterialExpressionMaterialXMinus::GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const
-{
-	using namespace UE::HLSLTree;
-
-	const FExpression* ExpressionA = A.AcquireHLSLExpression(Generator, Scope);
-	const FExpression* ExpressionB = B.AcquireHLSLExpression(Generator, Scope);
-	const FExpression* ExpressionAlpha = Alpha.AcquireHLSLExpressionOrConstant(Generator, Scope, ConstAlpha);
-
-	if(!ExpressionA || !ExpressionB || !ExpressionAlpha)
-	{
-		return false;
-	}
-
-	FTree& Tree = Generator.GetTree();
-	
-	OutExpression = Tree.NewLerp(ExpressionB,
-								 Tree.NewSub(ExpressionA, ExpressionB),
-								 ExpressionAlpha);
-
-	return true;
-}
 #endif
 
 #undef LOCTEXT_NAMESPACE 

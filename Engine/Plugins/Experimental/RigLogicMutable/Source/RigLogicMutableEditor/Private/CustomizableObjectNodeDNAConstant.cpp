@@ -53,37 +53,37 @@ bool UCustomizableObjectNodeDNAConstant::IsExperimental() const
 mu::Ptr<mu::NodeExtensionData> UCustomizableObjectNodeDNAConstant::GenerateMutableNode(FExtensionDataCompilerInterface& CompilerInterface) const
 {
 	check(IsInGameThread());
-
-	if (SkeletalMesh)
-	{
-		CompilerInterface.AddParticipatingObject(*SkeletalMesh);
-	}
 	
 	// Create node and extension data container
 	mu::Ptr<mu::NodeExtensionDataConstant> Result = new mu::NodeExtensionDataConstant();
+
+	FDNAPinData PinData;
+	PinData.ComponentName = ComponentName;
 	
-	// DNA is usually quite large, so set it up as a streaming constant to allow it to be loaded 
-	// on demand.
-	//
-	// If needed we could expose an editable UPROPERTY to give the user the option of making this
-	// an always-loaded constant.
-	UCustomizableObjectResourceDataContainer* Container = nullptr;
-	Result->SetValue(CompilerInterface.MakeStreamedExtensionData(Container));
+	if (SkeletalMesh)
+	{
+		// Note that this may be nullptr if the mesh doesn't have a DNA asset
+		PinData.SetDNAAsset(Cast<UDNAAsset>(SkeletalMesh->GetAssetUserDataOfClass(UDNAAsset::StaticClass())));
+	}
 
 	// Populate instanced struct
-	if (Container)
+	FInstancedStruct Struct;
+	Struct.InitializeAs<FDNAPinData>(MoveTemp(PinData));
+
+	// DNA is usually quite large, so ideally it would be made a streaming constant to allow it to 
+	// be loaded on demand.
+	//
+	// However, streaming constants don't support subobjects properly at the moment, so we use an
+	// always-loaded constant instead.
+	const bool bShouldStreamDNA = false;
+
+	if (bShouldStreamDNA)
 	{
-		FDNAPinData PinData;
-
-		if (SkeletalMesh)
-		{
-			// Note that this may be nullptr if the mesh doesn't have a DNA asset
-			PinData.CopyFromDNAAsset(Cast<UDNAAsset>(SkeletalMesh->GetAssetUserDataOfClass(UDNAAsset::StaticClass())), Container);
-		}
-
-		PinData.ComponentIndex = ComponentIndex;
-
-		Container->Data.Data.InitializeAs<FDNAPinData>(MoveTemp(PinData));
+		Result->SetValue(CompilerInterface.MakeStreamedExtensionData(MoveTemp(Struct)));
+	}
+	else
+	{
+		Result->SetValue(CompilerInterface.MakeAlwaysLoadedExtensionData(MoveTemp(Struct)));
 	}
 
 	return Result;

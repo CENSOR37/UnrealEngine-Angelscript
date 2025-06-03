@@ -85,18 +85,16 @@ struct FDiscoveredPathData
 	FDateTime PackageTimestamp;
 	/** The type of file that was found */
 	EGatherableFileType Type = EGatherableFileType::Invalid;
-	/** Whether the file should just be reported as blocked and not further data gathered */
-	bool bBlocked = false;
 
 	FDiscoveredPathData() = default;
 	FDiscoveredPathData(FStringView InLocalAbsPath, FStringView InLongPackageName, FStringView InRelPath,
-		const FDateTime& InPackageTimestamp, EGatherableFileType InType, bool bInBlocked);
+		const FDateTime& InPackageTimestamp, EGatherableFileType InType);
 	FDiscoveredPathData(FStringView InLocalAbsPath, FStringView InLongPackageName, FStringView InRelPath,
-		EGatherableFileType InType, bool bInBlocked);
+		EGatherableFileType InType);
 	void Assign(FStringView InLocalAbsPath, FStringView InLongPackageName, FStringView InRelPath,
-		const FDateTime& InPackageTimestamp, EGatherableFileType InType, bool bInBlocked);
+		const FDateTime& InPackageTimestamp, EGatherableFileType InType);
 	void Assign(FStringView InLocalAbsPath, FStringView InLongPackageName, FStringView InRelPath,
-		EGatherableFileType InType, bool bInBlocked);
+		EGatherableFileType InType);
 
 	/** Return the total amount of heap memory used by the gatherer (including not-yet-claimed search results). */
 	SIZE_T GetAllocatedSize() const;
@@ -113,16 +111,14 @@ struct FGatheredPathData
 	FDateTime PackageTimestamp;
 	/** The type of file that was found */
 	EGatherableFileType Type = EGatherableFileType::Invalid;
-	/** Whether the file should just be reported as blocked and not further data gathered */
-	bool bBlocked = false;
 
 	FGatheredPathData() = default;
 	FGatheredPathData(FStringView InLocalAbsPath, FStringView InLongPackageName, const FDateTime& InPackageTimestamp,
-		EGatherableFileType InType, bool bInBlocked);
+		EGatherableFileType InType);
 	explicit FGatheredPathData(const FDiscoveredPathData& DiscoveredData);
 	explicit FGatheredPathData(FDiscoveredPathData&& DiscoveredData);
 	void Assign(FStringView InLocalAbsPath, FStringView InLongPackageName, const FDateTime& InPackageTimestamp,
-		EGatherableFileType InType, bool bInBlocked);
+		EGatherableFileType InType);
 	void Assign(const FDiscoveredPathData& DiscoveredData);
 
 	/**
@@ -154,13 +150,11 @@ public:
 	template <typename AllocatorType>
 	void PopFront(TArray<FGatheredPathData, AllocatorType>& Out, int32 NumToPop);
 
-	/** Search the container for all files with the given directory and set their priority. */
-	void PrioritizeDirectory(FStringView DirAbsPath, EPriority Priority);
 	/**
-	 * Search the container for all files with the given Path and set their priority.
-	 * Path may be BaseNameWithPath or the full BaseNameWithPath.Extension.
-	 */
-	void PrioritizeFile(FStringView FileAbsPathExtOptional, EPriority Priority);
+	 * Search the container for all files at or under the given path and set their priority.
+	 * Path might be a directory name or a file BaseNameWithPath, or a file BaseNameWithPath.Extension.
+	*/
+	void PrioritizePath(FPathExistence& QueryPath, EPriority Priority);
 	/** How many files with blocking priority are in the container. */
 	int32 NumBlockingFiles() const;
 
@@ -192,6 +186,11 @@ private:
 		 * return nullptr if the node or any parent is not found.
 		 */
 		FTreeNode* FindNode(FStringView InRelPath);
+		/**
+		 * Recursively search the tree to find the closest parent of the given relative directory name;
+		 * returns *this if the first component of the relativepath is not in any child node.
+		 */
+		FTreeNode& FindClosestParentNode(FStringView InRelPath, FStringView& OutRemainingRelPath);
 
 		/** Add the given FilePaths as direct file children of the Node's directory. */
 		void AddFiles(TArray<FGatheredPathData>&& FilePaths);
@@ -259,6 +258,8 @@ struct FPathExistence
 
 	/** Issue the file system query if not already done. */
 	void LoadExistenceData();
+	bool HasExistenceData() const;
+	void SetConfirmedExists(bool bValue);
 
 private:
 	FString LocalAbsPath;
@@ -349,11 +350,11 @@ public:
 
 	/**
 	 * Set values of fields on the given directory indicated by InRelPath for all properties existing on InProperties.
-	 * Returns whether the directory was found and its property was changed; returns false if InRelPath was not a
-	 * directory or the property did not need to be changed.
+	 * @param bInOutMadeChanges Set to true if any changes are made. Caller is responsible for initializing to false.
 	 */
-	bool TrySetDirectoryProperties(FStringView InRelPath, FInherited& ParentData,
-		const FSetPathProperties& InProperties, bool bConfirmedExists, FScanDirAndParentData& OutControllingDir);
+	void TrySetDirectoryProperties(FPathExistence& QueryPath, FStringView InRelPath, FInherited& ParentData,
+		const FSetPathProperties& InProperties, FScanDirAndParentData& OutControllingDir,
+		FStringView& OutControllingDirRelPath, bool& bInOutMadeChanges);
 	/**
 	 * Mark that the given file has already been scanned, so that it will not be double reporting in the upcoming
 	 * directory scan, if one is upcoming.
@@ -497,11 +498,11 @@ public:
 
 	/*
 	 * Set values of fields on the given directory for all of the properties existing on InProperties.
-	 * Returns whether the directory was foundand its property was changed; returns false if LocalAbsPath was not a
-	 * directory under this MountDir or the property did not need to be changed.
 	 */
-	bool TrySetDirectoryProperties(FStringView LocalAbsPath, const FSetPathProperties& InProperties,
-		bool bConfirmedExists, FScanDirAndParentData* OutControllingDir);
+	void TrySetDirectoryProperties(FPathExistence& QueryPath, const FSetPathProperties& InProperties,
+		FScanDirAndParentData* OutControllingDir = nullptr,
+		FStringView* OutControllingDirRelPath = nullptr,
+		bool* bOutMadeChanges = nullptr);
 	/** Update all incomplete ScanDirs under this MountDir and add any that need to be scanned to OutScanRequests. */
 	void Update(TArray<FScanDirAndParentData>& OutScanRequests);
 
@@ -576,8 +577,7 @@ protected:
 class FAssetDataDiscovery : public FRunnable
 {
 public:
-	FAssetDataDiscovery(const TArray<FString>& InLongPackageNamesDenyList,
-		const TArray<FString>& InMountRelativePathsDenyList, bool bInAsyncEnabled);
+	FAssetDataDiscovery();
 	virtual ~FAssetDataDiscovery();
 
 
@@ -608,6 +608,7 @@ public:
 	void WaitForIdle(double EndTimeSeconds);
 	bool IsIdle() const;
 	void OnInitialSearchCompleted();
+	void OnAdditionalMountSearchCompleted();
 
 	/** Optionally set some scan properties for the given paths and then wait for their scans to finish. */
 	void SetPropertiesAndWait(TArrayView<FPathExistence> QueryPaths, bool bAddToAllowList, bool bForceRescan,
@@ -632,8 +633,8 @@ public:
 	/** Raise the priority until completion of scans of the given path and its subdirs. */
 	void PrioritizeSearchPath(const FString& LocalAbsPath, EPriority Priority);
 	/** Set properties on the directory, called when files are requested to be on an allow/deny list or rescanned. */
-	bool TrySetDirectoryProperties(const FString& LocalAbsPath,
-		const UE::AssetDataGather::Private::FSetPathProperties& Properties, bool bConfirmedExists);
+	void TrySetDirectoryProperties(const FString& LocalAbsPath, const FSetPathProperties& Properties,
+		bool bConfirmedExists);
 	/** Event called from the directory watcher when a directory is created. It will be scanned if IsMonitored. */
 	void OnDirectoryCreated(FStringView LocalAbsPath);
 	/** Event called from the directory watcher when files are created. Each will be reported if IsMonitored. */
@@ -674,20 +675,10 @@ private:
 	 */
 	static EGatherableFileType GetFileType(FStringView FilePath);
 
-	/**
-	 * Return whether a directory with the given LongPackageName should be reported to the AssetRegistry
-	 * We do not report some directories because they should not enter the AssetRegistry list of paths if empty,
-	 * and reporting a path to the AssetRegistry adds it unconditionally to the list of paths.
-	 * If ShouldDirBeReported returns false, the directory will still be added to the catalog if non-empty,
-	 * because the AssetRegistry adds the path of every added file.
-	 */
-	bool ShouldDirBeReported(FStringView LongPackageName) const;
-
 	/** Handle the actions necessary for a single created file. */
 	void OnFileCreated(const FString& LocalPaths);
 	/** Helper for TrySetDirectoryProperties, called from within the critical section. */
-	bool TrySetDirectoryPropertiesInternal(const FString& LocalAbsPath,
-		const UE::AssetDataGather::Private::FSetPathProperties& Properties, bool bConfirmedExists);
+	void TrySetDirectoryPropertiesInternal(FPathExistence& QueryPath, const FSetPathProperties& Properties);
 
 	/** Add the given path as a MountPoint and update child registrations. */
 	void AddMountPointInternal(const FString& LocalAbsPath, FStringView LongPackageName, bool& bOutAlreadyExisted);
@@ -729,8 +720,6 @@ private:
 	TArray<FString> LongPackageNamesDenyList;
 	/** DenyList of relative paths in each mount. Child paths will not be scanned unless requested to ignore DenyLists. */
 	TArray<FString> MountRelativePathsDenyList;
-	/** LongPackageNames for directories that should not be reported, see ShouldDirBeReported. */
-	TSet<FString> DirLongPackageNamesToNotReport;
 	/** Thread to run the discovery FRunnable on. Read-only while threading is possible. */
 	FRunnableThread* Thread;
 	/**
@@ -853,21 +842,71 @@ private:
 };
 
 /**
+* How the editor, when run with -game or (under more limited circumstances) -server, performs its asset registry scan
+*/
+enum class EEditorGameScanMode : uint8
+{
+	Sync,
+	Async,
+	None
+};
+
+/**
  * Settings about whether to use cache data for the AssetDataGatherer; these settings are shared by
  * FPreloader, FAssetDataGatherer, and FAssetDataDiscovery.
  */
-struct FPreloadSettings
+struct FGatherSettings
 {
 public:
+	static constexpr int32 SingleThreadFilesPerBatch = 3;
+	static constexpr int32 ExpectedMaxBatchSize = 100;
+	static constexpr int32 MinSecondsToElapseBeforeCacheWrite = 30;
+	static constexpr int32 MinAssetReadsBeforeCacheWrite = 100000;
+	static constexpr int32 CacheShardAssetCount = 250000;
+	static constexpr uint32 CacheSerializationMagic = 0xA46B0FDA; // Versioning and integrity checking
+	static constexpr uint64 CurrentVersion = FAssetRegistryVersion::LatestVersion | (uint64(CacheSerializationMagic) << 32);
+	static inline const FTimespan CachePruneAge = FTimespan(7, 0, 0, 0);
+
+	/** How long we wait on the gatherer thread between asking the discovery thread for no results. */
+	static constexpr float PollDiscoveryPeriodSeconds = .005f;
+
+	/**
+	 * The maximum number of threads used in the ParallelFor in FAssetDataDiscovery::TickInternal.
+	 * Higher values cause more time spent waking up workers. Lower values cause more time spent running the DirectoryEnumeration on each thread.
+	 * Current value was chosen based on experiments on an SSD drive with a warm disk cache.
+	 */
+	static inline int32 GARDiscoverThreads = 15;
+	/**
+	 * Minimum batch sized used used in the ParallelFor in FAssetDataDiscovery::TickInternal.
+	 * In theory higher minimum values could reduce the cost of waking up workers, but in practice it does not have a significant effect.
+	 */
+	static inline int32 GARDiscoverMinBatchSize = 1;
+	/**
+	 * The maximum number of threads used in the ParallelFor around ReadAssetFile in FAssetDataGatherer::TickInternal.
+	 * Very high numbers of threads does not reduce wall time of the gather because the threads become IO limited.
+	 * Capping the number of threads allows those threads to be used in other async operations in Engine startup.
+	 */
+	static inline int32 GARGatherThreads = 60;
+
+	/**
+	 * The maximum number of the gatherer's cache files that can be loaded in parallel in LoadCacheFiles.
+	 * The amount of memory used when reading the cache rises proportional to this value.
+	 * Other than the memory cost, it should be set as high as possible to load the cache faster.
+	 */
+	static inline int32 GARGatherCacheParallelism = 16;
+
 	void Initialize();
+	bool IsAsyncEnabled() const;
 	bool IsGatherCacheReadEnabled() const;
 	bool IsGatherCacheWriteEnabled() const;
 	bool IsDiscoveryCacheReadEnabled() const;
 	EFeatureEnabled IsDiscoveryCacheWriteEnabled() const;
 	bool IsDiscoveryCacheInvalidateEnabled() const;
-	bool IsPreloadCache() const;
+	bool IsPreloadGatherCache() const;
+	bool IsPreloadDiscoveryCache() const;
 	bool IsGatherDependsData() const;
 	bool IsForceDependsGathering() const;
+	EEditorGameScanMode GetEditorGameScanMode() const;
 	FString GetLegacyCacheFilename() const;
 	FString GetLegacyNonMonolithicCacheDirectory() const;
 	const FString& GetCacheBaseFilename() const;
@@ -884,12 +923,93 @@ private:
 	bool bDiscoveryCacheReadEnabled = false;
 	EFeatureEnabled DiscoveryCacheWriteEnabled = EFeatureEnabled::Never;
 	bool bDiscoveryCacheInvalidateEnabled = false;
-	bool bPreloadCache = false;
+	bool bPreloadGatherCache = false;
+	bool bAsyncEnabled = false;
 	bool bInitialized = false;
+	EEditorGameScanMode EditorGameScanMode = EEditorGameScanMode::None;
 };
-extern FPreloadSettings GPreloadSettings;
+extern FGatherSettings GGatherSettings;
 
 /** Checks if the given path, for a given file type, matches the naming conventions for said type. */
 bool DoesPathContainInvalidCharacters(const EGatherableFileType FileType, FStringView FilePath);
+
+///////////////////////////////////////////////////////
+// Inline implementations
+///////////////////////////////////////////////////////
+
+inline bool FGatherSettings::IsAsyncEnabled() const
+{
+	return bAsyncEnabled;
+}
+
+inline bool FGatherSettings::IsGatherCacheReadEnabled() const
+{
+	return bGatherCacheReadEnabled;
+}
+
+inline bool FGatherSettings::IsGatherCacheWriteEnabled() const
+{
+	return bGatherCacheWriteEnabled;
+}
+
+inline bool FGatherSettings::IsDiscoveryCacheReadEnabled() const
+{
+	return bDiscoveryCacheReadEnabled;
+}
+
+inline EFeatureEnabled FGatherSettings::IsDiscoveryCacheWriteEnabled() const
+{
+	return DiscoveryCacheWriteEnabled;
+}
+
+inline bool FGatherSettings::IsDiscoveryCacheInvalidateEnabled() const
+{
+	return bDiscoveryCacheInvalidateEnabled;
+}
+
+inline bool FGatherSettings::IsPreloadGatherCache() const
+{
+	return bGatherCacheReadEnabled && bPreloadGatherCache;
+}
+
+inline bool FGatherSettings::IsPreloadDiscoveryCache() const
+{
+	return IsDiscoveryCacheReadEnabled() && bPreloadGatherCache;
+}
+
+inline bool FGatherSettings::IsGatherDependsData() const
+{
+	return bGatherDependsData;
+}
+
+inline bool FGatherSettings::IsForceDependsGathering() const
+{
+	return bForceDependsGathering;
+}
+
+inline EEditorGameScanMode FGatherSettings::GetEditorGameScanMode() const
+{
+	return EditorGameScanMode;
+}
+
+inline FString FGatherSettings::GetLegacyCacheFilename() const
+{
+	return CacheBaseFilename + TEXT(".bin");
+}
+
+inline FString FGatherSettings::GetLegacyNonMonolithicCacheDirectory() const
+{
+	return GetAssetRegistryCacheRootFolder() / TEXT("AssetRegistryCache");
+}
+
+inline const FString& FGatherSettings::GetCacheBaseFilename() const
+{
+	return CacheBaseFilename;
+}
+
+inline const FString& FGatherSettings::GetAssetRegistryCacheRootFolder() const
+{
+	return AssetRegistryCacheRootFolder;
+}
 
 } // namespace UE::AssetDataGather::Private

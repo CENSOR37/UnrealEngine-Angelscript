@@ -1,13 +1,14 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "EnhancedInputSubsystems.h"
-#include "EnhancedInputModule.h"
+
 #include "Components/InputComponent.h"
-#include "Engine/LocalPlayer.h"
 #include "EnhancedInputDeveloperSettings.h"
-#include "Engine/Canvas.h"
-#include "Engine/World.h"
+#include "EnhancedInputModule.h"
 #include "EnhancedInputWorldProcessor.h"
+#include "Engine/Canvas.h"
+#include "Engine/LocalPlayer.h"
+#include "Engine/World.h"
 #include "Framework/Application/SlateApplication.h"
 #include "GameFramework/PlayerController.h"
 #include "InputMappingContext.h"
@@ -23,14 +24,20 @@ DEFINE_LOG_CATEGORY(LogWorldSubsystemInput);
 // *
 // **************************************************************************************************
 
-void UEnhancedInputLocalPlayerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
+
+namespace UE::Input
 {
-	Super::Initialize(Collection);
-	
-	if (GetDefault<UEnhancedInputDeveloperSettings>()->bEnableUserSettings)
-	{
-		InitalizeUserSettings();
-	}
+	static int32 EnableDefaultMappingContexts = 1;
+	static FAutoConsoleVariableRef CVarEnableDefaultMappingContexts(TEXT("EnhancedInput.EnableDefaultMappingContexts"),
+		EnableDefaultMappingContexts,
+		TEXT("Should the UEnhancedInputDeveloperSettings::DefaultMappingContexts be applied to every UEnhancedPlayerInput?"));
+}
+
+void UEnhancedInputLocalPlayerSubsystem::Deinitialize()
+{
+	Super::Deinitialize();
+
+	ValidateTrackedMappingContextsAreUnregistered();
 }
 
 void UEnhancedInputLocalPlayerSubsystem::PlayerControllerChanged(APlayerController* NewPlayerController)
@@ -41,6 +48,26 @@ void UEnhancedInputLocalPlayerSubsystem::PlayerControllerChanged(APlayerControll
 	{
 		InitalizeUserSettings();
 	}
+
+	if (UE::Input::EnableDefaultMappingContexts)
+	{
+		// Add any default input mapping contexts that we may need
+    	for (const FDefaultContextSetting& DefaultMapping : GetDefault<UEnhancedInputDeveloperSettings>()->DefaultMappingContexts)
+    	{
+    		if (const UInputMappingContext* IMC = DefaultMapping.InputMappingContext.LoadSynchronous())
+    		{
+    			if (DefaultMapping.bAddImmediately)
+    			{
+    				AddMappingContext(IMC, DefaultMapping.Priority);
+    			}
+    			
+    			if (DefaultMapping.bRegisterWithUserSettings && UserSettings)
+    			{
+    				UserSettings->RegisterInputMappingContext(IMC);
+    			}
+    		}
+    	}	
+	}	
 }
 
 UEnhancedPlayerInput* UEnhancedInputLocalPlayerSubsystem::GetPlayerInput() const
@@ -84,6 +111,13 @@ void UEnhancedInputLocalPlayerSubsystem::InitalizeUserSettings()
 		UE_LOG(LogEnhancedInput, Verbose, TEXT("bEnableUserSettings is set to false, skipping creation of UEnhancedInputUserSettings!"));
 		return;
 	}
+
+	// We can't load the user settings without a valid player input object because we get the save file name from it
+	if (!GetPlayerInput())
+	{
+		UE_LOG(LogEnhancedInput, Warning, TEXT("UEnhancedInputLocalPlayerSubsystem for Local Player '%s' does not have a valid PlayerInput object. Failed to load user settings."), *GetNameSafe(LP));
+		return;
+	}
 	
 	UserSettings = UEnhancedInputUserSettings::LoadOrCreateSettings(LP);
 
@@ -98,6 +132,20 @@ void UEnhancedInputLocalPlayerSubsystem::InitalizeUserSettings()
 void UEnhancedInputLocalPlayerSubsystem::ControlMappingsRebuiltThisFrame()
 {
 	ControlMappingsRebuiltDelegate.Broadcast();
+}
+
+void UEnhancedInputLocalPlayerSubsystem::AddMappingContext(const UInputMappingContext* MappingContext, int32 Priority, const FModifyContextOptions& Options)
+{
+	IEnhancedInputSubsystemInterface::AddMappingContext(MappingContext, Priority, Options);
+	
+	OnMappingContextAdded.Broadcast(MappingContext);
+}
+
+void UEnhancedInputLocalPlayerSubsystem::RemoveMappingContext(const UInputMappingContext* MappingContext, const FModifyContextOptions& Options)
+{
+	IEnhancedInputSubsystemInterface::RemoveMappingContext(MappingContext, Options);
+	
+	OnMappingContextRemoved.Broadcast(MappingContext);
 }
 
 // **************************************************************************************************
@@ -160,6 +208,8 @@ void UEnhancedInputWorldSubsystem::Deinitialize()
 		FSlateApplication::Get().UnregisterInputPreProcessor(InputPreprocessor);
 	}
 	
+	ValidateTrackedMappingContextsAreUnregistered();
+
 	InputPreprocessor.Reset();
 	CurrentInputStack.Empty();
 	PlayerInput = nullptr;
@@ -253,18 +303,11 @@ bool UEnhancedInputWorldSubsystem::RemoveActorInputComponent(AActor* Actor)
     return false;
 }
 
-bool UEnhancedInputWorldSubsystem::InputKey(const FInputKeyParams& Params)
+bool UEnhancedInputWorldSubsystem::InputKey(const FInputKeyEventArgs& Params)
 {
 	if (PlayerInput)
 	{
-
-#if !UE_BUILD_SHIPPING
-		if (GetDefault<UEnhancedInputDeveloperSettings>()->bShouldLogAllWorldSubsystemInputs)
-		{
-			UE_LOG(LogWorldSubsystemInput, VeryVerbose, TEXT("EI %s World Subsystem InputKey : [%s]"), LexToString(GetWorld()->WorldType), *Params.Key.ToString());
-		}
-#endif
-
+		UE_LOG(LogWorldSubsystemInput, VeryVerbose, TEXT("EI %s World Subsystem InputKey : [%s]"), LexToString(GetWorld()->WorldType), *Params.Key.ToString());
 		return PlayerInput->InputKey(Params);
 	}
 
@@ -276,7 +319,7 @@ void UEnhancedInputWorldSubsystem::AddDefaultMappingContexts()
 {
 	if (GetDefault<UEnhancedInputDeveloperSettings>()->bEnableDefaultMappingContexts)
 	{
-		for (const FDefaultContextSetting& ContextSetting : GetMutableDefault<UEnhancedInputDeveloperSettings>()->DefaultWorldSubsystemMappingContexts)
+		for (const FDefaultContextSetting& ContextSetting : GetDefault<UEnhancedInputDeveloperSettings>()->DefaultWorldSubsystemMappingContexts)
 		{
 			if (const UInputMappingContext* IMC = ContextSetting.InputMappingContext.LoadSynchronous())
 			{
@@ -305,7 +348,7 @@ void UEnhancedInputWorldSubsystem::RemoveDefaultMappingContexts()
 {
 	if (GetDefault<UEnhancedInputDeveloperSettings>()->bEnableDefaultMappingContexts)
 	{
-		for (const FDefaultContextSetting& ContextSetting : GetMutableDefault<UEnhancedInputDeveloperSettings>()->DefaultWorldSubsystemMappingContexts)
+		for (const FDefaultContextSetting& ContextSetting : GetDefault<UEnhancedInputDeveloperSettings>()->DefaultWorldSubsystemMappingContexts)
 		{
 			if (const UInputMappingContext* IMC = ContextSetting.InputMappingContext.LoadSynchronous())
 			{

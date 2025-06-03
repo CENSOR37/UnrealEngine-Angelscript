@@ -12,6 +12,14 @@
 #define UE_DF_FORCE_FP32_OPS 1
 #endif
 
+#ifndef USE_VERTEX_FACTORY_FWD
+#define USE_VERTEX_FACTORY_FWD 0
+#endif
+
+#if USE_VERTEX_FACTORY_FWD
+#include "/Engine/Generated/VertexFactoryFwd.ush"
+#endif
+
 #include "/Engine/Private/WorldSpaceMath.ush"
 #include "/Engine/Private/SceneTexturesCommon.ush"
 #include "/Engine/Private/EyeAdaptationCommon.ush"
@@ -31,6 +39,9 @@
 #include "/Engine/Private/SparseVolumeTexture/SparseVolumeTextureCommon.ush"
 #include "/Engine/Shared/EnvironmentComponentsFlags.h"
 #include "/Engine/Private/MeshPaintTextureCommon.ush"
+#include "/Engine/Private/ColorSpace.ush"
+#include "/Engine/Private/VirtualTextureMaterial.ush"
+#include "/Engine/Private/MaterialCache/MaterialCacheMaterialCommon.ush"
 
 // Reduce latency of Nanite material base pass pixel shaders caused by register pressure due to the calculation of WPO
 #if PIXELSHADER && IS_NANITE_SHADING_PASS && IS_BASE_PASS
@@ -39,7 +50,7 @@
 
 // Update this GUID to force all material shaders to recompile
 // Merge conflicts on this line should be resolved by generating a new GUID
-#pragma message("UESHADERMETADATA_VERSION 25A8AD39-1BAE-4581-904F-FA19DE92F37E")
+#pragma message("UESHADERMETADATA_VERSION E745A0A0-E5E2-4976-B407-F7C36FCE9880")
 
 #if USES_SPEEDTREE
 	#include "/Engine/Private/SpeedTreeCommon.ush"
@@ -79,6 +90,7 @@
 #define PPI_Velocity 28
 #define PPI_WorldTangent 29
 #define PPI_Anisotropy 30
+#define PPI_IsFirstPerson 31
 
 #ifdef POST_PROCESS_PROPAGATE_ALPHA_INPUT
 // Arbitrary internal value to fetch local variable propagated alpha stored in the SceneTextureLookup function
@@ -622,11 +634,9 @@ struct FMaterialPixelParameters
 #if TEX_COORD_SCALE_ANALYSIS
 #define MaterialStoreTexCoordScale(Parameters, UV, TextureReferenceIndex) StoreTexCoordScale(Parameters.TexCoordScalesParams, UV, TextureReferenceIndex)
 #define MaterialStoreTexSample(Parameters, UV, TextureReferenceIndex) StoreTexSample(Parameters.TexCoordScalesParams, UV, TextureReferenceIndex)
-#define MaterialStoreVTSampleInfo(Parameters, PageTableResult, LayerIndex, TextureReferenceIndex) StoreVTSampleInfo(Parameters, PageTableResult, LayerIndex, TextureReferenceIndex)
 #else
 #define MaterialStoreTexCoordScale(Parameters, UV, TextureReferenceIndex) 1.0f
 #define MaterialStoreTexSample(Parameters, UV, TextureReferenceIndex) 1.0f
-#define MaterialStoreVTSampleInfo(Parameters, PageTableResult, LayerIndex, TextureReferenceIndex) 1.0f
 #endif
 
 // @todo compat hack
@@ -1715,7 +1725,7 @@ FWSVector3 TransformLocalPositionToPrevWorld(FMaterialVertexParameters Parameter
 /** Return the object's position in world space */
 FWSVector3 GetObjectWorldPosition(FMaterialPixelParameters Parameters)
 {
-#if HAS_PRIMITIVE_UNIFORM_BUFFER
+#if HAS_PRIMITIVE_UNIFORM_BUFFER || DECAL_PRIMITIVE
 	return Parameters.LWCData.ObjectWorldPosition;
 #elif MATERIAL_DOMAIN_LIGHTFUNCTION && !LIGHT_ATLAS
 	/**
@@ -1735,7 +1745,7 @@ FWSVector3 GetObjectWorldPosition(FMaterialVertexParameters Parameters)
 }
 float3 GetObjectTranslatedWorldPosition(FMaterialPixelParameters Parameters)
 {
-#if HAS_PRIMITIVE_UNIFORM_BUFFER
+#if HAS_PRIMITIVE_UNIFORM_BUFFER || DECAL_PRIMITIVE
 
 #if PRIMITIVE_HAS_TILEOFFSET_DATA && VIEW_HAS_TILEOFFSET_DATA
 	return LWCToFloat(LWCAdd(GetPrimitiveData(Parameters).ObjectWorldPositionTO, ResolvedView.TileOffset.PreViewTranslation));
@@ -2012,6 +2022,13 @@ float3 RotateAboutAxis(float4 NormalizedRotationAxisAndAngle, FWSVector3 Positio
 	return R - UAxis;
 }
 
+float ViewScalarBlueNoise(uint2 ScreenCoord, uint FrameIndex)
+{
+	uint3 WrappedCoordinate = uint3(ScreenCoord, FrameIndex) & View.BlueNoiseModuloMasks;
+	uint3 TextureCoordinate = uint3(WrappedCoordinate.x, WrappedCoordinate.z * View.BlueNoiseDimensions.y + WrappedCoordinate.y, 0);
+	return View.BlueNoiseScalarTexture.Load(TextureCoordinate, 0).x;
+}
+
 // Material Expression function
 float MaterialExpressionDepthOfFieldFunction(float SceneDepth, int FunctionValueIndex)
 {
@@ -2054,15 +2071,8 @@ float3 MaterialExpressionBlackBody( float Temp )
 	float X = Y/y * x;
 	float Z = Y/y * z;
 
-	float3x3 XYZtoRGB =
-	{
-		 3.2404542, -1.5371385, -0.4985314,
-		-0.9692660,  1.8760108,  0.0415560,
-		 0.0556434, -0.2040259,  1.0572252,
-	};
-
 	// The XYZtoRGB transform can result in negative values, so we need to clamp here.
-	return max( 0.0f, mul( XYZtoRGB, float3( X, Y, Z ) ) ) * pow( 0.0004 * Temp, 4 );
+	return max( 0.0f, XYZ_2_LinearRGB( float3( X, Y, Z ) ) ) * pow( 0.0004 * Temp, 4 );
 }
 
 float2 MaterialExpressionGetHairRootUV(FMaterialPixelParameters Parameters)
@@ -2301,7 +2311,7 @@ float3 MaterialExpressionSkyAtmosphereLightDiskLuminance(FMaterialPixelParameter
 	return LightDiskLuminance;
 }
 
-float3 MaterialExpressionSkyAtmosphereViewLuminance(FMaterialPixelParameters Parameters)
+float3 MaterialExpressionSkyAtmosphereViewLuminance(FMaterialPixelParameters Parameters, float3 ViewDir)
 {
 #if MATERIAL_SKY_ATMOSPHERE && PROJECT_SUPPORT_SKY_ATMOSPHERE
 	if (ResolvedView.RenderingReflectionCaptureMask == 0.0f && !IsSkyAtmosphereRenderedInMain(ResolvedView.EnvironmentComponentsFlags))
@@ -2311,7 +2321,6 @@ float3 MaterialExpressionSkyAtmosphereViewLuminance(FMaterialPixelParameters Par
 
 	// The referencial used to build the Sky View lut
 	float3x3 LocalReferencial = GetSkyViewLutReferential(ResolvedView.SkyViewLutReferential);
-	const float3 ViewDir = -Parameters.CameraVector;
 
 	float ViewHeight = ResolvedView.SkyPlanetTranslatedWorldCenterAndViewHeight.w;
 	if(IsOrthoProjection())
@@ -2338,7 +2347,7 @@ float3 MaterialExpressionSkyAtmosphereViewLuminance(FMaterialPixelParameters Par
 	SkyAtmosphereViewLuminance *= ResolvedView.OneOverPreExposure;
 	
 #if SUPPORT_PRIMITIVE_ALPHA_HOLDOUT
-	if (IsSkyAtmosphereHoldout(View.EnvironmentComponentsFlags) && View.RenderingReflectionCaptureMask == 0.0f)
+	if (IsSkyAtmosphereHoldout(View.EnvironmentComponentsFlags) && View.bPrimitiveAlphaHoldoutEnabled)
 	{
 		SkyAtmosphereViewLuminance = 0.0f; // Disable sky dome luminance contribution. Throughput will be 0.
 	}
@@ -2374,7 +2383,7 @@ float4 MaterialExpressionSkyAtmosphereAerialPerspective(FMaterialPixelParameters
 		NearFadeOutRangeInvDepthKm);
 	
 #if SUPPORT_PRIMITIVE_ALPHA_HOLDOUT
-	if (IsSkyAtmosphereHoldout(View.EnvironmentComponentsFlags) && View.RenderingReflectionCaptureMask == 0.0f)
+	if (IsSkyAtmosphereHoldout(View.EnvironmentComponentsFlags) && View.bPrimitiveAlphaHoldoutEnabled)
 	{
 		AerialPerspective.rgb = 0.0f;
 	}
@@ -2982,7 +2991,7 @@ MaterialFloat2 GetLightmapUVs_DDY(FMaterialPixelParameters Parameters)
 
 //The post-process material needs to decode the scene color since it's encoded at PreTonemapMSAA if MSAA enabled on MetalMobilePlatorm 
 //The POST_PROCESS_MATERIAL_BEFORE_TONEMAP is 1 for both BL_SceneColorBeforeDOF and BL_SceneColorAfterDOF post-process materials
-#if FEATURE_LEVEL <= FEATURE_LEVEL_ES3_1 && POST_PROCESS_MATERIAL && POST_PROCESS_MATERIAL_BEFORE_TONEMAP && METAL_PROFILE
+#if FEATURE_LEVEL <= FEATURE_LEVEL_ES3_1 && POST_PROCESS_MATERIAL && POST_PROCESS_MATERIAL_BEFORE_TONEMAP && METAL_ES3_1_PROFILE
 uint bMetalMSAAHDRDecode;
 #endif
 
@@ -3052,7 +3061,7 @@ MaterialFloat4 MobileSceneTextureLookup(inout FMaterialPixelParameters Parameter
 	case PPI_PostProcessInput0:
 	{
 		MaterialFloat4 Input0 = Texture2DSample(PostProcessInput_0_Texture, PostProcessInput_0_SharedSampler, UV);
-		#if POST_PROCESS_MATERIAL_BEFORE_TONEMAP && METAL_PROFILE
+		#if POST_PROCESS_MATERIAL_BEFORE_TONEMAP && METAL_ES3_1_PROFILE
 		// Decode the input color since the color is encoded for MSAA 
 		// The decode instructions might be able to skip with dynamic branch
 		if (bMetalMSAAHDRDecode)
@@ -3071,6 +3080,15 @@ MaterialFloat4 MobileSceneTextureLookup(inout FMaterialPixelParameters Parameter
 		#endif
 		return Input0;
 	}
+
+	#define RETURN_MOBILE_POST_PROCESS_INPUT_SAMPLE(Index) \
+		return Texture2DSample(PostProcessInput_##Index##_Texture, PostProcessInput_##Index##_SharedSampler, UV)
+
+	case PPI_PostProcessInput1:		RETURN_MOBILE_POST_PROCESS_INPUT_SAMPLE(1);
+	case PPI_PostProcessInput2:		RETURN_MOBILE_POST_PROCESS_INPUT_SAMPLE(2);
+	case PPI_PostProcessInput3:		RETURN_MOBILE_POST_PROCESS_INPUT_SAMPLE(3);
+	case PPI_PostProcessInput4:		RETURN_MOBILE_POST_PROCESS_INPUT_SAMPLE(4);
+
 #endif // POST_PROCESS_MATERIAL
 	case PPI_DecalMask:
 		return 0;  // material compiler will return an error
@@ -3111,10 +3129,11 @@ float2 PostProcessVelocityLookup(float Depth, float2 UV)
 	}
 	else
 	{
-		float4 ThisClip = float4( UV, Depth, 1 );
+		float2 ScreenPos = ViewportUVToScreenPos(UV);
+		float4 ThisClip = float4( ScreenPos, Depth, 1 );
 		float4 PrevClip = mul( ThisClip, View.ClipToPrevClip );
 		float2 PrevScreen = PrevClip.xy / PrevClip.w;
-		Velocity = UV - PrevScreen;
+		Velocity = ScreenPos - PrevScreen;
 	}
 
 	return Velocity;
@@ -3139,7 +3158,7 @@ float4 SceneTextureLookup(float2 UV, int SceneTextureIndex, bool bFiltered)
 		return 0.0f;
 	}
 
-#elif MATERIAL_SHADINGMODEL_SINGLELAYERWATER
+#elif MATERIAL_SHADINGMODEL_SINGLELAYERWATER && !HIT_PROXY_SHADER
 
 	if (SceneTextureIndex == PPI_CustomDepth)
 	{
@@ -3154,7 +3173,12 @@ float4 SceneTextureLookup(float2 UV, int SceneTextureIndex, bool bFiltered)
 
 #else // SCENE_TEXTURES_DISABLED
 
+#if MATERIAL_DOMAIN_SURFACE &&  MATERIALBLENDING_ANY_TRANSLUCENT
+	// BufferToSceneTextureScale is only needed for translucent surfaces today and we know that here.
+	const uint2 PixelPos = uint2(UV * View.BufferSizeAndInvSize.xy * View.BufferToSceneTextureScale.xy);
+#else
 	const uint2 PixelPos = uint2(UV * View.BufferSizeAndInvSize.xy);
+#endif
 
 #ifdef POST_PROCESS_PROPAGATE_ALPHA_INPUT
 	// Propagation of SceneColor alpha, to preserve it in materials that don't themselves write to alpha, is supported by storing the propagated alpha to a local variable,
@@ -3219,9 +3243,10 @@ float4 SceneTextureLookup(float2 UV, int SceneTextureIndex, bool bFiltered)
 
 	// 2. Post-process inputs which are dependent on material data
 	//    Note: For PostProcess material we always return the first layer dataCalcSceneCustomStencil
-	#if SUBSTRATE_ENABLED && IS_DBUFFER_DECAL
+	#if SUBSTRATE_ENABLED && !SHADING_PATH_MOBILE && IS_DBUFFER_DECAL
 	{
 		// A special decal path to avoid requiring the binding of substrate data in the decal passes. Decals can only access depth, stencil and depth-from-normals or reprojected.
+		// But not on mobile that is not using dbuffer decal but the legacy GBuffer blending.
 		switch (SceneTextureIndex)
 		{
 		case PPI_DiffuseColor:			return 0.0f;
@@ -3240,9 +3265,10 @@ float4 SceneTextureLookup(float2 UV, int SceneTextureIndex, bool bFiltered)
 		case PPI_StoredSpecular:		return 0.0f;
 		case PPI_WorldTangent:			return 0.0f;
 		case PPI_Anisotropy:			return 0.0f;
+		case PPI_IsFirstPerson:			return 0.0f;
 		}
 	}
-	#elif SUBSTRATE_ENABLED
+	#elif SUBTRATE_GBUFFER_FORMAT==1 && !SHADING_PATH_MOBILE // Not on mobile that is not using dbuffer decal but the legacy GBuffer blending.
 	{
 		FSubstrateGBuffer SubstrateGBuffer = SubstratePublic_GetSubstrateGBufferFromFirstBSDF(PixelPos);
 		BRANCH
@@ -3267,6 +3293,7 @@ float4 SceneTextureLookup(float2 UV, int SceneTextureIndex, bool bFiltered)
 				case PPI_StoredSpecular:		return float4(SubstrateGBuffer.StoredSpecular.rrr, 0);
 				case PPI_WorldTangent:			return float4(SubstrateGBuffer.WorldTangent, 0);
 				case PPI_Anisotropy:			return SubstrateGBuffer.Anisotropy;
+				case PPI_IsFirstPerson:			return SubstrateGBuffer.bIsFirstPerson ? 1.0f : 0.0f;
 			}
 		}
 	}
@@ -3296,6 +3323,7 @@ float4 SceneTextureLookup(float2 UV, int SceneTextureIndex, bool bFiltered)
 			case PPI_StoredSpecular:		return float4(ScreenSpaceData.GBuffer.StoredSpecular.rrr, 0);
 			case PPI_WorldTangent:			return float4(ScreenSpaceData.GBuffer.WorldTangent, 0);
 			case PPI_Anisotropy:			return ScreenSpaceData.GBuffer.Anisotropy;
+			case PPI_IsFirstPerson:			return IsFirstPerson(ScreenSpaceData.GBuffer) ? 1.0f : 0.0f;
 		}
 	}
 	#endif // SUBSTRATE_ENABLED
@@ -3304,6 +3332,10 @@ float4 SceneTextureLookup(float2 UV, int SceneTextureIndex, bool bFiltered)
 
 	return float4(0, 0, 0, 0);
 }
+
+#define SceneTextureFetch(SceneTextureIndex, PixelOffset) SceneTextureFetchFunc(Parameters, SceneTextureIndex, PixelOffset)
+
+#endif // SHADING_PATH_DEFERRED
 
 /**
  * Utility function and macro to streamline Custom HLSL fetching from SceneTextures or UserSceneTextures with a pixel offset from default UVs, including
@@ -3317,7 +3349,11 @@ float4 SceneTextureFetchFunc(FMaterialPixelParameters Parameters, int SceneTextu
 	return float4(0,0,0,0);
 #else
 	float2 UV = ClampSceneTextureUV(GetDefaultSceneTextureUV(Parameters, SceneTextureIndex) + GetSceneTextureViewSize(SceneTextureIndex).zw * PixelOffset, SceneTextureIndex);
+#if SHADING_PATH_MOBILE
+	return MobileSceneTextureLookup(Parameters, SceneTextureIndex, UV);
+#else
 	return SceneTextureLookup(UV, SceneTextureIndex, true);
+#endif
 #endif
 }
 
@@ -3325,10 +3361,6 @@ float4 SceneTextureFetchFunc(FMaterialPixelParameters Parameters, int SceneTextu
 {
 	return SceneTextureFetchFunc(Parameters, SceneTextureIndex, float2(PixelOffsetX, PixelOffsetY));
 }
-
-#define SceneTextureFetch(SceneTextureIndex, PixelOffset) SceneTextureFetchFunc(Parameters, SceneTextureIndex, PixelOffset)
-
-#endif // SHADING_PATH_DEFERRED
 #endif // NEEDS_SCENE_TEXTURES
 
 #if SHADING_PATH_DEFERRED
@@ -3367,7 +3399,7 @@ float4 MaterialExpressionDBufferTextureLookup(FMaterialPixelParameters Parameter
 		uint2 PixelPos = uint2(BufferUV * View.BufferSizeAndInvSize.xy);
 		uint ValidDBufferTargetMask = GetDBufferTargetMask(PixelPos) & (1u << DBufferTextureIndex);
 #if SUBSTRATE_ENABLED
-		const FSubstrateDBuffer DBufferData = GetDBufferData(BufferUV, ValidDBufferTargetMask);
+		const FSubstrateDBuffer DBufferData = SubstrateGetDBufferData(BufferUV, ValidDBufferTargetMask);
 		switch (DBufferTextureIndex)
 		{
 		// All data (BaseColor, WorldNormal, Roughness) are pre-multiplied by their coverage
@@ -3773,11 +3805,50 @@ half GetMaterialMaskedOpacity(FPixelMaterialInputs PixelMaterialInputs)
 }
 #endif
 
+bool IsFirstPerson_FromFlags(uint Flags)
+{
 #if SUPPORT_FIRST_PERSON_RENDERING
+	return (Flags & PRIMITIVE_SCENE_DATA_FLAG_IS_FIRST_PERSON) != 0;
+#else
+	return false;
+#endif
+}
+
+bool IsFirstPerson(FMaterialVertexParameters Parameters)
+{
+	return IsFirstPerson_FromFlags(GetPrimitiveData(Parameters).Flags);
+}
+
+bool IsFirstPerson(FMaterialPixelParameters Parameters)
+{
+	return IsFirstPerson_FromFlags(GetPrimitiveData(Parameters).Flags);
+}
+
+float3 TransformToFirstPerson(float3 TranslatedWorldPosition, float FirstPersonInterpolationAlpha)
+{
+#if SUPPORT_FIRST_PERSON_RENDERING
+	const float3 FirstPersonPosition = mul(TranslatedWorldPosition, (float3x3)ResolvedView.FirstPersonTransform);
+	const float3 InterpolatedPosition = lerp(TranslatedWorldPosition, FirstPersonPosition, FirstPersonInterpolationAlpha);
+	return InterpolatedPosition;
+#else
+	return TranslatedWorldPosition;
+#endif
+}
+
+float3 TransformToPreviousFirstPerson(float3 TranslatedWorldPosition, float FirstPersonInterpolationAlpha)
+{
+#if SUPPORT_FIRST_PERSON_RENDERING
+	const float3 FirstPersonPosition = mul(TranslatedWorldPosition, (float3x3)ResolvedView.PrevFirstPersonTransform);
+	const float3 InterpolatedPosition = lerp(TranslatedWorldPosition, FirstPersonPosition, FirstPersonInterpolationAlpha);
+	return InterpolatedPosition;
+#else
+	return TranslatedWorldPosition;
+#endif
+}
 
 float GetMaterialFirstPersonInterpolationAlpha(FMaterialVertexParameters Parameters)
 {
-#if HAVE_GetFirstPersonOutput0
+#if SUPPORT_FIRST_PERSON_RENDERING && HAVE_GetFirstPersonOutput0
 	return saturate(GetFirstPersonOutput0(Parameters));
 #else
 	return 1.0f;
@@ -3786,14 +3857,38 @@ float GetMaterialFirstPersonInterpolationAlpha(FMaterialVertexParameters Paramet
 
 float GetMaterialPreviousFirstPersonInterpolationAlpha(FMaterialVertexParameters Parameters)
 {
-#if HAVE_GetFirstPersonOutput0Prev
+#if SUPPORT_FIRST_PERSON_RENDERING && HAVE_GetFirstPersonOutput0Prev
 	return saturate(GetFirstPersonOutput0Prev(Parameters));
 #else
 	return 1.0f;
 #endif
 }
 
-#endif // SUPPORT_FIRST_PERSON_RENDERING
+void ApplyMaterialFirstPersonTransform(FMaterialVertexParameters Parameters, inout float3 WorldPositionWithWPO)
+{
+#if SUPPORT_FIRST_PERSON_RENDERING
+	BRANCH
+	if (IsFirstPerson(Parameters))
+	{
+		const float LerpAlpha = GetMaterialFirstPersonInterpolationAlpha(Parameters);
+		const float3 FirstPersonPosition = TransformToFirstPerson(WorldPositionWithWPO, LerpAlpha);
+		WorldPositionWithWPO = FirstPersonPosition;
+	}
+#endif
+}
+
+void ApplyMaterialPreviousFirstPersonTransform(FMaterialVertexParameters Parameters, inout float3 PreviousWorldPositionWithWPO)
+{
+#if SUPPORT_FIRST_PERSON_RENDERING
+	BRANCH
+	if (IsFirstPerson(Parameters))
+	{
+		const float LerpAlpha = GetMaterialPreviousFirstPersonInterpolationAlpha(Parameters);
+		const float3 PreviousFirstPersonPosition = TransformToPreviousFirstPerson(PreviousWorldPositionWithWPO, LerpAlpha);
+		PreviousWorldPositionWithWPO = PreviousFirstPersonPosition;
+	}
+#endif
+}
 
 bool ShouldEnableWorldPositionOffset(FMaterialVertexParameters Parameters)
 {
@@ -3832,23 +3927,12 @@ SHADER_POP_WARNINGS_STATE
 
 float3 GetMaterialWorldPositionOffset(FMaterialVertexParameters Parameters)
 {
-	float3 WPO = float3(0, 0, 0);
 	BRANCH
 	if (ShouldEnableWorldPositionOffset(Parameters))
 	{
-		WPO = ClampWorldPositionOffset(Parameters, GetMaterialWorldPositionOffsetRaw(Parameters));
+		return ClampWorldPositionOffset(Parameters, GetMaterialWorldPositionOffsetRaw(Parameters));
 	}
-#if SUPPORT_FIRST_PERSON_RENDERING
-	BRANCH
-	if ((GetPrimitiveData(Parameters).Flags & PRIMITIVE_SCENE_DATA_FLAG_IS_FIRST_PERSON_PRIMITIVE) != 0)
-	{
-		const float3 FirstPersonPosition = mul(Parameters.WorldPosition + WPO, (float3x3)ResolvedView.FirstPersonTransform);
-		const float3 FirstPersonWPO = FirstPersonPosition - Parameters.WorldPosition;
-		const float LerpAlpha = GetMaterialFirstPersonInterpolationAlpha(Parameters);
-		WPO = lerp(WPO, FirstPersonWPO, LerpAlpha);
-	}
-#endif // SUPPORT_FIRST_PERSON_RENDERING
-	return WPO;
+	return float3(0, 0, 0);
 }
 
 float3 GetMaterialPreviousWorldPositionOffsetRaw(FMaterialVertexParameters Parameters)
@@ -3861,34 +3945,23 @@ SHADER_POP_WARNINGS_STATE
 
 float3 GetMaterialPreviousWorldPositionOffset(FMaterialVertexParameters Parameters)
 {
-	float3 WPO = float3(0, 0, 0);
 	BRANCH
 	if (ShouldEnableWorldPositionOffset(Parameters))
 	{
-		WPO = ClampWorldPositionOffset(Parameters, GetMaterialPreviousWorldPositionOffsetRaw(Parameters));
+		return ClampWorldPositionOffset(Parameters, GetMaterialPreviousWorldPositionOffsetRaw(Parameters));
 	}
-#if SUPPORT_FIRST_PERSON_RENDERING
-	BRANCH
-	if ((GetPrimitiveData(Parameters).Flags & PRIMITIVE_SCENE_DATA_FLAG_IS_FIRST_PERSON_PRIMITIVE) != 0)
-	{
-		const float3 FirstPersonPosition = mul(Parameters.WorldPosition + WPO, (float3x3)ResolvedView.PrevFirstPersonTransform);
-		const float3 FirstPersonWPO = FirstPersonPosition - Parameters.WorldPosition;
-		const float LerpAlpha = GetMaterialPreviousFirstPersonInterpolationAlpha(Parameters);
-		WPO = lerp(WPO, FirstPersonWPO, LerpAlpha);
-	}
-#endif // SUPPORT_FIRST_PERSON_RENDERING
-	return WPO;
+	return float3(0, 0, 0);
 }
 
 // .rgb:SubsurfaceColor, .a:SSProfileId in 0..1 range
-half4 GetMaterialSubsurfaceDataRaw(FPixelMaterialInputs PixelMaterialInputs)
+MaterialFloat4 GetMaterialSubsurfaceDataRaw(FPixelMaterialInputs PixelMaterialInputs)
 {
 	return PixelMaterialInputs.Subsurface;
 }
 
-half4 GetMaterialSubsurfaceData(FPixelMaterialInputs PixelMaterialInputs)
+MaterialFloat4 GetMaterialSubsurfaceData(FPixelMaterialInputs PixelMaterialInputs)
 {
-	half4 OutSubsurface = GetMaterialSubsurfaceDataRaw(PixelMaterialInputs);
+	MaterialFloat4 OutSubsurface = GetMaterialSubsurfaceDataRaw(PixelMaterialInputs);
 	OutSubsurface.rgb = saturate(OutSubsurface.rgb);
 	return OutSubsurface;
 }
@@ -3896,21 +3969,30 @@ half4 GetMaterialSubsurfaceData(FPixelMaterialInputs PixelMaterialInputs)
 SHADER_PUSH_WARNINGS_STATE
 SHADER_DISABLE_WARNINGS
 
-half GetMaterialCustomData0(in out FMaterialPixelParameters Parameters)
+half GetMaterialCustomData0(FPixelMaterialInputs PixelMaterialInputs)
 {
-%{get_material_custom_data0};
+	return PixelMaterialInputs.CustomData0;
 }
 
-half GetMaterialCustomData1(in out FMaterialPixelParameters Parameters)
+half GetMaterialCustomData1(FPixelMaterialInputs PixelMaterialInputs)
 {
-%{get_material_custom_data1};
+	return PixelMaterialInputs.CustomData1;
 }
 
 SHADER_POP_WARNINGS_STATE
 
 half GetMaterialAmbientOcclusionRaw(FPixelMaterialInputs PixelMaterialInputs)
 {
-	return PixelMaterialInputs.AmbientOcclusion;
+	half AmbientOcclusion = PixelMaterialInputs.AmbientOcclusion;
+
+	#if (USE_EDITOR_SHADERS && !ES3_1_PROFILE) || MOBILE_EMULATION
+	{
+		// this feature is only needed for development/editor - we can compile it out for a shipping build (see r.CompileShadersForDevelopment cvar help)
+		AmbientOcclusion = AmbientOcclusion * ResolvedView.AmbientOcclusionOverrideParameter.y + ResolvedView.AmbientOcclusionOverrideParameter.x;
+	}
+	#endif
+
+	return AmbientOcclusion;
 }
 
 half GetMaterialAmbientOcclusion(FPixelMaterialInputs PixelMaterialInputs)
@@ -4028,14 +4110,17 @@ float3 CalculateAnisotropyTangent(in out FMaterialPixelParameters Parameters, FP
 	return Tangent;
 }
 
-float NormalCurvatureToRoughness(float3 WorldNormal)
+float NormalCurvatureToRoughness(float3 WorldNormal, float3 dNdx, float3 dNdy)
 {
-	float3 dNdx = ddx(WorldNormal);
-	float3 dNdy = ddy(WorldNormal);
 	float x = dot(dNdx, dNdx);
 	float y = dot(dNdy, dNdy);
 	float CurvatureApprox = pow(max(x, y), View.NormalCurvatureToRoughnessScaleBias.z);
 	return saturate(CurvatureApprox * View.NormalCurvatureToRoughnessScaleBias.x + View.NormalCurvatureToRoughnessScaleBias.y);
+}
+
+float NormalCurvatureToRoughness(float3 WorldNormal)
+{
+	return NormalCurvatureToRoughness(WorldNormal, ddx(WorldNormal), ddy(WorldNormal));
 }
 
 float GetRoughnessFromNormalCurvature(FMaterialPixelParameters InMaterialParameters)
@@ -4044,9 +4129,17 @@ float GetRoughnessFromNormalCurvature(FMaterialPixelParameters InMaterialParamet
 	// Curvature-to-roughness uses derivatives of the WorldVertexNormal, which is incompatible with centroid interpolation because
 	// the samples are not uniformly distributed. Therefore we use WorldVertexNormal_Center which is guaranteed to be center interpolated.
 	#if USE_WORLDVERTEXNORMAL_CENTER_INTERPOLATION
-	return NormalCurvatureToRoughness(InMaterialParameters.WorldVertexNormal_Center);
+		#if USE_ANALYTIC_DERIVATIVES
+		return NormalCurvatureToRoughness(InMaterialParameters.WorldVertexNormal_Center, InMaterialParameters.WorldGeoNormal_DDX, InMaterialParameters.WorldGeoNormal_DDY);
+		#else
+		return NormalCurvatureToRoughness(InMaterialParameters.WorldVertexNormal_Center);
+		#endif
 	#else
-	return NormalCurvatureToRoughness(InMaterialParameters.TangentToWorld[2].xyz);
+		#if USE_ANALYTIC_DERIVATIVES
+		return NormalCurvatureToRoughness(InMaterialParameters.TangentToWorld[2].xyz, InMaterialParameters.WorldGeoNormal_DDX, InMaterialParameters.WorldGeoNormal_DDY);
+		#else
+		return NormalCurvatureToRoughness(InMaterialParameters.TangentToWorld[2].xyz);
+		#endif
 	#endif
 #else
 	return 0.f;
@@ -4294,6 +4387,8 @@ void GetMaterialCoverageAndClipping(FMaterialPixelParameters Parameters, FPixelM
 
 #if MATERIALBLENDING_MASKED && !SINGLE_LAYER_WATER_NO_DISCARD
 	#if MATERIAL_DITHER_OPACITY_MASK
+
+	#if 0
 		/*
 		5 value dither. Every value present in +
 		012
@@ -4311,6 +4406,12 @@ void GetMaterialCoverageAndClipping(FMaterialPixelParameters Parameters, FPixelM
 		float Dither5 = frac( ( Pos.x + Pos.y * 2 - 1.5 + ResolvedView.TemporalAAParams.x ) / 5 );
 		float Noise = frac( dot( float2( 171.0, 231.0 ) / 71, Pos.xy ) );
 		float Dither = ( Dither5 * 5 + Noise ) * (1.0 / 6.0);
+	#else
+		// New dithering based on Blue noise
+		float Noise2  = ViewScalarBlueNoise(Parameters.SvPosition.xy, View.StateFrameIndex);
+		const float LegacyAdjustement = 0.83f; // This is required to get the same look and empty areas as the legacy one.
+		float Dither = LegacyAdjustement * Noise2;
+	#endif
 
 		clip( GetMaterialMask(PixelMaterialInputs) + Dither - 0.5 );
 	#else
@@ -4464,7 +4565,7 @@ void CalcMaterialParametersEx(
 #endif
 
 #if MATERIAL_VIRTUALTEXTURE_FEEDBACK || LIGHTMAP_VT_ENABLED
-	InitializeVirtualTextureFeedback(Parameters.VirtualTextureFeedback, (uint2)SvPosition.xy, View.FrameNumber);
+	InitializeVirtualTextureFeedback(Parameters.VirtualTextureFeedback);
 #endif
 
 #if USE_ANALYTIC_DERIVATIVES
@@ -4665,20 +4766,20 @@ void GetEyeNormals(
 	inout float3 OutIrisPlaneNormal)
 {
 #if IRIS_NORMAL
-  #if NUM_MATERIAL_OUTPUTS_CLEARCOATBOTTOMNORMAL > 0
+  #if NUM_MATERIAL_OUTPUTS_CLEARCOATBOTTOMNORMAL > 0 || SUBSTRATE_LEGACY_IRIS_NORMAL > 0
 	OutIrisNormal = normalize(InClearCoatNormal);
   #else
 	OutIrisNormal = InNormal;
   #endif
 
-  #if NUM_MATERIAL_OUTPUTS_GETTANGENTOUTPUT > 0
+  #if NUM_MATERIAL_OUTPUTS_GETTANGENTOUTPUT > 0 || SUBSTRATE_LEGACY_IRIS_TANGENT > 0
 	OutIrisPlaneNormal = normalize(InCustomTangent);
   #else
 	OutIrisPlaneNormal = OutIrisNormal;
   #endif
 #else
   #if NUM_MATERIAL_OUTPUTS_GETTANGENTOUTPUT > 0
-	OutIrisNormal = normalize(InCustomTangent);
+	OutIrisNormal = normalize(InCustomTangent);	// Weird that the tangent ends up in the normal, but that was the legacy behavior.
 	OutIrisPlaneNormal = OutIrisNormal;
   #else
 	OutIrisNormal = InNormal;

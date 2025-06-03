@@ -31,13 +31,14 @@ protected:
 	UPROPERTY(VisibleAnywhere, Category = Override, meta = (EditInline, NoResetToDefault, EditCondition="PropertyOverrides != nullptr", EditConditionHides))
 	TObjectPtr<ULevelInstancePropertyOverrideAsset> PropertyOverrides;
 #endif
+	
 	UPROPERTY(VisibleAnywhere, Category = Default)
 	TObjectPtr<ULevelInstanceComponent> LevelInstanceComponent;
 
-	UPROPERTY()
+	UPROPERTY(Replicated)
 	TSoftObjectPtr<UWorld> CookedWorldAsset;
 
-	UPROPERTY(Transient, ReplicatedUsing=OnRep_LevelInstanceSpawnGuid)
+	UPROPERTY(Transient, Replicated)
 	FGuid LevelInstanceSpawnGuid;
 
 	FLevelInstanceActorGuid LevelInstanceActorGuid;
@@ -58,14 +59,12 @@ public:
 	ENGINE_API virtual void OnLevelInstanceLoaded() override;
 	ENGINE_API virtual bool IsLoadingEnabled() const override;
 	// End ILevelInstanceInterface
-			
+
 	ENGINE_API virtual void PostRegisterAllComponents() override;
 	ENGINE_API virtual void PostUnregisterAllComponents() override;
 	ENGINE_API virtual void Serialize(FArchive& Ar) override;
 	ENGINE_API virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
-		
-	UFUNCTION()
-	ENGINE_API void OnRep_LevelInstanceSpawnGuid();
+	ENGINE_API virtual void PostNetInit() override;
 
 #if WITH_EDITOR
 	// Begin ILevelInstanceInterface
@@ -85,7 +84,7 @@ public:
 	ENGINE_API virtual void PostEditUndo() override;
 	ENGINE_API virtual void PostEditUndo(TSharedPtr<ITransactionObjectAnnotation> TransactionAnnotation) override;
 	ENGINE_API virtual void PostLoad() override;
-	ENGINE_API virtual void PreSave(FObjectPreSaveContext SaveContext) override;
+	ENGINE_API virtual void OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& Context) override;
 	ENGINE_API virtual bool CanEditChange(const FProperty* InProperty) const override;
 	ENGINE_API virtual void PreEditChange(FProperty* PropertyThatWillChange) override;
 	ENGINE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
@@ -110,10 +109,11 @@ public:
 	ENGINE_API virtual bool GetSoftReferencedContentObjects(TArray<FSoftObjectPath>& SoftObjects) const override;
 	ENGINE_API virtual bool OpenAssetEditor() override;
 	ENGINE_API virtual bool EditorCanAttachFrom(const AActor* InChild, FText& OutReason) const override;	
-	ENGINE_API virtual bool IsEditorOnly() const override;
 	ENGINE_API virtual bool IsUserManaged() const override;
 	ENGINE_API virtual bool ShouldExport() override;
-	ENGINE_API virtual bool SupportsSubRootSelection() const override { return true; }
+	virtual bool SupportsSubRootSelection() const override { return true; }
+	ENGINE_API virtual bool IsHLODRelevant() const override;
+	ENGINE_API virtual bool HasHLODRelevantComponents() const override;
 	// End of AActor interface
 
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnLevelInstanceActorPostLoad, ALevelInstance*);

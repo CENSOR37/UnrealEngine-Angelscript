@@ -13,6 +13,7 @@ namespace Chaos { class FPhysicsSolverEvents; }
 
 class UChaosCacheCollection;
 class UPrimitiveComponent;
+class UBillboardComponent;
 
 namespace Chaos
 {
@@ -129,6 +130,9 @@ struct FObservedComponent
 
 	/** Check if the Observed component is enabled for a specific cache mode */
 	CHAOSCACHING_API bool IsEnabled(ECacheMode CacheMode) const;
+	
+	/** Gets the chaos cache from the observed component */
+	UChaosCache* GetChaosCache() const {return Cache;}
 
 	/** Gets the component from the internal component ref */
 	CHAOSCACHING_API UPrimitiveComponent* GetComponent(AActor* OwningActor);
@@ -279,9 +283,16 @@ public:
 	
 #if WITH_EDITOR
 	CHAOSCACHING_API void SetObservedComponentProperties(const ECacheMode& NewCacheMode);
-#endif
-	
 
+	CHAOSCACHING_API void SetEditorIconVisibility(bool bVisibility);
+#endif
+	void SetRestartSimulation(bool InbRestartSimulation) { bRestartSimulation = InbRestartSimulation; };
+	void SetRestartTimeRange(float InRestartTimeStart, float InRestartTimeEnd) {
+		RestartTimeStart = InRestartTimeStart; RestartTimeEnd = InRestartTimeEnd;
+	};
+	void SetIsSimulating(bool InbIsSimulating) { bIsSimulating = InbIsSimulating; };
+	/** sets state for all observed components at the restart time. */
+	CHAOSCACHING_API void ReadRestartData();
 
 protected:
 
@@ -387,6 +398,16 @@ private:
 
 	// since the object persists
 	float StartTimeAtBeginPlay;
+
+	bool bRestartSimulation = false; // if restart for a specified time range
+	float RestartTimeStart = TNumericLimits<float>::Max(); // if bRestartSimulation, use RestartTimeStart as an offset when saving, and clear cache data in [RestartTimeStart, RestartTimeEnd] 
+	float RestartTimeEnd = -TNumericLimits<float>::Max();
+
+#if WITH_EDITORONLY_DATA
+	UPROPERTY(Transient)
+	TObjectPtr<UBillboardComponent> EditorIconComponent;
+#endif
+
 };
 
 UCLASS(Experimental, MinimalAPI)
@@ -398,8 +419,3 @@ public:
 	CHAOSCACHING_API AChaosCachePlayer(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
 
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Adapters/CacheAdapter.h"
-#include "Chaos/Core.h"
-#endif

@@ -2,31 +2,35 @@
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 #include "VerseVM/VVMGlobalTrivialEmergentTypePtr.h"
-#include "VerseVM/Inline/VVMAbstractVisitorInline.h"
 #include "VerseVM/Inline/VVMMarkStackVisitorInline.h"
+#include "VerseVM/VVMEmergentType.h"
+#include "VerseVM/VVMGlobalHeapRoot.h"
+#include "VerseVM/VVMShape.h"
+#include "VerseVM/VVMType.h"
+#include "VerseVM/VVMWriteBarrier.h"
 
 namespace Verse
 {
 
-void FGlobalTrivialEmergentTypePtrRoot::Visit(FAbstractVisitor& Visitor)
+struct FGlobalTrivialEmergentTypePtrRoot : FGlobalHeapRoot
 {
-	VisitImpl(Visitor);
-}
+	FGlobalTrivialEmergentTypePtrRoot(FAccessContext Context, VEmergentType* Type)
+		: EmergentType(Context, Type)
+	{
+	}
 
-void FGlobalTrivialEmergentTypePtrRoot::Visit(FMarkStackVisitor& Visitor)
-{
-	VisitImpl(Visitor);
-}
+	COREUOBJECT_API void Visit(FMarkStackVisitor& Visitor) override
+	{
+		Visitor.Visit(EmergentType, TEXT("EmergentType"));
+	}
 
-template <typename TVisitor>
-void FGlobalTrivialEmergentTypePtrRoot::VisitImpl(TVisitor& Visitor)
-{
-	Visitor.Visit(EmergentType, TEXT("EmergentType"));
-}
+	TWriteBarrier<VEmergentType> EmergentType;
+};
 
-VEmergentType& FGlobalTrivialEmergentTypePtr::Create(FAllocationContext Context, VCppClassInfo* ClassInfo)
+VEmergentType& FGlobalTrivialEmergentTypePtr::GetSlow(FAllocationContext Context, VCppClassInfo* ClassInfo, bool bWithShape)
 {
-	VEmergentType* Object = VEmergentType::New(Context, VTrivialType::Singleton.Get(), ClassInfo);
+	VShape* Shape = bWithShape ? VShape::New(Context, {}) : nullptr;
+	VEmergentType* Object = VEmergentType::New(Context, Shape, VTrivialType::Singleton.Get(), ClassInfo);
 	VEmergentType* Expected = nullptr;
 	EmergentType.compare_exchange_strong(Expected, Object);
 	VEmergentType* Result;

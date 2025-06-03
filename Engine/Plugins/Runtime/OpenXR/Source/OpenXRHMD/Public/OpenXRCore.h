@@ -142,6 +142,23 @@ union FXrCompositionLayerUnion
 	XrCompositionLayerQuad Quad;
 	XrCompositionLayerCylinderKHR Cylinder;
 	XrCompositionLayerEquirectKHR Equirect;
+	XrCompositionLayerEquirect2KHR Equirect2;
+};
+
+enum class EOpenXRLayerCreationFlags : uint32
+{
+	None = 0u,
+	EquirectLayer2Supported = (1u << 0),
+	DepthTestSupported = (1u << 1),
+};
+
+ENUM_CLASS_FLAGS(EOpenXRLayerCreationFlags);
+
+enum class EOpenXRAPIVersion : uint32
+{
+	V_INVALID,
+	V_1_0,
+	V_1_1,
 };
 
 /**

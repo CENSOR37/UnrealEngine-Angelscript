@@ -19,12 +19,15 @@
 #include "Misc/UObjectToken.h"
 #include "Net/UnrealNetwork.h"
 #include "Misc/MapErrors.h"
+#include "Misc/ScopeLock.h"
 #include "SceneInterface.h"
+#include "SceneProxies/SkyLightSceneProxy.h"
 #include "ShaderCompiler.h"
 #include "Components/BillboardComponent.h"
 #include "UObject/ReleaseObjectVersion.h"
 #include "UObject/UE5MainStreamObjectVersion.h"
 #include "Engine/TextureCube.h"
+#include "ComponentRecreateRenderStateContext.h"
 
 #if RHI_RAYTRACING
 #endif
@@ -85,14 +88,9 @@ FAutoConsoleVariableRef CVarSkylightIntensityMultiplier(
 	ECVF_Scalability | ECVF_RenderThreadSafe
 	);
 
-static bool FeatureLevelSupportsRealTimeReflectionCapture(FStaticFeatureLevel FeatureLevel)
-{
-	return FeatureLevel > ERHIFeatureLevel::ES3_1;
-}
-
 void OnChangeSkylightRealTimeReflectionCapture(IConsoleVariable* Var)
 {
-	if (!GIsRHIInitialized || !FeatureLevelSupportsRealTimeReflectionCapture(GMaxRHIFeatureLevel))
+	if (!GIsRHIInitialized)
 	{
 		return;
 	}
@@ -107,6 +105,10 @@ void OnChangeSkylightRealTimeReflectionCapture(IConsoleVariable* Var)
 			SkylightComponent->SetCaptureIsDirty();
 		}
 	}
+
+	// We need to recreate the render state of everything after the skylight.
+	// This is required for correct update due to recreation order when setting global illumination back from low/medium to high or more.
+	FGlobalComponentRecreateRenderStateContext Context;
 }
 
 int32 GSkylightRealTimeReflectionCapture = 1;
@@ -344,7 +346,7 @@ void USkyLightComponent::SetCaptureIsDirty()
 { 
 	if (GetVisibleFlag() && bAffectsWorld && !SkipStaticSkyLightCapture(*this))
 	{
-		FScopeLock Lock(&SkyCapturesToUpdateLock);
+		UE::TScopeLock Lock(SkyCapturesToUpdateLock);
 
 #if WITH_EDITOR
 		this->CaptureStatus = ESkyLightCaptureStatus::SLCS_Uninitialized;
@@ -376,8 +378,10 @@ void USkyLightComponent::SanitizeCubemapSize()
 
 		FTextureMemoryStats TextureMemStats;
 		RHIGetTextureMemoryStats(TextureMemStats);
+		
+		int64 DeviceWorkingMemory = TextureMemStats.GetTotalDeviceWorkingMemory();
 
-		if (TextureMemStats.DedicatedVideoMemory > 0 && TexMemRequired > SIZE_T(TextureMemStats.DedicatedVideoMemory / 4))
+		if (DeviceWorkingMemory > 0 && TexMemRequired > SIZE_T(DeviceWorkingMemory / 4))
 		{
 			FNumberFormattingOptions FmtOpts = FNumberFormattingOptions()
 				.SetUseGrouping(false)
@@ -419,7 +423,7 @@ void USkyLightComponent::SetBlendDestinationCaptureIsDirty()
 
 TArray<USkyLightComponent*> USkyLightComponent::SkyCapturesToUpdate;
 TArray<USkyLightComponent*> USkyLightComponent::SkyCapturesToUpdateBlendDestinations;
-FCriticalSection USkyLightComponent::SkyCapturesToUpdateLock;
+FTransactionallySafeCriticalSection USkyLightComponent::SkyCapturesToUpdateLock;
 
 void USkyLightComponent::CreateRenderState_Concurrent(FRegisterComponentContext* Context)
 {
@@ -447,7 +451,7 @@ void USkyLightComponent::PostInitProperties()
 	{
 		// Enqueue an update by default, so that newly placed components will get an update
 		// PostLoad will undo this for components loaded from disk
-		FScopeLock Lock(&SkyCapturesToUpdateLock);
+		UE::TScopeLock Lock(SkyCapturesToUpdateLock);
 		SkyCapturesToUpdate.AddUnique(this);
 	}
 
@@ -465,7 +469,7 @@ void USkyLightComponent::PostLoad()
 		// All components are queued for update on creation by default. But we do not want this top happen in some cases.
 		if (!GetVisibleFlag() || HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject) || SkipStaticSkyLightCapture(*this))
 		{
-			FScopeLock Lock(&SkyCapturesToUpdateLock);
+			UE::TScopeLock Lock(SkyCapturesToUpdateLock);
 			SkyCapturesToUpdate.Remove(this);
 		}
 	}
@@ -667,7 +671,7 @@ void USkyLightComponent::BeginDestroy()
 {
 	// Deregister the component from the update queue
 	{
-		FScopeLock Lock(&SkyCapturesToUpdateLock); 
+		UE::TScopeLock Lock(SkyCapturesToUpdateLock); 
 		SkyCapturesToUpdate.Remove(this);
 	}
 	
@@ -717,7 +721,7 @@ void USkyLightComponent::ApplyComponentInstanceData(FPrecomputedSkyLightInstance
 	if (ProcessedSkyTexture && bSavedConstructionScriptValuesValid)
 	{
 		// We have valid capture state, remove the queued update
-		FScopeLock Lock(&SkyCapturesToUpdateLock);
+		UE::TScopeLock Lock(SkyCapturesToUpdateLock);
 		SkyCapturesToUpdate.Remove(this);
 	}
 
@@ -919,7 +923,7 @@ void USkyLightComponent::UpdateSkyCaptureContents(UWorld* WorldToUpdate)
 
 		if (SkyCapturesToUpdate.Num() > 0)
 		{
-			FScopeLock Lock(&SkyCapturesToUpdateLock);
+			UE::TScopeLock Lock(SkyCapturesToUpdateLock);
 			// Remove the sky captures if real time capture is enabled. 
 			SkyCapturesToUpdate.RemoveAll([WorldToUpdate](const USkyLightComponent* CaptureComponent) { return CaptureComponent->GetWorld() == WorldToUpdate && CaptureComponent->IsRealTimeCaptureEnabled(); });
 			UpdateSkyCaptureContentsArray(WorldToUpdate, SkyCapturesToUpdate, true);
@@ -1138,12 +1142,7 @@ bool USkyLightComponent::IsOcclusionSupported() const
 
 bool USkyLightComponent::IsRealTimeCaptureEnabled() const
 {
-	FSceneInterface* LocalScene = GetScene();
-	// We currently disable realtime capture on mobile, OGL requires an additional texture to read SkyIrradianceEnvironmentMap which can break materials already at the texture limit.
-	// See FORT-301037, FORT-302324	
-	// Don't call in PostLoad and SetCaptureIsDirty, because the LocalScene could be null and sky wouldn't be updated on mobile.
-	const bool bFeatureLevelSupport = !LocalScene || FeatureLevelSupportsRealTimeReflectionCapture(LocalScene->GetFeatureLevel());
-	return bRealTimeCapture && (Mobility == EComponentMobility::Movable || Mobility == EComponentMobility::Stationary) && GSkylightRealTimeReflectionCapture >0 && bFeatureLevelSupport;
+	return bRealTimeCapture && (Mobility == EComponentMobility::Movable || Mobility == EComponentMobility::Stationary) && GSkylightRealTimeReflectionCapture > 0;
 }
 
 void USkyLightComponent::SetRealTimeCaptureEnabled(bool bNewRealTimeCaptureEnabled)

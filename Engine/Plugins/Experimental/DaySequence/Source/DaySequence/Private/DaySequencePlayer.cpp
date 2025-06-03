@@ -22,7 +22,9 @@
 #include "GameFramework/WorldSettings.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
+#if UE_WITH_IRIS
 #include "Iris/ReplicationSystem/ReplicationFragmentUtil.h"
+#endif
 #include "Net/UnrealNetwork.h"
 #include "Engine/NetDriver.h"
 
@@ -36,6 +38,11 @@ DECLARE_CYCLE_STAT(TEXT("Begin Evaluation"), DaySequenceEval_BeginEvaluation, ST
 DECLARE_CYCLE_STAT(TEXT("Continue Evaluation"), DaySequenceEval_ContinueEvaluation, STATGROUP_DaySequenceEval);
 DECLARE_CYCLE_STAT(TEXT("Synchronous Flush"), DaySequenceEval_SynchronousFlush, STATGROUP_DaySequenceEval);
 DECLARE_CYCLE_STAT(TEXT("Latent Action Flush"), DaySequenceEval_LatentActionFlush, STATGROUP_DaySequenceEval);
+
+// On lower end platforms logging these events can cause excessive stalling.
+#if !defined (UE_DAY_SEQUENCE_PLAYER_DISABLE_EXPENSIVE_LOGS)
+#define UE_DAY_SEQUENCE_PLAYER_DISABLE_EXPENSIVE_LOGS NO_LOGGING
+#endif
 
 namespace UE::DaySequence
 {
@@ -683,6 +690,12 @@ float UDaySequencePlayer::GetPlayRate() const
 void UDaySequencePlayer::SetPlayRate(float PlayRate)
 {
 	PlaybackSettings.PlayRate = PlayRate;
+
+	if (HasAuthority())
+	{
+		// Explicitly notify clients of change so they can discard server time samples.
+		RPC_OnPlayRateChanged();
+	}
 }
 
 FFrameTime UDaySequencePlayer::GetLastValidTime() const
@@ -1129,7 +1142,7 @@ void UDaySequencePlayer::UpdateMovieSceneInstance(FMovieSceneEvaluationRange InR
 		return;
 	}
 
-#if !NO_LOGGING
+#if !UE_DAY_SEQUENCE_PLAYER_DISABLE_EXPENSIVE_LOGS
 	if (UE_LOG_ACTIVE(LogDaySequence, VeryVerbose))
 	{
 		const FQualifiedFrameTime CurrentTime = GetCurrentTime();
@@ -1279,13 +1292,17 @@ TArray<UObject*> UDaySequencePlayer::GetBoundObjects(FMovieSceneObjectBindingID 
 TArray<FMovieSceneObjectBindingID> UDaySequencePlayer::GetObjectBindings(UObject* InObject)
 {
 	TArray<FMovieSceneObjectBindingID> Bindings;
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	State.FilterObjectBindings(InObject, GetSharedPlaybackState(), &Bindings);
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	return Bindings;
 }
 
 void UDaySequencePlayer::RequestInvalidateBinding(FMovieSceneObjectBindingID ObjectBinding)
 {
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	State.Invalidate(ObjectBinding.GetGuid(), ObjectBinding.GetRelativeSequenceID());
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 UWorld* UDaySequencePlayer::GetPlaybackWorld() const
@@ -1459,7 +1476,7 @@ void UDaySequencePlayer::RPC_ExplicitServerUpdateEvent_Implementation(EUpdatePos
 	// Explicit RPC call - empty our smoothed server samples
 	ServerTimeSamples.Reset();
 
-#if !NO_LOGGING
+#if !UE_DAY_SEQUENCE_PLAYER_DISABLE_EXPENSIVE_LOGS
 	// Log the sync event if necessary
 	if (UE_LOG_ACTIVE(LogDaySequence, Verbose))
 	{
@@ -1505,7 +1522,7 @@ void UDaySequencePlayer::RPC_OnStopEvent_Implementation(FFrameTime StoppedTime, 
 	// Explicit RPC call - empty our smoothed server samples
 	ServerTimeSamples.Reset();
 
-#if !NO_LOGGING
+#if !UE_DAY_SEQUENCE_PLAYER_DISABLE_EXPENSIVE_LOGS
 	if (UE_LOG_ACTIVE(LogDaySequencePlayerRepl, Verbose))
 	{
 		const FFrameTime CurrentTime = PlayPosition.GetCurrentPosition();
@@ -1579,6 +1596,11 @@ void UDaySequencePlayer::RPC_OnFinishPlaybackEvent_Implementation(FFrameTime Sto
 	FinishPlaybackInternal(StoppedTime);
 }
 
+void UDaySequencePlayer::RPC_OnPlayRateChanged_Implementation()
+{
+	ServerTimeSamples.Reset();
+}
+
 void UDaySequencePlayer::PostNetReceive()
 {
 	// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1598,7 +1620,7 @@ void UDaySequencePlayer::PostNetReceive()
 	// these last few frames even though it has already stopped from the RPCs.
 	if (NetSyncProps.LastKnownSerialNumber < SerialNumber)
 	{
-#if !NO_LOGGING
+#if !UE_DAY_SEQUENCE_PLAYER_DISABLE_EXPENSIVE_LOGS
 		const FFrameTime CurrentTime = PlayPosition.GetCurrentPosition();
 		const FString SequenceName = GetSequenceName(true);
 		UE_LOG(LogDaySequencePlayerRepl, Verbose, 
@@ -1644,7 +1666,7 @@ void UDaySequencePlayer::PostNetReceive()
 	if (Observer && !Observer->CanObserveSequence())
 	{
 		// We shouldn't do anything.
-#if !NO_LOGGING
+#if !UE_DAY_SEQUENCE_PLAYER_DISABLE_EXPENSIVE_LOGS
 		if (UE_LOG_ACTIVE(LogDaySequencePlayerRepl, Verbose))
 		{
 			const FFrameTime CurrentTime = PlayPosition.GetCurrentPosition();
@@ -1658,7 +1680,7 @@ void UDaySequencePlayer::PostNetReceive()
 		return;
 	}
 
-#if !NO_LOGGING
+#if !UE_DAY_SEQUENCE_PLAYER_DISABLE_EXPENSIVE_LOGS
 	if (UE_LOG_ACTIVE(LogDaySequencePlayerRepl, VeryVerbose))
 	{
 		const FFrameTime CurrentTime = PlayPosition.GetCurrentPosition();
@@ -1804,7 +1826,7 @@ void UDaySequencePlayer::UpdateNetworkSync()
 		
 		if (Difference > LagThreshold + PingLag)
 		{
-#if !NO_LOGGING
+#if !UE_DAY_SEQUENCE_PLAYER_DISABLE_EXPENSIVE_LOGS
 			if (UE_LOG_ACTIVE(LogDaySequencePlayerRepl, Log))
 			{
 				const FFrameTime CurrentTime = PlayPosition.GetCurrentPosition();
@@ -2085,14 +2107,14 @@ void UDaySequencePlayer::Tick(float DeltaSeconds)
 		{
 			// Begin a queued evaluation
 			SCOPE_CYCLE_COUNTER(DaySequenceEval_BeginEvaluation);
-			Runner->Flush(DesiredBudgetMs);
+			Runner->Flush(FMath::IsNearlyZero(EffectiveUpdateInterval) ? 0.f : DesiredBudgetMs);
 		}
 	}
 	else if (bLinkerIsOutstanding)
 	{
 		// Flush if we are in the middle of a budgeted evaluation
 		SCOPE_CYCLE_COUNTER(DaySequenceEval_ContinueEvaluation);
-		Runner->Flush(DesiredBudgetMs);
+		Runner->Flush(FMath::IsNearlyZero(EffectiveUpdateInterval) ? 0.f : DesiredBudgetMs);
 	}
 }
 

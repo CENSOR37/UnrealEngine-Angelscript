@@ -16,15 +16,21 @@
 #include "MuR/Ptr.h"
 #include "MuR/RefCounted.h"
 #include "MuT/ASTOpConstantResource.h"
+#include "MuT/ASTOpConstantColor.h"
 #include "MuT/ASTOpImageCompose.h"
 #include "MuT/ASTOpImageLayer.h"
 #include "MuT/ASTOpImageLayerColor.h"
 #include "MuT/ASTOpImageMultiLayer.h"
+#include "MuT/ASTOpImagePlainColor.h"
+#include "MuT/ASTOpImageDisplace.h"
 #include "MuT/ASTOpInstanceAdd.h"
 #include "MuT/ASTOpMeshExtractLayoutBlocks.h"
 #include "MuT/ASTOpMeshRemoveMask.h"
 #include "MuT/ASTOpMeshDifference.h"
 #include "MuT/ASTOpMeshMorph.h"
+#include "MuT/ASTOpMeshProject.h"
+#include "MuT/ASTOpMeshApplyLayout.h"
+#include "MuT/ASTOpMeshPrepareLayout.h"
 #include "MuT/ASTOpLayoutFromMesh.h"
 #include "MuT/ASTOpImageRasterMesh.h"
 #include "MuT/CompilerPrivate.h"
@@ -33,264 +39,8 @@
 namespace mu
 {
 
-    //---------------------------------------------------------------------------------------------
-    //---------------------------------------------------------------------------------------------
-    //---------------------------------------------------------------------------------------------
-    SubtreeSearchConstantVisitor::SubtreeSearchConstantVisitor( FProgram& program,
-                                                                OP::ADDRESS constant,
-                                                                OP_TYPE optype )
-        : m_program( program ),
-          m_constant( constant ),
-          m_opType( optype )
-    {
-        m_visited.SetNum( program.m_opAddress.Num() );
-        if ( m_visited.Num() )
-        {
-            FMemory::Memset( &m_visited[0], 0, m_visited.Num() );
-        }
-    }
-
-
-    //---------------------------------------------------------------------------------------------
-    bool SubtreeSearchConstantVisitor::Run( OP::ADDRESS root )
-    {
-        // too spammy
-        // \todo: called too many times!
-        // MUTABLE_CPUPROFILER_SCOPE(SubtreeSearchConstantVisitor);
-
-        bool found = false;
-
-        TArray< TPair<bool,int> > pending;
-        pending.Reserve(m_program.m_opAddress.Num()/4);
-
-		pending.Add({ false,root });
-
-        while( pending.Num() )
-        {
-			TPair<bool,int> item = pending.Pop();
-
-            if (item.Key)
-            {
-                // Item indicating we finished with all the children of a parent.
-
-                // Propagate the "found" state upwards
-                m_visited[item.Value]=1;
-
-                //OP cop = m_program.m_code[item.Value];
-                ForEachReference( m_program, (OP::ADDRESS)item.Value, [&](OP::ADDRESS ref)
-                {
-                    if (ref && m_visited[ref]==2)
-                    {
-                        m_visited[item.Value]=2;
-                    }
-                });
-            }
-            else
-            {
-                if ( !m_visited[item.Value] )
-                {
-                    OP_TYPE thisOpType = m_program.GetOpType(item.Value);
-                    if ( m_opType == thisOpType )
-                    {
-						OP::ResourceConstantArgs args = m_program.GetOpArgs<OP::ResourceConstantArgs>(item.Value);
-                        if ( m_constant == args.value )
-                        {
-                            found = true;
-                            m_visited[item.Value] = 2;
-                        }
-                    }
-
-                    if (!found)
-                    {
-						pending.Add({ true,item.Value });
-
-                        //OP cop = m_program.m_code[item.Value];
-                        ForEachReference( m_program, item.Value, [&](OP::ADDRESS ref)
-                        {
-                            if (ref && !m_visited[ref])
-                            {
-								pending.Add({ false,ref });
-                            }
-                        });
-                    }
-                }
-                else
-                {
-                    found = (m_visited[item.Value]==2);
-                }
-            }
-        }
-
-        return found;
-    }
-
-
-
-    //---------------------------------------------------------------------------------------------
-    //! Get all the parameters that affect the constant.
-    //! "Affect" means that the constant may be used or not depending on the parameter.
-    //---------------------------------------------------------------------------------------------
-    class GatherParametersVisitor : public UniqueConstCodeVisitorIterative< TArray<int> >
-    {
-    public:
-
-        GatherParametersVisitor( FProgram& program, OP::ADDRESS constant, OP_TYPE opType )
-            : m_constSearch( program, constant, opType )
-        {
-            MUTABLE_CPUPROFILER_SCOPE(GatherParametersVisitor);
-
-			TArray<int> currentParams;
-            currentParams.SetNumZeroed( program.m_parameters.Num() );
-            SetDefaultState(currentParams);
-
-            // TODO: we can optimize by precalculating what ops have the required optype below
-            m_opType = opType;
-            m_constant = constant;
-
-            m_allParams.SetNumZeroed( program.m_parameters.Num() );
-            FullTraverse( program );
-
-            for (int32 i=0; i<m_allParams.Num(); ++i )
-            {
-                if ( m_allParams[i] )
-                {
-                    m_sortedParams.Add( int(i) );
-                }
-            }
-        }
-
-
-        virtual bool Visit( OP::ADDRESS at, FProgram& program )
-        {
-            bool recurse = true;
-
-            if ( m_constSearch.Run( at ) )
-            {
-                switch ( program.GetOpType(at) )
-                {
-                case OP_TYPE::NU_CONDITIONAL:
-                case OP_TYPE::SC_CONDITIONAL:
-                case OP_TYPE::CO_CONDITIONAL:
-                case OP_TYPE::IM_CONDITIONAL:
-                case OP_TYPE::ME_CONDITIONAL:
-                case OP_TYPE::LA_CONDITIONAL:
-                case OP_TYPE::IN_CONDITIONAL:
-				case OP_TYPE::ED_CONDITIONAL:
-                {
-					OP::ConditionalArgs args = program.GetOpArgs<OP::ConditionalArgs>(at);
-
-                    // If the constant is present in only one of the 2 branches
-                    bool foundYes = m_constSearch.Run( args.yes  );
-                    bool foundNo = m_constSearch.Run( args.no );
-
-                    if ( foundYes!=foundNo )
-                    {
-                        m_conditionVisitor.Run( args.condition, program );
-
-                        TArray<int32> currentParams = GetCurrentState();
-                        for (int32 p=0; p<m_conditionVisitor.RelevantParams.Num(); ++p )
-                        {
-                            currentParams[ m_conditionVisitor.RelevantParams[p] ]++;
-                        }
-
-                        // Set state for child recursion
-                        SetCurrentState( currentParams );
-                    }
-
-                    break;
-                }
-
-                case OP_TYPE::NU_SWITCH:
-                case OP_TYPE::SC_SWITCH:
-                case OP_TYPE::CO_SWITCH:
-                case OP_TYPE::IM_SWITCH:
-                case OP_TYPE::ME_SWITCH:
-                case OP_TYPE::LA_SWITCH:
-				case OP_TYPE::ED_SWITCH:
-                {
-					const uint8* data = program.GetOpArgsPointer(at);
-					
-					OP::ADDRESS VarAddress;
-					FMemory::Memcpy( &VarAddress, data, sizeof(OP::ADDRESS) );
-
-                    m_conditionVisitor.Run( VarAddress, program );
-
-					TArray<int32> currentParams = GetCurrentState();
-                    for (int32 p=0; p<m_conditionVisitor.RelevantParams.Num(); ++p )
-                    {
-                        currentParams[ m_conditionVisitor.RelevantParams[p] ]++;
-                    }
-
-                    // Set state for child recursion
-                    SetCurrentState( currentParams );
-
-                    break;
-                }
-
-                default:
-                {
-                    // If we hit the constant we are analysing
-                    if ( m_opType == OP_TYPE::ME_CONSTANT
-                         &&
-                         program.GetOpType(at) == m_opType )
-                    {
-						OP::MeshConstantArgs args = program.GetOpArgs<OP::MeshConstantArgs>(at);
-                        if ( args.value == m_constant )
-                        {
-                            // Accumulate the currently relevant parameters
-                            const TArray<int>& currentParams = GetCurrentState();
-                            for (int32 i=0; i<currentParams.Num(); ++i )
-                            {
-                                m_allParams[i] += currentParams[i];
-                            }
-                        }
-                    }
-                    else if ( program.GetOpType(at) == m_opType )
-                    {
-						OP::ResourceConstantArgs args = program.GetOpArgs<OP::ResourceConstantArgs>(at);
-                        if ( args.value == m_constant )
-                        {
-                            // Accumulate the currently relevant parameters
-                            const TArray<int>& currentParams = GetCurrentState();
-                            for (int32 i=0; i<currentParams.Num(); ++i )
-                            {
-                                m_allParams[i] += currentParams[i];
-                            }
-                        }
-                    }
-
-                    break;
-                }
-
-                }
-
-            }
-
-            return recurse;
-        }
-
-    public:
-
-        //! Output result
-		TArray<int> m_sortedParams;
-
-    private:
-
-        OP::ADDRESS m_constant;
-        OP_TYPE m_opType;
-
-		TArray<int> m_allParams;
-
-        SubtreeParametersVisitor m_conditionVisitor;
-        SubtreeSearchConstantVisitor m_constSearch;
-
-    };
-
-
-    //---------------------------------------------------------------------------------------------
-    //---------------------------------------------------------------------------------------------
-    //---------------------------------------------------------------------------------------------
-    class AccumulateImageFormatsAST : public Visitor_TopDown_Unique_Const< TArray<bool> >
+	
+	class AccumulateImageFormatsAST : public Visitor_TopDown_Unique_Const< TArray<bool> >
     {
     public:
 
@@ -298,12 +48,8 @@ namespace mu
         {
             MUTABLE_CPUPROFILER_SCOPE(AccumulateImageFormatsAST);
 
-            // TODO: Use statically sized vectors (std::array)
-            //vector<bool> initial( IF_COUNT, true );
-            //std::fill( m_supportedFormats.begin(), m_supportedFormats.end(), initial );
-
 			TArray<bool> defaultState;
-			defaultState.SetNumZeroed(int32(EImageFormat::IF_COUNT));
+			defaultState.SetNumZeroed(int32(EImageFormat::Count));
 
             Traverse( roots, defaultState );
         }
@@ -316,151 +62,151 @@ namespace mu
             const TArray<bool>& currentFormats = GetCurrentState();
 
 			TArray<bool> defaultState;
-			defaultState.SetNumZeroed(int32(EImageFormat::IF_COUNT));
+			defaultState.SetNumZeroed(int32(EImageFormat::Count));
 			bool allFalse = currentFormats == defaultState;
 
             // Can we use the cache?
             if (allFalse)
             {
-                if (m_visited.count(node))
+                if (Visited.Contains(node))
                 {
                     return false;
                 }
 
-                m_visited.insert(node);
+                Visited.Add(node);
             }
 
             switch ( node->GetOpType() )
             {
-            case OP_TYPE::IM_CONSTANT:
+            case EOpType::IM_CONSTANT:
             {
                 // Remove unsupported formats
 				const ASTOpConstantResource* op = static_cast<const ASTOpConstantResource*>(node.get());
-                if (!m_supportedFormats.count(op))
+                if (!SupportedFormats.Contains(op))
                 {
 					TArray<bool> initial;
-					initial.Init( true, int32(EImageFormat::IF_COUNT) );
-                    m_supportedFormats.insert( std::make_pair(op, std::move(initial)) );
+					initial.Init( true, int32(EImageFormat::Count) );
+                    SupportedFormats.Add( op, std::move(initial) );
                 }
 
-                for ( unsigned f=0; f< unsigned(EImageFormat::IF_COUNT); ++f )
+                for ( unsigned f=0; f< unsigned(EImageFormat::Count); ++f )
                 {
                     if ( !currentFormats[f] )
                     {
-                        m_supportedFormats[op][f] = false;
+                        SupportedFormats[op][f] = false;
                     }
                 }
                 recurse = false;
                 break;
             }
 
-            case OP_TYPE::IM_SWITCH:
-            case OP_TYPE::IM_CONDITIONAL:
+            case EOpType::IM_SWITCH:
+            case EOpType::IM_CONDITIONAL:
                 // Switches and conditionals don't change the supported formats
                 break;
 
-            case OP_TYPE::IM_COMPOSE:
+            case EOpType::IM_COMPOSE:
             {
                 recurse = false;
 				const ASTOpImageCompose* op = static_cast<const ASTOpImageCompose*>(node.get());
 
-				TArray<bool> newState;
-				newState.Init(false, int32(EImageFormat::IF_COUNT));
-                RecurseWithState( op->Layout.child(), newState );
-                RecurseWithState( op->Base.child(), newState );
-                RecurseWithState( op->BlockImage.child(), newState );
+				TArray<bool> NewState;
+				NewState.Init(false, int32(EImageFormat::Count));
+                RecurseWithState( op->Layout.child(), NewState );
+                RecurseWithState( op->Base.child(), NewState );
+                RecurseWithState( op->BlockImage.child(), NewState );
 
                 if ( op->Mask )
                 {
-                    newState[(int32)EImageFormat::IF_L_UBIT_RLE] = true;
-                    RecurseWithState( op->Mask.child(), newState );
+                    NewState[(int32)EImageFormat::L_UBitRLE] = true;
+                    RecurseWithState( op->Mask.child(), NewState );
                 }
                 break;
             }
 
-            case OP_TYPE::IM_LAYERCOLOUR:
+            case EOpType::IM_LAYERCOLOUR:
             {
                 recurse = false;
 				const ASTOpImageLayerColor* op = static_cast<const ASTOpImageLayerColor*>(node.get());
-				TArray<bool> newState;
-				newState.Init(false, int32(EImageFormat::IF_COUNT));
-				RecurseWithState( op->base.child(), newState );
-                RecurseWithState( op->color.child(), newState );
+				TArray<bool> NewState;
+				NewState.Init(false, int32(EImageFormat::Count));
+				RecurseWithState( op->base.child(), NewState );
+                RecurseWithState( op->color.child(), NewState );
 
                 if ( op->mask )
                 {
-                    newState[(int32)EImageFormat::IF_L_UBYTE] = true;
-                    newState[(int32)EImageFormat::IF_L_UBYTE_RLE] = true;
+                    NewState[(int32)EImageFormat::L_UByte] = true;
+                    NewState[(int32)EImageFormat::L_UByteRLE] = true;
 
-                    RecurseWithState( op->mask.child(), newState );
+                    RecurseWithState( op->mask.child(), NewState );
                 }
                 break;
             }
 
-            case OP_TYPE::IM_LAYER:
+            case EOpType::IM_LAYER:
             {
                 recurse = false;
 				const ASTOpImageLayer* op = static_cast<const ASTOpImageLayer*>(node.get());
-				TArray<bool> newState;
-				newState.Init(false, int32(EImageFormat::IF_COUNT));
-				RecurseWithState( op->base.child(), newState );
-                RecurseWithState( op->blend.child(), newState );
+				TArray<bool> NewState;
+				NewState.Init(false, int32(EImageFormat::Count));
+				RecurseWithState( op->base.child(), NewState );
+                RecurseWithState( op->blend.child(), NewState );
 
                 if (op->mask)
                 {
-                    newState[(int32)EImageFormat::IF_L_UBYTE] = true;
-                    newState[(int32)EImageFormat::IF_L_UBYTE_RLE] = true;
+                    NewState[(int32)EImageFormat::L_UByte] = true;
+                    NewState[(int32)EImageFormat::L_UByteRLE] = true;
 
-                    RecurseWithState( op->mask.child(), newState );
+                    RecurseWithState( op->mask.child(), NewState );
                 }
                 break;
             }
 
-            case OP_TYPE::IM_MULTILAYER:
+            case EOpType::IM_MULTILAYER:
             {
                 recurse = false;
 				const ASTOpImageMultiLayer* op = static_cast<const ASTOpImageMultiLayer*>(node.get());
-				TArray<bool> newState;
-				newState.Init(false, int32(EImageFormat::IF_COUNT));
-				RecurseWithState( op->base.child(), newState );
-                RecurseWithState( op->blend.child(), newState );
+				TArray<bool> NewState;
+				NewState.Init(false, int32(EImageFormat::Count));
+				RecurseWithState( op->base.child(), NewState );
+                RecurseWithState( op->blend.child(), NewState );
 
                 if (op->mask)
                 {
-                    newState[(size_t)EImageFormat::IF_L_UBYTE] = true;
-                    newState[(size_t)EImageFormat::IF_L_UBYTE_RLE] = true;
+                    NewState[(size_t)EImageFormat::L_UByte] = true;
+                    NewState[(size_t)EImageFormat::L_UByteRLE] = true;
 
-                    RecurseWithState( op->mask.child(), newState );
+                    RecurseWithState( op->mask.child(), NewState );
                 }
                 break;
             }
 
-            case OP_TYPE::IM_DISPLACE:
+            case EOpType::IM_DISPLACE:
             {
                 recurse = false;
-				const ASTOpFixed* op = static_cast<const ASTOpFixed*>(node.get());
-				TArray<bool> newState;
-				newState.Init(false, int32(EImageFormat::IF_COUNT));
-				RecurseWithState( op->children[op->op.args.ImageDisplace.source].child(), newState );
+				const ASTOpImageDisplace* op = static_cast<const ASTOpImageDisplace*>(node.get());
+				TArray<bool> NewState;
+				NewState.Init(false, int32(EImageFormat::Count));
+				RecurseWithState( op->Source.child(), NewState );
 
-                newState[(int32)EImageFormat::IF_L_UBYTE ] = true;
-                newState[(int32)EImageFormat::IF_L_UBYTE_RLE ] = true;
+                NewState[(int32)EImageFormat::L_UByte ] = true;
+                NewState[(int32)EImageFormat::L_UByteRLE ] = true;
 
-                RecurseWithState( op->children[op->op.args.ImageDisplace.displacementMap].child(), newState );
+                RecurseWithState( op->DisplacementMap.child(), NewState );
                 break;
             }
 
             default:
             {
-                //m_currentFormats.Add(vector<bool>(IF_COUNT, false));
+                //m_currentFormats.Add(vector<bool>(Count, false));
                 //Recurse(at, program);
                 //m_currentFormats.pop_back();
 
-				TArray<bool> newState;
-				newState.Init(false, int32(EImageFormat::IF_COUNT));
-				if (currentFormats != newState)
+				TArray<bool> NewState;
+				NewState.Init(false, int32(EImageFormat::Count));
+				if (currentFormats != NewState)
                 {
-                    RecurseWithState(node, newState);
+                    RecurseWithState(node, NewState);
                     recurse = false;
                 }
                 else
@@ -479,12 +225,12 @@ namespace mu
 
         //! Result of this visitor:
         //! Formats known to be supported by every constant image.
-        std::unordered_map< Ptr<const ASTOpConstantResource>, TArray<bool> > m_supportedFormats;
+        TMap< Ptr<const ASTOpConstantResource>, TArray<bool> > SupportedFormats;
 
     private:
 
         //! Cache. Only valid is current formats are all false.
-        std::unordered_set<Ptr<ASTOp>> m_visited;
+        TSet<Ptr<ASTOp>> Visited;
 
     };
 
@@ -503,12 +249,12 @@ namespace mu
             MUTABLE_CPUPROFILER_SCOPE(AccumulateMeshChannelUsageAST);
 
             // Sanity check in case we add more semantics
-            static_assert(MBS_COUNT<sizeof(uint64)*8, "Too many mesh buffer semantics." );
+            static_assert(uint32(EMeshBufferSemantic::Count)<sizeof(uint64)*8, "Too many mesh buffer semantics." );
 
             // Default state: we need everything except internal semantics
             uint64 defaultState = 0xffffffffffffffff;
-            defaultState ^= (UINT64_C(1)<<MBS_LAYOUTBLOCK);
-            defaultState ^= (UINT64_C(1)<<MBS_VERTEXINDEX);
+            defaultState ^= (UINT64_C(1)<<uint32(EMeshBufferSemantic::LayoutBlock));
+            defaultState ^= (UINT64_C(1)<<uint32(EMeshBufferSemantic::VertexIndex));
 
             Traverse(roots,defaultState);
         }
@@ -516,180 +262,182 @@ namespace mu
 
         bool Visit( const Ptr<ASTOp>& node ) override
         {
-            bool recurse = true;
+            bool bRecurse = true;
 
-            uint64 currentSemantics = GetCurrentState();
+            uint64 CurrentSemantics = GetCurrentState();
 
             switch ( node->GetOpType() )
             {
 
-            case OP_TYPE::ME_CONSTANT:
-            {
-                // Accumulate necessary semantics
-				const ASTOpConstantResource* op = static_cast<const ASTOpConstantResource*>(node.get());
-                uint64 currentFlags = 0;
-                if (m_requiredSemantics.count(op))
-                {
-                    currentFlags = m_requiredSemantics[op];
-                }
-                else
-                {
-                    m_requiredSemantics.insert(std::make_pair(op,currentFlags));
-                }
+			case EOpType::ME_CONSTANT:
+			{
+				// Accumulate necessary semantics
+				ASTOpConstantResource* Op = static_cast<ASTOpConstantResource*>(node.get());
+				uint64 InitialFlags = 0;
+				uint64& CurrentFlags = RequiredSemanticsPerConstant.FindOrAdd(Op, InitialFlags);
+				CurrentFlags |= CurrentSemantics;
+				bRecurse = false;
+				break;
+			}
 
-                currentFlags |= currentSemantics;
-                m_requiredSemantics[op] = currentFlags;
-                recurse = false;
-                break;
-            }
+			case EOpType::ME_PREPARELAYOUT:
+			{
+				// Accumulate necessary semantics
+				ASTOpMeshPrepareLayout* Op = static_cast<ASTOpMeshPrepareLayout*>(node.get());
+				uint64 InitialFlags = 0;
+				uint64& CurrentFlags = RequiredSemanticsPerPrepareLayout.FindOrAdd(Op, InitialFlags);
+				CurrentFlags |= CurrentSemantics;
+				break;
+			}
 
             // TODO: These could probably optimise something
-            //case OP_TYPE::IM_RASTERMESH: break;
+            //case EOpType::IM_RASTERMESH: break;
 
-            case OP_TYPE::ME_DIFFERENCE:
+            case EOpType::ME_DIFFERENCE:
             {
-                recurse = false;
+				bRecurse = false;
 
 				const ASTOpMeshDifference* op = static_cast<const ASTOpMeshDifference*>(node.get());
 
-                uint64 newState = currentSemantics;
-                newState |= (UINT64_C(1)<<MBS_VERTEXINDEX);
-                RecurseWithState( op->Base.child(), newState );
+                uint64 NewState = CurrentSemantics;
+                NewState |= (UINT64_C(1)<<uint32(EMeshBufferSemantic::VertexIndex));
+                RecurseWithState( op->Base.child(), NewState );
 
-                RecurseWithState( op->Target.child(), currentSemantics );
+                RecurseWithState( op->Target.child(), CurrentSemantics );
                 break;
              }
 
-            case OP_TYPE::ME_REMOVEMASK:
+            case EOpType::ME_REMOVEMASK:
             {
-                recurse = false;
+				bRecurse = false;
 
 				const ASTOpMeshRemoveMask* op = static_cast<const ASTOpMeshRemoveMask*>(node.get());
 
-                uint64 newState = currentSemantics;
-                newState |= (UINT64_C(1)<<MBS_VERTEXINDEX);
-                RecurseWithState( op->source.child(), newState );
+                uint64 NewState = CurrentSemantics;
+                NewState |= (UINT64_C(1)<< uint32(EMeshBufferSemantic::VertexIndex));
+                RecurseWithState( op->source.child(), NewState );
                 for( const TPair<ASTChild, ASTChild>& r: op->removes )
                 {
-                    RecurseWithState( r.Value.child(), newState );
+                    RecurseWithState( r.Value.child(), NewState );
                 }
                 break;
              }
 
-            case OP_TYPE::ME_MORPH:
+            case EOpType::ME_MORPH:
             {
-                recurse = false;
+				bRecurse = false;
 
 				const ASTOpMeshMorph* op = static_cast<const ASTOpMeshMorph*>(node.get());
 
-                uint64 newState = currentSemantics;
-                newState |= (UINT64_C(1)<<MBS_VERTEXINDEX);
-                RecurseWithState( op->Base.child(), newState );
-                RecurseWithState( op->Target.child(), newState );
+                uint64 NewState = CurrentSemantics;
+                NewState |= (UINT64_C(1)<< uint32(EMeshBufferSemantic::VertexIndex));
+                RecurseWithState( op->Base.child(), NewState );
+                RecurseWithState( op->Target.child(), NewState );
                 break;
              }
 
-            case OP_TYPE::ME_APPLYLAYOUT:
+            case EOpType::ME_APPLYLAYOUT:
             {
-                recurse = false;
+				bRecurse = false;
 
-				const ASTOpFixed* op = static_cast<const ASTOpFixed*>(node.get());
+				const ASTOpMeshApplyLayout* Op = static_cast<const ASTOpMeshApplyLayout*>(node.get());
 
-                uint64 newState = currentSemantics;
-                newState |= (UINT64_C(1)<<MBS_LAYOUTBLOCK);
-                RecurseWithState( op->children[op->op.args.MeshApplyLayout.mesh].child(), newState );
+                uint64 NewState = CurrentSemantics;
+				NewState |= (UINT64_C(1)<< uint32(EMeshBufferSemantic::LayoutBlock));
+                RecurseWithState( Op->Mesh.child(), NewState);
 
-                RecurseWithState( op->children[op->op.args.MeshApplyLayout.layout].child(), currentSemantics );
+                RecurseWithState( Op->Layout.child(), CurrentSemantics );
                 break;
             }
 
-			case OP_TYPE::ME_PROJECT:
+			case EOpType::ME_PROJECT:
 			{
-				recurse = false;
+				bRecurse = false;
 
-				const ASTOpFixed* op = static_cast<const ASTOpFixed*>(node.get());
+				const ASTOpMeshProject* op = static_cast<const ASTOpMeshProject*>(node.get());
 
-				uint64 newState = currentSemantics;
-				newState |= (UINT64_C(1) << MBS_LAYOUTBLOCK);
-				RecurseWithState(op->children[op->op.args.MeshProject.mesh].child(), newState);
+				uint64 NewState = CurrentSemantics;
+				NewState |= (UINT64_C(1) << uint32(EMeshBufferSemantic::LayoutBlock));
+				RecurseWithState(op->Mesh.child(), NewState);
 
-				RecurseWithState(op->children[op->op.args.MeshProject.projector].child(), currentSemantics);
+				RecurseWithState(op->Projector.child(), CurrentSemantics);
 				break;
 			}
 
-			case OP_TYPE::IM_RASTERMESH:
+			case EOpType::IM_RASTERMESH:
 			{
-				recurse = false;
+				bRecurse = false;
 
 				const ASTOpImageRasterMesh* op = static_cast<const ASTOpImageRasterMesh*>(node.get());
 
-				uint64 newState = currentSemantics;
-				newState |= (UINT64_C(1) << MBS_LAYOUTBLOCK);
-				RecurseWithState(op->mesh.child(), newState);
+				uint64 NewState = CurrentSemantics;
+				NewState |= (UINT64_C(1) << uint32(EMeshBufferSemantic::LayoutBlock));
+				RecurseWithState(op->mesh.child(), NewState);
 
-				RecurseWithState(op->image.child(), currentSemantics);
-				RecurseWithState(op->angleFadeProperties.child(), currentSemantics);
-				RecurseWithState(op->mask.child(), currentSemantics);
-				RecurseWithState(op->projector.child(), currentSemantics);
+				RecurseWithState(op->image.child(), CurrentSemantics);
+				RecurseWithState(op->angleFadeProperties.child(), CurrentSemantics);
+				RecurseWithState(op->mask.child(), CurrentSemantics);
+				RecurseWithState(op->projector.child(), CurrentSemantics);
 				break;
 			}
 
-            case OP_TYPE::ME_EXTRACTLAYOUTBLOCK:
+            case EOpType::ME_EXTRACTLAYOUTBLOCK:
             {
-                recurse = false;
+				bRecurse = false;
 
 				const ASTOpMeshExtractLayoutBlocks* op = static_cast<const ASTOpMeshExtractLayoutBlocks*>(node.get());
 
                 // todo: check if we really need all of them
-                uint64 newState = currentSemantics;
-                newState |= (UINT64_C(1)<<MBS_LAYOUTBLOCK);
-                newState |= (UINT64_C(1)<<MBS_VERTEXINDEX);
+                uint64 NewState = CurrentSemantics;
+                NewState |= (UINT64_C(1)<< uint32(EMeshBufferSemantic::LayoutBlock));
+                NewState |= (UINT64_C(1)<< uint32(EMeshBufferSemantic::VertexIndex));
 
-                RecurseWithState( op->Source.child(), newState );
+                RecurseWithState( op->Source.child(), NewState );
                 break;
             }
 
-			case OP_TYPE::LA_FROMMESH:
+			case EOpType::LA_FROMMESH:
 			{
-				recurse = false;
+				bRecurse = false;
 
 				const ASTOpLayoutFromMesh* op = static_cast<const ASTOpLayoutFromMesh*>(node.get());
 
-				uint64 newState = currentSemantics;
-				newState |= (UINT64_C(1) << MBS_LAYOUTBLOCK);
+				uint64 NewState = CurrentSemantics;
+				NewState |= (UINT64_C(1) << uint32(EMeshBufferSemantic::LayoutBlock));
 
-				RecurseWithState(op->Mesh.child(), newState);
+				RecurseWithState(op->Mesh.child(), NewState);
 				break;
 			}
 
-            case OP_TYPE::IN_ADDMESH:
+            case EOpType::IN_ADDMESH:
             {
-                recurse = false;
+				bRecurse = false;
 
 				const ASTOpInstanceAdd* op = static_cast<const ASTOpInstanceAdd*>(node.get());
 
-                RecurseWithState( op->instance.child(), currentSemantics );
+                RecurseWithState( op->instance.child(), CurrentSemantics );
 
-                uint64 newState = GetDefaultState();
-                RecurseWithState( op->value.child(), newState );
+                uint64 NewState = GetDefaultState();
+                RecurseWithState( op->value.child(), NewState );
                 break;
             }
 
             default:
                 // Unhandled op, we may need everything? Recurse with current state?
-                //uint64 newState = 0xffffffffffffffff;
+                //uint64 NewState = 0xffffffffffffffff;
                 break;
 
             }
 
-            return recurse;
+            return bRecurse;
         }
 
     public:
 
-        //! Result of this visitor:
-        //! Used mesh channel semantics for each constant mesh
-        std::unordered_map< Ptr<const ASTOpConstantResource>, uint64 > m_requiredSemantics;
+        // Result of this visitor:
+        // Used mesh channel semantics for some relevant operation types mesh
+		TMap< Ptr<ASTOpConstantResource>, uint64 > RequiredSemanticsPerConstant;
+		TMap< Ptr<ASTOpMeshPrepareLayout>, uint64 > RequiredSemanticsPerPrepareLayout;
 
     };
 
@@ -699,40 +447,37 @@ namespace mu
     //---------------------------------------------------------------------------------------------
 
     // Todo: move to its own file
-    inline void MeshRemoveUnusedBufferSemantics( Mesh* pMesh, uint64 usedSemantics )
+    inline void MeshRemoveUnusedBufferSemantics( FMesh* Mesh, uint64 UsedSemantics )
     {
         // right now we only remove entire buffers if no channel is used
         // TODO: remove from inside the buffer?
-        for (int v=0; v<pMesh->GetVertexBuffers().GetBufferCount(); )
+        for (int32 BufferIndex=0; BufferIndex < Mesh->GetVertexBuffers().GetBufferCount(); )
         {
-            bool used = false;
-            for (int c=0; !used && c<pMesh->GetVertexBuffers().GetBufferChannelCount(v); ++c)
+            bool bUsed = false;
+            for (int32 ChannelIndex=0; !bUsed && ChannelIndex < Mesh->GetVertexBuffers().GetBufferChannelCount(BufferIndex); ++ChannelIndex)
             {
-                EMeshBufferSemantic semantic;
-                pMesh->GetVertexBuffers().GetChannel(v,c,&semantic,
-                                                      nullptr, nullptr, nullptr, nullptr);
-                used = (( (UINT64_C(1)<<semantic) ) & usedSemantics) != 0;
+                EMeshBufferSemantic Semantic;
+				Mesh->GetVertexBuffers().GetChannel(BufferIndex, ChannelIndex, &Semantic, nullptr, nullptr, nullptr, nullptr);
+				bUsed = (( (UINT64_C(1)<< uint32(Semantic)) ) & UsedSemantics) != 0;
             }
 
-            if (!used)
+            if (!bUsed)
             {
-                TArray<FMeshBuffer>& buffers = pMesh->GetVertexBuffers().Buffers;
-                buffers.RemoveAt(v);
+				Mesh->VertexBuffers.Buffers.RemoveAt(BufferIndex);
             }
             else
             {
-                ++v;
+                ++BufferIndex;
             }
         }
 
-        // TODO: hack, if we don't need layouts, remove them.
+        // If we don't need layouts, remove them.
         {
-            uint64 layoutSemantics = 0;
-            layoutSemantics |= (UINT64_C(1)<<MBS_LAYOUTBLOCK);
+            constexpr uint64 LayoutSemantics = (UINT64_C(1)<< uint32(EMeshBufferSemantic::LayoutBlock));
 
-            if ( (usedSemantics&layoutSemantics) == 0)
+            if ( (UsedSemantics & LayoutSemantics) == 0)
             {
-                pMesh->Layouts.Empty();
+                Mesh->Layouts.Empty();
             }
         }
     }
@@ -745,16 +490,16 @@ namespace mu
 		const FModelOptimizationOptions& OptimizeOptions = Options->GetPrivate()->OptimisationOptions;
 
         // Images
-        AccumulateImageFormatsAST accFormat;
-        accFormat.Run( roots );
+        AccumulateImageFormatsAST ImageFormatAccumulator;
+		ImageFormatAccumulator.Run( roots );
 
         // See if we can convert some constants to more efficient formats
         ASTOp::Traverse_BottomUp_Unique_NonReentrant( roots, [&](Ptr<ASTOp>& n)
         {
-            if (n->GetOpType()==OP_TYPE::IM_CONSTANT)
+            if (n->GetOpType()==EOpType::IM_CONSTANT)
             {
-				ASTOpConstantResource* typed = static_cast<ASTOpConstantResource*>(n.get());
-                Ptr<const Image> pOld = static_cast<const Image*>(typed->GetValue().get());
+				ASTOpConstantResource* Typed = static_cast<ASTOpConstantResource*>(n.get());
+                TSharedPtr<const FImage> pOld = StaticCastSharedPtr<const FImage>(Typed->GetValue());
 
 				FImageOperator ImOp = FImageOperator::GetDefault( Options->GetPrivate()->ImageFormatFunc );
 
@@ -765,46 +510,41 @@ namespace mu
 					// It is more efficient to just have an instruction for it instead, to avoid the overhead
 					// of data loading. 
 					// Warning This eliminates the mips. \TODO: Add support for mips in plaincolour instruction?
-					Ptr<ASTOpFixed> NewColor = new ASTOpFixed;
-					NewColor->op.type = OP_TYPE::CO_CONSTANT;
-					NewColor->op.args.ColourConstant.value[0] = PlainColor[0];
-					NewColor->op.args.ColourConstant.value[1] = PlainColor[1];
-					NewColor->op.args.ColourConstant.value[2] = PlainColor[2];
-					NewColor->op.args.ColourConstant.value[3] = PlainColor[3];
+					Ptr<ASTOpConstantColor> NewColor = new ASTOpConstantColor;
+					NewColor->Value = PlainColor;
 
-					Ptr<ASTOpFixed> NewPlain = new ASTOpFixed;
-					NewPlain->op.type = OP_TYPE::IM_PLAINCOLOUR;
-					NewPlain->SetChild( NewPlain->op.args.ImagePlainColour.colour, NewColor );
-					NewPlain->op.args.ImagePlainColour.format = pOld->GetFormat();
-					NewPlain->op.args.ImagePlainColour.size[0] = pOld->GetSizeX();
-					NewPlain->op.args.ImagePlainColour.size[1] = pOld->GetSizeY();
-					NewPlain->op.args.ImagePlainColour.LODs = 1;
+					Ptr<ASTOpImagePlainColor> NewPlain = new ASTOpImagePlainColor;
+					NewPlain->Color = NewColor;
+					NewPlain->Format = pOld->GetFormat();
+					NewPlain->Size[0] = pOld->GetSizeX();
+					NewPlain->Size[1] = pOld->GetSizeY();
+					NewPlain->LODs = 1;
 
 					ASTOp::Replace(n, NewPlain);
 
 				}
-				else if ( accFormat.m_supportedFormats[typed][(int32)EImageFormat::IF_L_UBIT_RLE] )
+				else if (ImageFormatAccumulator.SupportedFormats[Typed][(int32)EImageFormat::L_UBitRLE] )
                 {
-                    ImagePtr pNew = ImOp.ImagePixelFormat( ImageCompressionQuality, pOld.get(), EImageFormat::IF_L_UBIT_RLE );
+                    TSharedPtr<FImage> pNew = ImOp.ImagePixelFormat( ImageCompressionQuality, pOld.Get(), EImageFormat::L_UBitRLE );
 
                     // Only replace if the compression was worth!
                     int32 oldSize = pOld->GetDataSize();
 					int32 newSize = pNew->GetDataSize();
                     if (float(oldSize) > float(newSize) * OptimizeOptions.MinRLECompressionGain)
                     {
-                        typed->SetValue(pNew, OptimizeOptions.DiskCacheContext);
+						Typed->SetValue(pNew, OptimizeOptions.DiskCacheContext);
                     }
                 }
-                else if ( accFormat.m_supportedFormats[typed][(int32)EImageFormat::IF_L_UBYTE_RLE] )
+                else if (ImageFormatAccumulator.SupportedFormats[Typed][(int32)EImageFormat::L_UByteRLE] )
                 {
-                    ImagePtr pNew = ImOp.ImagePixelFormat( ImageCompressionQuality, pOld.get(), EImageFormat::IF_L_UBYTE_RLE );
+                    TSharedPtr<FImage> pNew = ImOp.ImagePixelFormat( ImageCompressionQuality, pOld.Get(), EImageFormat::L_UByteRLE );
 
                     // Only replace if the compression was worth!
 					int32 oldSize = pOld->GetDataSize();
 					int32 newSize = pNew->GetDataSize();
                     if (float(oldSize) > float(newSize) * OptimizeOptions.MinRLECompressionGain)
                     {
-                        typed->SetValue(pNew, OptimizeOptions.DiskCacheContext);
+                        Typed->SetValue(pNew, OptimizeOptions.DiskCacheContext);
                     }
                 }
             }
@@ -812,22 +552,31 @@ namespace mu
 
 
         // Meshes
-        AccumulateMeshChannelUsageAST meshSemanticsVisitor;
-        meshSemanticsVisitor.Run( roots );
+        AccumulateMeshChannelUsageAST MeshSemanticsAccumulator;
+		MeshSemanticsAccumulator.Run( roots );
 
-        // See if we can remove some buffers from the constants
-        ASTOp::Traverse_BottomUp_Unique_NonReentrant( roots, [&](Ptr<ASTOp>& n)
-        {
-            if (n->GetOpType()==OP_TYPE::ME_CONSTANT)
-            {
-				ASTOpConstantResource* typed = static_cast<ASTOpConstantResource*>(n.get());
-                Ptr<Mesh> pMesh = static_cast<const Mesh*>(typed->GetValue().get())->Clone();
-                MeshRemoveUnusedBufferSemantics( pMesh.get(), meshSemanticsVisitor.m_requiredSemantics[typed]);
-                typed->SetValue(pMesh, OptimizeOptions.DiskCacheContext);
-            }
-        });
+		// See if we can remove some buffers from the constants
+		for (const TPair<Ptr<ASTOpConstantResource>, uint64>& Entry : MeshSemanticsAccumulator.RequiredSemanticsPerConstant)
+		{
+			ASTOpConstantResource* Op = Entry.Key.get();
+			TSharedPtr<FMesh> Mesh = static_cast<const FMesh*>(Op->GetValue().Get())->Clone();
+			MeshRemoveUnusedBufferSemantics(Mesh.Get(), Entry.Value);
+			Op->SetValue(Mesh, OptimizeOptions.DiskCacheContext);
+		}
 
-    }
+		// See if we can remove entire "prepare layout" operations
+		for (const TPair<Ptr<ASTOpMeshPrepareLayout>, uint64>& Entry : MeshSemanticsAccumulator.RequiredSemanticsPerPrepareLayout)
+		{
+			constexpr uint64 LayoutBlockMask = UINT64_C(1) << uint64(EMeshBufferSemantic::LayoutBlock);
+			bool bRequiresLayouts = Entry.Value & LayoutBlockMask;
+			if (!bRequiresLayouts)
+			{
+				// Directly remove the operation: the layout is never applied
+				Ptr<ASTOpMeshPrepareLayout> Op = Entry.Key;
+				ASTOp::Replace( Op, Op->Mesh.child() );
+			}
+		}
+	}
 
 
 }

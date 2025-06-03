@@ -14,7 +14,7 @@ public:
 	virtual ~FAACAudioDecoderFactoryApple()
 	{}
 
-	int32 SupportsFormat(const FString& InCodecFormat, bool bInEncoder, const TMap<FString, FVariant>& InOptions) const override
+	int32 SupportsFormat(TMap<FString, FVariant>& OutFormatInfo, const FString& InCodecFormat, bool bInEncoder, const TMap<FString, FVariant>& InOptions) const override
 	{
 		// Encoder? Not supported here!
 		if (bInEncoder)
@@ -53,6 +53,7 @@ public:
 		ci.NumberOfChannels = (int32) ElectraDecodersUtil::GetVariantValueSafeI64(InOptions, TEXT("num_channels"), 0);
 
 		if (!(ci.NumberOfChannels <= 8 && (
+			ci.ChannelConfiguration == 0 ||		// unspecified
 			ci.ChannelConfiguration == 1 ||		// Mono
 			ci.ChannelConfiguration == 2 ||		// Stereo
 			ci.ChannelConfiguration == 3 ||		// L/C/R
@@ -72,7 +73,6 @@ public:
 
 	TSharedPtr<IElectraDecoder, ESPMode::ThreadSafe> CreateDecoderForFormat(const FString& InCodecFormat, const TMap<FString, FVariant>& InOptions, TSharedPtr<IElectraDecoderResourceDelegate, ESPMode::ThreadSafe> InResourceDelegate) override
 	{
-		check(SupportsFormat(InCodecFormat, false, InOptions));
 		return IElectraAudioDecoderAAC_Apple::Create(InOptions, InResourceDelegate);
 	}
 

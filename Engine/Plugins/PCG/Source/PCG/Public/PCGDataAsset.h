@@ -7,9 +7,22 @@
 
 #include "PCGDataAsset.generated.h"
 
+namespace PCGLevelToAssetConstants
+{
+	const FName MaterialAttributeName = TEXT("Material");
+	const FName MeshAttributeName = TEXT("Mesh");
+	const FName HierarchyDepthAttributeName = TEXT("HierarchyDepth");
+	const FName ActorIndexAttributeName = TEXT("ActorIndex");
+	const FName ParentIndexAttributeName = TEXT("ParentIndex");
+	const FName RelativeTransformAttributeName = TEXT("RelativeTransform");
+	const FName IgnoreParentRotationAttributeName = TEXT("IgnoreParentRotation");
+	const FName IgnoreParentScaleAttributeName = TEXT("IgnoreParentScale");
+	const FName ExcludedActorTag = TEXT("PCGLevelToAssetExclude");
+}
+
 /** Container for PCG data exported as standalone objects */
-UCLASS(hidecategories=Object, BlueprintType, ClassGroup=(Procedural))
-class PCG_API UPCGDataAsset : public UObject
+UCLASS(MinimalAPI, hidecategories=Object, BlueprintType, ClassGroup=(Procedural))
+class UPCGDataAsset : public UObject
 {
 	GENERATED_BODY()
 
@@ -41,7 +54,7 @@ public:
 	TSubclassOf<UPCGSettings> SettingsClass;
 
 	/** Reference to originating object (often will be a level) */
-	UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Category = Data, AssetRegistrySearchable, meta = (NoResetToDefault))
+	UPROPERTY(BlueprintReadWrite, VisibleAnywhere, Category = Data, AssetRegistrySearchable, meta = (NoResetToDefault))
 	FSoftObjectPath ObjectPath;
 
 	/** Custom node color to use for this specific asset */

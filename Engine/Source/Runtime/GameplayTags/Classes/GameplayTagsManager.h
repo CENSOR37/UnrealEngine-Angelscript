@@ -11,13 +11,22 @@
 #include "GameplayTagContainer.h"
 #include "Engine/DataTable.h"
 #include "Templates/UniquePtr.h"
-#include "Misc/TransactionallySafeScopeLock.h"
+#include "Misc/ScopeLock.h"
+#include "Misc/TransactionallySafeCriticalSection.h"
+#if WITH_EDITOR
+#include "Hash/Blake3.h"
+#endif
 
 #include "GameplayTagsManager.generated.h"
 
 class UGameplayTagsList;
 struct FStreamableHandle;
 class FNativeGameplayTag;
+
+#if WITH_EDITOR
+namespace UE::Cook { class FCookDependency; }
+namespace UE::Cook { class ICookInfo; }
+#endif
 
 /** Simple struct for a table row in the gameplay tag table and element in the ini list */
 USTRUCT()
@@ -255,6 +264,19 @@ struct FGameplayTagNode
 	const TArray<FName>& GetAllSourceNames() const { return SourceNames; }
 #endif
 
+#if WITH_EDITORONLY_DATA
+	/** Returns the Comment for this tag */
+	FString GetDevComment() const { return DevComment; }
+#endif
+
+#if WITH_EDITOR
+	/**
+	 * Update the hasher with a deterministic hash of the data on this. Used for e.g. IncrementalCook keys.
+	 * Does not include data from this node's child or parent nodes.
+	 */
+	GAMEPLAYTAGS_API void Hash(FBlake3& Hasher);
+#endif
+
 private:
 	/** Raw name for this tag at current rank in the tree */
 	FName Tag;
@@ -352,7 +374,9 @@ class UGameplayTagsManager : public UObject
 	 * @param OutFixedString If non-null and string invalid, will attempt to fix. Will be empty if no fix is possible
 	 * @return True if this can be added to the tag dictionary, false if there's a syntax error
 	 */
+	GAMEPLAYTAGS_API bool IsValidGameplayTagString(const TCHAR* TagString, FText* OutError = nullptr, FString* OutFixedString = nullptr);
 	GAMEPLAYTAGS_API bool IsValidGameplayTagString(const FString& TagString, FText* OutError = nullptr, FString* OutFixedString = nullptr);
+	GAMEPLAYTAGS_API bool IsValidGameplayTagString(const FStringView& TagString, FText* OutError = nullptr, FStringBuilderBase* OutFixedString = nullptr);
 
 	/**
 	 *	Searches for a gameplay tag given a partial string. This is slow and intended mainly for console commands/utilities to make
@@ -440,7 +464,7 @@ public:
 	 */
 	FORCEINLINE_DEBUGGABLE TSharedPtr<FGameplayTagNode> FindTagNode(const FGameplayTag& GameplayTag) const
 	{
-		FTransactionallySafeScopeLock Lock(&GameplayTagMapCritical);
+		UE::TScopeLock Lock(GameplayTagMapCritical);
 
 		const TSharedPtr<FGameplayTagNode>* Node = GameplayTagNodeMap.Find(GameplayTag);
 
@@ -483,8 +507,8 @@ public:
 	/** Loads the tag tables referenced in the GameplayTagSettings object */
 	GAMEPLAYTAGS_API void LoadGameplayTagTables(bool bAllowAsyncLoad = false);
 
-	/** Loads tag inis contained in the specified path */
-	GAMEPLAYTAGS_API void AddTagIniSearchPath(const FString& RootDir);
+	/** Loads tag inis contained in the specified path, passes an optional PluginConfigCache to speed up disk searches */
+	GAMEPLAYTAGS_API void AddTagIniSearchPath(const FString& RootDir, const TSet<FString>* PluginConfigsCache = nullptr);
 
 	/** Tries to remove the specified search path, will return true if anything was removed */
 	GAMEPLAYTAGS_API bool RemoveTagIniSearchPath(const FString& RootDir);
@@ -748,12 +772,20 @@ public:
 	
 	GAMEPLAYTAGS_API bool ShowGameplayTagAsHyperLinkEditor(FString TagName);
 
+	/**
+	 * Used for incremental cooking. Create an FCookDependency that reports tags that have been read from ini.
+	 * Packages that pass this dependency to AddCookLoadDependency or AddCookSaveDependency in their OnCookEvent or
+	 * (if Ar.IsCooking()) Serialize function will be invalidated and recooked by the incremental cook whenever those
+	 * tags change.
+	 */
+	GAMEPLAYTAGS_API UE::Cook::FCookDependency CreateCookDependency();
+
 	/** Implementation of console command GameplayTags.DumpSources */
 	void DumpSources(FOutputDevice& Out) const;
 #endif //WITH_EDITOR
 
 	GAMEPLAYTAGS_API void PrintReplicationIndices();
-	GAMEPLAYTAGS_API int32 GetNumGameplayTagNodes() const { return GameplayTagNodeMap.Num(); }
+	int32 GetNumGameplayTagNodes() const { return GameplayTagNodeMap.Num(); }
 
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 	/** Mechanism for tracking what tags are frequently replicated */
@@ -868,7 +900,11 @@ private:
 
 	void VerifyNetworkIndex() const
 	{
-		if (bNetworkIndexInvalidated)
+		if (!bUseFastReplication)
+		{
+			UE_LOG(LogGameplayTags, Warning, TEXT("%hs called when not using FastReplication (not rebuilding the fast replication cache)"), __func__);
+		}
+		else if (bNetworkIndexInvalidated)
 		{
 			const_cast<UGameplayTagsManager*>(this)->ConstructNetIndex();
 		}
@@ -881,6 +917,10 @@ private:
 
 	/** Call after modifying the tag tree nodes, this will either call the full editor refresh or a limited game refresh */
 	GAMEPLAYTAGS_API void HandleGameplayTagTreeChanged(bool bRecreateTree);
+
+#if WITH_EDITOR
+	void UpdateIncrementalCookHash(UE::Cook::ICookInfo& CookInfo);
+#endif
 
 	// Tag Sources
 	///////////////////////////////////////////////////////
@@ -932,6 +972,9 @@ private:
 	int32 bDeferBroadcastOnGameplayTagTreeChanged = 0;
 	bool bShouldBroadcastDeferredOnGameplayTagTreeChanged = false;
 
+	/** If true, an action that would require a tree rebuild was performed during initialization **/
+	bool bNeedsTreeRebuildOnDoneAddingGameplayTags = false;
+
 	/** String with outlawed characters inside tags */
 	FString InvalidTagCharacters;
 
@@ -945,6 +988,8 @@ private:
 
 	TSet<FGuid> EditorRefreshGameplayTagTreeSuspendTokens;
 	bool bEditorRefreshGameplayTagTreeRequestedDuringSuspend = false;
+
+	FBlake3Hash IncrementalCookHash;
 #endif //if WITH_EDITOR
 
 	/** Sorted list of nodes, used for network replication */
@@ -960,4 +1005,6 @@ private:
 
 	GAMEPLAYTAGS_API const static FName NAME_Categories;
 	GAMEPLAYTAGS_API const static FName NAME_GameplayTagFilter;
+
+	friend class UGameplayTagsManagerIncrementalCookFunctions;
 };

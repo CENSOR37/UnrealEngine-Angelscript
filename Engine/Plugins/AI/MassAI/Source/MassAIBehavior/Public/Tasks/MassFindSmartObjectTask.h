@@ -2,17 +2,25 @@
 
 #pragma once
 #include "MassStateTreeTypes.h"
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "SmartObjectSubsystem.h"
 #include "MassSignalSubsystem.h"
+#endif
 #include "MassSmartObjectRequest.h"
 #include "MassFindSmartObjectTask.generated.h"
 
+class UMassSignalSubsystem;
+class USmartObjectSubsystem;
 struct FMassSmartObjectUserFragment;
 struct FMassZoneGraphLaneLocationFragment;
 struct FTransformFragment;
+namespace UE::MassBehavior
+{
+	struct FStateTreeDependencyBuilder;
+};
 
 USTRUCT()
-struct MASSAIBEHAVIOR_API FMassFindSmartObjectTaskInstanceData
+struct FMassFindSmartObjectTaskInstanceData
 {
 	GENERATED_BODY()
 
@@ -37,20 +45,21 @@ struct MASSAIBEHAVIOR_API FMassFindSmartObjectTaskInstanceData
 };
 
 USTRUCT(meta = (DisplayName = "Find Smart Object"))
-struct MASSAIBEHAVIOR_API FMassFindSmartObjectTask : public FMassStateTreeTaskBase
+struct FMassFindSmartObjectTask : public FMassStateTreeTaskBase
 {
 	GENERATED_BODY()
 
 	using FInstanceDataType = FMassFindSmartObjectTaskInstanceData;
 
-	FMassFindSmartObjectTask();
+	MASSAIBEHAVIOR_API FMassFindSmartObjectTask();
 
 protected:
-	virtual bool Link(FStateTreeLinker& Linker) override;
+	MASSAIBEHAVIOR_API virtual bool Link(FStateTreeLinker& Linker) override;
 	virtual const UStruct* GetInstanceDataType() const override { return FInstanceDataType::StaticStruct(); }
-	virtual void ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override;
-	virtual void StateCompleted(FStateTreeExecutionContext& Context, const EStateTreeRunStatus CompletionStatus, const FStateTreeActiveStates& CompletedActiveStates) const override;
-	virtual EStateTreeRunStatus Tick(FStateTreeExecutionContext& Context, const float DeltaTime) const override;
+	MASSAIBEHAVIOR_API virtual void ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override;
+	MASSAIBEHAVIOR_API virtual void StateCompleted(FStateTreeExecutionContext& Context, const EStateTreeRunStatus CompletionStatus, const FStateTreeActiveStates& CompletedActiveStates) const override;
+	MASSAIBEHAVIOR_API virtual EStateTreeRunStatus Tick(FStateTreeExecutionContext& Context, const float DeltaTime) const override;
+	MASSAIBEHAVIOR_API virtual void GetDependencies(UE::MassBehavior::FStateTreeDependencyBuilder& Builder) const override;
 
 	TStateTreeExternalDataHandle<USmartObjectSubsystem> SmartObjectSubsystemHandle;
 	TStateTreeExternalDataHandle<UMassSignalSubsystem> MassSignalSubsystemHandle;
@@ -65,4 +74,8 @@ protected:
 	/** How frequently to search for new candidates. */
 	UPROPERTY(EditAnywhere, Category = Parameter)
 	float SearchInterval = 10.0f;
+	
+	/** If true, search smart objects using current lane position else, use world position. */
+	UPROPERTY(EditAnywhere, Category = Parameter)
+	bool bFindFromLaneLocation = true;
 };

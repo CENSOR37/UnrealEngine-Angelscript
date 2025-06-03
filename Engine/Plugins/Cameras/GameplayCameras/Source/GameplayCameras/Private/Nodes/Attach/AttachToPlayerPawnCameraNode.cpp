@@ -4,6 +4,7 @@
 
 #include "Core/CameraEvaluationContext.h"
 #include "Core/CameraParameterReader.h"
+#include "Core/CameraSystemEvaluator.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "GameplayCameras.h"
@@ -26,22 +27,48 @@ private:
 
 	TCameraParameterReader<bool> AttachToLocationReader;
 	TCameraParameterReader<bool> AttachToRotationReader;
+
+	bool bHasValidPlayerController = true;
 };
 
 UE_DEFINE_CAMERA_NODE_EVALUATOR(FAttachToPlayerPawnCameraNodeEvaluator)
 
 void FAttachToPlayerPawnCameraNodeEvaluator::OnInitialize(const FCameraNodeEvaluatorInitializeParams& Params, FCameraNodeEvaluationResult& OutResult)
 {
+	SetNodeEvaluatorFlags(ECameraNodeEvaluatorFlags::None);
+
 	const UAttachToPlayerPawnCameraNode* AttachNode = GetCameraNodeAs<UAttachToPlayerPawnCameraNode>();
 	AttachToLocationReader.Initialize(AttachNode->AttachToLocation);
 	AttachToRotationReader.Initialize(AttachNode->AttachToRotation);
+
+	APlayerController* PlayerController = Params.EvaluationContext->GetPlayerController();
+	if (!PlayerController)
+	{
+		UE_LOG(LogCameraSystem, Error, 
+				TEXT("Can't run AttatchToPlayerPawn camera node because no player controller was found on the context."));
+		bHasValidPlayerController = false;
+	}
 }
 
 void FAttachToPlayerPawnCameraNodeEvaluator::OnRun(const FCameraNodeEvaluationParams& Params, FCameraNodeEvaluationResult& OutResult)
 {
+#if WITH_EDITOR
+	if (Params.Evaluator && Params.Evaluator->GetRole() == ECameraSystemEvaluatorRole::EditorPreview)
+	{
+		// No player pawn in editor preview.
+		return;
+	}
+#endif
+
+	if (!bHasValidPlayerController)
+	{
+		return;
+	}
+
 	APlayerController* PlayerController = Params.EvaluationContext->GetPlayerController();
 	if (!ensure(PlayerController))
 	{
+		bHasValidPlayerController = false;
 		return;
 	}
 

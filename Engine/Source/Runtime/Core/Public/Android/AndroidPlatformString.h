@@ -30,6 +30,8 @@ typedef FGenericWidePlatformString FAndroidPlatformString;
 // to ANSI.  The Android NDK appears to have wchar_t support, but many of the functions appear
 // to just be stubs to the non-wide versions.  This doesn't work for obvious reasons.
 
+#include <alloca.h>
+#include <cstdlib>
 #include "Misc/Char.h"
 #include "GenericPlatform/GenericPlatformMemory.h"
 #include "GenericPlatform/GenericPlatformString.h"
@@ -53,10 +55,12 @@ struct FAndroidPlatformString : public FGenericPlatformString
 	/** 
 	 * Widechar implementation 
 	 **/
-	static FORCEINLINE WIDECHAR* Strcpy(WIDECHAR* Dest, SIZE_T DestCount, const WIDECHAR* Src)
+	static FORCEINLINE WIDECHAR* Strcpy(WIDECHAR* Dest, const WIDECHAR* Src)
 	{
 		if (!Dest || !Src)
-			return NULL;
+		{
+			return Dest;
+		}
 
 		int Pos = 0;
 		while (Src[Pos])
@@ -70,10 +74,20 @@ struct FAndroidPlatformString : public FGenericPlatformString
 		return Dest;
 	}
 
+	// This version was deprecated because Strcpy taking a size field does not match the CRT strcpy, and on some platforms the size field was being ignored.
+	// If the memzeroing causes a performance problem, request a new function StrcpyTruncate.
+	UE_DEPRECATED(5.6, "Use Strncpy instead. Note that Strncpy has a behavior difference from Strcpy: it memzeroes the entire DestCount-sized buffer after the end of string.")
+	static FORCEINLINE WIDECHAR* Strcpy(WIDECHAR* Dest, SIZE_T DestCount, const WIDECHAR* Src)
+	{
+		return Strcpy(Dest, Src);
+	}
+
 	static FORCEINLINE WIDECHAR* Strncpy(WIDECHAR* Dest, const WIDECHAR* Src, SIZE_T MaxLen)
 	{
 		if (!Dest || !Src)
-			return NULL;
+		{
+			return Dest;
+		}
 
 		int Pos = 0;
 		while ((Pos < MaxLen) && Src[Pos])
@@ -92,23 +106,51 @@ struct FAndroidPlatformString : public FGenericPlatformString
 		return Dest;
 	}
 
-	static FORCEINLINE WIDECHAR* Strcat(WIDECHAR* Dest, SIZE_T DestCount, const WIDECHAR* Src)
+	static FORCEINLINE WIDECHAR* Strcat(WIDECHAR* Dest, const WIDECHAR* Src)
 	{
 		if (!Dest || !Src)
-			return NULL;
-
-		int DestPos = Strlen(Dest);
-		int SrcPos = 0;
-
-		while (Src[SrcPos])
 		{
-			Dest[DestPos] = Src[SrcPos];
-			++SrcPos;
-			++DestPos;
+			return Dest;
+		}
+		if (!*Src)
+		{
+			return Dest;
 		}
 
-		Dest[DestPos] = 0;
+		WIDECHAR* NewDest = Dest + Strlen(Dest);
+		do
+		{
+			*NewDest++ = *Src++;
+		} while (*Src);
+		*NewDest = 0;
+		return Dest;
+	}
 
+	// This version was deprecated because Strcat taking a size field does not match the CRT strcat, and on some platforms the size field was being ignored.
+	UE_DEPRECATED(5.6, "Use Strncat instead. !!NOTE THAT STRNCAT takes SrcLen rather than DestCount. You must call Strncat(Dest, Src, DestCount - Strlen(Dest) - 1).")
+	static FORCEINLINE WIDECHAR* Strcat(WIDECHAR* Dest, SIZE_T DestCount, const WIDECHAR* Src)
+	{
+		return Strcat(Dest, Src);
+	}
+
+	static FORCEINLINE WIDECHAR* Strncat(WIDECHAR* Dest, const WIDECHAR* Src, SIZE_T SrcLen)
+	{
+		if (!Dest || !Src)
+		{
+			return Dest;
+		}
+		if (!SrcLen || !*Src)
+		{
+			return Dest;
+		}
+		WIDECHAR* NewDest = Dest + Strlen(Dest);
+		SIZE_T AppendedCount = 0;
+		do
+		{
+			*NewDest++ = *Src++;
+			++AppendedCount;
+		} while (AppendedCount < SrcLen && *Src);
+		*NewDest = 0;
 		return Dest;
 	}
 
@@ -158,7 +200,7 @@ struct FAndroidPlatformString : public FGenericPlatformString
 		{
 			if (Src[Pos] <= 255)
 			{
-				Dest[Pos] = Src[Pos];
+				Dest[Pos] = static_cast<ANSICHAR>(Src[Pos]);
 			}
 			else
 			{
@@ -196,7 +238,7 @@ struct FAndroidPlatformString : public FGenericPlatformString
 
 		++Find;
 		size_t MemCmpLen = wcslen(Find);
-		WIDECHAR* FoundChar;
+		const WIDECHAR* FoundChar;
 		for (;;)
 		{
 			FoundChar = wcschr(String, FindChar);
@@ -462,9 +504,17 @@ struct FAndroidPlatformString : public FGenericPlatformString
 	/** 
 	 * Ansi implementation 
 	 **/
-	static FORCEINLINE ANSICHAR* Strcpy(ANSICHAR* Dest, SIZE_T DestCount, const ANSICHAR* Src)
+	static FORCEINLINE ANSICHAR* Strcpy(ANSICHAR* Dest, const ANSICHAR* Src)
 	{
 		return strcpy( Dest, Src );
+	}
+
+	// This version was deprecated because Strcpy taking a size field does not match the CRT strcpy, and on some platforms the size field was being ignored.
+	// If the memzeroing causes a performance problem, request a new function StrcpyTruncate.
+	UE_DEPRECATED(5.6, "Use Strncpy instead. Note that Strncpy has a behavior difference from Strcpy: it memzeroes the entire DestCount-sized buffer after the end of string.")
+	static FORCEINLINE ANSICHAR* Strcpy(ANSICHAR* Dest, SIZE_T DestCount, const ANSICHAR* Src)
+	{
+		return Strcpy(Dest, Src);
 	}
 
 	static FORCEINLINE ANSICHAR* Strncpy(ANSICHAR* Dest, const ANSICHAR* Src, SIZE_T MaxLen)
@@ -474,9 +524,21 @@ struct FAndroidPlatformString : public FGenericPlatformString
 		return Dest;
 	}
 
-	static FORCEINLINE ANSICHAR* Strcat(ANSICHAR* Dest, SIZE_T DestCount, const ANSICHAR* Src)
+	static FORCEINLINE ANSICHAR* Strcat(ANSICHAR* Dest, const ANSICHAR* Src)
 	{
 		return strcat( Dest, Src );
+	}
+
+	// This version was deprecated because Strcat taking a size field does not match the CRT strcat, and on some platforms the size field was being ignored.
+	UE_DEPRECATED(5.6, "Use Strncat instead. !!NOTE THAT STRNCAT takes SrcLen rather than DestCount. You must call Strncat(Dest, Src, DestCount - Strlen(Dest) - 1).")
+	static FORCEINLINE ANSICHAR* Strcat(ANSICHAR* Dest, SIZE_T DestCount, const ANSICHAR* Src)
+	{
+		return Strcat(Dest, Src);
+	}
+
+	static FORCEINLINE ANSICHAR* Strncat(ANSICHAR* Dest, const ANSICHAR* Src, SIZE_T SrcLen)
+	{
+		return strncat(Dest, Src, SrcLen);
 	}
 
 	static FORCEINLINE int32 Strcmp( const ANSICHAR* String1, const ANSICHAR* String2 )
@@ -496,7 +558,7 @@ struct FAndroidPlatformString : public FGenericPlatformString
 
 	static FORCEINLINE int32 Strnlen( const ANSICHAR* String, SIZE_T StringSize )
 	{
-		return strnlen_s( String, StringSize );
+		return strnlen( String, StringSize );
 	}
 
 	static FORCEINLINE const ANSICHAR* Strstr( const ANSICHAR* String, const ANSICHAR* Find)
@@ -563,9 +625,18 @@ struct FAndroidPlatformString : public FGenericPlatformString
 	/**
 	 * UTF8CHAR implementation.
 	 */
+	static FORCEINLINE UTF8CHAR* Strcpy(UTF8CHAR* Dest, const UTF8CHAR* Src)
+	{
+		return (UTF8CHAR*)Strcpy((ANSICHAR*)Dest, (const ANSICHAR*)Src);
+	}
+	// This version was deprecated because Strcpy taking a size field does not match the CRT strcpy, and on some platforms the size field was being ignored.
+	// If the memzeroing causes a performance problem, request a new function StrcpyTruncate.
+	UE_DEPRECATED(5.6, "Use Strncpy instead. Note that Strncpy has a behavior difference from Strcpy: it memzeroes the entire DestCount-sized buffer after the end of string.")
 	static FORCEINLINE UTF8CHAR* Strcpy(UTF8CHAR* Dest, SIZE_T DestCount, const UTF8CHAR* Src)
 	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		return (UTF8CHAR*)Strcpy((ANSICHAR*)Dest, DestCount, (const ANSICHAR*)Src);
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
 	static FORCEINLINE UTF8CHAR* Strncpy(UTF8CHAR* Dest, const UTF8CHAR* Src, SIZE_T MaxLen)
@@ -573,9 +644,23 @@ struct FAndroidPlatformString : public FGenericPlatformString
 		return (UTF8CHAR*)Strncpy((ANSICHAR*)Dest, (const ANSICHAR*)Src, MaxLen);
 	}
 
+	static FORCEINLINE UTF8CHAR* Strcat(UTF8CHAR* Dest, const UTF8CHAR* Src)
+	{
+		return (UTF8CHAR*)Strcat((ANSICHAR*)Dest, (const ANSICHAR*)Src);
+	}
+
+	// This version was deprecated because Strcat taking a size field does not match the CRT strcat, and on some platforms the size field was being ignored.
+	UE_DEPRECATED(5.6, "Use Strncat instead. !!NOTE THAT STRNCAT takes SrcLen rather than DestCount. You must call Strncat(Dest, Src, DestCount - Strlen(Dest) - 1).")
 	static FORCEINLINE UTF8CHAR* Strcat(UTF8CHAR* Dest, SIZE_T DestCount, const UTF8CHAR* Src)
 	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		return (UTF8CHAR*)Strcat((ANSICHAR*)Dest, DestCount, (const ANSICHAR*)Src);
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+
+	static FORCEINLINE UTF8CHAR* Strncat(UTF8CHAR* Dest, const UTF8CHAR* Src, SIZE_T SrcLen)
+	{
+		return (UTF8CHAR*)Strncat((ANSICHAR*)Dest, (const ANSICHAR*)Src, SrcLen);
 	}
 
 	static FORCEINLINE int32 Strcmp(const UTF8CHAR* String1, const UTF8CHAR* String2)

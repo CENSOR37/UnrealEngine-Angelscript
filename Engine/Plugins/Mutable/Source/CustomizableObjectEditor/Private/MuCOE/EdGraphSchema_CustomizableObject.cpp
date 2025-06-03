@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
+#include "MuCOE/CustomizableObjectSchemaActions.h"
 
 #include "CustomizableObjectConnectionDrawingPolicy.h"
 #include "EdGraphNode_Comment.h"
@@ -12,8 +13,9 @@
 #include "Materials/MaterialInterface.h"
 #include "MuCO/CustomizableObjectExtension.h"
 #include "MuCO/ICustomizableObjectModule.h"
-#include "MuCOE/CustomizableObjectEditorNodeContextCommands.h"
-#include "MuCOE/ICustomizableObjectEditor.h"
+#include "MuCOE/CustomizableObjectGraph.h"
+#include "MuCOE/CustomizableObjectMacroLibrary/CustomizableObjectGraphEditorToolkit.h"
+#include "MuCOE/CustomizableObjectEditor.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeAnimationPose.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeColorArithmeticOp.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeColorConstant.h"
@@ -32,7 +34,7 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeFloatVariation.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeFloatArithmeticOp.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeGroupProjectorParameter.h"
-#include "MuCOE/Nodes/CustomizableObjectNodeLayoutBlocks.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeMacroInstance.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMaterialVariation.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMaterialSwitch.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeModifierExtendMeshSection.h"
@@ -45,13 +47,13 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeModifierClipWithMesh.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeModifierClipWithUVMask.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeModifierTransformInMesh.h"
-#include "MuCOE/Nodes/CustomizableObjectNodeMeshGeometryOperation.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMeshMorph.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMeshMorphStackApplication.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMeshMorphStackDefinition.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMeshReshape.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMeshSwitch.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMeshVariation.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeMeshParameter.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeObjectChild.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeObjectGroup.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeComponentPassthroughMesh.h"
@@ -63,6 +65,7 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeTable.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeTexture.h"
 #include "MuCOE/Nodes/CustomizableObjectNodePassThroughTexture.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeStaticString.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeTextureBinarise.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeTextureColourMap.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeTextureFromChannels.h"
@@ -88,7 +91,6 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeReroute.h"
 #include "Toolkits/ToolkitManager.h"
 #include "PropertyEditorModule.h"
-#include "MuCO/CustomizableObjectCustomVersion.h"
 #include "MuCOE/GraphTraversal.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeComponentMeshAddTo.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeTransformConstant.h"
@@ -109,7 +111,40 @@ namespace MutablePrivate
 }
 
 
-UEdGraphNode* FCustomizableObjectSchemaAction_NewNode::PerformAction(class UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2D Location, bool bSelectNewNode)
+TSharedPtr<FCustomizableObjectGraphEditorToolkit> GetCustomizableObjectEditor(const UEdGraph* ParentGraph)
+{
+	// Find the associated Editor
+	const UCustomizableObjectGraph* CustomizableObjectGraph = Cast<UCustomizableObjectGraph>(ParentGraph);
+
+	if (CustomizableObjectGraph)
+	{
+		// An CO or a Macro Library
+		UObject* AssetBeingEdited;
+
+		if (CustomizableObjectGraph->IsMacro() && CustomizableObjectGraph->GetOuter()) //Macro Library
+		{
+			AssetBeingEdited = CustomizableObjectGraph->GetOuter()->GetOuter();
+		}
+		else // CO
+		{
+			AssetBeingEdited = CustomizableObjectGraph->GetOuter();
+		}
+
+		if (AssetBeingEdited)
+		{
+			TSharedPtr< IToolkit > FoundAssetEditor = FToolkitManager::Get().FindEditorForAsset(AssetBeingEdited);
+			if (FoundAssetEditor.IsValid())
+			{
+				return StaticCastSharedPtr<FCustomizableObjectGraphEditorToolkit>(FoundAssetEditor);
+			}
+		}
+	}
+
+	return nullptr;
+}
+
+
+UEdGraphNode* FCustomizableObjectSchemaAction_NewNode::PerformAction(class UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2f& Location, bool bSelectNewNode)
 {
 	UEdGraphNode* ResultNode = nullptr;
 
@@ -124,14 +159,14 @@ UEdGraphNode* FCustomizableObjectSchemaAction_NewNode::PerformAction(class UEdGr
 			FromPin->Modify();
 		}
 
-		ResultNode = FCustomizableObjectSchemaAction_NewNode::CreateNode(ParentGraph, FromPin, Location, NodeTemplate);
+		ResultNode = FCustomizableObjectSchemaAction_NewNode::CreateNode(ParentGraph, FromPin, FDeprecateSlateVector2D(Location), NodeTemplate);
 	}
 
 	return ResultNode;
 }
 
 
-UEdGraphNode* FCustomizableObjectSchemaAction_NewNode::PerformAction(class UEdGraph* ParentGraph, TArray<UEdGraphPin*>& FromPins, const FVector2D Location, bool bSelectNewNode) 
+UEdGraphNode* FCustomizableObjectSchemaAction_NewNode::PerformAction(class UEdGraph* ParentGraph, TArray<UEdGraphPin*>& FromPins, const FVector2f& Location, bool bSelectNewNode) 
 {
 	UEdGraphNode* ResultNode = 0;
 
@@ -212,13 +247,13 @@ void FCustomizableObjectSchemaAction_NewNode::AddReferencedObjects( FReferenceCo
 ////////////////////////////////////////
 // FCustomizableObjectSchemaAction_Paste
 
-UEdGraphNode* FCustomizableObjectSchemaAction_Paste::PerformAction(class UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2D Location, bool bSelectNewNode/* = true*/)
+UEdGraphNode* FCustomizableObjectSchemaAction_Paste::PerformAction(class UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2f& Location, bool bSelectNewNode/* = true*/)
 {
-	TSharedPtr<ICustomizableObjectEditor> CustomizableObjectEditor = UEdGraphSchema_CustomizableObject::GetCustomizableObjectEditor(ParentGraph);
+	TSharedPtr<FCustomizableObjectGraphEditorToolkit> CustomizableObjectEditor = GetCustomizableObjectEditor(ParentGraph);
 
 	if (CustomizableObjectEditor.IsValid() && CustomizableObjectEditor->CanPasteNodes())
 	{
-		CustomizableObjectEditor->PasteNodesHere(Location);
+		CustomizableObjectEditor->PasteNodesHere(FDeprecateSlateVector2D(Location));
 	}
 	
 	return nullptr;
@@ -247,15 +282,19 @@ const FName UEdGraphSchema_CustomizableObject::PC_MaterialAsset("materialAsset")
 const FName UEdGraphSchema_CustomizableObject::PC_Wildcard("wildcard");
 const FName UEdGraphSchema_CustomizableObject::PC_PoseAsset("poseAsset");
 const FName UEdGraphSchema_CustomizableObject::PC_Transform("transform");
+const FName UEdGraphSchema_CustomizableObject::PC_String("string");
 
+// Add more pin types to this array if needed
+const TArray<FName> UEdGraphSchema_CustomizableObject::SupportedMacroPinTypes = { PC_Object, PC_Component, PC_Material, PC_Modifier, PC_Mesh, PC_Image,
+PC_PassThroughImage, PC_Projector, PC_GroupProjector, PC_Color, PC_Float, PC_Enum, PC_Stack, PC_MaterialAsset, PC_PoseAsset, PC_Transform, PC_String };
 
 // Node categories
 const FText UEdGraphSchema_CustomizableObject::NC_Experimental(FText::FromString("Experimental"));
 
 
-TSharedPtr<FCustomizableObjectSchemaAction_NewNode> UEdGraphSchema_CustomizableObject::AddNewNodeAction(FGraphActionListBuilderBase& ContextMenuBuilder, const FString& Category, const FText& MenuDesc, const FText& Tooltip, const int32 Grouping, const FString& Keywords)
+TSharedPtr<FCustomizableObjectSchemaAction_NewNode> AddNewNodeAction(FGraphActionListBuilderBase& ContextMenuBuilder, const FString& Category, const FText& MenuDesc, const FText& Tooltip, const int32 Grouping = 0, const FString& Keywords = FString())
 {
-	TSharedPtr<FCustomizableObjectSchemaAction_NewNode> NewActionNode = TSharedPtr<FCustomizableObjectSchemaAction_NewNode>(new FCustomizableObjectSchemaAction_NewNode(Category, MenuDesc, Tooltip, Grouping, FText::FromString(Keywords)));
+	TSharedPtr<FCustomizableObjectSchemaAction_NewNode> NewActionNode = MakeShared<FCustomizableObjectSchemaAction_NewNode>(Category, MenuDesc, Tooltip, Grouping, FText::FromString(Keywords));
 
 	ContextMenuBuilder.AddAction( NewActionNode );
 
@@ -317,7 +356,7 @@ namespace
 			return;
 		}
 
-		TSharedPtr<FCustomizableObjectSchemaAction_NewNode> Action = UEdGraphSchema_CustomizableObject::AddNewNodeAction(ContextMenuBuilder, Category, MenuDesc, FText(), Grouping);
+		TSharedPtr<FCustomizableObjectSchemaAction_NewNode> Action = AddNewNodeAction(ContextMenuBuilder, Category, MenuDesc, FText(), Grouping);
 		Action->NodeTemplate = TemplateNode;
 	}
 
@@ -342,13 +381,23 @@ void UEdGraphSchema_CustomizableObject::GetGraphContextActions(FGraphContextMenu
 {
 	//const UCustomizableObjectGraph* CustomizableObjectGraph = CastChecked<UCustomizableObjectGraph>(ContextMenuBuilder.CurrentGraph);
 	//TSharedPtr<FCustomizableObjectSchemaAction_NewNode> Action;
-	int32 GeneralGrouping = 2;
+	constexpr int32 GeneralGrouping = 3;
 
-	const bool bDisableFilter = false;
+	constexpr  bool bDisableFilter = false;
 
 	// return true if Filter is passed.
 	const auto Filter = [bDisableFilter](UCustomizableObjectNode* TemplateNode, FGraphContextMenuBuilder& ContextMenuBuilder) -> bool
 	{
+		const UCustomizableObjectGraph* CustomizableObjectGraph = Cast<UCustomizableObjectGraph>(ContextMenuBuilder.CurrentGraph);
+
+		if (CustomizableObjectGraph && TemplateNode && CustomizableObjectGraph->IsMacro())
+		{
+			if (!TemplateNode->IsNodeSupportedInMacros())
+			{
+				return false;
+			}
+		}
+		
 		if (!ContextMenuBuilder.FromPin || bDisableFilter)
 		{
 			return true;
@@ -396,6 +445,8 @@ void UEdGraphSchema_CustomizableObject::GetGraphContextActions(FGraphContextMenu
 			ContextMenuBuilder.CreateTemplateNode<UCustomizableObjectNodeMaterialSwitch>(),
 			ContextMenuBuilder.CreateTemplateNode<UCustomizableObjectNodeCopyMaterial>(),
 			ContextMenuBuilder.CreateTemplateNode<UCustomizableObjectNodeTable>(),
+			ContextMenuBuilder.CreateTemplateNode<UCustomizableObjectNodeMacroInstance>(),
+			ContextMenuBuilder.CreateTemplateNode<UCustomizableObjectNodeStaticString>()
 		};
 
 		AddNewNodeCategoryActionsFiltered(ObjectTemplateNodes, ContextMenuBuilder, TEXT("Object"), GeneralGrouping, Filter);
@@ -557,9 +608,10 @@ void UEdGraphSchema_CustomizableObject::GetGraphContextActions(FGraphContextMenu
 			ContextMenuBuilder.CreateTemplateNode<UCustomizableObjectNodeModifierClipDeform>(),
 			ContextMenuBuilder.CreateTemplateNode<UCustomizableObjectNodeModifierTransformInMesh>(),
 			ContextMenuBuilder.CreateTemplateNode<UCustomizableObjectNodeTextureParameter>(),
+			ContextMenuBuilder.CreateTemplateNode<UCustomizableObjectNodeMeshParameter>(),
 		};
 
-		AddNewNodeCategoryActionsFiltered(ExperimentalTemplateNodes, ContextMenuBuilder, NC_Experimental.ToString(), GeneralGrouping, Filter);
+		AddNewNodeCategoryActionsFiltered(ExperimentalTemplateNodes, ContextMenuBuilder, NC_Experimental.ToString(), 2, Filter);
 	}
 
 	{
@@ -610,7 +662,8 @@ void UEdGraphSchema_CustomizableObject::GetGraphContextActions(FGraphContextMenu
 			AddNewNodeActionFiltered(TemplateNode, ContextMenuBuilder, Category.ToString(), GeneralGrouping, Filter);
 		}
 	}
-	
+
+	if (!ContextMenuBuilder.FromPin)
 	{
 		UEdGraphNode_Comment* Node = NewObject<UEdGraphNode_Comment>();
 		TSharedPtr<FCustomizableObjectSchemaAction_NewNode> Action = AddNewNodeAction(ContextMenuBuilder, FString(), Node->GetNodeTitle(ENodeTitleType::ListView), FText(), 1);
@@ -709,7 +762,7 @@ FLinearColor UEdGraphSchema_CustomizableObject::GetPinTypeColor(const FName& Typ
 {
 	if (TypeString == PC_Enum)
 	{
-		return FLinearColor(0.357667f, 0.500000f, 0.060000f, 1.000000f); // Light green
+		return FLinearColor(0.004f, 0.42f, 0.384f, 1.000000f); // Light green
 	}
 	else if (TypeString == PC_Float)
 	{
@@ -725,27 +778,23 @@ FLinearColor UEdGraphSchema_CustomizableObject::GetPinTypeColor(const FName& Typ
 	}
 	else if (TypeString == PC_Projector)
 	{
-		return FLinearColor(1.000000f, 0.500000f, 1.000000f, 0.600000f); // Light pink
+		return FLinearColor(FColorList::Aquamarine);
 	}
 	else if (TypeString == PC_GroupProjector)
 	{
-		return FLinearColor(1.000000f, 0.172585f, 0.000000f, 1.000000f); // Orange
+		return FLinearColor(FColorList::DarkTan);
 	}
 	else if (TypeString == PC_Mesh)
 	{
-		return FLinearColor(0.100000f, 0.000000f, 0.500000f, 1.000000f); // Purple
+		return FLinearColor(FColorList::MediumOrchid); 
 	}
 	else if (TypeString == PC_Layout)
 	{
 		return FLinearColor(0.500000f, 0.500000f, 0.100000f, 1.000000f); // Light yellow
 	}
-	else if (TypeString == PC_Image)
+	else if (TypeString == PC_Image || TypeString == PC_PassThroughImage)
 	{
-		return FLinearColor(0.353393f, 0.454175f, 1.000000f, 1.000000f); // Grey
-	}
-	else if (TypeString == PC_PassThroughImage)
-	{
-		return FLinearColor(0.353393f, 0.454175f, 0.353393f, 1.000000f); // Dark green
+		return FLinearColor(0.75294f, 0.08098f, 0.08098f, 1.000000f); // Soft Red
 	}
 	else if (TypeString == PC_Material)
 	{
@@ -753,7 +802,7 @@ FLinearColor UEdGraphSchema_CustomizableObject::GetPinTypeColor(const FName& Typ
 	}
 	else if (TypeString == PC_Modifier)
 	{
-		return FColor::Silver;
+		return FLinearColor(FColorList::LightGrey); 
 	}
 	else if (TypeString == PC_Object)
 	{
@@ -761,7 +810,7 @@ FLinearColor UEdGraphSchema_CustomizableObject::GetPinTypeColor(const FName& Typ
 	}
 	else if (TypeString == PC_Component)
 	{
-		return FLinearColor(FColorList::MediumOrchid); 
+		return FLinearColor(FColorList::DarkOrchid); 
 	}
 	else if (TypeString == PC_Stack)
 	{
@@ -781,7 +830,11 @@ FLinearColor UEdGraphSchema_CustomizableObject::GetPinTypeColor(const FName& Typ
 	}
 	else if (TypeString == PC_Transform)
 	{
-		return FLinearColor(0.5f, 1.0f, 1.0f, 1.0f); // Cyan
+		return FLinearColor(FColorList::Orange); 
+	}
+	else if (TypeString == PC_String)
+	{
+		return FLinearColor(0.700000f, 0.010000f, 0.660000f, 1.000000f); // Dark Pink
 	}
 
 	for (const FRegisteredCustomizableObjectPinType& PinType : ICustomizableObjectModule::Get().GetExtendedPinTypes())
@@ -817,7 +870,7 @@ bool UEdGraphSchema_CustomizableObject::ShouldHidePinDefaultValue(UEdGraphPin* P
 }
 
 
-void UEdGraphSchema_CustomizableObject::GetContextMenuActionsReconstructAllChildNodes(UToolMenu* Menu, TWeakObjectPtr<UGraphNodeContextMenuContext> WeakContext) const
+void GetContextMenuActionsReconstructAllChildNodes(UToolMenu* Menu, TWeakObjectPtr<UGraphNodeContextMenuContext> WeakContext)
 {
 	FToolMenuSection& SubSection = Menu->AddSection("Section");
 
@@ -872,8 +925,10 @@ void UEdGraphSchema_CustomizableObject::GetContextMenuActionsReconstructAllChild
 				return;
 			}
 
-			const TSharedRef<ICustomizableObjectEditor> Editor = GetCustomizableObjectEditor(Context->Graph).ToSharedRef();
-			Editor->ReconstructAllChildNodes(*Node, *NodeType);			
+			if (TSharedPtr<FCustomizableObjectGraphEditorToolkit> Editor = GetCustomizableObjectEditor(Context->Graph))
+			{
+				Editor->ReconstructAllChildNodes(*Node, *NodeType);
+			};
 		};
 
 		SubSection.AddMenuEntry(
@@ -930,7 +985,7 @@ void UEdGraphSchema_CustomizableObject::GetContextMenuActions(UToolMenu* Menu, U
 				"ReconstructAllNodes",
 				LOCTEXT("ReconstructChildAllNodes", "Refresh All Child Nodes"),
 				LOCTEXT("ReconstructAllChildNodes_Tooltip", "Refresh all child nodes from the selected ones (inclusive)."),
-				FNewToolMenuDelegate::CreateUObject(this, &UEdGraphSchema_CustomizableObject::GetContextMenuActionsReconstructAllChildNodes, MakeWeakObjectPtr(Context)));
+				FNewToolMenuDelegate::CreateStatic(&GetContextMenuActionsReconstructAllChildNodes, MakeWeakObjectPtr(Context)));
 		}
 
 		struct SCommentUtility
@@ -939,7 +994,10 @@ void UEdGraphSchema_CustomizableObject::GetContextMenuActions(UToolMenu* Menu, U
 			{
 				if (Schema && Graph)
 				{
-					Schema->AddComment(Graph, NULL, FVector2D::ZeroVector, true);
+					if (TSharedPtr<FCustomizableObjectGraphEditorToolkit> CustomizableObjectEditor = GetCustomizableObjectEditor(Graph))
+					{
+						CustomizableObjectEditor->CreateCommentBox(FVector2D::ZeroVector);
+					}
 				}
 			}
 		};
@@ -1040,69 +1098,60 @@ void UEdGraphSchema_CustomizableObject::BreakSinglePinLink(UEdGraphPin* SourcePi
 }
 
 
-TSharedPtr<ICustomizableObjectEditor> UEdGraphSchema_CustomizableObject::GetCustomizableObjectEditor(const class UEdGraph* ParentGraph)
+/** Enum containing all the object types that we are able to convert onto a node when dragging
+	 * and dropping and asset of that type onto the CO graph.
+	 * Each value of this enumeration will, in practice, have a CO node to be represented by.
+	 */
+// TODO: Replace the usage of this enum class with something similar to typeID (not casting)
+enum class ESpawnableObjectType : int32
 {
-	// Find the associated Editor
-	UCustomizableObject* CustomizableObject = Cast<UCustomizableObject>(ParentGraph->GetOuter());
+	None = -1,		// Invalid value
+		
+	UTexture2D,
+	USkeletalMesh,
+	UStaticMesh,
+	UMaterialInterface,
+};
 
-	TSharedPtr<ICustomizableObjectEditor> CustomizableObjectEditor;
-	if (CustomizableObject)
+
+bool IsSpawnableAsset(const FAssetData& InAsset, ESpawnableObjectType& OutObjectType)
+{
+	UObject* Object = MutablePrivate::LoadObject(InAsset);
+
+	// Type used to know what kind of UObject this asset is
+	OutObjectType = ESpawnableObjectType::None;
+
+	// Check if the provided object can be casted to any of the UObject types we can spawn as CO Nodes
+	if (Cast<UTexture2D>(Object))
 	{
-		TSharedPtr< IToolkit > FoundAssetEditor = FToolkitManager::Get().FindEditorForAsset(CustomizableObject);
-		if (FoundAssetEditor.IsValid())
-		{
-			return StaticCastSharedPtr<ICustomizableObjectEditor>(FoundAssetEditor);
-		}
+		OutObjectType = ESpawnableObjectType::UTexture2D;
+		return true;
 	}
-
-	return nullptr;
-}
-
-
-UEdGraphNode* UEdGraphSchema_CustomizableObject::AddComment(class UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2D Location, bool bSelectNewNode/* = true*/) const
-{
-	TSharedPtr<ICustomizableObjectEditor> CustomizableObjectEditor = GetCustomizableObjectEditor(ParentGraph);
-
-	if(CustomizableObjectEditor.IsValid())
+	else if (Cast<USkeletalMesh>(Object))
 	{
-		return CustomizableObjectEditor->CreateCommentBox(Location);
+		OutObjectType = ESpawnableObjectType::USkeletalMesh;
+		return true;
 	}
-
-	return nullptr;
-}
-
-
-void UEdGraphSchema_CustomizableObject::GetBreakLinkToSubMenuActions( class FMenuBuilder& MenuBuilder, UEdGraphPin* InGraphPin ) const
-{
-	// Make sure we have a unique name for every entry in the list
-	TMap< FString, uint32 > LinkTitleCount;
-
-	// Add all the links we could break from
-	for(TArray<class UEdGraphPin*>::TConstIterator Links(InGraphPin->LinkedTo); Links; ++Links)
+	else if (Cast<UStaticMesh>(Object))
 	{
-		FString Title = FString::Printf(TEXT("%s (%s)"), *(*Links)->GetOwningNode()->GetNodeTitle(ENodeTitleType::ListView).ToString(), *(*Links)->PinFriendlyName.ToString());
-		uint32 &Count = LinkTitleCount.FindOrAdd(Title);
-		FString Description;
-		if(Count == 0)
-		{
-			Description = FString::Printf(TEXT("Break link to %s"), *Title);
-		}
-		else
-		{
-			Description = FString::Printf(TEXT("Break link to %s (%d)"), *Title, Count);
-		}
-		++Count;
-		MenuBuilder.AddMenuEntry( 
-			FText::FromString(Description), 
-			FText::FromString(Description), 
-			FSlateIcon(),
-			FUIAction( FExecuteAction::CreateUObject((UEdGraphSchema_CustomizableObject*const)this, &UEdGraphSchema_CustomizableObject::BreakSinglePinLink, const_cast< UEdGraphPin* >(InGraphPin), *Links) ) 
-			);
+		OutObjectType = ESpawnableObjectType::UStaticMesh;
+		return true;
+	}
+	else if (Cast<UMaterialInterface>(Object))
+	{
+		OutObjectType = ESpawnableObjectType::UMaterialInterface;
+		return true;
+	}
+	// Add more compatible types here, sync it up with ESpawnableObjectType
+	else
+	{
+		// Non spawnable object
+		return false;
 	}
 }
 
 
-void UEdGraphSchema_CustomizableObject::DroppedAssetsOnGraph(const TArray<FAssetData>& Assets, const FVector2D& GraphPosition, UEdGraph* Graph) const
+void UEdGraphSchema_CustomizableObject::DroppedAssetsOnGraph(const TArray<FAssetData>& Assets, const FVector2f& GraphPosition, UEdGraph* Graph) const
 {
 	// To prevent overlapping when multiple assets are dropped at the same time on the graph
 	const int PixelOffset = 20;
@@ -1119,7 +1168,7 @@ void UEdGraphSchema_CustomizableObject::DroppedAssetsOnGraph(const TArray<FAsset
 
 		// At this point we know we are working with an asset we can spawn as a mutable node.
 		
-		UObject* Object = Asset.GetAsset();
+		UObject* Object = MutablePrivate::LoadObject(Asset);
 		UEdGraphNode* GraphNode = nullptr;
 
 		// Depending on the UObjectType spawn one or another mutable node
@@ -1188,7 +1237,7 @@ void UEdGraphSchema_CustomizableObject::DroppedAssetsOnGraph(const TArray<FAsset
 }
 
 
-void UEdGraphSchema_CustomizableObject::OnPinConnectionDoubleCicked(UEdGraphPin* PinA, UEdGraphPin* PinB, const FVector2D& GraphPosition) const
+void UEdGraphSchema_CustomizableObject::OnPinConnectionDoubleCicked(UEdGraphPin* PinA, UEdGraphPin* PinB, const FVector2f& GraphPosition) const
 {
 	const FScopedTransaction Transaction(LOCTEXT("CreateRerouteNodeOnWire", "Create Reroute Node"));
 
@@ -1196,12 +1245,12 @@ void UEdGraphSchema_CustomizableObject::OnPinConnectionDoubleCicked(UEdGraphPin*
 	ParentGraph->Modify();
 
 	// This constant is duplicated from inside of SGraphNodeKnot
-	const FVector2D NodeSpacerSize(42.0f, 24.0f);
-	const FVector2D KnotTopLeft = GraphPosition - (NodeSpacerSize * 0.5f);
+	const FVector2f NodeSpacerSize(42.0f, 24.0f);
+	const FVector2f KnotTopLeft = GraphPosition - (NodeSpacerSize * 0.5f);
 
 	// Create a new knot
 	UCustomizableObjectNodeReroute* DefaultNodeReroute = CastChecked<UCustomizableObjectNodeReroute>(UCustomizableObjectNodeReroute::StaticClass()->GetDefaultObject());
-	UCustomizableObjectNodeReroute* NodeReroute = CastChecked<UCustomizableObjectNodeReroute>(FCustomizableObjectSchemaAction_NewNode::CreateNode(ParentGraph, nullptr, KnotTopLeft, DefaultNodeReroute));
+	UCustomizableObjectNodeReroute* NodeReroute = CastChecked<UCustomizableObjectNodeReroute>(FCustomizableObjectSchemaAction_NewNode::CreateNode(ParentGraph, nullptr, FDeprecateSlateVector2D(KnotTopLeft), DefaultNodeReroute));
 
 	PinA->BreakLinkTo(PinB);
 	PinA->MakeLinkTo((PinA->Direction == EGPD_Output) ? NodeReroute->GetInputPin() : NodeReroute->GetOutputPin());
@@ -1213,43 +1262,6 @@ void UEdGraphSchema_CustomizableObject::OnPinConnectionDoubleCicked(UEdGraphPin*
 FConnectionDrawingPolicy* UEdGraphSchema_CustomizableObject::CreateConnectionDrawingPolicy(int32 InBackLayerID, int32 InFrontLayerID, float InZoomFactor, const FSlateRect& InClippingRect, FSlateWindowElementList& InDrawElements, UEdGraph* InGraphObj) const
 {
 	return new FCustomizableObjectConnectionDrawingPolicy(InBackLayerID, InFrontLayerID, InZoomFactor, InClippingRect, InDrawElements);
-}
-
-
-bool UEdGraphSchema_CustomizableObject::IsSpawnableAsset(const FAssetData& InAsset, ESpawnableObjectType& OutObjectType) const
-{
-	UObject* Object = InAsset.GetAsset();
-
-	// Type used to know what kind of UObject this asset is
-	OutObjectType = ESpawnableObjectType::None;
-
-	// Check if the provided object can be casted to any of the UObject types we can spawn as CO Nodes
-	if (Cast<UTexture2D>(Object))
-	{
-		OutObjectType = ESpawnableObjectType::UTexture2D;
-		return true;
-	}
-	else if (Cast<USkeletalMesh>(Object))
-	{
-		OutObjectType = ESpawnableObjectType::USkeletalMesh;
-		return true;
-	}
-	else if (Cast<UStaticMesh>(Object))
-	{
-		OutObjectType = ESpawnableObjectType::UStaticMesh;
-		return true;
-	}
-	else if (Cast<UMaterialInterface>(Object))
-	{
-		OutObjectType = ESpawnableObjectType::UMaterialInterface;
-		return true;
-	}
-	// Add more compatible types here, sync it up with ESpawnableObjectType
-	else
-	{
-		// Non spawnable object
-		return false;
-	}
 }
 
 
@@ -1331,16 +1343,6 @@ bool UEdGraphSchema_CustomizableObject::TryCreateConnection(UEdGraphPin* PinA, U
 	{
 		return bResult;
 	}
-
-	if (UCustomizableObjectNode* Node = Cast<UCustomizableObjectNode>(InputPin->GetOwningNode()))
-	{
-		Node->BreakExistingConnectionsPostConnection(InputPin, OutputPin);
-	}
-
-	if (UCustomizableObjectNode* Node = Cast<UCustomizableObjectNode>(OutputPin->GetOwningNode()))
-	{
-		Node->BreakExistingConnectionsPostConnection(InputPin, OutputPin);
-	}
 	
 #if WITH_EDITOR
 	if (bResult)
@@ -1362,83 +1364,87 @@ FPinConnectionResponse UEdGraphSchema_CustomizableObject::MovePinLinks(UEdGraphP
 }
 
 
-FText UEdGraphSchema_CustomizableObject::GetPinCategoryName(const FName& PinCategory)
+FName UEdGraphSchema_CustomizableObject::GetPinCategoryName(const FName& PinCategory)
 {
 	if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Object)
 	{
-		return LOCTEXT("Object_Pin_Category", "Object");
+		return TEXT("Object");
 	}
 	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Component)
 	{
-		return LOCTEXT("Component_Pin_Category", "Component");
+		return TEXT("Component");
 	}
 	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Material)
 	{
-		return LOCTEXT("MeshSection_Pin_Category", "Material");
+		return TEXT("Material");
 	}
 	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Modifier)
 	{
-		return LOCTEXT("Modifier_Pin_Category", "Modifier");
+		return TEXT("Modifier");
 	}
 	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Mesh)
 	{
-		return LOCTEXT("Mesh_Pin_Category", "Mesh");
+		return TEXT("Mesh");
 	}
 	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Layout)
 	{
-		return LOCTEXT("Layout_Pin_Category", "Layout");
+		return TEXT("Layout");
 	}
 	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Image)
 	{
-		return LOCTEXT("Image_Pin_Category", "Texture");
+		return TEXT("Texture");
 	}
 	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_PassThroughImage)
 	{
-		return LOCTEXT("PassThrough_Image_Pin_Category", "PassThrough Texture");
+		return TEXT("PassThrough Texture");
 	}
 	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Projector)
 	{
-		return LOCTEXT("Projector_Pin_Category", "Projector");
+		return TEXT("Projector");
 	}
 	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_GroupProjector)
 	{
-		return LOCTEXT("Group_Projector_Pin_Category", "Group Projector");
+		return TEXT("Group Projector");
 	}
 	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Color)
 	{
-		return LOCTEXT("Color_Pin_Category", "Color");
+		return TEXT("Color");
 	}
 	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Float)
 	{
-		return LOCTEXT("Float_Pin_Category", "Float");
+		return TEXT("Float");
 	}
 	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Bool)
 	{
-		return LOCTEXT("Bool_Pin_Category", "Bool");
+		return TEXT("Bool");
 	}
 	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Enum)
 	{
-		return LOCTEXT("Enum_Pin_Category", "Enum");
+		return TEXT("Enum");
 	}
 	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Stack)
 	{
-		return LOCTEXT("Stack_Pin_Category", "Stack");
+		return TEXT("Stack");
 	}
 	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_MaterialAsset)
 	{
-		return LOCTEXT("Material_Asset_Pin_Category", "Table Material");
+		return TEXT("Material");
 	}
 	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Wildcard)
 	{
-		return LOCTEXT("Wildcard_Pin_Category", "Wildcard");
+		return TEXT("Wildcard");
 	}
 	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_PoseAsset)
 	{
-		return LOCTEXT("Pose_Pin_Category", "PoseAsset");
+		return TEXT("PoseAsset");
 	}
 	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Transform)
 	{
-		return LOCTEXT("Transform_Pin_Category", "Transform");
+		return TEXT("Transform");
+	}
+	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_String)
+	{
+		return TEXT("String");
 	}
 	else
 	{
@@ -1446,20 +1452,20 @@ FText UEdGraphSchema_CustomizableObject::GetPinCategoryName(const FName& PinCate
 		{
 			if (PinType.PinType.Name == PinCategory)
 			{
-				return PinType.PinType.DisplayName;
+				return PinType.PinType.Name;
 			}
 		}
 
 		// Need to fail gracefully here in case a plugin that was active when this graph was
 		// created is no longer loaded.
-		return LOCTEXT("Unknown_Pin_Category", "Unknown");
+		return TEXT("Unknown");
 	}
 }
 
 
 FText UEdGraphSchema_CustomizableObject::GetPinCategoryFriendlyName(const FName& PinCategory)
 {
-if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Object)
+	if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Object)
 	{
 		return LOCTEXT("Object_Pin_Category", "Object");
 	}
@@ -1521,7 +1527,7 @@ if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Object)
 	}
 	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_MaterialAsset)
 	{
-		return LOCTEXT("Material_Asset_Pin_Category", "Table Material");
+		return LOCTEXT("Material_Asset_Pin_Category", "Material");
 	}
 	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Wildcard)
 	{
@@ -1534,6 +1540,10 @@ if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Object)
 	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_Transform)
 	{
 		return LOCTEXT("Transform_Pin_Category", "Transform");
+	}
+	else if (PinCategory == UEdGraphSchema_CustomizableObject::PC_String)
+	{
+		return LOCTEXT("String_Pin_Category", "String");
 	}
 	else
 	{

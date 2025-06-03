@@ -146,15 +146,6 @@ FString FOptionalProperty::GetCPPMacroType(FString& ExtendedTypeText) const
 	return TEXT("TOPTIONAL");
 }
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-FString FOptionalProperty::GetCPPTypeForwardDeclaration() const
-{
-	// We assume that TOptional<> is globally known already and that we just need to make the value type known
-	checkSlow(ValueProperty);
-	return ValueProperty->GetCPPTypeForwardDeclaration();
-}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
 void FOptionalProperty::LinkInternal(FArchive& Ar)
 {
 	checkSlow(ValueProperty);
@@ -275,7 +266,7 @@ void FOptionalProperty::SerializeItem(FStructuredArchive::FSlot Slot, void* Data
 				const int64 NumLoadedBytes = UnderlyingArchive.Tell() - ValueStartOffset;
 				checkf(
 					ValueTag.Size == NumLoadedBytes,
-					TEXT("Value tagged with ID %s was saved as %i bytes, but loading it as a %s loaded %i bytes."),
+					TEXT("Value tagged with ID %s was saved as %i bytes, but loading it as a %s loaded " INT64_FMT " bytes."),
 					*ValueTag.Type.ToString(),
 					ValueTag.Size,
 					*GetValueProperty()->GetClass()->GetFName().ToString(),
@@ -477,9 +468,11 @@ void FOptionalProperty::FinishDestroyInternal( void* Data ) const
 	}
 }
 
-void FOptionalProperty::InstanceSubobjects(void* Data, void const* DefaultData, UObject* InOwner, struct FObjectInstancingGraph* InstanceGraph)
+void FOptionalProperty::InstanceSubobjects(void* Data, void const* DefaultData, TNotNull<UObject*> InOwner, struct FObjectInstancingGraph* InstanceGraph)
 {
-	if (Data && IsSet(Data) && ValueProperty->ContainsInstancedObjectProperty())
+	if (Data
+		&& IsSet(Data)
+		&& (ValueProperty->ContainsInstancedObjectProperty() || (InstanceGraph && InstanceGraph->CanUseDynamicInstancing())))
 	{
 		ValueProperty->InstanceSubobjects(Data, DefaultData, InOwner, InstanceGraph);
 	}
@@ -510,6 +503,7 @@ EConvertFromTypeResult FOptionalProperty::ConvertFromType(const FPropertyTag& Ta
 				MarkUnset(ContainerPtrToValuePtr<void>(ContainerData));
 				return EConvertFromTypeResult::Converted;
 			}
+			ValueTag.SetProperty(GetValueProperty());
 			ValueTag.SetType(Tag.GetType().GetParameter(0));
 
 			// Mimic FPropertyTag::SerializeTaggedProperty storing bool values in the tag because implementations of ConvertFromType expect it there.
@@ -696,19 +690,24 @@ bool FOptionalProperty::CanSerializeFromTypeName(UE::FPropertyTypeName Type) con
 	return LocalValueProperty->CanSerializeFromTypeName(Type.GetParameter(0));
 }
 
-EPropertyVisitorControlFlow FOptionalProperty::Visit(FPropertyVisitorPath& Path, const FPropertyVisitorData& Data, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorPath& /*Path*/, const FPropertyVisitorData& /*Data*/)> InFunc) const
+EPropertyVisitorControlFlow FOptionalProperty::Visit(FPropertyVisitorContext& Context, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorContext& /*Context*/)> InFunc) const
 {
 	// Indicate in the path that this property contains inner properties
-	Path.Top().bContainsInnerProperties = true;
+	Context.Path.Top().bContainsInnerProperties = true;
 
-	EPropertyVisitorControlFlow RetVal = Super::Visit(Path, Data, InFunc);
+	EPropertyVisitorControlFlow RetVal = Super::Visit(Context, InFunc);
 
-	if (RetVal == EPropertyVisitorControlFlow::StepInto && IsSet(Data.PropertyData))
+	if (RetVal == EPropertyVisitorControlFlow::StepInto && IsSet(Context.Data.PropertyData))
 	{
+		if(!IsSet(Context.Data.PropertyData))
+		{
+			// There is nothing to StepInto, so continue to next property
+			return EPropertyVisitorControlFlow::StepOver;
+		}
 		checkf(ValueProperty, TEXT("Expecting a valid property value"));
 
-		FPropertyVisitorScope Scope(Path, FPropertyVisitorInfo(ValueProperty));
-		RetVal = ValueProperty->Visit(Path, Data, InFunc);
+		FPropertyVisitorScope Scope(Context.Path, FPropertyVisitorInfo(ValueProperty));
+		RetVal = ValueProperty->Visit(Context, InFunc);
 	}
 	return RetVal;
 }

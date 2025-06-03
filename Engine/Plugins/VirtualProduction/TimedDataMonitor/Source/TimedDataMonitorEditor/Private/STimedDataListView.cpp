@@ -154,15 +154,20 @@ struct FTimedDataInputTableRowData : TSharedFromThis<FTimedDataInputTableRowData
 			{
 			case ETimedDataInputEvaluationType::Timecode:
 			{
-				const FTimecode Timecode = FTimecode::FromFrameNumber(NewestDataTime.Timecode.Time.GetFrame(), NewestDataTime.Timecode.Rate);
+				const FTimecode Timecode = NewestDataTime.Timecode.ToTimecode();
+
 				if (Timecode == FTimecode())
-				{
+				{ 
 					// Timecode isn't valid.
 					CachedDescription = LOCTEXT("NoTimecodeLabel", "No Timecode");
 				}
 				else
 				{
-					CachedDescription = FText::Format(INVTEXT("{0}@{1}"), FText::FromString(Timecode.ToString()), NewestDataTime.Timecode.Rate.ToPrettyText());
+					CachedDescription = FText::Format(
+						INVTEXT("{0} @ {1}"), 
+						FText::FromString(Timecode.ToString()),
+						NewestDataTime.Timecode.Rate.ToPrettyText()
+					);
 				}
 			}
 			break;
@@ -266,7 +271,7 @@ TSharedRef<SWidget> STimedDataInputTableRow::GenerateWidgetForColumn(const FName
 				.AutoWidth()
 				.Padding(6, 0, 0, 0)
 				[
-					SNew(SExpanderArrow, SharedThis(this))
+					SNew(SExpanderArrow, SharedThis<STimedDataInputTableRow>(this))
 					.ShouldDrawWires(false)
 					.IndentAmount(12)
 				]

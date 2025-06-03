@@ -1,5 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+#include "Stats/StatsCommand.h"
+
 #include "CoreTypes.h"
 #include "Misc/AssertionMacros.h"
 #include "Math/NumericLimits.h"
@@ -809,6 +811,7 @@ struct FInternalGroup
 		, GroupDescription( InGroupDescription )
 		, DisplayMode( InDisplayMode )
 		, bCompareByName( InCompareByName )
+		, SortOrder( NextCounter++ )
 	{
 		// To avoid copy.
 		Exchange( EnabledItems, InEnabledItems );
@@ -847,7 +850,13 @@ struct FInternalGroup
 
 	/** Sorting mode for this group. */
 	bool bCompareByName;
+
+	/** Counter used to render stat groups in the order they were enabled. */
+	const uint64 SortOrder;
+	static uint64 NextCounter;
 };
+
+uint64 FInternalGroup::NextCounter = 0;
 
 /** Stats for the particular frame. */
 struct FHudFrame
@@ -1460,11 +1469,25 @@ struct FHUDGroupManager
 
 			FComplexStatUtils::DiviveStatArray( AggregatedNonStackStatsHistory, NumFrames, EComplexStatField::IncSum, EComplexStatField::IncAve );
 	
-			// Iterate through all enabled groups.
-			for( auto GroupIt = EnabledGroups.CreateIterator(); GroupIt; ++GroupIt )
+			// Sort groups into a reliable order, based on the order they were activated.
+			// More recently activated stats appear higher on screen than older stats.
+			TArray<const FInternalGroup*> SortedInternalGroups;
+			SortedInternalGroups.Reserve(EnabledGroups.Num());
+			for (auto const& [Name, InternalGroup] : EnabledGroups)
 			{
-				const FName& GroupName = GroupIt.Key();
-				FInternalGroup& InternalGroup = GroupIt.Value();
+				SortedInternalGroups.Add(&InternalGroup);
+			}
+
+			SortedInternalGroups.Sort([](const FInternalGroup& LHS, const FInternalGroup& RHS)
+			{
+				return LHS.SortOrder >= RHS.SortOrder;
+			});
+
+			// Iterate through all enabled groups.
+			for (const FInternalGroup* InternalGroupPtr : SortedInternalGroups)
+			{
+				const FInternalGroup& InternalGroup = *InternalGroupPtr;
+				const FName& GroupName = InternalGroup.GroupName;
 
 				// Create a new hud group.
 				ToGame->ActiveStatGroups.Add(new FActiveStatGroupInfo());
@@ -1523,7 +1546,9 @@ struct FHUDGroupManager
 				{
 					const FComplexStatMessage& AggregatedStatMessage = AggregatedNonStackStatsHistory[Index];
 					const bool bIsMemory = AggregatedStatMessage.NameAndInfo.GetFlag( EStatMetaFlags::IsMemory );
-					TArray<FComplexStatMessage>& Dest = bIsMemory ? HudGroup.MemoryAggregate : HudGroup.CountersAggregate; 
+					const bool bIsGpu = AggregatedStatMessage.NameAndInfo.GetFlag( EStatMetaFlags::IsGPU );
+
+					TArray<FComplexStatMessage>& Dest = bIsGpu ? HudGroup.GpuStatsAggregate : (bIsMemory ? HudGroup.MemoryAggregate : HudGroup.CountersAggregate); 
 
 					const bool bToBeAdded = InternalGroup.EnabledItems.Contains( AggregatedStatMessage.NameAndInfo.GetRawName() );
 					if( bToBeAdded )
@@ -2132,6 +2157,64 @@ static void StatCmd(FString InCmd, bool bStatCommand, FOutputDevice* Ar /*= null
 			FStatSlowParams Params(Cmd);
 			FHUDGroupManager::Get(Stats).HandleCommand(Params, true);
 		}
+		// Skip this macro command if a real stat group called "GPU" exists. Required for legacy GPU profiler support until we permanently enable RHI_NEW_GPU_PROFILER.
+		else if (!Stats.Groups.Contains(TEXT("STATGROUP_GPU")) && FParse::Command(&Cmd, TEXT("gpu")))
+		{
+			// Macro command to toggle all the stat groups that contain "STATCAT_GPU" stats.
+			if (FCoreDelegates::StatCheckEnabled.IsBound())
+			{
+				// Gather the list of relevant stat groups
+				TSet<FName> GpuStatGroups;
+				for (auto const& [GroupName, StatName] : Stats.Groups)
+				{
+					FName Category = Stats.ShortNameToLongName.FindChecked(StatName).NameAndInfo.GetGroupCategory();
+					if (Category == FStatNameAndInfo::GpuStatCategory)
+					{
+						GpuStatGroups.Add(GroupName);
+					}
+				}
+
+				if (GpuStatGroups.Num() > 0)
+				{
+					// Check if any of these groups are already enabled.
+					bool bAllEnabled = true;
+					for (FName Group : GpuStatGroups)
+					{
+						FString GroupName = Group.ToString();
+						GroupName.RemoveFromStart(TEXT("STATGROUP_"));
+
+						bool bEnabled = false, bOtherEnabled = false;
+						FCoreDelegates::StatCheckEnabled.Broadcast(*GroupName, bEnabled, bOtherEnabled);
+
+						if (!bEnabled)
+						{
+							bAllEnabled = false;
+							break;
+						}
+					}
+
+					bool bShouldBeEnabled = !bAllEnabled;
+
+					// Toggle any stat groups which don't match the desired state.
+					for (FName Group : GpuStatGroups)
+					{
+						FString GroupName = Group.ToString();
+						GroupName.RemoveFromStart(TEXT("STATGROUP_"));
+
+						bool bEnabled = false, bOtherEnabled = false;
+						FCoreDelegates::StatCheckEnabled.Broadcast(*GroupName, bEnabled, bOtherEnabled);
+
+						if (bEnabled != bShouldBeEnabled)
+						{
+							FStatParams Params(Cmd);
+							Params.Group.Set(*GroupName);
+
+							FHUDGroupManager::Get(Stats).HandleCommand(Params, false);
+						}
+					}
+				}
+			}
+		}
 		else
 #endif
 		{
@@ -2195,196 +2278,207 @@ protected:
 	virtual bool Exec_Runtime( UWorld*, const TCHAR* Cmd, FOutputDevice& Ar ) override
 	{
 		// Block the thread as this affects external stat states now
-		return DirectStatsCommand(Cmd,true,&Ar);
+		return UE::Stats::DirectStatsCommand(Cmd,true,&Ar);
 	}
 }
 StatCmdCoreExec;
 
-
-bool DirectStatsCommand(const TCHAR* Cmd, bool bBlockForCompletion /*= false*/, FOutputDevice* Ar /*= nullptr*/)
+namespace UE::Stats
 {
-	bool bResult = false;
-	const bool bStatCommand = FParse::Command(&Cmd,TEXT("stat"));
-	const bool bBudgetCommand = FParse::Command(&Cmd,TEXT("budget"));
-	
-	if(bStatCommand || bBudgetCommand)
+	bool DirectStatsCommand(const TCHAR* Cmd, bool bBlockForCompletion /*= false*/, FOutputDevice* Ar /*= nullptr*/)
 	{
-		FString AddArgs;
-		const TCHAR* TempCmd = Cmd;
+		bool bResult = false;
+		const bool bStatCommand = FParse::Command(&Cmd, TEXT("stat"));
+		const bool bBudgetCommand = FParse::Command(&Cmd, TEXT("budget"));
 
-		FString ArgNoWhitespaces = FDefaultValueHelper::RemoveWhitespaces(TempCmd);
-		const bool bIsEmpty = ArgNoWhitespaces.IsEmpty();
-#if STATS
-		bResult = true;
-
-		if(bStatCommand)
+		if (bStatCommand || bBudgetCommand)
 		{
-			if (bIsEmpty && Ar)
+			FString AddArgs;
+			const TCHAR* TempCmd = Cmd;
+
+			FString ArgNoWhitespaces = FDefaultValueHelper::RemoveWhitespaces(TempCmd);
+			const bool bIsEmpty = ArgNoWhitespaces.IsEmpty();
+#if STATS
+			bResult = true;
+
+			if (bStatCommand)
 			{
-				PrintStatsHelpToOutputDevice(*Ar);
-			}
-			else if (FParse::Command(&TempCmd, TEXT("STARTFILE")))
-			{
-				FString Filename;
-				AddArgs += TEXT(" ");
-				if (FParse::Line(&TempCmd, Filename, true))
+				if (bIsEmpty && Ar)
 				{
-					AddArgs += Filename;
+					PrintStatsHelpToOutputDevice(*Ar);
+				}
+				else if (FParse::Command(&TempCmd, TEXT("STARTFILE")))
+				{
+					FString Filename;
+					AddArgs += TEXT(" ");
+					if (FParse::Line(&TempCmd, Filename, true))
+					{
+						AddArgs += Filename;
+					}
+					else
+					{
+						AddArgs += CreateProfileFilename(FStatConstants::StatsFileExtension, true);
+					}
+				}
+				else if (FParse::Command(&TempCmd, TEXT("StartFileRaw")))
+				{
+					AddArgs += TEXT(" ");
+					AddArgs += CreateProfileFilename(FStatConstants::StatsFileRawExtension, true);
+				}
+				else if (FParse::Command(&TempCmd, TEXT("DUMPFRAME")))
+				{
+				}
+				else if (FParse::Command(&TempCmd, TEXT("DUMPNONFRAME")))
+				{
+				}
+				else if (FParse::Command(&TempCmd, TEXT("DUMPCPU")))
+				{
+				}
+				else if (FParse::Command(&TempCmd, TEXT("STOP")))
+				{
+				}
+				else if (FParse::Command(&TempCmd, TEXT("DUMPAVE")))
+				{
+				}
+				else if (FParse::Command(&TempCmd, TEXT("DUMPMAX")))
+				{
+				}
+				else if (FParse::Command(&TempCmd, TEXT("DUMPSUM")))
+				{
+				}
+				else if (FParse::Command(&TempCmd, TEXT("DUMPSPAM")))
+				{
+				}
+				else if (FParse::Command(&TempCmd, TEXT("DUMPHITCHES")))
+				{
+				}
+				else if (FParse::Command(&TempCmd, TEXT("DumpEvents")))
+				{
+				}
+				else if (FParse::Command(&TempCmd, TEXT("STOPFILE")))
+				{
+				}
+				else if (FParse::Command(&TempCmd, TEXT("TESTFILE")))
+				{
+				}
+				else if (FParse::Command(&TempCmd, TEXT("testdisable")))
+				{
+				}
+				else if (FParse::Command(&TempCmd, TEXT("none")))
+				{
+				}
+				else if (FParse::Command(&TempCmd, TEXT("group")))
+				{
+				}
+				else if (FParse::Command(&TempCmd, TEXT("hier")))
+				{
+				}
+				else if (FParse::Command(&TempCmd, TEXT("net")))
+				{
+				}
+				else if (FParse::Command(&TempCmd, TEXT("toggledebug")))
+				{
+				}
+				else if (FParse::Command(&TempCmd, TEXT("memoryprofiler")))
+				{
+				}
+				else if (FParse::Command(&TempCmd, TEXT("slow")))
+				{
+				}
+				else if (FParse::Command(&TempCmd, TEXT("gpu")))
+				{
+				}
+				else if (FParse::Command(&TempCmd, TEXT("namedmarker")))
+				{
 				}
 				else
 				{
-					AddArgs += CreateProfileFilename(FStatConstants::StatsFileExtension, true);
+					bResult = false;
+
+					FString MaybeGroup;
+					if (FParse::Token(TempCmd, MaybeGroup, false) && MaybeGroup.Len() > 0)
+					{
+						// If there is + at the end of the group name, remove it
+						const int32 PlusPos = MaybeGroup.Len() - 1;
+						const bool bHierarchy = MaybeGroup[MaybeGroup.Len() - 1] == TEXT('+');
+						if (bHierarchy)
+						{
+							MaybeGroup.RemoveAt(PlusPos, EAllowShrinking::No);
+						}
+
+						const FName MaybeGroupFName = FName(*(FString(TEXT("STATGROUP_")) + MaybeGroup));
+						bResult = FStatGroupGameThreadNotifier::Get().StatGroupNames.Contains(MaybeGroupFName);
+					}
 				}
-			}
-			else if (FParse::Command(&TempCmd, TEXT("StartFileRaw")))
-			{
-				AddArgs += TEXT(" ");
-				AddArgs += CreateProfileFilename(FStatConstants::StatsFileRawExtension, true);
-			}
-			else if (FParse::Command(&TempCmd, TEXT("DUMPFRAME")))
-			{
-			}
-			else if (FParse::Command(&TempCmd, TEXT("DUMPNONFRAME")))
-			{
-			}
-			else if (FParse::Command(&TempCmd, TEXT("DUMPCPU")))
-			{
-			}
-			else if (FParse::Command(&TempCmd, TEXT("STOP")))
-			{
-			}
-			else if (FParse::Command(&TempCmd, TEXT("DUMPAVE")))
-			{
-			}
-			else if (FParse::Command(&TempCmd, TEXT("DUMPMAX")))
-			{
-			}
-			else if (FParse::Command(&TempCmd, TEXT("DUMPSUM")))
-			{
-			}
-			else if (FParse::Command(&TempCmd, TEXT("DUMPSPAM")))
-			{
-			}
-			else if (FParse::Command(&TempCmd, TEXT("DUMPHITCHES")))
-			{
-			}
-			else if (FParse::Command(&TempCmd, TEXT("DumpEvents")))
-			{
-			}
-			else if (FParse::Command(&TempCmd, TEXT("STOPFILE")))
-			{
-			}
-			else if (FParse::Command(&TempCmd, TEXT("TESTFILE")))
-			{
-			}
-			else if (FParse::Command(&TempCmd, TEXT("testdisable")))
-			{
-			}
-			else if (FParse::Command(&TempCmd, TEXT("none")))
-			{
-			}
-			else if (FParse::Command(&TempCmd, TEXT("group")))
-			{
-			}
-			else if (FParse::Command(&TempCmd, TEXT("hier")))
-			{
-			}
-			else if (FParse::Command(&TempCmd, TEXT("net")))
-			{
-			}
-			else if (FParse::Command(&TempCmd, TEXT("toggledebug")))
-			{
-			}
-			else if (FParse::Command(&TempCmd, TEXT("memoryprofiler")))
-			{
-			}
-			else if (FParse::Command(&TempCmd, TEXT("slow")))
-			{
-			}
-			else if (FParse::Command(&TempCmd, TEXT("namedmarker")))
-			{
 			}
 			else
 			{
-				bResult = false;
-
-				FString MaybeGroup;
-				if (FParse::Token(TempCmd, MaybeGroup, false) && MaybeGroup.Len() > 0)
+				FString BudgetSection;
+				const TCHAR* TmpCmd = Cmd;
+				if (FParse::Token(TmpCmd, BudgetSection, false) && BudgetSection.Len() > 0)
 				{
-					// If there is + at the end of the group name, remove it
-					const int32 PlusPos = MaybeGroup.Len() - 1;
-					const bool bHierarchy = MaybeGroup[MaybeGroup.Len() - 1] == TEXT('+');
-					if (bHierarchy)
+					FScopeLock BudgetINILock(&BudgetStatMapCS);   //Make sure stats thread isn't currently reading from this data
 					{
-						MaybeGroup.RemoveAt(PlusPos, EAllowShrinking::No);
-					}
+						FBudgetData& BudgetData = BudgetStatMapping.FindOrAdd(*BudgetSection);
+						BudgetData = FBudgetData();
+						GConfig->GetArray(*BudgetSection, TEXT("Stats"), BudgetData.Stats, GEngineIni);
 
-					const FName MaybeGroupFName = FName(*(FString(TEXT("STATGROUP_")) + MaybeGroup));
-					bResult = FStatGroupGameThreadNotifier::Get().StatGroupNames.Contains(MaybeGroupFName);
-				}
-			}
-		}
-		else
-		{
-			FString BudgetSection;
-			const TCHAR* TmpCmd = Cmd;
-			if (FParse::Token(TmpCmd, BudgetSection, false) && BudgetSection.Len() > 0)
-			{
-				FScopeLock BudgetINILock(&BudgetStatMapCS);   //Make sure stats thread isn't currently reading from this data
-				{
-					FBudgetData& BudgetData = BudgetStatMapping.FindOrAdd(*BudgetSection);
-					BudgetData = FBudgetData();
-					GConfig->GetArray(*BudgetSection, TEXT("Stats"), BudgetData.Stats, GEngineIni);
-					
-					TArray<FString> Lines;
-					GConfig->GetSection(*BudgetSection, Lines, GEngineIni);
-					for(const FString& Line : Lines)
-					{
-						if(!Line.Contains(TEXT("+Stats=")))	//ignore stats array
+						TArray<FString> Lines;
+						GConfig->GetSection(*BudgetSection, Lines, GEngineIni);
+						for (const FString& Line : Lines)
 						{
-							FString ThreadName;
-							Line.Split(FString(TEXT("=")), &ThreadName, nullptr);
-							float Budget = -1.f;
-							if(GConfig->GetFloat(*BudgetSection, *ThreadName, Budget, GEngineIni))
+							if (!Line.Contains(TEXT("+Stats=")))	//ignore stats array
 							{
-								BudgetData.ThreadBudgetMap.FindOrAdd(FName(*ThreadName)) = Budget;
+								FString ThreadName;
+								Line.Split(FString(TEXT("=")), &ThreadName, nullptr);
+								float Budget = -1.f;
+								if (GConfig->GetFloat(*BudgetSection, *ThreadName, Budget, GEngineIni))
+								{
+									BudgetData.ThreadBudgetMap.FindOrAdd(FName(*ThreadName)) = Budget;
+								}
 							}
 						}
-					}
 
-					BudgetData.Process();
+						BudgetData.Process();
+					}
 				}
 			}
-		}
-		
+
 #endif
 
-		check(IsInGameThread());
-		if( !bIsEmpty )
-		{
-			const FString FullCmd = FString(Cmd) + AddArgs;
-#if STATS
-			// make sure these are initialized on the game thread
-			FLatestGameThreadStatsData::Get();
-			FStatGroupGameThreadNotifier::Get();
-
-			DECLARE_CYCLE_STAT(TEXT("FSimpleDelegateGraphTask.StatCmd"),
-				STAT_FSimpleDelegateGraphTask_StatCmd,
-				STATGROUP_TaskGraphTasks);
-
-			UE::Tasks::FTask Task = GStatsPipe.Launch(UE_SOURCE_LOCATION, [FullCmd, bStatCommand, Ar] { StatCmd(FullCmd, bStatCommand, Ar); });
-			if (bBlockForCompletion)
+			check(IsInGameThread());
+			if (!bIsEmpty)
 			{
-				Task.Wait();
-				GLog->FlushThreadedLogs();
-			}
+				const FString FullCmd = FString(Cmd) + AddArgs;
+#if STATS
+				// make sure these are initialized on the game thread
+				FLatestGameThreadStatsData::Get();
+				FStatGroupGameThreadNotifier::Get();
+
+				DECLARE_CYCLE_STAT(TEXT("FSimpleDelegateGraphTask.StatCmd"),
+					STAT_FSimpleDelegateGraphTask_StatCmd,
+					STATGROUP_TaskGraphTasks);
+
+				UE::Tasks::FTask Task = GStatsPipe.Launch(UE_SOURCE_LOCATION, [FullCmd, bStatCommand, Ar] { StatCmd(FullCmd, bStatCommand, Ar); });
+				if (bBlockForCompletion)
+				{
+					Task.Wait();
+					GLog->FlushThreadedLogs();
+				}
 #else // STATS
-			// If stats aren't enabled, broadcast so engine stats can still be triggered
-			StatCmd(FullCmd, bStatCommand, Ar);
+				// If stats aren't enabled, broadcast so engine stats can still be triggered
+				StatCmd(FullCmd, bStatCommand, Ar);
 #endif // STATS
+			}
 		}
+		return bResult;
 	}
-	return bResult;
+} // namespace UE::Stats
+
+// Deprecated
+bool DirectStatsCommand(const TCHAR* Cmd, bool bBlockForCompletion, FOutputDevice* Ar)
+{
+	return UE::Stats::DirectStatsCommand(Cmd, bBlockForCompletion, Ar);
 }
 
 #if STATS
@@ -2413,4 +2507,3 @@ void GetPermanentStats(TArray<FStatMessage>& OutStats)
 }
 
 #endif
-

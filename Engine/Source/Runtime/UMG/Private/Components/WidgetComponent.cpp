@@ -4,9 +4,11 @@
 #include "Engine/GameInstance.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
+#include "LocalVertexFactory.h"
 #include "Materials/Material.h"
 #include "PrimitiveViewRelevance.h"
 #include "PrimitiveSceneProxy.h"
+#include "SceneView.h"
 #include "UObject/ConstructorHelpers.h"
 #include "EngineGlobals.h"
 #include "MaterialShared.h"
@@ -402,6 +404,7 @@ public:
 							Settings.bDisableBackfaceCulling = false;
 							Settings.bReceivesDecals = true;
 							Settings.bUseSelectionOutline = true;
+							Settings.bIsFirstPerson = IsFirstPerson();
 							MeshBuilder.GetMesh(ViewportLocalToWorld, PreviousLocalToWorld, ParentMaterialProxy, SDPG_World, Settings, nullptr, ViewIndex, Collector, FHitProxyId());
 						}
 					}
@@ -484,6 +487,7 @@ public:
 							Settings.bDisableBackfaceCulling = false;
 							Settings.bReceivesDecals = true;
 							Settings.bUseSelectionOutline = true;
+							Settings.bIsFirstPerson = IsFirstPerson();
 							MeshBuilder.GetMesh(ViewportLocalToWorld, PreviousLocalToWorld, ParentMaterialProxy, SDPG_World, Settings, nullptr, ViewIndex, Collector, FHitProxyId());
 						}
 					}
@@ -706,8 +710,24 @@ void UWidgetComponent::CollectPSOPrecacheData(const FPSOPrecacheParams& BasePrec
 		FMaterialInterfacePSOPrecacheParams& ComponentParams = OutParams[OutParams.AddDefaulted()];
 		ComponentParams.Priority = EPSOPrecachePriority::High;
 		ComponentParams.MaterialInterface = MaterialInstance;
-		ComponentParams.VertexFactoryDataList.Add(FPSOPrecacheVertexFactoryData(&FLocalVertexFactory::StaticType));
 		ComponentParams.PSOPrecacheParams = BasePrecachePSOParams;
+		
+		if (RHISupportsManualVertexFetch(GMaxRHIShaderPlatform))
+		{
+			ComponentParams.VertexFactoryDataList.Add(FPSOPrecacheVertexFactoryData(&FLocalVertexFactory::StaticType));
+		}
+		else
+		{
+			FVertexDeclarationElementList VtxElements;
+			//Position Float3, 2x PackedNormal, 1x UVs Float2, Color, InstancingID
+			VtxElements.Add(FVertexElement(0, 0, VET_Float3, 0, sizeof(FVector3f)));
+			VtxElements.Add(FVertexElement(1, 0, VET_PackedNormal, 1, sizeof(FPackedNormal) * 2));
+			VtxElements.Add(FVertexElement(1, sizeof(FPackedNormal), VET_PackedNormal, 2, sizeof(FPackedNormal) * 2));
+			VtxElements.Add(FVertexElement(2, 0, VET_Float2, 3, sizeof(FVector2f)));
+			VtxElements.Add(FVertexElement(3, 0, VET_Color, 4, sizeof(FColor)));
+			VtxElements.Add(FVertexElement(4, 0, VET_UInt, 13, sizeof(uint32), true));
+			ComponentParams.VertexFactoryDataList.Add(FPSOPrecacheVertexFactoryData(&FLocalVertexFactory::StaticType, VtxElements));
+		}
 	}
 }
 
@@ -767,6 +787,8 @@ void UWidgetComponent::UpdateMaterialInstance()
 	UpdateMaterialInstanceParameters();
 
 	PrecachePSOs();
+
+	OnMaterialInstanceUpdated.Broadcast();
 
 	MarkRenderStateDirty();
 }
@@ -902,15 +924,8 @@ FCollisionShape UWidgetComponent::GetCollisionShape(float Inflation) const
 {
 	if ( Space != EWidgetSpace::Screen )
 	{
-		FVector BoxHalfExtent = ( FVector(0.01f, CurrentDrawSize.X * 0.5f, CurrentDrawSize.Y * 0.5f) * GetComponentTransform().GetScale3D() ) + Inflation;
-
-		if ( Inflation < 0.0f )
-		{
-			// Don't shrink below zero size.
-			BoxHalfExtent = BoxHalfExtent.ComponentMax(FVector::ZeroVector);
-		}
-
-		return FCollisionShape::MakeBox(BoxHalfExtent);
+		const FVector BoxHalfExtent = ( FVector(0.01f, CurrentDrawSize.X * 0.5f, CurrentDrawSize.Y * 0.5f) * GetComponentTransform().GetScale3D() );
+		return FCollisionShape::MakeBox(BoxHalfExtent).Inflate(Inflation);
 	}
 	else
 	{
@@ -1471,14 +1486,12 @@ double UWidgetComponent::ComputeComponentWidth() const
 		default:
 		case EWidgetGeometryMode::Plane:
 			return CurrentDrawSize.X;
-		break;
 
 		case EWidgetGeometryMode::Cylinder:
 			const double ArcAngleRadians = FMath::DegreesToRadians(GetCylinderArcAngle());
 			const double Radius = CurrentDrawSize.X / ArcAngleRadians;
 			// Chord length is 2*R*Sin(Theta/2)
 			return 2.0f * Radius * FMath::Sin(0.5f*ArcAngleRadians);
-		break;
 	}
 }
 
@@ -1729,7 +1742,10 @@ ULocalPlayer* UWidgetComponent::GetOwnerPlayer() const
 	{
 		if (APlayerController* OwningController = Cast<APlayerController>(OwningPawn->GetController()))
 		{
-			return OwningController->GetLocalPlayer();
+			if (ULocalPlayer* OwningLocalPlayer = OwningController->GetLocalPlayer())
+			{
+				return OwningLocalPlayer;
+			}
 		}
 	}
 	
@@ -1787,7 +1803,7 @@ void UWidgetComponent::SetSlateWidget(const TSharedPtr<SWidget>& InSlateWidget)
 void UWidgetComponent::UpdateWidget()
 {
 	// Don't do any work if Slate is not initialized
-	if (FSlateApplication::IsInitialized() && IsValid(this))
+	if (FSlateApplication::IsInitialized() && IsValidChecked(this))
 	{
 		if (Space == EWidgetSpace::World)
 		{
@@ -2254,13 +2270,10 @@ UMaterialInterface* UWidgetComponent::GetMaterial(int32 MaterialIndex) const
 		{
 		case EWidgetBlendMode::Opaque:
 			return bIsTwoSided ? OpaqueMaterial : OpaqueMaterial_OneSided;
-			break;
 		case EWidgetBlendMode::Masked:
 			return bIsTwoSided ? MaskedMaterial : MaskedMaterial_OneSided;
-			break;
 		case EWidgetBlendMode::Transparent:
 			return bIsTwoSided ? TranslucentMaterial : TranslucentMaterial_OneSided;
-			break;
 		}
 	}
 

@@ -593,6 +593,9 @@ public:
 	/** Interpolate BlendInput based on Filter data **/
 	ENGINE_API FVector FilterInput(FBlendFilter* Filter, const FVector& BlendInput, float DeltaTime) const;
 
+	/** Computes the axis scale factor. See AxisToScaleAnimation. */
+	ENGINE_API float ComputeAxisScaleFactor(const FVector& BlendSpacePosition, const FVector& FilteredBlendInput) const;
+
 #if WITH_EDITOR	
 	/** Validates sample data for blendspaces using the given animation sequence */
 	ENGINE_API static void UpdateBlendSpacesUsingAnimSequence(UAnimSequenceBase* Sequence);
@@ -812,6 +815,10 @@ public:
 	UPROPERTY(EditAnywhere, Category = Animation)
 	bool bAllowMarkerBasedSync = true;
 
+	/** If true, all follower samples will pass the same amount of markers the leader sample has passed to match its sync phase. Otherwise, followers samples will only match their next valid sync position. */
+	UPROPERTY(EditAnywhere, Category = Animation)
+	bool bShouldMatchSyncPhases = false;
+	
 #if WITH_EDITORONLY_DATA
 	/** Preview Base pose for additive BlendSpace **/
 	UPROPERTY(EditAnywhere, Category = AdditiveSettings)

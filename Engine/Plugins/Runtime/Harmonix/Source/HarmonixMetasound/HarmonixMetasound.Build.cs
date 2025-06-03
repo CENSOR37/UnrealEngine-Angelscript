@@ -20,6 +20,9 @@ public class HarmonixMetasound : ModuleRules
 				"Engine",
 				"Core",
 				"CoreUObject",
+				"MusicEnvironment",
+				"TimeManagement",
+				"MovieScene",
 				"MetasoundStandardNodes",
 				"HarmonixDsp",
 				"HarmonixMidi",
@@ -41,7 +44,5 @@ public class HarmonixMetasound : ModuleRules
 			PrivateDependencyModuleNames.Add("AssetRegistry");
 			PrivateDependencyModuleNames.Add("UnrealEd");
 		}
-
-		bDisableAutoRTFMInstrumentation = true;
 	}
 }

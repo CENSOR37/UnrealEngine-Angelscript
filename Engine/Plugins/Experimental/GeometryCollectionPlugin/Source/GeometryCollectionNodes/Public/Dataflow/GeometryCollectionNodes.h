@@ -36,6 +36,7 @@ struct FGetCollectionFromAssetDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FGetCollectionFromAssetDataflowNode, "GetCollectionFromAsset", "GeometryCollection|Asset", "")
+	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FGeometryCollection::StaticType(), "Collection")
 
 public:
 	UPROPERTY(EditAnywhere, Category = "Dataflow", meta = (DataflowInput, DisplayName = "Asset"))
@@ -66,6 +67,7 @@ struct FAppendCollectionAssetsDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FAppendCollectionAssetsDataflowNode, "AppendCollections", "GeometryCollection", "")
+	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FGeometryCollection::StaticType(), "Collection")
 
 public:
 	typedef FManagedArrayCollection DataType;
@@ -197,6 +199,36 @@ public:
 
 };
 
+/**
+ *
+ * Description for this node
+ *
+ */
+USTRUCT(meta = (DataflowGeometryCollection))
+struct FBoundingSphereDataflowNode : public FDataflowNode
+{
+	GENERATED_USTRUCT_BODY()
+	DATAFLOW_NODE_DEFINE_INTERNAL(FBoundingSphereDataflowNode, "BoundingSphere", "Utilities|Sphere", "")
+	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FName("FSphere"), "BoundingSphere")
+
+public:
+	UPROPERTY(meta = (DataflowInput))
+	FManagedArrayCollection Collection;
+
+	UPROPERTY(meta = (DataflowOutput))
+	FSphere BoundingSphere = FSphere(ForceInit);
+
+	FBoundingSphereDataflowNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid())
+		: FDataflowNode(InParam, InGuid)
+	{
+		RegisterInputConnection(&Collection);
+		RegisterOutputConnection(&BoundingSphere);
+	}
+
+	virtual void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override;
+
+};
+
 UENUM()
 enum class EBoxLengthMeasurementMethod : uint8
 {
@@ -310,7 +342,42 @@ public:
 
 };
 
+/**
+ *
+ * Expands data of FSphere
+ *
+ */
+USTRUCT()
+struct FExpandBoundingSphereDataflowNode : public FDataflowNode
+{
+	GENERATED_USTRUCT_BODY()
+	DATAFLOW_NODE_DEFINE_INTERNAL(FExpandBoundingSphereDataflowNode, "ExpandBoundingSphere", "Utilities|Sphere", "")
+	DATAFLOW_NODE_RENDER_TYPE("PointRender", FName("FVector"), "Center")
 
+public:
+	UPROPERTY(meta = (DataflowInput))
+	FSphere BoundingSphere = FSphere(ForceInit);;
+
+	UPROPERTY(meta = (DataflowOutput))
+	FVector Center = FVector(0.0);
+
+	UPROPERTY(meta = (DataflowOutput))
+	float Radius = 0.f;
+
+	UPROPERTY(meta = (DataflowOutput))
+	float Volume = 0.f;
+
+	FExpandBoundingSphereDataflowNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid())
+		: FDataflowNode(InParam, InGuid)
+	{
+		RegisterInputConnection(&BoundingSphere);
+		RegisterOutputConnection(&Center);
+		RegisterOutputConnection(&Radius);
+		RegisterOutputConnection(&Volume);
+	}
+
+	virtual void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override;
+};
 
 
 /**
@@ -354,9 +421,10 @@ public:
 /**
  *
  * Concatenates two strings together to make a new string
+ * DEPRECATED - use new version of the same node
  *
  */
-USTRUCT()
+USTRUCT(meta = (Deprecated = "5.6"))
 struct FStringAppendDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
@@ -382,6 +450,43 @@ public:
 
 	virtual void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override;
 
+};
+
+/**
+ *
+ * Concatenates strings together to make a new string
+ *
+ */
+USTRUCT()
+struct FStringAppendDataflowNode_v2 : public FDataflowNode
+{
+	GENERATED_USTRUCT_BODY()
+	DATAFLOW_NODE_DEFINE_INTERNAL(FStringAppendDataflowNode_v2, "StringAppend", "Utilities|String", "")
+
+private:
+	UPROPERTY()
+	TArray<FDataflowStringConvertibleTypes> Inputs;
+
+	UPROPERTY(meta = (DataflowOutput))
+	FString String = FString("");
+
+	//~ Begin FDataflowNode interface
+	virtual TArray<UE::Dataflow::FPin> AddPins() override;
+	virtual bool CanAddPin() const override;
+	virtual bool CanRemovePin() const override;
+	virtual TArray<UE::Dataflow::FPin> GetPinsToRemove() const override;
+	virtual void OnPinRemoved(const UE::Dataflow::FPin& Pin) override;
+	virtual void PostSerialize(const FArchive& Ar) override;
+	virtual void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override;
+	//~ End FDataflowNode interface
+
+	UE::Dataflow::TConnectionReference<FDataflowStringConvertibleTypes> GetConnectionReference(int32 Index) const;
+
+	static constexpr int32 NumOtherInputs = 0; // No other inputs
+	static constexpr int32 NumInitialVariableInputs = 2;
+
+public:
+	FStringAppendDataflowNode_v2(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid());
 };
 
 /**
@@ -584,8 +689,12 @@ public:
 	UPROPERTY(meta = (DataflowInput, DataflowOutput, DataflowPassthrough = "Collection", DataflowIntrinsic))
 	FManagedArrayCollection Collection;
 
+	/** Transform selection for transforming */
+	UPROPERTY(meta = (DataflowInput))
+	FDataflowTransformSelection TransformSelection;
+
 	/** Translation */
-	UPROPERTY(EditAnywhere, Category = "Transform");
+	UPROPERTY(EditAnywhere, Category = "Transform", meta = (DataflowInput));
 	FVector Translate = FVector(0.0);
 
 	/** Rotation Order */
@@ -593,11 +702,11 @@ public:
 	ERotationOrderEnum RotationOrder = ERotationOrderEnum::Dataflow_RotationOrder_XYZ;
 
 	/** Rotation */
-	UPROPERTY(EditAnywhere, Category = "Transform");
+	UPROPERTY(EditAnywhere, Category = "Transform", meta = (DataflowInput));
 	FVector Rotate = FVector(0.0);
 
 	/** Scale */
-	UPROPERTY(EditAnywhere, Category = "Transform", meta = (UIMin = 0.001f));
+	UPROPERTY(EditAnywhere, Category = "Transform", meta = (UIMin = 0.001f), meta = (DataflowInput));
 	FVector Scale = FVector(1.0);
 
 	/** Shear */
@@ -624,6 +733,10 @@ public:
 		: FDataflowNode(InParam, InGuid)
 	{
 		RegisterInputConnection(&Collection);
+		RegisterInputConnection(&TransformSelection);
+		RegisterInputConnection(&Translate);
+		RegisterInputConnection(&Rotate);
+		RegisterInputConnection(&Scale);
 		RegisterOutputConnection(&Collection, &Collection);
 	}
 
@@ -679,7 +792,7 @@ public:
 	TObjectPtr<UDynamicMesh> Mesh;
 
 	/** Translation */
-	UPROPERTY(EditAnywhere, Category = "Transform");
+	UPROPERTY(EditAnywhere, Category = "Transform", meta = (DataflowInput));
 	FVector Translate = FVector(0.0);
 
 	/** Rotation Order */
@@ -687,11 +800,11 @@ public:
 	ERotationOrderEnum RotationOrder = ERotationOrderEnum::Dataflow_RotationOrder_XYZ;
 
 	/** Rotation */
-	UPROPERTY(EditAnywhere, Category = "Transform");
+	UPROPERTY(EditAnywhere, Category = "Transform", meta = (DataflowInput));
 	FVector Rotate = FVector(0.0);
 
 	/** Scale */
-	UPROPERTY(EditAnywhere, Category = "Transform", meta = (UIMin = 0.001f));
+	UPROPERTY(EditAnywhere, Category = "Transform", meta = (UIMin = 0.001f, DataflowInput));
 	FVector Scale = FVector(1.0);
 
 	/** Shear */
@@ -699,7 +812,7 @@ public:
 //	FVector Shear = FVector(0.0);
 
 	/** Uniform scale */
-	UPROPERTY(EditAnywhere, Category = "Transform", meta = (UIMin = 0.001f));
+	UPROPERTY(EditAnywhere, Category = "Transform", meta = (UIMin = 0.001f, DataflowInput));
 	float UniformScale = 1.f;
 
 	/** Pivot for the rotation */
@@ -707,17 +820,24 @@ public:
 	FVector RotatePivot = FVector(0.0);
 
 	/** Pivot for the scale */
-	UPROPERTY(EditAnywhere, Category = "Pivot");
+	UPROPERTY(EditAnywhere, Category = "Pivot", meta = (DataflowInput));
 	FVector ScalePivot = FVector(0.0);
 
 	/** Invert the transformation */
-	UPROPERTY(EditAnywhere, Category = "General");
+	UPROPERTY(EditAnywhere, Category = "General", meta = (DataflowInput));
 	bool bInvertTransformation = false;
 
 	FTransformMeshDataflowNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid())
 		: FDataflowNode(InParam, InGuid)
 	{
 		RegisterInputConnection(&Mesh);
+		RegisterInputConnection(&Translate);
+		RegisterInputConnection(&Rotate);
+		RegisterInputConnection(&Scale);
+		RegisterInputConnection(&UniformScale);
+		RegisterInputConnection(&RotatePivot).SetCanHidePin(true).SetPinIsHidden(true);
+		RegisterInputConnection(&ScalePivot).SetCanHidePin(true).SetPinIsHidden(true);
+		RegisterInputConnection(&bInvertTransformation).SetCanHidePin(true).SetPinIsHidden(true);
 		RegisterOutputConnection(&Mesh, &Mesh);
 	}
 
@@ -734,6 +854,7 @@ enum class ECompareOperationEnum : uint8
 	Dataflow_Compare_SmallerOrEqual UMETA(DisplayName = "<="),
 	Dataflow_Compare_Greater UMETA(DisplayName = ">"),
 	Dataflow_Compare_GreaterOrEqual UMETA(DisplayName = ">="),
+	Dataflow_Compare_NotEqual UMETA(DisplayName = "!="),
 	//~~~
 	//256th entry
 	Dataflow_Max                UMETA(Hidden)
@@ -789,7 +910,7 @@ USTRUCT()
 struct FCompareFloatDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
-		DATAFLOW_NODE_DEFINE_INTERNAL(FCompareFloatDataflowNode, "CompareFloat", "Math|Compare", "")
+	DATAFLOW_NODE_DEFINE_INTERNAL(FCompareFloatDataflowNode, "CompareFloat", "Math|Compare", "")
 
 public:
 	/** Comparison operation */
@@ -821,7 +942,56 @@ public:
 };
 
 
+UENUM(BlueprintType)
+enum class EBooleanOperationEnum : uint8
+{
+	Dataflow_And UMETA(DisplayName = "&&"),
+	Dataflow_Or UMETA(DisplayName = "||"),
+	Dataflow_Not UMETA(DisplayName = "!"),
+	//~~~
+	//256th entry
+	Dataflow_Max                UMETA(Hidden)
+};
 
+/**
+ *
+ * Boolean operations
+ *
+ */
+USTRUCT()
+struct FBooleanOperationDataflowNode : public FDataflowNode
+{
+	GENERATED_USTRUCT_BODY()
+	DATAFLOW_NODE_DEFINE_INTERNAL(FBooleanOperationDataflowNode, "BooleanOperation", "Math|Boolean", "")
+
+public:
+	/** Boolean operation */
+	UPROPERTY(EditAnywhere, Category = "Boolean");
+	EBooleanOperationEnum Operation = EBooleanOperationEnum::Dataflow_And;
+
+	/** Boolean input */
+	UPROPERTY(EditAnywhere, Category = "Boolean", Meta = (DataflowInput));
+	bool bBoolA = false;
+
+	/** Boolean input */
+	UPROPERTY(EditAnywhere, Category = "Boolean", Meta = (EditCondition = "Operation != EBooleanOperationEnum::Dataflow_Not", DataflowInput));
+	bool bBoolB = false;
+
+	/** Boolean result of the operator */
+	UPROPERTY(meta = (DataflowOutput));
+	bool bResult = false;
+
+	FBooleanOperationDataflowNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid())
+		: FDataflowNode(InParam, InGuid)
+	{
+		RegisterInputConnection(&bBoolA);
+		RegisterInputConnection(&bBoolB);
+		RegisterOutputConnection(&bResult);
+	}
+
+	virtual void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override;
+
+};
 
 /**
  *
@@ -875,6 +1045,8 @@ struct FBranchCollectionDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FBranchCollectionDataflowNode, "BranchCollection", "Utilities|FlowControl", "")
+	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FGeometryCollection::StaticType(), "ChosenCollection")
+
 
 public:
 	/** Collection input for the 'true' case */
@@ -945,6 +1117,7 @@ struct FRemoveOnBreakDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FRemoveOnBreakDataflowNode, "RemoveOnBreak", "GeometryCollection|Utilities", "")
+	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FGeometryCollection::StaticType(), "Collection")
 
 public:
 	/** Collection to set theremoval data on */
@@ -1008,8 +1181,9 @@ struct FSetAnchorStateDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FSetAnchorStateDataflowNode, "SetAnchorState", "GeometryCollection|Utilities", "")
+	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FGeometryCollection::StaticType(), "Collection")
 
-public:
+private:
 	/** What anchor state to set on selected bones */
 	UPROPERTY(EditAnywhere, Category = "Anchoring");
 	EAnchorStateEnum AnchorState = EAnchorStateEnum::Dataflow_AnchorState_Anchored;
@@ -1026,15 +1200,55 @@ public:
 	UPROPERTY(meta = (DataflowInput, DisplayName = "TransformSelection", DataflowIntrinsic))
 	FDataflowTransformSelection TransformSelection;
 
-	FSetAnchorStateDataflowNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid())
-		: FDataflowNode(InParam, InGuid)
-	{
-		RegisterInputConnection(&Collection);
-		RegisterInputConnection(&TransformSelection);
-		RegisterOutputConnection(&Collection, &Collection);
-	}
+	virtual void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override;
+
+#if WITH_EDITOR
+	virtual bool CanDebugDrawViewMode(const FName& ViewModeName) const override;
+	virtual void DebugDraw(UE::Dataflow::FContext& Context, IDataflowDebugDrawInterface& DataflowRenderingInterface, const FDebugDrawParameters& DebugDrawParameters) const override;
+#endif //WITH_EDITOR
+
+public:
+	FSetAnchorStateDataflowNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid());
+};
+
+UENUM(BlueprintType)
+enum class EDataflowGeometryCollectionDynamicState : uint8
+{
+	None = 0		UMETA(DisplayName = "None"),
+	Dynamic  = 1	UMETA(DisplayName = "Dynamic"),
+	Kinematic =  2	UMETA(DisplayName = "Kinematic"),
+	Static = 3		UMETA(DisplayName = "Static")
+};
+
+/**
+ *
+ * Sets the dynamic state on the selected bones in a Collection
+ *
+ */
+USTRUCT(meta = (DataflowGeometryCollection))
+struct FSetDynamicStateDataflowNode : public FDataflowNode
+{
+	GENERATED_USTRUCT_BODY()
+	DATAFLOW_NODE_DEFINE_INTERNAL(FSetDynamicStateDataflowNode, "SetDynamicState", "GeometryCollection|Utilities", "")
+	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FGeometryCollection::StaticType(), "Collection")
+
+private:
+	/** Dynamic state to set on selected bones */
+	UPROPERTY(EditAnywhere, Category = "State");
+	EDataflowGeometryCollectionDynamicState DynamicState = EDataflowGeometryCollectionDynamicState::Kinematic;
+
+	/** GeometryCollection to set anchor state on */
+	UPROPERTY(meta = (DataflowInput, DataflowOutput, DataflowPassthrough = "Collection", DataflowIntrinsic))
+	FManagedArrayCollection Collection;
+
+	/** Bone selection for setting the state on */
+	UPROPERTY(meta = (DataflowInput, DisplayName = "TransformSelection", DataflowIntrinsic))
+	FDataflowTransformSelection TransformSelection;
 
 	virtual void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override;
+
+public:
+	FSetDynamicStateDataflowNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid());
 
 };
 
@@ -1088,8 +1302,9 @@ struct FProximityDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FProximityDataflowNode, "Proximity", "GeometryCollection|Utilities", "")
+	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FGeometryCollection::StaticType(), "Collection")
 
-public:
+private:
 	/** Which method to use to decide whether a given piece of geometry is in proximity with another */
 	UPROPERTY(EditAnywhere, Category = "Proximity");
 	EProximityMethodEnum ProximityMethod = EProximityMethodEnum::Dataflow_ProximityMethod_Precise;
@@ -1124,6 +1339,36 @@ public:
 	UPROPERTY(meta = (DataflowInput, DataflowOutput, DataflowPassthrough = "Collection", DataflowIntrinsic))
 	FManagedArrayCollection Collection;
 
+	UPROPERTY(EditAnywhere, Category = "Debug Draw");
+	FLinearColor Color = FLinearColor::Yellow;
+
+	UPROPERTY(EditAnywhere, Category = "Debug Draw", meta = (ClampMin = "0.1", ClampMax = "10.0"));
+	float LineWidthMultiplier = 2.f;
+
+	UPROPERTY(EditAnywhere, Category = "Debug Draw - Sphere Covering");
+	FLinearColor CenterColor = FLinearColor::Blue;
+
+	UPROPERTY(EditAnywhere, Category = "Debug Draw - Sphere Covering");
+	float CenterSize = 12.f;
+
+	/** Randomize color per connection */
+	UPROPERTY(EditAnywhere, Category = "Debug Draw")
+	bool bRandomizeColor = false;
+
+	/** Random seed */
+	UPROPERTY(EditAnywhere, Category = "Debug Draw", meta = (ClampMin = "0", EditCondition = "bRandomizeColor==true", EditConditionHides))
+	int32 ColorRandomSeed = 0;
+
+	virtual void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override;
+#if WITH_EDITOR
+	virtual bool CanDebugDraw() const override
+	{
+		return true;
+	}
+	virtual bool CanDebugDrawViewMode(const FName& ViewModeName) const override;
+	virtual void DebugDraw(UE::Dataflow::FContext& Context, IDataflowDebugDrawInterface& DataflowRenderingInterface, const FDebugDrawParameters& DebugDrawParameters) const override;
+#endif
+public:
 	FProximityDataflowNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid())
 		: FDataflowNode(InParam, InGuid)
 	{
@@ -1132,9 +1377,6 @@ public:
 		RegisterInputConnection(&ContactThreshold);
 		RegisterOutputConnection(&Collection, &Collection);
 	}
-
-	virtual void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override;
-
 };
 
 
@@ -1148,6 +1390,7 @@ struct FCollectionSetPivotDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FCollectionSetPivotDataflowNode, "SetPivot", "GeometryCollection|Utilities", "")
+	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FGeometryCollection::StaticType(), "Collection")
 
 public:
 	/** Collection for the pivot change */
@@ -1229,6 +1472,7 @@ struct FAddCustomCollectionAttributeDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FAddCustomCollectionAttributeDataflowNode, "AddCustomCollectionAttribute", "GeometryCollection|Utilities", "")
+	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FGeometryCollection::StaticType(), "Collection")
 
 public:
 	/** Collection for the custom attribute */
@@ -1306,7 +1550,6 @@ public:
 	virtual void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override;
 
 };
-
 
 /**
  *
@@ -1391,6 +1634,70 @@ public:
 
 };
 
+/**
+ *
+ * Get attribute data from a Collection
+ *
+ */
+USTRUCT(meta = (DataflowGeometryCollection))
+struct FGetCollectionAttributeDataTypedDataflowNode_v2 : public FDataflowNode
+{
+	GENERATED_USTRUCT_BODY()
+	DATAFLOW_NODE_DEFINE_INTERNAL(FGetCollectionAttributeDataTypedDataflowNode_v2, "GetCollectionAttributeDataTyped", "GeometryCollection|Utilities", "")
+	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FGeometryCollection::StaticType(), "Collection")
+
+private:
+	/** Collection for the custom attribute */
+	UPROPERTY(meta = (DataflowInput, DataflowOutput, DataflowPassthrough = "Collection", DataflowIntrinsic))
+	FManagedArrayCollection Collection;
+
+	/** Input to drive the Attribute and Group name */
+	UPROPERTY(meta = (DataflowInput, DisplayName = "AttributeKey"))
+	FCollectionAttributeKey AttributeKey;
+
+	/** Standard group names */
+	UPROPERTY(EditAnywhere, Category = "Attribute", meta = (DisplayName = "Group"))
+	EStandardGroupNameEnum GroupName = EStandardGroupNameEnum::Dataflow_EStandardGroupNameEnum_Transform;
+
+	/** User specified group name */
+	UPROPERTY(EditAnywhere, Category = "Attribute", meta = (DisplayName = "Custom Group", EditCondition = "GroupName == EStandardGroupNameEnum::Dataflow_EStandardGroupNameEnum_Custom"))
+	FString CustomGroupName = FString("");
+
+	/** Attribute name */
+	UPROPERTY(EditAnywhere, Category = "Attribute", meta = (DisplayName = "Attribute"))
+	FString AttrName = FString("");
+
+	/** Bool type attribute data */
+	UPROPERTY(meta = (DataflowOutput, DisplayName = "Bool Array"));
+	TArray<bool> BoolAttributeData;
+
+	/** Numeric Array types */
+	UPROPERTY(meta = (DataflowOutput));
+	FDataflowNumericArrayTypes NumericArray;
+
+	/** Vector Array types */
+	UPROPERTY(meta = (DataflowOutput));
+	FDataflowVectorArrayTypes VectorArray;
+
+	/** String Array types */
+	UPROPERTY(meta = (DataflowOutput));
+	FDataflowStringArrayTypes StringArray;
+
+public:
+	FGetCollectionAttributeDataTypedDataflowNode_v2(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid())
+		: FDataflowNode(InParam, InGuid)
+	{
+		RegisterInputConnection(&Collection);
+		RegisterInputConnection(&AttributeKey);
+		RegisterOutputConnection(&Collection, &Collection);
+		RegisterOutputConnection(&BoolAttributeData);
+		RegisterOutputConnection(&NumericArray);
+		RegisterOutputConnection(&VectorArray);
+		RegisterOutputConnection(&StringArray);
+	}
+
+	virtual void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override;
+};
 
 /**
  *
@@ -1402,6 +1709,7 @@ struct FSetCollectionAttributeDataTypedDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FSetCollectionAttributeDataTypedDataflowNode, "SetCollectionAttributeDataTyped", "GeometryCollection|Utilities", "")
+	DATAFLOW_NODE_RENDER_TYPE("SurfaceRender", FGeometryCollection::StaticType(), "Collection")
 
 public:
 	/** Collection for the custom attribute */
@@ -1664,6 +1972,148 @@ public:
 // Example of experimental Dataflow node
  //USTRUCT(meta = (Experimental))
  //struct FLogStringDataflowNode_v2 : public FDataflowNode
+
+/**
+ *
+ * Visualize tetrahedrons in a collection
+ *
+ */
+USTRUCT(meta = (DataflowGeometryCollection))
+struct FVisualizeTetrahedronsDataflowNode : public FDataflowNode
+{
+	GENERATED_USTRUCT_BODY()
+	DATAFLOW_NODE_DEFINE_INTERNAL(FVisualizeTetrahedronsDataflowNode, "VisualizeTetrahedrons", "Flesh|Utilities", "")
+	DATAFLOW_NODE_RENDER_TYPE_START()
+	DATAFLOW_NODE_RENDER_TYPE_ADD("TetrahedronRender", FGeometryCollection::StaticType(), "Collection")
+	DATAFLOW_NODE_RENDER_TYPE_ADD("PointsRender", FName("TArray<FVector>"), "Vertices")
+	DATAFLOW_NODE_RENDER_TYPE_END()
+
+private:
+	/** Collection for the custom attribute */
+	UPROPERTY(meta = (DataflowInput, DataflowOutput, DataflowPassthrough = "Collection", DataflowIntrinsic))
+	FManagedArrayCollection Collection;
+
+	UPROPERTY(meta = (DataflowOutput))
+	TArray<FVector> Vertices;
+
+public:
+	FVisualizeTetrahedronsDataflowNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid())
+		: FDataflowNode(InParam, InGuid)
+	{
+		RegisterInputConnection(&Collection);
+		RegisterOutputConnection(&Collection, &Collection);
+		RegisterOutputConnection(&Vertices);
+	}
+
+	virtual void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override;
+
+};
+
+/**
+ *
+ * Add point cloud to a collection as vertices
+ *
+ */
+USTRUCT(meta = (DataflowGeometryCollection))
+struct FPointsToCollectionDataflowNode : public FDataflowNode
+{
+	GENERATED_USTRUCT_BODY()
+	DATAFLOW_NODE_DEFINE_INTERNAL(FPointsToCollectionDataflowNode, "PointsToCollection", "GeometryCollection|Utilities", "")
+
+private:
+	/** Collection to add the points to */
+	UPROPERTY(meta = (DataflowInput, DataflowOutput, DataflowPassthrough = "Collection", DataflowIntrinsic))
+	FManagedArrayCollection Collection;
+
+	/** Points to add to the collection */
+	UPROPERTY(EditAnyWhere, Category = "Points", meta = (DataflowInput))
+	TArray<FVector> Points;
+
+public:
+	FPointsToCollectionDataflowNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid())
+		: FDataflowNode(InParam, InGuid)
+	{
+		RegisterInputConnection(&Collection);
+		RegisterInputConnection(&Points);
+		RegisterOutputConnection(&Collection, &Collection);
+	}
+
+	virtual void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override;
+};
+
+/**
+ *
+ * Get vertices from a collection as a point cloud
+ *
+ */
+USTRUCT(meta = (DataflowGeometryCollection))
+struct FCollectionToPointsDataflowNode : public FDataflowNode
+{
+	GENERATED_USTRUCT_BODY()
+	DATAFLOW_NODE_DEFINE_INTERNAL(FCollectionToPointsDataflowNode, "CollectionToPoints", "GeometryCollection|Utilities", "")
+	DATAFLOW_NODE_RENDER_TYPE_START()
+	DATAFLOW_NODE_RENDER_TYPE_ADD("PointsRender", FName("TArray<FVector>"), "Points")
+	DATAFLOW_NODE_RENDER_TYPE_END()
+
+private:
+	/** Collection storing the points */
+	UPROPERTY(meta = (DataflowInput, DataflowOutput, DataflowPassthrough = "Collection", DataflowIntrinsic))
+	FManagedArrayCollection Collection;
+
+	/** Points from the collection */
+	UPROPERTY(meta = (DataflowOutput))
+	TArray<FVector> Points;
+
+public:
+	FCollectionToPointsDataflowNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid())
+		: FDataflowNode(InParam, InGuid)
+	{
+		RegisterInputConnection(&Collection);
+		RegisterOutputConnection(&Collection, &Collection);
+		RegisterOutputConnection(&Points);
+	}
+
+	virtual void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override;
+};
+
+/**
+ *
+ * Outputs Spheres as Points and radius values
+ *
+ */
+USTRUCT(meta = (DataflowGeometryCollection))
+struct FSpheresToPointsDataflowNode : public FDataflowNode
+{
+	GENERATED_USTRUCT_BODY()
+	DATAFLOW_NODE_DEFINE_INTERNAL(FSpheresToPointsDataflowNode, "SpheresToPoints", "GeometryCollection|Utilities", "")
+	DATAFLOW_NODE_RENDER_TYPE_START()
+	DATAFLOW_NODE_RENDER_TYPE_ADD("PointsRender", FName("TArray<FVector>"), "Points")
+	DATAFLOW_NODE_RENDER_TYPE_END()
+
+private:
+	/** Input Spheres  */
+	UPROPERTY(meta = (DataflowInputDataflowIntrinsic))
+	TArray<FSphere> Spheres;
+
+	/** Centers of the spheres */
+	UPROPERTY(meta = (DataflowOutput))
+	TArray<FVector> Points;
+
+	/** Radius values */
+	UPROPERTY(meta = (DataflowOutput))
+	TArray<float> Radii;
+
+public:
+	FSpheresToPointsDataflowNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid())
+		: FDataflowNode(InParam, InGuid)
+	{
+		RegisterInputConnection(&Spheres);
+		RegisterOutputConnection(&Points);
+		RegisterOutputConnection(&Radii);
+	}
+
+	virtual void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override;
+};
 
 namespace UE::Dataflow
 {

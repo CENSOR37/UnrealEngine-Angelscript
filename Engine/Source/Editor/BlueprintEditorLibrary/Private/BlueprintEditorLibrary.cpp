@@ -22,6 +22,7 @@
 #include "Editor/EditorEngine.h"
 #include "Engine/Blueprint.h"
 #include "Engine/SimpleConstructionScript.h"
+#include "HAL/FileManager.h"
 #include "HAL/PlatformCrt.h"
 #include "HAL/PlatformMath.h"
 #include "Internationalization/Text.h"
@@ -36,6 +37,7 @@
 #include "Logging/StructuredLog.h"
 #include "Math/Vector2D.h"
 #include "Misc/AssertionMacros.h"
+#include "Misc/EngineVersion.h"
 #include "PackageTools.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "Templates/Casts.h"
@@ -139,6 +141,29 @@ namespace InternalBlueprintEditorLibrary
 			AssetSubsystem->CloseAllEditorsForAsset(Blueprint);
 		}
 	}
+
+	/**
+	 * Converts the given EVersionComparison to the BP friendly EAssetSaveVersionComparisonResults type.
+	 */
+	static EAssetSaveVersionComparisonResults ConvertSaveVersionComparison(const EVersionComparison RawVersionCompare)
+	{
+		EAssetSaveVersionComparisonResults Result = EAssetSaveVersionComparisonResults::InvalidComparison;
+	
+		switch (RawVersionCompare)
+		{
+		case EVersionComparison::Neither:
+			Result = EAssetSaveVersionComparisonResults::Identical;
+			break;
+		case EVersionComparison::First:
+			Result = EAssetSaveVersionComparisonResults::Newer;
+			break;
+		case EVersionComparison::Second:
+			Result = EAssetSaveVersionComparisonResults::Older;
+			break;
+		}
+
+		return Result;
+	}
 };
 
 ///////////////////////////////////////////////////////////
@@ -162,6 +187,125 @@ void UBlueprintEditorLibrary::ReplaceVariableReferences(UBlueprint* Blueprint, c
 UEdGraph* UBlueprintEditorLibrary::FindEventGraph(UBlueprint* Blueprint)
 {
 	return Blueprint ? FBlueprintEditorUtils::FindEventGraph(Blueprint) : nullptr;
+}
+
+void UBlueprintEditorLibrary::CompareAssetSaveVersionTo(const UObject* Asset, const FString& VersionToCheckString, EAssetSaveVersionComparisonResults& Result)
+{
+	Result = EAssetSaveVersionComparisonResults::InvalidComparison;
+	
+	if (!Asset)
+	{
+		UE_LOG(LogBlueprintEditorLib, Error, TEXT("[%hs] 'Asset' is null! Cannot compare to engine version '%s'"), __func__, *VersionToCheckString);
+		return;
+	}
+
+	FEngineVersion VersionToCheck = {};
+	const bool bSuccessfulParse = FEngineVersion::Parse(VersionToCheckString, OUT VersionToCheck);
+	if (!bSuccessfulParse)
+	{
+		UE_LOG(LogBlueprintEditorLib, Error, TEXT("[%hs] 'VersionToCheckString' value of '%s' is not a valid FEngineVersion!"), __func__, *VersionToCheckString);
+		return;
+	}
+	
+	// The linker has the data about what engine version was used to save this asset
+	FLinkerLoad* Linker = Asset->GetLinker();
+	if (!Linker)
+	{
+		UE_LOG(LogBlueprintEditorLib, Error, TEXT("[%hs] Failed to find the linker for asset '%s'"), __func__, *GetNameSafe(Asset));
+		return;
+	}
+
+	const FEngineVersion& AssetVersion = Linker->Summary.SavedByEngineVersion;
+	
+	EVersionComponent* DifferingComponent =  nullptr;
+	const EVersionComparison Comparison = FEngineVersionBase::GetNewest(AssetVersion, VersionToCheck, DifferingComponent);
+
+	Result = InternalBlueprintEditorLibrary::ConvertSaveVersionComparison(Comparison);
+}
+
+void UBlueprintEditorLibrary::CompareSoftObjectSaveVersionTo(const TSoftObjectPtr<UObject> ObjectToCheck, const FString& VersionToCheckString, EAssetSaveVersionComparisonResults& Result)
+{
+	Result = EAssetSaveVersionComparisonResults::InvalidComparison;
+
+	if (!ObjectToCheck.IsValid())
+	{
+		UE_LOG(LogBlueprintEditorLib, Error, TEXT("[%hs] An invalid ObjectToCheck has been provided, cannot compare save versions."), __func__);
+		return;
+	}
+	
+	FString AbsolutePackageFilePath;
+	const bool bSuccessfulyFoundFile = FPackageName::DoesPackageExist(ObjectToCheck.GetLongPackageName(), OUT &AbsolutePackageFilePath);
+	if (!bSuccessfulyFoundFile)
+	{
+		UE_LOG(LogBlueprintEditorLib, Error, TEXT("[%hs] Failed to find package on disk for soft object '%s'"), __func__, *ObjectToCheck.ToString());
+		return;
+	}
+	
+	// Ensure that this is indeed a package file path. This should always be true if the above DoesPackageExist function works.
+	if (!ensure(FPackageName::IsPackageFilename(AbsolutePackageFilePath)))
+	{
+		UE_LOG(LogBlueprintEditorLib, Error, TEXT("[%hs] '%s' is not a package file path! (FPackageName::IsPackageFilename returned false)"), __func__, *AbsolutePackageFilePath);
+		return;
+	}
+
+	// Make sure we have a valid version to compare to before attempting to open a file reader
+	FEngineVersion VersionToCheck = {};
+	const bool bSuccessfulParse = FEngineVersion::Parse(VersionToCheckString, OUT VersionToCheck);
+	if (!bSuccessfulParse)
+	{
+		UE_LOG(LogBlueprintEditorLib, Error, TEXT("[%hs] 'VersionToCheckString' value of '%s' is not a valid FEngineVersion!"), __func__, *VersionToCheckString);
+		return;
+	}
+	
+	// Create a file reader to load the file and read its package summary data, which has the save version
+	TUniquePtr<FArchive> FileReader(IFileManager::Get().CreateFileReader(*AbsolutePackageFilePath));
+	if (!FileReader.IsValid())
+	{
+		UE_LOG(LogBlueprintEditorLib, Error, TEXT("[%hs] Failed to open file reader for path '%s'"), __func__, *AbsolutePackageFilePath);
+		return;
+	}
+	
+	FPackageFileSummary FileSummary;
+	(*FileReader) << FileSummary;
+
+	// Make sure this is indeed a package
+	if (FileSummary.Tag == PACKAGE_FILE_TAG)
+	{
+		EVersionComponent* DifferingComponent =  nullptr;
+		const EVersionComparison Comparison = FEngineVersionBase::GetNewest(FileSummary.SavedByEngineVersion, VersionToCheck, DifferingComponent);
+		Result = InternalBlueprintEditorLibrary::ConvertSaveVersionComparison(Comparison);
+	}
+
+	// Clean up our file reader, we are done with it
+	FileReader->Close();
+	FileReader.Reset();
+}
+
+FString UBlueprintEditorLibrary::GetSavedByEngineVersion(const UObject* Asset)
+{
+	static const FString InvalidVersion = TEXT("INVALID");
+	if (!Asset)
+	{
+		UE_LOG(LogBlueprintEditorLib, Error, TEXT("[%hs] 'Asset' is null! Cannot get the 'saved by' engine version"), __func__);
+		return InvalidVersion;
+	}
+
+	// The linker has the data about what engine version was used to save this asset
+	FLinkerLoad* Linker = Asset->GetLinker();
+	if (!Linker)
+	{
+		UE_LOG(LogBlueprintEditorLib, Error, TEXT("[%hs] Failed to find the linker for asset '%s'"), __func__, *GetNameSafe(Asset));
+		return InvalidVersion;
+	}
+	
+	const FEngineVersion& AssetSavedVersion = Linker->Summary.SavedByEngineVersion;
+	
+	return AssetSavedVersion.ToString();
+}
+
+FString UBlueprintEditorLibrary::GetCurrentEngineVersion()
+{
+	return FEngineVersion::Current().ToString();
 }
 
 UEdGraph* UBlueprintEditorLibrary::FindGraph(UBlueprint* Blueprint, FName GraphName)
@@ -512,6 +656,22 @@ UBlueprint* UBlueprintEditorLibrary::GetBlueprintAsset(UObject* Object)
 	return Cast<UBlueprint>(Object);
 }
 
+UBlueprint* UBlueprintEditorLibrary::GetBlueprintForClass(UClass* Class, bool& bDoesClassHaveBlueprint)
+{
+	bDoesClassHaveBlueprint = false;
+	if(!Class)
+	{
+		return nullptr;
+	}
+
+	if(UBlueprint* Result = Cast<UBlueprint>(Class->ClassGeneratedBy))
+	{
+		bDoesClassHaveBlueprint = true;
+		return Result;
+	}
+	return nullptr;
+}
+
 void UBlueprintEditorLibrary::RefreshOpenEditorsForBlueprint(const UBlueprint* BP)
 {
 	// Get any open blueprint editors for this asset and refresh them if they match the given blueprint
@@ -765,7 +925,7 @@ UBlueprint* UBlueprintEditorLibrary::CreateBlueprintAssetWithParent(const FStrin
 		BlueprintGeneratedClass);
 	ensure(BP); // FKismetEditorUtilities::CreateBlueprint does not return null, if it does we should clean up the UPackage - somehow
 
-	Pkg->SetIsExternallyReferenceable(true);
+	Pkg->SetAssetAccessSpecifier(EAssetAccessSpecifier::Public);
 
 	// Notify the asset registry
 	FAssetRegistryModule::AssetCreated(BP);
@@ -824,8 +984,17 @@ bool UBlueprintEditorLibrary::Generic_AddMemberVariableWithValue(UBlueprint* Blu
 		return false;
 	}
 
+	FString ValueAsString;
+	bool bGotDefaultValue = DefaultValueProp->ExportText_Direct(ValueAsString, DefaultValuePtr, DefaultValuePtr, nullptr, PPF_None);
+	if(!bGotDefaultValue)
+	{
+		UE_LOGFMT(LogBlueprintEditorLib, Warning, 
+			"Could not export the provided default value, variable {0} added to {1} will have incorrect default", 
+			MemberName, Blueprint->GetPathName());
+	}
+
 	FName VarName = FBlueprintEditorUtils::FindUniqueKismetName(Blueprint, MemberName.ToString(), Blueprint->SkeletonGeneratedClass);
-	return FBlueprintEditorUtils::AddMemberVariable(Blueprint, VarName, PinType);
+	return FBlueprintEditorUtils::AddMemberVariable(Blueprint, VarName, PinType, ValueAsString);
 }
 
 DEFINE_FUNCTION(UBlueprintEditorLibrary::execAddMemberVariableWithValue)

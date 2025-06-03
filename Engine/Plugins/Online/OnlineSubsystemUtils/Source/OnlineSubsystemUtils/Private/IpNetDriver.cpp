@@ -724,11 +724,6 @@ private:
 		Connection->HandleSocketRecvError(Driver, ErrorString);
 	}
 
-	static void CleanupDeprecatedSocket(UIpConnection* Connection)
-	{
-		Connection->CleanupDeprecatedSocket();
-	}
-
 	static void SetSocket_Local(UIpConnection* Connection, const TSharedPtr<FSocket>& InSocket)
 	{
 		Connection->SetSocket_Local(InSocket);
@@ -865,11 +860,6 @@ FUniqueSocket UIpNetDriver::CreateAndBindSocket(TSharedRef<FInternetAddr> BindAd
 	return NewSocket;
 }
 
-void UIpNetDriver::SetSocketAndLocalAddress(FSocket* NewSocket)
-{
-	SetSocketAndLocalAddress(TSharedPtr<FSocket>(NewSocket, FSocketDeleter(GetSocketSubsystem())));
-}
-
 void UIpNetDriver::SetSocketAndLocalAddress(const TSharedPtr<FSocket>& SharedSocket)
 {
 	// Must be called even if the current socket is already SharedSocket (for when Net Address Resolution resolves the current socket)
@@ -984,6 +974,8 @@ bool UIpNetDriver::InitBase( bool bInitAsClient, FNetworkNotify* InNotify, const
 
 bool UIpNetDriver::InitConnect( FNetworkNotify* InNotify, const FURL& ConnectURL, FString& Error )
 {
+	QUICK_SCOPE_CYCLE_COUNTER(STAT_IpNetDriver_InitConnect);
+
 	using namespace UE::Net::Private;
 
 	ISocketSubsystem* SocketSubsystem = GetSocketSubsystem();
@@ -1607,7 +1599,6 @@ void UIpNetDriver::LowLevelDestroy()
 
 		if (ConnResolver != nullptr && ConnResolver->IsAddressResolutionEnabled())
 		{
-			FIpConnectionHelper::CleanupDeprecatedSocket(IpServerConnection);
 			ConnResolver->CleanupResolutionSockets();
 		}
 

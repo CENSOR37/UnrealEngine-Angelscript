@@ -110,24 +110,22 @@
 #define JSON_SERIALIZE_MAP_SAFE(JsonName, JsonMap) \
 		Serializer.SerializeMapSafe(TEXTVIEW(JsonName), JsonMap)
 
-#define JSON_SERIALIZE_SERIALIZABLE(JsonName, JsonValue) \
-		JsonValue.Serialize(Serializer, false)
-
 #define JSON_SERIALIZE_RAW_JSON_STRING(JsonName, JsonValue) \
 		if (Serializer.IsLoading()) \
 		{ \
+			using CharType = TElementType_T<decltype(JsonValue)>; \
 			if (Serializer.GetObject()->HasTypedField<EJson::Object>(TEXTVIEW(JsonName))) \
 			{ \
 				TSharedPtr<FJsonObject> JsonObject = Serializer.GetObject()->GetObjectField(TEXTVIEW(JsonName)); \
 				if (JsonObject.IsValid()) \
 				{ \
-					auto Writer = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&JsonValue); \
+					auto Writer = TJsonWriterFactory<CharType, TCondensedJsonPrintPolicy<CharType>>::Create(&JsonValue); \
 					FJsonSerializer::Serialize(JsonObject.ToSharedRef(), Writer); \
 				} \
 			} \
 			else \
 			{ \
-				JsonValue = FString(); \
+				JsonValue = TString<CharType>(); \
 			} \
 		} \
 		else \
@@ -271,6 +269,13 @@
 			Serializer.EndObject(); \
 		}
 
+// Use this to read/write JsonValue with its own keys and values corresponding to its members
+#define JSON_SERIALIZE_MEMBERS_OF(JsonValue) \
+		JsonValue.Serialize(Serializer, /*bIsFlatObject*/true)
+
+#define JSON_SERIALIZE_SERIALIZABLE(JsonName, JsonValue) UE_DEPRECATED_MACRO(5.6, "JSON_SERIALIZE_SERIALIZABLE has been deprecated, use JSON_SERIALIZE_MEMBERS_OF instead") JSON_SERIALIZE_MEMBERS_OF(JsonValue)
+
+// Use this when JsonSerializableObject will be read/write as json object, while JsonName is the key
 #define JSON_SERIALIZE_OBJECT_SERIALIZABLE(JsonName, JsonSerializableObject) \
 		/* Process the JsonName field differently because it is an object */ \
 		if (Serializer.IsLoading()) \

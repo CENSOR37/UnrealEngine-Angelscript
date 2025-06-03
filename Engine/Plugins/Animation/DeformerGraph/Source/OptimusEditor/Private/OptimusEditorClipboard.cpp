@@ -420,7 +420,7 @@ bool FOptimusEditorClipboard::ProcessPostCreateObject(UObject* InRootOuter, UObj
 		{
 			UOptimusNode* Node = Cast<UOptimusNode>(InNewObject);
 
-			Node->InitializeTransientData();
+			Node->PostDeserializeNode();
 			
 			return Graph->AddNodeDirect(Node);
 		}
@@ -448,7 +448,7 @@ bool FOptimusEditorClipboard::ProcessPostCreateObject(UObject* InRootOuter, UObj
 			{
 				for (UOptimusNode* Node : WorkingSubGraph->GetAllNodes())
 				{
-					Node->InitializeTransientData();
+					Node->PostDeserializeNode();
 				}
 
 				for (UOptimusNodeGraph* SubGraphToAdd : WorkingSubGraph->GetGraphs())

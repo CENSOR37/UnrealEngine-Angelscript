@@ -106,13 +106,15 @@ bool FValidatorRunExecutable::Activate()
 	{
 		TArray<FString> ExecutablePaths;
 		TypedDefinition->ExecutableCandidates.GenerateValueArray(ExecutablePaths);
-		UE_LOG(LogSubmitTool, Error, TEXT("[%s] None of the executable candidates exists locally:\n%s"), *ValidatorName, *FString::Join(ExecutablePaths, TEXT("\n")));
+		ActivationErrors.Add(FString::Printf(TEXT("[%s] None of the executable candidates exists locally:\n%s"), *ValidatorName, *FString::Join(ExecutablePaths, TEXT("\n"))));
 		bIsValidSetup = false;
 	}
 
-	FValidatorRunExecutableDefinition* ModifyableDefinition = const_cast<FValidatorRunExecutableDefinition*>(TypedDefinition);
+	FValidatorRunExecutableDefinition* ModifiableDefinition = const_cast<FValidatorRunExecutableDefinition*>(TypedDefinition);
 
-	ModifyableDefinition->ExecutablePath = FConfiguration::SubstituteAndNormalizeFilename(TypedDefinition->ExecutablePath);
+	ModifiableDefinition->ExecutablePath = FConfiguration::SubstituteAndNormalizeFilename(TypedDefinition->ExecutablePath);
+	ModifiableDefinition->BuiltRegexError = MakeShared<FRegexPattern>(ModifiableDefinition->RegexErrorParsing, ERegexPatternFlags::CaseInsensitive);
+	ModifiableDefinition->BuiltRegexWarning = MakeShared<FRegexPattern>(ModifiableDefinition->RegexWarningParsing, ERegexPatternFlags::CaseInsensitive);
 
 	static TArray<FString> ValidExtensions =
 	{
@@ -136,14 +138,14 @@ bool FValidatorRunExecutable::Activate()
 		{
 			if(!ValidExtensions.Contains(FPaths::GetExtension(Paths.Value, true)))
 			{
-				UE_LOG(LogSubmitTool, Error, TEXT("Task '%s' executable has an invalid extension for this platform: %s"), *ValidatorName, *Paths.Value);
+				ActivationErrors.Add(FString::Printf(TEXT("Task '%s' executable has an invalid extension for this platform: %s"), *ValidatorName, *Paths.Value));
 				bIsValidSetup = false;
 			}
 		}
 
 		if(TypedDefinition->ExecutableCandidates.Num() == 0)
 		{
-			UE_LOG(LogSubmitTool, Error, TEXT("Task '%s' does not have a value for 'ExecutablePath' or 'ExecutableCandidates'."), *ValidatorName);
+			ActivationErrors.Add(FString::Printf(TEXT("Task '%s' does not have a value for 'ExecutablePath' or 'ExecutableCandidates'."), *ValidatorName));
 			bIsValidSetup = false;
 		}
 	}
@@ -151,20 +153,20 @@ bool FValidatorRunExecutable::Activate()
 	{
 		if(!ValidExtensions.Contains(FPaths::GetExtension(TypedDefinition->ExecutablePath, true)))
 		{
-			UE_LOG(LogSubmitTool, Error, TEXT("Task '%s' executable has an invalid extension for this platform: %s"), *ValidatorName, *TypedDefinition->ExecutablePath);
+			ActivationErrors.Add(FString::Printf(TEXT("Task '%s' executable has an invalid extension for this platform: %s"), *ValidatorName, *TypedDefinition->ExecutablePath));
 			bIsValidSetup = false;
 		}
 
-		if(!FPaths::FileExists(TypedDefinition->ExecutablePath))
+		if(TypedDefinition->bValidateExecutableExists && !FPaths::FileExists(TypedDefinition->ExecutablePath))
 		{
-			UE_LOG(LogSubmitTool, Error, TEXT("Task '%s' executable is not found on disk: %s."), *ValidatorName, *TypedDefinition->ExecutablePath);
+			ActivationErrors.Add(FString::Printf(TEXT("Task '%s' executable is not found on disk: %s."), *ValidatorName, *TypedDefinition->ExecutablePath));
 			bIsValidSetup = false;
 		}
 	}
 
 	if(!TypedDefinition->ExecutablePath.IsEmpty() && TypedDefinition->ExecutableCandidates.Num() > 0)
 	{
-		UE_LOG(LogSubmitTool, Error, TEXT("Specifying ExecutablePath and ExecutableCandidates for task %s is not supported, please check your config."), *GetValidatorName());
+		ActivationErrors.Add(FString::Printf(TEXT("Specifying ExecutablePath and ExecutableCandidates for task %s is not supported, please check your config."), *GetValidatorName()));
 	}
 
 
@@ -259,8 +261,8 @@ bool FValidatorRunExecutable::IsLineAnError(const FString& InLine)
 	}
 
 	{
-		FRegexPattern Pattern = FRegexPattern(TypedDefinition->RegexErrorParsing, ERegexPatternFlags::CaseInsensitive);
-		FRegexMatcher Regex = FRegexMatcher(Pattern, InLine);
+
+		FRegexMatcher Regex = FRegexMatcher(*TypedDefinition->BuiltRegexError, InLine);
 		if(Regex.FindNext())
 		{
 			return true;
@@ -269,8 +271,7 @@ bool FValidatorRunExecutable::IsLineAnError(const FString& InLine)
 
 	if(Definition->bTreatWarningsAsErrors)
 	{
-		FRegexPattern Pattern = FRegexPattern(TypedDefinition->RegexWarningParsing, ERegexPatternFlags::CaseInsensitive);
-		FRegexMatcher Regex = FRegexMatcher(Pattern, InLine);
+		FRegexMatcher Regex = FRegexMatcher(*TypedDefinition->BuiltRegexWarning, InLine);
 		if(Regex.FindNext())
 		{
 			return true;

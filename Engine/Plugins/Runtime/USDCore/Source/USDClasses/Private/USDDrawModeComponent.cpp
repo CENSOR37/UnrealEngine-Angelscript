@@ -2,6 +2,7 @@
 
 #include "USDDrawModeComponent.h"
 
+#include "SceneView.h"
 #include "USDAssetUserData.h"
 #include "USDMaterialUtils.h"
 #include "USDProjectSettings.h"
@@ -22,7 +23,7 @@
 #include "PrimitiveSceneProxy.h"
 #include "PrimitiveViewRelevance.h"
 #include "SceneInterface.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "UObject/Package.h"
 
 #if WITH_EDITOR
@@ -675,32 +676,26 @@ EUsdModelCardFace UsdUtils::GetOppositeFaceOnSameAxis(EUsdModelCardFace Face)
 		case EUsdModelCardFace::XPos:
 		{
 			return EUsdModelCardFace::XNeg;
-			break;
 		}
 		case EUsdModelCardFace::YPos:
 		{
 			return EUsdModelCardFace::YNeg;
-			break;
 		}
 		case EUsdModelCardFace::ZPos:
 		{
 			return EUsdModelCardFace::ZNeg;
-			break;
 		}
 		case EUsdModelCardFace::XNeg:
 		{
 			return EUsdModelCardFace::XPos;
-			break;
 		}
 		case EUsdModelCardFace::YNeg:
 		{
 			return EUsdModelCardFace::YPos;
-			break;
 		}
 		case EUsdModelCardFace::ZNeg:
 		{
 			return EUsdModelCardFace::ZPos;
-			break;
 		}
 		default:
 		{
@@ -853,32 +848,26 @@ UTexture2D* UUsdDrawModeComponent::GetTextureForFace(EUsdModelCardFace Face) con
 		case EUsdModelCardFace::XPos:
 		{
 			return CardTextureXPos;
-			break;
 		}
 		case EUsdModelCardFace::YPos:
 		{
 			return CardTextureYPos;
-			break;
 		}
 		case EUsdModelCardFace::ZPos:
 		{
 			return CardTextureZPos;
-			break;
 		}
 		case EUsdModelCardFace::XNeg:
 		{
 			return CardTextureXNeg;
-			break;
 		}
 		case EUsdModelCardFace::YNeg:
 		{
 			return CardTextureYNeg;
-			break;
 		}
 		case EUsdModelCardFace::ZNeg:
 		{
 			return CardTextureZNeg;
-			break;
 		}
 		default:
 		{
@@ -970,17 +959,14 @@ FPrimitiveSceneProxy* UUsdDrawModeComponent::CreateSceneProxy()
 		case EUsdDrawMode::Origin:
 		{
 			return new FUsdOriginLinesSceneProxy(this);
-			break;
 		}
 		case EUsdDrawMode::Bounds:
 		{
 			return new FUsdDrawModeLinesSceneProxy(this);
-			break;
 		}
 		case EUsdDrawMode::Cards:
 		{
 			return new FUsdCardsSceneProxy(this, MaterialInstances);
-			break;
 		}
 		case EUsdDrawMode::Default:
 		case EUsdDrawMode::Inherited:

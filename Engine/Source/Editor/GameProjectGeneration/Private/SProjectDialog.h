@@ -67,6 +67,16 @@ class SProjectDialog : public SCompoundWidget
 private:
 	/** Accessor for the currently selected template item */
 	TSharedPtr<FTemplateItem> GetSelectedTemplateItem() const;
+	
+	/** Accessor for the TemplateDefs of the currently selected template item. Will return either the BP or CPP version based on bShouldGenerateCode */
+	UTemplateProjectDefs* GetSelectedTemplateDefs() const;
+	/** Accessor for the Variant matching the SelectedVariantName for the currently selected TemplateDefs (see GetSelectedTemplateDefs) */
+	const FTemplateVariant* GetSelectedTemplateDefsVariant() const
+	{
+		return GetSelectedTemplateDefsVariant(SelectedVariantName);
+	}
+	/** Accessor for the Variant with the given name for the currently selected TemplateDefs (see GetSelectedTemplateDefs). Returns null if not found */
+	const FTemplateVariant* GetSelectedTemplateDefsVariant(FName VariantName) const;
 
 	/** Helper function to allow direct lookup of the selected item's properties on a delegate */
 	/** TRet should be defaulted but VS2012 doesn't allow default template arguments on non-class templates */
@@ -156,12 +166,6 @@ private:
 
 	TSharedRef<SWidget> MakeOpenProjectPathArea();
 
-	/** Get whether we are copying starter content or not */
-	ECheckBoxState GetCopyStarterContentCheckState() const { return bCopyStarterContent ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; };
-
-	/** Handler for when the "copy starter content" checkbox changes state */
-	void OnSetCopyStarterContent(ECheckBoxState NewState);
-
 	/** Get the images for the selected template preview and category */
 	const FSlateBrush* GetSelectedTemplatePreviewImage() const;
 
@@ -169,8 +173,6 @@ private:
 
 	FReply OnCancel() const;
 	
-	bool IsStarterContentAvailable() const {return bIsStarterContentAvailable; }
-
 	int32 OnGetBlueprintOrCppIndex() const { return bShouldGenerateCode ? 1 : 0; }
 	void OnSetBlueprintOrCppIndex(int32 Index);
 
@@ -179,6 +181,12 @@ private:
 
 	void SetGraphicsPreset(EGraphicsPreset InGraphicsPreset);
 	EGraphicsPreset GetGraphicsPreset() const { return SelectedGraphicsPreset; }
+
+	void ResetVariants();
+	EVisibility GetVariantsVisibility() const;
+	TSharedRef< SWidget > GetVariantsDropdownContent();
+	FText GetVariantsButtonText() const;
+	FText GetVariantsButtonTooltip() const;
 
 	/** Handler for when the selection changes in the template list */
 	void HandleTemplateListViewSelectionChanged(TSharedPtr<FTemplateItem> TemplateItem, ESelectInfo::Type SelectInfo);
@@ -239,16 +247,14 @@ private:
 
 	EGraphicsPreset SelectedGraphicsPreset;
 
+	FName SelectedVariantName;
+	TArray<FName> TemplateVariantNames;
+
 	TUniquePtr<FSlateBrush> RecentProjectsBrush;
 
 	static TUniquePtr<FSlateBrush> CustomTemplateBrush;
 
 	SVerticalBox::FSlot* ProjectOptionsSlot;
-	/** True if user has selected to copy starter content. */
-	bool bCopyStarterContent;
-
-	/** True if starter content is available for current project. */
-	bool bIsStarterContentAvailable;
 
 	/** Whether or not to enable XR in the created project. */
 	bool bEnableXR;

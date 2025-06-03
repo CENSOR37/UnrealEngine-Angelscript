@@ -11,11 +11,13 @@
 
 #include "Containers/Ticker.h"
 
+#define UE_API ONLINESERVICESCOMMON_API
+
 namespace UE::Online { class IOnlineExecHandler; }
 
 namespace UE::Online {
 
-class ONLINESERVICESCOMMON_API FOnlineServicesCommon
+class FOnlineServicesCommon
 	: public IOnlineServices
 	, public TSharedFromThis<FOnlineServicesCommon>
 	, public FTSTickerObjectBase
@@ -30,33 +32,33 @@ public:
 	{
 	}
 
-	FOnlineServicesCommon(const FString& InServiceConfigName, FName InInstanceName, FName InInstanceConfigName);
+	UE_API FOnlineServicesCommon(const FString& InServiceConfigName, FName InInstanceName, FName InInstanceConfigName);
 	FOnlineServicesCommon(const FOnlineServicesCommon&) = delete;
 	FOnlineServicesCommon(FOnlineServicesCommon&&) = delete;
-	virtual ~FOnlineServicesCommon();
+	UE_API virtual ~FOnlineServicesCommon();
 
 	// IOnlineServices
-	virtual void Init() override;
-	virtual void Destroy() override;
-	virtual IAchievementsPtr GetAchievementsInterface() override;
-	virtual IAuthPtr GetAuthInterface() override;
-	virtual IUserInfoPtr GetUserInfoInterface() override;
-	virtual ICommercePtr GetCommerceInterface() override;
-	virtual ISocialPtr GetSocialInterface() override;
-	virtual IPresencePtr GetPresenceInterface() override;
-	virtual IExternalUIPtr GetExternalUIInterface() override;
-	virtual ILeaderboardsPtr GetLeaderboardsInterface() override;
-	virtual ILobbiesPtr GetLobbiesInterface() override;
-	virtual ISessionsPtr GetSessionsInterface() override;
-	virtual IStatsPtr GetStatsInterface() override;
-	virtual IConnectivityPtr GetConnectivityInterface() override;
-	virtual IPrivilegesPtr GetPrivilegesInterface() override;
-	virtual ITitleFilePtr GetTitleFileInterface() override;
-	virtual IUserFilePtr GetUserFileInterface() override;
-	virtual TOnlineResult<FGetResolvedConnectString> GetResolvedConnectString(FGetResolvedConnectString::Params&& Params) override;
-	virtual FName GetInstanceName() const override;
-	virtual FName GetInstanceConfigName() const override;
-	virtual void AssignBaseInterfaceSharedPtr(const FOnlineTypeName& TypeName, void* OutBaseInterfaceSP) override final;
+	UE_API virtual void Init() override;
+	UE_API virtual void Destroy() override;
+	UE_API virtual IAchievementsPtr GetAchievementsInterface() override;
+	UE_API virtual IAuthPtr GetAuthInterface() override;
+	UE_API virtual IUserInfoPtr GetUserInfoInterface() override;
+	UE_API virtual ICommercePtr GetCommerceInterface() override;
+	UE_API virtual ISocialPtr GetSocialInterface() override;
+	UE_API virtual IPresencePtr GetPresenceInterface() override;
+	UE_API virtual IExternalUIPtr GetExternalUIInterface() override;
+	UE_API virtual ILeaderboardsPtr GetLeaderboardsInterface() override;
+	UE_API virtual ILobbiesPtr GetLobbiesInterface() override;
+	UE_API virtual ISessionsPtr GetSessionsInterface() override;
+	UE_API virtual IStatsPtr GetStatsInterface() override;
+	UE_API virtual IConnectivityPtr GetConnectivityInterface() override;
+	UE_API virtual IPrivilegesPtr GetPrivilegesInterface() override;
+	UE_API virtual ITitleFilePtr GetTitleFileInterface() override;
+	UE_API virtual IUserFilePtr GetUserFileInterface() override;
+	UE_API virtual TOnlineResult<FGetResolvedConnectString> GetResolvedConnectString(FGetResolvedConnectString::Params&& Params) override;
+	UE_API virtual FName GetInstanceName() const override;
+	UE_API virtual FName GetInstanceConfigName() const override;
+	UE_API virtual void AssignBaseInterfaceSharedPtr(const FOnlineTypeName& TypeName, void* OutBaseInterfaceSP) override final;
 
 	// FOnlineServicesCommon
 
@@ -72,37 +74,37 @@ public:
 	/**
 	 * Called to register all the IOnlineComponents with the IOnlineService, called after this is constructed
 	 */
-	virtual void RegisterComponents();
+	UE_API virtual void RegisterComponents();
 
 	/**
 	 * Calls Initialize on all the components, called after RegisterComponents
 	 */
-	virtual void Initialize();
+	UE_API virtual void Initialize();
 
 	/**
 	 * Calls PostInitialize on all the components, called after Initialize
 	 */
-	virtual void PostInitialize();
+	UE_API virtual void PostInitialize();
 
 	/**
 	 * Calls UpdateConfig on all the components
 	 */
-	virtual void UpdateConfig();
+	UE_API virtual void UpdateConfig();
 
 	/**
 	 * Calls Tick on all the components
 	 */
-	virtual bool Tick(float DeltaSeconds) override;
+	UE_API virtual bool Tick(float DeltaSeconds) override;
 
 	/**
 	 * Calls PreShutdown on all the components, called prior to Shutdown
 	 */
-	virtual void PreShutdown();
+	UE_API virtual void PreShutdown();
 
 	/**
 	 * Calls Shutdown on all the components, called before this is destructed
 	 */
-	virtual void Shutdown();
+	UE_API virtual void Shutdown();
 
 	/**
 	 * Call a callable according to a specified execution policy
@@ -181,19 +183,25 @@ public:
 	const FString& GetConfigName() const { return ServiceConfigName; }
 	const FString& GetServiceConfigName() const { return ServiceConfigName; }
 
+	UE_DEPRECATED(5.6, "GetConfigSectionHeiarchy has been renamed GetConfigSectionHeirarchy")
 	TArray<FString> GetConfigSectionHeiarchy(const FString& OperationName = FString()) const
 	{
-		TArray<FString> SectionHeiarchy;
+		return GetConfigSectionHeirarchy(OperationName);
+	}
+	
+	TArray<FString> GetConfigSectionHeirarchy(const FString& OperationName = FString()) const
+	{
+		TArray<FString> SectionHeirarchy;
 		FString SectionName = TEXT("OnlineServices");
-		SectionHeiarchy.Add(SectionName);
+		SectionHeirarchy.Add(SectionName);
 		SectionName += TEXT(".") + GetServiceConfigName();
-		SectionHeiarchy.Add(SectionName);
+		SectionHeirarchy.Add(SectionName);
 		if (!OperationName.IsEmpty())
 		{
 			SectionName += TEXT(".") + OperationName;
-			SectionHeiarchy.Add(SectionName);
+			SectionHeirarchy.Add(SectionName);
 		}
-		return SectionHeiarchy;
+		return SectionHeirarchy;
 	}
 
 	/**
@@ -214,126 +222,164 @@ public:
 	template <typename StructType>
 	bool LoadConfig(StructType& Struct, const FString& InterfaceName = FString(), const FString& OperationName = FString()) const
 	{
-		TArray<FString> SectionHeiarchy;
+		TArray<FString> SectionHeirarchy;
 		FString SectionName = TEXT("OnlineServices");
-		SectionHeiarchy.Add(SectionName);
+		SectionHeirarchy.Add(SectionName);
 		if (!InterfaceName.IsEmpty())
 		{
-			SectionHeiarchy.Add(SectionName + TEXT(".") + InterfaceName);
+			SectionHeirarchy.Add(SectionName + TEXT(".") + InterfaceName);
 		}
 		SectionName += TEXT(".") + GetServiceConfigName();
-		SectionHeiarchy.Add(SectionName);
+		SectionHeirarchy.Add(SectionName);
 		if (!InterfaceName.IsEmpty())
 		{
 			SectionName += TEXT(".") + InterfaceName;
-			SectionHeiarchy.Add(SectionName);
+			SectionHeirarchy.Add(SectionName);
 			if (!OperationName.IsEmpty())
 			{
 				SectionName += TEXT(".") + OperationName;
-				SectionHeiarchy.Add(SectionName);
+				SectionHeirarchy.Add(SectionName);
 			}
 		}
-		return LoadConfig(Struct, SectionHeiarchy);
+		return LoadConfig(Struct, SectionHeirarchy);
+	}
+	
+	UE_DEPRECATED(5.6, "GetConfigSectionHeirachWithOverrides has been renamed GetConfigSectionHeirarchyWithOverrides")
+	TArray<FString> GetConfigSectionHeirachWithOverrides(const TArray<FString>& SectionHeirarchy) const
+	{
+		return GetConfigSectionHeirarchyWithOverrides(SectionHeirarchy);
 	}
 
 	/**
 	 * Get an array of a config section with the overrides added in
 	 * 
-	 * @param SectionHeiarchy Array of config sections to load values from
+	 * @param SectionHeirarchy Array of config sections to load values from
 	 * 
 	 * @return Array of the sections with overrides for values to be loaded from
 	 */
-	TArray<FString> GetConfigSectionHeirachWithOverrides(const TArray<FString>& SectionHeiarchy) const
+	TArray<FString> GetConfigSectionHeirarchyWithOverrides(const TArray<FString>& SectionHeirarchy) const
 	{
-		TArray<FString> SectionHeiarchyWithOverrides;
-		for (const FString& Section : SectionHeiarchy)
+		TArray<FString> AllConfigSectionOverrides = ConfigSectionOverrides;
+
+		if (GIsEditor)
 		{
-			SectionHeiarchyWithOverrides.Add(Section);
-			for (const FString& Override : ConfigSectionOverrides)
+			AllConfigSectionOverrides.Add("Editor");
+		}
+
+		TArray<FString> SectionHeirarchyWithOverrides;
+		for (const FString& Section : SectionHeirarchy)
+		{
+			SectionHeirarchyWithOverrides.Add(Section);
+
+			for (const FString& Override : AllConfigSectionOverrides)
 			{
+				// Using of space in online config section is deprecated
 				FString OverrideSection = Section + TEXT(" ") + Override;
-				SectionHeiarchyWithOverrides.Add(OverrideSection);
+				SectionHeirarchyWithOverrides.Add(OverrideSection);
+
+				OverrideSection = Section + TEXT(":") + Override;
+				SectionHeirarchyWithOverrides.Add(OverrideSection);
 			}
 		}
 
-		return SectionHeiarchyWithOverrides;
+		return SectionHeirarchyWithOverrides;
 	}
 
 	/**
-	 * Load a config struct for a section heiarchy, also using the ConfigSectionOverrides
+	 * Load a config struct for a section heirarchy, also using the ConfigSectionOverrides
 	 *
 	 * @param Struct Struct to populate with values from config
-	 * @param SectionHeiarchy Array of config sections to load values from
+	 * @param SectionHeirarchy Array of config sections to load values from
 	 *
 	 * @return true if a value was loaded
 	 */
 	template <typename StructType>
-	bool LoadConfig(StructType& Struct, const TArray<FString>& SectionHeiarchy) const
+	bool LoadConfig(StructType& Struct, const TArray<FString>& SectionHeirarchy) const
 	{
-		return ::UE::Online::LoadConfig(*ConfigProvider, GetConfigSectionHeirachWithOverrides(SectionHeiarchy), Struct);
+		return ::UE::Online::LoadConfig(*ConfigProvider, GetConfigSectionHeirarchyWithOverrides(SectionHeirarchy), Struct);
 	}
 
 	/* Get op (OnlineServices) */
 	template <typename OpType>
 	TOnlineAsyncOpRef<OpType> GetOp(typename OpType::Params&& Params)
 	{
-		return OpCache.GetOp<OpType>(MoveTemp(Params), GetConfigSectionHeiarchy());
+		LogErrorIfOnlineServicesHasShutdown<OpType>();
+		return OpCache.GetOp<OpType>(MoveTemp(Params), GetConfigSectionHeirarchy());
 	}
 
 	template <typename OpType, typename ParamsFuncsType = TJoinableOpParamsFuncs<OpType>>
 	TOnlineAsyncOpRef<OpType> GetJoinableOp(typename OpType::Params&& Params)
 	{
-		return OpCache.GetJoinableOp<OpType, ParamsFuncsType>(MoveTemp(Params), GetConfigSectionHeiarchy());
+		LogErrorIfOnlineServicesHasShutdown<OpType>();
+		return OpCache.GetJoinableOp<OpType, ParamsFuncsType>(MoveTemp(Params), GetConfigSectionHeirarchy());
 	}
 
 	template <typename OpType, typename ParamsFuncsType = TMergeableOpParamsFuncs<OpType>>
 	TOnlineAsyncOpRef<OpType> GetMergeableOp(typename OpType::Params&& Params)
 	{
-		return OpCache.GetMergeableOp<OpType, ParamsFuncsType>(MoveTemp(Params), GetConfigSectionHeiarchy());
+		LogErrorIfOnlineServicesHasShutdown<OpType>();
+		return OpCache.GetMergeableOp<OpType, ParamsFuncsType>(MoveTemp(Params), GetConfigSectionHeirarchy());
 	}
 
 	/* Get op (Interface) */
 	template <typename OpType>
-	TOnlineAsyncOpRef<OpType> GetOp(typename OpType::Params&& Params, const TArray<FString>& ConfigSectionHeiarchy)
+	TOnlineAsyncOpRef<OpType> GetOp(typename OpType::Params&& Params, const TArray<FString>& ConfigSectionHeirarchy)
 	{
-		return OpCache.GetOp<OpType>(MoveTemp(Params), ConfigSectionHeiarchy);
+		LogErrorIfOnlineServicesHasShutdown<OpType>();
+		return OpCache.GetOp<OpType>(MoveTemp(Params), ConfigSectionHeirarchy);
 	}
 
 	template <typename OpType, typename ParamsFuncsType = TJoinableOpParamsFuncs<OpType>>
-	TOnlineAsyncOpRef<OpType> GetJoinableOp(typename OpType::Params&& Params, const TArray<FString>& ConfigSectionHeiarchy)
+	TOnlineAsyncOpRef<OpType> GetJoinableOp(typename OpType::Params&& Params, const TArray<FString>& ConfigSectionHeirarchy)
 	{
-		return OpCache.GetJoinableOp<OpType, ParamsFuncsType>(MoveTemp(Params), ConfigSectionHeiarchy);
+		LogErrorIfOnlineServicesHasShutdown<OpType>();
+		return OpCache.GetJoinableOp<OpType, ParamsFuncsType>(MoveTemp(Params), ConfigSectionHeirarchy);
 	}
 
 	template <typename OpType, typename ParamsFuncsType = TMergeableOpParamsFuncs<OpType>>
-	TOnlineAsyncOpRef<OpType> GetMergeableOp(typename OpType::Params&& Params, const TArray<FString>& ConfigSectionHeiarchy)
+	TOnlineAsyncOpRef<OpType> GetMergeableOp(typename OpType::Params&& Params, const TArray<FString>& ConfigSectionHeirarchy)
 	{
-		return OpCache.GetMergeableOp<OpType, ParamsFuncsType>(MoveTemp(Params), ConfigSectionHeiarchy);
+		LogErrorIfOnlineServicesHasShutdown<OpType>();
+		return OpCache.GetMergeableOp<OpType, ParamsFuncsType>(MoveTemp(Params), ConfigSectionHeirarchy);
 	}
 
 	/* Queue for executing tasks in parallel. Serial queues feed into this */
-	FOnlineAsyncOpQueueParallel& GetParallelQueue();
+	UE_API FOnlineAsyncOpQueueParallel& GetParallelQueue();
 
 	/* Queue for executing tasks in serial */
-	FOnlineAsyncOpQueue& GetSerialQueue();
+	UE_API FOnlineAsyncOpQueue& GetSerialQueue();
 
 	/* Queues for executing per-user tasks in serial */
-	FOnlineAsyncOpQueue& GetSerialQueue(const FAccountId& AccountId);
+	UE_API FOnlineAsyncOpQueue& GetSerialQueue(const FAccountId& AccountId);
 	
-	void RegisterExecHandler(const FString& Name, TUniquePtr<IOnlineExecHandler>&& Handler);
+	UE_API void RegisterExecHandler(const FString& Name, TUniquePtr<IOnlineExecHandler>&& Handler);
 
 #if UE_ALLOW_EXEC_COMMANDS
-	virtual bool Exec(UWorld* World, const TCHAR* Cmd, FOutputDevice& Ar) override;
+	UE_API virtual bool Exec(UWorld* World, const TCHAR* Cmd, FOutputDevice& Ar) override;
 #endif
 
 	FOnlineAsyncOpCache OpCache;
 
 protected:
-	void LoadCommonConfig();
+	enum class EAsyncOpFlushReason : uint8
+	{
+		Default,
+		Shutdown
+	};
+
+	template <typename OpType>
+	void LogErrorIfOnlineServicesHasShutdown()
+	{
+		UE_CLOG(bPreShutdownComplete, LogOnlineServices, Error, TEXT("Can't add op %s anymore after shutdown in %p %s online services!"), OpType::Name, this, LexToString(GetServicesProvider()));
+	}
+
+	UE_API void Flush(EAsyncOpFlushReason FlushReason);
+	UE_API virtual void FlushTick(float DeltaSeconds);
+	UE_API void LoadCommonConfig();
 
 	TMap<FString, TUniquePtr<IOnlineExecHandler>> ExecCommands;
 
-	static uint32 NextInstanceIndex;
+	static UE_API uint32 NextInstanceIndex;
 	uint32 InstanceIndex;
 	FName InstanceName;
 	FName InstanceConfigName;
@@ -348,12 +394,9 @@ protected:
 	FOnlineAsyncOpQueueParallel ParallelQueue;
 	FOnlineAsyncOpQueueSerial SerialQueue;
 	TMap<FAccountId, TUniquePtr<FOnlineAsyncOpQueueSerial>> PerUserSerialQueue;
+	bool bPreShutdownComplete;
 };
 
 /* UE::Online */ }
 
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Online/OnlineExecHandler.h"
-#include "Online/OnlineServicesLog.h"
-#endif
+#undef UE_API

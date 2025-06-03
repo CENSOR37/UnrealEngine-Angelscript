@@ -4,6 +4,7 @@
 #include "Animation/AnimInstanceProxy.h"
 #include "Animation/AnimRootMotionProvider.h"
 #include "Animation/AnimNode_SaveCachedPose.h"
+#include "Animation/AnimTrace.h"
 #include "Animation/BlendProfile.h"
 #include "Algo/MaxElement.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -38,18 +39,20 @@ namespace UE::Anim
 			Node.RequestInertialization(FInertializationRequest(InRequestedDuration, InBlendProfile));
 		}
 
-		virtual void RequestInertialization(const FInertializationRequest& Request)
+		virtual void RequestInertialization(const FInertializationRequest& Request) override
 		{
 			Node.RequestInertialization(Request);
 		}
 
-		virtual void AddDebugRecord(const FAnimInstanceProxy& InSourceProxy, int32 InSourceNodeId)
+		virtual void AddDebugRecord(const FAnimInstanceProxy& InSourceProxy, int32 InSourceNodeId) override
 		{
 #if WITH_EDITORONLY_DATA
 			Proxy.RecordNodeAttribute(InSourceProxy, NodeId, InSourceNodeId, IInertializationRequester::Attribute);
 #endif
 			TRACE_ANIM_NODE_ATTRIBUTE(Proxy, InSourceProxy, NodeId, InSourceNodeId, IInertializationRequester::Attribute);
 		}
+
+		virtual FName GetTag() const override { return Node.GetTag(); }
 
 		// Node to target
 		FAnimNode_DeadBlending& Node;
@@ -369,9 +372,7 @@ void FAnimNode_DeadBlending::InitFrom(
 			const FVector SrcScalePrev = SrcPosePrev.BoneScales[PrevPoseBoneIndex];
 
 			const FVector TranslationDiff = SrcTranslationCurr - SrcTranslationPrev;
-
-			FQuat RotationDiff = SrcRotationCurr * SrcRotationPrev.Inverse();
-			RotationDiff.EnforceShortestArcWith(FQuat::Identity);
+			const FQuat RotationDiff = (SrcRotationCurr * SrcRotationPrev.Inverse()).GetShortestArcWith(FQuat::Identity);
 
 			const FVector ScaleDiffLinear = SrcScaleCurr - SrcScalePrev;
 			const FVector ScaleDiffExponential = UE::Anim::DeadBlending::Private::VectorDivMax(SrcScaleCurr, SrcScalePrev);
@@ -810,7 +811,46 @@ void FAnimNode_DeadBlending::Update_AnyThread(const FAnimationUpdateContext& Con
 	// Catch the inertialization request message and call the node's RequestInertialization function with the request
 	UE::Anim::TScopedGraphMessage<UE::Anim::FDeadBlendingRequester> InertializationMessage(Context, Context, this);
 
-	Source.Update(Context);
+	if (bForwardRequestsThroughSkippedCachedPoseNodes)
+	{
+		const int32 NodeId = Context.GetCurrentNodeId();
+		const FAnimInstanceProxy& Proxy = *Context.AnimInstanceProxy;
+
+		// Handle skipped updates for cached poses by forwarding to inertialization nodes in those residual stacks
+		UE::Anim::TScopedGraphMessage<UE::Anim::FCachedPoseSkippedUpdateHandler> CachedPoseSkippedUpdate(Context, [this, NodeId, &Proxy](TArrayView<const UE::Anim::FMessageStack> InSkippedUpdates)
+		{
+			// If we have a pending request forward the request to other Inertialization nodes
+			// that were skipped due to pose caching.
+			if (RequestQueue.Num() > 0)
+			{
+				// Cached poses have their Update function called once even though there may be multiple UseCachedPose nodes for the same pose.
+				// Because of this, there may be Inertialization ancestors of the UseCachedPose nodes that missed out on requests.
+				// So here we forward 'this' node's requests to the ancestors of those skipped UseCachedPose nodes.
+				// Note that in some cases, we may be forwarding the requests back to this same node.  Those duplicate requests will ultimately
+				// be ignored by the 'AddUnique' in the body of FAnimNode_DeadBlending::RequestInertialization.
+				for (const UE::Anim::FMessageStack& Stack : InSkippedUpdates)
+				{
+					Stack.ForEachMessage<UE::Anim::IInertializationRequester>([this, NodeId, &Proxy](UE::Anim::IInertializationRequester& InMessage)
+					{
+						for (const FInertializationRequest& Request : RequestQueue)
+						{
+							InMessage.RequestInertialization(Request);
+						}
+						InMessage.AddDebugRecord(Proxy, NodeId);
+
+						return UE::Anim::FMessageStack::EEnumerate::Stop;
+					});
+				}
+			}
+		});
+
+		// Context message stack lifetime is scope based so we need to call Source.Update() before exiting the scope of the message above.
+		Source.Update(Context);
+	}
+	else
+	{
+		Source.Update(Context);
+	}
 
 	// Accumulate delta time between calls to Evaluate_AnyThread
 	DeltaTime += Context.GetDeltaTime();
@@ -890,104 +930,111 @@ void FAnimNode_DeadBlending::Evaluate_AnyThread(FPoseContext& Output)
 
 	if (!RequestQueue.IsEmpty())
 	{
-		const int32 NumSkeletonBones = UE::Anim::DeadBlending::Private::GetNumSkeletonBones(Output.AnimInstanceProxy->GetRequiredBones());
 
 		// Find shortest request
-
 		int32 ShortestRequestIdx = INDEX_NONE;
 		float ShortestRequestDuration = UE_MAX_FLT;
 		for (int32 RequestIdx = 0; RequestIdx < RequestQueue.Num(); RequestIdx++)
 		{
-			if (RequestQueue[RequestIdx].Duration < ShortestRequestDuration)
+			const FInertializationRequest& Request = RequestQueue[RequestIdx];
+			
+			// If the request has a specific tag, it needs to match ours
+			if (Request.Tag == NAME_None || Request.Tag == GetTag())
 			{
-				ShortestRequestIdx = RequestIdx;
-				ShortestRequestDuration = RequestQueue[RequestIdx].Duration;
+				if (Request.Duration < ShortestRequestDuration)
+				{
+					ShortestRequestIdx = RequestIdx;
+					ShortestRequestDuration = Request.Duration;
+				}
 			}
 		}
 
-		// Record Request
-
-		InertializationTime = 0.0f;
-		InertializationDuration = BlendTimeMultiplier * RequestQueue[ShortestRequestIdx].Duration;
-		InertializationDurationPerBone.Init(InertializationDuration, NumSkeletonBones);
-
-		const USkeleton* TargetSkeleton = Output.AnimInstanceProxy->GetRequiredBones().GetSkeletonAsset();
-		if (RequestQueue[ShortestRequestIdx].BlendProfile)
+		if (ShortestRequestIdx != INDEX_NONE)
 		{
-			RequestQueue[ShortestRequestIdx].BlendProfile->FillSkeletonBoneDurationsArray(InertializationDurationPerBone, InertializationDuration, TargetSkeleton);
-		}
-		else if (DefaultBlendProfile)
-		{
-			DefaultBlendProfile->FillSkeletonBoneDurationsArray(InertializationDurationPerBone, InertializationDuration, TargetSkeleton);
-		}
+			const int32 NumSkeletonBones = UE::Anim::DeadBlending::Private::GetNumSkeletonBones(Output.AnimInstanceProxy->GetRequiredBones());
 
-		// Cache the maximum duration across all bones (so we know when to deactivate the inertialization request)
-		InertializationMaxDuration = FMath::Max(InertializationDuration, *Algo::MaxElement(InertializationDurationPerBone));
+			// Record Request
 
-		if (RequestQueue[ShortestRequestIdx].bUseBlendMode)
-		{
-			InertializationBlendMode = RequestQueue[ShortestRequestIdx].BlendMode;
-			InertializationCustomBlendCurve = RequestQueue[ShortestRequestIdx].CustomBlendCurve;
-		}
+			InertializationTime = 0.0f;
+			InertializationDuration = BlendTimeMultiplier * RequestQueue[ShortestRequestIdx].Duration;
+			InertializationDurationPerBone.Init(InertializationDuration, NumSkeletonBones);
+
+			const USkeleton* TargetSkeleton = Output.AnimInstanceProxy->GetRequiredBones().GetSkeletonAsset();
+			if (RequestQueue[ShortestRequestIdx].BlendProfile)
+			{
+				RequestQueue[ShortestRequestIdx].BlendProfile->FillSkeletonBoneDurationsArray(InertializationDurationPerBone, InertializationDuration, TargetSkeleton);
+			}
+			else if (DefaultBlendProfile)
+			{
+				DefaultBlendProfile->FillSkeletonBoneDurationsArray(InertializationDurationPerBone, InertializationDuration, TargetSkeleton);
+			}
+
+			// Cache the maximum duration across all bones (so we know when to deactivate the inertialization request)
+			InertializationMaxDuration = FMath::Max(InertializationDuration, *Algo::MaxElement(InertializationDurationPerBone));
+
+			if (RequestQueue[ShortestRequestIdx].bUseBlendMode)
+			{
+				InertializationBlendMode = RequestQueue[ShortestRequestIdx].BlendMode;
+				InertializationCustomBlendCurve = RequestQueue[ShortestRequestIdx].CustomBlendCurve;
+			}
 
 #if ANIM_TRACE_ENABLED
-		InertializationRequestDescription = RequestQueue[ShortestRequestIdx].DescriptionString;
-		InertializationRequestNodeId = RequestQueue[ShortestRequestIdx].NodeId;
-		InertializationRequestAnimInstance = RequestQueue[ShortestRequestIdx].AnimInstance;
+			InertializationRequestDescription = RequestQueue[ShortestRequestIdx].DescriptionString;
+			InertializationRequestNodeId = RequestQueue[ShortestRequestIdx].NodeId;
+			InertializationRequestAnimInstance = RequestQueue[ShortestRequestIdx].AnimInstance;
 #endif
 
-		// Override with defaults
+			// Override with defaults
 
-		if (bAlwaysUseDefaultBlendSettings)
-		{
-			InertializationDuration = BlendTimeMultiplier * DefaultBlendDuration;
-			InertializationDurationPerBone.Init(BlendTimeMultiplier * DefaultBlendDuration, NumSkeletonBones);
-			InertializationMaxDuration = BlendTimeMultiplier * DefaultBlendDuration;
-			InertializationBlendMode = DefaultBlendMode;
-			InertializationCustomBlendCurve = DefaultCustomBlendCurve;
+			if (bAlwaysUseDefaultBlendSettings)
+			{
+				InertializationDuration = BlendTimeMultiplier * DefaultBlendDuration;
+				InertializationDurationPerBone.Init(BlendTimeMultiplier * DefaultBlendDuration, NumSkeletonBones);
+				InertializationMaxDuration = BlendTimeMultiplier * DefaultBlendDuration;
+				InertializationBlendMode = DefaultBlendMode;
+				InertializationCustomBlendCurve = DefaultCustomBlendCurve;
+			}
+
+			check(InertializationDuration != UE_MAX_FLT);
+			check(InertializationMaxDuration != UE_MAX_FLT);
+
+			// Initialize the recorded pose state at the point of transition
+
+			if (!PrevPoseSnapshot.IsEmpty() && !CurrPoseSnapshot.IsEmpty())
+			{
+				// We have two previous poses and so can initialize as normal.
+
+				InitFrom(
+					Output.Pose,
+					Output.Curve,
+					Output.CustomAttributes,
+					PrevPoseSnapshot,
+					CurrPoseSnapshot);
+			}
+			else if (!CurrPoseSnapshot.IsEmpty())
+			{
+				// We only have a single previous pose. Repeat this pose assuming zero velocity.
+
+				InitFrom(
+					Output.Pose,
+					Output.Curve,
+					Output.CustomAttributes,
+					CurrPoseSnapshot,
+					CurrPoseSnapshot);
+			}
+			else
+			{
+				// This should never happen because we are not able to issue an inertialization 
+				// requested until we have at least one pose recorded in the snapshots.
+				check(false);
+			}
+
+			// Set state to active
+
+			InertializationState = EInertializationState::Active;
 		}
-
-		check(InertializationDuration != UE_MAX_FLT);
-		check(InertializationMaxDuration != UE_MAX_FLT);
-
 		// Reset Request Queue
-
 		RequestQueue.Reset();
-
-		// Initialize the recorded pose state at the point of transition
-
-		if (!PrevPoseSnapshot.IsEmpty() && !CurrPoseSnapshot.IsEmpty())
-		{
-			// We have two previous poses and so can initialize as normal.
-
-			InitFrom(
-				Output.Pose,
-				Output.Curve,
-				Output.CustomAttributes,
-				PrevPoseSnapshot,
-				CurrPoseSnapshot);
-		}
-		else if (!CurrPoseSnapshot.IsEmpty())
-		{
-			// We only have a single previous pose. Repeat this pose assuming zero velocity.
-
-			InitFrom(
-				Output.Pose,
-				Output.Curve,
-				Output.CustomAttributes,
-				CurrPoseSnapshot,
-				CurrPoseSnapshot);
-		}
-		else
-		{
-			// This should never happen because we are not able to issue an inertialization 
-			// requested until we have at least one pose recorded in the snapshots.
-			check(false);
-		}
-
-		// Set state to active
-
-		InertializationState = EInertializationState::Active;
 	}
 
 	// Update Time Since Transition and deactivate if blend is over
@@ -1050,6 +1097,39 @@ void FAnimNode_DeadBlending::Evaluate_AnyThread(FPoseContext& Output)
 	TRACE_ANIM_NODE_VALUE_WITH_ID_ANIM_NODE(Output, GetNodeIndex(), TEXT("Request Node"), InertializationRequestNodeId, InertializationRequestAnimInstance);
 
 	TRACE_ANIM_INERTIALIZATION(*Output.AnimInstanceProxy, GetNodeIndex(), InertializationWeight, FAnimTrace::EInertializationType::DeadBlending);
+}
+
+void FAnimNode_DeadBlending::GatherDebugData(FNodeDebugData& DebugData)
+{
+	DECLARE_SCOPE_HIERARCHICAL_COUNTER_ANIMNODE(GatherDebugData)
+
+	FString DebugLine = DebugData.GetNodeName(this);
+	
+	float InertializationWeight = InertializationState == EInertializationState::Active ?
+		1.0f - FAlphaBlend::AlphaToBlendOption(
+			FMath::Clamp(InertializationTime / FMath::Max(InertializationDuration, UE_SMALL_NUMBER), 0.0f, 1.0f),
+			InertializationBlendMode, InertializationCustomBlendCurve) : 0.0f;
+	
+	if (InertializationDuration > UE_KINDA_SMALL_NUMBER)
+	{
+		DebugLine += FString::Printf(TEXT("('%s' Time: %.3f / %.3f (%.0f%%) Weight: %.3f"),
+			*UEnum::GetValueAsString(InertializationState),
+			InertializationTime,
+			InertializationDuration,
+			100.0f * InertializationTime / InertializationDuration,
+			InertializationWeight);
+	}
+	else
+	{
+		DebugLine += FString::Printf(TEXT("('%s' Time: %.3f / %.3f) Weight: %.3f"),
+			*UEnum::GetValueAsString(InertializationState),
+			InertializationTime,
+			InertializationDuration,
+			InertializationWeight);
+	}
+
+	DebugData.AddDebugItem(DebugLine);
+	Source.GatherDebugData(DebugData);
 }
 
 bool FAnimNode_DeadBlending::NeedsDynamicReset() const

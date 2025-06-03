@@ -5,7 +5,7 @@
 #include "EditorModeManager.h"
 #include "EditorModes.h"
 #include "Toolkits/BaseToolkit.h"
-#include "EdModeInteractiveToolsContext.h"
+#include "Tools/EdModeInteractiveToolsContext.h"
 #include "Toolkits/ToolkitManager.h"
 #include "InteractiveToolManager.h"
 #include "InteractiveToolQueryInterfaces.h"
@@ -204,7 +204,7 @@ UInteractiveToolManager* UEdMode::GetToolManager(EToolsContextScope ToolScope) c
 	}
 	else if (ToolScope == EToolsContextScope::EdMode)
 	{
-		return ModeToolsContext->ToolManager;
+		return ModeToolsContext ? ModeToolsContext->ToolManager : nullptr;
 	}
 	ensure(false);
 	return nullptr;

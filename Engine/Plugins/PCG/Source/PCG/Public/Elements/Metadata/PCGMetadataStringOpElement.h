@@ -10,7 +10,12 @@ UENUM()
 enum class EPCGMetadataStringOperation : uint16
 {
 	Append UMETA(DisplayName="Append String"),
-	Replace UMETA(DisplayName="Replace String")
+	Replace UMETA(DisplayName="Replace String"),
+	ToUpper UMETA(DisplayName="To Upper", Tooltip="Convert all characters to upper case."),
+	ToLower UMETA(DisplayName="To Lower", Tooltip="Convert all characters to lower case."),
+	TrimStart UMETA(DisplayName="Trim Start", Tooltip="Trim whitespace from the beginning of the string."),
+	TrimEnd UMETA(DisplayName="Trim End", Tooltip="Trim whitespace from the end of the string."),
+	TrimStartAndEnd UMETA(DisplayName="Trim Start and End", Tooltip="Trim whitespace from the beginning and end of the string.")
 };
 
 UCLASS(MinimalAPI, BlueprintType, ClassGroup = (Procedural))
@@ -46,6 +51,13 @@ public:
 	virtual bool IsSupportedInputType(uint16 TypeId, uint32 InputIndex, bool& bHasSpecialRequirement) const override;
 	virtual uint16 GetOutputType(uint16 InputTypeId) const override;
 	//~End UPCGMetadataSettingsBase interface
+
+	//~Begin IPCGSettingsDefaultValueProvider interface
+#if WITH_EDITOR
+	virtual FString GetPinInitialDefaultValueString(FName PinLabel) const override { return PCG::Private::MetadataTraits<FString>::ZeroValueString(); }
+#endif // WITH_EDITOR
+	virtual EPCGMetadataTypes GetPinInitialDefaultValueType(FName PinLabel) const override { return EPCGMetadataTypes::String; }
+	//~End IPCGSettingsDefaultValueProvider interface
 
 public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings)

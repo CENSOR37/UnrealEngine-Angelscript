@@ -4,6 +4,7 @@
 
 #include "CoreGlobals.h"
 #include "Misc/TVariant.h"
+#include "Online/OnlineUtils.h"
 
 
 namespace UE::Online { class FOnlineError; }
@@ -220,7 +221,3 @@ FString ToLogString(const TOnlineResult<T>& Result)
 }
 
 /* UE::Online */ }
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Online/OnlineError.h"
-#endif

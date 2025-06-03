@@ -337,8 +337,9 @@ UTexture2D* ThumbnailGenerator::GenerateThumbnailFromEditorViewport()
 	}
 
     return Thumbnail;
-#endif
+#else
     return nullptr;
+#endif
 }
 
 UTexture2D* ThumbnailGenerator::GenerateThumbnailFromObjectThumbnail(UObject* Object)
@@ -371,7 +372,7 @@ UTexture2D* ThumbnailGenerator::GenerateThumbnailFromObjectThumbnail(UObject* Ob
             TArray<FColor> ResizedColors;
             ResizedColors.SetNum(VARIANT_MANAGER_THUMBNAIL_SIZE * VARIANT_MANAGER_THUMBNAIL_SIZE);
 
-			const bool bLinearSpace = false;
+			const bool bLinearSpace = true;
 			const bool bForceOpaqueOutput = false;
 			FImageUtils::ImageResize( Width, Height, OldColors, VARIANT_MANAGER_THUMBNAIL_SIZE, VARIANT_MANAGER_THUMBNAIL_SIZE, ResizedColors, bLinearSpace, bForceOpaqueOutput );
 

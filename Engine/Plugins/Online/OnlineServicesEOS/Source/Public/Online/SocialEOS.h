@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "CoreMinimal.h"
+#include "Online/OnlineServicesEOSGSTypes.h"
 #include "Online/SocialCommon.h"
 
 #if defined(EOS_PLATFORM_BASE_FILE_NAME)
@@ -13,31 +13,35 @@
 
 namespace UE::Online {
 
-class FOnlineServicesEOS;
+class FOnlineServicesEpicCommon;
 	
 class FSocialEOS : public FSocialCommon
 {
 public:
-	FSocialEOS(FOnlineServicesEOS& InServices);
+	using Super = FSocialCommon;
 
-	virtual void Initialize() override;
-	virtual void PreShutdown() override;
+	ONLINESERVICESEOS_API FSocialEOS(FOnlineServicesEpicCommon& InServices);
 
-	virtual TOnlineAsyncOpHandle<FQueryFriends> QueryFriends(FQueryFriends::Params&& Params) override;
-	virtual TOnlineResult<FGetFriends> GetFriends(FGetFriends::Params&& Params) override;
-	virtual TOnlineAsyncOpHandle<FSendFriendInvite> SendFriendInvite(FSendFriendInvite::Params&& Params) override;
-	virtual TOnlineAsyncOpHandle<FAcceptFriendInvite> AcceptFriendInvite(FAcceptFriendInvite::Params&& Params) override;
-	virtual TOnlineAsyncOpHandle<FRejectFriendInvite> RejectFriendInvite(FRejectFriendInvite::Params&& Params) override;
-	virtual TOnlineAsyncOpHandle<FBlockUser> BlockUser(FBlockUser::Params&& Params) override;
+	ONLINESERVICESEOS_API virtual void Initialize() override;
+	ONLINESERVICESEOS_API virtual void PreShutdown() override;
+
+	ONLINESERVICESEOS_API virtual TOnlineAsyncOpHandle<FQueryFriends> QueryFriends(FQueryFriends::Params&& Params) override;
+	ONLINESERVICESEOS_API virtual TOnlineResult<FGetFriends> GetFriends(FGetFriends::Params&& Params) override;
+	ONLINESERVICESEOS_API virtual TOnlineAsyncOpHandle<FSendFriendInvite> SendFriendInvite(FSendFriendInvite::Params&& Params) override;
+	ONLINESERVICESEOS_API virtual TOnlineAsyncOpHandle<FAcceptFriendInvite> AcceptFriendInvite(FAcceptFriendInvite::Params&& Params) override;
+	ONLINESERVICESEOS_API virtual TOnlineAsyncOpHandle<FRejectFriendInvite> RejectFriendInvite(FRejectFriendInvite::Params&& Params) override;
+	ONLINESERVICESEOS_API virtual TOnlineAsyncOpHandle<FBlockUser> BlockUser(FBlockUser::Params&& Params) override;
 
 protected:
-	void OnEOSFriendsUpdate(FAccountId LocalAccountId, FAccountId FriendAccountId, EOS_EFriendsStatus PreviousStatus, EOS_EFriendsStatus CurrentStatus);
+	ONLINESERVICESEOS_API void HandleFriendsUpdate(const EOS_Friends_OnFriendsUpdateInfo* Data);
+
+	ONLINESERVICESEOS_API FAccountId FindAccountId(const EOS_EpicAccountId EpicAccountId);
 
 	TMap<FAccountId, TMap<FAccountId, TSharedRef<FFriend>>> FriendsLists;
 	EOS_HFriends FriendsHandle = nullptr;
 	EOS_HUI UIHandle = nullptr;
 
-	EOS_NotificationId NotifyFriendsUpdateNotificationId = 0;
+	FEOSEventRegistrationPtr OnFriendsUpdate;
 };
 
 /* UE::Online */ }

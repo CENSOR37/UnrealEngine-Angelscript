@@ -29,223 +29,236 @@ namespace UnrealGameSync
 		private void InitializeComponent()
 		{
 			System.ComponentModel.ComponentResourceManager resources = new System.ComponentModel.ComponentResourceManager(typeof(PerforceSyncSettingsWindow));
-			this.OkButton = new System.Windows.Forms.Button();
-			this.CancButton = new System.Windows.Forms.Button();
-			this.ResetButton = new System.Windows.Forms.Button();
-			this.labelMaxCommandsPerBatch = new System.Windows.Forms.Label();
-			this.labelMaxSizePerBatch = new System.Windows.Forms.Label();
-			this.numericUpDownMaxSizePerBatch = new System.Windows.Forms.NumericUpDown();
-			this.numericUpDownMaxCommandsPerBatch = new System.Windows.Forms.NumericUpDown();
-			this.groupBoxSyncing = new System.Windows.Forms.GroupBox();
-			this.numericUpDownRetriesOnSyncError = new System.Windows.Forms.NumericUpDown();
-			this.labelRetriesOnSyncError = new System.Windows.Forms.Label();
-			this.numericUpDownSyncErrorRetryDelay = new System.Windows.Forms.NumericUpDown();
-			this.labelSyncErrorRetryDelay = new System.Windows.Forms.Label();
-			((System.ComponentModel.ISupportInitialize)(this.numericUpDownMaxSizePerBatch)).BeginInit();
-			((System.ComponentModel.ISupportInitialize)(this.numericUpDownMaxCommandsPerBatch)).BeginInit();
-			this.groupBoxSyncing.SuspendLayout();
-			((System.ComponentModel.ISupportInitialize)(this.numericUpDownRetriesOnSyncError)).BeginInit();
-			((System.ComponentModel.ISupportInitialize)(this.numericUpDownSyncErrorRetryDelay)).BeginInit();
-			this.SuspendLayout();
+			OkButton = new System.Windows.Forms.Button();
+			CancButton = new System.Windows.Forms.Button();
+			ResetButton = new System.Windows.Forms.Button();
+			labelMaxCommandsPerBatch = new System.Windows.Forms.Label();
+			labelMaxSizePerBatch = new System.Windows.Forms.Label();
+			numericUpDownMaxSizePerBatch = new System.Windows.Forms.NumericUpDown();
+			numericUpDownMaxCommandsPerBatch = new System.Windows.Forms.NumericUpDown();
+			groupBoxSyncing = new System.Windows.Forms.GroupBox();
+			UseNativeLibraryCheckBox = new System.Windows.Forms.CheckBox();
+			labelUseNativeLibrary = new System.Windows.Forms.Label();
+			FastSyncCheckBox = new System.Windows.Forms.CheckBox();
+			label1 = new System.Windows.Forms.Label();
+			numericUpDownRetriesOnSyncError = new System.Windows.Forms.NumericUpDown();
+			labelRetriesOnSyncError = new System.Windows.Forms.Label();
+			numericUpDownSyncErrorRetryDelay = new System.Windows.Forms.NumericUpDown();
+			labelSyncErrorRetryDelay = new System.Windows.Forms.Label();
+			((System.ComponentModel.ISupportInitialize)numericUpDownMaxSizePerBatch).BeginInit();
+			((System.ComponentModel.ISupportInitialize)numericUpDownMaxCommandsPerBatch).BeginInit();
+			groupBoxSyncing.SuspendLayout();
+			((System.ComponentModel.ISupportInitialize)numericUpDownRetriesOnSyncError).BeginInit();
+			((System.ComponentModel.ISupportInitialize)numericUpDownSyncErrorRetryDelay).BeginInit();
+			SuspendLayout();
 			// 
 			// OkButton
 			// 
-			this.OkButton.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Right)));
-			this.OkButton.Location = new System.Drawing.Point(418, 233);
-			this.OkButton.Margin = new System.Windows.Forms.Padding(5, 5, 5, 5);
-			this.OkButton.Name = "OkButton";
-			this.OkButton.Size = new System.Drawing.Size(131, 38);
-			this.OkButton.TabIndex = 12;
-			this.OkButton.Text = "Ok";
-			this.OkButton.UseVisualStyleBackColor = true;
-			this.OkButton.Click += new System.EventHandler(this.OkButton_Click);
+			OkButton.Anchor = System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Right;
+			OkButton.Location = new System.Drawing.Point(418, 370);
+			OkButton.Margin = new System.Windows.Forms.Padding(4, 4, 4, 4);
+			OkButton.Name = "OkButton";
+			OkButton.Size = new System.Drawing.Size(130, 38);
+			OkButton.TabIndex = 12;
+			OkButton.Text = "Ok";
+			OkButton.UseVisualStyleBackColor = true;
+			OkButton.Click += OkButton_Click;
 			// 
 			// CancButton
 			// 
-			this.CancButton.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Right)));
-			this.CancButton.DialogResult = System.Windows.Forms.DialogResult.Cancel;
-			this.CancButton.Location = new System.Drawing.Point(557, 233);
-			this.CancButton.Margin = new System.Windows.Forms.Padding(5, 5, 5, 5);
-			this.CancButton.Name = "CancButton";
-			this.CancButton.Size = new System.Drawing.Size(131, 38);
-			this.CancButton.TabIndex = 13;
-			this.CancButton.Text = "Cancel";
-			this.CancButton.UseVisualStyleBackColor = true;
-			this.CancButton.Click += new System.EventHandler(this.CancButton_Click);
+			CancButton.Anchor = System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Right;
+			CancButton.DialogResult = System.Windows.Forms.DialogResult.Cancel;
+			CancButton.Location = new System.Drawing.Point(556, 370);
+			CancButton.Margin = new System.Windows.Forms.Padding(4, 4, 4, 4);
+			CancButton.Name = "CancButton";
+			CancButton.Size = new System.Drawing.Size(130, 38);
+			CancButton.TabIndex = 13;
+			CancButton.Text = "Cancel";
+			CancButton.UseVisualStyleBackColor = true;
+			CancButton.Click += CancButton_Click;
 			// 
 			// ResetButton
 			// 
-			this.ResetButton.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left)));
-			this.ResetButton.Location = new System.Drawing.Point(18, 233);
-			this.ResetButton.Margin = new System.Windows.Forms.Padding(5, 5, 5, 5);
-			this.ResetButton.Name = "ResetButton";
-			this.ResetButton.Size = new System.Drawing.Size(179, 38);
-			this.ResetButton.TabIndex = 11;
-			this.ResetButton.Text = "Reset to Default";
-			this.ResetButton.UseVisualStyleBackColor = true;
-			this.ResetButton.Click += new System.EventHandler(this.ResetButton_Click);
+			ResetButton.Anchor = System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left;
+			ResetButton.Location = new System.Drawing.Point(18, 370);
+			ResetButton.Margin = new System.Windows.Forms.Padding(4, 4, 4, 4);
+			ResetButton.Name = "ResetButton";
+			ResetButton.Size = new System.Drawing.Size(178, 38);
+			ResetButton.TabIndex = 11;
+			ResetButton.Text = "Reset to Default";
+			ResetButton.UseVisualStyleBackColor = true;
+			ResetButton.Click += ResetButton_Click;
 			// 
 			// labelMaxCommandsPerBatch
 			// 
-			this.labelMaxCommandsPerBatch.AutoSize = true;
-			this.labelMaxCommandsPerBatch.Location = new System.Drawing.Point(10, 47);
-			this.labelMaxCommandsPerBatch.Margin = new System.Windows.Forms.Padding(5, 0, 5, 0);
-			this.labelMaxCommandsPerBatch.Name = "labelMaxCommandsPerBatch";
-			this.labelMaxCommandsPerBatch.Size = new System.Drawing.Size(223, 25);
-			this.labelMaxCommandsPerBatch.TabIndex = 5;
-			this.labelMaxCommandsPerBatch.Text = "Max Commands Per Batch:";
+			labelMaxCommandsPerBatch.AutoSize = true;
+			labelMaxCommandsPerBatch.Location = new System.Drawing.Point(10, 46);
+			labelMaxCommandsPerBatch.Margin = new System.Windows.Forms.Padding(4, 0, 4, 0);
+			labelMaxCommandsPerBatch.Name = "labelMaxCommandsPerBatch";
+			labelMaxCommandsPerBatch.Size = new System.Drawing.Size(223, 25);
+			labelMaxCommandsPerBatch.TabIndex = 5;
+			labelMaxCommandsPerBatch.Text = "Max Commands Per Batch:";
 			// 
 			// labelMaxSizePerBatch
 			// 
-			this.labelMaxSizePerBatch.AutoSize = true;
-			this.labelMaxSizePerBatch.Location = new System.Drawing.Point(10, 90);
-			this.labelMaxSizePerBatch.Margin = new System.Windows.Forms.Padding(5, 0, 5, 0);
-			this.labelMaxSizePerBatch.Name = "labelMaxSizePerBatch";
-			this.labelMaxSizePerBatch.Size = new System.Drawing.Size(203, 25);
-			this.labelMaxSizePerBatch.TabIndex = 7;
-			this.labelMaxSizePerBatch.Text = "Max Size Per Batch (MB):";
+			labelMaxSizePerBatch.AutoSize = true;
+			labelMaxSizePerBatch.Location = new System.Drawing.Point(10, 90);
+			labelMaxSizePerBatch.Margin = new System.Windows.Forms.Padding(4, 0, 4, 0);
+			labelMaxSizePerBatch.Name = "labelMaxSizePerBatch";
+			labelMaxSizePerBatch.Size = new System.Drawing.Size(203, 25);
+			labelMaxSizePerBatch.TabIndex = 7;
+			labelMaxSizePerBatch.Text = "Max Size Per Batch (MB):";
 			// 
 			// numericUpDownMaxSizePerBatch
 			// 
-			this.numericUpDownMaxSizePerBatch.Increment = new decimal(new int[] {
-			64,
-			0,
-			0,
-			0});
-			this.numericUpDownMaxSizePerBatch.Location = new System.Drawing.Point(390, 86);
-			this.numericUpDownMaxSizePerBatch.Margin = new System.Windows.Forms.Padding(5, 5, 5, 5);
-			this.numericUpDownMaxSizePerBatch.Maximum = new decimal(new int[] {
-			8192,
-			0,
-			0,
-			0});
-			this.numericUpDownMaxSizePerBatch.Name = "numericUpDownMaxSizePerBatch";
-			this.numericUpDownMaxSizePerBatch.Size = new System.Drawing.Size(270, 31);
-			this.numericUpDownMaxSizePerBatch.TabIndex = 8;
+			numericUpDownMaxSizePerBatch.Increment = new decimal(new int[] { 64, 0, 0, 0 });
+			numericUpDownMaxSizePerBatch.Location = new System.Drawing.Point(390, 86);
+			numericUpDownMaxSizePerBatch.Margin = new System.Windows.Forms.Padding(4, 4, 4, 4);
+			numericUpDownMaxSizePerBatch.Maximum = new decimal(new int[] { 8192, 0, 0, 0 });
+			numericUpDownMaxSizePerBatch.Name = "numericUpDownMaxSizePerBatch";
+			numericUpDownMaxSizePerBatch.Size = new System.Drawing.Size(270, 31);
+			numericUpDownMaxSizePerBatch.TabIndex = 8;
 			// 
 			// numericUpDownMaxCommandsPerBatch
 			// 
-			this.numericUpDownMaxCommandsPerBatch.Increment = new decimal(new int[] {
-			50,
-			0,
-			0,
-			0});
-			this.numericUpDownMaxCommandsPerBatch.Location = new System.Drawing.Point(390, 43);
-			this.numericUpDownMaxCommandsPerBatch.Margin = new System.Windows.Forms.Padding(5, 5, 5, 5);
-			this.numericUpDownMaxCommandsPerBatch.Maximum = new decimal(new int[] {
-			1000,
-			0,
-			0,
-			0});
-			this.numericUpDownMaxCommandsPerBatch.Name = "numericUpDownMaxCommandsPerBatch";
-			this.numericUpDownMaxCommandsPerBatch.Size = new System.Drawing.Size(270, 31);
-			this.numericUpDownMaxCommandsPerBatch.TabIndex = 6;
+			numericUpDownMaxCommandsPerBatch.Increment = new decimal(new int[] { 50, 0, 0, 0 });
+			numericUpDownMaxCommandsPerBatch.Location = new System.Drawing.Point(390, 44);
+			numericUpDownMaxCommandsPerBatch.Margin = new System.Windows.Forms.Padding(4, 4, 4, 4);
+			numericUpDownMaxCommandsPerBatch.Maximum = new decimal(new int[] { 1000, 0, 0, 0 });
+			numericUpDownMaxCommandsPerBatch.Name = "numericUpDownMaxCommandsPerBatch";
+			numericUpDownMaxCommandsPerBatch.Size = new System.Drawing.Size(270, 31);
+			numericUpDownMaxCommandsPerBatch.TabIndex = 6;
 			// 
 			// groupBoxSyncing
 			// 
-			this.groupBoxSyncing.Anchor = ((System.Windows.Forms.AnchorStyles)((((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Bottom) 
-			| System.Windows.Forms.AnchorStyles.Left) 
-			| System.Windows.Forms.AnchorStyles.Right)));
-			this.groupBoxSyncing.Controls.Add(this.numericUpDownRetriesOnSyncError);
-			this.groupBoxSyncing.Controls.Add(this.labelRetriesOnSyncError);
-			this.groupBoxSyncing.Controls.Add(this.numericUpDownSyncErrorRetryDelay);
-			this.groupBoxSyncing.Controls.Add(this.labelSyncErrorRetryDelay);
-			this.groupBoxSyncing.Controls.Add(this.numericUpDownMaxCommandsPerBatch);
-			this.groupBoxSyncing.Controls.Add(this.numericUpDownMaxSizePerBatch);
-			this.groupBoxSyncing.Controls.Add(this.labelMaxSizePerBatch);
-			this.groupBoxSyncing.Controls.Add(this.labelMaxCommandsPerBatch);
-			this.groupBoxSyncing.Location = new System.Drawing.Point(18, 18);
-			this.groupBoxSyncing.Margin = new System.Windows.Forms.Padding(5, 5, 5, 5);
-			this.groupBoxSyncing.Name = "groupBoxSyncing";
-			this.groupBoxSyncing.Padding = new System.Windows.Forms.Padding(5, 5, 5, 5);
-			this.groupBoxSyncing.Size = new System.Drawing.Size(670, 208);
-			this.groupBoxSyncing.TabIndex = 0;
-			this.groupBoxSyncing.TabStop = false;
-			this.groupBoxSyncing.Text = "Syncing";
+			groupBoxSyncing.Anchor = System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left | System.Windows.Forms.AnchorStyles.Right;
+			groupBoxSyncing.Controls.Add(UseNativeLibraryCheckBox);
+			groupBoxSyncing.Controls.Add(labelUseNativeLibrary);
+			groupBoxSyncing.Controls.Add(FastSyncCheckBox);
+			groupBoxSyncing.Controls.Add(label1);
+			groupBoxSyncing.Controls.Add(numericUpDownRetriesOnSyncError);
+			groupBoxSyncing.Controls.Add(labelRetriesOnSyncError);
+			groupBoxSyncing.Controls.Add(numericUpDownSyncErrorRetryDelay);
+			groupBoxSyncing.Controls.Add(labelSyncErrorRetryDelay);
+			groupBoxSyncing.Controls.Add(numericUpDownMaxCommandsPerBatch);
+			groupBoxSyncing.Controls.Add(numericUpDownMaxSizePerBatch);
+			groupBoxSyncing.Controls.Add(labelMaxSizePerBatch);
+			groupBoxSyncing.Controls.Add(labelMaxCommandsPerBatch);
+			groupBoxSyncing.Location = new System.Drawing.Point(18, 18);
+			groupBoxSyncing.Margin = new System.Windows.Forms.Padding(4, 4, 4, 4);
+			groupBoxSyncing.Name = "groupBoxSyncing";
+			groupBoxSyncing.Padding = new System.Windows.Forms.Padding(4, 4, 4, 4);
+			groupBoxSyncing.Size = new System.Drawing.Size(670, 346);
+			groupBoxSyncing.TabIndex = 0;
+			groupBoxSyncing.TabStop = false;
+			groupBoxSyncing.Text = "Syncing";
+			// 
+			// UseNativeLibraryCheckBox
+			// 
+			UseNativeLibraryCheckBox.AutoSize = true;
+			UseNativeLibraryCheckBox.Location = new System.Drawing.Point(390, 250);
+			UseNativeLibraryCheckBox.Margin = new System.Windows.Forms.Padding(4, 4, 4, 4);
+			UseNativeLibraryCheckBox.Name = "UseNativeLibraryCheckBox";
+			UseNativeLibraryCheckBox.Size = new System.Drawing.Size(22, 21);
+			UseNativeLibraryCheckBox.TabIndex = 18;
+			UseNativeLibraryCheckBox.UseVisualStyleBackColor = true;
+			// 
+			// labelUseNativeLibrary
+			// 
+			labelUseNativeLibrary.AutoSize = true;
+			labelUseNativeLibrary.Location = new System.Drawing.Point(10, 250);
+			labelUseNativeLibrary.Margin = new System.Windows.Forms.Padding(4, 0, 4, 0);
+			labelUseNativeLibrary.Name = "labelUseNativeLibrary";
+			labelUseNativeLibrary.Size = new System.Drawing.Size(154, 25);
+			labelUseNativeLibrary.TabIndex = 17;
+			labelUseNativeLibrary.Text = "Use Native Library";
+			// 
+			// FastSyncCheckBox
+			// 
+			FastSyncCheckBox.AutoSize = true;
+			FastSyncCheckBox.Location = new System.Drawing.Point(390, 213);
+			FastSyncCheckBox.Margin = new System.Windows.Forms.Padding(4, 4, 4, 4);
+			FastSyncCheckBox.Name = "FastSyncCheckBox";
+			FastSyncCheckBox.Size = new System.Drawing.Size(22, 21);
+			FastSyncCheckBox.TabIndex = 18;
+			FastSyncCheckBox.UseVisualStyleBackColor = true;
+			// 
+			// label1
+			// 
+			label1.AutoSize = true;
+			label1.Location = new System.Drawing.Point(10, 213);
+			label1.Margin = new System.Windows.Forms.Padding(4, 0, 4, 0);
+			label1.Name = "label1";
+			label1.Size = new System.Drawing.Size(234, 25);
+			label1.TabIndex = 17;
+			label1.Text = "Use Fast Sync (experimental)";
 			// 
 			// numericUpDownRetriesOnSyncError
 			// 
-			this.numericUpDownRetriesOnSyncError.Increment = new decimal(new int[] {
-			64,
-			0,
-			0,
-			0});
-			this.numericUpDownRetriesOnSyncError.Location = new System.Drawing.Point(390, 128);
-			this.numericUpDownRetriesOnSyncError.Margin = new System.Windows.Forms.Padding(5, 5, 5, 5);
-			this.numericUpDownRetriesOnSyncError.Maximum = new decimal(new int[] {
-			8192,
-			0,
-			0,
-			0});
-			this.numericUpDownRetriesOnSyncError.Name = "numericUpDownRetriesOnSyncError";
-			this.numericUpDownRetriesOnSyncError.Size = new System.Drawing.Size(270, 31);
-			this.numericUpDownRetriesOnSyncError.TabIndex = 14;
+			numericUpDownRetriesOnSyncError.Increment = new decimal(new int[] { 64, 0, 0, 0 });
+			numericUpDownRetriesOnSyncError.Location = new System.Drawing.Point(390, 128);
+			numericUpDownRetriesOnSyncError.Margin = new System.Windows.Forms.Padding(4, 4, 4, 4);
+			numericUpDownRetriesOnSyncError.Maximum = new decimal(new int[] { 8192, 0, 0, 0 });
+			numericUpDownRetriesOnSyncError.Name = "numericUpDownRetriesOnSyncError";
+			numericUpDownRetriesOnSyncError.Size = new System.Drawing.Size(270, 31);
+			numericUpDownRetriesOnSyncError.TabIndex = 14;
 			// 
 			// labelRetriesOnSyncError
 			// 
-			this.labelRetriesOnSyncError.AutoSize = true;
-			this.labelRetriesOnSyncError.Location = new System.Drawing.Point(10, 132);
-			this.labelRetriesOnSyncError.Margin = new System.Windows.Forms.Padding(5, 0, 5, 0);
-			this.labelRetriesOnSyncError.Name = "labelRetriesOnSyncError";
-			this.labelRetriesOnSyncError.Size = new System.Drawing.Size(177, 25);
-			this.labelRetriesOnSyncError.TabIndex = 13;
-			this.labelRetriesOnSyncError.Text = "Retries on sync error:";
+			labelRetriesOnSyncError.AutoSize = true;
+			labelRetriesOnSyncError.Location = new System.Drawing.Point(10, 132);
+			labelRetriesOnSyncError.Margin = new System.Windows.Forms.Padding(4, 0, 4, 0);
+			labelRetriesOnSyncError.Name = "labelRetriesOnSyncError";
+			labelRetriesOnSyncError.Size = new System.Drawing.Size(177, 25);
+			labelRetriesOnSyncError.TabIndex = 13;
+			labelRetriesOnSyncError.Text = "Retries on sync error:";
 			// 
 			// numericUpDownSyncErrorRetryDelay
 			// 
-			this.numericUpDownSyncErrorRetryDelay.Increment = new decimal(new int[] {
-			64,
-			0,
-			0,
-			0});
-			this.numericUpDownSyncErrorRetryDelay.Location = new System.Drawing.Point(390, 170);
-			this.numericUpDownSyncErrorRetryDelay.Margin = new System.Windows.Forms.Padding(5, 5, 5, 5);
-			this.numericUpDownSyncErrorRetryDelay.Maximum = new decimal(new int[] {
-			8192,
-			0,
-			0,
-			0});
-			this.numericUpDownSyncErrorRetryDelay.Name = "numericUpDownSyncErrorRetryDelay";
-			this.numericUpDownSyncErrorRetryDelay.Size = new System.Drawing.Size(270, 31);
-			this.numericUpDownSyncErrorRetryDelay.TabIndex = 16;
+			numericUpDownSyncErrorRetryDelay.Increment = new decimal(new int[] { 64, 0, 0, 0 });
+			numericUpDownSyncErrorRetryDelay.Location = new System.Drawing.Point(390, 170);
+			numericUpDownSyncErrorRetryDelay.Margin = new System.Windows.Forms.Padding(4, 4, 4, 4);
+			numericUpDownSyncErrorRetryDelay.Maximum = new decimal(new int[] { 8192, 0, 0, 0 });
+			numericUpDownSyncErrorRetryDelay.Name = "numericUpDownSyncErrorRetryDelay";
+			numericUpDownSyncErrorRetryDelay.Size = new System.Drawing.Size(270, 31);
+			numericUpDownSyncErrorRetryDelay.TabIndex = 16;
 			// 
 			// labelSyncErrorRetryDelay
 			// 
-			this.labelSyncErrorRetryDelay.AutoSize = true;
-			this.labelSyncErrorRetryDelay.Location = new System.Drawing.Point(10, 174);
-			this.labelSyncErrorRetryDelay.Margin = new System.Windows.Forms.Padding(5, 0, 5, 0);
-			this.labelSyncErrorRetryDelay.Name = "labelSyncErrorRetryDelay";
-			this.labelSyncErrorRetryDelay.Size = new System.Drawing.Size(177, 25);
-			this.labelSyncErrorRetryDelay.TabIndex = 15;
-			this.labelSyncErrorRetryDelay.Text = "Sync error retry delay (ms):";
+			labelSyncErrorRetryDelay.AutoSize = true;
+			labelSyncErrorRetryDelay.Location = new System.Drawing.Point(10, 174);
+			labelSyncErrorRetryDelay.Margin = new System.Windows.Forms.Padding(4, 0, 4, 0);
+			labelSyncErrorRetryDelay.Name = "labelSyncErrorRetryDelay";
+			labelSyncErrorRetryDelay.Size = new System.Drawing.Size(222, 25);
+			labelSyncErrorRetryDelay.TabIndex = 15;
+			labelSyncErrorRetryDelay.Text = "Sync error retry delay (ms):";
 			// 
 			// PerforceSyncSettingsWindow
 			// 
-			this.AcceptButton = this.OkButton;
-			this.AutoScaleDimensions = new System.Drawing.SizeF(144F, 144F);
-			this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Dpi;
-			this.CancelButton = this.CancButton;
-			this.ClientSize = new System.Drawing.Size(706, 288);
-			this.ControlBox = false;
-			this.Controls.Add(this.ResetButton);
-			this.Controls.Add(this.CancButton);
-			this.Controls.Add(this.OkButton);
-			this.Controls.Add(this.groupBoxSyncing);
-			this.Icon = ((System.Drawing.Icon)(resources.GetObject("$this.Icon")));
-			this.Margin = new System.Windows.Forms.Padding(5, 5, 5, 5);
-			this.Name = "PerforceSyncSettingsWindow";
-			this.ShowInTaskbar = false;
-			this.StartPosition = System.Windows.Forms.FormStartPosition.CenterParent;
-			this.Text = "Perforce Sync Settings";
-			this.Load += new System.EventHandler(this.PerforceSettingsWindow_Load);
-			((System.ComponentModel.ISupportInitialize)(this.numericUpDownMaxSizePerBatch)).EndInit();
-			((System.ComponentModel.ISupportInitialize)(this.numericUpDownMaxCommandsPerBatch)).EndInit();
-			this.groupBoxSyncing.ResumeLayout(false);
-			this.groupBoxSyncing.PerformLayout();
-			((System.ComponentModel.ISupportInitialize)(this.numericUpDownRetriesOnSyncError)).EndInit();
-			((System.ComponentModel.ISupportInitialize)(this.numericUpDownSyncErrorRetryDelay)).EndInit();
-			this.ResumeLayout(false);
-
+			AcceptButton = OkButton;
+			AutoScaleDimensions = new System.Drawing.SizeF(144F, 144F);
+			AutoScaleMode = System.Windows.Forms.AutoScaleMode.Dpi;
+			CancelButton = CancButton;
+			ClientSize = new System.Drawing.Size(706, 426);
+			ControlBox = false;
+			Controls.Add(ResetButton);
+			Controls.Add(CancButton);
+			Controls.Add(OkButton);
+			Controls.Add(groupBoxSyncing);
+			Icon = (System.Drawing.Icon)resources.GetObject("$this.Icon");
+			Margin = new System.Windows.Forms.Padding(4, 4, 4, 4);
+			Name = "PerforceSyncSettingsWindow";
+			ShowInTaskbar = false;
+			StartPosition = System.Windows.Forms.FormStartPosition.CenterParent;
+			Text = "Perforce Sync Settings";
+			Load += PerforceSettingsWindow_Load;
+			((System.ComponentModel.ISupportInitialize)numericUpDownMaxSizePerBatch).EndInit();
+			((System.ComponentModel.ISupportInitialize)numericUpDownMaxCommandsPerBatch).EndInit();
+			groupBoxSyncing.ResumeLayout(false);
+			groupBoxSyncing.PerformLayout();
+			((System.ComponentModel.ISupportInitialize)numericUpDownRetriesOnSyncError).EndInit();
+			((System.ComponentModel.ISupportInitialize)numericUpDownSyncErrorRetryDelay).EndInit();
+			ResumeLayout(false);
 		}
 
 		#endregion
@@ -261,5 +274,9 @@ namespace UnrealGameSync
 		private System.Windows.Forms.Label labelRetriesOnSyncError;
 		private System.Windows.Forms.NumericUpDown numericUpDownSyncErrorRetryDelay;
 		private System.Windows.Forms.Label labelSyncErrorRetryDelay;
+		private System.Windows.Forms.CheckBox FastSyncCheckBox;
+		private System.Windows.Forms.Label label1;
+		private System.Windows.Forms.CheckBox UseNativeLibraryCheckBox;
+		private System.Windows.Forms.Label labelUseNativeLibrary;
 	}
 }

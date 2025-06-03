@@ -9,6 +9,7 @@
 #include "CoreMinimal.h"
 #include "DynamicMesh/DynamicMesh3.h"
 #include "IndexTypes.h"
+#include "Math/Sphere.h"
 #include "Math/UnrealMathSSE.h"
 #include "Math/Vector.h"
 #include "MathUtil.h"
@@ -110,6 +111,15 @@ struct FNegativeSpaceSampleSettings
 	// Note: Assumed to be in world space
 	TFunction<double(FVector Pos)> OptionalObstacleSDF;
 
+	// Optional function to define a bias (scalar multiplier) for the ReduceRadiusMargin value, to support scaling the tolerance based on location or direction to surfaces.
+	// The custom method takes the reference mesh, nearest triangle ID on that mesh, and the query position,
+	// and returns a scale factor between 0 and 1 to apply to the ReduceRadiusMargin
+	TFunction<double(const FDynamicMesh3& Mesh, int32 NearTID, FVector3d QueryPos)> CustomRadiusMarginScale;
+
+	// Margin scales should be between this value and 1.0. When the MinCustomMarginScale is 1.0, no custom scaling is applied.
+	// Should be greater than 0. Note that the sampling will be more expensive to compute for smaller minimum scale values.
+	double MinCustomMarginScale = 1.0;
+
 	// @return the scale factor that has been applied by Rescale()
 	double GetAppliedScaleFactor() const
 	{
@@ -140,6 +150,7 @@ struct FNegativeSpaceSampleSettings
 		ReduceRadiusMargin = FMath::Max(0.0, ReduceRadiusMargin);
 		MinRadius = FMath::Max(0.0, MinRadius);
 		MaxVoxelsPerDim = FMath::Clamp(MaxVoxelsPerDim, 4, 1290);
+		MinCustomMarginScale = FMath::Clamp(MinCustomMarginScale, .1, 1.0);
 	}
 
 	// helper to evaluate OptionalObstacleSDF for local positions
@@ -233,7 +244,7 @@ public:
 		}
 	}
 
-	void AppendSpheres(TArrayView<const FSphere> Spheres)
+	void AppendSpheres(TArrayView<const UE::Math::TSphere<double>> Spheres)
 	{
 		const int32 AddCount = Spheres.Num();
 		const int32 OrigCount = Position.Num();
@@ -252,11 +263,41 @@ public:
 		Radius.Add(InRadius);
 	}
 
+	// Apply transform to spheres
+	// Note: Non-uniform scales will scale the radius by the smallest scale axis's magnitude (matching how physics collision transforms spheres)
+	void ApplyTransform(const FTransform& Transform)
+	{
+		TransformRange(0, Position.Num(), Transform);
+	}
+
+	// Append spheres from Other w/ the given Transform
+	// Note: Non-uniform scales will scale the radius by the smallest scale axis's magnitude (matching how physics collision transforms spheres)
+	void AppendTransformed(const FSphereCovering& Other, const FTransform& Transform)
+	{
+		int32 AppendStart = Position.Num();
+		Position.Append(Other.Position);
+		Radius.Append(Other.Radius);
+		TransformRange(AppendStart, Position.Num(), Transform);
+	}
+
 private:
 	// Sphere centers
 	TArray<FVector3d> Position;
 	// Sphere radii
 	TArray<double> Radius;
+
+	void TransformRange(const int32 Start, const int32 Max, const FTransform& Transform)
+	{
+		for (int32 Idx = Start; Idx < Max; ++Idx)
+		{
+			Position[Idx] = Transform.TransformPosition(Position[Idx]);
+		}
+		double RadiusScale = Transform.GetScale3D().GetAbsMin();
+		for (int32 Idx = Start; Idx < Max; ++Idx)
+		{
+			Radius[Idx] *= RadiusScale;
+		}
+	}
 };
 
 
@@ -280,6 +321,11 @@ public:
 		// Whether to attempt to merge boundary edges before processing
 		bool bMergeEdges = true;
 
+		// If greater than zero, we can 'inflate' the input shape by this amount along any degenerate axes in cases where the hull failed to construct due to the input being coplanar/colinear
+		// Note: If passed to the FConvexDecomposition3 constructor, will also set the similar ThickenAfterHullFailure 
+		// member, which applies to generated parts of the decomposition.
+		double ThickenInputAfterHullFailure = 0.0;
+
 		// CustomPreprocess takes the mesh to process, and that mesh's bounding box, and updates the mesh in place
 		// Applied after discarding attributes and applying Merge Edges (if enabled)
 		// Can be used e.g. to simplify/repair/solidify the input
@@ -288,6 +334,7 @@ public:
 
 	FConvexDecomposition3(const FDynamicMesh3& SourceMesh, const FPreprocessMeshOptions& Options)
 	{
+		ThickenAfterHullFailure = Options.ThickenInputAfterHullFailure;
 		InitializeFromMesh(SourceMesh, Options);
 	}
 
@@ -332,6 +379,14 @@ public:
 	 * @param FaceVertexOffset	Indices from the Faces array are optionally offset by this value.  Useful e.g. to take slices of the multi-geometry vertex and face buffers of FGeometryCollection.
 	 */
 	GEOMETRYCORE_API void InitializeFromIndexMesh(TArrayView<const FVector3f> Vertices, TArrayView<const FIntVector> Faces, bool bMergeEdges, int32 FaceVertexOffset = 0);
+	/**
+	 * Initialize convex decomposition with a triangle index mesh
+	 * @param Vertices			Vertex buffer for mesh to decompose
+	 * @param Faces				Triangle buffer for mesh to decompose
+	 * @param Options			Options for pre-processing the mesh before decomposition (e.g., to weld matching edges, thicken degenerate inputs, or to run a general pre-process lambda function)
+	 * @param FaceVertexOffset	Indices from the Faces array are optionally offset by this value.  Useful e.g. to take slices of the multi-geometry vertex and face buffers of FGeometryCollection.
+	 */
+	GEOMETRYCORE_API void InitializeFromIndexMesh(TArrayView<const FVector3f> Vertices, TArrayView<const FIntVector> Faces, const FPreprocessMeshOptions& Options, int32 FaceVertexOffset = 0);
 
 	/**
 	 * Find negative space that should be protected. Uses the mesh passed on construction or to InitializeFromMesh or InitializeFromIndexMesh
@@ -567,6 +622,7 @@ public:
 		FConvexPart() {}
 		FConvexPart(const FDynamicMesh3& SourceMesh, bool bMergeEdges, FTransformSRT3d& TransformOut);
 		FConvexPart(const FDynamicMesh3& SourceMesh, const FConvexDecomposition3::FPreprocessMeshOptions& Options, FTransformSRT3d& TransformOut);
+		FConvexPart(TArrayView<const FVector3f> Vertices, TArrayView<const FIntVector3> Faces, const FConvexDecomposition3::FPreprocessMeshOptions& Options, FTransformSRT3d& TransformOut, int32 FaceVertexOffset = 0);
 		FConvexPart(TArrayView<const FVector3f> Vertices, TArrayView<const FIntVector3> Faces, bool bMergeEdges, FTransformSRT3d& TransformOut, int32 FaceVertexOffset = 0);
 
 		// Allow direct construction of a compact part (e.g. to allow construction of a pre-existing convex hull)
@@ -654,7 +710,7 @@ public:
 		}
 
 		// Helper to create hull after InternalGeo is set
-		bool ComputeHull(bool bComputePlanes = true);
+		bool ComputeHull(bool bComputePlanes = true, double ThickenAfterHullFailureInLocalSpace = 0.0);
 
 		// Helper to compute volumes, centroid, bounds, etc after the convex part is initialized
 		void ComputeStats();

@@ -98,6 +98,8 @@ void UMassActorSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	{
 		ActorManager = MakeShareable(new FMassActorManager(EntitySubsystem->GetMutableEntityManager().AsShared()));
 	}
+
+	OverrideSubsystemTraits<UMassActorSubsystem>(Collection);
 }
 
 void UMassActorSubsystem::Deinitialize()
@@ -127,7 +129,13 @@ FMassEntityHandle FMassActorManager::GetEntityHandleFromActor(const TObjectKey<c
 		return FMassEntityManager::InvalidEntity;
 	}
 
-	check(TObjectKey<const AActor>(GetActorFromHandle(*Entity, FMassActorFragment::EActorAccess::IncludeUnreachable)) == Actor);
+	checkCode
+	(
+		const TObjectKey<const AActor> ActorKey(GetActorFromHandle(*Entity, FMassActorFragment::EActorAccess::IncludeUnreachable));
+		checkf(ActorKey == Actor || ActorKey == TObjectKey<const AActor>()
+			, TEXT("Actor associated to the Entity handle should either match or not be set (FMassActorFragment/UMassAgentComponent not used)"));
+	);
+
 	return *Entity;
 }
 

@@ -4,8 +4,10 @@
 #include "Templates/UnrealTemplate.h"
 #include "Containers/Array.h"
 #include "Containers/UnrealString.h"
+#include "Misc/AutomationTest.h"
 #include "Misc/DateTime.h"
 #include "CoreGlobals.h"
+#include "AutoRTFM.h"
 #include "Internationalization/Text.h"
 #include "Internationalization/Culture.h"
 #include "Internationalization/FastDecimalFormat.h"
@@ -570,7 +572,7 @@ public:
 						I18N.SetCurrentCulture("fr-CA");
 
 						// Need the FText to be rebuilt in fr-CA.
-						FormattedTestLayer2.ToString();
+						(void)FormattedTestLayer2.ToString();
 
 
 						if (AsNumberTest1.CompareTo(FText::AsNumber(5.5421)) != 0)
@@ -651,7 +653,7 @@ public:
 					}
 
 					// Rebuild in LEET so that when we build the source string the DisplayString is still in LEET. 
-					FormattedTestLayer2.ToString();
+					(void)FormattedTestLayer2.ToString();
 
 					{
 						I18N.RestoreCultureState(OriginalCultureState);
@@ -1160,7 +1162,7 @@ TEST_CASE_NAMED(FTextNumericParsingTest, "System::Core::Misc::TextNumericParsing
 	Instance.TextNumericParsingTest();
 }
 
-TEST_CASE_NAMED(FTextStringificationTest, "System::Core::Misc::TextStringification", "[.][EditorContext][ClientContext][EngineFilter]")
+static void RunTestCasesForSystem_Core_Misc_TextStringification()
 {
 	FInternationalization& I18N = FInternationalization::Get();
 
@@ -1205,8 +1207,16 @@ TEST_CASE_NAMED(FTextStringificationTest, "System::Core::Misc::TextStringificati
 		}
 	};
 
-#define TEST(Text, Str) DoSingleTest(Text, TEXT(Str), TEXT(#Text), true)
-#define TEST_EX(Text, Str, ImportCpp) DoSingleTest(Text, TEXT(Str), TEXT(#Text), ImportCpp)
+#define TEST(Text, Str)                       DoSingleTest(Text, TEXT(Str), TEXT(#Text), true)
+#define TEST_EX(Text, Str, ImportCpp)         DoSingleTest(Text, TEXT(Str), TEXT(#Text), ImportCpp)
+
+#if UE_ENABLE_ICU
+	#define TEST_ICU(Text, Str)               DoSingleTest(Text, TEXT(Str), TEXT(#Text), true)
+	#define TEST_EX_ICU(Text, Str, ImportCpp) DoSingleTest(Text, TEXT(Str), TEXT(#Text), ImportCpp)
+#else
+	#define TEST_ICU(Text, Str)              
+	#define TEST_EX_ICU(Text, Str, ImportCpp)
+#endif
 
 	// Add the test string table, but only if it isn't already!
 	if (!FStringTableRegistry::Get().FindStringTable("Core.Tests.TextFormatTest"))
@@ -1232,27 +1242,27 @@ TEST_CASE_NAMED(FTextStringificationTest, "System::Core::Misc::TextStringificati
 	TEST(LOCGEN_NUMBER_GROUPED(12.5f, ""), "LOCGEN_NUMBER_GROUPED(12.500000f, \"\")");
 	TEST(LOCGEN_NUMBER_UNGROUPED(12.5f, ""), "LOCGEN_NUMBER_UNGROUPED(12.500000f, \"\")");
 	TEST(LOCGEN_NUMBER_CUSTOM(+10, SetAlwaysSign(true).SetRoundingMode(ERoundingMode::ToZero).SetMinimumFractionalDigits(2), ""), "LOCGEN_NUMBER_CUSTOM(10, SetAlwaysSign(true).SetRoundingMode(ERoundingMode::ToZero).SetMinimumFractionalDigits(2), \"\")");
-	TEST(LOCGEN_NUMBER(-10, "en"), "LOCGEN_NUMBER(-10, \"en\")");
+	TEST_ICU(LOCGEN_NUMBER(-10, "en"), "LOCGEN_NUMBER(-10, \"en\")");
 
 	TEST(LOCGEN_PERCENT(0.1f, ""), "LOCGEN_PERCENT(0.100000f, \"\")");
 	TEST(LOCGEN_PERCENT_GROUPED(0.1f, ""), "LOCGEN_PERCENT_GROUPED(0.100000f, \"\")");
 	TEST(LOCGEN_PERCENT_UNGROUPED(0.1f, ""), "LOCGEN_PERCENT_UNGROUPED(0.100000f, \"\")");
 	TEST(LOCGEN_PERCENT_CUSTOM(0.1f, SetAlwaysSign(true).SetRoundingMode(ERoundingMode::ToZero).SetMinimumFractionalDigits(2), ""), "LOCGEN_PERCENT_CUSTOM(0.100000f, SetAlwaysSign(true).SetRoundingMode(ERoundingMode::ToZero).SetMinimumFractionalDigits(2), \"\")");
-	TEST(LOCGEN_PERCENT(0.1, "en"), "LOCGEN_PERCENT(0.100000, \"en\")");
+	TEST_ICU(LOCGEN_PERCENT(0.1, "en"), "LOCGEN_PERCENT(0.100000, \"en\")");
 
 	TEST(LOCGEN_CURRENCY(125, "USD", ""), "LOCGEN_CURRENCY(125, \"USD\", \"\")");
-	TEST_EX(FText::AsCurrency(1.25f, TEXT("USD"), nullptr, FInternationalization::Get().GetCulture(TEXT("en"))), "LOCGEN_CURRENCY(125, \"USD\", \"en\")", false);
+	TEST_EX_ICU(FText::AsCurrency(1.25f, TEXT("USD"), nullptr, FInternationalization::Get().GetCulture(TEXT("en"))), "LOCGEN_CURRENCY(125, \"USD\", \"en\")", false);
 
-	TEST(LOCGEN_DATE_UTC(1526342400, EDateTimeStyle::Short, "", "en-GB"), "LOCGEN_DATE_UTC(1526342400, EDateTimeStyle::Short, \"\", \"en-GB\")");
+	TEST_ICU(LOCGEN_DATE_UTC(1526342400, EDateTimeStyle::Short, "", "en-GB"), "LOCGEN_DATE_UTC(1526342400, EDateTimeStyle::Short, \"\", \"en-GB\")");
 	TEST(LOCGEN_DATE_LOCAL(1526342400, EDateTimeStyle::Medium, ""), "LOCGEN_DATE_LOCAL(1526342400, EDateTimeStyle::Medium, \"\")");
 
-	TEST(LOCGEN_TIME_UTC(1526342400, EDateTimeStyle::Long, "", "en-GB"), "LOCGEN_TIME_UTC(1526342400, EDateTimeStyle::Long, \"\", \"en-GB\")");
+	TEST_ICU(LOCGEN_TIME_UTC(1526342400, EDateTimeStyle::Long, "", "en-GB"), "LOCGEN_TIME_UTC(1526342400, EDateTimeStyle::Long, \"\", \"en-GB\")");
 	TEST(LOCGEN_TIME_LOCAL(1526342400, EDateTimeStyle::Full, ""), "LOCGEN_TIME_LOCAL(1526342400, EDateTimeStyle::Full, \"\")");
 
-	TEST(LOCGEN_DATETIME_UTC(1526342400, EDateTimeStyle::Short, EDateTimeStyle::Medium, "", "en-GB"), "LOCGEN_DATETIME_UTC(1526342400, EDateTimeStyle::Short, EDateTimeStyle::Medium, \"\", \"en-GB\")");
+	TEST_ICU(LOCGEN_DATETIME_UTC(1526342400, EDateTimeStyle::Short, EDateTimeStyle::Medium, "", "en-GB"), "LOCGEN_DATETIME_UTC(1526342400, EDateTimeStyle::Short, EDateTimeStyle::Medium, \"\", \"en-GB\")");
 	TEST(LOCGEN_DATETIME_LOCAL(1526342400, EDateTimeStyle::Long, EDateTimeStyle::Full, ""), "LOCGEN_DATETIME_LOCAL(1526342400, EDateTimeStyle::Long, EDateTimeStyle::Full, \"\")");
 
-	TEST(LOCGEN_DATETIME_CUSTOM_UTC(1526342400, "%A, %B %e, %Y", "", "en-GB"), "LOCGEN_DATETIME_CUSTOM_UTC(1526342400, \"%A, %B %e, %Y\", \"\", \"en-GB\")");
+	TEST_ICU(LOCGEN_DATETIME_CUSTOM_UTC(1526342400, "%A, %B %e, %Y", "", "en-GB"), "LOCGEN_DATETIME_CUSTOM_UTC(1526342400, \"%A, %B %e, %Y\", \"\", \"en-GB\")");
 	TEST(LOCGEN_DATETIME_CUSTOM_LOCAL(1526342400, "%A, %B %e, %Y", ""), "LOCGEN_DATETIME_CUSTOM_LOCAL(1526342400, \"%A, %B %e, %Y\", \"\")");
 
 	TEST(LOCGEN_TOUPPER(LOCTEXT("TextStringificationTest_Lorem", "Lorem")), "LOCGEN_TOUPPER(NSLOCTEXT(\"Core.Tests.TextFormatTest\", \"TextStringificationTest_Lorem\", \"Lorem\"))");
@@ -1263,12 +1273,19 @@ TEST_CASE_NAMED(FTextStringificationTest, "System::Core::Misc::TextStringificati
 
 #undef TEST
 #undef TEST_EX
+#undef TEST_ICU
+#undef TEST_EX_ICU
 
 	// Restore original culture
 	I18N.RestoreCultureState(OriginalCultureState);
 }
 
-TEST_CASE_NAMED(FTextFormatArgModifierTest, "System::Core::Misc::TextFormatArgModifiers", "[.][EditorContext][ClientContext][EngineFilter]")
+TEST_CASE_NAMED(FTextStringificationTest, "System::Core::Misc::TextStringification", "[.][EditorContext][ClientContext][EngineFilter]")
+{
+	RunTestCasesForSystem_Core_Misc_TextStringification();
+}
+
+static void RunTestCasesForSystem_Core_Misc_TextFormatArgModifiers()
 {
 	auto EnsureValidResult = [&](const FString& InResult, const FString& InExpected, const FString& InName, const FString& InDescription)
 	{
@@ -1385,9 +1402,13 @@ TEST_CASE_NAMED(FTextFormatArgModifierTest, "System::Core::Misc::TextFormatArgMo
 		}
 	}
 
-
 	// Restore original culture
 	I18N.RestoreCultureState(OriginalCultureState);
+}
+
+TEST_CASE_NAMED(FTextFormatArgModifierTest, "System::Core::Misc::TextFormatArgModifiers", "[.][EditorContext][ClientContext][EngineFilter]")
+{
+	RunTestCasesForSystem_Core_Misc_TextFormatArgModifiers();
 }
 
 #if UE_ENABLE_ICU
@@ -1552,6 +1573,61 @@ TEST_CASE_NAMED(FICUTextTest, "System::Core::Misc::ICUText", "[.][EditorContext]
 }
 
 #endif // #if UE_ENABLE_ICU
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAutoRTFMTextTests, "AutoRTFM + FText", \
+								 EAutomationTestFlags::EngineFilter | EAutomationTestFlags::ClientContext | \
+								 EAutomationTestFlags::ServerContext | EAutomationTestFlags::CommandletContext)
+
+bool FAutoRTFMTextTests::RunTest(const FString& Parameters)
+{
+	if (!AutoRTFM::ForTheRuntime::IsAutoRTFMRuntimeEnabled())
+	{
+		ExecutionInfo.AddEvent(FAutomationEvent(EAutomationEventType::Info, TEXT("SKIPPED 'FAutoRTFMTextTests' test. AutoRTFM disabled.")));
+		return true;
+	}
+
+	// Verify that FText works properly when used in an AutoRTFM transaction, both committing and aborting.
+	AutoRTFM::Commit([]
+	{
+		FTextNumericParsingTestClass Instance;
+		Instance.TextNumericParsingTest();
+	});
+
+	AutoRTFM::Transact([]
+	{
+		FTextNumericParsingTestClass Instance;
+		Instance.TextNumericParsingTest();
+		AutoRTFM::AbortTransaction();
+	});
+
+	AutoRTFM::Commit([]
+	{
+		RunTestCasesForSystem_Core_Misc_TextFormatArgModifiers();
+	});
+
+	AutoRTFM::Transact([]
+	{
+		RunTestCasesForSystem_Core_Misc_TextFormatArgModifiers();
+		AutoRTFM::AbortTransaction();
+	});
+
+	AutoRTFM::Commit([]
+	{
+		RunTestCasesForSystem_Core_Misc_TextStringification();
+	});
+
+	AutoRTFM::Transact([]
+	{
+		RunTestCasesForSystem_Core_Misc_TextStringification();
+		AutoRTFM::AbortTransaction();
+	});
+
+	return true;
+}
+
+#endif // #if WITH_DEV_AUTOMATION_TESTS
 
 #undef LOCTEXT_NAMESPACE 
 

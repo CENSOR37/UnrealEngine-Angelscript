@@ -230,7 +230,7 @@ bool FIoChunkEncoding::Decode(
 	return Decode(Params, EncodedBlocks, OutRawData);
 }
 
-bool FIoChunkEncoding::Decode(const FIoChunkDecodingParams& Params, FMemoryView EncodedBlocks, FMutableMemoryView OutRawData)
+bool FIoChunkEncoding::Decode(const FIoChunkDecodingParams& Params, FMemoryView EncodedBlocks, FMutableMemoryView OutRawData, EIoDecodeFlags Flags)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FIoChunkEncoding::Decode);
 
@@ -280,7 +280,9 @@ bool FIoChunkEncoding::Decode(const FIoChunkDecodingParams& Params, FMemoryView 
 		DecryptedBlockBuffer = MakeUnique<uint8[]>(DecryptedScratchBufferSize);
 	}
 
+	const bool bForceTempBuffer = EnumHasAnyFlags(Flags, EIoDecodeFlags::WriteOnly);
 	const bool bVerifyBlocks = BlockHash.IsEmpty() == false;
+
 	for (uint32 BlockIndex = FirstBlockIndex; BlockIndex <= LastBlockIndex; BlockIndex++)
 	{
 		const uint64 RawBlockSize = BlockIndex == BlockCount - 1 ? LastRawBlockSize : BlockSize;
@@ -314,11 +316,11 @@ bool FIoChunkEncoding::Decode(const FIoChunkDecodingParams& Params, FMemoryView 
 
 		if (CompressedBlockSize < RawBlockSize)
 		{
-			if (RawBlockReadSize == RawBlockSize)
+			if (RawBlockReadSize == RawBlockSize && !bForceTempBuffer)
 			{
 				if (!FCompression::UncompressMemory(Params.CompressionFormat, OutRawData.GetData(), int32(RawBlockReadSize), BlockView.GetData(), CompressedBlockSize))
 				{
-					UE_LOG(LogIoDispatcher, Warning, TEXT("Failed to uncompress block '%d', format '%s', raw size '" UINT64_FMT "' compressed size '%u'"),
+					UE_LOG(LogIoDispatcher, Warning, TEXT("Failed to uncompress block '%d', format '%s', raw size '%" UINT64_FMT "' compressed size '%u'"),
 						BlockIndex, *Params.CompressionFormat.ToString(), RawBlockSize, AlignedBlockSize);
 					return false;
 				}
@@ -328,7 +330,7 @@ bool FIoChunkEncoding::Decode(const FIoChunkDecodingParams& Params, FMemoryView 
 				FIoBuffer RawBlockTmp = FIoBuffer(RawBlockSize);
 				if (!FCompression::UncompressMemory(Params.CompressionFormat, RawBlockTmp.GetData(), int32(RawBlockSize), BlockView.GetData(), CompressedBlockSize))
 				{
-					UE_LOG(LogIoDispatcher, Warning, TEXT("Failed to uncompress block '%d', format '%s', raw size '" UINT64_FMT "' compressed size '%u'"),
+					UE_LOG(LogIoDispatcher, Warning, TEXT("Failed to uncompress block '%d', format '%s', raw size '%" UINT64_FMT "' compressed size '%u'"),
 						BlockIndex, *Params.CompressionFormat.ToString(), RawBlockSize, AlignedBlockSize);
 					return false;
 				}
@@ -348,6 +350,63 @@ bool FIoChunkEncoding::Decode(const FIoChunkDecodingParams& Params, FMemoryView 
 	check(OutRawData.GetSize() == 0);
 
 	return true;
+}
+
+FIoChunkBlockDecodeResult FIoChunkEncoding::DecodeBlock(const FIoChunkBlockDecodingParams Params, FMutableMemoryView EncodedBlock, FMutableMemoryView DecodedBlock)
+{
+	// Assume that the underlying memory size is aligned to AES block size 
+	const uint32 AlignedEncodedSize = Align(uint32(EncodedBlock.GetSize()), FAES::AESBlockSize);
+
+	if (Params.BlockHash.IsEmpty() == false)
+	{
+		check(Params.HashFunction == EIoSignatureHashFunction::Sha1);
+		FSHAHash ShaHash;
+		FSHA1::HashBuffer(EncodedBlock.GetData(), AlignedEncodedSize, ShaHash.Hash);
+		FMemoryView BlockHash(ShaHash.Hash, sizeof(ShaHash.Hash));
+
+		if (0 != Params.BlockHash.CompareBytes(BlockHash))
+		{
+			return FIoChunkBlockDecodeResult
+			{
+				.ErrorCode = EIoErrorCode::SignatureError
+			};
+		}
+	}
+
+	if (Params.EncryptionKey.IsEmpty() == false)
+	{
+		FAES::FAESKey AESKey;
+		FMutableMemoryView(AESKey.Key, FAES::FAESKey::KeySize).CopyFrom(Params.EncryptionKey);
+		FAES::DecryptData((uint8*)EncodedBlock.GetData(), AlignedEncodedSize, AESKey);
+	}
+
+	if (Params.CompressionFormat.IsNone())
+	{
+		return FIoChunkBlockDecodeResult
+		{
+			.DecodedBlock	= FMutableMemoryView(EncodedBlock.GetData(), DecodedBlock.GetSize()),
+			.ErrorCode		= EIoErrorCode::Ok
+		};
+	}
+
+	if (LIKELY(FCompression::UncompressMemory(
+		Params.CompressionFormat,
+		DecodedBlock.GetData(),
+		IntCastChecked<int32>(DecodedBlock.GetSize()),
+		EncodedBlock.GetData(),
+		IntCastChecked<int32>(EncodedBlock.GetSize()))))
+	{
+		return FIoChunkBlockDecodeResult
+		{
+			.DecodedBlock	= FMutableMemoryView(DecodedBlock.GetData(), DecodedBlock.GetSize()),
+			.ErrorCode		= EIoErrorCode::Ok
+		};
+	}
+
+	return FIoChunkBlockDecodeResult
+	{
+		.ErrorCode = EIoErrorCode::CompressionError
+	};
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -409,3 +468,23 @@ FIoBlockHash FIoChunkEncoding::HashBlock(FMemoryView Block)
 	FMemory::Memcpy(&BlockHash, &Hash, sizeof(FIoBlockHash));
 	return BlockHash;
 }
+
+////////////////////////////////////////////////////////////////////////////////
+void FIoChunkBlockDecoder::Set(IIoChunkBlockDecoder& InInstance)
+{
+	check(Instance == nullptr);
+	Instance = &InInstance;
+}
+
+IIoChunkBlockDecoder& FIoChunkBlockDecoder::Get()
+{
+	check(Instance);
+	return *Instance;
+}
+
+void FIoChunkBlockDecoder::Release()
+{
+	Instance = nullptr;
+}
+
+IIoChunkBlockDecoder* FIoChunkBlockDecoder::Instance = nullptr;

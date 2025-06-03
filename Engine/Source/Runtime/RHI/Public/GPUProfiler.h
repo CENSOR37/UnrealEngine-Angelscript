@@ -11,15 +11,19 @@
 #include "ProfilingDebugging/CsvProfiler.h"
 
 #include "RHIBreadcrumbs.h"
+#include "RHIStats.h"
 
-#if HAS_GPU_STATS
-CSV_DECLARE_CATEGORY_MODULE_EXTERN(RHI_API, GPU);
-#endif
+#include "Containers/AnsiString.h"
+#include "Containers/SpscQueue.h"
+#include "Containers/StaticArray.h"
 
 #if RHI_NEW_GPU_PROFILER
 
 namespace UE::RHI::GPUProfiler
 {
+	DECLARE_MULTICAST_DELEGATE(FRHIOnProfileGPU);
+	extern RHI_API FRHIOnProfileGPU OnProfileGPU;
+
 	struct FQueue
 	{
 		enum class EType : uint8
@@ -90,24 +94,55 @@ namespace UE::RHI::GPUProfiler
 		// Inserted on each call to RHIEndFrame. Marks the end of a profiler frame.
 		struct FFrameBoundary
 		{
+			// CPU timestamp from the platform RHI's submission thread where the frame boundary occured.
+			uint64 CPUTimestamp;
+
 			// The index of the frame that just ended.
 			// Very first frame of the engine is frame 0 (from boot to first call to RHIEndFrame).
 			uint32 FrameNumber;
+
+		#if STATS
+			// Should be TOptional<int64> but it is not trivially destructible
+			bool bStatsFrameSet;
+			int64 StatsFrame;
+		#endif
 
 		#if WITH_RHI_BREADCRUMBS
 			// The RHI breadcrumb currently at the top of the stack at the frame boundary.
 			FRHIBreadcrumbNode* Breadcrumb;
 		#endif
 
-			FFrameBoundary(uint32 FrameNumber
+			FFrameBoundary(
+				  uint64 CPUTimestamp
+				, uint32 FrameNumber
 			#if WITH_RHI_BREADCRUMBS
 				, FRHIBreadcrumbNode* Breadcrumb
 			#endif
+			#if STATS
+				, TOptional<int64> StatsFrame
+			#endif
 				)
-				: FrameNumber(FrameNumber)
+				: CPUTimestamp(CPUTimestamp)
+				, FrameNumber(FrameNumber)
+			#if STATS
+				, bStatsFrameSet(StatsFrame.IsSet())
+				, StatsFrame(StatsFrame.IsSet() ? *StatsFrame : 0)
+			#endif
 			#if WITH_RHI_BREADCRUMBS
 				, Breadcrumb(Breadcrumb)
 			#endif
+			{}
+		};
+
+		// When present in the stream, overrides the total GPU time stat with the value it contains.
+		// Used for platform RHIs which don't support accurate GPU timing.
+		struct FFrameTime
+		{
+			// Same frequency as FPlatformTime::Cycles64()
+			uint64 TotalGPUTime;
+
+			FFrameTime(uint64 InTotalGPUTime)
+				: TotalGPUTime(InTotalGPUTime)
 			{}
 		};
 
@@ -163,11 +198,16 @@ namespace UE::RHI::GPUProfiler
 		struct FStats
 		{
 			uint32 NumDraws;
+			uint32 NumDispatches;
 			uint32 NumPrimitives;
+			uint32 NumVertices;
 
 			operator bool() const
 			{
-				return NumDraws > 0 || NumPrimitives > 0;
+				return NumDraws > 0
+					|| NumDispatches > 0
+					|| NumPrimitives > 0
+					|| NumVertices > 0;
 			}
 		};
 
@@ -182,15 +222,11 @@ namespace UE::RHI::GPUProfiler
 			//
 			uint64 CPUTimestamp;
 
-			// Unique ID of the fence signaled.
-			uint64 ID;
-
 			// The fence value signaled.
 			uint64 Value;
 
-			FSignalFence(uint64 CPUTimestamp, uint64 ID, uint64 Value)
+			FSignalFence(uint64 CPUTimestamp, uint64 Value)
 				: CPUTimestamp(CPUTimestamp)
-				, ID(ID)
 				, Value(Value)
 			{}
 		};
@@ -201,16 +237,16 @@ namespace UE::RHI::GPUProfiler
 			// Timestamp when the fence wait was enqueued to the GPU/driver.
 			uint64 CPUTimestamp;
 
-			// Unique ID of the fence awaited.
-			uint64 ID;
-
 			// The fence value awaited.
 			uint64 Value;
 
-			FWaitFence(uint64 CPUTimestamp, uint64 ID, uint64 Value)
+			// The queue the GPU is waiting for a fence signal from.
+			FQueue Queue;
+
+			FWaitFence(uint64 CPUTimestamp, uint64 Value, FQueue Queue)
 				: CPUTimestamp(CPUTimestamp)
-				, ID(ID)
 				, Value(Value)
+				, Queue(Queue)
 			{}
 		};
 
@@ -226,6 +262,7 @@ namespace UE::RHI::GPUProfiler
 		
 		using FStorage = TVariant<
 			  FFrameBoundary
+			, FFrameTime
 		#if WITH_RHI_BREADCRUMBS
 			, FBeginBreadcrumb
 			, FEndBreadcrumb
@@ -242,6 +279,7 @@ namespace UE::RHI::GPUProfiler
 		enum class EType
 		{
 			FrameBoundary   = FStorage::IndexOfType<FFrameBoundary  >(),
+			FrameTime       = FStorage::IndexOfType<FFrameTime      >(),
 		#if WITH_RHI_BREADCRUMBS
 			BeginBreadcrumb = FStorage::IndexOfType<FBeginBreadcrumb>(),
 			EndBreadcrumb   = FStorage::IndexOfType<FEndBreadcrumb  >(),
@@ -273,6 +311,8 @@ namespace UE::RHI::GPUProfiler
 
 	class FEventStream
 	{
+		friend struct FEventSink;
+
 	private:
 		struct FChunk
 		{
@@ -323,12 +363,18 @@ namespace UE::RHI::GPUProfiler
 		FChunk* Current = nullptr;
 
 	public:
-		FEventStream() = default;
+		FQueue const Queue;
+
+		FEventStream(FQueue const Queue)
+			: Queue(Queue)
+		{}
+
 		FEventStream(FEventStream const&) = delete;
 
 		FEventStream(FEventStream&& Other)
-			: First(Other.First)
+			: First  (Other.First)
 			, Current(Other.Current)
+			, Queue  (Other.Queue)
 		{
 			Other.First = nullptr;
 			Other.Current = nullptr;
@@ -373,12 +419,16 @@ namespace UE::RHI::GPUProfiler
 		#if WITH_RHI_BREADCRUMBS
 			if constexpr (
 				std::is_same_v<UE::RHI::GPUProfiler::FEvent::FBeginBreadcrumb, TEventType> ||
-				std::is_same_v<UE::RHI::GPUProfiler::FEvent::FEndBreadcrumb  , TEventType>
+				std::is_same_v<UE::RHI::GPUProfiler::FEvent::FEndBreadcrumb  , TEventType> ||
+				std::is_same_v<UE::RHI::GPUProfiler::FEvent::FFrameBoundary  , TEventType>
 				)
 			{
-				// Attach the breadcrumb allocator for begin/end breadcrumb events.
-				// This keeps the breadcrumbs alive until the events have been consumed by the profilers.
-				Current->Header.BreadcrumbAllocators.AddUnique(Data.Breadcrumb->Allocator);
+				if (Data.Breadcrumb)
+				{
+					// Attach the breadcrumb allocator for begin/end breadcrumb events.
+					// This keeps the breadcrumbs alive until the events have been consumed by the profilers.
+					Current->Header.BreadcrumbAllocators.AddUnique(Data.Breadcrumb->Allocator);
+				}
 			}
 		#endif
 
@@ -392,6 +442,8 @@ namespace UE::RHI::GPUProfiler
 
 		void Append(FEventStream&& Other)
 		{
+			check(Queue == Other.Queue);
+
 			if (IsEmpty())
 			{
 				Current = Other.Current;
@@ -406,22 +458,36 @@ namespace UE::RHI::GPUProfiler
 			Other.Current = nullptr;
 			Other.First = nullptr;
 		}
+	};
 
-		auto begin() const
+	struct FEventSink
+	{
+	protected:
+		struct FIterator
 		{
-			class FIterator
+			friend FEventSink;
+
+		private:
+			TSharedRef<FEventStream> Stream;
+
+			FEventStream::FChunk* Current;
+			uint32 Index = 0;
+
+		public:
+			FIterator(TSharedRef<FEventStream> const& Stream)
+				: Stream(Stream)
+				, Current(Stream->First)
+			{}
+
+			FEvent const* Peek() const
 			{
-				friend FEventStream;
+				return Current ? Current->GetElement(Index) : nullptr;
+			}
 
-				FChunk* Current;
-				uint32 Index = 0;
-
-				FIterator(FChunk* Current)
-					: Current(Current)
-				{}
-
-			public:
-				FIterator& operator++()
+			FEvent const* Pop()
+			{
+				FEvent const* Result = Peek();
+				if (Result)
 				{
 					++Index;
 
@@ -430,33 +496,12 @@ namespace UE::RHI::GPUProfiler
 						Current = Current->Header.Next;
 						Index = 0;
 					}
-
-					return *this;
 				}
 
-				bool operator != (std::nullptr_t) const
-				{
-					return Current != nullptr;
-				}
+				return Result;
+			}
+		};
 
-				FEvent const* operator*() const
-				{
-					return Current->GetElement(Index);
-				}
-			};
-
-			return FIterator(First);
-		}
-
-		std::nullptr_t end() const
-		{
-			return nullptr;
-		}
-	};
-
-	struct FEventSink
-	{
-	protected:
 		RHI_API FEventSink();
 		RHI_API ~FEventSink();
 
@@ -464,12 +509,89 @@ namespace UE::RHI::GPUProfiler
 		FEventSink(FEventSink&&) = delete;
 
 	public:
-		virtual void ProcessEvents(FQueue Queue, FEventStream const& EventStream) = 0;
+		virtual void ProcessStreams(TConstArrayView<TSharedRef<FEventStream>> EventStreams) = 0;
 		virtual void InitializeQueues(TConstArrayView<FQueue> Queues) = 0;
 	};
 
-	RHI_API void ProcessEvents(FQueue Queue, FEventStream EventStream);
+	RHI_API void ProcessEvents(TArrayView<FEventStream> EventStreams);
 	RHI_API void InitializeQueues(TConstArrayView<FQueue> Queues);
+
+	struct FGPUStat
+	{
+		enum class EType
+		{
+			Busy,
+			Wait,
+			Idle
+		};
+
+		TCHAR const* const StatName;
+		TCHAR const* const DisplayName;
+
+	#if CSV_PROFILER_STATS
+		TOptional<FCsvDeclaredStat> CsvStat;
+	#endif
+
+	private:
+	#if STATS
+		static FString GetIDString(FQueue Queue, bool bFriendly);
+		static TCHAR const* GetTypeString(EType Type);
+
+		struct FStatCategory
+		{
+			FAnsiString const GroupName;
+			FString     const GroupDesc;
+
+			FStatCategory(FQueue Queue);
+
+			static TMap<FQueue, TUniquePtr<FStatCategory>> Categories;
+			static FStatCategory& GetCategory(FQueue Queue);
+		};
+
+		struct FStatInstance
+		{
+			struct FInner
+			{
+			#if STATS
+				FName StatName;
+				TUniquePtr<FDynamicStat> Stat;
+			#endif
+			};
+
+			FInner Busy, Wait, Idle;
+		};
+
+		TMap<FQueue, FStatInstance> Instances;
+
+		FStatInstance::FInner& GetStatInstance(FQueue Queue, EType Type);
+	#endif
+
+	public:
+		FGPUStat(TCHAR const* StatName, TCHAR const* DisplayName)
+			: StatName   (StatName)
+			, DisplayName(DisplayName)
+		{}
+
+	#if STATS
+		TStatId GetStatId(FQueue Queue, EType Type);
+	#endif
+	};
+
+	template <typename TNameProvider>
+	struct TGPUStat : public FGPUStat
+	{
+		TGPUStat()
+			: FGPUStat(TNameProvider::GetStatName(), TNameProvider::GetDisplayName())
+		{}
+	};
+
+	template <typename TNameProvider>
+	struct TGPUStatWithDrawcallCategory : public TGPUStat<TNameProvider>
+	{
+	#if HAS_GPU_STATS
+		FRHIDrawStatsCategory DrawcallCategory;
+	#endif
+	};
 }
 
 #else
@@ -795,3 +917,55 @@ struct FGPUProfiler
 };
 
 #endif
+
+//
+// Type used to pipe GPU frame timings from the end-of-pipe / RHI threads up to the game / render threads.
+// Stores a history of GPU frame timings, which can be retrieved by engine code via:
+//
+//       static FRHIGPUFrameTimeHistory::FState GPUFrameTimeState;
+//       uint64 GPUFrameTimeCycles64;
+//       while (GPUFrameTimeState.PopFrameCycles(GPUFrameTimeCycles64) != FRHIGPUFrameTimeHistory::EResult::Empty)
+//       {
+//           ...
+//       }
+//
+class FRHIGPUFrameTimeHistory
+{
+public:
+	enum class EResult
+	{
+		// The next frame timing has been retrieved
+		Ok,
+
+		// The next frame timing has been retrieved, but the client has also missed some frames.
+		Disjoint,
+
+		// No new frame timing data available.
+		Empty
+	};
+
+	class FState
+	{
+		friend FRHIGPUFrameTimeHistory;
+		uint64 NextIndex = 0;
+	public:
+		RHI_API EResult PopFrameCycles(uint64& OutCycles64);
+	};
+
+private:
+	// Total number of GPU frame timings to store
+	static constexpr uint32 MaxLength = 16;
+
+	uint64 NextIndex = 0;
+	TStaticArray<uint64, MaxLength> History { InPlace, 0 };
+
+	FCriticalSection CS;
+
+	EResult PopFrameCycles(FState& State, uint64& OutCycles64);
+
+public:
+	// Called by platform RHIs to submit new GPU timing data
+	RHI_API void PushFrameCycles(double GPUFrequency, uint64 GPUCycles);
+};
+
+extern RHI_API FRHIGPUFrameTimeHistory GRHIGPUFrameTimeHistory;

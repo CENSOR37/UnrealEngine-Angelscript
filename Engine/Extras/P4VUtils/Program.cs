@@ -218,7 +218,7 @@ namespace P4VUtils
 			FileReference ExistingCommandPath = new FileReference(CommandElement.InnerText.StripQuoteArgument());
 
 			// if the executables matches this, then we remove it
-			if (ExistingCommandPath == ExecutableLocation)
+			if (ExistingCommandPath.GetFileName() == ExecutableLocation.GetFileName())
 			{
 				return true;
 			}
@@ -506,12 +506,23 @@ namespace P4VUtils
 			DirectoryReference TempDir = DirectoryReference.Combine(TargetDir.ParentDirectory!, "~" + TargetDir.GetDirectoryName());
 			if (DirectoryReference.Exists(TempDir))
 			{
+				foreach( FileReference file in DirectoryReference.EnumerateFiles(TempDir, "*", SearchOption.AllDirectories) )
+				{
+					file.ToFileInfo().Attributes = FileAttributes.Normal;
+				}
+
 				DirectoryReference.Delete(TempDir, true);
 			}
 
 			if (DirectoryReference.Exists(TargetDir))
 			{
 				Directory.Move(TargetDir.FullName, TempDir.FullName);
+
+				foreach (FileReference file in DirectoryReference.EnumerateFiles(TempDir, "*", SearchOption.AllDirectories))
+				{
+					file.ToFileInfo().Attributes = FileAttributes.Normal;
+				}
+
 				DirectoryReference.Delete(TempDir, true);
 			}
 

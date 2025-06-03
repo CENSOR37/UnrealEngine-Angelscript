@@ -110,10 +110,8 @@ namespace UE::DataflowAssetDefinitionHelpers
 		{
 		case 0:
 			return CreateNewDataflowAsset(Asset, OutDataflowAsset);
-			break;
 		case 1:
 			return OpenDataflowAsset(Asset, OutDataflowAsset);
-			break;
 		default:
 			break;
 		}
@@ -181,17 +179,18 @@ FAssetOpenSupport UAssetDefinition_DataflowAsset::GetAssetOpenSupport(const FAss
 
 EAssetCommandResult UAssetDefinition_DataflowAsset::OpenAssets(const FAssetOpenArgs& OpenArgs) const
 {
-	if (bCanEditDataflow)
+	TArray<UDataflow*> DataflowObjects = OpenArgs.LoadObjects<UDataflow>();
+
+	// For now the dataflow editor only works on one asset at a time
+	ensure(DataflowObjects.Num() == 0 || DataflowObjects.Num() == 1);
+
+	if (DataflowObjects.Num() == 1)
 	{
-		TArray<UDataflow*> DataflowObjects = OpenArgs.LoadObjects<UDataflow>();
-
-		// For now the dataflow editor only works on one asset at a time
-		ensure(DataflowObjects.Num() == 0 || DataflowObjects.Num() == 1);
-
-		if (DataflowObjects.Num() == 1)
+		if (bCanEditDataflow || DataflowObjects[0]->Type == EDataflowType::Simulation)
 		{
 			UAssetEditorSubsystem* const AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
 			UDataflowEditor* const AssetEditor = NewObject<UDataflowEditor>(AssetEditorSubsystem, NAME_None, RF_Transient);
+			AssetEditor->RegisterToolCategories({"General"});
 
 			// Validate the asset
 			if (UDataflow* const DataflowAsset = CastChecked<UDataflow>(DataflowObjects[0]))
@@ -200,20 +199,31 @@ EAssetCommandResult UAssetDefinition_DataflowAsset::OpenAssets(const FAssetOpenA
 				return EAssetCommandResult::Handled;
 			}
 		}
-	}
-	else
-	{
-		TSharedRef<SMessageDialog> MessageDialog = SNew(SMessageDialog)
-			.Title(FText(LOCTEXT("Dataflow_OpenAssetDialog_Title", "Dataflow Asset")))
-			.Message(LOCTEXT("Dataflow_OpenAssetDialog_Text", "Dataflow assets can only be changed while editing assets using them (Cloth, Flesh, Geometry Collection, ...)"))
-			.Buttons({
-				SMessageDialog::FButton(LOCTEXT("Ok", "Ok"))
-				.SetPrimary(true)
-			});
-		MessageDialog->ShowModal();
-		return EAssetCommandResult::Handled;
+		else
+		{
+			TSharedRef<SMessageDialog> MessageDialog = SNew(SMessageDialog)
+				.Title(FText(LOCTEXT("Dataflow_OpenAssetDialog_Title", "Dataflow Asset")))
+				.Message(LOCTEXT("Dataflow_OpenAssetDialog_Text", "Dataflow assets can only be changed while editing assets using them (Cloth, Flesh, Geometry Collection, ...)"))
+				.Buttons({
+					SMessageDialog::FButton(LOCTEXT("Ok", "Ok"))
+					.SetPrimary(true)
+				});
+			MessageDialog->ShowModal();
+			return EAssetCommandResult::Handled;
+		}
 	}
 	return EAssetCommandResult::Unhandled;
+}
+
+void FDataflowConnectionData::Set(const FDataflowOutput& Output, const FDataflowInput& Input)
+{
+	static constexpr TCHAR Format[] = TEXT("/{0}:{1}|{2}");
+
+	const FDataflowNode* OutputNode = Output.GetOwningNode();
+	const FDataflowNode* InputNode = Input.GetOwningNode();
+
+	Out = FString::Format(Format, { OutputNode ? OutputNode->GetName().ToString() : FString(), Output.GetName().ToString(), Output.GetType().ToString() });
+	In = FString::Format(Format, { InputNode ? InputNode->GetName().ToString() : FString(), Input.GetName().ToString(), Input.GetType().ToString() });
 }
 
 FString FDataflowConnectionData::GetNode(const FString InConnection)
@@ -228,19 +238,46 @@ FString FDataflowConnectionData::GetNode(const FString InConnection)
 		}
 	}
 
-	return FString("");
+	return {};
 }
 
 FString FDataflowConnectionData::GetProperty(const FString InConnection)
 {
-	FString Right;
+	FString Left, Right;
 
 	if (InConnection.Split(TEXT(":"), nullptr, &Right, ESearchCase::IgnoreCase, ESearchDir::FromEnd))
 	{
-		return Right;
+		if (Right.Split(TEXT("|"), &Left, nullptr, ESearchCase::IgnoreCase, ESearchDir::FromEnd))
+		{
+			return Left;
+		}
+		else
+		{
+			return Right; // no types
+		}
 	}
 
-	return FString("");
+	return {};
+}
+
+void FDataflowConnectionData::GetNodePropertyAndType(const FString InConnection, FString& OutNode, FString& OutProperty, FString& OutType)
+{
+	FString Left, Right;
+
+	// String should look like "/NodeName:Property|Type"
+	if (InConnection.Split(TEXT(":"), &Left, &Right, ESearchCase::IgnoreCase, ESearchDir::FromEnd))
+	{
+		// get the node name from "/NodeName"
+		Left.Split(TEXT("/"), nullptr, &OutNode, ESearchCase::IgnoreCase, ESearchDir::FromEnd);
+
+		// get the property and type from "Property|Type"
+		const bool bHasType = Right.Split(TEXT("|"), &OutProperty, &OutType, ESearchCase::IgnoreCase, ESearchDir::FromEnd);
+		if (!bHasType)
+		{
+			OutProperty = Right;
+			OutType = {};
+		}
+	}
 }
 
 #undef LOCTEXT_NAMESPACE

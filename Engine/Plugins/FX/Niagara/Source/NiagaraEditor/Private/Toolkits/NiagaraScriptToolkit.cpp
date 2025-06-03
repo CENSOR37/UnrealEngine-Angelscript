@@ -40,8 +40,8 @@
 #include "ViewModels/NiagaraParameterDefinitionsPanelViewModel.h"
 #include "ViewModels/NiagaraParameterPanelViewModel.h"
 #include "ViewModels/NiagaraScriptViewModel.h"
-#include "ViewModels/HierarchyEditor/NiagaraHierarchyScriptParametersViewModel.h"
-#include "Widgets/SNiagaraHierarchyEditor.h"
+#include "ViewModels/HierarchyEditor/NiagaraScriptParametersHierarchyViewModel.h"
+#include "Widgets/SDataHierarchyEditor.h"
 #include "Widgets/Docking/SDockTab.h"
 #include "Widgets/SNiagaraParameterDefinitionsPanel.h"
 #include "Widgets/SNiagaraParameterPanel.h"
@@ -210,7 +210,7 @@ void FNiagaraScriptToolkit::Initialize( const EToolkitMode::Type Mode, const TSh
 	ScriptViewModel = MakeShareable(new FNiagaraStandaloneScriptViewModel(GetGraphEditorDisplayName(), ENiagaraParameterEditMode::EditAll, NiagaraMessageLogViewModel, MessageLogGuidKey, bIsForDataProcessingOnly));
 	ScriptViewModel->Initialize(EditedNiagaraScript, OriginalNiagaraScript);
 
-	ParametersHierarchyViewModel = NewObject<UNiagaraHierarchyScriptParametersViewModel>();
+	ParametersHierarchyViewModel = NewObject<UNiagaraScriptParametersHierarchyViewModel>();
 	ParametersHierarchyViewModel->Initialize(ScriptViewModel.ToSharedRef());
 	ParametersHierarchyViewModel->OnHierarchyChanged().AddSP(this, &FNiagaraScriptToolkit::OnHierarchyChanged);
 	ParametersHierarchyViewModel->OnHierarchyPropertiesChanged().AddSP(this, &FNiagaraScriptToolkit::OnHierarchyPropertiesChanged);
@@ -635,7 +635,7 @@ TSharedRef<SDockTab> FNiagaraScriptToolkit::SpawnTabHierarchyEditor(const FSpawn
 			SNew(SBox)
 			.AddMetaData<FTagMetaData>(FTagMetaData(TEXT("UserParameters")))
 			[
-				SNew(SNiagaraHierarchyEditor, ParametersHierarchyViewModel)
+				SNew(SDataHierarchyEditor, ParametersHierarchyViewModel)
 				.OnGenerateRowContentWidget_Static(&FNiagaraEditorUtilities::HierarchyEditor::Scripts::GenerateRowContentForScriptParameterHierarchyEditor)
 				//.OnGenerateCustomDetailsPanelNameWidget_Static(&GenerateCustomDetailsPanelNameWidgetForUserParameterEditor)
 			]
@@ -722,8 +722,11 @@ void FNiagaraScriptToolkit::SetupCommands()
 		FNiagaraEditorCommands::Get().RefreshNodes,
 		FExecuteAction::CreateRaw(this, &FNiagaraScriptToolkit::RefreshNodes));
 	GetToolkitCommands()->MapAction(
-        FNiagaraEditorCommands::Get().ModuleVersioning,
-        FExecuteAction::CreateSP(this, &FNiagaraScriptToolkit::ManageVersions));
+		FNiagaraEditorCommands::Get().ModuleVersioning,
+		FExecuteAction::CreateSP(this, &FNiagaraScriptToolkit::ManageVersions));
+	GetToolkitCommands()->MapAction(
+		FNiagaraEditorCommands::Get().FindInCurrentView,
+		FExecuteAction::CreateRaw(this, &FNiagaraScriptToolkit::FindInCurrentView));
 }
 
 const FName FNiagaraScriptToolkit::GetNiagaraScriptMessageLogName(FVersionedNiagaraScript InScript) const
@@ -924,6 +927,14 @@ void FNiagaraScriptToolkit::ManageVersions()
 	TabManager->TryInvokeTab(VersioningTabID);
 }
 
+void FNiagaraScriptToolkit::FindInCurrentView() const
+{
+	if (NiagaraScriptGraphWidget.IsValid())
+	{
+		NiagaraScriptGraphWidget->FocusGraphSearchBox();
+	}
+}
+
 void FNiagaraScriptToolkit::SwitchToVersion(FGuid VersionGuid)
 {
 	EditedNiagaraScript.Version = VersionGuid;
@@ -971,7 +982,7 @@ void FNiagaraScriptToolkit::AddReferencedObjects(FReferenceCollector& Collector)
 	Collector.AddReferencedObject(ParametersHierarchyViewModel);
 }
 
-UNiagaraHierarchyScriptParametersViewModel* FNiagaraScriptToolkit::GetHierarchyViewModel() const
+UNiagaraScriptParametersHierarchyViewModel* FNiagaraScriptToolkit::GetHierarchyViewModel() const
 {
 	return ParametersHierarchyViewModel;
 }

@@ -2,7 +2,6 @@
 
 #pragma once
 
-#include "CoreMinimal.h"
 #include "Online/StatsCommon.h"
 
 #if defined(EOS_PLATFORM_BASE_FILE_NAME)
@@ -12,7 +11,7 @@
 
 namespace UE::Online {
 
-class FOnlineServicesEOSGS;
+class FOnlineServicesEpicCommon;
 
 /**
  * Because the value type is int32 in EOS, stats types are converted to int32. So these are limitations: 
@@ -20,23 +19,23 @@ class FOnlineServicesEOSGS;
  *	- double type of Stats is casted to int32, and precision is UE_ONLINE_STAT_EOS_DOUBLE_PRECISION. Out of range value will be clamped;
  *	- int64 type of Stats is casted to int32. Out of range value will be clamped;
  */
-class ONLINESERVICESEOSGS_API FStatsEOSGS : public FStatsCommon
+class FStatsEOSGS : public FStatsCommon
 {
 public:
 	using Super = FStatsCommon;
 
-	FStatsEOSGS(FOnlineServicesEOSGS& InOwningSubsystem);
+	ONLINESERVICESEOSGS_API FStatsEOSGS(FOnlineServicesEpicCommon& InOwningSubsystem);
 
 	// TOnlineComponent
-	virtual void Initialize() override;
+	ONLINESERVICESEOSGS_API virtual void Initialize() override;
 
 	// IStats
-	virtual TOnlineAsyncOpHandle<FUpdateStats> UpdateStats(FUpdateStats::Params&& Params) override;
-	virtual TOnlineAsyncOpHandle<FQueryStats> QueryStats(FQueryStats::Params&& Params) override;
-	virtual TOnlineAsyncOpHandle<FBatchQueryStats> BatchQueryStats(FBatchQueryStats::Params&& Params) override;
+	ONLINESERVICESEOSGS_API virtual TOnlineAsyncOpHandle<FUpdateStats> UpdateStats(FUpdateStats::Params&& Params) override;
+	ONLINESERVICESEOSGS_API virtual TOnlineAsyncOpHandle<FQueryStats> QueryStats(FQueryStats::Params&& Params) override;
+	ONLINESERVICESEOSGS_API virtual TOnlineAsyncOpHandle<FBatchQueryStats> BatchQueryStats(FBatchQueryStats::Params&& Params) override;
 
 protected:
-	void ReadStatsFromEOSResult(const EOS_Stats_OnQueryStatsCompleteCallbackInfo* Data, const TArray<FString>& StatNames, TMap<FString, FStatValue>& OutStats);
+	ONLINESERVICESEOSGS_API void ReadStatsFromEOSResult(const EOS_Stats_OnQueryStatsCompleteCallbackInfo* Data, const TArray<FString>& StatNames, TMap<FString, FStatValue>& OutStats);
 
 	EOS_HStats StatsHandle = nullptr;
 	TArray<FUserStats> BatchQueriedUsersStats;

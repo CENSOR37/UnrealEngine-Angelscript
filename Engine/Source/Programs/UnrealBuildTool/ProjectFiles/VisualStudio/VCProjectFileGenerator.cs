@@ -81,6 +81,12 @@ namespace UnrealBuildTool
 		public bool bUsePerFileIntellisense = true;
 
 		/// <summary>
+		/// Whether to treat headers as ClCompile. May cause intellisense issues but allows the VS Compile command to build headers.
+		/// </summary>
+		[XmlConfigFile(Category = "VCProjectFileGenerator")]
+		public bool bHeadersAsClCompile = false;
+
+		/// <summary>
 		/// Whether to include a dependency on ShaderCompileWorker when generating project files for the editor.
 		/// </summary>
 		[XmlConfigFile(Category = "BuildConfiguration")]
@@ -647,7 +653,7 @@ namespace UnrealBuildTool
 				);
 
 				StringBuilder Output = new StringBuilder();
-				Output.Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
+				Output.AppendLine("<?xml version=\"1.0\" encoding=\"utf-8\"?>");
 
 				XmlWriterSettings XmlSettings = new XmlWriterSettings();
 				XmlSettings.Encoding = new UTF8Encoding(false);
@@ -658,7 +664,11 @@ namespace UnrealBuildTool
 				{
 					AutomationToolDocument.Save(Writer);
 				}
-				Utils.WriteFileIfChanged(FileReference.Combine(IntermediateProjectFilesPath, "AutomationTool.csproj.References"), Output.ToString(), Logger);
+				
+				// We cannot just use the IntermediateProjectFilesPath, as it can be changed to the project scope under "-Game" solution generation; AutomationTool.csproj always comes from 
+				// Engine/Source/Programs
+				DirectoryReference engineSourceIntermediateProjectFilesPath = DirectoryReference.Combine(Unreal.EngineDirectory, "Intermediate", "ProjectFiles");
+				Utils.WriteFileIfChanged(FileReference.Combine(engineSourceIntermediateProjectFilesPath, "AutomationTool.csproj.References"), Output.ToString(), Logger);
 			}
 
 			return true;
@@ -794,12 +804,14 @@ namespace UnrealBuildTool
 				// Get the path to the visualizers file. Try to make it relative to the solution directory, but fall back to a full path if it's a foreign project.
 				FileReference VisualizersFile = FileReference.Combine(Unreal.EngineDirectory, "Extras", "VisualStudioDebugging", "Unreal.natvis");
 				FileReference VisualizersStepFile = FileReference.Combine(Unreal.EngineDirectory, "Extras", "VisualStudioDebugging", "Unreal.natstepfilter");
+				FileReference VisualizersJustMyCodeFile = FileReference.Combine(Unreal.EngineDirectory, "Extras", "VisualStudioDebugging", "Unreal.natjmc");
 
 				// Add the visualizers at the solution level. Doesn't seem to be picked up from a makefile project in VS2017 15.8.5.
 				VCSolutionFileContent.AppendLine(String.Format("Project(\"{0}\") = \"Visualizers\", \"Visualizers\", \"{{1CCEC849-CC72-4C59-8C36-2F7C38706D4C}}\"", SolutionFolderEntryGUID));
 				VCSolutionFileContent.AppendLine("\tProjectSection(SolutionItems) = preProject");
 				VCSolutionFileContent.AppendLine("\t\t{0} = {0}", VisualizersFile.MakeRelativeTo(PrimaryProjectPath));
 				VCSolutionFileContent.AppendLine("\t\t{0} = {0}", VisualizersStepFile.MakeRelativeTo(PrimaryProjectPath));
+				VCSolutionFileContent.AppendLine("\t\t{0} = {0}", VisualizersJustMyCodeFile.MakeRelativeTo(PrimaryProjectPath));
 				VCSolutionFileContent.AppendLine("\tEndProjectSection");
 				VCSolutionFileContent.AppendLine("EndProject");
 			}
@@ -1055,7 +1067,10 @@ namespace UnrealBuildTool
 											TargetType TargetType = TargetType.Game;
 											if (ProjectTarget.TargetRules != null)
 											{
-												TargetType = ProjectTarget.TargetRules.Type;
+												if (!ProjectTarget.TargetRules.IsTestTarget)
+												{
+													TargetType = ProjectTarget.TargetRules.Type;
+												}
 											}
 
 											string SolutionConfigName =
@@ -1081,7 +1096,7 @@ namespace UnrealBuildTool
 					{
 						ProjectTarget ProjectTarget = SolutionConfigKeyValue.Value.Item2.Item1;
 
-						Action<UnrealArch?, List<VCSolutionConfigCombination>> AddSolutionConfig = (UnrealArch? Arch, List<VCSolutionConfigCombination> OutSolutionConfigs) =>
+						void AddSolutionConfig(UnrealArch? Arch, List<VCSolutionConfigCombination> OutSolutionConfigs, bool ForceArchSuffix = false)
 						{
 							// e.g.  "Development|Win64 = Development|Win64"
 							string SolutionConfigName = SolutionConfigKeyValue.Key;
@@ -1091,7 +1106,7 @@ namespace UnrealBuildTool
 							string SolutionPlatformName = CurPlatform.ToString();
 							// We use RequiresArchitectureFilenames to determine whether the architecture suffix should be added.
 							// This is used to tell us what the "default" architecture is.
-							if (Arch != null && BuildPlatform.ArchitectureConfig.RequiresArchitectureFilenames(new UnrealArchitectures(Arch.Value)))
+							if (Arch != null && (ForceArchSuffix || BuildPlatform.ArchitectureConfig.RequiresArchitectureFilenames(new UnrealArchitectures(Arch.Value))))
 							{
 								SolutionPlatformName += $"-{Arch}";
 							}
@@ -1118,6 +1133,17 @@ namespace UnrealBuildTool
 							foreach (UnrealArch Arch in Architectures.Architectures)
 							{
 								AddSolutionConfig(Arch, OutSolutionConfigs);
+							}
+
+							if (BuildPlatform.ArchitectureConfig.Mode == UnrealArchitectureMode.SingleTargetLinkSeparately)
+							{
+								if (BuildPlatform.Platform == UnrealTargetPlatform.Android)
+								{
+									foreach (UnrealArch Arch in BuildPlatform.ArchitectureConfig.AllSupportedArchitectures.Architectures)
+									{
+										AddSolutionConfig(Arch, OutSolutionConfigs, true);
+									}
+								}
 							}
 						}
 					}

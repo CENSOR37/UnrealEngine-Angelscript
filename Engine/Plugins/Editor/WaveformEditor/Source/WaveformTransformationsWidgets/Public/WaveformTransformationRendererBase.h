@@ -21,6 +21,7 @@ public:
 	virtual void OnMouseEnter(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override {};
 	virtual void OnMouseLeave(const FPointerEvent& MouseEvent) override {};
 	virtual FCursorReply OnCursorQuery(const FGeometry& MyGeometry, const FPointerEvent& CursorEvent) const override;
+	virtual FReply OnKeyUp(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
 
 	virtual void SetTransformationWaveInfo(const FWaveformTransformationRenderInfo& InWaveInfo) override;
 	virtual void SetPropertyHandles(const TArray<TSharedRef<IPropertyHandle>>& InPropertyHandles) override;
@@ -50,6 +51,10 @@ protected:
 
 	FWaveformTransformationRenderInfo TransformationWaveInfo;
 
+	static constexpr float InteractionPixelXDelta = 10;
+	static constexpr float InteractionRatioYDelta = 0.07f;
+	static constexpr float MouseWheelStep = 0.25f;
+
 private:
-	TArray<TSharedRef<IPropertyHandle>> CachedPropertyHandles;	
+	TArray<TSharedRef<IPropertyHandle>> CachedPropertyHandles;
 };

@@ -189,10 +189,8 @@ void FBlueprintViewModelContextDetailCustomization::CustomizeChildren(TSharedRef
 	}
 
 	UClass* ViewModelClass = nullptr;
-	FGuid ViewModelContextId = ContextPtr->GetViewModelId();
 	FName ViewModelPropertyName = ContextPtr->GetViewModelName();
 	bool bCanEdit = ContextPtr->bCanEdit;
-	bool bCanRename = ContextPtr->bCanRename;
 
 	// Reset the value to what the user expect to see. It is not used in by the compiler.
 	if (!ContextPtr->bOverrideForceExecuteBindingsOnSetSource)
@@ -205,6 +203,7 @@ void FBlueprintViewModelContextDetailCustomization::CustomizeChildren(TSharedRef
 	CreationTypeHandle = PropertyHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FMVVMBlueprintViewModelContext, CreationType), false);
 	ViewModelNameHandle = PropertyHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FMVVMBlueprintViewModelContext, ViewModelName), false);
 	OptionalHandle = PropertyHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FMVVMBlueprintViewModelContext, bOptional), false);
+	UseAsInterfaceHandle = PropertyHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FMVVMBlueprintViewModelContext, bUseAsInterface), false);
 	CreateSetterFunctionHandle = PropertyHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FMVVMBlueprintViewModelContext, bCreateSetterFunction), false);
 	ForceExecuteBindingsOnSetSourceHandle = PropertyHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FMVVMBlueprintViewModelContext, bForceExecuteBindingsOnSetSource), false);
 	ResolverHandle = PropertyHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FMVVMBlueprintViewModelContext, Resolver), false);
@@ -236,9 +235,7 @@ void FBlueprintViewModelContextDetailCustomization::CustomizeChildren(TSharedRef
 
 	if (ensure(ViewModelNameHandle))
 	{
-		IDetailPropertyRow& PropertyRow = ChildBuilder.AddProperty(ViewModelNameHandle.ToSharedRef())
-			.IsEnabled(bCanRename);
-
+		IDetailPropertyRow& PropertyRow = ChildBuilder.AddProperty(ViewModelNameHandle.ToSharedRef());
 		TSharedPtr<SWidget> NameWidget, ValueWidget;
 		PropertyRow.GetDefaultWidgets(NameWidget, ValueWidget);
 		PropertyRow.CustomWidget()
@@ -253,14 +250,14 @@ void FBlueprintViewModelContextDetailCustomization::CustomizeChildren(TSharedRef
 				.FillWidth(1.f)
 				[
 					SNew(SEditableTextBox)
-					.Text(this, &FBlueprintViewModelContextDetailCustomization::GetViewModalNameValueAsText)
+					.Text(this, &FBlueprintViewModelContextDetailCustomization::GetViewModelNameValueAsText)
 					.Font(CustomizationUtils.GetRegularFont())
 					.SelectAllTextWhenFocused(true)
 					.ClearKeyboardFocusOnCommit(false)
 					.OnTextCommitted(this, &FBlueprintViewModelContextDetailCustomization::HandleNameTextCommitted)
 					.OnVerifyTextChanged(this, &FBlueprintViewModelContextDetailCustomization::HandleNameVerifyTextChanged)
 					.SelectAllTextOnCommit(true)
-					.IsEnabled(bCanRename && ViewModelContextId.IsValid())
+					.IsEnabled(this, &FBlueprintViewModelContextDetailCustomization::CanRenameViewModel)
 				]
 			];
 	}
@@ -442,6 +439,24 @@ void FBlueprintViewModelContextDetailCustomization::CustomizeChildren(TSharedRef
 					}));
 		}
 
+		if (ensure(UseAsInterfaceHandle))
+		{
+			ChildBuilder.AddProperty(UseAsInterfaceHandle.ToSharedRef())
+				.IsEnabled(TAttribute<bool>(this, &FBlueprintViewModelContextDetailCustomization::IsUseAsInterfaceAvailable))
+				.ToolTip(LOCTEXT("UseAsInterfaceToolTip", "True to use as interface, False to use as property.\nIt can only be enabled if there is no other interface of the same type, and if the default name for the viewmodel is available.\nIt is not possible to rename the viewmodel if the option is enabled."))
+				.Visibility(MakeAttributeLambda([]()
+					{
+						IConsoleVariable* CVarSupportUseAsInterfaceSetting = IConsoleManager::Get().FindConsoleVariable(TEXT("MVVM.SupportUseAsInterfaceSetting")); ensure(CVarSupportUseAsInterfaceSetting);
+						if (CVarSupportUseAsInterfaceSetting)
+						{
+							return CVarSupportUseAsInterfaceSetting->GetBool() ? EVisibility::Visible : EVisibility::Collapsed;
+						}
+						return EVisibility::Collapsed;
+					}));
+
+			UseAsInterfaceHandle->SetOnPropertyValueChanged(FSimpleDelegate::CreateSP(this, &FBlueprintViewModelContextDetailCustomization::HandleUseAsInterfaceChanged));
+		}
+
 		if (ensure(ForceExecuteBindingsOnSetSourceHandle))
 		{
 			ChildBuilder.AddProperty(ForceExecuteBindingsOnSetSourceHandle.ToSharedRef())
@@ -569,10 +584,10 @@ TSharedRef<SWidget> FBlueprintViewModelContextDetailCustomization::CreateExecuti
 			FUIAction
 			(
 				FExecuteAction::CreateLambda([this, Type]()
-				{
-					uint8 Value = static_cast<uint8>(Type);
-					CreationTypeHandle->SetValue(Value);
-				})
+					{
+						uint8 Value = static_cast<uint8>(Type);
+						CreationTypeHandle->SetValue(Value);
+					})
 			)
 		);
 	}
@@ -601,12 +616,63 @@ FText FBlueprintViewModelContextDetailCustomization::GetExecutionTypeValueToolTi
 	return FText::GetEmpty();
 }
 
-FText FBlueprintViewModelContextDetailCustomization::GetViewModalNameValueAsText() const
+bool FBlueprintViewModelContextDetailCustomization::IsUseAsInterfaceAvailable() const
+{
+	UWidgetBlueprint* WidgetBlueprint = WidgetBlueprintEditor.Pin()->GetWidgetBlueprintObj();
+	FMVVMBlueprintViewModelContext* ContextPtr = Private::GetViewModelContext(ContextHandle.ToSharedRef());
+	if (ContextPtr == nullptr)
+	{
+		return false;
+	}
+	const UClass* ViewModelClass = ContextPtr->GetViewModelClass();
+	if (ViewModelClass == nullptr)
+	{
+		return false;
+	}
+
+	UMVVMEditorSubsystem* EditorSubsystem = GEditor->GetEditorSubsystem<UMVVMEditorSubsystem>();
+	check(EditorSubsystem);
+	UMVVMBlueprintView* View = EditorSubsystem->GetView(WidgetBlueprint);
+	if (View == nullptr)
+	{
+		return false;
+	}
+
+	const FGuid ViewModelContextId = ContextPtr->GetViewModelId();
+	const TArrayView<const FMVVMBlueprintViewModelContext> ViewModels = View->GetViewModels();
+
+	bool bHasInterfaceOfSameType = false;
+	if (ViewModels.FindByPredicate([&ViewModelClass, &ViewModelContextId](FMVVMBlueprintViewModelContext ViewModel) { return ViewModel.GetViewModelClass() == ViewModelClass && ViewModel.bUseAsInterface && ViewModel.GetViewModelId() != ViewModelContextId; }))
+	{
+		bHasInterfaceOfSameType = true;
+	}
+
+	bool bHasAnotherViewModelUsingTheName = false;
+	const FString DefaultViewModelName = UMVVMEditorSubsystem::GetDefaultViewModelName(ViewModelClass);
+	if (ViewModels.FindByPredicate([&DefaultViewModelName, &ViewModelContextId](FMVVMBlueprintViewModelContext ViewModel) { return ViewModel.GetViewModelName() == DefaultViewModelName && ViewModel.GetViewModelId() != ViewModelContextId; }))
+	{
+		bHasAnotherViewModelUsingTheName = true;
+	}
+
+	return !bHasInterfaceOfSameType && !bHasAnotherViewModelUsingTheName;
+}
+
+FText FBlueprintViewModelContextDetailCustomization::GetViewModelNameValueAsText() const
 {
 	check(ViewModelNameHandle.IsValid());
 	FText Result;
 	ViewModelNameHandle->GetValueAsFormattedText(Result);
 	return Result;
+}
+
+bool FBlueprintViewModelContextDetailCustomization::CanRenameViewModel() const
+{
+	if (FMVVMBlueprintViewModelContext* ContextPtr = Private::GetViewModelContext(ContextHandle.ToSharedRef()))
+	{
+		return ContextPtr->CanRename() && ContextPtr->GetViewModelId().IsValid();
+	}
+
+	return false;
 }
 
 TSharedRef<SWidget> FBlueprintViewModelContextDetailCustomization::HandleClassGetMenuContent()
@@ -738,6 +804,28 @@ void FBlueprintViewModelContextDetailCustomization::HandleNameTextCommitted(cons
 bool FBlueprintViewModelContextDetailCustomization::HandleNameVerifyTextChanged(const FText& NewText, FText& OutError) const
 {
 	return Private::VerifyViewModelName(WidgetBlueprintEditor.Pin(), ViewModelNameHandle, NewText, false, OutError);
+}
+
+void FBlueprintViewModelContextDetailCustomization::HandleUseAsInterfaceChanged()
+{
+	bool bUseAsInterfaceHandle = false;
+	if (UseAsInterfaceHandle->GetValue(bUseAsInterfaceHandle) == FPropertyAccess::Success)
+	{
+		if (FMVVMBlueprintViewModelContext* ContextPtr = Private::GetViewModelContext(ContextHandle.ToSharedRef()))
+		{
+			const FString DefaultViewModelName = UMVVMEditorSubsystem::GetDefaultViewModelName(ContextPtr->GetViewModelClass());
+			if (ContextPtr->GetViewModelName() != DefaultViewModelName && bUseAsInterfaceHandle)
+			{
+				FText OutErrorMessage;
+				FText NewName = FText::FromString(DefaultViewModelName);
+				if (!Private::VerifyViewModelName(WidgetBlueprintEditor.Pin(), ViewModelNameHandle, NewName, true, OutErrorMessage))
+				{
+					//Unable to set the name as required, revert the change.
+					UseAsInterfaceHandle->SetValue(false);
+				}
+			}
+		}
+	}
 }
 
 } // namespace UE::MVVM

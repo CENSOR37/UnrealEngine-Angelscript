@@ -9,6 +9,7 @@
 #include "Serialization/NameAsStringProxyArchive.h"
 
 #include "UObject/FortniteReleaseBranchCustomObjectVersion.h"
+#include "UObject/FortniteMainBranchObjectVersion.h"
 
 using namespace UE::Geometry;
 
@@ -90,6 +91,8 @@ void FDynamicMeshAttributeSet::Copy(const FDynamicMeshAttributeSet& Copy)
 	{
 		AttachAttribute(AttribPair.Key, AttribPair.Value->MakeCopy(ParentMesh));
 	}
+
+	SculptLayers.Copy(this, Copy.SculptLayers);
 
 	// parent mesh is *not* copied!
 }
@@ -186,9 +189,151 @@ void FDynamicMeshAttributeSet::CompactCopy(const FCompactMaps& CompactMaps, cons
 		AttachAttribute(AttribPair.Key, AttribPair.Value->MakeCompactCopy(CompactMaps, ParentMesh));
 	}
 
+	SculptLayers.CompactCopy(this, CompactMaps, Copy.SculptLayers);
+
 	// parent mesh is *not* copied!
 }
 
+
+void FDynamicMeshAttributeSet::Append(const FDynamicMeshAttributeSet& ToAppend, const FDynamicMesh3::FAppendInfo& AppendInfo)
+{
+	auto AppendHelper = [&AppendInfo]<typename T>(T & Target, const T * ToAppend)
+	{
+		if (ToAppend)
+		{
+			Target.Append(*ToAppend, AppendInfo);
+		}
+		else
+		{
+			Target.AppendDefaulted(AppendInfo);
+		}
+	};
+
+	for (int32 Idx = 0; Idx < NumUVLayers(); ++Idx)
+	{
+		AppendHelper(UVLayers[Idx], ToAppend.GetUVLayer(Idx));
+	}
+	for (int32 Idx = 0; Idx < NumNormalLayers(); ++Idx)
+	{
+		AppendHelper(NormalLayers[Idx], ToAppend.GetNormalLayer(Idx));
+	}
+	if (ColorLayer.IsValid())
+	{
+		AppendHelper(*ColorLayer, ToAppend.ColorLayer.Get());
+	}
+	if (MaterialIDAttrib.IsValid())
+	{
+		AppendHelper(*MaterialIDAttrib, ToAppend.MaterialIDAttrib.Get());
+	}
+
+	for (int Idx = 0; Idx < NumPolygroupLayers(); ++Idx)
+	{
+		AppendHelper(PolygroupLayers[Idx], Idx < ToAppend.NumPolygroupLayers() ? ToAppend.GetPolygroupLayer(Idx) : nullptr);
+	}
+
+	for (int Idx = 0; Idx < NumWeightLayers(); ++Idx)
+	{
+		AppendHelper(WeightLayers[Idx], Idx < ToAppend.NumWeightLayers() ? ToAppend.GetWeightLayer(Idx) : nullptr);
+	}
+
+	// if both have bones, attempt to combine the bones and update weights accordingly
+	if (HasBones() && ToAppend.HasBones())
+	{
+		const bool bSameSkeletons = GetBoneNames()->IsSameAs(*ToAppend.GetBoneNames());
+		if (!bSameSkeletons)
+		{
+			AppendBonesUnique(ToAppend);
+		}
+		for (TPair<FName, TUniquePtr<FDynamicMeshVertexSkinWeightsAttribute>>& AttribPair : SkinWeightAttributes)
+		{
+			FDynamicMeshVertexSkinWeightsAttribute* ToAttrib = ToAppend.GetSkinWeightsAttribute(AttribPair.Key);
+			if (ToAttrib && !bSameSkeletons)
+			{
+				// Make a copy of the to-append skinning weights so we can reindex them w.r.t the new skeleton
+				// TODO: add a method to do this reindexing in-place on just the appended weights
+				FDynamicMeshVertexSkinWeightsAttribute CopyAppendMeshAttrib;
+				CopyAppendMeshAttrib.Copy(*ToAttrib);
+				CopyAppendMeshAttrib.ReindexBoneIndicesToSkeleton(ToAppend.GetBoneNames()->GetAttribValues(), GetBoneNames()->GetAttribValues());
+				AppendHelper(*AttribPair.Value, &CopyAppendMeshAttrib);
+			}
+			else
+			{
+				AppendHelper(*AttribPair.Value, ToAttrib);
+			}
+		}
+	}
+	else
+	{
+		// If only one had bones, we don't need to update bones; just transfer skin weights via standard append logic
+		for (TPair<FName, TUniquePtr<FDynamicMeshVertexSkinWeightsAttribute>>& AttribPair : SkinWeightAttributes)
+		{
+			AppendHelper(*AttribPair.Value, ToAppend.GetSkinWeightsAttribute(AttribPair.Key));
+		}
+	}
+
+	for (TPair<FName, TUniquePtr<FDynamicMeshAttributeBase>>& AttribPair : GenericAttributes)
+	{
+		const TUniquePtr<FDynamicMeshAttributeBase>* AppendAttr = ToAppend.GenericAttributes.Find(AttribPair.Key);
+		AppendHelper(*AttribPair.Value, AppendAttr ? AppendAttr->Get() : nullptr);
+	}
+
+	for (int32 Idx = 0; Idx < SculptLayers.NumLayers(); ++Idx)
+	{
+		AppendHelper(SculptLayers.Layers[Idx], ToAppend.SculptLayers.GetLayer(Idx));
+	}
+}
+
+void FDynamicMeshAttributeSet::AppendDefaulted(const FDynamicMesh3::FAppendInfo& AppendInfo)
+{
+	auto AppendHelper = [&AppendInfo]<typename T>(T & Target)
+	{
+		Target.AppendDefaulted(AppendInfo);
+	};
+
+	for (int32 Idx = 0; Idx < NumUVLayers(); ++Idx)
+	{
+		AppendHelper(UVLayers[Idx]);
+	}
+	for (int32 Idx = 0; Idx < NumNormalLayers(); ++Idx)
+	{
+		AppendHelper(NormalLayers[Idx]);
+	}
+	if (ColorLayer.IsValid())
+	{
+		AppendHelper(*ColorLayer);
+	}
+	if (MaterialIDAttrib.IsValid())
+	{
+		AppendHelper(*MaterialIDAttrib);
+	}
+
+	for (int Idx = 0; Idx < NumPolygroupLayers(); ++Idx)
+	{
+		AppendHelper(PolygroupLayers[Idx]);
+	}
+
+	for (int Idx = 0; Idx < NumWeightLayers(); ++Idx)
+	{
+		AppendHelper(WeightLayers[Idx]);
+	}
+
+	for (const TPair<FName, TUniquePtr<FDynamicMeshVertexSkinWeightsAttribute>>& AttribPair : SkinWeightAttributes)
+	{
+		AppendHelper(*AttribPair.Value);
+	}
+
+	// Note: In the 'defaulted' case, there is nothing to append re the Bone attributes (since they are not tied to the base mesh elements)
+
+	for (const TPair<FName, TUniquePtr<FDynamicMeshAttributeBase>>& AttribPair : GenericAttributes)
+	{
+		AppendHelper(*AttribPair.Value);
+	}
+
+	for (int32 Idx = 0; Idx < SculptLayers.NumLayers(); ++Idx)
+	{
+		AppendHelper(SculptLayers.Layers[Idx]);
+	}
+}
 
 
 
@@ -220,15 +365,10 @@ void FDynamicMeshAttributeSet::CompactInPlace(const FCompactMaps& CompactMaps)
 	{
 		WeightLayers[WeightLayerIdx].CompactInPlace(CompactMaps);
 	}
-
-	for (const TPair<FName, TUniquePtr<FDynamicMeshVertexSkinWeightsAttribute>>& AttribPair : SkinWeightAttributes)
-	{
-		AttribPair.Value->CompactInPlace(CompactMaps);
-	}
 	
-	for (const TPair<FName, TUniquePtr<FDynamicMeshAttributeBase>>& AttribPair : GenericAttributes)
+	for (FDynamicMeshAttributeBase* RegAttrib : RegisteredAttributes)
 	{
-		AttribPair.Value->CompactInPlace(CompactMaps);
+		RegAttrib->CompactInPlace(CompactMaps);
 	}
 }
 
@@ -410,6 +550,8 @@ void FDynamicMeshAttributeSet::EnableMatchingAttributes(const FDynamicMeshAttrib
 	}
 
 	EnableMatchingBoneAttributes(ToMatch, bClearExisting, bDiscardExtraAttributes);
+
+	SculptLayers.EnableMatching(this, ToMatch.SculptLayers, bClearExisting, bDiscardExtraAttributes);
 }
 
 
@@ -471,9 +613,9 @@ void FDynamicMeshAttributeSet::Reparent(FDynamicMesh3* NewParent)
 		BoneColorAttrib->Reparent(NewParent);
 	}
 	
-	for (const TPair<FName, TUniquePtr<FDynamicMeshAttributeBase>>& AttribPair : GenericAttributes)
+	for (FDynamicMeshAttributeBase* RegAttrib : RegisteredAttributes)
 	{
-		AttribPair.Value->Reparent(NewParent);
+		RegAttrib->Reparent(NewParent);
 	}
 }
 
@@ -776,6 +918,29 @@ bool FDynamicMeshAttributeSet::IsSeamVertex(int VID, bool bBoundaryIsSeam) const
 	return false;
 }
 
+bool FDynamicMeshAttributeSet::IsSeamIntersectionVertex(int32 VertexID) const
+{
+	for (const FDynamicMeshUVOverlay& UVLayer : UVLayers)
+	{
+		if (UVLayer.IsSeamIntersectionVertex(VertexID))
+		{
+			return true;
+		}
+	}
+	for (const FDynamicMeshNormalOverlay& NormalLayer : NormalLayers)
+	{
+		if (NormalLayer.IsSeamIntersectionVertex(VertexID))
+		{
+			return true;
+		}
+	}
+	if (ColorLayer && ColorLayer->IsSeamIntersectionVertex(VertexID))
+	{
+		return true;
+	}
+	return false;
+}
+
 bool FDynamicMeshAttributeSet::IsMaterialBoundaryEdge(int EdgeID) const
 {
 	if ( MaterialIDAttrib == nullptr )
@@ -808,6 +973,20 @@ void FDynamicMeshAttributeSet::OnNewVertex(int VertexID, bool bInserted)
 		float NewWeight = 0.0f;
 		WeightLayer.SetNewValue(VertexID, &NewWeight);
 	}
+
+	for (TPair<FName, TUniquePtr<FDynamicMeshAttributeBase>>& AttribPair : GenericAttributes)
+	{
+		AttribPair.Value->OnNewVertex(VertexID, bInserted);
+	}
+
+	// When adding a new vertex (note: not via a edge split or triangle poke!) want to default layer 0 to use the new position
+	// even if we're operating on a different layer, so we don't end up with the base geometry collapsed at the origin
+	// (need to handle this here instead of in the layer itself since it depends on the layer index / active layer info)
+	if (NumSculptLayers() > 0)
+	{
+		checkSlow(ParentMesh);
+		SculptLayers.Layers[0].SetValue(VertexID, ParentMesh->GetVertex(VertexID));
+	}
 }
 
 
@@ -815,9 +994,11 @@ void FDynamicMeshAttributeSet::OnRemoveVertex(int VertexID)
 {
 	FDynamicMeshAttributeSetBase::OnRemoveVertex(VertexID);
 
-	for (FDynamicMeshWeightAttribute& WeightLayer : WeightLayers)
+	// no standard attributes need to update on vertex removals, but custom generic attributes may need to
+
+	for (TPair<FName, TUniquePtr<FDynamicMeshAttributeBase>>& AttribPair : GenericAttributes)
 	{
-		WeightLayer.OnRemoveVertex(VertexID);
+		AttribPair.Value->OnRemoveVertex(VertexID);
 	}
 }
 
@@ -869,7 +1050,6 @@ void FDynamicMeshAttributeSet::OnRemoveTriangle(int TriangleID)
 		ColorLayer->OnRemoveTriangle(TriangleID);
 	}
 
-	// has no effect on MaterialIDAttrib
 }
 
 void FDynamicMeshAttributeSet::OnReverseTriOrientation(int TriangleID)
@@ -888,7 +1068,6 @@ void FDynamicMeshAttributeSet::OnReverseTriOrientation(int TriangleID)
 	{
 		ColorLayer->OnReverseTriOrientation(TriangleID);
 	}
-	// has no effect on MaterialIDAttrib
 }
 
 void FDynamicMeshAttributeSet::OnSplitEdge(const FDynamicMesh3::FEdgeSplitInfo& SplitInfo)
@@ -921,7 +1100,6 @@ void FDynamicMeshAttributeSet::OnSplitEdge(const FDynamicMesh3::FEdgeSplitInfo& 
 	{
 		WeightLayer.OnSplitEdge(SplitInfo);
 	}
-
 }
 
 void FDynamicMeshAttributeSet::OnFlipEdge(const FDynamicMesh3::FEdgeFlipInfo & flipInfo)
@@ -954,7 +1132,6 @@ void FDynamicMeshAttributeSet::OnFlipEdge(const FDynamicMesh3::FEdgeFlipInfo & f
 	{
 		WeightLayer.OnFlipEdge(flipInfo);
 	}
-
 }
 
 
@@ -988,7 +1165,6 @@ void FDynamicMeshAttributeSet::OnCollapseEdge(const FDynamicMesh3::FEdgeCollapse
 	{
 		WeightLayer.OnCollapseEdge(collapseInfo);
 	}
-
 }
 
 void FDynamicMeshAttributeSet::OnPokeTriangle(const FDynamicMesh3::FPokeTriangleInfo & pokeInfo)
@@ -1358,23 +1534,23 @@ void FDynamicMeshAttributeSet::Serialize(FArchive& Ar, const FCompactMaps* Compa
 	// Use int32 here to future-proof for multiple color layers.
 	int32 NumColorLayers = HasPrimaryColors() ? 1 : 0;
 	Ar << NumColorLayers;
+	if (Ar.IsLoading())
+	{
+		NumColorLayers > 0 ? EnablePrimaryColors() : DisablePrimaryColors();
+	}
 	if (NumColorLayers > 0)
 	{
-		if (Ar.IsLoading())
-		{
-			EnablePrimaryColors();
-		}
 		ColorLayer->Serialize(Ar, CompactMaps, bUseCompression);
 	}
 
 	bool bHasMaterialID = HasMaterialID();
 	Ar << bHasMaterialID;
+	if (Ar.IsLoading())
+	{
+		bHasMaterialID ? EnableMaterialID() : DisableMaterialID();
+	}
 	if (bHasMaterialID)
 	{
-		if (Ar.IsLoading())
-		{
-			EnableMaterialID();
-		}
 		MaterialIDAttrib->Serialize(Ar, CompactMaps, bUseCompression);
 	}
 
@@ -1400,6 +1576,7 @@ void FDynamicMeshAttributeSet::Serialize(FArchive& Ar, const FCompactMaps* Compa
 				{
 					Value.Reset(new FDynamicMeshVertexSkinWeightsAttribute(ParentMesh, false));
 					Value.Get()->Serialize(Ar, CompactMaps, bUseCompression);
+					RegisterExternalAttribute(Value.Get());
 				}
 			}
 		}
@@ -1426,12 +1603,13 @@ void FDynamicMeshAttributeSet::Serialize(FArchive& Ar, const FCompactMaps* Compa
 	{
 		bool bHasBones = BoneNameAttrib && BoneParentIndexAttrib && BonePoseAttrib && BoneColorAttrib;
 		Ar << bHasBones;
+
+		if (Ar.IsLoading())
+		{
+			bHasBones ? EnableBones(0) : DisableBones();
+		}
 		if (bHasBones)
 		{
-			if (Ar.IsLoading())
-			{
-				EnableBones(0);
-			}
 			FNameAsStringProxyArchive ProxyArchive(Ar); BoneNameAttrib->Serialize(ProxyArchive);
 			BoneParentIndexAttrib->Serialize(Ar);
 			BonePoseAttrib->Serialize(Ar);
@@ -1439,8 +1617,121 @@ void FDynamicMeshAttributeSet::Serialize(FArchive& Ar, const FCompactMaps* Compa
 		}
 	}
 
+	const bool bSerializeSculptLayers = !Ar.IsLoading() || Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) >= FFortniteMainBranchObjectVersion::DynamicMeshSerializeSculptLayers;
+	if (bSerializeSculptLayers)
+	{
+		int32 NumLayers = NumSculptLayers();
+		Ar << NumLayers;
+
+		if (Ar.IsLoading())
+		{
+			DiscardSculptLayers();
+			if (NumLayers > 0)
+			{
+				EnableSculptLayers(NumLayers);
+			}
+		}
+		if (NumLayers > 0)
+		{
+			Ar << SculptLayers.ActiveLayer;
+			Ar << SculptLayers.LayerWeights;
+			for (int32 LayerIdx = 0; LayerIdx < NumLayers; ++LayerIdx)
+			{
+				SculptLayers.Layers[LayerIdx].Serialize(Ar, CompactMaps, bUseCompression);
+			}
+		}
+	}
+	
 	//Ar << GenericAttributes; // TODO
 }
+
+SIZE_T FDynamicMeshAttributeSet::GetByteCount() const
+{
+	SIZE_T ByteCount = 0;
+
+	for (const FDynamicMeshUVOverlay& UVLayer : UVLayers)
+	{
+		ByteCount += UVLayer.GetByteCount();
+	}
+
+	for (const FDynamicMeshNormalOverlay& NormalLayer : NormalLayers)
+	{
+		ByteCount += NormalLayer.GetByteCount();
+	}
+
+	if (ColorLayer)
+	{
+		ByteCount += ColorLayer->GetByteCount();
+	}
+
+	if (MaterialIDAttrib)
+	{
+		ByteCount += MaterialIDAttrib->GetByteCount();
+	}
+
+	for (const FDynamicMeshPolygroupAttribute& PolygroupLayer : PolygroupLayers)
+	{
+		ByteCount += PolygroupLayer.GetByteCount();
+	}
+
+	for (const FDynamicMeshWeightAttribute& WeightLayer : WeightLayers)
+	{
+		ByteCount += WeightLayer.GetByteCount();
+	}
+
+	if (BoneNameAttrib)
+	{
+		ByteCount += BoneNameAttrib->GetByteCount();
+	}
+	if (BoneParentIndexAttrib)
+	{
+		ByteCount += BoneParentIndexAttrib->GetByteCount();
+	}
+
+	if (BoneColorAttrib)
+	{
+		ByteCount += BoneColorAttrib->GetByteCount();
+	}
+	
+	if (BonePoseAttrib)
+	{
+		ByteCount += BonePoseAttrib->GetByteCount();
+	}
+	
+	if (BoneColorAttrib)
+	{
+		ByteCount += BoneColorAttrib->GetByteCount();
+	}
+
+	for (int SculptLayerIndex = 0; SculptLayerIndex < NumSculptLayers(); ++SculptLayerIndex)
+	{
+		ByteCount += SculptLayers.Layers[SculptLayerIndex].GetByteCount();
+	}
+	
+	for (const TPair<FName, TUniquePtr<FDynamicMeshAttributeBase>>& GenericAttribute : GenericAttributes)
+	{
+		ByteCount += GenericAttribute.Value->GetByteCount();
+	}
+
+	return ByteCount;
+}
+
+
+void FDynamicMeshAttributeSet::EnableSculptLayers(int32 MinLayers)
+{
+	if (!ensure(ParentMesh))
+	{
+		return;
+	}
+
+	SculptLayers.Enable(this, MinLayers);
+}
+
+void FDynamicMeshAttributeSet::DiscardSculptLayers()
+{
+	SculptLayers.Discard(this);
+}
+
 
 bool FDynamicMeshAttributeSet::CheckValidity(bool bAllowNonmanifold, EValidityCheckFailMode FailMode) const
 {
@@ -1471,10 +1762,17 @@ bool FDynamicMeshAttributeSet::CheckValidity(bool bAllowNonmanifold, EValidityCh
 		if (Pair.Value)
 		{
 			bValid = Pair.Value->CheckValidity(bAllowNonmanifold, FailMode) && bValid;
+
+			// If non-null, Skin Weight Attributes are in the RegisteredAttributes array
+			int32 FoundIndex;
+			const bool bFound = RegisteredAttributes.Find(Pair.Value.Get(), FoundIndex);
+			bValid = bFound && bValid;
 		}
 	}
 
 	bValid = CheckBoneValidity(FailMode) && bValid;
+
+	bValid = SculptLayers.CheckValidity(this, bAllowNonmanifold, FailMode) && bValid;
 
 	return bValid;
 }

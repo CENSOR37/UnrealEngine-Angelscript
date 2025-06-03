@@ -46,18 +46,29 @@ struct FOpenColorIOShaderPermutationParameters : public FGlobalShaderPermutation
 class FOpenColorIOShaderType : public FShaderType
 {
 public:
+	struct FParameters : public FShaderType::FParameters
+	{
+		TSharedRef<const FShaderParametersMetadata> ShaderParamMetadata;
+
+		FParameters(const TSharedRef<const FShaderParametersMetadata>& InShaderParamMetadata)
+			: ShaderParamMetadata(InShaderParamMetadata)
+		{
+		}
+	};
+
 	struct CompiledShaderInitializerType : FShaderCompiledShaderInitializerType
 	{
 		const FString DebugDescription;
 
 		CompiledShaderInitializerType(
 			const FShaderType* InType,
+			const FParameters* InParameters,
 			int32 InPermutationId,
 			const FShaderCompilerOutput& CompilerOutput,
 			const FSHAHash& InOCIOShaderMapHash,
 			const FString& InDebugDescription
 			)
-		: FShaderCompiledShaderInitializerType(InType,nullptr,InPermutationId,CompilerOutput, InOCIOShaderMapHash,nullptr,nullptr)
+		: FShaderCompiledShaderInitializerType(InType, InParameters, InPermutationId, CompilerOutput, InOCIOShaderMapHash, nullptr, nullptr)
 		, DebugDescription(InDebugDescription)
 		{}
 	};
@@ -78,9 +89,13 @@ public:
 #if WITH_EDITOR
 		ModifyCompilationEnvironmentType InModifyCompilationEnvironmentRef,
 		ValidateCompiledResultType InValidateCompiledResultRef,
+		GetOverrideJobPriorityType InGetOverrideJobPriorityRef,
 #endif // WITH_EDITOR
 		uint32 InTypeSize,
 		const FShaderParametersMetadata* InRootParametersMetadata = nullptr
+#if WITH_EDITOR
+		, GetPermutationIdStringType InGetPermutationIdStringRef = nullptr
+#endif // WITH_EDITOR
 		):
 		FShaderType(EShaderTypeForDynamicCast::OCIO, InTypeLayout, InName, InSourceFilename, InFunctionName, SF_Pixel, InTotalPermutationCount,
 			InConstructSerializedRef,
@@ -92,9 +107,14 @@ public:
 #if WITH_EDITOR
 			InModifyCompilationEnvironmentRef,
 			InValidateCompiledResultRef,
+			InGetOverrideJobPriorityRef,
 #endif // WITH_EDITOR
 			InTypeSize,
-			InRootParametersMetadata)
+			InRootParametersMetadata
+#if WITH_EDITOR
+			, InGetPermutationIdStringRef
+#endif // WITH_EDITOR
+		)
 	{
 		check(InTotalPermutationCount == 1);
 	}

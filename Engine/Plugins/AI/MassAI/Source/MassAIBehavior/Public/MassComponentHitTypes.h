@@ -3,9 +3,11 @@
 #pragma once
 
 #include "Engine/EngineTypes.h"
+#include "MassEntityHandle.h"
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "MassEntityTypes.h"
 #include "StateTreeTypes.h"
-
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "MassComponentHitTypes.generated.h"
 
 namespace UE::Mass::Signals

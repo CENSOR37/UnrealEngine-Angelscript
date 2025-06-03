@@ -64,7 +64,6 @@ FAVLayout FVideoResourceRHI::GetLayoutFrom(TSharedRef<FAVDevice> const& Device, 
 			return FAVLayout(NumBlocksX * BlockBytes, TextureAllocationInfo.Offset, TextureAllocationInfo.Size);
 		}
 		
-		break;
 #endif
 #if AVCODECS_USE_D3D
 	case ERHIInterfaceType::D3D11:
@@ -80,7 +79,6 @@ FAVLayout FVideoResourceRHI::GetLayoutFrom(TSharedRef<FAVDevice> const& Device, 
 			return FAVLayout(NumBlocksX * BlockBytes, 0, Size);
 		}
 		
-		break;
 	case ERHIInterfaceType::D3D12:
 		{
 			TRefCountPtr<ID3D12Device4> AdvancedDevice;
@@ -105,7 +103,6 @@ FAVLayout FVideoResourceRHI::GetLayoutFrom(TSharedRef<FAVDevice> const& Device, 
 			return FAVLayout(Align(NumBlocksX * BlockBytes, FD3D12_TEXTURE_DATA_PITCH_ALIGNMENT), RawInfo.Offset, RawInfo.SizeInBytes);
 		}
 		
-		break;
 #endif
 #if AVCODECS_USE_METAL
         case ERHIInterfaceType::Metal:
@@ -120,7 +117,6 @@ FAVLayout FVideoResourceRHI::GetLayoutFrom(TSharedRef<FAVDevice> const& Device, 
                 return FAVLayout(NumBlocksX * BlockBytes, 0, Size);
             }
             
-            break;
 #endif
 	default:
 		break;
@@ -383,7 +379,7 @@ TSharedPtr<FVideoResourceRHI> FVideoResourceRHI::TransformResource(FVideoDescrip
 						SetShaderParametersLegacyPS(RHICmdList, ConvertShader, Source, OutputDim, YUVToRGBMatrix, UE::Color::EEncoding::sRGB, FMatrix44f::Identity, false);
 
 						// draw full size quad into render target
-						FBufferRHIRef VertexBuffer = CreateTempMediaVertexBuffer();
+						FBufferRHIRef VertexBuffer = CreateTempMediaVertexBuffer(RHICmdList);
 						RHICmdList.SetStreamSource(0, VertexBuffer, 0);
 						// set viewport to RT size
 						RHICmdList.SetViewport(0, 0, 0.0f, (float)OutputDim.X, (float)OutputDim.Y, 1.0f);
@@ -452,7 +448,7 @@ void FVideoResourceRHI::TransformResourceTo(FRHICommandListImmediate& RHICmdList
 					SetShaderParametersLegacyPS(RHICmdList, ConvertShader, Raw.Texture, OutputDim, YUVToRGBMatrix, UE::Color::EEncoding::sRGB, FMatrix44f::Identity, false);
 
 					// draw full size quad into render target
-					FBufferRHIRef VertexBuffer = CreateTempMediaVertexBuffer();
+					FBufferRHIRef VertexBuffer = CreateTempMediaVertexBuffer(RHICmdList);
 					RHICmdList.SetStreamSource(0, VertexBuffer, 0);
 					// set viewport to RT size
 					RHICmdList.SetViewport(0, 0, 0.0f, (float)OutputDim.X, (float)OutputDim.Y, 1.0f);
@@ -591,60 +587,9 @@ DLLEXPORT FAVResult FAVExtension::TransformResource(TSharedPtr<FVideoResourceMet
 			FTextureRHIRef InResourceTexture = InResource->GetRaw().Texture;
             if(bool(InResourceTexture->GetDesc().Flags & TexCreate_CPUReadback))
             {
-                /*
-                 * NOTE (william.belcher): If the texture passed in has was created with 'ETextureCreateFlags::CPUReadback', we can simply copy the raw bytes
-                 * out of the texture. This is the preferred way as it prevents an ~50ms block on the encoding thread
-                 */
-				const FVideoDescriptor& Descriptor = InResource->GetDescriptor();
-            
-            	CFMutableDictionaryRef SourceAttributes = CFDictionaryCreateMutable(kCFAllocatorDefault, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-            	CFDictionarySetValue(SourceAttributes, kCVPixelBufferOpenGLCompatibilityKey, kCFBooleanTrue);
-	
-            	CFDictionaryRef IOSurfaceValue = CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-            	CFDictionarySetValue(SourceAttributes, kCVPixelBufferIOSurfacePropertiesKey, IOSurfaceValue);
-	
-            	int64 PixelType = 0;
-            	switch(Descriptor.Format)
-            	{
-            	    case EVideoFormat::BGRA:
-            	        PixelType = kCVPixelFormatType_32BGRA;
-            	        break;
-            	    case EVideoFormat::ABGR10:
-            	        PixelType = kCVPixelFormatType_ARGB2101010LEPacked;
-            	        break;
-            	    default:
-            	        checkNoEntry();
-            	}
-	
-            	CFNumberRef PixelFormat = CFNumberCreate(nullptr, kCFNumberLongType, &PixelType);
-            	CFDictionarySetValue(SourceAttributes, kCVPixelBufferPixelFormatTypeKey, PixelFormat);
-	
-            	CFSafeRelease(IOSurfaceValue);
-            	CFSafeRelease(PixelFormat);
-	
-            	CVPixelBufferRef PixelBuffer;
-            	CVReturn Result = CVPixelBufferCreate(kCFAllocatorDefault, Descriptor.Width, Descriptor.Height, PixelType, SourceAttributes, &PixelBuffer);
-            	if (Result != kCVReturnSuccess)
-            	{
-            	    return FAVResult(EAVResult::Error, TEXT("Failed to create CVPixelBufferRef"), TEXT("RHI"), Result);
-            	}
-            	CFSafeRelease(SourceAttributes);
-
-                Result = CVPixelBufferLockBaseAddress(PixelBuffer, 0);
-                if (Result != kCVReturnSuccess)
-                {
-                    return FAVResult(EAVResult::Error, TEXT("Failed to lock base address"), TEXT("RHI"), Result);
-                }
-
-                // NOTE (belchy06): GetBytes assumes the raw texture has been created with with TexCreate_CPUReadback
-                static_cast<MTL::Texture*>(InResource->GetRaw().Texture->GetNativeResource())->getBytes(reinterpret_cast<uint8*>(CVPixelBufferGetBaseAddressOfPlane(PixelBuffer, 0)), CVPixelBufferGetBytesPerRow(PixelBuffer), MTL::Region(0, 0, Descriptor.Width, Descriptor.Height), 0);
-                CVPixelBufferUnlockBaseAddress(PixelBuffer, 0);
-                
                 OutResource = MakeShared<FVideoResourceMetal>(InResource->GetDevice(),
-                                                              PixelBuffer,
+															  static_cast<MTL::Texture*>(InResource->GetRaw().Texture->GetNativeResource()),
                                                               InResource->GetLayout());
-
-				CVPixelBufferRelease(PixelBuffer);
 			
 			    return OutResource->Validate();
             }

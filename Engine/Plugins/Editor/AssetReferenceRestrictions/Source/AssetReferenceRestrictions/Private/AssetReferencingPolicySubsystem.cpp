@@ -13,6 +13,16 @@
 
 #define LOCTEXT_NAMESPACE "AssetReferencingPolicy"
 
+namespace AssetReferencingPolicySubsystem::Private
+{
+	bool bCheckForMissingRefsToExternalActors = false;
+	static FAutoConsoleVariableRef CVarCheckForMissingRefsToExternalActors(
+		TEXT("AssetReferencingPolicy.CheckForMissingRefsToExternalActors"),
+		bCheckForMissingRefsToExternalActors,
+		TEXT("Error on missing dependencies to external actors when validating asset references.")
+	);
+}
+
 bool UAssetReferencingPolicySubsystem::ShouldCreateSubsystem(UObject* Outer) const
 {
 	return true;
@@ -46,6 +56,11 @@ bool UAssetReferencingPolicySubsystem::ShouldValidateAssetReferences(const FAsse
 
 TValueOrError<void, TArray<FAssetReferenceError>> UAssetReferencingPolicySubsystem::ValidateAssetReferences(const FAssetData& InAssetData) const
 {
+	return ValidateAssetReferences(InAssetData, EAssetReferenceFilterRole::None);
+}
+
+TValueOrError<void, TArray<FAssetReferenceError>> UAssetReferencingPolicySubsystem::ValidateAssetReferences(const FAssetData& InAssetData, const EAssetReferenceFilterRole Role) const
+{
 	IAssetRegistry& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
 	TArray<FAssetReferenceError> Errors;
 	static const FName TransientName = GetTransientPackage()->GetFName();
@@ -78,7 +93,7 @@ TValueOrError<void, TArray<FAssetReferenceError>> UAssetReferencingPolicySubsyst
 				{
 					Errors.Add(FAssetReferenceError{
 						.Type = EAssetReferenceErrorType::DoesNotExist,
-						.ReferencedAsset = FAssetData(SoftDependency, FName(FPathViews::GetPath(SoftDependencyStr)), FName(), FTopLevelAssetPath(UObject::StaticClass())),
+						.ReferencedAsset = FAssetData(SoftDependency, FName(FPathViews::GetPath(SoftDependencyStr)), FName(), UObject::StaticClass()->GetClassPathName()),
 						.Message = FText::Format(LOCTEXT("IllegalReference_MissingSoftRef", "Soft references {0} which does not exist"), FText::FromName(SoftDependency)),
 					});
 				}
@@ -98,19 +113,45 @@ TValueOrError<void, TArray<FAssetReferenceError>> UAssetReferencingPolicySubsyst
 		AssetRegistry.GetAssetsByPackageName(HardDependency, AllDependencyAssets, true);
 	}
 
+	// Check for missing external actor references which can manifest as LoadErrors and show as either Hard/Soft/Game/EditorOnly.
+	if (AssetReferencingPolicySubsystem::Private::bCheckForMissingRefsToExternalActors)
+	{
+		TArray<FName> PkgDependencies;
+		AssetRegistry.GetDependencies(PackageFName, PkgDependencies, UE::AssetRegistry::EDependencyCategory::Package);
+		for (FName Dependency : PkgDependencies)
+		{
+			TArray<FAssetData> DependencyAssets;
+			AssetRegistry.GetAssetsByPackageName(Dependency, DependencyAssets, true);
+			
+			FNameBuilder DependencyStr(Dependency);
+			const bool bIsExternalActorPackage = DependencyStr.ToView().Contains(FPackagePath::GetExternalActorsFolderName());
+			if (bIsExternalActorPackage && DependencyAssets.Num() == 0)
+			{
+				Errors.Add(FAssetReferenceError{
+					.Type = EAssetReferenceErrorType::DoesNotExist,
+					.ReferencedAsset = FAssetData(Dependency, FName(FPathViews::GetPath(DependencyStr)), FName(), UObject::StaticClass()->GetClassPathName()),
+					.Message = FText::Format(LOCTEXT("IllegalReference_MissingRefToExternalActor", "references external actor {0} which does not exist"), FText::FromName(Dependency)),
+				});
+			}
+		}
+	}
+
 	if (AllDependencyAssets.Num() > 0)
 	{
 		FAssetReferenceFilterContext AssetReferenceFilterContext;
+		AssetReferenceFilterContext.AddRole(Role);
 		AssetReferenceFilterContext.AddReferencingAsset(InAssetData);
 		TSharedPtr<IAssetReferenceFilter> AssetReferenceFilter = GEditor ? GEditor->MakeAssetReferenceFilter(AssetReferenceFilterContext) : nullptr;
 		if (ensure(AssetReferenceFilter.IsValid()))
 		{
+			const bool bReferenceErrorsAsWarnings = AssetReferenceFilter->DoesAssetDowngradeReferenceErrorsToWarnings(InAssetData);
 			for (const FAssetData& Dependency : AllDependencyAssets)
 			{
 				FText FailureReason;
 				if (!AssetReferenceFilter->PassesFilter(Dependency, &FailureReason))
 				{
 					Errors.Add(FAssetReferenceError{
+						.bTreatErrorAsWarning = bReferenceErrorsAsWarnings,
 						.Type = EAssetReferenceErrorType::Illegal,
 						.ReferencedAsset = Dependency,
 						.Message = FText::Format(LOCTEXT("IllegalReference_AssetFilterFail", "Illegal reference: {0}"), FailureReason),

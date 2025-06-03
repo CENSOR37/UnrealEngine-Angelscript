@@ -55,7 +55,19 @@ public class FoundationTests : TestModuleRules
 		{
 			PrivateDependencyModuleNames.AddRange(
 				new string[] {
-					"DesktopPlatform"
+					"DesktopPlatform",
+					"ShaderPreprocessor"
+				});
+		}
+
+		if (Target.bBuildWithEditorOnlyData &&
+			(Target.Platform == UnrealTargetPlatform.Mac ||
+			 Target.Platform == UnrealTargetPlatform.Win64 ||
+			 Target.Platform == UnrealTargetPlatform.Linux))
+		{
+			PrivateDependencyModuleNames.AddRange(
+				new string[] {
+					"ShaderCompilerCommon",
 				});
 		}
 	}

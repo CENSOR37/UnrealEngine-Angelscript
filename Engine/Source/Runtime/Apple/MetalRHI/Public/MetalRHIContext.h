@@ -3,6 +3,7 @@
 #pragma once
 
 // Metal RHI public headers.
+#include "MetalRHIPrivate.h"
 #include "MetalThirdParty.h"
 #include "MetalState.h"
 #include "MetalResources.h"
@@ -12,8 +13,8 @@
 #include "MetalCommandEncoder.h"
 #include "MetalRHIRenderQuery.h"
 #include "RHICore.h"
+#include "Containers/DynamicRHIResourceArray.h"
 
-class FMetalCommandBufferFence;
 class FMetalEventNode;
 
 #if PLATFORM_VISIONOS
@@ -23,6 +24,24 @@ namespace MetalRHIVisionOS
     struct PresentImmersiveParams;
 }
 #endif
+
+struct FMetalParallelRenderPassInfo
+{
+	MTLParallelRenderCommandEncoderPtr ParallelEncoder;
+	MTL::RenderPassDescriptor* RenderPassDesc = nullptr;
+};
+
+enum class EMetalFlushFlags
+{
+	None = 0,
+
+	// Block the calling thread until the submission thread has dispatched all work.
+	WaitForSubmission = 1,
+
+	// Both the calling thread until the GPU has signaled completion of all dispatched work.
+	WaitForCompletion = 2
+};
+ENUM_CLASS_FLAGS(EMetalFlushFlags)
 
 /** The interface RHI command context. */
 class FMetalRHICommandContext : public IRHICommandContext
@@ -68,9 +87,6 @@ public:
     
 	virtual void RHIBeginRenderQuery(FRHIRenderQuery* RenderQuery) final override;
 	virtual void RHIEndRenderQuery(FRHIRenderQuery* RenderQuery) final override;
-	
-	void RHIBeginOcclusionQueryBatch(uint32 NumQueriesInBatch);
-	void RHIEndOcclusionQueryBatch();
 
 	virtual void RHIDiscardRenderTargets(bool Depth, bool Stencil, uint32 ColorBitMask) final override;
 	
@@ -99,6 +115,7 @@ public:
 	virtual void RHISetGraphicsPipelineState(FRHIGraphicsPipelineState* GraphicsState, uint32 StencilRef, bool bApplyAdditionalState) final override;
 	
 	virtual void RHISetStaticUniformBuffers(const FUniformBufferStaticBindings& InUniformBuffers) final override;
+	virtual void RHISetStaticUniformBuffer(FUniformBufferStaticSlot Slot, FRHIUniformBuffer* Buffer) final override;
 
 	virtual void RHISetShaderParameters(FRHIGraphicsShader* Shader, TConstArrayView<uint8> InParametersData, TConstArrayView<FRHIShaderParameter> InParameters, TConstArrayView<FRHIShaderParameterResource> InResourceParameters, TConstArrayView<FRHIShaderParameterResource> InBindlessParameters) final override;
 	virtual void RHISetShaderParameters(FRHIComputeShader* Shader, TConstArrayView<uint8> InParametersData, TConstArrayView<FRHIShaderParameter> InParameters, TConstArrayView<FRHIShaderParameterResource> InResourceParameters, TConstArrayView<FRHIShaderParameterResource> InBindlessParameters) final override;
@@ -146,6 +163,9 @@ public:
 	virtual void RHIBeginTransitions(TArrayView<const FRHITransition*> Transitions);
 	virtual void RHIEndTransitions(TArrayView<const FRHITransition*> Transitions);
 
+	virtual void RHIBeginParallelRenderPass(TSharedPtr<FRHIParallelRenderPassInfo> InInfo, const TCHAR* InName) final override;
+	virtual void RHIEndParallelRenderPass() final override;
+	
 	virtual void RHIBeginRenderPass(const FRHIRenderPassInfo& InInfo, const TCHAR* InName) final override;
 	virtual void RHIEndRenderPass() final override;
 	
@@ -153,8 +173,8 @@ public:
 
 #if METAL_RHI_RAYTRACING
 	virtual void RHIBindAccelerationStructureMemory(FRHIRayTracingScene* Scene, FRHIBuffer* Buffer, uint32 BufferOffset) final override;
-	virtual void RHIBuildAccelerationStructures(const TArrayView<const FRayTracingGeometryBuildParams> Params, const FRHIBufferRange& ScratchBufferRange) final override;
-	virtual void RHIBuildAccelerationStructure(const FRayTracingSceneBuildParams& SceneBuildParams) final override;
+	virtual void RHIBuildAccelerationStructures(TConstArrayView<FRayTracingGeometryBuildParams> Params, const FRHIBufferRange& ScratchBufferRange) final override;
+	virtual void RHIBuildAccelerationStructures(TConstArrayView<FRayTracingSceneBuildParams> Params) final override;
 	virtual void RHIClearRayTracingBindings(FRHIRayTracingScene* Scene) final override;
 	virtual void RHIClearShaderBindingTable(FRHIShaderBindingTable* SBT) final override;
 	virtual void RHIRayTraceDispatch(FRHIRayTracingPipelineState* RayTracingPipelineState, FRHIRayTracingShader* RayGenShader,
@@ -191,18 +211,73 @@ public:
 	void PrepareToRender(uint32 PrimitiveType);
 	bool PrepareToDraw(uint32 PrimitiveType);
 	void PrepareToDispatch();
-
-	TArray<FMetalCommandBuffer*> Finalize();
+	void SetupParallelContext(const FRHIParallelRenderPassInfo* ParallelRenderPassInfo);
 	
-	void InsertCommandBufferFence(TSharedPtr<FMetalCommandBufferFence, ESPMode::ThreadSafe>& Fence, FMetalCommandBufferCompletionHandler Handler);
+	void Finalize(TArray<FMetalPayload*>& OutPayloads);
+	
+#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
+	void EnqueueDescriptorUpdate(IRDescriptorTableEntry Entry, uint32_t Index)
+	{
+		ComputeDescriptorEntries.Add(Entry);
+		ComputeDescriptorIndices.Add(Index);
+	}
+#endif
+	
+	void PushDescriptorUpdates();
+	
+	enum class EPhase
+	{
+		Wait,
+		Execute,
+		Signal
+	} CurrentPhase = EPhase::Wait;
+
+	FMetalPayload* GetPayload(EPhase Phase)
+	{
+		if (Payloads.Num() == 0 || Phase < CurrentPhase)
+		{
+			NewPayload();
+		}
+
+		CurrentPhase = Phase;
+		return Payloads.Last();
+	}
+
+	void NewPayload()
+	{
+		Payloads.Add(new FMetalPayload(Device.GetCommandQueue(EMetalQueueType::Direct)));
+	}
+	
+	FMetalSyncPoint* GetContextSyncPoint()
+	{
+		if (!ContextSyncPoint)
+		{
+			ContextSyncPoint = FMetalSyncPoint::Create(EMetalSyncPointType::GPUAndCPU);
+			BatchedSyncPoints.ToSignal.Add(ContextSyncPoint);
+		}
+
+		return ContextSyncPoint;
+	}
+	
+	// Sync points which are waited at the start / signaled at the end 
+	// of the whole batch of command lists this context recorded.
+	struct
+	{
+		TArray<FMetalSyncPointRef> ToWait;
+		TArray<FMetalSyncPointRef> ToSignal;
+	} BatchedSyncPoints;
+	
+	// Inserts a command to signal the specified sync point
+	void SignalSyncPoint(FMetalSyncPoint* SyncPoint);
+
+	// Inserts a command that blocks the GPU queue until the specified sync point is signaled.
+	void WaitSyncPoint(FMetalSyncPoint* SyncPoint);
 	
 	void StartTiming(class FMetalEventNode* EventNode);
 	void EndTiming(class FMetalEventNode* EventNode);
 	
 	void SynchronizeResource(MTL::Resource* Resource);
 	void SynchronizeTexture(MTL::Texture* Texture, uint32 Slice, uint32 Level);
-	
-	void AddCompletionHandler(FMetalCommandBufferCompletionHandler& Handler);
 	
 	/** Update the event to capture all GPU work so far enqueued by this encoder. */
 	void SignalEvent(MTLEventPtr Event, uint32_t SignalCount);
@@ -264,13 +339,14 @@ public:
 		return bWithinRenderPass;
 	}
 	
-	void SplitCommandBuffers()
-	{
-		if(!bWithinRenderPass)
-		{
-			CurrentEncoder.SplitCommandBuffers();
-		}
-	}
+	void StartCommandBuffer();
+	void EndCommandBuffer();
+	
+#if RHI_NEW_GPU_PROFILER
+	void FlushProfilerStats();
+#endif
+	
+	void FlushCommands(EMetalFlushFlags Flags);
 	
 protected:
 	FMetalDevice& Device;
@@ -291,9 +367,6 @@ protected:
 	
 	MTL::RenderPassDescriptor* RenderPassDesc = nullptr;
 	
-	/** Occlusion query batch fence */
-	TSharedPtr<FMetalCommandBufferFence, ESPMode::ThreadSafe> CommandBufferFence;
-	
 	/** Profiling implementation details. */
 	class FMetalProfiler* Profiler = nullptr;
 
@@ -301,9 +374,24 @@ protected:
 	uint64_t UploadSyncCounter = 0;
 	
 	bool bWithinRenderPass = false;
+	bool bIsParallelContext = false;
 	void ResolveTexture(UE::RHICore::FResolveTextureInfo Info);
 
 	TArray<FRHIUniformBuffer*> GlobalUniformBuffers;
+	
+	// The array of recorded payloads the submission thread will process.
+	// These are returned when the context is finalized.
+	TArray<FMetalPayload*> Payloads;
+
+	// A sync point signaled when all payloads in this context have completed.
+	FMetalSyncPointRef ContextSyncPoint;
+	
+	FMetalParallelRenderPassInfo* ParallelRenderPassInfo;
+	
+#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
+	TResourceArray<IRDescriptorTableEntry>    ComputeDescriptorEntries;
+	TResourceArray<uint32_t>                  ComputeDescriptorIndices;
+#endif
 	
 private:
 	void RHIClearMRT(bool bClearColor, int32 NumClearColors, const FLinearColor* ColorArray, bool bClearDepth, float Depth, bool bClearStencil, uint32 Stencil);
@@ -317,9 +405,9 @@ public:
 	
 	typedef TFunction<void(FMetalRHICommandContext*)> UploadContextFunction;
 	
-	virtual TArray<FMetalCommandBuffer*>* Finalize();
+	void Finalize(TArray<FMetalPayload*>& OutPayloads);
 	
-	virtual void EnqueueFunction(UploadContextFunction Function)
+	void EnqueueFunction(UploadContextFunction Function)
 	{
 		UploadFunctions.Add(Function);
 	}

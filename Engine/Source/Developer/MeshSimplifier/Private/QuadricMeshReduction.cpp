@@ -274,8 +274,8 @@ public:
 			TargetNumVerts = FMath::Min(ReductionSettings.MaxNumOfVerts, TargetNumVerts);
 		}
 
-		// We need a minimum of 2 triangles, to see the object on both side. If we use one, we will end up with zero triangle when we will remove a shared edge
-		TargetNumTris = FMath::Max(TargetNumTris, 2u);
+		// Keep a minimum of 64 triangles, to prevent already low-poly meshes from losing too much of their silhouette.
+		TargetNumTris = FMath::Max(TargetNumTris, 64u);
 		// Clamp to a minimum of 4 vertices, ReductionSettings.PercentVertices can be zero which makes TargetNumVerts also zero
 		TargetNumVerts = FMath::Max(TargetNumVerts, 4u);
 
@@ -520,12 +520,10 @@ public:
 		{
 			return ReductionSettings.PercentTriangles < Threshold_One || ReductionSettings.MaxNumOfTriangles < NumTriangles;
 		}
-		break;
 		case EStaticMeshReductionTerimationCriterion::Vertices:
 		{
 			return ReductionSettings.PercentVertices < Threshold_One || ReductionSettings.MaxNumOfVerts < NumVertices;
 		}
-		break;
 		case EStaticMeshReductionTerimationCriterion::Any:
 		{
 			return ReductionSettings.PercentTriangles < Threshold_One
@@ -533,7 +531,6 @@ public:
 				|| ReductionSettings.MaxNumOfTriangles < NumTriangles
 				|| ReductionSettings.MaxNumOfVerts < NumVertices;
 		}
-		break;
 		}
 
 		return false;

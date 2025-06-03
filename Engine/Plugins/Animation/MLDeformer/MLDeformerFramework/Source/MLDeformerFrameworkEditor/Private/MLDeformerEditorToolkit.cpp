@@ -47,6 +47,7 @@ namespace UE::MLDeformer
 
 	FMLDeformerEditorToolkit::~FMLDeformerEditorToolkit()
 	{
+		GEditor->UnregisterForUndo(this);
 		ActiveModel.Reset();
 	}
 
@@ -122,6 +123,7 @@ namespace UE::MLDeformer
 			ActiveModel->SetTrainingFrame(ActiveModel->GetModel()->GetVizSettings()->GetTrainingFrameNumber(), false);
 			ActiveModel->SetTestFrame(ActiveModel->GetModel()->GetVizSettings()->GetTestingFrameNumber(), false);
 			ActiveModel->InvalidateDeltas();
+			ActiveModel->GetModel()->GetVizSettings()->SetFlags(RF_Transactional);
 		}
 
 		if (DeformerModel)
@@ -139,6 +141,8 @@ namespace UE::MLDeformer
 		GetVizSettingsDetailsView()->ForceRefresh();
 
 		ShowNoModelsWarningIfNeeded();
+
+		GEditor->RegisterForUndo(this);
 
 		bIsInitialized = true;
 	}
@@ -253,6 +257,12 @@ namespace UE::MLDeformer
 		const bool bShouldCloseWindowAfterMenuSelection = true;
 		FMenuBuilder MenuBuilder(bShouldCloseWindowAfterMenuSelection, InCommandList);
 
+		// Sort the tools menu items before we add them.
+		ToolsMenuExtenders.Sort([this](const TUniquePtr<FToolsMenuExtender>& A, const TUniquePtr<FToolsMenuExtender>& B)
+			{
+				return A->GetMenuEntry(*this).LabelOverride.Get().ToString() < B->GetMenuEntry(*this).LabelOverride.Get().ToString();
+			} );
+
 		for (const TUniquePtr<FToolsMenuExtender>& Extender : ToolsMenuExtenders)
 		{
 			MenuBuilder.AddMenuEntry(Extender->GetMenuEntry(*this));
@@ -323,7 +333,7 @@ namespace UE::MLDeformer
 		// Get the runtime model type based on the index, and create an instance of it.
 		TArray<UClass*> ModelTypes;
 		ModelRegistry.GetRegisteredModels().GenerateKeyArray(ModelTypes);
-		TObjectPtr<UMLDeformerModel> Model = NewObject<UMLDeformerModel>(DeformerAsset, ModelTypes[Index]);
+		TObjectPtr<UMLDeformerModel> Model = NewObject<UMLDeformerModel>(DeformerAsset, ModelTypes[Index], NAME_None, RF_Transactional);
 		check(Model);
 		Model->Init(DeformerAsset);
 		DeformerAsset->SetModel(Model);
@@ -337,7 +347,12 @@ namespace UE::MLDeformer
 
 		// Tell the editor we use this model now.
 		TSharedPtr<FMLDeformerEditorModel> NewModel = TSharedPtr<FMLDeformerEditorModel>(EditorModel);
-		NewModel->CopyBaseSettingsFromModel(ActiveModel.Get());
+
+		if (ActiveModel)
+		{
+			NewModel->CopyBaseSettingsFromModel(ActiveModel.Get());
+		}
+
 		NewModel->GetModel()->InitVertexMap();
 		NewModel->GetModel()->InitGPUData();
 
@@ -482,7 +497,26 @@ namespace UE::MLDeformer
 	{
 		return ActiveModel.Get() ? ActiveModel->IsReadyForTraining() : false;
 	}
+	
+	FSlateIcon FMLDeformerEditorToolkit::GetTrainingStatusIcon() const
+	{
+		static const FName CompileStatusBackground("AssetEditor.CompileStatus.Background");
+		static const FName CompileStatusUnknown("AssetEditor.CompileStatus.Overlay.Unknown");
+		static const FName CompileStatusWarning("AssetEditor.CompileStatus.Overlay.Warning");
+		
+		if (!ActiveModel.IsValid())
+		{
+			return FSlateIcon(FAppStyle::Get().GetStyleSetName(), CompileStatusBackground, NAME_None, CompileStatusUnknown); 
+		}
 
+		if (ActiveModel->IsReadyForTraining())
+		{
+			return FSlateIcon(FAppStyle::Get().GetStyleSetName(), CompileStatusBackground, NAME_None);
+		}
+
+		return FSlateIcon(FAppStyle::Get().GetStyleSetName(), CompileStatusBackground, NAME_None, CompileStatusWarning);
+	}
+	
 	void FMLDeformerEditorToolkit::FillToolbar(FToolBarBuilder& ToolbarBuilder)
 	{
 		// Training button and model selection.
@@ -491,13 +525,13 @@ namespace UE::MLDeformer
 			ToolbarBuilder.AddToolBarButton(
 				FUIAction
 				(
-					FExecuteAction::CreateLambda([this]() { Train(/*bSuppressDialogs*/false); }),
+					FExecuteAction::CreateLambda([this]() { Train(false); }),
 					FCanExecuteAction::CreateLambda([this]() { return IsTrainButtonEnabled() && !IsPaintModeActive(); })
 				),
 				NAME_None,
 				LOCTEXT("TrainModel", "Train Model"),
 				LOCTEXT("TrainModelTooltip", "Train the machine learning model.\nIf this button is disabled you first need to configure your inputs in the details panel."),
-				FSlateIcon(),
+				TAttribute<FSlateIcon>(this, &FMLDeformerEditorToolkit::GetTrainingStatusIcon),
 				EUserInterfaceActionType::ToggleButton
 			);
 
@@ -838,6 +872,22 @@ namespace UE::MLDeformer
 		RETURN_QUICK_DECLARE_CYCLE_STAT(FMLDeformerEditorToolkit, STATGROUP_Tickables);
 	}
 
+	void FMLDeformerEditorToolkit::PostUndo(bool bSuccess)
+	{
+		if (ActiveModel && !IsPaintModeActive())
+		{
+			ActiveModel->TriggerInputAssetChanged(true);
+		}
+	}
+
+	void FMLDeformerEditorToolkit::PostRedo(bool bSuccess)
+	{
+		if (ActiveModel && !IsPaintModeActive())
+		{
+			ActiveModel->TriggerInputAssetChanged(true);
+		}
+	}
+
 	void FMLDeformerEditorToolkit::HandlePreviewSceneCreated(const TSharedRef<IPersonaPreviewScene>& InPersonaPreviewScene)
 	{
 		if (ActiveModel)
@@ -855,7 +905,6 @@ namespace UE::MLDeformer
 			{
 				GetVizSettingsDetailsView()->SetObject(nullptr, true);
 			}
-			ActiveModel->TriggerInputAssetChanged(false);
 			ActiveModel->CreateHeatMapAssets();
 			ActiveModel->SetHeatMapMaterialEnabled(ActiveModel->GetModel()->GetVizSettings()->GetShowHeatMap());
 			ActiveModel->SetResamplingInputOutputsNeeded(true);
@@ -1132,7 +1181,7 @@ namespace UE::MLDeformer
 	void FMLDeformerEditorToolkit::AddToolsMenuExtender(TUniquePtr<FToolsMenuExtender> Extender)
 	{
 		FScopeLock Lock(&ExtendersMutex);
-		ToolsMenuExtenders.Emplace_GetRef(MoveTemp(Extender));
+		ToolsMenuExtenders.Emplace(MoveTemp(Extender));
 	}
 
 	TConstArrayView<TUniquePtr<FToolsMenuExtender>> FMLDeformerEditorToolkit::GetToolsMenuExtenders()
@@ -1202,8 +1251,8 @@ namespace UE::MLDeformer
 		// Update the actor visibility as the mode changes that.
 		if (ActiveModel.IsValid())
 		{
-			ActiveModel->UpdateActorVisibility();
 			ActiveModel->UpdateLabels();
+			ActiveModel->RequestTriggerInputAssetsChangedNextTick();
 		}
 	}
 

@@ -1,17 +1,20 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
+#include "PropertyBindingTypes.h"
 
 #include "StateTreeIndexTypes.generated.h"
 
+#define UE_API STATETREEMODULE_API
+
 /** uint16 index that can be invalid. */
 USTRUCT(BlueprintType)
-struct STATETREEMODULE_API FStateTreeIndex16
+struct FStateTreeIndex16
 {
 	GENERATED_BODY()
 
 	static constexpr uint16 InvalidValue = MAX_uint16;
-	static const FStateTreeIndex16 Invalid;
+	static UE_API const FStateTreeIndex16 Invalid;
 
 	friend FORCEINLINE uint32 GetTypeHash(const FStateTreeIndex16 Index)
 	{
@@ -44,6 +47,23 @@ struct STATETREEMODULE_API FStateTreeIndex16
 		Value = InIndex == INDEX_NONE ? InvalidValue : (uint16)InIndex;
 	}
 
+	/**
+	 * Construct from FPropertyBindingIndex16 to facilitate transition to FPropertyBindingIndex16 in bindings
+	 */
+	explicit FStateTreeIndex16(const FPropertyBindingIndex16 InIndex) : Value(InIndex.Get())
+	{
+	}
+
+	/**
+	 * Conversion to from FPropertyBindingIndex16 to facilitate transition to FPropertyBindingIndex16 in bindings
+	 * (Intentionally not explicit for the initial refactoring)
+	 * @todo make this explicit and update StateTree code to use FPropertyBindingIndex16
+	 */
+	operator FPropertyBindingIndex16() const
+	{
+		return FPropertyBindingIndex16(Value);
+	}
+
 	/** @return value of the index or FStateTreeIndex16::InvalidValue (i.e. MAX_uint16) if invalid. */
 	uint16 Get() const { return Value; }
 	
@@ -56,7 +76,7 @@ struct STATETREEMODULE_API FStateTreeIndex16
 	bool operator==(const FStateTreeIndex16& RHS) const { return Value == RHS.Value; }
 	bool operator!=(const FStateTreeIndex16& RHS) const { return Value != RHS.Value; }
 
-	bool SerializeFromMismatchedTag(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot);
+	UE_API bool SerializeFromMismatchedTag(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot);
 
 protected:
 	UPROPERTY()
@@ -74,12 +94,12 @@ struct TStructOpsTypeTraits<FStateTreeIndex16> : public TStructOpsTypeTraitsBase
 
 /** uint8 index that can be invalid. */
 USTRUCT(BlueprintType)
-struct STATETREEMODULE_API FStateTreeIndex8
+struct FStateTreeIndex8
 {
 	GENERATED_BODY()
 
 	static constexpr uint8 InvalidValue = MAX_uint8;
-	static const FStateTreeIndex8 Invalid;
+	static UE_API const FStateTreeIndex8 Invalid;
 	
 	/** @return true if the given index can be represented by the type. */
 	static bool IsValidIndex(const int32 Index)
@@ -107,7 +127,7 @@ struct STATETREEMODULE_API FStateTreeIndex8
 	bool operator==(const FStateTreeIndex8& RHS) const { return Value == RHS.Value; }
 	bool operator!=(const FStateTreeIndex8& RHS) const { return Value != RHS.Value; }
 
-	bool SerializeFromMismatchedTag(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot);
+	UE_API bool SerializeFromMismatchedTag(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot);
 	
 protected:
 	UPROPERTY()
@@ -122,3 +142,5 @@ struct TStructOpsTypeTraits<FStateTreeIndex8> : public TStructOpsTypeTraitsBase2
 		WithStructuredSerializeFromMismatchedTag = true,
 	};
 };
+
+#undef UE_API

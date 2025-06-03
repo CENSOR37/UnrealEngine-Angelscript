@@ -14,6 +14,7 @@
 #include "ParticleEmitterInstances.h"
 #include "ParticleEmitter.generated.h"
 
+class IParticleEmitterInstanceOwner;
 class UInterpCurveEdSetup;
 class UParticleLODLevel;
 class UParticleSystemComponent;
@@ -263,7 +264,7 @@ class UParticleEmitter : public UObject
 	//~ End UObject Interface
 
 	// @todo document
-	virtual FParticleEmitterInstance* CreateInstance(UParticleSystemComponent* InComponent);
+	virtual FParticleEmitterInstance* CreateInstance(IParticleEmitterInstanceOwner& InComponent);
 
 	// Sets up this emitter with sensible defaults so we can see some particles as soon as its created.
 	virtual void SetToSensibleDefaults() {}
@@ -381,7 +382,7 @@ class UParticleEmitter : public UObject
 	float GetQualityLevelSpawnRateMult();
 
 	/** Returns true if the is emitter has any enabled LODs, false otherwise. */
-	bool HasAnyEnabledLODs()const;
+	ENGINE_API bool HasAnyEnabledLODs() const;
 
 	/** Stat id of this object, 0 if nobody asked for it yet */
 	STAT(mutable TStatId StatID;)

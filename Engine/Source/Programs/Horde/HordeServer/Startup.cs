@@ -35,6 +35,7 @@ using HordeServer.Auditing;
 using HordeServer.Authentication;
 using HordeServer.Configuration;
 using HordeServer.Dashboard;
+using HordeServer.Perforce;
 using HordeServer.Plugins;
 using HordeServer.Server;
 using HordeServer.Server.Notices;
@@ -214,11 +215,12 @@ namespace HordeServer
 
 		public IConfiguration Configuration { get; }
 
-		public static void BindServerSettings(IConfiguration configuration, ServerSettings settings)
+		public static void BindServerSettings(IConfiguration configuration, ServerSettings settings, ILogger? logger = null)
 		{
 			IConfigurationSection hordeSection = configuration.GetSection("Horde");
 			hordeSection.Bind(settings);
-			settings.Validate();
+			settings.Validate(logger);
+			settings.AddDefaultOidcScopesAndMappings();
 		}
 
 		/// <summary>
@@ -363,6 +365,7 @@ namespace HordeServer
 			services.AddSingleton<MongoCommandTracer>();
 			services.AddSingleton<MongoService>();
 			services.AddSingleton<IMongoService>(sp => sp.GetRequiredService<MongoService>());
+			services.AddSingleton<MongoMigrator>();
 			services.AddSingleton<GlobalsService>();
 			services.AddSingleton<IClock, Clock>();
 			services.AddSingleton<IDowntimeService, DowntimeService>();
@@ -938,7 +941,8 @@ namespace HordeServer
 			services.AddHealthChecks()
 				.AddCheck("self", () => HealthCheckResult.Healthy(), tags: new[] { "self" })
 				.AddCheck<RedisService>("redis")
-				.AddCheck<MongoService>("mongo");
+				.AddCheck<MongoService>("mongo")
+				.AddCheck<PerforceLoadBalancer>("p4lb");
 		}
 
 		// This method gets called by the runtime. Use this method to configure the HTTP request pipeline.
@@ -994,7 +998,8 @@ namespace HordeServer
 			{
 				app.UseMiddleware<RequestTrackerMiddleware>();
 			}
-
+			
+			app.UseReverseProxyDetection();
 			app.UseExceptionHandler("/api/v1/exception");
 
 			DirectoryReference dashboardDir = DirectoryReference.Combine(ServerApp.AppDir, "DashboardApp");

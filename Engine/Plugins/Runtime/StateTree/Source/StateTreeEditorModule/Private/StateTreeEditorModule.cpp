@@ -20,11 +20,14 @@
 #include "Customizations/StateTreeEventDescDetails.h"
 #include "Customizations/StateTreeBindingExtension.h"
 #include "Customizations/StateTreeBlueprintPropertyRefDetails.h"
+#include "IRewindDebuggerExtension.h"
 #include "PropertyEditorModule.h"
 #include "StateTree.h"
 #include "StateTreeCompiler.h"
 #include "StateTreeCompilerLog.h"
+#include "StateTreeEditorData.h"
 #include "Debugger/StateTreeDebuggerCommands.h"
+#include "Debugger/StateTreeRewindDebuggerExtensions.h"
 #include "StateTreeDelegates.h"
 #include "StateTreeEditingSubsystem.h"
 #include "StateTreeEditor.h"
@@ -50,6 +53,16 @@ namespace UE::StateTree::Editor
 
 }; // UE::StateTree::Editor
 
+FStateTreeEditorModule& FStateTreeEditorModule::GetModule()
+{
+	return FModuleManager::LoadModuleChecked<FStateTreeEditorModule>("StateTreeEditorModule");
+}
+
+FStateTreeEditorModule* FStateTreeEditorModule::GetModulePtr()
+{
+	return FModuleManager::GetModulePtr<FStateTreeEditorModule>("StateTreeEditorModule");
+}
+
 void FStateTreeEditorModule::StartupModule()
 {
 	UE::StateTree::Delegates::OnRequestCompile.BindStatic(&UE::StateTree::Editor::CompileStateTree);
@@ -57,6 +70,10 @@ void FStateTreeEditorModule::StartupModule()
 
 #if WITH_STATETREE_TRACE_DEBUGGER
 	FStateTreeDebuggerCommands::Register();
+	RewindDebuggerExtension = MakePimpl<UE::StateTreeDebugger::FRewindDebuggerExtension>();
+	IModularFeatures::Get().RegisterModularFeature(IRewindDebuggerExtension::ModularFeatureName, RewindDebuggerExtension.Get());
+	RewindDebuggerRuntimeExtension = MakePimpl<UE::StateTreeDebugger::FRewindDebuggerRuntimeExtension>();
+	IModularFeatures::Get().RegisterModularFeature(IRewindDebuggerRuntimeExtension::ModularFeatureName, RewindDebuggerRuntimeExtension.Get());
 #endif // WITH_STATETREE_TRACE_DEBUGGER
 
 	MenuExtensibilityManager = MakeShareable(new FExtensibilityManager);
@@ -90,6 +107,8 @@ void FStateTreeEditorModule::ShutdownModule()
 	UE::StateTree::Delegates::OnRequestCompile.Unbind();
 
 #if WITH_STATETREE_TRACE_DEBUGGER
+	IModularFeatures::Get().UnregisterModularFeature(IRewindDebuggerRuntimeExtension::ModularFeatureName, RewindDebuggerRuntimeExtension.Get());
+	IModularFeatures::Get().UnregisterModularFeature(IRewindDebuggerExtension::ModularFeatureName, RewindDebuggerExtension.Get());
 	FStateTreeDebuggerCommands::Unregister();
 #endif // WITH_STATETREE_TRACE_DEBUGGER
 	
@@ -151,6 +170,40 @@ TSharedPtr<FStateTreeNodeClassCache> FStateTreeEditorModule::GetNodeClassCache()
 	}
 
 	return NodeClassCache;
+}
+
+void FStateTreeEditorModule::RegisterEditorDataClass(TNonNullSubclassOf<const UStateTreeSchema> Schema, TNonNullSubclassOf<const UStateTreeEditorData> EditorData)
+{
+	const bool bContains = EditorDataTypes.ContainsByPredicate(
+		[Schema](const FEditorDataType& Other)
+		{
+			return Other.Schema == Schema.Get();
+		});
+	if (ensureMsgf(!bContains, TEXT("The type %s is already registered."), *Schema.Get()->GetName()))
+	{
+		EditorDataTypes.Emplace(TWeakObjectPtr<const UClass>(Schema.Get()), TWeakObjectPtr<const UClass>(EditorData.Get()));
+	}
+}
+
+void FStateTreeEditorModule::UnregisterEditorDataClass(TNonNullSubclassOf<const UStateTreeSchema> Schema)
+{
+	EditorDataTypes.RemoveAllSwap(
+		[Schema](const FEditorDataType& Other)
+		{
+			return Other.Schema == Schema.Get();
+		});
+}
+
+TNonNullSubclassOf<UStateTreeEditorData> FStateTreeEditorModule::GetEditorDataClass(TNonNullSubclassOf<const UStateTreeSchema> Schema) const
+{
+	const FEditorDataType* FoundEditorData = EditorDataTypes.FindByPredicate(
+		[Schema](const FEditorDataType& Other)
+		{
+			const UClass* OtherSchema = Other.Schema.Get();
+			return OtherSchema && Schema.Get()->IsChildOf(OtherSchema);
+		});
+	const UClass* Result = FoundEditorData && FoundEditorData->EditorData.Get() ? FoundEditorData->EditorData.Get() : UStateTreeEditorData::StaticClass();
+	return const_cast<UClass*>(Result); // NewObject wants none const UClass
 }
 
 

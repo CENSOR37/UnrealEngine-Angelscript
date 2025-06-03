@@ -2,8 +2,8 @@
 
 #include "USDStageImportOptions.h"
 
+#include "Objects/USDSchemaTranslator.h"
 #include "USDSchemasModule.h"
-#include "USDSchemaTranslator.h"
 
 #include "AnalyticsEventAttribute.h"
 #include "Modules/ModuleManager.h"
@@ -38,7 +38,7 @@ UUsdStageImportOptions::UUsdStageImportOptions(const FObjectInitializer& ObjectI
 		false  /* bInvertFilters */
 	};
 	bOverrideStageOptions = false;
-	StageOptions.MetersPerUnit = 0.01f;
+	StageOptions.MetersPerUnit = 0.01;
 	StageOptions.UpAxis = EUsdUpAxis::ZAxis;
 	bImportAtSpecificTimeCode = false;
 	ImportTimeCode = 0.0f;
@@ -54,30 +54,9 @@ UUsdStageImportOptions::UUsdStageImportOptions(const FObjectInitializer& ObjectI
 	bInterpretLODs = true;
 }
 
+// Deprecated
 void UUsdStageImportOptions::EnableActorImport(bool bEnable)
 {
-	for (TFieldIterator<FProperty> PropertyIterator(UUsdStageImportOptions::StaticClass()); PropertyIterator; ++PropertyIterator)
-	{
-		FProperty* Property = *PropertyIterator;
-		if (Property && Property->GetFName() == GET_MEMBER_NAME_CHECKED(UUsdStageImportOptions, bImportActors))
-		{
-			if (bEnable)
-			{
-				Property->SetMetaData(TEXT("ToolTip"), TEXT("Whether to spawn imported actors into the current level"));
-				Property->ClearPropertyFlags(CPF_EditConst);
-			}
-			else
-			{
-				bImportActors = false;
-				Property->SetMetaData(
-					TEXT("ToolTip"),
-					TEXT("Actor import is disabled when importing via the Content Browser. Use File->\"Import into Level...\" to also import actors.")
-				);
-				Property->SetPropertyFlags(CPF_EditConst);
-			}
-			break;
-		}
-	}
 }
 
 void UUsdStageImportOptions::PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent)
@@ -112,6 +91,7 @@ void UsdUtils::AddAnalyticsAttributes(const UUsdStageImportOptions& Options, TAr
 	InOutAttributes.Emplace(TEXT("RenderContextToImport"), Options.RenderContextToImport.ToString());
 	InOutAttributes.Emplace(TEXT("MaterialPurpose"), Options.MaterialPurpose.ToString());
 	InOutAttributes.Emplace(TEXT("RootMotionHandling"), LexToString((uint8)Options.RootMotionHandling));
+	InOutAttributes.Emplace(TEXT("FallbackCollisionType"), (uint8)Options.FallbackCollisionType);
 	InOutAttributes.Emplace(TEXT("SubdivisionLevel"), LexToString(Options.SubdivisionLevel));
 
 	UsdUtils::AddAnalyticsAttributes(Options.MetadataOptions, InOutAttributes);
@@ -135,4 +115,49 @@ void UsdUtils::AddAnalyticsAttributes(const UUsdStageImportOptions& Options, TAr
 	InOutAttributes.Emplace(TEXT("bUsePrimKindsForCollapsing"), Options.bUsePrimKindsForCollapsing);
 	InOutAttributes.Emplace(TEXT("MergeIdenticalMaterialSlots"), LexToString(Options.bMergeIdenticalMaterialSlots));
 	InOutAttributes.Emplace(TEXT("InterpretLODs"), LexToString(Options.bInterpretLODs));
+}
+
+UsdUtils::FScopedSuppressActorImport::FScopedSuppressActorImport(UUsdStageImportOptions* InOptions)
+	: Options{InOptions}
+{
+	for (TFieldIterator<FProperty> PropertyIterator(UUsdStageImportOptions::StaticClass()); PropertyIterator; ++PropertyIterator)
+	{
+		FProperty* Property = *PropertyIterator;
+		if (Property && Property->GetFName() == GET_MEMBER_NAME_CHECKED(UUsdStageImportOptions, bImportActors))
+		{
+			Property->SetMetaData(
+				TEXT("ToolTip"),
+				TEXT("Actor import is disabled when importing via the Content Browser. Use File->\"Import into Level...\" to also import actors.")
+			);
+			Property->SetPropertyFlags(CPF_EditConst);
+			break;
+		}
+	}
+
+	if (UUsdStageImportOptions* OptionsPtr = Options.Get())
+	{
+		bOldImportActorsValue = OptionsPtr->bImportActors;
+		OptionsPtr->bImportActors = false;
+		OptionsPtr->SaveConfig();
+	}
+}
+
+UsdUtils::FScopedSuppressActorImport::~FScopedSuppressActorImport()
+{
+	for (TFieldIterator<FProperty> PropertyIterator(UUsdStageImportOptions::StaticClass()); PropertyIterator; ++PropertyIterator)
+	{
+		FProperty* Property = *PropertyIterator;
+		if (Property && Property->GetFName() == GET_MEMBER_NAME_CHECKED(UUsdStageImportOptions, bImportActors))
+		{
+			Property->SetMetaData(TEXT("ToolTip"), TEXT("Whether to spawn imported actors into the current level"));
+			Property->ClearPropertyFlags(CPF_EditConst);
+			break;
+		}
+	}
+
+	if (UUsdStageImportOptions* OptionsPtr = Options.Get())
+	{
+		OptionsPtr->bImportActors = bOldImportActorsValue;
+		OptionsPtr->SaveConfig();
+	}
 }

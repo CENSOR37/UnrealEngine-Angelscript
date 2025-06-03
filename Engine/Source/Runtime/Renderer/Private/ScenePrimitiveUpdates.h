@@ -3,6 +3,9 @@
 
 #include "SceneUpdateCommandQueue.h"
 #include "PrimitiveSceneInfo.h"
+#include "GPUSceneWriter.h"
+
+struct FViewSceneChangeSet;
 
 /**
  * Definitions of primitive scene update commands.
@@ -70,7 +73,6 @@ struct FUpdateInstanceCommand : public TPrimitiveUpdatePayloadBase<EPrimitiveUpd
 	FPrimitiveSceneProxy* PrimitiveSceneProxy{ nullptr };
 	FBoxSphereBounds WorldBounds;
 	FBoxSphereBounds LocalBounds;
-	FBoxSphereBounds StaticMeshBounds;
 };
 
 struct FUpdateInstanceFromComputeCommand : public TPrimitiveUpdatePayloadBase<EPrimitiveUpdateId::UpdateInstanceFromCompute, EPrimitiveUpdateDirtyFlags::CullingBounds | EPrimitiveUpdateDirtyFlags::InstanceData>
@@ -116,6 +118,7 @@ public:
 	TConstArrayView<FPersistentPrimitiveIndex> RemovedPrimitiveIds;
 	TConstArrayView<FPrimitiveSceneInfo*> RemovedPrimitiveSceneInfos;
 	const FScenePrimitiveUpdates &PrimitiveUpdates;
+	const FViewSceneChangeSet* ViewUpdateChangeSet = nullptr;
 };
 
 /**
@@ -128,4 +131,5 @@ public:
 	TConstArrayView<FPersistentPrimitiveIndex> AddedPrimitiveIds;
 	TConstArrayView<FPrimitiveSceneInfo*> AddedPrimitiveSceneInfos;
 	const FScenePrimitiveUpdates &PrimitiveUpdates;
+	const FViewSceneChangeSet* ViewUpdateChangeSet = nullptr;
 };

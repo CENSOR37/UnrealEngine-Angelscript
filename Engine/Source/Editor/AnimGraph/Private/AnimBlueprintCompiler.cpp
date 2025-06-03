@@ -85,13 +85,13 @@ FAnimBlueprintCompilerContext::FAnimBlueprintCompilerContext(UAnimBlueprint* Sou
 		TArray<UEdGraph*> ChildGraphs;
 		ChildGraphs.Reserve(20);
 
-		TSet<FGuid> NodeGuids;
-		NodeGuids.Reserve(200);
+		TMap<FGuid, UEdGraphNode*> GuidMap;
+		GuidMap.Reserve(200);
 
 		// Tracking to see if we need to warn for deterministic cooking
 		bool bNodeGuidsRegenerated = false;
 
-		auto CheckGraph = [&bNodeGuidsRegenerated, &NodeGuids, &ChildGraphs](UEdGraph* InGraph)
+		auto CheckGraph = [&bNodeGuidsRegenerated, &GuidMap, &ChildGraphs](UEdGraph* InGraph)
 		{
 			if (AnimationEditorUtils::IsAnimGraph(InGraph))
 			{
@@ -109,15 +109,18 @@ FAnimBlueprintCompilerContext::FAnimBlueprintCompilerContext(UAnimBlueprint* Sou
 					{
 						if (Node)
 						{
-							if (NodeGuids.Contains(Node->NodeGuid))
+							if (UEdGraphNode** FoundNode = GuidMap.Find(Node->NodeGuid))
 							{
-								bNodeGuidsRegenerated = true;
-							
-								Node->CreateNewGuid(); // GUID is already being used, create a new one.
+								if (*FoundNode != Node)
+								{
+									bNodeGuidsRegenerated = true;
+								
+									Node->CreateNewGuid(); // GUID is already being used, create a new one.
+								}
 							}
 							else
 							{
-								NodeGuids.Add(Node->NodeGuid);
+								GuidMap.Add(Node->NodeGuid, Node);
 							}
 						}
 					}
@@ -135,7 +138,7 @@ FAnimBlueprintCompilerContext::FAnimBlueprintCompilerContext(UAnimBlueprint* Sou
 			for(UEdGraph* Graph : InterfaceDesc.Graphs)
 			{
 				CheckGraph(Graph);
-			}
+			} 
 		}
 
 		if(bNodeGuidsRegenerated)
@@ -1373,7 +1376,7 @@ void FAnimBlueprintCompilerContext::OnPostCDOCompiled(const UObject::FPostCDOCom
 	}
 
 	UAnimBlueprintGeneratedClass* NewAnimBlueprintClass = GetNewAnimBlueprintClass();
-	NewAnimBlueprintClass->OnPostLoadDefaults(NewAnimBlueprintClass->ClassDefaultObject);
+	NewAnimBlueprintClass->OnPostLoadDefaults(NewAnimBlueprintClass->GetDefaultObject(false));
 }
 
 void FAnimBlueprintCompilerContext::OnNewClassSet(UBlueprintGeneratedClass* ClassToUse)
@@ -2033,6 +2036,11 @@ void FAnimBlueprintCompilerContext::ProcessFoldedPropertyRecords()
 		MutablesPinType.PinSubCategoryObject = MakeWeakObjectPtr(NewAnimBlueprintMutables);
 		NewMutablesProperty = CastFieldChecked<FStructProperty>(CreateVariable(MutablesStructName, MutablesPinType));
 		NewMutablesProperty->SetMetaData(TEXT("BlueprintCompilerGeneratedDefaults"), TEXT("true"));
+	}
+	else
+	{
+		// No more references to this struct, as it was not used to generate the property above, so mark it as garbage to ensure it doesnt get saved into the package
+		NewAnimBlueprintMutables->MarkAsGarbage();
 	}
 
 	// Set up per-node mappings

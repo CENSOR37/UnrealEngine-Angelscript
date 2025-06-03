@@ -25,7 +25,6 @@
 ----------------------------------------------------------------------------*/
 
 // Define NO_LOGGING to strip out all writing to log files, OutputDebugString(), etc.
-// This is needed for consoles that require no logging (Xbox, Xenon)
 
 /**
  * FMsg 
@@ -69,6 +68,7 @@ struct FMsg
 	CORE_API static void LogV(const ANSICHAR* File, int32 Line, const FLogCategoryName& Category, ELogVerbosity::Type Verbosity, const TCHAR* Fmt, va_list Args);
 
 private:
+	CORE_API static void VARARGS LogfImplV(const ANSICHAR* File, int32 Line, const FLogCategoryName& Category, ELogVerbosity::Type Verbosity, void* ReturnAddress, const TCHAR* Fmt, va_list Args);
 	CORE_API static void VARARGS LogfImpl(const ANSICHAR* File, int32 Line, const FLogCategoryName& Category, ELogVerbosity::Type Verbosity, const TCHAR* Fmt, ...);
 	CORE_API static void VARARGS Logf_InternalImpl(const ANSICHAR* File, int32 Line, const FLogCategoryName& Category, ELogVerbosity::Type Verbosity, const TCHAR* Fmt, ...);
 	CORE_API static void VARARGS SendNotificationStringfImpl(const TCHAR* Fmt, ...);
@@ -110,7 +110,7 @@ namespace UE::Logging::Private
 /** Data about a static basic log that is created on-demand. */
 struct FStaticBasicLogDynamicData
 {
-	std::atomic<bool> bInitialized = false;
+	std::atomic<bool> bInitializedTrace = false;
 };
 
 /** Data about a static basic log that is constant for every occurrence. */
@@ -140,6 +140,7 @@ struct FStaticBasicLogRecord
 
 CORE_API void BasicLog(const FLogCategoryBase& Category, const FStaticBasicLogRecord* Log, ...);
 CORE_API void BasicFatalLog(const FLogCategoryBase& Category, const FStaticBasicLogRecord* Log, ...);
+CORE_API void BasicFatalLogWithProgramCounter(const FLogCategoryBase& Category, const FStaticBasicLogRecord* Log, void* ProgramCounter, ...);
 
 } // UE::Logging::Private
 

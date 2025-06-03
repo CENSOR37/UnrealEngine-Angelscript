@@ -159,9 +159,6 @@ struct FSceneTexturesConfig
 	// Extent of all full-resolution textures.
 	FIntPoint Extent = FIntPoint::ZeroValue;
 
-	// Extend of the mobile Pixel Projected Reflection texture
-	FIntPoint MobilePixelProjectedReflectionExtent = FIntPoint::ZeroValue;
-
 	// Downsample factors to divide against the full resolution texture extent.
 	uint32 SmallDepthDownsampleFactor = 2;
 
@@ -219,6 +216,9 @@ struct FSceneTexturesConfig
     
     // True if we require an alpha channel for scene color
     bool bRequiresAlphaChannel = false;
+
+	// (Mobile XR) Number of render target layers in mobile multi view.
+	uint32 MobileMultiViewRenderTargetNumLayers = 2;
 
 private:
 	static ENGINE_API FSceneTexturesConfig GlobalInstance;

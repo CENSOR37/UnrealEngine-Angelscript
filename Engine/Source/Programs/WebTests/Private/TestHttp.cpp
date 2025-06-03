@@ -6,6 +6,7 @@
 #include "HAL/PlatformTime.h"
 #include "HAL/Runnable.h"
 #include "HAL/RunnableThread.h"
+#include "HttpConstants.h"
 #include "HttpManager.h"
 #include "HttpRetrySystem.h"
 #include "Http.h"
@@ -13,8 +14,10 @@
 #include "HttpRouteHandle.h"
 #include "IHttpRouter.h"
 #include "HttpServerModule.h"
+#include "Logging/LogScopedVerbosityOverride.h"
 #include "Misc/CommandLine.h"
 #include "TestHarness.h"
+#include "TestMacros/Assertions.h"
 #include "Serialization/JsonSerializerMacros.h"
 #include "catch2/generators/catch_generators.hpp"
 
@@ -37,9 +40,10 @@
 #define HTTP_TEST_TIMEOUT_CHUNK_SIZE 16*1024 // Use a big chunk size so it triggers data received callback in time on all platforms
 
 extern TAutoConsoleVariable<bool> CVarHttpInsecureProtocolEnabled;
-extern TAutoConsoleVariable<bool> CVarHttpRetrySystemNonGameThreadSupportEnabled;
 extern TAutoConsoleVariable<int32> CVarHttpMaxConcurrentRequests;
+extern TAutoConsoleVariable<int32> CVarHttpEventLoopEnableChance;
 extern TAutoConsoleVariable<FString> CVarHttpUrlPatternsToMockFailure;
+extern TAutoConsoleVariable<FString> CVarHttpUrlPatternsToDisableFailedLog;
 
 class FMockHttpModule : public FHttpModule
 {
@@ -112,10 +116,11 @@ public:
 		, WebServerHttpPort(8000)
 		, bRunHeavyTests(false)
 		, bRetryEnabled(true)
+		, bEventLoopEnabled(true)
 	{
 		ParseSettingsFromCommandLine();
 
-		bRetryEnabled &= CVarHttpRetrySystemNonGameThreadSupportEnabled.GetValueOnAnyThread();
+		CVarHttpEventLoopEnableChance->Set(bEventLoopEnabled ? 100 : 0);
 
 		InitModule();
 
@@ -125,8 +130,7 @@ public:
 	void InitModule()
 	{
 		HttpModule = new FMockHttpModule();
-		IModuleInterface* Module = HttpModule;
-		Module->StartupModule();
+		HttpModule->StartupModule();
 		if (bRetryEnabled)
 		{
 			HttpRetryManager = MakeShared<FMockRetryManager>(FHttpRetrySystem::FRetryLimitCountSetting(0), FHttpRetrySystem::FRetryTimeoutRelativeSecondsSetting(/*RetryTimeoutRelativeSeconds*/));
@@ -137,11 +141,10 @@ public:
 	{
 		HttpRetryManager = nullptr;
 
-		IModuleInterface* Module = HttpModule;
-		if (Module)
+		if (HttpModule)
 		{
-			Module->ShutdownModule();
-			delete Module;
+			HttpModule->ShutdownModule();
+			delete HttpModule;
 			HttpModule = nullptr;
 		}
 	}
@@ -156,6 +159,7 @@ public:
 		FParse::Value(FCommandLine::Get(), TEXT("web_server_ip="), WebServerIp);
 		FParse::Bool(FCommandLine::Get(), TEXT("run_heavy_tests="), bRunHeavyTests);
 		FParse::Bool(FCommandLine::Get(), TEXT("retry_enabled="), bRetryEnabled);
+		FParse::Bool(FCommandLine::Get(), TEXT("eventloop_enabled="), bEventLoopEnabled);
 		FParse::Value(FCommandLine::Get(), TEXT("web_server_unix_socket="), WebServerUnixSocket);
 	}
 
@@ -174,8 +178,9 @@ public:
 		return bRetryEnabled ? HttpRetryManager->CreateRequest() : HttpModule->CreateRequest();
 	}
 
-	const FString UrlWithInvalidPortToTestConnectTimeout() const { return TEXT("http://10.255.255.1:8765"); } // non-routable IP address with a random port
-	const FString UrlBase() const { return FString::Format(TEXT("http://{0}:{1}"), { *WebServerIp, WebServerHttpPort }); }
+	void SetInvalidDomainToTestConnectTimeout() { WebServerIp = TEXT("10.255.255.1"); WebServerHttpPort = 8765; } // non-routable IP address with a random port
+	const FString UrlDomain() const { return FString::Format(TEXT("{0}:{1}"), { *WebServerIp, WebServerHttpPort }); }
+	const FString UrlBase() const { return FString::Format(TEXT("http://{0}"), { *UrlDomain() }); }
 	const FString UrlHttpTests() const { return FString::Format(TEXT("{0}/webtests/httptests"), { *UrlBase() }); }
 	const FString UrlToTestMethods() const { return FString::Format(TEXT("{0}/methods"), { *UrlHttpTests() }); }
 	const FString UrlStreamDownload(uint32 Chunks, uint32 ChunkSize, uint32 ChunkLatency=0) { return FString::Format(TEXT("{0}/streaming_download/{1}/{2}/{3}/"), { *UrlHttpTests(), Chunks, ChunkSize, ChunkLatency }); }
@@ -190,6 +195,7 @@ public:
 	FMockHttpModule* HttpModule = nullptr;
 	bool bRunHeavyTests;
 	bool bRetryEnabled;
+	bool bEventLoopEnabled;
 	FHttpTestLogLevelInitializer HttpTestLogLevelInitializer;
 	TSharedPtr<FMockRetryManager> HttpRetryManager;
 };
@@ -219,6 +225,24 @@ TEST_CASE_METHOD(FHttpModuleTestFixture, "Shutdown http module without issue whe
 	}
 
 	HttpModule->GetHttpManager().Tick(0.0f);
+}
+
+TEST_CASE("Get domain of url can work well", HTTP_TAG)
+{
+	FString DefaultUrlDomain = FPlatformHttp::GetUrlDomain(TEXT("https://www.epicgames.com/the/relative/path/"));
+	CHECK(DefaultUrlDomain == TEXT("www.epicgames.com"));
+}
+
+TEST_CASE_METHOD(FHttpModuleTestFixture, "Duplicated scheme protocol will trigger warning", HTTP_TAG)
+{
+	// TODO: find a way to catch expected warning log instead
+	DisableWarningsInThisTest();
+
+	TSharedRef<IHttpRequest> HttpRequest = CreateRequest();
+	CHECK(HttpRequest->GetVerb() == TEXT("GET"));
+
+	HttpRequest->SetURL(TEXT("https://https://www.epicgames.com"));
+	HttpRequest->ProcessRequest();
 }
 
 TEST_CASE_METHOD(FHttpModuleTestFixture, "Shutdown http module without issue when there are ongoing streaming http requests with timeout.", HTTP_TAG)
@@ -352,6 +376,19 @@ public:
 	uint32 ExpectingExtraCallbacks = 0;
 };
 
+TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Http method use Get by default", HTTP_TAG)
+{
+	TSharedRef<IHttpRequest> HttpRequest = CreateRequest();
+	CHECK(HttpRequest->GetVerb() == TEXT("GET"));
+	HttpRequest->SetURL(UrlToTestMethods());
+	HttpRequest->OnProcessRequestComplete().BindLambda([](FHttpRequestPtr HttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
+		CHECK(bSucceeded);
+		REQUIRE(HttpResponse != nullptr);
+		CHECK(HttpResponse->GetResponseCode() == 200);
+	});
+	HttpRequest->ProcessRequest();
+}
+
 TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Http Methods", HTTP_TAG)
 {
 	TSharedRef<IHttpRequest> HttpRequest = CreateRequest();
@@ -359,24 +396,15 @@ TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Http Methods", HTTP_TAG)
 
 	HttpRequest->SetURL(UrlToTestMethods());
 
-	SECTION("Default GET")
+#if UE_HTTP_SUPPORT_VERB_CONNECT
+	const ANSICHAR* Method = GENERATE("GET", "POST", "DELETE", "PUT", "PATCH", "HEAD", "OPTIONS", "TRACE", "CONNECT");
+#else // Can't use macro UE_HTTP_SUPPORT_VERB_CONNECT inside GENERATE macro, so define it here again
+	const ANSICHAR* Method = GENERATE("GET", "POST", "DELETE", "PUT", "PATCH", "HEAD", "OPTIONS", "TRACE");
+#endif
+
+	DYNAMIC_SECTION("Test methods with " << Method << " request")
 	{
-	}
-	SECTION("GET")
-	{
-		HttpRequest->SetVerb(TEXT("GET"));
-	}
-	SECTION("POST")
-	{
-		HttpRequest->SetVerb(TEXT("POST"));
-	}
-	SECTION("PUT")
-	{
-		HttpRequest->SetVerb(TEXT("PUT"));
-	}
-	SECTION("DELETE")
-	{
-		HttpRequest->SetVerb(TEXT("DELETE"));
+		HttpRequest->SetVerb(FString(Method));
 	}
 
 	HttpRequest->OnProcessRequestComplete().BindLambda([](FHttpRequestPtr HttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
@@ -401,6 +429,8 @@ TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Can process https request", HTT
 
 TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Can mock connection error through CVar", HTTP_TAG)
 {
+	DisableWarningsInThisTest();
+
 	CVarHttpUrlPatternsToMockFailure->Set(TEXT("epicgames.com->0 unrealengine.com->503"));
 
 	float ExpectedTimeoutDuration = 2.0f;
@@ -415,6 +445,7 @@ TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Can mock connection error throu
 		CHECK(HttpRequest->GetFailureReason() == EHttpFailureReason::ConnectionError);
 		const double DurationInSeconds  = FPlatformTime::Seconds() - StartTime;
 		CHECK(FMath::IsNearlyEqual(DurationInSeconds, ExpectedTimeoutDuration, HTTP_TIME_DIFF_TOLERANCE_OF_REQUEST));
+		CVarHttpUrlPatternsToMockFailure->Set(TEXT(""));
 	});
 	HttpRequest->ProcessRequest();
 }
@@ -430,7 +461,120 @@ TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Can mock response failure throu
 		CHECK(bSucceeded);
 		REQUIRE(HttpResponse != nullptr);
 		CHECK(HttpResponse->GetResponseCode() == 503);
+		CVarHttpUrlPatternsToMockFailure->Set(TEXT(""));
 	});
+	HttpRequest->ProcessRequest();
+}
+
+TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Can process request with gzip support", HTTP_TAG)
+{
+	uint32 DataLength = 1025;
+	uint32 RepeatAt = 9;
+
+	TSharedRef<IHttpRequest> HttpRequest = CreateRequest();
+	HttpRequest->SetVerb(TEXT("GET"));
+	HttpRequest->SetURL(FString::Format(TEXT("{0}/get_data_gzip/{1}/{2}/"), { *UrlHttpTests(), DataLength, RepeatAt }));
+	HttpRequest->SetHeader(TEXT("Accept-Encoding"), TEXT("gzip"));
+	HttpRequest->OnProcessRequestComplete().BindLambda([DataLength, RepeatAt](FHttpRequestPtr HttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
+		CHECK(bSucceeded);
+		REQUIRE(HttpResponse != nullptr);
+		CHECK(HttpResponse->GetResponseCode() == 200);
+
+		const TArray<uint8>& Content = HttpResponse->GetContent();
+		CHECK(Content.Num() == DataLength);
+
+		bool bAllMatch = true;
+
+		// Make sure the data got read is in good state
+		for (int32 i = 0; i < Content.Num(); ++i)
+		{
+			bAllMatch &= (Content[i] == '0' + (i % RepeatAt));
+		}
+
+		CHECK(bAllMatch);
+	});
+	HttpRequest->ProcessRequest();
+}
+
+// Test the cases when http request wasn't added into http manager and completed, but user code reset the HttpRequest 
+// in the complete callback, so it will be destroyed because that's the only reference. 
+// Verify there is no more access from http code after the complete callback in such scenarios(FinishRequestNotInHttpManager)
+class FEarlyCompleteHttpFixture : public FWaitUntilCompleteHttpFixture
+{
+public:
+	~FEarlyCompleteHttpFixture()
+	{
+		while (HttpRequest.IsValid())
+		{
+			TickHttpManager();
+		}
+	}
+
+	TSharedPtr<IHttpRequest> HttpRequest;
+};
+
+TEST_CASE_METHOD(FEarlyCompleteHttpFixture, "Can delete failed request during complete callback for mock failures", HTTP_TAG)
+{
+	// When use retry manager, the request adapter will keep the shared ptr of the request impl, which can't reproduce the deletion
+	if (bRetryEnabled)
+	{
+		return;
+	}
+
+	DisableWarningsInThisTest();
+
+	CVarHttpUrlPatternsToMockFailure->Set(TEXT("epicgames.com->0 unrealengine.com->503"));
+
+	HttpRequest = CreateRequest();
+
+	SECTION("For mock failure with status code")
+	{
+		HttpRequest->SetURL(TEXT("https://www.unrealengine.com/"));
+	}
+	SECTION("For mock failure with connection error")
+	{
+		HttpModule->HttpConnectionTimeout = 2.0f;
+		HttpRequest->SetURL(TEXT("https://www.epicgames.com/"));
+	}
+
+	HttpRequest->OnProcessRequestComplete().BindLambda([this](FHttpRequestPtr InHttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
+		CVarHttpUrlPatternsToMockFailure->Set(TEXT(""));
+		HttpRequest.Reset();
+	});
+
+	HttpRequest->ProcessRequest();
+}
+
+TEST_CASE_METHOD(FEarlyCompleteHttpFixture, "Can delete failed request during complete callback in pre process phase", HTTP_TAG)
+{
+	// When use retry manager, the request adapter will keep the shared ptr of the request impl, which can't reproduce the deletion
+	if (bRetryEnabled)
+	{
+		return;
+	}
+
+	DisableWarningsInThisTest();
+
+	HttpRequest = CreateRequest();
+
+	SECTION("For pre check failure when verb was set to empty")
+	{
+		HttpRequest->SetURL(TEXT("https://www.unrealengine.com/"));
+		HttpRequest->SetVerb(TEXT(""));
+	}
+	SECTION("For setup failure")
+	{
+		FString Filename = FString(FPlatformProcess::UserSettingsDir()) / TEXT("TestStreamUploadNonExist.dat");
+		HttpRequest->SetURL(UrlStreamUpload());
+		HttpRequest->SetVerb(TEXT("PUT"));
+		HttpRequest->SetHeader(TEXT("Content-Disposition"), TEXT("attachment;filename=TestStreamUploadNonExist.dat"));
+		HttpRequest->SetContentAsStreamedFile(Filename);
+	}
+
+	HttpRequest->OnProcessRequestComplete().BindLambda([this](FHttpRequestPtr InHttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
+		HttpRequest.Reset();
+	});
+
 	HttpRequest->ProcessRequest();
 }
 
@@ -522,7 +666,8 @@ TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Http request connect timeout", 
 
 	TSharedRef<IHttpRequest> HttpRequest = CreateRequest();
 
-	HttpRequest->SetURL(UrlWithInvalidPortToTestConnectTimeout());
+	SetInvalidDomainToTestConnectTimeout();
+	HttpRequest->SetURL(UrlToTestMethods());
 	HttpRequest->SetVerb(TEXT("GET"));
 
 	const double StartTime = FPlatformTime::Seconds();
@@ -731,8 +876,8 @@ TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "In streaming downloading http r
 		FPlatformProcess::Sleep(0.001f);
 	}
 	CHECK(*UserInstance->TotalBytesReceived < 60 * 1024 * 1024);
-	CHECK(UserInstance.GetSharedReferenceCount() == 1);
 	HttpRequest->CancelRequest();
+	CHECK(UserInstance.GetSharedReferenceCount() == 1);
 	UserInstance.Reset();
 }
 
@@ -815,15 +960,98 @@ TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Can run parallel stream downloa
 	}
 }
 
-TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Can download big file exceeds 32 bits", HTTP_TAG)
+TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Can early wake up when adding new request", HTTP_TAG)
+{
+	const double StartTime = FPlatformTime::Seconds();
+
+	// First request will wait for a long time before receiving any update
+	TSharedRef<IHttpRequest> HttpRequestSlow = FHttpModule::Get().CreateRequest();
+	HttpRequestSlow ->SetURL(UrlStreamDownload(1, HTTP_TEST_TIMEOUT_CHUNK_SIZE, /*ChunkLatency=*/3));
+	HttpRequestSlow->SetDelegateThreadPolicy(EHttpRequestDelegateThreadPolicy::CompleteOnHttpThread);
+
+	HttpRequestSlow->OnProcessRequestComplete().BindLambda([](FHttpRequestPtr HttpRequestSlow, FHttpResponsePtr HttpResponse, bool bSucceeded)
+	{
+		CHECK(!bSucceeded);
+	});
+	HttpRequestSlow->ProcessRequest();
+
+	FPlatformProcess::Sleep(1);
+
+	// Second request will complete immediately
+	TSharedRef<IHttpRequest> HttpRequestFast = FHttpModule::Get().CreateRequest();
+	HttpRequestFast->SetURL(UrlStreamDownload(3, HTTP_TEST_TIMEOUT_CHUNK_SIZE, /*ChunkLatency=*/ 0));
+	HttpRequestFast->SetDelegateThreadPolicy(EHttpRequestDelegateThreadPolicy::CompleteOnHttpThread);
+	HttpRequestFast->OnProcessRequestComplete().BindLambda([StartTime, HttpRequestSlow](FHttpRequestPtr HttpRequestFast, FHttpResponsePtr HttpResponse, bool bSucceeded)
+	{
+		CHECK(bSucceeded);
+		REQUIRE(HttpResponse != nullptr);
+		CHECK(HttpResponse->GetResponseCode() == 200);
+
+		const double DurationInSeconds  = FPlatformTime::Seconds() - StartTime;
+		CHECK(DurationInSeconds < 2.0f);
+
+		CHECK(HttpRequestSlow->GetStatus() == EHttpRequestStatus::Processing);
+		HttpRequestSlow->CancelRequest();
+	});
+	HttpRequestFast->ProcessRequest();
+}
+
+TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Can run a lot of small download requests with good performance", HTTP_TAG)
 {
 	if (!bRunHeavyTests)
 	{
 		return;
 	}
 
+	const double StartTime = FPlatformTime::Seconds();
+
+	int32 NumRequests = 10000;
+	FEvent* Event = FPlatformProcess::GetSynchEventFromPool(true);
+
+	std::atomic<int32> RunningRequests = 0;
+	for (int32 i = 0; i < NumRequests; ++i)
+	{
+		TSharedRef<IHttpRequest> HttpRequest = FHttpModule::Get().CreateRequest();
+		HttpRequest->SetURL(UrlStreamDownload(3, HTTP_TEST_TIMEOUT_CHUNK_SIZE, /*ChunkLatency=*/ 0));
+		HttpRequest->SetDelegateThreadPolicy(EHttpRequestDelegateThreadPolicy::CompleteOnHttpThread);
+
+		HttpRequest->OnProcessRequestComplete().BindLambda([Event, &RunningRequests](FHttpRequestPtr HttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded)
+		{
+			CHECK(bSucceeded);
+			REQUIRE(HttpResponse != nullptr);
+			CHECK(HttpResponse->GetResponseCode() == 200);
+			--RunningRequests;
+		});
+
+		// Add requests constantly to validate early wake up performance instead of adding all at beginning
+		while (RunningRequests > 20)
+		{
+			FPlatformProcess::Sleep(0.0f);
+		}
+
+		++RunningRequests;
+		HttpRequest->ProcessRequest();
+	}
+
+	WaitUntilAllHttpRequestsComplete();
+
+	const double DurationInSeconds  = FPlatformTime::Seconds() - StartTime;
+
+	UE_LOG(LogHttp, Log, TEXT("%d small download requests spent %.2fs to complete!"), NumRequests, DurationInSeconds);
+}
+
+TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Can download big file exceeds 32 bits with good performance", HTTP_TAG)
+{
+	if (!bRunHeavyTests)
+	{
+		return;
+	}
+
+	const double StartTime = FPlatformTime::Seconds();
+
 	// 5 * 1024 * 1024 * 1024 BYTES = 5368709120 BYTES = 5 GB
-	uint64 Chunks = 5 * 1024;
+	uint64 DataSizeInGB = 5;
+	uint64 Chunks = DataSizeInGB * 1024;
 	uint64 ChunkSize = 1024 * 1024;
 
 	TSharedRef<IHttpRequest> HttpRequest = CreateRequest();
@@ -846,6 +1074,12 @@ TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Can download big file exceeds 3
 		CHECK(HttpResponse->GetResponseCode() == 200);
 	});
 	HttpRequest->ProcessRequest();
+
+	WaitUntilAllHttpRequestsComplete();
+
+	const double DurationInSeconds  = FPlatformTime::Seconds() - StartTime;
+
+	UE_LOG(LogHttp, Log, TEXT("%d GB of big download request spent %.2fs to complete!"), DataSizeInGB, DurationInSeconds);
 }
 
 TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Streaming http upload from memory", HTTP_TAG)
@@ -1180,6 +1414,24 @@ TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Streaming http upload from file
 	HttpRequest->ProcessRequest();
 }
 
+TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Streaming http upload from invalid file by PUT will fail", HTTP_TAG)
+{
+	DisableWarningsInThisTest();
+	FString Filename = FString(FPlatformProcess::UserSettingsDir()) / TEXT("TestStreamUploadNonExist.dat");
+
+	TSharedRef<IHttpRequest> HttpRequest = CreateRequest();
+	HttpRequest->SetURL(UrlStreamUpload());
+	HttpRequest->SetVerb(TEXT("PUT"));
+	HttpRequest->SetHeader(TEXT("Content-Disposition"), TEXT("attachment;filename=TestStreamUploadNonExist.dat"));
+	HttpRequest->SetContentAsStreamedFile(Filename);
+	HttpRequest->OnProcessRequestComplete().BindLambda([Filename](FHttpRequestPtr HttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
+		CHECK(!bSucceeded);
+		CHECK(HttpRequest->GetFailureReason() == EHttpFailureReason::Other);
+		CHECK(!HttpResponse);
+	});
+	HttpRequest->ProcessRequest();
+}
+
 TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Streaming uploading http request will re-open file when retry", HTTP_TAG)
 {
 	if (!bRetryEnabled)
@@ -1317,7 +1569,6 @@ TEST_CASE_METHOD(FWaitUntilQuitFromTestFixture, "Http request can be reused when
 	HttpRequest->ProcessRequest();
 }
 
-#if UE_HTTP_CONNECTION_TIMEOUT_SUPPORT_RETRY
 TEST_CASE_METHOD(FWaitUntilQuitFromTestFixture, "Make sure connection time out can work well for 2nd same http request", HTTP_TAG)
 {
 	DisableWarningsInThisTest();
@@ -1327,13 +1578,14 @@ TEST_CASE_METHOD(FWaitUntilQuitFromTestFixture, "Make sure connection time out c
 	float ConnectionTimeoutDuration = 2.0f;
 	HttpModule->HttpConnectionTimeout = ConnectionTimeoutDuration;
 
-	HttpRequest->SetURL(UrlWithInvalidPortToTestConnectTimeout());
+	SetInvalidDomainToTestConnectTimeout();
+	HttpRequest->SetURL(UrlToTestMethods());
 
 	const double StartTime = FPlatformTime::Seconds();
 
 	HttpRequest->OnProcessRequestComplete().BindLambda([this, StartTime, ConnectionTimeoutDuration](FHttpRequestPtr HttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
 		TSharedRef<IHttpRequest> HttpRequest2 = CreateRequest();
-		HttpRequest2->SetURL(UrlWithInvalidPortToTestConnectTimeout());
+		HttpRequest2->SetURL(UrlToTestMethods());
 		HttpRequest2->OnProcessRequestComplete().BindLambda([this, StartTime, ConnectionTimeoutDuration](FHttpRequestPtr HttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
 			bQuitRequested = true;
 			const double DurationInSeconds  = FPlatformTime::Seconds() - StartTime;
@@ -1343,7 +1595,6 @@ TEST_CASE_METHOD(FWaitUntilQuitFromTestFixture, "Make sure connection time out c
 	});
 	HttpRequest->ProcessRequest();
 }
-#endif // UE_HTTP_CONNECTION_TIMEOUT_SUPPORT_RETRY
 
 // Response shared ptr should be able to be kept by user code and valid to access without http request
 class FValidateResponseDependencyFixture : public FWaitUntilCompleteHttpFixture
@@ -1385,6 +1636,17 @@ TEST_CASE_METHOD(FValidateResponseDependencyFixture, "Http query with parameters
 
 		CHECK(HttpRequest->GetURL() == UrlQueryWithParams);
 
+		// Validate GetContentAsUtf8StringView works well
+		FQueryWithParamsResponse QueryWithParamsResponseThroughStringView;
+		REQUIRE(QueryWithParamsResponseThroughStringView.FromJsonStringView(HttpResponse->GetContentAsUtf8StringView()));
+
+		CHECK(FString::FromInt(QueryWithParamsResponseThroughStringView.VarInt) == HttpRequest->GetURLParameter(TEXT("var_int")));
+		CHECK(QueryWithParamsResponseThroughStringView.VarStr == HttpRequest->GetURLParameter(TEXT("var_str")));
+
+		CHECK(FString::FromInt(QueryWithParamsResponseThroughStringView.VarInt) == HttpResponse->GetURLParameter(TEXT("var_int")));
+		CHECK(QueryWithParamsResponseThroughStringView.VarStr == HttpResponse->GetURLParameter(TEXT("var_str")));
+
+		// Validate GetContentAsString works well
 		FQueryWithParamsResponse QueryWithParamsResponse;
 		REQUIRE(QueryWithParamsResponse.FromJson(HttpResponse->GetContentAsString()));
 
@@ -1832,13 +2094,13 @@ TEST_CASE_METHOD(FWaitThreadedHttpFixture, "Cancel http request with ProcessRequ
 	ThreadedHttpRunnable.StartTestHttpThread(true/*bBlockGameThread*/);
 }
 
-#if UE_HTTP_CONNECTION_TIMEOUT_SUPPORT_RETRY
 TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Cancel http request connect before timeout", HTTP_TAG)
 {
 	DisableWarningsInThisTest();
 
 	TSharedRef<IHttpRequest> HttpRequest = CreateRequest();
-	HttpRequest->SetURL(UrlWithInvalidPortToTestConnectTimeout());
+	SetInvalidDomainToTestConnectTimeout();
+	HttpRequest->SetURL(UrlToTestMethods());
 	HttpRequest->SetVerb(TEXT("GET"));
 	HttpRequest->SetTimeout(7);
 	const double StartTime = FPlatformTime::Seconds();
@@ -1861,7 +2123,6 @@ TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Cancel http request connect bef
 	HttpRequest->CancelRequest();
 	HttpRequest->CancelRequest(); // Duplicated calls to CancelRequest should be fine
 }
-#endif
 
 TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Retry respect Retry-After header in response", HTTP_TAG)
 {
@@ -2047,7 +2308,9 @@ TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Retry immediately without lock 
 	HttpModule->HttpConnectionTimeout = 1.0f;
 
 	TArray<FString> AltDomains;
-	AltDomains.Add(UrlToTestMethods());
+	FString CorrectDomain = UrlDomain();
+	AltDomains.Add(CorrectDomain);
+
 	FHttpRetrySystem::FRetryDomainsPtr RetryDomains = MakeShared<FHttpRetrySystem::FRetryDomains>(MoveTemp(AltDomains));
 	TSharedRef<IHttpRequest> HttpRequest = HttpRetryManager->CreateRequest(
 		1/*InRetryLimitCountOverride*/,
@@ -2057,17 +2320,175 @@ TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Retry immediately without lock 
 		RetryDomains
 	);
 
-	HttpRequest->SetURL(UrlWithInvalidPortToTestConnectTimeout());
+	SetInvalidDomainToTestConnectTimeout();
+	HttpRequest->SetURL(UrlToTestMethods());
 	HttpRequest->SetVerb(TEXT("GET"));
 	++ExpectingExtraCallbacks;
 	HttpRequest->OnRequestWillRetry().BindLambda([this](FHttpRequestPtr /*Request*/, FHttpResponsePtr /*Response*/, float LockoutPeriod) {
 		--ExpectingExtraCallbacks;
 		CHECK(LockoutPeriod == 0);
 	});
+	HttpRequest->OnProcessRequestComplete().BindLambda([](FHttpRequestPtr HttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
+		CHECK(bSucceeded);
+		REQUIRE(HttpResponse != nullptr);
+		CHECK(HttpResponse->GetResponseCode() == 200);
+	});
 	HttpRequest->ProcessRequest();
 }
 
-#if UE_HTTP_CONNECTION_TIMEOUT_SUPPORT_RETRY
+TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Retry request with CompleteOnHttpThread policy won't add same duplicated request to http manager", HTTP_TAG)
+{
+	if (!bRetryEnabled)
+	{
+		return;
+	}
+
+	DisableWarningsInThisTest();
+
+	HttpModule->HttpConnectionTimeout = 1.0f;
+
+	FString OriginalUrl;
+
+	TArray<FString> AltDomains;
+	FString CorrectDomain = UrlDomain();
+
+	SECTION("With invalid domain")
+	{
+		SetInvalidDomainToTestConnectTimeout();
+		OriginalUrl = UrlToTestMethods();
+	}
+	SECTION("With mock connection failure for valid domain")
+	{
+		CVarHttpUrlPatternsToMockFailure->Set(TEXT("www.epicgames.com->0"));
+		OriginalUrl = UrlToTestMethods();
+		OriginalUrl = OriginalUrl.Replace(*UrlDomain(), TEXT("www.epicgames.com"));
+	}
+
+	AltDomains.Add(CorrectDomain);
+	FHttpRetrySystem::FRetryDomainsPtr RetryDomains = MakeShared<FHttpRetrySystem::FRetryDomains>(MoveTemp(AltDomains));
+	TSharedRef<IHttpRequest> HttpRequest = HttpRetryManager->CreateRequest(
+		1/*InRetryLimitCountOverride*/,
+		FHttpRetrySystem::FRetryTimeoutRelativeSecondsSetting()/*InRetryTimeoutRelativeSecondsOverride unused*/,
+		{ EHttpResponseCodes::TooManyRequests, EHttpResponseCodes::ServiceUnavail }/*InRetryResponseCodes*/,
+		FHttpRetrySystem::FRetryVerbs(),
+		RetryDomains
+	);
+
+	HttpRequest->SetURL(OriginalUrl);
+	HttpRequest->SetVerb(TEXT("GET"));
+	HttpRequest->SetDelegateThreadPolicy(EHttpRequestDelegateThreadPolicy::CompleteOnHttpThread);
+	++ExpectingExtraCallbacks;
+	HttpRequest->OnRequestWillRetry().BindLambda([this](FHttpRequestPtr /*Request*/, FHttpResponsePtr /*Response*/, float LockoutPeriod) {
+		--ExpectingExtraCallbacks;
+		CHECK(LockoutPeriod == 0);
+	});
+	HttpRequest->OnProcessRequestComplete().BindLambda([](FHttpRequestPtr HttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
+		CHECK(bSucceeded);
+		REQUIRE(HttpResponse != nullptr);
+		CHECK(HttpResponse->GetResponseCode() == 200);
+	});
+	HttpRequest->ProcessRequest();
+
+	CVarHttpUrlPatternsToMockFailure->Set(TEXT(""));
+}
+
+TEST_CASE_METHOD(FWaitUntilQuitFromTestFixture, "Will keep request reference with mock connection failure which using CompleteOnHttpThread policy until mocked connection timeout", HTTP_TAG)
+{
+	DisableWarningsInThisTest();
+
+	CVarHttpUrlPatternsToMockFailure->Set(TEXT("www.epicgames.com->0"));
+	HttpModule->HttpConnectionTimeout = 1.0f;
+
+	TSharedRef<IHttpRequest> HttpRequest = CreateRequest();
+	HttpRequest->SetURL(TEXT("https://www.epicgames.com"));
+	HttpRequest->SetDelegateThreadPolicy(EHttpRequestDelegateThreadPolicy::CompleteOnHttpThread);
+	++ExpectingExtraCallbacks;
+	HttpRequest->OnProcessRequestComplete().BindLambda([this](FHttpRequestPtr HttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
+		--ExpectingExtraCallbacks;
+		CHECK(!bSucceeded);
+		REQUIRE(HttpResponse == nullptr);
+		bQuitRequested = true;
+	});
+	HttpRequest->ProcessRequest();
+	CVarHttpUrlPatternsToMockFailure->Set(TEXT(""));
+}
+
+TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Retry will add default domain to alt domains", HTTP_TAG)
+{
+	if (!bRetryEnabled)
+	{
+		return;
+	}
+
+	DisableWarningsInThisTest();
+
+	CVarHttpUrlPatternsToMockFailure->Set(TEXT("fakedomain->0"));
+
+	HttpModule->HttpConnectionTimeout = 0.1f;
+
+	TQueue<FString>* ExpectedDomainsOrderInRetry = new TQueue<FString>();
+	TArray<FString> AltDomains;
+
+	FString DefautUrl = TEXT("https://www.fakedomain-default.com/webtests/httptests");
+	ExpectedDomainsOrderInRetry->Enqueue(TEXT("www.fakedomain-a.com"));
+	ExpectedDomainsOrderInRetry->Enqueue(TEXT("www.fakedomain-b.com"));
+	ExpectedDomainsOrderInRetry->Enqueue(TEXT("www.fakedomain-default.com"));
+	ExpectedDomainsOrderInRetry->Enqueue(TEXT("www.fakedomain-a.com"));
+
+	SECTION("When default domain is not listed in AltDomains")
+	{
+		AltDomains.Add(TEXT("www.fakedomain-a.com"));
+		AltDomains.Add(TEXT("www.fakedomain-b.com"));
+	}
+	SECTION("When default domain configured as first in AltDomains, retry system will keep the order in the array intead of adding it")
+	{
+		AltDomains.Add(TEXT("www.fakedomain-default.com"));
+		AltDomains.Add(TEXT("www.fakedomain-a.com"));
+		AltDomains.Add(TEXT("www.fakedomain-b.com"));
+	}
+	SECTION("When default domain configured in the middle of AltDomains, retry system will move it to first in the array")
+	{
+		AltDomains.Add(TEXT("www.fakedomain-a.com"));
+		AltDomains.Add(TEXT("www.fakedomain-default.com"));
+		AltDomains.Add(TEXT("www.fakedomain-b.com"));
+	}
+	SECTION("When default domain configured in the end of AltDomains, retry system will move it to first in the array")
+	{
+		AltDomains.Add(TEXT("www.fakedomain-a.com"));
+		AltDomains.Add(TEXT("www.fakedomain-b.com"));
+		AltDomains.Add(TEXT("www.fakedomain-default.com"));
+	}
+
+	FHttpRetrySystem::FRetryDomainsPtr RetryDomains = MakeShared<FHttpRetrySystem::FRetryDomains>(MoveTemp(AltDomains));
+	TSharedRef<IHttpRequest> HttpRequest = HttpRetryManager->CreateRequest(
+		4/*InRetryLimitCountOverride*/,
+		FHttpRetrySystem::FRetryTimeoutRelativeSecondsSetting()/*InRetryTimeoutRelativeSecondsOverride unused*/,
+		{ EHttpResponseCodes::TooManyRequests }/*InRetryResponseCodes*/,
+		FHttpRetrySystem::FRetryVerbs(),
+		RetryDomains
+	);
+
+	HttpRequest->SetURL(DefautUrl);
+	ExpectingExtraCallbacks = 4;
+	HttpRequest->OnRequestWillRetry().BindLambda([this, ExpectedDomainsOrderInRetry](FHttpRequestPtr HttpRequest, FHttpResponsePtr /*Response*/, float LockoutPeriod) {
+		--ExpectingExtraCallbacks;
+		CHECK(LockoutPeriod == 0);
+		FString ExpectedDomain;
+		ExpectedDomainsOrderInRetry->Dequeue(ExpectedDomain);
+		FString ActualDomain = FPlatformHttp::GetUrlDomain(HttpRequest->GetURL());
+		CHECK(ExpectedDomain == ActualDomain);
+	});
+	HttpRequest->OnProcessRequestComplete().BindLambda([ExpectedDomainsOrderInRetry](FHttpRequestPtr HttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
+		CHECK(ExpectedDomainsOrderInRetry->IsEmpty());
+		delete ExpectedDomainsOrderInRetry;
+		CVarHttpUrlPatternsToMockFailure->Set(TEXT(""));
+
+		CHECK(!bSucceeded);
+		REQUIRE(HttpResponse == nullptr);
+	});
+	HttpRequest->ProcessRequest();
+}
+
 TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Optionally retry limit can be set differently for connection error", HTTP_TAG)
 {
 	if (!bRetryEnabled)
@@ -2096,7 +2517,8 @@ TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Optionally retry limit can be s
 	float TimeDiffTolerance = 0.0f;
 	SECTION("RetryLimitCountForConnectionErrorDefault:1 will be used so retries for connection error take less time")
 	{
-		HttpRequest->SetURL(UrlWithInvalidPortToTestConnectTimeout());
+		SetInvalidDomainToTestConnectTimeout();
+		HttpRequest->SetURL(UrlMockStatus(EHttpResponseCodes::TooManyRequests));
 
 		ExpectedTimeoutDuration = 6.0f; // each request will take 1s, 1st retry back off takes 4s
 		TimeDiffTolerance = 2 * UE_HTTP_CONNECTION_TIMEOUT_MAX_DEVIATION;
@@ -2117,7 +2539,6 @@ TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Optionally retry limit can be s
 	});
 	HttpRequest->ProcessRequest();
 }
-#endif // UE_HTTP_CONNECTION_TIMEOUT_SUPPORT_RETRY
 
 TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Retry fallback with exponential lock out if there is no Retry-After header", HTTP_TAG)
 {
@@ -2236,6 +2657,96 @@ TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Flush while activity timeout sh
 	HttpModule->GetHttpManager().Flush(EHttpFlushReason::FullFlush);
 }
 
+TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "OnBeforeFork can clear http requests", HTTP_TAG)
+{
+	// Warning: Sleeping 0.500s to wait for 1 outstanding Http Requests.
+	DisableWarningsInThisTest();
+
+	{
+		TSharedPtr<IHttpRequest> HttpRequest = CreateRequest();
+		HttpRequest->SetURL(UrlStreamDownload(3/*Chunks*/, HTTP_TEST_TIMEOUT_CHUNK_SIZE, 0/*ChunkLatency*/));
+		HttpRequest->OnProcessRequestComplete().BindLambda([](FHttpRequestPtr HttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
+			CHECK(bSucceeded);
+		});
+		HttpRequest->ProcessRequest();
+	}
+
+	CHECK(OngoingRequests == 1);
+
+	HttpModule->GetHttpManager().OnBeforeFork();
+
+	CHECK(OngoingRequests == 0);
+
+	HttpModule->GetHttpManager().OnAfterFork();
+}
+
+// TODO: find a way to catch expected error log instead
+//TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Will trigger check if flush during http complete delegate in game thread", HTTP_TAG)
+//{
+//	TSharedPtr<IHttpRequest> HttpRequest = CreateRequest();
+//	HttpRequest->SetURL(UrlToTestMethods());
+//	HttpRequest->OnProcessRequestComplete().BindLambda([this](FHttpRequestPtr HttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
+//		REQUIRE_CHECK_MSG("It's not supported to call Flush during http request complete delegate!", HttpModule->GetHttpManager().Flush(EHttpFlushReason::FullFlush));
+//	});
+//	HttpRequest->ProcessRequest();
+//}
+//
+//TEST_CASE_METHOD(FWaitThreadedHttpFixture, "Will trigger check if flush during http complete delegate in http thread", HTTP_TAG)
+//{
+//	ThreadedHttpRunnable.OnRunFromThread().BindLambda([this]() {
+//		TSharedPtr<IHttpRequest> HttpRequest = CreateRequest();
+//		HttpRequest->SetURL(UrlToTestMethods());
+//		HttpRequest->OnProcessRequestComplete().BindLambda([this](FHttpRequestPtr HttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
+//			REQUIRE_CHECK_MSG("It's not supported to call Flush during http request complete delegate!", HttpModule->GetHttpManager().Flush(EHttpFlushReason::FullFlush));
+//		});
+//		HttpRequest->ProcessRequest();
+//	});
+//
+//	ThreadedHttpRunnable.StartTestHttpThread(/*bBlockGameThread=*/false);
+//}
+//
+//TEST_CASE_METHOD(FWaitThreadedHttpFixture, "Will NOT trigger check if flush from another thread during http complete delegate", HTTP_TAG)
+//{
+//	TSharedRef<IHttpRequest> HttpRequest = CreateRequest();
+//	HttpRequest->SetURL(UrlToTestMethods());
+//	HttpRequest->OnProcessRequestComplete().BindLambda([this](FHttpRequestPtr HttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
+//		CHECK(bSucceeded);
+//		FPlatformProcess::Sleep(1.0);
+//	});
+//	HttpRequest->ProcessRequest();
+//
+//	ThreadedHttpRunnable.OnRunFromThread().BindLambda([this]() {
+//		FPlatformProcess::Sleep(0.5); // Make sure the request reached OnProcessRequestComplete
+//		HttpModule->GetHttpManager().Flush(EHttpFlushReason::FullFlush);
+//	});
+//	ThreadedHttpRunnable.StartTestHttpThread(/*bBlockGameThread=*/false);
+//}
+
+TEST_CASE_METHOD(FWaitUntilQuitFromTestFixture, "Can disable failed log through CVar", HTTP_TAG)
+{
+	// Only disable warning in this function scope for pre check warning log, but not disable warning when complete
+	LOG_SCOPE_VERBOSITY_OVERRIDE(LogHttp, ELogVerbosity::Error);
+
+	CVarHttpUrlPatternsToDisableFailedLog->Set(TEXT("unrealengine.com"));
+
+	TSharedRef<IHttpRequest> HttpRequest = CreateRequest();
+	HttpRequest->SetURL(TEXT("https://www.unrealengine.com/"));
+	HttpRequest->SetVerb(TEXT("")); // Pre check will fail
+	// Make sure when complete it's not in this function scope
+	HttpRequest->SetDelegateThreadPolicy(EHttpRequestDelegateThreadPolicy::CompleteOnHttpThread);
+
+	HttpRequest->OnProcessRequestComplete().BindLambda([this](FHttpRequestPtr HttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
+		bQuitRequested = true;
+		CHECK(!bSucceeded);
+		HttpModule->GetHttpManager().AddGameThreadTask([]()
+		{
+			// Have to clear CVar out of the test function scope, but also need to be in game thread.
+			CVarHttpUrlPatternsToDisableFailedLog->Set(TEXT(""));
+		});
+	});
+	HttpRequest->ProcessRequest();
+}
+
 #if UE_HTTP_SUPPORT_LOCAL_SERVER
 
 TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Scheme besides http and https can work if allowed by settings", HTTP_TAG)
@@ -2271,8 +2782,7 @@ public:
 	FLocalHttpServerFixture()
 	{
 		HttpServerModule = new FHttpServerModule();
-		IModuleInterface* Module = HttpServerModule;
-		Module->StartupModule();
+		HttpServerModule->StartupModule();
 
 		HttpRouter = HttpServerModule->GetHttpRouter(LocalHttpServerPort);
 		CHECK(HttpRouter.IsValid());
@@ -2297,9 +2807,8 @@ public:
 		HttpRouter->UnbindRoute(HttpRouteHandle);
 		HttpRouter.Reset();
 
-		IModuleInterface* Module = HttpServerModule;
-		Module->ShutdownModule();
-		delete Module;
+		HttpServerModule->ShutdownModule();
+		delete HttpServerModule;
 	}
 
 	TSharedPtr<IHttpRouter> HttpRouter;
@@ -2480,3 +2989,16 @@ TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Http Methods over Unix Domain S
 }
 
 #endif //UE_HTTP_SUPPORT_UNIX_SOCKET
+
+TEST_CASE_METHOD(FWaitUntilCompleteHttpFixture, "Http Methods over http2", HTTP_TAG)
+{
+	TSharedRef<IHttpRequest> HttpRequest = CreateRequest();
+	HttpRequest->SetURL(UrlToTestMethods());
+	HttpRequest->SetOption(HttpRequestOptions::HttpVersion, FHttpConstants::VERSION_2TLS);
+	HttpRequest->OnProcessRequestComplete().BindLambda([](FHttpRequestPtr HttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded) {
+		CHECK(bSucceeded);
+		REQUIRE(HttpResponse != nullptr);
+		CHECK(HttpResponse->GetResponseCode() == 200);
+	});
+	HttpRequest->ProcessRequest();
+}

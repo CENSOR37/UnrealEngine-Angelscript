@@ -13,8 +13,10 @@
 #include "Iris/ReplicationSystem/NetRefHandle.h"
 #include "Iris/ReplicationSystem/NetExports.h"
 #include "Iris/ReplicationSystem/ObjectReferenceCache.h"
+#include "Iris/ReplicationSystem/ReplicationDataStreamDebug.h"
 #include "Iris/Stats/NetStats.h"
 #include "Containers/Array.h"
+#include "Containers/Map.h"
 #include "Containers/List.h"
 #include "Containers/Set.h"
 #include "Misc/EnumClassFlags.h"
@@ -131,12 +133,12 @@ public:
 				uint64 PendingBaselineIndex : 2;						// Baseline index pending acknowledgment from client
 				uint64 FlushFlags : 3;									// Flags indicating what we are waiting for when flushing
 				uint64 HasDirtyConditionals : 1;						// If this flag is set, we must update conditionals.
+				mutable uint64 HasCannotSendInfo : 1;					// If this flag is set, the object has been prevented from being sent at least once.
 			};
 		};
 
 		static const uint32 LocalChangeMaskMaxBitCount = 64u;
 
-		void SetState(EReplicatedObjectState NewState);
 		EReplicatedObjectState GetState() const { return (EReplicatedObjectState)State; }
 
 		ChangeMaskStorageType* GetChangeMaskStoragePointer() { return ChangeMaskOrPtr.GetPointer(ChangeMaskBitCount); }
@@ -144,6 +146,12 @@ public:
 	};
 
 	static_assert(sizeof(FReplicationInfo) == 16, "Expected sizeof FReplicationInfo to be 16 bytes");
+
+	struct FCannotSendInfo
+	{
+		uint64 StartCycles = 0;
+		uint32 SuppressWarningCounter = 0U;
+	};
 
 public:
 	~FReplicationWriter();
@@ -195,6 +203,10 @@ public:
 
 	bool AreAllReliableAttachmentsSentAndAcked() const;
 
+	void Update(const UDataStream::FUpdateParameters& Params);
+
+	[[nodiscard]] FString PrintObjectInfo(FInternalNetRefIndex ObjectIndex) const;
+
 private:
 	// Various types
 
@@ -236,16 +248,30 @@ private:
 		// How many objects that were attempted to be replicated but which ultimately didn't fit in the packet.
 		uint32 FailedToWriteSmallObjectCount;
 
+		// How many root object destroys and destruction infos have been replicated.
+		uint32 WrittenDestroyObjectCount;
+
 		// How many packets have we written to?
 		uint32 NumWrittenPacketsInThisBatch = 0U;
-		bool bCanWriteMoreData = false;
-		
+
+		// How many packets are we allowed to send in this batch. Based off the netspeed limit. When 0 = unlimited packets
+		uint32 MaxPacketsToSend = 1U;
+
 		EDataStreamWriteMode WriteMode = EDataStreamWriteMode::Full;	
 	
+		// Whether we're running low on ReplicationRecords or not. If starving only OOB and huge objects are sent, if at all possible.
+		uint32 bIsInReplicationRecordStarvation : 1;
+		// Whether there are destroyed objects to send or not
 		uint32 bHasDestroyedObjectsToSend : 1;
+		// Whether there are dirty objects to send or not
 		uint32 bHasUpdatedObjectsToSend : 1;
+		// Whether there is at least one huge object to send or not
 		uint32 bHasHugeObjectToSend : 1;
+		// Whether there are OOB attachments to send or not
 		uint32 bHasOOBAttachmentsToSend : 1;
+		// Whether this packet is mainly intended for OOB and HugeObject data
+		uint32 bIsOOBPacket : 1;
+		// Whether this context is valid or not
 		uint32 bIsValid : 1;
 
 		FNetSendStats Stats;
@@ -444,6 +470,8 @@ private:
 	
 	// Push and link info for written object to ReplicationRecord
 	void CommitObjectRecord(uint32 InternalObjectIndex, const FObjectRecord& Record);
+	// Push and link info for destroyed root object
+	void CommitObjectDestroyRecord(uint32 InternalObjectIndex, const FObjectRecord& ObjectRecord, const FReplicationRecord::FSubObjectRecord& SubObjectRecord);
 
 	void CommitBatchRecord(const FBatchRecord& BatchRecord);
 
@@ -454,8 +482,16 @@ private:
 	// Partial sort of OutScheduledObjectIndices, will sort at most PartialSortObjectCount objects
 	uint32 SortScheduledObjects(FScheduleObjectInfo* ScheduledObjectIndices, uint32 ScheduledObjectCount, uint32 StartIndex);
 
-	// Write all objects pending destroy (or as many as we fit in the current packet)
+	// Update the active set of stream debug features based on cvars, build configuration etc. Enabling certain debug features can help track down bitstream errors. 
+	void UpdateStreamDebugFeatures();
+	// Write stream debug features.
+	void WriteStreamDebugFeatures(FNetSerializationContext& Context);
+	// Write all objects pending destroy (or as many as we fit in the current packet). Will call one of WriteObjectsAndSubObjectsPendingDestroy and WriteRootObjectsPendingDestroy depending on cvar net.Iris.DestroyRootAndSubObjectsIndividually
 	uint32 WriteObjectsPendingDestroy(FNetSerializationContext& Context);
+	// Used when net.Iris.DestroyRootAndSubObjectsIndividually is true. Will send destroy for every root and subobject. Leagcy Iris behavior.
+	uint32 WriteObjectsAndSubObjectsPendingDestroy(FNetSerializationContext& Context);
+	// Used when net.Iris.DestroyRootAndSubObjectsIndividually is false. Will only send destroy for root objects and subobjects will be gathered on the client side and destroyed. This guarantees atomic object hierarchy destroys.
+	uint32 WriteRootObjectsPendingDestroy(FNetSerializationContext& Context);
 
 	// Write object and SubObjects
 	EWriteObjectStatus WriteObjectAndSubObjects(FNetSerializationContext& Context, uint32 InternalIndex, uint32 WriteObjectFlags, FBatchInfo& OutBatchInfo);
@@ -463,15 +499,31 @@ private:
 	// Write objects recursive
 	EWriteObjectStatus WriteObjectInBatch(FNetSerializationContext& Context, uint32 InternalIndex, uint32 WriteObjectFlags, FBatchInfo& OutBatchInfo);
 
+	enum class EWriteStatus : int32
+	{
+		// Stream is full and we should stop serializing more objects
+		Abort = -1,
+		// Object was skipped and won't be retried again. Ex: failed dependency, waiting for creation confirmation or buffer won't fit the object and its the last packet to send.
+		Skipped = 0,
+		// Object was successfully written
+		Written = 1,
+	};
+
 	// Write destruction info for an object that should be destroyed
 	// returns > 1 if Objects was written, 0 if the objects was skipped (failed dependency or waiting for creation confirmation) -1 if the stream is full and we should stop
-	int WriteDestructionInfo(FNetSerializationContext& Context, uint32 InternalIndex);
+	EWriteStatus WriteDestructionInfo(FNetSerializationContext& Context, uint32 InternalIndex);
+
+	struct FWriteBatchResult
+	{
+		EWriteStatus Status = EWriteStatus::Skipped;
+		uint32 NumWritten = 0;
+	};
 
 	// Write Object and any subobject(s) to stream as an atomic batch
 	// returns > 1 if Objects was written, 0 if the objects was skipped (failed dependency or waiting for creation confirmation) -1 if the stream is full and we should stop
-	int WriteObjectBatch(FNetSerializationContext& Context, uint32 InternalIndex, uint32 WriteObjectFlags);
+	FWriteBatchResult WriteObjectBatch(FNetSerializationContext& Context, FInternalNetRefIndex InternalIndex, uint32 WriteObjectFlags);
 
-	int PrepareAndSendHugeObjectPayload(FNetSerializationContext& Context, uint32 InternalIndex);
+	EWriteStatus PrepareAndSendHugeObjectPayload(FNetSerializationContext& Context, FInternalNetRefIndex InternalIndex);
 
 	// Write OOBAttachments
 	uint32 WriteOOBAttachments(FNetSerializationContext& Context);
@@ -480,7 +532,7 @@ private:
 	uint32 WriteObjects(FNetSerializationContext& Context);
 
 	// Updates ReplicationInfos, pushes ReplicationRecords etc after a successful call to WriteObjectInBatch() on a top level object
-	int HandleObjectBatchSuccess(const FBatchInfo& BatchInfo, FBatchRecord& OutRecord);
+	uint32 HandleObjectBatchSuccess(const FBatchInfo& BatchInfo, FBatchRecord& OutRecord);
 
 	// Determines the best course of action after a WriteObjectBatch() call failed.
 	EWriteObjectRetryMode HandleObjectBatchFailure(EWriteObjectStatus WriteObjectStatus, const FBatchInfo& BatchInfo, const FBitStreamInfo& BatchBitStreamInfo);
@@ -539,6 +591,12 @@ private:
 
 	void MarkObjectDirty(FInternalNetRefIndex InternalIndex, const char* Caller);
 
+	// Writes a sentinel naking it easier for the receiver to detect bitstream errors.
+	void WriteSentinel(FNetBitStreamWriter* Writer, const TCHAR* DebugName);
+
+	// Returns a valid FCannotSendInfo if we should start tracking how long we are blocked from sending.
+	FCannotSendInfo* ShouldWarnIfCannotSend(const FReplicationInfo& Info, FInternalNetRefIndex InternalIndex) const;
+
 private:
 	// Replication parameters
 	FReplicationParameters Parameters;
@@ -583,12 +641,16 @@ private:
 	FWriteContext WriteContext;
 	FBitStreamInfo WriteBitStreamInfo;
 	FHugeObjectSendQueue HugeObjectSendQueue;
+	// Features that can aid in tracking down bitstream errors etc.
+	EReplicationDataStreamDebugFeatures StreamDebugFeatures = EReplicationDataStreamDebugFeatures::None;
 
 	// Is replication enabled?
 	bool bReplicationEnabled = false;
 	
 	// Should we use high prio create?
 	const bool bHighPrioCreate = false;
+
+	mutable TMap<FInternalNetRefIndex, FCannotSendInfo> CannotSendInfos;
 };
 
 inline FReplicationWriter::FReplicationInfo::FReplicationInfo()

@@ -21,7 +21,7 @@ struct FCandidateNode
 };
 
 uint GetCandidateNodeSize(bool bPostPass)		{ return bPostPass ? 12u : 8u; }
-uint GetCandidateClusterSize()					{ return 8u; }
+uint GetCandidateClusterSize()					{ return NANITE_CANDIDATE_CLUSTER_SIZE_DWORDS * 4; }
 
 // NodesAndClusterBatches layout: Main Cluster Batches, Main Candidate Nodes, Post Cluster Batches, Post Candidate Nodes
 uint GetClusterBatchesOffset()					{ return 0u; }
@@ -32,6 +32,16 @@ uint GetCandidateClusterOffset()				{ return 0u; }
 void StoreVisibleCluster(RWByteAddressBuffer VisibleClusters, uint ClusterIdx, FVisibleCluster VisibleCluster, bool bHasPageData = false)
 {
 	uint4 RawData = PackVisibleCluster(VisibleCluster, bHasPageData);
+#if NANITE_MAX_VISIBLE_CLUSTER_SIZE_DWORDS == 4
+	if (bHasPageData)
+	{
+		VisibleClusters.Store4(ClusterIdx * 16, RawData);
+	}
+	else
+	{
+		VisibleClusters.Store3(ClusterIdx * 12, RawData.xyz);
+	}
+#elif NANITE_MAX_VISIBLE_CLUSTER_SIZE_DWORDS == 3
 	if (bHasPageData)
 	{
 		VisibleClusters.Store3(ClusterIdx * 12, RawData.xyz);
@@ -40,6 +50,9 @@ void StoreVisibleCluster(RWByteAddressBuffer VisibleClusters, uint ClusterIdx, F
 	{
 		VisibleClusters.Store2(ClusterIdx * 8, RawData.xy);
 	}
+#else
+	#error Unexpected visible cluster size!
+#endif
 }
 
 uint4 PackCandidateNode(FCandidateNode Node)
@@ -71,13 +84,25 @@ FCandidateNode UnpackCandidateNode(uint4 RawData, bool bHasEnabledMask)
 void StoreCandidateClusterNoCheckCoherent(RWCoherentByteAddressBuffer CandidateClusters, uint ClusterIndex, FVisibleCluster VisibleCluster)
 {
 	uint4 RawData = PackVisibleCluster(VisibleCluster, false);
+#if NANITE_CANDIDATE_CLUSTER_SIZE_DWORDS == 3
+	CandidateClusters.Store3(GetCandidateClusterOffset() + ClusterIndex * GetCandidateClusterSize(), RawData.xyz);
+#elif NANITE_CANDIDATE_CLUSTER_SIZE_DWORDS == 2
 	CandidateClusters.Store2(GetCandidateClusterOffset() + ClusterIndex * GetCandidateClusterSize(), RawData.xy);
+#else
+	#error Unexpected candidate cluster size!
+#endif
 }
 
 void StoreCandidateClusterNoCheck(RWByteAddressBuffer CandidateClusters, uint ClusterIndex, FVisibleCluster VisibleCluster)
 {
 	uint4 RawData = PackVisibleCluster(VisibleCluster, false);
+#if NANITE_CANDIDATE_CLUSTER_SIZE_DWORDS == 3
+	CandidateClusters.Store3(GetCandidateClusterOffset() + ClusterIndex * GetCandidateClusterSize(), RawData.xyz);
+#elif NANITE_CANDIDATE_CLUSTER_SIZE_DWORDS == 2
 	CandidateClusters.Store2(GetCandidateClusterOffset() + ClusterIndex * GetCandidateClusterSize(), RawData.xy);
+#else
+	#error Unexpected candidate cluster size!
+#endif
 }
 
 void StoreCandidateClusterCoherent(RWCoherentByteAddressBuffer CandidateClusters, uint ClusterIndex, FVisibleCluster VisibleCluster)
@@ -92,9 +117,17 @@ void StoreCandidateCluster(RWByteAddressBuffer CandidateClusters, uint ClusterIn
 	StoreCandidateClusterNoCheck(CandidateClusters, ClusterIndex, VisibleCluster);
 }
 
+// helper function to work around a shader macro expansion issue (incorrect expansion of self-referential macros) that causes,
+// e.g., #define MaxNodes NaniteRaster.MaxNodes, to expand to things like NaniteRaster.NaniteRaster.NaniteRaster.MaxNodes when used as parameter to a macro.
+void CheckNodeIndexHelper(uint NodeIndex)
+{
+	uint MaxNodesTmp = MaxNodes;
+	checkSlow(NodeIndex < MaxNodesTmp);
+}
+
 uint4 LoadCandidateNodeDataCoherent(RWCoherentByteAddressBuffer NodesAndClusterBatches, uint NodeIndex, bool bPostPass)
 {
-	checkSlow(NodeIndex < MaxNodes);
+	CheckNodeIndexHelper(NodeIndex);
 	const uint Offset = GetNodesAndBatchesOffset(bPostPass) + GetCandidateNodesOffset();
 	return bPostPass ?	uint4(NodesAndClusterBatches.Load3(Offset + NodeIndex * 12), 0) :
 						uint4(NodesAndClusterBatches.Load2(Offset + NodeIndex * 8), 0, 0);
@@ -102,7 +135,7 @@ uint4 LoadCandidateNodeDataCoherent(RWCoherentByteAddressBuffer NodesAndClusterB
 
 uint4 LoadCandidateNodeData(RWByteAddressBuffer NodesAndClusterBatches, uint NodeIndex, bool bPostPass)
 {
-	checkSlow(NodeIndex < MaxNodes);
+	CheckNodeIndexHelper(NodeIndex);
 	const uint Offset = GetNodesAndBatchesOffset(bPostPass) + GetCandidateNodesOffset();
 	return bPostPass ?	uint4(NodesAndClusterBatches.Load3(Offset + NodeIndex * 12), 0) :
 						uint4(NodesAndClusterBatches.Load2(Offset + NodeIndex * 8), 0, 0);
@@ -110,7 +143,7 @@ uint4 LoadCandidateNodeData(RWByteAddressBuffer NodesAndClusterBatches, uint Nod
 
 void StoreCandidateNodeDataCoherent(RWCoherentByteAddressBuffer NodesAndClusterBatches, uint NodeIndex, uint4 RawData, bool bPostPass)
 {
-	checkSlow(NodeIndex < MaxNodes);
+	CheckNodeIndexHelper(NodeIndex);
 	const uint Offset = GetNodesAndBatchesOffset(bPostPass) + GetCandidateNodesOffset();
 	if (bPostPass)
 		NodesAndClusterBatches.Store3(Offset + NodeIndex * 12, RawData.xyz);
@@ -120,7 +153,7 @@ void StoreCandidateNodeDataCoherent(RWCoherentByteAddressBuffer NodesAndClusterB
 
 void StoreCandidateNodeData(RWByteAddressBuffer NodesAndClusterBatches, uint NodeIndex, uint4 RawData, bool bPostPass)
 {
-	checkSlow(NodeIndex < MaxNodes);
+	CheckNodeIndexHelper(NodeIndex);
 	const uint Offset = GetNodesAndBatchesOffset(bPostPass) + GetCandidateNodesOffset();
 	if (bPostPass)
 		NodesAndClusterBatches.Store3(Offset + NodeIndex * 12, RawData.xyz);
@@ -130,25 +163,25 @@ void StoreCandidateNodeData(RWByteAddressBuffer NodesAndClusterBatches, uint Nod
 
 void StoreCandidateNodeCoherent(RWCoherentByteAddressBuffer NodesAndClusterBatches, uint NodeIndex, FCandidateNode Node, bool bPostPass)
 {
-	checkSlow(NodeIndex < MaxNodes);
+	CheckNodeIndexHelper(NodeIndex);
 	StoreCandidateNodeDataCoherent(NodesAndClusterBatches, NodeIndex, PackCandidateNode(Node), bPostPass);
 }
 
 void StoreCandidateNode(RWByteAddressBuffer NodesAndClusterBatches, uint NodeIndex, FCandidateNode Node, bool bPostPass)
 {
-	checkSlow(NodeIndex < MaxNodes);
+	CheckNodeIndexHelper(NodeIndex);
 	StoreCandidateNodeData(NodesAndClusterBatches, NodeIndex, PackCandidateNode(Node), bPostPass);
 }
 
 void ClearCandidateNodeCoherent(RWCoherentByteAddressBuffer NodesAndClusterBatches, uint NodeIndex, bool bPostPass)
 {
-	checkSlow(NodeIndex < MaxNodes);
+	CheckNodeIndexHelper(NodeIndex);
 	StoreCandidateNodeDataCoherent(NodesAndClusterBatches, NodeIndex, 0xFFFFFFFFu, bPostPass);
 }
 
 void ClearCandidateNode(RWByteAddressBuffer NodesAndClusterBatches, uint NodeIndex, bool bPostPass)
 {
-	checkSlow(NodeIndex < MaxNodes);
+	CheckNodeIndexHelper(NodeIndex);
 	StoreCandidateNodeData(NodesAndClusterBatches, NodeIndex, 0xFFFFFFFFu, bPostPass);
 }
 

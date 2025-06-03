@@ -36,6 +36,8 @@ namespace Chaos
 		bool bUnbreakable = false;
 		bool bGenerateConnectivityEdges = true;
 		int32 GravityGroupOverride = INDEX_NONE;
+		bool bCCDEnabled = false;
+		bool bMACDEnabled = false;
 #if CHAOS_DEBUG_NAME
 		TSharedPtr<FString, ESPMode::ThreadSafe> DebugName;
 #endif
@@ -99,7 +101,7 @@ namespace Chaos
 		CHAOS_API void RemoveShapes_External(const TArray<FPBDRigidParticle*>& ShapeParticles);
 		
 		UE_DEPRECATED(5.4, "Please use SetGeometry_External instead")
-		CHAOS_API void SetSharedGeometry_External(const TSharedPtr<Chaos::FImplicitObject, ESPMode::ThreadSafe>& Geometry, const TArray<FPBDRigidParticle*>& ShapeParticles)
+		void SetSharedGeometry_External(const TSharedPtr<Chaos::FImplicitObject, ESPMode::ThreadSafe>& Geometry, const TArray<FPBDRigidParticle*>& ShapeParticles)
 		{
 			check(false);
 		}
@@ -151,7 +153,7 @@ namespace Chaos
 		void ForceSetGeometryChildParticles_External(TArray<FExternalParticle*>&& InParticles) { GeometryChildParticles_External = InParticles; }
 
 		CHAOS_API void SetEnableStrainOnCollision_External(bool bEnable);
-		CHAOS_API bool GetEnableStrainOnCollision_Internal() const { return bEnableStrainOnCollision_Internal; }
+		bool GetEnableStrainOnCollision_Internal() const { return bEnableStrainOnCollision_Internal; }
 
 	private:
 		bool bIsInitializedOnPhysicsThread: 1 = false;
@@ -169,7 +171,8 @@ namespace Chaos
 
 		TUniquePtr<FProxyInterpolationBase> InterpolationData;
 
-		/** Get or create a derived FProxyInterpolationBase that handles error corrections */
+	public:
+		/** Get or create a derived FProxyInterpolationBase that handles render interpolation error corrections */
 		template<typename ErrorDataType>
 		ErrorDataType* GetOrCreateErrorInterpolationData()
 		{
@@ -185,6 +188,7 @@ namespace Chaos
 			return static_cast<ErrorDataType*>(InterpolationData.Get());
 		}
 
+	private:
 		// An array of a particles that exist in the external implicit object union.
 		// Note that this array should only be used for book-keeping. It is generally
 		// unsafe to try and access the particles within this array.

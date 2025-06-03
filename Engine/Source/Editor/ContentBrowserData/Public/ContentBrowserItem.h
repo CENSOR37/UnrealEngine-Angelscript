@@ -19,8 +19,10 @@
 
 #include "ContentBrowserItem.generated.h"
 
+struct FContentBrowserItemPath;
 class FAssetThumbnail;
 class FContentBrowserMinimalItemData;
+class IContentBrowserHideFolderIfEmptyFilter;
 class UContentBrowserDataSource;
 class UObject;
 struct FAssetData;
@@ -350,6 +352,17 @@ public:
 	bool CanRename(const FString* InNewName, FText* OutErrorMsg = nullptr) const;
 
 	/**
+	 * Query whether this item is can be renamed, optionally providing error information if it cannot.
+	 *
+	 * @param InNewName Optional name that will be tested for validity alongside the general ability to rename this item.
+	 * @param HideFolderIfEmptyFilter Current empty folder filter used to permit rename operations to hidden folders.
+	 * @param OutErrorMsg Optional error message to fill on failure.
+	 *
+	 * @return True if the item can be renamed, false otherwise.
+	 */
+	bool CanRename(const FString* InNewName, const IContentBrowserHideFolderIfEmptyFilter* HideFolderIfEmptyFilter, FText* OutErrorMsg = nullptr) const;
+
+	/**
 	 * Attempt to rename this item.
 	 *
 	 * @param InNewName The new name to give the item.
@@ -445,9 +458,6 @@ public:
 	 */
 	bool TryGetCollectionId(FSoftObjectPath& OutCollectionId) const;
 
-	UE_DEPRECATED(5.1, "FNames containing full object paths are deprecated. Use FSoftObjectPath instead.")
-	bool TryGetCollectionId(FName & OutCollectionId) const;
-
 	/**
 	 * Attempt to retrieve the package path associated with this item.
 	 * @note This exists to allow the Content Browser to interface with external callbacks that only operate on package paths and should ideally be avoided for new code.
@@ -467,6 +477,12 @@ public:
 	 * @return True if the asset data was retrieved, false otherwise.
 	 */
 	bool Legacy_TryGetAssetData(FAssetData& OutAssetData) const;
+
+	/**
+	 * Creates a ContentBrowserItemPath, potentially looking up internal paths.
+	 * @return The Item Path.
+	 */
+	FContentBrowserItemPath GetItemPath() const;
 
 private:
 	/**

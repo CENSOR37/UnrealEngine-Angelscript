@@ -58,7 +58,6 @@ int32 UPCGSettingsWithDynamicInputs::GetStaticInputPinNum() const
 	return StaticInputPinProperties().Num();
 }
 
-
 void UPCGSettingsWithDynamicInputs::AddDynamicInputPin(FPCGPinProperties&& CustomProperties)
 {
 	if (CustomPropertiesAreValid(CustomProperties))
@@ -68,6 +67,17 @@ void UPCGSettingsWithDynamicInputs::AddDynamicInputPin(FPCGPinProperties&& Custo
 	}
 }
 #endif // WITH_EDITOR
+
+TArray<FName> UPCGSettingsWithDynamicInputs::GetNodeDefinedPinLabels() const
+{
+	const TArray<FPCGPinProperties> PinProperties = InputPinProperties();
+
+	TArray<FName> Labels;
+	Labels.Reserve(PinProperties.Num());
+	Algo::Transform(PinProperties, Labels, [](const FPCGPinProperties& Properties) { return Properties.Label; });
+
+	return Labels;
+}
 
 TArray<FPCGPinProperties> UPCGSettingsWithDynamicInputs::StaticInputPinProperties() const
 {

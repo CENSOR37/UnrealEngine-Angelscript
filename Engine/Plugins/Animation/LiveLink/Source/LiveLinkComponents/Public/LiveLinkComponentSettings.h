@@ -14,8 +14,8 @@ class ULiveLinkRole;
 /**
  * Settings for LiveLink.
  */
-UCLASS(config=Game, defaultconfig)
-class LIVELINKCOMPONENTS_API ULiveLinkComponentSettings : public UObject
+UCLASS(MinimalAPI, config=Game, defaultconfig)
+class ULiveLinkComponentSettings : public UObject
 {
 	GENERATED_BODY()
 
@@ -29,8 +29,3 @@ public:
 	UPROPERTY(config, EditAnywhere, Category = "LiveLink")
 	bool bUpdateSubjectsImmediatelyInPIE = true;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "LiveLinkControllerBase.h"
-#include "LiveLinkRole.h"
-#endif

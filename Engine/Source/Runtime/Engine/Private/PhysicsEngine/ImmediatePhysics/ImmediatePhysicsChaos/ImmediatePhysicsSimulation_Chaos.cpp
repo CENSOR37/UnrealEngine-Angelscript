@@ -2,6 +2,7 @@
 
 #include "Physics/ImmediatePhysics/ImmediatePhysicsChaos/ImmediatePhysicsSimulation_Chaos.h"
 #include "Chaos/PBDRigidsSOAs.h"
+#include "Physics/ImmediatePhysics/ImmediatePhysicsAdapters.h"
 #include "Physics/ImmediatePhysics/ImmediatePhysicsChaos/ImmediatePhysicsActorHandle_Chaos.h"
 #include "Physics/ImmediatePhysics/ImmediatePhysicsChaos/ImmediatePhysicsJointHandle_Chaos.h"
 #include "Physics/ImmediatePhysics/ImmediatePhysicsShared/ImmediatePhysicsCore.h"
@@ -9,6 +10,7 @@
 
 #include "PhysicalMaterials/PhysicalMaterial.h"
 #include "PhysicsEngine/BodyInstance.h"
+#include "PhysicsEngine/ConstraintInstance.h"
 
 #include "Chaos/Collision/BasicCollisionDetector.h"
 #include "Chaos/DebugDrawQueue.h"
@@ -19,6 +21,7 @@
 #include "ChaosDebugDraw/ChaosDDScene.h"
 #include "ChaosDebugDraw/ChaosDDTimeline.h"
 #include "ChaosVisualDebugger/ChaosVisualDebuggerTrace.h"
+#include "Chaos/PBDJointConstraintUtilities.h"
 #include "Stats/StatsTrace.h"
 
 //UE_DISABLE_OPTIMIZATION
@@ -248,7 +251,6 @@ FAutoConsoleVariableRef CVarChaosImmPhysScale(TEXT("p.Chaos.ImmPhys.DebugDraw.Sc
 
 namespace ImmediatePhysics_Chaos
 {
-
 	class FSimpleParticleUniqueIndices : public Chaos::IParticleUniqueIndices
 	{
 	public:
@@ -291,6 +293,7 @@ namespace ImmediatePhysics_Chaos
 			, Evolution(Particles, ParticlePrevXs, ParticlePrevRs, CollisionDetector)
 			, NumActiveDynamicActorHandles(0)
 			, SimulationSpace()
+			, SimulationSpaceTransform(FTransform::Identity)
 			, RollingAverageStepTime(ChaosImmediate_Evolution_InitialStepTime)
 			, NumRollingAverageStepTimes(1)
 			, MaxNumRollingAverageStepTimes(ChaosImmediate_Evolution_DeltaTimeCount)
@@ -303,7 +306,8 @@ namespace ImmediatePhysics_Chaos
 			Particles.GetParticleHandles().AddArray(&ParticlePrevRs);
 
 			Evolution.AddConstraintContainer(Collisions, ChaosImmediate_Collision_Priority);
-			Evolution.AddConstraintContainer(Joints, 0);
+			Evolution.AddConstraintContainer(Joints.LinearConstraints, 0);
+			Evolution.AddConstraintContainer(Joints.NonLinearConstraints, 0);
 		}
 
 		~FImplementation()
@@ -321,7 +325,7 @@ namespace ImmediatePhysics_Chaos
 
 		FSimpleParticleUniqueIndices UniqueIndices;
 		Chaos::FPBDRigidsSOAs Particles;
-		Chaos::FPBDJointConstraints Joints;
+		Chaos::FPBDJointCombinedConstraints Joints;
 		Chaos::FPBDCollisionConstraints Collisions;
 		Chaos::FBasicBroadPhase BroadPhase;
 		Chaos::FBasicCollisionDetector CollisionDetector;
@@ -341,12 +345,16 @@ namespace ImmediatePhysics_Chaos
 
 		TArray<Chaos::FParticlePair> PotentiallyCollidingPairs;
 
+		// The motion of the simulation space for calculation of phantom forces
 		Chaos::FSimulationSpace SimulationSpace;
+
+		// The simulation space transform, used for debug draw
+		FTransform SimulationSpaceTransform;
 
 		Chaos::FReal FixedStepTime;
 		Chaos::FReal RollingAverageStepTime;
 		int32 NumRollingAverageStepTimes;
-		int32 MaxNumRollingAverageStepTimes;
+		int32 MaxNumRollingAverageStepTimes; // Set to 1 to disable smoothing
 
 		bool bActorsDirty;
 	};
@@ -420,47 +428,31 @@ namespace ImmediatePhysics_Chaos
 
 	FActorHandle* FSimulation::CreateStaticActor(FBodyInstance* BodyInstance)
 	{
-		return CreateActor(EActorType::StaticActor, BodyInstance, BodyInstance->GetUnrealWorldTransform());
+		return CreateActor(ImmediatePhysics::MakeActorSetup(EActorType::StaticActor, BodyInstance, BodyInstance->GetUnrealWorldTransform()));
 	}
 
 	FActorHandle* FSimulation::CreateKinematicActor(FBodyInstance* BodyInstance, const FTransform& Transform)
 	{
-		return CreateActor(EActorType::KinematicActor, BodyInstance, Transform);
+		return CreateActor(ImmediatePhysics::MakeActorSetup(EActorType::KinematicActor, BodyInstance, Transform));
 	}
 
 	FActorHandle* FSimulation::CreateDynamicActor(FBodyInstance* BodyInstance, const FTransform& Transform)
 	{
-		return CreateActor(EActorType::DynamicActor, BodyInstance, Transform);
+		return CreateActor(ImmediatePhysics::MakeActorSetup(EActorType::DynamicActor, BodyInstance, Transform));
 	}
 
 	FActorHandle* FSimulation::CreateActor(EActorType ActorType, FBodyInstance* BodyInstance, const FTransform& Transform)
 	{
-		// @todo(ccaulfield): Shared materials
-		// @todo(ccaulfield): Add colliding particle pairs
+		return CreateActor(ImmediatePhysics::MakeActorSetup(ActorType, BodyInstance, Transform));
+	}
 
-		using namespace Chaos;
-
-		FActorHandle* ActorHandle = new FActorHandle(Implementation->Particles, Implementation->ParticlePrevXs, Implementation->ParticlePrevRs, ActorType, BodyInstance, Transform);
+	FActorHandle* FSimulation::CreateActor(FActorSetup&& ActorSetup)
+	{
+		FActorHandle* ActorHandle = new FActorHandle(Implementation->Particles, Implementation->ParticlePrevXs, Implementation->ParticlePrevRs, MoveTemp(ActorSetup));
 		int ActorIndex = Implementation->ActorHandles.Add(ActorHandle);
 
-		TUniquePtr<FChaosPhysicsMaterial> Material = MakeUnique<FChaosPhysicsMaterial>();
-		if (BodyInstance != nullptr)
-		{
-			// @todo(ccaulfield): We cannot ask for the physical material on a task thread, because FMICReentranceGuard in UMaterialInstance will assert (in editor). Fix this...
-			// For now we just use material defaults when actors are created on a task thread. This happens when adding world-objects to a RigidBody AnimNode simulation.
-			if (IsInGameThread())
-			{
-				UPhysicalMaterial* SimplePhysMat = BodyInstance->GetSimplePhysicalMaterial();
-				if (SimplePhysMat != nullptr)
-				{
-					Material->Friction = SimplePhysMat->Friction;
-					Material->Restitution = SimplePhysMat->Restitution;
-				}
-			}
-		}
-
-		ActorHandle->GetParticle()->AuxilaryValue(Implementation->ParticleMaterials) = MakeSerializable(Material);
-		ActorHandle->GetParticle()->AuxilaryValue(Implementation->PerParticleMaterials) = MoveTemp(Material);
+		ActorHandle->GetParticle()->AuxilaryValue(Implementation->ParticleMaterials) = MakeSerializable(ActorSetup.Material);
+		ActorHandle->GetParticle()->AuxilaryValue(Implementation->PerParticleMaterials) = MoveTemp(ActorSetup.Material);
 		ActorHandle->GetParticle()->AuxilaryValue(Implementation->CollidedParticles) = false;
 		ActorHandle->GetParticle()->AuxilaryValue(Implementation->ParticlePrevXs) = ActorHandle->GetParticle()->GetX();
 		ActorHandle->GetParticle()->AuxilaryValue(Implementation->ParticlePrevRs) = ActorHandle->GetParticle()->GetR();
@@ -469,6 +461,7 @@ namespace ImmediatePhysics_Chaos
 
 		return ActorHandle;
 	}
+
 
 	void FSimulation::DestroyActor(FActorHandle* ActorHandle)
 	{
@@ -514,6 +507,9 @@ namespace ImmediatePhysics_Chaos
 		{
 			ActorHandle->SetIsKinematic(bKinematic);
 			Implementation->bActorsDirty = true;
+			// Force constraint sorting to be updated
+			Implementation->Joints.LinearConstraints.MarkJointsDirty();
+			Implementation->Joints.NonLinearConstraints.MarkJointsDirty();
 		}
 	}
 
@@ -524,6 +520,9 @@ namespace ImmediatePhysics_Chaos
 		{
 			ActorHandle->SetEnabled(bEnable);
 			Implementation->bActorsDirty = true;
+			// Force constraint sorting to be updated
+			Implementation->Joints.LinearConstraints.MarkJointsDirty();
+			Implementation->Joints.NonLinearConstraints.MarkJointsDirty();
 		}
 	}
 
@@ -539,16 +538,23 @@ namespace ImmediatePhysics_Chaos
 
 	FJointHandle* FSimulation::CreateJoint(FConstraintInstance* ConstraintInstance, FActorHandle* Body1, FActorHandle* Body2)
 	{
-		FJointHandle* JointHandle = new FJointHandle(&Implementation->Joints, ConstraintInstance, Body1, Body2);
-		Implementation->JointHandles.Add(JointHandle);
-		return JointHandle;
+		return CreateJoint(ImmediatePhysics::MakeJointSetup(ConstraintInstance, Body1, Body2));
 	}
 
-	FJointHandle* FSimulation::CreateJoint(const Chaos::FPBDJointSettings& ConstraintSettings, FActorHandle* const Body1, FActorHandle* const Body2)
+	FJointHandle* FSimulation::CreateJoint(const FJointSetup& JointSetup)
 	{
-		FJointHandle* JointHandle = new FJointHandle(&Implementation->Joints, ConstraintSettings, Body1, Body2);
-		Implementation->JointHandles.Add(JointHandle);
-		return JointHandle;
+		if (JointSetup.ConstraintSettings.bUseLinearSolver)
+		{
+			FJointHandle* JointHandle = new FJointHandle(&(Implementation->Joints.LinearConstraints), JointSetup);
+			Implementation->JointHandles.Add(JointHandle);
+			return JointHandle;
+		}
+		else
+		{
+			FJointHandle* JointHandle = new FJointHandle(&(Implementation->Joints.NonLinearConstraints), JointSetup);
+			Implementation->JointHandles.Add(JointHandle);
+			return JointHandle;
+		}
 	}
 
 	void FSimulation::DestroyJoint(FJointHandle* JointHandle)
@@ -606,12 +612,13 @@ namespace ImmediatePhysics_Chaos
 	// Currently sets up potential collision with ActorHandle and all dynamics
 	void FSimulation::AddToCollidingPairs(FActorHandle* ActorHandle)
 	{
+		bool bCouldBeDynamic = ActorHandle->CouldBeDynamic();
 		using namespace Chaos;
 		FGeometryParticleHandle* Particle0 = ActorHandle->GetParticle();
 		for (FActorHandle* OtherActorHandle : Implementation->ActorHandles)
 		{
 			FGeometryParticleHandle* Particle1 = OtherActorHandle->GetParticle();
-			if ((OtherActorHandle != ActorHandle) && OtherActorHandle->CouldBeDynamic())
+			if ((OtherActorHandle != ActorHandle) && (bCouldBeDynamic || OtherActorHandle->CouldBeDynamic()))
 			{
 				Implementation->PotentiallyCollidingPairs.Emplace(FParticlePair(Particle0, Particle1));
 			}
@@ -765,23 +772,35 @@ namespace ImmediatePhysics_Chaos
 		const FVector& LinearAcc,
 		const FVector& AngularAcc)
 	{
-		Implementation->SimulationSpace.Transform = Transform;
+		Implementation->SimulationSpaceTransform = Transform;
 		Implementation->SimulationSpace.LinearAcceleration = LinearAcc;
 		Implementation->SimulationSpace.AngularAcceleration = AngularAcc;
 		Implementation->SimulationSpace.LinearVelocity = LinearVel;
 		Implementation->SimulationSpace.AngularVelocity = AngularVel;
 	}
 
-	void FSimulation::SetSimulationSpaceSettings(const FReal Alpha, const FVector& ExternalLinearEtherDrag)
+	void FSimulation::SetSimulationSpaceSettings(const bool bEnabled, const FReal DampingAlpha, const FVector& ExternalLinearEtherDrag)
 	{
 		using namespace Chaos;
 
 		FSimulationSpaceSettings& SimSpaceSettings = Implementation->Evolution.GetSimulationSpaceSettings();
-		SimSpaceSettings.Alpha = Alpha;
+		SimSpaceSettings.bEnabled = bEnabled;
+		SimSpaceSettings.LinearVelocityAlpha = DampingAlpha;
+		SimSpaceSettings.AngularVelocityAlpha = DampingAlpha;
 		SimSpaceSettings.ExternalLinearEtherDrag = ExternalLinearEtherDrag;
 		SimSpaceSettings.CentrifugalAlpha = ChaosImmediate_Evolution_SimSpaceCentrifugalAlpha;
 		SimSpaceSettings.CoriolisAlpha = ChaosImmediate_Evolution_SimSpaceCoriolisAlpha;
 		SimSpaceSettings.EulerAlpha = ChaosImmediate_Evolution_SimSpaceEulerAlpha;
+	}
+
+	void FSimulation::SetSimulationSpaceSettings(const Chaos::FSimulationSpaceSettings& SimulationSpaceSettings)
+	{
+		Implementation->Evolution.SetSimulationSpaceSettings(SimulationSpaceSettings);
+	}
+
+	const Chaos::FSimulationSpaceSettings& FSimulation::GetSimulationSpaceSettings() const
+	{
+		return Implementation->Evolution.GetSimulationSpaceSettings();
 	}
 
 	void FSimulation::SetSolverSettings(const FReal FixedDt, const FReal CullDistance, const FReal MaxDepenetrationVelocity, const int32 UseLinearJointSolver, const int32 PositionIts, const int32 VelocityIts, const int32 ProjectionIts, const int32 bUseManifoilds)
@@ -818,13 +837,34 @@ namespace ImmediatePhysics_Chaos
 
 		if (UseLinearJointSolver >= 0)
 		{
-			Implementation->Joints.SetUseLinearJointSolver(UseLinearJointSolver != 0);
-			Implementation->Joints.SetUseSimd(bChaosImmediate_UseSimdForLinearSolver); // RBAN solver can use safely the SIMD version
+			if (UseLinearJointSolver != 0)
+			{
+				if (Implementation->Joints.NonLinearConstraints.NumConstraints() > 0)
+				{
+					Implementation->Joints.MergeNonLinearConstraintsIntoLinearConstraints();
+				}
+			}
+			else
+			{
+				if (Implementation->Joints.LinearConstraints.NumConstraints() > 0)
+				{
+					Implementation->Joints.MergeLinearConstraintsIntoNonLinearConstraints();
+				}
+			}
+			Implementation->Joints.LinearConstraints.SetUseSimd(bChaosImmediate_UseSimdForLinearSolver); 
 		}
 
 		if (bUseManifoilds >= 0)
 		{
 			Implementation->Collisions.SetAllowManifolds(bUseManifoilds != 0);
+		}
+	}
+
+	void FSimulation::SetMaxNumRollingAverageStepTimes(const int32 MaxNumRollingAverageStepTimes)
+	{
+		if (MaxNumRollingAverageStepTimes >= 0)
+		{
+			Implementation->MaxNumRollingAverageStepTimes = MaxNumRollingAverageStepTimes;
 		}
 	}
 
@@ -843,9 +883,18 @@ namespace ImmediatePhysics_Chaos
 
 	FReal FSimulation::UpdateStepTime(const FReal DeltaTime, const FReal MaxStepTime)
 	{
-		Implementation->RollingAverageStepTime = Implementation->RollingAverageStepTime + (DeltaTime - Implementation->RollingAverageStepTime) / Implementation->NumRollingAverageStepTimes;
-		Implementation->RollingAverageStepTime = FMath::Min(Implementation->RollingAverageStepTime, MaxStepTime);
-		Implementation->NumRollingAverageStepTimes = FMath::Min(Implementation->NumRollingAverageStepTimes + 1, Implementation->MaxNumRollingAverageStepTimes);
+		if (Implementation->NumRollingAverageStepTimes > 1)
+		{
+			Implementation->RollingAverageStepTime = Implementation->RollingAverageStepTime + (DeltaTime - Implementation->RollingAverageStepTime) / Implementation->NumRollingAverageStepTimes;
+			Implementation->RollingAverageStepTime = FMath::Min(Implementation->RollingAverageStepTime, MaxStepTime);
+			Implementation->NumRollingAverageStepTimes = FMath::Min(Implementation->NumRollingAverageStepTimes + 1, Implementation->MaxNumRollingAverageStepTimes);
+		}
+		else
+		{
+			// Adjust things so that if we go back to smoothing the step time, we do so gracefully
+			Implementation->NumRollingAverageStepTimes = Implementation->MaxNumRollingAverageStepTimes;
+			Implementation->RollingAverageStepTime = FMath::Min(DeltaTime, MaxStepTime);
+		}
 		return Implementation->RollingAverageStepTime;
 	}
 
@@ -854,11 +903,15 @@ namespace ImmediatePhysics_Chaos
 		Implementation->Evolution.SetRewindVelocities(bRewindVelocities);
 	}
 
-	void FSimulation::Simulate(FReal InDeltaTime, FReal MaxStepTime, int32 MaxSubSteps, const FVector& InGravity)
+	void FSimulation::Simulate(
+		FReal InDeltaTime, FReal MaxStepTime, int32 MaxSubSteps, const FVector& InGravity,
+		Chaos::FPBDJointSolverSettings* JointSolverSettings, 
+		Chaos::FPBDCollisionSolverSettings* CollisionSolverSettings,
+		Chaos::FCollisionDetectorSettings* CollisionDetectorSettings)
 	{
 		SCOPE_CYCLE_COUNTER(STAT_ImmediateSimulate_Chaos);
 		CVD_SCOPE_TRACE_SOLVER_FRAME(FSimulation, *this);
-		CVD_TRACE_SOLVER_SIMULATION_SPACE(Implementation->SimulationSpace.Transform);
+		CVD_TRACE_SOLVER_SIMULATION_SPACE(Implementation->SimulationSpaceTransform);
 
 		using namespace Chaos;
 
@@ -872,19 +925,26 @@ namespace ImmediatePhysics_Chaos
 		// Calculate number of steps to run
 		int32 NumSteps = FMath::Clamp(FMath::RoundToInt32(DeltaTime / StepTime), 1, MaxSubSteps);
 
-		// TEMP: overrides
-		{
-			SetSolverSettings(
-				ChaosImmediate_Evolution_FixedStepTime,
-				ChaosImmediate_Collision_CullDistance,
-				ChaosImmediate_Collision_MaxDepenetrationVelocity,
-				ChaosImmediate_Joint_UseLinearSolver,
-				ChaosImmediate_Evolution_PositionIterations,
-				ChaosImmediate_Evolution_VelocityIterations,
-				ChaosImmediate_Evolution_ProjectionIterations,
-				ChaosImmediate_Collision_UseManifolds);
+		// These are overrides, so only apply if > 0. 
+		SetSolverSettings(
+			ChaosImmediate_Evolution_FixedStepTime,
+			ChaosImmediate_Collision_CullDistance,
+			ChaosImmediate_Collision_MaxDepenetrationVelocity,
+			ChaosImmediate_Joint_UseLinearSolver,
+			ChaosImmediate_Evolution_PositionIterations,
+			ChaosImmediate_Evolution_VelocityIterations,
+			ChaosImmediate_Evolution_ProjectionIterations,
+			ChaosImmediate_Collision_UseManifolds);
+		SetMaxNumRollingAverageStepTimes(ChaosImmediate_Evolution_DeltaTimeCount);
 
-			FPBDJointSolverSettings JointsSettings = Implementation->Joints.GetSettings();
+		if (JointSolverSettings)
+		{
+			Implementation->Joints.LinearConstraints.SetSettings(*JointSolverSettings);
+			Implementation->Joints.NonLinearConstraints.SetSettings(*JointSolverSettings);
+		}
+		else
+		{
+			FPBDJointSolverSettings JointsSettings = Implementation->Joints.LinearConstraints.GetSettings();
 			JointsSettings.SwingTwistAngleTolerance = ChaosImmediate_Joint_SwingTwistAngleTolerance;
 			JointsSettings.PositionTolerance = ChaosImmediate_Joint_PositionTolerance;
 			JointsSettings.AngleTolerance = ChaosImmediate_Joint_AngleTolerance;
@@ -912,8 +972,16 @@ namespace ImmediatePhysics_Chaos
 			JointsSettings.AngularDriveDampingOverride = ChaosImmediate_Joint_AngularDriveDamping;
 			JointsSettings.NumShockPropagationIterations = ChaosImmediate_Joint_NumShockPropagationIterations;
 			JointsSettings.bSortEnabled = true;
-			Implementation->Joints.SetSettings(JointsSettings);
+			Implementation->Joints.LinearConstraints.SetSettings(JointsSettings);
+			Implementation->Joints.NonLinearConstraints.SetSettings(JointsSettings);
+		}
 
+		if (CollisionSolverSettings)
+		{
+			Implementation->Collisions.SetSolverSettings(*CollisionSolverSettings);
+		}
+		else
+		{
 			Implementation->Collisions.SetPositionFrictionIterations(ChaosImmediate_Collision_NumPositionFrictionIterations);
 			Implementation->Collisions.SetVelocityFrictionIterations(ChaosImmediate_Collision_NumVelocityFrictionIterations);
 			Implementation->Collisions.SetPositionShockPropagationIterations(ChaosImmediate_Collision_NumPositionShockPropagationIterations);
@@ -924,20 +992,27 @@ namespace ImmediatePhysics_Chaos
 			Implementation->Collisions.SetCollisionsEnabled(ChaosImmediate_Collision_Enabled != 0);
 
 			Implementation->Evolution.SetConstraintContainerPriority(Implementation->Collisions.GetContainerId(), ChaosImmediate_Collision_Priority);
+		}
 
+		if (CollisionDetectorSettings)
+		{
+			Implementation->Collisions.SetDetectorSettings(*CollisionDetectorSettings);
+		}
+		else
+		{
 			FCollisionDetectorSettings DetectorSettings = Implementation->Collisions.GetDetectorSettings();
 			DetectorSettings.bAllowManifoldReuse = false;
 			DetectorSettings.bDeferNarrowPhase = (ChaosImmediate_Collision_DeferNarrowPhase != 0);;
 			Implementation->Collisions.SetDetectorSettings(DetectorSettings);
+		}
 
-			if (ChaosImmediate_Evolution_StepTime > 0)
-			{
-				StepTime = ChaosImmediate_Evolution_StepTime;
-			}
-			if (ChaosImmediate_Evolution_NumSteps > 0)
-			{
-				NumSteps = ChaosImmediate_Evolution_NumSteps;
-			}
+		if (ChaosImmediate_Evolution_StepTime > 0)
+		{
+			StepTime = ChaosImmediate_Evolution_StepTime;
+		}
+		if (ChaosImmediate_Evolution_NumSteps > 0)
+		{
+			NumSteps = ChaosImmediate_Evolution_NumSteps;
 		}
 
 		// Fixed timestep mode DT (Only used if > 0.0f)
@@ -999,7 +1074,7 @@ namespace ImmediatePhysics_Chaos
 		SCOPE_CYCLE_COUNTER(STAT_ImmediateSimulate_Chaos_InertiaConditioning);
 
 		// Linear and Non-linear joint solvers have a separate cvar to enable inertia conditioning
-		const bool bUseInertiaConditioning = Implementation->Joints.GetSettings().bUseLinearSolver ? bChaosImmediate_LinearInertiaConditioningEnabled : bChaosImmediate_NonLinearInertiaConditioningEnabled;
+		const bool bUseInertiaConditioning = Implementation->Joints.LinearConstraints.NumConstraints() > 0 ? bChaosImmediate_LinearInertiaConditioningEnabled : bChaosImmediate_NonLinearInertiaConditioningEnabled;
 
 		if (bUseInertiaConditioning)
 		{
@@ -1028,17 +1103,20 @@ namespace ImmediatePhysics_Chaos
 						FVec3 ConstraintExtents = FVec3(0);
 						for (const FJointHandle* Joint : Implementation->JointHandles)
 						{
-							const Chaos::TVec2<const FActorHandle*>& JointActors = Joint->GetActorHandles();
-							FVec3 JointArm = FVec3(0);
-							if (JointActors[0] == Actor)
+							if (!FPBDJointUtilities::GetLinearIsFree(Joint->GetConstraint()->GetSettings()))
 							{
-								JointArm = Actor->GetLocalCoMTransform().InverseTransformPositionNoScale(Joint->GetConstraint()->GetSettings().ConnectorTransforms[0].GetTranslation());
+								const Chaos::TVec2<const FActorHandle*>& JointActors = Joint->GetActorHandles();
+								FVec3 JointArm = FVec3(0);
+								if (JointActors[0] == Actor)
+								{
+									JointArm = Actor->GetLocalCoMTransform().InverseTransformPositionNoScale(Joint->GetConstraint()->GetSettings().ConnectorTransforms[0].GetTranslation());
+								}
+								else if (JointActors[1] == Actor)
+								{
+									JointArm = Actor->GetLocalCoMTransform().InverseTransformPositionNoScale(Joint->GetConstraint()->GetSettings().ConnectorTransforms[1].GetTranslation());
+								}
+								ConstraintExtents = FVec3::Max(ConstraintExtents, JointArm.GetAbs());
 							}
-							else if (JointActors[1] == Actor)
-							{
-								JointArm = Actor->GetLocalCoMTransform().InverseTransformPositionNoScale(Joint->GetConstraint()->GetSettings().ConnectorTransforms[1].GetTranslation());
-							}
-							ConstraintExtents = FVec3::Max(ConstraintExtents, JointArm.GetAbs());
 						}
 
 						const FVec3f CoMExtents = FVec3f::Max(FVec3f(CollisionExtents), FVec3f(ConstraintExtents));
@@ -1072,15 +1150,15 @@ namespace ImmediatePhysics_Chaos
 		{
 			if (bChaosImmediate_DebugDrawParticles)
 			{
-				DebugDraw::DrawParticleTransforms(Implementation->SimulationSpace.Transform, Implementation->Particles.GetActiveStaticParticlesView(), &ChaosImmPhysDebugDebugDrawSettings);
+				DebugDraw::DrawParticleTransforms(Implementation->SimulationSpaceTransform, Implementation->Particles.GetActiveStaticParticlesView(), &ChaosImmPhysDebugDebugDrawSettings);
 			}
 			if (bChaosImmediate_DebugDrawShapes)
 			{
-				DebugDraw::DrawParticleShapes(Implementation->SimulationSpace.Transform, Implementation->Particles.GetActiveStaticParticlesView(), 1.0f, &ChaosImmPhysDebugDebugDrawSettings);
+				DebugDraw::DrawParticleShapes(Implementation->SimulationSpaceTransform, Implementation->Particles.GetActiveStaticParticlesView(), 1.0f, &ChaosImmPhysDebugDebugDrawSettings);
 			}
 			if (bChaosImmediate_DebugDrawBounds)
 			{
-				DebugDraw::DrawParticleBounds(Implementation->SimulationSpace.Transform, Implementation->Particles.GetActiveStaticParticlesView(), 0.0f, &ChaosImmPhysDebugDebugDrawSettings);
+				DebugDraw::DrawParticleBounds(Implementation->SimulationSpaceTransform, Implementation->Particles.GetActiveStaticParticlesView(), 0.0f, &ChaosImmPhysDebugDebugDrawSettings);
 			}
 		}
 #endif
@@ -1094,15 +1172,15 @@ namespace ImmediatePhysics_Chaos
 		{
 			if (bChaosImmediate_DebugDrawParticles)
 			{
-				DebugDraw::DrawParticleTransforms(Implementation->SimulationSpace.Transform, Implementation->Particles.GetActiveKinematicParticlesView(), &ChaosImmPhysDebugDebugDrawSettings);
+				DebugDraw::DrawParticleTransforms(Implementation->SimulationSpaceTransform, Implementation->Particles.GetActiveKinematicParticlesView(), &ChaosImmPhysDebugDebugDrawSettings);
 			}
 			if (bChaosImmediate_DebugDrawShapes)
 			{
-				DebugDraw::DrawParticleShapes(Implementation->SimulationSpace.Transform, Implementation->Particles.GetActiveKinematicParticlesView(), 1.0f, &ChaosImmPhysDebugDebugDrawSettings);
+				DebugDraw::DrawParticleShapes(Implementation->SimulationSpaceTransform, Implementation->Particles.GetActiveKinematicParticlesView(), 1.0f, &ChaosImmPhysDebugDebugDrawSettings);
 			}
 			if (bChaosImmediate_DebugDrawBounds)
 			{
-				DebugDraw::DrawParticleBounds(Implementation->SimulationSpace.Transform, Implementation->Particles.GetActiveKinematicParticlesView(), 0.0f, &ChaosImmPhysDebugDebugDrawSettings);
+				DebugDraw::DrawParticleBounds(Implementation->SimulationSpaceTransform, Implementation->Particles.GetActiveKinematicParticlesView(), 0.0f, &ChaosImmPhysDebugDebugDrawSettings);
 			}
 		}
 #endif
@@ -1116,18 +1194,87 @@ namespace ImmediatePhysics_Chaos
 		{
 			if (bChaosImmediate_DebugDrawParticles)
 			{
-				DebugDraw::DrawParticleTransforms(Implementation->SimulationSpace.Transform, Implementation->Particles.GetActiveParticlesView(), &ChaosImmPhysDebugDebugDrawSettings);
+				DebugDraw::DrawParticleTransforms(Implementation->SimulationSpaceTransform, Implementation->Particles.GetActiveParticlesView(), &ChaosImmPhysDebugDebugDrawSettings);
 			}
 			if (bChaosImmediate_DebugDrawShapes)
 			{
-				DebugDraw::DrawParticleShapes(Implementation->SimulationSpace.Transform, Implementation->Particles.GetActiveParticlesView(), 1.0f, &ChaosImmPhysDebugDebugDrawSettings);
+				DebugDraw::DrawParticleShapes(Implementation->SimulationSpaceTransform, Implementation->Particles.GetActiveParticlesView(), 1.0f, &ChaosImmPhysDebugDebugDrawSettings);
 			}
 			if (bChaosImmediate_DebugDrawBounds)
 			{
-				DebugDraw::DrawParticleBounds(Implementation->SimulationSpace.Transform, Implementation->Particles.GetActiveParticlesView(), 0.0f, &ChaosImmPhysDebugDebugDrawSettings);
+				DebugDraw::DrawParticleBounds(Implementation->SimulationSpaceTransform, Implementation->Particles.GetActiveParticlesView(), 0.0f, &ChaosImmPhysDebugDebugDrawSettings);
 			}
 		}
 #endif
+	}
+
+	const Chaos::FCollisionDetectorSettings& FSimulation::GetCollisionDetectorSettings() const
+	{
+		return Implementation->Collisions.GetDetectorSettings();
+	}
+
+	void FSimulation::SetCollisionDetectorSettings(const Chaos::FCollisionDetectorSettings& Settings)
+	{
+		Implementation->Collisions.SetDetectorSettings(Settings);
+	}
+
+	Chaos::FVec3 FSimulation::FCollisionData::GetCollisionAccumulatedImpulse() const
+	{
+		return Collision.GetAccumulatedImpulse();
+	}
+
+	int32 FSimulation::FCollisionData::GetNumManifoldPoints() const
+	{
+		return Collision.NumManifoldPoints();
+	}
+
+	const void FSimulation::FCollisionData::GetManifoldPointData(
+		const int32              PointIndex,
+		FRealSingle&             Depth,
+		Chaos::FVec3&            PlaneNormal,
+		Chaos::FVec3&            PointLocation,
+		Chaos::FVec3&            PlaneLocation) const
+	{
+		using namespace Chaos;
+
+		Depth = Collision.GetManifoldPoint(PointIndex).InitialPhi;
+
+		const FConstGenericParticleHandle Particle0 = Collision.GetParticle0();
+		const FConstGenericParticleHandle Particle1 = Collision.GetParticle1();
+		const FRigidTransform3 WorldActorTransform0 = FParticleUtilities::GetActorWorldTransform(Particle0);
+		const FRigidTransform3 WorldActorTransform1 = FParticleUtilities::GetActorWorldTransform(Particle1);
+
+		const FManifoldPoint& ManifoldPoint = Collision.GetManifoldPoint(PointIndex);
+		const FManifoldPointResult& ManifoldPointResult = Collision.GetManifoldPointResult(PointIndex);
+
+		const int32 ContactPlaneOwner = 1;
+		const int32 ContactPointOwner = 1 - ContactPlaneOwner;
+		const Chaos::FRigidTransform3 PlaneTransform = (ContactPlaneOwner == 0)
+			? Collision.GetShapeRelativeTransform0() * WorldActorTransform0
+			: Collision.GetShapeRelativeTransform1() * WorldActorTransform1;
+		const Chaos::FRigidTransform3 PointTransform = (ContactPlaneOwner == 0)
+			? Collision.GetShapeRelativeTransform1() * WorldActorTransform1
+			: Collision.GetShapeRelativeTransform0() * WorldActorTransform0;
+
+		PlaneNormal = PlaneTransform.TransformVectorNoScale(
+			FVec3(ManifoldPoint.ContactPoint.ShapeContactNormal));
+		PointLocation = PointTransform.TransformPosition(
+			FVec3(ManifoldPoint.ContactPoint.ShapeContactPoints[ContactPointOwner]));
+		PlaneLocation = PlaneTransform.TransformPosition(
+			FVec3(ManifoldPoint.ContactPoint.ShapeContactPoints[ContactPlaneOwner]));
+	}
+
+	void FSimulation::VisitCollisions(
+		TFunction<void(const FCollisionData&)> Visitor, Chaos::ECollisionVisitorFlags VisitorFlags) const
+	{
+		using namespace Chaos;
+		const Chaos::Private::FCollisionConstraintAllocator& ConstraintAllocator = Implementation->Collisions.GetConstraintAllocator();
+		ConstraintAllocator.VisitConstCollisions(
+			[&](const FPBDCollisionConstraint& Collision)
+			{
+				Visitor(FCollisionData(Collision));
+				return ECollisionVisitorResult::Continue;
+			}, VisitorFlags);
 	}
 
 	void FSimulation::DebugDrawConstraints()
@@ -1138,11 +1285,12 @@ namespace ImmediatePhysics_Chaos
 		{
 			if (bChaosImmediate_DebugDrawCollisions)
 			{
-				DebugDraw::DrawCollisions(Implementation->SimulationSpace.Transform, Implementation->Collisions.GetConstraintAllocator(), 1.0f, &ChaosImmPhysDebugDebugDrawSettings);
+				DebugDraw::DrawCollisions(Implementation->SimulationSpaceTransform, Implementation->Collisions.GetConstraintAllocator(), 1.0f, &ChaosImmPhysDebugDebugDrawSettings);
 			}
 			if (bChaosImmediate_DebugDrawJoints)
 			{
-				DebugDraw::DrawJointConstraints(Implementation->SimulationSpace.Transform, Implementation->Joints, 1.0f, ChaosImmediate_DebugDrawJointFeatures, &ChaosImmPhysDebugDebugDrawSettings);
+				DebugDraw::DrawJointConstraints(Implementation->SimulationSpaceTransform, Implementation->Joints.LinearConstraints, 1.0f, ChaosImmediate_DebugDrawJointFeatures, &ChaosImmPhysDebugDebugDrawSettings);
+				DebugDraw::DrawJointConstraints(Implementation->SimulationSpaceTransform, Implementation->Joints.NonLinearConstraints, 1.0f, ChaosImmediate_DebugDrawJointFeatures, &ChaosImmPhysDebugDebugDrawSettings);
 			}
 		}
 #endif
@@ -1154,7 +1302,7 @@ namespace ImmediatePhysics_Chaos
 		using namespace Chaos;
 		if (FDebugDrawQueue::IsDebugDrawingEnabled() && bChaosImmediate_DebugDrawSimulationSpace)
 		{
-			DebugDraw::DrawSimulationSpace(Implementation->SimulationSpace, &ChaosImmPhysDebugDebugDrawSettings);
+			DebugDraw::DrawSimulationSpace(Implementation->SimulationSpaceTransform, Implementation->SimulationSpace, &ChaosImmPhysDebugDebugDrawSettings);
 		}
 #endif
 	}

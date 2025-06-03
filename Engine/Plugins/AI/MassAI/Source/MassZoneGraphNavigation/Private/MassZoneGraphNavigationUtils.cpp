@@ -20,16 +20,17 @@ namespace UE::MassNavigation
 							const FZoneGraphShortPathRequest& PathRequest,
 							const float AgentRadius,
 							const float DesiredSpeed,
-							FMassMoveTargetFragment& MoveTarget,
-							FMassZoneGraphShortPathFragment& ShortPath,
-							FMassZoneGraphCachedLaneFragment& CachedLane)
+							FMassMoveTargetFragment& InOutMoveTarget,
+							FMassZoneGraphShortPathFragment& OutShortPath,
+							FMassZoneGraphCachedLaneFragment& OutCachedLane)
 	{
-		ShortPath.Reset();
-		CachedLane.Reset();
-		MoveTarget.DistanceToGoal = 0.0f;
-		MoveTarget.DesiredSpeed.Set(0.0f);
+		OutShortPath.Reset();
+		OutCachedLane.Reset();
+		InOutMoveTarget.DistanceToGoal = 0.0f;
+		InOutMoveTarget.EntityDistanceToGoal = FMassMoveTargetFragment::UnsetDistance;
+		InOutMoveTarget.DesiredSpeed.Set(0.0f);
 
-		if (!ensureMsgf(MoveTarget.GetCurrentAction() == EMassMovementAction::Move, TEXT("Expecting action 'Move': Invalid action %u"), MoveTarget.GetCurrentAction()))
+		if (!ensureMsgf(InOutMoveTarget.GetCurrentAction() == EMassMovementAction::Move, TEXT("Expecting action 'Move': Invalid action %u"), InOutMoveTarget.GetCurrentAction()))
 		{
 			return false;
 		}
@@ -43,14 +44,14 @@ namespace UE::MassNavigation
 			return false;
 		}
 
-		MoveTarget.IntentAtGoal = EMassMovementAction::Stand;
-		MoveTarget.DesiredSpeed.Set(DesiredSpeed);
+		InOutMoveTarget.IntentAtGoal = EMassMovementAction::Stand;
+		InOutMoveTarget.DesiredSpeed.Set(DesiredSpeed);
 
-		CachedLane.CacheLaneData(*ZoneGraphStorage, LaneLocation.LaneHandle, LaneLocation.DistanceAlongLane, PathRequest.TargetDistance, InflateDistance);
-		if (ShortPath.RequestPath(CachedLane, PathRequest, LaneLocation.DistanceAlongLane, AgentRadius))
+		OutCachedLane.CacheLaneData(*ZoneGraphStorage, LaneLocation.LaneHandle, LaneLocation.DistanceAlongLane, PathRequest.TargetDistance, InflateDistance);
+		if (OutShortPath.RequestPath(OutCachedLane, PathRequest, LaneLocation.DistanceAlongLane, AgentRadius))
 		{
-			MoveTarget.IntentAtGoal = ShortPath.EndOfPathIntent;
-			MoveTarget.DistanceToGoal = (ShortPath.NumPoints > 0) ? ShortPath.Points[ShortPath.NumPoints - 1].DistanceAlongLane.Get() : 0.0f;
+			InOutMoveTarget.IntentAtGoal = OutShortPath.EndOfPathIntent;
+			InOutMoveTarget.DistanceToGoal = (OutShortPath.NumPoints > 0) ? OutShortPath.Points[OutShortPath.NumPoints - 1].DistanceAlongLane.Get() : 0.0f;
 #if WITH_MASSGAMEPLAY_DEBUG
 			UE_CVLOG(UE::Mass::Debug::IsDebuggingEntity(Entity),
 				Requester,
@@ -72,7 +73,7 @@ namespace UE::MassNavigation
 			return false;
 		}
 
-		UE_VLOG(Requester, LogMassNavigation, Log, TEXT("Entity [%s] successfully requested %s"), *Entity.DebugGetDescription(), *MoveTarget.ToString());
+		UE_VLOG(Requester, LogMassNavigation, Log, TEXT("Entity [%s] successfully requested %s"), *Entity.DebugGetDescription(), *InOutMoveTarget.ToString());
 		return true;
 	}
 
@@ -89,6 +90,7 @@ namespace UE::MassNavigation
 		ShortPath.Reset();
 		CachedLane.Reset();
 		MoveTarget.DistanceToGoal = 0.0f;
+		MoveTarget.EntityDistanceToGoal = FMassMoveTargetFragment::UnsetDistance;
 		MoveTarget.DesiredSpeed.Set(0.0f);
 
 		if (!ensureMsgf(MoveTarget.GetCurrentAction() == EMassMovementAction::Stand, TEXT("Expecting action 'Stand': Invalid action %u"), MoveTarget.GetCurrentAction()))
@@ -113,6 +115,7 @@ namespace UE::MassNavigation
 							   FMassMoveTargetFragment& MoveTarget)
 	{
 		MoveTarget.DistanceToGoal = 0.0f;
+		MoveTarget.EntityDistanceToGoal = FMassMoveTargetFragment::UnsetDistance;
 		MoveTarget.DesiredSpeed.Set(0.0f);
 
 		if (!ensureMsgf(MoveTarget.GetCurrentAction() == EMassMovementAction::Animate, TEXT("Expecting action 'Animate': Invalid action %u"), MoveTarget.GetCurrentAction()))

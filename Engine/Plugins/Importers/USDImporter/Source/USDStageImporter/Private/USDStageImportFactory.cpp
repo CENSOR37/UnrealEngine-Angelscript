@@ -9,6 +9,7 @@
 
 #include "AssetImportTask.h"
 #include "Editor.h"
+#include "Modules/ModuleManager.h"
 
 #define LOCTEXT_NAMESPACE "USDImportFactory"
 
@@ -24,6 +25,7 @@ UUsdStageImportFactory::UUsdStageImportFactory(const FObjectInitializer& ObjectI
 	bEditorImport = true;
 	bText = false;
 
+	FModuleManager::Get().LoadModuleChecked(TEXT("UnrealUSDWrapper"));
 	UnrealUSDWrapper::AddUsdImportFileFormatDescriptions(Formats);
 }
 
@@ -51,8 +53,7 @@ UObject* UUsdStageImportFactory::FactoryCreateFile(
 #if USE_USD_SDK
 	const FString InitialPackagePath = InParent ? InParent->GetName() : TEXT("/Game/");
 	const bool bIsReimport = false;
-	const bool bAllowActorImport = true;
-	if (ImportContext.Init(InName.ToString(), Filename, InitialPackagePath, Flags, IsAutomatedImport(), bIsReimport, bAllowActorImport))
+	if (ImportContext.Init(InName.ToString(), Filename, InitialPackagePath, Flags, IsAutomatedImport(), bIsReimport))
 	{
 		GEditor->GetEditorSubsystem<UImportSubsystem>()->BroadcastAssetPreImport(this, InClass, InParent, InName, Parms);
 
@@ -66,7 +67,7 @@ UObject* UUsdStageImportFactory::FactoryCreateFile(
 		GEditor->RedrawLevelEditingViewports();
 
 		ImportedObject = ImportContext.ImportedAsset ? ToRawPtr(ImportContext.ImportedAsset) : Cast<UObject>(ImportContext.SceneActor);
-		
+
 		ImportContext.ImportedAssets.Remove(ImportedObject);
 		AdditionalImportedObjects = ImportContext.ImportedAssets;
 	}

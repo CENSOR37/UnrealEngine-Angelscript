@@ -90,6 +90,11 @@ TArray<FPCGPinProperties> UPCGPathfindingSettings::InputPinProperties() const
 		Properties.Emplace_GetRef(PCGPathfindingElement::Constants::GoalLocationsInputPinLabel, EPCGDataType::PointOrParam, /*bInAllowMultipleConnections=*/false, /*bAllowMultipleData=*/false).SetRequiredPin();
 	}
 
+	if (bUsePathTraces)
+	{
+		PathTraceParams.AddFilterPinIfNeeded(Properties);
+	}
+
 	return Properties;
 }
 
@@ -114,18 +119,23 @@ FPCGElementPtr UPCGPathfindingSettings::CreateElement() const
 }
 
 #if WITH_EDITOR
-EPCGChangeType UPCGPathfindingSettings::GetChangeTypeForProperty(const FName& InPropertyName) const
+EPCGChangeType UPCGPathfindingSettings::GetChangeTypeForProperty(FPropertyChangedEvent& PropertyChangedEvent) const
 {
 	EPCGChangeType LocalChangeType = EPCGChangeType::Cosmetic;
 
-	if (InPropertyName == GET_MEMBER_NAME_CHECKED(UPCGPathfindingSettings, bOutputAsSpline)
-		|| InPropertyName == GET_MEMBER_NAME_CHECKED(UPCGPathfindingSettings, bStartLocationsAsInput)
-		|| InPropertyName == GET_MEMBER_NAME_CHECKED(UPCGPathfindingSettings, bGoalLocationsAsInput))
+	const FName PropertyName = PropertyChangedEvent.GetPropertyName();
+	const FName MemberPropertyName = PropertyChangedEvent.GetMemberPropertyName();
+
+	if (PropertyName == GET_MEMBER_NAME_CHECKED(UPCGPathfindingSettings, bOutputAsSpline)
+		|| PropertyName == GET_MEMBER_NAME_CHECKED(UPCGPathfindingSettings, bStartLocationsAsInput)
+		|| PropertyName == GET_MEMBER_NAME_CHECKED(UPCGPathfindingSettings, bGoalLocationsAsInput)
+		|| (PropertyName == GET_MEMBER_NAME_CHECKED(UPCGPathfindingSettings, PathTraceParams) &&
+			MemberPropertyName == GET_MEMBER_NAME_CHECKED(FPCGWorldCommonQueryParams, ActorFilterFromInput)))
 	{
 		LocalChangeType |= EPCGChangeType::Structural;
 	}
 
-	return Super::GetChangeTypeForProperty(InPropertyName) | LocalChangeType;
+	return Super::GetChangeTypeForProperty(PropertyChangedEvent) | LocalChangeType;
 }
 #endif // WITH_EDITOR
 
@@ -146,18 +156,25 @@ bool FPCGPathfindingElement::PrepareDataInternal(FPCGContext* InContext) const
 	check(Settings);
 
 	const TArray<FPCGTaggedData> PointInputs = Context->InputData.GetInputsByPin(PCGPinConstants::DefaultInputLabel);
+	const TArray<FPCGTaggedData> FilterActorInputData = Context->InputData.GetInputsByPin(PCGWorldRayHitConstants::FilterActorPinLabel);
 
 	if (PointInputs.IsEmpty())
 	{
 		return true;
 	}
 
-	const EPCGTimeSliceInitResult ExecResult = Context->InitializePerExecutionState([&PointInputs, Settings](const ContextType* SlicedContext, ExecStateType& OutState)
+	const EPCGTimeSliceInitResult ExecResult = Context->InitializePerExecutionState([&PointInputs, &FilterActorInputData, Settings](const ContextType* SlicedContext, ExecStateType& OutState)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FPCGClusterElement::PrepareData::InitializePerExecutionState);
 
 		if (PointInputs.IsEmpty())
 		{
+			return EPCGTimeSliceInitResult::NoOperation;
+		}
+		
+		if (Settings->bUsePathTraces && FilterActorInputData.Num() > 1 && FilterActorInputData.Num() != PointInputs.Num())
+		{
+			PCGLog::LogErrorOnGraph(LOCTEXT("InvalidFilterActorInputCount", "Filter Actor input data count must be 1 or match the In pin data count."), SlicedContext);
 			return EPCGTimeSliceInitResult::NoOperation;
 		}
 
@@ -206,7 +223,7 @@ bool FPCGPathfindingElement::PrepareDataInternal(FPCGContext* InContext) const
 			}
 
 			// For Points with $Position as the selection, nothing is needed. For all other conditions, set the position based on the selected attribute/property.
-			if (OutPointArray.IsEmpty() || (Selector.GetSelection() == EPCGAttributePropertySelection::PointProperty && Selector.GetPointProperty() != EPCGPointProperties::Position))
+			if (OutPointArray.IsEmpty() || (Selector.GetSelection() == EPCGAttributePropertySelection::Property && Selector.GetPointProperty() != EPCGPointProperties::Position))
 			{
 				return;
 			}
@@ -257,9 +274,15 @@ bool FPCGPathfindingElement::PrepareDataInternal(FPCGContext* InContext) const
 			return EPCGTimeSliceInitResult::NoOperation;
 		}
 
-		if (OutState.StartPoints.Num() != OutState.GoalPoints.Num() && OutState.StartPoints.Num() != 1 && OutState.GoalPoints.Num() != 1)
+		OutState.IterationCount = Settings->GoalMappingMode == EPCGPathfindingGoalMappingMode::EachStartToEachGoal
+			? OutState.StartPoints.Num() * OutState.GoalPoints.Num()
+			: OutState.StartPoints.Num();
+
+		// Validate that if in N:N -> Start:Goal mode, the inputs are the correct cardinality. All other cases were validated in PrepareData and are acceptable.
+		if (Settings->GoalMappingMode == EPCGPathfindingGoalMappingMode::EachStartToPairwiseGoal && OutState.StartPoints.Num() != OutState.GoalPoints.Num())
 		{
-			PCGLog::InputOutput::LogInvalidCardinalityError(PCGPathfindingElement::Constants::StartLocationsInputPinLabel, PCGPathfindingElement::Constants::GoalLocationsInputPinLabel, SlicedContext);
+			PCGLog::LogErrorOnGraph(FText::Format(
+		LOCTEXT("EachStartToPairwiseGoalInvalidMapping", "For 'Each Start To Pairwise Goal' pathfinding mode, there must be a one-to-one mapping between start locations and goal locations. The current input was {0}:{1} Start->Goal locations."), OutState.StartPoints.Num(), OutState.GoalPoints.Num()), SlicedContext);
 			return EPCGTimeSliceInitResult::AbortExecution;
 		}
 
@@ -271,7 +294,7 @@ bool FPCGPathfindingElement::PrepareDataInternal(FPCGContext* InContext) const
 		return true;
 	}
 
-	Context->InitializePerIterationStates(PointInputs.Num(), [&PointInputs, Settings, Context](IterStateType& OutState, const ExecStateType& ExecutionState, const uint32 IterationIndex)
+	Context->InitializePerIterationStates(PointInputs.Num(), [&PointInputs, &FilterActorInputData, Settings, Context](IterStateType& OutState, const ExecStateType& ExecutionState, const uint32 IterationIndex)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FPCGClusterElement::PrepareData::InitializePerIterationStates);
 
@@ -308,22 +331,38 @@ bool FPCGPathfindingElement::PrepareDataInternal(FPCGContext* InContext) const
 
 		if (Settings->bUsePathTraces)
 		{
-			if (UWorld* World = Context->SourceComponent.Get() ? Context->SourceComponent->GetWorld() : nullptr)
+			const UPCGData* FilterActorsData = !FilterActorInputData.IsEmpty() ? FilterActorInputData[IterationIndex % FilterActorInputData.Num()].Data : nullptr;
+
+			// Accept only point or param data
+			if (FilterActorsData && !FilterActorsData->IsA<UPCGPointData>() && !FilterActorsData->IsA<UPCGParamData>())
+			{
+				PCGLog::InputOutput::LogTypedDataNotFoundWarning(EPCGDataType::PointOrParam, PCGWorldRayHitConstants::FilterActorPinLabel, Context);
+				return EPCGTimeSliceInitResult::NoOperation;
+			}
+
+			// --- Gather filtered actors ---
+			TSet<TObjectKey<AActor>> CachedFilterActors;
+			if (!Settings->PathTraceParams.ExtractLoadedActorFiltersIfNeeded(FilterActorsData, CachedFilterActors, Context))
+			{
+				return EPCGTimeSliceInitResult::NoOperation;
+			}
+			
+			if (UWorld* World = Context->ExecutionSource.Get() ? Context->ExecutionSource->GetExecutionState().GetWorld() : nullptr)
 			{
 				FPCGWorldRaycastQueryParams PathTraceParams = Settings->PathTraceParams;
 				PathTraceParams.Initialize();
 
-				TWeakObjectPtr<UPCGComponent> OriginatingComponent = Context->SourceComponent;
+				TWeakObjectPtr<UPCGComponent> OriginatingComponent = Cast<UPCGComponent>(Context->ExecutionSource.Get());
 				FCollisionObjectQueryParams ObjectQueryParams(PathTraceParams.CollisionChannel);
 				FCollisionQueryParams Params;
 				Params.bTraceComplex = PathTraceParams.bTraceComplex;
 
-				LineTraceTest = [World, ObjectQueryParams = MoveTemp(ObjectQueryParams), Params = MoveTemp(Params), OriginatingComponent, PathTraceParams = MoveTemp(PathTraceParams)](const FVector& StartPosition, const FVector& EndPosition) -> bool
+				LineTraceTest = [World, ObjectQueryParams = MoveTemp(ObjectQueryParams), Params = MoveTemp(Params), OriginatingComponent, PathTraceParams = MoveTemp(PathTraceParams), CachedFilterActors = MoveTemp(CachedFilterActors)](const FVector& StartPosition, const FVector& EndPosition) -> bool
 				{
 					TArray<FHitResult> OutHits;
 					if (World->LineTraceMultiByObjectType(OutHits, StartPosition, EndPosition, ObjectQueryParams, Params))
 					{
-						TOptional<FHitResult> HitResult = PCGWorldQueryHelpers::FilterRayHitResults(&PathTraceParams, OriginatingComponent, OutHits);
+						TOptional<FHitResult> HitResult = PCGWorldQueryHelpers::FilterRayHitResults(&PathTraceParams, OriginatingComponent, OutHits, CachedFilterActors);
 						return !HitResult.IsSet();
 					}
 					else
@@ -423,7 +462,9 @@ bool FPCGPathfindingElement::ExecuteInternal(FPCGContext* InContext) const
 			return true;
 		}
 
-		while (IterationState.PathIterationIndex < ExecutionState.StartPoints.Num())
+		const bool bCartesianMapping = Settings->GoalMappingMode == EPCGPathfindingGoalMappingMode::EachStartToEachGoal;
+
+		while (IterationState.PathIterationIndex < ExecutionState.IterationCount)
 		{
 			using PCGSpatialAlgo::AStar::ESearchResult;
 			TArray<FPCGPoint> FinalPath;
@@ -431,14 +472,31 @@ bool FPCGPathfindingElement::ExecuteInternal(FPCGContext* InContext) const
 			// Initialize the next iteration.
 			if (IterationState.PathIterationIndex != IterationState.LastPathIterationIndex)
 			{
-				PCGSpatialAlgo::AStar::Initialize(&ExecutionState.StartPoints[IterationState.PathIterationIndex], IterationState.SearchState);
+				// Per start, per goal. GoalPoints was validated as not empty (0) in PrepareData.
+				const int32 StartPointIndex = bCartesianMapping
+					? IterationState.PathIterationIndex / ExecutionState.GoalPoints.Num()
+					: IterationState.PathIterationIndex;
+				PCGSpatialAlgo::AStar::Initialize(&ExecutionState.StartPoints[StartPointIndex], IterationState.SearchState);
 				IterationState.LastPathIterationIndex = IterationState.PathIterationIndex;
+			}
+
+			TConstArrayView<FPCGPoint> GoalPointsView;
+			if (Settings->GoalMappingMode == EPCGPathfindingGoalMappingMode::EachStartToNearestGoal)
+			{
+				GoalPointsView = MakeConstArrayView<FPCGPoint>(ExecutionState.GoalPoints.GetData(), ExecutionState.GoalPoints.Num());
+			}
+			else // Other mapping modes will do a one-to-one comparison of a single start and single goal.
+			{
+				const int32 GoalPointIndex = bCartesianMapping
+					? IterationState.PathIterationIndex % ExecutionState.GoalPoints.Num()
+					: IterationState.PathIterationIndex;
+				GoalPointsView = MakeConstArrayView<FPCGPoint>(ExecutionState.GoalPoints.GetData() + GoalPointIndex, /*Size=*/1);
 			}
 
 			ESearchResult SearchResult;
 			do
 			{
-				SearchResult = ExecuteSearchIteration(ExecutionState.Settings, IterationState.SearchState, ExecutionState.GoalPoints, FinalPath);
+				SearchResult = ExecuteSearchIteration(ExecutionState.Settings, IterationState.SearchState, GoalPointsView, FinalPath);
 
 				if (SearchResult == ESearchResult::Processing && Context->ShouldStop())
 				{

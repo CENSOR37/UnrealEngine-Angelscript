@@ -19,7 +19,7 @@ namespace mu
 {
 
 
-Ptr<Image> FImageOperator::ImagePixelFormat(int32 CompressionQuality, const Image* Base, EImageFormat TargetFormat, int32 OnlyLOD)
+TSharedPtr<FImage> FImageOperator::ImagePixelFormat(int32 CompressionQuality, const FImage* Base, EImageFormat TargetFormat, int32 OnlyLOD)
 {
 	MUTABLE_CPUPROFILER_SCOPE(ImagePixelFormat);
 	TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*FString::Printf(TEXT("From %d to %d"), int32(Base->GetFormat()), int32(TargetFormat)));
@@ -39,8 +39,8 @@ Ptr<Image> FImageOperator::ImagePixelFormat(int32 CompressionQuality, const Imag
 		ResultLODCount = 1;
 	}
 
-	Ptr<Image> Result = CreateImage(ResultSize[0], ResultSize[1], ResultLODCount, TargetFormat, EInitializationType::NotInitialized);
-	Result->m_flags = Base->m_flags;
+	TSharedPtr<FImage> Result = CreateImage(ResultSize[0], ResultSize[1], ResultLODCount, TargetFormat, EInitializationType::NotInitialized);
+	Result->Flags = Base->Flags;
 
 	if (Base->GetSizeX() <= 0 || Base->GetSizeY() <= 0)
 	{
@@ -48,7 +48,7 @@ Ptr<Image> FImageOperator::ImagePixelFormat(int32 CompressionQuality, const Imag
 	}
 
 	bool bSuccess = false;
-	ImagePixelFormat(bSuccess, CompressionQuality, Result.get(), Base, OnlyLOD);
+	ImagePixelFormat(bSuccess, CompressionQuality, Result.Get(), Base, OnlyLOD);
 	check(bSuccess);
 
 	return Result;
@@ -58,7 +58,7 @@ namespace ImagePixelFormatInternal
 {
 	template<class PixelFormatFuncType>
 	void ProcessBatchedHelper(
-			Image* Dest, const Image* Src, 
+			FImage* Dest, const FImage* Src, 
 			int32 DestElemSizeInBytes, int32 SrcElemSizeInBytes, 
 			int32 DestLODBegin, int32 SrcLODBegin, int32 NumLODs, 
 			PixelFormatFuncType&& BatchFunc)
@@ -89,7 +89,7 @@ namespace ImagePixelFormatInternal
 
 	template<class PixelFormatFuncType>
 	void ProcessBatchedHelper(
-			Image* Dest, int32 DestElemSizeInBytes, int32 DestLODBegin, int32 NumLODs, 
+			FImage* Dest, int32 DestElemSizeInBytes, int32 DestLODBegin, int32 NumLODs, 
 			PixelFormatFuncType&& BatchFunc)
 	{
 		check(Dest->GetLODCount() >= DestLODBegin + NumLODs);
@@ -113,7 +113,7 @@ namespace ImagePixelFormatInternal
 
 	template<class BlockDecompressionFuncType> 
 	void BlockDecompressionLODRangeHelper(
-		Image* Result, const Image* Base, 
+		FImage* Result, const FImage* Base, 
 		int32 ResultLODBegin, int32 BaseLODBegin, int32 NumLODs, 
 		BlockDecompressionFuncType&& DecFunc)
 	{
@@ -133,7 +133,7 @@ namespace ImagePixelFormatInternal
 
 	template<class BlockCompressionFuncType> 
 	void BlockCompressionLODRangeHelper(
-		Image* Result, const Image* Base, 
+		FImage* Result, const FImage* Base, 
 		int32 ResultLODBegin, int32 BaseLODBegin, int32 NumLODs, int32 Quality,
 		BlockCompressionFuncType&& CompFunc)
 	{
@@ -153,7 +153,7 @@ namespace ImagePixelFormatInternal
 
 }
 
-void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQuality, Image* Result, const Image* Base, int32 OnlyLOD)
+void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQuality, FImage* Result, const FImage* Base, int32 OnlyLOD)
 {
 	if (FormatImageOverride)
 	{
@@ -175,7 +175,7 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 	check(bOutSuccess);
 }
 
-void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQuality, Image* Result, const Image* Base, 
+void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQuality, FImage* Result, const FImage* Base, 
 		int32 ResultLODBegin, int32 BaseLODBegin, int32 NumLODs)
 {
 	MUTABLE_CPUPROFILER_SCOPE(ImagePixelFormatInPlace);
@@ -205,11 +205,11 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 	{
 		switch (Result->GetFormat())
 		{
-		case EImageFormat::IF_L_UBYTE:
+		case EImageFormat::L_UByte:
 		{
 			switch (Base->GetFormat())
 			{
-			case EImageFormat::IF_L_UBYTE:
+			case EImageFormat::L_UByte:
 			{
 				ImagePixelFormatInternal::ProcessBatchedHelper(Result, Base, 1, 1, ResultLODBegin, BaseLODBegin, NumLODs,
 				[](uint8* DestBuf, const uint8* BaseBuf, int32 NumElems)
@@ -219,7 +219,7 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 
 				break;
 			}
-			case EImageFormat::IF_L_UBYTE_RLE:
+			case EImageFormat::L_UByteRLE:
 			{
 				if (bFormatAllLODs)
 				{
@@ -233,7 +233,7 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 				}
 				break;
 			}
-			case EImageFormat::IF_L_UBIT_RLE:
+			case EImageFormat::L_UBitRLE:
 			{
 				if(bFormatAllLODs)
 				{
@@ -247,7 +247,7 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 				}
 				break;
 			}
-			case EImageFormat::IF_RGB_UBYTE:
+			case EImageFormat::RGB_UByte:
 			{
 				ImagePixelFormatInternal::ProcessBatchedHelper(Result, Base, 1, 3, ResultLODBegin, BaseLODBegin, NumLODs,
 				[](uint8* DestBuf, const uint8* BaseBuf, int32 NumElems)
@@ -261,12 +261,12 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 
 				break;
 			}
-			case EImageFormat::IF_RGB_UBYTE_RLE:
+			case EImageFormat::RGB_UByteRLE:
 			{
-				Ptr<Image> TempBase =
-						ImagePixelFormat(CompressionQuality, Base, EImageFormat::IF_RGB_UBYTE);
+				TSharedPtr<FImage> TempBase =
+						ImagePixelFormat(CompressionQuality, Base, EImageFormat::RGB_UByte);
 
-				ImagePixelFormatInternal::ProcessBatchedHelper(Result, TempBase.get(), 1, 3, ResultLODBegin, BaseLODBegin, NumLODs,
+				ImagePixelFormatInternal::ProcessBatchedHelper(Result, TempBase.Get(), 1, 3, ResultLODBegin, BaseLODBegin, NumLODs,
 				[](uint8* DestBuf, const uint8* BaseBuf, int32 NumElems)
 				{
 					for (int32 I = 0; I < NumElems; ++I)
@@ -280,7 +280,7 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 
 				break;
 			}
-			case EImageFormat::IF_RGBA_UBYTE:
+			case EImageFormat::RGBA_UByte:
 			{
 				ImagePixelFormatInternal::ProcessBatchedHelper(Result, Base, 1, 4, ResultLODBegin, BaseLODBegin, NumLODs,
 				[](uint8* DestBuf, const uint8* BaseBuf, int32 NumElems)
@@ -294,11 +294,11 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 
 				break;
 			}
-			case EImageFormat::IF_RGBA_UBYTE_RLE:
+			case EImageFormat::RGBA_UByteRLE:
 			{
-				Ptr<Image> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::IF_RGBA_UBYTE);
+				TSharedPtr<FImage> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::RGBA_UByte);
 				
-				ImagePixelFormatInternal::ProcessBatchedHelper(Result, TempBase.get(), 1, 4, ResultLODBegin, BaseLODBegin, NumLODs,
+				ImagePixelFormatInternal::ProcessBatchedHelper(Result, TempBase.Get(), 1, 4, ResultLODBegin, BaseLODBegin, NumLODs,
 				[](uint8* DestBuf, const uint8* BaseBuf, int32 NumElems)
 				{
 					for (int32 I = 0; I < NumElems; ++I)
@@ -312,7 +312,7 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 
 				break;
 			}
-			case EImageFormat::IF_BGRA_UBYTE:
+			case EImageFormat::BGRA_UByte:
 			{
 				ImagePixelFormatInternal::ProcessBatchedHelper(Result, Base, 1, 4, ResultLODBegin, BaseLODBegin, NumLODs,
 				[](uint8* DestBuf, const uint8* BaseBuf, int32 NumElems)
@@ -326,13 +326,13 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 
 				break;
 			}
-			case EImageFormat::IF_BC1:
-			case EImageFormat::IF_BC2:
-			case EImageFormat::IF_BC3:
+			case EImageFormat::BC1:
+			case EImageFormat::BC2:
+			case EImageFormat::BC3:
 			{
-				Ptr<Image> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::IF_RGB_UBYTE);
+				TSharedPtr<FImage> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::RGB_UByte);
 				
-				ImagePixelFormatInternal::ProcessBatchedHelper(Result, TempBase.get(), 1, 3, ResultLODBegin, BaseLODBegin, NumLODs,
+				ImagePixelFormatInternal::ProcessBatchedHelper(Result, TempBase.Get(), 1, 3, ResultLODBegin, BaseLODBegin, NumLODs,
 				[](uint8* DestBuf, const uint8* BaseBuf, int32 NumElems)
 				{
 					for (int32 I = 0; I < NumElems; ++I)
@@ -346,7 +346,7 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 
 				break;
 			}
-			case EImageFormat::IF_BC4:
+			case EImageFormat::BC4:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::BC4_to_L);
 				break;
@@ -359,15 +359,13 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			break;
 		}
 
-		case EImageFormat::IF_L_UBYTE_RLE:
+		case EImageFormat::L_UByteRLE:
 		{
 			switch (Base->GetFormat())
 			{
 
-			case EImageFormat::IF_L_UBYTE:
+			case EImageFormat::L_UByte:
 			{
-				check(bFormatAllLODs);
-
 				// Try to compress
 				if (Result->DataStorage.IsEmpty())
 				{
@@ -382,25 +380,50 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 					Result->DataStorage.CompactedTailOffsets = Base->DataStorage.CompactedTailOffsets;
 				}
 				
-				CompressRLE_L(Base, Result);
+				int32 SizeX = Base->GetSizeX();
+				int32 SizeY = Base->GetSizeY();
+
+				for (int32 L = 0; L < NumLODs; ++L)
+				{
+					bool bSuccess = false;
+					while (!bSuccess)
+					{
+						uint32 CompressedSize = 0;
+						CompressRLE_L(CompressedSize, SizeX, SizeY, Base->GetLODData(BaseLODBegin + L), Result->GetLODData(ResultLODBegin + L), Result->GetLODDataSize(ResultLODBegin + L));
+
+						bSuccess = CompressedSize > 0;
+						if (bSuccess)
+						{
+							Result->DataStorage.ResizeLOD(ResultLODBegin + L, CompressedSize);
+						}
+						else
+						{
+							const int32 MipMemorySize = Result->DataStorage.GetLOD(ResultLODBegin + L).Num();
+							Result->DataStorage.ResizeLOD(ResultLODBegin + L, FMath::Max(4, MipMemorySize * 2));
+						}
+					}
+
+					SizeX = FMath::DivideAndRoundUp(SizeX, 2);
+					SizeY = FMath::DivideAndRoundUp(SizeY, 2);
+				}
 
 //#ifdef MUTABLE_DEBUG_RLE		
 //				if (bOutSuccess)
 //				{
 //					// Verify
-//					Ptr<Image> Test = ImagePixelFormat(CompressionQuality, Result, EImageFormat::IF_L_UBYTE);
+//					TSharedPtr<FImage> Test = ImagePixelFormat(CompressionQuality, Result, EImageFormat::L_UByte);
 //					check(Test->DataStorage == Base->DataStorage);
 //				}
 //#endif
 				break;
 			}
 
-			case EImageFormat::IF_RGB_UBYTE:
-			case EImageFormat::IF_RGBA_UBYTE:
-			case EImageFormat::IF_BGRA_UBYTE:
+			case EImageFormat::RGB_UByte:
+			case EImageFormat::RGBA_UByte:
+			case EImageFormat::BGRA_UByte:
 			{
 				check(bFormatAllLODs);
-				Ptr<Image> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::IF_L_UBYTE, -1);
+				TSharedPtr<FImage> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::L_UByte, -1);
  
 				// Try to compress
 				if (Result->DataStorage.IsEmpty())
@@ -416,13 +439,13 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 					Result->DataStorage.CompactedTailOffsets = Base->DataStorage.CompactedTailOffsets;
 				}
 
-				CompressRLE_L(TempBase.get(), Result);
+				CompressRLE_L(TempBase.Get(), Result);
 
 //#ifdef MUTABLE_DEBUG_RLE
 //				if (bOutSuccess)
 //				{
 //					// Verify
-//					Ptr<Image> Test = ImagePixelFormat(CompressionQuality, Result, EImageFormat::IF_L_UBYTE);
+//					TSharedPtr<FImage> Test = ImagePixelFormat(CompressionQuality, Result, EImageFormat::L_UByte);
 //					check(Test->DataStorage == TempBase->DataStorage);
 //				}
 //#endif
@@ -440,12 +463,12 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			break;
 		}
 
-		case EImageFormat::IF_L_UBIT_RLE:
+		case EImageFormat::L_UBitRLE:
 		{
 			switch (Base->GetFormat())
 			{
 
-			case EImageFormat::IF_L_UBYTE:
+			case EImageFormat::L_UByte:
 			{
 				check(bFormatAllLODs);
 
@@ -469,7 +492,7 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 //				if (bOutSuccess)
 //				{
 //					// Verify
-//					Ptr<Image> Test = ImagePixelFormat(CompressionQuality, Result, EImageFormat::IF_L_UBYTE);
+//					TSharedPtr<FImage> Test = ImagePixelFormat(CompressionQuality, Result, EImageFormat::L_UByte);
 //					check(Test->DataStorage == Base->DataStorage);
 //				}
 //#endif
@@ -477,19 +500,19 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 				break;
 			}
 
-			case EImageFormat::IF_RGB_UBYTE:
-			case EImageFormat::IF_RGBA_UBYTE:
-			case EImageFormat::IF_BGRA_UBYTE:
+			case EImageFormat::RGB_UByte:
+			case EImageFormat::RGBA_UByte:
+			case EImageFormat::BGRA_UByte:
 			{
 				check(bFormatAllLODs);
-				Ptr<Image> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::IF_L_UBYTE, -1);
-				CompressRLE_L1(TempBase.get(), Result);
+				TSharedPtr<FImage> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::L_UByte, -1);
+				CompressRLE_L1(TempBase.Get(), Result);
 
 //#ifdef MUTABLE_DEBUG_RLE
 //				if (bOutSuccess)
 //				{
 //					// Verify
-//					Ptr<Image> Test = ImagePixelFormat(CompressionQuality, Result, EImageFormat::IF_L_UBYTE);
+//					TSharedPtr<FImage> Test = ImagePixelFormat(CompressionQuality, Result, EImageFormat::L_UByte);
 //					check(Test->DataStorage == TempBase->DataStorage);
 //				}
 //#endif
@@ -506,12 +529,12 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			break;
 		}
 
-		case EImageFormat::IF_RGB_UBYTE:
+		case EImageFormat::RGB_UByte:
 		{
 			switch (Base->GetFormat())
 			{
 
-			case EImageFormat::IF_L_UBYTE:
+			case EImageFormat::L_UByte:
 			{
 				ImagePixelFormatInternal::ProcessBatchedHelper(Result, Base, 3, 1, ResultLODBegin, BaseLODBegin, NumLODs,
 				[](uint8* DestBuf, const uint8* BaseBuf, int32 NumElems)
@@ -526,7 +549,7 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 
 				break;
 			}
-			case EImageFormat::IF_RGB_UBYTE:
+			case EImageFormat::RGB_UByte:
 			{
 				ImagePixelFormatInternal::ProcessBatchedHelper(Result, Base, 3, 3, ResultLODBegin, BaseLODBegin, NumLODs,
 				[](uint8* DestBuf, const uint8* BaseBuf, int32 NumElems)
@@ -536,7 +559,7 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 
 				break;
 			}
-			case EImageFormat::IF_RGBA_UBYTE:
+			case EImageFormat::RGBA_UByte:
 			{
 				ImagePixelFormatInternal::ProcessBatchedHelper(Result, Base, 3, 4, ResultLODBegin, BaseLODBegin, NumLODs,
 				[](uint8* DestBuf, const uint8* BaseBuf, int32 NumElems)
@@ -551,7 +574,7 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 
 				break;
 			}
-			case EImageFormat::IF_BGRA_UBYTE:
+			case EImageFormat::BGRA_UByte:
 			{
 				ImagePixelFormatInternal::ProcessBatchedHelper(Result, Base, 3, 4, ResultLODBegin, BaseLODBegin, NumLODs,
 				[](uint8* DestBuf, const uint8* BaseBuf, int32 NumElems)
@@ -566,18 +589,18 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 
 				break;
 			}
-			case EImageFormat::IF_RGB_UBYTE_RLE:
+			case EImageFormat::RGB_UByteRLE:
 			{
 				UncompressRLE_RGB(Base, Result);
 				break;
 			}
-			case EImageFormat::IF_RGBA_UBYTE_RLE:
+			case EImageFormat::RGBA_UByteRLE:
 			{
 				check(bFormatAllLODs);
 
-				Ptr<Image> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::IF_RGBA_UBYTE, -1);
+				TSharedPtr<FImage> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::RGBA_UByte, -1);
 
-				ImagePixelFormatInternal::ProcessBatchedHelper(Result, TempBase.get(), 3, 4, ResultLODBegin, BaseLODBegin, NumLODs,
+				ImagePixelFormatInternal::ProcessBatchedHelper(Result, TempBase.Get(), 3, 4, ResultLODBegin, BaseLODBegin, NumLODs,
 				[](uint8* DestBuf, const uint8* BaseBuf, int32 NumElems)
 				{
 					for (int32 I = 0; I < NumElems; ++I)
@@ -591,121 +614,121 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 				ReleaseImage(TempBase);
 				break;
 			}
-			case EImageFormat::IF_BC1:
+			case EImageFormat::BC1:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::BC1_to_RGB);
 				break;
 			}
-			case EImageFormat::IF_BC2:
+			case EImageFormat::BC2:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::BC2_to_RGB);
 				break;
 			}
-			case EImageFormat::IF_BC3:
+			case EImageFormat::BC3:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::BC3_to_RGB);
 				break;
 			}
-			case EImageFormat::IF_BC4:
+			case EImageFormat::BC4:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::BC4_to_RGB);
 				break;
 			}
-			case EImageFormat::IF_BC5:
+			case EImageFormat::BC5:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::BC5_to_RGB);
 				break;
 			}
-			case EImageFormat::IF_ASTC_4x4_RGB_LDR:
+			case EImageFormat::ASTC_4x4_RGB_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC4x4RGBL_to_RGB);
 				break;
 			}
-			case EImageFormat::IF_ASTC_4x4_RGBA_LDR:
+			case EImageFormat::ASTC_4x4_RGBA_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC4x4RGBAL_to_RGB);
 				break;
 			}
-			case EImageFormat::IF_ASTC_4x4_RG_LDR:
+			case EImageFormat::ASTC_4x4_RG_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC4x4RGL_to_RGB);
 				break;
 			}
-			case EImageFormat::IF_ASTC_6x6_RGB_LDR:
+			case EImageFormat::ASTC_6x6_RGB_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC6x6RGBL_to_RGB);
 				break;
 			}
-			case EImageFormat::IF_ASTC_6x6_RGBA_LDR:
+			case EImageFormat::ASTC_6x6_RGBA_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC6x6RGBAL_to_RGB);
 				break;
 			}
-			case EImageFormat::IF_ASTC_6x6_RG_LDR:
+			case EImageFormat::ASTC_6x6_RG_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC6x6RGL_to_RGB);
 				break;
 			}
-			case EImageFormat::IF_ASTC_8x8_RGB_LDR:
+			case EImageFormat::ASTC_8x8_RGB_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC8x8RGBL_to_RGB);
 				break;
 			}
-			case EImageFormat::IF_ASTC_8x8_RGBA_LDR:
+			case EImageFormat::ASTC_8x8_RGBA_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC8x8RGBAL_to_RGB);
 				break;
 			}
-			case EImageFormat::IF_ASTC_8x8_RG_LDR:
+			case EImageFormat::ASTC_8x8_RG_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC8x8RGL_to_RGB);
 				break;
 			}
-			case EImageFormat::IF_ASTC_10x10_RGB_LDR:
+			case EImageFormat::ASTC_10x10_RGB_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC10x10RGBL_to_RGB);
 				break;
 			}
-			case EImageFormat::IF_ASTC_10x10_RGBA_LDR:
+			case EImageFormat::ASTC_10x10_RGBA_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC10x10RGBAL_to_RGB);
 				break;
 			}
-			case EImageFormat::IF_ASTC_10x10_RG_LDR:
+			case EImageFormat::ASTC_10x10_RG_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC10x10RGL_to_RGB);
 				break;
 			}
-			case EImageFormat::IF_ASTC_12x12_RGB_LDR:
+			case EImageFormat::ASTC_12x12_RGB_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC12x12RGBL_to_RGB);
 				break;
 			}
-			case EImageFormat::IF_ASTC_12x12_RGBA_LDR:
+			case EImageFormat::ASTC_12x12_RGBA_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC12x12RGBAL_to_RGB);
 				break;
 			}
-			case EImageFormat::IF_ASTC_12x12_RG_LDR:
+			case EImageFormat::ASTC_12x12_RG_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC12x12RGL_to_RGB);
@@ -720,13 +743,13 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			break;
 		}
 
-		case EImageFormat::IF_BGRA_UBYTE:
+		case EImageFormat::BGRA_UByte:
 		{
 			// TODO: Optimise
-			Result->DataStorage.ImageFormat = EImageFormat::IF_RGBA_UBYTE;
+			Result->DataStorage.ImageFormat = EImageFormat::RGBA_UByte;
 			ImagePixelFormat(bOutSuccess, CompressionQuality, Result, Base, ResultLODBegin, BaseLODBegin, NumLODs);
 			check(bOutSuccess);
-			Result->DataStorage.ImageFormat = EImageFormat::IF_BGRA_UBYTE;
+			Result->DataStorage.ImageFormat = EImageFormat::BGRA_UByte;
 
 			ImagePixelFormatInternal::ProcessBatchedHelper(Result, 4, ResultLODBegin, NumLODs,
 			[](uint8* DestBuf, int32 NumElems)
@@ -742,18 +765,18 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			break;
 		}
 
-		case EImageFormat::IF_RGBA_UBYTE:
+		case EImageFormat::RGBA_UByte:
 		{
 			switch (Base->GetFormat())
 			{
 
-			case EImageFormat::IF_RGBA_UBYTE_RLE:
+			case EImageFormat::RGBA_UByteRLE:
 			{
 				check(bFormatAllLODs);
 				UncompressRLE_RGBA(Base, Result);
 				break;
 			}
-			case EImageFormat::IF_L_UBYTE:
+			case EImageFormat::L_UByte:
 			{
 				ImagePixelFormatInternal::ProcessBatchedHelper(Result, Base, 4, 1, ResultLODBegin, BaseLODBegin, NumLODs,
 				[](uint8* DestBuf, const uint8* BaseBuf, int32 NumElems)
@@ -769,7 +792,7 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 
 				break;
 			}
-			case EImageFormat::IF_RGB_UBYTE:
+			case EImageFormat::RGB_UByte:
 			{
 				ImagePixelFormatInternal::ProcessBatchedHelper(Result, Base, 4, 3, ResultLODBegin, BaseLODBegin, NumLODs,
 				[](uint8* DestBuf, const uint8* BaseBuf, int32 NumElems)
@@ -785,7 +808,7 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 
 				break;
 			}
-			case EImageFormat::IF_RGBA_UBYTE:
+			case EImageFormat::RGBA_UByte:
 			{
 				ImagePixelFormatInternal::ProcessBatchedHelper(Result, Base, 4, 4, ResultLODBegin, BaseLODBegin, NumLODs,
 				[](uint8* DestBuf, const uint8* BaseBuf, int32 NumElems)
@@ -795,148 +818,148 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 
 				break;
 			}
-			case EImageFormat::IF_BGRA_UBYTE:
+			case EImageFormat::BGRA_UByte:
 			{
 				ImagePixelFormatInternal::ProcessBatchedHelper(Result, Base, 4, 4, ResultLODBegin, BaseLODBegin, NumLODs,
 				[](uint8* DestBuf, const uint8* BaseBuf, int32 NumElems)
 				{
 					for (int32 I = 0; I < NumElems; ++I)
 					{
-						DestBuf[I*4 + 0] = BaseBuf[I*3 + 2];
-						DestBuf[I*4 + 1] = BaseBuf[I*3 + 1];
-						DestBuf[I*4 + 2] = BaseBuf[I*3 + 0];
-						DestBuf[I*4 + 3] = BaseBuf[I*3 + 3];
+						DestBuf[I*4 + 0] = BaseBuf[I*4 + 2];
+						DestBuf[I*4 + 1] = BaseBuf[I*4 + 1];
+						DestBuf[I*4 + 2] = BaseBuf[I*4 + 0];
+						DestBuf[I*4 + 3] = BaseBuf[I*4 + 3];
 					}
 				});
 
 				break;
 			}
-			case EImageFormat::IF_BC1:
+			case EImageFormat::BC1:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::BC1_to_RGBA);
 				break;
 			}
-			case EImageFormat::IF_BC2:
+			case EImageFormat::BC2:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::BC2_to_RGBA);
 				break;
 			}
-			case EImageFormat::IF_BC3:
+			case EImageFormat::BC3:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::BC3_to_RGBA);
 				break;
 			}
-			case EImageFormat::IF_BC4:
+			case EImageFormat::BC4:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::BC4_to_RGBA);
 				break;
 			}
-			case EImageFormat::IF_BC5:
+			case EImageFormat::BC5:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::BC5_to_RGBA);
 				break;
 			}
-			case EImageFormat::IF_ASTC_4x4_RGB_LDR:
+			case EImageFormat::ASTC_4x4_RGB_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC4x4RGBL_to_RGBA);
 				break;
 			}
-			case EImageFormat::IF_ASTC_4x4_RGBA_LDR:
+			case EImageFormat::ASTC_4x4_RGBA_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC4x4RGBAL_to_RGBA);
 				break;
 			}
-			case EImageFormat::IF_ASTC_4x4_RG_LDR:
+			case EImageFormat::ASTC_4x4_RG_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC4x4RGL_to_RGBA);
 				break;
 			}
-			case EImageFormat::IF_ASTC_6x6_RGB_LDR:
+			case EImageFormat::ASTC_6x6_RGB_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC6x6RGBL_to_RGBA);
 				break;
 			}
-			case EImageFormat::IF_ASTC_6x6_RGBA_LDR:
+			case EImageFormat::ASTC_6x6_RGBA_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC6x6RGBAL_to_RGBA);
 				break;
 			}
-			case EImageFormat::IF_ASTC_6x6_RG_LDR:
+			case EImageFormat::ASTC_6x6_RG_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC6x6RGL_to_RGBA);
 				break;
 			}
-			case EImageFormat::IF_ASTC_8x8_RGB_LDR:
+			case EImageFormat::ASTC_8x8_RGB_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC8x8RGBL_to_RGBA);
 				break;
 			}
-			case EImageFormat::IF_ASTC_8x8_RGBA_LDR:
+			case EImageFormat::ASTC_8x8_RGBA_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC8x8RGBAL_to_RGBA);
 				break;
 			}
-			case EImageFormat::IF_ASTC_8x8_RG_LDR:
+			case EImageFormat::ASTC_8x8_RG_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC8x8RGL_to_RGBA);
 				break;
 			}
-			case EImageFormat::IF_ASTC_10x10_RGB_LDR:
+			case EImageFormat::ASTC_10x10_RGB_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC10x10RGBL_to_RGBA);
 				break;
 			}
-			case EImageFormat::IF_ASTC_10x10_RGBA_LDR:
+			case EImageFormat::ASTC_10x10_RGBA_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC10x10RGBAL_to_RGBA);
 				break;
 			}
-			case EImageFormat::IF_ASTC_10x10_RG_LDR:
+			case EImageFormat::ASTC_10x10_RG_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC10x10RGL_to_RGBA);
 				break;
 			}
-			case EImageFormat::IF_ASTC_12x12_RGB_LDR:
+			case EImageFormat::ASTC_12x12_RGB_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC12x12RGBL_to_RGBA);
 				break;
 			}
-			case EImageFormat::IF_ASTC_12x12_RGBA_LDR:
+			case EImageFormat::ASTC_12x12_RGBA_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC12x12RGBAL_to_RGBA);
 				break;
 			}
-			case EImageFormat::IF_ASTC_12x12_RG_LDR:
+			case EImageFormat::ASTC_12x12_RG_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC12x12RGL_to_RGBA);
 				break;
 			}
-			case EImageFormat::IF_RGB_UBYTE_RLE:
+			case EImageFormat::RGB_UByteRLE:
 			{
 				check(bFormatAllLODs);
-				Ptr<Image> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::IF_RGB_UBYTE);
+				TSharedPtr<FImage> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::RGB_UByte);
 
-				ImagePixelFormatInternal::ProcessBatchedHelper(Result, TempBase.get(), 4, 3, ResultLODBegin, BaseLODBegin, NumLODs,
+				ImagePixelFormatInternal::ProcessBatchedHelper(Result, TempBase.Get(), 4, 3, ResultLODBegin, BaseLODBegin, NumLODs,
 				[](uint8* DestBuf, const uint8* BaseBuf, int32 NumElems)
 				{
 					for (int32 I = 0; I < NumElems; ++I)
@@ -951,12 +974,12 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 				ReleaseImage(TempBase);
 				break;
 			}
-			case EImageFormat::IF_L_UBYTE_RLE:
+			case EImageFormat::L_UByteRLE:
 			{
 				check(bFormatAllLODs);
-				Ptr<Image> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::IF_L_UBYTE);
+				TSharedPtr<FImage> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::L_UByte);
 
-				ImagePixelFormatInternal::ProcessBatchedHelper(Result, TempBase.get(), 4, 1, ResultLODBegin, BaseLODBegin, NumLODs,
+				ImagePixelFormatInternal::ProcessBatchedHelper(Result, TempBase.Get(), 4, 1, ResultLODBegin, BaseLODBegin, NumLODs,
 				[](uint8* DestBuf, const uint8* BaseBuf, int32 NumElems)
 				{
 					for (int32 I = 0; I < NumElems; ++I)
@@ -980,43 +1003,43 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			break;
 		}
 
-		case EImageFormat::IF_RGBA_UBYTE_RLE:
+		case EImageFormat::RGBA_UByteRLE:
 		{
 			switch (Base->GetFormat())
 			{
 
-			case EImageFormat::IF_RGBA_UBYTE:
+			case EImageFormat::RGBA_UByte:
 			{
 				check(bFormatAllLODs);
 				CompressRLE_RGBA(Base, Result);
 
 				break;
 			}
-			case EImageFormat::IF_RGB_UBYTE:
+			case EImageFormat::RGB_UByte:
 			{
 				check(bFormatAllLODs);
 
 				// \todo: optimise
-				Ptr<Image> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::IF_RGBA_UBYTE);
-				CompressRLE_RGBA(TempBase.get(), Result);
+				TSharedPtr<FImage> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::RGBA_UByte);
+				CompressRLE_RGBA(TempBase.Get(), Result);
 
 				// Test
-				//Ptr<Image> Test = ImagePixelFormat(CompressionQuality, Result, EImageFormat::IF_RGBA_UBYTE); 
+				//TSharedPtr<FImage> Test = ImagePixelFormat(CompressionQuality, Result, EImageFormat::RGBA_UByte); 
 				//check(Test->DataStorage == Base->DataStorage);
 
 				ReleaseImage(TempBase);
 
 				break;
 			}
-			case EImageFormat::IF_RGB_UBYTE_RLE:
+			case EImageFormat::RGB_UByteRLE:
 			{
 				check(bFormatAllLODs);
 
 				// \todo: optimise
-				Ptr<Image> Temp1 = ImagePixelFormat(CompressionQuality, Base, EImageFormat::IF_RGB_UBYTE);
-				Ptr<Image> Temp2 = ImagePixelFormat(CompressionQuality, Temp1.get(), EImageFormat::IF_RGBA_UBYTE);
+				TSharedPtr<FImage> Temp1 = ImagePixelFormat(CompressionQuality, Base, EImageFormat::RGB_UByte);
+				TSharedPtr<FImage> Temp2 = ImagePixelFormat(CompressionQuality, Temp1.Get(), EImageFormat::RGBA_UByte);
 				ReleaseImage(Temp1);
-				CompressRLE_RGBA(Temp2.get(), Result);
+				CompressRLE_RGBA(Temp2.Get(), Result);
 				ReleaseImage(Temp2);
 
 				break;
@@ -1030,31 +1053,31 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			break;
 		}
 
-		case EImageFormat::IF_RGB_UBYTE_RLE:
+		case EImageFormat::RGB_UByteRLE:
 		{
 			switch (Base->GetFormat())
 			{
 
-			case EImageFormat::IF_RGB_UBYTE:
+			case EImageFormat::RGB_UByte:
 			{
 				check(bFormatAllLODs);
 				CompressRLE_RGB(Base, Result);
 
 				// Test
-				// Ptr<Image> Test = ImagePixelFormat(CompressionQuality, Result, EImageFormat::IF_RGB_UBYTE); 
+				// TSharedPtr<FImage> Test = ImagePixelFormat(CompressionQuality, Result, EImageFormat::RGB_UByte); 
 				// check(Test->DataStorage == Base->DataStorage);
 				break;
 			}
 
-			case EImageFormat::IF_RGBA_UBYTE_RLE:
+			case EImageFormat::RGBA_UByteRLE:
 			{
 				check(bFormatAllLODs);
 
 				// \todo: optimise
-				Ptr<Image> Temp1 = ImagePixelFormat(CompressionQuality, Base, EImageFormat::IF_RGBA_UBYTE);
-				Ptr<Image> Temp2 = ImagePixelFormat(CompressionQuality, Temp1.get(), EImageFormat::IF_RGB_UBYTE);
+				TSharedPtr<FImage> Temp1 = ImagePixelFormat(CompressionQuality, Base, EImageFormat::RGBA_UByte);
+				TSharedPtr<FImage> Temp2 = ImagePixelFormat(CompressionQuality, Temp1.Get(), EImageFormat::RGB_UByte);
 				ReleaseImage(Temp1);
-				CompressRLE_RGB(Temp2.get(), Result);
+				CompressRLE_RGB(Temp2.Get(), Result);
 				ReleaseImage(Temp2);
 
 				break;
@@ -1068,36 +1091,36 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			break;
 		}
 
-		case EImageFormat::IF_BC1:
+		case EImageFormat::BC1:
 		{
 			switch (Base->GetFormat())
 			{
-			case EImageFormat::IF_RGB_UBYTE:
+			case EImageFormat::RGB_UByte:
 			{
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGB_to_BC1);
 				break;
 			}
-			case EImageFormat::IF_RGBA_UBYTE:
+			case EImageFormat::RGBA_UByte:
 			{
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_BC1);
 				break;
 			}
-			case EImageFormat::IF_L_UBYTE:
+			case EImageFormat::L_UByte:
 			{
-				Ptr<Image> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::IF_RGB_UBYTE);
+				TSharedPtr<FImage> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::RGB_UByte);
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
-						Result, TempBase.get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGB_to_BC1);
+						Result, TempBase.Get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGB_to_BC1);
 				ReleaseImage(TempBase);
 
 				break;
 			}
-			case EImageFormat::IF_BC3:
+			case EImageFormat::BC3:
 			{
-				Ptr<Image> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::IF_RGBA_UBYTE);
+				TSharedPtr<FImage> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::RGBA_UByte);
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
-						Result, TempBase.get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_BC1);
+						Result, TempBase.Get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_BC1);
 				ReleaseImage(TempBase);
 
 				break;
@@ -1107,9 +1130,9 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 				UE_LOG(LogMutableCore, Log, TEXT("Image format conversion not implemented. Expensive generic one used. "));
 
 				// Case not implemented, try a generic more expensive operation.
-				Ptr<Image> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::IF_RGBA_UBYTE);
+				TSharedPtr<FImage> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::RGBA_UByte);
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
-						Result, TempBase.get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_BC1);
+						Result, TempBase.Get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_BC1);
 				ReleaseImage(TempBase);
 			}
 
@@ -1118,11 +1141,11 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			break;
 		}
 
-		case EImageFormat::IF_BC2:
+		case EImageFormat::BC2:
 		{
 			switch (Base->GetFormat())
 			{
-			case EImageFormat::IF_RGBA_UBYTE:
+			case EImageFormat::RGBA_UByte:
 			{
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_BC2);
@@ -1133,9 +1156,9 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 				UE_LOG(LogMutableCore, Log, TEXT("Image format conversion not implemented. Expensive generic one used."));
 
 				// Case not implemented, try a generic more expensive operatino.
-				Ptr<Image> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::IF_RGBA_UBYTE);
+				TSharedPtr<FImage> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::RGBA_UByte);
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
-						Result, TempBase.get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_BC2);
+						Result, TempBase.Get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_BC2);
 				ReleaseImage(TempBase);
 			}
 
@@ -1144,23 +1167,23 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			break;
 		}
 
-		case EImageFormat::IF_BC3:
+		case EImageFormat::BC3:
 		{
 			switch (Base->GetFormat())
 			{
-			case EImageFormat::IF_RGBA_UBYTE:
+			case EImageFormat::RGBA_UByte:
 			{
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_BC3);
 				break;
 			}
-			case EImageFormat::IF_RGB_UBYTE:
+			case EImageFormat::RGB_UByte:
 			{
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGB_to_BC3);
 				break;
 			}
-			case EImageFormat::IF_BC1:
+			case EImageFormat::BC1:
 			{
 				MUTABLE_CPUPROFILER_SCOPE(BC1toBC3);
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
@@ -1172,9 +1195,9 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 				UE_LOG(LogMutableCore, Log, TEXT("Image format conversion not implemented. Expensive generic one used."));
 
 				// Case not implemented, try a generic more expensive operation.
-				Ptr<Image> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::IF_RGBA_UBYTE);
+				TSharedPtr<FImage> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::RGBA_UByte);
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
-						Result, TempBase.get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_BC3);
+						Result, TempBase.Get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_BC3);
 				ReleaseImage(TempBase);
 			}
 
@@ -1183,24 +1206,24 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			break;
 		}
 
-		case EImageFormat::IF_BC4:
+		case EImageFormat::BC4:
 		{
 			switch (Base->GetFormat())
 			{
-			case EImageFormat::IF_L_UBYTE:
+			case EImageFormat::L_UByte:
 			{
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::L_to_BC4);
 				break;
 			}
-			case EImageFormat::IF_RGB_UBYTE:
-			case EImageFormat::IF_RGBA_UBYTE:
-			case EImageFormat::IF_BGRA_UBYTE:
+			case EImageFormat::RGB_UByte:
+			case EImageFormat::RGBA_UByte:
+			case EImageFormat::BGRA_UByte:
 			default:
 			{	
-				Ptr<Image> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::IF_L_UBYTE, -1);
+				TSharedPtr<FImage> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::L_UByte, -1);
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
-						Result, TempBase.get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::L_to_BC4);
+						Result, TempBase.Get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::L_to_BC4);
 				ReleaseImage(TempBase);
 				break;
 			}
@@ -1209,17 +1232,17 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			break;
 		}
 
-		case EImageFormat::IF_BC5:
+		case EImageFormat::BC5:
 		{
 			switch (Base->GetFormat())
 			{
-			case EImageFormat::IF_RGBA_UBYTE:
+			case EImageFormat::RGBA_UByte:
 			{
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_BC5);
 				break;
 			}
-			case EImageFormat::IF_RGB_UBYTE:
+			case EImageFormat::RGB_UByte:
 			{
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGB_to_BC5);
@@ -1229,9 +1252,9 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			{
 				UE_LOG(LogMutableCore, Log, TEXT("Image format conversion not implemented. Expensive generic one used. "));
 
-				Ptr<Image> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::IF_RGBA_UBYTE, -1);
+				TSharedPtr<FImage> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::RGBA_UByte, -1);
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
-						Result, TempBase.get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_BC5);
+						Result, TempBase.Get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_BC5);
 				ReleaseImage(TempBase);
 				break;
 			}
@@ -1240,29 +1263,29 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			break;
 		}
 
-		case EImageFormat::IF_ASTC_4x4_RGB_LDR:
+		case EImageFormat::ASTC_4x4_RGB_LDR:
 		{
 			switch (Base->GetFormat())
 			{
-			case EImageFormat::IF_RGBA_UBYTE:
+			case EImageFormat::RGBA_UByte:
 			{
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_ASTC4x4RGBL);
 				break;
 			}
-			case EImageFormat::IF_RGB_UBYTE:
+			case EImageFormat::RGB_UByte:
 			{
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGB_to_ASTC4x4RGBL);
 				break;
 			}
-			case EImageFormat::IF_ASTC_4x4_RGBA_LDR:
+			case EImageFormat::ASTC_4x4_RGBA_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC4x4RGBAL_to_ASTC4x4RGBL);
 				break;
 			}
-			case EImageFormat::IF_L_UBYTE:
+			case EImageFormat::L_UByte:
 			{
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::L_to_ASTC4x4RGBL);
@@ -1272,9 +1295,9 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			{
 				UE_LOG(LogMutableCore, Log, TEXT("Image format conversion not implemented. Expensive generic one used. "));
 
-				Ptr<Image> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::IF_RGBA_UBYTE, -1);
+				TSharedPtr<FImage> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::RGBA_UByte, -1);
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
-						Result, TempBase.get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_ASTC4x4RGBL);
+						Result, TempBase.Get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_ASTC4x4RGBL);
 				ReleaseImage(TempBase);
 				break;
 			}
@@ -1283,23 +1306,23 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			break;
 		}
 
-		case EImageFormat::IF_ASTC_4x4_RGBA_LDR:
+		case EImageFormat::ASTC_4x4_RGBA_LDR:
 		{
 			switch (Base->GetFormat())
 			{
-			case EImageFormat::IF_RGBA_UBYTE:
+			case EImageFormat::RGBA_UByte:
 			{
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_ASTC4x4RGBAL);
 				break;
 			}
-			case EImageFormat::IF_RGB_UBYTE:
+			case EImageFormat::RGB_UByte:
 			{
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGB_to_ASTC4x4RGBAL);
 				break;
 			}
-			case EImageFormat::IF_ASTC_4x4_RGB_LDR:
+			case EImageFormat::ASTC_4x4_RGB_LDR:
 			{
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, miro::ASTC4x4RGBL_to_ASTC4x4RGBAL);
@@ -1309,9 +1332,9 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			{
 				UE_LOG(LogMutableCore, Log, TEXT("Image format conversion not implemented. Expensive generic one used. "));
 
-				Ptr<Image> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::IF_RGBA_UBYTE, -1);
+				TSharedPtr<FImage> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::RGBA_UByte, -1);
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
-						Result, TempBase.get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_ASTC4x4RGBAL);
+						Result, TempBase.Get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_ASTC4x4RGBAL);
 				ReleaseImage(TempBase);
 				break;
 			}
@@ -1320,23 +1343,23 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			break;
 		}
 
-		case EImageFormat::IF_ASTC_4x4_RG_LDR:
+		case EImageFormat::ASTC_4x4_RG_LDR:
 		{
 			switch (Base->GetFormat())
 			{
-			case EImageFormat::IF_RGBA_UBYTE:
+			case EImageFormat::RGBA_UByte:
 			{
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_ASTC4x4RGL);
 				break;
 			}
-			case EImageFormat::IF_RGB_UBYTE:
+			case EImageFormat::RGB_UByte:
 			{
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGB_to_ASTC4x4RGL);
 				break;
 			}
-			case EImageFormat::IF_ASTC_4x4_RG_LDR:
+			case EImageFormat::ASTC_4x4_RG_LDR:
 			{
 				// Hack that actually works because of block size.
 				ImagePixelFormatInternal::BlockDecompressionLODRangeHelper(
@@ -1347,9 +1370,9 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			{
 				UE_LOG(LogMutableCore, Log, TEXT("Image format conversion not implemented. Expensive generic one used. "));
 
-				Ptr<Image> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::IF_RGBA_UBYTE, -1);
+				TSharedPtr<FImage> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::RGBA_UByte, -1);
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
-						Result, TempBase.get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_ASTC4x4RGL);
+						Result, TempBase.Get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_ASTC4x4RGL);
 				ReleaseImage(TempBase);
 				break;
 			}
@@ -1358,29 +1381,29 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			break;
 		}
 
-		case EImageFormat::IF_ASTC_6x6_RGB_LDR:
+		case EImageFormat::ASTC_6x6_RGB_LDR:
 		{
 			switch (Base->GetFormat())
 			{
-			case EImageFormat::IF_RGBA_UBYTE:
+			case EImageFormat::RGBA_UByte:
 			{
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_ASTC6x6RGBL);
 				break;
 			}
-			case EImageFormat::IF_RGB_UBYTE:
+			case EImageFormat::RGB_UByte:
 			{
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGB_to_ASTC6x6RGBL);
 				break;
 			}
-			//case EImageFormat::IF_ASTC_6x6_RGBA_LDR:
+			//case EImageFormat::ASTC_6x6_RGBA_LDR:
 			//{
 			//  ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 			//  		Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::ASTC6x6RGBAL_to_ASTC6x6RGBL);
 			//	break;
 			//}
-			//case EImageFormat::IF_L_UBYTE:
+			//case EImageFormat::L_UByte:
 			//{
 			//  ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 			//  		Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::L_to_ASTC6x6RGBL);
@@ -1391,9 +1414,9 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			{
 				UE_LOG(LogMutableCore, Log, TEXT("Image format conversion not implemented. Expensive generic one used. "));
 
-				Ptr<Image> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::IF_RGBA_UBYTE, -1);
+				TSharedPtr<FImage> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::RGBA_UByte, -1);
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
-						Result, TempBase.get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_ASTC6x6RGBL);
+						Result, TempBase.Get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_ASTC6x6RGBL);
 				ReleaseImage(TempBase);
 				break;
 			}
@@ -1402,23 +1425,23 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			break;
 		}
 
-		case EImageFormat::IF_ASTC_6x6_RGBA_LDR:
+		case EImageFormat::ASTC_6x6_RGBA_LDR:
 		{
 			switch (Base->GetFormat())
 			{
-			case EImageFormat::IF_RGBA_UBYTE:
+			case EImageFormat::RGBA_UByte:
 			{
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_ASTC6x6RGBAL);
 				break;
 			}
-			case EImageFormat::IF_RGB_UBYTE:
+			case EImageFormat::RGB_UByte:
 			{
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGB_to_ASTC6x6RGBAL);
 				break;
 			}
-			//case EImageFormat::IF_ASTC_6x6_RGB_LDR:
+			//case EImageFormat::ASTC_6x6_RGB_LDR:
 			//{
 			//	ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 			//			Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::ASTC6x6RGBL_to_ASTC6x6RGBAL);
@@ -1428,9 +1451,9 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			{
 				UE_LOG(LogMutableCore, Log, TEXT("Image format conversion not implemented. Expensive generic one used. "));
 
-				Ptr<Image> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::IF_RGBA_UBYTE, -1);
+				TSharedPtr<FImage> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::RGBA_UByte, -1);
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
-						Result, TempBase.get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_ASTC6x6RGBAL);
+						Result, TempBase.Get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_ASTC6x6RGBAL);
 				ReleaseImage(TempBase);
 				break;
 			}
@@ -1439,24 +1462,24 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			break;
 		}
 
-		case EImageFormat::IF_ASTC_6x6_RG_LDR:
+		case EImageFormat::ASTC_6x6_RG_LDR:
 		{
 			switch (Base->GetFormat())
 			{
-			case EImageFormat::IF_RGBA_UBYTE:
+			case EImageFormat::RGBA_UByte:
 			{
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_ASTC6x6RGL);
 				break;
 			}
 
-			case EImageFormat::IF_RGB_UBYTE:
+			case EImageFormat::RGB_UByte:
 			{
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGB_to_ASTC6x6RGL);
 				break;
 			}
-			//case EImageFormat::IF_ASTC_6x6_RG_LDR:
+			//case EImageFormat::ASTC_6x6_RG_LDR:
 			//{
 			//	// Hack that actually works because of block size.
 			//	ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
@@ -1467,9 +1490,9 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			{
 				UE_LOG(LogMutableCore, Log, TEXT("Image format conversion not implemented. Expensive generic one used. "));
 
-				Ptr<Image> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::IF_RGBA_UBYTE, -1);
+				TSharedPtr<FImage> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::RGBA_UByte, -1);
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
-						Result, TempBase.get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_ASTC6x6RGL);
+						Result, TempBase.Get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_ASTC6x6RGL);
 				ReleaseImage(TempBase);
 				break;
 			}
@@ -1478,29 +1501,29 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			break;
 		}
 
-		case EImageFormat::IF_ASTC_8x8_RGB_LDR:
+		case EImageFormat::ASTC_8x8_RGB_LDR:
 		{
 			switch (Base->GetFormat())
 			{
-			case EImageFormat::IF_RGBA_UBYTE:
+			case EImageFormat::RGBA_UByte:
 			{
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_ASTC8x8RGBL);
 				break;
 			}
-			case EImageFormat::IF_RGB_UBYTE:
+			case EImageFormat::RGB_UByte:
 			{
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGB_to_ASTC8x8RGBL);
 				break;
 			}
-			//case EImageFormat::IF_ASTC_8x8_RGBA_LDR:
+			//case EImageFormat::ASTC_8x8_RGBA_LDR:
 			//{
 			//	ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 			//			Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::ASTC8x8RGBAL_to_ASTC8x8RGBL);
 			//	break;
 			//}
-			//case EImageFormat::IF_L_UBYTE:
+			//case EImageFormat::L_UByte:
 			//{
 			//	ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 			//			Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::L_to_ASTC8x8RGBL);
@@ -1510,9 +1533,9 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			{
 				UE_LOG(LogMutableCore, Log, TEXT("Image format conversion not implemented. Expensive generic one used. "));
 
-				Ptr<Image> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::IF_RGBA_UBYTE, -1);
+				TSharedPtr<FImage> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::RGBA_UByte, -1);
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
-						Result, TempBase.get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_ASTC8x8RGBL);
+						Result, TempBase.Get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_ASTC8x8RGBL);
 				ReleaseImage(TempBase);
 				break;
 			}
@@ -1521,23 +1544,23 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			break;
 		}
 
-		case EImageFormat::IF_ASTC_8x8_RGBA_LDR:
+		case EImageFormat::ASTC_8x8_RGBA_LDR:
 		{
 			switch (Base->GetFormat())
 			{
-			case EImageFormat::IF_RGBA_UBYTE:
+			case EImageFormat::RGBA_UByte:
 			{
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_ASTC8x8RGBAL);
 				break;
 			}
-			case EImageFormat::IF_RGB_UBYTE:
+			case EImageFormat::RGB_UByte:
 			{
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGB_to_ASTC8x8RGBAL);
 				break;
 			}
-			//case EImageFormat::IF_ASTC_8x8_RGB_LDR:
+			//case EImageFormat::ASTC_8x8_RGB_LDR:
 			//{
 			//	ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 			//			Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::ASTC8x8RGBL_to_ASTC8x8RGBAL);
@@ -1547,9 +1570,9 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			{
 				UE_LOG(LogMutableCore, Log, TEXT("Image format conversion not implemented. Expensive generic one used. "));
 
-				Ptr<Image> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::IF_RGBA_UBYTE, -1);
+				TSharedPtr<FImage> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::RGBA_UByte, -1);
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
-						Result, TempBase.get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_ASTC8x8RGBAL);
+						Result, TempBase.Get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_ASTC8x8RGBAL);
 				ReleaseImage(TempBase);
 				break;
 			}
@@ -1558,17 +1581,17 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			break;
 		}
 
-		case EImageFormat::IF_ASTC_8x8_RG_LDR:
+		case EImageFormat::ASTC_8x8_RG_LDR:
 		{
 			switch (Base->GetFormat())
 			{
-			case EImageFormat::IF_RGBA_UBYTE:
+			case EImageFormat::RGBA_UByte:
 			{
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_ASTC8x8RGL);
 				break;
 			}
-			case EImageFormat::IF_RGB_UBYTE:
+			case EImageFormat::RGB_UByte:
 			{
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
 						Result, Base, ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGB_to_ASTC8x8RGL);
@@ -1578,9 +1601,9 @@ void FImageOperator::ImagePixelFormat(bool& bOutSuccess, int32 CompressionQualit
 			{
 				UE_LOG(LogMutableCore, Log, TEXT("Image format conversion not implemented. Expensive generic one used. "));
 
-				Ptr<Image> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::IF_RGBA_UBYTE, -1);
+				TSharedPtr<FImage> TempBase = ImagePixelFormat(CompressionQuality, Base, EImageFormat::RGBA_UByte, -1);
 				ImagePixelFormatInternal::BlockCompressionLODRangeHelper(
-						Result, TempBase.get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_ASTC8x8RGL);
+						Result, TempBase.Get(), ResultLODBegin, BaseLODBegin, NumLODs, CompressionQuality, miro::RGBA_to_ASTC8x8RGL);
 				ReleaseImage(TempBase);
 				break;
 			}

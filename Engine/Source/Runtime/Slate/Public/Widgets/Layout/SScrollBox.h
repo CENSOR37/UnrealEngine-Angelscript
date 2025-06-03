@@ -28,6 +28,10 @@ class FPaintArgs;
 class FSlateWindowElementList;
 class SScrollPanel;
 
+DECLARE_DELEGATE(FOnScrollBoxFocusReceived);
+DECLARE_DELEGATE(FOnScrollBoxFocusLost);
+
+
 /** Where to scroll the descendant to */
 UENUM(BlueprintType)
 enum class EDescendantScrollDestination : uint8
@@ -72,14 +76,10 @@ class SScrollBox : public SCompoundWidget
 {
 public:
 	/** A Slot that provides layout options for the contents of a scrollable box. */
-	class FSlot : public TBasicLayoutWidgetSlot<FSlot>
+	class FSlot : public TBasicLayoutWidgetSlot<FSlot>, public TResizingWidgetSlotMixin<FSlot>
 	{
 	public:
-		SLATE_SLOT_BEGIN_ARGS(FSlot, TBasicLayoutWidgetSlot<FSlot>)
-			SLATE_ARGUMENT(TOptional<FSizeParam>, SizeParam)
-			TAttribute<float> _MinSize;
-			TAttribute<float> _MaxSize;
-
+		SLATE_SLOT_BEGIN_ARGS_OneMixin(FSlot, TBasicLayoutWidgetSlot<FSlot>, TResizingWidgetSlotMixin<FSlot>)
 			/** The widget's DesiredSize will be used as the space required. */
 			FSlotArguments& AutoSize()
 			{
@@ -93,12 +93,12 @@ public:
 				_SizeParam = FStretch(MoveTemp(InStretchCoefficient));
 				return Me();
 			}
-			
+
 			/**
 			 * The widget's content size is adjusted proportionally to fit the available space.
 			 * The slots size starts at DesiredSize, and a slot with coefficient of 2 will get adjusted twice as much as slot with coefficient 1 to fit the available space.
 			 * @param InStretchCoefficient Stretch coefficient for this slot.
-			 * @param InShrinkStretchCoefficient If specified, this stretch coefficient is used when the slots is shrinking below desired size. Otherwise InStretchCoefficient is used for both shrink and grow.  
+			 * @param InShrinkStretchCoefficient If specified, this stretch coefficient is used when the slots is shrinking below desired size. Otherwise InStretchCoefficient is used for both shrink and grow.
 			 */
 			FSlotArguments& FillContentSize(TAttribute<float> InStretchCoefficient, TAttribute<float> InShrinkStretchCoefficient = TAttribute<float>())
 			{
@@ -124,109 +124,13 @@ public:
 		/** Default values for a slot. */
 		FSlot()
 			: TBasicLayoutWidgetSlot<FSlot>(HAlign_Fill, VAlign_Fill)
-			, SizeRule(FSizeParam::SizeRule_Auto)
-			, SizeValue(*this, 1.f)
-			, ShrinkSizeValue(*this, 1.f)
-			, MinSize(*this, 0.0f)
-			, MaxSize(*this, 0.0f)
-		{ }
+			, TResizingWidgetSlotMixin<SScrollBox::FSlot>()
+		{
+			this->SizeRule = FSizeParam::SizeRule_Auto;
+		}
 
 		SLATE_API void Construct(const FChildren& SlotOwner, FSlotArguments&& InArgs);
 		static SLATE_API void RegisterAttributes(FSlateWidgetSlotAttributeInitializer& AttributeInitializer);
-
-		/** Get the space rule this slot should occupy along scrollbox's direction. */
-		FSizeParam::ESizeRule GetSizeRule() const
-		{
-			return SizeRule;
-		}
-
-		/** Get the space rule value this slot should occupy along scrollbox's direction. */
-		float GetSizeValue() const
-		{
-			return SizeValue.Get();
-		}
-
-		/**
-		 * Get the size parameter for the space rule, used when the slot size is shrinking below desired size.
-		 * Used for size rule SizeRule_StretchContent.
-		 */
-		float GetShrinkSizeValue() const
-		{
-			return ShrinkSizeValue.Get();
-		}
-
-		/** Get the min size the slot can be.*/
-		float GetMinSize() const
-		{
-			return MinSize.Get();
-		}
-		
-		/** Get the max size the slot can be.*/
-		float GetMaxSize() const
-		{
-			return MaxSize.Get();
-		}
-
-		/** Set the size Param of the slot, It could be a FStretch, FStretchContent, or a FAuto. */
-		void SetSizeParam(FSizeParam InSizeParam)
-		{
-			SizeRule = InSizeParam.SizeRule;
-
-			// ShrinkSizeValue is only used for StretchContent.
-			// If ShrinkValue is not set, make it equal to the Value. 
-			if (SizeRule == FSizeParam::SizeRule_StretchContent)
-			{
-				if (InSizeParam.ShrinkValue.IsSet())
-				{
-					ShrinkSizeValue.Assign(*this, MoveTemp(InSizeParam.ShrinkValue));
-				}
-				else
-				{
-					ShrinkSizeValue.Assign(*this, InSizeParam.Value); // Make copy, let SizeValue use move.
-				}
-			}
-			else
-			{
-				ShrinkSizeValue.Set(*this, 1.f); // Reset
-			}
-
-			SizeValue.Assign(*this, MoveTemp(InSizeParam.Value));
-		}
-
-		/** The widget's DesiredSize will be used as the space required. */
-		void SetSizeToAuto()
-		{
-			SetSizeParam(FAuto());
-		}
-
-		/** The available space will be distributed proportionately. */
-		void SetSizeToStretch(TAttribute<float> StretchCoefficient)
-		{
-			SetSizeParam(FStretch(MoveTemp(StretchCoefficient)));
-		}
-
-		/**
-		 * The widget's content size is adjusted proportionally to fit the available space.
-		 * The slots size starts at DesiredSize, and a slot with coefficient of 2 will get adjusted twice as much as slot with coefficient 1 to fit the available space.
-		 * @param InStretchCoefficient Stretch coefficient for this slot.
-		 * @param InShrinkStretchCoefficient If specified, this stretch coefficient is used when the slots is shrinking below desired size. Otherwise InStretchCoefficient is used for both shrink and grow.  
-		 */
-		void SetSizeToStretchContent(TAttribute<float> InStretchCoefficient, TAttribute<float> InShrinkStretchCoefficient = TAttribute<float>())
-		{
-			SetSizeParam(FStretchContent(MoveTemp(InStretchCoefficient), MoveTemp(InShrinkStretchCoefficient)));
-		}
-
-		/** Set the min size in SlateUnit this slot can be. */
-		void SetMinSize(TAttribute<float> InMinSize)
-		{
-			MinSize.Assign(*this, MoveTemp(InMinSize));
-		}
-
-		/** Set the max size in SlateUnit this slot can be. */
-		void SetMaxSize(TAttribute<float> InMaxSize)
-		{
-			MaxSize.Assign(*this, MoveTemp(InMaxSize));
-		}
 
 	private:
 		/**
@@ -237,24 +141,8 @@ public:
 		 * peers' SizeRule_Auto requirements have been satisfied.
 		 */
 
-		 /** The sizing rule to use. */
-		FSizeParam::ESizeRule SizeRule;
-
 		/** Flag indicating if the ShrinkSizeValue value is set. */
 		bool bIsShrinkSizeValueSet;
-		
-		/** The actual value this size parameter stores. */
-		typename TBasicLayoutWidgetSlot<FSlot>::template TSlateSlotAttribute<float> SizeValue;
-
-		/** The actual value this size parameter stores, used for shrinking (negative if not defined, use SizeValue). */
-		typename TBasicLayoutWidgetSlot<FSlot>::template TSlateSlotAttribute<float> ShrinkSizeValue;
-
-		/** The min size that this slot can be */
-		typename TBasicLayoutWidgetSlot<FSlot>::template TSlateSlotAttribute<float> MinSize;
-
-		/** The max size that this slot can be (0 if no max) */
-		typename TBasicLayoutWidgetSlot<FSlot>::template TSlateSlotAttribute<float> MaxSize;
-
 	};
 
 	SLATE_BEGIN_ARGS(SScrollBox)
@@ -274,11 +162,14 @@ public:
 		, _ScrollAnimationInterpSpeed(15.f)
 		, _WheelScrollMultiplier(1.f)
 		, _EnableTouchScrolling(true)
+		, _ConsumePointerInput (true)
 		, _NavigationDestination(EDescendantScrollDestination::IntoView)
 		, _NavigationScrollPadding(0.0f)
 		, _ScrollWhenFocusChanges(EScrollWhenFocusChanges::NoScroll)
 		, _OnUserScrolled()
 	    , _OnScrollBarVisibilityChanged()
+		, _OnFocusReceived()
+		, _OnFocusLost()
 		, _ConsumeMouseWheel(EConsumeMouseWheel::WhenScrollingPossible)
 		{
 			_Clipping = EWidgetClipping::ClipToBounds;
@@ -322,6 +213,8 @@ public:
 		SLATE_ARGUMENT(float, WheelScrollMultiplier);
 
 		SLATE_ARGUMENT(bool, EnableTouchScrolling);
+		
+		SLATE_ARGUMENT(bool, ConsumePointerInput );
 
 		SLATE_ARGUMENT(EDescendantScrollDestination, NavigationDestination);
 
@@ -338,6 +231,12 @@ public:
 
 		/** Fired when scroll bar visibility changed */
 		SLATE_EVENT(FOnScrollBarVisibilityChanged, OnScrollBarVisibilityChanged)
+
+		/** If bIsFocusable is enabled, Called when the scrollbox focus is received */
+		SLATE_EVENT(FOnScrollBoxFocusReceived, OnFocusReceived)
+		
+		/** If bIsFocusable is enabled, Called when the scrollbox focus is lost */
+		SLATE_EVENT(FOnScrollBoxFocusLost, OnFocusLost)
 
 		SLATE_ARGUMENT(EConsumeMouseWheel, ConsumeMouseWheel);
 
@@ -388,16 +287,24 @@ public:
 	/** Enables/disables being able to scroll using touch input. */
 	SLATE_API void SetIsTouchScrollingEnabled(const bool bInEnableTouchScrolling);
 	
+	void SetConsumePointerInput(bool bInConsumePointerInput) { bConsumePointerInput = bInConsumePointerInput; }
+	
 	SLATE_API void SetScrollWhenFocusChanges(EScrollWhenFocusChanges NewScrollWhenFocusChanges);
 
 	SLATE_API float GetScrollOffset() const;
-
+	
+	SLATE_API float GetOverscrollOffset() const;
+	
+	SLATE_API float GetOverscrollPercentage() const;
+	
 	SLATE_API float GetViewFraction() const;
 
 	SLATE_API float GetViewOffsetFraction() const;
 
 	/** Gets the scroll offset of the bottom of the ScrollBox in Slate Units. */
 	SLATE_API float GetScrollOffsetOfEnd() const;
+
+	bool GetIsScrolling() const { return bIsScrolling; }
 
 	SLATE_API void SetScrollOffset( float NewScrollOffset );
 
@@ -422,6 +329,10 @@ public:
 	SLATE_API void SetNavigationDestination(const EDescendantScrollDestination NewNavigationDestination);
 
 	SLATE_API void SetConsumeMouseWheel(EConsumeMouseWheel NewConsumeMouseWheel);
+
+	SLATE_API void SetAnalogMouseWheelKey(FKey InAnalogKey);
+
+	SLATE_API void SetIsFocusable(bool bInIsFocusable);
 
 	/** Sets the current orientation of the scrollbox and updates the layout */
 	SLATE_API void SetOrientation(EOrientation InOrientation);
@@ -458,12 +369,16 @@ public:
 	SLATE_API virtual void OnMouseEnter( const FGeometry& MyGeometry, const FPointerEvent& MouseEvent ) override;
 	SLATE_API virtual void OnMouseLeave( const FPointerEvent& MouseEvent ) override;
 	SLATE_API virtual FReply OnMouseWheel( const FGeometry& MyGeometry, const FPointerEvent& MouseEvent ) override;
+	SLATE_API virtual FReply OnAnalogValueChanged( const FGeometry& MyGeometry, const FAnalogInputEvent& InAnalogInputEvent);
 	SLATE_API virtual FCursorReply OnCursorQuery( const FGeometry& MyGeometry, const FPointerEvent& CursorEvent ) const override;
 	SLATE_API virtual int32 OnPaint( const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled ) const override;
 	SLATE_API virtual FReply OnTouchEnded(const FGeometry& MyGeometry, const FPointerEvent& InTouchEvent) override;
 	SLATE_API virtual void OnMouseCaptureLost(const FCaptureLostEvent& CaptureLostEvent) override;
 	SLATE_API virtual FNavigationReply OnNavigation(const FGeometry& MyGeometry, const FNavigationEvent& InNavigationEvent) override;
 	SLATE_API virtual void OnFocusChanging(const FWeakWidgetPath& PreviousFocusPath, const FWidgetPath& NewWidgetPath, const FFocusEvent& InFocusEvent) override;
+	SLATE_API virtual FReply OnFocusReceived(const FGeometry& MyGeometry, const FFocusEvent& InFocusEvent) override;
+	SLATE_API virtual void OnFocusLost(const FFocusEvent& InFocusEvent) override;
+	virtual bool SupportsKeyboardFocus() const override { return bIsFocusable; }
 	// End of SWidget interface
 
 protected:
@@ -602,6 +517,12 @@ protected:
 	/** Fired when scroll bar visibility changed */
 	FOnScrollBarVisibilityChanged OnScrollBarVisibilityChanged;
 
+	/** If bIsFocusable is enabled, Called when the scrollbox focus is received */
+	FOnScrollBoxFocusReceived OnScrollBoxFocusReceived;
+		
+	/** If bIsFocusable is enabled, Called when the scrollbox focus is lost */
+	FOnScrollBoxFocusLost OnScrollBoxFocusLost;
+
 	/** The scrolling and stacking orientation. */
 	EOrientation Orientation;
 
@@ -613,6 +534,9 @@ protected:
 
 	/** How we should handle scrolling with the mouse wheel */
 	EConsumeMouseWheel ConsumeMouseWheel;
+
+	/** Gamepad key used for scrolling. Will adhere to ConsumeMouseWheel */
+	FKey AnalogMouseWheelKey;
 
 	/** Cached geometry for use with the active timer */
 	FGeometry CachedGeometry;
@@ -629,6 +553,9 @@ protected:
 
 	/** True to allow scrolling by using touch input. */
 	bool bEnableTouchScrolling = true;
+
+	/** If true, touch input events will pass through to widgets under the ScrollBox, while still being handled by the ScrollBox. */
+	bool bConsumePointerInput = true;
 
 	/** The speed of interpolation for the scrolling animation */
 	float ScrollingAnimationInterpolationSpeed = 15.f;
@@ -657,6 +584,8 @@ protected:
 	bool bAllowsRightClickDragScrolling : 1;
 	
 	bool bTouchPanningCapture : 1;
+
+	bool bIsFocusable : 1;
 };
 
 class SScrollPanel : public SPanel

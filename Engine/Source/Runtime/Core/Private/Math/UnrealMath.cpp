@@ -12,6 +12,7 @@
 #include "Math/Matrix.h"
 #include "Math/Quat.h"
 #include "Math/Vector.h"
+#include "Math/Vector2D.h"
 #include "Math/Vector4.h"
 
 DEFINE_LOG_CATEGORY(LogUnrealMath);
@@ -221,7 +222,7 @@ UE::Math::TRotator<T> UE::Math::TVector<T>::ToOrientationRotator() const
 }
 
 template<typename T>
-UE::Math::TVector<T> UE::Math::TVector<T>::SlerpVectorToDirection(UE::Math::TVector<T>& V, UE::Math::TVector<T>& Direction, T Alpha)
+UE::Math::TVector<T> UE::Math::TVector<T>::SlerpVectorToDirection(const UE::Math::TVector<T>& V, const UE::Math::TVector<T>& Direction, T Alpha)
 {
 	using TVector = UE::Math::TVector<T>;
 	using TQuat = UE::Math::TQuat<T>;
@@ -238,7 +239,7 @@ UE::Math::TVector<T> UE::Math::TVector<T>::SlerpVectorToDirection(UE::Math::TVec
 }
 
 template<typename T>
-UE::Math::TVector<T> UE::Math::TVector<T>::SlerpNormals(UE::Math::TVector<T>& NormalA, UE::Math::TVector<T>& NormalB, T Alpha)
+UE::Math::TVector<T> UE::Math::TVector<T>::SlerpNormals(const UE::Math::TVector<T>& NormalA, const UE::Math::TVector<T>& NormalB, T Alpha)
 {
 	using TVector = UE::Math::TVector<T>;
 	using TQuat = UE::Math::TQuat<T>;
@@ -326,17 +327,18 @@ UE::Math::TQuat<T> UE::Math::TVector4<T>::ToOrientationQuat() const
 	return RotationQuat;
 }
 
-FVector FMath::ClosestPointOnLine(const FVector& LineStart, const FVector& LineEnd, const FVector& Point)
+template <typename T>
+UE::Math::TVector<T> FMath::ClosestPointOnLine(const UE::Math::TVector<T>& LineStart, const UE::Math::TVector<T>& LineEnd, const UE::Math::TVector<T>& Point)
 {
 	// Solve to find alpha along line that is closest point
 	// Weisstein, Eric W. "Point-Line Distance--3-Dimensional." From MathWorld--A Switchram Web Resource. http://mathworld.wolfram.com/Point-LineDistance3-Dimensional.html 
-	const FVector::FReal A = (LineStart - Point) | (LineEnd - LineStart);
-	const FVector::FReal B = (LineEnd - LineStart).SizeSquared();
+	const T A = (LineStart - Point) | (LineEnd - LineStart);
+	const T B = (LineEnd - LineStart).SizeSquared();
 	// This should be robust to B == 0 (resulting in NaN) because clamp should return 1.
-	const FVector::FReal T = FMath::Clamp<FVector::FReal>(-A/B, 0.f, 1.f);
+	const T Time = FMath::Clamp<T>(-A/B, 0.f, 1.f);
 
 	// Generate closest point
-	FVector ClosestPoint = LineStart + (T * (LineEnd - LineStart));
+	UE::Math::TVector<T> ClosestPoint = LineStart + (Time * (LineEnd - LineStart));
 
 	return ClosestPoint;
 }
@@ -656,14 +658,14 @@ namespace Math
 		if (SingularityTest < -SINGULARITY_THRESHOLD)
 		{
 			Pitch = -90.f;
-			Yaw = (FMath::Atan2(YawY, YawX) * RAD_TO_DEG);
-			Roll = FRotator3f::NormalizeAxis(-Yaw - (2.f * FMath::Atan2(X, W) * RAD_TO_DEG));
+			Yaw = FRotator3f::NormalizeAxis(-2.0f * FMath::Atan2(X, W) * RAD_TO_DEG);
+			Roll = 0.f;
 		}
 		else if (SingularityTest > SINGULARITY_THRESHOLD)
 		{
 			Pitch = 90.f;
-			Yaw = (FMath::Atan2(YawY, YawX) * RAD_TO_DEG);
-			Roll = FRotator3f::NormalizeAxis(Yaw - (2.f * FMath::Atan2(X, W) * RAD_TO_DEG));
+			Yaw = FRotator3f::NormalizeAxis(2.0f * FMath::Atan2(X, W) * RAD_TO_DEG);
+			Roll = 0.f;
 		}
 		else
 		{
@@ -700,14 +702,14 @@ namespace Math
 		if (SingularityTest < -SINGULARITY_THRESHOLD)
 		{
 			Pitch = -90.0;
-			Yaw = (FMath::Atan2(YawY, YawX) * RAD_TO_DEG);
-			Roll = FRotator3d::NormalizeAxis(-Yaw - (2.0 * FMath::Atan2(X, W) * RAD_TO_DEG));
+			Yaw = FRotator3d::NormalizeAxis(-2.0 * FMath::Atan2(X, W) * RAD_TO_DEG);
+			Roll = 0.0;
 		}
 		else if (SingularityTest > SINGULARITY_THRESHOLD)
 		{
 			Pitch = 90.0;
-			Yaw = (FMath::Atan2(YawY, YawX) * RAD_TO_DEG);
-			Roll = FRotator3d::NormalizeAxis(Yaw - (2.0 * FMath::Atan2(X, W) * RAD_TO_DEG));
+			Yaw = FRotator3d::NormalizeAxis(2.0 * FMath::Atan2(X, W) * RAD_TO_DEG);
+			Roll = 0.0;
 		}
 		else
 		{
@@ -1688,20 +1690,23 @@ CORE_API float FMath::PointDistToLine(const FVector &Point, const FVector &Direc
 	return (float)(OutClosestPoint-Point).Size();		// LWC_TODO: Precision loss
 }
 
-FVector FMath::ClosestPointOnSegment(const FVector &Point, const FVector &StartPoint, const FVector &EndPoint)
+template <typename T>
+UE::Math::TVector<T> FMath::ClosestPointOnSegment(const UE::Math::TVector<T>&Point, const UE::Math::TVector<T>&StartPoint, const UE::Math::TVector<T>&EndPoint)
 {
-	const FVector Segment = EndPoint - StartPoint;
-	const FVector VectToPoint = Point - StartPoint;
+	using VectorType = UE::Math::TVector<T>;
+
+	const VectorType Segment = EndPoint - StartPoint;
+	const VectorType VectToPoint = Point - StartPoint;
 
 	// See if closest point is before StartPoint
-	const FVector::FReal Dot1 = VectToPoint | Segment;
+	const T Dot1 = VectToPoint | Segment;
 	if( Dot1 <= 0 )
 	{
 		return StartPoint;
 	}
 
 	// See if closest point is beyond EndPoint
-	const FVector::FReal Dot2 = Segment | Segment;
+	const T Dot2 = Segment | Segment;
 	if( Dot2 <= Dot1 )
 	{
 		return EndPoint;
@@ -1711,20 +1716,23 @@ FVector FMath::ClosestPointOnSegment(const FVector &Point, const FVector &StartP
 	return StartPoint + Segment * (Dot1 / Dot2);
 }
 
-FVector2D FMath::ClosestPointOnSegment2D(const FVector2D &Point, const FVector2D &StartPoint, const FVector2D &EndPoint)
+template <typename T>
+UE::Math::TVector2<T> FMath::ClosestPointOnSegment2D(const UE::Math::TVector2<T>& Point, const UE::Math::TVector2<T>& StartPoint, const UE::Math::TVector2<T>& EndPoint)
 {
-	const FVector2D Segment = EndPoint - StartPoint;
-	const FVector2D VectToPoint = Point - StartPoint;
+	using VectorType = UE::Math::TVector2<T>;
+
+	const VectorType Segment = EndPoint - StartPoint;
+	const VectorType VectToPoint = Point - StartPoint;
 
 	// See if closest point is before StartPoint
-	const FVector2D::FReal Dot1 = VectToPoint | Segment;
+	const T Dot1 = VectToPoint | Segment;
 	if (Dot1 <= 0)
 	{
 		return StartPoint;
 	}
 
 	// See if closest point is beyond EndPoint
-	const FVector2D::FReal Dot2 = Segment | Segment;
+	const T Dot2 = Segment | Segment;
 	if (Dot2 <= Dot1)
 	{
 		return EndPoint;
@@ -1746,9 +1754,12 @@ float FMath::PointDistToSegmentSquared(const FVector &Point, const FVector &Star
 	return float((Point - ClosestPoint).SizeSquared());	// LWC_TODO: Precision loss
 }
 
+template<typename T>
 struct SegmentDistToSegment_Solver
 {
-	SegmentDistToSegment_Solver(const FVector& InA1, const FVector& InB1, const FVector& InA2, const FVector& InB2):
+	using VectorType = UE::Math::TVector<T>;
+
+	SegmentDistToSegment_Solver(const VectorType& InA1, const VectorType& InB1, const VectorType& InA2, const VectorType& InB2):
 		bLinesAreNearlyParallel(false),
 		A1(InA1),
 		A2(InA2),
@@ -1760,28 +1771,27 @@ struct SegmentDistToSegment_Solver
 
 	bool bLinesAreNearlyParallel;
 
-	const FVector& A1;
-	const FVector& A2;
+	const VectorType& A1;
+	const VectorType& A2;
+	const VectorType S1;
+	const VectorType S2;
+	const VectorType S3;
 
-	const FVector S1;
-	const FVector S2;
-	const FVector S3;
-
-	void Solve(FVector& OutP1, FVector& OutP2)
+	void Solve(VectorType& OutP1, VectorType& OutP2)
 	{
-		const FVector::FReal Dot11 = S1 | S1;
-		const FVector::FReal Dot12 = S1 | S2;
-		const FVector::FReal Dot13 = S1 | S3;
-		const FVector::FReal Dot22 = S2 | S2;
-		const FVector::FReal Dot23 = S2 | S3;
+		const T Dot11 = S1 | S1;
+		const T Dot12 = S1 | S2;
+		const T Dot13 = S1 | S3;
+		const T Dot22 = S2 | S2;
+		const T Dot23 = S2 | S3;
 
-		const FVector::FReal D = Dot11*Dot22 - Dot12*Dot12;
+		const T D = Dot11*Dot22 - Dot12*Dot12;
 
-		FVector::FReal D1 = D;
-		FVector::FReal D2 = D;
+		T D1 = D;
+		T D2 = D;
 
-		FVector::FReal N1;
-		FVector::FReal N2;
+		T N1;
+		T N2;
 
 		if (bLinesAreNearlyParallel || D < UE_KINDA_SMALL_NUMBER)
 		{
@@ -1855,8 +1865,8 @@ struct SegmentDistToSegment_Solver
 		}
 
 		// finally do the division to get the points' location
-		const FVector::FReal T1 = (FMath::Abs(N1) < UE_KINDA_SMALL_NUMBER ? 0.f : N1 / D1);
-		const FVector::FReal T2 = (FMath::Abs(N2) < UE_KINDA_SMALL_NUMBER ? 0.f : N2 / D2);
+		const T T1 = (FMath::Abs(N1) < UE_KINDA_SMALL_NUMBER ? 0.f : N1 / D1);
+		const T T2 = (FMath::Abs(N2) < UE_KINDA_SMALL_NUMBER ? 0.f : N2 / D2);
 
 		// return the closest points
 		OutP1 = A1 + T1 * S1;
@@ -1864,12 +1874,15 @@ struct SegmentDistToSegment_Solver
 	}
 };
 
-void FMath::SegmentDistToSegmentSafe(FVector A1, FVector B1, FVector A2, FVector B2, FVector& OutP1, FVector& OutP2)
+template<typename T>
+void FMath::SegmentDistToSegmentSafe(UE::Math::TVector<T> A1, UE::Math::TVector<T> B1, UE::Math::TVector<T> A2, UE::Math::TVector<T> B2, UE::Math::TVector<T>& OutP1, UE::Math::TVector<T>& OutP2)
 {
-	SegmentDistToSegment_Solver Solver(A1, B1, A2, B2);
+	using VectorType = UE::Math::TVector<T>;
 
-	const FVector S1_norm = Solver.S1.GetSafeNormal();
-	const FVector S2_norm = Solver.S2.GetSafeNormal();
+	SegmentDistToSegment_Solver<T> Solver(A1, B1, A2, B2);
+
+	const VectorType S1_norm = Solver.S1.GetSafeNormal();
+	const VectorType S2_norm = Solver.S2.GetSafeNormal();
 
 	const bool bS1IsPoint = S1_norm.IsZero();
 	const bool bS2IsPoint = S2_norm.IsZero();
@@ -1891,10 +1904,10 @@ void FMath::SegmentDistToSegmentSafe(FVector A1, FVector B1, FVector A2, FVector
 	}
 	else
 	{
-		const	FVector::FReal	Dot11_norm = S1_norm | S1_norm;	// always >= 0
-		const	FVector::FReal	Dot22_norm = S2_norm | S2_norm;	// always >= 0
-		const	FVector::FReal	Dot12_norm = S1_norm | S2_norm;
-		const	FVector::FReal	D_norm	= Dot11_norm*Dot22_norm - Dot12_norm*Dot12_norm;	// always >= 0
+		const T Dot11_norm = S1_norm | S1_norm;	// always >= 0
+		const T Dot22_norm = S2_norm | S2_norm;	// always >= 0
+		const T Dot12_norm = S1_norm | S2_norm;
+		const T D_norm = Dot11_norm * Dot22_norm - Dot12_norm * Dot12_norm;	// always >= 0
 
 		Solver.bLinesAreNearlyParallel = D_norm < UE_KINDA_SMALL_NUMBER;
 		Solver.Solve(OutP1, OutP2);
@@ -2613,20 +2626,21 @@ CORE_API FVector2D FMath::Vector2DInterpConstantTo( const FVector2D& Current, co
 	return Target;
 }
 
-CORE_API FVector2D FMath::Vector2DInterpTo( const FVector2D& Current, const FVector2D& Target, float DeltaTime, float InterpSpeed )
+template <typename T>
+CORE_API UE::Math::TVector2<T> FMath::Vector2DInterpTo( const UE::Math::TVector2<T>& Current, const UE::Math::TVector2<T>& Target, float DeltaTime, float InterpSpeed )
 {
 	if( InterpSpeed <= 0.f )
 	{
 		return Target;
 	}
 
-	const FVector2D Dist = Target - Current;
-	if( Dist.SizeSquared() < UE_KINDA_SMALL_NUMBER )
+	const UE::Math::TVector2<T> Dist = Target - Current;
+	if( Dist.SizeSquared() < static_cast<typename UE::Math::TVector2<T>::FReal>(UE_KINDA_SMALL_NUMBER) )
 	{
 		return Target;
 	}
 
-	const FVector2D DeltaMove = Dist * FMath::Clamp<float>(DeltaTime * InterpSpeed, 0.f, 1.f);
+	const UE::Math::TVector2<T> DeltaMove = Dist * static_cast<typename UE::Math::TVector2<T>::FReal>(FMath::Clamp(DeltaTime * InterpSpeed, 0.f, 1.f));
 	return Current + DeltaMove;
 }
 
@@ -3692,7 +3706,19 @@ template struct UE::Math::TQuat<float>;
 template struct UE::Math::TQuat<double>;
 template struct UE::Math::TVector<float>;
 template struct UE::Math::TVector<double>;
+template struct UE::Math::TVector2<float>;
+template struct UE::Math::TVector2<double>;
 template struct UE::Math::TVector4<float>;
 template struct UE::Math::TVector4<double>;
 template struct UE::Math::TMatrix<float>;
 template struct UE::Math::TMatrix<double>;
+template CORE_API void FMath::SegmentDistToSegmentSafe<float>(UE::Math::TVector<float> A1, UE::Math::TVector<float> B1, UE::Math::TVector<float> A2, UE::Math::TVector<float> B2, UE::Math::TVector<float>& OutP1, UE::Math::TVector<float>& OutP2);
+template CORE_API void FMath::SegmentDistToSegmentSafe<double>(UE::Math::TVector<double> A1, UE::Math::TVector<double> B1, UE::Math::TVector<double> A2, UE::Math::TVector<double> B2, UE::Math::TVector<double>& OutP1, UE::Math::TVector<double>& OutP2);
+template CORE_API UE::Math::TVector<float> FMath::ClosestPointOnLine(const UE::Math::TVector<float>& LineStart, const UE::Math::TVector<float>& LineEnd, const UE::Math::TVector<float>& Point);
+template CORE_API UE::Math::TVector<double> FMath::ClosestPointOnLine(const UE::Math::TVector<double>& LineStart, const UE::Math::TVector<double>& LineEnd, const UE::Math::TVector<double>& Point);
+template CORE_API UE::Math::TVector<float> FMath::ClosestPointOnSegment(const UE::Math::TVector<float>& Point, const UE::Math::TVector<float>& StartPoint, const UE::Math::TVector<float>& EndPoint);
+template CORE_API UE::Math::TVector<double> FMath::ClosestPointOnSegment(const UE::Math::TVector<double>& Point, const UE::Math::TVector<double>& StartPoint, const UE::Math::TVector<double>& EndPoint);
+template CORE_API UE::Math::TVector2<float> FMath::ClosestPointOnSegment2D(const UE::Math::TVector2<float>& Point, const UE::Math::TVector2<float>& StartPoint, const UE::Math::TVector2<float>& EndPoint);
+template CORE_API UE::Math::TVector2<double> FMath::ClosestPointOnSegment2D(const UE::Math::TVector2<double>& Point, const UE::Math::TVector2<double>& StartPoint, const UE::Math::TVector2<double>& EndPoint);
+template CORE_API UE::Math::TVector2<float> FMath::Vector2DInterpTo(const UE::Math::TVector2<float>& Current, const UE::Math::TVector2<float>& Target, float DeltaTime, float InterpSpeed);
+template CORE_API UE::Math::TVector2<double> FMath::Vector2DInterpTo(const UE::Math::TVector2<double>& Current, const UE::Math::TVector2<double>& Target, float DeltaTime, float InterpSpeed);

@@ -5,6 +5,7 @@
 #include "Rigs/RigHierarchyController.h"
 #include "Units/RigUnitContext.h"
 #include "ControlRig.h"
+#include "ModularRig.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Units/Execution/RigUnit_PrepareForExecution.h"
 
@@ -70,7 +71,7 @@ FRigUnit_AddParent_Execute()
 	FRigHierarchyEnableControllerBracket EnableController(ExecuteContext.Hierarchy, true);
 	if(URigHierarchyController* Controller = ExecuteContext.Hierarchy->GetController(true))
 	{
-		Controller->AddParent(ChildElement, ParentElement, 0.f, true, false);
+		Controller->AddParent(ChildElement, ParentElement, 0.f, true, false, DisplayLabel);
 	}
 }
 
@@ -99,6 +100,37 @@ FRigUnit_SetDefaultParent_Execute()
 	if(URigHierarchyController* Controller = ExecuteContext.Hierarchy->GetController(true))
 	{
 		Controller->AddParent(ChildElement, ParentElement, 1.0f, true, true);
+	}
+}
+
+FRigUnit_AddAvailableSpaces_Execute()
+{
+	if(!FRigUnit_DynamicHierarchyBase::IsValidToRunInContext(ExecuteContext, true))
+	{
+		return;
+	}
+	
+	FRigControlElement* ControlElement = ExecuteContext.Hierarchy->Find<FRigControlElement>(Control);
+	if(ControlElement == nullptr)
+	{
+		UE_CONTROLRIG_RIGUNIT_REPORT_WARNING(TEXT("Control item %s does not exist."), *Control.ToString())
+		return;
+	}
+
+	FRigHierarchyEnableControllerBracket EnableController(ExecuteContext.Hierarchy, true);
+	if(URigHierarchyController* Controller = ExecuteContext.Hierarchy->GetController(true))
+	{
+		for(const FRigElementKeyWithLabel& Space : Spaces)
+		{
+			if(const FRigTransformElement* TransformElement = ExecuteContext.Hierarchy->Find<FRigTransformElement>(Space.Key))
+			{
+				(void)Controller->AddAvailableSpace(ControlElement, TransformElement, Space.Label);
+			}
+			else
+			{
+				UE_CONTROLRIG_RIGUNIT_REPORT_WARNING(TEXT("Space %s does not exist."), *Space.Key.ToString())
+			}
+		}
 	}
 }
 
@@ -183,8 +215,8 @@ FRigUnit_SwitchParent_Execute()
 		default:
 		{
 			FString FailureReason;
-			static const URigHierarchy::TElementDependencyMap EmptyDependencyMap;
-			if(!ExecuteContext.Hierarchy->SwitchToParent(ChildElement, ParentElement, false, true, EmptyDependencyMap, &FailureReason))
+			static const FNoDependenciesProvider NoDependencyProvider;
+			if(!ExecuteContext.Hierarchy->SwitchToParent(ChildElement, ParentElement, false, true, NoDependencyProvider, &FailureReason))
 			{
 				if(!FailureReason.IsEmpty())
 				{
@@ -196,7 +228,7 @@ FRigUnit_SwitchParent_Execute()
 			// during construction event also change the initial weights
 			if(ExecuteContext.IsRunningConstructionEvent())
 			{
-				if(!ExecuteContext.Hierarchy->SwitchToParent(ChildElement, ParentElement, true, true, EmptyDependencyMap, &FailureReason))
+				if(!ExecuteContext.Hierarchy->SwitchToParent(ChildElement, ParentElement, true, true, NoDependencyProvider, &FailureReason))
 				{
 					if(!FailureReason.IsEmpty())
 					{
@@ -306,18 +338,67 @@ FRigUnit_HierarchyImportFromSkeleton_Execute()
 	{
 		FRigHierarchyControllerInstructionBracket InstructionBracket(Controller, ExecuteContext.GetInstructionIndex());
 		
-		if(const USkeletalMeshComponent* SkelMeshComponent = ExecuteContext.UnitContext.DataSourceRegistry->RequestSource<USkeletalMeshComponent>(UControlRig::OwnerComponent))
+		USkeleton* Skeleton = nullptr;
+		const FReferenceSkeleton* ReferenceSkeleton = nullptr;
+
+		const USkeletalMeshComponent* SkelMeshComponent = ExecuteContext.UnitContext.DataSourceRegistry->RequestSource<USkeletalMeshComponent>(UControlRig::OwnerComponent);
+		if (SkelMeshComponent != nullptr)
 		{
-			if(SkelMeshComponent->GetSkeletalMeshAsset())
+			if (SkelMeshComponent->GetSkeletalMeshAsset())
 			{
-				const FReferenceSkeleton& ReferenceSkeleton = SkelMeshComponent->GetSkeletalMeshAsset()->GetRefSkeleton();
-				Items = Controller->ImportBones(ReferenceSkeleton, NameSpace, false, false, false, false);
-				if(bIncludeCurves)
+				Skeleton = SkelMeshComponent->GetSkeletalMeshAsset()->GetSkeleton();
+				ReferenceSkeleton = &SkelMeshComponent->GetSkeletalMeshAsset()->GetRefSkeleton();
+			}
+		}
+		else
+		{
+			Skeleton = ExecuteContext.UnitContext.DataSourceRegistry->RequestSource<USkeleton>(UControlRig::OwnerComponent);
+			if (Skeleton != nullptr)
+			{
+				ReferenceSkeleton = &Skeleton->GetReferenceSkeleton();
+			}
+		}
+
+		if(ReferenceSkeleton != nullptr)
+		{
+			if (bIncludeVirtualBones)
+			{
+				Items = Controller->ImportBones(*ReferenceSkeleton, NameSpace, false, false, false, false);
+			}
+			else
+			{
+				const TArray<FMeshBoneInfo>& BoneInfos = ReferenceSkeleton->GetRefBoneInfo();
+				const TArray<FTransform>& BoneTransforms = ReferenceSkeleton->GetRefBonePose();
+
+				TArray<FMeshBoneInfo> FilteredBoneInfos;
+				TArray<FTransform> FilteredBoneTransforms;
+
+				const int32 NumBones = BoneInfos.Num();
+				for (int32 Index = 0; Index < NumBones; ++Index)
 				{
-					if(USkeleton* Skeleton = SkelMeshComponent->GetSkeletalMeshAsset()->GetSkeleton())
+					const FMeshBoneInfo& MeshBoneInfo = BoneInfos[Index];
+					const FTransform& BoneTransform = BoneTransforms[Index];
+
+					if (VirtualBoneNameHelpers::CheckVirtualBonePrefix(MeshBoneInfo.Name.ToString()))
 					{
-						Items.Append(Controller->ImportCurves(Skeleton, NameSpace, false, false, false));
+						continue;
 					}
+					FilteredBoneInfos.Add(MeshBoneInfo);
+					FilteredBoneTransforms.Add(BoneTransform);
+				}
+
+				Items = Controller->ImportBones(FilteredBoneInfos, FilteredBoneTransforms, NameSpace, false, false, false, false);
+			}
+
+			if(bIncludeCurves && Skeleton != nullptr)
+			{
+				Items.Append(Controller->ImportCurves(Skeleton, NameSpace, false, false, false));
+			}
+			if(bIncludeMeshSockets && SkelMeshComponent != nullptr)
+			{
+				if(USkeletalMesh* SkeletalMesh = SkelMeshComponent->GetSkeletalMeshAsset())
+				{
+					Items.Append(Controller->ImportSocketsFromSkeletalMesh(SkeletalMesh, NameSpace, false, false, false));
 				}
 			}
 		}
@@ -423,6 +504,7 @@ void FRigUnit_HierarchyAddControl_ShapeSettings::Configure(FRigControlSettings& 
 	OutSettings.bShapeVisible = bVisible;
 	OutSettings.ShapeName = Name;
 	OutSettings.ShapeColor = Color;
+	OutSettings.ShapeTransform = Transform;
 }
 
 void FRigUnit_HierarchyAddControl_ProxySettings::ConfigureFrom(const FRigControlElement* InControlElement, const FRigControlSettings& InSettings)
@@ -780,6 +862,9 @@ void FRigUnit_HierarchyAddControlRotator_Settings::ConfigureFrom(const FRigContr
 	Proxy.ConfigureFrom(InControlElement, InSettings);
 	Limits.ConfigureFrom(InControlElement, InSettings);
 	Shape.ConfigureFrom(InControlElement, InSettings);
+
+	bUsePreferredRotationOrder = InSettings.bUsePreferredRotationOrder;
+	PreferredRotationOrder = InSettings.PreferredRotationOrder;
 }
 
 void FRigUnit_HierarchyAddControlRotator_Settings::Configure(FRigControlSettings& OutSettings) const
@@ -792,6 +877,9 @@ void FRigUnit_HierarchyAddControlRotator_Settings::Configure(FRigControlSettings
 	Proxy.Configure(OutSettings);
 	Limits.Configure(OutSettings);
 	Shape.Configure(OutSettings);
+
+	OutSettings.bUsePreferredRotationOrder = bUsePreferredRotationOrder;
+	OutSettings.PreferredRotationOrder = PreferredRotationOrder;
 }
 
 FRigUnit_HierarchyAddControlRotator_Execute()
@@ -835,15 +923,48 @@ FRigUnit_HierarchyAddControlRotator_Execute()
 
 void FRigUnit_HierarchyAddControlTransform_LimitSettings::ConfigureFrom(const FRigControlElement* InControlElement, const FRigControlSettings& InSettings)
 {
-	LimitTranslationX = InSettings.LimitEnabled[0];
-	LimitTranslationY = InSettings.LimitEnabled[1];
-	LimitTranslationZ = InSettings.LimitEnabled[2];
-	LimitPitch = InSettings.LimitEnabled[3];
-	LimitYaw = InSettings.LimitEnabled[4];
-	LimitRoll = InSettings.LimitEnabled[5];
-	LimitScaleX = InSettings.LimitEnabled[6];
-	LimitScaleY = InSettings.LimitEnabled[7];
-	LimitScaleZ = InSettings.LimitEnabled[8];
+	switch (InSettings.ControlType)
+	{
+		case ERigControlType::EulerTransform:
+		case ERigControlType::Transform:
+		{
+			LimitScaleX = InSettings.LimitEnabled[6];
+			LimitScaleY = InSettings.LimitEnabled[7];
+			LimitScaleZ = InSettings.LimitEnabled[8];
+			// fall through
+		}
+		case ERigControlType::TransformNoScale:
+		{
+			LimitPitch = InSettings.LimitEnabled[3];
+			LimitYaw = InSettings.LimitEnabled[4];
+			LimitRoll = InSettings.LimitEnabled[5];
+			// fall through
+		}
+		case ERigControlType::Position:
+		case ERigControlType::Scale:
+		case ERigControlType::Rotator:
+		{
+			LimitTranslationZ = InSettings.LimitEnabled[2];
+			// fall through
+		}
+		case ERigControlType::Vector2D:
+		{
+			LimitTranslationY = InSettings.LimitEnabled[1];
+			// fall through
+		}
+		case ERigControlType::Integer:
+		case ERigControlType::Float:
+		case ERigControlType::ScaleFloat:
+		{
+			LimitTranslationX = InSettings.LimitEnabled[0];
+			// fall through
+		}
+		case ERigControlType::Bool:
+		default:
+		{
+		}
+	}
+
 	MinValue = InSettings.MinimumValue.Get<FRigControlValue::FEulerTransform_Float>().ToTransform();
 	MaxValue = InSettings.MaximumValue.Get<FRigControlValue::FEulerTransform_Float>().ToTransform();
 	bDrawLimits = InSettings.bDrawLimits;
@@ -852,15 +973,47 @@ void FRigUnit_HierarchyAddControlTransform_LimitSettings::ConfigureFrom(const FR
 void FRigUnit_HierarchyAddControlTransform_LimitSettings::Configure(FRigControlSettings& OutSettings) const
 {
 	OutSettings.SetupLimitArrayForType(false, false, false);
-	OutSettings.LimitEnabled[0] = LimitTranslationX;
-	OutSettings.LimitEnabled[1] = LimitTranslationY;
-	OutSettings.LimitEnabled[2] = LimitTranslationZ;
-	OutSettings.LimitEnabled[3] = LimitPitch;
-	OutSettings.LimitEnabled[4] = LimitYaw;
-	OutSettings.LimitEnabled[5] = LimitRoll;
-	OutSettings.LimitEnabled[6] = LimitScaleX;
-	OutSettings.LimitEnabled[7] = LimitScaleY;
-	OutSettings.LimitEnabled[8] = LimitScaleZ;
+
+	switch (OutSettings.ControlType)
+	{
+	case ERigControlType::EulerTransform:
+	case ERigControlType::Transform:
+		{
+			OutSettings.LimitEnabled[6] = LimitScaleX;
+			OutSettings.LimitEnabled[7] = LimitScaleY;
+			OutSettings.LimitEnabled[8] = LimitScaleZ;
+			// fall through
+		}
+	case ERigControlType::TransformNoScale:
+		{
+			OutSettings.LimitEnabled[3] = LimitPitch;
+			OutSettings.LimitEnabled[4] = LimitYaw;
+			OutSettings.LimitEnabled[5] = LimitRoll;
+			// fall through
+		}
+	case ERigControlType::Position:
+	case ERigControlType::Scale:
+	case ERigControlType::Rotator:
+		{
+			OutSettings.LimitEnabled[2] = LimitTranslationZ;
+			// fall through
+		}
+	case ERigControlType::Vector2D:
+		{
+			OutSettings.LimitEnabled[1] = LimitTranslationY;
+			// fall through
+		}
+	case ERigControlType::Integer:
+	case ERigControlType::Float:
+	case ERigControlType::ScaleFloat:
+		{
+			OutSettings.LimitEnabled[0] = LimitTranslationX;
+		}
+	case ERigControlType::Bool:
+	default:
+		{
+		}
+	}
 	OutSettings.MinimumValue = FRigControlValue::Make<FRigControlValue::FEulerTransform_Float>(MinValue);
 	OutSettings.MaximumValue = FRigControlValue::Make<FRigControlValue::FEulerTransform_Float>(MaxValue);
 	OutSettings.bDrawLimits = bDrawLimits;
@@ -944,10 +1097,14 @@ FRigUnit_HierarchyAddAnimationChannelBool_Execute()
 		return;
 	}
 
-	const FString NameStr = Name.ToString();
-	if (NameStr.Contains(TEXT(":")))
+	const FRigHierarchyModulePath ModulePath(Name);
+	if (ModulePath.UsesModuleNameFormat())
 	{
-		UE_CONTROLRIG_RIGUNIT_REPORT_ERROR(TEXT("Animation channel name %s contains invalid ':' character."), *NameStr);
+		UE_CONTROLRIG_RIGUNIT_REPORT_ERROR(TEXT("Animation channel name %s contains invalid ':' character."), *ModulePath.GetPath());
+	}
+	if (ModulePath.UsesModuleNameFormat())
+	{
+		UE_CONTROLRIG_RIGUNIT_REPORT_ERROR(TEXT("Animation channel name %s contains invalid '/' character."), *ModulePath.GetPath());
 	}
 
 	Item.Reset();
@@ -989,10 +1146,14 @@ FRigUnit_HierarchyAddAnimationChannelFloat_Execute()
 		return;
 	}
 
-	const FString NameStr = Name.ToString();
-	if (NameStr.Contains(TEXT(":")))
+	const FRigHierarchyModulePath ModulePath(Name);
+	if (ModulePath.UsesModuleNameFormat())
 	{
-		UE_CONTROLRIG_RIGUNIT_REPORT_ERROR(TEXT("Animation channel name %s contains invalid ':' character."), *NameStr);
+		UE_CONTROLRIG_RIGUNIT_REPORT_ERROR(TEXT("Animation channel name %s contains invalid ':' character."), *ModulePath.GetPath());
+	}
+	if (ModulePath.UsesModuleNameFormat())
+	{
+		UE_CONTROLRIG_RIGUNIT_REPORT_ERROR(TEXT("Animation channel name %s contains invalid '/' character."), *ModulePath.GetPath());
 	}
 
 	Item.Reset();
@@ -1035,12 +1196,15 @@ FRigUnit_HierarchyAddAnimationChannelScaleFloat_Execute()
 		return;
 	}
 
-	const FString NameStr = Name.ToString();
-	if (NameStr.Contains(TEXT(":")))
+	const FRigHierarchyModulePath ModulePath(Name);
+	if (ModulePath.UsesModuleNameFormat())
 	{
-		UE_CONTROLRIG_RIGUNIT_REPORT_ERROR(TEXT("Animation channel name %s contains invalid ':' character."), *NameStr);
+		UE_CONTROLRIG_RIGUNIT_REPORT_ERROR(TEXT("Animation channel name %s contains invalid ':' character."), *ModulePath.GetPath());
 	}
-
+	if (ModulePath.UsesModuleNameFormat())
+	{
+		UE_CONTROLRIG_RIGUNIT_REPORT_ERROR(TEXT("Animation channel name %s contains invalid '/' character."), *ModulePath.GetPath());
+	}
 
 	Item.Reset();
 
@@ -1082,12 +1246,15 @@ FRigUnit_HierarchyAddAnimationChannelInteger_Execute()
 		return;
 	}
 
-	const FString NameStr = Name.ToString();
-	if (NameStr.Contains(TEXT(":")))
+	const FRigHierarchyModulePath ModulePath(Name);
+	if (ModulePath.UsesModuleNameFormat())
 	{
-		UE_CONTROLRIG_RIGUNIT_REPORT_ERROR(TEXT("Animation channel name %s contains invalid ':' character."), *NameStr);
+		UE_CONTROLRIG_RIGUNIT_REPORT_ERROR(TEXT("Animation channel name %s contains invalid ':' character."), *ModulePath.GetPath());
 	}
-
+	if (ModulePath.UsesModuleNameFormat())
+	{
+		UE_CONTROLRIG_RIGUNIT_REPORT_ERROR(TEXT("Animation channel name %s contains invalid '/' character."), *ModulePath.GetPath());
+	}
 
 	Item.Reset();
 
@@ -1138,12 +1305,15 @@ FRigUnit_HierarchyAddAnimationChannelVector2D_Execute()
 		return;
 	}
 
-	const FString NameStr = Name.ToString();
-	if (NameStr.Contains(TEXT(":")))
+	const FRigHierarchyModulePath ModulePath(Name);
+	if (ModulePath.UsesModuleNameFormat())
 	{
-		UE_CONTROLRIG_RIGUNIT_REPORT_ERROR(TEXT("Animation channel name %s contains invalid ':' character."), *NameStr);
+		UE_CONTROLRIG_RIGUNIT_REPORT_ERROR(TEXT("Animation channel name %s contains invalid ':' character."), *ModulePath.GetPath());
 	}
-
+	if (ModulePath.UsesModuleNameFormat())
+	{
+		UE_CONTROLRIG_RIGUNIT_REPORT_ERROR(TEXT("Animation channel name %s contains invalid '/' character."), *ModulePath.GetPath());
+	}
 
 	Item.Reset();
 
@@ -1186,12 +1356,15 @@ FRigUnit_HierarchyAddAnimationChannelVector_Execute()
 		return;
 	}
 
-	const FString NameStr = Name.ToString();
-	if (NameStr.Contains(TEXT(":")))
+	const FRigHierarchyModulePath ModulePath(Name);
+	if (ModulePath.UsesModuleNameFormat())
 	{
-		UE_CONTROLRIG_RIGUNIT_REPORT_ERROR(TEXT("Animation channel name %s contains invalid ':' character."), *NameStr);
+		UE_CONTROLRIG_RIGUNIT_REPORT_ERROR(TEXT("Animation channel name %s contains invalid ':' character."), *ModulePath.GetPath());
 	}
-
+	if (ModulePath.UsesModuleNameFormat())
+	{
+		UE_CONTROLRIG_RIGUNIT_REPORT_ERROR(TEXT("Animation channel name %s contains invalid '/' character."), *ModulePath.GetPath());
+	}
 
 	Item.Reset();
 
@@ -1235,12 +1408,15 @@ FRigUnit_HierarchyAddAnimationChannelScaleVector_Execute()
 		return;
 	}
 
-	const FString NameStr = Name.ToString();
-	if (NameStr.Contains(TEXT(":")))
+	const FRigHierarchyModulePath ModulePath(Name);
+	if (ModulePath.UsesModuleNameFormat())
 	{
-		UE_CONTROLRIG_RIGUNIT_REPORT_ERROR(TEXT("Animation channel name %s contains invalid ':' character."), *NameStr);
+		UE_CONTROLRIG_RIGUNIT_REPORT_ERROR(TEXT("Animation channel name %s contains invalid ':' character."), *ModulePath.GetPath());
 	}
-
+	if (ModulePath.UsesModuleNameFormat())
+	{
+		UE_CONTROLRIG_RIGUNIT_REPORT_ERROR(TEXT("Animation channel name %s contains invalid '/' character."), *ModulePath.GetPath());
+	}
 
 	Item.Reset();
 
@@ -1284,12 +1460,15 @@ FRigUnit_HierarchyAddAnimationChannelRotator_Execute()
 		return;
 	}
 
-	const FString NameStr = Name.ToString();
-	if (NameStr.Contains(TEXT(":")))
+	const FRigHierarchyModulePath ModulePath(Name);
+	if (ModulePath.UsesModuleNameFormat())
 	{
-		UE_CONTROLRIG_RIGUNIT_REPORT_ERROR(TEXT("Animation channel name %s contains invalid ':' character."), *NameStr);
+		UE_CONTROLRIG_RIGUNIT_REPORT_ERROR(TEXT("Animation channel name %s contains invalid ':' character."), *ModulePath.GetPath());
 	}
-
+	if (ModulePath.UsesModuleNameFormat())
+	{
+		UE_CONTROLRIG_RIGUNIT_REPORT_ERROR(TEXT("Animation channel name %s contains invalid '/' character."), *ModulePath.GetPath());
+	}
 
 	Item.Reset();
 

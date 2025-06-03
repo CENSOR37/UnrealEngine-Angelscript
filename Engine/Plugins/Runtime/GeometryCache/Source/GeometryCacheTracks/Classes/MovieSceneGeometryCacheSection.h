@@ -5,18 +5,20 @@
 #include "MovieSceneSection.h"
 #include "MovieSceneGeometryCacheSection.generated.h"
 
+#define UE_API GEOMETRYCACHETRACKS_API
+
 class UGeometryCache;
 struct FQualifiedFrameTime;
 
 USTRUCT(BlueprintType)
- struct GEOMETRYCACHETRACKS_API FMovieSceneGeometryCacheParams
+ struct FMovieSceneGeometryCacheParams
 {
 	GENERATED_BODY()
 
-	FMovieSceneGeometryCacheParams();
+	UE_API FMovieSceneGeometryCacheParams();
 
 	/** Gets the animation sequence length, not modified by play rate */
-	 float GetSequenceLength() const;
+	 UE_API float GetSequenceLength() const;
 	/** The animation this section plays */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "GeometryCache", DisplayName = "Geometry Cache")
 	TObjectPtr<UGeometryCache> GeometryCacheAsset;
@@ -76,6 +78,7 @@ protected:
 	virtual void GetSnapTimes(TArray<FFrameNumber>& OutSnapTimes, bool bGetSectionBorders) const override;
 	virtual TOptional<FFrameTime> GetOffsetTime() const override;
 	virtual void MigrateFrameTimes(FFrameRate SourceRate, FFrameRate DestinationRate) override;
+	virtual UObject* GetSourceObject() const override;
 
 	/** ~UObject interface */
 	virtual void PostLoad() override;
@@ -96,9 +99,4 @@ public:
 
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Channels/MovieSceneFloatChannel.h"
-#include "CoreMinimal.h"
-#include "GeometryCache.h"
-#include "GeometryCacheComponent.h"
-#endif
+#undef UE_API

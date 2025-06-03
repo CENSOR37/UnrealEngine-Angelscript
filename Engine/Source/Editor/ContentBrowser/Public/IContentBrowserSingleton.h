@@ -8,15 +8,19 @@
 #include "AssetRegistry/AssetData.h"
 #include "AssetTypeCategories.h"
 #include "AssetRegistry/ARFilter.h"
+#include "CollectionManagerModule.h"
 #include "CollectionManagerTypes.h"
 #include "ContentBrowserItem.h"
 #include "ContentBrowserDelegates.h"
 #include "ContentBrowserDataSubsystem.h"
+#include "Filters/CustomTextFilters.h"
+#include "ICollectionManager.h"
 #include "Misc/FilterCollection.h"
 #include "Framework/Views/ITypedTableView.h"
 #include "AssetThumbnail.h"
 #include "ContentBrowserItemPath.h"
 #include "Misc/NamePermissionList.h"
+#include "Filters/SBasicFilterBar.h"
 
 class FViewport;
 class IPlugin;
@@ -42,6 +46,11 @@ namespace EAssetViewType
 
 		MAX
 	};
+}
+
+namespace UE::Editor::ContentBrowser
+{
+	class IContentSource;
 }
 
 
@@ -93,6 +102,9 @@ struct FContentBrowserConfig
 	EAssetViewType::Type InitialAssetViewType;
 
 	/** Collection to view initially */
+	FCollectionRef SelectedCollection;
+
+	UE_DEPRECATED(5.6, "Use SelectedCollection instead.")
 	FCollectionNameType SelectedCollectionName;
 
 	/** If true, show the bottom toolbar which shows # of assets selected, view mode buttons, etc... */
@@ -135,7 +147,10 @@ struct FContentBrowserConfig
 		: ThumbnailLabel( EThumbnailLabel::ClassName )
 		, ThumbnailScale(0.1f)
 		, InitialAssetViewType(EAssetViewType::Tile)
+		, SelectedCollection(nullptr, NAME_None, ECollectionShareType::CST_Local)
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		, SelectedCollectionName( NAME_None, ECollectionShareType::CST_Local )
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		, bShowBottomToolbar(true)
 		, bCanShowClasses(true)
 		, bUseSourcesView(true)
@@ -149,6 +164,10 @@ struct FContentBrowserConfig
 		, bCanShowLockButton(true)
 		, bCanSetAsPrimaryBrowser(true)
 	{ }
+
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		FContentBrowserConfig& operator=(const FContentBrowserConfig&) = default;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 };
 
 
@@ -179,6 +198,9 @@ struct FAssetPickerConfig
 	/** The names of columns to hide by default in the column view */
 	TArray<FString> HiddenColumnNames;
 
+	/** The names of columns to hide by default in the list view, by default the Type column is hidden */
+	TArray<FString> ListHiddenColumnNames;
+
 	/** List of custom columns that fill out data with a callback */
 	TArray<FAssetViewCustomColumn> CustomColumns;
 
@@ -192,6 +214,9 @@ struct FAssetPickerConfig
 	EThumbnailSize InitialThumbnailSize;
 
 	/** Only display results in these collections */
+	TArray<FCollectionRef> CollectionsFilter;
+
+	UE_DEPRECATED(5.6, "Use CollectionsFilter instead.")
 	TArray<FCollectionNameType> Collections;
 
 	/** The asset that should be initially selected */
@@ -255,6 +280,9 @@ struct FAssetPickerConfig
 	/** If set, view settings will be saved and loaded for the asset view using this name in ini files */
 	FString SaveSettingsName;
 
+	/** If set, will use this name for filter bar saving purposes instead of the SaveSettingsName. */
+	TOptional<FString> FilterBarSaveSettingsNameOverride;
+	
 	/** If true, the search box will gain focus when the asset picker is created */
 	bool bFocusSearchBoxWhenOpened;
 
@@ -318,6 +346,7 @@ struct FAssetPickerConfig
 
 	FAssetPickerConfig()
 		: SelectionMode( ESelectionMode::Multi )
+		, ListHiddenColumnNames( { TEXT("Class") } )
 		, ThumbnailLabel( EThumbnailLabel::ClassName )
 		, ThumbnailScale(0.1f)
 		, InitialThumbnailSize(EThumbnailSize::Medium)
@@ -341,7 +370,39 @@ struct FAssetPickerConfig
 		, bSortByPathInColumnView(false)
 		, DefaultFilterMenuExpansion(EAssetTypeCategories::Basic)
 		, bUseSectionsForCustomFilterCategories(false)
-	{}
+	{
+		if (IsNewStyleEnabled())
+		{
+			// Default size in the new style AssetPicker will be Large
+			InitialThumbnailSize = EThumbnailSize::Large;
+		}
+	}
+
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
+	FAssetPickerConfig(const FAssetPickerConfig&) = default;
+	FAssetPickerConfig(FAssetPickerConfig&&) = default;
+
+	FAssetPickerConfig& operator=(const FAssetPickerConfig&) = default;
+	FAssetPickerConfig& operator=(FAssetPickerConfig&&) = default;
+
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+private:
+	static bool IsNewStyleEnabled()
+	{
+		static bool bIsNewStyleEnabled = [&]()
+		{
+			if (const IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("ContentBrowser.EnableNewStyle")))
+			{
+				ensureAlwaysMsgf(!EnumHasAnyFlags(CVar->GetFlags(), ECVF_Default), TEXT("The CVar should have already been set from commandline, @see: UnrealEdGlobals.cpp, UE::Editor::ContentBrowser::EnableContentBrowserNewStyleCVarRegistration."));
+				return CVar->GetBool();
+			}
+			return false;
+		}();
+
+		return bIsNewStyleEnabled;
+	}
 };
 
 /** A struct containing details about how the path picker should behave */
@@ -426,12 +487,16 @@ struct FCollectionPickerConfig
 	/** If true, users will be able to access the right-click menu of a collection */
 	bool AllowRightClickMenu;
 
+	/** The collection container to view */
+	TSharedPtr<ICollectionContainer> CollectionContainer;
+
 	/** Called when a collection was selected */
 	FOnCollectionSelected OnCollectionSelected;
 
 	FCollectionPickerConfig()
 		: AllowCollectionButtons(true)
 		, AllowRightClickMenu(true)
+		, CollectionContainer(FCollectionManagerModule::GetModule().Get().GetProjectCollectionContainer())
 		, OnCollectionSelected()
 	{}
 };
@@ -744,6 +809,9 @@ public:
 	/** Returns the Private Content Permission List */
 	virtual const TSharedPtr<FPathPermissionList>& GetShowPrivateContentPermissionList() = 0;
 
+	/** Returns the Internal Content Permission List */
+	virtual const TSharedPtr<FPathPermissionList>& GetShowEpicInternalContentPermissionList() = 0;
+
 	/** Declares the Private Content Permission List dirty */
 	virtual void SetPrivateContentPermissionListDirty() = 0;
 
@@ -766,4 +834,50 @@ public:
 	 * @return All alternative paths that represent the input path (not including the input path itself)
 	 */
 	virtual TArray<FString> GetAliasesForPath(const FSoftObjectPath& InPath) const = 0;
+
+	/** Adds a Custom Text Filter to the Filter List */
+	virtual void AddCustomTextFilter(const FCustomTextFilterData& FilterData, bool bApplyFilter) = 0;
+
+	/** Deletes the specified Custom Text Filter */
+	virtual void DeleteCustomTextFilterByLabel(const FText& FilterLabel) = 0;
+
+	/** Modifies the specified Custom Text Filter */
+	virtual void ModifyCustomTextFilterByLabel(const FCustomTextFilterData& FilterData, const FText& FilterLabel) = 0;
+
+	/** Gets whether the AssetView in the Content Browser is done filtering */
+	virtual bool IsAssetViewDoneFiltering() = 0;
+
+	/** Sets the AssetSearchBox text */
+	virtual void SetSearchText(const FText& NewText) = 0;
+
+	/** Toggle the Favorite status of the given folder list */
+	virtual void ToggleFolderFavorite(const TArray<FString>& FolderPaths) = 0;
+
+	/** Sets the Content Browser filter layout to either vertical or horizontal */
+	virtual void SetFilterLayout(EFilterBarLayout InFilterBarLayout) = 0;
+
+	/** Gets the current Content Browser filter layout */
+	virtual EFilterBarLayout GetFilterLayout() = 0;
+
+	/** Gets a pointer to the active filter container widget (Horizontal or Vertical), nullptr if neither is active */
+	virtual TSharedPtr<SWidget> GetActiveFilterContainer() = 0;
+
+	/** Docks the current content browser drawer as a tabbed content browser in a layout */
+	virtual void DockContentBrowserDrawer() = 0;
+
+	/** Factory delegate that instantiates a content source  */
+	DECLARE_DELEGATE_RetVal(TSharedRef<UE::Editor::ContentBrowser::IContentSource>, FContentSourceFactory)
+
+	/** Register a content source by name, causing it to appear in the content sources bar as selectable (if the bar is enabled)  */
+	virtual void RegisterContentSourceFactory(const FName& InContentSourceName, const FContentSourceFactory& InContentSourceFactory) = 0;
+
+	/** Unregister a content source by name */
+	virtual void UnregisterContentSourceFactory(const FName& InContentSourceName) = 0;
+
+	/** Execute a delegate for each registered content source factory */
+	virtual void ForEachContentSourceFactory(const TFunctionRef<void(const FName&, const FContentSourceFactory&)>& InFunction) = 0;
+
+	/** Delegate fired when a new content source factory is registered/unregistered */
+	DECLARE_MULTICAST_DELEGATE(FOnContentSourceFactoriesChanged)
+	virtual FOnContentSourceFactoriesChanged& OnContentSourceFactoriesChanged() = 0;
 };

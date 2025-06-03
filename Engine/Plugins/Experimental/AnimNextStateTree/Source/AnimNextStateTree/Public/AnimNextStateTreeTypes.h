@@ -11,7 +11,7 @@
 /**
  * Base struct for all AnimNext StateTree Evaluators.
  */
-USTRUCT(meta = (DisplayName = "AnimNext Evaluator Base", Hidden))
+USTRUCT(meta = (DisplayName = "UAF Evaluator Base", Hidden))
 struct ANIMNEXTSTATETREE_API FAnimNextStateTreeEvaluatorBase : public FStateTreeEvaluatorBase
 {
 	GENERATED_BODY()
@@ -20,8 +20,12 @@ struct ANIMNEXTSTATETREE_API FAnimNextStateTreeEvaluatorBase : public FStateTree
 /**
  * Base struct for all AnimNext StateTree Tasks.
  */
-USTRUCT(meta = (DisplayName = "AnimNext Task Base", Hidden))
+USTRUCT(meta = (DisplayName = "UAF Task Base", Hidden))
 struct ANIMNEXTSTATETREE_API FAnimNextStateTreeTaskBase : public FStateTreeTaskBase
 {
 	GENERATED_BODY()
+
+#if WITH_EDITOR
+	virtual void GetObjectReferences(TArray<const UObject*>& OutReferencedObjects, const FStateTreeDataView InstanceDataView) const {} 
+#endif // WITH_EDITOR
 };

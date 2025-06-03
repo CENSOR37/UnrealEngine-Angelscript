@@ -7,6 +7,7 @@
 #include "HAL/RunnableThread.h"
 #include "HAL/IConsoleManager.h"
 #include "HttpManager.h"
+#include "Misc/App.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Fork.h"
@@ -23,6 +24,14 @@ TAutoConsoleVariable<int32> CVarHttpMaxConcurrentRequests(
 	TEXT("The max number of http requests to run in parallel"),
 	ECVF_SaveForNextBoot
 );
+
+TAutoConsoleVariable<int32> CVarHttpDurationInQueueToWarnInSeconds(
+	TEXT("http.DurationInQueueToWarnInSeconds"),
+	10,
+	TEXT("If http request waited more than this duration in the queue, output a warning before starting")
+);
+
+extern TAutoConsoleVariable<bool> CVarHttpRemoveRequestUsingHttpThreadPolicyOnHttpThread;
 
 // Thread priority cvar (settable at runtime)
 // We declare these explicitly rather than just casting the cvar in case the enum changes in future
@@ -153,7 +162,6 @@ void FHttpThreadBase::StopThread()
 	bIsSingleThread = true;
 }
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
 void FHttpThreadBase::AddRequest(FHttpRequestCommon* Request)
 {
 	NewThreadedRequests.Enqueue(Request);
@@ -172,7 +180,6 @@ void FHttpThreadBase::GetCompletedRequests(TArray<FHttpRequestCommon*>& OutCompl
 		OutCompletedRequests.Add(Request);
 	}
 }
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 bool FHttpThreadBase::Init()
 {
@@ -207,7 +214,6 @@ void FHttpThreadBase::HttpThreadTick(float DeltaSeconds)
 {
 }
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
 bool FHttpThreadBase::StartThreadedRequest(FHttpRequestCommon* Request)
 {
 	return Request->StartThreadedRequest();
@@ -293,7 +299,7 @@ void FHttpThreadBase::StartRequestsWaitingInQueue(TArray<FHttpRequestCommon*>& R
 			RateLimitedThreadedRequests.RemoveAt(0);
 
 			float DurationInQueue = FPlatformTime::Seconds() - ReadyThreadedRequest->GetTimeStartedWaitingInQueue();
-			UE_CLOG(DurationInQueue > 10.0f, LogHttp, Warning, TEXT("Request (%p) waited in queue for %.2fs before starting"), ReadyThreadedRequest, DurationInQueue);
+			UE_CLOG(!FApp::IsUnattended() && DurationInQueue > CVarHttpDurationInQueueToWarnInSeconds.GetValueOnAnyThread(), LogHttp, Warning, TEXT("Request (%p) %s %s waited in queue for %.2fs before starting"), ReadyThreadedRequest, *ReadyThreadedRequest->GetVerb(), *ReadyThreadedRequest->GetURL(), DurationInQueue);
 			float StartImmediately = 0.01f;
 			if (DurationInQueue > StartImmediately)
 			{
@@ -372,13 +378,25 @@ void FHttpThreadBase::FinishRequestsFromHttpThreadWithCallbacks(TArray<FHttpRequ
 
 			CompleteThreadedRequest(Request);
 
+			FHttpRequestRef RequestRef = Request->AsShared();
+
 			if (Request->GetDelegateThreadPolicy() == EHttpRequestDelegateThreadPolicy::CompleteOnHttpThread)
 			{
+				FHttpManager& HttpManager = FHttpModule::Get().GetHttpManager();
+				if (CVarHttpRemoveRequestUsingHttpThreadPolicyOnHttpThread.GetValueOnAnyThread())
+				{
+					HttpManager.RemoveRequest(RequestRef);
+				}
+				HttpManager.MarkCurrentThreadCompletingRequest(true);
 				Request->FinishRequest();
-				FHttpModule::Get().GetHttpManager().BroadcastHttpRequestCompleted(Request->AsShared());
+				HttpManager.BroadcastHttpRequestCompleted(RequestRef);
+				HttpManager.MarkCurrentThreadCompletingRequest(false);
 			}
 
-			CompletedThreadedRequests.Enqueue(Request);
+			if (!CVarHttpRemoveRequestUsingHttpThreadPolicyOnHttpThread.GetValueOnAnyThread() || RequestRef->GetDelegateThreadPolicy() == EHttpRequestDelegateThreadPolicy::CompleteOnGameThread)
+			{
+				CompletedThreadedRequests.Enqueue(Request);
+			}
 		}
 		RequestsToComplete.Reset();
 	}
@@ -451,7 +469,6 @@ void FLegacyHttpThread::Tick()
 		Process(RequestsToCancel, RequestsToComplete);
 	}
 }
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 TSharedPtr<IHttpTaskTimerHandle> FLegacyHttpThread::AddHttpThreadTask(TFunction<void()>&& Task, float InDelay)
 {
@@ -487,11 +504,9 @@ bool FLegacyHttpThread::Init()
 UE_DISABLE_OPTIMIZATION_SHIP
 uint32 FLegacyHttpThread::Run()
 {
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	// Arrays declared outside of loop to re-use memory
 	TArray<FHttpRequestCommon*> RequestsToCancel;
 	TArray<FHttpRequestCommon*> RequestsToComplete;
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	while (!ExitRequest.GetValue())
 	{
 		if (ensureMsgf(!NeedsSingleThreadTick(), TEXT("HTTP Thread was set to singlethread mode while it was running autonomously!")))

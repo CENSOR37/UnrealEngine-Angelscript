@@ -2,6 +2,7 @@
 
 #include "NetworkAutomationTest.h"
 #include "NetworkAutomationTestMacros.h"
+#include "Logging/LogScopedVerbosityOverride.h"
 #include "Iris/ReplicationSystem/DirtyNetObjectTracker.h"
 #include "Iris/ReplicationSystem/ReplicationSystemInternal.h"
 #include "Tests/ReplicationSystem/ReplicationSystemTestFixture.h"
@@ -52,6 +53,8 @@ UE_NET_TEST_FIXTURE(FDirtyNetObjectTrackerTestFixture, TestNoObjectIsDirtyFromSt
 
 UE_NET_TEST_FIXTURE(FDirtyNetObjectTrackerTestFixture, CannotMarkInvalidObjectAsDirty)
 {
+	LOG_SCOPE_VERBOSITY_OVERRIDE(LogIrisDirtyTracker, ELogVerbosity::Error);
+
 	MarkNetObjectStateDirty(ReplicationSystemId, FNetRefHandleManager::InvalidInternalIndex);
 	MarkNetObjectStateDirty(ReplicationSystemId, NetObjectIndexRangeEnd + 1);
 
@@ -168,7 +171,7 @@ UE_NET_TEST_FIXTURE(FReplicationSystemServerClientTestFixture, GlobalDirtyTracke
 	UE_NET_ASSERT_NE(ClientObject->IntA, ServerObject->IntA);
 
 	// Now mark the object dirty
-	Server->ReplicationSystem->ForceNetUpdate(ServerObject->NetRefHandle);
+	FGlobalDirtyNetObjectTracker::MarkNetObjectStateDirty(FNetHandleManager::GetOrCreateNetHandle(ServerObject));
 
 	// Send and deliver packet
 	Server->UpdateAndSend({ Client });

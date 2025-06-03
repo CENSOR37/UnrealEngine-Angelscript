@@ -250,9 +250,7 @@ TArray<FContentBrowserItemPath> UContentBrowserDataSource::GetAliasesForPath(con
 
 TArray<FContentBrowserItemPath> UContentBrowserDataSource::GetAliasesForPath(FName InInternalPath) const
 {
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	return GetAliasesForPath(FSoftObjectPath(InInternalPath));
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	return GetAliasesForPath(FSoftObjectPath(InInternalPath.ToString()));
 }
 
 bool UContentBrowserDataSource::IsDiscoveringItems(FText* OutStatus)
@@ -265,7 +263,7 @@ bool UContentBrowserDataSource::PrioritizeSearchPath(const FName InPath)
 	return false;
 }
 
-bool UContentBrowserDataSource::IsFolderVisible(const FName Path, const EContentBrowserIsFolderVisibleFlags Flags, TOptional<FContentBrowserFolderContentsFilter> ContentsFilter)
+bool UContentBrowserDataSource::IsFolderVisible(const FName Path, const EContentBrowserIsFolderVisibleFlags Flags, const FContentBrowserFolderContentsFilter& ContentsFilter)
 {
 	return true;
 }
@@ -275,7 +273,7 @@ bool UContentBrowserDataSource::CanCreateFolder(const FName InPath, FText* OutEr
 	return false;
 }
 
-bool UContentBrowserDataSource::CreateFolder(const FName InPath, FContentBrowserItemDataTemporaryContext& OutPendingItem)
+bool UContentBrowserDataSource::CreateFolder(const FName InPath, const TSharedPtr<IContentBrowserHideFolderIfEmptyFilter>& HideFolderIfEmptyFilter, FContentBrowserItemDataTemporaryContext& OutPendingItem)
 {
 	return false;
 }
@@ -430,22 +428,22 @@ bool UContentBrowserDataSource::CanPrivatizeItem(const FContentBrowserItemData& 
 	return false;
 }
 
-bool UContentBrowserDataSource::PrivatizeItem(const FContentBrowserItemData& InItem)
+bool UContentBrowserDataSource::PrivatizeItem(const FContentBrowserItemData& InItem, const EAssetAccessSpecifier InAssetAccessSpecifier)
 {
 	return false;
 }
 
-bool UContentBrowserDataSource::BulkPrivatizeItems(TArrayView<const FContentBrowserItemData> InItems)
+bool UContentBrowserDataSource::BulkPrivatizeItems(TArrayView<const FContentBrowserItemData> InItems, const EAssetAccessSpecifier InAssetAccessSpecifier)
 {
 	bool bSuccess = false;
 	for (const FContentBrowserItemData& Item : InItems)
 	{
-		bSuccess |= PrivatizeItem(Item);
+		bSuccess |= PrivatizeItem(Item, InAssetAccessSpecifier);
 	}
 	return bSuccess;
 }
 
-bool UContentBrowserDataSource::CanRenameItem(const FContentBrowserItemData& InItem, const FString* InNewName, FText* OutErrorMsg)
+bool UContentBrowserDataSource::CanRenameItem(const FContentBrowserItemData& InItem, const FString* InNewName, const IContentBrowserHideFolderIfEmptyFilter* HideFolderIfEmptyFilter, FText* OutErrorMsg)
 {
 	return false;
 }

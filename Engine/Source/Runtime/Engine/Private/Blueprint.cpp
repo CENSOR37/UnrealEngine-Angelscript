@@ -17,12 +17,14 @@
 
 #if WITH_EDITOR
 #include "BlueprintCompilationManager.h"
+#include "Blueprints/BlueprintDependencies.h"
 #include "Engine/SCS_Node.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/ComponentEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Kismet2/StructureEditorUtils.h"
 #include "FindInBlueprintManager.h"
+#include "Cooker/CookEvents.h"
 #include "CookerSettings.h"
 #include "Editor.h"
 #include "Logging/MessageLog.h"
@@ -42,6 +44,13 @@
 #include "Kismet2/KismetDebugUtilities.h"
 #endif
 
+#if WITH_EDITOR
+namespace UE::Private
+{
+	extern KISMET_API bool bRunArchetypePostLoadEarly;
+}
+#endif
+
 DEFINE_LOG_CATEGORY(LogBlueprint);
 
 //////////////////////////////////////////////////////////////////////////
@@ -58,7 +67,7 @@ void UBlueprint::ConformNativeComponents()
 {
 	if (UClass* const BlueprintClass = GeneratedClass)
 	{
-		if (AActor* BlueprintCDO = Cast<AActor>(BlueprintClass->ClassDefaultObject))
+		if (AActor* BlueprintCDO = Cast<AActor>(BlueprintClass->GetDefaultObject(false)))
 		{
 			TInlineComponentArray<UActorComponent*> OldNativeComponents;
 			// collect the native components that this blueprint was serialized out 
@@ -66,7 +75,7 @@ void UBlueprint::ConformNativeComponents()
 			BlueprintCDO->GetComponents(OldNativeComponents);
 
 			UClass* const NativeSuperClass = FBlueprintEditorUtils::FindFirstNativeClass(BlueprintClass);
-			AActor* NativeCDO = CastChecked<AActor>(NativeSuperClass->ClassDefaultObject);
+			AActor* NativeCDO = CastChecked<AActor>(NativeSuperClass->GetDefaultObject(false));
 			// collect the more up to date native components (directly from the 
 			// native super-class)
 			TInlineComponentArray<UActorComponent*> NewNativeComponents;
@@ -367,13 +376,6 @@ static TAutoConsoleVariable<bool> CVarBPForceOldSearchDataFormatVersionOnSave(
 	TEXT("Force Blueprint search metadata to use an old format version on save (for QA/testing purposes only). On an editor relaunch, it should include the BP in the out-of-date count after the first search."),
 	ECVF_Cheat);
 
-void UBlueprint::PreSave(const class ITargetPlatform* TargetPlatform)
-{
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-	Super::PreSave(TargetPlatform);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
-}
-
 void UBlueprint::PreSave(FObjectPreSaveContext ObjectSaveContext)
 {
 	Super::PreSave(ObjectSaveContext);
@@ -495,6 +497,12 @@ void UBlueprint::Serialize(FArchive& Ar)
 			// Validate metadata keys/values on load only
 			FBlueprintEditorUtils::FixupVariableDescription(this, Variable);
 		}
+	}
+
+	// cooked BP macros don't work well in cooked editor mixing with uncooked BPs, so we load pacakges with macros as uncooked
+	if (!HasAnyFlags(RF_ClassDefaultObject) && Ar.IsPersistent() && BlueprintType == EBlueprintType::BPTYPE_MacroLibrary)
+	{
+		GetOutermost()->ThisShouldLoadUncooked(Ar);
 	}
 #endif // WITH_EDITORONLY_DATA
 }
@@ -642,11 +650,17 @@ UClass* UBlueprint::RegenerateClass(UClass* ClassToRegenerate, UObject* Previous
 
 	UClass* GeneratedClassResolved = GeneratedClass;
 
-	UBlueprint::ForceLoadMetaData(this);
-	if (ensure(GeneratedClassResolved->ClassDefaultObject ))
+	if (ensure(GeneratedClassResolved->GetDefaultObject(false)))
 	{
 		UBlueprint::ForceLoadMembers(GeneratedClassResolved);
-		UBlueprint::ForceLoadMembers(GeneratedClassResolved->ClassDefaultObject);
+		if(UE::Private::bRunArchetypePostLoadEarly)
+		{
+			UBlueprint::ForceLoadGraph(GeneratedClassResolved->GetDefaultObject(false));
+		}
+		else
+		{
+			UBlueprint::ForceLoadMembers(GeneratedClassResolved->GetDefaultObject(false));
+		}
 	}
 	UBlueprint::ForceLoadMembers(this);
 
@@ -870,6 +884,83 @@ void UBlueprint::DebuggingWorldRegistrationHelper(UObject* ObjectProvidingWorld,
 		}
 	}
 }
+
+void UBlueprint::ForceLoadGraph(UObject* Object)
+{
+	// find every directly referenced object:
+	TArray<UObject*> ReachableInnerObjects;
+	ReachableInnerObjects.Add(Object);
+	FReferenceFinder InnerCollector(ReachableInnerObjects, Object, false, true, true, true);
+	InnerCollector.FindReferences(Object);
+
+	// preload until we stabilize
+	TSet<UObject*> LoadedObjects;
+	TArray<UObject*> NewObjects = ReachableInnerObjects;
+	while(NewObjects.Num())
+	{
+		LoadedObjects.Append(NewObjects);
+		TArray<UObject*> ExternalObjects;
+		for(UObject* InnerObject : NewObjects)
+		{
+			ForceLoad(InnerObject);
+		}
+		TArray<UObject*> ReachableObjects;
+		for(UObject* InnerObject : NewObjects)
+		{
+			FReferenceFinder ComponentCollector(ReachableObjects, nullptr, false, true, true);
+			ComponentCollector.FindReferences(InnerObject);
+		}
+
+		NewObjects.Reset();
+		for(UObject* ReachableObject : ReachableObjects) //-V1078
+		{
+			if(LoadedObjects.Contains(ReachableObject))
+			{
+				continue;
+			}
+
+			if(ReachableObject->HasAnyFlags(RF_WasLoaded) && !ReachableObject->HasAnyFlags(RF_LoadCompleted))
+			{
+				NewObjects.Add(ReachableObject);
+			}
+			else
+			{
+				// make sure this objects loaded inner objects are also loaded - this specifically handles 
+				// natively created objects like BodySetup that are not reachable by FReferenceFinder:
+				TArray<UObject*> SubObjs;
+				const bool bIncludeNested = true;
+				GetObjectsWithOuter(ReachableObject, SubObjs, bIncludeNested, RF_Transient, EInternalObjectFlags::Garbage);
+				for(UObject* SubObj : SubObjs)
+				{
+					if(SubObj->HasAnyFlags(RF_WasLoaded) && !SubObj->HasAnyFlags(RF_LoadCompleted))
+					{
+						NewObjects.Add(SubObj);
+					}
+				}
+			}
+		}
+	}
+}
+
+#if WITH_EDITOR
+void UBlueprint::OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext)
+{
+	using namespace UE::Cook;
+	Super::OnCookEvent(CookEvent, CookContext);
+
+	if (CookEvent == UE::Cook::ECookEvent::PlatformCookDependencies && CookContext.IsCooking())
+	{
+		static bool bIgnoreBlueprintCookDependencies = FParse::Param(FCommandLine::Get(), TEXT("IgnoreBlueprintCookDependencies"));
+		if (bIgnoreBlueprintCookDependencies)
+		{
+			return;
+		}
+
+		CookContext.AddLoadBuildDependency(
+			UE::Private::BlueprintDependencies::RecordCookDependencies(this));
+	}
+}
+#endif
 
 UClass* UBlueprint::GetBlueprintClass() const
 {
@@ -1151,7 +1242,7 @@ FPrimaryAssetId UBlueprint::GetPrimaryAssetId() const
 {
 	// Forward to our Class, which will forward to CDO if needed
 	// We use Generated instead of Skeleton because the CDO data is more accurate on Generated
-	if (GeneratedClass && GeneratedClass->ClassDefaultObject)
+	if (GeneratedClass && GeneratedClass->GetDefaultObject(false))
 	{
 		return GeneratedClass->GetPrimaryAssetId();
 	}
@@ -1307,16 +1398,6 @@ void UBlueprint::ForceLoadMembers(UObject* InObject, const UBlueprint* InBluepri
 			ForceLoadMembers(CurrentObject, InBlueprint);
 		}
 	}
-}
-
-void UBlueprint::ForceLoadMetaData(UObject* InObject)
-{
-	checkSlow(InObject);
-	UPackage* Package = InObject->GetOutermost();
-	checkSlow(Package);
-	UMetaData* MetaData = Package->GetMetaData();
-	checkSlow(MetaData);
-	ForceLoad(MetaData);
 }
 
 bool UBlueprint::ValidateGeneratedClass(const UClass* InClass)
@@ -1736,6 +1817,14 @@ FName UBlueprint::FindBlueprintPropertyNameFromGuid(const FGuid& PropertyGuid) c
 			return BPVarDesc.VarName;
 		}
 	}
+
+	for (const FBPVariableDescription& BPVarDesc : GeneratedVariables)
+	{
+		if (BPVarDesc.VarGuid == PropertyGuid)
+		{
+			return BPVarDesc.VarName;
+		}
+	}
 #endif
 
 	return NAME_None;
@@ -1745,6 +1834,14 @@ FGuid UBlueprint::FindBlueprintPropertyGuidFromName(const FName PropertyName) co
 {
 #if WITH_EDITORONLY_DATA
 	for (const FBPVariableDescription& BPVarDesc : NewVariables)
+	{
+		if (BPVarDesc.VarName == PropertyName)
+		{
+			return BPVarDesc.VarGuid;
+		}
+	}
+
+	for (const FBPVariableDescription& BPVarDesc : GeneratedVariables)
 	{
 		if (BPVarDesc.VarName == PropertyName)
 		{

@@ -7,6 +7,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "AssetViewerSettings.h"
 #include "UnrealClient.h"
 #include "Stats/Stats.h"
 #include "InputCoreTypes.h"
@@ -26,6 +27,9 @@ class FUICommandList;
 class ADVANCEDPREVIEWSCENE_API FAdvancedPreviewScene : public FPreviewScene, public FTickableEditorObject
 {
 public:
+	/** An event for when a profile changes. Includes the changed profile and (optionally) the name of the property in the profile that changed. */
+	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnProfileChanged, const FPreviewSceneProfile&, FName);
+
 	FAdvancedPreviewScene(ConstructionValues CVS, float InFloorOffset = 0.0f);
 	~FAdvancedPreviewScene();
 
@@ -40,15 +44,10 @@ public:
 	virtual ETickableTickType GetTickableTickType() const override { return ETickableTickType::Always; }
 	virtual TStatId GetStatId() const override;
 	/* End FTickableEditorObject */
-
-	UE_DEPRECATED(5.1, "This version of HandleInputKey is deprecated. Please use the version that takes EventArgs instead.")
-	const bool HandleViewportInput(FViewport* InViewport, int32 ControllerId, FKey Key, float Delta, float DeltaTime, int32 NumSamples, bool bGamepad);
 	
+	FOnProfileChanged& OnProfileChanged() { return OnProfileChangedDelegate; }
+
 	const bool HandleViewportInput(FViewport* InViewport, FInputDeviceId DeviceId, FKey Key, float Delta, float DeltaTime, int32 NumSamples, bool bGamepad);
-
-	UE_DEPRECATED(5.1, "This version of HandleInputKey is deprecated. Please use the version that takes EventArgs instead.")
-	const bool HandleInputKey(FViewport* InViewport, int32 ControllerId, FKey Key, EInputEvent Event, float AmountDepressed, bool Gamepad);
-
 	const bool HandleInputKey(const FInputKeyEventArgs& EventArgs);
 
 	void SetSkyRotation(const float SkyRotation);
@@ -59,29 +58,52 @@ public:
 	float GetFloorOffset() const;
 	void SetFloorOffset(const float InFloorOffset);
 	void SetProfileIndex(const int32 InProfileIndex);
+	FPreviewSceneProfile* GetCurrentProfile() const;
 
 	const UStaticMeshComponent* GetFloorMeshComponent() const;
 	const float GetSkyRotation() const;
 	const int32 GetCurrentProfileIndex() const;
 	const bool IsUsingPostProcessing() const;
 
-protected:
-	/** Bind our command bindings to handlers */
-	void BindCommands();
+	TSharedPtr<FUICommandList> GetCommandList() const { return UICommandList; }
 
 	/** Toggle the sky sphere on and off */
 	void HandleToggleEnvironment();
+	
+	/** Whether the sky sphere is on. */
+	bool IsEnvironmentEnabled() const;
 
 	/** Toggle the floor mesh on and off */
 	void HandleToggleFloor();
 
+	/** Whether the floor is on */
+	bool IsFloorEnabled() const;
+
+	/** Toggle the grid on and off. */
+	void HandleToggleGrid();
+	
+	/** Whether the grid is enabled. */
+	bool IsGridEnabled() const;
+
 	/** Toggle post processing on and off */
 	void HandleTogglePostProcessing();
+	
+	/** Whether post processing is enabled */
+	bool IsPostProcessingEnabled() const;
 
+protected:
+	/** Create and map the command list. */
+	virtual void BindCommands();
+	
+	/** Add commands to a provided command list. */
+	virtual TSharedRef<FUICommandList> CreateCommandList();
+	
 	/** Handle refreshing the scene when settings change */
 	void OnAssetViewerSettingsRefresh(const FName& InPropertyName);
 
 protected:
+	FOnProfileChanged OnProfileChangedDelegate;
+
 	UStaticMeshComponent* SkyComponent;
 	UMaterialInstanceConstant* InstancedSkyMaterial;
 	UPostProcessComponent* PostProcessComponent;

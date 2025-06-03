@@ -2,343 +2,155 @@
 
 #include "SLiveLinkTimecode.h"
 
-#include "UObject/NameTypes.h"
-
 #include "EditorFontGlyphs.h"
-#include "Features/IModularFeatures.h"
-#include "Fonts/SlateFontInfo.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
+#include "ILiveLinkModule.h"
 #include "Internationalization/Text.h"
+#include "ILiveLinkModule.h"
+#include "ISettingsModule.h"
 #include "Misc/App.h"
-#include "UI/Widgets/SLiveLinkTimecode.h"
-#include "Widgets/Input/SComboButton.h"
+#include "Modules/ModuleManager.h"
+#include "Styling/SlateStyle.h"
+#include "Styling/SlateStyleRegistry.h"
+#include "Styling/ToolBarStyle.h"
+#include "Widgets/Images/SImage.h"
+#include "Widgets/Layout/SSpacer.h"
 #include "Widgets/STimecode.h"
-
-#include "Clients/LiveLinkHubProvider.h"
-#include "LiveLinkClient.h"
-#include "LiveLinkHub.h"
-#include "LiveLinkHubCommands.h"
-#include "LiveLinkHubMessages.h"
+ 
 #include "LiveLinkHubModule.h"
 #include "Session/LiveLinkHubSessionManager.h"
 
 #define LOCTEXT_NAMESPACE "LiveLinkHub"
 
-namespace UE::LiveLinkTimecode::Private
+FSlateColor SLiveLinkTimecode::GetIconColor() const
 {
-	static FName EnableTimecodeSourceId = TEXT("EnableTimeCodeSource");
+	const ULiveLinkHubTimeAndSyncSettings* TimeAndSyncSettinsgs = GetDefault<ULiveLinkHubTimeAndSyncSettings>();
+	const bool bCustomTimeStepEnabled = TimeAndSyncSettinsgs->bUseLiveLinkHubAsCustomTimeStepSource;
+	static const FSlateColor ValidColor = ILiveLinkModule::Get().GetStyle()->GetSlateColor("LiveLink.Color.Valid");
+	static FSlateColor ErrorColor = ILiveLinkModule::Get().GetStyle()->GetSlateColor("LiveLink.Color.Error");
 
-	/** We only support a preset list of timecode values + named subjects. */
-	static FName System23976fps = TEXT("SystemTime23976fps");
-	static FName System24fps = TEXT("SystemTime24fps");
-	static FName System25fps = TEXT("SystemTime25fps");
-	static FName System2997fps = TEXT("SystemTime2997fps");
-	static FName System30fps = TEXT("SystemTime30fps");
-	static FName System48fps = TEXT("SystemTime48fps");
-	static FName System50fps = TEXT("SystemTime50fps");
-	static FName System5994fps = TEXT("SystemTime5994fps");
-	static FName System60fps = TEXT("SystemTime60fps");
-
-	struct FTimecodeMenuItem
+	TSharedPtr<FSlateStyleSet> Style = ILiveLinkModule::Get().GetStyle();
+	if (bCustomTimeStepEnabled)
 	{
-		FFrameRate Rate;
-		FText Label;
-		FText ToolTip;
-	};
-	static const TMap<FName, FTimecodeMenuItem> StaticTimecodeMenu = []() {
-		TMap<FName, FTimecodeMenuItem> Definition = {
-			{System23976fps, {
-				FFrameRate(24000,1001),
-				LOCTEXT("LiveLinkHubTimecodeSource23976fps", "System Time (23.976 ND fps)"),
-				LOCTEXT("LiveLinkHubTimecodeSource23976fps_Tooltip", "Use a 23.976 Non-drop FPS time code based on system time.")
-			}},
-			{System24fps, {
-				FFrameRate(24,1),
-				LOCTEXT("LiveLinkHubTimecodeSource24fps", "System Time (24 fps)"),
-				LOCTEXT("LiveLinkHubTimecodeSource24fps_Tooltip", "Use a 24 FPS time code based on system time.")
-			}},
-			{System25fps, {
-				FFrameRate(25,1),
-				LOCTEXT("LiveLinkHubTimecodeSource25fps", "System Time (25 fps)"),
-				LOCTEXT("LiveLinkHubTimecodeSource25fps_Tooltip", "Use a 25 FPS time code based on system time.")
-			}},
-			{System2997fps, {
-				FFrameRate(30000,1001),
-				LOCTEXT("LiveLinkHubTimecodeSource2997fps", "System Time (29.97 ND fps)"),
-				LOCTEXT("LiveLinkHubTimecodeSource29976fps_Tooltip", "Use a 29.97 Non-drop FPS time code based on system time.")
-			}},
-			{System30fps, {
-				FFrameRate(30,1),
-				LOCTEXT("LiveLinkHubTimecodeSource30fps", "System Time (30 fps)"),
-				LOCTEXT("LiveLinkHubTimecodeSource30fps_Tooltip", "Use a 30 FPS time code based on system time.")
-			}},
-			{System48fps, {
-				FFrameRate(48,1),
-				LOCTEXT("LiveLinkHubTimecodeSource48fps", "System Time (48 fps)"),
-				LOCTEXT("LiveLinkHubTimecodeSource48fps_Tooltip", "Use a 48 FPS time code based on system time.")
-			}},
-			{System50fps, {
-				FFrameRate(50,1),
-				LOCTEXT("LiveLinkHubTimecodeSource50fps", "System Time (50 fps)"),
-				LOCTEXT("LiveLinkHubTimecodeSource50fps_Tooltip", "Use a 50 FPS time code based on system time.")
-			}},
-			{System5994fps, {
-				FFrameRate(60000, 1001),
-				LOCTEXT("LiveLinkHubTimecodeSource5994fps", "System Time (59.94 ND fps)"),
-				LOCTEXT("LiveLinkHubTimecodeSource5994fps_Tooltip", "Use a 59.94 Non-drp FPS time code based on system time.")
-			}},
-			{System60fps, {
-				FFrameRate(60, 1),
-				LOCTEXT("LiveLinkHubTimecodeSource60fps", "System Time (60 fps)"),
-				LOCTEXT("LiveLinkHubTimecodeSource60fps_Tooltip", "Use a 60 FPS time code based on system time.")
-			}}
-		};
-		return Definition;
-	}();
+		return TimeAndSyncSettinsgs->IsCustomTimeStepValid() ? Style->GetSlateColor("LiveLink.Color.Valid") : Style->GetSlateColor("LiveLink.Color.Error");
+	}
+	return FSlateColor(FLinearColor::Gray);
 }
 
-FSlateColor SLiveLinkTimecode::GetTimecodeStatusColor() const
+FSlateColor SLiveLinkTimecode::GetStatusColor() const
 {
-	return bCachedIsTimecodeSource ? FSlateColor(FColor::Green) : FSlateColor(FColor::Yellow);
+	const ULiveLinkHubTimeAndSyncSettings* TimeAndSyncSettinsgs = GetDefault<ULiveLinkHubTimeAndSyncSettings>();
+	const bool bTimecodeSourceEnabled = TimeAndSyncSettinsgs->bUseLiveLinkHubAsTimecodeSource;
+
+	TSharedPtr<FSlateStyleSet> Style = ILiveLinkModule::Get().GetStyle();
+
+	if (bTimecodeSourceEnabled)
+	{
+		return TimeAndSyncSettinsgs->IsTimecodeProviderValid() ? Style->GetSlateColor("LiveLink.Color.Valid") : Style->GetSlateColor("LiveLink.Color.Error");
+	}
+		
+	return FSlateColor(FLinearColor::Gray);
 }
 
 FText SLiveLinkTimecode::GetTimecodeTooltip() const
 {
-	if (bCachedIsTimecodeSource)
-	{
-		return LOCTEXT("LiveLinkTimeCode_IsConnected", "Sending timecode data to connected editors.");
-	}
-	return LOCTEXT("LiveLinkTimeCode_NotConnected", "No timecode data shared with connected editors.");
-}
+	const ULiveLinkHubTimeAndSyncSettings* TimeAndSyncSettinsgs = GetDefault<ULiveLinkHubTimeAndSyncSettings>();
+	const bool bTimecodeSourceEnabled = TimeAndSyncSettinsgs->bUseLiveLinkHubAsTimecodeSource;
+	const bool bCustomTimeStepEnabled = TimeAndSyncSettinsgs->bUseLiveLinkHubAsCustomTimeStepSource;
 
-void SLiveLinkTimecode::OnEnableTimecodeToggled()
-{
-	bCachedIsTimecodeSource = !bCachedIsTimecodeSource;
-
-	if (TSharedPtr<ILiveLinkHubSessionManager> SessionManager = FModuleManager::Get().GetModuleChecked<FLiveLinkHubModule>("LiveLinkHub").GetSessionManager())
+	if (bCustomTimeStepEnabled)
 	{
-		SessionManager->GetCurrentSession()->SetUseLiveLinkHubAsTimecodeSource(bCachedIsTimecodeSource);
-	}
-
-	if (bCachedIsTimecodeSource)
-	{
-		SendUpdatedTimecodeToEditor(MakeTimecodeSettings());
-	}
-	else
-	{
-		// If we're disabling LLH as 
-		const TSharedPtr<FLiveLinkHub> LiveLinkHub = FModuleManager::Get().GetModuleChecked<FLiveLinkHubModule>("LiveLinkHub").GetLiveLinkHub();
-		if (LiveLinkHub.IsValid())
+		if (!TimeAndSyncSettinsgs->IsCustomTimeStepValid())
 		{
-			if (TSharedPtr<FLiveLinkHubProvider> Provider = LiveLinkHub->GetLiveLinkProvider())
-			{
-				Provider->ResetTimecodeSettings();
-			}
+			return LOCTEXT("LiveLinkTimeCode_CustomTimeStepError", "Connected clients will not be synchronized unless you select both a framerate and a subject for the Custom Time Step.");
 		}
 	}
-}
 
-FLiveLinkHubTimecodeSettings SLiveLinkTimecode::MakeTimecodeSettings() const
-{
-	FLiveLinkHubTimecodeSettings Settings;
-	using namespace UE::LiveLinkTimecode::Private;
-
-	auto GetSystemTimeSource = [this]() -> TOptional<FLiveLinkHubTimecodeSettings>
-		{
-			for (const TPair<FName, FTimecodeMenuItem>& Source : StaticTimecodeMenu)
-			{
-				if (ActiveTimecodeSource == Source.Key)
-				{
-					FLiveLinkHubTimecodeSettings Settings;
-					Settings.Source = ELiveLinkHubTimecodeSource::SystemTimeEditor;
-					Settings.DesiredFrameRate = Source.Value.Rate;
-					return Settings;
-				}
-			}
-			return {};
-		};
-
-	if (TOptional<FLiveLinkHubTimecodeSettings> SystemTimeSource = GetSystemTimeSource())
+	if (bTimecodeSourceEnabled && !bCustomTimeStepEnabled)
 	{
-		Settings = MoveTemp(*SystemTimeSource);
+		return LOCTEXT("LiveLinkTimeCode_TimecodeConnected", "Sending Timecode data to connected editors.");
 	}
-	else
+	else if (!bTimecodeSourceEnabled && bCustomTimeStepEnabled)
 	{
-		Settings.Source = ELiveLinkHubTimecodeSource::UseSubjectName;
+		return LOCTEXT("LiveLinkTimeCode_CustomTimeStepConnected", "Sending CustomTimestep data to connected editors.");
+	}
+	else if (bTimecodeSourceEnabled && bCustomTimeStepEnabled)
+	{
+		return LOCTEXT("LiveLinkTimeCode_TimecodeAndCustomTimeStepConnected", "Sending Timecode and CustomTimeStep data to connected editors.");
 	}
 
-	Settings.SubjectName = ActiveTimecodeSource;
-
-	return Settings;
-}
-
-
-void SLiveLinkTimecode::SendUpdatedTimecodeToEditor(const FLiveLinkHubTimecodeSettings& TimecodeSettings)
-{
-	const TSharedPtr<FLiveLinkHub> LiveLinkHub = FModuleManager::Get().GetModuleChecked<FLiveLinkHubModule>("LiveLinkHub").GetLiveLinkHub();
-	if (LiveLinkHub.IsValid())
-	{
-		if (TSharedPtr<FLiveLinkHubProvider> Provider = LiveLinkHub->GetLiveLinkProvider())
-		{
-			Provider->UpdateTimecodeSettings(TimecodeSettings);
-		}
-	}
-}
-
-void SLiveLinkTimecode::UpdateTimecodeSettingsFromSession(const TSharedRef<ILiveLinkHubSession>& InSession)
-{
-	using namespace UE::LiveLinkTimecode::Private;
-
-	const FLiveLinkHubTimecodeSettings Settings = InSession->GetTimecodeSettings();
-	bCachedIsTimecodeSource = InSession->ShouldUseLiveLinkHubAsTimecodeSource();
-
-	ActiveTimecodeSource = Settings.SubjectName.IsNone() ? System24fps : Settings.SubjectName;
-}
-
-void SLiveLinkTimecode::SetTimecodeSource(const FName SourceId)
-{
-	if (SourceId == ActiveTimecodeSource)
-	{
-		return;
-	}
-
-	ActiveTimecodeSource = SourceId;
-	
-	const FLiveLinkHubTimecodeSettings Settings = MakeTimecodeSettings();
-	Settings.AssignTimecodeSettingsAsProviderToEngine();
-
-	const TSharedPtr<FLiveLinkHub> LiveLinkHub = FModuleManager::Get().GetModuleChecked<FLiveLinkHubModule>("LiveLinkHub").GetLiveLinkHub();
-	if (LiveLinkHub.IsValid())
-	{
-		LiveLinkHub->GetSessionManager()->GetCurrentSession()->SetTimecodeSettings(Settings);
-	}
-
-	if (bCachedIsTimecodeSource)
-	{
-		SendUpdatedTimecodeToEditor(Settings);
-	}
-}
-
-TSharedRef<SWidget> SLiveLinkTimecode::MakeMenu()
-{
-	FMenuBuilder MenuBuilder(/*bInShouldCloseWindowAfterMenuSelection=*/true, nullptr);
-
-	MenuBuilder.AddMenuEntry(
-		LOCTEXT("LiveLinkHubTimecodeSource", "Enable Timecode Source"),
-		LOCTEXT("LiveLinkHubTimecodeSource_Tooltip", "Make this Live Link Hub a time code source for connected editors."),
-		FSlateIcon(),
-		FUIAction(
-			FExecuteAction::CreateSP(this, &SLiveLinkTimecode::OnEnableTimecodeToggled),
-			FCanExecuteAction::CreateLambda([] { return true; }),
-			FIsActionChecked::CreateLambda([this] { return bCachedIsTimecodeSource; })),
-		NAME_None,
-		EUserInterfaceActionType::ToggleButton);
-
-
-	MenuBuilder.BeginSection("LiveLinkHub.Timecode.TimecodeProvider", LOCTEXT("TimecodeProviderSection", "Timecode Provider"));
-
-	auto GenerateUIAction = [this](const FName Id) -> FUIAction
-	{
-		// Generate a UI Action
-		return FUIAction(
-			FExecuteAction::CreateSP(this, &SLiveLinkTimecode::SetTimecodeSource, Id),
-			FCanExecuteAction::CreateLambda([] { return true; }),
-			FIsActionChecked::CreateLambda([this, Id] { return Id == ActiveTimecodeSource; }));
-	};
-	using namespace UE::LiveLinkTimecode::Private;
-	for (const TPair<FName,FTimecodeMenuItem>& Source : StaticTimecodeMenu)
-	{
-		MenuBuilder.AddMenuEntry(
-			Source.Value.Label,
-			Source.Value.ToolTip,
-			FSlateIcon(),
-			GenerateUIAction(Source.Key),
-			NAME_None,
-			EUserInterfaceActionType::Check);
-	}
-
-	TArray<FName> Subjects;
-	WorkingClient->GetSubjectNames(Subjects);
-	for (FName Subject : Subjects)
-	{
-		FTextBuilder SubjectText;
-		SubjectText.AppendLineFormat(LOCTEXT("LiveLinkHubTimecodeSourceSubject_Tooltip", "{0}'s timecode"), FText::FromName(Subject));
-		MenuBuilder.AddMenuEntry(
-			FText::FromName(Subject),
-			SubjectText.ToText(),
-			FSlateIcon(),
-			GenerateUIAction(Subject),
-			NAME_None,
-			EUserInterfaceActionType::Check);
-	}
-	MenuBuilder.EndSection();
-	return MenuBuilder.MakeWidget();
+	return LOCTEXT("LiveLinkTimeCode_NotConnected", "No Timecode or CustomTimeStep data shared with connected editors.");
 }
 
 void SLiveLinkTimecode::Construct(const FArguments& InArgs)
 {
-	WorkingClient = (FLiveLinkClient*)&IModularFeatures::Get().GetModularFeature<ILiveLinkClient>(ILiveLinkClient::ModularFeatureName);
-	
 	const FLiveLinkHubModule& LiveLinkHubModule = FModuleManager::Get().GetModuleChecked<FLiveLinkHubModule>("LiveLinkHub");
-	TSharedPtr<ILiveLinkHubSessionManager> SessionManager = LiveLinkHubModule.GetSessionManager();
-	if (SessionManager.IsValid())
-	{
-		UpdateTimecodeSettingsFromSession(SessionManager->GetCurrentSession().ToSharedRef());
+	const ISlateStyle* StyleSet = FSlateStyleRegistry::FindSlateStyle("LiveLinkStyle");
+	check(StyleSet);
 
-		SessionManager->OnActiveSessionChanged().AddLambda([this](const TSharedRef<ILiveLinkHubSession>& InSession)
-		{
-			// Update the UI when a config is loaded.
-				UpdateTimecodeSettingsFromSession(InSession);
-		});
-	}
-
-	check(WorkingClient);
 	ChildSlot
 	[
-		SNew(SComboButton)
-		.ContentPadding(FMargin(4.0f, 0.0f))
-		.MenuPlacement(MenuPlacement_AboveAnchor)
-		.OnGetMenuContent(this, &SLiveLinkTimecode::MakeMenu)
-		.ComboButtonStyle(&FAppStyle::Get().GetWidgetStyle<FComboButtonStyle>("SimpleComboButton"))
-		.HasDownArrow(true)
+		SNew(SHorizontalBox)
 		.ToolTipText(this, &SLiveLinkTimecode::GetTimecodeTooltip)
-		.ButtonContent()
+		+ SHorizontalBox::Slot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		.Padding(5, 0, 3, 0)
 		[
-			SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot()
-			.AutoWidth()
-			.VAlign(VAlign_Center)
-			.Padding(0, 0, 3, 0)
+			SNew(SImage)
+			.Image(FSlateIcon("LiveLinkStyle", "LiveLinkHub.TimecodeGenlock").GetIcon())
+			.ColorAndOpacity(this, &SLiveLinkTimecode::GetIconColor)
+		]
+		+ SHorizontalBox::Slot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		.Padding(FMargin(2, 0))
+		[
+			SNew(STimecode)
+			.DisplayLabel(false)
+			.TimecodeFont(FCoreStyle::Get().GetFontStyle(TEXT("NormalText")))
+			.LabelColor(this, &SLiveLinkTimecode::GetStatusColor)
+			.TimecodeColor(this, &SLiveLinkTimecode::GetStatusColor)
+			.Timecode(MakeAttributeLambda([]
+			{
+				return FApp::GetTimecode();
+			}))
+			.bDisplaySubframes(false)
+		]
+		+ SHorizontalBox::Slot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		.Padding(FMargin(2, 2, 0, 2))
+		[
+			SNew(STextBlock)
+			.Font(FCoreStyle::Get().GetFontStyle(TEXT("SmallText")))
+			.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+			.Text(MakeAttributeLambda([] {return FApp::GetTimecodeFrameRate().ToPrettyText();}))
+		]
+		+ SHorizontalBox::Slot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		[
+			SNew(SButton)
+			.ContentPadding(0.0)
+			.ButtonStyle(&FAppStyle::Get().GetWidgetStyle<FToolBarStyle>("SlimToolbar").ButtonStyle)
+			.OnClicked(this, &SLiveLinkTimecode::OnClickOpenSettings)
+			.ToolTipText(LOCTEXT("TimeAndSyncToolTip", "Open Time and Sync settings"))
 			[
-				SNew(STextBlock)
-					.Font(FAppStyle::Get().GetFontStyle("FontAwesome.8"))
-					.ColorAndOpacity(this, &SLiveLinkTimecode::GetTimecodeStatusColor)
-					.Text(FEditorFontGlyphs::Circle)
+				SNew(SImage)
+				.Image(StyleSet->GetBrush("LiveLinkHub.EllipsisIcon"))
 			]
-			+ SHorizontalBox::Slot()
-			.AutoWidth()
-			.VAlign(VAlign_Center)
-			.Padding(2, 0, 10, 0)
-			[
-				SNew(STimecode)
-				.DisplayLabel(false)
-				.TimecodeFont(FCoreStyle::Get().GetFontStyle(TEXT("NormalText")))
-				.Timecode(MakeAttributeLambda([]
-				{
-					return FApp::GetTimecode();
-				}))
-			]
-			+ SHorizontalBox::Slot()
-			.AutoWidth()
-			.VAlign(VAlign_Center)
-			.Padding(2, 0, 10, 0)
-			[
-				SNew(STextBlock)
-				.Font(FCoreStyle::Get().GetFontStyle(TEXT("NormalText")))
-				.Text(MakeAttributeLambda([] {return FApp::GetTimecodeFrameRate().ToPrettyText();}))
-			]
-    	]
+		]
 	];
+}
+
+FReply SLiveLinkTimecode::OnClickOpenSettings() const
+{
+	if (ISettingsModule* SettingsModule = FModuleManager::GetModulePtr<ISettingsModule>("Settings"))
+	{
+		SettingsModule->ShowViewer("Project", "Application", "Timing & Sync");
+	}
+	return FReply::Handled();
 }
 
 #undef LOCTEXT_NAMESPACE

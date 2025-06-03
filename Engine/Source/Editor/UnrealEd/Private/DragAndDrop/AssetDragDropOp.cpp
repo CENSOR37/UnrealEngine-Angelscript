@@ -10,6 +10,7 @@
 #include "ClassIconFinder.h"
 #include "ThumbnailRendering/ThumbnailManager.h"
 #include "Engine/Level.h"
+#include "ContentBrowserUtils.h"
 
 TSharedRef<FAssetDragDropOp> FAssetDragDropOp::New(const FAssetData& InAssetData, TScriptInterface<IAssetFactoryInterface> AssetFactory)
 {
@@ -85,13 +86,18 @@ TSharedPtr<SWidget> FAssetDragDropOp::GetDefaultDecorator() const
 	}
 	else if (AssetThumbnail.IsValid())
 	{
-#if UE_CONTENTBROWSER_NEW_STYLE
-		FAssetThumbnailConfig AssetThumbnailConfig;
-		AssetThumbnailConfig.bShowAssetChip = true;
-		ThumbnailWidget = AssetThumbnail->MakeThumbnailWidget(AssetThumbnailConfig);
-#else
-		ThumbnailWidget = AssetThumbnail->MakeThumbnailWidget();
-#endif
+		if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+		{
+			FAssetThumbnailConfig AssetThumbnailConfig;
+			AssetThumbnailConfig.ShowAssetColor = true;
+			AssetThumbnailConfig.BorderPadding = FMargin(1.f);
+			AssetThumbnailConfig.AssetBorderImageOverride = FAppStyle::GetBrush("ContentBrowser.ThumbnailDragDropBackground");
+			ThumbnailWidget = AssetThumbnail->MakeThumbnailWidget(AssetThumbnailConfig);
+		}
+		else
+		{
+			ThumbnailWidget = AssetThumbnail->MakeThumbnailWidget();
+		}
 	}
 	else if (HasFolders())
 	{
@@ -123,6 +129,89 @@ TSharedPtr<SWidget> FAssetDragDropOp::GetDefaultDecorator() const
 		}
 	}
 
+	if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+	{
+		static const FMargin AssetNumberSlotMargin = FMargin(6, 0, 0, 6);
+		static constexpr int32 OverlayMinOrFixedSize = 16.f;
+
+		return SNew(SBorder)
+				.BorderImage(FAppStyle::GetBrush("ContentBrowser.DragDropBackground"))
+				.Padding(0.f)
+				[
+					SNew(SHorizontalBox)
+
+					// Left slot is for the thumbnail
+					+SHorizontalBox::Slot()
+					.AutoWidth()
+					.HAlign(HAlign_Left)
+					[
+						SNew(SBox)
+						.WidthOverride(ThumbnailSize)
+						.HeightOverride(ThumbnailSize)
+						[
+							SNew(SOverlay)
+
+							+SOverlay::Slot()
+							[
+								ThumbnailWidget.ToSharedRef()
+							]
+
+							+SOverlay::Slot()
+							.HAlign(HAlign_Left)
+							.VAlign(VAlign_Bottom)
+							.Padding(AssetNumberSlotMargin)
+							[
+								SNew(SBox)
+								.MinDesiredWidth(OverlayMinOrFixedSize)
+								.HeightOverride(OverlayMinOrFixedSize)
+								[
+									SNew(SBorder)
+									.BorderImage(FAppStyle::GetBrush("ContentBrowser.DragDropAssetNumbersBorder"))
+									.Visibility(TotalCount > 1 ? EVisibility::Visible : EVisibility::Collapsed)
+									.HAlign(HAlign_Center)
+									.VAlign(VAlign_Center)
+									[
+										SNew(STextBlock)
+										.Font(FAppStyle::GetFontStyle("AssetThumbnail.StatusOverflowFont"))
+										.Text(FText::Format(NSLOCTEXT("AssetDragDropOp", "AssetDragAndDropNumber", "+{0}"), FText::AsNumber(TotalCount)))
+									]
+								]
+							]
+						]
+					]
+
+					// Right slot is for optional tooltip
+					+SHorizontalBox::Slot()
+					.Padding(8.f, 0.f, 0.f, 0.f)
+					.AutoWidth()
+					.VAlign(VAlign_Center)
+					[
+						SNew(SBox)
+						.MinDesiredWidth(80.0f)
+						[
+							SNew(SHorizontalBox)
+
+							+SHorizontalBox::Slot()
+							.AutoWidth()
+							.Padding(0.f, 0.f, 4.0f, 0.f)
+							.VAlign(VAlign_Center)
+							[
+								SNew(SImage) 
+								.Image(this, &FAssetDragDropOp::GetIcon)
+							]
+
+							+SHorizontalBox::Slot()
+							.AutoWidth()
+							.Padding(0,0,8,0)
+							.VAlign(VAlign_Center)
+							[
+								SNew(STextBlock) 
+								.Text(this, &FAssetDragDropOp::GetDecoratorText)
+							]
+						]
+					]
+				];
+	}
 	return 
 		SNew(SBorder)
 		.BorderImage(FAppStyle::GetBrush("ContentBrowser.AssetDragDropTooltipBackground"))

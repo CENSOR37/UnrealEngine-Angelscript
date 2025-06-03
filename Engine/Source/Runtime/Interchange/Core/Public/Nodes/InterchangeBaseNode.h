@@ -32,6 +32,7 @@
 class FArchive;
 class FAssetRegistryTagsContext;
 class UInterchangeBaseNode;
+class UInterchangeBaseNodeContainer;
 struct FFrame;
 
 /**
@@ -156,7 +157,9 @@ namespace UE::Interchange
 	{
 		static INTERCHANGECORE_API const FAttributeKey& UniqueIDKey();
 		static INTERCHANGECORE_API const FAttributeKey& DisplayLabelKey();
+		static INTERCHANGECORE_API const FAttributeKey& NamespaceKey();
 		static INTERCHANGECORE_API const FAttributeKey& ParentIDKey();
+		static INTERCHANGECORE_API const FAttributeKey& DesiredChildIndexKey();
 		static INTERCHANGECORE_API const FAttributeKey& IsEnabledKey();
 		static INTERCHANGECORE_API const FAttributeKey& TargetAssetIDsKey();
 		static INTERCHANGECORE_API const FAttributeKey& ClassTypeAttributeKey();
@@ -201,6 +204,7 @@ public:
 	 * Initialize the base data of the node.
 	 * @param UniqueID - The unique ID for this node.
 	 * @param DisplayLabel - The name of the node.
+	 * If the Node to initialize also will get a Parent, then the UInterchangeBaseNodeContainer's SetupNode is better suited.
 	 *
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Node")
@@ -209,11 +213,13 @@ public:
 	/**
 	 * Return the node type name of the class. This is used when reporting errors.
 	 */
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Node")
 	INTERCHANGECORE_API virtual FString GetTypeName() const;
 
 	/**
 	 * Icon name, used to retrieve the brush when we display the node in any UI.
 	 */
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Node")
 	INTERCHANGECORE_API virtual FName GetIconName() const;
 
 #if WITH_EDITOR
@@ -435,17 +441,30 @@ public:
 	INTERCHANGECORE_API bool SetDisplayLabel(const FString& DisplayName);
 
 	/**
+	 * Namespace is a prefix added when calling GetUniqueId().
+	 * If the attribute exist it will fill Namespace and return true.
+	 * If the attribute do not exist, it will not touch OutNamespace and return false.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Node")
+	INTERCHANGECORE_API bool GetNamespace(FString& Namespace) const;
+
+	/**
 	 * Return the parent unique ID. If the attribute does not exist, returns InvalidNodeUid().
+	 * 
+	 * Use UInterchangeBaseNodeContainer::SetNodeParentUid function to create a parent hierarchy. This will ensure the container cache is always in sync
+	 * It's suggested to use SetupNode (that will Iintialize, Add to container and setup the Parent hierarchy as well).
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Node")
 	INTERCHANGECORE_API FString GetParentUid() const;
 
 	/**
-	 * Set the parent unique ID.
+	 * Return the desired child index. If the attribute do not exist it will return INDEX_NONE.
+	 * The interchange node container will use this to re-order children if attribute are specified.
+	 * 
+	 * Use UInterchangeBaseNodeContainer::SetNodeDesiredChildIndex function to set this node child index. This will ensure the container cache is always in sync
 	 */
-	UE_DEPRECATED(5.1, "This function should not be use - Use UInterchangeBaseNodeContainer::SetNodeParentUid function to create a parent hierarchy. This will ensure the container cache is always in sync")
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Node")
-	INTERCHANGECORE_API bool SetParentUid(const FString& ParentUid);
+	INTERCHANGECORE_API int32 GetDesiredChildIndex() const;
 
 	/**
 	 * Get the number of target assets relating to this object.
@@ -524,9 +543,10 @@ public:
 
 	static INTERCHANGECORE_API void CompareNodeStorage(const UInterchangeBaseNode* NodeA, const UInterchangeBaseNode* NodeB, TArray<UE::Interchange::FAttributeKey>& RemovedAttributes, TArray<UE::Interchange::FAttributeKey>& AddedAttributes, TArray<UE::Interchange::FAttributeKey>& ModifiedAttributes);
 	
-	static INTERCHANGECORE_API void CopyStorageAttributes(const UInterchangeBaseNode* SourceNode, UInterchangeBaseNode* DestinationNode, TArray<UE::Interchange::FAttributeKey>& AttributeKeys);
-	static INTERCHANGECORE_API void CopyStorageAttributes(const UInterchangeBaseNode* SourceNode, UE::Interchange::FAttributeStorage& DestinationStorage, TArray<UE::Interchange::FAttributeKey>& AttributeKeys);
-	static INTERCHANGECORE_API void CopyStorageAttributes(const UE::Interchange::FAttributeStorage& SourceStorage, UInterchangeBaseNode* DestinationNode, TArray<UE::Interchange::FAttributeKey>& AttributeKeys);
+	static INTERCHANGECORE_API void CopyStorageAttributes(const UInterchangeBaseNode* SourceNode, UInterchangeBaseNode* DestinationNode, const TArray<UE::Interchange::FAttributeKey>& AttributeKeys);
+	static INTERCHANGECORE_API void CopyStorageAttributes(const UInterchangeBaseNode* SourceNode, UE::Interchange::FAttributeStorage& DestinationStorage, const TArray<UE::Interchange::FAttributeKey>& AttributeKeys);
+	static INTERCHANGECORE_API void CopyStorageAttributes(const UE::Interchange::FAttributeStorage& SourceStorage, UInterchangeBaseNode* DestinationNode, const TArray<UE::Interchange::FAttributeKey>& AttributeKeys);	
+	static INTERCHANGECORE_API void CopyStorageAttributes(const UInterchangeBaseNode* SourceNode, UE::Interchange::FAttributeStorage& DestinationStorage, const TArray<TPair<UE::Interchange::FAttributeKey, UE::Interchange::FAttributeKey>>& SrcDestAttributeKeys);
 
 	static INTERCHANGECORE_API void CopyStorage(const UInterchangeBaseNode* SourceNode, UInterchangeBaseNode* DestinationNode);
 	
@@ -540,6 +560,24 @@ public:
 	}
 
 protected:
+
+	/**
+	 * Return true if the Namespace attribute is added, false otherwise.
+	 */
+	bool SetNamespace(const FString& InNamespace);
+
+	/**
+	 * Set the desired child index. Only the container should set the desired child index
+	 */
+	bool SetDesiredChildIndex(const int32& ChildIndex);
+
+	/**
+	 * Set the parent unique ID.
+	 * Use UInterchangeBaseNodeContainer::SetNodeParentUid function to create a parent hierarchy. This will ensure the container cache is always in sync
+	 * It's suggested to use SetupNode (that will Iintialize, Add to container and setup the Parent hierarchy as well).
+	 */
+	bool SetParentUid(const FString& ParentUid);
+
 	/** The storage use to store the Key value attribute for this node. */
 	TSharedPtr<UE::Interchange::FAttributeStorage, ESPMode::ThreadSafe> Attributes;
 
@@ -549,4 +587,6 @@ protected:
 	 * This tracks the IDs of asset nodes which are the target of factories
 	 */
 	mutable UE::Interchange::TArrayAttributeHelper<FString> TargetNodes;
+
+	friend UInterchangeBaseNodeContainer;
 };

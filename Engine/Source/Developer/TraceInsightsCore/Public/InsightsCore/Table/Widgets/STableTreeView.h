@@ -66,6 +66,8 @@ struct TRACEINSIGHTSCORE_API FTableColumnConfig
 	float Width;
 };
 
+class STableTreeView;
+
 class TRACEINSIGHTSCORE_API ITableTreeViewPreset
 {
 public:
@@ -75,6 +77,7 @@ public:
 	virtual EColumnSortMode::Type GetSortMode() const = 0;
 	virtual void SetCurrentGroupings(const TArray<TSharedPtr<FTreeNodeGrouping>>& InAvailableGroupings, TArray<TSharedPtr<FTreeNodeGrouping>>& InOutCurrentGroupings) const = 0;
 	virtual void GetColumnConfigSet(TArray<FTableColumnConfig>& InOutConfigSet) const = 0;
+	virtual void OnAppliedToView(STableTreeView& TableTreeView) const {}
 };
 
 class TRACEINSIGHTSCORE_API FTableTaskCancellationToken
@@ -188,11 +191,13 @@ protected:
 	void InitCommandList();
 
 	virtual void ConstructWidget(TSharedPtr<FTable> InTablePtr);
+	virtual TSharedPtr<SWidget> ConstructFilterToolbar();
 	virtual TSharedRef<SWidget> ConstructHierarchyBreadcrumbTrail();
 	virtual TSharedPtr<SWidget> ConstructToolbar() { return nullptr; }
+	virtual TSharedPtr<SWidget> ConstructExtraToolbar() { return nullptr; }
 	virtual TSharedPtr<SWidget> ConstructFooter() { return nullptr; }
-	virtual void ConstructHeaderArea(TSharedRef<SVerticalBox> InWidgetContent);
-	virtual void ConstructFooterArea(TSharedRef<SVerticalBox> InWidgetContent);
+	virtual void ConstructHeaderArea(TSharedRef<SVerticalBox> InHostBox);
+	virtual void ConstructFooterArea(TSharedRef<SVerticalBox> InHostBox);
 
 	void UpdateTree();
 
@@ -274,6 +279,9 @@ protected:
 	FGraphEventRef StartNodeFilteringTask(FGraphEventRef Prerequisite = nullptr);
 
 	void ApplyNodeFiltering();
+
+	virtual bool HasCustomNodeFilter() const { return false; }
+	virtual bool FilterNodeCustom(const FTableTreeNode& InNode) const { return true; }
 
 	virtual bool FilterNode(const FFilterConfigurator& InFilterConfigurator, const FTableTreeNode& InNode) const;
 
@@ -460,15 +468,17 @@ protected:
 	////////////////////////////////////////////////////////////////////////////////////////////////////
 	// Presets
 
-	virtual void InitAvailableViewPresets() {};
+	virtual void InitAvailableViewPresets() {}
 	const TArray<TSharedRef<ITableTreeViewPreset>>* GetAvailableViewPresets() const { return &AvailableViewPresets; }
-	FReply OnApplyViewPreset(const ITableTreeViewPreset* InPreset);
+	TSharedPtr<ITableTreeViewPreset> GetSelectedViewPreset() const;
+	void SelectViewPreset(TSharedPtr<ITableTreeViewPreset> InPreset);
 	void ApplyViewPreset(const ITableTreeViewPreset& InPreset);
 	void ApplyColumnConfig(const TArrayView<FTableColumnConfig>& InTableConfig);
 	void ViewPreset_OnSelectionChanged(TSharedPtr<ITableTreeViewPreset> InPreset, ESelectInfo::Type SelectInfo);
 	TSharedRef<SWidget> ViewPreset_OnGenerateWidget(TSharedRef<ITableTreeViewPreset> InPreset);
 	FText ViewPreset_GetSelectedText() const;
 	FText ViewPreset_GetSelectedToolTipText() const;
+	void ConstructViewPreset(TSharedPtr<SHorizontalBox> InHorizontalBox, float InMinDesiredWidth = 50.0f);
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////
 

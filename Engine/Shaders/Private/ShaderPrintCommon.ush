@@ -7,6 +7,10 @@
 
 #pragma once
 
+#ifndef SHADER_PRINT_ALLOW
+	#define SHADER_PRINT_ALLOW 1
+#endif
+
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 // Description
 // Shader Print allows to print value & text from shaders. 
@@ -167,8 +171,8 @@ void ClearCounters(RWBuffer<uint> InRWBuffer)
 
 // Currently a bug Metal shader translation cause compilation to fails due to atomic operation.
 // As a workaround, disabling interlock add on Metal
-#if COMPILER_METAL
-#define SHADER_PRINT_INTERLOCKEDADD(InBuffer, InIncrement, OutOldValue) 
+#if COMPILER_METAL && FEATURE_LEVEL < FEATURE_LEVEL_SM6
+#define SHADER_PRINT_INTERLOCKEDADD(InBuffer, InIncrement, OutOldValue)
 #else
 #define SHADER_PRINT_INTERLOCKEDADD(InBuffer, InIncrement, OutOldValue) InterlockedAdd(InBuffer, InIncrement, OutOldValue)
 #endif
@@ -1478,4 +1482,5 @@ uint2 GetShaderPrintCurrentPixelCoord()
 // Helper functions
 
 // Print a value onto a single line
-#define PrintLine(Ctx, Value) Print(Ctx, TEXT(#Value), FontWhite); Print(Ctx, TEXT(" : "), FontWhite); Print(Ctx, Value, FontYellow); Newline(Ctx);
+#define PrintLineN(Ctx, Value) Print(Ctx, TEXT(#Value), FontWhite); Print(Ctx, TEXT(" : "), FontWhite); Print(Ctx, Value, FontYellow); Newline(Ctx);
+#define PrintLine(Ctx, Value) Print(Ctx, TEXT(#Value), FontWhite); Print(Ctx, TEXT(" : "), FontWhite); Print(Ctx, Value, FontYellow);

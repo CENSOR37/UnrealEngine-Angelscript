@@ -60,8 +60,8 @@ public:
 	FRealtimeGPUProfilerQuery Begin(FRHIGPUMask InGPUMask, const FName& NewName, const TStatId& NewStat)
 	{
 		check(IsInParallelRenderingThread());
-		check(!bInsideQuery && StartQuery.IsValid());
 #if DO_CHECK || USING_CODE_ANALYSIS
+		check(!bInsideQuery && StartQuery.IsValid());
 		bInsideQuery = true;
 #endif
 		GPUMask = InGPUMask;
@@ -82,8 +82,8 @@ public:
 	FRealtimeGPUProfilerQuery End()
 	{
 		check(IsInParallelRenderingThread());
-		check(bInsideQuery && EndQuery.IsValid());
 #if DO_CHECK || USING_CODE_ANALYSIS
+		check(bInsideQuery && EndQuery.IsValid());
 		bInsideQuery = false;
 #endif
 
@@ -368,6 +368,11 @@ void TraverseEventTree(
 }
 #endif
 
+CSV_DEFINE_CATEGORY_MODULE(RENDERCORE_API, GPU, true);
+CSV_DEFINE_STAT(GPU, Total);
+
+DECLARE_FLOAT_COUNTER_STAT(TEXT("[TOTAL]"), Stat_GPU_Total, STATGROUP_GPU);
+
 /*-----------------------------------------------------------------------------
 FRealtimeGPUProfilerFrame class
 Container for a single frame's GPU stats
@@ -481,9 +486,10 @@ public:
 			// Multi-GPU support : Tracing profiler is MGPU-aware, but not CSV profiler or Unreal stats.
 			if (Event.GetGPUMask().Contains(0))
 			{
+#if STATS || CSV_PROFILER_STATS
 				// Check if we've seen this stat yet 
 				const bool bKnownStat = StatSeenSet.Add(Event.GetName());
-
+#endif
 				const int64 EventTimeUs = GPUStatsChildTimesIncluded ? IncExcTime.InclusiveTimeUs : IncExcTime.ExclusiveTimeUs;
 				TotalUs += IncExcTime.ExclusiveTimeUs;
 
@@ -492,12 +498,10 @@ public:
 				if (bKnownStat)
 				{
 					FThreadStats::AddMessage(Event.GetStatName(), EStatOperation::Add, EventTimeMs);
-					TRACE_STAT_ADD(Event.GetStatName(), EventTimeMs);
 				}
 				else
 				{
 					FThreadStats::AddMessage(Event.GetStatName(), EStatOperation::Set, EventTimeMs);
-					TRACE_STAT_SET(Event.GetStatName(), EventTimeMs);
 				}
 #endif
 
@@ -511,8 +515,18 @@ public:
 			}
 		}
 
-		extern RHI_API void RHISetGPUStatTotals(bool bCsvStatsEnabled, double TotalMs);
-		RHISetGPUStatTotals(bCsvStatsEnabled, TotalUs / 1000.0);
+		double TotalMs = TotalUs / 1000.0;
+
+#if STATS
+		FThreadStats::AddMessage(GET_STATFNAME(Stat_GPU_Total), EStatOperation::Set, TotalMs);
+#endif
+
+#if CSV_PROFILER_STATS
+		if (CsvProfiler)
+		{
+			CsvProfiler->RecordCustomStat(CSV_STAT_FNAME(Total), CSV_CATEGORY_INDEX(GPU), TotalMs, ECsvCustomStatOp::Set);
+		}
+#endif
 
 #if GPUPROFILERTRACE_ENABLED
 		TArray<TArray<int32>> GpuProfilerEventChildrenIndices;
@@ -848,14 +862,13 @@ void FRealtimeGPUProfiler::Cleanup()
 
 	RenderQueryPool.SafeRelease();
 	
-	TRACE_GPUPROFILER_DEINITIALIZE();
+#if GPUPROFILERTRACE_ENABLED
+	FGpuProfilerTrace::Deinitialize();
+#endif
 }
 
 #if UE_TRACE_ENABLED
-namespace GpuProfilerTrace
-{
-	UE_TRACE_CHANNEL_EXTERN(GpuChannel, RHI_API)
-}
+UE_TRACE_CHANNEL_EXTERN(GpuChannel, RHI_API)
 #endif
 
 static std::atomic<bool> GAreGPUStatsEnabled{ false };
@@ -876,7 +889,7 @@ void LatchAreGPUStatsEnabled()
 
 #if GPUPROFILERTRACE_ENABLED
 		// Force GPU profiler on if Unreal Insights is running
-		if (UE_TRACE_CHANNELEXPR_IS_ENABLED(GpuProfilerTrace::GpuChannel))
+		if (UE_TRACE_CHANNELEXPR_IS_ENABLED(GpuChannel))
 		{
 			return true;
 		}
@@ -946,7 +959,7 @@ void FRealtimeGPUProfiler::EndFrame(FRHICommandListImmediate& RHICmdList)
 			// since RDG scopes reference the profiler events by raw pointer.
 			CleanUpTask = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Frame = MoveTemp(*FramePtr)] () mutable
 			{
-				FOptionalTaskTagScope TaskTag(ETaskTag::EParallelRenderingThread);
+				FTaskTagScope TaskTag(ETaskTag::EParallelRenderingThread);
 				Frame = {};
 
 			}, MakeArrayView({ CleanUpTask, FRDGBuilder::GetAsyncDeleteTask() }), UE::Tasks::ETaskPriority::High, UE::Tasks::EExtendedTaskPriority::Inline);

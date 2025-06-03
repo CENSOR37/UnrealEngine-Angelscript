@@ -8,12 +8,12 @@
 #include "Modules/ModuleManager.h"
 #include "Templates/SharedPointer.h"
 #include "UObject/NameTypes.h"
+#include "Views/AudioAnalyzerRackDashboardViewFactory.h"
 #include "Views/AudioBusesDashboardViewFactory.h"
 #include "Views/AudioMetersDashboardViewFactory.h"
 #include "Views/LogDashboardViewFactory.h"
 #include "Views/MixerSourceDashboardViewFactory.h"
-#include "Views/OutputMeterDashboardViewFactory.h"
-#include "Views/OutputOscilloscopeDashboardViewFactory.h"
+#include "Views/SoundDashboardViewFactory.h"
 #include "Views/SubmixesDashboardViewFactory.h"
 #include "Views/ViewportDashboardViewFactory.h"
 #include "Views/VirtualLoopDashboardViewFactory.h"
@@ -35,15 +35,16 @@ namespace UE::Audio::Insights
 
 			DashboardFactory = MakeShared<FEditorDashboardFactory>();
 			
-			DashboardFactory->RegisterViewFactory(MakeShared<FViewportDashboardViewFactory>());
+			// @TODO UE-274216: Decide what to do with the Viewport dashboard
+			//DashboardFactory->RegisterViewFactory(MakeShared<FViewportDashboardViewFactory>());
 			DashboardFactory->RegisterViewFactory(MakeShared<FLogDashboardViewFactory>());
+			DashboardFactory->RegisterViewFactory(MakeShared<FSoundDashboardViewFactory>());
 			DashboardFactory->RegisterViewFactory(MakeShared<FMixerSourceDashboardViewFactory>());
 			DashboardFactory->RegisterViewFactory(MakeShared<FVirtualLoopDashboardViewFactory>());
 			DashboardFactory->RegisterViewFactory(MakeShared<FSubmixesDashboardViewFactory>());
 			DashboardFactory->RegisterViewFactory(MakeShared<FAudioBusesDashboardViewFactory>());
 			DashboardFactory->RegisterViewFactory(MakeShared<FAudioMetersDashboardViewFactory>());
-			DashboardFactory->RegisterViewFactory(MakeShared<FOutputMeterDashboardViewFactory>());
-			DashboardFactory->RegisterViewFactory(MakeShared<FOutputOscilloscopeDashboardViewFactory>());
+			DashboardFactory->RegisterViewFactory(MakeShared<FAudioAnalyzerRackDashboardViewFactory>());
 		}
 	}
 
@@ -70,16 +71,20 @@ namespace UE::Audio::Insights
 		return DashboardFactory->GetDeviceId();
 	}
 
+	bool FAudioInsightsEditorModule::IsModuleLoaded()
+	{
+		return FModuleManager::Get().IsModuleLoaded(AudioInsightsEditorModuleName);
+	}
+
 	FAudioInsightsEditorModule& FAudioInsightsEditorModule::GetChecked()
 	{
-		return static_cast<FAudioInsightsEditorModule&>(FModuleManager::GetModuleChecked<IAudioInsightsEditorModule>("AudioInsightsEditor"));
+		return static_cast<FAudioInsightsEditorModule&>(FModuleManager::LoadModuleChecked<IAudioInsightsEditorModule>(AudioInsightsEditorModuleName));
 	}
 
 	IAudioInsightsTraceModule& FAudioInsightsEditorModule::GetTraceModule()
 	{
 		IAudioInsightsModule& InsightsModule = IAudioInsightsModule::GetChecked();
 		return InsightsModule.GetTraceModule();
-
 	}
 
 	TSharedRef<FEditorDashboardFactory> FAudioInsightsEditorModule::GetDashboardFactory()

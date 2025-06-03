@@ -22,7 +22,10 @@
 #include "IDisplayCluster.h"
 #include "IDisplayClusterCallbacks.h"
 #include "IDisplayClusterShaders.h"
+#include "IDisplayClusterShadersTextureUtils.h"
 #include "TextureResource.h"
+
+#include "Engine/TextureRenderTarget.h"
 
 #include "RHIStaticStates.h"
 
@@ -38,22 +41,19 @@
 #include "ScreenRendering.h"
 #include "RenderGraphUtils.h"
 #include "RenderGraphResources.h"
-#include "PostProcess/DrawRectangle.h"
 
 #include "ScreenPass.h"
 #include "SceneTextures.h"
 #include "PostProcess/PostProcessMaterialInputs.h"
 
+
 ///////////////////////////////////////////////////////////////////////////////////////
-namespace UE::DisplayCluster::ViewportProxy
-{
-	static IDisplayClusterShaders& GetShadersAPI()
+IDisplayClusterShaders& FDisplayClusterViewportProxy::GetShadersAPI()
 	{
 		static IDisplayClusterShaders& ShadersAPISingleton = IDisplayClusterShaders::Get();
 
 		return ShadersAPISingleton;
 	}
-};
 
 ///////////////////////////////////////////////////////////////////////////////////////
 FDisplayClusterViewportProxy::FDisplayClusterViewportProxy(const TSharedRef<FDisplayClusterViewportConfiguration, ESPMode::ThreadSafe>& InConfiguration, const FString& InViewportId, const TSharedPtr<IDisplayClusterProjectionPolicy, ESPMode::ThreadSafe>& InProjectionPolicy)
@@ -113,10 +113,8 @@ bool FDisplayClusterViewportProxy::GetResources_RenderThread(const EDisplayClust
 
 const FDisplayClusterViewportProxy& FDisplayClusterViewportProxy::GetRenderingViewportProxy() const
 {
-	switch (RenderSettings.GetViewportOverrideMode())
+	if(RenderSettings.GetViewportOverrideMode() != EDisplayClusterViewportOverrideMode::None)
 	{
-	case EDisplayClusterViewportOverrideMode::All:
-	case EDisplayClusterViewportOverrideMode::InernalRTT:
 		if (FDisplayClusterViewportManagerProxy* ViewportManagerProxy = ConfigurationProxy->GetViewportManagerProxyImpl())
 		{
 			if (FDisplayClusterViewportProxy const* OverrideViewportProxy = ViewportManagerProxy->ImplFindViewportProxy_RenderThread(RenderSettings.GetViewportOverrideId()))
@@ -124,19 +122,30 @@ const FDisplayClusterViewportProxy& FDisplayClusterViewportProxy::GetRenderingVi
 				return *OverrideViewportProxy;
 			}
 		}
+	}
+	return *this;
+}
 
-		break;
+bool FDisplayClusterViewportProxy::IsPostProcessDisabled() const
+{
+	if (ConfigurationProxy->GetRenderFrameSettings().IsPostProcessDisabled())
+	{
+		return true;
 	}
 
-	return *this;
+	if (EnumHasAnyFlags(RenderSettingsICVFX.RuntimeFlags, EDisplayClusterViewportRuntimeICVFXFlags::UVLightcard | EDisplayClusterViewportRuntimeICVFXFlags::Lightcard | EDisplayClusterViewportRuntimeICVFXFlags::Chromakey))
+	{
+		return true;
+	}
+
+	return false;
 }
 
 EDisplayClusterViewportOpenColorIOMode FDisplayClusterViewportProxy::GetOpenColorIOMode() const
 {
 	if (OpenColorIO.IsValid() && OpenColorIO->IsValid_RenderThread())
 	{
-		if (EnumHasAnyFlags(RenderSettingsICVFX.RuntimeFlags, EDisplayClusterViewportRuntimeICVFXFlags::UVLightcard | EDisplayClusterViewportRuntimeICVFXFlags::Lightcard | EDisplayClusterViewportRuntimeICVFXFlags::Chromakey)
-			|| ConfigurationProxy->GetRenderFrameSettings().IsPostProcessDisabled())
+		if (IsPostProcessDisabled())
 		{
 			// Rendering without post-processing, OCIO is applied last, to the RTT texture of the viewport
 			return EDisplayClusterViewportOpenColorIOMode::Resolved;
@@ -160,8 +169,6 @@ void FDisplayClusterViewportProxy::PostResolveViewport_RenderThread(FRHICommandL
 
 void FDisplayClusterViewportProxy::ImplViewportRemap_RenderThread(FRHICommandListImmediate& RHICmdList) const
 {
-	using namespace UE::DisplayCluster::ViewportProxy;
-
 	// Preview in editor not support this feature
 	if (ConfigurationProxy->IsPreviewRendering_RenderThread())
 	{
@@ -201,63 +208,8 @@ bool FDisplayClusterViewportProxy::GetResourcesWithRects_RenderThread(const EDis
 	return ImplGetResourcesWithRects_RenderThread(InExtResourceType, OutResources, OutResourceRects, false);
 }
 
-bool FDisplayClusterViewportProxy::ApplyOCIO_RenderThread(FRHICommandListImmediate& RHICmdList, const FDisplayClusterViewportProxy& InSrcViewportProxy, const EDisplayClusterViewportResourceType InSrcResourceType) const
-{
-	if (GetOpenColorIOMode() != EDisplayClusterViewportOpenColorIOMode::Resolved)
-	{
-		return false;
-	}
-
-	const EDisplayClusterViewportResourceType DestResourceType = (InSrcResourceType == EDisplayClusterViewportResourceType::InternalRenderTargetResource)
-		? EDisplayClusterViewportResourceType::InputShaderResource
-		: EDisplayClusterViewportResourceType::AdditionalTargetableResource;
-
-	TArray<FRHITexture*> Input, Output;
-	TArray<FIntRect> InputRects, OutputRects;
-	if (!InSrcViewportProxy.GetResourcesWithRects_RenderThread(InSrcResourceType, Input, InputRects)
-		|| !GetResourcesWithRects_RenderThread(DestResourceType, Output, OutputRects)
-		|| Input.Num() != Output.Num())
-	{
-		return false;
-	};
-
-	FRDGBuilder GraphBuilder(RHICmdList);
-
-	bool bResult = false;
-	for (int32 ContextNum = 0; ContextNum < Input.Num(); ContextNum++)
-	{
-		const bool bUnpremultiply = EnumHasAnyFlags(RenderSettingsICVFX.RuntimeFlags, EDisplayClusterViewportRuntimeICVFXFlags::UVLightcard | EDisplayClusterViewportRuntimeICVFXFlags::Lightcard);
-		const bool bInvertAlpha = !EnumHasAnyFlags(RenderSettingsICVFX.RuntimeFlags, EDisplayClusterViewportRuntimeICVFXFlags::UVLightcard);
-
-		if (OpenColorIO->AddPass_RenderThread(
-			GraphBuilder,
-			InSrcViewportProxy.GetContexts_RenderThread()[ContextNum],
-			Input[ContextNum], InputRects[ContextNum],
-			Output[ContextNum], OutputRects[ContextNum],
-			bUnpremultiply,
-			bInvertAlpha))
-		{
-			bResult = true;
-		}
-	}
-
-	if (bResult)
-	{
-		GraphBuilder.Execute();
-
-		// copy OCIO results back
-		if (DestResourceType != EDisplayClusterViewportResourceType::InputShaderResource)
-		{
-			ResolveResources_RenderThread(RHICmdList, DestResourceType, EDisplayClusterViewportResourceType::InputShaderResource);
-		}
-	}
-
-	return bResult;
-}
-
 void FDisplayClusterViewportProxy::UpdateDeferredResources(FRHICommandListImmediate& RHICmdList) const
 {
-	using namespace UE::DisplayCluster::ViewportProxy;
 	check(IsInRenderingThread());
 
 	if (RenderSettings.bFreezeRendering || RenderSettings.bSkipRendering)
@@ -283,10 +235,15 @@ void FDisplayClusterViewportProxy::UpdateDeferredResources(FRHICommandListImmedi
 		return;
 	}
 
-	if (RenderSettings.GetViewportOverrideMode() == EDisplayClusterViewportOverrideMode::All)
+	switch (RenderSettings.GetViewportOverrideMode())
 	{
+		case EDisplayClusterViewportOverrideMode::All:
+		case EDisplayClusterViewportOverrideMode::InternalViewportResources:
 		// Disable deferred update for clone viewports
 		return;
+
+		default:
+			break;
 	}
 
 	const FDisplayClusterViewportProxy& SourceViewportProxy = GetRenderingViewportProxy();
@@ -304,49 +261,53 @@ void FDisplayClusterViewportProxy::UpdateDeferredResources(FRHICommandListImmedi
 		SrcResourceType = EDisplayClusterViewportResourceType::InputShaderResource;
 	}
 
-	// Pass 0 (OCIO): OCIO support on the first pass for an resolved RTT
-	if(!ApplyOCIO_RenderThread(RHICmdList, SourceViewportProxy, SrcResourceType))
-	{
-		// Pass 0 (default): Resolve from RTT region to separated viewport context resource:
-		if (SrcResourceType == EDisplayClusterViewportResourceType::InternalRenderTargetResource)
+	if (GetOpenColorIOMode() == EDisplayClusterViewportOpenColorIOMode::Resolved)
 		{
-			ImplResolveResources_RenderThread(RHICmdList, &SourceViewportProxy, SrcResourceType, EDisplayClusterViewportResourceType::InputShaderResource);
+		// Pass 0:  OCIO + Linear gamma
+		// At this point Resolver go to use RDG
+		OpenColorIO->AddPass_RenderThread(
+			FDisplayClusterShadersTextureUtilsSettings(),
+			GetShadersAPI().CreateTextureUtils_RenderThread(RHICmdList)
+				->SetInput(&SourceViewportProxy, SrcResourceType)
+				->SetOutput(this, EDisplayClusterViewportResourceType::InputShaderResource));
 		}
+	else
+	{
+		// Pass 0: Linear gamma
+		GetShadersAPI().CreateTextureUtils_RenderThread(RHICmdList)
+			->SetInput(&SourceViewportProxy, SrcResourceType)
+			->SetOutput(this, EDisplayClusterViewportResourceType::InputShaderResource)
+			->Resolve();
 	}
 
-	// Pass 1: Generate blur postprocess effect for render target texture rect for all contexts
+	// (Opt) Pass 1: Generate blur postprocess effect for render target texture rect for all contexts
 	if (PostRenderSettings.PostprocessBlur.IsEnabled())
 	{
-		TArray<FRHITexture*> InShaderResources;
-		TArray<FRHITexture*> OutTargetableResources;
-		if (GetResources_RenderThread(EDisplayClusterViewportResourceType::InputShaderResource, InShaderResources) && GetResources_RenderThread(EDisplayClusterViewportResourceType::AdditionalTargetableResource, OutTargetableResources))
-		{
-			// Render postprocess blur:
-			for (int32 ContextNum = 0; ContextNum < InShaderResources.Num(); ContextNum++)
-			{
-				GetShadersAPI().RenderPostprocess_Blur(RHICmdList, InShaderResources[ContextNum], OutTargetableResources[ContextNum], PostRenderSettings.PostprocessBlur);
-			}
-
-			// Copy result back to input
-			ResolveResources_RenderThread(RHICmdList, EDisplayClusterViewportResourceType::AdditionalTargetableResource, EDisplayClusterViewportResourceType::InputShaderResource);
-		}
+		GetShadersAPI().CreateTextureUtils_RenderThread(RHICmdList)
+			->SetOutput(this, EDisplayClusterViewportResourceType::InputShaderResource)
+			->ForEachContextByPredicate(EDisplayClusterShaderTextureUtilsFlags::UseOutputTextureAsInput,
+				[&](
+					const FDisplayClusterShadersTextureViewportContext& Input,
+					const FDisplayClusterShadersTextureViewportContext& Output)
+				{
+					GetShadersAPI().RenderPostprocess_Blur(RHICmdList, Input.TextureRHI, Output.TextureRHI, PostRenderSettings.PostprocessBlur);
+				});
 	}
 
 	// Pass 2: Create mips texture and generate mips from render target rect for all contexts
 	if (PostRenderSettings.GenerateMips.IsEnabled())
 	{
-		TArray<FRHITexture*> InOutMipsResources;
-		if (GetResources_RenderThread(EDisplayClusterViewportResourceType::MipsShaderResource, InOutMipsResources))
-		{
-			// Copy input image to layer0 on mips texture
-			ResolveResources_RenderThread(RHICmdList, EDisplayClusterViewportResourceType::InputShaderResource, EDisplayClusterViewportResourceType::MipsShaderResource);
-
-			// Generate mips
-			for (FRHITexture*& ResourceIt : InOutMipsResources)
+		GetShadersAPI().CreateTextureUtils_RenderThread(RHICmdList)
+			->SetInput(&SourceViewportProxy, EDisplayClusterViewportResourceType::InputShaderResource)
+			->SetOutput(this, EDisplayClusterViewportResourceType::MipsShaderResource)
+			->Resolve() // Copy `Input`->`Mips`
+			->ForEachContextByPredicate([&](
+				const FDisplayClusterShadersTextureViewportContext& Input,
+				const FDisplayClusterShadersTextureViewportContext& Output)
 			{
-				GetShadersAPI().GenerateMips(RHICmdList, ResourceIt, PostRenderSettings.GenerateMips);
-			}
-		}
+				// Generate mips
+				GetShadersAPI().GenerateMips(RHICmdList, Output.TextureRHI, PostRenderSettings.GenerateMips);
+			});
 	}
 }
 
@@ -374,9 +335,12 @@ void FDisplayClusterViewportProxy::OnResolvedSceneColor_RenderThread(FRDGBuilder
 		case EDisplayClusterRenderFrameAlphaChannelCaptureMode::Copy:
 		case EDisplayClusterRenderFrameAlphaChannelCaptureMode::CopyAA:
 		{
-			const FIntRect SrcRect = GetFinalContextRect(EDisplayClusterViewportResourceType::InternalRenderTargetResource, Contexts[InContextNum].RenderTargetRect);
+			const FIntRect SrcRect = GetResourceRect_RenderThread(EDisplayClusterViewportResourceType::InternalRenderTargetResource, InContextNum);
 			// Copy alpha channel from 'SceneTextures.Color.Resolve' to 'InputShaderResource'
-			CopyResource_RenderThread(GraphBuilder, EDisplayClusterTextureCopyMode::Alpha, InContextNum, SceneTextures.Color.Resolve, SrcRect, EDisplayClusterViewportResourceType::InputShaderResource);
+			GetShadersAPI().CreateTextureUtils_RenderThread(GraphBuilder)
+				->SetInput({ SceneTextures.Color.Resolve, SrcRect }, InContextNum)
+				->SetOutput(this, EDisplayClusterViewportResourceType::InputShaderResource, InContextNum)
+				->Resolve(EColorWriteMask::CW_ALPHA);
 		}
 		break;
 
@@ -392,8 +356,11 @@ FScreenPassTexture FDisplayClusterViewportProxy::OnPostProcessPassAfterSSRInput_
 	if (OutScreenPassTexture.IsValid())
 	{
 		// Copy alpha channel to 'InputShaderResource'
-		const FIntRect SrcRect = GetFinalContextRect(EDisplayClusterViewportResourceType::InternalRenderTargetResource, Contexts[ContextNum].RenderTargetRect);
-		CopyResource_RenderThread(GraphBuilder, EDisplayClusterTextureCopyMode::Alpha, ContextNum, OutScreenPassTexture.Texture, SrcRect, EDisplayClusterViewportResourceType::InputShaderResource);
+		const FIntRect SrcRect = GetResourceRect_RenderThread(EDisplayClusterViewportResourceType::InternalRenderTargetResource, ContextNum);
+		GetShadersAPI().CreateTextureUtils_RenderThread(GraphBuilder)
+			->SetInput({ OutScreenPassTexture.Texture, SrcRect }, ContextNum)
+			->SetOutput(this, EDisplayClusterViewportResourceType::InputShaderResource, ContextNum)
+			->Resolve(EColorWriteMask::CW_ALPHA);
 	}
 
 	return OutScreenPassTexture;
@@ -406,8 +373,11 @@ FScreenPassTexture FDisplayClusterViewportProxy::OnPostProcessPassAfterFXAA_Rend
 	{
 		// Restore alpha channel after OCIO
 		// Copy alpha channel from 'InputShaderResource'
-		const FIntRect DestRect = GetFinalContextRect(EDisplayClusterViewportResourceType::InternalRenderTargetResource, Contexts[ContextNum].RenderTargetRect);
-		CopyResource_RenderThread(GraphBuilder, EDisplayClusterTextureCopyMode::Alpha, ContextNum, EDisplayClusterViewportResourceType::InputShaderResource, OutScreenPassTexture.Texture, DestRect);
+		const FIntRect DestRect = GetResourceRect_RenderThread(EDisplayClusterViewportResourceType::InternalRenderTargetResource, ContextNum);
+		GetShadersAPI().CreateTextureUtils_RenderThread(GraphBuilder)
+			->SetInput(this, EDisplayClusterViewportResourceType::InputShaderResource, ContextNum)
+			->SetOutput({ OutScreenPassTexture.Texture, DestRect }, ContextNum)
+			->Resolve(EColorWriteMask::CW_ALPHA);
 	}
 
 	return OutScreenPassTexture;
@@ -415,11 +385,14 @@ FScreenPassTexture FDisplayClusterViewportProxy::OnPostProcessPassAfterFXAA_Rend
 
 FScreenPassTexture FDisplayClusterViewportProxy::OnPostProcessPassAfterTonemap_RenderThread(FRDGBuilder& GraphBuilder, const FSceneView& View, const FPostProcessMaterialInputs& Inputs, const uint32 ContextNum)
 {
+	// Broadcast PassTonemap event
+	IDisplayCluster::Get().GetCallbacks().OnDisplayClusterPostTonemapPass_RenderThread().Broadcast(GraphBuilder, this, View, Inputs, ContextNum);
+
 	// Perform OCIO rendering after the tonemapper
 	if (GetOpenColorIOMode() == EDisplayClusterViewportOpenColorIOMode::PostProcess)
 	{
 		// Add OCIO pass
-		return OpenColorIO->PostProcessPassAfterTonemap_RenderThread(GraphBuilder, GetContexts_RenderThread()[ContextNum], View, Inputs);
+		return OpenColorIO->PostProcessPassAfterTonemap_RenderThread(GraphBuilder, GetResourceColorEncoding_RenderThread(EDisplayClusterViewportResourceType::InternalRenderTargetResource), View, Inputs);
 	}
 
 	return Inputs.ReturnUntouchedSceneColorForPostProcessing(GraphBuilder);
@@ -427,8 +400,6 @@ FScreenPassTexture FDisplayClusterViewportProxy::OnPostProcessPassAfterTonemap_R
 
 void FDisplayClusterViewportProxy::OnPostRenderViewFamily_RenderThread(FRDGBuilder& GraphBuilder, FSceneViewFamily& InViewFamily, const FSceneView& InSceneView, const FDisplayClusterViewportProxy_Context& InProxyContext)
 {
-	using namespace UE::DisplayCluster::ViewportProxy;
-
 	const uint32 InContextNum = InProxyContext.ContextNum;
 
 #if WITH_MGPU
@@ -459,56 +430,43 @@ void FDisplayClusterViewportProxy::OnPostRenderViewFamily_RenderThread(FRDGBuild
 
 	if (ShouldUseAlphaChannel_RenderThread())
 	{
-		switch (ConfigurationProxy->GetRenderFrameSettings().AlphaChannelCaptureMode)
+		const EDisplayClusterRenderFrameAlphaChannelCaptureMode AlphaChannelCaptureMode = ConfigurationProxy->GetRenderFrameSettings().AlphaChannelCaptureMode;
+		switch (AlphaChannelCaptureMode)
 		{
-		case EDisplayClusterRenderFrameAlphaChannelCaptureMode::FXAA:
-		{
-			// Restore alpha channed
-			EFXAAQuality FXAAQuality = EFXAAQuality::Q0;
-			if (ShouldApplyFXAA_RenderThread(FXAAQuality) && Resources[EDisplayClusterViewportResource::InputShaderResources].IsValidIndex(InContextNum))
-			{
-				if (FRHITexture* InputTextureRHI = Resources[EDisplayClusterViewportResource::InputShaderResources][InContextNum] ? Resources[EDisplayClusterViewportResource::InputShaderResources][InContextNum]->GetViewportResourceRHI_RenderThread() : nullptr)
-				{
-					// Apply FXAA for RGB only
-					// Note: Add AA for alpha channel
-
-					// Copy Alpha channels back from'InputShaderResource' to 'InternalRenderTargetResource'
-					CopyResource_RenderThread(GraphBuilder, EDisplayClusterTextureCopyMode::Alpha, InContextNum, EDisplayClusterViewportResourceType::InputShaderResource, EDisplayClusterViewportResourceType::InternalRenderTargetResource);
-
-					// 1. Copy RGB channels from 'InternalRenderTargetResource' to 'InputShaderResource'
-					CopyResource_RenderThread(GraphBuilder, EDisplayClusterTextureCopyMode::RGB, InContextNum, EDisplayClusterViewportResourceType::InternalRenderTargetResource, EDisplayClusterViewportResourceType::InputShaderResource);
-
-					// 2. FXAA render pass to 'InputShaderResource'
-					// Input is 'InputShaderResource'
-					FRDGTextureRef InputTexture = RegisterExternalTexture(GraphBuilder, InputTextureRHI, TEXT("DCViewportProxyFXAAResource"));
-					GraphBuilder.SetTextureAccessFinal(InputTexture, ERHIAccess::RTV);
-
-					FFXAAInputs PassInputs;
-					PassInputs.SceneColor = FScreenPassTexture(InputTexture);
-					PassInputs.Quality = FXAAQuality;
-
-					// 2.1. Do FXAA
-					FScreenPassTexture OutputColorTexture = AddFXAAPass(GraphBuilder, InSceneView, PassInputs);
-
-					// 2.2. Copy FXAA result from 'OutputTexture' to the 'InternalRenderTargetResource'
-					if (OutputColorTexture.Texture)
-					{
-						const FIntVector OutputTextureSize = OutputColorTexture.Texture->Desc.GetSize();
-						const FIntRect SrcRect(FIntPoint(0, 0), FIntPoint(OutputTextureSize.X, OutputTextureSize.Y));
-
-						CopyResource_RenderThread(GraphBuilder, EDisplayClusterTextureCopyMode::RGB, InContextNum, OutputColorTexture.Texture, SrcRect, EDisplayClusterViewportResourceType::InternalRenderTargetResource);
-					}
-				}
-				break;
-			}
-			// don't break (FXAA not used, just copy alpha)
-		}
-
 		case EDisplayClusterRenderFrameAlphaChannelCaptureMode::Copy:
 		case EDisplayClusterRenderFrameAlphaChannelCaptureMode::CopyAA:
-			// Copy Alpha channels back from'InputShaderResource' to 'InternalRenderTargetResource'
-			CopyResource_RenderThread(GraphBuilder, EDisplayClusterTextureCopyMode::Alpha, InContextNum, EDisplayClusterViewportResourceType::InputShaderResource, EDisplayClusterViewportResourceType::InternalRenderTargetResource);
-			break;
+		case EDisplayClusterRenderFrameAlphaChannelCaptureMode::FXAA:
+		{
+			// RenderPass 1: Copy Alpha channels back from 'InputShaderResource' to 'InternalRenderTargetResource'
+			TSharedRef<IDisplayClusterShadersTextureUtils> Resolver = GetShadersAPI().CreateTextureUtils_RenderThread(GraphBuilder)
+				->SetInput(this, EDisplayClusterViewportResourceType::InputShaderResource, InContextNum)
+				->SetOutput(this, EDisplayClusterViewportResourceType::InternalRenderTargetResource, InContextNum)
+				->Resolve(EColorWriteMask::CW_ALPHA);
+
+			EFXAAQuality FXAAQuality = EFXAAQuality::Q0;
+			if (AlphaChannelCaptureMode == EDisplayClusterRenderFrameAlphaChannelCaptureMode::FXAA &&
+				ShouldApplyFXAA_RenderThread(FXAAQuality))
+			{
+				Resolver
+					->ForEachContextByPredicate([&](
+						const FDisplayClusterShadersTextureViewportContext& Input,
+						const FDisplayClusterShadersTextureViewportContext& Output)
+						{
+							// RenderPass 2: Do FXAA with 'InternalRenderTargetResource' as input
+							FFXAAInputs PassInputs;
+							PassInputs.SceneColor = Output.ToScreenPassTexture();
+							PassInputs.Quality = FXAAQuality;
+							FScreenPassTexture FXAAColorTexture = AddFXAAPass(GraphBuilder, InSceneView, PassInputs);
+
+							// RenderPass 3: Copy FXAA result(RGB) back to the 'InternalRenderTargetResource'
+							Resolver->ResolveTextureContext(
+								EColorWriteMask::CW_RGB,
+								{ {FXAAColorTexture}, Output.ColorEncoding },
+								Output);
+						});
+			}
+		}
+		break;
 
 		default:
 			break;
@@ -519,4 +477,68 @@ void FDisplayClusterViewportProxy::OnPostRenderViewFamily_RenderThread(FRDGBuild
 void FDisplayClusterViewportProxy::ReleaseTextures_RenderThread()
 {
 	Resources.ReleaseAllResources();
+}
+
+FDisplayClusterColorEncoding FDisplayClusterViewportProxy::GetResourceColorEncoding_RenderThread(const EDisplayClusterViewportResourceType InResourceType) const
+{
+	const EDisplayClusterViewportResourceType ResourceType = GetResourceType_RenderThread(InResourceType);
+	switch (ResourceType)
+	{
+	case EDisplayClusterViewportResourceType::InternalRenderTargetEntireRectResource:
+	case EDisplayClusterViewportResourceType::InternalRenderTargetResource:
+
+		if (EnumHasAnyFlags(RenderSettingsICVFX.RuntimeFlags, EDisplayClusterViewportRuntimeICVFXFlags::UVLightcard | EDisplayClusterViewportRuntimeICVFXFlags::Lightcard))
+		{
+			// The LightCard viewport should always be rendered in linear color space with inverted alpha.
+			// ICVFX expects all lightcards in linear color space (blending purpose)
+			return { EDisplayClusterColorEncoding::Linear, EDisplayClusterColorPremultiply::InvertPremultiply };
+		}
+
+		if (!Contexts.IsEmpty())
+		{
+			// There is a special case where post processing and tonemapper are disabled. In this case tonemapper applies a static display Inverse of Gamma which defaults to 2.2.
+			const FEngineShowFlags& EngineShowFlags = Contexts[0].RenderThreadData.EngineShowFlags;
+			if (EngineShowFlags.Tonemapper == 0 || EngineShowFlags.PostProcessing == 0)
+			{
+				return { EDisplayClusterColorEncoding::Linear };
+			}
+
+			const float DefaultDisplayGamma = UTextureRenderTarget::GetDefaultDisplayGamma();
+			const float DisplayGamma = Contexts[0].RenderThreadData.EngineDisplayGamma;
+			if (DisplayGamma == DefaultDisplayGamma)
+			{
+				return { EDisplayClusterColorEncoding::Gamma };
+			}
+
+			// Custom gamma value is different from default
+			return { DisplayGamma };
+		}
+
+		break;
+
+	// Preview Output
+	case EDisplayClusterViewportResourceType::OutputPreviewTargetableResource:
+		if (ConfigurationProxy->GetRenderFrameSettings().ShouldUseHoldout())
+		{
+			// The HoldoutComposite plugin expects the input in linear gamma.
+			return { EDisplayClusterColorEncoding::Linear };
+		}
+		break;
+
+	default:
+		break;
+	}
+
+	if (EnumHasAnyFlags(RenderSettingsICVFX.RuntimeFlags, EDisplayClusterViewportRuntimeICVFXFlags::UVLightcard | EDisplayClusterViewportRuntimeICVFXFlags::Lightcard))
+	{
+		// after the OCIO color space isn't linear anymore for LightCards.
+		return { EDisplayClusterColorEncoding::Gamma, EDisplayClusterColorPremultiply::InvertPremultiply };
+	}
+
+	if (IsPostProcessDisabled())
+	{
+		return { EDisplayClusterColorEncoding::Linear };
+	}
+
+	return { EDisplayClusterColorEncoding::Gamma };
 }

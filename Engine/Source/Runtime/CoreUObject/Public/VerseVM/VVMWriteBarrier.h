@@ -93,7 +93,7 @@ struct TWriteBarrier
 
 	void Reset()
 	{
-		if constexpr (bIsVValue)
+		if constexpr (bIsVValue || bIsAux)
 		{
 			Value = {};
 		}
@@ -110,11 +110,7 @@ struct TWriteBarrier
 	}
 
 	template <typename TResult = void>
-	std::enable_if_t<bIsVValue || bIsAux, TResult> SetTransactionally(FAccessContext Context, VCell* Owner, TValue NewValue);
-	template <typename TResult = void>
-	std::enable_if_t<bIsVValue, TResult> SetTransactionally(FAccessContext Context, UObject* Owner, TValue NewValue);
-	template <typename U, typename TResult = void>
-	std::enable_if_t<bIsVValue, TResult> SetTransactionally(FAccessContext Context, TAux<U> Owner, TValue NewValue);
+	std::enable_if_t<bIsVValue || bIsAux, TResult> SetTransactionally(FAllocationContext Context, TValue NewValue);
 
 	template <typename TResult = void>
 	std::enable_if_t<bIsVValue, TResult> SetNonCellNorPlaceholder(VValue NewValue)
@@ -141,6 +137,7 @@ struct TWriteBarrier
 
 	friend uint32 GetTypeHash(const TWriteBarrier<T>& WriteBarrier)
 	{
+		using ::GetTypeHash;
 		if constexpr (bIsVValue)
 		{
 			return GetTypeHash(WriteBarrier.Get());
@@ -182,11 +179,11 @@ private:
 					FAccessContext(Context).RunWriteBarrierNonNullDuringMarking(Cell);
 				}
 			}
-			else if (Value.IsUObject())
+			else if (UObject* Object = Value.ExtractUObject())
 			{
 				if (UE::GC::GIsIncrementalReachabilityPending)
 				{
-					Value.AsUObject()->VerseMarkAsReachable();
+					Object->VerseMarkAsReachable();
 				}
 			}
 		}

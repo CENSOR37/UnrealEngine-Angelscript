@@ -5,6 +5,7 @@
 #include "HAL/PlatformStackWalk.h"
 #include "Misc/FileHelper.h"
 #include "Misc/App.h"
+#include "Misc/PathViews.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/CoreDelegates.h"
 #include "Misc/FeedbackContext.h"
@@ -40,6 +41,7 @@
 
 #include "Misc/CoreDelegates.h"
 #include "Async/TaskGraphInterfaces.h"
+#include "Containers/Ticker.h"
 
 #include "FramePro/FrameProProfiler.h"
 #include <sys/mman.h>
@@ -53,6 +55,11 @@
 #include "Misc/OutputDevice.h"
 #include "Logging/LogMacros.h"
 #include "Misc/OutputDeviceError.h"
+#include "Async/EventCount.h"
+
+#include "VulkanCommon.h"
+#include "IVulkanDynamicRHI.h"
+#include <vulkan/vulkan_android.h>
 
 #if USE_ANDROID_JNI
 extern AAssetManager * AndroidThunkCpp_GetAssetManager();
@@ -97,6 +104,14 @@ static FAutoConsoleVariableRef CAndroidMemoryStateChangeThreshold(
 	TEXT("android.AndroidMemoryStateChangeThreshold"),
 	GAndroidMemoryStateChangeThreshold,
 	TEXT("The memory state change threshold after which memory state is reported to memory warning callback"),
+	ECVF_Default
+);
+
+static bool GAndroidBroadcastIntentData = false;
+static FAutoConsoleVariableRef CVarAndroidBroadcastIntentData(
+	TEXT("android.BroadcastIntentData"),
+	GAndroidBroadcastIntentData,
+	TEXT("Whether to broadcast intent data, retry every frame if delegate is not bound"),
 	ECVF_Default
 );
 
@@ -154,6 +169,7 @@ extern void AndroidThunkCpp_SetSharedPreferenceString(const FString& Group, cons
 extern bool AndroidThunkCpp_GetSharedPreferenceStringTypeSafe(const FString& Group, const FString& Key, FString& OutValue);
 extern void AndroidThunkCpp_DeleteSharedPreference(const FString& Group, const FString& Key);
 extern void AndroidThunkCpp_DeleteSharedPreferenceGroup(const FString& Group);
+extern FString AndroidThunkCpp_GetIntentDataAsString();
 #endif
 
 // From AndroidFile.cpp
@@ -270,7 +286,8 @@ void FAndroidMisc::RequestExit( bool Force, const TCHAR* CallSite)
 #if USE_ANDROID_JNI
 		AndroidThunkCpp_ForceQuit();
 #else
-		exit(1);
+		// for Android we should not exit with 1 when forcing exit
+		exit(0);
 #endif
 	}
 	else
@@ -343,6 +360,10 @@ void FAndroidMisc::PlatformPreInit()
 	FGenericPlatformMisc::PlatformPreInit();
 	EstablishVulkanDeviceSupport();
 	FAndroidAppEntry::PlatformInit();
+#if USE_ANDROID_JNI
+	// Handle launch with intent
+	HandleNewIntentUri(AndroidThunkCpp_GetIntentDataAsString());
+#endif
 }
 
 static volatile bool HeadPhonesArePluggedIn = false;
@@ -684,7 +705,7 @@ const TCHAR* FAndroidMisc::GetSystemErrorMessage(TCHAR* OutBuffer, int32 BufferC
 	char ErrorBuffer[1024];
 	if (strerror_r(Error, ErrorBuffer, 1024) == 0)
 	{
-		FCString::Strcpy(OutBuffer, BufferCount, UTF8_TO_TCHAR((const ANSICHAR*)ErrorBuffer));
+		FCString::Strncpy(OutBuffer, UTF8_TO_TCHAR((const ANSICHAR*)ErrorBuffer), BufferCount);
 	}
 	else
 	{
@@ -1654,6 +1675,58 @@ bool FAndroidMisc::IsAllowedRemoteNotifications()
 #endif
 }
 
+static FString PendingProtocolActivationUri;
+static void HandleNewIntentUri_GameThread()
+{
+	static FTSTicker::FDelegateHandle ProtocolActivationTickerHandle;
+
+	if (GAndroidBroadcastIntentData && !PendingProtocolActivationUri.IsEmpty())
+	{
+		if (!ProtocolActivationTickerHandle.IsValid())
+		{
+			ProtocolActivationTickerHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
+				[](float)
+				{
+					if (FCoreDelegates::OnActivatedByProtocol.IsBound())
+					{
+						FCoreDelegates::OnActivatedByProtocol.Broadcast(PendingProtocolActivationUri, PLATFORMUSERID_NONE);
+
+						PendingProtocolActivationUri.Reset();
+						ProtocolActivationTickerHandle.Reset();
+						return false; // remove from ticker
+					}
+
+					return true; // try again next tick
+				}
+			));
+		}
+	}
+	else if (ProtocolActivationTickerHandle.IsValid())
+	{
+		FTSTicker::GetCoreTicker().RemoveTicker(ProtocolActivationTickerHandle);
+		ProtocolActivationTickerHandle.Reset();
+	}
+}
+
+FString FAndroidMisc::GetPendingActivationProtocol()
+{
+	return PendingProtocolActivationUri;
+}
+
+void FAndroidMisc::HandleNewIntentUri(const FString& IntentUri)
+{
+	PendingProtocolActivationUri = IntentUri;
+	
+	// TaskGraph may be null if app was resumed before it's fully initialized, in such cases regular start will pick up the intent and send it again
+	if (!PendingProtocolActivationUri.IsEmpty() && FTaskGraphInterface::IsRunning())
+	{
+		FFunctionGraphTask::CreateAndDispatchWhenReady([]()
+			{
+				HandleNewIntentUri_GameThread();
+			}, TStatId(), NULL, ENamedThreads::GameThread);
+	}
+}
+
 TArray<uint8> FAndroidMisc::GetSystemFontBytes()
 {
 #if USE_ANDROID_FILE
@@ -1755,6 +1828,12 @@ FString FAndroidMisc::LoadTextFileFromPlatformPackage(const FString& RelativePat
 bool FAndroidMisc::FileExistsInPlatformPackage(const FString& RelativePath)
 {
 #if USE_ANDROID_JNI
+	if (!FPathViews::IsRelativePath(RelativePath))
+	{
+		UE_LOG(LogAndroid, Warning, TEXT("FileExistsInPlatformPackage: expected a relative path, but received %s"), *RelativePath);
+		return false;
+	}
+
 	AAssetManager* AssetMgr = AndroidThunkCpp_GetAssetManager();
 	AAsset* asset = AAssetManager_open(AssetMgr, TCHAR_TO_UTF8(*RelativePath), AASSET_MODE_UNKNOWN);
 	if (asset)
@@ -1940,251 +2019,6 @@ namespace AndroidPlatformMisc
 #define VKAPI_PTR
 #endif
 
-#define VK_MAKE_VERSION(major, minor, patch) \
-	(((major) << 22) | ((minor) << 12) | (patch))
-
-#define VK_VERSION_MAJOR(version) ((uint32)(version) >> 22)
-#define VK_VERSION_MINOR(version) (((uint32)(version) >> 12) & 0x3ff)
-#define VK_VERSION_PATCH(version) ((uint32)(version) & 0xfff)
-
-typedef uint32 VkFlags;
-typedef uint32 VkBool32;
-
-#define VK_DEFINE_HANDLE(object) typedef struct object##_T* object;
-
-VK_DEFINE_HANDLE(VkInstance)
-VK_DEFINE_HANDLE(VkPhysicalDevice)
-
-typedef enum VkResult {
-	VK_SUCCESS = 0,
-	VK_NOT_READY = 1,
-	VK_TIMEOUT = 2,
-	VK_EVENT_SET = 3,
-	VK_EVENT_RESET = 4,
-	VK_INCOMPLETE = 5,
-	VK_ERROR_OUT_OF_HOST_MEMORY = -1,
-	VK_ERROR_OUT_OF_DEVICE_MEMORY = -2,
-	VK_ERROR_INITIALIZATION_FAILED = -3,
-	VK_ERROR_DEVICE_LOST = -4,
-	VK_ERROR_MEMORY_MAP_FAILED = -5,
-	VK_ERROR_LAYER_NOT_PRESENT = -6,
-	VK_ERROR_EXTENSION_NOT_PRESENT = -7,
-	VK_ERROR_FEATURE_NOT_PRESENT = -8,
-	VK_ERROR_INCOMPATIBLE_DRIVER = -9,
-	VK_ERROR_TOO_MANY_OBJECTS = -10,
-	VK_ERROR_FORMAT_NOT_SUPPORTED = -11,
-	VK_ERROR_SURFACE_LOST_KHR = -1000000000,
-	VK_ERROR_NATIVE_WINDOW_IN_USE_KHR = -1000000001,
-	VK_SUBOPTIMAL_KHR = 1000001003,
-	VK_ERROR_OUT_OF_DATE_KHR = -1000001004,
-	VK_ERROR_INCOMPATIBLE_DISPLAY_KHR = -1000003001,
-	VK_ERROR_VALIDATION_FAILED_EXT = -1000011001,
-	VK_ERROR_INVALID_SHADER_NV = -1000012000,
-	VK_RESULT_BEGIN_RANGE = VK_ERROR_FORMAT_NOT_SUPPORTED,
-	VK_RESULT_END_RANGE = VK_INCOMPLETE,
-	VK_RESULT_RANGE_SIZE = (VK_INCOMPLETE - VK_ERROR_FORMAT_NOT_SUPPORTED + 1),
-	VK_RESULT_MAX_ENUM = 0x7FFFFFFF
-} VkResult;
-
-typedef enum VkStructureType {
-	VK_STRUCTURE_TYPE_APPLICATION_INFO = 0,
-	VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO = 1,
-	VK_STRUCTURE_TYPE_MAX_ENUM = 0x7FFFFFFF
-} VkStructureType;
-
-typedef VkFlags VkInstanceCreateFlags;
-
-typedef struct VkApplicationInfo {
-	VkStructureType	sType;
-	const void*		pNext;
-	const char*		pApplicationName;
-	uint32			applicationVersion;
-	const char*		pEngineName;
-	uint			engineVersion;
-	uint			apiVersion;
-} VkApplicationInfo;
-
-typedef struct VkInstanceCreateInfo {
-	VkStructureType				sType;
-	const void*					pNext;
-	VkInstanceCreateFlags		flags;
-	const VkApplicationInfo*	pApplicationInfo;
-	uint32						enabledLayerCount;
-	const char* const*			ppEnabledLayerNames;
-	uint32						enabledExtensionCount;
-	const char* const*			ppEnabledExtensionNames;
-} VkInstanceCreateInfo;
-
-typedef struct VkAllocationCallbacks {
-	void*	pUserData;
-	void*	pfnAllocation;
-	void*	pfnReallocation;
-	void*	pfnFree;
-	void*	pfnInternalAllocation;
-	void*	pfnInternalFree;
-} VkAllocationCallbacks;
-
-typedef uint64 VkDeviceSize;
-typedef VkFlags VkSampleCountFlags;
-
-typedef struct VkPhysicalDeviceLimits {
-	uint32				maxImageDimension1D;
-	uint32				maxImageDimension2D;
-	uint32				maxImageDimension3D;
-	uint32				maxImageDimensionCube;
-	uint32				maxImageArrayLayers;
-	uint32				maxTexelBufferElements;
-	uint32				maxUniformBufferRange;
-	uint32				maxStorageBufferRange;
-	uint32				maxPushConstantsSize;
-	uint32				maxMemoryAllocationCount;
-	uint32				maxSamplerAllocationCount;
-	VkDeviceSize		bufferImageGranularity;
-	VkDeviceSize		sparseAddressSpaceSize;
-	uint32				maxBoundDescriptorSets;
-	uint32				maxPerStageDescriptorSamplers;
-	uint32				maxPerStageDescriptorUniformBuffers;
-	uint32				maxPerStageDescriptorStorageBuffers;
-	uint32				maxPerStageDescriptorSampledImages;
-	uint32				maxPerStageDescriptorStorageImages;
-	uint32				maxPerStageDescriptorInputAttachments;
-	uint32				maxPerStageResources;
-	uint32				maxDescriptorSetSamplers;
-	uint32				maxDescriptorSetUniformBuffers;
-	uint32				maxDescriptorSetUniformBuffersDynamic;
-	uint32				maxDescriptorSetStorageBuffers;
-	uint32				maxDescriptorSetStorageBuffersDynamic;
-	uint32				maxDescriptorSetSampledImages;
-	uint32				maxDescriptorSetStorageImages;
-	uint32				maxDescriptorSetInputAttachments;
-	uint32				maxVertexInputAttributes;
-	uint32				maxVertexInputBindings;
-	uint32				maxVertexInputAttributeOffset;
-	uint32				maxVertexInputBindingStride;
-	uint32				maxVertexOutputComponents;
-	uint32				maxTessellationGenerationLevel;
-	uint32				maxTessellationPatchSize;
-	uint32				maxTessellationControlPerVertexInputComponents;
-	uint32				maxTessellationControlPerVertexOutputComponents;
-	uint32				maxTessellationControlPerPatchOutputComponents;
-	uint32				maxTessellationControlTotalOutputComponents;
-	uint32				maxTessellationEvaluationInputComponents;
-	uint32				maxTessellationEvaluationOutputComponents;
-	uint32				maxGeometryShaderInvocations;
-	uint32				maxGeometryInputComponents;
-	uint32				maxGeometryOutputComponents;
-	uint32				maxGeometryOutputVertices;
-	uint32				maxGeometryTotalOutputComponents;
-	uint32				maxFragmentInputComponents;
-	uint32				maxFragmentOutputAttachments;
-	uint32				maxFragmentDualSrcAttachments;
-	uint32				maxFragmentCombinedOutputResources;
-	uint32				maxComputeSharedMemorySize;
-	uint32				maxComputeWorkGroupCount[3];
-	uint32				maxComputeWorkGroupInvocations;
-	uint32				maxComputeWorkGroupSize[3];
-	uint32				subPixelPrecisionBits;
-	uint32				subTexelPrecisionBits;
-	uint32				mipmapPrecisionBits;
-	uint32				maxDrawIndexedIndexValue;
-	uint32				maxDrawIndirectCount;
-	float				maxSamplerLodBias;
-	float				maxSamplerAnisotropy;
-	uint32				maxViewports;
-	uint32				maxViewportDimensions[2];
-	float				viewportBoundsRange[2];
-	uint32				viewportSubPixelBits;
-	size_t				minMemoryMapAlignment;
-	VkDeviceSize		minTexelBufferOffsetAlignment;
-	VkDeviceSize		minUniformBufferOffsetAlignment;
-	VkDeviceSize		minStorageBufferOffsetAlignment;
-	int32				minTexelOffset;
-	uint32				maxTexelOffset;
-	int32				minTexelGatherOffset;
-	uint32				maxTexelGatherOffset;
-	float				minInterpolationOffset;
-	float				maxInterpolationOffset;
-	uint32				subPixelInterpolationOffsetBits;
-	uint32				maxFramebufferWidth;
-	uint32				maxFramebufferHeight;
-	uint32				maxFramebufferLayers;
-	VkSampleCountFlags	framebufferColorSampleCounts;
-	VkSampleCountFlags	framebufferDepthSampleCounts;
-	VkSampleCountFlags	framebufferStencilSampleCounts;
-	VkSampleCountFlags	framebufferNoAttachmentsSampleCounts;
-	uint32				maxColorAttachments;
-	VkSampleCountFlags	sampledImageColorSampleCounts;
-	VkSampleCountFlags	sampledImageIntegerSampleCounts;
-	VkSampleCountFlags	sampledImageDepthSampleCounts;
-	VkSampleCountFlags	sampledImageStencilSampleCounts;
-	VkSampleCountFlags	storageImageSampleCounts;
-	uint32				maxSampleMaskWords;
-	VkBool32			timestampComputeAndGraphics;
-	float				timestampPeriod;
-	uint32				maxClipDistances;
-	uint32				maxCullDistances;
-	uint32				maxCombinedClipAndCullDistances;
-	uint32				discreteQueuePriorities;
-	float				pointSizeRange[2];
-	float				lineWidthRange[2];
-	float				pointSizeGranularity;
-	float				lineWidthGranularity;
-	VkBool32			strictLines;
-	VkBool32			standardSampleLocations;
-	VkDeviceSize		optimalBufferCopyOffsetAlignment;
-	VkDeviceSize		optimalBufferCopyRowPitchAlignment;
-	VkDeviceSize		nonCoherentAtomSize;
-} VkPhysicalDeviceLimits;
-
-typedef struct VkPhysicalDeviceSparseProperties {
-	VkBool32	residencyStandard2DBlockShape;
-	VkBool32	residencyStandard2DMultisampleBlockShape;
-	VkBool32	residencyStandard3DBlockShape;
-	VkBool32	residencyAlignedMipSize;
-	VkBool32	residencyNonResidentStrict;
-} VkPhysicalDeviceSparseProperties;
-
-typedef enum VkPhysicalDeviceType {
-	VK_PHYSICAL_DEVICE_TYPE_OTHER = 0,
-	VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU = 1,
-	VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU = 2,
-	VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU = 3,
-	VK_PHYSICAL_DEVICE_TYPE_CPU = 4,
-	VK_PHYSICAL_DEVICE_TYPE_BEGIN_RANGE = VK_PHYSICAL_DEVICE_TYPE_OTHER,
-	VK_PHYSICAL_DEVICE_TYPE_END_RANGE = VK_PHYSICAL_DEVICE_TYPE_CPU,
-	VK_PHYSICAL_DEVICE_TYPE_RANGE_SIZE = (VK_PHYSICAL_DEVICE_TYPE_CPU - VK_PHYSICAL_DEVICE_TYPE_OTHER + 1),
-	VK_PHYSICAL_DEVICE_TYPE_MAX_ENUM = 0x7FFFFFFF
-} VkPhysicalDeviceType;
-
-#define VK_MAX_PHYSICAL_DEVICE_NAME_SIZE 256
-#define VK_UUID_SIZE 16
-
-typedef struct VkPhysicalDeviceProperties {
-	uint32								apiVersion;
-	uint32								driverVersion;
-	uint32								vendorID;
-	uint32								deviceID;
-	VkPhysicalDeviceType				deviceType;
-	char								deviceName[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
-	uint8_t								pipelineCacheUUID[VK_UUID_SIZE];
-	VkPhysicalDeviceLimits				limits;
-	VkPhysicalDeviceSparseProperties	sparseProperties;
-} VkPhysicalDeviceProperties;
-
-#define VK_MAX_EXTENSION_NAME_SIZE        256
-#define VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME "VK_GOOGLE_display_timing"
-
-typedef struct VkExtensionProperties {
-	char        extensionName[VK_MAX_EXTENSION_NAME_SIZE];
-	uint32_t    specVersion;
-} VkExtensionProperties;
-
-typedef VkResult(VKAPI_PTR *PFN_vkCreateInstance)(const VkInstanceCreateInfo* pCreateInfo, const VkAllocationCallbacks* pAllocator, VkInstance* pInstance);
-typedef void (VKAPI_PTR *PFN_vkDestroyInstance)(VkInstance instance, const VkAllocationCallbacks* pAllocator);
-typedef VkResult(VKAPI_PTR *PFN_vkEnumeratePhysicalDevices)(VkInstance instance, uint32* pPhysicalDeviceCount, VkPhysicalDevice* pPhysicalDevices);
-typedef void (VKAPI_PTR *PFN_vkGetPhysicalDeviceProperties)(VkPhysicalDevice physicalDevice, VkPhysicalDeviceProperties* pProperties);
-typedef VkResult(VKAPI_PTR *PFN_vkEnumerateDeviceExtensionProperties)(VkPhysicalDevice physicalDevice, const char* pLayerName, uint32_t* pPropertyCount, VkExtensionProperties* pProperties);
-
 ///////////////////////////////////////////////////////////////////////////////
 
 #define UE_VK_API_VERSION	VK_MAKE_VERSION(1, 1, 0)
@@ -2258,42 +2092,45 @@ static EDeviceVulkanSupportStatus AttemptVulkanInit(void* VulkanLib)
 
 	//for now we are allowing devices without the timing extension to run with a basic CPU frame pacer.
 #if 0
-	bool bHasVKGoogleDisplayTiming = false;
+	if (FAndroidPlatformRHIFramePacer::CVarAllowFrameTimestamps.GetValueOnAnyThread() != 0)
 	{
-		TArray<VkExtensionProperties> ExtensionProps;
-		do
+		bool bHasVKGoogleDisplayTiming = false;
 		{
-			uint32 Count = 0;
-			Result = vkEnumerateDeviceExtensionProperties(PhysicalDevices[0], nullptr, &Count, nullptr);
+			TArray<VkExtensionProperties> ExtensionProps;
+			do
+			{
+				uint32 Count = 0;
+				Result = vkEnumerateDeviceExtensionProperties(PhysicalDevices[0], nullptr, &Count, nullptr);
+				check(Result >= VK_SUCCESS);
+
+				if (Count > 0)
+				{
+					ExtensionProps.Empty(Count);
+					ExtensionProps.AddUninitialized(Count);
+					Result = vkEnumerateDeviceExtensionProperties(PhysicalDevices[0], nullptr, &Count, ExtensionProps.GetData());
+					check(Result >= VK_SUCCESS);
+				}
+			} while (Result == VK_INCOMPLETE);		
 			check(Result >= VK_SUCCESS);
 
-			if (Count > 0)
+			
+			for (int32 i = 0; i < ExtensionProps.Num(); ++i)
 			{
-				ExtensionProps.Empty(Count);
-				ExtensionProps.AddUninitialized(Count);
-				Result = vkEnumerateDeviceExtensionProperties(PhysicalDevices[0], nullptr, &Count, ExtensionProps.GetData());
-				check(Result >= VK_SUCCESS);
-			}
-		} while (Result == VK_INCOMPLETE);		
-		check(Result >= VK_SUCCESS);
-
-		
-		for (int32 i = 0; i < ExtensionProps.Num(); ++i)
-		{
-			UE_LOG(LogAndroid, Log, TEXT("Checking extension: %s."), ANSI_TO_TCHAR(ExtensionProps[i].extensionName));
-			if (!FCStringAnsi::Strcmp(VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME, ExtensionProps[i].extensionName))
-			{
-				bHasVKGoogleDisplayTiming = true;
-				break;
+				UE_LOG(LogAndroid, Log, TEXT("Checking extension: %s."), ANSI_TO_TCHAR(ExtensionProps[i].extensionName));
+				if (!FCStringAnsi::Strcmp(VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME, ExtensionProps[i].extensionName))
+				{
+					bHasVKGoogleDisplayTiming = true;
+					break;
+				}
 			}
 		}
-	}
-	if (!bHasVKGoogleDisplayTiming)
-	{
-		vkDestroyInstance(Instance, nullptr);
+		if (!bHasVKGoogleDisplayTiming)
+		{
+			vkDestroyInstance(Instance, nullptr);
 
-		UE_LOG(LogAndroid, Log, TEXT("Vulkan not supported, cannot find VK_GOOGLE_display_timing extension."));
-		return EDeviceVulkanSupportStatus::NotSupported;
+			UE_LOG(LogAndroid, Log, TEXT("Vulkan not supported, cannot find VK_GOOGLE_display_timing extension."));
+			return EDeviceVulkanSupportStatus::NotSupported;
+		}
 	}
 #endif
 
@@ -2522,14 +2359,51 @@ FString FAndroidMisc::GetVulkanVersion()
 	return VulkanVersionString;
 }
 
-const TMap<FString, FString>& FAndroidMisc::GetConfigRulesTMap()
+bool FAndroidMisc::IsExternalMemoryAndroidHardwareBufferExtensionLoaded()
 {
-	return ConfigRulesVariables;
+	if (GIsRHIInitialized && ShouldUseVulkan())
+	{
+		IVulkanDynamicRHI* RHI = GetIVulkanDynamicRHI();
+		TArray<FAnsiString> LoadedDeviceExtensions = RHI->RHIGetLoadedDeviceExtensions();
+
+		// Consider replace the following check by using PhysicalDeviceFeatures.Core_1_1.samplerYcbcrConversion
+		if (!LoadedDeviceExtensions.Find(FAnsiString(VK_KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME)))
+		{
+			UE_LOG(LogAndroid, Log, TEXT("Selecting CPU path because GPU extension '" VK_KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME "' is not available!"));
+		}
+		else if (!LoadedDeviceExtensions.Find(FAnsiString(VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME)))
+		{
+			UE_LOG(LogAndroid, Log, TEXT("Selecting CPU path because GPU extension '" VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME "' is not available!"));
+		}
+		else
+		{
+			UE_LOG(LogAndroid, Log, TEXT("Selecting GPU path because it is enabled via Electra.AndroidUseGpuOutputPath = 1"));
+			return true;
+		}
+	}
+
+	return false;
 }
 
-FString* FAndroidMisc::GetConfigRulesVariable(const FString& Key)
+static UE::FEventCount AvailableConfigRuleVarsEvent;
+static std::atomic_bool bConfigRulesReady = false;
+
+const TMap<FString, FString>& FAndroidMisc::GetConfigRuleVars()
 {
-	return ConfigRulesVariables.Find(Key);
+	if (!bConfigRulesReady)
+	{
+		UE::FEventCountToken Token = AvailableConfigRuleVarsEvent.PrepareWait();
+
+		if (!bConfigRulesReady)
+		{
+			FPlatformMisc::LowLevelOutputDebugStringf(TEXT("thread waiting for configrules to be set"));
+			AvailableConfigRuleVarsEvent.Wait(Token);
+			FPlatformMisc::LowLevelOutputDebugStringf(TEXT("done thread waiting for configrules to be set"));
+		}
+	}
+	
+	// ConfigRuleVars are read-only from here on.
+	return ConfigRulesVariables;
 }
 
 bool FAndroidMisc::AllowThreadHeartBeat()
@@ -2562,6 +2436,9 @@ JNI_METHOD void Java_com_epicgames_unreal_GameActivity_nativeSetConfigRulesVaria
 		
 		FAndroidMisc::ConfigRulesVariables.Add(javaKey, javaValue);
 	}
+
+	bConfigRulesReady = true;
+	AvailableConfigRuleVarsEvent.Notify();
 }
 
 extern bool AndroidThunkCpp_HasMetaDataKey(const FString& Key);
@@ -2575,6 +2452,15 @@ JNI_METHOD void Java_com_epicgames_unreal_GameActivity_nativeSetAndroidStartupSt
 	{
 		bDetectedDebugger = true;
 	}
+}
+
+bool FAndroidMisc::UseNewWindowBehavior()
+{
+#if USE_ANDROID_STANDALONE
+	return true;
+#endif
+	static const FString* EnableNewBackgroundBehavior = FAndroidMisc::GetConfigRulesVariable(TEXT("EnableNewBackgroundBehavior"));
+	return EnableNewBackgroundBehavior && EnableNewBackgroundBehavior->ToLower() == TEXT("true");
 }
 
 #if !UE_BUILD_SHIPPING
@@ -2634,13 +2520,6 @@ bool FAndroidMisc::IsDebuggerPresent()
 
 #if STATS || ENABLE_STATNAMEDEVENTS
 
-void FAndroidMisc::BeginNamedEventFrame()
-{
-#if FRAMEPRO_ENABLED
-	FFrameProProfiler::FrameStart();
-#endif // FRAMEPRO_ENABLED
-}
-
 static void WriteTraceMarkerEvent(const ANSICHAR* Text, int32 TraceMarkerFileDescriptor)
 {
 	if (bUseNativeSystrace)
@@ -2659,36 +2538,19 @@ static void WriteTraceMarkerEvent(const ANSICHAR* Text, int32 TraceMarkerFileDes
 
 void FAndroidMisc::BeginNamedEvent(const struct FColor& Color, const TCHAR* Text)
 {
-#if FRAMEPRO_ENABLED
-	FFrameProProfiler::PushEvent(Text);
-#endif // FRAMEPRO_ENABLED
+	FGenericPlatformMisc::BeginNamedEvent(Color, Text);
 	if (bUseNativeSystrace ? !ATrace_isEnabled() : TraceMarkerFileDescriptor == -1)
 	{
 		return;
 	}
 
 	const int MAX_TRACE_MESSAGE_LENGTH = 256;
-
-	// not static since may be called by different threads
-	ANSICHAR TextBuffer[MAX_TRACE_MESSAGE_LENGTH];
-
-	const TCHAR* SourcePtr = Text;
-	ANSICHAR* WritePtr = TextBuffer;
-	int32 RemainingSpace = MAX_TRACE_MESSAGE_LENGTH;
-	while (*SourcePtr && --RemainingSpace > 0)
-	{
-		*WritePtr++ = static_cast<ANSICHAR>(*SourcePtr++);
-	}
-	*WritePtr = '\0';
-
-	WriteTraceMarkerEvent(TextBuffer, TraceMarkerFileDescriptor);
+	WriteTraceMarkerEvent(StringCast<ANSICHAR, MAX_TRACE_MESSAGE_LENGTH>(Text).Get(), TraceMarkerFileDescriptor);
 }
 
 void FAndroidMisc::BeginNamedEvent(const struct FColor& Color, const ANSICHAR* Text)
 {
-#if FRAMEPRO_ENABLED
-	FFrameProProfiler::PushEvent(Text);
-#endif // FRAMEPRO_ENABLED
+	FGenericPlatformMisc::BeginNamedEvent(Color, Text);
 	if (bUseNativeSystrace ? !ATrace_isEnabled() : TraceMarkerFileDescriptor == -1)
 	{
 		return;
@@ -2699,9 +2561,7 @@ void FAndroidMisc::BeginNamedEvent(const struct FColor& Color, const ANSICHAR* T
 
 void FAndroidMisc::EndNamedEvent()
 {
-#if FRAMEPRO_ENABLED
-	FFrameProProfiler::PopEvent();
-#endif // FRAMEPRO_ENABLED
+	FGenericPlatformMisc::EndNamedEvent();
 	if (bUseNativeSystrace ? !ATrace_isEnabled() : TraceMarkerFileDescriptor == -1)
 	{
 		return;
@@ -2716,16 +2576,6 @@ void FAndroidMisc::EndNamedEvent()
 		const ANSICHAR EventTerminatorChar = 'E';
 		write(TraceMarkerFileDescriptor, &EventTerminatorChar, 1);
 	}
-}
-
-void FAndroidMisc::CustomNamedStat(const TCHAR* Text, float Value, const TCHAR* Graph, const TCHAR* Unit)
-{
-	FRAMEPRO_DYNAMIC_CUSTOM_STAT(TCHAR_TO_WCHAR(Text), Value, TCHAR_TO_WCHAR(Graph), TCHAR_TO_WCHAR(Unit), FRAMEPRO_COLOUR(255,255,255) );
-}
-
-void FAndroidMisc::CustomNamedStat(const ANSICHAR* Text, float Value, const ANSICHAR* Graph, const ANSICHAR* Unit)
-{
-	FRAMEPRO_DYNAMIC_CUSTOM_STAT(Text, Value, Graph, Unit, FRAMEPRO_COLOUR(255,255,255));
 }
 
 #endif // STATS || ENABLE_STATNAMEDEVENTS
@@ -2971,7 +2821,7 @@ FString FAndroidMisc::GetCPUBrand()
 
 FString FAndroidMisc::GetCPUChipset()
 {
-	static FString *Chipset = FAndroidMisc::GetConfigRulesVariable(TEXT("hardware"));
+	static const FString *Chipset = FAndroidMisc::GetConfigRulesVariable(TEXT("hardware"));
 	return (Chipset == NULL) ? FGenericPlatformMisc::GetCPUChipset() : *Chipset;
 }
 
@@ -3300,5 +3150,15 @@ bool FAndroidMisc::RemoveNetworkListener(FDelegateHandle Handle)
 //	}
 
 	return bSuccess;
+}
+
+float FAndroidMisc::GetVirtualKeyboardInputHeight()
+{
+#if USE_ANDROID_JNI
+	extern float AndroidThunkCpp_GetMetaDataFloat(const FString& Key);
+	return AndroidThunkCpp_GetMetaDataFloat(TEXT("unreal.input.virtualKeyboardInputHeight"));
+#else
+	return 0.0f;
+#endif	
 }
 

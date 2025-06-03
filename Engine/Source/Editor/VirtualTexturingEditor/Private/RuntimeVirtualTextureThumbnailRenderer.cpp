@@ -3,6 +3,7 @@
 #include "RuntimeVirtualTextureThumbnailRenderer.h"
 
 #include "Components/RuntimeVirtualTextureComponent.h"
+#include "EngineModule.h"
 #include "Engine/World.h"
 #include "Materials/MaterialRenderProxy.h"
 #include "MaterialShared.h"
@@ -25,6 +26,7 @@
 #include "VT/RuntimeVirtualTexture.h"
 #include "VT/RuntimeVirtualTextureEnum.h"
 #include "VT/RuntimeVirtualTextureRender.h"
+#include "VirtualTextureEnum.h"
 #include "VirtualTexturing.h"
 
 class FCanvas;
@@ -76,6 +78,7 @@ void URuntimeVirtualTextureThumbnailRenderer::Draw(UObject* Object, int32 X, int
 	}
 
 	URuntimeVirtualTexture* RuntimeVirtualTexture = Cast<URuntimeVirtualTexture>(Object);
+	const int32 RuntimeVirtualTextureId = RuntimeVirtualTexture->GetUniqueID();
 	URuntimeVirtualTextureComponent* RuntimeVirtualTextureComponent = FindComponent(RuntimeVirtualTexture);
 	FSceneInterface* Scene = RuntimeVirtualTextureComponent != nullptr ? RuntimeVirtualTextureComponent->GetScene() : nullptr;
 	check(Scene != nullptr);
@@ -85,28 +88,33 @@ void URuntimeVirtualTextureThumbnailRenderer::Draw(UObject* Object, int32 X, int
 		World->SendAllEndOfFrameUpdates();
 	}
 
-	const FBox2D DestBox = FBox2D(FVector2D(X, Y), FVector2D(Width, Height));
+	const FIntRect DestRect = FIntRect(X, Y, X + Width, Y + Height);
 	const FTransform Transform = RuntimeVirtualTextureComponent->GetComponentTransform();
 	const FBox Bounds = RuntimeVirtualTextureComponent->Bounds.GetBox();
-	const uint32 VirtualTextureSceneIndex = RuntimeVirtualTexture::GetRuntimeVirtualTextureSceneIndex_GameThread(RuntimeVirtualTextureComponent);
 	const ERuntimeVirtualTextureMaterialType MaterialType = RuntimeVirtualTexture->GetMaterialType();
+	const FVector4f CustomMaterialData = RuntimeVirtualTextureComponent->GetCustomMaterialData();
 
 	FVTProducerDescription VTDesc;
 	RuntimeVirtualTexture->GetProducerDescription(VTDesc, URuntimeVirtualTexture::FInitSettings(), Transform);
+	// No need for thumbnails to be produced before anything else : 
+	VTDesc.Priority = EVTProducerPriority::Lowest;
 	const int32 MaxLevel = (int32)FMath::CeilLogTwo(FMath::Max(VTDesc.BlockWidthInTiles, VTDesc.BlockHeightInTiles));
 
 	UE::RenderCommandPipe::FSyncScope SyncScope;
 
 	ENQUEUE_RENDER_COMMAND(BakeStreamingTextureTileCommand)(
-		[Scene, VirtualTextureSceneIndex, MaterialType, RenderTarget, DestBox, Transform, Bounds, MaxLevel](FRHICommandListImmediate& RHICmdList)
+		[Scene, RuntimeVirtualTextureId, MaterialType, RenderTarget, DestRect, Transform, Bounds, MaxLevel, CustomMaterialData](FRHICommandListImmediate& RHICmdList)
 	{
 		FMaterialRenderProxy::UpdateDeferredCachedUniformExpressions();
 
+		TRefCountPtr<IPooledRenderTarget> PooledRenderTarget = CreateRenderTarget(RenderTarget->GetRenderTargetTexture(), TEXT("RenderTarget"));
+
 		FRDGBuilder GraphBuilder(RHICmdList);
+		FScenePrimitiveRenderingContextScopeHelper RenderingScope(GetRendererModule().BeginScenePrimitiveRendering(GraphBuilder, *Scene));
 
 		RuntimeVirtualTexture::FRenderPageBatchDesc Desc;
-		Desc.Scene = Scene->GetRenderScene();
-		Desc.RuntimeVirtualTextureMask = 1 << VirtualTextureSceneIndex;
+		Desc.SceneRenderer = RenderingScope.ScenePrimitiveRenderingContext->GetSceneRenderer();
+		Desc.RuntimeVirtualTextureId = RuntimeVirtualTextureId;
 		Desc.UVToWorld = Transform;
 		Desc.WorldBounds = Bounds;
 		Desc.MaterialType = MaterialType;
@@ -114,16 +122,14 @@ void URuntimeVirtualTextureThumbnailRenderer::Draw(UObject* Object, int32 X, int
 		Desc.bClearTextures = true;
 		Desc.bIsThumbnails = true;
 		Desc.FixedColor = FLinearColor::Transparent;
+		Desc.CustomMaterialData = CustomMaterialData;
 		Desc.NumPageDescs = 1;
-		Desc.Targets[0].Texture = RenderTarget->GetRenderTargetTexture();
-		// The target is in RTV state and should be left in RTV state (RenderPage needs the input/output state) : 
-		Desc.Targets[0].TextureAccessBefore = ERHIAccess::RTV;
-		Desc.Targets[0].TextureAccessAfter = ERHIAccess::RTV;
-		Desc.PageDescs[0].DestBox[0] = DestBox;
+		Desc.Targets[0].PooledRenderTarget = PooledRenderTarget;
+		Desc.PageDescs[0].DestRect[0] = DestRect;
 		Desc.PageDescs[0].UVRange = FBox2D(FVector2D(0, 0), FVector2D(1, 1));
 		Desc.PageDescs[0].vLevel = IntCastChecked<uint8>(MaxLevel);
 
-		RuntimeVirtualTexture::RenderPagesStandAlone(GraphBuilder, Desc);
+		RuntimeVirtualTexture::RenderPages(GraphBuilder, Desc);
 
 		GraphBuilder.Execute();
 	});

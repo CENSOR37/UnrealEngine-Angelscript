@@ -22,6 +22,8 @@ PXR_NAMESPACE_OPEN_SCOPE
 	class UsdPrim;
 	class UsdShadeMaterial;
 	class UsdTyped;
+	class UsdSkelSkinningQuery;
+	class UsdSkelSkeletonQuery;
 PXR_NAMESPACE_CLOSE_SCOPE
 #endif	  // USE_USD_SDK
 
@@ -36,6 +38,7 @@ struct FMeshDescription;
 struct FStaticMeshLODResources;
 struct FUsdCollapsingCache;
 struct FUsdStageInfo;
+enum class EUsdCollisionType : uint8;
 
 namespace UsdUtils
 {
@@ -47,17 +50,25 @@ namespace UE
 	class FUsdPrim;
 }
 
-namespace MeshAttribute::VertexInstance
-{
-	extern USDUTILITIES_API const FName Velocity;
-}
-
 #if USE_USD_SDK
 namespace UsdToUnreal
 {
 	/** Common options to mesh conversion functions */
 	struct USDUTILITIES_API FUsdMeshConversionOptions
 	{
+		/** This enum must match EInterchangeUsdPrimvar in InterchangeUsdDefinitions.h*/
+		enum EImportPrimvar
+		{
+			/** Store only the standard primvars such as UVs, VertexColors, etc.*/
+			Standard = 0,
+
+			/** Store only primvars in the Mesh Description used for baking to textures (basically <geompropvalue> node from MaterialX shadergraphs that are converted to <image>)*/
+			Bake,
+
+			/** Store all primvars in the MeshDescription, regardless*/
+			All
+		};
+
 		// These need to be explicitly defaulted surrounded by the deprecation macros or else the implicit versions will
 		// be generated elsewhere, use MaterialToPrimvarToUVIndex and trigger the deprecation warnings
 		PRAGMA_DISABLE_DEPRECATION_WARNINGS
@@ -67,6 +78,9 @@ namespace UsdToUnreal
 
 		const static FUsdMeshConversionOptions DefaultOptions;
 		FUsdMeshConversionOptions();
+
+		// List of the primvars that should be stored on the MeshDescription
+		TSet<FString> PrimvarNames;
 
 		// Additional UE-space transform to bake into the mesh's vertices
 		FTransform AdditionalTransform;
@@ -96,6 +110,9 @@ namespace UsdToUnreal
 		// What subdivision level to subdivide to, if the converted mesh is a subdivision mesh.
 		// 0 means no subdivision should take place (default).
 		int32 SubdivisionLevel;
+
+		// How to store the primvars in the MeshDescription
+		EImportPrimvar ImportPrimvars = EImportPrimvar::Standard;
 	};
 
 	/**
@@ -104,24 +121,32 @@ namespace UsdToUnreal
 	 * If a PrimvarToUVIndex mapping is provided in InOutMaterialAssignments, it will be used to remap the read
 	 * primvars into UV sets. Otherwise, a new PrimvarToUVIndex map will be constructed on-demand and assigned
 	 * to InOutMaterialAssignments instead.
+	 * If SkinningQuery and SkeletonQuery are provided we parse the Skeletal Attributes and fill the FMeshDescription accordingly.
 	 *
 	 * @param Mesh - Mesh prim to convert
 	 * @param InOutMeshDescription - Input/Output parameter that will be filled with the converted data
 	 * @param InOutMaterialAssignments - Input/Output parameter that will be filled with the material data extracted from Mesh
 	 * @param CommonOptions - Shared options used for the conversion
+	 * @param SkinningQuery - For computing Skinned Points, if the target and source data set is for a SkeletalMesh.
+	 * @param SkeletonQuery - For computing Skinned Points, if the target and source data set is for a SkeletalMesh. (primarily for
+	 * MeshToSkeletonRestPose calculations)
 	 * @return Whether the conversion was successful or not.
 	 */
 	USDUTILITIES_API bool ConvertGeomMesh(
 		const pxr::UsdGeomMesh& Mesh,
 		FMeshDescription& InOutMeshDescription,
 		UsdUtils::FUsdPrimMaterialAssignmentInfo& InOutMaterialAssignments,
-		const FUsdMeshConversionOptions& CommonOptions = FUsdMeshConversionOptions::DefaultOptions
+		const FUsdMeshConversionOptions& CommonOptions = FUsdMeshConversionOptions::DefaultOptions,
+		const pxr::UsdSkelSkinningQuery* SkinningQuery = nullptr,
+		const pxr::UsdSkelSkeletonQuery* SkeletonQuery = nullptr
 	);
 	USDUTILITIES_API bool ConvertGeomMesh(
 		const pxr::UsdPrim& MeshPrim,
 		FMeshDescription& InOutMeshDescription,
 		UsdUtils::FUsdPrimMaterialAssignmentInfo& InOutMaterialAssignments,
-		const FUsdMeshConversionOptions& CommonOptions = FUsdMeshConversionOptions::DefaultOptions
+		const FUsdMeshConversionOptions& CommonOptions = FUsdMeshConversionOptions::DefaultOptions,
+		const pxr::UsdSkelSkinningQuery* SkinningQuery = nullptr,
+		const pxr::UsdSkelSkeletonQuery* SkeletonQuery = nullptr
 	);
 
 	/** Bake a point instancer prim into a single FMeshDescription and MaterialAssignments, manually "instancing" all
@@ -155,8 +180,19 @@ namespace UsdToUnreal
 	 * @param OutMaterialAssignments - Input/Output parameter that will be filled with the material data extracted from
 									   UsdSchema. Each item of the array matches the mesh description of same index
 	 * @param CommonOptions - Shared options used for the conversion
+	 * @param bSkipRootPrimTransform - Whether to bake in the transform of SubtreeRootPrim into the mesh
+	 * @param bSkipRootPrimVisiblity - Whether to bake in the visibility of SubtreeRootPrim into the mesh
 	 * @return Whether the conversion was successful or not.
 	 */
+	USDUTILITIES_API bool ConvertGeomMeshSubtree(
+		const pxr::UsdPrim& SubtreeRootPrim,
+		FMeshDescription& InOutMeshDescription,
+		UsdUtils::FUsdPrimMaterialAssignmentInfo& InOutMaterialAssignments,
+		const FUsdMeshConversionOptions& CommonOptions = FUsdMeshConversionOptions::DefaultOptions,
+		bool bSkipRootPrimTransform = false,
+		bool bSkipRootPrimVisiblity = false
+	);
+	UE_DEPRECATED(5.6, "Use ConvertGeomMeshSubtree instead.")
 	USDUTILITIES_API bool ConvertGeomMeshHierarchy(
 		const pxr::UsdPrim& Prim,
 		FMeshDescription& InOutMeshDescription,
@@ -273,7 +309,11 @@ namespace UnrealToUsd
 	 * Creates a baker responsible for baking the skinned mesh of a skeletal mesh component to a Mesh prim,
 	 * returning true if a EBakingType::Skeletal baker was created
 	 */
-	USDUTILITIES_API bool CreateSkeletalAnimationToMeshBaker(UE::FUsdPrim& MeshPrim, USkeletalMeshComponent& Component, struct FComponentBaker& OutBaker);
+	USDUTILITIES_API bool CreateSkeletalAnimationToMeshBaker(
+		UE::FUsdPrim& MeshPrim,
+		USkeletalMeshComponent& Component,
+		struct FComponentBaker& OutBaker
+	);
 }
 #endif	  // USE_USD_SDK
 
@@ -412,8 +452,14 @@ namespace UsdUtils
 	/** Returns whether this UsdMesh can be interpreted as a LOD of a mesh with multiple LODs (i.e. if the Mesh prim is inside a LOD variant) */
 	USDUTILITIES_API bool IsGeomMeshALOD(const pxr::UsdPrim& UsdMeshPrim);
 
+	/** Returns whether this UsdPrim has the UsdPhysicsCollisionAPI schema and has enabled collisions */
+	USDUTILITIES_API bool IsCollisionEnabledForPrim(const pxr::UsdPrim& UsdPrim);
+
 	/** Returns whether this UsdPrim is a custom collision mesh */
 	USDUTILITIES_API bool IsCollisionMesh(const pxr::UsdPrim& UsdPrim);
+
+	/** Returns which collision type should be generated for the provided prim, according to the applied physics schemas */
+	USDUTILITIES_API EUsdCollisionType GetCollisionApproximationType(const pxr::UsdPrim& UsdPrim);
 
 	/** Returns how many LOD variants the Prim has. Note that this will return 0 if called on one of the LOD meshes themselves, it's meant to be
 	 * called on its parent */
@@ -478,6 +524,8 @@ namespace UsdUtils
 	/** Returns true if Prim is a GeomMesh with animated attributes */
 	USDUTILITIES_API bool IsAnimatedMesh(const pxr::UsdPrim& Prim);
 
+	USDUTILITIES_API void GetAnimatedMeshTimeCodes(const UE::FUsdStage& Stage, const FString& PrimPath, int32& OutStartFrame, int32& OutEndFrame);
+
 	/** Mesh topology variance as defined by Alembic's MeshTopologyVariance */
 	enum class EMeshTopologyVariance : uint8
 	{
@@ -488,6 +536,7 @@ namespace UsdUtils
 
 	/** Returns the type of topology variance UsdMesh has */
 	USDUTILITIES_API EMeshTopologyVariance GetMeshTopologyVariance(const pxr::UsdGeomMesh& UsdMesh);
+	USDUTILITIES_API EMeshTopologyVariance GetMeshTopologyVariance(const UE::FUsdPrim& UsdPrim);
 
 	USDUTILITIES_API uint64 GetGprimVertexCount(const pxr::UsdGeomGprim& Gprim, double TimeCode);
 

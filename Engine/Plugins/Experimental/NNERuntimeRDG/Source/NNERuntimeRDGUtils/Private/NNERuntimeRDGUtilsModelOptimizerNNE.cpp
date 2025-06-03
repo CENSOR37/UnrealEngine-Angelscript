@@ -3,13 +3,12 @@
 #include "NNERuntimeRDGUtilsModelOptimizerNNE.h"
 
 #include "Containers/ContainersFwd.h"
-#include "NNEAttributeTensor.h"
 #include "NNEHlslShadersLog.h"
-#include "NNERuntimeFormat.h"
+#include "NNERuntimeRDGDataAttributeTensor.h"
+#include "NNERuntimeRDGDataFormat.h"
 #include "NNERuntimeRDGUtilsModelBuilderNNE.h"
 #include "NNERuntimeRDGUtilsModelOptimizerONNX.h"
 #include "NNERuntimeRDGUtilsHelpers.h"
-#include "NNETensor.h"
 #include "NNETypes.h"
 
 THIRD_PARTY_INCLUDES_START
@@ -18,12 +17,11 @@ THIRD_PARTY_INCLUDES_START
 #include <onnx/defs/schema.h>
 THIRD_PARTY_INCLUDES_END
 
-namespace UE::NNERuntimeRDGUtils::Internal
+namespace UE::NNERuntimeRDGUtils::Private
 {
 
 namespace ModelOptimizerNNEHelper
 {
-	
 	ENNETensorDataType GetNNETensorTypeFromONNX(int32 DataType)
 	{
 		switch (DataType)
@@ -251,10 +249,10 @@ namespace ModelOptimizerNNEHelper
 		}
 	}
 
-	static bool GetAttributeTensorFromONNXInitializer(const onnx::TensorProto& InTensor, NNE::Internal::FAttributeTensor& OutTensor)
+	static bool GetAttributeTensorFromONNXInitializer(const onnx::TensorProto& InTensor, NNERuntimeRDGData::Internal::FAttributeTensor& OutTensor)
 	{
 		using NNE::FTensorShape;
-		using NNE::Internal::FAttributeTensor;
+		using NNERuntimeRDGData::Internal::FAttributeTensor;
 
 		ENNETensorDataType DataType = ENNETensorDataType::None;
 		TArray<int32> Shape;
@@ -409,12 +407,12 @@ namespace ModelOptimizerNNEHelper
 
 				if (Attribute.type() == onnx::AttributeProto::FLOAT)
 				{
-					Builder->AddOperatorAttribute(Op, AttributeName, FNNEAttributeValue(Attribute.f()));
+					Builder->AddOperatorAttribute(Op, AttributeName, FNNERuntimeRDGDataAttributeValue(Attribute.f()));
 				}
 				else if (Attribute.type() == onnx::AttributeProto::INT)
 				{
 					int32 NNEAttributeValue = ConvertInt32AttributeValueFromONNX((int32)Attribute.i(), AttributeName, NNEOpType);
-					Builder->AddOperatorAttribute(Op, AttributeName, FNNEAttributeValue(NNEAttributeValue));
+					Builder->AddOperatorAttribute(Op, AttributeName, FNNERuntimeRDGDataAttributeValue(NNEAttributeValue));
 				}
 				else if (Attribute.type() == onnx::AttributeProto::INTS)
 				{
@@ -431,11 +429,11 @@ namespace ModelOptimizerNNEHelper
 						Values.Add((int32)ValueClamped);
 					}
 
-					Builder->AddOperatorAttribute(Op, AttributeName, FNNEAttributeValue(Values));
+					Builder->AddOperatorAttribute(Op, AttributeName, FNNERuntimeRDGDataAttributeValue(Values));
 				}
 				else if (Attribute.type() == onnx::AttributeProto::STRING)
 				{
-					Builder->AddOperatorAttribute(Op, AttributeName, FNNEAttributeValue(FString(ANSI_TO_TCHAR(Attribute.s().c_str()))));
+					Builder->AddOperatorAttribute(Op, AttributeName, FNNERuntimeRDGDataAttributeValue(FString(ANSI_TO_TCHAR(Attribute.s().c_str()))));
 				}
 				else if (Attribute.type() == onnx::AttributeProto::STRINGS)
 				{
@@ -446,7 +444,7 @@ namespace ModelOptimizerNNEHelper
 						Values.Add(FString(UTF8_TO_TCHAR(Value.c_str())));
 					}
 
-					Builder->AddOperatorAttribute(Op, AttributeName, FNNEAttributeValue(Values));
+					Builder->AddOperatorAttribute(Op, AttributeName, FNNERuntimeRDGDataAttributeValue(Values));
 				}
 				else if (Attribute.type() == onnx::AttributeProto::FLOATS)
 				{
@@ -457,11 +455,11 @@ namespace ModelOptimizerNNEHelper
 						Values.Add(Value);
 					}
 
-					Builder->AddOperatorAttribute(Op, AttributeName, FNNEAttributeValue(Values));
+					Builder->AddOperatorAttribute(Op, AttributeName, FNNERuntimeRDGDataAttributeValue(Values));
 				}
 				else if (Attribute.type() == onnx::AttributeProto::TENSOR)
 				{
-					using NNE::Internal::FAttributeTensor;
+					using NNERuntimeRDGData::Internal::FAttributeTensor;
 
 					FAttributeTensor Tensor;
 					if (!GetAttributeTensorFromONNXInitializer(Attribute.t(), Tensor))
@@ -469,11 +467,11 @@ namespace ModelOptimizerNNEHelper
 						UE_LOG(LogNNERuntimeRDGHlsl, Error, TEXT("Failed to get data from attribute %s in operator %s"), *AttributeName, *NNEOpName);
 						return false;
 					}
-					Builder->AddOperatorAttribute(Op, AttributeName, FNNEAttributeValue(Tensor));
+					Builder->AddOperatorAttribute(Op, AttributeName, FNNERuntimeRDGDataAttributeValue(Tensor));
 				}
 				else if (Attribute.type() == onnx::AttributeProto::TENSORS)
 				{
-					using NNE::Internal::FAttributeTensor;
+					using NNERuntimeRDGData::Internal::FAttributeTensor;
 
 					TArray<FAttributeTensor> Values;
 
@@ -489,7 +487,7 @@ namespace ModelOptimizerNNEHelper
 						Values.Add(Tensor);
 						TensorIndex++;
 					}
-					Builder->AddOperatorAttribute(Op, AttributeName, FNNEAttributeValue(Values));
+					Builder->AddOperatorAttribute(Op, AttributeName, FNNERuntimeRDGDataAttributeValue(Values));
 				}
 				else
 				{
@@ -560,27 +558,26 @@ namespace ModelOptimizerNNEHelper
 
 } // namespace ModelOptimizerNNEHelper
 
-bool FModelOptimizerONNXToNNERT::Optimize(const FNNEModelRaw& InputModel, FNNEModelRaw& OptimizedModel, const FOptimizerOptionsMap& Options)
+bool FModelOptimizerONNXToNNERT::Optimize(TConstArrayView<uint8> InputModel, TArray<uint8>& OptimizedModel)
 {
-	OptimizedModel = FNNEModelRaw{};
+	OptimizedModel.Reset();
 
-	FNNEModelRaw OptimizedONNXModel = FNNEModelRaw{};
+	TArray<uint8> OptimizedONNXModel;
 	FModelOptimizerONNXToONNX ModelOptimizerONNXToONNX;
 
-	if (!ModelOptimizerONNXToONNX.Optimize(InputModel, OptimizedONNXModel, Options))
+	if (!ModelOptimizerONNXToONNX.Optimize(InputModel, OptimizedONNXModel))
 	{
 		UE_LOG(LogNNERuntimeRDGHlsl, Warning, TEXT("Error while optimizing the ONNX model before convertion to NNERT format."));
 		return false;
 	}
 
-	if (!ModelOptimizerNNEHelper::BuildNNEFormatFromONNX(OptimizedONNXModel.Data, OptimizedModel.Data))
+	if (!ModelOptimizerNNEHelper::BuildNNEFormatFromONNX(OptimizedONNXModel, OptimizedModel))
 	{
 		UE_LOG(LogNNERuntimeRDGHlsl, Warning, TEXT("Error while building NNERT Model from ONNX."));
 		return false;
 	}
-	OptimizedModel.Format = ENNEInferenceFormat::NNERT;
 
-	return ApplyAllPassesAndValidations(OptimizedModel, Options);
+	return ApplyAllPassesAndValidations(OptimizedModel);
 }
 
-} // namespace UE::NNERuntimeRDGUtils::Internal
+} // namespace UE::NNERuntimeRDGUtils::Private

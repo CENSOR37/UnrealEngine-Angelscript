@@ -9,6 +9,7 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogCoreSettings, Log, All);
 
+int32 GUseUnifiedTimeBudgetForStreaming = 0;
 int32 GUseBackgroundLevelStreaming = 1;
 float GAsyncLoadingTimeLimit = 5.0f;
 int32 GAsyncLoadingUseFullTimeLimit = 0;
@@ -20,6 +21,7 @@ int32 GLevelStreamingComponentsRegistrationGranularity = 10;
 int32 GLevelStreamingAddPrimitiveGranularity = 120;
 int32 GLevelStreamingComponentsUnregistrationGranularity = 5;
 int32 GLevelStreamingRouteActorInitializationGranularity = 10;
+int32 GLevelStreamingRouteActorEndPlayForRemoveFromWorldGranularity = 0;
 int32 GLevelStreamingForceGCAfterLevelStreamedOut = 1;
 int32 GLevelStreamingContinuouslyIncrementalGCWhileLevelsPendingPurge = 1;
 int32 GLevelStreamingAllowLevelRequestsWhileAsyncLoadingInMatch = 1;
@@ -28,24 +30,33 @@ int32 GLevelStreamingForceVerifyLevelsGotRemovedByGC = 0;
 int32 GLevelStreamingForceRouteActorInitializeNextFrame = 0;
 int32 GLevelStreamingLowMemoryPendingPurgeCount = MAX_int32;
 
+static FAutoConsoleVariableRef CVarUseUnifiedTimeBudgetForStreaming(
+	TEXT("s.UseUnifiedTimeBudgetForStreaming"),
+	GUseUnifiedTimeBudgetForStreaming,
+	TEXT("Whether to use unified time budgets and logic for async loading and level streaming.\n")
+	TEXT("If 0 (current default), cvars like s.AsyncLoadingTimeLimit and s.LevelStreamingActorsUpdateTimeLimit will separately control each phase and can be modified by game-specific code.\n")
+	TEXT("If 1, the time budgets are added together in GetUnifiedTimeBudgetForStreaming, and asset streaming will run immediately before level streaming with a shared budget."),
+	ECVF_Default
+	);
+
 static FAutoConsoleVariableRef CVarUseBackgroundLevelStreaming(
 	TEXT("s.UseBackgroundLevelStreaming"),
 	GUseBackgroundLevelStreaming,
-	TEXT("Whether to allow background level streaming."),
+	TEXT("Whether to allow background level streaming. If this is 0, all level loading will block the game thread until it completes."),
 	ECVF_Default
 	);
 
 static FAutoConsoleVariableRef CVarAsyncLoadingTimeLimit(
 	TEXT("s.AsyncLoadingTimeLimit"),
 	GAsyncLoadingTimeLimit,
-	TEXT("Maximum amount of time to spend doing asynchronous loading (ms per frame)."),
+	TEXT("Maximum amount of time to spend doing asynchronous asset loading (ms per frame)."),
 	ECVF_Default
 	);
 
 static FAutoConsoleVariableRef CVarAsyncLoadingUseFullTimeLimit(
 	TEXT("s.AsyncLoadingUseFullTimeLimit"),
 	GAsyncLoadingUseFullTimeLimit,
-	TEXT("Whether to use the entire time limit even if blocked on I/O."),
+	TEXT("Whether to use the entire time limit for async asset loading even if blocked on I/O."),
 	ECVF_Default
 	);
 
@@ -102,6 +113,13 @@ static FAutoConsoleVariableRef CVarLevelStreamingRouteActorInitializationGranula
 	TEXT("s.LevelStreamingRouteActorInitializationGranularity"),
 	GLevelStreamingRouteActorInitializationGranularity,
 	TEXT("Batching granularity used to initialize actors during level streaming. If this is zero, we process all actors and stages in one pass."),
+	ECVF_Default
+);
+
+static FAutoConsoleVariableRef CVarLevelStreamingRouteActorEndPlayForRemoveFromWorldGranularity(
+	TEXT("s.LevelStreamingRouteActorEndPlayForRemoveFromWorldGranularity"),
+	GLevelStreamingRouteActorEndPlayForRemoveFromWorldGranularity,
+	TEXT("Batching granularity used to call EndPlay on actors when removing streaming level. If this is zero, we process all actors in one pass."),
 	ECVF_Default
 );
 

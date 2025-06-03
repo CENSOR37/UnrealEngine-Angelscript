@@ -2,6 +2,7 @@
 
 #include "IPlatformFilePak.h"
 #include "HAL/FileManager.h"
+#include "IO/PlatformIoDispatcher.h"
 #include "Math/GuardedInt.h"
 #include "Misc/CoreMisc.h"
 #include "Misc/CommandLine.h"
@@ -14,6 +15,7 @@
 #include "Misc/App.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/SecureHash.h"
+#include "Misc/ScopeLock.h"
 #include "HAL/FileManagerGeneric.h"
 #include "SignedArchiveReader.h"
 #include "Misc/AES.h"
@@ -34,6 +36,7 @@
 #include "ProfilingDebugging/ScopedTimers.h"
 #include "Async/MappedFileHandle.h"
 #include "IoDispatcherFileBackend.h"
+#include "FileIoDispatcherBackend.h"
 #include "Misc/PackageName.h"
 #include "Misc/PathViews.h"
 
@@ -42,9 +45,11 @@
 #include "FilePackageStore.h"
 #include "Compression/OodleDataCompression.h"
 #include "IO/IoStore.h"
+#include "Experimental/IO/IoStatusError.h"
 #include "String/RemoveFrom.h"
 #include "Algo/AnyOf.h"
 
+#include "PakFile.h"
 #include "PakFile.inl"
 #include "PakIntervalTree.inl"
 
@@ -62,10 +67,7 @@ static int64 GTotalLoaded = 0;
 static int64 GTotalLoadedLastTick = 0;
 #endif
 
-
-
-
-
+bool FPakPlatformFile::bMountFailOnMissingUtoc = true;
 
 #ifndef DISABLE_NONUFS_INI_WHEN_COOKED
 #define DISABLE_NONUFS_INI_WHEN_COOKED 0
@@ -98,8 +100,9 @@ static bool CheckIoStoreContainerBlockSignatures(const TCHAR* InContainerPath)
 	UE_LOG(LogPakFile, Display, TEXT("Checking container file \"%s\"..."), InContainerPath);
 	double StartTime = FPlatformTime::Seconds();
 
-	FIoStoreTocResource TocResource;
-	FIoStatus Status = FIoStoreTocResource::Read(InContainerPath, EIoStoreTocReadOptions::Default, TocResource);
+	FIoStoreTocResourceView TocResource;
+	FIoStoreTocResourceStorage TocResourceStorage;
+	FIoStatus Status = FIoStoreTocResourceView::Read(InContainerPath, EIoStoreTocReadOptions::Default, TocResource, TocResourceStorage);
 	if (!Status.IsOk())
 	{
 		UE_LOG(LogPakFile, Error, TEXT("Failed reading toc file \"%s\"."), InContainerPath);
@@ -206,6 +209,23 @@ static FAutoConsoleCommand CVar_TestRegisterEncryptionKey(
 	TEXT("Test dynamic encryption key registration. params: <guid> <base64key>"),
 	FConsoleCommandWithArgsDelegate::CreateStatic(TestRegisterEncryptionKey));
 #endif
+
+#if ENABLE_PAKFILE_USE_DIRECTORY_TREE
+#if !UE_BUILD_SHIPPING
+bool GPak_ValidateDirectoryTreeSearchConsistency = false;
+static FAutoConsoleVariableRef CVar_ValidateDirectoryTreeSearchConsistency(
+	TEXT("pak.ValidateDirectoryTreeSearchConsistency"),
+	GPak_ValidateDirectoryTreeSearchConsistency,
+	TEXT("Validate consistency of directory tree index search by comparing results with directory index search"));
+#endif // !UE_BUILD_SHIPPING
+
+bool GPak_UseDirectoryTreeForPakSearch = true;
+static FAutoConsoleVariableRef CVar_UseDirectoryTreeForPakSearch(
+	TEXT("pak.UseDirectoryTreeForPakSearch"),
+	GPak_UseDirectoryTreeForPakSearch,
+	TEXT("Enable use of directory tree when finding files"));
+#endif // ENABLE_PAKFILE_USE_DIRECTORY_TREE
+
 
 TPakChunkHash ComputePakChunkHash(const void* InData, int64 InDataSizeInBytes)
 {
@@ -2182,7 +2202,7 @@ public:
 
 	void NewRequestsToLowerComplete(bool bWasCanceled, IAsyncReadRequest* Request, int32 Index)
 	{
-		LLM_SCOPE(ELLMTag::FileSystem);
+		LLM_SCOPE_BYNAME(TEXT("FileSystem/PakFile"));
 		ClearOldBlockTasks();
 
 		FScopeLock Lock(&CachedFilesScopeLock);
@@ -3323,7 +3343,7 @@ public:
 	}
 	virtual IAsyncReadRequest* ReadRequest(int64 Offset, int64 BytesToRead, EAsyncIOPriorityAndFlags PriorityAndFlags = AIOP_Normal, FAsyncFileCallBack* CompleteCallback = nullptr, uint8* UserSuppliedMemory = nullptr) override
 	{
-		LLM_SCOPE(ELLMTag::FileSystem);
+		LLM_SCOPE_BYNAME(TEXT("FileSystem/PakFile"));
 
 		if (BytesToRead == MAX_int64)
 		{
@@ -3902,27 +3922,42 @@ public:
 	}
 };
 
+class FMappedRegionPakProxy final : public IMappedFileRegion
+{
+	TSharedPtr<IMappedFileHandle> Parent;
+	TUniquePtr<IMappedFileRegion> LowerLevel;
+
+public:
+	FMappedRegionPakProxy(TSharedPtr<IMappedFileHandle> InParent, TUniquePtr<IMappedFileRegion> InLowerLevel, const FString& InDebugFilename, size_t InDebugOffsetIntoFile)
+		: IMappedFileRegion(InLowerLevel->GetMappedPtr(), InLowerLevel->GetMappedSize(), InDebugFilename, InDebugOffsetIntoFile)
+		, Parent(InParent)
+		, LowerLevel(MoveTemp(InLowerLevel))
+	{
+	}
+	
+	virtual void PreloadHint(int64 PreloadOffset = 0, int64 BytesToPreload = MAX_int64) override
+	{
+		LowerLevel->PreloadHint(PreloadOffset, BytesToPreload);
+	}
+};
+
 class FMappedFilePakProxy final : public IMappedFileHandle
 {
-	IMappedFileHandle* LowerLevel;
+	TSharedPtr<IMappedFileHandle> LowerLevel;
 	int64 OffsetInPak;
 	int64 PakSize;
 	FString DebugFilename;
 public:
-	FMappedFilePakProxy(IMappedFileHandle* InLowerLevel, int64 InOffset, int64 InSize, int64 InPakSize, const TCHAR* InDebugFilename)
+	FMappedFilePakProxy(TSharedPtr<IMappedFileHandle> InLowerLevel, int64 InOffset, int64 InSize, int64 InPakSize, const TCHAR* InDebugFilename)
 		: IMappedFileHandle(InSize)
-		, LowerLevel(InLowerLevel)
+		, LowerLevel(MoveTemp(InLowerLevel))
 		, OffsetInPak(InOffset)
 		, PakSize(InPakSize)
 		, DebugFilename(InDebugFilename)
 	{
 		check(PakSize >= 0);
 	}
-	virtual ~FMappedFilePakProxy()
-	{
-		// we don't own lower level, it is shared
-	}
-	virtual IMappedFileRegion* MapRegion(int64 Offset = 0, int64 BytesToMap = MAX_int64, bool bPreloadHint = false) override
+	virtual IMappedFileRegion* MapRegion(int64 Offset = 0, int64 BytesToMap = MAX_int64, FFileMappingFlags Flags = EMappedFileFlags::ENone) override
 	{
 		//check(Offset + OffsetInPak < PakSize); // don't map zero bytes and don't map off the end of the (real) file
 		check(Offset < GetFileSize()); // don't map zero bytes and don't map off the end of the (virtual) file
@@ -3930,7 +3965,8 @@ public:
 		check(BytesToMap > 0); // don't map zero bytes
 		//check(Offset + BytesToMap <= GetFileSize()); // don't map zero bytes and don't map off the end of the (virtual) file
 		//check(Offset + OffsetInPak + BytesToMap <= PakSize); // don't map zero bytes and don't map off the end of the (real) file
-		return LowerLevel->MapRegion(Offset + OffsetInPak, BytesToMap, bPreloadHint);
+		TUniquePtr<IMappedFileRegion> LowerLevelMappedRegion = TUniquePtr<IMappedFileRegion>(LowerLevel->MapRegion(Offset + OffsetInPak, BytesToMap, Flags));
+		return new FMappedRegionPakProxy(LowerLevel, MoveTemp(LowerLevelMappedRegion), DebugFilename, Offset + OffsetInPak);
 	}
 };
 
@@ -3947,14 +3983,13 @@ static void MappedFileTest(const TArray<FString>& Args)
 
 	while (true)
 	{
-		IMappedFileHandle* Handle = FPlatformFileManager::Get().GetPlatformFile().OpenMapped(*TestFile);
+		TUniquePtr<IMappedFileHandle> Handle = FPlatformFileManager::Get().GetPlatformFile().OpenMappedEx(*TestFile).StealValue();
 		IMappedFileRegion *Region = Handle->MapRegion();
 
 		int64 Size = Region->GetMappedSize();
 		const char* Data = (const char *)Region->GetMappedPtr();
 
 		delete Region;
-		delete Handle;
 	}
 
 
@@ -4218,7 +4253,7 @@ public:
 
 			if (CompressedBlockSize > UncompressedBlockSize)
 			{
-				UE_LOG(LogPakFile, Verbose, TEXT("Bigger compressed? Block[%d]: %d -> %d > %d [%d min %d]"), CompressionBlockIndex, Block.CompressedStart, Block.CompressedEnd, UncompressedBlockSize, PakEntry.UncompressedSize - Pos, PakEntry.CompressionBlockSize);
+				UE_LOG(LogPakFile, Verbose, TEXT("Bigger compressed? Block[%d]: %" INT64_FMT " -> %" INT64_FMT " > %" INT64_FMT " [%" INT64_FMT " min %d]"), CompressionBlockIndex, Block.CompressedStart, Block.CompressedEnd, UncompressedBlockSize, PakEntry.UncompressedSize - Pos, PakEntry.CompressionBlockSize);
 			}
 
 
@@ -4468,7 +4503,16 @@ void FPakPlatformFile::HandleReloadPakReadersCommand(const TCHAR* Cmd, FOutputDe
 }
 #endif // !UE_BUILD_SHIPPING
 
-
+namespace UE::PakFile::Private
+{
+	/**
+	 * Handler for delegate to prompt us to load multiple containers.
+	 */
+	struct FHandleMountPaksExDelegate
+	{
+		static bool HandleDelegate(FPakPlatformFile* Self, TArrayView<UE::FMountPaksExArgs> MountArgs);
+	};
+}
 
 FPakPlatformFile::FPakPlatformFile()
 	: LowerLevel(NULL)
@@ -4488,6 +4532,7 @@ FPakPlatformFile::~FPakPlatformFile()
 
 	FCoreDelegates::OnMountAllPakFiles.Unbind();
 	FCoreDelegates::MountPak.Unbind();
+	FCoreDelegates::MountPaksEx.Unbind();
 	FCoreDelegates::OnUnmountPak.Unbind();
 	FCoreDelegates::OnOptimizeMemoryUsageForMountedPaks.Unbind();
 
@@ -4495,7 +4540,7 @@ FPakPlatformFile::~FPakPlatformFile()
 	FPakPrecacher::Shutdown();
 #endif
 	{
-		FScopeLock ScopedLock(&PakListCritical);
+		UE::TScopeLock ScopedLock(PakListCritical);
 		for (int32 PakFileIndex = 0; PakFileIndex < PakFiles.Num(); PakFileIndex++)
 		{
 			PakFiles[PakFileIndex].PakFile.SafeRelease();
@@ -4589,20 +4634,20 @@ bool FPakPlatformFile::IsPakFileInstalled(const FString& InFilename)
 }
 #endif //HAS_PLATFORM_PAK_INSTALL_CHECK
 
-IMappedFileHandle* FPakPlatformFile::OpenMapped(const TCHAR* Filename)
+FOpenMappedResult FPakPlatformFile::OpenMappedEx(const TCHAR* Filename, EOpenReadFlags OpenOptions, int64 MaximumSize)
 {
 	if (!GMMIO_Enable)
 	{
-		return nullptr;
+		return MakeError(TEXT("Memory mapped IO is not enabled on this platform"));
 	}
 
 #if !UE_BUILD_SHIPPING
 	if (bLookLooseFirst && IsNonPakFilenameAllowed(Filename))
 	{
-		IMappedFileHandle* Handle = LowerLevel->OpenMapped(Filename);
-		if (Handle != nullptr)
+		FOpenMappedResult Result = LowerLevel->OpenMappedEx(Filename, OpenOptions, MaximumSize);
+		if (!Result.HasError())
 		{
-			return Handle;
+			return MakeValue(Result.StealValue());
 		}
 	}
 #endif
@@ -4614,28 +4659,30 @@ IMappedFileHandle* FPakPlatformFile::OpenMapped(const TCHAR* Filename)
 	{
 		if (FileEntry.CompressionMethodIndex != 0 || (FileEntry.Flags & FPakEntry::Flag_Encrypted) != 0)
 		{
-			// can't map compressed or encrypted files
-			return nullptr;
+			return MakeError(FString::Printf(TEXT("Can't map compressed or encrypted file '%s'"), Filename));
 		}
 		FScopeLock Lock(&PakEntry->MappedFileHandleCriticalSection);
 		if (!PakEntry->MappedFileHandle)
 		{
-			PakEntry->MappedFileHandle = LowerLevel->OpenMapped(*PakEntry->GetFilename());
+			FOpenMappedResult Result = LowerLevel->OpenMappedEx(*PakEntry->GetFilename(), OpenOptions, MaximumSize);
+			if (Result.HasError())
+			{
+				return MakeError(Result.StealError());
+			}
+
+			PakEntry->MappedFileHandle = TSharedPtr<IMappedFileHandle>(Result.StealValue().Release());
 		}
-		if (!PakEntry->MappedFileHandle)
-		{
-			return nullptr;
-		}
-		return new FMappedFilePakProxy(PakEntry->MappedFileHandle, FileEntry.Offset + FileEntry.GetSerializedSize(PakEntry->GetInfo().Version), FileEntry.UncompressedSize, PakEntry->TotalSize(), Filename);
+
+		return MakeValue(new FMappedFilePakProxy(PakEntry->MappedFileHandle, FileEntry.Offset + FileEntry.GetSerializedSize(PakEntry->GetInfo().Version), FileEntry.UncompressedSize, PakEntry->TotalSize(), Filename));
 	}
 	if (IsNonPakFilenameAllowed(Filename))
 	{
-		return LowerLevel->OpenMapped(Filename);
+		return LowerLevel->OpenMappedEx(Filename, OpenOptions, MaximumSize);
 	}
-	return nullptr;
+	return MakeError(FString::Printf(TEXT("Failed to open mapped file '%s'"), Filename));
 }
 
-IAsyncReadFileHandle* FPakPlatformFile::OpenAsyncRead(const TCHAR* Filename)
+IAsyncReadFileHandle* FPakPlatformFile::OpenAsyncRead(const TCHAR* Filename, bool bAllowWrite /*= false*/)
 {
 	CSV_SCOPED_TIMING_STAT(FileIOVerbose, PakOpenAsyncRead);
 #if USE_PAK_PRECACHE
@@ -4667,7 +4714,8 @@ IAsyncReadFileHandle* FPakPlatformFile::OpenAsyncRead(const TCHAR* Filename)
 		}
 	}
 #endif
-	return IPlatformFile::OpenAsyncRead(Filename);
+	// TODO: This seems wrong?  Shouldn't it be LowerLevel->OpenAsyncRead() ?
+	return IPlatformFile::OpenAsyncRead(Filename, bAllowWrite);
 }
 
 void FPakPlatformFile::SetAsyncMinimumPriority(EAsyncIOPriorityAndFlags Priority)
@@ -4920,8 +4968,7 @@ void FPakPlatformFile::FindFilesInternal(TArray<FString>& FoundFiles,
 		for (int32 PakIndex = 0; PakIndex < Paks.Num(); PakIndex++)
 		{
 			FPakFile& PakFile = *Paks[PakIndex].PakFile;
-			PakFile.FindPrunedFilesAtPathInternal(*StandardDirectory, ShouldVisit, FilesInPak,
-				bIncludeFiles, bIncludeFolders, bRecursive);
+			PakFile.FindPrunedFilesAtPathInternal(*StandardDirectory, FilesInPak, FPakFile::FVisitFilter(ShouldVisit, bIncludeFiles, bIncludeFolders, bRecursive));
 		}
 
 		for (const FString& Filename : FilesInPak)
@@ -4979,7 +5026,7 @@ void FPakPlatformFile::GetFilenamesFromIostoreContainer(const FString& InContain
 
 	const TMap<FGuid, FAES::FAESKey> Keys = UE::FEncryptionKeyManager::Get().GetAllKeys();
 
-	FScopeLock ScopedLock(&PakPlatformFile->PakListCritical);
+	UE::TScopeLock ScopedLock(PakPlatformFile->PakListCritical);
 	for (const FPakListEntry& PakListEntry : PakPlatformFile->PakFiles)
 	{
 		if (FPaths::GetBaseFilename(PakListEntry.PakFile->PakFilename) == InContainerName)
@@ -5005,7 +5052,7 @@ void FPakPlatformFile::ForeachPackageInIostoreWhile(TFunctionRef<bool(FName)> Pr
 
 	const TMap<FGuid, FAES::FAESKey> Keys = UE::FEncryptionKeyManager::Get().GetAllKeys();
 
-	FScopeLock ScopedLock(&PakPlatformFile->PakListCritical);
+	UE::TScopeLock ScopedLock(PakPlatformFile->PakListCritical);
 	for (const FPakListEntry& PakListEntry : PakPlatformFile->PakFiles)
 	{
 		TUniquePtr<FIoStoreReader> IoStoreReader(new FIoStoreReader());
@@ -5112,8 +5159,7 @@ bool FPakPlatformFile::IterateDirectoryInPakFiles(const TCHAR* Directory,
 		const bool bIncludeFolders = true;
 
 		FilesVisitedInThisPak.Reset();
-		PakFile.FindPrunedFilesAtPathInternal(*StandardDirectory, ShouldVisit, FilesVisitedInThisPak,
-			bIncludeFiles, bIncludeFolders, bRecursive);
+		PakFile.FindPrunedFilesAtPathInternal(*StandardDirectory, FilesVisitedInThisPak, FPakFile::FVisitFilter(ShouldVisit, bIncludeFiles, bIncludeFolders, bRecursive));
 		for (TSet<FString>::TConstIterator SetIt(FilesVisitedInThisPak); SetIt && Result; ++SetIt)
 		{
 			const FString& Filename = *SetIt;
@@ -5142,6 +5188,20 @@ bool FPakPlatformFile::IterateDirectoryInPakFiles(const TCHAR* Directory,
 bool FPakPlatformFile::IterateDirectoryRecursively(const TCHAR* Directory, IPlatformFile::FDirectoryVisitor& Visitor)
 {
 	return IterateDirectoryInternal(Directory, Visitor, true /* bRecursive */);
+}
+
+void FPakPlatformFile::RefreshPakChunkIndicies()
+{
+	UE::TScopeLock ScopedLock(PakListCritical);
+	for (FPakListEntry& PakEntry : PakFiles)
+	{
+		PakEntry.PakFile->PakchunkIndex = GetPakchunkIndexFromPakFile(PakEntry.PakFile->PakFilename);
+	}
+
+	for (FPakListDeferredEntry& Entry : PendingEncryptedPakFiles)
+	{
+		Entry.PakchunkIndex = GetPakchunkIndexFromPakFile(Entry.Filename);
+	}
 }
 
 FFilenameSecurityDelegate& FPakPlatformFile::GetFilenameSecurityDelegate()
@@ -5215,7 +5275,7 @@ void FPakPlatformFile::GetFilenamesFromIostoreByBlockIndex(const FString& InCont
 
 	const TMap<FGuid, FAES::FAESKey> Keys = UE::FEncryptionKeyManager::Get().GetAllKeys();
 
-	FScopeLock ScopedLock(&PakPlatformFile->PakListCritical);
+	UE::TScopeLock ScopedLock(PakPlatformFile->PakListCritical);
 	for (const FPakListEntry& PakListEntry : PakPlatformFile->PakFiles)
 	{
 		if (FPaths::GetBaseFilename(PakListEntry.PakFile->PakFilename) == InContainerName)
@@ -5401,21 +5461,29 @@ void FPakPlatformFile::FindPakFilesInDirectory(IPlatformFile* LowLevelFile, cons
 	class FPakSearchVisitor : public IPlatformFile::FDirectoryVisitor
 	{
 		TArray<FString>& FoundPakFiles;
-		FString WildCard;
+		const FString& WildCard;
+
+		FString SkipPaksWildCard;
 		bool bSkipOptionalPakFiles;
+		bool bSkipOnDemandPakFiles;
 
 	public:
-		FPakSearchVisitor(TArray<FString>& InFoundPakFiles, const FString& InWildCard, bool bInSkipOptionalPakFiles)
+		FPakSearchVisitor(TArray<FString>& InFoundPakFiles, const FString& InWildCard)
 			: FoundPakFiles(InFoundPakFiles)
 			, WildCard(InWildCard)
-			, bSkipOptionalPakFiles(bInSkipOptionalPakFiles)
-		{}
+		{
+			bSkipOptionalPakFiles = FParse::Param(FCommandLine::Get(), TEXT("SkipOptionalPakFiles"));
+			bSkipOnDemandPakFiles = FParse::Param(FCommandLine::Get(), TEXT("SkipOnDemandPakFiles"));
+
+			FParse::Value(FCommandLine::Get(), TEXT("-SkipStartupPaksWildCard="), SkipPaksWildCard);
+		}
+
 		virtual bool Visit(const TCHAR* FilenameOrDirectory, bool bIsDirectory)
 		{
 			if (bIsDirectory == false)
 			{
 				FString Filename(FilenameOrDirectory);
-				if(Filename.MatchesWildcard(WildCard))
+				if (Filename.MatchesWildcard(WildCard))
 				{
 					if (!FPakPlatformFile::IsPakFileInstalled(Filename))
 					{
@@ -5423,21 +5491,33 @@ void FPakPlatformFile::FindPakFilesInDirectory(IPlatformFile* LowLevelFile, cons
 					}
 
 #if !UE_BUILD_SHIPPING
-					if (bSkipOptionalPakFiles == false || Filename.Find("optional") == INDEX_NONE)
-#endif
+					if (bSkipOptionalPakFiles && Filename.Contains("optional"))
 					{
-						FoundPakFiles.Add(Filename);
+						return true;
 					}
+
+					if (bSkipOnDemandPakFiles && Filename.Contains("ondemand"))
+					{
+						return true;
+					}
+
+					if (!SkipPaksWildCard.IsEmpty() && Filename.MatchesWildcard(SkipPaksWildCard))
+					{
+						return true;
+					}
+#endif
+
+					FoundPakFiles.Add(Filename);
 				}
 			}
 			return true;
 		}
 	};
 
-	bool bSkipOptionalPakFiles = FParse::Param(FCommandLine::Get(), TEXT("SkipOptionalPakFiles"));
+	
 
 	// Find all pak files.
-	FPakSearchVisitor Visitor(OutPakFiles, WildCard, bSkipOptionalPakFiles);
+	FPakSearchVisitor Visitor(OutPakFiles, WildCard);
 	LowLevelFile->IterateDirectoryRecursively(Directory, Visitor);
 }
 
@@ -5530,7 +5610,7 @@ bool FPakPlatformFile::Initialize(IPlatformFile* Inner, const TCHAR* CmdLine)
 {
 	UE_LOG(LogPakFile, Log, TEXT("Initializing PakPlatformFile"));
 
-	LLM_SCOPE(ELLMTag::FileSystem);
+	LLM_SCOPE_BYNAME(TEXT("FileSystem/PakFile"));
 	SCOPED_BOOT_TIMING("FPakPlatformFile::Initialize");
 	// Inner is required.
 	check(Inner != NULL);
@@ -5579,7 +5659,15 @@ bool FPakPlatformFile::Initialize(IPlatformFile* Inner, const TCHAR* CmdLine)
 			}
 
 			FIoDispatcher& IoDispatcher = FIoDispatcher::Get();
-			IoDispatcherFileBackend = CreateIoDispatcherFileBackend();
+			// Use the new file I/O store backend if the platform I/O dispatcher is enabled
+			if (UE::IPlatformIoDispatcher* PlatformIoDispatcher = UE::FPlatformIoDispatcher::TryGet())
+			{
+				IoDispatcherFileBackend = UE::IoStore::MakeFileIoDispatcherBackend();
+			}
+			else
+			{
+				IoDispatcherFileBackend = CreateIoDispatcherFileBackend();
+			}
 			IoDispatcher.Mount(IoDispatcherFileBackend.ToSharedRef());
 			PackageStoreBackend = MakeShared<FFilePackageStoreBackend>();
 			FPackageStore::Get().Mount(PackageStoreBackend.ToSharedRef());
@@ -5618,7 +5706,7 @@ bool FPakPlatformFile::Initialize(IPlatformFile* Inner, const TCHAR* CmdLine)
 	// Find and mount pak files from the specified directories.
 	TArray<FString> PakFolders;
 	GetPakFolders(FCommandLine::Get(), PakFolders);
-	MountAllPakFiles(PakFolders, *StartupPaksWildcard);
+	MountAllPakFiles(PakFolders, StartupPaksWildcard);
 
 #if !UE_BUILD_SHIPPING
 	GPakExec = MakeUnique<FPakExec>(*this);
@@ -5626,6 +5714,10 @@ bool FPakPlatformFile::Initialize(IPlatformFile* Inner, const TCHAR* CmdLine)
 
 	FCoreDelegates::OnMountAllPakFiles.BindRaw(this, &FPakPlatformFile::MountAllPakFiles);
 	FCoreDelegates::MountPak.BindRaw(this, &FPakPlatformFile::HandleMountPakDelegate);
+	FCoreDelegates::MountPaksEx.BindLambda([this](TArrayView<UE::FMountPaksExArgs> MountArgs)
+	{ 
+		return UE::PakFile::Private::FHandleMountPaksExDelegate::HandleDelegate(this, MountArgs);
+	});
 	FCoreDelegates::OnUnmountPak.BindRaw(this, &FPakPlatformFile::HandleUnmountPakDelegate);
 	FCoreDelegates::OnOptimizeMemoryUsageForMountedPaks.BindRaw(this, &FPakPlatformFile::OptimizeMemoryUsageForMountedPaks);
 	FCoreInternalDelegates::GetCurrentlyMountedPaksDelegate().BindLambda([this]()
@@ -5686,7 +5778,18 @@ uint64 GetRecursiveAllocatedSize(const FPakFile::FDirectoryIndex& Index)
 	}
 	return Size;
 }
-#endif
+#if ENABLE_PAKFILE_USE_DIRECTORY_TREE
+uint64 GetRecursiveAllocatedSize(const UE::PakFile::Private::FDirectoryTreeIndex& Index)
+{
+	uint64 Size = Index.GetAllocatedSize();
+	for (const TPair<FStringView, const FPakDirectory&> kvpair : Index)
+	{
+		Size += GetRecursiveAllocatedSize(kvpair.Value);
+	}
+	return Size;
+}
+#endif // ENABLE_PAKFILE_USE_DIRECTORY_TREE
+#endif // !UE_BUILD_SHIPPING
 
 static float GPakReaderReleaseDelay = 5.0f;
 static FAutoConsoleVariableRef CVarPakReaderReleaseDelay(
@@ -5744,7 +5847,7 @@ void FPakPlatformFile::OptimizeMemoryUsageForMountedPaks()
 #if ENABLE_PAKFILE_RUNTIME_PRUNING
 	if (FPakFile::bSomePakNeedsPruning)
 	{
-		for (auto& Pak : Paks)
+		for (FPakListEntry& Pak : Paks)
 		{
 			FPakFile* PakFile = Pak.PakFile;
 			if (PakFile->bWillPruneDirectoryIndex)
@@ -5753,53 +5856,89 @@ void FPakPlatformFile::OptimizeMemoryUsageForMountedPaks()
 				FWriteScopeLock DirectoryLock(PakFile->DirectoryIndexLock);
 				if (PakFile->bNeedsLegacyPruning)
 				{
-					FPakFile::PruneDirectoryIndex(PakFile->DirectoryIndex, &PakFile->PrunedDirectoryIndex, PakFile->MountPoint);
+					FPakFile::PruneDirectoryIndexInternal(&PakFile->DirectoryIndex, &PakFile->DirectoryTreeIndex,
+						&PakFile->PrunedDirectoryIndex, &PakFile->PrunedDirectoryTreeIndex, PakFile->MountPoint);
 					PakFile->bNeedsLegacyPruning = false;
 				}
 
 				Swap(PakFile->DirectoryIndex, PakFile->PrunedDirectoryIndex);
 				PakFile->PrunedDirectoryIndex.Empty();
+#if ENABLE_PAKFILE_USE_DIRECTORY_TREE
+				Swap(PakFile->DirectoryTreeIndex, PakFile->PrunedDirectoryTreeIndex);
+				PakFile->PrunedDirectoryTreeIndex.Empty();
+#endif // ENABLE_PAKFILE_USE_DIRECTORY_TREE
 				PakFile->bHasFullDirectoryIndex = false;
 				PakFile->bWillPruneDirectoryIndex = false;
 			}
 		}
 	}
-#endif
+#endif // ENABLE_PAKFILE_RUNTIME_PRUNING
 
 #if !UE_BUILD_SHIPPING
 	uint64 DirectoryHashSize = 0;
 	uint64 PathHashSize = 0;
 	uint64 EntriesSize = 0;
+	uint64 DirTreeIndexSize = 0;
 
-	for (auto& Pak : Paks)
+	for (FPakListEntry& Pak : Paks)
 	{
 		FPakFile* PakFile = Pak.PakFile;
 		{
 			FPakFile::FScopedPakDirectoryIndexAccess ScopeAccess(*PakFile);
 			DirectoryHashSize += GetRecursiveAllocatedSize(PakFile->DirectoryIndex);
-#if ENABLE_PAKFILE_RUNTIME_PRUNING 
-			{
-				DirectoryHashSize += GetRecursiveAllocatedSize(PakFile->PrunedDirectoryIndex);
-			}
-		}
+#if ENABLE_PAKFILE_USE_DIRECTORY_TREE
+			DirTreeIndexSize += GetRecursiveAllocatedSize(PakFile->DirectoryTreeIndex);
 #endif
+
+#if ENABLE_PAKFILE_RUNTIME_PRUNING
+			DirectoryHashSize += GetRecursiveAllocatedSize(PakFile->PrunedDirectoryIndex);
+#if ENABLE_PAKFILE_USE_DIRECTORY_TREE
+			DirTreeIndexSize += GetRecursiveAllocatedSize(PakFile->PrunedDirectoryTreeIndex);
+#endif // ENABLE_PAKFILE_USE_DIRECTORY_TREE
+#endif // ENABLE_PAKFILE_RUNTIME_PRUNING
+		}
 		PathHashSize += PakFile->PathHashIndex.GetAllocatedSize();
 		EntriesSize += PakFile->EncodedPakEntries.GetAllocatedSize();
 		EntriesSize += PakFile->Files.GetAllocatedSize();
 	}
-	UE_LOG(LogPakFile, Log, TEXT("AllPaks IndexSizes: DirectoryHashSize=%d, PathHashSize=%d, EntriesSize=%d, TotalSize=%d"), DirectoryHashSize, PathHashSize, EntriesSize, DirectoryHashSize + PathHashSize + EntriesSize);
+	UE_LOG(LogPakFile, Log, TEXT("AllPaks IndexSizes: DirectoryHashSize=%llu, PathHashSize=%llu, EntriesSize=%llu, DirTreeIndexSize=%llu, TotalSize=%llu"),
+	 DirectoryHashSize, PathHashSize, EntriesSize, DirTreeIndexSize, DirectoryHashSize + PathHashSize + EntriesSize + DirTreeIndexSize);
 #endif
 }
 
 
-bool FPakPlatformFile::Mount(const TCHAR* InPakFilename, uint32 PakOrder, const TCHAR* InPath /*= nullptr*/, bool bLoadIndex /*= true*/, FPakListEntry* OutPakListEntry /*= nullptr*/)
+bool FPakPlatformFile::Mount(
+	const TCHAR* InPakFilename, 
+	uint32 PakOrder, 
+	const TCHAR* InPath /*= nullptr*/, 
+	bool bLoadIndex /*= true*/, 
+	FPakListEntry* OutPakListEntry /*= nullptr*/)
 {
-	LLM_SCOPE(ELLMTag::FileSystem);
+	FPakMountArgs MountArgs
+	{
+		.PakFilename = InPakFilename,
+		.PakOrder = PakOrder,
+		.Path = InPath,
+		.bLoadIndex = bLoadIndex
+	};
+
+	return Mount(MountArgs, nullptr, OutPakListEntry);
+}
+
+bool FPakPlatformFile::Mount(const FPakMountArgs& MountArgs, FIoStatus* OutIoMountStatus /*= nullptr*/, FPakListEntry* OutPakListEntry /*= nullptr*/)
+{
+	LLM_SCOPE_BYNAME(TEXT("FileSystem/PakFile"));
+
+	const TCHAR* InPakFilename = MountArgs.PakFilename;
+	uint32 PakOrder = MountArgs.PakOrder;
+	const TCHAR* InPath = MountArgs.Path;
+	const bool bLoadIndex = MountArgs.bLoadIndex;
+
 	bool bPakSuccess = false;
-	bool bIoStoreSuccess = true;
+	FIoStatus IoStoreSuccess = FIoStatus::Unknown;
 	if (LowerLevel->FileExists(InPakFilename))
 	{
-		TRefCountPtr<FPakFile> Pak = new FPakFile(LowerLevel, InPakFilename, bSigned, bLoadIndex);
+		TRefCountPtr<FPakFile> Pak = MakeRefCount<FPakFile>(LowerLevel, InPakFilename, bSigned, bLoadIndex);
 		if (Pak.GetReference()->IsValid())
 		{
 			if (!Pak->GetInfo().EncryptionKeyGuid.IsValid() || UE::FEncryptionKeyManager::Get().ContainsKey(Pak->GetInfo().EncryptionKeyGuid))
@@ -5836,21 +5975,8 @@ bool FPakPlatformFile::Mount(const TCHAR* InPakFilename, uint32 PakOrder, const 
 					}
 					PakOrder += 100 * ChunkVersionNumber;
 				}
-				{
-					// Add new pak file
-					FScopeLock ScopedLock(&PakListCritical);
-					FPakListEntry Entry;
-					Entry.ReadOrder = PakOrder;
-					Entry.PakFile = Pak;
-					Pak->SetIsMounted(true);
-					PakFiles.Add(Entry);
-					PakFiles.StableSort();
 
-					if (OutPakListEntry)
-					{
-						*OutPakListEntry = MoveTemp(Entry);
-					}
-				}
+				// Pak will be added to list if iostore mount also succeeds
 				bPakSuccess = true;
 			}
 			else
@@ -5866,142 +5992,200 @@ bool FPakPlatformFile::Mount(const TCHAR* InPakFilename, uint32 PakOrder, const 
 				Entry.PakchunkIndex = Pak->PakchunkIndex;
 
 				Pak.SafeRelease();
+
+				if (OutIoMountStatus)
+				{
+					*OutIoMountStatus = FIoStatus(EIoErrorCode::PendingEncryptionKey, TEXT("Encryption key not available"));
+				}
+
 				return false;
 			}
 		}
 		else
 		{
 			UE_LOG(LogPakFile, Warning, TEXT("Failed to mount pak \"%s\", pak is invalid."), InPakFilename);
+			IoStoreSuccess = FIoStatus(EIoErrorCode::SignatureError, TEXT("Pak is invalid"));
 		}
 
-		if (bPakSuccess && IoDispatcherFileBackend.IsValid())
+		if (!bPakSuccess)
 		{
-			FGuid EncryptionKeyGuid = Pak->GetInfo().EncryptionKeyGuid;
-			FAES::FAESKey EncryptionKey;
-
-			if (!UE::FEncryptionKeyManager::Get().TryGetKey(EncryptionKeyGuid, EncryptionKey))
-			{
-				if (!EncryptionKeyGuid.IsValid() && FCoreDelegates::GetPakEncryptionKeyDelegate().IsBound())
-				{
-					FCoreDelegates::GetPakEncryptionKeyDelegate().Execute(EncryptionKey.Key);
-				}
-			}
-
-			FString UtocPath = FPaths::ChangeExtension(InPakFilename, TEXT(".utoc"));
-			if (FPlatformFileManager::Get().GetPlatformFile().FileExists(*UtocPath))
-			{
-				if (ShouldCheckPak())
-				{
-					ensure(CheckIoStoreContainerBlockSignatures(*UtocPath));
-				}
-				TIoStatusOr<FIoContainerHeader> MountResult = IoDispatcherFileBackend->Mount(*UtocPath, PakOrder, EncryptionKeyGuid, EncryptionKey);
-				if (MountResult.IsOk())
-				{
-					UE_LOG(LogPakFile, Display, TEXT("Mounted IoStore container \"%s\""), *UtocPath);
-					Pak->IoContainerHeader = MakeUnique<FIoContainerHeader>(MountResult.ConsumeValueOrDie());
-					PackageStoreBackend->Mount(Pak->IoContainerHeader.Get(), PakOrder);
-#if WITH_EDITOR
-					FString OptionalSegmentUtocPath = FPaths::ChangeExtension(InPakFilename, FString::Printf(TEXT("%s.utoc"), FPackagePath::GetOptionalSegmentExtensionModifier()));
-					if (FPlatformFileManager::Get().GetPlatformFile().FileExists(*OptionalSegmentUtocPath))
-					{
-						MountResult = IoDispatcherFileBackend->Mount(*OptionalSegmentUtocPath, PakOrder, EncryptionKeyGuid, EncryptionKey);
-						if (MountResult.IsOk())
-						{
-							Pak->OptionalSegmentIoContainerHeader = MakeUnique<FIoContainerHeader>(MountResult.ConsumeValueOrDie());
-							PackageStoreBackend->Mount(Pak->OptionalSegmentIoContainerHeader.Get(), PakOrder);
-							UE_LOG(LogPakFile, Display, TEXT("Mounted optional segment extension IoStore container \"%s\""), *OptionalSegmentUtocPath);
-						}
-						else
-						{
-							UE_LOG(LogPakFile, Warning, TEXT("Failed to mount optional segment extension IoStore container \"%s\" [%s]"), *OptionalSegmentUtocPath, *MountResult.Status().ToString());
-						}
-					}
-#endif
-				}
-				else
-				{
-					bIoStoreSuccess = false;
-					UE_LOG(LogPakFile, Warning, TEXT("Failed to mount IoStore container \"%s\" [%s]"), *UtocPath, *MountResult.Status().ToString());
-				}
-			}
-			else
-			{
-				bIoStoreSuccess = false;
-				UE_LOG(LogPakFile, Warning, TEXT("IoStore container \"%s\" not found"), *UtocPath);
-			}
-		}
-
-		if (bPakSuccess && FCoreInternalDelegates::GetOnPakMountOperation().IsBound())
-		{
-			FCoreInternalDelegates::GetOnPakMountOperation().Broadcast(EMountOperation::Mount, InPakFilename, PakOrder);
-		}
-
-		if (bPakSuccess)
-		{
-			double OnPakFileMounted2Time = 0.0;
-			{
-				FScopedDurationTimer Timer(OnPakFileMounted2Time);
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-				if (FCoreDelegates::OnPakFileMounted2.IsBound())
-				{
-					// Avoid calling Broadcast if not in use; Broadcast even on an unsubscribed
-					// non-threadsafe delegate is not threadsafe.
-					FCoreDelegates::OnPakFileMounted2.Broadcast(*Pak);
-				}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
-				FCoreDelegates::GetOnPakFileMounted2().Broadcast(*Pak);
-			}
-
-			UE_LOG(LogPakFile, Display, TEXT("Mounted Pak file '%s', mount point: '%s'"), InPakFilename, *Pak->GetMountPoint());
-			UE_LOG(LogPakFile, Verbose, TEXT("OnPakFileMounted2Time == %lf"), OnPakFileMounted2Time);
-						
-			// skip this check for the default mountpoint, it is a frequently used known-good mount point
-			FString NormalizedPakMountPoint = FPaths::CreateStandardFilename(Pak->GetMountPoint());
-			bool bIsMountingToRoot = NormalizedPakMountPoint == FPaths::CreateStandardFilename(FPaths::RootDir());
-#if WITH_EDITOR
-			bIsMountingToRoot |= NormalizedPakMountPoint == FPaths::CreateStandardFilename(FPaths::GameFeatureRootPrefix());
-#endif
-			if (!bIsMountingToRoot)
-			{
-				FString OutPackageName;
-				const FString& MountPoint = Pak->GetMountPoint();
-				if (!FPackageName::TryConvertFilenameToLongPackageName(MountPoint, OutPackageName))
-				{
-					// Possibly the mount point is a parent path of mount points, e.g. <ProjectRoot>/Plugins,
-					// parent path of <ProjectRoot>/Plugins/PluginA and <ProjectRoot>/Plugins/PluginB.
-					// Do not warn in that case.
-					FString MountPointAbsPath = FPaths::ConvertRelativePathToFull(MountPoint);
-					bool bParentOfMountPoint = false;
-					for (const FString& ExistingMountPoint : FPackageName::QueryMountPointLocalAbsPaths())
-					{
-						if (FPathViews::IsParentPathOf(MountPointAbsPath, ExistingMountPoint))
-						{
-							bParentOfMountPoint = true;
-							break;
-						}
-					}
-					if (!bParentOfMountPoint)
-					{
-						UE_LOG(LogPakFile, Display,
-							TEXT("Mount point '%s' is not mounted to a valid Root Path yet, ")
-							TEXT("assets in this pak file may not be accessible until a corresponding UFS Mount Point is added through FPackageName::RegisterMountPoint."),
-							*MountPoint);
-					}
-				}
-			}
+			Pak.SafeRelease();
 		}
 		else
 		{
-			Pak.SafeRelease();
+			if (!IoDispatcherFileBackend.IsValid() || EnumHasAnyFlags(MountArgs.MountOptions.MountFlags, FPakMountOptions::EMountFlags::SkipContainerFile))
+			{
+				IoStoreSuccess = FIoStatus::Ok;
+			}
+			else
+			{
+				FGuid EncryptionKeyGuid = Pak->GetInfo().EncryptionKeyGuid;
+				FAES::FAESKey EncryptionKey;
+
+				if (!UE::FEncryptionKeyManager::Get().TryGetKey(EncryptionKeyGuid, EncryptionKey))
+				{
+					if (!EncryptionKeyGuid.IsValid() && FCoreDelegates::GetPakEncryptionKeyDelegate().IsBound())
+					{
+						FCoreDelegates::GetPakEncryptionKeyDelegate().Execute(EncryptionKey.Key);
+					}
+				}
+
+				const FString UtocPath = FPaths::ChangeExtension(InPakFilename, TEXT(".utoc"));
+				if (FPlatformFileManager::Get().GetPlatformFile().FileExists(*UtocPath))
+				{
+					if (ShouldCheckPak())
+					{
+						ensure(CheckIoStoreContainerBlockSignatures(*UtocPath));
+					}
+
+					UE::IoStore::ETocMountOptions TocMountOptions = UE::IoStore::ETocMountOptions::None;
+					if (EnumHasAnyFlags(MountArgs.MountOptions.MountFlags, FPakMountOptions::EMountFlags::WithSoftReferences))
+					{
+						TocMountOptions |= UE::IoStore::ETocMountOptions::WithSoftReferences;
+					}
+
+					TIoStatusOr<FIoContainerHeader> MountResult = IoDispatcherFileBackend->Mount(
+						*UtocPath, PakOrder, EncryptionKeyGuid, EncryptionKey, TocMountOptions);
+					IoStoreSuccess = MountResult.Status();  // Extract status before consuming value. Consuming the value will reset the status
+
+					if (MountResult.IsOk())
+					{
+						UE_LOG(LogPakFile, Display, TEXT("Mounted IoStore container \"%s\""), *UtocPath);
+						Pak->IoContainerHeader = MakeUnique<FIoContainerHeader>(MountResult.ConsumeValueOrDie());
+						PackageStoreBackend->Mount(Pak->IoContainerHeader.Get(), PakOrder);
+#if WITH_EDITOR
+						FString OptionalSegmentUtocPath = FPaths::ChangeExtension(InPakFilename, FString::Printf(TEXT("%s.utoc"), FPackagePath::GetOptionalSegmentExtensionModifier()));
+						if (FPlatformFileManager::Get().GetPlatformFile().FileExists(*OptionalSegmentUtocPath))
+						{
+							MountResult = IoDispatcherFileBackend->Mount(*OptionalSegmentUtocPath, PakOrder, EncryptionKeyGuid, EncryptionKey);
+							IoStoreSuccess = MountResult.Status();  // Extract status before consuming value. Consuming the value will reset the status
+
+							if (MountResult.IsOk())
+							{
+								Pak->OptionalSegmentIoContainerHeader = MakeUnique<FIoContainerHeader>(MountResult.ConsumeValueOrDie());
+								PackageStoreBackend->Mount(Pak->OptionalSegmentIoContainerHeader.Get(), PakOrder);
+								UE_LOG(LogPakFile, Display, TEXT("Mounted optional segment extension IoStore container \"%s\""), *OptionalSegmentUtocPath);
+							}
+							else
+							{
+								UE_LOG(LogPakFile, Warning, TEXT("Failed to mount optional segment extension IoStore container \"%s\" [%s]"), *OptionalSegmentUtocPath, *MountResult.Status().ToString());
+							}
+						}
+#endif
+					}
+					else
+					{
+						UE_LOG(LogPakFile, Warning, TEXT("Failed to mount IoStore container \"%s\" [%s]"), *UtocPath, *MountResult.Status().ToString());
+					}
+				}
+				else
+				{
+					if (FPakPlatformFile::bMountFailOnMissingUtoc)
+					{
+						IoStoreSuccess = FIoStatus(EIoErrorCode::NotFound, TEXT("utoc not found"));
+						UE_LOG(LogPakFile, Warning, TEXT("IoStore container \"%s\" not found"), *UtocPath);
+					}
+					else
+					{
+						IoStoreSuccess = FIoStatus::Ok;
+					}
+				}
+			}
+
+			if (!IoStoreSuccess.IsOk())
+			{
+				Pak.SafeRelease();
+			}
+			else // Add new pak file only if both pak and iostore succeed
+			{
+				{
+					UE::TScopeLock ScopedLock(PakListCritical);
+					FPakListEntry Entry;
+					Entry.ReadOrder = PakOrder;
+					Entry.PakFile = Pak;
+					Pak->SetIsMounted(true);
+					PakFiles.Add(Entry);
+					PakFiles.StableSort();
+
+					if (OutPakListEntry)
+					{
+						*OutPakListEntry = MoveTemp(Entry);
+					}
+				}
+
+				if (FCoreInternalDelegates::GetOnPakMountOperation().IsBound())
+				{
+					FCoreInternalDelegates::GetOnPakMountOperation().Broadcast(EMountOperation::Mount, InPakFilename, PakOrder);
+				}
+
+				double OnPakFileMounted2Time = 0.0;
+				{
+					FScopedDurationTimer Timer(OnPakFileMounted2Time);
+
+					PRAGMA_DISABLE_DEPRECATION_WARNINGS
+					if (FCoreDelegates::OnPakFileMounted2.IsBound())
+					{
+						// Avoid calling Broadcast if not in use; Broadcast even on an unsubscribed
+						// non-threadsafe delegate is not threadsafe.
+						FCoreDelegates::OnPakFileMounted2.Broadcast(*Pak);
+					}
+					PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+					FCoreDelegates::GetOnPakFileMounted2().Broadcast(*Pak);
+				}
+
+				UE_LOG(LogPakFile, Display, TEXT("Mounted Pak file '%s', mount point: '%s'"), InPakFilename, *Pak->GetMountPoint());
+				UE_LOG(LogPakFile, Verbose, TEXT("OnPakFileMounted2Time == %lf"), OnPakFileMounted2Time);
+
+				// skip this check for the default mountpoint, it is a frequently used known-good mount point
+				FString NormalizedPakMountPoint = FPaths::CreateStandardFilename(Pak->GetMountPoint());
+				bool bIsMountingToRoot = NormalizedPakMountPoint == FPaths::CreateStandardFilename(FPaths::RootDir());
+#if WITH_EDITOR
+				bIsMountingToRoot |= NormalizedPakMountPoint == FPaths::CreateStandardFilename(FPaths::GameFeatureRootPrefix());
+#endif
+				if (!bIsMountingToRoot)
+				{
+					FString OutPackageName;
+					const FString& MountPoint = Pak->GetMountPoint();
+					if (!FPackageName::TryConvertFilenameToLongPackageName(MountPoint, OutPackageName))
+					{
+						// Possibly the mount point is a parent path of mount points, e.g. <ProjectRoot>/Plugins,
+						// parent path of <ProjectRoot>/Plugins/PluginA and <ProjectRoot>/Plugins/PluginB.
+						// Do not warn in that case.
+						FString MountPointAbsPath = FPaths::ConvertRelativePathToFull(MountPoint);
+						bool bParentOfMountPoint = false;
+						for (const FString& ExistingMountPoint : FPackageName::QueryMountPointLocalAbsPaths())
+						{
+							if (FPathViews::IsParentPathOf(MountPointAbsPath, ExistingMountPoint))
+							{
+								bParentOfMountPoint = true;
+								break;
+							}
+						}
+						if (!bParentOfMountPoint)
+						{
+							UE_LOG(LogPakFile, Display,
+								TEXT("Mount point '%s' is not mounted to a valid Root Path yet, ")
+								TEXT("assets in this pak file may not be accessible until a corresponding UFS Mount Point is added through FPackageName::RegisterMountPoint."),
+								*MountPoint);
+						}
+					}
+				}
+			}
 		}
 	}
 	else
 	{
 		UE_LOG(LogPakFile, Warning, TEXT("Failed to open pak \"%s\""), InPakFilename);
+		IoStoreSuccess = FIoStatus(EIoErrorCode::NotFound, TEXT("Pak not found"));
 	}
-	return bPakSuccess && bIoStoreSuccess;
+
+	if (OutIoMountStatus)
+	{
+		*OutIoMountStatus = IoStoreSuccess;
+	}
+
+	return bPakSuccess && IoStoreSuccess.IsOk();
 }
 
 bool FPakPlatformFile::Unmount(const TCHAR* InPakFilename)
@@ -6009,7 +6193,7 @@ bool FPakPlatformFile::Unmount(const TCHAR* InPakFilename)
 	TRefCountPtr<FPakFile> UnmountedPak;
 	bool bRemovedContainerFile = false;
 	{
-		FScopeLock ScopedLock(&PakListCritical);
+		UE::TScopeLock ScopedLock(PakListCritical);
 		for (int32 PakIndex = 0; PakIndex < PakFiles.Num(); PakIndex++)
 		{
 			FPakListEntry& PakListEntry = PakFiles[PakIndex];
@@ -6197,7 +6381,7 @@ int32 FPakPlatformFile::MountAllPakFiles(const TArray<FString>& PakFolders, cons
 	return NumPakFilesMounted;
 }
 
-int32 FPakPlatformFile::GetPakOrderFromPakFilePath(const FString& PakFilePath)
+int32 FPakPlatformFile::GetPakOrderFromPakFilePath(const FStringView PakFilePath)
 {
 	if (PakFilePath.StartsWith(FString::Printf(TEXT("%sPaks/%s-"), *FPaths::ProjectContentDir(), FApp::GetProjectName())))
 	{
@@ -6234,6 +6418,102 @@ IPakFile* FPakPlatformFile::HandleMountPakDelegate(const FString& PakFilePath, i
 		return Pak.PakFile;
 	}
 	return nullptr;
+}
+
+namespace UE::PakFile::Private
+{
+	template<bool bInAllowDuplicateKeys /*= false*/>
+	struct FPakEntryFilenameSetKeyFuncs : public DefaultKeyFuncs<FPakPlatformFile::FPakListEntry, bInAllowDuplicateKeys>
+	{
+		typedef typename TCallTraits<FStringView>::ValueType KeyInitType;
+		typedef typename DefaultKeyFuncs<FPakPlatformFile::FPakListEntry, bInAllowDuplicateKeys>::ElementInitType ElementInitType;
+
+		[[nodiscard]] static FORCEINLINE KeyInitType GetSetKey(ElementInitType Element)
+		{
+			return MakeStringView(Element.PakFile->GetFilename());
+		}
+
+		[[nodiscard]] static FORCEINLINE bool Matches(KeyInitType A, KeyInitType B)
+		{
+			return DefaultKeyFuncs<FStringView, bInAllowDuplicateKeys>::Matches(A, B);
+		}
+
+		[[nodiscard]] static FORCEINLINE uint32 GetKeyHash(KeyInitType Key)
+		{
+			return DefaultKeyFuncs<FStringView, bInAllowDuplicateKeys>::GetKeyHash(Key);
+		}
+	};
+}
+
+bool UE::PakFile::Private::FHandleMountPaksExDelegate::HandleDelegate(
+	FPakPlatformFile* Self, 
+	TArrayView<UE::FMountPaksExArgs> MountArgs)
+{
+	bool bMountedAnything = false;
+
+	// Find already mounted paks
+	TSet<FPakPlatformFile::FPakListEntry, UE::PakFile::Private::FPakEntryFilenameSetKeyFuncs<>> MountedPaks;
+	if (MountArgs.Num() > 0)
+	{
+		UE::TScopeLock ScopedLock(Self->PakListCritical);
+		MountedPaks.Empty(Self->PakFiles.Num());
+		for (FPakPlatformFile::FPakListEntry& Entry : Self->PakFiles)
+		{
+			MountedPaks.Add(Entry);
+		}
+	}
+
+	for (UE::FMountPaksExArgs& Args : MountArgs)
+	{
+		const FStringView PakFilePathView(Args.PakFilePath);
+
+		if (const FPakPlatformFile::FPakListEntry* MountedPak = MountedPaks.FindByHash(GetTypeHash(PakFilePathView), Args.PakFilePath))
+		{
+			UE_LOG(LogPakFile, Warning, TEXT("Pak file %s already exists, skipping mount."), Args.PakFilePath);
+			Args.Result = MakeValue(UE::FMountPaksExArgs::FMountResult{ MountedPak->PakFile.GetReference() });
+			continue;
+		}
+
+		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("Mounting pak file: %s \n"), Args.PakFilePath);
+
+		int32 PakOrder = Args.Order;
+		if (PakOrder == INDEX_NONE)
+		{
+			PakOrder = Self->GetPakOrderFromPakFilePath(PakFilePathView);
+		}
+
+		FPakMountArgs PakMountArgs
+		{
+			.PakFilename = Args.PakFilePath,
+			.PakOrder = static_cast<uint32>(PakOrder),
+			.MountOptions = Args.MountOptions
+		};
+
+		FIoStatus IoMountStatus;
+		FPakPlatformFile::FPakListEntry Pak;
+		const bool bMountSuccess = Self->Mount(PakMountArgs, &IoMountStatus, &Pak);
+
+		bMountedAnything = bMountedAnything || bMountSuccess;
+
+		if (bMountSuccess)
+		{
+			Args.Result = MakeValue(UE::FMountPaksExArgs::FMountResult{ Pak.PakFile.GetReference() });
+		}
+		else if ((IoMountStatus.GetErrorCode() == EIoErrorCode::PendingEncryptionKey) && 
+			!EnumHasAnyFlags(PakMountArgs.MountOptions.MountFlags, FPakMountOptions::EMountFlags::ReportDecryptionFailure))
+		{
+			// Don't consider this an error, but we have no pak to return
+			Args.Result = MakeValue(UE::FMountPaksExArgs::FMountResult{ nullptr });
+		}
+		else
+		{
+			// Experimental error handling
+			UE::UnifiedError::FError Error = UE::UnifiedError::IoStore::ConvertError(IoMountStatus);
+			Args.Result = MakeError(MoveTemp(Error));
+		}
+	}
+
+	return bMountedAnything;
 }
 
 bool FPakPlatformFile::HandleUnmountPakDelegate(const FString& PakFilePath)
@@ -6284,7 +6564,7 @@ void FPakPlatformFile::RegisterEncryptionKey(const FGuid& InGuid, const FAES::FA
 		PendingEncryptedPakFiles.RemoveAll([InGuid](const FPakListDeferredEntry& Entry) { return Entry.EncryptionKeyGuid == InGuid; });
 
 		{
-			LLM_SCOPE(ELLMTag::FileSystem);
+			LLM_SCOPE_BYNAME(TEXT("FileSystem/PakFile"));
 			OptimizeMemoryUsageForMountedPaks();
 		}
 
@@ -6361,7 +6641,7 @@ void FPakPlatformFile::SetMountStartupPaksWildCard(const FString& WildCard)
 
 EChunkLocation::Type FPakPlatformFile::GetPakChunkLocation(int32 InPakchunkIndex) const
 {
-	FScopeLock ScopedLock(&PakListCritical);
+	UE::TScopeLock ScopedLock(PakListCritical);
 
 	for (const FPakListEntry& PakEntry : PakFiles)
 	{
@@ -6384,7 +6664,7 @@ EChunkLocation::Type FPakPlatformFile::GetPakChunkLocation(int32 InPakchunkIndex
 
 bool FPakPlatformFile::AnyChunksAvailable() const
 {
-	FScopeLock ScopedLock(&PakListCritical);
+	UE::TScopeLock ScopedLock(PakListCritical);
 
 	for (const FPakListEntry& PakEntry : PakFiles)
 	{
@@ -6500,6 +6780,9 @@ void FPakPlatformFile::MakeUniquePakFilesForTheseFiles(const TArray<TArray<FStri
 
 				if (NewPakFile != nullptr)
 				{
+#if ENABLE_PAKFILE_USE_DIRECTORY_TREE
+					NewPakFile->bUseDirectoryTree = GPak_UseDirectoryTreeForPakSearch;
+#endif
 //					NewPakFile->SetUnderlyingCacheTrimDisabled(true);
 					NewPakFile->AddSpecialFile(FileEntry, *InFiles[k][i]);
 				}

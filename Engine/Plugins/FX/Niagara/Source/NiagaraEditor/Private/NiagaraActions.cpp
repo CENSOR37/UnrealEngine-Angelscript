@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "NiagaraActions.h"
+#include "DataInterface/NiagaraDataInterfaceDataTable.h"
 #include "NiagaraNodeParameterMapBase.h"
 #include "NiagaraNodeParameterMapGet.h"
 #include "NiagaraNodeParameterMapSet.h"
@@ -24,6 +25,8 @@
 #include "Widgets/SToolTip.h"
 
 #include "NiagaraDataChannel.h"
+#include "Config/NiagaraFavoriteActionsConfig.h"
+#include "Engine/DataTable.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraActions)
 
@@ -102,16 +105,23 @@ void FNiagaraMenuActionCollector::AddAllActionsTo(FGraphActionListBuilderBase& A
 	}
 }
 
-FNiagaraMenuAction_Base::FNiagaraMenuAction_Base(FText InDisplayName, ENiagaraMenuSections InSection,
-                                                 TArray<FString> InNodeCategories, FText InToolTip, FText InKeywords, float InIntrinsicWeightMultiplier)
+FNiagaraMenuAction_Base::FNiagaraMenuAction_Base(FText InDisplayName, TArray<FString> InNodeCategories, TOptional<FNiagaraFavoritesActionData> InFavoritesActionData, FText InToolTip, FText InKeywords, float InIntrinsicWeightMultiplier)
 {
 	DisplayName = InDisplayName;
-	Section = InSection;
 	Categories = InNodeCategories;
+	FavoritesActionData = InFavoritesActionData;
 	ToolTip = InToolTip;
 	Keywords = InKeywords;
 	SearchWeightMultiplier = InIntrinsicWeightMultiplier;
 
+	if(FavoritesActionData.IsSet() == false)
+	{
+		FNiagaraFavoritesActionData DefaultFavoritesActionData;
+		DefaultFavoritesActionData.ActionIdentifier.Names.Add(FName(DisplayName.ToString()));
+		DefaultFavoritesActionData.bFavoriteByDefault = false;
+		FavoritesActionData = DefaultFavoritesActionData;
+	}
+	
 	UpdateFullSearchText();
 }
 
@@ -236,7 +246,7 @@ UEdGraphNode* FNiagaraAction_NewNode::CreateNode(UEdGraph* ParentGraph, UEdGraph
 	UEdGraphNode* ResultNode = nullptr;
 
 	// If there is a template, we actually use it
-	if (NodeTemplate != nullptr)
+	if (UEdGraphNode* NodeTemplate = WeakNodeTemplate.Get())
 	{
 		FString OutErrorMsg;
 		UNiagaraNode* NiagaraNodeTemplate = Cast<UNiagaraNode>(NodeTemplate);
@@ -388,7 +398,7 @@ void FNiagaraParameterGraphDragOperation::HoverTargetChanged()
 	FGraphSchemaActionDragDropAction::HoverTargetChanged();
 }
 
-FReply FNiagaraParameterGraphDragOperation::DroppedOnNode(FVector2D ScreenPosition, FVector2D GraphPosition)
+FReply FNiagaraParameterGraphDragOperation::DroppedOnNode(const FVector2f& ScreenPosition, const FVector2f& GraphPosition)
 {
 	FNiagaraParameterAction* ParameterAction = (FNiagaraParameterAction*)SourceAction.Get();
 	if (ParameterAction)
@@ -433,7 +443,7 @@ FReply FNiagaraParameterGraphDragOperation::DroppedOnNode(FVector2D ScreenPositi
 	return FReply::Handled();
 }
 
-FReply FNiagaraParameterGraphDragOperation::DroppedOnPanel(const TSharedRef<SWidget>& Panel, FVector2D ScreenPosition, FVector2D GraphPosition, UEdGraph& Graph)
+FReply FNiagaraParameterGraphDragOperation::DroppedOnPanel(const TSharedRef<SWidget>& Panel, const FVector2f& ScreenPosition, const FVector2f& GraphPosition, UEdGraph& Graph)
 {
 	if (Graph.GetSchema()->IsA<UEdGraphSchema_Niagara>())
 	{
@@ -669,7 +679,7 @@ EVisibility FNiagaraParameterDragOperation::IsTextVisible() const
 
 TMap<FName, TUniquePtr<INiagaraDataInterfaceNodeActionProvider>> INiagaraDataInterfaceNodeActionProvider::RegisteredActionProviders;
 
-void INiagaraDataInterfaceNodeActionProvider::GetNodeContextMenuActions(UClass* DIClass, UToolMenu* Menu, UGraphNodeContextMenuContext* Context, FNiagaraFunctionSignature Signature)
+void INiagaraDataInterfaceNodeActionProvider::GetNodeContextMenuActions(UClass* DIClass, UToolMenu* Menu, UGraphNodeContextMenuContext* Context, const FNiagaraFunctionSignature& Signature)
 {
 	if(ensure(DIClass))
 	{
@@ -753,7 +763,7 @@ namespace NiagaraActionsLocal
 	FText InitForDataChannelMenuTooltipText = LOCTEXT("InitForDataChannelTooltip", "Initializes this node to write to all members of a given data channel.");
 }
 
-void FNiagaraDataInterfaceNodeActionProvider_DataChannelWrite::GetNodeContextMenuActionsImpl(UToolMenu* Menu, UGraphNodeContextMenuContext* Context, FNiagaraFunctionSignature Signature) const
+void FNiagaraDataInterfaceNodeActionProvider_DataChannelWrite::GetNodeContextMenuActionsImpl(UToolMenu* Menu, UGraphNodeContextMenuContext* Context, const FNiagaraFunctionSignature& Signature) const
 {
 	using namespace NiagaraActionsLocal;
 
@@ -925,7 +935,7 @@ void FNiagaraDataInterfaceNodeActionProvider_DataChannelWrite::AddDataChannelIni
 }
 
 
-void FNiagaraDataInterfaceNodeActionProvider_DataChannelRead::GetNodeContextMenuActionsImpl(UToolMenu* Menu, UGraphNodeContextMenuContext* Context, FNiagaraFunctionSignature Signature) const
+void FNiagaraDataInterfaceNodeActionProvider_DataChannelRead::GetNodeContextMenuActionsImpl(UToolMenu* Menu, UGraphNodeContextMenuContext* Context, const FNiagaraFunctionSignature& Signature) const
 {
 	using namespace NiagaraActionsLocal;
 
@@ -1090,12 +1100,90 @@ TSharedPtr<SWidget> FNiagaraDataInterfaceNodeActionProvider_DataChannelRead::Get
 		AllowedTypes.Add(FNiagaraTypeHelper::GetVector2DDef());
 		AllowedTypes.Add(FNiagaraTypeHelper::GetVectorDef());
 		AllowedTypes.Add(FNiagaraTypeHelper::GetVector4Def());
-		AllowedTypes.Add(FNiagaraTypeDefinition::GetPositionDef());
 	}
 
 	return SNew(SNiagaraFunctionSpecifierNDCVariablesSelector)
 		.WeakNodeToModify(FunctionCallNode)
 		.AllowedTypes(MoveTemp(AllowedTypes));
+}
+
+/////////////////////////////////////////////////////////////////////////////////////////////
+
+void FNiagaraDataInterfaceNodeActionProvider_DataTable::GetInlineNodeContextMenuActionsImpl(UToolMenu* ToolMenu) const
+{
+	AddInitializeActions(ToolMenu);
+}
+
+INiagaraDataInterfaceNodeActionProvider::FInlineMenuDisplayOptions FNiagaraDataInterfaceNodeActionProvider_DataTable::GetInlineMenuDisplayOptionsImpl(UClass* DIClass, UEdGraphNode* Source) const
+{
+	if (UNiagaraNodeFunctionCall* FunctionCall = Cast<UNiagaraNodeFunctionCall>(Source))
+	{
+		if (UNiagaraDataInterfaceDataTable::IsReadFunction(FunctionCall->Signature))
+		{
+			FInlineMenuDisplayOptions DisplayOptions;
+			DisplayOptions.bDisplayInline = true;
+			DisplayOptions.DisplayBrush = FAppStyle::GetBrush("Icons.Edit");
+			DisplayOptions.TooltipText = LOCTEXT("InitDataTableReadNode", "Initialize the data table read using the selected data table structure.");
+
+			return DisplayOptions;
+		}
+	}
+	return {};
+}
+
+void FNiagaraDataInterfaceNodeActionProvider_DataTable::AddInitializeActions(UToolMenu* ToolMenu)
+{
+	UGraphNodeContextMenuContext* Context = ToolMenu->FindContext<UGraphNodeContextMenuContext>();
+	if (Context == nullptr || Context->Node == nullptr)
+	{
+		return;
+	}
+
+	FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry");
+
+	FARFilter Filter;
+	Filter.bRecursiveClasses = true;
+	Filter.ClassPaths.Add(FTopLevelAssetPath(UDataTable::StaticClass()));
+
+	TArray<FAssetData> DataTableAssets;
+	AssetRegistryModule.Get().GetAssets(Filter, DataTableAssets);
+
+	if (DataTableAssets.Num() == 0)
+	{
+		return;
+	}
+
+	FToolMenuSection& MenuSection = ToolMenu->AddSection("DataTable", LOCTEXT("DataTable", "Data Table"));
+	TWeakObjectPtr<UNiagaraNodeFunctionCall> WeakFunctionNode = CastChecked<UNiagaraNodeFunctionCall>(ConstCast(Context->Node));
+
+	for (const FAssetData& AssetData : DataTableAssets)
+	{
+		FText AssetName = FText::FromName(AssetData.AssetName);
+		MenuSection.AddMenuEntry(
+			NAME_None,
+			AssetName,
+			FText::Format(LOCTEXT("SetNodeToDataTableTooltip", "Set node to read data table '{0}'"), AssetName),
+			FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Import"),
+			FUIAction(FExecuteAction::CreateStatic(&AllocateNodePins, AssetData.ToSoftObjectPath(), WeakFunctionNode))
+		);
+	}
+}
+
+void FNiagaraDataInterfaceNodeActionProvider_DataTable::AllocateNodePins(FSoftObjectPath DataTablePath, TWeakObjectPtr<UNiagaraNodeFunctionCall> WeakFunctionNode)
+{
+	UDataTable* DataTable = Cast<UDataTable>(DataTablePath.TryLoad());
+	UNiagaraNodeFunctionCall* FunctionNode = WeakFunctionNode.Get();
+	if (!DataTable || !FunctionNode)
+	{
+		return;
+	}
+
+	FunctionNode->RemoveAllDynamicPins();
+
+	for (const FNiagaraVariableBase& Variable : UNiagaraDataInterfaceDataTable::GetVariablesFromDataTable(DataTable))
+	{
+		FunctionNode->AddParameter(Variable, EEdGraphPinDirection::EGPD_Output);
+	}
 }
 
 #undef LOCTEXT_NAMESPACE

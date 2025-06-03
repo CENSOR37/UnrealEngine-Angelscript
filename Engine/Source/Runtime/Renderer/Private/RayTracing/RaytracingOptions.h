@@ -34,6 +34,7 @@ ENUM_CLASS_FLAGS(ERayTracingPrimaryRaysFlag);
 struct FRayTracingPrimaryRaysOptions
 {
 	bool bEnabled;
+	bool bForceOpaque;
 	int32 SamplerPerPixel;
 	int32 ApplyHeightFog;
 	float PrimaryRayBias;
@@ -42,6 +43,7 @@ struct FRayTracingPrimaryRaysOptions
 	int32 EnableEmmissiveAndIndirectLighting;
 	int32 EnableDirectLighting;
 	int32 EnableShadows;
+	int32 ShadowsTranslucencyType;
 	float MinRayDistance;
 	float MaxRayDistance;
 	int32 EnableRefraction;
@@ -78,7 +80,6 @@ extern bool ShouldRenderRayTracingEffect(bool bEffectEnabled, ERayTracingPipelin
 extern bool ShouldRenderRayTracingEffect(bool bEffectEnabled, ERayTracingPipelineCompatibilityFlags CompatibilityFlags, const FSceneViewFamily& ViewFamily);
 extern bool ShouldRenderRayTracingSkyLightEffect();
 
-extern bool AnyRayTracingPassEnabled(const FScene* Scene, const FViewInfo& View);
 extern bool AnyInlineRayTracingPassEnabled(const FScene* Scene, const FViewInfo& View);
 extern FRayTracingPrimaryRaysOptions GetRayTracingTranslucencyOptions(const FViewInfo& View);
 
@@ -101,6 +102,8 @@ extern float GetRaytracingMaxNormalBias();
 extern float GetRayTracingCullingRadius();
 extern bool IsRayTracingInstanceDebugDataEnabled(const FViewInfo& View);
 extern bool IsRayTracingInstanceOverlapEnabled(const FViewInfo& View);
+extern bool RaytracingDebugViewModeNeedsTonemapping(const FSceneView& View);
+extern bool IsRayTracingFeedbackEnabled(const FSceneViewFamily& ViewFamily);
 
 extern bool CanUseRayTracingAMDHitToken();
 
@@ -112,11 +115,6 @@ FORCEINLINE bool ShouldRenderRayTracingEffect(bool bEffectEnabled, ERayTracingPi
 }
 
 FORCEINLINE bool ShouldRenderRayTracingEffect(bool bEffectEnabled, ERayTracingPipelineCompatibilityFlags CompatibilityFlags, const FSceneViewFamily& ViewFamily)
-{
-	return false;
-}
-
-FORCEINLINE bool AnyRayTracingPassEnabled(const FScene* Scene, const FViewInfo& View)
 {
 	return false;
 }
@@ -190,6 +188,16 @@ FORCEINLINE bool IsRayTracingInstanceDebugDataEnabled(const FViewInfo& View)
 }
 
 FORCEINLINE bool IsRayTracingInstanceOverlapEnabled(const FViewInfo& View)
+{
+	return false;
+}
+
+FORCEINLINE bool IsRayTracingFeedbackEnabled(const FSceneViewFamily& ViewFamily)
+{
+	return false;
+}
+
+FORCEINLINE bool RaytracingDebugViewModeNeedsTonemapping(const FViewInfo& View)
 {
 	return false;
 }

@@ -209,14 +209,12 @@ void FOpenColorIOTransformResource::SerializeShaderMap(FArchive& Ar)
 	}
 }
 
-void FOpenColorIOTransformResource::SetupResource(ERHIFeatureLevel::Type InFeatureLevel, const FString& InShaderCodeHash, const FString& InShadercode, const FString& InRawConfigHash, const FString& InFriendlyName, const FName& InAssetPath, EOpenColorIOWorkingColorSpaceTransform /*InWorkingColorSpaceTransformType*/)
+void FOpenColorIOTransformResource::SetupResource(ERHIFeatureLevel::Type InFeatureLevel, const FString& InShaderCodeHash, const FString& InShadercode, const FString& InRawConfigHash, const FString& InFriendlyName, const FName& InAssetPath, FShaderParametersMetadata* InShaderParameterMetadata)
 {
-	SetupResource(InFeatureLevel, InShadercode, InShadercode, InRawConfigHash, InFriendlyName, InAssetPath);
-}
+	// Take ownership of the parameter metadata
+	ShaderParametersMetadata = TSharedPtr<FShaderParametersMetadata>(InShaderParameterMetadata);
 
-void FOpenColorIOTransformResource::SetupResource(ERHIFeatureLevel::Type InFeatureLevel, const FString& InShaderCodeHash, const FString& InShadercode, const FString& InRawConfigHash, const FString& InFriendlyName, const FName& InAssetPath)
-{
-	// When this happens we assume that shader was cooked and we don't need to do anything. 
+	// When this happens we assume that shader was cooked and we don't need to do anything else.
 	if (InShaderCodeHash.IsEmpty() && InRawConfigHash.IsEmpty())
 	{
 		return;
@@ -230,6 +228,11 @@ void FOpenColorIOTransformResource::SetupResource(ERHIFeatureLevel::Type InFeatu
 	ShaderCode = InShadercode;
 	FriendlyName = InFriendlyName.Replace(TEXT("/"), TEXT(""));
 	AssetPath = InAssetPath;
+
+	if (!ShaderParametersMetadata.IsValid())
+	{
+		UE_LOG(LogOpenColorIO, Error, TEXT("OpenColorIO shader transform resource is expecting a valid shader parameter metadata for compilation."));
+	}
 
 	SetFeatureLevel(InFeatureLevel);
 }
@@ -371,6 +374,11 @@ bool FOpenColorIOTransformResource::CacheShaders(const FOpenColorIOShaderMapId& 
 		});
 
 	return bSucceeded;
+}
+
+TSharedPtr<const FShaderParametersMetadata, ESPMode::ThreadSafe> FOpenColorIOTransformResource::GetShaderParamMetadata() const
+{
+	return ShaderParametersMetadata;
 }
 
 #if WITH_EDITOR

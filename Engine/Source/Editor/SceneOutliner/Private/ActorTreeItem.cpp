@@ -22,6 +22,7 @@
 #include "WorldPartition/LoaderAdapter/LoaderAdapterPinnedActors.h"
 #include "ToolMenu.h"
 #include "Engine/Level.h"
+#include "Settings/EditorStyleSettings.h"
 
 #define LOCTEXT_NAMESPACE "SceneOutliner_ActorTreeItem"
 
@@ -41,6 +42,8 @@ struct SActorTreeLabel : FSceneOutlinerCommonLabelData, public SCompoundWidget
 
 		HighlightText = SceneOutliner.GetFilterHighlightText();
 
+		const bool bShouldUseMiddleEllipsis = GetDefault<UEditorStyleSettings>()->bEnableMiddleEllipsis;
+
 		TSharedPtr<SInlineEditableTextBlock> InlineTextBlock;
 
 		auto MainContent = SNew(SHorizontalBox)
@@ -59,6 +62,7 @@ struct SActorTreeLabel : FSceneOutlinerCommonLabelData, public SCompoundWidget
 				.OnEnterEditingMode(this, &SActorTreeLabel::OnEnterEditingMode)
 				.OnExitEditingMode(this, &SActorTreeLabel::OnExitEditingMode)
 				.IsSelected(FIsSelected::CreateSP(&InRow, &STableRow<FSceneOutlinerTreeItemPtr>::IsSelectedExclusively))
+				.OverflowPolicy(bShouldUseMiddleEllipsis ? ETextOverflowPolicy::MiddleEllipsis : TOptional<ETextOverflowPolicy>())
 				.IsReadOnly(this, &SActorTreeLabel::IsReadOnly)
 			];
 
@@ -77,8 +81,8 @@ struct SActorTreeLabel : FSceneOutlinerCommonLabelData, public SCompoundWidget
 				.Padding(FSceneOutlinerDefaultTreeItemMetrics::IconPadding())
 				[
 					SNew(SBox)
-					.WidthOverride(FSceneOutlinerDefaultTreeItemMetrics::IconSize())
-					.HeightOverride(FSceneOutlinerDefaultTreeItemMetrics::IconSize())
+					.WidthOverride(static_cast<float>(FSceneOutlinerDefaultTreeItemMetrics::IconSize()))
+					.HeightOverride(static_cast<float>(FSceneOutlinerDefaultTreeItemMetrics::IconSize()))
 					[
 						SNew(SImage)
 						.Image(this, &SActorTreeLabel::GetIcon)
@@ -406,9 +410,9 @@ FString FActorTreeItem::GetPackageName() const
 {
 	if (const AActor* ActorPtr = Actor.Get())
 	{
-		if (ActorPtr->IsPackageExternal())
+		if (UPackage* ActorPackage = ActorPtr->GetSceneOutlinerItemPackage())
 		{
-			return ActorPtr->GetExternalPackage()->GetName();
+			return ActorPackage->GetName();
 		}
 	}
 	

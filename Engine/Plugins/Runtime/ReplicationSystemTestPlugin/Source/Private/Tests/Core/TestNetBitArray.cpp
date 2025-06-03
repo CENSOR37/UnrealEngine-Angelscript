@@ -425,6 +425,125 @@ UE_NET_TEST(FNetBitArrayView, ClearBit)
 	UE_NET_ASSERT_FALSE(BitArray.GetBit(TestBitIndex));
 }
 
+UE_NET_TEST(FNetBitArrayView, OrBitValue)
+{
+	uint32 WordBuffer[] = { ~(0U), 0U, 0xAAAA };
+	FNetBitArrayView BitArray(&WordBuffer[0], 8 * sizeof(WordBuffer));
+	
+	// Test first uint32 (~0)
+	{
+		UE_NET_ASSERT_EQ(BitArray.CountSetBits(0, 32), 32U);
+
+		UE_NET_ASSERT_TRUE(BitArray.GetBit(1));
+		BitArray.OrBitValue(1, true);
+		UE_NET_ASSERT_TRUE(BitArray.GetBit(1));
+
+		UE_NET_ASSERT_EQ(BitArray.CountSetBits(0, 32), 32U);
+
+		UE_NET_ASSERT_TRUE(BitArray.GetBit(2));
+		BitArray.OrBitValue(2, false);
+		UE_NET_ASSERT_TRUE(BitArray.GetBit(2));
+
+		UE_NET_ASSERT_EQ(BitArray.CountSetBits(0, 32), 32U);
+	}
+
+	// Test second uint32 (0)
+	{
+		UE_NET_ASSERT_EQ(BitArray.CountSetBits(32, 32), 0U);
+
+		UE_NET_ASSERT_FALSE(BitArray.GetBit(33));
+		BitArray.OrBitValue(33, true);
+		UE_NET_ASSERT_TRUE(BitArray.GetBit(33));
+
+		UE_NET_ASSERT_EQ(BitArray.CountSetBits(32, 32), 1U);
+
+		UE_NET_ASSERT_FALSE(BitArray.GetBit(34));
+		BitArray.OrBitValue(34, false);
+		UE_NET_ASSERT_FALSE(BitArray.GetBit(34));
+
+		UE_NET_ASSERT_EQ(BitArray.CountSetBits(32, 32), 1U);
+	}
+
+	// Test third uint32 (0xAAAA)
+	{
+		UE_NET_ASSERT_EQ(BitArray.CountSetBits(64, 32), 8U);
+
+		UE_NET_ASSERT_TRUE(BitArray.GetBit(65));
+		BitArray.OrBitValue(65, true);
+		UE_NET_ASSERT_TRUE(BitArray.GetBit(65));
+
+		UE_NET_ASSERT_EQ(BitArray.CountSetBits(64, 32), 8U);
+
+		UE_NET_ASSERT_FALSE(BitArray.GetBit(66));
+		BitArray.OrBitValue(66, true);
+		UE_NET_ASSERT_TRUE(BitArray.GetBit(66));
+
+		UE_NET_ASSERT_EQ(BitArray.CountSetBits(64, 32), 9U);
+	}	
+}
+
+UE_NET_TEST(FNetBitArrayView, AndBitValue)
+{
+	uint32 WordBuffer[] = { ~(0U), 0U, 0xAAAA };
+	FNetBitArrayView BitArray(&WordBuffer[0], 8 * sizeof(WordBuffer));
+
+	// Test first uint32 (~0)
+	{
+		UE_NET_ASSERT_EQ(BitArray.CountSetBits(0, 32), 32U);
+
+		UE_NET_ASSERT_TRUE(BitArray.GetBit(1));
+		BitArray.AndBitValue(1, true);
+		UE_NET_ASSERT_TRUE(BitArray.GetBit(1));
+
+		UE_NET_ASSERT_EQ(BitArray.CountSetBits(0, 32), 32U);
+
+		UE_NET_ASSERT_TRUE(BitArray.GetBit(2));
+		BitArray.AndBitValue(2, false);
+		UE_NET_ASSERT_FALSE(BitArray.GetBit(2));
+
+		UE_NET_ASSERT_EQ(BitArray.CountSetBits(0, 32), 31U);
+	}
+
+	// Test second uint32 (0)
+	{
+		UE_NET_ASSERT_EQ(BitArray.CountSetBits(32, 32), 0U);
+
+		UE_NET_ASSERT_FALSE(BitArray.GetBit(33));
+		BitArray.AndBitValue(33, true);
+		UE_NET_ASSERT_FALSE(BitArray.GetBit(33));
+
+		UE_NET_ASSERT_EQ(BitArray.CountSetBits(32, 32), 0U);
+
+		UE_NET_ASSERT_FALSE(BitArray.GetBit(34));
+		BitArray.AndBitValue(34, false);
+		UE_NET_ASSERT_FALSE(BitArray.GetBit(34));
+
+		UE_NET_ASSERT_EQ(BitArray.CountSetBits(32, 32), 0U);
+	}
+
+	// Test third uint32 (0xAAAA)
+	{
+		UE_NET_ASSERT_EQ(BitArray.CountSetBits(64, 32), 8U);
+
+		UE_NET_ASSERT_FALSE(BitArray.GetBit(64));
+		BitArray.AndBitValue(64, true);
+		UE_NET_ASSERT_FALSE(BitArray.GetBit(64));
+
+		UE_NET_ASSERT_EQ(BitArray.CountSetBits(64, 32), 8U);
+
+		UE_NET_ASSERT_TRUE(BitArray.GetBit(65));
+		BitArray.AndBitValue(65, true);
+		UE_NET_ASSERT_TRUE(BitArray.GetBit(65));
+
+		UE_NET_ASSERT_EQ(BitArray.CountSetBits(64, 32), 8U);
+
+		UE_NET_ASSERT_TRUE(BitArray.GetBit(65));
+		BitArray.AndBitValue(65, false);
+		UE_NET_ASSERT_FALSE(BitArray.GetBit(65));
+
+		UE_NET_ASSERT_EQ(BitArray.CountSetBits(64, 32), 7U);
+	}
+}
 UE_NET_TEST(FNetBitArrayView, GetSetBit)
 {	
 	{
@@ -744,6 +863,7 @@ UE_NET_TEST(FNetBitArrayView, TestForEachSet)
 	};
 
 
+	// Test with first two bits set
 	{
 		uint32 SingleWordBuffer = 0xffffff00;
 		FNetBitArrayView BitArray(&SingleWordBuffer, 8, FNetBitArrayView::NoResetNoValidate);
@@ -751,10 +871,14 @@ UE_NET_TEST(FNetBitArrayView, TestForEachSet)
 		FCollectSetBitsFunctor Functor;
 
 		BitArray.ForAllSetBits(Functor);
-
 		UE_NET_ASSERT_EQ(0, Functor.Invoked.Num());
+
+		Functor.Invoked.Reset();
+		BitArray.ForAllUnsetBits(Functor);
+		UE_NET_ASSERT_EQ(8, Functor.Invoked.Num());
 	}
 
+	// Test with two last bits set
 	{
 		uint32 SingleWordBuffer = 0xa0000000;
 		FNetBitArrayView BitArray(&SingleWordBuffer, 32);
@@ -762,10 +886,14 @@ UE_NET_TEST(FNetBitArrayView, TestForEachSet)
 		FCollectSetBitsFunctor Functor;
 
 		BitArray.ForAllSetBits(Functor);
-
 		UE_NET_ASSERT_EQ(2, Functor.Invoked.Num());
+
+		Functor.Invoked.Reset();
+		BitArray.ForAllUnsetBits(Functor);
+		UE_NET_ASSERT_EQ(30, Functor.Invoked.Num());
 	}
 
+	// Test ForAllSetBits with first and last bits set
 	{
 		uint32 SingleWordBuffer = 0x80000001;
 		FNetBitArrayView BitArray(&SingleWordBuffer, 32);
@@ -773,12 +901,25 @@ UE_NET_TEST(FNetBitArrayView, TestForEachSet)
 		FCollectSetBitsFunctor Functor;
 
 		BitArray.ForAllSetBits(Functor);
-
 		UE_NET_ASSERT_EQ(2, Functor.Invoked.Num());
 		UE_NET_ASSERT_EQ(0u, Functor.Invoked[0]);
 		UE_NET_ASSERT_EQ(31u, Functor.Invoked[1]);
 	}
 
+	// Test ForAllUnsetBits with first and last bits not set
+	{
+		uint32 SingleWordBuffer = 0x7FFFFFFE;
+		FNetBitArrayView BitArray(&SingleWordBuffer, 32);
+		
+		FCollectSetBitsFunctor Functor;
+		
+		BitArray.ForAllUnsetBits(Functor);
+		UE_NET_ASSERT_EQ(2, Functor.Invoked.Num());
+		UE_NET_ASSERT_EQ(0u, Functor.Invoked[0]);
+		UE_NET_ASSERT_EQ(31u, Functor.Invoked[1]);
+	}
+
+	// Test ForAllSetBits with ALL bits set
 	{
 		uint32 SingleWordBuffer = 0xffffffff;
 		FNetBitArrayView BitArray(&SingleWordBuffer, 32);
@@ -789,6 +930,18 @@ UE_NET_TEST(FNetBitArrayView, TestForEachSet)
 		UE_NET_ASSERT_EQ(32, Functor.Invoked.Num());
 	}
 
+	// Test ForAllUnsetBits with ZERO bits set
+	{
+		uint32 SingleWordBuffer = 0x00000000;
+		FNetBitArrayView BitArray(&SingleWordBuffer, 32);
+		
+		FCollectSetBitsFunctor Functor;
+		BitArray.ForAllUnsetBits(Functor);
+
+		UE_NET_ASSERT_EQ(32, Functor.Invoked.Num());
+	}
+
+	// Test ForAllSetBit with random bits
 	{
 		const uint32 IndicesToTest[] = { 1, 31, 32, 34, 35, 36, 37, 64, 65, 66, 126 };
 		const uint32 ExpectedNumBitsSet = UE_ARRAY_COUNT(IndicesToTest);
@@ -811,6 +964,81 @@ UE_NET_TEST(FNetBitArrayView, TestForEachSet)
 		{
 			UE_NET_ASSERT_EQ(IndicesToTest[It], Functor.Invoked[It]);
 		}
+	}
+
+	// Test ForAllUnsetBits with random bits
+	{
+		const uint32 IndicesToTest[] = { 1, 31, 32, 34, 35, 36, 37, 64, 65, 66, 126 };
+		const uint32 ExpectedNumBitsSet = UE_ARRAY_COUNT(IndicesToTest);
+
+		uint32 WordBuffer[32] = { 0 };
+		
+		FNetBitArrayView BitArray(&WordBuffer[0], 127);
+		BitArray.SetAllBits();
+
+		for (uint32 It = 0; It < ExpectedNumBitsSet; ++It)
+		{
+			BitArray.SetBitValue(IndicesToTest[It], false);
+		}
+
+		FCollectSetBitsFunctor Functor;
+		BitArray.ForAllUnsetBits(Functor);
+
+		UE_NET_ASSERT_EQ(ExpectedNumBitsSet, (uint32)Functor.Invoked.Num());
+
+		for (uint32 It = 0; It < ExpectedNumBitsSet; ++It)
+		{
+			UE_NET_ASSERT_EQ(IndicesToTest[It], Functor.Invoked[It]);
+		}
+	}
+}
+
+UE_NET_TEST(FNetBitArrayView, TestForAllSetBitsMultiple)
+{	
+	struct FCollectSetBitsFunctor
+	{
+		void operator()(uint32 Index) { Invoked.Add(Index); }
+		TArray<uint32> Invoked;
+	};
+
+	auto TestOp = []<typename WordOp1, typename WordOp2>(WordOp1 Op1, WordOp2 Op2) -> TTuple<int32, int32>
+	{
+		uint32 BufferA = 0xFFFFFFFF;
+		FNetBitArrayView BitArrayA(&BufferA, 32, FNetBitArrayView::NoResetNoValidate);
+
+		uint32 BufferB = 0xAAAAAAAA;
+		FNetBitArrayView BitArrayB(&BufferB, 32, FNetBitArrayView::NoResetNoValidate);
+
+		uint32 BufferC = 0x00000000;
+		FNetBitArrayView BitArrayC(&BufferC, 32, FNetBitArrayView::NoResetNoValidate);
+
+		FCollectSetBitsFunctor Functor;
+		FNetBitArrayView::ForAllSetBitsMultiple(BitArrayA, Op1, BitArrayB, Op2, BitArrayC, Functor);
+
+		const uint32 FinalWord = Op1(BufferA, Op2(BufferB, BufferC));
+		const int32 ExpectedBits = FMath::CountBits(FinalWord);
+		
+		return TTuple<int32, int32>(ExpectedBits, Functor.Invoked.Num());
+	};
+
+	{
+		auto Result = TestOp(FNetBitArrayView::AndOp, FNetBitArrayView::OrOp);
+		UE_NET_ASSERT_EQ(Result.Get<0>(), Result.Get<1>());
+	}
+
+	{
+		auto Result = TestOp(FNetBitArrayView::AndNotOp, FNetBitArrayView::OrOp);
+		UE_NET_ASSERT_EQ(Result.Get<0>(), Result.Get<1>());
+	}
+
+	{
+		auto Result = TestOp(FNetBitArrayView::XorOp, FNetBitArrayView::OrOp);
+		UE_NET_ASSERT_EQ(Result.Get<0>(), Result.Get<1>());
+	}
+
+	{
+		auto Result = TestOp(FNetBitArrayView::OrOp, FNetBitArrayView::AndOp);
+		UE_NET_ASSERT_EQ(Result.Get<0>(), Result.Get<1>());
 	}
 }
 
@@ -1695,6 +1923,128 @@ UE_NET_TEST_FIXTURE(FNetBitArrayViewFixture, TestForAllExclusiveBits)
 		// Verify result
 		VerifyResult(ACollector, BitArrayA, BitArrayB);
 		VerifyResult(BCollector, BitArrayB, BitArrayA);
+	}
+}
+
+UE_NET_TEST_FIXTURE(FNetBitArrayViewFixture, TestForAllExclusiveBitsByPredicate)
+{
+	// Test predicate that returns true which should behave identically to not having a predicate.
+	{
+		uint32 ExpectedOnlyInABits = 0x0000aaaa;
+		uint32 ExpectedOnlyInBBits = 0x00bb0000;
+		uint32 ExpectedBitsSetInAB = ~(ExpectedOnlyInABits ^ ExpectedOnlyInBBits) & 0x00ffffff;
+
+		FNetBitArrayView BitArrayA(&ExpectedOnlyInABits, 24);
+		FNetBitArrayView BitArrayB(&ExpectedOnlyInBBits, 24);
+		FNetBitArrayView BitArrayAB(&ExpectedBitsSetInAB, 24);
+
+		BitArrayA.Combine(BitArrayAB, FNetBitArrayView::OrOp);
+		BitArrayB.Combine(BitArrayAB, FNetBitArrayView::OrOp);
+
+		FCollectSetBitsFunctor ACollector, BCollector;
+		constexpr auto AllowAll = [](uint32)
+			{
+				return true;
+			};
+		FNetBitArrayView::ForAllExclusiveBitsByPredicate(BitArrayA, BitArrayB, ACollector, BCollector, AllowAll);
+
+		// Verify result
+		VerifyResult(ACollector, BitArrayA, BitArrayB);
+		VerifyResult(BCollector, BitArrayB, BitArrayA);
+	}
+
+	// Test predicate that returns false which should cause no functor to be called.
+	{
+		uint32 ExpectedOnlyInABits = 0x0000aaaa;
+		uint32 ExpectedOnlyInBBits = 0x00bb0000;
+		uint32 ExpectedBitsSetInAB = ~(ExpectedOnlyInABits ^ ExpectedOnlyInBBits) & 0x00ffffff;
+
+		FNetBitArrayView BitArrayA(&ExpectedOnlyInABits, 24);
+		FNetBitArrayView BitArrayB(&ExpectedOnlyInBBits, 24);
+		FNetBitArrayView BitArrayAB(&ExpectedBitsSetInAB, 24);
+
+		BitArrayA.Combine(BitArrayAB, FNetBitArrayView::OrOp);
+		BitArrayB.Combine(BitArrayAB, FNetBitArrayView::OrOp);
+
+		FCollectSetBitsFunctor ACollector, BCollector;
+		constexpr auto AllowNone = [](uint32)
+			{
+				return false;
+			};
+		FNetBitArrayView::ForAllExclusiveBitsByPredicate(BitArrayA, BitArrayB, ACollector, BCollector, AllowNone);
+
+		UE_NET_ASSERT_TRUE(ACollector.Invoked.IsEmpty());
+		UE_NET_ASSERT_TRUE(BCollector.Invoked.IsEmpty());
+	}
+
+	// Test predicate that only allows odd bit indices.
+	{
+		uint32 ExpectedOnlyInABits = 0x0000aaaa;
+		uint32 ExpectedOnlyInBBits = 0x00bb0000;
+		uint32 ExpectedBitsSetInAB = ~(ExpectedOnlyInABits ^ ExpectedOnlyInBBits) & 0x00ffffff;
+
+		FNetBitArrayView BitArrayA(&ExpectedOnlyInABits, 24);
+		FNetBitArrayView BitArrayB(&ExpectedOnlyInBBits, 24);
+		FNetBitArrayView BitArrayAB(&ExpectedBitsSetInAB, 24);
+
+		BitArrayA.Combine(BitArrayAB, FNetBitArrayView::OrOp);
+		BitArrayB.Combine(BitArrayAB, FNetBitArrayView::OrOp);
+
+		FCollectSetBitsFunctor ACollector, BCollector;
+		auto AllowOdd = [](uint32 BitIndex)
+			{
+				return (BitIndex & 1U) == 1U;
+			};
+		FNetBitArrayView::ForAllExclusiveBitsByPredicate(BitArrayA, BitArrayB, ACollector, BCollector, AllowOdd);
+
+		// Without odd bits being exclusive to one bit array this test is useless.
+		UE_NET_ASSERT_GT(ACollector.Invoked.Num(), 0);
+		UE_NET_ASSERT_GT(BCollector.Invoked.Num(), 0);
+
+		for (const uint32 BitIndex : ACollector.Invoked)
+		{
+			UE_NET_ASSERT_EQ((BitIndex & 1U), 1U);
+		}
+
+		for (const uint32 BitIndex : BCollector.Invoked)
+		{
+			UE_NET_ASSERT_EQ((BitIndex & 1U), 1U);
+		}
+	}
+
+	// Test predicate that only allows even bit indices.
+	{
+		uint32 ExpectedOnlyInABits = 0x0000aabb;
+		uint32 ExpectedOnlyInBBits = 0x00bb0004;
+		uint32 ExpectedBitsSetInAB = ~(ExpectedOnlyInABits ^ ExpectedOnlyInBBits) & 0x00ffffff;
+
+		FNetBitArrayView BitArrayA(&ExpectedOnlyInABits, 24);
+		FNetBitArrayView BitArrayB(&ExpectedOnlyInBBits, 24);
+		FNetBitArrayView BitArrayAB(&ExpectedBitsSetInAB, 24);
+
+		BitArrayA.Combine(BitArrayAB, FNetBitArrayView::OrOp);
+		BitArrayB.Combine(BitArrayAB, FNetBitArrayView::OrOp);
+
+		FCollectSetBitsFunctor ACollector, BCollector;
+		auto AllowEven = [](uint32 BitIndex)
+			{
+				return (BitIndex & 1U) == 0U;
+			};
+		FNetBitArrayView::ForAllExclusiveBitsByPredicate(BitArrayA, BitArrayB, ACollector, BCollector, AllowEven);
+
+		// Without even bits being exclusive to one bit array this test is useless.
+		UE_NET_ASSERT_GT(ACollector.Invoked.Num(), 0);
+		UE_NET_ASSERT_GT(BCollector.Invoked.Num(), 0);
+
+		for (const uint32 BitIndex : ACollector.Invoked)
+		{
+			UE_NET_ASSERT_EQ((BitIndex & 1U), 0U);
+		}
+
+		for (const uint32 BitIndex : BCollector.Invoked)
+		{
+			UE_NET_ASSERT_EQ((BitIndex & 1U), 0U);
+		}
 	}
 }
 

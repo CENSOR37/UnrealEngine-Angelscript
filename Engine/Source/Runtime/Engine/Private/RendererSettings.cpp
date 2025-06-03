@@ -4,6 +4,7 @@
 #include "GPUSkinVertexFactory.h"
 #include "ColorManagement/ColorSpace.h"
 #include "HAL/PlatformFile.h"
+#include "HDRHelper.h"
 #include "SceneManagement.h"
 #include "Misc/App.h"
 #include "Misc/Paths.h"
@@ -19,7 +20,7 @@
 #include "Misc/MessageDialog.h"
 #include "HAL/PlatformFileManager.h"
 
-#if PLATFORM_WINDOWS || PLATFORM_LINUX
+#if PLATFORM_WINDOWS || PLATFORM_LINUX || PLATFORM_MAC
 #include "Framework/Docking/TabManager.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "Widgets/Notifications/SNotificationList.h"
@@ -103,7 +104,6 @@ URendererSettings::URendererSettings(const FObjectInitializer& ObjectInitializer
 	WhiteChromaticityCoordinate = FVector2D::ZeroVector;
 	bUseLegacyLuminanceFactors = false;
 	bEnableVirtualTextureOpacityMask = false;
-	bEnableVirtualTexturePostProcessing = false;
 
 #if WITH_EDITOR
 	if (IsTemplate())
@@ -481,6 +481,11 @@ bool URendererSettings::CanEditChange(const FProperty* InProperty) const
 		return MobileShadingPath.GetValue() == 0;
 	}
 
+	if ((InProperty->GetFName() == GET_MEMBER_NAME_CHECKED(URendererSettings, DefaultBackBufferPixelFormat)))
+	{
+		return !IsHDREnabled();
+	}
+
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	// only allow changing ExtendDefaultLuminanceRange if it was disabled.
 	// we don't want new projects disabling this setting but still allow existing projects to enable it.
@@ -498,7 +503,7 @@ bool URendererSettings::CanEditChange(const FProperty* InProperty) const
 void URendererSettings::CheckForMissingShaderModels()
 {
 	// Don't show the SM6 toasts on non-Windows/Linux platforms to avoid confusion around platform requirements.
-#if PLATFORM_WINDOWS || PLATFORM_LINUX
+#if PLATFORM_WINDOWS || PLATFORM_LINUX || PLATFORM_MAC
 	if (GIsEditor && (ShadowMapMethod == EShadowMapMethod::VirtualShadowMaps || bEnableRayTracing))
 	{
 		auto CopySM6Format = [](const TCHAR* ShaderFormatName, const TArray<FString>& SrcArray, TArray<FString>& DstArray)
@@ -515,6 +520,8 @@ void URendererSettings::CheckForMissingShaderModels()
 		TArray<FString> WindowsTargetedRHIs;
 		TArray<FString> LinuxVulkanTargetedShaderFormats;
 		TArray<FString> LinuxTargetedRHIs;
+		TArray<FString> MacTargetedShaderFormats;
+		TArray<FString> MacTargetedRHIs;
 
 #if PLATFORM_WINDOWS
 		// Gather all Windows shader format settings
@@ -541,6 +548,8 @@ void URendererSettings::CheckForMissingShaderModels()
 		CopySM6Format(TEXT("SF_VULKAN_SM6"), LinuxTargetedRHIs, LinuxVulkanTargetedShaderFormats);
 #elif PLATFORM_MAC
 		// TODO: Gather all Mac shader format settings
+		GConfig->GetArray(TEXT("/Script/MacTargetPlatform.MacTargetSettings"), TEXT("TargetedRHIs"), MacTargetedRHIs, GEngineIni);
+		CopySM6Format(TEXT("SF_METAL_SM6"), MacTargetedRHIs, MacTargetedShaderFormats);
 #endif
 
 		const bool bProjectUsesD3D = (D3D11TargetedShaderFormats.Num() + D3D12TargetedShaderFormats.Num()) > 0;
@@ -551,8 +560,11 @@ void URendererSettings::CheckForMissingShaderModels()
 
 		const bool bProjectUsesLinuxVulkan = (LinuxTargetedRHIs.Num() > 0) || (LinuxVulkanTargetedShaderFormats.Num() > 0);
 		const bool bProjectMissingLinuxVulkanSM6 = (bProjectUsesLinuxVulkan && !LinuxVulkanTargetedShaderFormats.Contains(TEXT("SF_VULKAN_SM6")));
+		
+		const bool bProjectUsesMetal = (MacTargetedRHIs.Num() > 0) || (MacTargetedShaderFormats.Num() > 0);
+		const bool bProjectMissingMacSM6 = (bProjectUsesMetal && !MacTargetedShaderFormats.Contains(TEXT("SF_METAL_SM6")));
 
-		if (bProjectMissingD3DSM6 || bProjectMissingWindowsVulkanSM6 || bProjectMissingLinuxVulkanSM6)
+		if (bProjectMissingD3DSM6 || bProjectMissingWindowsVulkanSM6 || bProjectMissingLinuxVulkanSM6 || bProjectMissingMacSM6)
 		{
 			auto DismissNotification = [this]()
 			{
@@ -639,6 +651,21 @@ void URendererSettings::CheckForMissingShaderModels()
 					FeatureWontWorkLinuxVulkan[FeatureNeedsSM6Index]
 				);
 			}
+			else if(bProjectMissingMacSM6)
+			{
+				const FText FeatureWontWorkMac[] =
+				{
+					LOCTEXT("VirtualShadowMapsWontWorkMac", "Virtual shadow maps will not work on Mac until this is enabled.."),
+					LOCTEXT("RayTracingWontWorkMac", "Ray tracing will not work on Mac until this is enabled.."),
+					LOCTEXT("VirtualShadowMapsAndRayTracingWontWorkMac", "Virtual shadow maps and ray tracing will not work in Mac until this is enabled."),
+				};
+
+				Info.SubText = FText::Format(
+					LOCTEXT("VirtualShadowMapsNeedsMacSM6Setting", "{0} Please enable this in:\n  Project Settings -> Platforms -> Mac -> Targeted RHIs\n{1}"),
+					FeaturesNeedSM6[FeatureNeedsSM6Index],
+					FeatureWontWorkMac[FeatureNeedsSM6Index]
+				);
+			}
 
 			ShaderModelNotificationPtr = FSlateNotificationManager::Get().AddNotification(Info);
 		}
@@ -662,7 +689,9 @@ void URendererSettings::SanatizeReflectionCaptureResolution()
 		FTextureMemoryStats TextureMemStats;
 		RHIGetTextureMemoryStats(TextureMemStats);
 
-		if (TextureMemStats.DedicatedVideoMemory > 0 && TexMemRequired > SIZE_T(TextureMemStats.DedicatedVideoMemory / 8))
+		int64 DeviceWorkingMemory = TextureMemStats.GetTotalDeviceWorkingMemory();
+		
+		if (DeviceWorkingMemory > 0 && TexMemRequired > SIZE_T(DeviceWorkingMemory / 8))
 		{
 			FNumberFormattingOptions FmtOpts = FNumberFormattingOptions()
 				.SetUseGrouping(false)

@@ -43,42 +43,12 @@ void UPCGBlueprintHelpers::SetSeedFromPosition(FPCGPoint& InPoint)
 
 FRandomStream UPCGBlueprintHelpers::GetRandomStreamFromPoint(const FPCGPoint& InPoint, const UPCGSettings* OptionalSettings, const UPCGComponent* OptionalComponent)
 {
-	int Seed = InPoint.Seed;
-
-	if (OptionalSettings && OptionalComponent)
-	{
-		Seed = PCGHelpers::ComputeSeed(Seed, OptionalSettings->Seed, OptionalComponent->Seed);
-	}
-	else if (OptionalSettings)
-	{
-		Seed = PCGHelpers::ComputeSeed(Seed, OptionalSettings->Seed);
-	}
-	else if (OptionalComponent)
-	{
-		Seed = PCGHelpers::ComputeSeed(Seed, OptionalComponent->Seed);
-	}
-
-	return FRandomStream(Seed);
+	return PCGHelpers::GetRandomStreamFromSeed(InPoint.Seed, OptionalSettings, OptionalComponent);
 }
 
 FRandomStream UPCGBlueprintHelpers::GetRandomStreamFromTwoPoints(const FPCGPoint& InPointA, const FPCGPoint& InPointB, const UPCGSettings* OptionalSettings, const UPCGComponent* OptionalComponent)
 {
-	int Seed = PCGHelpers::ComputeSeed(InPointA.Seed, InPointB.Seed);
-
-	if (OptionalSettings && OptionalComponent)
-	{
-		Seed = PCGHelpers::ComputeSeed(Seed, OptionalSettings->Seed, OptionalComponent->Seed);
-	}
-	else if (OptionalSettings)
-	{
-		Seed = PCGHelpers::ComputeSeed(Seed, OptionalSettings->Seed);
-	}
-	else if (OptionalComponent)
-	{
-		Seed = PCGHelpers::ComputeSeed(Seed, OptionalComponent->Seed);
-	}
-
-	return FRandomStream(Seed);
+	return PCGHelpers::GetRandomStreamFromTwoSeeds(InPointA.Seed, InPointB.Seed, OptionalSettings, OptionalComponent);
 }
 
 const UPCGSettings* UPCGBlueprintHelpers::GetSettings(FPCGContext& Context)
@@ -88,30 +58,34 @@ const UPCGSettings* UPCGBlueprintHelpers::GetSettings(FPCGContext& Context)
 
 UPCGData* UPCGBlueprintHelpers::GetActorData(FPCGContext& Context)
 {
-	return Context.SourceComponent.IsValid() ? Context.SourceComponent->GetActorPCGData() : nullptr;
+	UPCGComponent* PCGComponent = GetComponent(Context);
+	return PCGComponent ? PCGComponent->GetActorPCGData() : nullptr;
 }
 
 UPCGData* UPCGBlueprintHelpers::GetInputData(FPCGContext& Context)
 {
-	return Context.SourceComponent.IsValid() ? Context.SourceComponent->GetInputPCGData() : nullptr;
+	UPCGComponent* PCGComponent = GetComponent(Context);
+	return PCGComponent ? PCGComponent->GetInputPCGData() : nullptr;
 }
 
 UPCGComponent* UPCGBlueprintHelpers::GetComponent(FPCGContext& Context)
 {
-	return Context.SourceComponent.Get();
+	return Cast<UPCGComponent>(Context.ExecutionSource.Get());
 }
 
 UPCGComponent* UPCGBlueprintHelpers::GetOriginalComponent(FPCGContext& Context)
 {
-	if (Context.SourceComponent.IsValid() &&
-		Cast<APCGPartitionActor>(Context.SourceComponent->GetOwner()) &&
-		Cast<APCGPartitionActor>(Context.SourceComponent->GetOwner())->GetOriginalComponent(Context.SourceComponent.Get()))
+	UPCGComponent* SourceComponent = Cast<UPCGComponent>(Context.ExecutionSource.Get());
+	APCGPartitionActor* PartitionActor = SourceComponent ? Cast<APCGPartitionActor>(SourceComponent->GetOwner()) : nullptr;
+	UPCGComponent* OriginalComponent = PartitionActor ? PartitionActor->GetOriginalComponent(SourceComponent) : nullptr;
+
+	if (OriginalComponent)
 	{
-		return Cast<APCGPartitionActor>(Context.SourceComponent->GetOwner())->GetOriginalComponent(Context.SourceComponent.Get());
+		return OriginalComponent;
 	}
 	else
 	{
-		return Context.SourceComponent.Get();
+		return SourceComponent;
 	}
 }
 
@@ -208,12 +182,7 @@ TArray<FPCGLandscapeLayerWeight> UPCGBlueprintHelpers::GetInterpolatedPCGLandsca
 		const FVector LocalPoint = Landscape->LandscapeActorToWorld().InverseTransformPosition(Location);
 		const FIntPoint ComponentMapKey(FMath::FloorToInt(LocalPoint.X / LandscapeInfo->ComponentSizeQuads), FMath::FloorToInt(LocalPoint.Y / LandscapeInfo->ComponentSizeQuads));
 
-		#if WITH_EDITOR
-		ULandscapeComponent* LandscapeComponent = LandscapeInfo->XYtoComponentMap.FindRef(ComponentMapKey);
-		const FPCGLandscapeCacheEntry* CacheEntry = LandscapeCache->GetCacheEntry(LandscapeComponent, ComponentMapKey);
-		#else
-		const FPCGLandscapeCacheEntry* CacheEntry = LandscapeCache->GetCacheEntry(Landscape, Landscape->GetOriginalLandscapeGuid(), ComponentMapKey);
-		#endif
+		const FPCGLandscapeCacheEntry* CacheEntry = LandscapeCache->GetCacheEntry(LandscapeInfo, ComponentMapKey, Landscape);
 
 		if (!CacheEntry)
 		{

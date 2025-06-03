@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/VersePathFwd.h"
 #include "UObject/WeakObjectPtr.h"
 #include "UObject/Package.h"
 #include "UObject/ObjectMacros.h"
@@ -40,6 +41,8 @@ namespace UE::AssetTools
 	DECLARE_DELEGATE_RetVal_OneParam(bool, FCanAssetBePublic, FStringView /*AssetPath*/);
 
 	DECLARE_MULTICAST_DELEGATE_TwoParams(FShouldCreateAssetsAsExternallyReferenceableForPath, FStringView /*AssetPath*/, TOptional<bool>& /*ExternallyReferenceable*/);
+
+	DECLARE_DELEGATE_RetVal(bool, FShowingContentVersePath);
 }
 
 UENUM()
@@ -151,6 +154,7 @@ DECLARE_DYNAMIC_DELEGATE_TwoParams(FAdvancedCopyCompletedEvent, bool, bSuccess, 
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FAssetPostRenameEvent, const TArray<FAssetRenameData>&);
 DECLARE_DELEGATE_RetVal_TwoParams(bool, FIsNameAllowed, const FString& /*Name*/, FText* /*OutErrorMessage*/);
+DECLARE_DELEGATE_RetVal_TwoParams(bool, FIsObjectPathAllowed, const FString& /*FullPathAndName*/, FText* /*OutErrorMessage*/);
 DECLARE_DELEGATE_OneParam(FSanitizeName, FString& /*NameToSanitize*/);
 
 struct FAdvancedAssetCategory
@@ -648,6 +652,31 @@ public:
 	/** Determines whether an asset has a viewable asset class and its folder is allowed. If not, it can also check if it's aliased to an allowed location. */
 	virtual bool IsAssetVisible(const FAssetData& AssetData, bool bCheckAliases = true) const = 0;
 
+	/**
+	 * Determines whether an asset is considered read-only for editing, based on its flags and the current permissions (@see GetWritableFolderPermissionList).
+	 * @note This does not check the read-only state of the file itself or anything regarding source control, as it's only checking if the asset can be edited in-memory, not that any edits can be saved to disk.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Editor Scripting | Asset Tools")
+	virtual bool IsAssetReadOnly(const FAssetData& AssetData) const = 0;
+
+	/**
+	 * Find the asset data for the specified Verse path
+	 * @note Verse paths to objects can be ambiguous. This function can be expensive for certain Verse paths.
+	 *
+	 * @param VersePath the Verse path of the object to be looked up
+	 * @param bIncludeOnlyOnDiskAssets If true, use only DiskGatheredData, do not calculate from UObjects.
+	 *        @see IAssetRegistry class header for bIncludeOnlyOnDiskAssets.
+	 * @param bSkipARFilteredAssets If true, skips Objects that return true for IsAsset but are not assets in the current platform.
+	 * @return the assets data; Will be invalid if object could not be found
+	 */
+	UE_INTERNAL virtual FAssetData FindAssetByVersePath(const UE::Core::FVersePath& VersePath, bool bIncludeOnlyOnDiskAssets = false, bool bSkipARFilteredAssets = true) const = 0;
+
+	/** Return whether to surface Content Verse paths throughout the editor */
+	UE_INTERNAL virtual bool ShowingContentVersePath() const = 0;
+
+	/** Delegate to control whether we are showing content Verse paths or not */
+	UE_INTERNAL virtual UE::AssetTools::FShowingContentVersePath& GetOnShowingContentVersePath() = 0;
+
 	/** Returns true if all in list pass writable folder filter */
 	virtual bool AllPassWritableFolderFilter(const TArray<FString>& InPaths) const = 0;
 
@@ -658,12 +687,26 @@ public:
 	/** Remove a previously-set global name filter */
 	virtual void UnregisterIsNameAllowedDelegate(const FName OwnerName) = 0;
 
+	/** Returns true if IsObjectPathAllowedDelegate is not set, or if the name passes the filter function */
+	virtual bool IsObjectPathAllowed(const FString& FullObjectPathWithName, FText* OutErrorMessage = nullptr) const = 0;
+	/** Allows setting of a global name filter that is applied to assets and folders */
+	virtual void RegisterIsObjectPathAllowedDelegate(const FName OwnerName, FIsObjectPathAllowed Delegate) = 0;
+	/** Remove a previously-set global name filter */
+	virtual void UnregisterIsObjectPathAllowedDelegate(const FName OwnerName) = 0;
+
 	/** Sanitize the name by calling all registered delegates. */
 	virtual bool SanitizeName(FString& NameToSanitize) = 0;
 	/** Allows setting of a global name filter that is applied to assets and folders */
 	virtual void RegisterSanitizeNameDelegate(const FName OwnerName, FSanitizeName Delegate) = 0;
 	/** Remove a previously-set global name filter */
 	virtual void UnregisterSanitizeNameDelegate(const FName OwnerName) = 0;
+
+	/** Get the default name for the supplied class (if one is registered) to use when creating new assets of that type */
+	virtual TOptional<FString> GetDefaultAssetNameForClass(const UClass* Class) = 0;
+	/** Register a default name for the supplied class to use when creating new assets of that type */
+	virtual void RegisterDefaultAssetNameForClass(const UClass* Class, const FString& DefaultName) = 0;
+	/** Remove any previously registered name for the supplied class */
+	virtual void UnregisterDefaultAssetNameForClass(const UClass* Class) = 0;
 
 	/** Show notification that writable folder filter blocked an action */
 	virtual void NotifyBlockedByWritableFolderFilter() const = 0;

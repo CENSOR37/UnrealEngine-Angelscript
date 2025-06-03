@@ -3,6 +3,7 @@
 
 
 #include "AudioDefines.h"
+#include "AudioPropertiesSheetAssetBase.h"
 #include "CoreMinimal.h"
 #include "Sound/SoundTimecodeOffset.h"
 #include "SoundConcurrency.h"
@@ -67,14 +68,19 @@ enum class EVirtualizationMode : uint8
 	PlayWhenSilent,
 
 	/** If sound is looping, sound restarts from beginning upon realization from being virtual */
-	Restart
+	Restart,
+
+	/** EXPERIMENTAL - Sound fully virtualizes, but attempts to seek to the proper part of its looping duration when realized.
+	 * The playback behavior is similar to PlayWhenSilent, but does not take up a voice slot.
+	 */
+	SeekRestart UE_EXPERIMENTAL(5.6, "This virtualization mode is experimental and may not function as expected in all use cases.")
 };
 
 /**
  * The base class for a playable sound object
  */
 UCLASS(config=Engine, hidecategories=Object, abstract, editinlinenew, BlueprintType, MinimalAPI)
-class USoundBase : public UObject, public IInterface_AssetUserData
+class USoundBase : public UObject, public IAudioPropertiesSheetAssetUserInterface, public IInterface_AssetUserData
 {
 	GENERATED_UCLASS_BODY()
 
@@ -206,14 +212,31 @@ public:
 	/** Array of user data stored with the asset */
 	UPROPERTY(EditAnywhere, AdvancedDisplay, Instanced, Category = Advanced)
 	TArray<TObjectPtr<UAssetUserData>> AssetUserData;
+
 #if WITH_EDITORONLY_DATA	
 	UPROPERTY(EditAnywhere, Category = AudioProperties)
 	TObjectPtr<UAudioPropertiesSheetAssetBase> AudioPropertiesSheet;
 
+	// //~ Begin IAudioPropertiesSheetAssetUserInterface
+    ENGINE_API virtual void AllowPropertyParsing(const FProperty& TargetProperty) override;
+    ENGINE_API virtual void IgnorePropertyParsing(const FProperty& PropertyToIgnore) override;
+    ENGINE_API virtual bool ShouldParseProperty(const FProperty& TargetProperty) const override;
+	//~ End IAudioPropertiesSheetAssetUserInterface
+#endif
+
 private:
 	UPROPERTY()
 	FSoundTimecodeOffset TimecodeOffset;
-#endif //WITH_EDITORONLY_DATA
+
+	//Property Sheets support
+	void InjectPropertySheet();
+	void BindToPropertySheetChanges();
+	void UnbindFromPropertySheetChanges();
+
+#if WITH_EDITORONLY_DATA
+    UPROPERTY()
+    TArray<FName> LocalAudioProperties;
+#endif
 
 public:
 	//~ Begin UObject Interface.
@@ -226,6 +249,7 @@ public:
 
 #if WITH_EDITOR
 	ENGINE_API virtual void PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent) override;
+	ENGINE_API virtual void PreEditChange(FProperty* PropertyAboutToChange) override;
 #endif
 
 	//~ End UObject interface.
@@ -280,6 +304,9 @@ public:
 
 	/** Query if it's one shot. One shot is defined as a sound which is intended to have a fixed duration. */
 	ENGINE_API virtual bool IsOneShot() const;
+
+	/** Query if it's a procedurally generated sound. */
+	virtual bool IsProcedurallyGenerated() const { return false; }
 
 	/** Parses the Sound to generate the WaveInstances to play. */
 	virtual void Parse( class FAudioDevice* AudioDevice, const UPTRINT NodeWaveInstanceHash, FActiveSound& ActiveSound, const FSoundParseParameters& ParseParams, TArray<FWaveInstance*>& WaveInstances ) { }
@@ -350,7 +377,6 @@ public:
 	ENGINE_API void SetTimecodeOffset(const FSoundTimecodeOffset& InTimecodeOffset);
 	ENGINE_API TOptional<FSoundTimecodeOffset> GetTimecodeOffset() const;
 
-	void InjectPropertySheet();
 #endif //WITH_EDITORONLY_DATA
 
 protected:

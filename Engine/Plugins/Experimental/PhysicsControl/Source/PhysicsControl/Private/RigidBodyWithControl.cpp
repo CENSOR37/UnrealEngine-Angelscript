@@ -5,7 +5,7 @@
 #include "PhysicsControlOperatorNameGeneration.h"
 #include "PhysicsControlLog.h"
 #include "PhysicsControlAsset.h"
-#include "PhysicsControlComponentHelpers.h"
+#include "PhysicsControlHelpers.h"
 
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimInstanceProxy.h"
@@ -14,6 +14,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
 #include "Physics/ImmediatePhysics/ImmediatePhysicsActorHandle.h"
+#include "Physics/ImmediatePhysics/ImmediatePhysicsAdapters.h"
 #include "Physics/ImmediatePhysics/ImmediatePhysicsJointHandle.h"
 #include "Physics/ImmediatePhysics/ImmediatePhysicsSimulation.h"
 #include "PhysicsEngine/PhysicsConstraintTemplate.h"
@@ -29,7 +30,7 @@ DECLARE_CYCLE_STAT(TEXT("RigidBodyNodeWithControl_ApplyControlsAndModifiers"), S
 
 DECLARE_CYCLE_STAT(TEXT("RigidBodyNodeWithControl_ApplyControls"), STAT_RigidBodyNodeWithControl_ApplyControls, STATGROUP_Anim);
 DECLARE_CYCLE_STAT(TEXT("RigidBodyNodeWithControl_ApplyModifiers"), STAT_RigidBodyNodeWithControl_ApplyModifiers, STATGROUP_Anim);
-DECLARE_CYCLE_STAT(TEXT("RigidBodyNodeWithControl_SetConstraintEnabled"), STAT_RigidBodyNodeWithControl_SetConstraintEnabled, STATGROUP_Anim);
+DECLARE_CYCLE_STAT(TEXT("RigidBodyNodeWithControl_SetPhysicsJointEnabled"), STAT_RigidBodyNodeWithControl_SetPhysicsJointEnabled, STATGROUP_Anim);
 
 DECLARE_CYCLE_STAT(TEXT("RigidBodyNodeWithControl_ApplyKinematicTargets"), STAT_RigidBodyNodeWithControl_ApplyKinematicTargets, STATGROUP_Anim);
 DECLARE_CYCLE_STAT(TEXT("RigidBodyNodeWithControl_ApplyCurrentConstraintProfile"), STAT_RigidBodyNodeWithControl_ApplyCurrentConstraintProfile, STATGROUP_Anim);
@@ -38,9 +39,9 @@ constexpr int32 ConstraintChildIndex = 0;
 constexpr int32 ConstraintParentIndex = 1;
 
 //======================================================================================================================
-static void SetConstraintEnabled(ImmediatePhysics::FJointHandle* const JointHandle, const bool bIsEnabled)
+void SetPhysicsJointEnabled(ImmediatePhysics::FJointHandle* const JointHandle, const bool bIsEnabled)
 {
-	SCOPE_CYCLE_COUNTER(STAT_RigidBodyNodeWithControl_SetConstraintEnabled);
+	SCOPE_CYCLE_COUNTER(STAT_RigidBodyNodeWithControl_SetPhysicsJointEnabled);
 
 	if (JointHandle)
 	{
@@ -129,6 +130,7 @@ template<typename TRecord, typename TParameters> void ApplyControlAndModifierPar
 		}
 	}
 }
+
 //======================================================================================================================
 FName MapConstraintsBehaviorTypeToString(const MapConstraintsBehaviorType InType)
 {
@@ -136,6 +138,92 @@ FName MapConstraintsBehaviorTypeToString(const MapConstraintsBehaviorType InType
 	if (InType == MapConstraintsBehaviorType::DefaultTransform) { return FName("DefaultTransform"); }
 	
 	return FName("None");
+}
+
+//======================================================================================================================
+void UpdateBodyFromModifierData(
+	ImmediatePhysics::FActorHandle*    ActorHandle,
+	ImmediatePhysics::FSimulation*     PhysicsSimulation,
+	const FPhysicsControlModifierData& ModifierData,
+	const FVector& SimSpaceGravity)
+{
+	if (ModifierData.MovementType != EPhysicsMovementType::Default)
+	{
+		// Note that there's an early out if there's no change needed, so this should be OK.
+		PhysicsSimulation->SetIsKinematic(
+			ActorHandle,
+			ModifierData.MovementType != EPhysicsMovementType::Simulated);
+	}
+
+	// Note that the actual kinematic targets will be set separately, since they need to be set
+	// for all kinematics whether or not they were under a modifier.
+
+	// Scale gravity
+	float GravityMultiplier = ModifierData.GravityMultiplier;
+	if (GravityMultiplier != 1 && ActorHandle->IsGravityEnabled())
+	{
+		float Mass = (float)ActorHandle->GetMass();
+		FVector AntiGravityForce = SimSpaceGravity * (-Mass * (1.0f - GravityMultiplier));
+		ActorHandle->AddForce(AntiGravityForce);
+	}
+
+	// Set collision
+	PhysicsSimulation->SetHasCollision(
+		ActorHandle, CollisionEnabledHasPhysics(ModifierData.CollisionType));
+}
+
+//======================================================================================================================
+ImmediatePhysics::FJointHandle* CreatePhysicsJoint(
+	ImmediatePhysics::FSimulation*  Simulation,
+	ImmediatePhysics::FActorHandle* ChildActorHandle,
+	ImmediatePhysics::FActorHandle* ParentActorHandle)
+{
+	ImmediatePhysics::FJointHandle* JointHandle = nullptr;
+
+	if (Simulation && ChildActorHandle && ParentActorHandle)
+	{
+		Chaos::FPBDJointSettings Settings;
+
+		Settings.LinearMotionTypes = {
+			Chaos::EJointMotionType::Free, Chaos::EJointMotionType::Free, Chaos::EJointMotionType::Free };
+		Settings.AngularMotionTypes = {
+			Chaos::EJointMotionType::Free, Chaos::EJointMotionType::Free, Chaos::EJointMotionType::Free };
+
+		Settings.bLinearPositionDriveEnabled = { true, true, true };
+		Settings.bLinearVelocityDriveEnabled = { true, true, true };
+		Settings.LinearDriveForceMode = Chaos::EJointForceMode::Acceleration;
+
+		Settings.bAngularSLerpPositionDriveEnabled = true;
+		Settings.bAngularSLerpVelocityDriveEnabled = true;
+
+		Settings.bAngularTwistPositionDriveEnabled = false;
+		Settings.bAngularTwistVelocityDriveEnabled = false;
+		Settings.bAngularSwingPositionDriveEnabled = false;
+		Settings.bAngularSwingVelocityDriveEnabled = false;
+		Settings.AngularDriveForceMode = Chaos::EJointForceMode::Acceleration;
+
+		// For control, we shouldn't be in situations where mass conditioning is needed.
+		Settings.bMassConditioningEnabled = false;
+
+		Settings.bUseLinearSolver = true;
+		// It's not our job to change collision settings - that should come from the physics asset.
+		// However, the naming of this is unclear - if collisions are disabled in the physics asset,
+		// trust that this doesn't enable them.
+		Settings.bCollisionEnabled = true;
+
+		FVector ChildCoMPositionOffset = ChildActorHandle->GetLocalCoMTransform().GetLocation();
+		Settings.ConnectorTransforms[ConstraintChildIndex].SetLocation(ChildCoMPositionOffset);
+
+		Settings.Sanitize();
+		JointHandle = Simulation->CreateJoint(ImmediatePhysics::FJointSetup(Settings, ChildActorHandle, ParentActorHandle));
+	}
+
+	if (JointHandle)
+	{
+		SetPhysicsJointEnabled(JointHandle, false); // Disable constraints by default.
+	}
+
+	return JointHandle;
 }
 
 //======================================================================================================================
@@ -152,68 +240,17 @@ const FTransform FAnimNode_RigidBodyWithControl::GetBodyTransform(const int32 Bo
 void FAnimNode_RigidBodyWithControl::CreateWorldSpaceControlRootBody(UPhysicsAsset* const PhysicsAsset)
 {
 	// Note that this never moves - it's just defined as being an actor at the root of the world
-	WorldSpaceControlActorHandle = PhysicsSimulation->CreateActor(
-		ImmediatePhysics::EActorType::StaticActor, nullptr, FTransform());
+	WorldSpaceControlActorHandle = Simulation->CreateActor(
+		ImmediatePhysics::MakeStaticActorSetup(nullptr, FTransform()));
 	if (WorldSpaceControlActorHandle)
 	{
 		WorldSpaceControlActorHandle->SetName(FName("WorldSpaceControlHandle"));
-		PhysicsSimulation->SetHasCollision(WorldSpaceControlActorHandle, false);
+		Simulation->SetHasCollision(WorldSpaceControlActorHandle, false);
 	}
 	else
 	{
 		UE_LOG(LogPhysicsControl, Error, TEXT("Failed to create world space control root actor"));
 	}
-}
-
-//======================================================================================================================
-ImmediatePhysics::FJointHandle* FAnimNode_RigidBodyWithControl::CreateConstraint(
-	ImmediatePhysics::FActorHandle* ChildActorHandle, 
-	ImmediatePhysics::FActorHandle* ParentActorHandle)
-{
-	ImmediatePhysics::FJointHandle* JointHandle = nullptr;
-
-	if (PhysicsSimulation && ChildActorHandle && ParentActorHandle)
-	{
-		Chaos::FPBDJointSettings Settings;
-
-		Settings.LinearMotionTypes = { 
-			Chaos::EJointMotionType::Free, Chaos::EJointMotionType::Free, Chaos::EJointMotionType::Free };
-		Settings.AngularMotionTypes = { 
-			Chaos::EJointMotionType::Free, Chaos::EJointMotionType::Free, Chaos::EJointMotionType::Free };
-
-		Settings.bLinearPositionDriveEnabled = { true, true, true };
-		Settings.bLinearVelocityDriveEnabled = { true, true, true }; 
-		Settings.LinearDriveForceMode = Chaos::EJointForceMode::Acceleration;
-
-		Settings.bAngularSLerpPositionDriveEnabled = true;
-		Settings.bAngularSLerpVelocityDriveEnabled = true;
-
-		Settings.bAngularTwistPositionDriveEnabled = false;
-		Settings.bAngularTwistVelocityDriveEnabled = false;
-		Settings.bAngularSwingPositionDriveEnabled = false;
-		Settings.bAngularSwingVelocityDriveEnabled = false;
-		Settings.AngularDriveForceMode = Chaos::EJointForceMode::Acceleration;
-
-		// For control, we shouldn't be in situations where mass conditioning is needed.
-		Settings.bMassConditioningEnabled = false;
-		// It's not our job to change collision settings - that should come from the physics asset.
-		// However, the naming of this is unclear - if collisions are disabled in the physics asset,
-		// trust that this doesn't enable them.
-		Settings.bCollisionEnabled = true;
-
-		FVector ChildCoMPositionOffset = ChildActorHandle->GetLocalCoMTransform().GetLocation();
-		Settings.ConnectorTransforms[ConstraintChildIndex].SetLocation(ChildCoMPositionOffset);
-
-		Settings.Sanitize();
-		JointHandle = PhysicsSimulation->CreateJoint(Settings, ChildActorHandle, ParentActorHandle);
-	}
-
-	if (JointHandle)
-	{
-		SetConstraintEnabled(JointHandle, false); // Disable constraints by default.
-	}
-
-	return JointHandle;
 }
 
 //======================================================================================================================
@@ -282,7 +319,7 @@ bool FAnimNode_RigidBodyWithControl::CreateNamedControl(
 		ParentBodyHandle = FindBodyFromBoneName(ParentBoneName);
 	}
 	ImmediatePhysics::FActorHandle* const ChildBodyHandle = FindBodyFromBoneName(ChildBoneName);
-	JointHandle = CreateConstraint(ChildBodyHandle, ParentBodyHandle);
+	JointHandle = CreatePhysicsJoint(Simulation, ChildBodyHandle, ParentBodyHandle);
 
 	if (!JointHandle)
 	{
@@ -439,7 +476,7 @@ void FAnimNode_RigidBodyWithControl::DestroyControlsAndBodyModifiers()
 		ImmediatePhysics::FJointHandle* JointHandle = NameRecordPair.Value.JointHandle;
 		if (JointHandle)
 		{
-			PhysicsSimulation->DestroyJoint(JointHandle);
+			Simulation->DestroyJoint(JointHandle);
 		}
 	}
 
@@ -528,12 +565,13 @@ static void ConvertStrengthToSpringParams(
 //======================================================================================================================
 // Adjusts the constraint spring drive settings to reflect the control data
 // Returns true if there is some control, false if the drive has no effect
-static bool UpdateDriveSpringDamperSettings(
-	Chaos::FPBDJointConstraintHandle* Constraint,
+bool UpdateDriveSpringDamperSettings(
+	ImmediatePhysics::FJointHandle*   JointHandle,
 	const Chaos::FPBDJointSettings&   Settings, 
 	const FPhysicsControlData&        Data,
 	const FPhysicsControlMultiplier&  Multiplier)
 {
+	Chaos::FPBDJointConstraintHandle* Constraint = JointHandle->GetConstraint();
 	float AngularSpring;
 	float AngularDamping;
 	const float MaxTorque = Data.MaxTorque * Multiplier.MaxTorqueMultiplier;
@@ -581,7 +619,6 @@ static bool UpdateDriveSpringDamperSettings(
 	bool bHaveAngular = (AngularSpring + AngularDamping) > 0;
 	bool bHaveLinear = (LinearSpring + LinearDamping).GetMax() > 0;
 	return bHaveLinear || bHaveAngular;
-
 }
 
 //======================================================================================================================
@@ -619,7 +656,7 @@ static UE::PhysicsControl::FPosQuat CalculateTargetTM(
 void FAnimNode_RigidBodyWithControl::ApplyControl(FRigidBodyControlRecord& ControlRecord, float DeltaTime)
 {
 	using namespace ImmediatePhysics;
-	FJointHandle* const JointHandle = ControlRecord.JointHandle;
+	FJointHandle* JointHandle = ControlRecord.JointHandle;
 
 	if (JointHandle)
 	{
@@ -640,7 +677,7 @@ void FAnimNode_RigidBodyWithControl::ApplyControl(FRigidBodyControlRecord& Contr
 
 			const Chaos::FPBDJointSettings& JointSettings = Constraint->GetSettings();
 			if (UpdateDriveSpringDamperSettings(
-				Constraint, JointSettings, ControlRecord.ControlData, ControlRecord.ControlMultiplier))
+				JointHandle, JointSettings, ControlRecord.ControlData, ControlRecord.ControlMultiplier))
 			{
 				const FActorHandle* ChildActorHandle = JointHandle->GetActorHandles()[ConstraintChildIndex];
 				const FActorHandle* ParentActorHandle = JointHandle->GetActorHandles()[ConstraintParentIndex];
@@ -723,31 +760,10 @@ void FAnimNode_RigidBodyWithControl::ApplyModifier(
 	const FRigidBodyModifierRecord& BodyModifierRecord, 
 	const FVector&                  SimSpaceGravity)
 {
-	if (BodyModifierRecord.ActorHandle)
+	if (BodyModifierRecord.ActorHandle && Simulation)
 	{
-		if (BodyModifierRecord.ModifierData.MovementType != EPhysicsMovementType::Default)
-		{
-			// Note that there's an early out if there's no change needed, so this should be OK.
-			PhysicsSimulation->SetIsKinematic(
-				BodyModifierRecord.ActorHandle,
-				BodyModifierRecord.ModifierData.MovementType != EPhysicsMovementType::Simulated);
-		}
-
-		// Note that the actual kinematic targets will be set separately, since they need to be set
-		// for all kinematics whether or not they were under a modifier.
-
-		// Scale gravity
-		float GravityMultiplier = BodyModifierRecord.ModifierData.GravityMultiplier;
-		if (GravityMultiplier != 1 && BodyModifierRecord.ActorHandle->IsGravityEnabled())
-		{
-			float Mass = (float) BodyModifierRecord.ActorHandle->GetMass();
-			FVector AntiGravityForce = SimSpaceGravity * (-Mass * (1.0f - GravityMultiplier));
-			BodyModifierRecord.ActorHandle->AddForce(AntiGravityForce);
-		}
-
-		// Set collision
-		PhysicsSimulation->SetHasCollision(
-			BodyModifierRecord.ActorHandle, CollisionEnabledHasPhysics(BodyModifierRecord.ModifierData.CollisionType));
+		UpdateBodyFromModifierData(
+			BodyModifierRecord.ActorHandle, Simulation, BodyModifierRecord.ModifierData, SimSpaceGravity);
 	}
 }
 
@@ -883,7 +899,7 @@ void FAnimNode_RigidBodyWithControl::ApplyControlsAndModifiers(const FVector& Si
 				{
 					ApplyControl(ControlRecord, DeltaTime);
 				}
-				SetConstraintEnabled(ControlRecord.JointHandle, ControlRecord.IsEnabled());
+				SetPhysicsJointEnabled(ControlRecord.JointHandle, ControlRecord.IsEnabled());
 			}
 		}
 
@@ -965,7 +981,7 @@ void FAnimNode_RigidBodyWithControl::ApplyCurrentConstraintProfile()
 
 					FPBDJointSettings JointSettings = ConstraintHandle->GetSettings();
 					
-					ImmediatePhysics_Chaos::UpdateJointSettingsFromConstraintProfile(Profile, JointSettings);
+					ImmediatePhysics::UpdateJointSettingsFromConstraintProfile(Profile, JointSettings);
 
 					ConstraintHandle->SetSettings(JointSettings);
 				}

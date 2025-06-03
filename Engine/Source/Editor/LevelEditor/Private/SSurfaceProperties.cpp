@@ -35,13 +35,13 @@ void SSurfaceProperties::Construct( const FArguments& InArgs )
 	CachedScalingValueV = 1.0f;
 
 	// Initialize scale fields according to the scale of the first selected surface
-	for (TSelectedSurfaceIterator<> It(GetWorld()); It; ++It)
+	if (TSelectedSurfaceIterator<> It(GetWorld()); It)
 	{
 		FBspSurf* Surf = *It;
 		UModel* Model = It.GetModel();
 
-		const FVector TextureU(Model->Vectors[Surf->vTextureU]);
-		const FVector TextureV(Model->Vectors[Surf->vTextureV]);
+		const FVector3f TextureU(Model->Vectors[Surf->vTextureU]);
+		const FVector3f TextureV(Model->Vectors[Surf->vTextureV]);
 
 		const float TextureUSize = TextureU.Size();
 		const float TextureVSize = TextureV.Size();
@@ -55,8 +55,6 @@ void SSurfaceProperties::Construct( const FArguments& InArgs )
 		{
 			CachedScalingValueV = 1.0f / TextureVSize;
 		}
-
-		break;
 	}
 
 	bPreserveScaleRatio = false;
@@ -80,12 +78,12 @@ void SSurfaceProperties::Construct( const FArguments& InArgs )
 
 		+SVerticalBox::Slot()
 		.AutoHeight()
-		.Padding(0,0,0,5)
+		.Padding(0.f,0.f,0.f,5.f)
 		[
 			SNew(SBorder)
 			.BorderBackgroundColor( BorderColor )
 			.BorderImage( BorderStyle )
-			.Padding(10)
+			.Padding(10.f)
 			.AddMetaData<FTagMetaData>(TEXT("DetailsView.TexturePan"))
 			[
 				ConstructTexturePan()
@@ -94,29 +92,29 @@ void SSurfaceProperties::Construct( const FArguments& InArgs )
 
 		+SVerticalBox::Slot()
 		.AutoHeight()
-		.Padding(0,0,0,5)
+		.Padding(0.f,0.f,0.f,5.f)
 		[
 			SNew(SHorizontalBox)
 			+ SHorizontalBox::Slot()
 			.FillWidth(3)
-			.Padding(0,0,5,0)
+			.Padding(0.f,0.f,5.f,0.f)
 			[
 				SNew(SBorder)
 				.BorderBackgroundColor( BorderColor )
 				.BorderImage( BorderStyle )
-				.Padding(10)
+				.Padding(10.f)
 				.AddMetaData<FTagMetaData>(TEXT("DetailsView.TextureRotate"))
 				[
 					ConstructTextureRotate()
 				]
 			]
 			+ SHorizontalBox::Slot()
-			.FillWidth(2)
+			.FillWidth(2.f)
 			[
 				SNew(SBorder)
 				.BorderBackgroundColor( BorderColor )
 				.BorderImage( BorderStyle )
-				.Padding(10)
+				.Padding(10.f)
 				.AddMetaData<FTagMetaData>(TEXT("DetailsView.TextureFlip"))
 				[
 					ConstructTextureFlip()
@@ -126,12 +124,12 @@ void SSurfaceProperties::Construct( const FArguments& InArgs )
 
 		+SVerticalBox::Slot()
 		.AutoHeight()
-		.Padding(0,0,0,5)
+		.Padding(0.f,0.f,0.f,5.f)
 		[
 			SNew(SBorder)
 			.BorderBackgroundColor( BorderColor )
 			.BorderImage( BorderStyle )
-			.Padding(10)
+			.Padding(10.f)
 			.AddMetaData<FTagMetaData>(TEXT("DetailsView.TextureScale"))
 			[
 				ConstructTextureScale()
@@ -140,12 +138,12 @@ void SSurfaceProperties::Construct( const FArguments& InArgs )
 			
 		+SVerticalBox::Slot()
 		.AutoHeight()
-		.Padding(0,0,0,5)
+		.Padding(0.f,0.f,0.f,5.f)
 		[
 			SNew(SBorder)
 			.BorderBackgroundColor( BorderColor )
 			.BorderImage( BorderStyle )
-			.Padding(10)
+			.Padding(10.f)
 			.AddMetaData<FTagMetaData>(TEXT("DetailsView.ConstructLighting"))
 			[
 				ConstructLighting()
@@ -161,7 +159,7 @@ TSharedRef<SWidget> SSurfaceProperties::ConstructTexturePan()
 	
 	ParentBox->AddSlot()
 	.AutoHeight()
-	.Padding(0,0,0,5)
+	.Padding(0.f,0.f,0.f,5.f)
 	[
 		SNew(STextBlock)
 		.Text( LOCTEXT("Pan", "Pan:") )
@@ -189,7 +187,7 @@ TSharedRef<SWidget> SSurfaceProperties::ConstructTexturePan()
 		.FillHeight(1)
 		.VAlign(VAlign_Center)
 		.HAlign(HAlign_Fill)
-		.Padding(5)
+		.Padding(5.f)
 		[
 			SNew( SCheckBox )
 			.IsChecked( this, &SSurfaceProperties::IsUsingNegativePanning, Channels[i] )
@@ -206,7 +204,7 @@ TSharedRef<SWidget> SSurfaceProperties::ConstructTexturePan()
 	
 	TSharedPtr<SUniformGridPanel> GridBox;	
 	HorizontalBox->AddSlot()
-	.FillWidth(1)
+	.FillWidth(1.f)
 	[
 		SAssignNew(GridBox,SUniformGridPanel)
 	];
@@ -291,7 +289,7 @@ TSharedRef<SWidget> SSurfaceProperties::ConstructTextureRotate()
 	
 	Parent->AddSlot()
 	.AutoHeight()
-	.Padding(0,0,5,5)
+	.Padding(0.f,0.f,5.f,5.f)
 	[
 		SNew (STextBlock)
 		.Text(LOCTEXT("RotateTitle", "Rotate:"))
@@ -308,7 +306,7 @@ TSharedRef<SWidget> SSurfaceProperties::ConstructTextureRotate()
 	.AutoWidth()
 	.HAlign(HAlign_Center)
 	.VAlign(VAlign_Center)
-	.Padding(5)
+	.Padding(5.f)
 	[
 		SNew( SCheckBox )
 		.IsChecked( this, &SSurfaceProperties::IsUsingNegativeRotation )
@@ -335,7 +333,7 @@ TSharedRef<SWidget> SSurfaceProperties::ConstructTextureRotate()
 			TSharedPtr<SComboButton> CurrentButton;
 			TSharedPtr<SWidget> NumberBox;
 			RotateBox->AddSlot()
-			.FillWidth(1)
+			.FillWidth(1.f)
 			.VAlign(VAlign_Fill)
 			.HAlign(HAlign_Fill)
 			[
@@ -370,7 +368,7 @@ TSharedRef<SWidget> SSurfaceProperties::ConstructTextureRotate()
 		else
 		{
 			RotateBox->AddSlot()
-			.FillWidth(1)
+			.FillWidth(1.f)
 			.VAlign(VAlign_Fill)
 			.HAlign(HAlign_Fill)
 			[	
@@ -395,7 +393,7 @@ TSharedRef<SWidget> SSurfaceProperties::ConstructTextureFlip()
 	TSharedRef<SVerticalBox> Parent = SNew(SVerticalBox);
 	Parent->AddSlot()
 	.AutoHeight()
-	.Padding(0,0,5,5)
+	.Padding(0.f,0.f,5.f,5.f)
 	[
 		SNew (STextBlock)
 		.Text(LOCTEXT("FlipTitle", "Flip:"))
@@ -422,7 +420,7 @@ TSharedRef<SWidget> SSurfaceProperties::ConstructTextureFlip()
 			SNew(SButton)
 			.VAlign(VAlign_Center)
 			.HAlign(HAlign_Center)
-			.ContentPadding(FMargin(0,5))
+			.ContentPadding(FMargin(0.f, 5.f))
 			.Text(ButtonFields[Idx])
 			.ToolTipText(LOCTEXT("FlipToolTip", "Flip texture"))
 			.OnClicked(this,&SSurfaceProperties::OnFlipTexture,TextureCoordinateChannels[Idx])
@@ -439,7 +437,7 @@ TSharedRef<SWidget> SSurfaceProperties::ConstructTextureScale()
 	
 	Parent->AddSlot()
 	.AutoHeight()
-	.Padding(0,0,0,5)
+	.Padding(0.f,0.f,0.f,5.f)
 	[
 		SNew(SHorizontalBox)
 
@@ -472,10 +470,10 @@ TSharedRef<SWidget> SSurfaceProperties::ConstructTextureScale()
 	{
 		Controls->AddSlot()
 		.HAlign(HAlign_Fill)
-		.FillWidth(1)
+		.FillWidth(1.f)
 		[
 			SAssignNew(NewComboButton, SComboButton)
-			.ContentPadding(0)
+			.ContentPadding(0.f)
 			.HAlign(HAlign_Fill)
 			.ButtonContent()
 			[
@@ -520,7 +518,7 @@ TSharedRef<SWidget> SSurfaceProperties::ConstructTextureScale()
 	];
 
 	Controls->AddSlot()
-	.FillWidth(1);
+	.FillWidth(1.f);
 
 	Controls->AddSlot()
 	.AutoWidth()
@@ -583,7 +581,7 @@ TSharedRef<SWidget> SSurfaceProperties::ConstructLighting()
 
 	Parent->AddSlot()
 	.AutoHeight()
-	.Padding(0,0,0,5)
+	.Padding(0.f,0.f,0.f,5.f)
 	[
 		SNew(STextBlock)
 		.Text(LOCTEXT("LightingTitle", "Lighting:"))
@@ -595,7 +593,7 @@ TSharedRef<SWidget> SSurfaceProperties::ConstructLighting()
 		SNew(SHorizontalBox)
 		+SHorizontalBox::Slot()
 		.AutoWidth()
-		.Padding(0,0,10,5)
+		.Padding(0.f,0.f,10.f,5.f)
 		[
 			SNew(STextBlock)
 			.Text(LOCTEXT("LightingLightMapResolution", "Lightmap Resolution:"))
@@ -603,8 +601,8 @@ TSharedRef<SWidget> SSurfaceProperties::ConstructLighting()
 
 		+SHorizontalBox::Slot()
 		.HAlign(HAlign_Fill)
-		.FillWidth(1)
-		.Padding(0,0,0,5)
+		.FillWidth(1.f)
+		.Padding(0.f,0.f,0.f,5.f)
 		[
 			SNew(SNumericEntryBox<float>)
 			.OnValueCommitted(this, &SSurfaceProperties::OnLightmapResolutionCommitted)
@@ -614,7 +612,7 @@ TSharedRef<SWidget> SSurfaceProperties::ConstructLighting()
 
 		+SHorizontalBox::Slot()
 		.HAlign(HAlign_Fill)
-		.FillWidth(1)
+		.FillWidth(1.f)
 	];
 
 	FDetailsViewArgs Args;
@@ -652,21 +650,21 @@ FReply SSurfaceProperties::OnPanTexture(int32 PanAmount, TextureCoordChannel Cha
 	}
 
 	const float Mod = InvertPanDirection? -1.f : 1.f;
-	GUnrealEd->Exec( GetWorld(), *FString::Printf( TEXT("POLY TEXPAN U=%f V=%f"), PanU * Mod, PanV * Mod ) );
+	GUnrealEd->Exec( GetWorld(), *FString::Printf( TEXT("POLY TEXPAN U=%f V=%f"), static_cast<float>(PanU) * Mod, static_cast<float>(PanV) * Mod ) );
 
 	return FReply::Handled();
 }
 
 FReply SSurfaceProperties::OnRotateTexture(int32 RotationAmount, RotationAction Action)
 {
-	const float Mod =  bUseNegativeRotation ? -1 : 1;
+	const float Mod =  bUseNegativeRotation ? -1.f : 1.f;
 
-	const float RotateRadians = RotationAmount / 180.0f * PI;
+	const float RotateRadians = static_cast<float>(RotationAmount) / 180.0f * PI;
 
-	const float UU = cos(RotateRadians);
+	const float UU = cosf(RotateRadians);
 	const float VV = UU;
-	const float UV = -sin(RotateRadians) * Mod;
-	const float VU = sin(RotateRadians) * Mod;
+	const float UV = -sinf(RotateRadians) * Mod;
+	const float VU = sinf(RotateRadians) * Mod;
 	GUnrealEd->Exec( GetWorld(), *FString::Printf( TEXT("POLY TEXMULT UU=%f VV=%f UV=%f VU=%f"), UU, VV, UV, VU ) );
 
 	return FReply::Handled();
@@ -772,7 +770,7 @@ TOptional<float> SSurfaceProperties::GetLightmapResolutionValue() const
 
 void SSurfaceProperties::OnLightmapResolutionCommitted(float NewValue, ETextCommit::Type CommitInfo)
 {
-	const float LightMapScale = FMath::Clamp<float>(NewValue, 0.1f, 65536.0);
+	const float LightMapScale = FMath::Clamp<float>(NewValue, 0.1f, 65536.0f);
 
 	bool bSurfacesDirty = false;
 	for ( int32 LevelIndex = 0 ; LevelIndex < GetWorld()->GetNumLevels(); ++LevelIndex )

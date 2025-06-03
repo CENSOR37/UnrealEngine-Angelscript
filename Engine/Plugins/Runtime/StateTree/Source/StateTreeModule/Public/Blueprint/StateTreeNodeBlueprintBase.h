@@ -5,7 +5,10 @@
 #include "StateTreeExecutionTypes.h"
 #include "StateTreeNodeBase.h"
 #include "UObject/ObjectMacros.h"
+#include "StateTreeAsyncExecutionContext.h"
 #include "StateTreeNodeBlueprintBase.generated.h"
+
+#define UE_API STATETREEMODULE_API
 
 struct FStateTreeEvent;
 struct FStateTreeEventQueue;
@@ -27,41 +30,41 @@ enum class EStateTreeBlueprintPropertyCategory : uint8
 
 
 /** Struct use to copy external data to the Blueprint item instance, resolved during StateTree linking. */
-struct STATETREEMODULE_API FStateTreeBlueprintExternalDataHandle
+struct FStateTreeBlueprintExternalDataHandle
 {
 	const FProperty* Property = nullptr;
 	FStateTreeExternalDataHandle Handle;
 };
 
 
-UCLASS(Abstract)
-class STATETREEMODULE_API UStateTreeNodeBlueprintBase : public UObject
+UCLASS(MinimalAPI, Abstract)
+class UStateTreeNodeBlueprintBase : public UObject
 {
 	GENERATED_BODY()
 
 public:
 	/** Sends event to the StateTree. */
 	UFUNCTION(BlueprintCallable, Category = "StateTree", meta = (HideSelfPin = "true", DisplayName = "StateTree Send Event"))
-	void SendEvent(const FStateTreeEvent& Event);
+	UE_API void SendEvent(const FStateTreeEvent& Event);
 
 	/** Request state transition. */
 	UFUNCTION(BlueprintCallable, Category = "StateTree", meta = (HideSelfPin = "true", DisplayName = "StateTree Request Transition"))
-	void RequestTransition(const FStateTreeStateLink& TargetState, const EStateTreeTransitionPriority Priority = EStateTreeTransitionPriority::Normal);
+	UE_API void RequestTransition(const FStateTreeStateLink& TargetState, const EStateTreeTransitionPriority Priority = EStateTreeTransitionPriority::Normal);
 
 	/** Returns a reference to selected property in State Tree. */
 	UFUNCTION(CustomThunk)
-	void GetPropertyReference(const FStateTreeBlueprintPropertyRef& PropertyRef) const;
+	UE_API void GetPropertyReference(const FStateTreeBlueprintPropertyRef& PropertyRef) const;
 
 	/** Returns true if reference to selected property in State Tree is accessible. */
 	UFUNCTION()
-	bool IsPropertyRefValid(const FStateTreeBlueprintPropertyRef& PropertyRef) const;
+	UE_API bool IsPropertyRefValid(const FStateTreeBlueprintPropertyRef& PropertyRef) const;
 
 	/** @return text describing the property, either direct value or binding description. Used internally. */
 	UFUNCTION(BlueprintCallable, Category = "StateTree", meta=( BlueprintInternalUseOnly="true" ))
-	FText GetPropertyDescriptionByPropertyName(FName PropertyName) const;
+	UE_API FText GetPropertyDescriptionByPropertyName(FName PropertyName) const;
 
 #if WITH_EDITOR
-	FText GetDescription(const FGuid& ID, FStateTreeDataView InstanceDataView, const IStateTreeBindingLookup& BindingLookup, EStateTreeNodeFormatting Formatting) const;
+	UE_API virtual FText GetDescription(const FGuid& ID, FStateTreeDataView InstanceDataView, const IStateTreeBindingLookup& BindingLookup, EStateTreeNodeFormatting Formatting) const;
 
 	FName GetIconName() const
 	{
@@ -78,43 +81,43 @@ protected:
 
 	/** Event to implement to get node description. */
 	UFUNCTION(BlueprintImplementableEvent, meta = (DisplayName = "Get Description"))
-	FText ReceiveGetDescription(EStateTreeNodeFormatting Formatting) const;
+	UE_API FText ReceiveGetDescription(EStateTreeNodeFormatting Formatting) const;
 
-	virtual UWorld* GetWorld() const override;
-	AActor* GetOwnerActor(const FStateTreeExecutionContext& Context) const;
+	UE_API virtual UWorld* GetWorld() const override;
+	UE_API AActor* GetOwnerActor(const FStateTreeExecutionContext& Context) const;
 
 	/** These methods are const as they set mutable variables and need to be called from a const method. */
-	void SetCachedInstanceDataFromContext(const FStateTreeExecutionContext& Context) const;
-	void ClearCachedInstanceData() const;
-	
-	UE_DEPRECATED(5.2, "Use SetCachedInstanceDataFromContext() instead.")
-	void SetCachedEventQueueFromContext(const FStateTreeExecutionContext& Context) const { SetCachedInstanceDataFromContext(Context); }
-	UE_DEPRECATED(5.2, "Use ClearCachedInstanceData() instead.")
-	void ClearCachedEventQueue() const { ClearCachedInstanceData(); }
-	
+	UE_API void SetCachedInstanceDataFromContext(const FStateTreeExecutionContext& Context) const;
+	UE_API void ClearCachedInstanceData() const;
+
+	FStateTreeWeakExecutionContext GetWeakExecutionContext() const
+	{
+		return WeakExecutionContext;
+	}
+
 private:
 	DECLARE_FUNCTION(execGetPropertyReference);
 
-	void* GetMutablePtrToProperty(const FStateTreeBlueprintPropertyRef& PropertyRef, FProperty*& OutSourceProperty) const;
+	UE_API void* GetMutablePtrToProperty(const FStateTreeBlueprintPropertyRef& PropertyRef, FProperty*& OutSourceProperty) const;
 	
-	/** Cached instance data while the node is active. */
+	/** Cached execution context while the node is active for async nodes. */
+	mutable FStateTreeWeakExecutionContext WeakExecutionContext;
+
+#if WITH_EDITORONLY_DATA
+
+	UE_DEPRECATED(5.6, "WeakInstanceStorage is deprecated. Use WeakExecutionContext")
+	/** Cached instance data while the node is active for async nodes. */
 	mutable TWeakPtr<FStateTreeInstanceStorage> WeakInstanceStorage;
 
-	/** Cached owner while the node is active. */
-	UPROPERTY()
-	mutable TObjectPtr<UObject> CachedOwner = nullptr;
-
+	UE_DEPRECATED(5.6, "CachedFrameStateTree is deprecated.")
 	/** Cached State Tree of owning execution frame. */
 	UPROPERTY()
 	mutable TObjectPtr<const UStateTree> CachedFrameStateTree = nullptr;
 
+	UE_DEPRECATED(5.6, "CachedFrameRootState is deprecated.")
 	/** Cached root state of owning execution frame. */
 	mutable FStateTreeStateHandle CachedFrameRootState;
 
-	/** Cached State where the node is processed on. */
-	mutable FStateTreeStateHandle CachedState;
-
-#if WITH_EDITORONLY_DATA
 	/** Description of the node. */
 	UPROPERTY(EditDefaultsOnly, Category="Description")
 	FText Description;
@@ -135,12 +138,9 @@ private:
 
 #if WITH_EDITOR
 	/** Cached values used during editor to make some BP nodes simpler to use. */
-	static FGuid CachedNodeID;
-	static const IStateTreeBindingLookup* CachedBindingLookup;
+	static UE_API FGuid CachedNodeID;
+	static UE_API const IStateTreeBindingLookup* CachedBindingLookup;
 #endif	
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "StateTreeEvents.h"
-#include "StateTreeExecutionContext.h"
-#endif
+#undef UE_API

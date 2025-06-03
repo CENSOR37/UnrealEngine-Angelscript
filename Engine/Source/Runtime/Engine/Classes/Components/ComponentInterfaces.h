@@ -95,13 +95,14 @@ public:
 
 	virtual FString GetOwnerName() const = 0;
 	virtual FPrimitiveSceneProxy* CreateSceneProxy() = 0;
+	virtual void GetStreamableRenderAssetInfo(TArray<struct FStreamingRenderAssetPrimitiveInfo>& StreamableRenderAssets) const = 0;
 #if WITH_EDITOR
 	virtual HHitProxy* CreateMeshHitProxy(int32 SectionIndex, int32 MaterialIndex) = 0;
 #endif
 	virtual HHitProxy* CreatePrimitiveHitProxies(TArray<TRefCountPtr<HHitProxy> >& OutHitProxies) = 0;
 	
 	ENGINE_API static void AddImplementer(const FComponentInterfaceImplementation& Implementer);
-
+	ENGINE_API static void RemoveImplementer(const UClass* ImplementerClass);
 protected:
 
 	template<class T> 
@@ -128,6 +129,7 @@ public:
 	}
 	
 	ENGINE_API static void AddImplementer(const FComponentInterfaceImplementation& Implementer);
+	ENGINE_API static void RemoveImplementer(const UClass* ImplementerClass);
 
 protected:
 

@@ -55,21 +55,28 @@ public:
 	{
 		// Create a buffer with one element.
 		uint32 NumBytes = GPixelFormats[PixelFormat].BlockBytes;
-		FRHIResourceCreateInfo CreateInfo(*DebugName);
-		Buffer = RHICmdList.CreateVertexBuffer(NumBytes, BUF_ShaderResource | BUF_Static, CreateInfo);
 
-		// Zero the buffer memory.
-		void* Data = RHICmdList.LockBuffer(Buffer, 0, NumBytes, RLM_WriteOnly);
-		FMemory::Memset(Data, 0, NumBytes);
+		FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::CreateVertex(*DebugName, NumBytes)
+			.AddUsage(EBufferUsageFlags::ShaderResource | EBufferUsageFlags::Static)
+			.DetermineInitialState();
 
 		if (PixelFormat == PF_R8G8B8A8)
 		{
-			*reinterpret_cast<uint32*>(Data) = DefaultValue;
+			FRHIBufferInitializer Initializer = RHICmdList.CreateBufferInitializer(CreateDesc.SetInitActionInitializer());
+			Initializer.WriteData(&DefaultValue, sizeof(DefaultValue));
+			Buffer = Initializer.Finalize();
+		}
+		else
+		{
+			Buffer = RHICmdList.CreateBuffer(CreateDesc.SetInitActionZeroData());
 		}
 
-		RHICmdList.UnlockBuffer(Buffer);
-
-		SRV = RHICmdList.CreateShaderResourceView(Buffer, NumBytes, PixelFormat);
+		SRV = RHICmdList.CreateShaderResourceView(
+			Buffer, 
+			FRHIViewDesc::CreateBufferSRV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(PixelFormat));
 	}
 
 	virtual void ReleaseRHI() override
@@ -104,7 +111,6 @@ public:
 			.SetFlags(ETextureCreateFlags::ShaderResource);
 
 		// Create a 1x1 texture.
-		FRHIResourceCreateInfo CreateInfo(*DebugName);
 
 		uint32 Stride;
 		switch (Dimension)
@@ -144,7 +150,7 @@ public:
 				return;
 		}
 
-		SRV = RHICmdList.CreateShaderResourceView(Texture, 0);
+		SRV = RHICmdList.CreateShaderResourceView(Texture, FRHIViewDesc::CreateTextureSRV().SetDimensionFromTexture(Texture));
 	}
 
 	virtual void ReleaseRHI() override
@@ -437,13 +443,12 @@ bool FNiagaraRenderer::UseLocalSpace(const FNiagaraSceneProxy* Proxy)const
 
 bool FNiagaraRenderer::ViewFamilySupportLowLatencyTranslucency(const FSceneViewFamily& ViewFamily)
 {
-	// when underwater, single layer water will render translucency before opaque
-	const bool bIncludesUnderwaterView = ViewFamily.Views.ContainsByPredicate([](const FSceneView* SceneView)
-	{
-		return SceneView->IsUnderwater();
-	});
-
-	return !bIncludesUnderwaterView;
+	return
+		// Disable low latency when anything other than the lit view mode is active
+		// Some of the other view modes short circuit rendering so the data may not be ready in time resulting in corruption / GPU hangs
+		ViewFamily.ViewMode == VMI_Lit &&
+		// when underwater, single layer water will render translucency before opaque
+		!ViewFamily.Views.ContainsByPredicate([](const FSceneView* SceneView) { return SceneView->IsUnderwater(); });
 }
 
 void FNiagaraRenderer::ProcessMaterialParameterBindings(const FNiagaraRendererMaterialParameters& MaterialParameters, const FNiagaraEmitterInstance* InEmitter, TConstArrayView<UMaterialInterface*> InMaterials) const

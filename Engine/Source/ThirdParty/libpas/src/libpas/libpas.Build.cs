@@ -8,15 +8,12 @@ public class libpas : ModuleRules
 {
 	public libpas(ReadOnlyTargetRules Target) : base(Target)
 	{
-		if (!Target.bUseVerseVM)
-		{
-			BinariesSubFolder = "NotForLicensees";
-		}
-
 		// Disable static analysis for now.
 		bDisableStaticAnalysis = true;
 
 		IWYUSupport = IWYUSupport.None;
+		UnityFileTypes |= UnityFileType.C;
+		CStandard = CStandardVersion.None;
 
 		// Relative to the Engine/Source directory.
 		string libpasDirectory = "ThirdParty/libpas";

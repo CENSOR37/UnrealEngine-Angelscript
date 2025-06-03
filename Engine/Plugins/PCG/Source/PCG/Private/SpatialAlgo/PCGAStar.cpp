@@ -41,7 +41,7 @@ namespace Helpers
 		Algo::Reverse(OutPath);
 	}
 
-	TTuple<const FPCGPoint*, double> GetNearestGoalToLocation(const FVector& Location, const TArray<FPCGPoint>& GoalPoints)
+	TTuple<const FPCGPoint*, double> GetNearestGoalToLocation(const FVector& Location, const TConstArrayView<FPCGPoint>& GoalPoints)
 	{
 		check(!GoalPoints.IsEmpty());
 
@@ -95,7 +95,7 @@ void Initialize(const FPCGPoint* const StartPoint, FSearchState& OutSearchState)
 }
 
 /** Runs a single iteration of the A* algorithm. Intended to be called multiple times, whereupon it will return true when the algorithm is finished. */
-ESearchResult ExecuteSearchIteration(const FSearchSettings& SearchSettings, FSearchState& SearchState, const TArray<FPCGPoint>& GoalPoints, TArray<FPCGPoint>& OutPath)
+ESearchResult ExecuteSearchIteration(const FSearchSettings& SearchSettings, FSearchState& SearchState, const TConstArrayView<FPCGPoint> GoalPoints, TArray<FPCGPoint>& OutPath)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGPathfindingElement::Algorithm::ExecuteSearchIteration);
 	check(SearchState.OriginatingPointData);
@@ -189,14 +189,17 @@ ESearchResult ExecuteSearchIteration(const FSearchSettings& SearchSettings, FSea
 		PerPointProcessing(CurrentGoal, MinSquaredDistanceToGoal);
 	}
 
+	const TArray<FPCGPoint>& Points = SearchState.OriginatingPointData->GetPoints();
+
 	// Gather neighbors within the search radius.
 	UPCGOctreeQueries::ForEachPointInsideSphere(
 		SearchState.OriginatingPointData,
 		NodeList[CurrentNodeIndex].PCGPoint->Transform.GetLocation(),
-		SearchSettings.SearchDistance,
-		[&PerPointProcessing](const FPCGPointRef& PointRef, const double DistanceToPointSquared)
+ 		SearchSettings.SearchDistance,
+		[&Points, &PerPointProcessing](const UPCGBasePointData* BasePointData, int32 PointIndex, const double DistanceToPointSquared)
 		{
-			PerPointProcessing(PointRef.Point, DistanceToPointSquared);
+			const FPCGPoint* PCGPoint = &Points[PointIndex];
+			PerPointProcessing(PCGPoint, DistanceToPointSquared);
 		});
 
 	// This node has been completely evaluated.

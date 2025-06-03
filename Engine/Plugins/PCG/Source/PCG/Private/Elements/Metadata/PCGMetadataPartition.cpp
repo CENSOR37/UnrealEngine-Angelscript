@@ -4,6 +4,9 @@
 
 #include "PCGContext.h"
 #include "PCGCustomVersion.h"
+#include "Compute/PCGComputeCommon.h"
+#include "Elements/Metadata/PCGMetadataPartitionKernel.h"
+#include "Graph/PCGGPUGraphCompilationContext.h"
 #include "Helpers/PCGHelpers.h"
 #include "Metadata/PCGMetadata.h"
 #include "Metadata/PCGMetadataAttribute.h"
@@ -54,6 +57,21 @@ void UPCGMetadataPartitionSettings::PostLoad()
 }
 
 #if WITH_EDITOR
+void UPCGMetadataPartitionSettings::CreateKernels(FPCGGPUCompilationContext& InOutContext, UObject* InObjectOuter, TArray<UPCGComputeKernel*>& OutKernels, TArray<FPCGKernelEdge>& OutEdges) const
+{
+	FPCGComputeKernelParams KernelParams;
+	KernelParams.Settings = this;
+	KernelParams.bLogDescriptions = bDumpDataDescriptions;
+
+	UPCGMetadataPartitionKernel* Kernel = InOutContext.NewObject_AnyThread<UPCGMetadataPartitionKernel>(InObjectOuter);
+	Kernel->Initialize(KernelParams);
+	OutKernels.Add(Kernel);
+
+	// Connect node pins to kernel pins
+	OutEdges.Emplace(FPCGPinReference(PCGPinConstants::DefaultInputLabel), FPCGPinReference(Kernel, PCGPinConstants::DefaultInputLabel));
+	OutEdges.Emplace(FPCGPinReference(Kernel, PCGPinConstants::DefaultOutputLabel), FPCGPinReference(PCGPinConstants::DefaultOutputLabel));
+}
+
 void UPCGMetadataPartitionSettings::ApplyDeprecation(UPCGNode* InOutNode)
 {
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS

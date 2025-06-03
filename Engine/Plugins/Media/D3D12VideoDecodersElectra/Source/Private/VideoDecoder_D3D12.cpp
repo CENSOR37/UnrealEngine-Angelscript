@@ -416,6 +416,13 @@ public:
 					Codec = nullptr;
 				}
 
+				// We don't support reference only allocations yet
+				if ((OutSupport.ConfigurationFlags & D3D12_VIDEO_DECODE_CONFIGURATION_FLAG_REFERENCE_ONLY_ALLOCATIONS_REQUIRED) != 0)
+				{
+					UE_LOG(LogD3D12VideoDecodersElectra, Log, TEXT("Decode reference only allocations are not supported, but configuration flags 0x%08x were returned."), (int)OutSupport.ConfigurationFlags);
+					Codec = nullptr;
+				}
+
 				// Do a custom platform capability check.
 				if (!FD3D12VideoDecoder::CheckPlatformDecodeCapabilities(OutSupport, ci, InOptions))
 				{
@@ -432,7 +439,7 @@ public:
 		return Codec;
 	}
 
-	int32 SupportsFormat(const FString& InCodecFormat, bool bInEncoder, const TMap<FString, FVariant>& InOptions) const override
+	int32 SupportsFormat(TMap<FString, FVariant>& OutFormatInfo, const FString& InCodecFormat, bool bInEncoder, const TMap<FString, FVariant>& InOptions) const override
 	{
 		if (bDoNotUseThisDecoder)
 		{
@@ -572,6 +579,7 @@ public:
 FD3D12VideoDecoder::FD3D12VideoDecoder(const FCodecFormatHelper::FCodecInfo& InCodecInfo, const D3D12_FEATURE_DATA_VIDEO_DECODE_SUPPORT& InDecodeSupport, const TMap<FString, FVariant>& InOptions, TSharedPtr<IElectraDecoderResourceDelegate, ESPMode::ThreadSafe> InResourceDelegate, const TRefCountPtr<ID3D12Device>& InD3D12Device, const TRefCountPtr<ID3D12VideoDevice>& InVideoDevice, uint32 InVideoDeviceNodeIndex)
 	: CodecInfo(InCodecInfo)
 	, DecodeSupport(InDecodeSupport)
+	, InitialCreationOptions(InOptions)
 	, ResourceDelegate(InResourceDelegate)
 	, D3D12Device(InD3D12Device)
 	, VideoDevice(InVideoDevice)

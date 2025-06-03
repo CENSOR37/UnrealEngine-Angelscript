@@ -478,7 +478,10 @@ void USkeletalMeshComponent::FinalizeAnimationUpdate()
 
 		// Update Child Transform - The above function changes bone transform, so will need to update child transform
 		// But only children attached to us via a socket.
-		UpdateChildTransforms(EUpdateTransformFlags::OnlyUpdateIfUsingSocket);
+		if (bHasSocketAttachments)
+		{
+			UpdateChildTransforms(EUpdateTransformFlags::OnlyUpdateIfUsingSocket);
+		}
 	}
 
 	if(bUpdateOverlapsOnAnimationFinalize)
@@ -594,14 +597,17 @@ void USkeletalMeshComponent::UpdateKinematicBonesToAnim(const TArray<FTransform>
 	// If desired, draw the skeleton at the point where we pass it to the physics.
 	if (bShowPrePhysBones && GetSkeletalMeshAsset() && InSpaceBases.Num() == GetSkeletalMeshAsset()->GetRefSkeleton().GetNum())
 	{
-		for (int32 i = 1; i<InSpaceBases.Num(); i++)
+		if (ULineBatchComponent* LineBatcher = World->GetLineBatcher(UWorld::ELineBatcherType::World))
 		{
-			FVector ThisPos = CurrentLocalToWorld.TransformPosition(InSpaceBases[i].GetLocation());
+			for (int32 i = 1; i<InSpaceBases.Num(); i++)
+			{
+				FVector ThisPos = CurrentLocalToWorld.TransformPosition(InSpaceBases[i].GetLocation());
 
-			int32 ParentIndex = GetSkeletalMeshAsset()->GetRefSkeleton().GetParentIndex(i);
-			FVector ParentPos = CurrentLocalToWorld.TransformPosition(InSpaceBases[ParentIndex].GetLocation());
+				int32 ParentIndex = GetSkeletalMeshAsset()->GetRefSkeleton().GetParentIndex(i);
+				FVector ParentPos = CurrentLocalToWorld.TransformPosition(InSpaceBases[ParentIndex].GetLocation());
 
-			World->LineBatcher->DrawLine(ThisPos, ParentPos, AnimSkelDrawColor, SDPG_Foreground);
+				LineBatcher->DrawLine(ThisPos, ParentPos, AnimSkelDrawColor, SDPG_Foreground);
+			}
 		}
 	}
 #endif
@@ -642,7 +648,7 @@ void USkeletalMeshComponent::UpdateKinematicBonesToAnim(const TArray<FTransform>
 					{
 						continue;
 					}
-					FPhysicsActorHandle& ActorHandle = BodyInst->ActorHandle;
+					FPhysicsActorHandle ActorHandle = BodyInst->GetPhysicsActor();
 
 					if (FPhysicsInterface::IsValid(ActorHandle) &&
 						!FPhysicsInterface::IsStatic(ActorHandle) &&

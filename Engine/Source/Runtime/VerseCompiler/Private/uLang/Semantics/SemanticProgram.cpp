@@ -242,26 +242,7 @@ void CSemanticProgram::Initialize(TSPtr<CSymbolTable> Symbols)
     ULANG_ASSERTF(_EpicInternalModulePrefixes.IsEmpty(), "`CSemanticProgram` should not be initialized multiple times");
     _EpicInternalModulePrefixes.Add("/Verse.org/");
     _EpicInternalModulePrefixes.Add("/UnrealEngine.com/");
-    _EpicInternalModulePrefixes.Add("/Fortnite.com/AI/");
-    _EpicInternalModulePrefixes.Add("/Fortnite.com/Abilities/");
-    _EpicInternalModulePrefixes.Add("/Fortnite.com/Animation/");
-    _EpicInternalModulePrefixes.Add("/Fortnite.com/Assets/");
-    _EpicInternalModulePrefixes.Add("/Fortnite.com/AutomatedTests/");
-    _EpicInternalModulePrefixes.Add("/Fortnite.com/Building/");
-    _EpicInternalModulePrefixes.Add("/Fortnite.com/Characters/");
-    _EpicInternalModulePrefixes.Add("/Fortnite.com/Devices/");
-    _EpicInternalModulePrefixes.Add("/Fortnite.com/Game/");
-    _EpicInternalModulePrefixes.Add("/Fortnite.com/GameScript/");
-    _EpicInternalModulePrefixes.Add("/Fortnite.com/FortPlayerUtilities/");
-    _EpicInternalModulePrefixes.Add("/Fortnite.com/FN1Native/");
-    _EpicInternalModulePrefixes.Add("/Fortnite.com/Playspaces/");
-    _EpicInternalModulePrefixes.Add("/Fortnite.com/Prototypes/");
-    _EpicInternalModulePrefixes.Add("/Fortnite.com/Teams/");
-    _EpicInternalModulePrefixes.Add("/Fortnite.com/TestDevices/");
-    _EpicInternalModulePrefixes.Add("/Fortnite.com/Vehicles/");
-    _EpicInternalModulePrefixes.Add("/Fortnite.com/UI/");
-    _EpicInternalModulePrefixes.Add("/Fortnite.com/Itemization/");
-    _EpicInternalModulePrefixes.Add("/Fortnite.com/VerseInternalTesting/");
+    _EpicInternalModulePrefixes.Add("/Fortnite.com/");
 }
 
 const CFunction* CSemanticProgram::GetTaskFunction() const
@@ -295,7 +276,7 @@ const CTypeBase* CSemanticProgram::InstantiateTaskType(const CTypeBase* TypeArgu
     const CFunctionType* InstTaskType = SemanticTypeUtils::Instantiate(TaskFunction->_Signature.GetFunctionType());
     // `task` does not make use of the negative part of the type argument.  Any
     // type at or above `TypeArgument` will do.
-    bool bConstrained = SemanticTypeUtils::Constrain(&GetOrCreateTypeType(&_anyType, TypeArgument), &InstTaskType->GetParamsType());
+    bool bConstrained = SemanticTypeUtils::Constrain(&GetOrCreateTypeType(&_anyType, TypeArgument, ERequiresCastable::No), &InstTaskType->GetParamsType());
     ULANG_ASSERTF(bConstrained, "Expected %s <= t for task(t)", TypeArgument->AsCode(ETypeSyntaxPrecedence::Comparison).AsCString());
     const CTypeType& ParamTypeType = InstTaskType->GetParamsType().GetNormalType().AsChecked<CTypeType>();
     const CFlowType* ParamNegativeFlowType = ParamTypeType.NegativeType()->AsFlowType();
@@ -427,14 +408,15 @@ COptionType& CSemanticProgram::GetOrCreateOptionType(const CTypeBase* ValueType)
     return *OptionType;
 }
 
-CTypeType& CSemanticProgram::GetOrCreateTypeType(const CTypeBase* NegativeType, const CTypeBase* PositiveType)
+CTypeType& CSemanticProgram::GetOrCreateTypeType(const CTypeBase* NegativeType, const CTypeBase* PositiveType, const ERequiresCastable RequiresCastable)
 {
     ULANG_ASSERTF(NegativeType, "Unexpected null value type for negative type");
     ULANG_ASSERTF(PositiveType, "Unexpected null value type for negative type");
-    CTypeType* TypeType = _TypeTypes.Find({NegativeType, PositiveType});
+
+    CTypeType* TypeType = _TypeTypes.Find({NegativeType, PositiveType, RequiresCastable });
     if (!TypeType)
     {
-        TURef<CTypeType> NewTypeType = TURef<CTypeType>::New(*this, NegativeType, PositiveType);
+        TURef<CTypeType> NewTypeType = TURef<CTypeType>::New(*this, NegativeType, PositiveType, RequiresCastable);
         TypeType = NewTypeType;
         _TypeTypes.Add(Move(NewTypeType));
     }
@@ -444,6 +426,11 @@ CTypeType& CSemanticProgram::GetOrCreateTypeType(const CTypeBase* NegativeType, 
 CTypeType& CSemanticProgram::GetOrCreateSubtypeType(const CTypeBase* NegativeType)
 {
     return GetOrCreateTypeType(&_falseType, NegativeType);
+}
+
+CTypeType& CSemanticProgram::GetOrCreateCastableSubtypeType(const CTypeBase* NegativeType)
+{
+    return GetOrCreateTypeType(&_falseType, NegativeType, ERequiresCastable::Yes);
 }
 
 CTupleType& CSemanticProgram::GetOrCreateTupleType(CTupleType::ElementArray&& Elements)
@@ -521,7 +508,7 @@ const CFunctionType& CSemanticProgram::GetOrCreateFunctionType(
     return *ParamsType._FunctionTypesWithThisParameterType[TypeIndex];
 }
 
-const CIntType& CSemanticProgram::GetOrCreateConstrainedIntType(CIntType::Constraint Min, CIntType::Constraint Max)
+const CIntType& CSemanticProgram::GetOrCreateConstrainedIntType(FIntOrNegativeInfinity Min, FIntOrPositiveInfinity Max)
 {
     const CIntType* PreexistingConstrainedInt = _ConstrainedIntTypes.FindByPredicate([&](const CIntType* ConstrainedInt)
     {
@@ -696,9 +683,9 @@ void CSemanticProgram::PopulateCoreAPI()
     _PersistenceCompatConstraintRoot->AddUsingScope(_VerseModule);
     _PersistenceSoftCompatConstraintRoot->AddUsingScope(_VerseModule);
 
-    _typeType = &GetOrCreateTypeType(&_falseType, &_anyType);
+    _typeType = &GetOrCreateTypeType(&_falseType, &_anyType, ERequiresCastable::No);
 
-    _intType = &GetOrCreateConstrainedIntType(INT64_MIN, INT64_MAX);
+    _intType = &GetOrCreateConstrainedIntType(FIntOrNegativeInfinity::Infinity(), FIntOrPositiveInfinity::Infinity());
     _floatType = &GetOrCreateConstrainedFloatType(-INFINITY, NAN);
 
     // Create type aliases for the global types that are accessible by users.
@@ -854,12 +841,33 @@ void CSemanticProgram::PopulateCoreAPI()
         _nativeCallClass->_Definition->AddAttributeClass(_attributeScopeName);
         _nativeCallClass->_Definition->AddAttributeClass(_attributeScopeSpecifier);
     }
+    _castableClass = CreateAttributeClass(VerseModuleBuiltInPart, "castable", _attributeClass);
+    {
+        _castableClass->_Definition->AddAttributeClass(_attributeScopeClass);
+        _castableClass->_Definition->AddAttributeClass(_attributeScopeClassMacro);
+        _castableClass->_Definition->AddAttributeClass(_attributeScopeInterface);
+        _castableClass->_Definition->AddAttributeClass(_attributeScopeInterfaceMacro);
+    }
     _constructorClass = CreateAttributeClass(VerseModuleBuiltInPart, "constructor", _attributeClass);
     {
         _constructorClass->_Definition->AddAttributeClass(_attributeScopeFunction);
         _constructorClass->_Definition->AddAttributeClass(_attributeScopeName);
         _constructorClass->_Definition->AddAttributeClass(_attributeScopeIdentifier);
         _constructorClass->_Definition->AddAttributeClass(_attributeScopeSpecifier);
+    }
+    _finalSuperBaseClass = CreateAttributeClass(VerseModuleBuiltInPart, "final_super_base", _attributeClass, SAccessLevel::EKind::EpicInternal);
+    {
+        // final_super_base only applies to class and interface declarations
+        _finalSuperBaseClass->_Definition->AddAttributeClass(_attributeScopeClass);
+        _finalSuperBaseClass->_Definition->AddAttributeClass(_attributeScopeClassMacro);
+        _finalSuperBaseClass->_Definition->AddAttributeClass(_attributeScopeInterface);
+        _finalSuperBaseClass->_Definition->AddAttributeClass(_attributeScopeInterfaceMacro);
+    }
+    _finalSuperClass = CreateAttributeClass(VerseModuleBuiltInPart, "final_super", _attributeClass);
+    {
+        // direct only applies to class declarations
+        _finalSuperClass->_Definition->AddAttributeClass(_attributeScopeClass);
+        _finalSuperClass->_Definition->AddAttributeClass(_attributeScopeClassMacro);
     }
     _overrideClass = CreateAttributeClass(VerseModuleBuiltInPart, "override", _attributeClass);
     {
@@ -868,10 +876,20 @@ void CSemanticProgram::PopulateCoreAPI()
         _overrideClass->_Definition->AddAttributeClass(_attributeScopeName);
         _overrideClass->_Definition->AddAttributeClass(_attributeScopeSpecifier);
     }
-
-    auto MakeEffectAttributeClass = [&](const char* Name) -> CClassDefinition*
+    _openClass = CreateAttributeClass(VerseModuleBuiltInPart, "open", _attributeClass);
     {
-        CClassDefinition* Result = CreateAttributeClass(VerseModuleBuiltInPart, Name, _attributeClass);
+        _openClass->_Definition->AddAttributeClass(_attributeScopeEnum);
+        _openClass->_Definition->AddAttributeClass(_attributeScopeEnumMacro);
+    }
+    _closedClass = CreateAttributeClass(VerseModuleBuiltInPart, "closed", _attributeClass);
+    {
+        _closedClass->_Definition->AddAttributeClass(_attributeScopeEnum);
+        _closedClass->_Definition->AddAttributeClass(_attributeScopeEnumMacro);
+    }
+
+    auto MakeEffectAttributeClass = [&](const char* Name, SAccessLevel AccessLevel = SAccessLevel::EKind::Public) -> CClassDefinition*
+    {
+        CClassDefinition* Result = CreateAttributeClass(VerseModuleBuiltInPart, Name, _attributeClass, AccessLevel);
         Result->AddAttributeClass(_attributeScopeFunction);
         Result->AddAttributeClass(_attributeScopeClass);
         Result->AddAttributeClass(_attributeScopeStruct);
@@ -896,6 +914,7 @@ void CSemanticProgram::PopulateCoreAPI()
     _readsClass            = MakeEffectAttributeClass("reads");
     _writesClass           = MakeEffectAttributeClass("writes");
     _allocatesClass        = MakeEffectAttributeClass("allocates");
+    _predictsClass         = MakeEffectAttributeClass("predicts", SAccessLevel::EKind::EpicInternal);
 
     _publicClass       = MakeAccessLevelAttributeClass("public");
     _privateClass      = MakeAccessLevelAttributeClass("private");
@@ -953,6 +972,7 @@ void CSemanticProgram::PopulateCoreAPI()
         _deprecatedClass->_Definition->AddAttributeClass(_attributeScopeInterface);
         _deprecatedClass->_Definition->AddAttributeClass(_attributeScopeAttribute);
         _deprecatedClass->_Definition->AddAttributeClass(_attributeScopeTypeDefinition);
+        _deprecatedClass->_Definition->AddAttributeClass(_attributeScopeModule);
     }
 
     _experimentalClass = CreateAttributeClass(VerseModuleBuiltInPart, "experimental", _attributeClass, SAccessLevel::EKind::EpicInternal);
@@ -995,7 +1015,13 @@ void CSemanticProgram::PopulateCoreAPI()
         _moduleScopedVarWeakMapKeyClass->_Definition->AddAttributeClass(_attributeScopeSpecifier);
     }
 
+    _rtfmAlwaysOpen = CreateAttributeClass(VerseModuleBuiltInPart, "rtfm_always_open", _attributeClass, SAccessLevel::EKind::EpicInternal);
+    {
+        _rtfmAlwaysOpen->_Definition->AddAttributeClass(_attributeScopeFunction);
+    }
+
     _getterClass = CreateAttributeClass(VerseModuleBuiltInPart, "getter_attribute", _attributeClass, SAccessLevel::EKind::EpicInternal);
+
     {
         _getterClass->_Definition->AddAttributeClass(_attributeScopeData);
         _getterClass->_Definition->AddAttributeClass(_attributeScopeName);
@@ -1007,6 +1033,13 @@ void CSemanticProgram::PopulateCoreAPI()
         _setterClass->_Definition->AddAttributeClass(_attributeScopeName);
         _setterClass->_Definition->AddAttributeClass(_attributeScopeSpecifier);
     }
+
+    {
+        _predictsClass->_Definition->AddAttributeClass(_attributeScopeData);
+        _predictsClass->_Definition->AddAttributeClass(_attributeScopeName);
+        _predictsClass->_Definition->AddAttributeClass(_attributeScopeSpecifier);
+    }
+
 
     // TODO-Verse: Likely future attributes:
     // - [deprecated] - gives warning when used
@@ -1082,8 +1115,8 @@ void CSemanticProgram::PopulateCoreAPI()
         TSRef<CFunction> NewFunction = VerseModuleBuiltInPart.CreateFunction(FunctionName);
         TSRef<CTypeVariable> Type = NewFunction->CreateTypeVariable(
             _Symbols->AddChecked("t"),
-            &GetOrCreateTypeType(&_falseType, &_comparableType));
-        Type->_NegativeType = &GetOrCreateTypeType(&_falseType, &_comparableType);
+            &GetOrCreateTypeType(&_falseType, &_comparableType, ERequiresCastable::No));
+        Type->_NegativeType = &GetOrCreateTypeType(&_falseType, &_comparableType, ERequiresCastable::No);
         const CFunctionType& FunctionType = GetOrCreateFunctionType(
             GetOrCreateTupleType({Type.Get(), &_comparableType}),
             *Type,
@@ -1172,6 +1205,12 @@ void CSemanticProgram::PopulateCoreAPI()
     _IntLessOp             = AddBinaryOp(_intType, _IntrinsicSymbols._OpNameLess, true);
     _IntLessEqualOp        = AddBinaryOp(_intType, _IntrinsicSymbols._OpNameLessEqual, true);
 
+    _MakeRationalFromInt   = CreateIntrinsicFunction(
+        _Symbols->AddChecked("MakeRationalFromInt"),
+        /*Params =*/{{ValName, _intType}},
+        /*ReturnType =*/_rationalType,
+        ConvergesEffectSet);
+    _MakeRationalFromInt->SetAccessLevel({SAccessLevel::EKind::EpicInternal});
     _RationalCeil          = AddRationalOp(_IntrinsicSymbols._FuncNameCeil);
     _RationalFloor         = AddRationalOp(_IntrinsicSymbols._FuncNameFloor);
 
@@ -1295,7 +1334,7 @@ void CSemanticProgram::PopulateCoreAPI()
         _ArrayRefCallOp->AddAttributeClass(_intrinsicClass);
     }
 
-    CTypeType& ComparableSubtypeType = GetOrCreateTypeType(&_falseType, &_comparableType);
+    CTypeType& ComparableSubtypeType = GetOrCreateTypeType(&_falseType, &_comparableType, ERequiresCastable::No);
 
     //
     // Map generics
@@ -1441,7 +1480,7 @@ void CSemanticProgram::PopulateCoreAPI()
 
         const CFunctionType& FunctionType = GetOrCreateFunctionType(
             GetOrCreateTupleType({ExplicitKeyType->GetType(), ExplicitValueType->GetType()}),
-            GetOrCreateTypeType(&MapType, &NegativeMapType),
+            GetOrCreateTypeType(&MapType, &NegativeMapType, ERequiresCastable::No),
             ConvergesEffectSet,
             {KeyType, NegativeKeyType, ValueType, NegativeValueType},
             true);
@@ -1483,7 +1522,7 @@ void CSemanticProgram::PopulateCoreAPI()
     // `FitsInPlayer`
     //
     {
-        const CTypeType& PersistableSubtypeType = GetOrCreateTypeType(&_falseType, &_persistableType);
+        const CTypeType& PersistableSubtypeType = GetOrCreateTypeType(&_falseType, &_persistableType, ERequiresCastable::No);
         _FitsInPlayerMap = VerseModuleBuiltInPart.CreateFunction(_IntrinsicSymbols._FuncNameFitsInPlayerMap);
         TSRef<CTypeVariable> ValType = _FitsInPlayerMap->CreateTypeVariable(
             _Symbols->AddChecked("t"),
@@ -1546,6 +1585,59 @@ void CSemanticProgram::PopulateCoreAPI()
         _UnsafeCast->AddAttributeClass(_intrinsicClass);
     }
 
+
+    {
+        // PredictsGetDataValue(:any, :string):t = intrinsic{}
+        _PredictsGetDataValue = VerseModuleBuiltInPart.CreateFunction(_Symbols->AddChecked("PredictsGetDataValue"));
+
+        // nb: this function is implicitly specialized during semantic
+        // analysis (to obtain `t`)
+
+        const CFunctionType& FunctionType = GetOrCreateFunctionType(
+            GetOrCreateTupleType({&_anyType, _stringAlias->GetType()}),
+            _anyType,
+            ConvergesEffectSet,
+            {},
+            false
+        );
+
+        _PredictsGetDataValue->_NegativeType = &FunctionType;
+        _PredictsGetDataValue->_Signature = SSignature(
+            FunctionType,
+            {_PredictsGetDataValue->CreateDataDefinition(_Symbols->AddChecked("Object"), &_anyType),
+             _PredictsGetDataValue->CreateDataDefinition(_Symbols->AddChecked("FieldName"), _stringAlias->GetType())}
+        );
+
+        _PredictsGetDataValue->SetAccessLevel({SAccessLevel::EKind::EpicInternal});
+        _PredictsGetDataValue->AddAttributeClass(_intrinsicClass);
+    }
+
+    {
+        // PredictsGetDataRef(:any, :string):ref t = intrinsic{}
+
+        // nb: this function is implicitly specialized during semantic
+        // analysis (to obtain `t`)
+        _PredictsGetDataRef = VerseModuleBuiltInPart.CreateFunction(_Symbols->AddChecked("PredictsGetDataRef"));
+
+        const CFunctionType& FunctionType = GetOrCreateFunctionType(
+            GetOrCreateTupleType({&_anyType, _stringAlias->GetType()}),
+            _anyType,
+            ConvergesEffectSet,
+            {},
+            false
+        );
+
+        _PredictsGetDataRef->_NegativeType = &FunctionType;
+        _PredictsGetDataRef->_Signature = SSignature(
+            FunctionType,
+            {_PredictsGetDataRef->CreateDataDefinition(_Symbols->AddChecked("Object"), &_anyType),
+             _PredictsGetDataRef->CreateDataDefinition(_Symbols->AddChecked("FieldName"), _stringAlias->GetType())}
+        );
+
+        _PredictsGetDataRef->SetAccessLevel({SAccessLevel::EKind::EpicInternal});
+        _PredictsGetDataRef->AddAttributeClass(_intrinsicClass);
+    }
+
     //
     // Intrinsic data definitions
     // 
@@ -1576,17 +1668,18 @@ void CSemanticProgram::PopulateEffectDescriptorTable()
     ULANG_ASSERTF(!bEffectsTablePopulated, "Reinitializing the effects table is not allowed!");
     bEffectsTablePopulated = true;
 
-    //                            Effect Key              EffectSet to apply              Effect bits to rescind before applying effect                                                           Effect classes that can't coexist or are considered redundant with the key class                               Allow in decomposition
-    _EffectDescriptorTable.Insert(_readsClass,            { EffectSets::Reads,            EEffect::reads | EEffect::writes | EEffect::allocates | EEffect::no_rollback,                           { _transactsClass } });
-    _EffectDescriptorTable.Insert(_writesClass,           { EffectSets::Writes,           EEffect::reads | EEffect::writes | EEffect::allocates | EEffect::no_rollback,                           { _transactsClass } });
-    _EffectDescriptorTable.Insert(_allocatesClass,        { EffectSets::Allocates,        EEffect::reads | EEffect::writes | EEffect::allocates | EEffect::no_rollback,                           { _transactsClass, _variesClassDeprecated } });
-    _EffectDescriptorTable.Insert(_transactsClass,        { EffectSets::Transacts,        EEffect::reads | EEffect::writes | EEffect::allocates | EEffect::no_rollback,                           { _readsClass, _writesClass, _allocatesClass, _variesClassDeprecated, _computesClass, _convergesClass } });
-    _EffectDescriptorTable.Insert(_computesClass,         { EffectSets::Computes,         EEffect::diverges | EEffect::reads | EEffect::writes | EEffect::allocates | EEffect::no_rollback,       { _transactsClass, _variesClassDeprecated, _convergesClass } });
-    _EffectDescriptorTable.Insert(_convergesClass,        { EffectSets::Converges,        EEffect::diverges | EEffect::reads | EEffect::writes | EEffect::allocates | EEffect::no_rollback,       { _transactsClass, _variesClassDeprecated, _computesClass  } });
-    _EffectDescriptorTable.Insert(_suspendsClass,         { EffectSets::Suspends,         EEffect::suspends,                                                                                      {} });
-    _EffectDescriptorTable.Insert(_decidesClass,          { EffectSets::Decides,          EEffect::decides,                                                                                       {} });
+    //                            Effect Key              EffectSet to apply              Effect bits to rescind before applying effect                                                                               Effect classes that can't coexist or are considered redundant with the key class                               Allow in decomposition
+    _EffectDescriptorTable.Insert(_readsClass,            { EffectSets::Reads,            EEffect::reads | EEffect::writes | EEffect::allocates | EEffect::no_rollback | EEffect::dictates,                           { _transactsClass } });
+    _EffectDescriptorTable.Insert(_writesClass,           { EffectSets::Writes,           EEffect::reads | EEffect::writes | EEffect::allocates | EEffect::no_rollback | EEffect::dictates,                           { _transactsClass } });
+    _EffectDescriptorTable.Insert(_allocatesClass,        { EffectSets::Allocates,        EEffect::reads | EEffect::writes | EEffect::allocates | EEffect::no_rollback | EEffect::dictates,                           { _transactsClass, _variesClassDeprecated } });
+    _EffectDescriptorTable.Insert(_transactsClass,        { EffectSets::Transacts,        EEffect::reads | EEffect::writes | EEffect::allocates | EEffect::no_rollback | EEffect::dictates,                           { _readsClass, _writesClass, _allocatesClass, _variesClassDeprecated, _computesClass, _convergesClass } });
+    _EffectDescriptorTable.Insert(_computesClass,         { EffectSets::Computes,         EEffect::diverges | EEffect::reads | EEffect::writes | EEffect::allocates | EEffect::no_rollback | EEffect::dictates,       { _transactsClass, _variesClassDeprecated, _convergesClass } });
+    _EffectDescriptorTable.Insert(_convergesClass,        { EffectSets::Converges,        EEffect::diverges | EEffect::reads | EEffect::writes | EEffect::allocates | EEffect::no_rollback | EEffect::dictates,       { _transactsClass, _variesClassDeprecated, _computesClass  } });
+    _EffectDescriptorTable.Insert(_suspendsClass,         { EffectSets::Suspends,         EEffect::suspends,                                                                                                          {} });
+    _EffectDescriptorTable.Insert(_decidesClass,          { EffectSets::Decides,          EEffect::decides,                                                                                                           {} });
+    _EffectDescriptorTable.Insert(_predictsClass,         { {},                           EEffect::dictates,                                                                                                          {} });
 
-    _EffectDescriptorTable.Insert(_variesClassDeprecated, { EffectSets::VariesDeprecated, EEffect::reads | EEffect::writes | EEffect::allocates | EEffect::no_rollback,                           { _transactsClass, _allocatesClass, _computesClass, _convergesClass },                                         false });
+    _EffectDescriptorTable.Insert(_variesClassDeprecated, { EffectSets::VariesDeprecated, EEffect::reads | EEffect::writes | EEffect::allocates | EEffect::no_rollback,                                               { _transactsClass, _allocatesClass, _computesClass, _convergesClass },                                         false });
 
     // Create any legacy effects tables that might come up
     {
@@ -1608,22 +1701,30 @@ void CSemanticProgram::PopulateEffectDescriptorTable()
     {
         if (DescPair._Value._AllowInDecomposition)
         {
-            _OrderedDecompositionData.Add({ DescPair._Value._EffectSet, DescPair._Key });
+            _OrderedEffectDecompositionData.Add({ DescPair._Value._EffectSet, DescPair._Key });
         }
     }
 
-    // Sort the decomp table to give us the heaviest effect classes (eg. transacts) first.
-    //  This will naturally favor the aggregate effect classes over many singles - ie. <transacts> instead of something like <reads><writes><allocates><computes>
-    _OrderedDecompositionData.Sort([](const SDecompositionMapping& A, const SDecompositionMapping& B) 
+    {
+        // (Stable!-)Sort the decomp table to give us the heaviest effect classes (eg. transacts) first.
+        //  This will naturally favor the aggregate effect classes over many singles - ie. <transacts> instead of something like <reads><writes><allocates><computes>
+        _OrderedEffectDecompositionData.StableSort([](const SDecompositionMapping& A, const SDecompositionMapping& B)
         {
             if (A.Effects.Num() == B.Effects.Num())
             {
-				// alphabetical sorting is important because this code is indirectly used in mangled symbol generation
+                // alphabetical sorting is important because this code is indirectly used in mangled symbol generation
                 return A.Class->Definition()->AsNameStringView() < B.Class->Definition()->AsNameStringView();
             }
             
             return A.Effects.Num() > B.Effects.Num();
         });
+
+        for (int32_t I = 0; I < _OrderedEffectDecompositionData.Num(); ++I)
+        {
+            const SDecompositionMapping& Mapping = _OrderedEffectDecompositionData[I];
+            _OrderedEffectDecompositionDataIndexFromClass.Insert(Mapping.Class, I);
+        }
+    }
 
     ValidateEffectDescriptorTable(_EffectDescriptorTable);
     ValidateEffectDescriptorTable(_EffectDescriptorTable_Pre3100);
@@ -1646,7 +1747,7 @@ void CSemanticProgram::ValidateEffectDescriptorTable(const TMap<const CClass*, S
 
             const SEffectDescriptor* TargetDescriptor = DescriptorTable.Find(TargetClass);
             ULANG_ASSERTF(TargetDescriptor != nullptr, "All mutually exclusive effect classes must also have a descriptor in the table - `%s` is missing", TargetClass->Definition()->AsNameCString());
-            ULANG_ASSERTF(TargetDescriptor->_MutualExclusions.Contains(SourceClass), "All mutual exlusion relationships must be reciprocated - `%s` lacks `%s`", TargetClass->Definition()->AsNameCString(), SourceClass->Definition()->AsNameCString());
+            ULANG_ASSERTF(TargetDescriptor->_MutualExclusions.Contains(SourceClass), "All mutual exclusion relationships must be reciprocated - `%s` lacks `%s`", TargetClass->Definition()->AsNameCString(), SourceClass->Definition()->AsNameCString());
         }
 
         ULANG_ASSERTF(_AllEffectClasses.Contains(SourceClass), "All effect classes must be in both the descriptor table and the all-effects list", SourceClass->Definition()->AsNameCString());
@@ -1677,19 +1778,32 @@ const SEffectDescriptor& CSemanticProgram::FindEffectDescriptorChecked(const CCl
     return *ResultDescriptor;
 }
 
-TOptional<SEffectSet> CSemanticProgram::ConvertEffectClassesToEffectSet(const TArray<const CClass*>& EffectClasses, const SEffectSet& DefaultEffectSet, uint32_t UploadedAtFNVersion /*=Latest*/) const
+TOptional<SEffectSet> CSemanticProgram::ConvertEffectClassesToEffectSet(
+    const TArray<const CClass*>& EffectClasses,
+    const SEffectSet& DefaultEffectSet,
+    SConvertEffectClassesToEffectSetError* OutError /*= nullptr*/,
+    uint32_t UploadedAtFNVersion /*=Latest*/) const
 {
     ULANG_ASSERTF(bEffectsTablePopulated, "Effects descriptor table not populated!");
 
+    bool bFoundError{};
+
     // Check that all these effect classes can coexist
-    for (int i = 0; i < EffectClasses.Num(); ++i)
+    for (int I = 0; I < EffectClasses.Num(); ++I)
     {
-        const uLang::SEffectDescriptor& OuterDesc = FindEffectDescriptorChecked(EffectClasses[i], UploadedAtFNVersion);
-        for (int j = i + 1; j < EffectClasses.Num(); ++j)
+        const uLang::SEffectDescriptor& OuterDesc = FindEffectDescriptorChecked(EffectClasses[I], UploadedAtFNVersion);
+        for (int J = I + 1; J < EffectClasses.Num(); ++J)
         {
-            if (OuterDesc._MutualExclusions.Contains(EffectClasses[j]))
+            if (OuterDesc._MutualExclusions.Contains(EffectClasses[J]))
             {
-                return TOptional<SEffectSet>();
+                if (OutError)
+                {
+                    OutError->InvalidPairs.Add({EffectClasses[I], EffectClasses[J]});
+                }
+                if (!bFoundError)
+                {
+                    bFoundError = true;
+                }
             }
         }
     }
@@ -1708,88 +1822,95 @@ TOptional<SEffectSet> CSemanticProgram::ConvertEffectClassesToEffectSet(const TA
         }
     }
 
-    return TOptional<SEffectSet>(Result | AddedEffects);
+    if (EffectClasses.Contains(_predictsClass))
+    {
+        Result &= ~EffectSets::Dictates;
+        AddedEffects &= ~EffectSets::Dictates;
+    }
+
+    Result |= AddedEffects;
+
+    if (bFoundError)
+    {
+        if (OutError)
+        {
+            OutError->ResultSet = Result;
+        }
+        return {};
+    }
+
+    return Result;
 }
 
-// Convert an effect set into a reasonable set of code-side effect classes
-TOptional<TArray<const CClass*>> CSemanticProgram::ConvertEffectSetToEffectClasses(const SEffectSet& TargetSet, const SEffectSet& DefaultEffectSet) const
+// Convert an effect set into a set of code-side effect classes
+TOptional<TArray<const CClass*>> CSemanticProgram::ConvertEffectSetToEffectClasses(
+    const SEffectSet& TargetSet,
+    const SEffectSet& DefaultEffectSet) const
 {
-    ULANG_ASSERTF(bEffectsTablePopulated, "Effects descriptor table not populated!");
+    ULANG_ASSERTF(
+        bEffectsTablePopulated,
+        "Effects descriptor table must be populated before calling this function.");
 
-    // Early out if they're just asking for the default
-    if (TargetSet == DefaultEffectSet)
+    if (TArray<const CClass*>* Cached = _CachedEffectSetToEffectClasses.Find({TargetSet, DefaultEffectSet}))
     {
-        return TOptional<TArray<const CClass*>>(TArray<const CClass*>());
+        return {*Cached};
     }
 
-    // It is currently not necessary to support the Effect-set to Classes conversion with versioned effect tables.
-    // That's only used for digest creation and some current-version-only cases like the LSP.
-    const TMap<const CClass*, SEffectDescriptor>& EffectDescriptorTable = GetEffectDescriptorTableForVersion(VerseFN::UploadedAtFNVersion::Latest);
-
-    // This decomposition is an incomplete solution. In reality, this is something akin to a knapsack problem or the coins problem, but 
-    //  the standard dp solution doesn't have an obvious mapping. At a minimum, we should cache solutions instead of recalculating them
-    //  all the time. It might be practical to just brute-force the solutions into a table, but the table shifts depending on what the
-    //  specified default values are.
-    for (const SDecompositionMapping& OuterMapping : _OrderedDecompositionData)
+    auto&& ProducesTargetSet = [&](const TArray<const CClass*>& Candidate)
     {
-        if (const uLang::SEffectDescriptor* OuterDesc = EffectDescriptorTable.Find(OuterMapping.Class))
+        // It is currently not necessary to support the Effect-set to Classes conversion with
+        // versioned effect tables.  That's only used for digest creation and some
+        // current-version-only cases like the LSP.
+        const TOptional<SEffectSet> CandidateSet =
+            ConvertEffectClassesToEffectSet(Candidate, DefaultEffectSet, nullptr, VerseFN::UploadedAtFNVersion::Latest);
+        return CandidateSet && *CandidateSet == TargetSet;
+    };
+
+    TOptional<TArray<const CClass*>> Result;
+    TArray<const CClass*> Candidates;
+
+    TFunction<void(int32_t)> Search = [&](int32_t I)
+    {
+        if (I == _OrderedEffectDecompositionData.Num())
         {
-            SEffectSet SubtractiveSet = DefaultEffectSet & ~OuterDesc->_RescindFromDefault;
-            SEffectSet AdditiveSet = OuterDesc->_EffectSet;
-
-            SEffectSet ResultSet = SubtractiveSet | AdditiveSet;
-
-            TArray<const CClass*> WorkingEffectClasses;
-
-			// Only add the effect if it's not already the default effect. This prevents over-reporting for classes and modules in some cases
-            if (OuterDesc->_EffectSet != DefaultEffectSet)
+            if (ProducesTargetSet(Candidates) && (!Result || Candidates.Num() < Result->Num()))
             {
-                WorkingEffectClasses.Add(OuterMapping.Class);
+                Result = {Candidates};
             }
-
-            for (auto InnerMapping : _OrderedDecompositionData)
-            {
-                if (InnerMapping.Class == OuterMapping.Class)
-                {
-                    continue;
-                }
-
-                if (OuterDesc->_MutualExclusions.Contains(InnerMapping.Class))
-                {
-                    continue;
-                }
-
-                if (const uLang::SEffectDescriptor* InnerDesc = EffectDescriptorTable.Find(InnerMapping.Class))
-                {
-                    // Recompute the result if this effect was added
-                    SEffectSet TestSet = (SubtractiveSet & ~InnerDesc->_RescindFromDefault) | AdditiveSet | InnerDesc->_EffectSet;
-
-                    if (TargetSet.HasAll(TestSet)
-                        && !ResultSet.HasAll(TestSet))
-                    {
-                        SubtractiveSet &= ~InnerDesc->_RescindFromDefault;
-                        AdditiveSet |= InnerDesc->_EffectSet;
-
-			            if (InnerDesc->_EffectSet != DefaultEffectSet)
-						{
-                        	WorkingEffectClasses.Add(InnerMapping.Class);
-						}
-
-                        ResultSet = SubtractiveSet | AdditiveSet;
-                    }
-                }
-            }
-
-            // Did we get there?
-            if (TargetSet == ResultSet)
-            {
-                return TOptional<TArray<const CClass*>>(WorkingEffectClasses);
-            }
+            return;
         }
+
+        const CClass* Class = _OrderedEffectDecompositionData[I].Class;
+        // try without Class:
+        Search(I + 1);
+
+        // try with Class:
+        Candidates.Push(Class);
+        Search(I + 1);
+        Candidates.Pop();
+    };
+
+    Search(0);
+
+    if (Result)
+    {
+        // the above algorithm isn't stable, so we have to sort the result according to the effect
+        // classes' order of appearance in _OrderedEffectDecompositionData:
+        auto&& OrderedIndexOf = [&](const CClass& Class) -> int32_t
+        {
+            const int32_t* I = _OrderedEffectDecompositionDataIndexFromClass.Find(&Class);
+            ULANG_ASSERT(I);
+            return *I;
+        };
+        Result->StableSort([&](const CClass& A, const CClass& B)
+        {
+            return OrderedIndexOf(A) < OrderedIndexOf(B);
+        });
+
+        _CachedEffectSetToEffectClasses.Insert({TargetSet, DefaultEffectSet}, *Result);
     }
 
-    // Failure
-    return TOptional<TArray<const CClass*>>();
+    return Result;
 }
 
 CDefinition* CSemanticProgram::FindDefinitionByVersePathInternal(CUTF8StringView VersePath) const
@@ -1836,5 +1957,43 @@ CDefinition* CSemanticProgram::FindDefinitionByVersePathInternal(CUTF8StringView
 
     return Result;
 }
+
+#if WITH_VERSE_BPVM
+
+// A tracking structure for profile-time data defined as a mirror of FProfileLocus
+const CTupleType* CSemanticProgram::GetProfileLocusType()
+{
+    if (!_ProfileLocusType)
+    {
+        _ProfileLocusType = &GetOrCreateTupleType(
+            {
+                _intType,               // BeginRow
+                _intType,               // BeginColumn
+                _intType,               // EndRow
+                _intType,               // EndColumn
+                _stringAlias->GetType() // SnippetName
+            });
+    }
+
+    return _ProfileLocusType;
+}
+
+// A tracking structure for profile-time data defined as a mirror of FSolarisProfilingData
+const CTupleType* CSemanticProgram::GetProfileDataType()
+{
+    if (!_ProfileDataType)
+    {
+        if (const CTypeBase* ProfileLocusType = GetProfileLocusType())
+        {
+            _ProfileDataType = &GetOrCreateTupleType(
+                {
+                    _intType,           // WallTimeStart
+                    ProfileLocusType,   // Locus
+                });
+        }
+    }
+    return _ProfileDataType;
+}
+#endif // WITH_VERSE_BPVM
 
 } // namespace uLang

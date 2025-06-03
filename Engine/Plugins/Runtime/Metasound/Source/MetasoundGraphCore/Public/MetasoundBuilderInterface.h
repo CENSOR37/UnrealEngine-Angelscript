@@ -59,40 +59,21 @@ namespace Metasound
 		TMap<FGuid, FDataReferenceCollection> InternalDataReferences;
 	};
 
-	/** FCreateOperatorParams holds the parameters provided to operator factories
-	 * during the creation of an IOperator
-	 */
-	struct UE_DEPRECATED(5.4, "Update APIs to use FBuildOperatorParams. Operator creation routines should have the following signature \"TUniquePtr<IOperator> CreateOperator(const FBuildOperatorParams&, FBuildResults&)\"") FCreateOperatorParams;
-
-	struct FCreateOperatorParams
-	{
-		/** The node associated with this factory and the desired IOperator. */
-		const INode& Node;
-
-		/** General operator settings for the graph. */
-		const FOperatorSettings& OperatorSettings;
-
-		/** Collection of input parameters available for to an IOperator. */
-		const FDataReferenceCollection& InputDataReferences;
-
-		/** Environment settings available. */
-		const FMetasoundEnvironment& Environment;
-
-		/** Pointer to builder actively building graph. */
-		const IOperatorBuilder* Builder = nullptr;
-
-		/** Implicit conversion to FResetParams for convenience. */
-		operator IOperator::FResetParams() const
-		{
-			return IOperator::FResetParams{OperatorSettings, Environment};
-		}
-	};
-
 	/** FBuildOperatorParams holds the parameters provided to operator factories
 	 * during the creation of an IOperator
 	 */
 	struct FBuildOperatorParams
 	{
+		FBuildOperatorParams(const INode& InNode, const FOperatorSettings& InOperatorSettings, const FInputVertexInterfaceData& InInputData, const FMetasoundEnvironment& InEnvironment, const IOperatorBuilder* InBuilder=nullptr, FGraphRenderCost* InGraphRenderCost=nullptr)
+		: Node(InNode)
+		, OperatorSettings(InOperatorSettings)
+		, InputData(InInputData)
+		, Environment(InEnvironment)
+		, Builder(InBuilder)
+		, GraphRenderCost(InGraphRenderCost)
+		{
+		}
+
 		/** The node associated with this factory and the desired IOperator. */
 		const INode& Node;
 
@@ -118,10 +99,8 @@ namespace Metasound
 		}
 	};
 
-	/** Parameters for building an operator from a graph. 
-	  *
-	  * This object is slated to be deprecated in UE 5.2
-	  */
+	struct UE_DEPRECATED(5.6, "Use FBuildGraphOperatorParams instead") FBuildGraphParams;
+	/** Parameters for building an operator from a graph.  */
 	struct FBuildGraphParams
 	{
 		/** Reference to graph being built. */
@@ -140,6 +119,15 @@ namespace Metasound
 	/** Parameters for building an operator from a graph. */
 	struct FBuildGraphOperatorParams
 	{
+		FBuildGraphOperatorParams(const IGraph& InGraph, const FOperatorSettings& InOperatorSettings, const FInputVertexInterfaceData& InInputData, const FMetasoundEnvironment& InEnvironment, FGraphRenderCost* InGraphRenderCost=nullptr)
+		: Graph(InGraph)
+		, OperatorSettings(InOperatorSettings)
+		, InputData(InInputData)
+		, Environment(InEnvironment)
+		, GraphRenderCost(InGraphRenderCost)
+		{
+		}
+
 		/** Reference to graph being built. */
 		const IGraph& Graph;
 
@@ -153,8 +141,12 @@ namespace Metasound
 		const FMetasoundEnvironment& Environment;
 
 		/** Runtime render cost tracker. */
-		FGraphRenderCost* GraphRenderCost;
+		FGraphRenderCost* GraphRenderCost = nullptr;
 
+		FName ClassName;
+		FName AssetName;
+		FName AssetPath;
+		
 		/** Convert operator building params to graph building params */
 		static FBuildGraphOperatorParams FromBuildOperatorParams(const IGraph& InGraph, const FBuildOperatorParams& InParams)
 		{
@@ -185,7 +177,7 @@ namespace Metasound
 	 * each INode returns its own IOperatorFactory through the INode::GetDefaultOperatorFactory() 
 	 * member function.
 	 */
-	class METASOUNDGRAPHCORE_API IOperatorFactory
+	class IOperatorFactory
 	{
 		public:
 			virtual ~IOperatorFactory() = default;

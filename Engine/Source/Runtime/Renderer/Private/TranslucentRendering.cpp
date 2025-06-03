@@ -13,6 +13,7 @@
 #include "VolumetricRenderTarget.h"
 #include "VariableRateShadingImageManager.h"
 #include "Lumen/LumenTranslucencyVolumeLighting.h"
+#include "Lumen/RayTracedTranslucency.h"
 #include "VirtualShadowMaps/VirtualShadowMapArray.h"
 #include "Substrate/Substrate.h"
 #include "HairStrands/HairStrandsUtils.h"
@@ -182,7 +183,7 @@ EMeshPass::Type TranslucencyPassToMeshPass(ETranslucencyPass::Type TranslucencyP
 
 ETranslucencyView GetTranslucencyView(const FViewInfo& View)
 {
-	if (ShouldRenderRayTracingTranslucency(View))
+	if (ShouldRenderRayTracingTranslucency(View) || RayTracedTranslucency::IsEnabled(View))
 	{
 		return ETranslucencyView::RayTracing;
 	}
@@ -621,7 +622,7 @@ FScreenPassTexture FTranslucencyComposition::AddPass(
 		SeparateTranslucencyTexture = GraphBuilder.RegisterExternalTexture(GSystemTextures.BlackAlphaOneDummy);
 	}
 
-	bool bPassthroughAlpha = IsPrimitiveAlphaHoldoutEnabled(GetFeatureLevelShadingPath(View.GetFeatureLevel()));
+	bool bPassthroughAlpha = IsPrimitiveAlphaHoldoutEnabled(View);
 
 	const TCHAR* OpName = nullptr;
 	FRHIBlendState* BlendState = nullptr;
@@ -629,7 +630,9 @@ FScreenPassTexture FTranslucencyComposition::AddPass(
 	if (Operation == EOperation::UpscaleOnly)
 	{
 		check(!SceneColor.IsValid());
-		ensure(!TranslucencyTextures.ColorModulateTexture.IsValid());
+
+		//ensure(!TranslucencyTextures.ColorModulateTexture.IsValid());
+		// It is valid to have a valid TranslucencyTextures.ColorModulateTexture in "UpscaleTranslucency". Since it can will be upscaled later in the ComposeTranslucencyToNewSceneColor pass (apply onto scene color with added translucency color on top).
 
 		OpName = TEXT("UpscaleTranslucency");
 
@@ -843,14 +846,14 @@ bool FSceneRenderer::ShouldRenderTranslucency() const
 		&& !ViewFamily.UseDebugViewPS();
 }
 
-bool FSceneRenderer::ShouldRenderTranslucency(ETranslucencyPass::Type TranslucencyPass) const
+bool FSceneRenderer::ShouldRenderTranslucency(ETranslucencyPass::Type TranslucencyPass, TArrayView<FViewInfo> InViews)
 {
 	extern int32 GLightShaftRenderAfterDOF;
 
 	// Change this condition to control where simple elements should be rendered.
 	if (IsMainTranslucencyPass(TranslucencyPass))
 	{
-		for (const FViewInfo& View : Views)
+		for (const FViewInfo& View : InViews)
 		{
 			if (View.bHasTranslucentViewMeshElements || View.SimpleElementCollector.BatchedElements.HasPrimsToDraw())
 			{
@@ -865,7 +868,7 @@ bool FSceneRenderer::ShouldRenderTranslucency(ETranslucencyPass::Type Translucen
 		return true;
 	}
 
-	for (const FViewInfo& View : Views)
+	for (const FViewInfo& View : InViews)
 	{
 		if (View.TranslucentPrimCount.Num(TranslucencyPass) > 0)
 		{
@@ -890,13 +893,16 @@ void SetupPostMotionBlurTranslucencyViewParameters(const FViewInfo& View, FViewU
 	FViewMatrices ModifiedViewMatrices = View.ViewMatrices;
 	ModifiedViewMatrices.HackRemoveTemporalAAProjectionJitter();
 
+	FViewMatrices ModifiedPrevViewViewMatrices = View.PrevViewInfo.ViewMatrices;
+	ModifiedPrevViewViewMatrices.HackRemoveTemporalAAProjectionJitter();
+
 	Parameters = *View.CachedViewUniformShaderParameters;
-	View.SetupUniformBufferParameters(ModifiedViewMatrices, ModifiedViewMatrices, VolumeBounds, TVC_MAX, Parameters);
+	View.SetupUniformBufferParameters(ModifiedViewMatrices, ModifiedPrevViewViewMatrices, VolumeBounds, TVC_MAX, Parameters);
 }
 
 const FRDGTextureDesc GetPostDOFTranslucentTextureDesc(
 	ETranslucencyPass::Type TranslucencyPass,
-	FSeparateTranslucencyDimensions& SeparateTranslucencyDimensions,
+	const FSeparateTranslucencyDimensions& SeparateTranslucencyDimensions,
 	bool bIsModulate,
 	EShaderPlatform ShaderPlatform)
 {
@@ -920,7 +926,7 @@ const FRDGTextureDesc GetPostDOFTranslucentTextureDesc(
 FRDGTextureMSAA CreatePostDOFTranslucentTexture(
 	FRDGBuilder& GraphBuilder,
 	ETranslucencyPass::Type TranslucencyPass,
-	FSeparateTranslucencyDimensions& SeparateTranslucencyDimensions,
+	const FSeparateTranslucencyDimensions& SeparateTranslucencyDimensions,
 	bool bIsModulate,
 	EShaderPlatform ShaderPlatform)
 {
@@ -947,7 +953,7 @@ void SetupDownsampledTranslucencyViewParameters(
 	{
 		// Remove jitter from this pass
 		ViewMatrices.HackRemoveTemporalAAProjectionJitter();
-		PrevViewMatrices = ViewMatrices;
+		PrevViewMatrices.HackRemoveTemporalAAProjectionJitter();
 
 		FBox VolumeBounds[TVC_MAX];
 		View.SetupUniformBufferParameters(ViewMatrices, PrevViewMatrices, VolumeBounds, TVC_MAX, DownsampledTranslucencyViewParameters);
@@ -1001,11 +1007,9 @@ TRDGUniformBufferRef<FTranslucentBasePassUniformParameters> CreateTranslucentBas
 	{
 		float PrevSceneColorPreExposureInvValue = 1.0f / View.PreExposure;
 
-		if (View.HZB)
+		if (IsHZBValid(View, EHZBType::FurthestHZB))
 		{
-			BasePassParameters.HZBTexture = View.HZB;
-			BasePassParameters.HZBSampler = TStaticSamplerState<SF_Point, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
-
+			BasePassParameters.HZBParameters = GetHZBParameters(GraphBuilder, View, EHZBType::FurthestHZB);
 			FRDGTextureSRVRef PrevSceneColorTexture = GraphBuilder.CreateSRV(FRDGTextureSRVDesc(SystemTextures.Black));
 			FIntRect PrevSceneColorViewRect = FIntRect(0, 0, 1, 1);
 
@@ -1037,24 +1041,10 @@ TRDGUniformBufferRef<FTranslucentBasePassUniformParameters> CreateTranslucentBas
 			FScreenPassTextureViewportParameters PrevSceneColorParameters = GetScreenPassTextureViewportParameters(FScreenPassTextureViewport(PrevSceneColorTexture->Desc.Texture, PrevSceneColorViewRect));
 			BasePassParameters.PrevSceneColorBilinearUVMin = PrevSceneColorParameters.UVViewportBilinearMin;
 			BasePassParameters.PrevSceneColorBilinearUVMax = PrevSceneColorParameters.UVViewportBilinearMax;
-
-			const FVector2f HZBUvFactor(
-				float(View.ViewRect.Width()) / float(2 * View.HZBMipmap0Size.X),
-				float(View.ViewRect.Height()) / float(2 * View.HZBMipmap0Size.Y)
-			);
-			const FVector4f HZBUvFactorAndInvFactorValue(
-				HZBUvFactor.X,
-				HZBUvFactor.Y,
-				1.0f / HZBUvFactor.X,
-				1.0f / HZBUvFactor.Y
-			);
-
-			BasePassParameters.HZBUvFactorAndInvFactor = HZBUvFactorAndInvFactorValue;
 		}
 		else
 		{
-			BasePassParameters.HZBTexture = SystemTextures.Black;
-			BasePassParameters.HZBSampler = TStaticSamplerState<SF_Point, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
+			BasePassParameters.HZBParameters = GetDummyHZBParameters(GraphBuilder);
 			BasePassParameters.PrevSceneColor = GraphBuilder.CreateSRV(FRDGTextureSRVDesc(SystemTextures.Black));
 			BasePassParameters.PrevSceneColorSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
 			BasePassParameters.PrevSceneColorBilinearUVMin = FVector2f(0.0f, 0.0f);
@@ -1067,7 +1057,8 @@ TRDGUniformBufferRef<FTranslucentBasePassUniformParameters> CreateTranslucentBas
 		BasePassParameters.VolumetricCloudDepth = nullptr;
 		BasePassParameters.VolumetricCloudColorSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
 		BasePassParameters.VolumetricCloudDepthSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
-		if (IsVolumetricRenderTargetEnabled() && View.ViewState && ShouldRenderVolumetricCloud(Scene, View.Family->EngineShowFlags))
+		const bool bVRTValid = View.ViewState != nullptr && View.ViewState->VolumetricCloudRenderTarget.IsValid();
+		if (bVRTValid && IsVolumetricRenderTargetEnabled() && ShouldRenderVolumetricCloud(Scene, View.Family->EngineShowFlags))
 		{
 			int32 VRTMode = View.ViewState->VolumetricCloudRenderTarget.GetMode();
 			if (VRTMode == 1 || VRTMode == 3)
@@ -1078,6 +1069,8 @@ TRDGUniformBufferRef<FTranslucentBasePassUniformParameters> CreateTranslucentBas
 					BasePassParameters.VolumetricCloudColor = VolumetricReconstructRT;
 					BasePassParameters.VolumetricCloudDepth = View.ViewState->VolumetricCloudRenderTarget.GetOrCreateVolumetricTracingRTDepth(GraphBuilder);
 					BasePassParameters.ApplyVolumetricCloudOnTransparent = 1.0f;
+					BasePassParameters.VolumetricCloudColorUVScale = View.ViewState->VolumetricCloudRenderTarget.GetVolumetricTracingUVScale();
+					BasePassParameters.VolumetricCloudColorUVMax = View.ViewState->VolumetricCloudRenderTarget.GetVolumetricTracingUVMax();
 				}
 			}
 			else
@@ -1089,6 +1082,8 @@ TRDGUniformBufferRef<FTranslucentBasePassUniformParameters> CreateTranslucentBas
 					BasePassParameters.VolumetricCloudColor = GraphBuilder.RegisterExternalTexture(VolumetricReconstructRT);
 					BasePassParameters.VolumetricCloudDepth = GraphBuilder.RegisterExternalTexture(VolumetricReconstructRTDepth);
 					BasePassParameters.ApplyVolumetricCloudOnTransparent = 1.0f;
+					BasePassParameters.VolumetricCloudColorUVScale = View.ViewState->VolumetricCloudRenderTarget.GetDstVolumetricReconstructUVScale();
+					BasePassParameters.VolumetricCloudColorUVMax = View.ViewState->VolumetricCloudRenderTarget.GetDstVolumetricReconstructUVMax();
 				}
 			}
 		}
@@ -1162,7 +1157,7 @@ TRDGUniformBufferRef<FTranslucentBasePassUniformParameters> CreateTranslucentBas
 	OIT::SetOITParameters(GraphBuilder, View, BasePassParameters.OIT, OITData);
 
 	// Only use blue noise resources if VSM quality is set to high
-	if (IsVSMTranslucentHighQualityEnabled())
+	if (IsVSMTranslucentHighQualityEnabled() || IsTranslucencyLightingVolumeUsingBlueNoise())
 	{
 		BasePassParameters.BlueNoise = GetBlueNoiseParameters();
 	}
@@ -1318,7 +1313,12 @@ static void RenderTranslucencyViewInner(
 	PassParameters->View = GetSeparateTranslucencyViewParameters(View, Viewport.Extent, ViewportScale, TranslucencyPass);
 	PassParameters->ReflectionCapture = View.ReflectionCaptureUniformBuffer;
 	PassParameters->BasePass = BasePassParameters;
-	PassParameters->VirtualShadowMapSamplingParameters = SceneRenderer.VirtualShadowMapArray.GetSamplingParameters(GraphBuilder, ViewIndex);
+
+	// Custom render passes run early in the frame before VSMs have been processed.  The VSM uniforms will be dummy at that point in the frame, so it doesn't matter which
+	// ViewIndex in the VirtualShadowMapArray is referenced, but it needs to be an index that's not out of range of the array.  To handle that case, pass in an index of
+	// zero, so it arbitrarily uses the first element.
+	PassParameters->VirtualShadowMapSamplingParameters = SceneRenderer.VirtualShadowMapArray.GetSamplingParameters(GraphBuilder, View.CustomRenderPass == nullptr ? ViewIndex : 0);
+
 	PassParameters->RenderTargets[0] = FRenderTargetBinding(SceneColorTexture.Target, ERenderTargetLoadAction::ELoad);
 	if (TranslucencyPass != ETranslucencyPass::TPT_TranslucencyAfterMotionBlur)
 	{
@@ -1334,39 +1334,47 @@ static void RenderTranslucencyViewInner(
 	PassParameters->RenderTargets.ResolveRect = FResolveRect(Viewport.Rect);
 
 	const EMeshPass::Type MeshPass = TranslucencyPassToMeshPass(TranslucencyPass);
-	View.ParallelMeshDrawCommandPasses[MeshPass].BuildRenderingCommands(GraphBuilder, SceneRenderer.Scene->GPUScene, PassParameters->InstanceCullingDrawParams);
 
-	if (!View.Family->UseDebugViewPS())
+	if (auto* Pass = View.ParallelMeshDrawCommandPasses[MeshPass])
 	{
-		if (bRenderInParallel)
+		Pass->BuildRenderingCommands(GraphBuilder, SceneRenderer.Scene->GPUScene, PassParameters->InstanceCullingDrawParams);
+
+		if (!View.Family->UseDebugViewPS())
 		{
-			GraphBuilder.AddDispatchPass(
-				RDG_EVENT_NAME("Translucency(%s Parallel) %dx%d",
-					TranslucencyPassToString(TranslucencyPass),
-					int32(View.ViewRect.Width() * ViewportScale),
-					int32(View.ViewRect.Height() * ViewportScale)),
-				PassParameters,
-				ERDGPassFlags::Raster,
-				[&View, PassParameters, MeshPass, ViewportScale](FRDGDispatchPassBuilder& DispatchPassBuilder)
+			if (bRenderInParallel)
 			{
-				View.ParallelMeshDrawCommandPasses[MeshPass].Dispatch(DispatchPassBuilder, &PassParameters->InstanceCullingDrawParams, ViewportScale);
-			});
-		}
-		else
-		{
-			GraphBuilder.AddPass(
-				RDG_EVENT_NAME("Translucency(%s) %dx%d",
-					TranslucencyPassToString(TranslucencyPass),
-					int32(View.ViewRect.Width() * ViewportScale),
-					int32(View.ViewRect.Height() * ViewportScale)),
-				PassParameters,
-				ERDGPassFlags::Raster,
-				[&View, PassParameters, ViewportScale, TranslucencyPass, MeshPass](FRDGAsyncTask, FRHICommandList& RHICmdList)
+				GraphBuilder.AddDispatchPass(
+					RDG_EVENT_NAME("Translucency(%s Parallel) %dx%d",
+						TranslucencyPassToString(TranslucencyPass),
+						int32(View.ViewRect.Width() * ViewportScale),
+						int32(View.ViewRect.Height() * ViewportScale)),
+					PassParameters,
+					ERDGPassFlags::Raster,
+					[Pass, PassParameters, ViewportScale](FRDGDispatchPassBuilder& DispatchPassBuilder)
+				{
+					Pass->Dispatch(DispatchPassBuilder, &PassParameters->InstanceCullingDrawParams, ViewportScale);
+				});
+			}
+			else
 			{
-				FSceneRenderer::SetStereoViewport(RHICmdList, View, ViewportScale);
-				View.ParallelMeshDrawCommandPasses[MeshPass].Draw(RHICmdList, &PassParameters->InstanceCullingDrawParams);
-			});
+				GraphBuilder.AddPass(
+					RDG_EVENT_NAME("Translucency(%s) %dx%d",
+						TranslucencyPassToString(TranslucencyPass),
+						int32(View.ViewRect.Width() * ViewportScale),
+						int32(View.ViewRect.Height() * ViewportScale)),
+					PassParameters,
+					ERDGPassFlags::Raster,
+					[&View, Pass, PassParameters, ViewportScale](FRDGAsyncTask, FRHICommandList& RHICmdList)
+				{
+					FSceneRenderer::SetStereoViewport(RHICmdList, View, ViewportScale);
+					Pass->Draw(RHICmdList, &PassParameters->InstanceCullingDrawParams);
+				});
+			}
 		}
+	}
+	else
+	{
+		InstanceCullingManager.SetDummyCullingParams(GraphBuilder, PassParameters->InstanceCullingDrawParams);
 	}
 
 	if (IsMainTranslucencyPass(TranslucencyPass) && (View.SimpleElementCollector.HasAnyPrimitives() || View.bHasTranslucentViewMeshElements))
@@ -1454,21 +1462,27 @@ static void RenderTranslucencyViewInner(
 }
 
 void FDeferredShadingSceneRenderer::RenderTranslucencyInner(
+	FDeferredShadingSceneRenderer& Renderer,
 	FRDGBuilder& GraphBuilder,
 	const FMinimalSceneTextures& SceneTextures,
 	const FTranslucencyLightingVolumeTextures& TranslucentLightingVolumeTextures,
 	FTranslucencyPassResourcesMap* OutTranslucencyResourceMap,
 	FRDGTextureMSAA SharedDepthTexture,
+	TArray<FViewInfo>& InViews,
 	ETranslucencyView ViewsToRender,
+	const FSeparateTranslucencyDimensions& SeparateTranslucencyDimensions,
 	FRDGTextureRef SceneColorCopyTexture,
 	ETranslucencyPass::Type TranslucencyPass,
 	FInstanceCullingManager& InstanceCullingManager,
 	bool bStandardTranslucentCanRenderSeparate)
 {
-	if (!ShouldRenderTranslucency(TranslucencyPass))
+	if (!ShouldRenderTranslucency(TranslucencyPass, InViews))
 	{
 		return;
 	}
+
+	const FScene* Scene = Renderer.Scene;
+	const FSceneViewFamily& ViewFamily = *InViews[0].Family;
 
 	const bool bIsModulate = TranslucencyPass == ETranslucencyPass::TPT_TranslucencyAfterDOFModulate || TranslucencyPass == ETranslucencyPass::TPT_TranslucencyStandardModulate;
 	const bool bDepthTest = TranslucencyPass != ETranslucencyPass::TPT_TranslucencyAfterMotionBlur;
@@ -1485,11 +1499,11 @@ void FDeferredShadingSceneRenderer::RenderTranslucencyInner(
 	EnumRemoveFlags(SceneTextureSetupMode, ESceneTextureSetupMode::SceneColor);
 
 	// Create resources shared by each view (each view data is tiled into each of the render target resources)
-	FRDGTextureMSAA SharedColorTexture = CreatePostDOFTranslucentTexture(GraphBuilder, TranslucencyPass, SeparateTranslucencyDimensions, bIsModulate, ShaderPlatform);
+	FRDGTextureMSAA SharedColorTexture = CreatePostDOFTranslucentTexture(GraphBuilder, TranslucencyPass, SeparateTranslucencyDimensions, bIsModulate, Scene->GetShaderPlatform());
 
-	for (int32 ViewIndex = 0, NumProcessedViews = 0; ViewIndex < Views.Num(); ++ViewIndex)
+	for (int32 ViewIndex = 0, NumProcessedViews = 0; ViewIndex < InViews.Num(); ++ViewIndex)
 	{
-		FViewInfo& View = Views[ViewIndex];
+		FViewInfo& View = InViews[ViewIndex];
 		const ETranslucencyView TranslucencyView = GetTranslucencyView(View);
 
 		if (!EnumHasAnyFlags(TranslucencyView, ViewsToRender))
@@ -1504,13 +1518,13 @@ void FDeferredShadingSceneRenderer::RenderTranslucencyInner(
 		{
 
 			RDG_GPU_MASK_SCOPE(GraphBuilder, View.GPUMask);
-			RDG_EVENT_SCOPE_CONDITIONAL(GraphBuilder, Views.Num() > 1, "View%d", ViewIndex);
+			RDG_EVENT_SCOPE_CONDITIONAL(GraphBuilder, InViews.Num() > 1, "View%d", ViewIndex);
 
 			FIntRect ScaledViewRect = GetScaledRect(View.ViewRect, SeparateTranslucencyDimensions.Scale);
 
 			const FScreenPassTextureViewport SeparateTranslucencyViewport = SeparateTranslucencyDimensions.GetInstancedStereoViewport(View);
 			const bool bCompositeBackToSceneColor = (IsMainTranslucencyPass(TranslucencyPass) && !bIsStandardSeparatedTranslucency);
-			const bool bLumenGIEnabled = GetViewPipelineState(View).DiffuseIndirectMethod == EDiffuseIndirectMethod::Lumen;
+			const bool bLumenGIEnabled = Renderer.GetViewPipelineState(View).DiffuseIndirectMethod == EDiffuseIndirectMethod::Lumen;
 
 			/** Separate translucency color is either composited immediately or later during post processing. If done immediately, it's because the view doesn't support
 			 *  compositing (e.g. we're rendering an underwater view) or because we're downsampling the main translucency pass. In this case, we use a local set of
@@ -1531,31 +1545,82 @@ void FDeferredShadingSceneRenderer::RenderTranslucencyInner(
 
 			FOITData OITData = OIT::CreateOITData(GraphBuilder, View, OITPass_SeperateTranslucency);
 
-			RenderTranslucencyViewInner(
-				GraphBuilder,
-				*this,
-				View, ViewIndex,
-				SeparateTranslucencyViewport,
-				SeparateTranslucencyDimensions.Scale,
-				SeparateTranslucencyColorTexture,
-				SeparateTranslucencyColorLoadAction,
-				SeparateTranslucencyDepthTexture.Target,
-				CreateTranslucentBasePassUniformBuffer(GraphBuilder, Scene, View, ViewIndex, TranslucentLightingVolumeTextures, SceneColorCopyTexture, SceneTextureSetupMode, bLumenGIEnabled, OITData, TranslucencyPass),
-				TranslucencyPass,
-				!bCompositeBackToSceneColor,
-				bRenderInParallel,
-				InstanceCullingManager);
-
+			const bool bRenderTranslucencyViewInner = OIT::IsSortedPixelsEnabled(View) ? !bIsModulate : true;
+			if (bRenderTranslucencyViewInner)
 			{
-				FTranslucencyPassResources& TranslucencyPassResources = OutTranslucencyResourceMap->Get(ViewIndex, TranslucencyPass);
-				TranslucencyPassResources.ViewRect = ScaledViewRect;
-				TranslucencyPassResources.ColorTexture = SharedColorTexture;
-				TranslucencyPassResources.DepthTexture = SharedDepthTexture;
+				RenderTranslucencyViewInner(
+					GraphBuilder,
+					Renderer,
+					View, ViewIndex,
+					SeparateTranslucencyViewport,
+					SeparateTranslucencyDimensions.Scale,
+					SeparateTranslucencyColorTexture,
+					SeparateTranslucencyColorLoadAction,
+					SeparateTranslucencyDepthTexture.Target,
+					CreateTranslucentBasePassUniformBuffer(GraphBuilder, Scene, View, ViewIndex, TranslucentLightingVolumeTextures, SceneColorCopyTexture, SceneTextureSetupMode, bLumenGIEnabled, OITData, TranslucencyPass),
+					TranslucencyPass,
+					!bCompositeBackToSceneColor,
+					bRenderInParallel,
+					InstanceCullingManager);
+
+				{
+					FTranslucencyPassResources& TranslucencyPassResources = OutTranslucencyResourceMap->Get(ViewIndex, TranslucencyPass);
+					TranslucencyPassResources.ViewRect = ScaledViewRect;
+					TranslucencyPassResources.ColorTexture = SharedColorTexture;
+					TranslucencyPassResources.DepthTexture = SharedDepthTexture;
+				}
 			}
 
-			if (OITData.PassType & OITPass_SeperateTranslucency)
+			if (OIT::IsSortedPixelsEnabled(View) && !!(OITData.PassType & OITPass_SeperateTranslucency))
 			{
-				OIT::AddOITComposePass(GraphBuilder, View, OITData, SeparateTranslucencyColorTexture.Target);
+				// * If this pass it not modulate (i.e., TranslucencyPass != ETranslucencyPass::TPT_TranslucencyXXXModulate), then: 
+				//   * Either the result is directly composed to the the color target. 
+				//   * Or the luminance is composed to the color target, and the transmittance composed into a new allocated 'modulate' target
+				// * If this pass is modulate (i.e., TranslucencyPass == ETranslucencyPass::TPT_TranslucencyXXXModulate), then we only redirect SharedColorTexture to the modulate target, allocated during the previous pass
+				if (!bIsModulate)
+				{
+					if (bCompositeBackToSceneColor || TranslucencyPass == ETranslucencyPass::TPT_TranslucencyAfterMotionBlur)
+					{
+						// Compose the final result (Luminance + Transmittance) to the color target
+						OIT::AddOITComposePass(GraphBuilder, View, OITData, SeparateTranslucencyColorTexture.Target);
+					}
+					else
+					{
+						ETranslucencyPass::Type ModulateTranslucencyPass = ETranslucencyPass::TPT_MAX;
+						if (TranslucencyPass == ETranslucencyPass::TPT_TranslucencyStandard)
+						{
+							ModulateTranslucencyPass = ETranslucencyPass::TPT_TranslucencyStandardModulate;
+						}
+						else if (TranslucencyPass == ETranslucencyPass::TPT_TranslucencyAfterDOF)
+						{
+							ModulateTranslucencyPass = ETranslucencyPass::TPT_TranslucencyAfterDOFModulate;
+						}
+
+						// * Compose the luminance to the color target
+						// * Allocate a new target for the transmittance
+						// * Compose the transmittance to the transmittance target
+						if (TranslucencyPass != ETranslucencyPass::TPT_MAX)
+						{
+							FRDGTextureMSAA ModulateTexture = CreatePostDOFTranslucentTexture(GraphBuilder, ModulateTranslucencyPass, SeparateTranslucencyDimensions, true /*bIsModulate*/, Scene->GetShaderPlatform());
+							OIT::AddOITComposePass(GraphBuilder, View, OITData, SeparateTranslucencyColorTexture.Target, ModulateTexture.Target);
+
+							FTranslucencyPassResources& ModulateTranslucencyPassResources = OutTranslucencyResourceMap->Get(ViewIndex, ModulateTranslucencyPass);
+							ModulateTranslucencyPassResources.ViewRect = ScaledViewRect;
+							ModulateTranslucencyPassResources.ColorTexture = nullptr;
+							ModulateTranslucencyPassResources.ColorModulateTexture = ModulateTexture;
+							ModulateTranslucencyPassResources.DepthTexture = SharedDepthTexture;
+						}
+					}
+				}
+				else
+				{
+					// Retrieve the modulate texture, which was allocated and fill-in during the previous (non-modulate) transparentcy pass.
+					check(!bCompositeBackToSceneColor);
+					FTranslucencyPassResources& ModulateTranslucencyPassResources = OutTranslucencyResourceMap->Get(ViewIndex, TranslucencyPass);
+					SharedColorTexture = ModulateTranslucencyPassResources.ColorModulateTexture;
+					ModulateTranslucencyPassResources.ViewRect = ScaledViewRect;
+					ModulateTranslucencyPassResources.DepthTexture = SharedDepthTexture;
+				}
 			}
 
 			if (bCompositeBackToSceneColor)
@@ -1626,11 +1691,11 @@ void FDeferredShadingSceneRenderer::RenderTranslucencyInner(
 			// This three step copy compose: bv = HoldoutOpacity
 
 			RDG_GPU_MASK_SCOPE(GraphBuilder, View.GPUMask);
-			RDG_EVENT_SCOPE_CONDITIONAL(GraphBuilder, Views.Num() > 1, "View%d", ViewIndex);
+			RDG_EVENT_SCOPE_CONDITIONAL(GraphBuilder, InViews.Num() > 1, "View%d", ViewIndex);
 			
 			const FScreenPassTextureViewport SeparateTranslucencyViewport = SeparateTranslucencyDimensions.GetInstancedStereoViewport(View);
 			const bool bCompositeBackToSceneColor = true;
-			const bool bLumenGIEnabled = GetViewPipelineState(View).DiffuseIndirectMethod == EDiffuseIndirectMethod::Lumen;
+			const bool bLumenGIEnabled = Renderer.GetViewPipelineState(View).DiffuseIndirectMethod == EDiffuseIndirectMethod::Lumen;
 
 			/** Separate translucency color is either composited immediately or later during post processing. If done immediately, it's because the view doesn't support
 			 *  compositing (e.g. we're rendering an underwater view) or because we're downsampling the main translucency pass. In this case, we use a local set of
@@ -1665,7 +1730,7 @@ void FDeferredShadingSceneRenderer::RenderTranslucencyInner(
 
 			RenderTranslucencyViewInner(
 				GraphBuilder,
-				*this,
+				Renderer,
 				View, ViewIndex,
 				SeparateTranslucencyViewport,
 				ViewportScale,
@@ -1728,7 +1793,7 @@ void FDeferredShadingSceneRenderer::RenderTranslucencyInner(
 			// When rendering translucent meshes under water, we skip modulate passes which are only required when compositing separate translucency passes from render target.
 			const bool bSkipPass = bViewIsUnderWater && bIsModulate; 
 			RDG_GPU_MASK_SCOPE(GraphBuilder, View.GPUMask);
-			RDG_EVENT_SCOPE_CONDITIONAL(GraphBuilder, Views.Num() > 1 && !bSkipPass, "View%d", ViewIndex);
+			RDG_EVENT_SCOPE_CONDITIONAL(GraphBuilder, InViews.Num() > 1 && !bSkipPass, "View%d", ViewIndex);
 			if (bSkipPass)
 			{
 				return;
@@ -1738,13 +1803,13 @@ void FDeferredShadingSceneRenderer::RenderTranslucencyInner(
 			const FScreenPassTextureViewport Viewport(SceneTextures.Color.Target, View.ViewRect);
 			const float ViewportScale = 1.0f;
 			const bool bResolveColorTexture = false;
-			const bool bLumenGIEnabled = GetViewPipelineState(View).DiffuseIndirectMethod == EDiffuseIndirectMethod::Lumen;
+			const bool bLumenGIEnabled = Renderer.GetViewPipelineState(View).DiffuseIndirectMethod == EDiffuseIndirectMethod::Lumen;
 
 			FOITData OITData = OIT::CreateOITData(GraphBuilder, View, OITPass_RegularTranslucency);
 
 			RenderTranslucencyViewInner(
 				GraphBuilder,
-				*this,
+				Renderer,
 				View, ViewIndex,
 				Viewport,
 				ViewportScale,
@@ -1771,11 +1836,14 @@ static bool ShouldRenderTranslucentView(const FViewInfo& View, ETranslucencyView
 };
 
 void FDeferredShadingSceneRenderer::RenderTranslucency(
+	FDeferredShadingSceneRenderer& Renderer,
 	FRDGBuilder& GraphBuilder,
 	const FSceneTextures& SceneTextures,
 	const FTranslucencyLightingVolumeTextures& TranslucentLightingVolumeTextures,
 	FTranslucencyPassResourcesMap* OutTranslucencyResourceMap,
+	TArray<FViewInfo>& InViews,
 	ETranslucencyView ViewsToRender,
+	const FSeparateTranslucencyDimensions& SeparateTranslucencyDimensions,
 	FInstanceCullingManager& InstanceCullingManager,
 	bool bStandardTranslucentCanRenderSeparate,
 	FRDGTextureMSAA& OutSharedDepthTexture)
@@ -1785,16 +1853,18 @@ void FDeferredShadingSceneRenderer::RenderTranslucency(
 		return;
 	}
 
+	const FSceneViewFamily& ViewFamily = *InViews[0].Family;
+
 	RDG_EVENT_SCOPE_STAT(GraphBuilder, Translucency, "RenderTranslucency");
 	RDG_GPU_STAT_SCOPE(GraphBuilder, Translucency);
 	DynamicRenderScaling::FRDGScope DynamicTranslucencyResolutionScope(GraphBuilder, GDynamicTranslucencyResolution);
 
 	FRDGTextureRef SceneColorCopyTexture = nullptr;
-	const bool bIsTranslucentHoldoutEnabled = IsPrimitiveAlphaHoldoutEnabledForAnyView(Views);
+	const bool bIsTranslucentHoldoutEnabled = IsPrimitiveAlphaHoldoutEnabledForAnyView(InViews);
 
 	if (EnumHasAnyFlags(ViewsToRender, ETranslucencyView::AboveWater))
 	{
-		SceneColorCopyTexture = AddCopySceneColorPass(GraphBuilder, Views, SceneTextures.Color, /*WithAlpha*/ bIsTranslucentHoldoutEnabled);
+		SceneColorCopyTexture = AddCopySceneColorPass(GraphBuilder, InViews, SceneTextures.Color, /*WithAlpha*/ bIsTranslucentHoldoutEnabled);
 	}
 
 	// Create a shared depth texture at the correct resolution.
@@ -1816,9 +1886,9 @@ void FDeferredShadingSceneRenderer::RenderTranslucency(
 			GFastVRamConfig.SeparateTranslucencyModulate); // TODO: this should be SeparateTranslucency, but is what the code was doing
 
 		// Downscale the depth buffer for each individual view, but shared accross all translucencies.
-		for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ++ViewIndex)
+		for (int32 ViewIndex = 0; ViewIndex < InViews.Num(); ++ViewIndex)
 		{
-			FViewInfo& View = Views[ViewIndex];
+			FViewInfo& View = InViews[ViewIndex];
 			const ETranslucencyView TranslucencyView = GetTranslucencyView(View);
 
 			if (!ShouldRenderTranslucentView(View, TranslucencyView, ViewsToRender))
@@ -1842,29 +1912,29 @@ void FDeferredShadingSceneRenderer::RenderTranslucency(
 
 	if (ViewFamily.AllowTranslucencyAfterDOF())
 	{
-		RenderTranslucencyInner(GraphBuilder, SceneTextures, TranslucentLightingVolumeTextures, OutTranslucencyResourceMap, OutSharedDepthTexture, ViewsToRender, SceneColorCopyTexture, ETranslucencyPass::TPT_TranslucencyStandard, InstanceCullingManager, bStandardTranslucentCanRenderSeparate);
+		RenderTranslucencyInner(Renderer, GraphBuilder, SceneTextures, TranslucentLightingVolumeTextures, OutTranslucencyResourceMap, OutSharedDepthTexture, InViews, ViewsToRender, SeparateTranslucencyDimensions, SceneColorCopyTexture, ETranslucencyPass::TPT_TranslucencyStandard, InstanceCullingManager, bStandardTranslucentCanRenderSeparate);
 		if (ViewFamily.AllowStandardTranslucencySeparated() && bStandardTranslucentCanRenderSeparate)
 		{
-			RenderTranslucencyInner(GraphBuilder, SceneTextures, TranslucentLightingVolumeTextures, OutTranslucencyResourceMap, OutSharedDepthTexture, ViewsToRender, SceneColorCopyTexture, ETranslucencyPass::TPT_TranslucencyStandardModulate, InstanceCullingManager, bStandardTranslucentCanRenderSeparate);
+			RenderTranslucencyInner(Renderer, GraphBuilder, SceneTextures, TranslucentLightingVolumeTextures, OutTranslucencyResourceMap, OutSharedDepthTexture, InViews, ViewsToRender, SeparateTranslucencyDimensions, SceneColorCopyTexture, ETranslucencyPass::TPT_TranslucencyStandardModulate, InstanceCullingManager, bStandardTranslucentCanRenderSeparate);
 		}
 
 		if (GetHairStrandsComposition() == EHairStrandsCompositionType::AfterTranslucentBeforeTranslucentAfterDOF)
 		{
-			RenderHairComposition(GraphBuilder, Views, SceneTextures.Color.Target, SceneTextures.Depth.Target, SceneTextures.Velocity, *OutTranslucencyResourceMap);
+			RenderHairComposition(GraphBuilder, InViews, SceneTextures.Color.Target, SceneTextures.Depth.Target, SceneTextures.Velocity, *OutTranslucencyResourceMap);
 		}
-		RenderTranslucencyInner(GraphBuilder, SceneTextures, TranslucentLightingVolumeTextures, OutTranslucencyResourceMap, OutSharedDepthTexture, ViewsToRender, SceneColorCopyTexture, ETranslucencyPass::TPT_TranslucencyAfterDOF, InstanceCullingManager, bStandardTranslucentCanRenderSeparate);
-		RenderTranslucencyInner(GraphBuilder, SceneTextures, TranslucentLightingVolumeTextures, OutTranslucencyResourceMap, OutSharedDepthTexture, ViewsToRender, SceneColorCopyTexture, ETranslucencyPass::TPT_TranslucencyAfterDOFModulate, InstanceCullingManager, bStandardTranslucentCanRenderSeparate);
-		RenderTranslucencyInner(GraphBuilder, SceneTextures, TranslucentLightingVolumeTextures, OutTranslucencyResourceMap, OutSharedDepthTexture, ViewsToRender, SceneColorCopyTexture, ETranslucencyPass::TPT_TranslucencyAfterMotionBlur, InstanceCullingManager, bStandardTranslucentCanRenderSeparate);
+		RenderTranslucencyInner(Renderer, GraphBuilder, SceneTextures, TranslucentLightingVolumeTextures, OutTranslucencyResourceMap, OutSharedDepthTexture, InViews, ViewsToRender, SeparateTranslucencyDimensions, SceneColorCopyTexture, ETranslucencyPass::TPT_TranslucencyAfterDOF, InstanceCullingManager, bStandardTranslucentCanRenderSeparate);
+		RenderTranslucencyInner(Renderer, GraphBuilder, SceneTextures, TranslucentLightingVolumeTextures, OutTranslucencyResourceMap, OutSharedDepthTexture, InViews, ViewsToRender, SeparateTranslucencyDimensions, SceneColorCopyTexture, ETranslucencyPass::TPT_TranslucencyAfterDOFModulate, InstanceCullingManager, bStandardTranslucentCanRenderSeparate);
+		RenderTranslucencyInner(Renderer, GraphBuilder, SceneTextures, TranslucentLightingVolumeTextures, OutTranslucencyResourceMap, OutSharedDepthTexture, InViews, ViewsToRender, SeparateTranslucencyDimensions, SceneColorCopyTexture, ETranslucencyPass::TPT_TranslucencyAfterMotionBlur, InstanceCullingManager, bStandardTranslucentCanRenderSeparate);
 	}
 	else // Otherwise render translucent primitives in a single bucket.
 	{
-		RenderTranslucencyInner(GraphBuilder, SceneTextures, TranslucentLightingVolumeTextures, OutTranslucencyResourceMap, OutSharedDepthTexture, ViewsToRender, SceneColorCopyTexture, ETranslucencyPass::TPT_AllTranslucency, InstanceCullingManager, bStandardTranslucentCanRenderSeparate);
+		RenderTranslucencyInner(Renderer, GraphBuilder, SceneTextures, TranslucentLightingVolumeTextures, OutTranslucencyResourceMap, OutSharedDepthTexture, InViews, ViewsToRender, SeparateTranslucencyDimensions, SceneColorCopyTexture, ETranslucencyPass::TPT_AllTranslucency, InstanceCullingManager, bStandardTranslucentCanRenderSeparate);
 	}
 
 	if (bIsTranslucentHoldoutEnabled && SceneColorCopyTexture)
 	{
 		// Render the translucent holdout background visibility to the alpha channel of SceneColor.
-		RenderTranslucencyInner(GraphBuilder, SceneTextures, TranslucentLightingVolumeTextures, OutTranslucencyResourceMap, OutSharedDepthTexture, ViewsToRender, SceneColorCopyTexture, ETranslucencyPass::TPT_TranslucencyHoldout, InstanceCullingManager, bStandardTranslucentCanRenderSeparate);
+		RenderTranslucencyInner(Renderer, GraphBuilder, SceneTextures, TranslucentLightingVolumeTextures, OutTranslucencyResourceMap, OutSharedDepthTexture, InViews, ViewsToRender, SeparateTranslucencyDimensions, SceneColorCopyTexture, ETranslucencyPass::TPT_TranslucencyHoldout, InstanceCullingManager, bStandardTranslucentCanRenderSeparate);
 	}
 }
 

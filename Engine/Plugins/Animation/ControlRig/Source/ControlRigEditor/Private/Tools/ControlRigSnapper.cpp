@@ -1,7 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Tools/ControlRigSnapper.h"
-#include "Tools/ControlRigTweener.h" //remove
 
 #include "Channels/MovieSceneFloatChannel.h"
 #include "ControlRig.h"
@@ -30,10 +29,12 @@
 #include "MovieSceneToolHelpers.h"
 #include "LevelSequencePlayer.h"
 #include "LevelSequenceActor.h"
-#include "Tools/BakingHelper.h"
 #include "Containers/SortedMap.h"
-#include "TransformConstraint.h"
 #include "Sequencer/ControlRigSequencerHelpers.h"
+#include "Sequencer/EditModeAnimationUtil.h"
+#include "SequencerBakingSetupRestore.h"
+#include "Transform/TransformConstraint.h"
+#include "Transform/TransformConstraintUtil.h"
 #include "Constraints/MovieSceneConstraintChannelHelper.inl"
 
 
@@ -109,7 +110,7 @@ int32 FControlRigSnapperSelection::NumSelected() const
 
 TWeakPtr<ISequencer> FControlRigSnapper::GetSequencer()
 {
-	return FBakingHelper::GetSequencer();
+	return UE::AnimationEditMode::GetSequencer();
 }
 
 static bool LocalGetControlRigControlTransforms(IMovieScenePlayer* Player, const TOptional<FFrameNumber>& CurrentFrame, UMovieSceneSequence* MovieSceneSequence, FMovieSceneSequenceIDRef Template, FMovieSceneSequenceTransform& RootToLocalTransform,
@@ -140,7 +141,7 @@ static bool LocalGetControlRigControlTransforms(IMovieScenePlayer* Player, const
 		{
 			const FFrameNumber& FrameNumber = Frames[Index];
 			double DeltaTime = 0.0;
-			if (CurrentFrame.IsSet() == false || CurrentFrame.GetValue() != FrameNumber)
+			if ((Index != 0) || (CurrentFrame.IsSet() == false || CurrentFrame.GetValue() != FrameNumber))
 			{
 				FFrameTime GlobalTime = LocalToRootTransform.TryTransformTime(FrameNumber).Get(FrameNumber); //player evals in root time so need to go back to it.
 
@@ -171,7 +172,7 @@ bool FControlRigSnapper::GetControlRigControlTransforms(ISequencer* Sequencer,  
 	{
 		FMovieSceneSequenceIDRef Template = Sequencer->GetFocusedTemplateID();
 		FMovieSceneSequenceTransform RootToLocalTransform = Sequencer->GetFocusedMovieSceneSequenceTransform();
-		TOptional<FFrameNumber> FrameNumber;
+		TOptional<FFrameNumber> FrameNumber = Sequencer->GetLocalTime().Time.RoundToFrame();
 		return LocalGetControlRigControlTransforms(Sequencer, FrameNumber, Sequencer->GetFocusedMovieSceneSequence(), Template, RootToLocalTransform,
 			ControlRig, ControlName, Frames, ParentTransforms, OutTransforms);
 	
@@ -182,7 +183,7 @@ bool FControlRigSnapper::GetControlRigControlTransforms(ISequencer* Sequencer,  
 bool FControlRigSnapper::GetControlRigControlTransforms(UWorld* World,ULevelSequence* LevelSequence, UControlRig* ControlRig, const FName& ControlName,
 	const TArray<FFrameNumber>& Frames, const TArray<FTransform>& ParentTransforms, TArray<FTransform>& OutTransforms)
 {
-	if (LevelSequence)
+	if (LevelSequence && Frames.Num() > 0)
 	{
 		ALevelSequenceActor* OutActor;
 		FMovieSceneSequencePlaybackSettings Settings;
@@ -215,7 +216,7 @@ struct FGuidAndActor
 		{
 			return false;
 		}
-
+		TransformSection->Modify();
 		// fill parent transforms
 		TArray<FTransform> ParentWorldTransforms; 
 		AActor* ParentActor = Actor->GetAttachParentActor();
@@ -236,9 +237,10 @@ struct FGuidAndActor
 		}
 
 		// fill channels to key
-		EMovieSceneTransformChannel Channels;
+		EMovieSceneTransformChannel Channels = EMovieSceneTransformChannel::AllTransform;
 		if (SnapSettings)
 		{
+			Channels = EMovieSceneTransformChannel::None;
 			if (SnapSettings->bSnapPosition)
 			{
 				EnumAddFlags(Channels, EMovieSceneTransformChannel::Translation);
@@ -250,6 +252,10 @@ struct FGuidAndActor
 			if (SnapSettings->bSnapScale)
 			{
 				EnumAddFlags(Channels, EMovieSceneTransformChannel::Scale);
+			}
+			if (Channels == EMovieSceneTransformChannel::None)
+			{
+				return false;
 			}
 		}
 
@@ -287,7 +293,7 @@ struct FGuidAndActor
 				}
 				Sequencer->GetEvaluationTemplate().EvaluateSynchronousBlocking(Context);
 				Controller.EvaluateAllConstraints();
-				FTransformConstraintUtils::UpdateTransformBasedOnConstraint(CurrentTransform, SceneComponent);
+				UE::TransformConstraintUtil::UpdateTransformBasedOnConstraint(CurrentTransform, SceneComponent);
 			}
 		}
 
@@ -353,8 +359,9 @@ static bool CalculateWorldTransformsFromParents(ISequencer* Sequencer, const FCo
 
 				//just do first for now but may do average later.
 				FControlRigSnapper Snapper;
-				for (const FName& Name : ControlRigAndSelection.ControlNames)
+				if (ControlRigAndSelection.ControlNames.Num() > 0)
 				{
+					const FName& Name = ControlRigAndSelection.ControlNames[0];
 					Snapper.GetControlRigControlTransforms(Sequencer, ControlRig, Name, Frames, ParentTransforms, OutParentWorldTransforms);
 					return true;
 				}
@@ -520,6 +527,7 @@ bool FControlRigSnapper::SnapIt(FFrameNumber StartFrame, FFrameNumber EndFrame,c
 		TSharedPtr<ISequencer> Sequencer = InSequencer.Pin();
 		UMovieScene* MovieScene = Sequencer->GetFocusedMovieSceneSequence()->GetMovieScene();
 
+	
 		TArray<FFrameNumber> Frames;
 		if (SnapSettings && SnapSettings->BakingKeySettings == EBakingKeySettings::AllFrames)
 		{
@@ -547,11 +555,11 @@ bool FControlRigSnapper::SnapIt(FFrameNumber StartFrame, FFrameNumber EndFrame,c
 			return false;
 		}
 
+		//if in subsquence and we want to, turn on ShouldEvaluateSubSequencesInIsolation, use the following object for that
+		//disabling this for nowUE::Sequencer::FSequencerBakingSetupRestore RestoreBaking(Sequencer);
+
 		FScopedTransaction ScopedTransaction(LOCTEXT("SnapAnimation", "Snap Animation"));
-
-		
-		MovieScene->Modify();
-
+	
 		//need to make sure binding is setup
 		Sequencer->ForceEvaluate();
 		
@@ -746,6 +754,9 @@ bool FControlRigSnapper::SnapIt(FFrameNumber StartFrame, FFrameNumber EndFrame,c
 	}
 	return true;
 }
+
+
+
 
 
 

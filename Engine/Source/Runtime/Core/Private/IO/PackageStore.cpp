@@ -129,6 +129,15 @@ FPackageStoreEntryResource FPackageStoreEntryResource::FromCbObject(FCbObjectVie
 	return Entry;
 }
 
+FPackageStoreEntryResource FPackageStoreEntryResource::CreateEmptyPackage(FName PackageName, bool bHasCookError)
+{
+	FPackageStoreEntryResource Entry;
+	Entry.PackageName = PackageName;
+	Entry.PackageId = FPackageId::FromName(PackageName);
+	Entry.Flags = bHasCookError ? EPackageStoreEntryFlags::HasCookError : EPackageStoreEntryFlags::None;
+	return Entry;
+}
+
 thread_local int32 FPackageStore::ThreadReadCount = 0;
 
 FPackageStoreReadScope::FPackageStoreReadScope(FPackageStore& InPackageStore)
@@ -184,11 +193,16 @@ EPackageStoreEntryStatus FPackageStore::GetPackageStoreEntry(FPackageId PackageI
 	for (const FBackendAndPriority& Backend : Backends)
 	{
 		EPackageStoreEntryStatus Status = Backend.Value->GetPackageStoreEntry(PackageId, PackageName, OutPackageStoreEntry);
-		if (Status >= EPackageStoreEntryStatus::Pending)
+		const bool bContinueSearch = 
+			Status == EPackageStoreEntryStatus::None || 
+			Status == EPackageStoreEntryStatus::Missing;
+
+		if (!bContinueSearch)
 		{
 			return Status;
 		}
 	}
+
 	return EPackageStoreEntryStatus::Missing;
 }
 
@@ -203,6 +217,19 @@ bool FPackageStore::GetPackageRedirectInfo(FPackageId PackageId, FName& OutSourc
 		}
 	}
 	return false;
+}
+
+TConstArrayView<uint32> FPackageStore::GetSoftReferences(FPackageId PackageId, TConstArrayView<FPackageId>& OutPackageIds)
+{
+	check(ThreadReadCount);
+	for (const FBackendAndPriority& Backend : Backends)
+	{
+		if (TConstArrayView<uint32> SoftRefs = Backend.Value->GetSoftReferences(PackageId, OutPackageIds); !SoftRefs.IsEmpty())
+		{
+			return SoftRefs;
+		}
+	}
+	return TConstArrayView<uint32>();
 }
 
 FPackageStoreBackendContext::FPendingEntriesAddedEvent& FPackageStore::OnPendingEntriesAdded()

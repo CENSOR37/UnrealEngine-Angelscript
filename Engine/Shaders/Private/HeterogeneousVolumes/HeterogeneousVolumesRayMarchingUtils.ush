@@ -1,5 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+// Change this to force shader recompilation
+#pragma message("UESHADERMETADATA_VERSION 498251B5-BC1F-4250-A0A2-7BB218050A9A")
+
 #include "HeterogeneousVolumesRayMarchingTypes.ush"
 #include "HeterogeneousVolumesTracingUtils.ush"
 #include "HeterogeneousVolumesTransmittanceVolumeUtils.ush"
@@ -30,26 +33,26 @@
 #define DIM_USE_ADAPTIVE_VOLUMETRIC_SHADOW_MAP 0
 #endif // DIM_USE_ADAPTIVE_VOLUMETRIC_SHADOW_MAP
 
-#define APPLY_FOG_INSCATTERING_OFF 0
-#define APPLY_FOG_INSCATTERING_REFERENCE 1
-#define APPLY_FOG_INSCATTERING_STOCHASTIC 2
-
-#ifndef APPLY_FOG_INSCATTERING
-#define APPLY_FOG_INSCATTERING APPLY_FOG_INSCATTERING_OFF
-#endif // APPLY_FOG_INSCATTERING
-
-#ifndef IS_OFFLINE_RENDER
-#define IS_OFFLINE_RENDER 0
-#endif // IS_OFFLINE_RENDER
-
 #if DIM_USE_ADAPTIVE_VOLUMETRIC_SHADOW_MAP
 #include "HeterogeneousVolumesAdaptiveVolumetricShadowMapSampling.ush"
 #include "HeterogeneousVolumesAdaptiveVolumetricShadowMapSampler.ush"
 #endif // DIM_USE_ADAPTIVE_VOLUMETRIC_SHADOW_MAP
 
-#if APPLY_FOG_INSCATTERING
 #include "../HeightFogCommon.ush"
-#endif // APPLY_FOG_INSCATTERING
+
+float3 GetWorldVoxelSizeOfLightingCache()
+{
+	float3 WorldVoxelSize = 0;
+	float3 LightingCacheResolutionAsFloat3 = GetLightingCacheResolution();
+	if (all(LightingCacheResolutionAsFloat3 > 0))
+	{
+		float3 VolumeBounds = 2.0f * GetLocalBoundsExtent();
+		float3 VoxelSize = VolumeBounds * rcp(LightingCacheResolutionAsFloat3);
+		WorldVoxelSize = mul(float4(VoxelSize, 0), GetLocalToWorld()).xyz;
+	}
+
+	return WorldVoxelSize;
+}
 
 float CalcShadowBias()
 {
@@ -244,6 +247,24 @@ float3 ComputeTransmittance(
 	return Transmittance;
 }
 
+float3 ComputeIndirectInscattering(
+	float3 WorldPosition,
+	float3 WorldRayDirection
+)
+{
+	FTwoBandSHVectorRGB TranslucencyGISH = GetTranslucencyGIVolumeLighting(DFPromote(WorldPosition), PrimaryView.WorldToClip, true);
+
+	FTwoBandSHVector RotatedHGZonalHarmonic;
+	float3 CameraVector = -WorldRayDirection;
+	float PhaseG = 0.0;
+	RotatedHGZonalHarmonic.V = float4(1.0f, CameraVector.y, CameraVector.z, CameraVector.x) * float4(1.0f, PhaseG, PhaseG, PhaseG);
+	float3 IndirectInscattering = max(DotSH(TranslucencyGISH, RotatedHGZonalHarmonic), 0) / PI;
+	IndirectInscattering *= GetIndirectInscatteringFactor();
+
+	// Note: Phase is accounted for in spherical hamonic calculation
+	return IndirectInscattering * EvalAmbientOcclusion(WorldPosition);
+}
+
 float3 ComputeInscattering(
 	float3 WorldPosition,
 	FDeferredLightData LightData,
@@ -253,17 +274,6 @@ float3 ComputeInscattering(
 	bool bApplyShadowTransmittance
 )
 {
-	float3 Inscattering = 0.0;
-
-#if DIM_USE_INSCATTERING_VOLUME
-	float3 LocalShadowRayOrigin = mul(float4(WorldPosition, 1.0), GetWorldToLocal()).xyz;
-	float3 LocalBoundsMin = GetLocalBoundsOrigin() - GetLocalBoundsExtent();
-	float3 TransmittanceUVW = saturate((LocalShadowRayOrigin - LocalBoundsMin) / (2.0 * GetLocalBoundsExtent()));
-	float MipLevel = 0;
-
-	Inscattering = SampleLightingCache(TransmittanceUVW, MipLevel) * View.OneOverPreExposure;
-
-#else // DIM_USE_INSCATTERING_VOLUME
 	float3 L = LightData.Direction;
 	//float3 ToLight = L * RayMarchingContext.MaxShadowTraceDistance;
 	float3 ToLight = L * 10000;
@@ -287,13 +297,21 @@ float3 ComputeInscattering(
 	}
 
 	float HardSurfaceShadowFactor = ComputeHardSurfaceShadowFactor(TranslatedWorldPosition, LightData, LightType);
-	Inscattering = LightData.Color * LightAttenuation * HardSurfaceShadowFactor;
+	float3 Inscattering = LightData.Color * LightAttenuation * HardSurfaceShadowFactor;
 	if (any(Inscattering > 0.0) && bApplyShadowTransmittance)
 	{
 		float3 BiasedWorldPosition = WorldPosition + L * WorldShadowBias;
 		Inscattering *= ComputeTransmittance(BiasedWorldPosition, ToLight, MaxStepCount);
 	}
-#endif // DIM_USE_INSCATTERING_VOLUME
+
+	if (GetIndirectLightingMode() == INDIRECT_LIGHTING_MODE_LIGHTING_CACHE)
+	{
+		float3 WorldRayDirection = normalize(WorldPosition - PrimaryView.TranslatedWorldCameraOrigin);
+		float3 IndirectInscattering = ComputeIndirectInscattering(WorldPosition, WorldRayDirection);
+		// Phase is already accounted for, so add a correction factor
+		float IsotropicPhaseRcp = 4.0 * PI;
+		Inscattering += IndirectInscattering * IsotropicPhaseRcp;
+	}
 
 	return Inscattering;
 }
@@ -345,11 +363,44 @@ void RayMarchSingleScattering(
 )
 {
 	LocalScatterTMin = RayMarchingContext.LocalRayTMax;
-#if APPLY_FOG_INSCATTERING != APPLY_FOG_INSCATTERING_OFF
+
 	float3 FogRadiance = 0;
 	float3 PrevTransmittance = Transmittance;
 	float4 PrevCombinedFog = 0;
-#endif // #if APPLY_FOG_INSCATTERING
+	float WorldFogHitT[] = {
+		RayMarchingContext.LocalRayTMin * RayMarchingContext.LocalToWorldScale,
+		RayMarchingContext.LocalRayTMax * RayMarchingContext.LocalToWorldScale
+	};
+
+	float4 FogHitRadiance[] = {
+		float4(0.0, 0.0, 0.0, 0.0),
+		float4(0.0, 0.0, 0.0, 0.0)
+	};
+
+	if (GetFogInscatteringMode() == FOG_INSCATTERING_MODE_LINEAR_APPROX)
+	{
+		UNROLL
+		for (int i = 0; i < 2; ++i)
+		{
+			float3 CameraRelative_WorldPosition = RayMarchingContext.WorldRayDirection * WorldFogHitT[i];
+			float4 HeightFog = float4(0, 0, 0, 1);
+			if (ShouldApplyHeightFog())
+			{
+				HeightFog = CalculateHeightFog(CameraRelative_WorldPosition);
+			}
+
+			float4 CombinedFog = HeightFog;
+			if (ShouldApplyVolumetricFog() && FogStruct.ApplyVolumetricFog > 0)
+			{
+				float3 WorldPosition = CameraRelative_WorldPosition + RayMarchingContext.WorldRayOrigin;
+				const uint EyeIndex = 0;
+				float3 VolumeUV = ComputeVolumeUV_DEPRECATED(WorldPosition, DFHackToFloat(PrimaryView.WorldToClip));
+				CombinedFog = CombineVolumetricFog(HeightFog, VolumeUV, EyeIndex, WorldFogHitT[i]);
+			}
+
+			FogHitRadiance[i] = CombinedFog;
+		}
+	}
 
 	float WorldShadowBias = CalcShadowBias();
 	//float WorldShadowBias = View.GeneralPurposeTweak;
@@ -357,6 +408,8 @@ void RayMarchSingleScattering(
 	float JitterSize = StepSize * RayMarchingContext.Jitter;
 	// Reuse jitter as random sample
 	float RandomSample = RayMarchingContext.Jitter;
+
+	bool bFirstScatterEvent = true;
 
 	for (uint StepIndex = 0; StepIndex < StepCount; ++StepIndex)
 	{
@@ -371,47 +424,44 @@ void RayMarchSingleScattering(
 		float WorldHitT = LocalHitT * RayMarchingContext.LocalToWorldScale;
 		float3 LocalPosition = RayMarchingContext.LocalRayOrigin + RayMarchingContext.LocalRayDirection * LocalHitT;
 		float3 WorldPosition = RayMarchingContext.WorldRayOrigin + RayMarchingContext.WorldRayDirection * WorldHitT;
-#if IS_OFFLINE_RENDER
-		float3 FilterWidth = 1.0;
-		float Rand = RandomSequence_GenerateSample1D(RayMarchingContext.RandSequence);
-		int StochasticFilteringMode = GetStochasticFilteringMode();
-		FVolumeSampleContext SampleContext = CreateVolumeSampleContext(LocalPosition, WorldPosition, FilterWidth, RayMarchingContext.MipLevel, Rand, StochasticFilteringMode);
-#else
-	#if USE_ANALYTIC_DERIVATIVES
-		float3 WorldPosition_DDX = RayMarchingContext.WorldRayOrigin + RayMarchingContext.WorldRayDirection_DDX * WorldHitT;
-		float3 WorldPosition_DDY = RayMarchingContext.WorldRayOrigin + RayMarchingContext.WorldRayDirection_DDY * WorldHitT;
-		WorldPosition_DDX -= WorldPosition;
-		WorldPosition_DDY -= WorldPosition;
-	#else
-		float3 WorldPosition_DDX = 0.0;
-		float3 WorldPosition_DDY = 0.0;
-	#endif // USE_ANALYTIC_DERIVATIVES
 
-		FVolumeSampleContext SampleContext = CreateVolumeSampleContext(LocalPosition, WorldPosition, WorldPosition_DDX, WorldPosition_DDY, RayMarchingContext.MipLevel);
-#endif // IS_OFFLINE_RENDER
+		FVolumeSampleContext SampleContext;
+		if (IsOfflineRender())
+		{
+			float3 FilterWidth = 1.0;
+			float Rand = RandomSequence_GenerateSample1D(RayMarchingContext.RandSequence);
+			int StochasticFilteringMode = GetStochasticFilteringMode();
+			SampleContext = CreateVolumeSampleContext(LocalPosition, WorldPosition, FilterWidth, RayMarchingContext.MipLevel, Rand, StochasticFilteringMode);
+		}
+		else
+		{
+#if USE_ANALYTIC_DERIVATIVES
+			float3 WorldPosition_DDX = RayMarchingContext.WorldRayOrigin + RayMarchingContext.WorldRayDirection_DDX * WorldHitT;
+			float3 WorldPosition_DDY = RayMarchingContext.WorldRayOrigin + RayMarchingContext.WorldRayDirection_DDY * WorldHitT;
+			WorldPosition_DDX -= WorldPosition;
+			WorldPosition_DDY -= WorldPosition;
+#else
+			float3 WorldPosition_DDX = 0.0;
+			float3 WorldPosition_DDY = 0.0;
+#endif // USE_ANALYTIC_DERIVATIVES
+
+			SampleContext = CreateVolumeSampleContext(LocalPosition, WorldPosition, WorldPosition_DDX, WorldPosition_DDY, RayMarchingContext.MipLevel);
+		}
 
 		if (RayMarchingContext.bApplyEmissionAndTransmittance)
 		{
 			float3 Emission = SampleEmission(SampleContext);
 			Radiance += Emission * StepSize * Transmittance;
 
-#if DIM_USE_LUMEN_GI
-			FTwoBandSHVectorRGB TranslucencyGISH = GetTranslucencyGIVolumeLighting(DFPromote(WorldPosition), PrimaryView.WorldToClip, true);
+			if (GetIndirectLightingMode() == INDIRECT_LIGHTING_MODE_SINGLE_SCATTERING)
+			{
+				float3 IndirectInscattering = ComputeIndirectInscattering(WorldPosition, RayMarchingContext.WorldRayDirection);
+				float3 Extinction = SampleExtinction(SampleContext);
+				float3 Albedo = SampleAlbedo(SampleContext);
+				float3 ScatteringCoefficient = Albedo * Extinction;
 
-			FTwoBandSHVector RotatedHGZonalHarmonic;
-			float3 CameraVector = normalize(RayMarchingContext.WorldRayDirection);
-			float PhaseG = 0.0;
-			RotatedHGZonalHarmonic.V = float4(1.0f, CameraVector.y, CameraVector.z, CameraVector.x) * float4(1.0f, PhaseG, PhaseG, PhaseG);
-			float3 IndirectInscattering = max(DotSH(TranslucencyGISH, RotatedHGZonalHarmonic), 0) / PI;
-
-			float3 Extinction = SampleExtinction(SampleContext);
-			float3 Albedo = SampleAlbedo(SampleContext);
-			float3 ScatteringCoefficient = Albedo * Extinction;
-			float AmbientOcclusion = EvalAmbientOcclusion(WorldPosition);
-
-			// Note: Phase is accounted for in spherical hamonic calculation
-			Radiance += IndirectInscattering * AmbientOcclusion * ScatteringCoefficient * Transmittance * StepSize;
-#endif // DIM_USE_LUMEN_GI
+				Radiance += IndirectInscattering * ScatteringCoefficient * Transmittance * StepSize;
+			}
 		}
 
 		float3 Extinction = SampleExtinction(SampleContext);
@@ -423,20 +473,29 @@ void RayMarchSingleScattering(
 			float3 Albedo = SampleAlbedo(SampleContext);
 			if (any(Albedo > 0.0))
 			{
+#if DIM_USE_INSCATTERING_VOLUME
+				float3 LocalShadowRayOrigin = mul(float4(WorldPosition, 1.0), GetWorldToLocal()).xyz;
+				float3 LocalBoundsMin = GetLocalBoundsOrigin() - GetLocalBoundsExtent();
+				float3 TransmittanceUVW = saturate((LocalShadowRayOrigin - LocalBoundsMin) / (2.0 * GetLocalBoundsExtent()));
+				float MipLevel = 0;
+
+				float3 Inscattering = SampleLightingCache(TransmittanceUVW, MipLevel) * View.OneOverPreExposure;
+#else
 				float3 Inscattering = ComputeInscattering(WorldPosition, LightData, LightType, RayMarchingContext.MaxStepCount, WorldShadowBias, RayMarchingContext.bApplyShadowTransmittance);
+#endif
 
 				float3 ScatteringCoefficient = Albedo * Extinction;
 				float IsotropicPhase = 1.0 / (4.0 * PI);
 				RadianceSample = Inscattering * ScatteringCoefficient * IsotropicPhase * Transmittance * StepSize;
 			}
-
+#if 0
 			// Stochastically decide to record scatter position
 			if (any(Transmittance < RandomSample))
 			{
 				LocalScatterTMin = min(LocalHitT, LocalScatterTMin);
 			}
-
-#if APPLY_FOG_INSCATTERING == APPLY_FOG_INSCATTERING_REFERENCE
+#endif
+			if (GetFogInscatteringMode() == FOG_INSCATTERING_MODE_REFERENCE)
 			{
 				float WorldRayT = LocalHitT * RayMarchingContext.LocalToWorldScale;
 				float3 CameraRelative_WorldPosition = RayMarchingContext.WorldRayDirection * WorldRayT;
@@ -465,7 +524,22 @@ void RayMarchSingleScattering(
 
 				PrevCombinedFog = CombinedFog;
 			}
-#endif // APPLY_FOG_INSCATTERING_REFERENCE
+			else if (GetFogInscatteringMode() == FOG_INSCATTERING_MODE_LINEAR_APPROX)
+			{
+				float WorldRayT = LocalHitT * RayMarchingContext.LocalToWorldScale;
+				float Weight = saturate((WorldRayT - WorldFogHitT[0]) / (WorldFogHitT[1] - WorldFogHitT[0]));
+				float4 CombinedFog = lerp(FogHitRadiance[0], FogHitRadiance[1], Weight);
+
+				// Attenuate RadianceSample
+				RadianceSample *= CombinedFog.a;
+
+				// Add FogRadiance
+				float3 DeltaTransmittance = clamp(Transmittance / PrevTransmittance, 0.0, 1.0);
+				float3 DeltaFogRadiance = CombinedFog.rgb - PrevCombinedFog.rgb;
+				FogRadiance += DeltaFogRadiance * DeltaTransmittance;
+
+				PrevCombinedFog = CombinedFog;
+			}
 
 			// Accumulate radiance
 			Radiance += RadianceSample;
@@ -475,6 +549,19 @@ void RayMarchSingleScattering(
 		//Transmittance = AVSM_Sampler4_Eval_NoInterpolation(TransmittanceSampler, WorldHitT);
 		Transmittance = AVSM_Sampler4_Eval(TransmittanceSampler, WorldHitT);
 #else
+		if (any(Extinction > 0.0))
+		{
+			// NOTE: Trimming the end point is too aggressive for exponential interpolation
+			//RayMarchingContext.LocalScatterT1 = LocalHitT;
+			RayMarchingContext.LocalScatterT1 = RayMarchingContext.LocalRayTMax;
+			if (bFirstScatterEvent)
+			{
+				RayMarchingContext.LocalScatterT0 = LocalScatterTMin = LocalHitT;
+				RayMarchingContext.Transmittance0 = Transmittance;
+				bFirstScatterEvent = false;
+			}
+		}
+
 		// Accumulate transmittance for the next evaluation
 		Transmittance *= exp(-Extinction * StepSize);
 #endif
@@ -489,45 +576,19 @@ void RayMarchSingleScattering(
 		LocalHitT += StepSize;
 	}
 
-#if APPLY_FOG_INSCATTERING == APPLY_FOG_INSCATTERING_STOCHASTIC
-	if (LocalScatterTMin < RayMarchingContext.LocalRayTMax)
+	if (GetFogInscatteringMode() != FOG_INSCATTERING_MODE_OFF)
 	{
-		float WorldRayT = LocalScatterTMin * RayMarchingContext.LocalToWorldScale;
+		// Simplifying terms to avoid vector division:
+		// float3 DeltaTransmittance = clamp(Transmittance / PrevTransmittance, 0.0, 1.0);
+		// float3 DeltaOpacity = 1.0 - DeltaTransmittance;
+		// float3 FogAlpha = PrevTransmittance * DeltaOpacity;
+		float3 FogAlpha = clamp(PrevTransmittance - Transmittance, 0.0, 1.0);
 
-		float3 CameraRelative_WorldPosition = RayMarchingContext.WorldRayDirection * WorldRayT;
-		float4 HeightFog = float4(0, 0, 0, 1);
-		if (ShouldApplyHeightFog())
-		{
-			HeightFog = CalculateHeightFog(CameraRelative_WorldPosition);
-		}
-
-		float4 CombinedFog = HeightFog;
-		if (ShouldApplyVolumetricFog() && FogStruct.ApplyVolumetricFog > 0)
-		{
-			float3 WorldPosition = CameraRelative_WorldPosition + RayMarchingContext.WorldRayOrigin;
-			const uint EyeIndex = 0;
-			float3 VolumeUV = ComputeVolumeUV_DEPRECATED(WorldPosition, DFHackToFloat(PrimaryView.WorldToClip));
-			CombinedFog = CombineVolumetricFog(HeightFog, VolumeUV, EyeIndex, WorldRayT);
-		}
-
-		// Attenuate Radiance by fog
-		Radiance *= CombinedFog.a;
-		FogRadiance = CombinedFog.rgb;
+		// Fogging in-scattering contribution is not currently attenuated by Heterogeneous Volumes
+		// for elements behind the subject. To prevent doubled contribution of in-scattering for 
+		// regions of low density (eg: silhouette edges), blending is interpreted as alpha-masking instead.
+		Radiance += FogRadiance.rgb * FogAlpha;
 	}
-#endif // APPLY_FOG_INSCATTERING
-
-#if APPLY_FOG_INSCATTERING != APPLY_FOG_INSCATTERING_OFF
-	// Simplifying terms to avoid vector division:
-	// float3 DeltaTransmittance = clamp(Transmittance / PrevTransmittance, 0.0, 1.0);
-	// float3 DeltaOpacity = 1.0 - DeltaTransmittance;
-	// float3 FogAlpha = PrevTransmittance * DeltaOpacity;
-	float3 FogAlpha = clamp(PrevTransmittance - Transmittance, 0.0, 1.0);
-
-	// Fogging in-scattering contribution is not currently attenuated by Heterogeneous Volumes
-	// for elements behind the subject. To prevent doubled contribution of in-scattering for 
-	// regions of low density (eg: silhouette edges), blending is interpreted as alpha-masking instead.
-	Radiance += FogRadiance.rgb * FogAlpha;
-#endif // APPLY_FOG_INSCATTERING
 }
 
 void RayMarchSingleScatteringReferenceFastPath(
@@ -564,6 +625,25 @@ void RayMarchSingleScatteringReferenceFastPath(
 		{
 			float3 Emission = SampleEmission(SampleContext);
 			Radiance += Emission * StepSize * Transmittance;
+
+#if DIM_USE_LUMEN_GI
+			FTwoBandSHVectorRGB TranslucencyGISH = GetTranslucencyGIVolumeLighting(DFPromote(WorldPosition), PrimaryView.WorldToClip, true);
+
+			FTwoBandSHVector RotatedHGZonalHarmonic;
+			float3 CameraVector = normalize(RayMarchingContext.WorldRayDirection);
+			float PhaseG = 0.0;
+			RotatedHGZonalHarmonic.V = float4(1.0f, CameraVector.y, CameraVector.z, CameraVector.x) * float4(1.0f, PhaseG, PhaseG, PhaseG);
+			float3 IndirectInscattering = max(DotSH(TranslucencyGISH, RotatedHGZonalHarmonic), 0) / PI;
+			IndirectInscattering *= GetIndirectInscatteringFactor();
+
+			float3 Extinction = SampleExtinction(SampleContext);
+			float3 Albedo = SampleAlbedo(SampleContext);
+			float3 ScatteringCoefficient = Albedo * Extinction;
+			float AmbientOcclusion = EvalAmbientOcclusion(WorldPosition);
+
+			// Note: Phase is accounted for in spherical hamonic calculation
+			Radiance += IndirectInscattering * AmbientOcclusion * ScatteringCoefficient * Transmittance * StepSize;
+#endif // DIM_USE_LUMEN_GI
 		}
 
 		// Radiance from in-scattering

@@ -112,6 +112,11 @@ static TAutoConsoleVariable<int32> CVarMinVertsToSplitNode(
 	8192,
 	TEXT("Controls the accuracy between culling and LOD accuracy and culling and CPU performance."));
 
+static TAutoConsoleVariable<bool> CVarApplyViewOcclusionCullToShadow(
+	TEXT("foliage.ApplyViewOcclusionCullToShadow"),
+	true,
+	TEXT("Re-use main view occlusion culling results to speed up the shadow view. Shadows for fully occluded objects may be missing."));
+
 static TAutoConsoleVariable<int32> CVarMaxOcclusionQueriesPerComponent(
 	TEXT("foliage.MaxOcclusionQueriesPerComponent"),
 	16,
@@ -1506,6 +1511,8 @@ void FHierarchicalStaticMeshSceneProxy::GetDynamicMeshElements(const TArray<cons
 
 	const FMatrix WorldToLocal = GetLocalToWorld().Inverse();
 
+	const bool bApplyViewOcclusionCullToShadow = CVarApplyViewOcclusionCullToShadow.GetValueOnAnyThread();
+
 	for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
 	{
 		if (VisibilityMap & (1 << ViewIndex))
@@ -1562,10 +1569,10 @@ void FHierarchicalStaticMeshSceneProxy::GetDynamicMeshElements(const TArray<cons
 
 					// Instanced stereo needs to use the right plane from the right eye when constructing the frustum bounds to cull against.
 					// Otherwise we'll cull objects visible in the right eye, but not the left.
-					if ((View->IsInstancedStereoPass() || View->bIsMobileMultiViewEnabled) && IStereoRendering::IsStereoEyeView(*View) && GEngine->StereoRenderingDevice.IsValid())
+					if (View->bIsSinglePassStereo && IStereoRendering::IsStereoEyeView(*View) && GEngine->StereoRenderingDevice.IsValid())
 					{
 						// TODO: Stereo culling frustum needs to use the culling origin instead of the view origin.
-						InstanceParams.ViewFrustumLocal = View->CullingFrustum;
+						InstanceParams.ViewFrustumLocal = View->GetCullingFrustum();
 						for (FPlane& Plane : InstanceParams.ViewFrustumLocal.Planes)
 						{
 							Plane = Plane.TransformBy(WorldToLocal);
@@ -1639,7 +1646,7 @@ void FHierarchicalStaticMeshSceneProxy::GetDynamicMeshElements(const TArray<cons
 				float MaxDrawDistanceScale = GetCachedScalabilityCVars().ViewDistanceScale;
 								
 				FVector AverageScale(InstanceParams.Tree[0].MinInstanceScale + (InstanceParams.Tree[0].MaxInstanceScale - InstanceParams.Tree[0].MinInstanceScale) / 2.0f);
-				FBoxSphereBounds ScaledBounds = RenderData->Bounds.TransformBy(FTransform(FRotator::ZeroRotator, FVector::ZeroVector, AverageScale));
+				FBoxSphereBounds ScaledBounds = RenderData->Bounds.TransformBy(FTransform(FQuat::Identity, FVector::ZeroVector, AverageScale));
 				float SphereRadius = ScaledBounds.SphereRadius + InstanceParams.MaxWPODisplacement;
 
 				float FinalCull = MAX_flt;
@@ -1696,7 +1703,10 @@ void FHierarchicalStaticMeshSceneProxy::GetDynamicMeshElements(const TArray<cons
 					}
 				}
 
-				if (FirstOcclusionNode >= 0 && LastOcclusionNode >= 0 && FirstOcclusionNode <= LastOcclusionNode)
+				// Culling objects from the shadow view using main view occlusion culling results is technically wrong, but can give good perf improvements
+				// For VSM, it's likely better to turn this off as non-visible pages aren't rendered anyway and we care more about quality
+				bool bApplyOcclusionCull = !ElementParams.ShadowFrustum || bApplyViewOcclusionCullToShadow;
+				if (FirstOcclusionNode >= 0 && LastOcclusionNode >= 0 && FirstOcclusionNode <= LastOcclusionNode && bApplyOcclusionCull)
 				{
 					uint32 ViewId = View->GetViewKey();
 					const FFoliageOcclusionResults* OldResults = OcclusionResults.Find(ViewId);
@@ -1738,11 +1748,6 @@ void FHierarchicalStaticMeshSceneProxy::GetDynamicMeshElements(const TArray<cons
 #endif
 				{
 					SCOPE_CYCLE_COUNTER(STAT_FoliageTraversalTime);
-
-					// validate that the bounding box is layed out correctly in memory
-					check((const FVector4f*)&ClusterTree[0].BoundMin + 1 == (const FVector4f*)&ClusterTree[0].BoundMax); //-V594
-					//check(UPTRINT(&ClusterTree[0].BoundMin) % 16 == 0);
-					//check(UPTRINT(&ClusterTree[0].BoundMax) % 16 == 0);
 
 					int32 UseMinLOD = ClampedMinLOD;
 
@@ -2000,14 +2005,28 @@ const TArray<FBoxSphereBounds>* FHierarchicalStaticMeshSceneProxy::GetOcclusionQ
 	return &OcclusionBounds;
 }
 
+bool FHierarchicalStaticMeshSceneProxy::GetInstanceDrawDistanceMinMax(FVector2f& OutDistanceMinMax) const
+{
+	// HISM already does distance culling before submitting instances, so there is no need to do distance culling on GPU as well.
+	// Also GPU distance culling breaks dithered fade out for HISM. This is because we apply fade out to instances only when they go 
+	// beyond the culling distance, and at that point they will be GPU culled!
+	// We could apply a tweak to the draw distance returned here to account for this. But there isn't really any point
+	// because we know that the correct distance culling is already applied on the CPU side. So any tweaking of the value would be
+	// to ensure that we don't cull. So we might as well just not do the work on the GPU, which is what happens when we return false here.
+	OutDistanceMinMax = FVector2f(0, 0);
+	return false;
+}
+
 FBoxSphereBounds UHierarchicalInstancedStaticMeshComponent::CalcBounds(const FTransform& BoundTransform) const
 {
 	ensure(BuiltInstanceBounds.IsValid || ClusterTreePtr->Num() == 0);
 
 	if (BuiltInstanceBounds.IsValid || UnbuiltInstanceBounds.IsValid)
 	{
-		FBoxSphereBounds Result = BuiltInstanceBounds + UnbuiltInstanceBounds;
-		return Result.TransformBy(BoundTransform);
+		FBoxSphereBounds Result = (BuiltInstanceBounds + UnbuiltInstanceBounds).TransformBy(BoundTransform);
+		Result.BoxExtent *= BoundsScale;
+		Result.SphereRadius *= BoundsScale;
+		return Result;
 	}
 	else
 	{
@@ -2081,13 +2100,7 @@ void UHierarchicalInstancedStaticMeshComponent::PostEditChangeChainProperty(FPro
 {
 	if ((PropertyChangedEvent.Property != NULL && PropertyChangedEvent.Property->GetFName() == "InstancingRandomSeed"))
 	{
-		// If we don't have a random seed for this instanced static mesh component yet, then go ahead and
-		// generate one now.  This will be saved with the static mesh component and used for future generation
-		// of random numbers for this component's instances. (Used by the PerInstanceRandom material expression)
-		while (InstancingRandomSeed == 0)
-		{
-			InstancingRandomSeed = FMath::Rand();
-		}
+		InitializeInstancingRandomSeed();
 	}
 
 	Super::PostEditChangeChainProperty(PropertyChangedEvent);
@@ -2445,6 +2458,9 @@ int32 UHierarchicalInstancedStaticMeshComponent::AddInstance(const FTransform& I
 {
 	SCOPE_CYCLE_COUNTER(STAT_HISMCAddInstance);
 
+	// Initialize the seed here even if the rebuild doesn't happen now to prevent races with being renamed by the time the mesh compiles
+	InitializeInstancingRandomSeed();
+
 	int32 InstanceIndex = UInstancedStaticMeshComponent::AddInstance(InstanceTransform, bWorldSpace);
 
 	// The tree will be fully rebuilt once the static mesh compilation is finished, no need for incremental update in that case.
@@ -2475,6 +2491,9 @@ int32 UHierarchicalInstancedStaticMeshComponent::AddInstance(const FTransform& I
 TArray<int32> UHierarchicalInstancedStaticMeshComponent::AddInstances(const TArray<FTransform>& InstanceTransforms, bool bShouldReturnIndices, bool bWorldSpace, bool bUpdateNavigation)
 {
 	SCOPE_CYCLE_COUNTER(STAT_HISMCAddInstances);
+
+	// Initialize the seed here even if the rebuild doesn't happen now to prevent races with being renamed by the time the mesh compiles
+	InitializeInstancingRandomSeed();
 
 	TArray<int32> InstanceIndices = UInstancedStaticMeshComponent::AddInstances(InstanceTransforms, true, bWorldSpace, bUpdateNavigation);
 
@@ -2618,6 +2637,7 @@ void UHierarchicalInstancedStaticMeshComponent::BuildTree()
 	TRACE_CPUPROFILER_EVENT_SCOPE(UHierarchicalInstancedStaticMeshComponent::BuildTree);
 
 	check(!HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject));
+	check(PrimitiveInstanceDataManager.GetMode() != FPrimitiveInstanceDataManager::EMode::ExternalLegacyData)
 	checkSlow(IsInGameThread());
 
 	// If we try to build the tree with the static mesh not fully loaded, we can end up in an inconsistent state which ends in a crash later
@@ -2824,22 +2844,12 @@ void UHierarchicalInstancedStaticMeshComponent::GetInstanceTransforms(TArray<FMa
 	UE_LOG(LogStaticMesh, Verbose, TEXT("Copied %d transforms in %.3fs."), Num, float(FPlatformTime::Seconds() - StartTime));
 }
 
-void UHierarchicalInstancedStaticMeshComponent::InitializeInstancingRandomSeed()
-{
-	// If we don't have a random seed for this instanced static mesh component yet, then go ahead and
-		// generate one now.  This will be saved with the static mesh component and used for future generation
-		// of random numbers for this component's instances. (Used by the PerInstanceRandom material expression)
-	while (InstancingRandomSeed == 0)
-	{
-		InstancingRandomSeed = FMath::Rand();
-	}
-}
-
 void UHierarchicalInstancedStaticMeshComponent::BuildTreeAsync()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UHierarchicalInstancedStaticMeshComponent::BuildTreeAsync);
 
 	check(!HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject));
+	check(PrimitiveInstanceDataManager.GetMode() != FPrimitiveInstanceDataManager::EMode::ExternalLegacyData)
 	check(IsInGameThread());
 
 	// If we try to build the tree with the static mesh not fully loaded, we can end up in an inconsistent state which ends in a crash later
@@ -2966,6 +2976,8 @@ void UHierarchicalInstancedStaticMeshComponent::SetPerInstanceLightMapAndEditorD
 FPrimitiveSceneProxy* UHierarchicalInstancedStaticMeshComponent::CreateStaticMeshSceneProxy(Nanite::FMaterialAudit& NaniteMaterials, bool bCreateNanite)
 {
 	LLM_SCOPE(ELLMTag::InstancedMesh);
+
+	GetOrCreateInstanceDataSceneProxy();
 
 	if (bCreateNanite)
 	{

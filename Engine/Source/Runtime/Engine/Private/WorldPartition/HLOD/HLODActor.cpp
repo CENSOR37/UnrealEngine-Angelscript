@@ -2,11 +2,13 @@
 
 #include "WorldPartition/HLOD/HLODActor.h"
 #include "Engine/World.h"
+#include "Engine/StaticMesh.h"
 #include "WorldPartition/HLOD/HLODRuntimeSubsystem.h"
 #include "Components/PrimitiveComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Misc/PackageName.h"
 #include "UObject/UE5MainStreamObjectVersion.h"
-#include "UObject/UE5PrivateFrostyStreamObjectVersion.h"
+#include "UObject/UE5SpecialProjectStreamObjectVersion.h"
 #include "UObject/FortniteMainBranchObjectVersion.h"
 #include "UObject/FortniteReleaseBranchCustomObjectVersion.h"
 
@@ -66,6 +68,16 @@ AWorldPartitionHLOD::AWorldPartitionHLOD(const FObjectInitializer& ObjectInitial
 #endif
 }
 
+ULevel* AWorldPartitionHLOD::GetHLODLevel() const
+{
+	return GetLevel();
+}
+
+FString AWorldPartitionHLOD::GetHLODNameOrLabel() const
+{
+	return GetActorNameOrLabel();
+}
+
 const FGuid& AWorldPartitionHLOD::GetSourceCellGuid() const
 {
 	// When no source cell guid was set, try resolving it through its associated world partition runtime cell
@@ -81,6 +93,16 @@ const FGuid& AWorldPartitionHLOD::GetSourceCellGuid() const
 	return SourceCellGuid;
 }
 
+bool AWorldPartitionHLOD::IsStandalone() const
+{
+	return StandaloneHLODGuid.IsValid();
+}
+
+const FGuid& AWorldPartitionHLOD::GetStandaloneHLODGuid() const
+{
+	return StandaloneHLODGuid;
+}
+
 void AWorldPartitionHLOD::SetVisibility(bool bInVisible)
 {
 	ForEachComponent<USceneComponent>(false, [bInVisible](USceneComponent* SceneComponent)
@@ -92,22 +114,51 @@ void AWorldPartitionHLOD::SetVisibility(bool bInVisible)
 	});
 }
 
+TSet<UObject*> AWorldPartitionHLOD::GetAssetsToWarmup() const
+{
+	TSet<UObject*> AssetsToWarmup;
+	
+	ForEachComponent<UStaticMeshComponent>(false, [&](UStaticMeshComponent* SMC)
+	{
+		// Assume ISM HLOD don't need warmup, as they are actually found in the source level
+		if (SMC->IsA<UInstancedStaticMeshComponent>())
+		{
+			return;
+		}
+
+		for (int32 iMaterialIndex = 0; iMaterialIndex < SMC->GetNumMaterials(); ++iMaterialIndex)
+		{
+			if (UMaterialInterface* Material = SMC->GetMaterial(iMaterialIndex))
+			{
+				AssetsToWarmup.Add(Material);
+			}
+		}
+
+		if (UStaticMesh* StaticMesh = SMC->GetStaticMesh())
+		{
+			AssetsToWarmup.Add(StaticMesh);
+		}
+	});
+
+	return AssetsToWarmup;
+}
+
 void AWorldPartitionHLOD::BeginPlay()
 {
 	Super::BeginPlay();
-	GetWorld()->GetSubsystem<UWorldPartitionHLODRuntimeSubsystem>()->RegisterHLODActor(this);
+	GetWorld()->GetSubsystem<UWorldPartitionHLODRuntimeSubsystem>()->RegisterHLODObject(this);
 }
 
 void AWorldPartitionHLOD::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
-	GetWorld()->GetSubsystem<UWorldPartitionHLODRuntimeSubsystem>()->UnregisterHLODActor(this);
+	GetWorld()->GetSubsystem<UWorldPartitionHLODRuntimeSubsystem>()->UnregisterHLODObject(this);
 	Super::EndPlay(EndPlayReason);
 }
 
 void AWorldPartitionHLOD::Serialize(FArchive& Ar)
 {
 	Ar.UsingCustomVersion(FUE5MainStreamObjectVersion::GUID);
-	Ar.UsingCustomVersion(FUE5PrivateFrostyStreamObjectVersion::GUID);
+	Ar.UsingCustomVersion(FUE5SpecialProjectStreamObjectVersion::GUID);
 	Ar.UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID);
 	Ar.UsingCustomVersion(FFortniteReleaseBranchCustomObjectVersion::GUID);
 
@@ -121,7 +172,7 @@ void AWorldPartitionHLOD::Serialize(FArchive& Ar)
 			SourceCell_DEPRECATED = SourceCell_DEPRECATED.ToString().Replace(TEXT("WPRT_"), TEXT(""), ESearchCase::CaseSensitive).Replace(TEXT("Cell_"), TEXT(""), ESearchCase::CaseSensitive);
 		}
 
-		if (Ar.CustomVer(FUE5PrivateFrostyStreamObjectVersion::GUID) < FUE5PrivateFrostyStreamObjectVersion::ConvertWorldPartitionHLODsCellsToName)
+		if (Ar.CustomVer(FUE5SpecialProjectStreamObjectVersion::GUID) < FUE5SpecialProjectStreamObjectVersion::ConvertWorldPartitionHLODsCellsToName)
 		{
 			FString CellName;
 			FString CellContext;
@@ -468,6 +519,11 @@ const FHLODBuildInputStats& AWorldPartitionHLOD::GetInputStats() const
 void AWorldPartitionHLOD::SetSourceCellGuid(const FGuid& InSourceCellGuid)
 {
 	SourceCellGuid = InSourceCellGuid;
+}
+
+void AWorldPartitionHLOD::SetIsStandalone(bool bInIsStandalone)
+{
+	StandaloneHLODGuid = bInIsStandalone ? GetActorGuid() : FGuid();
 }
 
 const FBox& AWorldPartitionHLOD::GetHLODBounds() const

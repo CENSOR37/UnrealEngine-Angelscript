@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Audio/SimpleWaveWriter.h"
+#include "NumberedFileCache.h"
 #include "HAL/FileManager.h"
 #include "MetasoundBuildError.h"
 #include "MetasoundEnumRegistrationMacro.h"
@@ -19,6 +20,10 @@
 
 namespace Metasound
 {
+	class FNode;
+	class FBuildErrorBase;
+	class IOperator;
+
 	namespace WaveWriterVertexNames
 	{
 		METASOUND_PARAM(InEnabledPin, "Enabled", "If this wave writer is enabled or not.");
@@ -44,65 +49,6 @@ namespace Metasound
 	};
 	const FName FFileWriteError::ErrorType = FName(TEXT("MetasoundFileWriterError"));
 
-	class FNumberedFileCache
-	{
-	public:
-		static const FString Seperator;
-
-		FNumberedFileCache(const FString& InRootPath, const FString& InExt)
-			: RootPath{ InRootPath }, FileExtention{ InExt }
-		{
-			CacheFilenames();
-		}
-
-		FString GenerateNextNumberedFilename(const FString& InPrefix)
-		{
-			FScopeLock Lock{ &Cs };
-			uint32& CurrentMax = FileIndexMap.FindOrAdd(InPrefix.ToUpper());
-			FString Filename{ InPrefix };
-			Filename.Append(*Seperator);
-			Filename.AppendInt(++CurrentMax);
-			Filename.Append(*FileExtention);
-			return RootPath / Filename;
-		}
-	private:
-
-		// Slow directory search of the root path for filenames.
-		void CacheFilenames()
-		{
-			FScopeLock Lock{ &Cs };
-			
-			// Find all files, split filenames into prefix + number, saving max number we find.
-			TArray<FString> Files;
-			IFileManager::Get().FindFiles(Files , *RootPath, *FileExtention);
-			for (const FString& i : Files)
-			{
-				FString Prefix, Postfix;
-				if (i.Split(Seperator, &Prefix, &Postfix, ESearchCase::IgnoreCase, ESearchDir::FromEnd))
-				{
-					FString NumberString = FPaths::GetBaseFilename(Postfix);
-					if (FCString::IsNumeric(*NumberString))
-					{
-						int32 Number = FCString::Atoi(*NumberString);
-						if (Number >= 0)
-						{
-							uint32& CurrentMax = FileIndexMap.FindOrAdd(*Prefix.ToUpper());
-							if (static_cast<uint32>(Number) > CurrentMax)
-							{
-								CurrentMax = static_cast<uint32>(Number);
-							}
-						}
-					}
-				}
-			}
-		}
-		FCriticalSection Cs;
-		FString RootPath;
-		FString FileExtention;
-		TMap<FString, uint32> FileIndexMap;
-	};
-	const FString FNumberedFileCache::Seperator{ TEXT("_") };
-
 	namespace WaveWriterOperatorPrivate
 	{
 		// Need to keep this outside the template so there's only 1
@@ -111,7 +57,9 @@ namespace Metasound
 			static const TCHAR* WaveExt = TEXT(".wav");
 
 			// Build cache of numbered files (do this once only).
-			static TSharedPtr<FNumberedFileCache> NumberedFileCacheSP = MakeShared<FNumberedFileCache>(*FPaths::AudioCaptureDir(), WaveExt);
+			static TSharedPtr<FNumberedFileCache> NumberedFileCacheSP = MakeShared<FNumberedFileCache>(
+				*FPaths::AudioCaptureDir(), WaveExt, IFileManager::Get());
+			
 			return NumberedFileCacheSP;
 		}
 
@@ -165,22 +113,6 @@ namespace Metasound
 
 		virtual void BindOutputs(FOutputVertexInterfaceData&) override
 		{
-		}
-
-		virtual FDataReferenceCollection GetInputs() const override
-		{
-			// This should never be called. Bind(...) is called instead. This method
-			// exists as a stop-gap until the API can be deprecated and removed.
-			checkNoEntry();
-			return {};
-		}
-	
-		virtual FDataReferenceCollection GetOutputs() const override
-		{
-			// This should never be called. Bind(...) is called instead. This method
-			// exists as a stop-gap until the API can be deprecated and removed.
-			checkNoEntry();
-			return {};
 		}
 
 		static const FVertexInterface& DeclareVertexInterface()
@@ -428,7 +360,7 @@ namespace Metasound
 			{
 				NumConnectedAudioPins++;
 			}
-			InputBuffers.Add(InputData.GetOrConstructDataReadReference<FAudioBuffer>(PinName, InParams.OperatorSettings));
+			InputBuffers.Add(InputData.GetOrCreateDefaultDataReadReference<FAudioBuffer>(PinName, InParams.OperatorSettings));
 		}
 		
 		// Only create a real operator if there's some connected pins.
@@ -448,20 +380,8 @@ namespace Metasound
 	}
 
 	template<int32 NumInputChannels>
-	class METASOUNDSTANDARDNODES_API TWaveWriterNode : public FNodeFacade
-	{
-	public:
-		TWaveWriterNode(const FVertexName& InName, const FGuid& InInstanceID)
-			: FNodeFacade(InName, InInstanceID, TFacadeOperatorClass<TWaveWriterOperator<NumInputChannels>>())
-		{
-		}
-
-		TWaveWriterNode(const FNodeInitData& InInitData)
-			: TWaveWriterNode(InInitData.InstanceName, InInitData.InstanceID)
-		{
-		}
-	};
-
+	using TWaveWriterNode = TNodeFacade<TWaveWriterOperator<NumInputChannels>>;
+		
 	#define REGISTER_WAVEWRITER_NODE(A) \
 		using FWaveWriterNode_##A = TWaveWriterNode<A>; \
 		METASOUND_REGISTER_NODE(FWaveWriterNode_##A)

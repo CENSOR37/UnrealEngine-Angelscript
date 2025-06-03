@@ -5,6 +5,8 @@
 #include "DetailWidgetRow.h"
 #include "Editor.h"
 #include "EditorUndoClient.h"
+#include "Misc/AxisDisplayInfo.h"
+#include "Misc/MessageDialog.h"
 #include "PropertyHandle.h"
 #include "ScopedTransaction.h"
 #include "Stateless/NiagaraStatelessDistribution.h"
@@ -19,6 +21,7 @@
 #include "NiagaraNodeParameterMapBase.h"
 #include "NiagaraParameterMapHistory.h"
 #include "NiagaraScriptSource.h"
+#include "NiagaraStatelessExpressionTypeData.h"
 #include "NiagaraSystem.h"
 
 #define LOCTEXT_NAMESPACE "NiagaraDistributionPropertyCustomization"
@@ -48,9 +51,9 @@ public:
 			const FName DisableRangeDistributionName("DisableRangeDistribution");
 			const FName DisplayAsColorDistributionName("DisplayAsColorDistribution");
 			bAllowBinding = InDistribution->AllowBinding() && InDistribution->GetBindingTypeDef().IsValid() && (PropertyHandle ? PropertyHandle->HasMetaData(DisableBindingDistributionName) == false : false);
-			bAllowUniform = PropertyHandle->HasMetaData(DisableUniformDistributionName) == false;
-			bAllowNonUniform = PropertyHandle->HasMetaData(DisableNonUniformDistributionName) == false;
-			bAllowRange = PropertyHandle->HasMetaData(DisableRangeDistributionName) == false;
+			bAllowUniform = InDistribution->AllowConstant() && PropertyHandle->HasMetaData(DisableUniformDistributionName) == false;
+			bAllowNonUniform = InDistribution->AllowConstant() && PropertyHandle->HasMetaData(DisableNonUniformDistributionName) == false;
+			bAllowRange = InDistribution->AllowConstant() && PropertyHandle->HasMetaData(DisableRangeDistributionName) == false;
 			bAllowCurves = InDistribution->AllowCurves() && PropertyHandle->HasMetaData(DisableCurveDistributionName) == false;
 			bDisplayAsColor = InDistribution->DisplayAsColor() || (InNumChannels >= 3 && PropertyHandle->HasMetaData(DisplayAsColorDistributionName));
 			PropertyHandle->SetOnPropertyValueChanged(FSimpleDelegate::CreateSP(this->AsShared(), &FNiagaraDistributionAdapter::DistributionPropertyChanged));
@@ -90,6 +93,12 @@ public:
 		}
 		else
 		{
+			EAxisList::Type ComponentAxis = FNiagaraEditorUtilities::VectorComponentToAxis(EditorNumChannels, ChannelIndex);
+			if (ComponentAxis != EAxisList::None)
+			{
+				return AxisDisplayInfo::GetAxisDisplayNameShort(ComponentAxis);
+			}
+
 			switch(ChannelIndex)
 			{
 			case 0:
@@ -109,6 +118,12 @@ public:
 	{
 		if (EditorNumChannels != 1)
 		{
+			EAxisList::Type ComponentAxis = bDisplayAsColor ? EAxisList::None : FNiagaraEditorUtilities::VectorComponentToAxis(EditorNumChannels, ChannelIndex);
+			if (ComponentAxis != EAxisList::None)
+			{
+				return AxisDisplayInfo::GetAxisColor(ComponentAxis);
+			}
+
 			switch (ChannelIndex)
 			{
 			case 0:
@@ -139,6 +154,12 @@ public:
 		if (bAllowBinding)
 		{
 			OutSupportedModes.Add(ENiagaraDistributionEditorMode::Binding);
+
+			const FNiagaraStatelessExpressionTypeData& TypeData = FNiagaraStatelessExpressionTypeData::GetTypeData(SourceDistribution->GetBindingTypeDef());
+			if (TypeData.IsValid())
+			{
+				OutSupportedModes.Add(ENiagaraDistributionEditorMode::Expression);
+			}
 		}
 		if (bDisplayAsColor)
 		{
@@ -186,15 +207,12 @@ public:
 			if (bAllowCurves)
 			{
 				OutSupportedModes.Add(ENiagaraDistributionEditorMode::UniformCurve);
-				if (bAllowNonUniform)
-				{
-					OutSupportedModes.Add(ENiagaraDistributionEditorMode::NonUniformCurve);
-				}
+				OutSupportedModes.Add(ENiagaraDistributionEditorMode::NonUniformCurve);
 			}
 		}
 	}
 
-	static ENiagaraDistributionEditorMode GetDistributionEditorModeFromSourceMode(int32 InSourceNumChannels, bool bInDisplayAsColor, ENiagaraDistributionMode InSourceMode)
+	ENiagaraDistributionEditorMode GetDistributionEditorModeFromSourceMode(int32 InSourceNumChannels, bool bInDisplayAsColor, ENiagaraDistributionMode InSourceMode, TOptional<ENiagaraDistributionEditorMode> CurrentMode = {})
 	{
 		if (bInDisplayAsColor)
 		{
@@ -202,11 +220,15 @@ public:
 			{
 			case ENiagaraDistributionMode::Binding:
 				return ENiagaraDistributionEditorMode::Binding;
+			case ENiagaraDistributionMode::Expression:
+				return ENiagaraDistributionEditorMode::Expression;
 			case ENiagaraDistributionMode::NonUniformConstant:
 				return ENiagaraDistributionEditorMode::ColorConstant;
 			case ENiagaraDistributionMode::NonUniformRange:
 				return ENiagaraDistributionEditorMode::ColorRange;
 			case ENiagaraDistributionMode::NonUniformCurve:
+				return ENiagaraDistributionEditorMode::NonUniformCurve;
+			case ENiagaraDistributionMode::ColorGradient:
 				return ENiagaraDistributionEditorMode::ColorGradient;
 			default:
 				return ENiagaraDistributionEditorMode::ColorConstant;
@@ -218,6 +240,8 @@ public:
 			{
 			case ENiagaraDistributionMode::Binding:
 				return ENiagaraDistributionEditorMode::Binding;
+			case ENiagaraDistributionMode::Expression:
+				return ENiagaraDistributionEditorMode::Expression;
 			case ENiagaraDistributionMode::UniformConstant:
 				return ENiagaraDistributionEditorMode::Constant;
 			case ENiagaraDistributionMode::UniformRange:
@@ -234,6 +258,8 @@ public:
 			{
 			case ENiagaraDistributionMode::Binding:
 				return ENiagaraDistributionEditorMode::Binding;
+			case ENiagaraDistributionMode::Expression:
+				return ENiagaraDistributionEditorMode::Expression;
 			case ENiagaraDistributionMode::UniformConstant:
 				return ENiagaraDistributionEditorMode::UniformConstant;
 			case ENiagaraDistributionMode::NonUniformConstant:
@@ -246,6 +272,8 @@ public:
 				return ENiagaraDistributionEditorMode::UniformCurve;
 			case ENiagaraDistributionMode::NonUniformCurve:
 				return ENiagaraDistributionEditorMode::NonUniformCurve;
+			case ENiagaraDistributionMode::ColorGradient:
+				return ENiagaraDistributionEditorMode::ColorGradient;
 			default:
 				return ENiagaraDistributionEditorMode::UniformConstant;
 			}
@@ -258,6 +286,8 @@ public:
 		{
 		case ENiagaraDistributionEditorMode::Binding:
 			return ENiagaraDistributionMode::Binding;
+		case ENiagaraDistributionEditorMode::Expression:
+			return ENiagaraDistributionMode::Expression;
 		case ENiagaraDistributionEditorMode::Constant:
 		case ENiagaraDistributionEditorMode::UniformConstant:
 			return ENiagaraDistributionMode::UniformConstant;
@@ -274,8 +304,9 @@ public:
 		case ENiagaraDistributionEditorMode::UniformCurve:
 			return ENiagaraDistributionMode::UniformCurve;
 		case ENiagaraDistributionEditorMode::NonUniformCurve:
-		case ENiagaraDistributionEditorMode::ColorGradient:
 			return ENiagaraDistributionMode::NonUniformCurve;
+		case ENiagaraDistributionEditorMode::ColorGradient:
+			return ENiagaraDistributionMode::ColorGradient;
 		default:
 			return ENiagaraDistributionMode::UniformConstant;
 		}
@@ -296,10 +327,27 @@ public:
 			return;
 		}
 
-		TGuardValue<bool> UpdateGuard(bUpdatingDistributionModeInternally, true);
-		int32 NewEditorNumChannels = FNiagaraDistributionEditorUtilities::IsUniform(InEditorMode) ? 1 : SourceNumChannels;
+		const ENiagaraDistributionMode NewSourceMode = GetDistributionSourceModeFromEditorMode(InEditorMode);
 
-		ENiagaraDistributionMode NewSourceMode = GetDistributionSourceModeFromEditorMode(InEditorMode);
+		// If the distribution mode is not changing and we are switching to be a color gradient we need to make sure the keys are all normalized (i.e. 0-1 time)
+		// if they are not we need to perform a destructive action and trim the keys to 0-1 time range or the widget will not display the keys correctly.
+		if (InEditorMode == ENiagaraDistributionEditorMode::ColorGradient && !AreCurveKeyTimesNormalized())
+		{
+			const EAppReturnType::Type DialogResponse = FMessageDialog::Open(
+				EAppMsgType::OkCancel,
+				EAppReturnType::Ok,
+				LOCTEXT("TrimKeysForColorGradientDesc", "The color gradient editor only allows keys with a time range between 0.0 and 1.0, your existing curve has values outside of this time range.  Would you like to trim the keys to 0.0 to 1.0 time range?"),
+				LOCTEXT("TrimKeysForColorGradientTitle", "Trim key times 0.0 to 1.0?")
+			);
+			if (DialogResponse != EAppReturnType::Ok)
+			{
+				return;
+			}
+		}
+
+		TGuardValue<bool> UpdateGuard(bUpdatingDistributionModeInternally, true);
+		const int32 NewEditorNumChannels = FNiagaraDistributionEditorUtilities::IsUniform(InEditorMode) ? 1 : SourceNumChannels;
+
 		if (SourceDistribution->Mode != NewSourceMode)
 		{
 			const FScopedTransaction Transaction(LOCTEXT("SetDistributionModeTransaction", "Set distribution mode"));
@@ -448,6 +496,36 @@ public:
 		PropertyHandle->NotifyPostChange(bContinuousChangeActive ? EPropertyChangeType::Interactive : EPropertyChangeType::ValueSet);
 	}
 
+	virtual FNiagaraTypeDefinition GetExpressionTypeDef() const override
+	{
+		return SourceDistribution->GetBindingTypeDef();
+	}
+
+	virtual FInstancedStruct& GetExpressionRoot() const
+	{
+		return SourceDistribution->ParameterExpression;
+	}
+
+	virtual void ExecuteTransaction(FText TransactionText, TFunction<void()> TransactionFunc) override
+	{
+		if (UObject* OwnerObject = OwnerObjectWeak.Get())
+		{
+			if (bContinuousTransactionPending)
+			{
+				bContinuousTransactionPending = false;
+				ContinuousTransactionIndex = GEditor->BeginTransaction(TransactionText);
+			}
+
+			const FScopedTransaction Transaction(TransactionText, ContinuousTransactionIndex.IsSet() == false);
+			OwnerObject->Modify();
+			PropertyHandle->NotifyPreChange();
+
+			TransactionFunc();
+
+			PropertyHandle->NotifyPostChange(bContinuousChangeActive ? EPropertyChangeType::Interactive : EPropertyChangeType::ValueSet);
+		}
+	}
+
 	virtual FNiagaraVariableBase GetBindingValue() const
 	{
 		UObject* OwnerObject = OwnerObjectWeak.Get();
@@ -460,27 +538,13 @@ public:
 
 	virtual void SetBindingValue(FNiagaraVariableBase Binding)
 	{
-		UObject* OwnerObject = OwnerObjectWeak.Get();
-		if (OwnerObject == nullptr)
-		{
-			return;
-		}
-
-		FText TransactionText = LOCTEXT("SetBinding", "Set binding value");
-
-		if (bContinuousTransactionPending)
-		{
-			bContinuousTransactionPending = false;
-			ContinuousTransactionIndex = GEditor->BeginTransaction(TransactionText);
-		}
-
-		const FScopedTransaction Transaction(TransactionText, ContinuousTransactionIndex.IsSet() == false);
-		OwnerObject->Modify();
-		PropertyHandle->NotifyPreChange();
-
-		SourceDistribution->ParameterBinding = Binding;
-
-		PropertyHandle->NotifyPostChange(bContinuousChangeActive ? EPropertyChangeType::Interactive : EPropertyChangeType::ValueSet);
+		ExecuteTransaction(
+			LOCTEXT("SetBinding", "Set binding value"),
+			[&]()
+			{
+				SourceDistribution->ParameterBinding = Binding;
+			}
+		);
 	}
 
 	virtual TArray<FNiagaraVariableBase> GetAvailableBindings() const
@@ -618,7 +682,7 @@ private:
 	void DistributionPropertyChanged()
 	{
 		// Watch for editor mode changes from external sources like copy/paste.
-		ENiagaraDistributionEditorMode NewEditorMode = GetDistributionEditorModeFromSourceMode(SourceNumChannels, bDisplayAsColor, SourceDistribution->Mode);
+		const ENiagaraDistributionEditorMode NewEditorMode = GetDistributionEditorModeFromSourceMode(SourceNumChannels, bDisplayAsColor, SourceDistribution->Mode, EditorMode);
 		if (NewEditorMode != EditorMode && bUpdatingDistributionModeInternally == false)
 		{
 			EditorMode = NewEditorMode;
@@ -639,6 +703,10 @@ private:
 		else if (NewMode == ENiagaraDistributionMode::UniformCurve || NewMode == ENiagaraDistributionMode::NonUniformCurve)
 		{
 			MigrateDataToCurves(NewEditorNumChannels);
+		}
+		else if (NewMode == ENiagaraDistributionMode::ColorGradient)
+		{
+			MigrateDataToColorGradient();
 		}
 	}
 
@@ -703,6 +771,7 @@ private:
 			break;
 		case ENiagaraDistributionMode::UniformCurve:
 		case ENiagaraDistributionMode::NonUniformCurve:
+		case ENiagaraDistributionMode::ColorGradient:
 			for (int32 ChannelIndex = 0; ChannelIndex < EditorNumChannels; ChannelIndex++)
 			{
 				const FRichCurve* Curve = GetCurveValue(ChannelIndex);
@@ -760,6 +829,7 @@ private:
 			break;
 		case ENiagaraDistributionMode::UniformCurve:
 		case ENiagaraDistributionMode::NonUniformCurve:
+		case ENiagaraDistributionMode::ColorGradient:
 			for (int32 ChannelIndex = 0; ChannelIndex < EditorNumChannels; ChannelIndex++)
 			{
 				const FRichCurve* Curve = GetCurveValue(ChannelIndex);
@@ -788,6 +858,62 @@ private:
 			SourceDistribution->ChannelCurves[ChannelIndex] = CurveValues[ValueIndex];
 		}
 	}
+
+	void MigrateDataToColorGradient()
+	{
+		MigrateDataToCurves(4);
+
+		for (FRichCurve& ChannelCurve : SourceDistribution->ChannelCurves)
+		{
+			if (ChannelCurve.Keys.Num() == 0)
+			{
+				continue;
+			}
+
+			// Trim Start
+			if (ChannelCurve.Keys[0].Time < 0.0f)
+			{
+				ChannelCurve.AddKey(0.0f, ChannelCurve.Eval(0.0f, 0.0));
+				while (ChannelCurve.Keys[0].Time < 0.0f)
+				{
+					ChannelCurve.Keys.RemoveAt(0);
+				}
+			}
+
+			// Trim End
+			if (ChannelCurve.Keys.Last().Time > 1.0f)
+			{
+				ChannelCurve.AddKey(1.0f, ChannelCurve.Eval(1.0f, 0.0));
+				while (ChannelCurve.Keys.Last().Time > 1.0f)
+				{
+					ChannelCurve.Keys.RemoveAt(ChannelCurve.Keys.Num() - 1);
+				}
+			}
+		}
+	}
+
+	bool AreCurveKeyTimesNormalized() const
+	{
+		for (FRichCurve& ChannelCurve : SourceDistribution->ChannelCurves)
+		{
+			if (ChannelCurve.Keys.Num() == 0)
+			{
+				continue;
+			}
+
+			if (ChannelCurve.Keys[0].Time < 0.0f)
+			{
+				return false;
+			}
+
+			if (ChannelCurve.Keys.Last().Time > 1.0f)
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
 
 private:
 	TSharedPtr<IPropertyHandle> PropertyHandle;

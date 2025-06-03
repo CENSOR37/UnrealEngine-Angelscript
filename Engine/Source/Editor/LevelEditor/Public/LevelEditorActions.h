@@ -17,6 +17,7 @@
 #include "Elements/Framework/TypedElementHandle.h"
 #include "Elements/Interfaces/TypedElementWorldInterface.h"
 
+class SLevelViewport;
 class FLightingBuildOptions;
 class SLevelEditor;
 class UActorFactory;
@@ -143,6 +144,9 @@ public:
 
 	/** Copy the file path where the actor is saved. */
 	TSharedPtr< FUICommandInfo > CopyActorFilePathtoClipboard;
+
+	/** Opens the reference viewer for the selected actor. */
+	TSharedPtr< FUICommandInfo > OpenActorInReferenceViewer;
 
 	/** Save the selected actor. */
 	TSharedPtr< FUICommandInfo > SaveActor;
@@ -562,7 +566,6 @@ public:
 	TSharedPtr< FUICommandInfo > WorldProperties;
 	TSharedPtr< FUICommandInfo > OpenPlaceActors;
 	TSharedPtr< FUICommandInfo > OpenContentBrowser;
-	TSharedPtr< FUICommandInfo > OpenMarketplace;
 	TSharedPtr< FUICommandInfo > ToggleVR;
 	TSharedPtr< FUICommandInfo > ImportContent;
 
@@ -629,6 +632,13 @@ public:
 	TMap<FName, TArray<PreviewPlatformCommand>> PlatformToPreviewPlatformOverrides;
 	TMap<FName, TArray<PreviewPlatformCommand>> PlatformToPreviewJsonPlatformOverrides;
 
+	/**
+	 * Camera Preferences
+	 */
+	TSharedPtr<FUICommandInfo> OrbitCameraAroundSelection;
+	TSharedPtr<FUICommandInfo> LinkOrthographicViewports;
+	TSharedPtr<FUICommandInfo> OrthoZoomToCursor;
+
 	///**
 	// * Mode Commands                   
 	// */
@@ -654,6 +664,17 @@ public:
 
 	TSharedPtr< FUICommandInfo > FixupGroupActor;
 
+	TSharedPtr<FUICommandInfo> AllowArcballRotation;
+	TSharedPtr<FUICommandInfo> AllowScreenspaceRotation;
+	TSharedPtr<FUICommandInfo> EnableViewportHoverFeedback;
+	/**
+	 * Controls
+	 */
+
+	// Mouse Controls
+	TSharedPtr<FUICommandInfo> InvertMiddleMousePan;
+	TSharedPtr<FUICommandInfo> InvertOrbitYAxis;
+	TSharedPtr<FUICommandInfo> InvertRightMouseDollyYAxis;
 };
 
 /**
@@ -866,6 +887,36 @@ public:
 	static void GeometryCollection_SelectNone();
 	static void GeometryCollection_SelectInverseGeometry();
 	static bool GeometryCollection_IsChecked();
+
+	static void ToggleAllowArcballRotation();
+	static bool IsAllowArcballRotationChecked();
+
+	static void ToggleAllowScreenspaceRotation();
+	static bool IsAllowScreenspaceRotationChecked();
+
+	static void ToggleEnableViewportHoverFeedback();
+	static bool IsEnableViewportHoverFeedbackChecked();
+
+	static void TogglePreviewSelectedCameras(const TWeakPtr<SLevelViewport>& InLevelViewportWeak = {});
+	static bool IsPreviewSelectedCamerasChecked();
+
+	static void ToggleOrbitCameraAroundSelection();
+	static bool IsOrbitCameraAroundSelectionChecked();
+
+	static void ToggleLinkOrthographicViewports();
+	static bool IsLinkOrthographicViewportsChecked();
+
+	static void ToggleOrthoZoomToCursor();
+	static bool IsOrthoZoomToCursorChecked();
+
+	static void ToggleInvertMiddleMousePan();
+	static bool IsInvertMiddleMousePanChecked();
+	
+	static void ToggleInvertOrbitYAxis();
+	static bool IsInvertOrbitYAxisChecked();
+	
+	static void ToggleInvertRightMouseDollyYAxis();
+	static bool IsInvertRightMouseDollyYAxisChecked();
 
 	/**
 	 * Called when the Scene Stats button is clicked.  Invokes the Primitive Stats dialog.
@@ -1227,9 +1278,6 @@ public:
 	/** Open the Content Browser */
 	static void OpenContentBrowser();
 
-	/** Open the Marketplace */
-	static void OpenMarketplace();
-
 	/** Import content into a chosen location*/
 	static void ImportContent();
 
@@ -1300,8 +1348,11 @@ public:
 	static void OnEnableVertexSnap();
 	static bool OnIsVertexSnapEnabled();
 
-	static void OnToggleHideViewportUI();
-	static bool IsViewportUIHidden();
+	static void OnToggleShowViewportToolbar();
+	static bool IsViewportToolbarVisible();
+
+	static void OnToggleShowViewportUI();
+	static bool IsViewportUIVisible();
 
 	static bool IsEditorModeActive( FEditorModeID EditorMode );
 
@@ -1337,6 +1388,17 @@ public:
 	* Copy the file path where the actor is saved.
 	*/
 	static void CopyActorFilePathtoClipboard_Clicked();
+
+	/**
+	* Opens the reference viewer for the selected actor.
+	*/
+	static void ViewActorReferences_Clicked();
+
+	/**
+	 * Checks whether OpenActorInReferenceViewer can be executed on the selected actor.
+	 * @return 	True if OpenActorInReferenceViewer can be executed on the selected actor.
+	 */
+	static bool ViewActorReferences_CanExecute();
 
 	/**
 	* Save the actor.
@@ -1469,6 +1531,18 @@ public:
 	 *	@return true if it can execute.
 	 */
 	static bool ElementsSelected_CanExecuteMove();
+
+	/**
+	 * Checks to see if at least one element is selected that can be scaled
+	 *	@return true if it can execute.
+	 */
+	static bool ElementSelected_CanExecuteScale();
+
+	/**
+	 * Checks to see if multiple elements are selected that can be scaled
+	 *	@return true if it can execute.
+	 */
+	static bool ElementsSelected_CanExecuteScale();
 
 	/** Called when 'Open Merge Actor' is clicked */
 	static void OpenMergeActor_Clicked();

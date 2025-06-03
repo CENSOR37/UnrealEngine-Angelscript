@@ -81,9 +81,6 @@ static FAutoConsoleVariableRef CVarHairStrands_ViewModeClumpIndex(TEXT("r.HairSt
 static int32 GHairStrands_ForceVelocityOutput = 0;
 static FAutoConsoleVariableRef CVarHairStrands_ForceVelocityOutput(TEXT("r.HairStrands.ForceVelocityOutput"), GHairStrands_ForceVelocityOutput, TEXT("When enabled, force the cards/meshes to write velocity vectors."));
 
-static int32 GHairStrands_GroomBindingValidationOnComponent = 1;
-static FAutoConsoleVariableRef CVarHairStrands_GroomBindingValidationOnComponent(TEXT("r.HairStrands.GroomBindingValidationOnComponent"), GHairStrands_GroomBindingValidationOnComponent, TEXT("When enabled, force groom binding validation on the groom component to ensure they are compatible."));
-
 #define LOCTEXT_NAMESPACE "GroomComponent"
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -443,6 +440,13 @@ public:
 		return reinterpret_cast<size_t>(&UniquePointer);
 	}
 
+	FRenderCurveResourceData* CurveResourceData = nullptr;
+
+	virtual FRenderCurveResourceData* GetRenderCurveResourceData() override
+	{
+		return CurveResourceData;
+	}
+
 	FHairStrandsSceneProxy(UGroomComponent* Component)
 		: FPrimitiveSceneProxy(Component)
 		, MaterialRelevance(Component->GetMaterialRelevance(GetScene().GetFeatureLevel()))
@@ -475,6 +479,7 @@ public:
 		{
 			const bool bIsVisible = Component->GroomAsset->GetHairGroupsInfo()[GroupIt].bIsVisible;
 
+			FHairGroupPlatformData& InGroupDataNonConst = Component->GroomAsset->GetHairGroupsPlatformData()[GroupIt];
 			const FHairGroupPlatformData& InGroupData = Component->GroomAsset->GetHairGroupsPlatformData()[GroupIt];
 			FHairGroupInstance* HairInstance = HairGroupInstances[GroupIt];
 			check(HairInstance->HairGroupPublicData);
@@ -484,6 +489,13 @@ public:
 			if (HairInstance->Strands.IsValid() && HairInstance->Strands.VertexFactory == nullptr)
 			{
 				HairInstance->Strands.VertexFactory = new FHairStrandsVertexFactory(HairInstance, FeatureLevel, "FStrandsHairSceneProxy");
+			}
+
+			// (Experimental) For now only use the resource of the first group
+			CurveResourceData = nullptr;
+			if (IsRenderCurveEnabled() && HairInstance->Strands.IsValid() && GroupIt == 0)
+			{
+				CurveResourceData = (&InGroupDataNonConst.Strands.CurveResourceData);
 			}
 
 			if (HairInstance->Cards.IsValid())
@@ -522,6 +534,7 @@ public:
 			if (IsHairStrandsEnabled(EHairStrandsShaderType::Strands, ShaderPlatform))
 			{
 				const int32 SlotIndex = Component->GroomAsset->GetMaterialIndex(Component->GroomAsset->GetHairGroupsRendering()[GroupIt].MaterialSlotName);
+				Component->CheckHairStrandsUsage(GetMaterialIndexWithFallback(SlotIndex));
 				const UMaterialInterface* Material = Component->GetMaterial(GetMaterialIndexWithFallback(SlotIndex), EHairGeometryType::Strands, true);
 				HairGroupMaterialProxies[GroupIt].Strands = Material ? Material->GetRenderProxy() : nullptr;
 			}
@@ -545,6 +558,7 @@ public:
 								break;
 							}
 						}
+						Component->CheckHairStrandsUsage(GetMaterialIndexWithFallback(SlotIndex));
 						const UMaterialInterface* Material = Component->GetMaterial(GetMaterialIndexWithFallback(SlotIndex), EHairGeometryType::Cards, true);
 						HairGroupMaterialProxies[GroupIt].Cards[CardsLODIndex] = Material ? Material->GetRenderProxy() : nullptr;
 					}
@@ -571,6 +585,7 @@ public:
 								break;
 							}
 						}
+						Component->CheckHairStrandsUsage(GetMaterialIndexWithFallback(SlotIndex));
 						const UMaterialInterface* Material = Component->GetMaterial(GetMaterialIndexWithFallback(SlotIndex), EHairGeometryType::Meshes, true);
 						HairGroupMaterialProxies[GroupIt].Meshes[MeshesLODIndex] = Material ? Material->GetRenderProxy() : nullptr;
 					}
@@ -646,8 +661,9 @@ public:
 	}
 
 #if RHI_RAYTRACING
-	virtual bool IsRayTracingRelevant() const { return true; }
-	virtual bool IsRayTracingStaticRelevant() const { return false; }
+	virtual bool IsRayTracingRelevant() const override { return true; }
+	virtual bool IsRayTracingStaticRelevant() const override { return false; }
+	virtual bool HasRayTracingRepresentation() const override { return true; }
 
 	virtual void GetDynamicRayTracingInstances(FRayTracingInstanceCollector& Collector) override
 	{
@@ -723,6 +739,14 @@ public:
 					RayTracingInstance.bThinGeometry = bIsHairStrands;
 
 					Collector.AddRayTracingInstance(MoveTemp(RayTracingInstance));
+					if (RTGeometry->PositionBuffer.Buffer)
+					{
+						Collector.AddRDGPooledBuffer(RTGeometry->PositionBuffer.Buffer);
+					}
+					if (RTGeometry->IndexBuffer.Buffer)
+					{
+						Collector.AddRDGPooledBuffer(RTGeometry->IndexBuffer.Buffer);
+					}
 				}
 			}
 		}
@@ -976,6 +1000,9 @@ public:
 
 		const bool bUseCardsOrMeshes = GeometryType == EHairGeometryType::Cards || GeometryType == EHairGeometryType::Meshes;
 		Mesh.CastShadow = bUseCardsOrMeshes;
+#if RHI_RAYTRACING
+		Mesh.CastRayTracedShadow = (MeshBatchType == EHairMeshBatchType::Raytracing || bUseCardsOrMeshes) && bCastDynamicShadow;
+#endif
 		Mesh.bUseForMaterial = MeshBatchType == EHairMeshBatchType::Raytracing || bUseCardsOrMeshes;
 		Mesh.bUseForDepthPass = bUseCardsOrMeshes;
 		Mesh.SegmentIndex = 0;
@@ -1084,7 +1111,8 @@ public:
 		// When path tracing is enabled force DrawRelevance if not visible in main view ('hidden in game'), 
 		// but visible in shadow 'hidden shadow') so that raytracing geometry is created/updated correctly
 		const bool bPathtracing = View->Family->EngineShowFlags.PathTracing;
-		const bool bForceDrawRelevance = bPathtracing && (!IsShown(View) && IsShadowCast(View));
+		const bool bIsShown = IsShown(View);
+		const bool bForceDrawRelevance = bPathtracing && (!bIsShown && (IsShadowCast(View) || bAffectIndirectLightingWhileHidden));
 		const bool bVisible = View->Family->EngineShowFlags.Hair;
 
 		bool bUseCardsOrMesh = false;
@@ -1098,7 +1126,7 @@ public:
 		FPrimitiveViewRelevance Result;
 
 		// Special pass for hair strands geometry (not part of the base pass, and shadowing is handlded in a custom fashion). When cards rendering is enabled we reusethe base pass
-		Result.bDrawRelevance		= bVisible && (IsShown(View) || bForceDrawRelevance);
+		Result.bDrawRelevance		= bVisible && (bIsShown || bForceDrawRelevance);
 		Result.bRenderInMainPass	= bUseCardsOrMesh && ShouldRenderInMainPass();
 		Result.bShadowRelevance		= IsShadowCast(View);
 		Result.bDynamicRelevance	= bUseCardsOrMesh;
@@ -1115,7 +1143,7 @@ public:
 		MaterialRelevance.SetPrimitiveViewRelevance(Result);
 
 		// Override the MaterialRelevance output
-		Result.bHairStrands = IsShown(View) || bForceDrawRelevance;
+		Result.bHairStrands = bIsShown || bForceDrawRelevance;
 		return Result;
 	}
 
@@ -1349,7 +1377,7 @@ public:
 					IGroomCacheStreamingManager::Get().UnmapAnimationData(GroomCache, CurrentFrameIndex);
 					CurrentFramePtr = NextFramePtr;
 					CurrentFrameIndex = NextFrameIndex;
-				}
+				} 
 			}
 			else
 			{
@@ -1464,6 +1492,12 @@ bool UGroomComponent::IsSimulationEnable(int32 GroupIndex, int32 LODIndex) const
 	return bIsSimulationEnable;
 }
 
+bool UGroomComponent::IsDeformationEnable(int32 GroupIndex) const
+{
+	// To enable deformation groom asset should allow it and we must have a mesh deformer locally or being register to a solver component
+	return GroomAsset->IsDeformationEnable(GroupIndex) && (GroomSolver || MeshDeformer || GroomAsset->GetGuideType(GroupIndex) == EGroomGuideType::Rigged);
+}
+
 void UGroomComponent::ReleaseHairSimulation()
 {
 	for (int32 CompIndex = 0; CompIndex < NiagaraComponents.Num(); ++CompIndex)
@@ -1518,7 +1552,7 @@ void UGroomComponent::CreateHairSimulation(const int32 GroupIndex, const int32 L
 					(GroomAsset->GetHairGroupsPhysics()[GroupIndex].SolverSettings.NiagaraSolver == EGroomNiagaraSolvers::AngularSprings) ? ToRawPtr(AngularSpringsSystem) :
 					(GroomAsset->GetHairGroupsPhysics()[GroupIndex].SolverSettings.NiagaraSolver == EGroomNiagaraSolvers::CosseratRods) ? ToRawPtr(CosseratRodsSystem) :
 					GroomAsset->GetHairGroupsPhysics()[GroupIndex].SolverSettings.CustomSystem.LoadSynchronous();
-				NiagaraComponent->SetVisibleFlag(SimulationSettings.SimulationSetup.bDebugSimulation || GroomAsset->GetHairGroupsPhysics()[GroupIndex].SolverSettings.bForceVisible);
+				NiagaraComponent->SetVisibility(SimulationSettings.SimulationSetup.bDebugSimulation || GroomAsset->GetHairGroupsPhysics()[GroupIndex].SolverSettings.bForceVisible, false);
 				NiagaraComponent->SetAsset(NiagaraAsset);
 				NiagaraComponent->ReinitializeSystem();
 			}
@@ -1582,8 +1616,6 @@ void UGroomComponent::SwitchSimulationLOD(const int32 PreviousLOD, const int32 C
 	}
 }
 
-#if WITH_EDITOR
-
 bool UGroomComponent::IsCompiling() const
 {
 	return BindingAsset && BindingAsset->IsCompiling();
@@ -1591,16 +1623,15 @@ bool UGroomComponent::IsCompiling() const
 
 void UGroomComponent::PostCompilation()
 {
+#if WITH_EDITOR
 	if (GroomAssetBeingLoaded && GroomAssetBeingLoaded->IsValid())
 	{
 		// Re-set the assets on the component now that they are loaded
 		SetGroomAsset(GroomAssetBeingLoaded, BindingAssetBeingLoaded);
 	}
-
+#endif
 	InitIfDependenciesReady();
 }
-
-#endif // WITH_EDITOR
 
 void UGroomComponent::SetGroomAsset(UGroomAsset* Asset)
 {
@@ -1896,21 +1927,7 @@ void UGroomComponent::SetBinding(UGroomBindingAsset* InBinding)
 
 void UGroomComponent::SetBindingAsset(UGroomBindingAsset* InBinding)
 {
-	if (BindingAsset != InBinding)
-	{
-		bool bIsValid = InBinding != nullptr;
-		if (bIsValid && bValidationEnable)
-		{
-			bIsValid = 
-				UGroomBindingAsset::IsBindingAssetValid(InBinding, false, bValidationEnable) &&
-				UGroomBindingAsset::IsCompatible(GroomAsset, InBinding, bValidationEnable);
-		}
-		if (bIsValid)
-		{
-			BindingAsset = InBinding;
-			InitResources();
-		}
-	}
+	SetGroomAsset(GroomAsset, InBinding);
 }
 
 void UGroomComponent::SetPhysicsAsset(UPhysicsAsset* InPhysicsAsset)
@@ -1988,13 +2005,11 @@ FPrimitiveSceneProxy* UGroomComponent::CreateSceneProxy()
 		return nullptr;
 	}
 
-#if WITH_EDITOR
 	// This will be recreated when the binding asset compilation finishes
 	if (BindingAsset && BindingAsset->IsCompiling())
 	{
 		return nullptr;
 	}
-#endif
 
 	if (CheckPSOPrecachingAndBoostPriority() && GetPSOPrecacheProxyCreationStrategy() == EPSOPrecacheProxyCreationStrategy::DelayUntilPSOPrecached)
 	{
@@ -2150,6 +2165,23 @@ FBoxSphereBounds UGroomComponent::CalcBounds(const FTransform& InLocalToWorld) c
 	Out.SphereRadius *= BoundsScale;
 
 	return Out;
+}
+
+void UGroomComponent::CheckHairStrandsUsage(int32 ElementIndex) const
+{
+	UMaterialInterface* OverrideMaterial = Super::GetMaterial(ElementIndex);
+	if (!OverrideMaterial && GroomAsset && ElementIndex < GroomAsset->GetHairGroupsMaterials().Num())
+	{
+		if (UMaterialInterface* Material = GroomAsset->GetHairGroupsMaterials()[ElementIndex].Material)
+		{
+			OverrideMaterial = Material;
+		}
+	}
+	const bool bValidUsage = OverrideMaterial && OverrideMaterial->CheckMaterialUsage_Concurrent(MATUSAGE_HairStrands);
+	if(!OverrideMaterial || !bValidUsage)
+	{		
+		UE_CLOG(OverrideMaterial && !bValidUsage, LogHairStrands, Warning, TEXT("Material with missing usage flag was applied to hair strands %s"), *OverrideMaterial->GetPathName());
+	}
 }
 
 /* Return the material slot index corresponding to the material name */
@@ -2687,7 +2719,7 @@ void UGroomComponent::InitResources(bool bIsBindingReloading)
 			bHasAnyNeedSimulation				= bHasAnyNeedSimulation			|| bHasNeedSimulation[GroupIt];
 			bHasAnyNeedGlobalDeformation		= bHasAnyNeedGlobalDeformation	|| bHasNeedGlobalDeformation[GroupIt];
 		}
-		bHasNeedDeformation[GroupIt] = GroomAsset->IsDeformationEnable(GroupIt);
+		bHasNeedDeformation[GroupIt] = IsDeformationEnable(GroupIt);
 		bHasAnyNeedDeformation = bHasAnyNeedDeformation || bHasNeedDeformation[GroupIt];
 	}
 	const bool bHasNeedBindingData = bHasNeedSkinningBinding || bHasAnyNeedGlobalDeformation;
@@ -2766,7 +2798,7 @@ void UGroomComponent::InitResources(bool bIsBindingReloading)
 				LocalBindingAsset = nullptr;
 			}
 
-			if (LocalBindingAsset && GHairStrands_GroomBindingValidationOnComponent > 0)
+			if (LocalBindingAsset)
 			{
 				// Ensure the groom binding asset's resources match the groom asset's resources.
 				// They can mismatch when the groom asset has been edited and the groom binding hasn't been updated/finished to be built yet.
@@ -2777,19 +2809,23 @@ void UGroomComponent::InitResources(bool bIsBindingReloading)
 					const UGroomBindingAsset::FHairGroupResource& BindingResource = LocalBindingAsset->GetHairGroupResources()[GroupIt];
 					const FHairGroupResources& GroomResources = GroomAsset->GetHairGroupsResources()[GroupIt];
 
+					const bool bHasGuides = GroomAsset->NeedsInterpolationData(GroupIt);
+					const bool bHasStrands = GroomAsset->HasGeometryType(GroupIt, EGroomGeometryType::Strands);
+					const bool bHasCards = GroomAsset->HasGeometryType(GroupIt, EGroomGeometryType::Cards);
+
 					bool bValid = true;
 					// Check guides
-					if (GroomResources.Guides.IsValid())
+					if (GroomResources.Guides.IsValid() && bHasGuides)
 					{
 						bValid = bValid && BindingResource.SimRootResources && BindingResource.SimRootResources->GetLODCount() > 0;
 					}
 					// Check strands
-					if (bValid && GroomResources.Strands.IsValid())
+					if (bValid && GroomResources.Strands.IsValid() && bHasStrands)
 					{
 						bValid = bValid && BindingResource.RenRootResources && BindingResource.RenRootResources->GetLODCount() > 0;
 					}
 					// Check cards
-					if (bValid && GroomResources.Cards.LODs.Num() > 0)
+					if (bValid && GroomResources.Cards.LODs.Num() > 0 && bHasCards)
 					{
 						bValid = bValid && GroomResources.Cards.LODs.Num() == BindingResource.CardsRootResources.Num();
 						if (bValid)
@@ -2825,6 +2861,7 @@ void UGroomComponent::InitResources(bool bIsBindingReloading)
 	if (GroomCache)
 	{
 		GroomCacheBuffers = GUseGroomCacheStreaming ? MakeShared<FGroomCacheStreamedBuffers, ESPMode::ThreadSafe>(GroomCache) : MakeShared<FGroomCacheBuffers, ESPMode::ThreadSafe>(GroomCache);
+		
 		UpdateGroomCache(ElapsedTime);
 	}
 	else
@@ -2862,8 +2899,10 @@ void UGroomComponent::InitResources(bool bIsBindingReloading)
 		HairGroupInstance->BindingType = EHairBindingType::NoneBinding;
 
 		HairGroupInstance->Debug.SkinningCurrentLocalToWorld	= RegisteredMeshComponent ? RegisteredMeshComponent->GetComponentTransform() : FTransform::Identity;
+		HairGroupInstance->Debug.SkinningRestLocalToWorld		= HairGroupInstance->Debug.SkinningCurrentLocalToWorld;
 		HairGroupInstance->Debug.SkinningPreviousLocalToWorld	= HairGroupInstance->Debug.SkinningCurrentLocalToWorld;
 		HairGroupInstance->Debug.RigidCurrentLocalToWorld		= GetComponentTransform();
+		HairGroupInstance->Debug.RigidRestLocalToWorld			= HairGroupInstance->Debug.RigidCurrentLocalToWorld;
 		HairGroupInstance->Debug.RigidPreviousLocalToWorld		= HairGroupInstance->Debug.RigidCurrentLocalToWorld;
 		HairGroupInstance->LocalToWorld							= HairGroupInstance->GetCurrentLocalToWorld();
 
@@ -2914,12 +2953,22 @@ void UGroomComponent::InitResources(bool bIsBindingReloading)
 				HairGroupInstance->HairGroupPublicData->LODGlobalInterpolations.Add(LODGlobalInterpolation);
 			}
 			HairGroupInstance->HairGroupPublicData->bIsSimulationCacheEnable = HairGroupInstance->Debug.GroomCacheType == EGroomCacheType::Guides;
-			HairGroupInstance->HairGroupPublicData->bIsDeformationEnable = GroomAsset->IsDeformationEnable(GroupIt);
+			HairGroupInstance->HairGroupPublicData->bIsDeformationEnable = IsDeformationEnable(GroupIt);
 			HairGroupInstance->HairGroupPublicData->SetLODScreenSizes(CPULODScreenSize);
 			HairGroupInstance->HairGroupPublicData->SetLODVisibilities(LODVisibility);
 			HairGroupInstance->HairGroupPublicData->SetLODGeometryTypes(LODGeometryTypes);
 			HairGroupInstance->HairGroupPublicData->bAutoLOD = GroomAsset->GetLODMode() == EGroomLODMode::Auto;
-			HairGroupInstance->HairGroupPublicData->AutoLODBias = GroomAsset->GetAutoLODBias();
+			HairGroupInstance->HairGroupPublicData->AutoLODBias = GroomAsset->GetAutoLODBias(GroupIt);
+
+			HairGroupInstance->HairGroupPublicData->BindingMinMeshLOD = INDEX_NONE;
+			if (LocalBindingAsset)
+			{
+				const TArray<UGroomBindingAsset::FHairGroupPlatformData>& BindingPlatformData = LocalBindingAsset->GetHairGroupsPlatformData();
+				if (BindingPlatformData.IsValidIndex(GroupIt))
+				{
+					HairGroupInstance->HairGroupPublicData->BindingMinMeshLOD = BindingPlatformData[GroupIt].TargetMeshMinLOD;
+				}
+			}
 		}
 
 		FHairResourceName ResourceName(GetFName(), GroupIt);
@@ -2962,7 +3011,7 @@ void UGroomComponent::InitResources(bool bIsBindingReloading)
 			const int32 LODIndex = -1;
 			HairGroupInstance->Guides.bIsSimulationEnable = IsSimulationEnable(GroupIt,LODIndex);
 			HairGroupInstance->Guides.bHasGlobalInterpolation = LocalBindingAsset && GroomAsset->IsGlobalInterpolationEnable(GroupIt,LODIndex);
-			HairGroupInstance->Guides.bIsDeformationEnable = GroomAsset->IsDeformationEnable(GroupIt);
+			HairGroupInstance->Guides.bIsDeformationEnable = IsDeformationEnable(GroupIt);
 			HairGroupInstance->Guides.bIsSimulationCacheEnable = HairGroupInstance->HairGroupPublicData->bIsSimulationCacheEnable;
 		}
 
@@ -3031,7 +3080,7 @@ void UGroomComponent::InitResources(bool bIsBindingReloading)
 				}
 
 				// Mesh deformer requires to dynamic resources
-				if (MeshDeformer)
+				if (MeshDeformer || GroomSolver)
 				{
 					bNeedDynamicResources = true;
 
@@ -3042,21 +3091,37 @@ void UGroomComponent::InitResources(bool bIsBindingReloading)
 			}
 
 			#if RHI_RAYTRACING
-			if (IsHairRayTracingEnabled() && HairGroupInstance->Strands.Modifier.bUseHairRaytracingGeometry && bVisibleInRayTracing)
+			HairGroupInstance->Strands.ViewRayTracingMask = EHairViewRayTracingMask::None;
+			if (IsHairRayTracingEnabled() && bVisibleInRayTracing)
 			{
-				HairGroupInstance->Strands.ViewRayTracingMask = EHairViewRayTracingMask::RayTracing | EHairViewRayTracingMask::PathTracing;
-				if (bNeedDynamicResources)
+				// If the project has path tracing, we may need raytracing resources
+				static const auto CVarLocalVariablePathTracing = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.PathTracing"));
+				const int PathTracingEnabled = CVarLocalVariablePathTracing ? CVarLocalVariablePathTracing->GetValueOnAnyThread() : 0;
+				if (PathTracingEnabled)
 				{
-					// Allocate dynamic raytracing resources (owned by the groom component/instance)
-					HairGroupInstance->Strands.RenRaytracingResource = new FHairStrandsRaytracingResource(GroupData.Strands.BulkData, ResourceName, OwnerName);
-					HairGroupInstance->Strands.RenRaytracingResourceOwned = true;
+					// Always visible for path tracing
+					HairGroupInstance->Strands.ViewRayTracingMask |= EHairViewRayTracingMask::PathTracing;
 				}
-				else
+				// Visible to ray tracing if the user has opted in
+				if (HairGroupInstance->Strands.Modifier.bUseHairRaytracingGeometry)
 				{
-					// (Lazy) Allocate static raytracing resources (owned by the grooom asset)
-					HairGroupInstance->Strands.RenRaytracingResourceOwned = false;
-					HairGroupInstance->Strands.RenRaytracingResource = GroomAsset->AllocateStrandsRaytracingResources(GroupIt);
-					check(HairGroupInstance->Strands.RenRaytracingResource);
+					HairGroupInstance->Strands.ViewRayTracingMask |= EHairViewRayTracingMask::RayTracing;
+				}
+				if (HairGroupInstance->Strands.ViewRayTracingMask != EHairViewRayTracingMask::None)
+				{
+					if (bNeedDynamicResources)
+					{
+						// Allocate dynamic raytracing resources (owned by the groom component/instance)
+						HairGroupInstance->Strands.RenRaytracingResource = new FHairStrandsRaytracingResource(GroupData.Strands.BulkData, ResourceName, OwnerName);
+						HairGroupInstance->Strands.RenRaytracingResourceOwned = true;
+					}
+					else
+					{
+						// (Lazy) Allocate static raytracing resources (owned by the grooom asset)
+						HairGroupInstance->Strands.RenRaytracingResourceOwned = false;
+						HairGroupInstance->Strands.RenRaytracingResource = GroomAsset->AllocateStrandsRaytracingResources(GroupIt);
+						check(HairGroupInstance->Strands.RenRaytracingResource);
+					}
 				}
 			}
 			#endif
@@ -3353,7 +3418,7 @@ void UGroomComponent::InvalidateAndRecreate()
 {
 	InitResources(true);
 	UpdateHairSimulation();
-	MarkRenderStateDirty();
+	MarkRenderInstancesDirty();
 }
 #endif
 
@@ -3495,6 +3560,7 @@ void UGroomComponent::UpdateGroomCache(float Time)
 			{
 				if (UGroomComponent* Component = Cast<UGroomComponent>(WeakComponent.Get()))
 				{
+					
 					Component->MarkRenderTransformDirty();
 				}
 			});
@@ -3652,7 +3718,7 @@ void UGroomComponent::TickComponent(float DeltaTime, enum ELevelTick TickType, F
 				SetRelativeLocation(InvBoneTransform.GetLocation());
 				SetRelativeRotation(InvBoneTransform.GetRotation());
 			}
-		}
+		} 
 	}
 
 	bResetSimulation = bInitSimulation;
@@ -3810,6 +3876,7 @@ void UGroomComponent::SendRenderDynamicData_Concurrent()
 		UMeshDeformerInstance::FEnqueueWorkDesc Desc;
 		Desc.Scene = GetScene();
 		Desc.OwnerName = GroomAsset->GetFName();
+		Desc.ExecutionGroup = UMeshDeformerInstance::ExecutionGroup_BeginInitViews;
 		// TODO: Provide a FEnqueueWorkDesc::FallbackDelegate so that groom appears rest pose if the Enqueue fails.
 		MeshDeformerInstance->EnqueueWork(Desc);
 	}
@@ -3956,9 +4023,8 @@ void UGroomComponent::PostEditChangeProperty(FPropertyChangedEvent& PropertyChan
 		for (const TRefCountPtr<FHairGroupInstance>& Instance : HairGroupInstances)
 		{
 			const FHairGroupDesc GroupDesc = GetGroomGroupsDesc(GroomAsset, this, Instance->Debug.GroupIndex);
-			const bool bRecreate =
-				(Instance->Strands.RenRaytracingResource == nullptr && GroupDesc.bUseHairRaytracingGeometry) ||
-				(Instance->Strands.RenRaytracingResource != nullptr && !GroupDesc.bUseHairRaytracingGeometry);
+			const bool bWasUsingRayTracingGeometry = EnumHasAnyFlags(Instance->Strands.ViewRayTracingMask, EHairViewRayTracingMask::RayTracing);
+			const bool bRecreate = bWasUsingRayTracingGeometry != GroupDesc.bUseHairRaytracingGeometry;
 			if (bRecreate)
 			{
 				bRayTracingGeometryChanged = true;
@@ -3995,9 +4061,7 @@ void UGroomComponent::PostEditChangeProperty(FPropertyChangedEvent& PropertyChan
 		{
 			if (!GroomAsset->GetEnableSimulationCache())
 			{
-				GroomAsset->Modify();
-				GroomAsset->SetEnableSimulationCache(true);
-				GroomAsset->CacheDerivedDatas();
+				GroomAsset->ValidateSimulationCache();
 				break;
 			}
 		}
@@ -4071,6 +4135,20 @@ bool UGroomComponent::CanEditChange(const FProperty* InProperty) const
 			}
 			#endif
 			return bIsEditable;
+		}
+		if (PropertyName == GET_MEMBER_NAME_STRING_CHECKED(UGroomComponent, MeshDeformer))
+		{
+			if(GroomAsset)
+			{
+				for(int32 GroupIndex = 0, NumGroups = GroomAsset->GetNumHairGroups(); GroupIndex < NumGroups; ++GroupIndex)
+				{
+					if(GroomAsset->IsDeformationEnable(GroupIndex))
+					{
+						return true;
+					}
+				}
+			}
+			return false;
 		}
 	}
 

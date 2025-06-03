@@ -29,6 +29,7 @@
 #include "Render/Viewport/Configuration/DisplayClusterViewportConfiguration_Viewport.h"
 
 #include "Render/Viewport/DisplayClusterViewportStrings.h"
+#include "Render/Upscaler/DisplayClusterUpscaler.h"
 
 #include "IDisplayClusterWarpBlend.h"
 
@@ -147,6 +148,30 @@ TSharedRef<IDisplayClusterViewportManager, ESPMode::ThreadSafe> IDisplayClusterV
 	return ViewportManager;
 }
 
+void IDisplayClusterViewportManager::SetupSceneView(const EDisplayClusterViewportCaptureMode InMode, FSceneViewFamily& InOutViewFamily, FSceneView& InOutView)
+{
+	if (InMode == EDisplayClusterViewportCaptureMode::Lightcard)
+	{
+		// The UVLC texture is shared and can be used for any kind of viewport (with or without OCIO).
+		// Because of UVLC texture sharing, always render any kind of LightCard viewports as for OCIO.
+		// This will result in the same rendering result, and as a result the LC and UVLC colors will match.
+		FOpenColorIORendering::PrepareView(InOutViewFamily, InOutView);
+	}
+
+	// Disable raytracing for lightcard and chromakey
+	switch (InMode)
+	{
+	case EDisplayClusterViewportCaptureMode::Chromakey:
+	case EDisplayClusterViewportCaptureMode::Lightcard:
+
+		InOutView.bAllowRayTracing = false;
+		break;
+
+	default:
+		break;
+	}
+}
+
 void IDisplayClusterViewportManager::SetupEngineShowFlags(const EDisplayClusterViewportCaptureMode InMode, FEngineShowFlags& InOutEngineShowFlags)
 {
 	// Control NaniteMeshes for ChromaKey and Lightcards:
@@ -233,8 +258,30 @@ void FDisplayClusterViewportManager::Initialize()
 	ViewportManagerPreview->RegisterPreviewRendering();
 }
 
+void FDisplayClusterViewportManager::Release()
+{
+	check(IsInGameThread());
+
+	// Calls OnSceneEnd() for all subsystems. They will release their own resources.
+	HandleEndScene();
+
+	// Frees GPU memory as fast as possible.
+	ReleaseTextures();
+
+	// This is a flag to check in the destructor that Release() has been called before.
+	bReleaseFunctionCalledBeforeDestructor = true;
+}
+
 FDisplayClusterViewportManager::~FDisplayClusterViewportManager()
 {
+	if (!bReleaseFunctionCalledBeforeDestructor)
+	{
+		// This is the wrong way to call the destructor.
+		// Lets show a message in the log
+		UE_LOG(LogDisplayClusterViewport, Error,
+			TEXT("~FDisplayClusterViewportManager() is called at an inappropriate time. The Release() function must be called before this."));
+	}
+
 	UnregisterCallbacks();
 
 	// Remove this viewport manager from the preview rendering pipeline.
@@ -439,13 +486,13 @@ bool FDisplayClusterViewportManager::ShouldUseFullSizeFrameTargetableResource() 
 	return false;
 }
 
-bool FDisplayClusterViewportManager::ShouldUseOutputTargetableResources() const
+bool FDisplayClusterViewportManager::ShouldUseOutputFrameTargetableResources() const
 {
 	check(IsInGameThread());
 
 	for (const TSharedPtr<FDisplayClusterViewport, ESPMode::ThreadSafe>& Viewport : ImplGetCurrentRenderFrameViewports())
 	{
-		if (Viewport.IsValid() && Viewport->ShouldUseOutputTargetableResources())
+		if (Viewport.IsValid() && Viewport->IsResourceUsed(EDisplayClusterViewportResource::OutputFrameTargetableResources))
 		{
 			return true;
 		}
@@ -465,7 +512,7 @@ bool FDisplayClusterViewportManager::ShouldUseAdditionalFrameTargetableResource(
 
 	for (const TSharedPtr<FDisplayClusterViewport, ESPMode::ThreadSafe>& Viewport : ImplGetCurrentRenderFrameViewports())
 	{
-		if (Viewport.IsValid() && Viewport->ShouldUseAdditionalFrameTargetableResource())
+		if (Viewport.IsValid() && Viewport->IsResourceUsed(EDisplayClusterViewportResource::AdditionalFrameTargetableResources))
 		{
 			return true;
 		}
@@ -657,12 +704,6 @@ bool FDisplayClusterViewportManager::BeginNewFrame(FViewport* InViewport, FDispl
 
 	PostProcessManager->HandleBeginNewFrame(OutRenderFrame);
 
-	// Update viewport preview instances if preview is used and DCRA supports previews:
-	if (Configuration->IsPreviewRendering())
-	{
-		ViewportManagerPreview->Update();
-	}
-
 	return true;
 }
 
@@ -737,6 +778,10 @@ FSceneViewFamily::ConstructionValues FDisplayClusterViewportManager::CreateViewF
 	{
 	case EDisplayClusterViewportCaptureMode::Chromakey:
 	case EDisplayClusterViewportCaptureMode::Lightcard:
+
+		// Disable postprocess for LightCard & CK
+		InEngineShowFlags.PostProcessing = 0;
+
 		switch (RenderFrameSettings.AlphaChannelCaptureMode)
 		{
 		case EDisplayClusterRenderFrameAlphaChannelCaptureMode::Copy:
@@ -784,7 +829,7 @@ void FDisplayClusterViewportManager::ConfigureViewFamily(
 {
 	// Note: EngineShowFlags should have already been configured in CreateViewFamilyConstructionValues.
 	ViewFamily.SceneCaptureCompositeMode = ESceneCaptureCompositeMode::SCCM_Overwrite;
-	if (!ShouldRenderFinalColor())
+	if (!ShouldRenderFinalColor() || InFrameTarget.CaptureMode == EDisplayClusterViewportCaptureMode::Lightcard)
 	{
 		ViewFamily.SceneCaptureSource = ESceneCaptureSource::SCS_SceneColorHDR;
 	}
@@ -806,105 +851,29 @@ void FDisplayClusterViewportManager::PostConfigureViewFamily(
 	FSceneViewFamilyContext& ViewFamily,
 	const TArray<FSceneView*>& Views,
 	const EDisplayClusterViewportRenderingFlags InRenderingFlags,
-	const float InDPIScale
-)
+	const float InDPIScale)
 {
-#if WITH_EDITOR
-	if (GIsEditor)
-	{
-		// Force enable view family show flag for HighDPI derived's screen percentage.
-		ViewFamily.EngineShowFlags.ScreenPercentage = true;
-	}
-#endif
+	// Configure upscaler
+	const FName CustomUpscalerName = FDisplayClusterUpscaler::PostConfigureViewFamily(InFrameViewFamily.UpscalerSettings, InFrameViewFamily.CustomBufferRatio, InDPIScale, ViewFamily, Views);
 
-	// Force screen percentage show flag to be turned off if not supported.
-	if (!ViewFamily.SupportsScreenPercentage())
+	// Add ViewExtensions from the Custom Upscaler to this view family
+	if (!CustomUpscalerName.IsNone() && InFrameViewFamily.UpscalerSettings.CustomUpscalerName == CustomUpscalerName)
 	{
-		ViewFamily.EngineShowFlags.ScreenPercentage = false;
-	}
-
-	const float DisplayClusterScreenPercentage = FMath::Max(0.01f, InFrameViewFamily.CustomBufferRatio);
-
-	// Get DPIDerivedResolutionFraction value:
-	float DPIDerivedResolutionFraction = 1.0f;
-	{
-#if WITH_EDITOR
-		// Automatically compute secondary resolution fraction from DPI.
-		// When in high res screenshot do not modify screen percentage based on dpi scale
-		if (GIsEditor && !GIsHighResScreenshot)
+		// Iterate over all viewports, and collect all used ViewExtensions
+		for (const FDisplayClusterRenderFrameTargetView& FrameTargetViewIt : InFrameViewFamily.Views)
 		{
-			static auto CVarEditorViewportHighDPIPtr = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Editor.Viewport.HighDPI"));
-
-			if (CVarEditorViewportHighDPIPtr && CVarEditorViewportHighDPIPtr->GetInt() == 0)
+			if (FrameTargetViewIt.Viewport.IsValid())
 			{
-				DPIDerivedResolutionFraction = FMath::Min(1.0f / InDPIScale, 1.0f);
-			}
-		}
-#endif
-	}
+				TArray<FSceneViewExtensionRef> ViewExtensions = FrameTargetViewIt.Viewport->ToSharedRef()->GatherActiveExtensions(FrameTargetViewIt.ContextNum, InFrameTarget.Viewport);
 
-	// Setup the screen percentage and upscaling method for the view family.
-	if (ViewFamily.EngineShowFlags.ScreenPercentage)
-	{
-		// Set up secondary resolution fraction for the view family.
-		{
-			static IConsoleVariable* CVarCustomSecondaryScreenPercentage =
-				IConsoleManager::Get().FindConsoleVariable(TEXT("r.SecondaryScreenPercentage.GameViewport"), false);
-			const float CustomSecondaryScreenPercentage = CVarCustomSecondaryScreenPercentage ?
-				CVarCustomSecondaryScreenPercentage->GetFloat() : -1.f;
-
-			if (CustomSecondaryScreenPercentage > 0.0)
-			{
-				// Override secondary resolution fraction with CVar.
-				ViewFamily.SecondaryViewFraction = FMath::Min(CustomSecondaryScreenPercentage / 100.0f, 1.0f);
-			}
-			else
-			{
-				ViewFamily.SecondaryViewFraction = DPIDerivedResolutionFraction;
-			}
-
-			check(ViewFamily.SecondaryViewFraction > 0.0f);
-		}
-
-		// nDisplay cannot use the dynamic resolution feature because it uses multiple viewports (view families) in a single frame.
-		const bool bUsesDynamicResolution = false;
-
-		// If a screen percentage interface was not set by dynamic resolution, then create one matching legacy behavior.
-		if (ViewFamily.GetScreenPercentageInterface() == nullptr)
-		{
-			float GlobalResolutionFraction = 1.0f;
-			float SecondaryScreenPercentage = ViewFamily.SecondaryViewFraction;
-
-			if (ViewFamily.EngineShowFlags.ScreenPercentage)
-			{
-				// Get global view fraction set by r.ScreenPercentage.
-				GlobalResolutionFraction = DisplayClusterScreenPercentage;
-
-				// We need to split the screen percentage if below 0.5 because TAA upscaling only works well up to 2x.
-				if (GlobalResolutionFraction < 0.5f)
+				// Lookup for the new ViewExtensions, and register it for that ViewFamily
+				for (FSceneViewExtensionRef& ViewExtensionIt : ViewExtensions)
 				{
-					SecondaryScreenPercentage = 2.0f * GlobalResolutionFraction;
-					GlobalResolutionFraction = 0.5f;
-				}
-			}
-
-			ViewFamily.SetScreenPercentageInterface(new FLegacyScreenPercentageDriver(
-				ViewFamily, GlobalResolutionFraction));
-
-			ViewFamily.SecondaryViewFraction = SecondaryScreenPercentage;
-		}
-
-		check(ViewFamily.GetScreenPercentageInterface() != nullptr);
-
-		// Change screen percentage method to raw output when doing dynamic resolution with VR if not using TAA upsample.
-		if (EnumHasAnyFlags(InRenderingFlags, EDisplayClusterViewportRenderingFlags::StereoRendering)
-			&& bUsesDynamicResolution)
-		{
-			for (FSceneView* View : Views)
-			{
-				if (View->PrimaryScreenPercentageMethod == EPrimaryScreenPercentageMethod::SpatialUpscale)
-				{
-					View->PrimaryScreenPercentageMethod = EPrimaryScreenPercentageMethod::RawOutput;
+					if (!ViewFamily.ViewExtensions.Contains(ViewExtensionIt))
+					{
+						ViewFamily.ViewExtensions.Add(ViewExtensionIt);
+						ViewExtensionIt->SetupViewFamily(ViewFamily);
+					}
 				}
 			}
 		}
@@ -1165,6 +1134,14 @@ void FDisplayClusterViewportManager::AddReferencedObjects(FReferenceCollector& C
 	}
 }
 
+void FDisplayClusterViewportManager::SetCurrentStereoViewIndexForViewPointExtension(const int32 InStereoViewIndex) const
+{
+	if (ViewportManagerViewPointExtension.IsValid())
+	{
+		ViewportManagerViewPointExtension->SetCurrentStereoViewIndex(InStereoViewIndex);
+	}
+}
+
 FSceneView* FDisplayClusterViewportManager::CalcSceneView(ULocalPlayer* LocalPlayer, FSceneViewFamily* ViewFamily, FVector& OutViewLocation, FRotator& OutViewRotation, FViewport* InViewport, FViewElementDrawer* InViewDrawer, int32 InStereoViewIndex)
 {
 	check(ViewportManagerViewPointExtension.IsValid());
@@ -1173,13 +1150,13 @@ FSceneView* FDisplayClusterViewportManager::CalcSceneView(ULocalPlayer* LocalPla
 	// Set current view index for this VE:
 	// This function must be used because LocalPlayer::GetViewPoint() calls the ISceneViewExtension::SetupViewPoint() function from this VE.
 	// And at this point the VE must know the current StereoViewIndex value in order to understand which viewport will be used for this SetupViewPoint() call.
-	ViewportManagerViewPointExtension->SetCurrentStereoViewIndex(InStereoViewIndex);
+	SetCurrentStereoViewIndexForViewPointExtension(InStereoViewIndex);
 
 	// Calculate view inside LocalPlayer: VE used to override view point for this StereoViewIndex
 	FSceneView* View = LocalPlayer->CalcSceneView(ViewFamily, OutViewLocation, OutViewRotation, InViewport, InViewDrawer, InStereoViewIndex);
 
 	// Set INDEX_NONE when this VE no longer needs to be used.
-	ViewportManagerViewPointExtension->SetCurrentStereoViewIndex(INDEX_NONE);
+	SetCurrentStereoViewIndexForViewPointExtension(INDEX_NONE);
 
 	return View;
 }

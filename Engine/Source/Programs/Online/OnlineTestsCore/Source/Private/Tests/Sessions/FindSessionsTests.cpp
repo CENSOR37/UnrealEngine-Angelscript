@@ -135,10 +135,9 @@ SESSIONS_TEST_CASE("If I call FindSessions with an empty search filter key, I ge
 
 SESSIONS_TEST_CASE("If I call FindSessions while a search is already running for that user, I get an error", EG_SESSIONS_FINDSESSIONS_TAG)
 {
-	DestroyCurrentServiceModule();
 	ReturnAccounts();
 
-	int32 UserNumToLogin = 7;
+	int32 TestAccountIndex = 7;
 	FAccountId FirstAccountId, SecondAccountId;
 
 	FCreateSession::Params OpCreateParams;
@@ -171,7 +170,7 @@ SESSIONS_TEST_CASE("If I call FindSessions while a search is already running for
 	LeaveSessionHelperParams.OpParams->SessionName = TEXT("AlreadyPendingName");
 	LeaveSessionHelperParams.OpParams->bDestroySession = true;
 
-	FTestPipeline& LoginPipeline = GetLoginPipeline(UserNumToLogin, { FirstAccountId, SecondAccountId });
+	FTestPipeline& LoginPipeline = GetLoginPipeline(TestAccountIndex, { FirstAccountId, SecondAccountId });
 
 	CreateSessionHelperParams.OpParams->LocalAccountId = FirstAccountId;
 
@@ -188,9 +187,9 @@ SESSIONS_TEST_CASE("If I call FindSessions while a search is already running for
 	LoginPipeline
 		.EmplaceStep<FCreateSessionHelper>(MoveTemp(CreateSessionHelperParams))
 		.EmplaceStep<FAddSessionMemberHelper>(MoveTemp(AddSessionMemberHelperParams))
-		.EmplaceAsyncLambda([&FindFirstSessionsHelperParams, &FindSecondSessionsHelperParams](FAsyncLambdaResult Promise, SubsystemType OnlineSubsystem)
+		.EmplaceAsyncLambda([&FindFirstSessionsHelperParams, &FindSecondSessionsHelperParams](FAsyncLambdaResult Promise, const IOnlineServicesPtr& OnlineServices)
 			{
-				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
+				ISessionsPtr SessionsInterface = OnlineServices->GetSessionsInterface();
 
 				SessionsInterface->FindSessions(MoveTemp(*FindFirstSessionsHelperParams.OpParams))
 					.OnComplete([Promise = MoveTemp(Promise)](const TOnlineResult<FFindSessions>& Result)
@@ -213,8 +212,6 @@ SESSIONS_TEST_CASE("If I call FindSessions while a search is already running for
 
 SESSIONS_TEST_CASE("If I call FindSessions with valid information, I can get an empty list if no sessions are found", EG_SESSIONS_FINDSESSIONS_TAG)
 {
-	DestroyCurrentServiceModule();
-
 	FAccountId AccountId;
 
 	FFindSessions::Params OpFirstParams;
@@ -235,7 +232,6 @@ SESSIONS_TEST_CASE("If I call FindSessions with valid information, I can get an 
 
 SESSIONS_TEST_CASE("If I call FindSessions with valid information, I will still not find sessions which JoinPolicy is not public", EG_SESSIONS_FINDSESSIONS_TAG)
 {
-	DestroyCurrentServiceModule();
 	ReturnAccounts();
 	
 	FAccountId FirstAccountId, SecondAccountId;
@@ -288,8 +284,6 @@ SESSIONS_TEST_CASE("If I call FindSessions with valid information, I will still 
 SESSIONS_TEST_CASE("If I call FindSessions with valid information, I will get a list of ids for all the valid sessions", EG_SESSIONS_FINDSESSIONSEOS_TAG)
 {
 	LOG_SCOPE_VERBOSITY_OVERRIDE(LogEOSSDK, ELogVerbosity::NoLogging);
-
-	DestroyCurrentServiceModule();
 
 	FAccountId FirstAccountId, SecondAccountId;
 
@@ -349,8 +343,8 @@ SESSIONS_TEST_CASE("If I call FindSessions with valid information, I will get a 
 
 	FirstLeaveSessionHelperParams.OpParams->LocalAccountId = FirstAccountId;
 	SecondLeaveSessionHelperParams.OpParams->LocalAccountId = FirstAccountId;
-	
-	const uint32_t ExpectedSessionsFound = 2;
+
+	constexpr uint32_t ExpectedSessionsFound = 2;
 
 	LoginPipeline
 		.EmplaceStep<FCreateSessionHelper>(MoveTemp(FirstCreateSessionHelperParams))
@@ -368,8 +362,6 @@ SESSIONS_TEST_CASE("If I call FindSessions with valid information, I will get a 
 SESSIONS_TEST_CASE("Call FindSessions using custom setting as a filter Bool", EG_SESSIONS_FINDSESSIONSEOS_TAG)
 {
 	LOG_SCOPE_VERBOSITY_OVERRIDE(LogEOSSDK, ELogVerbosity::NoLogging);
-
-	DestroyCurrentServiceModule();
 
 	FAccountId FirstAccountId, SecondAccountId;
 
@@ -425,7 +417,7 @@ SESSIONS_TEST_CASE("Call FindSessions using custom setting as a filter Bool", EG
 	FirstLeaveSessionHelperParams.OpParams->LocalAccountId = FirstAccountId;
 	SecondLeaveSessionHelperParams.OpParams->LocalAccountId = FirstAccountId;
 
-	uint32_t ExpectedSessionsFound = 1;
+	constexpr uint32_t ExpectedSessionsFound = 1;
 
 	LoginPipeline
 	.EmplaceStep<FCreateSessionHelper>(MoveTemp(FirstCreateSessionHelperParams))
@@ -442,8 +434,6 @@ SESSIONS_TEST_CASE("Call FindSessions using custom setting as a filter Bool", EG
 SESSIONS_TEST_CASE("Call FindSessions using custom setting as a filter Int", EG_SESSIONS_FINDSESSIONSEOS_TAG)
 {
 	LOG_SCOPE_VERBOSITY_OVERRIDE(LogEOSSDK, ELogVerbosity::NoLogging);
-
-	DestroyCurrentServiceModule();
 
 	FAccountId FirstAccountId, SecondAccountId;
 
@@ -527,7 +517,7 @@ SESSIONS_TEST_CASE("Call FindSessions using custom setting as a filter Int", EG_
 	SeventhFindSessionsHelperParams.OpParams->LocalAccountId = SecondAccountId;
 	EighthFindSessionsHelperParams.OpParams->LocalAccountId = FirstAccountId;
 
-	uint32_t ExpectedSessionsFound = 1;
+	constexpr uint32_t ExpectedSessionsFound = 1;
 
 	LoginPipeline
 		.EmplaceStep<FCreateSessionHelper>(MoveTemp(FirstCreateSessionHelperParams))
@@ -548,8 +538,6 @@ SESSIONS_TEST_CASE("Call FindSessions using custom setting as a filter Int", EG_
 SESSIONS_TEST_CASE("Call FindSessions using custom setting as a filter Double", EG_SESSIONS_FINDSESSIONSEOS_TAG)
 {
 	LOG_SCOPE_VERBOSITY_OVERRIDE(LogEOSSDK, ELogVerbosity::NoLogging);
-
-	DestroyCurrentServiceModule();
 
 	FAccountId FirstAccountId, SecondAccountId;
 
@@ -642,7 +630,7 @@ SESSIONS_TEST_CASE("Call FindSessions using custom setting as a filter Double", 
 	FourteenthFindSessionsHelperParams.OpParams->LocalAccountId = FirstAccountId;
 	FifteenthFindSessionsHelperParams.OpParams->LocalAccountId = SecondAccountId;
 
-	uint32_t ExpectedSessionsFound = 1;
+	constexpr uint32_t ExpectedSessionsFound = 1;
 
 	LoginPipeline
 		.EmplaceStep<FCreateSessionHelper>(MoveTemp(FirstCreateSessionHelperParams))
@@ -654,9 +642,9 @@ SESSIONS_TEST_CASE("Call FindSessions using custom setting as a filter Double", 
 		.EmplaceStep<FFindSessionsHelper>(MoveTemp(EleventhFindSessionsHelperParams), ExpectedSessionsFound)
 		.EmplaceStep<FFindSessionsHelper>(MoveTemp(ThirteenthFindSessionsHelperParams), ExpectedSessionsFound)
 		.EmplaceStep<FFindSessionsHelper>(MoveTemp(FourteenthFindSessionsHelperParams), ExpectedSessionsFound)
-		.EmplaceAsyncLambda([&FifteenthFindSessionsHelperParams, &DoubleSettingValue](FAsyncLambdaResult Promise, SubsystemType OnlineSubsystem)
+		.EmplaceAsyncLambda([&FifteenthFindSessionsHelperParams, &DoubleSettingValue](FAsyncLambdaResult Promise, const IOnlineServicesPtr& OnlineServices)
 			{
-				ISessionsPtr SessionsInterface = OnlineSubsystem->GetSessionsInterface();
+				ISessionsPtr SessionsInterface = OnlineServices->GetSessionsInterface();
 				SessionsInterface->FindSessions(MoveTemp(*FifteenthFindSessionsHelperParams.OpParams))
 					.OnComplete([Promise = MoveTemp(Promise), SessionsInterface, &DoubleSettingValue](const TOnlineResult<FFindSessions>& Result)
 						{
@@ -686,8 +674,6 @@ SESSIONS_TEST_CASE("Call FindSessions using custom setting as a filter String", 
 {
 	LOG_SCOPE_VERBOSITY_OVERRIDE(LogOnlineServices, ELogVerbosity::NoLogging);
 	LOG_SCOPE_VERBOSITY_OVERRIDE(LogEOSSDK, ELogVerbosity::NoLogging);
-
-	DestroyCurrentServiceModule();
 
 	FAccountId FirstAccountId, SecondAccountId;
 
@@ -759,7 +745,7 @@ SESSIONS_TEST_CASE("Call FindSessions using custom setting as a filter String", 
 	NineteenthFindSessionsHelperParams.OpParams->LocalAccountId = SecondAccountId;
 
 	TOptional<uint32_t> NoSessionsFound = TOptional<uint32_t>();
-	uint32_t ExpectedSessionsFound = 1;
+	constexpr uint32_t ExpectedSessionsFound = 1;
 
 	LoginPipeline
 		.EmplaceStep<FCreateSessionHelper>(MoveTemp(FirstCreateSessionHelperParams))

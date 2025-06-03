@@ -19,10 +19,6 @@
 #include "ILandscapeSplineInterface.h"
 #include "Engine/Texture2DArray.h"
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "LandscapeComponent.h"
-#endif
-
 #if WITH_EDITOR
 #include "WorldPartition/WorldPartitionHandle.h"
 #endif
@@ -57,6 +53,8 @@ enum class ENavDataGatheringMode : uint8;
 namespace UE::Landscape
 {
 	enum class EOutdatedDataFlags : uint8;
+	enum class EBuildFlags : uint8;
+
 	namespace Nanite
 	{
 		struct FAsyncBuildData;
@@ -68,6 +66,11 @@ LANDSCAPE_API extern bool GLandscapeEditModeActive;
 extern int32 GGrassMapUseRuntimeGeneration;
 
 DECLARE_MULTICAST_DELEGATE_TwoParams(FOnLandscapeProxyComponentDataChanged, ALandscapeProxy*, const FLandscapeProxyComponentDataChangedParams&);
+
+struct FOnLandscapeProxyMaterialChangedParams
+{
+};
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnLandscapeProxyMaterialChanged, ALandscapeProxy*, const FOnLandscapeProxyMaterialChangedParams&);
 
 struct FOnLandscapeProxyFixupSharedDataParams
 {
@@ -454,8 +457,9 @@ protected:
 	TArray<FLandscapePerLODMaterialOverride> PerLODOverrideMaterials;
 
 #if WITH_EDITORONLY_DATA
+	UE_DEPRECATED(5.6, "PreEditPerLODOverrideMaterials has been deprecated. PerLODOverrideMaterial property changes handled in PostEditChange.")
 	UPROPERTY(Transient)
-	TArray<FLandscapePerLODMaterialOverride> PreEditPerLODOverrideMaterials;
+	TArray<FLandscapePerLODMaterialOverride> PreEditPerLODOverrideMaterials_DEPRECATED;
 
 	/** LOD level of the landscape when generating the Nanite mesh. Mostly there for debug reasons, since Nanite is meant to allow high density meshes, we want to use 0 most of the times. */
 	UPROPERTY(EditAnywhere, Category = Nanite, AdvancedDisplay, meta = (EditCondition = "bEnableNanite", LandscapeInherited))
@@ -503,10 +507,6 @@ public:
 	TEnumAsByte<ELandscapeLODFalloff::Type> LODFalloff_DEPRECATED;
 #endif // WITH_EDITORONLY_DATA
 
-	UE_DEPRECATED(5.4, "Unused property : will be removed in a future version")
-	UPROPERTY()
-	float ComponentScreenSizeToUseSubSections;
-
 	/** This is the starting screen size used to calculate the distribution. You can increase the value if you want less LOD0 component, and you use very large landscape component. */
 	UPROPERTY(EditAnywhere, Category = "LOD Distribution", meta = (EditCondition = "!bUseScalableLODSettings", DisplayName = "LOD 0 Screen Size", ClampMin = "0.1", ClampMax = "10.0", UIMin = "0.1", UIMax = "10.0", LandscapeInherited))
 	float LOD0ScreenSize = 0.5f;
@@ -547,14 +547,6 @@ public:
 	/** LOD level to use when exporting the landscape to obj or FBX */
 	UPROPERTY(EditAnywhere, Category=LOD, AdvancedDisplay, meta = (LandscapeOverridable))
 	int32 ExportLOD;
-
-	/** Display Order of the targets */
-	UPROPERTY(NonTransactional, meta = (LandscapeInherited))
-	TArray<FName> TargetDisplayOrderList;
-
-	/** Display Order mode for the targets */
-	UPROPERTY(NonTransactional, meta = (LandscapeInherited))
-	ELandscapeLayerDisplayMode TargetDisplayOrder;
 #endif
 
 	/** LOD level to use when running lightmass (increase to 1 or 2 for large landscapes to stop lightmass crashing) */
@@ -584,20 +576,23 @@ public:
 
 #if WITH_EDITORONLY_DATA
 
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	UE_DEPRECATED(all, "LandscapeComponentMaterialOverride has been deprecated, use PerLODOverrideMaterials instead.")
 	UPROPERTY()
 	TArray<FLandscapeProxyMaterialOverride> LandscapeMaterialsOverride_DEPRECATED;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
+	UE_DEPRECATED(5.6, "PreEditLandscapeMaterial has been deprecated. LandscapeMaterial Property changes handled in PostEditChange.")
 	UPROPERTY(Transient)
-	TObjectPtr<UMaterialInterface> PreEditLandscapeMaterial;
+	TObjectPtr<UMaterialInterface> PreEditLandscapeMaterial_DEPRECATED;
 
+	UE_DEPRECATED(5.6, "PreEditLandscapeHoleMaterial has been deprecated. LandscapeHoleMaterial Property changes handled in PostEditChange.")
 	UPROPERTY(Transient)
-	TObjectPtr<UMaterialInterface> PreEditLandscapeHoleMaterial;
+	TObjectPtr<UMaterialInterface> PreEditLandscapeHoleMaterial_DEPRECATED;
 
+	UE_DEPRECATED(5.6, "bIsPerformingInteractiveActionOnLandscapeMaterialOverride has been deprecated. PostEditChange checks interaction type.")
 	UPROPERTY(Transient)
-	bool bIsPerformingInteractiveActionOnLandscapeMaterialOverride;
+	bool bIsPerformingInteractiveActionOnLandscapeMaterialOverride_DEPRECATED = false;
 #endif // WITH_EDITORONLY_DATA
 
 	/**
@@ -875,19 +870,29 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	UPROPERTY(Transient, NonTransactional)
 	TMap<TObjectPtr<UTexture2D>, TObjectPtr<ULandscapeWeightmapUsage>> WeightmapUsageMap;
 
-	/** True when this Proxy is registered with the LandscapeInfo */
-	bool bIsRegisteredWithLandscapeInfo = false;
-
-	/** Set to true when on undo, when it's necessary to completely regenerate weightmap usages (since some weightmap allocations are transactional and others not, e.g. splines edit layer) */
-	bool bNeedsWeightmapUsagesUpdate = false;
-
 	/** CurrentVersion is bumped whenever a landscape component has an undo/redo operation applied. This lets us detect when the weightmap fixup needs to be run. */
 	uint32 CurrentVersion = 1;
 	uint32 WeightmapFixupVersion = 0;
 
+	/** True when this Proxy is registered with the LandscapeInfo */
+	bool bIsRegisteredWithLandscapeInfo : 1 = false;
+
+	/** Set to true when on undo, when it's necessary to completely regenerate weightmap usages (since some weightmap allocations are transactional and others not, e.g. splines edit layer) */
+	bool bNeedsWeightmapUsagesUpdate : 1 = false;
+
 	/** Set to true when we know that weightmap usages are being reconstructed and might be temporarily invalid as a result (ValidateProxyLayersWeightmapUsage should be called after setting this back to false) */
-	bool bTemporarilyDisableWeightmapUsagesValidation = false;
+	bool bTemporarilyDisableWeightmapUsagesValidation : 1 = false;
 #endif // WITH_EDITORONLY_DATA
+
+	/** True when this Proxy's LandscapeActor has registered with the LandscapeInfo, (and our shared properties are fully updated) */
+	bool bIsLandscapeActorRegisteredWithLandscapeInfo : 1 = false;
+
+	/** True when this Proxy is registered with the ULandscapeSubsystem */
+	bool bIsRegisteredWithSubsystem : 1 = false;
+
+	/** Used to detect incorrect registration/unregistration behavior */
+	UPROPERTY(Transient, DuplicateTransient, NonTransactional)
+	TObjectPtr<ULandscapeSubsystem> RegisteredToSubsystem;
 
 	/** Data set at creation time */
 	UPROPERTY(meta = (LandscapeInherited))
@@ -949,9 +954,14 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	UPROPERTY()
 	bool bHasLayersContent;
 
-	/** Enable compressed heightmap texture storage. */
-	UPROPERTY(EditAnywhere, Category = Landscape, AdvancedDisplay, meta = (LandscapeInherited))
-	bool bUseCompressedHeightmapStorage = false;
+	/** Because bHasLayersContent can be stomped by the FixupSharedData copying layers over from the parent LandscapeActor,
+	  * we preserve the initial state of bHasLayersContent until we get to registration and can apply upgrade steps
+	  **/
+	TOptional<bool> HadLayersContentAtPostLoadTime;
+
+	UE_DEPRECATED(5.6, "This has been replaced by the per-platform CVar landscape.HeightmapCompressionMode")
+	UPROPERTY()
+	bool bUseCompressedHeightmapStorage_DEPRECATED = false;
 
 	/** Strip Physics/collision components when cooked for client */
 	UPROPERTY(EditAnywhere, Category = Landscape, AdvancedDisplay, meta = (LandscapeOverridable))
@@ -972,6 +982,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 #if WITH_EDITOR
 	LANDSCAPE_API static ULandscapeLayerInfoObject* VisibilityLayer;
 
+	UE_DEPRECATED(5.6, "Use ULandscapeSubsystem::OnLandscapeProxyComponentDataChanged")
 	FOnLandscapeProxyComponentDataChanged OnComponentDataChanged;
 #endif // WITH_EDITOR
 
@@ -986,7 +997,6 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	UFUNCTION(BlueprintCallable, Category = "Rendering", meta=(DeprecatedFunction, DeprecationMessage = "This value can't be changed anymore, you should edit the property LODDistributionSetting of the Landscape"))
 	virtual void ChangeLODDistanceFactor(float InLODDistanceFactor);
 
-	/** Change ComponentScreenSizeToUseSubSections value on the render proxy.*/
 	UFUNCTION(BlueprintCallable, Category = "Rendering", meta = (DeprecatedFunction, DeprecationMessage = "This value can't be changed anymore and has been ineffective for several versions now. Please stop using it"))
 	virtual void ChangeComponentScreenSizeToUseSubSections(float InComponentScreenSizeToUseSubSections);
 
@@ -1064,6 +1074,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	static constexpr int32 NaniteComponentMaxSide = 8;
 	static constexpr int32 NaniteMaxComponents = NaniteComponentMaxSide * NaniteComponentMaxSide;
 	int32 NumNaniteRequiredComponents() const { return FMath::DivideAndRoundUp(LandscapeComponents.Num(), NaniteMaxComponents); }
+
+	TArray<ULandscapeComponent*> GatherSourceComponentsForNaniteComponent(int32 NaniteComponentIndex) const;
 
 	UE_DEPRECATED(5.5, "This version of HasLayer is deprecated.  Use HasTargetLayer(ULandscapeLayerInfoObject* LayerInfoObject) instead.")
 	bool HasLayer(ULandscapeLayerInfoObject* LayerInfoObject) const;
@@ -1184,12 +1196,13 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	LANDSCAPE_API void UpdateRenderingMethod();
 
 #if WITH_EDITOR
-	/** Render grass maps for the specified components */
-	UE_DEPRECATED(5.4, "This version of RenderGrassMaps is deprecated.  Use BuildGrassMaps() instead.")
-	void RenderGrassMaps(const TArray<ULandscapeComponent*>& InLandscapeComponents, const TArray<ULandscapeGrassType*>& InGrassTypes) {}
-
-	/** Update the landscape physical material render tasks */
-	void UpdatePhysicalMaterialTasks(bool bInShouldMarkDirty = false);
+	/**
+	 * Update the landscape physical material render tasks
+	 * @param bInShouldMarkDirty indicates whether the proxy should be marked as dirty if anything was built
+	 * 
+	 * @return true if anything was built on this proxy
+	 */
+	bool UpdatePhysicalMaterialTasks(bool bInShouldMarkDirty = false);
 	void UpdatePhysicalMaterialTasksStatus(TSet<ULandscapeComponent*>* OutdatedComponents, int32* OutdatedComponentsCount) const;
 
 	/** Editor notification when changing feature level */
@@ -1202,6 +1215,9 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 #endif // WITH_EDITOR
 
 	//~ Begin UObject Interface.
+#if WITH_EDITOR
+	virtual void BeginCacheForCookedPlatformData(const ITargetPlatform* TargetPlatform) override;
+#endif // WITH_EDITOR
 	virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
 	virtual void Serialize(FArchive& Ar) override;
 	static void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
@@ -1230,6 +1246,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	// ILandscapeSplineInterface
 	virtual ULandscapeSplinesComponent* GetSplinesComponent() const override { return SplineComponent; }
 	LANDSCAPE_API virtual void UpdateSharedProperties(ULandscapeInfo* InLandscapeInfo) override;
+	virtual bool IsSplineOwnerValid() const override { return true; }
 
 	// Retrieve the screen size at which each LOD should be rendered
 	LANDSCAPE_API TArray<float> GetLODScreenSizeArray() const;
@@ -1264,7 +1281,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	virtual void SetSharedPropertyOverride(const FName& InPropertyName, const bool bIsOverriden) { }
 
 	/** Delegate that will be called whenever FixupSharedData is called, to inject some custom logic */
-	LANDSCAPE_API static FOnLandscapeProxyFixupSharedDataDelegate::RegistrationType& OnLandscapeProxyFixupSharedData() { return OnLandscapeProxyFixupSharedDataDelegate; }
+	static FOnLandscapeProxyFixupSharedDataDelegate::RegistrationType& OnLandscapeProxyFixupSharedData() { return OnLandscapeProxyFixupSharedDataDelegate; }
 #endif // WITH_EDITOR
 
 	// Get Landscape Material assigned to this Landscape
@@ -1282,8 +1299,17 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	virtual bool SupportsForeignSplineMesh() const override { return true; }
 
 	LANDSCAPE_API int32 GetOutdatedGrassMapCount() const;
-	LANDSCAPE_API void BuildGrassMaps(struct FScopedSlowTask* InSlowTask = nullptr);
-	LANDSCAPE_API void BuildPhysicalMaterial(struct FScopedSlowTask* InSlowTask = nullptr);
+	UE_DEPRECATED(5.6, "InSlowTask was unused, please use the parameterless function")
+	void BuildGrassMaps(struct FScopedSlowTask* InSlowTask) { BuildGrassMaps(); }
+	LANDSCAPE_API void BuildGrassMaps();
+	UE_DEPRECATED(5.6, "InSlowTask was unused, please use the parameterless function")
+	void BuildPhysicalMaterial(struct FScopedSlowTask* InSlowTask) { BuildPhysicalMaterial(); }
+	/**
+	 * Builds the physical materials on the components of this proxy
+	 * 
+	 * @return true if anything has been built
+	 */
+	LANDSCAPE_API bool BuildPhysicalMaterial();
 	LANDSCAPE_API void InvalidatePhysicalMaterial();
 	LANDSCAPE_API int32 GetOudatedPhysicalMaterialComponentsCount() const;
 	LANDSCAPE_API virtual void CreateSplineComponent() override;
@@ -1301,8 +1327,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	void UpdateProxyLayersWeightmapUsage();
 	void RequestProxyLayersWeightmapUsageUpdate();
 
-	LANDSCAPE_API static const TArray<FName>& GetLayersFromMaterial(UMaterialInterface* Material);
-	LANDSCAPE_API const TArray<FName>& GetLayersFromMaterial() const;
+	LANDSCAPE_API static const TArray<FName> GetLayersFromMaterial(UMaterialInterface* Material);
+	LANDSCAPE_API const TArray<FName> GetLayersFromMaterial() const;
 
 	// Get all Layer names used by the materials assigned the proxy and components (Proxy Material, Component, Component LOD Material and Hole Material)
 	LANDSCAPE_API TArray<FName> RetrieveTargetLayerNamesFromMaterials() const;
@@ -1310,15 +1336,13 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	// Query all the LandscapeLayerInfo Objects from the weight layers allocated on this proxy.
 	TMap<FName, ULandscapeLayerInfoObject*> RetrieveTargetLayerInfosFromAllocations() const;
 
-	/**
-	* Creates a new LandscapeLayerInfoObject
-	* @param	LayerName	The name of the created Layer
-	* @param	Level		The Level tied to LandscapeLayerInfoObject. The new package's location will be relative to this Level.
-	* @param	InTemplate	If set, this object will be cloned as a basis for the new LandscapeLayerInfoObject.
-	* @return a new LandscapeLayerInfoObject if created successfully.
-	*/
+	UE_DEPRECATED(5.6, "This create function is deprecated. Please use new util UE::Landscape::CreateTargetLayerInfo instead.")
+	LANDSCAPE_API static ULandscapeLayerInfoObject* CreateLayerInfo(const TCHAR* InLayerName, const FString& InFilePath, const ULandscapeLayerInfoObject* InTemplate = nullptr);
+
+	UE_DEPRECATED(5.6, "This create function is deprecated. Please use new util UE::Landscape::CreateTargetLayerInfo instead.")
 	LANDSCAPE_API static ULandscapeLayerInfoObject* CreateLayerInfo(const TCHAR* InLayerName, const ULevel* InLevel, const ULandscapeLayerInfoObject* InTemplate = nullptr);
 
+	UE_DEPRECATED(5.6, "This create function is deprecated. Please use new util UE::Landscape::CreateTargetLayerInfo instead.")
 	LANDSCAPE_API ULandscapeLayerInfoObject* CreateLayerInfo(const TCHAR* InLayerName, const ULandscapeLayerInfoObject* InTemplate = nullptr);
 
 	/** Fix up component layers, weightmaps */
@@ -1362,6 +1386,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	LANDSCAPE_API void UpdateAllComponentMaterialInstances(FMaterialUpdateContext& InOutMaterialContext, TArray<class FComponentRecreateRenderStateContext>& InOutRecreateRenderStateContext, bool bInInvalidateCombinationMaterials = false);
 
 	/** Create a thumbnail material for a given layer */
+	UE_DEPRECATED(5.6, "Use UE::Landscape::CreateLandscapeLayerThumbnailMIC")
 	LANDSCAPE_API static ULandscapeMaterialInstanceConstant* GetLayerThumbnailMIC(UMaterialInterface* LandscapeMaterial, FName LayerName, UTexture2D* ThumbnailWeightmap, UTexture2D* ThumbnailHeightmap, ALandscapeProxy* Proxy);
 
 	/** Import the given Height/Weight data into this landscape */
@@ -1460,7 +1485,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	*/
 	LANDSCAPE_API bool ExportToRawMesh(const FRawMeshExportParams& InExportParams, FMeshDescription& OutRawMesh) const;
 
-	LANDSCAPE_API TSharedRef<UE::Landscape::Nanite::FAsyncBuildData> MakeAsyncNaniteBuildData(int32 InLODToExport, const TArrayView<ULandscapeComponent*>& ComponentsToExport) const;
+	LANDSCAPE_API TSharedRef<UE::Landscape::Nanite::FAsyncBuildData> MakeAsyncNaniteBuildData(int32 InLODToExport, const TArray<ULandscapeComponent*>& ComponentsToExport) const;
 
 	bool ExportToRawMeshDataCopy(const FRawMeshExportParams& InExportParams, FMeshDescription& OutRawMesh, const UE::Landscape::Nanite::FAsyncBuildData& AsyncData) const;
 
@@ -1469,7 +1494,10 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	/** Returns true if the Nanite representation is missing or outdated */
 	LANDSCAPE_API bool IsNaniteMeshUpToDate() const;
 
-	/** Update Nanite representation if it's missing or outdated */
+	/** Update Nanite representation if it's missing or outdated. 
+	  *  Important note : despite what the name might imply when compared with UpdateNaniteRepresentationAsync, this is not necessarily a synchronous call. If waiting for completion
+	  *  is absolutely needed, it should be performed by ULandscapeSubsystem::FinishAllNaniteBuildsInFlightNow.
+	  */
 	LANDSCAPE_API void UpdateNaniteRepresentation(const ITargetPlatform* InTargetPlatform);
 
 	/** Update Nanite representation if it's missing or outdated Async */
@@ -1539,7 +1567,13 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	bool LandscapeExportWeightmapToRenderTarget(UTextureRenderTarget2D* InRenderTarget, FName InLayerName);
 
 	DECLARE_EVENT(ALandscape, FLandscapeMaterialChangedDelegate);
-	FLandscapeMaterialChangedDelegate& OnMaterialChangedDelegate() { return LandscapeMaterialChangedDelegate; }
+	UE_DEPRECATED(5.6, "Use ULandscapeSubsystem::OnLandscapeProxyMaterialChanged")
+	FLandscapeMaterialChangedDelegate& OnMaterialChangedDelegate() 
+	{ 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		return LandscapeMaterialChangedDelegate; 
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
 
 	/** Will tell if the landscape proxy as some content related to the layer system */
 	LANDSCAPE_API virtual bool HasLayersContent() const;
@@ -1563,8 +1597,11 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	// Add a TargetLayer with a unique name and no layer object info
 	LANDSCAPE_API FLandscapeTargetLayerSettings& AddTargetLayer();
 
-	// Add a named TargetLayer 
+	// Add a TargetLayer with the given name or a generated unique name if the given name is invalid
 	LANDSCAPE_API FLandscapeTargetLayerSettings& AddTargetLayer(const FName& Name, const FLandscapeTargetLayerSettings& TargetLayerSettings, bool bPostEditChange = true);
+
+	// Generate a unique TargetLayer name
+	LANDSCAPE_API const FName GenerateUniqueTargetLayerName() const;
 
 	// Update a existing Target Layer
 	LANDSCAPE_API bool UpdateTargetLayer(const FName& Name, const FLandscapeTargetLayerSettings& TargetLayerSettings, bool bPostEditChange = true);
@@ -1614,6 +1651,7 @@ protected:
 	LANDSCAPE_API virtual TArray<FName> SynchronizeUnmarkedSharedProperties(ALandscapeProxy* InLandscape);
 
 protected:
+	UE_DEPRECATED(5.6, "Use ULandscapeSubsystem::OnLandscapeProxyComponentDataChanged")
 	FLandscapeMaterialChangedDelegate LandscapeMaterialChangedDelegate;
 
 	// Used to know if the deprecation of shared properties modified before the enforcement system introduction has been performed on load.
@@ -1648,6 +1686,10 @@ private:
 
 	void PostLoadFixupLandscapeGuidsIfInstanced();
 
+#if WITH_EDITOR
+	void InstallOrUpdateTextureUserDatas(const ITargetPlatform* TargetPlatform);
+#endif // WITH_EDITOR
+
 #if WITH_EDITORONLY_DATA
 public:
 	static const TArray<ALandscapeProxy*>& GetLandscapeProxies() { return LandscapeProxies; }
@@ -1674,7 +1716,10 @@ class FLandscapePhysicalMaterialBuilder
 {
 public:
 	LANDSCAPE_API FLandscapePhysicalMaterialBuilder(UWorld* InWorld);
+	UE_DEPRECATED(5.6, "Use the function with the EBuildFlags param")
 	LANDSCAPE_API void Build();
+	LANDSCAPE_API void Build(UE::Landscape::EBuildFlags InBuildFlags);
+	UE_DEPRECATED(5.6, "Use the Build function with UE::Landscape::EBuildFlags::ForceRebuild")
 	LANDSCAPE_API void Rebuild();
 	LANDSCAPE_API int32 GetOudatedPhysicalMaterialComponentsCount();
 private:

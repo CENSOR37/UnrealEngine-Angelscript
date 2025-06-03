@@ -11,13 +11,14 @@
 #include "Application/SlateApplicationBase.h"
 #include "Async/Async.h"
 #include "HAL/PlatformProcess.h"
+#include "Serialization/MemoryReader.h"
 #include "Trace/SlateMemoryTags.h"
 
 static bool GAsyncFontLazyLoad = false;
 FAutoConsoleVariableRef CVarAsyncLazyLoad(
 	TEXT("Slate.Font.AsyncLazyLoad"),
 	GAsyncFontLazyLoad,
-	TEXT("Causes unloaded font faces that are lazily loaded, to be loaded asynchronusly, until then the font won't measure correctly.  Once complete the UI will invalidate."));
+	TEXT("Causes unloaded font faces that are lazily loaded, to be loaded asynchronously, until then the font won't measure correctly.  Once complete the UI will invalidate."));
 
 DECLARE_CYCLE_STAT(TEXT("Load Font"), STAT_SlateLoadFont, STATGROUP_Slate);
 
@@ -92,6 +93,22 @@ void FCachedTypefaceData::GetCachedFontData(TArray<const FFontData*>& OutFontDat
 	}
 }
 
+namespace Private
+{
+	bool IsFontFileName(const FString& Filename)
+	{	
+		return Filename.EndsWith(".ttf") || Filename.EndsWith(".ttc") || Filename.EndsWith(".otf") || Filename.EndsWith(".otc") || Filename.EndsWith(".woff") || Filename.EndsWith(".woff2");
+	}
+
+	bool IsFontFileData(const TArray<uint8>& FontFaceDataArray)
+	{	//Detect ttf, otf, ttc/otc, woff1 and woff2
+		return FontFaceDataArray.Num() >= 4 &&	((FontFaceDataArray[0] == 0x00 && FontFaceDataArray[1] == 0x01 && FontFaceDataArray[2] == 0x00 && FontFaceDataArray[3] == 0x00) ||
+												(FontFaceDataArray[0] == 0x4f && FontFaceDataArray[1] == 0x54 && FontFaceDataArray[2] == 0x54 && FontFaceDataArray[3] == 0x4f) ||
+												(FontFaceDataArray[0] == 0x74 && FontFaceDataArray[1] == 0x74 && FontFaceDataArray[2] == 0x63 && FontFaceDataArray[3] == 0x66) ||	//TTC
+												(FontFaceDataArray[0] == 0x77 && FontFaceDataArray[1] == 0x4f && FontFaceDataArray[2] == 0x46 && FontFaceDataArray[3] == 0x46) ||	//WOFF1
+												(FontFaceDataArray[0] == 0x77 && FontFaceDataArray[1] == 0x4f && FontFaceDataArray[2] == 0x46 && FontFaceDataArray[3] == 0x32));	//WOFF2
+	}
+}
 
 FCachedCompositeFontData::FCachedCompositeFontData()
 	: CompositeFont(nullptr)
@@ -301,6 +318,86 @@ const FFontData& FCompositeFontCache::GetDefaultFontData(const FSlateFontInfo& I
 	return DummyFontData;
 }
 
+bool FCompositeFontCache::HasLoadedFontForCodepoint (const FSlateFontInfo& InFontInfo, const UTF32CHAR InCodepoint)
+{
+	const FCompositeFont* const ResolvedCompositeFont = InFontInfo.GetCompositeFont();
+	const FCachedTypefaceData* const CachedDefaultTypefaceData = GetDefaultCachedTypeface(ResolvedCompositeFont);
+	const FCachedTypefaceData* const CachedTypefaceData = GetCachedTypefaceForCodepoint(ResolvedCompositeFont, InCodepoint);
+	if (!CachedTypefaceData)
+	{
+		return false;
+	}
+
+	auto IsFontValidAndNotLoading = [this](const FFontData* InFoundFontData)
+	{
+		if (!InFoundFontData)
+		{
+			return false;
+		}
+
+		// if this font supports the codepoint and it's not in loading state, we are good, no need for further tests
+		TSharedPtr<FFreeTypeFace> FaceAndMemory = FontFaceMap.FindRef(*InFoundFontData);
+		if (FaceAndMemory.IsValid() && FaceAndMemory->IsFaceValid() && !FaceAndMemory->IsFaceLoading())
+		{
+			return true;
+		}
+
+		return false;
+	};
+
+	auto FontDataMightSupportCodepoint = [this, InCodepoint, &IsFontValidAndNotLoading](const FFontData* InFoundFontData)
+	{
+		if (!InFoundFontData)
+		{
+			return false;
+		}
+
+		if (!IsFontValidAndNotLoading(InFoundFontData))
+		{
+			// Font not loaded; assume it can render the codepoint
+			return true;
+		}
+
+		return DoesFontDataSupportCodepoint(*InFoundFontData, InCodepoint);
+	};
+
+	// Check the preferred typeface for the font
+	const FFontData* FoundFontData = CachedTypefaceData->GetFontData(InFontInfo.TypefaceFontName);
+	if (!FoundFontData)
+	{
+		// if we can't find a font, return immediately false
+		return false;
+	}
+
+	if (FontDataMightSupportCodepoint(FoundFontData))
+	{
+		return true;
+	}
+
+	// Failing that, try and find a font by the attributes of the default font with the given name
+	if (CachedTypefaceData && CachedTypefaceData != CachedDefaultTypefaceData)
+	{
+		if (const FFontData* const FoundDefaultFontData = CachedDefaultTypefaceData->GetFontData(InFontInfo.TypefaceFontName))
+		{
+			const TSet<FName>& DefaultFontAttributes = GetFontAttributes(*FoundDefaultFontData);
+			FoundFontData = GetBestMatchFontForAttributes(CachedTypefaceData, DefaultFontAttributes);
+			if (FontDataMightSupportCodepoint(FoundFontData))
+			{
+				return true;
+			}
+		}
+	}
+
+	// if we are still try, try the primary font
+	FoundFontData = CachedTypefaceData->GetPrimaryFontData();
+	if (FontDataMightSupportCodepoint(FoundFontData))
+	{
+		return true;
+	}
+
+	return false;
+}
+
 const FFontData& FCompositeFontCache::GetFontDataForCodepoint(const FSlateFontInfo& InFontInfo, const UTF32CHAR InCodepoint, float& OutScalingFactor)
 {
 	static const FFontData DummyFontData;
@@ -369,6 +466,7 @@ const FFontData& FCompositeFontCache::GetFontDataForCodepoint(const FSlateFontIn
 		if (const FFontData* FoundFontData = GetFontDataForCharacterInTypeface(CachedFallbackTypefaceData, CachedDefaultTypefaceData, /*InSkipCharacterCheck*/true))
 		{
 			OutScalingFactor = CachedFallbackTypefaceData->GetScalingFactor();
+			UE_LOG(LogSlate, Verbose, TEXT("Using fallback font %s for codepoint U+%x, as it was not found in default nor sub typefaces of SlateFontInfo %s."), *FoundFontData->GetFontFilename(), InCodepoint, *InFontInfo.TypefaceFontName.ToString());
 			return *FoundFontData;
 		}
 
@@ -424,13 +522,25 @@ TSharedPtr<FFreeTypeFace> FCompositeFontCache::GetFontFace(const FFontData& InFo
 					{
 						const double FontDataLoadStartTime = FPlatformTime::Seconds();
 
-						TArray<uint8> FontFaceData;
-						if (FFileHelper::LoadFileToArray(FontFaceData, *InFontData.GetFontFilename()))
+						TArray<uint8> FontFaceDataArray;
+						const FString& FontFilename = InFontData.GetFontFilename();
+						if (FFileHelper::LoadFileToArray(FontFaceDataArray, *FontFilename))
 						{
-							const int32 FontDataSizeKB = (FontFaceData.Num() + 1023) / 1024;
+							const int32 FontDataSizeKB = (FontFaceDataArray.Num() + 1023) / 1024;
 							LoadLogMessage = FString::Printf(TEXT("Took %f seconds to synchronously load lazily loaded font '%s' (%dK)"), float(FPlatformTime::Seconds() - FontDataLoadStartTime), *InFontData.GetFontFilename(), FontDataSizeKB);
 
-							FaceAndMemory = MakeShared<FFreeTypeFace>(FTLibrary, FFontFaceData::MakeFontFaceData(MoveTemp(FontFaceData)), InFontData.GetSubFaceIndex(), InFontData.GetLayoutMethod());
+							if (Private::IsFontFileName(FontFilename) || Private::IsFontFileData(FontFaceDataArray))
+							{
+								FaceAndMemory = MakeShared<FFreeTypeFace>(FTLibrary, FFontFaceData::MakeFontFaceData(MoveTemp(FontFaceDataArray)), InFontData.GetSubFaceIndex(), InFontData.GetLayoutMethod());
+							}
+							else
+							{
+								FFontFaceDataRef FontFaceData = FFontFaceData::MakeFontFaceData();
+								FMemoryReader Ar(FontFaceDataArray, true);
+								FontFaceData->Serialize(Ar);
+
+								FaceAndMemory = MakeShared<FFreeTypeFace>(FTLibrary, FontFaceData, InFontData.GetSubFaceIndex(), InFontData.GetLayoutMethod());
+							}
 						}
 					}
 				}
@@ -501,15 +611,27 @@ void FCompositeFontCache::Update()
 			FAsyncTask<FAsyncLoadFontFaceData>* LoadFontFaceTask = LoadFontFaceTasks[LoadTaskIndex];
 			if (LoadFontFaceTask->IsDone())
 			{
-				TArray<uint8>& FontFaceData = LoadFontFaceTask->GetTask().GetFontFaceData();
+				TArray<uint8>& FontFaceDataArray = LoadFontFaceTask->GetTask().GetFontFaceData();
+				const FString& FontFilename = LoadFontFaceTask->GetTask().GetFontData().GetFontFilename();
 
 				const FFontData& FontData = LoadFontFaceTask->GetTask().GetFontData();
 				TSharedPtr<FFreeTypeFace> FaceAndMemory = FontFaceMap.FindRef(FontData);
 				if (FaceAndMemory.IsValid())
 				{
-					if (FontFaceData.Num() > 0)
+					if (FontFaceDataArray.Num() > 0)
 					{
-						FaceAndMemory->CompleteAsyncLoad(FTLibrary, FFontFaceData::MakeFontFaceData(MoveTemp(FontFaceData)), FontData.GetSubFaceIndex());
+						if (Private::IsFontFileName(FontFilename) || Private::IsFontFileData(FontFaceDataArray))
+						{
+							FaceAndMemory->CompleteAsyncLoad(FTLibrary, FFontFaceData::MakeFontFaceData(MoveTemp(FontFaceDataArray)), FontData.GetSubFaceIndex());
+						}
+						else
+						{
+							FFontFaceDataRef FontFaceData = FFontFaceData::MakeFontFaceData();
+							FMemoryReader Ar(FontFaceDataArray, true);
+							FontFaceData->Serialize(Ar);
+
+							FaceAndMemory->CompleteAsyncLoad(FTLibrary, FontFaceData, FontData.GetSubFaceIndex());
+						}
 					}
 					else
 					{

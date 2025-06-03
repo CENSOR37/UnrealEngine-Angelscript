@@ -8,6 +8,14 @@
 #define SUPPORT_CONTACT_SHADOWS 0
 #define USE_HAIR_LIGHTING 0
 
+#ifndef FAR_FIELD_OCCLUSION_ONLY
+	#define FAR_FIELD_OCCLUSION_ONLY 0
+#endif
+
+#if NANITE_RAY_TRACING
+	#include "../Nanite/NaniteRayTrace.ush"
+#endif
+
 // Do not override the SSS material, so that hit lighting surface get proper diffuse color
 #define SUBSTRATE_SSS_MATERIAL_OVERRIDE 0
 
@@ -41,7 +49,7 @@
 
 float3 CalcPrevTranslatedWorldPositionFromGPUSceneInstanceIndex(float3 TranslatedWorldPosition, uint GPUSceneInstanceIndex)
 {
-	FInstanceSceneData InstanceSceneData = GetInstanceSceneData(GPUSceneInstanceIndex, Scene.GPUScene.InstanceDataSOAStride);
+	FInstanceSceneData InstanceSceneData = GetInstanceSceneData(GPUSceneInstanceIndex);
 
 	float4x4 TranslatedWorldToLocal = DFFastToTranslatedWorld(InstanceSceneData.WorldToLocal, PrimaryView.PreViewTranslation);
 	float4x4 PrevLocalToTranslatedWorld = DFFastToTranslatedWorld(InstanceSceneData.PrevLocalToWorld, PrimaryView.PreViewTranslation);
@@ -57,7 +65,7 @@ float3 CalcPrevTranslatedWorldPositionFromGPUSceneInstanceIndex(float3 Translate
 
 #ifndef LUMEN_HARDWARE_INLINE_RAYTRACING
 #define LUMEN_HARDWARE_INLINE_RAYTRACING 0
-#endif
+#endif	
 
 #ifndef RECURSIVE_REFRACTION_TRACES
 #define RECURSIVE_REFRACTION_TRACES 0
@@ -76,6 +84,10 @@ float3 CalcPrevTranslatedWorldPositionFromGPUSceneInstanceIndex(float3 Translate
 // Whether to retrace ray if surface cache sample returns a transparent surface
 #ifndef SURFACE_CACHE_ALPHA_MASKING
 	#define SURFACE_CACHE_ALPHA_MASKING 0
+#endif
+
+#ifndef ENABLE_TRACING_FEEDBACK
+	#define ENABLE_TRACING_FEEDBACK 0
 #endif
 
 // Helper macro to set common entry point for passes that have both inline (CS) and non-inline (RGS) version.
@@ -131,6 +143,7 @@ struct FRayTracedLightingContext
 #if LUMEN_HARDWARE_INLINE_RAYTRACING
 	StructuredBuffer<FHitGroupRootConstants> HitGroupData;
 	StructuredBuffer<FRayTracingSceneMetadataRecord> RayTracingSceneMetadata;
+	RWStructuredBuffer<uint> RWInstanceHitCountBuffer;
 #endif // LUMEN_HARDWARE_INLINE_RAYTRACING
 
 	FRayCone RayCone;
@@ -142,8 +155,6 @@ struct FRayTracedLightingContext
 	uint MaxTraversalIterations;
 
 	float MinTraceDistanceToSampleSurfaceCache;
-	float FarFieldMaxTraceDistance;
-	float3 FarFieldReferencePos;
 
 	uint MaxReflectionBounces;
 	uint MaxRefractionBounces;
@@ -153,16 +164,21 @@ struct FRayTracedLightingContext
 	bool bHiResSurface;					// Whether to sample high res surface cache data or low res always resident pages
 	bool bAcceptFirstHitAndEndSearch;
 	bool bIsShadowRay;
+	bool bIsFarFieldRay;
 	bool bUseBookmark;
+	bool bForceOpaque;
 	bool bMeshSectionVisibilityTest;
 	bool bForceClosestHitShader;
 	
 	// Hit-lighting
 	float HitLightingShadowMaxTraceDistance;
 	uint HitLightingShadowMode;
+	uint HitLightingShadowTranslucencyMode;
 	bool bHitLightingDirectLighting;
 	bool bHitLightingSkylight;
 	bool bUseReflectionCaptures;
+
+	uint LightingChannelMask;
 };
 
 FRayTracedLightingContext CreateRayTracedLightingContext(
@@ -182,8 +198,6 @@ FRayTracedLightingContext CreateRayTracedLightingContext(
 	Context.MaxTraversalIterations = MaxTraversalIterations;
 
 	Context.MinTraceDistanceToSampleSurfaceCache = 0.0f;
-	Context.FarFieldMaxTraceDistance = -1.0;
-	Context.FarFieldReferencePos = 0;
 
 	Context.MaxReflectionBounces = 1;
 	Context.MaxRefractionBounces = 0;
@@ -193,16 +207,21 @@ FRayTracedLightingContext CreateRayTracedLightingContext(
 	Context.bHiResSurface = false;
 	Context.bAcceptFirstHitAndEndSearch = false;
 	Context.bIsShadowRay = false;
+	Context.bIsFarFieldRay = false;
 	Context.bUseBookmark = false;
+	Context.bForceOpaque = false;
 	Context.bMeshSectionVisibilityTest = bMeshSectionVisibilityTest;
 	Context.bForceClosestHitShader = false;
 	
 	Context.HitLightingShadowMode = 1;
+	Context.HitLightingShadowTranslucencyMode = 1;
 	Context.bHitLightingDirectLighting = true;
 	Context.bHitLightingSkylight = false;
 	Context.bUseReflectionCaptures = false;
 	Context.HitLightingShadowMaxTraceDistance = 0.0f;
-	
+
+	Context.LightingChannelMask = 0xFF;
+
 	return Context;
 }
 
@@ -239,6 +258,8 @@ struct FRayTracedLightingResult
 	bool bHitTwoSided;
 	float TraceHitDistance;
 
+	float3 BackgroundVisibility;
+
 	bool bIsRadianceCompleted; // Is radiance computation completed or do we need a fallback shading pass
 	float3 Radiance;
 
@@ -250,14 +271,15 @@ struct FRayTracedLightingResult
 	FLumenRayHitBookmark Bookmark;
 };
 
-FRayTracedLightingResult CreateRayTracedLightingResult()
+FRayTracedLightingResult CreateRayTracedLightingResult(FRayDesc Ray)
 {
 	FRayTracedLightingResult Result;
 	Result.bIsHit = false;
 	Result.bIsCompleted = true;
 	Result.bIsFarField = false;
 	Result.bHitTwoSided = false;
-	Result.TraceHitDistance = 0;
+	Result.TraceHitDistance = Ray.TMax;
+	Result.BackgroundVisibility = 1;
 	Result.bIsRadianceCompleted = true;
 	Result.Radiance = 0;
 	Result.GeometryWorldNormal = 0.0f;
@@ -276,11 +298,11 @@ FRayTracedLightingResult CreateRayTracedLightingResult(
 	FLumenMinimalRayResult MinimalRayResult,
 	FSurfaceCacheSample SurfaceCacheSample)
 {
-	FRayTracedLightingResult Result = CreateRayTracedLightingResult();
+	FRayTracedLightingResult Result = CreateRayTracedLightingResult(Ray);
 	Result.TraceHitDistance = Ray.TMax;
 	Result.bIsHit = MinimalRayResult.bHit;
 	Result.bIsCompleted = MinimalRayResult.bCompleted;
-	Result.bIsFarField = Context.InstanceMask == RAY_TRACING_MASK_FAR_FIELD;
+	Result.bIsFarField = Context.bIsFarFieldRay;
 	Result.bHitTwoSided = MinimalRayResult.bTwoSided;
 
 	if (MinimalRayResult.bHit)
@@ -314,7 +336,7 @@ bool TraceLumenHitLightingRay(
 	inout FLumenRayHitBookmark Bookmark,
 	inout FPackedMaterialClosestHitPayload Payload)
 {
-	uint RayFlags = 0;
+	uint RayFlags = Context.bForceOpaque ? RAY_FLAG_FORCE_OPAQUE : 0;
 
 	// "Avoid Self Intersections" will force ray to be two-sided in order to minimize leaking
 	#if AVOID_SELF_INTERSECTIONS_MODE == AVOID_SELF_INTERSECTIONS_MODE_DISABLED
@@ -386,6 +408,7 @@ struct FLumenTraceRayInlineCallback : FDefaultTraceRayInlineCallback
 {
 	StructuredBuffer<FHitGroupRootConstants> HitGroupData;
 	bool bShadowRay;
+	uint LightingChannelMask;
 
 	bool OnAnyHit(float3 ObjectRayOrigin, float3 ObjectRayDirection, FTraceRayInlineResult Hit)
 	{ 
@@ -394,6 +417,16 @@ struct FLumenTraceRayInlineCallback : FDefaultTraceRayInlineCallback
 		uint InstanceContributionIndex = Hit.InstanceContributionToHitGroupIndex / RAY_TRACING_NUM_SHADER_SLOTS;
 		uint HitGroupIndex = Hit.GeometryIndex + InstanceContributionIndex;
 		FHitGroupRootConstants HitData = HitGroupData[HitGroupIndex];
+
+#if MEGA_LIGHTS_LIGHTING_CHANNELS
+		FInstanceSceneData InstanceData = GetInstanceSceneData(Hit.InstanceID);
+		uint PrimLightingChannelMask = GetPrimitive_LightingChannelMask(InstanceData.PrimitiveId);
+
+		if ((LightingChannelMask & PrimLightingChannelMask) == 0)
+		{
+			return false;
+		}
+#endif // MEGA_LIGHTS_LIGHTING_CHANNELS
 
 		return LumenMinimalRayAnyHitShader(HitData.UserData, Hit.HitT, /*bHitBackFace*/ !Hit.bIsFrontFace, bShadowRay);
 	}
@@ -439,6 +472,16 @@ FLumenMinimalRayResult TraceLumenMinimalRay(
 	}
 	#endif
 
+#if MEGA_LIGHTS_LIGHTING_CHANNELS
+	const uint DefaultLightingChannelMask = 1;
+	bool bUsesLightingChannels = Context.LightingChannelMask != DefaultLightingChannelMask;
+	if(bUsesLightingChannels)
+	{
+		RayFlags &= ~RAY_FLAG_FORCE_OPAQUE;
+		RayFlags |= RAY_FLAG_FORCE_NON_OPAQUE;
+	}
+#endif
+
 	#if LUMEN_HARDWARE_INLINE_RAYTRACING
 	{
 		FTraceRayInlineContext TraceRayInlineContext = CreateTraceRayInlineContext();
@@ -447,6 +490,7 @@ FLumenMinimalRayResult TraceLumenMinimalRay(
 		FLumenTraceRayInlineCallback LumenCallback;
 		LumenCallback.HitGroupData = Context.HitGroupData;
 		LumenCallback.bShadowRay = Context.bIsShadowRay;
+		LumenCallback.LightingChannelMask = Context.LightingChannelMask;
 		FTraceRayInlineResult TraceResult = TraceRayInlineWithCallback(TLAS, RayFlags, Context.InstanceMask, Ray.GetNativeDesc(), TraceRayInlineContext, LumenCallback);
 
 		if (TraceResult.IsHit())
@@ -474,23 +518,60 @@ FLumenMinimalRayResult TraceLumenMinimalRay(
 			uint bIsAlphaMasked = (HitData.UserData >> 28) & 0x1;
 			Payload.SetIsAlphaMasked(bIsAlphaMasked);
 
+			uint bIsDynamicGeometry = (HitData.UserData >> 27) & 0x1;
+			Payload.SetIsDynamicGeometry(bIsDynamicGeometry);
+
 			Payload.SetFrontFace(TraceResult.bIsFrontFace);
 
-#if PLATFORM_SUPPORTS_INLINE_RAY_TRACING_TRIANGLE_ATTRIBUTES
-			FTriangleBaseAttributes Attributes = LoadInlineRayTracingTriangleAttributes(
-				Context.RayTracingSceneMetadata,
-				TraceResult.InstanceContributionToHitGroupIndex,
-				RAY_TRACING_NUM_SHADER_SLOTS,
-				TraceResult.GeometryIndex,
-				TraceResult.PrimitiveIndex
-			);
+			float3 WorldNormal;
+			{
+#if PLATFORM_SUPPORTS_INLINE_RAY_TRACING_TRIANGLE_NORMALS
+				WorldNormal = TraceResult.WorldGeometryNormal;
+#elif PLATFORM_SUPPORTS_INLINE_RAY_TRACING_TRIANGLE_ATTRIBUTES
+#	if NANITE_RAY_TRACING
+				FInstanceSceneData InstanceData = GetInstanceSceneData(TraceResult.InstanceID);
+				FPrimitiveSceneData PrimitiveData = GetPrimitiveData(InstanceData.PrimitiveId);
+				if (PrimitiveData.NaniteRayTracingDataOffset != uint(-1))
+				{
+					const uint HitGroupFirstPrimitive = GetInlineRayTracingHitGroupFirstPrimitive(
+						Context.RayTracingSceneMetadata,
+						TraceResult.InstanceContributionToHitGroupIndex,
+						RAY_TRACING_NUM_SHADER_SLOTS,
+						TraceResult.GeometryIndex
+					);
+					
+					float3 LocalEdges[2];
+					GetNaniteTriangleEdges(PrimitiveData.NaniteRayTracingDataOffset + HitGroupFirstPrimitive + TraceResult.PrimitiveIndex, LocalEdges[0], LocalEdges[1]);
 
-			float3 LocalNormal = cross(Attributes.LocalPositions[2] - Attributes.LocalPositions[0], Attributes.LocalPositions[1] - Attributes.LocalPositions[0]);
-			float3 WorldNormal = normalize(mul(LocalNormal, (float3x3)TraceResult.WorldToObject3x4));
-#else
-			float3 WorldNormal = TraceResult.WorldGeometryNormal;
-#endif // PLATFORM_SUPPORTS_INLINE_RAY_TRACING_TRIANGLE_ATTRIBUTES
+					float3 LocalNormal = cross(LocalEdges[1], LocalEdges[0]);
+					WorldNormal = normalize(mul(LocalNormal, (float3x3)TraceResult.WorldToObject3x4));
+				}
+				else
+#	endif // NANITE_RAY_TRACING
+				{
+					FTriangleBaseAttributes Attributes = LoadInlineRayTracingTriangleAttributes(
+						Context.RayTracingSceneMetadata,
+						TraceResult.InstanceContributionToHitGroupIndex,
+						RAY_TRACING_NUM_SHADER_SLOTS,
+						TraceResult.GeometryIndex,
+						TraceResult.PrimitiveIndex
+					);
+
+					float3 LocalNormal = cross(Attributes.LocalPositions[2] - Attributes.LocalPositions[0], Attributes.LocalPositions[1] - Attributes.LocalPositions[0]);
+					WorldNormal = normalize(mul(LocalNormal, (float3x3)TraceResult.WorldToObject3x4));
+				}
+#else // !PLATFORM_SUPPORTS_INLINE_RAY_TRACING_TRIANGLE_ATTRIBUTES
+				WorldNormal = 0.0f;
+#endif // !PLATFORM_SUPPORTS_INLINE_RAY_TRACING_TRIANGLE_ATTRIBUTES
+			}
 			Payload.SetWorldNormal(WorldNormal);
+
+#if ENABLE_TRACING_FEEDBACK
+			if (Payload.IsDynamicGeometry())
+			{
+				Context.RWInstanceHitCountBuffer[TraceResult.InstanceIndex] = 1;
+			}			
+#endif
 
 			MinimalRayResult.Bookmark.PackedData = TraceResult.Bookmark;
 		}
@@ -535,7 +616,7 @@ FSurfaceCacheSample CalculateSurfaceCacheLighting(
 )
 {
 	float InterpolateRadius = tan(Context.RayCone.SpreadAngle) * HitDistance;
-	float SurfaceCacheDepthBias = (Context.InstanceMask == RAY_TRACING_MASK_FAR_FIELD) ? 1000.0f : SurfaceCacheSamplingDepthBias;
+	float SurfaceCacheDepthBias = Context.bIsFarFieldRay ? 1000.0f : SurfaceCacheSamplingDepthBias;
 	const uint MeshCardsIndex = GetMeshCardsIndexFromSceneInstanceIndex(SceneInstanceIndex);
 
 	FSurfaceCacheSample SurfaceCacheSample = EvaluateRayHitFromSurfaceCache(
@@ -617,6 +698,7 @@ bool TraceDeferredMaterialRay(
 
 float3 CalculateDirectLighting(
 	in RaytracingAccelerationStructure TLAS,
+	in RaytracingAccelerationStructure FarFieldTLAS,
 	in FRayDesc Ray,
 	in FRayTracedLightingContext Context,
 	inout FPackedMaterialClosestHitPayload Payload,
@@ -624,17 +706,21 @@ float3 CalculateDirectLighting(
 	float3 RayHitTranslatedWorldPosition,
 	float3 RayHitWorldNormal)
 {
+	Payload.SetIndirectLightingRay();
+
 	float3 DirectLighting = 0.0f;
 	AccumulateResults(
 		Payload,
 		RayHitTranslatedWorldPosition,
 		Ray.Direction,
 		TLAS,
+		FarFieldTLAS,
 		RandSequence,
 		Context.TraceCoord,
 		/*MaxNormalBias*/ 0.05f,
 		Context.HitLightingShadowMaxTraceDistance,
 		Context.HitLightingShadowMode,
+		Context.HitLightingShadowTranslucencyMode,
 		Context.bHitLightingDirectLighting,
 		/*bShouldDoEmissiveAndIndirectLighting*/ false,
 		/*bTopLayerRayTraceSkyLightContribution*/ false,
@@ -657,9 +743,10 @@ struct FLumenHitLightingMaterial
 	float3 ApproxFullyRoughSpecularColor;
 
 	float3 RefractedThroughputPreCoverage;
+	float Ior;
 };
 
-FLumenHitLightingMaterial GetLumenHitLightingMaterial(FPackedMaterialClosestHitPayload PackedPayload, FRayDesc Ray)
+FLumenHitLightingMaterial GetLumenHitLightingMaterial(FRayTracedLightingContext Context, FPackedMaterialClosestHitPayload PackedPayload, FRayDesc Ray)
 {
 	FLumenHitLightingMaterial LumenMaterial;
 	LumenMaterial.TopLayerSpecularColor = 0.0f;
@@ -672,21 +759,24 @@ FLumenHitLightingMaterial GetLumenHitLightingMaterial(FPackedMaterialClosestHitP
 	float3 DiffuseAndSubsurfaceColor = 0.0f;
 	float3 SpecularColor = 0.0f;
 
-	#if SUBSTRATE_ENABLED
+	#if SUBTRATE_GBUFFER_FORMAT==1
 	{
+		#if SUBSTRATE_MATERIALCONTAINER_IS_VIEWRESOURCE == 0
 		const float3 V = -Ray.Direction;
 
 		const FSubstrateIntegrationSettings Settings = InitSubstrateIntegrationSettings(false /*bForceFullyRough*/, true /*bRoughDiffuseEnabled*/, 0 /*PeelLayersAboveDepth*/, false/*bRoughnessTracking*/);
 		FSubstrateAddressing SubstrateAddressing = GetSubstratePixelDataByteOffset(0, 0, 0);
 		FSubstratePixelHeader SubstratePixelHeader = UnpackSubstrateHeaderIn(PackedPayload.SubstrateData, SubstrateAddressing, PackedPayload.SubstrateData);
 
-		Substrate_for(uint ClosureIndex = 0, ClosureIndex < SubstratePixelHeader.ClosureCount, ++ClosureIndex)
+		// For raytracing , we force Substrate material to be simplified into a single closure. Remove the loop in order to help compiler
+		if (SubstratePixelHeader.ClosureCount > 0)
 		{
 			FSubstrateBSDF BSDF = UnpackSubstrateBSDF(PackedPayload.SubstrateData, SubstrateAddressing, SubstratePixelHeader);
 			if (SubstrateIsBSDFVisible(BSDF))
 			{
 				// Create the BSDF context
 				FSubstrateBSDFContext SubstrateBSDFContext = SubstrateCreateBSDFContext(SubstratePixelHeader, BSDF, SubstrateAddressing, V);
+				SubstrateBSDFContext.PixelCoord = Context.TraceCoord;
 				const float3 BSDFThroughput = LuminanceWeight(SubstrateBSDFContext, BSDF);
 
 				// Evaluate environment lighting
@@ -702,6 +792,7 @@ FLumenHitLightingMaterial GetLumenHitLightingMaterial(FPackedMaterialClosestHitP
 		LumenMaterial.TopLayerRoughness = SubstrateTopLayerData.Roughness;
 		LumenMaterial.TopLayerSpecularColor = SpecularColor;
 		LumenMaterial.RefractedThroughputPreCoverage = PackedPayload.GetTransmittancePreCoverage();
+		#endif
 	}
 	#else
 	{
@@ -709,7 +800,10 @@ FLumenHitLightingMaterial GetLumenHitLightingMaterial(FPackedMaterialClosestHitP
 		SpecularColor = PackedPayload.GetSpecularColor();
 
 		LumenMaterial.TopLayerRoughness = PackedPayload.GetRoughness();
-		LumenMaterial.TopLayerSpecularColor = PackedPayload.GetSpecularColor();
+
+		// TopLayerSpecularColor is SpecularWeight when Substrate is enabled and SpecularWeight seems equivalent to EnvBRDF(SpecularColor, Roughness, NoV)
+		float NoV = saturate(dot(-Ray.Direction, PackedPayload.GetWorldNormal()));
+		LumenMaterial.TopLayerSpecularColor = EnvBRDF(SpecularColor, LumenMaterial.TopLayerRoughness, NoV);
 
 		const uint ShadingModelID = PackedPayload.GetShadingModelID();
 		if (ShadingModelID == SHADINGMODELID_TWOSIDED_FOLIAGE || ShadingModelID == SHADINGMODELID_SUBSURFACE)
@@ -718,17 +812,112 @@ FLumenHitLightingMaterial GetLumenHitLightingMaterial(FPackedMaterialClosestHitP
 			DiffuseAndSubsurfaceColor += Pow2(PackedPayload.GetCustomData().xyz);
 		}
 	}
-	#endif // SUBSTRATE_ENABLED
+	#endif // SUBTRATE_GBUFFER_FORMAT==1
 
-	LumenMaterial.DiffuseColor = DiffuseAndSubsurfaceColor;
-#if SUBSTRATE_ENABLED
+	LumenMaterial.DiffuseColor = ApplyDiffuseColorBoost(DiffuseAndSubsurfaceColor, DiffuseColorBoost);
+#if SUBTRATE_GBUFFER_FORMAT==1
 	LumenMaterial.ApproxFullyRoughSpecularColor = SpecularColor; // Match behavior in LumenCardPixelShader.usf
+
+	LumenMaterial.Ior = PackedPayload.GetRayCone().Width;
+	if (LumenMaterial.Ior < 0.0f)
+	{
+		LumenMaterial.Ior = DielectricF0RGBToIor(SpecularColor);
+	}
 #else
 	EnvBRDFApproxFullyRough(LumenMaterial.ApproxFullyRoughSpecularColor, SpecularColor);
-#endif // SUBSTRATE_ENABLED
+	LumenMaterial.Ior = PackedPayload.GetIor();
+#endif
 	LumenMaterial.ApproxFullyRoughDiffuseColor = LumenMaterial.DiffuseColor + LumenMaterial.ApproxFullyRoughSpecularColor;
 
 	return LumenMaterial;
+}
+
+float3 CalculateLightingAtHit(
+	RaytracingAccelerationStructure TLAS,
+	RaytracingAccelerationStructure FarFieldTLAS,
+	FRayDesc Ray,
+	FRayTracedLightingContext Context,
+	RandomSequence RandSequence,
+	FLumenHitLightingMaterial LumenMaterial,
+	float NextReflectionRayAlpha,
+	inout FPackedMaterialClosestHitPayload Payload)
+{
+	float3 Radiance = 0;
+	float3 RayHitTranslatedWorldPosition = Ray.Origin + Ray.Direction * Payload.HitT;
+
+	if (Context.bHitLightingDirectLighting)
+	{
+		Radiance += CalculateDirectLighting(TLAS, FarFieldTLAS, Ray, Context, Payload, RandSequence, RayHitTranslatedWorldPosition, Payload.GetWorldNormal());
+	}
+	
+	if (Context.bHitLightingSkylight)
+	{
+		// Add diffuse part
+		Radiance += LumenMaterial.DiffuseColor * Payload.GetIndirectIrradiance();
+
+		// Add specular part
+		if (Context.bUseReflectionCaptures)
+		{
+			if (1.0f - NextReflectionRayAlpha > 0.0f)
+			{
+				const bool bSkyLightAffectReflection = ShouldSkyLightAffectReflection();
+				float3 R = reflect(Ray.Direction, Payload.GetWorldNormal());
+				const float NoV = saturate(dot(-Ray.Direction, Payload.GetWorldNormal()));
+				const float RoughnessSq = LumenMaterial.TopLayerRoughness * LumenMaterial.TopLayerRoughness;
+				const float SpecularOcclusion = GetSpecularOcclusion(NoV, RoughnessSq, 1.0);
+				Radiance += LumenMaterial.TopLayerSpecularColor * SpecularOcclusion * (1.0f - NextReflectionRayAlpha) *
+					CompositeReflectionCapturesAndSkylightTWS(
+						1.0, // CompositeAlpha
+						RayHitTranslatedWorldPosition,
+						R,
+						LumenMaterial.TopLayerRoughness,
+						0.0, // IndirectIrradiance,
+						1.0, // IndirectSpecularOcclusion
+						0.0, // ExtraIndirectSpecular
+						ForwardLightStruct.NumReflectionCaptures,
+						0, // ReflectionCapturesStartIndex
+						0,
+						bSkyLightAffectReflection);
+			}
+		}
+		else
+		{
+			Radiance += LumenMaterial.ApproxFullyRoughSpecularColor * (1.0f - NextReflectionRayAlpha) * Payload.GetIndirectIrradiance();
+		}
+	}
+	else
+	{
+		float3 RayHitGeometryWorldNormal = Payload.GetGeometryNormal();
+
+		// Reverse surface cache lookup normal to match non hit lighting path (usually surface cache is only valid on front faces)
+		if (Payload.IsTwoSided() && !Payload.IsFrontFace())
+		{
+			RayHitGeometryWorldNormal = -RayHitGeometryWorldNormal;
+		}
+
+		FSurfaceCacheSample SurfaceCacheSample = CalculateSurfaceCacheLighting(
+			Ray,
+			Context,
+			RayHitTranslatedWorldPosition,
+			RayHitGeometryWorldNormal,
+			Payload.HitT,
+			Payload.GetSceneInstanceIndex());
+
+		if (!Context.bHitLightingDirectLighting && !Context.bHitLightingSkylight)
+		{
+			Radiance += Diffuse_Lambert(LumenMaterial.ApproxFullyRoughDiffuseColor) * (SurfaceCacheSample.DirectLighting + SurfaceCacheSample.IndirectLighting);
+		}
+		else
+		{
+			// Add diffuse part
+			Radiance += Diffuse_Lambert(LumenMaterial.DiffuseColor) * SurfaceCacheSample.IndirectLighting;
+
+			// Add rough specular part
+			Radiance += Diffuse_Lambert(LumenMaterial.ApproxFullyRoughSpecularColor) * (1.0f - NextReflectionRayAlpha) * SurfaceCacheSample.IndirectLighting;
+		}
+	}
+
+	return Radiance;
 }
 
 /**
@@ -736,6 +925,7 @@ FLumenHitLightingMaterial GetLumenHitLightingMaterial(FPackedMaterialClosestHitP
  */
 FRayTracedLightingResult TraceAndCalculateRayTracedLighting(
 	in RaytracingAccelerationStructure TLAS,
+	in RaytracingAccelerationStructure FarFieldTLAS,
 	in FRayDesc Ray,
 	in FRayTracedLightingContext Context,
 	inout FLumenRayHitBookmark Bookmark
@@ -744,7 +934,7 @@ FRayTracedLightingResult TraceAndCalculateRayTracedLighting(
 	RandomSequence RandSequence;
 	RandomSequence_Initialize(RandSequence, Context.LinearCoord, View.StateFrameIndex);
 
-	FRayTracedLightingResult Result = CreateRayTracedLightingResult();
+	FRayTracedLightingResult Result = CreateRayTracedLightingResult(Ray);
 	Result.bIsHit = false;
 	Result.TraceHitDistance = Ray.TMax;
 
@@ -778,6 +968,7 @@ FRayTracedLightingResult TraceAndCalculateRayTracedLighting(
 			FPackedMaterialClosestHitPayload Payload = (FPackedMaterialClosestHitPayload)0;
 			Payload.SetLumenPayload();
 			Payload.SetIndirectLightingRay();
+			Payload.SetRandom(0.5f); // Is an actual random number needed?
 
 		#if RECURSIVE_REFRACTION_TRACES
 			Context.InstanceMask |= RAY_TRACING_MASK_TRANSLUCENT;
@@ -790,16 +981,19 @@ FRayTracedLightingResult TraceAndCalculateRayTracedLighting(
 				Payload.SetEnableSkyLightContribution();
 			}
 
-			// Offset ray origin if tracing against far-field
-			float3 RayOrigin = Ray.Origin;
-			Ray.Origin += Context.InstanceMask == RAY_TRACING_MASK_FAR_FIELD ? Context.FarFieldReferencePos : 0.0;
-			TraceLumenHitLightingRay(TLAS, Ray, Context, Bookmark, Payload);
-			Ray.Origin = RayOrigin;
+			if (Context.bIsFarFieldRay)
+			{
+				TraceLumenHitLightingRay(FarFieldTLAS, Ray, Context, Bookmark, Payload);
+			}
+			else
+			{
+				TraceLumenHitLightingRay(TLAS, Ray, Context, Bookmark, Payload);
+			}
 
 			#if AVOID_SELF_INTERSECTIONS_MODE == AVOID_SELF_INTERSECTIONS_MODE_RETRACE
 			if (ReflectionBounceIndex == 0 
 				&& RefractionIndex == 0 
-				&& Context.InstanceMask != RAY_TRACING_MASK_FAR_FIELD
+				&& !Context.bIsFarFieldRay
 				&& Payload.IsHit())
 			{
 				float SkipDistance = -1;
@@ -808,7 +1002,7 @@ FRayTracedLightingResult TraceAndCalculateRayTracedLighting(
 				{
 					SkipDistance = Payload.HitT + 0.01f;
 				}
-				else if (!Payload.IsTwoSided() && Payload.HitT < LumenHardwareRayTracingUniformBuffer.SkipBackFaceHitDistance)
+				else if (!Payload.IsTwoSided() && !Payload.IsFrontFace() && Payload.HitT < LumenHardwareRayTracingUniformBuffer.SkipBackFaceHitDistance)
 				{
 					SkipDistance = LumenHardwareRayTracingUniformBuffer.SkipBackFaceHitDistance;
 				}
@@ -839,99 +1033,20 @@ FRayTracedLightingResult TraceAndCalculateRayTracedLighting(
 				// Apply emissive material
 				float3 Radiance = Payload.GetRadiance();
 
-				FLumenHitLightingMaterial LumenMaterial = GetLumenHitLightingMaterial(Payload, Ray);
+				FLumenHitLightingMaterial LumenMaterial = GetLumenHitLightingMaterial(Context, Payload, Ray);
 
 				// Accumulate roughness in order to terminate recursive rays earlier on rough surfaces
 				ReflectionPathRoughness = 1.0f - (1.0f - ReflectionPathRoughness) * (1.0f - LumenMaterial.TopLayerRoughness);
 
-				if (Context.bHitLightingDirectLighting)
+			#if RECURSIVE_REFLECTION_TRACES
+				// Blend between rough reflections approximation and a single reflection ray
+				if ((Context.bHitLightingDirectLighting || Context.bHitLightingSkylight) && ReflectionBounceIndex + 1 < Context.MaxReflectionBounces)
 				{
-					Radiance += CalculateDirectLighting(TLAS, Ray, Context, Payload, RandSequence, RayHitTranslatedWorldPosition, Payload.GetWorldNormal());
+					NextReflectionRayAlpha = LumenCombineReflectionsAlpha(ReflectionPathRoughness, /*bHasBackfaceDiffuse*/ false);
 				}
-	
-				if (Context.bHitLightingSkylight)
-				{
-					#if RECURSIVE_REFLECTION_TRACES
-					// Blend between rough reflections approximation and a single reflection ray
-					if (ReflectionBounceIndex + 1 < Context.MaxReflectionBounces)
-					{
-						NextReflectionRayAlpha = LumenCombineReflectionsAlpha(ReflectionPathRoughness, /*bHasBackfaceDiffuse*/ false);
-					}
-					#endif
+			#endif
 
-					// Add diffuse part
-					Radiance += LumenMaterial.DiffuseColor * Payload.GetIndirectIrradiance();
-
-					// Add specular part
-					if (Context.bUseReflectionCaptures)
-					{
-						if (1.0f - NextReflectionRayAlpha > 0.0f)
-						{
-							const bool bSkyLightAffectReflection = ShouldSkyLightAffectReflection();
-							float3 R = reflect(Ray.Direction, Payload.GetWorldNormal());
-							const float NoV = saturate(dot(-Ray.Direction, Payload.GetWorldNormal()));
-							const float RoughnessSq = LumenMaterial.TopLayerRoughness * LumenMaterial.TopLayerRoughness;
-							const float SpecularOcclusion = GetSpecularOcclusion(NoV, RoughnessSq, 1.0);
-							Radiance += EnvBRDF(LumenMaterial.TopLayerSpecularColor, LumenMaterial.TopLayerRoughness, NoV) * SpecularOcclusion * (1.0f - NextReflectionRayAlpha) *
-								CompositeReflectionCapturesAndSkylightTWS(
-									1.0, // CompositeAlpha
-									RayHitTranslatedWorldPosition,
-									R,
-									LumenMaterial.TopLayerRoughness,
-									0.0, // IndirectIrradiance,
-									1.0, // IndirectSpecularOcclusion
-									0.0, // ExtraIndirectSpecular
-									ForwardLightData.NumReflectionCaptures,
-									0, // ReflectionCapturesStartIndex
-									0,
-									bSkyLightAffectReflection);
-						}
-					}
-					else
-					{
-						// SUBSTRATE_TODO: this path is not supported yet, as PackedPayload does not have space for indirect irradiance
-						Radiance += LumenMaterial.ApproxFullyRoughSpecularColor * (1.0f - NextReflectionRayAlpha) * Payload.GetIndirectIrradiance();
-					}
-				}
-				else
-				{
-					float3 RayHitGeometryWorldNormal = Payload.GetGeometryNormal();
-
-					// Reverse surface cache lookup normal to match non hit lighting path (usually surface cache is only valid on front faces)
-					if (Payload.IsTwoSided() && !Payload.IsFrontFace())
-					{
-						RayHitGeometryWorldNormal = -RayHitGeometryWorldNormal;
-					}
-
-					FSurfaceCacheSample SurfaceCacheSample = CalculateSurfaceCacheLighting(
-						Ray,
-						Context,
-						RayHitTranslatedWorldPosition,
-						RayHitGeometryWorldNormal,
-						Payload.HitT,
-						Payload.GetSceneInstanceIndex());
-
-					if (!Context.bHitLightingDirectLighting && !Context.bHitLightingSkylight)
-					{
-						Radiance += Diffuse_Lambert(LumenMaterial.ApproxFullyRoughDiffuseColor) * (SurfaceCacheSample.DirectLighting + SurfaceCacheSample.IndirectLighting);
-					}
-					else
-					{
-						#if RECURSIVE_REFLECTION_TRACES
-						// Blend between rough reflections approximation and a single reflection ray
-						if (ReflectionBounceIndex + 1 < Context.MaxReflectionBounces)
-						{
-							NextReflectionRayAlpha = LumenCombineReflectionsAlpha(ReflectionPathRoughness, /*bHasBackfaceDiffuse*/ false);
-						}
-						#endif
-
-						// Add diffuse part
-						Radiance += Diffuse_Lambert(LumenMaterial.DiffuseColor) * SurfaceCacheSample.IndirectLighting;
-
-						// Add rough specular part
-						Radiance += Diffuse_Lambert(LumenMaterial.ApproxFullyRoughSpecularColor) * (1.0f - NextReflectionRayAlpha) * SurfaceCacheSample.IndirectLighting;
-					}
-				}
+				Radiance += CalculateLightingAtHit(TLAS, FarFieldTLAS, Ray, Context, RandSequence, LumenMaterial, NextReflectionRayAlpha, Payload);
 
 				Result.Radiance += SurfaceCoverage * RefractionPathThroughput * ReflectionPathThroughput * Radiance;
 
@@ -951,7 +1066,7 @@ FRayTracedLightingResult TraceAndCalculateRayTracedLighting(
 						// According to opacity
 						// Coverage needs to be factored into the refracted througput with Substrate.
 						NextRefractionPathVertexThroughput = 1.0f - SurfaceCoverage;
-					#if SUBSTRATE_ENABLED
+					#if SUBTRATE_GBUFFER_FORMAT==1
 						NextRefractionPathVertexThroughput += LumenMaterial.RefractedThroughputPreCoverage * SurfaceCoverage;
 					#endif
 					}
@@ -961,8 +1076,7 @@ FRayTracedLightingResult TraceAndCalculateRayTracedLighting(
 				if (NextReflectionRayAlpha > 0.0f)
 				{
 					// Fresnel
-					const float NoV = saturate(dot(-Ray.Direction, Payload.GetWorldNormal()));
-					ReflectionPathThroughput *= SurfaceCoverage * EnvBRDF(LumenMaterial.TopLayerSpecularColor, LumenMaterial.TopLayerRoughness, NoV);
+					ReflectionPathThroughput *= SurfaceCoverage * LumenMaterial.TopLayerSpecularColor;
 
 					float3 ReflectedRayOrigin = Ray.Origin + Ray.Direction * Payload.HitT + 0.05f * Payload.GetGeometryNormal();
 				
@@ -1026,12 +1140,13 @@ FRayTracedLightingResult TraceAndCalculateRayTracedLighting(
 
 FRayTracedLightingResult TraceAndCalculateRayTracedLighting(
 	in RaytracingAccelerationStructure TLAS,
+	in RaytracingAccelerationStructure FarFieldTLAS,
 	in FRayDesc Ray,
 	inout FRayTracedLightingContext Context)
 {
 	Context.bUseBookmark = false;
 	FLumenRayHitBookmark Bookmark;
-	return TraceAndCalculateRayTracedLighting(TLAS, Ray, Context, Bookmark);
+	return TraceAndCalculateRayTracedLighting(TLAS, FarFieldTLAS, Ray, Context, Bookmark);
 }
 
 #endif // !COMPUTESHADER
@@ -1112,48 +1227,20 @@ FRayTracedLightingResult TraceSurfaceCacheFarFieldRay(
 	FRayDesc Ray,
 	FRayTracedLightingContext Context)
 {
-	float3 NonRebasedRayOrigin = Ray.Origin;
-
-	Ray.Origin += Context.FarFieldReferencePos;
-	Ray.TMin = Ray.TMax;
-	Ray.TMax = Context.FarFieldMaxTraceDistance;
-	Context.InstanceMask = RAY_TRACING_MASK_FAR_FIELD;
+	Context.bIsFarFieldRay = true;
+	#if FAR_FIELD_OCCLUSION_ONLY
+	{
+		Context.bAcceptFirstHitAndEndSearch = true;
+	}
+	#endif
 
 	FLumenMinimalRayResult MinimalRayResult = TraceLumenMinimalRay(TLAS, Ray, Context);
 
-	Ray.Origin = NonRebasedRayOrigin;
-
 	FSurfaceCacheSample SurfaceCacheSample = InitSurfaceCacheSample();
-	if (MinimalRayResult.bHit)
+	if (!FAR_FIELD_OCCLUSION_ONLY && MinimalRayResult.bHit)
 	{
 		SurfaceCacheSample = SampleLumenMinimalRayHit(Ray, Context, MinimalRayResult);
 	}
 
 	return CreateRayTracedLightingResult(Ray, Context, MinimalRayResult, SurfaceCacheSample);
-}
-
-FRayTracedLightingResult TraceAndCalculateRayTracedLightingFromSurfaceCache(
-	in RaytracingAccelerationStructure TLAS,
-	FRayDesc Ray,
-	FRayTracedLightingContext Context)
-{
-	FRayTracedLightingResult Result = CreateRayTracedLightingResult();
-	Result.TraceHitDistance = Ray.TMax;
-
-	#if ENABLE_NEAR_FIELD_TRACING
-	{
-		Result = TraceSurfaceCacheRay(TLAS, Ray, Context);
-	}
-	#endif
-
-	#if ENABLE_FAR_FIELD_TRACING
-	{
-		if (!Result.bIsHit && Result.bIsCompleted)
-		{
-			Result = TraceSurfaceCacheFarFieldRay(TLAS, Ray, Context);
-		}
-	}
-	#endif
-
-	return Result;
 }

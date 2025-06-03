@@ -1,30 +1,31 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "BehaviorTreeDebugger.h"
-#include "GameFramework/Actor.h"
-#include "GameFramework/Pawn.h"
-#include "GameFramework/Controller.h"
-#include "EngineGlobals.h"
-#include "EdGraph/EdGraph.h"
-#include "Editor/EditorEngine.h"
-#include "Editor.h"
-#include "BehaviorTree/BTNode.h"
-#include "BehaviorTree/BTTaskNode.h"
+#include "BehaviorTree/BehaviorTree.h"
+#include "BehaviorTree/BehaviorTreeManager.h"
 #include "BehaviorTree/BTAuxiliaryNode.h"
+#include "BehaviorTree/BTTaskNode.h"
 #include "BehaviorTree/Tasks/BTTask_RunBehaviorDynamic.h"
-#include "BehaviorTreeGraphNode_CompositeDecorator.h"
+#include "BehaviorTreeDelegates.h"
 #include "BehaviorTreeEditor.h"
-#include "Editor/UnrealEdEngine.h"
-#include "Engine/Selection.h"
-#include "GameFramework/PlayerController.h"
-#include "EngineUtils.h"
-#include "UnrealEdGlobals.h"
+#include "BehaviorTreeGraphNode_CompositeDecorator.h"
 #include "BehaviorTreeGraphNode_Decorator.h"
 #include "BehaviorTreeGraphNode_Root.h"
 #include "BehaviorTreeGraphNode_Service.h"
-#include "BehaviorTree/BehaviorTree.h"
-#include "BehaviorTreeDelegates.h"
+#include "EdGraph/EdGraph.h"
+#include "Editor.h"
+#include "Editor/EditorEngine.h"
+#include "Editor/UnrealEdEngine.h"
+#include "Engine/Selection.h"
+#include "EngineGlobals.h"
+#include "EngineUtils.h"
 #include "Framework/Application/SlateApplication.h"
+#include "GameFramework/Actor.h"
+#include "GameFramework/Controller.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
+#include "IRewindDebugger.h"
+#include "UnrealEdGlobals.h"
 
 FBehaviorTreeDebugger::FBehaviorTreeDebugger()
 {
@@ -39,6 +40,7 @@ FBehaviorTreeDebugger::FBehaviorTreeDebugger()
 	StepOutIdx = INDEX_NONE;
 	SavedTimestamp = 0.;
 	CurrentTimestamp = 0.;
+	RewindDebuggerTimestamp = 0.;
 
 	FEditorDelegates::BeginPIE.AddRaw(this, &FBehaviorTreeDebugger::OnBeginPIE);
 	FEditorDelegates::EndPIE.AddRaw(this, &FBehaviorTreeDebugger::OnEndPIE);
@@ -136,12 +138,12 @@ void FBehaviorTreeDebugger::Refresh()
 
 void FBehaviorTreeDebugger::Tick(float DeltaTime)
 {
-	if (TreeAsset == NULL || IsPlaySessionPaused())
+	if (TreeAsset == NULL)
 	{
 		return;
 	}
 
-	if (!TreeInstance.IsValid())
+	if (!TreeInstance.IsValid() && !IsPlaySessionPaused())
 	{
 		// clear state when active tree is lost
 		if (DebuggerInstanceIndex != INDEX_NONE)
@@ -153,6 +155,29 @@ void FBehaviorTreeDebugger::Tick(float DeltaTime)
 	}
 
 #if USE_BEHAVIORTREE_DEBUGGER
+	if (IsPlaySessionPaused())
+	{
+		if (const IRewindDebugger* RewindDebugger = IRewindDebugger::Instance())
+		{
+			if (RewindDebugger->IsRecording() && TreeInstance.IsValid())
+			{
+				const double WorldTime = TreeInstance->GetWorld()->GetTimeSeconds();
+				const double RewindDebuggerWorldTime = WorldTime - RewindDebugger->GetRecordingDuration() + RewindDebugger->GetScrubTime();
+				if(RewindDebuggerWorldTime != RewindDebuggerTimestamp)
+				{
+					RewindDebuggerTimestamp = RewindDebuggerWorldTime;
+					const int32 DebugStep = FindDebuggerStepForTimeStamp(RewindDebuggerTimestamp);
+					if(DebugStep != INDEX_NONE && DebugStep != ActiveStepIndex)
+					{
+						const int32 PreviousStep = ActiveStepIndex != INDEX_NONE ? ActiveStepIndex : FMath::Max(DebugStep - 1, 0); // If debug step is 0 it means the previous step got lost to the max number of step recorded and initialize from itself which isn't ideal but best we can do.
+						UpdateCurrentStep(PreviousStep, DebugStep, false); // Don't open asset while scrubbing to avoid stealing focus and opening tree that might not be of interest.
+					}
+				}
+			}
+		}
+		return;
+	}
+
 	TArray<uint16> EmptyPath;
 
 	int32 TestStepIndex = 0;
@@ -267,11 +292,10 @@ bool FBehaviorTreeDebugger::IsTickable() const
 void FBehaviorTreeDebugger::OnBeginPIE(const bool bIsSimulating)
 {
 	bIsPIEActive = true;
-	if(EditorOwner.IsValid())
+	if (TSharedPtr<FBehaviorTreeEditor> Owner = EditorOwner.Pin())
 	{
-		TSharedPtr<FBehaviorTreeEditor> EditorOwnerPtr = EditorOwner.Pin();
-		EditorOwnerPtr->RegenerateMenusAndToolbars();
-		EditorOwnerPtr->DebuggerUpdateGraph();
+		Owner->RegenerateMenusAndToolbars();
+		Owner->DebuggerUpdateGraph();
 	}
 
 	ActiveBreakpoints.Reset();
@@ -292,9 +316,9 @@ void FBehaviorTreeDebugger::OnBeginPIE(const bool bIsSimulating)
 void FBehaviorTreeDebugger::OnEndPIE(const bool bIsSimulating)
 {
 	bIsPIEActive = false;
-	if(EditorOwner.IsValid())
+	if(TSharedPtr<FBehaviorTreeEditor> Owner = EditorOwner.Pin())
 	{
-		EditorOwner.Pin()->RegenerateMenusAndToolbars();
+		Owner->RegenerateMenusAndToolbars();
 	}
 
 	USelection::SelectObjectEvent.RemoveAll(this);
@@ -433,9 +457,9 @@ void FBehaviorTreeDebugger::SetNodeFlags(const struct FBehaviorTreeDebuggerInsta
 	Node->bDebuggerMarkBreakpointTrigger = NodeInstance->GetExecutionIndex() == StoppedOnBreakpointExecutionIndex;
 	if (Node->bDebuggerMarkBreakpointTrigger)
 	{
-		if(EditorOwner.IsValid())
+		if (TSharedPtr<FBehaviorTreeEditor> Owner = EditorOwner.Pin())
 		{
-			EditorOwner.Pin()->JumpToNode(Node);
+			Owner->JumpToNode(Node);
 		}
 	}
 
@@ -734,6 +758,23 @@ int32 FBehaviorTreeDebugger::FindMatchingDebuggerStack(UBehaviorTreeComponent& T
 	return INDEX_NONE;
 }
 
+int32 FBehaviorTreeDebugger::FindDebuggerStepForTimeStamp(double Timestamp) const
+{
+#if USE_BEHAVIORTREE_DEBUGGER
+	if (TreeInstance.IsValid())
+	{
+		for(int32 Idx = TreeInstance->DebuggerSteps.Num() - 1; Idx > 0; --Idx)
+		{
+			if (TreeInstance->DebuggerSteps[Idx].TimeStamp < Timestamp)
+			{
+				return Idx;
+			}
+		}
+	}
+#endif // USE_USE_BEHAVIORTREE_DEBUGGER
+	return INDEX_NONE;
+}
+
 UBehaviorTreeComponent* FBehaviorTreeDebugger::FindInstanceInActor(AActor* TestActor)
 {
 	UBehaviorTreeComponent* FoundInstance = NULL;
@@ -811,24 +852,28 @@ void FBehaviorTreeDebugger::FindMatchingTreeInstance()
 		return;
 	}
 
-	UBehaviorTreeComponent* MatchingComp = NULL;
-	for (FActorIterator It(PlayWorld); It; ++It)
+	UBehaviorTreeManager* BTManager = UBehaviorTreeManager::GetCurrent(PlayWorld);
+	if (!BTManager)
 	{
-		AActor* TestActor = *It;
-		UBehaviorTreeComponent* TestComp = TestActor ? TestActor->FindComponentByClass<UBehaviorTreeComponent>() : nullptr;
+		return;
+	}
 
-		if (TestComp)
+	UBehaviorTreeComponent* MatchingComp = NULL;
+	for (UBehaviorTreeComponent* ActiveBTComp : BTManager->GetActiveComponents())
+	{
+		AActor* TestActor = ActiveBTComp ? ActiveBTComp->GetOwner() : nullptr;
+		if (ActiveBTComp && TestActor)
 		{
-			KnownInstances.Add(TestComp);
+			KnownInstances.Add(ActiveBTComp);
 
-			const int32 MatchingIdx = FindMatchingDebuggerStack(*TestComp);
+			const int32 MatchingIdx = FindMatchingDebuggerStack(*ActiveBTComp);
 			if (MatchingIdx != INDEX_NONE)
 			{
-				MatchingComp = TestComp;
+				MatchingComp = ActiveBTComp;
 
 				if (TestActor->IsSelected())
 				{
-					TreeInstance = TestComp;
+					TreeInstance = ActiveBTComp;
 					return;
 				}
 			}
@@ -940,9 +985,69 @@ void FBehaviorTreeDebugger::StepOut()
 #endif
 }
 
+void FBehaviorTreeDebugger::OpenParentTree()
+{
+#if USE_BEHAVIORTREE_DEBUGGER
+	if (ActiveStepIndex != INDEX_NONE)
+	{
+		if (TreeInstance.IsValid())
+		{
+			if (TSharedPtr<FBehaviorTreeEditor> Owner = EditorOwner.Pin())
+			{
+				Owner->DebuggerSwitchAsset(TreeInstance->DebuggerSteps[ActiveStepIndex].InstanceStack[DebuggerInstanceIndex - 1].TreeAsset);
+			}
+		}
+	}
+#endif // USE_BEHAVIORTREE_DEBUGGER
+}
+
+void FBehaviorTreeDebugger::OpenSubtree()
+{
+#if USE_BEHAVIORTREE_DEBUGGER
+	if (ActiveStepIndex != INDEX_NONE)
+	{
+		if (TreeInstance.IsValid())
+		{
+			if (TSharedPtr<FBehaviorTreeEditor> Owner = EditorOwner.Pin())
+			{
+				Owner->DebuggerSwitchAsset(TreeInstance->DebuggerSteps[ActiveStepIndex].InstanceStack[DebuggerInstanceIndex + 1].TreeAsset);
+			}
+		}
+	}
+#endif // USE_BEHAVIORTREE_DEBUGGER
+}
+
 bool FBehaviorTreeDebugger::CanStepOut() const
 {
 	return AreAllGameWorldPaused() && (StepOutIdx != INDEX_NONE);
+}
+
+bool FBehaviorTreeDebugger::CanOpenParentTree() const
+{
+#if USE_BEHAVIORTREE_DEBUGGER
+	if (ActiveStepIndex != INDEX_NONE)
+	{
+		if (TreeInstance.IsValid())
+		{
+			return TreeInstance->DebuggerSteps[ActiveStepIndex].InstanceStack.IsValidIndex(DebuggerInstanceIndex - 1);
+		}
+	}
+#endif // USE_BEHAVIORTREE_DEBUGGER
+	return false;
+}
+
+bool FBehaviorTreeDebugger::CanOpenSubtree() const
+{
+#if USE_BEHAVIORTREE_DEBUGGER
+	if (ActiveStepIndex != INDEX_NONE)
+	{
+		if (TreeInstance.IsValid())
+		{
+			return TreeInstance->DebuggerSteps[ActiveStepIndex].InstanceStack.IsValidIndex(DebuggerInstanceIndex + 1);
+		}
+	}
+#endif // USE_BEHAVIORTREE_DEBUGGER
+	return false;
 }
 
 void FBehaviorTreeDebugger::StepBackInto()
@@ -969,7 +1074,7 @@ bool FBehaviorTreeDebugger::CanStepBackOver() const
 	return AreAllGameWorldPaused() && (StepBackOverIdx != INDEX_NONE);
 }
 
-void FBehaviorTreeDebugger::UpdateCurrentStep(int32 PrevStepIdx, int32 NewStepIdx)
+void FBehaviorTreeDebugger::UpdateCurrentStep(int32 PrevStepIdx, int32 NewStepIdx, bool bSwitchAsset)
 {
 #if USE_BEHAVIORTREE_DEBUGGER
 	if (TreeInstance.IsValid() && TreeInstance->DebuggerSteps.IsValidIndex(NewStepIdx))
@@ -987,9 +1092,12 @@ void FBehaviorTreeDebugger::UpdateCurrentStep(int32 PrevStepIdx, int32 NewStepId
 			if (CurInstaceIdx != NewInstanceIdx || 
 				CurStepInfo.InstanceStack[CurInstaceIdx].TreeAsset != NewStepInfo.InstanceStack[NewInstanceIdx].TreeAsset)
 			{
-				if(EditorOwner.IsValid())
+				if(bSwitchAsset)
 				{
-					EditorOwner.Pin()->DebuggerSwitchAsset(NewStepInfo.InstanceStack[NewInstanceIdx].TreeAsset);
+					if (TSharedPtr<FBehaviorTreeEditor> Owner = EditorOwner.Pin())
+					{
+						Owner->DebuggerSwitchAsset(NewStepInfo.InstanceStack[NewInstanceIdx].TreeAsset);
+					}
 				}
 				UpdateCurrentSubtree();
 			}
@@ -1082,9 +1190,9 @@ void FBehaviorTreeDebugger::OnActiveNodeChanged(const TArray<uint16>& ActivePath
 
 	if (bShouldPause)
 	{
-		if (EditorOwner.IsValid())
+		if (TSharedPtr<FBehaviorTreeEditor> Owner = EditorOwner.Pin())
 		{
-			EditorOwner.Pin()->FocusWindow(TreeAsset);
+			Owner->FocusWindow(TreeAsset);
 		}
 
 		PausePlaySession();
@@ -1176,7 +1284,12 @@ void FBehaviorTreeDebugger::OnBreakpointRemoved(class UBehaviorTreeGraphNode* No
 void FBehaviorTreeDebugger::UpdateDebuggerViewOnInstanceChange()
 {
 #if USE_BEHAVIORTREE_DEBUGGER
-	UBlackboardData* BBAsset = EditorOwner.IsValid() ? EditorOwner.Pin()->GetBlackboardData() : nullptr;
+	UBlackboardData* BBAsset = nullptr;
+	if (TSharedPtr<FBehaviorTreeEditor> Owner = EditorOwner.Pin())
+	{
+		BBAsset = Owner->GetBlackboardData();
+	}
+
 	if (TreeInstance.IsValid() &&
 		TreeInstance->DebuggerSteps.IsValidIndex(ActiveStepIndex) &&
 		TreeInstance->DebuggerSteps[ActiveStepIndex].InstanceStack.IsValidIndex(DebuggerInstanceIndex))
@@ -1229,7 +1342,7 @@ void FBehaviorTreeDebugger::UpdateDebuggerViewOnTick()
 #endif
 }
 
-class UBehaviorTree* FBehaviorTreeDebugger::GetDynamicSubtreeTaskBehaviorTree(const UBTTask_RunBehaviorDynamic* Node) const
+TOptional<FBehaviorTreeNodeDebugContext> FBehaviorTreeDebugger::GetDebugContextForNode(const UBTNode* Node) const
 {
 	if (UBehaviorTreeComponent* TreeComp = TreeInstance.Get())
 	{
@@ -1241,12 +1354,13 @@ class UBehaviorTree* FBehaviorTreeDebugger::GetDynamicSubtreeTaskBehaviorTree(co
 				const FBehaviorTreeDebuggerInstance& DebugInstance = ActiveStep.InstanceStack[DebuggerInstanceIndex];
 				if (DebugInstance.RuntimeDesc.IsValidIndex(Node->GetExecutionIndex()))
 				{
-					return Node->GetBehaviorAssetFromRuntimeValue(DebugInstance.RuntimeDesc[Node->GetExecutionIndex()]);
+					return FBehaviorTreeNodeDebugContext{ *TreeComp, DebugInstance.RuntimeDesc[Node->GetExecutionIndex()]};
 				}
 			}
 		}
+		return FBehaviorTreeNodeDebugContext{ *TreeComp, FString() };
 	}
-	return nullptr;
+	return {};
 }
 
 FText FBehaviorTreeDebugger::FindValueForKey(const FName& InKeyName, bool bUseCurrentState) const

@@ -5,12 +5,14 @@
 #include "Math/Color.h"
 #include "UObject/ObjectKey.h"
 #include "UObject/NameTypes.h"
+#include "Templates/PimplPtr.h"
 #include "Templates/SharedPointer.h"
 #include "Containers/ArrayView.h"
 #include "Curves/KeyHandle.h"
 #include "MovieSceneCommonHelpers.h"
 #include "Channels/MovieSceneChannelHandle.h"
 
+struct FCurveModelID;
 struct FRichCurve;
 struct FKeyDrawParams;
 struct FMovieSceneChannel;
@@ -48,7 +50,7 @@ public:
 	 * @param InSection The section that owns the channel that this key area represents
 	 * @param InChannel Handle to the channel this key area represents
 	 */
-	IKeyArea(TWeakPtr<ISequencerSection> InSection, FMovieSceneChannelHandle InChannel);
+	IKeyArea(TWeakPtr<ISequencerSection> InSection, FMovieSceneChannelHandle InChannel, const FCurveModelID& InCurveId);
 
 	/**
 	 * Reinitialize this key area with a new channel
@@ -160,6 +162,15 @@ public:
 	 * @return A handle to the key that was added or updated
 	 */
 	FKeyHandle AddOrUpdateKey(FFrameNumber Time, const FGuid& ObjectBindingID, ISequencer& InSequencer);
+
+	/**
+	 * Delete the specified keys. If all keys are removed, the current value at that time will be set as the default value for the channel
+	 * 
+	 * @param Channel               The channel to remove the keys from
+	 * @param InHandles             The key handles to delete
+	 * @param InTime                The time at which to evaluate for the default value if there are no keys remaining
+	 */
+	void DeleteKeys(TArrayView<const FKeyHandle> InHandles, FFrameNumber InTime);
 
 	/**
 	 * Duplicate the key represented by the specified handle
@@ -328,4 +339,7 @@ private:
 
 	/** The display text of this channel. */
 	FText DisplayText;
+
+	/** Consistent ID that is reused and injected into the curve model every time it is created. Pimpl to avoid public build.cs dependency. */
+	const TPimplPtr<FCurveModelID> CurveModelID;
 };

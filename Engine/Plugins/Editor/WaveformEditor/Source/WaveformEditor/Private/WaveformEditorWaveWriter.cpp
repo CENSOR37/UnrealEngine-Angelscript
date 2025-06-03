@@ -4,6 +4,7 @@
 
 #include "AssetToolsModule.h"
 #include "DSP/FloatArrayMath.h"
+#include "EditorAssetLibrary.h"
 #include "FileHelpers.h"
 #include "Sound/SoundWave.h"
 #include "WaveformEditorLog.h"
@@ -47,11 +48,20 @@ void FWaveformEditorWaveWriter::ExportTransformedWaveform()
 		if(ResultingWave->GetPackage())
 		{
 			PackagesToSave.Add(ResultingWave->GetPackage());
-			FEditorFileUtils::PromptForCheckoutAndSave(PackagesToSave, false /*bCheckDirty*/, true /*bPromptToSave*/);
+			FEditorFileUtils::EPromptReturnCode Result = FEditorFileUtils::PromptForCheckoutAndSave(PackagesToSave, false /*bCheckDirty*/, true /*bPromptToSave*/);
+
+			// If the user cancels the checkout and save, delete the new generated soundwave
+			if (Result == FEditorFileUtils::PR_Cancelled)
+			{
+				UEditorAssetLibrary::DeleteAsset(ResultingWave->GetPathName());
+			}
 		}
 	};
+	
+	//Duplicate the SourceSoundWave so we do not overwrite the original file with the transformations on export
+	TObjectPtr<USoundWave> ExportSoundWave = DuplicateObject<USoundWave>(SourceSoundWave, SourceSoundWave->GetOuter());
 
-	if (!WaveWriter->BeginWriteToSoundWave(AssetName, BufferToWrite, AssetPath, OnSoundWaveWritten))
+	if (!WaveWriter->BeginWriteToSoundWave(AssetName, BufferToWrite, AssetPath, OnSoundWaveWritten, ExportSoundWave))
 	{
 		UE_LOG(LogWaveformEditor, Log, TEXT("Exporting edited soundwave to %s/%s failed"), *AssetPath, *AssetName);
 	}
@@ -141,14 +151,11 @@ Audio::TSampleBuffer<int16> FWaveformEditorWaveWriter::GenerateSampleBuffer() co
 	{
 	case WaveformEditorWaveWriter::EChannelFormat::Mono:
 		return DownmixBufferToMono(Buffer, NumChannels, SampleRate);
-		break;
 	case WaveformEditorWaveWriter::EChannelFormat::Stereo:
 		return UpmixBufferToStereo(Buffer, NumChannels, SampleRate);
-		break;
 	default:
 		Audio::TSampleBuffer<int16> OutBuffer(Buffer, NumChannels, SampleRate);
 		return MoveTemp(OutBuffer);
-		break;
 	}	
 }
 

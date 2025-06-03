@@ -8,6 +8,7 @@
 
 #include "AnimationSequenceCompiler.h"
 #include "Animation/AnimData/AnimDataModel.h"
+#include "Components/SkinnedMeshComponent.h"
 #include "UObject/AssetRegistryTagsContext.h"
 #include "UObject/LinkerLoad.h"
 #include "Engine/AssetUserData.h"
@@ -23,6 +24,7 @@
 #include "Logging/MessageLog.h"
 #include "ComponentReregisterContext.h"
 #include "Engine/SkeletalMeshSocket.h"
+#include "Misc/ScopeRWLock.h"
 #include "Misc/ScopedSlowTask.h"
 #include "Animation/AnimBlueprint.h"
 #include "UObject/AnimObjectVersion.h"
@@ -670,8 +672,6 @@ bool USkeleton::DoesParentChainMatch(int32 StartBoneIndex, const USkinnedAsset* 
 		SkeletonBoneIndex = ParentSkeletonBoneIndex;
 		MeshBoneIndex = ParentMeshBoneIndex;
 	} while ( true );
-
-	return true;
 }
 
 bool USkeleton::IsCompatibleMesh(const USkinnedAsset* InSkinnedAsset, bool bDoParentChainCheck) const
@@ -754,7 +754,7 @@ bool USkeleton::IsCompatibleMesh(const USkinnedAsset* InSkinnedAsset, bool bDoPa
 void USkeleton::ClearCacheData()
 {
 	{
-		FTransactionallySafeWriteScopeLock Lock(SkinnedAssetLinkupCacheLock);
+		UE::TWriteScopeLock Lock(SkinnedAssetLinkupCacheLock);
 		SkinnedAssetLinkupCache.Empty();
 	}
 
@@ -771,7 +771,7 @@ const FSkeletonToMeshLinkup& USkeleton::FindOrAddMeshLinkupData(const USkinnedAs
 	const TUniquePtr<FSkeletonToMeshLinkup>* SkeletonToMeshLinkupPtr = nullptr;
 
 	{
-		FTransactionallySafeReadScopeLock Lock(SkinnedAssetLinkupCacheLock);
+		UE::TReadScopeLock Lock(SkinnedAssetLinkupCacheLock);
 		SkeletonToMeshLinkupPtr = SkinnedAssetLinkupCache.Find(InSkinnedAsset);
 	}
 
@@ -785,9 +785,19 @@ const FSkeletonToMeshLinkup& USkeleton::AddMeshLinkupData(const USkinnedAsset* I
 	TUniquePtr<FSkeletonToMeshLinkup> TmpLinkup = MakeUnique<FSkeletonToMeshLinkup>();
 	BuildLinkupData(InSkinnedAsset, *TmpLinkup.Get());
 
+	const TObjectKey<USkinnedAsset> SkinnedAssetKey(InSkinnedAsset);
+	const uint32 SkinnedAssetHash = GetTypeHash(SkinnedAssetKey);
+
 	{
-		FTransactionallySafeWriteScopeLock Lock(SkinnedAssetLinkupCacheLock);
-		return *SkinnedAssetLinkupCache.Add(TObjectKey<USkinnedAsset>(InSkinnedAsset), MoveTemp(TmpLinkup)).Get();
+		UE::TWriteScopeLock Lock(SkinnedAssetLinkupCacheLock);
+		if (const TUniquePtr<FSkeletonToMeshLinkup>* SkeletonToMeshLinkupPtr = SkinnedAssetLinkupCache.FindByHash(SkinnedAssetHash, SkinnedAssetKey))
+		{
+			// While we were building the linkup data, another thread beat us to it
+			// Discard the work we did to avoid freeing memory other threads might now be using
+			return *SkeletonToMeshLinkupPtr->Get();
+		}
+
+		return *SkinnedAssetLinkupCache.AddByHash(SkinnedAssetHash, SkinnedAssetKey, MoveTemp(TmpLinkup)).Get();
 	}
 }
 
@@ -827,7 +837,7 @@ int32 USkeleton::GetMeshLinkupIndex(const USkinnedAsset* InSkinnedAsset)
 void USkeleton::RemoveLinkup(const USkinnedAsset* InSkinnedAsset)
 {
 	{
-		FTransactionallySafeWriteScopeLock Lock(SkinnedAssetLinkupCacheLock);
+		UE::TWriteScopeLock Lock(SkinnedAssetLinkupCacheLock);
 		SkinnedAssetLinkupCache.Remove(InSkinnedAsset);
 	}
 
@@ -886,31 +896,42 @@ void USkeleton::BuildLinkupData(const USkinnedAsset* InSkinnedAsset, FSkeletonTo
 
 		if (SkeletonBoneIndex == INDEX_NONE)
 		{
+			bool bSpawnedErrorMessage = false;
+
 #if WITH_EDITOR
 			// If we're in editor, and skeleton is missing a bone, fix it.
 			// not currently supported in-game.
 
 			static FName NAME_LoadErrors("LoadErrors");
-			FMessageLog LoadErrors(NAME_LoadErrors);
 
-			TSharedRef<FTokenizedMessage> Message = LoadErrors.Info();
-			Message->AddToken(FTextToken::Create(LOCTEXT("SkeletonBuildLinkupMissingBones1", "The Skeleton ")));
-			Message->AddToken(FAssetNameToken::Create(GetPathName(), FText::FromString( GetNameSafe(this) ) ));
-			Message->AddToken(FTextToken::Create(LOCTEXT("SkeletonBuildLinkupMissingBones2", " is missing bones that SkeletalMesh ")));
-			Message->AddToken(FAssetNameToken::Create(InSkinnedAsset->GetPathName(), FText::FromString( GetNameSafe(InSkinnedAsset) )));
-			Message->AddToken(FTextToken::Create(LOCTEXT("SkeletonBuildLinkupMissingBones3", "  needs. They will be added now. Please save the Skeleton!")));
-			LoadErrors.Open();
+			if (IsInGameThread() || IsInSlateThread())
+			{
+				FMessageLog LoadErrors(NAME_LoadErrors);
+
+				TSharedRef<FTokenizedMessage> Message = LoadErrors.Info();
+				Message->AddToken(FTextToken::Create(LOCTEXT("SkeletonBuildLinkupMissingBones1", "The Skeleton ")));
+				Message->AddToken(FAssetNameToken::Create(GetPathName(), FText::FromString(GetNameSafe(this))));
+				Message->AddToken(FTextToken::Create(LOCTEXT("SkeletonBuildLinkupMissingBones2", " is missing bones that SkeletalMesh ")));
+				Message->AddToken(FAssetNameToken::Create(InSkinnedAsset->GetPathName(), FText::FromString(GetNameSafe(InSkinnedAsset))));
+				Message->AddToken(FTextToken::Create(LOCTEXT("SkeletonBuildLinkupMissingBones3", "  needs. They will be added now. Please save the Skeleton!")));
+				LoadErrors.Open();
+
+				bSpawnedErrorMessage = true;
+			}
 
 			// Re-add all SkelMesh bones to the Skeleton.
 			MergeAllBonesToBoneTree(InSkinnedAsset);
 
 			// Fix missing bone.
 			SkeletonBoneIndex = SkeletonRefSkel.FindBoneIndex(MeshBoneName);
-#else
-			// If we're not in editor, we still want to know which skeleton is missing a bone.
-			UE_LOG(LogAnimation, Error, TEXT("USkeleton::BuildLinkup: The Skeleton %s, is missing bones that SkeletalMesh %s needs. MeshBoneName %s"),
-				*GetNameSafe(this), *GetNameSafe(InSkinnedAsset), *MeshBoneName.ToString());
-#endif
+#endif // WITH_EDITOR
+
+			if (!bSpawnedErrorMessage)
+			{
+				// If we're not in editor, we still want to know which skeleton is missing a bone.
+				UE_LOG(LogAnimation, Error, TEXT("USkeleton::BuildLinkup: The Skeleton %s, is missing bones that SkeletalMesh %s needs. MeshBoneName %s"),
+					*GetNameSafe(this), *GetNameSafe(InSkinnedAsset), *MeshBoneName.ToString());
+			}
 		}
 
 		NewMeshLinkup.MeshToSkeletonTable[MeshBoneIndex] = SkeletonBoneIndex;
@@ -1226,7 +1247,9 @@ int32 USkeleton::GetRawAnimationTrackIndex(const int32 InSkeletonBoneIndex, cons
 		
 		return BoneTrackNames.IndexOfByKey(BoneName);
 #else
-		return InAnimSeq->GetCompressedTrackToSkeletonMapTable().IndexOfByPredicate([InSkeletonBoneIndex](const FTrackToSkeletonMap& Mapping)
+		UAnimSequence::FScopedCompressedAnimSequence CompressedAnimSequence = InAnimSeq->GetCompressedData();
+		const TArray<FTrackToSkeletonMap>& BoneMappings = CompressedAnimSequence.Get().CompressedTrackToSkeletonMapTable;
+		return BoneMappings.IndexOfByPredicate([InSkeletonBoneIndex](const FTrackToSkeletonMap& Mapping)
 			{
 				return Mapping.BoneTreeIndex == InSkeletonBoneIndex;
 			});
@@ -1600,7 +1623,7 @@ void USkeleton::RegisterOnSkeletonHierarchyChanged(const FOnSkeletonHierarchyCha
 	OnSkeletonHierarchyChanged.Add(Delegate);
 }
 
-void USkeleton::UnregisterOnSkeletonHierarchyChanged(void* Unregister)
+void USkeleton::UnregisterOnSkeletonHierarchyChanged(FDelegateUserObject Unregister)
 {
 	OnSkeletonHierarchyChanged.RemoveAll(Unregister);
 }
@@ -2360,6 +2383,16 @@ UAnimCurveMetaData* USkeleton::GetOrCreateCurveMetaDataObject()
 	}
 
 	return AnimCurveMetaData;
+}
+
+bool USkeleton::GetUseRetargetModesFromCompatibleSkeleton() const
+{
+	return bUseRetargetModesFromCompatibleSkeleton;
+}
+
+void USkeleton::SetUseRetargetModesFromCompatibleSkeleton(bool bUse)
+{
+	bUseRetargetModesFromCompatibleSkeleton = bUse;
 }
 
 #undef LOCTEXT_NAMESPACE 

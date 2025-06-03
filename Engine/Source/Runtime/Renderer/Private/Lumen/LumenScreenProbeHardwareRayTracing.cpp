@@ -35,10 +35,17 @@ static TAutoConsoleVariable<float> CVarLumenHardwareRayTracingNormalBias(
 	ECVF_RenderThreadSafe
 );
 
-static TAutoConsoleVariable<int32> CVarLumenScreenProbeGatherHardwareRayTracingRetraceFarField(
-	TEXT("r.Lumen.ScreenProbeGather.HardwareRayTracing.Retrace.FarField"),
+static TAutoConsoleVariable<float> CVarLumenHardwareRayTracingHairBias(
+	TEXT("r.Lumen.ScreenProbeGather.HardwareRayTracing.HairBias"),
+	2.0f,
+	TEXT("Bias for rays traced from hair pixels. Usually hair RT representation heavily mismatches raster and requires a larger bias value."),
+	ECVF_RenderThreadSafe
+);
+
+static TAutoConsoleVariable<int32> CVarLumenScreenProbeGatherHardwareRayTracingFarField(
+	TEXT("r.Lumen.ScreenProbeGather.HardwareRayTracing.FarField"),
 	1,
-	TEXT("Determines whether a second trace will be fired for far-field contribution (Default = 1)"),
+	TEXT("Determines whether a second trace will be fired for far-field contribution"),
 	ECVF_RenderThreadSafe
 );
 
@@ -61,7 +68,7 @@ namespace LumenScreenProbeGather
 	bool UseFarField(const FSceneViewFamily& ViewFamily)
 	{
 #if RHI_RAYTRACING
-		return Lumen::UseFarField(ViewFamily) && CVarLumenScreenProbeGatherHardwareRayTracingRetraceFarField.GetValueOnRenderThread();
+		return Lumen::UseFarField(ViewFamily) && CVarLumenScreenProbeGatherHardwareRayTracingFarField.GetValueOnRenderThread();
 #else
 		return false;
 #endif
@@ -93,12 +100,13 @@ class FLumenScreenProbeGatherHardwareRayTracing : public FLumenHardwareRayTracin
 	DECLARE_LUMEN_RAYTRACING_SHADER(FLumenScreenProbeGatherHardwareRayTracing)
 
 	class FRayTracingPass : SHADER_PERMUTATION_ENUM_CLASS("RAY_TRACING_PASS", LumenScreenProbeGather::ERayTracingPass);
+	class FUseShaderExecutionReordering : SHADER_PERMUTATION_BOOL("RAY_TRACING_USE_SER");
 	class FAvoidSelfIntersectionsMode : SHADER_PERMUTATION_ENUM_CLASS("AVOID_SELF_INTERSECTIONS_MODE", LumenHardwareRayTracing::EAvoidSelfIntersectionsMode);
 	class FRadianceCache : SHADER_PERMUTATION_BOOL("DIM_RADIANCE_CACHE");
 	class FStructuredImportanceSamplingDim : SHADER_PERMUTATION_BOOL("STRUCTURED_IMPORTANCE_SAMPLING");
 	class FSurfaceCacheAlphaMasking : SHADER_PERMUTATION_BOOL("SURFACE_CACHE_ALPHA_MASKING");
-
-	using FPermutationDomain = TShaderPermutationDomain<FLumenHardwareRayTracingShaderBase::FBasePermutationDomain, FAvoidSelfIntersectionsMode, FRayTracingPass, FRadianceCache, FStructuredImportanceSamplingDim, FSurfaceCacheAlphaMasking>;
+	class FFarFieldOcclusionOnly : SHADER_PERMUTATION_BOOL("FAR_FIELD_OCCLUSION_ONLY");
+	using FPermutationDomain = TShaderPermutationDomain<FLumenHardwareRayTracingShaderBase::FBasePermutationDomain, FAvoidSelfIntersectionsMode, FRayTracingPass, FUseShaderExecutionReordering, FRadianceCache, FStructuredImportanceSamplingDim, FSurfaceCacheAlphaMasking, FFarFieldOcclusionOnly>;
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT_INCLUDE(FLumenHardwareRayTracingShaderBase::FSharedParameters, SharedParameters)
@@ -111,7 +119,9 @@ class FLumenScreenProbeGatherHardwareRayTracing : public FLumenHardwareRayTracin
 		SHADER_PARAMETER_STRUCT_INCLUDE(FScreenProbeParameters, ScreenProbeParameters)
 
 		// Constants
+		SHADER_PARAMETER(uint32, HitLightingForceOpaque)
 		SHADER_PARAMETER(uint32, HitLightingShadowMode)
+		SHADER_PARAMETER(uint32, HitLightingShadowTranslucencyMode)
 		SHADER_PARAMETER(uint32, HitLightingDirectLighting)
 		SHADER_PARAMETER(uint32, HitLightingSkylight)
 		SHADER_PARAMETER(float, NearFieldMaxTraceDistance)
@@ -121,7 +131,7 @@ class FLumenScreenProbeGatherHardwareRayTracing : public FLumenHardwareRayTracin
 		SHADER_PARAMETER(float, PullbackBias)
 		SHADER_PARAMETER(float, NormalBias)
 		SHADER_PARAMETER(float, FarFieldBias)
-		SHADER_PARAMETER(FVector3f, FarFieldReferencePos)
+		SHADER_PARAMETER(float, BiasForTracesFromHairPixels)
 	END_SHADER_PARAMETER_STRUCT()
 
 	static FPermutationDomain RemapPermutation(FPermutationDomain PermutationVector)
@@ -135,12 +145,22 @@ class FLumenScreenProbeGatherHardwareRayTracing : public FLumenHardwareRayTracin
 		else if (PermutationVector.Get<FRayTracingPass>() == LumenScreenProbeGather::ERayTracingPass::HitLighting)
 		{
 			PermutationVector.Set<FSurfaceCacheAlphaMasking>(false);
+			PermutationVector.Set<FFarFieldOcclusionOnly>(false);
 
 			// Lumen global AHS can't be supported with Hit Lighting as AHS is used for material alpha masking
 			if (PermutationVector.Get<FAvoidSelfIntersectionsMode>() == LumenHardwareRayTracing::EAvoidSelfIntersectionsMode::AHS)
 			{
 				PermutationVector.Set<FAvoidSelfIntersectionsMode>(LumenHardwareRayTracing::EAvoidSelfIntersectionsMode::Retrace);
 			}
+		}
+		else
+		{
+			PermutationVector.Set<FFarFieldOcclusionOnly>(false);
+		}
+
+		if (PermutationVector.Get<FRayTracingPass>() != LumenScreenProbeGather::ERayTracingPass::HitLighting)
+		{
+			PermutationVector.Set<FUseShaderExecutionReordering>(false);
 		}
 
 		return PermutationVector;
@@ -159,6 +179,12 @@ class FLumenScreenProbeGatherHardwareRayTracing : public FLumenHardwareRayTracin
 			return false;
 		}
 
+		// Does platform support SER?
+		if (PermutationVector.Get<FUseShaderExecutionReordering>() && !FDataDrivenShaderPlatformInfo::GetSupportsShaderExecutionReordering(Parameters.Platform))
+		{
+			return false;
+		}
+
 		return DoesPlatformSupportLumenGI(Parameters.Platform)
 			&& FLumenHardwareRayTracingShaderBase::ShouldCompilePermutation(Parameters, ShaderDispatchType);
 	}
@@ -168,16 +194,8 @@ class FLumenScreenProbeGatherHardwareRayTracing : public FLumenHardwareRayTracin
 		FLumenHardwareRayTracingShaderBase::ModifyCompilationEnvironment(Parameters, ShaderDispatchType, Lumen::ESurfaceCacheSampling::AlwaysResidentPagesWithoutFeedback, OutEnvironment);
 
 		FPermutationDomain PermutationVector(Parameters.PermutationId);
-
-		if (PermutationVector.Get<FRayTracingPass>() == LumenScreenProbeGather::ERayTracingPass::Default)
-		{
-			OutEnvironment.SetDefine(TEXT("ENABLE_NEAR_FIELD_TRACING"), 1);
-		}
-
-		if (PermutationVector.Get<FRayTracingPass>() == LumenScreenProbeGather::ERayTracingPass::FarField)
-		{
-			OutEnvironment.SetDefine(TEXT("ENABLE_FAR_FIELD_TRACING"), 1);
-		}
+		OutEnvironment.SetDefine(TEXT("ENABLE_NEAR_FIELD_TRACING"), PermutationVector.Get<FRayTracingPass>() == LumenScreenProbeGather::ERayTracingPass::Default ? 1 : 0);
+		OutEnvironment.SetDefine(TEXT("ENABLE_FAR_FIELD_TRACING"), PermutationVector.Get<FRayTracingPass>() == LumenScreenProbeGather::ERayTracingPass::FarField ? 1 : 0);
 	}
 
 	static ERayTracingPayloadType GetRayTracingPayloadType(const int32 PermutationId)
@@ -234,10 +252,12 @@ void FDeferredShadingSceneRenderer::PrepareLumenHardwareRayTracingScreenProbeGat
 	{
 		FLumenScreenProbeGatherHardwareRayTracingRGS::FPermutationDomain PermutationVector;
 		PermutationVector.Set<FLumenScreenProbeGatherHardwareRayTracingRGS::FRayTracingPass>(LumenScreenProbeGather::ERayTracingPass::HitLighting);
+		PermutationVector.Set<FLumenScreenProbeGatherHardwareRayTracingRGS::FUseShaderExecutionReordering>(LumenHardwareRayTracing::UseShaderExecutionReordering());
 		PermutationVector.Set<FLumenScreenProbeGatherHardwareRayTracingRGS::FAvoidSelfIntersectionsMode>(LumenHardwareRayTracing::GetAvoidSelfIntersectionsMode());
 		PermutationVector.Set<FLumenScreenProbeGatherHardwareRayTracingRGS::FRadianceCache>(LumenScreenProbeGather::UseRadianceCache());
 		PermutationVector.Set<FLumenScreenProbeGatherHardwareRayTracingRGS::FStructuredImportanceSamplingDim>(LumenScreenProbeGather::UseImportanceSampling(View));
 		PermutationVector.Set<FLumenScreenProbeGatherHardwareRayTracingRGS::FSurfaceCacheAlphaMasking>(LumenHardwareRayTracing::UseSurfaceCacheAlphaMasking());
+		PermutationVector.Set<FLumenScreenProbeGatherHardwareRayTracingRGS::FFarFieldOcclusionOnly>(false);
 		PermutationVector = FLumenScreenProbeGatherHardwareRayTracingRGS::RemapPermutation(PermutationVector);
 
 		TShaderRef<FLumenScreenProbeGatherHardwareRayTracingRGS> RayGenerationShader = View.ShaderMap->GetShader<FLumenScreenProbeGatherHardwareRayTracingRGS>(PermutationVector);
@@ -260,6 +280,7 @@ void FDeferredShadingSceneRenderer::PrepareLumenHardwareRayTracingScreenProbeGat
 			PermutationVector.Set<FLumenScreenProbeGatherHardwareRayTracingRGS::FRadianceCache>(bUseRadianceCache);
 			PermutationVector.Set<FLumenScreenProbeGatherHardwareRayTracingRGS::FStructuredImportanceSamplingDim>(LumenScreenProbeGather::UseImportanceSampling(View));
 			PermutationVector.Set<FLumenScreenProbeGatherHardwareRayTracingRGS::FSurfaceCacheAlphaMasking>(LumenHardwareRayTracing::UseSurfaceCacheAlphaMasking());
+			PermutationVector.Set<FLumenScreenProbeGatherHardwareRayTracingRGS::FFarFieldOcclusionOnly>(false);
 			PermutationVector = FLumenScreenProbeGatherHardwareRayTracingRGS::RemapPermutation(PermutationVector);
 
 			TShaderRef<FLumenScreenProbeGatherHardwareRayTracingRGS> RayGenerationShader = View.ShaderMap->GetShader<FLumenScreenProbeGatherHardwareRayTracingRGS>(PermutationVector);
@@ -275,6 +296,7 @@ void FDeferredShadingSceneRenderer::PrepareLumenHardwareRayTracingScreenProbeGat
 			PermutationVector.Set<FLumenScreenProbeGatherHardwareRayTracingRGS::FRadianceCache>(false);
 			PermutationVector.Set<FLumenScreenProbeGatherHardwareRayTracingRGS::FStructuredImportanceSamplingDim>(LumenScreenProbeGather::UseImportanceSampling(View));
 			PermutationVector.Set<FLumenScreenProbeGatherHardwareRayTracingRGS::FSurfaceCacheAlphaMasking>(LumenHardwareRayTracing::UseSurfaceCacheAlphaMasking());
+			PermutationVector.Set<FLumenScreenProbeGatherHardwareRayTracingRGS::FFarFieldOcclusionOnly>(Lumen::UseFarFieldOcclusionOnly());
 			PermutationVector = FLumenScreenProbeGatherHardwareRayTracingRGS::RemapPermutation(PermutationVector);
 
 			TShaderRef<FLumenScreenProbeGatherHardwareRayTracingRGS> RayGenerationShader = View.ShaderMap->GetShader<FLumenScreenProbeGatherHardwareRayTracingRGS>(PermutationVector);
@@ -340,7 +362,9 @@ void DispatchRayGenOrComputeShader(
 		const bool bUseFarField = LumenScreenProbeGather::UseFarField(*View.Family);
 		const float NearFieldMaxTraceDistance = Lumen::GetMaxTraceDistance(View);
 		
+		Parameters->HitLightingForceOpaque = LumenHardwareRayTracing::UseHitLightingForceOpaque();
 		Parameters->HitLightingShadowMode = LumenHardwareRayTracing::GetHitLightingShadowMode();
+		Parameters->HitLightingShadowTranslucencyMode = LumenHardwareRayTracing::GetHitLightingShadowTranslucencyMode();
 		Parameters->HitLightingDirectLighting = LumenHardwareRayTracing::UseHitLightingDirectLighting() ? 1 : 0;
 		Parameters->HitLightingSkylight = LumenHardwareRayTracing::UseHitLightingSkylight(DiffuseIndirectMethod) ? 1 : 0;
 		Parameters->NearFieldMaxTraceDistance = NearFieldMaxTraceDistance;
@@ -348,9 +372,9 @@ void DispatchRayGenOrComputeShader(
 		Parameters->NearFieldMaxTraceDistanceDitherScale = Lumen::GetNearFieldMaxTraceDistanceDitherScale(bUseFarField);
 		Parameters->NearFieldSceneRadius = Lumen::GetNearFieldSceneRadius(View, bUseFarField);	
 		Parameters->FarFieldBias = LumenHardwareRayTracing::GetFarFieldBias();
-		Parameters->FarFieldReferencePos = (FVector3f)Lumen::GetFarFieldReferencePos();
 		Parameters->PullbackBias = Lumen::GetHardwareRayTracingPullbackBias();
 		Parameters->NormalBias = CVarLumenHardwareRayTracingNormalBias.GetValueOnRenderThread();
+		Parameters->BiasForTracesFromHairPixels = CVarLumenHardwareRayTracingHairBias.GetValueOnRenderThread();
 	}
 
 	const LumenScreenProbeGather::ERayTracingPass RayTracingPass = PermutationVector.Get<FLumenScreenProbeGatherHardwareRayTracing::FRayTracingPass>();
@@ -379,7 +403,8 @@ void DispatchRayGenOrComputeShader(
 			Parameters,
 			Parameters->HardwareRayTracingIndirectArgs,
 			0,
-			bUseMinimalPayload);
+			bUseMinimalPayload,
+			ComputePassFlags);
 	}	
 }
 
@@ -394,23 +419,19 @@ void RenderHardwareRayTracingScreenProbe(
 	const FLumenCardTracingParameters& TracingParameters,
 	FLumenIndirectTracingParameters& IndirectTracingParameters,
 	const LumenRadianceCache::FRadianceCacheInterpolationParameters& RadianceCacheParameters,
-	bool bRenderDirectLighting,
 	ERDGPassFlags ComputePassFlags)
 #if RHI_RAYTRACING
 {
-	// Async only supported for inline ray tracing
-	check(ComputePassFlags != ERDGPassFlags::AsyncCompute || Lumen::UseHardwareInlineRayTracing(*View.Family));
-
 	const uint32 NumTracesPerProbe = ScreenProbeParameters.ScreenProbeTracingOctahedronResolution * ScreenProbeParameters.ScreenProbeTracingOctahedronResolution;
 	FIntPoint RayTracingResolution = FIntPoint(ScreenProbeParameters.ScreenProbeAtlasViewSize.X * ScreenProbeParameters.ScreenProbeAtlasViewSize.Y * NumTracesPerProbe, 1);
 	int32 MaxRayCount = RayTracingResolution.X * RayTracingResolution.Y;
 
 	const EDiffuseIndirectMethod DiffuseIndirectMethod = EDiffuseIndirectMethod::Lumen;
 	const bool bFarField = LumenScreenProbeGather::UseFarField(*View.Family);
-	const bool bInlineRayTracing = Lumen::UseHardwareInlineRayTracing(*View.Family);
 	const bool bUseRadianceCache = LumenScreenProbeGather::UseRadianceCache();
 	const bool bUseImportanceSampling = LumenScreenProbeGather::UseImportanceSampling(View);
 	const bool bUseHitLighting = LumenScreenProbeGather::UseHitLighting(View, DiffuseIndirectMethod);
+	const bool bInlineRayTracing = Lumen::UseHardwareInlineRayTracing(*View.Family) && !bUseHitLighting;
 
 	// Default tracing for near field
 	{
@@ -421,16 +442,17 @@ void RenderHardwareRayTracingScreenProbe(
 			false,
 			0.0f,
 			IndirectTracingParameters.MaxTraceDistance,
-			bRenderDirectLighting,
-			/*bCompactForFarField*/ false,
+			/*bCompactForSkyApply*/ false,
 			ComputePassFlags);
 
 		FLumenScreenProbeGatherHardwareRayTracing::FPermutationDomain PermutationVector;
 		PermutationVector.Set<FLumenScreenProbeGatherHardwareRayTracing::FRayTracingPass>(bUseHitLighting ? LumenScreenProbeGather::ERayTracingPass::HitLighting : LumenScreenProbeGather::ERayTracingPass::Default);
+		PermutationVector.Set<FLumenScreenProbeGatherHardwareRayTracing::FUseShaderExecutionReordering>(bUseHitLighting && LumenHardwareRayTracing::UseShaderExecutionReordering());
 		PermutationVector.Set<FLumenScreenProbeGatherHardwareRayTracing::FAvoidSelfIntersectionsMode>(LumenHardwareRayTracing::GetAvoidSelfIntersectionsMode());
 		PermutationVector.Set<FLumenScreenProbeGatherHardwareRayTracing::FRadianceCache>(bUseRadianceCache);
 		PermutationVector.Set<FLumenScreenProbeGatherHardwareRayTracing::FStructuredImportanceSamplingDim>(bUseImportanceSampling);
 		PermutationVector.Set<FLumenScreenProbeGatherHardwareRayTracing::FSurfaceCacheAlphaMasking>(LumenHardwareRayTracing::UseSurfaceCacheAlphaMasking());
+		PermutationVector.Set<FLumenScreenProbeGatherHardwareRayTracing::FFarFieldOcclusionOnly>(false);
 		PermutationVector = FLumenScreenProbeGatherHardwareRayTracing::RemapPermutation(PermutationVector);
 
 		DispatchRayGenOrComputeShader(GraphBuilder, Scene, SceneTextures, View, ScreenProbeParameters, TracingParameters, IndirectTracingParameters,
@@ -446,8 +468,7 @@ void RenderHardwareRayTracingScreenProbe(
 			false,
 			0.0f,
 			Lumen::GetFarFieldMaxTraceDistance(),
-			bRenderDirectLighting,
-			/*bCompactForFarField*/ true,
+			/*bCompactForSkyApply*/ false,
 			ComputePassFlags);
 
 		FLumenScreenProbeGatherHardwareRayTracing::FPermutationDomain PermutationVector;
@@ -456,6 +477,7 @@ void RenderHardwareRayTracingScreenProbe(
 		PermutationVector.Set<FLumenScreenProbeGatherHardwareRayTracing::FRadianceCache>(false);
 		PermutationVector.Set<FLumenScreenProbeGatherHardwareRayTracing::FStructuredImportanceSamplingDim>(bUseImportanceSampling);
 		PermutationVector.Set<FLumenScreenProbeGatherHardwareRayTracing::FSurfaceCacheAlphaMasking>(LumenHardwareRayTracing::UseSurfaceCacheAlphaMasking());
+		PermutationVector.Set<FLumenScreenProbeGatherHardwareRayTracing::FFarFieldOcclusionOnly>(Lumen::UseFarFieldOcclusionOnly());
 		PermutationVector = FLumenScreenProbeGatherHardwareRayTracing::RemapPermutation(PermutationVector);
 
 		DispatchRayGenOrComputeShader(GraphBuilder, Scene, SceneTextures, View, ScreenProbeParameters, TracingParameters, IndirectTracingParameters,

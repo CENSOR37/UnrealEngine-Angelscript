@@ -188,6 +188,27 @@ static uint32 GetUBLayoutHash(const FShaderCompilerInput& ShaderInput, const FSt
 	return LayoutHash;
 }
 
+// Types of Global Samplers (see Common.ush for types)
+// Must match EGlobalSamplerType in VulkanShaderResources.h
+// and declarations in VulkanCommon.ush
+static FVulkanShaderHeader::EGlobalSamplerType GetGlobalSamplerType(const FString& ResourceName)
+{
+#define VULKAN_GLOBAL_SAMPLER_NAME(FilterWrapName) if (ResourceName.EndsWith(TEXT(#FilterWrapName))) return FVulkanShaderHeader::EGlobalSamplerType::FilterWrapName
+
+	if (ResourceName.StartsWith(TEXT("VulkanGlobal")))
+	{
+		VULKAN_GLOBAL_SAMPLER_NAME(PointClampedSampler);
+		VULKAN_GLOBAL_SAMPLER_NAME(PointWrappedSampler);
+		VULKAN_GLOBAL_SAMPLER_NAME(BilinearClampedSampler);
+		VULKAN_GLOBAL_SAMPLER_NAME(BilinearWrappedSampler);
+		VULKAN_GLOBAL_SAMPLER_NAME(TrilinearClampedSampler);
+		VULKAN_GLOBAL_SAMPLER_NAME(TrilinearWrappedSampler);
+	}
+	return FVulkanShaderHeader::EGlobalSamplerType::Invalid;
+
+#undef VULKAN_GLOBAL_SAMPLER_NAME
+}
+
 static bool HasDerivatives(const FSpirv& Spirv)
 {
 	for (FSpirvConstIterator Iter = Spirv.begin(); Iter != Spirv.end(); ++Iter)
@@ -739,8 +760,20 @@ static bool BuildShaderOutputFromSpirv(
 					break;
 
 				case VK_DESCRIPTOR_TYPE_SAMPLER:
-					HandleReflectedShaderSampler(ResourceName, ReflectionSlot, Output);
-					//HandleReflectedShaderSampler(ResourceName, BindingTypeCount, ReflectionSlot, 1, Output);
+					{
+						// Regular samplers need reflection to get bindings, global samplers get bound automagically.
+						FVulkanShaderHeader::EGlobalSamplerType GlobalSamplerType = GetGlobalSamplerType(ResourceName);
+						if (GlobalSamplerType == FVulkanShaderHeader::EGlobalSamplerType::Invalid)
+						{
+							HandleReflectedShaderSampler(ResourceName, ReflectionSlot, Output);
+						}
+						else
+						{
+							FVulkanShaderHeader::FGlobalSamplerInfo& GlobalSamplerInfo = SerializedOutput.Header.GlobalSamplerInfos.AddZeroed_GetRef();
+							GlobalSamplerInfo.BindingIndex = BindingSlot;
+							GlobalSamplerInfo.Type = GlobalSamplerType;
+						}
+					}
 					break;
 
 				case VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR:
@@ -1174,7 +1207,7 @@ static FString ParseEntrypointDecl(FShaderSource::FViewType PreprocessedShader, 
 			continue;
 		}
 
-		int32 ParamsEnd = PreprocessedShader.Find(SHADER_SOURCE_LITERAL(")"), ParamsStart + 1);
+		int32 ParamsEnd = PreprocessedShader.Find(ANSITEXTVIEW(")"), ParamsStart + 1);
 		check(ParamsEnd != INDEX_NONE);
 		if (ParamsEnd == INDEX_NONE)
 		{
@@ -1278,9 +1311,7 @@ static bool CompileWithShaderConductor(
 	CrossCompiler::FShaderConductorContext CompilerContext;
 
 	// Inject additional macro definitions to circumvent missing features: external textures
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS		// FShaderCompilerDefinitions will be made internal in the future, marked deprecated until then
 	FShaderCompilerDefinitions AdditionalDefines;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	TArray<FString> ExtraDxcArgs;
 	if (InternalState.IsSM6())
@@ -1345,6 +1376,19 @@ static bool CompileWithShaderConductor(
 
 	// Flush warnings
 	CompilerContext.FlushErrors(Output.Errors);
+
+	// Return code reflection if requested for shader analysis
+	if (Input.Environment.CompilerFlags.Contains(CFLAG_OutputAnalysisArtifacts) && Output.bSucceeded)
+	{
+		const TArray<uint32>& SpirvData = SerializedOutput.Spirv.Data;
+		FGenericShaderStat ShaderReflection;
+		if (CrossCompiler::FShaderConductorContext::Disassemble(CrossCompiler::EShaderConductorIR::Spirv, SpirvData.GetData(), SpirvData.Num() * SpirvData.GetTypeSize(), ShaderReflection))
+		{
+			ShaderReflection.StatName = FName(FString::Printf(TEXT("%s (%s)"), *ShaderReflection.StatName.ToString(), *InternalState.Input.EntryPointName));
+			Output.ShaderStatistics.Add(MoveTemp(ShaderReflection));
+		}
+	}
+
 	return true;
 }
 
@@ -1656,6 +1700,42 @@ static bool CompileShaderGroup(
 			uint32 SpirvCodeSizeBytes = IntersectionSerializedOutput.Spirv.GetByteSize();
 			Ar << SpirvCodeSizeBytes;
 			Ar.Serialize((uint8*)IntersectionSerializedOutput.Spirv.Data.GetData(), SpirvCodeSizeBytes);
+		}
+	}
+
+	// Return code reflection if requested for shader analysis
+	if (InternalState.Input.Environment.CompilerFlags.Contains(CFLAG_OutputAnalysisArtifacts) && bSuccess)
+	{
+		{
+			const TArray<uint32>& SpirvData = ClosestHitSerializedOutput.Spirv.Data;
+			FGenericShaderStat ClosestHitReflection;
+			if (CrossCompiler::FShaderConductorContext::Disassemble(CrossCompiler::EShaderConductorIR::Spirv, SpirvData.GetData(), SpirvData.Num() * SpirvData.GetTypeSize(), ClosestHitReflection))
+			{
+				ClosestHitReflection.StatName = FName(FString::Printf(TEXT("%s (%s)"), *ClosestHitReflection.StatName.ToString(), *InternalState.GetEntryPointName()));
+				MergedOutput.ShaderStatistics.Add(MoveTemp(ClosestHitReflection));
+			}
+		}
+
+		if (bHasAnyHitModule)
+		{
+			const TArray<uint32>& SpirvData = AnyHitSerializedOutput.Spirv.Data;
+			FGenericShaderStat AnyHitReflection;
+			if (CrossCompiler::FShaderConductorContext::Disassemble(CrossCompiler::EShaderConductorIR::Spirv, SpirvData.GetData(), SpirvData.Num() * SpirvData.GetTypeSize(), AnyHitReflection))
+			{
+				AnyHitReflection.StatName = FName(FString::Printf(TEXT("%s (%s)"), *AnyHitReflection.StatName.ToString(), *InternalState.AnyHitEntry));
+				MergedOutput.ShaderStatistics.Add(MoveTemp(AnyHitReflection));
+			}
+		}
+
+		if (bHasIntersectionModule)
+		{
+			const TArray<uint32>& SpirvData = IntersectionSerializedOutput.Spirv.Data;
+			FGenericShaderStat IntersectionReflection;
+			if (CrossCompiler::FShaderConductorContext::Disassemble(CrossCompiler::EShaderConductorIR::Spirv, SpirvData.GetData(), SpirvData.Num()* SpirvData.GetTypeSize(), IntersectionReflection))
+			{
+				IntersectionReflection.StatName = FName(FString::Printf(TEXT("%s (%s)"), *IntersectionReflection.StatName.ToString(), *InternalState.IntersectionEntry));
+				MergedOutput.ShaderStatistics.Add(MoveTemp(IntersectionReflection));
+			}
 		}
 	}
 

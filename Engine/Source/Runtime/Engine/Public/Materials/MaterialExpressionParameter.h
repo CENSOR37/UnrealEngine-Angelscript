@@ -59,8 +59,13 @@ class UMaterialExpressionParameter : public UMaterialExpression
 		return true;
 	}
 
-	virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
+	virtual void Build(MIR::FEmitter& Emitter) override;
 #endif
+	virtual bool IsAllowedIn(const UObject* MaterialOrFunction) const
+	{
+		// UMaterialExpressionParameter is not allowed, but subclasses of UMaterialExpressionParameter are allowed.
+		return GetClass() != UMaterialExpressionParameter::StaticClass();
+	}
 	//~ End UMaterialExpression Interface
 
 	virtual FGuid& GetParameterExpressionId() override

@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #pragma once
 
+#include "HarmonixDsp/Modulators/Settings/AdsrSettings.h"
 #include "HarmonixDsp/PannerDetails.h"
 #include "HarmonixDsp/StretcherAndPitchShifter.h"
 #include "HarmonixDsp/Streaming/TrackChannelInfo.h"
@@ -11,13 +12,15 @@
 
 #include "KeyzoneSettings.generated.h"
 
+#define UE_API HARMONIXDSP_API
+
 class FSingletonFusionVoicePool;
 class USoundWave;
 class FSoundWaveProxy;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogKeyzoneSettings, Log, All);
 
-struct HARMONIXDSP_API FKeyzoneArgs
+struct FKeyzoneArgs
 {
 	FString SamplePath;
 	int8 RootNote = 60;
@@ -34,20 +37,20 @@ struct HARMONIXDSP_API FKeyzoneArgs
 };
 
 USTRUCT()
-struct HARMONIXDSP_API FKeyzoneSettings
+struct FKeyzoneSettings
 {
 	friend class FFusionPatchJsonImporter;
 
 	GENERATED_BODY()
 
-	FKeyzoneSettings() {}
+	UE_API FKeyzoneSettings();
 
 	FKeyzoneSettings(const FKeyzoneArgs& InArgs)
 	{
 		ApplyArgs(InArgs);
 	}
 
-	~FKeyzoneSettings();
+	UE_API ~FKeyzoneSettings();
 
 	void ApplyArgs(const FKeyzoneArgs& InArgs)
 	{
@@ -97,7 +100,13 @@ public:
 	uint8 Priority = 50;
 	
 	UPROPERTY(EditDefaultsOnly, Category="Settings")
-	FPannerDetails Pan;
+	FPannerDetails Pan;	
+
+	UPROPERTY(EditDefaultsOnly, Category="Settings")
+	bool bOverrideAdsr = false;
+	
+	UPROPERTY(EditDefaultsOnly, Category = "Settings", meta=(EditCondition="bOverrideAdsr", EditConditionHides=true))
+	FAdsrSettings Adsr;
 	
 	UPROPERTY(EditDefaultsOnly, Category="Settings", Meta = (UIMin = -100, UIMax = 100, ClampMin = -100, ClampMax = 100))
 	float FineTuneCents = 0.0f;
@@ -134,13 +143,13 @@ public:
 
 	TSharedPtr<FSingletonFusionVoicePool> SingletonFusionVoicePool = nullptr;
 
-	bool ContainsNoteAndVelocity(uint8 InNote, uint8 InVelocity) const;
-	void SetVolumeDb(float Db);
-	float GetVolumeDb() const;
+	UE_API bool ContainsNoteAndVelocity(uint8 InNote, uint8 InVelocity) const;
+	UE_API void SetVolumeDb(float Db);
+	UE_API float GetVolumeDb() const;
 	bool IsSingleton() const {  return SingletonFusionVoicePool != nullptr; }
 	bool IsNoteOnZone() const { return !bIsNoteOffZone; }
 
-	void InitProxyData(const Audio::FProxyDataInitParams& InitParams);
+	UE_API void InitProxyData(const Audio::FProxyDataInitParams& InitParams);
 
 #if WITH_EDITORONLY_DATA
 	UPROPERTY(EditDefaultsOnly, Category = "Settings", Meta=(EditCondition="false"))
@@ -148,3 +157,5 @@ public:
 #endif
 
 };
+
+#undef UE_API

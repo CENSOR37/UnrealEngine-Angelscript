@@ -7,6 +7,7 @@
 #include "../SceneTextureParameters.ush"
 #include "../ScreenSpaceDenoise/SSDPublic.ush"
 #include "../Substrate/Substrate.ush"
+#include "../HZB.ush"
 
 // Generate vector truncation warnings to errors.
 #pragma warning(error: 3206)
@@ -17,16 +18,11 @@ float4 SSRParams;
 
 float PrevSceneColorPreExposureCorrection;
 
-float4 HZBUvFactorAndInvFactor;
-
 // Equivalent of View.ScreenPositionScaleBias, but for SSR.
 float4 PrevScreenPositionScaleBias;
 
 Texture2D SceneColor;
 SamplerState SceneColorSampler;
-
-Texture2D HZB;
-SamplerState HZBSampler;
 
 uint ShouldReflectOnlyWater;
 
@@ -70,7 +66,7 @@ void ScreenSpaceReflectionsStencilPS(
 {
 	float2 UV = SvPosition.xy * View.BufferSizeAndInvSize.zw;
 	
-#if SUBSTRATE_ENABLED
+#if SUBTRATE_GBUFFER_FORMAT==1 
 
 	uint2 PixelCoord = SvPosition.xy;
 	const FSubstrateTopLayerData TopLayerData = SubstrateUnpackTopLayerData(Substrate.TopLayerTexture.Load(uint3(PixelCoord, 0)));
@@ -78,13 +74,13 @@ void ScreenSpaceReflectionsStencilPS(
 	const float Roughness = TopLayerData.Roughness;
 	const bool bNoMaterial = !IsSubstrateMaterial(TopLayerData);
 
-#else // SUBSTRATE_ENABLED
+#else // SUBTRATE_GBUFFER_FORMAT==1
 
 	FGBufferData GBuffer = GetGBufferDataFromSceneTextures(UV);
 	const float Roughness = GetRoughness(GBuffer);
 	const bool bNoMaterial = GBuffer.ShadingModelID == 0;
 
-#endif // SUBSTRATE_ENABLED
+#endif // SUBTRATE_GBUFFER_FORMAT==1
 
 	const float RoughnessFade = GetRoughnessFade(Roughness);
 
@@ -126,7 +122,7 @@ void ScreenSpaceReflections(
 		OutClosestHitDistance = -2.0;
 	#endif
 
-#if SUBSTRATE_ENABLED
+#if SUBTRATE_GBUFFER_FORMAT==1
 
 	uint2 PixelCoord = SvPosition.xy;
 
@@ -150,7 +146,7 @@ void ScreenSpaceReflections(
 	// SUBSTRATE_TODO Handle anisotropy using ModifyGGXAnisotropicNormalRoughness or similar approach. 
 	// Although the pass will be more expenssive if reading the material data itself, so this will need to be carefully measured on console.
 
-#else // SUBSTRATE_ENABLED
+#else // SUBTRATE_GBUFFER_FORMAT==1
 
 	FGBufferData GBuffer = GetGBufferDataFromSceneTextures(UV);
 
@@ -172,7 +168,7 @@ void ScreenSpaceReflections(
 	float Roughness = GetRoughness(GBuffer);
 	const bool bNoMaterial = GBuffer.ShadingModelID == 0;
 
-#endif // SUBSTRATE_ENABLED
+#endif // SUBTRATE_GBUFFER_FORMAT==1
 
 	float RoughnessFade = GetRoughnessFade(Roughness);
 
@@ -293,7 +289,7 @@ void ScreenSpaceReflections(
 			}
 			
 			bool bHit = RayCast(
-				HZB, HZBSampler,
+				HZBTexture, HZBSampler,
 				PositionTranslatedWorld, L, Roughness, SceneDepth, 
 				NumSteps, StepOffset,
 				HZBUvFactorAndInvFactor,
@@ -381,7 +377,7 @@ void ScreenSpaceReflections(
 		float3 HitUVz;
 		float Level = 0;
 		bool bHit = RayCast(
-			HZB, HZBSampler,
+			HZBTexture, HZBSampler,
 			PositionTranslatedWorld, L, Roughness, SceneDepth,
 			NumSteps, StepOffset,
 			HZBUvFactorAndInvFactor,

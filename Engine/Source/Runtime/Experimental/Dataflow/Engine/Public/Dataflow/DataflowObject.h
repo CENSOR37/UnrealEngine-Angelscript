@@ -4,6 +4,8 @@
 
 #include "Containers/Array.h"
 #include "CoreMinimal.h"
+#include "Animation/MeshDeformerInstance.h"
+#include "Animation/MeshDeformerProducer.h"
 #include "Dataflow/DataflowPreview.h"
 #include "Dataflow/DataflowCore.h"
 #include "EdGraph/EdGraph.h"
@@ -13,18 +15,51 @@
 #include "UObject/ObjectPtr.h"
 #include "UObject/UObjectGlobals.h"
 
+#include "StructUtils/PropertyBag.h"
+#include "Delegates/DelegateCombinations.h"
+
 #include "DataflowObject.generated.h"
 
 class FArchive;
+struct FDataflowNode;
 class UDataflow;
 class UObject;
 class UDataflowEdNode;
+class UDataflowSubGraph;
 class UMaterial;
 namespace UE::Dataflow { class FGraph; }
 
+namespace UE::Dataflow
+{
+	enum class ESubGraphChangedReason: uint8
+	{
+		Created,
+		Renamed,
+		Deleting,
+		Deleted,
+		ChangedType,
+	};
+}
+
+struct FDataflowAssetDelegates
+{
+	/** Called when variables are edited ( add, remove, changetype , setvalue ) */
+	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnVariablesChanged, const UDataflow*, FName);
+	static DATAFLOWENGINE_API FOnVariablesChanged OnVariablesChanged;
+
+	DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnVariablesOverrideStateChanged, const UDataflow*, FName, bool);
+	static DATAFLOWENGINE_API FOnVariablesOverrideStateChanged OnVariablesOverrideStateChanged;
+
+	/** Called when sub-graphs are edited ( add, remove ) */
+	DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnSubGraphsChanged, const UDataflow*, const FGuid&, UE::Dataflow::ESubGraphChangedReason);
+	static DATAFLOWENGINE_API FOnSubGraphsChanged OnSubGraphsChanged;
+
+	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnNodeInvalidated, UDataflow&, FDataflowNode&);
+	static DATAFLOWENGINE_API FOnNodeInvalidated OnNodeInvalidated;
+};
 
 /**
-*	FFleshAssetEdit
+*	FDataflowAssetEdit
 *     Structured RestCollection access where the scope
 *     of the object controls serialization back into the
 *     dynamic collection
@@ -67,7 +102,7 @@ enum class EDataflowType : uint8
 *
 */
 UCLASS(BlueprintType, customconstructor, MinimalAPI)
-class UDataflow : public UEdGraph
+class UDataflow : public UEdGraph, public IMeshDeformerProducer, public IDataflowGraphInterface
 {
 	GENERATED_UCLASS_BODY()
 
@@ -91,6 +126,18 @@ public:
 	/** Simulation tag to use in the node registry */
 	static const inline FString SimulationTag = TEXT("DataflowSimulationTag");
 
+	//~ Begin UObject interface
+	virtual void BeginDestroy() override;
+	//~ End UObject interface
+
+	//~ Begin IMeshDeformerProducer interface
+	virtual FMeshDeformerBeginDestroyEvent& OnBeginDestroy() override {return BeginDestroyEvent;};
+	//~ End IMeshDeformerProducer interface
+
+	//~ Begin IDataflowGraphInterface interface
+	virtual TSharedPtr<UE::Dataflow::FGraph> GetDataflowGraph() const override { return Dataflow; }
+	//~ End IDataflowGraphInterface interface
+
 public:
 	UPROPERTY(EditAnywhere, Category = "Evaluation")
 	bool bActive = true;
@@ -103,6 +150,9 @@ public:
 
 	UPROPERTY(EditAnywhere, Category = "Evaluation",meta=(EditConditionHides))
 	EDataflowType Type = EDataflowType::Construction;
+
+	UPROPERTY()
+	FInstancedPropertyBag Variables;
 
 public:
 	/** UObject Interface */
@@ -144,6 +194,33 @@ public:
 
 	const UE::Dataflow::FTimestamp& GetRenderingTimestamp() const { return LastModifiedRenderTarget; }
 
+	/**
+	* Find the Dataflow asset from a sepcific graph/subgraph
+	*/
+	DATAFLOWENGINE_API static UDataflow* GetDataflowAssetFromEdGraph(UEdGraph* EdGraph);
+	DATAFLOWENGINE_API static const UDataflow* GetDataflowAssetFromEdGraph(const UEdGraph* EdGraph);
+
+	/** Find a SubGraph by name */
+	DATAFLOWENGINE_API const UDataflowSubGraph* FindSubGraphByName(FName Name) const;
+	DATAFLOWENGINE_API UDataflowSubGraph* FindSubGraphByName(FName Name);
+
+	/** Find a SubGraph by its guid */
+	DATAFLOWENGINE_API const UDataflowSubGraph* FindSubGraphByGuid(const FGuid& SubGraphGuid) const;
+	DATAFLOWENGINE_API UDataflowSubGraph* FindSubGraphByGuid(const FGuid& SubGraphGuid);
+
+	/** Add a SubGraph to the asset */
+	DATAFLOWENGINE_API void AddSubGraph(UDataflowSubGraph* SubGraph);
+	DATAFLOWENGINE_API void RemoveSubGraph(UDataflowSubGraph* SubGraph);
+
+	DATAFLOWENGINE_API const TArray<TObjectPtr<UDataflowSubGraph>>& GetSubGraphs() const;
+
+	/** 
+	* Make sure EdNode gets refreshed from its dataflow node 
+	* This is useful when connections are changed
+	*/
+	DATAFLOWENGINE_API void RefreshEdNode(TObjectPtr<UDataflowEdNode> EdNode);
+	DATAFLOWENGINE_API void RefreshEdNodeByGuid(const FGuid NodeGuid);
+
 #if WITH_EDITORONLY_DATA
 
 	/*
@@ -170,6 +247,17 @@ public:
 	UPROPERTY(DuplicateTransient, AssetRegistrySearchable)
 	FTransform PreviewBlueprintTransform = FTransform::Identity;
 
+	/** Geometry cache asset used to extract skeletal mesh results from simulation */
+	UPROPERTY(DuplicateTransient, AssetRegistrySearchable)
+	TSoftObjectPtr<UObject> PreviewGeometryCacheAsset = nullptr;
+
+	/** SkeletalMesh interpolated from simulation */
+	UPROPERTY(DuplicateTransient, AssetRegistrySearchable)
+	TSoftObjectPtr<UObject> PreviewEmbeddedSkeletalMesh = nullptr;
+
+	/** Static Mesh interpolated from simulation */
+	UPROPERTY(DuplicateTransient, AssetRegistrySearchable)
+	TSoftObjectPtr<UObject> PreviewEmbeddedStaticMesh = nullptr;
 #endif
 
 #if WITH_EDITOR
@@ -180,6 +268,18 @@ private:
 	/** Used to disable per-node serialization when serializing a transaction */
 	bool bEnablePerNodeTransactionSerialization = true;
 #endif
+
+private:
+	/** 
+	* List of Dataflow SubGraphs 
+	* In editor they also exists in the SubGraphs parent class property
+	*/
+	UPROPERTY()
+	TArray<TObjectPtr<UDataflowSubGraph>> DataflowSubGraphs; 
+
+private:
+	/** Broadcasts a notification just before the dataflow is destroyed. */
+	FMeshDeformerBeginDestroyEvent BeginDestroyEvent;
 };
 
 

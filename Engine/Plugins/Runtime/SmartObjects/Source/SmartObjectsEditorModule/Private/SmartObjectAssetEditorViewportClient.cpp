@@ -9,6 +9,7 @@
 #include "SmartObjectDefinition.h"
 #include "SmartObjectAnnotation.h"
 #include "SmartObjectViewModel.h"
+#include "SnappingUtils.h"
 #include "Misc/EnumerateRange.h"
 
 #define LOCTEXT_NAMESPACE "SmartObjectAssetToolkit"
@@ -238,7 +239,8 @@ UE::Widget::EWidgetMode FSmartObjectAssetEditorViewportClient::GetWidgetMode() c
 
 bool FSmartObjectAssetEditorViewportClient::CanSetWidgetMode(UE::Widget::EWidgetMode NewMode) const
 {
-	return	NewMode == UE::Widget::EWidgetMode::WM_Translate
+	return	NewMode == UE::Widget::EWidgetMode::WM_None
+			|| NewMode == UE::Widget::EWidgetMode::WM_Translate
 			|| NewMode == UE::Widget::EWidgetMode::WM_TranslateRotateZ
 			|| NewMode == UE::Widget::EWidgetMode::WM_Rotate;
 }
@@ -317,9 +319,12 @@ bool FSmartObjectAssetEditorViewportClient::InputWidgetDelta(FViewport* InViewpo
 
 	bool bResult = false;
 
+	// Snap point to grid if needed
+	FSnappingUtils::SnapPointToGrid(Drag, FVector(GEditor->GetGridSize()));
+
 	// Update the cached location so that the widget moves during drag.
 	CachedWidgetLocation += Drag;
-	
+
 	if (bIsManipulating && CurrentAxis != EAxisList::None)
 	{
 		const FTransform OwnerLocalToWorld = FTransform::Identity;
@@ -492,12 +497,17 @@ FBox FSmartObjectAssetEditorViewportClient::GetPreviewBounds() const
 			const USmartObjectDefinition* Definition = Cast<USmartObjectDefinition>(EditedObject);
 			if (IsValid(Definition))
 			{
-				Bounds += Definition->GetBounds();
+				const FBox DefinitionBounds = Definition->GetBounds();
+				if (DefinitionBounds.IsValid)
+				{
+					Bounds += DefinitionBounds;
+				}
 			}
 		}
 	}
 
-	const FBoxSphereBounds DefaultBounds(FSphere(FVector::ZeroVector, 100.f));
+	static constexpr double DefaultRadius = 100;
+	static const FBoxSphereBounds DefaultBounds(FSphere(FVector::ZeroVector, DefaultRadius));
 	return Bounds.IsValid() ? FBoxSphereBounds(Bounds).GetBox() : DefaultBounds.GetBox();
 }
 

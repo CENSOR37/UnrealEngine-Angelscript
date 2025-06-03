@@ -10,6 +10,8 @@
 
 #define VERTEX_FACTORY_MODIFIES_INTERPOLATION 1
 
+#define VF_SUPPORTS_RAYTRACING_VERTEX_MASK 1
+
 // Set by FLightMapTexturePolicy
 #include "/Engine/Generated/UniformBuffers/PrecomputedLightingBuffer.ush"
 #include "LightmapData.ush"
@@ -47,7 +49,12 @@ float GetSectionLod(uint ComponentIndex)
 	// Fixed grid has fixed Lod
 	return LandscapeFixedGrid.LodValues.x;
 #else
-	return min(GetViewLODData(ComponentIndex) + View.FarShadowStaticMeshLODBias, LandscapeParameters.LastLOD);
+#if RAYTRACING_DYNAMIC_GEOMETRY_CONVERTER
+	int LODBias = LandscapeParameters.RayTracingLODBias;
+#else
+	int LODBias = View.FarShadowStaticMeshLODBias;
+#endif
+	return min(GetViewLODData(ComponentIndex) + LODBias, LandscapeParameters.LastLOD);
 #endif
 }
 
@@ -68,6 +75,12 @@ float4 GetLodValues(uint ComponentIndex)
 	float LodSubSectionSizeQuads = (float)((LandscapeParameters.SubsectionSizeVerts >> Lod) - 1);
 	return float4(Lod, 0, LodSubSectionSizeQuads, rcp(LodSubSectionSizeQuads));
 #endif
+}
+
+uint GetRayTracingSectionVertCountForLOD(uint ComponentIndex)
+{
+	uint Lod = (uint)floor(GetSectionLod(ComponentIndex));
+	return ((LandscapeParameters.RayTracingSectionSizeVerts >> Lod) + 1);
 }
 
 /**
@@ -99,17 +112,11 @@ float GetNeighborSectionLodFromOffset(int2 NeighborOffset, float CenterLOD)
 
 	// lookup neighbor LOD
 	uint NeighborComponentIndex = (NeighborPos.y - LandscapeContinuousLODParameters.Min.y) * LandscapeContinuousLODParameters.Size.x + (NeighborPos.x - LandscapeContinuousLODParameters.Min.x);
-	float NeighborLOD = GetViewLODData(NeighborComponentIndex);
+	float NeighborLOD = GetSectionLod(NeighborComponentIndex);
 
 	// the Edge LOD is the max of Our LOD and the Neighbor LOD (both sides will agree on EdgeLOD this way)
 	float EdgeLOD = max(CenterLOD, NeighborLOD);
-
-	// apply override and shadow bias
-	EdgeLOD = EdgeLOD + View.FarShadowStaticMeshLODBias;
-
-	// clamp to last lod
-	EdgeLOD = min(EdgeLOD, LandscapeParameters.LastLOD);
-
+	
 	return EdgeLOD;
 #endif // !FIXED_GRID
 }
@@ -152,13 +159,21 @@ struct FVertexFactoryInput
 	uint4 Position : ATTRIBUTE0;
 
 #if LANDSCAPE_TILE
+	#undef GetInstanceIdFromVF
 	// UByte4
 	uint4 TileData : ATTRIBUTE1;
+#if INSTANCED_STEREO
+	#define GetInstanceIdFromVF(VFInput)				(VFInput.InstanceId)
+	uint InstanceId : SV_InstanceID;
+#else
+	#define GetInstanceIdFromVF(VFInput)				(0)
+#endif // INSTANCED_STEREO
 #else
 	// Dynamic instancing related attributes with InstanceIdOffset : ATTRIBUTE1
 	VF_GPUSCENE_DECLARE_INPUT_BLOCK(1)
+	VF_INSTANCED_STEREO_DECLARE_INPUT_BLOCK() 
 #endif
-	VF_INSTANCED_STEREO_DECLARE_INPUT_BLOCK()
+	VF_MOBILE_MULTI_VIEW_DECLARE_INPUT_BLOCK() 
 };
 
 // RHI_RAYTRACING
@@ -166,22 +181,24 @@ struct FVertexFactoryInput
 FVertexFactoryInput LoadVertexFactoryInputForHGS(uint TriangleIndex, int VertexIndex)
 {
 	FVertexFactoryInput Input;
+		
+	uint RTSectionSizeVertsCurrentLOD = GetRayTracingSectionVertCountForLOD(GetComponentLinearIndex());
+	uint RTSectionSizeQuadsCurrentLOD = RTSectionSizeVertsCurrentLOD - 1;
+	uint NumRayTracingSections = LandscapeParameters.NumRayTracingSections;
 
-	float4 LodValues = GetLodValues(GetComponentLinearIndex());
-	uint SubsectionSizeQuadsCurrentLOD = LodValues.z;
-	uint SubsectionSizeVertsCurrentLOD = LodValues.z + 1;
-
+	float RTSectionSizeScaler = (RTSectionSizeQuadsCurrentLOD - 1.0f / NumRayTracingSections) / RTSectionSizeQuadsCurrentLOD ;
+	
 	#if 1
 		FTriangleBaseAttributes Tri = LoadTriangleBaseAttributes(TriangleIndex);
 		uint VertexId = Tri.Indices[VertexIndex];
 	#else
 		uint QuadId = TriangleIndex / 2;
-		uint QuadX = QuadId % SubsectionSizeQuadsCurrentLOD;
-		uint QuadY = QuadId / SubsectionSizeQuadsCurrentLOD;
-		uint i00 = (QuadX + 0) + (QuadY + 0) * SubsectionSizeVertsCurrentLOD;
-		uint i10 = (QuadX + 1) + (QuadY + 0) * SubsectionSizeVertsCurrentLOD;
-		uint i11 = (QuadX + 1) + (QuadY + 1) * SubsectionSizeVertsCurrentLOD;
-		uint i01 = (QuadX + 0) + (QuadY + 1) * SubsectionSizeVertsCurrentLOD;
+		uint QuadX = QuadId % RTSectionSizeQuadsCurrentLOD;
+		uint QuadY = QuadId / RTSectionSizeQuadsCurrentLOD;
+		uint i00 = (QuadX + 0) + (QuadY + 0) * RTSectionSizeVertsCurrentLOD;
+		uint i10 = (QuadX + 1) + (QuadY + 0) * RTSectionSizeVertsCurrentLOD;
+		uint i11 = (QuadX + 1) + (QuadY + 1) * RTSectionSizeVertsCurrentLOD;
+		uint i01 = (QuadX + 0) + (QuadY + 1) * RTSectionSizeVertsCurrentLOD;
 		uint Indices[6] = {i00, i11, i10, i00, i01, i10};
 		uint VertexId = Indices[TriangleIndex % 2 * 3 + VertexIndex];
 	#endif
@@ -189,8 +206,8 @@ FVertexFactoryInput LoadVertexFactoryInputForHGS(uint TriangleIndex, int VertexI
 	// Note: GetInstanceUserData() stores the GPU-Scene instance ID
 	VF_GPUSCENE_SET_INPUT_FOR_RT(Input, GetInstanceUserData(), 0U);
 
-	Input.Position.x = VertexId % SubsectionSizeVertsCurrentLOD;
-	Input.Position.y = VertexId / SubsectionSizeVertsCurrentLOD;
+	Input.Position.x = (VertexId % RTSectionSizeVertsCurrentLOD + LandscapeMVF.RayTracingSectionXY.x * RTSectionSizeQuadsCurrentLOD) * RTSectionSizeScaler;
+	Input.Position.y = (VertexId / RTSectionSizeVertsCurrentLOD + LandscapeMVF.RayTracingSectionXY.y * RTSectionSizeQuadsCurrentLOD) * RTSectionSizeScaler;	
 	Input.Position.z = LandscapeMVF.SubXY.x;
 	Input.Position.w = LandscapeMVF.SubXY.y;
 
@@ -202,15 +219,17 @@ FVertexFactoryInput LoadVertexFactoryInputForHGS(uint TriangleIndex, int VertexI
 FVertexFactoryInput LoadVertexFactoryInputForDynamicUpdate(uint TriangleIndex, int VertexIndex, uint PrimitiveId, uint DrawInstanceId)
 {
 	FVertexFactoryInput Input = (FVertexFactoryInput)0;
+	
+	uint RTSectionSizeVertsCurrentLOD = GetRayTracingSectionVertCountForLOD(GetComponentLinearIndex());
+	uint RTSectionSizeQuadsCurrentLOD = RTSectionSizeVertsCurrentLOD - 1;
+	uint NumRayTracingSections = LandscapeParameters.NumRayTracingSections;
 
-	float4 LodValues = GetLodValues(GetComponentLinearIndex());
-	uint SubsectionSizeQuadsCurrentLOD = LodValues.z;
-	uint SubsectionSizeVertsCurrentLOD = LodValues.z + 1;
+	float RTSectionSizeScaler = (RTSectionSizeQuadsCurrentLOD - 1.0f / NumRayTracingSections) / RTSectionSizeQuadsCurrentLOD ;
 
 	uint VertexId = TriangleIndex * 3 + VertexIndex;
 
-	Input.Position.x = VertexId % SubsectionSizeVertsCurrentLOD;
-	Input.Position.y = VertexId / SubsectionSizeVertsCurrentLOD;
+	Input.Position.x = (VertexId % RTSectionSizeVertsCurrentLOD + LandscapeMVF.RayTracingSectionXY.x * RTSectionSizeQuadsCurrentLOD) * RTSectionSizeScaler;
+	Input.Position.y = (VertexId / RTSectionSizeVertsCurrentLOD + LandscapeMVF.RayTracingSectionXY.y * RTSectionSizeQuadsCurrentLOD) * RTSectionSizeScaler;	
 	Input.Position.z = LandscapeMVF.SubXY.x;
 	Input.Position.w = LandscapeMVF.SubXY.y;
 
@@ -239,10 +258,6 @@ struct FVertexFactoryInterpolantsVSToPS
 	float2	LightMapCoordinate		: TEXCOORD3;
 	float2	ShadowMapCoordinate		: TEXCOORD4;
 #endif
-#endif
-
-#if INSTANCED_STEREO
-	nointerpolation uint EyeIndex : PACKED_EYE_INDEX;
 #endif
 
 #if VF_USE_PRIMITIVE_SCENE_DATA
@@ -762,10 +777,6 @@ FVertexFactoryInterpolantsVSToPS VertexFactoryGetInterpolantsVSToPS(FVertexFacto
 	#else
 		Interpolants.ShadowMapCoordinate = 0;
 	#endif
-#endif
-
-#if INSTANCED_STEREO
-	Interpolants.EyeIndex = 0;
 #endif
 	
 #if VF_USE_PRIMITIVE_SCENE_DATA

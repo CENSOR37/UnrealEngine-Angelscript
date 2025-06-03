@@ -17,15 +17,25 @@
 #include "Cluster/IDisplayClusterClusterManager.h"
 #include "Game/IDisplayClusterGameManager.h"
 
-#include "Capture/DisplayClusterMediaCaptureCamera.h"
-#include "Capture/DisplayClusterMediaCaptureNode.h"
-#include "Capture/DisplayClusterMediaCaptureTile.h"
-#include "Capture/DisplayClusterMediaCaptureViewport.h"
-#include "Input/DisplayClusterMediaInputViewport.h"
+#include "Capture/DisplayClusterMediaCaptureCameraFull.h"
+#include "Capture/DisplayClusterMediaCaptureCameraTile.h"
+#include "Capture/DisplayClusterMediaCaptureNodeFull.h"
+#include "Capture/DisplayClusterMediaCaptureNodeTile.h"
+#include "Capture/DisplayClusterMediaCaptureViewportFull.h"
+#include "Capture/DisplayClusterMediaCaptureViewportTile.h"
+#include "Input/DisplayClusterMediaInputCameraFull.h"
+#include "Input/DisplayClusterMediaInputCameraTile.h"
+#include "Input/DisplayClusterMediaInputViewportFull.h"
+#include "Input/DisplayClusterMediaInputViewportTile.h"
 
 #include "IMediaModule.h"
 #include "Misc/CoreDelegates.h"
 
+
+FDisplayClusterMediaModule::FDisplayClusterMediaModule()
+	: FrameQueue(MakeShared<FDisplayClusterFrameQueue>())
+{
+}
 
 void FDisplayClusterMediaModule::StartupModule()
 {
@@ -78,7 +88,7 @@ void FDisplayClusterMediaModule::InitializeMedia()
 	}
 
 	// Instantiate latency queue
-	FrameQueue.Init();
+	FrameQueue->Init();
 
 	// Parse DCRA configuration and initialize media
 	if (const ADisplayClusterRootActor* const RootActor = IDisplayCluster::Get().GetGameMgr()->GetRootActor())
@@ -90,7 +100,8 @@ void FDisplayClusterMediaModule::InitializeMedia()
 		{
 			// Node backbuffer media setup
 			{
-				InitializeBackbufferOutput(ClusterNode, RootActorName, ClusterNodeId);
+				InitializeBackbufferFullFrameOutput(ClusterNode, RootActorName, ClusterNodeId);
+				InitializeBackbufferUniformTilesOutput(ClusterNode, RootActorName, ClusterNodeId);
 			}
 
 			// Viewports media setup
@@ -133,66 +144,50 @@ void FDisplayClusterMediaModule::ReleaseMedia()
 	StopCapture();
 	StopMedia();
 
-	CaptureViewports.Reset();
-	CaptureNode.Reset();
+	CaptureDevices.Reset();
+	InputDevices.Reset();
 
-	InputViewports.Reset();
-
-	FrameQueue.Release();
+	FrameQueue->Release();
 }
 
 void FDisplayClusterMediaModule::StartCapture()
 {
-	// Start viewports capture
-	for (TPair<FString, TSharedPtr<FDisplayClusterMediaCaptureViewport>>& Capture : CaptureViewports)
+	// Start all capture devices
+	for (TPair<FString, TSharedPtr<FDisplayClusterMediaCaptureBase>>& CaptureDevice : CaptureDevices)
 	{
-		Capture.Value->StartCapture();
-	}
-
-	// Start backbuffer capture
-	for (TPair<FString, TSharedPtr<FDisplayClusterMediaCaptureNode>>& Capture : CaptureNode)
-	{
-		Capture.Value->StartCapture();
+		CaptureDevice.Value->StartCapture();
 	}
 }
 
 void FDisplayClusterMediaModule::StopCapture()
 {
-	// Stop viewports capture
-	for (TPair<FString, TSharedPtr<FDisplayClusterMediaCaptureViewport>>& Capture : CaptureViewports)
+	// Stop all capture devices
+	for (TPair<FString, TSharedPtr<FDisplayClusterMediaCaptureBase>>& CaptureDevice : CaptureDevices)
 	{
-		Capture.Value->StopCapture();
-	}
-
-	// Stop backbuffer capture
-	for (TPair<FString, TSharedPtr<FDisplayClusterMediaCaptureNode>>& Capture : CaptureNode)
-	{
-		Capture.Value->StopCapture();
+		CaptureDevice.Value->StopCapture();
 	}
 }
 
 void FDisplayClusterMediaModule::PlayMedia()
 {
-	// Start playback on viewports
-	for (TPair<FString, TSharedPtr<FDisplayClusterMediaInputViewport>>& MediaInput : InputViewports)
+	// Start all input devices
+	for (TPair<FString, TSharedPtr<FDisplayClusterMediaInputBase>>& InputDevice : InputDevices)
 	{
-		MediaInput.Value->Play();
+		InputDevice.Value->Play();
 	}
 }
 
 void FDisplayClusterMediaModule::StopMedia()
 {
-	// Stop playback on viewports
-	for (TPair<FString, TSharedPtr<FDisplayClusterMediaInputViewport>>& MediaInput : InputViewports)
+	// Stop all input devices
+	for (TPair<FString, TSharedPtr<FDisplayClusterMediaInputBase>>& InputDevice : InputDevices)
 	{
-		MediaInput.Value->Stop();
+		InputDevice.Value->Stop();
 	}
 }
 
-void FDisplayClusterMediaModule::InitializeBackbufferOutput(const UDisplayClusterConfigurationClusterNode* ClusterNode, const FString& RootActorName, const FString& ClusterNodeId)
+void FDisplayClusterMediaModule::InitializeBackbufferFullFrameOutput(const UDisplayClusterConfigurationClusterNode* ClusterNode, const FString& RootActorName, const FString& ClusterNodeId)
 {
-	checkSlow(ClusterNode);
-
 	if (IsValid(ClusterNode))
 	{
 		const FDisplayClusterConfigurationMediaNodeBackbuffer& MediaSettings = ClusterNode->MediaSettings;
@@ -211,15 +206,66 @@ void FDisplayClusterMediaModule::InitializeBackbufferOutput(const UDisplayCluste
 
 					UE_LOG(LogDisplayClusterMedia, Log, TEXT("Initializing backbuffer media capture [%u]: '%s'"), CaptureIdx, *MediaCaptureId);
 
-					TSharedPtr<FDisplayClusterMediaCaptureNode> NewNodeCapture = MakeShared<FDisplayClusterMediaCaptureNode>(
-						MediaCaptureId, ClusterNodeId,
+					TSharedPtr<FDisplayClusterMediaCaptureNodeFull> NewNodeCapture = MakeShared<FDisplayClusterMediaCaptureNodeFull>(
+						MediaCaptureId,
+						ClusterNodeId,
 						MediaOutputItem.MediaOutput,
 						MediaOutputItem.OutputSyncPolicy);
 
-					CaptureNode.Emplace(MediaCaptureId, NewNodeCapture);
-				}
+					CaptureDevices.Emplace(MediaCaptureId, MoveTemp(NewNodeCapture));
 
-				++CaptureIdx;
+					++CaptureIdx;
+				}
+			}
+		}
+	}
+}
+
+void FDisplayClusterMediaModule::InitializeBackbufferUniformTilesOutput(const UDisplayClusterConfigurationClusterNode* ClusterNode, const FString& RootActorName, const FString& ClusterNodeId)
+{
+	if (IsValid(ClusterNode))
+	{
+		const FDisplayClusterConfigurationMediaNodeBackbuffer& MediaSettings = ClusterNode->MediaSettings;
+
+		if (MediaSettings.bEnable)
+		{
+			const FIntPoint MaxLayout = FDisplayClusterMediaCaptureNodeTile::GetMaxTileLayout();
+			const bool bLayoutIsValid = DisplayClusterMediaHelpers::IsValidLayout(MediaSettings.TiledSplitLayout, MaxLayout);
+
+			// Validate tile layout
+			if (!bLayoutIsValid)
+			{
+				UE_LOG(LogDisplayClusterMedia, Warning, TEXT("Invalid layout [%dx%d] was requested for backbuffer capture. Max layout is [%dx%d]."),
+					MediaSettings.TiledSplitLayout.X, MediaSettings.TiledSplitLayout.Y, MaxLayout.X, MaxLayout.Y);
+
+				return;
+			}
+
+			uint8 CaptureIdx = 0;
+			for (const FDisplayClusterConfigurationMediaUniformTileOutput& MediaOutputTile : MediaSettings.TiledMediaOutputs)
+			{
+				if (IsValid(MediaOutputTile.MediaOutput))
+				{
+					const FString MediaCaptureId = DisplayClusterMediaHelpers::MediaId::GenerateMediaId(
+						DisplayClusterMediaHelpers::MediaId::EMediaDeviceType::Output,
+						DisplayClusterMediaHelpers::MediaId::EMediaOwnerType::Backbuffer,
+						ClusterNodeId, RootActorName, FString(),
+						CaptureIdx, &MediaOutputTile.Position);
+
+					UE_LOG(LogDisplayClusterMedia, Log, TEXT("Initializing backbuffer media capture tile [%u]:'%d,%d': '%s'"),
+						CaptureIdx, MediaOutputTile.Position.X, MediaOutputTile.Position.Y, *MediaCaptureId);
+
+					TSharedPtr<FDisplayClusterMediaCaptureNodeTile> NewNodeCapture = MakeShared<FDisplayClusterMediaCaptureNodeTile>(
+						MediaCaptureId, ClusterNodeId,
+						MediaSettings.TiledSplitLayout,
+						MediaOutputTile.Position,
+						MediaOutputTile.MediaOutput,
+						MediaOutputTile.OutputSyncPolicy);
+
+					CaptureDevices.Emplace(MediaCaptureId, NewNodeCapture);
+
+					++CaptureIdx;
+				}
 			}
 		}
 	}
@@ -227,8 +273,6 @@ void FDisplayClusterMediaModule::InitializeBackbufferOutput(const UDisplayCluste
 
 void FDisplayClusterMediaModule::InitializeViewportInput(const UDisplayClusterConfigurationViewport* Viewport, const FString& ViewportId, const FString& RootActorName, const FString& ClusterNodeId)
 {
-	checkSlow(Viewport);
-
 	if (IsValid(Viewport))
 	{
 		const FDisplayClusterConfigurationMediaViewport& MediaSettings = Viewport->RenderSettings.Media;
@@ -244,12 +288,13 @@ void FDisplayClusterMediaModule::InitializeViewportInput(const UDisplayClusterCo
 
 				UE_LOG(LogDisplayClusterMedia, Log, TEXT("Initializing viewport media input '%s' for viewport '%s'"), *MediaInputId, *ViewportId);
 
-				TSharedPtr<FDisplayClusterMediaInputViewport> NewViewportInput = MakeShared<FDisplayClusterMediaInputViewport>(
-					MediaInputId, ClusterNodeId,
+				TSharedPtr<FDisplayClusterMediaInputViewportFull> NewViewportInput = MakeShared<FDisplayClusterMediaInputViewportFull>(
+					MediaInputId,
+					ClusterNodeId,
 					ViewportId,
 					MediaSettings.MediaInput.MediaSource);
 
-				InputViewports.Emplace(MediaInputId, MoveTemp(NewViewportInput));
+				InputDevices.Emplace(MediaInputId, MoveTemp(NewViewportInput));
 			}
 		}
 	}
@@ -257,8 +302,6 @@ void FDisplayClusterMediaModule::InitializeViewportInput(const UDisplayClusterCo
 
 void FDisplayClusterMediaModule::InitializeViewportOutput(const UDisplayClusterConfigurationViewport* Viewport, const FString& ViewportId, const FString& RootActorName, const FString& ClusterNodeId)
 {
-	checkSlow(Viewport);
-
 	if (IsValid(Viewport))
 	{
 		const FDisplayClusterConfigurationMediaViewport& MediaSettings = Viewport->RenderSettings.Media;
@@ -276,39 +319,33 @@ void FDisplayClusterMediaModule::InitializeViewportOutput(const UDisplayClusterC
 
 				UE_LOG(LogDisplayClusterMedia, Log, TEXT("Initializing viewport capture [%u]: '%s' for viewport '%s'"), CaptureIdx, *MediaCaptureId, *ViewportId);
 
-				TSharedPtr<FDisplayClusterMediaCaptureViewport> NewViewportCapture = MakeShared<FDisplayClusterMediaCaptureViewport>(
-					MediaCaptureId, ClusterNodeId,
+				TSharedPtr<FDisplayClusterMediaCaptureViewportFull> NewViewportCapture = MakeShared<FDisplayClusterMediaCaptureViewportFull>(
+					MediaCaptureId,
+					ClusterNodeId,
 					ViewportId,
 					MediaOutputItem.MediaOutput,
 					MediaOutputItem.OutputSyncPolicy);
 
-				CaptureViewports.Emplace(MediaCaptureId, MoveTemp(NewViewportCapture));
-			}
+				CaptureDevices.Emplace(MediaCaptureId, MoveTemp(NewViewportCapture));
 
-			++CaptureIdx;
+				++CaptureIdx;
+			}
 		}
 	}
 }
 
-void FDisplayClusterMediaModule::InitializeICVFXCameraFullFrameInput(const UDisplayClusterICVFXCameraComponent* ICVFXCameraComponent, const FString& RootActorName, const FString& ClusterNodeId, const FString& ExplicitCameraName)
+void FDisplayClusterMediaModule::InitializeICVFXCameraFullFrameInput(const UDisplayClusterICVFXCameraComponent* ICVFXCameraComponent, const FString& RootActorName, const FString& ClusterNodeId)
 {
-	checkSlow(ICVFXCameraComponent);
-
 	if (IsValid(ICVFXCameraComponent))
 	{
 		const FDisplayClusterConfigurationMediaICVFX& MediaSettings = ICVFXCameraComponent->CameraSettings.RenderSettings.Media;
 
 		if (MediaSettings.bEnable && MediaSettings.SplitType == EDisplayClusterConfigurationMediaSplitType::FullFrame)
 		{
-			const FString ICVFXCameraName = ExplicitCameraName.IsEmpty() ? ICVFXCameraComponent->GetName() : ExplicitCameraName;
-			const FString ICVFXViewportId = DisplayClusterMediaHelpers::GenerateICVFXViewportName(ClusterNodeId, ICVFXCameraName);
-
-			// Determine whether it's necessary to activate the late OCIO on media side
-			const bool bEnabledOCIO = ICVFXCameraComponent->CameraSettings.CameraOCIO.AllNodesOCIOConfiguration.bIsEnabled;
-			const bool bUseLateOCIO = MediaSettings.bLateOCIOPass && bEnabledOCIO;
-
 			if (UMediaSource* MediaSource = MediaSettings.GetMediaSource(ClusterNodeId))
 			{
+				const FString ICVFXCameraName = ICVFXCameraComponent->GetName();
+
 				const FString MediaInputId = DisplayClusterMediaHelpers::MediaId::GenerateMediaId(
 					DisplayClusterMediaHelpers::MediaId::EMediaDeviceType::Input,
 					DisplayClusterMediaHelpers::MediaId::EMediaOwnerType::ICVFXCamera,
@@ -316,34 +353,27 @@ void FDisplayClusterMediaModule::InitializeICVFXCameraFullFrameInput(const UDisp
 
 				UE_LOG(LogDisplayClusterMedia, Log, TEXT("Initializing ICVFX media input '%s' for camera '%s'"), *MediaInputId, *ICVFXCameraName);
 
-				TSharedPtr<FDisplayClusterMediaInputViewport> NewICVFXInput = MakeShared<FDisplayClusterMediaInputViewport>(
-					MediaInputId, ClusterNodeId,
-					ICVFXViewportId,
-					MediaSource,
-					bUseLateOCIO);
+				TSharedPtr<FDisplayClusterMediaInputCameraFull> NewICVFXInput = MakeShared<FDisplayClusterMediaInputCameraFull>(
+					MediaInputId,
+					ClusterNodeId,
+					ICVFXCameraName,
+					MediaSource);
 
-				InputViewports.Emplace(MediaInputId, MoveTemp(NewICVFXInput));
+				InputDevices.Emplace(MediaInputId, MoveTemp(NewICVFXInput));
 			}
 		}
 	}
 }
 
-void FDisplayClusterMediaModule::InitializeICVFXCameraFullFrameOutput(const UDisplayClusterICVFXCameraComponent* ICVFXCameraComponent, const FString& RootActorName, const FString& ClusterNodeId, const FString& ExplicitCameraName)
+void FDisplayClusterMediaModule::InitializeICVFXCameraFullFrameOutput(const UDisplayClusterICVFXCameraComponent* ICVFXCameraComponent, const FString& RootActorName, const FString& ClusterNodeId)
 {
-	checkSlow(ICVFXCameraComponent);
-
 	if (IsValid(ICVFXCameraComponent))
 	{
 		const FDisplayClusterConfigurationMediaICVFX& MediaSettings = ICVFXCameraComponent->CameraSettings.RenderSettings.Media;
 
 		if (MediaSettings.bEnable && MediaSettings.SplitType == EDisplayClusterConfigurationMediaSplitType::FullFrame)
 		{
-			const FString ICVFXCameraName = ExplicitCameraName.IsEmpty() ? ICVFXCameraComponent->GetName() : ExplicitCameraName;
-			const FString ICVFXViewportId = DisplayClusterMediaHelpers::GenerateICVFXViewportName(ClusterNodeId, ICVFXCameraName);
-
-			// Determine whether it's necessary to activate the late OCIO on media side
-			const bool bEnabledOCIO = ICVFXCameraComponent->CameraSettings.CameraOCIO.AllNodesOCIOConfiguration.bIsEnabled;
-			const bool bUseLateOCIO = MediaSettings.bLateOCIOPass && bEnabledOCIO;
+			const FString ICVFXCameraName = ICVFXCameraComponent->GetName();
 
 			// Media capture (full frame)
 			const TArray<FDisplayClusterConfigurationMediaOutputGroup> MediaOutputItems = MediaSettings.GetMediaOutputGroups(ClusterNodeId);
@@ -359,26 +389,24 @@ void FDisplayClusterMediaModule::InitializeICVFXCameraFullFrameOutput(const UDis
 
 					UE_LOG(LogDisplayClusterMedia, Log, TEXT("Initializing ICVFX capture [%u]: '%s' for camera '%s'"), CaptureIdx, *MediaCaptureId, *ICVFXCameraName);
 
-					TSharedPtr<FDisplayClusterMediaCaptureViewport> NewICVFXCapture = MakeShared<FDisplayClusterMediaCaptureCamera>(
-						MediaCaptureId, ClusterNodeId,
-						ICVFXCameraName, ICVFXViewportId,
+					TSharedPtr<FDisplayClusterMediaCaptureCameraFull> NewICVFXCapture = MakeShared<FDisplayClusterMediaCaptureCameraFull>(
+						MediaCaptureId,
+						ClusterNodeId,
+						ICVFXCameraName,
 						MediaOutputItem.MediaOutput,
-						MediaOutputItem.OutputSyncPolicy,
-						bUseLateOCIO);
+						MediaOutputItem.OutputSyncPolicy);
 
-					CaptureViewports.Emplace(MediaCaptureId, MoveTemp(NewICVFXCapture));
+					CaptureDevices.Emplace(MediaCaptureId, MoveTemp(NewICVFXCapture));
+
+					++CaptureIdx;
 				}
-
-				++CaptureIdx;
 			}
 		}
 	}
 }
 
-void FDisplayClusterMediaModule::InitializeICVFXCameraUniformTilesInput(const UDisplayClusterICVFXCameraComponent* ICVFXCameraComponent, const FString& RootActorName, const FString& ClusterNodeId, const FString& ExplicitCameraName)
+void FDisplayClusterMediaModule::InitializeICVFXCameraUniformTilesInput(const UDisplayClusterICVFXCameraComponent* ICVFXCameraComponent, const FString& RootActorName, const FString& ClusterNodeId)
 {
-	checkSlow(ICVFXCameraComponent);
-
 	if (IsValid(ICVFXCameraComponent))
 	{
 		const FDisplayClusterConfigurationMediaICVFX& MediaSettings = ICVFXCameraComponent->CameraSettings.RenderSettings.Media;
@@ -391,20 +419,13 @@ void FDisplayClusterMediaModule::InitializeICVFXCameraUniformTilesInput(const UD
 
 			if (bMediaInputGroupFound)
 			{
-				const FString ICVFXCameraName = ExplicitCameraName.IsEmpty() ? ICVFXCameraComponent->GetName() : ExplicitCameraName;
-				const FString ICVFXViewportId = DisplayClusterMediaHelpers::GenerateICVFXViewportName(ClusterNodeId, ICVFXCameraName);
-
-				// Determine whether it's necessary to activate the late OCIO on media side
-				const bool bEnabledOCIO = ICVFXCameraComponent->CameraSettings.CameraOCIO.AllNodesOCIOConfiguration.bIsEnabled;
-				const bool bUseLateOCIO = MediaSettings.bLateOCIOPass && bEnabledOCIO;
+				const FString ICVFXCameraName = ICVFXCameraComponent->GetName();
 
 				uint8 Index = 0;
 				for (const FDisplayClusterConfigurationMediaUniformTileInput& MediaInputTile : MediaInputTiles)
 				{
 					if (IsValid(MediaInputTile.MediaSource))
 					{
-						const FString ICVFXViewportTileId = DisplayClusterMediaHelpers::GenerateTileViewportName(ICVFXViewportId, MediaInputTile.Position);
-
 						const FString MediaInputId = DisplayClusterMediaHelpers::MediaId::GenerateMediaId(
 							DisplayClusterMediaHelpers::MediaId::EMediaDeviceType::Input,
 							DisplayClusterMediaHelpers::MediaId::EMediaOwnerType::ICVFXCamera,
@@ -414,26 +435,25 @@ void FDisplayClusterMediaModule::InitializeICVFXCameraUniformTilesInput(const UD
 						UE_LOG(LogDisplayClusterMedia, Log, TEXT("Initializing ICVFX media input '%s' for camera '%s' tile '%d,%d'"),
 							*MediaInputId, *ICVFXCameraName, MediaInputTile.Position.X, MediaInputTile.Position.Y);
 
-						TSharedPtr<FDisplayClusterMediaInputViewport> NewICVFXTileInput = MakeShared<FDisplayClusterMediaInputViewport>(
-							MediaInputId, ClusterNodeId,
-							ICVFXViewportTileId,
-							MediaInputTile.MediaSource,
-							bUseLateOCIO);
+						TSharedPtr<FDisplayClusterMediaInputCameraTile> NewICVFXTileInput = MakeShared<FDisplayClusterMediaInputCameraTile>(
+							MediaInputId,
+							ClusterNodeId,
+							ICVFXCameraName,
+							MediaInputTile.Position,
+							MediaInputTile.MediaSource);
 
-						InputViewports.Emplace(MediaInputId, MoveTemp(NewICVFXTileInput));
+						InputDevices.Emplace(MediaInputId, MoveTemp(NewICVFXTileInput));
+
+						++Index;
 					}
-
-					++Index;
 				}
 			}
 		}
 	}
 }
 
-void FDisplayClusterMediaModule::InitializeICVFXCameraUniformTilesOutput(const UDisplayClusterICVFXCameraComponent* ICVFXCameraComponent, const FString& RootActorName, const FString& ClusterNodeId, const FString& ExplicitCameraName)
+void FDisplayClusterMediaModule::InitializeICVFXCameraUniformTilesOutput(const UDisplayClusterICVFXCameraComponent* ICVFXCameraComponent, const FString& RootActorName, const FString& ClusterNodeId)
 {
-	checkSlow(ICVFXCameraComponent);
-
 	if (IsValid(ICVFXCameraComponent))
 	{
 		const FDisplayClusterConfigurationMediaICVFX& MediaSettings = ICVFXCameraComponent->CameraSettings.RenderSettings.Media;
@@ -446,20 +466,13 @@ void FDisplayClusterMediaModule::InitializeICVFXCameraUniformTilesOutput(const U
 
 			if (bMediaOutputGroupFound)
 			{
-				const FString ICVFXCameraName = ExplicitCameraName.IsEmpty() ? ICVFXCameraComponent->GetName() : ExplicitCameraName;
-				const FString ICVFXViewportId = DisplayClusterMediaHelpers::GenerateICVFXViewportName(ClusterNodeId, ICVFXCameraName);
-
-				// Determine whether it's necessary to activate the late OCIO on media side
-				const bool bEnabledOCIO = ICVFXCameraComponent->CameraSettings.CameraOCIO.AllNodesOCIOConfiguration.bIsEnabled;
-				const bool bUseLateOCIO = MediaSettings.bLateOCIOPass && bEnabledOCIO;
+				const FString ICVFXCameraName = ICVFXCameraComponent->GetName();
 
 				uint8 Index = 0;
 				for (const FDisplayClusterConfigurationMediaUniformTileOutput& MediaOutputTile : MediaOutputTiles)
 				{
 					if (IsValid(MediaOutputTile.MediaOutput))
 					{
-						const FString ICVFXViewportTileId = DisplayClusterMediaHelpers::GenerateTileViewportName(ICVFXViewportId, MediaOutputTile.Position);
-
 						const FString MediaOutputId = DisplayClusterMediaHelpers::MediaId::GenerateMediaId(
 							DisplayClusterMediaHelpers::MediaId::EMediaDeviceType::Output,
 							DisplayClusterMediaHelpers::MediaId::EMediaOwnerType::ICVFXCamera,
@@ -469,17 +482,18 @@ void FDisplayClusterMediaModule::InitializeICVFXCameraUniformTilesOutput(const U
 						UE_LOG(LogDisplayClusterMedia, Log, TEXT("Initializing ICVFX media output '%s' for camera '%s' tile '%d,%d'"),
 							*MediaOutputId, *ICVFXCameraName, MediaOutputTile.Position.X, MediaOutputTile.Position.Y);
 
-						TSharedPtr<FDisplayClusterMediaCaptureTile> NewICVFXTileOutput = MakeShared<FDisplayClusterMediaCaptureTile>(
-							MediaOutputId, ClusterNodeId,
-							ICVFXViewportTileId,
+						TSharedPtr<FDisplayClusterMediaCaptureCameraTile> NewICVFXTileOutput = MakeShared<FDisplayClusterMediaCaptureCameraTile>(
+							MediaOutputId,
+							ClusterNodeId,
+							ICVFXCameraName,
+							MediaOutputTile.Position,
 							MediaOutputTile.MediaOutput,
-							nullptr, // no sync for tiles as it's basically for in-cluster use
-							bUseLateOCIO);
+							MediaOutputTile.OutputSyncPolicy);
 
-						CaptureViewports.Emplace(MediaOutputId, MoveTemp(NewICVFXTileOutput));
+						CaptureDevices.Emplace(MediaOutputId, MoveTemp(NewICVFXTileOutput));
+
+						++Index;
 					}
-
-					++Index;
 				}
 			}
 		}

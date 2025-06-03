@@ -29,5 +29,10 @@ public:
     TSharedPtr<IPropertyHandle> TemplateMacPlist;
     TSharedPtr<IPropertyHandle> TemplateIOSPlist;
     TSharedPtr<IPropertyHandle> PremadeMacEntitlements;
-    TSharedPtr<IPropertyHandle> ShippingEntitlements;
+    TSharedPtr<IPropertyHandle> ShippingMacEntitlements;
+    TSharedPtr<IPropertyHandle> PremadeIOSEntitlements;
+    TSharedPtr<IPropertyHandle> ShippingIOSEntitlements;
+	
+private:
+	static void RestoreDefault(const FStringView& SubFolder, const TCHAR* Filename, TSharedPtr<IPropertyHandle> Property);
 };

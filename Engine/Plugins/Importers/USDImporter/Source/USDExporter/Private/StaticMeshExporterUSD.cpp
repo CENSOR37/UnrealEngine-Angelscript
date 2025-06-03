@@ -6,9 +6,10 @@
 #include "StaticMeshExporterUSDOptions.h"
 #include "USDClassesModule.h"
 #include "USDConversionUtils.h"
+#include "USDErrorUtils.h"
 #include "USDExporterModule.h"
+#include "USDExportUtils.h"
 #include "USDGeomMeshConversion.h"
-#include "USDLog.h"
 #include "USDObjectUtils.h"
 #include "USDOptionsWindow.h"
 #include "USDPrimConversion.h"
@@ -26,10 +27,12 @@
 #include "Misc/EngineVersion.h"
 #include "StaticMeshResources.h"
 
+#define LOCTEXT_NAMESPACE "StaticMeshExporterUSD"
+
 namespace UE::StaticMeshExporterUSD::Private
 {
 	void SendAnalytics(
-		UObject* Asset,
+		UStaticMesh* Asset,
 		UStaticMeshExporterUSDOptions* Options,
 		bool bAutomated,
 		double ElapsedSeconds,
@@ -42,10 +45,11 @@ namespace UE::StaticMeshExporterUSD::Private
 			return;
 		}
 
-		FString ClassName = Asset->GetClass()->GetName();
+		const FString ClassName = IUsdClassesModule::GetClassNameForAnalytics(Asset);
 
 		TArray<FAnalyticsEventAttribute> EventAttributes;
 		EventAttributes.Emplace(TEXT("AssetType"), ClassName);
+		EventAttributes.Emplace(TEXT("IsNaniteEnabled"), Asset->IsNaniteEnabled());
 
 		if (Options)
 		{
@@ -174,6 +178,8 @@ bool UStaticMeshExporterUsd::ExportBinary(UObject* Object, const TCHAR* Type, FA
 		return false;
 	}
 
+	UsdUnreal::ExportUtils::FUniquePathScope UniquePathScope;
+
 	// Get a simple GUID hash/identifier of our mesh and options
 	FSHA1 SHA1;
 	UE::StaticMeshExporterUSD::Private::HashStaticMesh(StaticMesh, SHA1);
@@ -188,13 +194,11 @@ bool UStaticMeshExporterUsd::ExportBinary(UObject* Object, const TCHAR* Type, FA
 	{
 		if (!ExportTask->bReplaceIdentical)
 		{
-			UE_LOG(
-				LogUsd,
-				Log,
-				TEXT("Skipping export of asset '%s' as the target file '%s' already exists."),
-				*Object->GetPathName(),
-				*UExporter::CurrentFilename
-			);
+			USD_LOG_USERINFO(FText::Format(
+				LOCTEXT("FileAlreadyExists", "Skipping export of asset '{0}' as the target file '{1}' already exists."),
+				FText::FromString(Object->GetPathName()),
+				FText::FromString(UExporter::CurrentFilename)
+			));
 			return false;
 		}
 		// If we don't want to re-export this asset we need to check if its the same version
@@ -218,13 +222,14 @@ bool UStaticMeshExporterUsd::ExportBinary(UObject* Object, const TCHAR* Type, FA
 
 					if (bVersionMatches && bAssetTypeMatches)
 					{
-						UE_LOG(
-							LogUsd,
-							Log,
-							TEXT("Skipping export of asset '%s' as the target file '%s' already contains up-to-date exported data."),
-							*StaticMesh->GetPathName(),
-							*UExporter::CurrentFilename
-						);
+						USD_LOG_USERINFO(FText::Format(
+							LOCTEXT(
+								"FileUpToDate",
+								"Skipping export of asset '{0}' as the target file '{1}' already contains up-to-date exported data."
+							),
+							FText::FromString(StaticMesh->GetPathName()),
+							FText::FromString(UExporter::CurrentFilename)
+						));
 
 						bSkipMeshExport = true;
 					}
@@ -386,7 +391,7 @@ bool UStaticMeshExporterUsd::ExportBinary(UObject* Object, const TCHAR* Type, FA
 		FString Extension = FPaths::GetExtension(UExporter::CurrentFilename);
 
 		UE::StaticMeshExporterUSD::Private::SendAnalytics(
-			Object,
+			StaticMesh,
 			Options,
 			bAutomated,
 			ElapsedSeconds,
@@ -400,3 +405,5 @@ bool UStaticMeshExporterUsd::ExportBinary(UObject* Object, const TCHAR* Type, FA
 	return false;
 #endif	  // #if USE_USD_SDK
 }
+
+#undef LOCTEXT_NAMESPACE

@@ -2,6 +2,9 @@
 
 #include "Channels/BezierChannelCurveModel.h"
 
+#include "Cache/MovieSceneCachedCurve.h"
+#include "Cache/MovieSceneUpdateCachedCurveData.h"
+#include "Channels/CurveModelHelpers.h"
 #include "Channels/MovieSceneChannelData.h"
 #include "Channels/MovieSceneCurveChannelCommon.h"
 #include "Channels/MovieSceneDoubleChannel.h"
@@ -31,13 +34,12 @@ class FCurveEditor;
 
 template<typename ChannelType>
 FBezierChannelBufferedCurveModel<ChannelType>::FBezierChannelBufferedCurveModel(
-		const ChannelType* InChannel, TWeakObjectPtr<UMovieSceneSection> InWeakSection,
-		TArray<FKeyPosition>&& InKeyPositions, TArray<FKeyAttributes>&& InKeyAttributes, const FString& InLongDisplayName, const double InValueMin, const double InValueMax)
+	const ChannelType* InChannel, TWeakObjectPtr<UMovieSceneSection> InWeakSection,
+	TArray<FKeyPosition>&& InKeyPositions, TArray<FKeyAttributes>&& InKeyAttributes, const FString& InLongDisplayName, const double InValueMin, const double InValueMax)
 	: IBufferedCurveModel(MoveTemp(InKeyPositions), MoveTemp(InKeyAttributes), InLongDisplayName, InValueMin, InValueMax)
 	, Channel(*InChannel)
 	, WeakSection(InWeakSection)
-{
-}
+{}
 
 template<typename ChannelType>
 void FBezierChannelBufferedCurveModel<ChannelType>::DrawCurve(const FCurveEditor& InCurveEditor, const FCurveEditorScreenSpace& InScreenSpace, TArray<TTuple<double, double>>& OutInterpolatingPoints) const
@@ -55,6 +57,12 @@ void FBezierChannelBufferedCurveModel<ChannelType>::DrawCurve(const FCurveEditor
 
 		Channel.PopulateCurvePoints(StartTimeSeconds, EndTimeSeconds, TimeThreshold, ValueThreshold, TickResolution, OutInterpolatingPoints);
 	}
+}
+
+template <typename ChannelType>
+bool FBezierChannelBufferedCurveModel<ChannelType>::Evaluate(double InTime, double& OutValue) const
+{
+	return UE::MovieSceneTools::CurveHelpers::Evaluate(InTime, OutValue, Channel, WeakSection);
 }
 
 template class FBezierChannelBufferedCurveModel<FMovieSceneFloatChannel>;
@@ -84,24 +92,60 @@ FBezierChannelCurveModel<ChannelType, ChannelValue, KeyType>::FBezierChannelCurv
 	}
 }
 
-template<typename ChannelType, typename ChannelValue, typename KeyType> 
-void FBezierChannelCurveModel<ChannelType, ChannelValue, KeyType>::DrawCurve(const FCurveEditor& CurveEditor, const FCurveEditorScreenSpace& ScreenSpace, TArray<TTuple<double, double>>& InterpolatingPoints) const
+template<typename ChannelType, typename ChannelValue, typename KeyType>
+void FBezierChannelCurveModel<ChannelType, ChannelValue, KeyType>::DrawCurve(const FCurveEditor& InCurveEditor, const FCurveEditorScreenSpace& InScreenSpace, TArray<TTuple<double, double>>& OutInterpolatingPoints) const
 {
-	ChannelType* Channel		= this->GetChannelHandle().Get();
+	ChannelType* Channel = this->GetChannelHandle().Get();
 	UMovieSceneSection* Section = this->template GetOwningObjectOrOuter<UMovieSceneSection>();
 
 	if (Channel && Section && Section->GetTypedOuter<UMovieScene>())
 	{
-		FFrameRate   TickResolution   = Section->GetTypedOuter<UMovieScene>()->GetTickResolution();
+		FFrameRate   TickResolution = Section->GetTypedOuter<UMovieScene>()->GetTickResolution();
 
-		const double DisplayOffset    = this->GetInputDisplayOffset();
-		const double StartTimeSeconds = ScreenSpace.GetInputMin() - DisplayOffset;
-		const double EndTimeSeconds   = ScreenSpace.GetInputMax() - DisplayOffset;
-		const double TimeThreshold    = FMath::Max(0.0001, 1.0 / ScreenSpace.PixelsPerInput());
-		const double ValueThreshold   = FMath::Max(0.0001, 1.0 / ScreenSpace.PixelsPerOutput());
+		const double StartTimeSeconds = InScreenSpace.GetInputMin();
+		const double EndTimeSeconds = InScreenSpace.GetInputMax();
+		const double TimeThreshold = FMath::Max(0.0001, 1.0 / InScreenSpace.PixelsPerInput());
+		const double ValueThreshold = FMath::Max(0.0001, 1.0 / InScreenSpace.PixelsPerOutput());
 
-		Channel->PopulateCurvePoints(StartTimeSeconds, EndTimeSeconds, TimeThreshold, ValueThreshold, TickResolution, InterpolatingPoints);
+		Channel->PopulateCurvePoints(StartTimeSeconds, EndTimeSeconds, TimeThreshold, ValueThreshold, TickResolution, OutInterpolatingPoints);
 	}
+}
+
+template<typename ChannelType, typename ChannelValue, typename KeyType>
+UE::CurveEditor::ICurveEditorCurveCachePool* FBezierChannelCurveModel<ChannelType, ChannelValue, KeyType>::DrawCurveToCachePool(
+	const TSharedRef<FCurveEditor>& CurveEditor,
+	const UE::CurveEditor::FCurveDrawParamsHandle& CurveDrawParamsHandle,
+	const FCurveEditorScreenSpace& ScreenSpace)
+{
+	ChannelType* Channel = this->GetChannelHandle().Get();
+	UMovieSceneSection* Section = this->template GetOwningObjectOrOuter<UMovieSceneSection>();
+
+	if (!CachedCurve.IsValid())
+	{
+		CachedCurve = MakeShared<UE::MovieSceneTools::FMovieSceneCachedCurve<ChannelType>>(CurveDrawParamsHandle.GetID());
+		CachedCurve->Initialize(CurveEditor);
+	}
+
+	if (Channel && Section && Section->GetTypedOuter<UMovieScene>())
+	{
+		const FFrameRate TickResolution = Section->GetTypedOuter<UMovieScene>()->GetTickResolution();
+
+		UE::MovieSceneTools::FMovieSceneUpdateCachedCurveData<ChannelType> UpdateData(*CurveEditor, *this, *Channel, ScreenSpace, TickResolution);
+		CachedCurve->UpdateCachedCurve(UpdateData, CurveDrawParamsHandle);
+	}
+
+	return &UE::MovieSceneTools::FMovieSceneCurveCachePool::Get();
+}
+
+template<typename ChannelType, typename ChannelValue, typename KeyType>
+bool FBezierChannelCurveModel<ChannelType, ChannelValue, KeyType>::HasChangedAndResetTest()
+{
+	if (CachedCurve.IsValid())
+	{
+		return CachedCurve->HasChanged() || Super::HasChangedAndResetTest();
+	}
+	
+	return Super::HasChangedAndResetTest();
 }
 
 template<typename ChannelType, typename ChannelValue, typename KeyType> 
@@ -206,62 +250,104 @@ TPair<ERichCurveInterpMode, ERichCurveTangentMode> FBezierChannelCurveModel<Chan
 	return TPair<ERichCurveInterpMode, ERichCurveTangentMode>(DefaultInterpolationMode, DefaultTangentMode);
 }
 
-template<typename ChannelType, typename ChannelValue, typename KeyType> 
-void FBezierChannelCurveModel<ChannelType, ChannelValue, KeyType>::GetKeyAttributes(TArrayView<const FKeyHandle> InKeys, TArrayView<FKeyAttributes> OutAttributes) const
+static bool IsAuto(ERichCurveTangentMode TangentMode)
 {
-	ChannelType*        Channel    = this->GetChannelHandle().Get();
-	UMovieSceneSection* Section    = this->template GetOwningObjectOrOuter<UMovieSceneSection>();
-	UMovieScene*        MovieScene = Section ? Section->GetTypedOuter<UMovieScene>() : nullptr;
+	return (TangentMode == RCTM_Auto || TangentMode == RCTM_SmartAuto);
+}
 
-	if (Channel && Section && MovieScene)
+/**
+ * Shared implementation for getting keys.
+ *
+ * Typically, attributes reflect the settings that the user has manually configured for the keys, so certain attributes may remain unset.
+ * For instance, when TangentMode == RCTM_Auto, tangents and weights are automatically computed, meaning attributes like ArriveTangent are not explicitly set.
+ * Setting ArriveTangent would imply a user-defined value, which is incompatible with TangentMode == RCTM_Auto.
+ *
+ * Sometimes API users still need a way to get the auto-computed values, like those of tangents, though.
+ * For this, use bAllAttributes parameter:
+ * - true: get all attributes, even the auto-computed ones. The values are useful for e.g. UI visualization. Do not pass them to SetKeyAttributes.
+ * - false: get only the attributes that were set by the user (i.e. skip returning auto-computed values). You can pass them to SetKeyAttributes, e.g. for copy paste.
+ */
+template<bool bAllAttributes, typename ChannelType, typename ChannelValue, typename KeyType>
+static void GetKeyAttributesDetail(
+	ChannelType* InChannel, UMovieSceneSection* InSection, UMovieScene* InMovieScene,
+	TArrayView<const FKeyHandle> InKeys,
+	TArrayView<FKeyAttributes> OutAttributes
+	)
+{
+	if (!InChannel || !InSection || !InMovieScene)
 	{
-		TMovieSceneChannelData<ChannelValue> ChannelData = Channel->GetData();
-		TArrayView<const FFrameNumber>    Times  = ChannelData.GetTimes();
-		TArrayView<ChannelValue> Values = ChannelData.GetValues();
+		return;
+	}
+	
+	TMovieSceneChannelData<ChannelValue> ChannelData = InChannel->GetData();
+	TArrayView<ChannelValue> Values = ChannelData.GetValues();
 
-		float TimeInterval = MovieScene->GetTickResolution().AsInterval();
-
-		for (int32 Index = 0; Index < InKeys.Num(); ++Index)
+	const float TimeInterval = InMovieScene->GetTickResolution().AsInterval();
+	for (int32 Index = 0; Index < InKeys.Num(); ++Index)
+	{
+		const int32 KeyIndex = ChannelData.GetIndex(InKeys[Index]);
+		if (KeyIndex != INDEX_NONE)
 		{
-			const int32 KeyIndex = ChannelData.GetIndex(InKeys[Index]);
-			if (KeyIndex != INDEX_NONE)
+			const ChannelValue& KeyValue    = Values[KeyIndex];
+			FKeyAttributes&     Attributes  = OutAttributes[Index];
+
+			Attributes.SetInterpMode(KeyValue.InterpMode);
+
+			// If the previous key is cubic, show the arrive tangent handle even if this key is constant
+			const int32 PreviousKeyIndex = KeyIndex - 1;
+			const bool bGetArriveTangent = Values.IsValidIndex(PreviousKeyIndex) && Values[PreviousKeyIndex].InterpMode == RCIM_Cubic;
+			if (bAllAttributes && bGetArriveTangent)
 			{
-				const ChannelValue& KeyValue    = Values[KeyIndex];
-				FKeyAttributes&     Attributes  = OutAttributes[Index];
+				Attributes.SetArriveTangent(KeyValue.Tangent.ArriveTangent / TimeInterval);
+			}
 
-				Attributes.SetInterpMode(KeyValue.InterpMode);
+			if ((KeyValue.InterpMode != RCIM_Constant && KeyValue.InterpMode != RCIM_Linear))
+			{
+				Attributes.SetTangentMode(KeyValue.TangentMode);
 
-				// If the previous key is cubic, show the arrive tangent handle even if this key is constant
-				const int32 PreviousKeyIndex = KeyIndex - 1;
-				const bool bGetArriveTangent = Values.IsValidIndex(PreviousKeyIndex) && Values[PreviousKeyIndex].InterpMode == RCIM_Cubic;
-				if (bGetArriveTangent)
+				// The remaining settings (arrive / leave tangent, arrive / leave weight, weight mode) can only be user specified, i.e. cannot be set when in auto.
+				// Setting any of them would imply they specified by the user, which would contradict the setting that it's auto. 
+				if (!bAllAttributes && IsAuto(KeyValue.TangentMode))
 				{
-					Attributes.SetArriveTangent(KeyValue.Tangent.ArriveTangent / TimeInterval);
+					continue;
 				}
+				
+				Attributes.SetArriveTangent(KeyValue.Tangent.ArriveTangent / TimeInterval);
+				Attributes.SetLeaveTangent(KeyValue.Tangent.LeaveTangent / TimeInterval);
 
-				if ((KeyValue.InterpMode != RCIM_Constant && KeyValue.InterpMode != RCIM_Linear))
+				if (KeyValue.InterpMode == RCIM_Cubic)
 				{
-					Attributes.SetTangentMode(KeyValue.TangentMode);
-					Attributes.SetArriveTangent(KeyValue.Tangent.ArriveTangent / TimeInterval);
-					Attributes.SetLeaveTangent(KeyValue.Tangent.LeaveTangent / TimeInterval);
-
-					if (KeyValue.InterpMode == RCIM_Cubic)
+					Attributes.SetTangentWeightMode(KeyValue.Tangent.TangentWeightMode);
+					if (KeyValue.Tangent.TangentWeightMode != RCTWM_WeightedNone)
 					{
-						Attributes.SetTangentWeightMode(KeyValue.Tangent.TangentWeightMode);
-						if (KeyValue.Tangent.TangentWeightMode != RCTWM_WeightedNone)
-						{
-							Attributes.SetArriveTangentWeight(KeyValue.Tangent.ArriveTangentWeight);
-							Attributes.SetLeaveTangentWeight(KeyValue.Tangent.LeaveTangentWeight);
-						}
+						Attributes.SetArriveTangentWeight(KeyValue.Tangent.ArriveTangentWeight);
+						Attributes.SetLeaveTangentWeight(KeyValue.Tangent.LeaveTangentWeight);
 					}
 				}
 			}
 		}
 	}
 }
-static bool IsAuto(ERichCurveTangentMode TangentMode)
+
+template<typename ChannelType, typename ChannelValue, typename KeyType> 
+void FBezierChannelCurveModel<ChannelType, ChannelValue, KeyType>::GetKeyAttributes(TArrayView<const FKeyHandle> InKeys, TArrayView<FKeyAttributes> OutAttributes) const
 {
-	return (TangentMode == RCTM_Auto || TangentMode == RCTM_SmartAuto);
+	ChannelType*        Channel    = this->GetChannelHandle().Get();
+	UMovieSceneSection* Section    = this->template GetOwningObjectOrOuter<UMovieSceneSection>();
+	UMovieScene*        MovieScene = Section ? Section->GetTypedOuter<UMovieScene>() : nullptr;
+	
+	GetKeyAttributesDetail<true, ChannelType, ChannelValue, KeyType>(Channel, Section, MovieScene, InKeys, OutAttributes);
+}
+
+template <typename ChannelType, typename ChannelValue, typename KeyType>
+void FBezierChannelCurveModel<ChannelType, ChannelValue, KeyType>::GetKeyAttributesExcludingAutoComputed(TArrayView<const FKeyHandle> InKeys,
+	TArrayView<FKeyAttributes> OutAttributes) const
+{
+	ChannelType*        Channel    = this->GetChannelHandle().Get();
+	UMovieSceneSection* Section    = this->template GetOwningObjectOrOuter<UMovieSceneSection>();
+	UMovieScene*        MovieScene = Section ? Section->GetTypedOuter<UMovieScene>() : nullptr;
+
+	GetKeyAttributesDetail<false, ChannelType, ChannelValue, KeyType>(Channel, Section, MovieScene, InKeys, OutAttributes);
 }
 
 template<typename ChannelType, typename ChannelValue, typename KeyType> 
@@ -272,6 +358,17 @@ void FBezierChannelCurveModel<ChannelType, ChannelValue, KeyType>::SetKeyAttribu
 	ChannelType*             Channel     = this->GetChannelHandle().Get();
 	UMovieSceneSignedObject* SignedOwner = this->template GetOwningObjectOrOuter<UMovieSceneSignedObject>();
 	UMovieScene*             MovieScene  = SignedOwner ? SignedOwner->GetTypedOuter<UMovieScene>() : nullptr;
+
+	// Rule: Auto means tangents and weights are auto computed.
+	// This is used below to correct invalid input InAttributes, e.g. if InAttributes says TangentMode is RCTM_Auto, then ArriveTangent cannot be set.
+	const auto ResetModeAndWeightForAuto = [](ChannelValue& KeyValue)
+	{
+		if (IsAuto(KeyValue.TangentMode))
+		{
+			KeyValue.TangentMode = RCTM_User;
+			KeyValue.Tangent.TangentWeightMode = RCTWM_WeightedNone;
+		}
+	};
 
 	if (Channel && SignedOwner && MovieScene && !this->IsReadOnly())
 	{
@@ -331,6 +428,7 @@ void FBezierChannelCurveModel<ChannelType, ChannelValue, KeyType>::SetKeyAttribu
 					{
 						if (KeyValue.TangentMode != RCTM_User && KeyValue.TangentMode != RCTM_Break)
 						{
+							// Input attribute is invalid: Weights can only be set for user or break tangent modes. Correct it.
 							KeyValue.TangentMode = RCTM_User;
 						}
 					}
@@ -339,11 +437,8 @@ void FBezierChannelCurveModel<ChannelType, ChannelValue, KeyType>::SetKeyAttribu
 
 				if (Attributes.HasArriveTangent())
 				{
-					if (IsAuto(KeyValue.TangentMode))
-					{
-						KeyValue.TangentMode = RCTM_User;
-						KeyValue.Tangent.TangentWeightMode = RCTWM_WeightedNone;
-					}
+					// If TangentMode is auto, then the input attribute is invalid: it implies arrive tangent is user specified. Correct TangentMode.
+					ResetModeAndWeightForAuto(KeyValue);
 
 					KeyValue.Tangent.ArriveTangent = Attributes.GetArriveTangent() * TimeInterval;
 					if (KeyValue.InterpMode == RCIM_Cubic && KeyValue.TangentMode != RCTM_Break)
@@ -355,11 +450,8 @@ void FBezierChannelCurveModel<ChannelType, ChannelValue, KeyType>::SetKeyAttribu
 
 				if (Attributes.HasLeaveTangent())
 				{
-					if (IsAuto(KeyValue.TangentMode))
-					{
-						KeyValue.TangentMode = RCTM_User;
-						KeyValue.Tangent.TangentWeightMode = RCTWM_WeightedNone;
-					}
+					// If TangentMode is auto, then the input attribute is invalid: it implies leave tangent is user specified. Correct TangentMode.
+					ResetModeAndWeightForAuto(KeyValue);
 
 					KeyValue.Tangent.LeaveTangent = Attributes.GetLeaveTangent() * TimeInterval;
 					if (KeyValue.InterpMode == RCIM_Cubic && KeyValue.TangentMode != RCTM_Break)
@@ -371,11 +463,8 @@ void FBezierChannelCurveModel<ChannelType, ChannelValue, KeyType>::SetKeyAttribu
 
 				if (Attributes.HasArriveTangentWeight())
 				{
-					if (IsAuto(KeyValue.TangentMode))
-					{
-						KeyValue.TangentMode = RCTM_User;
-						KeyValue.Tangent.TangentWeightMode = RCTWM_WeightedNone;
-					}
+					// If TangentMode is auto, then the input attribute is invalid: it implies arrive weight is user specified. Correct TangentMode.
+					ResetModeAndWeightForAuto(KeyValue);
 
 					KeyValue.Tangent.ArriveTangentWeight = Attributes.GetArriveTangentWeight(); 
 					if (KeyValue.InterpMode == RCIM_Cubic && KeyValue.TangentMode != RCTM_Break)
@@ -387,11 +476,8 @@ void FBezierChannelCurveModel<ChannelType, ChannelValue, KeyType>::SetKeyAttribu
 
 				if (Attributes.HasLeaveTangentWeight())
 				{
-					if (IsAuto(KeyValue.TangentMode))
-					{
-						KeyValue.TangentMode = RCTM_User;
-						KeyValue.Tangent.TangentWeightMode = RCTWM_WeightedNone;
-					}
+					// If TangentMode is auto, then the input attribute is invalid: it implies leave weight is user specified. Correct TangentMode.
+					ResetModeAndWeightForAuto(KeyValue);
 
 					KeyValue.Tangent.LeaveTangentWeight = Attributes.GetLeaveTangentWeight();
 					if (KeyValue.InterpMode == RCIM_Cubic && KeyValue.TangentMode != RCTM_Break)

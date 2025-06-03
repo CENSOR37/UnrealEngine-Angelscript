@@ -6,9 +6,10 @@
 #include "Containers/Array.h"
 #include "Containers/Set.h"
 #include "Containers/StringFwd.h"
+#include "Containers/StringOverload.h"
 #include "Containers/StringView.h"
+#include "Containers/Utf8String.h"
 #include "Containers/UnrealString.h"
-#include "Containers/StringView.h"
 #include "CoreTypes.h"
 #include "HAL/ThreadSafeCounter.h"
 #include "HAL/ThreadSingleton.h"
@@ -33,8 +34,13 @@ class FOutputDevice;
 struct FPropertyTag;
 struct FUObjectSerializeContext;
 
+// Wrapper for UE_DEPRECATED that can be selectively enabled.
+#define UE_SOFTOBJECTPATH_FSTRING_DEPRECATED(Version, Message) /*UE_DEPRECATED(Version, Message)*/
+
 /** Delegate called on completion of async loading a soft object. The UObject will be null if the load failed */
 DECLARE_DELEGATE_TwoParams(FLoadSoftObjectPathAsyncDelegate, const FSoftObjectPath&, UObject*);
+
+constexpr inline auto FSoftObjectPath_DefaultPreFixupForPIEFunction = [](int32, FSoftObjectPath&) {};
 
 /**
  * A struct that contains a string reference to an object, either a package, a top level asset or a subobject.
@@ -44,101 +50,151 @@ DECLARE_DELEGATE_TwoParams(FLoadSoftObjectPathAsyncDelegate, const FSoftObjectPa
  */
 struct FSoftObjectPath
 {
-	FSoftObjectPath() = default;
-	FSoftObjectPath(const FSoftObjectPath& Other) = default;
-	FSoftObjectPath(FSoftObjectPath&& Other) = default;
+	[[nodiscard]] FSoftObjectPath() = default;
+	[[nodiscard]] FSoftObjectPath(const FSoftObjectPath& Other) = default;
+	[[nodiscard]] FSoftObjectPath(FSoftObjectPath&& Other) = default;
 	~FSoftObjectPath() = default;
 	FSoftObjectPath& operator=(const FSoftObjectPath& Path) = default;
 	FSoftObjectPath& operator=(FSoftObjectPath&& Path) = default;
 
 	/** Construct from a path string. Non-explicit for backwards compatibility. */
-	FSoftObjectPath(const FString& Path)						{ SetPath(FStringView(Path)); }
-	FSoftObjectPath(FTopLevelAssetPath InAssetPath, FString InSubPathString)
+	[[nodiscard]] FSoftObjectPath(const FString& Path)
 	{
-		SetPath(InAssetPath, MoveTemp(InSubPathString));
+		SetPath(FStringView(Path));
 	}
-	FSoftObjectPath(FName InPackageName, FName InAssetName, FString InSubPathString)
+	UE_SOFTOBJECTPATH_FSTRING_DEPRECATED(5.6, "FSoftObjectPath with a wide string subpath has been deprecated - please use a UTF8 subpath instead.")
+	[[nodiscard]] explicit FSoftObjectPath(FTopLevelAssetPath InAssetPath, TStringOverload<FWideString> InSubPathString)
 	{
-		SetPath(FTopLevelAssetPath(InPackageName, InAssetName), MoveTemp(InSubPathString));
+		SetPath(InAssetPath, FUtf8String(InSubPathString.MoveTemp()));
 	}
+	[[nodiscard]] explicit FSoftObjectPath(FTopLevelAssetPath InAssetPath, TStringOverload<FUtf8String> InSubPathString)
+	{
+		SetPath(InAssetPath, InSubPathString.MoveTemp());
+	}
+	UE_DEPRECATED(5.6, "FSoftObjectPath which takes a package name and asset name has been deprecated - please pass FTopLevelAssetPath instead.")
+	[[nodiscard]] explicit FSoftObjectPath(FName InPackageName, FName InAssetName, const FString& InSubPathString)
+	{
+		SetPath(FTopLevelAssetPath(InPackageName, InAssetName), FUtf8String(InSubPathString));
+	}
+
 	/** Explicitly extend a top-level object path with an empty subobject path. */
-	explicit FSoftObjectPath(FTopLevelAssetPath InAssetPath)	{ SetPath(InAssetPath, FString()); }
-	explicit FSoftObjectPath(FWideStringView Path)				{ SetPath(Path); }
-	explicit FSoftObjectPath(FAnsiStringView Path)				{ SetPath(Path); }
-	explicit FSoftObjectPath(const WIDECHAR* Path)				{ SetPath(FWideStringView(Path)); }
-	explicit FSoftObjectPath(const ANSICHAR* Path)				{ SetPath(FAnsiStringView(Path)); }
-	explicit FSoftObjectPath(TYPE_OF_NULLPTR)					{}
-
-	UE_DEPRECATED(5.1, "Asset path FNames have been deprecated. This constructor should be used only temporarily to fix up old codepaths that produce an FName.")
-	explicit FSoftObjectPath(FName Path) 
+	[[nodiscard]] explicit FSoftObjectPath(FTopLevelAssetPath InAssetPath)
 	{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-		SetPath(Path); 
-PRAGMA_ENABLE_DEPRECATION_WARNINGS;
+		SetPath(InAssetPath);
+	}
+	[[nodiscard]] explicit FSoftObjectPath(FWideStringView Path)
+	{
+		SetPath(Path);
+	}
+	[[nodiscard]] explicit FSoftObjectPath(FAnsiStringView Path)
+	{
+		SetPath(Path);
+	}
+	[[nodiscard]] explicit FSoftObjectPath(const WIDECHAR* Path)
+	{
+		SetPath(FWideStringView(Path));
+	}
+	[[nodiscard]] explicit FSoftObjectPath(const ANSICHAR* Path)
+	{
+		SetPath(FAnsiStringView(Path));
+	}
+	[[nodiscard]] explicit FSoftObjectPath(TYPE_OF_NULLPTR)
+	{
 	}
 
-	/** Construct from an asset FName and subobject pair */
-	UE_DEPRECATED(5.1, "Asset path FNames have been deprecated. This constructor should be used only temporarily to fix up old codepaths that produce an FName.")
-	COREUOBJECT_API FSoftObjectPath(FName InAssetPathName, FString InSubPathString);
-	
 	template <typename T>
-	FSoftObjectPath(const TObjectPtr<T>& InObject)
+	[[nodiscard]] FSoftObjectPath(const TObjectPtr<T>& InObject)
 	{
-		SetPath(InObject.GetPathName());
-	}
-
-	FSoftObjectPath(const FObjectPtr& InObject)
-	{
-		SetPath(InObject.GetPathName());
-	}
-
-	/** Construct from an existing object in memory */
-	FSoftObjectPath(const UObject* InObject)
-	{
-		if (InObject)
+		// Avoid conversion to string if the object is resolved
+		if (InObject.IsResolved())
 		{
-			SetPath(InObject->GetPathName());
+			// reinterpret_cast here is used because T may be an incomplete type, but we only support using TObjectPtr for UObject-derived types 
+			SetPath(reinterpret_cast<const UObject*>(InObject.Get()));
+		}
+		else
+		{
+			SetPath(InObject.GetPathName());
 		}
 	}
 
+	[[nodiscard]] FSoftObjectPath(const FObjectPtr& InObject)
+	{
+		// Avoid conversion to string if the object is resolved
+		if (InObject.IsResolved())
+		{
+			SetPath(InObject.Get());
+		}
+		else
+		{
+			SetPath(InObject.GetPathName());
+		}
+	}
+
+	/** Construct from an existing object in memory */
+	[[nodiscard]] FSoftObjectPath(const UObject* InObject)
+	{
+		// Avoid conversion to string 
+		SetPath(InObject);
+	}
+
 	/** Static methods for more meaningful construction sites. */
-	COREUOBJECT_API static FSoftObjectPath ConstructFromPackageAssetSubpath(FName InPackageName, FName InAssetName, const FString& InSubPathString);
-	COREUOBJECT_API static FSoftObjectPath ConstructFromPackageAssetSubpath(FName InPackageName, FName InAssetName, FString&& InSubPathString);
-	COREUOBJECT_API static FSoftObjectPath ConstructFromPackageAsset(FName InPackageName, FName InAssetName);
-	COREUOBJECT_API static FSoftObjectPath ConstructFromAssetPath(FTopLevelAssetPath InAssetPath);
-	COREUOBJECT_API static FSoftObjectPath ConstructFromStringPath(FString&& InPath);
-	COREUOBJECT_API static FSoftObjectPath ConstructFromStringPath(FStringView InPath);
-	COREUOBJECT_API static FSoftObjectPath ConstructFromStringPath(FUtf8StringView InPath);
-	COREUOBJECT_API static FSoftObjectPath ConstructFromObject(const UObject* InObject);
-	COREUOBJECT_API static FSoftObjectPath ConstructFromObject(const FObjectPtr& InObject);
+	UE_DEPRECATED(5.6, "FSoftObjectPath::ConstructFromPackageAssetSubpath has been deprecated - please use ConstructFromAssetPathAndSubpath instead.")
+	[[nodiscard]] COREUOBJECT_API static FSoftObjectPath ConstructFromPackageAssetSubpath(FName InPackageName, FName InAssetName, const FString& InSubPathString);
+	UE_DEPRECATED(5.6, "FSoftObjectPath::ConstructFromPackageAsset has been deprecated - please use ConstructFromAssetPath instead.")
+	[[nodiscard]] COREUOBJECT_API static FSoftObjectPath ConstructFromPackageAsset(FName InPackageName, FName InAssetName);
+	UE_SOFTOBJECTPATH_FSTRING_DEPRECATED(5.6, "FSoftObjectPath::ConstructFromAssetPathAndSubpath with a wide string subpath has been deprecated - please use a UTF8 subpath instead.")
+	[[nodiscard]] COREUOBJECT_API static FSoftObjectPath ConstructFromAssetPathAndSubpath(FTopLevelAssetPath InAssetPath, TStringOverload<FWideString> InSubPathString);
+	[[nodiscard]] COREUOBJECT_API static FSoftObjectPath ConstructFromAssetPathAndSubpath(FTopLevelAssetPath InAssetPath, TStringOverload<FUtf8String> InSubPathString);
+	[[nodiscard]] COREUOBJECT_API static FSoftObjectPath ConstructFromAssetPath(FTopLevelAssetPath InAssetPath);
+	[[nodiscard]] COREUOBJECT_API static FSoftObjectPath ConstructFromStringPath(FString&& InPath);
+	[[nodiscard]] COREUOBJECT_API static FSoftObjectPath ConstructFromStringPath(FStringView InPath);
+	[[nodiscard]] COREUOBJECT_API static FSoftObjectPath ConstructFromStringPath(FUtf8StringView InPath);
+	[[nodiscard]] COREUOBJECT_API static FSoftObjectPath ConstructFromObject(const UObject* InObject);
+	[[nodiscard]] COREUOBJECT_API static FSoftObjectPath ConstructFromObject(const FObjectPtr& InObject);
 	template <typename T>
-	static FSoftObjectPath ConstructFromObject(const TObjectPtr<T>& InObject)
+	[[nodiscard]] static FSoftObjectPath ConstructFromObject(const TObjectPtr<T>& InObject)
 	{
 		return ConstructFromObject(InObject.Get());
 	}
 
-	FSoftObjectPath& operator=(const FTopLevelAssetPath Path)			{ SetPath(Path); return *this; }
-	FSoftObjectPath& operator=(const FString& Path)						{ SetPath(FStringView(Path)); return *this; }
-	FSoftObjectPath& operator=(FWideStringView Path)					{ SetPath(Path); return *this; }
-	FSoftObjectPath& operator=(FAnsiStringView Path)					{ SetPath(Path); return *this; }
-	FSoftObjectPath& operator=(const WIDECHAR* Path)					{ SetPath(FWideStringView(Path)); return *this; }
-	FSoftObjectPath& operator=(const ANSICHAR* Path)					{ SetPath(FAnsiStringView(Path)); return *this; }
-	FSoftObjectPath& operator=(TYPE_OF_NULLPTR)							{ Reset(); return *this; }
-
-	UE_DEPRECATED(5.1, "Asset path FNames have been deprecated. This assignment operator should be used only temporarily to fix up old codepaths that produce an FName.")
-	FSoftObjectPath& operator=(FName Path) 
+	FSoftObjectPath& operator=(const FTopLevelAssetPath Path)
 	{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-		SetPath(Path); 
-PRAGMA_ENABLE_DEPRECATION_WARNINGS;
+		SetPath(Path);
+		return *this;
+	}
+	FSoftObjectPath& operator=(const FString& Path)
+	{
+		SetPath(FStringView(Path));
+		return *this;
+	}
+	FSoftObjectPath& operator=(FWideStringView Path)
+	{
+		SetPath(Path);
+		return *this;
+	}
+	FSoftObjectPath& operator=(FAnsiStringView Path)
+	{
+		SetPath(Path);
+		return *this;
+	}
+	FSoftObjectPath& operator=(const WIDECHAR* Path)
+	{
+		SetPath(FWideStringView(Path));
+		return *this;
+	}
+	FSoftObjectPath& operator=(const ANSICHAR* Path)
+	{
+		SetPath(FAnsiStringView(Path));
+		return *this;
+	}
+	FSoftObjectPath& operator=(TYPE_OF_NULLPTR)
+	{
+		Reset();
 		return *this;
 	}
 
 	/** Returns string representation of reference, in form /package/path.assetname[:subpath] */
-	COREUOBJECT_API FString ToString() const;
-
-	UE_DEPRECATED(5.1, "Asset path FNames have been deprecated. This function should be used only temporarily to interface with old APIs that require an FName.")
-	FName ToFName() const { return *ToString(); }
+	[[nodiscard]] COREUOBJECT_API FString ToString() const;
 
 	/** Append string representation of reference, in form /package/path.assetname[:subpath] */
 	COREUOBJECT_API void ToString(FStringBuilderBase& Builder) const;
@@ -150,26 +206,19 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS;
 	COREUOBJECT_API void AppendString(FUtf8StringBuilderBase& Builder) const;
 
 	/** Returns the top-level asset part of this path, without the subobject path. */
-	FTopLevelAssetPath GetAssetPath() const
+	[[nodiscard]] FTopLevelAssetPath GetAssetPath() const
 	{
 		return AssetPath;
 	}
 
 	/** Returns this path without the SubPath component, restricting the result to a top level asset but keeping the type as FSoftObjectPath in contrast to GetAssetPath. */
-	FSoftObjectPath GetWithoutSubPath() const
+	[[nodiscard]] FSoftObjectPath GetWithoutSubPath() const
 	{
-		return FSoftObjectPath(AssetPath, {});
+		return FSoftObjectPath(AssetPath);
 	}
-	
-	/** Returns the entire asset path as an FName, including both package and asset but not sub object */
-	UE_DEPRECATED(5.1, "Asset path FNames have been deprecated. Use GetAssetPath instead.")
-	COREUOBJECT_API FName GetAssetPathName() const;
-	
-	UE_DEPRECATED(5.1, "Asset path FNames have been deprecated. Use SetAssetPath instead.")
-	COREUOBJECT_API void SetAssetPathName(FName InAssetPathName);
 
 	/** Returns string version of asset path, including both package and asset but not sub object */
-	FORCEINLINE FString GetAssetPathString() const
+	[[nodiscard]] FORCEINLINE FString GetAssetPathString() const
 	{
 		if (AssetPath.IsNull())
 		{
@@ -180,52 +229,76 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS;
 	}
 
 	/** Returns the sub path, which is often empty */
-	FORCEINLINE const FString& GetSubPathString() const
+	UE_SOFTOBJECTPATH_FSTRING_DEPRECATED(5.6, "FSoftObjectPath::GetSubPathString has been deprecated - please use GetSubPathUtf8String() instead.")
+	[[nodiscard]] FORCEINLINE FString GetSubPathString() const
+	{
+		return FString(SubPathString);
+	}
+	[[nodiscard]] FORCEINLINE const FUtf8String& GetSubPathUtf8String() const
 	{
 		return SubPathString;
 	}
 
-	FORCEINLINE void SetSubPathString(const FString& InSubPathString)
+	UE_SOFTOBJECTPATH_FSTRING_DEPRECATED(5.6, "FSoftObjectPath::ConstructFromAssetPathAndSubpath with a wide string subpath has been deprecated - please use a UTF8 subpath instead.")
+	FORCEINLINE void SetSubPathString(TStringOverload<FWideString> InSubPathString)
 	{
-		SubPathString = InSubPathString;
+		SubPathString = FUtf8String(InSubPathString.MoveTemp());
+	}
+	FORCEINLINE void SetSubPathString(TStringOverload<FUtf8String> InSubPathString)
+	{
+		SubPathString = InSubPathString.MoveTemp();
 	}
 
 	/** Returns /package/path, leaving off the asset name and sub object */
-	FString GetLongPackageName() const
+	[[nodiscard]] FString GetLongPackageName() const
 	{
 		FName PackageName = GetAssetPath().GetPackageName();
 		return PackageName.IsNone() ? FString() : PackageName.ToString();
 	}
 
 	/** Returns /package/path, leaving off the asset name and sub object */
-	FName GetLongPackageFName() const
+	[[nodiscard]] FName GetLongPackageFName() const
 	{
 		return GetAssetPath().GetPackageName();
 	}
 
 	/** Returns assetname string, leaving off the /package/path part and sub object */
-	FString GetAssetName() const
+	[[nodiscard]] FString GetAssetName() const
 	{
 		FName AssetName = GetAssetPath().GetAssetName();
 		return AssetName.IsNone() ? FString() : AssetName.ToString();
 	}
 
 	/** Returns assetname string, leaving off the /package/path part and sub object */
-	FName GetAssetFName() const
+	[[nodiscard]] FName GetAssetFName() const
 	{
 		return GetAssetPath().GetAssetName();
 	}
 
 	/** Sets asset path of this reference based on a string path */
-	COREUOBJECT_API void SetPath(const FTopLevelAssetPath& InAssetPath, FString InSubPathString = FString());
+	COREUOBJECT_API void SetPath(const FTopLevelAssetPath& InAssetPath);
+	UE_SOFTOBJECTPATH_FSTRING_DEPRECATED(5.6, "FSoftObjectPath::SetPath with a wide string subpath has been deprecated - please use a UTF8 subpath instead.")
+	COREUOBJECT_API void SetPath(const FTopLevelAssetPath& InAssetPath, TStringOverload<FWideString> InSubPathString);
+	COREUOBJECT_API void SetPath(const FTopLevelAssetPath& InAssetPath, TStringOverload<FUtf8String> InSubPathString);
 	COREUOBJECT_API void SetPath(FWideStringView Path);
 	COREUOBJECT_API void SetPath(FAnsiStringView Path);
 	COREUOBJECT_API void SetPath(FUtf8StringView Path);
-	UE_DEPRECATED(5.1, "Asset path FNames have been deprecated. This function should be used only temporarily to fix up old codepaths that produce an FName.")
-	COREUOBJECT_API void SetPath(FName Path);
-	void SetPath(const WIDECHAR* Path)			{ SetPath(FWideStringView(Path)); }
-	void SetPath(const ANSICHAR* Path)			{ SetPath(FAnsiStringView(Path)); }
-	void SetPath(const FString& Path)			{ SetPath(FStringView(Path)); }
+	COREUOBJECT_API void SetPath(const UObject* InObject);
+	void SetPath(const WIDECHAR* Path)
+	{
+		SetPath(FWideStringView(Path));
+	}
+	void SetPath(const ANSICHAR* Path)
+	{
+		SetPath(FAnsiStringView(Path));
+	}
+	void SetPath(const FString& Path)
+	{
+		SetPath(FStringView(Path));
+	}
+
+	/** Remap the package to handle renames. */
+	COREUOBJECT_API bool RemapPackage(FName OldPackageName, FName NewPackageName);
 
 	/**
 	 * Attempts to load the asset, this will call LoadObject which can be very slow
@@ -250,41 +323,41 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS;
 	 *
 	 * @return Found UObject, or nullptr if not currently in memory
 	 */
-	COREUOBJECT_API UObject* ResolveObject() const;
+	[[nodiscard]] COREUOBJECT_API UObject* ResolveObject() const;
 
 	/** Resets reference to point to null */
 	void Reset()
-	{		
+	{
 		AssetPath.Reset();
 		SubPathString.Reset();
 	}
 	
 	/** Check if this could possibly refer to a real object, or was initialized to null */
-	FORCEINLINE bool IsValid() const
+	[[nodiscard]] FORCEINLINE bool IsValid() const
 	{
 		return AssetPath.IsValid();
 	}
 
 	/** Checks to see if this is initialized to null */
-	FORCEINLINE bool IsNull() const
+	[[nodiscard]] FORCEINLINE bool IsNull() const
 	{
 		return AssetPath.IsNull();
 	}
 
 	/** Check if this represents an asset, meaning it is not null but does not have a sub path */
-	FORCEINLINE bool IsAsset() const
+	[[nodiscard]] FORCEINLINE bool IsAsset() const
 	{
 		return !AssetPath.IsNull() && SubPathString.IsEmpty();
 	}
 
 	/** Check if this represents a sub object, meaning it has a sub path */
-	FORCEINLINE bool IsSubobject() const
+	[[nodiscard]] FORCEINLINE bool IsSubobject() const
 	{
 		return !AssetPath.IsNull() && !SubPathString.IsEmpty();
 	}
 
 	/** Return true if this path appears before Other in lexical order */
-	bool LexicalLess(const FSoftObjectPath& Other) const
+	[[nodiscard]] bool LexicalLess(const FSoftObjectPath& Other) const
 	{
 		int32 PathCompare = AssetPath.Compare(Other.AssetPath);
 		if (PathCompare != 0)
@@ -295,7 +368,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS;
 	}
 
 	/** Return true if this path appears before Other using fast index-based fname order */
-	bool FastLess(const FSoftObjectPath& Other) const
+	[[nodiscard]] bool FastLess(const FSoftObjectPath& Other) const
 	{
 		int32 PathCompare = AssetPath.CompareFast(Other.AssetPath);
 		if (PathCompare != 0)
@@ -308,14 +381,17 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS;
 	/** Struct overrides */
 	COREUOBJECT_API bool Serialize(FArchive& Ar);
 	COREUOBJECT_API bool Serialize(FStructuredArchive::FSlot Slot);
-	COREUOBJECT_API bool operator==(FSoftObjectPath const& Other) const;
-	bool operator!=(FSoftObjectPath const& Other) const
+	[[nodiscard]] COREUOBJECT_API bool operator==(FSoftObjectPath const& Other) const;
+
+#if !PLATFORM_COMPILER_HAS_GENERATED_COMPARISON_OPERATORS
+	[[nodiscard]] bool operator!=(FSoftObjectPath const& Other) const
 	{
 		return !(*this == Other);
 	}
+#endif
 
 	COREUOBJECT_API bool ExportTextItem(FString& ValueStr, FSoftObjectPath const& DefaultValue, UObject* Parent, int32 PortFlags, UObject* ExportRootScope) const;
-	COREUOBJECT_API bool ImportTextItem( const TCHAR*& Buffer, int32 PortFlags, UObject* Parent, FOutputDevice* ErrorText, FArchive* InSerializingArchive = nullptr );
+	COREUOBJECT_API bool ImportTextItem(const TCHAR*& Buffer, int32 PortFlags, UObject* Parent, FOutputDevice* ErrorText, FArchive* InSerializingArchive = nullptr);
 	COREUOBJECT_API bool SerializeFromMismatchedTag(struct FPropertyTag const& Tag, FStructuredArchive::FSlot Slot);
 
 	/** Serializes the internal path and also handles save/PIE fixups. Call this from the archiver overrides */
@@ -334,53 +410,67 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS;
 	COREUOBJECT_API void PostLoadPath(FArchive* InArchive) const;
 
 	/** Fixes up this SoftObjectPath to add the PIE prefix depending on what is currently active, returns true if it was modified. The overload that takes an explicit PIE instance is preferred, if it's available. */
-	COREUOBJECT_API bool FixupForPIE(TFunctionRef<void(int32, FSoftObjectPath&)> InPreFixupForPIECustomFunction = [](int32, FSoftObjectPath&) {});
+	COREUOBJECT_API bool FixupForPIE(TFunctionRef<void(int32, FSoftObjectPath&)> InPreFixupForPIECustomFunction = FSoftObjectPath_DefaultPreFixupForPIEFunction);
 
 	/** Fixes up this SoftObjectPath to add the PIE prefix for the given PIEInstance index, returns true if it was modified */
-	COREUOBJECT_API bool FixupForPIE(int32 PIEInstance, TFunctionRef<void(int32, FSoftObjectPath&)> InPreFixupForPIECustomFunction = [](int32, FSoftObjectPath&) {});
+	COREUOBJECT_API bool FixupForPIE(int32 PIEInstance, TFunctionRef<void(int32, FSoftObjectPath&)> InPreFixupForPIECustomFunction = FSoftObjectPath_DefaultPreFixupForPIEFunction);
 
 	/** Fixes soft object path for CoreRedirects to handle renamed native objects, returns true if it was modified */
 	COREUOBJECT_API bool FixupCoreRedirects();
 
 	[[nodiscard]] FORCEINLINE friend uint32 GetTypeHash(FSoftObjectPath const& This)
 	{
-		uint32 Hash = 0;
+		uint32 Hash = GetTypeHash(This.AssetPath);
+			
+		if (!This.SubPathString.IsEmpty())
+		{
+			Hash = HashCombineFast(Hash, GetTypeHash(This.SubPathString));
+		}
 
-		Hash = HashCombine(Hash, GetTypeHash(This.AssetPath));
-		Hash = HashCombine(Hash, GetTypeHash(This.SubPathString));
 		return Hash;
 	}
 
-	UE_DEPRECATED(5.4, "The current object tag is no longer used by TSoftObjectPtr, you can remove all calls")
-	static int32 GetCurrentTag()
+	[[nodiscard]] static COREUOBJECT_API FSoftObjectPath GetOrCreateIDForObject(FObjectPtr Object);
+	[[nodiscard]] static FORCEINLINE FSoftObjectPath GetOrCreateIDForObject(const UObject* Object)
 	{
-		return 0;
+		return GetOrCreateIDForObject(FObjectPtr(const_cast<UObject*>(Object)));
 	}
-	UE_DEPRECATED(5.4, "The current object tag is no longer used by TSoftObjectPtr, you can remove all calls")
-	static int32 InvalidateTag()
+	template <typename T>
+	[[nodiscard]] static FORCEINLINE FSoftObjectPath GetOrCreateIDForObject(TObjectPtr<T> Object)
 	{
-		return 0;
+		// This needs to be a template instead of TObjectPtr<const UObject> because C++ does derived-to-base
+		// pointer conversions ('standard conversion sequences') in more cases than TSmartPtr<Derived>-to-TSmartPtr<Base>
+		// conversions ('user-defined conversions'), meaning it doesn't auto-convert in many real use cases.
+		//
+		// https://en.cppreference.com/w/cpp/language/implicit_conversion
+
+		return GetOrCreateIDForObject(FObjectPtr(Object));
 	}
-	static COREUOBJECT_API FSoftObjectPath GetOrCreateIDForObject(const UObject* Object);
-	
+
 	/** Adds list of packages names that have been created specifically for PIE, this is used for editor fixup */
 	static COREUOBJECT_API void AddPIEPackageName(FName NewPIEPackageName);
 	
 	/** Disables special PIE path handling, call when PIE finishes to clear list */
 	static COREUOBJECT_API void ClearPIEPackageNames();
 
+#if WITH_EDITOR
+	/**
+	 * Text of the Untracked parameter in a UPROPERTY's meta field, if this parameter is present it marks that
+	 * the SoftObjectPath reference should not cause the target package to be added to the cook.
+	 */
+	static COREUOBJECT_API FName NAME_Untracked;
+#endif
 private:
 	/** Asset path, patch to a top level object in a package. This is /package/path.assetname */
 	FTopLevelAssetPath AssetPath;
 
 	/** Optional FString for subobject within an asset. This is the sub path after the : */
-	FString SubPathString;
+	FUtf8String SubPathString;
 
 	/** Package names currently being duplicated, needed by FixupForPIE */
 	static COREUOBJECT_API TSet<FName> PIEPackageNames;
 
-	COREUOBJECT_API UObject* ResolveObjectInternal() const;
-	COREUOBJECT_API UObject* ResolveObjectInternal(const TCHAR* PathString) const;
+	[[nodiscard]] COREUOBJECT_API UObject* ResolveObjectInternal() const;
 
 	COREUOBJECT_API friend void SerializeForLog(FCbWriter& Writer, const FSoftObjectPath& Value);
 	friend struct Z_Construct_UScriptStruct_FSoftObjectPath_Statics;
@@ -389,7 +479,7 @@ private:
 /** Fast non-alphabetical order that is only stable during this process' lifetime. */
 struct FSoftObjectPathFastLess
 {
-	bool operator()(const FSoftObjectPath& Lhs, const FSoftObjectPath& Rhs) const
+	[[nodiscard]] bool operator()(const FSoftObjectPath& Lhs, const FSoftObjectPath& Rhs) const
 	{
 		return Lhs.FastLess(Rhs);
 	}
@@ -398,7 +488,7 @@ struct FSoftObjectPathFastLess
 /** Slow alphabetical order that is stable / deterministic over process runs. */
 struct FSoftObjectPathLexicalLess
 {
-	bool operator()(const FSoftObjectPath& Lhs, const FSoftObjectPath& Rhs) const
+	[[nodiscard]] bool operator()(const FSoftObjectPath& Lhs, const FSoftObjectPath& Rhs) const
 	{
 		return Lhs.LexicalLess(Rhs);
 	}
@@ -420,9 +510,9 @@ inline FUtf8StringBuilderBase& operator<<(FUtf8StringBuilderBase& Builder, const
  */
 struct FSoftClassPath : public FSoftObjectPath
 {
-	FSoftClassPath() = default;
-	FSoftClassPath(const FSoftClassPath& Other) = default;
-	FSoftClassPath(FSoftClassPath&& Other) = default;
+	[[nodiscard]] FSoftClassPath() = default;
+	[[nodiscard]] FSoftClassPath(const FSoftClassPath& Other) = default;
+	[[nodiscard]] FSoftClassPath(FSoftClassPath&& Other) = default;
 	~FSoftClassPath() = default;
 	FSoftClassPath& operator=(const FSoftClassPath& Path) = default;
 	FSoftClassPath& operator=(FSoftClassPath&& Path) = default;
@@ -430,16 +520,18 @@ struct FSoftClassPath : public FSoftObjectPath
 	/**
 	 * Construct from a path string
 	 */
-	FSoftClassPath(const FString& PathString)
+	[[nodiscard]] FSoftClassPath(const FString& PathString)
 		: FSoftObjectPath(PathString)
-	{ }
+	{
+	}
 
 	/**
 	 * Construct from an existing class, will do some string processing
 	 */
-	FSoftClassPath(const UClass* InClass)
+	[[nodiscard]] FSoftClassPath(const UClass* InClass)
 		: FSoftObjectPath(InClass)
-	{ }
+	{
+	}
 
 	/**
 	* Attempts to load the class.
@@ -460,25 +552,21 @@ struct FSoftClassPath : public FSoftObjectPath
 	 * Attempts to find a currently loaded object that matches this object ID
 	 * @return Found UClass, or NULL if not currently loaded
 	 */
-	COREUOBJECT_API UClass* ResolveClass() const;
+	[[nodiscard]] COREUOBJECT_API UClass* ResolveClass() const;
 
 	COREUOBJECT_API bool SerializeFromMismatchedTag(const FPropertyTag& Tag, FStructuredArchive::FSlot Slot);
 
-	static COREUOBJECT_API FSoftClassPath GetOrCreateIDForClass(const UClass *InClass);
+	[[nodiscard]] static COREUOBJECT_API FSoftClassPath GetOrCreateIDForClass(const UClass *InClass);
 
 private:
 	/** Forbid creation for UObject. This class is for UClass only. Use FSoftObjectPath instead. */
-	FSoftClassPath(const UObject* InObject) { }
+	[[nodiscard]] explicit FSoftClassPath(const UObject* InObject)
+	{
+	}
 
 	/** Forbidden. This class is for UClass only. Use FSoftObjectPath instead. */
 	static COREUOBJECT_API FSoftObjectPath GetOrCreateIDForObject(const UObject *Object);
 };
-
-UE_DEPRECATED(5.0, "FStringAssetReference was renamed to FSoftObjectPath as it is now not always a string and can also refer to a subobject")
-typedef FSoftObjectPath FStringAssetReference;
-
-UE_DEPRECATED(5.0, "FStringClassReference was renamed to FSoftClassPath")
-typedef FSoftClassPath FStringClassReference;
 
 /** Options for how to set soft object path collection */
 enum class ESoftObjectPathCollectType : uint8
@@ -504,12 +592,16 @@ enum class ESoftObjectPathSerializeType : uint8
 	AlwaysSerialize,
 };
 
-class COREUOBJECT_API FSoftObjectPathThreadContext : public TThreadSingleton<FSoftObjectPathThreadContext>
+UE_DECLARE_THREAD_SINGLETON_TLS(class FSoftObjectPathThreadContext, COREUOBJECT_API)
+
+class FSoftObjectPathThreadContext : public TThreadSingleton<FSoftObjectPathThreadContext>
 {
 	friend TThreadSingleton<FSoftObjectPathThreadContext>;
 	friend struct FSoftObjectPathSerializationScope;
 
-	FSoftObjectPathThreadContext() {}
+	[[nodiscard]] FSoftObjectPathThreadContext()
+	{
+	}
 
 	struct FSerializationOptions
 	{
@@ -518,8 +610,18 @@ class COREUOBJECT_API FSoftObjectPathThreadContext : public TThreadSingleton<FSo
 		ESoftObjectPathCollectType CollectType;
 		ESoftObjectPathSerializeType SerializeType;
 
-		FSerializationOptions() : CollectType(ESoftObjectPathCollectType::AlwaysCollect) {}
-		FSerializationOptions(FName InPackageName, FName InPropertyName, ESoftObjectPathCollectType InCollectType, ESoftObjectPathSerializeType InSerializeType) : PackageName(InPackageName), PropertyName(InPropertyName), CollectType(InCollectType), SerializeType(InSerializeType) {}
+		[[nodiscard]] FSerializationOptions()
+			: CollectType(ESoftObjectPathCollectType::AlwaysCollect)
+		{
+		}
+
+		[[nodiscard]] explicit FSerializationOptions(FName InPackageName, FName InPropertyName, ESoftObjectPathCollectType InCollectType, ESoftObjectPathSerializeType InSerializeType)
+			: PackageName(InPackageName)
+			, PropertyName(InPropertyName)
+			, CollectType(InCollectType)
+			, SerializeType(InSerializeType)
+		{
+		}
 	};
 
 	TArray<FSerializationOptions> OptionStack;
@@ -532,7 +634,7 @@ public:
 	 * @param OutCollectType Type of collecting that should be done
 	 * @param Archive The FArchive that is serializing this path if known. If null it will check FUObjectThreadContext
 	 */
-	bool GetSerializationOptions(FName& OutPackageName, FName& OutPropertyName, ESoftObjectPathCollectType& OutCollectType, ESoftObjectPathSerializeType& OutSerializeType, FArchive* Archive = nullptr) const;
+	COREUOBJECT_API bool GetSerializationOptions(FName& OutPackageName, FName& OutPropertyName, ESoftObjectPathCollectType& OutCollectType, ESoftObjectPathSerializeType& OutSerializeType, FArchive* Archive = nullptr) const;
 };
 
 /** Helper class to set and restore serialization options for soft object paths */
@@ -545,12 +647,12 @@ struct FSoftObjectPathSerializationScope
 	 * @param SerializingPropertyName Property that this path belongs to
 	 * @param CollectType Set type of collecting that should be done, can be used to disable tracking entirely
 	 */
-	FSoftObjectPathSerializationScope(FName SerializingPackageName, FName SerializingPropertyName, ESoftObjectPathCollectType CollectType, ESoftObjectPathSerializeType SerializeType)
+	[[nodiscard]] explicit FSoftObjectPathSerializationScope(FName SerializingPackageName, FName SerializingPropertyName, ESoftObjectPathCollectType CollectType, ESoftObjectPathSerializeType SerializeType)
 	{
 		FSoftObjectPathThreadContext::Get().OptionStack.Emplace(SerializingPackageName, SerializingPropertyName, CollectType, SerializeType);
 	}
 
-	explicit FSoftObjectPathSerializationScope(ESoftObjectPathCollectType CollectType)
+	[[nodiscard]] explicit FSoftObjectPathSerializationScope(ESoftObjectPathCollectType CollectType)
 	{
 		FSoftObjectPathThreadContext::Get().OptionStack.Emplace(NAME_None, NAME_None, CollectType, ESoftObjectPathSerializeType::AlwaysSerialize);
 	}
@@ -582,7 +684,7 @@ struct FDirectoryPath
 // Fixup archive
 struct FSoftObjectPathFixupArchive : public FArchiveUObject
 {
-	FSoftObjectPathFixupArchive(TFunction<void(FSoftObjectPath&)> InFixupFunction)
+	[[nodiscard]] explicit FSoftObjectPathFixupArchive(TFunction<void(FSoftObjectPath&)> InFixupFunction)
 		: FixupFunction(InFixupFunction)
 	{
 		this->SetIsSaving(true);
@@ -590,12 +692,12 @@ struct FSoftObjectPathFixupArchive : public FArchiveUObject
 		this->SetShouldSkipCompilingAssets(true);
 	}
 
-	FSoftObjectPathFixupArchive(const FString& InOldAssetPathString, const FString& InNewAssetPathString)
+	[[nodiscard]] explicit FSoftObjectPathFixupArchive(const FString& InOldAssetPathString, const FString& InNewAssetPathString)
 		: FSoftObjectPathFixupArchive([OldAssetPathString = InOldAssetPathString, NewAssetPath = FTopLevelAssetPath(InNewAssetPathString)](FSoftObjectPath& Value)
 		{
 			if (!Value.IsNull() && Value.GetAssetPathString().Equals(OldAssetPathString, ESearchCase::IgnoreCase))
 			{
-				Value = FSoftObjectPath(NewAssetPath, Value.GetSubPathString());
+				Value = FSoftObjectPath(NewAssetPath, Value.GetSubPathUtf8String());
 			}
 		})
 	{
@@ -630,23 +732,31 @@ struct FSoftObjectPathFixupArchive : public FArchiveUObject
 namespace UE::SoftObjectPath::Private
 {
 	UE_DEPRECATED(5.1, "This function is only for use in fixing up deprecated APIs.")
-	inline TArray<FName> ConvertSoftObjectPaths(TConstArrayView<FSoftObjectPath> InPaths)
+	[[nodiscard]] inline TArray<FName> ConvertSoftObjectPaths(TConstArrayView<FSoftObjectPath> InPaths)
 	{
 		TArray<FName> Out;
 		Out.Reserve(InPaths.Num());
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		Algo::Transform(InPaths, Out, [](const FSoftObjectPath& Path) { return Path.ToFName(); });
+		Algo::Transform(InPaths, Out, [](const FSoftObjectPath& Path)
+		{
+			return FName(*Path.ToString());
+		});
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		return Out;
 	}
 
 	UE_DEPRECATED(5.1, "This function is only for use in fixing up deprecated APIs.")
-	inline TArray<FSoftObjectPath> ConvertObjectPathNames(TConstArrayView<FName> InPaths)
+	[[nodiscard]] inline TArray<FSoftObjectPath> ConvertObjectPathNames(TConstArrayView<FName> InPaths)
 	{
 		TArray<FSoftObjectPath> Out;
 		Out.Reserve(InPaths.Num());
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		Algo::Transform(InPaths, Out, [](FName Name) { return FSoftObjectPath(Name); });
+		Algo::Transform(InPaths, Out, [](FName Name)
+		{
+				FSoftObjectPath Result;
+				Result.SetPath(Name.ToString());
+				return Result;
+		});
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		return Out;
 	}
@@ -655,8 +765,4 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 #if WITH_LOW_LEVEL_TESTS
 #include <ostream>
 COREUOBJECT_API std::ostream& operator<<(std::ostream& Stream, const FSoftObjectPath& Value);
-#endif
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
 #endif

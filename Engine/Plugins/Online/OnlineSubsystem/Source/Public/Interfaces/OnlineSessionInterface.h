@@ -284,7 +284,7 @@ class IOnlineSession
 protected:
 
 	/** Hidden on purpose */
-	ONLINESUBSYSTEM_API IOnlineSession() {};
+	IOnlineSession() {};
 
 	/**
 	 * Adds a new named session to the list (new session)
@@ -307,7 +307,7 @@ protected:
 	virtual class FNamedOnlineSession* AddNamedSession(FName SessionName, const FOnlineSession& Session) = 0;
 
 public:
-	ONLINESUBSYSTEM_API virtual ~IOnlineSession() {};
+	virtual ~IOnlineSession() {};
 
 	/**
 	 * Create a session id from a string
@@ -931,8 +931,3 @@ public:
 };
 
 typedef TSharedPtr<IOnlineSession, ESPMode::ThreadSafe> IOnlineSessionPtr;
-
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

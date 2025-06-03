@@ -10,6 +10,7 @@
 #define UE_API COREUOBJECT_API
 
 class FArchive;
+class FProperty;
 class FStructuredArchiveSlot;
 class UField;
 struct FGuid;
@@ -44,7 +45,11 @@ struct FPropertyTypeNameNode
 class FPropertyTypeName
 {
 public:
-	inline bool IsEmpty() const
+	FPropertyTypeName() = default;
+
+	[[nodiscard]] UE_API explicit FPropertyTypeName(const FProperty* Property);
+
+	[[nodiscard]] inline bool IsEmpty() const
 	{
 		return Index == 0;
 	}
@@ -55,7 +60,7 @@ public:
 	 * Example: MapProperty(StructProperty(KeyStruct),EnumProperty(ByteEnum,ByteProperty))
 	 * - GetName() -> MapProperty
 	 */
-	UE_API FName GetName() const;
+	[[nodiscard]] UE_API FName GetName() const;
 
 	/**
 	 * Returns the number of type parameters under the root of this property type name.
@@ -63,7 +68,7 @@ public:
 	 * Example: MapProperty(StructProperty(KeyStruct),EnumProperty(ByteEnum,ByteProperty))
 	 * - GetParameterCount() -> 2
 	 */
-	UE_API int32 GetParameterCount() const;
+	[[nodiscard]] UE_API int32 GetParameterCount() const;
 
 	/**
 	 * Returns the indexed parameter under the root of this property type name.
@@ -74,7 +79,7 @@ public:
 	 * - GetParameter(0) -> StructProperty(KeyStruct)
 	 * - GetParameter(1) -> EnumProperty(ByteEnum,ByteProperty)
 	 */
-	UE_API FPropertyTypeName GetParameter(int32 ParamIndex) const;
+	[[nodiscard]] UE_API FPropertyTypeName GetParameter(int32 ParamIndex) const;
 
 	/**
 	 * Returns the indexed parameter type name under the root of this property type name.
@@ -85,7 +90,7 @@ public:
 	 * - GetParameterName(0) -> StructProperty
 	 * - GetParameterName(1) -> EnumProperty
 	 */
-	inline FName GetParameterName(int32 ParamIndex) const
+	[[nodiscard]] inline FName GetParameterName(int32 ParamIndex) const
 	{
 		return GetParameter(ParamIndex).GetName();
 	}
@@ -99,12 +104,13 @@ public:
 	}
 
 	/** Returns true if this is StructProperty with a first parameter of StructName. */
-	UE_API bool IsStruct(FName StructName) const;
+	[[nodiscard]] UE_API bool IsStruct(FName StructName) const;
 	/** Returns true if this is EnumProperty or ByteProperty with a first parameter of EnumName. */
-	UE_API bool IsEnum(FName EnumName) const;
+	[[nodiscard]] UE_API bool IsEnum(FName EnumName) const;
 
 private:
 	UE_API friend uint32 GetTypeHash(const FPropertyTypeName& TypeName);
+	UE_API friend void AppendHash(FBlake3& Builder, const FPropertyTypeName& TypeName);
 
 	UE_API friend bool operator==(const FPropertyTypeName& Lhs, const FPropertyTypeName& Rhs);
 	UE_API friend bool operator<(const FPropertyTypeName& Lhs, const FPropertyTypeName& Rhs);
@@ -163,7 +169,7 @@ public:
 	UE_API void EndParameters();
 
 	/** Build from the types that have been added. */
-	UE_API FPropertyTypeName Build() const;
+	[[nodiscard]] UE_API FPropertyTypeName Build() const;
 
 	/** Resets the builder to allow it to be reused. */
 	UE_API void Reset();
@@ -176,7 +182,7 @@ public:
 	 * @param Name A name in the format returned by operator<<(FStringBuilderBase&, const FPropertyTypeName&).
 	 * @return true if a name was parsed into the builder, false on failure.
 	 */
-	UE_API bool TryParse(FStringView Name);
+	[[nodiscard]] UE_API bool TryParse(FStringView Name);
 
 private:
 	TArray<FPropertyTypeNameNode, TInlineAllocator<10>> Nodes;

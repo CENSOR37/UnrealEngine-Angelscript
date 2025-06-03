@@ -171,7 +171,7 @@ void UInstancedActorsSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	// Collect existing modifier volumes, calling AInstancedActorsModifierVolume::OnAddedToSubsystem to inform them of latent addition 
 	// to this subsystem
 	//
-	// Note: Modifiers *must* be collected before managers, to ensure managers can then retrieve these modifiersin 
+	// Note: Modifiers *must* be collected before managers, to ensure managers can then retrieve these modifiers in 
 	// AInstancedActorsManager::OnAddedToSubsystem, providing managers an opportunity to run optimized pre-entity-spawning modifiers.
 	for (TActorIterator<AInstancedActorsModifierVolume> ModifierVolumeIt(World); ModifierVolumeIt; ++ModifierVolumeIt)
 	{
@@ -186,12 +186,24 @@ void UInstancedActorsSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	{
 		AInstancedActorsManager* Manager = *ManagerIt;
 		check(Manager);
-		// we only case about managers that have already begun play and missed their chance to registred in their BeginPlay
+		// we only case about managers that have already begun play and missed their chance to registered in their BeginPlay
 		if (Manager->HasActorBegunPlay())
 		{
 			AddManager(*Manager);
 		}
 	}
+
+	// InstancedActors rely on Mass LOD subsystem, and we expect some specific configuration to work properly
+	const UMassLODSubsystem* LODSubsystem = Collection.InitializeDependency<UMassLODSubsystem>();
+	if (ensureMsgf(LODSubsystem, TEXT("InstancedActors require MassLODSubsystem's existence to function properly")))
+	{
+		UE_CLOG(LODSubsystem->IsUsingPlayerPawnLocationInsteadOfCamera() == false
+			, LogInstancedActors, Log, TEXT("Using Player's camera location for instanced actors LOD calculations - this can skew the LOD calculations in non-FPP games."));
+	}
+
+	// Note that we're using GetClass() rather than StaticClass() to work as expected for child-classes as well.
+	// Child class can always override the traits registered this way.
+	UE::Mass::Subsystems::RegisterSubsystemType(EntityManager.ToSharedRef(), GetClass(), UE::Mass::FSubsystemTypeTraits::Make<UInstancedActorsSubsystem>());
 }
 
 void UInstancedActorsSubsystem::Deinitialize()
@@ -388,12 +400,12 @@ void UInstancedActorsSubsystem::RemoveModifierVolume(const FInstancedActorsModif
 }
 
 #if WITH_EDITOR
-FInstancedActorsInstanceHandle UInstancedActorsSubsystem::InstanceActor(TSubclassOf<AActor> ActorClass, FTransform InstanceTransform, ULevel* Level, const FGameplayTagContainer& InstanceTags)
+FInstancedActorsInstanceHandle UInstancedActorsSubsystem::InstanceActor(TSubclassOf<AActor> ActorClass, FTransform InstanceTransform, ULevel* Level, const FGameplayTagContainer& AdditionalInstanceTags)
 {
-	return InstanceActor(ActorClass, InstanceTransform, Level, InstanceTags, InstancedActorsManagerClass);
+	return InstanceActor(ActorClass, InstanceTransform, Level, AdditionalInstanceTags, InstancedActorsManagerClass);
 }
 
-FInstancedActorsInstanceHandle UInstancedActorsSubsystem::InstanceActor(TSubclassOf<AActor> ActorClass, FTransform InstanceTransform, ULevel* Level, const FGameplayTagContainer& InstanceTags, TSubclassOf<AInstancedActorsManager> ManagerClass)
+FInstancedActorsInstanceHandle UInstancedActorsSubsystem::InstanceActor(TSubclassOf<AActor> ActorClass, FTransform InstanceTransform, ULevel* Level, const FGameplayTagContainer& AdditionalInstanceTags, TSubclassOf<AInstancedActorsManager> ManagerClass)
 {
 	if (!ensureMsgf(Level, TEXT("Expecting a valid Level. Received nullptr.")))
 	{
@@ -434,7 +446,7 @@ FInstancedActorsInstanceHandle UInstancedActorsSubsystem::InstanceActor(TSubclas
 					MessageLog.AddMessage(
 						FTokenizedMessage::Create(EMessageSeverity::Warning)
 							->AddToken(FUObjectToken::Create(ActorClass))
-							->AddToken(FTextToken::Create(NSLOCTEXT("InstancedActorss", "CantInstanceClassWarning", "doesn't have a matching class or super class entry in the ActorClassSettingsRegistry.")))
+							->AddToken(FTextToken::Create(NSLOCTEXT("InstancedActors", "CantInstanceClassWarning", "doesn't have a matching class or super class entry in the ActorClassSettingsRegistry.")))
 					);
 
 					MessageLog.Open(EMessageSeverity::Warning);
@@ -449,7 +461,7 @@ FInstancedActorsInstanceHandle UInstancedActorsSubsystem::InstanceActor(TSubclas
 					MessageLog.AddMessage(
 						FTokenizedMessage::Create(EMessageSeverity::Error)
 						->AddToken(FUObjectToken::Create(ActorClass))
-						->AddToken(FTextToken::Create(NSLOCTEXT("InstancedActorss", "CantInstanceClassError", "doesn't have a matching class or super class entry in the ActorClassSettingsRegistry, skipping instance of 'unknown' type.")))
+						->AddToken(FTextToken::Create(NSLOCTEXT("InstancedActors", "CantInstanceClassError", "doesn't have a matching class or super class entry in the ActorClassSettingsRegistry, skipping instance of 'unknown' type.")))
 					);
 
 					if (InstancedActorsCVars::EditorEnforceActorClassSettingsPresence >= 3)
@@ -514,7 +526,7 @@ FInstancedActorsInstanceHandle UInstancedActorsSubsystem::InstanceActor(TSubclas
 			AInstancedActorsManager* Manager = CastChecked<AInstancedActorsManager>(PartitionActor);
 	
 			// Add instance to manager
-			return Manager->AddActorInstance(ActorClass, InstanceTransform, /*bWorldSpace*/true, InstanceTags);
+			return Manager->AddActorInstance(ActorClass, InstanceTransform, /*bWorldSpace*/true, AdditionalInstanceTags);
 		}
 	}
 
@@ -689,7 +701,7 @@ TSharedRef<UE::InstancedActors::FExemplarActorData> UInstancedActorsSubsystem::G
 	check(NewExemplarActor);
 
 	// Cache for subsequent calls
-	TSharedPtr<UE::InstancedActors::FExemplarActorData> NewExemplarActorDataPtr{new UE::InstancedActors::FExemplarActorData{*NewExemplarActor, *this}};
+	TSharedPtr<UE::InstancedActors::FExemplarActorData> NewExemplarActorDataPtr{new UE::InstancedActors::FExemplarActorData{NewExemplarActor, this}};
 	ExemplarActors.AddByHash(ActorClassHash, ActorClassKey, NewExemplarActorDataPtr);
 
 	return NewExemplarActorDataPtr.ToSharedRef();

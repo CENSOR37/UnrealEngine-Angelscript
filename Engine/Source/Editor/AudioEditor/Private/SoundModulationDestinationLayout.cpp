@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #include "SoundModulationDestinationLayout.h"
 
+#include "Algo/AnyOf.h"
 #include "AudioDevice.h"
 #include "AudioDeviceManager.h"
 #include "AudioEditorModule.h"
@@ -35,6 +36,7 @@
 #include "PropertyHandle.h"
 #include "SlotBase.h"
 #include "Sound/SoundModulationDestination.h"
+#include "Sound/SoundSourceBus.h"
 #include "Styling/AppStyle.h"
 #include "Templates/Casts.h"
 #include "Trace/Detail/Channel.h"
@@ -177,19 +179,20 @@ namespace ModDestinationLayoutUtils
 		if (OutParamName != FName())
 		{
 			// If parameter was provided, it overrides ClampMin/Max.
-			const Audio::FModulationParameter& Parameter = Audio::GetModulationParameter(OutParamName);
-
-			// if no valid parameter was found & the user has specified their own clamping, don't override it with the default parameter range of [0,1]
-			if (false == (Parameter.ParameterName == FName() && bClampValuesSet))
+			if (const Audio::FModulationParameter* Parameter = Audio::GetModulationParameterPtr(OutParamName))
 			{
-				UIMinValue = Parameter.MinValue;
-				UIMaxValue = Parameter.MaxValue;
-				ClampMinValue = UIMinValue;
-				ClampMaxValue = UIMaxValue;
-				OutUnitDisplayText = Parameter.UnitDisplayName;
-				if (bClampValuesSet)
+				// if no valid parameter was found & the user has specified their own clamping, don't override it with the default parameter range of [0,1]
+				if (false == (Parameter->ParameterName == FName() && bClampValuesSet))
 				{
-					UE_LOG(LogAudioEditor, Verbose, TEXT("ClampMin/Max overridden by AudioModulation plugin asset with ParamName '%s'."), *OutParamName.ToString());
+					UIMinValue = Parameter->MinValue;
+					UIMaxValue = Parameter->MaxValue;
+					ClampMinValue = UIMinValue;
+					ClampMaxValue = UIMaxValue;
+					OutUnitDisplayText = Parameter->UnitDisplayName;
+					if (bClampValuesSet)
+					{
+						UE_LOG(LogAudioEditor, Verbose, TEXT("ClampMin/Max overridden by AudioModulation plugin asset with ParamName '%s'."), *OutParamName.ToString());
+					}
 				}
 			}
 		}
@@ -288,16 +291,19 @@ namespace ModDestinationLayoutUtils
 						float CurrentValue = 0.0f;
 						ValueHandle->GetValue(CurrentValue);
 
-						const Audio::FModulationParameter& Parameter = Audio::GetModulationParameter(ParamName);
-						return Parameter.DefaultValue == CurrentValue
-							? EVisibility::Hidden
-							: EVisibility::Visible;
+						const Audio::FModulationParameter* Parameter = Audio::GetModulationParameterPtr(ParamName);
+						if (Parameter && Parameter->DefaultValue == CurrentValue)
+						{
+							return EVisibility::Hidden;
+						}
+						return EVisibility::Visible;
 					}))
 					.OnClicked(FOnClicked::CreateLambda([ParamName, ValueHandle]()
 					{
-						Audio::FModulationParameter Parameter = Audio::GetModulationParameter(ParamName);
-						ValueHandle->SetValue(Parameter.DefaultValue);
-
+						if (const Audio::FModulationParameter* Parameter = Audio::GetModulationParameterPtr(ParamName))
+						{
+							ValueHandle->SetValue(Parameter->DefaultValue);
+						}
 						return FReply::Handled();
 					}))
 					.Content()
@@ -315,13 +321,13 @@ namespace ModDestinationLayoutUtils
 			if (bEnabled)
 			{
 				const FName ParamName = ModDestinationLayoutUtils::GetParameterNameFromMetaData(StructPropertyHandle);
-				const Audio::FModulationParameter& Parameter = Audio::GetModulationParameter(ParamName);
-				ValueHandle->SetValue(Parameter.DefaultValue);
+				if (const Audio::FModulationParameter* Parameter = Audio::GetModulationParameterPtr(ParamName))
+				{
+					ValueHandle->SetValue(Parameter->DefaultValue);
+					return;
+				}
 			}
-			else
-			{
-				ModulatorsHandle->AsSet()->Empty();
-			}
+			ModulatorsHandle->AsSet()->Empty();
 		}));
 	}
 
@@ -515,7 +521,19 @@ void FSoundModulationDefaultSettingsLayoutCustomization::CustomizeChildren(TShar
 		TSharedRef<IPropertyHandle> LowpassHandle = PropertyHandles.FindChecked(GET_MEMBER_NAME_CHECKED(FSoundModulationDefaultSettings, LowpassModulationDestination)).ToSharedRef();
 
 		ChildBuilder.AddProperty(VolumeHandle);
-		ChildBuilder.AddProperty(PitchHandle);
+
+		// Do not add the pitch destination to source buses
+		TArray<UObject*> Objects;
+		StructPropertyHandle->GetOuterObjects(Objects);
+		const bool bEditingSourceBus = Algo::AnyOf(Objects, [](const UObject* Object) -> bool
+			{
+				return Object->IsA<USoundSourceBus>();
+			});
+		if (!bEditingSourceBus)
+		{
+			ChildBuilder.AddProperty(PitchHandle);
+		}
+		
 		ChildBuilder.AddProperty(HighpassHandle);
 		ChildBuilder.AddProperty(LowpassHandle);
 	}
@@ -576,15 +594,26 @@ void FSoundModulationDefaultRoutingSettingsLayoutCustomization::CustomizeChildre
 					{
 						return EVisibility::Visible;
 					}
-					break;
 				}
 			});
 		};
 
 		ChildBuilder.AddProperty(VolumeRouting);
 		ChildBuilder.AddProperty(VolumeHandle).Visibility(ShowModSettings(VolumeRouting));
-		ChildBuilder.AddProperty(PitchRouting);
-		ChildBuilder.AddProperty(PitchHandle).Visibility(ShowModSettings(PitchRouting));
+
+		// Do not add pitch destination to source buses
+		TArray<UObject*> Objects;
+		StructPropertyHandle->GetOuterObjects(Objects);
+		const bool bEditingSourceBus = Algo::AnyOf(Objects, [](const UObject* Object) -> bool
+			{
+				return Object->IsA<USoundSourceBus>();
+			});
+		if (!bEditingSourceBus)
+		{
+			ChildBuilder.AddProperty(PitchRouting);
+			ChildBuilder.AddProperty(PitchHandle).Visibility(ShowModSettings(PitchRouting));
+		}
+
 		ChildBuilder.AddProperty(HighpassRouting);
 		ChildBuilder.AddProperty(HighpassHandle).Visibility(ShowModSettings(HighpassRouting));
 		ChildBuilder.AddProperty(LowpassRouting);

@@ -72,8 +72,11 @@ private:
 	/** Scales a collision body */
 	void ModifyPrimitiveSize(int32 BodyIndex, EAggCollisionShape::Type PrimType, int32 PrimIndex, FVector DeltaSize);
 
+	/** Returns true if input events should be considered part of a group selection operation. */
+	bool IsGroupSelectionActive() const;
+
 	/** Called when no scene proxy is hit, deselects everything */
-	void HitNothing(FEditorViewportClient* InViewportClient);
+	void HitNothing(FEditorViewportClient* InViewportClient, const bool bGroupSelect = false);
 
 	void CycleTransformMode();
 
@@ -89,12 +92,6 @@ private:
 	// Manage the start and end of a transform action in the viewport.
 	bool HandleBeginTransform();
 	bool HandleEndTransform(FEditorViewportClient* InViewportClient) const;
-
-	// Update the Center of Mass position after body transforms have been manipulated in the view port.
-	void UpdateCoM();
-
-	// Calculate a Center of Mass nudge (offset) for a given body that will locate that body's CoM at the supplied position in world space.
-	FVector CalculateCoMNudgeForWorldSpacePosition(const int32 BodyIndex, const FVector& CoMPositionWorldSpace) const;
 
 private:
 	/** Shared data */
@@ -121,10 +118,11 @@ private:
 	FVector SimGrabZ;
 
 	/** Members used for interacting with the asset while the simulation is running */
+	TArray<FTransform> ManConTM;
 	TArray<FTransform> StartManRelConTM;
 	TArray<FTransform> StartManParentConTM;
 	TArray<FTransform> StartManChildConTM;
-
+	
 	float DragX;
 	float DragY;
 

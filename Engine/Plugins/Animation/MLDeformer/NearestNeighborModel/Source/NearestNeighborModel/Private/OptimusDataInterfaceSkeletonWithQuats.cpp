@@ -74,9 +74,7 @@ void UOptimusSkeletonWithQuatsDataInterface::GetSupportedInputs(TArray<FShaderFu
 
 BEGIN_SHADER_PARAMETER_STRUCT(FSkeletonWithQuatsDataInterfaceParameters, )
 	SHADER_PARAMETER(uint32, NumVertices)
-	SHADER_PARAMETER(uint32, InputStreamStart)
 	SHADER_PARAMETER(uint32, NumBoneInfluences)
-	SHADER_PARAMETER(uint32, InputWeightStart)
 	SHADER_PARAMETER(uint32, InputWeightStride)
 	SHADER_PARAMETER(uint32, InputWeightIndexSize)
 	SHADER_PARAMETER_SRV(Buffer<float4>, BoneMatrices)
@@ -228,6 +226,11 @@ void FOptimusSkeletonWithQuatsDataProviderProxy::AllocateResources(FRDGBuilder& 
 	TArray<FQuat4f> RefToLocalQuats;
 	CacheRefToLocalQuats(RefToLocalQuats);
 
+	if (RefToLocalQuats.IsEmpty())
+	{
+		return;
+	}
+
 	const int32 LodIndex = SkeletalMeshObject->GetLOD();
 	FSkeletalMeshRenderData const& SkeletalMeshRenderData = SkeletalMeshObject->GetSkeletalMeshRenderData();
 	FSkeletalMeshLODRenderData const* LodRenderData = &SkeletalMeshRenderData.LODRenderData[LodIndex];
@@ -285,24 +288,21 @@ void FOptimusSkeletonWithQuatsDataProviderProxy::GatherDispatchData(FDispatchDat
 		FRHIShaderResourceView* InputWeightLookupStreamSRV = bUnlimitedBoneInfluences ? WeightBuffer->GetLookupVertexBuffer()->GetSRV() : nullptr;
 
 		FParameters& Parameters = ParameterArray[InvocationIndex];
-		Parameters.NumVertices = RenderSection.NumVertices;
-		Parameters.InputStreamStart = RenderSection.BaseVertexIndex;
+		Parameters.NumVertices = LodRenderData->GetNumVertices();
 		Parameters.NumBoneInfluences = WeightBuffer->GetMaxBoneInfluences();
-		Parameters.InputWeightStart = (WeightBuffer->GetConstantInfluencesVertexStride() * RenderSection.GetVertexBufferIndex()) / sizeof(float);
 		Parameters.InputWeightStride = WeightBuffer->GetConstantInfluencesVertexStride();
 		Parameters.InputWeightIndexSize = WeightBuffer->GetBoneIndexByteSize() | (WeightBuffer->GetBoneWeightByteSize() << 8);
 		Parameters.BoneMatrices = BoneBufferSRV != nullptr ? BoneBufferSRV : NullSRVBinding;
-		Parameters.BoneQuats = PerSectionRefToLocalQuatsSRVs[InvocationIndex];
+		Parameters.BoneQuats = PerSectionRefToLocalQuatsSRVs.IsValidIndex(InvocationIndex) ? PerSectionRefToLocalQuatsSRVs[InvocationIndex] : nullptr;
 		Parameters.InputWeightStream = SkinWeightBufferSRV != nullptr ? SkinWeightBufferSRV : NullSRVBinding;
 		Parameters.InputWeightLookupStream = InputWeightLookupStreamSRV != nullptr ? InputWeightLookupStreamSRV : NullSRVBinding;
 	}
 }
 
-
 void FOptimusSkeletonWithQuatsDataProviderProxy::CacheRefToLocalQuats(TArray<FQuat4f>& OutRefToLocalQuats) const
 {
 	OutRefToLocalQuats.Reset();
-	if (SkeletalMeshObject == nullptr)
+	if (!SkeletalMeshObject || !SkeletalMeshObject->HaveValidDynamicData())
 	{
 		return;
 	}

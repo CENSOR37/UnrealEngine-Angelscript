@@ -20,6 +20,7 @@
 #include "Misc/EngineVersion.h"
 #include "HttpRetrySystem.h"
 #include "HAL/IConsoleManager.h"
+#include "AutoRTFM.h"
 
 #include "AnalyticsPerfTracker.h"
 
@@ -148,10 +149,13 @@ public:
 	virtual FAnalyticsEventAttribute GetDefaultEventAttribute(int AttributeIndex) const override;
 	virtual void SetEventCallback(const OnEventRecorded& Callback) override;
 
-	virtual void SetURLEndpoint(const FString& UrlEndpoint, const TArray<FString>& AltDomains) override;
+	virtual void SetUrlDomain(const FString& Domain, const TArray<FString>& AltDomains) override;
+	virtual void SetUrlPath(const FString& Path) override;
 	virtual void SetHeader(const FString& HeaderName, const FString& HeaderValue) override;
 	virtual void BlockUntilFlushed(float InTimeoutSec) override;
 	virtual void SetShouldRecordEventFunc(const ShouldRecordEventFunction& InShouldRecordEventFunc) override;
+	virtual FOnPreAnalyticsEventProcessed& OnPreAnalyticsEventProcessed() override { return OnPreAnalyticsEventProcessedDelegate; }
+
 	virtual ~FAnalyticsProviderET();
 
 	virtual const FAnalyticsET::Config& GetConfig() const override { return Config; }
@@ -205,10 +209,17 @@ private:
 	TMap<FString, FString> HttpHeaders;
 
 	FAnalyticsUserAgentCache UserAgentCache;
+
+	FOnPreAnalyticsEventProcessed OnPreAnalyticsEventProcessedDelegate;
 };
 
 TSharedPtr<IAnalyticsProviderET> FAnalyticsET::CreateAnalyticsProvider(const Config& ConfigValues) const
 {
+#ifdef DISABLE_ANALYTICS_PROVIDER
+
+	UE_LOG(LogAnalytics, Warning, TEXT("CreateAnalyticsProvider is disabled in this configuration."));
+	return NULL;
+#else
 	// If we didn't have a proper APIKey, return NULL
 	if (ConfigValues.APIKeyET.IsEmpty())
 	{
@@ -217,6 +228,7 @@ TSharedPtr<IAnalyticsProviderET> FAnalyticsET::CreateAnalyticsProvider(const Con
 	}
 	LLM_SCOPE_BYNAME(TEXT("Analytics"));
 	return MakeShared<FAnalyticsProviderET>(ConfigValues);
+#endif
 }
 
 /**
@@ -284,13 +296,10 @@ FAnalyticsProviderET::FAnalyticsProviderET(const FAnalyticsET::Config& ConfigVal
 		? FString(FApp::GetBuildVersion())
 		: ConfigAppVersion.Replace(TEXT("%VERSION%"), FApp::GetBuildVersion(), ESearchCase::CaseSensitive);
 
-	if ( Config.APIEndpointET.IsEmpty() )
+	if (Config.APIEndpointET.IsEmpty())
 	{
-		// Set a default API Endpoint
-		Config.APIEndpointET = TEXT("datarouter/api/v1/public/data");
+		Config.APIEndpointET = FAnalyticsET::Config::GetDefaultAPIEndpoint();
 	}
-
-	UE_LOG(LogAnalytics, Display, TEXT("[%s] APIServer = %s%s. AppVersion = %s"), *Config.APIKeyET, *Config.APIServerET, *Config.APIEndpointET, *Config.AppVersionET);
 
 	if (Config.APIServerET.IsEmpty())
 	{
@@ -329,10 +338,6 @@ bool FAnalyticsProviderET::Tick(float DeltaSeconds)
 {
 	LLM_SCOPE_BYNAME(TEXT("Analytics"));
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_FAnalyticsProviderET_Tick);
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	HttpRetryManager->Update();
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	// hold a lock the entire time here because we're making several calls to the event cache that we need to be consistent when we decide to flush.
 	// With more care, we can likely avoid holding this lock the entire time.
@@ -375,16 +380,14 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 FAnalyticsProviderET::~FAnalyticsProviderET()
 {
-	UE_LOG(LogAnalytics, Display, TEXT("[%s] Destroying ET Analytics provider"), *Config.APIKeyET);
 	bInDestructor = true;
 	EndSession();
-	UE_LOG(LogAnalytics, Display, TEXT("[%s] Destroyed ET Analytics provider"), *Config.APIKeyET);
 }
 
 bool FAnalyticsProviderET::StartSession(FString InSessionID, const TArray<FAnalyticsEventAttribute>& Attributes)
 {
 	LLM_SCOPE_BYNAME(TEXT("Analytics"));
-	UE_LOG(LogAnalytics, Log, TEXT("[%s] AnalyticsET::StartSession"), *Config.APIKeyET);
+	UE_LOG(LogAnalytics, Display, TEXT("[%s] AnalyticsET::StartSession ( APIServer = %s%s. AppVersion = %s )"), *Config.APIKeyET, *Config.APIServerET, *Config.APIEndpointET, *Config.AppVersionET);
 
 	// end/flush previous session before staring new one
 	if (bSessionInProgress)
@@ -410,7 +413,7 @@ void FAnalyticsProviderET::EndSession()
 	if (bSessionInProgress)
 	{
 		RecordEvent(TEXT("SessionEnd"), TArray<FAnalyticsEventAttribute>());
-		UE_LOG(LogAnalytics, Display, TEXT("[%s] Ended ET Analytics provider session"), *Config.APIKeyET);
+		UE_LOG(LogAnalytics, Display, TEXT("[%s] AnalyticsET::EndSession"), *Config.APIKeyET);
 	}
 
 	FlushEvents();
@@ -443,19 +446,28 @@ TSharedRef<IHttpRequest, ESPMode::ThreadSafe> FAnalyticsProviderET::CreateReques
 
 void FAnalyticsProviderET::FlushEvents()
 {
-	QUICK_SCOPE_CYCLE_COUNTER(STAT_FAnalyticsProviderET_FlushEvents);
-	// Warn if this takes more than 2 ms
-	SCOPE_TIME_GUARD_MS(TEXT("FAnalyticsProviderET::FlushEvents"), 2);
-
-	// keep flushing until the event cache has cleared its queue.
-	while (EventCache.CanFlush())
+	UE_AUTORTFM_ONCOMMIT(this)
 	{
-		FlushEventsOnce();
-	}
+		QUICK_SCOPE_CYCLE_COUNTER(STAT_FAnalyticsProviderET_FlushEvents);
+		// Warn if this takes more than 2 ms
+		SCOPE_TIME_GUARD_MS(TEXT("FAnalyticsProviderET::FlushEvents"), 2);
+
+		// keep flushing until the event cache has cleared its queue.
+		while (EventCache.CanFlush())
+		{
+			FlushEventsOnce();
+		}
+	};
 }
 
 void FAnalyticsProviderET::FlushEventsOnce()
 {
+	// FlushEventsOnce cannot be rolled back, so it must not occur inside an AutoRTFM transaction.
+	if (!ensure(!AutoRTFM::IsClosed()))
+	{
+		return;
+	}
+
 	LLM_SCOPE_BYNAME(TEXT("Analytics"));
 	// Make sure we don't try to flush too many times. When we are not caching events it's possible this can be called when there are no events in the array.
 	if (!EventCache.CanFlush())
@@ -525,6 +537,8 @@ void FAnalyticsProviderET::FlushEventsOnce()
 			{
 				HttpRequest->OnProcessRequestComplete().BindSP(this, &FAnalyticsProviderET::EventRequestComplete);
 			}
+
+			OnPreAnalyticsEventProcessedDelegate.Broadcast(HttpRequest);
 
 			HttpRequest->ProcessRequest();
 		}
@@ -604,6 +618,9 @@ bool FAnalyticsProviderET::ShouldRecordEvent(const FString& EventName) const
 void FAnalyticsProviderET::RecordEvent(FString&& EventName, const TArray<FAnalyticsEventAttribute>& Attributes)
 {
 	LLM_SCOPE_BYNAME(TEXT("Analytics"));
+
+	CheckForDuplicateAttributes(EventName, Attributes);
+
 	// let higher level code filter the decision of whether to send the event
 	if (ShouldRecordEvent(EventName))
 	{
@@ -679,10 +696,10 @@ void FAnalyticsProviderET::EventRequestComplete(FHttpRequestPtr HttpRequest, FHt
 	}
 }
 
-void FAnalyticsProviderET::SetURLEndpoint(const FString& UrlEndpoint, const TArray<FString>& AltDomains)
+void FAnalyticsProviderET::SetUrlDomain(const FString& Domain, const TArray<FString>& AltDomains)
 {
 	// See if anything is actually changing before going through the work to flush and reset the URLs.
-	if (Config.APIServerET == UrlEndpoint && Config.AltAPIServersET == AltDomains)
+	if (Config.APIServerET == Domain && Config.AltAPIServersET == AltDomains)
 	{
 		return;
 	}
@@ -691,7 +708,7 @@ void FAnalyticsProviderET::SetURLEndpoint(const FString& UrlEndpoint, const TArr
 	// flush existing events before changing URL domains.
 	FlushEvents();
 
-	Config.APIServerET = UrlEndpoint;
+	Config.APIServerET = Domain;
 	Config.AltAPIServersET = AltDomains;
 
 	// Set the number of retries to the number of retry URLs that have been passed in.
@@ -721,6 +738,25 @@ void FAnalyticsProviderET::SetURLEndpoint(const FString& UrlEndpoint, const TArr
 	{
 		UE_LOG(LogAnalytics, Warning, TEXT("AnalyticsET: APIServerET is empty for APIKey (%s), converting to a NULL provider!"), *Config.APIKeyET);
 	}
+	else
+	{
+		UE_LOG(LogAnalytics, Log, TEXT("AnalyticsET: Set APIServerET to %s"), *Config.APIServerET);
+	}
+}
+
+void FAnalyticsProviderET::SetUrlPath(const FString& Path)
+{
+	// See if anything is actually changing before going through the work to flush and reset the URLs.
+	if (Config.APIEndpointET == Path)
+	{
+		return;
+	}
+	LLM_SCOPE_BYNAME(TEXT("Analytics"));
+
+	// flush existing events before changing URL path.
+	FlushEvents();
+
+	Config.APIEndpointET = Path;
 }
 
 void FAnalyticsProviderET::SetHeader(const FString& HeaderName, const FString& HeaderValue)
@@ -759,60 +795,68 @@ static inline void AnalyticsProviderETFlushEventLegacyHelper(FString& EventParam
 
 void FAnalyticsProviderET::FlushEventLegacy(const FString& EventName, const TArray<FAnalyticsEventAttribute>& Attributes)
 {
-	LLM_SCOPE_BYNAME(TEXT("Analytics"));
-	// this is a legacy pathway that doesn't accept batch payloads of cached data. We'll just send one request for each event, which will be slow for a large batch of requests at once.
-	if (ensure(FModuleManager::Get().IsModuleLoaded("HTTP")))
+	// If we are running transactionally, postpone the HTTP request until our transaction is committed.
+	// We need to explicitly copy the input arguments since they are passed in by reference.
+	UE_AUTORTFM_ONCOMMIT(this, EventName = EventName, Attributes = Attributes)
 	{
-		// first generate a payload from the eventand attributes
-		FString EventParams;
-		int PayloadNdx = 0;
-		for (int DefaultNdx = 0, NumDefaults = EventCache.GetDefaultAttributeCount(); DefaultNdx < NumDefaults; ++DefaultNdx)
+		// this is a legacy pathway that doesn't accept batch payloads of cached data. We'll just send one request for each event, which will be slow for a large batch of requests at once.
+		if (ensure(FModuleManager::Get().IsModuleLoaded("HTTP")))
 		{
-			AnalyticsProviderETFlushEventLegacyHelper(EventParams, PayloadNdx, EventCache.GetDefaultAttribute(DefaultNdx));
-			++PayloadNdx;
-		}
-		for (int AttrNdx = 0; AttrNdx < Attributes.Num(); ++AttrNdx)
-		{
-			AnalyticsProviderETFlushEventLegacyHelper(EventParams, PayloadNdx, Attributes[AttrNdx]);
-			++PayloadNdx;
-		}
+			LLM_SCOPE_BYNAME(TEXT("Analytics"));
+			// first generate a payload from the eventand attributes
+			FString EventParams;
+			int PayloadNdx = 0;
+			for (int DefaultNdx = 0, NumDefaults = EventCache.GetDefaultAttributeCount(); DefaultNdx < NumDefaults; ++DefaultNdx)
+			{
+				AnalyticsProviderETFlushEventLegacyHelper(EventParams, PayloadNdx, EventCache.GetDefaultAttribute(DefaultNdx));
+				++PayloadNdx;
+			}
+			for (int AttrNdx = 0; AttrNdx < Attributes.Num(); ++AttrNdx)
+			{
+				AnalyticsProviderETFlushEventLegacyHelper(EventParams, PayloadNdx, Attributes[AttrNdx]);
+				++PayloadNdx;
+			}
 
-		// log out the un-encoded values to make reading the log easier.
-		UE_LOG(LogAnalytics, VeryVerbose, TEXT("[%s] AnalyticsET URL:SendEvent.1?SessionID=%s&AppID=%s&AppVersion=%s&UserID=%s&EventName=%s%s"),
-			*Config.APIKeyET,
-			*SessionID,
-			*Config.APIKeyET,
-			*Config.AppVersionET,
-			*UserID,
-			*EventName,
-			*EventParams);
+			// log out the un-encoded values to make reading the log easier.
+			UE_LOG(LogAnalytics, VeryVerbose, TEXT("[%s] AnalyticsET URL:SendEvent.1?SessionID=%s&AppID=%s&AppVersion=%s&UserID=%s&EventName=%s%s"),
+				*Config.APIKeyET,
+				*SessionID,
+				*Config.APIKeyET,
+				*Config.AppVersionET,
+				*UserID,
+				*EventName,
+				*EventParams);
 
-		// Create/send Http request for an event
-		TSharedRef<IHttpRequest, ESPMode::ThreadSafe> HttpRequest = CreateRequest();
-		HttpRequest->SetHeader(TEXT("Content-Type"), TEXT("text/plain"));
+			// Create/send Http request for an event
+			TSharedRef<IHttpRequest, ESPMode::ThreadSafe> HttpRequest = CreateRequest();
+			HttpRequest->SetHeader(TEXT("Content-Type"), TEXT("text/plain"));
 
-		// Don't need to URL encode the APIServer or the EventParams, which are already encoded, and contain parameter separaters that we DON'T want encoded.
-		FString URLPath = Config.APIServerET+Config.APIEndpointET;
-		URLPath += TEXT("SendEvent.1?SessionID=") + FPlatformHttp::UrlEncode(SessionID);
-		URLPath += TEXT("&AppID=") + FPlatformHttp::UrlEncode(Config.APIKeyET);
-		URLPath += TEXT("&AppVersion=") + FPlatformHttp::UrlEncode(Config.AppVersionET);
-		URLPath += TEXT("&UserID=") + FPlatformHttp::UrlEncode(UserID);
-		URLPath += TEXT("&EventName=") + FPlatformHttp::UrlEncode(EventName);
-		URLPath += EventParams;
-		HttpRequest->SetURL(URLPath);
-		HttpRequest->SetVerb(TEXT("GET"));
+			// Don't need to URL encode the APIServer or the EventParams, which are already encoded, and contain parameter separaters that we DON'T want encoded.
+			FString URLPath = Config.APIServerET + Config.APIEndpointET;
+			URLPath += TEXT("SendEvent.1?SessionID=") + FPlatformHttp::UrlEncode(SessionID);
+			URLPath += TEXT("&AppID=") + FPlatformHttp::UrlEncode(Config.APIKeyET);
+			URLPath += TEXT("&AppVersion=") + FPlatformHttp::UrlEncode(Config.AppVersionET);
+			URLPath += TEXT("&UserID=") + FPlatformHttp::UrlEncode(UserID);
+			URLPath += TEXT("&EventName=") + FPlatformHttp::UrlEncode(EventName);
+			URLPath += EventParams;
+			HttpRequest->SetURL(URLPath);
+			HttpRequest->SetVerb(TEXT("GET"));
 
 #if UE_HTTP_SUPPORT_UNIX_SOCKET
-		if (!Config.APIUnixSocketPathET.IsEmpty())
-		{
-			HttpRequest->SetOption(HttpRequestOptions::UnixSocketPath, Config.APIUnixSocketPathET);
-		}
+			if (!Config.APIUnixSocketPathET.IsEmpty())
+			{
+				HttpRequest->SetOption(HttpRequestOptions::UnixSocketPath, Config.APIUnixSocketPathET);
+			}
 #endif //UE_HTTP_SUPPORT_UNIX_SOCKET
 
-		if (!bInDestructor)
-		{
-			HttpRequest->OnProcessRequestComplete().BindSP(this, &FAnalyticsProviderET::EventRequestComplete);
+			if (!bInDestructor)
+			{
+				HttpRequest->OnProcessRequestComplete().BindSP(this, &FAnalyticsProviderET::EventRequestComplete);
+			}
+
+			OnPreAnalyticsEventProcessedDelegate.Broadcast(HttpRequest);
+
+			HttpRequest->ProcessRequest();
 		}
-		HttpRequest->ProcessRequest();
-	}
+	};
 }

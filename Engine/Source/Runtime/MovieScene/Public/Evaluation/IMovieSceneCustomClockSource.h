@@ -55,8 +55,6 @@ private:
 	MOVIESCENE_API virtual void OnStopPlaying(const FQualifiedFrameTime& InStopTime) override final;
 	MOVIESCENE_API virtual FFrameTime OnRequestCurrentTime(const FQualifiedFrameTime& InCurrentTime, float InPlayRate) override final;
 
-private:
-
 	void ResolveInterfacePtr();
 
 	TWeakObjectPtr<> WeakPlaybackContext;

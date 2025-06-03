@@ -20,21 +20,24 @@ TSharedRef<SDockTab> SubmitToolWindow::BuildMainTab(TSharedPtr<SWindow> InParent
 	// Create a submit files window
 	MainTab = SNew(SDockTab)
 		.TabRole(ETabRole::MajorTab)
-		.CanEverClose(false)
 		.OnCanCloseTab(SDockTab::FCanCloseTab::CreateRaw(this, &SubmitToolWindow::OnCanCloseTab))
 		.OnTabClosed_Lambda([](TSharedRef<SDockTab> Tab){
 							if(!Tab->GetParentWindow()->IsWindowMaximized())
 							{
 								FSubmitToolUserPrefs::Get()->WindowPosition = Tab->GetParentWindow()->GetPositionInScreen();
-								FSubmitToolUserPrefs::Get()->WindowSize = Tab->GetParentWindow()->GetSizeInScreen();
+								FSubmitToolUserPrefs::Get()->WindowSize = Tab->GetParentWindow()->GetClientSizeInScreen();
+								FSubmitToolUserPrefs::Get()->bWindowMaximized = Tab->GetParentWindow()->IsWindowMaximized();
 							}
 						})
 		.Label_Lambda([&ModelInterface = ModelInterface]() {return FText::FromString(FString::Printf(TEXT("Changelist: %s"), *ModelInterface->GetCLID())); });
 
-
 	if (ModelInterface->CheckForNewVersion())
 	{
 		CreateAutoUpdateSubmitToolContent(InParentWindow);
+		if (FSubmitToolUserPrefs::Get()->bAutoUpdate)
+		{
+			ModelInterface->InstallLatestVersion();
+		}
 	}
 	else
 	{

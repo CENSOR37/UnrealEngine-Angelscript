@@ -14,6 +14,7 @@
 #include "PrimitiveComponentId.h"
 #include "RendererInterface.h"
 #include "RenderResource.h"
+#include "SceneViewOwner.h"
 #include "ShowFlags.h"
 #include "StereoRendering.h"
 #include "StereoRenderUtils.h"
@@ -96,7 +97,7 @@ public:
 	}
 
 	//Function for retrieving the NearPlane from the existing projection matrix
-	static ENGINE_API float GetNearPlaneFromProjectionMatrix(const FMatrix& ProjectionMatrix)
+	static float GetNearPlaneFromProjectionMatrix(const FMatrix& ProjectionMatrix)
 	{
 		if (ProjectionMatrix.M[3][3] < 1.0f)
 		{
@@ -117,7 +118,7 @@ public:
 
 	// Function for correcting Ortho camera near plane locations to avoid artifacts behind camera view origin
 	static ENGINE_API bool UpdateOrthoPlanes(FSceneViewProjectionData* InOutProjectionData, float& NearPlane, float& FarPlane, float HalfOrthoWidth, bool bUseCameraHeightAsViewTarget);
-	ENGINE_API inline bool UpdateOrthoPlanes(float& NearPlane, float& FarPlane, float HalfOrthoWidth, bool bUseCameraHeightAsViewTarget)
+	inline bool UpdateOrthoPlanes(float& NearPlane, float& FarPlane, float HalfOrthoWidth, bool bUseCameraHeightAsViewTarget)
 	{
 		return UpdateOrthoPlanes(this, NearPlane, FarPlane, HalfOrthoWidth, bUseCameraHeightAsViewTarget);
 	}
@@ -174,7 +175,8 @@ struct FSceneViewInitOptions : public FSceneViewProjectionData
 {
 	const FSceneViewFamily* ViewFamily;
 	FSceneViewStateInterface* SceneViewStateInterface;
-	const AActor* ViewActor;
+	FSceneViewStateInterface* ExposureSceneViewStateInterface;
+	FSceneViewOwner ViewActor; // TODO: Rename to ViewOwner
 	int32 PlayerIndex;
 	FViewElementDrawer* ViewElementDrawer;
 
@@ -239,6 +241,9 @@ struct FSceneViewInitOptions : public FSceneViewProjectionData
 	/** Whether this view is being used to render a planar reflection. */
 	bool bIsPlanarReflection;
 
+	/** Whether this view should be excluded from extent history tracking. */
+	bool bExcludeFromSceneTextureExtents = false;
+
 	/** If > 0, overrides the view's resolution fraction. */
 	float OverridePrimaryResolutionFraction;
 
@@ -247,6 +252,12 @@ struct FSceneViewInitOptions : public FSceneViewProjectionData
 
 	/** Fraction of the view to crop to during the secondary upscale pass, with 1.0 meaning no crop */
 	float CropFraction = 1.0f;
+
+	/**
+	 * The fraction for each edge between 0.0 and 1.0 of the view to crop to during the final post process upscale, with 1.0 meaning no crop.
+	 * By convention, X is the left edge, Y is the right edge, Z is the top edge, and W is the bottom edge. Stacks with uniform CropFraction.
+	 */
+	FVector4f AsymmetricCropFraction = FVector4f::One();
 	
 #if WITH_EDITOR
 	/** default to 0'th view index, which is a bitfield of 1 */
@@ -259,7 +270,7 @@ struct FSceneViewInitOptions : public FSceneViewProjectionData
 	FSceneViewInitOptions()
 		: ViewFamily(NULL)
 		, SceneViewStateInterface(NULL)
-		, ViewActor(NULL)
+		, ExposureSceneViewStateInterface(NULL)
 		, PlayerIndex(INDEX_NONE)
 		, ViewElementDrawer(NULL)
 		, BackgroundColor(FLinearColor::Transparent)
@@ -399,6 +410,9 @@ private:
 	/** Depth test scaling; differs between perspective and orthographic  */
 	float PerProjectionDepthThicknessScale;
 
+	/** Parameters controlling the rendering (FOV and scale) of first person primitives. */
+	FFirstPersonParameters FirstPersonParams;
+
 	//
 	// World = TranslatedWorld - PreViewTranslation
 	// TranslatedWorld = World + PreViewTranslation
@@ -489,6 +503,11 @@ public:
 	inline const FMatrix& GetFirstPersonTransform() const
 	{
 		return FirstPersonTransform;
+	}
+
+	inline float GetFirstPersonScale() const
+	{
+		return FirstPersonParams.bUseParameters ? FirstPersonParams.Scale : 1.0f;
 	}
 
 	inline const FVector& GetPreViewTranslation() const
@@ -696,6 +715,36 @@ public:
 		return FVector2f::ZeroVector;
 	}
 
+	// @return in radians (horizontal,vertical)
+	FVector2f GetFirstPersonHalfFieldOfViewPerAxis() const
+	{
+		if (IsPerspectiveProjection())
+		{
+			const FVector4f FirstPersonTandAndInvTanHalfFOV = GetFirstPersonTanAndInvTanHalfFOV();
+			const FVector2f FirstPersonHalfFOV = FVector2f(FMath::Atan(FirstPersonTandAndInvTanHalfFOV.X), FMath::Atan(FirstPersonTandAndInvTanHalfFOV.Y));
+			return FirstPersonHalfFOV;
+		}
+		return FVector2f::Zero();
+	}
+
+	FVector4f GetFirstPersonTanAndInvTanHalfFOV() const
+	{
+		// No concept of FOV for orthographic projection so only return perspective related values or 1.0f
+		if (IsPerspectiveProjection())
+		{
+			const FVector4f SceneTanAndInvTanHalfFOV = GetTanAndInvTanHalfFOV();
+			const float FOVCorrectionFactor = FirstPersonParams.bUseParameters ? FirstPersonParams.FOVCorrectionFactor : 1.0f;
+			// FOVCorrectionFactor = SceneTanHalfFOV / FirstPersonTanHalfFov -> FirstPersonTanHalfFov = SceneTanHalfFOV / FOVCorrectionFactor
+			const FVector4f FirstPersonTanAndInvTanHalfFOV = FVector4f(
+				SceneTanAndInvTanHalfFOV.X / FOVCorrectionFactor,
+				SceneTanAndInvTanHalfFOV.Y / FOVCorrectionFactor,
+				SceneTanAndInvTanHalfFOV.Z * FOVCorrectionFactor,
+				SceneTanAndInvTanHalfFOV.W * FOVCorrectionFactor);
+			return FirstPersonTanAndInvTanHalfFOV;
+		}
+		return FVector4f(1.0f, 1.0f, 1.0f, 1.0f);
+	}
+
 private:
 	inline void RecomputeDerivedMatrices()
 	{
@@ -753,7 +802,7 @@ private:
 
 //////////////////////////////////////////////////////////////////////////
 
-static const int MAX_MOBILE_SHADOWCASCADES = 4;
+inline constexpr int MAX_MOBILE_SHADOWCASCADES = 4;
 
 /** The uniform shader parameters for a mobile directional light and its shadow.
   * One uniform buffer will be created for the first directional light in each lighting channel.
@@ -810,7 +859,7 @@ enum ETranslucencyVolumeCascade
 	VIEW_UNIFORM_BUFFER_MEMBER_PER_VIEW(FMatrix44f, MobileMultiviewDecalTransform) \
 	VIEW_UNIFORM_BUFFER_MEMBER_PER_VIEW(FMatrix44f, FirstPersonTransform) \
 	VIEW_UNIFORM_BUFFER_MEMBER_PER_VIEW(FMatrix44f, PrevFirstPersonTransform) \
-	VIEW_UNIFORM_BUFFER_MEMBER(FVector3f, ViewOriginHigh) \
+	VIEW_UNIFORM_BUFFER_MEMBER_PER_VIEW(FVector3f, ViewOriginHigh) \
 	VIEW_UNIFORM_BUFFER_MEMBER_EX(FVector3f, ViewForward, EShaderPrecisionModifier::Half) \
 	VIEW_UNIFORM_BUFFER_MEMBER_EX(FVector3f, ViewUp, EShaderPrecisionModifier::Half) \
 	VIEW_UNIFORM_BUFFER_MEMBER_EX(FVector3f, ViewRight, EShaderPrecisionModifier::Half) \
@@ -853,6 +902,8 @@ enum ETranslucencyVolumeCascade
 	VIEW_UNIFORM_BUFFER_MEMBER_PER_VIEW(FVector4f, GlobalClippingPlane) \
 	VIEW_UNIFORM_BUFFER_MEMBER_PER_VIEW(FVector2f, FieldOfViewWideAngles) \
 	VIEW_UNIFORM_BUFFER_MEMBER_PER_VIEW(FVector2f, PrevFieldOfViewWideAngles) \
+	VIEW_UNIFORM_BUFFER_MEMBER_PER_VIEW(FVector2f, FirstPersonFieldOfViewWideAngles) \
+	VIEW_UNIFORM_BUFFER_MEMBER_PER_VIEW(FVector2f, PrevFirstPersonFieldOfViewWideAngles) \
 	VIEW_UNIFORM_BUFFER_MEMBER_PER_VIEW_EX(FVector4f, ViewRectMin, EShaderPrecisionModifier::Half) \
 	VIEW_UNIFORM_BUFFER_MEMBER(FVector4f, ViewSizeAndInvSize) \
 	VIEW_UNIFORM_BUFFER_MEMBER(FUintVector4, ViewRectMinAndSize) \
@@ -870,6 +921,7 @@ enum ETranslucencyVolumeCascade
 	VIEW_UNIFORM_BUFFER_MEMBER_EX(FVector4f, SpecularOverrideParameter, EShaderPrecisionModifier::Half) \
 	VIEW_UNIFORM_BUFFER_MEMBER_EX(FVector4f, NormalOverrideParameter, EShaderPrecisionModifier::Half) \
 	VIEW_UNIFORM_BUFFER_MEMBER_EX(FVector2f, RoughnessOverrideParameter, EShaderPrecisionModifier::Half) \
+	VIEW_UNIFORM_BUFFER_MEMBER_EX(FVector2f, AmbientOcclusionOverrideParameter, EShaderPrecisionModifier::Half) \
 	VIEW_UNIFORM_BUFFER_MEMBER(float, PrevFrameGameTime) \
 	VIEW_UNIFORM_BUFFER_MEMBER(float, PrevFrameRealTime) \
 	VIEW_UNIFORM_BUFFER_MEMBER_EX(float, OutOfBoundsMask, EShaderPrecisionModifier::Half) \
@@ -994,15 +1046,13 @@ enum ETranslucencyVolumeCascade
 	VIEW_UNIFORM_BUFFER_MEMBER(float, IndirectLightingCacheShowFlag) \
 	VIEW_UNIFORM_BUFFER_MEMBER(float, EyeToPixelSpreadAngle) \
 	VIEW_UNIFORM_BUFFER_MEMBER_ARRAY(FVector4f, XRPassthroughCameraUVs, 2) \
-	VIEW_UNIFORM_BUFFER_MEMBER(float, GlobalVirtualTextureMipBias) \
+	VIEW_UNIFORM_BUFFER_MEMBER(FVector4f, GlobalVirtualTextureMipBias) \
+	VIEW_UNIFORM_BUFFER_MEMBER(uint32, VirtualTextureFeedbackBufferSize) \
 	VIEW_UNIFORM_BUFFER_MEMBER(uint32, VirtualTextureFeedbackShift) \
 	VIEW_UNIFORM_BUFFER_MEMBER(uint32, VirtualTextureFeedbackMask) \
-	VIEW_UNIFORM_BUFFER_MEMBER(uint32, VirtualTextureFeedbackStride) \
 	VIEW_UNIFORM_BUFFER_MEMBER(uint32, VirtualTextureFeedbackJitterOffset) \
 	VIEW_UNIFORM_BUFFER_MEMBER(uint32, VirtualTextureFeedbackSampleOffset) \
-	VIEW_UNIFORM_BUFFER_MEMBER(FVector4f, RuntimeVirtualTextureMipLevel) \
-	VIEW_UNIFORM_BUFFER_MEMBER(FVector2f, RuntimeVirtualTexturePackHeight) \
-	VIEW_UNIFORM_BUFFER_MEMBER(FVector4f, RuntimeVirtualTextureDebugParams) \
+	VIEW_UNIFORM_BUFFER_MEMBER(uint32, VirtualTextureExtendedDebugBufferSize) \
 	VIEW_UNIFORM_BUFFER_MEMBER(int32, FarShadowStaticMeshLODBias) \
 	VIEW_UNIFORM_BUFFER_MEMBER(float, MinRoughness) \
 	VIEW_UNIFORM_BUFFER_MEMBER(FVector4f, HairRenderInfo) \
@@ -1025,13 +1075,18 @@ enum ETranslucencyVolumeCascade
 	VIEW_UNIFORM_BUFFER_MEMBER(float, SubSurfaceColorAsTransmittanceAtDistanceInMeters) \
 	VIEW_UNIFORM_BUFFER_MEMBER_PER_VIEW(FVector4f, TanAndInvTanHalfFOV) \
 	VIEW_UNIFORM_BUFFER_MEMBER_PER_VIEW(FVector4f, PrevTanAndInvTanHalfFOV) \
+	VIEW_UNIFORM_BUFFER_MEMBER_PER_VIEW(FVector4f, FirstPersonTanAndInvTanHalfFOV) \
+	VIEW_UNIFORM_BUFFER_MEMBER_PER_VIEW(FVector4f, PrevFirstPersonTanAndInvTanHalfFOV) \
 	VIEW_UNIFORM_BUFFER_MEMBER_PER_VIEW(FVector2f, WorldDepthToPixelWorldRadius) \
 	VIEW_UNIFORM_BUFFER_MEMBER_PER_VIEW(FVector4f, ScreenRayLengthMultiplier) \
 	VIEW_UNIFORM_BUFFER_MEMBER_PER_VIEW(FVector4f, GlintLUTParameters0) \
 	VIEW_UNIFORM_BUFFER_MEMBER_PER_VIEW(FVector4f, GlintLUTParameters1) \
+	VIEW_UNIFORM_BUFFER_MEMBER_PER_VIEW(float, FirstPersonScale) \
+	VIEW_UNIFORM_BUFFER_MEMBER_PER_VIEW(float, PrevFirstPersonScale) \
 	VIEW_UNIFORM_BUFFER_MEMBER(float, MaterialMaxEmissiveValue) \
 	VIEW_UNIFORM_BUFFER_MEMBER(int32, PostVolumeUserFlags) \
 	VIEW_UNIFORM_BUFFER_MEMBER(FIntVector4, EnvironmentComponentsFlags) \
+	VIEW_UNIFORM_BUFFER_MEMBER(uint32, bPrimitiveAlphaHoldoutEnabled) \
 
 /** The uniform shader parameters associated with a view. */
 #define VIEW_UNIFORM_BUFFER_MEMBER(type, identifier) \
@@ -1180,6 +1235,11 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT_WITH_CONSTRUCTOR(FViewUniformShaderParamete
 
 	SHADER_PARAMETER_SRV(Buffer<float>, PhysicsFieldClipmapBuffer)
 
+	// Blue noise texture
+	SHADER_PARAMETER_TEXTURE(Texture2D<float>, BlueNoiseScalarTexture)
+	SHADER_PARAMETER(FIntVector, BlueNoiseDimensions)
+	SHADER_PARAMETER(FIntVector, BlueNoiseModuloMasks)
+
 	// Ray tracing
 	SHADER_PARAMETER(FVector3f, TLASPreViewTranslationHigh)
 	SHADER_PARAMETER(FVector3f, TLASPreViewTranslationLow)
@@ -1294,6 +1354,13 @@ namespace EDrawDynamicFlags
 	};
 }
 
+enum class EViewWaterIntersection : uint8
+{
+	OutsideWater,
+	PossiblyIntersectingWater,
+	InsideWater
+};
+
 // Hacky base class to avoid 8 bytes of padding after the vtable
 class FSceneViewFixLayout
 {
@@ -1320,11 +1387,14 @@ private:
 	/** If the above is non-null, a translation that is applied to world-space before transforming by one of the shadow matrices. */
 	FVector		PreShadowTranslation;
 
+	TSharedPtr<FConvexVolume> StereoCullingFrustum;
+	void SetupViewFrustum();
+
 public:
 	FSceneViewInitOptions SceneViewInitOptions;
 
 	/** The actor which is being viewed from. */
-	const AActor* ViewActor;
+	FSceneViewOwner ViewActor; // TODO: Rename to ViewOwner
 	 
 	/** Player index this view is associated with or INDEX_NONE. */
 	int32 PlayerIndex;
@@ -1351,8 +1421,14 @@ public:
 	float		WorldToMetersScale;
 	TOptional<FTransform> PreviousViewTransform;
 
-	// normally the same as ViewMatrices unless "r.Shadow.FreezeCamera" is activated
-	FViewMatrices ShadowViewMatrices;
+	UE_DEPRECATED(5.6, "Use GetShadowViewMatrices instead")
+	uint8 ShadowViewMatrices;
+
+#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+	ENGINE_API const FViewMatrices& GetShadowViewMatrices() const;
+#else
+	const FViewMatrices& GetShadowViewMatrices() const { return ViewMatrices; }
+#endif
 
 	FMatrix ProjectionMatrixUnadjustedForRHI;
 
@@ -1413,6 +1489,9 @@ public:
 	/** Current Virtual Shadow Map visualization mode */
 	FName CurrentVirtualShadowMapVisualizationMode;
 
+	/** Current Virtual Texture visualization mode */
+	FName CurrentVirtualTextureVisualizationMode;
+
 	/** Current visualize calibration color material name */
 	FName CurrentVisualizeCalibrationColorMaterialName;
 
@@ -1437,7 +1516,8 @@ public:
 	FVector4f DiffuseOverrideParameter;
 	FVector4f SpecularOverrideParameter;
 	FVector4f NormalOverrideParameter;
-	FVector2D RoughnessOverrideParameter;
+	FVector2f RoughnessOverrideParameter;
+	FVector2f AmbientOcclusionOverrideParameter;
 
 	/** Mip bias to apply in material's samplers. */
 	float MaterialTextureMipBias;
@@ -1454,14 +1534,19 @@ public:
 
 	FConvexVolume ViewFrustum;
 
+	UE_DEPRECATED(5.6, "Use GetCullingFrustum() instead.")
+	uint8 CullingFrustum;
+
+	const FConvexVolume& GetCullingFrustum() const
+	{
+		return StereoCullingFrustum ? *StereoCullingFrustum : ViewFrustum;
+	}
+
 	bool bHasNearClippingPlane;
 
 	FPlane NearClippingPlane;
 
 	float NearClippingDistance;
-
-	/** Monoscopic culling frustum, same as ViewFrustum in case of non-stereo */
-	FConvexVolume CullingFrustum;
 
 	/** Monoscopic culling origin, same as the view matrix origin in case of non-stereo */
 	FVector CullingOrigin;
@@ -1498,6 +1583,9 @@ public:
 	/** Whether the scene capture is a cube map (bIsSceneCapture will also be set). */
 	bool bIsSceneCaptureCube;
 
+	/** Whether to generate histogram eye adaptation from all view pixels, useful with a shared EyeAdaptationViewState.  Pixels for views must form a contiguous rect. */
+	bool bEyeAdaptationAllViewPixels;
+
 	/**
 	 * Whether this view may use ray tracing, for views that are used to render a scene capture.  Use IsRayTracingAllowedForView()
 	 * to test for ray tracing, not this bool.  Filled in based on the bUseRayTracingIfEnabled field in the scene capture component
@@ -1532,10 +1620,6 @@ public:
 	/** True if instanced stereo is enabled. */
 	bool bIsInstancedStereoEnabled;
 
-	/** OLD variable governing multi-viewport rendering. */
-	UE_DEPRECATED(5.1, "bIsMultiViewEnabled has been deprecated. Use bIsMultiViewportEnabled")
-	bool bIsMultiViewEnabled;
-
 	/** True if multi-viewport instanced stereo rendering is enabled. */
 	bool bIsMultiViewportEnabled;
 
@@ -1545,19 +1629,32 @@ public:
 	/** True if we need to bind the instanced view uniform buffer parameters. */
 	bool bShouldBindInstancedViewUB;
 
-	/** How far below the water surface this view is. -1 means the view is out of water. */
-	float UnderwaterDepth;
+	/** True if any single-pass stereo mechanism is enabled (mobile multi view, instanced stereo multi-layer, or instanced stereo multi-viewport).
+	 * Not related to the deprecated NVidia feature known as Single-Pass Stereo. */
+	bool bIsSinglePassStereo;
 
 	/** True if we need to force the camera to discard previous frames occlusion. Necessary for overlapped tile rendering
 	 * where we discard previous frame occlusion because the projection matrix changes.
 	 */
 	bool bForceCameraVisibilityReset;
 
+	/** Whether we should disable distance-based fade transitions for this frame (usually after a large camera movement.) */
+	bool bDisableDistanceBasedFadeTransitions;
+
+	/** Whether this view should be excluded from extent history tracking. */
+	bool bExcludeFromSceneTextureExtents = false;
+
 	/** True if we should force the path tracer to reset its internal accumulation state */
 	bool bForcePathTracerReset;
 
-	/** Whether we should disable distance-based fade transitions for this frame (usually after a large camera movement.) */
-	bool bDisableDistanceBasedFadeTransitions;
+	/** Sets an offset to the seed the path tracer is using. */
+	int32 PathTracerSeedOffset;
+
+	/** How far below the water surface this view is. -1 means the view is out of water. */
+	float UnderwaterDepth;
+
+	/** Whether the view intersects water. */
+	EViewWaterIntersection WaterIntersection = EViewWaterIntersection::OutsideWater;
 
 	/** Global clipping plane being applied to the scene, or all 0's if disabled.  This is used when rendering the planar reflection pass. */
 	FPlane GlobalClippingPlane;
@@ -1681,6 +1778,9 @@ public:
 	/** Set to false to disable ray tracing on this view.  Use IsRayTracingAllowedForView() function to test for ray tracing, not this bool. */
 	bool bAllowRayTracing = true;
 
+	/** View light masking support.  Some systems assume the same mask setting for all views within a family, with potential artifacts if views use different masks. */
+	uint8 ViewLightingChannelMask = FViewLightingChannels::GetMaskDefault();
+
 	/**  Stereo aspects of the shader pipeline based on this view's shader platform */
 	UE::StereoRenderUtils::FStereoShaderAspects Aspects;
 
@@ -1702,7 +1802,7 @@ public:
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/** Default destructor */
-	virtual ~FSceneView() = default;
+	ENGINE_API virtual ~FSceneView();
 
 #if DO_CHECK || USING_CODE_ANALYSIS
 	/** Verifies all the assertions made on members. */
@@ -1857,7 +1957,7 @@ public:
 	ENGINE_API bool IsInstancedStereoPass() const;
 
 	/** Instance factor for a stereo pass (normally 2 for ISR views, but see IStereoRendering::GetDesiredNumberOfViews()). Returns 1 for non-instanced stereo views or regular (split screen etc) views. */
-	ENGINE_API int32 GetStereoPassInstanceFactor() const { return InstanceFactor; }
+	int32 GetStereoPassInstanceFactor() const { return InstanceFactor; }
 
 	/** Sets up the view rect parameters in the view's uniform shader parameters */
 	ENGINE_API void SetupViewRectUniformBufferParameters(FViewUniformShaderParameters& ViewUniformShaderParameters, 
@@ -1938,7 +2038,14 @@ public:
 		return bAllowRayTracing && (!bIsSceneCapture || bSceneCaptureUsesRayTracing);
 	}
 
+	inline bool HasEyeAdaptationViewState() const
+	{
+		return EyeAdaptationViewState != nullptr;
+	}
+
 protected:
+	friend class FViewSnapshotCache;
+
 	FSceneViewStateInterface* EyeAdaptationViewState = nullptr;
 
 	/** Instanced view uniform buffer held on the primary view. */
@@ -2096,10 +2203,6 @@ public:
 		/** The current time. */
 		FGameTime Time;
 
-		/** Gamma correction used when rendering this family. Default is 1.0 */
-		UE_DEPRECATED(5.4, "Unused gamma correction.")
-		float GammaCorrection;
-
 		/** Indicates whether the view family is additional. */
 		uint32 bAdditionalViewFamily : 1;
 
@@ -2132,12 +2235,6 @@ public:
 			return *this;
 		}
 
-		UE_DEPRECATED(5.0, "Use FSceneViewFamily::ConstructionValues::SetTime()")
-		ConstructionValues& SetWorldTimes(float InCurrentWorldTime, float InDeltaWorldTime, float InCurrentRealTime)
-		{
-			return SetTime(FGameTime::CreateDilated(InCurrentRealTime, /* InCurrentRealTime = */ InDeltaWorldTime, InCurrentWorldTime, InDeltaWorldTime));
-		}
-
 		/** Set  whether the view family is additional. */
 		ConstructionValues& SetAdditionalViewFamily(const bool Value) { bAdditionalViewFamily = Value; return *this; }
 
@@ -2152,15 +2249,6 @@ public:
 
 		/** Setting to true results in scene color and depth being multiview-allocated. */
 		ConstructionValues& SetRequireMobileMultiView(const bool Value) { bRequireMultiView = Value; return *this; }
-		
-		/** Set Gamma correction used when rendering this family. */
-		UE_DEPRECATED(5.4, "Unused gamma correction.")
-		ConstructionValues& SetGammaCorrection(const float Value)
-		{
-			PRAGMA_DISABLE_DEPRECATION_WARNINGS
-			GammaCorrection = Value; return *this;
-			PRAGMA_ENABLE_DEPRECATION_WARNINGS
-		}
 
 		/** Set the view param. */
 		ConstructionValues& SetViewModeParam(const int InViewModeParam, const FName& InViewModeParamName) { ViewModeParam = InViewModeParam; ViewModeParamName = InViewModeParamName; return *this; }		
@@ -2188,24 +2276,11 @@ public:
 	/** The current time. */
 	FGameTime Time;
 
-	UE_DEPRECATED(5.0, "Use FSceneViewFamily::Time")
-	float CurrentWorldTime;
-
-	UE_DEPRECATED(5.0, "Use FSceneViewFamily::Time")
-	float DeltaWorldTime;
-
-	UE_DEPRECATED(5.0, "Use FSceneViewFamily::Time")
-	float CurrentRealTime;
-
 	/** Copy from main thread GFrameNumber to be accessible on render thread side. UINT_MAX before CreateSceneRenderer() or BeginRenderingViewFamily() was called */
 	uint32 FrameNumber;
 
 	/** Copy from main thread GFrameCounter to be accessible on render thread side. GFrameCounter is incremented once per engine tick, so multi views of the same frame have the same value. */
 	uint64 FrameCounter = 0;
-
-	// When deleted, remove PRAGMA_DISABLE_DEPRECATION_WARNINGS / PRAGMA_ENABLE_DEPRECATION_WARNINGS from ~FSceneViewFamily()
-	UE_DEPRECATED(5.3, "Do not use, has no effect, and will be removed in a future release.")
-	TOptional<uint64> OverrideFrameCounter;
 
 	/** Indicates this view family is an additional one. */
 	bool bAdditionalViewFamily;
@@ -2227,7 +2302,7 @@ public:
 	bool bForceCopyCrossGPU = false;
 #endif
 
-	/** Whether this view is one of multiple view families rendered in a single frame.  Affects occlusion query synchronization logic. */
+	UE_DEPRECATED(5.6, "bIsMultipleViewFamily is no longer used")
 	bool bIsMultipleViewFamily = false;
 	
 	/** 
@@ -2244,7 +2319,7 @@ public:
 
 	/**
 	 * Whether this is the "main" view family.  Should be set to true for the view family of the main editor or game viewport.  Affects
-	 * where rendering occurs for Scene Captures with the "bRenderWithMainViewFamily" flag set.
+	 * where rendering occurs for Scene Captures with the "bMainViewFamily" flag set.
 	 */
 	bool bIsMainViewFamily = false;
 
@@ -2272,10 +2347,6 @@ public:
 
 	/** True if scenecolor and depth should be multiview-allocated */
 	bool bRequireMultiView;
-
-	/** Gamma correction used when rendering this family. Default is 1.0 */
-	UE_DEPRECATED(5.4, "Unused gamma correction.")
-	float GammaCorrection;
 	
 	/** DPI scale to be used for debugging font. */
 	float DebugDPIScale = 1.0f;
@@ -2324,18 +2395,15 @@ public:
 	// Optional description of view family for Unreal Insights profiling
 	FString ProfileDescription;
 
-	/**
-	 * Optional tracking of scene render time in seconds, useful when rendering multiple scenes (such as via UDisplayClusterViewportClient)
-	 * where the user may want a live breakdown of where render time is going per scene, which the stat system otherwise doesn't provide.
-	 * The destination memory location needs to be persistent and safe to access in any thread (for example, a standalone allocated buffer). 
-	 */
-	float* ProfileSceneRenderTime;
+	UE_DEPRECATED(5.6, "This member is no longer used")
+	float* ProfileSceneRenderTime = nullptr;
 
 	/** Views' origin of the (optional) streaming views. Used for prefetching rendering data ahead of time. */
 	TArray<FVector, TInlineAllocator<2>> StreamingViewOrigins;
 
 	/** Initialization constructor. */
 	ENGINE_API FSceneViewFamily( const ConstructionValues& CVS );
+	ENGINE_API FSceneViewFamily(const FSceneViewFamily&);
 	ENGINE_API virtual ~FSceneViewFamily();
 
 	ENGINE_API ERHIFeatureLevel::Type GetFeatureLevel() const;
@@ -2347,18 +2415,15 @@ public:
 	int32 ViewModeParam;
 	FName ViewModeParamName;
 
-	bool bUsedDebugViewVSDSHS;
 	FORCEINLINE EDebugViewShaderMode GetDebugViewShaderMode() const { return DebugViewShaderMode; }
 	FORCEINLINE int32 GetViewModeParam() const { return ViewModeParam; }
 	FORCEINLINE const FName& GetViewModeParamName() const { return ViewModeParamName; }
 	ENGINE_API EDebugViewShaderMode ChooseDebugViewShaderMode() const;
-	FORCEINLINE bool UseDebugViewVSDSHS() const { return bUsedDebugViewVSDSHS; }
 	FORCEINLINE bool UseDebugViewPS() const { return DebugViewShaderMode != DVSM_None; }
 #else
 	FORCEINLINE EDebugViewShaderMode GetDebugViewShaderMode() const { return DVSM_None; }
 	FORCEINLINE int32 GetViewModeParam() const { return -1; }
 	FORCEINLINE FName GetViewModeParamName() const { return NAME_None; }
-	FORCEINLINE bool UseDebugViewVSDSHS() const { return false; }
 	FORCEINLINE bool UseDebugViewPS() const { return false; }
 #endif
 
@@ -2387,6 +2452,11 @@ public:
 	{
 		check(InScreenPercentageInterface);
 		checkf(ScreenPercentageInterface == nullptr, TEXT("View family already had a screen percentage interface assigned."));
+		ScreenPercentageInterface = InScreenPercentageInterface;
+	}
+
+	FORCEINLINE void SetScreenPercentageInterface_Unchecked(ISceneViewFamilyScreenPercentage* InScreenPercentageInterface)
+	{
 		ScreenPercentageInterface = InScreenPercentageInterface;
 	}
 
@@ -2493,9 +2563,6 @@ private:
 	/** True if this view is the current editing view or the active game view */
 	bool bIsInFocus = true;
 
-	// Only FSceneRenderer can copy a view family.
-	ENGINE_API FSceneViewFamily(const FSceneViewFamily&);
-
 	friend class FSceneRenderer;
 	friend class FViewFamilyInfo;
 
@@ -2510,9 +2577,7 @@ class FSceneViewFamilyContext : public FSceneViewFamily
 {
 public:
 	/** Initialization constructor. */
-	FSceneViewFamilyContext( const ConstructionValues& CVS)
-		:	FSceneViewFamily(CVS)
-	{}
+	ENGINE_API FSceneViewFamilyContext(const ConstructionValues& CVS);
 
 	/** Destructor. */
 	ENGINE_API virtual ~FSceneViewFamilyContext();
@@ -2534,6 +2599,7 @@ struct FSetupViewUniformParametersInputs
 			, .NormalOverrideParameter = View.NormalOverrideParameter
 			, .SpecularOverrideParameter = View.SpecularOverrideParameter
 			, .RoughnessOverrideParameter = View.RoughnessOverrideParameter
+			, .AmbientOcclusionOverrideParameter = View.AmbientOcclusionOverrideParameter
 			, .DebugViewShaderMode = View.Family->GetDebugViewShaderMode()
 			, .FrameCounter = View.Family->FrameCounter
 			, .FrameNumber = View.Family->FrameNumber
@@ -2557,7 +2623,8 @@ struct FSetupViewUniformParametersInputs
 	FVector4f DiffuseOverrideParameter       = FVector4f(0, 0, 0, 1);
 	FVector4f NormalOverrideParameter        = FVector4f(0, 0, 0, 1);
 	FVector4f SpecularOverrideParameter      = FVector4f(0, 0, 0, 1);
-	FVector2D RoughnessOverrideParameter     = FVector2D(0, 1);
+	FVector2f RoughnessOverrideParameter     = FVector2f(0, 1);
+	FVector2f AmbientOcclusionOverrideParameter = FVector2f(0, 1);
 	EDebugViewShaderMode DebugViewShaderMode = EDebugViewShaderMode::DVSM_None;
 	uint64 FrameCounter                      = 0;
 	uint32 FrameNumber                       = 0;

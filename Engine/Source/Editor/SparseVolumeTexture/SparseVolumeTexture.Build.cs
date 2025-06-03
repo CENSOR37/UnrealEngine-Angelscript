@@ -54,7 +54,9 @@ public class SparseVolumeTexture : ModuleRules
 		if (Target.IsInPlatformGroup(UnrealPlatformGroup.Windows))
 		{
 			bUseRTTI = true;
+			bDisableAutoRTFMInstrumentation = true; // AutoRTFM cannot be used with exceptions
 			bEnableExceptions = true;
+			PublicDefinitions.Add("OPENVDB_AVAILABLE=1");
 
 			AddEngineThirdPartyPrivateStaticDependencies(Target,
 				"IntelTBB",
@@ -68,6 +70,7 @@ public class SparseVolumeTexture : ModuleRules
 		{
 			bUseRTTI = false;
 			bEnableExceptions = false;
+			PublicDefinitions.Add("OPENVDB_AVAILABLE=1");
 
 			AddEngineThirdPartyPrivateStaticDependencies(Target,
 				"IntelTBB",
@@ -76,6 +79,10 @@ public class SparseVolumeTexture : ModuleRules
 				"Boost",
 				"OpenVDB"
 			);
+		}
+		else
+		{
+			PublicDefinitions.Add("OPENVDB_AVAILABLE=0");
 		}
 	}
 }

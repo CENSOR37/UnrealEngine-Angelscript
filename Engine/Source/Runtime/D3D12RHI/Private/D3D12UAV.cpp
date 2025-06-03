@@ -10,8 +10,9 @@
 // -----------------------------------------------------------------------------------------------------
 
 FD3D12UnorderedAccessView::FD3D12UnorderedAccessView(FD3D12Device* InDevice, FD3D12UnorderedAccessView* FirstLinkedObject)
-	: TD3D12View(InDevice, ERHIDescriptorHeapType::Standard, FirstLinkedObject)
-{}
+	: TD3D12View(InDevice, ED3D12ViewType::UnorderedAccess, ERHIDescriptorHeapType::Standard, FirstLinkedObject)
+{
+}
 
 void FD3D12UnorderedAccessView::UpdateResourceInfo(const FResourceInfo& InResource, const D3D12_UNORDERED_ACCESS_VIEW_DESC& InD3DViewDesc, EFlags InFlags)
 {
@@ -328,8 +329,10 @@ void FD3D12CommandContext::ClearUAV(TRHICommandList_RecursiveHazardous<FD3D12Com
 		if (UAVDesc.Format == DXGI_FORMAT_UNKNOWN || (UAVDesc.Buffer.Flags & D3D12_BUFFER_UAV_FLAG_RAW) != 0)
 		{
 			// Structured buffer.
-			RHICmdList.RunOnContext([UnorderedAccessView, ClearValues, UAVDesc](FD3D12CommandContext& Context)
+			RHICmdList.RunOnContext([UnorderedAccessView, ClearValues](FD3D12CommandContext& Context)
 			{
+				const D3D12_UNORDERED_ACCESS_VIEW_DESC& UAVDesc = UnorderedAccessView->GetD3DDesc();
+
 				// Alias the structured buffer with an R32_UINT UAV to perform the clear.
 				// We construct a temporary UAV on the offline heap, copy it to the online heap, and then call ClearUnorderedAccessViewUint.
 
@@ -366,6 +369,11 @@ void FD3D12CommandContext::ClearUAV(TRHICommandList_RecursiveHazardous<FD3D12Com
 				if (Context.StateCache.GetDescriptorCache()->IsActiveViewHeapBindless())
 				{
 					check(UAV.GetBindlessHandle().IsValid());
+
+					// We just allocated a descriptor inline. Since this could have recreated the descriptor heaps,
+					// force a refresh of the current GPU heap. If it didn't change, no extra commands should be added.
+					Context.GetBindlessState().RefreshDescriptorHeap();
+
 					Context.FlushPendingDescriptorUpdates();
 
 					FD3D12DescriptorHeap* BindlessHeap = Context.GetBindlessResourcesHeap();
@@ -388,17 +396,17 @@ void FD3D12CommandContext::ClearUAV(TRHICommandList_RecursiveHazardous<FD3D12Com
 					Device->CopyDescriptorsSimple(1, DestSlot, OfflineHandle, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 				}
 
-				Context.TransitionResource(UnorderedAccessView, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-
 				Context.FlushResourceBarriers();
 				Context.GraphicsCommandList()->ClearUnorderedAccessViewUint(GPUHandle, OfflineHandle, UAV.GetResource()->GetResource(), *reinterpret_cast<const UINT(*)[4]>(ClearValues), 0, nullptr);
 				Context.UpdateResidency(UAV.GetResource());
 				Context.ConditionalSplitCommandList();
 
+			#if (RHI_NEW_GPU_PROFILER == 0)
 				if (Context.IsDefaultContext())
 				{
 					ParentDevice->RegisterGPUWork(1);
 				}
+			#endif
 			});
 		}
 		else

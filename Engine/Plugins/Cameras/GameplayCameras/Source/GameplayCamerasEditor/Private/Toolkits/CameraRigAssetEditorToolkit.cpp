@@ -2,17 +2,21 @@
 
 #include "Toolkits/CameraRigAssetEditorToolkit.h"
 
+#include "BlueprintActionDatabase.h"
+#include "Build/CameraBuildLog.h"
+#include "Build/CameraRigAssetBuilder.h"
 #include "Commands/CameraRigAssetEditorCommands.h"
-#include "Core/CameraBuildLog.h"
 #include "Core/CameraRigAsset.h"
-#include "Core/CameraRigAssetBuilder.h"
-#include "Editors/CameraNodeGraphSchema.h"
+#include "Customizations/RichCurveDetailsCustomizations.h"
+#include "Editors/CameraRigCameraNodeGraphSchema.h"
 #include "Editors/CameraRigTransitionGraphSchema.h"
 #include "Editors/SCameraRigAssetEditor.h"
 #include "Editors/SFindInObjectTreeGraph.h"
 #include "Framework/Docking/LayoutExtender.h"
 #include "Framework/Docking/TabManager.h"
+#include "Helpers/AssetTypeMenuOverlayHelper.h"
 #include "IGameplayCamerasEditorModule.h"
+#include "IGameplayCamerasFamily.h"
 #include "IGameplayCamerasLiveEditManager.h"
 #include "IGameplayCamerasModule.h"
 #include "Modules/ModuleManager.h"
@@ -20,9 +24,12 @@
 #include "ToolMenus.h"
 #include "Toolkits/BuildButtonToolkit.h"
 #include "Toolkits/CameraBuildLogToolkit.h"
+#include "Toolkits/CameraObjectInterfaceParametersToolkit.h"
 #include "Toolkits/CameraRigAssetEditorToolkitBase.h"
+#include "Toolkits/CurveEditorToolkit.h"
 #include "Toolkits/StandardToolkitLayout.h"
 #include "Widgets/Docking/SDockTab.h"
+#include "Widgets/SCameraFamilyShortcutBar.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(CameraRigAssetEditorToolkit)
 
@@ -33,6 +40,8 @@ namespace UE::Cameras
 
 const FName FCameraRigAssetEditorToolkit::SearchTabId(TEXT("CameraRigAssetEditor_Search"));
 const FName FCameraRigAssetEditorToolkit::MessagesTabId(TEXT("CameraRigAssetEditor_Messages"));
+const FName FCameraRigAssetEditorToolkit::CurvesTabId(TEXT("CameraRigAssetEditor_Curves"));
+const FName FCameraRigAssetEditorToolkit::InterfaceParametersTabId(TEXT("CameraRigAssetEditor_InterfaceParameters"));
 
 FCameraRigAssetEditorToolkit::FCameraRigAssetEditorToolkit(UAssetEditor* InOwningAssetEditor)
 	: FBaseAssetToolkit(InOwningAssetEditor)
@@ -40,17 +49,21 @@ FCameraRigAssetEditorToolkit::FCameraRigAssetEditorToolkit(UAssetEditor* InOwnin
 	Impl = MakeShared<FCameraRigAssetEditorToolkitBase>(TEXT("CameraRigAssetEditor_Layout_v6"));
 	BuildButtonToolkit = MakeShared<FBuildButtonToolkit>();
 	BuildLogToolkit = MakeShared<FCameraBuildLogToolkit>();
+	CurveEditorToolkit = MakeShared<FCurveEditorToolkit>();
+	InterfaceParametersToolkit = MakeShared<FCameraObjectInterfaceParametersToolkit>();
 
 	// Override base class default layout.
 	TSharedPtr<FStandardToolkitLayout> StandardLayout = Impl->GetStandardLayout();
 	{
 		StandardLayout->AddBottomTab(SearchTabId);
 		StandardLayout->AddBottomTab(MessagesTabId);
+		StandardLayout->AddBottomTab(CurvesTabId);
+		StandardLayout->AddLeftTab(InterfaceParametersTabId, ETabState::OpenedTab);
 	}
 	StandaloneDefaultLayout = StandardLayout->GetLayout();
 
-	UClass* NodeGraphSchemaClass = UCameraNodeGraphSchema::StaticClass();
-	UCameraNodeGraphSchema* DefaultNodeGraphSchema = Cast<UCameraNodeGraphSchema>(NodeGraphSchemaClass->GetDefaultObject());
+	UClass* NodeGraphSchemaClass = UCameraRigCameraNodeGraphSchema::StaticClass();
+	UCameraRigCameraNodeGraphSchema* DefaultNodeGraphSchema = Cast<UCameraRigCameraNodeGraphSchema>(NodeGraphSchemaClass->GetDefaultObject());
 	NodeGraphConfig = DefaultNodeGraphSchema->BuildGraphConfig();
 
 	UClass* TransitionSchemaClass = UCameraRigTransitionGraphSchema::StaticClass();
@@ -58,10 +71,23 @@ FCameraRigAssetEditorToolkit::FCameraRigAssetEditorToolkit(UAssetEditor* InOwnin
 	TransitionGraphConfig = DefaultTransitionGraphSchema->BuildGraphConfig();
 }
 
+FCameraRigAssetEditorToolkit::~FCameraRigAssetEditorToolkit()
+{
+	FRichCurveDetailsCustomization::OnInvokeCurveEditor().RemoveAll(this);
+}
+
 void FCameraRigAssetEditorToolkit::SetCameraRigAsset(UCameraRigAsset* InCameraRig)
 {
+	EventHandler.Unlink();
+
 	Impl->SetCameraRigAsset(InCameraRig);
 	BuildButtonToolkit->SetTarget(InCameraRig);
+	InterfaceParametersToolkit->SetCameraObject(InCameraRig);
+
+	if (InCameraRig && bIsInitialized)
+	{
+		InCameraRig->EventHandlers.Register(EventHandler, this);
+	}
 }
 
 void FCameraRigAssetEditorToolkit::RegisterTabSpawners(const TSharedRef<class FTabManager>& InTabManager)
@@ -82,6 +108,16 @@ void FCameraRigAssetEditorToolkit::RegisterTabSpawners(const TSharedRef<class FT
 		.SetDisplayName(LOCTEXT("Messages", "Messages"))
 		.SetGroup(AssetEditorTabsCategory.ToSharedRef())
 		.SetIcon(FSlateIcon(CamerasStyleSetName, "CameraRigAssetEditor.Tabs.Messages"));
+
+	InTabManager->RegisterTabSpawner(CurvesTabId, FOnSpawnTab::CreateSP(this, &FCameraRigAssetEditorToolkit::SpawnTab_Curves))
+		.SetDisplayName(LOCTEXT("Curves", "Curves"))
+		.SetGroup(AssetEditorTabsCategory.ToSharedRef())
+		.SetIcon(FSlateIcon(CamerasStyleSetName, "CameraRigAssetEditor.Tabs.Curves"));
+
+	InTabManager->RegisterTabSpawner(InterfaceParametersTabId, FOnSpawnTab::CreateSP(this, &FCameraRigAssetEditorToolkit::SpawnTab_InterfaceParameters))
+		.SetDisplayName(LOCTEXT("InterfaceParameters", "InterfaceParameters"))
+		.SetGroup(AssetEditorTabsCategory.ToSharedRef())
+		.SetIcon(FSlateIcon(CamerasStyleSetName, "CameraRigAssetEditor.Tabs.InterfaceParameters"));
 }
 
 TSharedRef<SDockTab> FCameraRigAssetEditorToolkit::SpawnTab_Search(const FSpawnTabArgs& Args)
@@ -106,6 +142,45 @@ TSharedRef<SDockTab> FCameraRigAssetEditorToolkit::SpawnTab_Messages(const FSpaw
 	return MessagesTab.ToSharedRef();
 }
 
+TSharedRef<SDockTab> FCameraRigAssetEditorToolkit::SpawnTab_Curves(const FSpawnTabArgs& Args)
+{
+	if (!CurveEditorToolkit->IsInitialized())
+	{
+		CurveEditorToolkit->Initialize();
+	}
+
+	TSharedPtr<SDockTab> CurvesTab = SNew(SDockTab)
+		.Label(LOCTEXT("CurvesTabTitle", "Curves"))
+		.OnTabClosed(this, &FCameraRigAssetEditorToolkit::OnCurvesTabClosed)
+		[
+			CurveEditorToolkit->GetCurveEditorWidget().ToSharedRef()
+		];
+
+	return CurvesTab.ToSharedRef();
+}
+
+TSharedRef<SDockTab> FCameraRigAssetEditorToolkit::SpawnTab_InterfaceParameters(const FSpawnTabArgs& Args)
+{
+	TSharedPtr<SDockTab> InterfaceParametersTab = SNew(SDockTab)
+		.Label(LOCTEXT("InterfaceParametersTabTitle", "Parameters"))
+		[
+			InterfaceParametersToolkit->GetInterfaceParametersPanel().ToSharedRef()
+		];
+
+	return InterfaceParametersTab.ToSharedRef();
+}
+
+void FCameraRigAssetEditorToolkit::OnCurvesTabClosed(TSharedRef<SDockTab> InTab)
+{
+	if (CurveEditorToolkit->IsInitialized())
+	{
+		InTab->ClearContent();
+
+		// Clear the curve editor when the tab is closed.
+		CurveEditorToolkit->Shutdown();
+	}
+}
+
 void FCameraRigAssetEditorToolkit::UnregisterTabSpawners(const TSharedRef<FTabManager>& InTabManager)
 {
 	// Skip FBaseAssetToolkit here because we don't want a viewport tab.
@@ -115,6 +190,8 @@ void FCameraRigAssetEditorToolkit::UnregisterTabSpawners(const TSharedRef<FTabMa
 
 	InTabManager->UnregisterTabSpawner(SearchTabId);
 	InTabManager->UnregisterTabSpawner(MessagesTabId);
+	InTabManager->UnregisterTabSpawner(CurvesTabId);
+	InTabManager->UnregisterTabSpawner(InterfaceParametersTabId);
 }
 
 void FCameraRigAssetEditorToolkit::CreateWidgets()
@@ -145,6 +222,9 @@ void FCameraRigAssetEditorToolkit::CreateWidgets()
 
 	// Create the message log.
 	BuildLogToolkit->Initialize("CameraRigAssetBuildMessages");
+
+	// Hook-up the selection of interface parameters.
+	InterfaceParametersToolkit->OnInterfaceParameterSelected().AddSP(this, &FCameraRigAssetEditorToolkit::OnCameraObjectInterfaceParameterSelected);
 }
 
 void FCameraRigAssetEditorToolkit::RegisterToolbar()
@@ -180,6 +260,19 @@ void FCameraRigAssetEditorToolkit::RegisterToolbar()
 
 		Impl->BuildToolbarMenu(ToolbarMenu);
 	}
+	
+	TSharedRef<IGameplayCamerasFamily> Family = IGameplayCamerasFamily::CreateFamily(Impl->GetCameraRigAsset()).ToSharedRef();
+	TSharedRef<FExtender> ToolbarExtender = MakeShared<FExtender>();
+	AddToolbarExtender(ToolbarExtender);
+	ToolbarExtender->AddToolBarExtension(
+			"Asset",
+			EExtensionHook::After,
+			GetToolkitCommands(),
+			FToolBarExtensionDelegate::CreateLambda([this, Family](FToolBarBuilder& Builder)
+				{
+					AddToolbarWidget(SNew(SCameraFamilyShortcutBar, SharedThis(this), Family));
+				})
+			);
 }
 
 void FCameraRigAssetEditorToolkit::InitToolMenuContext(FToolMenuContext& MenuContext)
@@ -213,6 +306,34 @@ void FCameraRigAssetEditorToolkit::PostInitAssetEditor()
 
 	IGameplayCamerasModule& GameplayCamerasModule = FModuleManager::GetModuleChecked<IGameplayCamerasModule>("GameplayCameras");
 	LiveEditManager = GameplayCamerasModule.GetLiveEditManager();
+
+	Impl->SetLiveEditManager(LiveEditManager);
+
+	RegenerateMenusAndToolbars();
+
+	if (UCameraRigAsset* CameraRig = Impl->GetCameraRigAsset())
+	{
+		TArray<UObject*> CameraRigObjects;
+		UPackage* CameraRigPackage = CameraRig->GetPackage();
+		GetObjectsWithPackage(CameraRigPackage, CameraRigObjects);
+		CurveEditorToolkit->AddCurveOwners(CameraRigObjects);
+
+		CameraRig->EventHandlers.Register(EventHandler, this);
+	}
+
+	FRichCurveDetailsCustomization::OnInvokeCurveEditor().AddSP(this, &FCameraRigAssetEditorToolkit::OnInvokeCurveEditor);
+
+	bIsInitialized = true;
+}
+
+void FCameraRigAssetEditorToolkit::PostRegenerateMenusAndToolbars()
+{
+	SetMenuOverlay(FAssetTypeMenuOverlayHelper::CreateMenuOverlay(UCameraRigAsset::StaticClass()));
+}
+
+void FCameraRigAssetEditorToolkit::OnCameraObjectInterfaceParameterSelected(UCameraObjectInterfaceParameterBase* Object)
+{
+	OnJumpToObject(Object, NAME_None);
 }
 
 void FCameraRigAssetEditorToolkit::OnBuild()
@@ -225,17 +346,7 @@ void FCameraRigAssetEditorToolkit::OnBuild()
 
 	FCameraBuildLog BuildLog;
 	FCameraRigAssetBuilder Builder(BuildLog);
-	Builder.BuildCameraRig(
-			CameraRigAsset,
-			FCameraRigAssetBuilder::FCustomBuildStep::CreateLambda(
-				[](UCameraRigAsset* InCameraRigAsset, FCameraBuildLog& BuildLog)
-				{
-					IGameplayCamerasEditorModule& GameplayCamerasEditorModule = IGameplayCamerasEditorModule::Get();
-					for (const FOnBuildCameraRigAsset& Builder : GameplayCamerasEditorModule.GetCameraRigAssetBuilders())
-					{
-						Builder.ExecuteIfBound(InCameraRigAsset, BuildLog);
-					}
-				}));
+	Builder.BuildCameraRig(CameraRigAsset);
 
 	BuildLogToolkit->PopulateMessageListing(BuildLog);
 
@@ -250,6 +361,11 @@ void FCameraRigAssetEditorToolkit::OnBuild()
 	for (const UPackage* BuiltPackage : BuiltPackages)
 	{
 		LiveEditManager->NotifyPostBuildAsset(BuiltPackage);
+	}
+
+	if (FBlueprintActionDatabase* Database = FBlueprintActionDatabase::TryGet())
+	{
+		Database->RefreshAssetActions(CameraRigAsset);
 	}
 }
 
@@ -270,6 +386,37 @@ void FCameraRigAssetEditorToolkit::OnJumpToObject(UObject* Object, FName Propert
 {
 	TSharedPtr<SCameraRigAssetEditor> CameraRigEditor = Impl->GetCameraRigAssetEditor();
 	CameraRigEditor->FindAndJumpToObjectNode(Object);
+}
+
+void FCameraRigAssetEditorToolkit::OnInvokeCurveEditor(UObject* Object, FName PropertyName)
+{
+	UPackage* Package = Impl->GetCameraRigAsset()->GetPackage();
+	if (Object->IsIn(Package))
+	{
+		TabManager->TryInvokeTab(CurvesTabId);
+
+		CurveEditorToolkit->SelectCurves(Object, PropertyName);
+	}
+}
+
+void FCameraRigAssetEditorToolkit::OnObjectAddedToGraph(const FName GraphName, UObject* Object)
+{
+	ECameraRigAssetEditorMode CurrentMode = Impl->GetCameraRigEditorMode();
+	if ((GraphName == UCameraRigAsset::NodeTreeGraphName && CurrentMode == ECameraRigAssetEditorMode::NodeGraph) ||
+			(GraphName == UCameraRigAsset::TransitionsGraphName && CurrentMode == ECameraRigAssetEditorMode::TransitionGraph))
+	{
+		CurveEditorToolkit->AddCurveOwner(Object);
+	}
+}
+
+void FCameraRigAssetEditorToolkit::OnObjectRemovedFromGraph(const FName GraphName, UObject* Object)
+{
+	ECameraRigAssetEditorMode CurrentMode = Impl->GetCameraRigEditorMode();
+	if ((GraphName == UCameraRigAsset::NodeTreeGraphName && CurrentMode == ECameraRigAssetEditorMode::NodeGraph) ||
+			(GraphName == UCameraRigAsset::TransitionsGraphName && CurrentMode == ECameraRigAssetEditorMode::TransitionGraph))
+	{
+		CurveEditorToolkit->RemoveCurveOwner(Object);
+	}
 }
 
 FText FCameraRigAssetEditorToolkit::GetBaseToolkitName() const

@@ -1,7 +1,7 @@
 {
 	"FileVersion": 3,
-	"Version": 1,
-	"VersionName": "0.0.1",
+	"Version": 5,
+	"VersionName": "0.0.5",
 	"FriendlyName": "Fab",
 	"Description": "Fab Plugin",
 	"Category": "Other",
@@ -12,14 +12,19 @@
 	"SupportURL": "",
 	"CanContainContent": true,
 	"EnabledByDefault": true,
-	"SupportedTargetPlatforms": [
-		"Win64",
-		"Mac",
-		"Linux"
-	],
 	"Plugins": [
 		{
 			"Name": "Interchange",
+			"Enabled": true,
+			"PlatformAllowList" :
+			[
+				"Linux",
+				"Win64",
+				"Mac"
+			]
+		},
+		{
+			"Name": "EditorDataStorageFeatures",
 			"Enabled": true
 		},
 		{
@@ -28,14 +33,28 @@
 		},
 		{
 			"Name": "EOSShared",
-			"Enabled": true
+			"Enabled": true,
+			"TargetAllowList": [
+				"Editor"
+			],
+			"PlatformAllowList": [
+				"Linux",
+				"Win64",
+				"Mac"
+			]
 		}
 	],
 	"Modules": [
 		{
 			"Name": "Fab",
 			"Type": "Editor",
-			"LoadingPhase": "PostDefault"
+			"LoadingPhase": "PostDefault",
+			"PlatformAllowList" :
+			[
+				"Linux",
+				"Win64",
+				"Mac"
+			]
 		}
 	]
 }

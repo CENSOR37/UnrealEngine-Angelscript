@@ -22,7 +22,6 @@
 #include "RHICommandList.h"
 #include "Serialization/MemoryLayout.h"
 #include "Stats/Stats.h"
-#include "Stats/Stats2.h"
 #include "Templates/Atomic.h"
 #include "Templates/Function.h"
 #include "Templates/UnrealTemplate.h"
@@ -30,15 +29,29 @@
 #include "Trace/Trace.h"
 #include "Async/Mutex.h"
 #include "Tasks/Pipe.h"
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "RenderDeferredCleanup.h"
-#endif
+
+#define UE_API RENDERCORE_API
 
 namespace UE { namespace Trace { class FChannel; } }
 
 ////////////////////////////////////
 // Render thread API
 ////////////////////////////////////
+
+namespace FFrameEndSync
+{
+	enum class EFlushMode
+	{
+		// Blocks the caller until the N - m frame has completed, where m is driven by various config.
+		EndFrame,
+
+		// Blocks the caller until all rendering work is completed on the CPU. Does not sync with the GPU.
+		Threads
+	};
+
+	// Syncs the game thread based on progress throughout the rendering pipeline.
+	RENDERCORE_API void Sync(EFlushMode FlushMode);
+};
 
 /**
  * Whether the renderer is currently running in a separate thread.
@@ -56,13 +69,13 @@ extern RENDERCORE_API bool GUseThreadedRendering;
 extern RENDERCORE_API TOptional<bool> GPendingUseThreadedRendering;
 
 #if (UE_BUILD_SHIPPING || UE_BUILD_TEST)
-	static FORCEINLINE void CheckNotBlockedOnRenderThread() {}
+	FORCEINLINE void CheckNotBlockedOnRenderThread() {}
 #else // #if (UE_BUILD_SHIPPING || UE_BUILD_TEST)
 	/** Whether the main thread is currently blocked on the rendering thread, e.g. a call to FlushRenderingCommands. */
 	extern RENDERCORE_API TAtomic<bool> GMainThreadBlockedOnRenderThread;
 
 	/** Asserts if called from the main thread when the main thread is blocked on the rendering thread. */
-	static FORCEINLINE void CheckNotBlockedOnRenderThread() { ensure(!GMainThreadBlockedOnRenderThread.Load(EMemoryOrder::Relaxed) || !IsInGameThread()); }
+	FORCEINLINE void CheckNotBlockedOnRenderThread() { ensure(!GMainThreadBlockedOnRenderThread.Load(EMemoryOrder::Relaxed) || !IsInGameThread()); }
 #endif // #if (UE_BUILD_SHIPPING || UE_BUILD_TEST)
 
 
@@ -94,7 +107,9 @@ extern RENDERCORE_API void AdvanceRenderingThreadStatsGT( bool bDiscardCallstack
  */
 extern RENDERCORE_API void FlushRenderingCommands();
 
+UE_DEPRECATED(5.6, "FlushPendingDeleteRHIResources_GameThread is deprecated. Enqueue a render command that calls ImmediateFlush(EImmediateFlushType::FlushRHIThreadFlushResources) on the immediate RHI command list instead.")
 extern RENDERCORE_API void FlushPendingDeleteRHIResources_GameThread();
+UE_DEPRECATED(5.6, "FlushPendingDeleteRHIResources_RenderThread is deprecated. Call ImmediateFlush(EImmediateFlushType::FlushRHIThreadFlushResources) on the immediate RHI command list instead.")
 extern RENDERCORE_API void FlushPendingDeleteRHIResources_RenderThread();
 
 extern RENDERCORE_API void TickRenderingTickables();
@@ -297,13 +312,17 @@ namespace UE::RenderCommandPipe
 	// Returns the list of all registered pipes.
 	extern TConstArrayView<FRenderCommandPipe*> GetPipes();
 
+	// A delegate to receive events at sync points when recording is stopped. Input is a bit array of pipes that were stopped.
+	DECLARE_MULTICAST_DELEGATE_OneParam(FStopRecordingDelegate, const FRenderCommandPipeBitArray&);
+	extern RENDERCORE_API FStopRecordingDelegate& GetStopRecordingDelegate();
+
 	// [Game Thread] Stops render command pipe recording during the duration of the scope and restarts recording once the scope is complete.
-	class RENDERCORE_API FSyncScope
+	class FSyncScope
 	{
 	public:
-		FSyncScope();
-		FSyncScope(TConstArrayView<FRenderCommandPipe*> Pipes);
-		~FSyncScope();
+		UE_API FSyncScope();
+		UE_API FSyncScope(TConstArrayView<FRenderCommandPipe*> Pipes);
+		UE_API ~FSyncScope();
 
 	private:
 		FRenderCommandPipeBitArray PipeBits;
@@ -333,14 +352,16 @@ private:
 
 	RENDERCORE_API void EnqueueAndLaunch(const TCHAR* Name, uint32& SpecId, TStatId StatId, TUniqueFunction<void(FRHICommandListImmediate&)>&& Function);
 
-	struct FCommand
+	struct FCommand : public UE::FInheritedContextBase
 	{
 		FCommand(const TCHAR* InName, uint32& OutSpecId, TStatId InStatId, TUniqueFunction<void(FRHICommandListImmediate&)>&& InFunction)
 			: Name(InName)
 			, SpecId(&OutSpecId)
 			, StatId(InStatId)
 			, Function(MoveTemp(InFunction))
-		{}
+		{
+			CaptureInheritedContext();
+		}
 
 		const TCHAR* Name;
 		uint32* SpecId;
@@ -419,16 +440,20 @@ public:
 	template <typename RenderCommandTag>
 	static void Enqueue(FRenderCommandPipe* Pipe, FCommandListFunction&& Function)
 	{
-		if (GRenderCommandPipeMode == ERenderCommandPipeMode::All && Pipe)
+		if (GRenderCommandPipeMode == ERenderCommandPipeMode::All && Pipe
+#if WITH_STATE_STREAM
+			&& !IsInRenderingThread() // Note, when statestream enabled lots of the commands are happening on the render thread (and should not be commands at all)
+#endif
+			)
 		{
-			UE::TScopeLock Lock(Pipe->Mutex);
-
 			// Execute the function directly if this is being called recursively from within another pipe command.
 			if (UE::RenderCommandPipe::IsReplaying(*Pipe))
 			{
 				Pipe->ExecuteCommand(MoveTemp(Function), RenderCommandTag::GetName(), RenderCommandTag::GetSpecId());
 				return;
 			}
+
+			UE::TScopeLock Lock(Pipe->Mutex);
 
 			if (Pipe->Frame_GameThread)
 			{
@@ -451,14 +476,14 @@ public:
 	{
 		if (GRenderCommandPipeMode == ERenderCommandPipeMode::All && Pipe)
 		{
-			UE::TScopeLock Lock(Pipe->Mutex);
-
 			// Execute the function directly if this is being called recursively from within another pipe command.
 			if (UE::RenderCommandPipe::IsReplaying(*Pipe))
 			{
 				Pipe->ExecuteCommand(MoveTemp(Function), RenderCommandTag::GetName(), RenderCommandTag::GetSpecId());
 				return;
 			}
+
+			UE::TScopeLock Lock(Pipe->Mutex);
 
 			if (Pipe->Frame_GameThread)
 			{
@@ -511,13 +536,15 @@ private:
 		ExecuteCommand(FFunctionVariant(TInPlaceType<FEmptyFunction>(), MoveTemp(Function)), CommandName, CommandSpecId);
 	}
 
-	struct FCommand
+	struct FCommand : public UE::FInheritedContextBase
 	{
 		FCommand(FFunctionVariant&& InFunction, const TCHAR* InName, uint32& InOutSpecId)
 			: Function(MoveTemp(InFunction))
 			, Name(InName)
 			, SpecId(&InOutSpecId)
-		{}
+		{
+			CaptureInheritedContext();
+		}
 
 		FFunctionVariant Function;
 		const TCHAR* Name;
@@ -742,3 +769,5 @@ using FStopRenderingThreadDelegate = FStopRenderingThread::FDelegate;
 extern RENDERCORE_API FDelegateHandle RegisterStopRenderingThreadDelegate(const FStopRenderingThreadDelegate& InDelegate);
 
 extern RENDERCORE_API void UnregisterStopRenderingThreadDelegate(FDelegateHandle InDelegateHandle);
+
+#undef UE_API

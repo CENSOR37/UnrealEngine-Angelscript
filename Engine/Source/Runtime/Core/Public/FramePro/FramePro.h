@@ -28,16 +28,10 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #define FRAMEPRO_H_INCLUDED
 
 //------------------------------------------------------------------------
-#ifndef FRAMEPRO_ENABLED
-	// *** enable/disable FramePro here
-	//@EPIC BEGIN: Only enable for engine / game, not external tools
-	#ifdef __UNREAL__
-		#define FRAMEPRO_ENABLED 0
-	#else
-		#define FRAMEPRO_ENABLED 1
-	#endif
-	//@EPIC END
-#endif
+// *** enable/disable FramePro here
+//@EPIC BEGIN: Enable through minimal config file, and enable for engine / game, not external tools
+#include "FramePro/FrameProConfig.h"
+//@EPIC END
 
 //------------------------------------------------------------------------
 // Scroll down for detailed documentation on all of these macros.
@@ -1613,9 +1607,9 @@ namespace FramePro
 
 	FRAMEPRO_API extern RelaxedAtomic<unsigned int> g_ConditionalScopeMinTime;
 
-	FRAMEPRO_API inline bool IsConnected() { return g_Connected; }
+	inline bool IsConnected() { return g_Connected; }
 
-	FRAMEPRO_API inline unsigned int GetConditionalScopeMinTime() { return g_ConditionalScopeMinTime; }
+	inline unsigned int GetConditionalScopeMinTime() { return g_ConditionalScopeMinTime; }
 
 	FRAMEPRO_API void Shutdown();
 

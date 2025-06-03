@@ -7,6 +7,7 @@
 #include "Render/Viewport/DisplayClusterViewportManagerProxy.h"
 #include "Render/Viewport/DisplayClusterViewport_OpenColorIO.h"
 #include "Render/Viewport/DisplayClusterViewportManagerViewExtension.h"
+#include "Render/Viewport/DisplayClusterViewportManagerViewPointExtension.h"
 
 #include "Render/Viewport/Configuration/DisplayClusterViewportConfiguration.h"
 #include "Render/Viewport/Configuration/DisplayClusterViewportConfigurationProxy.h"
@@ -27,9 +28,11 @@
 #include "Render/Viewport/Preview/DisplayClusterViewportPreview.h"
 
 #include "Render/DisplayDevice/Components/DisplayClusterDisplayDeviceBaseComponent.h"
+#include "Render/Upscaler/DisplayClusterUpscaler.h"
 
 #include "EngineUtils.h"
 #include "OpenColorIORendering.h"
+#include "PrimitiveDrawingUtils.h"
 #include "SceneManagement.h"
 #include "SceneView.h"
 #include "UnrealClient.h"
@@ -154,6 +157,16 @@ FDisplayClusterViewportProxyData* FDisplayClusterViewport::CreateViewportProxyDa
 	return OutViewportProxyData;
 }
 
+bool FDisplayClusterViewport::UseSameOCIO(const IDisplayClusterViewport* InViewportPtr) const
+{
+	if (const FDisplayClusterViewport* InViewport = static_cast<const FDisplayClusterViewport*>(InViewportPtr))
+	{
+		return IsOpenColorIOEquals(*InViewport);
+	}
+
+	return false;
+}
+
 void FDisplayClusterViewport::BeginNewFrame(const FIntPoint& InRenderFrameSize)
 {
 	check(IsInGameThread());
@@ -178,7 +191,30 @@ void FDisplayClusterViewport::FinalizeNewFrame()
 	RenderSettings.FinishUpdateSettings();
 }
 
-const TArray<FSceneViewExtensionRef> FDisplayClusterViewport::GatherActiveExtensions(FViewport* InViewport) const
+const TArray<FSceneViewExtensionRef> FDisplayClusterViewport::GatherActiveExtensions(const int32 ViewIndex, FViewport* InViewport) const
+{
+	FDisplayClusterViewportManager* ViewportManager = Configuration->GetViewportManagerImpl();
+	if (ViewportManager && Contexts.IsValidIndex(ViewIndex))
+	{
+		// Configure FDisplayClusterViewportManagerViewPointExtension for this viewport.
+		ViewportManager->SetCurrentStereoViewIndexForViewPointExtension(Contexts[ViewIndex].StereoViewIndex);
+	}
+
+	TArray<FSceneViewExtensionRef> OutExtensions;
+	ImplGatherActiveExtensions(ViewIndex, InViewport, OutExtensions);
+
+	if (ViewportManager)
+	{
+		ViewportManager->SetCurrentStereoViewIndexForViewPointExtension(INDEX_NONE);
+	}
+
+	// Sort extensions in order of priority (copied from FSceneViewExtensions::GatherActiveExtensions)
+	Algo::SortBy(OutExtensions, &ISceneViewExtension::GetPriority, TGreater<>());
+
+	return OutExtensions;
+}
+
+void FDisplayClusterViewport::ImplGatherActiveExtensions(const int32 ViewIndex, FViewport* InViewport, TArray<FSceneViewExtensionRef>& OutExtensions) const
 {
 	// Use VE from engine for default render and MRQ:
 	switch (RenderSettings.CaptureMode)
@@ -187,54 +223,45 @@ const TArray<FSceneViewExtensionRef> FDisplayClusterViewport::GatherActiveExtens
 	case EDisplayClusterViewportCaptureMode::MoviePipeline:
 		if (InViewport)
 		{
-			FDisplayClusterSceneViewExtensionContext ViewExtensionContext(InViewport, Configuration, GetId());
-			return GEngine->ViewExtensions->GatherActiveExtensions(ViewExtensionContext);
+			FDisplayClusterSceneViewExtensionContext ViewExtensionContext(InViewport, AsShared());
+			OutExtensions = GEngine->ViewExtensions->GatherActiveExtensions(ViewExtensionContext);
+			return;
 		}
 		else
 		{
 			if (UWorld* CurrentWorld = Configuration->GetCurrentWorld())
 			{
-				FDisplayClusterSceneViewExtensionContext ViewExtensionContext(CurrentWorld->Scene, Configuration, GetId());
-				return GEngine->ViewExtensions->GatherActiveExtensions(ViewExtensionContext);
+				FDisplayClusterSceneViewExtensionContext ViewExtensionContext(CurrentWorld->Scene, AsShared());
+				OutExtensions = GEngine->ViewExtensions->GatherActiveExtensions(ViewExtensionContext);
+				return;
 			}
 		}
 
 		// No extension found.
-		return TArray<FSceneViewExtensionRef>();
+		return;
 		
-	default:
-		break;
-	}
-
-	// Get custom VE:
-	TArray<FSceneViewExtensionRef> OutCustomExtensions;
-
-	// Initialize custom extensions:
-	switch (RenderSettings.CaptureMode)
-	{
 	case EDisplayClusterViewportCaptureMode::Chromakey:
 	case EDisplayClusterViewportCaptureMode::Lightcard:
 	{
-		// Chromakey and LightCard use only nDisplay VE for callback purposes (preserve alpha channel, etc).
+		// Chromakey and LightCard only use some internal nDisplay ViewExtensions:
 		if (FDisplayClusterViewportManager* ViewportManager = Configuration->GetViewportManagerImpl())
 		{
-			TSharedPtr<FDisplayClusterViewportManagerViewExtension, ESPMode::ThreadSafe> ViewportManagerViewExtension = ViewportManager->GetViewportManagerViewExtension();
-			if (ViewportManagerViewExtension.IsValid())
+			if (ViewportManager->GetViewportManagerViewPointExtension().IsValid())
 			{
-				OutCustomExtensions.Add(ViewportManagerViewExtension->AsShared());
+				// To call SetupView() as early as possible: integration with other ViewExtensions
+				OutExtensions.Add(ViewportManager->GetViewportManagerViewPointExtension()->AsShared());
+			}
+			if (ViewportManager->GetViewportManagerViewExtension().IsValid())
+			{
+				// For callback purposes (preserving alpha channel, etc.)
+				OutExtensions.Add(ViewportManager->GetViewportManagerViewExtension()->AsShared());
 			}
 		}
+		break;
 	}
-	break;
-
 	default:
 		break;
 	}
-
-	// Sort extensions in order of priority (copied from FSceneViewExtensions::GatherActiveExtensions)
-	Algo::SortBy(OutCustomExtensions, &ISceneViewExtension::GetPriority, TGreater<>());
-
-	return OutCustomExtensions;
 }
 
 void FDisplayClusterViewport::Initialize()
@@ -312,6 +339,9 @@ void FDisplayClusterViewport::SetupSceneView(uint32 ContextNum, class UWorld* Wo
 	check(IsInGameThread());
 	check(Contexts.IsValidIndex(ContextNum));
 
+	// Configure the capture mode to be used.
+	IDisplayClusterViewportManager::SetupSceneView(RenderSettings.CaptureMode, InOutViewFamily, InOutView);
+
 	// MRQ only uses viewport visibility settings
 	if(RenderSettings.CaptureMode == EDisplayClusterViewportCaptureMode::MoviePipeline)
 	{
@@ -347,18 +377,6 @@ void FDisplayClusterViewport::SetupSceneView(uint32 ContextNum, class UWorld* Wo
 		InOutView.bAllowCrossGPUTransfer = false;
 	}
 
-	// Disable raytracing for lightcard and chromakey
-	switch (RenderSettings.CaptureMode)
-	{
-	case EDisplayClusterViewportCaptureMode::Chromakey:
-	case EDisplayClusterViewportCaptureMode::Lightcard:
-		InOutView.bAllowRayTracing = false;
-		break;
-
-	default:
-		break;
-	}
-
 	// Apply visibility settigns to view
 	VisibilitySettings.SetupSceneView(InOutView);
 
@@ -372,6 +390,22 @@ void FDisplayClusterViewport::SetupSceneView(uint32 ContextNum, class UWorld* Wo
 	if (UDisplayClusterDisplayDeviceBaseComponent* InDisplayDeviceComponent = GetDisplayDeviceComponent(Configuration->GetPreviewSettings().DisplayDeviceRootActorType))
 	{
 		InDisplayDeviceComponent->SetupSceneView(*ViewportPreview, ContextNum, InOutViewFamily, InOutView);
+	}
+
+	// Handle upscalers
+	FDisplayClusterUpscaler::SetupSceneView(*this, RenderSettings.UpscalerSettings, InOutViewFamily, InOutView);
+
+
+	if (InOutView.State && World && World->Scene)
+	{
+		if (ShouldUseLumenPerView())
+		{
+			InOutView.State->AddLumenSceneData(World->Scene);
+		}
+		else
+		{
+			InOutView.State->RemoveLumenSceneData(World->Scene);
+		}
 	}
 }
 
@@ -414,11 +448,7 @@ FIntPoint FDisplayClusterViewport::GetDesiredContextSize(const FIntPoint& InCont
 		? InSize // Use original RenderTarget size.
 		: FDisplayClusterViewportHelpers::ScaleTextureSize(InSize, FinalRenderTargetMult);
 
-	const int32 MaxTextureSize = FDisplayClusterViewportHelpers::GetMaxTextureDimension();
-	DesiredContextSize.X = FMath::Min(DesiredContextSize.X, MaxTextureSize);
-	DesiredContextSize.Y = FMath::Min(DesiredContextSize.Y, MaxTextureSize);
-
-	return DesiredContextSize;
+	return InFrameSettings.ApplyViewportSizeConstraint(*this, DesiredContextSize);
 }
 
 float FDisplayClusterViewport::GetCustomBufferRatio(const FDisplayClusterRenderFrameSettings& InFrameSettings) const
@@ -477,29 +507,36 @@ bool FDisplayClusterViewport::UpdateFrameContexts(const uint32 InStereoViewIndex
 	const uint32 ViewportContextAmount = RenderSettings.bForceMono ? 1 : FrameTargetsAmount;
 
 	// Freeze the image in the viewport only after the frame has been rendered
-	if (RenderSettings.bFreezeRendering && RenderSettings.bEnable)
+	const bool bViewportRendered = Contexts.Num() > 0 && Contexts.Num() == Resources[EDisplayClusterViewportResource::InputShaderResources].Num();
+	if (bViewportRendered && RenderSettings.bEnable && ShouldFreezeRender())
 	{
-		// Freeze only when all resources valid
-		if (Contexts.Num() > 0 && Contexts.Num() == Resources[EDisplayClusterViewportResource::InputShaderResources].Num())
+		// Raise freeze flag for this viewport logic
+		RenderSettings.bFreezeRendering = true;
+
+		// Block image resources from being re-allocated
+		Resources.FreezeRendering(EDisplayClusterViewportResource::InputShaderResources);
+		Resources.FreezeRendering(EDisplayClusterViewportResource::AdditionalTargetableResources);
+		Resources.FreezeRendering(EDisplayClusterViewportResource::MipsShaderResources);
+
+		// Release ViewState resources if they are not used for rendering.
+		ViewStates.Empty();
+
+		// Update context links for freezed viewport
+		for (FDisplayClusterViewport_Context& ContextIt : Contexts)
 		{
-			Resources.FreezeRendering(EDisplayClusterViewportResource::InputShaderResources);
-			Resources.FreezeRendering(EDisplayClusterViewportResource::AdditionalTargetableResources);
-			Resources.FreezeRendering(EDisplayClusterViewportResource::MipsShaderResources);
+			ContextIt.StereoscopicPass = FDisplayClusterViewportStereoscopicPass::EncodeStereoscopicPass(ContextIt.ContextNum, ViewportContextAmount, InFrameSettings);
+			ContextIt.StereoViewIndex = (int32)(InStereoViewIndex + ContextIt.ContextNum);
+			ContextIt.bDisableRender = true;
+			ContextIt.FrameTargetRect = FDisplayClusterViewportHelpers::GetValidViewportRect(DesiredFrameTargetRect, GetId(), TEXT("Context Frame"));
 
-			// Update context links for freezed viewport
-			for (FDisplayClusterViewport_Context& ContextIt : Contexts)
-			{
-				ContextIt.StereoscopicPass = FDisplayClusterViewportStereoscopicPass::EncodeStereoscopicPass(ContextIt.ContextNum, ViewportContextAmount, InFrameSettings);
-				ContextIt.StereoViewIndex = (int32)(InStereoViewIndex + ContextIt.ContextNum);
-				ContextIt.bDisableRender = true;
-				ContextIt.FrameTargetRect = FDisplayClusterViewportHelpers::GetValidViewportRect(DesiredFrameTargetRect, GetId(), TEXT("Context Frame"));
-			}
-
-			// Release only part of the resources, leaving resources that can be used by other viewports (viewport override feature)
-			Resources.ReleaseNotSharedResources();
-
-			return true;
+			// Reset context state, and invalidate caches from previous frame.
+			ContextIt.ContextState = EDisplayClusterViewportContextState::None;
 		}
+
+		// Release only part of the resources, leaving resources that can be used by other viewports (viewport override feature)
+		Resources.ReleaseNotSharedResources();
+
+		return true;
 	}
 
 	// Release old contexts
@@ -523,7 +560,7 @@ bool FDisplayClusterViewport::UpdateFrameContexts(const uint32 InStereoViewIndex
 	if (PostRenderSettings.GenerateMips.IsEnabled())
 	{
 		//Check if current projection policy supports this feature
-		if (!ProjectionPolicy.IsValid() || !ProjectionPolicy->ShouldUseSourceTextureWithMips())
+		if (!ProjectionPolicy.IsValid() || !ProjectionPolicy->ShouldUseSourceTextureWithMips(this))
 		{
 			// Don't create unused mips texture
 			PostRenderSettings.GenerateMips.Reset();
@@ -587,13 +624,6 @@ bool FDisplayClusterViewport::UpdateFrameContexts(const uint32 InStereoViewIndex
 			// don't use this tile
 			return false;
 		}
-	}
-
-	// Apply restrictions on the maximum size of the viewport texture.
-	const int32 ViewportTextureMaxSize = InFrameSettings.GetViewportTextureMaxSize();
-	if (ViewportTextureMaxSize > 0)
-	{
-		DesiredContextSize = FDisplayClusterViewportHelpers::GetTextureSizeLessThanMax(DesiredContextSize, ViewportTextureMaxSize);
 	}
 
 	// Exclude zero-size viewports from render
@@ -741,32 +771,37 @@ bool FDisplayClusterViewport::UpdateFrameContexts(const uint32 InStereoViewIndex
 	}
 
 	// Reserve for resources
-	if (ShouldUseRenderTargetResource())
+	if (IsResourceUsed(EDisplayClusterViewportResource::RenderTargets))
 	{
 		Resources[EDisplayClusterViewportResource::RenderTargets].AddZeroed(FrameTargetsAmount);
 	}
 
-	if (ShouldUseInternalResources())
+	if (IsResourceUsed(EDisplayClusterViewportResource::InputShaderResources))
 	{
 		Resources[EDisplayClusterViewportResource::InputShaderResources].AddZeroed(FrameTargetsAmount);
+	}
 
-		if (ShouldUseAdditionalTargetableResource())
-		{
-			Resources[EDisplayClusterViewportResource::AdditionalTargetableResources].AddZeroed(FrameTargetsAmount);
-		}
-
+	if (IsResourceUsed(EDisplayClusterViewportResource::MipsShaderResources))
+	{
 		// Setup Mips resources:
 		for (FDisplayClusterViewport_Context& ContextIt : Contexts)
 		{
 			ContextIt.NumMips = FDisplayClusterViewportHelpers::GetMaxTextureNumMips(InFrameSettings, PostRenderSettings.GenerateMips.GetRequiredNumMips(ContextIt.ContextSize));
 			if (ContextIt.NumMips > 1)
 			{
-				Resources[EDisplayClusterViewportResource::MipsShaderResources].AddZeroed(1);
+				Resources[EDisplayClusterViewportResource::MipsShaderResources].AddZeroed(FrameTargetsAmount);
+				break;
 			}
 		}
 	}
 
-	if (InFrameSettings.IsPreviewRendering() && ShouldUseOutputTargetableResources())
+	// The AdditionalTargetableResource is used as a warpblend output
+	if (IsResourceUsed(EDisplayClusterViewportResource::AdditionalTargetableResources))
+	{
+		Resources[EDisplayClusterViewportResource::AdditionalTargetableResources].AddZeroed(FrameTargetsAmount);
+	}
+
+	if (InFrameSettings.IsPreviewRendering() && IsResourceUsed(EDisplayClusterViewportResource::OutputPreviewTargetableResources))
 	{
 		// reserve preview texture resource for all visible viewports
 		Resources[EDisplayClusterViewportResource::OutputPreviewTargetableResources].AddZeroed(FrameTargetsAmount);

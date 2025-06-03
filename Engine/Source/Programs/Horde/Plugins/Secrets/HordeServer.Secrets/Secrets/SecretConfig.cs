@@ -74,6 +74,12 @@ namespace HordeServer.Secrets
 	public class ExternalSecretConfig
 	{
 		/// <summary>
+		/// The name to look up a secret provider config. A config is mutually exclusive to <see cref="Provider"/>
+		/// and to be used when a secret requires additional options than just the name of the provider
+		/// </summary>
+		public string ProviderConfig { get; set; } = String.Empty;
+
+		/// <summary>
 		/// Name of the provider to use
 		/// </summary>
 		public string Provider { get; set; } = String.Empty;
@@ -84,7 +90,7 @@ namespace HordeServer.Secrets
 		public ExternalSecretFormat Format { get; set; }
 
 		/// <summary>
-		/// Optional key indicating the parameter to set in the resulting data array. Required if if <see cref="Format"/> is <see cref="ExternalSecretFormat.Text"/>.
+		/// Optional key indicating the parameter to set in the resulting data array. Required if <see cref="Format"/> is <see cref="ExternalSecretFormat.Text"/>.
 		/// </summary>
 		public string? Key { get; set; }
 

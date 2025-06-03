@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "StaticMeshEditorViewportToolbarSections.h"
 
@@ -19,11 +19,11 @@ FText UE::StaticMeshEditor::GetLODMenuLabel(const TSharedPtr<SStaticMeshEditorVi
 
 	if (InStaticMeshEditorViewport)
 	{
-		int32 LODSelectionType = InStaticMeshEditorViewport->GetLODSelection();
+		const int32 LODSelectionType = InStaticMeshEditorViewport->GetCurrentLOD();
 
-		if (LODSelectionType > 0)
+		if (LODSelectionType >= 0)
 		{
-			FString TitleLabel = FString::Printf(TEXT("LOD %d"), LODSelectionType - 1);
+			FString TitleLabel = FString::Printf(TEXT("LOD %d"), LODSelectionType);
 			Label = FText::FromString(TitleLabel);
 		}
 	}
@@ -33,68 +33,26 @@ FText UE::StaticMeshEditor::GetLODMenuLabel(const TSharedPtr<SStaticMeshEditorVi
 
 FToolMenuEntry UE::StaticMeshEditor::CreateLODSubmenu()
 {
-	return FToolMenuEntry::InitDynamicEntry(
+	FToolMenuEntry Entry = FToolMenuEntry::InitDynamicEntry(
 		"DynamicLODOptions",
 		FNewToolMenuSectionDelegate::CreateLambda(
 			[](FToolMenuSection& InDynamicSection) -> void
 			{
-				if (UUnrealEdViewportToolbarContext* const EditorViewportContext =
-						InDynamicSection.FindContext<UUnrealEdViewportToolbarContext>())
+				if (UUnrealEdViewportToolbarContext* const EditorViewportContext = InDynamicSection.FindContext<UUnrealEdViewportToolbarContext>())
 				{
-					TWeakPtr<SStaticMeshEditorViewport> StaticMeshEditorViewportWeak =
-						StaticCastSharedPtr<SStaticMeshEditorViewport>(EditorViewportContext->Viewport.Pin());
-
-					// Label updates based on currently selected LOD
-					const TAttribute<FText> Label = TAttribute<FText>::CreateLambda(
-						[StaticMeshEditorViewportWeak]()
-						{
-							if (TSharedPtr<SStaticMeshEditorViewport> Viewport = StaticMeshEditorViewportWeak.Pin())
-							{
-								return GetLODMenuLabel(Viewport);
-							}
-
-							return LOCTEXT("LODSubmenuLabel", "LOD");
-						}
-					);
-
-					InDynamicSection.AddSubMenu(
-						"LOD",
-						Label,
-						FText(),
-						FNewToolMenuDelegate::CreateLambda(
-							[StaticMeshEditorViewportWeak](UToolMenu* Submenu) -> void
-							{
-								if (TSharedPtr<SStaticMeshEditorViewport> Viewport = StaticMeshEditorViewportWeak.Pin())
-								{
-									FToolMenuSection& UnnamedSection = Submenu->FindOrAddSection(NAME_None, FText());
-									TSharedRef<SWidget> LODMenuWidget =
-										UE::StaticMeshEditor::GenerateLODMenuWidget(Viewport);
-									FToolMenuEntry LODSubmenu = FToolMenuEntry::InitWidget("LOD", LODMenuWidget, FText());
-
-									UnnamedSection.AddEntry(LODSubmenu);
-								}
-							}
-						)
-					);
+					TWeakPtr<SStaticMeshEditorViewport> StaticMeshEditorViewport = StaticCastWeakPtr<SStaticMeshEditorViewport>(EditorViewportContext->Viewport);
+					FToolMenuEntry& Entry = InDynamicSection.AddEntry(UE::UnrealEd::CreatePreviewLODSelectionSubmenu(StaticMeshEditorViewport));
+					Entry.ToolBarData.ResizeParams.ClippingPriority = 800;
 				}
 			}
 		)
 	);
+	return Entry;
 }
 
 FToolMenuEntry UE::StaticMeshEditor::CreateShowSubmenu()
 {
-	return FToolMenuEntry::InitSubMenu(
-		"Show",
-		LOCTEXT("ShowSubmenuLabel", "Show"),
-		FText(),
-		FNewToolMenuDelegate::CreateLambda(
-			[](UToolMenu* Submenu) -> void
-			{
-				FillShowSubmenu(Submenu);
-			}
-		)
-	);
+	return UE::UnrealEd::CreateShowSubmenu(FNewToolMenuDelegate::CreateLambda(&FillShowSubmenu));
 }
 
 TSharedRef<SWidget> UE::StaticMeshEditor::GenerateLODMenuWidget(const TSharedPtr<SStaticMeshEditorViewport>& InStaticMeshEditorViewport
@@ -105,58 +63,42 @@ TSharedRef<SWidget> UE::StaticMeshEditor::GenerateLODMenuWidget(const TSharedPtr
 		return SNullWidget::NullWidget;
 	}
 
-	const FStaticMeshViewportLODCommands& Actions = FStaticMeshViewportLODCommands::Get();
+	// We generate a menu via UToolMenus, so we can use FillShowSubmenu call from both old and new toolbar
+	FName OldShowMenuName = "StaticMeshEditor.OldViewportToolbar.LODMenu";
 
-	TSharedPtr<FExtender> MenuExtender = InStaticMeshEditorViewport->GetExtenders();
-
-	constexpr bool bInShouldCloseWindowAfterMenuSelection = true;
-	FMenuBuilder InMenuBuilder(
-		bInShouldCloseWindowAfterMenuSelection, InStaticMeshEditorViewport->GetCommandList(), MenuExtender
-	);
-
-	InMenuBuilder.PushCommandList(InStaticMeshEditorViewport->GetCommandList().ToSharedRef());
-	if (MenuExtender.IsValid())
+	if (!UToolMenus::Get()->IsMenuRegistered(OldShowMenuName))
 	{
-		InMenuBuilder.PushExtender(MenuExtender.ToSharedRef());
-	}
-
-	{
-		// LOD Models
-		InMenuBuilder.BeginSection("StaticMeshViewportPreviewLODs", LOCTEXT("ShowLOD_PreviewLabel", "Preview LODs"));
+		if (UToolMenu* Menu = UToolMenus::Get()->RegisterMenu(OldShowMenuName, NAME_None, EMultiBoxType::Menu, false))
 		{
-			InMenuBuilder.AddMenuEntry(Actions.LODAuto);
-			InMenuBuilder.AddMenuEntry(Actions.LOD0);
-
-			int32 LODCount = InStaticMeshEditorViewport->GetLODModelCount();
-			for (int32 LODId = 1; LODId < LODCount; ++LODId)
-			{
-				FString TitleLabel = FString::Printf(TEXT(" LOD %d"), LODId);
-
-				FUIAction Action(
-					FExecuteAction::CreateSP(
-						InStaticMeshEditorViewport.ToSharedRef(), &SStaticMeshEditorViewport::OnSetLODModel, LODId + 1
-					),
-					FCanExecuteAction(),
-					FIsActionChecked::CreateSP(
-						InStaticMeshEditorViewport.ToSharedRef(), &SStaticMeshEditorViewport::IsLODModelSelected, LODId + 1
-					)
-				);
-
-				InMenuBuilder.AddMenuEntry(
-					FText::FromString(TitleLabel), FText::GetEmpty(), FSlateIcon(), Action, NAME_None, EUserInterfaceActionType::RadioButton
-				);
-			}
+			Menu->AddDynamicSection(
+				"BaseSection",
+				FNewToolMenuDelegate::CreateLambda(
+					[](UToolMenu* InMenu)
+					{
+						if (UUnrealEdViewportToolbarContext* const EditorViewportContext = InMenu->FindContext<UUnrealEdViewportToolbarContext>())
+						{
+							UE::UnrealEd::FillPreviewLODSelectionSubmenu(InMenu, StaticCastWeakPtr<SStaticMeshEditorViewport>(EditorViewportContext->Viewport));
+						}
+					}
+				)
+			);
 		}
-		InMenuBuilder.EndSection();
 	}
 
-	InMenuBuilder.PopCommandList();
-	if (MenuExtender.IsValid())
+	FToolMenuContext MenuContext;
 	{
-		InMenuBuilder.PopExtender();
+		MenuContext.AppendCommandList(InStaticMeshEditorViewport->GetCommandList());
+
+		// Add the UnrealEd viewport toolbar context.
+		{
+			UUnrealEdViewportToolbarContext* const ContextObject =
+				UE::UnrealEd::CreateViewportToolbarDefaultContext(InStaticMeshEditorViewport);
+
+			MenuContext.AddObject(ContextObject);
+		}
 	}
 
-	return InMenuBuilder.MakeWidget();
+	return UToolMenus::Get()->GenerateWidget(OldShowMenuName, MenuContext);
 }
 
 TSharedRef<SWidget> UE::StaticMeshEditor::GenerateShowMenuWidget(const TSharedPtr<SStaticMeshEditorViewport>& InStaticMeshEditorViewport
@@ -180,6 +122,7 @@ TSharedRef<SWidget> UE::StaticMeshEditor::GenerateShowMenuWidget(const TSharedPt
 			FNewToolMenuDelegate::CreateLambda(
 				[](UToolMenu* InMenu)
 				{
+					constexpr bool bShowGridToggle = true;
 					FillShowSubmenu(InMenu);
 				}
 			)
@@ -215,6 +158,7 @@ void UE::StaticMeshEditor::FillShowSubmenu(UToolMenu* InMenu)
 
 			UnnamedSection.AddMenuEntry(Commands.SetShowNaniteFallback);
 			UnnamedSection.AddMenuEntry(Commands.SetShowDistanceField);
+			UnnamedSection.AddMenuEntry(Commands.SetShowRayTracingFallback);
 
 			FToolMenuSection& MeshComponentsSection =
 				InMenu->FindOrAddSection("MeshComponents", LOCTEXT("MeshComponments", "Mesh Components"));
@@ -230,6 +174,7 @@ void UE::StaticMeshEditor::FillShowSubmenu(UToolMenu* InMenu)
 
 			MeshComponentsSection.AddMenuEntry(Commands.SetShowPivot);
 			MeshComponentsSection.AddMenuEntry(Commands.SetShowGrid);
+
 			MeshComponentsSection.AddMenuEntry(Commands.SetShowBounds);
 			MeshComponentsSection.AddMenuEntry(Commands.SetShowSimpleCollision);
 			MeshComponentsSection.AddMenuEntry(Commands.SetShowComplexCollision);

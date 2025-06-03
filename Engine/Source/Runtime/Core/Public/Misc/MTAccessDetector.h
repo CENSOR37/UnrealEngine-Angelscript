@@ -15,7 +15,7 @@
 #include "HAL/PreprocessorHelpers.h"
 #include "HAL/PlatformStackWalk.h"
 #include "Misc/Build.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 #include <atomic>
 
 
@@ -70,7 +70,7 @@ public:
 	FORCEINLINE bool AcquireReadAccess() const
 	{
 		const bool ErrorDetected = (AtomicValue.fetch_add(1, std::memory_order_relaxed) & WriterBits) != 0;
-		checkf(!ErrorDetected || GIsAutomationTesting, TEXT("Aquiring a read access while there is already a write access"));
+		checkf(!ErrorDetected || GIsAutomationTesting, TEXT("Acquiring a read access while there is already a write access"));
 		return !ErrorDetected;
 	}
 
@@ -105,6 +105,25 @@ public:
 		const bool ErrorDetected = AtomicValue.fetch_sub(WriterIncrementValue, std::memory_order_relaxed) != WriterIncrementValue;
 		checkf(!ErrorDetected || GIsAutomationTesting, TEXT("Another thread asked to have a read or write access during this write access"));
 		return !ErrorDetected;
+	}
+
+	/**
+	 * Upgrades a previously taken `AcquireReadAccess` to `AcquireWriteAccess`, and will check if there are other readers or writers
+	 * @return true if no errors were detected
+	 */
+	FORCEINLINE bool UpgradeReadAccessToWriteAccess() const
+	{
+		const bool bErrorDetected = AtomicValue.fetch_add(WriterIncrementValue, std::memory_order_relaxed) != 1;
+
+		if (UNLIKELY(bErrorDetected))
+		{
+			checkf(GIsAutomationTesting, TEXT("Upgrading a write access while there are ongoing read or write access"));
+			return false;
+		}
+
+		// Since we now hold the write lock, we can remove the read lock access we've upgraded to write lock access without re-checking!
+		AtomicValue -= 1;
+		return true;
 	}
 
 protected:

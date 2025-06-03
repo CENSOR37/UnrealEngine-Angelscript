@@ -350,6 +350,16 @@ namespace EpicGames.Horde.Jobs
 		public List<string>? Targets { get; set; }
 
 		/// <summary>
+		/// The parent job id if any
+		/// </summary>
+		public string? ParentJobId { get; set; }
+
+		/// <summary>
+		/// The parent step id if any
+		/// </summary>
+		public string? ParentJobStepId { get; set; }
+
+		/// <summary>
 		/// Private constructor for serialization
 		/// </summary>
 		public CreateJobRequest(StreamId streamId, TemplateId templateId)
@@ -700,6 +710,16 @@ namespace EpicGames.Horde.Jobs
 		public bool CanUpdate { get; set; } = true;
 
 		/// <summary>
+		/// The parent job id, if any
+		/// </summary>
+		public string? ParentJobId { get; set; }
+
+		/// <summary>
+		/// The parent job step id, if any
+		/// </summary>
+		public string? ParentJobStepId { get; set; }
+
+		/// <summary>
 		/// Constructor
 		/// </summary>
 		public GetJobResponse(JobId jobId, StreamId streamId, TemplateId templateId, string name)
@@ -998,6 +1018,11 @@ namespace EpicGames.Horde.Jobs
 		/// List of reports
 		/// </summary>
 		public List<GetJobReportResponse>? Reports { get; set; }
+
+		/// <summary>
+		/// List of spawned job ids
+		/// </summary>
+		public List<string>? SpawnedJobs { get; set; }
 
 		/// <summary>
 		/// User-defined properties for this jobstep.

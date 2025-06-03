@@ -124,6 +124,10 @@ void FRadAudioInfo::SeekToFrame(uint32 InSeekTimeFrames)
 	// to eat frames to get to our actual spot.
 	Decoder->ConsumeFrameCount = InSeekTimeFrames - (int32)FrameAtLocation;
 
+	// After a seek we need to decode anew
+	Decoder->OutputReservoirValidFrames = 0;
+	Decoder->OutputReservoirReadFrames = 0;
+
 	//
 	// Here we need to set up the data we get to point at the right spot.
 	//
@@ -427,10 +431,15 @@ FDecodeResult FRadAudioInfo::Decode(const uint8* CompressedData, const int32 Com
 		// Interleave in to the output buffer, and convert to 16 bit.
 		// The buffers are [0..DecodeResult...1024..1024+DecodeResult...n*1024..n*1024+DecodeResult]
 		// We want: [0.1...n, DecodeResult...DecodeResult+n]
-		// \todo optimize this disaster. we're waiting on some sane shared lib stuff rather than writing it here.
-		// as 1) the shared lib float conversion uses 32767 instead of 32768, which means that you can end up with
-		// < -1.0f in the buffer and 2) we can't interleave with SIMD as there's only VectorDeinterleave rather than
-		// interleave.
+#ifdef RADA_HAS_INTERLEAVING
+		const float* DeinterleavedSources[RADA_MAX_CHANNELS];
+		for (int32 ChannelIdx = 0; ChannelIdx < NumChannels; ChannelIdx++)
+		{
+			DeinterleavedSources[ChannelIdx] = DeinterleavedDecodeBuffer.GetData() + RadADecodeBlock_MaxOutputFrames * ChannelIdx + DecodeResultOffset;
+		}
+		RadAInterleave(InterleaveDestination, DeinterleavedSources, NumChannels, DecodeResult);
+
+#else
 		for (int32 ChannelIdx = 0; ChannelIdx < NumChannels; ChannelIdx++)
 		{
 			const float* InBuffer = DeinterleavedDecodeBuffer.GetData() + RadADecodeBlock_MaxOutputFrames*ChannelIdx + DecodeResultOffset;
@@ -450,6 +459,7 @@ FDecodeResult FRadAudioInfo::Decode(const uint8* CompressedData, const int32 Com
 				InterleaveDestination[ChannelIdx + (SampleIdx * NumChannels)] = (int16)InBufferFloat;
 			}
 		}
+#endif
 
 		if (InterleaveDestination == (int16*)OutputReservoir.GetData())
 		{

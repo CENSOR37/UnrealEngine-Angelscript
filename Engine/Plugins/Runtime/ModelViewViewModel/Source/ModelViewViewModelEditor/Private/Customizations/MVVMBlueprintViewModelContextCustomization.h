@@ -55,12 +55,15 @@ private:
 	void HandleClassChanged();
 	void HandleCreationTypeChanged();
 	void HandleCreateSetterFunctionChanged();
+	void HandleUseAsInterfaceChanged();
 	TSharedRef<SWidget> HandleClassGetMenuContent();
 	void HandleClassCancelMenu();
 	void HandleClassCommitted(const UClass* SelectedClass);
-	FText GetViewModalNameValueAsText() const;
+	FText GetViewModelNameValueAsText() const;
+	bool CanRenameViewModel() const;
 	void HandleNameTextCommitted(const FText& NewText, ETextCommit::Type /*CommitInfo*/);
 	bool HandleNameVerifyTextChanged(const FText& Text, FText& OutError) const;
+	bool IsUseAsInterfaceAvailable() const;
 
 	FViewModelPropertyAccessEditor PropertyAccessEditor;
 	TWeakPtr<FWidgetBlueprintEditor> WidgetBlueprintEditor;
@@ -71,6 +74,7 @@ private:
 	TSharedPtr<IPropertyHandle> CreationTypeHandle;
 	TSharedPtr<IPropertyHandle> ViewModelNameHandle;
 	TSharedPtr<IPropertyHandle> OptionalHandle;
+	TSharedPtr<IPropertyHandle> UseAsInterfaceHandle;
 	TSharedPtr<IPropertyHandle> CreateSetterFunctionHandle;
 	TSharedPtr<IPropertyHandle> ForceExecuteBindingsOnSetSourceHandle;
 	TSharedPtr<IPropertyHandle> ResolverHandle;

@@ -12,6 +12,9 @@ namespace UnrealBuildTool.Rules
 					"MainFrame",
 					"AppFramework",
                     "RigVMEditor",
+					"CurveEditor",
+                    "InteractiveToolsFramework", 
+                    "TweeningUtilsEditor"
 				}
 			);
 
@@ -21,7 +24,6 @@ namespace UnrealBuildTool.Rules
 					"AssetDefinition",
                     "Core",
                     "CoreUObject",
-					"CurveEditor",
 					"DetailCustomizations",
 					"Slate",
                     "SlateCore",
@@ -33,7 +35,6 @@ namespace UnrealBuildTool.Rules
                     "BlueprintGraph",
                     "ControlRig",
                     "ControlRigDeveloper",
-                    "Kismet",
 					"KismetCompiler",
                     "EditorStyle",
 					"EditorWidgets",
@@ -72,6 +73,7 @@ namespace UnrealBuildTool.Rules
 					"AnimationEditor",
 					"MessageLog",
                     "SequencerScripting",
+					"SequencerScriptingEditor",
 					"PropertyAccessEditor",
 					"KismetWidgets",
 					"PythonScriptPlugin",
@@ -82,9 +84,17 @@ namespace UnrealBuildTool.Rules
                     "ActorPickerMode",
                     "Constraints",
                     "AnimationEditMode",
-					"SequencerWidgets"
+					"SequencerWidgets",
+					"DeveloperSettings",
+					"TweeningUtils"
 				}
             );
+
+            bool bAddBlueprintEditorDependency = true;
+            if (bAddBlueprintEditorDependency)
+            {
+	            PublicDependencyModuleNames.Add("Kismet");
+            }
 
             AddEngineThirdPartyPrivateStaticDependencies(Target, "FBX");
         }

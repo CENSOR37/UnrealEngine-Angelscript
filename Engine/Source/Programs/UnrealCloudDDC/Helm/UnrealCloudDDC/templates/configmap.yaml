@@ -1,3 +1,4 @@
+{{- if .Values.enabled -}}
 {{- $baseSettings := include "jupiter.applicationSettings" . | fromYaml -}}
 {{- $overrides := include "storage.settings" . | fromYaml -}}
 {{- $newDict := merge $overrides $baseSettings -}}
@@ -9,6 +10,7 @@ metadata:
 data:
   appsettings.Local.yaml: |
 {{ $newDict | toYaml | indent 4 }} 
+{{ end }}
 
 {{- define "storage.settings" -}}
 {{- $serviceBaseName := .Release.Name | lower -}}
@@ -28,9 +30,10 @@ UnrealCloudDDC:
   ReplicationLogWriterImplementation:  {{ default "Scylla" $config.ReplicationLogWriterImplementation }}
   ContentIdStoreImplementation :  {{ default "Scylla" $config.ContentIdStoreImplementation }}
   BlobIndexImplementation :  {{ default "Scylla" $config.BlobIndexImplementation }}
+  BuildStoreImplementation :  {{ default "Scylla" $config.BuildStoreImplementation }}
 
 {{- if hasKey $config "EnableOnDemandReplication" }}
-  EnableOnDemandReplication :  {{ $config.EnableOnDemandReplication }}
+  EnableOnDemandReplication :  {{ $config.EnableOnDemandReplication }}  
 {{- end }}
 
 {{- if hasKey $config "EnableLastAccessTracking" }}
@@ -71,22 +74,20 @@ UnrealCloudDDC:
   {{- end -}}
 {{- end }}
 
-{{- if $config.Jupiter }}
+{{- if or ($config.Jupiter) (.Values.nginx.useDomainSockets) }}
 Jupiter: 
 {{ $config.Jupiter | toYaml | nindent 2 }}
+{{ if .Values.nginx.useDomainSockets }}
+  UseDomainSockets: true
+  DomainSocketsRoot: "/nginx"
+  ChmodDomainSockets: true
+{{- end }}
 {{- end }}
 
 {{- if $config.Debug }}
 Debug: 
 {{ $config.Debug | toYaml | nindent 2 }}
 {{- end }}
-
-{{ if .Values.nginx.useDomainSockets }}
-Jupiter:
-  UseDomainSockets: true
-  DomainSocketsRoot: "/nginx"
-  ChmodDomainSockets: true
-{{ end }}
 
 {{ if .Values.nginx.enabled }}
 Nginx:
@@ -110,6 +111,11 @@ Replication:
 {{- if $config.ConsistencyCheck }}
 ConsistencyCheck: 
 {{ $config.ConsistencyCheck | toYaml | nindent 2 }}
+{{- end }}
+
+{{- if $config.ReferenceResolver }}
+ReferenceResolver: 
+{{ $config.ReferenceResolver | toYaml | nindent 2 }}
 {{- end }}
 
 {{- if $config.PayloadBuffering }}
@@ -141,6 +147,9 @@ FileSystem:
 {{- if $filesystem.TargetThresholdPercentage }}
   TargetThresholdPercentage: {{ $filesystem.TargetThresholdPercentage }}
 {{- end }}
+{{- if $filesystem.PerNamespaceGC }}
+  PerNamespaceGC: {{ $filesystem.PerNamespaceGC }}
+{{- end }}
 {{- end }}
 
 {{- if $config.Scylla }}
@@ -166,6 +175,11 @@ CacheRef:
 {{- if $config.Symbols }}
 Symbols:
 {{ $config.Symbols | toYaml | nindent 2 }}
+{{- end }}
+
+{{- if $config.Builds }}
+Builds:
+{{ $config.Builds | toYaml | nindent 2 }}
 {{- end }}
 
 {{- if and (.Values.global.cloudProvider) (eq .Values.global.cloudProvider "Azure") }}
@@ -212,6 +226,9 @@ S3:
   {{- if hasKey $s3 "UseChunkEncoding" }}
   UseChunkEncoding: {{ $s3.UseChunkEncoding }}
   {{- end }}
+
+  {{- if hasKey $s3 "MultiPartMaxMemoryBufferSize" }}
+  MultiPartMaxMemoryBufferSize: {{ $s3.MultiPartMaxMemoryBufferSize }}
+  {{- end }}
   
 {{ end }}
-

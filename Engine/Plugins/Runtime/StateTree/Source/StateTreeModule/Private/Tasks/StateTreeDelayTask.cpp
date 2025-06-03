@@ -7,6 +7,13 @@
 
 #define LOCTEXT_NAMESPACE "StateTree"
 
+FStateTreeDelayTask::FStateTreeDelayTask()
+{
+	bConsideredForScheduling = false;
+	bShouldCopyBoundPropertiesOnTick = false;
+	bShouldCopyBoundPropertiesOnExitState = false;
+}
+
 EStateTreeRunStatus FStateTreeDelayTask::EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const
 {
 	FInstanceDataType& InstanceData = Context.GetInstanceData(*this);
@@ -15,6 +22,8 @@ EStateTreeRunStatus FStateTreeDelayTask::EnterState(FStateTreeExecutionContext& 
 	{
 		InstanceData.RemainingTime = FMath::FRandRange(
 			FMath::Max(0.0f, InstanceData.Duration - InstanceData.RandomDeviation), (InstanceData.Duration + InstanceData.RandomDeviation));
+
+		InstanceData.ScheduledTickHandle = Context.AddScheduledTickRequest(FStateTreeScheduledTick::MakeCustomTickRate(InstanceData.RemainingTime));
 	}
 	
 	return EStateTreeRunStatus::Running;
@@ -30,11 +39,19 @@ EStateTreeRunStatus FStateTreeDelayTask::Tick(FStateTreeExecutionContext& Contex
 
 		if (InstanceData.RemainingTime <= 0.f)
 		{
+			Context.RemoveScheduledTickRequest(InstanceData.ScheduledTickHandle);
 			return EStateTreeRunStatus::Succeeded;
 		}
+		Context.UpdateScheduledTickRequest(InstanceData.ScheduledTickHandle, FStateTreeScheduledTick::MakeCustomTickRate(InstanceData.RemainingTime));
 	}
 	
 	return EStateTreeRunStatus::Running;
+}
+
+void FStateTreeDelayTask::ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const
+{
+	FInstanceDataType& InstanceData = Context.GetInstanceData(*this);
+	Context.RemoveScheduledTickRequest(InstanceData.ScheduledTickHandle);
 }
 
 #if WITH_EDITOR
@@ -45,7 +62,7 @@ FText FStateTreeDelayTask::GetDescription(const FGuid& ID, FStateTreeDataView In
 
 	FText Value = FText::GetEmpty();
 
-	if (const FStateTreePropertyPath* RunForeverSourcePath = BindingLookup.GetPropertyBindingSource(FStateTreePropertyPath(ID, GET_MEMBER_NAME_CHECKED(FStateTreeDelayTaskInstanceData, bRunForever))))
+	if (const FPropertyBindingPath* RunForeverSourcePath = BindingLookup.GetPropertyBindingSource(FPropertyBindingPath(ID, GET_MEMBER_NAME_CHECKED(FStateTreeDelayTaskInstanceData, bRunForever))))
 	{
 		Value = FText::Format(LOCTEXT("ForeverBound", "Forever={0}"),
 			BindingLookup.GetPropertyPathDisplayName(*RunForeverSourcePath, Formatting));
@@ -60,13 +77,13 @@ FText FStateTreeDelayTask::GetDescription(const FGuid& ID, FStateTreeDataView In
 		Options.MinimumFractionalDigits = 1;
 		Options.MaximumFractionalDigits = 3;
 
-		FText DurationText = BindingLookup.GetBindingSourceDisplayName(FStateTreePropertyPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, Duration)), Formatting);
+		FText DurationText = BindingLookup.GetBindingSourceDisplayName(FPropertyBindingPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, Duration)), Formatting);
 		if (DurationText.IsEmpty())
 		{
 			DurationText = FText::AsNumber(InstanceData->Duration, &Options);
 		}
 
-		FText RandomDeviationText = BindingLookup.GetBindingSourceDisplayName(FStateTreePropertyPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, RandomDeviation)), Formatting);
+		FText RandomDeviationText = BindingLookup.GetBindingSourceDisplayName(FPropertyBindingPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, RandomDeviation)), Formatting);
 		if (RandomDeviationText.IsEmpty()
 			&& !FMath::IsNearlyZero(InstanceData->RandomDeviation))
 		{

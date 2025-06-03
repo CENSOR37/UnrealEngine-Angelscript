@@ -84,7 +84,7 @@ void FPCGObjectSingleOverride::Initialize(const FPCGAttributePropertySelector& I
 
 	if (!ObjectOverrideInputAccessor.IsValid())
 	{
-		PCGLog::LogWarningOnGraph(FText::Format(NSLOCTEXT("PCGObjectPropertyOverride", "OverrideInputInvalid", "ObjectOverride for input '{0}' is invalid or unsupported. Check the attribute or property selection."), InputSelector.GetDisplayText()), Context);
+		PCGLog::LogWarningOnGraph(FText::Format(NSLOCTEXT("PCGObjectPropertyOverride", "OverrideInputInvalid", "ObjectOverride for input '{0}' does not exist or is unsupported. Check the attribute or property selection."), InputSelector.GetDisplayText()), Context);
 		return;
 	}
 
@@ -93,7 +93,12 @@ void FPCGObjectSingleOverride::Initialize(const FPCGAttributePropertySelector& I
 	const TArray<FString>& ExtraNames = OutputSelector.GetExtraNames();
 	if (ExtraNames.IsEmpty())
 	{
-		ObjectOverrideOutputAccessor = PCGAttributeAccessorHelpers::CreatePropertyAccessor(FName(OutputProperty), TemplateClass);
+		if (const FProperty* Property = TemplateClass->FindPropertyByName(FName(OutputProperty)))
+		{
+			ObjectOverrideOutputAccessor = PCGAttributeAccessorHelpers::CreatePropertyAccessor(Property);
+			TArray<const FStructProperty*> EncounteredStructProps;
+			bWillNeedLoading = Property->ContainsObjectReference(EncounteredStructProps, EPropertyObjectReferenceType::Strong);
+		}
 	}
 	else
 	{
@@ -105,7 +110,15 @@ void FPCGObjectSingleOverride::Initialize(const FPCGAttributePropertySelector& I
 			PropertyNames.Add(FName(Name));
 		}
 
-		ObjectOverrideOutputAccessor = PCGAttributeAccessorHelpers::CreatePropertyChainAccessor(PropertyNames, TemplateClass);
+		TArray<const FProperty*> PropertyChain;
+		PCGAttributeAccessorHelpers::GetPropertyChain(PropertyNames, TemplateClass, PropertyChain);
+		if (!PropertyChain.IsEmpty())
+		{
+			TArray<const FStructProperty*> EncounteredStructProps;
+			bWillNeedLoading = PropertyChain.Last()->ContainsObjectReference(EncounteredStructProps, EPropertyObjectReferenceType::Strong);
+
+			ObjectOverrideOutputAccessor = PCGAttributeAccessorHelpers::CreatePropertyChainAccessor(std::move(PropertyChain));
+		}
 	}
 
 	if (!ObjectOverrideOutputAccessor.IsValid())
@@ -148,6 +161,23 @@ bool FPCGObjectSingleOverride::IsValid() const
 bool FPCGObjectSingleOverride::Apply(int32 InputKeyIndex, IPCGAttributeAccessorKeys& OutputKey)
 {
 	return Invoke(ObjectOverrideFunction, this, InputKeyIndex, OutputKey);
+}
+
+void FPCGObjectSingleOverride::GatherAllOverridesToLoad(TArray<FSoftObjectPath>& OutObjectsToLoad) const
+{
+	if (!bWillNeedLoading || !IsValid())
+	{
+		return;
+	}
+
+	PCGMetadataElementCommon::ApplyOnAccessor<FSoftObjectPath>(*InputKeys, *ObjectOverrideInputAccessor, [&OutObjectsToLoad](FSoftObjectPath&& Value, int32 Index)
+	{
+		// Only keep valid paths
+		if (!Value.IsNull())
+		{
+			OutObjectsToLoad.AddUnique(std::move(Value));
+		}
+	});
 }
 
 #undef LOCTEXT_NAMESPACE

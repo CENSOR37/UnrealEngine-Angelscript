@@ -23,8 +23,9 @@ namespace Private
 //--------------------------------------------------------------------------------------------------------------------
 
 // The following method are intended to take a case sensitive name (which maybe already adorned with package information)
-// and convert it into a case insensitive name.
-COREUOBJECT_API FString MangleCasedName(FStringView Name, bool* bOutNameWasMangled = nullptr);
+// and convert it into a case insensitive name. This is done by prepending a CRC of the name. The Crc is calculated on the
+// CrcName, which is a qualified name in the case of fields in interfaces. Otherwise it's the same as Name.
+COREUOBJECT_API FString MangleCasedName(FStringView Name, FStringView CrcName, bool* bOutNameWasMangled = nullptr);
 COREUOBJECT_API FString UnmangleCasedName(const FName MaybeMangledName, bool* bOutNameWasMangled = nullptr);
 
 //--------------------------------------------------------------------------------------------------------------------
@@ -71,41 +72,66 @@ UE_MAKE_CONSTANT_STRING_METHODS(PublishedPackageNameSuffix, "-Published")
 //--------------------------------------------------------------------------------------------------------------------
 
 // The following methods assist in generating the UE package names
-COREUOBJECT_API TStringBuilderWithBuffer<UTF8CHAR, DefaultNameLength> GetDecoratedName(FUtf8StringView Path, FUtf8StringView Module, FUtf8StringView Name);
-COREUOBJECT_API TStringBuilderWithBuffer<TCHAR, DefaultNameLength> GetDecoratedName(FStringView Path, FStringView Module, FStringView Name);
 
-COREUOBJECT_API TStringBuilderWithBuffer<UTF8CHAR, DefaultNameLength> GetDecoratedName(FUtf8StringView Path, FUtf8StringView Name);
-COREUOBJECT_API TStringBuilderWithBuffer<TCHAR, DefaultNameLength> GetDecoratedName(FStringView Path, FStringView Name);
+template <typename CharType>
+TStringBuilderWithBuffer<CharType, DefaultNameLength> GetDecoratedName(TStringView<CharType> Path, TStringView<CharType> Module, TStringView<CharType> Name);
+extern template COREUOBJECT_API TUtf8StringBuilder<DefaultNameLength> GetDecoratedName(FUtf8StringView Path, FUtf8StringView Module, FUtf8StringView Name);
+extern template COREUOBJECT_API TStringBuilder<DefaultNameLength> GetDecoratedName(FStringView Path, FStringView Module, FStringView Name);
 
-COREUOBJECT_API TStringBuilderWithBuffer<UTF8CHAR, DefaultNameLength> GetVersePackageNameForVni(FUtf8StringView MountPointName, FUtf8StringView CppModuleName);
-COREUOBJECT_API TStringBuilderWithBuffer<TCHAR, DefaultNameLength> GetVersePackageNameForVni(FStringView MountPointName, FStringView CppModuleName);
+template <typename CharType>
+TStringBuilderWithBuffer<CharType, DefaultNameLength> GetDecoratedName(TStringView<CharType> Path, TStringView<CharType> Name);
+extern template COREUOBJECT_API TUtf8StringBuilder<DefaultNameLength> GetDecoratedName(FUtf8StringView Path, FUtf8StringView Name);
+extern template COREUOBJECT_API TStringBuilder<DefaultNameLength> GetDecoratedName(FStringView Path, FStringView Name);
 
-COREUOBJECT_API TStringBuilderWithBuffer<UTF8CHAR, DefaultNameLength> GetVersePackageNameForContent(FUtf8StringView MountPointName);
-COREUOBJECT_API TStringBuilderWithBuffer<TCHAR, DefaultNameLength> GetVersePackageNameForContent(FStringView MountPointName);
+template <typename CharType>
+TStringBuilderWithBuffer<CharType, DefaultNameLength> GetVersePackageNameForVni(TStringView<CharType> MountPointName, TStringView<CharType> CppModuleName);
+extern template COREUOBJECT_API TUtf8StringBuilder<DefaultNameLength> GetVersePackageNameForVni(FUtf8StringView MountPointName, FUtf8StringView CppModuleName);
+extern template COREUOBJECT_API TStringBuilder<DefaultNameLength> GetVersePackageNameForVni(FStringView MountPointName, FStringView CppModuleName);
 
-COREUOBJECT_API TStringBuilderWithBuffer<UTF8CHAR, DefaultNameLength> GetVersePackageNameForPublishedContent(FUtf8StringView MountPointName);
-COREUOBJECT_API TStringBuilderWithBuffer<TCHAR, DefaultNameLength> GetVersePackageNameForPublishedContent(FStringView MountPointName);
+template <typename CharType>
+TStringBuilderWithBuffer<CharType, DefaultNameLength> GetVersePackageNameForContent(TStringView<CharType> MountPointName);
+extern template COREUOBJECT_API TUtf8StringBuilder<DefaultNameLength> GetVersePackageNameForContent(FUtf8StringView MountPointName);
+extern template COREUOBJECT_API TStringBuilder<DefaultNameLength> GetVersePackageNameForContent(FStringView MountPointName);
 
-COREUOBJECT_API TStringBuilderWithBuffer<UTF8CHAR, DefaultNameLength> GetVersePackageNameForAssets(FUtf8StringView MountPointName);
-COREUOBJECT_API TStringBuilderWithBuffer<TCHAR, DefaultNameLength> GetVersePackageNameForAssets(FStringView MountPointName);
+template <typename CharType>
+TStringBuilderWithBuffer<CharType, DefaultNameLength> GetVersePackageNameForPublishedContent(TStringView<CharType> MountPointName);
+extern template COREUOBJECT_API TUtf8StringBuilder<DefaultNameLength> GetVersePackageNameForPublishedContent(FUtf8StringView MountPointName);
+extern template COREUOBJECT_API TStringBuilder<DefaultNameLength> GetVersePackageNameForPublishedContent(FStringView MountPointName);
 
-COREUOBJECT_API TStringBuilderWithBuffer<UTF8CHAR, DefaultNameLength> GetVersePackageDirForContent(FUtf8StringView MountPointName);
-COREUOBJECT_API TStringBuilderWithBuffer<TCHAR, DefaultNameLength> GetVersePackageDirForContent(FStringView MountPointName);
+template <typename CharType>
+TStringBuilderWithBuffer<CharType, DefaultNameLength> GetVersePackageNameForAssets(TStringView<CharType> MountPointName);
+extern template COREUOBJECT_API TUtf8StringBuilder<DefaultNameLength> GetVersePackageNameForAssets(FUtf8StringView MountPointName);
+extern template COREUOBJECT_API TStringBuilder<DefaultNameLength> GetVersePackageNameForAssets(FStringView MountPointName);
 
-COREUOBJECT_API TStringBuilderWithBuffer<UTF8CHAR, DefaultNameLength> GetVersePackageDirForAssets(FUtf8StringView MountPointName);
-COREUOBJECT_API TStringBuilderWithBuffer<TCHAR, DefaultNameLength> GetVersePackageDirForAssets(FStringView MountPointName);
+template <typename CharType>
+TStringBuilderWithBuffer<CharType, DefaultNameLength> GetVersePackageDirForContent(TStringView<CharType> MountPointName);
+extern template COREUOBJECT_API TUtf8StringBuilder<DefaultNameLength> GetVersePackageDirForContent(FUtf8StringView MountPointName);
+extern template COREUOBJECT_API TStringBuilder<DefaultNameLength> GetVersePackageDirForContent(FStringView MountPointName);
 
-COREUOBJECT_API TStringBuilderWithBuffer<UTF8CHAR, DefaultNameLength> GetUClassPackagePathForVni(FUtf8StringView MountPointName, FUtf8StringView CppModuleName);
-COREUOBJECT_API TStringBuilderWithBuffer<TCHAR, DefaultNameLength> GetUClassPackagePathForVni(FStringView MountPointName, FStringView CppModuleName);
+template <typename CharType>
+TStringBuilderWithBuffer<CharType, DefaultNameLength> GetVersePackageDirForAssets(TStringView<CharType> MountPointName);
+extern template COREUOBJECT_API TUtf8StringBuilder<DefaultNameLength> GetVersePackageDirForAssets(FUtf8StringView MountPointName);
+extern template COREUOBJECT_API TStringBuilder<DefaultNameLength> GetVersePackageDirForAssets(FStringView MountPointName);
 
-COREUOBJECT_API TStringBuilderWithBuffer<UTF8CHAR, DefaultNameLength> GetUClassPackagePathForContent(FUtf8StringView MountPointName, FUtf8StringView QualifiedClassName);
-COREUOBJECT_API TStringBuilderWithBuffer<TCHAR, DefaultNameLength> GetUClassPackagePathForContent(FStringView MountPointName, FStringView QualifiedClassName);
+template <typename CharType>
+TStringBuilderWithBuffer<CharType, DefaultNameLength> GetUPackagePathForVni(TStringView<CharType> MountPointName, TStringView<CharType> CppModuleName);
+extern template COREUOBJECT_API TUtf8StringBuilder<DefaultNameLength> GetUPackagePathForVni(FUtf8StringView MountPointName, FUtf8StringView CppModuleName);
+extern template COREUOBJECT_API TStringBuilder<DefaultNameLength> GetUPackagePathForVni(FStringView MountPointName, FStringView CppModuleName);
 
-COREUOBJECT_API TStringBuilderWithBuffer<UTF8CHAR, DefaultNameLength> GetUClassPackagePathForAssets(FUtf8StringView MountPointName, FUtf8StringView QualifiedClassName);
-COREUOBJECT_API TStringBuilderWithBuffer<TCHAR, DefaultNameLength> GetUClassPackagePathForAssets(FStringView MountPointName, FStringView QualifiedClassName);
+template <typename CharType>
+TStringBuilderWithBuffer<CharType, DefaultNameLength> GetUPackagePathForContent(TStringView<CharType> MountPointName);
+extern template COREUOBJECT_API TUtf8StringBuilder<DefaultNameLength> GetUPackagePathForContent(FUtf8StringView MountPointName);
+extern template COREUOBJECT_API TStringBuilder<DefaultNameLength> GetUPackagePathForContent(FStringView MountPointName);
 
-COREUOBJECT_API TStringBuilderWithBuffer<UTF8CHAR, DefaultNameLength> GetUClassPackagePath(FUtf8StringView VersePackageName, FUtf8StringView QualifiedClassName, EVersePackageType* OutPackageType = nullptr);
-COREUOBJECT_API TStringBuilderWithBuffer<TCHAR, DefaultNameLength> GetUClassPackagePath(FStringView VersePackageName, FStringView QualifiedClassName, EVersePackageType* OutPackageType = nullptr);
+template <typename CharType>
+TStringBuilderWithBuffer<CharType, DefaultNameLength> GetUPackagePathForAssets(TStringView<CharType> MountPointName);
+extern template COREUOBJECT_API TUtf8StringBuilder<DefaultNameLength> GetUPackagePathForAssets(FUtf8StringView MountPointName);
+extern template COREUOBJECT_API TStringBuilder<DefaultNameLength> GetUPackagePathForAssets(FStringView MountPointName);
+
+template <typename CharType>
+TStringBuilderWithBuffer<CharType, DefaultNameLength> GetUPackagePath(TStringView<CharType> VersePackageName, EVersePackageType* OutPackageType = nullptr);
+extern template COREUOBJECT_API TUtf8StringBuilder<DefaultNameLength> GetUPackagePath(FUtf8StringView VersePackageName, EVersePackageType* OutPackageType);
+extern template COREUOBJECT_API TStringBuilder<DefaultNameLength> GetUPackagePath(FStringView VersePackageName, EVersePackageType* OutPackageType);
 
 //--------------------------------------------------------------------------------------------------------------------
 // Verse path helper methods
@@ -120,6 +146,24 @@ inline bool IsFullPath(FStringView Name)
 {
 	return Name.Len() > 0 && Name[0] == TCHAR('(');
 }
+inline FUtf8StringView RemoveQualifier(FUtf8StringView QualifiedName)
+{
+	int32 Index = 0;
+	if (QualifiedName.FindChar(UTF8CHAR(')'), Index))
+	{
+		QualifiedName.RemovePrefix(Index + 1);
+	}
+	return QualifiedName;
+}
+inline FStringView RemoveQualifier(FStringView QualifiedName)
+{
+	int32 Index = 0;
+	if (QualifiedName.FindChar(')', Index))
+	{
+		QualifiedName.RemovePrefix(Index + 1);
+	}
+	return QualifiedName;
+}
 
 //--------------------------------------------------------------------------------------------------------------------
 // Property name conversions
@@ -129,10 +173,12 @@ inline bool IsFullPath(FStringView Name)
 
 // Convert a Verse property name to a UE name as a string
 // If bWasVerseName is true, then the name needed to be modified to be used as a UE name
+COREUOBJECT_API FString VersePropToUEName(FStringView VerseName, FStringView CrcVerseName, bool* bWasVerseName = nullptr);
 COREUOBJECT_API FString VersePropToUEName(FStringView VerseName, bool* bWasVerseName = nullptr);
 
 // Convert a Verse property name to a UE name as an FName.  If the resulting name is too long, the engine will check.
 // If bWasVerseName is true, then the name needed to be modified to be used as a UE name
+COREUOBJECT_API FName VersePropToUEFName(FStringView VerseName, FStringView CrcVerseName, bool* bWasVerseName = nullptr);
 COREUOBJECT_API FName VersePropToUEFName(FStringView VerseName, bool* bWasVerseName = nullptr);
 
 // Convert a UE property name to the original Verse name.
@@ -164,4 +210,22 @@ COREUOBJECT_API FName VerseFuncToUEFName(FStringView VerseName);
 COREUOBJECT_API FString UEFuncToVerseName(FStringView UEName);
 COREUOBJECT_API FString UEFuncToVerseName(FName UEName);
 
+//--------------------------------------------------------------------------------------------------------------------
+// Methods to handle the VERSE_DEAD_ prefix
+//--------------------------------------------------------------------------------------------------------------------
+
+// Return the verse dead prefix
+COREUOBJECT_API FStringView GetVerseDeadPrefix();
+
+// Test to see if the given name has the prefix
+COREUOBJECT_API bool HasVerseDeadPrefix(FStringView Name);
+
+// Add the verse dead prefix.  Will not add a prefix if one already exists
+COREUOBJECT_API FString AddVerseDeadPrefix(FStringView Name);
+
+// Remove the verse dead prefix if it exists
+COREUOBJECT_API FStringView RemoveVerseDeadPrefix(FStringView Name);
+
+// Rename the given type to dead and move it to the given new outer
+COREUOBJECT_API void MakeTypeDead(UObject* Object, UObject* NewOuter);
 } // namespace Verse::Names

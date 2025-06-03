@@ -19,6 +19,29 @@ static FAutoConsoleVariableRef CVarAllowCPU (
 	ECVF_Cheat
 );
 
+static int32 GHandleDelayedLoads = 1;
+static FAutoConsoleVariableRef CHandleDelayedLoads (
+	TEXT("SkinWeightProfileManager.HandleDelayedLoads"),
+	GHandleDelayedLoads,
+	TEXT("Whether or not to handle skeletal meshes that are severely delayed in loading"),
+	ECVF_Cheat
+);
+
+static int32 GSkipHasPendingInitOrStreamingSkeletalMesh = 1;
+static FAutoConsoleVariableRef CVarSkipHasPendingInitOrStreamingSkeletalMesh (
+	TEXT("SkinWeightProfileManager.SkipHasPendingInitOrStreamingSkeletalMesh"),
+	GSkipHasPendingInitOrStreamingSkeletalMesh,
+	TEXT(""),
+	ECVF_Default | ECVF_RenderThreadSafe
+);
+
+static TAutoConsoleVariable<int32> CVarForceSkinWeightProfileManagerAsyncTaskOnGT(
+	TEXT("SkinWeightProfileManager.ForceSkinWeightProfileManagerAsyncTaskOnGT"),
+	1,
+	TEXT(""),
+	ECVF_Default | ECVF_RenderThreadSafe
+);
+
 FSkinWeightProfileManager::FSkinWeightProfileManager(UWorld* InWorld) : LastGamethreadProfileIndex(INDEX_NONE), WeakWorld(nullptr)
 {
 	if (InWorld)
@@ -82,6 +105,16 @@ FSkinWeightProfileManager* FSkinWeightProfileManager::Get(UWorld* World)
 	return nullptr;
 }
 
+bool FSkinWeightProfileManager::AllowCPU()
+{
+	return GAllowCPU != 0;
+}
+
+bool FSkinWeightProfileManager::HandleDelayedLoads()
+{
+	return GHandleDelayedLoads != 0;
+}
+
 void FSkinWeightProfileManager::OnStartup()
 {
 	FWorldDelegates::OnPreWorldInitialization.AddStatic(&OnWorldInit);
@@ -124,8 +157,10 @@ void FSkinWeightProfileManager::RequestSkinWeightProfileStack(
 
 		if (LODIndex == INDEX_NONE)
 		{
+			// Match what rendering does.
+			constexpr bool bForceLowestLODIdx = true;
 			const int32 NumLODS = Mesh->GetLODNum();
-			for (int32 index = 0; index < NumLODS; ++index)
+			for (int32 index = Mesh->GetMinLodIdx(bForceLowestLODIdx); index < NumLODS; ++index)
 			{
 				ProfileRequest.LODIndices.Add(index);
 			}
@@ -197,7 +232,7 @@ void FSkinWeightProfileManager::DoTick(float DeltaTime, ENamedThreads::Type Curr
 			FSkeletalMeshRenderData* RenderData = SkeletalMesh ? SkeletalMesh->GetResourceForRendering() : nullptr;
 			// Or if skeletal mesh / render data is invalid
 			bRemove = bRemove ? true : (RenderData == nullptr);
-				
+
 			if (!bRemove)
 			{	
 				bool bAllBuffersReady = true;
@@ -315,6 +350,28 @@ FName FSkinWeightProfileManagerTickFunction::DiagnosticContext(bool bDetailed)
 	return FName("FSkinWeightProfileManager");
 }
 
+ENamedThreads::Type FSkinWeightProfileManagerAsyncTask::GetDesiredThread()
+{
+#if WITH_EDITOR
+	// Force task to run on GT since it can cause a stall waiting for RT
+	return ENamedThreads::GameThread;
+#else
+
+	if (CVarForceSkinWeightProfileManagerAsyncTaskOnGT.GetValueOnAnyThread())
+	{
+    	return ENamedThreads::GameThread;
+	}
+
+#if PLATFORM_ANDROID
+	    return IsRunningRHIInSeparateThread() ? ENamedThreads::RHIThread : ENamedThreads::ActualRenderingThread;
+#else
+		return ENamedThreads::AnyBackgroundHiPriTask;
+#endif
+
+#endif 		
+}
+
+
 void FSkinWeightProfileManagerAsyncTask::DoTask(ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent)
 {
 #if PROFILE_SKIN_WEIGHT_MANAGER 
@@ -332,14 +389,25 @@ void FSkinWeightProfileManagerAsyncTask::DoTask(ENamedThreads::Type CurrentThrea
 		const FSetProfileRequest& Request = OwnerRequests[RequestIndex];
 		if (const USkeletalMesh* SkeletalMesh = Request.WeakSkeletalMesh.Get())
 		{
+			if (GSkipHasPendingInitOrStreamingSkeletalMesh && SkeletalMesh->HasPendingInitOrStreaming()) continue;
+
 			if (FSkeletalMeshRenderData* RenderData = SkeletalMesh->GetResourceForRendering())
 			{
 				for (const int32 LODIndex : Request.LODIndices)
 				{
 					FSkeletalMeshLODRenderData& LODRenderData = RenderData->LODRenderData[LODIndex];
 					FSkinWeightProfilesData& SkinweightData = LODRenderData.SkinWeightProfilesData;
+
+					// Don't try to initialize or do a GPU readback for a profile that's already completed.
+					if (FSkinWeightProfileManager::HandleDelayedLoads() && SkinweightData.HasProfileStack(Request.ProfileStack))
+					{
+						continue;
+					}
 					
-					if (!!GAllowCPU && LODRenderData.SkinWeightVertexBuffer.GetNeedsCPUAccess())
+					// If we have CPU-side weights available, use them right away.
+					if (FSkinWeightProfileManager::AllowCPU() &&
+						((FSkinWeightProfileManager::HandleDelayedLoads() && LODRenderData.SkinWeightVertexBuffer.GetDataVertexBuffer()->IsWeightDataValid()) ||
+						(!FSkinWeightProfileManager::HandleDelayedLoads() && LODRenderData.SkinWeightVertexBuffer.GetNeedsCPUAccess())))
 					{
 						SkinweightData.InitialiseProfileBuffer(Request.ProfileStack);
 					}
@@ -366,4 +434,3 @@ void FSkinWeightProfileManagerAsyncTask::DoTask(ENamedThreads::Type CurrentThrea
 		}
 	}
 }
-

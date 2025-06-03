@@ -13,6 +13,7 @@
 
 // Forward Declarations
 class UMetaSoundBuilderBase;
+class UMetaSoundEditorBuilderListener;
 class UMetasoundEditorGraphMember;
 class UMetasoundEditorGraphMemberDefaultLiteral;
 
@@ -77,8 +78,10 @@ public:
 		UPARAM(DisplayName = "Location") const FVector2D& InLocation,
 		EMetaSoundBuilderResult& OutResult);
 
-	// Initialize the UObject asset, with an optional MetaSound to be referenced if the asset is a preset
-	void InitAsset(UObject& InNewMetaSound, UObject* InReferencedMetaSound = nullptr);
+	// Initialize the UObject asset
+	// with an optional MetaSound to be referenced if the asset is a preset
+	// and optionally clearing the existing MetaSound document (for the case of duplicated assets) 
+	void InitAsset(UObject& InNewMetaSound, UObject* InReferencedMetaSound = nullptr, const bool bClearDocument = false);
 
 	UE_DEPRECATED(5.5, "EdGraph is now transiently generated and privately managed for asset editor use only.")
 	void InitEdGraph(UObject& InMetaSound);
@@ -88,6 +91,10 @@ public:
 	bool IsPageAuditionPlatformCookTarget(FName InPageName) const;
 	bool IsPageAuditionPlatformCookTarget(const FGuid& InPageID) const;
 
+	// Add a builder listener for a builder which is used to add and remove custom editor builder delegates.
+	UFUNCTION(BlueprintCallable, Category = "Audio|MetaSound|Builder|Editor", meta = (ExpandEnumAsExecs = "OutResult"))
+	UPARAM(DisplayName = "Builder Listener") UMetaSoundEditorBuilderListener* AddBuilderDelegateListener(UMetaSoundBuilderBase* InBuilder, EMetaSoundBuilderResult& OutResult);
+	
 	// Wraps RegisterGraphWithFrontend logic in Frontend with any additional logic required to refresh editor & respective editor object state.
 	// @param InMetaSound - MetaSound to register
 	// @param bInForceSynchronize - Forces the synchronize flag for all open graphs being registered by this call (all referenced graphs and

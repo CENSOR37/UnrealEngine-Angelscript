@@ -31,6 +31,12 @@
 	DETOURED_FUNCTIONS_UCRTBASE \
 	DETOURED_FUNCTIONS_RPCRT4 \
 
+#if defined(_M_ARM64)
+#define DETOURED_FUNCTION_X64(x)
+#else
+#define DETOURED_FUNCTION_X64(x) DETOURED_FUNCTION(x)
+#endif
+
 #define DETOURED_FUNCTIONS_KERNELBASE \
 	DETOURED_FUNCTION(GetCommandLineW) \
 	DETOURED_FUNCTION(GetCurrentDirectoryW) \
@@ -59,9 +65,13 @@
 	DETOURED_FUNCTION(GetFileType) \
 	DETOURED_FUNCTION(GetLongPathNameW) \
 	DETOURED_FUNCTION(GetFullPathNameW) \
+	DETOURED_FUNCTION(GetFullPathNameA) \
 	DETOURED_FUNCTION(GetVolumePathNameW) \
 	DETOURED_FUNCTION(GetModuleFileNameW) \
 	DETOURED_FUNCTION(GetModuleFileNameExW) \
+	DETOURED_FUNCTION(GetModuleFileNameA) \
+	DETOURED_FUNCTION(GetModuleFileNameExA) \
+	DETOURED_FUNCTION(GetModuleHandleExW) \
 	DETOURED_FUNCTION(GetFileAttributesW) \
 	DETOURED_FUNCTION(SetFileAttributesW) \
 	DETOURED_FUNCTION(GetFileAttributesExW) \
@@ -74,6 +84,8 @@
 	DETOURED_FUNCTION(FindFirstFileW) \
 	DETOURED_FUNCTION(FindFirstFileExW) \
 	DETOURED_FUNCTION(FindNextFileW) \
+	DETOURED_FUNCTION(FindFirstFileA) \
+	DETOURED_FUNCTION(FindNextFileA) \
 	DETOURED_FUNCTION(FindClose) \
 	DETOURED_FUNCTION(SetFileInformationByHandle) \
 	DETOURED_FUNCTION(CreateFileMappingW) \
@@ -100,7 +112,7 @@
 	DETOURED_FUNCTION(GetVolumeInformationW) \
 	DETOURED_FUNCTION(GetUserDefaultUILanguage) \
 	DETOURED_FUNCTION(GetThreadPreferredUILanguages) \
-	DETOURED_FUNCTION(GetConsoleTitleW) \
+	DETOURED_FUNCTION_X64(GetConsoleTitleW) \
 	DETOURED_FUNCTION(WaitForSingleObject) \
 	DETOURED_FUNCTION(WaitForSingleObjectEx) \
 	DETOURED_FUNCTION(WaitForMultipleObjects) \
@@ -130,6 +142,7 @@
 	DETOURED_FUNCTION(NtQueryVolumeInformationFile) \
 	DETOURED_FUNCTION(NtQueryInformationFile) \
 	DETOURED_FUNCTION(NtQueryDirectoryFile) \
+	DETOURED_FUNCTION(NtQueryFullAttributesFile) \
 	DETOURED_FUNCTION(NtQueryObject) \
 	DETOURED_FUNCTION(NtQueryInformationProcess) \
 	DETOURED_FUNCTION(NtSetInformationFile) \
@@ -144,6 +157,12 @@
 #define DETOURED_FUNCTIONS_SHLWAPI \
 	DETOURED_FUNCTIONS_SHLWAPI_DEBUG
 
+#if !defined(__clang__)
+#define DETOURED_WSPLITPATH DETOURED_FUNCTION(_wsplitpath_s)
+#else
+#define DETOURED_WSPLITPATH
+#endif
+
 #define DETOURED_FUNCTIONS_UCRTBASE \
 	DETOURED_FUNCTION(_wgetcwd) \
 	DETOURED_FUNCTION(_wfullpath) \
@@ -152,10 +171,10 @@
 	DETOURED_FUNCTION(_waccess_s) \
 	DETOURED_FUNCTION(_wspawnl) \
 	DETOURED_FUNCTION(_get_osfhandle) \
-	DETOURED_FUNCTION(_isatty) \
 	DETOURED_FUNCTION(_write) \
 	DETOURED_FUNCTION(fputs) \
-	DETOURED_FUNCTION(_wsplitpath_s) \
+	DETOURED_FUNCTION_X64(_isatty) \
+	DETOURED_WSPLITPATH \
 	DETOURED_FUNCTIONS_UCRTBASE_DEBUG \
 
 #if UBA_SUPPORT_MSPDBSRV
@@ -190,17 +209,21 @@
 	DETOURED_FUNCTION(_aligned_offset_recalloc) \
 	DETOURED_FUNCTION(_dupenv_s) \
 	DETOURED_FUNCTION(_wdupenv_s) \
+	DETOURED_FUNCTION(_free_base) \
+	DETOURED_FUNCTIONS_MEMORY_DEBUG \
+
+// All these are calling above functions on wine
+#define DETOURED_FUNCTIONS_MEMORY_NON_WINE \
 	DETOURED_FUNCTION(_malloc_base) \
 	DETOURED_FUNCTION(_calloc_base) \
 	DETOURED_FUNCTION(_realloc_base) \
-	DETOURED_FUNCTION(_free_base) \
 	DETOURED_FUNCTION(_expand_base) \
 	DETOURED_FUNCTION(_msize_base) \
 	DETOURED_FUNCTION(_recalloc_base) \
-	DETOURED_FUNCTIONS_MEMORY_DEBUG \
 
 #else
 #define DETOURED_FUNCTIONS_MEMORY
+#define DETOURED_FUNCTIONS_MEMORY_NON_WINE
 #endif
 
 #if defined(DETOURED_INCLUDE_DEBUG)
@@ -208,9 +231,11 @@
 #define DETOURED_FUNCTIONS_KERNELBASE_DEBUG \
 	DETOURED_FUNCTION(GetCommandLineA) \
 	DETOURED_FUNCTION(FreeLibrary) \
+	DETOURED_FUNCTION(RegOpenKeyW) \
 	DETOURED_FUNCTION(RegOpenKeyExW) \
-	DETOURED_FUNCTION(SetLastError) \
-	DETOURED_FUNCTION(GetLastError) \
+	DETOURED_FUNCTION(RegCreateKeyExW) \
+	DETOURED_FUNCTION_X64(SetLastError) \
+	DETOURED_FUNCTION_X64(GetLastError) \
 	DETOURED_FUNCTION(RegOpenKeyExA) \
 	DETOURED_FUNCTION(RegCloseKey) \
 	DETOURED_FUNCTION(IsValidCodePage) \
@@ -225,7 +250,6 @@
 	DETOURED_FUNCTION(SetConsoleTextAttribute) \
 	DETOURED_FUNCTION(SetConsoleTitleW) \
 	DETOURED_FUNCTION(CreateConsoleScreenBuffer) \
-	DETOURED_FUNCTION(CreatePseudoConsole) \
 	DETOURED_FUNCTION(CreateProcessAsUserW) \
 	DETOURED_FUNCTION(SetConsoleCtrlHandler) \
 	DETOURED_FUNCTION(GetConsoleOutputCP) \
@@ -234,12 +258,10 @@
 	DETOURED_FUNCTION(GetUserDefaultLocaleName) \
 	DETOURED_FUNCTION(GetDiskFreeSpaceExA) \
 	DETOURED_FUNCTION(GetLongPathNameA) \
-	DETOURED_FUNCTION(GetFullPathNameA) \
+	DETOURED_FUNCTION(GetVolumePathNameA) \
 	DETOURED_FUNCTION(GetFileAttributesA) \
 	DETOURED_FUNCTION(GetFileAttributesExA) \
-	DETOURED_FUNCTION(LoadLibraryW) \
-	DETOURED_FUNCTION(GetModuleFileNameA) \
-	DETOURED_FUNCTION(GetModuleFileNameExA) \
+	DETOURED_FUNCTION_X64(LoadLibraryW) \
 	DETOURED_FUNCTION(GetModuleBaseNameA) \
 	DETOURED_FUNCTION(GetModuleBaseNameW) \
 	DETOURED_FUNCTION(SetUnhandledExceptionFilter) \
@@ -292,13 +314,14 @@
 	DETOURED_FUNCTION(OpenFileMappingA) \
 	DETOURED_FUNCTION(GetMappedFileNameW) \
 	DETOURED_FUNCTION(IsProcessorFeaturePresent) \
+	DETOURED_FUNCTION(UnmapViewOfFile2) \
 	//DETOURED_FUNCTION(VirtualFree) \
 	//DETOURED_FUNCTION(BaseThreadInitThunk) \
 	//DETOURED_FUNCTION(VirtualAllocEx) \
 	//DETOURED_FUNCTION(CryptCreateHash) \
 	//DETOURED_FUNCTION(CryptHashData) \
 	//DETOURED_FUNCTION(CreateFileMapping2) \
-	//DETOURED_FUNCTION(CreateFileMappingNumaW) \
+	//DETOURED_FUNCTION(CreateFileMappingNumaW)
 
 #define DETOURED_FUNCTIONS_KERNEL32_DEBUG \
 
@@ -306,8 +329,8 @@
 	DETOURED_FUNCTION(RtlAllocateHeap) \
 	DETOURED_FUNCTION(RtlReAllocateHeap) \
 	DETOURED_FUNCTION(RtlValidateHeap) \
+	DETOURED_FUNCTION(RtlDosPathNameToNtPathName_U_WithStatus) \
 	DETOURED_FUNCTION(NtCreateIoCompletion) \
-	DETOURED_FUNCTION(NtQueryFullAttributesFile) \
 	DETOURED_FUNCTION(NtFlushBuffersFileEx) \
 	DETOURED_FUNCTION(NtReadFile) \
 	DETOURED_FUNCTION(NtAlpcCreatePort) \
@@ -319,7 +342,7 @@
 	DETOURED_FUNCTION(ZwQueryDirectoryFile) \
 	//DETOURED_FUNCTION(ZwCreateFile) \
 	//DETOURED_FUNCTION(ZwOpenFile) \
-	//DETOURED_FUNCTION(RtlAllocateHeap) \
+	//DETOURED_FUNCTION(RtlAllocateHeap)
 
 #define DETOURED_FUNCTIONS_SHLWAPI_DEBUG \
 	DETOURED_FUNCTION(PathFindFileNameW) \
@@ -338,12 +361,12 @@
 	DETOURED_FUNCTION(_wmakepath_s) \
 	DETOURED_FUNCTION(_getcwd) \
 	//DETOURED_FUNCTION(_wsopen_s) \
-	//DETOURED_FUNCTION(_fileno) \
+	//DETOURED_FUNCTION(_fileno)
 
 #if UBA_USE_MIMALLOC
 #define DETOURED_FUNCTIONS_MEMORY_DEBUG \
 	DETOURED_FUNCTION(_aligned_msize) \
-	//DETOURED_FUNCTION(_free_dbg) \
+	//DETOURED_FUNCTION(_free_dbg)
 
 #endif
 
@@ -378,14 +401,20 @@ extern "C" {
 	NTSTATUS NTAPI NtAlpcCreatePortSection(HANDLE PortHandle, ULONG Flags, HANDLE SectionHandle, SIZE_T SectionSize, PHANDLE AlpcSectionHandle, PSIZE_T ActualSectionSize);
 	NTSTATUS NTAPI NtAlpcSendWaitReceivePort(HANDLE PortHandle, DWORD Flags, PPORT_MESSAGE SendMessage_, PALPC_MESSAGE_ATTRIBUTES SendMessageAttributes, PPORT_MESSAGE ReceiveMessage, PSIZE_T BufferLength, PALPC_MESSAGE_ATTRIBUTES ReceiveMessageAttributes, PLARGE_INTEGER Timeout);
 	NTSTATUS NTAPI NtAlpcDisconnectPort(HANDLE PortHandle, ULONG Flags);
+	NTSTATUS NTAPI NtExtendSection(HANDLE, PLARGE_INTEGER);
 	NTSTATUS NTAPI ZwCreateFile(PHANDLE FileHandle, ACCESS_MASK DesiredAccess, POBJECT_ATTRIBUTES ObjectAttributes, PIO_STATUS_BLOCK IoStatusBlock, PLARGE_INTEGER AllocationSize, ULONG FileAttributes, ULONG ShareAccess, ULONG CreateDisposition, ULONG CreateOptions, PVOID EaBuffer, ULONG EaLength);
 	NTSTATUS NTAPI ZwOpenFile(PHANDLE FileHandle, ACCESS_MASK DesiredAccess, POBJECT_ATTRIBUTES ObjectAttributes, PIO_STATUS_BLOCK IoStatusBlock, ULONG ShareAccess, ULONG OpenOptions);
+	NTSTATUS NTAPI ZwClose(HANDLE Handle);
+	NTSTATUS NTAPI ZwMapViewOfSection(HANDLE SectionHandle, HANDLE ProcessHandle, PVOID* BaseAddress, ULONG_PTR ZeroBits, SIZE_T CommitSize, PLARGE_INTEGER SectionOffset, PSIZE_T ViewSize, DWORD InheritDisposition, ULONG AllocationType, ULONG Win32Protect);
+	NTSTATUS NTAPI ZwCreateSection(PHANDLE SectionHandle, ACCESS_MASK DesiredAccess, POBJECT_ATTRIBUTES ObjectAttributes, PLARGE_INTEGER MaximumSize, ULONG SectionPageProtection, ULONG AllocationAttributes, HANDLE FileHandle);
 	NTSTATUS NTAPI ZwQueryDirectoryFile(HANDLE FileHandle, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext, PIO_STATUS_BLOCK IoStatusBlock, PVOID FileInformation, ULONG Length, FILE_INFORMATION_CLASS FileInformationClass, BOOLEAN ReturnSingleEntry, PUNICODE_STRING FileName, BOOLEAN RestartScan);
 	NTSTATUS NTAPI ZwSetInformationFile(HANDLE FileHandle,PIO_STATUS_BLOCK IoStatusBlock, PVOID FileInformation, ULONG Length, FILE_INFORMATION_CLASS FileInformationClass);
 	PVOID WINAPI ResolveDelayLoadedAPI(PVOID ParentModuleBase, PCIMAGE_DELAYLOAD_DESCRIPTOR DelayloadDescriptor, void* FailureDllHook, void* FailureSystemHook, PIMAGE_THUNK_DATA ThunkAddress, ULONG Flags);
 	void WINAPI RtlExitUserThread(ULONG);
 	BOOLEAN NTAPI RtlFreeHeap(PVOID HeapHandle, ULONG Flags, PVOID HeapBase);
 	BOOLEAN NTAPI RtlValidateHeap(HANDLE HeapPtr, ULONG Flags, PVOID Block);
+	NTSTATUS NTAPI RtlDosPathNameToNtPathName_U_WithStatus(PCWSTR dos_path, PUNICODE_STRING ntpath, PWSTR* file_part, VOID* reserved);
+
 	PVOID NTAPI RtlAllocateHeap( PVOID HeapHandle, ULONG Flags, SIZE_T Size);
 	PVOID NTAPI RtlReAllocateHeap(PVOID HeapHandle, ULONG Flags, PVOID BaseAddress, SIZE_T Size);
 	SIZE_T NTAPI RtlSizeHeap(HANDLE HeapPtr, ULONG Flags, PVOID Ptr);

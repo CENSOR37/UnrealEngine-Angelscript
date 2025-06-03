@@ -10,6 +10,7 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.Serialization;
 using System.Runtime.Versioning;
 using System.Text;
@@ -2250,11 +2251,11 @@ namespace AutomationTool
 				}
 				else
 				{
-					if (RuntimePlatform.IsMac)
+					if (OperatingSystem.IsMacOS())
 					{
 						CachedRootBuildStorageDirectory = CombinePaths("/Volumes", "Builds");
 					}
-					else if (RuntimePlatform.IsLinux)
+					else if (OperatingSystem.IsLinux())
 					{
 						CachedRootBuildStorageDirectory = CombinePaths("/mnt", "Builds");
 					}
@@ -2298,35 +2299,47 @@ namespace AutomationTool
 			return false;
 		}
 
-		public static void CleanFormalBuilds(string ParentDir, string SearchPattern, int MaximumDaysToKeepTempStorage = 4)
+		public static void CleanFormalBuilds(string ParentDir, string SearchPattern, double MaximumDaysToKeepTempStorage = 4, int maxParallelDeletes = 4)
 		{
 			if (!IsBuildMachine || !ParentDir.StartsWith(RootBuildStorageDirectory()))
 			{
 				return;
 			}
-			try
+			DirectoryInfo DirInfo = new DirectoryInfo(ParentDir);
+			Logger.LogInformation("Looking for directories to delete in {ParentDir}", ParentDir);
+			List<DirectoryInfo> BuildsToClean = new List<DirectoryInfo>();
+			foreach (DirectoryInfo ThisDirInfo in DirInfo.EnumerateDirectories(SearchPattern))
 			{
-				DirectoryInfo DirInfo = new DirectoryInfo(ParentDir);
-				Logger.LogInformation("Looking for directories to delete in {ParentDir}", ParentDir);
-				foreach (DirectoryInfo ThisDirInfo in DirInfo.EnumerateDirectories(SearchPattern))
+				double AgeDays = (DateTime.UtcNow - ThisDirInfo.CreationTimeUtc).TotalDays;
+				if (AgeDays > MaximumDaysToKeepTempStorage)
 				{
-					double AgeDays = (DateTime.UtcNow - ThisDirInfo.CreationTimeUtc).TotalDays;
-					if (AgeDays > MaximumDaysToKeepTempStorage)
-					{
-						Logger.LogInformation("Deleting formal build directory {Directory}, because it is {Age} days old (maximum {MaximumDaysToKeepTempStorage}).", ThisDirInfo.FullName, (int)AgeDays, MaximumDaysToKeepTempStorage);
-						DeleteDirectory_NoExceptions(true, ThisDirInfo.FullName);
-					}
-					else
-					{
-						Logger.LogDebug("Not deleting formal build directory {Directory}, because it is {Age} days old (maximum {MaximumDaysToKeepTempStorage}).", ThisDirInfo.FullName, (int)AgeDays, MaximumDaysToKeepTempStorage);
-					}
+					Logger.LogInformation("Marking formal build for delete directory {Directory}, because it is {Age} days old (maximum {MaximumDaysToKeepTempStorage}).", ThisDirInfo.FullName, AgeDays, MaximumDaysToKeepTempStorage);
+					BuildsToClean.Add(new DirectoryInfo(ThisDirInfo.FullName));
+				}
+				else
+				{
+					Logger.LogDebug("Not deleting formal build directory {Directory}, because it is {Age} days old (maximum {MaximumDaysToKeepTempStorage}).", ThisDirInfo.FullName, AgeDays, MaximumDaysToKeepTempStorage);
 				}
 			}
-			catch (Exception Ex)
+
+			Parallel.ForEach(BuildsToClean, new ParallelOptions() { MaxDegreeOfParallelism = maxParallelDeletes }, (buildName, CancelToken) =>
 			{
-				Logger.LogWarning("Unable to clean formal builds from directory: {ParentDir}", ParentDir);
-				Logger.LogWarning(Ex, " Exception was {Exception}", LogUtils.FormatException(Ex));
-			}
+				try
+				{
+					Logger.LogInformation("Deleting {Path}", buildName.FullName);
+					Stopwatch Timer = Stopwatch.StartNew();
+
+					DeleteDirectory_NoExceptions(false, buildName.FullName);
+
+					Timer.Stop();
+					Logger.LogInformation("{Time} time spent deleting {Path}", Timer.Elapsed, buildName.FullName);
+				}
+				catch (System.Exception Ex)
+				{
+					Logger.LogWarning("Failed to delete {Path} due to error: {Exception}", buildName.FullName, LogUtils.FormatException(Ex));
+					Logger.LogWarning(Ex, " Exception was {Exception}", LogUtils.FormatException(Ex));
+				}
+			});
 		}
 
 
@@ -2465,7 +2478,7 @@ namespace AutomationTool
 		public static IEnumerable<string> LegacyUnzipFiles(string ZipFileName, string BaseDirectory, bool OverwriteFiles = true)
 		{
 			List<string> OutputFileNames = new List<string>();
-			if (!RuntimePlatform.IsWindows)
+			if (!OperatingSystem.IsWindows())
 			{
 				CommandUtils.CreateDirectory(BaseDirectory);
 
@@ -3052,13 +3065,17 @@ namespace AutomationTool
 		[SupportedOSPlatform("windows")]
 		public static void Sign(List<FileReference> Files, SignatureType SignatureType, bool AllowMultipleSignatures = true, string Description = null, bool RunInParallel = false)
 		{
-			const int MaxAttempts = 6;
+			const int MaxAttempts = 10;
 			string SignToolPath = GetSignToolPath();
 			string DescriptionArg = String.IsNullOrEmpty(Description) ? "" : $"/d \"{Description}\"";
 			string SpecificStoreArg = bUseMachineStoreForCertificates ? " /sm" : "";
 			string MultipleSignatureArg = AllowMultipleSignatures ? " /as" : "";
 			string SHA1TimestampArg = " /tr";
 			string SHA256TimestampArg = " /tr";
+
+			ICodeSignHelper SigningHelper = CodeSignHelper.FindHelper(SignToolPath);
+
+			SigningHelper?.Validate(Logger);
 
 			List<Task> SignTaskList = new List<Task>();
 
@@ -3071,7 +3088,7 @@ namespace AutomationTool
 				StringBuilder FileList = new StringBuilder();
 				if (SignatureType == SignatureType.SHA1)
 				{
-					CommandLine.Append($"sign{SpecificStoreArg} /a /fd sha1 /td sha1 /n \"{SigningIdentity}\" /v {MultipleSignatureArg} {DescriptionArg}");
+					CommandLine.Append($"sign{SpecificStoreArg} /a /fd sha1 /td sha256 /n \"{SigningIdentity}\" /v {MultipleSignatureArg} {DescriptionArg}");
 				}
 				else if (SignatureType == SignatureType.SHA256)
 				{
@@ -3097,6 +3114,7 @@ namespace AutomationTool
 
 				Action SignToolAction = new Action(() =>
 				{
+					double TaskTimerLimit = 180.0;
 					Stopwatch TaskTimer = Stopwatch.StartNew();
 					for (int Attempts = 0; ; ++Attempts)
 					{
@@ -3127,7 +3145,17 @@ namespace AutomationTool
 							break;
 						}
 
-						if (TaskTimer.Elapsed.TotalMinutes > 3.0 && Attempts >= MaxAttempts)
+						if (SigningHelper != null && !SigningHelper.IsHealthy(Result, Logger))
+						{
+							Stopwatch FixTimer = Stopwatch.StartNew();
+
+							SigningHelper.Fix(Attempts, Logger);
+
+							//  Push out the max time.
+							TaskTimerLimit += FixTimer.Elapsed.TotalSeconds;
+						}
+
+						if (TaskTimer.Elapsed.TotalSeconds > TaskTimerLimit && Attempts > MaxAttempts)
 						{
 							throw new AutomationException($"Failed to sign files {Attempts} times over a period of {TaskTimer.Elapsed}");
 						}
@@ -3180,6 +3208,68 @@ namespace AutomationTool
 		}
 	}
 
+	public class CodeSignHelper
+	{
+		private static ICodeSignHelper HelperClass = null;
+
+		public static ICodeSignHelper FindHelper(string SignToolPath)
+		{
+			if (HelperClass == null)
+			{
+				// Find and load the first helper class
+				Assembly[] LoadedAssemblies = AppDomain.CurrentDomain.GetAssemblies();
+				foreach (var Dll in LoadedAssemblies)
+				{
+					Type[] AllTypes = Dll.SafeGetLoadedTypes();
+					foreach (var PotentialConfigType in AllTypes.Where(x => !x.IsAbstract && x != typeof(ICodeSignHelper) && typeof(ICodeSignHelper).IsAssignableFrom(x)))
+					{
+						try
+						{
+							ICodeSignHelper NewHelper = Activator.CreateInstance(PotentialConfigType) as ICodeSignHelper;
+							if (NewHelper != null)
+							{
+								NewHelper.Initialize(SignToolPath);
+								HelperClass = NewHelper;
+								break;
+							}
+						}
+						catch (Exception Ex)
+						{
+							var Inner = Ex.InnerException;
+							while (null != Inner)
+							{
+								Logger.LogWarning("Exception encountered creating HelperClass [{Name}] with error: {Message}", PotentialConfigType.Name, Inner.Message);
+								Inner = Inner.InnerException;
+							}
+							Logger.LogWarning("Unable to create HelperClass [{Name}] with error: {Message} \n {Trace}", PotentialConfigType.Name, Ex.Message, Ex.StackTrace);
+						}
+
+						if (HelperClass != null)
+						{
+							break;
+						}
+					}
+				}
+			}
+
+			return HelperClass;
+		}
+	}
+
+	/// <summary>
+	/// Interface helper class handle signing as a service environments
+	/// 
+	/// Implement a custom class for any provides
+	/// </summary>
+	public interface ICodeSignHelper
+	{
+		public void Initialize(string SignToolPath);
+		public bool Validate(ILogger Logger);
+		public bool IsHealthy(IProcessResult Result, ILogger Logger);
+		public bool IsFixing();
+		public bool Fix(int SignAttempt, ILogger Logger);
+	}
+
 	/// <summary>
 	/// Code signing
 	/// </summary>
@@ -3228,11 +3318,14 @@ namespace AutomationTool
 
 			TargetFileInfo.IsReadOnly = false;
 
-			CodeSignWindows.Sign(new FileReference(TargetFileInfo), CodeSignWindows.SignatureType.SHA1, Description: Description);
 			// MSI files can only have one signature; prefer SHA1 for compatibility, so don't run SHA256 on msi files.
 			if (!TargetFileInfo.FullName.EndsWith(".msi", StringComparison.InvariantCultureIgnoreCase))
 			{
 				CodeSignWindows.Sign(new FileReference(TargetFileInfo), CodeSignWindows.SignatureType.SHA256, Description: Description);
+			}
+			else
+			{
+				CodeSignWindows.Sign(new FileReference(TargetFileInfo), CodeSignWindows.SignatureType.SHA1, AllowMultipleSignatures: false, Description: Description);
 			}
 		}
 
@@ -3425,8 +3518,17 @@ namespace AutomationTool
 					FinalFiles.Add(new FileReference(TargetFileInfo));
 				}
 			}
-			CodeSignWindows.Sign(FinalFiles, CodeSignWindows.SignatureType.SHA1, !FinalFiles.Any(x => x.HasExtension(".msi")), Description: Description, bRunInParallel); // By default we append signatures, but disable if there are MSI files in the list
-			CodeSignWindows.Sign(FinalFiles.Where(x => !x.HasExtension(".msi")).ToList(), CodeSignWindows.SignatureType.SHA256, Description: Description, RunInParallel: bRunInParallel); // MSI files can only have one signature; prefer SHA1 for compatibility
+
+			if (FinalFiles.Any(x => x.HasExtension(".msi")))
+			{
+				// If an MSI is in the list fallback to SHA1
+				CodeSignWindows.Sign(FinalFiles, CodeSignWindows.SignatureType.SHA1, AllowMultipleSignatures: false, Description: Description, RunInParallel: bRunInParallel);
+			}
+			else
+			{
+				CodeSignWindows.Sign(FinalFiles, CodeSignWindows.SignatureType.SHA256, Description: Description, RunInParallel: bRunInParallel);
+			}
+
 		}
 	}
 

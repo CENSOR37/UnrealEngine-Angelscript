@@ -1,4 +1,4 @@
-import { Checkbox, ComboBox, ContextualMenuItemType, DefaultButton, DirectionalHint, Dropdown, DropdownMenuItemType, IComboBoxOption, IContextualMenuItem, IContextualMenuProps, IDropdownOption, Icon, IconButton, Label, MessageBar, MessageBarType, Modal, Pivot, PivotItem, PrimaryButton, ScrollablePane, ScrollbarVisibility, Spinner, SpinnerSize, Stack, TagPicker, Text, TextField, TooltipHost, ValidationState } from "@fluentui/react";
+import { Checkbox, ComboBox, ContextualMenuItemType, DefaultButton, DirectionalHint, Dropdown, DropdownMenuItemType, IComboBoxOption, IContextualMenuItem, IContextualMenuProps, IDropdownOption, ITag, Icon, IconButton, Label, MessageBar, MessageBarType, Modal, Pivot, PivotItem, PrimaryButton, ScrollablePane, ScrollbarVisibility, Spinner, SpinnerSize, Stack, TagPicker, Text, TextField, TooltipHost, ValidationState } from "@fluentui/react";
 import { useConst } from '@fluentui/react-hooks';
 import { ITextField } from "@fluentui/react/lib-commonjs/TextField";
 import Markdown from "markdown-to-jsx";
@@ -27,6 +27,8 @@ type ValidationError = {
 
 const parameterWidth = 667;
 const parameterGap = 6;
+
+const LONG_LIST_PARAMETER_THRESHOLD = 50; // List parameters with more than this many items will become a `LongListParamater` automatically
 
 type NewBuildMode = "Basic" | "Advanced";
 
@@ -638,7 +640,7 @@ class BuildOptions {
          switch (p.type) {
             case ParameterType.Bool:
                const b = p as BoolParameterData;
-               if (this.parameters[b.id] === "true") {
+               if (this.parameters[b.id]?.toLowerCase() === "true") {
                   if (b.argumentIfEnabled) {
                      allArgs.push(b.argumentIfEnabled);
                   }
@@ -672,7 +674,7 @@ class BuildOptions {
                list.items.forEach(i => {
                   allArgs = [];
 
-                  if (this.parameters[i.id] === "true") {
+                  if (this.parameters[i.id]?.toLowerCase() === "true") {
                      if (i.argumentIfEnabled) {
                         allArgs.push(i.argumentIfEnabled);
                      }
@@ -1031,7 +1033,7 @@ const BoolParameter: React.FC<{ param: BoolParameterData, disabled?: boolean }> 
       <Checkbox key={key}
          label={param.label}
          disabled={options.readOnly || disabled}
-         checked={options.parameters[param.id] == "true"}
+         checked={options.parameters[param.id]?.toLowerCase() === "true"}
          onChange={(ev, value) => {
             ev?.preventDefault();
             options.onBooleanChanged(param.id, value ?? false);
@@ -1093,7 +1095,7 @@ const TagPickerParameter: React.FC<{ param: ListParameterData, disabled?: boolea
    });
 
    const selectedItems = allItems.filter(item => {
-      return options.parameters[item.itemData.id] === "true";
+      return options.parameters[item.itemData.id]?.toLowerCase() === "true";
    });
 
    // tag picker
@@ -1146,7 +1148,7 @@ const BasicListParameter: React.FC<{ param: ListParameterData, disabled?: boolea
       doptions.push({
          key: item.id,
          text: item.text,
-         selected: options.parameters[item.id] === "true"
+         selected: options.parameters[item.id]?.toLowerCase() === "true"
       });
    });
 
@@ -1215,7 +1217,7 @@ const MultiListParameter: React.FC<{ param: ListParameterData, disabled?: boolea
       param.items.forEach(item => {
          if (item.group === group) {
             const key = item.id;
-            const selected = options.parameters[item.id] === "true"
+            const selected = options.parameters[item.id]?.toLowerCase() === "true"
             if (selected) {
                selectedKeys.push(key);
             }
@@ -1280,12 +1282,94 @@ const MultiListParameter: React.FC<{ param: ListParameterData, disabled?: boolea
    />;
 })
 
+type PickerItem = {
+   itemData: ListParameterItemData;
+   key: string;
+   name: string;
+}
+const LongListParameter: React.FC<{ param: ListParameterData, disabled?: boolean, allowSelectFilter?: (item: PickerItem) => boolean, allowMultiple: boolean }> = observer(({ param, disabled, allowSelectFilter, allowMultiple }) => {
+
+   const options = BuildOptions.get();
+
+   options.subscribeToParameterChange();
+
+   const key = `parameter_key_${param.label}` + `_${options.currentRenderKey}`;
+
+   const allItems: Map<ITag['key'], PickerItem> = new Map( param.items.map( item => {
+      return [
+         item.text, 
+         {
+            itemData: item,
+            key: item.text,
+            name: item.text
+         }
+      ]
+   }) );
+
+   const selectFilter = allowSelectFilter ?? (( item: PickerItem ) => {
+      return !(item.name.startsWith("**") && item.name.endsWith( "**" ));
+   });
+   const selectedItems = allItems.values().filter(item => {
+         return options.parameters[item.itemData.id]?.toLowerCase() === "true" && selectFilter( item );
+      })
+      .toArray();
+
+   // tag picker
+   return <Stack key={key}>
+      <Label>
+         {param.label}
+      </Label>
+      <TagPicker
+         disabled={options.readOnly || disabled}
+         onResolveSuggestions={(filter, selected) => {
+            return allItems.values().filter(i => {
+                  return !selected?.find(s => i.key === s.key) && i.name.toLowerCase().indexOf(filter.toLowerCase()) !== -1;
+               })
+               .toArray();
+         }}
+
+         onEmptyResolveSuggestions={(selected) => {
+            return allItems.values().filter(i => {
+                  return !selected?.find(s => i.key === s.key);
+               })
+               .toArray();
+         }}
+
+         selectedItems={selectedItems}
+
+         onChange={(item_tags?) => {
+            
+            if ( item_tags ) {
+
+               // Get the items for all selected tags for filtering 
+               const selected_items = item_tags.map( tag => allItems.get( tag.key ) ).filter( item => item !== undefined );
+
+               let filtered_items = selected_items.filter( item => selectFilter( item ) );
+               if( !allowMultiple ) {
+                  // Keep the last item which passed the filter list as it's most likely to be the newest (need more selection metadata to perform accurately)
+                  filtered_items = [ filtered_items[ filtered_items.length - 1 ] ];
+               }
+
+               // Update all tags
+               for( const [key, item] of allItems ) {
+                  const was_selected    = filtered_items.find( selected_item => key === selected_item?.key ) !== undefined;
+                  const can_be_selected = selectFilter( item );
+                  
+                  options.onListItemChanged( item.itemData.id, was_selected && can_be_selected );
+               }
+            }
+            options.onListItemsUpdated();
+         }}
+      />
+   </Stack>;
+})
 
 const ListParameter: React.FC<{ param: ListParameterData, disabled?: boolean }> = ({ param, disabled }) => {
 
-
    if (param.style === ListParameterStyle.TagPicker) {
       return <TagPickerParameter param={param} disabled={disabled} />
+   } else if (param.items.length > LONG_LIST_PARAMETER_THRESHOLD) {
+      return <LongListParameter param={param} disabled={disabled} allowMultiple={param.style === ListParameterStyle.MultiList}/>
    } else if (param.style === ListParameterStyle.MultiList) {
       return <MultiListParameter param={param} disabled={disabled} />
    } else if (param.style === ListParameterStyle.List) {
@@ -1399,7 +1483,7 @@ const BuildParametersPanel: React.FC = observer(() => {
                   }
 
                })}
-               {!!options.preflightChange && <Stack style={{ paddingTop: 8 }}><Checkbox label="Automatically submit preflight on success"
+               {!!options.preflightChange && <Stack style={{ paddingTop: 8 }}><Checkbox label={`Automatically submit changelist ${options.preflightChange} upon preflight success`}
                   checked={options.autoSubmit}
                   onChange={(ev, checked) => {
                      options.onAutoSubmitChanged(checked ? true : false);
@@ -1912,8 +1996,8 @@ const BuildModal: React.FC<{ setUseLegacyDialog: (value: boolean) => void }> = o
 
                if (errorReason) {
 
-                  if (errorReason?.trim().endsWith("does not exist")) {
-                     errorReason += ".  Perforce edge server replication for the change may be in progress."
+                  if (errorReason?.trim().endsWith("does not exist") || errorReason?.trim().endsWith("does not contain any shelved files")) {
+                     errorReason += ".\nPerforce edge server replication for the change may be in progress. Please try again in a few minutes."
                   }
 
                   ErrorHandler.set({

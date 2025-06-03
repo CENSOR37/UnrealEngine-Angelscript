@@ -2,12 +2,17 @@
 
 #define MOBILE_DEFERRED_LIGHTING 1
 
+#if SUBSTRATE_ENABLED
+// This is needed when lights are rendered deferred on mobile with Substrate because we use the legacy GBuffer representation and code process.
+#define ALLOW_LOCAL_LIGHT_DISTANCE_ATTENUATION 1
+#endif
+
 #include "Common.ush"
 #include "SHCommon.ush"
 
 // Reroute MobileSceneTextures uniform buffer references to the base pass uniform buffer 
 #define MobileSceneTextures		MobileBasePass.SceneTextures
-#define ForwardLightData		MobileBasePass.Forward
+#define ForwardLightStruct		MobileBasePass.Forward
 #define PlanarReflectionStruct	MobileBasePass.PlanarReflection
 #define ReflectionStruct		MobileBasePass.ReflectionsParameters
 #define PreIntegratedGF			ReflectionStruct.PreIntegratedGF
@@ -28,6 +33,11 @@
 #define USE_HAIR_COMPLEX_TRANSMITTANCE 0
 #endif
 #include "HairStrands/HairStrandsEnvironmentLightingCommon.ush"
+
+#if APPLY_SKY_SHADOWING
+#include "SkyLightingDiffuseShared.ush"
+#include "DistanceFieldAOShared.ush"
+#endif
 
 float4x4 TranslatedWorldToLight;
 float2 LightFunctionParameters2;
@@ -104,6 +114,7 @@ void ReflectionEnvironmentSkyLighting(
 	float3 TranslatedWorldPosition,
 	half3 ReflectionVector,
 	uint GridIndex,
+	half GatheredAmbientOcclusion,
 	inout FLightAccumulator DirectLighting)
 {
 	half IndirectIrradiance = GBuffer.IndirectIrradiance;
@@ -113,13 +124,24 @@ void ReflectionEnvironmentSkyLighting(
 	half3 N = GBuffer.WorldNormal;
 	half3 V = -CameraVector;
 	half NoV = saturate(abs(dot(N, V)) + 1e-5);
+#if APPLY_SKY_SHADOWING
+	half3 BentNormal  = GBuffer.WorldNormal;
+	const float2 BentNormalUV = (SvPosition.xy - View.ViewRectMin.xy) * View.BufferSizeAndInvSize.zw;
+	BentNormal = UpsampleDFAO(BentNormalUV, GBuffer.Depth, GBuffer.WorldNormal);
+#endif
 
 	half3 DiffuseColor = GBuffer.DiffuseColor;
 	half3 SpecularColor = GBuffer.SpecularColor;
 	RemapClearCoatDiffuseAndSpecularColor(GBuffer, NoV, DiffuseColor, SpecularColor);
-
+#if APPLY_SKY_SHADOWING
+	//const float3 DiffuseColor = GBuffer.BaseColor; // not used
+	const float2 BufferUV = SvPosition * View.BufferSizeAndInvSize.zw; // not used
+	float2 ScreenPosition = SvPositionToScreenPosition(SvPosition).xy;
+	// Sky lighting (already pre-exposed)
+	half3 SkyLighting = SkyLightDiffuse(GBuffer, GatheredAmbientOcclusion, BufferUV, ScreenPosition, BentNormal, DiffuseColor);
+#else
 	half3 SkyLighting = SkyLightDiffuseMobile(GBuffer, DiffuseColor, V, IndirectIrradiance);
-
+#endif
 	const bool bNeedsSeparateSubsurfaceLightAccumulation = UseSubsurfaceProfile(GBuffer.ShadingModelID);
 	LightAccumulator_Add(DirectLighting, SkyLighting, SkyLighting, 1.0f, bNeedsSeparateSubsurfaceLightAccumulation);
 #endif // ENABLE_SKY_LIGHT 
@@ -137,6 +159,11 @@ void ReflectionEnvironmentSkyLighting(
   
 void MobileDirectionalLightPS(
 	noperspective float4 UVAndScreenPos : TEXCOORD0, 
+#if INSTANCED_STEREO && MOBILE_MULTI_VIEW
+	in nointerpolation uint EyeIndex : VIEW_ID,
+#elif MOBILE_MULTI_VIEW
+	in nointerpolation uint ViewId : SV_ViewID,
+#endif
 	float4 SvPosition : SV_POSITION, 
 #if USE_GLES_FBF_DEFERRED
 	out HALF4_TYPE OutProxyAdditive : SV_Target0,
@@ -148,7 +175,15 @@ void MobileDirectionalLightPS(
 #endif
 )
 {
+#if INSTANCED_STEREO && MOBILE_MULTI_VIEW
+	ResolvedView = ResolveView(EyeIndex);
+#elif MOBILE_MULTI_VIEW
+	ResolvedView = ResolveView(ViewId);
+	const uint EyeIndex = ViewId;
+#else
 	ResolvedView = ResolveView();
+	const uint EyeIndex = 0;
+#endif
 
 	FGBufferData GBuffer = MobileFetchAndDecodeGBuffer(UVAndScreenPos.xy, UVAndScreenPos.zw);
 	float2 ScreenPos = UVAndScreenPos.zw;
@@ -163,18 +198,6 @@ void MobileDirectionalLightPS(
 
 	float4 ScreenPosition = SvPositionToScreenPosition(float4(SvPosition.xyz, GBuffer.Depth));
 	
-	float2 LocalPosition = SvPosition.xy - View.ViewRectMin.xy;
-	uint GridIndex = ComputeLightGridCellIndex(uint2(LocalPosition.x, LocalPosition.y), GBuffer.Depth);
-	// Local lights
-#if ENABLE_CLUSTERED_LIGHTS
-	{
-		const uint EyeIndex = 0;
-		const FCulledLightsGridHeader CulledLightGridHeader = GetCulledLightsGridHeader(GridIndex, EyeIndex);
-		half4 LocalLightDynamicShadowFactors = 1.0f;
-		AccumulateLightGridLocalLighting(CulledLightGridHeader, GBuffer, TranslatedWorldPosition, CameraVector, EyeIndex, 0, LocalLightDynamicShadowFactors, DirectLighting);
-	}
-#endif
-
 	half GatheredAmbientOcclusion = 1;
 #if ENABLE_AMBIENT_OCCLUSION
 	GatheredAmbientOcclusion = Texture2DSample(MobileBasePass.AmbientOcclusionTexture, MobileBasePass.AmbientOcclusionSampler, UVAndScreenPos.xy).r;
@@ -189,9 +212,20 @@ void MobileDirectionalLightPS(
 	// LightFunction should only affect direct lighting result
 	DirectLighting.TotalLight *= ComputeLightFunctionMultiplier(TranslatedWorldPosition);
 
+	float2 LocalPosition = SvPosition.xy - View.ViewRectMin.xy;
+	uint GridIndex = ComputeLightGridCellIndex(uint2(LocalPosition.x, LocalPosition.y), GBuffer.Depth, EyeIndex);
+	// Local lights
+#if ENABLE_CLUSTERED_LIGHTS
+	{
+		const FCulledLightsGridHeader CulledLightGridHeader = GetCulledLightsGridHeader(GridIndex);
+		half4 LocalLightDynamicShadowFactors = 1.0f;
+		AccumulateLightGridLocalLighting(CulledLightGridHeader, GBuffer, TranslatedWorldPosition, CameraVector, EyeIndex, 0, LocalLightDynamicShadowFactors, DirectLighting);
+	}
+#endif
+
 #if ENABLE_CLUSTERED_REFLECTION || ENABLE_SKY_LIGHT || ENABLE_PLANAR_REFLECTION || MOBILE_SSR_ENABLED
 	// If we have a single directional light, apply relfection and sky contrubution here
-	ReflectionEnvironmentSkyLighting(GBuffer, SvPosition, CameraVector, TranslatedWorldPosition, ReflectionVector, GridIndex, DirectLighting);
+	ReflectionEnvironmentSkyLighting(GBuffer, SvPosition, CameraVector, TranslatedWorldPosition, ReflectionVector, GridIndex, GatheredAmbientOcclusion, DirectLighting);
 #endif
 
 	half3 Color = DirectLighting.TotalLight;
@@ -369,8 +403,9 @@ void MobileReflectionEnvironmentSkyLightingPS(
 	half NoV = max(0, dot(GBuffer.WorldNormal, V));
 	half3 ReflectionVector = GBuffer.WorldNormal * (NoV * 2.0) - V;
 
+	const uint EyeIndex = 0;
 	float2 LocalPosition = SvPosition.xy - View.ViewRectMin.xy;
-	uint GridIndex = ComputeLightGridCellIndex(uint2(LocalPosition.x, LocalPosition.y), GBuffer.Depth);
+	uint GridIndex = ComputeLightGridCellIndex(uint2(LocalPosition.x, LocalPosition.y), GBuffer.Depth, EyeIndex);
 
 	half GatheredAmbientOcclusion = 1;
 #if ENABLE_AMBIENT_OCCLUSION
@@ -380,7 +415,7 @@ void MobileReflectionEnvironmentSkyLightingPS(
 #endif
 	
 	FLightAccumulator DirectLighting = (FLightAccumulator)0;
-	ReflectionEnvironmentSkyLighting(GBuffer, SvPosition, CameraVector, TranslatedWorldPosition, ReflectionVector, GridIndex, DirectLighting);
+	ReflectionEnvironmentSkyLighting(GBuffer, SvPosition, CameraVector, TranslatedWorldPosition, ReflectionVector, GridIndex, GatheredAmbientOcclusion, DirectLighting);
 	half3 ReflectionAndSky = DirectLighting.TotalLight;
 
 	ReflectionAndSky *= View.PreExposure;

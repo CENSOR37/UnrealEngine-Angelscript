@@ -17,7 +17,7 @@
 #include "SceneVisibility.h"
 #include "RendererInterface.h"
 #include "PrimitiveViewRelevance.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "ScenePrivateBase.h"
 #include "PostProcess/SceneRenderTargets.h"
 #include "Math/GenericOctree.h"
@@ -42,8 +42,10 @@
 #include "LineTypes.h"
 #include "SceneCulling/SceneCulling.h"
 #include "ReadOnlyCVARCache.h"
+#include "SceneRenderBuilder.h"
 
 using namespace UE::Geometry;
+using namespace ShadowRendering;
 
 /** Number of cube map shadow depth surfaces that will be created and used for rendering one pass point light shadows. */
 static const int32 NumCubeShadowDepthSurfaces = 5;
@@ -326,7 +328,7 @@ static TAutoConsoleVariable<int32> CVarAlwaysAllocateMaxResolutionAtlases(
 	ECVF_RenderThreadSafe
 );
 
-static TAutoConsoleVariable<int32> CVarVsmUseFarShadowRules(
+TAutoConsoleVariable<int32> CVarVsmUseFarShadowRules(
 	TEXT("r.Shadow.Virtual.UseFarShadowCulling"),
 	1,
 	TEXT("Switch between implementing the far shadow culling logic for VSMs."),
@@ -413,6 +415,15 @@ static TAutoConsoleVariable<bool> CVarCSMScissorOptim(
 	TEXT("Compute optimized scissor rect size to exclude portions of the CSM slices outside the view frustum"),
 	ECVF_RenderThreadSafe
 );
+
+static bool GDoesShadowFadeUseResolutionScale = 1;
+FAutoConsoleVariableRef CVarComputeShadowFadeUsingResolutionScale(
+	TEXT("r.Shadow.DoesFadeUseResolutionScale"),
+	GDoesShadowFadeUseResolutionScale,
+	TEXT("When enabled (default), the shadow resolution scale for the individual light feeds into the fade out calculation, increasing the control of shadow fade out.\n"
+		 "  Setting the cvar to 0 restores the behavior to pre UE 5.6."),
+	ECVF_RenderThreadSafe
+	);
 
 /**
  * Helper function to maintain the common login of caching the whole scene shadow and be able to handle the specific-purpose through the CacheLambda and UnCacheLambda
@@ -1944,7 +1955,7 @@ bool FProjectedShadowInfo::ShouldDrawStaticMeshes_AnyThread(
 	return bDrawingStaticMeshes;
 }
 
-bool FProjectedShadowInfo::AddSubjectPrimitive(FDynamicShadowsTaskData& TaskData, FPrimitiveSceneInfo* PrimitiveSceneInfo, TArrayView<FViewInfo> ViewArray, bool bShouldRecordShadowSubjectsForMobileShading)
+bool FProjectedShadowInfo::AddSubjectPrimitive(FPrimitiveSceneInfo* PrimitiveSceneInfo, TArrayView<FViewInfo> ViewArray, bool bShouldRecordShadowSubjectsForMobileShading, bool bInvertViewShadowRelevance)
 {
 	// Ray traced shadows use the GPU managed distance field object buffers, no CPU culling should be used
 	check(!bRayTracedDistanceField);
@@ -1965,7 +1976,7 @@ bool FProjectedShadowInfo::AddSubjectPrimitive(FDynamicShadowsTaskData& TaskData
 		else
 		{
 			checkf(ViewArray.Num(),
-				TEXT("bWholeSceneShadow=%d, CascadeSettings.ShadowSplitIndex=%d, bDirectionalLight=%s"),
+				TEXT("bWholeSceneShadow=%s, CascadeSettings.ShadowSplitIndex=%d, bDirectionalLight=%s"),
 				bWholeSceneShadow ? TEXT("true") : TEXT("false"),
 				CascadeSettings.ShadowSplitIndex,
 				bDirectionalLight ? TEXT("true") : TEXT("false"));
@@ -1990,7 +2001,7 @@ bool FProjectedShadowInfo::AddSubjectPrimitive(FDynamicShadowsTaskData& TaskData
 				if( CurrentView.IsPerspectiveProjection() )
 				{
 					// Compute the distance between the view and the primitive.
-					float DistanceSquared = (Proxy->GetBounds().Origin - CurrentView.ShadowViewMatrices.GetViewOrigin()).SizeSquared();
+					float DistanceSquared = (Proxy->GetBounds().Origin - CurrentView.GetShadowViewMatrices().GetViewOrigin()).SizeSquared();
 
 					bool bIsDistanceCulled = CurrentView.IsDistanceCulled(
 						DistanceSquared,
@@ -2026,7 +2037,7 @@ bool FProjectedShadowInfo::AddSubjectPrimitive(FDynamicShadowsTaskData& TaskData
 
 			bOpaque |= ViewRelevance.bOpaque || ViewRelevance.bMasked;
 			bTranslucentRelevance |= ViewRelevance.HasTranslucency();
-			bShadowRelevance |= ViewRelevance.bShadowRelevance;
+			bShadowRelevance |= bInvertViewShadowRelevance ? bool(!ViewRelevance.bShadowRelevance) : bool(ViewRelevance.bShadowRelevance);
 			bDynamicRelevance = bDynamicRelevance || ViewRelevance.bDynamicRelevance;
 			bHeterogeneousVolumeRelevance = ViewRelevance.bHasVolumeMaterialDomain && PrimitiveSceneInfo->Proxy->IsHeterogeneousVolume();
 		}
@@ -2047,10 +2058,14 @@ bool FProjectedShadowInfo::AddSubjectPrimitive(FDynamicShadowsTaskData& TaskData
 			{
 				for (FViewInfo& CurrentView : Views)
 				{
+					if (!CurrentView.ShouldRenderView())
+					{
+						continue;
+					}
 					// Note: skip small-mesh culling for VSM since it needs it drawn for GPU-side caching.
 					if (bWholeSceneShadow && CacheMode != SDCM_StaticPrimitivesOnly && !bVSM)
 					{
-						const float DistanceSquared = ( Bounds.Origin - CurrentView.ShadowViewMatrices.GetViewOrigin() ).SizeSquared();
+						const float DistanceSquared = ( Bounds.Origin - CurrentView.GetShadowViewMatrices().GetViewOrigin() ).SizeSquared();
 						const float LODScaleSquared = FMath::Square(CurrentView.LODDistanceFactor);
 						const bool bDrawShadowDepth = FMath::Square(Bounds.SphereRadius) > FMath::Square(GMinScreenRadiusForShadowCaster) * DistanceSquared * LODScaleSquared;
 						if( !bDrawShadowDepth )
@@ -2121,7 +2136,7 @@ bool FProjectedShadowInfo::TestPrimitiveFarCascadeConditions(bool bPrimitiveCast
 		{
 			check(DependentView);
 
-			FVector ViewOrigin = DependentView->ShadowViewMatrices.GetViewOrigin();
+			FVector ViewOrigin = DependentView->GetShadowViewMatrices().GetViewOrigin();
 			float ViewDistance = (Bounds.Origin - ViewOrigin) | DependentView->GetViewDirection();
 			if (ViewDistance - Bounds.SphereRadius > MaxNonFarCascadeDistance)
 			{
@@ -2174,7 +2189,7 @@ uint64 FProjectedShadowInfo::AddSubjectPrimitive_AnyThread(
 		else
 		{
 			checkf(ViewArray.Num(),
-				TEXT("bWholeSceneShadow=%d, CascadeSettings.ShadowSplitIndex=%d, bDirectionalLight=%s"),
+				TEXT("bWholeSceneShadow=%s, CascadeSettings.ShadowSplitIndex=%d, bDirectionalLight=%s"),
 				bWholeSceneShadow ? TEXT("true") : TEXT("false"),
 				CascadeSettings.ShadowSplitIndex,
 				bDirectionalLight ? TEXT("true") : TEXT("false"));
@@ -2206,7 +2221,7 @@ uint64 FProjectedShadowInfo::AddSubjectPrimitive_AnyThread(
 			{
 				bool bFadingIn;
 				// Compute the distance between the view and the primitive.
-				const float DistanceSquared = (PrimitiveSceneInfoCompact.Bounds.Origin - CurrentView->ShadowViewMatrices.GetViewOrigin()).SizeSquared();
+				const float DistanceSquared = (PrimitiveSceneInfoCompact.Bounds.Origin - CurrentView->GetShadowViewMatrices().GetViewOrigin()).SizeSquared();
 
 				if (CurrentView->IsDistanceCulled_AnyThread(
 					DistanceSquared,
@@ -2271,7 +2286,7 @@ uint64 FProjectedShadowInfo::AddSubjectPrimitive_AnyThread(
 				if (bWholeSceneShadow)
 				{
 					const FCompactBoxSphereBounds& Bounds = PrimitiveSceneInfoCompact.Bounds;
-					const float DistanceSquared = (Bounds.Origin - CurrentView->ShadowViewMatrices.GetViewOrigin()).SizeSquared();
+					const float DistanceSquared = (Bounds.Origin - CurrentView->GetShadowViewMatrices().GetViewOrigin()).SizeSquared();
 					const float LODScaleSquared = FMath::Square(CurrentView->LODDistanceFactor);
 					const bool bDrawShadowDepth = FMath::Square(Bounds.SphereRadius) > FMath::Square(GMinScreenRadiusForShadowCaster) * DistanceSquared * LODScaleSquared;
 					if (!bDrawShadowDepth)
@@ -2357,7 +2372,7 @@ void FProjectedShadowInfo::FinalizeAddSubjectPrimitive(
 
 	if (Result.bAddOnRenderThread)
 	{
-		if (AddSubjectPrimitive(TaskData, PrimitiveSceneInfo, ViewArray, Result.bShouldRecordShadowSubjectsForMobile) && VirtualShadowMapClipmap.IsValid())
+		if (AddSubjectPrimitive(PrimitiveSceneInfo, ViewArray, Result.bShouldRecordShadowSubjectsForMobile) && VirtualShadowMapClipmap.IsValid())
 		{
 			VirtualShadowMapClipmap->OnPrimitiveRendered(PrimitiveSceneInfo);
 		}
@@ -2559,11 +2574,10 @@ void FProjectedShadowInfo::SetupMeshDrawCommandsForShadowDepth(FSceneRenderer& R
 	// Ensure all work goes down the one path to simplify processing
 	EBatchProcessingMode SingleInstanceProcessingMode = HasVirtualShadowMap() ? EBatchProcessingMode::Generic : EBatchProcessingMode::UnCulled;
 
-	static FName NAME_ShadowDepthPass("ShadowDepth");
 	ShadowDepthPass.DispatchPassSetup(
 		Renderer.Scene,
 		*ShadowDepthView,
-		FInstanceCullingContext(NAME_ShadowDepthPass, Renderer.ShaderPlatform, &InstanceCullingManager, ViewIds, nullptr, EInstanceCullingMode::Normal, EInstanceCullingFlags::NoInstanceOrderPreservation, SingleInstanceProcessingMode),
+		FInstanceCullingContext(TEXT("ShadowDepth"), Renderer.ShaderPlatform, &InstanceCullingManager, ViewIds, nullptr, EInstanceCullingMode::Normal, EInstanceCullingFlags::NoInstanceOrderPreservation, SingleInstanceProcessingMode),
 		EMeshPass::Num,
 		FExclusiveDepthStencil::DepthNop_StencilNop,
 		MeshPassProcessor,
@@ -2625,7 +2639,7 @@ void FProjectedShadowInfo::SetupMeshDrawCommandsForProjectionStenciling(FSceneRe
 						false, CF_DepthNearOrEqual,
 						true, CF_Always, SO_Keep, SO_Keep, SO_Replace,
 						false, CF_Always, SO_Keep, SO_Keep, SO_Keep,
-						0xff, 0xff
+						ShadowStencilMask, ShadowStencilMask
 						>::GetRHI());
 
 					DrawRenderState.SetStencilRef(1);
@@ -3243,6 +3257,28 @@ void FSceneRenderer::SetupInteractionShadows(
 	}
 }
 
+static float ClampShadowRolution(float UnclampedResolution, float ShadowResolutionScale, float MaxShadowResolution)
+{
+	float ClampedResolution = UnclampedResolution;
+
+	if (ShadowResolutionScale > 1.0f)
+	{
+		// Apply ShadowResolutionScale before the MaxShadowResolution clamp if raising the resolution
+		ClampedResolution *= ShadowResolutionScale;
+	}
+
+	ClampedResolution = FMath::Min<float>(ClampedResolution, MaxShadowResolution);
+
+	if (ShadowResolutionScale <= 1.0f)
+	{
+		// Apply ShadowResolutionScale after the MaxShadowResolution clamp if lowering the resolution
+		// Artists want to modify the softness of the shadow with ShadowResolutionScale
+		ClampedResolution *= ShadowResolutionScale;
+	}
+	return ClampedResolution;
+}
+
+
 void FSceneRenderer::CreatePerObjectProjectedShadow(
 	FDynamicShadowsTaskData& TaskData,
 	FLightPrimitiveInteraction* Interaction, 
@@ -3383,19 +3419,20 @@ void FSceneRenderer::CreatePerObjectProjectedShadow(
 	for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
 	{
 		const FViewInfo& View = Views[ViewIndex];
+		const FViewMatrices& ShadowViewMatrices = View.GetShadowViewMatrices();
 
 		// Determine the size of the subject's bounding sphere in this view.
 		const FVector ShadowViewOrigin = View.ViewMatrices.GetViewOrigin();
 		float ShadowViewDistFromBounds = (OriginalBounds.Origin - ShadowViewOrigin).Size();
-		const float ScreenRadius = View.ShadowViewMatrices.GetScreenScale() *
+		const float ScreenRadius = ShadowViewMatrices.GetScreenScale() *
 			OriginalBounds.SphereRadius /
 			FMath::Max(ShadowViewDistFromBounds, 1.0f);
 		// Early catch for invalid CalculateShadowFadeAlpha()
-		ensureMsgf(ScreenRadius >= 0.0f, TEXT("View.ShadowViewMatrices.ScreenScale %f, OriginalBounds.SphereRadius %f, ShadowViewDistFromBounds %f"), View.ShadowViewMatrices.GetScreenScale(), OriginalBounds.SphereRadius, ShadowViewDistFromBounds);
+		ensureMsgf(ScreenRadius >= 0.0f, TEXT("ShadowViewMatrices.ScreenScale %f, OriginalBounds.SphereRadius %f, ShadowViewDistFromBounds %f"), ShadowViewMatrices.GetScreenScale(), OriginalBounds.SphereRadius, ShadowViewDistFromBounds);
 
 		const float ScreenPercent = FMath::Max(
-			1.0f / 2.0f * View.ShadowViewMatrices.GetProjectionScale().X,
-			1.0f / 2.0f * View.ShadowViewMatrices.GetProjectionScale().Y
+			1.0f / 2.0f * ShadowViewMatrices.GetProjectionScale().X,
+			1.0f / 2.0f * ShadowViewMatrices.GetProjectionScale().Y
 			) *
 			OriginalBounds.SphereRadius /
 			FMath::Max(ShadowViewDistFromBounds, 1.0f);
@@ -3404,34 +3441,16 @@ void FSceneRenderer::CreatePerObjectProjectedShadow(
 
 		// Determine the amount of shadow buffer resolution needed for this view.
 		const float UnclampedResolution = ScreenRadius * CVarShadowTexelsPerPixel.GetValueOnRenderThread();
+		const float ClampedResolution = ClampShadowRolution(UnclampedResolution, LightSceneInfo->Proxy->GetShadowResolutionScale(), MaxShadowResolution);
 
-		// Calculate fading based on resolution
-		// Compute FadeAlpha before ShadowResolutionScale contribution (artists want to modify the softness of the shadow, not change the fade ranges)
-		const float ViewSpecificAlpha = CalculateShadowFadeAlpha(UnclampedResolution, ShadowFadeResolution, MinShadowResolution) * LightSceneInfo->Proxy->GetShadowAmount();
-		MaxResolutionFadeAlpha = FMath::Max(MaxResolutionFadeAlpha, ViewSpecificAlpha);
-		ResolutionFadeAlphas.Add(ViewSpecificAlpha);
-
-		const float ViewSpecificPreShadowAlpha = CalculateShadowFadeAlpha(UnclampedResolution * CVarPreShadowResolutionFactor.GetValueOnRenderThread(), PreShadowFadeResolution, MinPreShadowResolution) * LightSceneInfo->Proxy->GetShadowAmount();
-		MaxResolutionPreShadowFadeAlpha = FMath::Max(MaxResolutionPreShadowFadeAlpha, ViewSpecificPreShadowAlpha);
-		ResolutionPreShadowFadeAlphas.Add(ViewSpecificPreShadowAlpha);
-
-		const float ShadowResolutionScale = LightSceneInfo->Proxy->GetShadowResolutionScale();
-
-		float ClampedResolution = UnclampedResolution;
-
-		if (ShadowResolutionScale > 1.0f)
 		{
-			// Apply ShadowResolutionScale before the MaxShadowResolution clamp if raising the resolution
-			ClampedResolution *= ShadowResolutionScale;
-		}
-
-		ClampedResolution = FMath::Min<float>(ClampedResolution, MaxShadowResolution);
-
-		if (ShadowResolutionScale <= 1.0f)
-		{
-			// Apply ShadowResolutionScale after the MaxShadowResolution clamp if lowering the resolution
-			// Artists want to modify the softness of the shadow with ShadowResolutionScale
-			ClampedResolution *= ShadowResolutionScale;
+			const float FadeCalcResolution = GDoesShadowFadeUseResolutionScale ? ClampedResolution : UnclampedResolution;
+			const float ViewSpecificAlpha = CalculateShadowFadeAlpha(FadeCalcResolution, ShadowFadeResolution, MinShadowResolution) * LightSceneInfo->Proxy->GetShadowAmount();
+			MaxResolutionFadeAlpha = FMath::Max(MaxResolutionFadeAlpha, ViewSpecificAlpha);
+			ResolutionFadeAlphas.Add(ViewSpecificAlpha);
+			const float ViewSpecificPreShadowAlpha = CalculateShadowFadeAlpha(FadeCalcResolution * CVarPreShadowResolutionFactor.GetValueOnRenderThread(), PreShadowFadeResolution, MinPreShadowResolution) * LightSceneInfo->Proxy->GetShadowAmount();
+			MaxResolutionPreShadowFadeAlpha = FMath::Max(MaxResolutionPreShadowFadeAlpha, ViewSpecificPreShadowAlpha);
+			ResolutionPreShadowFadeAlphas.Add(ViewSpecificPreShadowAlpha);
 		}
 
 		MaxDesiredResolution = FMath::Max(
@@ -3515,7 +3534,7 @@ void FSceneRenderer::CreatePerObjectProjectedShadow(
 						for (int32 ChildIndex = 0, ChildCount = ShadowGroupPrimitives.Num(); ChildIndex < ChildCount; ChildIndex++)
 						{
 							FPrimitiveSceneInfo* ShadowChild = ShadowGroupPrimitives[ChildIndex];
-							ProjectedShadowInfo->AddSubjectPrimitive(TaskData, ShadowChild, Views, false);
+							ProjectedShadowInfo->AddSubjectPrimitive(ShadowChild, Views, false);
 						}
 					}
 					else if (bShadowIsPotentiallyVisibleNextFrame)
@@ -3556,7 +3575,7 @@ void FSceneRenderer::CreatePerObjectProjectedShadow(
 						for (int32 ChildIndex = 0, ChildCount = ShadowGroupPrimitives.Num(); ChildIndex < ChildCount; ChildIndex++)
 						{
 							FPrimitiveSceneInfo* ShadowChild = ShadowGroupPrimitives[ChildIndex];
-							ProjectedShadowInfo->AddSubjectPrimitive(TaskData, ShadowChild, Views, false);
+							ProjectedShadowInfo->AddSubjectPrimitive(ShadowChild, Views, false);
 						}
 					}
 					else if (bShadowIsPotentiallyVisibleNextFrame)
@@ -3588,7 +3607,7 @@ void FSceneRenderer::CreatePerObjectProjectedShadow(
 				const float DistanceFromShadowCenterSquared = (WholeSceneShadow->ShadowBounds.Center - Bounds.Origin).SizeSquared();
 				//@todo - if view dependent whole scene shadows are ever supported in splitscreen, 
 				// We can only disable the preshadow at this point if it is inside a whole scene shadow for all views
-				const float DistanceFromViewSquared = ((FVector)WholeSceneShadow->DependentView->ShadowViewMatrices.GetViewOrigin() - Bounds.Origin).SizeSquared();
+				const float DistanceFromViewSquared = ((FVector)WholeSceneShadow->DependentView->GetShadowViewMatrices().GetViewOrigin() - Bounds.Origin).SizeSquared();
 				// Mark the preshadow as inside the whole scene shadow if its bounding sphere is inside the near fade distance
 				if (DistanceFromShadowCenterSquared < FMath::Square(FMath::Max(WholeSceneShadow->ShadowBounds.W - Bounds.SphereRadius, 0.0f))
 					//@todo - why is this extra threshold required?
@@ -4132,7 +4151,7 @@ void FSceneRenderer::CreateWholeSceneProjectedShadow(
 		{
 			const FViewInfo& View = Views[ViewIndex];
 
-			const float ScreenRadius = LightSceneInfo->Proxy->GetEffectiveScreenRadius(View.ShadowViewMatrices, View.ViewRect.Size());
+			const float ScreenRadius = LightSceneInfo->Proxy->GetEffectiveScreenRadius(View.GetShadowViewMatrices(), View.ViewRect.Size());
 			MaxScreenRadius = FMath::Max(MaxScreenRadius, ScreenRadius);
 
 			// Determine the amount of shadow buffer resolution needed for this view.
@@ -4156,29 +4175,17 @@ void FSceneRenderer::CreateWholeSceneProjectedShadow(
 					*LightSceneInfo->Proxy->GetOwnerNameOrLabel());
 			}
 
-			// Compute FadeAlpha before ShadowResolutionScale contribution (artists want to modify the softness of the shadow, not change the fade ranges)
-			const float FadeAlpha = CalculateShadowFadeAlpha( UnclampedResolution, ShadowFadeResolution, MinShadowResolution ) * LightSceneInfo->Proxy->GetShadowAmount();
-			MaxFadeAlpha = FMath::Max(MaxFadeAlpha, FadeAlpha);
-			FadeAlphas.Add(FadeAlpha);
+			const float ClampedResolution = ClampShadowRolution(UnclampedResolution, LightSceneInfo->Proxy->GetShadowResolutionScale(), MaxShadowResolution);
 
-			const float ShadowResolutionScale = LightSceneInfo->Proxy->GetShadowResolutionScale();
-
-			float ClampedResolution = UnclampedResolution;
-
-			if (ShadowResolutionScale > 1.0f)
 			{
-				// Apply ShadowResolutionScale before the MaxShadowResolution clamp if raising the resolution
-				ClampedResolution *= ShadowResolutionScale;
+				// pick resolution to use for fade calcs.
+				// Compute FadeAlpha before or after ShadowResolutionScale contribution (some artists may want to modify the softness of the shadow, not change the fade ranges, others do)		
+				const float FadeCalcResolution = GDoesShadowFadeUseResolutionScale ? ClampedResolution : UnclampedResolution;
+				const float FadeAlpha = CalculateShadowFadeAlpha( FadeCalcResolution, ShadowFadeResolution, MinShadowResolution ) * LightSceneInfo->Proxy->GetShadowAmount();
+				MaxFadeAlpha = FMath::Max(MaxFadeAlpha, FadeAlpha);
+				FadeAlphas.Add(FadeAlpha);
 			}
-
-			ClampedResolution = FMath::Min<float>(ClampedResolution, MaxShadowResolution);
-
-			if (ShadowResolutionScale <= 1.0f)
-			{
-				// Apply ShadowResolutionScale after the MaxShadowResolution clamp if lowering the resolution
-				// Artists want to modify the softness of the shadow with ShadowResolutionScale
-				ClampedResolution *= ShadowResolutionScale;
-			}
+		
 
 			MaxDesiredResolution = FMath::Max(
 				MaxDesiredResolution,
@@ -4275,7 +4282,7 @@ void FSceneRenderer::CreateWholeSceneProjectedShadow(
 								FBoxSphereBounds const& Bounds = PrimitiveSceneInfo->Proxy->GetBounds();
 								if (IntersectsConvexHulls(LightViewFrustumConvexHulls, Bounds))
 								{
-									if (ProjectedShadowInfo->AddSubjectPrimitive(TaskData, Interaction->GetPrimitiveSceneInfo(), Views, false)
+									if (ProjectedShadowInfo->AddSubjectPrimitive(Interaction->GetPrimitiveSceneInfo(), Views, false)
 										&& VirtualSmCacheEntry.IsValid())
 									{
 										// NOTE: We don't track revealed primitives for local lights
@@ -4292,11 +4299,9 @@ void FSceneRenderer::CreateWholeSceneProjectedShadow(
 					// Create the projected shadow info.
 					FProjectedShadowInfo* ProjectedShadowInfo = Allocator.Create<FProjectedShadowInfo>();
 
-					// Rescale size to fit whole virtual SM but keeping aspect ratio
-					int32 VirtualSizeX = SizeX >= SizeY ? FVirtualShadowMap::VirtualMaxResolutionXY : (FVirtualShadowMap::VirtualMaxResolutionXY * SizeX) / SizeY;
-					int32 VirtualSizeY = SizeY >= SizeX ? FVirtualShadowMap::VirtualMaxResolutionXY : (FVirtualShadowMap::VirtualMaxResolutionXY * SizeY) / SizeX;
-						
-					// Set up projection as per normal
+					int32 VirtualSizeX = FVirtualShadowMap::VirtualMaxResolutionXY;
+					int32 VirtualSizeY = FVirtualShadowMap::VirtualMaxResolutionXY;						
+					
 					ProjectedShadowInfo->SetupWholeSceneProjection(
 						LightSceneInfo,
 						NULL,
@@ -4307,8 +4312,9 @@ void FSceneRenderer::CreateWholeSceneProjectedShadow(
 						VirtualSizeY,
 						0 // no border
 					);
+					FShadowSceneRenderer& ShadowSceneRenderer = GetSceneExtensionsRenderers().GetRenderer<FShadowSceneRenderer>();
 
-					TSharedPtr<FVirtualShadowMapPerLightCacheEntry> VirtualSmPerLightCacheEntry = ShadowSceneRenderer->AddLocalLightShadow(ProjectedShadowInitializer, ProjectedShadowInfo, LightSceneInfo, MaxScreenRadius);
+					TSharedPtr<FVirtualShadowMapPerLightCacheEntry> VirtualSmPerLightCacheEntry = ShadowSceneRenderer.AddLocalLightShadow(ProjectedShadowInitializer, ProjectedShadowInfo, LightSceneInfo, MaxScreenRadius);
 
 					ProjectedShadowInfo->bVSM = true;
 					ProjectedShadowInfo->MeshSelectionMask = EShadowMeshSelection::VSM;
@@ -4628,7 +4634,7 @@ void FSceneRenderer::GatherShadowDynamicMeshElements(FDynamicShadowsTaskData& Ta
 		TEXT("SetupShadowDepthView"), ShadowsToSetupViews.Num(), SetupShadowDepthViewBatchSize,
 		[this, ShadowsToSetupViews](int32 Index)
 		{
-			FOptionalTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
+			FTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
 			ShadowsToSetupViews[Index]->SetupShadowDepthView(this);
 		},
 		GSupportsParallelRenderingTasksWithSeparateRHIThread ? EParallelForFlags::None : EParallelForFlags::ForceSingleThread
@@ -4708,7 +4714,7 @@ void FSceneRenderer::GatherShadowDynamicMeshElements(FDynamicShadowsTaskData& Ta
 					MeshCollector->GetPipe().Launch(UE_SOURCE_LOCATION,
 						[this, &TaskData, MeshCollector]() mutable
 				{
-					FOptionalTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
+					FTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
 					TArray<const FSceneView*> LocalViews;
 					LocalViews.AddZeroed(1);
 
@@ -4754,7 +4760,7 @@ void FSceneRenderer::GatherShadowDynamicMeshElements(FDynamicShadowsTaskData& Ta
 
 		TaskData.SetupMeshPassTask.AddPrerequisites(UE::Tasks::Launch(UE_SOURCE_LOCATION, [this, &TaskData, SerialPass] () mutable
 		{
-			FOptionalTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
+			FTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
 			TRACE_CPUPROFILER_EVENT_SCOPE(SetupShadowMeshPass);
 
 			TArray<const FSceneView*> LocalViews;
@@ -4823,7 +4829,7 @@ struct FGatherShadowPrimitivesPacket
 
 	void AnyThreadTask(FDynamicShadowsTaskData& TaskData)
 	{
-		FOptionalTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
+		FTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
 
 		const int32 NumPreShadows = TaskData.PreShadows.Num();
 		const int32 NumVDWSShadows = TaskData.ViewDependentWholeSceneShadows.Num();
@@ -4970,7 +4976,7 @@ struct FGatherShadowPrimitivesPacket
 				check(ProjectedShadowInfo->DependentView);
 
 				{
-					const float DistanceSquared = (PrimitiveBounds.Origin - ProjectedShadowInfo->DependentView->ShadowViewMatrices.GetViewOrigin()).SizeSquared();
+					const float DistanceSquared = (PrimitiveBounds.Origin - ProjectedShadowInfo->DependentView->GetShadowViewMatrices().GetViewOrigin()).SizeSquared();
 					const float LODScaleSquared = FMath::Square(ProjectedShadowInfo->DependentView->LODDistanceFactor);
 					bScreenSpaceSizeCulled = FMath::Square(PrimitiveBounds.SphereRadius) < FMath::Square(MinScreenRadiusForShadowCaster) * DistanceSquared * LODScaleSquared;
 				}
@@ -5111,7 +5117,7 @@ struct FGatherShadowPrimitivesPrepareTask
 	void DoTask(ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent)
 	{
 		SCOPED_NAMED_EVENT_TEXT("FGatherShadowPrimitivesPrepareTask", FColor::Green);
-		FOptionalTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
+		FTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
 
 		if (TaskData.bMultithreadedCreateAndFilterShadows)
 		{
@@ -5162,7 +5168,7 @@ struct FGatherShadowPrimitivesPrepareTask
 			FGraphEventRef FinalizeTask = FFunctionGraphTask::CreateAndDispatchWhenReady([TaskData = &TaskData]()
 				{
 					SCOPED_NAMED_EVENT_TEXT("FGatherShadowPrimitivesFinalizeTask", FColor::Green);
-					FOptionalTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
+					FTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
 
 					// Reserve only once up to total number of elements gathered from stats to avoid reallocations, especially important for really dense scenes
 					TaskData->PresizeViewDependentWholeSceneShadows();
@@ -5189,7 +5195,7 @@ struct FGatherShadowPrimitivesPrepareTask
 				FFunctionGraphTask::CreateAndDispatchWhenReady([TaskData = &TaskData]
 					{
 						SCOPED_NAMED_EVENT_TEXT("GatherShadowDynamicMeshElements", FColor::Green);
-						FOptionalTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
+						FTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
 						TaskData->SceneRenderer->GatherShadowDynamicMeshElements(*TaskData);
 					},
 					TStatId(),
@@ -5288,7 +5294,7 @@ void FSceneRenderer::BeginGatherShadowPrimitives(FDynamicShadowsTaskData* TaskDa
 		ShadowSetupPrerequisites.AddPrerequisites(VisibilityTaskData->GetLightVisibilityTask());
 	}
 
-	if (ShadowSceneRenderer)
+	if (FShadowSceneRenderer* ShadowSceneRenderer = GetSceneExtensionsRenderers().GetRendererPtr<FShadowSceneRenderer>())
 	{
 		ShadowSetupPrerequisites.AddPrerequisites(ShadowSceneRenderer->GetRendererSetupTask());
 	}
@@ -5297,9 +5303,13 @@ void FSceneRenderer::BeginGatherShadowPrimitives(FDynamicShadowsTaskData* TaskDa
 	ShadowSetupPrerequisites.AddPrerequisites(Scene->GetCacheMeshDrawCommandsTask());
 	ShadowSetupPrerequisites.Trigger();
 
+	// The FSceneRenderBuilder clean-up task clears shadow mesh passes. Cached pre-shadows are the only shadow type that is persistently
+	// reused from render-to-render and those need to be cleaned up prior to generating new mesh draw commands for the current scene.
+
 	if (!TaskData->bMultithreadedCreateAndFilterShadows)
 	{
 		ShadowSetupPrerequisites.Wait();
+		FSceneRenderBuilder::WaitForAsyncCleanupTask();
 		CreateDynamicShadows(*TaskData);
 	}
 
@@ -5308,6 +5318,7 @@ void FSceneRenderer::BeginGatherShadowPrimitives(FDynamicShadowsTaskData* TaskDa
 		if (TaskData->PreShadows.Num() || TaskData->ViewDependentWholeSceneShadows.Num())
 		{
 			ShadowSetupPrerequisites.Wait();
+			FSceneRenderBuilder::WaitForAsyncCleanupTask();
 			FGatherShadowPrimitivesPrepareTask(*TaskData).AnyThreadTask();
 
 			if (!TaskData->bRunningEarly)
@@ -5332,6 +5343,7 @@ void FSceneRenderer::BeginGatherShadowPrimitives(FDynamicShadowsTaskData* TaskDa
 	{
 		FGraphEventArray Prereqs;
 		Prereqs.Emplace(CreateCompatibilityGraphEvent(ShadowSetupPrerequisites));
+		Prereqs.Emplace(FSceneRenderBuilder::GetAsyncCleanupTask());
 
 		TaskData->TaskEvent = TGraphTask<FGatherShadowPrimitivesPrepareTask>::CreateTask(&Prereqs).ConstructAndDispatchWhenReady(*TaskData);
 	}
@@ -5663,36 +5675,8 @@ void FSceneRenderer::AddViewDependentWholeSceneShadowsForView(
 
 			if (bNeedsVirtualShadowMap)
 			{
-				TSharedPtr<FVirtualShadowMapClipmap> VirtualShadowMapClipmap = TSharedPtr<FVirtualShadowMapClipmap>(new FVirtualShadowMapClipmap(
-					VirtualShadowMapArray,
-					LightSceneInfo,
-					View.ViewMatrices,
-					View.ViewRect.Size(),
-					&View,
-					Scene->ShadowScene->GetLightMobilityFactor(LightSceneInfo.Id)
-				));
-
-				// TODO: Not clear we need both of these in this path, but keep it consistent for now
-				VisibleLightInfo.VirtualShadowMapClipmaps.Add(VirtualShadowMapClipmap);
-				SortedShadowsForShadowDepthPass.VirtualShadowMapClipmaps.Add(VirtualShadowMapClipmap);
-
-				if (GEnableNonNaniteVSM != 0)
-				{
-					// Create the projected shadow info to make sure that culling happens.
-					FProjectedShadowInfo* ProjectedShadowInfo = Allocator.Create<FProjectedShadowInfo>();
-					ProjectedShadowInfo->SetupClipmapProjection(&LightSceneInfo, &View, VirtualShadowMapClipmap, CVarVsmUseFarShadowRules.GetValueOnRenderThread() != 0 ? MaxNonFarCascadeDistance : -1.0f);
-					VisibleLightInfo.AllProjectedShadows.Add(ProjectedShadowInfo);
-					ShadowInfosThatNeedCulling.Add(ProjectedShadowInfo);
-
-					ProjectedShadowInfo->VirtualShadowMapPerLightCacheEntry = VirtualShadowMapClipmap->GetCacheEntry();
-
-					// TODO: disentangle from legacy setup alltogether
-					// TODO2: This needs to not depend on the non-nanite shadows!
-					ShadowSceneRenderer->AddDirectionalLightShadow(ProjectedShadowInfo);
-				}
-
-				// NOTE: If there are multiple camera views this will simply be associated with "one of them"
-				VisibleLightInfo.VirtualShadowMapId = VirtualShadowMapClipmap->GetVirtualShadowMapId();
+				FShadowSceneRenderer& ShadowSceneRenderer = GetSceneExtensionsRenderers().GetRenderer<FShadowSceneRenderer>();
+				ShadowSceneRenderer.AddDirectionalLightShadow(LightSceneInfo, View, MaxNonFarCascadeDistance, ShadowInfosThatNeedCulling);
 			}
 		}
 	}
@@ -6400,7 +6384,7 @@ void FSceneRenderer::CreateDynamicShadows(FDynamicShadowsTaskData& TaskData)
 	// Clear old preshadows and attempt to add new ones to the cache
 	UpdatePreshadowCache();
 
-	if (ShadowSceneRenderer)
+	if (FShadowSceneRenderer* ShadowSceneRenderer = GetSceneExtensionsRenderers().GetRendererPtr<FShadowSceneRenderer>())
 	{
 		ShadowSceneRenderer->PostInitDynamicShadowsSetup();
 	}
@@ -6688,7 +6672,7 @@ void FSceneRenderer::FinishInitDynamicShadows(FRDGBuilder& GraphBuilder, FDynami
 
 	FinishGatherShadowPrimitives(TaskData);
 
-	if (ShadowSceneRenderer)
+	if (FShadowSceneRenderer* ShadowSceneRenderer = GetSceneExtensionsRenderers().GetRendererPtr<FShadowSceneRenderer>())
 	{
 		ShadowSceneRenderer->DispatchVirtualShadowMapViewAndCullingSetup(GraphBuilder, SortedShadowsForShadowDepthPass.VirtualShadowMapShadows);
 		ShadowSceneRenderer->PostSetupDebugRender();

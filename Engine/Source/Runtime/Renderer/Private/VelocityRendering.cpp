@@ -192,7 +192,7 @@ bool FDeferredShadingSceneRenderer::ShouldRenderVelocities() const
 		bool bTemporalAA = IsTemporalAccumulationBasedMethod(View.AntiAliasingMethod) && !View.bCameraCut;
 		bool bMotionBlur = IsMotionBlurEnabled(View);
 		bool bVisualizeMotionblur = View.Family->EngineShowFlags.VisualizeMotionBlur || View.Family->EngineShowFlags.VisualizeTemporalUpscaler;
-		bool bDistanceFieldAO = ShouldPrepareForDistanceFieldAO();
+		bool bDistanceFieldAO = ShouldPrepareForDistanceFieldAO(Scene, ViewFamily, AnyViewHasGIMethodSupportingDFAO());
 
 		bool bSceneSSREnabled = ViewPipelineState.ReflectionsMethod == EReflectionsMethod::SSR && ScreenSpaceRayTracing::ShouldRenderScreenSpaceReflections(View);
 		bool bWaterSSREnabled = ViewPipelineState.ReflectionsMethodWater == EReflectionsMethod::SSR && ScreenSpaceRayTracing::ShouldRenderScreenSpaceReflectionsWater(View);
@@ -220,13 +220,15 @@ bool FMobileSceneRenderer::ShouldRenderVelocities() const
 	}
 
 	bool bNeedsVelocity = false;
-	for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
+	for (int32 ViewIndex = 0; ViewIndex < Views.Num() && !bNeedsVelocity; ViewIndex++)
 	{
 		const FViewInfo& View = Views[ViewIndex];
 
-		bool bTemporalAA = IsTemporalAccumulationBasedMethod(View.AntiAliasingMethod) && !View.bCameraCut;
+		const bool bTemporalAA = IsTemporalAccumulationBasedMethod(View.AntiAliasingMethod);
+		const bool bIsUsingTemporalUpscaler = View.Family->GetTemporalUpscalerInterface() != nullptr;
+		const bool bVelocityRendering = (bIsUsingTemporalUpscaler || bTemporalAA) && !View.bCameraCut;
 
-		bNeedsVelocity |= bTemporalAA;
+		bNeedsVelocity |= bVelocityRendering;
 	}
 
 	return bNeedsVelocity;
@@ -244,7 +246,8 @@ void FSceneRenderer::RenderVelocities(
 	TArrayView<FViewInfo> InViews,
 	const FSceneTextures& SceneTextures,
 	EVelocityPass VelocityPass,
-	bool bForceVelocity)
+	bool bForceVelocity,
+	bool bBindRenderTarget)
 {
 	RDG_CSV_STAT_EXCLUSIVE_SCOPE(GraphBuilder, RenderVelocities);
 	SCOPED_NAMED_EVENT(FSceneRenderer_RenderVelocities, FColor::Emerald);
@@ -267,9 +270,7 @@ void FSceneRenderer::RenderVelocities(
 
 		if (View.ShouldRenderView())
 		{
-			FParallelMeshDrawCommandPass& ParallelMeshPass = View.ParallelMeshDrawCommandPasses[MeshPass];
-
-			const bool bHasAnyDraw = ParallelMeshPass.HasAnyDraw();
+			const bool bHasAnyDraw = HasAnyDraw(View.ParallelMeshDrawCommandPasses[MeshPass]);
 			if (!bHasAnyDraw && !bForceVelocity)
 			{
 				continue;
@@ -296,6 +297,8 @@ void FSceneRenderer::RenderVelocities(
 
 			View.BeginRenderView();
 
+			FParallelMeshDrawCommandPass& ParallelMeshPass = *View.ParallelMeshDrawCommandPasses[MeshPass];
+
 			FVelocityPassParameters* PassParameters = GraphBuilder.AllocParameters<FVelocityPassParameters>();
 			PassParameters->View = View.GetShaderParameters();
 			ParallelMeshPass.BuildRenderingCommands(GraphBuilder, Scene->GPUScene, PassParameters->InstanceCullingDrawParams);
@@ -306,9 +309,12 @@ void FSceneRenderer::RenderVelocities(
 				ERenderTargetLoadAction::ELoad,
 				ExclusiveDepthStencil);
 
-			PassParameters->RenderTargets[0] = FRenderTargetBinding(SceneTextures.Velocity, (bNeedsClearMask & View.GPUMask.GetNative()) ? ERenderTargetLoadAction::EClear : ERenderTargetLoadAction::ELoad);
+			if (bBindRenderTarget)
+			{
+				PassParameters->RenderTargets[0] = FRenderTargetBinding(SceneTextures.Velocity, (bNeedsClearMask & View.GPUMask.GetNative()) ? ERenderTargetLoadAction::EClear : ERenderTargetLoadAction::ELoad);
+				bNeedsClearMask &= ~View.GPUMask.GetNative();
+			}
 			PassParameters->RenderTargets.MultiViewCount = (View.bIsMobileMultiViewEnabled) ? 2 : (View.Aspects.IsMobileMultiViewEnabled() ? 1 : 0);
-			bNeedsClearMask &= ~View.GPUMask.GetNative();
 
 			if (bIsParallelVelocity)
 			{
@@ -355,6 +361,24 @@ void FSceneRenderer::RenderVelocities(
 
 }
 
+void FMobileSceneRenderer::RenderVelocityPass(FRHICommandList& RHICmdList, const FViewInfo& View, const FInstanceCullingDrawParams* InstanceCullingDrawParams)
+{
+	checkSlow(RHICmdList.IsInsideRenderPass());
+
+	if (auto* Pass = View.ParallelMeshDrawCommandPasses[EMeshPass::Velocity])
+	{
+		SCOPED_NAMED_EVENT(FMobileSceneRenderer_RenderVelocityPass, FColor::Emerald);
+		RHI_BREADCRUMB_EVENT_STAT(RHICmdList, RenderVelocities, "MobileRenderVelocityPass");
+		SCOPED_GPU_STAT(RHICmdList, RenderVelocities);
+
+		SCOPE_CYCLE_COUNTER(STAT_RenderVelocities);
+		CSV_SCOPED_TIMING_STAT_EXCLUSIVE(RenderVelocityPass);
+
+		SetStereoViewport(RHICmdList, View);
+		Pass->Draw(RHICmdList, InstanceCullingDrawParams);
+	}
+}
+
 EPixelFormat FVelocityRendering::GetFormat(EShaderPlatform ShaderPlatform)
 {
 	// Lumen needs velocity depth
@@ -362,8 +386,8 @@ EPixelFormat FVelocityRendering::GetFormat(EShaderPlatform ShaderPlatform)
 		|| FDataDrivenShaderPlatformInfo::GetSupportsRayTracing(ShaderPlatform);
 
 	// Android GLES platform doesn't support R16G16_UNORM and R16G16B16A16_UNORM format, use R16G16_UINT or R16G16B16A16_UINT instead.
-	const bool bIsAndroidOpenGLESPlatform = IsAndroidOpenGLESPlatform(ShaderPlatform);
-	if (bIsAndroidOpenGLESPlatform)
+	const bool bIsOpenGLPlatform = IsOpenGLPlatform(ShaderPlatform);
+	if (bIsOpenGLPlatform)
 	{
 		return bNeedVelocityDepth ? PF_R16G16B16A16_UINT : PF_R16G16_UINT;
 	}
@@ -381,9 +405,7 @@ ETextureCreateFlags FVelocityRendering::GetCreateFlags(EShaderPlatform ShaderPla
 
 FRDGTextureDesc FVelocityRendering::GetRenderTargetDesc(EShaderPlatform ShaderPlatform, FIntPoint Extent, const bool bRequireMultiView)
 {
-	return bRequireMultiView ?
-		FRDGTextureDesc::Create2DArray(Extent, GetFormat(ShaderPlatform), FClearValueBinding::Transparent, GetCreateFlags(ShaderPlatform), 2) :
-		FRDGTextureDesc::Create2D(Extent, GetFormat(ShaderPlatform), FClearValueBinding::Transparent, GetCreateFlags(ShaderPlatform));
+	return FRDGTextureDesc::CreateRenderTargetTextureDesc(Extent, GetFormat(ShaderPlatform), FClearValueBinding::Transparent, GetCreateFlags(ShaderPlatform), bRequireMultiView);
 }
 
 bool FVelocityRendering::IsVelocityPassSupported(EShaderPlatform ShaderPlatform)
@@ -786,7 +808,8 @@ bool FVelocityMeshProcessor::Process(
 	{
 		extern void SetMobileBasePassDepthState(FMeshPassProcessorRenderState& DrawRenderState, const FPrimitiveSceneProxy* PrimitiveSceneProxy, const FMaterial& Material, FMaterialShadingModelField ShadingModels, bool bUsesDeferredShading);
 
-		FMaterialShadingModelField ShadingModels = MaterialResource.GetShadingModels();
+		// *Don't* get shading models from MaterialResource since it's for a default material
+		FMaterialShadingModelField ShadingModels = MeshBatch.MaterialRenderProxy->GetIncompleteMaterialWithFallback(ERHIFeatureLevel::ES3_1).GetShadingModels();
 		bool bUsesDeferredShading = IsMobileDeferredShadingEnabled(GetFeatureLevelShaderPlatform(FeatureLevel));
 		SetMobileBasePassDepthState(PassDrawRenderState, PrimitiveSceneProxy, MaterialResource, ShadingModels, bUsesDeferredShading);
 	}

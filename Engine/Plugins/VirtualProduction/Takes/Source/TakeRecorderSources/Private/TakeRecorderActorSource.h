@@ -15,6 +15,7 @@ class UActorComponent;
 class UMovieSceneFolder;
 class UMovieScene;
 class UMovieSceneTrackRecorderSettings;
+class UMovieSceneAnimationTrackRecorderEditorSettings;
 
 DECLARE_LOG_CATEGORY_EXTERN(ActorSerialization, Verbose, All);
 
@@ -31,7 +32,7 @@ enum class ETakeRecorderActorRecordType : uint8
 * Records the properties of the actor and the components on the actor and safely
 * handles new components being spawned at runtime and the actor being destroyed.
 */
-UCLASS(Category="Actors", meta = (TakeRecorderDisplayName="Any Actor"))
+UCLASS(Category="Actors")
 class UTakeRecorderActorSource : public UTakeRecorderSource, public IMovieSceneTrackRecorderHost
 {
 public:
@@ -296,8 +297,12 @@ private:
 	virtual FText GetCategoryTextImpl() const;
 	virtual FText GetDisplayTextImpl() const override;
 	virtual FText GetDescriptionTextImpl() const override;
-
+	virtual FText GetAddSourceDisplayTextImpl() const override;
+	
 	void ProcessRecordedTimes(ULevelSequence* InSequence);
+
+	/** Return either instance or global animation track recorder editor settings. */
+	UMovieSceneAnimationTrackRecorderEditorSettings* GetBestTrackRecorderEditorSettings() const;
 
 private:
 	/** Object Binding guid that is created in the Level Sequence when recording starts.*/

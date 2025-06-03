@@ -25,7 +25,7 @@ class UClickDragInputBehavior;
 class UCombinedTransformGizmo;
 class FEditorModeTools;
 class USingleKeyCaptureBehavior;
-
+class UTransformGizmo;
 
 /** 
 * IClickBehaviorTarget Wrapper to handle left and right clicks
@@ -110,6 +110,9 @@ public:
 	/** Frame the selection*/
 	TSharedPtr<FUICommandInfo> FrameSelection;
 
+	/** Deselect All*/
+	TSharedPtr<FUICommandInfo> DeselectAll;
+
 	TMap<FName, TArray<TSharedPtr<FUICommandInfo>>> Commands;
 };
 
@@ -161,6 +164,8 @@ public:
 	TObjectPtr<UTransformProxy> TransformProxy;
 	UPROPERTY()
 	TObjectPtr<UCombinedTransformGizmo> TransformGizmo;
+	UPROPERTY()
+	TObjectPtr<UTransformGizmo> TRSGizmo = nullptr;
 
 	FTransform StartDragTransform;
 	bool bGizmoBeingDragged = false;
@@ -221,7 +226,6 @@ protected:
 	bool bShiftModifierOn = false;
 	int32 CtrlModifierId = 2;
 	bool bCtrlModifierOn = false;
-	// note we are using shift+ctrl for alt
 	int32 AltModiferId = 3;
 	bool bAltModifierOn = false;
 
@@ -230,10 +234,3 @@ private:
 
 
 };
-
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "BaseGizmos/TransformProxy.h"
-#include "CoreMinimal.h"
-#include "TrailHierarchy.h"
-#endif

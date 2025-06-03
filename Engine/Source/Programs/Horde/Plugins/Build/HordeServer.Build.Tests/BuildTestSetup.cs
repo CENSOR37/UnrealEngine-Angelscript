@@ -73,6 +73,7 @@ namespace HordeServer.Tests
 		public ILeaseCollection LeaseCollection => ServiceProvider.GetRequiredService<ILeaseCollection>();
 		public ILogCollection LogCollection => ServiceProvider.GetRequiredService<ILogCollection>();
 		public ITestDataCollection TestDataCollection => ServiceProvider.GetRequiredService<ITestDataCollection>();
+		public ITestDataCollectionV2 TestDataCollectionV2 => ServiceProvider.GetRequiredService<ITestDataCollectionV2>();
 		public IUserCollection UserCollection => ServiceProvider.GetRequiredService<IUserCollection>();
 		public IDeviceCollection DeviceCollection => ServiceProvider.GetRequiredService<IDeviceCollection>();
 		public IDashboardPreviewCollection DashboardPreviewCollection => ServiceProvider.GetRequiredService<IDashboardPreviewCollection>();
@@ -144,6 +145,7 @@ namespace HordeServer.Tests
 			services.AddSingleton<IStreamCollection, StreamCollection>();
 			services.AddSingleton<ITemplateCollection, TemplateCollection>();
 			services.AddSingleton<ITestDataCollection, TestDataCollection>();
+			services.AddSingleton<ITestDataCollectionV2, TestDataCollectionV2>();
 			services.AddSingleton<IUtilizationDataCollection, UtilizationDataCollection>();
 			services.AddSingleton<ITemplateCollection, TemplateCollection>();
 			services.AddSingleton<IToolCollection, ToolCollection>();
@@ -305,7 +307,7 @@ namespace HordeServer.Tests
 				tempProps.Add(KnownPropertyNames.AwsInstanceId + "=" + awsInstanceId);
 			}
 			
-			IAgent? agent = await AgentService.CreateAgentAsync(new CreateAgentOptions(new AgentId("TestAgent" + s_agentIdCounter++), ephemeral, ""));
+			IAgent? agent = await AgentService.CreateAgentAsync(new CreateAgentOptions(new AgentId("TestAgent" + s_agentIdCounter++), AgentMode.Dedicated, ephemeral, ""));
 			Assert.IsNotNull(agent);
 
 			agent = await agent.TryUpdateAsync(new UpdateAgentOptions { Enabled = enabled, ExplicitPools = poolId != null ? [poolId.Value] : [] });
@@ -349,7 +351,7 @@ namespace HordeServer.Tests
 		
 		protected async Task<IPool> CreatePoolViaConfigAsync(PoolConfig poolConfig)
 		{
-			UpdateConfig(config => config.Plugins.GetComputeConfig().Pools.Add(poolConfig));
+			await UpdateConfigAsync(config => config.Plugins.GetComputeConfig().Pools.Add(poolConfig));
 			return await PoolCollection.GetAsync(poolConfig.Id) ?? throw new Exception($"Unable to get pool ID {poolConfig.Id}");
 		}
 		

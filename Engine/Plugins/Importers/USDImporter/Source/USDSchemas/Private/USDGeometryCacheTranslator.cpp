@@ -6,14 +6,15 @@
 // The GeometryCacheStreamer module is editor-only, so is the translator
 
 #include "MeshTranslationImpl.h"
+#include "Objects/USDInfoCache.h"
+#include "Objects/USDPrimLinkCache.h"
 #include "USDAssetCache3.h"
 #include "USDAssetUserData.h"
 #include "USDConversionUtils.h"
 #include "USDDrawModeComponent.h"
+#include "USDErrorUtils.h"
 #include "USDGroomTranslatorUtils.h"
-#include "USDInfoCache.h"
 #include "USDIntegrationUtils.h"
-#include "USDLog.h"
 #include "USDMemory.h"
 #include "USDObjectUtils.h"
 #include "USDPrimConversion.h"
@@ -24,9 +25,11 @@
 #include "UsdWrappers/UsdStage.h"
 
 #include "Async/ParallelFor.h"
+#include "FeedbackContextEditor.h"
 #include "GeometryCache.h"
 #include "GeometryCacheCodecV1.h"
 #include "GeometryCacheComponent.h"
+#include "GeometryCacheHelpers.h"
 #include "GeometryCacheMeshData.h"
 #include "GeometryCacheTrackStreamable.h"
 #include "GeometryCacheTrackUSD.h"
@@ -35,6 +38,7 @@
 #include "HAL/IConsoleManager.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
+#include "Misc/ScopedSlowTask.h"
 #include "StaticMeshAttributes.h"
 #include "StaticMeshOperations.h"
 #include "UObject/Package.h"
@@ -66,6 +70,13 @@ static FAutoConsoleVariableRef CVarEnableSubdiv(
 	GEnableSubdiv,
 	TEXT("Whether to subdivide Mesh prim data when parsing GeometryCaches via OpenSubdiv, the same way we subdivide the Mesh data that ends up in "
 		 "StaticMeshes")
+);
+
+static bool GStoreImportedVertexNumbers = false;
+static FAutoConsoleVariableRef CVarStoreImportedVertexNumbers(
+	TEXT("USD.GeometryCache.Import.StoreImportedVertexNumbers"),
+	GStoreImportedVertexNumbers,
+	TEXT("Whether to store the imported vertex numbers. This lets you know the vertex numbers inside the DCC.")
 );
 
 namespace UsdGeometryCacheTranslatorImpl
@@ -106,9 +117,7 @@ namespace UsdGeometryCacheTranslatorImpl
 				else
 				{
 					// Warn, but still add a material slot to preserve the materials order
-					UE_LOG(
-						LogUsd,
-						Warning,
+					USD_LOG_WARNING(
 						TEXT("Failed to resolve material '%s' for slot '%d' for geometry cache '%s'"),
 						*Slot.MaterialSource,
 						LODSlotIndex,
@@ -162,58 +171,6 @@ namespace UsdGeometryCacheTranslatorImpl
 		}
 	}
 
-	void GeometryCacheDataForMeshDescription(
-		FGeometryCacheMeshData& OutMeshData,
-		FMeshDescription& MeshDescription,
-		int32 MaterialIndex,
-		const float SecondsPerFrame
-	);
-
-	void GetGeometryCacheDataTimeCodeRange(const UE::FUsdStage& Stage, const FString& PrimPath, int32& OutStartFrame, int32& OutEndFrame)
-	{
-		if (!Stage || PrimPath.IsEmpty())
-		{
-			return;
-		}
-
-		FScopedUsdAllocs Allocs;
-
-		pxr::UsdPrim UsdPrim = pxr::UsdPrim(Stage.GetPrimAtPath(UE::FSdfPath(*PrimPath)));
-		if (!UsdPrim)
-		{
-			return;
-		}
-
-		constexpr bool bIncludeInherited = false;
-		pxr::TfTokenVector GeomMeshAttributeNames = pxr::UsdGeomMesh::GetSchemaAttributeNames(bIncludeInherited);
-		pxr::TfTokenVector GeomPointBasedAttributeNames = pxr::UsdGeomPointBased::GetSchemaAttributeNames(bIncludeInherited);
-
-		GeomMeshAttributeNames.reserve(GeomMeshAttributeNames.size() + GeomPointBasedAttributeNames.size());
-		GeomMeshAttributeNames.insert(GeomMeshAttributeNames.end(), GeomPointBasedAttributeNames.begin(), GeomPointBasedAttributeNames.end());
-
-		TOptional<double> MinStartTimeCode;
-		TOptional<double> MaxEndTimeCode;
-
-		for (const pxr::TfToken& AttributeName : GeomMeshAttributeNames)
-		{
-			if (const pxr::UsdAttribute& Attribute = UsdPrim.GetAttribute(AttributeName))
-			{
-				std::vector<double> TimeSamples;
-				if (Attribute.GetTimeSamples(&TimeSamples) && TimeSamples.size() > 0)
-				{
-					MinStartTimeCode = FMath::Min(MinStartTimeCode.Get(TNumericLimits<double>::Max()), TimeSamples[0]);
-					MaxEndTimeCode = FMath::Max(MaxEndTimeCode.Get(TNumericLimits<double>::Lowest()), TimeSamples[TimeSamples.size() - 1]);
-				}
-			}
-		}
-
-		if (MinStartTimeCode.IsSet() && MaxEndTimeCode.IsSet())
-		{
-			OutStartFrame = FMath::FloorToInt(MinStartTimeCode.GetValue());
-			OutEndFrame = FMath::CeilToInt(MaxEndTimeCode.GetValue());
-		}
-	}
-
 	struct FReadMeshDataArgs
 	{
 		FReadMeshDataArgs(const UE::FUsdStage& InStage, const UE::FUsdPrim& InRootPrim)
@@ -241,7 +198,7 @@ namespace UsdGeometryCacheTranslatorImpl
 		// Fetch the animated mesh start/end frame as they may be different from just the stage's start and end time codes
 		int32 StartFrame = FMath::FloorToInt(Stage.GetStartTimeCode());
 		int32 EndFrame = FMath::CeilToInt(Stage.GetEndTimeCode());
-		UsdGeometryCacheTranslatorImpl::GetGeometryCacheDataTimeCodeRange(Stage, RootPrimPath, StartFrame, EndFrame);
+		UsdUtils::GetAnimatedMeshTimeCodes(Stage, RootPrimPath, StartFrame, EndFrame);
 
 		double FramesPerSecond = Stage.GetTimeCodesPerSecond();
 		if (FramesPerSecond == 0)
@@ -324,7 +281,12 @@ namespace UsdGeometryCacheTranslatorImpl
 
 			FStaticMeshOperations::ComputeTangentsAndNormals(MeshDescription, ComputeNTBsOptions);
 
-			UsdGeometryCacheTranslatorImpl::GeometryCacheDataForMeshDescription(OutMeshData, MeshDescription, MaterialOffset, Args.FramesPerSecond);
+			UE::GeometryCache::Utils::FMeshDataConversionArguments ConversionArgs;
+			ConversionArgs.MaterialOffset = MaterialOffset;
+			ConversionArgs.FramesPerSecond = Args.FramesPerSecond;
+			ConversionArgs.bUseVelocitiesAsMotionVectors = true;
+			ConversionArgs.bStoreImportedVertexNumbers = GStoreImportedVertexNumbers;
+			UE::GeometryCache::Utils::GetGeometryCacheMeshDataFromMeshDescription(OutMeshData, MeshDescription, ConversionArgs);
 
 			return true;
 		}
@@ -507,7 +469,7 @@ namespace UsdGeometryCacheTranslatorImpl
 				// StartOffsetTime is the offset applied to the GeometryCache section on the sequencer track, so not relevant when importing
 				StartOffsetTime = static_cast<float>(Args.StartFrame) / Args.FramesPerSecond;
 			}
-			GeometryCache->SetFrameStartEnd(Args.StartFrame, Args.EndFrame);
+			GeometryCache->SetFrameStartEnd(Args.StartFrame, Args.EndFrame - 1);
 
 			// Create a track for each mesh to be processed and add it to the GeometryCache
 			for (int32 Index = 0; Index < MeshPaths.Num(); ++Index)
@@ -551,6 +513,17 @@ namespace UsdGeometryCacheTranslatorImpl
 		FReadMeshDataArgs Args = GetReadMeshDataArgs(Context, RootPrimPath);
 		Args.bPropagateTransform = true;
 
+		// Use new feedback context to override the one coming from the USDImporter to be able to show the ScopedSlowTask below
+		FFeedbackContextEditor GeoCacheContext;
+		const FString AssetName = GeometryCache->GetName();
+		const int32 NumMeshes = MeshPrims.Num();
+		const int32 NumFrames = (Args.EndFrame - Args.StartFrame) * NumMeshes;
+		int32 TotalFrames = 0;
+
+		FString Title = FString::Format(TEXT("Importing frames for {0} ({1}/{2})"), {AssetName, 0, NumFrames});
+		FScopedSlowTask SlowTask(static_cast<float>(NumFrames), FText::FromString(Title), true, GeoCacheContext);
+		SlowTask.MakeDialog(true);
+
 		const bool bSingleThreaded = !FApp::ShouldUseThreadingForPerformance();
 		if (bSingleThreaded)
 		{
@@ -563,19 +536,27 @@ namespace UsdGeometryCacheTranslatorImpl
 
 				for (int32 FrameIndex = Args.StartFrame; FrameIndex < Args.EndFrame; ++FrameIndex)
 				{
+					if (SlowTask.ShouldCancel())
+					{
+						return;
+					}
+
 					// Read frame data
 					FGeometryCacheMeshData MeshData;
 					ReadMeshData(Args, MeshPrim, MaterialOffsets[Index], FrameIndex, MeshData);
 
 					// Add it to the track
 					StreamableTrack->AddMeshSample(MeshData, (FrameIndex - Args.StartFrame) / Args.FramesPerSecond, bConstantTopology);
+
+					++TotalFrames;
+					Title = FString::Format(TEXT("Importing frames for {0} ({1}/{2})"), {AssetName, TotalFrames, NumFrames});
+					SlowTask.EnterProgressFrame(1, FText::FromString(Title));
 				}
 			}
 		}
 		else
 		{
 			// Balance the number of threads for mesh reads vs frame reads
-			const int32 NumMeshes = MeshPrims.Num();
 			const int32 MaxWorkerThreads = FTaskGraphInterface::Get().GetNumWorkerThreads();
 			int32 NumMeshThreads = FMath::Clamp(MaxWorkerThreads, 1, FMath::Min(NumMeshes, GUsdGeometryCacheParallelMeshReads));
 			int32 NumFrameThreads = FMath::Clamp(MaxWorkerThreads, 1, GUsdGeometryCacheParallelFrameReads);
@@ -601,14 +582,30 @@ namespace UsdGeometryCacheTranslatorImpl
 				SyncEvents[Index] = FPlatformProcess::GetSynchEventFromPool();
 			}
 
+			std::atomic<float> CompletedFrames = 0.0f;
+
 			// Parallel mesh reads: Meshes can be read independently of each other
+			bool bCancelled = false;
 			ParallelFor(
 				NumMeshThreads,
-				[&Args, &MeshPrims, &MaterialOffsets, &SyncEvents, NumMeshThreads, NumFrameThreads, GeometryCache, NumMeshes](int32 MeshThreadIndex)
+				[&Args,
+				 &MeshPrims,
+				 &MaterialOffsets,
+				 &SyncEvents,
+				 NumMeshThreads,
+				 NumFrameThreads,
+				 GeometryCache,
+				 NumMeshes,
+				 &SlowTask,
+				 &AssetName,
+				 &CompletedFrames,
+				 &NumFrames,
+				 &TotalFrames,
+				 &bCancelled](int32 MeshThreadIndex)
 				{
 					int32 MeshIndex = MeshThreadIndex;
 
-					while (MeshIndex < NumMeshes)
+					while (!bCancelled && (MeshIndex < NumMeshes))
 					{
 						UE::FUsdPrim MeshPrim = Args.Stage.GetPrimAtPath(MeshPrims[MeshIndex]);
 						int32 MaterialOffset = MaterialOffsets[MeshIndex];
@@ -631,12 +628,24 @@ namespace UsdGeometryCacheTranslatorImpl
 							 NumFrameThreads,
 							 MaterialOffset,
 							 StreamableTrack,
-							 bConstantTopology](int32 FrameThreadIndex)
+							 bConstantTopology,
+							 &SlowTask,
+							 &AssetName,
+							 &CompletedFrames,
+							 &NumFrames,
+							 &TotalFrames,
+							 &bCancelled](int32 FrameThreadIndex)
 							{
 								int32 FrameIndex = Args.StartFrame + FrameThreadIndex;
 
-								while (FrameIndex < Args.EndFrame)
+								while (!bCancelled && (FrameIndex < Args.EndFrame))
 								{
+									if (IsInGameThread() && SlowTask.ShouldCancel())
+									{
+										bCancelled = true;
+										break;
+									}
+
 									// Read frame data into memory
 									FGeometryCacheMeshData MeshData;
 									ReadMeshData(Args, MeshPrim, MaterialOffset, FrameIndex, MeshData);
@@ -644,6 +653,10 @@ namespace UsdGeometryCacheTranslatorImpl
 									// Wait until it's our turn to process this frame.
 									while (WriteFrameIndex < FrameIndex)
 									{
+										if (bCancelled)
+										{
+											break;
+										}
 										const uint32 WaitTimeInMs = 10;
 										FrameWrittenEvent->Wait(WaitTimeInMs);
 									}
@@ -657,6 +670,20 @@ namespace UsdGeometryCacheTranslatorImpl
 
 										// Mark the next frame index as ready for processing.
 										++WriteFrameIndex;
+
+										CompletedFrames = CompletedFrames + 1;
+
+										if (IsInGameThread())
+										{
+											float TempCompletedFrames = CompletedFrames;
+											CompletedFrames = 0.0f;
+											TotalFrames += int32(TempCompletedFrames);
+											FString Title = FString::Format(
+												TEXT("Importing frames for {0} ({1}/{2})"),
+												{AssetName, TotalFrames, NumFrames}
+											);
+											SlowTask.EnterProgressFrame(TempCompletedFrames, FText::FromString(Title));
+										}
 
 										FrameWrittenEvent->Trigger();
 									}
@@ -681,127 +708,16 @@ namespace UsdGeometryCacheTranslatorImpl
 
 	void FinalizeGeometryCache(UGeometryCache* GeometryCache)
 	{
-		for (int32 Index = 0; Index < GeometryCache->Tracks.Num(); ++Index)
+		for (int32 Index = GeometryCache->Tracks.Num() - 1; Index >= 0; --Index)
 		{
 			if (UGeometryCacheTrackStreamable* StreamableTrack = Cast<UGeometryCacheTrackStreamable>(GeometryCache->Tracks[Index]))
 			{
-				StreamableTrack->EndCoding();
-			}
-		}
-	}
-
-	// #ueent_todo: Replace MeshDescription with RawMesh and also make it work with StaticMesh
-	void GeometryCacheDataForMeshDescription(
-		FGeometryCacheMeshData& OutMeshData,
-		FMeshDescription& MeshDescription,
-		int32 MaterialIndex,
-		float FramesPerSecond
-	)
-	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(GeometryCacheDataForMeshDescription);
-
-		OutMeshData.Positions.Reset();
-		OutMeshData.TextureCoordinates.Reset();
-		OutMeshData.TangentsX.Reset();
-		OutMeshData.TangentsZ.Reset();
-		OutMeshData.Colors.Reset();
-		OutMeshData.Indices.Reset();
-
-		OutMeshData.MotionVectors.Reset();
-		OutMeshData.BatchesInfo.Reset();
-		OutMeshData.BoundingBox.Init();
-
-		OutMeshData.VertexInfo.bHasColor0 = true;
-		OutMeshData.VertexInfo.bHasTangentX = true;
-		OutMeshData.VertexInfo.bHasTangentZ = true;
-		OutMeshData.VertexInfo.bHasUV0 = true;
-
-		FStaticMeshAttributes MeshDescriptionAttributes(MeshDescription);
-
-		TVertexAttributesConstRef<FVector3f> VertexPositions = MeshDescriptionAttributes.GetVertexPositions();
-		TVertexInstanceAttributesConstRef<FVector3f> VertexInstanceNormals = MeshDescriptionAttributes.GetVertexInstanceNormals();
-		TVertexInstanceAttributesConstRef<FVector3f> VertexInstanceTangents = MeshDescriptionAttributes.GetVertexInstanceTangents();
-		TVertexInstanceAttributesConstRef<float> VertexInstanceBinormalSigns = MeshDescriptionAttributes.GetVertexInstanceBinormalSigns();
-		TVertexInstanceAttributesConstRef<FVector4f> VertexInstanceColors = MeshDescriptionAttributes.GetVertexInstanceColors();
-		TVertexInstanceAttributesConstRef<FVector2f> VertexInstanceUVs = MeshDescriptionAttributes.GetVertexInstanceUVs();
-
-		TVertexInstanceAttributesConstRef<FVector3f>
-			VertexInstanceVelocities = MeshDescription.VertexInstanceAttributes().GetAttributesRef<FVector3f>(MeshAttribute::VertexInstance::Velocity
-			);
-
-		const bool bHasVelocities = VertexInstanceVelocities.IsValid();
-		OutMeshData.VertexInfo.bHasMotionVectors = bHasVelocities;
-
-		const int32 NumVertices = MeshDescription.Vertices().Num();
-		const int32 NumTriangles = MeshDescription.Triangles().Num();
-		const int32 NumMeshDataVertices = NumTriangles * 3;
-
-		OutMeshData.Positions.Reserve(NumVertices);
-		OutMeshData.Indices.Reserve(NumMeshDataVertices);
-		OutMeshData.TangentsZ.Reserve(NumMeshDataVertices);
-		OutMeshData.Colors.Reserve(NumMeshDataVertices);
-		OutMeshData.TextureCoordinates.Reserve(NumMeshDataVertices);
-		if (bHasVelocities)
-		{
-			OutMeshData.MotionVectors.Reserve(NumMeshDataVertices);
-		}
-
-		FBox BoundingBox(EForceInit::ForceInitToZero);
-		int32 VertexIndex = 0;
-		for (FPolygonGroupID PolygonGroupID : MeshDescription.PolygonGroups().GetElementIDs())
-		{
-			// Skip empty polygon groups
-			if (MeshDescription.GetNumPolygonGroupPolygons(PolygonGroupID) == 0)
-			{
-				continue;
-			}
-
-			FGeometryCacheMeshBatchInfo BatchInfo;
-			BatchInfo.StartIndex = OutMeshData.Indices.Num();
-			BatchInfo.MaterialIndex = MaterialIndex++;
-
-			int32 TriangleCount = 0;
-			for (FPolygonID PolygonID : MeshDescription.GetPolygonGroupPolygonIDs(PolygonGroupID))
-			{
-				for (FTriangleID TriangleID : MeshDescription.GetPolygonTriangles(PolygonID))
+				// Remove track that have no data (either import cancelled or there was no mesh data imported)
+				if (!StreamableTrack->EndCoding())
 				{
-					for (FVertexInstanceID VertexInstanceID : MeshDescription.GetTriangleVertexInstances(TriangleID))
-					{
-						const FVector3f& Position = VertexPositions[MeshDescription.GetVertexInstanceVertex(VertexInstanceID)];
-						OutMeshData.Positions.Add(Position);
-						BoundingBox += (FVector)Position;
-
-						OutMeshData.Indices.Add(VertexIndex++);
-
-						FPackedNormal Normal = VertexInstanceNormals[VertexInstanceID];
-						Normal.Vector.W = VertexInstanceBinormalSigns[VertexInstanceID] < 0 ? -127 : 127;
-						OutMeshData.TangentsZ.Add(Normal);
-						OutMeshData.TangentsX.Add(VertexInstanceTangents[VertexInstanceID]);
-
-						const bool bSRGB = true;
-						OutMeshData.Colors.Add(FLinearColor(VertexInstanceColors[VertexInstanceID]).ToFColor(bSRGB));
-
-						// Supporting only one UV channel
-						const int32 UVIndex = 0;
-						OutMeshData.TextureCoordinates.Add(VertexInstanceUVs.Get(VertexInstanceID, UVIndex));
-
-						if (bHasVelocities)
-						{
-							FVector3f MotionVector = VertexInstanceVelocities[VertexInstanceID];
-							MotionVector *= (-1.f / FramesPerSecond);	 // Velocity is per seconds but we need per frame for motion vectors
-
-							OutMeshData.MotionVectors.Add(MotionVector);
-						}
-					}
-
-					++TriangleCount;
+					GeometryCache->Tracks.RemoveAt(Index);
 				}
 			}
-
-			OutMeshData.BoundingBox = (FBox3f)BoundingBox;
-
-			BatchInfo.NumTriangles = TriangleCount;
-			OutMeshData.BatchesInfo.Add(BatchInfo);
 		}
 	}
 }	 // namespace UsdGeometryCacheTranslatorImpl
@@ -857,8 +773,16 @@ void FGeometryCacheCreateAssetsTaskChain::SetupTasks()
 
 		   // The collapsed mesh description here will be used to cache the GeometryCache asset, but not to fill it since its content will be
 		   // unflattened Bake the prim's transform into the mesh data
-		   const bool bSkipRootPrimTransformAndVis = false;
-		   UsdToUnreal::ConvertGeomMeshHierarchy(GetPrim(), AddedMeshDescription, AssignmentInfo, Options, bSkipRootPrimTransformAndVis);
+		   bool bSkipRootPrimTransform = false;
+		   bool bSkipRootPrimVisiblity = false;
+		   UsdToUnreal::ConvertGeomMeshSubtree(
+			   GetPrim(),
+			   AddedMeshDescription,
+			   AssignmentInfo,
+			   Options,
+			   bSkipRootPrimTransform,
+			   bSkipRootPrimVisiblity
+		   );
 
 		   // If we have at least one valid LOD, we should proceed to the next step
 		   for (const FMeshDescription& MeshDescription : LODIndexToMeshDescription)
@@ -1085,20 +1009,7 @@ USceneComponent* FUsdGeometryCacheTranslator::CreateComponents()
 				// Geometry caches don't support LODs
 				const bool bAllowInterpretingLODs = false;
 
-				MeshTranslationImpl::SetMaterialOverrides(
-					GetPrim(),
-					GeometryCache->Materials,
-					*Component,
-					*Context->UsdAssetCache,
-					*Context->UsdInfoCache,
-					*Context->PrimLinkCache,
-					Context->Time,
-					Context->ObjectFlags,
-					bAllowInterpretingLODs,
-					Context->RenderContext,
-					Context->MaterialPurpose,
-					Context->bShareAssetsForIdenticalPrims
-				);
+				MeshTranslationImpl::SetMaterialOverrides(GetPrim(), GeometryCache->Materials, *Component, *Context);
 
 				// Check if the prim has the GroomBinding schema and setup the component and assets necessary to bind the groom to the GeometryCache
 				if (UsdUtils::PrimHasSchema(GetPrim(), UnrealIdentifiers::GroomBindingAPI) && Context->bAllowParsingGroomAssets)
@@ -1185,7 +1096,7 @@ void FUsdGeometryCacheTranslator::UpdateComponents(USceneComponent* SceneCompone
 			{
 				int32 StartFrame = FMath::FloorToInt(Context->Stage.GetStartTimeCode());
 				int32 EndFrame = FMath::CeilToInt(Context->Stage.GetEndTimeCode());
-				UsdGeometryCacheTranslatorImpl::GetGeometryCacheDataTimeCodeRange(Context->Stage, PrimPath.GetString(), StartFrame, EndFrame);
+				UsdUtils::GetAnimatedMeshTimeCodes(Context->Stage, PrimPath.GetString(), StartFrame, EndFrame);
 
 				TimeCode = static_cast<float>(StartFrame);
 			}

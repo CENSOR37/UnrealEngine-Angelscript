@@ -4,11 +4,24 @@ using System.ComponentModel.DataAnnotations;
 using EpicGames.Core;
 using EpicGames.Horde;
 using EpicGames.Horde.Utilities;
+using HordeCommon.Rpc;
 using HordeServer.Utilities;
 using Microsoft.Extensions.Configuration;
 
 namespace HordeAgent
 {
+	/// <summary>
+	/// Defines the operation mode of the agent
+	/// Duplicated to prevent depending on Protobuf structures (weak name reference when deserializing JSON)
+	/// </summary>
+	public enum AgentMode
+	{
+		/// <see cref="Mode.Dedicated" />
+		Dedicated,
+		/// <see cref="Mode.Workstation" />
+		Workstation,
+	}
+	
 	/// <summary>
 	/// Describes a network share to mount
 	/// </summary>
@@ -51,6 +64,11 @@ namespace HordeAgent
 		/// Bearer token to use to initiate the connection
 		/// </summary>
 		public string? Token { get; set; }
+		
+		/// <summary>
+		/// Whether to authenticate interactively in a desktop environment (for example, when agent is running on a user's workstation)
+		/// </summary>
+		public bool UseInteractiveAuth { get; set; } = false;
 
 		/// <summary>
 		/// Thumbprint of a certificate to trust. Allows using self-signed certs for the server.
@@ -61,6 +79,14 @@ namespace HordeAgent
 		/// Thumbprints of certificates to trust. Allows using self-signed certs for the server.
 		/// </summary>
 		public List<string> Thumbprints { get; } = new List<string>();
+		
+		/// <summary>
+		/// Returns auth token if interactive auth is disabled. Otherwise, null is returned.
+		/// </summary>
+		public string? GetAuthToken()
+		{
+			return UseInteractiveAuth ? null : Token;
+		}
 
 		/// <summary>
 		/// Checks whether the given certificate thumbprint should be trusted
@@ -108,6 +134,16 @@ namespace HordeAgent
 		/// By default, the computer's hostname will be used.
 		/// </summary>
 		public string? Name { get; set; }
+		
+		/// <summary>
+		/// Mode of operation for the agent
+		/// <see cref="AgentMode.Dedicated"/> - For trusted agents in controlled environments (e.g., build farms). 
+		/// These agents handle all lease types and run exclusively Horde workloads.
+		/// 
+		/// <see cref="AgentMode.Workstation"/> - For low-trust workstations, uses interactive authentication (human logs in).
+		/// These agents yield to non-Horde workloads and only support compute leases for remote execution.
+		/// </summary>
+		public AgentMode? Mode { get; set; } = AgentMode.Dedicated;
 
 		/// <summary>
 		/// Whether the server is running in 'installed' mode. In this mode, on Windows, the default data directory will use the common 
@@ -198,12 +234,12 @@ namespace HordeAgent
 		/// Maximum size of the bundle cache, in megabytes.
 		/// </summary>
 		public long BundleCacheSize { get; set; } = 1024;
-		
+
 		/// <summary>
 		/// Maximum number of logical CPU cores workloads should use
 		/// Currently this is only provided as a hint and requires leases to respect this value as it's set via an env variable (UE_HORDE_CPU_COUNT).
 		/// </summary>
-		public int CpuCount { get; set; } = Environment.ProcessorCount;
+		public int? CpuCount { get; set; } = null;
 		
 		/// <summary>
 		/// CPU core multiplier applied to CPU core count setting
@@ -216,6 +252,21 @@ namespace HordeAgent
 		/// Key/value properties in addition to those set internally by the agent
 		/// </summary>
 		public Dictionary<string, string> Properties { get; } = new();
+		
+		/// <summary>
+		/// Listen addresses for the built-in HTTP admin/management server. Disabled when empty.
+		/// If activated, it's recommended to bind only to localhost for security reasons.
+		/// Example: localhost:7008 to listen on localhost, port 7008
+		/// </summary>
+		public string[] AdminEndpoints { get; set; } = [];
+		
+		/// <summary>
+		/// Listen addresses for the built-in HTTP health check server. Disabled when empty.
+		/// If activated, it's recommended to bind only to localhost for security reasons.
+		/// Example: *:7009 to listen on all interfaces/IPs, port 7009
+		/// If all interfaces are bound with *, make sure to run process as administrator.
+		/// </summary>
+		public string[] HealthCheckEndpoints { get; set; } = [];
 
 		/// <summary>
 		/// Gets the current server settings
@@ -291,6 +342,16 @@ namespace HordeAgent
 		internal string GetAgentName()
 		{
 			return Name ?? Environment.MachineName;
+		}
+		
+		internal Mode GetMode()
+		{
+			return Mode switch
+			{
+				AgentMode.Dedicated => HordeCommon.Rpc.Mode.Dedicated,
+				AgentMode.Workstation => HordeCommon.Rpc.Mode.Workstation,
+				_ => throw new Exception($"Unknown agent mode: {Mode}")
+			};
 		}
 	}
 

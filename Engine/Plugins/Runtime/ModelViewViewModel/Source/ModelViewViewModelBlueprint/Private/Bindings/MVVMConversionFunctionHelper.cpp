@@ -4,10 +4,12 @@
 
 #include "Bindings/MVVMBindingHelper.h"
 #include "Bindings/MVVMFieldPathHelper.h"
+#include "Blueprint/WidgetBlueprintGeneratedClass.h"
 #include "Components/Widget.h"
 #include "Containers/Deque.h"
 #include "MVVMBlueprintView.h"
 #include "MVVMBlueprintViewConversionFunction.h"
+#include "MVVMFunctionGraphHelper.h"
 #include "MVVMWidgetBlueprintExtension_View.h"
 #include "UObject/MetaData.h"
 
@@ -33,7 +35,6 @@ namespace UE::MVVM::ConversionFunctionHelper
 namespace Private
 {
 	static const FLazyName ConversionFunctionMetadataKey = "ConversionFunction";
-	static const FLazyName KeepConnectionsMetadataKey = "KeepConnections";
 	static const FStringView AutoPromoteFunctionMetadataKey = TEXT("AutoPromoteFunction");
 	static const FLazyName ConversionFunctionCategory = "Conversion Functions";
 
@@ -61,7 +62,7 @@ namespace NamedNodes
 	void MarkAsConversionFunction(const UK2Node* FunctionNode, const UEdGraph* Graph)
 	{
 		check(FunctionNode != nullptr);
-		FunctionNode->GetPackage()->GetMetaData()->SetValue(FunctionNode, ConversionFunctionMetadataKey.Resolve(), TEXT(""));
+		FunctionNode->GetPackage()->GetMetaData().SetValue(FunctionNode, ConversionFunctionMetadataKey.Resolve(), TEXT(""));
 	}
 
 	UK2Node_FunctionEntry* FindFunctionEntry(const UEdGraph* Graph)
@@ -100,18 +101,6 @@ namespace NamedNodes
 		return nullptr;
 	}
 	
-	void RenameObjectToTransientPackage(UObject* ObjectToRename)
-	{
-		const ERenameFlags RenFlags = REN_DoNotDirty | REN_DontCreateRedirectors;
-
-		ObjectToRename->SetFlags(RF_Transient);
-		ObjectToRename->ClearFlags(RF_Public | RF_Standalone | RF_ArchetypeObject);
-
-        // Rename will remove the renamed object's linker when moving to a new package so invalidate the export beforehand
-		FLinkerLoad::InvalidateExport(ObjectToRename);
-		ObjectToRename->Rename(nullptr, GetTransientPackage(), RenFlags);
-	}
-
 	struct FCreateGraphResult
 	{
 		UEdGraph* FunctionGraph = nullptr;
@@ -134,7 +123,7 @@ namespace NamedNodes
 	{
 		if (UObject* ExistingObject = StaticFindObject(nullptr, Blueprint, *GraphName.ToString(), true))
 		{
-			RenameObjectToTransientPackage(ExistingObject);
+			FunctionGraphHelper::RenameObjectToTransientPackage(ExistingObject);
 		}
 
 		FName UniqueFunctionName = FBlueprintEditorUtils::FindUniqueKismetName(Blueprint, GraphName.ToString());
@@ -224,6 +213,7 @@ namespace NamedNodes
 		}
 
 		Result.FunctionGraph = FunctionGraph;
+
 		return Result;
 	}
 
@@ -466,6 +456,16 @@ namespace NamedNodes
 					break;
 				}
 				case EMVVMBlueprintFieldPathSource::Widget:
+					if (PropertyPath.IsComponent())
+					{
+						const UWidgetBlueprintGeneratedClass* ComponentSource = FieldPathHelper::GetComponentPropertyPathSource(PropertyPath.GetFields(BlueprintClass), Cast<UWidgetBlueprintGeneratedClass>(BlueprintClass));
+						if (ComponentSource == BlueprintClass)
+						{
+							bCreateSelfNodeForRootProperty = true;
+							break;
+						}
+					}
+
 					RootProperty = Blueprint->SkeletonGeneratedClass->FindPropertyByName(PropertyPath.GetWidgetName());
 					break;
 				default:
@@ -483,6 +483,7 @@ namespace NamedNodes
 				RootGetterCreator.Finalize();
 
 				PreviousDataPin = RootSelfNode->FindPinChecked(UEdGraphSchema_K2::PSC_Self);
+				PreviousDataPin->PinType.PinSubCategoryObject = Blueprint->SkeletonGeneratedClass;
 				PreviousClass = Blueprint->SkeletonGeneratedClass;
 				PreviousProperty = RootProperty;
 			}
@@ -532,15 +533,21 @@ namespace NamedNodes
 					const FString& MetaData = PreviousStructProperty->Struct->GetMetaData(FBlueprintMetadata::MD_NativeBreakFunction);
 					if (MetaData.Len() > 0)
 					{
-						const UFunction* Function = FindObject<UFunction>(nullptr, *MetaData, true);
-						ensure(Function);
-						FGraphNodeCreator<UK2Node_CallFunction> MakeStructCreator(*FunctionGraph);
-						UK2Node_CallFunction* FunctionNode = MakeStructCreator.CreateNode(false);
-						FunctionNode->SetFromFunction(Function);
-						MakeStructCreator.Finalize();
+						if (const UFunction* Function = FindObject<UFunction>(nullptr, *MetaData, true))
+						{
+							FGraphNodeCreator<UK2Node_CallFunction> MakeStructCreator(*FunctionGraph);
+							UK2Node_CallFunction* FunctionNode = MakeStructCreator.CreateNode(false);
+							FunctionNode->SetFromFunction(Function);
+							MakeStructCreator.Finalize();
 
-						NewNode = FunctionNode;
-						NewPreviousProperty = UE::MVVM::BindingHelper::GetReturnProperty(Function);
+							NewNode = FunctionNode;
+							NewPreviousProperty = UE::MVVM::BindingHelper::GetReturnProperty(Function);
+						}
+						else
+						{
+							ensureMsgf(false, TEXT("A function in path couldn't be resolved. Blueprint: %s Function: %s"), *Blueprint->GetName(), *MetaData);
+							return MakeError();
+						}
 					}
 					else
 					{
@@ -593,17 +600,29 @@ namespace NamedNodes
 					return MakeError();
 				}
 
-				const UFunction* Function = Field.GetFunction();
+				if (const UFunction* Function = Field.GetFunction())
+				{
+					FGraphNodeCreator<UK2Node_CallFunction> CallFunctionCreator(*FunctionGraph);
+					UK2Node_CallFunction* FunctionNode = CallFunctionCreator.CreateNode();
+					FunctionNode->SetFromFunction(Function);
+					FunctionNode->AllocateDefaultPins();
+					CallFunctionCreator.Finalize();
 
-				FGraphNodeCreator<UK2Node_CallFunction> CallFunctionCreator(*FunctionGraph);
-				UK2Node_CallFunction* FunctionNode = CallFunctionCreator.CreateNode();
-				FunctionNode->SetFromFunction(Function);
-				FunctionNode->AllocateDefaultPins();
-				CallFunctionCreator.Finalize();
-
-				NewNode = FunctionNode;
-				NewPreviousProperty = UE::MVVM::BindingHelper::GetReturnProperty(Function);
-				NewPreviousDataPin = FindNewOutputPin(NewNode);
+					NewNode = FunctionNode;
+					NewPreviousProperty = UE::MVVM::BindingHelper::GetReturnProperty(Function);
+					NewPreviousDataPin = FindNewOutputPin(NewNode);
+				}
+				else
+				{
+					const TArrayView<const FMVVMBlueprintFieldPath> FieldPaths = PropertyPath.GetFieldPaths();
+					FName FunctionName;
+					if (FieldPaths.IsValidIndex(Index))
+					{
+						FunctionName = FieldPaths[Index].GetRawFieldName();
+					} 
+					ensureMsgf(false, TEXT("A function in path couldn't be resolved. Blueprint: %s Function: %s"), *Blueprint->GetName(), *FunctionName.ToString());
+					return MakeError();
+				}
 			}
 			else
 			{
@@ -931,7 +950,10 @@ namespace NamedNodes
 			int32 ArgumentIndex = SetterNode->Pins.IndexOfByKey(WrapperSelfPin);
 			const float PosX = SetterNode->NodePosX;
 			const float PosY = SetterNode->NodePosY + ArgumentIndex * 100.0f;
-			TValueOrError<TArray<UEdGraphPin*>, void> PropertyPathPinsResult = Private::BuildPropertyPath(Blueprint, CreateGraphInternalResult.FunctionGraph, PropertyPath, CanCreateSetterGraphResult.LocalContainerPathIndex, FVector2f(PosX, PosY));
+
+			EMVVMBlueprintFieldPathSource PropertyPathSource = PropertyPath.GetSource(Blueprint);
+			int32 NumberOfFieldExcludingThePropertyPathSource = PropertyPath.IsComponent() || PropertyPathSource == EMVVMBlueprintFieldPathSource::SelfContext ? CanCreateSetterGraphResult.LocalContainerPathIndex + 1 : CanCreateSetterGraphResult.LocalContainerPathIndex;
+			TValueOrError<TArray<UEdGraphPin*>, void> PropertyPathPinsResult = Private::BuildPropertyPath(Blueprint, CreateGraphInternalResult.FunctionGraph, PropertyPath, NumberOfFieldExcludingThePropertyPathSource, FVector2f(PosX, PosY));
 			if (PropertyPathPinsResult.HasError())
 			{
 				Private::RemoveGraph(Blueprint, bAddToBlueprint, CreateGraphInternalResult);
@@ -1014,34 +1036,13 @@ namespace NamedNodes
 		}
 	}
 
-	void LinkAllNodes(UEdGraph* FunctionGraph, UK2Node_FunctionEntry* FunctionEntry, UEdGraphNode* Wrapper, UK2Node_FunctionResult* FunctionResult)
+	void LinkAllNodes(UEdGraph* FunctionGraph, UEdGraphPin* EntryPin, UEdGraphNode* Wrapper, UK2Node_FunctionResult* FunctionResult)
 	{
-		check(FunctionGraph && FunctionEntry && Wrapper && FunctionResult);
+		check(FunctionGraph && EntryPin && Wrapper && FunctionResult);
 		const UEdGraphSchema* GraphSchema = GetDefault<UMVVMConversionFunctionGraphSchema>();
 
-		UEdGraphPin* ThenPin = FunctionEntry->FindPinChecked(UEdGraphSchema_K2::PN_Then);
+		UEdGraphPin* ThenPin = EntryPin;
 		check(ThenPin);
-
-		while (ThenPin->LinkedTo.Num() == 1)
-		{
-			bool FoundNodeToConnect = false;
-			if (UK2Node* ConnectedNode = Cast<UK2Node>(ThenPin->LinkedTo[0]->GetOwningNode()))
-			{
-				if (IsNodeMarkedToKeepConnections(ConnectedNode))
-				{
-					if (UEdGraphPin* ExecPin = ConnectedNode->FindPin(UEdGraphSchema_K2::PN_Execute))
-					{
-						ThenPin->BreakAllPinLinks();
-						GraphSchema->TryCreateConnection(ThenPin, ExecPin);
-						ThenPin = ConnectedNode->FindPin(UEdGraphSchema_K2::PN_Then);
-						FoundNodeToConnect = true;
-					}
-				}
-			}
-			if (!FoundNodeToConnect)
-				break;
-		}
-
 		ThenPin->BreakAllPinLinks();
 
 		// Break Pins for every pins
@@ -1436,7 +1437,7 @@ UK2Node* GetWrapperNode(const UEdGraph* Graph)
 	for (UEdGraphNode* Node : Graph->Nodes)
 	{
 		// check if we've set any metadata on the nodes to figure out which one it is
-		if (Cast<UK2Node>(Node) && Node->GetPackage()->GetMetaData()->HasValue(Node, ConversionFunctionMetadataKey))
+		if (Cast<UK2Node>(Node) && Node->GetPackage()->GetMetaData().HasValue(Node, ConversionFunctionMetadataKey))
 		{
 			return CastChecked<UK2Node>(Node);
 		}
@@ -1500,7 +1501,7 @@ void SetPropertyPathForPin(const UBlueprint* Blueprint, const FMVVMBlueprintProp
 					return;
 				}
 
-				const int32 NumberOfFields = PropertyPath.GetFieldPaths().Num();
+				const int32 NumberOfFields = PropertyPath.IsComponent() ? PropertyPath.GetCompleteFields(Blueprint).Num() : PropertyPath.GetFieldPaths().Num();
 				const float PosX = K2ConversionNode->NodePosX;
 				const float PosY = K2ConversionNode->NodePosY + ArgumentIndex * 100;
 				TValueOrError<TArray<UEdGraphPin*>, void> BuildPropertyPathResult = Private::BuildPropertyPath(Blueprint, FunctionGraph, PropertyPath, NumberOfFields, FVector2f(PosX, PosY));
@@ -1529,6 +1530,16 @@ void SetPropertyPathForPin(const UBlueprint* Blueprint, const FMVVMBlueprintProp
 	// Remove previous nodes
 	Private::RemoveNodesFromPin(FunctionGraph, PathPin);
 
+	UEdGraphPin* EntryPin = ConversionFunctionEntry->FindPin(UEdGraphSchema_K2::PN_Then);
+	
+	if (UEdGraphPin* ExecutePin = ConversionNode->FindPin(UEdGraphSchema_K2::PN_Execute))
+	{
+		if (!ExecutePin->LinkedTo.IsEmpty())
+		{
+			EntryPin = ExecutePin->LinkedTo[0];
+		}
+	}
+
 	// Add new nodes
 	if (PropertyPath.IsValid())
 	{
@@ -1538,7 +1549,7 @@ void SetPropertyPathForPin(const UBlueprint* Blueprint, const FMVVMBlueprintProp
 			return;
 		}
 
-		const int32 NumberOfFields = PropertyPath.GetFieldPaths().Num();
+		const int32 NumberOfFields = PropertyPath.IsComponent() ? PropertyPath.GetCompleteFields(Blueprint).Num() : PropertyPath.GetFieldPaths().Num();
 		const float PosX = ConversionNode->NodePosX;
 		const float PosY = ConversionNode->NodePosY + ArgumentIndex * 100;
 		TValueOrError<TArray<UEdGraphPin*>, void> BuildPropertyPathResult = Private::BuildPropertyPath(Blueprint, FunctionGraph, PropertyPath, NumberOfFields, FVector2f(PosX, PosY));
@@ -1552,7 +1563,7 @@ void SetPropertyPathForPin(const UBlueprint* Blueprint, const FMVVMBlueprintProp
 	}
 
 	// Link Then / Exec pin
-	Private::LinkAllNodes(FunctionGraph, ConversionFunctionEntry, ConversionNode, ConversionFunctionResult);
+	Private::LinkAllNodes(FunctionGraph, EntryPin, ConversionNode, ConversionFunctionResult);
 }
 
 FMVVMBlueprintPropertyPath GetPropertyPathForArgument(const UBlueprint* WidgetBlueprint, const UK2Node_CallFunction* FunctionNode, FName ArgumentName, bool bSkipResolve)
@@ -1695,17 +1706,12 @@ bool IsAsyncNode(const TSubclassOf<UK2Node> Node)
 
 void MarkNodeToKeepConnections(const UK2Node* Node)
 {
-	check(Node != nullptr);
-	Node->GetPackage()->GetMetaData()->SetValue(Node, Private::KeepConnectionsMetadataKey.Resolve(), TEXT(""));
 }
 
 bool IsNodeMarkedToKeepConnections(const UK2Node* Node)
 {
-	if (Node == nullptr)
-		return false;
-	return Node->GetPackage()->GetMetaData()->HasValue(Node, Private::KeepConnectionsMetadataKey.Resolve());
+	return false;
 }
-
 
 } // UE::MVVM::ConversionFunctionHelper
 

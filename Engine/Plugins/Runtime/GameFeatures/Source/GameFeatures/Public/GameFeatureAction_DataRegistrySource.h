@@ -70,6 +70,11 @@ public:
 #endif
 	//~End of UObject interface
 
+#if WITH_EDITOR
+	/** Used by an editor tool to programmatically register a new source */
+	GAMEFEATURES_API void AddSource(const FDataRegistrySourceToAdd& NewSource);
+#endif
+
 private:
 	/** List of sources to add when this feature is activated */
 	UPROPERTY(EditAnywhere, Category = "Registry Data", meta=(TitleProperty="RegistryToAddTo"))
@@ -79,9 +84,3 @@ private:
 	UPROPERTY(EditAnywhere, Category = "Registry Data")
 	bool bPreloadInEditor;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "Engine/CurveTable.h"
-#include "Engine/DataTable.h"
-#endif

@@ -26,6 +26,8 @@
 #include "HAL/LowLevelMemStats.h"
 #include "Logging/MessageLog.h"
 #include "Misc/MapErrors.h"
+#include "Misc/ScopeRWLock.h"
+#include "Misc/TransactionallySafeRWLock.h"
 #include "Misc/UObjectToken.h"
 #include "Net/Core/PushModel/PushModel.h"
 #include "Net/UnrealNetwork.h"
@@ -39,7 +41,8 @@
 #include "PSOPrecacheMaterial.h"
 #include "Materials/MaterialInterface.h"
 #include "ObjectCacheContext.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
+#include "Streaming/AsyncRegisterLevelContext.h"
 
 #if WITH_EDITOR
 #include "Kismet2/ComponentEditorUtils.h"
@@ -54,6 +57,10 @@
 #include "Net/Iris/ReplicationSystem/ReplicationSystemUtil.h"
 #endif // UE_WITH_IRIS
 
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+#include "UObject/UObjectMigrationContext.h"
+#endif
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ActorComponent)
 
 #define LOCTEXT_NAMESPACE "ActorComponent"
@@ -66,11 +73,11 @@ DECLARE_CYCLE_STAT(TEXT("UnregisterComponent"), STAT_UnregisterComponent, STATGR
 DECLARE_CYCLE_STAT(TEXT("Component OnRegister"), STAT_ComponentOnRegister, STATGROUP_Component);
 DECLARE_CYCLE_STAT(TEXT("Component OnUnregister"), STAT_ComponentOnUnregister, STATGROUP_Component);
 
-DECLARE_CYCLE_STAT(TEXT("Component CreateRenderState"), STAT_ComponentCreateRenderState, STATGROUP_Component);
-DECLARE_CYCLE_STAT(TEXT("Component DestroyRenderState"), STAT_ComponentDestroyRenderState, STATGROUP_Component);
+DECLARE_CYCLE_STAT_WITH_FLAGS(TEXT("Component CreateRenderState"), STAT_ComponentCreateRenderState, STATGROUP_Component, EStatFlags::Verbose);
+DECLARE_CYCLE_STAT_WITH_FLAGS(TEXT("Component DestroyRenderState"), STAT_ComponentDestroyRenderState, STATGROUP_Component, EStatFlags::Verbose);
 
-DECLARE_CYCLE_STAT(TEXT("Component CreatePhysicsState"), STAT_ComponentCreatePhysicsState, STATGROUP_Component);
-DECLARE_CYCLE_STAT(TEXT("Component DestroyPhysicsState"), STAT_ComponentDestroyPhysicsState, STATGROUP_Component);
+DECLARE_CYCLE_STAT_WITH_FLAGS(TEXT("Component CreatePhysicsState"), STAT_ComponentCreatePhysicsState, STATGROUP_Component, EStatFlags::Verbose);
+DECLARE_CYCLE_STAT_WITH_FLAGS(TEXT("Component DestroyPhysicsState"), STAT_ComponentDestroyPhysicsState, STATGROUP_Component, EStatFlags::Verbose);
 
 // Should we tick latent actions fired for a component at the same time as the component?
 // - Non-zero values behave the same way as actors do, ticking pending latent action when the component ticks, instead of later on in the frame
@@ -118,58 +125,50 @@ FAutoConsoleVariableRef CVarPrecachePSOsOnComponentRecreateRenderContext(
 	TEXT("If > 0, re-creating a component's render context will also re-precache the component's PSOs.")
 );
 
-void FRegisterComponentContext::Process()
+FRegisterComponentContext::FRegisterComponentContext(UWorld* InWorld)
+	: World(InWorld)
+	, Timeout(UE::FTimeout::AlwaysExpired())
+	, IncrementalUpdateAddPrimitiveBatchSize(0)
+	, IncrementalUpdateNumComponentsToUpdate(0)
+	, AsyncRegisterLevelContext(nullptr)
+{}
+
+FRegisterComponentContext::~FRegisterComponentContext()
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(FRegisterComponentContext::Process)
+	Process();
 
-	bool bSingleThreaded = !FApp::ShouldUseThreadingForPerformance();
-#if WITH_EDITOR
-	// This is required for async static mesh compilation in case a scene proxy is not async aware.
-	// A stall until the compilation is finished might occur, and this is only supported on the game thread for now.
-	bSingleThreaded |= FStaticMeshCompilingManager::Get().IsAsyncStaticMeshCompilationEnabled();
-#endif
+	// Make sure level incremental registration has completed its asynchronous tasks
+	check(!AsyncRegisterLevelContext || !AsyncRegisterLevelContext->IsRunningAsync());
+}
 
-	FSceneInterface* Scene = World->Scene;
-	const bool bAppCanEverRender = FApp::CanEverRender();
-
-	ParallelFor(AddPrimitiveBatches.Num(),
-		[&](int32 Index)
-		{
-			FOptionalTaskTagScope Scope(ETaskTag::EParallelGameThread);
-			UPrimitiveComponent* Component = AddPrimitiveBatches[Index];
-
-			// AActor::PostRegisterAllComponents (called by AActor::IncrementalRegisterComponents) can trigger code 
-			// that either unregisters or re-registers components. If unregistered, skip this component.
-			// If re-registered, FRegisterComponentContext is not passed, so SceneProxy can be created.
-			if (IsValid(Component) && Component->IsRegistered())
-			{
-				if (Component->IsRenderStateCreated() || !bAppCanEverRender)
-				{
-					// Skip if SceneProxy is already created
-					if (Component->SceneProxy == nullptr)
-					{
-						Scene->AddPrimitive(Component);
-					}
-				}
-				else // Fallback for some edge case where the component renderstate are missing
-				{
-					Component->CreateRenderState_Concurrent(nullptr);
-				}
-			}
-		},
-		bSingleThreaded
-	);
-	AddPrimitiveBatches.Empty();
-
-	for (UPrimitiveComponent* Primitive : SendRenderDynamicDataPrimitives)
+void FRegisterComponentContext::AddPrimitive(UPrimitiveComponent* PrimitiveComponent)
+{
+	if (AsyncRegisterLevelContext)
 	{
-		// With incremetal updates the component can be registered, added to send render data queue, then destroyed by an actor chain so we must test it's still valid before sending render data.
-		if (::IsValid(Primitive))
+		AsyncRegisterLevelContext->AddPrimitive(PrimitiveComponent);
+	}
+	else
+	{
+		checkSlow(!AddPrimitiveBatches.Contains(PrimitiveComponent));
+		AddPrimitiveBatches.Add(PrimitiveComponent);
+		if ((IncrementalUpdateAddPrimitiveBatchSize > 0) && (AddPrimitiveBatches.Num() >= IncrementalUpdateAddPrimitiveBatchSize))
 		{
-			Primitive->SendRenderDynamicData_Concurrent();
+			Process();
 		}
 	}
-	SendRenderDynamicDataPrimitives.Empty();
+}
+
+void FRegisterComponentContext::AddSendRenderDynamicData(UPrimitiveComponent* PrimitiveComponent)
+{
+	if (AsyncRegisterLevelContext)
+	{
+		AsyncRegisterLevelContext->AddSendRenderDynamicData(PrimitiveComponent);
+	}
+	else
+	{
+		checkSlow(!SendRenderDynamicDataPrimitives.Contains(PrimitiveComponent));
+		SendRenderDynamicDataPrimitives.Add(PrimitiveComponent);
+	}
 }
 
 void FRegisterComponentContext::SendRenderDynamicData(FRegisterComponentContext* Context, UPrimitiveComponent* PrimitiveComponent)
@@ -182,6 +181,113 @@ void FRegisterComponentContext::SendRenderDynamicData(FRegisterComponentContext*
 	{
 		PrimitiveComponent->SendRenderDynamicData_Concurrent();
 	}
+}
+
+FRegisterComponentContext& FRegisterComponentContext::SetIncrementalUpdateTimeout(const UE::FTimeout& InTimeout)
+{
+	Timeout = InTimeout;
+	return *this;
+}
+
+FRegisterComponentContext& FRegisterComponentContext::SetIncrementalUpdateAddPrimitiveBatchSize(int32 Value)
+{
+	IncrementalUpdateAddPrimitiveBatchSize = Value;
+	return *this;
+}
+
+FRegisterComponentContext& FRegisterComponentContext::SetIncrementalUpdateNumComponentsToUpdate(int32 Value)
+{
+	IncrementalUpdateNumComponentsToUpdate = Value;
+	return *this;
+}
+
+FRegisterComponentContext& FRegisterComponentContext::SetAsyncRegisterLevelContext(FAsyncRegisterLevelContext* Value)
+{
+	AsyncRegisterLevelContext = Value;
+	return *this;
+}
+
+bool FRegisterComponentContext::OnIncrementalRegisterComponentsDone()
+{
+	// We need to process pending adds prior to rerunning the construction scripts, which may internally
+	// perform removals / adds themselves.
+	if (AsyncRegisterLevelContext)
+	{
+		// Notify the context that we registered all actor components
+		AsyncRegisterLevelContext->SetIncrementalRegisterComponentsDone(true);
+		AsyncRegisterLevelContext->Tick();
+		return !AsyncRegisterLevelContext->HasRemainingWork();
+	}
+	else
+	{
+		Process();
+		return true;
+	}
+}
+
+void FRegisterComponentContext::Process()
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(FRegisterComponentContext::Process)
+	if (AsyncRegisterLevelContext)
+	{
+		AsyncRegisterLevelContext->Tick();
+	}
+	else
+	{
+	if (AddPrimitiveBatches.Num())
+	{
+			FSceneInterface* Scene = World->Scene;
+			const bool bAppCanEverRender = FApp::CanEverRender();
+
+		bool bSingleThreaded = !FApp::ShouldUseThreadingForPerformance();
+#if WITH_EDITOR
+		// This is required for async static mesh compilation in case a scene proxy is not async aware.
+		// A stall until the compilation is finished might occur, and this is only supported on the game thread for now.
+		bSingleThreaded |= FStaticMeshCompilingManager::Get().IsAsyncStaticMeshCompilationEnabled();
+#endif
+		ParallelFor(AddPrimitiveBatches.Num(),
+			[&](int32 Index)
+			{
+				FTaskTagScope Scope(ETaskTag::EParallelGameThread);
+				UPrimitiveComponent* Component = AddPrimitiveBatches[Index];
+
+				// AActor::PostRegisterAllComponents (called by AActor::IncrementalRegisterComponents) can trigger code 
+				// that either unregisters or re-registers components. If unregistered, skip this component.
+				// If re-registered, FRegisterComponentContext is not passed, so SceneProxy can be created.
+				if (IsValid(Component) && Component->IsRegistered())
+				{
+					if (Component->IsRenderStateCreated() || !bAppCanEverRender)
+					{
+						// Skip if SceneProxy is already created
+						if (Component->SceneProxy == nullptr)
+						{
+							Scene->AddPrimitive(Component);
+						}
+					}
+					else // Fallback for some edge case where the component renderstate are missing
+					{
+						Component->CreateRenderState_Concurrent(nullptr);
+					}
+				}
+			},
+			bSingleThreaded
+		);
+		AddPrimitiveBatches.Empty();
+	}
+
+	for (UPrimitiveComponent* Primitive : SendRenderDynamicDataPrimitives)
+	{
+		// With incremetal updates the component can be registered, added to send render data queue, then destroyed by an actor chain so we must test it's still valid before sending render data.
+		if (::IsValid(Primitive))
+		{
+			Primitive->SendRenderDynamicData_Concurrent();
+		}
+	}
+	SendRenderDynamicDataPrimitives.Empty();
+}
+
+	check(AddPrimitiveBatches.IsEmpty());
+	check(SendRenderDynamicDataPrimitives.IsEmpty());
 }
 
 void UpdateAllPrimitiveSceneInfosForSingleComponent(UActorComponent* InComponent, TSet<FSceneInterface*>* InScenesToUpdateAllPrimitiveSceneInfosForBatching /* = nullptr*/)
@@ -438,13 +544,21 @@ FTransactionallySafeRWLock UActorComponent::AllUCSModifiedPropertiesLock;
 
 UActorComponent::UActorComponent(const FObjectInitializer& ObjectInitializer /*= FObjectInitializer::Get()*/)
 	: Super(ObjectInitializer)
+	, RegistrationState(EComponentRegistrationState::None)
+	, PhysicsStateAsyncCreationScene(nullptr)
+	, PhysicsStateAsyncCreationState(EPhysicsStateAsyncCreationState::None)
 {
-	OwnerPrivate = GetTypedOuter<AActor>();
+	// OwnerPrivate must be valid until destruction, even after aborting.
+	UE_AUTORTFM_OPEN_NO_VALIDATION
+	{
+		OwnerPrivate = GetTypedOuter<AActor>();
+	};
 
 	PrimaryComponentTick.TickGroup = TG_DuringPhysics;
 	PrimaryComponentTick.bStartWithTickEnabled = true;
 	PrimaryComponentTick.bCanEverTick = false;
 	PrimaryComponentTick.bAllowTickBatching = true;
+	PrimaryComponentTick.bRunTransactionally = true;
 	PrimaryComponentTick.SetTickFunctionEnable(false);
 
 	MarkedForEndOfFrameUpdateArrayIndex = INDEX_NONE;
@@ -465,6 +579,7 @@ UActorComponent::UActorComponent(const FObjectInitializer& ObjectInitializer /*=
 
 	bMarkedForPreEndOfFrameSync = false;
 	bAsyncPhysicsTickEnabled = false;
+	bCallAsyncPhysicsStateCreatedDelegate = false;
 
 	bReplicateUsingRegisteredSubObjectList = GDefaultUseSubObjectReplicationList;
 }
@@ -538,7 +653,7 @@ void UActorComponent::PostLoad()
 		{
 			if (UCSModifiedProperties_DEPRECATED.Num())
 			{
-				FTransactionallySafeRWScopeLock Lock(AllUCSModifiedPropertiesLock, SLT_Write);
+				UE::TRWScopeLock Lock(AllUCSModifiedPropertiesLock, SLT_Write);
 				AllUCSModifiedProperties.Add(this, MoveTemp(UCSModifiedProperties_DEPRECATED));
 			}
 		}
@@ -568,6 +683,169 @@ void UActorComponent::PostLoad()
 	}
 #endif // WITH_EDITOR
 }
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+void UActorComponent::PostMigrate(const struct FUObjectMigrationContext& MigrationContext)
+{
+	// We want to be able to store "annotations" (metadata) about this Component while we loan it out, so that
+	// when we have the loan returned to us, we can check what has changed...
+	struct FLoanedState
+	{
+		bool bWasRegistered = false;
+		bool bWasDestroyed = false;
+		bool bWasPhysicsStateCreated = false;
+		bool bWasTickFunctionRegistered = false;
+		bool bWasComponentTickEnabled = false;
+
+		bool operator==(const FLoanedState&) const = default;
+		bool IsDefault() const
+		{
+			static const FLoanedState DefaultLoanedState;
+			return *this == DefaultLoanedState;
+		}
+	};
+	static FUObjectAnnotationSparse<FLoanedState,/*bAutoRemove=*/true> RemoteObjects_LoanedStates;
+	FLoanedState NewState {
+		.bWasRegistered = !!bRegistered, .bWasDestroyed = IsBeingDestroyed(), .bWasPhysicsStateCreated = !!bPhysicsStateCreated,
+		.bWasTickFunctionRegistered = !!bTickFunctionsRegistered, .bWasComponentTickEnabled = IsComponentTickEnabled()
+	};
+
+	if (MigrationContext.MigrationSide == EObjectMigrationSide::Send)
+	{
+		const EObjectMigrationSendType SendType = MigrationContext.GetObjectMigrationSendType(this);
+
+		const bool bKeepOwnership = (SendType == EObjectMigrationSendType::Loan);
+		if (bKeepOwnership)
+		{
+			checkfSlow(!RemoteObjects_LoanedStates.GetAnnotationMap().Find(this), TEXT("%hs: Expected no existing Loaned State for %s (it should have been consumed when received, or not loaned out twice in a row)"), __func__, *GetName());
+			RemoteObjects_LoanedStates.AddAnnotation(this, NewState);
+		}
+		else // if (!bKeepOwnership)
+		{
+			// If we're transferring ownership, make sure we don't keep anything registered locally
+			if (IsRegistered())
+			{
+				UnregisterComponent();
+			}
+
+			// Prevent tick functions from happening this frame (unregistering just prevents it from happening *next* frame)
+			SetComponentTickEnabled(false);
+		}
+	}
+	else if (ensureMsgf(MigrationContext.MigrationSide == EObjectMigrationSide::Receive, TEXT("Invalid MigrationContext: Side was not Send or Receive")))
+	{
+		const EObjectMigrationRecvType RecvType = MigrationContext.GetObjectMigrationRecvType(this);
+
+		// We are expecting this flow from AActor, but now we must do this per-component in such a way
+		// that we are not mutating our previously deserialized data.
+		// RegisterAllComponents();
+		// PreInitializeComponents();
+		// InitializeComponents();
+		// PostInitializeComponents();
+
+		if (RecvType == EObjectMigrationRecvType::ReturnedLoan)
+		{
+			FLoanedState LoanedState = RemoteObjects_LoanedStates.GetAndRemoveAnnotation(this);
+			if (NewState != LoanedState)
+			{
+				const bool bNewlyDestroyed = IsBeingDestroyed() && !LoanedState.bWasDestroyed;
+				UE_CLOG(bNewlyDestroyed, LogActorComponent, Warning, TEXT("%hs: Destroying %s back on owning server (it was destroyed while loaned-out)"), __func__, *GetName());
+
+				// Reset these variables to how they were when we loaned them out, and then go through the code path locally
+				bIsBeingDestroyed = LoanedState.bWasDestroyed;
+				bRegistered = LoanedState.bWasRegistered;
+				bPhysicsStateCreated = LoanedState.bWasPhysicsStateCreated;
+				bTickFunctionsRegistered = LoanedState.bWasTickFunctionRegistered;
+
+				// These are a chain of possibilities, with destroying covering all other cases
+				if (NewState.bWasDestroyed != LoanedState.bWasDestroyed)
+				{
+					DestroyComponent();
+				}
+				else if (NewState.bWasRegistered != LoanedState.bWasRegistered)
+				{
+					if (NewState.bWasRegistered)
+					{
+						RegisterComponent();
+					}
+					else
+					{
+						UnregisterComponent();
+					}
+				}
+				else // These are all individually set states (not chained, like the above are)
+				{
+					if (NewState.bWasPhysicsStateCreated != LoanedState.bWasPhysicsStateCreated)
+					{
+						if (NewState.bWasPhysicsStateCreated)
+						{
+							CreatePhysicsState();
+						}
+						else
+						{
+							DestroyPhysicsState();
+						}
+					}
+
+					if (NewState.bWasTickFunctionRegistered != LoanedState.bWasTickFunctionRegistered)
+					{
+						RegisterAllComponentTickFunctions(NewState.bWasTickFunctionRegistered);
+					}
+				}
+
+				// Since the tick can already be scheduled, we can enable/disable this regardless of the above states
+				if (NewState.bWasComponentTickEnabled != LoanedState.bWasComponentTickEnabled)
+				{
+					SetComponentTickEnabled(NewState.bWasComponentTickEnabled);
+				}
+
+				FLoanedState AppliedState {
+					.bWasRegistered = !!bRegistered, .bWasDestroyed = IsBeingDestroyed(), .bWasPhysicsStateCreated = !!bPhysicsStateCreated,
+					.bWasTickFunctionRegistered = !!bTickFunctionsRegistered, .bWasComponentTickEnabled = IsComponentTickEnabled()
+				};
+
+				ensureMsgf(AppliedState == NewState, TEXT("%hs: ReturnedLoan State Application code path was not correct for %s"), __func__, *GetName());
+			}
+		}
+		else // if (RecvType != EObjectMigrationRecvType::ReturnedLoan)
+		{
+			// If we did not previously have this Component, we need to register it (RegisterAllComponents)
+			// However, since that causes a bunch of side effects which have already happened at some point
+			// let's skip right ahead to OnRegister() in a state that causes the least amount of side-effects:
+			if (IsRegistered())
+			{
+				bool bRestoreAutoActivate = bAutoActivate;
+
+				WorldPrivate = GetOwner()->GetWorld();
+				RegistrationState = EComponentRegistrationState::PreRegistered;
+				bAutoActivate = false;
+				bRegistered = false;
+				{
+					OnRegister();
+				}
+				if (bPhysicsStateCreated)
+				{
+					bPhysicsStateCreated = false;
+					OnCreatePhysicsState();
+				}
+				bAutoActivate = bRestoreAutoActivate;
+			}
+		}
+
+		if (RecvType == EObjectMigrationRecvType::AssignedOwnership)
+		{
+			// If we're receiving ownership, we are now in charge of its Tick
+			if (bTickFunctionsRegistered)
+			{
+				bTickFunctionsRegistered = false;
+				RegisterAllComponentTickFunctions(true);
+			}
+
+			SetComponentTickEnabled(bComponentTickEnabled);
+		}
+	}
+}
+#endif
 
 bool UActorComponent::Rename( const TCHAR* InName, UObject* NewOuter, ERenameFlags Flags )
 {
@@ -912,8 +1190,7 @@ bool UActorComponent::Modify( bool bAlwaysMarkDirty/*=true*/ )
 	// the Actor as modified so that we store of the transaction annotation that has the component properties stashed
 	if (MyOwner)
 	{
-		extern int32 GExperimentalAllowPerInstanceChildActorProperties;
-		if (IsCreatedByConstructionScript() || (GExperimentalAllowPerInstanceChildActorProperties && MyOwner->IsChildActor()))
+		if (IsCreatedByConstructionScript() || (UChildActorComponent::ExperimentalAllowPerInstanceChildActorProperties() && MyOwner->IsChildActor()))
 		{
 			return MyOwner->Modify(bAlwaysMarkDirty);
 		}
@@ -932,7 +1209,7 @@ void UActorComponent::PreEditChange(FProperty* PropertyThatWillChange)
 	{
 		// The component or its outer could be pending kill when calling PreEditChange when applying a transaction.
 		// Don't do do a full recreate in this situation, and instead simply detach.
-		if( IsValid(this) )
+		if(IsValidChecked(this))
 		{
 			// One way this check can fail is that component subclass does not call Super::PostEditChangeProperty
 			checkf(!EditReregisterContexts.Find(this),
@@ -967,7 +1244,7 @@ void UActorComponent::PostEditUndo()
 {
 	// Objects marked pending kill don't call PostEditChange() from UObject::PostEditUndo(),
 	// so they can leave an EditReregisterContexts entry around if they are deleted by an undo action.
-	if( !IsValid(this) )
+	if(!IsValidChecked(this))
 	{
 		// For the redo case, ensure that we're no longer in the OwnedComponents array.
 		if (AActor* OwningActor = GetOwner())
@@ -1072,32 +1349,36 @@ void UActorComponent::ConsolidatedPostEditChange(const FPropertyChangedEvent& Pr
 		}
 	}
 
-	if (PropertyChangedEvent.Property != nullptr && PropertyChangedEvent.Property->GetFName() == NAME_CanEverAffectNavigation)
-	{
-		HandleCanEverAffectNavigationChange(/*bForce=*/true);
-	}
-
 	// The component or its outer could be pending kill when calling PostEditChange when applying a transaction.
-	// Don't do do a full recreate in this situation, and instead simply detach.
-	if( !IsValid(this) )
+	// Don't do a full recreate in this situation, and instead simply detach.
+	if (!IsValidChecked(this))
 	{
 		// @todo james should this call UnregisterComponent instead to remove itself from the RegisteredComponents array on the owner?
 		ExecuteUnregisterEvents();
 		WorldPrivate = nullptr;
+	}
+	else
+	{
+		// Navigation specific fix until UE-252220 is fixed
+		// Only process navigation status changes on valid components (i.e., RerunConstructionScripts will destroy this component)
+		if (PropertyChangedEvent.Property != nullptr && PropertyChangedEvent.Property->GetFName() == NAME_CanEverAffectNavigation)
+		{
+			HandleCanEverAffectNavigationChange(/*bForce=*/true);
+		}
 	}
 
 	for (UAssetUserData* Datum : AssetUserData)
 	{
 		if (Datum != nullptr)
 		{
-			Datum->PostEditChangeOwner();
+			Datum->PostEditChangeOwner(PropertyChangedEvent);
 		}
 	}
 	for (UAssetUserData* Datum : AssetUserDataEditorOnly)
 	{
 		if (Datum != nullptr)
 		{
-			Datum->PostEditChangeOwner();
+			Datum->PostEditChangeOwner(PropertyChangedEvent);
 		}
 	}
 }
@@ -1119,21 +1400,101 @@ void UActorComponent::PostEditChangeChainProperty(FPropertyChangedChainEvent& Pr
 
 #endif // WITH_EDITOR
 
+bool UActorComponent::ShouldAsyncCreatePhysicsState(UWorld* WorldContext) const
+{
+	check(WorldContext);
+	check(FPhysScene::SupportsAsyncPhysicsStateCreation());
+	TGuardValue<EComponentRegistrationState> Guard(const_cast<UActorComponent*>(this)->RegistrationState, EComponentRegistrationState::PreRegistering);
+	return (!bPhysicsStateCreated && WorldContext->GetPhysicsScene() && AllowsAsyncPhysicsStateCreation() && ShouldCreatePhysicsState());
+}
+
+bool UActorComponent::ShouldAsyncDestroyPhysicsState() const
+{
+	return bPhysicsStateCreated && WorldPrivate && WorldPrivate->GetPhysicsScene() && AllowsAsyncPhysicsStateDestruction();
+}
+
+bool UActorComponent::ShouldIncrementalPreRegister(UWorld* WorldContext) const
+{
+	// For now the only criteria is if the component should create its physics state asynchronously
+	return ShouldAsyncCreatePhysicsState(WorldContext);
+}
+
+bool UActorComponent::ShouldIncrementalPreUnregister() const
+{
+	// For now the only criteria is if the component should destroy its physics state asynchronously
+	return ShouldAsyncDestroyPhysicsState();
+}
+
+void UActorComponent::OnPreRegister()
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UActorComponent::OnPreRegister);
+	checkf(WorldPrivate, TEXT("OnPreRegister: %s to %s"), *GetDetailedInfo(), *GetFullNameSafe(GetOwner()));
+	checkf(RegistrationState == EComponentRegistrationState::None, TEXT("OnPreRegister: %s to %s"), *GetDetailedInfo(), *GetFullNameSafe(GetOwner()));
+	checkf(!bRegistered, TEXT("OnPreRegister: %s to %s"), *GetDetailedInfo(), *GetFullNameSafe(GetOwner()));
+
+	RegistrationState = EComponentRegistrationState::PreRegistering;
+
+	AActor* MyOwner = GetOwner();
+	if (ULevel* Level = MyOwner ? MyOwner->GetLevel() : nullptr)
+	{
+		FLevelRegistrationAccessor::OnPreRegisterComponent(Level, this);
+	}
+
+	UpdateComponentToWorld();
+
+	if (ShouldAsyncCreatePhysicsState(WorldPrivate))
+	{
+		FPhysScene_Chaos* PhysScene = WorldPrivate->GetPhysicsScene();
+		check(PhysScene);
+		check(!IsAsyncCreatePhysicsStateRunning());
+		check(!IsAsyncDestroyPhysicsStateRunning());
+		verify(PhysScene->PushAsyncCreatePhysicsStateJob(this));
+		PhysicsStateAsyncCreationState = EPhysicsStateAsyncCreationState::Creating;
+		PhysicsStateAsyncCreationScene = PhysScene;
+		check(IsAsyncCreatePhysicsStateRunning());
+	}
+	else
+	{
+		OnPreRegistered();
+	}
+}
+
+void UActorComponent::OnPreRegistered()
+{
+	check(IsPreRegistering());
+	RegistrationState = EComponentRegistrationState::PreRegistered;
+
+	AActor* MyOwner = GetOwner();
+	if (ULevel* Level = MyOwner ? MyOwner->GetLevel() : nullptr)
+	{
+		FLevelRegistrationAccessor::OnPreRegisteredComponent(Level, this);
+	}
+}
+
 void UActorComponent::OnRegister()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UActorComponent::OnRegister);
 #if !UE_BUILD_SHIPPING
 	// These are removed in shipping because they are still likely to fail in Test and Development builds, and checks in shipping makes this rather expensive.
 	checkf(!IsUnreachable(), TEXT("%s"), *GetDetailedInfo());
 	checkf(!GetOuter()->IsTemplate(), TEXT("'%s' (%s)"), *GetOuter()->GetFullName(), *GetDetailedInfo());
 	checkf(!IsTemplate(), TEXT("'%s' (%s)"), *GetOuter()->GetFullName(), *GetDetailedInfo() );
-	checkf(IsValid(this), TEXT("OnRegister: %s to %s"), *GetDetailedInfo(), GetOwner() ? *GetOwner()->GetFullName() : TEXT("*** No Owner ***") );
+	checkf(IsValidChecked(this), TEXT("OnRegister: %s to %s"), *GetDetailedInfo(), GetOwner() ? *GetOwner()->GetFullName() : TEXT("*** No Owner ***") );
 #endif
 	checkf(WorldPrivate, TEXT("OnRegister: %s to %s"), *GetDetailedInfo(), GetOwner() ? *GetOwner()->GetFullName() : TEXT("*** No Owner ***") );
 	checkf(!bRegistered, TEXT("OnRegister: %s to %s"), *GetDetailedInfo(), GetOwner() ? *GetOwner()->GetFullName() : TEXT("*** No Owner ***") );
 
+	const bool bHasBeenPreRegistered = IsPreRegistered();
 	bRegistered = true;
+	
+	// Reset pre-register state as the component is now marked registered
+	RegistrationState = EComponentRegistrationState::None;
 
-	UpdateComponentToWorld();
+	// No need to call UpdateComponentToWorld if pre-registered as it has already been called in UActorComponent::OnPreRegister
+	if (!bHasBeenPreRegistered)
+	{
+		UpdateComponentToWorld();
+	}
 
 	if (bAutoActivate)
 	{
@@ -1149,6 +1510,10 @@ void UActorComponent::OnUnregister()
 {
 	check(bRegistered);
 	bRegistered = false;
+
+	check(!IsPreRegistering());
+	check(!IsPreUnregistering());
+	RegistrationState = EComponentRegistrationState::None;
 
 	ClearNeedEndOfFrameUpdate();
 }
@@ -1220,6 +1585,7 @@ TStructOnScope<FActorComponentInstanceData> UActorComponent::GetComponentInstanc
 void FActorComponentTickFunction::ExecuteTick(float DeltaTime, enum ELevelTick TickType, ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FActorComponentTickFunction::ExecuteTick);
+
 	ExecuteTickHelper(Target, Target->bTickInEditor, DeltaTime, TickType, [this, TickType](float DilatedTime)
 	{
 		Target->TickComponent(DilatedTime, TickType, this);
@@ -1228,7 +1594,11 @@ void FActorComponentTickFunction::ExecuteTick(float DeltaTime, enum ELevelTick T
 
 FString FActorComponentTickFunction::DiagnosticMessage()
 {
+#if	UE_WITH_REMOTE_OBJECT_HANDLE
+	return (!Target.IsRemote() ? Target->GetFullName() : Target.GetRemoteId().ToString()) + TEXT("[TickComponent]");
+#else
 	return Target->GetFullName() + TEXT("[TickComponent]");
+#endif
 }
 
 FName FActorComponentTickFunction::DiagnosticContext(bool bDetailed)
@@ -1414,6 +1784,68 @@ void UActorComponent::TickComponent(float DeltaTime, enum ELevelTick TickType, F
 	}
 }
 
+void UActorComponent::PreRegisterComponentWithWorld(UWorld* InWorld)
+{
+	checkf(!IsUnreachable(), TEXT("%s"), *GetFullName());
+
+	if (!IsValidChecked(this))
+	{
+		UE_LOG(LogActorComponent, Log, TEXT("Trying to pre-register component with IsValid() == false. Aborting."));
+		return;
+	}
+
+	if (IsPreRegistering())
+	{
+		UE_LOG(LogActorComponent, Log, TEXT("Component already pre-registering. Aborting."));
+		return;
+	}
+
+	// If the component was already pre-registered, do nothing
+	if (IsPreRegistered())
+	{
+		UE_LOG(LogActorComponent, Log, TEXT("Component already pre-registered. Aborting."));
+		return;
+	}
+
+	if (InWorld == nullptr)
+	{
+		return;
+	}
+
+	// If not pre-registered, should not have a world
+	checkf(WorldPrivate == nullptr, TEXT("%s"), *GetFullName());
+
+	AActor* MyOwner = GetOwner();
+#if DO_CHECK || USING_CODE_ANALYSIS
+	checkSlow(MyOwner == nullptr || MyOwner->OwnsComponent(this));
+#endif
+
+	if (MyOwner && MyOwner->GetClass()->HasAnyClassFlags(CLASS_NewerVersionExists))
+	{
+		UE_LOG(LogActorComponent, Log, TEXT("Component owner belongs to a DEADCLASS"));
+		return;
+	}
+
+#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+	// Can only pre-register with an Actor if we are created within one
+	if (MyOwner)
+	{
+		checkf(!MyOwner->IsUnreachable(), TEXT("%s"), *GetFullName());
+		// The only time you should specify a scene that is not Owner->GetWorld() is when you don't have an Actor
+		UE_CLOG(InWorld != MyOwner->GetWorld(), LogActorComponent, Log, TEXT("Specifying a world, but an Owner Actor found, and InWorld is not GetOwner()->GetWorld()"));
+	}
+#endif // !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+
+	if (!bHasBeenCreated)
+	{
+		OnComponentCreated();
+	}
+
+	WorldPrivate = InWorld;
+
+	OnPreRegister();
+}
+
 void UActorComponent::RegisterComponentWithWorld(UWorld* InWorld, FRegisterComponentContext* Context)
 {
 	SCOPE_CYCLE_COUNTER(STAT_RegisterComponent);
@@ -1421,7 +1853,7 @@ void UActorComponent::RegisterComponentWithWorld(UWorld* InWorld, FRegisterCompo
 
 	checkf(!IsUnreachable(), TEXT("%s"), *GetFullName());
 
-	if(!IsValid(this))
+	if(!IsValidChecked(this))
 	{
 		UE_LOG(LogActorComponent, Log, TEXT("RegisterComponentWithWorld: (%s) Trying to register component with IsValid() == false. Aborting."), *GetPathName());
 		return;
@@ -1440,11 +1872,19 @@ void UActorComponent::RegisterComponentWithWorld(UWorld* InWorld, FRegisterCompo
 		return;
 	}
 
-	// If not registered, should not have a scene
-	checkf(WorldPrivate == nullptr, TEXT("%s"), *GetFullName());
+	if (!IsValid(InWorld) || InWorld->IsCleanedUp())
+	{
+		UE_LOG(LogActorComponent, Error, TEXT("RegisterComponentWithWorld: (%s) Trying to register component in invalid or cleaned up world. Aborting."), *GetPathName());
+		return;
+	}
+
+	// If not registered/pre-registered, should not have a world
+	checkf(WorldPrivate == nullptr || (IsPreRegistered()), TEXT("%s"), *GetFullName());
 
 	AActor* MyOwner = GetOwner();
+#if DO_CHECK || USING_CODE_ANALYSIS
 	checkSlow(MyOwner == nullptr || MyOwner->OwnsComponent(this));
+#endif
 
 	if (MyOwner && MyOwner->GetClass()->HasAnyClassFlags(CLASS_NewerVersionExists))
 	{
@@ -1457,9 +1897,6 @@ void UActorComponent::RegisterComponentWithWorld(UWorld* InWorld, FRegisterCompo
 	if(MyOwner)
 	{
 		checkf(!MyOwner->IsUnreachable(), TEXT("%s"), *GetFullName());
-		// can happen with undo because the owner will be restored "next"
-		//checkf(IsValid(MyOwner), TEXT("%s"), *GetFullName());
-
 		if(InWorld != MyOwner->GetWorld())
 		{
 			// The only time you should specify a scene that is not Owner->GetWorld() is when you don't have an Actor
@@ -1532,6 +1969,38 @@ void UActorComponent::RegisterComponent()
 		//ensure(MyOwnerWorld->bIsWorldInitialized);
 		RegisterComponentWithWorld(MyOwnerWorld);
 	}
+}
+
+void UActorComponent::PreUnregisterComponentFromWorld()
+{
+	check(RegistrationState == EComponentRegistrationState::None);
+	OnPreUnregister();
+	check(IsPreUnregistering());
+}
+
+void UActorComponent::OnPreUnregister()
+{
+	checkf(WorldPrivate, TEXT("OnPreUnregister: %s to %s"), *GetDetailedInfo(), *GetFullNameSafe(GetOwner()));
+	checkf(RegistrationState == EComponentRegistrationState::None, TEXT("OnPreUnregister: %s to %s"), *GetDetailedInfo(), *GetFullNameSafe(GetOwner()));
+	checkf(bRegistered, TEXT("OnPreUnregister: %s to %s"), *GetDetailedInfo(), *GetFullNameSafe(GetOwner()));
+
+	RegistrationState = EComponentRegistrationState::PreUnregistering;
+
+	AActor* MyOwner = GetOwner();
+	if (ULevel* Level = MyOwner ? MyOwner->GetLevel() : nullptr)
+	{
+		FLevelRegistrationAccessor::OnPreUnregisterComponent(Level, this);
+	}
+
+	check(ShouldAsyncDestroyPhysicsState());
+	FPhysScene_Chaos* PhysScene = WorldPrivate->GetPhysicsScene();
+	check(PhysScene);
+	check(!IsAsyncCreatePhysicsStateRunning());
+	check(!IsAsyncDestroyPhysicsStateRunning());
+	verify(PhysScene->PushAsyncDestroyPhysicsStateJob(this));
+	PhysicsStateAsyncCreationState = EPhysicsStateAsyncCreationState::Destroying;
+	PhysicsStateAsyncCreationScene = PhysScene;
+	check(IsAsyncDestroyPhysicsStateRunning());
 }
 
 void UActorComponent::UnregisterComponent()
@@ -1710,11 +2179,78 @@ void UActorComponent::DestroyRenderState_Concurrent()
 
 void UActorComponent::OnCreatePhysicsState()
 {
-	check(IsRegistered());
+	TRACE_CPUPROFILER_EVENT_SCOPE(UActorComponent::OnCreatePhysicsState);
+	check(IsRegistered() || IsPreRegistering());
 	check(ShouldCreatePhysicsState());
 	check(WorldPrivate->GetPhysicsScene());
 	check(!bPhysicsStateCreated);
 	bPhysicsStateCreated = true;
+}
+
+bool UActorComponent::IsAsyncPhysicsStateCreated() const
+{
+	return IsPhysicsStateCreated();
+}
+
+UObject* UActorComponent::GetAsyncPhysicsStateObject() const
+{
+	return const_cast<UActorComponent*>(this);
+}
+
+bool UActorComponent::OnAsyncCreatePhysicsState(const UE::FTimeout& Timeout)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UActorComponent::OnAsyncCreatePhysicsState);
+	check(AllowsAsyncPhysicsStateCreation());
+	OnCreatePhysicsState();
+	return true;
+}
+
+void UActorComponent::OnAsyncCreatePhysicsStateEnd_GameThread()
+{
+	check(IsPhysicsStateCreated());
+	check(IsPreRegistering())
+	check(IsAsyncCreatePhysicsStateRunning());
+	check(!IsA<UPrimitiveComponent>() || !Cast<UPrimitiveComponent>(this)->DeferredCreatePhysicsStateScene);
+
+	// Reset members used by asynchronous physics state creation
+	PhysicsStateAsyncCreationState = EPhysicsStateAsyncCreationState::None;
+	PhysicsStateAsyncCreationScene = nullptr;
+	bCallAsyncPhysicsStateCreatedDelegate = true;
+
+	OnPreRegistered();
+	check(IsPreRegistered());
+}
+
+void UActorComponent::OnAsyncDestroyPhysicsStateBegin_GameThread()
+{
+	GlobalDestroyPhysicsDelegate.Broadcast(this);
+	ensureMsgf(bRegistered, TEXT("Component has physics state when not registered (%s)"), *GetFullName()); // should not have physics state unless we are registered
+}
+
+void UActorComponent::OnAsyncDestroyPhysicsStateEnd_GameThread()
+{
+	check(IsAsyncDestroyPhysicsStateRunning());
+	PhysicsStateAsyncCreationState = EPhysicsStateAsyncCreationState::None;
+	PhysicsStateAsyncCreationScene = nullptr;
+
+	checkf(!HasValidPhysicsState(), TEXT("Failed to destroy physics state (%s)"), *GetFullName());
+	check(bPhysicsStateCreated);
+	bPhysicsStateCreated = false;
+
+	OnPreUnregistered();
+	check(IsPreUnregistered());
+}
+
+void UActorComponent::OnPreUnregistered()
+{
+	check(IsPreUnregistering());
+	RegistrationState = EComponentRegistrationState::PreUnregistered;
+
+	AActor* MyOwner = GetOwner();
+	if (ULevel* Level = MyOwner ? MyOwner->GetLevel() : nullptr)
+	{
+		FLevelRegistrationAccessor::OnPreUnregisteredComponent(Level, this);
+	}
 }
 
 void UActorComponent::OnDestroyPhysicsState()
@@ -1723,7 +2259,6 @@ void UActorComponent::OnDestroyPhysicsState()
 	bPhysicsStateCreated = false;
 }
 
-
 void UActorComponent::CreatePhysicsState(bool bAllowDeferral)
 {
 	LLM_SCOPE(ELLMTag::Chaos);
@@ -1731,6 +2266,7 @@ void UActorComponent::CreatePhysicsState(bool bAllowDeferral)
 	UE_TRACE_METADATA_SCOPE_ASSET_FNAME(NAME_None, NAME_None, GetPackage()->GetFName());
 
 	SCOPE_CYCLE_COUNTER(STAT_ComponentCreatePhysicsState);
+	TRACE_CPUPROFILER_EVENT_SCOPE(UActorComponent::CreatePhysicsState);
 
 	if (!bPhysicsStateCreated && WorldPrivate->GetPhysicsScene() && ShouldCreatePhysicsState())
 	{
@@ -1770,19 +2306,48 @@ void UActorComponent::CreatePhysicsState(bool bAllowDeferral)
 			GlobalCreatePhysicsDelegate.Broadcast(this);
 		}
 	}
-
+	// Asynchronous physics state was created, but GlobalCreatePhysicsDelegate needs to be broadcasted
+	else if (bCallAsyncPhysicsStateCreatedDelegate)
+	{
+		check(bPhysicsStateCreated);
+		bCallAsyncPhysicsStateCreatedDelegate = false;
+		if (ensure(WorldPrivate->GetPhysicsScene()))
+		{
+			GlobalCreatePhysicsDelegate.Broadcast(this);
+		}
+	}
 }
 
 void UActorComponent::DestroyPhysicsState()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UActorComponent::DestroyPhysicsState);
 	SCOPE_CYCLE_COUNTER(STAT_ComponentDestroyPhysicsState);
+
+	if (IsAsyncCreatePhysicsStateRunning())
+	{
+		check(!IsAsyncDestroyPhysicsStateRunning());
+		check(!IsA<UPrimitiveComponent>() || !Cast<UPrimitiveComponent>(this)->DeferredCreatePhysicsStateScene);
+		PhysicsStateAsyncCreationScene->RemoveAsyncPhysicsStateJobs(this);
+		
+		// Reset members used by asynchronous physics state creation
+		bCallAsyncPhysicsStateCreatedDelegate = false;
+		PhysicsStateAsyncCreationState = EPhysicsStateAsyncCreationState::None;
+		PhysicsStateAsyncCreationScene = nullptr;
+		
+		AActor* MyOwner = GetOwner();
+		if (ULevel* Level = MyOwner ? MyOwner->GetLevel() : nullptr)
+		{
+			FLevelRegistrationAccessor::OnRemovedPreRegisteringComponent(Level, this);
+		}
+	}
 
 	if (bPhysicsStateCreated)
 	{
+		check(!IsAsyncDestroyPhysicsStateRunning());
 		// Broadcast delegate
 		GlobalDestroyPhysicsDelegate.Broadcast(this);
 
-		ensureMsgf(bRegistered, TEXT("Component has physics state when not registered (%s)"), *GetFullName()); // should not have physics state unless we are registered
+		ensureMsgf(bRegistered || IsPreRegistered(), TEXT("Component has physics state when not registered (%s)"), *GetFullName()); // should not have physics state unless we are registered
 
 		// Call virtual
 		OnDestroyPhysicsState();
@@ -1826,7 +2391,6 @@ void UActorComponent::ExecuteRegisterEvents(FRegisterComponentContext* Context)
 
 void UActorComponent::ExecuteUnregisterEvents()
 {
-	// Delay the destroying the physics, as well as the rendering state until after we commit
 	DestroyPhysicsState();
 
 	if (bRenderStateCreated)
@@ -1887,6 +2451,9 @@ void UActorComponent::RecreateRenderState_Concurrent()
 
 void UActorComponent::RecreatePhysicsState()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UActorComponent::RecreatePhysicsState);
+	check(!IsAsyncCreatePhysicsStateRunning());
+	
 	DestroyPhysicsState();
 
 	if (IsRegistered())
@@ -1941,7 +2508,7 @@ void UActorComponent::DoDeferredRenderUpdates_Concurrent()
 
 	checkf(!IsUnreachable(), TEXT("%s"), *GetFullName());
 	checkf(!IsTemplate(), TEXT("%s"), *GetFullName());
-	checkf(IsValid(this), TEXT("%s"), *GetFullName());
+	checkf(IsValidChecked(this), TEXT("%s"), *GetFullName());
 
 	FScopeCycleCounterUObject ContextScope(this);
 	FScopeCycleCounterUObject AdditionalScope(STATS ? AdditionalStatObject() : nullptr);
@@ -2487,7 +3054,7 @@ void UActorComponent::DetermineUCSModifiedProperties()
 			}
 		}
 
-		FTransactionallySafeRWScopeLock Lock(AllUCSModifiedPropertiesLock, SLT_Write);
+		UE::TRWScopeLock Lock(AllUCSModifiedPropertiesLock, SLT_Write);
 		if (UCSModifiedProperties.Num() > 0)
 		{
 			AllUCSModifiedProperties.Add(this, MoveTemp(UCSModifiedProperties));
@@ -2501,7 +3068,7 @@ void UActorComponent::DetermineUCSModifiedProperties()
 
 void UActorComponent::GetUCSModifiedProperties(TSet<const FProperty*>& ModifiedProperties) const
 {
-	FTransactionallySafeRWScopeLock Lock(AllUCSModifiedPropertiesLock, SLT_ReadOnly);
+	UE::TRWScopeLock Lock(AllUCSModifiedPropertiesLock, SLT_ReadOnly);
 	if (TArray<FSimpleMemberReference>* UCSModifiedProperties = AllUCSModifiedProperties.Find(this))
 	{
 		for (const FSimpleMemberReference& MemberReference : *UCSModifiedProperties)
@@ -2513,7 +3080,7 @@ void UActorComponent::GetUCSModifiedProperties(TSet<const FProperty*>& ModifiedP
 
 void UActorComponent::RemoveUCSModifiedProperties(const TArray<FProperty*>& Properties)
 {
-	FTransactionallySafeRWScopeLock Lock(AllUCSModifiedPropertiesLock, SLT_Write);
+	UE::TRWScopeLock Lock(AllUCSModifiedPropertiesLock, SLT_Write);
 	if (TArray<FSimpleMemberReference>* UCSModifiedProperties = AllUCSModifiedProperties.Find(this))
 	{
 		for (FProperty* Property : Properties)
@@ -2527,7 +3094,7 @@ void UActorComponent::RemoveUCSModifiedProperties(const TArray<FProperty*>& Prop
 
 void UActorComponent::ClearUCSModifiedProperties()
 {
-	FTransactionallySafeRWScopeLock Lock(AllUCSModifiedPropertiesLock, SLT_Write);
+	UE::TRWScopeLock Lock(AllUCSModifiedPropertiesLock, SLT_Write);
 	AllUCSModifiedProperties.Remove(this);
 }
 
@@ -2535,7 +3102,7 @@ void UActorComponent::AddReferencedObjects(UObject* InThis, FReferenceCollector&
 {
 	Super::AddReferencedObjects(InThis, Collector);
 
-	FTransactionallySafeRWScopeLock Lock(AllUCSModifiedPropertiesLock, SLT_ReadOnly);
+	UE::TRWScopeLock Lock(AllUCSModifiedPropertiesLock, SLT_ReadOnly);
 	if (TArray<FSimpleMemberReference>* UCSModifiedProperties = AllUCSModifiedProperties.Find(CastChecked<UActorComponent>(InThis)))
 	{
 		for (FSimpleMemberReference& MemberReference : *UCSModifiedProperties)
@@ -2598,7 +3165,7 @@ void UActorComponent::Serialize(FArchive& Ar)
 			TArray<FSimpleMemberReference> UCSModifiedProperties;
 			Ar << UCSModifiedProperties;
 
-			FTransactionallySafeRWScopeLock Lock(AllUCSModifiedPropertiesLock, SLT_Write);
+			UE::TRWScopeLock Lock(AllUCSModifiedPropertiesLock, SLT_Write);
 			if (UCSModifiedProperties.Num() > 0)
 			{
 				AllUCSModifiedProperties.Add(this, MoveTemp(UCSModifiedProperties));
@@ -2610,7 +3177,7 @@ void UActorComponent::Serialize(FArchive& Ar)
 		}
 		else
 		{
-			FTransactionallySafeRWScopeLock Lock(AllUCSModifiedPropertiesLock, SLT_ReadOnly);
+			UE::TRWScopeLock Lock(AllUCSModifiedPropertiesLock, SLT_ReadOnly);
 			if (TArray<FSimpleMemberReference>* UCSModifiedProperties = AllUCSModifiedProperties.Find(this))
 			{
 				Ar << *UCSModifiedProperties;
@@ -2622,6 +3189,37 @@ void UActorComponent::Serialize(FArchive& Ar)
 			}
 		}
 	}
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	if (Ar.IsMigratingRemoteObjects())
+	{
+		uint8 ComponentFlags = 0;
+
+		if (Ar.IsSaving())
+		{
+			ComponentFlags |= (bRegistered & 1)					<< 0;
+			ComponentFlags |= (bHasBeenInitialized & 1)			<< 1;
+			ComponentFlags |= (bTickFunctionsRegistered & 1)	<< 2;
+			ComponentFlags |= (bHasBegunPlay & 1)				<< 3;
+			ComponentFlags |= (bIsReadyForReplication & 1) 		<< 4;
+			ComponentFlags |= (bPhysicsStateCreated & 1) 		<< 5;
+			ComponentFlags |= (IsComponentTickEnabled() & 1)	<< 6;
+		}
+
+		Ar << ComponentFlags;
+
+		if (Ar.IsLoading())
+		{
+			bRegistered 				= (ComponentFlags >> 0) & 1;
+			bHasBeenInitialized 		= (ComponentFlags >> 1) & 1;
+			bTickFunctionsRegistered 	= (ComponentFlags >> 2) & 1;
+			bHasBegunPlay				= (ComponentFlags >> 3) & 1;
+			bIsReadyForReplication 		= (ComponentFlags >> 4) & 1;
+			bPhysicsStateCreated 		= (ComponentFlags >> 5) & 1;
+			bComponentTickEnabled 		= (ComponentFlags >> 6) & 1;
+		}
+	}
+#endif // UE_WITH_REMOTE_OBJECT_HANDLE
 }
 
 void UActorComponent::PostApplyToComponent()
@@ -2674,6 +3272,37 @@ bool UActorComponent::NeedsInitialization() const
 #if WITH_EDITOR
 TFunction<bool(const UActorComponent*)> GIsComponentSelectedInEditor;
 #endif
+
+bool UActorComponent::CanBeHLODRelevant(const UActorComponent* ActorComponent)
+{
+	if (!IsValid(ActorComponent))
+	{
+		return false;
+	}
+
+	if (ActorComponent->HasAnyFlags(RF_Transient)
+#if WITH_EDITOR 
+		&& !(ActorComponent->GetOwner() && ActorComponent->GetOwner()->IsInLevelInstance())			// Treat components in LI as HLOD relevant for the sake of visualisation modes
+#endif
+		)
+	{
+		return false;
+	}
+
+#if WITH_EDITORONLY_DATA
+	if (ActorComponent->IsEditorOnly())
+	{
+		return false;
+	}
+
+	if (ActorComponent->IsVisualizationComponent())
+	{
+		return false;
+	}
+#endif
+
+	return true;
+}
 
 #undef LOCTEXT_NAMESPACE
 

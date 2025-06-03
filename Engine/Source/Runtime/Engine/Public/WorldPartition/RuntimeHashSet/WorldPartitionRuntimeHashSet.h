@@ -7,6 +7,8 @@
 #include "WorldPartition/RuntimeHashSet/StaticSpatialIndex.h"
 #include "WorldPartitionRuntimeHashSet.generated.h"
 
+#define UE_API ENGINE_API
+
 class UHLODLayer;
 class URuntimePartitionPersistent;
 struct FPropertyChangedChainEvent;
@@ -69,7 +71,7 @@ struct FRuntimePartitionDesc
 	TArray<FRuntimePartitionHLODSetup> HLODSetups;
 
 #if WITH_EDITOR
-	void UpdateHLODPartitionLayers();
+	TObjectPtr<URuntimePartition> GetFirstSpatiallyLoadedHLODPartitionAncestor(int32 HLODSetupsIndex);
 #endif
 };
 
@@ -118,18 +120,22 @@ struct TStructOpsTypeTraits<FRuntimePartitionStreamingData> : public TStructOpsT
 	enum { WithCopy = false };
 };
 
-UCLASS()
-class ENGINE_API URuntimeHashSetExternalStreamingObject : public URuntimeHashExternalStreamingObjectBase
+UCLASS(MinimalAPI)
+class URuntimeHashSetExternalStreamingObject : public URuntimeHashExternalStreamingObjectBase
 {
 	GENERATED_BODY()
 
+#if WITH_EDITOR
+	UE_API virtual void DumpStateLog(FHierarchicalLogArchive& Ar) override;
+#endif
+
 public:
 	//~ Begin UObject Interface
-	static void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
+	static UE_API void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
 	//~ End UObject Interface
 
-	void CreatePartitionsSpatialIndex() const;
-	void DestroyPartitionsSpatialIndex() const;
+	UE_API void CreatePartitionsSpatialIndex() const;
+	UE_API void DestroyPartitionsSpatialIndex() const;
 
 	UPROPERTY()
 	TArray<FRuntimePartitionStreamingData> RuntimeStreamingData;
@@ -155,6 +161,8 @@ class UWorldPartitionRuntimeHashSet final : public UWorldPartitionRuntimeHash
 public:
 	ENGINE_API virtual bool Draw2D(FWorldPartitionDraw2DContext& DrawContext) const override;
 	ENGINE_API virtual void Draw3D(const TArray<FWorldPartitionStreamingSource>& Sources) const override;
+	ENGINE_API virtual const FGuid* GetStandaloneHLODActorSourceCellOverride(const FGuid& InActorGuid) const override;
+	ENGINE_API void ForEachHLODLayer(TFunctionRef<bool(FName, FName, int32)> Func) const; // RuntimePartitionName, HLODSetupName, HLODSetupIndex
 
 #if WITH_EDITOR
 	// Streaming generation interface
@@ -162,6 +170,7 @@ public:
 	ENGINE_API virtual bool SupportsHLODs() const override;
 	ENGINE_API virtual bool SetupHLODActors(const IStreamingGenerationContext* StreamingGenerationContext, const UWorldPartition::FSetupHLODActorsParams& Params) const override;
 	ENGINE_API virtual bool GenerateStreaming(class UWorldPartitionStreamingPolicy* StreamingPolicy, const IStreamingGenerationContext* StreamingGenerationContext, TArray<FString>* OutPackagesToGenerate) override;
+	ENGINE_API virtual FName GetDefaultGrid() const override;
 	ENGINE_API virtual bool IsValidGrid(FName GridName, const UClass* ActorClass) const override;
 	ENGINE_API virtual bool IsValidHLODLayer(FName GridName, const FSoftObjectPath& HLODLayerPath) const override;
 	ENGINE_API virtual void DumpStateLog(FHierarchicalLogArchive& Ar) const override;
@@ -177,7 +186,7 @@ public:
 
 	// External streaming object interface
 #if WITH_EDITOR
-	ENGINE_API virtual TSubclassOf<URuntimeHashExternalStreamingObjectBase> GetExternalStreamingObjectClass() const override { return URuntimeHashSetExternalStreamingObject::StaticClass(); }
+	virtual TSubclassOf<URuntimeHashExternalStreamingObjectBase> GetExternalStreamingObjectClass() const override { return URuntimeHashSetExternalStreamingObject::StaticClass(); }
 #endif
 	ENGINE_API virtual bool InjectExternalStreamingObject(URuntimeHashExternalStreamingObjectBase* ExternalStreamingObject) override;
 	ENGINE_API virtual bool RemoveExternalStreamingObject(URuntimeHashExternalStreamingObjectBase* ExternalStreamingObject) override;
@@ -217,8 +226,14 @@ private:
 	ENGINE_API void ForEachStreamingData(TFunctionRef<bool(const FRuntimePartitionStreamingData&)> Func) const;
 
 	ENGINE_API void UpdateRuntimeDataGridMap();
-	const URuntimePartition* ResolveRuntimePartition(FName GridName, bool bMainPartitionLayer = false) const;
+
+public:
+	ENGINE_API const URuntimePartition* ResolveRuntimePartition(FName GridName, bool bMainPartitionLayer = false) const;
+
+private:
 	const URuntimePartition* ResolveRuntimePartitionForHLODLayer(FName GridName, const FSoftObjectPath& HLODLayerPath) const;
+
+	void FixupHLODSetup(FRuntimePartitionDesc& RuntimePartition);
 
 	/** Array of runtime partition descriptors */
 	UPROPERTY(EditAnywhere, Category = RuntimeSettings, Meta = (TitleProperty = "Name"))
@@ -230,7 +245,12 @@ private:
 	UPROPERTY(Transient)
 	TMap<FGuid, TObjectPtr<URuntimeHashSetExternalStreamingObject>> WorldAssetStreamingObjects;
 
+	UPROPERTY()
+	TMap<FGuid, FGuid> StandaloneHLODActorToSourceCellsMap;
+
 	// Optimized data
 	TMap<FName, TArray<const FRuntimePartitionStreamingData*>> RuntimeSpatiallyLoadedDataGridMap;
 	TArray<const FRuntimePartitionStreamingData*> RuntimeNonSpatiallyLoadedDataGridList;
 };
+
+#undef UE_API

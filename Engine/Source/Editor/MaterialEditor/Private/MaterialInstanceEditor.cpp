@@ -57,24 +57,20 @@
 #include "Widgets/Layout/SScrollBox.h"
 #include "DebugViewModeHelpers.h"
 #include "IContentBrowserSingleton.h"
+#include "MaterialEditorTabs.h"
+#include "MaterialEditorViewportToolbarSections.h"
 #include "Materials/MaterialFunctionMaterialLayer.h"
 #include "Materials/MaterialFunctionMaterialLayerBlend.h"
 #include "VT/RuntimeVirtualTexture.h"
 #include "SparseVolumeTexture/SparseVolumeTexture.h"
 #include "Widgets/Input/SButton.h"
 #include "Subsystems/AssetEditorSubsystem.h"
+#include "SMaterialEditorSubstrateWidget.h"
+#include "ViewportToolbar/UnrealEdViewportToolbar.h"
 
 #define LOCTEXT_NAMESPACE "MaterialInstanceEditor"
 
 DEFINE_LOG_CATEGORY_STATIC(LogMaterialInstanceEditor, Log, All);
-
-const FName FMaterialInstanceEditor::PreviewTabId( TEXT( "MaterialInstanceEditor_Preview" ) );
-const FName FMaterialInstanceEditor::PropertiesTabId( TEXT( "MaterialInstanceEditor_MaterialProperties" ) );
-const FName FMaterialInstanceEditor::LayerPropertiesTabId(TEXT("MaterialInstanceEditor_MaterialLayerProperties"));
-const FName FMaterialInstanceEditor::PreviewSettingsTabId(TEXT("MaterialInstanceEditor_PreviewSettings"));
-const FName FMaterialInstanceEditor::AssetBrowserTabId(TEXT("MaterialInstanceEditor_AssetBrowser"));
-
-extern TAutoConsoleVariable<bool> CVarMaterialEdAllowIgnoringCompilationErrors;
 
 //////////////////////////////////////////////////////////////////////////
 // SMaterialTreeWidgetItem
@@ -184,7 +180,7 @@ public:
 	virtual TSharedRef<SWidget> GenerateWidgetForColumn( const FName& ColumnName ) override
 	{
 		FText Entry;
-		FSlateFontInfo FontInfo = FSlateFontInfo( FPaths::EngineContentDir() / TEXT("Slate/Fonts/Roboto-Regular.ttf"), 9 );
+		FSlateFontInfo FontInfo = FSlateFontInfo(FCoreStyle::GetDefaultFont(), 9, "Regular");
 		if ( ColumnName == "Parent" )
 		{
 			if ( ParentIndex == 0 )
@@ -200,7 +196,7 @@ public:
 			else
 			{
 				Entry = NSLOCTEXT("UnrealEd", "Current", "Current");
-				FontInfo = FSlateFontInfo( FPaths::EngineContentDir() / TEXT("Slate/Fonts/Roboto-Bold.ttf"), 9 );
+				FontInfo = FSlateFontInfo(FCoreStyle::GetDefaultFont(), 9, "Bold");
 			}
 		}
 		else
@@ -208,7 +204,7 @@ public:
 			Entry = FText::FromString( WidgetInfo.Get()->GetName() );
 			if ( ParentIndex == -1 )
 			{
-				FontInfo = FSlateFontInfo( FPaths::EngineContentDir() / TEXT("Slate/Fonts/Roboto-Bold.ttf"), 9 );
+				FontInfo = FSlateFontInfo(FCoreStyle::GetDefaultFont(), 9, "Bold");
 			}
 		}
 		
@@ -235,6 +231,8 @@ protected:
 //////////////////////////////////////////////////////////////////////////
 // FMaterialInstanceEditor
 
+static constexpr int32 SpacingBetweenLines = 13;
+
 void FMaterialInstanceEditor::RegisterTabSpawners(const TSharedRef<class FTabManager>& InTabManager)
 {
 	WorkspaceMenuCategory = InTabManager->AddLocalWorkspaceMenuCategory(LOCTEXT("WorkspaceMenu_MaterialInstanceEditor", "Material Instance Editor"));
@@ -242,40 +240,43 @@ void FMaterialInstanceEditor::RegisterTabSpawners(const TSharedRef<class FTabMan
 
 	FAssetEditorToolkit::RegisterTabSpawners(InTabManager);
 	
-	InTabManager->RegisterTabSpawner( PreviewTabId, FOnSpawnTab::CreateSP( this, &FMaterialInstanceEditor::SpawnTab_Preview ) )
+	InTabManager->RegisterTabSpawner( FMaterialInstanceEditorTabs::PreviewTabId, FOnSpawnTab::CreateSP( this, &FMaterialInstanceEditor::SpawnTab_Preview ) )
 		.SetDisplayName( LOCTEXT( "ViewportTab", "Viewport" ) )
 		.SetGroup( WorkspaceMenuCategoryRef )
 		.SetIcon( FSlateIcon( FAppStyle::GetAppStyleSetName(), "LevelEditor.Tabs.Viewports" ) );
 	
-	InTabManager->RegisterTabSpawner( PropertiesTabId, FOnSpawnTab::CreateSP( this, &FMaterialInstanceEditor::SpawnTab_Properties ) )
+	InTabManager->RegisterTabSpawner( FMaterialInstanceEditorTabs::PropertiesTabId, FOnSpawnTab::CreateSP( this, &FMaterialInstanceEditor::SpawnTab_Properties ) )
 		.SetDisplayName( LOCTEXT( "PropertiesTab", "Details" ) )
 		.SetGroup( WorkspaceMenuCategoryRef )
 		.SetIcon( FSlateIcon( FAppStyle::GetAppStyleSetName(), "LevelEditor.Tabs.Details" ) );
 
 	if (!bIsFunctionPreviewMaterial)
 	{
-		InTabManager->RegisterTabSpawner(LayerPropertiesTabId, FOnSpawnTab::CreateSP(this, &FMaterialInstanceEditor::SpawnTab_LayerProperties))
-#if ENABLE_MATERIAL_LAYER_PROTOTYPE		
-			.SetDisplayName(LOCTEXT("MaterialLayersTab", "Material Layers"))
-#else
-			.SetDisplayName(LOCTEXT("LayerPropertiesTab", "Layer Parameters"))
-#endif
-		
+		FText DisplayName = Substrate::IsMaterialLayeringSupportEnabled() ? LOCTEXT("MaterialLayersTab", "Material Layers") : LOCTEXT("LayerPropertiesTab", "Layer Parameters");
+		InTabManager->RegisterTabSpawner(FMaterialInstanceEditorTabs::LayerPropertiesTabId, FOnSpawnTab::CreateSP(this, &FMaterialInstanceEditor::SpawnTab_LayerProperties))
+			.SetDisplayName(DisplayName)
 			.SetGroup(WorkspaceMenuCategoryRef)
 			.SetIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), "LevelEditor.Tabs.Layers"));
 	}
 	
-	InTabManager->RegisterTabSpawner(PreviewSettingsTabId, FOnSpawnTab::CreateSP(this, &FMaterialInstanceEditor::SpawnTab_PreviewSettings))
+	InTabManager->RegisterTabSpawner(FMaterialInstanceEditorTabs::PreviewSettingsTabId, FOnSpawnTab::CreateSP(this, &FMaterialInstanceEditor::SpawnTab_PreviewSettings))
 		.SetDisplayName(LOCTEXT("PreviewSceneSettingsTab", "Preview Scene Settings"))
 		.SetGroup(WorkspaceMenuCategoryRef)
 		.SetIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), "LevelEditor.Tabs.Details"));
 
-#if ENABLE_MATERIAL_LAYER_PROTOTYPE
-	InTabManager->RegisterTabSpawner(AssetBrowserTabId, FOnSpawnTab::CreateSP(this, &FMaterialInstanceEditor::SpawnTab_AssetBrowser))
-		.SetDisplayName(LOCTEXT("AssetBrowserTab", "Asset Browser"))
-		.SetGroup(WorkspaceMenuCategoryRef)
-		.SetIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), "LevelEditor.Tabs.Details"));
-#endif
+	if(Substrate::IsMaterialLayeringSupportEnabled())
+	{
+		InTabManager->RegisterTabSpawner(FMaterialInstanceEditorTabs::AssetBrowserTabId, FOnSpawnTab::CreateSP(this, &FMaterialInstanceEditor::SpawnTab_AssetBrowser))
+			.SetDisplayName(LOCTEXT("AssetBrowserTab", "Asset Browser"))
+			.SetGroup(WorkspaceMenuCategoryRef)
+			.SetIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), "LevelEditor.Tabs.Details"));
+
+		InTabManager->RegisterTabSpawner(FMaterialInstanceEditorTabs::SubstrateTabId, FOnSpawnTab::CreateSP(this, &FMaterialInstanceEditor::SpawnTab_Substrate))
+			.SetDisplayName(LOCTEXT("SubstrateTab", "Substrate"))
+			.SetGroup(WorkspaceMenuCategoryRef)
+			.SetIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), "Kismet.Tabs.Palette"));	// SUBSTRATE_TODO a Substrate icon
+	}
+
 	MaterialStatsManager->RegisterTabs();
 
 	OnRegisterTabSpawners().Broadcast(InTabManager);
@@ -285,16 +286,19 @@ void FMaterialInstanceEditor::UnregisterTabSpawners(const TSharedRef<class FTabM
 {
 	FAssetEditorToolkit::UnregisterTabSpawners(InTabManager);
 
-	InTabManager->UnregisterTabSpawner( PreviewTabId );		
-	InTabManager->UnregisterTabSpawner( PropertiesTabId );	
+	InTabManager->UnregisterTabSpawner( FMaterialInstanceEditorTabs::PreviewTabId );
+	InTabManager->UnregisterTabSpawner(FMaterialInstanceEditorTabs:: PropertiesTabId );
 	if (!bIsFunctionPreviewMaterial)
 	{
-		InTabManager->UnregisterTabSpawner(LayerPropertiesTabId);
+		InTabManager->UnregisterTabSpawner(FMaterialInstanceEditorTabs::LayerPropertiesTabId);
 	}
-	InTabManager->UnregisterTabSpawner( PreviewSettingsTabId );
-#if ENABLE_MATERIAL_LAYER_PROTOTYPE
-	InTabManager->UnregisterTabSpawner( AssetBrowserTabId );
-#endif
+	InTabManager->UnregisterTabSpawner( FMaterialInstanceEditorTabs::PreviewSettingsTabId );
+	if(Substrate::IsMaterialLayeringSupportEnabled())
+	{
+		InTabManager->UnregisterTabSpawner( FMaterialInstanceEditorTabs::AssetBrowserTabId );
+		InTabManager->UnregisterTabSpawner(FMaterialInstanceEditorTabs::SubstrateTabId);
+	}
+
 	MaterialStatsManager->UnregisterTabs();
 
 	OnUnregisterTabSpawners().Broadcast(InTabManager);
@@ -434,7 +438,7 @@ void FMaterialInstanceEditor::InitMaterialInstanceEditor( const EToolkitMode::Ty
 	MaterialEditorInstance->SetSourceInstance(InstanceConstant);
 	MaterialEditorInstance->SetSourceFunction(MaterialFunctionOriginal);
 
-	MaterialStatsManager = FMaterialStatsUtils::CreateMaterialStats(this, false, CVarMaterialEdAllowIgnoringCompilationErrors.GetValueOnGameThread());
+	MaterialStatsManager = FMaterialStatsUtils::CreateMaterialStats(this, false, GetDefault<UMaterialEditorSettings>()->bAllowIgnoringCompilationErrors);
 	MaterialStatsManager->SetMaterialsDisplayNames({MaterialEditorInstance->SourceInstance->GetName()});
 
 	// Register our commands. This will only register them if not previously registered
@@ -458,13 +462,13 @@ void FMaterialInstanceEditor::InitMaterialInstanceEditor( const EToolkitMode::Ty
 				->Split
 				(
 					FTabManager::NewStack()->SetSizeCoefficient(0.70f)->SetHideTabWell(true)
-					->AddTab(PreviewTabId, ETabState::OpenedTab)
-					->AddTab(PreviewSettingsTabId, ETabState::ClosedTab)
+					->AddTab(FMaterialInstanceEditorTabs::PreviewTabId, ETabState::OpenedTab)
+					->AddTab(FMaterialInstanceEditorTabs::PreviewSettingsTabId, ETabState::ClosedTab)
 				)
 				->Split
 				(
 					FTabManager::NewStack()->SetSizeCoefficient(0.30f)
-					->AddTab(PropertiesTabId, ETabState::OpenedTab)
+					->AddTab(FMaterialInstanceEditorTabs::PropertiesTabId, ETabState::OpenedTab)
 				)
 			)
 		);
@@ -472,70 +476,73 @@ void FMaterialInstanceEditor::InitMaterialInstanceEditor( const EToolkitMode::Ty
 	if (!bIsFunctionPreviewMaterial)
 	{
 		
-#if ENABLE_MATERIAL_LAYER_PROTOTYPE
-		StandaloneDefaultLayout = FTabManager::NewLayout("Standalone_MaterialInstanceEditor_Layout_v9")
-			->AddArea
-			(
-				FTabManager::NewPrimaryArea()->SetOrientation(Orient_Vertical)
-				->Split
+		if(Substrate::IsMaterialLayeringSupportEnabled())
+		{
+			StandaloneDefaultLayout = FTabManager::NewLayout("Standalone_MaterialInstanceEditor_Layout_v9")
+				->AddArea
 				(
-					FTabManager::NewSplitter()->SetOrientation(Orient_Horizontal)->SetSizeCoefficient(0.9f)
+					FTabManager::NewPrimaryArea()->SetOrientation(Orient_Vertical)
 					->Split
 					(
-						FTabManager::NewStack()->SetSizeCoefficient(0.70f)->SetHideTabWell(true)
-						->AddTab(PreviewTabId, ETabState::OpenedTab)
-						->AddTab(PreviewSettingsTabId, ETabState::ClosedTab)
-					)
-					->Split
-					(
-						FTabManager::NewSplitter()->SetOrientation(Orient_Vertical)->SetSizeCoefficient(0.7f)
+						FTabManager::NewSplitter()->SetOrientation(Orient_Horizontal)->SetSizeCoefficient(0.9f)
 						->Split
 						(
-					FTabManager::NewSplitter()->SetOrientation(Orient_Horizontal)->SetSizeCoefficient(0.3f)
-							->Split
-							(
-								FTabManager::NewStack()/*->SetSizeCoefficient(0.30f)*/
-								->AddTab(LayerPropertiesTabId, ETabState::OpenedTab)
-							)
-							->Split
-							(
-								FTabManager::NewStack()/*->SetSizeCoefficient(0.30f)*/
-								->AddTab(AssetBrowserTabId, ETabState::OpenedTab)
-							)
+							FTabManager::NewStack()->SetSizeCoefficient(0.70f)->SetHideTabWell(true)
+							->AddTab(FMaterialInstanceEditorTabs::PreviewTabId, ETabState::OpenedTab)
+							->AddTab(FMaterialInstanceEditorTabs::PreviewSettingsTabId, ETabState::ClosedTab)
 						)
 						->Split
 						(
-						FTabManager::NewStack()->SetSizeCoefficient(0.30f)
-								->AddTab(PropertiesTabId, ETabState::OpenedTab)
+							FTabManager::NewSplitter()->SetOrientation(Orient_Vertical)->SetSizeCoefficient(0.7f)
+							->Split
+							(
+						FTabManager::NewSplitter()->SetOrientation(Orient_Horizontal)->SetSizeCoefficient(0.3f)
+								->Split
+								(
+									FTabManager::NewStack()/*->SetSizeCoefficient(0.30f)*/
+									->AddTab(FMaterialInstanceEditorTabs::LayerPropertiesTabId, ETabState::OpenedTab)
+								)
+								->Split
+								(
+									FTabManager::NewStack()/*->SetSizeCoefficient(0.30f)*/
+									->AddTab(FMaterialInstanceEditorTabs::AssetBrowserTabId, ETabState::OpenedTab)
+								)
+							)
+							->Split
+							(
+							FTabManager::NewStack()->SetSizeCoefficient(0.30f)
+									->AddTab(FMaterialInstanceEditorTabs::PropertiesTabId, ETabState::OpenedTab)
+							)
 						)
 					)
-				)
-			);
-#else
-			StandaloneDefaultLayout = FTabManager::NewLayout("Standalone_MaterialInstanceEditor_Layout_v8")
-			->AddArea
-			(
-				FTabManager::NewPrimaryArea()->SetOrientation(Orient_Vertical)
-				->Split
-				(
-					FTabManager::NewSplitter()->SetOrientation(Orient_Horizontal)->SetSizeCoefficient(0.9f)
-					->Split
-					(
-						FTabManager::NewStack()->SetSizeCoefficient(0.70f)->SetHideTabWell(true)
-						->AddTab(PreviewTabId, ETabState::OpenedTab)
-						->AddTab(PreviewSettingsTabId, ETabState::ClosedTab)
-					)
-					->Split
-					(
-						FTabManager::NewStack()->SetSizeCoefficient(0.30f)
-						->AddTab(PropertiesTabId, ETabState::OpenedTab)
-						->AddTab(LayerPropertiesTabId, ETabState::OpenedTab)
-						->SetForegroundTab(PropertiesTabId)
-					)
-				)
-			);
-#endif
+				);
 		}
+		else
+		{
+			StandaloneDefaultLayout = FTabManager::NewLayout("Standalone_MaterialInstanceEditor_Layout_v8")
+				->AddArea
+				(
+					FTabManager::NewPrimaryArea()->SetOrientation(Orient_Vertical)
+					->Split
+					(
+						FTabManager::NewSplitter()->SetOrientation(Orient_Horizontal)->SetSizeCoefficient(0.9f)
+						->Split
+						(
+							FTabManager::NewStack()->SetSizeCoefficient(0.70f)->SetHideTabWell(true)
+							->AddTab(FMaterialInstanceEditorTabs::PreviewTabId, ETabState::OpenedTab)
+							->AddTab(FMaterialInstanceEditorTabs::PreviewSettingsTabId, ETabState::ClosedTab)
+						)
+						->Split
+						(
+							FTabManager::NewStack()->SetSizeCoefficient(0.30f)
+							->AddTab(FMaterialInstanceEditorTabs::PropertiesTabId, ETabState::OpenedTab)
+							->AddTab(FMaterialInstanceEditorTabs::LayerPropertiesTabId, ETabState::OpenedTab)
+							->SetForegroundTab(FMaterialInstanceEditorTabs::PropertiesTabId)
+						)
+					)
+				);
+		}
+	}
 	
 	const bool bCreateDefaultStandaloneMenu = true;
 	const bool bCreateDefaultToolbar = true;
@@ -773,6 +780,8 @@ FMaterialInstanceEditor::~FMaterialInstanceEditor()
 	// The streaming data will be null if there were any edits
 	if (MaterialEditorInstance && MaterialEditorInstance->SourceInstance && !MaterialEditorInstance->SourceInstance->HasTextureStreamingData())
 	{
+		MaterialEditorInstance->SourceInstance->SetMarkTextureAsEditorStreamingPool(false);
+
 		UPackage* Package = MaterialEditorInstance->SourceInstance->GetOutermost();
 		if (Package && Package->IsDirty() && Package != GetTransientPackage())
 		{
@@ -913,7 +922,9 @@ void FMaterialInstanceEditor::CreateInternalWidgets()
 		MaterialLayersFunctionsInstance = SNew(SMaterialLayersFunctionsInstanceWrapper)
 			.InMaterialEditorInstance(MaterialEditorInstance)
 			.InShowHiddenDelegate(FGetShowHiddenParameters::CreateSP(this, &FMaterialInstanceEditor::GetShowHiddenParameters));
+		MaterialLayersFunctionsInstance->OnLayerPropertyChanged.BindSP(this, &FMaterialInstanceEditor::Refresh);
 	}
+	
 	FOnGetDetailCustomizationInstance LayoutMICDetails = FOnGetDetailCustomizationInstance::CreateStatic( 
 		&FMaterialInstanceParameterDetails::MakeInstance, MaterialEditorInstance.Get(), MaterialLayersFunctionsInstance.Get(), FGetShowHiddenParameters::CreateSP(this, &FMaterialInstanceEditor::GetShowHiddenParameters) );
 	MaterialInstanceDetails->RegisterInstancedCustomPropertyLayout( UMaterialEditorInstanceConstant::StaticClass(), LayoutMICDetails );
@@ -921,7 +932,7 @@ void FMaterialInstanceEditor::CreateInternalWidgets()
 	MaterialInstanceDetails->SetCustomFilterDelegate(FSimpleDelegate::CreateSP(this, &FMaterialInstanceEditor::FilterOverriddenProperties));
 	MaterialEditorInstance->DetailsView = MaterialInstanceDetails;
 
-	
+	SubstrateWidget = SNew(SMaterialEditorSubstrateWidget, SharedThis(this));
 }
 
 void FMaterialInstanceEditor::FilterOverriddenProperties()
@@ -1056,7 +1067,7 @@ void FMaterialInstanceEditor::RefreshPreviewViewport()
 
 TSharedRef<SDockTab> FMaterialInstanceEditor::SpawnTab_Preview( const FSpawnTabArgs& Args )
 {	
-	check( Args.GetTabId().TabType == PreviewTabId );
+	check( Args.GetTabId().TabType == FMaterialInstanceEditorTabs::PreviewTabId );
 
 	TSharedRef<SDockTab> SpawnedTab = SNew(SDockTab)
 		.Label(LOCTEXT("ViewportTabTitle", "Viewport"))
@@ -1081,7 +1092,7 @@ TSharedRef<SDockTab> FMaterialInstanceEditor::SpawnTab_Preview( const FSpawnTabA
 
 TSharedRef<SDockTab> FMaterialInstanceEditor::SpawnTab_Properties( const FSpawnTabArgs& Args )
 {	
-	check( Args.GetTabId().TabType == PropertiesTabId );
+	check( Args.GetTabId().TabType == FMaterialInstanceEditorTabs::PropertiesTabId );
 
 	TSharedRef<SDockTab> SpawnedTab = SNew(SDockTab)
 		.Label(LOCTEXT("MaterialPropertiesTitle", "Details"))
@@ -1101,25 +1112,39 @@ TSharedRef<SDockTab> FMaterialInstanceEditor::SpawnTab_Properties( const FSpawnT
 
 TSharedRef<SDockTab> FMaterialInstanceEditor::SpawnTab_LayerProperties(const FSpawnTabArgs& Args)
 {
-	check(Args.GetTabId().TabType == LayerPropertiesTabId);
+	check(Args.GetTabId().TabType == FMaterialInstanceEditorTabs::LayerPropertiesTabId);
 
-	TSharedRef<SDockTab> SpawnedTab = SNew(SDockTab)
+	if(Substrate::IsMaterialLayeringSupportEnabled())
+	{
+		TSharedRef<SDockTab> SpawnedTab = SNew(SDockTab)
+		.Label(LOCTEXT("MaterialLayerPropertiesTitle", "Layer Parameters"))
+		[
+			MaterialLayersFunctionsInstance.ToSharedRef()
+		];
+
+		AddToSpawnedToolPanels(Args.GetTabId().TabType, SpawnedTab);
+		return SpawnedTab;
+	}
+	else
+	{
+		TSharedRef<SDockTab> SpawnedTab = SNew(SDockTab)
 		.Label(LOCTEXT("MaterialLayerPropertiesTitle", "Layer Parameters"))
 		[
 			SNew(SBorder)
-			.Padding(4)
-		[
-			MaterialLayersFunctionsInstance.ToSharedRef()
-		]
+				.Padding(4)
+				[
+					MaterialLayersFunctionsInstance.ToSharedRef()
+				]
 		];
 
-	AddToSpawnedToolPanels(Args.GetTabId().TabType, SpawnedTab);
-	return SpawnedTab;
+		AddToSpawnedToolPanels(Args.GetTabId().TabType, SpawnedTab);
+		return SpawnedTab;
+	}
 }
 
 TSharedRef<SDockTab> FMaterialInstanceEditor::SpawnTab_PreviewSettings(const FSpawnTabArgs& Args)
 {
-	check(Args.GetTabId() == PreviewSettingsTabId);
+	check(Args.GetTabId() == FMaterialInstanceEditorTabs::PreviewSettingsTabId);
 
 	TSharedRef<SWidget> InWidget = SNullWidget::NullWidget;
 	if (PreviewVC.IsValid())
@@ -1142,7 +1167,7 @@ TSharedRef<SDockTab> FMaterialInstanceEditor::SpawnTab_PreviewSettings(const FSp
 
 TSharedRef<SDockTab> FMaterialInstanceEditor::SpawnTab_AssetBrowser(const FSpawnTabArgs& Args)
 {
-	check(Args.GetTabId() == AssetBrowserTabId);
+	check(Args.GetTabId() == FMaterialInstanceEditorTabs::AssetBrowserTabId);
 
 	// TSharedRef<SWidget> InWidget = SNullWidget::NullWidget;
 	FContentBrowserModule& ContentBrowserModule = FModuleManager::Get().LoadModuleChecked<FContentBrowserModule>(TEXT("ContentBrowser"));
@@ -1172,7 +1197,21 @@ TSharedRef<SDockTab> FMaterialInstanceEditor::SpawnTab_AssetBrowser(const FSpawn
 
 	return SpawnedTab;
 }
+TSharedRef<SDockTab> FMaterialInstanceEditor::SpawnTab_Substrate(const FSpawnTabArgs& Args)
+{
+	check(Args.GetTabId() == FMaterialInstanceEditorTabs::SubstrateTabId);
 
+	TSharedRef<SDockTab> SubstrateTab = SNew(SDockTab)
+		.Label(LOCTEXT("MaterialSubstrateTabTitle", "Substrate"))
+		[
+			SNew(SBox)
+			[
+				SubstrateWidget.ToSharedRef()
+			]
+		];
+
+	return SubstrateTab;
+}
 TSharedPtr<SWidget> FMaterialInstanceEditor::OnGetAssetContextMenu(const TArray<FAssetData>& SelectedAssets) const
 {
 	if (SelectedAssets.Num() <= 0)
@@ -1440,19 +1479,28 @@ void FMaterialInstanceEditor::RebuildMaterialInstanceEditor()
 void FMaterialInstanceEditor::DrawMessages( FViewport* Viewport, FCanvas* Canvas )
 {
 	Canvas->PushAbsoluteTransform(FMatrix::Identity);
-	if ( MaterialEditorInstance->Parent && MaterialEditorInstance->SourceInstance )
+	if ( MaterialEditorInstance->Parent && MaterialEditorInstance->SourceInstance && GAreScreenMessagesEnabled )
 	{
 		const FMaterialResource* MaterialResource = MaterialEditorInstance->SourceInstance->GetMaterialResource(GMaxRHIFeatureLevel);
 		UMaterial* BaseMaterial = MaterialEditorInstance->SourceInstance->GetMaterial();
 		int32 DrawPositionY = 50;
 		if ( BaseMaterial && MaterialResource )
 		{
-			const bool bGeneratedNewShaders = MaterialEditorInstance->SourceInstance->bHasStaticPermutationResource;
-			const bool bAllowOldMaterialStats = true;
-			FMaterialEditor::DrawMaterialInfoStrings( Canvas, BaseMaterial, MaterialResource, MaterialResource->GetCompileErrors(), DrawPositionY, bAllowOldMaterialStats, bGeneratedNewShaders );
+			constexpr int32 DrawPositionX = 5;
+
+			ERHIFeatureLevel::Type FeatureLevel = MaterialResource->GetFeatureLevel();
+			FString FeatureLevelName;
+			GetFeatureLevelName(FeatureLevel,FeatureLevelName);
+
+			const TArray<FString>& CompileErrors = MaterialResource->GetCompileErrors();
+			for(int32 ErrorIndex = 0; ErrorIndex < CompileErrors.Num(); ErrorIndex++)
+			{
+				Canvas->DrawShadowedString(DrawPositionX, DrawPositionY, *FString::Printf(TEXT("[%s] %s"), *FeatureLevelName, *CompileErrors[ErrorIndex]), GEngine->GetTinyFont(), FLinearColor(1, 0, 0));
+				DrawPositionY += SpacingBetweenLines;
+			}
 		}
 
-		DrawSamplerWarningStrings( Canvas, DrawPositionY );
+		DrawOnScreenMessages( Canvas, DrawPositionY );
 	}
 	Canvas->PopTransform();
 }
@@ -1593,9 +1641,8 @@ void FMaterialInstanceEditor::RefreshOnScreenMessages()
  * @param Canvas - The canvas on which to draw.
  * @param DrawPositionY - The Y position at which to draw. Upon return contains the Y value following the last line of text drawn.
  */
-void FMaterialInstanceEditor::DrawSamplerWarningStrings(FCanvas* Canvas, int32& DrawPositionY)
+void FMaterialInstanceEditor::DrawOnScreenMessages(FCanvas* Canvas, int32& DrawPositionY)
 {
-	const int32 SpacingBetweenLines = 13;
 	UFont* FontToUse = GEngine->GetTinyFont();
 	for (const FOnScreenMessage& Message : OnScreenMessages)
 	{
@@ -1781,6 +1828,11 @@ void FMaterialInstanceEditor::Refresh()
 	UpdatePropertyWindow();
 
 	RefreshOnScreenMessages();
+
+	if (Substrate::IsMaterialLayeringSupportEnabled() && SubstrateWidget)
+	{
+		SubstrateWidget->UpdateFromMaterial();
+	}
 }
 
 void FMaterialInstanceEditor::PostUndo( bool bSuccess )
@@ -1800,6 +1852,7 @@ void FMaterialInstanceEditor::PostRedo( bool bSuccess )
 void FMaterialInstanceEditor::NotifyExternalMaterialChange()
 {
 	MaterialStatsManager->SignalMaterialChanged();
+	Refresh();
 }
 
 void FMaterialInstanceEditor::NotifyUserSceneTextureLoadOrUnload()

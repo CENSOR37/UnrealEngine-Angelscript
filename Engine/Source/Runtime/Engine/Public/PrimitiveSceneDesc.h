@@ -27,7 +27,8 @@ struct FPrimitiveSceneDesc
 	FPrimitiveSceneProxyDesc* ProxyDesc = nullptr;
 	IPrimitiveComponent* PrimitiveComponentInterface = nullptr;
 	FPrimitiveSceneInfoData* PrimitiveSceneData = nullptr;
-	
+	FPrimitiveSceneProxy* SceneProxy = nullptr;
+
 	FPrimitiveComponentId LightingAttachmentComponentId;
 	FPrimitiveComponentId LodParentComponentId;
 
@@ -43,7 +44,6 @@ struct FPrimitiveSceneDesc
 	FMatrix RenderMatrix;
 	FVector AttachmentRootPosition;
 
-	UWorld*  World = nullptr;
 	UObject* PrimitiveUObject = nullptr;
 	
 	// @todo: Possibly add uninitialized FStrings in this object to allow overriding the name without having a corresponding UObject
@@ -53,7 +53,7 @@ struct FPrimitiveSceneDesc
 	bool IsUnreachable() { return bIsUnreachable; }
 	bool ShouldRecreateProxyOnUpdateTransform() { return bRecreateProxyOnUpdateTransform; }
 
-	FThreadSafeCounter& GetAttachmentCounter() { return PrimitiveSceneData->AttachmentCounter; }
+	FThreadSafeCounter* GetAttachmentCounter() const { return PrimitiveSceneData ? &PrimitiveSceneData->AttachmentCounter : nullptr; }
 	FPrimitiveComponentId GetPrimitiveSceneId() const { return PrimitiveSceneData->PrimitiveSceneId; }
 	FPrimitiveComponentId GetLODParentId() const { return LodParentComponentId; }
 	FPrimitiveComponentId GetLightingAttachmentId() const { return LightingAttachmentComponentId; }
@@ -70,16 +70,36 @@ struct FPrimitiveSceneDesc
 	EComponentMobility::Type GetMobility() { return Mobility; }
 	FMatrix GetRenderMatrix() { return RenderMatrix; }
 	FVector GetActorPositionForRenderer() { return AttachmentRootPosition; }
+	
+	#if !WITH_STATE_STREAM
+	UE_DEPRECATED(5.6, "World should not be used by rendering")
 	UWorld* GetWorld() { return World; }
+	UWorld*  World = nullptr;
+	#endif
 
 	FBoxSphereBounds GetBounds() { return Bounds; }
 	FBoxSphereBounds GetLocalBounds() { return LocalBounds; }
 	
-	FPrimitiveSceneProxy* GetSceneProxy() { return PrimitiveSceneData->SceneProxy; }	
+	FPrimitiveSceneProxy* GetSceneProxy() const
+	{
+		if(PrimitiveSceneData)
+		{
+			return PrimitiveSceneData->SceneProxy;
+		}
+		return SceneProxy;
+	}
+	
 	FPrimitiveSceneProxyDesc* GetSceneProxyDesc() {  return ProxyDesc; }
 	FPrimitiveSceneInfoData& GetSceneData() { return *PrimitiveSceneData; }
 
-	void ReleaseSceneProxy() { PrimitiveSceneData->SceneProxy = nullptr; }	
+	void ReleaseSceneProxy()
+	{ 
+		SceneProxy = nullptr;
+		if(PrimitiveSceneData)
+		{
+			PrimitiveSceneData->SceneProxy = nullptr;
+		}
+	}
 
 	IPrimitiveComponent* GetPrimitiveComponentInterface() { return PrimitiveComponentInterface; }
 	const IPrimitiveComponent* GetPrimitiveComponentInterface() const { return PrimitiveComponentInterface; }

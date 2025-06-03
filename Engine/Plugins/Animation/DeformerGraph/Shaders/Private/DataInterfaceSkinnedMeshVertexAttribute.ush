@@ -1,8 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 uint {DataInterfaceName}_NumVertices;
-uint {DataInterfaceName}_InputStreamStart;
 uint {DataInterfaceName}_bIsValid;
+float {DataInterfaceName}_DefaultValue;
 Buffer<float> {DataInterfaceName}_ValueBuffer;
 
 uint ReadNumVertices_{DataInterfaceName}()
@@ -14,11 +14,11 @@ float ReadValue_{DataInterfaceName}(uint VertexIndex)
 {
 	if ({DataInterfaceName}_bIsValid)
 	{
-		uint BufferIndex = ({DataInterfaceName}_InputStreamStart + VertexIndex);
+		uint BufferIndex = (VertexIndex);
 		return {DataInterfaceName}_ValueBuffer[BufferIndex];
 	}
 	else
 	{
-		return 0.0f;
+		return {DataInterfaceName}_DefaultValue;
 	}
 }

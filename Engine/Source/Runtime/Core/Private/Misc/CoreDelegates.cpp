@@ -29,7 +29,10 @@ TMulticastDelegate<void()>& FCoreDelegates::GetPreMainInitDelegate()
 
 TDelegate<int32(const TArray<FString>&)> FCoreDelegates::OnMountAllPakFiles;
 TDelegate<IPakFile*(const FString&, int32)> FCoreDelegates::MountPak;
+TDelegate<bool(TArrayView<UE::FMountPaksExArgs>)> FCoreDelegates::MountPaksEx;
 TDelegate<bool(const FString&)> FCoreDelegates::OnUnmountPak;
+TDelegate<int32(const FString&)> FCoreDelegates::PakChunkIdOverrideDelegate;
+
 TDelegate<void()> FCoreDelegates::OnOptimizeMemoryUsageForMountedPaks;
 
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
@@ -164,6 +167,7 @@ TMulticastDelegate<void(const TArray<FString>&)> FCoreDelegates::ApplicationRece
 
 TMulticastDelegate<void(bool)> FCoreDelegates::UserMusicInterruptDelegate;
 TMulticastDelegate<void(bool)> FCoreDelegates::AudioRouteChangedDelegate;
+TMulticastDelegate<void(bool)> FCoreDelegates::AudioInterruptionDelegate;
 TMulticastDelegate<void(bool, int)> FCoreDelegates::AudioMuteDelegate;
 TMulticastDelegate<void()> FCoreDelegates::ApplicationRequestAudioState;
 
@@ -191,6 +195,12 @@ TTSMulticastDelegate<void(const TCHAR*, FString&)>& FCoreDelegates::TSPreLoadCon
 TTSMulticastDelegate<void(const TCHAR*, const FString&, int32&)>& FCoreDelegates::TSPreSaveConfigFileDelegate()
 {
 	static TTSMulticastDelegate<void(const TCHAR*, const FString&, int32&)> Singleton;
+	return Singleton;
+}
+
+TTSMulticastDelegate<void(const TCHAR*, bool&)>& FCoreDelegates::TSPreDeleteConfigFileDelegate()
+{
+	static TTSMulticastDelegate<void(const TCHAR*, bool&)> Singleton;
 	return Singleton;
 }
 

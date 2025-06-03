@@ -4,15 +4,17 @@
 
 #include "PoseSearch/PoseSearchDerivedDataKey.h"
 #include "Animation/AnimBoneCompressionSettings.h"
+#include "Animation/AnimCompress.h"
 #include "Animation/AnimCurveCompressionSettings.h"
 #include "Animation/AnimData/IAnimationDataModel.h"
+#include "Animation/IAnimationSequenceCompiler.h"
 #include "AnimationModifier.h"
-#include "Animation/AnimCompress.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkinnedAsset.h"
 #include "Engine/StreamableRenderAsset.h"
 #include "Factories/FbxAnimSequenceImportData.h"
-#include "Components/SkeletalMeshComponent.h"
+#include "PoseSearch/PoseSearchAnimNotifies.h"
 #include "PoseSearch/PoseSearchDefines.h"
 #include "UObject/DevObjectVersion.h"
 
@@ -45,6 +47,8 @@ FKeyBuilder::FKeyBuilder(const UObject* Object, bool bUseDataVer, bool bPerformC
 {
 	check(Object);
 
+	KeyOwner = Object;
+
 	// preallocating a reasonable amount of memory to avoid multiple reallocations
 	ObjectsToSerialize.Reserve(256);
 	ObjectBeingSerializedDependencies.Reserve(256);
@@ -54,25 +58,31 @@ FKeyBuilder::FKeyBuilder(const UObject* Object, bool bUseDataVer, bool bPerformC
 	PartialKeyHashes = InPartialKeyHashes;
 	DebugPartialKeyHashesMode = InDebugPartialKeyHashesMode;
 
-	if (bUseDataVer)
+	// FKeyBuilder is a saving only archiver, and since it doesn't modify the input Object it's safe to do a const_cast 
+	UObject* NonConstObject = const_cast<UObject*>(Object);
+	*this << NonConstObject;
+
+	while (!ObjectsToSerialize.IsEmpty() && !bAnyAssetNotFullyLoaded)
 	{
+		SerializeObjectInternal(ObjectsToSerialize.Pop(EAllowShrinking::No));
+	}
+
+	if (bUseDataVer && !bAnyAssetNotFullyLoaded)
+	{
+		FLocalPartialKeyHash& LocalCachedHash = LocalPartialKeyHashes.AddDefaulted_GetRef();
+
+		Hasher.Reset();
+
 		// used to invalidate the key without having to change POSESEARCHDB_DERIVEDDATA_VER all the times
-		int32 POSESEARCHDB_DERIVEDDATA_VER_SMALL = 2656;
+		int32 NonConstDatabaseIndexDerivedDataCacheKeyVersion = DatabaseIndexDerivedDataCacheKeyVersion;
 		FGuid VersionGuid = FDevSystemGuids::GetSystemGuid(FDevSystemGuids::Get().POSESEARCHDB_DERIVEDDATA_VER);
 		FString AnimationCompressionVersionString = UE::Anim::Compression::AnimationCompressionVersionString;
 
 		*this << VersionGuid;
 		*this << AnimationCompressionVersionString;
-		*this << POSESEARCHDB_DERIVEDDATA_VER_SMALL;
-	}
+		*this << NonConstDatabaseIndexDerivedDataCacheKeyVersion;
 
-	// FKeyBuilder is a saving only archiver, and since it doesn't modify the input Object it's safe to do a const_cast 
-	UObject* NonConstObject = const_cast<UObject*>(Object);
-	*this << NonConstObject;
-
-	while (!ObjectsToSerialize.IsEmpty() && !bAnyAssetNotReady)
-	{
-		SerializeObjectInternal(ObjectsToSerialize.Pop(EAllowShrinking::No));
+		LocalCachedHash.Hash = Hasher.Finalize();
 	}
 }
 
@@ -117,7 +127,7 @@ bool FKeyBuilder::ShouldSkipProperty(const FProperty* InProperty) const
 		#endif
 		return true;
 	}
-	
+		
 	if (InProperty->HasMetaData(IgnoreForMemberInitializationTestName))
 	{
 		#if UE_POSE_SEARCH_DERIVED_DATA_LOGGING
@@ -169,16 +179,21 @@ FArchive& FKeyBuilder::TryAddDependency(UObject* Object, bool bAddToPartialKeyHa
 		}
 		else
 		{
-			bAnyAssetNotReady = true;
+			bAnyAssetNotFullyLoaded = true;
 			return *this;
 		}
 	}
 
-	// @todo: should we WaitOnExistingCompression?
-	//if (UAnimSequence* AnimSequence = Cast<UAnimSequence>(Object))
-	//{
-	//	AnimSequence->WaitOnExistingCompression();
-	//}
+	if (Object->IsA<UAnimSequence>())
+	{
+		UAnimSequence* AnimSequence = Cast<UAnimSequence>(Object);
+		check(AnimSequence);
+		if (!AnimSequence->CanBeCompressed())
+		{
+			bAnyAssetNotFullyLoaded = true;
+			return *this;
+		}
+	}
 
 	// collecting ALL the dependencies of the object being serialized, so we can then cache it in PartialKeyHashes
 	ObjectBeingSerializedDependencies.Add(Object);
@@ -229,7 +244,7 @@ void FKeyBuilder::SerializeObjectInternal(UObject* Object)
 {
 	Hasher.Reset();
 
-	check(!bAnyAssetNotReady && Object);
+	check(!bAnyAssetNotFullyLoaded && Object);
 
 	// test to validate the PartialKeyHashes
 	bool bIsValidTestPartialKeyHash = false;
@@ -298,7 +313,7 @@ void FKeyBuilder::SerializeObjectInternal(UObject* Object)
 	check(ObjectBeingSerialized == Object);
 	ObjectBeingSerialized = nullptr;
 
-	if (!bAnyAssetNotReady)
+	if (!bAnyAssetNotFullyLoaded)
 	{
 		LocalCachedHash.Object = Object;
 		LocalCachedHash.Hash = Hasher.Finalize();
@@ -320,15 +335,53 @@ FString FKeyBuilder::GetArchiveName() const
 {
 	return TEXT("FDerivedDataKeyBuilder");
 }
-	
+
+bool FKeyBuilder::AnyAssetNotFullyLoaded() const
+{
+	return bAnyAssetNotFullyLoaded;
+}
+
 bool FKeyBuilder::AnyAssetNotReady() const
 {
-	return bAnyAssetNotReady;
+	TArray<UAnimSequence*, TInlineAllocator<64>> SequencesToWaitFor;	
+	const ITargetPlatform* TargetPlatform = nullptr;
+	for (const UObject* Dependency : Dependencies)
+	{
+		if (Dependency->IsA<UAnimSequence>())
+		{
+			UAnimSequence* AnimSequence = Cast<UAnimSequence>(const_cast<UObject*>(Dependency));
+			check(AnimSequence);
+
+			// initializing TargetPlatform lazily when the first UAnimSequence has been found
+			if (SequencesToWaitFor.IsEmpty())
+			{
+				TargetPlatform = GetTargetPlatformManager()->GetRunningTargetPlatform();
+			}
+
+			AnimSequence->RequestResidency(TargetPlatform, GetTypeHash(KeyOwner));
+			SequencesToWaitFor.Add(AnimSequence);
+		}
+	}
+
+	if (!SequencesToWaitFor.IsEmpty())
+	{
+		Anim::IAnimSequenceCompilingManager::FinishCompilation(MakeArrayView(SequencesToWaitFor));
+
+		for (UAnimSequence* AnimSequence : SequencesToWaitFor)
+		{
+			if (!AnimSequence->HasCompressedDataForPlatform(TargetPlatform))
+			{
+				return true;
+			}
+		}
+	}
+	
+	return false;
 }
 
 FIoHash FKeyBuilder::Finalize() const
 {
-	check(!bAnyAssetNotReady); // otherwise key can be non deterministic
+	check(!bAnyAssetNotFullyLoaded); // otherwise key can be non deterministic
 
 	HashBuilderType FinalizeHasher;
 
@@ -350,27 +403,45 @@ const TSet<const UObject*>& FKeyBuilder::GetDependencies() const
 // to keep the key generation lightweight, we don't hash these types
 bool FKeyBuilder::IsExcludedType(class UObject* Object)
 {
-	return
-		nullptr != Cast<UAnimationModifier>(Object);
+	if (Object->IsA<UAnimationModifier>())
+	{
+		return true;
+	}
+		
+	// excluding ALL the UAnimNotifyState(s) except the PoseSearch ones
+	if (Object->IsA<UAnimNotifyState>() && !Object->IsA<UAnimNotifyState_PoseSearchBase>())
+	{
+		return true;
+	}
+
+	// excluding ALL the UAnimNotify(s) except the PoseSearch ones
+	if (Object->IsA<UAnimNotify>() && !Object->IsA<UAnimNotify_PoseSearchBase>())
+	{
+		return true;
+	}
+
+	return false;
 }
 
 // to keep the key generation lightweight, we hash only the full names for these types. Object(s) will be added to Dependencies
 bool FKeyBuilder::IsAddNameOnlyType(class UObject* Object)
 {
+	check(Object);
+
 	return
-		nullptr != Cast<IAnimationDataModel>(Object) ||
-		nullptr != Cast<UActorComponent>(Object) ||
-		nullptr != Cast<UAnimBoneCompressionSettings>(Object) ||
-		nullptr != Cast<UAnimCurveCompressionSettings>(Object) ||
-		nullptr != Cast<UAssetImportData>(Object) ||
-		nullptr != Cast<UFunction>(Object) ||
-		nullptr != Cast<USkeletalMesh>(Object) ||
-		nullptr != Cast<UStreamableRenderAsset>(Object);
+		Object->IsA<UActorComponent>() ||
+		Object->IsA<UAnimBoneCompressionSettings>() ||
+		Object->IsA<UAnimCurveCompressionSettings>() ||
+		Object->IsA<UAssetImportData>() ||
+		Object->IsA<UFunction>() ||
+		Object->IsA<USkeletalMesh>() ||
+		Object->IsA<UStreamableRenderAsset>() ||
+		nullptr != Cast<IAnimationDataModel>(Object);
 }
 
 bool FKeyBuilder::ValidateAgainst(const FKeyBuilder& Other) const
 {
-	if (bAnyAssetNotReady != Other.bAnyAssetNotReady)
+	if (bAnyAssetNotFullyLoaded != Other.bAnyAssetNotFullyLoaded)
 	{
 		return false;
 	}

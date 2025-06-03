@@ -16,8 +16,12 @@
 #include "Model.h"
 #include "Misc/FeedbackContext.h"
 #include "AssetExportTask.h"
+#include "DataTableUtils.h"
 #include "Misc/AsciiSet.h"
+#include "Serialization/ArchiveSerializedPropertyChain.h"
 #include "UObject/GCObjectScopeGuard.h"
+#include "UObject/OverridableManager.h"
+#include "UObject/OverriddenPropertySet.h"
 
 #if WITH_EDITOR
 #include "Editor.h"
@@ -27,6 +31,18 @@
 #endif
 
 DEFINE_LOG_CATEGORY_STATIC(LogExporter, Log, All);
+
+namespace UnrealExporterPrivate
+{
+	FOverriddenPropertySet* GetOverriddenProperties(TNotNull<UObject*> Object)
+	{
+		if (FOverridableSerializationLogic::HasCapabilities(FOverridableSerializationLogic::ECapabilities::T3DSerialization))
+		{
+			return FOverridableManager::Get().GetOverriddenProperties(Object);
+		}
+		return nullptr;
+	}
+}
 
 FString UExporter::CurrentFilename(TEXT(""));
 
@@ -471,6 +487,12 @@ void UExporter::EmitBeginObject( FOutputDevice& Ar, UObject* Obj, uint32 PortFla
 			// we need the fully qualified path for the archetype (so we don't get confused when unpacking this)
 			Ar.Logf(TEXT(" Archetype=%s"), *FObjectPropertyBase::GetExportPath(Archetype, nullptr, /*ExportRootScope =*/nullptr, (PortFlags | PPF_Delimited) & ~PPF_ExportsNotFullyQualified));
 		}
+
+		if (FOverriddenPropertySet* ObjectOverriddenProperties = UnrealExporterPrivate::GetOverriddenProperties(Obj))
+		{
+			const EOverriddenPropertyOperation Operation = ObjectOverriddenProperties->GetOverriddenPropertyOperation((FArchiveSerializedPropertyChain*)nullptr, (FProperty*)nullptr);
+			Ar.Logf(TEXT(" OverriddenOperation=%s"), *GetOverriddenOperationString(Operation));
+		}
 	}
 
 	// When exporting for diffs, export paths can cause false positives. since diff files don't get imported, we can
@@ -504,22 +526,7 @@ FExportObjectInnerContext::FExportObjectInnerContext()
 	// For each object . . .
 	for (UObject* InnerObj : TObjectRange<UObject>(RF_ClassDefaultObject, true, EInternalObjectFlags::Garbage))
 	{
-		UObject* OuterObj = InnerObj->GetOuter();
-		if ( OuterObj )
-		{
-			InnerList* Inners = ObjectToInnerMap.Find( OuterObj );
-			if ( Inners )
-			{
-				// Add object to existing inner list.
-				Inners->Add( InnerObj );
-			}
-			else
-			{
-				// Create a new inner list for the outer object.
-				InnerList& InnersForOuterObject = ObjectToInnerMap.Add( OuterObj, InnerList() );
-				InnersForOuterObject.Add( InnerObj );
-			}
-		}
+		AddObjectToInnerMap(InnerObj);
 	}
 }
 
@@ -531,26 +538,30 @@ FExportObjectInnerContext::FExportObjectInnerContext(const TArray<UObject*>& Obj
 	{
 		if (!ObjsToIgnore.Contains(InnerObj))
 		{
-			UObject* OuterObj = InnerObj->GetOuter();
-			if (IsValid(OuterObj))
-			{
-				InnerList* Inners = ObjectToInnerMap.Find(OuterObj);
-				if (Inners)
-				{
-					// Add object to existing inner list.
-					Inners->Add(InnerObj);
-				}
-				else
-				{
-					// Create a new inner list for the outer object.
-					InnerList& InnersForOuterObject = ObjectToInnerMap.Add(OuterObj, InnerList());
-					InnersForOuterObject.Add(InnerObj);
-				}
-			}
+			AddObjectToInnerMap(InnerObj);
 		}
 	}
 }
 
+void FExportObjectInnerContext::AddObjectToInnerMap(UObject* InObject)
+{
+	UObject* OuterObj = InObject->GetOuter();
+	if (IsValid(OuterObj))
+	{
+		InnerList* Inners = ObjectToInnerMap.Find(OuterObj);
+		if (Inners)
+		{
+			// Add object to existing inner list.
+			Inners->Add(InObject);
+		}
+		else
+		{
+			// Create a new inner list for the outer object.
+			InnerList& InnersForOuterObject = ObjectToInnerMap.Add(OuterObj, InnerList());
+			InnersForOuterObject.Add(InObject);
+		}
+	}
+}
 
 bool FExportObjectInnerContext::IsObjectSelected(const UObject* InObj) const
 {
@@ -652,27 +663,14 @@ void UExporter::ExportObjectInner(const FExportObjectInnerContext* Context, UObj
 	TextIndent -= 3;
 }
 
-/**
- * Exports the property values for the specified object as text to the output device.
- *
- * @param	Context			Context from which the set of 'inner' objects is extracted.  If NULL, an object iterator will be used.
- * @param	Out				the output device to send the exported text to
- * @param	ObjectClass		the class of the object to dump properties for
- * @param	Object			the address of the object to dump properties for
- * @param	Indent			number of spaces to prepend to each line of output
- * @param	DiffClass		the class to use for comparing property values when delta export is desired.
- * @param	Diff			the address of the object to use for determining whether a property value should be exported.  If the value in Object matches the corresponding
- *							value in Diff, it is not exported.  Specify NULL to export all properties.
- * @param	Parent			the UObject corresponding to Object
- * @param	PortFlags		flags used for modifying the output and/or behavior of the export
- */
-void ExportProperties
+/** Shim ExportProperties when FOverridableSerializationLogic::ECapabilities::T3DSerialization capabilities enabled */
+void ExportProperties_Overrides
 (
 	const FExportObjectInnerContext* Context,
 	FOutputDevice&	Out,
 	UClass*			ObjectClass,
 	uint8*			Object,
-	int32				Indent,
+	int32			Indent,
 	UClass*			DiffClass,
 	uint8*			Diff,
 	UObject*		Parent,
@@ -682,6 +680,409 @@ void ExportProperties
 {
 	check(ObjectClass != NULL);
 
+	FOverriddenPropertySet* OverriddenProperties = Object ? UnrealExporterPrivate::GetOverriddenProperties((UObject*)Object) : nullptr;
+	FEnableOverridableSerializationScope Scope(OverriddenProperties != nullptr, OverriddenProperties);
+
+	for (FProperty* Property = ObjectClass->PropertyLink; Property; Property = Property->PropertyLinkNext)
+	{
+		if (!Property->ShouldPort(PortFlags))
+		{
+			continue;
+		}
+
+		FString SanitizedPropertyName = Property->GetName();
+		constexpr FAsciiSet Whitespace("\t ");
+		constexpr FAsciiSet SpecialCharacters("=()[].\"\'");
+		if (FAsciiSet::HasAny(SanitizedPropertyName, SpecialCharacters) || Whitespace.Contains(SanitizedPropertyName[0]))
+		{
+			// to increase frequency of forward compatibility, only sanitize property names that absolutely need it
+			SanitizedPropertyName = FString::Format(TEXT("\"{0}\""), {Property->GetName().ReplaceCharWithEscapedChar()});
+		}
+
+		FArrayProperty* ArrayProperty = CastField<FArrayProperty>(Property);
+		FMapProperty* MapProperty = CastField<FMapProperty>(Property);
+
+		FObjectPropertyBase *const ExportObjectProp = (Property->PropertyFlags & CPF_ExportObject) != 0 ? CastField<FObjectPropertyBase>(Property) : NULL;
+		const uint32 ExportFlags = PortFlags | PPF_Delimited;
+		auto HandleExportObject = [Context, &Out, Indent, Parent, PortFlags](const FProperty* Property, uint8* Data, FObjectPropertyBase*const InExportObjectProp)
+		{
+			if (InExportObjectProp)
+			{
+				UObject* Obj = InExportObjectProp->GetObjectPropertyValue(Data);
+				check(!Obj || Obj->IsValidLowLevel());
+				if (Obj && !Obj->HasAnyMarks(OBJECTMARK_TagImp))
+				{
+					// only export the BEGIN OBJECT block for a component if Parent is the component's Outer....when importing subobject definitions,
+					// (i.e. BEGIN OBJECT), whichever BEGIN OBJECT block a component's BEGIN OBJECT block is located within is the object that will be
+					// used as the Outer to create the component
+
+					// Is this an array of components?
+					if (Property->HasAnyPropertyFlags(CPF_InstancedReference))
+					{
+						if (Obj->GetOuter() == Parent)
+						{
+							// Don't export more than once.
+							Obj->Mark(OBJECTMARK_TagImp);
+							UExporter::ExportToOutputDevice(Context, Obj, NULL, Out, TEXT("T3D"), Indent, PortFlags);
+						}
+						else
+						{
+							// set the OBJECTMARK_TagExp flag so that the calling code knows we wanted to export this object
+							Obj->Mark(OBJECTMARK_TagExp);
+						}
+					}
+					else
+					{
+						// Don't export more than once.
+						Obj->Mark(OBJECTMARK_TagImp);
+						UExporter::ExportToOutputDevice(Context, Obj, NULL, Out, TEXT("T3D"), Indent, PortFlags);
+					}
+				}
+			}
+		};
+
+		for (int32 PropertyArrayIndex=0; PropertyArrayIndex<Property->ArrayDim; PropertyArrayIndex++)
+		{
+			// Array special case
+			if (ArrayProperty != nullptr)
+			{
+				// Export dynamic array.
+				FProperty* InnerProp = ArrayProperty->Inner;
+				FObjectPropertyBase*const ArrayExportObjectProp = (Property->PropertyFlags & CPF_ExportObject) != 0 ? CastField<FObjectPropertyBase>(InnerProp) : NULL;
+				// This is used as the default value in the case of an array property that has
+				// fewer elements than the exported object.
+				uint8* StructDefaults = nullptr;
+				FStructProperty* StructProperty = CastField<FStructProperty>(InnerProp);
+				if (StructProperty != nullptr)
+				{
+					checkSlow(StructProperty->Struct);
+					StructDefaults = (uint8*)FMemory::Malloc(StructProperty->Struct->GetStructureSize());
+					StructProperty->InitializeValue(StructDefaults);
+				}
+				ON_SCOPE_EXIT
+				{
+					if (StructDefaults)
+					{
+						StructProperty->DestroyValue(StructDefaults);
+						FMemory::Free(StructDefaults);
+					}
+				};
+
+				void* Arr = Property->ContainerPtrToValuePtr<void>(Object, PropertyArrayIndex);
+				FScriptArrayHelper ArrayHelper(ArrayProperty, Arr);
+
+				void* DiffArr = nullptr;
+				if (DiffClass)
+				{
+					DiffArr = Property->ContainerPtrToValuePtrForDefaults<void>(DiffClass, Diff, PropertyArrayIndex);
+				}
+				// we won't use this if DiffArr is NULL, but we have to set it up to something
+				FScriptArrayHelper DiffArrayHelper(ArrayProperty, DiffArr);
+
+				EOverriddenPropertyOperation Operation = EOverriddenPropertyOperation::None;
+				FArchiveSerializedPropertyChain Chain;
+				if (OverriddenProperties)
+				{
+					FOverridableTextPortPropertyPathScope ScopePath(Property);
+					Operation = FOverridableSerializationLogic::GetOverriddenPropertyOperationForPortText(Arr, DiffArr, PortFlags);
+					FPropertyVisitorPath* Path = FOverridableSerializationLogic::GetOverriddenPortTextPropertyPath();
+					checkf(Path, TEXT("Expecting a path"));
+					Chain = Path->ToSerializedPropertyChain();
+				}
+
+				if(!OverriddenProperties && !Property->HasAnyPropertyFlags(CPF_ExperimentalOverridableLogic))
+				{
+					// If the current size of the array is 0 and the default one is not, add in an empty item so on import it will be empty
+					if (ArrayHelper.Num() == 0 && DiffArrayHelper.Num() != 0)
+					{
+						Out.Logf(TEXT("%s%s=\r\n"), FCString::Spc(Indent), *SanitizedPropertyName);
+						continue;
+					}
+
+					// If the array sizes are different, we will need to export each index so on import we maintain the size
+					for (int32 DynamicArrayIndex = 0; DynamicArrayIndex < ArrayHelper.Num(); DynamicArrayIndex++)
+					{
+						FOverridableTextPortPropertyPathScope ScopePath(Property, DynamicArrayIndex, EPropertyVisitorInfoType::ContainerIndex);
+
+						FString	Value;
+
+						// compare each element's value manually so that elements which match the NULL value for the array's inner property type
+						// but aren't in the diff array are still exported
+						uint8* SourceData = ArrayHelper.GetRawPtr(DynamicArrayIndex);
+						bool bHasDiffData = DiffArr && DynamicArrayIndex < DiffArrayHelper.Num();
+						uint8* DiffData = bHasDiffData ? DiffArrayHelper.GetRawPtr(DynamicArrayIndex) : StructDefaults;
+
+						// Make sure to export the last element even if it is default value if the default data doesn't have an element at that index (!bHasDiffData && (DynamicArrayIndex == ArrayHelper.Num()-1) && !bHasDiffData) 
+						// because that will ensure the resulting imported array will be of proper size
+						bool bExportItem = DiffData == NULL || (!bHasDiffData && (DynamicArrayIndex == ArrayHelper.Num()-1)) || (DiffData != SourceData && !InnerProp->Identical(SourceData, DiffData, ExportFlags));
+						if (bExportItem)
+						{
+							InnerProp->ExportTextItem_Direct(Value, SourceData, DiffData, Parent, ExportFlags, ExportRootScope);
+							HandleExportObject(InnerProp, ArrayHelper.GetRawPtr(DynamicArrayIndex), ArrayExportObjectProp);
+
+							Out.Logf(TEXT("%s%s(%i)=%s\r\n"), FCString::Spc(Indent), *SanitizedPropertyName, DynamicArrayIndex, *Value);
+						}
+					}
+					for (int32 DynamicArrayIndex = DiffArrayHelper.Num()-1; DynamicArrayIndex >= ArrayHelper.Num(); --DynamicArrayIndex)
+					{
+						Out.Logf(TEXT("%s%s.RemoveIndex(%d)\r\n"), FCString::Spc(Indent), *SanitizedPropertyName, DynamicArrayIndex);
+					}
+					continue;
+				}
+
+				// Replaced operation goes through the generic property export code
+				if (Operation == EOverriddenPropertyOperation::Modified)
+				{
+					if (const FOverriddenPropertyNode* ArrayOverriddenPropertyNode = OverriddenProperties->GetOverriddenPropertyNode(&Chain))
+					{
+						checkf(Arr && DiffArr, TEXT("Expecting a memory ptr to Array and its default"));
+
+						const FObjectProperty* InnerObjectProperty = CastField<FObjectProperty>(InnerProp);
+
+						// Only array of instanced subobjects are handled here as sort of a set where the matching key is done using the archetype
+						checkf(InnerObjectProperty&& InnerObjectProperty->HasAnyPropertyFlags(CPF_PersistentInstance), TEXT("Expecting only arrays of instanced subobjects"));
+
+						auto FindObject = [InnerObjectProperty](const FOverriddenPropertyNodeID ObjectToFind, FScriptArrayHelper& ArrayHelper) -> int32
+						{
+							const int32 ArrayNum = ArrayHelper.Num();
+							for (int i = 0; i < ArrayNum; ++i)
+							{
+								if (UObject* CurrentObject = InnerObjectProperty->GetObjectPropertyValue(ArrayHelper.GetElementPtr(i)))
+								{
+									if (ObjectToFind == FOverriddenPropertyNodeID(CurrentObject))
+									{
+										return i;
+									}
+								}
+							}
+							return INDEX_NONE;
+						};
+
+						FScriptArrayHelper DefaultsArrayHelper(ArrayProperty, DiffArr);
+
+						TArray<int32> RemovedIndices;
+						TArray<int32> AddedIndices;
+
+						for (const auto& Pair : ArrayOverriddenPropertyNode->SubPropertyNodeKeys)
+						{
+							const EOverriddenPropertyOperation OverrideOp = OverriddenProperties->GetSubPropertyOperation(Pair.Value);
+							switch (OverrideOp)
+							{
+							case EOverriddenPropertyOperation::Remove:
+								{
+									const int32 DefaultIndex = FindObject(Pair.Key, DefaultsArrayHelper);
+									if (DefaultIndex != INDEX_NONE)
+									{
+										RemovedIndices.Add(DefaultIndex);
+									}
+									break;
+								}
+							case EOverriddenPropertyOperation::Add:
+								{
+									const int32 Index = FindObject(Pair.Key, ArrayHelper);
+									if (Index != INDEX_NONE)
+									{
+										AddedIndices.Add(Index);
+									}
+									break;
+								}
+							default:
+								checkf(false, TEXT("Unsupported operation type"));
+								break;
+							}
+						}
+
+						for (int32 i : RemovedIndices)
+						{
+							FString Value;
+							InnerProp->ExportTextItem_Direct(Value, DiffArrayHelper.GetRawPtr(i), nullptr, Parent, ExportFlags, ExportRootScope);
+
+							Out.Logf(TEXT("%s%s<%s>=%s\r\n"), FCString::Spc(Indent), *SanitizedPropertyName, *GetOverriddenOperationString(EOverriddenPropertyOperation::Remove), *Value);
+						}
+
+						for (int32 i : AddedIndices)
+						{
+							FOverridableTextPortPropertyPathScope ScopePath(Property, i, EPropertyVisitorInfoType::ContainerIndex);
+
+							FString Value;
+							InnerProp->ExportTextItem_Direct(Value, ArrayHelper.GetRawPtr(i), nullptr, Parent, ExportFlags, ExportRootScope);
+							HandleExportObject(InnerProp, ArrayHelper.GetRawPtr(i), ArrayExportObjectProp);
+
+							Out.Logf(TEXT("%s%s<%s>=%s\r\n"), FCString::Spc(Indent), *SanitizedPropertyName, *GetOverriddenOperationString(EOverriddenPropertyOperation::Add), *Value);
+						}
+					}
+					continue;
+				}
+			}
+
+			// Map special case
+			if (MapProperty != nullptr)
+			{
+
+				void* Map = Property->ContainerPtrToValuePtr<void>(Object, PropertyArrayIndex);
+				void* DiffMap = nullptr;
+				if (DiffClass)
+				{
+					DiffMap = Property->ContainerPtrToValuePtrForDefaults<void>(DiffClass, Diff, PropertyArrayIndex);
+				}
+
+				EOverriddenPropertyOperation Operation = EOverriddenPropertyOperation::None;
+				FArchiveSerializedPropertyChain Chain;
+				if (OverriddenProperties)
+				{
+					FOverridableTextPortPropertyPathScope ScopePath(Property);
+					Operation = FOverridableSerializationLogic::GetOverriddenPropertyOperationForPortText(Map, DiffMap, PortFlags);
+					FPropertyVisitorPath* Path = FOverridableSerializationLogic::GetOverriddenPortTextPropertyPath();
+					checkf(Path, TEXT("Expecting a path"));
+					Chain = Path->ToSerializedPropertyChain();
+				}
+
+				// Replaced operation goes through the generic property export code
+				if (Operation == EOverriddenPropertyOperation::Modified)
+				{
+					if (const FOverriddenPropertyNode* MapOverriddenPropertyNode = OverriddenProperties->GetOverriddenPropertyNode(&Chain))
+					{
+						checkf(Map && DiffMap, TEXT("Expecting memory ptr to the map and its defaults"));
+
+						FScriptMapHelper MapHelper(MapProperty, Map);
+						FScriptMapHelper DiffMapHelper(MapProperty, DiffMap);
+
+						TArray<int32> RemovedIndices;
+						TArray<int32> ModifiedIndices;
+						TArray<int32> AddedIndices;
+
+
+						// Figure out the modifications of the map
+						for (const auto& Pair : MapOverriddenPropertyNode->SubPropertyNodeKeys)
+						{
+							const EOverriddenPropertyOperation OverrideOp = OverriddenProperties->GetSubPropertyOperation(Pair.Value);
+							switch (OverrideOp)
+							{
+							case EOverriddenPropertyOperation::Remove:
+								{
+									const int32 InternalIndex = Pair.Key.ToMapInternalIndex(DiffMapHelper);
+									if (InternalIndex != INDEX_NONE)
+									{
+										RemovedIndices.Add(InternalIndex);
+									}
+									break;
+								}
+							case EOverriddenPropertyOperation::Add:
+								{
+									const int32 InternalIndex = Pair.Key.ToMapInternalIndex(MapHelper);
+									if (InternalIndex != INDEX_NONE)
+									{
+										AddedIndices.Add(InternalIndex);
+									}
+									break;
+								}
+							case EOverriddenPropertyOperation::Modified:
+								{
+									const int32 InternalIndex = Pair.Key.ToMapInternalIndex(MapHelper);
+									if (InternalIndex != INDEX_NONE)
+									{
+										ModifiedIndices.Add(InternalIndex);
+									}
+									break;
+								}
+							default:
+								checkf(false, TEXT("Unsupported map operation"));
+								break;
+							}
+						}
+
+						auto ExportItem = [&MapHelper, &DiffMapHelper, Parent, ExportRootScope, Indent, SanitizedPropertyName, ExportFlags, &Out](int32 i, EOverriddenPropertyOperation Operation)
+						{
+							FString Key;
+							MapHelper.KeyProp->ExportTextItem_Direct(Key, MapHelper.GetKeyPtr(i), Operation == EOverriddenPropertyOperation::Modified ? DiffMapHelper.GetKeyPtr(i) : nullptr, Parent, ExportFlags, ExportRootScope);
+
+							FString Value;
+							MapHelper.ValueProp->ExportTextItem_Direct(Value, MapHelper.GetValuePtr(i), Operation == EOverriddenPropertyOperation::Modified ? DiffMapHelper.GetValuePtr(i) : nullptr, Parent, ExportFlags, ExportRootScope);
+
+							Out.Logf(TEXT("%s%s<%s>=(%s,%s)\r\n"), FCString::Spc(Indent), *SanitizedPropertyName, *GetOverriddenOperationString(Operation), *Key, *Value);
+						};
+
+						for (int32 i : RemovedIndices)
+						{
+							FString Value;
+							DiffMapHelper.KeyProp->ExportTextItem_Direct(Value, DiffMapHelper.GetKeyPtr(i), nullptr, Parent, ExportFlags, ExportRootScope);
+
+							Out.Logf(TEXT("%s%s<%s>=%s\r\n"), FCString::Spc(Indent), *SanitizedPropertyName, *GetOverriddenOperationString(EOverriddenPropertyOperation::Remove), *Value);
+						}
+
+						for (int32 i : ModifiedIndices)
+						{
+							FOverridableTextPortPropertyPathScope ScopePath(Property, i, EPropertyVisitorInfoType::ContainerIndex);
+
+							ExportItem(i, EOverriddenPropertyOperation::Modified);
+						}
+
+						for (int32 i : AddedIndices)
+						{
+							FOverridableTextPortPropertyPathScope ScopePath(Property, i, EPropertyVisitorInfoType::ContainerIndex);
+
+							ExportItem(i, EOverriddenPropertyOperation::Add);
+						}
+					}
+
+					continue;
+				}
+			}
+
+
+			// Generic property export code
+			FString	Value;
+			const bool bStaticArray = Property->ArrayDim > 1;
+			FOverridableTextPortPropertyPathScope ScopePath(Property, bStaticArray ? PropertyArrayIndex : INDEX_NONE, bStaticArray ? EPropertyVisitorInfoType::StaticArrayIndex : EPropertyVisitorInfoType::None);
+
+			uint8* DiffData = (DiffClass && Property->IsInContainer(DiffClass->GetPropertiesSize())) ? Diff : NULL;
+			if (Property->ExportText_InContainer(PropertyArrayIndex, Value, Object, DiffData, Parent, ExportFlags, ExportRootScope))
+			{
+				HandleExportObject(Property, Property->ContainerPtrToValuePtr<uint8>(Object, PropertyArrayIndex), ExportObjectProp);
+
+				FString OverridableOperation;
+				if (OverriddenProperties)
+				{
+					const EOverriddenPropertyOperation Operation = FOverridableSerializationLogic::GetOverriddenPropertyOperationForPortText(Object, DiffData, PortFlags);
+					if (Operation!=EOverriddenPropertyOperation::None)
+					{
+						OverridableOperation = FString::Printf(TEXT("<%s>"), *GetOverriddenOperationString(Operation));
+					}
+				}
+
+				if (!bStaticArray)
+				{
+					Out.Logf( TEXT("%s%s%s=%s\r\n"), FCString::Spc(Indent), *SanitizedPropertyName, *OverridableOperation, *Value );
+				}
+				else
+				{
+					Out.Logf( TEXT("%s%s(%i)%s=%s\r\n"), FCString::Spc(Indent), *SanitizedPropertyName, PropertyArrayIndex, *OverridableOperation, *Value );
+				}
+			}
+		}
+	}
+
+	// Allows to import/export C++ properties in case the automatic unreal script mesh wouldn't work.
+	Parent->ExportCustomProperties(Out, Indent);
+}
+
+/** Shim ExportProperties when FOverridableSerializationLogic::ECapabilities::T3DSerialization capabilities disabled */
+void ExportProperties_NoOverrides
+(
+	const FExportObjectInnerContext* Context,
+	FOutputDevice&	Out,
+	UClass*			ObjectClass,
+	uint8*			Object,
+	int32			Indent,
+	UClass*			DiffClass,
+	uint8*			Diff,
+	UObject*		Parent,
+	uint32			PortFlags,
+	UObject*		ExportRootScope
+)
+{
+	check(ObjectClass != NULL);
+	
 	for( FProperty* Property = ObjectClass->PropertyLink; Property; Property = Property->PropertyLinkNext )
 	{
 		if (!Property->ShouldPort(PortFlags))
@@ -861,6 +1262,44 @@ void ExportProperties
 }
 
 /**
+ * Exports the property values for the specified object as text to the output device.
+ *
+ * @param	Context			Context from which the set of 'inner' objects is extracted.  If NULL, an object iterator will be used.
+ * @param	Out				the output device to send the exported text to
+ * @param	ObjectClass		the class of the object to dump properties for
+ * @param	Object			the address of the object to dump properties for
+ * @param	Indent			number of spaces to prepend to each line of output
+ * @param	DiffClass		the class to use for comparing property values when delta export is desired.
+ * @param	Diff			the address of the object to use for determining whether a property value should be exported.  If the value in Object matches the corresponding
+ *							value in Diff, it is not exported.  Specify NULL to export all properties.
+ * @param	Parent			the UObject corresponding to Object
+ * @param	PortFlags		flags used for modifying the output and/or behavior of the export
+ */
+void ExportProperties
+(
+	const FExportObjectInnerContext* Context,
+	FOutputDevice&	Out,
+	UClass*			ObjectClass,
+	uint8*			Object,
+	int32			Indent,
+	UClass*			DiffClass,
+	uint8*			Diff,
+	UObject*		Parent,
+	uint32			PortFlags,
+	UObject*		ExportRootScope
+)
+{
+	if (FOverridableSerializationLogic::HasCapabilities(FOverridableSerializationLogic::ECapabilities::T3DSerialization))
+	{
+		ExportProperties_Overrides(Context, Out, ObjectClass, Object, Indent, DiffClass, Diff, Parent, PortFlags, ExportRootScope);
+	}
+	else
+	{
+		ExportProperties_NoOverrides(Context, Out, ObjectClass, Object, Indent, DiffClass, Diff, Parent, PortFlags, ExportRootScope);
+	}
+}
+
+/**
  * Debug spew for components
  * @param Object object to dump component spew for
  */
@@ -939,8 +1378,12 @@ FSelectedActorExportObjectInnerContext::FSelectedActorExportObjectInnerContext(c
 	: FExportObjectInnerContext(false) //call the empty version of the base class
 {
 	// For each selected actor...
-	for (const AActor* Actor : InSelectedActors)
+	for (AActor* Actor : InSelectedActors)
 	{
+		// Explicitly mark each actor as an inner of its outer.
+		// This can be used (e.g. in ULevelExporterT3D`::ExportText()`)
+		// to specify the precise order in which objects will be exported.
+		AddObjectToInnerMap(Actor);
 		AddSelectedActor(Actor);
 	}
 }
@@ -957,19 +1400,8 @@ void FSelectedActorExportObjectInnerContext::AddSelectedActor(const AActor* InAc
 
 	ForEachObjectWithOuter(InActor, [this](UObject* InnerObj)
 	{
-		UObject* OuterObj = InnerObj->GetOuter();
-		InnerList* Inners = ObjectToInnerMap.Find(OuterObj);
-		if (Inners)
-		{
-			// Add object to existing inner list.
-			Inners->Add(InnerObj);
-		}
-		else
-		{
-			// Create a new inner list for the outer object.
-			InnerList& InnersForOuterObject = ObjectToInnerMap.Add(OuterObj, InnerList());
-			InnersForOuterObject.Add(InnerObj);
-		}
+		AddObjectToInnerMap(InnerObj);
 	}, /** bIncludeNestedObjects */ true, RF_NoFlags, EInternalObjectFlags::Garbage);
 }
+
 #endif

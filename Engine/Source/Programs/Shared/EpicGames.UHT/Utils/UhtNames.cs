@@ -9,6 +9,7 @@ namespace EpicGames.UHT.Utils
 	/// </summary>
 	public static class UhtNames
 	{
+		// FNames
 		public const string AdvancedClassDisplay = "AdvancedClassDisplay";
 		public const string AdvancedDisplay = "AdvancedDisplay";
 		public const string AllowPrivateAccess = "AllowPrivateAccess";
@@ -20,6 +21,9 @@ namespace EpicGames.UHT.Utils
 		public const string BlueprintSetter = "BlueprintSetter";
 		public const string CallInEditor = "CallInEditor";
 		public const string BlueprintType = "BlueprintType";
+		public const string StateStreamStaticState = "StateStreamStaticState";
+		public const string StateStreamDynamicState = "StateStreamDynamicState";
+		public const string StateStreamHandle = "StateStreamHandle";
 		public const string CannotImplementInterfaceInBlueprint = "CannotImplementInterfaceInBlueprint";
 		public const string Category = "Category";
 		public const string ClassGroupNames = "ClassGroupNames";
@@ -62,5 +66,17 @@ namespace EpicGames.UHT.Utils
 		public const string UIMin = "UIMin";
 		public const string UIMax = "UIMax";
 		public const string Visible = "Visible";
+
+		// Verse names
+		public const string VerseProxySuffix = "__Proxy";
+
+		// Compiler directives
+		public const string WithHotReload = "WITH_HOT_RELOAD";
+		public const string WithEditor = "WITH_EDITOR";
+		public const string WithEditorOnlyData = "WITH_EDITORONLY_DATA";
+		public const string WithEngine = "WITH_ENGINE";
+		public const string WithCoreUObject = "WITH_COREUOBJECT";
+		public const string WithVerseVM = "WITH_VERSE_VM";
+		public const string WithTests = "WITH_TESTS";
 	}
 }

@@ -1,6 +1,10 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "CQTest.h"
+#include "CQTestUnitTestHelper.h"
+
+#include "CQTestSettings.h"
+
 TEST_CLASS(RunSequenceBasicTests, "TestFramework.CQTest.Core")
 {
 	TSharedPtr<IAutomationLatentCommand> Cmd1;
@@ -300,3 +304,463 @@ TEST_CLASS(RunSequenceTests, "TestFramework.CQTest.Core")
 		};
 	}
 };
+
+class FFakeAsyncTask
+{
+public:
+	FFakeAsyncTask(FAutomationTestBase& InTestRunner) : TestRunner{ InTestRunner } {}
+
+	~FFakeAsyncTask()
+	{
+		if (InProgress()) { Complete(0); }
+	}
+
+	TAsyncResult<int> Start()
+	{
+		if (TestRunner.AddErrorIfFalse(!IsRunning, TEXT("Async task has already been started")))
+		{
+			IsRunning = true;
+			Promise = MakeShared<TPromise<int>>();
+			return TAsyncResult<int>(Promise->GetFuture(), nullptr, nullptr);
+		}
+		return TAsyncResult<int>();
+	}
+
+	void Complete(int Value)
+	{
+		if (TestRunner.AddErrorIfFalse(IsRunning, TEXT("Cannot set the async task result if it's not running")))
+		{
+			IsRunning = false;
+			Promise->SetValue(Value);
+		}
+	}
+
+	bool InProgress() const { return IsRunning; }
+
+private:
+	bool IsRunning = false;
+	FAutomationTestBase& TestRunner;
+	TSharedPtr<TPromise<int>> Promise;
+};
+
+TEST_CLASS(AsyncExecuteBasicTests, "TestFramework.CQTest.Core")
+{
+	TEST_METHOD(AsyncExecute_InvokesAsyncActionWhenUpdated)
+	{
+		FFakeAsyncTask Task(*TestRunner);
+
+		TAsyncExecute<int> AsyncExecute = TAsyncExecute<int>(
+			*TestRunner,
+			[&]() { return Task.Start(); }
+		);
+
+		ASSERT_THAT(IsFalse(Task.InProgress(), TEXT("Default state of async task is invalid")));
+		ASSERT_THAT(IsFalse(AsyncExecute.Update(), TEXT("Command stopped execution early")));
+		ASSERT_THAT(IsTrue(Task.InProgress(), TEXT("Async task hasn't been started")));
+	}
+
+	TEST_METHOD(AsyncExecute_InvokesAsyncActionOnce)
+	{
+		FFakeAsyncTask Task(*TestRunner);
+		int32 Counter = 0;
+
+		TAsyncExecute<int> AsyncExecute = TAsyncExecute<int>(
+			*TestRunner,
+			[&]()
+			{
+				Counter++;
+				return Task.Start();
+			}
+		);
+		
+		int32 Ticks = 3;
+		bool bDone = false;
+		while (!bDone && Ticks--)
+		{
+			bDone = AsyncExecute.Update();
+		}
+		ASSERT_THAT(IsFalse(bDone, TEXT("Command stopped execution early")));
+		ASSERT_THAT(AreEqual(1, Counter, TEXT("Async action was invoked multiple times")));
+	}
+
+	TEST_METHOD(AsyncExecute_WaitsUntilAsyncResultIsReady)
+	{
+		FFakeAsyncTask Task(*TestRunner);
+
+		TAsyncExecute<int> AsyncExecute = TAsyncExecute<int>(
+			*TestRunner,
+			[&]() { return Task.Start(); }
+		);
+
+		// Start async task
+		ASSERT_THAT(IsFalse(AsyncExecute.Update(), TEXT("Command stopped execution early")));
+
+		bool bDone = false;
+		for (int32 i = 0; !bDone && i < 10; i++)
+		{
+			bDone = AsyncExecute.Update();
+		}
+		ASSERT_THAT(IsFalse(bDone, TEXT("Command stopped execution before the async task was completed")));
+
+		Task.Complete(0);
+		ASSERT_THAT(IsTrue(AsyncExecute.Update(), TEXT("Command failed to stop execution after the async task was completed")));
+	}
+
+	TEST_METHOD(AsyncExecute_FExecute_CompletesWhenAsyncActionIsCompleted)
+	{
+		FFakeAsyncTask Task(*TestRunner);
+
+		TAsyncExecute<int, FExecute> AsyncExecute = TAsyncExecute<int, FExecute>(
+			*TestRunner,
+			[&]() { return Task.Start(); },
+			FTimespan::FromSeconds(1),
+			nullptr,
+			[](int) {}
+		);
+
+		// Start async task
+		ASSERT_THAT(IsFalse(AsyncExecute.Update(), TEXT("Command stopped execution early")));
+
+		Task.Complete(0);
+		// Need two updates: the first to verify that the async result is ready, the second to invoke the callback.
+		bool bDone = false;
+		for (int32 i = 0; !bDone && i < 2; i++)
+		{
+			bDone = AsyncExecute.Update();
+		}
+		ASSERT_THAT(IsTrue(bDone, TEXT("Command failed to stop execution after the async task was completed")));
+	}
+
+	TEST_METHOD(AsyncExecute_FExecute_InvokesResultCallbackWhenAsyncActionIsCompleted)
+	{
+		FFakeAsyncTask Task(*TestRunner);
+		bool bInvoked = false;
+
+		TAsyncExecute<int, FExecute> AsyncExecute = TAsyncExecute<int, FExecute>(
+			*TestRunner,
+			[&]() { return Task.Start(); },
+			FTimespan::FromSeconds(1),
+			nullptr,
+			[&](int) { bInvoked = true; }
+		);
+
+		// Start async task
+		ASSERT_THAT(IsFalse(AsyncExecute.Update(), TEXT("Command stopped execution early")));
+
+		ASSERT_THAT(IsFalse(bInvoked, TEXT("Callback was invoked early")));
+		Task.Complete(0);
+
+		// Need two updates: the first to verify that the async result is ready, the second to invoke the callback.
+		bool bDone = false;
+		for (int32 i = 0; !bDone && i < 2; i++)
+		{
+			bDone = AsyncExecute.Update();
+		}
+		ASSERT_THAT(IsTrue(bDone, TEXT("Command did not stop execution")));
+		ASSERT_THAT(IsTrue(bInvoked, TEXT("Callback hasn't been invoked")));
+	}
+
+	TEST_METHOD(AsyncExecute_FExecute_InvokesResultCallbackOnce)
+	{
+		FFakeAsyncTask Task(*TestRunner);
+		int Counter = 0;
+
+		TAsyncExecute<int, FExecute> AsyncExecute = TAsyncExecute<int, FExecute>(
+			*TestRunner,
+			[&]() { return Task.Start(); },
+			FTimespan::FromSeconds(1),
+			nullptr,
+			[&](int) { Counter++; }
+		);
+
+		// Start async task
+		ASSERT_THAT(IsFalse(AsyncExecute.Update(), TEXT("Command stopped execution early")));
+
+		Task.Complete(0);
+		// Need two updates: the first to verify that the async result is ready, the second to invoke the callback.
+		bool bDone = false;
+		for (int32 i = 0; !bDone && i < 2; i++)
+		{
+			bDone = AsyncExecute.Update();
+		}
+		ASSERT_THAT(IsTrue(bDone, TEXT("Command did not stop execution")));
+		ASSERT_THAT(AreEqual(1, Counter, "Callback was invoked multiple times"));
+	}
+
+	TEST_METHOD(AsyncExecute_FExecute_PassesValueToResultCallback)
+	{
+		FFakeAsyncTask Task(*TestRunner);
+		int Result = 0;
+
+		TAsyncExecute<int, FExecute> AsyncExecute = TAsyncExecute<int, FExecute>(
+			*TestRunner,
+			[&]() { return Task.Start(); },
+			FTimespan::FromSeconds(1),
+			nullptr,
+			[&](int InResult) { Result = InResult; }
+		);
+
+		// Start async task
+		ASSERT_THAT(IsFalse(AsyncExecute.Update(), TEXT("Command stopped execution early")));
+
+		const int ExpectedResult = 5;
+		Task.Complete(ExpectedResult);
+		// Need two updates: the first to verify that the async result is ready, the second to invoke the callback.
+		bool bDone = false;
+		for (int32 i = 0; !bDone && i < 2; i++)
+		{
+			bDone = AsyncExecute.Update();
+		}
+		ASSERT_THAT(IsTrue(bDone, TEXT("Command did not stop execution")));
+		ASSERT_THAT(AreEqual(ExpectedResult, Result, TEXT("Incorrect value passed to result callback")));
+	}
+
+	TEST_METHOD(AsyncExecute_FWaitUntil_InvokesResultCallbackOnEveryUpdateWhenAsyncActionIsCompleted)
+	{
+		FFakeAsyncTask Task(*TestRunner);
+		int Counter = 0;
+
+		TAsyncExecute<int, FWaitUntil> AsyncExecute = TAsyncExecute<int, FWaitUntil>(
+			*TestRunner,
+			[&]() { return Task.Start(); },
+			FTimespan::FromSeconds(1),
+			nullptr,
+			[&](int)
+			{
+				Counter++;
+				return false;
+			}
+		);
+
+		// Start async task
+		ASSERT_THAT(IsFalse(AsyncExecute.Update(), TEXT("Command stopped execution early")));
+
+		ASSERT_THAT(AreEqual(0, Counter, TEXT("Callback was invoked early")));
+
+		Task.Complete(0);
+		const int32 Ticks = 10;
+		bool bDone = false;
+		for (int32 i = 0; !bDone && i < Ticks; i++)
+		{
+			bDone = AsyncExecute.Update();
+		}
+		ASSERT_THAT(IsFalse(bDone, TEXT("Command execution stopped before the condition was met")));
+		// One tick will be used to verify that the async result is ready
+		ASSERT_THAT(AreEqual(Ticks - 1, Counter, TEXT("Incorrect number of callback invocations")));
+	}
+
+	TEST_METHOD(AsyncExecute_FWaitUntil_PassesValueToResultCallback)
+	{
+		FFakeAsyncTask Task(*TestRunner);
+		const int ExpectedResult = 6;
+		bool bAllValuesAreValid = true;
+		bool bInvoked = false;
+
+		TAsyncExecute<int, FWaitUntil> AsyncExecute = TAsyncExecute<int, FWaitUntil>(
+			*TestRunner,
+			[&]() { return Task.Start(); },
+			FTimespan::FromSeconds(1),
+			nullptr,
+			[&](int Value)
+			{
+				bInvoked = true;
+				if (Value != ExpectedResult)
+				{
+					bAllValuesAreValid = false;
+				}
+				return false;
+			}
+		);
+
+		// Start async task
+		ASSERT_THAT(IsFalse(AsyncExecute.Update(), TEXT("Command stopped execution early")));
+
+		Task.Complete(ExpectedResult);
+		bool bDone = false;
+		for (int32 i = 0; !bDone && i < 10; i++)
+		{
+			bDone = AsyncExecute.Update();
+		}
+		ASSERT_THAT(IsTrue(bInvoked, TEXT("Result callback was not invoked")));
+		ASSERT_THAT(IsTrue(bAllValuesAreValid, TEXT("Incorrect value passed to result callback")));
+	}
+
+	TEST_METHOD(AsyncExecute_FWaitUntil_CompletesWhenResultCallbackReturnsTrue)
+	{
+		FFakeAsyncTask Task(*TestRunner);
+		bool bCallbackReturnValue = false;
+
+		TAsyncExecute<int, FWaitUntil> AsyncExecute = TAsyncExecute<int, FWaitUntil>(
+			*TestRunner,
+			[&]() { return Task.Start(); },
+			FTimespan::FromSeconds(1),
+			nullptr,
+			[&](int) { return bCallbackReturnValue; }
+		);
+
+		// Start async task
+		ASSERT_THAT(IsFalse(AsyncExecute.Update(), TEXT("Command stopped execution early")));
+
+		Task.Complete(0);
+		bool bDone = false;
+		for (int i = 0; !bDone && i < 10; i++)
+		{
+			bDone = AsyncExecute.Update();
+		}
+		ASSERT_THAT(IsFalse(bDone, TEXT("Command stopped execution before the condition was met")));
+
+		bCallbackReturnValue = true;
+		ASSERT_THAT(IsTrue(AsyncExecute.Update(), TEXT("Command failed to stop execution after the condition was met")));
+	}
+};
+
+TEST_CLASS(AsyncExecuteTimeoutTests, "TestFramework.CQTest.Core")
+{
+	TSharedPtr<FFakeAsyncTask> Task;
+
+	BEFORE_EACH()
+	{
+		Task = MakeShared<FFakeAsyncTask>(*TestRunner);
+	}
+
+	AFTER_EACH()
+	{
+		ASSERT_THAT(IsTrue(Task->InProgress(), TEXT("Async task hasn't been started")));
+		ClearExpectedError(*TestRunner, "Latent command timed out");
+		Task.Reset();
+	}
+
+	TEST_METHOD(AsyncExecute_FExecute_DoesNotInvokeResultCallbackOnTimeout)
+	{
+		AddCommand(MakeShared<TAsyncExecute<int, FExecute>>(
+			*TestRunner,
+			[this]() { return Task->Start(); },
+			FTimespan::FromMilliseconds(1),
+			nullptr,
+			[this](int)
+			{
+				AddError("Result callback should not be invoked after timeout");
+			}
+		));
+	}
+
+	TEST_METHOD(AsyncExecute_FWaitUntil_DoesNotInvokeResultCallbackOnTimeout)
+	{
+		AddCommand(MakeShared<TAsyncExecute<int, FWaitUntil>>(
+			*TestRunner,
+			[this]() { return Task->Start(); },
+			FTimespan::FromMilliseconds(1),
+			nullptr,
+			[this](int)
+			{
+				AddError("Result callback should not be invoked after timeout");
+				return true;
+			}
+		));
+	}
+};
+
+TEST_CLASS(WaitUntilTests, "TestFramework.CQTest.Core")
+{
+	TEST_METHOD(Timeout_WithNoValueProvided_IsGreaterThanZero)
+	{
+		FWaitUntil command(*TestRunner, []() { return true; });
+		ASSERT_THAT(IsTrue(command.Timeout > FTimespan::Zero()));
+	}
+
+	TEST_METHOD(Timeout_WithSpecificValue_IsUsed)
+	{
+		FTimespan Timeout = FTimespan::FromSeconds(100);
+		FWaitUntil command(*TestRunner, []() { return true; }, Timeout);
+		ASSERT_THAT(AreEqual(Timeout, command.Timeout));
+	}
+
+	TEST_METHOD(Timeout_WithDefaultValue_UsesCVar)
+	{
+		FWaitUntil command(*TestRunner, []() { return true; }, CQTest::DefaultTimeout);
+		ASSERT_THAT(IsNear(CQTestConsoleVariables::CommandTimeout, static_cast<float>(command.Timeout.GetTotalSeconds()), SMALL_NUMBER));
+	}
+
+	TEST_METHOD(Timeout_WithOverriddenCvar_UsesOverriddenValue)
+	{
+		IConsoleVariable* ConsoleVariable = IConsoleManager::Get().FindConsoleVariable(CQTestConsoleVariables::CommandTimeoutName);
+		ASSERT_THAT(IsNotNull(ConsoleVariable));
+
+		const float NewTimeout = ConsoleVariable->GetFloat() + 1;
+		FString NewTimeoutStr = FString::Printf(TEXT("%f"), NewTimeout);
+		TSharedPtr<FScopedTestEnvironment> TestEnvironment = UCQTestSettings::SetTestClassTimeouts(FTimespan::FromSeconds(NewTimeout));
+
+		FWaitUntil command(*TestRunner, []() { return true; }, CQTest::DefaultTimeout);
+		ASSERT_THAT(IsNear(NewTimeout, static_cast<float>(command.Timeout.GetTotalSeconds()), SMALL_NUMBER));
+	}
+};
+
+TEST_CLASS(WaitUntilClassTimeoutTest, "TestFramework.CQTest.Core")
+{
+	TEST_METHOD(Timeout_SetInBeforeEach_PersistsInTest)
+	{
+		IConsoleVariable* ConsoleVariable = IConsoleManager::Get().FindConsoleVariable(CQTestConsoleVariables::CommandTimeoutName);
+		ASSERT_THAT(IsNotNull(ConsoleVariable));
+
+		const double TimeoutValue = ConsoleVariable->GetFloat() + 1;
+		TSharedPtr<FScopedTestEnvironment> TestEnvironment = UCQTestSettings::SetTestClassTimeouts(FTimespan::FromSeconds(TimeoutValue));
+
+		FWaitUntil command(*TestRunner, []() { return true; }, CQTest::DefaultTimeout);
+		ASSERT_THAT(IsNear(TimeoutValue, command.Timeout.GetTotalSeconds(), 0.01));
+	}
+};
+
+#if WITH_EDITOR
+// Test checks to make sure that editing the timeout property is reflected. Can only be done within the Editor.
+TEST_CLASS_WITH_FLAGS(WaitUntilUserSettingTimeout, "TestFramework.CQTest.Core", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+{
+	double ExpectedTimeout{0.0};
+	FString OriginalTimeout;
+
+	bool SetPropertyValue(const FName& PropertyName, const FString& PropertyValue, FString& OutError)
+	{
+		UCQTestSettings* DefaultSettings = GetMutableDefault<UCQTestSettings>();
+		if (!IsValid(DefaultSettings))
+		{
+			OutError = TEXT("Could not load default CQTest Settings.");
+			return false;
+		}
+
+		if (FProperty* Property = FindFProperty<FFloatProperty>(UCQTestSettings::StaticClass(), PropertyName))
+		{
+			Property->ImportText_InContainer(*PropertyValue, DefaultSettings, DefaultSettings, PPF_None);
+
+			FPropertyChangedEvent ChangeEvent(Property, EPropertyChangeType::ValueSet);
+			DefaultSettings->PostEditChangeProperty(ChangeEvent);
+			return true;
+		}
+
+		OutError = FString::Format(TEXT("Property '{0}' was not found in the CQTest Settings."), { PropertyName.ToString() });
+		return false;
+	}
+
+	BEFORE_EACH()
+	{
+		float DefaultTimeout = GetDefault<UCQTestSettings>()->CommandTimeout;
+		ExpectedTimeout = DefaultTimeout + 1;
+		OriginalTimeout = FString::SanitizeFloat(DefaultTimeout);
+
+		FString ErrorMessage;
+		const bool bWasUpdated = SetPropertyValue(TEXT("CommandTimeout"), FString::SanitizeFloat(ExpectedTimeout), ErrorMessage);
+		AddErrorIfFalse(bWasUpdated, ErrorMessage);
+	}
+
+	AFTER_EACH()
+	{
+		FString ErrorMessage;
+		const bool bWasUpdated = SetPropertyValue(TEXT("CommandTimeout"), OriginalTimeout, ErrorMessage);
+		AddErrorIfFalse(bWasUpdated, ErrorMessage);
+	}
+
+	TEST_METHOD(Timeout_SetInBeforeEach_PersistsInTest)
+	{
+		FWaitUntil command(*TestRunner, []() { return true; }, CQTest::DefaultTimeout);
+		ASSERT_THAT(IsNear(ExpectedTimeout, command.Timeout.GetTotalSeconds(), 0.01));
+	}
+};
+#endif // WITH_EDITOR

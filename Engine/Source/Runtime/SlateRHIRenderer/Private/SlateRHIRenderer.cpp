@@ -54,6 +54,8 @@
 #include "RenderCore.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "SlatePostProcessor.h"
+#include "Stats/ThreadIdleStats.h"
+#include "VT/VirtualTextureFeedbackResource.h"
 
 #if WITH_EDITORONLY_DATA
 #include "ShaderCompiler.h"
@@ -123,6 +125,14 @@ static TAutoConsoleVariable<int32> CVarRenderThreadTimeIncludesDependentWaits(
 	TEXT("0: RT stat only includes non-idle time, 1: RT stat includes dependent waits (matching RenderThreadTime_CriticalPath)"),
 	ECVF_Default
 );
+
+#if WITH_SLATE_DEBUGGING
+static TAutoConsoleVariable<bool> CVarSlateDumpNumDefaultPostBufferUpdates(
+	TEXT("Slate.DumpNumDefaultPostBufferUpdates"),
+	false,
+	TEXT("Dump number of slate default post buffer updates in a frame. Updates every 60f. See also: Slate.DumpNumWidgetPostBufferUpdates.")
+);
+#endif // WITH_SLATE_DEBUGGING
 
 static bool IsVSyncRequired(const FSlateElementBatcher& ElementBatcher)
 {
@@ -392,6 +402,12 @@ void FSlateRHIRenderer::ResizeViewportIfNeeded(FSlateViewportInfo* ViewInfo, FIn
 		//		because they can be running in other threads, or even in retraction on this thread inside the D3D Wait
 		//		this should be removed and whatever streaming thread safety is needed during a viewport resize should be done correctly
 		SuspendTextureStreamingRenderTasks();
+
+		// Wait for any pending async cleanup
+		ENQUEUE_RENDER_COMMAND(FAsyncCleanup)([](FRHICommandListImmediate&)
+		{
+			FRDGBuilder::WaitForAsyncDeleteTask();
+		});
 
 		// cannot resize the viewport while potentially using it.
 		FlushRenderingCommands();
@@ -754,6 +770,12 @@ FSlateDrawWindowPassOutputs FSlateRHIRenderer::DrawWindow_RenderThread(FRDGBuild
 		FSlateBatchData& BatchData = WindowElementList.GetBatchData();
 		FSlateBatchData& BatchDataHDR = WindowElementList.GetBatchDataHDR();
 
+		const bool bRequiresVirtualTextureFeedback = BatchData.IsVirtualTextureFeedbackRequired() || BatchDataHDR.IsVirtualTextureFeedbackRequired();
+		if (bRequiresVirtualTextureFeedback)
+		{
+			VirtualTexture::BeginFeedback(GraphBuilder);
+		}
+
 		const FSlateElementsBuffers SlateElementsBuffers = BuildSlateElementsBuffers(GraphBuilder, BatchData);
 		const FSlateElementsBuffers SlateElementsBuffersHDR = BuildSlateElementsBuffers(GraphBuilder, BatchDataHDR);
 
@@ -780,19 +802,20 @@ FSlateDrawWindowPassOutputs FSlateRHIRenderer::DrawWindow_RenderThread(FRDGBuild
 
 		if (bCompositeUIWithSceneHDR)
 		{
+			// Color deficiency correction is performed inside of the CompositeUI pass instead.
+			DrawElementsInputs.bAllowColorDeficiencyCorrection = false;
+
 			if (!BatchDataHDR.GetRenderBatches().IsEmpty())
 			{
 				DrawElementsInputs.ElementsTexture = OutputTexture;
 				DrawElementsInputs.ElementsLoadAction = ERenderTargetLoadAction::EClear;
 				DrawElementsInputs.ElementsBuffers = SlateElementsBuffersHDR;
 				DrawElementsInputs.StencilTexture = BatchDataHDR.IsStencilClippingRequired() ? SlateStencilTexture : nullptr;
-				DrawElementsInputs.bAllowColorDeficiencyCorrection = false;
 
 				AddSlateDrawElementsPass(GraphBuilder, *RenderingPolicy, DrawElementsInputs, BatchDataHDR.GetRenderBatches(), BatchDataHDR.GetFirstRenderBatchIndex());
 			}
 
 			DrawElementsInputs.bElementsTextureIsHDRDisplay = false;
-			DrawElementsInputs.bAllowColorDeficiencyCorrection = true;
 		}
 
 		DrawElementsInputs.ElementsTexture = ElementsTexture;
@@ -879,10 +902,14 @@ FSlateDrawWindowPassOutputs FSlateRHIRenderer::DrawWindow_RenderThread(FRDGBuild
 	
 		if (bCompositeStereoToSwapChain)
 		{
-			AddPass(GraphBuilder, RDG_EVENT_NAME("CompositeStereoToSwapChain"), [this, WindowSize = WindowElementList.GetWindowSize(), SwapChainTextureRHI, ViewportTextureRHI] (FRHICommandListImmediate& RHICmdList)
-			{
-				GEngine->StereoRenderingDevice->RenderTexture_RenderThread(RHICmdList, SwapChainTextureRHI, ViewportTextureRHI, WindowSize);
-			});
+			FRDGTexture* SwapChainTexture = RegisterExternalTexture(GraphBuilder, SwapChainTextureRHI, TEXT("StereoSpectatorSwapChainTexture"));
+			GraphBuilder.SetTextureAccessFinal(SwapChainTexture, ERHIAccess::Present);
+			GEngine->StereoRenderingDevice->RenderTexture_RenderThread(GraphBuilder, SwapChainTexture, OutputTexture, WindowElementList.GetWindowSize());
+		}
+
+		if (bRequiresVirtualTextureFeedback)
+		{
+			VirtualTexture::EndFeedback(GraphBuilder);
 		}
 
 		OnAddBackBufferReadyToPresentPassDelegate.Broadcast(GraphBuilder, *Inputs.Window, OutputTexture);
@@ -937,8 +964,33 @@ void FSlateRHIRenderer::PresentWindow_RenderThread(FRHICommandListImmediate& RHI
 		UEngine::SetPresentLatencyMarkerStart(CurrentFrameCounter);
 	});
 
+	FRHITexture* OptionalSDRBuffer = nullptr;
+
 	RHICmdList.BeginDrawingViewport(DrawPassOutputs.ViewportRHI, FTextureRHIRef());
+
+	if (GRHIGlobals.NeedsExtraTransitions)
+	{
+		RHICmdList.Transition(FRHITransitionInfo(DrawPassOutputs.OutputTextureRHI, ERHIAccess::Unknown, ERHIAccess::Present));
+
+		OptionalSDRBuffer = DrawPassOutputs.ViewportRHI->GetOptionalSDRBackBuffer(DrawPassOutputs.OutputTextureRHI);
+
+		if (OptionalSDRBuffer)
+		{
+			RHICmdList.Transition(FRHITransitionInfo(OptionalSDRBuffer, ERHIAccess::Unknown, ERHIAccess::Present));
+		}
+	}
+
 	RHICmdList.EndDrawingViewport(DrawPassOutputs.ViewportRHI, true, DrawPassInputs.bLockToVsync);
+	
+	if (GRHIGlobals.NeedsExtraTransitions)
+	{
+		RHICmdList.Transition(FRHITransitionInfo(DrawPassOutputs.OutputTextureRHI, ERHIAccess::Present, ERHIAccess::SRVMask));
+
+		if (OptionalSDRBuffer)
+		{
+			RHICmdList.Transition(FRHITransitionInfo(OptionalSDRBuffer, ERHIAccess::Present, ERHIAccess::SRVMask));
+		}
+	}
 
 	RHICmdList.EnqueueLambda([CurrentFrameCounter = GFrameCounterRenderThread](FRHICommandListImmediate& InRHICmdList)
 	{
@@ -956,7 +1008,7 @@ void FSlateRHIRenderer::PresentWindow_RenderThread(FRHICommandListImmediate& RHI
 
 	uint32 RenderThreadIdle = 0;
 
-	FThreadIdleStats& RenderThread = FThreadIdleStats::Get();
+	UE::Stats::FThreadIdleStats& RenderThread = UE::Stats::FThreadIdleStats::Get();
 	GRenderThreadIdle[ERenderThreadIdleTypes::WaitingForAllOtherSleep] = RenderThread.Waits;
 	GRenderThreadIdle[ERenderThreadIdleTypes::WaitingForGPUPresent] += GSwapBufferTime;
 
@@ -1004,7 +1056,7 @@ void FSlateRHIRenderer::PresentWindow_RenderThread(FRHICommandListImmediate& RHI
 		RHICmdList.EnqueueLambda([](FRHICommandListImmediate&)
 		{
 			// Update RHI thread time
-			FThreadIdleStats& RHIThreadStats = FThreadIdleStats::Get();
+			UE::Stats::FThreadIdleStats& RHIThreadStats = UE::Stats::FThreadIdleStats::Get();
 
 			if (!RHITCycles.IsSet())
 			{
@@ -1162,102 +1214,106 @@ void FSlateRHIRenderer::DrawWindows_Private(FSlateDrawBuffer& WindowDrawBuffer)
 	};
 
 	TArray<FWindowToRender, FConcurrentLinearArrayAllocator> WindowsToRender;
-	WindowsToRender.Reserve(WindowDrawBuffer.GetWindowElementLists().Num());
 
-	for (const TSharedRef<FSlateWindowElementList>& WindowElementListRef : WindowDrawBuffer.GetWindowElementLists())
+	if (bAppCanRender)
 	{
-		FSlateWindowElementList* WindowElementList = &(*WindowElementListRef);
-		SWindow* Window = WindowElementList->GetRenderWindow();
+		WindowsToRender.Reserve(WindowDrawBuffer.GetWindowElementLists().Num());
 
-		if (!Window)
+		for (const TSharedRef<FSlateWindowElementList>& WindowElementListRef : WindowDrawBuffer.GetWindowElementLists())
 		{
-			ensureMsgf(false, TEXT("Window isn't valid but being drawn!"));
-			continue;
-		}
+			FSlateWindowElementList* WindowElementList = &(*WindowElementListRef);
+			SWindow* Window = WindowElementList->GetRenderWindow();
 
-		// This will return zero if both the viewport and the window are zero sized.
-		const FVector2f WindowSize = Window->GetViewportSize();
-		if (WindowSize.X <= 0.0f || WindowSize.Y <= 0.0f)
-		{
-			continue;
-		}
-
-		TRACE_CPUPROFILER_EVENT_SCOPE(GatherWindowElements);
-
-		// It's possible for a window to not have a viewport, in which case the viewport dimensions will be zero.
-		FVector2f ViewportCursorPosition = AppCursorPosition - Window->GetPositionInScreen();
-		FIntPoint ViewportOffset = FIntPoint::ZeroValue;
-		FIntPoint ViewportExtent = FIntPoint::ZeroValue;
-		FIntRect ViewportRect;
-		float ViewportScaleUI = Window->GetViewportScaleUIOverride();
-
-		if (ISlateViewport* Viewport = Window->GetViewport().Get())
-		{
-			TSharedPtr<SWidget> ViewportWidget = Viewport->GetWidget().Pin();
-
-			if (ViewportWidget)
+			if (!Window)
 			{
-				ViewportOffset = FIntPoint(
-					FMath::RoundToInt32(ViewportWidget->GetTickSpaceGeometry().GetAbsolutePosition().X - Window->GetPositionInScreen().X),
-					FMath::RoundToInt32(ViewportWidget->GetTickSpaceGeometry().GetAbsolutePosition().Y - Window->GetPositionInScreen().Y));
-
-				ViewportCursorPosition -= ViewportWidget->GetPaintSpaceGeometry().AbsolutePosition;
+				ensureMsgf(false, TEXT("Window isn't valid but being drawn!"));
+				continue;
 			}
 
-			ViewportExtent = Viewport->GetSize();
-			ViewportRect = FIntRect(ViewportOffset, ViewportOffset + ViewportExtent);
-
-			ensureMsgf(AppViewportSceneFormat == PF_Unknown || AppViewportSceneFormat == Viewport->GetSceneTargetFormat(),
-				TEXT("Multiple viewport formats coming from multiple windows are not a supported scenario in slate. This will cause undefined behavior with Slate Post Buffers."));
-
-			AppViewportSceneFormat = Viewport->GetSceneTargetFormat();
-			AppViewportExtentMax = AppViewportExtentMax.ComponentMax(ViewportExtent);
-
-			if (GIsEditor && ViewportScaleUI < 0.0f)
+			// This will return zero if both the viewport and the window are zero sized.
+			const FVector2f WindowSize = Window->GetViewportSize();
+			if (WindowSize.X <= 0.0f || WindowSize.Y <= 0.0f)
 			{
-				ViewportScaleUI = GetDefault<UUserInterfaceSettings>()->GetDPIScaleBasedOnSize(ViewportExtent);
-			}
-		}
-
-		if (FSlateViewportInfo* ViewportInfo = WindowToViewportInfo.FindRef(Window))
-		{
-			if (Window->IsViewportSizeDrivenByWindow())
-			{
-				ResizeViewportIfNeeded(ViewportInfo, ViewportInfo->ExtentToResizeTo, IsViewportFullscreen(*Window), Window);
+				continue;
 			}
 
-			Window->SetIsHDR(ViewportInfo->bDisplayFormatIsHDR);
-			Window->ResetViewportScaleUIOverride();
+			TRACE_CPUPROFILER_EVENT_SCOPE(GatherWindowElements);
 
-			ElementBatcher->SetCompositeHDRViewports(ViewportInfo->bDisplayFormatIsHDR && CompositeUIWithSceneHDR());
-			ElementBatcher->AddElements(*WindowElementList);
+			// It's possible for a window to not have a viewport, in which case the viewport dimensions will be zero.
+			FVector2f ViewportCursorPosition = AppCursorPosition - Window->GetPositionInScreen();
+			FIntPoint ViewportOffset = FIntPoint::ZeroValue;
+			FIntPoint ViewportExtent = FIntPoint::ZeroValue;
+			FIntRect ViewportRect;
+			float ViewportScaleUI = Window->GetViewportScaleUIOverride();
 
-			const bool bWindowCanRenderPostProcess       = bAppCanRender && ViewportExtent != FIntPoint::ZeroValue;
-			const ESlatePostRT PostProcessUsedBits       = bWindowCanRenderPostProcess ? ElementBatcher->GetUsedSlatePostBuffers() : ESlatePostRT::None;
-			const ESlatePostRT PostProcessCustomDrawBits = bWindowCanRenderPostProcess ? ElementBatcher->GetResourceUpdatingPostBuffers() : ESlatePostRT::None;
-			const ESlatePostRT PostProcessSkipUpdateBits = bWindowCanRenderPostProcess ? ElementBatcher->GetSkipDefaultUpdatePostBuffers() : ESlatePostRT::None;
-			const bool bLockToVsync                      = IsVSyncRequired(*ElementBatcher);
-
-			ElementBatcher->ResetBatches();
-			ElementBatcher->SetCompositeHDRViewports(false);
-
-			WindowsToRender.Emplace(FWindowToRender
+			if (ISlateViewport* Viewport = Window->GetViewport().Get())
 			{
-				  .Window                    = Window
-				, .WindowElementList         = WindowElementList
-				, .ViewportInfo              = ViewportInfo
-				, .ViewportOffset            = ViewportOffset
-				, .ViewportExtent            = ViewportExtent
-				, .ViewportRect              = ViewportRect
-				, .ViewportScaleUI           = ViewportScaleUI
-				, .PostProcessUsedBits       = PostProcessUsedBits
-				, .PostProcessCustumDrawBits = PostProcessCustomDrawBits
-				, .PostProcessSkipUpdateBits = PostProcessSkipUpdateBits
-				, .CursorPosition            = FIntPoint(ViewportCursorPosition.X, ViewportCursorPosition.Y)
-				, .bLockToVsync              = bLockToVsync
-			});
+				TSharedPtr<SWidget> ViewportWidget = Viewport->GetWidget().Pin();
 
-			PostProcessAnyUsedBits |= PostProcessUsedBits;
+				if (ViewportWidget)
+				{
+					ViewportOffset = FIntPoint(
+						FMath::RoundToInt32(ViewportWidget->GetTickSpaceGeometry().GetAbsolutePosition().X - Window->GetPositionInScreen().X),
+						FMath::RoundToInt32(ViewportWidget->GetTickSpaceGeometry().GetAbsolutePosition().Y - Window->GetPositionInScreen().Y));
+
+					ViewportCursorPosition -= ViewportWidget->GetPaintSpaceGeometry().AbsolutePosition;
+				}
+
+				ViewportExtent = Viewport->GetSize();
+				ViewportRect = FIntRect(ViewportOffset, ViewportOffset + ViewportExtent);
+
+				ensureMsgf(AppViewportSceneFormat == PF_Unknown || AppViewportSceneFormat == Viewport->GetSceneTargetFormat(),
+					TEXT("Multiple viewport formats coming from multiple windows are not a supported scenario in slate. This will cause undefined behavior with Slate Post Buffers."));
+
+				AppViewportSceneFormat = Viewport->GetSceneTargetFormat();
+				AppViewportExtentMax = AppViewportExtentMax.ComponentMax(ViewportExtent);
+
+				if (ViewportScaleUI < 0.0f)
+				{
+					ViewportScaleUI = GetDefault<UUserInterfaceSettings>()->GetDPIScaleBasedOnSize(ViewportExtent);
+				}
+			}
+
+			if (FSlateViewportInfo* ViewportInfo = WindowToViewportInfo.FindRef(Window))
+			{
+				if (Window->IsViewportSizeDrivenByWindow())
+				{
+					ResizeViewportIfNeeded(ViewportInfo, ViewportInfo->ExtentToResizeTo, IsViewportFullscreen(*Window), Window);
+				}
+
+				Window->SetIsHDR(ViewportInfo->bDisplayFormatIsHDR);
+				Window->ResetViewportScaleUIOverride();
+
+				ElementBatcher->SetCompositeHDRViewports(ViewportInfo->bDisplayFormatIsHDR && CompositeUIWithSceneHDR());
+				ElementBatcher->AddElements(*WindowElementList);
+
+				const bool bWindowCanRenderPostProcess       = bAppCanRender && ViewportExtent != FIntPoint::ZeroValue;
+				const ESlatePostRT PostProcessUsedBits       = bWindowCanRenderPostProcess ? ElementBatcher->GetUsedSlatePostBuffers() : ESlatePostRT::None;
+				const ESlatePostRT PostProcessCustomDrawBits = bWindowCanRenderPostProcess ? ElementBatcher->GetResourceUpdatingPostBuffers() : ESlatePostRT::None;
+				const ESlatePostRT PostProcessSkipUpdateBits = bWindowCanRenderPostProcess ? ElementBatcher->GetSkipDefaultUpdatePostBuffers() : ESlatePostRT::None;
+				const bool bLockToVsync                      = IsVSyncRequired(*ElementBatcher);
+
+				ElementBatcher->ResetBatches();
+				ElementBatcher->SetCompositeHDRViewports(false);
+
+				WindowsToRender.Emplace(FWindowToRender
+				{
+					  .Window                    = Window
+					, .WindowElementList         = WindowElementList
+					, .ViewportInfo              = ViewportInfo
+					, .ViewportOffset            = ViewportOffset
+					, .ViewportExtent            = ViewportExtent
+					, .ViewportRect              = ViewportRect
+					, .ViewportScaleUI           = ViewportScaleUI
+					, .PostProcessUsedBits       = PostProcessUsedBits
+					, .PostProcessCustumDrawBits = PostProcessCustomDrawBits
+					, .PostProcessSkipUpdateBits = PostProcessSkipUpdateBits
+					, .CursorPosition            = FIntPoint(ViewportCursorPosition.X, ViewportCursorPosition.Y)
+					, .bLockToVsync              = bLockToVsync
+				});
+
+				PostProcessAnyUsedBits |= PostProcessUsedBits;
+			}
 		}
 	}
 
@@ -1469,7 +1525,7 @@ void FSlateRHIRenderer::FlushCommands() const
 
 void FSlateRHIRenderer::Sync() const
 {
-	FFrameEndSync::Sync();
+	FFrameEndSync::Sync(FFrameEndSync::EFlushMode::EndFrame);
 }
 
 void FSlateRHIRenderer::BeginFrame() const
@@ -1550,7 +1606,7 @@ void FSlateRHIRenderer::SetColorVisionDeficiencyType(EColorVisionDeficiency Type
 FSlateUpdatableTexture* FSlateRHIRenderer::CreateUpdatableTexture(uint32 Width, uint32 Height)
 {
 	const bool bCreateEmptyTexture = true;
-	FSlateTexture2DRHIRef* NewTexture = new FSlateTexture2DRHIRef(Width, Height, GetSlateRecommendedColorFormat(), nullptr, TexCreate_Dynamic, bCreateEmptyTexture);
+	FSlateTexture2DRHIRef* NewTexture = new FSlateTexture2DRHIRef(Width, Height, GetSlateRecommendedColorFormat(), nullptr, TexCreate_None, bCreateEmptyTexture);
 	BeginInitResource(NewTexture);
 	return NewTexture;
 }

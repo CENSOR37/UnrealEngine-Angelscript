@@ -28,6 +28,11 @@ FDetailsDisplayManager::~FDetailsDisplayManager()
 	OnDetailsNeedsUpdate.Unbind();
 }
 
+TOptional<bool> FDetailsDisplayManager::OverrideCreateCategoryNodes() const
+{
+	return TOptional<bool>();
+}
+
 bool FDetailsDisplayManager::ShouldHideComponentEditor()
 {
 	return !GetForceShowSubObjectEditor();
@@ -36,11 +41,6 @@ bool FDetailsDisplayManager::ShouldHideComponentEditor()
 bool FDetailsDisplayManager::ShouldShowCategoryMenu()
 {
 	return false;
-}
-
-void FDetailsDisplayManager::SetCategoryObjectName(FName InCategoryObjectName)
-{
-	CategoryObjectName = InCategoryObjectName;
 }
 
 TSharedPtr<SWidget> FDetailsDisplayManager::GetCategoryMenu(FName InCategoryObjectName)
@@ -73,6 +73,11 @@ FMargin FDetailsDisplayManager::GetTablePadding() const
 {
 	const FDetailsViewStyle* Style = GetDetailsViewStyle();
 	return Style ? Style->GetTablePadding(bIsScrollBarNeeded) : 0;
+}
+
+TSharedRef<SWidget> FDetailsDisplayManager::ConstructDetailTreeOverlay()
+{
+	return SNullWidget::NullWidget;
 }
 
 void FDetailsDisplayManager::UpdatePropertyForCategory(FName InCategoryObjectName, FProperty* Property, bool bAddProperty)

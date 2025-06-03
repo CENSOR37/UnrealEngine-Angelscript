@@ -101,11 +101,14 @@ public:
 	FBufferRHIRef CreateResource(FRHICommandListBase& RHICmdList, FGlobalDynamicMeshPoolPolicy::CreationArguments Args)
 	{
 		FGlobalDynamicMeshPoolPolicy::CreationArguments BufferSize = GetPoolBucketSize(GetPoolBucketIndex(Args));
-		// The use of BUF_Static is deliberate - on OS X the buffer backing-store orphaning & reallocation will dominate execution time
-		// so to avoid this we don't reuse a buffer for several frames, thereby avoiding the pipeline stall and the reallocation cost.
-		FRHIResourceCreateInfo CreateInfo(TEXT("FGlobalDynamicMeshIndexPolicy"));
-		FBufferRHIRef VertexBuffer = RHICmdList.CreateIndexBuffer(sizeof(DynamicMeshIndexType), BufferSize, BUF_Static, CreateInfo);
-		return VertexBuffer;
+		const FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::CreateIndex(TEXT("FGlobalDynamicMeshIndexPolicy"), BufferSize, sizeof(DynamicMeshIndexType))
+			// The use of BUF_Static is deliberate - on OS X the buffer backing-store orphaning & reallocation will dominate execution time
+			// so to avoid this we don't reuse a buffer for several frames, thereby avoiding the pipeline stall and the reallocation cost.
+			.AddUsage(EBufferUsageFlags::Static)
+			.DetermineInitialState();
+
+		return RHICmdList.CreateBuffer(CreateDesc);
 	}
 	
 	/** Gets the arguments used to create resource
@@ -159,9 +162,13 @@ public:
 	FBufferRHIRef CreateResource(FRHICommandListBase& RHICmdList, FGlobalDynamicMeshPoolPolicy::CreationArguments Args)
 	{
 		FGlobalDynamicMeshPoolPolicy::CreationArguments BufferSize = GetPoolBucketSize(GetPoolBucketIndex(Args));
-		FRHIResourceCreateInfo CreateInfo(TEXT("FGlobalDynamicMeshVertexPolicy"));
-		FBufferRHIRef VertexBuffer = RHICmdList.CreateVertexBuffer(BufferSize, BUF_Volatile | BUF_ShaderResource, CreateInfo);
-		return VertexBuffer;
+
+		const FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::CreateVertex(TEXT("FGlobalDynamicMeshVertexPolicy"), BufferSize)
+			.AddUsage(EBufferUsageFlags::Volatile | EBufferUsageFlags::ShaderResource)
+			.DetermineInitialState();
+
+		return RHICmdList.CreateBuffer(CreateDesc);
 	}
 	
 	/** Gets the arguments used to create resource
@@ -197,14 +204,20 @@ public: // From FTickableObjectRenderThread
 };
 TGlobalResource<FGlobalDynamicMeshVertexPool> GDynamicMeshVertexPool;
 
+FDynamicMeshIndexBuffer32::FDynamicMeshIndexBuffer32() = default;
+FDynamicMeshIndexBuffer32::~FDynamicMeshIndexBuffer32() = default;
+
 void FDynamicMeshIndexBuffer32::InitRHI(FRHICommandListBase& RHICmdList)
 {
-	IndexBufferRHI = UE::RHIResourceUtils::CreateIndexBufferFromArray(RHICmdList, TEXT("FDynamicMeshIndexBuffer32"), EBufferUsageFlags::Static, MakeConstArrayView(Indices));
+	IndexBufferRHI = UE::RHIResourceUtils::CreateIndexBufferFromArray(RHICmdList, TEXT("FDynamicMeshIndexBuffer32"), UsageFlags, MakeConstArrayView(Indices));
 }
+
+FDynamicMeshIndexBuffer16::FDynamicMeshIndexBuffer16() = default;
+FDynamicMeshIndexBuffer16::~FDynamicMeshIndexBuffer16() = default;
 
 void FDynamicMeshIndexBuffer16::InitRHI(FRHICommandListBase& RHICmdList)
 {
-	IndexBufferRHI = UE::RHIResourceUtils::CreateIndexBufferFromArray(RHICmdList, TEXT("FDynamicMeshIndexBuffer16"), EBufferUsageFlags::Static, MakeConstArrayView(Indices));
+	IndexBufferRHI = UE::RHIResourceUtils::CreateIndexBufferFromArray(RHICmdList, TEXT("FDynamicMeshIndexBuffer16"), UsageFlags, MakeConstArrayView(Indices));
 }
 
 /** FDynamicMeshBufferAllocator's base implementation. It always reallocates new buffers. */
@@ -231,8 +244,12 @@ FBufferRHIRef FDynamicMeshBufferAllocator::AllocIndexBuffer(FRHICommandListBase&
 {
 	uint32 SizeInBytes = GetIndexBufferSize(NumElements);
 
-	FRHIResourceCreateInfo CreateInfo(TEXT("FDynamicMeshBufferAllocator"));
-	return RHICmdList.CreateIndexBuffer(sizeof(DynamicMeshIndexType), SizeInBytes, BUF_Volatile, CreateInfo);
+	const FRHIBufferCreateDesc CreateDesc =
+		FRHIBufferCreateDesc::CreateIndex(TEXT("FDynamicMeshBufferAllocator"), SizeInBytes, sizeof(DynamicMeshIndexType))
+		.AddUsage(EBufferUsageFlags::Volatile)
+		.DetermineInitialState();
+
+	return RHICmdList.CreateBuffer(CreateDesc);
 }
 
 void FDynamicMeshBufferAllocator::ReleaseIndexBuffer(FBufferRHIRef& IndexBufferRHI)
@@ -249,8 +266,12 @@ FBufferRHIRef FDynamicMeshBufferAllocator::AllocVertexBuffer(FRHICommandListBase
 {
 	uint32 SizeInBytes = GetVertexBufferSize(Stride, NumElements);
 
-	FRHIResourceCreateInfo CreateInfo(TEXT("FDynamicMeshBufferAllocator"));
-	return RHICmdList.CreateVertexBuffer(SizeInBytes, BUF_Volatile | BUF_ShaderResource, CreateInfo);
+	const FRHIBufferCreateDesc CreateDesc =
+		FRHIBufferCreateDesc::CreateVertex(TEXT("FDynamicMeshBufferAllocator"), SizeInBytes)
+		.AddUsage(EBufferUsageFlags::Volatile | EBufferUsageFlags::ShaderResource)
+		.DetermineInitialState();
+
+	return RHICmdList.CreateBuffer(CreateDesc);
 }
 
 void FDynamicMeshBufferAllocator::ReleaseVertexBuffer(FBufferRHIRef& VertexBufferRHI)
@@ -278,7 +299,7 @@ class FPooledDynamicMeshBufferAllocator : public FDynamicMeshBufferAllocator
 		{
 			if (IndexBufferRHI->GetSize() <= FGlobalDynamicMeshIndexPolicy().GetPoolBucketSize(FGlobalDynamicMeshIndexPolicy::NumPoolBuckets - 1))
 			{
-				GDynamicMeshIndexPool.ReleasePooledResource(IndexBufferRHI);
+				GDynamicMeshIndexPool.ReleasePooledResource(MoveTemp(IndexBufferRHI));
 			}
 
 			IndexBufferRHI = nullptr;
@@ -302,7 +323,7 @@ class FPooledDynamicMeshBufferAllocator : public FDynamicMeshBufferAllocator
 		{
 			if (VertexBufferRHI->GetSize() <= FGlobalDynamicMeshVertexPolicy().GetPoolBucketSize(FGlobalDynamicMeshVertexPolicy::NumPoolBuckets - 1))
 			{
-				GDynamicMeshVertexPool.ReleasePooledResource(VertexBufferRHI);
+				GDynamicMeshVertexPool.ReleasePooledResource(MoveTemp(VertexBufferRHI));
 			}
 
 			VertexBufferRHI = nullptr;
@@ -457,11 +478,27 @@ public:
 
 		if (RHISupportsManualVertexFetch(GMaxRHIShaderPlatform))
 		{
-			TangentBufferSRV = RHICmdList.CreateShaderResourceView(TangentBuffer.VertexBufferRHI, 4, PF_R8G8B8A8_SNORM);
-			TexCoordBufferSRV = RHICmdList.CreateShaderResourceView(TexCoordBuffer.VertexBufferRHI, TextureStride, TextureFormat);
-			ColorBufferSRV = RHICmdList.CreateShaderResourceView(ColorBuffer.VertexBufferRHI, 4, PF_R8G8B8A8);
+			TangentBufferSRV = RHICmdList.CreateShaderResourceView(
+				TangentBuffer.VertexBufferRHI, 
+				FRHIViewDesc::CreateBufferSRV()
+					.SetType(FRHIViewDesc::EBufferType::Typed)
+					.SetFormat(PF_R8G8B8A8_SNORM));
+			TexCoordBufferSRV = RHICmdList.CreateShaderResourceView(
+				TexCoordBuffer.VertexBufferRHI, 
+				FRHIViewDesc::CreateBufferSRV()
+					.SetType(FRHIViewDesc::EBufferType::Typed)
+					.SetFormat(TextureFormat));
+			ColorBufferSRV = RHICmdList.CreateShaderResourceView(
+				ColorBuffer.VertexBufferRHI, 
+				FRHIViewDesc::CreateBufferSRV()
+					.SetType(FRHIViewDesc::EBufferType::Typed)
+					.SetFormat(PF_R8G8B8A8));
 
-			PositionBufferSRV = RHICmdList.CreateShaderResourceView(PositionBuffer.VertexBufferRHI, sizeof(float), PF_R32_FLOAT);
+			PositionBufferSRV = RHICmdList.CreateShaderResourceView(
+				PositionBuffer.VertexBufferRHI, 
+				FRHIViewDesc::CreateBufferSRV()
+					.SetType(FRHIViewDesc::EBufferType::Typed)
+					.SetFormat(PF_R32_FLOAT));
 		}
 	}
 
@@ -852,6 +889,7 @@ void FDynamicMeshBuilder::GetMesh(
 					.LocalBounds(FBoxSphereBounds(EForceInit::ForceInit))
 					.ReceivesDecals(Settings.bReceivesDecals)
 					.OutputVelocity(true)
+					.IsFirstPerson(Settings.bIsFirstPerson)
 				.Build();
 
 			

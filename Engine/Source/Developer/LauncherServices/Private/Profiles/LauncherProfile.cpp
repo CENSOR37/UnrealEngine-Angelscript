@@ -6,7 +6,7 @@
 
 FString LexToStringLocalized(ELauncherProfileValidationErrors::Type Value)
 {
-	static_assert(ELauncherProfileValidationErrors::Count == 30, "GetLocalizedValidationErrorMessage() needs to be updated to account for modified enum values.");
+	static_assert(ELauncherProfileValidationErrors::Count == 31, "GetLocalizedValidationErrorMessage() needs to be updated to account for modified enum values.");
 	switch (Value)
 	{
 		case ELauncherProfileValidationErrors::CopyToDeviceRequiresCookByTheBook:
@@ -35,8 +35,8 @@ FString LexToStringLocalized(ELauncherProfileValidationErrors::Type Value)
 			return LOCTEXT("NoPackageDirectorySpecified", "The deployment requires a package directory to be specified.").ToString();
 		case ELauncherProfileValidationErrors::NoPlatformSDKInstalled:
 			return LOCTEXT("NoPlatformSDKInstalled", "A required platform SDK is missing.").ToString();
-		case ELauncherProfileValidationErrors::UnversionedAndIncrimental:
-			return LOCTEXT("UnversionedAndIncrimental", "Unversioned build cannot be incremental.").ToString();
+		case ELauncherProfileValidationErrors::UnversionedAndIncremental:
+			return LOCTEXT("UnversionedAndIncremental", "Unversioned build cannot be incremental.").ToString();
 		case ELauncherProfileValidationErrors::GeneratingPatchesCanOnlyRunFromByTheBookCookMode:
 			return LOCTEXT("GeneratingPatchesCanOnlyRunFromByTheBookCookMode", "Generating patch requires cook by the book mode.").ToString();
 		case ELauncherProfileValidationErrors::GeneratingMultiLevelPatchesRequiresGeneratePatch:
@@ -62,13 +62,15 @@ FString LexToStringLocalized(ELauncherProfileValidationErrors::Type Value)
 		case ELauncherProfileValidationErrors::IoStoreRequiresPakFiles:
 			return LOCTEXT("IoStoreRequiresPakFilesError", "UnrealPak must be selected when using I/O store container file(s)").ToString();
 		case ELauncherProfileValidationErrors::BuildTargetCookVariantMismatch:
-			return LOCTEXT("BuildTargetCookVariantMismatch", "Build Target and Cook Variant mismatch.").ToString();
+			return LOCTEXT("BuildTargetCookVariantMismatch", "Build Target and Platform Variant mismatch.").ToString();
 		case ELauncherProfileValidationErrors::BuildTargetIsRequired:
 			return LOCTEXT("BuildTargetIsRequired", "This profile requires an explicit Build Target set.").ToString();
 		case ELauncherProfileValidationErrors::FallbackBuildTargetIsRequired:
 			return LOCTEXT("FallbackBuildTargetIsRequired", "An explicit Default Build Target is required for the selected Variant.").ToString();
 		case ELauncherProfileValidationErrors::CopyToDeviceRequiresNoPackaging:
 			return LOCTEXT("CopyToDeviceRequiresNoPackaging", "Deployment by copying to device requires 'Do not package' packaging.").ToString();
+		case ELauncherProfileValidationErrors::ZenPakStreamingRequiresDeployAndLaunch:
+			return LOCTEXT("ZenPakStreamingRequiresDeployAndLaunch", "Zen Pak Streaming requires deployment to a device and launching.").ToString();
 		default:
 			return TEXT("Unknown");
 	};

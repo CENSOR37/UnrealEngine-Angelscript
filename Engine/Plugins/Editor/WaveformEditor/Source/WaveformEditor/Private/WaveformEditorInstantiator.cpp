@@ -3,7 +3,9 @@
 #include "WaveformEditorInstantiator.h"
 
 #include "Algo/AnyOf.h"
+#include "AudioEditorModule.h"
 #include "ContentBrowserMenuContexts.h"
+#include "EditorReimportHandler.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Sound/SoundWave.h"
@@ -14,6 +16,7 @@
 #include "ToolMenuSection.h"
 #include "WaveformEditor.h"
 #include "WaveformEditorLog.h"
+#include "WaveformEditorModule.h"
 
 #define LOCTEXT_NAMESPACE "WaveformEditorInstantiator"
 
@@ -42,6 +45,35 @@ void FWaveformEditorInstantiator::ExtendContentBrowserSelectionMenu()
 				}
 			}
 		}));
+	
+	FToolMenuSection& ImportSection = Menu->FindOrAddSection("ImportedAssetActions");
+
+	ImportSection.AddDynamicEntry("SoundWaveEditing_ReimportAndOverwriteTransformations", FNewToolMenuSectionDelegate::CreateLambda([this](FToolMenuSection& InSection)
+		{
+			if (const UContentBrowserAssetContextMenuContext* Context = InSection.FindContext<UContentBrowserAssetContextMenuContext>())
+			{
+				if (Algo::AnyOf(Context->SelectedAssets, WaveEditorInstantiatorPrivate::FilterUnwantedAssets))
+				{
+					const TAttribute<FText> Label = LOCTEXT("SoundWave_ReimportAndOverwriteTransformations", "Reimport And Overwrite Transformations");
+					const TAttribute<FText> ToolTip = LOCTEXT("SoundWave_ReimportAndOverwriteTransformations_Tooltip", "Reimport And Overwrite Transformations");
+					const FSlateIcon Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Reimport");
+					const FToolMenuExecuteAction UIAction = FToolMenuExecuteAction::CreateSP(this, &FWaveformEditorInstantiator::ExecuteReImportAndOverwriteTransformations);
+
+					InSection.AddMenuEntry("SoundWave_ReimportAndOverwriteTransformations", Label, ToolTip, Icon, UIAction);
+				}
+			}
+		}));
+}
+
+void FWaveformEditorInstantiator::RegisterAsSoundwaveEditor()
+{
+	IAudioEditorModule& AudioEditorModule = FModuleManager::LoadModuleChecked<IAudioEditorModule>( "AudioEditor" );
+
+	// Only register as default Sound Wave editor if not running in restricted mode
+	if (!AudioEditorModule.IsRestrictedMode())
+	{
+		AudioEditorModule.SoundWaveEditorOpen.BindSP(this, &FWaveformEditorInstantiator::CreateWaveformEditor);
+	}
 }
 
 void FWaveformEditorInstantiator::ExecuteCreateWaveformEditor(const FToolMenuContext& MenuContext)
@@ -50,6 +82,29 @@ void FWaveformEditorInstantiator::ExecuteCreateWaveformEditor(const FToolMenuCon
 	{
 		TArray<USoundWave*> SoundWavesToEdit = Context->LoadSelectedObjectsIf<USoundWave>(WaveEditorInstantiatorPrivate::FilterUnwantedAssets);
 		CreateWaveformEditor(SoundWavesToEdit);
+	}
+}
+
+void FWaveformEditorInstantiator::ExecuteReImportAndOverwriteTransformations(const FToolMenuContext& MenuContext)
+{
+	if (const UContentBrowserAssetContextMenuContext* Context = UContentBrowserAssetContextMenuContext::FindContextWithAssets(MenuContext))
+	{
+		TArray<USoundWave*> SoundWavesToEdit = Context->LoadSelectedObjectsIf<USoundWave>(WaveEditorInstantiatorPrivate::FilterUnwantedAssets);
+		TArray<UObject*> ObjectArray;
+
+		for (USoundWave* SoundWave : SoundWavesToEdit)
+		{
+			UObject* SelectedAsset = CastChecked<UObject>(SoundWave);
+			
+			ObjectArray.Emplace(SelectedAsset);
+
+			for (TObjectPtr<UWaveformTransformationBase> Transformation : SoundWave->Transformations)
+			{
+				Transformation->OverwriteTransformation();
+			}
+		}
+
+		FReimportManager::Instance()->ValidateAllSourceFileAndReimport(ObjectArray);
 	}
 }
 
@@ -127,12 +182,16 @@ void FWaveformEditorInstantiator::CreateWaveformEditor(TArray<USoundWave*> Sound
 	{
 		if (CanSoundWaveBeOpenedInEditor(SoundWavePtr))
 		{
-			TSharedRef<FWaveformEditor> WaveformEditor = MakeShared<FWaveformEditor>();
+			TSharedPtr<FWaveformEditor> WaveformEditor = MakeShared<FWaveformEditor>();
 
-			if (!WaveformEditor->Init(EToolkitMode::Standalone, nullptr, SoundWavePtr))
+			if (WaveformEditor == nullptr || !WaveformEditor->Init(EToolkitMode::Standalone, nullptr, SoundWavePtr))
 			{
-				UE_LOG(LogWaveformEditor, Warning, TEXT("Could not open waveform editor for soundwave %s, initialization failed"), *(SoundWavePtr->GetName()))
-				WaveformEditor->CloseWindow(EAssetEditorCloseReason::AssetUnloadingOrInvalid);
+				UE_LOG(LogWaveformEditor, Warning, TEXT("Could not open waveform editor for soundwave %s, initialization failed"), *(SoundWavePtr->GetName()));
+				
+				if (WaveformEditor)
+				{
+					WaveformEditor->CloseWindow(EAssetEditorCloseReason::AssetUnloadingOrInvalid);
+				}
 			}
 		}
 	}

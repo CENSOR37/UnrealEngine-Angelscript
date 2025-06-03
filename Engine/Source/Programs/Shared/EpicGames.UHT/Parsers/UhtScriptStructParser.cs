@@ -79,8 +79,8 @@ namespace EpicGames.UHT.Parsers
 					specifiers.ParseSpecifiers();
 
 					// Consume the struct specifier
+					topScope.TokenReader.OptionalAttributes(false);
 					topScope.TokenReader.Require("struct");
-
 					topScope.TokenReader.OptionalAttributes(true);
 
 					// Read the struct name and possible API macro name
@@ -110,9 +110,13 @@ namespace EpicGames.UHT.Parsers
 					topScope.TokenReader.Optional("final");
 
 					// Parse the inheritance
-					UhtParserHelpers.ParseInheritance(parentScope.HeaderParser, topScope.Session.Config!, out UhtToken superIdentifier, out List<UhtToken[]>? baseIdentifiers);
-					scriptStruct.SuperIdentifier = superIdentifier;
-					scriptStruct.BaseIdentifiers = baseIdentifiers;
+					UhtParserHelpers.ParseInheritance(parentScope.HeaderParser, topScope.Session.Config!, out UhtInheritance inheritance);
+					scriptStruct.SuperIdentifier = inheritance.SuperIdentifier;
+					scriptStruct.BaseIdentifiers = inheritance.BaseIdentifiers;
+					if (inheritance.VerseInterfacesLine != 0)
+					{
+						topScope.TokenReader.LogError("VINTERFACES() isn't allowed on USTRUCT definitions");
+					}
 
 					// Add the comments here for compatibility with old UHT
 					//COMPATIBILITY-TODO - Move this back to where the AddModuleRelativePathToMetaData is called.
@@ -131,6 +135,17 @@ namespace EpicGames.UHT.Parsers
 
 					// Process the deferred specifiers
 					specifiers.ParseDeferred();
+
+					if (scriptStruct.IsVerseField)
+					{
+						scriptStruct.MetaData.Add(UhtNames.IsBlueprintBase, "false");
+					}
+
+					UhtCompilerDirective compilerDirective = topScope.HeaderParser.GetCurrentCompositeCompilerDirective();
+					if ((compilerDirective & UhtCompilerDirective.WithTests) != 0)
+					{
+						scriptStruct.DefineScope |= UhtDefineScope.Tests;
+					}
 
 					scriptStruct.Outer?.AddChild(scriptStruct);
 
@@ -197,6 +212,7 @@ namespace EpicGames.UHT.Parsers
 
 				// NOTE: The argument list reader doesn't handle templates with multiple arguments (i.e. the ',' issue)
 				topScope.TokenReader
+					.OptionalEndsWith("_API", (api) => { methodInfo.DllStorage = api + " "; })
 					.Optional("virtual")
 					.RequireIdentifier((ref UhtToken identifier) => methodInfo.ReturnType = identifier.Value.ToString())
 					.RequireIdentifier((ref UhtToken identifier) => methodInfo.Name = identifier.Value.ToString());

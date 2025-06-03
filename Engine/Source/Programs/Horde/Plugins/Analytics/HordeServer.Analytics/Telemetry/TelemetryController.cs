@@ -48,7 +48,7 @@ namespace HordeServer.Telemetry
 		[Obsolete("Pass a telemetry store id in the route instead")]
 		public Task<ActionResult<List<GetTelemetryMetricsResponse>>> GetMetricsAsync([FromQuery] MetricId[] id, [FromQuery] DateTime? minTime = null, [FromQuery] DateTime? maxTime = null, [FromQuery] string? group = null, [FromQuery] int results = 50, CancellationToken cancellationToken = default)
 		{
-			return GetMetricsAsync(TelemetryStoreId.Default, id, minTime, maxTime, group, results, cancellationToken);
+			return GetMetricsAsync(TelemetryStoreId.Default, id, minTime, maxTime, results, group == null ? null : [group], cancellationToken);
 		}
 
 		/// <summary>
@@ -58,13 +58,50 @@ namespace HordeServer.Telemetry
 		/// <param name="id">The metrics to query</param>
 		/// <param name="minTime">Minimum time interval to query</param>
 		/// <param name="maxTime">Maximum time interval to query</param>
-		/// <param name="group">Grouping key</param>
 		/// <param name="results">Number of results to return</param>
 		/// <param name="cancellationToken">Cancellation token for the operation</param>
 		[HttpGet]
 		[Authorize]
+		[Route("/api/v1/telemetry/{storeId}/metrics/meta")]
+		public async Task<ActionResult<List<GetTelemetryMetricsMetaResponse>>> GetMetricsMetaAsync(TelemetryStoreId storeId, [FromQuery] MetricId[] id, [FromQuery] DateTime? minTime = null, [FromQuery] DateTime? maxTime = null, [FromQuery] int results = 50, CancellationToken cancellationToken = default)
+		{
+			if (!_analyticsConfig.Value.Authorize(TelemetryAclAction.QueryMetrics, User))
+			{
+				return Forbid(TelemetryAclAction.QueryMetrics);
+			}
+
+			TelemetryStoreConfig? telemetryStoreConfig;
+			if (!_analyticsConfig.Value.TryGetTelemetryStore(storeId, out telemetryStoreConfig))
+			{
+				return NotFound(storeId);
+			}
+
+			List<GetTelemetryMetricsMetaResponse> result = new List<GetTelemetryMetricsMetaResponse>();
+
+			List<IMetricMeta> metricMetas = await _metricCollection.FindMetaAsync(telemetryStoreConfig.Id, id, minTime, maxTime, results, cancellationToken);
+
+			foreach (IMetricMeta metricMeta in metricMetas)
+			{
+				result.Add(new GetTelemetryMetricsMetaResponse() { MetricId = metricMeta.MetricId.ToString(), GroupBy = metricMeta.GroupBy, Groups = metricMeta.Groups, TopN = metricMeta.TopN, BottomN = metricMeta.BottomN });
+			}
+
+			return result;
+		}
+
+		/// <summary>
+		/// Queries aggregated metrics from the telemetry system
+		/// </summary>
+		/// <param name="storeId">The telemetry store id</param>		
+		/// <param name="id">The metrics to query</param>
+		/// <param name="minTime">Minimum time interval to query</param>
+		/// <param name="maxTime">Maximum time interval to query</param>		
+		/// <param name="results">Number of results to return</param>
+		/// <param name="groups">Metric groups to find</param>
+		/// <param name="cancellationToken">Cancellation token for the operation</param>
+		[HttpGet]
+		[Authorize]
 		[Route("/api/v1/telemetry/{storeId}/metrics")]
-		public async Task<ActionResult<List<GetTelemetryMetricsResponse>>> GetMetricsAsync(TelemetryStoreId storeId, [FromQuery] MetricId[] id, [FromQuery] DateTime? minTime = null, [FromQuery] DateTime? maxTime = null, [FromQuery] string? group = null, [FromQuery] int results = 50, CancellationToken cancellationToken = default)
+		public async Task<ActionResult<List<GetTelemetryMetricsResponse>>> GetMetricsAsync(TelemetryStoreId storeId, [FromQuery] MetricId[] id, [FromQuery] DateTime? minTime = null, [FromQuery] DateTime? maxTime = null, [FromQuery] int results = 50, [FromQuery(Name = "group")] string[]? groups = null, CancellationToken cancellationToken = default)
 		{
 			if (!_analyticsConfig.Value.Authorize(TelemetryAclAction.QueryMetrics, User))
 			{
@@ -79,7 +116,7 @@ namespace HordeServer.Telemetry
 
 			List<GetTelemetryMetricsResponse> result = new List<GetTelemetryMetricsResponse>();
 
-			List<IMetric> metrics = await _metricCollection.FindAsync(storeId, id, minTime, maxTime, group, results, cancellationToken);
+			List<IMetric> metrics = await _metricCollection.FindAsync(storeId, id, minTime, maxTime, groups, results, cancellationToken);
 
 			HashSet<MetricId> unique = new HashSet<MetricId>(metrics.Select(m => m.MetricId));
 
@@ -103,7 +140,7 @@ namespace HordeServer.Telemetry
 					rmetric.Time = metric.Time;
 					rmetric.Value = metric.Value;
 
-					if (group == null)
+					if (groups == null || groups.Length > 1)
 					{
 						rmetric.Group = metric.Group;
 					}

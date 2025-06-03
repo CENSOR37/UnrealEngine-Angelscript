@@ -54,6 +54,7 @@ class UMaterialExpressionFunctionOutput : public UMaterialExpression
 
 	//~ Begin UMaterialExpression Interface
 #if WITH_EDITOR
+	virtual void Build(MIR::FEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual int32 CompilePreview(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -62,13 +63,13 @@ class UMaterialExpressionFunctionOutput : public UMaterialExpression
 		return NAME_None;
 	}
 	virtual void GetExpressionToolTip(TArray<FString>& OutToolTip) override;
-	virtual uint32 GetInputType(int32 InputIndex) override;
+	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
 	virtual bool IsResultMaterialAttributes(int32 OutputIndex) override;
 	virtual bool IsResultSubstrateMaterial(int32 OutputIndex) override;
 	virtual void GatherSubstrateMaterialInfo(FSubstrateMaterialInfo& SubstrateMaterialInfo, int32 OutputIndex) override;
 	virtual FSubstrateOperator* SubstrateGenerateMaterialTopologyTree(class FMaterialCompiler* Compiler, class UMaterialExpression* Parent, int32 OutputIndex) override;
-	bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const;
 #endif // WITH_EDITOR
+	virtual bool IsAllowedIn(const UObject* MaterialOrFunction) const override;
 	//~ End UMaterialExpression Interface
 
 

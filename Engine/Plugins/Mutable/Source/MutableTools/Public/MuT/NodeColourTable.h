@@ -19,7 +19,7 @@ namespace mu
 	public:
 
 		FString ParameterName;
-		Ptr<Table> Table;
+		Ptr<FTable> Table;
 		FString ColumnName;
 		bool bNoneOption = false;
 		FString DefaultRowName;
@@ -32,7 +32,7 @@ namespace mu
 
 	protected:
 
-		//! Forbidden. Manage with the Ptr<> template.
+		/** Forbidden. Manage with the Ptr<> template. */
 		~NodeColourTable() {}
 
 	private:

@@ -97,6 +97,8 @@ public:
 	{
 #if UE_WITH_OBJECT_HANDLE_LATE_RESOLVE
 		ScriptPointerType D = (ScriptPointerType)Res.GetHandle().PointerOrRef;
+#elif UE_WITH_REMOTE_OBJECT_HANDLE
+		ScriptPointerType D = (ScriptPointerType)Res.GetHandle().PointerOrHandle;
 #else
 		ScriptPointerType D = (ScriptPointerType)Res.GetHandle();
 #endif
@@ -836,7 +838,7 @@ public:
 			else if (FLiteralTypeHelper::IsBoolean(&Term->Type, CoerceProperty))
 			{
 				// Bitfields in struct literals were being treated as full bytes, but instructions like
-				// EX_LetBool provide the destination as the CoercePoperty, even though they are going
+				// EX_LetBool provide the destination as the CoerceProperty, even though they are going
 				// to allocate a full byte for us to write to. To disambiguate I have added bCallerRequiresBit
 				// when a calling expressing allocates only a single bit for us to write to:
 				bool bValue = Term->Name.ToBool();
@@ -1099,6 +1101,9 @@ public:
 			{
 				if (Term->Type.PinSubCategory == UEdGraphSchema_K2::PN_Self)
 				{
+					Writer << EX_ObjToInterfaceCast;
+					UClass* InterfaceClass = CastChecked<UClass>(Term->Type.PinSubCategoryObject.Get());
+					Writer << InterfaceClass;
 					Writer << EX_Self;
 				}
 				else if (Term->ObjectLiteral == nullptr)
@@ -1107,7 +1112,13 @@ public:
 				}
 				else
 				{
-					ensureMsgf(false, TEXT("It is not possible to express this interface property as a literal value! (%s)"), *CoerceProperty->GetFullName());
+					// emit cast
+					Writer << EX_ObjToInterfaceCast;
+					UClass* InterfaceClass = CastChecked<UClass>(Term->Type.PinSubCategoryObject.Get());
+					Writer << InterfaceClass;
+					// from the object:
+					Writer << EX_ObjectConst;
+					Writer << Term->ObjectLiteral;
 				}
 			}
 			else if (!CoerceProperty && Term->Type.PinCategory.IsNone() && (Term->Type.PinSubCategory == UEdGraphSchema_K2::PN_Self))

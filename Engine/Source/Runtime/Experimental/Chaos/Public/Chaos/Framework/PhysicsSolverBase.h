@@ -12,7 +12,7 @@
 #include "Containers/Queue.h"
 #include "Chaos/ChaosMarshallingManager.h"
 #include "Chaos/AsyncInitBodyHelper.h"
-#include "Stats/Stats2.h"
+#include "Stats/Stats.h"
 #include "ChaosSolversModule.h"
 
 #if WITH_CHAOS_VISUAL_DEBUGGER
@@ -23,6 +23,8 @@
 
 class FChaosSolversModule;
 class FPhysicsReplicationAsync;
+class IPhysicsReplicationAsync;
+class IPhysicsReplicationLODAsync;
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FSolverPreAdvance, Chaos::FReal);
 DECLARE_MULTICAST_DELEGATE_OneParam(FSolverPreBuffer, Chaos::FReal);
@@ -333,6 +335,11 @@ namespace Chaos
 			MarshallingManager.RemoveDirtyProxy(ProxyBaseIn);
 		}
 
+		void RemoveDirtyProxyFromHistory_Internal(IPhysicsProxyBase* ProxyBaseIn)
+		{
+			MarshallingManager.RemoveDirtyProxyFromHistory_Internal(ProxyBaseIn);
+		}
+
 		void RemoveDirtyProxyIfNoShapesAreDirty(IPhysicsProxyBase* ProxyBaseIn)
 		{
 			MarshallingManager.RemoveDirtyProxyIfNoShapesAreDirty(ProxyBaseIn);
@@ -366,10 +373,10 @@ namespace Chaos
 		}
 
 		/** Creates a new sim callback object of the type given. Caller expected to free using FreeSimCallbackObject_External*/
-		template <typename TSimCallbackObjectType>
-		inline TSimCallbackObjectType* CreateAndRegisterSimCallbackObject_External()
+		template <typename TSimCallbackObjectType, typename... ConstructorArgTypes>
+		inline TSimCallbackObjectType* CreateAndRegisterSimCallbackObject_External(ConstructorArgTypes&&... ConstructorArgs)
 		{
-			auto NewCallbackObject = new TSimCallbackObjectType();
+			auto NewCallbackObject = new TSimCallbackObjectType(Forward<ConstructorArgTypes>(ConstructorArgs)...);
 			//If at least one callback is on frozen GT we mark it as such
 			//Note this is never cleaned up (to avoid race conditions of register/unregister).
 			//Expectation is that there's typically just one of these on frozen gt that triggers all the fixed tick on gt (maybe two if another system wants direct control)
@@ -459,14 +466,36 @@ namespace Chaos
 			return bUseCollisionResimCache;
 		}
 
-		void SetPhysicsReplication(FPhysicsReplicationAsync* InPhysicsReplication)
+		UE_DEPRECATED(5.6, "Use SetPhysicsReplication_Internal")
+			void SetPhysicsReplication(FPhysicsReplicationAsync* InPhysicsReplication)
 		{
-			PhysicsReplication = InPhysicsReplication;
+			PhysicsReplication_DEPRECATED = InPhysicsReplication;
 		}
 
-		FPhysicsReplicationAsync* GetPhysicsReplication()
+		UE_DEPRECATED(5.6, "Use GetPhysicsReplication_Internal which return the interface instead of the implementation")
+			FPhysicsReplicationAsync* GetPhysicsReplication()
 		{
-			return PhysicsReplication;
+			return PhysicsReplication_DEPRECATED;
+		}
+
+		void SetPhysicsReplication_Internal(IPhysicsReplicationAsync* InPhysicsReplication)
+		{
+			PhysicsReplicationAsync = InPhysicsReplication;
+		}
+
+		IPhysicsReplicationAsync* GetPhysicsReplication_Internal()
+		{
+			return PhysicsReplicationAsync;
+		}
+
+		void SetPhysicsReplicationLOD_Internal(IPhysicsReplicationLODAsync* InPhysicsReplicationLOD)
+		{
+			PhysicsReplicationLODAsync = InPhysicsReplicationLOD;
+		}
+
+		IPhysicsReplicationLODAsync* GetPhysicsReplicationLOD_Internal()
+		{
+			return PhysicsReplicationLODAsync;
 		}
 
 		//Used as helper for GT to go from unique idx back to gt particle
@@ -890,7 +919,9 @@ namespace Chaos
 
 		TUniquePtr<FRewindData> MRewindData;
 		TUniquePtr<IRewindCallback> MRewindCallback;
-		FPhysicsReplicationAsync* PhysicsReplication;
+		FPhysicsReplicationAsync* PhysicsReplication_DEPRECATED;
+		IPhysicsReplicationAsync* PhysicsReplicationAsync;
+		IPhysicsReplicationLODAsync* PhysicsReplicationLODAsync;
 
 		bool bUseCollisionResimCache;
 
@@ -935,6 +966,11 @@ namespace Chaos
 		/** Scene lock object for external threads (non-physics) */
 		TUniquePtr<FPhysSceneLock> ExternalDataLock_External;
 
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		/** Scene lock object for internal threads */
+		TUniquePtr<FPhysSceneLock> InternalDataLock;
+#endif
+
 		friend FChaosSolversModule;
 		friend FPhysicsSolverProcessPushDataTask;
 		friend FPhysicsSolverAdvanceTask;
@@ -959,6 +995,13 @@ namespace Chaos
 		/** Get the lock used for external data manipulation. A better API would be to use scoped locks so that getting a write lock is non-const */
 		//NOTE: this is a const operation so that you can acquire a read lock on a const solver. The assumption is that non-const write operations are already marked non-const
 		FPhysSceneLock& GetExternalDataLock_External() const { return *ExternalDataLock_External; }
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		UE_INTERNAL FPhysSceneLock& GetInternalDataLock() const
+		{
+			return *InternalDataLock;
+		}
+#endif
 
 	protected:
 

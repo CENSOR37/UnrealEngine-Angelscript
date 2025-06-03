@@ -23,6 +23,7 @@
 #include "WorldPartition/WorldPartitionActorLoaderInterface.h"
 #include "WorldPartition/WorldPartitionEditorLoaderAdapter.h"
 #include "WorldPartition/WorldPartitionRuntimeCellTransformer.h"
+#include "ActorReferencesUtils.h"
 #include "ExternalDirtyActorsTracker.h"
 #include "PackageSourceControlHelper.h"
 #include "CookPackageSplitter.h"
@@ -121,9 +122,9 @@ struct FRuntimeCellTransformerInstance
 	GENERATED_USTRUCT_BODY()
 
 #if WITH_EDITORONLY_DATA
-	inline void PreTransform(ULevel* InLevel) const { if (Instance) { Instance->PreTransform(InLevel); } }
-	inline void Transform(ULevel* InLevel) const { if (Instance) { Instance->Transform(InLevel); } }
-	inline void PostTransform(ULevel* InLevel) const { if (Instance) { Instance->PostTransform(InLevel); } }
+	inline void PreTransform(ULevel* InLevel) const { if (Instance && Instance->IsEnabled()) { Instance->PreTransform(InLevel); } }
+	inline void Transform(ULevel* InLevel) const { if (Instance && Instance->IsEnabled()) { Instance->Transform(InLevel); } }
+	inline void PostTransform(ULevel* InLevel) const { if (Instance && Instance->IsEnabled()) { Instance->PostTransform(InLevel); } }
 
 	/** Runtime cell transformer class */
 	UPROPERTY(EditAnywhere, Category = WorldPartitionSetup, AdvancedDisplay)
@@ -173,7 +174,6 @@ public:
 private:
 	ENGINE_API void SavePerUserSettings();
 		
-	ENGINE_API void OnGCPostReachabilityAnalysis();
 	ENGINE_API void OnPackageDirtyStateChanged(UPackage* Package);
 
 	// PIE/Game
@@ -209,6 +209,9 @@ public:
 #if WITH_EDITOR
 	ENGINE_API virtual bool CanEditChange(const FProperty* InProperty) const override;
 	ENGINE_API virtual void PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent) override;
+	ENGINE_API virtual void PostDuplicate(EDuplicateMode::Type DuplicateMode) override;
+	ENGINE_API virtual void OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext) override;
+	ENGINE_API virtual void PreSave(FObjectPreSaveContext SaveContext) override;
 #endif //WITH_EDITOR
 	ENGINE_API virtual void Serialize(FArchive& Ar) override;
 	ENGINE_API virtual UWorld* GetWorld() const override;
@@ -230,10 +233,10 @@ public:
 	bool CanGenerateStreaming() const { return !StreamingPolicy; }
 
 	UE_DEPRECATED(5.3, "GenerateStreaming is deprecated, use GenerateStreaming with a param struct instead")
-	ENGINE_API bool GenerateStreaming(TArray<FString>* OutPackagesToGenerate = nullptr) { return false; }
+	bool GenerateStreaming(TArray<FString>* OutPackagesToGenerate = nullptr) { return false; }
 
 	UE_DEPRECATED(5.3, "GenerateContainerStreaming is deprecated, use GenerateContainerStreaming with a param struct instead")
-	ENGINE_API bool GenerateContainerStreaming(const UActorDescContainer* ActorDescContainer, TArray<FString>* OutPackagesToGenerate = nullptr) { return false; }
+	bool GenerateContainerStreaming(const UActorDescContainer* ActorDescContainer, TArray<FString>* OutPackagesToGenerate = nullptr) { return false; }
 
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	struct FGenerateStreamingParams
@@ -351,6 +354,7 @@ public:
 
 		ISourceControlHelper* SourceControlHelper;
 		bool bReportOnly;
+		mutable TArray<TObjectPtr<UWorldPartition>> OutAdditionalWorldPartitionsForStandaloneHLOD;
 
 		FSetupHLODActorsParams& SetSourceControlHelper(ISourceControlHelper* InSourceControlHelper) { SourceControlHelper = InSourceControlHelper; return *this; }
 		FSetupHLODActorsParams& SetReportOnly(bool bInReportOnly) { bReportOnly = bInReportOnly; return *this; }
@@ -396,7 +400,7 @@ public:
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	UE_DEPRECATED(5.2, "CheckForErrors is deprecated, CheckForErrors with FCheckForErrorsParams should be used instead.")
-	static ENGINE_API void CheckForErrors(IStreamingGenerationErrorHandler* ErrorHandler, const UActorDescContainer* ActorDescContainer, bool bEnableStreaming, bool bIsChangelistValidation) {}
+	static void CheckForErrors(IStreamingGenerationErrorHandler* ErrorHandler, const UActorDescContainer* ActorDescContainer, bool bEnableStreaming, bool bIsChangelistValidation) {}
 
 	static ENGINE_API void CheckForErrors(const FCheckForErrorsParams& Params);
 
@@ -425,10 +429,10 @@ public:
 	FActorDescContainerInstancePreInitializeDelegate OnActorDescContainerInstancePreInitialize;
 
 	UE_DEPRECATED(5.4, "Use RegisterActorDescContainerInstance")
-	ENGINE_API UActorDescContainer* RegisterActorDescContainer(const FContainerRegistrationParams& InRegistrationParameters) { return nullptr; }
+	UActorDescContainer* RegisterActorDescContainer(const FContainerRegistrationParams& InRegistrationParameters) { return nullptr; }
 
 	UE_DEPRECATED(5.4, "Use UnregisterActorDescContainerInstance")
-	ENGINE_API bool UnregisterActorDescContainer(UActorDescContainer* Container) { return false; }
+	bool UnregisterActorDescContainer(UActorDescContainer* Container) { return false; }
 
 	ENGINE_API void UninitializeActorDescContainers();
 
@@ -467,7 +471,15 @@ public:
 	bool IsEnablingStreamingJustified() const { return bEnablingStreamingJustified; }
 
 	bool IsHLODsInEditorAllowed() const { return bAllowShowingHLODsInEditor; }
+
+	UFUNCTION()
+	ENGINE_API bool IsStandaloneHLODAllowed() const;
+
+	void SetIsStandaloneHLODWorld(bool bInIsStandaloneHLODWorld) { bIsStandaloneHLODWorld = bInIsStandaloneHLODWorld; }
 #endif
+
+	bool HasStandaloneHLOD() const { return bHasStandaloneHLOD; }
+	bool IsStandaloneHLODWorld() const { return bIsStandaloneHLODWorld; }
 
 public:
 	static ENGINE_API bool IsSimulating(bool bIncludeTestEnableSimulationStreamingSource = true);
@@ -485,7 +497,7 @@ public:
 	ENGINE_API bool CanStream() const;
 	ENGINE_API bool IsServer() const;
 	ENGINE_API bool IsServerStreamingEnabled() const;
-	ENGINE_API bool IsContentBundleEnabled() const { return !bDisableContentBundles; }
+	bool IsContentBundleEnabled() const { return !bDisableContentBundles; }
 	ENGINE_API bool IsServerStreamingOutEnabled() const;
 	ENGINE_API bool UseMakingVisibleTransactionRequests() const;
 	ENGINE_API bool UseMakingInvisibleTransactionRequests() const;
@@ -549,7 +561,15 @@ private:
 
 	/** Used to know if we need to recheck if the user should enable streaming based on world size. */
 	bool bShouldCheckEnableStreamingWarning;
+
+#if WITH_EDITOR
+	/** Holds the world actor references, filled in PreSave and used in AppendAssetRegistryTags. */
+	mutable TArray<ActorsReferencesUtils::FActorReference> WorldExternalActorReferences;
 #endif
+#endif
+
+private:
+	void OnCleanupLevel();
 
 public:
 	UE_DEPRECATED(5.4, "Use GetActorDescContainerInstance")
@@ -597,6 +617,12 @@ private:
 	uint8 bAllowShowingHLODsInEditor : 1;
 #endif
 
+	UPROPERTY(EditAnywhere, Category = WorldPartitionSetup, meta = (DisplayName = "Build Standalone HLOD", EditConditionHides, EditCondition = "IsStandaloneHLODAllowed()", HideEditConditionToggle))
+	uint8 bHasStandaloneHLOD : 1;
+
+	UPROPERTY()
+	uint8 bIsStandaloneHLODWorld : 1;
+
 	/** if set to true, this removes any content bundles from this world and also removes content bundle editing */
 	UPROPERTY(EditAnywhere, Category = WorldPartitionSetup, AdvancedDisplay)
 	uint8 bDisableContentBundles : 1;
@@ -604,8 +630,6 @@ private:
 	TObjectPtr<UWorld> World;
 
 #if WITH_EDITOR
-	bool bForceGarbageCollection;
-	bool bForceGarbageCollectionPurge;
 	bool bForceRefreshAlwaysLoaded;
 	bool bForceRefreshEditor;
 	bool bEnablingStreamingJustified;
@@ -679,6 +703,18 @@ public:
 	};
 private:
 #endif
+
+	//~ Begin Verse support
+	ENGINE_API void AddReferencedObject(UObject* InObject);
+	ENGINE_API void RemoveReferencedObject(UObject* InObject);
+	const TSet<TObjectPtr<UObject>>& GetReferencedObjects() const { return ReferencedObjects; }
+	//~ End Verse support
+
+	/** Referenced objects (used by verse) */
+	UPROPERTY(Transient)
+	TSet<TObjectPtr<UObject>> ReferencedObjects;
+
+	friend class UVerseWorldPartitionHelperBase;
 
 	EWorldPartitionInitState InitState;
 	TOptional<FTransform> InstanceTransform;
@@ -771,14 +807,17 @@ public:
 	 */
 	struct FRegisterWorldAssetStreamingParams
 	{
+		struct FWorldAssetDesc
+		{
+			TSoftObjectPtr<UWorld> WorldAsset;
+			FName TargetGrid;
+		};
+
 		FRegisterWorldAssetStreamingParams() 
 		{}
 
-		TSoftObjectPtr<UWorld> WorldAsset;
-		FName TargetGrid;
-
-		TSoftObjectPtr<UWorld> WorldAssetHLOD;
-		FName TargetGridHLOD;
+		FWorldAssetDesc WorldAssetDesc;
+		TArray<FWorldAssetDesc> HLODWorldAssetDescs;
 
 		FGuid Guid;
 		FTransform Transform;
@@ -789,13 +828,12 @@ public:
 
 		bool IsValid() const
 		{
-			return !WorldAsset.IsNull() && !TargetGrid.IsNone() && Guid.IsValid() && Bounds.IsValid;
+			return !WorldAssetDesc.WorldAsset.IsNull() && !WorldAssetDesc.TargetGrid.IsNone() && Guid.IsValid() && Bounds.IsValid;
 		}
 
-		FRegisterWorldAssetStreamingParams& SetWorldAsset(const TSoftObjectPtr<UWorld>& InWorldAsset) { WorldAsset = InWorldAsset; return *this; }
-		FRegisterWorldAssetStreamingParams& SetTargetGrid(const FName& InTargetGrid) { TargetGrid = InTargetGrid; return *this; }
-		FRegisterWorldAssetStreamingParams& SetWorldAssetHLOD(const TSoftObjectPtr<UWorld>& InWorldAssetHLOD) { WorldAssetHLOD = InWorldAssetHLOD; return *this; }
-		FRegisterWorldAssetStreamingParams& SetTargetGridHLOD(const FName& InTargetGridHLOD) { TargetGridHLOD = InTargetGridHLOD; return *this; }
+		FRegisterWorldAssetStreamingParams& SetWorldAsset(const TSoftObjectPtr<UWorld>& InWorldAsset, const FName& InTargetGrid) { WorldAssetDesc.WorldAsset = InWorldAsset; WorldAssetDesc.TargetGrid = InTargetGrid; return *this; }
+		FRegisterWorldAssetStreamingParams& AddHLODWorldAsset(const TSoftObjectPtr<UWorld>& InHLODWorldAsset, const FName& InHLODTargetGrid) { HLODWorldAssetDescs.Add({ InHLODWorldAsset, InHLODTargetGrid }); return *this; }
+		FRegisterWorldAssetStreamingParams& RemoveAllHLODWorldAssets() { HLODWorldAssetDescs.Reset(); return *this; }
 		FRegisterWorldAssetStreamingParams& SetGuid(const FGuid InGuid) { Guid = InGuid; return *this; }
 		FRegisterWorldAssetStreamingParams& SetTransform(const FTransform InTransform) { Transform = InTransform; return *this; }
 		FRegisterWorldAssetStreamingParams& SetBounds(const FBox& InBounds) { Bounds = InBounds; return *this; }

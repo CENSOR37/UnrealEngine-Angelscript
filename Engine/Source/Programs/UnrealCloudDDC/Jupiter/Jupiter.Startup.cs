@@ -9,6 +9,7 @@ using System.Net.Security;
 using System.Runtime.InteropServices;
 using System.Security.Authentication;
 using System.Threading;
+using Amazon;
 using Amazon.Extensions.NETCore.Setup;
 using Amazon.Runtime;
 using Amazon.S3;
@@ -96,8 +97,10 @@ namespace Jupiter
 			services.AddOptions<NginxSettings>().Bind(Configuration.GetSection("Nginx")).ValidateDataAnnotations();
 
 			services.AddOptions<SymbolsSettings>().Bind(Configuration.GetSection("Symbols")).ValidateDataAnnotations();
+			services.AddOptions<BuildsSettings>().Bind(Configuration.GetSection("Builds")).ValidateDataAnnotations();
 
 			services.AddOptions<ConsistencyCheckSettings>().Bind(Configuration.GetSection("ConsistencyCheck")).ValidateDataAnnotations();
+			services.AddOptions<ReferenceResolverSettings>().Bind(Configuration.GetSection("ReferenceResolver")).ValidateDataAnnotations();
 
 			services.AddOptions<BufferedPayloadOptions>().Bind(Configuration.GetSection("PayloadBuffering")).ValidateDataAnnotations();
 
@@ -139,6 +142,9 @@ namespace Jupiter
 
 			services.AddSingleton(serviceType: typeof(IBlobIndex), BlobIndexFactory);
 			services.AddSingleton(serviceType: typeof(IAmazonS3), CreateS3);
+
+			services.AddSingleton(serviceType: typeof(IBlockStore), BlockIndexFactory);
+			services.AddSingleton(serviceType: typeof(IBuildStore), BuildStoreFactory);
 
 			services.AddSingleton<AmazonS3Store>();
 			services.AddSingleton<FileSystemStore>();
@@ -215,6 +221,34 @@ namespace Jupiter
 
 			services.AddSingleton<BlobStoreConsistencyCheckService>();
 			services.AddSingleton(typeof(IPeerServiceDiscovery), ServiceDiscoveryFactory);
+		}
+
+		private IBlockStore BlockIndexFactory(IServiceProvider provider)
+		{
+			UnrealCloudDDCSettings settings = provider.GetService<IOptionsMonitor<UnrealCloudDDCSettings>>()!.CurrentValue!;
+			switch (settings.BuildStoreImplementation)
+			{
+				case UnrealCloudDDCSettings.BuildStoreImplementations.Memory:
+					return ActivatorUtilities.CreateInstance<MemoryBlockStore>(provider);
+				case UnrealCloudDDCSettings.BuildStoreImplementations.Scylla:
+					return ActivatorUtilities.CreateInstance<ScyllaBlockStore>(provider);
+				default:
+					throw new NotImplementedException($"Unknown build index implementation: {settings.BuildStoreImplementation}");
+			}
+		}
+
+		private IBuildStore BuildStoreFactory(IServiceProvider provider)
+		{
+			UnrealCloudDDCSettings settings = provider.GetService<IOptionsMonitor<UnrealCloudDDCSettings>>()!.CurrentValue!;
+			switch (settings.BuildStoreImplementation)
+			{
+				case UnrealCloudDDCSettings.BuildStoreImplementations.Memory:
+					return ActivatorUtilities.CreateInstance<MemoryBuildStore>(provider);
+				case UnrealCloudDDCSettings.BuildStoreImplementations.Scylla:
+					return ActivatorUtilities.CreateInstance<ScyllaBuildStore>(provider);
+				default:
+					throw new NotImplementedException($"Unknown build store implementation: {settings.BuildStoreImplementation}");
+			}
 		}
 
 		private IBlobIndex BlobIndexFactory(IServiceProvider provider)
@@ -510,6 +544,9 @@ namespace Jupiter
 					if (s3Settings.ForceAWSPathStyle)
 					{
 						c.ForcePathStyle = true;
+						// this works around a issue with presigned urls when using minio to emulate S3 due to AWS SDK not defaulting to signature v4 for presigned urls outside of us-east-1
+						// see https://github.com/minio/minio/issues/19887
+						AWSConfigsS3.UseSignatureVersion4 = true;
 					}
 
 					if (s3Settings.UseArnRegion.HasValue)

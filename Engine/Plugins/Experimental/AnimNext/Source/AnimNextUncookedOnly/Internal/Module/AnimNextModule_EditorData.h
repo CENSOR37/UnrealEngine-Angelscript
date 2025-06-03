@@ -3,11 +3,11 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "AnimNextController.h"
 #include "RigVMModel/RigVMGraph.h"
 #include "AnimNextEdGraph.h"
 #include "DataInterface/AnimNextDataInterface_EditorData.h"
 #include "AnimNextExecuteContext.h"
+#include "Module/RigVMTrait_ModuleEventDependency.h"
 #include "AnimNextModule_EditorData.generated.h"
 
 class UAnimNextModule;
@@ -47,20 +47,23 @@ class UAnimNextModule_EditorData : public UAnimNextDataInterface_EditorData
 	friend class FAnimationAnimNextEditorTest_GraphTraitOperations;
 	friend class FAnimationAnimNextRuntimeTest_GraphExecute;
 	friend class FAnimationAnimNextRuntimeTest_GraphExecuteLatent;
+	friend class FAnimationAnimNextEditorTest_GraphManifest;
 
 private:
-	// UObject interface
-	virtual void PostLoad() override;
-
 	// UAnimNextRigVMAssetEditorData interface
-	virtual TSubclassOf<URigVMController> GetControllerClass() const override { return UAnimNextController::StaticClass(); }
 	virtual UScriptStruct* GetExecuteContextStruct() const override { return FAnimNextExecuteContext::StaticStruct(); }
 	virtual TConstArrayView<TSubclassOf<UAnimNextRigVMAssetEntry>> GetEntryClasses() const override;
 	virtual void RecompileVM() override;
-	virtual void GetProgrammaticGraphs(const FRigVMCompileSettings& InSettings, TArray<URigVMGraph*>& OutGraphs) override;
+	virtual void OnPreCompileAsset(FRigVMCompileSettings& InSettings) override;
+	virtual void OnPreCompileGetProgrammaticGraphs(const FRigVMCompileSettings& InSettings, FAnimNextGetGraphCompileContext& OutCompileContext) override;
+	virtual void OnPreCompileProcessGraphs(const FRigVMCompileSettings& InSettings, FAnimNextProcessGraphCompileContext& OutCompileContext) override;
 	virtual void CustomizeNewAssetEntry(UAnimNextRigVMAssetEntry* InNewEntry) const override;
 
 private:
 	UPROPERTY()
 	TArray<TObjectPtr<UAnimNextEdGraph>> Graphs_DEPRECATED;
+
+	// All dependencies that should be set up when the module initializes
+	UPROPERTY(EditAnywhere, Category = "Dependencies", NoClear, meta=(ExcludeBaseStruct))
+	TArray<TInstancedStruct<FRigVMTrait_ModuleEventDependency>> Dependencies;
 };

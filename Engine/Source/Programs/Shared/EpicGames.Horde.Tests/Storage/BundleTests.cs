@@ -2,7 +2,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -112,9 +111,7 @@ namespace EpicGames.Horde.Tests.Storage
 
 		private static async Task TestBufferlessReadsAsync(ChunkedDataNodeRef nodeRef, ReadOnlyMemory<byte> expected)
 		{
-			using MemoryStream memoryStream = new MemoryStream();
-			await ChunkedDataNode.CopyToStreamAsync(nodeRef.Handle, memoryStream, default);
-			ReadOnlyMemory<byte> read = memoryStream.ToArray().AsMemory();
+			ReadOnlyMemory<byte> read = await nodeRef.ReadAllBytesAsync();
 			Assert.IsTrue(read.Span.SequenceEqual(expected.Span));
 		}
 

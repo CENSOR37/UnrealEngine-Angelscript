@@ -4,7 +4,6 @@
 #include "Misc/App.h"
 #include "InputCoreTypes.h"
 #include "Engine/EngineTypes.h"
-#include "Components/RuntimeVirtualTextureComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "LandscapeToolInterface.h"
@@ -42,53 +41,6 @@ const int32 FNoiseParameter::Permutations[256] =
 	49, 192, 214, 31, 181, 199, 106, 157, 184, 84, 204, 176, 115, 121, 50, 45, 127, 4, 150, 254,
 	138, 236, 205, 93, 222, 114, 67, 29, 24, 72, 243, 141, 128, 195, 78, 66, 215, 61, 156, 180
 };
-
-namespace
-{
-	/** Helper function to invalidate the runtime virtual texture data associated with the passed in landscape region. */
-	void DirtyRuntimeVirtualTextureForLandscapeArea(ULandscapeInfo* LandscapeInfo, int32 X1, int32 Y1, int32 X2, int32 Y2)
-	{
-		FBox DirtyWorldBounds(ForceInit);
-
-		// Iterate touched components to find touched runtime virtual textures.
-		TSet<ULandscapeComponent*> Components;
-		LandscapeInfo->GetComponentsInRegion(X1 + 1, Y1 + 1, X2 - 1, Y2 - 1, Components);
-
-		TArray<URuntimeVirtualTexture*> RuntimeVirtualTextures;
-		for (ULandscapeComponent* Component : Components)
-		{
-			ALandscapeProxy* Landscape = Component->GetLandscapeProxy();
-			if (Landscape != nullptr && Landscape->RuntimeVirtualTextures.Num() > 0)
-			{
-				for (URuntimeVirtualTexture* RuntimeVirtualTexture : Landscape->RuntimeVirtualTextures)
-				{
-					RuntimeVirtualTextures.AddUnique(RuntimeVirtualTexture);
-				}
-
-				// Also accumulate bounds in world space.
-				const int32 LocalX1 = FMath::Max(X1, Component->GetSectionBase().X) - Component->GetSectionBase().X;
-				const int32 LocalY1 = FMath::Max(Y1, Component->GetSectionBase().Y) - Component->GetSectionBase().Y;
-				const int32 LocalX2 = FMath::Min(X2, Component->GetSectionBase().X + LandscapeInfo->ComponentSizeQuads) - Component->GetSectionBase().X;
-				const int32 LocalY2 = FMath::Min(Y2, Component->GetSectionBase().Y + LandscapeInfo->ComponentSizeQuads) - Component->GetSectionBase().Y;
-				const FBox LocalDirtyBounds(FVector(LocalX1, LocalY1, 0), FVector(LocalX2, LocalY2, 1));
-
-				DirtyWorldBounds += LocalDirtyBounds.TransformBy(Component->GetComponentToWorld());
-			}
-		}
-
-		// Find matching runtime virtual texture components and invalidate dirty region.
-		if (RuntimeVirtualTextures.Num() > 0)
-		{
-			for (TObjectIterator<URuntimeVirtualTextureComponent> It(/*AdditionalExclusionFlags = */RF_ClassDefaultObject, /*bIncludeDerivedClasses = */true, /*InInternalExclusionFlags = */EInternalObjectFlags::Garbage); It; ++It)
-			{
-				if (It->GetVirtualTexture() != nullptr && RuntimeVirtualTextures.Contains(It->GetVirtualTexture()))
-				{
-					It->Invalidate(FBoxSphereBounds(DirtyWorldBounds));
-				}
-			}
-		}
-	}
-}
 
 // 
 // FLandscapeToolPaintBase
@@ -151,16 +103,13 @@ class FLandscapeToolStrokePaint : public FLandscapeToolStrokePaintBase<FWeightma
 	bool bIsAllowListMode;
 	bool bAddToAllowList;
 public:
-	// Heightmap sculpt tool will continuously sculpt in the same location, weightmap paint tool doesn't
-	enum { UseContinuousApply = false };
 
 	FLandscapeToolStrokePaint(FEdModeLandscape* InEdMode, FEditorViewportClient* InViewportClient, const FLandscapeToolTarget& InTarget)
 		: Super(InEdMode, InViewportClient, InTarget)
 		, bIsAllowListMode(EdMode->UISettings->PaintingRestriction == ELandscapeLayerPaintingRestriction::UseComponentAllowList &&
 		                   (InViewportClient->Viewport->KeyState(EKeys::Equals) || InViewportClient->Viewport->KeyState(EKeys::Hyphen)))
 		, bAddToAllowList(bIsAllowListMode && InViewportClient->Viewport->KeyState(EKeys::Equals))
-	{
-	}
+	{}
 
 	void Apply(FEditorViewportClient* ViewportClient, FLandscapeBrush* Brush, const ULandscapeEditorObject* UISettings, const TArray<FLandscapeToolInteractorPosition>& InteractorPositions)
 	{
@@ -331,7 +280,7 @@ public:
 		this->Cache.Flush();
 		
 		// Dirty any runtime virtual textures that our landscape components write to.
-		DirtyRuntimeVirtualTextureForLandscapeArea(LandscapeInfo, X1, Y1, X2, Y2);
+		this->LandscapeInfo->DirtyRuntimeVirtualTextureForLandscapeArea(X1, Y1, X2, Y2);
 	}
 };
 
@@ -368,14 +317,11 @@ class FLandscapeToolStrokeErase : public FLandscapeToolStrokePaintBase<FHeightma
 	const ValueType FlattenHeight;
 
 public:
-	// Heightmap sculpt tool will continuously sculpt in the same location, weightmap paint tool doesn't
-	enum { UseContinuousApply = true };
 
 	FLandscapeToolStrokeErase(FEdModeLandscape* InEdMode, FEditorViewportClient* InViewportClient, const FLandscapeToolTarget& InTarget)
 		: Super(InEdMode, InViewportClient, InTarget)
 		, FlattenHeight(LandscapeDataAccess::GetTexHeight(0.f))
-	{
-	}
+	{}
 
 	void Apply(FEditorViewportClient* ViewportClient, FLandscapeBrush* Brush, const ULandscapeEditorObject* UISettings, const TArray<FLandscapeToolInteractorPosition>& InteractorPositions)
 	{
@@ -436,6 +382,9 @@ public:
 
 		this->Cache.SetCachedData(X1, Y1, X2, Y2, Data, UISettings->PaintingRestriction);
 		this->Cache.Flush();
+
+		// Dirty any runtime virtual textures that our landscape components write to.
+		this->LandscapeInfo->DirtyRuntimeVirtualTextureForLandscapeArea(X1, Y1, X2, Y2);
 	}
 };
 
@@ -447,13 +396,10 @@ class FLandscapeToolStrokeSculpt : public FLandscapeToolStrokePaintBase<FHeightm
 	using ValueType = ToolTarget::CacheClass::DataType;
 
 public:
-	// Heightmap sculpt tool will continuously sculpt in the same location, weightmap paint tool doesn't
-	enum { UseContinuousApply = true };
 
 	FLandscapeToolStrokeSculpt(FEdModeLandscape* InEdMode, FEditorViewportClient* InViewportClient, const FLandscapeToolTarget& InTarget)
 		: Super(InEdMode, InViewportClient, InTarget)
-	{
-	}
+	{}
 
 	virtual void SetEditLayer(const FGuid& EditLayerGUID) override
 	{
@@ -664,6 +610,9 @@ public:
 
 		this->Cache.SetCachedData(X1, Y1, X2, Y2, Data);
 		this->Cache.Flush();
+
+		// Dirty any runtime virtual textures that our landscape components write to.
+		this->LandscapeInfo->DirtyRuntimeVirtualTextureForLandscapeArea(X1, Y1, X2, Y2);
 	}
 };
 
@@ -824,11 +773,8 @@ public:
 
 		LayerDataCache.Write(X1, Y1, X2, Y2, Data, UISettings->PaintingRestriction);
 
-		if (ToolTarget::TargetType == ELandscapeToolTargetType::Weightmap)
-		{
-			// Dirty any runtime virtual textures that our landscape components write to.
-			DirtyRuntimeVirtualTextureForLandscapeArea(this->LandscapeInfo, X1, Y1, X2, Y2);
-		}
+		// Dirty any runtime virtual textures that our landscape components write to.
+		this->LandscapeInfo->DirtyRuntimeVirtualTextureForLandscapeArea(X1, Y1, X2, Y2);
 	}
 };
 
@@ -1125,11 +1071,8 @@ public:
 
 		LayerDataCache.Write(X1, Y1, X2, Y2, Data, UISettings->PaintingRestriction);
 
-		if (ToolTarget::TargetType == ELandscapeToolTargetType::Weightmap)
-		{
-			// Dirty any runtime virtual textures that our landscape components write to.
-			DirtyRuntimeVirtualTextureForLandscapeArea(this->LandscapeInfo, X1, Y1, X2, Y2);
-		}
+		// Dirty any runtime virtual textures that our landscape components write to.
+		this->LandscapeInfo->DirtyRuntimeVirtualTextureForLandscapeArea(X1, Y1, X2, Y2);
 	}
 };
 
@@ -1189,15 +1132,16 @@ public:
 
 		Super::Tick(ViewportClient, DeltaTime);
 
-		if (HeightmapFlattenPreviewComponent != nullptr)
+		const ALandscapeProxy* LandscapeProxy = this->EdMode->CurrentToolTarget.LandscapeInfo.IsValid() ? this->EdMode->CurrentToolTarget.LandscapeInfo->GetLandscapeProxy() : nullptr;
+		if ((LandscapeProxy != nullptr) && (HeightmapFlattenPreviewComponent != nullptr))
 		{
 			bool bShowGrid = this->EdMode->UISettings->bUseFlattenTarget && this->EdMode->UISettings->bShowFlattenTargetPreview;
 			HeightmapFlattenPreviewComponent->SetVisibility(bShowGrid);
 
 			// Always adjust the preview component's Z so that we react to the FlattenTarget changes in the details panel, which greatly helps eyeballing the adjustment : 
-			const FTransform LocalToWorld = this->EdMode->CurrentToolTarget.LandscapeInfo->GetLandscapeProxy()->ActorToWorld();
+			const FTransform LocalToWorld = LandscapeProxy->ActorToWorld();
 			FVector Origin = HeightmapFlattenPreviewComponent->GetRelativeLocation();
-			Origin.Z = ConvertFlattenTargetToLocalZ(/*bInReturnPreviewValueIfActive = */true);
+			Origin.Z = ConvertFlattenTargetToLocalZ(LandscapeProxy, /*bInReturnPreviewValueIfActive = */true);
 			HeightmapFlattenPreviewComponent->SetRelativeLocation(Origin, /*bSweep = */false);
 		}
 	}
@@ -1226,7 +1170,8 @@ public:
 
 		if (ViewportClient->IsLevelEditorClient())
 		{
-			if (HeightmapFlattenPreviewComponent != nullptr)
+			const ALandscapeProxy* LandscapeProxy = this->EdMode->CurrentToolTarget.LandscapeInfo.IsValid() ? this->EdMode->CurrentToolTarget.LandscapeInfo->GetLandscapeProxy() : nullptr;
+			if ((LandscapeProxy != nullptr) && (HeightmapFlattenPreviewComponent != nullptr))
 			{
 				FVector MousePosition;
 				if (this->EdMode->LandscapeMouseTrace((FEditorViewportClient*)ViewportClient, x, y, MousePosition))
@@ -1235,7 +1180,7 @@ public:
 					FVector Origin;
 					Origin.X = FMath::RoundToDouble(MousePosition.X);
 					Origin.Y = FMath::RoundToDouble(MousePosition.Y);
-					Origin.Z = ConvertFlattenTargetToLocalZ(/*bInReturnPreviewValueIfActive = */true);
+					Origin.Z = ConvertFlattenTargetToLocalZ(LandscapeProxy, /*bInReturnPreviewValueIfActive = */true);
 					HeightmapFlattenPreviewComponent->SetRelativeLocation(Origin, false);
 
 					// Clamp the value to the height map
@@ -1261,9 +1206,9 @@ public:
 
 		this->EdMode->UISettings->bFlattenEyeDropperModeMousingOverViewport = false;
 
-		if (ToolTarget::TargetType == ELandscapeToolTargetType::Heightmap)
+		ALandscapeProxy* LandscapeProxy = this->EdMode->CurrentToolTarget.LandscapeInfo.IsValid() ? this->EdMode->CurrentToolTarget.LandscapeInfo->GetLandscapeProxy() : nullptr;
+		if ((LandscapeProxy != nullptr) && (ToolTarget::TargetType == ELandscapeToolTargetType::Heightmap))
 		{
-			ALandscapeProxy* LandscapeProxy = this->EdMode->CurrentToolTarget.LandscapeInfo->GetLandscapeProxy();
 			HeightmapFlattenPreviewComponent = NewObject<UStaticMeshComponent>(LandscapeProxy, NAME_None, RF_Transient);
 			HeightmapFlattenPreviewComponent->SetStaticMesh(HeightmapFlattenPlaneMesh);
 			HeightmapFlattenPreviewComponent->SetCanEverAffectNavigation(false);
@@ -1274,9 +1219,9 @@ public:
 			HeightmapFlattenPreviewComponent->SetVisibility(bShowGrid);
 
 			// Try to set a sane initial location for the preview grid
-			const FTransform LocalToWorld = this->EdMode->CurrentToolTarget.LandscapeInfo->GetLandscapeProxy()->GetRootComponent()->GetComponentToWorld();
+			const FTransform LocalToWorld = LandscapeProxy->GetRootComponent()->GetComponentToWorld();
 			FVector Origin = FVector::ZeroVector;
-			Origin.Z = ConvertFlattenTargetToLocalZ(/*bInReturnPreviewValueIfActive = */false);
+			Origin.Z = ConvertFlattenTargetToLocalZ(LandscapeProxy, /*bInReturnPreviewValueIfActive = */false);
 			HeightmapFlattenPreviewComponent->SetRelativeLocation(Origin, false);
 		}
 	}
@@ -1298,9 +1243,9 @@ public:
 	}
 
 private:
-	double ConvertFlattenTargetToLocalZ(bool bInReturnPreviewValueIfActive) const
+	double ConvertFlattenTargetToLocalZ(const ALandscapeProxy* InLandscapeProxy, bool bInReturnPreviewValueIfActive) const
 	{
-		const FTransform LocalToWorld = this->EdMode->CurrentToolTarget.LandscapeInfo->GetLandscapeProxy()->ActorToWorld();
+		const FTransform LocalToWorld = InLandscapeProxy->ActorToWorld();
 		return (FMath::RoundToDouble((this->EdMode->UISettings->GetFlattenTarget(bInReturnPreviewValueIfActive) - LocalToWorld.GetTranslation().Z) / LocalToWorld.GetScale3D().Z * LANDSCAPE_INV_ZSCALE) - 0.1f) * LANDSCAPE_ZSCALE;
 	}
 };
@@ -1414,11 +1359,8 @@ public:
 		this->Cache.SetCachedData(X1, Y1, X2, Y2, Data, UISettings->PaintingRestriction);
 		this->Cache.Flush();
 
-		if (ToolTarget::TargetType == ELandscapeToolTargetType::Weightmap)
-		{
-			// Dirty any runtime virtual textures that our landscape components write to.
-			DirtyRuntimeVirtualTextureForLandscapeArea(this->LandscapeInfo, X1, Y1, X2, Y2);
-		}
+		// Dirty any runtime virtual textures that our landscape components write to.
+		this->LandscapeInfo->DirtyRuntimeVirtualTextureForLandscapeArea(X1, Y1, X2, Y2);
 	}
 };
 

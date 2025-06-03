@@ -6,6 +6,8 @@
 #include "UObject/Class.h"
 #include "PyWrapperEnum.generated.h"
 
+class UObjectRedirector;
+
 #if WITH_PYTHON
 
 /** Python type for FPyWrapperEnum */
@@ -58,6 +60,9 @@ struct FPyWrapperEnum : public FPyWrapperBase
 
 	/** Add the given enum entry on the given enum type (returns borrowed reference) */
 	static FPyWrapperEnum* AddEnumEntry(PyTypeObject* InType, const int64 InEnumEntryValue, const char* InEnumEntryName, const char* InEnumEntryDoc);
+
+	/** Add the given deprecated enum entry on the given enum type (returns borrowed reference) */
+	static FPyWrapperEnum* AddDeprecatedEnumEntry(PyTypeObject* InType, FPyWrapperEnum* InEnumEntry, const char* InEnumEntryName, const char* InEnumEntryDoc);
 };
 
 /** Meta-data for all Unreal exposed enum types */
@@ -121,6 +126,7 @@ class UPythonGeneratedEnum final : public UEnum, public IPythonResourceOwner
 
 public:
 	//~ UObject interface
+	static void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
 	virtual void BeginDestroy() override;
 	virtual bool IsAsset() const override
 	{
@@ -161,6 +167,8 @@ private:
 
 	/** Meta-data for this generated enum that is applied to the Python type */
 	FPyWrapperEnumMetaData PyMetaData;
+
+	TObjectPtr<UObjectRedirector> EnumRedirector;
 
 	friend class FPythonGeneratedEnumBuilder;
 

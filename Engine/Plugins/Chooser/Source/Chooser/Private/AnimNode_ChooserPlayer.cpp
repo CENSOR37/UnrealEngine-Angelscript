@@ -47,6 +47,8 @@ UAnimationAsset* FAnimNode_ChooserPlayer::ChooseAsset(const FAnimationUpdateCont
 				IPoseSearchProvider::FSearchPlayingAsset PlayingAsset;
 				PlayingAsset.Asset = GetAnimAsset();
 				PlayingAsset.AccumulatedTime = GetAccumulatedTime();
+				PlayingAsset.bMirrored = GetMirror();
+				PlayingAsset.BlendParameters = GetBlendParameters();
 
 				const IPoseSearchProvider::FSearchResult SearchResult = PoseSearchProvider->Search(Context, ChosenAssets, PlayingAsset, IPoseSearchProvider::FSearchFutureAsset() );
 				if (UAnimationAsset* SelectedAnimationAsset = Cast<UAnimationAsset>(SearchResult.SelectedAsset))
@@ -55,6 +57,7 @@ UAnimationAsset* FAnimNode_ChooserPlayer::ChooseAsset(const FAnimationUpdateCont
 					{
 						bForceBlendTo = true;
 						Settings.StartTime = SearchResult.TimeOffsetSeconds;
+						Settings.bMirror = SearchResult.bMirrored;
 					}
 					return SelectedAnimationAsset;
 				}
@@ -166,7 +169,7 @@ void FAnimNode_ChooserPlayer::UpdateAssetPlayer(const FAnimationUpdateContext& C
 		
 		FAnimNode_BlendStack_Standalone::BlendTo(Context, NewAsset, Settings.StartTime,
 			bLoop, Settings.bMirror, MirrorDataTable, Settings.BlendTime,
-			Settings.BlendProfile, Settings.BlendOption, Settings.bUseInertialBlend, FVector::Zero(), Settings.PlaybackRate, 0.f,
+			Settings.BlendProfile, Settings.BlendOption, Settings.bUseInertialBlend, NAME_None, FVector::Zero(), Settings.PlaybackRate, 0.f,
 			GetGroupName(), GetGroupRole(), GetGroupMethod());
 
 		if (!Settings.CurveOverrides.Values.IsEmpty())

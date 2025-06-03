@@ -26,7 +26,10 @@
 #include "PhysicsProxy/ClusterUnionPhysicsProxy.h"
 #include "CoreMinimal.h"
 
-extern CHAOS_API bool bBuildGeometryForChildrenOnPT;
+namespace GeometryCollectionPhysicsProxy::Private
+{
+	extern CHAOS_API bool BuildGeometryForChildrenOnPT(const FSimulationParameters& Params);
+}
 
 namespace Chaos
 {
@@ -75,6 +78,7 @@ namespace Chaos
 	namespace CVars
 	{
 		extern CHAOS_API bool bChaosConvexSimplifyUnion;
+		extern bool bChaosEnableOverrideSingleParticleTypeToCluster;
 	}
 
 	template <typename TProxy=FGeometryCollectionPhysicsProxy>
@@ -133,21 +137,17 @@ namespace Chaos
 			return Current;
 		}
 
-		bool CVarShouldThrottleParticleRelease()
-		{
-			return (ClusteringParticleReleaseThrottlingMinCount >= 0 && ClusteringParticleReleaseThrottlingMaxCount >= 0);
-		}
-
 		// compute a ratio (between 0 and 1) of released particles to release
 		float GetRatioOfReleasedParticlesToDisable(const FRigidClustering::FRigidEvolution& Evolution)
 		{
+			const FChaosSolverDestructionSettings& DestructionSettings = Evolution.GetRigidClustering().GetDestructionSettings();
 			const FPBDRigidsSOAs& ParticleStructures = Evolution.GetParticles();
 			int32 NumActiveParticles = 0;
 			NumActiveParticles += ParticleStructures.GetSleepingGeometryCollectionArray().Num();
 			NumActiveParticles += ParticleStructures.GetDynamicGeometryCollectionArray().Num();
 
-			const int32 Range = FMath::Max(0, (ClusteringParticleReleaseThrottlingMaxCount - ClusteringParticleReleaseThrottlingMinCount));
-			const int32 OverMinCount = FMath::Max(0, (NumActiveParticles - ClusteringParticleReleaseThrottlingMinCount));
+			const int32 Range = FMath::Max(0, (DestructionSettings.ClusteringParticleReleaseThrottlingMaxCount - DestructionSettings.ClusteringParticleReleaseThrottlingMinCount));
+			const int32 OverMinCount = FMath::Max(0, (NumActiveParticles - DestructionSettings.ClusteringParticleReleaseThrottlingMinCount));
 
 			if (Range > 0)
 			{
@@ -161,7 +161,7 @@ namespace Chaos
 		template<typename TParticleContainer>
 		void GenericThrottleReleasedParticlesIfNecessary(TParticleContainer& Container, FRigidClustering& Clustering)
 		{
-			if (!CVarShouldThrottleParticleRelease())
+			if (!Clustering.ShouldThrottleParticleRelease())
 			{
 				return;
 			}
@@ -575,7 +575,25 @@ namespace Chaos
 		NewParticle->SetInternalCluster(true);
 		NewParticle->SetClusterId(ClusterId(nullptr, Children.Num()));
 		NewParticle->SetIsAnchored(false);
-		for (auto& Constituent : Children) MEvolution.DoInternalParticleInitilization(Constituent, NewParticle);
+		if (Parent)
+		{
+			NewParticle->SetGravityEnabled(Parent->GravityEnabled());
+			NewParticle->SetGravityGroupIndex(Parent->GravityGroupIndex());
+			NewParticle->SetInertiaConditioningEnabled(Parent->InertiaConditioningEnabled());
+			NewParticle->SetCCDEnabled(Parent->CCDEnabled());
+			NewParticle->SetMACDEnabled(Parent->MACDEnabled());
+			NewParticle->SetOneWayInteraction(Parent->OneWayInteraction());
+			NewParticle->SetLinearEtherDrag(Parent->LinearEtherDrag());
+			NewParticle->SetAngularEtherDrag(Parent->AngularEtherDrag());
+			NewParticle->SetInitialOverlapDepenetrationVelocity(Parent->InitialOverlapDepenetrationVelocity());
+			NewParticle->SetSleepThresholdMultiplier(Parent->SleepThresholdMultiplier());
+			NewParticle->SetIterationSettings(Parent->IterationSettings());
+		}
+
+		for (auto& Constituent : Children)
+		{
+			MEvolution.DoInternalParticleInitilization(Constituent, NewParticle);
+		}
 
 		//
 		// Update clustering data structures.
@@ -600,6 +618,7 @@ namespace Chaos
 		}
 		bool bClusterIsOneWayInteraction = true;
 		bool bClusterIsMACD = false;
+
 		for (FPBDRigidParticleHandle* Child : ChildrenArray)
 		{
 			if (FPBDRigidClusteredParticleHandle* ClusteredChild = Child->CastToClustered())
@@ -615,8 +634,11 @@ namespace Chaos
 					TopLevelClusterParentsStrained.Remove(ClusteredChild);
 				}
 
-				ClusteredChild->SetCollisionImpulses(FMath::Max(NewParticle->CollisionImpulses(), ClusteredChild->CollisionImpulses()));
-				Child->SetCollisionGroup(FMath::Min(NewParticle->CollisionGroup(), Child->CollisionGroup()));
+				NewParticle->SetCollisionImpulses(FMath::Max(NewParticle->CollisionImpulses(), ClusteredChild->CollisionImpulses()));
+
+				const int32 NewCG = NewParticle->CollisionGroup();
+				const int32 ChildCG = ClusteredChild->CollisionGroup();
+				NewParticle->SetCollisionGroup(NewCG < ChildCG ? NewCG : ChildCG);
 
 				bClusterIsOneWayInteraction &= Child->OneWayInteraction();
 				bClusterIsMACD |= Child->MACDEnabled();
@@ -766,6 +788,7 @@ namespace Chaos
 				FBreakingData& ClusterBreak = MAllClusterBreakings.AddDefaulted_GetRef();
 				ClusterBreak.Proxy = ClusteredParticle->PhysicsProxy();
 				ClusterBreak.Location = ClusteredParticle->GetX();
+				ClusterBreak.Orientation = ClusteredParticle->GetR();
 				ClusterBreak.Velocity = ClusteredParticle->GetV();
 				ClusterBreak.AngularVelocity = ClusteredParticle->GetW();
 				ClusterBreak.Mass = ClusteredParticle->M();
@@ -907,13 +930,13 @@ namespace Chaos
 			Child->SetP(Child->GetX());
 			Child->SetQf(Child->GetRf());
 
-			//todo(ocohen): for now just inherit velocity at new COM. This isn't quite right for rotation
 			//todo(ocohen): in the presence of collisions, this will leave all children with the post-collision
 			// velocity. This should be controlled by material properties so we can allow the broken pieces to
 			// maintain the clusters pre-collision velocity.
-			Child->SetVf(Child->GetVf() + ClusteredParent->GetVf());
+			const FVec3f PDiff = Child->GetP() - ClusteredParent->GetP();
+			Child->SetVf(Child->GetVf() + ClusteredParent->GetVf() + FVec3f::CrossProduct(ClusteredParent->GetWf(), PDiff));
 			Child->SetWf(Child->GetWf() + ClusteredParent->GetWf());
-			Child->SetPreVf(Child->GetPreVf() + ClusteredParent->GetPreVf());
+			Child->SetPreVf(Child->GetPreVf() + ClusteredParent->GetPreVf() + FVec3f::CrossProduct(ClusteredParent->GetPreWf(), PDiff));
 			Child->SetPreWf(Child->GetPreWf() + ClusteredParent->GetPreWf());
 
 			// We also need to do cluster book-keeping on the parent.
@@ -1100,6 +1123,13 @@ namespace Chaos
 			return ActivatedChildren;
 		}
 
+		if (CVars::bChaosEnableOverrideSingleParticleTypeToCluster)
+		{
+			// early out so components that are added from static and skeletal meshes that rely on SingleParticlePhysicsProxy will not fall to pieces immediately!
+			// TODO: This means they are currently unbreakable which is currently ok, but we may need them to have damage in the future
+			return ActivatedChildren;
+		}
+
 		// gather propagation information from the parent proxy
 		bool bUseDamagePropagation = false;
 		float BreakDamagePropagationFactor = 0.0f;
@@ -1112,7 +1142,7 @@ namespace Chaos
 			BreakDamagePropagationFactor = SimParams.BreakDamagePropagationFactor;
 			ShockDamagePropagationFactor = SimParams.ShockDamagePropagationFactor;
 			
-			if (bBuildGeometryForChildrenOnPT == false)
+			if (GeometryCollectionPhysicsProxy::Private::BuildGeometryForChildrenOnPT(SimParams) == false)
 			{
 				ConcreteGCProxy->CreateChildrenGeometry_Internal();
 			}
@@ -1625,7 +1655,7 @@ namespace Chaos
 
 	static int32 GPerAdvanceBreaksAllowed = TNumericLimits<int32>::Max();
 	FAutoConsoleVariableRef CVarPerAdvanceBreaksAllowed(TEXT("p.Chaos.Clustering.PerAdvanceBreaksAllowed"), GPerAdvanceBreaksAllowed,
-		TEXT("Number of breaks allowed to occur for each invokation of AdvanceClustering"));
+		TEXT("Number of breaks allowed to occur for each invocation of AdvanceClustering"));
 
 	static int32 GPerAdvanceBreaksRescheduleLimit = TNumericLimits<int32>::Max();
 	FAutoConsoleVariableRef CVarPerAdvanceBreaksRescheduleLimit(TEXT("p.Chaos.Clustering.PerAdvanceBreaksRescheduleLimit"), GPerAdvanceBreaksRescheduleLimit,
@@ -1822,7 +1852,7 @@ namespace Chaos
 						if (BreakingModel({ &ParticleToProcess , 1 }))
 						{
 							NumBreaks++;
-							if (NumBreaks >= GPerAdvanceBreaksAllowed)
+							if (NumBreaks >= DestructionSettings.PerAdvanceBreaksAllowed)
 							{
 								LastProcessedIndex = Index;
 								break;
@@ -1831,10 +1861,10 @@ namespace Chaos
 					}
 
 					// Add back the rest of the particles to process back in the strained array for later processing
-					if (GPerAdvanceBreaksRescheduleLimit > 0)
+					if (DestructionSettings.PerAdvanceBreaksRescheduleLimit > 0)
 					{
 						// Add back the non processed parent clusters for next tick
-						for (int32 Index = 0; Index < GPerAdvanceBreaksRescheduleLimit; Index++)
+						for (int32 Index = 0; Index < DestructionSettings.PerAdvanceBreaksRescheduleLimit; Index++)
 						{
 							const int32 ParticleToProcessIndex = Index + LastProcessedIndex + 1;
 							if (ParticleToProcessIndex >= ParticlesToProcess.Num())
@@ -3063,7 +3093,7 @@ namespace Chaos
 
 	bool FRigidClustering::ShouldThrottleParticleRelease() const
 	{
-		return CVarShouldThrottleParticleRelease();
+		return (DestructionSettings.ClusteringParticleReleaseThrottlingMinCount >= 0 && DestructionSettings.ClusteringParticleReleaseThrottlingMaxCount >= 0);
 	}
 
 	void FRigidClustering::ThrottleReleasedParticlesIfNecessary(TSet<FPBDRigidParticleHandle*>& Particles)
@@ -3074,6 +3104,36 @@ namespace Chaos
 	void FRigidClustering::ThrottleReleasedParticlesIfNecessary(TArray<FPBDRigidParticleHandle*>& Particles)
 	{
 		GenericThrottleReleasedParticlesIfNecessary(Particles, *this);
+	}
+
+	FClusterCreationParameters::EConnectionMethod ToInternalConnectionMethod(EClusterUnionMethod InMethod)
+	{
+		using ETargetEnum = FClusterCreationParameters::EConnectionMethod;
+		switch (InMethod)
+		{
+		case EClusterUnionMethod::PointImplicit:
+			return ETargetEnum::PointImplicit;
+		case EClusterUnionMethod::DelaunayTriangulation:
+			return ETargetEnum::DelaunayTriangulation;
+		case EClusterUnionMethod::MinimalSpanningSubsetDelaunayTriangulation:
+			return ETargetEnum::MinimalSpanningSubsetDelaunayTriangulation;
+		case EClusterUnionMethod::PointImplicitAugmentedWithMinimalDelaunay:
+			return ETargetEnum::PointImplicitAugmentedWithMinimalDelaunay;
+		case EClusterUnionMethod::BoundsOverlapFilteredDelaunayTriangulation:
+			return ETargetEnum::BoundsOverlapFilteredDelaunayTriangulation;
+		}
+
+		return ETargetEnum::None;
+	}
+
+	void FRigidClustering::ApplySettings(const FChaosSolverConfiguration& Settings)
+	{
+		SetClusterConnectionFactor(Settings.ClusterConnectionFactor);
+		SetClusterUnionConnectionType(ToInternalConnectionMethod(Settings.ClusterUnionConnectionType));
+		DestructionSettings.PerAdvanceBreaksAllowed = FMath::Min(Settings.DestructionSettings.PerAdvanceBreaksAllowed, GPerAdvanceBreaksAllowed);
+		DestructionSettings.PerAdvanceBreaksRescheduleLimit = FMath::Min(Settings.DestructionSettings.PerAdvanceBreaksRescheduleLimit, GPerAdvanceBreaksRescheduleLimit);
+		DestructionSettings.ClusteringParticleReleaseThrottlingMinCount = FMath::Max(Settings.DestructionSettings.ClusteringParticleReleaseThrottlingMinCount, ClusteringParticleReleaseThrottlingMinCount);
+		DestructionSettings.ClusteringParticleReleaseThrottlingMaxCount = FMath::Max(Settings.DestructionSettings.ClusteringParticleReleaseThrottlingMaxCount, ClusteringParticleReleaseThrottlingMaxCount);
 	}
 
 } // namespace Chaos

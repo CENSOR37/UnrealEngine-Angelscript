@@ -12,7 +12,9 @@
 UCLASS(collapsecategories, hidecategories=Object, DisplayName = "Reroute", MinimalAPI)
 class UMaterialExpressionReroute : public UMaterialExpressionRerouteBase
 {
-	GENERATED_UCLASS_BODY()
+	GENERATED_BODY()
+
+public:
 
 	/** Link to the input expression to be evaluated */
 	UPROPERTY()
@@ -20,13 +22,13 @@ class UMaterialExpressionReroute : public UMaterialExpressionRerouteBase
 
 	//~ Begin UMaterialExpression Interface
 #if WITH_EDITOR
+	ENGINE_API virtual void Build(MIR::FEmitter& Emitter) override;
 	ENGINE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	ENGINE_API virtual int32 CompilePreview(FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	ENGINE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 
 	ENGINE_API virtual FText GetCreationDescription() const override;
 	ENGINE_API virtual FText GetCreationName() const override;
-	ENGINE_API virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
 #endif
 	//~ End UMaterialExpression Interface
 

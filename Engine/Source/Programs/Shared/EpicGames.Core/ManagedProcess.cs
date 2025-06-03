@@ -40,8 +40,8 @@ namespace EpicGames.Core
 	{
 #pragma warning disable IDE0049 // Naming Styles
 #pragma warning disable IDE1006 // Naming Styles
-		const UInt32 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
-		const UInt32 JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x00000800;
+		const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
+		const uint JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x00000800;
 
 		[StructLayout(LayoutKind.Sequential)]
 		struct JOBOBJECT_BASIC_LIMIT_INFORMATION
@@ -128,7 +128,7 @@ namespace EpicGames.Core
 		/// <summary>
 		/// Determines support for using job objects
 		/// </summary>
-		internal static bool SupportsJobObjects => RuntimePlatform.IsWindows;
+		internal static bool SupportsJobObjects => OperatingSystem.IsWindows();
 
 		/// <summary>
 		/// Constructor
@@ -200,17 +200,12 @@ namespace EpicGames.Core
 				if (SupportsJobObjects)
 				{
 					JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accountingInformation = new JOBOBJECT_BASIC_ACCOUNTING_INFORMATION();
-					if (QueryInformationJobObject(JobHandle!, JobObjectBasicAccountingInformation, ref accountingInformation, Marshal.SizeOf(typeof(JOBOBJECT_BASIC_ACCOUNTING_INFORMATION))) == false)
+					if (QueryInformationJobObject(JobHandle!, JobObjectBasicAccountingInformation, ref accountingInformation, Marshal.SizeOf(typeof(JOBOBJECT_BASIC_ACCOUNTING_INFORMATION))))
 					{
-						throw new Win32Exception();
+						return new TimeSpan((long)accountingInformation.TotalUserTime + (long)accountingInformation.TotalKernelTime);
 					}
-
-					return new TimeSpan((long)accountingInformation.TotalUserTime + (long)accountingInformation.TotalKernelTime);
 				}
-				else
-				{
-					return new TimeSpan();
-				}
+				return new TimeSpan();
 			}
 		}
 
@@ -340,11 +335,11 @@ namespace EpicGames.Core
 		[DllImport("kernel32.dll", SetLastError = true)]
 		static extern int TerminateProcess(SafeHandleZeroOrMinusOneIsInvalid hProcess, uint uExitCode);
 
-		const UInt32 INFINITE = 0xFFFFFFFF;
-		const UInt32 WAIT_FAILED = 0xFFFFFFFF;
+		const uint INFINITE = 0xFFFFFFFF;
+		const uint WAIT_FAILED = 0xFFFFFFFF;
 
 		[DllImport("kernel32.dll", SetLastError = true)]
-		static extern UInt32 WaitForSingleObject(SafeHandleZeroOrMinusOneIsInvalid hHandle, UInt32 dwMilliseconds);
+		static extern uint WaitForSingleObject(SafeHandleZeroOrMinusOneIsInvalid hHandle, uint dwMilliseconds);
 
 		[DllImport("kernel32.dll", SetLastError = true)]
 		[return: MarshalAs(UnmanagedType.Bool)]
@@ -355,19 +350,19 @@ namespace EpicGames.Core
 			out System.Runtime.InteropServices.ComTypes.FILETIME lpUserTime);
 
 		[DllImport("kernel32.dll")]
-		static extern UInt16 GetActiveProcessorGroupCount();
+		static extern ushort GetActiveProcessorGroupCount();
 
 		[DllImport("kernel32.dll")]
-		static extern UInt32 GetActiveProcessorCount(UInt16 GroupNumber);
+		static extern uint GetActiveProcessorCount(ushort GroupNumber);
 
 		[StructLayout(LayoutKind.Sequential)]
 		class GROUP_AFFINITY
 		{
-			public UInt64 Mask;
-			public UInt16 Group;
-			public UInt16 Reserved0;
-			public UInt16 Reserved1;
-			public UInt16 Reserved2;
+			public ulong Mask;
+			public ushort Group;
+			public ushort Reserved0;
+			public ushort Reserved1;
+			public ushort Reserved2;
 		}
 
 		[DllImport("kernel32.dll", SetLastError = true)]
@@ -485,7 +480,7 @@ namespace EpicGames.Core
 		/// </summary>
 		ManagedProcessGroup? _accountingProcessGroup;
 
-		byte[] _buffer = Array.Empty<byte>();
+		byte[] _buffer = [];
 		int _bufferPos = 0;
 		int _bufferLen = 0;
 		bool _bCarriageReturn = false;
@@ -637,7 +632,7 @@ namespace EpicGames.Core
 				if (environment != null)
 				{
 					// The native format for the environment block is a sequence of null terminated strings with a final null terminator.
-					List<byte> environmentBytes = new List<byte>();
+					List<byte> environmentBytes = [];
 					foreach (KeyValuePair<string, string> pair in environment)
 					{
 						environmentBytes.AddRange(Console.OutputEncoding.GetBytes(pair.Key));
@@ -735,7 +730,7 @@ namespace EpicGames.Core
 							}
 
 							// Under heavy load (ie. spawning large number of processes, typically Clang) we see CreateProcess very occasionally failing with ERROR_ACCESS_DENIED.
-							int[] retryDelay = { 100, 200, 1000, 5000 };
+							int[] retryDelay = [100, 200, 1000, 5000];
 							for(int attemptIdx = 0; ; attemptIdx++)
 							{
 								if (CreateProcess(null, new StringBuilder("\"" + fileName + "\" " + commandLine), IntPtr.Zero, IntPtr.Zero, true, flags, environmentBlock, workingDirectory, startupInfoEx, processInfo) != 0)
@@ -1182,7 +1177,7 @@ namespace EpicGames.Core
 		{
 			// Manually read all the output lines from the stream. Using ReadToEndAsync() or ReadAsync() on the StreamReader is abysmally slow, especially
 			// for high-volume processes. Manually picking out the lines via a buffered ReadAsync() call was found to be 6x faster on 'p4 -ztag have' calls.
-			List<string> outputLines = new List<string>();
+			List<string> outputLines = [];
 			byte[] buffer = new byte[32 * 1024];
 			byte lastCharacter = 0;
 			int numBytesInBuffer = 0;
@@ -1411,7 +1406,7 @@ namespace EpicGames.Core
 		/// <returns></returns>
 		public static Dictionary<string, string> GetCurrentEnvVars()
 		{
-			Dictionary<string, string> newEnvironment = new Dictionary<string, string>();
+			Dictionary<string, string> newEnvironment = [];
 			foreach (object? envVar in Environment.GetEnvironmentVariables())
 			{
 				System.Collections.DictionaryEntry entry = (System.Collections.DictionaryEntry)envVar!;

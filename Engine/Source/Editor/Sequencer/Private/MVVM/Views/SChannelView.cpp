@@ -172,6 +172,11 @@ EViewDependentCacheFlags FChannelViewKeyCachedState::CompareTo(const FChannelVie
 		}
 	}
 
+	if (Other.NonLinearTransform.Pin() != NonLinearTransform.Pin())
+	{
+		Flags |= EViewDependentCacheFlags::ViewChanged;
+	}
+
 	if (ValidPlayRangeMin != Other.ValidPlayRangeMin || ValidPlayRangeMax != Other.ValidPlayRangeMax)
 	{
 		// The valid key ranges for the data has changed
@@ -251,7 +256,8 @@ FReply SChannelView::OnMouseButtonDown(const FGeometry& MyGeometry, const FPoint
 		HoveredKeys = KeyHotspot->Keys;
 	}
 
-	if (MouseEvent.GetEffectingButton() == EKeys::MiddleMouseButton)
+	// Create keys with middle mouse button only if there are no modifier keys down (to prevent zoom scrolling and creating keys at the same time)
+	if (!MouseEvent.GetModifierKeys().AnyModifiersDown() && MouseEvent.GetEffectingButton() == EKeys::MiddleMouseButton)
 	{
 		GEditor->BeginTransaction(LOCTEXT("CreateKey_Transaction", "Create Key"));
 
@@ -382,13 +388,13 @@ FReply SChannelView::OnMouseMove(const FGeometry& MyGeometry, const FPointerEven
 
 FReply SChannelView::OnMouseButtonUp(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
 {
-	if (MouseEvent.GetEffectingButton() == EKeys::MiddleMouseButton)
+	if (!MouseEvent.GetModifierKeys().AnyModifiersDown() && MouseEvent.GetEffectingButton() == EKeys::MiddleMouseButton)
 	{
 		TSharedPtr<FSequencer> Sequencer = LegacyGetSequencer();
 
 		// Snap keys on mouse up since we want to create keys at the exact mouse position (ie. to keep the newly created keys under the mouse 
 		// while dragging) but obey snapping rules if necessary
-		if (Sequencer->GetSequencerSettings()->GetIsSnapEnabled() && Sequencer->GetSequencerSettings()->GetSnapKeyTimesToInterval())
+		if (Sequencer->GetSequencerSettings()->GetForceWholeFrames())
 		{
 			Sequencer->SnapToFrame();
 
@@ -523,6 +529,7 @@ int32 SChannelView::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeo
 	FChannelViewKeyCachedState NewCachedState(VisibleRange, TrackArea->GetHotspot(), Model, Sequencer.Get());
 	NewCachedState.bIsChannelHovered = IsHovered();
 	NewCachedState.KeySizePx = SectionInterface->GetKeySize();
+	NewCachedState.NonLinearTransform = RelativeTimeToPixel.NonLinearTransform;
 
 	FKeyBatchParameters Params(RelativeTimeToPixel);
 	Params.CacheState = KeyRendererCache.IsSet() ? NewCachedState.CompareTo(KeyRendererCache.GetValue()) : EViewDependentCacheFlags::All;
@@ -753,10 +760,20 @@ void SChannelView::CreateKeysUnderMouse(const FVector2D& MousePosition, const FG
 		}
 
 		FScopedTransaction Transaction(LOCTEXT("CreateKeysUnderMouse", "Create keys under mouse"));
-		FAddKeyOperation::FromKeyAreas(TrackModel->GetTrackEditor().Get(), ValidKeyAreasUnderCursor).Commit(CurrentTime.FrameNumber, *LegacyGetSequencer());
+		TArray<FAddKeyResult> Results;
+		FAddKeyOperation::FromKeyAreas(TrackModel->GetTrackEditor().Get(), ValidKeyAreasUnderCursor).Commit(CurrentTime.FrameNumber, *LegacyGetSequencer(), &Results);
 
-		// Get the keys under the mouse as the newly created keys.
-		GetKeysAtPixelX(LocalSpaceMousePosition.X, OutKeys);
+		for (FAddKeyResult& Result : Results)
+		{
+			for (TViewModelPtr<FChannelModel> Channel : Model->GetDescendantsOfType<FChannelModel>(true))
+			{
+				if (Channel->GetChannel() == Result.KeyArea->GetChannel().Get())
+				{
+					OutKeys.Add(FSequencerSelectedKey(*SectionObject, Channel, Result.KeyHandle));
+					break;
+				}
+			}
+		}
 	}
 }
 

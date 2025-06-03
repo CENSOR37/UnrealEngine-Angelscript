@@ -286,10 +286,20 @@ FSurfelVisibility ComputeSurfelVisibility(
 		EmbreeRay.ray.dir_z = RayDirection.Z;
 		EmbreeRay.ray.tnear = SurfaceRayBias;
 		EmbreeRay.ray.tfar = FLT_MAX;
+		EmbreeRay.ray.mask = 0xFFFFFFFF;
 
+#if USE_EMBREE_MAJOR_VERSION >= 4
+		FEmbreeRayQueryContext EmbreeContext;
+		rtcInitRayQueryContext(&EmbreeContext);
+		RTCIntersectArguments args;
+		rtcInitIntersectArguments(&args);
+		args.context = &EmbreeContext;
+		rtcIntersect1(Context.EmbreeScene.Scene, &EmbreeRay, &args);
+#else
 		FEmbreeIntersectionContext EmbreeContext;
 		rtcInitIntersectContext(&EmbreeContext);
-		rtcIntersect1(Context.EmbreeScene.EmbreeScene, &EmbreeContext, &EmbreeRay);
+		rtcIntersect1(Context.EmbreeScene.Scene, &EmbreeContext, &EmbreeRay);
+#endif
 
 		if (EmbreeRay.hit.geomID != RTC_INVALID_GEOMETRY_ID && EmbreeRay.hit.primID != RTC_INVALID_GEOMETRY_ID)
 		{
@@ -391,11 +401,22 @@ void GenerateSurfelsForDirection(
 					EmbreeRay.ray.dir_z = RayDirection.Z;
 					EmbreeRay.ray.tnear = RayTNear;
 					EmbreeRay.ray.tfar = FLT_MAX;
+					EmbreeRay.ray.mask = 0xFFFFFFFF;
 
+#if USE_EMBREE_MAJOR_VERSION >= 4
+					FEmbreeRayQueryContext EmbreeContext;
+					rtcInitRayQueryContext(&EmbreeContext);
+					EmbreeContext.SkipPrimId = SkipPrimId;
+					RTCIntersectArguments args;
+					rtcInitIntersectArguments(&args);
+					args.context = &EmbreeContext;
+					rtcIntersect1(Context.EmbreeScene.Scene, &EmbreeRay, &args);
+#else
 					FEmbreeIntersectionContext EmbreeContext;
 					rtcInitIntersectContext(&EmbreeContext);
 					EmbreeContext.SkipPrimId = SkipPrimId;
-					rtcIntersect1(Context.EmbreeScene.EmbreeScene, &EmbreeContext, &EmbreeRay);
+					rtcIntersect1(Context.EmbreeScene.Scene, &EmbreeContext, &EmbreeRay);
+#endif
 
 					if (EmbreeRay.hit.geomID != RTC_INVALID_GEOMETRY_ID && EmbreeRay.hit.primID != RTC_INVALID_GEOMETRY_ID)
 					{
@@ -653,11 +674,7 @@ void InitSurfelScene(
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(GenerateSurfels);
 
-	const uint32 NumSourceVertices = Context.EmbreeScene.Geometry.VertexArray.Num();
-	const uint32 NumSourceIndices = Context.EmbreeScene.Geometry.IndexArray.Num();
-	const int32 NumSourceTriangles = NumSourceIndices / 3;
-
-	if (NumSourceTriangles == 0)
+	if (Context.EmbreeScene.NumTrianglesTotal == 0)
 	{
 		return;
 	}
@@ -866,11 +883,10 @@ void BuildSurfelClusters(const FBox& MeshBounds, const FGenerateCardMeshContext&
 
 			FSurfelCluster TempCluster;
 			BuildCluster(/*NearPlane*/ 0, SurfelScenePerDirection, SurfelAssignedToAnyCluster, TempCluster);
-			bool bCanAddCluster = TempCluster.IsValid(ClusteringParams);
-			if (bCanAddCluster)
+
+			if (TempCluster.IsValid(ClusteringParams))
 			{
 				CommitCluster(Clusters, SurfelAssignedToAnyCluster, TempCluster);
-				bCanAddCluster = true;
 			}
 
 			// Assume that two sided is foliage and revert to a simpler box projection
@@ -878,6 +894,7 @@ void BuildSurfelClusters(const FBox& MeshBounds, const FGenerateCardMeshContext&
 			{
 				FSurfelCluster BestCluster;
 
+				bool bCanAddCluster = true;
 				while (bCanAddCluster)
 				{
 					BestCluster.Init(-1);
@@ -1051,11 +1068,7 @@ void BuildMeshCards(const FBox& MeshBounds, const FGenerateCardMeshContext& Cont
 
 bool FMeshUtilities::GenerateCardRepresentationData(
 	FString MeshName,
-	const FSourceMeshDataForDerivedDataTask& SourceMeshData,
-	const FStaticMeshLODResources& LODModel,
-	class FQueuedThreadPool& ThreadPool,
-	const TArray<FSignedDistanceFieldBuildSectionData>& SectionData,
-	const FBoxSphereBounds& Bounds,
+	const FMeshDataForDerivedDataTask& MeshData,
 	const FDistanceFieldVolumeData* DistanceFieldVolumeData,
 	int32 MaxLumenMeshCards,
 	bool bGenerateAsIfTwoSided,
@@ -1073,24 +1086,25 @@ bool FMeshUtilities::GenerateCardRepresentationData(
 		const bool bIncludeTranslucentTriangles = true; 
 
 		FEmbreeScene EmbreeScene;
-		MeshRepresentation::SetupEmbreeScene(MeshName,
-			SourceMeshData,
-			LODModel,
-			SectionData,
-			bGenerateAsIfTwoSided,
-			bIncludeTranslucentTriangles,
-			EmbreeScene);
+		MeshRepresentation::SetupEmbreeScene(MeshName, bGenerateAsIfTwoSided, EmbreeScene);
 
-		if (!EmbreeScene.EmbreeScene)
+		if (!EmbreeScene.Scene)
 		{
 			return false;
 		}
 
+		if (!MeshRepresentation::AddMeshDataToEmbreeScene(EmbreeScene, MeshData, bIncludeTranslucentTriangles))
+		{
+			return false;
+		}
+
+		EmbreeScene.Commit();
+
 		FGenerateCardMeshContext Context(MeshName, EmbreeScene, OutData);
 
 		// Note: must operate on the SDF bounds when available, because SDF generation can expand the mesh's bounds
-		const FBox BuildCardsBounds = DistanceFieldVolumeData && DistanceFieldVolumeData->LocalSpaceMeshBounds.IsValid ? FBox(DistanceFieldVolumeData->LocalSpaceMeshBounds) : Bounds.GetBox();
-		BuildMeshCards(BuildCardsBounds, Context, MaxLumenMeshCards, OutData);
+		const FBox3f BuildCardsBounds = DistanceFieldVolumeData && DistanceFieldVolumeData->LocalSpaceMeshBounds.IsValid ? DistanceFieldVolumeData->LocalSpaceMeshBounds : MeshData.Bounds.GetBox();
+		BuildMeshCards(FBox(BuildCardsBounds), Context, MaxLumenMeshCards, OutData);
 
 		MeshRepresentation::DeleteEmbreeScene(EmbreeScene);
 
@@ -1100,7 +1114,7 @@ bool FMeshUtilities::GenerateCardRepresentationData(
 			UE_LOG(LogMeshUtilities, Log, TEXT("Finished mesh card build in %.1fs %s tris:%d surfels:%d"),
 				TimeElapsed,
 				*MeshName,
-				EmbreeScene.NumIndices / 3,
+				EmbreeScene.NumTrianglesTotal,
 				OutData.MeshCardsBuildData.DebugData.NumSurfels);
 		}
 	}

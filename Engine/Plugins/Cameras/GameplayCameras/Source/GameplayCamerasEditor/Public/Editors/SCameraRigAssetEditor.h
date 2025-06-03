@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include "Compat/EditorCompat.h"
+#include "Core/CameraRigAsset.h"
 #include "CoreTypes.h"
 #include "GraphEditor.h"
 #include "Templates/SharedPointerFwd.h"
@@ -12,7 +14,6 @@ class FAssetEditorToolkit;
 class IDetailsView;
 class SBox;
 class SObjectTreeGraphEditor;
-class UCameraRigAsset;
 class UEdGraphNode;
 class UObjectTreeGraph;
 struct FObjectTreeGraphConfig;
@@ -35,7 +36,9 @@ enum class ECameraRigAssetEditorMode
  * This implements only the dual-graph editor, for the node hierarchy and transitions.
  * The rest of the UI such as the details view or the toolbox aren't included here.
  */
-class SCameraRigAssetEditor : public SCompoundWidget
+class SCameraRigAssetEditor 
+	: public SCompoundWidget
+	, public ICameraObjectEventHandler
 {
 public:
 
@@ -81,7 +84,12 @@ public:
 	/** Removes a previous added callback. */
 	void RemoveOnAnyGraphChanged(FDelegateHandle InDelegateHandle);
 	/** Removes a previous added callback. */
-	void RemoveOnAnyGraphChanged(const void* InUserObject);
+	void RemoveOnAnyGraphChanged(FDelegateUserObjectConst InUserObject);
+
+protected:
+
+	// ICameraObjectEventHandler interface.
+	virtual void OnCameraObjectInterfaceChanged() override;
 
 protected:
 
@@ -97,13 +105,20 @@ protected:
 	FText GetCameraRigAssetName(UObjectTreeGraph* ForGraph) const;
 	bool IsGraphEditorEnabled() const;
 
+	bool FindAndJumpToObjectNode(UObject* InObject, ECameraRigAssetEditorMode InEditorMode);
+
 private:
 
 	/** The asset being edited */
 	TObjectPtr<UCameraRigAsset> CameraRigAsset;
 
+	/** Event handler */
+	TCameraEventHandler<ICameraObjectEventHandler> EventHandler;
+
+	/** Reference to the details view */
 	TSharedPtr<IDetailsView> DetailsView;
 
+	/** Reference to the owning asset editor */
 	TWeakPtr<FAssetEditorToolkit> AssetEditorToolkit;
 
 	/** The node hierarchy graph */

@@ -82,12 +82,15 @@ public class ApplicationCore : ModuleRules
 			
 			//Need to add this as BackgroundHTTP files can end up doing work directly from our AppDelegate in iOS and thus we need acccess to correct file locations to save these very early.
 			PrivateDependencyModuleNames.Add("BackgroundHTTPFileHash");
+			PrivateDependencyModuleNames.Add("CoreUObject");
 		}
 		else if (Target.Platform == UnrealTargetPlatform.Android)
 		{
 			PrivateIncludePathModuleNames.AddRange(
 				new string[] {
-					"Launch"
+					"Launch",
+					"Media",
+					"VulkanRHI"
 				}
 			);
 		}
@@ -97,6 +100,6 @@ public class ApplicationCore : ModuleRules
 			throw new System.Exception("ApplicationCore cannot be used when Target.bCompileAgainstApplicationCore = false.");
 		}
 
-		UnsafeTypeCastWarningLevel = WarningLevel.Error;
+		CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Error;
 	}
 }

@@ -123,7 +123,7 @@ struct TSimplePropertyNetSerializerInfo : public FPropertyNetSerializerInfo
 	virtual FNetSerializerConfig* BuildNetSerializerConfig(void* NetSerializerConfigBuffer, const FProperty* Property) const override { return new (NetSerializerConfigBuffer) ConfigType; }
 };
 
-// Helper to implement simple default PropetyNetSerializerInfo for structs
+// Helper to implement simple default PropertyNetSerializerInfo for structs
 struct FNamedStructPropertyNetSerializerInfo : public TSimplePropertyNetSerializerInfo<FStructProperty>
 {
 	typedef TSimplePropertyNetSerializerInfo<FStructProperty> Super;
@@ -155,12 +155,16 @@ private:
 };
 
 struct FLastResortPropertyNetSerializerInfo : public FPropertyNetSerializerInfo
-{		
+{
 	IRISCORE_API virtual const FFieldClass* GetPropertyTypeClass() const override;
 	IRISCORE_API virtual bool IsSupported(const FProperty* Property) const override;
 	IRISCORE_API virtual const FNetSerializer* GetNetSerializer(const FProperty* Property) const override final;
 	IRISCORE_API virtual bool CanUseDefaultConfig(const FProperty* Property) const override final;
 	IRISCORE_API virtual FNetSerializerConfig* BuildNetSerializerConfig(void* NetSerializerConfigBuffer, const FProperty* Property) const override final;
+
+protected:
+	// If set this class should not be included in the default state hash.
+	bool bExcludeFromDefaultStateHash = false;
 };
 
 struct FNamedStructLastResortPropertyNetSerializerInfo final : public FLastResortPropertyNetSerializerInfo

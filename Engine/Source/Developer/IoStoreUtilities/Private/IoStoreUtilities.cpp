@@ -592,7 +592,7 @@ struct FReleasedPackages
 	TMap<FPackageId, FName> PackageIdToName;
 };
 
-static void LoadKeyChain(const TCHAR* CmdLine, FKeyChain& OutCryptoSettings)
+[[nodiscard]] static bool LoadKeyChain(const TCHAR* CmdLine, FKeyChain& OutCryptoSettings)
 {
 	OutCryptoSettings.SetSigningKey(InvalidRSAKeyHandle);
 	OutCryptoSettings.GetEncryptionKeys().Empty();
@@ -601,8 +601,16 @@ static void LoadKeyChain(const TCHAR* CmdLine, FKeyChain& OutCryptoSettings)
 	FString CryptoKeysCacheFilename;
 	if (FParse::Value(CmdLine, TEXT("cryptokeys="), CryptoKeysCacheFilename))
 	{
-		UE_LOG(LogIoStore, Display, TEXT("Parsing crypto keys from a crypto key cache file '%s'"), *CryptoKeysCacheFilename);
-		KeyChainUtilities::LoadKeyChainFromFile(CryptoKeysCacheFilename, OutCryptoSettings);
+		if(IFileManager::Get().FileExists(*CryptoKeysCacheFilename))
+		{
+			UE_LOG(LogIoStore, Display, TEXT("Parsing crypto keys from a crypto key cache file '%s'"), *CryptoKeysCacheFilename);
+			KeyChainUtilities::LoadKeyChainFromFile(CryptoKeysCacheFilename, OutCryptoSettings);
+		}
+		else
+		{
+			UE_LOG(LogIoStore, Error, TEXT("Unable to parse crypto keys as the cache file '%s' does not exist!"), *CryptoKeysCacheFilename);
+			return false;
+		}
 	}
 	else if (FParse::Param(CmdLine, TEXT("encryptionini")))
 	{
@@ -622,7 +630,7 @@ static void LoadKeyChain(const TCHAR* CmdLine, FKeyChain& OutCryptoSettings)
 
 			if (!bDataCryptoRequired)
 			{
-				return;
+				return true;
 			}
 
 			FConfigFile ConfigFile;
@@ -746,7 +754,8 @@ static void LoadKeyChain(const TCHAR* CmdLine, FKeyChain& OutCryptoSettings)
 			// Error checking
 			if (EncryptionKeyString.Len() < RequiredKeyLength)
 			{
-				UE_LOG(LogIoStore, Fatal, TEXT("AES encryption key must be %d characters long"), RequiredKeyLength);
+				UE_LOG(LogIoStore, Error, TEXT("AES encryption key must be %d characters long"), RequiredKeyLength);
+				return false;
 			}
 
 			if (EncryptionKeyString.Len() > RequiredKeyLength)
@@ -757,7 +766,8 @@ static void LoadKeyChain(const TCHAR* CmdLine, FKeyChain& OutCryptoSettings)
 
 			if (!FCString::IsPureAnsi(*EncryptionKeyString))
 			{
-				UE_LOG(LogIoStore, Fatal, TEXT("AES encryption key must be a pure ANSI string!"));
+				UE_LOG(LogIoStore, Error, TEXT("AES encryption key must be a pure ANSI string!"));
+				return false;
 			}
 
 			const auto AsAnsi = StringCast<ANSICHAR>(*EncryptionKeyString);
@@ -776,6 +786,8 @@ static void LoadKeyChain(const TCHAR* CmdLine, FKeyChain& OutCryptoSettings)
 		FGuid::Parse(EncryptionKeyOverrideGuidString, EncryptionKeyOverrideGuid);
 	}
 	OutCryptoSettings.SetPrincipalEncryptionKey(OutCryptoSettings.GetEncryptionKeys().Find(EncryptionKeyOverrideGuid));
+
+	return true;
 }
 
 struct FContainerSourceFile 
@@ -1051,6 +1063,21 @@ struct FFileOrderMap
 	}
 };
 
+enum class EFallbackOrderMode
+{
+	LoadOrder, // Default fallback ordering. Uses LoadOrder dependency ordering
+	AlphabeticalClustered, // As above but clusters are sorted alphabetically at the end for improved patching stability
+	Alphabetical // Pure alphabetical fallback ordering. Best for patching stability but not optimized to reduce seeks
+};
+
+struct FIoStoreOrderingOptions
+{
+	bool bClusterByOrderFilePriority = false;
+	bool bAlphaSortClusterPackageLists = false;
+
+	EFallbackOrderMode FallbackOrderMode = EFallbackOrderMode::LoadOrder;
+};
+
 struct FIoStoreArguments
 {
 	FString GlobalContainerPath;
@@ -1070,10 +1097,10 @@ struct FIoStoreArguments
 	FReleasedPackages ReleasedPackages;
 	TUniquePtr<FCookedPackageStore> PackageStore;
 	TUniquePtr<FIoBuffer> ScriptObjects;
+	FIoStoreOrderingOptions OrderingOptions;
 	bool bSign = false;
 	bool bRemapPluginContentToGame = false;
 	bool bCreateDirectoryIndex = true;
-	bool bClusterByOrderFilePriority = false;
 	bool bFileRegions = false;
 	EAssetRegistryWritebackMethod WriteBackMetadataToAssetRegistry = EAssetRegistryWritebackMethod::Disabled;
 	bool bWritePluginSizeSummaryJsons = false; // Only valid if WriteBackMetadataToAssetRegistry != Disabled.
@@ -1131,7 +1158,7 @@ public:
 		OutputArchive.Reset(IFileManager::Get().CreateFileWriter(OutputFilename));
 		if (OutputArchive.IsValid())
 		{
-			OutputArchive->Logf(TEXT("OrderInContainer, ChunkId, PackageId, PackageName, Filename, ContainerName, Offset, OffsetOnDisk, Size, CompressedSize, Hash, ChunkType, ClassType"));
+			OutputArchive->Logf(TEXT("OrderInContainer, ChunkId, PackageId, PackageName, Filename, ContainerName, Offset, OffsetOnDisk, Size, CompressedSize, Hash, ChunkType, ClassType, PakChunk, Platform, InstallType"));
 		}
 	}
 
@@ -1139,7 +1166,28 @@ public:
 	{
 		if (OutputArchive.IsValid())
 		{
-			OutputArchive->Logf(TEXT("%d, %s, 0x%s, %s, %s, %s, %lld, %lld, %lld, %lld, 0x%s, %s, %s"),
+			FString PakChunk = TEXT("global");
+			FString Platform = TEXT("Unknown");
+			FString InstallType = TEXT("Installed");
+
+			// Extract the PakChunk name and the Platform from the container name
+			ContainerName.Split(TEXT("-"), &PakChunk, &Platform);
+
+			// Determine the Install Type
+			if (ContainerName.Contains(TEXT("iad")))
+			{
+				InstallType = TEXT("IAD");
+			}
+			else if (ContainerName.Contains(TEXT("ondemand")))
+			{
+				InstallType = TEXT("IAS");
+			}
+			else if (ContainerName.Contains(TEXT("optional")))
+			{
+				InstallType = TEXT("Optional");
+			}
+			
+			OutputArchive->Logf(TEXT("%d, %s, 0x%s, %s, %s, %s, %lld, %lld, %lld, %lld, 0x%s, %s, %s, %s, %s, %s"),
 				Index,
 				*LexToString(Info.Id),
 				*LexToString(PackageId),
@@ -1152,7 +1200,10 @@ public:
 				Info.CompressedSize,
 				*LexToString(Info.ChunkHash),
 				*LexToString(Info.ChunkType),
-				*ClassType
+				*ClassType,
+				*PakChunk,
+				*Platform,
+				*InstallType
 			);
 		}
 	}	
@@ -1323,8 +1374,7 @@ static void AssignPackagesDiskOrder(
 	const TArray<FCookedPackage*>& Packages,
 	const TArray<FFileOrderMap>& OrderMaps,
 	const FPackageIdMap& PackageIdMap,
-	bool bClusterByOrderFilePriority
-	)
+	const FIoStoreOrderingOptions& OrderingOptions )
 {
 	IOSTORE_CPU_SCOPE(AssignPackagesDiskOrder);
 
@@ -1362,12 +1412,33 @@ static void AssignPackagesDiskOrder(
 	{
 		PriorityOrderMaps.Add(&Map);
 	}
-	Algo::StableSortBy(PriorityOrderMaps, [](const FFileOrderMap* Map) { return Map->Priority; }, TGreater<int32>());
 
 	// Create a fallback order map to avoid null checks later
 	// Lowest priority, last index
 	FFileOrderMap FallbackOrderMap(MIN_int32, MAX_int32);
 	FallbackOrderMap.Name = TEXT("Fallback");
+
+	// Generate a simple alphabetically sorted fallback order if requested
+	if (OrderingOptions.FallbackOrderMode == EFallbackOrderMode::Alphabetical)
+	{
+		TArray<FName> SortedPackageNames;
+		SortedPackageNames.Reserve(Packages.Num());
+		for (FCookedPackage* Package : Packages)
+		{
+			SortedPackageNames.Add(Package->PackageName);
+		}
+
+		Algo::Sort(SortedPackageNames, FNameLexicalLess());
+
+		int64 SortIndex = 0;
+		for (FName PackageName : SortedPackageNames)
+		{
+			FallbackOrderMap.PackageNameToOrder.Add(PackageName, SortIndex++);
+		}
+		PriorityOrderMaps.Add(&FallbackOrderMap);
+	}
+
+	Algo::StableSortBy(PriorityOrderMaps, [](const FFileOrderMap* Map) { return Map->Priority; }, TGreater<int32>());
 
 	TArray<FPackageAndOrder> SortedPackages;
 	SortedPackages.Reserve(Packages.Num());
@@ -1395,7 +1466,7 @@ static void AssignPackagesDiskOrder(
 	int64 LastAssignedUExpSize = 0, AssignedUExpSize = 0;
 	int64 LastAssignedBulkSize = 0, AssignedBulkSize = 0;
 
-	if (bClusterByOrderFilePriority)
+	if (OrderingOptions.bClusterByOrderFilePriority)
 	{
 		// Sort by priority of the order map
 		Algo::Sort(SortedPackages, [](const FPackageAndOrder& A, const FPackageAndOrder& B) {
@@ -1468,6 +1539,13 @@ static void AssignPackagesDiskOrder(
 			Clusters.Add(Cluster);
 			ProcessStack.Push(Entry.Package);
 
+			bool bDoClustering = true;
+			if (OrderingOptions.FallbackOrderMode == EFallbackOrderMode::Alphabetical && Entry.OrderMap == &FallbackOrderMap)
+			{
+				// Disable clustering if we're doing alphabetical fallback ordering
+				bDoClustering = false;
+			}
+
 			int64 ClusterBytes = 0;
 			while (ProcessStack.Num())
 			{
@@ -1480,18 +1558,22 @@ static void AssignPackagesDiskOrder(
 					ClusterBytes += PackageToProcess->UExpSize;
 					AssignedUExpSize += PackageToProcess->UExpSize;
 					AssignedBulkSize += PackageToProcess->TotalBulkDataSize;
-					
-					for (const FPackageId& ReferencedPackageId : PackageToProcess->PackageStoreEntry.ImportedPackageIds)
+
+					if (bDoClustering)
 					{
-						FCookedPackage* FindReferencedPackage = PackageIdMap.FindRef(ReferencedPackageId);
-						if (FindReferencedPackage)
+						// Add referenced dependencies to the package
+						for (const FPackageId& ReferencedPackageId : PackageToProcess->PackageStoreEntry.ImportedPackageIds)
 						{
-							ProcessStack.Push(FindReferencedPackage);
+							FCookedPackage* FindReferencedPackage = PackageIdMap.FindRef(ReferencedPackageId);
+							if (FindReferencedPackage)
+							{
+								ProcessStack.Push(FindReferencedPackage);
+							}
 						}
 					}
 				}
 			}
-
+			// This is all just for stats, to compute the "NumClustersToRead" column of the CSV, an approximation of seeks per cluster:
 			for (FCookedPackage* Package : Cluster->Packages)
 			{
 				int64 BytesToRead = 0;
@@ -1549,17 +1631,34 @@ static void AssignPackagesDiskOrder(
 
 	check(AssignedPackages.Num() == Packages.Num());
 	
-	if (bClusterByOrderFilePriority)
+	// Sort the clusters 
+	if (OrderingOptions.bClusterByOrderFilePriority)
 	{
 		Algo::StableSortBy(Clusters, [](FCluster* Cluster) { return Cluster->OrderFileIndex; });
 	}
 	
+	if (OrderingOptions.FallbackOrderMode == EFallbackOrderMode::AlphabeticalClustered)
+	{
+		// Sort the fallback order clusters alphabetically
+		Algo::StableSort(Clusters, [FallbackOrderMap](const FCluster* A, const FCluster* B) { 
+				if (A->OrderFileIndex == FallbackOrderMap.Index && B->OrderFileIndex == FallbackOrderMap.Index)
+				{
+					return A->Packages[0]->PackageName.LexicalLess(B->Packages[0]->PackageName);
+				}
+				return false;
+			});	
+	}
+
 	for (FCluster* Cluster : Clusters)
 	{
-		Algo::Sort(Cluster->Packages, [](const FCookedPackage* A, const FCookedPackage* B)
+		if (OrderingOptions.bAlphaSortClusterPackageLists)
 		{
-			return A->LoadOrder < B->LoadOrder;
-		});
+			Algo::SortBy(Cluster->Packages, [](const FCookedPackage* Package) { return Package->PackageName; }, FNameLexicalLess());
+		}
+		else
+		{
+			Algo::Sort(Cluster->Packages, [](const FCookedPackage* A, const FCookedPackage* B) { return A->LoadOrder < B->LoadOrder; });
+		}
 	}
 
 	uint64 LayoutIndex = 0;
@@ -1580,11 +1679,11 @@ static void CreateDiskLayout(
 	const TArray<FCookedPackage*>& Packages,
 	const TArray<FFileOrderMap>& OrderMaps,
 	const FPackageIdMap& PackageIdMap,
-	bool bClusterByOrderFilePriority)
+	const FIoStoreOrderingOptions& OrderingOptions)
 {
 	IOSTORE_CPU_SCOPE(CreateDiskLayout);
 
-	AssignPackagesDiskOrder(Packages, OrderMaps, PackageIdMap, bClusterByOrderFilePriority);
+	AssignPackagesDiskOrder(Packages, OrderMaps, PackageIdMap, OrderingOptions);
 
 	for (FContainerTargetSpec* ContainerTarget : ContainerTargets)
 	{
@@ -5336,7 +5435,7 @@ int32 CreateTarget(const FIoStoreArguments& Arguments, const FIoStoreWriterSetti
 		ClusterStatsCsv.CreateOutputFile(ClusterCSVPath);
 	}
 	SortPackagesInLoadOrder(Packages, PackageIdMap);
-	CreateDiskLayout(ContainerTargets, Packages, Arguments.OrderMaps, PackageIdMap, Arguments.bClusterByOrderFilePriority);
+	CreateDiskLayout(ContainerTargets, Packages, Arguments.OrderMaps, PackageIdMap, Arguments.OrderingOptions);
 
 	{
 		IOSTORE_CPU_SCOPE(AppendContainerHeaderChunks);
@@ -6221,7 +6320,10 @@ int32 ListContainer(
 bool ListIoStoreContainer(const TCHAR* CmdLine)
 {
 	FKeyChain KeyChain;
-	LoadKeyChain(CmdLine, KeyChain);
+	if (!LoadKeyChain(CmdLine, KeyChain))
+	{
+		return false;
+	}
 
 	FString ContainerPathOrWildcard;
 	if (!FParse::Value(FCommandLine::Get(), TEXT("ListContainer="), ContainerPathOrWildcard))
@@ -6452,7 +6554,10 @@ bool ListContainerBulkData(
 bool ListIoStoreContainerBulkData(const TCHAR* CmdLine)
 {
 	FKeyChain KeyChain;
-	LoadKeyChain(CmdLine, KeyChain);
+	if (!LoadKeyChain(CmdLine, KeyChain))
+	{
+		return false;
+	}
 
 	FString ContainerPathOrWildcard;
 	if (!FParse::Value(FCommandLine::Get(), TEXT("ListContainerBulkData="), ContainerPathOrWildcard))
@@ -7217,6 +7322,18 @@ namespace DescribeUtils
 				HeaderDataReader << VersioningInfo;
 			}
 
+			FZenPackageCellOffsets CellOffsets;
+			if (!PackageSummary->bHasVersioningInfo || VersioningInfo.PackageVersion >= EUnrealEngineObjectUE5Version::VERSE_CELLS)
+			{
+				HeaderDataReader << CellOffsets.CellImportMapOffset;
+				HeaderDataReader << CellOffsets.CellExportMapOffset;
+			}
+			else
+			{
+				CellOffsets.CellImportMapOffset = PackageSummary->ExportBundleEntriesOffset;
+				CellOffsets.CellExportMapOffset = PackageSummary->ExportBundleEntriesOffset;
+			}
+
 			TArray<FDisplayNameEntryId> PackageNameMap;
 			{
 				TRACE_CPUPROFILER_EVENT_SCOPE(LoadNameBatch);
@@ -7238,7 +7355,7 @@ namespace DescribeUtils
 			}
 
 			const FExportMapEntry* ExportMap = reinterpret_cast<const FExportMapEntry*>(PackageSummaryData + PackageSummary->ExportMapOffset);
-			Job.PackageDesc->Exports.SetNum((PackageSummary->ExportBundleEntriesOffset - PackageSummary->ExportMapOffset) / sizeof(FExportMapEntry));
+			Job.PackageDesc->Exports.SetNum((CellOffsets.CellImportMapOffset - PackageSummary->ExportMapOffset) / sizeof(FExportMapEntry));
 			for (int32 ExportIndex = 0; ExportIndex < Job.PackageDesc->Exports.Num(); ++ExportIndex)
 			{
 				const FExportMapEntry& ExportMapEntry = ExportMap[ExportIndex];
@@ -7501,7 +7618,7 @@ int32 Describe(
 	}
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(GenerateReport);
-		TGuardValue<ELogTimes::Type> GuardPrintLogTimes(GPrintLogTimes, ELogTimes::None);
+		TGuardValue GuardPrintLogTimes(GPrintLogTimes, ELogTimes::None);
 		TGuardValue GuardPrintLogCategory(GPrintLogCategory, false);
 		TGuardValue GuardPrintLogVerbosity(GPrintLogVerbosity, false);
 
@@ -8326,8 +8443,8 @@ bool DiffIoStoreContainer(const TCHAR* CmdLine)
 
 bool LegacyDiffIoStoreContainers(const TCHAR* InContainerFilename1, const TCHAR* InContainerFilename2, bool bInLogUniques1, bool bInLogUniques2, const FKeyChain& InKeyChain1, const FKeyChain* InKeyChain2)
 {
-	TGuardValue<ELogTimes::Type> DisableLogTimes(GPrintLogTimes, ELogTimes::None);
-	UE_LOG(LogIoStore, Log, TEXT("FileEventType, FileName, Size1, Size2"));
+	TGuardValue DisableLogTimes(GPrintLogTimes, ELogTimes::None);
+	UE_LOG(LogIoStore, Display, TEXT("FileEventType, FileName, Size1, Size2"));
 
 	TUniquePtr<FIoStoreReader> Reader1 = CreateIoStoreReader(InContainerFilename1, InKeyChain1);
 	if (!Reader1.IsValid())
@@ -8379,12 +8496,12 @@ bool LegacyDiffIoStoreContainers(const TCHAR* InContainerFilename1, const TCHAR*
 			{
 				if (FindContainer1Entry->Size != ChunkInfo.Size)
 				{
-					UE_LOG(LogIoStore, Log, TEXT("FilesizeDifferent, %s, %llu, %llu"), *ChunkInfo.FileName, FindContainer1Entry->Size, ChunkInfo.Size);
+					UE_LOG(LogIoStore, Display, TEXT("FilesizeDifferent, %s, %llu, %llu"), *ChunkInfo.FileName, FindContainer1Entry->Size, ChunkInfo.Size);
 					++NumDifferentContents;
 				}
 				else if (FindContainer1Entry->ChunkHash != ChunkInfo.ChunkHash)
 				{
-					UE_LOG(LogIoStore, Log, TEXT("ContentsDifferent, %s, %llu, %llu"), *ChunkInfo.FileName, FindContainer1Entry->Size, ChunkInfo.Size);
+					UE_LOG(LogIoStore, Display, TEXT("ContentsDifferent, %s, %llu, %llu"), *ChunkInfo.FileName, FindContainer1Entry->Size, ChunkInfo.Size);
 					++NumDifferentContents;
 				}
 				else
@@ -8398,7 +8515,7 @@ bool LegacyDiffIoStoreContainers(const TCHAR* InContainerFilename1, const TCHAR*
 				++NumUniqueContainer2;
 				if (bInLogUniques2)
 				{
-					UE_LOG(LogIoStore, Log, TEXT("UniqueToSecondContainer, %s, 0, %llu"), *ChunkInfo.FileName, ChunkInfo.Size);
+					UE_LOG(LogIoStore, Display, TEXT("UniqueToSecondContainer, %s, 0, %llu"), *ChunkInfo.FileName, ChunkInfo.Size);
 				}
 			}
 			return true;
@@ -8410,12 +8527,12 @@ bool LegacyDiffIoStoreContainers(const TCHAR* InContainerFilename1, const TCHAR*
 		++NumUniqueContainer1;
 		if (bInLogUniques1)
 		{
-			UE_LOG(LogIoStore, Log, TEXT("UniqueToFirstContainer, %s, %llu, 0"), *Entry.FileName, Entry.Size);
+			UE_LOG(LogIoStore, Display, TEXT("UniqueToFirstContainer, %s, %llu, 0"), *Entry.FileName, Entry.Size);
 		}
 	}
 
-	UE_LOG(LogIoStore, Log, TEXT("Comparison complete"));
-	UE_LOG(LogIoStore, Log, TEXT("Unique to first container: %d, Unique to second container: %d, Num Different: %d, NumEqual: %d"), NumUniqueContainer1, NumUniqueContainer2, NumDifferentContents, NumEqualContents);
+	UE_LOG(LogIoStore, Display, TEXT("Comparison complete"));
+	UE_LOG(LogIoStore, Display, TEXT("Unique to first container: %d, Unique to second container: %d, Num Different: %d, NumEqual: %d"), NumUniqueContainer1, NumUniqueContainer2, NumDifferentContents, NumEqualContents);
 	return true;
 }
 
@@ -9191,7 +9308,29 @@ static bool ParseOrderFileArguments(FIoStoreArguments& Arguments)
 		}
 	}
 
-	Arguments.bClusterByOrderFilePriority = !FParse::Param(FCommandLine::Get(), TEXT("DoNotClusterByOrderPriority"));
+	Arguments.OrderingOptions.bClusterByOrderFilePriority = !FParse::Param(FCommandLine::Get(), TEXT("DoNotClusterByOrderPriority"));
+	Arguments.OrderingOptions.bAlphaSortClusterPackageLists = FParse::Param(FCommandLine::Get(), TEXT("AlphaSortClusterPackageLists"));
+
+	FString FallbackOrderStr;
+	if (FParse::Value(FCommandLine::Get(), TEXT("-FallbackOrdering="), FallbackOrderStr))
+	{
+		if (FallbackOrderStr == TEXT("LoadOrder"))
+		{
+			Arguments.OrderingOptions.FallbackOrderMode = EFallbackOrderMode::LoadOrder;
+		}
+		else if (FallbackOrderStr == TEXT("AlphabeticalClustered"))
+		{
+			Arguments.OrderingOptions.FallbackOrderMode = EFallbackOrderMode::AlphabeticalClustered;
+		}
+		else if (FallbackOrderStr == TEXT("Alphabetical"))
+		{
+			Arguments.OrderingOptions.FallbackOrderMode = EFallbackOrderMode::Alphabetical;
+		}
+		else
+		{
+			UE_LOG(LogIoStore, Fatal, TEXT("Unrecognized fallback order '%s'."), *FallbackOrderStr);
+		}
+	}
 	
 	return true;
 }
@@ -9444,7 +9583,10 @@ int32 CreateIoStoreContainerFiles(const TCHAR* CmdLine)
 	FIoStoreArguments Arguments;
 	FIoStoreWriterSettings WriterSettings;
 
-	LoadKeyChain(FCommandLine::Get(), Arguments.KeyChain);
+	if (!LoadKeyChain(FCommandLine::Get(), Arguments.KeyChain))
+	{
+		return 1;
+	}
 	
 	ITargetPlatform* TargetPlatform = nullptr;
 	FString TargetPlatformName;
@@ -9605,41 +9747,6 @@ int32 CreateIoStoreContainerFiles(const TCHAR* CmdLine)
 			SponsorProcessIds.Add(SponsorProcessId);
 		}
 
-		FString ManifestFilename;
-		if (FParse::Value(FCommandLine::Get(), TEXT("PackageStoreManifest="), ManifestFilename))
-		{
-			TUniquePtr<FArchive> Ar(IFileManager::Get().CreateFileReader(*ManifestFilename));
-			if (Ar)
-			{
-				FCbObject ManifestObject = LoadCompactBinary(*Ar).AsObject();
-				FCbObject OplogObject;
-				FCbField ZenServerField = ManifestObject["zenserver"];
-				if (ZenServerField)
-				{
-					UE::Zen::FServiceSettings ZenServiceSettings;
-					ZenServiceSettings.ReadFromCompactBinary(ZenServerField["settings"]);
-					FString ProjectId = FString(ZenServerField["projectid"].AsString());
-					FString OplogId = FString(ZenServerField["oplogid"].AsString());
-
-					// We just want the auto launch functionality
-					UE::FZenStoreHttpClient ZenStoreClient(MoveTemp(ZenServiceSettings));
-					ZenStoreClient.InitializeReadOnly(ProjectId, OplogId);
-
-					if (!SponsorProcessIds.IsEmpty() && ZenServiceSettings.IsAutoLaunch() &&
-						ZenServiceSettings.SettingsVariant.Get<UE::Zen::FServiceAutoLaunchSettings>().bLimitProcessLifetime)
-					{
-						ZenStoreClient.GetZenServiceInstance().AddSponsorProcessIDs(SponsorProcessIds);
-					}
-
-					return 0;
-				}
-			}
-			else
-			{
-				UE_LOG(LogIoStore, Error, TEXT("Failed reading package store manifest"));
-			}
-		}
-
 		FString MarkerFilename;
 		if (FParse::Value(FCommandLine::Get(), TEXT("ProjectStore="), MarkerFilename))
 		{
@@ -9647,12 +9754,21 @@ int32 CreateIoStoreContainerFiles(const TCHAR* CmdLine)
 			if (Ar)
 			{
 				UE::Zen::FZenServiceInstance& ZenServiceInstance = UE::Zen::GetDefaultServiceInstance();
-				const UE::Zen::FServiceSettings& ZenServiceSettings = ZenServiceInstance.GetServiceSettings();
+				if (!ZenServiceInstance.IsServiceReady())
+				{
+					UE_LOG(LogIoStore, Error, TEXT("Failed to launch ZenServer."));
+					return -1;
+				}
 
+				const UE::Zen::FServiceSettings& ZenServiceSettings = ZenServiceInstance.GetServiceSettings();
 				if (!SponsorProcessIds.IsEmpty() && ZenServiceSettings.IsAutoLaunch() &&
 					ZenServiceInstance.GetServiceSettings().SettingsVariant.Get<UE::Zen::FServiceAutoLaunchSettings>().bLimitProcessLifetime)
 				{
-					ZenServiceInstance.AddSponsorProcessIDs(SponsorProcessIds);
+					if (!ZenServiceInstance.AddSponsorProcessIDs(SponsorProcessIds))
+					{
+						UE_LOG(LogIoStore, Error, TEXT("Failed to add sponsor process IDs to launched ZenServer."));
+						return -1;
+					}
 				}
 				return 0;
 			}

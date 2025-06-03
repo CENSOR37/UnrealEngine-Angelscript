@@ -16,11 +16,14 @@
 #include "VirtualShadowMaps/VirtualShadowMapProjection.h"
 #include "Shadows/ShadowSceneRenderer.h"
 #include "Shadows/ScreenSpaceShadows.h"
+#include "Shadows/FirstPersonSelfShadow.h"
 #include "RenderCore.h"
 #include "TranslucentLighting.h"
 #include "MobileBasePassRendering.h"
+#include "RHIResourceUtils.h"
 
 using namespace LightFunctionAtlas;
+using namespace ShadowRendering;
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 // Directional light
@@ -195,7 +198,28 @@ static TAutoConsoleVariable<float> CVarShadowMaxSlopeScaleDepthBias(
 	TEXT("Higher values give better self-shadowing, but increase self-shadowing artifacts"),
 	ECVF_RenderThreadSafe);
 
+DECLARE_GPU_DRAWCALL_STAT_NAMED(DistanceFieldShadows, TEXT("DistanceField Shadows"));
+
 FForwardScreenSpaceShadowMaskTextureMobileOutputs GScreenSpaceShadowMaskTextureMobileOutputs;
+
+const FVector4f GDummyWholeSceneDirectionalShadowStencilVertexBufferData[] =
+{
+	// Far Plane
+	FVector4f( 1,  1,  1 /* StencilFar */),
+	FVector4f(-1,  1,  1),
+	FVector4f( 1, -1,  1),
+	FVector4f( 1, -1,  1),
+	FVector4f(-1,  1,  1),
+	FVector4f(-1, -1,  1),
+
+	// Near Plane
+	FVector4f(-1,  1, -1 /* StencilNear */),
+	FVector4f( 1,  1, -1),
+	FVector4f(-1, -1, -1),
+	FVector4f(-1, -1, -1),
+	FVector4f( 1,  1, -1),
+	FVector4f( 1, -1, -1),
+};
 
 /**
  * A dummy vertex buffer to bind when rendering whole scene shadows. This
@@ -205,30 +229,9 @@ FForwardScreenSpaceShadowMaskTextureMobileOutputs GScreenSpaceShadowMaskTextureM
 class FDummyWholeSceneDirectionalShadowStencilVertexBuffer : public FVertexBuffer
 {
 public:
-
 	virtual void InitRHI(FRHICommandListBase& RHICmdList) override
 	{
-		FRHIResourceCreateInfo CreateInfo(TEXT("FDummyWholeSceneDirectionalShadowStencilVertexBuffer"));
-		VertexBufferRHI = RHICmdList.CreateBuffer(sizeof(FVector4f) * 12, BUF_Static | BUF_VertexBuffer, 0, ERHIAccess::VertexOrIndexBuffer, CreateInfo);
-		FVector4f* DummyContents = (FVector4f*)RHICmdList.LockBuffer(VertexBufferRHI, 0, sizeof(FVector4f) * 12, RLM_WriteOnly);
-
-		// Far Plane
-		DummyContents[0] = FVector4f( 1,  1,  1 /* StencilFar */);
-		DummyContents[1] = FVector4f(-1,  1,  1);
-		DummyContents[2] = FVector4f( 1, -1,  1);
-		DummyContents[3] = FVector4f( 1, -1,  1);
-		DummyContents[4] = FVector4f(-1,  1,  1);
-		DummyContents[5] = FVector4f(-1, -1,  1);
-
-		// Near Plane
-		DummyContents[6]  = FVector4f(-1,  1, -1 /* StencilNear */);
-		DummyContents[7]  = FVector4f( 1,  1, -1);
-		DummyContents[8]  = FVector4f(-1, -1, -1);
-		DummyContents[9]  = FVector4f(-1, -1, -1);
-		DummyContents[10] = FVector4f( 1,  1, -1);
-		DummyContents[11] = FVector4f( 1, -1, -1);
-
-		RHICmdList.UnlockBuffer(VertexBufferRHI);
+		VertexBufferRHI = UE::RHIResourceUtils::CreateVertexBufferFromArray(RHICmdList, TEXT("FDummyWholeSceneDirectionalShadowStencilVertexBuffer"), EBufferUsageFlags::Static, MakeConstArrayView(GDummyWholeSceneDirectionalShadowStencilVertexBufferData));
 	}
 };
 
@@ -243,9 +246,6 @@ static TAutoConsoleVariable<int32> CVarHairStrandsCullPerObjectShadowCaster(
 	ECVF_RenderThreadSafe);
 
 DEFINE_GPU_STAT(ShadowProjection);
-
-// Use Shadow stencil mask is set to 0x07u instead of 0xFF so that that last bit can be used for Substrate classification without clearing the stencil bit for pre-shadow/per-object static shadow mask
-constexpr uint32 ShadowStencilMask = 0x07u;
 
 // 0:off, 1:low, 2:med, 3:high, 4:very high, 5:max
 uint32 GetShadowQuality()
@@ -789,10 +789,14 @@ class FFrustumVertexBuffer : public FVertexBuffer
 public:
 	virtual void InitRHI(FRHICommandListBase& RHICmdList) override
 	{
-		FRHIResourceCreateInfo CreateInfo(TEXT("FProjectedShadowInfoStencilFrustum"));
-		VertexBufferRHI = RHICmdList.CreateVertexBuffer(sizeof(FVector4f) * 8, BUF_Static, CreateInfo);
-		FVector4f* OutFrustumVertices = reinterpret_cast<FVector4f*>(RHICmdList.LockBuffer(VertexBufferRHI, 0, sizeof(FVector4f) * 8, RLM_WriteOnly));
-		
+		const FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::CreateVertex<FVector4f>(TEXT("FProjectedShadowInfoStencilFrustum"), 8)
+			.AddUsage(EBufferUsageFlags::Static)
+			.SetInitActionInitializer()
+			.DetermineInitialState();
+
+		TRHIBufferInitializer<FVector4f> OutFrustumVertices = RHICmdList.CreateBufferInitializer(CreateDesc);
+
 		for(uint32 vZ = 0;vZ < 2;vZ++)
 		{
 			for(uint32 vY = 0;vY < 2;vY++)
@@ -808,7 +812,7 @@ public:
 			}
 		}
 
-		RHICmdList.UnlockBuffer(VertexBufferRHI);
+		VertexBufferRHI = OutFrustumVertices.Finalize();
 	}
 };
 TGlobalResource<FFrustumVertexBuffer> GFrustumVertexBuffer;
@@ -1237,6 +1241,7 @@ void FProjectedShadowInfo::RenderProjection(
 	auto* PassParameters = GraphBuilder.AllocParameters<FShadowProjectionPassParameters>();
 	*PassParameters = CommonPassParameters;
 	PassParameters->View = View->GetShaderParameters();
+	PassParameters->RenderTargets.MultiViewCount = (View->bIsMobileMultiViewEnabled) ? 2 : (View->Aspects.IsMobileMultiViewEnabled() ? 1 : 0);
 
 	if (RenderTargets.DepthTarget)
 	{
@@ -1989,6 +1994,13 @@ FDeferredShadingSceneRenderer
  */
 bool FSceneRenderer::CheckForProjectedShadows( const FLightSceneInfo* LightSceneInfo ) const
 {
+	// First person self shadow is currently implemented as screen space shadow but serves as a standalone shadowing solution
+	// for first person primitives as they are not supported by any other shadowing method.
+	if (ShouldRenderFirstPersonSelfShadowForLight(*this, ViewFamily, Views, *LightSceneInfo))
+	{
+		return true;
+	}
+
 	// If light has ray-traced occlusion enabled, then it will project some shadows. No need 
 	// for doing a lookup through shadow maps data
 	const FLightOcclusionType LightOcclusionType = GetLightOcclusionType(*LightSceneInfo->Proxy, ViewFamily);
@@ -2155,6 +2167,7 @@ void FSceneRenderer::RenderShadowProjections(
 				bProjectingForForwardShading);
 		};
 
+		if (ScreenShadowMaskTexture)
 		{
 			RDG_EVENT_SCOPE(GraphBuilder, "Shadows");
 			RenderNormalShadows(ScreenShadowMaskTexture, false);
@@ -2167,9 +2180,10 @@ void FSceneRenderer::RenderShadowProjections(
 		}
 	}
 
-	if (DistanceFieldShadows.Num() > 0)
+	if (ScreenShadowMaskTexture && DistanceFieldShadows.Num() > 0)
 	{
-		RDG_EVENT_SCOPE(GraphBuilder, "DistanceFieldShadows");
+		RDG_EVENT_SCOPE_STAT(GraphBuilder, DistanceFieldShadows, "DistanceFieldShadows");
+		RDG_GPU_STAT_SCOPE(GraphBuilder, DistanceFieldShadows);
 
 		// Distance field shadows need to be renderer last as they blend over far shadow cascades.
 		for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
@@ -2214,7 +2228,8 @@ void FSceneRenderer::BeginAsyncDistanceFieldShadowProjections(FRDGBuilder& Graph
 
 	if (!!GDFShadowAsyncCompute && ViewFamily.EngineShowFlags.DynamicShadows && GetShadowQuality() > 0 && ProjectedDistanceFieldShadows.Num() > 0)
 	{
-		RDG_EVENT_SCOPE(GraphBuilder, "DistanceFieldShadows");
+		RDG_EVENT_SCOPE_STAT(GraphBuilder, DistanceFieldShadows, "DistanceFieldShadows");
+		RDG_GPU_STAT_SCOPE(GraphBuilder, DistanceFieldShadows);
 
 		for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
 		{
@@ -2245,9 +2260,6 @@ void FSceneRenderer::BeginAsyncDistanceFieldShadowProjections(FRDGBuilder& Graph
 
 
 void FDeferredShadingSceneRenderer::CollectLightForTranslucencyLightingVolumeInjection(
-	FRDGBuilder& GraphBuilder,
-	const FMinimalSceneTextures& SceneTextures,
-	const FTranslucencyLightingVolumeTextures& TranslucencyLightingVolumeTextures,
 	const FLightSceneInfo* LightSceneInfo,
 	bool bSupportShadowMaps,
 	FTranslucentLightInjectionCollector& Collector)
@@ -2306,7 +2318,6 @@ void FDeferredShadingSceneRenderer::CollectLightForTranslucencyLightingVolumeInj
 void FDeferredShadingSceneRenderer::RenderDeferredShadowProjections(
 	FRDGBuilder& GraphBuilder,
 	const FMinimalSceneTextures& SceneTextures,
-	const FTranslucencyLightingVolumeTextures& TranslucencyLightingVolumeTextures,
 	const FLightSceneInfo* LightSceneInfo,
 	FRDGTextureRef ScreenShadowMaskTexture,
 	FRDGTextureRef ScreenShadowMaskSubPixelTexture)
@@ -2318,27 +2329,37 @@ void FDeferredShadingSceneRenderer::RenderDeferredShadowProjections(
 	RDG_EVENT_SCOPE_STAT(GraphBuilder, ShadowProjection, "ShadowProjectionOnOpaque");
 	RDG_GPU_STAT_SCOPE(GraphBuilder, ShadowProjection);
 
-	const FVisibleLightInfo& VisibleLightInfo = VisibleLightInfos[LightSceneInfo->Id];
-	
 	const bool bProjectingForForwardShading = false;
-	RenderShadowProjections(GraphBuilder, SceneTextures, ScreenShadowMaskTexture, ScreenShadowMaskSubPixelTexture, LightSceneInfo, bProjectingForForwardShading);
-	ShadowSceneRenderer->ApplyVirtualShadowMapProjectionForLight(GraphBuilder, SceneTextures, LightSceneInfo, ScreenShadowMaskTexture, ScreenShadowMaskSubPixelTexture);
+	const bool bIsGBufferInput = ScreenShadowMaskTexture != nullptr;
+	const bool bIsHairInput = ScreenShadowMaskSubPixelTexture != nullptr;
 
-	RenderCapsuleDirectShadows(GraphBuilder, *LightSceneInfo, ScreenShadowMaskTexture, VisibleLightInfo.CapsuleShadowsToProject, bProjectingForForwardShading);
-
-	// Inject deep shadow mask for regular shadow map. When using virtual shadow map, it is directly handled in the shadow kernel.
-	if (HairStrands::HasViewHairStrandsData(Views))
+	if (bIsGBufferInput)
 	{
-		bool bNeedHairShadowMaskPass = false;
-		const bool bVirtualShadowOnePass = VisibleLightInfo.VirtualShadowMapClipmaps.Num() > 0;
-		if (!bVirtualShadowOnePass && VisibleLightInfo.ShadowsToProject.Num() > 0)
+		RenderShadowProjections(GraphBuilder, SceneTextures, ScreenShadowMaskTexture, nullptr, LightSceneInfo, bProjectingForForwardShading);
+		GetSceneExtensionsRenderers().GetRenderer<FShadowSceneRenderer>().ApplyVirtualShadowMapProjectionForLight(GraphBuilder, SceneTextures, LightSceneInfo, EVirtualShadowMapProjectionInputType::GBuffer, ScreenShadowMaskTexture);
+
+		const FVisibleLightInfo& VisibleLightInfo = VisibleLightInfos[LightSceneInfo->Id];
+		RenderCapsuleDirectShadows(GraphBuilder, *LightSceneInfo, ScreenShadowMaskTexture, VisibleLightInfo.CapsuleShadowsToProject, bProjectingForForwardShading);
+
+		// Inject deep shadow mask for regular shadow map. When using virtual shadow map, it is directly handled in the shadow kernel.
+		if (HairStrands::HasViewHairStrandsData(Views))
 		{
-			bNeedHairShadowMaskPass = !VisibleLightInfo.ShadowsToProject[0]->HasVirtualShadowMap();
+			bool bNeedHairShadowMaskPass = false;
+			const bool bVirtualShadowOnePass = VisibleLightInfo.VirtualShadowMapClipmaps.Num() > 0;
+			if (!bVirtualShadowOnePass && VisibleLightInfo.ShadowsToProject.Num() > 0)
+			{
+				bNeedHairShadowMaskPass = !VisibleLightInfo.ShadowsToProject[0]->HasVirtualShadowMap();
+			}
+			if (bNeedHairShadowMaskPass)
+			{
+				RenderHairStrandsShadowMask(GraphBuilder, Views, LightSceneInfo, VisibleLightInfos, false /*bForward*/, ScreenShadowMaskTexture);
+			}
 		}
-		if (bNeedHairShadowMaskPass)
-		{
-			RenderHairStrandsShadowMask(GraphBuilder, Views, LightSceneInfo, VisibleLightInfos, false /*bForward*/, ScreenShadowMaskTexture);
-		}
+	}
+	else if (bIsHairInput)
+	{
+		RenderShadowProjections(GraphBuilder, SceneTextures, nullptr, ScreenShadowMaskSubPixelTexture, LightSceneInfo, bProjectingForForwardShading);
+		GetSceneExtensionsRenderers().GetRenderer<FShadowSceneRenderer>().ApplyVirtualShadowMapProjectionForLight(GraphBuilder, SceneTextures, LightSceneInfo, EVirtualShadowMapProjectionInputType::HairStrands, ScreenShadowMaskSubPixelTexture);
 	}
 }
 
@@ -2414,7 +2435,12 @@ void FMobileSceneRenderer::RenderMobileShadowProjections(
 	RDG_RHI_EVENT_SCOPE(GraphBuilder, RenderMobileShadowProjections);
 
 	FRDGTextureRef ScreenShadowMaskTexture = GraphBuilder.RegisterExternalTexture(GScreenSpaceShadowMaskTextureMobileOutputs.ScreenSpaceShadowMaskTextureMobile, TEXT("ScreenSpaceShadowMaskTextureMobile"));
-	AddClearRenderTargetPass(GraphBuilder, ScreenShadowMaskTexture);
+	FRDGTextureClearInfo TextureClearInfo;
+	if (GRHISupportsBindingTexArrayPerSlice)
+	{
+		TextureClearInfo.NumSlices = ScreenShadowMaskTexture->Desc.ArraySize;
+	}
+	AddClearRenderTargetPass(GraphBuilder, ScreenShadowMaskTexture, TextureClearInfo);
 
 	const FMinimalSceneTextures& SceneTextures = GetActiveSceneTextures();
 	for (auto LightIt = Scene->Lights.CreateConstIterator(); LightIt; ++LightIt)

@@ -129,6 +129,7 @@ public:
 	{
 		CustomValidatePropertyNodesFunction = MoveTemp(InCustomValidatePropertyNodesFunction);
 	}
+	virtual float GetRightColumnMinWidth() const override;
 	virtual void SetRightColumnMinWidth(float InMinWidth) override;
 	
 	/** IDetailsViewPrivate interface */
@@ -151,6 +152,7 @@ public:
 	virtual void RestoreExpandedItems(TSharedRef<FPropertyNode> StartNode, TMap<UStruct*, FStringPrefixTree>* OptionalExpansionStates);
 	virtual void MarkNodeAnimating(TSharedPtr<FPropertyNode> InNode, float InAnimationDuration, TOptional<FGuid> InAnimationBatchId) override;
 	virtual bool IsNodeAnimating(TSharedPtr<FPropertyNode> InNode) override;
+	virtual float GetNodeAnimationTime(TSharedPtr<FPropertyNode> InNode) override;
 	virtual FDetailColumnSizeData& GetColumnSizeData() override { return ColumnSizeData; }
 	virtual bool IsFavoritingEnabled() const override { return DetailsViewArgs.bAllowFavoriteSystem; }
 	virtual bool IsConnected() const = 0;
@@ -198,6 +200,12 @@ public:
 	virtual void Tick( const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime ) override;
 	// End of SWidget interface
 
+	// IScrollableWidget interface
+	virtual FVector2D GetScrollDistance() override;
+	virtual FVector2D GetScrollDistanceRemaining() override;
+	virtual TSharedRef<SWidget> GetScrollWidget() override;
+	// End of IScrollableWidget interface
+
 protected:
 	/**
 	 * Called when a color property is changed from a color picker
@@ -207,11 +215,24 @@ protected:
 	/** Contains one or more nodes being animated by a single timer. */
 	struct FAnimatingNodeCollection
 	{
+		FAnimatingNodeCollection()
+			: BatchId(FGuid::NewGuid())
+			, CreationTime(FPlatformTime::Seconds())
+		{
+		}
+
+		/** Creates a collection for the given node(s). If a BatchId is not specified, it's calculated based on the provided nodes. */
+		explicit FAnimatingNodeCollection(const TConstArrayView<TSharedPtr<FPropertyPath>>& InNodePaths, const FGuid& InBatchId = FGuid());
+
 		TArray<TSharedPtr<FPropertyPath>> NodePaths;
+
+		/** Required id for tracking and removal (Property Nodes aren't reliable), which also allow multiple nodes to be part of the same animation. */
+		FGuid BatchId;
+
 		FTimerHandle NodeTimer;
 
-		/** Optionally identify by an id, where multiple nodes can be part of the same animation. */
-		FGuid BatchId;
+		/** Utility function that provides a deterministic Id for the given NodePath. */
+		static FGuid GetIdForNodePath(const TSharedPtr<FPropertyPath>& InNodePath);
 
 		/** Get validity of this AnimatingNode, determined by it's node path. */
 		bool IsValid() const;
@@ -223,9 +244,9 @@ protected:
 				return false;
 			}
 
-			if (BatchId.IsValid() && BatchId == Other.BatchId)
+			if (BatchId.IsValid())
 			{
-				return true;
+				return BatchId == Other.BatchId;
 			}
 
 			for (int32 Idx = 0; Idx < NodePaths.Num(); ++Idx)
@@ -238,8 +259,8 @@ protected:
 
 				if (!FPropertyPath::AreEqual(NodePaths[Idx].ToSharedRef(), Other.NodePaths[Idx].ToSharedRef()))
 				{
-					return false;					
-				}				
+					return false;
+				}
 			}
 			
 			return true;
@@ -249,15 +270,32 @@ protected:
 		{
 			return !(*this == Other);
 		}
+
+		/** Effectively resets the stored animation time. */
+		void ResetElapsedSeconds();
+
+		float GetElapsedSeconds() const;
+
+	private:
+        /** The time at which this FAnimatingNodeCollection was created, useful for resuming animation on widget reconstruction. */
+        double CreationTime = 0.0f;
 	};
 
 	/** Called when a node collection animation completes */
 	void HandleNodeAnimationComplete(FAnimatingNodeCollection* InAnimatedNode);
 
+	/** Returns the owning FAnimatingNodeCollection for the provided PropertyNode, if any. */
+	FAnimatingNodeCollection* GetAnimatingNodeCollectionForPropertyNode(const TSharedPtr<FPropertyNode>& InNode);
+
 	/** Updates the property map for access when customizing the details view.  Generates default layout for properties */
 	void UpdatePropertyMaps();
 
 	virtual void CustomUpdatePropertyMap(TSharedPtr<FDetailLayoutBuilderImpl>& InDetailLayout) {}
+
+	void GetExpansionState(UStruct* BaseStruct, FStringPrefixTree& OutPrefixTree) const;
+
+	/** Updates the property map while keeping the expansion state of all items */
+	void UpdatePropertyMapsWithItemExpansions();
 
 	/** Called to get the visibility of the tree view */
 	EVisibility GetTreeVisibility() const;
@@ -451,6 +489,8 @@ protected:
 	TSharedPtr<SDetailTree> DetailTree;
 	/** Root tree nodes visible in the tree */
 	FDetailNodeList RootTreeNodes;
+	/** A container for external overlays provided by display managers. */
+	TSharedPtr<SBox> ExternalOverlayContainer;
 	/** Delegate executed to determine if a property should be visible */
 	FIsPropertyVisible IsPropertyVisibleDelegate;
 	/** Delegate executed to determine if a custom row should be visible. */

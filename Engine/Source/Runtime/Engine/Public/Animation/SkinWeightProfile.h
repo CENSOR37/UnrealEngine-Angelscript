@@ -117,8 +117,10 @@ struct FRuntimeSkinWeightProfileData
 	friend FArchive& operator<<(FArchive& Ar, FRuntimeSkinWeightProfileData& OverrideData);
 };
 
-struct FSkinweightReadbackData
+struct FSkinWeightReadbackData
 {
+	mutable FCriticalSection Mutex;
+
 	TUniquePtr<FRHIGPUBufferReadback> BufferReadback;
 	TArray<uint8> ReadbackData;
 	uint32 ReadbackFinishedFrameIndex = std::numeric_limits<uint32>::max();
@@ -275,14 +277,15 @@ struct FSkinWeightProfilesData
 	ENGINE_API void InitRHIForStreaming(const TArray<TPair<FSkinWeightProfileStack, FSkinWeightRHIInfo>>& IntermediateBuffers, FRHIResourceReplaceBatcher& Batcher);
 	ENGINE_API void ReleaseRHIForStreaming(FRHIResourceReplaceBatcher& Batcher);
 
-	ENGINE_API bool IsDefaultOverridden() const { return bDefaultOverridden; }
-	ENGINE_API bool IsStaticOverridden() const { return bStaticOverridden; }
-	ENGINE_API FSkinWeightProfileStack GetDefaultProfileStack() const { return DefaultProfileStack; }
+	bool IsDefaultOverridden() const { return bDefaultOverridden; }
+	bool IsStaticOverridden() const { return bStaticOverridden; }
+	FSkinWeightProfileStack GetDefaultProfileStack() const { return DefaultProfileStack; }
 	
 private:
 	friend class FSkinWeightProfileManager;
 	friend class FSkinWeightProfileManagerAsyncTask;
-	
+
+	bool HasProfileStack(const FSkinWeightProfileStack& InProfileStack) const;
 	void InitialiseProfileBuffer(const FSkinWeightProfileStack& InProfileStack);
 	void ReleaseBuffer(const FSkinWeightProfileStack& InProfileStack, bool bForceRelease = false);
 	
@@ -306,6 +309,6 @@ private:
 	bool bStaticOverridden = false;
 	FSkinWeightProfileStack DefaultProfileStack;
 
-	FSkinweightReadbackData ReadbackData;
+	FSkinWeightReadbackData ReadbackData;
 };
 

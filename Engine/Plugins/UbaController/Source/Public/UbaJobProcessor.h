@@ -10,7 +10,7 @@
 
 class FUbaControllerModule;
 class FUbaHordeAgentManager;
-struct FTask;
+struct FDistributedBuildTask;
 
 class FUbaJobProcessor : public FRunnable, public TSharedFromThis<FUbaJobProcessor>
 {
@@ -27,14 +27,12 @@ public:
 	
 	/** Creates the threads and starts the main loop */
 	void StartThread();
-	bool ProcessOutputFile(FTask* CompileTask);
+	bool ProcessOutputFile(FDistributedBuildTask* CompileTask);
 
-	void HandleUbaJobFinished(FTask* CompileTask);
+	void HandleUbaJobFinished(FDistributedBuildTask* CompileTask);
 
 	/** Used to know when this thread has finished the main loop */
 	bool IsWorkDone() const { return bIsWorkDone;};
-
-	void HandleTaskQueueUpdated(const FString& InputFileName);
 
 	bool HasJobsInFlight() const;
 
@@ -42,16 +40,19 @@ public:
 
 private:
 
+	void UpdateMaxLocalParallelJobs();
 	void CalculateKnownInputs();
-	void RunTaskWithUba(FTask* Task);
+	void RunTaskWithUba(FDistributedBuildTask* Task);
 
 	void StartUba();
 	void ShutDownUba();
 
 	void UpdateStats();
 
+	void SaveSnapshotOfTrace();
+
 	/** The runnable thread */
-	FRunnableThread* Thread;
+	FRunnableThread* Thread = nullptr;
 	
 	FUbaControllerModule& ControllerModule;
 
@@ -61,14 +62,12 @@ private:
 	TAtomic<bool> bForceStop;
 	
 	/** Used to abort the current processing loop */
-	uint32 LastTimeCheckedForTasks;
+	uint32 LastTimeCheckedForTasks = 0;
 	
-	/** Used to stop the processing loop in the next main loop */
-	FCriticalSection bShouldProcessJobsLock;
-	bool bShouldProcessJobs;
-
 	/** Set to true when the main loop finishes*/
-	bool bIsWorkDone;
+	bool bIsWorkDone = false;
+
+	FString TraceOutputFilename;
 
 	uba::NetworkServer* UbaServer = nullptr;
 	uba::StorageServer* UbaStorageServer = nullptr;
@@ -83,7 +82,4 @@ private:
 
 	FCriticalSection StatsLock;
 	FDistributedBuildStats Stats;
-
-	/** If true all UBA jobs will be run remotely */
-	bool bForceRemote = false;
 };

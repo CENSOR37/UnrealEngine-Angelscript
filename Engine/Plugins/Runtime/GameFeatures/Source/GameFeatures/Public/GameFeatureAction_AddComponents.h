@@ -7,6 +7,8 @@
 
 #include "GameFeatureAction_AddComponents.generated.h"
 
+#define UE_API GAMEFEATURES_API
+
 class AActor;
 class UActorComponent;
 class UGameFrameworkComponentManager;
@@ -20,11 +22,11 @@ enum class EGameFrameworkAddComponentFlags : uint8;
 // (the actor class must be game feature aware, it does not happen magically)
 //@TODO: Write more documentation here about how to make an actor game feature / modular gameplay aware
 USTRUCT()
-struct GAMEFEATURES_API FGameFeatureComponentEntry
+struct FGameFeatureComponentEntry
 {
 	GENERATED_BODY()
 
-	FGameFeatureComponentEntry();
+	UE_API FGameFeatureComponentEntry();
 
 	// The base actor class to add a component to
 	UPROPERTY(EditAnywhere, Category="Components", meta=(AllowAbstract="True"))
@@ -93,6 +95,4 @@ private:
 	TMap<FGameFeatureStateChangeContext, FContextHandles> ContextHandles;
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif
+#undef UE_API

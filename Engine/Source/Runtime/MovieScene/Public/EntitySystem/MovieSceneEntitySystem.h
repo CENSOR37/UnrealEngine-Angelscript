@@ -9,7 +9,7 @@
 #include "EntitySystem/MovieSceneSequenceInstanceHandle.h"
 #include "HAL/Platform.h"
 #include "Misc/EnumClassFlags.h"
-#include "Stats/Stats2.h"
+#include "Stats/Stats.h"
 #include "Templates/SubclassOf.h"
 #include "UObject/Object.h"
 #include "UObject/ObjectMacros.h"
@@ -214,6 +214,13 @@ public:
 	 * Disabled systems will remain in the system graph, and will stay alive as long as they are relevant, but will not be Run.
 	 */
 	MOVIESCENE_API void Disable();
+
+
+	/**
+	 * Checks whether custom task sheduling is enabled or not
+	 * @see FEntitySystemScheduler
+	 */
+	MOVIESCENE_API static bool IsCustomSchedulingEnabled();
 
 protected:
 

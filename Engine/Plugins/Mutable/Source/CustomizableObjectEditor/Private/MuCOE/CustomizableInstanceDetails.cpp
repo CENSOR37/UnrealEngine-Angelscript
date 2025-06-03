@@ -20,11 +20,13 @@
 #include "MuCO/CustomizableObject.h"
 #include "MuCO/CustomizableObjectInstance.h"
 #include "MuCO/CustomizableObjectSystem.h"
+#include "MuCOE/CustomizableObjectEditor.h"
 #include "MuCOE/UnrealEditorPortabilityHelpers.h"
 
 #include "AssetThumbnail.h"
 #include "Slate/DeferredCleanupSlateBrush.h"
 #include "SSearchableComboBox.h"
+#include "MuCO/LoadUtils.h"
 #include "Types/SlateEnums.h"
 #include "Widgets/Colors/SColorBlock.h"
 #include "Widgets/Colors/SColorPicker.h"
@@ -62,20 +64,41 @@ void FCustomizableInstanceDetails::CustomizeDetails(const TSharedPtr<IDetailLayo
 {
 	LayoutBuilder = DetailBuilder;
 
-	const IDetailsView* DetailsView = DetailBuilder->GetDetailsView();
+	TSharedPtr<const IDetailsView> DetailsView = DetailBuilder->GetDetailsViewSharedPtr();
+	check(DetailsView.IsValid());
 	check(DetailsView->GetSelectedObjects().Num());
 
 	CustomInstance = Cast<UCustomizableObjectInstance>(DetailsView->GetSelectedObjects()[0].Get());
 	check(CustomInstance.IsValid());
 
-	TSharedPtr<IToolkit> FoundAssetEditor = FToolkitManager::Get().FindEditorForAsset(CustomInstance.Get()); // Tab spawned in a COEInstanceEditor
-	if (!FoundAssetEditor)
-	{
-		FoundAssetEditor = FToolkitManager::Get().FindEditorForAsset(CustomInstance->GetCustomizableObject()); // Tab spawned in a COEditor
-	}
-	check(FoundAssetEditor);
+	TSharedPtr<IToolkit> FoundAssetEditor = FToolkitManager::Get().FindEditorForAsset(CustomInstance.Get());
+	TSharedPtr<ICustomizableObjectInstanceEditor> EditorPtr;
 
-	WeakEditor = StaticCastSharedPtr<ICustomizableObjectInstanceEditor>(FoundAssetEditor).ToWeakPtr();
+	// Tab spawned in a COEInstanceEditor
+	if (FoundAssetEditor.IsValid()) 
+	{
+		if (TSharedPtr<FCustomizableObjectInstanceEditor> InstanceEditor = StaticCastSharedPtr<FCustomizableObjectInstanceEditor>(FoundAssetEditor))
+		{
+			EditorPtr = StaticCastSharedPtr<ICustomizableObjectInstanceEditor>(InstanceEditor);
+		}
+	}
+
+	if (!FoundAssetEditor.IsValid())
+	{
+		FoundAssetEditor = FToolkitManager::Get().FindEditorForAsset(CustomInstance->GetCustomizableObject());
+
+		// Tab spawned in a COEditor
+		if (FoundAssetEditor.IsValid())
+		{
+			if (TSharedPtr<FCustomizableObjectEditor> ObjectEditor = StaticCastSharedPtr<FCustomizableObjectEditor>(FoundAssetEditor))
+			{
+				EditorPtr = StaticCastSharedPtr<ICustomizableObjectInstanceEditor>(ObjectEditor);
+			}
+		}
+	}
+	check(EditorPtr.IsValid());
+
+	WeakEditor = EditorPtr.ToWeakPtr();
 
 	if (CustomInstance->GetPrivate()->IsSelectedParameterProfileDirty())
 	{
@@ -148,7 +171,7 @@ void FCustomizableInstanceDetails::CustomizeDetails(const TSharedPtr<IDetailLayo
 		GenerateInstanceProfileSelector()
 	];
 
-	// Only Runtime Parameters Option
+	// Only Runtime FParameters Option
 	VisibilitySettingsCategory.AddCustomRow( LOCTEXT("CustomizableInstanceDetails_RuntimeParm", "Only Runtime") )
 	.NameContent()
 	[
@@ -163,7 +186,7 @@ void FCustomizableInstanceDetails::CustomizeDetails(const TSharedPtr<IDetailLayo
 		.OnCheckStateChanged(this, &FCustomizableInstanceDetails::OnShowOnlyRuntimeSelectionChanged)
 	];
 	
-	// Only Relevant Parameters Option
+	// Only Relevant FParameters Option
 	VisibilitySettingsCategory.AddCustomRow( LOCTEXT("CustomizableInstanceDetails_RelevantParam", "Only Relevant") )
 	.NameContent()
 	[
@@ -220,7 +243,7 @@ void FCustomizableInstanceDetails::CustomizeDetails(const TSharedPtr<IDetailLayo
 		FilterType = EditorProperties->Filter.GameplayTagsFilterType;
 	}
 
-	// Copy, Paste and Reset Parameters
+	// Copy, Paste and Reset FParameters
 	ParametersCategory.AddCustomRow(LOCTEXT("CustomizableInstanceDetails_CopyPasteResetButtons", "Copy Paste Reset"))
 	[
 		SNew(SHorizontalBox)
@@ -259,7 +282,7 @@ void FCustomizableInstanceDetails::CustomizeDetails(const TSharedPtr<IDetailLayo
 		]
 	];
 
-	// Parameters Widgets
+	// FParameters Widgets
 	bool bHiddenParamsRuntime = GenerateParametersView(ParametersCategory);
 
 	if (bHiddenParamsRuntime)
@@ -340,12 +363,12 @@ TSharedRef<SWidget> FCustomizableInstanceDetails::GenerateStateSelector()
 	{
 		if (StateIndex == CurrentState)
 		{
-			CurrentStateName = MakeShareable(new FString(CustomizableObject->GetStateName(StateIndex)));
+			CurrentStateName = MakeShareable(new FString(CustomizableObject->GetPrivate()->GetStateName(StateIndex)));
 			StateNames.Add(CurrentStateName);
 		}
 		else
 		{
-			StateNames.Add(MakeShareable(new FString(CustomizableObject->GetStateName(StateIndex))));
+			StateNames.Add(MakeShareable(new FString(CustomizableObject->GetPrivate()->GetStateName(StateIndex))));
 		}
 	}
 
@@ -643,7 +666,7 @@ bool FCustomizableInstanceDetails::GenerateParametersView(IDetailCategoryBuilder
 
 	if (CustomInstance->GetPrivate()->bShowOnlyRuntimeParameters)
 	{
-		const int32 NumStateParameters = CustomizableObject->GetStateParameterCount(CustomInstance->GetPrivate()->GetState());
+		const int32 NumStateParameters = CustomizableObject->GetStateParameterCount(CustomInstance->GetCurrentState());
 
 		if (NumStateParameters < CustomizableObject->GetParameterCount())
 		{
@@ -653,7 +676,7 @@ bool FCustomizableInstanceDetails::GenerateParametersView(IDetailCategoryBuilder
 		for (int32 ParamIndexInState = 0; ParamIndexInState < NumStateParameters; ++ParamIndexInState)
 		{
 			FParameterInfo ParameterSortInfo;
-			ParameterSortInfo.ParamIndexInObject = CustomizableObject->GetStateParameterIndex(CustomInstance->GetPrivate()->GetState(), ParamIndexInState);
+			ParameterSortInfo.ParamIndexInObject = CustomizableObject->GetPrivate()->GetStateParameterIndex(CustomInstance->GetPrivate()->GetState(), ParamIndexInState);
 
 			if (CustomInstance->IsParameterRelevant(ParameterSortInfo.ParamIndexInObject) && IsVisible(ParameterSortInfo.ParamIndexInObject))
 			{
@@ -831,15 +854,21 @@ bool FCustomizableInstanceDetails::IsVisible(int32 ParamIndexInObject)
 	const FString* ParentName = UIMetadata.ExtraInformation.Find(FString("__ParentParamName"));
 
 	const bool IsAProjectorParam = ParamName.EndsWith(NUM_LAYERS_PARAMETER_POSTFIX)
-		|| (ParamName.EndsWith(IMAGE_PARAMETER_POSTFIX) && CustomizableObject->IsParameterMultidimensional(ParamIndexInObject))
-		|| (ParamName.EndsWith(OPACITY_PARAMETER_POSTFIX) && CustomizableObject->IsParameterMultidimensional(ParamIndexInObject))
+		|| (ParamName.EndsWith(IMAGE_PARAMETER_POSTFIX) && CustomizableObject->GetPrivate()->IsParameterMultidimensional(ParamIndexInObject))
+		|| (ParamName.EndsWith(OPACITY_PARAMETER_POSTFIX) && CustomizableObject->GetPrivate()->IsParameterMultidimensional(ParamIndexInObject))
 		|| (ParamName.EndsWith(POSE_PARAMETER_POSTFIX));
 
 	if (!IsAProjectorParam && ParentName && CustomInstance->GetPrivate()->bShowOnlyRelevantParameters)
 	{
 		const FString* Value = UIMetadata.ExtraInformation.Find(FString("__DisplayWhenParentValueEquals"));
 
-		if (Value && CustomizableObject->FindParameter(*ParentName) != INDEX_NONE && CustomInstance->GetIntParameterSelectedOption(*ParentName) != *Value)
+		bool bParentIsBoolParam = CustomizableObject->GetParameterTypeByName(*ParentName) == EMutableParameterType::Bool;
+
+		FString SelectedOption = bParentIsBoolParam ?
+								 (CustomInstance->GetBoolParameterSelectedOption(*ParentName) ? FString("1") : FString("0")) :
+								 CustomInstance->GetIntParameterSelectedOption(*ParentName);
+
+		if (Value && CustomizableObject->GetPrivate()->FindParameter(*ParentName) != INDEX_NONE && SelectedOption != *Value)
 		{
 			return false;
 		}
@@ -856,7 +885,7 @@ bool FCustomizableInstanceDetails::IsIntParameterFilteredOut(const UCustomizable
 		return false;
 	}
 
-	FMutableParamUIMetadata Metadata = CustomizableObject.GetIntParameterOptionUIMetadata(ParamName, ParamOption);
+	FMutableParamUIMetadata Metadata = CustomizableObject.GetEnumParameterValueUIMetadata(ParamName, ParamOption);
 
 	switch (FilterType)
 	{
@@ -880,7 +909,7 @@ bool FCustomizableInstanceDetails::IsMultidimensionalProjector(int32 ParamIndexI
 {
 	const UCustomizableObject* CustomizableObject = CustomInstance->GetCustomizableObject();
 
-	return CustomizableObject->GetParameterType(ParamIndexInObject) == EMutableParameterType::Projector && CustomInstance->GetCustomizableObject()->IsParameterMultidimensional(ParamIndexInObject);
+	return CustomizableObject->GetPrivate()->GetParameterType(ParamIndexInObject) == EMutableParameterType::Projector && CustomInstance->GetCustomizableObject()->GetPrivate()->IsParameterMultidimensional(ParamIndexInObject);
 }
 
 
@@ -932,7 +961,7 @@ void FCustomizableInstanceDetails::GenerateWidgetRow(FDetailWidgetRow& WidgetRow
 
 TSharedRef<SWidget> FCustomizableInstanceDetails::GenerateParameterWidget(const UCustomizableObject& CustomizableObject, const FString& ParamName, const int32 ParamIndexInObject)
 {
-	switch (CustomizableObject.GetParameterType(ParamIndexInObject))
+	switch (CustomizableObject.GetPrivate()->GetParameterType(ParamIndexInObject))
 	{
 		case EMutableParameterType::Bool:
 		{
@@ -956,7 +985,7 @@ TSharedRef<SWidget> FCustomizableInstanceDetails::GenerateParameterWidget(const 
 		}
 		case EMutableParameterType::Projector:
 		{
-			bool bIsParamMultidimensional = CustomInstance->GetCustomizableObject()->IsParameterMultidimensional(ParamIndexInObject);
+			bool bIsParamMultidimensional = CustomInstance->GetCustomizableObject()->GetPrivate()->IsParameterMultidimensional(ParamIndexInObject);
 
 			if (!bIsParamMultidimensional)
 			{
@@ -985,13 +1014,13 @@ TSharedRef<SWidget> FCustomizableInstanceDetails::GenerateParameterWidget(const 
 
 TSharedRef<SWidget> FCustomizableInstanceDetails::GenerateIntWidget(const UCustomizableObject& CustomizableObject, const FString& ParamName, const int32 ParamIndexInObject)
 {
-	const bool bMultidimensional = CustomInstance->GetCustomizableObject()->IsParameterMultidimensional(ParamIndexInObject);
+	const bool bMultidimensional = CustomInstance->GetCustomizableObject()->GetPrivate()->IsParameterMultidimensional(ParamIndexInObject);
 	if (bMultidimensional)
 	{
 		return SNew(STextBlock).Text(LOCTEXT("MultidimensionalINTParameter_Text", "Multidimensional INT Parameter not supported"));
 	}
 
-	const int32 NumValues = CustomizableObject.GetIntParameterNumOptions(ParamIndexInObject);
+	const int32 NumValues = CustomizableObject.GetPrivate()->GetEnumParameterNumValues(ParamIndexInObject);
 	if (!NumValues)
 	{
 		return SNew(STextBlock).Text(LOCTEXT("NoAvailableOptions", "No Available Options"));
@@ -1008,18 +1037,21 @@ TSharedRef<SWidget> FCustomizableInstanceDetails::GenerateIntWidget(const UCusto
 
 	// Tooltip for the selected option
 	FString ToolTipText = FString("None");
-	if (const FString* Identifier = CustomizableObject.GetPrivate()->GetModelResources().GroupNodeMap.FindKey(FCustomizableObjectIdPair(ParamName, SelectedOption)))
+	if (const UModelResources* ModelResources = CustomizableObject.GetPrivate()->GetModelResources())
 	{
-		if (const FString* CustomizableObjectPath = CustomizableObject.GetPrivate()->GetModelResources().CustomizableObjectPathMap.Find(*Identifier))
+		if (const FString* Identifier = ModelResources->GroupNodeMap.FindKey(FCustomizableObjectIdPair(ParamName, SelectedOption)))
 		{
-			ToolTipText = *CustomizableObjectPath;
+			if (const FString* CustomizableObjectPath = ModelResources->CustomizableObjectPathMap.Find(*Identifier))
+			{
+				ToolTipText = *CustomizableObjectPath;
+			}
 		}
 	}
 
 	TSharedPtr<FString> SelectedOptionString;
 	for (int32 i = 0; i < NumValues; ++i)
 	{
-		const FString PossibleValue = CustomizableObject.GetIntParameterAvailableOption(ParamIndexInObject, i);
+		const FString PossibleValue = CustomizableObject.GetPrivate()->GetIntParameterAvailableOption(ParamIndexInObject, i);
 
 		if (PossibleValue == SelectedOption) // Always add the selected option, even if it should be filtered.
 		{
@@ -1062,7 +1094,7 @@ TSharedRef<SWidget> FCustomizableInstanceDetails::OnGenerateWidgetIntParameter(T
 		FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry");
 
 		// Metadata of the represented int option
-		const FMutableParamUIMetadata ParameterMetadata = CustomInstance->GetCustomizableObject()->GetIntParameterOptionUIMetadata(ParameterName, *OptionName);
+		const FMutableParamUIMetadata ParameterMetadata = CustomInstance->GetCustomizableObject()->GetEnumParameterValueUIMetadata(ParameterName, *OptionName);
 
 		// Custom thumbnail has preference
 		if (!ParameterMetadata.UIThumbnail.IsNull())
@@ -1072,7 +1104,7 @@ TSharedRef<SWidget> FCustomizableInstanceDetails::OnGenerateWidgetIntParameter(T
 
 			if (AssetData.IsValid())
 			{
-				if (UTexture2D* UIThumbnail = Cast<UTexture2D>(AssetData.GetAsset()))
+				if (UTexture2D* UIThumbnail = Cast<UTexture2D>(MutablePrivate::LoadObject(AssetData)))
 				{
 					// We need to store the generated texture.
 					TSharedRef<FDeferredCleanupSlateBrush> Brush = FDeferredCleanupSlateBrush::CreateBrush(UIThumbnail, FVector2D(68.f, 68.0f), /* Texture size (64) + padding (4) */
@@ -1099,7 +1131,7 @@ TSharedRef<SWidget> FCustomizableInstanceDetails::OnGenerateWidgetIntParameter(T
 			FAssetThumbnailConfig ThumbnailConfig;
 
 			ThumbnailConfig.ColorStripOrientation = EThumbnailColorStripOrientation::VerticalRightEdge;
-			ThumbnailConfig.Padding = FMargin(2.0f); // Prevents overlap with rounded corners; this matches what the Content Browser tiles do
+			ThumbnailConfig.BorderPadding = FMargin(2.0f); // Prevents overlap with rounded corners; this matches what the Content Browser tiles do
 
 			IntWidgetBox->AddSlot().AutoWidth()
 			[
@@ -1147,7 +1179,7 @@ TSharedRef<SWidget> FCustomizableInstanceDetails::GenerateFloatWidget(const UCus
 	if (const TSoftObjectPtr<UObject>* FloatDecoratorAsset = UIMetadata.ExtraAssets.Find(UIMetadataKeyWords::FloatDecoratorName))
 	{
 		// Checking if there is an image decorator for the float slider:
-		if (UTexture2D* DecoratorTexture = Cast<UTexture2D>(FloatDecoratorAsset->LoadSynchronous()))
+		if (UTexture2D* DecoratorTexture = Cast<UTexture2D>(MutablePrivate::LoadObject(*FloatDecoratorAsset)))
 		{
 			TSharedRef<FDeferredCleanupSlateBrush> Brush = FDeferredCleanupSlateBrush::CreateBrush(DecoratorTexture, FVector2D(DecoratorTexture->GetSizeX(), 1.0f), FLinearColor(1.0f, 1.0f, 1.0f, 1.0f), ESlateBrushTileType::NoTile, ESlateBrushImageType::Linear);
 			DynamicBrushes.Add(Brush);
@@ -1305,7 +1337,7 @@ void FCustomizableInstanceDetails::GenerateTextureParameterOptions()
 {
 	UCustomizableObject* CustomizableObject = CustomInstance->GetCustomizableObject();
 
-	for (const FCustomizableObjectTextureParameterValue& TextureParameter : CustomInstance->GetPrivate()->GetDescriptor().GetTextureParameters())
+	for (const FCustomizableObjectAssetParameterValue& TextureParameter : CustomInstance->GetPrivate()->GetDescriptor().GetTextureParameters())
 	{
 		// Get default values.
 		const FName& DefaultValue = CustomizableObject->GetTextureParameterDefaultValue(TextureParameter.ParameterName);
@@ -1386,7 +1418,7 @@ TSharedRef<SWidget> FCustomizableInstanceDetails::GenerateColorWidget(const FStr
 		.Color(this, &FCustomizableInstanceDetails::GetColorParameterValue, ParamName)
 		.ShowBackgroundForAlpha(false)
 		.AlphaDisplayMode(EColorBlockAlphaDisplayMode::Ignore)
-		.UseSRGB(false)
+		.UseSRGB(true)
 		.OnMouseButtonDown(this, &FCustomizableInstanceDetails::OnColorBlockMouseButtonDown, ParamName)
 		.CornerRadius(FVector4(4.0f, 4.0f, 4.0f, 4.0f));
 }
@@ -1431,77 +1463,110 @@ void FCustomizableInstanceDetails::OnSetColorFromColorPicker(FLinearColor NewCol
 
 TSharedRef<SWidget> FCustomizableInstanceDetails::GenerateTransformWidget(const FString& ParamName)
 {
-	auto OnLocationChanged = [this, ParamName](double Value, EAxis::Type Axis)
+	auto OnLocationChanged = [WeakThis = SharedThis(this).ToWeakPtr(), ParamName](double Value, EAxis::Type Axis)
 	{
-		FTransform Transform = GetTransformParameterValue(ParamName);
-		FVector Location = Transform.GetLocation();
-		if (!FMath::IsNearlyEqualByULP(Value, Location.GetComponentForAxis(Axis)))
+		if (TSharedPtr<FCustomizableInstanceDetails> SharedThis = WeakThis.Pin())
 		{
-			Location.SetComponentForAxis(Axis, Value);
-			Transform.SetLocation(Location);
-			OnTransformParameterChanged(Transform, ParamName);
+			FTransform Transform = SharedThis->GetTransformParameterValue(ParamName);
+			FVector Location = Transform.GetLocation();
+			if (!FMath::IsNearlyEqualByULP(Value, Location.GetComponentForAxis(Axis)))
+			{
+				Location.SetComponentForAxis(Axis, Value);
+				Transform.SetLocation(Location);
+				SharedThis->OnTransformParameterChanged(Transform, ParamName);
+			}
 		}
 	};
-	auto OnLocationCommitted = [this, ParamName](double Value, ETextCommit::Type Type, EAxis::Type Axis)
+	auto OnLocationCommitted = [WeakThis = SharedThis(this).ToWeakPtr(), ParamName](double Value, ETextCommit::Type Type, EAxis::Type Axis)
 	{
-		FTransform Transform = GetTransformParameterValue(ParamName);
-		FVector Location = Transform.GetLocation();
-		if (!FMath::IsNearlyEqualByULP(Value, Location.GetComponentForAxis(Axis)))
+		if (TSharedPtr<FCustomizableInstanceDetails> SharedThis = WeakThis.Pin())
 		{
-			Location.SetComponentForAxis(Axis, Value);
-			Transform.SetLocation(Location);
-			OnTransformParameterCommitted(Transform, Type, ParamName);
+			FTransform Transform = SharedThis->GetTransformParameterValue(ParamName);
+			FVector Location = Transform.GetLocation();
+			if (!FMath::IsNearlyEqualByULP(Value, Location.GetComponentForAxis(Axis)))
+			{
+				Location.SetComponentForAxis(Axis, Value);
+				Transform.SetLocation(Location);
+				SharedThis->OnTransformParameterCommitted(Transform, Type, ParamName);
+			}
 		}
 	};
 
-	auto OnRotationChanged = [this, ParamName](double Value, EAxis::Type Axis)
+	auto OnRotationChanged = [WeakThis = SharedThis(this).ToWeakPtr(), ParamName](double Value, EAxis::Type Axis)
 	{
-		FTransform Transform = GetTransformParameterValue(ParamName);
-		FRotator Rotation = Transform.Rotator();
-		Rotation.SetComponentForAxis(Axis, Value);
-		
-		if (!Transform.Rotator().Equals(Rotation))
+		if (TSharedPtr<FCustomizableInstanceDetails> SharedThis = WeakThis.Pin())
 		{
-			Transform.SetRotation(Rotation.Quaternion());
-			OnTransformParameterChanged(Transform, ParamName);
+			FTransform Transform = SharedThis->GetTransformParameterValue(ParamName);
+			FRotator Rotation = Transform.Rotator();
+			Rotation.SetComponentForAxis(Axis, Value);
+		
+			if (!Transform.Rotator().Equals(Rotation))
+			{
+				Transform.SetRotation(Rotation.Quaternion());
+				SharedThis->OnTransformParameterChanged(Transform, ParamName);
+			}
 		}
 	};
-	auto OnRotationCommitted = [this, ParamName](double Value, ETextCommit::Type Type, EAxis::Type Axis)
+	auto OnRotationCommitted = [WeakThis = SharedThis(this).ToWeakPtr(), ParamName](double Value, ETextCommit::Type Type, EAxis::Type Axis)
 	{
-		FTransform Transform = GetTransformParameterValue(ParamName);
-		FRotator Rotation = Transform.Rotator();
-		Rotation.SetComponentForAxis(Axis, Value);
-		
-		if (!Transform.Rotator().Equals(Rotation))
+		if (TSharedPtr<FCustomizableInstanceDetails> SharedThis = WeakThis.Pin())
 		{
-			Transform.SetRotation(Rotation.Quaternion());
-			OnTransformParameterCommitted(Transform, Type, ParamName);
+			FTransform Transform = SharedThis->GetTransformParameterValue(ParamName);
+			FRotator Rotation = Transform.Rotator();
+			Rotation.SetComponentForAxis(Axis, Value);
+		
+			if (!Transform.Rotator().Equals(Rotation))
+			{
+				Transform.SetRotation(Rotation.Quaternion());
+				SharedThis->OnTransformParameterCommitted(Transform, Type, ParamName);
+			}
 		}
 	};
 	
-	auto OnScaleChanged = [this, ParamName](double Value, EAxis::Type Axis)
+	auto OnScaleChanged = [WeakThis = SharedThis(this).ToWeakPtr(), ParamName](double Value, EAxis::Type Axis)
 	{
-		FTransform Transform = GetTransformParameterValue(ParamName);
-		FVector Scale = Transform.GetScale3D();
-		if (!FMath::IsNearlyEqualByULP(Value, Scale.GetComponentForAxis(Axis)))
+		if (TSharedPtr<FCustomizableInstanceDetails> SharedThis = WeakThis.Pin())
 		{
-			Scale.SetComponentForAxis(Axis, Value);
-			Transform.SetScale3D(Scale);
-			OnTransformParameterChanged(Transform, ParamName);
+			FTransform Transform = SharedThis->GetTransformParameterValue(ParamName);
+			FVector Scale = Transform.GetScale3D();
+			if (!FMath::IsNearlyEqualByULP(Value, Scale.GetComponentForAxis(Axis)))
+			{
+				Scale.SetComponentForAxis(Axis, Value);
+				Transform.SetScale3D(Scale);
+				SharedThis->OnTransformParameterChanged(Transform, ParamName);
+			}
 		}
 	};
-	auto OnScaleCommitted = [this, ParamName](double Value, ETextCommit::Type Type, EAxis::Type Axis)
+	auto OnScaleCommitted = [WeakThis = SharedThis(this).ToWeakPtr(), ParamName](double Value, ETextCommit::Type Type, EAxis::Type Axis)
 	{
-		FTransform Transform = GetTransformParameterValue(ParamName);
-		FVector Scale = Transform.GetScale3D();
-		if (!FMath::IsNearlyEqualByULP(Value, Scale.GetComponentForAxis(Axis)))
+		if (TSharedPtr<FCustomizableInstanceDetails> SharedThis = WeakThis.Pin())
 		{
-			Scale.SetComponentForAxis(Axis, Value);
-			Transform.SetScale3D(Scale);
-			OnTransformParameterCommitted(Transform, Type, ParamName);
+			FTransform Transform = SharedThis->GetTransformParameterValue(ParamName);
+			FVector Scale = Transform.GetScale3D();
+			if (!FMath::IsNearlyEqualByULP(Value, Scale.GetComponentForAxis(Axis)))
+			{
+				Scale.SetComponentForAxis(Axis, Value);
+				Transform.SetScale3D(Scale);
+				SharedThis->OnTransformParameterCommitted(Transform, Type, ParamName);
+			}
 		}
 	};
 	
+	auto BeginSliderMovement = [WeakThis = SharedThis(this).ToWeakPtr()]()
+	{
+		if (TSharedPtr<FCustomizableInstanceDetails> SharedThis = WeakThis.Pin()) 
+		{ 
+			SharedThis->bUpdatingSlider = true; 
+		}
+	};
+
+	auto EndSliderMovement = [WeakThis = SharedThis(this).ToWeakPtr()](float NewValue)
+	{
+		if (TSharedPtr<FCustomizableInstanceDetails> SharedThis = WeakThis.Pin())
+		{
+			SharedThis->bUpdatingSlider = false;
+		}
+	};
 	
 	return SNew(SGridPanel)
 		.FillColumn(1, 1)
@@ -1520,9 +1585,33 @@ TSharedRef<SWidget> FCustomizableInstanceDetails::GenerateTransformWidget(const 
 			SNew(SNumericVectorInputBox<double>)
 			.bColorAxisLabels(true)
 			.AllowSpin(true)
-			.X_Lambda([this, ParamName]() { return GetTransformParameterValue(ParamName).GetLocation().X; })
-			.Y_Lambda([this, ParamName]() { return GetTransformParameterValue(ParamName).GetLocation().Y; })
-			.Z_Lambda([this, ParamName]() { return GetTransformParameterValue(ParamName).GetLocation().Z; })
+			.X_Lambda([WeakThis = SharedThis(this).ToWeakPtr(), ParamName]()
+			{
+				if (TSharedPtr<FCustomizableInstanceDetails> SharedThis = WeakThis.Pin())
+				{
+					return SharedThis->GetTransformParameterValue(ParamName).GetLocation().X;
+				}
+
+				return 0.0;
+			})
+			.Y_Lambda([WeakThis = SharedThis(this).ToWeakPtr(), ParamName]()
+			{
+				if (TSharedPtr<FCustomizableInstanceDetails> SharedThis = WeakThis.Pin())
+				{
+					return SharedThis->GetTransformParameterValue(ParamName).GetLocation().Y;
+				}
+
+				return 0.0;
+			})
+			.Z_Lambda([WeakThis = SharedThis(this).ToWeakPtr(), ParamName]()
+			{
+				if (TSharedPtr<FCustomizableInstanceDetails> SharedThis = WeakThis.Pin())
+				{
+					return SharedThis->GetTransformParameterValue(ParamName).GetLocation().Z;
+				}
+
+				return 0.0;
+			})
 			.OnXChanged_Lambda([OnLocationChanged](float Value) { OnLocationChanged(Value, EAxis::X); })
 			.OnYChanged_Lambda([OnLocationChanged](float Value) { OnLocationChanged(Value, EAxis::Y); })
 			.OnZChanged_Lambda([OnLocationChanged](float Value) { OnLocationChanged(Value, EAxis::Z); })
@@ -1530,6 +1619,13 @@ TSharedRef<SWidget> FCustomizableInstanceDetails::GenerateTransformWidget(const 
 			.OnYCommitted_Lambda([OnLocationCommitted](float Value, ETextCommit::Type Type) { OnLocationCommitted(Value, Type, EAxis::Y); })
 			.OnZCommitted_Lambda([OnLocationCommitted](float Value, ETextCommit::Type Type) { OnLocationCommitted(Value, Type, EAxis::Z); })
 			.Font(IDetailLayoutBuilder::GetDetailFont())
+
+			.OnXBeginSliderMovement_Lambda([BeginSliderMovement]() { BeginSliderMovement(); })
+			.OnXEndSliderMovement_Lambda([EndSliderMovement](float NewValue) { EndSliderMovement(NewValue); })
+			.OnYBeginSliderMovement_Lambda([BeginSliderMovement]() { BeginSliderMovement(); })
+			.OnYEndSliderMovement_Lambda([EndSliderMovement](float NewValue) { EndSliderMovement(NewValue); })
+			.OnZBeginSliderMovement_Lambda([BeginSliderMovement]() { BeginSliderMovement(); })
+			.OnZEndSliderMovement_Lambda([EndSliderMovement](float NewValue) { EndSliderMovement(NewValue); })
 		]
 		
 		+ SGridPanel::Slot(0, 1)
@@ -1547,9 +1643,33 @@ TSharedRef<SWidget> FCustomizableInstanceDetails::GenerateTransformWidget(const 
 			SNew(SNumericRotatorInputBox<double>)
 			.bColorAxisLabels(true)
 			.AllowSpin(true)
-			.Roll_Lambda([this, ParamName]() { return GetTransformParameterValue(ParamName).Rotator().Roll; })
-			.Pitch_Lambda([this, ParamName]() { return GetTransformParameterValue(ParamName).Rotator().Pitch; })
-			.Yaw_Lambda([this, ParamName]() { return GetTransformParameterValue(ParamName).Rotator().Yaw; })
+			.Roll_Lambda([WeakThis = SharedThis(this).ToWeakPtr(), ParamName]()
+			{
+				if (TSharedPtr<FCustomizableInstanceDetails> SharedThis = WeakThis.Pin())
+				{
+					return SharedThis->GetTransformParameterValue(ParamName).Rotator().Roll;
+				}
+				
+				return 0.0;
+			})
+			.Pitch_Lambda([WeakThis = SharedThis(this).ToWeakPtr(), ParamName]()
+			{
+				if (TSharedPtr<FCustomizableInstanceDetails> SharedThis = WeakThis.Pin())
+				{
+					return SharedThis->GetTransformParameterValue(ParamName).Rotator().Pitch;
+				}
+				
+				return 0.0;
+			})
+			.Yaw_Lambda([WeakThis = SharedThis(this).ToWeakPtr(), ParamName]()
+			{
+				if (TSharedPtr<FCustomizableInstanceDetails> SharedThis = WeakThis.Pin())
+				{
+					return SharedThis->GetTransformParameterValue(ParamName).Rotator().Yaw;
+				}
+
+				return 0.0;
+			})
 			.OnRollChanged_Lambda([OnRotationChanged](float Value) { OnRotationChanged(Value, EAxis::X); })
 			.OnPitchChanged_Lambda([OnRotationChanged](float Value) { OnRotationChanged(Value, EAxis::Y); })
 			.OnYawChanged_Lambda([OnRotationChanged](float Value) { OnRotationChanged(Value, EAxis::Z); })
@@ -1557,6 +1677,13 @@ TSharedRef<SWidget> FCustomizableInstanceDetails::GenerateTransformWidget(const 
 			.OnPitchCommitted_Lambda([OnRotationCommitted](float Value, ETextCommit::Type Type) { OnRotationCommitted(Value, Type, EAxis::Y); })
 			.OnYawCommitted_Lambda([OnRotationCommitted](float Value, ETextCommit::Type Type) { OnRotationCommitted(Value, Type, EAxis::Z); })
 			.Font(IDetailLayoutBuilder::GetDetailFont())
+
+			.OnRollBeginSliderMovement_Lambda([BeginSliderMovement]() { BeginSliderMovement(); })
+			.OnRollEndSliderMovement_Lambda([EndSliderMovement](float NewValue) { EndSliderMovement(NewValue); })
+			.OnPitchBeginSliderMovement_Lambda([BeginSliderMovement]() { BeginSliderMovement(); })
+			.OnPitchEndSliderMovement_Lambda([EndSliderMovement](float NewValue) { EndSliderMovement(NewValue); })
+			.OnYawBeginSliderMovement_Lambda([BeginSliderMovement]() { BeginSliderMovement(); })
+			.OnYawEndSliderMovement_Lambda([EndSliderMovement](float NewValue) { EndSliderMovement(NewValue); })
 		]
 
 		+ SGridPanel::Slot(0, 2)
@@ -1574,9 +1701,33 @@ TSharedRef<SWidget> FCustomizableInstanceDetails::GenerateTransformWidget(const 
 			SNew(SNumericVectorInputBox<double>)
 			.bColorAxisLabels(true)
 			.AllowSpin(false)
-			.X_Lambda([this, ParamName]() { return GetTransformParameterValue(ParamName).GetScale3D().X; })
-			.Y_Lambda([this, ParamName]() { return GetTransformParameterValue(ParamName).GetScale3D().Y; })
-			.Z_Lambda([this, ParamName]() { return GetTransformParameterValue(ParamName).GetScale3D().Z; })
+			.X_Lambda([WeakThis = SharedThis(this).ToWeakPtr(), ParamName]()
+			{
+				if (TSharedPtr<FCustomizableInstanceDetails> SharedThis = WeakThis.Pin())
+				{
+					return SharedThis->GetTransformParameterValue(ParamName).GetScale3D().X;
+				}
+				
+				return 0.0;
+			})
+			.Y_Lambda([WeakThis = SharedThis(this).ToWeakPtr(), ParamName]()
+			{
+				if (TSharedPtr<FCustomizableInstanceDetails> SharedThis = WeakThis.Pin())
+				{
+					return SharedThis->GetTransformParameterValue(ParamName).GetScale3D().Y;
+				}
+				
+				return 0.0;
+			})
+			.Z_Lambda([WeakThis = SharedThis(this).ToWeakPtr(), ParamName]()
+			{
+				if (TSharedPtr<FCustomizableInstanceDetails> SharedThis = WeakThis.Pin())
+				{
+					return SharedThis->GetTransformParameterValue(ParamName).GetScale3D().Z;
+				}
+				
+				return 0.0;
+			})
 
 			.OnXChanged_Lambda([OnScaleChanged](float Value) { OnScaleChanged(Value, EAxis::X); })
 			.OnYChanged_Lambda([OnScaleChanged](float Value) { OnScaleChanged(Value, EAxis::Y); })
@@ -1585,6 +1736,13 @@ TSharedRef<SWidget> FCustomizableInstanceDetails::GenerateTransformWidget(const 
 			.OnYCommitted_Lambda([OnScaleCommitted](float Value, ETextCommit::Type Type) { OnScaleCommitted(Value, Type, EAxis::Y); })
 			.OnZCommitted_Lambda([OnScaleCommitted](float Value, ETextCommit::Type Type) { OnScaleCommitted(Value, Type, EAxis::Z); })
 			.Font(IDetailLayoutBuilder::GetDetailFont())
+
+			.OnXBeginSliderMovement_Lambda([BeginSliderMovement]() { BeginSliderMovement(); })
+			.OnXEndSliderMovement_Lambda([EndSliderMovement](float NewValue) { EndSliderMovement(NewValue); })
+			.OnYBeginSliderMovement_Lambda([BeginSliderMovement]() { BeginSliderMovement(); })
+			.OnYEndSliderMovement_Lambda([EndSliderMovement](float NewValue) { EndSliderMovement(NewValue); })
+			.OnZBeginSliderMovement_Lambda([BeginSliderMovement]() { BeginSliderMovement(); })
+			.OnZEndSliderMovement_Lambda([EndSliderMovement](float NewValue) { EndSliderMovement(NewValue); })
 		];
 }
 
@@ -1723,8 +1881,8 @@ FReply FCustomizableInstanceDetails::OnProjectorSelectChanged(const FString Para
 
 FReply FCustomizableInstanceDetails::OnProjectorCopyTransform(const FString ParamName, const int32 RangeIndex) const
 {
-	const int32 ParameterIndexInObject = CustomInstance->GetCustomizableObject()->FindParameter(ParamName);
-	const int32 ProjectorParamIndex = CustomInstance->FindProjectorParameterNameIndex(ParamName);
+	const int32 ParameterIndexInObject = CustomInstance->GetCustomizableObject()->GetPrivate()->FindParameter(ParamName);
+	const int32 ProjectorParamIndex = CustomInstance->GetPrivate()->FindProjectorParameterNameIndex(ParamName);
 
 	if ((ParameterIndexInObject >= 0) && (ProjectorParamIndex >= 0))
 	{
@@ -1809,18 +1967,18 @@ TSharedRef<SWidget> FCustomizableInstanceDetails::GenerateMultidimensionalProjec
 {
 	const TSharedPtr<ICustomizableObjectInstanceEditor> Editor = GetEditorChecked();
 	const TArray<FCustomizableObjectProjectorParameterValue>& ProjectorParameters = CustomInstance->GetPrivate()->GetDescriptor().GetProjectorParameters();
-	const int32 ProjectorParamIndex = CustomInstance->FindProjectorParameterNameIndex(ParamName);
+	const int32 ProjectorParamIndex = CustomInstance->GetPrivate()->FindProjectorParameterNameIndex(ParamName);
 
 	check(ProjectorParamIndex < ProjectorParameters.Num());
 
 	// Selected Pose UI
 	const FString PoseSwitchEnumParamName = ParamName + POSE_PARAMETER_POSTFIX;
-	const int32 PoseSwitchEnumParamIndexInObject = CustomizableObject.FindParameter(PoseSwitchEnumParamName);
+	const int32 PoseSwitchEnumParamIndexInObject = CustomizableObject.GetPrivate()->FindParameter(PoseSwitchEnumParamName);
 	TSharedPtr<SVerticalBox> ProjectorBox = SNew(SVerticalBox);
 
 	if (PoseSwitchEnumParamIndexInObject != INDEX_NONE)
 	{
-		const int32 NumPoseValues = CustomizableObject.GetIntParameterNumOptions(PoseSwitchEnumParamIndexInObject);
+		const int32 NumPoseValues = CustomizableObject.GetPrivate()->GetEnumParameterNumValues(PoseSwitchEnumParamIndexInObject);
 
 		TSharedPtr<TArray<TSharedPtr<FString>>>* FoundOptions = ProjectorParameterPoseOptions.Find(PoseSwitchEnumParamIndexInObject);
 		TArray<TSharedPtr<FString>>& PoseOptionNamesAttribute = FoundOptions && FoundOptions->IsValid() ?
@@ -1834,7 +1992,7 @@ TSharedRef<SWidget> FCustomizableInstanceDetails::GenerateMultidimensionalProjec
 
 		for (int32 j = 0; j < NumPoseValues; ++j)
 		{
-			const FString PossibleValue = CustomizableObject.GetIntParameterAvailableOption(PoseSwitchEnumParamIndexInObject, j);
+			const FString PossibleValue = CustomizableObject.GetPrivate()->GetIntParameterAvailableOption(PoseSwitchEnumParamIndexInObject, j);
 			if (PossibleValue == PoseValue)
 			{
 				PoseValueIndex = j;
@@ -1904,7 +2062,7 @@ TSharedRef<SWidget> FCustomizableInstanceDetails::GenerateMultidimensionalProjec
 
 	for (int32 RangeIndex = 0; RangeIndex < ProjectorParameters[ProjectorParamIndex].RangeValues.Num(); ++RangeIndex)
 	{
-		const int32 TextureSwitchEnumParamIndexInObject = CustomizableObject.FindParameter(TextureSwitchEnumParamName);
+		const int32 TextureSwitchEnumParamIndexInObject = CustomizableObject.GetPrivate()->FindParameter(TextureSwitchEnumParamName);
 		check(TextureSwitchEnumParamIndexInObject >= 0); TSharedPtr<FString> CurrentStateName = nullptr;
 
 		const UProjectorParameter* ProjectorParameter = Editor->GetProjectorParameter();
@@ -1999,7 +2157,7 @@ TSharedRef<SWidget> FCustomizableInstanceDetails::GenerateMultidimensionalProjec
 		Button->SetBorderBackgroundColor(bSelectedProjector ? FLinearColor::Green : FLinearColor::White);
 
 		// If number of options is equal to 1, Mutable does not consider it multidimensional parameters
-		int32 NumValues = CustomizableObject.GetIntParameterNumOptions(TextureSwitchEnumParamIndexInObject);
+		int32 NumValues = CustomizableObject.GetPrivate()->GetEnumParameterNumValues(TextureSwitchEnumParamIndexInObject);
 		FString Value = CustomizableObject.IsParameterMultidimensional(TextureSwitchEnumParamName) ? 
 			CustomInstance->GetIntParameterSelectedOption(TextureSwitchEnumParamName, RangeIndex) : CustomInstance->GetIntParameterSelectedOption(TextureSwitchEnumParamName);
 
@@ -2008,13 +2166,13 @@ TSharedRef<SWidget> FCustomizableInstanceDetails::GenerateMultidimensionalProjec
 
 		for (int32 CandidateIndex = 0; CandidateIndex < NumValues; ++CandidateIndex)
 		{
-			FString PossibleValue = CustomizableObject.GetIntParameterAvailableOption(TextureSwitchEnumParamIndexInObject, CandidateIndex);
+			FString PossibleValue = CustomizableObject.GetPrivate()->GetIntParameterAvailableOption(TextureSwitchEnumParamIndexInObject, CandidateIndex);
 			if (PossibleValue == Value)
 			{
 				ValueIndex = CandidateIndex;
 			}
 
-			OptionNamesAttribute.Add(MakeShared<FString>(CustomizableObject.GetIntParameterAvailableOption(TextureSwitchEnumParamIndexInObject, CandidateIndex)));
+			OptionNamesAttribute.Add(MakeShared<FString>(CustomizableObject.GetPrivate()->GetIntParameterAvailableOption(TextureSwitchEnumParamIndexInObject, CandidateIndex)));
 		}
 		
 		// Avoid filling this arraw with repeated array  options
@@ -2136,7 +2294,7 @@ FReply FCustomizableInstanceDetails::OnProjectorLayerAdded(FString ParamName)
 	FScopedTransaction LocalTransaction(LOCTEXT("AddProjectorLayer", "Add Projector Layer"));
 	CustomInstance->Modify();
 
-	const int32 NumLayers = CustomInstance->MultilayerProjectorNumLayers(*ParamName) + 1;
+	const int32 NumLayers = CustomInstance->MultilayerProjectorNumLayers(*ParamName);
 	CustomInstance->MultilayerProjectorCreateLayer(*ParamName, NumLayers);
 
 	UpdateInstance();
@@ -2172,7 +2330,7 @@ void FCustomizableInstanceDetails::OnProjectorTextureParameterComboBoxChanged(TS
 {
 	if (Selection.IsValid())
 	{
-		FScopedTransaction LocalTransaction(LOCTEXT("SelectProjectorImage", "Select Projecto Image"));
+		FScopedTransaction LocalTransaction(LOCTEXT("SelectProjectorImage", "Select Projector Image"));
 		CustomInstance->Modify();
 		CustomInstance->SetIntParameterSelectedOption(ParamName, *Selection, RangeIndex);
 		UpdateInstance();
@@ -2254,8 +2412,8 @@ FReply FCustomizableInstanceDetails::OnPasteAllParameters()
 
 	UCustomizableObject* CustomizableObject = Descriptor.GetCustomizableObject();
 	
-	const int32 MinLOD = Descriptor.GetMinLod();
-	const TArray<uint16> RequestedLODLevels = Descriptor.GetRequestedLODLevels();
+	const TMap<FName, uint8> MinLOD = Descriptor.MinLOD;
+	const TMap<FName, uint8> FirstRequestedLOD = Descriptor.GetFirstRequestedLOD();
 	
 	FScopedTransaction LocalTransaction(LOCTEXT("OnPasteAllParameters", "Paste All Parameters"));
 	CustomInstance->Modify();
@@ -2265,8 +2423,8 @@ FReply FCustomizableInstanceDetails::OnPasteAllParameters()
 		Descriptor.SetCustomizableObject(CustomizableObject);
 		
 		// Keep current LOD
-		Descriptor.SetMinLod(MinLOD);
-		Descriptor.SetRequestedLODLevels(RequestedLODLevels);
+		Descriptor.MinLOD = MinLOD;
+		Descriptor.SetFirstRequestedLOD(FirstRequestedLOD);
 		
 		UpdateInstance();
 	}

@@ -4,12 +4,13 @@
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 
 #include "VerseVM/VVMCell.h"
+#include "VerseVM/VVMHeap.h"
+#include "VerseVM/VVMPropertyInlineCache.h"
 #include "VerseVM/VVMShape.h"
-
-class FVerseVMEngineEnvironment;
 
 namespace Verse
 {
+enum class EValueStringFormat;
 struct VUniqueString;
 
 /// Base class for Verse objects that may store fields and associated values for those fields on it.
@@ -19,26 +20,34 @@ struct VObject : VHeapValue
 {
 	DECLARE_DERIVED_VCPPCLASSINFO(COREUOBJECT_API, VHeapValue);
 
-	VValue LoadField(FAllocationContext Context, const VUniqueString& Name);
+	FOpResult LoadField(FAllocationContext Context, const VUniqueString& Name, FCacheCase* OutCacheCase = nullptr);
 	FOpResult SetField(FAllocationContext Context, const VUniqueString& Name, VValue Value);
 
-	bool IsStruct() { return IsDeeplyMutable(); };
-	void SetIsStruct() { SetIsDeeplyMutable(); };
+	bool IsStruct() { return IsDeeplyMutable(); }
+	void SetIsStruct() { SetIsDeeplyMutable(); }
+
+	void VisitMembersImpl(FAllocationContext Context, FDebuggerVisitor& Visitor);
+
+	void AppendToStringImpl(FUtf8StringBuilderBase& Builder, FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth);
+
+	// `TBinaryFunction` should be invocable with `(declval<FUtf8StringView>(), declval<FOpResult>())`.
+	template <typename TBinaryFunction>
+	bool AllFields(FAllocationContext Context, TBinaryFunction);
 
 protected:
-	friend class ::FVerseVMEngineEnvironment;
 	friend class FInterpreter;
 	friend struct VClass;
+	friend struct VNativeConstructorWrapper;
 
 	VObject(FAllocationContext Context, VEmergentType& InEmergentType);
 
-	static constexpr const size_t DataAlignment = alignof(VRestValue);
+	static constexpr const size_t DataAlignment = VERSE_HEAP_MIN_ALIGN;
 
-	VValue LoadField(FAllocationContext Context, const VCppClassInfo& CppClassInfo, const VShape::VEntry* Field);
+	COREUOBJECT_API FOpResult LoadField(FAllocationContext Context, VEmergentType& EmergentType, const VShape::VEntry* Field, FCacheCase* OutCacheCase = nullptr);
 	static FOpResult SetField(FAllocationContext Context, const VShape& Shape, const VUniqueString& Name, void* Data, VValue Value);
+	static FOpResult SetField(FAllocationContext Context, const VShape::VEntry& Field, void* Data, VValue Value);
 
 	static size_t DataOffset(const VCppClassInfo& CppClassInfo);
-
 	/*
 	 * Mutable variables store their data as a `VRestValue`.
 	 * It's not an array of `VValue`s because you can potentially load a class member before actually defining it. i.e.
@@ -58,8 +67,8 @@ protected:
 	 * caches for retrieving fields on objects. It also helps reduce memory usage because multiple objects can share
 	 * the same hash table that describes their layouts.
 	 */
-	FORCEINLINE void* GetData(const VCppClassInfo& CppClassInfo);
-	FORCEINLINE VRestValue* GetFieldData(const VCppClassInfo& CppClassInfo);
+	inline void* GetData(const VCppClassInfo& CppClassInfo) const;
+	inline VRestValue* GetFieldData(const VCppClassInfo& CppClassInfo) const;
 };
 
 inline VObject::VObject(FAllocationContext Context, VEmergentType& InEmergentType)
@@ -68,17 +77,17 @@ inline VObject::VObject(FAllocationContext Context, VEmergentType& InEmergentTyp
 	// Leave initialization of the data to the subclasses
 }
 
-FORCEINLINE size_t VObject::DataOffset(const VCppClassInfo& CppClassInfo)
+inline size_t VObject::DataOffset(const VCppClassInfo& CppClassInfo)
 {
 	return Align(CppClassInfo.SizeWithoutFields, DataAlignment);
 }
 
-FORCEINLINE void* VObject::GetData(const VCppClassInfo& CppClassInfo)
+inline void* VObject::GetData(const VCppClassInfo& CppClassInfo) const
 {
 	return BitCast<uint8*>(this) + DataOffset(CppClassInfo);
 }
 
-FORCEINLINE VRestValue* VObject::GetFieldData(const VCppClassInfo& CppClassInfo)
+inline VRestValue* VObject::GetFieldData(const VCppClassInfo& CppClassInfo) const
 {
 	return BitCast<VRestValue*>(GetData(CppClassInfo));
 }

@@ -3,7 +3,6 @@
 #include "MassSimulationSubsystem.h"
 #include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
-#include "MassExecutor.h"
 #include "MassSimulationSettings.h"
 #include "VisualLogger/VisualLogger.h"
 #include "MassEntitySettings.h"
@@ -13,6 +12,8 @@
 #endif // WITH_EDITOR
 
 DEFINE_LOG_CATEGORY(LogMassSim);
+
+UMassSimulationSubsystem::FOnSimulationStarted UMassSimulationSubsystem::OnSimulationStarted;
 
 namespace UE::Mass::Simulation
 {
@@ -32,30 +33,14 @@ namespace UE::Mass::Simulation
 //----------------------------------------------------------------------//
 // UMassSimulationSubsystem
 //----------------------------------------------------------------------//
-UMassSimulationSubsystem::UMassSimulationSubsystem(const FObjectInitializer& ObjectInitializer)
-	: Super()
+UMassSimulationSubsystem::UMassSimulationSubsystem(const FObjectInitializer&)
+	: PhaseManager(new FMassProcessingPhaseManager())
 {
 }
 
 void UMassSimulationSubsystem::BeginDestroy()
 {
-#if WITH_EDITOR
-	if (PieBeginEventHandle.IsValid())
-	{
-		FEditorDelegates::BeginPIE.Remove(PieBeginEventHandle);
-	}
-	if (PieEndedEventHandle.IsValid())
-	{
-		FEditorDelegates::PrePIEEnded.Remove(PieEndedEventHandle);
-	}
-	if (MassEntitySettingsChangeHandle.IsValid())
-	{
-		if (UMassEntitySettings* Settings = GetMutableDefault<UMassEntitySettings>())
-		{
-			Settings->GetOnSettingsChange().Remove(MassEntitySettingsChangeHandle);
-		}
-	}
-#endif //  WITH_EDITOR
+	ReleaseEventHandles();
 
 	if (bSimulationStarted)
 	{
@@ -68,12 +53,17 @@ void UMassSimulationSubsystem::BeginDestroy()
 
 FMassProcessingPhase::FOnPhaseEvent& UMassSimulationSubsystem::GetOnProcessingPhaseStarted(const EMassProcessingPhase Phase)
 {
-	return PhaseManager.GetOnPhaseStart(Phase);
+	return PhaseManager->GetOnPhaseStart(Phase);
 }
 
 FMassProcessingPhase::FOnPhaseEvent& UMassSimulationSubsystem::GetOnProcessingPhaseFinished(const EMassProcessingPhase Phase)
 {
-	return PhaseManager.GetOnPhaseEnd(Phase);
+	return PhaseManager->GetOnPhaseEnd(Phase);
+}
+
+UMassSimulationSubsystem::FOnSimulationStarted& UMassSimulationSubsystem::GetOnSimulationStarted()
+{
+	return OnSimulationStarted;
 }
 
 bool UMassSimulationSubsystem::IsDuringMassProcessing() const 
@@ -99,8 +89,10 @@ void UMassSimulationSubsystem::Deinitialize()
 	GetOnProcessingPhaseStarted(EMassProcessingPhase::PrePhysics).RemoveAll(this);
 	StopSimulation();
 
-	PhaseManager.Deinitialize();
+	PhaseManager->Deinitialize();
 	EntityManager.Reset();
+
+	ReleaseEventHandles();
 
 	Super::Deinitialize();
 }
@@ -143,14 +135,12 @@ void UMassSimulationSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 
 void UMassSimulationSubsystem::RegisterDynamicProcessor(UMassProcessor& Processor)
 {
-	checkf(!IsDuringMassProcessing(), TEXT("Unable to add dynamic processors to Mass during processing."));
-	PhaseManager.RegisterDynamicProcessor(Processor);
+	PhaseManager->RegisterDynamicProcessor(Processor);
 }
 
 void UMassSimulationSubsystem::UnregisterDynamicProcessor(UMassProcessor& Processor)
 {
-	checkf(!IsDuringMassProcessing(), TEXT("Unable to remove dynamic processors to Mass during processing."));
-	PhaseManager.UnregisterDynamicProcessor(Processor);
+	PhaseManager->UnregisterDynamicProcessor(Processor);
 }
 
 void UMassSimulationSubsystem::HandleSimulationTickingEnabledCVarChange(IConsoleVariable*)
@@ -206,7 +196,7 @@ void UMassSimulationSubsystem::RebuildTickPipeline()
 	}
 #endif // WITH_EDITOR
 
-	PhaseManager.Initialize(*this, ProcessingPhasesConfig, DependencyGraphFileName);
+	PhaseManager->Initialize(*this, ProcessingPhasesConfig, DependencyGraphFileName);
 }
 
 void UMassSimulationSubsystem::StartSimulation(UWorld& InWorld)
@@ -218,7 +208,7 @@ void UMassSimulationSubsystem::StartSimulation(UWorld& InWorld)
 
 	if (UE::Mass::Simulation::bSimulationTickingEnabled)
 	{
-		PhaseManager.Start(InWorld);
+		PhaseManager->Start(InWorld);
 
 		bSimulationStarted = true;
 
@@ -233,9 +223,37 @@ void UMassSimulationSubsystem::StopSimulation()
 		return;
 	}
 
-	PhaseManager.Stop();
+	PhaseManager->Stop();
 
 	bSimulationStarted = false;
+}
+
+void UMassSimulationSubsystem::PauseSimulation()
+{
+	if (bSimulationPaused == true)
+	{
+		return;
+	}
+
+	bSimulationPaused = true;
+
+	PhaseManager->Pause();
+
+	OnSimulationPaused.Broadcast(this);
+}
+
+void UMassSimulationSubsystem::ResumeSimulation()
+{
+	if (bSimulationPaused == false)
+	{
+		return;
+	}
+
+	bSimulationPaused = false;
+
+	PhaseManager->Resume();
+
+	OnSimulationResumed.Broadcast(this);
 }
 
 void UMassSimulationSubsystem::OnProcessingPhaseStarted(const float DeltaSeconds, const EMassProcessingPhase Phase) const
@@ -281,3 +299,29 @@ void UMassSimulationSubsystem::OnMassEntitySettingsChange(const FPropertyChanged
 	RebuildTickPipeline();
 }
 #endif // WITH_EDITOR
+
+void UMassSimulationSubsystem::ReleaseEventHandles()
+{
+#if WITH_EDITOR
+	if (PieBeginEventHandle.IsValid())
+	{
+		FEditorDelegates::BeginPIE.Remove(PieBeginEventHandle);
+		PieBeginEventHandle.Reset();
+	}
+	if (PieEndedEventHandle.IsValid())
+	{
+		FEditorDelegates::PrePIEEnded.Remove(PieEndedEventHandle);
+		PieEndedEventHandle.Reset();
+	}
+	if (MassEntitySettingsChangeHandle.IsValid())
+	{
+		if (UMassEntitySettings* Settings = GetMutableDefault<UMassEntitySettings>())
+		{
+			Settings->GetOnSettingsChange().Remove(MassEntitySettingsChangeHandle);
+		}
+		MassEntitySettingsChangeHandle.Reset();
+	}
+#endif // WITH_EDITOR
+
+	OnReleasingEventHandles();
+}

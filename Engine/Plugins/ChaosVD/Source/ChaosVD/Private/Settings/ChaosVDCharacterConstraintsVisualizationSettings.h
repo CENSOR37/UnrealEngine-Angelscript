@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "ChaosVDCoreSettings.h"
+#include "Settings/ChaosVDCoreSettings.h"
 #include "UObject/Object.h"
 #include "ChaosVDCharacterConstraintsVisualizationSettings.generated.h"
 
@@ -41,7 +41,7 @@ class UChaosVDCharacterConstraintsVisualizationSettings : public UChaosVDVisuali
 public:
 
 	/** If true, any debug draw text available will be drawn */
-	UPROPERTY(EditAnywhere, Category=DebugDraw)
+	UPROPERTY(config, EditAnywhere, Category=DebugDraw)
 	bool bShowDebugText = false;
 	
 	/** Color used for torque vector */
@@ -75,6 +75,8 @@ public:
 
 	static void SetDataVisualizationFlags(EChaosVDCharacterGroundConstraintDataVisualizationFlags NewFlags);
 	static EChaosVDCharacterGroundConstraintDataVisualizationFlags GetDataVisualizationFlags();
+
+	virtual bool CanVisualizationFlagBeChangedByUI(uint32 Flag) override;
 
 private:
 	/** Set of flags to enable/disable visualization of specific character ground constraint data as debug draw */

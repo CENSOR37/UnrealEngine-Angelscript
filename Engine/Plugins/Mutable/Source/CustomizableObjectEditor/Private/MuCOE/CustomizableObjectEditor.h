@@ -3,10 +3,9 @@
 #pragma once
 
 #include "CustomizableObjectInstanceEditor.h"
-#include "EditorUndoClient.h"
+#include "MuCOE/CustomizableObjectMacroLibrary/CustomizableObjectGraphEditorToolkit.h"
 #include "GraphEditor.h"
 #include "Misc/NotifyHook.h"
-#include "MuCOE/ICustomizableObjectEditor.h"
 #include "MuCO/CustomizableObjectPrivate.h"
 #include "Widgets/Input/SNumericDropDown.h"
 
@@ -36,10 +35,8 @@ class UCustomizableObjectNodeProjectorParameter;
 class UCustomizableSkeletalComponent;
 class UDebugSkelMeshComponent;
 class UEdGraph;
-class UMaterialInterface;
 class UPoseAsset;
 class UStaticMeshComponent;
-class UTexture;
 struct FAssetData;
 struct FFrame;
 struct FPropertyChangedEvent;
@@ -79,83 +76,13 @@ public:
 };
 
 
-/** Statistics for the Texture Analyzer */
-UCLASS(Transient, MinimalAPI, meta = (DisplayName = "Texture Stats"))
-class UCustomizableObjectEditorTextureStats : public UObject
-{
-	GENERATED_BODY()
-
-public:
-
-	/** Texture - double click to open */
-	UPROPERTY(VisibleAnywhere, AssetRegistrySearchable, Category = "Stats", meta = (DisplayName = "Texture", ColumnWidth = "40", NoResetToDefault))
-	FString TextureName;
-
-	/** Texture - double click to open */
-	UPROPERTY(VisibleAnywhere, AssetRegistrySearchable, Category = "Stats", meta = (DisplayName = "Name", ColumnWidth = "50", NoResetToDefault))
-	FString TextureParameterName;
-
-	/** Material - double click to open */
-	UPROPERTY(VisibleAnywhere, AssetRegistrySearchable, Category = "Stats", meta = (DisplayName = "Material", ColumnWidth = "50", NoResetToDefault))
-	FString MaterialName;
-
-	/** Parent Material - double click to open */
-	UPROPERTY(VisibleAnywhere, AssetRegistrySearchable, Category = "Stats", meta = (DisplayName = "Parent", ColumnWidth = "50", NoResetToDefault))
-	FString MaterialParameterName;
-
-	/** Used to open the texture in the editor*/
-	UPROPERTY(meta = (NoResetToDefault))
-	TObjectPtr<UTexture> Texture;
-
-	/** Used to open the material in the editor*/
-	UPROPERTY(meta = (NoResetToDefault))
-	TObjectPtr<UMaterialInterface> Material;
-
-	/** Used to open the parent material in the editor*/
-	UPROPERTY(meta = (NoResetToDefault))
-	TObjectPtr<UMaterialInterface> ParentMaterial;
-
-	/** Resolution of the texture */
-	UPROPERTY(VisibleAnywhere, AssetRegistrySearchable, Category = "Stats", meta = (DisplayName = "Resolution X", ColumnWidth = "40", DisplayRight = "true", NoResetToDefault))
-	int32 ResolutionX;
-	UPROPERTY(VisibleAnywhere, AssetRegistrySearchable, Category = "Stats", meta = (DisplayName = "Resolution Y", ColumnWidth = "40", DisplayRight = "true", NoResetToDefault))
-	int32 ResolutionY;
-
-	/** The memory used in KB */
-	UPROPERTY(VisibleAnywhere, AssetRegistrySearchable, Category = "Stats", meta = (DisplayName = "Size Kb", ColumnWidth = "90", NoResetToDefault))
-	FString Size;
-
-	/** The texture format, e.g. PF_DXT1 */
-	UPROPERTY(VisibleAnywhere, AssetRegistrySearchable, Category = "Stats", meta = (ColumnWidth = "96", NoResetToDefault))
-	TEnumAsByte<EPixelFormat> Format;
-
-	/** LOD Bias for this texture. (Texture LODBias + Texture group) */
-	UPROPERTY(VisibleAnywhere, AssetRegistrySearchable, Category = "Stats", meta = (DisplayName = "LOD Bias", ColumnWidth = "70", NoResetToDefault))
-	int32 LODBias;
-	
-	/** Says if the texture is being streamed */
-	UPROPERTY(VisibleAnywhere, AssetRegistrySearchable, Category = "Stats", meta = (DisplayName = "Streamed", ColumnWidth = "70", NoResetToDefault))
-	FString IsStreamed;
-
-	/** The Level of detail group of the texture */
-	UPROPERTY(VisibleAnywhere, AssetRegistrySearchable, Category = "Stats", meta = (DisplayName = "Texture Group", ColumnWidth = "70", NoResetToDefault))
-	TEnumAsByte<enum TextureGroup> LODGroup;
-	
-	/** The Component of the texture */
-	UPROPERTY(VisibleAnywhere, AssetRegistrySearchable, Category = "Stats", meta = (DisplayName = "Component", ColumnWidth = "70", NoResetToDefault))
-	int32 Component;
-
-};
-
-
 /**
  * CustomizableObject Editor class
  */
-class FCustomizableObjectEditor : 
-	public ICustomizableObjectEditor, 
-	public FGCObject,
-	public FNotifyHook,
-	public FEditorUndoClient
+class FCustomizableObjectEditor :
+	public FCustomizableObjectGraphEditorToolkit,
+	public ICustomizableObjectInstanceEditor,
+	public FGCObject
 {
 public:
 	explicit FCustomizableObjectEditor(UCustomizableObject& ObjectToEdit);
@@ -188,15 +115,10 @@ public:
 	virtual FString GetWorldCentricTabPrefix() const override;
 	virtual FLinearColor GetWorldCentricTabColorScale() const override;
 
-	// ICustomizableObjectEditor interface
-	virtual UCustomizableObject* GetCustomizableObject() override;
+	// ICustomizableObjectInstanceEditor interface
 	virtual void RefreshTool() override;
 	virtual TSharedPtr<SCustomizableObjectEditorViewportTabBody> GetViewport() override;
 	virtual UCustomizableObjectInstance* GetPreviewInstance() override;
-	virtual bool CanPasteNodes() const override;
-	virtual void PasteNodesHere(const FVector2D& Location) override;
-	virtual void SelectNode(const UEdGraphNode* Node) override;
-	virtual void ReconstructAllChildNodes(UCustomizableObjectNode& StartNode, const UClass& NodeType) override;
 	virtual UProjectorParameter* GetProjectorParameter() override;
 	virtual UCustomSettings* GetCustomSettings() override;
 	virtual void HideGizmo() override;
@@ -216,15 +138,10 @@ public:
 	virtual TSharedPtr< SCustomizableObjectEditorAdvancedPreviewSettings> GetAdvancedPreviewSettings() override;
 	virtual bool ShowLightingSettings() override;
 	virtual bool ShowProfileManagementOptions() override;
+	virtual const UObject* GetObjectBeingEdited() override;
 
-	/** Select only this node only. Do nothing if already was only selected. */
-	void SelectSingleNode(UCustomizableObjectNode& Node);
-	
-	/** Called to undo the last action */
-	void UndoGraphAction();
-
-	/** Called to redo the last undone action */
-	void RedoGraphAction();
+	/** Returns the CO being edited in this editor */
+	UCustomizableObject* GetCustomizableObject();
 
 	/** Utility method: Test whether the CO Node Object given as parameter is linked to any of the CO Node Object Group nodes
 	* in the Test CO given as parameter */
@@ -232,7 +149,6 @@ public:
 
 	// FEditorUndoClient Interface
 	virtual void PostUndo(bool bSuccess) override;
-	virtual void PostRedo(bool bSuccess) override { PostUndo(bSuccess); }
 
 	// FNotifyHook interface
 	virtual void NotifyPostChange( const FPropertyChangedEvent& PropertyChangedEvent, FProperty* PropertyThatChanged ) override;
@@ -242,24 +158,13 @@ public:
 	bool CanDeleteNodes() const;
 	void DuplicateSelectedNodes();
 	bool CanDuplicateSelectedNodes() const;
-	void OnSelectedGraphNodesChanged(const FGraphPanelSelectionSet& NewSelection);
 
-	/**
-	 * Called when a node's title is committed for a rename
-	 *
-	 * @param	NewText				New title text
-	 * @param	CommitInfo			How text was committed
-	 * @param	NodeBeingChanged	The node being changed
-	 */
-	void OnNodeTitleCommitted(const FText& NewText, ETextCommit::Type CommitInfo, UEdGraphNode* NodeBeingChanged);
-
-	virtual void UpdateGraphNodeProperties();
+	// FCustomizableObjectGraphEditorToolkit interface
+	virtual void OnSelectedGraphNodesChanged(const FGraphPanelSelectionSet& NewSelection) override;
+	virtual void ReconstructAllChildNodes(UCustomizableObjectNode& StartNode, const UClass& NodeType) override;
 
 	/** Callback to notify the editor when the PreviewInstance has been updated */
 	void OnUpdatePreviewInstance(UCustomizableObjectInstance* Instance);
-
-	/** Called when the Object Properties needs to be updated */
-	virtual void UpdateObjectProperties() override;
 
 	/** Debug the object as a raw mutable data in the internal tools. */
 	void DebugObject() const;
@@ -269,10 +174,9 @@ public:
 	
 private:
 	TSharedRef<SDockTab> SpawnTab_Viewport(const FSpawnTabArgs& Args);
-	TSharedRef<SDockTab> SpawnTab_ObjectProperties(const FSpawnTabArgs& Args);
+	TSharedRef<SDockTab> SpawnTab_Details(const FSpawnTabArgs& Args);
 	TSharedRef<SDockTab> SpawnTab_InstanceProperties(const FSpawnTabArgs& Args);
 	TSharedRef<SDockTab> SpawnTab_Graph(const FSpawnTabArgs& Args);
-	TSharedRef<SDockTab> SpawnTab_GraphNodeProperties(const FSpawnTabArgs& Args);
 	TSharedRef<SDockTab> SpawnTab_AdvancedPreviewSettings(const FSpawnTabArgs& Args);
 	TSharedRef<SDockTab> SpawnTab_TextureAnalyzer(const FSpawnTabArgs& Args);
 	TSharedRef<SDockTab> SpawnTab_PerformanceAnalyzer(const FSpawnTabArgs& Args);
@@ -317,32 +221,6 @@ private:
 
 	/** Callback for the object modified event */
 	void OnObjectModified(UObject* Object);
-		
-	void CreateGraphEditorWidget(UEdGraph* InGraph);
-
-	/** Copy the currently selected nodes */
-	void CopySelectedNodes();
-	/** Whether we are able to copy the currently selected nodes */
-	bool CanCopyNodes() const;
-
-	/** Paste the contents of the clipboard */
-	void PasteNodes();
-
-	/** Cut the currently selected nodes */
-	void CutSelectedNodes();
-	/** Whether we are able to cut the currently selected nodes */
-	bool CanCutNodes() const;
-
-	/** On starting to rename node */
-	void OnRenameNode();
-
-	/** Check if node can be renamed */
-	bool CanRenameNodes() const;
-
-	virtual UEdGraphNode* CreateCommentBox(const FVector2D& NodePos) override;
-	
-	/** Searches a node that contains the inserted word */
-	void OnEnterText(const FText& NewText, ETextCommit::Type TextType);
 
 	/** Logs the search results of the search
 	 * @param Context The UObject we have found to be related with the searched string.
@@ -376,10 +254,9 @@ public:
 
 	/**	The tab ids for all the tabs used */
 	static const FName ViewportTabId;
-	static const FName ObjectPropertiesTabId;
+	static const FName DetailsTabId;
 	static const FName InstancePropertiesTabId;
 	static const FName GraphTabId;
-	static const FName GraphNodePropertiesTabId;
 	static const FName SystemPropertiesTabId;
 	static const FName AdvancedPreviewSettingsTabId;
 	static const FName TextureAnalyzerTabId;
@@ -403,12 +280,8 @@ private:
 	TSharedPtr<IDetailsView> CustomizableInstanceDetailsView;
 
 
-	/** Property View */
-	TSharedPtr<class IDetailsView> CustomizableObjectDetailsView;
-
-	/** */
-	TSharedPtr<SGraphEditor> GraphEditor;
-	TSharedPtr<class IDetailsView> GraphNodeDetailsView;
+	/** Property View for Customizable Object and Nodes. */
+	TSharedPtr<class IDetailsView> ObjectDetailsView;
 
 	/** Widget to select which node pins are visible. */
 	TSharedPtr<class SCustomizableObjectNodePinViewer> NodePinViewer;

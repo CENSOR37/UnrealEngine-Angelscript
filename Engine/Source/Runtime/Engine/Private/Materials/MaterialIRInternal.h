@@ -13,13 +13,13 @@ TArrayView<T> MakeTemporaryArray(FMemMark&, int Count)
 	return { Ptr, Count };
 }
 
-namespace UE::MIR::Internal {
+namespace MIR::Internal {
 
 //
-bool IsMaterialPropertyShared(EMaterialProperty InProperty);
+bool IsMaterialPropertyEnabled(EMaterialProperty InProperty);
 
 //
-bool NextMaterialAttributeInput(UMaterial* BaseMaterial, int32& PropertyIndex, FMaterialInputDescription& Input);
+bool NextMaterialAttributeInput(UMaterial* BaseMaterial, int32& PropertyIndex);
 
 //
 FValue* CreateMaterialAttributeDefaultValue(FEmitter& Emitter, const UMaterial* Material, EMaterialProperty Property);
@@ -27,16 +27,31 @@ FValue* CreateMaterialAttributeDefaultValue(FEmitter& Emitter, const UMaterial* 
 //
 EMaterialTextureParameterType TextureMaterialValueTypeToParameterType(EMaterialValueType Type);
 
-//
-FValue* GetInputValue(FMaterialIRModuleBuilderImpl* Builder, const FExpressionInput* Input);
+// Returns the value flowing into given expression input (previously set through `BindValueToExpressionInput`).
+FValue* FetchValueFromExpressionInput(FMaterialIRModuleBuilderImpl* Builder, const FExpressionInput* Input);
+
+// Flows a value into given expression input.
+void BindValueToExpressionInput(FMaterialIRModuleBuilderImpl* Builder, const FExpressionInput* Input, FValue* Value);
+
+// Flows a value int given expression output.
+void BindValueToExpressionOutput(FMaterialIRModuleBuilderImpl* Builder, const FExpressionOutput* Output, FValue* Value);
 
 //
-void SetInputValue(FMaterialIRModuleBuilderImpl* Builder, const FExpressionInput* Input, FValue* Value);
+uint32 HashBytes(const char* Ptr, uint32 Size);
 
-//
-void SetOutputValue(FMaterialIRModuleBuilderImpl* Builder, const FExpressionOutput* Output, FValue* Value);
+/* Other helper functions */
 
-} // namespace UE::MIR::Internal
+template <typename TKey, typename TValue>
+bool Find(const TMap<TKey, TValue>& Map, const TKey& Key, TValue& OutValue)
+{
+	if (auto ValuePtr = Map.Find(Key)) {
+		OutValue = *ValuePtr;
+		return true;
+	}
+	return false;
+}
+
+} // namespace MIR::Internal
 
 #endif // #if WITH_EDITOR
 

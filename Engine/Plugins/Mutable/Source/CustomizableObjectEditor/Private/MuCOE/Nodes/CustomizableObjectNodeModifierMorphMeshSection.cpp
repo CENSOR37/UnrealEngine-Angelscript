@@ -6,9 +6,9 @@
 #include "MuCO/CustomizableObjectCustomVersion.h"
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
 #include "MuCOE/GraphTraversal.h"
-#include "MuCOE/ICustomizableObjectEditor.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMaterial.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeSkeletalMesh.h"
+#include "MuCOE/CustomizableObjectMacroLibrary/CustomizableObjectMacroLibrary.h"
 
 class UCustomizableObjectNodeRemapPins;
 struct FPropertyChangedEvent;
@@ -27,6 +27,12 @@ void UCustomizableObjectNodeModifierMorphMeshSection::AllocateDefaultPins(UCusto
 	PinName = TEXT("Factor");
 	UEdGraphPin* FactorPin = CustomCreatePin(EGPD_Input, Schema->PC_Float, FName(*PinName));
 	FactorPin->bDefaultValueIsIgnored = true;
+
+	PinName = TEXT("Morph Target Name");
+	MorphTargetNamePinRef = CustomCreatePin(EGPD_Input, Schema->PC_String, FName(*PinName));
+
+	//Create Node Modifier Common Pins
+	Super::AllocateDefaultPins(RemapPins);
 }
 
 
@@ -51,6 +57,32 @@ FText UCustomizableObjectNodeModifierMorphMeshSection::GetTooltipText() const
 bool UCustomizableObjectNodeModifierMorphMeshSection::IsSingleOutputNode() const
 {
 	return true;
+}
+
+
+UEdGraphPin* UCustomizableObjectNodeModifierMorphMeshSection::MorphTargetNamePin() const
+{
+	return MorphTargetNamePinRef.Get();
+}
+
+
+bool UCustomizableObjectNodeModifierMorphMeshSection::CreateStaticStringPinWidget() const
+{
+	return false;
+}
+
+
+void UCustomizableObjectNodeModifierMorphMeshSection::BackwardsCompatibleFixup(int32 CustomizableObjectCustomVersion)
+{
+	Super::BackwardsCompatibleFixup(CustomizableObjectCustomVersion);
+
+	if (CustomizableObjectCustomVersion == FCustomizableObjectCustomVersion::EnableMutableMacrosNewVersion)
+	{
+		if (!MorphTargetNamePinRef.Get())
+		{
+			MorphTargetNamePinRef = CustomCreatePin(EGPD_Input, UEdGraphSchema_CustomizableObject::PC_String, FName("Morph Target Name"));
+		}
+	}
 }
 
 

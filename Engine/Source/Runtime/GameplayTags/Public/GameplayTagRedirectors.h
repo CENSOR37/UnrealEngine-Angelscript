@@ -10,6 +10,10 @@
 
 #include "GameplayTagRedirectors.generated.h"
 
+#if WITH_EDITOR
+class FBlake3;
+#endif
+
 /** A single redirect from a deleted tag to the new tag that should replace it */
 USTRUCT()
 struct FGameplayTagRedirect
@@ -45,11 +49,22 @@ public:
 	/** Sees if the tag name should be redirected to a different tag, returns null if there is no active redirect */
 	const FGameplayTag* RedirectTag(const FName& InTagName) const;
 
+	/** Adds redirects from the specified source. Faster than refreshing the entire list */
+	void AddRedirectsFromSource(const struct FGameplayTagSource* Source);
+
 	/** Refreshes the redirect map after a config change */
 	void RefreshTagRedirects();
 
+#if WITH_EDITOR
+	/** Update the hasher with a deterministic hash of the existing redirects. Used for e.g. IncrementalCook keys. */
+	void Hash(FBlake3& Hasher);
+#endif
+
 private:
 	FGameplayTagRedirectors();
+
+	/** Adds a list of tag redirects to the map */
+	void AddRedirects(const TArray<FGameplayTagRedirect>& Redirects);
 
 	/** The map of ini-configured tag redirectors */
 	TMap<FName, FGameplayTag> TagRedirects;

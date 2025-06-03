@@ -9,7 +9,7 @@
 #include "MuCOE/GenerateMutableSource/GenerateMutableSourceLayout.h"
 #include "MuCOE/GraphTraversal.h"
 #include "MuCOE/MutableUtils.h"
-#include "MuCOE/ICustomizableObjectEditor.h"
+#include "MuCOE/CustomizableObjectEditor.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeSkeletalMesh.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMesh.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeTable.h"
@@ -84,25 +84,29 @@ void UCustomizableObjectLayout::SetLayoutName(FString Name)
 void UCustomizableObjectLayout::GenerateAutomaticBlocksFromUVs()
 {
 	UCustomizableObjectNode* Node = Cast<UCustomizableObjectNode>(GetOuter());
-	const UObject* Mesh = GetMesh();
+	TSoftObjectPtr<const UObject> Mesh = GetMesh();
 
 	if (!Node || !Mesh)
 	{
 		return;
 	}
 
-	if (AutomaticBlocksStrategy == ECustomizableObjectLayoutAutomaticBlocksStrategy::Ignore)
+	TSharedPtr<FCustomizableObjectEditor> Editor = StaticCastSharedPtr<FCustomizableObjectEditor>(Node->GetGraphEditor());
+
+	if (AutomaticBlocksStrategy == ECustomizableObjectLayoutAutomaticBlocksStrategy::Ignore || !Editor)
 	{
 		return;
 	}
 
 	// Create a GenerationContext
-	FCustomizableObjectCompiler Compiler;
-	UCustomizableObject* Object = Node->GetGraphEditor()->GetCustomizableObject();
-	FCompilationOptions Options = Object->GetPrivate()->GetCompileOptions();
+	TSharedRef<FCustomizableObjectCompiler> Compiler = MakeShared<FCustomizableObjectCompiler>();
+	UCustomizableObject* Object = Editor->GetCustomizableObject();
+	check(Object);
 
-	FMutableGraphGenerationContext GenerationContext(Object, &Compiler, Options);
-	GenerationContext.bSkipParticipatingObjectsPass = true;
+	FCompilationOptions Options = Object->GetPrivate()->GetCompileOptions();
+	
+	FMutableCompilationContext CompilationContext(Object, Compiler, Options);
+	FMutableGraphGenerationContext GenerationContext(CompilationContext);
 
 	bool bOutWasEmpty = false;
 	mu::Ptr<mu::NodeLayout> LayoutNode = CreateMutableLayoutNode(GenerationContext, this, false, bOutWasEmpty );
@@ -137,7 +141,7 @@ void UCustomizableObjectLayout::GenerateAutomaticBlocksFromUVs()
 			Block.bIsAutomatic = true;
 			Block.Id = FGuid::NewGuid();
 
-			mu::Ptr<mu::Image> Mask = LayoutNode->Blocks[i].Mask;
+			TSharedPtr<mu::FImage> Mask = LayoutNode->Blocks[i].Mask;
 			if (Mask)
 			{
 				UTexture2D* UnrealImage = NewObject<UTexture2D>(UTexture2D::StaticClass());
@@ -175,7 +179,7 @@ void UCustomizableObjectLayout::ConsolidateAutomaticBlocks()
 
 void UCustomizableObjectLayout::GetUVs(TArray<FVector2f>& UVs) const
 {
-	if(const UObject* Mesh = GetMesh())
+	if (const UObject* Mesh = MutablePrivate::LoadObject(GetMesh()))
 	{
 		if (const USkeletalMesh* SkeletalMesh = Cast<const USkeletalMesh>(Mesh))
 		{
@@ -215,11 +219,11 @@ void UCustomizableObjectLayout::SetIgnoreWarningsLOD(int32 LODValue)
 }
 
 
-UObject* UCustomizableObjectLayout::GetMesh() const
+TSoftObjectPtr<UObject> UCustomizableObjectLayout::GetMesh() const
 {
 	if (UObject* Node = GetOuter())
 	{
-		if (const UCustomizableObjectNodeSkeletalMesh* TypedNodeSkeletalMesh = Cast<UCustomizableObjectNodeSkeletalMesh>(Node))
+		if (const UCustomizableObjectNodeMesh* TypedNodeSkeletalMesh = Cast<UCustomizableObjectNodeMesh>(Node))
 		{
 			return TypedNodeSkeletalMesh->GetMesh();
 		}

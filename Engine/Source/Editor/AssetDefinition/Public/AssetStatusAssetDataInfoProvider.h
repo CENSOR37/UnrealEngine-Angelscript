@@ -2,7 +2,6 @@
 
 #pragma once
 
-#if UE_CONTENTBROWSER_NEW_STYLE
 #include "IAssetStatusInfoProvider.h"
 #include "AssetRegistry/AssetData.h"
 
@@ -17,7 +16,8 @@ public:
 
 	virtual FString TryGetFilename() const override;
 
+	virtual FAssetData TryGetAssetData() const override;
+
 private:
 	FAssetData AssetData;
 };
-#endif

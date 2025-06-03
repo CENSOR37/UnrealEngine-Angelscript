@@ -7,12 +7,14 @@
 #include "EditorModeManager.h"
 
 #include "Engine/Selection.h"
+#include "Dataflow/DataflowInstanceDetails.h"
 #include "FractureEditorMode.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Framework/MultiBox/MultiBoxDefs.h"
 #include "GeometryCollection/GeometryCollectionObject.h"
 #include "IDetailsView.h"
 #include "IDetailRootObjectCustomization.h"
+#include "IStructureDetailsView.h"
 #include "PropertyEditorModule.h"
 #include "UObject/UObjectIterator.h"
 #include "Widgets/Docking/SDockTab.h"
@@ -247,6 +249,90 @@ void FFractureEditorModeToolkit::UpdateAssetPanelFromSettings()
 	}
 }
 
+void FFractureEditorModeToolkit::CreateVariableOverrideDetailView()
+{
+	FDetailsViewArgs DetailsViewArgs;
+	{
+		DetailsViewArgs.bAllowSearch = false;
+		DetailsViewArgs.NameAreaSettings = FDetailsViewArgs::HideNameArea;
+		DetailsViewArgs.bHideSelectionTip = true;
+		DetailsViewArgs.DefaultsOnlyVisibility = EEditDefaultsOnlyNodeVisibility::Automatic;
+		DetailsViewArgs.bShowOptions = false;
+		DetailsViewArgs.bAllowMultipleTopLevelObjects = true;
+		DetailsViewArgs.bShowKeyablePropertiesOption = false;
+		DetailsViewArgs.bShowModifiedPropertiesOption = false;
+		DetailsViewArgs.bAllowFavoriteSystem = false;
+		DetailsViewArgs.bShowAnimatedPropertiesOption = false;
+	}
+
+	FStructureDetailsViewArgs StructureViewArgs;
+	{
+		StructureViewArgs.bShowObjects = true;
+		StructureViewArgs.bShowAssets = true;
+		StructureViewArgs.bShowClasses = true;
+		StructureViewArgs.bShowInterfaces = true;
+	}
+
+	FPropertyEditorModule& PropertyEditorModule = FModuleManager::Get().GetModuleChecked<FPropertyEditorModule>("PropertyEditor");
+	OverridesDetailsView = PropertyEditorModule.CreateStructureDetailView(DetailsViewArgs, StructureViewArgs, nullptr);
+
+	auto MakeDataflowInstanceDetailCustomizationLambda = []()
+		{
+			constexpr bool bOnlyShowVariableOverrides = true;
+			return MakeShared<FDataflowInstanceDetailCustomization>(bOnlyShowVariableOverrides);
+		};
+	FOnGetDetailCustomizationInstance DataflowInstanceDetailsCustomizationInstance = FOnGetDetailCustomizationInstance::CreateLambda(MakeDataflowInstanceDetailCustomizationLambda);
+	OverridesDetailsView->GetDetailsView()->RegisterInstancedCustomPropertyLayout(FDataflowInstance::StaticStruct(), DataflowInstanceDetailsCustomizationInstance);
+
+	RefreshVariableOverrideDetailView(nullptr);
+}
+
+void FFractureEditorModeToolkit::RefreshVariableOverrideDetailView(const UGeometryCollection* RestCollection)
+{
+	if (RestCollection == nullptr)
+	{
+		OverridesDetailsView->GetDetailsView()->SetObject(nullptr);
+		OverridesDetailsView->SetStructureData(nullptr);
+		return;
+	}
+	// we only get a const collection from the component, but the fracture editor needs to be able to edit the variables 
+	UGeometryCollection* EditableRestCollection = const_cast<UGeometryCollection*>(RestCollection);
+	if (const IDataflowInstanceInterface* Interface = EditableRestCollection)
+	{
+		OverridesDetailsView->GetDetailsView()->SetObject(EditableRestCollection);
+		TSharedPtr<FStructOnScope> StructOnScope = Interface->GetDataflowInstance().MakeStructOnScope();
+		OverridesDetailsView->SetStructureData(StructOnScope);
+	}
+}
+
+FReply FFractureEditorModeToolkit::OnDataflowOverridesUpdateAsset()
+{
+	// get the displayed asset from the settings
+	UFractureSettings* FractureSettings = GetMutableDefault<UFractureSettings>();
+	if (FractureSettings && FractureSettings->RestCollection.IsValid())
+	{
+		FractureSettings->RestCollection->GetDataflowInstance().UpdateOwnerAsset(/* bUpdateDependentAssets */true);
+	}
+	return FReply::Handled();
+}
+
+bool FFractureEditorModeToolkit::CanDataflowOverridesUpdateAsset() const
+{
+	return true;
+}
+
+bool FFractureEditorModeToolkit::GetDataflowOverridesUpdateAssetEnabled() const
+{
+	UFractureSettings* FractureSettings = GetMutableDefault<UFractureSettings>();
+	if (FractureSettings && FractureSettings->RestCollection.IsValid())
+	{
+		if (FractureSettings->RestCollection->GetDataflowInstance().GetDataflowAsset())
+		{
+			return true;
+		}
+	}
+	return false;
+}
 
 void FFractureEditorModeToolkit::Init(const TSharedPtr<IToolkitHost>& InitToolkitHost, TWeakObjectPtr<UEdMode> InOwningMode)
 {
@@ -279,11 +365,12 @@ void FFractureEditorModeToolkit::Init(const TSharedPtr<IToolkitHost>& InitToolki
 	DetailsViewArgs.bShowAnimatedPropertiesOption = false;
 
 	DetailsView = EditModule.CreateDetailView(DetailsViewArgs);
+	FractureSettingsDetailsView = EditModule.CreateDetailView(DetailsViewArgs);
 	EditModule.RegisterCustomClassLayout("FractureSettings", FOnGetDetailCustomizationInstance::CreateStatic(&FFractureViewSettingsCustomization::MakeInstance, this));
 
 	TArray<UObject*> Settings;
 	Settings.Add(GetMutableDefault<UFractureSettings>());
-	DetailsView->SetObjects(Settings);
+	FractureSettingsDetailsView->SetObjects(Settings);
 
 	HistogramDetailsView = EditModule.CreateDetailView(DetailsViewArgs);
 	EditModule.RegisterCustomClassLayout("HistogramSettings", FOnGetDetailCustomizationInstance::CreateStatic(&FHistogramSettingsCustomization::MakeInstance, this));
@@ -292,6 +379,8 @@ void FFractureEditorModeToolkit::Init(const TSharedPtr<IToolkitHost>& InitToolki
 	OutlinerDetailsView = EditModule.CreateDetailView(DetailsViewArgs);
 	EditModule.RegisterCustomClassLayout("OutlinerSettings", FOnGetDetailCustomizationInstance::CreateStatic(&FOutlinerSettingsCustomization::MakeInstance, this));
 	OutlinerDetailsView->SetObject(GetMutableDefault<UOutlinerSettings>());
+
+	CreateVariableOverrideDetailView();
 
 	AssetLocationModes.Reset();
 	AssetLocationModes.Add(MakeShared<FString>(TEXT("Source Asset Folder")));
@@ -328,31 +417,64 @@ void FFractureEditorModeToolkit::Init(const TSharedPtr<IToolkitHost>& InitToolki
 		.HeaderContent()
 		[
 			SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot().HAlign(HAlign_Left).VAlign(VAlign_Center).FillWidth(2.f)
-			[
-				SNew(STextBlock)
-				.Text(LOCTEXT("FractureSettingsPanelHeader", "Fracture Mode Quick Settings"))
-			]
-
-			+ SHorizontalBox::Slot().HAlign(HAlign_Right).VAlign(VAlign_Center).AutoWidth()
-			[
-				SNew(SComboButton)
-				.HasDownArrow(false)
-				.MenuPlacement(EMenuPlacement::MenuPlacement_MenuRight)
-				.ComboButtonStyle(FAppStyle::Get(), "SimpleComboButton")
-				.OnGetMenuContent(FOnGetContent::CreateLambda([this]()
-				{
-					return MakeMenu_FractureModeConfigSettings();
-				}))
-				.ContentPadding(FMargin(3.0f, 1.0f))
-				.ButtonContent()
+				+ SHorizontalBox::Slot().HAlign(HAlign_Left).VAlign(VAlign_Center).FillWidth(2.f)
 				[
-					SNew(SImage)
-					.Image(FFractureEditorStyle::Get().GetBrush("FractureEditor.DefaultSettings"))
-					.ColorAndOpacity(FSlateColor::UseForeground())
+					SNew(STextBlock)
+						.Text(LOCTEXT("FractureSettingsPanelHeader", "Fracture Mode Quick Settings"))
 				]
+
+				+ SHorizontalBox::Slot().HAlign(HAlign_Right).VAlign(VAlign_Center).AutoWidth()
+				[
+					SNew(SComboButton)
+						.HasDownArrow(false)
+						.MenuPlacement(EMenuPlacement::MenuPlacement_MenuRight)
+						.ComboButtonStyle(FAppStyle::Get(), "SimpleComboButton")
+						.OnGetMenuContent(FOnGetContent::CreateLambda([this]()
+							{
+								return MakeMenu_FractureModeConfigSettings();
+							}))
+						.ContentPadding(FMargin(3.0f, 1.0f))
+								.ButtonContent()
+								[
+									SNew(SImage)
+										.Image(FFractureEditorStyle::Get().GetBrush("FractureEditor.DefaultSettings"))
+										.ColorAndOpacity(FSlateColor::UseForeground())
+								]
+				]
+
+		];
+
+
+	TSharedPtr<SVerticalBox> DataflowOverrideWidget =
+		SNew(SVerticalBox)
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		[
+			SNew(SScrollBox)
+			+ SScrollBox::Slot()
+			[
+				OverridesDetailsView->GetWidget().ToSharedRef()
+			]
+		]
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot()
+			[
+				SNew(SSpacer)
 			]
 
+			+ SHorizontalBox::Slot()
+			.Padding(4.0)
+			.AutoWidth()
+			[
+				SNew(SPrimaryButton)
+					.OnClicked(this, &FFractureEditorModeToolkit::OnDataflowOverridesUpdateAsset)
+					.IsEnabled(this, &FFractureEditorModeToolkit::CanDataflowOverridesUpdateAsset)
+					.Text(LOCTEXT("DataflowOverrideUpdateAssetButton", "Update Asset From Dataflow"))
+					.IsEnabled_Lambda([this]() -> bool { return GetDataflowOverridesUpdateAssetEnabled(); })
+			]
 		];
 
 	const TSharedPtr<SVerticalBox> ToolkitWidgetVBox = SNew(SVerticalBox);
@@ -377,10 +499,24 @@ void FFractureEditorModeToolkit::Init(const TSharedPtr<IToolkitHost>& InitToolki
 			[
 				SNew(SVerticalBox)
 				+SVerticalBox::Slot()
-				.FillHeight(1.0)
+				.AutoHeight()
 				[
 					SNew(SScrollBox)
 					+SScrollBox::Slot()
+					[
+						FractureSettingsDetailsView.ToSharedRef()
+					]
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					DataflowOverrideWidget.ToSharedRef()
+				]
+				+ SVerticalBox::Slot()
+				.FillHeight(1.0)
+				[
+					SNew(SScrollBox)
+					+ SScrollBox::Slot()
 					[
 						DetailsView.ToSharedRef()
 					]
@@ -927,6 +1063,7 @@ void FFractureEditorModeToolkit::OnObjectPostEditChange( UObject* Object, FPrope
 		else if (PropertyChangedEvent.Property->GetFName() == GET_MEMBER_NAME_CHECKED(UOutlinerSettings, ColorByLevel))
 		{
 			UpdateOutlinerHeader();
+			OutlinerView->RegenerateItems();
 		}
 		else if (PropertyChangedEvent.Property->GetFName() == GET_MEMBER_NAME_CHECKED(UOutlinerSettings, ColumnMode))
 		{
@@ -935,10 +1072,64 @@ void FFractureEditorModeToolkit::OnObjectPostEditChange( UObject* Object, FPrope
 	}
 }
 
-const TArray<FName> FFractureEditorModeToolkit::PaletteNames = { FName(TEXT("Generate")), FName(TEXT("Select")), FName(TEXT("Fracture")), FName(TEXT("Edit")), FName(TEXT("Cluster")), FName(TEXT("Embed")), FName(TEXT("Utilities")) };
+namespace FractureEditorModeToolkit
+{
+	static const FName GenerateTools = TEXT("Generate");
+	static const FName SelectTools = TEXT("Select");
+	static const FName FractureTools = TEXT("Fracture");
+	static const FName EditTools = TEXT("Edit");
+	static const FName ClusterTools = TEXT("Cluster");
+	static const FName EmbedTools = TEXT("Embed");
+	static const FName UtilitiesTools = TEXT("Utilities");
+	static const FName FavoritesTools = TEXT("Favorites");
+}
+
+const TArray<FName> FFractureEditorModeToolkit::PaletteNames = 
+{ 
+	FractureEditorModeToolkit::GenerateTools,
+	FractureEditorModeToolkit::SelectTools,
+	FractureEditorModeToolkit::FractureTools,
+	FractureEditorModeToolkit::EditTools,
+	FractureEditorModeToolkit::ClusterTools,
+	FractureEditorModeToolkit::EmbedTools,
+	FractureEditorModeToolkit::UtilitiesTools,
+	FractureEditorModeToolkit::FavoritesTools,
+};
 
 FText FFractureEditorModeToolkit::GetToolPaletteDisplayName(FName Palette) const
 { 
+	if (Palette == FractureEditorModeToolkit::GenerateTools)
+	{
+		return LOCTEXT("FractureEditorModeTookit_GenerateTools", "Generate");
+	}
+	if (Palette == FractureEditorModeToolkit::SelectTools)
+	{
+		return LOCTEXT("FractureEditorModeTookit_SelectTools", "Select");
+	}
+	if (Palette == FractureEditorModeToolkit::FractureTools)
+	{
+		return LOCTEXT("FractureEditorModeTookit_FractureTools", "Fracture");
+	}
+	if (Palette == FractureEditorModeToolkit::EditTools)
+	{
+		return LOCTEXT("FractureEditorModeTookit_EditTools", "Edit");
+	}
+	if (Palette == FractureEditorModeToolkit::ClusterTools)
+	{
+		return LOCTEXT("FractureEditorModeTookit_ClusterTools", "Cluster");
+	}
+	if (Palette == FractureEditorModeToolkit::EmbedTools)
+	{
+		return LOCTEXT("FractureEditorModeTookit_EmbedTools", "Embed");
+	}
+	if (Palette == FractureEditorModeToolkit::UtilitiesTools)
+	{
+		return LOCTEXT("FractureEditorModeTookit_UtilitiesTools", "Utilities");
+	}
+	if (Palette == FractureEditorModeToolkit::FavoritesTools)
+	{
+		return LOCTEXT("FractureEditorModeTookit_FavoritesTools", "Favorites");
+	}
 	return FText::FromName(Palette);
 }
 
@@ -947,11 +1138,11 @@ void FFractureEditorModeToolkit::SetInitialPalette()
 	// Start in Select Palette if GeometryCollection is selected.
 	if (IsGeometryCollectionSelected())
 	{
-		SetCurrentPalette(TEXT("Select"));
+		SetCurrentPalette(FractureEditorModeToolkit::SelectTools);
 	}
 	else
 	{
-		SetCurrentPalette(TEXT("Generate"));
+		SetCurrentPalette(FractureEditorModeToolkit::GenerateTools);
 	}
 }
 
@@ -985,7 +1176,7 @@ void FFractureEditorModeToolkit::GetToolPaletteNames(TArray<FName>& PaletteNames
 	// if user has provided a list of favorite tools, add that palette to the list
 	if (UISettings->ToolFavorites.Num() > 0)
 	{
-		PaletteNamesOut.Insert(FName(TEXT("Favorites")), 0);
+		PaletteNamesOut.Insert(FractureEditorModeToolkit::FavoritesTools, 0);
 	}
 }
 
@@ -993,7 +1184,7 @@ void FFractureEditorModeToolkit::BuildToolPalette(FName PaletteIndex, class FToo
 {
 	const FFractureEditorCommands& Commands = FFractureEditorCommands::Get();
 
-	if (PaletteIndex == TEXT("Favorites"))
+	if (PaletteIndex == FractureEditorModeToolkit::FavoritesTools)
 	{
 		UFractureModeCustomizationSettings* UISettings = GetMutableDefault<UFractureModeCustomizationSettings>();
 
@@ -1012,12 +1203,12 @@ void FFractureEditorModeToolkit::BuildToolPalette(FName PaletteIndex, class FToo
 			}
 		}
 	}
-	else if (PaletteIndex == TEXT("Generate"))
+	else if (PaletteIndex == FractureEditorModeToolkit::GenerateTools)
 	{
 		ToolbarBuilder.AddToolBarButton(Commands.GenerateAsset);
 		ToolbarBuilder.AddToolBarButton(Commands.ResetAsset);
 	}
-	else if (PaletteIndex == TEXT("Select"))
+	else if (PaletteIndex == FractureEditorModeToolkit::SelectTools)
 	{
 		ToolbarBuilder.AddToolBarButton(Commands.SelectAll);
 		ToolbarBuilder.AddToolBarButton(Commands.SelectInvert);
@@ -1031,7 +1222,7 @@ void FFractureEditorModeToolkit::BuildToolPalette(FName PaletteIndex, class FToo
 		ToolbarBuilder.AddToolBarButton(Commands.SelectClusters);
 		ToolbarBuilder.AddToolBarButton(Commands.SelectCustom);
 	}
-	else if (PaletteIndex == TEXT("Fracture"))
+	else if (PaletteIndex == FractureEditorModeToolkit::FractureTools)
 	{
 		ToolbarBuilder.AddToolBarButton(Commands.Uniform);
 		ToolbarBuilder.AddToolBarButton(Commands.Clustered);
@@ -1042,7 +1233,7 @@ void FFractureEditorModeToolkit::BuildToolPalette(FName PaletteIndex, class FToo
 		ToolbarBuilder.AddToolBarButton(Commands.Mesh);
 		ToolbarBuilder.AddToolBarButton(Commands.CustomVoronoi);
 	}
-	else if (PaletteIndex == TEXT("Edit"))
+	else if (PaletteIndex == FractureEditorModeToolkit::EditTools)
 	{
 		ToolbarBuilder.AddToolBarButton(Commands.DeleteBranch);
 		ToolbarBuilder.AddToolBarButton(Commands.Hide);
@@ -1050,7 +1241,7 @@ void FFractureEditorModeToolkit::BuildToolPalette(FName PaletteIndex, class FToo
 		ToolbarBuilder.AddToolBarButton(Commands.MergeSelected);
 		//ToolbarBuilder.AddToolBarButton(Commands.SplitSelected); // Split tool intentionally disabled; prefer the 'split' option on import instead.
 	}
-	else if (PaletteIndex == TEXT("Cluster"))
+	else if (PaletteIndex == FractureEditorModeToolkit::ClusterTools)
 	{
 		ToolbarBuilder.AddToolBarButton(Commands.AutoCluster);
 		ToolbarBuilder.AddToolBarButton(Commands.ClusterMagnet);
@@ -1060,13 +1251,13 @@ void FFractureEditorModeToolkit::BuildToolPalette(FName PaletteIndex, class FToo
 		ToolbarBuilder.AddToolBarButton(Commands.MoveUp);
 		ToolbarBuilder.AddToolBarButton(Commands.ClusterMerge);
 	}
-	else if (PaletteIndex == TEXT("Embed"))
+	else if (PaletteIndex == FractureEditorModeToolkit::EmbedTools)
 	{
 		ToolbarBuilder.AddToolBarButton(Commands.AddEmbeddedGeometry);
 		ToolbarBuilder.AddToolBarButton(Commands.AutoEmbedGeometry);
 		ToolbarBuilder.AddToolBarButton(Commands.FlushEmbeddedGeometry);
 	}
-	else if (PaletteIndex == TEXT("Utilities"))
+	else if (PaletteIndex == FractureEditorModeToolkit::UtilitiesTools)
 	{
 		ToolbarBuilder.AddToolBarButton(Commands.AutoUV);
 		ToolbarBuilder.AddToolBarButton(Commands.Materials);
@@ -1581,22 +1772,20 @@ void FFractureEditorModeToolkit::SetActiveTool(UFractureModalTool* InActiveTool)
 
 	ActiveTool = InActiveTool;
 
-	TArray<UObject*> Settings;
-	Settings.Add(GetMutableDefault<UFractureSettings>());
-
+	TArray<UObject*> ToolSettings;
 	if (ActiveTool != nullptr)
 	{
 		ActiveTool->OnPropertyModifiedDirectlyByTool.AddSP(this, &FFractureEditorModeToolkit::InvalidateCachedDetailPanelState);
 
 		ActiveTool->Setup(StaticCastSharedRef<FFractureEditorModeToolkit>(AsShared()));
 
-		Settings.Append(ActiveTool->GetSettingsObjects());
+		ToolSettings.Append(ActiveTool->GetSettingsObjects());
 
 		ActiveTool->SelectedBonesChanged();
 		ActiveTool->FractureContextChanged();
 	}
 
-	DetailsView->SetObjects(Settings);
+	DetailsView->SetObjects(ToolSettings);
 }
 
 void FFractureEditorModeToolkit::InvalidateCachedDetailPanelState(UObject* ChangedObject)
@@ -1642,7 +1831,7 @@ FText FFractureEditorModeToolkit::GetActiveToolMessage() const
 
 namespace UE::PrivateOutlinerCacheHelper
 {
-	void AddGeometryStatsForComponent(const UGeometryCollectionComponent* Component, int64& BoneCount, int64& VertexCount)
+	void AddGeometryStatsForComponent(const UGeometryCollectionComponent* Component, int64& BoneCount, int64& VertexCount, int64& HullCount)
 	{
 		if (Component)
 		{
@@ -1652,26 +1841,27 @@ namespace UE::PrivateOutlinerCacheHelper
 				{
 					BoneCount += Collection->Transform.Num();
 					VertexCount += Collection->Vertex.Num();
+					HullCount += Collection->NumElements(FGeometryCollection::ConvexGroup);
 				}
 			}
 		}
 	}
 
-	void ComputeGeometryStats(const TArray<UGeometryCollectionComponent*>& InNewComponents, int64& BoneCount, int64& VertexCount)
+	void ComputeGeometryStats(const TArray<UGeometryCollectionComponent*>& InNewComponents, int64& BoneCount, int64& VertexCount, int64& HullCount)
 	{
-		BoneCount = VertexCount = 0;
+		BoneCount = VertexCount = HullCount = 0;
 		for (const UGeometryCollectionComponent* Component : InNewComponents)
 		{
-			AddGeometryStatsForComponent(Component, BoneCount, VertexCount);
+			AddGeometryStatsForComponent(Component, BoneCount, VertexCount, HullCount);
 		}
 	}
 
-	void ComputeGeometryStats(const TArray<TWeakObjectPtr<UGeometryCollectionComponent>>& InNewComponents, int64& BoneCount, int64& VertexCount)
+	void ComputeGeometryStats(const TArray<TWeakObjectPtr<UGeometryCollectionComponent>>& InNewComponents, int64& BoneCount, int64& VertexCount, int64& HullCount)
 	{
-		BoneCount = VertexCount = 0;
+		BoneCount = VertexCount = HullCount = 0;
 		for (const TWeakObjectPtr<UGeometryCollectionComponent> Component : InNewComponents)
 		{
-			AddGeometryStatsForComponent(Component.Get(), BoneCount, VertexCount);
+			AddGeometryStatsForComponent(Component.Get(), BoneCount, VertexCount, HullCount);
 		}
 	}
 }
@@ -1679,15 +1869,15 @@ namespace UE::PrivateOutlinerCacheHelper
 bool FFractureEditorModeToolkit::IsCachedOutlinerGeometryStale(const TArray<TWeakObjectPtr<UGeometryCollectionComponent>>& SelectedComponents) const
 {
 	// Note we currently use quick-to-compute high level stats, compared vs cached versions, since this is run per tick; we could change this to more thoroughly walk the outliner data potentially
-	int64 NewBoneCount, NewVertexCount;
-	UE::PrivateOutlinerCacheHelper::ComputeGeometryStats(SelectedComponents, NewBoneCount, NewVertexCount);
-	return NewBoneCount != OutlinerCachedBoneCount || NewVertexCount != OutlinerCachedVertexCount;
+	int64 NewBoneCount, NewVertexCount, NewHullCount;
+	UE::PrivateOutlinerCacheHelper::ComputeGeometryStats(SelectedComponents, NewBoneCount, NewVertexCount, NewHullCount);
+	return NewBoneCount != OutlinerCachedBoneCount || NewVertexCount != OutlinerCachedVertexCount || NewHullCount != OutlinerCachedHullCount;
 }
 
 void FFractureEditorModeToolkit::SetOutlinerComponents(const TArray<UGeometryCollectionComponent*>& InNewComponents)
 {
 	// Update cached stats (bone and vertex count) of the components in the outliner
-	UE::PrivateOutlinerCacheHelper::ComputeGeometryStats(InNewComponents, OutlinerCachedBoneCount, OutlinerCachedVertexCount);
+	UE::PrivateOutlinerCacheHelper::ComputeGeometryStats(InNewComponents, OutlinerCachedBoneCount, OutlinerCachedVertexCount, OutlinerCachedHullCount);
 
 	TArray<UGeometryCollectionComponent*> ComponentsToEdit;
 	ComponentsToEdit.Reserve(InNewComponents.Num());
@@ -1736,11 +1926,13 @@ void FFractureEditorModeToolkit::SetOutlinerComponents(const TArray<UGeometryCol
 	// update view rest collection
 	UFractureSettings* FractureSettings = GetMutableDefault<UFractureSettings>();
 	FractureSettings->RestCollection = nullptr;
-	for (UGeometryCollectionComponent* Component : InNewComponents)
+	if (InNewComponents.Num() > 0)
 	{
+		UGeometryCollectionComponent* Component = InNewComponents[0];
 		FractureSettings->RestCollection = Component->GetRestCollection();
-		break;
 	}
+
+	RefreshVariableOverrideDetailView(FractureSettings->RestCollection.Get());
 
 	if (ActiveTool != nullptr)
 	{
@@ -2139,8 +2331,7 @@ void FFractureEditorModeToolkit::OnHistogramBoneSelectionChanged(UGeometryCollec
 
 FText FFractureEditorModeToolkit::GetSelectionInfo() const
 {
-	FString Buffer = FString::Printf(TEXT("Selected: %d"), OutlinerView->GetBoneSelectionCount());
-	return FText::FromString(Buffer);
+	return FText::Format(LOCTEXT("FractureEditorModeToolkit_SelectionInfo", "Selected: {0} / {1}"), OutlinerView->GetBoneSelectionCount(), OutlinerView->GetBoneDisplayedCount());
 }
 
 

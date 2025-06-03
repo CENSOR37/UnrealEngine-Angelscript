@@ -11,6 +11,7 @@
 #include "USDMemory.h"
 #include "USDOptionsWindow.h"
 #include "USDPrimViewModel.h"
+#include "USDProjectSettings.h"
 #include "USDReferenceOptions.h"
 #include "USDTypesConversion.h"
 #include "UsdWrappers/SdfChangeBlock.h"
@@ -858,11 +859,18 @@ TSharedPtr<SWidget> SUsdStageTreeView::ConstructPrimContextMenu()
 
 		PrimOptions.AddMenuEntry(
 			LOCTEXT("ClearReferences", "Clear References"),
-			LOCTEXT("ClearReferences_ToolTip", "Clears the references for this prim"),
+			TAttribute<FText>::Create(TAttribute<FText>::FGetter::CreateLambda(
+				[this]()
+				{
+					return DoesPrimHaveReferenceSpecOnLocalLayerStack()
+							   ? LOCTEXT("ClearReferences_ToolTip", "Clears the references for this prim")
+							   : LOCTEXT("ClearReferencesNoSpec_ToolTip", "The prim doesn't have any reference spec on the current edit target");
+				}
+			)),
 			FSlateIcon(),
 			FUIAction(
 				FExecuteAction::CreateSP(this, &SUsdStageTreeView::OnClearReferences),
-				FCanExecuteAction::CreateSP(this, &SUsdStageTreeView::DoesPrimExistOnEditTarget)
+				FCanExecuteAction::CreateSP(this, &SUsdStageTreeView::DoesPrimHaveReferenceSpecOnLocalLayerStack)
 			),
 			NAME_None,
 			EUserInterfaceActionType::Button
@@ -887,11 +895,18 @@ TSharedPtr<SWidget> SUsdStageTreeView::ConstructPrimContextMenu()
 
 		PrimOptions.AddMenuEntry(
 			LOCTEXT("ClearPayloads", "Clear Payloads"),
-			LOCTEXT("ClearPayloads_ToolTip", "Clears the payloads for this prim"),
+			TAttribute<FText>::Create(TAttribute<FText>::FGetter::CreateLambda(
+				[this]()
+				{
+					return DoesPrimHavePayloadSpecOnLocalLayerStack()
+							   ? LOCTEXT("ClearPayloads_ToolTip", "Clears the payloads for this prim")
+							   : LOCTEXT("ClearPayloadsNoSpec_ToolTip", "The prim doesn't have any payload spec on the current edit target");
+				}
+			)),
 			FSlateIcon(),
 			FUIAction(
 				FExecuteAction::CreateSP(this, &SUsdStageTreeView::OnClearPayloads),
-				FCanExecuteAction::CreateSP(this, &SUsdStageTreeView::DoesPrimExistOnEditTarget)
+				FCanExecuteAction::CreateSP(this, &SUsdStageTreeView::DoesPrimHavePayloadSpecOnLocalLayerStack)
 			),
 			NAME_None,
 			EUserInterfaceActionType::Button
@@ -1192,6 +1207,7 @@ void SUsdStageTreeView::OnAddReference()
 	UsdUtils::AddReference(
 		Referencer,
 		*ReferencedLayerPath,
+		TOptional<EReferencerTypeHandling>{},	 // Explicit unset optional to check project settings
 		OptionsPtr->bUseDefaultPrim ? UE::FSdfPath{} : UE::FSdfPath{*OptionsPtr->TargetPrimPath},
 		OptionsPtr->TimeCodeOffset,
 		OptionsPtr->TimeCodeScale
@@ -1272,6 +1288,7 @@ void SUsdStageTreeView::OnAddPayload()
 	UsdUtils::AddPayload(
 		Referencer,
 		*ReferencedLayerPath,
+		TOptional<EReferencerTypeHandling>{},	 // Explicit unset optional to check project settings
 		OptionsPtr->bUseDefaultPrim ? UE::FSdfPath{} : UE::FSdfPath{*OptionsPtr->TargetPrimPath},
 		OptionsPtr->TimeCodeOffset,
 		OptionsPtr->TimeCodeScale
@@ -1469,11 +1486,35 @@ bool SUsdStageTreeView::DoesPrimExistOnEditTarget() const
 
 bool SUsdStageTreeView::DoesPrimHaveSpecOnLocalLayerStack() const
 {
-	TArray<FUsdPrimViewModelRef> MySelectedItems = GetSelectedItems();
-
-	for (FUsdPrimViewModelRef SelectedItem : MySelectedItems)
+	for (FUsdPrimViewModelRef SelectedItem : GetSelectedItems())
 	{
 		if (SelectedItem->HasSpecsOnLocalLayer())
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
+bool SUsdStageTreeView::DoesPrimHaveReferenceSpecOnLocalLayerStack() const
+{
+	for (FUsdPrimViewModelRef SelectedItem : GetSelectedItems())
+	{
+		if (SelectedItem->HasReferencesOnLocalLayer())
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
+bool SUsdStageTreeView::DoesPrimHavePayloadSpecOnLocalLayerStack() const
+{
+	for (FUsdPrimViewModelRef SelectedItem : GetSelectedItems())
+	{
+		if (SelectedItem->HasPayloadsOnLocalLayer())
 		{
 			return true;
 		}
@@ -1736,7 +1777,13 @@ void SUsdStageTreeView::FillCollapsingSubmenu(FMenuBuilder& MenuBuilder)
 
 void SUsdStageTreeView::FillAddSchemaSubmenu(FMenuBuilder& MenuBuilder)
 {
-	static TArray<TSharedPtr<FString>> AllKnownSchemas = {
+	const UUsdProjectSettings* ProjectSettings = GetDefault<UUsdProjectSettings>();
+	if (!ProjectSettings)
+	{
+		return;
+	}
+
+	static TArray<TSharedPtr<FString>> DefaultSchemas = {
 		MakeShared<FString>(UsdToUnreal::ConvertToken(UnrealIdentifiers::ControlRigAPI)),
 		MakeShared<FString>(UsdToUnreal::ConvertToken(UnrealIdentifiers::GroomAPI)),
 		MakeShared<FString>(UsdToUnreal::ConvertToken(UnrealIdentifiers::GroomBindingAPI)),
@@ -1748,16 +1795,48 @@ void SUsdStageTreeView::FillAddSchemaSubmenu(FMenuBuilder& MenuBuilder)
 		MakeShared<FString>(UsdToUnreal::ConvertToken(pxr::UsdSkelTokens->SkelBindingAPI)),
 	};
 
-	// Only show on the list the schemas that can be applied to the selected prim
 	static TArray<TSharedPtr<FString>> AllowedKnownSchemas;
-	AllowedKnownSchemas.Reset(AllKnownSchemas.Num());
-	for (const TSharedPtr<FString>& KnownSchema : AllKnownSchemas)
+	AllowedKnownSchemas.Reset(DefaultSchemas.Num() + ProjectSettings->AdditionalCustomSchemaNames.Num());
+
+	static TSet<FString> SeenSchemas;
+	SeenSchemas.Reset();
+	SeenSchemas.Reserve(AllowedKnownSchemas.Num());
+
+	// Add default list of known schemas
+	for (const TSharedPtr<FString>& KnownSchema : DefaultSchemas)
 	{
+		SeenSchemas.Add(*KnownSchema);
+
+		// Only show on the list the schemas that can be applied to the selected prim
 		if (CanApplySchema(**KnownSchema))
 		{
 			AllowedKnownSchemas.Add(KnownSchema);
 		}
 	}
+
+	// Add additional list of custom schemas
+	for (const FString& CustomSchema : ProjectSettings->AdditionalCustomSchemaNames)
+	{
+		if (SeenSchemas.Contains(CustomSchema))
+		{
+			continue;
+		}
+		SeenSchemas.Add(*CustomSchema);
+
+		// Only show on the list the schemas that can be applied to the selected prim
+		if (CanApplySchema(*CustomSchema))
+		{
+			AllowedKnownSchemas.Add(MakeShared<FString>(CustomSchema));
+		}
+	}
+
+	// Sort list for a consistent order
+	AllowedKnownSchemas.Sort(
+		[](const TSharedPtr<FString>& LHS, const TSharedPtr<FString>& RHS)
+		{
+			return *LHS < *RHS;
+		}
+	);
 
 	static TSharedPtr<FString> CurrentKnownSchema = nullptr;
 	if (AllowedKnownSchemas.Num() > 0)
@@ -1838,10 +1917,23 @@ void SUsdStageTreeView::FillAddSchemaSubmenu(FMenuBuilder& MenuBuilder)
 			})
 			.OnClicked_Lambda([this]() -> FReply
 			{
-				FName SelectedSchema = *GetCurrentSchemaNameText().ToString();
-				if (CanApplySchema(SelectedSchema))
+				FText SelectedSchemaText = GetCurrentSchemaNameText();
+				FString SelectedSchemaString = SelectedSchemaText.ToString();
+				FName SelectedSchemaName = *SelectedSchemaString;
+
+				if (CanApplySchema(SelectedSchemaName))
 				{
-					OnApplySchema(SelectedSchema);
+					OnApplySchema(SelectedSchemaName);
+				}
+
+				if (!SeenSchemas.Contains(SelectedSchemaString))
+				{
+					UUsdProjectSettings* ProjectSettings = GetMutableDefault<UUsdProjectSettings>();
+					if (ProjectSettings)
+					{
+						ProjectSettings->AdditionalCustomSchemaNames.AddUnique(SelectedSchemaText.ToString());
+						ProjectSettings->SaveConfig();
+					}
 				}
 
 				return FReply::Handled();

@@ -88,7 +88,6 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogUnrealEdEngine, Log, All);
 
-
 void UUnrealEdEngine::Init(IEngineLoop* InEngineLoop)
 {
 	Super::Init(InEngineLoop);
@@ -117,23 +116,6 @@ void UUnrealEdEngine::Init(IEngineLoop* InEngineLoop)
 	// Register for the package dirty state updated callback to catch packages that have been modified and need to be checked out.
 	UPackage::PackageDirtyStateChangedEvent.AddUObject(this, &UUnrealEdEngine::OnPackageDirtyStateUpdated);
 
-	// Set-up the initial set of content mount paths to check for write permision
-	TArray<FString> RootPaths;
-	FPackageName::QueryRootContentPaths(RootPaths);
-	int32 RootPathIndex = 0;
-	FDirectoryWatcherModule* DirectoryWatcherModule = FModuleManager::GetModulePtr<FDirectoryWatcherModule>(TEXT("DirectoryWatcher"));
-	IDirectoryWatcher* DirectoryWatcher = DirectoryWatcherModule ? DirectoryWatcherModule->Get() : nullptr;
-
-	for (const FString& RootPath : RootPaths)
-	{
-		VerifyMountPointWritePermission(*RootPath);
-		// We're writing files to test the write permission, and this will send file events to the directory watcher. Tick
-		// every few writes so that we don't overflow the directory watcher's buffer and cause a FCA_RescanRequired event.
-		if (DirectoryWatcher && ((++RootPathIndex) % 10) == 0)
-		{
-			DirectoryWatcher->Tick(-1.0f);
-		}
-	}
 	// Watch for new content mount paths
 	FPackageName::OnContentPathMounted().AddUObject(this, &UUnrealEdEngine::OnContentPathMounted);
 	FPackageName::OnContentPathDismounted().AddUObject(this, &UUnrealEdEngine::OnContentPathDismounted);
@@ -250,7 +232,7 @@ void UUnrealEdEngine::Init(IEngineLoop* InEngineLoop)
 
 		if (CookerSettings->bIterativeCookingForLaunchOn)
 		{
-			BaseCookingFlags |= ECookInitializationFlags::Iterative;
+			BaseCookingFlags |= ECookInitializationFlags::LegacyIterative;
 			BaseCookingFlags |= CookerSettings->bIgnoreIniSettingsOutOfDateForIteration ? ECookInitializationFlags::IgnoreIniSettingsOutOfDate : ECookInitializationFlags::None;
 			BaseCookingFlags |= CookerSettings->bIgnoreScriptPackagesOutOfDateForIteration ? ECookInitializationFlags::IgnoreScriptPackagesOutOfDate : ECookInitializationFlags::None;
 		}
@@ -259,7 +241,7 @@ void UUnrealEdEngine::Init(IEngineLoop* InEngineLoop)
 		{
 			if ( ExperimentalSettings->bSharedCookedBuilds )
 			{
-				BaseCookingFlags |= ECookInitializationFlags::IterateSharedBuild | ECookInitializationFlags::IgnoreIniSettingsOutOfDate;
+				BaseCookingFlags |= ECookInitializationFlags::LegacyIterativeSharedBuild | ECookInitializationFlags::IgnoreIniSettingsOutOfDate;
 			}
 
 			CookServer = NewObject<UCookOnTheFlyServer>();
@@ -284,7 +266,7 @@ void UUnrealEdEngine::Init(IEngineLoop* InEngineLoop)
 	if (FParse::Param(FCommandLine::Get(), TEXT("nomcp")))
 	{
 		// If our editor has nomcp, pass it through to any subprocesses.
-		FCommandLine::AddToSubprocessCommandline(TEXT(" -nomcp"));
+		FCommandLine::AddToSubprocessCommandLine(TEXT(" -nomcp"), ECommandLineArgumentFlags::AllContexts);
 	}
 
 	bPivotMovedIndependently = false;
@@ -380,7 +362,7 @@ void UUnrealEdEngine::StartCookByTheBookInEditor( const TArray<ITargetPlatform*>
 	StartupOptions.CookDirectories = CookDirectories;
 	StartupOptions.CookCultures = CookCultures;
 	StartupOptions.IniMapSections = IniMapSections;
-	if (GetDefault<UProjectPackagingSettings>()->bUseZenStore)
+	if (GetDefault<UProjectPackagingSettings>()->GetUseZenStoreEffective())
 	{
 		StartupOptions.CookOptions |= ECookByTheBookOptions::ZenStore;
 	}
@@ -506,8 +488,9 @@ void UUnrealEdEngine::FinishDestroy()
 {
 	if( CookServer)
 	{
-		FCoreUObjectDelegates::OnObjectPropertyChanged.RemoveAll(CookServer);
-		FCoreUObjectDelegates::OnObjectModified.RemoveAll(CookServer);
+		// Casting to UObject because UCookOnTheFlyServer is an incomplete type (forward declared only)
+		FCoreUObjectDelegates::OnObjectPropertyChanged.RemoveAll((const UObject*)CookServer.Get());
+		FCoreUObjectDelegates::OnObjectModified.RemoveAll((const UObject*)CookServer.Get());
 	}
 
 	if (ExternalCookOnTheFlyServer)
@@ -840,11 +823,11 @@ void UUnrealEdEngine::OnPostWindowsMessage(FViewport* Viewport, uint32 Message)
 	}		
 }
 
-bool UUnrealEdEngine::IsAutosaving() const
+bool UUnrealEdEngine::IsAutosaving(const EPackageAutoSaveType AutoSaveType) const
 {
 	if (PackageAutoSaver)
 	{
-		return PackageAutoSaver->IsAutoSaving();
+		return PackageAutoSaver->IsAutoSaving(AutoSaveType);
 	}
 	
 	return false;
@@ -1546,6 +1529,8 @@ bool UUnrealEdEngine::VerifyMountPointWritePermission(FName MountPoint)
 		return true;
 	}
 
+	TRACE_CPUPROFILER_EVENT_SCOPE(VerifyMountPointWritePermission);
+
 	// Get a unique temp filename under the mount point
 	FString WriteCheckPath = FPackageName::LongPackageNameToFilename(MountPoint.ToString()) + TEXT("WritePermissions.") + FGuid::NewGuid().ToString() + TEXT(".temp");
 
@@ -1565,7 +1550,8 @@ bool UUnrealEdEngine::VerifyMountPointWritePermission(FName MountPoint)
 
 void UUnrealEdEngine::OnContentPathMounted(const FString& AssetPath, const FString& /*FileSystemPath*/)
 {
-	VerifyMountPointWritePermission(*AssetPath);
+	// Will be verified lazily if needed. Just invalidate the entry if one already existed.
+	MountPointCheckedForWritePermission.Remove(*AssetPath);
 }
 
 void UUnrealEdEngine::OnContentPathDismounted(const FString& AssetPath, const FString& /*FileSystemPath*/)

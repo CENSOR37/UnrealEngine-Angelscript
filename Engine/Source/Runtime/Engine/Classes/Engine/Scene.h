@@ -73,10 +73,11 @@ enum ETemperatureMethod : int
 UENUM() 
 enum class ELightUnits : uint8
 {
-	Unitless,
-	Candelas,
-	Lumens,
-	EV,
+	Unitless UMETA(DisplayName = "Unitless"), 
+	Candelas UMETA(DisplayName = "Candelas - Luminous Intensity, Normalized"),
+	Lumens   UMETA(DisplayName = "Lumens - Luminous Flux, Normalized"),
+	EV       UMETA(DisplayName = "EV - Exposure Value, Normalized"),
+	Nits     UMETA(DisplayName = "Nits - Luminance, Non-Normalized")
 };
 
 UENUM()
@@ -102,8 +103,10 @@ enum class ELumenRayLightingModeOverride : uint8
 UENUM()
 enum class ETranslucencyType : uint8
 {
-	Raster		UMETA(DisplayName = "Raster"),
-	RayTracing	UMETA(DisplayName = "Ray Tracing"),
+	Raster = 0		 UMETA(DisplayName = "Raster"),
+	RayTraced_Deprecated UE_DEPRECATED(5.6, "Use RayTraced instead") = 1 UMETA(DisplayName = "Legacy Ray Tracing (Deprecated)", ToolTip = "The legacy Ray Tracing Translucency Method is deprecated, use Ray Traced instead"),
+	RayTracing UE_DEPRECATED(5.6, "Use RayTraced instead") = 1 UMETA(Hidden),
+	RayTraced = 2 UMETA(DisplayName = "Ray Traced")
 };
 
 
@@ -114,34 +117,6 @@ enum class EReflectedAndRefractedRayTracedShadows : uint8
 	Hard_shadows	UMETA(DisplayName = "Hard Shadows"),
 	Area_shadows	UMETA(DisplayName = "Area Shadows"),
 };
-
-UENUM()
-namespace EMobilePlanarReflectionMode
-{
-	enum Type : int
-	{
-		Usual = 0 UMETA(DisplayName = "Usual", ToolTip = "The PlanarReflection actor works as usual on all platforms."),
-		MobilePPRExclusive = 1 UMETA(DisplayName = "MobilePPR Exclusive", ToolTip = "The PlanarReflection actor is only used for mobile pixel projection reflection, it will not affect PC/Console. MobileMSAA will be disabled as a side effect."),
-		MobilePPR = 2 UMETA(DisplayName = "MobilePPR", ToolTip = "The PlanarReflection actor still works as usual on PC/Console platform and is used for mobile pixel projected reflection on mobile platform. MobileMSAA will be disabled as a side effect."),
-	};
-}
-
-UENUM()
-namespace EMobilePixelProjectedReflectionQuality
-{
-	enum Type : int
-	{
-		Disabled = 0 UMETA(DisplayName = "Disabled", ToolTip = "Disabled."),
-		BestPerformance = 1 UMETA(DisplayName = "Best Performance", ToolTip = "Best performance but may have some artifacts in some view angles."),
-		BetterQuality = 2 UMETA(DisplayName = "Better Quality", ToolTip = "Better quality and reasonable performance and could fix some artifacts, but the PlanarReflection mesh has to render twice."),
-		BestQuality = 3 UMETA(DisplayName = "Best Quality", ToolTip = "Best quality but will be much heavier."),
-	};
-}
-
-ENGINE_API int32 GetMobilePlanarReflectionMode();
-ENGINE_API int32 GetMobilePixelProjectedReflectionQuality();
-ENGINE_API bool IsMobilePixelProjectedReflectionEnabled(EShaderPlatform ShaderPlatform);
-ENGINE_API bool IsUsingMobilePixelProjectedReflection(EShaderPlatform ShaderPlatform);
 
 USTRUCT(BlueprintType)
 struct FColorGradePerRangeSettings
@@ -609,6 +584,30 @@ struct FCameraExposureSettings
 };
 
 USTRUCT(BlueprintType)
+struct FMatteBoxFlag
+{
+	GENERATED_USTRUCT_BODY()
+
+	/** Angle of the panel with the lens barrel */
+	UPROPERTY(interp, BlueprintReadWrite, Category=FMatteBoxFlag, meta=(ClampMin = "-90.0", ClampMax = "90.0"))
+	float Pitch;
+
+	/** Rotation of the panel around the lens barrel */
+	UPROPERTY(interp, BlueprintReadWrite, Category=FMatteBoxFlag, meta=(ClampMin = "0.0", ClampMax = "360.0"))
+	float Roll;
+
+	/** How long is the panel */
+	UPROPERTY(interp, BlueprintReadWrite, Category=FMatteBoxFlag, meta=(ClampMin = "0.0", UIMax = "100.0"))
+	float Length;
+
+	FMatteBoxFlag()
+	: Pitch(0)
+	, Roll(0)
+	, Length(0)
+	{ }
+};
+
+USTRUCT(BlueprintType)
 struct FWeightedBlendable
 {
 	GENERATED_USTRUCT_BODY()
@@ -933,6 +932,12 @@ struct FPostProcessSettings
 	uint8 bOverride_LocalExposureBlurredLuminanceKernelSizePercent:1;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=Overrides, meta=(PinHiddenByDefault, InlineEditConditionToggle))
+	uint8 bOverride_LocalExposureHighlightThresholdStrength :1;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=Overrides, meta=(PinHiddenByDefault, InlineEditConditionToggle))
+	uint8 bOverride_LocalExposureShadowThresholdStrength :1;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=Overrides, meta=(PinHiddenByDefault, InlineEditConditionToggle))
 	uint8 bOverride_LocalExposureMiddleGreyBias:1;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=Overrides, meta=(PinHiddenByDefault, InlineEditConditionToggle))
@@ -1128,6 +1133,30 @@ struct FPostProcessSettings
 	uint8 bOverride_DepthOfFieldUseHairDepth:1;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=Overrides, meta=(PinHiddenByDefault, InlineEditConditionToggle))
+	uint8 bOverride_DepthOfFieldPetzvalBokeh:1;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=Overrides, meta=(PinHiddenByDefault, InlineEditConditionToggle))
+	uint8 bOverride_DepthOfFieldPetzvalBokehFalloff:1;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=Overrides, meta=(PinHiddenByDefault, InlineEditConditionToggle))
+	uint8 bOverride_DepthOfFieldPetzvalExclusionBoxExtents:1;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=Overrides, meta=(PinHiddenByDefault, InlineEditConditionToggle))
+	uint8 bOverride_DepthOfFieldPetzvalExclusionBoxRadius:1;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=Overrides, meta=(PinHiddenByDefault, InlineEditConditionToggle))
+	uint8 bOverride_DepthOfFieldAspectRatioScalar:1;
+	
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=Overrides, meta=(PinHiddenByDefault, InlineEditConditionToggle))
+	uint8 bOverride_DepthOfFieldMatteBoxFlags:1;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=Overrides, meta=(PinHiddenByDefault, InlineEditConditionToggle))
+	uint8 bOverride_DepthOfFieldBarrelRadius:1;
+	
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=Overrides, meta=(PinHiddenByDefault, InlineEditConditionToggle))
+	uint8 bOverride_DepthOfFieldBarrelLength:1;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=Overrides, meta=(PinHiddenByDefault, InlineEditConditionToggle))
 	uint8 bOverride_DepthOfFieldDepthBlurAmount:1;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=Overrides, meta=(PinHiddenByDefault, InlineEditConditionToggle))
@@ -1237,6 +1266,15 @@ struct FPostProcessSettings
 	uint32 bOverride_RayTracingTranslucencyRefraction : 1;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (PinHiddenByDefault, InlineEditConditionToggle))
+	uint32 bOverride_RayTracingTranslucencyMaxPrimaryHitEvents : 1;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (PinHiddenByDefault, InlineEditConditionToggle))
+	uint32 bOverride_RayTracingTranslucencyMaxSecondaryHitEvents : 1;
+	
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (PinHiddenByDefault, InlineEditConditionToggle))
+	uint32 bOverride_RayTracingTranslucencyUseRayTracedRefraction : 1;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (PinHiddenByDefault, InlineEditConditionToggle))
 	uint32 bOverride_DynamicGlobalIlluminationMethod : 1;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (PinHiddenByDefault, InlineEditConditionToggle))
@@ -1268,6 +1306,9 @@ struct FPostProcessSettings
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (PinHiddenByDefault, InlineEditConditionToggle))
 	uint32 bOverride_LumenSkylightLeaking : 1;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (PinHiddenByDefault, InlineEditConditionToggle))
+	uint32 bOverride_LumenSkylightLeakingTint : 1;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Overrides, meta = (PinHiddenByDefault, InlineEditConditionToggle))
 	uint32 bOverride_LumenFullSkylightLeakingDistance : 1;
@@ -1667,13 +1708,17 @@ struct FPostProcessSettings
 	UPROPERTY(interp, EditAnywhere, BlueprintReadWrite, Category = "Global Illumination|Lumen Global Illumination", meta = (ClampMin = "1", UIMax = "2097152", editcondition = "bOverride_LumenMaxTraceDistance", DisplayName = "Max Trace Distance"))
 	float LumenMaxTraceDistance;
 
-	/** Allows brightening indirect lighting by calculating material diffuse color for indirect lighting as pow(DiffuseColor, 1 / DiffuseColorBoost). Values above 1 (original diffuse color) aren't physically correct, but they can be useful as an art direction knob to increase the amount of bounced light in the scene. Best to keep below 2 as it also causes reflections to be brighter than the scene. */
+	/** Allows brightening indirect lighting by calculating material diffuse color for indirect lighting. Values above 1 (original diffuse color) aren't physically correct, but they can be useful as an art direction knob to increase the amount of bounced light in the scene. Best to keep below 2 as it also causes reflections to be brighter than the scene. */
 	UPROPERTY(interp, EditAnywhere, BlueprintReadWrite, Category = "Global Illumination|Lumen Global Illumination", AdvancedDisplay, meta = (ClampMin = "1.0", UIMax = ".01", ClampMax = "4", editcondition = "bOverride_LumenDiffuseColorBoost", DisplayName = "Diffuse Color Boost"))
 	float LumenDiffuseColorBoost;
 
 	/** Controls what fraction of the skylight intensity should be allowed to leak.  This can be useful as an art direction knob (non-physically based) to keep indoor areas from going fully black. */
 	UPROPERTY(interp, EditAnywhere, BlueprintReadWrite, Category = "Global Illumination|Lumen Global Illumination", AdvancedDisplay, meta = (ClampMin = "0", UIMax = ".02", ClampMax = "1", editcondition = "bOverride_LumenSkylightLeaking", DisplayName = "Skylight Leaking"))
 	float LumenSkylightLeaking;
+
+	/** Color tint for Lumen Skylight Leaking. */
+	UPROPERTY(interp, BlueprintReadWrite, Category="Global Illumination|Lumen Global Illumination", AdvancedDisplay, meta=(editcondition = "bOverride_LumenSkylightLeakingTint", DisplayName = "Skylight Leaking Tint", HideAlphaChannel))
+	FLinearColor LumenSkylightLeakingTint;
 
 	/** Controls the distance from a receiving surface where skylight leaking reaches its full intensity.  Smaller values make the skylight leaking flatter, while larger values create an Ambient Occlusion effect. */
 	UPROPERTY(interp, EditAnywhere, BlueprintReadWrite, Category = "Global Illumination|Lumen Global Illumination", AdvancedDisplay, meta = (ClampMin = ".1", UIMax = "2000", editcondition = "bOverride_LumenFullSkylightLeakingDistance", DisplayName = "Full Skylight Leaking Distance"))
@@ -1750,8 +1795,8 @@ struct FPostProcessSettings
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Rendering Features|Ambient Cubemap", meta=(DisplayName = "Cubemap Texture"))
 	TObjectPtr<class UTextureCube> AmbientCubemap;
 
-	/** The camera shutter in seconds.*/
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Lens|Camera", meta=(ClampMin = "1.0", ClampMax = "2000.0", editcondition = "bOverride_CameraShutterSpeed", DisplayName = "Shutter Speed (1/s)"))
+	/** The camera shutter in 1/seconds.*/
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Lens|Camera", meta=(ClampMin = "0.01", ClampMax = "8000.0", editcondition = "bOverride_CameraShutterSpeed", DisplayName = "Shutter Speed (1/s)"))
     float CameraShutterSpeed;
 
 	/** The camera sensor sensitivity in ISO.*/
@@ -1940,11 +1985,23 @@ struct FPostProcessSettings
 	UPROPERTY(interp, BlueprintReadWrite, Category="Lens|Local Exposure", meta=(UIMin = "0.0", UIMax = "100.0", editcondition = "bOverride_LocalExposureBlurredLuminanceKernelSizePercent", DisplayName = "Blurred Luminance Kernel Size Percent"))
 	float LocalExposureBlurredLuminanceKernelSizePercent;
 
+	/** 
+	 * Strength of the highlight threshold.
+	*/
+	UPROPERTY(interp, BlueprintReadWrite, Category="Lens|Local Exposure", AdvancedDisplay, meta=(UIMin = "0.0", UIMax = "1.0", editcondition = "bOverride_LocalExposureHighlightThresholdStrength", DisplayName = "Highlight Threshold Strength"))
+	float LocalExposureHighlightThresholdStrength;
+
+	/**
+	 * Strength of the shadow threshold.
+	*/
+	UPROPERTY(interp, BlueprintReadWrite, Category="Lens|Local Exposure", AdvancedDisplay, meta=(UIMin = "0.0", UIMax = "1.0", editcondition = "bOverride_LocalExposureShadowThresholdStrength", DisplayName = "Shadow Threshold Strength"))
+	float LocalExposureShadowThresholdStrength;
+
 	/**
 	 * Logarithmic adjustment for the local exposure middle grey.
 	 * 0: no adjustment, -1:2x darker, -2:4x darker, 1:2x brighter, 2:4x brighter, ...
 	 */
-	UPROPERTY(interp, BlueprintReadWrite, Category = "Lens|Local Exposure", meta = (UIMin = "-15.0", UIMax = "15.0", editcondition = "bOverride_LocalExposureMiddleGreyBias", DisplayName = "Middle Grey Bias"))
+	UPROPERTY(interp, BlueprintReadWrite, Category = "Lens|Local Exposure", AdvancedDisplay, meta = (UIMin = "-15.0", UIMax = "15.0", editcondition = "bOverride_LocalExposureMiddleGreyBias", DisplayName = "Middle Grey Bias"))
 	float LocalExposureMiddleGreyBias;
 
 	/** Brightness scale of the image cased lens flares (linear) */
@@ -2125,6 +2182,38 @@ struct FPostProcessSettings
 	UPROPERTY(interp, EditAnywhere, BlueprintReadWrite, Category="Lens|Depth of Field", AdvancedDisplay, meta=(editcondition = "bOverride_DepthOfFieldUseHairDepth", DisplayName = "Use Hair Depth"))
 	uint32 DepthOfFieldUseHairDepth:1;
 
+	/** Simulate stretching in blur and bokeh. Positive values for sagittal (swirly bokeh), negative values for tangential. */
+	UPROPERTY(interp, EditAnywhere, BlueprintReadWrite, Category = "Lens|Depth of Field", meta = (ClampMin = "-10.0", ClampMax = "10.0", editcondition = "bOverride_DepthOfFieldPetzvalBokeh", DisplayName = "Petzval Bokeh"))
+	float DepthOfFieldPetzvalBokeh;
+
+	/** How quickly does the Petzval bokeh effect increase towards the edge of the image */
+	UPROPERTY(interp, EditAnywhere, BlueprintReadWrite, Category="Lens|Depth of Field", meta=(ClampMin = "0.0", UIMax = "10.0", editcondition = "bOverride_DepthOfFieldPetzvalBokehFalloff", DisplayName = "Petzval Bokeh Falloff"))
+	float DepthOfFieldPetzvalBokehFalloff;
+
+	/** Box, centered on screen, around which the Petzval effect is applied. */
+	UPROPERTY(interp, EditAnywhere, BlueprintReadWrite, Category="Lens|Depth of Field", meta=(ClampMin = "0.0", ClampMax = "1.0", editcondition = "bOverride_DepthOfFieldPetzvalExclusionBoxExtents", DisplayName = "Petzval Bokeh Exclusion Box"))
+	FVector2f DepthOfFieldPetzvalExclusionBoxExtents;
+
+	/** Corner radius */
+	UPROPERTY(interp, EditAnywhere, BlueprintReadWrite, Category="Lens|Depth of Field", meta=(ClampMin = "0.0", ClampMax = "1.0", editcondition = "bOverride_DepthOfFieldPetzvalExclusionBoxRadius", DisplayName = "Petzval Bokeh Exclusion Box Radius"))
+	float DepthOfFieldPetzvalExclusionBoxRadius;
+
+	/** Amount to scale the output viewport's aspect ratio by when computing depth of field properties.  */
+	UPROPERTY(Interp, BlueprintReadWrite, Category="Lens|Depth of Field", meta=(ClampMin = "0.0", editcondition = "bOverride_DepthOfFieldAspectRatioScalar", DisplayName = "Aspect Ratio Scalar"))
+	float DepthOfFieldAspectRatioScalar;
+		
+	/** The lens barrel creates vignetting and occludes bokeh, i.e. cat's eye bokeh */
+	UPROPERTY(interp, EditAnywhere, BlueprintReadWrite, Category="Lens|Depth of Field", meta=(ClampMin = "0.0", UIMax = "100.0", editcondition = "bOverride_DepthOfFieldBarrelRadius", DisplayName = "Barrel Radius"))
+	float DepthOfFieldBarrelRadius;
+
+	/** The lens barrel creates vignetting and occludes bokeh, i.e. cat's eye bokeh */
+	UPROPERTY(interp, EditAnywhere, BlueprintReadWrite, Category="Lens|Depth of Field", meta=(ClampMin = "0.0", UIMax = "150.0", editcondition = "bOverride_DepthOfFieldBarrelLength", DisplayName = "Barrel Length"))
+	float DepthOfFieldBarrelLength;
+
+	/** Panels around the front of the lens barrel that occlude bokeh */
+	UPROPERTY(EditAnywhere, Category="Lens|Depth of Field", meta=(editcondition = "bOverride_DepthOfFieldMatteBoxFlags", DisplayName = "Matte Box Flags"))
+	FMatteBoxFlag DepthOfFieldMatteBoxFlags[3];
+	
 	/** Artificial region where all content is in focus, starting after DepthOfFieldFocalDistance, in unreal units  (cm) */
 	UPROPERTY(interp, EditAnywhere, BlueprintReadWrite, Category="Lens|Mobile Depth of Field", meta=(UIMin = "0.0", UIMax = "10000.0", editcondition = "bOverride_DepthOfFieldFocalRegion", DisplayName = "Focal Region"))
 	float DepthOfFieldFocalRegion;
@@ -2222,29 +2311,40 @@ struct FPostProcessSettings
 	float LPVSpecularOcclusionIntensity_DEPRECATED;
 
 	/** Sets the translucency type */
-	UPROPERTY(interp, EditAnywhere, BlueprintReadWrite, Category = "Rendering Features|Translucency", meta = (editcondition = "bOverride_TranslucencyType", DisplayName = "Type"))
+	UPROPERTY(interp, EditAnywhere, BlueprintReadWrite, Category = "Rendering Features|Translucency", meta = (editcondition = "bOverride_TranslucencyType", DisplayName = "Translucency Method"))
 	ETranslucencyType TranslucencyType;
 
 	/** Sets the maximum roughness until which ray tracing translucency will be visible (lower value is faster). Translucency contribution is smoothly faded when close to roughness threshold. This parameter behaves similarly to ScreenSpaceReflectionMaxRoughness. */
-	UPROPERTY(interp, BlueprintReadWrite, Category = "Rendering Features|Ray Tracing Translucency", meta = (ClampMin = "0.01", ClampMax = "1.0", editcondition = "bOverride_RayTracingTranslucencyMaxRoughness", DisplayName = "Max Roughness"))
+	UPROPERTY(interp, BlueprintReadWrite, Category = "Rendering Features|Translucency", meta = (ClampMin = "0.01", ClampMax = "1.0", editcondition = "bOverride_RayTracingTranslucencyMaxRoughness", DisplayName = "Max Roughness", TranslucencyType = "RayTraced_Deprecated"))
 	float RayTracingTranslucencyMaxRoughness;
 
 	/** Sets the maximum number of ray tracing refraction rays. */
-	UPROPERTY(interp, EditAnywhere, BlueprintReadWrite, Category = "Rendering Features|Ray Tracing Translucency", meta = (ClampMin = "0", ClampMax = "50", editcondition = "bOverride_RayTracingTranslucencyRefractionRays", DisplayName = "Max. Refraction Rays"))
+	UPROPERTY(interp, EditAnywhere, BlueprintReadWrite, Category = "Rendering Features|Translucency", meta = (ClampMin = "0", ClampMax = "50", editcondition = "bOverride_RayTracingTranslucencyRefractionRays", DisplayName = "Max. Refraction Rays", TranslucencyType = "RayTraced_Deprecated"))
 	int32 RayTracingTranslucencyRefractionRays;
 
 	/** Sets the samples per pixel for ray traced translucency. */
-	UPROPERTY(interp, EditAnywhere, BlueprintReadWrite, Category = "Rendering Features|Ray Tracing Translucency", meta = (ClampMin = "1", ClampMax = "65536", editcondition = "bOverride_RayTracingTranslucencySamplesPerPixel", DisplayName = "Samples Per Pixel"))
+	UPROPERTY(interp, EditAnywhere, BlueprintReadWrite, Category = "Rendering Features|Translucency", meta = (ClampMin = "1", ClampMax = "65536", editcondition = "bOverride_RayTracingTranslucencySamplesPerPixel", DisplayName = "Samples Per Pixel", TranslucencyType = "RayTraced_Deprecated"))
 	int32 RayTracingTranslucencySamplesPerPixel;
 
+	/** Maximum number of hit events allowed on primary ray paths */
+	UPROPERTY(interp, EditAnywhere, BlueprintReadWrite, Category = "Rendering Features|Translucency", meta = (ClampMin = "1", ClampMax = "64", editcondition = "bOverride_RayTracingTranslucencyMaxPrimaryHitEvents", DisplayName = "Max. Primary Hit Events", TranslucencyType = "RayTraced"))
+	int32 RayTracingTranslucencyMaxPrimaryHitEvents;
+
+	/** Maximum number of hit events allowed on secondary ray paths */
+	UPROPERTY(interp, EditAnywhere, BlueprintReadWrite, Category = "Rendering Features|Translucency", meta = (ClampMin = "0", ClampMax = "64", editcondition = "bOverride_RayTracingTranslucencyMaxSecondaryHitEvents", DisplayName = "Max. Secondary Hit Events", TranslucencyType = "RayTraced"))
+	int32 RayTracingTranslucencyMaxSecondaryHitEvents;
+
 	/** Sets the translucency shadows type. */
-	UPROPERTY(interp, EditAnywhere, BlueprintReadWrite, Category = "Rendering Features|Ray Tracing Translucency", meta = (editcondition = "bOverride_RayTracingTranslucencyShadows", DisplayName = "Shadows"))
+	UPROPERTY(interp, EditAnywhere, BlueprintReadWrite, Category = "Rendering Features|Translucency", meta = (editcondition = "bOverride_RayTracingTranslucencyShadows", DisplayName = "Shadows", TranslucencyType = "RayTraced_Deprecated"))
 	EReflectedAndRefractedRayTracedShadows RayTracingTranslucencyShadows;
 
 	/** Sets whether refraction should be enabled or not (if not rays will not scatter and only travel in the same direction as before the intersection event). */
-	UPROPERTY(interp, EditAnywhere, BlueprintReadWrite, Category = "Rendering Features|Ray Tracing Translucency", meta = (editcondition = "bOverride_RayTracingTranslucencyRefraction", DisplayName = "Refraction"))
+	UPROPERTY(interp, EditAnywhere, BlueprintReadWrite, Category = "Rendering Features|Translucency", meta = (editcondition = "bOverride_RayTracingTranslucencyRefraction", DisplayName = "Refraction", TranslucencyType = "RayTraced_Deprecated"))
 	uint8 RayTracingTranslucencyRefraction : 1;
 
+	/** Whether to use ray traced refraction which currently doesn't work well with rough refraction or simulate it using a screen space effect */
+	UPROPERTY(interp, EditAnywhere, BlueprintReadWrite, Category = "Rendering Features|Translucency", meta = (editcondition = "bOverride_RayTracingTranslucencyUseRayTracedRefraction", DisplayName = "Use Ray Traced Refraction", TranslucencyType = "RayTraced"))
+	uint8 RayTracingTranslucencyUseRayTracedRefraction : 1;
 
 	// Path Tracing
 	/** Sets the path tracing maximum bounces */
@@ -2447,6 +2547,9 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	// Default number of blade of the diaphragm to simulate in depth of field.
 	static constexpr int32 kDefaultDepthOfFieldBladeCount = 5;
+
+	// Get the default post-process settings
+	static ENGINE_API const FPostProcessSettings& GetDefault();
 	
 #if WITH_EDITORONLY_DATA
 	bool Serialize(FArchive& Ar);

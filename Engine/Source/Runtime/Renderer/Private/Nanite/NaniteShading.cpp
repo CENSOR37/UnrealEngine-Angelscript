@@ -171,13 +171,7 @@ inline bool UsingHighPrecisionGBuffer()
 bool CanUseShaderBundleWorkGraph(EShaderPlatform Platform)
 {
 	static bool bNaniteBundleSupportWorkGraphs = NaniteWorkGraphMaterialsSupported();
-#if !PLATFORM_CPU_ARM_FAMILY && (PLATFORM_WINDOWS)
-	// Restrict work graph runtime to AMD for the short term
-	const bool bValidDevice = IsRHIDeviceAMD();
-#else
-	const bool bValidDevice = true;
-#endif
-	return bValidDevice && bNaniteBundleSupportWorkGraphs && !!GRHISupportsShaderBundleWorkGraphDispatch && RHISupportsWorkGraphs(Platform);
+	return bNaniteBundleSupportWorkGraphs && !!GRHISupportsShaderBundleWorkGraphDispatch && RHISupportsWorkGraphs(Platform);
 }
 
 static bool UseWorkGraphForShadingBundles(EShaderPlatform Platform)
@@ -196,7 +190,7 @@ static uint32 GetShadingRateTileSizeBits()
 
 	// Temporarily disable this on Intel until the shader is fixed to
 	// correctly handle a wave size of 16.
-	if (GNaniteSoftwareVRS != 0 && !IsRHIDeviceIntel() && GVRSImageManager.IsVRSEnabledForFrame() /* HW or SW VRS enabled? */ && !Substrate::IsSubstrateEnabled())
+	if (GNaniteSoftwareVRS != 0 && !IsRHIDeviceIntel() && GVRSImageManager.IsVRSEnabledForFrame() /* HW or SW VRS enabled? */)
 	{
 		bool bUseSoftwareImage = GVRSImageManager.IsSoftwareVRSEnabledForFrame();
 		if (!bUseSoftwareImage)
@@ -650,6 +644,7 @@ bool LoadBasePassPipeline(
 				FUniformLightMapPolicy(LightMapPolicyType),
 				FeatureLevel,
 				bRenderSkylight,
+				Scene.RequiresDebugMaterials(),
 				bUseWorkGraphShaders ? SF_WorkGraphComputeNode : SF_Compute,
 				&BasePassShader
 				);
@@ -814,7 +809,7 @@ inline bool PrepareShadingCommand(FNaniteShadingCommand& ShadingCommand)
 	}
 
 #if PSO_PRECACHING_VALIDATE
-	static int32 PSOCollectorIndex = FPSOCollectorCreateManager::GetIndex(EShadingPath::Deferred, TEXT("NaniteMesh"));
+	static int32 PSOCollectorIndex = FPSOCollectorCreateManager::GetIndex(EShadingPath::Deferred, TEXT("NaniteShading"));
 	PSOCollectorStats::CheckComputePipelineStateInCache(*ShadingCommand.Pipeline->ComputeShader, PSOPrecacheResult, ShadingCommand.Pipeline->MaterialProxy, PSOCollectorIndex);
 #endif
 
@@ -1012,14 +1007,6 @@ FNaniteShadingPassParameters CreateNaniteShadingPassParams(
 		UniformParameters->ClusterPageData = Nanite::GStreamingManager.GetClusterPageDataSRV(GraphBuilder);
 		UniformParameters->HierarchyBuffer = Nanite::GStreamingManager.GetHierarchySRV(GraphBuilder);
 		UniformParameters->VisibleClustersSWHW = GraphBuilder.CreateSRV(VisibleClustersSWHW);
-
-	#if RHI_RAYTRACING
-		UniformParameters->RayTracingCutError = Nanite::GRayTracingManager.GetCutError();
-		UniformParameters->RayTracingDataBuffer = Nanite::GRayTracingManager.GetAuxiliaryDataSRV(GraphBuilder);
-	#else
-		UniformParameters->RayTracingCutError = 0.0f;
-		UniformParameters->RayTracingDataBuffer = GraphBuilder.CreateSRV(GSystemTextures.GetDefaultStructuredBuffer<uint32>(GraphBuilder));
-	#endif
 
 		UniformParameters->VisBuffer64 = VisBuffer64;
 		UniformParameters->DbgBuffer64 = DbgBuffer64;
@@ -1280,7 +1267,7 @@ void DispatchBasePass(
 
 				UE::Tasks::Launch(UE_SOURCE_LOCATION, [RHICmdListTask, Intermediates = MoveTemp(Intermediates), &ShadingCommands, ShaderBundle, ViewRect, DataByteOffset, ShadingConfig]
 				{
-					FOptionalTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
+					FTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
 					TRACE_CPUPROFILER_EVENT_SCOPE(RecordBundleShadingCommandsTask);
 					DispatchComputeShaderBundle(*RHICmdListTask, ShadingCommands, ShadingConfig, ShaderBundle, *Intermediates, DataByteOffset);
 					RHICmdListTask->FinishRecording();
@@ -1304,7 +1291,7 @@ void DispatchBasePass(
 
 					UE::Tasks::Launch(UE_SOURCE_LOCATION, [RHICmdListTask, &ShadingCommands, Intermediates = Intermediates, IndirectArgsStride, DataByteOffset, StartIndex, NumCommands, ShadingConfig]
 					{
-						FOptionalTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
+						FTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
 						TRACE_CPUPROFILER_EVENT_SCOPE(RecordShadingCommandsTask);
 
 						for (int32 CommandIndex = 0; CommandIndex < NumCommands; ++CommandIndex)
@@ -1750,6 +1737,7 @@ void CollectBasePassShadingPSOInitializers(
 				FUniformLightMapPolicy(UniformLightMapPolicyType),
 				FeatureLevel,
 				bRenderSkyLight,
+				false, // bIsDebug
 				SF_Compute,
 				&BasePassComputeShader
 			);
@@ -1789,6 +1777,7 @@ FNaniteRasterPipeline FNaniteRasterPipeline::GetFixedFunctionPipeline(uint8 BinM
 	Pipeline.bWPOEnabled = false;
 	Pipeline.bDisplacementEnabled = false;
 	Pipeline.bPerPixelEval = false;
+	Pipeline.bVoxel = (BinMask & NANITE_FIXED_FUNCTION_BIN_VOXEL) != 0;
 	Pipeline.bSplineMesh = (BinMask & NANITE_FIXED_FUNCTION_BIN_SPLINE) != 0;
 	Pipeline.bSkinnedMesh = (BinMask & NANITE_FIXED_FUNCTION_BIN_SKINNED) != 0;
 	Pipeline.bHasWPODistance = false;
@@ -1821,22 +1810,30 @@ uint32 FNaniteRasterPipeline::GetPipelineHash() const
 		};
 
 	} HashKey;
+	
+	FMemory::Memzero(HashKey);
 
 	HashKey.MaterialFlags  = 0;
-	HashKey.MaterialFlags |= bIsTwoSided					? 0x1u   : 0x0u;
-	HashKey.MaterialFlags |= bWPOEnabled					? 0x2u   : 0x0u;
-	HashKey.MaterialFlags |= bDisplacementEnabled			? 0x4u   : 0x0u;
-	HashKey.MaterialFlags |= bPerPixelEval					? 0x8u   : 0x0u;
-	HashKey.MaterialFlags |= bSplineMesh					? 0x10u  : 0x0u;
-	HashKey.MaterialFlags |= bSkinnedMesh					? 0x20u  : 0x0u;
-	HashKey.MaterialFlags |= bCastShadow					? 0x40u  : 0x0u;
-	HashKey.MaterialFlags |= bFixedDisplacementFallback		? 0x80u  : 0x0u;
+	HashKey.MaterialFlags |= bIsTwoSided					? 0x1u : 0x0u;
+	HashKey.MaterialFlags |= bWPOEnabled					? 0x2u : 0x0u;
+	HashKey.MaterialFlags |= bDisplacementEnabled			? 0x4u : 0x0u;
+	HashKey.MaterialFlags |= bPerPixelEval					? 0x8u : 0x0u;
+	HashKey.MaterialFlags |= bSplineMesh					? 0x10u : 0x0u;
+	HashKey.MaterialFlags |= bSkinnedMesh					? 0x20u : 0x0u;
+	HashKey.MaterialFlags |= bCastShadow					? 0x40u : 0x0u;
+	HashKey.MaterialFlags |= bFixedDisplacementFallback		? 0x80u : 0x0u;
 	HashKey.MaterialFlags |= bVertexUVs						? 0x100u : 0x0u;
-
+	HashKey.MaterialFlags |= bVoxel							? 0x200u : 0x0u;
 	HashKey.MaterialHash   = FHashKey::PointerHash(RasterMaterial);
 
-	HashKey.DisplacementScaling = DisplacementScaling;
-	HashKey.DisplacementFadeRange = DisplacementFadeRange;
+	if (bDisplacementEnabled)
+	{
+		HashKey.DisplacementScaling = DisplacementScaling;
+		if (bHasDisplacementFadeOut)
+		{
+			HashKey.DisplacementFadeRange = DisplacementFadeRange;
+		}
+	}
 
 	const uint64 PipelineHash = CityHash64((char*)&HashKey, sizeof(FHashKey));
 	return HashCombineFast(uint32(PipelineHash & 0xFFFFFFFF), uint32((PipelineHash >> 32) & 0xFFFFFFFF));
@@ -1849,7 +1846,8 @@ bool FNaniteRasterPipeline::GetFallbackPipeline(FNaniteRasterPipeline& OutFallba
 		(bIsTwoSided  ? NANITE_FIXED_FUNCTION_BIN_TWOSIDED    : 0) |
 		(bSplineMesh  ? NANITE_FIXED_FUNCTION_BIN_SPLINE      : 0) |
 		(bSkinnedMesh ? NANITE_FIXED_FUNCTION_BIN_SKINNED     : 0) |
-		(bCastShadow  ? NANITE_FIXED_FUNCTION_BIN_CAST_SHADOW : 0);
+		(bCastShadow  ? NANITE_FIXED_FUNCTION_BIN_CAST_SHADOW : 0) |
+		(bVoxel       ? NANITE_FIXED_FUNCTION_BIN_VOXEL       : 0);
 
 	// NOTE: Ordering matters here. We don't want to have to create many bins to handle enabled/disabled state of
 	// pixel programmable, WPO, and displacement, so when we have overlap, WPO disabled clusters rely on branching
@@ -1940,7 +1938,7 @@ void FNaniteRasterPipelines::AllocateFixedFunctionBins()
 	// We let the registration succeed because permutations are not actually fetched for the fixed function material here.
 	// When caching the raster passes we remap skinned | spline => skinned permutation and also skip launching these bins.
 
-	for (uint8 BinMask = 0; BinMask <= NANITE_FIXED_FUNCTION_BIN_MASK; ++BinMask)
+	for (uint32 BinMask = 0; BinMask <= NANITE_FIXED_FUNCTION_BIN_MASK; ++BinMask)
 	{
 		FFixedFunctionBin Bin;
 		FNaniteRasterPipeline Pipeline = FNaniteRasterPipeline::GetFixedFunctionPipeline(BinMask);
@@ -1982,6 +1980,7 @@ void FNaniteRasterPipelines::ReloadFixedFunctionBins()
 uint16 FNaniteRasterPipelines::AllocateBin(bool bPerPixelEval)
 {
 	TBitArray<>& BinUsageMask = bPerPixelEval ? PerPixelEvalPipelineBins : PipelineBins;
+	
 	int32 BinIndex = BinUsageMask.FindAndSetFirstZeroBit();
 	if (BinIndex == INDEX_NONE)
 	{
@@ -2262,7 +2261,7 @@ void FNaniteShadingPipelines::ComputeRelevance(ERHIFeatureLevel::Type InFeatureL
 				ShadingIdList.Num(),
 				[this, InFeatureLevel](FRelevanceContext& Context, int32 Index)
 				{
-					FOptionalTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
+					FTaskTagScope Scope(ETaskTag::EParallelRenderingThread);
 					const FNaniteShadingPipelines::FShadingId& ShadingId = ShadingIdList[Index];
 					ComputeMaterialRelevance_Thread(InFeatureLevel, PipelineMap, ShadingId, Context.MaterialRelevance);
 				}
@@ -2419,6 +2418,11 @@ void DispatchLumenMeshCapturePass(
 			check((CardPageRenderData.CardCaptureAtlasRect.Min.X & 7u) == 0 &&
 				  (CardPageRenderData.CardCaptureAtlasRect.Min.Y & 7u) == 0);
 
+			if (!CardPageRenderData.NeedsRender())
+			{
+				continue;
+			}
+
 			const uint32 CardWidth  = CardPageRenderData.CardCaptureAtlasRect.Width();
 			const uint32 CardHeight = CardPageRenderData.CardCaptureAtlasRect.Height();
 			check((CardWidth & 7u) == 0 && (CardHeight & 7u) == 0);
@@ -2551,14 +2555,6 @@ void DispatchLumenMeshCapturePass(
 			UniformParameters->ClusterPageData				= Nanite::GStreamingManager.GetClusterPageDataSRV(GraphBuilder);
 			UniformParameters->HierarchyBuffer				= Nanite::GStreamingManager.GetHierarchySRV(GraphBuilder);
 			UniformParameters->VisibleClustersSWHW			= GraphBuilder.CreateSRV(RasterResults.VisibleClustersSWHW);
-
-		#if RHI_RAYTRACING
-			UniformParameters->RayTracingCutError			= Nanite::GRayTracingManager.GetCutError();
-			UniformParameters->RayTracingDataBuffer			= Nanite::GRayTracingManager.GetAuxiliaryDataSRV(GraphBuilder);
-		#else
-			UniformParameters->RayTracingCutError			= 0.0f;
-			UniformParameters->RayTracingDataBuffer			= GraphBuilder.CreateSRV(GSystemTextures.GetDefaultStructuredBuffer<uint32>(GraphBuilder));
-		#endif
 
 			UniformParameters->VisBuffer64					= RasterContext.VisBuffer64;
 			UniformParameters->DbgBuffer64					= SystemTextures.Black;

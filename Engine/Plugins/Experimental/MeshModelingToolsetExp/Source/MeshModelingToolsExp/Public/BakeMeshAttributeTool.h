@@ -16,6 +16,8 @@
 #include "TargetInterfaces/StaticMeshBackedTarget.h"
 #include "BakeMeshAttributeTool.generated.h"
 
+#define UE_API MESHMODELINGTOOLSEXP_API
+
 /**
  * Bake map enums
  */
@@ -55,8 +57,10 @@ enum class EBakeMapType
 	Zero                   = 1 << 13,
 	/* UV shell */
 	UVShell                = 1 << 14 UMETA(DisplayName = "UV Shell"),
+	/* Height */
+	Height                 = 1 << 15,
 
-	All                    = 0x3FFF UMETA(Hidden)
+	All                    = 0x7FFF UMETA(Hidden)
 };
 ENUM_CLASS_FLAGS(EBakeMapType);
 
@@ -73,6 +77,7 @@ static constexpr EBakeMapType ENUM_EBAKEMAPTYPE_ALL[] =
 	EBakeMapType::BentNormal,
 	EBakeMapType::Position,
 	EBakeMapType::Curvature,
+	EBakeMapType::Height,
 	EBakeMapType::AmbientOcclusion,
 	EBakeMapType::Texture,
 	EBakeMapType::MultiTexture,
@@ -86,8 +91,8 @@ static constexpr EBakeMapType ENUM_EBAKEMAPTYPE_ALL[] =
 /**
  * Base Mesh Bake tool
  */
-UCLASS()
-class MESHMODELINGTOOLSEXP_API UBakeMeshAttributeTool : public UMultiSelectionMeshEditingTool, public IInteractiveToolExclusiveToolAPI, public IInteractiveToolManageGeometrySelectionAPI
+UCLASS(MinimalAPI)
+class UBakeMeshAttributeTool : public UMultiSelectionMeshEditingTool, public IInteractiveToolExclusiveToolAPI, public IInteractiveToolManageGeometrySelectionAPI
 {
 	GENERATED_BODY()
 
@@ -95,7 +100,7 @@ public:
 	UBakeMeshAttributeTool() = default;
 
 	// Begin UInteractiveTool interface
-	virtual void Setup() override;
+	UE_API virtual void Setup() override;
 
 	virtual bool HasCancel() const override { return true; }
 	virtual bool HasAccept() const override { return true; }
@@ -123,6 +128,9 @@ protected:
 
 	UPROPERTY()
 	TObjectPtr<UBakeMultiTexture2DProperties> MultiTextureSettings;
+
+	UPROPERTY()
+	TObjectPtr<UBakeHeightMapToolProperties> HeightSettings;
 	
 	
 	//
@@ -151,7 +159,7 @@ protected:
 	 * 
 	 * @return true if the TargetMesh tangents are valid
 	 */
-	bool ValidTargetMeshTangents();
+	UE_API bool ValidTargetMeshTangents();
 	bool bCheckTargetMeshTangents = true;
 	bool bValidTargetMeshTangents = false;
 
@@ -161,25 +169,28 @@ protected:
 	const bool bPreferPlatformData = false;
 
 	/** Update the OpState based on the validity of the target mesh tangents */
-	EBakeOpState UpdateResult_TargetMeshTangents(EBakeMapType BakeType);
+	UE_API EBakeOpState UpdateResult_TargetMeshTangents(EBakeMapType BakeType);
 	
-	EBakeOpState UpdateResult_Normal(const FImageDimensions& Dimensions);
+	UE_API EBakeOpState UpdateResult_Normal(const FImageDimensions& Dimensions);
 	FNormalMapSettings CachedNormalMapSettings;
 
-	EBakeOpState UpdateResult_Occlusion(const FImageDimensions& Dimensions);
+	UE_API EBakeOpState UpdateResult_Occlusion(const FImageDimensions& Dimensions);
 	FOcclusionMapSettings CachedOcclusionMapSettings;
 
-	EBakeOpState UpdateResult_Curvature(const FImageDimensions& Dimensions);
+	UE_API EBakeOpState UpdateResult_Curvature(const FImageDimensions& Dimensions);
 	FCurvatureMapSettings CachedCurvatureMapSettings;
 
-	EBakeOpState UpdateResult_MeshProperty(const FImageDimensions& Dimensions);
+	UE_API EBakeOpState UpdateResult_MeshProperty(const FImageDimensions& Dimensions);
 	FMeshPropertyMapSettings CachedMeshPropertyMapSettings;
+	
+	UE_API EBakeOpState UpdateResult_Height(const FImageDimensions& Dimensions);
+	FHeightMapSettings CachedHeightMapSettings;
 
-	EBakeOpState UpdateResult_Texture2DImage(const FImageDimensions& Dimensions, const FDynamicMesh3* DetailMesh);
+	UE_API EBakeOpState UpdateResult_Texture2DImage(const FImageDimensions& Dimensions, const FDynamicMesh3* DetailMesh);
 	FTexture2DSettings CachedTexture2DSettings;
 	TSharedPtr<UE::Geometry::TImageBuilder<FVector4f>, ESPMode::ThreadSafe> CachedTextureImage;
 
-	EBakeOpState UpdateResult_MultiTexture(const FImageDimensions& Dimensions, const FDynamicMesh3* DetailMesh);
+	UE_API EBakeOpState UpdateResult_MultiTexture(const FImageDimensions& Dimensions, const FDynamicMesh3* DetailMesh);
 	FTexture2DSettings CachedMultiTexture2DSettings;
 	TArray<TSharedPtr<UE::Geometry::TImageBuilder<FVector4f>, ESPMode::ThreadSafe>> CachedMultiTextures;
 
@@ -194,7 +205,7 @@ protected:
 	 * @param Textures array of textures associated with a material.
 	 * @return integer index into the Textures array representing the color/albedo texture
 	 */
-	static int SelectColorTextureToBake(const TArray<UTexture*>& Textures);
+	static UE_API int SelectColorTextureToBake(const TArray<UTexture*>& Textures);
 
 	/**
 	 * Iterate through a primitive component's textures by material ID.
@@ -210,7 +221,7 @@ protected:
 	 * @param AllSourceTextures the output array of all textures associated with the target.
 	 * @param MaterialIDTextures the output array of material IDs and best guess textures for those IDs on the target.
 	 */
-	static void UpdateMultiTextureMaterialIDs(
+	static UE_API void UpdateMultiTextureMaterialIDs(
 		UToolTarget* Target,
 		TArray<TObjectPtr<UTexture2D>>& AllSourceTextures,
 		TArray<TObjectPtr<UTexture2D>>& MaterialIDTextures);
@@ -242,3 +253,4 @@ void UBakeMeshAttributeTool::ProcessComponentTextures(const UPrimitiveComponent*
 }
 
 
+#undef UE_API

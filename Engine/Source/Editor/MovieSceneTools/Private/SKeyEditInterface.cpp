@@ -111,11 +111,7 @@ TSharedRef<IPropertyTypeCustomization> SKeyEditInterface::CreateBindingIDCustomi
 
 TSharedRef<IPropertyTypeCustomization> SKeyEditInterface::CreateFrameNumberCustomization()
 {
-	if (const TSharedPtr<ISequencer> SequencerPtr = WeakSequencer.Pin())
-	{
-		return MakeShared<FFrameNumberDetailsCustomization>(SequencerPtr->GetNumericTypeInterface());
-	}
-	return MakeShared<FFrameNumberDetailsCustomization>(nullptr);
+	return WeakSequencer.Pin()->MakeFrameNumberDetailsCustomization();
 }
 
 TSharedRef<IPropertyTypeCustomization> SKeyEditInterface::CreateEventCustomization()

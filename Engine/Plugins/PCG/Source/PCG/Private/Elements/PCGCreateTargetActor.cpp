@@ -11,6 +11,7 @@
 #include "PCGParamData.h"
 #include "Data/PCGPointData.h"
 #include "Helpers/PCGActorHelpers.h"
+#include "Helpers/PCGDataLayerHelpers.h"
 #include "Helpers/PCGHelpers.h"
 
 #include "Engine/Blueprint.h"
@@ -23,6 +24,7 @@
 
 #if WITH_EDITOR
 #include "WorldPartition/DataLayer/DataLayerInstance.h"
+#include "WorldPartition/HLOD/HLODLayer.h"
 #endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PCGCreateTargetActor)
@@ -48,7 +50,7 @@ namespace PCGCreateTargetActor
 {
 	static TAutoConsoleVariable<bool> CVarCreateTargetActorAllowReuse(
 		TEXT("pcg.CreateTargetActor.AllowReuse"),
-		false,
+		true,
 		TEXT("Controls whether PCG Create Target Actor node can reuse actors when re-executing (requires Create Target Actor node resave so they have a Stable Reuse Guid)"));
 
 	FPCGCrc GetAdditionalDependenciesCrc(const UPCGActorHelpers::FSpawnDefaultActorParams& InParams, AActor* TargetActor)
@@ -91,6 +93,12 @@ namespace PCGCreateTargetActor
 			UDataLayerInstance* NonConstDataLayerInstance = const_cast<UDataLayerInstance*>(DataLayerInstance);
 			Ar << NonConstDataLayerInstance;
 		}
+
+		if (InParams.HLODLayer)
+		{
+			UHLODLayer* HLODLayer = InParams.HLODLayer;
+			Ar << HLODLayer;
+		}
 #endif
 		
 		return FPCGCrc(Ar.GetCrc());
@@ -111,17 +119,30 @@ FPCGElementPtr UPCGCreateTargetActor::CreateElement() const
 	return MakeShared<FPCGCreateTargetActorElement>();
 }
 
+#if WITH_EDITOR
+EPCGChangeType UPCGCreateTargetActor::GetChangeTypeForProperty(const FName& InPropertyName) const
+{
+	EPCGChangeType ChangeType = Super::GetChangeTypeForProperty(InPropertyName);
+
+	ChangeType |= DataLayerSettings.GetChangeTypeForProperty(InPropertyName);
+
+	return ChangeType;
+}
+#endif
+
 TArray<FPCGPinProperties> UPCGCreateTargetActor::InputPinProperties() const
 {
 	TArray<FPCGPinProperties> PinProperties;
 	PinProperties.Add(PCGObjectPropertyOverrideHelpers::CreateObjectPropertiesOverridePin(PCGCreateTargetActorConstants::ActorPropertyOverridesLabel, PCGCreateTargetActorConstants::ActorPropertyOverridesTooltip));
+	PinProperties.Append(DataLayerSettings.InputPinProperties());
+
 	return PinProperties;
 }
 
 TArray<FPCGPinProperties> UPCGCreateTargetActor::OutputPinProperties() const
 {
 	TArray<FPCGPinProperties> PinProperties;
-	PinProperties.Emplace_GetRef(PCGPinConstants::DefaultOutputLabel, EPCGDataType::Param, false);
+	PinProperties.Emplace(PCGPinConstants::DefaultOutputLabel, EPCGDataType::Param, false);
 
 	return PinProperties;
 }
@@ -140,10 +161,7 @@ void UPCGCreateTargetActor::SetupBlueprintEvent()
 {
 	if (UBlueprintGeneratedClass* BlueprintClass = Cast<UBlueprintGeneratedClass>(TemplateActorClass))
 	{
-		if (UBlueprint* Blueprint = Cast<UBlueprint>(BlueprintClass->ClassGeneratedBy))
-		{
-			Blueprint->OnChanged().AddUObject(this, &UPCGCreateTargetActor::OnBlueprintChanged);
-		}
+		FCoreUObjectDelegates::OnObjectsReplaced.AddUObject(this, &UPCGCreateTargetActor::OnObjectsReplaced);
 	}
 }
 
@@ -151,10 +169,7 @@ void UPCGCreateTargetActor::TeardownBlueprintEvent()
 {
 	if (UBlueprintGeneratedClass* BlueprintClass = Cast<UBlueprintGeneratedClass>(TemplateActorClass))
 	{
-		if (UBlueprint* Blueprint = Cast<UBlueprint>(BlueprintClass->ClassGeneratedBy))
-		{
-			Blueprint->OnChanged().RemoveAll(this);
-		}
+		FCoreUObjectDelegates::OnObjectsReplaced.RemoveAll(this);
 	}
 }
 
@@ -203,10 +218,18 @@ void UPCGCreateTargetActor::PostEditUndo()
 	RefreshTemplateActor();
 }
 
-void UPCGCreateTargetActor::OnBlueprintChanged(UBlueprint* InBlueprint)
+void UPCGCreateTargetActor::OnObjectsReplaced(const TMap<UObject*, UObject*>& InOldToNewInstances)
 {
-	RefreshTemplateActor();
-	OnSettingsChangedDelegate.Broadcast(this, EPCGChangeType::Settings);
+	if (!TemplateActor)
+	{
+		return;
+	}
+	
+	if (UObject* NewObject = InOldToNewInstances.FindRef(TemplateActor))
+	{
+		TemplateActor = Cast<AActor>(NewObject);
+		OnSettingsChangedDelegate.Broadcast(this, EPCGChangeType::Settings);
+	}
 }
 
 void UPCGCreateTargetActor::RefreshTemplateActor()
@@ -340,7 +363,8 @@ bool FPCGCreateTargetActorElement::ExecuteInternal(FPCGContext* Context) const
 		return true;
 	}
 
-	const bool bHasAuthority = !Context->SourceComponent.IsValid() || (Context->SourceComponent->GetOwner() && Context->SourceComponent->GetOwner()->HasAuthority());
+	UPCGComponent* SourceComponent = Cast<UPCGComponent>(Context->ExecutionSource.Get());
+	const bool bHasAuthority = !SourceComponent || (SourceComponent->GetOwner() && SourceComponent->GetOwner()->HasAuthority());
 	const bool bSpawnedActorRequiresAuthority = CastChecked<AActor>(Settings->TemplateActorClass->GetDefaultObject())->GetIsReplicated();
 
 	if (!bHasAuthority && bSpawnedActorRequiresAuthority)
@@ -356,11 +380,6 @@ bool FPCGCreateTargetActorElement::ExecuteInternal(FPCGContext* Context) const
 	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	SpawnParams.OverrideLevel = TargetActor->GetLevel();
 
-	if (PCGHelpers::IsRuntimeOrPIE() || (Context->SourceComponent.IsValid() && Context->SourceComponent->IsInPreviewMode()))
-	{
-		SpawnParams.ObjectFlags |= RF_Transient;
-	}
-
 	FTransform Transform = TargetActor->GetTransform();
 	if(Context->IsValueOverriden(GET_MEMBER_NAME_CHECKED(UPCGCreateTargetActor, ActorPivot)))
 	{
@@ -370,7 +389,14 @@ bool FPCGCreateTargetActorElement::ExecuteInternal(FPCGContext* Context) const
 	UPCGActorHelpers::FSpawnDefaultActorParams SpawnDefaultActorParams(TargetActor->GetWorld(), Settings->TemplateActorClass, Transform, SpawnParams);
 	
 #if WITH_EDITOR
-	SpawnDefaultActorParams.DataLayerInstances = TargetActor->GetDataLayerInstances();
+	SpawnDefaultActorParams.bIsPreviewActor = (SourceComponent && SourceComponent->IsInPreviewMode());
+
+	int32 DataLayerCrc;
+	SpawnDefaultActorParams.DataLayerInstances = PCGDataLayerHelpers::GetDataLayerInstancesAndCrc(Context, Settings->DataLayerSettings, TargetActor, DataLayerCrc);
+
+	int32 HLODLayerCrc;
+	AActor* TemplateActorOrDefault = TemplateActor ? TemplateActor : Cast<AActor>(Settings->TemplateActorClass->GetDefaultObject());
+	SpawnDefaultActorParams.HLODLayer = PCGHLODHelpers::GetHLODLayerAndCrc(Context, Settings->HLODSettings, TargetActor, TemplateActorOrDefault, HLODLayerCrc);
 #endif
 
 	UPCGManagedActors* ReusableResource = nullptr;
@@ -384,34 +410,59 @@ bool FPCGCreateTargetActorElement::ExecuteInternal(FPCGContext* Context) const
 			// since CreateTargetActor settings are already overriden by the inputdata, it doesn't matter here and we can just ignore it
 			// but for future reference if we want to have better reusing and stable generation across, we need to fix this.
 			FPCGDataCollection EmptyCollection;
-			GetDependenciesCrc(EmptyCollection, Settings, Context->SourceComponent.Get(), Context->DependenciesCrc);
+			GetDependenciesCrc(FPCGGetDependenciesCrcParams(&EmptyCollection, Settings, Context->ExecutionSource.Get()), Context->DependenciesCrc);
+
+#if WITH_EDITOR
+			if (DataLayerCrc != 0)
+			{
+				Context->DependenciesCrc.Combine(DataLayerCrc);
+			}
+
+			if (HLODLayerCrc != 0)
+			{
+				Context->DependenciesCrc.Combine(HLODLayerCrc);
+			}
+#endif
 		}
 
 		if (Context->DependenciesCrc.IsValid())
 		{
 			ResourceCrc = Context->DependenciesCrc;
 
-			const FPCGCrc StackCRC = Context->Stack->GetCrc();
-			ResourceCrc.Combine(StackCRC);
+			if (const FPCGStack* Stack = Context->GetStack())
+			{
+				const FPCGCrc StackCRC = Stack->GetCrc();
+				ResourceCrc.Combine(StackCRC);
+			}
 
 			const FPCGCrc AdditionalCRC = PCGCreateTargetActor::GetAdditionalDependenciesCrc(SpawnDefaultActorParams, TargetActor);
 			ResourceCrc.Combine(AdditionalCRC);
 
-			Context->SourceComponent->ForEachManagedResource([&ReusableResource, ResourceCrc, &Context](UPCGManagedResource* InResource)
+			if (SourceComponent)
 			{
-				if (ReusableResource)
+				SourceComponent->ForEachManagedResource([&ReusableResource, ResourceCrc, &Context, bIsPreview = SpawnDefaultActorParams.bIsPreviewActor](UPCGManagedResource* InResource)
 				{
-					return;
-				}
-
-				if (UPCGManagedActors* Resource = Cast<UPCGManagedActors>(InResource))
-				{
-					if (Resource->GetCrc().IsValid() && Resource->GetCrc() == ResourceCrc && Resource->GeneratedActors.Num() == 1 && Resource->GeneratedActors.Array()[0].IsValid())
+					if (ReusableResource)
 					{
-						ReusableResource = Resource;
+						return;
 					}
-				}
-			});
+
+#if WITH_EDITOR
+					if (InResource->IsPreview() != bIsPreview)
+					{
+						return;
+					}
+#endif
+
+					if (UPCGManagedActors* Resource = Cast<UPCGManagedActors>(InResource))
+					{
+						if (Resource->GetCrc().IsValid() && Resource->GetCrc() == ResourceCrc && Resource->GetConstGeneratedActors().Num() == 1 && Resource->GetConstGeneratedActors()[0].IsValid())
+						{
+							ReusableResource = Resource;
+						}
+					}
+				});
+			}
 		}
 	}
 		
@@ -419,7 +470,7 @@ bool FPCGCreateTargetActorElement::ExecuteInternal(FPCGContext* Context) const
 	if (ReusableResource)
 	{
 		ReusableResource->MarkAsReused();
-		GeneratedActor = ReusableResource->GeneratedActors.Array()[0].Get();
+		GeneratedActor = ReusableResource->GetConstGeneratedActors()[0].Get();
 		ensure(GeneratedActor->Tags.Contains(PCGHelpers::DefaultPCGActorTag));
 	}
 	else
@@ -455,14 +506,19 @@ bool FPCGCreateTargetActorElement::ExecuteInternal(FPCGContext* Context) const
 	// Create Resource if it isn't reused
 	if (!ReusableResource)
 	{
-		if (UPCGComponent* SourceComponent = Context->SourceComponent.Get())
+		if (SourceComponent)
 		{
 			UPCGManagedActors* ManagedActors = NewObject<UPCGManagedActors>(SourceComponent);
 			if (ResourceCrc.IsValid())
 			{
 				ManagedActors->SetCrc(ResourceCrc);
 			}
-			ManagedActors->GeneratedActors.Add(GeneratedActor);
+#if WITH_EDITOR
+			ManagedActors->SetIsPreview(SpawnDefaultActorParams.bIsPreviewActor);
+#endif
+			ManagedActors->GetMutableGeneratedActors().AddUnique(GeneratedActor);
+			ManagedActors->bSupportsReset = !Settings->bDeleteActorsBeforeGeneration;
+
 			SourceComponent->AddToManagedResources(ManagedActors);
 		}
 	}

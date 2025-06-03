@@ -11,6 +11,7 @@ using EpicGames.Horde.Logs;
 using EpicGames.Horde.Notifications;
 using EpicGames.Horde.Streams;
 using EpicGames.Horde.Users;
+using HordeServer.Auditing;
 using HordeServer.Acls;
 using HordeServer.Agents;
 using HordeServer.Commits;
@@ -23,6 +24,7 @@ using HordeServer.Streams;
 using HordeServer.Users;
 using HordeServer.Utilities;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -30,7 +32,7 @@ using Microsoft.Extensions.Options;
 namespace HordeServer.Jobs
 {
 	/// <summary>
-	/// Controller for the /api/v1/jobs endpoing
+	/// Controller for the /api/v1/jobs endpoint
 	/// </summary>
 	[ApiController]
 	[Authorize]
@@ -167,13 +169,26 @@ namespace HordeServer.Jobs
 
 			// Get the commits for this stream
 			ICommitCollection commits = _commitService.GetCollection(streamConfig);
-
-			// Get the change to build
-			CommitIdWithOrder commitId = await GetChangeToBuildAsync(create, streamConfig.Id, template, shelfInfo, commits, HttpContext.RequestAborted);
-
-			// And get the matching code changelist
-			ICommit? lastCodeCommit = await commits.GetLastCodeChangeAsync(commitId, HttpContext.RequestAborted);
-			CommitIdWithOrder? codeCommitId = lastCodeCommit?.Id;
+			
+			CommitIdWithOrder commitId;
+			CommitIdWithOrder? codeCommitId;
+			try
+			{
+				// Get the change to build
+				commitId = await GetChangeToBuildAsync(create, streamConfig.Id, template, shelfInfo, commits, HttpContext.RequestAborted);
+				
+				// And get the matching code changelist
+				ICommit? lastCodeCommit = await commits.GetLastCodeChangeAsync(commitId, HttpContext.RequestAborted);
+				codeCommitId = lastCodeCommit?.Id;
+			}
+			catch (CommitCollectionException e)
+			{
+				// Prevent exceptions from bubbling up when VCS operations fail due to misconfigured streams or templates.
+				// Log these at warning level since they're often configuration issues rather than true system failures.
+				// While some failures may be due to user input or configuration, we conservatively return 500 to indicate service unavailability.
+				_logger.LogWarning(e, "Error performing VCS operation(s): {Message}", e.Message);
+				return StatusCode(StatusCodes.Status500InternalServerError, e.Message);
+			}
 
 			// New properties for the job
 			bool? updateIssues = null;
@@ -194,6 +209,8 @@ namespace HordeServer.Jobs
 			options.Priority = priority;
 			options.AutoSubmit = create.AutoSubmit;
 			options.UpdateIssues = updateIssues;
+			options.ParentJobId = create.ParentJobId == null ? null : JobId.Parse(create.ParentJobId);
+			options.ParentJobStepId = create.ParentJobStepId == null ? null : JobStepId.Parse(create.ParentJobStepId);
 			options.Claims.AddRange(User.Claims.Select(x => new AclClaimConfig(x)));
 			options.JobOptions ??= create.JobOptions;
 
@@ -251,6 +268,20 @@ namespace HordeServer.Jobs
 			// Create the job
 			IJob job = await _jobService.CreateJobAsync(null, streamConfig, templateRefId, template.Hash, graph, name, commitId, codeCommitId, options, cancellationToken);
 			await UpdateNotificationsAsync(job.Id, new UpdateNotificationsRequest { Slack = true }, cancellationToken);
+
+			if (options.ParentJobId != null && options.ParentJobStepId != null)
+			{
+				IJob? parentJob = await _jobService.GetJobAsync(options.ParentJobId.Value, cancellationToken);
+				if (parentJob != null)
+				{
+					IJobStep? parentStep;
+					if (parentJob.TryGetStep(options.ParentJobStepId.Value, out parentStep))
+					{
+						await _jobService.UpdateStepAsync(parentJob, parentStep.Batch.Id, parentStep.Id, streamConfig, newSpawnedJob: job.Id, cancellationToken: cancellationToken);
+					}					
+				}				
+			}
+
 			return new CreateJobResponse(job.Id.ToString());
 		}
 
@@ -638,6 +669,8 @@ namespace HordeServer.Jobs
 			response.UseArtifactsV2 = true;
 			response.UpdateIssues = job.UpdateIssues;
 			response.CanUpdate = canUpdate;
+			response.ParentJobId = job.ParentJobId.ToString();
+			response.ParentJobStepId = job.ParentJobStepId.ToString();
 			return response;
 		}
 
@@ -775,6 +808,7 @@ namespace HordeServer.Jobs
 			response.StartTime = step.StartTimeUtc;
 			response.FinishTime = step.FinishTimeUtc;
 			response.Reports = step.Reports?.ConvertAll(x => CreateGetReportResponse(x));
+			response.SpawnedJobs = step.SpawnedJobs?.ConvertAll(x => x.ToString());
 
 			if (step.Properties != null && step.Properties.Count > 0)
 			{
@@ -1048,6 +1082,7 @@ namespace HordeServer.Jobs
 		/// <param name="ids">The job ids to return</param>
 		/// <param name="name">Name of the job to find</param>
 		/// <param name="templates">List of templates to find</param>
+		/// <param name="templateIds">Alternative to templates query param, used to shorten URLs with many templates</param>
 		/// <param name="streamId">The stream to search for</param>
 		/// <param name="minChange">The minimum changelist number</param>
 		/// <param name="maxChange">The maximum changelist number</param>
@@ -1075,6 +1110,7 @@ namespace HordeServer.Jobs
 			[FromQuery] string? streamId = null,
 			[FromQuery] string? name = null,
 			[FromQuery(Name = "template")] string[]? templates = null,
+			[FromQuery(Name = "t")] string[]? templateIds = null,
 			[FromQuery] CommitId? minChange = null,
 			[FromQuery] CommitId? maxChange = null,
 			[FromQuery] bool includePreflight = true,
@@ -1096,7 +1132,21 @@ namespace HordeServer.Jobs
 			JobId[]? jobIdValues = (ids == null) ? (JobId[]?)null : Array.ConvertAll(ids, x => JobId.Parse(x));
 			StreamId? streamIdValue = (streamId == null) ? (StreamId?)null : new StreamId(streamId);
 
-			TemplateId[]? templateRefIds = (templates != null && templates.Length > 0) ? templates.Select(x => new TemplateId(x)).ToArray() : null;
+			IEnumerable<TemplateId>? allTemplates = null;
+			if (templates != null && templates.Length > 0 && templateIds != null && templateIds.Length > 0)
+			{
+				allTemplates = templates.Select(x => new TemplateId(x)).Union(templateIds.Select(x => new TemplateId(x)));
+			}
+			else if (templates != null && templates.Length > 0)
+			{
+				allTemplates = templates.Select(x => new TemplateId(x));
+			}
+			else if (templateIds != null && templateIds.Length > 0)
+			{
+				allTemplates = templateIds.Select(x => new TemplateId(x));
+			}
+
+			TemplateId[]? templateRefIds = (allTemplates != null) ? allTemplates.ToArray(): null;
 
 			UserId? preflightStartedByUserIdValue = null;
 
@@ -1855,6 +1905,45 @@ namespace HordeServer.Jobs
 				subscription = await _notificationService.GetSubscriptionsAsync(job.LabelIdxToTriggerId[labelIndex], User, cancellationToken);
 			}
 			return new GetNotificationResponse(subscription);
+		}
+
+		/// <summary>
+		/// Retrieve historical information about a specific job
+		/// </summary>
+		/// <param name="jobId">Id of the job to get information about</param>
+		/// <param name="minTime">Minimum time for records to return</param>
+		/// <param name="maxTime">Maximum time for records to return</param>
+		/// <param name="index">Offset of the first result</param>
+		/// <param name="count">Number of records to return</param>
+		/// <param name="cancellationToken"></param>
+		/// <returns>Information about the requested agent</returns>
+		[HttpGet]
+		[Route("/api/v1/jobs/{jobId}/history")]
+		public async Task<ActionResult> GetJobHistoryAsync(JobId jobId, [FromQuery] DateTime? minTime = null, [FromQuery] DateTime? maxTime = null, [FromQuery] int index = 0, [FromQuery] int count = 50, CancellationToken cancellationToken = default)
+		{
+			IJob? job = await _jobService.GetJobAsync(jobId, cancellationToken);
+			if (job == null)
+			{
+				return NotFound(jobId);
+			}
+
+			StreamConfig? streamConfig;
+			if (!_buildConfig.Value.TryGetStream(job.StreamId, out streamConfig))
+			{
+				return NotFound(job.StreamId);
+			}
+			if (!streamConfig.Authorize(JobAclAction.ViewJob, User))
+			{
+				return Forbid(JobAclAction.ViewJob, job.StreamId);
+			}
+
+			Response.ContentType = "application/json";
+			Response.StatusCode = 200;
+			await Response.StartAsync(cancellationToken);
+			await _jobService.GetJobLogger(jobId).FindAsync(Response.BodyWriter, minTime, maxTime, index, count, cancellationToken);
+			await Response.CompleteAsync();
+
+			return Empty;
 		}
 	}
 }

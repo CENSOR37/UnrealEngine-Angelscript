@@ -2,8 +2,6 @@
 
 #include "RCExternalTexture.h"
 
-#include "DeviceProfiles/DeviceProfile.h"
-#include "DeviceProfiles/DeviceProfileManager.h"
 #include "ImageCoreUtils.h"
 #include "ImageUtils.h"
 #include "TextureResource.h"
@@ -62,14 +60,15 @@ namespace UE::RCExternalTexture
  * also support sharing the RHI resource for all textures of the same path
  * so the actual texture is loaded only once and reused in each RCExternalTexture instance.
  */
-class FRCExternalTextureResource : public FTextureResource
+class FRCExternalTextureResource : public FTexture2DDynamicResource
 {
 public:
 	using FResourceCacheEntry = UE::RCExternalTexture::FResourceCacheEntry; 
 	using FResourceCache = UE::RCExternalTexture::FResourceCache; 
 	
 	FRCExternalTextureResource(URCExternalTexture* InOwner, const FString& InPath)
-		: RCTextureOwner(InOwner)
+		: FTexture2DDynamicResource(InOwner)
+		, RCTextureOwner(InOwner)
 		, Path(InPath)
 	{
 		
@@ -96,45 +95,8 @@ public:
 			UpdateRHIFromCacheEntry();
 			return;
 		}
-
-		// >>> Copied from FTexture2DDynamicResource::InitRHI
-		// Create the sampler state RHI resource.
-		ESamplerAddressMode SamplerAddressMode = RCTextureOwner->SamplerAddressMode;
-		FSamplerStateInitializerRHI SamplerStateInitializer
-		(
-			(ESamplerFilter)UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings()->GetSamplerFilter( RCTextureOwner ),
-			SamplerAddressMode,
-			SamplerAddressMode,
-			SamplerAddressMode
-		);
-		SamplerStateRHI = GetOrCreateSamplerState( SamplerStateInitializer );
-
-		FString Name = RCTextureOwner->GetName();
-
-		FRHITextureCreateDesc Desc =
-			FRHITextureCreateDesc::Create2D(*Name, GetSizeX(), GetSizeY(), RCTextureOwner->Format)
-			.SetNumMips(RCTextureOwner->NumMips);
-
-		if (RCTextureOwner->bIsResolveTarget)
-		{
-			Desc.AddFlags(ETextureCreateFlags::ResolveTargetable);
-		}
-		else if (RCTextureOwner->SRGB)
-		{
-			Desc.AddFlags(ETextureCreateFlags::SRGB);
-		}
-
-		if (RCTextureOwner->bNoTiling)
-		{
-			Desc.AddFlags(ETextureCreateFlags::NoTiling);
-		}
-
-		Texture2DRHI = RHICreateTexture(Desc);
-
-		TextureRHI = Texture2DRHI;
-		TextureRHI->SetName(RCTextureOwner->GetFName());
-		RHIUpdateTextureReference(RCTextureOwner->TextureReference.TextureReferenceRHI,TextureRHI);
-		// <<< Copied from FTexture2DDynamicResource::InitRHI
+		
+		FTexture2DDynamicResource::InitRHI(RHICmdList);
 
 		UpdateCacheEntry();
 	}
@@ -142,11 +104,7 @@ public:
 	virtual void ReleaseRHI() override
 	{
 		CacheEntry.Reset();
-
-		// >>> Copied from FTexture2DDynamicResource::ReleaseRHI
-		RHIUpdateTextureReference(RCTextureOwner->TextureReference.TextureReferenceRHI, nullptr);
-		FTextureResource::ReleaseRHI();
-		Texture2DRHI.SafeRelease();
+		FTexture2DDynamicResource::ReleaseRHI();
 	}
 
 	void SetCacheEntry(const FString& InNewPath, const TSharedPtr<FResourceCacheEntry>& InNewEntry)
@@ -177,48 +135,7 @@ public:
 		}
 	}
 
-#if !UE_SERVER
-	// >>> Copied from FTexture2DDynamicResource::WriteRawToTexture_RenderThread
-	void WriteRawToTexture_RenderThread(TArrayView64<const uint8> RawData)
-	{
-		check(IsInRenderingThread());
-
-		const uint32 Width = Texture2DRHI->GetSizeX();
-		const uint32 Height = Texture2DRHI->GetSizeY();
-
-		// Prevent from locking texture if the source is empty or of size 0 or if source is is too small.
-		const uint64 SourceSize = RawData.Num();
-		if (!ensure(Width * Height != 0 && SourceSize >= Width * Height && Texture2DRHI->GetDesc().Format == EPixelFormat::PF_B8G8R8A8))
-		{
-			return;
-		}
-
-		uint32 DestStride = 0;
-		uint8* DestData = reinterpret_cast<uint8*>(RHILockTexture2D(Texture2DRHI, 0, RLM_WriteOnly, DestStride, false, false));
-
-
-		for (uint32 y = 0; y < Height; y++)
-		{
-			const uint64 CurrentLine = ((uint64)Height - 1 - y);
-			uint8* DestPtr = &DestData[CurrentLine * DestStride];
-
-			const FColor* SrcPtr = &((FColor*)(RawData.GetData()))[CurrentLine * Width];
-			for (uint32 x = 0; x < Width; x++)
-			{
-				*DestPtr++ = SrcPtr->B;
-				*DestPtr++ = SrcPtr->G;
-				*DestPtr++ = SrcPtr->R;
-				*DestPtr++ = SrcPtr->A;
-				SrcPtr++;
-			}
-		}
-
-		RHIUnlockTexture2D(Texture2DRHI, 0, false, false);
-	}
-#endif
-
 	URCExternalTexture* RCTextureOwner;
-	FTextureRHIRef Texture2DRHI;
 	FString Path;
 	TSharedPtr<FResourceCacheEntry> CacheEntry;
 };
@@ -303,7 +220,7 @@ void URCExternalTexture::LoadFromPath(const FString& InPath)
 #if !UE_SERVER
 					// Todo: support mipmaps. some format like dds can have mipmaps (but not supported by FImageUtils for now).
 					TextureResource->WriteRawToTexture_RenderThread(NewImage.RawData);
-#endif
+#endif					
 					TextureResource->Path = NewPath;
 					TextureResource->CacheEntry = NewEntry;
 					TextureResource->UpdateCacheEntry();

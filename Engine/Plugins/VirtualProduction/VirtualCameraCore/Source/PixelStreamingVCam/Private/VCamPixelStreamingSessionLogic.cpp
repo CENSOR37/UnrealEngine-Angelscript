@@ -24,6 +24,7 @@
 #include "PixelStreamingInputProtocol.h"
 #include "PixelStreamingVCamLog.h"
 #include "PixelStreamingVCamModule.h"
+#include "Misc/CVarCountedSetter.h"
 #include "Policies/CondensedJsonPrintPolicy.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
@@ -41,12 +42,18 @@
 
 namespace UE::PixelStreamingVCam::Private
 {
+	/**
+	 * Sets this CVar while there this output provider is active. Prevents crash due to multiple connected apps all requesting quality control.
+	 * This makes it so only the first request is accepted and the others dropped until the first player disconnects again.
+	 */
+	static TCVarCountedSetter<int32> GGuardPixelStreamingQualityMode(TEXT("PixelStreaming.QualityControllerMode"), 1);
+	
 	static FString GenerateDefaultStreamerName(const UVCamPixelStreamingSession& Session)
 	{
 		using namespace VCamCore;
 		const bool bContainsOtherPixelStreamingOutput = Session.GetVCamComponent()->GetOutputProviders().ContainsByPredicate([&Session](const TObjectPtr<UVCamOutputProviderBase>& OtherOutputProvider)
 		{
-			return OtherOutputProvider != &Session && OtherOutputProvider->GetClass()->IsChildOf(Session.GetClass());
+			return OtherOutputProvider && OtherOutputProvider != &Session && OtherOutputProvider->GetClass()->IsChildOf(Session.GetClass());
 		});
 		return GenerateUniqueOutputProviderName(Session, bContainsOtherPixelStreamingOutput ? ENameGenerationFlags::None : ENameGenerationFlags::SkipAppendingIndex);
 	}
@@ -120,11 +127,11 @@ namespace UE::PixelStreamingVCam
 			Private::ConditionallySetLiveLinkSubjectToThis(*This);
 		}
 
-		// If we don't have a UMG assigned, we still need to create an empty 'dummy' UMG in order to properly route the input back from the RemoteSession device
+		// If we don't have a UMG assigned, we still need to create an empty 'dummy' UMG in order to properly route input to a widget.
 		if (!This->GetUMGClass())
 		{
 			bUsingDummyUMG = true;
-			const FSoftClassPath EmptyUMGSoftClassPath(TEXT("/VCamCore/Assets/VCam_EmptyVisibleUMG.VCam_EmptyVisibleUMG_C"));
+			const FSoftClassPath EmptyUMGSoftClassPath(TEXT("/VirtualCameraCore/Assets/EmptyWidgetForInput.EmptyWidgetForInput_C"));
 			This->SetUMGClass(EmptyUMGSoftClassPath.TryLoadClass<UUserWidget>());
 		}
 
@@ -156,6 +163,8 @@ namespace UE::PixelStreamingVCam
 		SetupCustomInputHandling(This);
 		// We need signalling server to be up before we can start streaming
 		SetupSignallingServer(*This);
+		
+		Private::GGuardPixelStreamingQualityMode.Increment();
 
 		if (MediaOutput)
 		{
@@ -182,6 +191,7 @@ namespace UE::PixelStreamingVCam
 		}
 
 		StopEverything(*This);
+		Private::GGuardPixelStreamingQualityMode.Decrement();
 
 		Args.ExecuteSuperFunction();
 		if (bUsingDummyUMG)
@@ -636,7 +646,16 @@ namespace UE::PixelStreamingVCam
 			}
 			break;
 		case EMediaCaptureState::Error:
-			UE_LOG(LogPixelStreamingVCam, Log, TEXT("Pixel Streaming VCam capture hit an error, capturing will stop."));
+			if (MediaCapture->WasViewportResized())
+			{
+				UE_LOG(LogPixelStreamingVCam, Log, TEXT("Pixel Streaming VCam capture hit an error due to resize, going to restart capture."));
+				// If it was stopped and viewport resized we assume resize caused the error, so try a restart of capture here.
+				SetupCapture(WeakThisUObjectPtr);
+			}
+			else
+			{
+				UE_LOG(LogPixelStreamingVCam, Error, TEXT("Pixel Streaming VCam capture hit an error, capturing will stop."));
+			}
 			break;
 		default:
 			break;

@@ -12,6 +12,7 @@
 #include "Components/SplineComponent.h"
 #include "LandscapeComponent.h"
 #include "Landscape.h"
+#include "LandscapeEditLayer.h"
 #include "LandscapePrivate.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "LandscapeProxy.h"
@@ -23,18 +24,18 @@ void ALandscapeProxy::EditorApplySpline(USplineComponent* InSplineComponent, flo
 	{
 		if (ALandscape* Landscape = GetLandscapeInfo()->LandscapeActor.Get())
 		{
-			const FLandscapeLayer* Layer = Landscape->GetLayerConst(EditLayerName);
-			if (Landscape->HasLayersContent() && (Layer == nullptr))
+			const ULandscapeEditLayerBase* EditLayer = Landscape->GetEditLayerConst(EditLayerName);
+			if (Landscape->HasLayersContent() && (EditLayer == nullptr))
 			{
 				UE_LOG(LogLandscape, Error, TEXT("Invalid landscape edit layer name (\"%s\") for Edit Layers-enabled landscape. Cannot apply spline. "), *EditLayerName.ToString());
 				return;
 			}
 
-			FScopedSetLandscapeEditingLayer Scope(Landscape, Layer ? Layer->Guid : FGuid(), [=] { Landscape->RequestLayersContentUpdate(ELandscapeLayerUpdateMode::Update_All); });
+			FScopedSetLandscapeEditingLayer Scope(Landscape, EditLayer ? EditLayer->GetGuid() : FGuid(), [=] { Landscape->RequestLayersContentUpdate(ELandscapeLayerUpdateMode::Update_All); });
 
 			TArray<FLandscapeSplineInterpPoint> Points;
 			LandscapeSplineRaster::FPointifyFalloffs Falloffs(StartSideFalloff, EndSideFalloff);
-			LandscapeSplineRaster::Pointify(InSplineComponent->SplineCurves.Position, Points, NumSubdivisions, 0.0f, 0.0f, StartWidth, EndWidth, StartWidth, EndWidth, Falloffs, StartRoll, EndRoll);
+			LandscapeSplineRaster::Pointify(StaticCastPtr<const USplineComponent, USplineComponent>(InSplineComponent)->GetSplinePointsPosition(), Points, NumSubdivisions, 0.0f, 0.0f, StartWidth, EndWidth, StartWidth, EndWidth, Falloffs, StartRoll, EndRoll);
 
 			FTransform SplineToWorld = InSplineComponent->GetComponentTransform();
 			LandscapeSplineRaster::RasterizeSegmentPoints(GetLandscapeInfo(), MoveTemp(Points), SplineToWorld, bRaiseHeights, bLowerHeights, PaintLayer);

@@ -2,12 +2,12 @@
 
 #include "NNERuntimeRDGSlice.h"
 
+#include "Helper/NNERuntimeRDGHelperSlice.h"
 #include "Helper/NNERuntimeRDGOperatorHelper.h"
 #include "NNEHlslShadersLog.h"
 #include "NNEHlslShadersSliceCS.h"
-#include "NNERuntimeRDGHelperSlice.h"
 #include "NNERuntimeRDGHlslHelper.h"
-#include "NNETensor.h"
+#include "NNERuntimeRDGTensor.h"
 #include "NNETypes.h"
 #include "RenderGraphUtils.h"
 
@@ -37,7 +37,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 		TArray<int32, TInlineAllocator<NNE::FTensorShape::MaxRank>> End;
 		TArray<int32, TInlineAllocator<NNE::FTensorShape::MaxRank>> Step;
 
-		bool TryGetAttributesFromConstantTensors(TConstArrayView<NNE::Internal::FTensorRef> InputTensors)
+		bool TryGetAttributesFromConstantTensors(TConstArrayView<FTensorRef> InputTensors)
 		{
 			check(InputTensors.Num() >= 3 && InputTensors.Num() <= 5);
 
@@ -180,7 +180,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 
 	public:
 
-		virtual int PrepareOutputs(TConstArrayView<NNE::Internal::FTensorRef> InputTensors, TArrayView<NNE::Internal::FTensorRef> OutputTensors) override
+		virtual int PrepareOutputs(TConstArrayView<FTensorRef> InputTensors, TArrayView<FTensorRef> OutputTensors) override
 		{
 			check(OutputTensors.Num() == 1);
 
@@ -221,7 +221,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 
 			OutputTensors[0]->SetShape(OutputShape);
 			
-			Internal::CPUHelper::Slice::Apply(*InputTensors[0], *OutputTensors[0], Start, Step);
+			CPUHelper::Slice::Apply(*InputTensors[0], *OutputTensors[0], Start, Step);
 
 			if (InputTensors[0]->HasPreparedData() && !OutputTensors[0]->HasPreparedData())
 			{
@@ -232,7 +232,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 			return 0;
 		};
 
-		virtual bool Initialize(TConstArrayView<NNE::FTensorDesc> InputTensorDescs, TConstArrayView<NNE::FTensorDesc> OutputTensorDescs, const NNE::FAttributeMap& Attributes) override
+		virtual bool Initialize(TConstArrayView<NNE::FTensorDesc> InputTensorDescs, TConstArrayView<NNE::FTensorDesc> OutputTensorDescs, const NNERuntimeRDGData::Internal::FAttributeMap& Attributes) override
 		{
 			check(OutputTensorDescs.Num() == 1);
 
@@ -318,14 +318,14 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 		}
 	};
 
-	bool ValidateSliceOperatorOpset1(const NNE::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputSlices)
+	bool ValidateSliceOperatorOpset1(const NNERuntimeRDGData::Internal::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputSlices)
 	{
 		bool bIsValid = true;
 
 		FAttributeValidator AttributeValidator;
-		AttributeValidator.AddOptional(TEXT("axes"), ENNEAttributeDataType::Int32Array);
-		AttributeValidator.AddRequired(TEXT("ends"), ENNEAttributeDataType::Int32Array);
-		AttributeValidator.AddRequired(TEXT("starts"), ENNEAttributeDataType::Int32Array);
+		AttributeValidator.AddOptional(TEXT("axes"), ENNERuntimeRDGDataAttributeDataType::Int32Array);
+		AttributeValidator.AddRequired(TEXT("ends"), ENNERuntimeRDGDataAttributeDataType::Int32Array);
+		AttributeValidator.AddRequired(TEXT("starts"), ENNERuntimeRDGDataAttributeDataType::Int32Array);
 		bIsValid &= AttributeValidator.Validate(AttributeMap);
 
 		FInputValidator InputValidator;
@@ -339,7 +339,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 		return bIsValid;
 	}
 
-	bool ValidateSliceOperatorOpset10To13(const NNE::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputSlices)
+	bool ValidateSliceOperatorOpset10To13(const NNERuntimeRDGData::Internal::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputSlices)
 	{
 		bool bIsValid = true;
 

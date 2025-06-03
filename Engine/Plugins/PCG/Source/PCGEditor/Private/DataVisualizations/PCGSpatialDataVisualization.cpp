@@ -2,12 +2,14 @@
 
 #include "DataVisualizations/PCGSpatialDataVisualization.h"
 
+#include "PCGComponent.h"
 #include "PCGContext.h"
 #include "PCGData.h"
 #include "PCGDebug.h"
 #include "PCGEditorCommon.h"
 #include "PCGPoint.h"
 #include "PCGSettings.h"
+#include "Data/PCGPointArrayData.h"
 #include "Data/PCGPointData.h"
 #include "Data/PCGSpatialData.h"
 #include "DataVisualizations/PCGDataVisualizationHelpers.h"
@@ -16,63 +18,20 @@
 #include "Metadata/Accessors/PCGAttributeAccessorHelpers.h"
 #include "Metadata/Accessors/PCGCustomAccessor.h"
 
+#include "AdvancedPreviewScene.h"
+#include "EditorViewportClient.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Engine/AssetManager.h"
 
 #define LOCTEXT_NAMESPACE "PCGSpatialDataVisualization"
 
 namespace PCGPointDataVisualizationConstants
 {
-	/** Names of the columns in the attribute list. */
-	const FName NAME_Index = FName(TEXT("$Index"));
-	const FName NAME_PositionX = FName(TEXT("$Position.X"));
-	const FName NAME_PositionY = FName(TEXT("$Position.Y"));
-	const FName NAME_PositionZ = FName(TEXT("$Position.Z"));
-	const FName NAME_RotationRoll = FName(TEXT("$Rotation.Roll"));
-	const FName NAME_RotationPitch = FName(TEXT("$Rotation.Pitch"));
-	const FName NAME_RotationYaw = FName(TEXT("$Rotation.Yaw"));
-	const FName NAME_ScaleX = FName(TEXT("$Scale.X"));
-	const FName NAME_ScaleY = FName(TEXT("$Scale.Y"));
-	const FName NAME_ScaleZ = FName(TEXT("$Scale.Z"));
-	const FName NAME_BoundsMinX = FName(TEXT("$BoundsMin.X"));
-	const FName NAME_BoundsMinY = FName(TEXT("$BoundsMin.Y"));
-	const FName NAME_BoundsMinZ = FName(TEXT("$BoundsMin.Z"));
-	const FName NAME_BoundsMaxX = FName(TEXT("$BoundsMax.X"));
-	const FName NAME_BoundsMaxY = FName(TEXT("$BoundsMax.Y"));
-	const FName NAME_BoundsMaxZ = FName(TEXT("$BoundsMax.Z"));
-	const FName NAME_ColorR = FName(TEXT("$Color.R"));
-	const FName NAME_ColorG = FName(TEXT("$Color.G"));
-	const FName NAME_ColorB = FName(TEXT("$Color.B"));
-	const FName NAME_ColorA = FName(TEXT("$Color.A"));
-	const FName NAME_Density = FName(TEXT("$Density"));
-	const FName NAME_Steepness = FName(TEXT("$Steepness"));
-	const FName NAME_Seed = FName(TEXT("$Seed"));
+	/** Special names of the columns in the attribute list. */
 	const FName NAME_MetadataEntry = FName(TEXT("MetadataEntry"));
 	const FName NAME_MetadataEntryParent = FName(TEXT("PointMetadataEntryParent"));
 
-	/** Labels of the columns. */
-	const FText TEXT_Index = LOCTEXT("Index", "$Index");
-	const FText TEXT_PositionX = LOCTEXT("PositionX", "$Position.X");
-	const FText TEXT_PositionY = LOCTEXT("PositionY", "$Position.Y");
-	const FText TEXT_PositionZ = LOCTEXT("PositionZ", "$Position.Z");
-	const FText TEXT_RotationRoll = LOCTEXT("RotationRoll", "$Rotation.Roll");
-	const FText TEXT_RotationPitch = LOCTEXT("RotationPitch", "$Rotation.Pitch");
-	const FText TEXT_RotationYaw = LOCTEXT("RotationYaw", "$Rotation.Yaw");
-	const FText TEXT_ScaleX = LOCTEXT("ScaleX", "$Scale.X");
-	const FText TEXT_ScaleY = LOCTEXT("ScaleY", "$Scale.Y");
-	const FText TEXT_ScaleZ = LOCTEXT("ScaleZ", "$Scale.Z");
-	const FText TEXT_BoundsMinX = LOCTEXT("BoundsMinX", "$BoundsMin.X");
-	const FText TEXT_BoundsMinY = LOCTEXT("BoundsMinY", "$BoundsMin.Y");
-	const FText TEXT_BoundsMinZ = LOCTEXT("BoundsMinZ", "$BoundsMin.Z");
-	const FText TEXT_BoundsMaxX = LOCTEXT("BoundsMaxX", "$BoundsMax.X");
-	const FText TEXT_BoundsMaxY = LOCTEXT("BoundsMaxY", "$BoundsMax.Y");
-	const FText TEXT_BoundsMaxZ = LOCTEXT("BoundsMaxZ", "$BoundsMax.Z");
-	const FText TEXT_ColorR = LOCTEXT("ColorR", "$Color.R");
-	const FText TEXT_ColorG = LOCTEXT("ColorG", "$Color.G");
-	const FText TEXT_ColorB = LOCTEXT("ColorB", "$Color.B");
-	const FText TEXT_ColorA = LOCTEXT("ColorA", "$Color.A");
-	const FText TEXT_Density = LOCTEXT("Density", "$Density");
-	const FText TEXT_Steepness = LOCTEXT("Steepness", "$Steepness");
-	const FText TEXT_Seed = LOCTEXT("Seed", "$Seed");
+	/** Special labels of the columns. */
 	const FText TEXT_MetadataEntry = LOCTEXT("MetadataEntry", "Entry Key");
 	const FText TEXT_MetadataEntryParent = LOCTEXT("MetadataEntryParent", "Parent Key");
 }
@@ -85,12 +44,22 @@ void IPCGSpatialDataVisualization::ExecuteDebugDisplay(FPCGContext* Context, con
 		return;
 	}
 
-	if (!SettingsInterface)
+	if (!SettingsInterface || !SettingsInterface->GetSettings())
 	{
 		return;
 	}
 
-	const FPCGDebugVisualizationSettings& DebugSettings = SettingsInterface->DebugSettings;
+	ExecuteDebugDisplayHelper(Data, SettingsInterface->DebugSettings, Context, TargetActor, SettingsInterface->GetSettings()->GetSettingsCrc(), [](UInstancedStaticMeshComponent*) {});
+}
+
+void IPCGSpatialDataVisualization::ExecuteDebugDisplayHelper(
+	const UPCGData* Data,
+	const FPCGDebugVisualizationSettings& DebugSettings,
+	FPCGContext* Context,
+	AActor* TargetActor,
+	const FPCGCrc& Crc,
+	const TFunction<void(UInstancedStaticMeshComponent*)>& OnISMCCreatedCallback) const
+{
 	UStaticMesh* Mesh = DebugSettings.PointMesh.LoadSynchronous();
 
 	if (!Mesh)
@@ -103,27 +72,26 @@ void IPCGSpatialDataVisualization::ExecuteDebugDisplay(FPCGContext* Context, con
 	TArray<TSoftObjectPtr<UMaterialInterface>> Materials;
 	Materials.Add(DebugSettings.GetMaterial());
 
-	const UPCGPointData* PointData = CollapseToDebugPointData(Context, Data);
+	const UPCGBasePointData* PointData = CollapseToDebugBasePointData(Context, Data);
 
 	if (!PointData)
 	{
 		return;
 	}
 
-	const TArray<FPCGPoint>& Points = PointData->GetPoints();
-
-	if (Points.Num() == 0)
+	if (PointData->IsEmpty())
 	{
 		return;
 	}
 
 	const int NumCustomData = 8;
+	const int32 NumPoints = PointData->GetNumPoints();
 
 	TArray<FTransform> ForwardInstances;
 	TArray<FTransform> ReverseInstances;
 	TArray<float> InstanceCustomData;
 
-	ForwardInstances.Reserve(Points.Num());
+	ForwardInstances.Reserve(NumPoints);
 	InstanceCustomData.Reserve(NumCustomData);
 
 	// First, create target instance transforms
@@ -137,25 +105,29 @@ void IPCGSpatialDataVisualization::ExecuteDebugDisplay(FPCGContext* Context, con
 	 * the renderer is robust to over-instancing attempts and will not crash. However, MAX_INSTANCE_ID still serves as a
 	 * good, scalable heuristic for a max limit.
 	 */
-	const int32 NumDesiredInstances = FMath::Min(Points.Num(), static_cast<int32>(MAX_INSTANCE_ID));
-	if (NumDesiredInstances != Points.Num())
+	const int32 NumDesiredInstances = FMath::Min(NumPoints, static_cast<int32>(MAX_INSTANCE_ID));
+	if (NumDesiredInstances != NumPoints)
 	{
-		PCGE_LOG_C(Error, GraphAndLog, Context, FText::Format(LOCTEXT( "DebugPointsOverLimit", "Debug point display ({0}) surpassed the max instance limit ({1}) and will be clamped."), FText::AsNumber(Points.Num()), FText::AsNumber(MAX_INSTANCE_ID)));
+		PCGE_LOG_C(Error, GraphAndLog, Context, FText::Format(LOCTEXT( "DebugPointsOverLimit", "Debug point display ({0}) surpassed the max instance limit ({1}) and will be clamped."), FText::AsNumber(NumPoints), FText::AsNumber(MAX_INSTANCE_ID)));
 	}
+
+	const FConstPCGPointValueRanges ValueRanges(PointData);
 
 	for (int i = 0; i < NumDesiredInstances; ++i)
 	{
-		const FPCGPoint& Point = Points[i];
-		TArray<FTransform>& Instances = ((bIsAbsolute || Point.Transform.GetDeterminant() >= 0) ? ForwardInstances : ReverseInstances);
-		FTransform& InstanceTransform = Instances.Add_GetRef(Point.Transform);
+		TArray<FTransform>& Instances = ((bIsAbsolute || ValueRanges.TransformRange[i].GetDeterminant() >= 0) ? ForwardInstances : ReverseInstances);
+		FTransform& InstanceTransform = Instances.Add_GetRef(ValueRanges.TransformRange[i]);
 		if (bIsRelative)
 		{
 			InstanceTransform.SetScale3D(InstanceTransform.GetScale3D() * PointScale);
 		}
 		else if (bScaleWithExtents)
 		{
-			const FVector ScaleWithExtents = Point.GetExtents() / MeshExtents;
-			const FVector TransformedBoxCenterWithOffset = InstanceTransform.TransformPosition(Point.GetLocalCenter()) - InstanceTransform.GetLocation();
+			const FVector Extents = PCGPointHelpers::GetExtents(ValueRanges.BoundsMinRange[i], ValueRanges.BoundsMaxRange[i]);
+			const FVector LocalCenter = PCGPointHelpers::GetLocalCenter(ValueRanges.BoundsMinRange[i], ValueRanges.BoundsMaxRange[i]);
+
+			const FVector ScaleWithExtents = Extents / MeshExtents;
+			const FVector TransformedBoxCenterWithOffset = InstanceTransform.TransformPosition(LocalCenter) - InstanceTransform.GetLocation();
 			InstanceTransform.SetTranslation(InstanceTransform.GetTranslation() + TransformedBoxCenterWithOffset);
 			InstanceTransform.SetScale3D(InstanceTransform.GetScale3D() * ScaleWithExtents);
 		}
@@ -166,6 +138,8 @@ void IPCGSpatialDataVisualization::ExecuteDebugDisplay(FPCGContext* Context, con
 	}
 
 	FPCGISMComponentBuilderParams Params[2];
+	Params[0].SettingsCrc = Crc;
+	Params[0].bTransient = true;
 	Params[0].NumCustomDataFloats = NumCustomData;
 	Params[0].Descriptor.StaticMesh = Mesh;
 	Params[0].Descriptor.OverrideMaterials = Materials;
@@ -188,13 +162,16 @@ void IPCGSpatialDataVisualization::ExecuteDebugDisplay(FPCGContext* Context, con
 	Params[0].Descriptor.bVisibleInRayTracing = false;
 	
 	// If the root actor we're binding to is movable, then the ISMC should be movable by default
-	if (USceneComponent* SceneComponent = TargetActor->GetRootComponent())
+	USceneComponent* SceneComponent = TargetActor ? TargetActor->GetRootComponent() : nullptr;
+	if (SceneComponent)
 	{
 		Params[0].Descriptor.Mobility = SceneComponent->Mobility;
 	}
 
 	Params[1] = Params[0];
 	Params[1].Descriptor.bReverseCulling = true;
+
+	UPCGComponent* SourceComponent = Cast<UPCGComponent>(Context ? Context->ExecutionSource.Get() : nullptr);
 
 	// Since the instance count is global, track the current instances applied and previously belong to the ISMCs.
 	int32 NumCurrentInstances = 0;
@@ -207,7 +184,22 @@ void IPCGSpatialDataVisualization::ExecuteDebugDisplay(FPCGContext* Context, con
 			continue;
 		}
 
-		UInstancedStaticMeshComponent* ISMC = UPCGActorHelpers::GetOrCreateISMC(TargetActor, Context->SourceComponent.Get(), SettingsInterface->GetSettings()->GetStableUID(), Params[Direction]);
+		UInstancedStaticMeshComponent* ISMC = nullptr;
+		
+		if (TargetActor && SourceComponent)
+		{
+			ISMC = UPCGActorHelpers::GetOrCreateISMC(TargetActor, SourceComponent, Params[Direction], Context);
+		}
+		else
+		{
+			// If no target actor/source component were provided, create an ISMC directly instead.
+			ISMC = NewObject<UInstancedStaticMeshComponent>(GetTransientPackage(), NAME_None, RF_Transient);
+
+			FISMComponentDescriptor Descriptor(Params[Direction].Descriptor);
+			Descriptor.InitComponent(ISMC);
+			ISMC->SetNumCustomDataFloats(Params[Direction].NumCustomDataFloats);
+		}
+
 		check(ISMC && ISMC->NumCustomDataFloats == NumCustomData);
 
 		ISMC->ComponentTags.AddUnique(PCGHelpers::DefaultPCGDebugTag);
@@ -231,23 +223,25 @@ void IPCGSpatialDataVisualization::ExecuteDebugDisplay(FPCGContext* Context, con
 
 		// Scan all points looking for points that match current direction and add their custom data.
 		int32 PointCounter = 0;
-		for (const FPCGPoint& Point : Points)
+		for (int32 PointIndex = 0; PointIndex < NumPoints; ++PointIndex)
 		{
-			const int32 PointDirection = ((bIsAbsolute || Point.Transform.GetDeterminant() >= 0) ? 0 : 1);
+			const int32 PointDirection = ((bIsAbsolute || ValueRanges.TransformRange[PointIndex].GetDeterminant() >= 0) ? 0 : 1);
 			if (PointDirection != Direction)
 			{
 				continue;
 			}
 
-			InstanceCustomData.Add(Point.Density);
-			const FVector Extents = Point.GetExtents();
+			const FVector4& Color = ValueRanges.ColorRange[PointIndex];
+			const FVector Extents = PCGPointHelpers::GetExtents(ValueRanges.BoundsMinRange[PointIndex], ValueRanges.BoundsMaxRange[PointIndex]);
+			InstanceCustomData.Add(ValueRanges.DensityRange[PointIndex]);
+			
 			InstanceCustomData.Add(Extents[0]);
 			InstanceCustomData.Add(Extents[1]);
 			InstanceCustomData.Add(Extents[2]);
-			InstanceCustomData.Add(Point.Color[0]);
-			InstanceCustomData.Add(Point.Color[1]);
-			InstanceCustomData.Add(Point.Color[2]);
-			InstanceCustomData.Add(Point.Color[3]);
+			InstanceCustomData.Add(Color[0]);
+			InstanceCustomData.Add(Color[1]);
+			InstanceCustomData.Add(Color[2]);
+			InstanceCustomData.Add(Color[3]);
 
 			ISMC->SetCustomData(PreExistingInstanceCount + PointCounter, InstanceCustomData);
 
@@ -257,85 +251,85 @@ void IPCGSpatialDataVisualization::ExecuteDebugDisplay(FPCGContext* Context, con
 		}
 
 		ISMC->UpdateBounds();
+		OnISMCCreatedCallback(ISMC);
 	}
 }
 
-FPCGTableVisualizerInfo IPCGSpatialDataVisualization::GetTableVisualizerInfo(const UPCGData* Data) const
+FPCGTableVisualizerInfo IPCGSpatialDataVisualization::GetTableVisualizerInfoWithDomain(const UPCGData* Data, const FPCGMetadataDomainID& DomainID) const
 {
 	using namespace PCGDataVisualizationHelpers;
 	using namespace PCGPointDataVisualizationConstants;
 
 	// Collapse to point representation for visualization.
-	const UPCGPointData* PointData = CollapseToDebugPointData(/*Context=*/nullptr, Data);
+	const UPCGBasePointData* PointData = CollapseToDebugBasePointData(/*Context=*/nullptr, Data);
+
+	if (DomainID == PCGMetadataDomainID::Data)
+	{
+		return CreateDefaultMetadataColumnInfos(PointData, DomainID);
+	}
 
 	FPCGTableVisualizerInfo Info;
 	Info.Data = PointData;
 
-	// Columns
-	Info.ColumnInfos.Add(CreateColumnInfo(PointData, NAME_Index,         TEXT_Index));
-	Info.ColumnInfos.Add(CreateColumnInfo(PointData, NAME_PositionX,     TEXT_PositionX));
-	Info.ColumnInfos.Add(CreateColumnInfo(PointData, NAME_PositionY,     TEXT_PositionY));
-	Info.ColumnInfos.Add(CreateColumnInfo(PointData, NAME_PositionZ,     TEXT_PositionZ));
-	Info.ColumnInfos.Add(CreateColumnInfo(PointData, NAME_RotationRoll,  TEXT_RotationRoll));
-	Info.ColumnInfos.Add(CreateColumnInfo(PointData, NAME_RotationPitch, TEXT_RotationPitch));
-	Info.ColumnInfos.Add(CreateColumnInfo(PointData, NAME_RotationYaw,   TEXT_RotationYaw));
-	Info.ColumnInfos.Add(CreateColumnInfo(PointData, NAME_ScaleX,        TEXT_ScaleX));
-	Info.ColumnInfos.Add(CreateColumnInfo(PointData, NAME_ScaleY,        TEXT_ScaleY));
-	Info.ColumnInfos.Add(CreateColumnInfo(PointData, NAME_ScaleZ,        TEXT_ScaleZ));
-	Info.ColumnInfos.Add(CreateColumnInfo(PointData, NAME_BoundsMinX,    TEXT_BoundsMinX));
-	Info.ColumnInfos.Add(CreateColumnInfo(PointData, NAME_BoundsMinY,    TEXT_BoundsMinY));
-	Info.ColumnInfos.Add(CreateColumnInfo(PointData, NAME_BoundsMinZ,    TEXT_BoundsMinZ));
-	Info.ColumnInfos.Add(CreateColumnInfo(PointData, NAME_BoundsMaxX,    TEXT_BoundsMaxX));
-	Info.ColumnInfos.Add(CreateColumnInfo(PointData, NAME_BoundsMaxY,    TEXT_BoundsMaxY));
-	Info.ColumnInfos.Add(CreateColumnInfo(PointData, NAME_BoundsMaxZ,    TEXT_BoundsMaxZ));
-	Info.ColumnInfos.Add(CreateColumnInfo(PointData, NAME_ColorR,        TEXT_ColorR));
-	Info.ColumnInfos.Add(CreateColumnInfo(PointData, NAME_ColorG,        TEXT_ColorG));
-	Info.ColumnInfos.Add(CreateColumnInfo(PointData, NAME_ColorB,        TEXT_ColorB));
-	Info.ColumnInfos.Add(CreateColumnInfo(PointData, NAME_ColorA,        TEXT_ColorA));
-	Info.ColumnInfos.Add(CreateColumnInfo(PointData, NAME_Density,       TEXT_Density));
-	Info.ColumnInfos.Add(CreateColumnInfo(PointData, NAME_Steepness,     TEXT_Steepness));
-	Info.ColumnInfos.Add(CreateColumnInfo(PointData, NAME_Seed,          TEXT_Seed));
+	// Column Sorting
+	AddColumnInfo(Info, PointData, FPCGAttributePropertySelector::CreateExtraPropertySelector(EPCGExtraProperties::Index));
+	Info.SortingColumn = Info.ColumnInfos.Last().Id;
+
+	AddPropertyEnumColumnInfo<FVector>(Info, PointData, EPCGPointProperties::Position);
+	AddPropertyEnumColumnInfo<FRotator>(Info, PointData, EPCGPointProperties::Rotation);
+	AddPropertyEnumColumnInfo<FVector>(Info, PointData, EPCGPointProperties::Scale);
+	AddPropertyEnumColumnInfo<FVector>(Info, PointData, EPCGPointProperties::BoundsMin);
+	AddPropertyEnumColumnInfo<FVector>(Info, PointData, EPCGPointProperties::BoundsMax);
+	AddPropertyEnumColumnInfo<FLinearColor>(Info, PointData, EPCGPointProperties::Color);
+	AddPropertyEnumColumnInfo<float>(Info, PointData, EPCGPointProperties::Density);
+	AddPropertyEnumColumnInfo<float>(Info, PointData, EPCGPointProperties::Steepness);
+	AddPropertyEnumColumnInfo<int32>(Info, PointData, EPCGPointProperties::Seed);
 
 	if (FPCGEditorCommon::CVarShowAdvancedAttributesFields.GetValueOnAnyThread())
 	{
-		Info.ColumnInfos.Add(CreateColumnInfo(PointData, NAME_MetadataEntry, TEXT_MetadataEntry, []()
+		FColumnInfoOverrides Overrides;
+		Overrides.LabelOverride = TEXT_MetadataEntry;
+		Overrides.CreateAccessorFuncOverride = [PointData]()
 		{
-			return TSharedPtr<const IPCGAttributeAccessor>(PCGAttributeAccessorHelpers::CreatePropertyAccessor(GET_MEMBER_NAME_CHECKED(FPCGPoint, MetadataEntry), FPCGPoint::StaticStruct()).Release());
-		}));
+			FPCGAttributePropertySelector MetadataEntrySelector;
+			MetadataEntrySelector.SetPropertyName(*StaticEnum<EPCGPointNativeProperties>()->GetNameStringByValue((int64)EPCGPointNativeProperties::MetadataEntry));
+			return TSharedPtr<const IPCGAttributeAccessor>(PCGAttributeAccessorHelpers::CreateConstAccessor(PointData, MetadataEntrySelector).Release());
+		};
+		
+		AddTypedColumnInfo<int64>(Info, PointData, FPCGAttributePropertySelector{}, Overrides);
 
-		Info.ColumnInfos.Add(CreateColumnInfo(PointData, NAME_MetadataEntryParent, TEXT_MetadataEntryParent, [PointData]()
+		Overrides.LabelOverride = TEXT_MetadataEntryParent;
+		Overrides.CreateAccessorFuncOverride = [PointData]()
 		{
-			return MakeShared<FPCGCustomPointAccessor<int64>>([PointData](const FPCGPoint& Point, void* OutValue)
+			return MakeShared<FPCGCustomPointPropertyAccessor<int64, TConstPCGValueRange<int64>>>(PointData, [Metadata = PointData->ConstMetadata()](int32 Index, int64& OutValue, const TConstPCGValueRange<int64>& MetaDataEntryRange)
 			{
-				if (const UPCGMetadata* Metadata = PointData->ConstMetadata())
+				if (Metadata)
 				{
-					*reinterpret_cast<int64*>(OutValue) = Metadata->GetParentKey(Point.MetadataEntry);
+					OutValue = Metadata->GetParentKey(MetaDataEntryRange[Index]);
 					return true;
 				}
 				return false;
-			}, nullptr);
-		}));
+			},
+			PointData->GetConstMetadataEntryValueRange());
+		};
+		
+		AddTypedColumnInfo<int64>(Info, PointData, FPCGAttributePropertySelector{}, Overrides);
 	}
 
 	// Add Metadata Columns
-	CreateMetadataColumnInfos(PointData, Info.ColumnInfos);
-
-	// Column Sorting
-	Info.SortingColumn = NAME_Index;
+	CreateMetadataColumnInfos(PointData, Info, PCGMetadataDomainID::Elements);
 
 	// Focus on data behavior
 	Info.FocusOnDataCallback = [](const UPCGData* Data, TArrayView<const int> Indices)
 	{
 		if (const UPCGSpatialData* SpatialData = Cast<UPCGSpatialData>(Data))
 		{
-			const UPCGPointData* PointData = SpatialData->ToPointData(nullptr);
+			const UPCGBasePointData* PointData = SpatialData->ToBasePointData(nullptr);
 
 			if (!PointData)
 			{
 				return;
 			}
-
-			const TArray<FPCGPoint>& Points = PointData->GetPoints();
 
 			FBox BoundingBox(EForceInit::ForceInit);
 			if (Indices.IsEmpty())
@@ -344,12 +338,11 @@ FPCGTableVisualizerInfo IPCGSpatialDataVisualization::GetTableVisualizerInfo(con
 			}
 			else
 			{
+				const FConstPCGPointValueRanges ValueRanges(PointData);
 				for (const int& Index : Indices)
 				{
-					check(Points.IsValidIndex(Index));
-
-					const FPCGPoint& Point = Points[Index];
-					const FBox PointBoundingBox = Point.GetLocalBounds().TransformBy(Point.Transform.ToMatrixWithScale());
+					const FBox LocalBounds = PCGPointHelpers::GetLocalBounds(ValueRanges.BoundsMinRange[Index], ValueRanges.BoundsMaxRange[Index]);
+					const FBox PointBoundingBox = LocalBounds.TransformBy(ValueRanges.TransformRange[Index].ToMatrixWithScale());
 
 					BoundingBox += PointBoundingBox;
 				}
@@ -362,9 +355,6 @@ FPCGTableVisualizerInfo IPCGSpatialDataVisualization::GetTableVisualizerInfo(con
 		}
 	};
 
-	// Accessor Keys
-	Info.AccessorKeys = TSharedPtr<const IPCGAttributeAccessorKeys>(PCGAttributeAccessorHelpers::CreateConstKeys(PointData, FPCGAttributePropertyInputSelector()).Release());
-
 	return Info;
 }
 
@@ -376,6 +366,104 @@ const UPCGPointData* IPCGSpatialDataVisualization::CollapseToDebugPointData(FPCG
 	}
 
 	return nullptr;
+}
+
+const UPCGBasePointData* IPCGSpatialDataVisualization::CollapseToDebugBasePointData(FPCGContext* Context, const UPCGData* Data) const
+{	
+	if (const UPCGSpatialData* SpatialData = Cast<UPCGSpatialData>(Data))
+	{
+		if (CVarPCGEnablePointArrayData.GetValueOnAnyThread())
+		{
+			return SpatialData->ToPointArrayData(Context);
+		}
+		else
+		{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+			return CollapseToDebugPointData(Context, Data);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		}
+	}
+
+	return nullptr;
+}
+
+FString IPCGSpatialDataVisualization::GetDomainDisplayNameForInspection(const UPCGData* Data, const FPCGMetadataDomainID& DomainID) const
+{
+	if (DomainID != PCGMetadataDomainID::Elements || Data->IsSupportedMetadataDomainID(DomainID))
+	{
+		return IPCGDataVisualization::GetDomainDisplayNameForInspection(Data, DomainID);
+	}
+	else
+	{
+		// For sampled points, clearly indicate that it is the default sampled points and not just "points"
+		return TEXT("Default Sampled Points");
+	}
+}
+
+TArray<FPCGMetadataDomainID> IPCGSpatialDataVisualization::GetAllSupportedDomainsForInspection(const UPCGData* Data) const
+{
+	return GetDefault<UPCGBasePointData>()->GetAllSupportedMetadataDomainIDs();
+}
+
+FPCGSetupSceneFunc IPCGSpatialDataVisualization::GetViewportSetupFunc(const UPCGData* Data) const
+{
+	return [this, WeakData=TWeakObjectPtr<const UPCGData>(Data)](FPCGSceneSetupParams& InOutParams)
+	{
+		check(InOutParams.Scene);
+		check(InOutParams.EditorViewportClient);
+
+		if (!WeakData.IsValid())
+		{
+			UE_LOG(LogPCG, Error, TEXT("Failed to setup data viewport, the data was lost or invalid."));
+			return;
+		}
+
+		FVector BoundsMin, BoundsMax;
+		bool bInitializedBounds = false;
+
+		ExecuteDebugDisplayHelper(
+			WeakData.Get(),
+			FPCGDebugVisualizationSettings(),
+			nullptr,
+			nullptr,
+			FPCGCrc(),
+			[&InOutParams, &bInitializedBounds, &BoundsMin, &BoundsMax](UInstancedStaticMeshComponent* ISMC)
+			{
+				check(ISMC);
+
+				InOutParams.ManagedResources.Add(ISMC);
+				InOutParams.Scene->AddComponent(ISMC, FTransform::Identity);
+
+				const FVector CurrentBoundsMin = ISMC->Bounds.Origin - ISMC->Bounds.BoxExtent;
+				const FVector CurrentBoundsMax = ISMC->Bounds.Origin + ISMC->Bounds.BoxExtent;
+
+				if (!bInitializedBounds)
+				{
+					BoundsMin = CurrentBoundsMin;
+					BoundsMax = CurrentBoundsMax;
+					bInitializedBounds = true;
+				}
+				else
+				{
+					BoundsMin = BoundsMin.ComponentMin(CurrentBoundsMin);
+					BoundsMax = BoundsMax.ComponentMax(CurrentBoundsMax);
+				}
+			}
+		);
+
+		if (bInitializedBounds)
+		{
+			const FBoxSphereBounds Bounds = FBoxSphereBounds(FBox(BoundsMin, BoundsMax));
+			InOutParams.Scene->SetFloorOffset(-Bounds.Origin.Z + Bounds.BoxExtent.Z);
+
+			InOutParams.EditorViewportClient->SetViewLocation(Bounds.Origin);
+
+			if (Bounds.SphereRadius > 0.0f)
+			{
+				InOutParams.EditorViewportClient->SetViewLocationForOrbiting(Bounds.Origin, Bounds.SphereRadius * 2.0f);
+			}
+		}
+	};
 }
 
 #undef LOCTEXT_NAMESPACE

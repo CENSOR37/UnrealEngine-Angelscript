@@ -27,6 +27,8 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "MuCO/CustomizableObjectPrivate.h"
 #include "MuCO/CustomizableObjectSystem.h"
+#include "MuCO/LoadUtils.h"
+#include "MuCO/ICustomizableObjectEditorModule.h"
 #include "Widgets/Input/STextComboBox.h"
 
 class UCustomizableObject;
@@ -143,7 +145,7 @@ FText SCustomizableObjectEditorViewport::GetCompileErrorOverlayText() const
 		return {};
 	}
 
-	const UObject* EditingObject = (*Editor->GetObjectsCurrentlyBeingEdited())[0];
+	const UObject* EditingObject = Editor->GetObjectBeingEdited();
 
 	const UCustomizableObject* Object = nullptr;
 	const UCustomizableObjectInstance* Instance = nullptr;
@@ -169,7 +171,7 @@ FText SCustomizableObjectEditorViewport::GetCompileErrorOverlayText() const
 	}
 
 	const FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry");
-	if (AssetRegistryModule.Get().IsLoadingAssets())
+	if (AssetRegistryModule.Get().IsGathering())
 	{
 		return LOCTEXT("LoadingAssetRegistry", "Loading Asset Registry...");
 	}
@@ -178,8 +180,9 @@ FText SCustomizableObjectEditorViewport::GetCompileErrorOverlayText() const
 	{
 		return LOCTEXT("Loading", "Loading...");
 	}
-	
-	if (Object->GetPrivate()->CompilationState == ECompilationStatePrivate::InProgress)
+
+	ICustomizableObjectEditorModule& Module = ICustomizableObjectEditorModule::GetChecked();
+	if (Module.IsCompiling(*Object))
 	{
 		return LOCTEXT("Compiling", "Compiling...");
 	}
@@ -221,9 +224,12 @@ FText SCustomizableObjectEditorViewport::GetWarningText() const
 	{
 		if (const UCustomizableObject* Object = Instance->GetCustomizableObject())
 		{
-			if (!Object->GetPrivate()->GetModelResources().bIsCompiledWithOptimization)
+			if (const UModelResources* ModelResources = Object->GetPrivate()->GetModelResources())
 			{
-				return LOCTEXT("CompiledWithoutOptimization", "Compiled without maximum optimization. Updates will be slower!");
+				if (!ModelResources->bIsCompiledWithOptimization)
+				{
+					return LOCTEXT("CompiledWithoutOptimization", "Compiled without maximum optimization. Updates will be slower!");
+				}
 			}
 		}
 	}
@@ -305,9 +311,8 @@ void SCustomizableObjectEditorViewportTabBody::Tick(const FGeometry& AllottedGeo
 {
 	SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
 
-	// Needed?
+	// Needed for the forced "LOD 0, 1, 2..." display mode to work in the preview
 	PreviewScenePtr->GetWorld()->Tick(LEVELTICK_All, InDeltaTime);
-
 
 	const TMap<FName, TWeakObjectPtr<UDebugSkelMeshComponent>>& PreviewSkeletalMeshComponents = LevelViewportClient->GetPreviewMeshComponents();
 
@@ -1026,7 +1031,7 @@ FReply SCustomizableObjectEditorViewportTabBody::OnDrop(const FGeometry& MyGeome
 		if (DragDropOp->GetAssets().Num())
 		{
 			// This cast also includes UPoseAsset assets.
-			UAnimationAsset* AnimationAsset = Cast<UAnimationAsset>(DragDropOp->GetAssets()[0].GetAsset());
+			UAnimationAsset* AnimationAsset = Cast<UAnimationAsset>(MutablePrivate::LoadObject(DragDropOp->GetAssets()[0]));
 			if (AnimationAsset)
 			{
 				FObjectEditorUtils::SetPropertyValue(WeakEditor.Pin()->GetCustomSettings(), GET_MEMBER_NAME_CHECKED(UCustomSettings, Animation), AnimationAsset);

@@ -5,6 +5,7 @@
 #include "Animation/AnimRootMotionProvider.h"
 #include "Animation/AnimNode_SaveCachedPose.h"
 #include "Animation/AnimStats.h"
+#include "Animation/AnimTrace.h"
 #include "Animation/BlendProfile.h"
 #include "Algo/MaxElement.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -57,13 +58,15 @@ namespace UE::Anim
 			Node.RequestInertialization(InInertializationRequest);
 		}
 
-		virtual void AddDebugRecord(const FAnimInstanceProxy& InSourceProxy, int32 InSourceNodeId)
+		virtual void AddDebugRecord(const FAnimInstanceProxy& InSourceProxy, int32 InSourceNodeId) override
 		{
 #if WITH_EDITORONLY_DATA
 			Proxy.RecordNodeAttribute(InSourceProxy, NodeId, InSourceNodeId, IInertializationRequester::Attribute);
 #endif
 			TRACE_ANIM_NODE_ATTRIBUTE(Proxy, InSourceProxy, NodeId, InSourceNodeId, IInertializationRequester::Attribute);
 		}
+
+		virtual FName GetTag() const override { return Node.GetTag(); }
 
 		// Node to target
 		FAnimNode_Inertialization& Node;
@@ -421,9 +424,14 @@ void FAnimNode_Inertialization::Update_AnyThread(const FAnimationUpdateContext& 
 				}
 			}
 		});
-	}
 
-	Source.Update(Context);
+		// Context message stack lifetime is scope based so we need to call Source.Update() before exiting the scope of the message above.
+		Source.Update(Context);
+	}
+	else
+	{
+		Source.Update(Context);
+	}
 
 	// Accumulate delta time between calls to Evaluate_AnyThread
 	DeltaTime += Context.GetDeltaTime();
@@ -453,6 +461,16 @@ void FAnimNode_Inertialization::Evaluate_AnyThread(FPoseContext& Output)
 		DeltaTime = 0.0f;
 
 		return;
+	}
+
+	// Filter requests with tags that do not match ours
+	for (int32 RequestIndex = RequestQueue.Num()-1; RequestIndex >= 0; --RequestIndex)
+	{
+		const FInertializationRequest& Request = RequestQueue[RequestIndex];
+		if (Request.Tag != NAME_None && Request.Tag != GetTag())
+		{
+			RequestQueue.RemoveAtSwap(RequestIndex);
+		}
 	}
 
 	// Update the inertialization state if a new inertialization request is pending

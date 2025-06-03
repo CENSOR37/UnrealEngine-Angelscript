@@ -6,8 +6,8 @@
 #include "ConvexVolume.h"
 #include "RendererInterface.h"
 #include "ShaderParameterMacros.h"
+#include "HeterogeneousVolumeInterface.h"
 
-class IHeterogeneousVolumeInterface;
 class FLightSceneInfo;
 class FPrimitiveSceneProxy;
 class FProjectedShadowInfo;
@@ -35,6 +35,7 @@ bool ShouldRenderHeterogeneousVolumes(const FScene* Scene);
 bool ShouldRenderHeterogeneousVolumesForAnyView(const TArrayView<FViewInfo>& Views);
 bool ShouldRenderHeterogeneousVolumesForView(const FViewInfo& View);
 bool ShouldRenderHeterogeneousVolumesAsHoldoutForView(const FViewInfo& View);
+bool ShouldRenderHeterogeneousVolumesForView(const TArrayView<FViewInfo>& Views, int32 ViewIndex);
 bool DoesMaterialShaderSupportHeterogeneousVolumes(const FMaterialShaderParameters& Parameters);
 bool DoesMaterialShaderSupportHeterogeneousVolumes(const FMaterial& Material);
 bool ShouldRenderMeshBatchWithHeterogeneousVolumes(
@@ -61,10 +62,9 @@ namespace HeterogeneousVolumes
 {
 	// CVars
 	FIntVector GetVolumeResolution(const IHeterogeneousVolumeInterface*);
-	FIntVector GetLightingCacheResolution(const IHeterogeneousVolumeInterface*, float LODFactor);
-	FIntVector GetAmbientOcclusionResolution(const IHeterogeneousVolumeInterface*, float LODFactor);
 
 	int32 GetDownsampleFactor();
+	FIntPoint GetDownsampledResolution(FIntPoint Resolution, int32 DownsampleFactor);
 	FIntPoint GetScaledViewRect(FIntRect ViewRect);
 	float GetShadowStepSize();
 	float GetMaxTraceDistance();
@@ -75,6 +75,16 @@ namespace HeterogeneousVolumes
 	float GetMinimumVoxelSizeOutsideFrustum();
 	float GetShadingRateForFrustumGrid();
 	float GetShadingRateForOrthoGrid();
+
+	enum class EScalabilityMode
+	{
+		Low,
+		High,
+		Epic,
+		Cinematic
+	};
+
+	EScalabilityMode GetScalabilityMode();
 
 	// Shadow generation
 	enum class EShadowMode
@@ -93,6 +103,23 @@ namespace HeterogeneousVolumes
 	float GetShadowRelativeErrorThreshold();
 	bool UseAVSMCompression();
 	float GetCameraDownsampleFactor();
+	float GetIndirectLightingFactor();
+	enum class EIndirectLightingMode
+	{
+		Disabled,
+		LightingCachePass,
+		SingleScatteringPass
+	};
+	EIndirectLightingMode GetIndirectLightingMode();
+
+	// Translucency compositing
+	enum class ETranslucencyCompositingMode
+	{
+		Disabled,
+		VolumetricShadowMap,
+		BeerShadowMap
+	};
+	ETranslucencyCompositingMode GetTranslucencyCompositingMode();
 
 	int32 GetMipLevel();
 	int32 GetDebugMode();
@@ -124,14 +151,16 @@ namespace HeterogeneousVolumes
 	bool EnableAmbientOcclusion();
 	bool UseExistenceMask();
 	bool UseAnalyticDerivatives();
+	bool SupportsLightType(uint32 LightType);
+	bool SupportsShadowForLightType(uint32 LightType);
 
 	enum class EFogMode
 	{
-		Off,
+		Disabled,
 		Reference,
-		Stochastic
+		LinearApprox
 	};
-	EFogMode GetApplyFogInscattering();
+	EFogMode GetFogInscatteringMode();
 	bool ShouldWriteVelocity();
 
 	bool EnableIndirectionGrid();
@@ -160,11 +189,22 @@ namespace HeterogeneousVolumes
 		bool bIsPerspective = false;
 	};
 
-	float CalcLODFactor(float LOD);
+	struct FLODValue
+	{
+		float LOD = 0.0f;
+		float Bias = 0.0f;
+	};
+
+	FLODValue CalcLOD(const HeterogeneousVolumes::FLODInfo& LODInfo, const IHeterogeneousVolumeInterface* HeterogeneousVolume);
+	FLODValue CalcLOD(const FSceneView& View, const IHeterogeneousVolumeInterface* HeterogeneousVolume);
+	FIntVector GetLightingCacheResolution(const IHeterogeneousVolumeInterface*, FLODValue LODValue);
+	FIntVector GetAmbientOcclusionResolution(const IHeterogeneousVolumeInterface*, FLODValue LODValue);
+
+	float CalcLODBias(const IHeterogeneousVolumeInterface* HeterogeneousVolume);
+	float CalcLODFactor(float LODValue, float LODBias);
 	float CalcLODFactor(const HeterogeneousVolumes::FLODInfo& LODInfo, const IHeterogeneousVolumeInterface* HeterogeneousVolume);
 	float CalcLODFactor(const FSceneView& View, const IHeterogeneousVolumeInterface* HeterogeneousVolume);
-	float CalcLOD(const HeterogeneousVolumes::FLODInfo& LODInfo, const IHeterogeneousVolumeInterface* HeterogeneousVolume);
-	float CalcLOD(const FSceneView& View, const IHeterogeneousVolumeInterface* HeterogeneousVolume);
+
 	bool IsHoldout(const IHeterogeneousVolumeInterface* HeterogeneousVolumeInterface);
 
 	const FProjectedShadowInfo* GetProjectedShadowInfo(const FVisibleLightInfo* VisibleLightInfo, int32 ShadowIndex);
@@ -208,6 +248,7 @@ BEGIN_UNIFORM_BUFFER_STRUCT(FSparseVoxelUniformBufferParameters, )
 	SHADER_PARAMETER(float, StepFactor)
 	SHADER_PARAMETER(float, ShadowStepSize)
 	SHADER_PARAMETER(float, ShadowStepFactor)
+	SHADER_PARAMETER(float, IndirectInscatteringFactor)
 	SHADER_PARAMETER(int, bApplyHeightFog)
 	SHADER_PARAMETER(int, bApplyVolumetricFog)
 END_UNIFORM_BUFFER_STRUCT()
@@ -430,10 +471,14 @@ BEGIN_UNIFORM_BUFFER_STRUCT(FAdaptiveVolumetricShadowMapUniformBufferParameters,
 	SHADER_PARAMETER(int32, MaxSampleCount)
 	SHADER_PARAMETER(int32, bIsEmpty)
 	SHADER_PARAMETER(int32, bIsDirectionalLight)
+	SHADER_PARAMETER(float, DownsampleFactor)
 
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint2>, LinkedListBuffer)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint4>, IndirectionBuffer)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, SampleBuffer)
+
+	SHADER_PARAMETER_RDG_TEXTURE_SRV(Texture2D, RadianceTexture)
+	SHADER_PARAMETER_SAMPLER(SamplerState, TextureSampler)
 END_UNIFORM_BUFFER_STRUCT()
 
 BEGIN_SHADER_PARAMETER_STRUCT(FAdaptiveVolumetricShadowMapParameters, RENDERER_API)
@@ -446,10 +491,14 @@ BEGIN_SHADER_PARAMETER_STRUCT(FAdaptiveVolumetricShadowMapParameters, RENDERER_A
 	SHADER_PARAMETER(int32, MaxSampleCount)
 	SHADER_PARAMETER(int32, bIsEmpty)
 	SHADER_PARAMETER(int32, bIsDirectionalLight)
+	SHADER_PARAMETER(float, DownsampleFactor)
 
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint2>, LinkedListBuffer)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint4>, IndirectionBuffer)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, SampleBuffer)
+	
+	SHADER_PARAMETER_RDG_TEXTURE_SRV(Texture2D, RadianceTexture)
+	SHADER_PARAMETER_SAMPLER(SamplerState, TextureSampler)
 END_SHADER_PARAMETER_STRUCT()
 
 BEGIN_UNIFORM_BUFFER_STRUCT(FAdaptiveVolumetricShadowMaps, )
@@ -458,36 +507,6 @@ BEGIN_UNIFORM_BUFFER_STRUCT(FAdaptiveVolumetricShadowMaps, )
 END_UNIFORM_BUFFER_STRUCT()
 
 namespace HeterogeneousVolumes {
-	struct FAdaptiveVolumetricShadowMapParameterCache
-	{
-		FMatrix44f TranslatedWorldToShadow[6] =
-		{
-			FMatrix44f::Identity,
-			FMatrix44f::Identity,
-			FMatrix44f::Identity,
-			FMatrix44f::Identity,
-			FMatrix44f::Identity,
-			FMatrix44f::Identity
-		};
-		FVector3f TranslatedWorldOrigin = FVector3f::ZeroVector;
-		FVector4f TranslatedWorldPlane = FVector4f::Zero();
-		FIntPoint Resolution = FIntPoint::ZeroValue;
-		int32 NumShadowMatrices = 1;
-		int32 MaxSampleCount = 0;
-		bool bIsEmpty = true;
-		bool bIsDirectionalLight = false;
-
-		TRefCountPtr<FRDGPooledBuffer> LinkedListBuffer;
-		TRefCountPtr<FRDGPooledBuffer> IndirectionBuffer;
-		TRefCountPtr<FRDGPooledBuffer> SampleBuffer;
-	};
-
-	struct FAdaptiveVolumetricShadowMapState
-	{
-		TRDGUniformBufferRef<FAdaptiveVolumetricShadowMapUniformBufferParameters> UniformBuffer = nullptr;
-		FAdaptiveVolumetricShadowMapParameterCache PrevFrameParameterCache;
-	};
-
 	TRDGUniformBufferRef<FAdaptiveVolumetricShadowMapUniformBufferParameters> GetAdaptiveVolumetricShadowMapUniformBuffer(
 		FRDGBuilder& GraphBuilder,
 		FSceneViewState* ViewState,
@@ -549,7 +568,9 @@ void RenderWithLiveShading(
 	FRDGTextureRef LightingCacheTexture,
 	// Output
 	FRDGTextureRef& HeterogeneousVolumeRadiance,
-	FRDGTextureRef& HeterogeneousVolumeHoldout
+	FRDGTextureRef& HeterogeneousVolumeVelocity,
+	FRDGTextureRef& HeterogeneousVolumeHoldout,
+	FRDGTextureRef& HeterogeneousVolumeBeerShadowMap
 );
 
 void RenderWithPreshading(
@@ -654,12 +675,40 @@ void CombineVolumetricShadowMap(
 	FRDGBufferRef& VolumetricShadowLinkedListBuffer
 );
 
+void ConvertBeerLawShadowMapToVolumetricShadowMap(
+	FRDGBuilder& GraphBuilder,
+	FViewInfo& View,
+	// Input
+	FIntPoint ShadowMapResolution,
+	FRDGTextureRef BeerShadowMapTexture,
+	// Output
+	FRDGBufferRef& VolumetricShadowIndirectionBuffer,
+	FRDGBufferRef& VolumetricShadowTransmittanceBuffer
+);
+
+void CreateAdaptiveVolumetricShadowMapUniformBufferParameters(
+	FRDGBuilder& GraphBuilder,
+	const FVector3f& TranslatedWorldOrigin,
+	const FVector4f& TranslatedWorldPlane,
+	const FMatrix44f* TranslatedWorldToShadow,
+	FIntPoint VolumetricShadowMapResolution,
+	float VolumetricShadowMapDownsampleFactor,
+	int32 NumShadowMatrices,
+	uint32 VolumetricShadowMapMaxSampleCount,
+	bool bIsDirectionalLight,
+	FRDGBufferRef VolumetricShadowMapLinkedListBuffer,
+	FRDGBufferRef VolumetricShadowMapIndirectionBuffer,
+	FRDGBufferRef VolumetricShadowMapSampleBuffer,
+	FAdaptiveVolumetricShadowMapUniformBufferParameters*& AdaptiveVolumetricShadowMapUniformBufferParameters
+);
+
 void CreateAdaptiveVolumetricShadowMapUniformBuffer(
 	FRDGBuilder& GraphBuilder,
 	const FVector3f& TranslatedWorldOrigin,
 	const FVector4f& TranslatedWorldPlane,
 	const FMatrix44f* TranslatedWorldToShadow,
 	FIntPoint VolumetricShadowMapResolution,
+	float VolumetricShadowMapDownsampleFactor,
 	int32 NumShadowMatrices,
 	uint32 VolumetricShadowMapMaxSampleCount,
 	bool bIsDirectionalLight,
@@ -851,3 +900,9 @@ void RenderSingleScatteringWithPreshadingHardwareRayTracing(
 );
 
 #endif // RHI_RAYTRACING
+
+DECLARE_CYCLE_STAT(TEXT("Ambient Occlusion"), STATGROUP_HeterogeneousVolumesAmbientOcclusion, STATGROUP_HeterogeneousVolumesRT);
+DECLARE_CYCLE_STAT(TEXT("Light Cache"), STATGROUP_HeterogeneousVolumesLightCache, STATGROUP_HeterogeneousVolumesRT);
+DECLARE_CYCLE_STAT(TEXT("Material Baking"), STATGROUP_HeterogeneousVolumesMaterialBaking, STATGROUP_HeterogeneousVolumesRT);
+DECLARE_CYCLE_STAT(TEXT("Shadows"), STATGROUP_HeterogeneousVolumesShadows, STATGROUP_HeterogeneousVolumesRT);
+DECLARE_CYCLE_STAT(TEXT("Single Scattering"), STATGROUP_HeterogeneousVolumesSingleScattering, STATGROUP_HeterogeneousVolumesRT);

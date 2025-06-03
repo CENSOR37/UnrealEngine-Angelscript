@@ -7,16 +7,17 @@
 #include "Online/LeaderboardsEOSGS.h"
 #include "Online/LobbiesEOSGS.h"
 #include "Online/OnlineIdEOSGS.h"
-#include "Online/OnlineServicesEOSGSPlatformFactory.h"
 #include "Online/StatsEOSGS.h"
 #include "Online/SessionsEOSGS.h"
 #include "Online/TitleFileEOSGS.h"
 #include "Online/UserFileEOSGS.h"
+#include "Online/PlayerReportsEOSGS.h"
+#include "Online/PlayerSanctionsEOSGS.h"
 #include "IEOSSDKManager.h"
 
 #if WITH_ENGINE
 #include "InternetAddrEOS.h"
-#include "NetDriverEOSBase.h"
+#include "NetDriverEOS.h"
 #include "SocketSubsystemEOS.h"
 #include "SocketSubsystemEOSUtils_OnlineServicesEOSGS.h"
 #endif
@@ -28,35 +29,32 @@ FOnlineServicesEOSGS::FOnlineServicesEOSGS(FName InInstanceName, FName InInstanc
 {
 }
 
-void FOnlineServicesEOSGS::Init()
+bool FOnlineServicesEOSGS::PreInit()
 {
-	FOnlineServicesEOSGSPlatformFactory& PlatformFactory = FOnlineServicesEOSGSPlatformFactory::Get();
-	EOSPlatformHandle = PlatformFactory.CreatePlatform(InstanceName, InstanceConfigName);
-	if (EOSPlatformHandle)
+	if(!Super::PreInit())
 	{
+		return false;
+	}
+	
 #if WITH_ENGINE
-		SocketSubsystem = MakeShared<FSocketSubsystemEOS>(EOSPlatformHandle, MakeShared< FSocketSubsystemEOSUtils_OnlineServicesEOS>(*this));
-		check(SocketSubsystem);
+	SocketSubsystem = MakeShared<FSocketSubsystemEOS>(EOSPlatformHandle, MakeShared< FSocketSubsystemEOSUtils_OnlineServicesEOS>(*this));
+	check(SocketSubsystem);
 
-		FString ErrorStr;
-		if (!SocketSubsystem->Init(ErrorStr))
-		{
-			UE_LOG(LogOnlineServices, Warning, TEXT("[FOnlineServicesEOSGS::Initialize] Unable to initialize Socket Subsystem. Error=[%s]"), *ErrorStr);
-		}
-#endif
-	}
-	else
+	FString ErrorStr;
+	if (!SocketSubsystem->Init(ErrorStr))
 	{
-		UE_LOG(LogOnlineServices, Verbose, TEXT("[FOnlineServicesEOSGS::Initialize] Unable to initialize Socket Subsystem. EOS Platform Handle was invalid."));
-		return;
+		UE_LOG(LogOnlineServices, Warning, TEXT("[%hs] Unable to initialize Socket Subsystem. Error=[%s]"), __FUNCTION__, *ErrorStr);
+		return false;
 	}
+#endif
 
-	Super::Init();
+	return true;
 }
 
 void FOnlineServicesEOSGS::Destroy()
 {
 	Super::Destroy();
+
 #if WITH_ENGINE
 	if (SocketSubsystem)
 	{
@@ -64,27 +62,6 @@ void FOnlineServicesEOSGS::Destroy()
 		SocketSubsystem = nullptr;
 	}
 #endif
-}
-
-void FOnlineServicesEOSGS::WarnIfEncryptionKeyMissing(const FString& InterfaceName) const
-{
-	if (IEOSSDKManager* Manager = IEOSSDKManager::Get())
-	{
-		const FString& PlatformConfigName = GetEOSPlatformHandle()->GetConfigName();
-		if (const FEOSSDKPlatformConfig* Config = Manager->GetPlatformConfig(PlatformConfigName))
-		{
-			const FString& EncryptionKey = Config->EncryptionKey;
-			if (EncryptionKey.IsEmpty())
-			{
-				UE_LOG(LogOnlineServices, Verbose, TEXT("%s interface not available due to missing ClientEncryptionKey in config."), *InterfaceName);
-			}
-			else
-			{
-				// If we have an encryption key and still can't get the interface, something weird is going on.
-				UE_LOG(LogOnlineServices, Warning, TEXT("%s interface not available despite encryption key being present."), *InterfaceName);
-			}
-		}
-	}
 }
 
 void FOnlineServicesEOSGS::RegisterComponents()
@@ -95,6 +72,8 @@ void FOnlineServicesEOSGS::RegisterComponents()
 	Components.Register<FLobbiesEOSGS>(*this);
 	Components.Register<FStatsEOSGS>(*this);
 	Components.Register<FSessionsEOSGS>(*this);
+	Components.Register<FPlayerReportsEOSGS>(*this);
+	Components.Register<FPlayerSanctionsEOSGS>(*this);
 	if (EOS_Platform_GetTitleStorageInterface(*GetEOSPlatformHandle()))
 	{
 		Components.Register<FTitleFileEOSGS>(*this);
@@ -130,7 +109,7 @@ TOnlineResult<FGetResolvedConnectString> FOnlineServicesEOSGS::GetResolvedConnec
 				{
 #if WITH_ENGINE
 					//It should look like this: "EOS:0002aeeb5b2d4388a3752dd6d31222ec:GameNetDriver:97"
-					FString NetDriverName = GetDefault<UNetDriverEOSBase>()->NetDriverName.ToString();
+					FString NetDriverName = GetDefault<UNetDriverEOS>()->NetDriverName.ToString();
 					FInternetAddrEOS TempAddr(GetProductUserIdChecked(Lobby->OwnerAccountId), NetDriverName, GetTypeHash(NetDriverName));
 					return TOnlineResult<FGetResolvedConnectString>({ TempAddr.ToString(true) });
 #else
@@ -159,7 +138,7 @@ TOnlineResult<FGetResolvedConnectString> FOnlineServicesEOSGS::GetResolvedConnec
 			TSharedRef<const ISession> Session = Result.GetOkValue().Session;
 
 			//It should look like this: "EOS:0002aeeb5b2d4388a3752dd6d31222ec:GameNetDriver:97"
-			FString NetDriverName = GetDefault<UNetDriverEOSBase>()->NetDriverName.ToString();
+			FString NetDriverName = GetDefault<UNetDriverEOS>()->NetDriverName.ToString();
 			FInternetAddrEOS TempAddr(GetProductUserIdChecked(Session->GetOwnerAccountId()), NetDriverName, GetTypeHash(NetDriverName));
 			return TOnlineResult<FGetResolvedConnectString>({ TempAddr.ToString(true) });
 #else
@@ -174,6 +153,17 @@ TOnlineResult<FGetResolvedConnectString> FOnlineServicesEOSGS::GetResolvedConnec
 
 	// No valid lobby or session id set
 	return TOnlineResult<FGetResolvedConnectString>(Errors::InvalidParams());
+}
+
+// Get specific OnlineServiesEOSGS interfaces
+IPlayerReportsPtr FOnlineServicesEOSGS::GetPlayerReportsInterface()
+{
+	return IPlayerReportsPtr(AsShared(), Get<IPlayerReports>());
+}
+
+IPlayerSanctionsPtr FOnlineServicesEOSGS::GetPlayerSanctionsInterface()
+{
+	return IPlayerSanctionsPtr(AsShared(), Get<IPlayerSanctions>());
 }
 
 /* UE::Online */ }

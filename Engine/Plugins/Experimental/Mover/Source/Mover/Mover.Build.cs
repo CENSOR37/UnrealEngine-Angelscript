@@ -19,7 +19,8 @@ public class Mover : ModuleRules
 				"AnimGraphRuntime",
 				"MotionWarping",
 				"Water",
-				"GameplayTags"
+				"GameplayTags",
+				"NavigationSystem"
 			}
 			);
 			
@@ -35,6 +36,12 @@ public class Mover : ModuleRules
 				"PoseSearch"
 			}
 			);
+
+		if (IsChaosVisualDebuggerSupported(Target))
+		{
+			PublicDependencyModuleNames.Add("MoverCVDData");
+		}
+		SetupModuleChaosVisualDebuggerSupport(Target);
 
 		SetupGameplayDebuggerSupport(Target);
 	}

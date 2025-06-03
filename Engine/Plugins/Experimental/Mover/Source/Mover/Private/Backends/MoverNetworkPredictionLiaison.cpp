@@ -97,6 +97,12 @@ void UMoverNetworkPredictionLiaisonComponent::SimulationTick(const FNetSimTimeSt
 	StartData.SyncState = *SimInput.Sync;
 	StartData.AuxState  = *SimInput.Aux;
 
+	// Ensure persistent SyncStates are present in the start state for a SimTick.
+	for (const FMoverDataPersistence& PersistentSyncEntry : MoverComp->PersistentSyncStateDataTypes)
+	{
+		StartData.SyncState.SyncStateCollection.FindOrAddDataByType(PersistentSyncEntry.RequiredType);
+	}
+	
 	MoverComp->SimulationTick(FMoverTimeStep(TimeStep), StartData, OUT EndData);
 
 	*SimOutput.Sync = EndData.SyncState;
@@ -227,6 +233,14 @@ void UMoverNetworkPredictionLiaisonComponent::InitializeComponent()
 	Super::InitializeComponent();
 }
 
+
+void UMoverNetworkPredictionLiaisonComponent::UninitializeComponent()
+{
+	NetworkPredictionProxy.EndPlay();
+
+	Super::UninitializeComponent();
+}
+
 void UMoverNetworkPredictionLiaisonComponent::OnRegister()
 {
 	Super::OnRegister();
@@ -245,8 +259,6 @@ void UMoverNetworkPredictionLiaisonComponent::InitializeNetworkPredictionProxy()
 
 	if (ensureAlwaysMsgf(MoverComp, TEXT("UMoverNetworkPredictionLiaisonComponent on actor %s failed to find associated Mover component. This actor's movement will not be simulated. Verify its setup."), *GetNameSafe(GetOwner())))
 	{
-		MoverComp->InitMoverSimulation();
-
 		NetworkPredictionProxy.Init<FMoverActorModelDef>(GetWorld(), GetReplicationProxies(), this, this);
 	}
 }

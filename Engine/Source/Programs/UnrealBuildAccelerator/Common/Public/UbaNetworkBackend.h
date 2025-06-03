@@ -36,7 +36,7 @@ namespace uba
 		struct SendContext;
 
 		// Send data to connection. If sendContext is set it means that backend expects sendContext to stay around in memory until send is done (or rather, response is received)
-		virtual bool Send(Logger& logger, void* connection, const void* data, u32 dataSize, SendContext& sendContext) = 0;
+		virtual bool Send(Logger& logger, void* connection, const void* data, u32 dataSize, SendContext& sendContext, const tchar* sendHint) = 0;
 		using DataSentCallback = void(void* context, u32 bytes);
 		virtual void SetDataSentCallback(void* connection, void* context, DataSentCallback* callback) = 0;
 
@@ -45,7 +45,9 @@ namespace uba
 		using RecvHeaderCallback = bool(void* context, const Guid& connectionUid, u8* headerData, void*& outBodyContext, u8*& outBodyData, u32& outBodySize);
 		using RecvBodyCallback = bool(void* context, bool recvError, u8* headerData, void* bodyContext, u8* bodyData, u32 bodySize);
 		virtual void SetRecvCallbacks(void* connection, void* context, u32 headerSize, RecvHeaderCallback* h, RecvBodyCallback* b, const tchar* recvHint) = 0;
-		virtual void SetRecvTimeout(void* connection, u32 timeoutMs) = 0;
+
+		using RecvTimeoutCallback = bool(void* context, u32 timeoutMs, const tchar* recvHint, const tchar* hint);
+		virtual void SetRecvTimeout(void* connection, u32 timeoutMs, void* context, RecvTimeoutCallback* callback) = 0;
 
 		// Disconnect callback. This is called as soon as connection is interrupted from send, recv or shutdown.
 		using DisconnectCallback = void(void* context, const Guid& connectionUid, void* connection);
@@ -62,7 +64,11 @@ namespace uba
 		virtual bool Connect(Logger& logger, const tchar* ip, const ConnectedFunc& connectedFunc, u16 port = DefaultPort, bool* timedOut = nullptr) = 0;
 		virtual bool Connect(Logger& logger, const sockaddr& remoteSocketAddr, const ConnectedFunc& connectedFunc, bool* timedOut = nullptr, const tchar* nameHint = nullptr) = 0;
 
+		// Remove connection (user guarantee connection is not referenced anywhere)
+		virtual void DeleteConnection(void* connection) = 0;
+
 		virtual void GetTotalSendAndRecv(u64& outSend, u64& outRecv) = 0;
+		virtual void Validate(Logger& logger) = 0;
 	};
 
 	struct NetworkBackend::SendContext
@@ -82,7 +88,9 @@ namespace uba
 	public:
 		HttpConnection();
 		~HttpConnection();
-		bool Query(Logger& logger, const char* type, StringBufferBase& outResponse, u32& outStatusCode, const char* host, const char* path, const char* header = "");
+		bool Query(Logger& logger, const char* type, StringBufferBase& outResponse, u32& outStatusCode, const char* host, const char* path, const char* header = "", u32 timeoutMs = 3000);
+
+		void SetConnectTimeout(u32 timeOutMs);
 
 	private:
 		bool Connect(Logger& logger, const char* host);
@@ -94,5 +102,6 @@ namespace uba
 		#else
 		int m_socket;
 		#endif
+		u32 m_connectTimeOutMs = 0;
 	};
 }

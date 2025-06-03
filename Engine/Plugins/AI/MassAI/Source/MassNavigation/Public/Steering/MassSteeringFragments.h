@@ -1,16 +1,19 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
 
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "CoreMinimal.h"
 #include "MassMovementFragments.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "MassEntityTypes.h"
 #include "MassSteeringFragments.generated.h"
 
 class UWorld;
 
 /** Steering fragment. */
 USTRUCT()
-struct MASSNAVIGATION_API FMassSteeringFragment : public FMassFragment
+struct FMassSteeringFragment : public FMassFragment
 {
 	GENERATED_BODY()
 
@@ -25,7 +28,7 @@ struct MASSNAVIGATION_API FMassSteeringFragment : public FMassFragment
 
 /** Standing steering. */
 USTRUCT()
-struct MASSNAVIGATION_API FMassStandingSteeringFragment : public FMassFragment
+struct FMassStandingSteeringFragment : public FMassFragment
 {
 	GENERATED_BODY()
 
@@ -48,7 +51,7 @@ struct MASSNAVIGATION_API FMassStandingSteeringFragment : public FMassFragment
 
 /** Steering related movement parameters. */
 USTRUCT()
-struct MASSNAVIGATION_API FMassMovingSteeringParameters : public FMassConstSharedFragment
+struct FMassMovingSteeringParameters : public FMassConstSharedFragment
 {
 	GENERATED_BODY()
 
@@ -59,6 +62,10 @@ struct MASSNAVIGATION_API FMassMovingSteeringParameters : public FMassConstShare
 	/** How much we look ahead when steering. Affects how steeply we steer towards the goal and when to start to slow down at the end of the path. */
 	UPROPERTY(EditAnywhere, Category = "Moving", meta = (ClampMin = "0", ForceUnits="s"))
 	float LookAheadTime = 1.0f;
+
+	/** Allow directional and catchup speed variance. */
+	UPROPERTY(EditAnywhere, Category = "Moving")
+	bool bAllowSpeedVariance = true;
 };
 
 USTRUCT()
@@ -66,11 +73,7 @@ struct FMassStandingSteeringParameters : public FMassConstSharedFragment
 {
 	GENERATED_BODY()
 
-	/** Steering reaction time in seconds. */
-	UPROPERTY(EditAnywhere, Category = "Standing", meta = (ClampMin = "0.05", ForceUnits="s"))
-	float ReactionTime = 0.3f;
-
-	/** How much the target should deviate from the ghost location before update */
+	/** How much the ghost should deviate from the target before updating the target. */
 	UPROPERTY(EditAnywhere, Category = "Standing", meta = (ClampMin = "0.05", ForceUnits="cm"))
 	float TargetMoveThreshold = 15.0f;
 	
@@ -92,6 +95,7 @@ struct FMassStandingSteeringParameters : public FMassConstSharedFragment
 	UPROPERTY(EditAnywhere, Category = "Standing")
 	float TargetSelectionCooldownVariance = 0.5f;
 
+	/** How much the target should deviate from the current location before updating the force on the agent. */
 	UPROPERTY(EditAnywhere, Category = "Standing", meta = (ForceUnits="cm"))
 	float DeadZoneRadius = 15.0f;
 };

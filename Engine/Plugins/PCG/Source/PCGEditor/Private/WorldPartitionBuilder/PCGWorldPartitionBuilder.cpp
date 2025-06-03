@@ -27,6 +27,7 @@
 #include "Misc/OutputDevice.h"
 #include "Modules/ModuleManager.h"
 #include "UObject/Linker.h"
+#include "UObject/UObjectIterator.h"
 #include "WorldPartition/IWorldPartitionEditorModule.h"
 #include "WorldPartition/WorldPartition.h"
 #include "WorldPartition/WorldPartitionHelpers.h"
@@ -77,7 +78,7 @@ struct FPCGWorldPartitionBuilder
 	static FSoftObjectPath GetActorPathFromComponentPtr(TSoftObjectPtr<UPCGComponent> InComponentPtr);
 
 	/** Get the list of Dirty packages */
-	static TArray<UPackage*> GetDirtyPackages();
+	static TArray<UPackage*> GetDirtyPackages(const TSet<FString>& AllowedAssetPackages);
 
 	/** Set if Partition Actor creation should be disabled for world */
 	static void SetDisablePartitionActorCreationForWorld(UWorld* InWorld, bool bDisable);
@@ -87,6 +88,12 @@ struct FPCGWorldPartitionBuilder
 		
 	/** Get Grid Size information for a given graph and cache it for future calls */
 	static void GetGenerationGridSizes(const UPCGGraph* InGraph, const APCGWorldActor* InWorldActor, PCGHiGenGrid::FSizeArray& OutGridSizes, bool& bOutHasUnbounded);
+
+	/** Returns when GraphExecutor is done running */
+	static void WaitOnGraphExecutor(UWorld* InWorld);
+
+	/** Allows to temporarly disable the clearing of results */
+	static void SetDisableClearResults(UPCGSubsystem* InSubsystem, bool bInDisableClearResults);
 
 private:
 	static void CollectSubGridComponentsToGenerateInternal(UPCGSubsystem* InPCGSubsystem, int32 InGridSizeIndex, const PCGHiGenGrid::FSizeArray& InGridSizes, UPCGComponent* InOriginalComponent, APCGPartitionActor* InPartitionActor, TArray<UPCGComponent*>& OutAdditionalComponentsToGenerate, TMap<UPCGComponent*, UPCGComponent*>& OutDependencies);
@@ -221,7 +228,31 @@ private:
 	std::atomic<bool> bErrorOccurred = false;
 };
 
-FPCGWorldPartitionBuilderArgs FPCGWorldPartitionBuilderArgs::InitializeFrom(const FPCGWorldPartitionCommandlineArgs& CommandlineArgs)
+/** Disable clearing of results while in this scope */
+struct FPCGDisableClearResults
+{
+	FPCGDisableClearResults(UWorld* InWorld)
+	{
+		Subsystem = UWorld::GetSubsystem<UPCGSubsystem>(InWorld);
+
+		if(Subsystem)
+		{
+			FPCGWorldPartitionBuilder::SetDisableClearResults(Subsystem, true);
+		}
+	}
+
+	virtual ~FPCGDisableClearResults()
+	{
+		if (Subsystem)
+		{
+			FPCGWorldPartitionBuilder::SetDisableClearResults(Subsystem, false);
+		}
+	}
+
+	UPCGSubsystem* Subsystem = nullptr;
+};
+
+bool FPCGWorldPartitionBuilderArgs::InitializeFrom(const FPCGWorldPartitionCommandlineArgs& CommandlineArgs, FPCGWorldPartitionBuilderArgs& OutArgs)
 {
 	FPCGWorldPartitionBuilderArgs BuilderArgs;
 	TSoftObjectPtr<UPCGBuilderSettings> SettingsPath = CommandlineArgs.SettingAsset.IsSet() ? CommandlineArgs.SettingAsset.GetValue() : GetDefault<UPCGEditorProjectSettings>()->DefaultBuilderSetting;
@@ -253,7 +284,8 @@ FPCGWorldPartitionBuilderArgs FPCGWorldPartitionBuilderArgs::InitializeFrom(cons
 		}
 		else
 		{
-			UE_LOG(LogPCGWorldPartitionBuilder, Warning, TEXT("Failed to load PCGBuilderSettings '%s'"), *SettingsPath.ToString());
+			UE_LOG(LogPCGWorldPartitionBuilder, Error, TEXT("Failed to load PCGBuilderSettings '%s'"), *SettingsPath.ToString());
+			return false;
 		}
 	}
 	
@@ -375,7 +407,23 @@ FPCGWorldPartitionBuilderArgs FPCGWorldPartitionBuilderArgs::InitializeFrom(cons
 		BuilderArgs.IterativeCellSize,
 		bFromCommandline ? FromCommandline : FromDefault);
 
-	return BuilderArgs;
+	// Log DataLayers
+	TArray<FString> DataLayersToString;
+	Algo::Transform(BuilderArgs.IncludedDataLayers, DataLayersToString, [](const TSoftObjectPtr<UDataLayerAsset>& DataLayerAsset) { return DataLayerAsset.ToString(); });
+
+	UE_LOG(LogPCGWorldPartitionBuilder, Display, TEXT("IncludedDataLayers '%s' (%s)"),
+		DataLayersToString.IsEmpty() ? TEXT("None") : *FString::Join(DataLayersToString, TEXT(",")),
+		FromDefault);
+
+	DataLayersToString.Empty();
+	Algo::Transform(BuilderArgs.ExcludedDataLayers, DataLayersToString, [](const TSoftObjectPtr<UDataLayerAsset>& DataLayerAsset) { return DataLayerAsset.ToString(); });
+
+	UE_LOG(LogPCGWorldPartitionBuilder, Display, TEXT("ExcludedDataLayers '%s' (%s)"),
+		DataLayersToString.IsEmpty() ? TEXT("None") : *FString::Join(DataLayersToString, TEXT(",")),
+		FromDefault);
+
+	OutArgs = BuilderArgs;
+	return true;
 }
 
 UPCGWorldPartitionBuilder::UPCGWorldPartitionBuilder(const FObjectInitializer& ObjectInitializer)
@@ -449,6 +497,20 @@ UPCGWorldPartitionBuilder::UPCGWorldPartitionBuilder(const FObjectInitializer& O
 	}
 }
 
+void UPCGWorldPartitionBuilderHelper::AddAssetToSubmitAllowList(const TSoftObjectPtr<UObject>& InPath)
+{
+	for (TObjectIterator<UPCGWorldPartitionBuilder> It; It; ++It)
+	{
+		It->AddAssetToSubmitAllowList(InPath);
+	}
+}
+
+void UPCGWorldPartitionBuilder::AddAssetToSubmitAllowList(const TSoftObjectPtr<UObject>& InPath)
+{
+	UE_LOG(LogPCGWorldPartitionBuilder, Display, TEXT("Added Asset to Submit Allow List: '%s'"), *InPath.ToString());
+	AllowedAssetPackages.Add(InPath.GetLongPackageName());
+}
+
 bool UPCGWorldPartitionBuilder::PreWorldInitialization(UWorld* World, FPackageSourceControlHelper& PackageHelper)
 {
 	if (!Super::PreWorldInitialization(World, PackageHelper))
@@ -469,7 +531,13 @@ bool UPCGWorldPartitionBuilder::PreRun(UWorld* World, FPackageSourceControlHelpe
 		return false;
 	}
 
-	Args = FPCGWorldPartitionBuilderArgs::InitializeFrom(CommandlineArgs);
+	if (!FPCGWorldPartitionBuilderArgs::InitializeFrom(CommandlineArgs, Args))
+	{
+		return false;
+	}
+
+	// Reset Allow list
+	AllowedAssetPackages.Empty();
 
 	// Set base class member
 	IterativeCellSize = Args.IterativeCellSize;
@@ -478,35 +546,12 @@ bool UPCGWorldPartitionBuilder::PreRun(UWorld* World, FPackageSourceControlHelpe
 	Args.bIterativeCellLoading &= World->IsPartitionedWorld();
 
 	// Setup DataLayers
-	if (UDataLayerManager* DataLayerManager = UDataLayerManager::GetDataLayerManager(World))
-	{
-		auto FillDataLayerShortNames = [DataLayerManager](const TArray<TObjectPtr<UDataLayerAsset>>& InDataLayerAssets, TSet<FName>& OutDataLayerShortNames)
-		{
-			for(const TObjectPtr<UDataLayerAsset>& DataLayer : InDataLayerAssets)
-			{
-				if (DataLayer != nullptr)
-				{
-					const UDataLayerInstance* DataLayerInstance = DataLayerManager->GetDataLayerInstance(DataLayer);
-					if (DataLayerInstance == nullptr)
-					{
-						UE_LOG(LogPCGWorldPartitionBuilder, Error, TEXT("Missing UDataLayerInstance for %s."), *DataLayer->GetName());
-					}
-					else
-					{
-						OutDataLayerShortNames.Add(FName(DataLayerInstance->GetDataLayerShortName()));
-					}
-				}
-			}
-		};
+	// Set Base Builder Class fields
+	bLoadNonDynamicDataLayers = Args.bLoadEditorOnlyDataLayers;
+	bIncludeInitiallyActivatedRuntimeDataLayers = Args.bLoadActivatedRuntimeDataLayers;
 
-		// Set Base Builder Class fields
-		bLoadNonDynamicDataLayers = Args.bLoadEditorOnlyDataLayers;
-		bLoadInitiallyActiveDataLayers = Args.bLoadActivatedRuntimeDataLayers;
-
-		FillDataLayerShortNames(Args.IncludedDataLayers, DataLayerShortNames);
-		FillDataLayerShortNames(Args.ExcludedDataLayers, ExcludedDataLayerShortNames);
-	}
-
+	IncludedDataLayers.Append(Args.IncludedDataLayers);
+	ExcludedDataLayers.Append(Args.ExcludedDataLayers);
 
 	if (GetLoadingMode() == ELoadingMode::IterativeCells2D)
 	{
@@ -583,7 +628,10 @@ bool UPCGWorldPartitionBuilder::RunEntireWorld(UWorld* World, FPackageSourceCont
 
 	if (bGeneratedAnyComponent)
 	{
-		DirtyPackages = FPCGWorldPartitionBuilder::GetDirtyPackages();
+		// Wait for other executions that might have spawned from generating the components
+		FPCGWorldPartitionBuilder::WaitOnGraphExecutor(World);
+		
+		DirtyPackages = FPCGWorldPartitionBuilder::GetDirtyPackages(AllowedAssetPackages);
 	}
 
 	if (!bGeneratedAnyComponent)
@@ -797,6 +845,12 @@ bool UPCGWorldPartitionBuilder::RunPerCell(UWorld* InWorld, const FCellInfo& InC
 	// Do a Bounds expansion to make sure we are generating PCG Components on areas covering their owning actor bounds (which might be a bigger area then the currently loaded cell)
 	TUniquePtr<IWorldPartitionActorLoaderInterface::ILoaderAdapter> LoaderAdapter = FPCGWorldPartitionBuilder::ExpandLoadedBoundsIfNeeded(InWorld, InCellInfo.Bounds, ExpandedBounds, TEXT("Expanded Bounds"));
 	
+	if (LoaderAdapter)
+	{
+		// Update Mappings for new loaded PAs from Expanded Bounds
+		bCellHasChanges |= FPCGWorldPartitionBuilder::UpdatePartitionedActors(InWorld, PartitionedComponents, CellDeletedPackageNames);
+	}
+
 	// Add Components for sub grids
 	TArray<UPCGComponent*> SubGridComponentsToGenerate;
 	TMap<UPCGComponent*, UPCGComponent*> TaskDependencies;
@@ -836,6 +890,9 @@ bool UPCGWorldPartitionBuilder::RunPerCell(UWorld* InWorld, const FCellInfo& InC
 
 	if (bCellHasChanges)
 	{
+		// Wait for other executions that might have spawned from generating the components
+		FPCGWorldPartitionBuilder::WaitOnGraphExecutor(InWorld);
+		
 		return SavePerCellPackages(InWorld, PackageHelper, CellDeletedPackageNames);
 	}
 
@@ -926,7 +983,7 @@ bool UPCGWorldPartitionBuilder::PostRun(UWorld* World, FPackageSourceControlHelp
 
 bool UPCGWorldPartitionBuilder::SavePerCellPackages(UWorld* InWorld, FPackageSourceControlHelper& PackageHelper, TSet<FString> CellDeletedPackages)
 {
-	TArray<UPackage*> DirtyPackages = FPCGWorldPartitionBuilder::GetDirtyPackages();
+	TArray<UPackage*> DirtyPackages = FPCGWorldPartitionBuilder::GetDirtyPackages(AllowedAssetPackages);
 	TArray<UPackage*> PackagesToDelete;
 	UWorldPartition* WorldPartition = InWorld->GetWorldPartition();
 
@@ -1024,33 +1081,43 @@ bool FPCGWorldPartitionBuilder::GenerateComponents(
 
 	TMap<TObjectKey<UPCGComponent>, FPCGTaskId> GeneratedComponents;
 
-	for (TWeakObjectPtr<UPCGComponent> ComponentWeakPtr : Components)
 	{
-		UPCGComponent* Component = ComponentWeakPtr.Get();
-		if (!Component)
+		// While we process a batch of inter-dependent components (InTaskDependencies) we want to prevent the Subsystem's GraphExecutor from clearing its outputs.
+		// This is specially important when InArgs.bOneComponentAtATime is true which waits for a component generation to end before scheduling another one
+		// which will tick the world and the Subsystem's GraphExecutor will become idle and clear it's outputs.
+		// If that following component generation is dependant on the previous one through its InTaskDependencies then it will never be allowed to run as the outputs will no longer contain
+		// the previous component's results.
+		// Important: the list of component created sorted by dependency so that we can rely on the order of scheduling here
+		const FPCGDisableClearResults DisableClearResults(InWorld);
+
+		for (TWeakObjectPtr<UPCGComponent> ComponentWeakPtr : Components)
 		{
-			UE_LOG(LogPCGWorldPartitionBuilder, Warning, TEXT("Lost a PCG component weak pointer, component will not be generated."));
-			continue;
-		}
-		
-		FPCGTaskId TaskIdDependency = InvalidPCGTaskId;
-		if (const UPCGComponent* const* TaskDependency = InTaskDependencies.Find(Component))
-		{
-			if (FPCGTaskId* TaskIdDependencyPtr = GeneratedComponents.Find(*TaskDependency))
+			UPCGComponent* Component = ComponentWeakPtr.Get();
+			if (!Component)
 			{
-				TaskIdDependency = *TaskIdDependencyPtr;
+				UE_LOG(LogPCGWorldPartitionBuilder, Warning, TEXT("Lost a PCG component weak pointer, component will not be generated."));
+				continue;
 			}
-		}
 
-		FPCGTaskId GenerateTaskId = FPCGWorldPartitionBuilder::GenerateComponent(Component, InWorld, InArgs, TaskIdDependency);
-		if (GenerateTaskId != InvalidPCGTaskId)
-		{
-			GeneratedComponents.Add(Component, GenerateTaskId);
-		}
+			FPCGTaskId TaskIdDependency = InvalidPCGTaskId;
+			if (const UPCGComponent* const* TaskDependency = InTaskDependencies.Find(Component))
+			{
+				if (FPCGTaskId* TaskIdDependencyPtr = GeneratedComponents.Find(*TaskDependency))
+				{
+					TaskIdDependency = *TaskIdDependencyPtr;
+				}
+			}
 
-		if (InArgs.bOneComponentAtATime)
-		{
-			WaitForComponentGeneration(Component);
+			FPCGTaskId GenerateTaskId = FPCGWorldPartitionBuilder::GenerateComponent(Component, InWorld, InArgs, TaskIdDependency);
+			if (GenerateTaskId != InvalidPCGTaskId)
+			{
+				GeneratedComponents.Add(Component, GenerateTaskId);
+			}
+
+			if (InArgs.bOneComponentAtATime)
+			{
+				WaitForComponentGeneration(Component);
+			}
 		}
 	}
 
@@ -1250,19 +1317,60 @@ void FPCGWorldPartitionBuilder::GetGenerationGridSizes(const UPCGGraph* InGraph,
 	NewGridSizeInfo.GridSizes = OutGridSizes;
 }
 
+void FPCGWorldPartitionBuilder::WaitOnGraphExecutor(UWorld* InWorld)
+{
+	UPCGSubsystem* PCGSubsystem = UWorld::GetSubsystem<UPCGSubsystem>(InWorld);
+	check(PCGSubsystem);
+
+	while (PCGSubsystem->IsAnyGraphCurrentlyExecuting())
+	{
+		FWorldPartitionHelpers::FakeEngineTick(InWorld);
+	}
+		
+	FAssetCompilingManager::Get().FinishAllCompilation();
+	FAssetCompilingManager::Get().ProcessAsyncTasks();
+}
+
 void FPCGWorldPartitionBuilder::ResetPackageDirtyFlags()
 {
-	TArray<UPackage*> DirtyPackages = FPCGWorldPartitionBuilder::GetDirtyPackages();
+	TArray<UPackage*> DirtyPackages;
+
+	FEditorFileUtils::GetDirtyWorldPackages(DirtyPackages);
+	FEditorFileUtils::GetDirtyContentPackages(DirtyPackages);
+
 	for (UPackage* DirtyPackage : DirtyPackages)
 	{
 		DirtyPackage->SetDirtyFlag(false);
 	}
 }
 
-TArray<UPackage*> FPCGWorldPartitionBuilder::GetDirtyPackages()
+void FPCGWorldPartitionBuilder::SetDisableClearResults(UPCGSubsystem* InSubsystem, bool bInDisableClearResults)
+{
+	if (InSubsystem)
+	{
+		InSubsystem->SetDisableClearResults(bInDisableClearResults);
+	}
+}
+
+TArray<UPackage*> FPCGWorldPartitionBuilder::GetDirtyPackages(const TSet<FString>& AllowedAssetPackages)
 {
 	TArray<UPackage*> DirtyPackages;
 	FEditorFileUtils::GetDirtyWorldPackages(DirtyPackages);
+
+	if (!AllowedAssetPackages.IsEmpty())
+	{
+		TArray<UPackage*> DirtyAssetPackages;
+		FEditorFileUtils::GetDirtyContentPackages(DirtyAssetPackages);
+
+		for (UPackage* DirtyAssetPackage : DirtyAssetPackages)
+		{
+			if (AllowedAssetPackages.Contains(DirtyAssetPackage->GetName()))
+			{
+				DirtyPackages.Add(DirtyAssetPackage);
+			}
+		}
+	}
+
 	DirtyPackages.Remove(nullptr);
 	return DirtyPackages;
 }
@@ -1521,7 +1629,7 @@ bool FPCGWorldPartitionBuilder::UpdatePartitionedActors(UWorld* InWorld, const T
 		if (PartitionActor->GetLevel() == InWorld->PersistentLevel)
 		{
 			// Here we cleanup dead graphs since we tried to load the Original components before, if they can't resolve it means they don't exist anymore.
-			PartitionActor->CleanupDeadGraphInstances();
+			PartitionActor->CleanupDeadGraphInstancesInternal();
 
 			// Remove Graph Instances from Partition Actors that are no longer part of the component mappings (bounds change)
 			for (const TKeyValuePair<UPCGComponent*, TSet<TObjectPtr<APCGPartitionActor>>>& Mapping : UpdatedMappings)

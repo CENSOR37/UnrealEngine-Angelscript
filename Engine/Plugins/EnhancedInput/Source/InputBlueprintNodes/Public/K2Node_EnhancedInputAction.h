@@ -5,6 +5,7 @@
 #include "EdGraph/EdGraphNodeUtils.h"
 #include "K2Node.h"
 #include "K2Node_EventNodeInterface.h"
+#include "BlueprintNodeSpawner.h"
 
 #include "K2Node_EnhancedInputAction.generated.h"
 
@@ -15,6 +16,28 @@ struct FBlueprintNodeSignature;
 
 class FBlueprintActionDatabaseRegistrar;
 class FKismetCompilerContext;
+
+/**
+ * A node spawner which will check if there is already an enhanced input event node (UK2Node_EnhancedInputAction)
+ * before spawning a new one in the graph. This makes the behavior of enhanced input action nodes the same as other
+ * event nodes. 
+ */
+UCLASS(Transient)
+class UInputActionEventNodeSpawner final : public UBlueprintNodeSpawner
+{
+	GENERATED_BODY()
+public:
+	static UInputActionEventNodeSpawner* Create(TSubclassOf<UEdGraphNode> const NodeClass, TObjectPtr<const UInputAction> InAction);
+private:
+	virtual UEdGraphNode* Invoke(UEdGraph* ParentGraph, FBindingSet const& Bindings, FVector2D const Location) const override;
+
+	UK2Node* FindExistingNode(const UBlueprint* Blueprint) const;
+
+	// We don't want references to node spawners to be keeping any input action assets from GC
+    // if you unload a plugin for example, so we keep it as a weak pointer.
+	UPROPERTY()
+	TWeakObjectPtr<const UInputAction> WeakActionPtr = nullptr;
+};
 
 UCLASS()
 class INPUTBLUEPRINTNODES_API UK2Node_EnhancedInputAction : public UK2Node, public IK2Node_EventNodeInterface
@@ -52,9 +75,14 @@ class INPUTBLUEPRINTNODES_API UK2Node_EnhancedInputAction : public UK2Node, publ
 	virtual TSharedPtr<FEdGraphSchemaAction> GetEventNodeAction(const FText& ActionCategory) override;
 	//~ End IK2Node_EventNodeInterface Interface.
 
+	bool HasAnyConnectedEventPins() const;
+
 private:
 	FName GetActionName() const;
 	void HideEventPins(UEdGraphPin* RetainPin);
+
+	// Iterates each connected trigger event pin until Predicate returns false or we've iterated all active pins 
+	void ForEachActiveEventPin(TFunctionRef<bool(ETriggerEvent, UEdGraphPin&)> Predicate) const;
 
 	/** Gets the ETriggerEvent from an exec pin based on the Pins name. */
 	const ETriggerEvent GetTriggerTypeFromExecPin(const UEdGraphPin* ExecPin) const;
@@ -63,10 +91,3 @@ private:
 	FNodeTextCache CachedTooltip;
 	FNodeTextCache CachedNodeTitle;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "EdGraph/EdGraph.h"
-#include "InputAction.h"
-#include "Textures/SlateIcon.h"
-#endif

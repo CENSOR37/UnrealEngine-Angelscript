@@ -1984,6 +1984,12 @@ FIntVector UKismetMathLibrary::FTruncVector(const FVector& InVector)
 		static_cast<int32>(FMath::TruncToInt(InVector.Z)));
 }
 
+KISMET_MATH_FORCEINLINE
+FIntVector2 UKismetMathLibrary::FTruncVector2D(const FVector2D& InVector2D)
+{
+	return FIntVector2(static_cast<int32>(FMath::TruncToInt(InVector2D.X)),
+		static_cast<int32>(FMath::TruncToInt(InVector2D.Y)));
+}
 
 /* FVector4
 *****************************************************************************/
@@ -2560,33 +2566,33 @@ int32 UKismetMathLibrary::GetSeconds(FTimespan A)
 }
 
 KISMET_MATH_FORCEINLINE
-float UKismetMathLibrary::GetTotalDays(FTimespan A)
+double UKismetMathLibrary::GetTotalDays(FTimespan A)
 {
-	return static_cast<float>(A.GetTotalDays());
+	return A.GetTotalDays();
 }
 
 KISMET_MATH_FORCEINLINE
-float UKismetMathLibrary::GetTotalHours(FTimespan A)
+double UKismetMathLibrary::GetTotalHours(FTimespan A)
 {
-	return static_cast<float>(A.GetTotalHours());
+	return A.GetTotalHours();
 }
 
 KISMET_MATH_FORCEINLINE
-float UKismetMathLibrary::GetTotalMilliseconds(FTimespan A)
+double UKismetMathLibrary::GetTotalMilliseconds(FTimespan A)
 {
-	return static_cast<float>(A.GetTotalMilliseconds());
+	return A.GetTotalMilliseconds();
 }
 
 KISMET_MATH_FORCEINLINE
-float UKismetMathLibrary::GetTotalMinutes(FTimespan A)
+double UKismetMathLibrary::GetTotalMinutes(FTimespan A)
 {
-	return static_cast<float>(A.GetTotalMinutes());
+	return A.GetTotalMinutes();
 }
 
 KISMET_MATH_FORCEINLINE
-float UKismetMathLibrary::GetTotalSeconds(FTimespan A)
+double UKismetMathLibrary::GetTotalSeconds(FTimespan A)
 {
-	return static_cast<float>(A.GetTotalSeconds());
+	return A.GetTotalSeconds();
 }
 
 KISMET_MATH_FORCEINLINE
@@ -2702,6 +2708,12 @@ FIntVector UKismetMathLibrary::Conv_IntToIntVector(int32 InInt)
 }
 
 KISMET_MATH_FORCEINLINE
+FIntVector2 UKismetMathLibrary::Conv_IntToIntVector2(int32 InInt)
+{
+	return FIntVector2(InInt, InInt);
+}
+
+KISMET_MATH_FORCEINLINE
 FVector UKismetMathLibrary::Conv_IntToVector(int32 InInt)
 {
 	return FVector((float)InInt);
@@ -2765,6 +2777,12 @@ KISMET_MATH_FORCEINLINE
 FVector UKismetMathLibrary::Conv_IntVectorToVector(const FIntVector& InIntVector)
 {
 	return FVector(InIntVector);
+}
+
+KISMET_MATH_FORCEINLINE
+FVector2D UKismetMathLibrary::Conv_IntVector2ToVector2D(const FIntVector2& InIntVector2)
+{
+	return FVector2D(InIntVector2.X, InIntVector2.Y);
 }
 
 KISMET_MATH_FORCEINLINE

@@ -8,7 +8,8 @@
 #include "UObject/WeakObjectPtr.h"
 #include "EdGraph/RigVMEdGraph.h"
 #include "RigVMBlueprint.h"
-#include "Editor/RigVMEditor.h"
+#include "Editor/RigVMNewEditor.h"
+#include "Editor/RigVMLegacyEditor.h"
 #include "SGraphPin.h"
 #include "Widgets/SRigVMGraphNode.h"
 #include "Widgets/Colors/SColorBlock.h"
@@ -29,7 +30,7 @@ public:
 	FRigVMFunctionArgumentGroupLayout(
 		const TWeakObjectPtr<URigVMGraph>& InGraph,
 		const TWeakInterfacePtr<IRigVMClientHost>& InRigVMClientHost,
-		const TWeakPtr<FRigVMEditor>& InEditor,
+		const TWeakPtr<IRigVMEditor>& InEditor,
 		bool bInputs);
 	virtual ~FRigVMFunctionArgumentGroupLayout();
 
@@ -49,7 +50,7 @@ private:
 
 	TWeakObjectPtr<URigVMGraph> GraphPtr;
 	TWeakInterfacePtr<IRigVMClientHost> WeakRigVMClientHost;
-	TWeakPtr<FRigVMEditor> RigVMEditorPtr;
+	TWeakPtr<IRigVMEditor> RigVMEditorPtr;
 	bool bIsInputGroup;
 	FSimpleDelegate OnRebuildChildren;
 };
@@ -62,7 +63,7 @@ public:
 		const TWeakObjectPtr<URigVMPin>& InPin,
 		const TWeakObjectPtr<URigVMGraph>& InGraph, 
 		const TWeakInterfacePtr<IRigVMClientHost>& InRigVMClientHost,
-		const TWeakPtr<FRigVMEditor>& InEditor)
+		const TWeakPtr<IRigVMEditor>& InEditor)
 		: PinPtr(InPin)
 		, GraphPtr(InGraph)
 		, WeakRigVMClientHost(InRigVMClientHost)
@@ -116,7 +117,7 @@ private:
 	TWeakInterfacePtr<IRigVMClientHost> WeakRigVMClientHost;
 
 	/** The editor we are editing */
-	TWeakPtr<FRigVMEditor> RigVMEditorPtr;
+	TWeakPtr<IRigVMEditor> RigVMEditorPtr;
 
 	/** Holds a weak pointer to the argument name widget, used for error notifications */
 	TWeakPtr<SEditableTextBox> ArgumentNameWidget;
@@ -162,16 +163,20 @@ class RIGVMEDITOR_API FRigVMGraphDetailCustomization : public IDetailCustomizati
 {
 public:
 	/** Makes a new instance of this detail layout class for a specific detail view requesting it */
-	static TSharedPtr<IDetailCustomization> MakeInstance(TSharedPtr<IBlueprintEditor> InBlueprintEditor, const UClass* InExpectedBlueprintClass);
+	static TSharedRef<IDetailCustomization> MakeInstance(TSharedPtr<IRigVMEditor> InBlueprintEditor, const UClass* InExpectedBlueprintClass);
+	FRigVMGraphDetailCustomization(TSharedPtr<IRigVMEditor> RigVMigEditor, URigVMBlueprint* RigVMBlueprint);
+#if WITH_RIGVMLEGACYEDITOR
+	static TSharedPtr<IDetailCustomization> MakeLegacyInstance(TSharedPtr<IBlueprintEditor> InBlueprintEditor, const UClass* InExpectedBlueprintClass);
+	FRigVMGraphDetailCustomization(TSharedPtr<IBlueprintEditor> RigVMigEditor, URigVMBlueprint* RigVMBlueprint);
+#endif
 
-	FRigVMGraphDetailCustomization(TSharedPtr<FRigVMEditor> RigVMigEditor, URigVMBlueprint* RigVMBlueprint);
 
 	// IDetailCustomization interface
 	virtual void CustomizeDetails(IDetailLayoutBuilder& DetailLayout) override;
 
 private:
-	/** The Blueprint editor we are embedded in */
-	TWeakPtr<FRigVMEditor> RigVMEditorPtr;
+	/** The editor we are embedded in */
+	TWeakPtr<IRigVMEditor> RigVMEditorPtr;
 
 	/** The graph we are editing */
 	TWeakObjectPtr<URigVMEdGraph> GraphPtr;
@@ -189,7 +194,7 @@ public:
 		URigVMGraph* Model,
 		URigVMController* Controller,
 		IRigVMClientHost* InRigVMClientHost,
-		TWeakPtr<FRigVMEditor> InEditor);
+		TWeakPtr<IRigVMEditor> InEditor);
 
 private:
 
@@ -214,6 +219,7 @@ private:
 	TSharedRef<ITableRow> HandleGenerateRowAccessSpecifier( TSharedPtr<FRigVMStringWithTag> SpecifierName, const TSharedRef<STableViewBase>& OwnerTable );
 	bool IsValidFunction() const;
 	FRigVMVariant GetVariant() const;
+	FRigVMVariantRef GetSubjectVariantRef() const;
 	TArray<FRigVMVariantRef> GetVariantRefs() const;
 
 private:
@@ -253,7 +259,7 @@ private:
 	TWeakObjectPtr<URigVMController> WeakController;
 
 	/** The editor we are embedded in */
-	TWeakPtr<FRigVMEditor> RigVMEditorPtr;
+	TWeakPtr<IRigVMEditor> RigVMEditorPtr;
 
 	/** The asset host we are editing */
 	TWeakInterfacePtr<IRigVMClientHost> RigVMClientHost;
@@ -442,30 +448,6 @@ public:
 
 protected:
 
-	TArray<uint8*> GetMemoryBeingCustomized()
-	{
-		TArray<uint8*> MemoryPtr;
-		MemoryPtr.Reserve(ObjectsBeingCustomized.Num() + StructsBeingCustomized.Num());
-
-		for(const TWeakObjectPtr<UObject>& Object : ObjectsBeingCustomized)
-		{
-			if(Object.IsValid())
-			{
-				MemoryPtr.Add((uint8*)Object.Get());
-			}
-		}
-
-		for(const TSharedPtr<FStructOnScope>& StructPtr: StructsBeingCustomized)
-		{
-			if(StructPtr.IsValid())
-			{
-				MemoryPtr.Add(StructPtr->GetStructMemory());
-			}
-		}
-
-		return MemoryPtr;
-	}
-	
 	bool GetPropertyChain(TSharedRef<class IPropertyHandle> InPropertyHandle, FEditPropertyChain& OutPropertyChain, TArray<int32> &OutPropertyArrayIndices, bool& bOutEnabled)
 	{
 		if (!InPropertyHandle->IsValidHandle())
@@ -477,10 +459,7 @@ protected:
 		OutPropertyArrayIndices.Reset();
 		bOutEnabled = false;
 
-		const bool bHasObject = !ObjectsBeingCustomized.IsEmpty() && ObjectsBeingCustomized[0].Get();
-		const bool bHasStruct = !StructsBeingCustomized.IsEmpty() && StructsBeingCustomized[0].Get();
-		
-		if (bHasStruct || bHasObject)
+		if (InPropertyHandle->GetNumPerObjectValues() > 0)
 		{
 			TSharedPtr<class IPropertyHandle> ChainHandle = InPropertyHandle;
 			while (ChainHandle.IsValid() && ChainHandle->GetProperty() != nullptr)
@@ -563,27 +542,18 @@ protected:
 			return Result;
 		}
 
-		const TArray<uint8*> MemoryBlocks = GetMemoryBeingCustomized();
-		for(uint8* MemoryBlock: MemoryBlocks)
+		if (TSharedPtr<IPropertyHandle> ChildHandle = InPropertyHandle->GetChildHandle(InComponent))
 		{
-			if(MemoryBlock)
+			if (ChildHandle->IsValidHandle())
 			{
-				static VectorType ZeroVector = VectorType();
-				const VectorType& Vector = ContainerMemoryBlockToValueRef<VectorType>(MemoryBlock, ZeroVector, PropertyChain, PropertyArrayIndices);
-				NumericType Component = Vector[InComponent];
-				if(Result.IsSet())
+				NumericType Value;
+				if (ChildHandle->GetValue(Value) == FPropertyAccess::Success) // note that this will fail if multiple values
 				{
-					if(!FMath::IsNearlyEqual(Result.GetValue(), Component))
-					{
-						return TOptional<NumericType>();
-					}
-				}
-				else
-				{
-					Result = Component;
+					Result = Value;
 				}
 			}
 		}
+
 		return Result;
 	};
 
@@ -591,46 +561,21 @@ protected:
 	template<typename VectorType, typename NumericType>
 	void OnVectorComponentChanged(TSharedRef<class IPropertyHandle> InPropertyHandle, int32 InComponent, NumericType InValue, bool bIsCommit, ETextCommit::Type InCommitType = ETextCommit::Default)
 	{
-		if (ObjectsBeingCustomized.IsEmpty() && StructsBeingCustomized.IsEmpty())
-		{
-			return;
-		}
-
-		FEditPropertyChain PropertyChain;
-		TArray<int32> PropertyArrayIndices;
-		bool bEnabled;
-		if (!GetPropertyChain(InPropertyHandle, PropertyChain, PropertyArrayIndices, bEnabled))
-		{
-			return;
-		}
-
 		URigVMController* Controller = nullptr;
-		if (BlueprintBeingCustomized && GraphBeingCustomized)
+		if (TStrongObjectPtr<URigVMBlueprint> Blueprint = BlueprintBeingCustomized.Pin(); GraphBeingCustomized.IsValid())
 		{
-			Controller = BlueprintBeingCustomized->GetController(GraphBeingCustomized);
+			Controller = BlueprintBeingCustomized->GetController(GraphBeingCustomized.Get());
 			if (bIsCommit)
 			{
 				Controller->OpenUndoBracket(FString::Printf(TEXT("Set %s"), *InPropertyHandle->GetProperty()->GetName()));
 			}
 		}
 
-		const EPropertyChangeType::Type ChangeType = bIsCommit ? EPropertyChangeType::ValueSet : EPropertyChangeType::Interactive;
-
-		const TArray<uint8*> AllMemoryBeingCustomized = GetMemoryBeingCustomized();
-		for (int32 Index = 0; Index < AllMemoryBeingCustomized.Num(); Index++)
+		if (TSharedPtr<IPropertyHandle> ChildHandle = InPropertyHandle->GetChildHandle(InComponent))
 		{
-			const uint8* Memory = AllMemoryBeingCustomized[Index];
-			if (Memory != nullptr && InPropertyHandle->IsValidHandle())
+			if (ChildHandle->IsValidHandle())
 			{
-				static VectorType ZeroVector = VectorType();
-				VectorType& Vector = ContainerMemoryBlockToValueRef<VectorType>((uint8*)Memory, ZeroVector, PropertyChain, PropertyArrayIndices);
-				VectorType PreviousVector = Vector;
-				Vector[InComponent] = InValue;
-
-				if (!PreviousVector.Equals(Vector))
-				{
-					InPropertyHandle->NotifyPostChange(ChangeType);
-				}
+				ChildHandle->SetValue(InValue);
 			}
 		}
 
@@ -651,13 +596,13 @@ protected:
 	void MakeRotationHeaderRow(TSharedRef<class IPropertyHandle> InPropertyHandle, FDetailWidgetRow& HeaderRow, IPropertyTypeCustomizationUtils& StructCustomizationUtils);
 
 	template<typename TransformType>
-	void ConfigureTransformWidgetArgs(TSharedRef<class IPropertyHandle> InPropertyHandle, typename SAdvancedTransformInputBox<TransformType>::FArguments& WidgetArgs);
+	void ConfigureTransformWidgetArgs(TSharedRef<class IPropertyHandle> InPropertyHandle, typename SAdvancedTransformInputBox<TransformType>::FArguments& WidgetArgs, TConstArrayView<FName> ComponentNames);
 
 	template<typename TransformType>
-	void MakeTransformHeaderRow(TSharedRef<class IPropertyHandle> InPropertyHandle, FDetailWidgetRow& HeaderRow, IPropertyTypeCustomizationUtils& StructCustomizationUtils);
+	void MakeTransformHeaderRow(TSharedRef<class IPropertyHandle> InPropertyHandle, FDetailWidgetRow& HeaderRow, IPropertyTypeCustomizationUtils& StructCustomizationUtils, TConstArrayView<FName> ComponentNames);
 
 	template<typename TransformType>
-	void MakeTransformChildren(TSharedRef<class IPropertyHandle> InPropertyHandle, IDetailChildrenBuilder& StructBuilder, IPropertyTypeCustomizationUtils& StructCustomizationUtils);
+	void MakeTransformChildren(TSharedRef<class IPropertyHandle> InPropertyHandle, IDetailChildrenBuilder& StructBuilder, IPropertyTypeCustomizationUtils& StructCustomizationUtils, TConstArrayView<FName> ComponentNames);
 
 	// returns the rotation for rotator or quaternions (or empty optional for varying values)
 	template<typename RotationType>
@@ -672,26 +617,15 @@ protected:
 			return Result;
 		}
 
-		const TArray<uint8*> MemoryBlocks = GetMemoryBeingCustomized();
-		for(uint8* MemoryBlock: MemoryBlocks)
+		if (InPropertyHandle->IsValidHandle())
 		{
-			if(MemoryBlock)
+			RotationType Value;
+			if (InPropertyHandle->GetValue(Value) == FPropertyAccess::Success) // note that this will fail if multiple values
 			{
-				static RotationType ZeroRotation = RotationType();
-				const RotationType& Rotation = ContainerMemoryBlockToValueRef<RotationType>(MemoryBlock, ZeroRotation, PropertyChain, PropertyArrayIndices);
-				if(Result.IsSet())
-				{
-					if(!Rotation.Equals(Result.GetValue()))
-					{
-						return TOptional<RotationType>();
-					}
-				}
-				else
-				{
-					Result = Rotation;
-				}
+				Result = Value;
 			}
 		}
+
 		return Result;
 	};
 
@@ -699,10 +633,6 @@ protected:
 	template<typename RotationType>
 	void OnRotationChanged(TSharedRef<class IPropertyHandle> InPropertyHandle, RotationType InValue, bool bIsCommit, ETextCommit::Type InCommitType = ETextCommit::Default)
 	{
-		if (ObjectsBeingCustomized.IsEmpty() && StructsBeingCustomized.IsEmpty())
-		{
-			return;
-		}
 		
 		FEditPropertyChain PropertyChain;
         TArray<int32> PropertyArrayIndices;
@@ -713,33 +643,18 @@ protected:
         }
 	
 		URigVMController* Controller = nullptr;
-		if(BlueprintBeingCustomized && GraphBeingCustomized)
+		if (TStrongObjectPtr<URigVMBlueprint> Blueprint = BlueprintBeingCustomized.Pin(); GraphBeingCustomized.IsValid())
 		{
-			Controller = BlueprintBeingCustomized->GetController(GraphBeingCustomized);
+			Controller = BlueprintBeingCustomized->GetController(GraphBeingCustomized.Get());
 			if(bIsCommit)
 			{
 				Controller->OpenUndoBracket(FString::Printf(TEXT("Set %s"), *InPropertyHandle->GetProperty()->GetName()));
 			}
 		}
 
-		const EPropertyChangeType::Type ChangeType = bIsCommit ? EPropertyChangeType::ValueSet : EPropertyChangeType::Interactive;
-
-		const TArray<uint8*> AllMemoryBeingCustomized = GetMemoryBeingCustomized();
-		for (int32 Index = 0; Index < AllMemoryBeingCustomized.Num(); Index++)
+		if (InPropertyHandle->IsValidHandle())
 		{
-			const uint8* Memory = AllMemoryBeingCustomized[Index];
-			if (Memory != nullptr && InPropertyHandle->IsValidHandle())
-			{
-				static RotationType ZeroRotation = RotationType();
-				RotationType& Rotation = ContainerMemoryBlockToValueRef<RotationType>((uint8*)Memory, ZeroRotation, PropertyChain, PropertyArrayIndices);
-				RotationType PreviousRotation = Rotation;
-				Rotation = InValue;
-
-				if (!PreviousRotation.Equals(Rotation))
-				{
-					InPropertyHandle->NotifyPostChange(ChangeType);
-				}
-			}
+			InPropertyHandle->SetValue(InValue);
 		}
 
 		if(Controller && bIsCommit)
@@ -751,12 +666,27 @@ protected:
 	// specializations for FRotator and FQuat at the end of this file
 	template<typename RotationType>
 	void ExtendRotationArgs(TSharedRef<class IPropertyHandle> InPropertyHandle, void* ArgumentsPtr) {}
-		
-	UScriptStruct* ScriptStruct;
-	URigVMBlueprint* BlueprintBeingCustomized;
-	URigVMGraph* GraphBeingCustomized;
-	TArray<TWeakObjectPtr<UObject>> ObjectsBeingCustomized;
-	TArray<TSharedPtr<FStructOnScope>> StructsBeingCustomized;
+
+	template<typename TransformType>
+	static FName GetTranslationPropertyName()
+	{
+		return TEXT("Translation");
+	}
+
+	template<typename TransformType>
+	static FName GetRotationPropertyName()
+	{
+		return TEXT("Rotation");
+	}
+
+	template<typename TransformType>
+	static FName GetScalePropertyName()
+	{
+		return TEXT("Scale3D");
+	}
+
+	TWeakObjectPtr<URigVMBlueprint> BlueprintBeingCustomized;
+	TWeakObjectPtr<URigVMGraph> GraphBeingCustomized;
 };
 
 template<>
@@ -869,4 +799,16 @@ inline void FRigVMGraphMathTypeDetailCustomization::ExtendRotationArgs<FRotator>
 	{
 		OnRotationChanged<RotationType>(InPropertyHandle, InValue, true, InCommitType);
 	});
+}
+
+template<>
+inline FName FRigVMGraphMathTypeDetailCustomization::GetTranslationPropertyName<FEulerTransform>()
+{
+	return TEXT("Location");
+}
+
+template<>
+inline FName FRigVMGraphMathTypeDetailCustomization::GetScalePropertyName<FEulerTransform>()
+{
+	return TEXT("Scale");
 }

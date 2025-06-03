@@ -68,6 +68,7 @@ struct FClothingSimulationCloth::FLODData
 	const TMap<FString, const TSet<int32>*> FaceSets;
 	const TMap<FString, TConstArrayView<int32>> FaceIntMaps;
 	const TArray<TConstArrayView<TTuple<int32, int32, FRealSingle>>> Tethers;
+	const TSharedPtr<const FManagedArrayCollection> ManagedArrayCollection;
 
 	const FClothingPatternData PatternData;
 	const FTriangleMesh NoOffsetTriangleMesh;
@@ -82,23 +83,28 @@ struct FClothingSimulationCloth::FLODData
 	};
 	TMap<FClothingSimulationSolver*, FSolverData> SolverData;
 
+	// Cached property facade data
+	int32 ActiveMorphTarget = INDEX_NONE;
+	float ActiveMorphTargetWeight = 0.f;
+
 	// Stats
 	int32 NumKinematicParticles;
 	int32 NumDynamicParticles;
 
 	FLODData(
-		int32 InNumParticles,
-		const TConstArrayView<uint32>& InIndices,
-		const TConstArrayView<FVector2f>& InPatternPositions,
-		const TConstArrayView<uint32>& InPatternIndices,
-		const TConstArrayView<uint32>& InPatternToWeldedIndices,
+		const FClothingSimulationMesh& Mesh,
+		const int32 LODIndex,
+		bool bUseGeodesicTethers,
 		TMap<FString, TConstArrayView<FRealSingle>>&& InWeightMaps,
 		TMap<FString, const TSet<int32>*>&& InVertexSets,
 		TMap<FString, const TSet<int32>*>&& InFaceSets,
 		TMap<FString, TConstArrayView<int32>>&& InFaceIntMaps,
-		const TArray<TConstArrayView<TTuple<int32, int32, FRealSingle>>>& InTethers);
+		const Softs::FCollectionPropertyFacade& ConfigProperties);
 
 	static FTriangleMesh BuildTriangleMesh(const TConstArrayView<uint32>& Indices, const int32 NumParticles);
+
+	void UpdateCachedProperties(const FClothingSimulationMesh& Mesh,
+		const int32 LODIndex, const Softs::FCollectionPropertyFacade& PropertyCollection, bool bForce = false);
 
 	void AddParticles(FClothingSimulationSolver* Solver, FClothingSimulationCloth* Cloth, int32 LODIndex);
 	void Add(FClothingSimulationSolver* Solver, FClothingSimulationCloth* Cloth, int32 LODIndex);
@@ -112,34 +118,40 @@ struct FClothingSimulationCloth::FLODData
 
 	void UpdateNormals(FClothingSimulationSolver* Solver) const;
 
+
+	// These are only used in Add, so no need to cache them
 	UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(MaxDistance, float);
 	UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(MassValue, float);
 	UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(MultiResCoarseLODIndex, int32);
 	UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(IsCoarseMultiResLOD, bool);
 	UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(KinematicVertices3D, bool); // Selection set name string property; bool value is not actually used.
 
+	// This can update every frame, so should be cached
+	UE_CHAOS_DECLARE_PROPERTYCOLLECTION_NAME(ActiveMorphTarget, float);
+
 };
 
 FClothingSimulationCloth::FLODData::FLODData(
-	int32 InNumParticles,
-	const TConstArrayView<uint32>& InIndices,
-	const TConstArrayView<FVector2f>& InPatternPositions,
-	const TConstArrayView<uint32>& InPatternIndices,
-	const TConstArrayView<uint32>& InPatternToWeldedIndices,
+	const FClothingSimulationMesh& InMesh,
+	const int32 LODIndex,
+	bool bUseGeodesicTethers,
 	TMap<FString, TConstArrayView<FRealSingle>>&& InWeightMaps,
 	TMap<FString, const TSet<int32>*>&& InVertexSets,
 	TMap<FString, const TSet<int32>*>&& InFaceSets,
 	TMap<FString, TConstArrayView<int32>>&& InFaceIntMaps,
-	const TArray<TConstArrayView<TTuple<int32, int32, FRealSingle>>>& InTethers)
-	: NumParticles(InNumParticles)
+	const Softs::FCollectionPropertyFacade& PropertyCollection)
+	: NumParticles(InMesh.GetNumPoints(LODIndex))
 	, WeightMaps(MoveTemp(InWeightMaps))
 	, VertexSets(MoveTemp(InVertexSets))
 	, FaceSets(MoveTemp(InFaceSets))
 	, FaceIntMaps(MoveTemp(InFaceIntMaps))
-	, Tethers(InTethers)
-	, PatternData(NumParticles, InIndices, InPatternPositions, InPatternIndices, InPatternToWeldedIndices)
-	, NoOffsetTriangleMesh(BuildTriangleMesh(InIndices, NumParticles))
+	, Tethers(InMesh.GetTethers(LODIndex, bUseGeodesicTethers))
+	, ManagedArrayCollection(InMesh.GetManagedArrayCollection(LODIndex))
+	, PatternData(NumParticles, InMesh.GetIndices(LODIndex), InMesh.GetPatternPositions(LODIndex), InMesh.GetPatternIndices(LODIndex), InMesh.GetPatternToWeldedIndices(LODIndex))
+	, NoOffsetTriangleMesh(BuildTriangleMesh(InMesh.GetIndices(LODIndex), NumParticles))
+	, ActiveMorphTargetIndex(PropertyCollection)
 {
+	UpdateCachedProperties(InMesh, LODIndex, PropertyCollection, true);
 }
 
 FTriangleMesh FClothingSimulationCloth::FLODData::BuildTriangleMesh(const TConstArrayView<uint32>& Indices, const int32 InNumParticles)
@@ -162,6 +174,20 @@ FTriangleMesh FClothingSimulationCloth::FLODData::BuildTriangleMesh(const TConst
 	OutTriangleMesh.Init(MoveTemp(Elements), 0, InNumParticles - 1);
 	OutTriangleMesh.GetPointToTriangleMap(); // Builds map for later use by GetPointNormals(), and the velocity fields
 	return OutTriangleMesh;
+}
+
+void FClothingSimulationCloth::FLODData::UpdateCachedProperties(const FClothingSimulationMesh& InMesh,
+	const int32 LODIndex, const Softs::FCollectionPropertyFacade& InPropertyCollection, bool bForce)
+{
+	if (ActiveMorphTargetIndex != INDEX_NONE && (bForce || IsActiveMorphTargetMutable(InPropertyCollection)))
+	{
+		ActiveMorphTargetWeight = FMath::Clamp(GetActiveMorphTarget(InPropertyCollection), -1.f, 1.f);
+
+		if (bForce || IsActiveMorphTargetStringDirty(InPropertyCollection))
+		{
+			ActiveMorphTarget = InMesh.FindMorphTargetByName(LODIndex, GetActiveMorphTargetString(InPropertyCollection));
+		}
+	}
 }
 
 void FClothingSimulationCloth::FLODData::AddParticles(FClothingSimulationSolver* Solver, FClothingSimulationCloth* Cloth, int32 InLODIndex)
@@ -331,9 +357,23 @@ void FClothingSimulationCloth::FLODData::Add(FClothingSimulationSolver* Solver, 
 	// Setup solver constraints
 	FClothConstraints& ClothConstraints = Solver->GetClothConstraints(ParticleRangeId);
 
+	TArray<const FClothComplexColliders*> ComplexColliders;
+	for (const FClothingSimulationCollider* const Collider : Cloth->GetColliders())
+	{
+		check(Collider);
+		for (FClothingSimulationCollider::ECollisionDataType CollisionType : TEnumRange<FClothingSimulationCollider::ECollisionDataType>())
+		{
+			const int32 CollisionRangeId = Collider->GetCollisionRangeId(Solver, Cloth, CollisionType);
+			if (const FClothComplexColliders* const ComplexCollider = Solver->GetComplexColliders(CollisionRangeId))
+			{
+				ComplexColliders.Add(ComplexCollider);
+			}
+		}
+	}
+
 	// Create constraints
 	const bool bEnabled = false;  // Set constraint disabled by default
-	ClothConstraints.AddRules(ConfigProperties, TriangleMesh, &PatternData, WeightMaps, VertexSets, FaceSets, FaceIntMaps, Tethers, MeshScale, bEnabled, CoarseLODTriangleMesh, CoarseLODParticleRangeId, FineLODMultiResConstraint);
+	ClothConstraints.AddRules(ConfigProperties, TriangleMesh, &PatternData, WeightMaps, VertexSets, FaceSets, FaceIntMaps, Tethers, MeshScale, bEnabled, CoarseLODTriangleMesh, CoarseLODParticleRangeId, FineLODMultiResConstraint, ComplexColliders, ManagedArrayCollection);
 
 	// Update LOD stats
 	const TConstArrayView<Softs::FSolverReal> InvMasses(Solver->GetParticleInvMasses(ParticleRangeId), NumParticles);
@@ -468,16 +508,15 @@ void FClothingSimulationCloth::SetMesh(FClothingSimulationMesh* InMesh)
 
 		// Add LOD data
 		LODData.Add(MakeUnique<FLODData>(
-			Mesh->GetNumPoints(LODIndex),
-			Mesh->GetIndices(LODIndex),
-			Mesh->GetPatternPositions(LODIndex),
-			Mesh->GetPatternIndices(LODIndex),
-			Mesh->GetPatternToWeldedIndices(LODIndex),
+			*Mesh,
+			LODIndex,
+			bUseGeodesicTethers,
 			MoveTemp(WeightMaps),
 			MoveTemp(VertexSets),
 			MoveTemp(FaceSets),
 			MoveTemp(FaceIntMaps),
-			Mesh->GetTethers(LODIndex, bUseGeodesicTethers)));
+			Config->GetProperties(LODIndex)
+		));
 	}
 
 	// Iterate all known solvers
@@ -507,7 +546,9 @@ void FClothingSimulationCloth::SetConfig(FClothingSimulationConfig* InConfig)
 	{
 		// Create a default empty config object for coherence
 		PropertyCollection = MakeShared<FManagedArrayCollection>();
+PRAGMA_DISABLE_DEPRECATION_WARNINGS  // TODO Remove these pragmas when the method is removed and the TArray can be correctly deducted again
 		Config = new FClothingSimulationConfig({ PropertyCollection });
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 }
 
@@ -605,6 +646,12 @@ void FClothingSimulationCloth::Add(FClothingSimulationSolver* Solver)
 {
 	check(Solver);
 
+	// Add Colliders. Do this first because the colliders need to be there to create constraints inside LODData::Add
+	for (FClothingSimulationCollider* Collider : Colliders)
+	{
+		Collider->Add(Solver, this);
+	}
+
 	// Can't add a cloth twice to the same solver
 	check(!LODIndices.Find(Solver));
 
@@ -622,12 +669,6 @@ void FClothingSimulationCloth::Add(FClothingSimulationSolver* Solver)
 	for (int32 Index = 0; Index < LODData.Num(); ++Index)
 	{
 		LODData[Index]->Add(Solver, this, Index);
-	}
-
-	// Add Colliders
-	for (FClothingSimulationCollider* Collider : Colliders)
-	{
-		Collider->Add(Solver, this);
 	}
 }
 
@@ -773,6 +814,28 @@ int32 FClothingSimulationCloth::GetReferenceBoneIndex() const
 	return Mesh ? Mesh->GetReferenceBoneIndex() : INDEX_NONE;
 }
 
+int32 FClothingSimulationCloth::GetCurrentMorphTargetIndex(const FClothingSimulationSolver* Solver) const
+{
+	const int32 LODIndex = LODIndices.FindChecked(Solver);
+	return LODData.IsValidIndex(LODIndex) ? LODData[LODIndex]->ActiveMorphTarget : INDEX_NONE;
+}
+
+FRealSingle FClothingSimulationCloth::GetCurrentMorphTargetWeight(const FClothingSimulationSolver* Solver) const
+{
+	const int32 LODIndex = LODIndices.FindChecked(Solver);
+	return LODData.IsValidIndex(LODIndex) ? LODData[LODIndex]->ActiveMorphTargetWeight : 0.f;
+}
+
+TSet<FString> FClothingSimulationCloth::GetAllMorphTargetNames() const
+{
+	TSet<FString> Names;
+	for (int32 LODIndex = 0; LODIndex < LODData.Num(); ++LODIndex)
+	{
+		Names.Append(Mesh->GetAllMorphTargetNames(LODIndex));
+	}
+	return Names;
+}
+
 void FClothingSimulationCloth::PreUpdate(FClothingSimulationSolver* Solver)
 {
 	check(Solver);
@@ -833,19 +896,28 @@ void FClothingSimulationCloth::Update(FClothingSimulationSolver* Solver)
 		return;
 	}
 
-	Mesh->Update(Solver, PrevLODIndex, LODIndex, PrevParticleRangeId, ParticleRangeId);
-
 	// Retrieve config
 	check(Config);
 	const Softs::FCollectionPropertyFacade& ConfigProperties = Config->GetProperties(LODIndex);
+	int32 CurrentLODMorphTargetIndex = INDEX_NONE;
+	float CurrentLODMorphTargetWeight = 0.f;
+	if (LODIndex != INDEX_NONE)
+	{
+		LODData[LODIndex]->UpdateCachedProperties(*Mesh, LODIndex, ConfigProperties);
+		CurrentLODMorphTargetIndex = LODData[LODIndex]->ActiveMorphTarget;
+		CurrentLODMorphTargetWeight = LODData[LODIndex]->ActiveMorphTargetWeight;
+	}
+
+	Mesh->Update(Solver, PrevLODIndex, LODIndex, PrevParticleRangeId, ParticleRangeId, CurrentLODMorphTargetIndex, CurrentLODMorphTargetWeight);
 
 	const int32 CoarseLODIndex = LODIndex != INDEX_NONE ? LODData[LODIndex]->SolverData.FindChecked(Solver).MultiResCoarseLODIndex : INDEX_NONE;
 	const int32 CoarseParticleRangeId = CoarseLODIndex != INDEX_NONE ? GetParticleRangeId(Solver, CoarseLODIndex) : INDEX_NONE;
 	if (CoarseLODIndex != INDEX_NONE)
 	{
+		LODData[CoarseLODIndex]->UpdateCachedProperties(*Mesh, CoarseLODIndex, Config->GetProperties(CoarseLODIndex));
 		LODData[CoarseLODIndex]->Enable(Solver, true);
 		// TODO: interpolate/ reset when LOD switching to enable multires
-		Mesh->Update(Solver, CoarseLODIndex, CoarseLODIndex, CoarseParticleRangeId, CoarseParticleRangeId);
+		Mesh->Update(Solver, CoarseLODIndex, CoarseLODIndex, CoarseParticleRangeId, CoarseParticleRangeId, LODData[CoarseLODIndex]->ActiveMorphTarget, LODData[CoarseLODIndex]->ActiveMorphTargetWeight);
 	}
 
 	// LOD Switching
@@ -917,8 +989,8 @@ void FClothingSimulationCloth::Update(FClothingSimulationSolver* Solver)
 			OutLinearVelocityScale = FVec3f(1.f);
 			OutAngularVelocityScale = 1.f;
 			OutMaxVelocityScale = 1.f;
-			ReferenceSpaceAngularVelocity = FVec3(0.);
-			ReferenceSpaceVelocity = FVec3(0.);
+			AppliedReferenceSpaceAngularVelocity = FVec3(0.);
+			AppliedReferenceSpaceVelocity = FVec3(0.);
 			bDisableFictitiousForces = true; // It doesn't actually matter what value we set here since AngularVelocityScale == 1 means fictitious forces will be 0.
 
 			// Reset to start pose
@@ -940,8 +1012,8 @@ void FClothingSimulationCloth::Update(FClothingSimulationSolver* Solver)
 			OutLinearVelocityScale = FVec3f(0.f);
 			OutAngularVelocityScale = 0.f;
 			OutMaxVelocityScale = 1.f;
-			ReferenceSpaceAngularVelocity = FVec3(0.);
-			ReferenceSpaceVelocity = FVec3(0.);
+			AppliedReferenceSpaceAngularVelocity = FVec3(0.);
+			AppliedReferenceSpaceVelocity = FVec3(0.);
 			bDisableFictitiousForces = true; // Disable fictitious forces. Otherwise they will be applied since AngularVelocityScale < 1.
 			UE_LOG(LogChaosCloth, Verbose, TEXT("Cloth in group Id %d Needs teleport."), GroupId);
 		}
@@ -964,8 +1036,8 @@ void FClothingSimulationCloth::Update(FClothingSimulationSolver* Solver)
 			GroupId,
 			OldReferenceSpaceTransform,
 			ReferenceSpaceTransform,
-			ReferenceSpaceVelocity,
-			ReferenceSpaceAngularVelocity,
+			AppliedReferenceSpaceVelocity,
+			AppliedReferenceSpaceAngularVelocity,
 			VelocityScaleSpace,
 			OutLinearVelocityScale,
 			MaxLinearVelocity,
@@ -976,6 +1048,13 @@ void FClothingSimulationCloth::Update(FClothingSimulationSolver* Solver)
 			FictitiousAngularScale,
 			OutMaxVelocityScale,
 			bDisableFictitiousForces);
+
+		if (bNeedsReset || bNeedsTeleport)
+		{
+			// Record this frame's velocity as zero
+			AppliedReferenceSpaceAngularVelocity = FVec3(0.);
+			AppliedReferenceSpaceVelocity = FVec3(0.);
+		}
 		if (!Solver->IsLegacySolver())
 		{
 			Solver->SetProperties(ParticleRangeId, ConfigProperties, LODData[LODIndex]->WeightMaps);
@@ -1042,6 +1121,24 @@ void FClothingSimulationCloth::Update(FClothingSimulationSolver* Solver)
 	}
 
 	// Reset trigger flags
+#if CHAOS_DEBUG_DRAW
+	if (bNeedsReset)
+	{
+		TimeSinceLastReset = 0.f;
+		TimeSinceLastTeleport = 0.f;
+	}
+	else if (bNeedsTeleport)
+	{
+		TimeSinceLastReset += Solver->GetDeltaTime();
+		TimeSinceLastTeleport = 0.f;
+	}
+	else
+	{
+		TimeSinceLastReset += Solver->GetDeltaTime();
+		TimeSinceLastTeleport += Solver->GetDeltaTime();
+	}
+
+#endif
 	bNeedsTeleport = false;
 	bNeedsReset = false;
 }

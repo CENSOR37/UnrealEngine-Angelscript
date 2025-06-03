@@ -5,7 +5,10 @@
 #include "PCGComponent.h"
 #include "PCGContext.h"
 #include "PCGCrc.h"
+#include "PCGModule.h"
 #include "PCGSubsystem.h"
+#include "Compute/PCGComputeCommon.h"
+#include "Data/PCGRenderTargetData.h"
 #include "Helpers/PCGBlueprintHelpers.h"
 #include "Helpers/PCGDynamicTrackingHelpers.h"
 #include "Helpers/PCGHelpers.h"
@@ -14,6 +17,7 @@
 #include "Engine/Texture.h"
 #include "Engine/Texture2D.h"
 #include "Engine/Texture2DArray.h"
+#include "Engine/TextureRenderTarget2D.h"
 #include "GameFramework/Actor.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PCGTextureSampler)
@@ -78,7 +82,7 @@ FText UPCGTextureSamplerSettings::GetNodeTooltipText() const
 TArray<FPCGPinProperties> UPCGTextureSamplerSettings::OutputPinProperties() const
 {
 	TArray<FPCGPinProperties> Properties;
-	Properties.Emplace(PCGPinConstants::DefaultOutputLabel, EPCGDataType::Texture);
+	Properties.Emplace(PCGPinConstants::DefaultOutputLabel, EPCGDataType::BaseTexture);
 
 	return Properties;
 }
@@ -151,11 +155,6 @@ bool FPCGTextureSamplerElement::ExecuteInternal(FPCGContext* InContext) const
 		return false;
 	}
 
-	if (Context->bTextureReadbackDone)
-	{
-		return true;
-	}
-
 	const UPCGTextureSamplerSettings* Settings = Context->GetInputSettings<UPCGTextureSamplerSettings>();
 	check(Settings);
 
@@ -172,9 +171,11 @@ bool FPCGTextureSamplerElement::ExecuteInternal(FPCGContext* InContext) const
 		return true;
 	}
 
+	UTexture2DArray* TextureArray = Cast<UTexture2DArray>(Texture);
 	uint32 TextureArrayIndex = 0;
+	const bool bIsTextureArray = TextureArray != nullptr;
 
-	if (UTexture2DArray* TextureArray = Cast<UTexture2DArray>(Texture))
+	if (bIsTextureArray)
 	{
 #if WITH_EDITOR
 		const int32 ArraySize = TextureArray->SourceTextures.Num();
@@ -192,91 +193,131 @@ bool FPCGTextureSamplerElement::ExecuteInternal(FPCGContext* InContext) const
 			return true;
 		}
 	}
-	else if (!Texture->IsA<UTexture2D>())
+	else if (!Texture->IsA<UTexture2D>() && !Texture->IsA<UTextureRenderTarget2D>())
 	{
-		PCGE_LOG(Error, GraphAndLog, FText::Format(LOCTEXT("InvalidTextureType", "Texture at path '{0}' is not a valid type. Must be UTexture2D or UTexture2DArray."), FText::FromString(Settings->Texture.ToString())));
+		PCGE_LOG(Error, GraphAndLog, FText::Format(LOCTEXT("InvalidTextureType", "Texture at path '{0}' is not a valid type. Must be one of the following types: UTexture2D, UTexture2DArray, UTextureRenderTarget2D."), FText::FromString(Settings->Texture.ToString())));
 		return true;
 	}
 
-	const FTransform& Transform = Settings->Transform;
-#if WITH_EDITOR
-	const bool bForceEditorOnlyCPUSampling = Settings->bForceEditorOnlyCPUSampling;
-#else
-	const bool bForceEditorOnlyCPUSampling = false;
-#endif
-
-	// Texture data can take some frames to prepare, so we poll it once per frame until it is done.
-	// TODO - review other similar cases and consider adding helpers/abstractions to support this.
-	UPCGTextureData* TextureData = nullptr;
-	if (Context->TextureData)
+	if (!Context->bTransformInitialized)
 	{
-		TextureData = Context->TextureData.Get();
-	}
-	else
-	{
-		TextureData = FPCGContext::NewObject_AnyThread<UPCGTextureData>(Context);
-		Context->TextureData = TextureData;
-
-		AActor* OriginalActor = UPCGBlueprintHelpers::GetOriginalComponent(*Context)->GetOwner();
-
 		if (Settings->bUseAbsoluteTransform)
 		{
-			Context->Transform = Transform;
+			Context->Transform = Settings->Transform;
 		}
 		else
 		{
+			AActor* OriginalActor = UPCGBlueprintHelpers::GetOriginalComponent(*Context)->GetOwner();
+
 			FTransform OriginalActorTransform = OriginalActor->GetTransform();
-			Context->Transform = Transform * OriginalActorTransform;
+			Context->Transform = Settings->Transform * OriginalActorTransform;
 
 			FBox OriginalActorLocalBounds = PCGHelpers::GetActorLocalBounds(OriginalActor);
 			Context->Transform.SetScale3D(Context->Transform.GetScale3D() * 0.5 * (OriginalActorLocalBounds.Max - OriginalActorLocalBounds.Min));
 		}
+
+		Context->bTransformInitialized = true;
 	}
 
-	if (!ensure(TextureData))
-	{
-		PCGE_LOG_C(Error, LogOnly, Context, LOCTEXT("TextureDataInitFailed", "Failed to initialize texture data."));
-		return true;
-	}
+	// The new texture data to add. Will be assigned the correct texture data based on the referenced texture.
+	UPCGBaseTextureData* BaseTextureData = nullptr;
 
-	if (!TextureData->IsSuccessfullyInitialized())
+	if (UTextureRenderTarget2D* RenderTarget = Cast<UTextureRenderTarget2D>(Texture))
 	{
-		if (!TextureData->Initialize(Texture, TextureArrayIndex, Context->Transform, bForceEditorOnlyCPUSampling))
+		UPCGRenderTargetData* RenderTargetData = FPCGContext::NewObject_AnyThread<UPCGRenderTargetData>(Context);
+		RenderTargetData->Initialize(RenderTarget, Context->Transform, Settings->bSkipReadbackToCPU);
+		BaseTextureData = RenderTargetData;
+
+#if WITH_EDITOR
+		if (!Settings->bSkipReadbackToCPU && Context->Node && Context->GetStack() && Context->ExecutionSource.IsValid())
 		{
-			// Initialization not complete. Could be waiting on async texture processing or for GPU readback. Sleep until next frame.
-			Context->bIsPaused = true;
-			Context->SourceComponent->GetSubsystem()->RegisterBeginTickAction([ContextHandle = Context->GetOrCreateHandle()]()
-			{
-				if (FPCGTextureSamplerContext* ContextPtr = FPCGContext::GetContextFromHandle<FPCGTextureSamplerContext>(ContextHandle))
-				{
-					ContextPtr->bIsPaused = false;
-				}
-			});
+			Context->ExecutionSource->GetExecutionState().GetInspection().NotifyGPUToCPUReadback(Context->Node, Context->GetStack());
+		}
+#endif // WITH_EDITOR
+	}
+	else
+	{
+		// Texture data can take some frames to prepare, so we poll it once per frame until it is done.
+		// TODO - review other similar cases and consider adding helpers/abstractions to support this.
+		UPCGTextureData* TextureData = nullptr;
+		if (Context->TextureData)
+		{
+			TextureData = Context->TextureData.Get();
+		}
+		else
+		{
+			TextureData = FPCGContext::NewObject_AnyThread<UPCGTextureData>(Context);
+			Context->TextureData = TextureData;
+		}
 
-			return false;
+		if (!ensure(TextureData))
+		{
+			PCGE_LOG_C(Error, LogOnly, Context, LOCTEXT("TextureDataInitFailed", "Failed to initialize texture data."));
+			return true;
 		}
 
 		if (!TextureData->IsSuccessfullyInitialized())
 		{
-			PCGE_LOG(Warning, LogOnly, LOCTEXT("TextureInitFailed", "Data could not be retrieved for this texture, initialization failed."));
-			Context->OutputData.TaggedData.Empty();
-			return true;
+#if WITH_EDITOR
+			const bool bForceEditorOnlyCPUSampling = Settings->bForceEditorOnlyCPUSampling;
+#else
+			const bool bForceEditorOnlyCPUSampling = false;
+#endif
+
+#if WITH_EDITOR
+			if (!Settings->bSkipReadbackToCPU && Context->Node && Context->GetStack() && Context->ExecutionSource.IsValid())
+			{
+				Context->ExecutionSource->GetExecutionState().GetInspection().NotifyGPUToCPUReadback(Context->Node, Context->GetStack());
+			}
+#endif
+
+			if (!TextureData->Initialize(Texture, TextureArrayIndex, Context->Transform, bForceEditorOnlyCPUSampling, Settings->bSkipReadbackToCPU))
+			{
+				// Initialization not complete. Could be waiting on async texture processing or for GPU readback. Sleep until next frame.
+				Context->bIsPaused = true;
+				FPCGModule::GetPCGModuleChecked().ExecuteNextTick([ContextHandle = Context->GetOrCreateHandle()]()
+					{
+						FPCGContext::FSharedContext<FPCGTextureSamplerContext> SharedContext(ContextHandle);
+						if (FPCGTextureSamplerContext* ContextPtr = SharedContext.Get())
+						{
+							ContextPtr->bIsPaused = false;
+						}
+					});
+
+				return false;
+			}
+
+			if (!TextureData->IsSuccessfullyInitialized())
+			{
+				PCGE_LOG(Warning, LogOnly, LOCTEXT("TextureInitFailed", "Data could not be retrieved for this texture, initialization failed."));
+				Context->OutputData.TaggedData.Empty();
+				return true;
+			}
 		}
+
+		BaseTextureData = TextureData;
 	}
 
-	// Commit to adding texture data.
-	Context->OutputData.TaggedData.Emplace_GetRef().Data = TextureData;
+	check(BaseTextureData);
 
-	TextureData->bUseDensitySourceChannel = Settings->bUseDensitySourceChannel;
-	TextureData->ColorChannel = Settings->ColorChannel;
-	TextureData->Filter = Settings->Filter;
-	TextureData->TexelSize = Settings->TexelSize;
-	TextureData->bUseAdvancedTiling = Settings->bUseAdvancedTiling;
-	TextureData->Tiling = Settings->Tiling;
-	TextureData->CenterOffset = Settings->CenterOffset;
-	TextureData->Rotation = Settings->Rotation;
-	TextureData->bUseTileBounds = Settings->bUseTileBounds;
-	TextureData->TileBounds = FBox2D(Settings->TileBoundsMin, Settings->TileBoundsMax);
+	// Commit to adding texture data.
+	FPCGTaggedData& OutTaggedData = Context->OutputData.TaggedData.Emplace_GetRef();
+	OutTaggedData.Data = BaseTextureData;
+
+	// Tag the data with a label (based on the asset name) in order to reference this texture data downstream via name rather than data index.
+	const FString DataLabel = bIsTextureArray ? FString::Format(TEXT("{0}_{1}"), { Settings->Texture.GetAssetName(), TextureArrayIndex }) : Settings->Texture.GetAssetName();
+	OutTaggedData.Tags.Add(PCGComputeHelpers::GetPrefixedDataLabel(DataLabel));
+
+	BaseTextureData->bUseDensitySourceChannel = Settings->bUseDensitySourceChannel;
+	BaseTextureData->ColorChannel = Settings->ColorChannel;
+	BaseTextureData->Filter = Settings->Filter;
+	BaseTextureData->TexelSize = Settings->TexelSize;
+	BaseTextureData->bUseAdvancedTiling = Settings->bUseAdvancedTiling;
+	BaseTextureData->Tiling = Settings->Tiling;
+	BaseTextureData->CenterOffset = Settings->CenterOffset;
+	BaseTextureData->Rotation = Settings->Rotation;
+	BaseTextureData->bUseTileBounds = Settings->bUseTileBounds;
+	BaseTextureData->TileBounds = FBox2D(Settings->TileBoundsMin, Settings->TileBoundsMax);
 
 #if WITH_EDITOR
 	// If we have an override, register for dynamic tracking.
@@ -303,19 +344,19 @@ void UPCGTextureSamplerSettings::SetTexture(TSoftObjectPtr<UTexture> InTexture)
 #endif // WITH_EDITOR
 }
 
-void FPCGTextureSamplerElement::GetDependenciesCrc(const FPCGDataCollection& InInput, const UPCGSettings* InSettings, UPCGComponent* InComponent, FPCGCrc& OutCrc) const
+void FPCGTextureSamplerElement::GetDependenciesCrc(const FPCGGetDependenciesCrcParams& InParams, FPCGCrc& OutCrc) const
 {
 	FPCGCrc Crc;
-	IPCGElement::GetDependenciesCrc(InInput, InSettings, InComponent, Crc);
+	IPCGElement::GetDependenciesCrc(InParams, Crc);
 
-	if (const UPCGTextureSamplerSettings* Settings = Cast<UPCGTextureSamplerSettings>(InSettings))
+	if (const UPCGTextureSamplerSettings* Settings = Cast<UPCGTextureSamplerSettings>(InParams.Settings))
 	{
 		// If not using absolute transform, depend on actor transform and bounds, and therefore take dependency on actor data.
 		bool bUseAbsoluteTransform;
-		PCGSettingsHelpers::GetOverrideValue(InInput, Settings, GET_MEMBER_NAME_CHECKED(UPCGTextureSamplerSettings, bUseAbsoluteTransform), Settings->bUseAbsoluteTransform, bUseAbsoluteTransform);
-		if (!bUseAbsoluteTransform && InComponent)
+		PCGSettingsHelpers::GetOverrideValue(*InParams.InputData, Settings, GET_MEMBER_NAME_CHECKED(UPCGTextureSamplerSettings, bUseAbsoluteTransform), Settings->bUseAbsoluteTransform, bUseAbsoluteTransform);
+		if (!bUseAbsoluteTransform && InParams.ExecutionSource)
 		{
-			if (const UPCGData* Data = InComponent->GetActorPCGData())
+			if (const UPCGData* Data = InParams.ExecutionSource->GetExecutionState().GetSelfData())
 			{
 				Crc.Combine(Data->GetOrComputeCrc(/*bFullDataCrc=*/false));
 			}

@@ -16,6 +16,41 @@ class URigVMBlueprint;
 class URigVMEdGraph;
 class URigVMEdGraphNode;
 
+/**
+ *Const values for Find-in-Blueprints to tag searchable data
+ */
+struct RIGVMDEVELOPER_API FRigVMSearchTags
+{
+	// /** Begin const values for Find-in-Blueprint */
+	
+	/** Name tag */
+	static const FText FiB_Name;
+	/** Class Name tag */
+	static const FText FiB_ClassName;
+	/** NodeGuid tag */
+	static const FText FiB_NodeGuid;
+	
+	// /** Pin type tags */
+	/** Pin Category tag */
+	static const FText FiB_PinCategory;
+	/** Pin Sub-Category tag */
+	static const FText FiB_PinSubCategory;
+	/** Pin Binding tag */
+	static const FText FiB_PinBinding;
+	/** Pin object class tag */
+	static const FText FiB_ObjectClass;
+	/** Pin IsArray tag */
+	static const FText FiB_IsArray;
+	/** Glyph icon tag */
+	static const FText FiB_Glyph;
+	/** Style set the glyph belongs to */
+	static const FText FiB_GlyphStyleSet;
+	/** Glyph icon color tag */
+	static const FText FiB_GlyphColor;
+	
+	// /** End const values for Find-in-Blueprint */
+};
+
 /** Extra operations that can be performed on pin connection */
 enum class ECanCreateConnectionResponse_Extended
 {
@@ -142,7 +177,7 @@ public:
 		return InType == GetTypeId();
 	}
 
-	virtual UEdGraphNode* PerformAction(UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2D Location, bool bSelectNewNode) override;
+	virtual UEdGraphNode* PerformAction(UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2f& Location, bool bSelectNewNode) override;
 
 private:
 
@@ -177,7 +212,7 @@ public:
 		return InType == GetTypeId();
 	}
 
-	virtual UEdGraphNode* PerformAction(UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2D Location, bool bSelectNewNode) override;
+	virtual UEdGraphNode* PerformAction(UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2f& Location, bool bSelectNewNode) override;
 
 private:
 
@@ -227,8 +262,8 @@ public:
 	DRAG_DROP_OPERATOR_TYPE(FRigVMFunctionDragDropAction, FGraphSchemaActionDragDropAction)
 
 	// FGraphEditorDragDropAction interface
-	virtual FReply DroppedOnPanel(const TSharedRef< class SWidget >& Panel, FVector2D ScreenPosition, FVector2D GraphPosition, UEdGraph& Graph) override;
-	virtual FReply DroppedOnPin(FVector2D ScreenPosition, FVector2D GraphPosition) override;
+	virtual FReply DroppedOnPanel(const TSharedRef< class SWidget >& Panel, const FVector2f& ScreenPosition, const FVector2f& GraphPosition, UEdGraph& Graph) override;
+	virtual FReply DroppedOnPin(const FVector2f& ScreenPosition, const FVector2f& GraphPosition) override;
 	virtual FReply DroppedOnAction(TSharedRef<FEdGraphSchemaAction> Action) override;
 	virtual FReply DroppedOnCategory(FText Category) override;
 	virtual void HoverTargetChanged() override;
@@ -294,21 +329,25 @@ public:
 	virtual bool DoesSupportPinWatching() const	override { return true; }
 	virtual bool IsPinBeingWatched(UEdGraphPin const* Pin) const override;
 	virtual void ClearPinWatch(UEdGraphPin const* Pin) const override;
-	virtual void OnPinConnectionDoubleCicked(UEdGraphPin* PinA, UEdGraphPin* PinB, const FVector2D& GraphPosition) const override;
+	virtual void OnPinConnectionDoubleCicked(UEdGraphPin* PinA, UEdGraphPin* PinB, const FVector2f& GraphPosition) const override;
 	virtual bool MarkBlueprintDirtyFromNewNode(UBlueprint* InBlueprint, UEdGraphNode* InEdGraphNode) const override;
 	virtual bool SafeDeleteNodeFromGraph(UEdGraph* Graph, UEdGraphNode* Node) const override;
 	virtual bool CanVariableBeDropped(UEdGraph* InGraph, FProperty* InVariableToDrop) const override;
-	virtual bool RequestVariableDropOnPanel(UEdGraph* InGraph, FProperty* InVariableToDrop, const FVector2D& InDropPosition, const FVector2D& InScreenPosition) override;
-	virtual bool RequestVariableDropOnPin(UEdGraph* InGraph, FProperty* InVariableToDrop, UEdGraphPin* InPin, const FVector2D& InDropPosition, const FVector2D& InScreenPosition) override;
+	virtual bool RequestFunctionDropOnPanel(UEdGraph* InGraph, const FRigVMGraphFunctionIdentifier& InFunction, const FVector2D& InDropPosition, const FVector2D& InScreenPosition) const;
+	virtual bool RequestVariableDropOnPanel(UEdGraph* InGraph, FProperty* InVariableToDrop, const FVector2f& InDropPosition, const FVector2f& InScreenPosition) const override;
+	virtual bool RequestVariableDropOnPin(UEdGraph* InGraph, FProperty* InVariableToDrop, UEdGraphPin* InPin, const FVector2f& InDropPosition, const FVector2f& InScreenPosition) const override;
+	using UEdGraphSchema::RequestVariableDropOnPin;
+	virtual bool RequestVariableDropOnPin(UEdGraph* InGraph, const FRigVMExternalVariable& InVariableToDrop, UEdGraphPin* InPin, const FVector2D& InDropPosition, const FVector2D& InScreenPosition) const;
 	virtual bool IsStructEditable(UStruct* InStruct) const;
-	virtual void SetNodePosition(UEdGraphNode* Node, const FVector2D& Position) const override;
+	virtual void SetNodePosition(UEdGraphNode* Node, const FVector2f& Position) const override;
+	using UEdGraphSchema::SetNodePosition;
 	void SetNodePosition(UEdGraphNode* Node, const FVector2D& Position, bool bSetupUndo) const;
 	virtual void GetGraphDisplayInformation(const UEdGraph& Graph, /*out*/ FGraphDisplayInfo& DisplayInfo) const override;
 	virtual bool GetLocalVariables(const UEdGraph* InGraph, TArray<FBPVariableDescription>& OutLocalVariables) const override;
 	virtual TSharedPtr<FEdGraphSchemaAction> MakeActionFromVariableDescription(const UEdGraph* InEdGraph, const FBPVariableDescription& Variable) const override;
 	virtual FText GetGraphCategory(const UEdGraph* InGraph) const override;
 	virtual EGraphType GetGraphType(const UEdGraph* TestEdGraph) const override;
-	virtual FReply TrySetGraphCategory(const UEdGraph* InGraph, const FText& InCategory) override;
+	virtual FReply TrySetGraphCategory(const UEdGraph* InGraph, const FText& InCategory) const override;
 	virtual bool TryDeleteGraph(UEdGraph* GraphToDelete) const override;
 	virtual bool TryRenameGraph(UEdGraph* GraphToRename, const FName& InNewName) const override;
 	virtual bool TryToGetChildEvents(const UEdGraph* Graph, const int32 SectionId, TArray<TSharedPtr<FEdGraphSchemaAction>>& Actions, const FText& ParentCategory) const override;
@@ -319,6 +358,7 @@ public:
 	virtual void SetPinBeingDroppedOnNode(UEdGraphPin* InSourcePin) const override { PinBeingDropped = InSourcePin; }
 	virtual void InsertAdditionalActions(TArray<UBlueprint*> InBlueprints, TArray<UEdGraph*> InGraphs, TArray<UEdGraphPin*> InPins, FGraphActionListBuilderBase& OutAllActions) const override;
 	virtual TSharedPtr<INameValidatorInterface> GetNameValidator(const UBlueprint* BlueprintObj, const FName& OriginalName, const UStruct* ValidationScope, const FName& ActionTypeId) const override;
+	bool CanPromotePinToVariable(const UEdGraphPin& Pin, bool bCond) const;
 
 	/** Returns true if the schema supports the script type */
 	bool SupportsPinType(const UScriptStruct* ScriptStruct) const;

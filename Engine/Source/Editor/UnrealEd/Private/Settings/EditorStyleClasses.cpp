@@ -44,6 +44,7 @@ UEditorStyleSettings::UEditorStyleSettings( const FObjectInitializer& ObjectInit
 	bEnableColorizedEditorTabs = true;
 	
 	bUseGrid = true;
+	bAntiAliasGrid = true;
 
 	RegularColor = FLinearColor(0.024f, 0.024, 0.024f);
 	RuleColor = FLinearColor(0.010f, 0.010f, 0.010f);
@@ -132,6 +133,10 @@ bool UEditorStyleSettings::OnImportBegin(const FString& ImportFromPath)
 bool UEditorStyleSettings::OnExportBegin(const FString& ExportToPath)
 {
 	SaveConfig(CPF_Config, *ExportToPath);
+	if (!IPlatformFile::GetPlatformPhysical().FileExists(*ExportToPath))
+	{
+		return false;
+	}
 
 	const FStyleTheme& CurrentTheme = USlateThemeManager::Get().GetCurrentTheme();
 
@@ -142,11 +147,6 @@ bool UEditorStyleSettings::OnExportBegin(const FString& ExportToPath)
 
 	const FString DestinationPath = PathPart / CurrentTheme.DisplayName.ToString() + TEXT(".json");
 
-	// copy the theme file to the same destination
-	if (IPlatformFile::GetPlatformPhysical().CopyFile(*DestinationPath, *CurrentTheme.Filename))
-	{
-		return true; 
-	}
-	return false; 
+	// Export the theme file to the same destination, replacing any existing file at that path.
+	return USlateThemeManager::Get().ExportCurrentThemeTo(DestinationPath);
 }
-

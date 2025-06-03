@@ -32,7 +32,9 @@ void SObjectWidget::Construct(const FArguments& InArgs, UUserWidget* InWidgetObj
 	}
 }
 
-SObjectWidget::~SObjectWidget(void)
+SObjectWidget::SObjectWidget() = default;
+
+SObjectWidget::~SObjectWidget()
 {
 #if SLATE_VERBOSE_NAMED_EVENTS
 	// This can happen during blueprint compiling, so just ignore it if it happens then, this is really only a concern
@@ -514,6 +516,15 @@ FReply SObjectWidget::OnTouchForceChanged(const FGeometry& MyGeometry, const FPo
 	if (CanRouteEvent())
 	{
 		return WidgetObject->NativeOnTouchForceChanged(MyGeometry, InTouchEvent);
+	}
+	return FReply::Unhandled();
+}
+
+FReply SObjectWidget::OnTouchFirstMove(const FGeometry& MyGeometry, const FPointerEvent& InTouchEvent)
+{
+	if (CanRouteEvent())
+	{
+		return WidgetObject->NativeOnTouchFirstMove(MyGeometry, InTouchEvent);
 	}
 	return FReply::Unhandled();
 }

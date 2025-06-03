@@ -1519,9 +1519,10 @@ public:
 			PrepareOldStructForReinstancing();
 		}
 
-		if (UObjectRedirector* StructRedirector = CreatePythonTypeLegacyRedirector(PyUtil::GetCleanTypename(PyType), FTopLevelAssetPath(NewStruct->GetOuter()->GetFName(), *StructName)))
+		NewStruct->StructRedirector = CreatePythonTypeLegacyRedirector(PyUtil::GetCleanTypename(PyType), FTopLevelAssetPath(NewStruct->GetOuter()->GetFName(), *StructName));
+		if (NewStruct->StructRedirector)
 		{
-			StructRedirector->DestinationObject = NewStruct;
+			NewStruct->StructRedirector->DestinationObject = NewStruct;
 		}
 		NewStruct->Rename(*StructName, nullptr, REN_DontCreateRedirectors);
 
@@ -1630,13 +1631,21 @@ private:
 	UPythonGeneratedStruct* NewStruct;
 };
 
+void UPythonGeneratedStruct::AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector)
+{
+	Super::AddReferencedObjects(InThis, Collector);
+
+	UPythonGeneratedStruct* This = CastChecked<UPythonGeneratedStruct>(InThis);
+	Collector.AddReferencedObject(This->StructRedirector, This);
+}
+
 void UPythonGeneratedStruct::PostRename(UObject* OldOuter, const FName OldName)
 {
 	Super::PostRename(OldOuter, OldName);
 
 	if (PyType)
 	{
-		FPyWrapperTypeRegistry::Get().UnregisterWrappedStructType(FSoftObjectPath::ConstructFromPackageAsset(OldOuter->GetFName(), OldName), PyType, false);
+		FPyWrapperTypeRegistry::Get().UnregisterWrappedStructType(FSoftObjectPath::ConstructFromAssetPath(FTopLevelAssetPath(OldOuter->GetFName(), OldName)), PyType, false);
 		FPyWrapperTypeRegistry::Get().RegisterWrappedStructType(this, PyType, false);
 	}
 }
@@ -1651,6 +1660,8 @@ void UPythonGeneratedStruct::InitializeStruct(void* Dest, int32 ArrayDim) const
 
 		if (PyPostInitFunction)
 		{
+			TGuardValue<bool> IsRunningUserScriptGuard(UE::Python::Private::GIsRunningUserScript, true);
+
 			const int32 Stride = GetStructureSize();
 			for (int32 ArrIndex = 0; ArrIndex < ArrayDim; ++ArrIndex)
 			{

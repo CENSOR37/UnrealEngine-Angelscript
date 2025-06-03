@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 
 #include "Dataflow/DataflowNodeFactory.h"
+#include "Dataflow/DataflowCategoryRegistry.h"
 #include "Dataflow/CreateColorArrayFromFloatArrayNode.h"
 #include "Dataflow/GeometryCollectionArrayNodes.h"
 #include "Dataflow/GeometryCollectionAssetNodes.h"
@@ -16,6 +17,7 @@
 #include "Dataflow/GeometryCollectionFracturingNodes.h"
 #include "Dataflow/GeometryCollectionMakeNodes.h"
 #include "Dataflow/GeometryCollectionMaterialNodes.h"
+#include "Dataflow/GeometryCollectionMaterialInterfaceNodes.h"
 #include "Dataflow/GeometryCollectionMathNodes.h"
 #include "Dataflow/GeometryCollectionMeshNodes.h"
 #include "Dataflow/GeometryCollectionNodes.h"
@@ -26,14 +28,19 @@
 #include "Dataflow/GeometryCollectionSkeletalMeshToCollectionNode.h"
 #include "Dataflow/GeometryCollectionSkeletonToCollectionNode.h"
 #include "Dataflow/GeometryCollectionStaticMeshToCollectionNode.h"
+#include "Dataflow/GeometryCollectionTextureNodes.h"
 #include "Dataflow/GeometryCollectionTransferVertexAttributeNode.h"
 #include "Dataflow/GeometryCollectionTriangleBoundaryIndicesNode.h"
 #include "Dataflow/GeometryCollectionUtilityNodes.h"
+#include "Dataflow/GeometryCollectionUVNodes.h"
 #include "Dataflow/GeometryCollectionVerticesNodes.h"
 #include "Dataflow/GeometryCollectionVertexScalarToVertexIndicesNode.h"
 #include "Dataflow/SetVertexColorFromFloatArrayNode.h"
 #include "Dataflow/SetVertexColorFromVertexIndicesNode.h"
 #include "Dataflow/SetVertexColorFromVertexSelectionNode.h"
+#include "Dataflow/DataflowNodeAndPinTypeColors.h"
+#include "Dataflow/DataflowCategoryRegistry.h"
+#include "GeometryCollection/GeometryCollectionObject.h"
 
 #define LOCTEXT_NAMESPACE "DataflowNodes"
 
@@ -59,6 +66,10 @@ void IGeometryCollectionNodesPlugin::StartupModule()
 	UE::Dataflow::GeometryCollectionArrayNodes();
 	UE::Dataflow::GeometryCollectionDebugNodes();
 	UE::Dataflow::GeometryCollectionSamplingNodes();
+	UE::Dataflow::RegisterGeometryCollectionUVNodes();
+	UE::Dataflow::RegisterGeometryCollectionTextureNodes();
+	UE::Dataflow::RegisterGeometryCollectionMaterialInterfaceNodes();
+	UE::Dataflow::RegisterGeometryStaticMeshToCollectionNodes();
 	DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FCreateColorArrayFromFloatArrayDataflowNode);
 	DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FGeometryCollectionVertexScalarToVertexIndicesNode);
 	DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FSetVertexColorFromFloatArrayDataflowNode);
@@ -68,12 +79,17 @@ void IGeometryCollectionNodesPlugin::StartupModule()
 	DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FGeometryCollectionTransferVertexAttributeNode);
 	DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FGeometryCollectionTransferVertexSkinWeightsNode);
 	DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FGeometryCollectionSetKinematicVertexSelectionNode);
-	DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FStaticMeshToCollectionDataflowNode);
 	DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FTriangleBoundaryIndicesNode);
 	// Deprecated nodes
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FSkeletonToCollectionDataflowNode);
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	// Register Dataflow node and PinType colors
+	UE::Dataflow::RegisterGeometryCollectionNodesColors();
+
+	// register category for GeometryCollection asset
+	UE_DATAFLOW_REGISTER_CATEGORY_FORASSET_TYPE("GeometryCollection", UGeometryCollection);
 }
 
 void IGeometryCollectionNodesPlugin::ShutdownModule()

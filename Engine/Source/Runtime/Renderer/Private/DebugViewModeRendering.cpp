@@ -27,14 +27,6 @@ IMPLEMENT_STATIC_UNIFORM_BUFFER_STRUCT(FDebugViewModePassUniformParameters, "Deb
 
 #if WITH_DEBUG_VIEW_MODES
 
-int32 GCacheShaderComplexityShaders = 0;
-static FAutoConsoleVariableRef CVarCacheShaderComplexityShaders(
-	TEXT("r.ShaderComplexity.CacheShaders"),
-	GCacheShaderComplexityShaders,
-	TEXT("If non zero, store the shader complexity shaders in the material shader map, to prevent compile on-the-fly lag. (default=0)"),
-	ECVF_ReadOnly
-);
-
 int32 GShaderComplexityBaselineForwardVS = 134;
 static FAutoConsoleVariableRef CVarShaderComplexityBaselineForwardVS(
 	TEXT("r.ShaderComplexity.Baseline.Forward.VS"),
@@ -159,6 +151,12 @@ TRDGUniformBufferRef<FDebugViewModePassUniformParameters> CreateDebugViewModePas
 	return GraphBuilder.CreateUniformBuffer(UniformBufferParameters);
 }
 
+static bool ShouldCompileDebugViewModeShaders(const FMeshMaterialShaderPermutationParameters& Parameters)
+{
+	EShaderPermutationFlags Flags = IsDebugViewShaderModeODSCOnly() ? EShaderPermutationFlags::IsODSCOnly : EShaderPermutationFlags::HasEditorOnlyData | EShaderPermutationFlags::IsODSCOnly;
+	return EnumHasAnyFlags(Parameters.Flags, Flags);
+}
+
 FDebugViewModeVS::FDebugViewModeVS() = default;
 FDebugViewModeVS::FDebugViewModeVS(const FMeshMaterialShaderType::CompiledShaderInitializerType& Initializer)
 	: FMeshMaterialShader(Initializer)
@@ -166,7 +164,7 @@ FDebugViewModeVS::FDebugViewModeVS(const FMeshMaterialShaderType::CompiledShader
 
 bool FDebugViewModeVS::ShouldCompilePermutation(const FMeshMaterialShaderPermutationParameters& Parameters)
 {
-	return AllowDebugViewVSDSHS(Parameters.Platform) && EnumHasAllFlags(Parameters.Flags, EShaderPermutationFlags::HasEditorOnlyData);
+	return ShouldCompileDebugViewModeShaders(Parameters);
 }
 
 void FDebugViewModeVS::GetShaderBindings(
@@ -218,28 +216,32 @@ void RenderDebugViewMode(FRDGBuilder& GraphBuilder, TArrayView<FViewInfo> Views,
 	for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ++ViewIndex)
 	{
 		FViewInfo& View = Views[ViewIndex];
-		RDG_GPU_MASK_SCOPE(GraphBuilder, View.GPUMask);
-		RDG_EVENT_SCOPE_CONDITIONAL(GraphBuilder, Views.Num() > 1, "View%d", ViewIndex);
 
-		auto* PassParameters = GraphBuilder.AllocParameters<FDebugViewModePassParameters>();
-		PassParameters->View = View.GetShaderParameters();
-		PassParameters->Pass = CreateDebugViewModePassUniformBuffer(GraphBuilder, View, QuadOverdrawTexture);
-		PassParameters->RenderTargets = RenderTargets;
-
-		FScene* Scene = View.Family->Scene->GetRenderScene();
-		check(Scene != nullptr);
-
-		View.ParallelMeshDrawCommandPasses[EMeshPass::DebugViewMode].BuildRenderingCommands(GraphBuilder, Scene->GPUScene, PassParameters->InstanceCullingDrawParams);
-
-		GraphBuilder.AddPass(
-			{},
-			PassParameters,
-			ERDGPassFlags::Raster,
-			[&View, PassParameters](FRDGAsyncTask, FRHICommandList& RHICmdList)
+		if (auto* Pass = View.ParallelMeshDrawCommandPasses[EMeshPass::DebugViewMode])
 		{
-			RHICmdList.SetViewport(View.ViewRect.Min.X, View.ViewRect.Min.Y, 0, View.ViewRect.Max.X, View.ViewRect.Max.Y, 1);
-			View.ParallelMeshDrawCommandPasses[EMeshPass::DebugViewMode].Draw(RHICmdList, &PassParameters->InstanceCullingDrawParams);
-		});
+			RDG_GPU_MASK_SCOPE(GraphBuilder, View.GPUMask);
+			RDG_EVENT_SCOPE_CONDITIONAL(GraphBuilder, Views.Num() > 1, "View%d", ViewIndex);
+
+			auto* PassParameters = GraphBuilder.AllocParameters<FDebugViewModePassParameters>();
+			PassParameters->View = View.GetShaderParameters();
+			PassParameters->Pass = CreateDebugViewModePassUniformBuffer(GraphBuilder, View, QuadOverdrawTexture);
+			PassParameters->RenderTargets = RenderTargets;
+
+			FScene* Scene = View.Family->Scene->GetRenderScene();
+			check(Scene != nullptr);
+
+			Pass->BuildRenderingCommands(GraphBuilder, Scene->GPUScene, PassParameters->InstanceCullingDrawParams);
+
+			GraphBuilder.AddPass(
+				{},
+				PassParameters,
+				ERDGPassFlags::Raster,
+				[&View, Pass, PassParameters](FRDGAsyncTask, FRHICommandList& RHICmdList)
+			{
+				RHICmdList.SetViewport(View.ViewRect.Min.X, View.ViewRect.Min.Y, 0, View.ViewRect.Max.X, View.ViewRect.Max.Y, 1);
+				Pass->Draw(RHICmdList, &PassParameters->InstanceCullingDrawParams);
+			});
+		}
 	}
 }
 
@@ -265,7 +267,7 @@ FDebugViewModePS::FDebugViewModePS(const FMeshMaterialShaderType::CompiledShader
 
 bool FDebugViewModePS::ShouldCompilePermutation(const FMeshMaterialShaderPermutationParameters& Parameters)
 {
-	return ShouldCompileDebugViewModeShader(Parameters);
+	return ShouldCompileDebugViewModeShaders(Parameters);
 }
 
 void FDebugViewModePS::ModifyCompilationEnvironment(const FMaterialShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
@@ -279,8 +281,7 @@ void FDebugViewModePS::ModifyCompilationEnvironment(const FMaterialShaderPermuta
 	TCHAR BufferRegister[] = { 'u', '0', 0 };
 	BufferRegister[1] += GetQuadOverdrawUAVIndex(Parameters.Platform);
 	OutEnvironment.SetDefine(TEXT("QUAD_BUFFER_REGISTER"), BufferRegister);
-	OutEnvironment.SetDefine(TEXT("OUTPUT_QUAD_OVERDRAW"), !FDataDrivenShaderPlatformInfo::GetIsLanguageMetal(Parameters.Platform));
-
+	OutEnvironment.SetDefine(TEXT("OUTPUT_QUAD_OVERDRAW"), SupportDebugViewShaderMode(DVSM_QuadComplexity, Parameters.Platform));
 
 	for (int i = 0; i < DVSM_MAX; ++i)
 	{
@@ -368,7 +369,6 @@ void FDebugViewModeMeshProcessor::AddMeshBatch(const FMeshBatch& RESTRICT MeshBa
 	const FMaterial* BatchMaterial = MaterialRenderProxy->GetMaterialNoFallback(FeatureLevel);
 	if (!BatchMaterial)
 	{
-		return;
 		return;
 	}
 
@@ -565,7 +565,7 @@ void FDebugViewModeImplementation::GetDebugViewModeShaderBindings(
 		const int32 AnalysisIndex = ViewModeParam >= 0 ? FMath::Clamp<int32>(ViewModeParam, 0, TEXSTREAM_MAX_NUM_TEXTURES_PER_MATERIAL - 1) : -1;
 		AnalysisParameter = FIntPoint(bOutputScales ? -1 : AnalysisIndex, bOutputScales ? 1 : 0);
 	}
-	else if (DebugViewMode == DVSM_RequiredTextureResolution || DebugViewMode == DVSM_VirtualTexturePendingMips)
+	else if (DebugViewMode == DVSM_RequiredTextureResolution)
 	{
 		int32 AnalysisIndex = INDEX_NONE;
 		int32 TextureResolution = 64;

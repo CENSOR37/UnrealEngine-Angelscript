@@ -50,12 +50,12 @@ namespace Metasound
 
 			SLATE_BEGIN_ARGS(SMetasoundActionMenu)
 				: _Graph(static_cast<UEdGraph*>(nullptr))
-				, _NewNodePosition(FVector2D::ZeroVector)
+				, _NewNodePosition(FVector2f::ZeroVector)
 				, _AutoExpandActionMenu(false)
 			{
 			}
 				SLATE_ARGUMENT(UEdGraph*, Graph)
-				SLATE_ARGUMENT(FVector2D, NewNodePosition)
+				SLATE_ARGUMENT(FDeprecateSlateVector2D, NewNodePosition)
 				SLATE_ARGUMENT(TArray<UEdGraphPin*>, DraggedFromPins)
 				SLATE_ARGUMENT(SGraphEditor::FActionMenuClosed, OnClosedCallback)
 				SLATE_ARGUMENT(bool, AutoExpandActionMenu)
@@ -82,7 +82,7 @@ namespace Metasound
 			bool bActionExecuted = false;
 
 			TArray<UEdGraphPin*> DraggedFromPins;
-			FVector2D NewNodePosition = FVector2D::ZeroVector;
+			FDeprecateSlateVector2D NewNodePosition = FVector2f::ZeroVector;
 
 			SGraphEditor::FActionMenuClosed OnClosedCallback;
 			FClosedReason OnCloseReasonCallback;

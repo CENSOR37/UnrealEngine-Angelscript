@@ -18,6 +18,9 @@
 #include "Misc/DataValidation.h"
 #endif // WITH_EDITOR
 
+#include "Components/SkeletalMeshComponent.h"
+#include "GameFramework/Character.h"
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PhysicsDrivenSwimmingMode)
 
 #define LOCTEXT_NAMESPACE "PhysicsDrivenSwimmingMode"
@@ -39,18 +42,46 @@ void UPhysicsDrivenSwimmingMode::UpdateConstraintSettings(Chaos::FCharacterGroun
 EDataValidationResult UPhysicsDrivenSwimmingMode::IsDataValid(FDataValidationContext& Context) const
 {
 	EDataValidationResult Result = Super::IsDataValid(Context);
-	const UClass* BackendClass = GetMoverComponent()->BackendClass;
-	if (BackendClass && !BackendClass->IsChildOf<UMoverNetworkPhysicsLiaisonComponent>())
-	{
-		Context.AddError(LOCTEXT("PhysicsMovementModeHasValidPhysicsLiaison", "Physics movement modes need to have a backend class that supports physics (UMoverNetworkPhysicsLiaisonComponent)."));
-		Result = EDataValidationResult::Invalid;
-	}
-		
+	PhysicsMovementModeUtils::ValidateBackendClass(GetMoverComponent(), Context, Result);
 	return Result;
 }
 #endif // WITH_EDITOR
 
-void UPhysicsDrivenSwimmingMode::OnSimulationTick(const FSimulationTickParams& Params, FMoverTickEndData& OutputState)
+void UPhysicsDrivenSwimmingMode::SetTargetHeightOverride(float InTargetHeight)
+{
+	TargetHeightOverride = InTargetHeight;
+	TargetHeight = InTargetHeight;
+}
+
+void UPhysicsDrivenSwimmingMode::ClearTargetHeightOverride()
+{
+	TargetHeightOverride.Reset();
+	
+	if (const ACharacter* CharacterOwner = GetTypedOuter<ACharacter>())
+	{
+		TargetHeight = -CharacterOwner->GetMesh()->GetRelativeLocation().Z;
+	}
+	else
+	{
+		TargetHeight = GetDefault<UPhysicsDrivenSwimmingMode>(GetClass())->TargetHeight;
+	}
+}
+
+void UPhysicsDrivenSwimmingMode::OnRegistered(const FName ModeName)
+{
+	Super::OnRegistered(ModeName);
+
+	if (TargetHeightOverride.IsSet())
+	{
+		TargetHeight = TargetHeightOverride.GetValue();
+	}
+	else if (const ACharacter* CharacterOwner = GetTypedOuter<ACharacter>())
+	{
+		TargetHeight = -CharacterOwner->GetMesh()->GetRelativeLocation().Z;
+	}
+}
+
+void UPhysicsDrivenSwimmingMode::SimulationTick_Implementation(const FSimulationTickParams& Params, FMoverTickEndData& OutputState)
 {
 	const UMoverComponent* MoverComp = GetMoverComponent();
 
@@ -70,7 +101,7 @@ void UPhysicsDrivenSwimmingMode::OnSimulationTick(const FSimulationTickParams& P
 
 	const float DeltaSeconds = Params.TimeStep.StepMs * 0.001f;
 
-	if (CharacterInputs->bIsJumpJustPressed && AttemptJump(SurfaceSwimmingWaterControlSettings.JumpMultiplier*CommonLegacySettings->JumpUpwardsSpeed, OutputState))
+	if (CharacterInputs && CharacterInputs->bIsJumpJustPressed && AttemptJump(SurfaceSwimmingWaterControlSettings.JumpMultiplier*CommonLegacySettings->JumpUpwardsSpeed, OutputState))
 	{
 		OutputState.MovementEndState.RemainingMs = Params.TimeStep.StepMs;
 		return;
@@ -98,14 +129,27 @@ void UPhysicsDrivenSwimmingMode::OnSimulationTick(const FSimulationTickParams& P
 	const float QueryDistance= 2.0f * PawnHalfHeight;
 	
 	UPhysicsMovementUtils::FloorSweep_Internal(StartingSyncState->GetLocation_WorldSpace(), StartingSyncState->GetVelocity_WorldSpace() * DeltaSeconds,
-		UpdatedPrimitive, UpDir, PawnRadius, QueryDistance, CommonLegacySettings->MaxWalkSlopeCosine, TargetHeight, FloorResult, WaterResult);
+		UpdatedPrimitive, UpDir, QueryRadius, QueryDistance, CommonLegacySettings->MaxWalkSlopeCosine, TargetHeight, FloorResult, WaterResult);
 
-	SimBlackboard->Set(CommonBlackboard::LastFloorResult, FloorResult);
-	SimBlackboard->Set(CommonBlackboard::LastWaterResult, WaterResult);
-	
 	if (WaterResult.IsSwimmableVolume())
 	{
-		const bool bIsWithinReach = FloorResult.FloorDist <= TargetHeight;
+		FUpdateWaterSplineDataParams SplineParams;
+		SplineParams.TargetImmersionDepth = CommonLegacySettings->SwimmingIdealImmersionDepth;
+		SplineParams.WaterVelocityDepthForMax = SurfaceSwimmingWaterControlSettings.WaterVelocityDepthForMax;
+		SplineParams.WaterVelocityMinMultiplier = SurfaceSwimmingWaterControlSettings.WaterVelocityMinMultiplier;
+		SplineParams.PlayerVelocity = StartingSyncState->GetVelocity_WorldSpace();
+		SplineParams.CapsuleHalfHeight = Params.MovingComps.MoverComponent->GetOwner()->GetSimpleCollisionHalfHeight();
+		SplineParams.PlayerLocation = StartingSyncState->GetLocation_WorldSpace();
+
+		UWaterMovementUtils::UpdateWaterSplineData(SplineParams, WaterResult);
+	}
+	
+	SimBlackboard->Set(CommonBlackboard::LastFloorResult, FloorResult);
+	SimBlackboard->Set(CommonBlackboard::LastWaterResult, WaterResult);
+
+	if (WaterResult.IsSwimmableVolume())
+	{
+		const bool bIsWithinReach = FloorResult.FloorDist <= TargetHeight + CommonLegacySettings->MaxStepHeight;
 		const bool bWalkTrigger = WaterResult.WaterSplineData.ImmersionDepth < CommonLegacySettings->SwimmingStopImmersionDepth;
 		const bool bFallTrigger = FMath::Clamp((WaterResult.WaterSplineData.ImmersionDepth + TargetHeight) / (2 * TargetHeight), -2.f, 2.f) < -1.f;
 	

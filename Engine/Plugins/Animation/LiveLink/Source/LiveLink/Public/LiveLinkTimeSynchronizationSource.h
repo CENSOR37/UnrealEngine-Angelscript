@@ -6,10 +6,12 @@
 #include "LiveLinkClient.h"
 #include "LiveLinkTimeSynchronizationSource.generated.h"
 
+#define UE_API LIVELINK_API
+
 struct FFrameRate;
 
-UCLASS(EditInlineNew)
-class LIVELINK_API ULiveLinkTimeSynchronizationSource : public UTimeSynchronizationSource
+UCLASS(MinimalAPI, EditInlineNew)
+class ULiveLinkTimeSynchronizationSource : public UTimeSynchronizationSource
 {
 	GENERATED_BODY()
 
@@ -33,17 +35,17 @@ private:
 
 public:
 
-	ULiveLinkTimeSynchronizationSource();
+	UE_API ULiveLinkTimeSynchronizationSource();
 
 	//~ Begin TimeSynchronizationSource API
-	virtual FFrameTime GetNewestSampleTime() const override;
-	virtual FFrameTime GetOldestSampleTime() const override;
-	virtual FFrameRate GetFrameRate() const override;
-	virtual bool IsReady() const override;
-	virtual bool Open(const FTimeSynchronizationOpenData& OpenData) override;
-	virtual void Start(const FTimeSynchronizationStartData& StartData) override;
-	virtual void Close() override;
-	virtual FString GetDisplayName() const override;
+	UE_API virtual FFrameTime GetNewestSampleTime() const override;
+	UE_API virtual FFrameTime GetOldestSampleTime() const override;
+	UE_API virtual FFrameRate GetFrameRate() const override;
+	UE_API virtual bool IsReady() const override;
+	UE_API virtual bool Open(const FTimeSynchronizationOpenData& OpenData) override;
+	UE_API virtual void Start(const FTimeSynchronizationStartData& StartData) override;
+	UE_API virtual void Close() override;
+	UE_API virtual FString GetDisplayName() const override;
 	//~ End TimeSynchronizationSource API
 
 private:
@@ -54,6 +56,4 @@ private:
 	void UpdateCachedState() const;
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif
+#undef UE_API

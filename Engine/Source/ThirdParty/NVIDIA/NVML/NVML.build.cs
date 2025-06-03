@@ -35,7 +35,7 @@ public class NVML : ModuleRules
 			DllName = "libNvmlWrapper.so";
 			AdditionalLibraryPath = Path.Combine(DllPath, DllName);
 		}
-		else if (Target.Platform == UnrealTargetPlatform.Win64)
+		else if (Target.Platform == UnrealTargetPlatform.Win64 && Target.Architecture != UnrealArch.Arm64)
 		{
 			DllPath = $"{ModuleDirectory}/Binaries/{Platform}/{ConfigFolder}/";
 			DllName = "NvmlWrapper.dll";
@@ -45,6 +45,8 @@ public class NVML : ModuleRules
 		// Add additional public lib for NVMLWrapper lib
 		if (AdditionalLibraryPath != "" && File.Exists(AdditionalLibraryPath))
 		{
+			PublicDependencyModuleNames.Add("IntelTBB");
+
 			PublicAdditionalLibraries.Add(AdditionalLibraryPath);
 		}
 

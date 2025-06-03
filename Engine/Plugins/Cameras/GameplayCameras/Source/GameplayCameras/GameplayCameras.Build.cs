@@ -9,6 +9,7 @@ public class GameplayCameras : ModuleRules
 	{
 		PublicDependencyModuleNames.AddRange(
 			new string[] {
+				"CameraCalibrationCore",
 				"CinematicCamera",
 				"Core",
 				"CoreUObject",
@@ -24,5 +25,13 @@ public class GameplayCameras : ModuleRules
 				"TraceLog"
 			}
 		);
+
+		if (Target.bBuildEditor)
+		{
+			PrivateDependencyModuleNames.AddRange(new string[]
+				{
+					"UnrealEd"
+				});
+		}
 	}
 }

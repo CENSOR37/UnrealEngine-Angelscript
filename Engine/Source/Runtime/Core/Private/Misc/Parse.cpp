@@ -31,27 +31,26 @@
 class ConsoleCommandLibrary
 {
 public:
-	ConsoleCommandLibrary(const FString& InPattern);
+	ConsoleCommandLibrary(FStringView InPrefix);
 
 	~ConsoleCommandLibrary();
 
-	void OnParseCommand(const TCHAR* Match)
+	void OnParseCommand(const TCHAR* Cmd)
 	{
-		// -1 to not take the "*" after the pattern into account
-		if(FCString::Strnicmp(Match, *Pattern, Pattern.Len() - 1) == 0)
+		if (FCString::Strnicmp(Cmd, Prefix.GetData(), Prefix.Len()) == 0)
 		{
-			KnownNames.Add(Match);
+			KnownNames.Add(Cmd);
 		}
 	}
 
-	const FString&		Pattern;
-	TSet<FString>		KnownNames;
+	FStringView   Prefix;
+	TSet<FString> KnownNames;
 };
 
 // 0 if gathering of names is deactivated
 ConsoleCommandLibrary* GConsoleCommandLibrary;
 
-ConsoleCommandLibrary::ConsoleCommandLibrary(const FString& InPattern) :Pattern(InPattern)
+ConsoleCommandLibrary::ConsoleCommandLibrary(FStringView InPrefix) : Prefix(InPrefix)
 {
 	// activate name gathering
 	GConsoleCommandLibrary = this;
@@ -65,14 +64,17 @@ ConsoleCommandLibrary::~ConsoleCommandLibrary()
 
 
 
-class FConsoleVariableDumpVisitor 
+class FConsoleCommandDumpVisitor
 {
 public:
-	// @param Name must not be 0
-	// @param " must not be 0
-	static void OnConsoleVariable(const TCHAR *Name, IConsoleObject* CVar,TSet<FString>* Sink)
+	/**
+	 * @param Name must not be null
+	 * @param Object must not be null
+	 * @param Sink must not be null
+	 */
+	static void OnConsoleObject(const TCHAR *Name, IConsoleObject* Object, TSet<FString>* Sink)
 	{
-		if(CVar->TestFlags(ECVF_Unregistered))
+		if (!Object->AsCommand() || Object->TestFlags(ECVF_Unregistered))
 		{
 			return;
 		}
@@ -83,18 +85,32 @@ public:
 
 bool ConsoleCommandLibrary_DumpLibrary(UWorld* InWorld, FExec& SubSystem, const FString& Pattern, FOutputDevice& Ar)
 {
-	ConsoleCommandLibrary LocalConsoleCommandLibrary(Pattern);
+	TStringBuilder<32> Prefix;
+	Prefix << FStringView(Pattern).LeftChop(1);
+	return ConsoleCommandLibrary_DumpLibrary(InWorld, SubSystem, *Prefix, Ar);
+}
 
-	FOutputDeviceNull Null;
+bool ConsoleCommandLibrary_DumpLibrary(UWorld* InWorld, FExec& SubSystem, const TCHAR* Prefix, FOutputDevice& Ar)
+{
+	// Install a global handler to scrape unregistered commands as FExec implementations call FParse::Command
+	ConsoleCommandLibrary LocalConsoleCommandLibrary(Prefix);
 
-	bool bExecuted = SubSystem.Exec( InWorld, *Pattern, Null);
-
+	// Gather unregistered commands
+	bool bExecuted = false;
 	{
-		IConsoleManager::Get().ForEachConsoleObjectThatStartsWith(
-			FConsoleObjectVisitor::CreateStatic(
-			&FConsoleVariableDumpVisitor::OnConsoleVariable,
-			&LocalConsoleCommandLibrary.KnownNames ) );
+ 		TStringBuilder<32> FakeCmd;
+		FakeCmd << Prefix << '*';
+
+		FOutputDeviceNull Null;
+		bExecuted = SubSystem.Exec(InWorld, *FakeCmd, Null);
 	}
+
+	// Gather registered commands
+	IConsoleManager::Get().ForEachConsoleObjectThatStartsWith(
+		FConsoleObjectVisitor::CreateStatic(
+			&FConsoleCommandDumpVisitor::OnConsoleObject,
+			&LocalConsoleCommandLibrary.KnownNames),
+		Prefix);
 
 	LocalConsoleCommandLibrary.KnownNames.Sort( TLess<FString>() );
 
@@ -106,7 +122,7 @@ bool ConsoleCommandLibrary_DumpLibrary(UWorld* InWorld, FExec& SubSystem, const 
 	}
 	Ar.Logf(TEXT(""));
 
-	// the pattern (e.g. Motion*) should not really trigger the execution
+	// the fake command (e.g. Motion*) should not really trigger the execution
 	if(bExecuted)
 	{
 		Ar.Logf(TEXT("ERROR: The function was supposed to only find matching commands but not have any side effect."));
@@ -118,19 +134,25 @@ bool ConsoleCommandLibrary_DumpLibrary(UWorld* InWorld, FExec& SubSystem, const 
 
 bool ConsoleCommandLibrary_DumpLibraryHTML(UWorld* InWorld, FExec& SubSystem, const FString& OutPath)
 {
-	const FString& Pattern(TEXT("*"));
-	ConsoleCommandLibrary LocalConsoleCommandLibrary(Pattern);
+	FStringView Prefix = TEXT("");
 
-	FOutputDeviceNull Null;
+	// Install a global handler to scrape unregistered commands as FExec implementations call FParse::Command
+	ConsoleCommandLibrary LocalConsoleCommandLibrary(Prefix);
 
-	bool bExecuted = SubSystem.Exec( InWorld, *LocalConsoleCommandLibrary.Pattern, Null);
-
+	// Gather unregistered commands
+	bool bExecuted = false;
 	{
-		IConsoleManager::Get().ForEachConsoleObjectThatStartsWith(
-			FConsoleObjectVisitor::CreateStatic(
-			&FConsoleVariableDumpVisitor::OnConsoleVariable,
-			&LocalConsoleCommandLibrary.KnownNames ) );
+		const TCHAR* FakeCmd = TEXT("*");
+
+		FOutputDeviceNull Null;
+		bExecuted = SubSystem.Exec(InWorld, FakeCmd, Null);
 	}
+
+	// Gather registered variables and commands
+	IConsoleManager::Get().ForEachConsoleObjectThatStartsWith(
+		FConsoleObjectVisitor::CreateStatic(
+			&FConsoleCommandDumpVisitor::OnConsoleObject,
+			&LocalConsoleCommandLibrary.KnownNames));
 
 	LocalConsoleCommandLibrary.KnownNames.Sort( TLess<FString>() );
 
@@ -314,6 +336,11 @@ bool FParse::Value(
 //
 bool FParse::Param( const TCHAR* Stream, const TCHAR* Param )
 {
+	if (*Param == '-' || *Param == '/')
+	{
+		++Param;
+	}
+
 	const TCHAR* Start = Stream;
 	if( *Stream )
 	{
@@ -818,17 +845,22 @@ void FParse::Next( const TCHAR** Stream )
 	// Upon exit, *Stream either points to valid Stream or a nul.
 }
 
+static bool IsDelimiterOrWhitespace(TCHAR Character, const TCHAR SingleCharacterDelimiter)
+{
+	return (SingleCharacterDelimiter == TEXT('\0') && FChar::IsWhitespace(Character))
+		|| (SingleCharacterDelimiter != TEXT('\0') && Character == SingleCharacterDelimiter);
+}
+
 //
 // Grab the next space-delimited (or SingleCharacterDelimiter-delimited) string from the input stream.
 // If quoted, gets entire quoted string.
 //
-bool FParse::Token( const TCHAR*& Str, TCHAR* Result, int32 MaxLen, bool UseEscape, const TCHAR SingleCharacterDelimiter/* = TEXT('\0')*/)
+bool FParse::Token(const TCHAR*& Str, TCHAR* Result, int32 MaxLen, bool bUseEscape, const TCHAR SingleCharacterDelimiter/* = TEXT('\0')*/)
 {
 	int32 Len=0;
 
 	// Skip preceeding delimiters (either spaces and tabs or custom delimiters)
-	while((SingleCharacterDelimiter == TEXT('\0') && (FChar::IsWhitespace(*Str)))
-		|| ((SingleCharacterDelimiter != TEXT('\0') && *Str == SingleCharacterDelimiter)))
+	while (IsDelimiterOrWhitespace(*Str, SingleCharacterDelimiter))
 	{
 		Str++;
 	}
@@ -837,24 +869,24 @@ bool FParse::Token( const TCHAR*& Str, TCHAR* Result, int32 MaxLen, bool UseEsca
 	{
 		// Get quoted string.
 		Str++;
-		while( *Str && *Str!=TEXT('"') && (Len+1)<MaxLen )
+		while (*Str && *Str != TEXT('"') && (Len + 1) < MaxLen)
 		{
-			TCHAR c = *Str++;
-			if( c==TEXT('\\') && UseEscape )
+			TCHAR Character = *Str++;
+			if (Character == TEXT('\\') && bUseEscape)
 			{
 				// Get escape.
-				c = *Str++;
-				if( !c )
+				Character = *Str++;
+				if (!Character)
 				{
 					break;
 				}
 			}
-			if( (Len+1)<MaxLen )
+			if ((Len + 1) < MaxLen)
 			{
-				Result[Len++] = c;
+				Result[Len++] = Character;
 			}
 		}
-		if( *Str==TEXT('"') )
+		if (*Str == TEXT('"'))
 		{
 			Str++;
 		}
@@ -874,16 +906,16 @@ bool FParse::Token( const TCHAR*& Str, TCHAR* Result, int32 MaxLen, bool UseEsca
 			}
 			if (!bInQuote)
 			{
-				if ((SingleCharacterDelimiter != TEXT('\0') && Character == SingleCharacterDelimiter)
-					|| (SingleCharacterDelimiter == TEXT('\0') && (FChar::IsWhitespace(Character))))
+				if (IsDelimiterOrWhitespace(Character, SingleCharacterDelimiter))
 				{
+					// Intentionally leave trailing delimiters unchanged
 					break;
 				}
 			}
 			Str++;
 
 			// Preserve escapes if they're in a quoted string (the check for " is in the else to let \" work as expected)
-			if (Character == TEXT('\\') && UseEscape && bInQuote)
+			if (Character == TEXT('\\') && bUseEscape && bInQuote)
 			{
 				if ((Len+1) < MaxLen)
 				{
@@ -912,12 +944,12 @@ bool FParse::Token( const TCHAR*& Str, TCHAR* Result, int32 MaxLen, bool UseEsca
 	return Len != 0;
 }
 
-bool FParse::Token( const TCHAR*& Str, FString& Arg, bool UseEscape, const TCHAR SingleCharacterDelimiter/* = TEXT('\0')*/)
+bool FParse::Token( const TCHAR*& Str, FString& Arg, bool bUseEscape, const TCHAR SingleCharacterDelimiter/* = TEXT('\0')*/)
 {
 	Arg.Reset();
 
-	// Skip preceeding spaces and tabs.
-	while( FChar::IsWhitespace(*Str) )
+	// Skip preceeding delimiters (either spaces and tabs or custom delimiters)
+	while (IsDelimiterOrWhitespace(*Str, SingleCharacterDelimiter))
 	{
 		Str++;
 	}
@@ -926,23 +958,23 @@ bool FParse::Token( const TCHAR*& Str, FString& Arg, bool UseEscape, const TCHAR
 	{
 		// Get quoted string.
 		Str++;
-		while( *Str && *Str != TCHAR('"') )
+		while (*Str && *Str != TEXT('"'))
 		{
-			TCHAR c = *Str++;
-			if( c==TEXT('\\') && UseEscape )
+			TCHAR Character = *Str++;
+			if (Character == TEXT('\\') && bUseEscape)
 			{
 				// Get escape.
-				c = *Str++;
-				if( !c )
+				Character = *Str++;
+				if (!Character)
 				{
 					break;
 				}
 			}
 
-			Arg += c;
+			Arg += Character;
 		}
 
-		if ( *Str == TEXT('"') )
+		if (*Str == TEXT('"'))
 		{
 			Str++;
 		}
@@ -962,8 +994,7 @@ bool FParse::Token( const TCHAR*& Str, FString& Arg, bool UseEscape, const TCHAR
 			}
 			if (!bInQuote)
 			{
-				if ((SingleCharacterDelimiter != TEXT('\0') && Character == SingleCharacterDelimiter)
-					|| (SingleCharacterDelimiter == TEXT('\0') && (FChar::IsWhitespace(Character))))
+				if (IsDelimiterOrWhitespace(Character, SingleCharacterDelimiter))
 				{
 					// Consume the delimiter. If it's whitespace this isn't critical since we'll consume it at the start
 					// of the next call to Token() but if it's not whitespace we won't, so we better do it now.
@@ -974,7 +1005,7 @@ bool FParse::Token( const TCHAR*& Str, FString& Arg, bool UseEscape, const TCHAR
 			Str++;
 
 			// Preserve escapes if they're in a quoted string (the check for " is in the else to let \" work as expected)
-			if (Character == TEXT('\\') && UseEscape && bInQuote)
+			if (Character == TEXT('\\') && bUseEscape && bInQuote)
 			{
 				Arg += Character;
 
@@ -1171,162 +1202,176 @@ bool FParse::Line(const TCHAR** Stream, FStringView& Result, bool bExact)
 }
 
 template<class T>
-bool ParseLineExtended(const TCHAR** Stream, T& Result, int32& LinesConsumed, bool bExact)
+bool ParseLineExtended(const TCHAR** InOutStream, T& Result, int32& LinesConsumed, FParse::ELineExtendedFlags Flags)
 {
+	const TCHAR* Stream = *InOutStream;
 	bool bGotStream = false;
 	bool bIsQuoted = false;
 	bool bIgnore = false;
 	int32 BracketDepth = 0;
 
+	const bool bBreakOnPipe = EnumHasAnyFlags(Flags, FParse::ELineExtendedFlags::BreakOnPipe);
+	const bool bHandleBracketMultiline = EnumHasAnyFlags(Flags, FParse::ELineExtendedFlags::AllowBracketedMultiline);
+	const bool bHandleEscapedMultiline = EnumHasAnyFlags(Flags, FParse::ELineExtendedFlags::AllowEscapedEOLMultiline);
+	const bool bHandleDoubleSlashComments = EnumHasAnyFlags(Flags, FParse::ELineExtendedFlags::SwallowDoubleSlashComments);
+	const bool bHandleSemicolonComments = EnumHasAnyFlags(Flags, FParse::ELineExtendedFlags::SwallowSemicolonComments);
+
 	Result.Reset();
 	LinesConsumed = 0;
 
-	while (**Stream != TEXT('\0') && ((**Stream != TEXT('\n') && **Stream != TEXT('\r')) || BracketDepth > 0))
+	auto IsLineBreak = [](const TCHAR* Str, bool bProcessPipeAsBreak) -> bool
+		{
+			return Str[0] == '\n' || Str[0] == '\r' || (bProcessPipeAsBreak && Str[0] == '|');
+		};
+
+	auto TryConsumeLineBreak = [](const TCHAR* Str, bool bProcessPipeAsBreak, int& NumChars, int& NumLines) -> bool
+		{
+			if (Str[0] == '\n' || Str[0] == '\r' || (bProcessPipeAsBreak && Str[0] == '|'))
+			{
+				NumChars = 1;
+				// pipes are breaks that don't count as multiplle lines
+				if (Str[0] == '|')
+				{
+					NumLines = 0;
+				}
+				else
+				{
+					NumLines = 1;
+					// look for a \r\n (or \n\r?) pair
+					if ((Str[1] == '\n' || Str[1] == '\r') && Str[0] != Str[1])
+					{
+						NumChars = 2;
+					}
+				}
+
+				return true;
+			}
+			NumChars = 0;
+			NumLines = 0;
+			return false;
+		};
+
+	while (Stream[0] != '\0' && (!IsLineBreak(Stream, bBreakOnPipe && !bIsQuoted) || BracketDepth > 0))
 	{
-		// Start of comments.
-		if (!bIsQuoted && !bExact && (*Stream)[0] == TEXT('/') && (*Stream)[1] == TEXT('/'))
+		// look for unquoted comments
+		if (!bIsQuoted && 
+			((bHandleDoubleSlashComments && Stream[0] == '/' && Stream[1] == '/') || 
+			(bHandleSemicolonComments && Stream[0] == ';')))
 		{
 			bIgnore = true;
 		}
 
-		// Command chaining.
-		if (!bIsQuoted && !bExact && **Stream == TEXT('|'))
-		{
-			break;
-		}
-
 		bGotStream = true;
 
-		// bracketed line break
-		if (**Stream == TEXT('\n') || **Stream == TEXT('\r'))
+		// process "allowed" line breaks (ones inside {} or after a \)
+		int NumChars, NumLines;
+		if ((bHandleBracketMultiline && BracketDepth > 0 && TryConsumeLineBreak(Stream, false, NumChars, NumLines)) ||
+			(bHandleEscapedMultiline && Stream[0] == '\\' && TryConsumeLineBreak(Stream + 1, false, NumChars, NumLines)))
 		{
-			checkSlow(BracketDepth > 0);
+			Result += TEXT(' ');
+			LinesConsumed += NumLines;
+			if (Stream[0] == '\\')
+			{
+				Stream++;
+			}
+			Stream += NumChars;
 
-			Result += TEXT(' ');
-			LinesConsumed++;
-			(*Stream)++;
-			if (**Stream == TEXT('\n') || **Stream == TEXT('\r'))
-			{
-				(*Stream)++;
-			}
-		}
-		// allow line break if the end of the line is a backslash
-		else if (!bIsQuoted && (*Stream)[0] == TEXT('\\') && ((*Stream)[1] == TEXT('\n') || (*Stream)[1] == TEXT('\r')))
-		{
-			Result += TEXT(' ');
-			LinesConsumed++;
-			(*Stream) += 2;
-			if (**Stream == TEXT('\n') || **Stream == TEXT('\r'))
-			{
-				(*Stream)++;
-			}
 		}
 		// check for starting or ending brace
-		else if (!bIsQuoted && **Stream == TEXT('{'))
+		else if (bHandleBracketMultiline && !bIsQuoted && Stream[0] == '{')
 		{
 			BracketDepth++;
-			(*Stream)++;
+			Stream++;
 		}
-		else if (!bIsQuoted && **Stream == TEXT('}') && BracketDepth > 0)
+		else if (!bIsQuoted && Stream[0] == '}' && BracketDepth > 0)
 		{
 			BracketDepth--;
-			(*Stream)++;
+			Stream++;
 		}
 		// specifically consume escaped backslashes and quotes within quoted strings
-		else if (bIsQuoted && !bIgnore && (*Stream)[0] == TEXT('\\') && ( (*Stream)[1] == TEXT('\"') || (*Stream)[1] == TEXT('\\') ))
+		else if (bIsQuoted && !bIgnore && Stream[0] == '\\' && (Stream[1] == '\"' || Stream[1] == '\\'))
 		{
-			Result += FStringView(*Stream, 2);
-			(*Stream) += 2;
+			Result += FStringView(Stream, 2);
+			Stream += 2;
 		}
 		else
 		{
-			bIsQuoted = bIsQuoted ^ (**Stream == TEXT('\"'));
+			bIsQuoted = bIsQuoted ^ (Stream[0] == '\"');
 
 			// Got stuff.
 			if (!bIgnore)
 			{
-				Result += *((*Stream)++);
+				Result += *(Stream++);
 			}
 			else
 			{
-				(*Stream)++;
+				Stream++;
 			}
 		}
 	}
-	if (**Stream == 0)
+
+	if (Stream[0] == '\0')
 	{
 		if (bGotStream)
 		{
 			LinesConsumed++;
 		}
 	}
-	else if (bExact)
+	else 
 	{
-		// Eat up exactly one CR/LF.
-		if (**Stream == TEXT('\r') || **Stream == TEXT('\n'))
+
+		// start eating up line breaks (\r, \n, \r\n, maybe |)
+		int NumChars, NumLines;
+		while (TryConsumeLineBreak(Stream, bBreakOnPipe, NumChars, NumLines))
 		{
-			LinesConsumed++;
-			if (**Stream == TEXT('\r'))
+			// move past the line break
+			Stream += NumChars;
+			// count lines
+			LinesConsumed += NumLines;
+
+			// if we aren't eating up extra lines, then just stop after one
+			if (!EnumHasAnyFlags(Flags, FParse::ELineExtendedFlags::SwallowExtraEOLs))
 			{
-				(*Stream)++;
-			}
-			if (**Stream == TEXT('\n'))
-			{
-				(*Stream)++;
+				break;
 			}
 		}
 	}
-	else
-	{
-		// Eat up all CR/LF's.
-		while (**Stream == TEXT('\n') || **Stream == TEXT('\r') || **Stream == TEXT('|'))
-		{
-			if (**Stream != TEXT('|'))
-			{
-				LinesConsumed++;
-			}
-			if (((*Stream)[0] == TEXT('\n') && (*Stream)[1] == TEXT('\r')) || ((*Stream)[0] == TEXT('\r') && (*Stream)[1] == TEXT('\n')))
-			{
-				(*Stream)++;
-			}
-			(*Stream)++;
-		}
-	}
 
-	return **Stream != TEXT('\0') || bGotStream;
+	*InOutStream = Stream;
+	return **InOutStream != '\0' || bGotStream;
 }
 
-bool FParse::LineExtended(const TCHAR** Stream, FString& Result, int32& LinesConsumed, bool bExact)
+bool FParse::LineExtended(const TCHAR** Stream, FString& Result, int32& LinesConsumed, ELineExtendedFlags Flags)
 {
-	return ParseLineExtended(Stream, Result, LinesConsumed, bExact);
+	return ParseLineExtended(Stream, Result, LinesConsumed, Flags);
 }
 
-bool FParse::LineExtended(const TCHAR** Stream, FStringBuilderBase& Result, int32& LinesConsumed, bool bExact)
+bool FParse::LineExtended(const TCHAR** Stream, FStringBuilderBase& Result, int32& LinesConsumed, ELineExtendedFlags Flags)
 {
-	return ParseLineExtended(Stream, Result, LinesConsumed, bExact);
+	return ParseLineExtended(Stream, Result, LinesConsumed, Flags);
 }
 
-uint32 FParse::HexNumber(const TCHAR* HexString)
+uint32 FParse::HexNumber(FStringView HexString)
 {
 	uint32 Ret = 0;
 
-	while (*HexString)
+	for (const TCHAR HexChar : HexString)
 	{
 		Ret *= 16;
-		Ret += FParse::HexDigit(*HexString++);
+		Ret += FParse::HexDigit(HexChar);
 	}
 
 	return Ret;
 }
 
-uint64 FParse::HexNumber64(const TCHAR* HexString)
+uint64 FParse::HexNumber64(FStringView HexString)
 {
 	uint64 Ret = 0;
 
-	while (*HexString)
+	for (const TCHAR HexChar : HexString)
 	{
 		Ret *= 16;
-		Ret += FParse::HexDigit(*HexString++);
+		Ret += FParse::HexDigit(HexChar);
 	}
 
 	return Ret;
@@ -1346,6 +1391,115 @@ bool FParse::SchemeNameFromURI(const TCHAR* URI, FString& OutSchemeName)
 			return false;
 		}
 	}
+}
+
+static TCHAR GetCloseBracketCharacterForOpenBracket(TCHAR Character)
+{
+	switch (Character)
+	{
+	case TEXT('('):	return TEXT(')');
+	case TEXT('['):	return TEXT(']');
+	case TEXT('{'):	return TEXT('}');
+	default:		return TEXT('\0'); // no match
+	}
+}
+
+bool FParse::Expression(const TCHAR*& Str, FString& OutExpression, bool bUseEscape, const TCHAR SingleCharacterDelimiter/* = TEXT('\0')*/)
+{
+	OutExpression.Reset();
+
+	const TCHAR* OriginalStr = Str;
+
+	// Skip preceeding delimiters (either spaces and tabs or custom delimiters)
+	while (IsDelimiterOrWhitespace(*Str, SingleCharacterDelimiter))
+	{
+		Str++;
+	}
+
+	if (*Str == TEXT('"'))
+	{
+		// Forward to Token() to get quoted string.
+		return FParse::Token(Str, OutExpression, bUseEscape, SingleCharacterDelimiter);
+	}
+
+	// Get unquoted string (that might contain a quoted part, which will be left intact).
+	// For example, -ARG="foo bar baz", will be treated as one token, with quotes intact
+	bool bInQuote = false;
+	TArray<TCHAR> BracketStack;
+
+	while (1)
+	{
+		TCHAR Character = *Str;
+		if (Character == 0)
+		{
+			break;
+		}
+		if (!bInQuote)
+		{
+			// Increase and decrease bracket level but we don't care about matching pairs.
+			// This is only to isolate delimiters, not to provide syntax validation.
+			if (Character == TEXT('(') || Character == TEXT('[') || Character == TEXT('{'))
+			{
+				BracketStack.Add(Character);
+			}
+			else if (Character == TEXT(')') || Character == TEXT(']') || Character == TEXT('}'))
+			{
+				if (BracketStack.IsEmpty())
+				{
+					// If bracket stack is empty, interpret closing bracket as delimiter when parsed as interleaved expression.
+					// Example: "A=(B=(C,D))"
+					//              ^      ^__ This bracket ends parsing the expression "B=(C,D)"
+					//              |__ Start position
+					break;
+				}
+				if (GetCloseBracketCharacterForOpenBracket(BracketStack.Top()) != Character)
+				{
+					// Could not match closing bracket with previous open bracket
+					break;
+				}
+				BracketStack.Pop();
+			}
+
+			if (BracketStack.IsEmpty())
+			{
+				if (IsDelimiterOrWhitespace(Character, SingleCharacterDelimiter))
+				{
+					// Intentionally leave trailing delimiters unchanged
+					break;
+				}
+			}
+		}
+		Str++;
+
+		// Preserve escapes if they're in a quoted string (the check for " is in the else to let \" work as expected)
+		if (Character == TEXT('\\') && bUseEscape && bInQuote)
+		{
+			OutExpression += Character;
+
+			Character = *Str;
+			if (!Character)
+			{
+				break;
+			}
+			Str++;
+		}
+		else if (Character == TEXT('"'))
+		{
+			bInQuote = !bInQuote;
+		}
+
+		OutExpression += Character;
+	}
+
+	// If brackets or quotation marks are not balanced, return false as parsing has failed and reset the input string
+	if (!BracketStack.IsEmpty() || bInQuote)
+	{
+		Str = OriginalStr;
+		OutExpression.Reset();
+		return false;
+	}
+
+	return OutExpression.Len() > 0;
 }
 
 
@@ -1386,8 +1540,79 @@ bool FParseLineExtendedTest::RunTest(const FString& Parameters)
 		Result.Reset();
 
 		const TCHAR* Stream = Tests[Index];
-		bool bSuccess = FParse::LineExtended(&Stream, Result, LinesConsumed, false);
+		bool bSuccess = FParse::LineExtended(&Stream, Result, LinesConsumed, FParse::ELineExtendedFlags::OldDefaultMode);
 		TestTrue(*FString::Printf(TEXT("Expecting parsed line [%s] to be [%s]. Result was [%s]."), Tests[Index], Expected[Index], *Result), bSuccess && Result == Expected[Index]);
+	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FParseExpressionSimpleTest, "System.Core.Misc.ParseExpressionSimple", EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::SmokeFilter)
+bool FParseExpressionSimpleTest::RunTest(const FString& Parameters)
+{
+	const TCHAR* Tests[] =
+	{
+		TEXT("Test string"),                                    // Normal string
+		TEXT("{Test string}"),                                  // Braced string
+		TEXT("\"Test string\""),                                // Quoted string -> quotation marks will be trimmed
+		TEXT("\"Test \\\"string\\\"\""),                        // Quoted string w/ escaped quotes
+		TEXT("a=\"Test\",b=\"Test\""),                          // Quoted value list -> quotation marks are left in tact
+		TEXT("a=\"Test\\\\\",b=\"{Test}\""),                    // Quoted value list w/ escaped backslash preceeding closing quote
+		TEXT("a=\"Test\\\\\\\" String\",b=\"{Test}\""),         // Quoted value list w/ escaped backslash preceeding escaped quote
+		TEXT("Test=(Inner=\"{content}\")"),                     // Nested value list
+		TEXT("Test=(Inner=\"{content}\",Inner2=[\"{{{{\"])"),   // Double nested value list
+		TEXT("B=(C,D))"),                                       // Trailing brackets when parsed from interleaved expressions, e.g. "A=(B=(C,D))"
+		TEXT("(Inner=\"{content}\",Inner2=[\"{{{{\"]"),         // Failed expression due to unbalanced brackets
+		TEXT(")Inner("),                                        // Failed expression due to wrong bracket orientation
+		TEXT("([MismatchedBrackets)]"),                         // Failed expression due to mismatched brackets
+	};
+
+	struct FParseExpressionExpectedTestResult
+	{
+		bool bSuccess;
+		const TCHAR Delimiter;
+		TArray<const TCHAR*> ExpectedExpressions;
+	};
+
+	const FParseExpressionExpectedTestResult ExpectedResults[] =
+	{
+		FParseExpressionExpectedTestResult{ true, TEXT(' '), { TEXT("Test"), TEXT("string") } },
+		FParseExpressionExpectedTestResult{ true, TEXT(' '), { TEXT("{Test string}") } },
+		FParseExpressionExpectedTestResult{ true, TEXT(' '), { TEXT("Test string") } },
+		FParseExpressionExpectedTestResult{ true, TEXT(' '), { TEXT("Test \"string\"") } },
+		FParseExpressionExpectedTestResult{ true, TEXT(','), { TEXT("a=\"Test\""), TEXT("b=\"Test\"") } },
+		FParseExpressionExpectedTestResult{ true, TEXT(','), { TEXT("a=\"Test\\\\\""), TEXT("b=\"{Test}\"") } },
+		FParseExpressionExpectedTestResult{ true, TEXT(','), { TEXT("a=\"Test\\\\\\\" String\""), TEXT("b=\"{Test}\"") } },
+		FParseExpressionExpectedTestResult{ true, TEXT('='), { TEXT("Test"), TEXT("(Inner=\"{content}\")") } },
+		FParseExpressionExpectedTestResult{ true, TEXT('='), { TEXT("Test"), TEXT("(Inner=\"{content}\",Inner2=[\"{{{{\"])") } },
+		FParseExpressionExpectedTestResult{ true, TEXT('='), { TEXT("B"), TEXT("(C,D)")}},
+		FParseExpressionExpectedTestResult{ false, TEXT('='), { } },
+		FParseExpressionExpectedTestResult{ false, TEXT('\0'), { } },
+		FParseExpressionExpectedTestResult{ false, TEXT('\0'), { } },
+	};
+
+	FString Result;
+	for (int32 TestIndex = 0; TestIndex < UE_ARRAY_COUNT(ExpectedResults); ++TestIndex)
+	{
+		const TCHAR* Stream = Tests[TestIndex];
+		const FParseExpressionExpectedTestResult& Expected = ExpectedResults[TestIndex];
+		if (Expected.bSuccess)
+		{
+			for (int32 ExpressionIndex = 0; ExpressionIndex < Expected.ExpectedExpressions.Num(); ++ExpressionIndex)
+			{
+				Result.Reset();
+				const TCHAR* ExpectedExpression = Expected.ExpectedExpressions[ExpressionIndex];
+				bool bSuccess = FParse::Expression(Stream, Result, true, Expected.Delimiter);
+				TestTrue(*FString::Printf(TEXT("Expecting parsed expression [%s] %d/%d to be [%s]. Result was [%s]."),
+					Tests[TestIndex], ExpressionIndex + 1, Expected.ExpectedExpressions.Num(), ExpectedExpression, *Result), bSuccess && Result == ExpectedExpression);
+			}
+		}
+		else
+		{
+			Result.Reset();
+			bool bSuccess = FParse::Expression(Stream, Result, true, Expected.Delimiter);
+			TestFalse(*FString::Printf(TEXT("Expecting parsed expression [%s] to fail. Result was [%s]."), Tests[TestIndex], *Result), bSuccess);
+		}
 	}
 
 	return true;

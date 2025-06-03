@@ -38,6 +38,7 @@
 #include "Engine/SCS_Node.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "UnrealEngine.h"
+#include "SceneRenderBuilderInterface.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(SceneCaptureComponent)
 
@@ -45,9 +46,6 @@
 
 static TMultiMap<TWeakObjectPtr<UWorld>, TWeakObjectPtr<USceneCaptureComponent> > SceneCapturesToUpdateMap;
 static FCriticalSection SceneCapturesToUpdateMapCS;
-
-// Tracks the latest frame a scene capture was rendered
-static uint64 GSceneCaptureLatestRenderedFrame = INDEX_NONE;
 
 static TAutoConsoleVariable<bool> CVarSCOverrideOrthographicTilingValues(
 	TEXT("r.SceneCapture.OverrideOrthographicTilingValues"),
@@ -448,17 +446,6 @@ void USceneCaptureComponent::UpdateShowFlags()
 	}
 }
 
-bool USceneCaptureComponent::SetFrameUpdated()
-{
-	bool bFirstCaptureThisFrame = GFrameCounter != GSceneCaptureLatestRenderedFrame;
-	bool bRepeatOfThisCapture = GFrameCounter == FrameUpdated;
-	GSceneCaptureLatestRenderedFrame = GFrameCounter;
-	FrameUpdated = GFrameCounter;
-
-	// We consider this a "multiple" capture if it's not the first capture this frame, and not a repeat of the same capture.
-	return !bFirstCaptureThisFrame && !bRepeatOfThisCapture;
-}
-
 #if WITH_EDITOR
 
 bool USceneCaptureComponent::CanEditChange(const FProperty* InProperty) const
@@ -521,11 +508,12 @@ void USceneCaptureComponent::Serialize(FArchive& Ar)
 
 void USceneCaptureComponent::UpdateDeferredCaptures(FSceneInterface* Scene)
 {
-	TArray<const FSceneViewFamily*> EmptyViewFamilies;
-	SceneCaptureUpdateDeferredCapturesInternal(Scene, EmptyViewFamilies);
+	TUniquePtr<ISceneRenderBuilder> SceneRenderBuilder = ISceneRenderBuilder::Create(Scene);
+	SceneCaptureUpdateDeferredCapturesInternal(Scene, {}, *SceneRenderBuilder);
+	SceneRenderBuilder->Execute();
 }
 
-void SceneCaptureUpdateDeferredCapturesInternal(FSceneInterface* Scene, TArray<const FSceneViewFamily*>& InOutViewFamilies)
+void SceneCaptureUpdateDeferredCapturesInternal(FSceneInterface* Scene, TConstArrayView<const FSceneViewFamily*> ViewFamilies, ISceneRenderBuilder& SceneRenderBuilder)
 {
 	FScopeLock ScopeLock(&SceneCapturesToUpdateMapCS);
 	UWorld* World = Scene->GetWorld();
@@ -540,7 +528,7 @@ void SceneCaptureUpdateDeferredCapturesInternal(FSceneInterface* Scene, TArray<c
 	SceneCapturesToUpdateMap.MultiFind(World, SceneCapturesToUpdate);
 
 	const FSceneViewFamily* MainViewFamily = nullptr;
-	for (const FSceneViewFamily* Family : InOutViewFamilies)
+	for (const FSceneViewFamily* Family : ViewFamilies)
 	{
 		if (Family->bIsMainViewFamily)
 		{
@@ -592,7 +580,7 @@ void SceneCaptureUpdateDeferredCapturesInternal(FSceneInterface* Scene, TArray<c
 				((USceneCaptureComponent2D*)Component.Get())->MainViewFamily = MainViewFamily;
 			}
 
-			Component->UpdateSceneCaptureContents(Scene);
+			Component->UpdateSceneCaptureContents(Scene, SceneRenderBuilder);
 
 			if (bIsCaptureComponent2D)
 			{
@@ -641,6 +629,9 @@ USceneCaptureComponent2D::USceneCaptureComponent2D(const FObjectInitializer& Obj
 {
 	FOVAngle = 90.0f;
 
+	FirstPersonFieldOfView = 90.0f;
+	FirstPersonScale = 1.0f;
+
 	OrthoWidth = DEFAULT_ORTHOWIDTH;
 	bAutoCalculateOrthoPlanes = true;
 	AutoPlaneShift = 0.0f;
@@ -662,14 +653,22 @@ USceneCaptureComponent2D::USceneCaptureComponent2D(const FObjectInitializer& Obj
 	CustomProjectionMatrix.SetIdentity();
 	ClipPlaneNormal = FVector(0, 0, 1);
 	bCameraCutThisFrame = false;
+	bEnableFirstPersonFieldOfView = false;
+	bEnableFirstPersonScale = false;
 	bConsiderUnrenderedOpaquePixelAsFullyTranslucent = false;
 
 	bMainViewFamily = false;
 	bMainViewResolution = false;
 	bMainViewCamera = false;
+	bInheritMainViewCameraPostProcessSettings = false;
 	bIgnoreScreenPercentage = false;
 	
 	TileID = 0;
+
+	// Update default post-processing values to reflect default values (previously and still) applied in code.
+	PostProcessSettings.DynamicGlobalIlluminationMethod = EDynamicGlobalIlluminationMethod::None;
+	PostProcessSettings.ReflectionMethod = EReflectionMethod::None;
+	PostProcessSettings.LumenSurfaceCacheResolution = 0.5f;
 
 	// Legacy initialization.
 	{
@@ -681,7 +680,7 @@ USceneCaptureComponent2D::USceneCaptureComponent2D(const FObjectInitializer& Obj
 		ShowFlags.MotionBlur = false;
 
 #if WITH_EDITORONLY_DATA
-		if (!IsRunningCommandlet())
+		if (!IsRunningCommandlet() && !IsTemplate())
 		{
 			static ConstructorHelpers::FObjectFinder<UStaticMesh> EditorMesh(TEXT("/Engine/EditorMeshes/MatineeCam_SM"));
 			CaptureMesh = EditorMesh.Object;
@@ -772,6 +771,9 @@ void USceneCaptureComponent2D::SetCameraView(const FMinimalViewInfo& DesiredView
 	FOVAngle = DesiredView.FOV;
 	ProjectionType = DesiredView.ProjectionMode;
 	OrthoWidth = DesiredView.OrthoWidth;
+
+	FirstPersonFieldOfView = DesiredView.FirstPersonFOV;
+	FirstPersonScale = DesiredView.FirstPersonScale;
 }
 
 void USceneCaptureComponent2D::GetCameraView(float DeltaTime, FMinimalViewInfo& OutMinimalViewInfo)
@@ -788,6 +790,9 @@ void USceneCaptureComponent2D::GetCameraView(float DeltaTime, FMinimalViewInfo& 
 	OutMinimalViewInfo.AutoPlaneShift = AutoPlaneShift;
 	OutMinimalViewInfo.bUpdateOrthoPlanes = bUpdateOrthoPlanes;
 	OutMinimalViewInfo.bUseCameraHeightAsViewTarget = bUseCameraHeightAsViewTarget;
+	OutMinimalViewInfo.FirstPersonFOV = bEnableFirstPersonFieldOfView ? FirstPersonFieldOfView : OutMinimalViewInfo.FOV;
+	OutMinimalViewInfo.FirstPersonScale = bEnableFirstPersonScale ? FirstPersonScale : 1.0f;
+	OutMinimalViewInfo.bUseFirstPersonParameters = bEnableFirstPersonFieldOfView || bEnableFirstPersonScale;
 
 	OutMinimalViewInfo.ApplyOverscan(Overscan);
 	
@@ -822,7 +827,10 @@ void USceneCaptureComponent2D::CaptureScene()
 
 		// We must push any deferred render state recreations before causing any rendering to happen, to make sure that deleted resource references are updated
 		World->SendAllEndOfFrameUpdates();
-		UpdateSceneCaptureContents(World->Scene);
+
+		TUniquePtr<ISceneRenderBuilder> SceneRenderBuilder = ISceneRenderBuilder::Create(World->Scene);
+		UpdateSceneCaptureContents(World->Scene, *SceneRenderBuilder);
+		SceneRenderBuilder->Execute();
 	}
 
 	if (bCaptureEveryFrame)
@@ -942,15 +950,23 @@ void USceneCaptureComponent2D::PostEditChangeProperty(FPropertyChangedEvent& Pro
 void USceneCaptureComponent2D::Serialize(FArchive& Ar)
 {
 	Ar.UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID);
+	Ar.UsingCustomVersion(FUE5ReleaseStreamObjectVersion::GUID);
+
 	if (Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::OrthographicCameraDefaultSettings)
 	{
 		OrthoWidth = 512.0f;
 	}
 
-	Ar.UsingCustomVersion(FUE5ReleaseStreamObjectVersion::GUID);
 	if (Ar.CustomVer(FUE5ReleaseStreamObjectVersion::GUID) < FUE5ReleaseStreamObjectVersion::OrthographicAutoNearFarPlane)
 	{
 		bAutoCalculateOrthoPlanes = false;
+	}
+
+	if (Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::SceneCaptureDefaultSettings
+		&& !GetArchetype()->IsInBlueprint())
+	{
+		// For backwards compatibility, we must preserve the old defaults that do not reflect code overrides in SetupViewFamilyForSceneCapture.
+		PostProcessSettings = FPostProcessSettings::GetDefault();
 	}
 
 	Super::Serialize(Ar);
@@ -979,9 +995,9 @@ void USceneCaptureComponent2D::Serialize(FArchive& Ar)
 	}
 }
 
-void USceneCaptureComponent2D::UpdateSceneCaptureContents(FSceneInterface* Scene)
+void USceneCaptureComponent2D::UpdateSceneCaptureContents(FSceneInterface* Scene, ISceneRenderBuilder& SceneRenderBuilder)
 {
-	Scene->UpdateSceneCaptureContents(this);
+	Scene->UpdateSceneCaptureContents(this, SceneRenderBuilder);
 }
 
 bool USceneCaptureComponent2D::GetEnableOrthographicTiling() const
@@ -1134,7 +1150,7 @@ UPlanarReflectionComponent::UPlanarReflectionComponent(const FObjectInitializer&
 	PlanarReflectionId = NextPlanarReflectionId;
 
 #if WITH_EDITORONLY_DATA
-	if (!IsRunningCommandlet())
+	if (!IsRunningCommandlet() && !IsTemplate())
 	{
 		static ConstructorHelpers::FObjectFinder<UStaticMesh> EditorMesh(TEXT("/Engine/EditorMeshes/PlanarReflectionPlane.PlanarReflectionPlane"));
 		CaptureMesh = EditorMesh.Object;
@@ -1219,10 +1235,7 @@ bool UPlanarReflectionComponent::ShouldComponentAddToScene() const
 {
 	bool bSceneAdd = USceneComponent::ShouldComponentAddToScene();
 
-	ERHIFeatureLevel::Type FeatureLevel = GetScene() ? GetScene()->GetFeatureLevel() : ERHIFeatureLevel::SM5;
-
-	// The PlanarReflectionComponent should not be added to scene if it is used only for mobile pixel projected reflection
-	return bSceneAdd && (FeatureLevel <= ERHIFeatureLevel::ES3_1 || GetMobilePlanarReflectionMode() != EMobilePlanarReflectionMode::MobilePPRExclusive);
+	return bSceneAdd;
 }
 
 #if WITH_EDITOR
@@ -1297,8 +1310,19 @@ USceneCaptureComponentCube::USceneCaptureComponentCube(const FObjectInitializer&
 	bTickInEditor = true;
 	bCaptureRotation = false;
 
+	// default to full blend weight..
+	PostProcessBlendWeight = 1.0f;
+
+	// Update default post-processing values to reflect default values (previously and still) applied in code.
+	PostProcessSettings.DynamicGlobalIlluminationMethod = EDynamicGlobalIlluminationMethod::None;
+	PostProcessSettings.ReflectionMethod = EReflectionMethod::None;
+	PostProcessSettings.LumenSurfaceCacheResolution = 0.5f;
+	PostProcessSettings.VignetteIntensity = 0.0f;
+	PostProcessSettings.LumenReflectionsScreenTraces = 0;
+	PostProcessSettings.LumenFinalGatherScreenTraces = 0;
+
 #if WITH_EDITORONLY_DATA
-	if (!IsRunningCommandlet())
+	if (!IsRunningCommandlet() && !IsTemplate())
 	{
 		static ConstructorHelpers::FObjectFinder<UStaticMesh> EditorMesh(TEXT("/Engine/EditorMeshes/MatineeCam_SM"));
 		CaptureMesh = EditorMesh.Object;
@@ -1425,8 +1449,11 @@ void USceneCaptureComponentCube::CaptureScene()
 
 		// We must push any deferred render state recreations before causing any rendering to happen, to make sure that deleted resource references are updated
 		World->SendAllEndOfFrameUpdates();
-		UpdateSceneCaptureContents(World->Scene);
-	}	
+
+		TUniquePtr<ISceneRenderBuilder> SceneRenderBuilder = ISceneRenderBuilder::Create(World->Scene);
+		UpdateSceneCaptureContents(World->Scene, *SceneRenderBuilder);
+		SceneRenderBuilder->Execute();
+	}
 
 	if (bCaptureEveryFrame)
 	{
@@ -1434,9 +1461,23 @@ void USceneCaptureComponentCube::CaptureScene()
 	}
 }
 
-void USceneCaptureComponentCube::UpdateSceneCaptureContents(FSceneInterface* Scene)
+void USceneCaptureComponentCube::UpdateSceneCaptureContents(FSceneInterface* Scene, ISceneRenderBuilder& SceneRenderBuilder)
 {
-	Scene->UpdateSceneCaptureContents(this);
+	Scene->UpdateSceneCaptureContents(this, SceneRenderBuilder);
+}
+
+void USceneCaptureComponentCube::Serialize(FArchive& Ar)
+{
+	Ar.UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID);
+
+	if (Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::SceneCaptureDefaultSettings
+		&& !GetArchetype()->IsInBlueprint())
+	{
+		// For backwards compatibility, we must preserve the old defaults that do not reflect code overrides in SetupViewFamilyForSceneCapture.
+		PostProcessSettings = FPostProcessSettings::GetDefault();
+	}
+
+	Super::Serialize(Ar);
 }
 
 #if WITH_EDITOR

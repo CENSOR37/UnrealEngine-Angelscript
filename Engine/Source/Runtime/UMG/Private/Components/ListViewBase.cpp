@@ -197,6 +197,7 @@ void UListViewBase::SynchronizeProperties()
 		MyTableViewBase->SetAllowOverscroll(AllowOverscroll ? EAllowOverscroll::Yes : EAllowOverscroll::No);
 		MyTableViewBase->SetFixedLineScrollOffset(bEnableFixedLineOffset ? TOptional<double>(FixedLineScrollOffset) : TOptional<double>());
 		MyTableViewBase->SetWheelScrollMultiplier(GetGlobalScrollAmount() * WheelScrollMultiplier);
+		MyTableViewBase->SetSelectItemOnNavigation(bSelectItemOnNavigation);
 	}
 
 #if WITH_EDITORONLY_DATA
@@ -255,7 +256,11 @@ void UListViewBase::FinishGeneratingEntry(UUserWidget& GeneratedEntry)
 		{
 			if (UWorld* World = GetWorld())
 			{
-				EntryGenAnnouncementTimerHandle = World->GetTimerManager().SetTimerForNextTick(this, &UListViewBase::HandleAnnounceGeneratedEntries);
+				FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateWeakLambda(this, [this](float InDelta)
+				{
+					HandleAnnounceGeneratedEntries();
+					return false;
+				}));
 			}
 		}
 	}
@@ -274,6 +279,9 @@ void UListViewBase::HandleAnnounceGeneratedEntries()
 		}
 	}
 	GeneratedEntriesToAnnounce.Empty();
+
+	NativeOnEntriesGenerated();
+	BP_OnEntriesGenerated.Broadcast(GetDisplayedEntryWidgets().Num());
 }
 
 #undef LOCTEXT_NAMESPACE

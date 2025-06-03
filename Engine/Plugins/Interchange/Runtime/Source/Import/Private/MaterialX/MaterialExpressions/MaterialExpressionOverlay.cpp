@@ -1,8 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #include "MaterialExpressionOverlay.h"
 #include "MaterialCompiler.h"
-#include "MaterialHLSLGenerator.h"
-#include "HLSLTree/HLSLTree.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialExpressionOverlay)
 
@@ -42,6 +40,7 @@ int32 UMaterialExpressionMaterialXOverlay::Compile(FMaterialCompiler* Compiler, 
 	int32 IndexAlpha = Alpha.GetTracedInput().Expression ? Alpha.Compile(Compiler) : Compiler->Constant(ConstAlpha);
 
 	int32 OneIndex = Compiler->Constant(1.f);
+	int32 TwoIndex = Compiler->Constant(2.f);
 	auto OneMinus = [&](int32 index)
 	{
 		return Compiler->Sub(OneIndex, index);
@@ -49,13 +48,13 @@ int32 UMaterialExpressionMaterialXOverlay::Compile(FMaterialCompiler* Compiler, 
 
 	int32 IndexA = A.Compile(Compiler);
 	int32 IndexB = B.Compile(Compiler);
-	int32 Screen = OneMinus(Compiler->Mul(OneMinus(IndexA), OneMinus(IndexB)));
+	int32 Screen = OneMinus(Compiler->Mul(TwoIndex, Compiler->Mul(OneMinus(IndexA), OneMinus(IndexB))));
 
-	int32 Overlay = Compiler->If(IndexA,
+	int32 Overlay = Compiler->If(IndexB,
 								 Compiler->Constant(0.5f),
 								 Screen,
 								 Screen,
-								 Compiler->Mul(Compiler->Mul(Compiler->Constant(2.f), IndexA), IndexB),
+								 Compiler->Mul(Compiler->Mul(TwoIndex, IndexA), IndexB),
 								 Compiler->Constant(0.00001f));
 
 	return Compiler->Lerp(IndexB, Overlay, IndexAlpha);
@@ -66,36 +65,6 @@ void UMaterialExpressionMaterialXOverlay::GetCaption(TArray<FString>& OutCaption
 	OutCaptions.Add(TEXT("MaterialX Overlay"));
 }
 
-bool UMaterialExpressionMaterialXOverlay::GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const
-{
-	using namespace UE::HLSLTree;
-
-	const FExpression* ExpressionA = A.AcquireHLSLExpression(Generator, Scope);
-	const FExpression* ExpressionB = B.AcquireHLSLExpression(Generator, Scope);
-	const FExpression* ExpressionAlpha = Alpha.AcquireHLSLExpressionOrConstant(Generator, Scope, ConstAlpha);
-
-	if(!ExpressionA || !ExpressionB || !ExpressionAlpha)
-	{
-		return false;
-	}
-
-	FTree& Tree = Generator.GetTree();
-	const FExpression* ExpressionOne = Tree.NewConstant(1.f);
-
-	auto NewOneMinus = [&](const FExpression* Input)
-	{
-		return Tree.NewSub(ExpressionOne, Input);
-	};
-
-	const FExpression* ExpressionOverlay = Generator.GenerateBranch(Scope,
-																	Tree.NewLess(ExpressionA, Tree.NewConstant(0.5f)),
-																	Tree.NewMul(Tree.NewMul(Tree.NewConstant(2.f), ExpressionA), ExpressionB),
-																	NewOneMinus(Tree.NewMul(NewOneMinus(ExpressionA), NewOneMinus(ExpressionB))));
-
-	OutExpression = Tree.NewLerp(ExpressionB, ExpressionOverlay, ExpressionAlpha);
-
-	return true;
-}
 #endif
 
 #undef LOCTEXT_NAMESPACE 

@@ -5,7 +5,9 @@
 #include "Core/BlendStackCameraNode.h"
 #include "Core/CameraEvaluationContext.h"
 #include "Core/CameraNodeEvaluatorHierarchy.h"
+#include "Core/PersistentBlendStackCameraNode.h"
 #include "Core/RootCameraNodeCameraRigEvent.h"
+#include "Core/TransientBlendStackCameraNode.h"
 #include "Debug/BlendStacksCameraDebugBlock.h"
 #include "Debug/CameraDebugBlockBuilder.h"
 #include "Debug/RootCameraDebugBlock.h"
@@ -17,11 +19,12 @@ namespace UE::Cameras::Private
 
 TObjectPtr<UBlendStackCameraNode> CreateBlendStack(
 		UObject* This, const FObjectInitializer& ObjectInit,
-		const FName& Name, ECameraBlendStackType BlendStackType)
+		const FName& Name, ECameraBlendStackType BlendStackType, ECameraRigLayer Layer)
 {
 	TObjectPtr<UBlendStackCameraNode> NewBlendStack = ObjectInit.CreateDefaultSubobject<UBlendStackCameraNode>(
 			This, Name);
 	NewBlendStack->BlendStackType = BlendStackType;
+	NewBlendStack->Layer = Layer;
 	return NewBlendStack;
 }
 
@@ -32,10 +35,10 @@ UDefaultRootCameraNode::UDefaultRootCameraNode(const FObjectInitializer& ObjectI
 {
 	using namespace UE::Cameras::Private;
 
-	BaseLayer = CreateBlendStack(this, ObjectInit, TEXT("BaseLayer"), ECameraBlendStackType::AdditivePersistent);
-	MainLayer = CreateBlendStack(this, ObjectInit, TEXT("MainLayer"), ECameraBlendStackType::IsolatedTransient);
-	GlobalLayer = CreateBlendStack(this, ObjectInit, TEXT("GlobalLayer"), ECameraBlendStackType::AdditivePersistent);
-	VisualLayer = CreateBlendStack(this, ObjectInit, TEXT("VisualLayer"), ECameraBlendStackType::AdditivePersistent);
+	BaseLayer = CreateBlendStack(this, ObjectInit, TEXT("BaseLayer"), ECameraBlendStackType::AdditivePersistent, ECameraRigLayer::Base);
+	MainLayer = CreateBlendStack(this, ObjectInit, TEXT("MainLayer"), ECameraBlendStackType::IsolatedTransient, ECameraRigLayer::Main);
+	GlobalLayer = CreateBlendStack(this, ObjectInit, TEXT("GlobalLayer"), ECameraBlendStackType::AdditivePersistent, ECameraRigLayer::Global);
+	VisualLayer = CreateBlendStack(this, ObjectInit, TEXT("VisualLayer"), ECameraBlendStackType::AdditivePersistent, ECameraRigLayer::Visual);
 }
 
 FCameraNodeEvaluatorPtr UDefaultRootCameraNode::OnBuildEvaluator(FCameraNodeEvaluatorBuilder& Builder) const
@@ -76,17 +79,27 @@ void FDefaultRootCameraNodeEvaluator::OnRun(const FCameraNodeEvaluationParams& P
 	BaseLayer->Run(Params, OutResult);
 	MainLayer->Run(Params, OutResult);
 	GlobalLayer->Run(Params, OutResult);
-	VisualLayer->Run(Params, OutResult);
+	SetPreVisualLayerResult(OutResult);
+	if (Params.EvaluationType != ECameraNodeEvaluationType::IK && 
+			Params.EvaluationType != ECameraNodeEvaluationType::ViewRotationPreview)
+	{
+		VisualLayer->Run(Params, OutResult);
+	}
 }
 
-void FDefaultRootCameraNodeEvaluator::OnActivateCameraRig(const FActivateCameraRigParams& Params)
+FCameraRigInstanceID FDefaultRootCameraNodeEvaluator::OnActivateCameraRig(const FActivateCameraRigParams& Params)
 {
 	if (Params.Layer == ECameraRigLayer::Main)
 	{
+		ensure(Params.OrderKey == 0);
 		FBlendStackCameraPushParams PushParams;
 		PushParams.EvaluationContext = Params.EvaluationContext;
 		PushParams.CameraRig = Params.CameraRig;
-		MainLayer->Push(PushParams);
+		PushParams.TransitionOverride = Params.TransitionOverride;
+		PushParams.bForcePush = Params.bForceActivate;
+		
+		const FBlendStackEntryID EntryID = MainLayer->Push(PushParams);
+		return FCameraRigInstanceID::FromBlendStackEntryID(EntryID, ECameraRigLayer::Main);
 	}
 	else
 	{
@@ -108,16 +121,25 @@ void FDefaultRootCameraNodeEvaluator::OnActivateCameraRig(const FActivateCameraR
 			FBlendStackCameraInsertParams InsertParams;
 			InsertParams.EvaluationContext = Params.EvaluationContext;
 			InsertParams.CameraRig = Params.CameraRig;
-			TargetLayer->Insert(InsertParams);
+			InsertParams.TransitionOverride = Params.TransitionOverride;
+			InsertParams.StackOrder = Params.OrderKey;
+			InsertParams.bForceInsert = Params.bForceActivate;
+
+			const FBlendStackEntryID EntryID = TargetLayer->Insert(InsertParams);
+			return FCameraRigInstanceID::FromBlendStackEntryID(EntryID, Params.Layer);
 		}
 	}
+
+	return FCameraRigInstanceID();
 }
 
 void FDefaultRootCameraNodeEvaluator::OnDeactivateCameraRig(const FDeactivateCameraRigParams& Params)
 {
-	if (Params.Layer == ECameraRigLayer::Main)
+	ECameraRigLayer Layer = (Params.InstanceID.IsValid() ? Params.InstanceID.GetLayer() : Params.Layer);
+	if (Layer == ECameraRigLayer::Main)
 	{
 		FBlendStackCameraFreezeParams FreezeParams;
+		FreezeParams.EntryID = Params.InstanceID.ToBlendStackEntryID();
 		FreezeParams.CameraRig = Params.CameraRig;
 		FreezeParams.EvaluationContext = Params.EvaluationContext;
 		MainLayer->Freeze(FreezeParams);
@@ -125,7 +147,7 @@ void FDefaultRootCameraNodeEvaluator::OnDeactivateCameraRig(const FDeactivateCam
 	else
 	{
 		FPersistentBlendStackCameraNodeEvaluator* TargetLayer = nullptr;
-		switch (Params.Layer)
+		switch (Layer)
 		{
 			case ECameraRigLayer::Base:
 				TargetLayer = BaseLayer;
@@ -140,11 +162,58 @@ void FDefaultRootCameraNodeEvaluator::OnDeactivateCameraRig(const FDeactivateCam
 		if (ensure(TargetLayer))
 		{
 			FBlendStackCameraRemoveParams RemoveParams;
+			RemoveParams.EntryID = Params.InstanceID.ToBlendStackEntryID();
 			RemoveParams.EvaluationContext = Params.EvaluationContext;
 			RemoveParams.CameraRig = Params.CameraRig;
+			RemoveParams.TransitionOverride = Params.TransitionOverride;
+			RemoveParams.bRemoveImmediately = Params.bDeactiveImmediately;
 			TargetLayer->Remove(RemoveParams);
 		}
 	}
+}
+
+void FDefaultRootCameraNodeEvaluator::OnDeactivateAllCameraRigs(TSharedPtr<const FCameraEvaluationContext> InContext, bool bImmediately)
+{
+	BaseLayer->RemoveAll(InContext, bImmediately);
+	MainLayer->FreezeAll(InContext);
+	GlobalLayer->RemoveAll(InContext, bImmediately);
+	VisualLayer->RemoveAll(InContext, bImmediately);
+}
+
+void FDefaultRootCameraNodeEvaluator::OnGetActiveCameraRigInfo(FCameraRigEvaluationInfo& OutCameraRigInfo) const
+{
+	OutCameraRigInfo = MainLayer->GetActiveCameraRigEvaluationInfo();
+}
+
+bool FDefaultRootCameraNodeEvaluator::OnHasAnyRunningCameraRig(TSharedPtr<const FCameraEvaluationContext> InContext) const
+{
+	return MainLayer->HasAnyRunningCameraRig(InContext);
+}
+
+void FDefaultRootCameraNodeEvaluator::OnGetCameraRigInfo(const FCameraRigInstanceID InstanceID, FCameraRigEvaluationInfo& OutCameraRigInfo) const
+{
+	FPersistentBlendStackCameraNodeEvaluator* TargetLayer = nullptr;
+	switch (InstanceID.GetLayer())
+	{
+		case ECameraRigLayer::Base:
+			TargetLayer = BaseLayer;
+			break;
+		case ECameraRigLayer::Global:
+			TargetLayer = GlobalLayer;
+			break;
+		case ECameraRigLayer::Visual:
+			TargetLayer = VisualLayer;
+			break;
+	}
+	if (ensure(TargetLayer))
+	{
+		OutCameraRigInfo = TargetLayer->GetCameraRigEvaluationInfo(InstanceID.ToBlendStackEntryID());
+	}
+}
+
+const FCameraVariableTable* FDefaultRootCameraNodeEvaluator::OnGetBlendedParameters() const
+{
+	return &MainLayer->GetBlendedParameters();
 }
 
 void FDefaultRootCameraNodeEvaluator::OnBuildSingleCameraRigHierarchy(const FSingleCameraRigHierarchyBuildParams& Params, FCameraNodeEvaluatorHierarchy& OutHierarchy)

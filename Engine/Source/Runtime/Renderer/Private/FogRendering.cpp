@@ -51,9 +51,25 @@ static TAutoConsoleVariable<bool> CVarOrthoFogHeightAdjustment(
 
 IMPLEMENT_GLOBAL_SHADER_PARAMETER_STRUCT(FFogUniformParameters, "FogStruct");
 
-void SetupFogUniformParameters(FRDGBuilder& GraphBuilder, const FViewInfo& View, FFogUniformParameters& OutParameters)
+static void SetupDummyExponentialHeightFogUniformParameters(FFogUniformParameters& OutParameters)
+{
+	FMemory::Memzero(OutParameters);
+	OutParameters.InscatteringLightDirection.W = -1;
+	OutParameters.DirectionalInscatteringColor.W = -1;
+	OutParameters.FogInscatteringColorCubemap = GBlackTextureCube->TextureRHI;
+	OutParameters.FogInscatteringColorSampler = TStaticSamplerState<SF_Trilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
+}
+
+void SetupFogUniformParameters(FRDGBuilder& GraphBuilder, const FViewInfo& View, FFogUniformParameters& OutParameters, bool bForRealtimeSkyCapture)
 {
 	// Exponential Height Fog
+	const FScene* Scene = View.Family->Scene ? View.Family->Scene->GetRenderScene() : nullptr;
+	if (bForRealtimeSkyCapture && Scene && Scene->HasAnyExponentialHeightFog() && !Scene->ExponentialFogs[0].bVisibleInRealTimeSkyCaptures)
+	{
+		// If Height Fog is hidden in Real Time Sky capture then setup the FogData with dummy values.
+		SetupDummyExponentialHeightFogUniformParameters(OutParameters);
+	}
+	else
 	{
 		const FTexture* Cubemap = GWhiteTextureCube;
 
@@ -329,6 +345,19 @@ static FFogPassParameters* CreateDefaultFogPassParameters(
 	return PassParameters;
 }
 
+static bool ShouldRenderFogForView(
+	const FScene* Scene,
+	const FViewInfo& View)
+{
+	const bool bViewIsReflectionCapture = View.bIsReflectionCapture;
+	bool bFogRendersInReflectionCapture = true;
+	if (Scene && Scene->HasAnyExponentialHeightFog())
+	{
+		bFogRendersInReflectionCapture = Scene->ExponentialFogs[0].bVisibleInReflectionCaptures;
+	}
+	return !bViewIsReflectionCapture || bFogRendersInReflectionCapture;
+}
+
 static void RenderViewFog(
 	FRHICommandList& RHICmdList, 
 	const FViewInfo& View, 
@@ -353,7 +382,7 @@ static void RenderViewFog(
 		if (bSupportsAlpha)
 		{
 			// Coverage is the alpha output of the shader in this case.
-			if (IsExponentialFogHoldout(View.CachedViewUniformShaderParameters->EnvironmentComponentsFlags) && View.CachedViewUniformShaderParameters->RenderingReflectionCaptureMask == 0.0f)
+			if (IsExponentialFogHoldout(View.CachedViewUniformShaderParameters->EnvironmentComponentsFlags) && View.CachedViewUniformShaderParameters->bPrimitiveAlphaHoldoutEnabled)
 			{
 				// Alpha holdout: apply only when requested and when not rendering reflections. We want to punch a hole according to the Coverage. (black as throughput=0 should become brighter for see throught)
 				// SceneAlpha = Coverage*1 + (1.0-Coverage)*(SceneThroughput)
@@ -446,7 +475,7 @@ void RenderFogOnClouds(
 	const bool bShouldRenderVolumetricFog,
 	const bool bUseVolumetricRenderTarget)
 {
-	if (Scene->ExponentialFogs.Num() > 0)
+	if (Scene->ExponentialFogs.Num() > 0 && ShouldRenderFogForView(Scene, View))
 	{
 		RDG_EVENT_SCOPE_STAT(GraphBuilder, Fog, "ExponentialHeightFog on Clouds");
 		RDG_GPU_STAT_SCOPE(GraphBuilder, Fog);
@@ -506,7 +535,14 @@ void FDeferredShadingSceneRenderer::RenderFog(
 		for(int32 ViewIndex = 0;ViewIndex < Views.Num();ViewIndex++)
 		{
 			const FViewInfo& View = Views[ViewIndex];
-			RDG_EVENT_SCOPE_CONDITIONAL(GraphBuilder, Views.Num() > 1, "View%d", ViewIndex);
+
+			const bool bShouldRenderFogForView = ShouldRenderFogForView(Scene, View);
+			if (!bShouldRenderFogForView)
+			{
+				continue;
+			}
+
+			RDG_EVENT_SCOPE_CONDITIONAL(GraphBuilder, bShouldRenderFogForView && Views.Num() > 1, "View%d", ViewIndex);
 			RDG_GPU_MASK_SCOPE(GraphBuilder, View.GPUMask);
 
 			TRDGUniformBufferRef<FFogUniformParameters> FogUniformBuffer = CreateFogUniformBuffer(GraphBuilder, View);
@@ -548,6 +584,13 @@ void FDeferredShadingSceneRenderer::RenderUnderWaterFog(
 		for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
 		{
 			const FViewInfo& View = Views[ViewIndex];
+
+			const bool bShouldRenderFogForView = ShouldRenderFogForView(Scene, View);
+			if (!bShouldRenderFogForView)
+			{
+				continue;
+			}
+
 			if (View.IsUnderwater() || CVarUnderwaterFogWhenCameraIsAboveWater.GetValueOnRenderThread())
 			{
 				RDG_EVENT_SCOPE_CONDITIONAL(GraphBuilder, Views.Num() > 1, "View%d", ViewIndex);

@@ -86,44 +86,53 @@ struct FMinimalViewInfo;
 struct FSceneViewProjectionData;
 class FRDGBuilder;
 struct FPostProcessingInputs;
+struct FMobilePostProcessingInputs;
 struct FPostProcessMaterialInputs;
 struct FScreenPassTexture;
 class FViewport;
 
 
 /** This is used to add more flexibility to Post Processing, so that users can subscribe to any after Post Processing Pass events. */
-FUNC_DECLARE_DELEGATE(FAfterPassCallbackDelegate, FScreenPassTexture /*ReturnSceneColor*/, FRDGBuilder& /*GraphBuilder*/, const FSceneView& /*View*/, const FPostProcessMaterialInputs& /*Inputs*/)
-using FAfterPassCallbackDelegateArray = TArray<FAfterPassCallbackDelegate, SceneRenderingAllocator>;
+FUNC_DECLARE_DELEGATE(FPostProcessingPassDelegate, FScreenPassTexture /*ReturnSceneColor*/, FRDGBuilder& /*GraphBuilder*/, const FSceneView& /*View*/, const FPostProcessMaterialInputs& /*Inputs*/)
+using FPostProcessingPassDelegateArray = TArray<FPostProcessingPassDelegate, SceneRenderingAllocator>;
 
+// Soft deprecation of the previous after pass delegate names
+using FAfterPassCallbackDelegate = FPostProcessingPassDelegate;
+using FAfterPassCallbackDelegateArray = FPostProcessingPassDelegateArray;
 
 class ISceneViewExtension
 {
 public:
 
+	// Each post-processing pass immediately precedes a PPM blend location, if it exists. See comments below.
 	enum class EPostProcessingPass : uint32
 	{
-		SSRInput,
-		MotionBlur,
-		Tonemap,
+		BeforeDOF,				// BL_SceneColorBeforeDOF
+		AfterDOF,				// BL_SceneColorAfterDOF
+		TranslucencyAfterDOF,	// BL_TranslucencyAfterDOF
+		SSRInput,				// BL_SSRInput
+
+		// The following post-processing passes may be last, and therefore receive a valid OverrideOutput render target.
+		ReplacingTonemapper,	// BL_ReplacingTonemapper
+		MotionBlur,				// BL_SceneColorBeforeBloom
+		Tonemap,				// BL_SceneColorAfterTonemapping
 		FXAA,
 		VisualizeDepthOfField,
+
 		MAX
 	};
 
 public:
-	ISceneViewExtension() {}
-	
-	virtual ~ISceneViewExtension() {}
 
 	/**
      * Called on game thread when creating the view family.
      */
-    virtual void SetupViewFamily(FSceneViewFamily& InViewFamily) = 0;
+	virtual void SetupViewFamily(FSceneViewFamily& InViewFamily) {};
 
 	/**
 	 * Called on game thread when creating the view.
 	 */
-	virtual void SetupView(FSceneViewFamily& InViewFamily, FSceneView& InView) = 0;
+	virtual void SetupView(FSceneViewFamily& InViewFamily, FSceneView& InView) {}
 
 	/**
 	* Called when creating the viewpoint, before culling, in case an external tracking device needs to modify the base location of the view
@@ -138,7 +147,7 @@ public:
     /**
      * Called on game thread when view family is about to be rendered.
      */
-    virtual void BeginRenderViewFamily(FSceneViewFamily& InViewFamily) = 0;
+	virtual void BeginRenderViewFamily(FSceneViewFamily& InViewFamily) {};
 
 	/**
 	* Called on game thread after the scene renderers have been created
@@ -181,11 +190,16 @@ public:
 	virtual void PrePostProcessPass_RenderThread(FRDGBuilder& GraphBuilder, const FSceneView& InView, const FPostProcessingInputs& Inputs) {};
 
 	/**
-	* This will be called at the beginning of post processing to make sure that each view extension gets a chance to subscribe to an after pass event.
+	 * Called right before Post Processing rendering begins for the mobile renderer
+	 */
+	virtual void PrePostProcessPassMobile_RenderThread(FRDGBuilder& GraphBuilder, const FSceneView& InView, const FMobilePostProcessingInputs& Inputs) {};
+
+	/**
+	* This will be called at the beginning of post processing to make sure that each view extension gets a chance to subscribe to a post-processing pass event.
 	*  - The pass MUST write to the override output texture if it is active (this occurs when the pass is the last in the post processing chain writing to the back buffer).
-	*    For performance reasons it is recommended to only subscribe to a pass when the pass will produce a GPU resource. Calling 
+	*    For performance reasons it is recommended to only subscribe to a pass when the pass will produce a GPU resource.
 	*/
-	virtual void SubscribeToPostProcessingPass(EPostProcessingPass Pass, const FSceneView& InView, FAfterPassCallbackDelegateArray& InOutPassCallbacks, bool bIsPassEnabled) {}
+	virtual void SubscribeToPostProcessingPass(EPostProcessingPass Pass, const FSceneView& InView, FPostProcessingPassDelegateArray& InOutPassCallbacks, bool bIsPassEnabled) {}
 
 	/**
 	 * Allows to render content after the 3D content scene, useful for debugging
@@ -210,23 +224,8 @@ public:
 	///////////////////////////////////////////////////////////////////////////////////////
 	//! Deprecated APIs - These are no longer called and must be converted to restore functionality.
 
-	UE_DEPRECATED(5.1, "Use PreRenderViewFamily_RenderThread with an RDG builder instead. RHI commands can be enqueued directly using GraphBuilder.RHICmdList or queued onto the graph.")
-	virtual void PreRenderViewFamily_RenderThread(FRHICommandListImmediate& RHICmdList, FSceneViewFamily& InViewFamily) {}
-
-	UE_DEPRECATED(5.1, "Use PreRenderView_RenderThread with an RDG builder instead. RHI commands can be enqueued directly using GraphBuilder.RHICmdList or queued onto the graph.")
-	virtual void PreRenderView_RenderThread(FRHICommandListImmediate& RHICmdList, FSceneView& InView) {};
-
-	UE_DEPRECATED(5.1, "Use PostRePostRenderView_RenderThreadnderViewFamily_RenderThread with an RDG builder instead. RHI commands can be enqueued directly using GraphBuilder.RHICmdList or queued onto the graph.")
-	virtual void PostRenderView_RenderThread(FRHICommandListImmediate& RHICmdList, FSceneView& InView) {}
-
-	UE_DEPRECATED(5.1, "Use PostRenderViewFamily_RenderThread with an RDG builder instead. RHI commands can be enqueued directly using GraphBuilder.RHICmdList or queued onto the graph.")
-	virtual void PostRenderViewFamily_RenderThread(FRHICommandListImmediate& RHICmdList, FSceneViewFamily& InViewFamily) {}
-
-	UE_DEPRECATED(5.1, "PostRenderBasePass now has a mobile and deferred variant.")
-	virtual void PostRenderBasePass_RenderThread(FRHICommandListImmediate& RHICmdList, FSceneView& InView) {};
-
 	UE_DEPRECATED(5.5, "SubscribeToPostProcessingPass now takes a SceneView")
-	virtual void SubscribeToPostProcessingPass(EPostProcessingPass Pass, FAfterPassCallbackDelegateArray& InOutPassCallbacks, bool bIsPassEnabled) {}
+	virtual void SubscribeToPostProcessingPass(EPostProcessingPass Pass, FPostProcessingPassDelegateArray& InOutPassCallbacks, bool bIsPassEnabled) {}
 
 	///////////////////////////////////////////////////////////////////////////////////////
 
@@ -254,7 +253,7 @@ class FAutoRegister
 class FSceneViewExtensionBase : public ISceneViewExtension, public TSharedFromThis<FSceneViewExtensionBase, ESPMode::ThreadSafe>
 {
 public:
-	FSceneViewExtensionBase(const FAutoRegister&) {}
+	ENGINE_API FSceneViewExtensionBase(const FAutoRegister&);
 	ENGINE_API virtual ~FSceneViewExtensionBase();
 
 	// Array of Functors that can be used to activate an extension for the current frame and given context.
@@ -316,13 +315,6 @@ public:
 		const TArray<TWeakPtr<ISceneViewExtension, ESPMode::ThreadSafe>>& InExtensions, 
 		const FSceneViewExtensionContext& InContext,
 		const TFunctionRef<void(const FSceneViewExtensionRef&)>& Func);
-
-	/**
-	 * Gathers all ViewExtensions that want to be active for a given viewport (@see ISceneViewExtension::IsActiveThisFrame()).
-	 * The list is sorted by priority (@see ISceneViewExtension::GetPriority())
-	 */
-	UE_DEPRECATED(4.27, "Deprecated. Please use GatherActiveExtensions by passing an FSceneViewExtensionContext parameter")
-	ENGINE_API const TArray<FSceneViewExtensionRef> GatherActiveExtensions(class FViewport* InViewport = nullptr) const;
 
 	/**
      * Gathers all ViewExtensions that want to be active in a given context (@see ISceneViewExtension::IsActiveThisFrame()).

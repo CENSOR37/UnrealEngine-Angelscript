@@ -10,6 +10,8 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using UnrealBuildTool;
 using Gauntlet.Utils;
+using System.Net;
+using Microsoft.Extensions.Logging;
 
 namespace Gauntlet
 {
@@ -19,7 +21,7 @@ namespace Gauntlet
 		Dummy,
 		Null
 	};
-
+	
 	/// <summary>
 	/// Represents a role that will be performed in an Unreal Session
 	/// </summary>
@@ -50,6 +52,12 @@ namespace Gauntlet
 		/// Options that this role needs
 		/// </summary>
 		public IConfigOption<UnrealAppConfig> Options;
+
+
+		/// <summary>
+		/// Unique tag for logging purposes
+		/// </summary>
+		public string Tag;
 
 		/// <summary>
 		/// Command line that this role will use
@@ -138,6 +146,22 @@ namespace Gauntlet
 		/// Whether this role will compress screenshots produced as an artifact into a jpeg format
 		/// </summary>
 		public bool CompressScreenshots { get; set; }
+		
+		/// <summary>
+		/// Whether this role will create a gif from screenshots produced as artifacts
+		/// </summary>
+		public bool CreateGifFromScreenshots { get; set; }
+
+		/// <summary>
+		/// Whether or not this role should skip the cleaning of its device's artifact between each test run
+		/// </summary>
+		public bool SkipCleanDeviceArtifacts { get; set; }
+
+		/// <summary>
+		/// Whether or not this role will save artifacts when running with -dev. 
+		/// These can be huge, so be cautious with using this.
+		/// </summary>
+		public bool ArchiveDevArtifacts { get; set; }
 
 		/// <summary>
 		/// Is this role Null?
@@ -165,7 +189,7 @@ namespace Gauntlet
 		/// <param name="InConfiguration"></param>
 		/// <param name="InCommandLine"></param>
 		/// <param name="InOptions"></param>
-		public UnrealSessionRole(UnrealTargetRole InType, UnrealTargetPlatform? InPlatform, UnrealTargetConfiguration InConfiguration, string InCommandLine = null, IConfigOption<UnrealAppConfig> InOptions = null, bool CompressScreenshots = true)
+		public UnrealSessionRole(UnrealTargetRole InType, UnrealTargetPlatform? InPlatform, UnrealTargetConfiguration InConfiguration, string InCommandLine = null, IConfigOption<UnrealAppConfig> InOptions = null, bool CompressScreenshots = true, bool CreateGifFromScreenshots = true)
 		{
 			RoleType = InType;
 
@@ -222,6 +246,7 @@ namespace Gauntlet
 			CommandLineParams = new GauntletCommandLine();
 			RoleModifier = ERoleModifier.None;
 			this.CompressScreenshots = CompressScreenshots;
+			this.CreateGifFromScreenshots = CreateGifFromScreenshots;
 		}
 
         /// <summary>
@@ -708,19 +733,21 @@ namespace Gauntlet
 		/// <returns></returns>
 		public bool TryReserveDevices()
 		{
-			if(ShouldRetainDevices && HasAcquiredDevices())
+			if (ShouldRetainDevices && HasAcquiredDevices())
 			{
 				return true;
 			}
 
-			// figure out how many of each device we need
+			// Figure out how many of each device we need
 			Dictionary<UnrealDeviceTargetConstraint, int> RequiredDeviceTypes = new Dictionary<UnrealDeviceTargetConstraint, int>();
-			IEnumerable<UnrealSessionRole> RolesThatRequireDevice = SessionRoles.Where(R => !R.IsNullRole());
+			IEnumerable<UnrealSessionRole> RolesThatRequireDevice = SessionRoles
+				.Where(Role => !Role.IsNullRole())
+				.Where(RoleNeedsDevice);
 
 			// Get a count of the number of devices required for each platform
-			foreach(UnrealSessionRole Role in RolesThatRequireDevice)
+			foreach (UnrealSessionRole Role in RolesThatRequireDevice)
 			{
-				if(RequiredDeviceTypes.ContainsKey(Role.Constraint))
+				if (RequiredDeviceTypes.ContainsKey(Role.Constraint))
 				{
 					++RequiredDeviceTypes[Role.Constraint];
 				}
@@ -730,12 +757,30 @@ namespace Gauntlet
 				}
 			}
 
-			return UnrealDeviceReservation.TryReserveDevices(RequiredDeviceTypes, RolesThatRequireDevice.Count());
+			try
+			{
+				return UnrealDeviceReservation.TryReserveDevices(RequiredDeviceTypes, RolesThatRequireDevice.Count(), true);
+			}
+			catch (Exception ex)
+			{
+				if (ex.InnerException != null && ex.InnerException is WebException
+					&& (ex.InnerException as WebException).Response != null
+					&& ((ex.InnerException as WebException).Response is HttpWebResponse WebResponse)
+					&& WebResponse.StatusCode == HttpStatusCode.Conflict)
+				{
+					// Reservation failed, usually for lack of devices
+					// Return false to let attempt loop to kick in
+					Log.Info(ex.Message);
+					return false;
+				}
+
+				throw;
+			}
 		}
 
 		public bool TryReserveDevices(int Attempts)
 		{
-			for (; Attempts > 0; --Attempts)
+			for (int RemainingAttempts = Attempts; RemainingAttempts > 0; --RemainingAttempts)
 			{
 				if(Globals.CancelSignalled)
 				{
@@ -753,7 +798,7 @@ namespace Gauntlet
 				}
 			}
 
-			Log.Error("Failed to reserve devices after {Attempts}", Attempts);
+			Log.Error("Failed to reserve devices after {Attempts} attempts", Attempts);
 			ReleaseSessionDevices();
 			return false;
 		}
@@ -785,7 +830,7 @@ namespace Gauntlet
 		/// <returns></returns>
 		public UnrealSessionInstance LaunchSession()
 		{
-			if(!Globals.Params.ParseParam("ExperimentalLaunchFlow"))
+			if(!Globals.UseExperimentalFeatures)
 			{
 				return Legacy_LaunchSession();
 			}
@@ -831,7 +876,7 @@ namespace Gauntlet
 				}
 				catch (Exception Ex)
 				{
-					if(IsOutOfSpaceException(Ex) || IsOverlayException(Ex))
+					if(IsOutOfSpaceException(Ex) || IsOverlayException(Ex) || Ex is not DeviceException)
 					{
 						RemainingAttempts = 0;
 						ReleaseSessionDevices();
@@ -969,7 +1014,7 @@ namespace Gauntlet
 			Log.Info("Released problem devices...");
 			foreach(UnrealSessionRole Role in RolesToClear)
 			{
-				Log.Info("\t {Device}", RolesToDevices[Role].Name);
+				Log.Info("\t {DeviceName}", RolesToDevices[Role].Name);
 				RolesToDevices.Remove(Role);
 				RolesToConfigs.Remove(Role);
 				RolesToInstalls.Remove(Role);
@@ -992,11 +1037,36 @@ namespace Gauntlet
 			// Whether this is a Dummy, Client, Server, Editor, etc
 			string RoleName = (InRunningRole.Role.IsDummy() ? "Dummy" : "") + InRunningRole.Role.RoleType.ToString();
 
-			// We only want to move artifacts for editor data if there was a crash on a buildmachine.
+			// Move over any additional artifacts that a role requested (before they are removed potentially later)
+			foreach (EIntendedBaseCopyDirectory AdditionalDirectory in InRunningRole.Role.AdditionalArtifactDirectories)
+			{
+				Dictionary<EIntendedBaseCopyDirectory, string> PlatformMappings = InRunningRole.AppInstance.Device.GetPlatformDirectoryMappings();
+				if (PlatformMappings.ContainsKey(AdditionalDirectory))
+				{
+					DirectoryInfo AdditionalSourceDirectory = new DirectoryInfo(PlatformMappings[AdditionalDirectory]);
+					if (AdditionalSourceDirectory.Exists)
+					{
+						string TargetDirectory = Path.Combine(DestinationDirectory.FullName, AdditionalSourceDirectory.Name);
+
+						try
+						{
+							SystemHelpers.CopyDirectory(AdditionalSourceDirectory.FullName, TargetDirectory);
+						}
+						catch (Exception Exception)
+						{
+							Log.Warning("Encountered an {Exception} when trying to copy additional artifact directory {BaseCopyDirectory}" +
+								" from {AdditionalSourceDirectory} to {TargetDirectory}.",
+								Exception, AdditionalDirectory, AdditionalDirectory, TargetDirectory);
+						}
+					}
+				}
+			}
+
+			// We only want to move any other artifacts for editor data if there was a crash on a buildmachine.
 			// Also, don't move artifacts in dev mode, because peoples saved data could be huuuuuuuge!
 			bool IsEditorBuild = InRunningRole.Role.RoleType.UsesEditor();
 			bool IsBuildMachine = CommandUtils.IsBuildMachine;
-			bool SkipArchivingAssets = Globals.IsRunningDev || (IsEditorBuild && (IsBuildMachine == false || InRunningRole.AppInstance.ExitCode == 0));
+			bool SkipArchivingAssets = (Globals.IsRunningDev && !InRunningRole.Role.ArchiveDevArtifacts) || (IsEditorBuild && (IsBuildMachine == false || InRunningRole.AppInstance.ExitCode == 0));
 			bool bRetainArtifacts = InContext.TestParams.ParseParam("RetainDeviceArtifacts");
 
 			// Check if we should copy artifacts
@@ -1027,9 +1097,9 @@ namespace Gauntlet
 						// Save screenshots and create a gif when not running a server
 						if (!InRunningRole.Role.RoleType.IsServer())
 						{
-							SaveScreenshots(RoleName, SourceDirectory.FullName, DestinationDirectory.FullName, InRunningRole.Role.CompressScreenshots);
+							SaveScreenshots(RoleName, SourceDirectory.FullName, DestinationDirectory.FullName, InRunningRole.Role.CompressScreenshots, InRunningRole.Role.CreateGifFromScreenshots);
 						}
-
+						
 						// Copy remaining artifacts
 						SystemHelpers.CopyDirectory(SourceDirectory.FullName, DestinationDirectory.FullName, SystemHelpers.CopyOptions.Default, TruncateLongPathFilter);
 					}
@@ -1069,7 +1139,7 @@ namespace Gauntlet
 						}
 						catch (Exception Exception)
 						{
-							Log.Info("Encountered an {Exception} when deleting source artifacts at {SourceDirectory}. Artifacts will remain on the device.", Exception, SourceDirectory);
+							Log.Info("Encountered an exception when deleting source artifacts at {SourceDirectory}. Artifacts will remain on the device.\n\tError message: {Exception}", SourceDirectory, Exception.Message);
 						}
 					}
 				}
@@ -1087,31 +1157,6 @@ namespace Gauntlet
 				else if (Globals.IsRunningDev)
 				{
 					Log.Info("Skipping archival of assets for dev build");
-				}
-			}
-
-			// Next, move over any additional artifacts that a role requested
-			foreach (EIntendedBaseCopyDirectory AdditionalDirectory in InRunningRole.Role.AdditionalArtifactDirectories)
-			{
-				Dictionary<EIntendedBaseCopyDirectory, string> PlatformMappings = InRunningRole.AppInstance.Device.GetPlatformDirectoryMappings();
-				if (PlatformMappings.ContainsKey(AdditionalDirectory))
-				{
-					DirectoryInfo AdditionalSourceDirectory = new DirectoryInfo(PlatformMappings[AdditionalDirectory]);
-					if (AdditionalSourceDirectory.Exists)
-					{
-						string TargetDirectory = Path.Combine(DestinationDirectory.FullName, AdditionalSourceDirectory.Name);
-
-						try
-						{
-							SystemHelpers.CopyDirectory(AdditionalSourceDirectory.FullName, TargetDirectory);
-						}
-						catch (Exception Exception)
-						{
-							Log.Warning("Encountered an {Exception} when trying to copy additional artifact directory {BaseCopyDirectory}" +
-								" from {AdditionalSourceDirectory} to {TargetDirectory}.",
-								Exception, AdditionalDirectory, AdditionalDirectory, TargetDirectory);
-						}
-					}
 				}
 			}
 
@@ -1346,29 +1391,38 @@ namespace Gauntlet
 						IDeviceUsageReporter.RecordStart(Device.Name, Device.Platform, IDeviceUsageReporter.EventType.Install, IDeviceUsageReporter.EventState.Success, BuildSource.BuildName);
 						try
 						{
+							// Make sure the artifact paths are clean before installation
+							if(!Role.SkipCleanDeviceArtifacts)
+							{
+                                Device.CleanArtifacts(AppConfig);
+                            }
+
 							Install = Device.InstallApplication(AppConfig);
 							IDeviceUsageReporter.RecordEnd(Device.Name, Device.Platform, IDeviceUsageReporter.EventType.Install, IDeviceUsageReporter.EventState.Success);
 						}
 						catch (Exception Ex)
 						{
-							// Warn, ignore the device, and do not continue
+							InstallSuccess = false;
 							string ErrorMessage = string.Format("Encountered error setting up device {0} for role {1}. {2}", Device, Role, Ex);
-							if (ErrorMessage.Contains("not enough space"))
+							if (ErrorMessage.Contains("not enough space") && Device.Platform == BuildHostPlatform.Current.Platform)
 							{
-								Log.Error(KnownLogEvents.Gauntlet_DeviceEvent, ErrorMessage);
-								if (Device.Platform == BuildHostPlatform.Current.Platform)
-								{
-									// If on desktop platform, we are not retrying.
-									// It is unlikely that space is going to be made and InstallBuildParallel has marked the build path as problematic.
-									SessionRetries = 0;
-								}
+								Log.Error(ErrorMessage);
+								// If on desktop platform, we are not retrying.
+								// It is unlikely that space is going to be made and InstallBuildParallel has marked the build path as problematic.
+								SessionRetries = 0;
+								break;
+							}
+
+							// Warn, ignore the device, and do not continue
+							if (Ex is DeviceException)
+							{
+								UnrealDeviceReservation.MarkProblemDevice(Device, ErrorMessage);
 							}
 							else
 							{
 								Log.Warning(KnownLogEvents.Gauntlet_DeviceEvent, ErrorMessage);
 							}
-							UnrealDeviceReservation.MarkProblemDevice(Device);
-							InstallSuccess = false;
+
 							IDeviceUsageReporter.RecordEnd(Device.Name, Device.Platform, IDeviceUsageReporter.EventType.Install, IDeviceUsageReporter.EventState.Failure);
 							break;
 						}
@@ -1450,31 +1504,27 @@ namespace Gauntlet
 						}
 						catch (DeviceException Ex)
 						{
-							// shutdown all 
-							Log.Warning(KnownLogEvents.Gauntlet_DeviceEvent, "Device {Name} threw an exception during launch. \nException={Exception}", CurrentInstall.Device, Ex.Message);
+							// mark that device as a problem
+							Log.Info(KnownLogEvents.Gauntlet_DeviceEvent, "Failed to start build on {DeviceName}. Marking as problem device and retrying with new set", CurrentInstall.Device.Name);
+							UnrealDeviceReservation.MarkProblemDevice(CurrentInstall.Device, $"Device threw an exception during launch.\nException={Ex.Message}");
 							Success = false;
 						}
 
 						if (Success == false)
 						{
-							Log.Warning(KnownLogEvents.Gauntlet_DeviceEvent, "Failed to start build on {Name}. Marking as problem device and retrying with new set", CurrentInstall.Device);
-
 							// terminate anything that's running
 							foreach (UnrealSessionInstance.RoleInstance RunningRole in AllRoles.Where(X => X.AppInstance != null))
 							{
-								Log.Info("Shutting down {0}", RunningRole.AppInstance.Device);
+								Log.Info("Shutting down {DeviceName}", RunningRole.AppInstance.Device.Name);
 								RunningRole.AppInstance.Kill();
 								RunningRole.AppInstance.Device.Disconnect();
 							}
-
-							// mark that device as a problem
-							UnrealDeviceReservation.MarkProblemDevice(CurrentInstall.Device);
 
 							ReleaseSessionDevices();
 
 							if (SessionRetries == 0)
 							{
-								throw new AutomationException("Unable to start application for session, see warnings for details.");
+								throw new AutomationException("Unable to start application for session, see log for details.");
 							}
 
 							Log.Info("\nUnable to start application for session (retries left={0})\n", --SessionRetries);
@@ -1517,9 +1567,9 @@ namespace Gauntlet
 		/// </summary>
 		private bool RoleNeedsInstall(UnrealSessionRole Role)
 		{
-			return !ReinstallPerPass
-				&& !(RolesToConfigs.ContainsKey(Role) && RolesToConfigs[Role] != null)
-				&& !(RolesToInstalls.ContainsKey(Role) && RolesToInstalls[Role] != null);
+			return ReinstallPerPass
+				|| !(RolesToConfigs.ContainsKey(Role) && RolesToConfigs[Role] != null)
+				|| !(RolesToInstalls.ContainsKey(Role) && RolesToInstalls[Role] != null);
 		}
 
 		/// <summary>
@@ -1601,6 +1651,9 @@ namespace Gauntlet
 				{
 					if (RoleNeedsInstall(Role))
 					{
+						RolesToConfigs.Remove(Role);
+						RolesToInstalls.Remove(Role);
+
 						// Create the app config
 						IEnumerable<UnrealSessionRole> OtherRoles = SessionRoles.Where(Other => Other != Role);
 						AppConfig = BuildSource.CreateConfiguration(Role, OtherRoles);
@@ -1608,11 +1661,15 @@ namespace Gauntlet
 						AppConfig.CommandLineParams.AddUnique("DeviceTag", Device.Name);
 						RolesToConfigs.Add(Role, AppConfig);
 
-						// Install the build
 						if (AppConfig.FullClean)
 						{
 							Log.Info("Fully cleaning device before install...");
 							Device.FullClean();
+						}
+
+						if (!Role.SkipCleanDeviceArtifacts)
+						{
+							Device.CleanArtifacts(AppConfig);
 						}
 
 						if (AppConfig.SkipInstall)
@@ -1623,7 +1680,7 @@ namespace Gauntlet
 						{
 							// Telemetry
 							DateTimeStopwatch Stopwatch = DateTimeStopwatch.Start();
-							Log.Info("Installing {BuildName} of type {BuildType} to {Device}...", BuildSource.BuildName, AppConfig.Build.GetType().Name, Device);
+							Log.Info("Installing {BuildName} of type {BuildType} to {DeviceName}...", BuildSource.BuildName, AppConfig.Build.GetType().Name, Device.Name);
 							IDeviceUsageReporter.RecordStart(Device.Name, Device.Platform, IDeviceUsageReporter.EventType.Install, IDeviceUsageReporter.EventState.Success, BuildSource.BuildName);
 
 							try
@@ -1642,37 +1699,49 @@ namespace Gauntlet
 						IAppInstall Install = Device.CreateAppInstall(AppConfig);
 						RolesToInstalls.Add(Role, Install);
 					}
-
-					Device.CleanArtifacts();
-
-					if(AppConfig.Build.SupportsAdditionalFileCopy)
+					else
 					{
-						Device.CopyAdditionalFiles(AppConfig.FilesToCopy);
+						AppConfig = RolesToConfigs[Role];
+                        if (!Role.SkipCleanDeviceArtifacts)
+                        {
+                            Device.CleanArtifacts(AppConfig);
+                        }
+                    }
+
+					if (RolesToConfigs[Role].Build.SupportsAdditionalFileCopy)
+					{
+						Device.CopyAdditionalFiles(RolesToConfigs[Role].FilesToCopy);
 					}
 
 					Role.ConfigureDevice?.Invoke(Device);
 				}
 				catch(Exception Ex)
 				{
-					string Message = $"Encountered {Ex.GetType()} when creating installation on device {Device}.\n{Ex.Message}";
+					string Message = $"Encountered {Ex.GetType()} when creating installation.\n{Ex.Message}";
 
-					if (IsOutOfSpaceException(Ex) && Device.Platform == BuildHostPlatform.Current.Platform)
+					bool IsHostPlatform = Device.Platform == BuildHostPlatform.Current.Platform;
+					EventId EventType = IsHostPlatform ? KnownLogEvents.Gauntlet : KnownLogEvents.Gauntlet_DeviceEvent;
+
+					if (IsOutOfSpaceException(Ex) && IsHostPlatform)
 					{
 						// If on desktop platform, we are not retrying.
 						// It is unlikely that space is going to be made and InstallBuildParallel has marked the build path as problematic.
-						Log.Error(KnownLogEvents.Gauntlet_DeviceEvent, Message);
+						Log.Error(EventType, Message);
 						throw;
 					}
-					else if(IsOverlayException(Ex))
+					else if (IsOverlayException(Ex))
 					{
 						// Errors with Overlay executables are caused by missing files or improper setup, inform user and exit early
-						Log.Error(KnownLogEvents.Gauntlet_DeviceEvent, Message);
+						Log.Error(EventType, "Device {DeviceName} {Message}", Device.Name, Message);
 						throw;
+					}
+					else if (Ex is DeviceException && !IsHostPlatform)
+					{
+						UnrealDeviceReservation.MarkProblemDevice(Device, Message);
 					}
 					else
 					{
-						UnrealDeviceReservation.MarkProblemDevice(Device, Message);
-						Log.Warning(KnownLogEvents.Gauntlet_DeviceEvent, Message);
+						Log.Warning(EventType, Message);
 					}
 					throw; // Can consider not throwing here - this would let every device complete setup before releasing the problem devices
 				}
@@ -1715,7 +1784,7 @@ namespace Gauntlet
 
 				try
 				{
-					Log.Info("Launching {Install} on {Device}", Install, RolesToDevices[Role]);
+					Log.Info("Launching {Install} on {DeviceName}", Install, RolesToDevices[Role].Name);
 					IAppInstance AppInstance = Install.Run();
 
 					if (AppInstance == null)
@@ -1737,8 +1806,14 @@ namespace Gauntlet
 					}
 
 					string WarningMessage = $"Encountered {Ex.GetType()} when attempting to run install {Ex.Message}";
-					UnrealDeviceReservation.MarkProblemDevice(Install.Device, WarningMessage);
-					Log.Warning(WarningMessage);
+					if (Ex is DeviceException)
+					{
+						UnrealDeviceReservation.MarkProblemDevice(Install.Device, WarningMessage);
+					}
+					else
+					{
+						Log.Warning(WarningMessage);
+					}
 					throw;
 				}
 			}
@@ -1746,7 +1821,7 @@ namespace Gauntlet
 			return new UnrealSessionInstance(RoleInstances.ToArray(), DeferredRolesToInstalls);
 		}
 
-		private void SaveScreenshots(string RoleName, string SourceDirectory, string DestinationDirectory, bool bCompressImages)
+		private void SaveScreenshots(string RoleName, string SourceDirectory, string DestinationDirectory, bool bCompressImages, bool bCreateGif)
 		{
 			try
 			{
@@ -1788,9 +1863,12 @@ namespace Gauntlet
 						}
 
 						string GifPath = GenerateNotTakenFilePath(Path.Combine(DestinationDirectory, RoleName + "Test.gif"));
-						if (Image.SaveImagesAsGif(ImageDirectory.FullName, GifPath))
+						if (bCreateGif)
 						{
-							Log.Info("Saved gif to {0}", GifPath);
+							if (Image.SaveImagesAsGif(ImageDirectory.FullName, GifPath))
+							{
+								Log.Info("Saved gif to {0}", GifPath);
+							}
 						}
 					}
 				}

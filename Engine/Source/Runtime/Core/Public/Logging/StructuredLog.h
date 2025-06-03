@@ -19,10 +19,9 @@
 #include <type_traits>
 
 class FTextFormat;
+template <typename FuncType> class TFunctionRef;
 
 #define UE_API CORE_API
-
-#if !NO_LOGGING
 
 /**
  * Records a structured log event if this category is active at this level of verbosity.
@@ -45,6 +44,9 @@ class FTextFormat;
  * @param Fields[0-16]   Zero to sixteen fields or field values.
  */
 #define UE_LOGFMT(CategoryName, Verbosity, Format, ...) UE_PRIVATE_LOGFMT_CALL(UE_LOGFMT_EX, (CategoryName, Verbosity, Format UE_PRIVATE_LOGFMT_FIELDS(__VA_ARGS__)))
+ 
+ /** Conditional UE_LOGFMT. */
+#define UE_CLOGFMT(Condition, CategoryName, Verbosity, Format, ...) UE_PRIVATE_LOGFMT_CALL(UE_CLOGFMT_EX, (Condition, CategoryName, Verbosity, Format UE_PRIVATE_LOGFMT_FIELDS(__VA_ARGS__)))
 
 /**
  * Records a structured log event if this category is active at this level of verbosity.
@@ -59,7 +61,10 @@ class FTextFormat;
  * UE_LOGFMT_EX(LogCore, Warning, "Loading '{Name}' failed with error {Error}",
  *     UE_LOGFMT_FIELD("Name", Package->GetName()), UE_LOGFMT_FIELD("Error", ErrorCode), UE_LOGFMT_FIELD("Flags", LoadFlags));
  */
-#define UE_LOGFMT_EX(CategoryName, Verbosity, Format, ...) UE_PRIVATE_LOGFMT(CategoryName, Verbosity, Format, ##__VA_ARGS__)
+#define UE_LOGFMT_EX(CategoryName, Verbosity, Format, ...) UE_PRIVATE_LOGFMT(UE_EMPTY, CategoryName, Verbosity, Format, ##__VA_ARGS__)
+
+/** Conditional UE_LOGFMT_EX. */
+#define UE_CLOGFMT_EX(Condition, CategoryName, Verbosity, Format, ...) UE_PRIVATE_LOGFMT(if (Condition), CategoryName, Verbosity, Format, ##__VA_ARGS__)
 
 /**
  * Records a localized structured log event if this category is active at this level of verbosity.
@@ -84,6 +89,12 @@ class FTextFormat;
 #define UE_LOGFMT_NSLOC(CategoryName, Verbosity, Namespace, Key, Format, ...) \
 	UE_PRIVATE_LOGFMT_CALL(UE_LOGFMT_NSLOC_EX, (CategoryName, Verbosity, Namespace, Key, Format UE_PRIVATE_LOGFMT_FIELDS(__VA_ARGS__)))
 
+/** Conditional UE_LOGFMT_LOC. */
+#define UE_CLOGFMT_LOC(Condition, CategoryName, Verbosity, Key, Format, ...) \
+	UE_CLOGFMT_NSLOC(Condition, CategoryName, Verbosity, LOCTEXT_NAMESPACE, Key, Format, ##__VA_ARGS__)
+#define UE_CLOGFMT_NSLOC(Condition, CategoryName, Verbosity, Namespace, Key, Format, ...) \
+	UE_PRIVATE_LOGFMT_CALL(UE_CLOGFMT_NSLOC_EX, (Condition, CategoryName, Verbosity, Namespace, Key, Format UE_PRIVATE_LOGFMT_FIELDS(__VA_ARGS__)))
+
 /**
  * Records a localized structured log event if this category is active at this level of verbosity.
  *
@@ -97,7 +108,13 @@ class FTextFormat;
 #define UE_LOGFMT_LOC_EX(CategoryName, Verbosity, Key, Format, ...) \
 	UE_LOGFMT_NSLOC_EX(CategoryName, Verbosity, LOCTEXT_NAMESPACE, Key, Format, ##__VA_ARGS__)
 #define UE_LOGFMT_NSLOC_EX(CategoryName, Verbosity, Namespace, Key, Format, ...) \
-	UE_PRIVATE_LOGFMT_LOC(CategoryName, Verbosity, Namespace, Key, Format, ##__VA_ARGS__)
+	UE_PRIVATE_LOGFMT_LOC(UE_EMPTY, CategoryName, Verbosity, Namespace, Key, Format, ##__VA_ARGS__)
+
+/** Conditional UE_LOGFMT_LOC_EX. */
+#define UE_CLOGFMT_LOC_EX(Condition, CategoryName, Verbosity, Key, Format, ...) \
+	UE_CLOGFMT_NSLOC_EX(Condition, CategoryName, Verbosity, LOCTEXT_NAMESPACE, Key, Format, ##__VA_ARGS__)
+#define UE_CLOGFMT_NSLOC_EX(Condition, CategoryName, Verbosity, Namespace, Key, Format, ...) \
+	UE_PRIVATE_LOGFMT_LOC(if (Condition), CategoryName, Verbosity, Namespace, Key, Format, ##__VA_ARGS__)
 
 /** Expands to a named structured log field. UE_LOGFMT_FIELD("Name", Value) */
 #define UE_LOGFMT_FIELD(Name, Value) UE_PRIVATE_LOGFMT_FIELD((Name, Value))
@@ -105,18 +122,29 @@ class FTextFormat;
 /** Expands to a structured log value. UE_LOGFMT_VALUE(Value) */
 #define UE_LOGFMT_VALUE(Value) Value
 
+#if !NO_LOGGING
+
+/**
+ * Registers a context on the calling thread, by name, with an optional value.
+ *
+ * The optional value can be anything that serializes to compact binary using FCbWriter or SerializeForLog.
+ * Context is unregistered when it goes out of scope.
+ * Context is overridden by a newer context with the same name.
+ * Context is overridden by a field of the same name in the log record.
+ * Context is copied to FLogRecord::Fields for every log record created in the lifetime of the context.
+ * Context names are written to FLogRecord::Fields in an array named $Context.
+ * Contexts can be visited by calling VisitLogContext.
+ *
+ * Examples:
+ * UE_LOG_CONTEXT("Loading");
+ * UE_LOG_CONTEXT("Count", 123.0);
+ * UE_LOG_CONTEXT("Asset", FAssetLog(AssetPath));
+ */
+#define UE_LOG_CONTEXT(Name, ...) ::UE::Logging::Private::FLogContext ANONYMOUS_VARIABLE(LogContext_)(Name, ##__VA_ARGS__)
+
 #else // #if !NO_LOGGING
 
-#define UE_LOGFMT(...)
-#define UE_LOGFMT_EX(...)
-
-#define UE_LOGFMT_LOC(...)
-#define UE_LOGFMT_NSLOC(...)
-#define UE_LOGFMT_LOC_EX(...)
-#define UE_LOGFMT_NSLOC_EX(...)
-
-#define UE_LOGFMT_FIELD(Name, Value)
-#define UE_LOGFMT_VALUE(Value)
+#define UE_LOG_CONTEXT(...)
 
 #endif
 
@@ -197,6 +225,21 @@ public:
 	UE_API void FormatMessageTo(FUtf8StringBuilderBase& Out) const;
 	UE_API void FormatMessageTo(FWideStringBuilderBase& Out) const;
 
+	/**
+	 * Converts this record into a common format string and compatible fields.
+	 *
+	 * The common format string uses '{{' as a literal '{' and uses as a literal '}}'.
+	 * The common format string contains no format specifiers or format argument modifiers.
+	 * The common format string uses field names matching [A-Za-z0-9_]+.
+	 *
+	 * When a compatible field is an object, it will have a string field named $text containing the formatted value.
+	 * A compatible field will never be an array.
+	 *
+	 * @param OutFormat   Appended with a transformed version of the format from Template.
+	 * @param OutFields   Must be within an object scope. Appended with a compatible version of Fields.
+	 */
+	UE_API void ConvertToCommonLog(FUtf8StringBuilderBase& OutFormat, FCbWriter& OutFields) const;
+
 private:
 	const TCHAR* Format = nullptr;
 	const ANSICHAR* File = nullptr;
@@ -217,13 +260,31 @@ private:
  * Dynamic dispatch bypasses many optimizations provided by the macros.
  * Anything pointed to by the record MUST remain valid until threaded logs have been flushed.
  * Filtering by category or verbosity is the responsibility of the caller.
+ * Active log contexts will not be added to this record. If they are needed that is the responsibility of the caller.
  */
 UE_API void DispatchDynamicLogRecord(const FLogRecord& Record);
+
+/**
+ * Advanced function to visit the log contexts for the calling thread.
+ *
+ * Invokes the visitor once for each context, in order from the oldest context added on this thread to the newest.
+ * If there are multiple contexts with the same name, only the newest will be visited.
+ */
+UE_API void VisitLogContext(TFunctionRef<void (const FCbField&)> Visitor);
 
 /**
  * Serializes the value to be used in a log message.
  *
  * Overload this when the log behavior needs to differ from general serialization to compact binary.
+ *
+ * There are three ways to perform custom formatting for values that are serialized as an object:
+ * 1. Add a $text field that is a string with the exact text to display.
+ * 2. Add a $format field that is a format string that may reference fields of the object and their sub-objects.
+ * 3. Add a $locformat field that is a localized format string that may reference fields of the object and their
+ *    sub-objects. The namespace and key must be included in $locns and $lockey string fields. Serialize FText
+ *    to the writer using SerializeLogFormat().
+ *
+ * Arrays and objects without custom formatting are converted to JSON.
  */
 template <typename ValueType UE_REQUIRES(TModels_V<CInsertable<FCbWriter&>, ValueType>)>
 inline void SerializeForLog(FCbWriter& Writer, ValueType&& Value)
@@ -266,7 +327,8 @@ namespace UE::Logging::Private
 /** Data about a static log that is created on-demand. */
 struct FStaticLogDynamicData
 {
-	std::atomic<FLogTemplate*> Template;
+	std::atomic<FLogTemplate*> Template = nullptr;
+	std::atomic<bool> bInitializedTrace = false;
 };
 
 /** Data about a static log that is constant for every occurrence. */
@@ -340,24 +402,17 @@ struct FLogField
 	}
 };
 
-} // UE::Logging::Private
-
 #if !NO_LOGGING
-
-namespace UE::Logging::Private
-{
-
 UE_API void LogWithNoFields(const FLogCategoryBase& Category, const FStaticLogRecord& Log);
 UE_API void LogWithFieldArray(const FLogCategoryBase& Category, const FStaticLogRecord& Log, const FLogField* Fields, int32 FieldCount);
-
-UE_API void FatalLogWithNoFields(const FLogCategoryBase& Category, const FStaticLogRecord& Log);
-UE_API void FatalLogWithFieldArray(const FLogCategoryBase& Category, const FStaticLogRecord& Log, const FLogField* Fields, int32 FieldCount);
-
 UE_API void LogWithNoFields(const FLogCategoryBase& Category, const FStaticLocalizedLogRecord& Log);
 UE_API void LogWithFieldArray(const FLogCategoryBase& Category, const FStaticLocalizedLogRecord& Log, const FLogField* Fields, int32 FieldCount);
+#endif
 
-UE_API void FatalLogWithNoFields(const FLogCategoryBase& Category, const FStaticLocalizedLogRecord& Log);
-UE_API void FatalLogWithFieldArray(const FLogCategoryBase& Category, const FStaticLocalizedLogRecord& Log, const FLogField* Fields, int32 FieldCount);
+[[noreturn]] UE_API void FatalLogWithNoFields(const FLogCategoryBase& Category, const FStaticLogRecord& Log);
+[[noreturn]] UE_API void FatalLogWithFieldArray(const FLogCategoryBase& Category, const FStaticLogRecord& Log, const FLogField* Fields, int32 FieldCount);
+[[noreturn]] UE_API void FatalLogWithNoFields(const FLogCategoryBase& Category, const FStaticLocalizedLogRecord& Log);
+[[noreturn]] UE_API void FatalLogWithFieldArray(const FLogCategoryBase& Category, const FStaticLocalizedLogRecord& Log, const FLogField* Fields, int32 FieldCount);
 
 /** Wrapper to identify field names interleaved with field values. */
 template <typename NameType>
@@ -393,106 +448,135 @@ struct FLogFieldCreator
 	template <typename ValueType, typename... FieldArgTypes, std::enable_if_t<ValueCount<ValueType>>* = nullptr>
 	inline static void Create(FLogField* Fields, const ValueType& Value, FieldArgTypes&&... FieldArgs)
 	{
-		new(Fields) FLogField{nullptr, &Value, FLogField::Write<std::remove_reference_t<ValueType>>};
+		new(Fields) FLogField{nullptr, &Value, FLogField::Write<ValueType>};
 		Create(Fields + 1, (FieldArgTypes&&)FieldArgs...);
 	}
 
 	template <typename NameType, typename ValueType, typename... FieldArgTypes>
 	inline static void Create(FLogField* Fields, TLogFieldName<NameType> Name, const ValueType& Value, FieldArgTypes&&... FieldArgs)
 	{
-		new(Fields) FLogField{Name.Name, &Value, FLogField::Write<std::remove_reference_t<ValueType>>};
+		new(Fields) FLogField{Name.Name, &Value, FLogField::Write<ValueType>};
 		Create(Fields + 1, (FieldArgTypes&&)FieldArgs...);
 	}
 };
 
-template <typename T>
-struct TFieldArgType
-{
-	using Type = typename TCallTraits<T>::ParamType;
-};
-
-template <typename NameType>
-struct TFieldArgType<TLogFieldName<NameType>>
-{
-	using Type = TLogFieldName<NameType>;
-};
-
 /** Log with fields created from the arguments, which may be values or pairs of name/value. */
-template <typename... FieldArgTypes, typename LogType>
-UE_COLD UE_DEBUG_SECTION void LogWithFields(const FLogCategoryBase& Category, const LogType& Log, typename TFieldArgType<FieldArgTypes>::Type... FieldArgs)
+template <typename LogType, typename... FieldArgTypes>
+UE_COLD UE_DEBUG_SECTION void LogWithFields(const FLogCategoryBase& Category, const LogType& Log, FieldArgTypes&&... FieldArgs)
 {
-	constexpr int32 FieldCount = FLogFieldCreator::template GetCount<FieldArgTypes...>();
-	static_assert(FieldCount > 0);
-	FLogField Fields[FieldCount];
-	FLogFieldCreator::Create(Fields, (FieldArgTypes&&)FieldArgs...);
-	LogWithFieldArray(Category, Log, Fields, FieldCount);
+	if constexpr (sizeof...(FieldArgTypes) == 0)
+	{
+		LogWithNoFields(Category, Log);
+	}
+	else
+	{
+		constexpr int32 FieldCount = FLogFieldCreator::template GetCount<FieldArgTypes...>();
+		static_assert(FieldCount > 0);
+		FLogField Fields[FieldCount];
+		FLogFieldCreator::Create(Fields, (FieldArgTypes&&)FieldArgs...);
+		LogWithFieldArray(Category, Log, Fields, FieldCount);
+	}
 }
 
 /** Fatal log with fields created from the arguments, which may be values or pairs of name/value. */
-template <typename... FieldArgTypes, typename LogType>
-inline void UE_COLD FatalLogWithFields(const FLogCategoryBase& Category, const LogType& Log, typename TFieldArgType<FieldArgTypes>::Type... FieldArgs)
+template <typename LogType, typename... FieldArgTypes>
+[[noreturn]] UE_COLD UE_DEBUG_SECTION void FatalLogWithFields(const FLogCategoryBase& Category, const LogType& Log, FieldArgTypes&&... FieldArgs)
 {
-	constexpr int32 FieldCount = FLogFieldCreator::template GetCount<FieldArgTypes...>();
-	static_assert(FieldCount > 0);
-	FLogField Fields[FieldCount];
-	FLogFieldCreator::Create(Fields, (FieldArgTypes&&)FieldArgs...);
-	FatalLogWithFieldArray(Category, Log, Fields, FieldCount);
+	if constexpr (sizeof...(FieldArgTypes) == 0)
+	{
+		FatalLogWithNoFields(Category, Log);
+	}
+	else
+	{
+		constexpr int32 FieldCount = FLogFieldCreator::template GetCount<FieldArgTypes...>();
+		static_assert(FieldCount > 0);
+		FLogField Fields[FieldCount];
+		FLogFieldCreator::Create(Fields, (FieldArgTypes&&)FieldArgs...);
+		FatalLogWithFieldArray(Category, Log, Fields, FieldCount);
+	}
 }
 
-/** Log if the category is active at this level of verbosity. */
-template <typename LogCategoryType, ELogVerbosity::Type Verbosity, typename LogRecordType, typename... FieldArgTypes>
-inline void LogIfActive(const LogCategoryType& Category, const LogRecordType& Log, FieldArgTypes&&... FieldArgs)
+#if NO_LOGGING
+UE_API extern FLogCategory<ELogVerbosity::Fatal, ELogVerbosity::Fatal> LogFatal;
+#endif
+
+struct FLogContext
 {
-	static_assert((Verbosity & ELogVerbosity::VerbosityMask) < ELogVerbosity::NumVerbosity && Verbosity > 0, "Verbosity must be constant and in range.");
-	if constexpr ((Verbosity & ELogVerbosity::VerbosityMask) == ELogVerbosity::Fatal)
+	inline explicit FLogContext(const ANSICHAR* Name)
+		: FLogContext({Name, nullptr, nullptr})
 	{
-		if constexpr (sizeof...(FieldArgTypes) == 0)
-		{
-			FatalLogWithNoFields(Category, Log);
-		}
-		else
-		{
-			FatalLogWithFields<FieldArgTypes...>(Category, Log, (FieldArgTypes&&)FieldArgs...);
-		}
-		CA_ASSUME(false);
 	}
-	else if constexpr (
-		(Verbosity & ELogVerbosity::VerbosityMask) <= ELogVerbosity::COMPILED_IN_MINIMUM_VERBOSITY &&
-		(Verbosity & ELogVerbosity::VerbosityMask) <= LogCategoryType::CompileTimeVerbosity)
+
+	template <typename ValueType>
+	inline explicit FLogContext(const ANSICHAR* Name, const ValueType& Value)
+		: FLogContext({Name, &Value, FLogField::Write<ValueType>})
 	{
-		if (!Category.IsSuppressed(Verbosity))
-		{
-			if constexpr (sizeof...(FieldArgTypes) == 0)
-			{
-				LogWithNoFields(Category, Log);
-			}
-			else
-			{
-				LogWithFields<FieldArgTypes...>(Category, Log, (FieldArgTypes&&)FieldArgs...);
-			}
-		}
 	}
-}
+
+	UE_API explicit FLogContext(const FLogField& Field);
+	UE_API ~FLogContext();
+
+	FLogContext(const FLogContext&) = delete;
+	FLogContext& operator=(const FLogContext&) = delete;
+
+	FCbField Field;
+	FLogContext* Next = nullptr;
+	FLogContext* Prev = nullptr;
+	bool bDisabledByNewerContext = false;
+	bool bDisabledOlderContext = false;
+};
 
 } // UE::Logging::Private
 
-#define UE_PRIVATE_LOGFMT(CategoryName, Verbosity, Format, ...) \
+#if !NO_LOGGING
+#define UE_PRIVATE_LOG_CATEGORY(CategoryName) CategoryName
+#else
+#define UE_PRIVATE_LOG_CATEGORY(CategoryName) ::UE::Logging::Private::LogFatal
+#endif
+
+#define UE_PRIVATE_LOGFMT(Condition, CategoryName, Verbosity, Format, ...) \
 	do \
 	{ \
-		static ::UE::Logging::Private::FStaticLogDynamicData LOG_Dynamic; \
-		static constexpr ::UE::Logging::Private::FStaticLogRecord LOG_Static UE_PRIVATE_LOGFMT_AGGREGATE(TEXT(Format), __builtin_FILE(), __builtin_LINE(), ::ELogVerbosity::Verbosity, LOG_Dynamic); \
-		::UE::Logging::Private::LogIfActive<FLogCategory##CategoryName, ::ELogVerbosity::Verbosity>(CategoryName, LOG_Static, ##__VA_ARGS__); \
+		if constexpr ((::ELogVerbosity::Verbosity & ::ELogVerbosity::VerbosityMask) == ::ELogVerbosity::Fatal || \
+			((::ELogVerbosity::Verbosity & ::ELogVerbosity::VerbosityMask) <= ::ELogVerbosity::COMPILED_IN_MINIMUM_VERBOSITY && \
+			 (::ELogVerbosity::Verbosity & ::ELogVerbosity::VerbosityMask) <= UE_PRIVATE_LOG_CATEGORY(CategoryName).CompileTimeVerbosity)) \
+		{ \
+			static ::UE::Logging::Private::FStaticLogDynamicData LOG_Dynamic; \
+			static constexpr ::UE::Logging::Private::FStaticLogRecord LOG_Static UE_PRIVATE_LOGFMT_AGGREGATE(TEXT(Format), __builtin_FILE(), __builtin_LINE(), ::ELogVerbosity::Verbosity, LOG_Dynamic); \
+			UE_PRIVATE_LOGFMT_LOG_IF_ACTIVE(Condition, CategoryName, Verbosity, LOG_Static, ##__VA_ARGS__); \
+		} \
 	} \
 	while (false)
 
-#define UE_PRIVATE_LOGFMT_LOC(CategoryName, Verbosity, Namespace, Key, Format, ...) \
+#define UE_PRIVATE_LOGFMT_LOC(Condition, CategoryName, Verbosity, Namespace, Key, Format, ...) \
 	do \
 	{ \
-		static ::UE::Logging::Private::FStaticLogDynamicData LOG_Dynamic; \
-		static constexpr ::UE::Logging::Private::FStaticLocalizedLogRecord LOG_Static UE_PRIVATE_LOGFMT_AGGREGATE(TEXT(Namespace), TEXT(Key), TEXT(Format), __builtin_FILE(), __builtin_LINE(), ::ELogVerbosity::Verbosity, LOG_Dynamic); \
-		::UE::Logging::Private::LogIfActive<FLogCategory##CategoryName, ::ELogVerbosity::Verbosity>(CategoryName, LOG_Static, ##__VA_ARGS__); \
+		if constexpr ((::ELogVerbosity::Verbosity & ::ELogVerbosity::VerbosityMask) == ::ELogVerbosity::Fatal || \
+			((::ELogVerbosity::Verbosity & ::ELogVerbosity::VerbosityMask) <= ::ELogVerbosity::COMPILED_IN_MINIMUM_VERBOSITY && \
+			 (::ELogVerbosity::Verbosity & ::ELogVerbosity::VerbosityMask) <= UE_PRIVATE_LOG_CATEGORY(CategoryName).CompileTimeVerbosity)) \
+		{ \
+			static ::UE::Logging::Private::FStaticLogDynamicData LOG_Dynamic; \
+			static constexpr ::UE::Logging::Private::FStaticLocalizedLogRecord LOG_Static UE_PRIVATE_LOGFMT_AGGREGATE(TEXT(Namespace), TEXT(Key), TEXT(Format), __builtin_FILE(), __builtin_LINE(), ::ELogVerbosity::Verbosity, LOG_Dynamic); \
+			UE_PRIVATE_LOGFMT_LOG_IF_ACTIVE(Condition, CategoryName, Verbosity, LOG_Static, ##__VA_ARGS__); \
+		} \
 	} \
 	while (false)
+
+#define UE_PRIVATE_LOGFMT_LOG_IF_ACTIVE(Condition, CategoryName, Verbosity, Log, ...) \
+	if constexpr ((::ELogVerbosity::Verbosity & ::ELogVerbosity::VerbosityMask) == ::ELogVerbosity::Fatal) \
+	{ \
+		Condition \
+		{ \
+			::UE::Logging::Private::FatalLogWithFields(UE_PRIVATE_LOG_CATEGORY(CategoryName), LOG_Static, ##__VA_ARGS__); \
+		} \
+	} \
+	else if (!UE_PRIVATE_LOG_CATEGORY(CategoryName).IsSuppressed(::ELogVerbosity::Verbosity)) \
+	{ \
+		Condition \
+		{ \
+			::UE::Logging::Private::LogWithFields(UE_PRIVATE_LOG_CATEGORY(CategoryName), LOG_Static, ##__VA_ARGS__); \
+		} \
+	}
 
 // This macro avoids having non-parenthesized commas in the log macros.
 // Such commas can cause issues when a log macro is wrapped by another macro.
@@ -537,7 +621,5 @@ inline void LogIfActive(const LogCategoryType& Category, const LogRecordType& Lo
 
 #define UE_PRIVATE_LOGFMT_CALL(F, A) UE_PRIVATE_LOGFMT_EXPAND(F A)
 #define UE_PRIVATE_LOGFMT_EXPAND(X) X
-
-#endif // #if !NO_LOGGING
 
 #undef UE_API

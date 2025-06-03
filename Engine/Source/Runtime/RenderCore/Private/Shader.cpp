@@ -12,6 +12,7 @@
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
 #include "Interfaces/IShaderFormat.h"
+#include "Internationalization/Regex.h"
 #include "Serialization/ShaderKeyGenerator.h"
 #include "ShaderCodeLibrary.h"
 #include "ShaderCore.h"
@@ -251,33 +252,39 @@ FShaderType::FShaderType(
 #if WITH_EDITOR
 	ModifyCompilationEnvironmentType InModifyCompilationEnvironmentRef,
 	ValidateCompiledResultType InValidateCompiledResultRef,
+	GetOverrideJobPriorityType InGetOverrideJobPriorityRef,
 #endif // WITH_EDITOR
 	uint32 InTypeSize,
 	const FShaderParametersMetadata* InRootParametersMetadata
-):
-	ShaderTypeForDynamicCast(InShaderTypeForDynamicCast),
-	TypeLayout(&InTypeLayout),
-	Name(InName),
-	TypeName(InName),
-	HashedName(TypeName),
-	HashedSourceFilename(InSourceFilename),
-	SourceFilename(InSourceFilename),
-	FunctionName(InFunctionName),
-	Frequency(InFrequency),
-	TypeSize(InTypeSize),
-	TotalPermutationCount(InTotalPermutationCount),
-	ConstructSerializedRef(InConstructSerializedRef),
-	ConstructCompiledRef(InConstructCompiledRef),
-	ShouldCompilePermutationRef(InShouldCompilePermutationRef),
-	ShouldPrecachePermutationRef(InShouldPrecachePermutationRef),
-	GetRayTracingPayloadTypeRef(InGetRayTracingPayloadTypeRef),
-	GetShaderBindingLayoutTypeRef(InGetShaderBindingLayoutTypeRef),
 #if WITH_EDITOR
-	ModifyCompilationEnvironmentRef(InModifyCompilationEnvironmentRef),
-	ValidateCompiledResultRef(InValidateCompiledResultRef),
+	, GetPermutationIdStringType InGetPermutationIdStringRef
+#endif
+)
+	: ShaderTypeForDynamicCast(InShaderTypeForDynamicCast)
+	, TypeLayout(&InTypeLayout)
+	, Name(InName)
+	, TypeName(InName)
+	, HashedName(TypeName)
+	, HashedSourceFilename(InSourceFilename)
+	, SourceFilename(InSourceFilename)
+	, FunctionName(InFunctionName)
+	, Frequency(InFrequency)
+	, TypeSize(InTypeSize)
+	, TotalPermutationCount(InTotalPermutationCount)
+	, ConstructSerializedRef(InConstructSerializedRef)
+	, ConstructCompiledRef(InConstructCompiledRef)
+	, ShouldCompilePermutationRef(InShouldCompilePermutationRef)
+	, ShouldPrecachePermutationRef(InShouldPrecachePermutationRef)
+	, GetRayTracingPayloadTypeRef(InGetRayTracingPayloadTypeRef)
+	, GetShaderBindingLayoutTypeRef(InGetShaderBindingLayoutTypeRef)
+#if WITH_EDITOR
+	, ModifyCompilationEnvironmentRef(InModifyCompilationEnvironmentRef)
+	, ValidateCompiledResultRef(InValidateCompiledResultRef)
+	, GetOverrideJobPriorityRef(InGetOverrideJobPriorityRef)
+	, GetPermutationIdStringRef(InGetPermutationIdStringRef)
 #endif // WITH_EDITOR
-	RootParametersMetadata(InRootParametersMetadata),
-	GlobalListLink(this)
+	, RootParametersMetadata(InRootParametersMetadata)
+	, GlobalListLink(this)
 {
 	FTypeLayoutDesc::Register(InTypeLayout);
 
@@ -350,13 +357,36 @@ FShaderType* FShaderType::GetShaderTypeByName(const TCHAR* Name)
 	return nullptr;
 }
 
-TArray<const FShaderType*> FShaderType::GetShaderTypesByFilename(const TCHAR* Filename)
+TArray<const FShaderType*> FShaderType::GetShaderTypesByFilename(const TCHAR* InFilename, bool bSearchAsRegexFilter)
+{
+	if (bSearchAsRegexFilter)
+	{
+		const FRegexPattern RegexSearch(FString(InFilename).Replace(TEXT("*"), TEXT("(.)*")), ERegexPatternFlags::CaseInsensitive);
+		return FShaderType::GetShaderTypesByFilenameFilter(
+			[&RegexSearch](const TCHAR* ShaderTypeFilename) -> bool
+			{
+				return FRegexMatcher(RegexSearch, ShaderTypeFilename).FindNext();
+			}
+		);
+	}
+	else
+	{
+		return FShaderType::GetShaderTypesByFilenameFilter(
+			[InFilename](const TCHAR* ShaderTypeFilename) -> bool
+			{
+				return FPlatformString::Strcmp(InFilename, ShaderTypeFilename) == 0;
+			}
+		);
+	}
+}
+
+TArray<const FShaderType*> FShaderType::GetShaderTypesByFilenameFilter(const TFunction<bool(const TCHAR*)>& InFilenameFilter)
 {
 	TArray<const FShaderType*> OutShaders;
-	for(TLinkedList<FShaderType*>::TIterator It(GetTypeList()); It; It.Next())
+	for (TLinkedList<FShaderType*>::TIterator It(GetTypeList()); It; It.Next())
 	{
 		const FShaderType* Type = *It;
-		if (FPlatformString::Strcmp(Filename, Type->GetShaderFilename()) == 0)
+		if (InFilenameFilter(Type->GetShaderFilename()))
 		{
 			OutShaders.Add(Type);
 		}
@@ -518,10 +548,27 @@ bool FShaderType::ValidateCompiledResult(EShaderPlatform Platform, const FShader
 	return (*ValidateCompiledResultRef)(Platform, ParameterMap, OutError);
 }
 
+EShaderCompileJobPriority FShaderType::GetOverrideJobPriority() const
+{
+	return (*GetOverrideJobPriorityRef)();
+}
+
 void FShaderType::UpdateReferencedUniformBufferNames(const TMap<FString, TArray<const TCHAR*>>& ShaderFileToUniformBufferVariables)
 {
 	ReferencedUniformBuffers.Empty();
 	GenerateReferencedUniformBuffers(SourceFilename, Name, ShaderFileToUniformBufferVariables, ReferencedUniformBuffers);
+}
+
+FString FShaderType::GetPermutationIdString(int32 PermutationId, bool bFullNames) const
+{
+	// This function is for diagnostics only, so ignore it if the shader type did not initialize its format string
+	if (GetPermutationIdStringRef)
+	{
+		FString PermutationIdentifier;
+		(*GetPermutationIdStringRef)(PermutationId, PermutationIdentifier, bFullNames);
+		return PermutationIdentifier;
+	}
+	return FString();
 }
 #endif // WITH_EDITOR
 
@@ -1070,7 +1117,30 @@ const TArray<FShaderPipelineType*>& FShaderPipelineType::GetSortedTypes(FShaderT
 	return GetSortedShaderPipelineTypes(Type);
 }
 
-TArray<const FShaderPipelineType*> FShaderPipelineType::GetShaderPipelineTypesByFilename(const TCHAR* Filename)
+TArray<const FShaderPipelineType*> FShaderPipelineType::GetShaderPipelineTypesByFilename(const TCHAR* InFilename, bool bSearchAsRegexFilter)
+{
+	if (bSearchAsRegexFilter)
+	{
+		const FRegexPattern RegexSearch(FString(InFilename).Replace(TEXT("*"), TEXT("(.)*")), ERegexPatternFlags::CaseInsensitive);
+		return FShaderPipelineType::GetShaderPipelineTypesByFilenameFilter(
+			[&RegexSearch](const TCHAR* ShaderTypeFilename) -> bool
+			{
+				return FRegexMatcher(RegexSearch, ShaderTypeFilename).FindNext();
+			}
+		);
+	}
+	else
+	{
+		return FShaderPipelineType::GetShaderPipelineTypesByFilenameFilter(
+			[InFilename](const TCHAR* ShaderTypeFilename) -> bool
+			{
+				return FPlatformString::Strcmp(InFilename, ShaderTypeFilename) == 0;
+			}
+		);
+	}
+}
+
+TArray<const FShaderPipelineType*> FShaderPipelineType::GetShaderPipelineTypesByFilenameFilter(const TFunction<bool(const TCHAR*)>& InFilenameFilter)
 {
 	TArray<const FShaderPipelineType*> PipelineTypes;
 	for (TLinkedList<FShaderPipelineType*>::TIterator It(FShaderPipelineType::GetTypeList()); It; It.Next())
@@ -1078,7 +1148,7 @@ TArray<const FShaderPipelineType*> FShaderPipelineType::GetShaderPipelineTypesBy
 		auto* PipelineType = *It;
 		for (auto* ShaderType : PipelineType->Stages)
 		{
-			if (FPlatformString::Strcmp(Filename, ShaderType->GetShaderFilename()) == 0)
+			if (InFilenameFilter(ShaderType->GetShaderFilename()))
 			{
 				PipelineTypes.AddUnique(PipelineType);
 				break;
@@ -1305,7 +1375,7 @@ FShader* FShaderPipeline::FindOrAddShader(FShader* Shader, int32 PermutationId)
 	FShader* PrevShader = Shaders[Frequency];
 	if (PrevShader && PermutationIds[Frequency] == PermutationId)
 	{
-		delete Shader;
+		DeleteObjectFromLayout(Shader);
 		return PrevShader;
 	}
 
@@ -1702,10 +1772,21 @@ void ShaderMapAppendKey(EShaderPlatform Platform, FShaderKeyGenerator& KeyGen)
 		}
 	}
 
-	if (IsUsingBasePassVelocity(Platform))
 	{
-		KeyGen.AppendSeparator();
-		KeyGen.Append(TEXT("GV"));
+		static const auto CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.VelocityOutputPass"));
+		const int32 VelocityOutputPassValue = CVar ? CVar->GetValueOnAnyThread() : 0;
+		if (VelocityOutputPassValue == 1)
+		{
+			KeyGen.AppendSeparator();
+			KeyGen.Append(TEXT("GV"));
+		}
+		else
+		{
+			KeyGen.AppendSeparator();
+			KeyGen.Append(TEXT("VOP"));
+			KeyGen.AppendSeparator();
+			KeyGen.Append(VelocityOutputPassValue);
+		}
 	}
 
 	{
@@ -2316,6 +2397,15 @@ void ShaderMapAppendKey(EShaderPlatform Platform, FShaderKeyGenerator& KeyGen)
 	}
 
 	{
+		const bool bTranslucentUsesShadowedLocalLights = GetTranslucentUsesShadowedLocalLights();
+		if (bTranslucentUsesShadowedLocalLights)
+		{
+			KeyGen.AppendSeparator();
+			KeyGen.Append(TEXT("SHALOLIT"));
+		}
+	}
+
+	{
 		const bool bTranslucentUsesLightIESProfiles = GetTranslucentUsesLightIESProfiles();
 		if (bTranslucentUsesLightIESProfiles)
 		{
@@ -2348,6 +2438,12 @@ void ShaderMapAppendKey(EShaderPlatform Platform, FShaderKeyGenerator& KeyGen)
 
 		{
 			KeyGen.AppendSeparator();
+			KeyGen.Append(TEXT("SUBGBFMT"));
+			KeyGen.Append(Substrate::IsSubstrateBlendableGBufferEnabled(Platform));
+		}
+
+		{
+			KeyGen.AppendSeparator();
 			KeyGen.Append(TEXT("BUDGET"));
 			KeyGen.Append(Substrate::GetBytePerPixel(Platform));
 		}
@@ -2364,13 +2460,19 @@ void ShaderMapAppendKey(EShaderPlatform Platform, FShaderKeyGenerator& KeyGen)
 			KeyGen.Append(TEXT("DBUFFERPASS"));
 		}
 
+		if (Substrate::IsHiddenMaterialAssetConversionEnabled())
+		{
+			KeyGen.AppendSeparator();
+			KeyGen.Append(TEXT("HIDDENCONV"));
+		}
+
 		if (Substrate::IsBackCompatibilityEnabled())
 		{
 			KeyGen.AppendSeparator();
 			KeyGen.Append(TEXT("BACKCOMPAT"));
 		}
 
-		if (Substrate::IsOpaqueRoughRefractionEnabled())
+		if (Substrate::IsOpaqueRoughRefractionEnabled(Platform))
 		{
 			KeyGen.AppendSeparator();
 			KeyGen.Append(TEXT("ROUGHDIFF"));
@@ -2522,7 +2624,7 @@ void ShaderMapAppendKey(EShaderPlatform Platform, FShaderKeyGenerator& KeyGen)
 			}
 		}
 
-		const bool VTSupported = TargetPlatform != nullptr && TargetPlatform->SupportsFeature(ETargetPlatformFeatures::VirtualTextureStreaming);
+		const bool VTSupported = UseVirtualTexturing(Platform, TargetPlatform);
 
 		KeyGen.AppendSeparator();
 		KeyGen.Append(TEXT("VT"));
@@ -2768,17 +2870,18 @@ void ShaderMapAppendKey(EShaderPlatform Platform, FShaderKeyGenerator& KeyGen)
 	}
 }
 
+static EShaderPermutationFlags GAdditionalShaderPermutationFlags = EShaderPermutationFlags::None;
+
+void SetAdditionalShaderPermutationFlags(EShaderPermutationFlags AdditionalFlags)
+{
+	check(GAdditionalShaderPermutationFlags == EShaderPermutationFlags::None);
+	GAdditionalShaderPermutationFlags = AdditionalFlags;
+}
+
 EShaderPermutationFlags GetShaderPermutationFlags(const FPlatformTypeLayoutParameters& LayoutParams)
 {
-	EShaderPermutationFlags Result = EShaderPermutationFlags::None;
-
-	static bool bProjectSupportsCookedEditor = []()
-	{
-		bool bSupportCookedEditorConfigValue = false;
-		return GConfig->GetBool(TEXT("CookedEditorSettings"), TEXT("bSupportCookedEditor"), bSupportCookedEditorConfigValue, GGameIni) && bSupportCookedEditorConfigValue;
-	}();
-
-	if (bProjectSupportsCookedEditor || LayoutParams.WithEditorOnly())
+	EShaderPermutationFlags Result = GAdditionalShaderPermutationFlags;
+	if (LayoutParams.WithEditorOnly())
 	{
 		Result |= EShaderPermutationFlags::HasEditorOnlyData;
 	}

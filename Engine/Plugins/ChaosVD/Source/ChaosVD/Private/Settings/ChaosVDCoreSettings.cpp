@@ -1,6 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "ChaosVDCoreSettings.h"
+#include "Settings/ChaosVDCoreSettings.h"
 
 #include "Misc/ConfigContext.h"
 #include "Widgets/SChaosVDPlaybackViewport.h"
@@ -45,6 +45,17 @@ void UChaosVDSettingsObjectBase::BroadcastSettingsChanged()
 void UChaosVDVisualizationSettingsObjectBase::BroadcastSettingsChanged()
 {
 	Super::BroadcastSettingsChanged();
-	SChaosVDPlaybackViewport::ExecuteExternalViewportInvalidateRequest();
+
+	// All geometry related operations are queued and de-duplicated at the end of the frame before being applied
+	// Therefore we need to wait one frame to invalidate the viewport
+	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([](float DeltaTime)
+	{
+		SChaosVDPlaybackViewport::ExecuteExternalViewportInvalidateRequest();
+		return false;
+	}));
 }
 
+bool UChaosVDVisualizationSettingsObjectBase::CanVisualizationFlagBeChangedByUI(uint32 Flag)
+{
+	return true;
+}

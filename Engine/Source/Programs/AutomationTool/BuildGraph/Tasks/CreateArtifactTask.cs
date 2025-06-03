@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -86,6 +87,12 @@ namespace AutomationTool.Tasks
 		/// </summary>
 		[TaskParameter(Optional = true)]
 		public bool Symbols { get; set; }
+
+		/// <summary>
+		/// Whether to reuse blobs from the previous artifact
+		/// </summary>
+		[TaskParameter(Optional = true)]
+		public bool Dedupe { get; set; }
 	}
 
 	/// <summary>
@@ -113,8 +120,8 @@ namespace AutomationTool.Tasks
 		{
 			ArtifactName name = new ArtifactName(_parameters.Name);
 			ArtifactType type = new ArtifactType(_parameters.Type);
-			List<string> keys = (_parameters.Keys ?? string.Empty).Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
-			List<string> metadata = (_parameters.Metadata ?? string.Empty).Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+			List<string> keys = (_parameters.Keys ?? String.Empty).Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+			List<string> metadata = (_parameters.Metadata ?? String.Empty).Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
 
 			// Add keys for the job that's executing
 			string? jobId = Environment.GetEnvironmentVariable("UE_HORDE_JOBID");
@@ -185,10 +192,13 @@ namespace AutomationTool.Tasks
 				throw new AutomationException($"Unable to create artifact {name} with given file list.");
 			}
 
+			// Find the total file size
+			long totalSize = files.Sum(x => x.ToFileInfo().Length);
+
 			// Create the new artifact
 			IHordeClient hordeClient = CommandUtils.ServiceProvider.GetRequiredService<IHordeClient>();
 			IArtifactBuilder artifact = await hordeClient.Artifacts.CreateAsync(name, type, _parameters.Description, streamId, commitId, keys, metadata);
-			Logger.LogInformation("Creating artifact {ArtifactId} '{ArtifactName}' ({ArtifactType}) with namespace {NamespaceId}, ref {RefName} ({Link})", artifact.Id, name, type, artifact.NamespaceId, artifact.RefName, $"{hordeClient.ServerUrl}/api/v1/storage/{artifact.NamespaceId}/refs/{artifact.RefName}");
+			Logger.LogInformation("Creating artifact {ArtifactId} '{ArtifactName}' ({ArtifactType}) from {NumFiles} files ({TotalSize:n1}mb). Namespace: {NamespaceId}, ref {RefName} ({Link})", artifact.Id, name, type, files.Count, totalSize / (1024.0 * 1024.0), artifact.NamespaceId, artifact.RefName, new Uri(hordeClient.ServerUrl, $"/api/v1/storage/{artifact.NamespaceId}/refs/{artifact.RefName}").ToString());
 
 			// Upload the files
 			Stopwatch timer = Stopwatch.StartNew();
@@ -196,38 +206,87 @@ namespace AutomationTool.Tasks
 			IHashedBlobRef<DirectoryNode> rootRef;
 			await using (IBlobWriter blobWriter = artifact.CreateBlobWriter())
 			{
-				rootRef = await blobWriter.WriteFilesAsync(baseDir, files);
+				if (_parameters.Dedupe)
+				{
+					await using DedupeBlobWriter dedupeWriter = new DedupeBlobWriter(blobWriter);
+					try
+					{
+						IArtifact? prevArtifact = await hordeClient.Artifacts.FindAsync(streamId, maxCommitId: commitId, name: name, type: type).FirstOrDefaultAsync(x => x.CommitId != commitId);
+						if (prevArtifact == null)
+						{
+							Logger.LogInformation("Could not find a previous artifact; dedupe will be disabled");
+						}
+						else if (prevArtifact.NamespaceId != artifact.NamespaceId)
+						{
+							Logger.LogInformation("Previous artifact {ArtifactId} is from namespace {PrevNamespaceId}, not {NamespaceId}. Will disable dedupe.", artifact.Id, prevArtifact.NamespaceId, artifact.NamespaceId);
+						}
+						else
+						{
+							Logger.LogInformation("Caching blobs from previous artifact ({ArtifactId})", prevArtifact.Id);
+							await dedupeWriter.AddToCacheAsync(prevArtifact.Content);
+						}
+					}
+					catch (RefNameNotFoundException ex)
+					{
+						Logger.LogInformation(ex, "Unable to read ref for previous artifact ({RefName}).", ex.Name);
+					}
+					catch (Exception ex)
+					{
+						Logger.LogInformation(ex, "Unable to read previous artifact: {Message}", ex.Message);
+					}
+
+					rootRef = await dedupeWriter.AddFilesAsync(baseDir, files);
+
+					StorageStats stats = dedupeWriter.GetStats();
+					Logger.LogInformation("Stats:");
+					stats.Print(Logger);
+				}
+				else
+				{
+					rootRef = await blobWriter.AddFilesAsync(baseDir, files);
+				}
 			}
+			double uploadTimeSecs = timer.Elapsed.TotalSeconds;
 
 			// Tag any uploaded symbols
 			if (_parameters.Symbols)
 			{
-				foreach (FileReference file in files)
+				// Find all the hashes
+				ConcurrentBag<(IBlobRef Blob, string Alias)> aliases = new ConcurrentBag<(IBlobRef Blob, string Alias)>();
+				await Parallel.ForEachAsync(files, (file, cancellationToken) => ComputeHashAsync(baseDir, file, rootRef, aliases, cancellationToken));
+				
+				// Add them to the artifact
+				foreach ((IBlobRef blob, string alias) in aliases)
 				{
-					string? hash = await SymStore.GetHashAsync(file, Logger, default);
-					if (hash != null)
-					{
-						string path = file.MakeRelativeTo(baseDir);
-
-						FileEntry? fileEntry = await FindFileAsync(rootRef, path);
-						if (fileEntry == null)
-						{
-							Logger.LogWarning("Unable to find file {Path} in uploaded data.", path);
-						}
-						else
-						{
-							string fileName = file.GetFileName().ToUpperInvariant();
-							string alias = $"sym:{fileName}/{hash}/{fileName}";
-							Logger.LogInformation("Adding symbol alias: {Alias}", alias);
-							await artifact.AddAliasAsync(alias, fileEntry.Target.Handle);
-						}
-					}
+					await artifact.AddAliasAsync(alias, blob);
 				}
 			}
 
 			// Finalize the artifact
 			await artifact.CompleteAsync(rootRef);
-			Logger.LogInformation("Uploaded artifact {ArtifactId} in {Time:n1}s", artifact.Id, timer.Elapsed.TotalSeconds);
+			Logger.LogInformation("Uploaded artifact {ArtifactId} in {Time:n1}s ({Rate:n1}mb/s, {RateMbps:n1}mbps)", artifact.Id, timer.Elapsed.TotalSeconds, totalSize / (uploadTimeSecs * 1024.0 * 1024.0), (totalSize * 8.0) / (uploadTimeSecs * 1024.0 * 1024.0));
+		}
+
+		static async ValueTask ComputeHashAsync(DirectoryReference baseDir, FileReference file, IBlobRef<DirectoryNode> rootRef, ConcurrentBag<(IBlobRef, string)> aliases, CancellationToken cancellationToken)
+		{
+			string? hash = await SymStore.GetHashAsync(file, Logger, cancellationToken);
+			if (hash != null)
+			{
+				string path = file.MakeRelativeTo(baseDir);
+
+				FileEntry? fileEntry = await FindFileAsync(rootRef, path, cancellationToken);
+				if (fileEntry == null)
+				{
+					Logger.LogWarning("Unable to find file {Path} in uploaded data.", path);
+				}
+				else
+				{
+					string fileName = file.GetFileName().ToUpperInvariant();
+					string alias = $"sym:{fileName}/{hash}/{fileName}";
+					Logger.LogInformation("Adding symbol alias: {Alias}", alias);
+					aliases.Add((fileEntry.Target, alias));
+				}
+			}
 		}
 
 		static async Task<FileEntry?> FindFileAsync(IBlobRef<DirectoryNode> rootDir, string path, CancellationToken cancellationToken = default)
@@ -239,7 +298,7 @@ namespace AutomationTool.Tasks
 			}
 
 			IBlobRef<DirectoryNode> directoryRef = rootDir;
-			for (int idx = 0;; idx++)
+			for (int idx = 0; ; idx++)
 			{
 				DirectoryNode directory = await directoryRef.ReadBlobAsync(cancellationToken);
 				if (idx + 1 < fragments.Length)

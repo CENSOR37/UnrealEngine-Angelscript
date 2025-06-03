@@ -45,7 +45,7 @@ PRESENCE_TEST_CASE("Ensure UpdatePresence works on multiple users and can then b
 	TArray<TSharedRef<const FUserPresence>> OutPresences;
 
 	GetLoginPipeline({ AccountIdA, AccountIdB })
-		.EmplaceLambda([&](SubsystemType Type)
+		.EmplaceLambda([&AccountIdA, &AccountIdB, &AccountIds](const IOnlineServicesPtr& Type)
 		{
 			AccountIds.Add(AccountIdA);
 			AccountIds.Add(AccountIdB);
@@ -53,13 +53,12 @@ PRESENCE_TEST_CASE("Ensure UpdatePresence works on multiple users and can then b
 		.EmplaceStep<FUpdatePresenceHelper>(AccountIdA, GetGenericPresenceA(AccountIdA))
 		.EmplaceStep<FUpdatePresenceHelper>(AccountIdB, GetGenericPresenceB(AccountIdB))
 		.EmplaceStep<FBatchQueryPresenceHelper>(AccountIdA, AccountIds, OutPresences)
-		.EmplaceLambda([&](SubsystemType Type)
+		.EmplaceLambda([&AccountIdA, &AccountIdB, &OutPresences](const IOnlineServicesPtr& Type)
 		{
 			REQUIRE(OutPresences.Num() == 2);
 			CheckPresenceAreEqual(*OutPresences[0], *GetGenericPresenceA(AccountIdA));
 			CheckPresenceAreEqual(*OutPresences[1], *GetGenericPresenceB(AccountIdB));
 		});
-
 
 	RunToCompletion();
 }
@@ -88,7 +87,7 @@ PRESENCE_TEST_CASE("Ensure UpdatePresence works as expected and can then be quer
 		.EmplaceStep<FUpdatePresenceHelper>(AccountIdA, GetGenericPresenceA(AccountIdA))
 		.EmplaceStep<FQueryPresenceHelper>(AccountIdA, AccountIdA, OutPresenceA)
 		.EmplaceStep<FGetCachedPresenceHelper>(AccountIdA, AccountIdA, OutPresenceB)
-		.EmplaceLambda([&](SubsystemType Type)
+		.EmplaceLambda([&](const IOnlineServicesPtr& Type)
 		{
 			CheckPresenceAreEqual(*OutPresenceA, *OutPresenceB);
 		});
@@ -102,8 +101,7 @@ PRESENCE_TEST_CASE("Ensure QueryPresence's bListenToChanges mod fires the event 
 	TSharedPtr<const FUserPresence> OutPresence;
 	bool bReceivedPresence = false;
 
-	IPresencePtr Ptr = GetSubsystem()->GetPresenceInterface();
-	auto Handle = Ptr->OnPresenceUpdated().Add([&](const FPresenceUpdated& Event) mutable
+	auto Handle = GetSubsystem()->GetPresenceInterface()->OnPresenceUpdated().Add([&](const FPresenceUpdated& Event) mutable
 	{
 		if (Event.UpdatedPresence->AccountId == AccountIdB)
 		{
@@ -118,7 +116,7 @@ PRESENCE_TEST_CASE("Ensure QueryPresence's bListenToChanges mod fires the event 
 		.EmplaceStep<FQueryPresenceHelper>(AccountIdA, AccountIdB, OutPresence, true)
 		.EmplaceStep<FUpdatePresenceHelper>(AccountIdB, GetGenericPresenceB(AccountIdB))
 		// todo: possibly add a fixed delay here or a waited retry on the event
-		.EmplaceLambda([&](SubsystemType Type)
+		.EmplaceLambda([&](const IOnlineServicesPtr& Type)
 		{
 			CHECK(bReceivedPresence);
 		});
@@ -136,8 +134,7 @@ PRESENCE_TEST_CASE("Ensure BatchQueryPresence's bListenToChanges mod fires the e
 
 	bool bReceivedPresence = false;
 
-	IPresencePtr Ptr = GetSubsystem()->GetPresenceInterface();
-	auto Handle = Ptr->OnPresenceUpdated().Add([&](const FPresenceUpdated& Event)
+	auto Handle = GetSubsystem()->GetPresenceInterface()->OnPresenceUpdated().Add([&](const FPresenceUpdated& Event)
 	{
 		if (Event.UpdatedPresence->AccountId == AccountIdB)
 		{
@@ -146,7 +143,7 @@ PRESENCE_TEST_CASE("Ensure BatchQueryPresence's bListenToChanges mod fires the e
 	});
 
 	GetLoginPipeline({ AccountIdA, AccountIdB })
-		.EmplaceLambda([&](SubsystemType Type)
+		.EmplaceLambda([&](const IOnlineServicesPtr& Type)
 		{
 			AccountIds.Add(AccountIdA);
 			AccountIds.Add(AccountIdB);
@@ -157,7 +154,7 @@ PRESENCE_TEST_CASE("Ensure BatchQueryPresence's bListenToChanges mod fires the e
 		.EmplaceStep<FUpdatePresenceHelper>(AccountIdA, GetGenericPresenceB(AccountIdA))
 		.EmplaceStep<FUpdatePresenceHelper>(AccountIdB, GetGenericPresenceB(AccountIdB))
 		// todo: possibly add a fixed delay here or a waited retry on the event
-		.EmplaceLambda([&](SubsystemType Type)
+		.EmplaceLambda([&](const IOnlineServicesPtr& Type)
 		{
 			CHECK(bReceivedPresence);
 		});

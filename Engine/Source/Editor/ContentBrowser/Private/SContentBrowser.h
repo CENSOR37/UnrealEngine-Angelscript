@@ -9,6 +9,7 @@
 #include "ContentBrowserDataMenuContexts.h"
 #include "ContentBrowserDataSubsystem.h"
 #include "ContentBrowserDelegates.h"
+#include "Filters/CustomTextFilters.h"
 #include "HAL/Platform.h"
 #include "HistoryManager.h"
 #include "IAssetTypeActions.h"
@@ -26,6 +27,22 @@
 #include "Widgets/Layout/SSplitter.h"
 #include "Widgets/Navigation/SBreadcrumbTrail.h"
 #include "Widgets/SCompoundWidget.h"
+#include "Widgets/ParentWidgetSwitcher.h"
+#include "Widgets/WidgetSizeSwitcher.h"
+
+namespace UE::Editor::ContentBrowser
+{
+	class SContentSourcesView;
+	class SLegacyContentSource;
+
+	namespace Private
+	{
+		class SContentBrowserSourceTree;
+		class FContentBrowserSourceTreeEntry;
+		class SContentBrowserSourceTreeArea;
+	}
+	
+}
 
 class FContentBrowserItemDataTemporaryContext;
 class FContentBrowserItemDataUpdate;
@@ -34,10 +51,10 @@ class FAssetTextFilter;
 class FSourcesSearch;
 class FTabManager;
 class FUICommandList;
+class ICollectionContainer;
 class SAssetSearchBox;
 class SAssetView;
 class SBorder;
-class SCollectionView;
 class SComboButton;
 class SExpandableArea;
 class SFavoritePathView;
@@ -95,10 +112,15 @@ public:
 		SLATE_ARGUMENT(bool, IsDrawer)
 	SLATE_END_ARGS()
 
+	SContentBrowser();
 	~SContentBrowser();
+
+	bool ShouldShowRedirectors() const;
 
 	/** Constructs this widget with InArgs */
 	void Construct( const FArguments& InArgs, const FName& InstanceName, const FContentBrowserConfig* Config );
+
+	virtual void OnDragLeave(const FDragDropEvent& DragDropEvent) override;
 
 	/** Sets up an inline-name for the creation of a new asset using the specified path and the specified class and/or factory */
 	void CreateNewAsset(const FString& DefaultAssetName, const FString& PackagePath, UClass* AssetClass, UFactory* Factory);
@@ -228,7 +250,38 @@ public:
 	/** Returns true if path can be written to */
 	bool CanWriteToPath(const FContentBrowserItemPath InPath) const;
 
+	/** Adds a new Custom Text Filter to the Filter List */
+	void AddCustomTextFilter(const FCustomTextFilterData& FilterData, bool bApplyFilter);
+
+	/** Deletes the specified Custom Text Filter */
+	void DeleteCustomTextFilterByLabel(const FText& FilterLabel);
+
+	/** Modifies the specified Custom Text Filter */
+	void ModifyCustomTextFilterByLabel(const FCustomTextFilterData& NewFilterData, const FText& FilterLabel);
+
+	/** Gets whether the AssetView in the Content Browser is done filtering */
+	bool IsAssetViewDoneFiltering();
+
+	/** Sets the actual text in the Search Box */
+	void SetSearchText(const FText& InSearchText);
+
+	/** Called by the editable text control when the user commits a text change */
+	void OnSearchBoxCommitted(const FText& InSearchText, ETextCommit::Type CommitInfo);
+
+	/** Toggles the favorite status of an array of folders*/
+	void ToggleFolderFavorite(const TArray<FString>& FolderPaths);
+
+	/** Sets the Content Browser filter layout to either vertical or horizontal */
+	void SetFilterLayout(EFilterBarLayout InFilterBarLayout) const;
+
+	/** Gets the current Content Browser filter layout */
+	EFilterBarLayout GetFilterLayout() const;
+
+	/** Gets a pointer to the active filter container widget (Horizontal or Vertical), nullptr if neither is active */
+	TSharedPtr<SWidget> GetActiveFilterContainer() const;
+
 private:
+	class FCollectionSource;
 
 	/** Called prior to syncing the selection in this Content Browser */
 	void PrepareToSyncItems(TArrayView<const FContentBrowserItem> ItemsToSync, const bool bDisableFiltersThatHideAssets);
@@ -251,14 +304,17 @@ private:
 	/** Called when a containing tab is activated, if there is one */
 	void OnContainingTabActivated(TSharedRef<SDockTab> DockTab, ETabActivationCause InActivationCause);
 
+	/** Gets the key and ini file used to store the settings for each splitter slot */
+	void GetSourceTreeSplitterSlotSizeSettingKeyAndFilename(int32 SlotIndex, FString& OutKey, FString& OutFilename) const;
+
 	/** Loads settings from config based on the browser's InstanceName*/
 	void LoadSettings(const FName& InstanceName);
 
 	/** Handler for when the sources were changed */
-	void SourcesChanged(const TArray<FString>& SelectedPaths, const TArray<FCollectionNameType>& SelectedCollections);
+	void SourcesChanged(const TArray<FString>& SelectedPaths, const TArray<FCollectionRef>& SelectedCollections);
 
-	/** Handler for when a folder has been entered in the path view */
-	void FolderEntered(const FString& FolderPath);
+	/** Handler for when a folder has been entered in the asset view */
+	void FolderEntered(const FContentBrowserItem& Folder);
 
 	/** Handler for when a path has been selected in the path view */
 	void PathSelected(const FString& FolderPath);
@@ -270,13 +326,7 @@ private:
 	TSharedRef<FExtender> GetPathContextMenuExtender(const TArray<FString>& SelectedPaths) const;
 
 	/** Handler for when a collection has been selected in the collection view */
-	void CollectionSelected(const FCollectionNameType& SelectedCollection);
-
-	/** Handler for when the sources were changed by the path picker */
-	void PathPickerPathSelected(const FString& FolderPath);
-
-	/** Handler for when the sources were changed by the path picker collection view */
-	void PathPickerCollectionSelected(const FCollectionNameType& SelectedCollection);
+	void CollectionSelected(const TSharedPtr<ICollectionContainer>& CollectionContainer, const FCollectionNameType& SelectedCollection);
 
 	/** Sets the state of the browser to the one described by the supplied history data */
 	void OnApplyHistoryData(const FHistoryData& History);
@@ -295,9 +345,6 @@ private:
 
 	/** Called by the editable text control when the search text is changed by the user */
 	void OnSearchBoxChanged(const FText& InSearchText);
-
-	/** Called by the editable text control when the user commits a text change */
-	void OnSearchBoxCommitted(const FText& InSearchText, ETextCommit::Type CommitInfo);
 
 	/** Called by the editable text control to allow the content browser to handle specific key presses without it resulting in typing into the search box */
 	FReply OnSearchKeyDown(const FGeometry& Geometry, const FKeyEvent& InKeyEvent);
@@ -327,6 +374,8 @@ private:
 	 * @return The directory menu
 	 */
 	TSharedRef<SWidget> OnGetCrumbDelimiterContent(const FString& CrumbData) const;
+
+	bool ParseCollectionCrumbData(const FString& CrumbData, FCollectionSource*& OutCollectionSource, FCollectionNameType& OutCollection) const;
 
 	/** Return a list of recently visited locations which can be used with OnNavigateToPath to return to those locations */
 	TArray<FString> GetRecentPaths() const;	
@@ -397,18 +446,6 @@ private:
 	/** Handler for clicking the tree expand/collapse button */
 	FReply SourcesViewExpandClicked();
 
-	/** Gets the visibility of the source switch button */
-	EVisibility GetSourcesSwitcherVisibility() const;
-
-	/** Gets the icon used on the source switch button */
-	const FSlateBrush* GetSourcesSwitcherIcon() const;
-
-	/** Gets the tooltip text used on the source switch button */
-	FText GetSourcesSwitcherToolTipText() const;
-
-	/** Handler for clicking the source switch button */
-	FReply OnSourcesSwitcherClicked();
-
 	/** Called to handle the Content Browser settings changing */
 	void OnContentBrowserSettingsChanged(FName PropertyName);
 	
@@ -423,9 +460,6 @@ private:
 
 	/** Handler for clicking the history forward button */
 	FReply ForwardClicked();
-
-	/** Handler for clicking the add collection button */
-	FReply OnAddCollectionClicked();
 
 	/** Handler to check to see if a rename command is allowed */
 	bool HandleRenameCommandCanExecute() const;
@@ -466,6 +500,12 @@ private:
 	/** Handler for creating new folder */
 	void HandleCreateNewFolderCommandExecute();
 
+	/** Handler for navigating up to the parent folder of the one currently open */
+	void HandleGoUpToParentFolder();
+
+	/** True if the user may navigate from the currently selected folder to its parent */
+	bool HandleCanGoUpToParentFolder() const;
+	
 	/** True if the user may use the history back button */
 	bool IsBackEnabled() const;
 
@@ -511,23 +551,33 @@ private:
 	/** Handler for when the asset context menu requests to refresh the asset view */
 	void OnAssetViewRefreshRequested();
 
+	/** Handles an on collection container created event */
+	void HandleCollectionContainerAdded(const TSharedRef<ICollectionContainer>& CollectionContainer);
+
+	void ShowCollectionContainer(const TSharedRef<ICollectionContainer>& CollectionContainer);
+
+	/** Handles an on collection container destroyed event */
+	void HandleCollectionContainerRemoved(const TSharedRef<ICollectionContainer>& CollectionContainer);
+
+	void HideCollectionContainer(const TSharedRef<ICollectionContainer>& CollectionContainer);
+
+	/** Handles an on collection container is hidden changed event */
+	void HandleIsHiddenChanged(ICollectionContainer& CollectionContainer, bool bIsHidden);
+
 	/** Handles an on collection destroyed event */
-	void HandleCollectionRemoved(const FCollectionNameType& Collection);
+	void HandleCollectionRemoved(ICollectionContainer& CollectionContainer, const FCollectionNameType& Collection);
 
 	/** Handles an on collection renamed event */
-	void HandleCollectionRenamed(const FCollectionNameType& OriginalCollection, const FCollectionNameType& NewCollection);
+	void HandleCollectionRenamed(ICollectionContainer& CollectionContainer, const FCollectionNameType& OriginalCollection, const FCollectionNameType& NewCollection);
 
 	/** Handles an on collection updated event */
-	void HandleCollectionUpdated(const FCollectionNameType& Collection);
+	void HandleCollectionUpdated(ICollectionContainer& CollectionContainer, const FCollectionNameType& Collection);
 
 	/** Handles a path removed event */
 	void HandlePathRemoved(const FName Path);
 
 	/** Handles content items being updated */
 	void HandleItemDataUpdated(TArrayView<const FContentBrowserItemDataUpdate> InUpdatedItems);
-
-	/* Handles hiding private content if folder is not showing private content*/
-	bool HandlePrivateContentFilter(const FContentBrowserItem& AssetItem);
 
 	/** Gets all suggestions for the asset search box */
 	void OnAssetSearchSuggestionFilter(const FText& SearchText, TArray<FAssetSearchBoxSuggestion>& PossibleSuggestions, FText& SuggestionHighlightText) const;
@@ -556,23 +606,17 @@ private:
 	/** Bind our UI commands */
 	void BindCommands();
 
+	/** Unbind our UI commands */
+	void UnbindCommands();
+
 	/** Gets the visibility of the favorites view */
 	EVisibility GetFavoriteFolderVisibility() const;
-
-	/** Get the visibility of the docked collections view */
-	EVisibility GetDockedCollectionsVisibility() const;
 
 	/** Get the visibility of the lock button */
 	EVisibility GetLockButtonVisibility() const;
 
-	/** Whether or not the collections view is docked or exists in its own panel in the same area as the sources view */
-	bool IsCollectionViewDocked() const;
-
 	/** Set favorite status of an array of folders unless they're already favorited */
 	void AddFolderFavorite(const TArray<FString>& FolderPaths);
-
-	/** Toggles the favorite status of an array of folders*/
-	void ToggleFolderFavorite(const TArray<FString>& FolderPaths);
 
 	/** Save the favorite paths to settings and optionally select and show the paths passed in */
 	void SaveAndShowNewFolderFavorites(const TArray<FString>& FolderPaths);
@@ -583,9 +627,6 @@ private:
 	/** Called when Asset View Options "Search" options change */
 	void HandleAssetViewSearchOptionsChanged();
 
-	/** Register menu for filtering path view */
-	static void RegisterPathViewFiltersMenu();
-
 	/** Fill menu for filtering path view with items */
 	void PopulatePathViewFiltersMenu(UToolMenu* Menu);
 
@@ -594,12 +635,18 @@ private:
 
 	/** Creates various widgets for the content browser main view */
 	TSharedRef<SWidget> CreateToolBar(const FContentBrowserConfig* Config);
+
+	TSharedRef<SWidget> CreateNavigationToolBar(const FContentBrowserConfig* Config);
+
 	TSharedRef<SWidget> CreateLockButton(const FContentBrowserConfig* Config);
 	TSharedRef<SWidget> CreateAssetView(const FContentBrowserConfig* Config);
 	TSharedRef<SWidget> CreateFavoritesView(const FContentBrowserConfig* Config);
 	TSharedRef<SWidget> CreatePathView(const FContentBrowserConfig* Config);
-	TSharedRef<SWidget> CreateDockedCollectionsView(const FContentBrowserConfig* Config);
+	TSharedRef<UE::Editor::ContentBrowser::Private::SContentBrowserSourceTreeArea> CreateCollectionsView(FCollectionSource& CollectionSource);
 	TSharedRef<SWidget> CreateDrawerDockButton(const FContentBrowserConfig* Config);
+
+	FCollectionSource& AddSlotForCollectionContainer(int32 Index, const TSharedRef<ICollectionContainer>& CollectionContainer);
+	void RemoveSlotForCollectionContainer(const TSharedRef<ICollectionContainer>& CollectionContainer);
 
 	void SetFavoritesExpanded(bool bExpanded);
 	void SetPathViewExpanded(bool bExpanded);
@@ -607,13 +654,9 @@ private:
 	/** Adds menu options to the view menu */
 	void ExtendViewOptionsMenu(const FContentBrowserConfig* Config);
 
-	/** Creates the content browser toolbar menu */
-	void RegisterContentBrowserToolBar();
-
 	/** Gets the size rule for various areas. When areas are a collapsed the splitter slot becomes auto sized, otherwise it is user sized */
 	SSplitter::ESizeRule GetFavoritesAreaSizeRule() const;
 	SSplitter::ESizeRule GetPathAreaSizeRule() const;
-	SSplitter::ESizeRule GetCollectionsAreaSizeRule() const;
 
 	/** Called when the Splitter containing the PathView Box gets resized */
 	void OnPathViewBoxColumnResized(float InSize);
@@ -629,7 +672,6 @@ private:
 
 	/** Gets the min size for various areas. When areas are not visible the min size is 0, otherwise there is a minimum size to prevent overlap */
 	float GetFavoritesAreaMinSize() const;
-	float GetCollectionsAreaMinSize() const;
 
 	/** Called when the layout of the SFilterList is changing */
 	void OnFilterBarLayoutChanging(EFilterBarLayout NewLayout);
@@ -644,7 +686,70 @@ private:
 	FContentBrowserInstanceConfig* CreateEditorConfigIfRequired();
 
 	void UpdatePrivateContentFeatureEnabled(bool bUpdateFilterIfChanged);
+
+	/** Executed when the legacy content source is enabled. */
+	void OnLegacyContentSourceEnabled();
+	
+	/** Executed when the legacy content source is enabled. */
+	void OnLegacyContentSourceDisabled();
+	
+	/** Create the content browser widgets (SPathView, SAssetView, search and filter bars etc) */
+	TSharedRef<SWidget> CreateLegacyAssetViewWidgets();
+	
 private:
+
+	/** Struct that contains the widgets used by content browser's default layout (i.e Legacy Content Source) */
+	struct FLegacyContentSourceWidgets
+	{
+		/** The context menu manager for the path view */
+		TSharedPtr<class FPathContextMenu> PathContextMenu;
+
+		/** The asset view widget */
+		TSharedPtr<SAssetView> AssetViewPtr;
+
+		/** The border that holds the content in AssetView */
+		TSharedPtr<SBorder> AssetViewBorder;
+		
+		/** A helper class to manage asset context menu options */
+		TSharedPtr<class FAssetContextMenu> AssetContextMenu;
+
+		/** The filter list */
+		TSharedPtr<SFilterList> FilterListPtr;
+		
+		/** The text box used to search for assets */
+		TSharedPtr<SAssetSearchBox> SearchBoxPtr;
+
+		/** Handles the search box sizing within the toolbar */
+		TSharedPtr<UE::Editor::ContentBrowser::Private::TWidgetDesiredSizeSwitcher<EAxis::X>> SearchBoxSizeSwitcher;
+
+		/** Combine breadcrumb/text-box widget for showing & changing location */
+		TSharedPtr<SNavigationBar> NavigationBar;
+
+		/** The favorites tree widget */
+		TSharedPtr<SFavoritePathView> FavoritePathViewPtr;
+
+		/** The asset tree widget */
+		TSharedPtr<SPathView> PathViewPtr;
+
+		TSharedPtr<UE::Editor::ContentBrowser::Private::SContentBrowserSourceTree> SourceTreePtr;
+
+		/** The generated navigation toolbar widget */
+		TSharedPtr<SWidget> NavigationToolBarWidget;
+		
+		/** The splitter between the path & asset view */
+		TSharedPtr<SSplitter> PathAssetSplitterPtr;
+
+		/** The splitter between the path, favorite and collection views */
+		TSharedPtr<SSplitter> PathFavoriteSplitterPtr;
+
+		/** The number of fixed slots in the splitter, slots after this number are collection view slots */
+		int32 SourceTreeSplitterNumFixedSlots = 0;
+
+		/** The containing widget for the vertical filter view */
+		TSharedPtr<SBox> VerticalFilterViewContainer;
+	};
+
+	TSharedPtr<FLegacyContentSourceWidgets> LegacyContentSourceWidgets;
 
 	/** The tab that contains this browser */
 	TWeakPtr<SDockTab> ContainingTab;
@@ -657,12 +762,6 @@ private:
 	 *  "find in content browser" or typing in a path should populate it 
 	 */
 	TMRUArray<FString> JumpMRU;
-	
-	/** A helper class to manage asset context menu options */
-	TSharedPtr<class FAssetContextMenu> AssetContextMenu;
-
-	/** The context menu manager for the path view */
-	TSharedPtr<class FPathContextMenu> PathContextMenu;
 
 	/** The sources search for favorites */
 	TSharedPtr<FSourcesSearch> FavoritesSearch;
@@ -670,59 +769,17 @@ private:
 	/** The sources search for paths */
 	TSharedPtr<FSourcesSearch> SourcesSearch;
 
-	/** The sources search for collections*/
-	TSharedPtr<FSourcesSearch> CollectionSearch;
-
-	/** The asset tree widget */
-	TSharedPtr<SPathView> PathViewPtr;
-
-	/** The favorites tree widget */
-	TSharedPtr<SFavoritePathView> FavoritePathViewPtr;
-
-	/** The collection widget */
-	TSharedPtr<SCollectionView> CollectionViewPtr;
-
-	/** The asset view widget */
-	TSharedPtr<SAssetView> AssetViewPtr;
-	
-	/** Combine breadcrumb/text-box widget for showing & changing location */
-	TSharedPtr<SNavigationBar> NavigationBar;
-
-	/** The text box used to search for assets */
-	TSharedPtr<SAssetSearchBox> SearchBoxPtr;
-
-	/** The filter list */
-	TSharedPtr<SFilterList> FilterListPtr;
-
 	/** The Combo Button used to summon the filter dropdown */
 	TSharedPtr<SWidget> FilterComboButton;
 
-	/** The border that holds the content in AssetView */
-	TSharedPtr<SBorder> AssetViewBorder;
-
-	/** The path picker */
-	TSharedPtr<SComboButton> PathPickerButton;
-
 	/** Favorites area widget */
-	TSharedPtr<SExpandableArea> FavoritesArea;
-
-	/** Toggle button for showing/hiding favorites search area */
-	TSharedPtr<SSearchToggleButton> FavoritesSearchToggleButton;
+	TSharedPtr<UE::Editor::ContentBrowser::Private::SContentBrowserSourceTreeArea> FavoritesArea;
 
 	/** Path area widget */
-	TSharedPtr<SExpandableArea> PathArea;
+	TSharedPtr<UE::Editor::ContentBrowser::Private::SContentBrowserSourceTreeArea> PathArea;
 
-	/** Toggle button for showing/hiding path search area */
-	TSharedPtr<SSearchToggleButton> PathSearchToggleButton;
-
-	/** Collection area widget */
-	TSharedPtr<SExpandableArea> CollectionArea;
-
-	/** Toggle button for showing/hiding collection search area */
-	TSharedPtr<SSearchToggleButton> CollectionSearchToggleButton;
-
-	/** Index of the active sources widget */
-	int32 ActiveSourcesWidgetIndex = 0;
+	/** Widgets for each collection container */
+	TArray<TUniquePtr<FCollectionSource>> CollectionSources;
 
 	/** The expanded state of the asset tree */
 	bool bSourcesViewExpanded = true;
@@ -743,10 +800,10 @@ private:
 	bool bPrivateContentFilterEnabled = false;
 
 	/** Starting width of the PathView Box */
-	float PathViewBoxWidth = 150.f;
+	float PathViewBoxWidth = 230.f;
 
 	/** Starting width of the Filter Box */
-	float FilterBoxWidth = 100.f;
+	float FilterBoxWidth = 180.f;
 
 	/** Cached result of CanWriteToPath to avoid recalculating it every frame */
 	mutable bool bCachedCanWriteToCurrentPath = false;
@@ -769,15 +826,6 @@ private:
 	/** Delegate used to create a new folder */
 	FOnCreateNewFolder OnCreateNewFolder;
 
-	/** Switcher between the different sources views */
-	TSharedPtr<SWidgetSwitcher> SourcesWidgetSwitcher;
-
-	/** The splitter between the path & asset view */
-	TSharedPtr<SSplitter> PathAssetSplitterPtr;
-
-	/** The splitter between the path & favorite view */
-	TSharedPtr<SSplitter> PathFavoriteSplitterPtr;
-
 	/** The list of plugin filters currently applied to the path view */
 	TSharedPtr<FPluginFilterCollectionType> PluginPathFilters;
 
@@ -786,8 +834,37 @@ private:
 
 	/** Handle to a callback for when CVars change */
 	FConsoleVariableSinkHandle CVarSinkHandle;
-public: 
 
+	/** Widget that contains the content sources selector (if enabled) and the currently enabled content source */
+	TSharedPtr<UE::Editor::ContentBrowser::SContentSourcesView> ContentSourcesContainer;
+	
+	/** A legacy content source, which when enabled displays the default content browser widgets */
+	TSharedPtr<UE::Editor::ContentBrowser::SLegacyContentSource> LegacyContentSource;
+
+	/** A copy of the init params used by the content browser so we can re-create the widgets dynamically
+	 *  If no init params were provided, the default values will be used.
+	 */
+	FContentBrowserConfig InitConfig;
+
+	/** Whether this content browser was specified an init config */
+	bool bHasInitConfig = false;
+
+	/** Registers the "Add New" drop-down menu */
+	static FDelayedAutoRegisterHelper AddNewContextMenuRegistration;
+
+	/** Registers the bottom navigation bar */
+	static FDelayedAutoRegisterHelper NavigationBarMenuRegistration;
+
+	/** Registers the context menu for folders */
+	static FDelayedAutoRegisterHelper FolderContextMenuRegistration;
+
+	/** Registers a sub-menu within the settings button menu */
+	static FDelayedAutoRegisterHelper PathViewFiltersMenuRegistration;
+
+	/** Registers the top toolbar */
+	static FDelayedAutoRegisterHelper ToolBarMenuRegistration;
+
+public:
 	/** The section of EditorPerProjectUserSettings in which to save content browser settings */
 	static const FString SettingsIniSection;
 };

@@ -268,21 +268,52 @@ FGPUSortManager::FValueBuffer::FValueBuffer(FRHICommandListBase& RHICmdList, int
 {
 	check(InUsedCount >= 0 && InUsedCount <= InAllocatedCount);
 
-	FRHIResourceCreateInfo CreateInfo(TEXT("ValueBuffer"));
-	VertexBufferRHI = RHICmdList.CreateVertexBuffer((uint32)InAllocatedCount * sizeof(uint32), BUF_Static | BUF_ShaderResource | BUF_UnorderedAccess, ERHIAccess::SRVGraphics, CreateInfo);
+	const FRHIBufferCreateDesc CreateDesc =
+		FRHIBufferCreateDesc::CreateVertex<uint32>(TEXT("ValueBuffer"), InAllocatedCount)
+		.AddUsage(EBufferUsageFlags::Static | EBufferUsageFlags::ShaderResource | EBufferUsageFlags::UnorderedAccess)
+		.SetInitialState(ERHIAccess::SRVGraphics);
 
-	UInt32SRV = RHICmdList.CreateShaderResourceView(VertexBufferRHI, sizeof(uint32), PF_R32_UINT);
-	UInt32UAV = RHICmdList.CreateUnorderedAccessView(VertexBufferRHI, PF_R32_UINT);
+	VertexBufferRHI = RHICmdList.CreateBuffer(CreateDesc);
+
+	UInt32SRV = RHICmdList.CreateShaderResourceView(
+		VertexBufferRHI, 
+		FRHIViewDesc::CreateBufferSRV()
+			.SetType(FRHIViewDesc::EBufferType::Typed)
+			.SetFormat(PF_R32_UINT));
+
+	UInt32UAV = RHICmdList.CreateUnorderedAccessView(
+		VertexBufferRHI, 
+		FRHIViewDesc::CreateBufferUAV()
+			.SetType(FRHIViewDesc::EBufferType::Typed)
+			.SetFormat(PF_R32_UINT));
 
 	if (EnumHasAnyFlags(InSettings.AllowedFlags, EGPUSortFlags::ValuesAsInt32))
 	{
-		Int32SRV = RHICmdList.CreateShaderResourceView(VertexBufferRHI, sizeof(int32), PF_R32_SINT);
-		Int32UAV = RHICmdList.CreateUnorderedAccessView(VertexBufferRHI, PF_R32_SINT);
+		Int32SRV = RHICmdList.CreateShaderResourceView(
+			VertexBufferRHI, 
+			FRHIViewDesc::CreateBufferSRV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(PF_R32_SINT));
+
+		Int32UAV = RHICmdList.CreateUnorderedAccessView(
+			VertexBufferRHI, 
+			FRHIViewDesc::CreateBufferUAV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(PF_R32_SINT));
 	}
 	if (EnumHasAnyFlags(InSettings.AllowedFlags, EGPUSortFlags::ValuesAsG16R16F))
 	{
-		G16R16SRV = RHICmdList.CreateShaderResourceView(VertexBufferRHI, sizeof(FFloat16) * 2, PF_G16R16F);
-		G16R16UAV = RHICmdList.CreateUnorderedAccessView(VertexBufferRHI, PF_G16R16F);
+		G16R16SRV = RHICmdList.CreateShaderResourceView(
+			VertexBufferRHI, 
+			FRHIViewDesc::CreateBufferSRV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(PF_G16R16F));
+
+		G16R16UAV = RHICmdList.CreateUnorderedAccessView(
+			VertexBufferRHI, 
+			FRHIViewDesc::CreateBufferUAV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(PF_G16R16F));
 	}
 }
 
@@ -538,7 +569,7 @@ bool FGPUSortManager::TestBatchFlags(EGPUSortFlags BatchFlags, EGPUSortFlags Tas
 	return EnumHasAnyFlags(BatchFlags, TaskFlags & EGPUSortFlags::AnyKeyPrecision) && EnumHasAnyFlags(BatchFlags, TaskFlags & EGPUSortFlags::AnySortLocation);
 }
 
-auto FGPUSortManager::GetPrecisionString(EGPUSortFlags BatchFlags) -> TCHAR const(*)[1]
+auto FGPUSortManager::GetPrecisionString(EGPUSortFlags BatchFlags) -> TCHAR const(&)[1]
 {
 	return RHI_BREADCRUMB_FORCE_STRING_LITERAL(EnumHasAnyFlags(BatchFlags, EGPUSortFlags::LowPrecisionKeys) ? TEXT("LowPrecision") : TEXT("HighPrecision"));
 }

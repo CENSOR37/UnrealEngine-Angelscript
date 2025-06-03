@@ -10,6 +10,8 @@
 
 class FReinstanceFinalizer;
 class UBlueprint;
+class FEditorCacheArchetypeManager;
+struct FObjectInstancingGraph;
 
 DECLARE_STATS_GROUP(TEXT("Kismet Reinstancer"), STATGROUP_KismetReinstancer, STATCAT_Advanced);
 
@@ -53,6 +55,9 @@ struct FReplaceInstancesOfClassParameters
 
 	/** Set of objects for which new objects should not be created, useful if client has created new instances themself */
 	const TSet<UObject*>* InstancesThatShouldUseOldClass = nullptr;
+
+	/** Hashes identifying original class's construction version, if there's a match we can skip reconstruction */
+	TMap<TObjectPtr<const UClass>, FBlake3Hash>* ConstructionVersioningData = nullptr;
 
 	/** Set to true if class object has been replaced (non-batch only, legacy) */
 	bool bClassObjectReplaced = false; 
@@ -103,6 +108,7 @@ class FBlueprintCompileReinstancer : public TSharedFromThis<FBlueprintCompileRei
 {
 protected:
 	friend struct FBlueprintCompilationManagerImpl;
+	friend struct FRigVMBlueprintCompilationManagerImpl;
 	friend struct FReinstancingJob;
 
 	static UNREALED_API TSet<TWeakObjectPtr<UBlueprint>> CompiledBlueprintsToSave;
@@ -323,6 +329,22 @@ public:
 	static UNREALED_API void PreCreateSubObjectsForReinstantiation(const TMap<UClass*, UClass*>& OldToNewClassMap, UObject* OldObject, UObject* NewUObject, TMap<UObject*, UObject*>& CreatedInstanceMap, const TMap<UObject*, UObject*>* OldToNewInstanceMap = nullptr, TArray< TTuple<UObject*, UObject*>>* OrderedListOfObjectToCopy = nullptr);
 
 private:
+
+	/** Helper to replace an instance of an object*/
+	static UNREALED_API void ReplaceObjectHelper(UObject*& OldObject, UClass* OldClass, UObject*& NewUObject, UClass* NewClass, TMap<UObject*, UObject*>& OldToNewInstanceMap, const TMap<UClass*, UClass*>& OldToNewClassMap, TMap<UObject*, FName>& OldToNewNameMap, int32 OldObjIndex, TArray<UObject*>& ObjectsToReplace, TArray<UObject*>& PotentialEditorsForRefreshing, TSet<AActor*>& OwnersToRerunConstructionScript, TFunctionRef<TArray<TObjectPtr<USceneComponent>>&(USceneComponent*)> GetAttachChildrenArray, bool bIsComponent, bool bArchetypesAreUpToDate);
+
+	/**
+	 * Pre-populate instancing graph for a specified instance if needed
+	 *
+	 * @param InstancingGraph The instancing graph to populate
+	 * @param OldInstance Object that is about to be reallocated
+	 * @param InArchetype Archetype of ObjectInstance
+	 * @param OldToNewInstanceMap Possible instance mapping of instances
+	 * @return false if the instancing graph is not needed
+	 */
+	static UNREALED_API bool PrePopulateInstancingGraphForArchetype(FObjectInstancingGraph& InstancingGraph, TNotNull<UObject*> OldInstance, UObject* InArchetype, TMap<UObject*, UObject*>* OldToNewInstanceMap = nullptr);
+
+
 	/** Handles the sub object pre-creation recursively */
 	static UNREALED_API void PreCreateSubObjectsForReinstantiation_Inner(const TSet<UObject*>* OldInstancedSubObjects, const TMap<UClass*, UClass*>& OldToNewClassMap, UObject* OldObject, UObject* NewUObject, TMap<UObject*, UObject*>& CreatedInstanceMap, const TMap<UObject*, UObject*>* OldToNewInstanceMap, TArray< TTuple<UObject*, UObject*>>* OrderedListOfObjectToCopy);
 
@@ -331,4 +353,51 @@ private:
 
 	/** Returns true if A is higher up the class hierarchy  */
 	static UNREALED_API bool ReinstancerOrderingFunction(UClass* A, UClass* B);
+	
+	/** Helper for caching archetypes before objects are reconstructed */
+	static UNREALED_API void CacheArchetypes(	
+		const TArray<UObject*>& ObjectsToReplace, 
+		FEditorCacheArchetypeManager& CacheManager, 
+		TSet<UObject*>& CachedArchetypeObjects );
+	/** Returns a hash identifying the result of constructing an instance of the provided Class */
+	static UNREALED_API FBlake3Hash CalculateConstructionHash(const UClass* ForClass);
+	/** Returns the above, but only if there are instances of the class that would require reinstancing */
+	static UNREALED_API FBlake3Hash CalculateConstructionHashIfNecessary(const UClass* ForClass);
+
+	struct FReinstancingState
+	{
+		TArray<UObject*>& ObjectsToReplaceScratch;
+		TSet<UObject*>& CachedArchetypeObjects;
+		TMap<UObject*, UObject*>& OldToNewInstanceMap;
+		const TMap<UClass*, UClass*>& InOldToNewClassMap;
+		TMap<UObject*, FName>& OldToNewNameMap;
+		TMap<UClass*, TMap<UObject*, UObject*>>* OldToNewTemplates = nullptr;
+		TArray<UObject*>& PotentialEditorsForRefreshing;
+		TSet<AActor*>& OwnersToRerunConstructionScript;
+		TArray<struct FActorReplacementHelper>& ReplacementActors;
+		TMap<FSoftObjectPath, UObject*>& ReinstancedObjectsWeakReferenceMap;
+		TMap<TObjectPtr<const UClass>, FBlake3Hash>& ConstructionVersioningData;
+		TArray<UObject*>& ObjectsReplaced;
+		TSet<UPackage*>& CleanPackageList;
+		bool& bSelectionChanged;
+		bool& bFixupSCS;
+	};
+
+	static void ReinstanceWithVersioningData(const FReinstancingState& ReinstancingState);
+	static void CategorizeClassesAndInstances(
+		const TMap<UClass*, UClass*>& InOldToNewClassMap
+		, TMap<UClass*, UClass*>& UnchangedClasses
+		, TMap<UClass*, UClass*>& NormalReinstancingClasses
+		, TMap<UClass*, UClass*>& ActiveActorReinstancingClasses
+		, const FReinstancingState& ReinstancingState);
+	static void RestoreClass(TMap<UClass*, UClass*>& OldToNewClassMap, const FReinstancingState& ReinstancingState);
+	static void ReinstanceNormalObjects(TMap<UClass*, UClass*>& OldToNewClassMap, const FReinstancingState& ReinstancingState);
+	static void ReinstanceActors(TMap<UClass*, UClass*>& OldToNewClassMap, const FReinstancingState& ReinstancingState);
+	static void GetObjectsToReinstance(const UClass* OldClass, TArray<UObject*>& ObjectsToReplace);
+	static void UpdateObjectBeingDebugged(UObject* InOldObject, UObject* InNewObject);
+	static void CheckAndSaveOuterPackageToCleanList(TSet<UPackage*>& CleanPackageList, const UObject* InObject);
+	static void CheckAndSaveAttachedActorsOuterPackageToCleanList(TSet<UPackage*>& CleanPackageList, const AActor* Actor);
+	static bool ShouldReinstanceObject(
+		const UObject* OldObject, const TMap<UClass*, UClass*>& InOldToNewClassMap, const bool bIsComponent);
+	static bool ShouldReinstanceActor(const AActor* OldActor);
 };

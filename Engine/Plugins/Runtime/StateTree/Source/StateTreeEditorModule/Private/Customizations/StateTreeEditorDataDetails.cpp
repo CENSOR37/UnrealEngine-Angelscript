@@ -2,21 +2,20 @@
 
 #include "StateTreeEditorDataDetails.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
-#include "IDetailChildrenBuilder.h"
 #include "DetailLayoutBuilder.h"
+#include "IDetailChildrenBuilder.h"
+#include "IPropertyUtilities.h"
+#include "Kismet2/BlueprintEditorUtils.h"
+#include "PropertyBagDetails.h"
 #include "PropertyCustomizationHelpers.h"
 #include "StateTreeEditorData.h"
-#include "Kismet2/BlueprintEditorUtils.h"
-#include "IPropertyUtilities.h"
-#include "PropertyBagDetails.h"
+#include "StateTreeEditorNodeUtils.h"
 #include "StateTreeEditorStyle.h"
 #include "StateTreeSchema.h"
 #include "Styling/StyleColors.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Layout/SBorder.h"
-#include "Widgets/Layout/SBox.h"
 #include "Widgets/Text/STextBlock.h"
-#include "StateTreeEditorNodeUtils.h"
 
 #define LOCTEXT_NAMESPACE "StateTreeEditor"
 
@@ -27,6 +26,9 @@ TSharedRef<IDetailCustomization> FStateTreeEditorDataDetails::MakeInstance()
 
 void FStateTreeEditorDataDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilder)
 {
+	const TSharedRef<IPropertyUtilities> PropUtils = DetailBuilder.GetPropertyUtilities();
+	WeakPropertyUtilities = PropUtils.ToWeakPtr();
+
 	// Find StateTreeEditorData associated with this panel.
 	const UStateTreeEditorData* EditorData = nullptr;
 	TArray<TWeakObjectPtr<UObject>> Objects;
@@ -138,56 +140,60 @@ void FStateTreeEditorDataDetails::CustomizeDetails(IDetailLayoutBuilder& DetailB
 				];
 		}
 	}
-	
-	// Parameters category
-	const FText ParametersDisplayName = LOCTEXT("EditorDataDetailsParameters", "Parameters");
-	IDetailCategoryBuilder& ParametersCategory = DetailBuilder.EditCategory(TEXT("Parameters"), ParametersDisplayName);
-	ParametersCategory.SetSortOrder(2);
+
+	if (Schema && Schema->AllowGlobalParameters())
 	{
-		// Show parameters as a category.
-		TSharedRef<IPropertyUtilities> PropUtils = DetailBuilder.GetPropertyUtilities();
-		TSharedPtr<IPropertyHandle> RootParametersProperty = DetailBuilder.GetProperty(TEXT("RootParameters")); // FStateTreeStateParameters
-		check(RootParametersProperty);
-		RootParametersProperty->MarkHiddenByCustomization();
+		// Parameters category
+		const FText ParametersDisplayName = LOCTEXT("EditorDataDetailsParameters", "Parameters");
+		IDetailCategoryBuilder& ParametersCategory = DetailBuilder.EditCategory(TEXT("Parameters"), ParametersDisplayName);
+		ParametersCategory.SetSortOrder(2);
+		{
+			// Show parameters as a category.
+			TSharedPtr<IPropertyHandle> PropertyBagParametersProperty = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UStateTreeEditorData, RootParameterPropertyBag)); // FInstancedPropertyBag
+			PropertyBagParametersProperty->MarkHiddenByCustomization();
+			check(PropertyBagParametersProperty);
 
-		TSharedPtr<IPropertyHandle> PropertyBagParametersProperty = RootParametersProperty->GetChildHandle(TEXT("Parameters")); // FInstancedPropertyBag
-		check(PropertyBagParametersProperty);
+			const TSharedRef<SHorizontalBox> HeaderContentWidget = SNew(SHorizontalBox)
+				.IsEnabled(PropUtils, &IPropertyUtilities::IsPropertyEditingEnabled)
+				+ SHorizontalBox::Slot()
+				.VAlign(VAlign_Center)
+				.AutoWidth()
+				.Padding(FMargin(4.f, 0.f, 0.f, 0.f))
+				[
+					SNew(SImage)
+						.ColorAndOpacity(UE::StateTree::Colors::Blue)
+						.Image(FStateTreeEditorStyle::Get().GetBrush("StateTreeEditor.Parameters"))
+				]
+				+SHorizontalBox::Slot()
+				.VAlign(VAlign_Center)
+				.Padding(FMargin(4.f, 0.f, 0.f, 0.f))
+				.AutoWidth()
+				[
+					SNew(STextBlock)
+					.TextStyle(FStateTreeEditorStyle::Get(), "StateTree.Category")
+					.Text(ParametersDisplayName)
+				]
+				+SHorizontalBox::Slot()
+				.FillWidth(1.f)
+				.HAlign(HAlign_Right)
+				.VAlign(VAlign_Center)
+				[
+					FPropertyBagDetails::MakeAddPropertyWidget(PropertyBagParametersProperty, PropUtils, EPropertyBagPropertyType::Bool, FLinearColor(UE::StateTree::Colors::Blue)).ToSharedRef()
+				];
+			ParametersCategory.HeaderContent(HeaderContentWidget, /*FullRowContent*/true);
 
-		const TSharedRef<SHorizontalBox> HeaderContentWidget = SNew(SHorizontalBox)
-			.IsEnabled(PropUtils, &IPropertyUtilities::IsPropertyEditingEnabled)
-			+ SHorizontalBox::Slot()
-			.VAlign(VAlign_Center)
-			.AutoWidth()
-			.Padding(FMargin(4.f, 0.f, 0.f, 0.f))
-			[
-				SNew(SImage)
-					.ColorAndOpacity(UE::StateTree::Colors::Blue)
-					.Image(FStateTreeEditorStyle::Get().GetBrush("StateTreeEditor.Parameters"))
-			]
-			+SHorizontalBox::Slot()
-			.VAlign(VAlign_Center)
-			.Padding(FMargin(4.f, 0.f, 0.f, 0.f))
-			.AutoWidth()
-			[
-				SNew(STextBlock)
-				.TextStyle(FStateTreeEditorStyle::Get(), "StateTree.Category")
-				.Text(ParametersDisplayName)
-			]
-			+SHorizontalBox::Slot()
-			.FillWidth(1.f)
-			.HAlign(HAlign_Right)
-			.VAlign(VAlign_Center)
-			[
-				FPropertyBagDetails::MakeAddPropertyWidget(PropertyBagParametersProperty, PropUtils, EPropertyBagPropertyType::Bool, FLinearColor(UE::StateTree::Colors::Blue)).ToSharedRef()
-			];
-		ParametersCategory.HeaderContent(HeaderContentWidget, /*FullRowContent*/true);
-
-		TSharedRef<FPropertyBagInstanceDataDetails> InstanceDetails = MakeShareable(new FPropertyBagInstanceDataDetails(PropertyBagParametersProperty, PropUtils, false));
-		ParametersCategory.AddCustomBuilder(InstanceDetails);
+			TSharedRef<FPropertyBagInstanceDataDetails> InstanceDetails = MakeShareable(new FPropertyBagInstanceDataDetails(PropertyBagParametersProperty, PropUtils, false));
+			ParametersCategory.AddCustomBuilder(InstanceDetails);
+		}
 	}
+	else
+	{
+		TSharedPtr<IPropertyHandle> PropertyBagParametersProperty = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UStateTreeEditorData, RootParameterPropertyBag)); // FInstancedPropertyBag
+		PropertyBagParametersProperty->MarkHiddenByCustomization();
+	}	
 
 	// Evaluators category
-	TSharedPtr<IPropertyHandle> EvaluatorsProperty = DetailBuilder.GetProperty(TEXT("Evaluators"));
+	TSharedPtr<IPropertyHandle> EvaluatorsProperty = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UStateTreeEditorData, Evaluators));
 	check(EvaluatorsProperty.IsValid());
 	const FName EvalCategoryName(TEXT("Evaluators"));
 	if (Schema && Schema->AllowEvaluators())
@@ -209,40 +215,44 @@ void FStateTreeEditorDataDetails::CustomizeDetails(IDetailLayoutBuilder& DetailB
 	}
 
 	// Global Tasks category
-	TSharedPtr<IPropertyHandle> GlobalTasksProperty = DetailBuilder.GetProperty(TEXT("GlobalTasks"));
+	TSharedPtr<IPropertyHandle> GlobalTasksProperty = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UStateTreeEditorData, GlobalTasks));
 	check(GlobalTasksProperty.IsValid());
 	const FName GlobalTasksCategoryName(TEXT("Global Tasks"));
 
-	UE::StateTreeEditor::EditorNodeUtils::MakeArrayCategory(
+	const bool bAllowTasksCompletion = Schema && Schema->AllowTasksCompletion();
+	TSharedPtr<IPropertyHandle> GlobalTasksCompletionProperty = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UStateTreeEditorData, GlobalTasksCompletion));
+	GlobalTasksCompletionProperty->MarkHiddenByCustomization();
+
+	IDetailCategoryBuilder& GlobalTasksCategory = UE::StateTreeEditor::EditorNodeUtils::MakeArrayCategoryHeader(
 		DetailBuilder,
 		GlobalTasksProperty,
 		GlobalTasksCategoryName,
 		LOCTEXT("EditorDataDetailsGlobalTasks", "Global Tasks"),
 		FName("StateTreeEditor.Tasks"),
 		UE::StateTree::Colors::Cyan,
+		bAllowTasksCompletion ? GlobalTasksCompletionProperty->CreatePropertyValueWidget(/*bDisplayDefaultPropertyButtons*/false) : TSharedPtr<SWidget>(),
 		UE::StateTree::Colors::Cyan.WithAlpha(192),
 		LOCTEXT("EditorDataDetailsGlobalTasksAddTooltip", "Add new Global Task"),
 		/*SortOrder*/4);
+	UE::StateTreeEditor::EditorNodeUtils::MakeArrayItems(GlobalTasksCategory, GlobalTasksProperty);
 
 	// Refresh the UI when the Schema changes.	
-	TSharedPtr<IPropertyHandle> SchemaProperty = DetailBuilder.GetProperty(TEXT("Schema"));
+	TSharedPtr<IPropertyHandle> SchemaProperty = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UStateTreeEditorData, Schema));
 	check(SchemaProperty.IsValid());
-	TSharedPtr<IPropertyUtilities> PropUtils = DetailBuilder.GetPropertyUtilities();
-	SchemaProperty->SetOnPropertyValueChanged(FSimpleDelegate::CreateLambda([PropUtils] ()
-	{
-		if (PropUtils.IsValid())
+	SchemaProperty->SetOnPropertyValueChanged(FSimpleDelegate::CreateLambda([WeakPropertyUtilities = WeakPropertyUtilities] ()
 		{
-			PropUtils->ForceRefresh();
-		}
-	}));
-	SchemaProperty->SetOnChildPropertyValueChanged(FSimpleDelegate::CreateLambda([PropUtils] ()
-	{
-		if (PropUtils.IsValid())
+			if (const TSharedPtr<IPropertyUtilities> PropertyUtilities = WeakPropertyUtilities.Pin())
+			{
+				PropertyUtilities->ForceRefresh();
+			}
+		}));
+	SchemaProperty->SetOnChildPropertyValueChanged(FSimpleDelegate::CreateLambda([WeakPropertyUtilities = WeakPropertyUtilities] ()
 		{
-			PropUtils->ForceRefresh();
-		}
-	}));
-
+			if (const TSharedPtr<IPropertyUtilities> PropertyUtilities = WeakPropertyUtilities.Pin())
+			{
+				PropertyUtilities->ForceRefresh();
+			}
+		}));
 }
 
 void FStateTreeEditorDataDetails::MakeArrayCategory(IDetailLayoutBuilder& DetailBuilder, FName CategoryName, const FText& DisplayName, int32 SortOrder, TSharedPtr<IPropertyHandle> PropertyHandle)
@@ -268,6 +278,24 @@ void FStateTreeEditorDataDetails::MakeArrayCategory(IDetailLayoutBuilder& Detail
 			ChildrenBuilder.AddProperty(PropertyHandle);
 		}));
 	Category.AddCustomBuilder(Builder, /*bForAdvanced*/ false);
+}
+
+void FStateTreeEditorDataDetails::PostUndo(bool bSuccess)
+{
+	// Refresh view on undo or redo so that the customization based on e.g. Global tasks bindings, parameters, etc. will be reflected correctly.
+	if (const TSharedPtr<IPropertyUtilities> PropertyUtilities = WeakPropertyUtilities.Pin())
+	{
+		PropertyUtilities->ForceRefresh();
+	}
+}
+
+void FStateTreeEditorDataDetails::PostRedo(bool bSuccess)
+{
+	// Refresh view on undo or redo so that the customization based on e.g. Global tasks bindings, parameters, etc. will be reflected correctly.
+	if (const TSharedPtr<IPropertyUtilities> PropertyUtilities = WeakPropertyUtilities.Pin())
+	{
+		PropertyUtilities->ForceRefresh();
+	}
 }
 
 #undef LOCTEXT_NAMESPACE

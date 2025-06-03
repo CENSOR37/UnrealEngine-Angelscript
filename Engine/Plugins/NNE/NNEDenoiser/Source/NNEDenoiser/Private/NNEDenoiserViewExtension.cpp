@@ -19,9 +19,12 @@
 #include "NNEDenoiserUtils.h"
 #include "NNEModelData.h"
 #include "PathTracingDenoiser.h"
+#include "SceneView.h"
 
 namespace UE::NNEDenoiser::Private
 {
+
+constexpr int32 NO_SHOW_PATH_TRACING_TIMEOUT = 300; // Number of calls to BeginRenderViewFamily() wihtout Path Tracing show flag set in view family
 
 static TAutoConsoleVariable<bool> CVarNNEDenoiser(
 	TEXT("NNEDenoiser"),
@@ -249,7 +252,7 @@ FParameters GetParametersValidated(const AssetType& DenoiserAsset)
 }
 
 template<class AssetType, class InputMappingType, class OutputMappingType>
-TUniquePtr<FGenericDenoiser> CreateNNEDenoiserFromAsset(const FString& AssetName, EDenoiserRuntimeType RuntimeType, const FString& RuntimeNameOverride)
+TUniquePtr<FGenericDenoiser> CreateNNEDenoiserFromAsset(const FString& AssetName, EDenoiserRuntimeType RuntimeType, const FString& RuntimeNameOverride, int32 MaximumTileSizeOverride)
 {
 	if (AssetName.IsEmpty())
 	{
@@ -306,6 +309,25 @@ TUniquePtr<FGenericDenoiser> CreateNNEDenoiserFromAsset(const FString& AssetName
 
 	FParameters Parameters = GetParametersValidated(*DenoiserAsset);
 
+	if (MaximumTileSizeOverride > -1)
+	{
+		if (MaximumTileSizeOverride < Parameters.TilingConfig.MaxSize)
+		{
+			if (MaximumTileSizeOverride < Parameters.TilingConfig.MinSize)
+			{
+				UE_LOG(LogNNEDenoiser, Display, TEXT("Maximum tile size override %d smaller than minimum tile size %d supported by asset!"), MaximumTileSizeOverride, Parameters.TilingConfig.MinSize);
+			}
+
+			int32 NewMaxSize = FMath::Clamp(MaximumTileSizeOverride, Parameters.TilingConfig.MinSize, Parameters.TilingConfig.MaxSize);
+			if (NewMaxSize < Parameters.TilingConfig.MaxSize)
+			{
+				UE_LOG(LogNNEDenoiser, Log, TEXT("Applied maximum tile size override %d to assets maximum tile size %d."), NewMaxSize, Parameters.TilingConfig.MaxSize);
+
+				Parameters.TilingConfig.MaxSize = NewMaxSize;
+			}
+		}
+	}
+
 	return CreateNNEDenoiser(
 		*ModelData,
 		RuntimeType,
@@ -319,9 +341,7 @@ TUniquePtr<FGenericDenoiser> CreateNNEDenoiserFromAsset(const FString& AssetName
 
 FViewExtension::FViewExtension(const FAutoRegister& AutoRegister) : FSceneViewExtensionBase(AutoRegister)
 {
-#if WITH_EDITOR
-	GetMutableDefault<UNNEDenoiserSettings>()->OnSettingChanged().AddRaw(this, &FViewExtension::OnDenoiserSettingsChanged);
-#endif
+
 }
 
 FViewExtension::~FViewExtension()
@@ -338,12 +358,75 @@ FViewExtension::~FViewExtension()
 
 void FViewExtension::BeginRenderViewFamily(FSceneViewFamily& InViewFamily)
 {
-	ApplySettings(GetDefault<UNNEDenoiserSettings>());
+	TimeoutCounter = !!InViewFamily.EngineShowFlags.PathTracing ? NO_SHOW_PATH_TRACING_TIMEOUT : TimeoutCounter > 0 ? TimeoutCounter - 1 : 0;
+
+	const bool bIsActiveBefore = bIsActive;
+	bIsActive = IsRayTracingEnabled() && CVarNNEDenoiser.GetValueOnGameThread() && TimeoutCounter > 0;
+	if (bIsActive != bIsActiveBefore)
+	{
+		if (bIsActive)
+		{
+			UE_LOG(LogNNEDenoiser, Log, TEXT("Activating..."));
+		}
+		else
+		{
+			UE_LOG(LogNNEDenoiser, Log, TEXT("Deactivating and free all resources..."));
+		}
+	}
+
+	if (!bIsActive)
+	{
+		return;
+	}
+
+	// Check for changes
+	const UNNEDenoiserSettings* Settings = GetDefault<UNNEDenoiserSettings>();
+	bool bNeedsUpdate = bIsActive != bIsActiveBefore;
+	bNeedsUpdate |= GetDenoiserRuntimeTypeFromCVar() != RuntimeType;
+	bNeedsUpdate |= CVarNNEDenoiserRuntimeName.GetValueOnGameThread() != RuntimeName;
+	bNeedsUpdate |= GetDenoiserAssetNameFromCVarAndSettings(Settings) != AssetName;
+	bNeedsUpdate |= GetDenoiserTemporalAssetNameFromCVarAndSettings(Settings) != TemporalAssetName;
+	bNeedsUpdate |= Settings->MaximumTileSizeOverride != MaximumTileSizeOverride;
+
+	if (!bNeedsUpdate)
+	{
+		return;
+	}
+
+	RuntimeType = GetDenoiserRuntimeTypeFromCVar();
+	RuntimeName = CVarNNEDenoiserRuntimeName.GetValueOnGameThread();
+	AssetName = GetDenoiserAssetNameFromCVarAndSettings(Settings);
+	TemporalAssetName = GetDenoiserTemporalAssetNameFromCVarAndSettings(Settings);
+	MaximumTileSizeOverride = Settings->MaximumTileSizeOverride;
+
+	TUniquePtr<FGenericDenoiser> Denoiser = CreateNNEDenoiserFromAsset<UNNEDenoiserAsset, FNNEDenoiserInputMappingData, FNNEDenoiserOutputMappingData>(AssetName, RuntimeType, RuntimeName, MaximumTileSizeOverride);
+	if (Denoiser.IsValid())
+	{
+		UE_LOG(LogNNEDenoiser, Log, TEXT("Create denoiser from asset %s..."), *AssetName);
+
+		DenoiserToSwap = MakeUnique<FPathTracingDenoiser>(MoveTemp(Denoiser));
+	}
+	else
+	{
+		UE_LOG(LogNNEDenoiser, Error, TEXT("Could not create denoiser from asset %s!"), *AssetName);
+	}
+
+	TUniquePtr<FGenericDenoiser> TemporalDenoiser = CreateNNEDenoiserFromAsset<UNNEDenoiserTemporalAsset, FNNEDenoiserTemporalInputMappingData, FNNEDenoiserTemporalOutputMappingData>(TemporalAssetName, RuntimeType, RuntimeName, MaximumTileSizeOverride);
+	if (TemporalDenoiser.IsValid())
+	{
+		UE_LOG(LogNNEDenoiser, Log, TEXT("Create temporal denoiser from asset %s..."), *TemporalAssetName);
+
+		SpatialTemporalDenoiserToSwap = MakeUnique<FPathTracingSpatialTemporalDenoiser>(MoveTemp(TemporalDenoiser));
+	}
+	else
+	{
+		UE_LOG(LogNNEDenoiser, Error, TEXT("Could not create temporal denoiser from asset %s!"), *TemporalAssetName);
+	}
 }
 
 void FViewExtension::PreRenderViewFamily_RenderThread(FRDGBuilder& GraphBuilder, FSceneViewFamily& InViewFamily)
 {
-	if (!bDenoiserEnabled)
+	if (!bIsActive)
 	{
 		UnregisterDenoiser(TEXT("NNEDenoiser"));
 	}
@@ -365,70 +448,5 @@ void FViewExtension::PreRenderViewFamily_RenderThread(FRDGBuilder& GraphBuilder,
 		}
 	}
 }
-
-void FViewExtension::ApplySettings(const UNNEDenoiserSettings* Settings)
-{
-	// Check for changes
-	bool bNeedsUpdate = false;
-	bNeedsUpdate |= CVarNNEDenoiser.GetValueOnGameThread() != bDenoiserEnabled;
-	bNeedsUpdate |= GetDenoiserRuntimeTypeFromCVar() != RuntimeType;
-	bNeedsUpdate |= CVarNNEDenoiserRuntimeName.GetValueOnGameThread() != RuntimeName;
-	bNeedsUpdate |= GetDenoiserAssetNameFromCVarAndSettings(Settings) != AssetName;
-	bNeedsUpdate |= GetDenoiserTemporalAssetNameFromCVarAndSettings(Settings) != TemporalAssetName;
-
-	if (!bNeedsUpdate)
-	{
-		return;
-	}
-
-	bDenoiserEnabled = CVarNNEDenoiser.GetValueOnGameThread();
-
-	UE_LOG(LogNNEDenoiser, Log, TEXT("ApplySettings: bDenoiserEnabled %d"), bDenoiserEnabled);
-
-	if (!bDenoiserEnabled)
-	{
-		return;
-	}
-
-	RuntimeType = GetDenoiserRuntimeTypeFromCVar();
-	RuntimeName = CVarNNEDenoiserRuntimeName.GetValueOnGameThread();
-	AssetName = GetDenoiserAssetNameFromCVarAndSettings(Settings);
-	TemporalAssetName = GetDenoiserTemporalAssetNameFromCVarAndSettings(Settings);
-
-	// UE_LOG(LogNNEDenoiser, Log, TEXT("Create denoiser from asset %s..."), *AssetName);
-
-	TUniquePtr<FGenericDenoiser> Denoiser = CreateNNEDenoiserFromAsset<UNNEDenoiserAsset, FNNEDenoiserInputMappingData, FNNEDenoiserOutputMappingData>(AssetName, RuntimeType, RuntimeName);
-	if (Denoiser.IsValid())
-	{
-		UE_LOG(LogNNEDenoiser, Log, TEXT("Create denoiser from asset %s..."), *AssetName);
-
-		DenoiserToSwap = MakeUnique<FPathTracingDenoiser>(MoveTemp(Denoiser));
-	}
-	else
-	{
-		UE_LOG(LogNNEDenoiser, Error, TEXT("Could not create denoiser from asset %d!"), *AssetName);
-	}
-
-	TUniquePtr<FGenericDenoiser> TemporalDenoiser = CreateNNEDenoiserFromAsset<UNNEDenoiserTemporalAsset, FNNEDenoiserTemporalInputMappingData, FNNEDenoiserTemporalOutputMappingData>(TemporalAssetName, RuntimeType, RuntimeName);
-	if (TemporalDenoiser.IsValid())
-	{
-		UE_LOG(LogNNEDenoiser, Log, TEXT("Create temporal denoiser from asset %s..."), *TemporalAssetName);
-
-		SpatialTemporalDenoiserToSwap = MakeUnique<FPathTracingSpatialTemporalDenoiser>(MoveTemp(TemporalDenoiser));
-	}
-	else
-	{
-		UE_LOG(LogNNEDenoiser, Error, TEXT("Could not create temporal denoiser from asset %d!"), *TemporalAssetName);
-	}
-}
-
-#if WITH_EDITOR
-void FViewExtension::OnDenoiserSettingsChanged(UObject* InObject, struct FPropertyChangedEvent& InPropertyChangedEvent)
-{
-	UE_LOG(LogNNEDenoiser, Log, TEXT("Settings %s changed: %s"), *InObject->GetName(), *InPropertyChangedEvent.GetPropertyName().ToString());
-
-	ApplySettings(CastChecked<UNNEDenoiserSettings>(InObject));
-}
-#endif
 
 } // namespace UE::NNEDenoiser::Private

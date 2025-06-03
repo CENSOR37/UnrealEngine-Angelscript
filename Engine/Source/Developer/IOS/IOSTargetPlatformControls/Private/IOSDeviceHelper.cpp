@@ -266,6 +266,37 @@ static TArray<LibIMobileDevice> GetSimulatorDevices()
 	return ToReturn;
 }
 
+// Special fake UUID, this needs to be consistent with AppleToolChainSettings.LocalMacUUID
+const FString FIOSDeviceHelper::LocalMacDummyUUID = TEXT("10CA18AC-10CA18AC10CA18AC");
+
+// Run iOS app natively on local Mac
+static TArray<LibIMobileDevice> GetLocalMacDevices()
+{
+	TArray<LibIMobileDevice> ToReturn;
+
+	LibIMobileDevice ToAdd;
+	ToAdd.IsAuthorized = true;
+	ToAdd.DeviceOSVersion = TEXT("99.99");
+	ToAdd.DeviceUDID = FIOSDeviceHelper::LocalMacDummyUUID;
+	ToAdd.DeviceType = TEXT("iOSAppOnMac");
+	bool bSupportsIPad = true;
+	GConfig->GetBool(TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings"), TEXT("bSupportsIPad"), bSupportsIPad, GEngineIni);
+	if (bSupportsIPad)	// Same logic as Xcode, iPad takes priority
+	{
+		ToAdd.DeviceName = TEXT("My Mac (Designed for iPad)");
+	}
+	else
+	{
+		ToAdd.DeviceName = TEXT("My Mac (Designed for iPhone)");
+	}
+	ToAdd.DeviceID = FString::Printf(TEXT("IOS@%s"), *ToAdd.DeviceUDID);
+	ToAdd.DeviceInterface = DeviceConnectionInterface::NoValue;
+
+	ToReturn.Add(ToAdd);
+	
+	return ToReturn;
+}
+
 class FIOSDevice
 {
 public:
@@ -303,9 +334,6 @@ private:
  */
 DECLARE_MULTICAST_DELEGATE_OneParam(FDeviceNotification, void*)
 
-// recheck once per minute
-#define        RECHECK_COUNTER_RESET            12
-
 class FDeviceQueryTask
 : public FRunnable
 {
@@ -313,7 +341,6 @@ public:
 	FDeviceQueryTask()
 	: Stopping(false)
 	, bCheckDevices(true)
-	, NeedSDKCheck(true)
 	, RetryQuery(5)
 	{}
 	
@@ -324,6 +351,8 @@ public:
 	
 	virtual uint32 Run() override
 	{
+		int32 RecheckRateInt = 10;	// 10s default, which should match "AppleRescanRate" in BaseEditor.ini
+		GConfig->GetInt(TEXT("DeviceDiscovery"), TEXT("AppleRescanRate"), RecheckRateInt, GEditorIni);
 		while (!Stopping)
 		{
 			if (IsEngineExitRequested())
@@ -349,7 +378,10 @@ public:
 				FPlatformProcess::Sleep(1.0f);
 			}
 		}
-		int RecheckCounter = RECHECK_COUNTER_RESET;
+
+		bCheckDevices = true;
+		float RecheckRate = static_cast<float>(RecheckRateInt);
+		double StartTime = FPlatformTime::Seconds();
 		while (!Stopping)
 		{
 			if (IsEngineExitRequested())
@@ -359,36 +391,17 @@ public:
 			if (bCheckDevices)
 			{
 #if WITH_EDITOR
+				// BHP - Turning off device check to prevent it from interfering with packaging
 				if (!IsRunningCommandlet())
-				{
-					//if (NeedSDKCheck)
-					//{
-					//    NeedSDKCheck = false;
-					//    FProjectStatus ProjectStatus;
-					//    if (!IProjectManager::Get().QueryStatusForCurrentProject(ProjectStatus) || (!ProjectStatus.IsTargetPlatformSupported(TEXT("IOS")) && !ProjectStatus.IsTargetPlatformSupported(TEXT("TVOS"))))
-					//    {
-					//        Enable(false);
-					//    }
-					//}
-					//else
-					{
-						// BHP - Turning off device check to prevent it from interfering with packaging
-						QueryDevices();
-					}
-				}
-#else
-				QueryDevices();
 #endif
-			}
-			RecheckCounter--;
-			if (RecheckCounter < 0)
-			{
-				RecheckCounter = RECHECK_COUNTER_RESET;
-				bCheckDevices = true;
-				NeedSDKCheck = true;
+				{
+					QueryDevices();
+				}
 			}
 			
-			FPlatformProcess::Sleep(5.0f);
+			float TimeDelta = FPlatformTime::Seconds() - StartTime;
+			FPlatformProcess::Sleep(FMath::Clamp((RecheckRate-TimeDelta), 0, RecheckRate));
+			StartTime = FPlatformTime::Seconds();
 		}
 		
 		return 0;
@@ -432,6 +445,7 @@ private:
 		else
 		{
 			CallbackInfo.DeviceID = Device.DeviceID;
+			CallbackInfo.DeviceName = Device.DeviceName;
 			CallbackInfo.DeviceUDID = Device.DeviceUDID;
 			CallbackInfo.DeviceInterface = Device.DeviceInterface;
 			CallbackInfo.msgType = 2;
@@ -444,24 +458,32 @@ private:
 	void QueryDevices()
 	{
 		TArray<LibIMobileDevice> SimulatorDevices;
-		bool HasSimDevices = false;
+		bool HasOtherDevices = false;
 		bool HasDevices = true;
+		
+#if PLATFORM_MAC_ARM64
+		// We can run iOS app natively on arm64 Mac, add a special dummy device
+		TArray<LibIMobileDevice> ParsedDevices = GetLocalMacDevices();
+		HasOtherDevices = true;
+#else
+		TArray<LibIMobileDevice> ParsedDevices;
+#endif
 
 		bool bEnableSimulatorSupport = false;
 		GConfig->GetBool(TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings"), TEXT("bEnableSimulatorSupport"), bEnableSimulatorSupport, GEngineIni);
 		if (bEnableSimulatorSupport)
 		{
 			SimulatorDevices = GetSimulatorDevices();
-			HasSimDevices = SimulatorDevices.Num() > 0;
+			HasOtherDevices |= SimulatorDevices.Num() > 0;
 		}
 
 		FString LibimobileDeviceId = GetLibImobileDeviceExe("idevice_id");
 		if (LibimobileDeviceId.Len() == 0)
 		{
-			UE_LOG(LogIOSDeviceHelper, Log, TEXT("idevice_id (iOS device detection) executable missing. Turning off iOS/tvOS device detection."));
+			UE_LOG(LogIOSDeviceHelper, Warning, TEXT("idevice_id (iOS device detection) executable missing. Turning off iOS/tvOS device detection."));
 			HasDevices = false;
 			Enable(false);
-			if (!HasSimDevices)
+			if (!HasOtherDevices)
 			{
 				return;
 			}
@@ -488,7 +510,7 @@ private:
 				}
 				CachedDevices.Empty();
 				HasDevices = false;
-				if (!HasSimDevices)
+				if (!HasOtherDevices)
 				{
 					return;
 				}
@@ -496,10 +518,9 @@ private:
 			RetryQuery = 5;
 		}
 
-		TArray<LibIMobileDevice> ParsedDevices;
 		if (HasDevices)
 		{
-			ParsedDevices = GetLibIMobileDevices();
+			ParsedDevices.Append(GetLibIMobileDevices());
 		}
 
 		ParsedDevices.Append(SimulatorDevices);
@@ -542,7 +563,6 @@ private:
 	
 	bool Stopping;
 	bool bCheckDevices;
-	bool NeedSDKCheck;
 	int RetryQuery;
 	TArray<LibIMobileDevice> CachedDevices;
 	FDeviceNotification DeviceNotification;

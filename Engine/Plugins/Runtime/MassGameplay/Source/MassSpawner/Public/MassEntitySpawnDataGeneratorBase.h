@@ -2,7 +2,9 @@
 
 #pragma once 
 
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "CoreMinimal.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "StructUtils/InstancedStruct.h"
 #include "MassSpawnerTypes.h"
 #include "MassEntitySpawnDataGeneratorBase.generated.h"
@@ -47,8 +49,8 @@ DECLARE_DELEGATE_OneParam(FFinishedGeneratingSpawnDataSignature, TConstArrayView
  * A Mass Spawn Points Generator can be of several type (EQS, ZoneGraph, Volume, Area, etc.)
  * The concept is to override the GenerateSpawnPoints() method and requesting a certain number of Spawn Point Locations to the method.
  */
-UCLASS(Abstract, Blueprintable, EditInlineNew)
-class MASSSPAWNER_API UMassEntitySpawnDataGeneratorBase : public UObject
+UCLASS(MinimalAPI, Abstract, Blueprintable, EditInlineNew)
+class UMassEntitySpawnDataGeneratorBase : public UObject
 {
 	GENERATED_BODY()
 
@@ -58,14 +60,14 @@ public:
 	 * @param Count of point to generate
 	 * @param FinishedGeneratingSpawnPointsDelegate is the callback to call once the generation is done
 	 */
-	virtual void Generate(UObject& QueryOwner, TConstArrayView<FMassSpawnedEntityType> EntityTypes, int32 Count, FFinishedGeneratingSpawnDataSignature& FinishedGeneratingSpawnPointsDelegate) const PURE_VIRTUAL(UMassEntitySpawnDataGeneratorBase::GenerateSpawnPoints, );
+	MASSSPAWNER_API virtual void Generate(UObject& QueryOwner, TConstArrayView<FMassSpawnedEntityType> EntityTypes, int32 Count, FFinishedGeneratingSpawnDataSignature& FinishedGeneratingSpawnPointsDelegate) const PURE_VIRTUAL(UMassEntitySpawnDataGeneratorBase::GenerateSpawnPoints, );
 
 	/** Populates empty generator results from EntityTypes based on the provided proportions. 
 	 * @param SpawnCount How many entities to distributed among the EntityTypes
 	 * @param EntityTypes Types of entities to generate data for.
 	 * @param OutResults Generator result for each entity type that had > 0 entities assigned to it.
 	 */
-	void BuildResultsFromEntityTypes(const int32 SpawnCount, TConstArrayView<FMassSpawnedEntityType> EntityTypes, TArray<FMassEntitySpawnDataGeneratorResult>& OutResults) const;
+	MASSSPAWNER_API void BuildResultsFromEntityTypes(const int32 SpawnCount, TConstArrayView<FMassSpawnedEntityType> EntityTypes, TArray<FMassEntitySpawnDataGeneratorResult>& OutResults) const;
 
 protected:
 	int32 GetRandomSelectionSeed() const { return bUseCustomSeed ? RandomSelectionSeed : GFrameNumber; }

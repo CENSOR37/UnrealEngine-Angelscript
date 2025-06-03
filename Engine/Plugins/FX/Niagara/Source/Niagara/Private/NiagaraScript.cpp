@@ -437,76 +437,9 @@ FVersionedNiagaraScriptData::FVersionedNiagaraScriptData()
 }
 #endif
 
-#if VECTORVM_SUPPORTS_EXPERIMENTAL
-bool FNiagaraVMExecutableData::SupportsExperimentalVM() const
-{
-	return ExperimentalContextData.Num() > 0;
-}
-
-FVectorVMOptimizeContext FNiagaraVMExecutableData::BuildExperimentalContext() const
-{
-	FVectorVMOptimizeContext Context;
-	if (SupportsExperimentalVM())
-	{
-		ReinterpretVectorVMOptimizeContextData(ExperimentalContextData, Context);
-	}
-	else
-	{
-		FMemory::Memzero(Context);
-	}
-
-	return Context;
-}
-#endif
-
 bool FNiagaraVMExecutableData::HasByteCode() const
 {
-#if VECTORVM_SUPPORTS_LEGACY
-	if (ByteCode.HasByteCode() || OptimizedByteCode.HasByteCode())
-	{
-		return true;
-	}
-#endif
-
-#if VECTORVM_SUPPORTS_EXPERIMENTAL
-	if (!ExperimentalContextData.IsEmpty())
-	{
-		return true;
-	}
-#endif
-
-	return false;
-}
-
-void FNiagaraVMExecutableData::PostSerialize(const FArchive& Ar)
-{
-#if VECTORVM_SUPPORTS_EXPERIMENTAL && VECTORVM_SUPPORTS_LEGACY && !WITH_EDITOR
-	if (Ar.IsLoading())
-	{
-		// only worry about stripping out byte code if we have both sets loaded
-		if (ByteCode.GetLength() > 0 && !ExperimentalContextData.IsEmpty())
-		{
-			ENiagaraStripScriptByteCodeOption StripOption = GetDefault<UNiagaraSettings>()->ByteCodeStripOption;
-
-			const bool bStripOriginal = GNiagaraStripByteCodeOverride
-				? (GNiagaraStripByteCodeOverride > 0)
-				: StripOption == ENiagaraStripScriptByteCodeOption::Strip_Original;
-
-			const bool bStripExperimental = GNiagaraStripByteCodeOverride
-				? (GNiagaraStripByteCodeOverride < 0)
-				: StripOption == ENiagaraStripScriptByteCodeOption::Strip_Experimental;
-
-			if (bStripOriginal)
-			{
-				ByteCode.Reset();
-			}
-			else if (bStripExperimental)
-			{
-				ExperimentalContextData.Empty();
-			}
-		}
-	}
-#endif
+	return !ExperimentalContextData.IsEmpty();
 }
 
 UNiagaraScript::UNiagaraScript()
@@ -852,12 +785,7 @@ TArray<FString> FNiagaraVMExecutableDataId::GetAdditionalVariableStrings() const
 
 bool FNiagaraVMExecutableDataId::HasInterpolatedParameters() const
 {
-	return bInterpolatedSpawn;
-}
-
-bool FNiagaraVMExecutableDataId::RequiresPersistentIDs() const
-{
-	return bRequiresPersistentIDs;
+	return InterpolatedSpawnMode != ENiagaraInterpolatedSpawnMode::NoInterpolation;
 }
 
 /**
@@ -869,16 +797,16 @@ bool FNiagaraVMExecutableDataId::RequiresPersistentIDs() const
 bool FNiagaraVMExecutableDataId::operator==(const FNiagaraVMExecutableDataId& ReferenceSet) const
 {
 	if (CompilerVersionID != ReferenceSet.CompilerVersionID ||
-		ScriptUsageType != ReferenceSet.ScriptUsageType ||
-		ScriptUsageTypeID != ReferenceSet.ScriptUsageTypeID ||
 #if WITH_EDITORONLY_DATA
+		ScriptUsageTypeID != ReferenceSet.ScriptUsageTypeID ||
+		ScriptUsageType != ReferenceSet.ScriptUsageType ||
 		BaseScriptCompileHash != ReferenceSet.BaseScriptCompileHash ||
-#endif
-		bUsesRapidIterationParams != ReferenceSet.bUsesRapidIterationParams ||
 		bDisableDebugSwitches != ReferenceSet.bDisableDebugSwitches ||
-		bInterpolatedSpawn != ReferenceSet.bInterpolatedSpawn ||
 		bRequiresPersistentIDs != ReferenceSet.bRequiresPersistentIDs ||
-		ScriptVersionID != ReferenceSet.ScriptVersionID)
+		bUsesRapidIterationParams != ReferenceSet.bUsesRapidIterationParams ||
+		ScriptVersionID != ReferenceSet.ScriptVersionID ||
+#endif
+		InterpolatedSpawnMode != ReferenceSet.InterpolatedSpawnMode)
 	{
 		return false;
 	}
@@ -1114,7 +1042,6 @@ void UNiagaraScript::ComputeVMCompilationId(FNiagaraVMExecutableDataId& Id, cons
 
 	Id.bUsesRapidIterationParams = true;
 	Id.bDisableDebugSwitches = false;
-	Id.bInterpolatedSpawn = false;
 	Id.bRequiresPersistentIDs = false;
 	Id.ScriptVersionID = IsVersioningEnabled() ? (VersionGuid.IsValid() ? VersionGuid : ExposedVersion) : FGuid();
 	
@@ -1153,11 +1080,6 @@ void UNiagaraScript::ComputeVMCompilationId(FNiagaraVMExecutableDataId& Id, cons
 			if (EmitterOwner->ShouldIgnoreParticleReadsForAttributeTrim())
 			{
 				Id.AdditionalDefines.Add(TEXT("IgnoreParticleReadsForAttributeTrim"));
-			}
-
-			if (EmitterOwner->ShouldDisableExperimentalVM() || !NiagaraSettings->bExperimentalVMEnabled)
-			{
-				Id.AdditionalDefines.Add(FNiagaraCompileOptions::ExperimentalVMDisabled);
 			}
 
 			bool TrimAttributes = EmitterOwner->ShouldTrimAttributes();
@@ -1274,19 +1196,24 @@ void UNiagaraScript::ComputeVMCompilationId(FNiagaraVMExecutableDataId& Id, cons
 
 		// Gather up the scripts we will use to iterate for static rapid iteration vars later...
 		EmitterData->GetScripts(Scripts, false, true);
-
-		if ((EmitterData->bInterpolatedSpawning && Usage == ENiagaraScriptUsage::ParticleGPUComputeScript) ||
-			(EmitterData->bInterpolatedSpawning && Usage == ENiagaraScriptUsage::ParticleSpawnScript) ||
+		bool bUsesInterpolatedSpawning = EmitterData->UsesInterpolatedSpawning();
+		
+		if ((bUsesInterpolatedSpawning && Usage == ENiagaraScriptUsage::ParticleGPUComputeScript) ||
+			(bUsesInterpolatedSpawning && Usage == ENiagaraScriptUsage::ParticleSpawnScript) ||
 			Usage == ENiagaraScriptUsage::ParticleSpawnScriptInterpolated)
 		{
-			Id.bInterpolatedSpawn = true;
+			Id.InterpolatedSpawnMode = EmitterData->InterpolatedSpawnMode;
 			Id.AdditionalDefines.Add(TEXT("InterpolatedSpawn"));
 		}
-		if (EmitterData->bInterpolatedSpawning)
+		if (bUsesInterpolatedSpawning)
 		{
 			Id.AdditionalDefines.Add(TEXT("Emitter.InterpolatedSpawn"));
+			if (EmitterData->InterpolatedSpawnMode == ENiagaraInterpolatedSpawnMode::RunUpdateScript)
+			{
+				Id.AdditionalDefines.Add(TEXT("RunUpdateWithoutInterpolation"));
+			}
 		}
-		if (EmitterData->bInterpolatedSpawning == false && EmitterData->bGpuAlwaysRunParticleUpdateScript == true)
+		if (bUsesInterpolatedSpawning == false && EmitterData->bGpuAlwaysRunParticleUpdateScript == true)
 		{
 			Id.AdditionalDefines.Add(TEXT("GpuAlwaysRunParticleUpdateScript"));
 		}
@@ -1367,11 +1294,6 @@ void UNiagaraScript::ComputeVMCompilationId(FNiagaraVMExecutableDataId& Id, cons
 			Id.AdditionalDefines.Add(TEXT("CompressAttributes"));
 		}
 
-		if (System->ShouldDisableExperimentalVM() || !NiagaraSettings->bExperimentalVMEnabled)
-		{
-			Id.AdditionalDefines.Add(FNiagaraCompileOptions::ExperimentalVMDisabled);
-		}
-
 		for (const FNiagaraEmitterHandle& EmitterHandle: System->GetEmitterHandles())
 		{
 			FVersionedNiagaraEmitterData* HandleData = EmitterHandle.GetEmitterData();
@@ -1385,7 +1307,7 @@ void UNiagaraScript::ComputeVMCompilationId(FNiagaraVMExecutableDataId& Id, cons
 				{
 					Id.AdditionalDefines.Add(EmitterHandle.GetUniqueInstanceName() + TEXT(".Determinism"));
 				}
-				if (HandleData->bInterpolatedSpawning)
+				if (HandleData->UsesInterpolatedSpawning())
 				{
 					Id.AdditionalDefines.Add(EmitterHandle.GetUniqueInstanceName() + TEXT(".InterpolatedSpawn"));
 				}
@@ -1453,7 +1375,7 @@ void UNiagaraScript::ComputeVMCompilationId(FNiagaraVMExecutableDataId& Id, cons
 					}
 				}
 				ReferencedStaticVars.Add(Var);
-				ReferencedStaticVarValues.Add(Script->RapidIterationParameters.GetParameterData(Var.Offset));
+				ReferencedStaticVarValues.Add(Script->RapidIterationParameters.GetParameterData(Var));
 			}
 		}
 	}
@@ -1484,7 +1406,7 @@ void UNiagaraScript::ComputeVMCompilationId(FNiagaraVMExecutableDataId& Id, cons
 					// Hash the name, type, and value of each parameter..
 					UpdateHashState(Var.GetName());
 					UpdateHashState(Var.GetType().GetFName());
-					HashState.Update(RapidIterationParameters.GetParameterData(Var.Offset), Var.GetSizeInBytes());
+					HashState.Update(RapidIterationParameters.GetParameterData(Var), Var.GetSizeInBytes());
 				}
 			}
 		}
@@ -1585,6 +1507,50 @@ void UNiagaraScript::ComputeVMCompilationId_EmitterShared(FNiagaraVMExecutableDa
 
 	// Sort the additional variables by name lexically so they are always in the same order
 	Id.AdditionalVariables.Sort([](const FNiagaraVariableBase& A, const FNiagaraVariableBase& B) { return A.GetName().LexicalLess(B.GetName()); });
+}
+
+void UNiagaraScript::InvalidateAndEmptyDefaultDataInterfaces(int32 SlackCount, EDataInterfaceInvalidationMode InvalidationMode)
+{
+	DataInterfacesPendingInvalidation.Reserve(DataInterfacesPendingInvalidation.Num() + CachedDefaultDataInterfaces.Num());
+
+	for (FNiagaraScriptDataInterfaceInfo& DefaultDataInterface : CachedDefaultDataInterfaces)
+	{
+		if (DefaultDataInterface.DataInterface)
+		{
+			if (DefaultDataInterface.DataInterface->GetOuter() == this)
+			{
+				DataInterfacesPendingInvalidation.Add(DefaultDataInterface.DataInterface);
+			}
+		}
+	}
+
+	CachedDefaultDataInterfaces.Empty(SlackCount);
+
+	if (InvalidationMode == EDataInterfaceInvalidationMode::ProcessInvaliation)
+	{
+		const ERenameFlags RenameFlags = REN_NonTransactional | REN_DoNotDirty | REN_DontCreateRedirectors;
+
+		for (UNiagaraDataInterface* DataInterface : DataInterfacesPendingInvalidation)
+		{
+			const FName OrigName = DataInterface->GetFName();
+
+			FNameBuilder InvalidatedName;
+			InvalidatedName << TEXT("Invalidated_");
+			OrigName.AppendString(InvalidatedName);
+
+			FName NewName(InvalidatedName.ToView());
+
+			DataInterface->ClearFlags(RF_Public);
+			while (!DataInterface->Rename(*NewName.ToString(), nullptr, (RenameFlags | REN_Test)))
+			{
+				NewName.SetNumber(NewName.GetNumber() + 1);
+			}
+
+			DataInterface->Rename(*NewName.ToString(), nullptr, RenameFlags);
+		}
+
+		DataInterfacesPendingInvalidation.Reset();
+	}
 }
 
 #endif
@@ -1700,20 +1666,6 @@ void FNiagaraScriptAsyncOptimizeTaskState::OptimizeByteCode()
 {		
 	SourceByteCode.Uncompress();
 
-	if (bShouldOptimizeByteCode && SourceByteCode.HasByteCode())
-	{
-#if VECTORVM_SUPPORTS_LEGACY
-		// Generate optimized byte code on any thread
-		OptimizedByteCode.Reserve(SourceByteCode.GetLength());
-		VectorVM::OptimizeByteCode(SourceByteCode.GetDataPtr(), OptimizedByteCode.GetData(), MakeArrayView(ExternalFunctionRegisterCounts));
-		OptimizedByteCode.Shrink();
-		
-		if (bShouldFreeSourceByteCodeOnCooked && OptimizedByteCode.HasByteCode())
-		{
-			SourceByteCode.Reset();
-		}
-#endif
-	}
 	bOptimizationComplete = true;
 }
 
@@ -2535,22 +2487,6 @@ void UNiagaraScript::GenerateStatIDs()
 	}
 #elif ENABLE_STATNAMEDEVENTS
 	StatNamedEvents.Empty();
-
-	if (!CachedScriptVM.SupportsExperimentalVM())
-	{
-		static const IConsoleVariable* CVarOptimizeVMDetailedStats = IConsoleManager::Get().FindConsoleVariable(TEXT("vm.DetailedVMScriptStats"));
-		if (CVarOptimizeVMDetailedStats && CVarOptimizeVMDetailedStats->GetInt() != 0)
-		{
-			if (IsReadyToRun(ENiagaraSimTarget::CPUSim))
-			{
-				StatNamedEvents.Reserve(CachedScriptVM.StatScopes.Num());
-				for (FNiagaraStatScope& StatScope : CachedScriptVM.StatScopes)
-				{
-					StatNamedEvents.Add(StatScope.FriendlyName.ToString());
-				}
-			}
-		}
-	}
 #endif
 }
 
@@ -2942,7 +2878,8 @@ UNiagaraDataInterface* UNiagaraScript::CopyDataInterface(UNiagaraDataInterface* 
 {
 	if (Src)
 	{
-		UNiagaraDataInterface* DI = NewObject<UNiagaraDataInterface>(Owner, const_cast<UClass*>(Src->GetClass()), NAME_None, RF_Transactional | RF_Public);
+		const EObjectFlags DataInterfaceObjectFlags = UNiagaraDataInterface::BuildObjectFlagsForOwner(Owner, RF_Transactional);
+		UNiagaraDataInterface* DI = NewObject<UNiagaraDataInterface>(Owner, const_cast<UClass*>(Src->GetClass()), NAME_None, DataInterfaceObjectFlags);
 		Src->CopyTo(DI);
 		return DI;
 	}
@@ -3063,8 +3000,7 @@ void UNiagaraScript::SetVMCompilationResults(const FNiagaraVMExecutableDataId& I
 	}
 
 	ResolveParameterCollectionReferences();
-
-	CachedDefaultDataInterfaces.Empty(CachedScriptVM.DataInterfaceInfo.Num());
+	InvalidateAndEmptyDefaultDataInterfaces(CachedScriptVM.DataInterfaceInfo.Num(), EDataInterfaceInvalidationMode::ProcessInvaliation);
 	ResolvedDataInterfaces.Empty();
 	for (const FNiagaraScriptDataInterfaceCompileInfo& Info : CachedScriptVM.DataInterfaceInfo)
 	{
@@ -4228,7 +4164,7 @@ bool UNiagaraScript::SynchronizeExecutablesWithCompilation(const UNiagaraScript*
 		CachedScriptVM.OptimizationTask.State = nullptr;
 		CachedParameterCollectionReferences = Script->CachedParameterCollectionReferences;
 		CachedDefaultUObjects = Script->CachedDefaultUObjects;
-		CachedDefaultDataInterfaces.Empty();
+		InvalidateAndEmptyDefaultDataInterfaces(Script->CachedDefaultDataInterfaces.Num(), EDataInterfaceInvalidationMode::ProcessInvaliation);
 		ResolvedDataInterfaces.Empty();
 		for (const FNiagaraScriptDataInterfaceInfo& Info : Script->CachedDefaultDataInterfaces)
 		{
@@ -4269,7 +4205,7 @@ void UNiagaraScript::InvalidateCompileResults(const FString& Reason)
 		GetLastGeneratedVMId().Invalidate();
 	}
 	CachedDefaultUObjects.Reset();
-	CachedDefaultDataInterfaces.Reset();
+	InvalidateAndEmptyDefaultDataInterfaces(0, EDataInterfaceInvalidationMode::QueueInvaliation);
 	ResolvedDataInterfaces.Reset();
 	CachedScriptVM.OptimizationTask.State = nullptr;
 }
@@ -4435,7 +4371,7 @@ void UNiagaraScript::GatherScriptStaticVariables(TArray<FNiagaraVariable>& Stati
 		if (Param.GetType().IsStatic() && Param.Offset != INDEX_NONE)
 		{
 			FNiagaraVariable StaticVariable = Param;
-			StaticVariable.SetData(RapidIterationParameters.GetParameterData(Param.Offset));
+			StaticVariable.SetData(RapidIterationParameters.GetParameterData(Param));
 
 			StaticVariables.AddUnique(StaticVariable);
 		}

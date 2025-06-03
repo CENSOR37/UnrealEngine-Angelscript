@@ -97,10 +97,21 @@ bool FVisualLogCategoryTrack::UpdateInternal()
 			{
 				InTimeline.EnumerateEvents(StartTime, EndTime, [this, StartTime, EndTime, VisLogProvider, AnalysisSession](double InStartTime, double InEndTime, uint32 InDepth, const FVisualLogEntry& InMessage)
 				{
-					for(const FVisualLogShapeElement& Element : InMessage.ElementsToDraw)
-					{
-						EventData->Points.Add({InMessage.TimeStamp,FText::FromName(Element.Category), FText::FromString(Element.Description),Element.GetFColor()});
-					}
+                	for(const FVisualLogShapeElement& Element : InMessage.ElementsToDraw)
+                	{
+						if (Element.Category == Category)
+						{
+							EventData->Points.Add({InMessage.TimeStamp,FText::FromName(Element.Category), FText::FromString(Element.Description),Element.GetFColor()});
+						}
+                	}
+                	for(const FVisualLogLine& Line : InMessage.LogLines)
+                	{
+						if (Line.Category == Category)
+						{
+							// No Description from log lines.
+							EventData->Points.Add({InMessage.TimeStamp, FText::FromName(Line.Category), FText::FromString(""), Line.Color});
+						}
+                	}
 					return TraceServices::EEventEnumerate::Continue;
 				});
 			});
@@ -133,12 +144,17 @@ bool FVisualLogCategoryTrack::UpdateInternal()
 					{
 						for(const FVisualLogShapeElement& Element : InMessage.ElementsToDraw)
 						{
-							DetailsObject->VisualLogDetails.Add({Element.Category, Element.Description});
+							if (Element.Category == Category)
+							{
+								DetailsObject->VisualLogDetails.Add({Element.Category, Element.Description});
+							}
 						}
-						
 						for(const FVisualLogLine& Line : InMessage.LogLines)
 						{
-							DetailsObject->VisualLogDetails.Add({Line.Category, Line.Line});
+							if (Line.Category == Category)
+							{
+								DetailsObject->VisualLogDetails.Add({Line.Category, Line.Line});
+							}
 						}
 						return TraceServices::EEventEnumerate::Continue;
 					});
@@ -219,6 +235,13 @@ bool FVisualLogTrack::UpdateInternal()
 		{
 			InTimeline.EnumerateEvents(StartTime, EndTime, [this, StartTime, EndTime, VisLogProvider, AnalysisSession, &UniqueTrackIds](double InStartTime, double InEndTime, uint32 InDepth, const FVisualLogEntry& InMessage)
 			{
+				if(InMessage.LogLines.Num() > 0)
+				{
+					for(const FVisualLogLine& Line : InMessage.LogLines)
+					{
+						UniqueTrackIds.AddUnique(Line.Category);
+					}
+				}
 				for(const FVisualLogShapeElement& Element : InMessage.ElementsToDraw)
 				{
 					UniqueTrackIds.AddUnique(Element.Category);

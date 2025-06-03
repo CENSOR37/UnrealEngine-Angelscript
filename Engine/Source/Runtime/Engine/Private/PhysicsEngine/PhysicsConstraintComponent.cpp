@@ -26,6 +26,7 @@ UPhysicsConstraintComponent::UPhysicsConstraintComponent(const FObjectInitialize
 #if WITH_EDITORONLY_DATA
 	bVisualizeComponent = true;
 #endif
+	bIsBrokenLocal = false;
 }
 
 
@@ -293,13 +294,15 @@ void UPhysicsConstraintComponent::InitComponentConstraint()
 	FBodyInstance* Body1 = GetBodyInstance(EConstraintFrame::Frame1);
 	FBodyInstance* Body2 = GetBodyInstance(EConstraintFrame::Frame2);
 
-	Chaos::FPhysicsObject* Object1 = (Body1 && Body1->IsValidBodyInstance()) ? Body1->ActorHandle->GetPhysicsObject() : GetPhysicsObject(EConstraintFrame::Frame1);
-	Chaos::FPhysicsObject* Object2 = (Body2 && Body2->IsValidBodyInstance()) ? Body2->ActorHandle->GetPhysicsObject() : GetPhysicsObject(EConstraintFrame::Frame2);
+	Chaos::FPhysicsObject* Object1 = (Body1 && Body1->IsValidBodyInstance()) ? Body1->GetPhysicsActor()->GetPhysicsObject() : GetPhysicsObject(EConstraintFrame::Frame1);
+	Chaos::FPhysicsObject* Object2 = (Body2 && Body2->IsValidBodyInstance()) ? Body2->GetPhysicsActor()->GetPhysicsObject() : GetPhysicsObject(EConstraintFrame::Frame2);
 
 	if (Object1 || Object2)
 	{
 		ConstraintInstance.InitConstraint(Object1, Object2, GetConstraintScale(), this, FOnConstraintBroken::CreateUObject(this, &UPhysicsConstraintComponent::OnConstraintBrokenWrapper));
 	}
+
+	bIsBrokenLocal = false;
 }
 
 void UPhysicsConstraintComponent::TermComponentConstraint()
@@ -354,6 +357,7 @@ void UPhysicsConstraintComponent::SetConstrainedComponents(UPrimitiveComponent* 
 void UPhysicsConstraintComponent::BreakConstraint()
 {
 	ConstraintInstance.TermConstraint();
+	bIsBrokenLocal = true;
 }
 
 
@@ -367,6 +371,12 @@ void UPhysicsConstraintComponent::InitializeComponent()
 void UPhysicsConstraintComponent::OnRegister()
 {
 	Super::OnRegister();
+
+	// This reinitialization is needed in PIE because the editor can re-register a constraint without calling InitializeComponent.
+	if(ConstraintInstance.IsTerminated())
+	{
+		InitComponentConstraint();
+	}
 
 	if (SpriteComponent)
 	{
@@ -386,8 +396,6 @@ void UPhysicsConstraintComponent::EndPlay(const EEndPlayReason::Type EndPlayReas
 void UPhysicsConstraintComponent::OnUnregister()
 {
 	Super::OnUnregister();
-
-	// #PHYS2 This is broken because if you re-register again, constraint will not be created, as constraint is init'd ini InitializeComponent not RegisterComponent
 	TermComponentConstraint();
 }
 
@@ -589,7 +597,7 @@ void UPhysicsConstraintComponent::GetConstraintForce(FVector& OutLinearForce, FV
 
 bool UPhysicsConstraintComponent::IsBroken()
 {
-	return ConstraintInstance.IsBroken();
+	return bIsBrokenLocal || ConstraintInstance.IsBroken();
 }
 
 void UPhysicsConstraintComponent::SetDisableCollision(bool bDisableCollision)

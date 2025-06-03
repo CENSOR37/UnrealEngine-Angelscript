@@ -14,6 +14,7 @@ class UWorkspaceState;
 class UWorkspaceSchema;
 class UWorkspaceFactory;
 class UAssetDefinition_Workspace;
+struct FInstancedStruct;
 
 namespace UE::Workspace
 {
@@ -59,7 +60,7 @@ struct FWorkspaceAssetRegistryExports
 	TArray<FWorkspaceAssetRegistryExportEntry> Assets;
 };
 
-UCLASS()
+UCLASS(MinimalAPI)
 class UWorkspace : public UObject
 {
 	GENERATED_BODY()
@@ -104,8 +105,8 @@ class UWorkspace : public UObject
 
 	UWorkspaceSchema* GetSchema() const;
 
-	void LoadState();
-	void SaveState();
+	void LoadState() const;
+	void SaveState() const;
 	UWorkspaceState* GetState() const;
 
 	void ReportError(const TCHAR* InMessage) const;

@@ -2,58 +2,106 @@
 
 #pragma once
 
-#include "CoreMinimal.h"
-
-#include "Misc/FilterCollection.h"
-#include "Misc/TextFilter.h"
-#include "SlateFwd.h"
-#include "Widgets/DeclarativeSyntaxSupport.h"
-#include "Widgets/Input/SComboBox.h"
-#include "Widgets/SCompoundWidget.h"
-#include "Widgets/SWidget.h"
-#include "Widgets/Views/SHeaderRow.h"
-#include "Widgets/Views/STableRow.h"
-#include "Widgets/Views/STableViewBase.h"
-#include "Widgets/Views/STreeView.h"
+#include "CoreTypes.h"
+#include "Widgets/Input/SSegmentedControl.h"
 
 // TraceInsights
-#include "Insights/MemoryProfiler/ViewModels/MemTagNodeGroupingAndSorting.h"
-#include "Insights/MemoryProfiler/ViewModels/MemTagNode.h"
-
-class FMenuBuilder;
-
-namespace TraceServices
-{
-	class IAnalysisSession;
-}
-
-namespace UE::Insights
-{
-	class FTable;
-	class FTableColumn;
-	class ITableCellValueSorter;
-}
+#include "Insights/Table/Widgets/SSessionTableTreeView.h"
+#include "Insights/MemoryProfiler/ViewModels/MemoryTag.h"
+#include "Insights/MemoryProfiler/ViewModels/MemTagTable.h"
 
 namespace UE::Insights::MemoryProfiler
 {
 
+class FMemTagBudget;
+class FMemTagBudgetGrouping;
+class FMemTagBudgetMode;
+class FMemTagNode;
 class FMemoryGraphTrack;
+class FMemorySharedState;
 class SMemoryProfilerWindow;
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-/** The filter collection - used for updating the list of tree nodes. */
-typedef TFilterCollection<const FMemTagNodePtr&> FMemTagNodeFilterCollection;
+struct FMemTagBudgetFileDesc
+{
+	FMemTagBudgetFileDesc(const FString& InName, const FString& InFileName)
+		: Name(InName)
+		, FileName(InFileName)
+	{
+	}
 
-/** The text based filter - used for updating the list of tree nodes. */
-typedef TTextFilter<const FMemTagNodePtr&> FMemTagNodeTextFilter;
+	bool operator==(const FMemTagBudgetFileDesc& Other) const
+	{
+		return Name.Equals(Other.Name, ESearchCase::IgnoreCase)
+			&& FileName.Equals(Other.FileName, ESearchCase::IgnoreCase);
+	}
+
+	bool operator!=(const FMemTagBudgetFileDesc& Other) const
+	{
+		return !(*this == Other);
+	}
+
+	FString Name;
+	FString FileName;
+};
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+struct FMemTagBudgetModeDesc
+{
+	FMemTagBudgetModeDesc() {}
+	FMemTagBudgetModeDesc(const FString& InName) : Name(InName) {}
+
+	bool operator==(const FMemTagBudgetModeDesc& Other) const
+	{
+		return Name.Equals(Other.Name, ESearchCase::IgnoreCase);
+	}
+
+	bool operator!=(const FMemTagBudgetModeDesc& Other) const
+	{
+		return !(*this == Other);
+	}
+
+	FString Name;
+};
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+struct FMemTagBudgetPlatformDesc
+{
+	FMemTagBudgetPlatformDesc() {}
+	FMemTagBudgetPlatformDesc(const FString& InName) : Name(InName) {}
+
+	bool operator==(const FMemTagBudgetPlatformDesc& Other) const
+	{
+		return Name.Equals(Other.Name, ESearchCase::IgnoreCase);
+	}
+
+	bool operator!=(const FMemTagBudgetPlatformDesc& Other) const
+	{
+		return !(*this == Other);
+	}
+
+	FString Name;
+};
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 /**
  * A custom widget used to display the list of LLM tags and their aggregated stats.
  */
-class SMemTagTreeView : public SCompoundWidget
+class SMemTagTreeView : public SSessionTableTreeView
 {
+public:
+	enum class EInvestigationMode
+	{
+		Default,
+		Diff,
+		MinMax,
+
+		Count
+	};
+
 public:
 	/** Default constructor. */
 	SMemTagTreeView();
@@ -79,228 +127,23 @@ public:
 	 */
 	void Construct(const FArguments& InArgs, TSharedPtr<SMemoryProfilerWindow> InProfilerWindow);
 
-	TSharedPtr<FTable> GetTable() const { return Table; }
-
-	void Reset();
-
-	/**
-	 * Rebuilds the tree (if necessary).
-	 * @param bResync - If true, it forces a resync with list of LLM tags from Analysis, even if the list did not changed since last sync.
-	 */
-	void RebuildTree(bool bResync);
-
-	void ResetStats();
-	void UpdateStats(double StartTime, double EndTime);
-
-	FMemTagNodePtr GetMemTagNode(FMemoryTagId MemTagId) const { return MemTagNodesIdMap.FindRef(MemTagId); }
-	void SelectMemTagNode(FMemoryTagId MemTagId);
-
-private:
-	TSharedRef<SWidget> MakeTrackersMenu();
-	void CreateTrackersMenuSection(FMenuBuilder& MenuBuilder);
-	TSharedRef<SWidget> ConstructTagsFilteringWidgetArea();
-	TSharedRef<SWidget> ConstructTagsGroupingWidgetArea();
-	TSharedRef<SWidget> ConstructTracksMiniToolbar();
-
-	void UpdateTree();
-
-	void UpdateStatsInternal();
-
-	/** Called when the analysis session has changed. */
-	void InsightsManager_OnSessionChanged();
-
-	/**
-	 * Populates OutSearchStrings with the strings that should be used in searching.
-	 *
-	 * @param GroupOrStatNodePtr - the group and stat node to get a text description from.
-	 * @param OutSearchStrings   - an array of strings to use in searching.
-	 *
-	 */
-	void HandleItemToStringArray(const FMemTagNodePtr& GroupOrStatNodePtr, TArray<FString>& OutSearchStrings) const;
-
-	////////////////////////////////////////////////////////////////////////////////////////////////////
-	// Tree View - Context Menu
-
-	TSharedPtr<SWidget> TreeView_GetMenuContent();
-	void TreeView_BuildCreateGraphTracksMenu(FMenuBuilder& MenuBuilder);
-	void TreeView_BuildRemoveGraphTracksMenu(FMenuBuilder& MenuBuilder);
-	void TreeView_BuildSortByMenu(FMenuBuilder& MenuBuilder);
-	void TreeView_BuildViewColumnMenu(FMenuBuilder& MenuBuilder);
-
-	////////////////////////////////////////////////////////////////////////////////////////////////////
-	// Tree View - Columns' Header
-
-	void InitializeAndShowHeaderColumns();
-
-	FText GetColumnHeaderText(const FName ColumnId) const;
-
-	TSharedRef<SWidget> TreeViewHeaderRow_GenerateColumnMenu(const FTableColumn& Column);
-
-	////////////////////////////////////////////////////////////////////////////////////////////////////
-	// Tree View - Misc
-
-	void TreeView_Refresh();
-
-	/**
-	 * Called by STreeView to retrieves the children for the specified parent item.
-	 * @param InParent    - The parent node to retrieve the children from.
-	 * @param OutChildren - List of children for the parent node.
-	 */
-	void TreeView_OnGetChildren(FMemTagNodePtr InParent, TArray<FMemTagNodePtr>& OutChildren);
-
-	/** Called by STreeView when selection has changed. */
-	void TreeView_OnSelectionChanged(FMemTagNodePtr SelectedItem, ESelectInfo::Type SelectInfo);
-
-	/** Called by STreeView when a tree item is double clicked. */
-	void TreeView_OnMouseButtonDoubleClick(FMemTagNodePtr TreeNode);
-
-	////////////////////////////////////////////////////////////////////////////////////////////////////
-	// Tree View - Table Row
-
-	/** Called by STreeView to generate a table row for the specified item. */
-	TSharedRef<ITableRow> TreeView_OnGenerateRow(FMemTagNodePtr TreeNode, const TSharedRef<STableViewBase>& OwnerTable);
-
-	bool TableRow_ShouldBeEnabled(FMemTagNodePtr NodePtr) const;
-
-	void TableRow_SetHoveredCell(TSharedPtr<FTable> TablePtr, TSharedPtr<FTableColumn> ColumnPtr, FMemTagNodePtr NodePtr);
-	EHorizontalAlignment TableRow_GetColumnOutlineHAlignment(const FName ColumnId) const;
-
-	FText TableRow_GetHighlightText() const;
-	FName TableRow_GetHighlightedNodeName() const;
-
-	////////////////////////////////////////////////////////////////////////////////////////////////////
-	// Filtering
-
-	/** Populates the group and stat tree with items based on the current data. */
-	void ApplyFiltering();
-
-	void FilterOutZeroCountMemTags_OnCheckStateChanged(ECheckBoxState NewRadioState);
-	ECheckBoxState FilterOutZeroCountMemTags_IsChecked() const;
-
-	bool SearchBox_IsEnabled() const;
-	void SearchBox_OnTextChanged(const FText& InFilterText);
-
-	void ToggleTracker(FMemoryTrackerId InTrackerId);
-	bool IsTrackerChecked(FMemoryTrackerId InTrackerId) const;
-
-	////////////////////////////////////////////////////////////////////////////////////////////////////
-	// Grouping
-
-	void CreateGroups();
-	void CreateGroupByOptionsSources();
-
-	void GroupBy_OnSelectionChanged(TSharedPtr<EMemTagNodeGroupingMode> NewGroupingMode, ESelectInfo::Type SelectInfo);
-
-	TSharedRef<SWidget> GroupBy_OnGenerateWidget(TSharedPtr<EMemTagNodeGroupingMode> InGroupingMode) const;
-
-	FText GroupBy_GetSelectedText() const;
-
-	FText GroupBy_GetSelectedTooltipText() const;
-
-	////////////////////////////////////////////////////////////////////////////////////////////////////
-	// Sorting
-
-	static const FName GetDefaultColumnBeingSorted();
-	static const EColumnSortMode::Type GetDefaultColumnSortMode();
-
-	void CreateSortings();
-
-	void UpdateCurrentSortingByColumn();
-	void SortTreeNodes();
-	void SortTreeNodesRec(FMemTagNode& Node, const ITableCellValueSorter& Sorter);
-
-	EColumnSortMode::Type GetSortModeForColumn(const FName ColumnId) const;
-	void SetSortModeForColumn(const FName& ColumnId, EColumnSortMode::Type SortMode);
-	void OnSortModeChanged(const EColumnSortPriority::Type SortPriority, const FName& ColumnId, const EColumnSortMode::Type SortMode);
-
-	////////////////////////////////////////////////////////////////////////////////////////////////////
-	// Sorting actions
-
-	// SortMode (HeaderMenu)
-	bool HeaderMenu_SortMode_IsChecked(const FName ColumnId, const EColumnSortMode::Type InSortMode);
-	bool HeaderMenu_SortMode_CanExecute(const FName ColumnId, const EColumnSortMode::Type InSortMode) const;
-	void HeaderMenu_SortMode_Execute(const FName ColumnId, const EColumnSortMode::Type InSortMode);
-
-	// SortMode (ContextMenu)
-	bool ContextMenu_SortMode_IsChecked(const EColumnSortMode::Type InSortMode);
-	bool ContextMenu_SortMode_CanExecute(const EColumnSortMode::Type InSortMode) const;
-	void ContextMenu_SortMode_Execute(const EColumnSortMode::Type InSortMode);
-
-	// SortByColumn (ContextMenu)
-	bool ContextMenu_SortByColumn_IsChecked(const FName ColumnId);
-	bool ContextMenu_SortByColumn_CanExecute(const FName ColumnId) const;
-	void ContextMenu_SortByColumn_Execute(const FName ColumnId);
-
-	////////////////////////////////////////////////////////////////////////////////////////////////////
-	// Column visibility actions
-
-	// ShowColumn
-	bool CanShowColumn(const FName ColumnId) const;
-	void ShowColumn(const FName ColumnId);
-
-	// HideColumn
-	bool CanHideColumn(const FName ColumnId) const;
-	void HideColumn(const FName ColumnId);
-
-	// ToggleColumnVisibility
-	bool IsColumnVisible(const FName ColumnId);
-	bool CanToggleColumnVisibility(const FName ColumnId) const;
-	void ToggleColumnVisibility(const FName ColumnId);
-
-	// ShowAllColumns (ContextMenu)
-	bool ContextMenu_ShowAllColumns_CanExecute() const;
-	void ContextMenu_ShowAllColumns_Execute();
-
-	// MinMaxMedColumns (ContextMenu)
-	bool ContextMenu_ShowMinMaxMedColumns_CanExecute() const;
-	void ContextMenu_ShowMinMaxMedColumns_Execute();
-
-	// ResetColumns (ContextMenu)
-	bool ContextMenu_ResetColumns_CanExecute() const;
-	void ContextMenu_ResetColumns_Execute();
-
-	////////////////////////////////////////////////////////////////////////////////////////////////////
-
-	FReply ShowAllTracks_OnClicked();
-	FReply HideAllTracks_OnClicked();
-
-	FReply LoadReportXML_OnClicked();
-
-	////////////////////////////////////////////////////////////////////////////////////////////////////
-
-	// Create memory graph tracks for selected LLM tag(s)
-	bool CanCreateGraphTracksForSelectedMemTags() const;
-	void CreateGraphTracksForSelectedMemTags();
-
-	// Create memory graph tracks for filtered LLM tags
-	bool CanCreateGraphTracksForFilteredMemTags() const;
-	void CreateGraphTracksForFilteredMemTags();
-
-	// Create all memory graph tracks
-	bool CanCreateAllGraphTracks() const;
-	void CreateAllGraphTracks();
-
-	// Remove memory graph tracks for selected LLM tag(s)
-	bool CanRemoveGraphTracksForSelectedMemTags() const;
-	void RemoveGraphTracksForSelectedMemTags();
-
-	// Remove all memory graph tracks
-	bool CanRemoveAllGraphTracks() const;
-	void RemoveAllGraphTracks();
-
-	// Generate new color for selected LLM tag(s)
-	bool CanGenerateColorForSelectedMemTags() const;
-	void GenerateColorForSelectedMemTags();
-	void SetColorToNode(const FMemTagNodePtr& MemTagNode, FLinearColor CustomColor, bool bSetRandomColor);
-	FLinearColor GetEditableColor() const;
-	void SetEditableColor(FLinearColor NewColor);
-	void ColorPickerCancelled(FLinearColor OriginalColor);
-
-	// Edit color for selected LLM tag(s)
-	bool CanEditColorForSelectedMemTags() const;
-	void EditColorForSelectedMemTags();
-
-	////////////////////////////////////////////////////////////////////////////////////////////////////
+	virtual void ConstructHeaderArea(TSharedRef<SVerticalBox> InHostBox) override;
+	virtual void ConstructFooterArea(TSharedRef<SVerticalBox> InHostBox) override;
+	virtual TSharedPtr<SWidget> ConstructFilterToolbar() override;
+	virtual TSharedPtr<SWidget> ConstructToolbar() override;
+	virtual TSharedPtr<SWidget> ConstructFooter() override;
+
+	TSharedPtr<FMemTagTable> GetMemTagTable()
+	{
+		return StaticCastSharedPtr<FMemTagTable>(GetTable());
+	}
+
+	TSharedPtr<const FMemTagTable> GetMemTagTable() const
+	{
+		return StaticCastSharedPtr<const FMemTagTable>(GetTable());
+	}
+
+	virtual void Reset();
 
 	/**
 	 * Ticks this widget.  Override in derived classes, but always call the parent implementation.
@@ -311,123 +154,232 @@ private:
 	 */
 	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
 
+	/**
+	 * Rebuilds the tree (if necessary).
+	 * @param bResync - If true, it forces a resync with list of LLM tags from Analysis, even if the list did not changed since last sync.
+	 */
+	virtual void RebuildTree(bool bResync);
+
+	bool CheckIfShouldUpdateStats() const;
+	void UpdateStats();
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
+
+	TSharedPtr<FMemTagNode> GetMemTagNode(FMemoryTagId MemTagId) const
+	{
+		return MemTagNodesIdMap.FindRef(MemTagId);
+	}
+	void SelectMemTagNode(FMemoryTagId MemTagId);
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
+
+	TSharedPtr<FMemTagBudget> GetBudget() const { return CurrentBudget; }
+	void GetBudgetGrouping(const FMemTagBudgetGrouping*& OutGrouping, const FMemTagBudgetGrouping*& OutGroupingOverride) const;
+
+	FMemoryTagSetId GetTagSet() const { return TagSetFilter; }
+	bool IsSystemsTagSet() const { return TagSetFilter == SystemsTagSet; }
+	bool IsAssetsTagSet() const { return TagSetFilter == AssetsTagSet; }
+	bool IsAssetClassesTagSet() const { return TagSetFilter == AssetClassesTagSet; }
+
+protected:
+	const TCHAR* GetTagSetFilterBudgetCachedName() const;
+	const TCHAR* GetSelectedBudgetPlatformCachedName() const;
+	const FMemTagBudgetMode* GetSelectedBudgetMode() const;
+
+	virtual void InternalCreateGroupings() override;
+
+	virtual void ExtendMenu(TSharedRef<FExtender> Extender) override;
+
+	virtual bool HasCustomNodeFilter() const override;
+	virtual bool FilterNodeCustom(const FTableTreeNode& InNode) const override;
+
+	virtual void TreeView_OnMouseButtonDoubleClick(FTableTreeNodePtr NodePtr) override;
+	virtual void TreeView_OnSelectionChanged(FTableTreeNodePtr SelectedItem, ESelectInfo::Type SelectInfo) override;
+
+private:
+	TSharedPtr<SWidget> ConstructTopSettings();
+	TSharedPtr<SWidget> ConstructTagSetAndViewPreset();
+	TSharedRef<SButton> ConstructHideAllButton();
+	TSharedRef<SButton> ConstructShowSelectedButton();
+	TSharedRef<SWidget> ConstructTrackHeightControls();
+	TSharedRef<SWidget> ConstructBudgetSettings();
+	TSharedPtr<SWidget> ConstructTimeMarkers();
+	TSharedPtr<SWidget> ConstructTimeMarkerA();
+	TSharedPtr<SWidget> ConstructTimeMarkerB();
+
+	void UpdateSelectionStatsText();
+	FText GetNumSelectedTagsText() const { return NumSelectedTagsText; }
+	FText GetSelectedTagsText() const { return SelectedTagsText; }
+	FText GetSelectionSizeAText() const { return SelectionSizeAText; }
+	FText GetSelectionSizeBText() const { return SelectionSizeBText; }
+	FText GetSelectionDiffText() const { return SelectionDiffText; }
+
+	void InitAvailableViewPresets();
+
+	void UpdateStatsInternal();
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
+	// Context Menu
+
+	void ExtendMenuBeforeMisc(FMenuBuilder& MenuBuilder);
+	void ExtendMenuCreateGraphTracks(FMenuBuilder& MenuBuilder);
+	void ExtendMenuRemoveGraphTracks(FMenuBuilder& MenuBuilder);
+	void ExtendMenuAfterMisc(FMenuBuilder& MenuBuilder);
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
+	// Trackers' Filter
+
+	TSharedRef<SWidget> MakeTrackersMenu();
+	void CreateTrackersMenuSection(FMenuBuilder& MenuBuilder);
+
+	void ToggleTracker(FMemoryTrackerId InTrackerId);
+	bool IsTrackerChecked(FMemoryTrackerId InTrackerId) const;
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
+	// Tag Set Selection
+
+	void UpdateAvailableTagSets();
+	void TagSet_OnSelectionChanged(TSharedPtr<FMemoryTagSetId> NewTagSet, ESelectInfo::Type SelectInfo);
+	TSharedRef<SWidget> TagSet_OnGenerateWidget(TSharedPtr<FMemoryTagSetId> InTagSet) const;
+	FText TagSet_GetSelectedText() const;
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
+	// Misc
+
+	bool CanLoadReportXML() const;
+	void LoadReportXML();
+
+	FReply ShowSelectedTracks_OnClicked();
+	FReply HideAllTracks_OnClicked();
+
+	void TryCreateGraphTrackForNode(FMemorySharedState& SharedState, const FBaseTreeNode& Node) const;
+	void TryRemoveGraphTrackForNode(FMemorySharedState& SharedState, const FBaseTreeNode& Node) const;
+
+	// Create memory graph tracks for the selected LLM tags
+	bool CanCreateGraphTracksForSelectedMemTags() const;
+	void CreateGraphTracksForSelectedMemTags();
+
+	// Create memory graph tracks for the visible LLM tags
+	bool CanCreateGraphTracksForVisibleMemTags() const;
+	void CreateGraphTracksForVisibleMemTags();
+	void CreateGraphTracksRec(FMemorySharedState& SharedState, const FBaseTreeNode& Node);
+
+	// Create all memory graph tracks
+	bool CanCreateAllGraphTracks() const;
+	void CreateAllGraphTracks();
+
+	// Remove memory graph tracks for the selected LLM tags
+	bool CanRemoveGraphTracksForSelectedMemTags() const;
+	void RemoveGraphTracksForSelectedMemTags();
+
+	// Remove all memory graph tracks
+	bool CanRemoveAllGraphTracks() const;
+	void RemoveAllGraphTracks();
+
+	// Generate new color for the selected LLM tags
+	bool CanGenerateColorForSelectedMemTags() const;
+	void GenerateColorForSelectedMemTags() const;
+
+	// Edit color for the selected LLM tags
+	bool CanEditColorForSelectedMemTags() const;
+	void EditColorForSelectedMemTags();
+
+	void SetColorToNode(FMemTagNode& MemTagNode, FLinearColor CustomColor, bool bSetRandomColor) const;
+	FLinearColor GetEditableColor() const;
+	void SetEditableColor(FLinearColor NewColor);
+	void ColorPickerCancelled(FLinearColor OriginalColor);
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
+	// Budgets
+
+	TSharedRef<SWidget> MakeBudgetSettingsMenu();
+
+	TSharedPtr<FMemTagBudgetFileDesc> OpenBudgetFile();
+
+	void OpenAndSelectBudgetFile();
+	void SelectBudgetFile(TSharedPtr<FMemTagBudgetFileDesc> InBudgetFile);
+	bool IsBudgetFileSelected(TSharedPtr<FMemTagBudgetFileDesc> InBudgetFile) const;
+	void SelectBudgetMode(TSharedPtr<FMemTagBudgetModeDesc> InBudgetMode);
+	bool IsBudgetModeSelected(TSharedPtr<FMemTagBudgetModeDesc> InBudgetMode) const;
+	void SelectBudgetPlatform(TSharedPtr<FMemTagBudgetPlatformDesc> InBudgetPlatform);
+	bool IsBudgetPlatformSelected(TSharedPtr<FMemTagBudgetPlatformDesc> InBudgetPlatform) const;
+
+	void InitBudgetOptions();
+	void OnBudgetChanged();
+	void ApplyBudgetToNodes();
+	void UpdateBudgetGroupsRec(const FMemTagBudgetGrouping* BudgetGrouping, const FMemTagBudgetGrouping* BudgetGroupingOverride, const FBaseTreeNodePtr& GroupPtr);
+	void ResetBudgetForAllNodes();
+	void ResetBudgetGroupsRec(const FBaseTreeNodePtr& GroupPtr);
+	void UpdateHighThreshold(const FMemTagNode& MemTagNode, FMemorySharedState& SharedState);
+	void UpdateHighThreshold(const FMemTagNode& MemTagNode, FMemoryGraphTrack& GraphTrack);
+
 private:
 	/** A weak pointer to the Memory Insights window. */
 	TWeakPtr<SMemoryProfilerWindow> ProfilerWindowWeakPtr;
 
-	/** Table view model. */
-	TSharedPtr<FTable> Table;
-
-	/** The analysis session used to populate this widget. */
-	TSharedPtr<const TraceServices::IAnalysisSession> Session;
-
 	//////////////////////////////////////////////////
-	// Tree View, Columns
-
-	/** The tree widget which holds the LLM tag tree nodes. */
-	TSharedPtr<STreeView<FMemTagNodePtr>> TreeView;
-
-	/** Holds the tree view header row widget which display all columns in the tree view. */
-	TSharedPtr<SHeaderRow> TreeViewHeaderRow;
-
-	/** External scrollbar used to synchronize tree view position. */
-	TSharedPtr<SScrollBar> ExternalScrollbar;
-
-	//////////////////////////////////////////////////
-	// Hovered Column, Hovered Node
-
-	/** Name of the column currently being hovered by the mouse. */
-	FName HoveredColumnId;
-
-	/** A shared pointer to the node currently being hovered by the mouse. */
-	FMemTagNodePtr HoveredNodePtr;
-
-	/** Name of the node that should be drawn as highlighted. */
-	FName HighlightedNodeName;
-
-	//////////////////////////////////////////////////
-	// MemTag Nodes
-
-	/** An array of group nodes. */
-	TArray<FMemTagNodePtr> GroupNodes;
-
-	/** A filtered array of group nodes to be displayed in the tree widget. */
-	TArray<FMemTagNodePtr> FilteredGroupNodes;
+	// Tree Nodes
 
 	/** The serial number of the memory tag list maintained by the MemorySharedState object (updated last time we have synced MemTagNodes with it). */
-	uint32 LastMemoryTagListSerialNumber;
+	uint32 LastMemoryTagListSerialNumber = 0;
 
-	/** All LLM tag nodes. */
-	TSet<FMemTagNodePtr> MemTagNodes;
-
-	/** All LLM tag nodes, stored as NodeId -> FMemTagNodePtr. */
-	TMap<FMemoryTagId, FMemTagNodePtr> MemTagNodesIdMap;
-
-	/** Currently expanded group nodes. */
-	TSet<FMemTagNodePtr> ExpandedNodes;
-
-	/** If true, the expanded nodes have been saved before applying a text filter. */
-	bool bExpansionSaved;
+	/** All LLM tag nodes, stored as FMemoryTagId -> TSharedPtr<FMemTagNode>. */
+	TMap<FMemoryTagId, TSharedPtr<FMemTagNode>> MemTagNodesIdMap;
 
 	//////////////////////////////////////////////////
-	// Search box and filters
-
-	//bool bUseFiltering;
-
-	/** The search box widget used to filter items displayed in the stats and groups tree. */
-	TSharedPtr<SSearchBox> SearchBox;
-
-	/** The text based filter. */
-	TSharedPtr<FMemTagNodeTextFilter> TextFilter;
-
-	/** The filter collection. */
-	TSharedPtr<FMemTagNodeFilterCollection> Filters;
-
-	/** Filter out the LLM tags having zero total instance count (aggregated stats). */
-	bool bFilterOutZeroCountMemTags;
+	// Filters
 
 	/** Filter the LLM tags by tracker. */
-	uint64 TrackersFilter;
+	uint64 TrackersFilter = uint64(-1);
 
-	//////////////////////////////////////////////////
-	// Grouping
-
-	//bool bUseGrouping;
-
-	TArray<TSharedPtr<EMemTagNodeGroupingMode>> GroupByOptionsSource;
-
-	TSharedPtr<SComboBox<TSharedPtr<EMemTagNodeGroupingMode>>> GroupByComboBox;
-
-	/** How we group the LLM tag nodes? */
-	EMemTagNodeGroupingMode GroupingMode;
-
-	//////////////////////////////////////////////////
-	// Sorting
-
-	//bool bUseSorting;
-
-	/** All available sorters. */
-	TArray<TSharedPtr<ITableCellValueSorter>> AvailableSorters;
-
-	/** Current sorter. It is nullptr if sorting is disabled. */
-	TSharedPtr<ITableCellValueSorter> CurrentSorter;
-
-	/** Name of the column currently being sorted. Can be NAME_None if sorting is disabled (CurrentSorting == nullptr) or if a complex sorting is used (CurrentSorting != nullptr). */
-	FName ColumnBeingSorted;
-
-	/** How we sort the nodes? Ascending or Descending. */
-	EColumnSortMode::Type ColumnSortMode;
+	/** Filter the LLM tags by tag set. */
+	FMemoryTagSetId TagSetFilter = FMemoryTagSet::DefaultTagSetId;
+	FMemoryTagSetId SystemsTagSet = 0;
+	FMemoryTagSetId AssetsTagSet = 1;
+	FMemoryTagSetId AssetClassesTagSet = 2;
+	TArray<TSharedPtr<FMemoryTagSetId>> AvailableTagSets;
+	TSharedPtr<SSegmentedControl<FMemoryTagSetId>> TagSetsSegmentedControl;
 
 	//////////////////////////////////////////////////
 
-	TSharedPtr<SComboBox<TSharedPtr<FMemoryTracker>>> TrackerComboBox;
+	FText NumSelectedTagsText;
+	FText SelectedTagsText;
+	FText SelectionSizeAText;
+	FText SelectionSizeBText;
+	FText SelectionDiffText;
 
 	FLinearColor EditableColorValue;
 
 	//////////////////////////////////////////////////
 
-	double StatsStartTime;
-	double StatsEndTime;
+	TSharedPtr<FMemTagBudget> CurrentBudget;
+
+	TArray<TSharedPtr<FMemTagBudgetFileDesc>> AvailableBudgetFiles;
+	TArray<TSharedPtr<FMemTagBudgetModeDesc>> AvailableBudgetModes;
+	TArray<TSharedPtr<FMemTagBudgetPlatformDesc>> AvailableBudgetPlatforms;
+	TSet<FString> AvailablePlatforms;
+
+	TSharedPtr<FMemTagBudgetFileDesc> SelectedBudgetFile;
+	TSharedPtr<FMemTagBudgetModeDesc> SelectedBudgetMode;
+	TSharedPtr<FMemTagBudgetPlatformDesc> SelectedBudgetPlatform;
+
+	bool bIsLoadingBudget = false;
+
+	//////////////////////////////////////////////////
+
+	EInvestigationMode Mode = EInvestigationMode::Default;
+
+	// A, B, B-A
+	double StatsTimeA = 0.0;
+	double StatsTimeB = 0.0;
+
+	// Sample Count, Min, Max, Average
+	double StatsStartTime = 0.0;
+	double StatsEndTime = 0.0;
+
+	bool bShouldUpdateStats = false;
+	bool bShouldUpdateBudgets = false;
+	bool bAreTimeMarkerSettingsVisible = false;
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

@@ -4,8 +4,10 @@
 
 #include "CoreMinimal.h"
 #include "Containers/List.h"
+#include "Containers/MpscQueue.h"
 #include "Containers/StringView.h"
 #include "RHI.h"
+#include "RHIShaderBindingLayout.h"
 
 DECLARE_STATS_GROUP(TEXT("ShaderPipelineCache"),STATGROUP_PipelineStateCache, STATCAT_Advanced);
 
@@ -175,6 +177,7 @@ struct FPipelineCacheFileFormatPSO
 		FSHAHash ShaderHash;
 		uint32 DeprecatedMaxPayloadSizeInBytes = 0;
 		EShaderFrequency Frequency = SF_RayGen;
+		FRHIShaderBindingLayout ShaderBindingLayout;
 		
 		FPipelineFileCacheRayTracingDesc() = default;
 		FPipelineFileCacheRayTracingDesc(const FRayTracingPipelineStateInitializer& Initializer, const FRHIRayTracingShader* ShaderRHI);
@@ -186,14 +189,14 @@ struct FPipelineCacheFileFormatPSO
 
 		friend uint32 GetTypeHash(const FPipelineFileCacheRayTracingDesc& Desc)
 		{
-			return GetTypeHash(Desc.ShaderHash) ^
-				GetTypeHash(Desc.Frequency);
+			return HashCombineFast(GetTypeHash(Desc.ShaderHash), HashCombineFast(GetTypeHash(Desc.Frequency), GetTypeHash(Desc.ShaderBindingLayout)));
 		}
 
 		bool operator == (const FPipelineFileCacheRayTracingDesc& Other) const
 		{
 			return ShaderHash == Other.ShaderHash &&
-				Frequency == Other.Frequency;
+				Frequency == Other.Frequency &&
+				ShaderBindingLayout == Other.ShaderBindingLayout;
 		}
 	};
 	enum class DescriptorType : uint32
@@ -340,13 +343,14 @@ public:
 
 	RHI_API static void CloseUserPipelineFileCache();
 
-	RHI_API static void CacheGraphicsPSO(uint32 RunTimeHash, FGraphicsPipelineStateInitializer const& Initializer, bool bWasPSOPrecached);
-	RHI_API static void CacheComputePSO(uint32 RunTimeHash, FRHIComputeShader const* Initializer, bool bWasPSOPrecached);
+	RHI_API static void CacheGraphicsPSO(uint32 RunTimeHash, FGraphicsPipelineStateInitializer const& Initializer, bool bWasPSOPrecached, FPipelineStateStats** OutStats = nullptr);
+	RHI_API static void CacheComputePSO(uint32 RunTimeHash, FRHIComputeShader const* Initializer, bool bWasPSOPrecached, FPipelineStateStats** OutStats = nullptr);
 	RHI_API static void CacheRayTracingPSO(const FRayTracingPipelineStateInitializer& Initializer, ERayTracingPipelineCacheFlags Flags);
 
 	// true if the named PSOFC is currently open.
 	RHI_API static bool HasPipelineFileCache(const FString& PSOCacheKey);
 
+	UE_DEPRECATED(5.6, "Do not call this function, please instead use the OutStats parameter in CacheGraphicsPSO/CacheComputePSO")
 	RHI_API static FPipelineStateStats* RegisterPSOStats(uint32 RunTimeHash);
 	
 	/*
@@ -358,7 +362,7 @@ public:
 	/**
 	 * Event signature for being notified that a new PSO has been logged
 	 */
-	DECLARE_MULTICAST_DELEGATE_OneParam(FPipelineStateLoggedEvent, FPipelineCacheFileFormatPSO&);
+	DECLARE_MULTICAST_DELEGATE_OneParam(FPipelineStateLoggedEvent, const FPipelineCacheFileFormatPSO&);
 
 	/**
 	 * Gets the event delegate to register for pipeline state logging events.
@@ -391,15 +395,15 @@ public:
 	 * @returns the old mask
 	 */
 	RHI_API static uint64 SetGameUsageMaskWithComparison(uint64 GameUsageMask, FPSOMaskComparisonFn InComparisonFnPtr);
-	RHI_API static uint64 GetGameUsageMask() { return GameUsageMask; }
-	RHI_API static bool IsGameUsageMaskSet() { return GameUsageMaskSet; }
+	static uint64 GetGameUsageMask() { return GameUsageMask; }
+	static bool IsGameUsageMaskSet() { return GameUsageMaskSet; }
 	
 	RHI_API static void PreCompileComplete();
 
 	/*
 	 * Enable or disable the logging of new PSOs (PSOs that were needed but not found in the file cache) to console and CSV.
 	 */
-	RHI_API static void SetNewPSOConsoleAndCSVLogging(bool bEnabled) { LogNewPSOsToConsoleAndCSV = bEnabled; }
+	static void SetNewPSOConsoleAndCSVLogging(bool bEnabled) { LogNewPSOsToConsoleAndCSV = bEnabled; }
 private:
 	
 	static void RegisterPSOUsageDataUpdateForNextSave(FPSOUsageData& UsageData);
@@ -412,6 +416,9 @@ private:
 	static void LogNewGraphicsPSOToConsoleAndCSV(FPipelineCacheFileFormatPSO& PSO, uint32 PSOHash, bool bWasPSOPrecached);
 	static void LogNewComputePSOToConsoleAndCSV(FPipelineCacheFileFormatPSO& PSO, uint32 PSOHash, bool bWasPSOPrecached);
 	static void LogNewRaytracingPSOToConsole(FPipelineCacheFileFormatPSO& PSO, uint32 PSOHash, bool bIsNonBlockingPSO);
+
+	static FPipelineStateStats* RegisterPSOStatsInternal(class FRWScopeLock& Lock, uint32 RunTimeHash);
+	
 private:
 	static FRWLock FileCacheLock;
 
@@ -434,7 +441,7 @@ private:
 	static TMap<uint32, FPSOUsageData> NewPSOUsage;				// For mask or engine updates - Merged + Saved (Our internal PSO hash to latest usage data) - temp working scratch, only holds updates since last "save" so is not the authority on state
 	static TMap<uint32, FPipelineStateStats*> Stats;
 	static TSet<FPipelineCacheFileFormatPSO> NewPSOs;
-	static TArray<FPipelineCacheFileFormatPSO> NewPSOsToReport; // New PSOs that will be broadcast via a delegate (if bound). Cleared when the delegate is broadcast.
+	static TMpscQueue<FPipelineCacheFileFormatPSO> NewPSOsToReport; // New PSOs that will be broadcast via a delegate (if bound). Cleared when the delegate is broadcast.
  	static TSet<uint32> NewPSOHashes;
 	static uint32 NumNewPSOs;
 	static PSOOrder RequestedOrder;

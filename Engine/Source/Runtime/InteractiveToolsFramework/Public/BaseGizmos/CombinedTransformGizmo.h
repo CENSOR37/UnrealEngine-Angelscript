@@ -26,6 +26,10 @@ namespace UE::GizmoUtil
 	struct FTransformSubGizmoCommonParams;
 	struct FTransformSubGizmoSharedState;
 }
+namespace UE::GizmoRenderingUtil
+{
+	class FSubGizmoTransformAdjuster;
+}
 
 /**
  * ACombinedTransformGizmoActor is an Actor type intended to be used with UCombinedTransformGizmo,
@@ -98,6 +102,12 @@ public:
 	UPROPERTY()
 	TObjectPtr<UPrimitiveComponent> RotationSphere;
 
+	UPROPERTY()
+	TObjectPtr<UPrimitiveComponent> FreeRotateHandle;
+
+	UPROPERTY()
+	TObjectPtr<UPrimitiveComponent> FreeTranslateHandle;
+
 	//
 	// Scaling Components
 	//
@@ -167,6 +177,19 @@ public:
 		UWorld* World, UGizmoViewContext* GizmoViewContext,
 		ETransformGizmoSubElements Elements
 	);
+
+private:
+	TArray<TWeakPtr<UE::GizmoRenderingUtil::FSubGizmoTransformAdjuster>> AdjustersThatMirrorOnlyInCombinedMode;
+	friend class UCombinedTransformGizmo;
+	
+	// These store versions of the axis scale components that can be used when not using a combined gizmo,
+	//  if they differ.
+	UPROPERTY()
+	TObjectPtr<UPrimitiveComponent> FullAxisScaleX;
+	UPROPERTY()
+	TObjectPtr<UPrimitiveComponent> FullAxisScaleY;
+	UPROPERTY()
+	TObjectPtr<UPrimitiveComponent> FullAxisScaleZ;
 };
 
 
@@ -351,6 +374,25 @@ public:
 		);
 
 	/**
+	 * These allow for the deltas of gizmo manipulations to be constrained or clamped in custom ways, for instance
+	 *  to slow or stop the gizmo as the drag gets longer. The deltas constrained here are relative to drag start,
+	 *  and note that a custom constraint stops default world grid delta snapping from being applied on that axis.
+	 * Providing nullptr to any of these removes the custom constraint.
+	 */
+	INTERACTIVETOOLSFRAMEWORK_API void SetCustomTranslationDeltaFunctions(
+		TFunction<bool(double AxisDelta, double& SnappedDelta)> XAxis,
+		TFunction<bool(double AxisDelta, double& SnappedDelta)> YAxis,
+		TFunction<bool(double AxisDelta, double& SnappedDelta)> ZAxis);
+	INTERACTIVETOOLSFRAMEWORK_API void SetCustomRotationDeltaFunctions(
+		TFunction<bool(double AxisDelta, double& SnappedDelta)> XAxis,
+		TFunction<bool(double AxisDelta, double& SnappedDelta)> YAxis,
+		TFunction<bool(double AxisDelta, double& SnappedDelta)> ZAxis);
+	INTERACTIVETOOLSFRAMEWORK_API void SetCustomScaleDeltaFunctions(
+		TFunction<bool(double AxisDelta, double& SnappedDelta)> XAxis,
+		TFunction<bool(double AxisDelta, double& SnappedDelta)> YAxis,
+		TFunction<bool(double AxisDelta, double& SnappedDelta)> ZAxis);
+
+	/**
 	 * By default, non-uniform scaling handles appear (assuming they exist in the gizmo to begin with), 
 	 * when CurrentCoordinateSystem == EToolContextCoordinateSystem::Local, since components can only be
 	 * locally scaled. However, this can be changed to a custom check here, perhaps to hide them in extra
@@ -369,10 +411,9 @@ public:
 	/**
 	 * By default, the nonuniform scale components can scale negatively. However, they can be made to clamp
 	 * to zero instead by passing true here. This is useful for using the gizmo to flatten geometry.
-	 *
-	 * TODO: Should this affect uniform scaling too?
 	 */
 	INTERACTIVETOOLSFRAMEWORK_API virtual void SetDisallowNegativeScaling(bool bDisallow);
+	//~ TODO: Should the above affect uniform scaling too?
 
 	// UInteractiveGizmo overrides
 	INTERACTIVETOOLSFRAMEWORK_API virtual void Setup() override;
@@ -610,8 +651,16 @@ protected:
 	TArray<FSubGizmoInfo> RotationSubGizmos;
 	TArray<FSubGizmoInfo> UniformScaleSubGizmos;
 	TArray<FSubGizmoInfo> NonUniformScaleSubGizmos;
+private:
+	TWeakObjectPtr<UInteractiveGizmo> AxisScaleXGizmo;
+	TWeakObjectPtr<UInteractiveGizmo> AxisScaleYGizmo;
+	TWeakObjectPtr<UInteractiveGizmo> AxisScaleZGizmo;
 
+	TFunction<bool(double AxisDelta, double& SnappedDelta)> CustomTranslationDeltaConstraintFunctions[3];
+	TFunction<bool(double AxisDelta, double& SnappedDelta)> CustomRotationDeltaConstraintFunctions[3];
+	TFunction<bool(double AxisDelta, double& SnappedDelta)> CustomScaleDeltaConstraintFunctions[3];
 
+protected:
 	/** GizmoActors will be spawned in this World */
 	UWorld* World;
 
@@ -717,17 +766,26 @@ protected:
 	INTERACTIVETOOLSFRAMEWORK_API virtual UInteractiveGizmo* AddUniformScaleGizmo(
 		FTransformSubGizmoCommonParams& Params, FTransformSubGizmoSharedState& SharedState);
 
+	INTERACTIVETOOLSFRAMEWORK_API virtual UInteractiveGizmo* AddFreeTranslationGizmo(
+		FTransformSubGizmoCommonParams& Params, FTransformSubGizmoSharedState& SharedState);
+
+	INTERACTIVETOOLSFRAMEWORK_API virtual UInteractiveGizmo* AddFreeRotationGizmo(
+		FTransformSubGizmoCommonParams& Params, FTransformSubGizmoSharedState& SharedState);
+
 	// Axis and Plane TransformSources use these function to execute snapping queries
 	INTERACTIVETOOLSFRAMEWORK_API bool PositionSnapFunction(const FVector& WorldPosition, FVector& SnappedPositionOut) const;
 	INTERACTIVETOOLSFRAMEWORK_API bool PositionAxisDeltaSnapFunction(double AxisDelta, double& SnappedDeltaOut, int AxisIndex) const;
 	INTERACTIVETOOLSFRAMEWORK_API FQuat RotationSnapFunction(const FQuat& DeltaRotation) const;
 	INTERACTIVETOOLSFRAMEWORK_API bool RotationAxisAngleSnapFunction(double AxisAngleDelta, double& SnappedAxisAngleDeltaOut, int AxisIndex) const;
 	
+private:
+	// Used for scale delta snapping. Calls out to the non-axis endpoint by default
+	bool ScaleAxisDeltaSnapFunction(double ScaleAxisDelta, double& SnappedAxisScaleDeltaOut, int AxisIndex) const;
+protected:
 	// currently not implemented because WorldGridSnapping currently has no affect on scale/scale-snapping
 	INTERACTIVETOOLSFRAMEWORK_API bool ScaleSnapFunction(double DeltaScale) const;
-	// used to execute Plane, Axis, & Uniform scale snapping
+	// Used for uniform scale delta snapping
 	INTERACTIVETOOLSFRAMEWORK_API bool ScaleAxisDeltaSnapFunction(double ScaleAxisDelta, double & SnappedAxisScaleDeltaOut) const;
-
 
 	UE_DEPRECATED(5.5, "Use FTransformSubGizmoCommonParams overload instead.")
 	/** @return a new instance of the standard axis-translation Gizmo */
@@ -780,4 +838,7 @@ private:
 	// Here to support subgizmo reinitialization after SetActiveTarget has been called. Private
 	// instead of protected for now in case we change the approach here.
 	IToolContextTransactionProvider* TransactionProviderAtLastSetActiveTarget = nullptr;
+
+	EToolContextTransformGizmoMode PreviousActiveGizmoMode = EToolContextTransformGizmoMode::Combined;
+	void ApplyGizmoActiveMode();
 };

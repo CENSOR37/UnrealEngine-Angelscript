@@ -3,7 +3,8 @@
 #include "h265/VideoDecoderH265_Android.h"
 #include "DecoderErrors_Android.h"
 #include "ElectraDecodersUtils.h"
-#include "Utils/MPEG/ElectraUtilsMPEGVideo.h"
+#include "Utils/MPEG/ElectraUtilsMPEGVideo_H265.h"
+#include "Utils/MPEG/ElectraBitstreamProcessor_H265.h"
 
 #include "IElectraDecoderFeaturesAndOptions.h"
 #include "IElectraDecoderOutputVideo.h"
@@ -134,6 +135,13 @@ public:
 	EOutputStatus HaveOutput() override;
 	TSharedPtr<IElectraDecoderOutput, ESPMode::ThreadSafe> GetOutput() override;
 
+	TSharedPtr<IElectraDecoderBitstreamProcessor, ESPMode::ThreadSafe> CreateBitstreamProcessor() override
+	{
+		TMap<FString, FVariant> DecoderFeatures;
+		GetFeatures(DecoderFeatures);
+		return FElectraDecoderBitstreamProcessorH265::Create(DecoderFeatures, InitialCreationOptions);
+	}
+
 	void Suspend() override;
 	void Resume() override;
 
@@ -194,7 +202,7 @@ private:
 	{
 		FInputAccessUnit AccessUnit;
 		TMap<FString, FVariant> AdditionalOptions;
-		TSharedPtr<ElectraDecodersUtil::MPEG::FISO23008_2_seq_parameter_set_data, ESPMode::ThreadSafe> SPS;
+		TSharedPtr<ElectraDecodersUtil::MPEG::H265::FSequenceParameterSet, ESPMode::ThreadSafe> SPS;
 	};
 
 	enum class EDecodeState
@@ -206,8 +214,8 @@ private:
 
 	bool PostError(int32 ApiReturnValue, FString Message, int32 Code);
 
-	TSharedPtr<ElectraDecodersUtil::MPEG::FHEVCDecoderConfigurationRecord, ESPMode::ThreadSafe> GetDCRFromOptions(const TMap<FString, FVariant>& InOptions);
-	TSharedPtr<ElectraDecodersUtil::MPEG::FISO23008_2_seq_parameter_set_data, ESPMode::ThreadSafe> GetSPSFromOptions(const TMap<FString, FVariant>& InOptions);
+	TSharedPtr<ElectraDecodersUtil::MPEG::H265::FHEVCDecoderConfigurationRecord, ESPMode::ThreadSafe> GetDCRFromOptions(const TMap<FString, FVariant>& InOptions);
+	TSharedPtr<ElectraDecodersUtil::MPEG::H265::FSequenceParameterSet, ESPMode::ThreadSafe> GetSPSFromOptions(const TMap<FString, FVariant>& InOptions);
 
 	bool InternalDecoderCreate();
 	bool InternalHandleDecoderCreate();
@@ -226,12 +234,13 @@ private:
 
 	IElectraDecoder::FError LastError;
 	FInitialMaxValues InitialMaxValues;
+	TMap<FString, FVariant> InitialCreationOptions;
 
 	TWeakPtr<IElectraDecoderResourceDelegate, ESPMode::ThreadSafe> ResourceDelegate;
 	IElectraDecoderResourceDelegateAndroid::IDecoderPlatformResourceAndroid* PlatformResource = nullptr;
 
-	TSharedPtr<ElectraDecodersUtil::MPEG::FHEVCDecoderConfigurationRecord, ESPMode::ThreadSafe> ConfigRecord;
-	TSharedPtr<ElectraDecodersUtil::MPEG::FISO23008_2_seq_parameter_set_data, ESPMode::ThreadSafe> CurrentSPS;
+	TSharedPtr<ElectraDecodersUtil::MPEG::H265::FHEVCDecoderConfigurationRecord, ESPMode::ThreadSafe> ConfigRecord;
+	TSharedPtr<ElectraDecodersUtil::MPEG::H265::FSequenceParameterSet, ESPMode::ThreadSafe> CurrentSPS;
 	TSharedPtr<FElectraVideoDecoderOutputH265_Android, ESPMode::ThreadSafe> CurrentOutput;
 	TArray<TSharedPtr<FDecoderInput, ESPMode::NotThreadSafe>> InDecoderInput;
 
@@ -303,6 +312,7 @@ TSharedPtr<IElectraDecoder, ESPMode::ThreadSafe> IElectraVideoDecoderH265_Androi
 
 
 FElectraVideoDecoderH265_Android::FElectraVideoDecoderH265_Android(const TMap<FString, FVariant>& InOptions, TSharedPtr<IElectraDecoderResourceDelegate, ESPMode::ThreadSafe> InResourceDelegate)
+	: InitialCreationOptions(InOptions)
 {
 	ResourceDelegate = InResourceDelegate;
 	PlatformResource = reinterpret_cast<IElectraDecoderResourceDelegateAndroid::IDecoderPlatformResourceAndroid*>(ElectraDecodersUtil::GetVariantValueSafeU64(InOptions, TEXT("platformresource"), 0));
@@ -336,15 +346,14 @@ FElectraVideoDecoderH265_Android::~FElectraVideoDecoderH265_Android()
 }
 
 
-TSharedPtr<ElectraDecodersUtil::MPEG::FHEVCDecoderConfigurationRecord, ESPMode::ThreadSafe> FElectraVideoDecoderH265_Android::GetDCRFromOptions(const TMap<FString, FVariant>& InOptions)
+TSharedPtr<ElectraDecodersUtil::MPEG::H265::FHEVCDecoderConfigurationRecord, ESPMode::ThreadSafe> FElectraVideoDecoderH265_Android::GetDCRFromOptions(const TMap<FString, FVariant>& InOptions)
 {
 	TArray<uint8> SidebandData = ElectraDecodersUtil::GetVariantValueUInt8Array(InOptions, TEXT("dcr"));
 	if (SidebandData.Num())
 	{
-		TSharedPtr<ElectraDecodersUtil::MPEG::FHEVCDecoderConfigurationRecord, ESPMode::ThreadSafe> NewConfigRecord;
-		NewConfigRecord = MakeShared<ElectraDecodersUtil::MPEG::FHEVCDecoderConfigurationRecord, ESPMode::ThreadSafe>();
-		NewConfigRecord->SetRawData(SidebandData.GetData(), SidebandData.Num());
-		if (NewConfigRecord->Parse())
+		TSharedPtr<ElectraDecodersUtil::MPEG::H265::FHEVCDecoderConfigurationRecord, ESPMode::ThreadSafe> NewConfigRecord;
+		NewConfigRecord = MakeShared<ElectraDecodersUtil::MPEG::H265::FHEVCDecoderConfigurationRecord, ESPMode::ThreadSafe>();
+		if (NewConfigRecord->Parse(SidebandData))
 		{
 			return NewConfigRecord;
 		}
@@ -357,20 +366,19 @@ TSharedPtr<ElectraDecodersUtil::MPEG::FHEVCDecoderConfigurationRecord, ESPMode::
 	return nullptr;
 }
 
-TSharedPtr<ElectraDecodersUtil::MPEG::FISO23008_2_seq_parameter_set_data, ESPMode::ThreadSafe> FElectraVideoDecoderH265_Android::GetSPSFromOptions(const TMap<FString, FVariant>& InOptions)
+TSharedPtr<ElectraDecodersUtil::MPEG::H265::FSequenceParameterSet, ESPMode::ThreadSafe> FElectraVideoDecoderH265_Android::GetSPSFromOptions(const TMap<FString, FVariant>& InOptions)
 {
 	TArray<uint8> SidebandData = ElectraDecodersUtil::GetVariantValueUInt8Array(InOptions, TEXT("csd"));
 	if (SidebandData.Num())
 	{
-		TArray<ElectraDecodersUtil::MPEG::FNaluInfo> NALUs;
-		ElectraDecodersUtil::MPEG::ParseBitstreamForNALUs(NALUs, SidebandData.GetData(), SidebandData.Num());
+		TArray<ElectraDecodersUtil::MPEG::H265::FNaluInfo> NALUs;
+		ElectraDecodersUtil::MPEG::H265::ParseBitstreamForNALUs(NALUs, SidebandData.GetData(), SidebandData.Num());
 		for(int32 i=0; i<NALUs.Num(); ++i)
 		{
-			uint8 nut = NALUs[i].Type >> 1;
-			if (nut == 33)
+			if (NALUs[i].Type == 33)
 			{
-				TSharedPtr<ElectraDecodersUtil::MPEG::FISO23008_2_seq_parameter_set_data, ESPMode::ThreadSafe> NewSPS = MakeShared<ElectraDecodersUtil::MPEG::FISO23008_2_seq_parameter_set_data, ESPMode::ThreadSafe>();
-				if (ElectraDecodersUtil::MPEG::ParseH265SPS(*NewSPS, ElectraDecodersUtil::AdvancePointer(SidebandData.GetData(), NALUs[i].Offset + NALUs[i].UnitLength), NALUs[i].Size))
+				TSharedPtr<ElectraDecodersUtil::MPEG::H265::FSequenceParameterSet, ESPMode::ThreadSafe> NewSPS = MakeShared<ElectraDecodersUtil::MPEG::H265::FSequenceParameterSet, ESPMode::ThreadSafe>();
+				if (ElectraDecodersUtil::MPEG::H265::ParseSequenceParameterSet(*NewSPS, ElectraDecodersUtil::AdvancePointer(SidebandData.GetData(), NALUs[i].Offset + NALUs[i].UnitLength), NALUs[i].Size))
 				{
 					return NewSPS;
 				}
@@ -415,7 +423,7 @@ IElectraDecoder::ECSDCompatibility FElectraVideoDecoderH265_Android::IsCompatibl
 		return IElectraDecoder::ECSDCompatibility::Compatible;
 	}
 
-	TSharedPtr<ElectraDecodersUtil::MPEG::FISO23008_2_seq_parameter_set_data, ESPMode::ThreadSafe> NewSPS = GetSPSFromOptions(CSDAndAdditionalOptions);
+	TSharedPtr<ElectraDecodersUtil::MPEG::H265::FSequenceParameterSet, ESPMode::ThreadSafe> NewSPS = GetSPSFromOptions(CSDAndAdditionalOptions);
 	if (!NewSPS.IsValid())
 	{
 		UE_LOG(LogElectraDecoders, Warning, TEXT("No CSD provided to IsCompatibleWith(), returning to drain and reset."));
@@ -924,14 +932,16 @@ bool FElectraVideoDecoderH265_Android::InternalFinishDecoderCreate()
 		int32 LevelIdc = InitialMaxValues.Level ? InitialMaxValues.Level : 30;
 		if (ConfigRecord.IsValid())
 		{
-			check(ConfigRecord->GetNumberOfSPS() > 0);
-			const ElectraDecodersUtil::MPEG::FISO23008_2_seq_parameter_set_data& SPS = ConfigRecord->GetParsedSPS(0);
-			if (SPS.GetWidth() > Width || SPS.GetHeight() > Height || SPS.general_profile_idc > ProfileIdc || SPS.general_level_idc > LevelIdc)
+			if (ensure(!ConfigRecord->GetParsedSequenceParameterSets().IsEmpty()))
 			{
-				Width = SPS.GetWidth();
-				Height = SPS.GetHeight();
-				ProfileIdc = SPS.general_profile_idc;
-				LevelIdc = SPS.general_level_idc;
+				const ElectraDecodersUtil::MPEG::H265::FSequenceParameterSet& SPS = ConfigRecord->GetParsedSequenceParameterSets()[0];
+				if (SPS.GetWidth() > Width || SPS.GetHeight() > Height || SPS.profile_tier_level.general_profile_idc > ProfileIdc || SPS.profile_tier_level.general_level_idc > LevelIdc)
+				{
+					Width = SPS.GetWidth();
+					Height = SPS.GetHeight();
+					ProfileIdc = SPS.profile_tier_level.general_profile_idc;
+					LevelIdc = SPS.profile_tier_level.general_level_idc;
+				}
 			}
 		}
 
@@ -1100,10 +1110,11 @@ FElectraVideoDecoderH265_Android::EConvertResult FElectraVideoDecoderH265_Androi
 		NewOutput->AspectW = 1;
 		NewOutput->AspectH = 1;
 	}
-	if (In->SPS->vui_parameters_present_flag && In->SPS->vui_timing_info_present_flag && In->SPS->vui_time_scale)
+	ElectraDecodersUtil::FFractionalValue fr(In->SPS->GetTiming());
+	if (fr.Denom)
 	{
-		NewOutput->FrameRateN = In->SPS->vui_time_scale;
-		NewOutput->FrameRateD = In->SPS->vui_num_units_in_tick;
+		NewOutput->FrameRateN = fr.Num;
+		NewOutput->FrameRateD = fr.Denom;
 	}
 
 	NewOutput->OwningDecoder = StaticCastWeakPtr<FElectraVideoDecoderH265_Android>(AsWeak());

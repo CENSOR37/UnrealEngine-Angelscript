@@ -47,6 +47,30 @@ function createErrorMessage(xhr, error) {
 		return `HTTP ${xhr.status}: ${error}`;
 }
 
+function promptFor(map) {
+	var result = {};
+	var success = true;
+	$.each(Object.keys(map), function(_, key) {
+		if (success) {
+			var p = map[key];
+			var dflt = "";
+			if (typeof(p) === "object") {
+				dflt = p.default || "";
+				p = p.prompt || key;
+			}
+
+			var data = prompt(p, dflt);
+			if (data === null) {
+				success = false;
+			}
+			else {
+				result[key] = data;
+			}
+		}
+	});
+	return success ? result : null;
+}
+
 // Add way to prompt the user on leave/reload before the perform an action
 function addOnBeforeUnload(message) {
 	$( window ).on("beforeunload", function() {
@@ -57,17 +81,27 @@ function removeOnBeforeUnload() {
 	$( window ).off("beforeunload")
 }
 
-function makeClLink(cl, alias) {
+function makeClLink(cl, swarmURL, alias) {
 	if (typeof(cl) !== "number") {
 		return `<span style="font-weight:bolder">${cl}</span>`
 	}
-	return `<a href="https://p4-swarm.companyname.net/changes/${cl}" target="_blank">${alias ? alias : cl}</a>`
+	if (swarmURL) {
+		return `<a href="${swarmURL}/changes/${cl}" target="_blank">${alias || cl}</a>`
+	}
+	else {
+		return `${alias || cl}`
+	}
 }
 
-function makeSwarmFileLink(depotPath, alias) {
-	return `<a href="https://p4-swarm.companyname.net/files/${
-		encodeURI(depotPath.endsWith('/') ? depotPath.slice(2, -1) : depotPath.slice(2)) // Remove '//' (and any trailing slash) to ensure the URL is valid
-	}#commits" target="_blank">${alias ? alias : depotPath}</a>`
+function makeSwarmFileLink(depotPath, swarmURL, alias) {
+	if (swarmURL) {
+		return `<a href="${swarmURL}/files/${
+			encodeURI(depotPath.endsWith('/') ? depotPath.slice(2, -1) : depotPath.slice(2)) // Remove '//' (and any trailing slash) to ensure the URL is valid
+		}#commits" target="_blank">${alias ? alias : depotPath}</a>`
+	}
+	else {
+		return `${alias ? alias : depotPath}`
+	}
 }
 
 function debug(message) {
@@ -505,11 +539,17 @@ function generateRobomergeFooter() {
 		})
 		if (data) {
 			// Ensure they entered a CL
-			if (isNaN(parseInt(data.cl))) {
-				displayErrorMessage("Please provide a valid changelist number to track.")
-				return
+			if (!isNaN(parseInt(data.cl))) {
+				window.open(`/trackchange/${data.cl}`, '_blank') 
 			}
-			window.open(`/trackchange/${data.cl}`, '_blank') 
+			else {
+				const splitCL = data.cl.split(" ")
+				if (splitCL.length != 2 || isNaN(splitCL[1])) {
+					displayErrorMessage("Please provide a valid changelist number to track.")
+					return
+				}
+				window.open(`/trackchange/${splitCL[0]}/${splitCL[1]}`)
+			}
 		}
 	})
 	trackChangeButton.text("Track Change")
@@ -872,7 +912,7 @@ function createNodeRow(nodeData, includeActions, includeCollapseControls=true) {
 
 	// Last Change Column 
 	if (window.showNodeLastChanges) {
-		columnArray.push(renderLastChangeCell_Common(nodeData.bot, nodeData.def.name, nodeData.last_cl, nodeAPIOp, operationArgs))
+		columnArray.push(renderLastChangeCell_Common(nodeData.bot, nodeData.def.name, nodeData.last_cl, nodeData.swarmURL, nodeAPIOp, operationArgs))
 	}
 	else {
 		columnArray.push($('<div>').addClass('lastchangecell'))
@@ -920,8 +960,8 @@ function createEdgeRow(nodeData, edgeData, includeActions) {
 	if (edgeData.num_changes_remaining > 1) {
 		catchupText = `pending: ${edgeData.num_changes_remaining}`
 	}
-	columnArray.push(renderLastChangeCell_Common(nodeData.bot, nodeData.def.name, edgeData.last_cl, edgeAPIOp,
-														operationArgs, catchupText, edgeData.display_name))
+	columnArray.push(renderLastChangeCell_Common(nodeData.bot, nodeData.def.name, edgeData.last_cl, edgeData.swarmURL,
+													edgeAPIOp,operationArgs, catchupText, edgeData.display_name))
 	postRenderLastChangeCell_Edge(nodeData.bot, columnArray[columnArray.length - 1], edgeData, edgeAPIOp, operationArgs)
 
 	return columnArray
@@ -985,7 +1025,12 @@ function renderNameCell_Common(data, botname) {
 			if (data.blockage.acknowledger) {
 				msg += `Acknowledged by ${data.blockage.acknowledger}, please contact for more information.<br />`;
 			} else {
-				msg += `Blocked but not acknowledged. Possible owner: ${data.blockage.owner}<br />`;
+				owner = data.blockage.owner
+				ownerMatch = owner?.match(/<!.*\|(.*)>/)
+				if (ownerMatch) {
+					owner = `@${ownerMatch[1]}`
+				}
+				msg += `Blocked but not acknowledged. Possible owner: ${owner}<br />`;
 			}
 		}
 
@@ -1050,7 +1095,7 @@ function createPauseDivs(data, conflict) {
 
 		divs.push($('<div class="info-block conflict">')
 			.append(
-				$('<p>').html('<h6>Blocked on change ' + makeClLink(changelist) + `</h6> ${info}`)
+				$('<p>').html('<h6>Blocked on change ' + makeClLink(changelist, data.swarmURL) + `</h6> ${info}`)
 			)
 		)
 	}
@@ -1432,7 +1477,8 @@ function renderActionsCell_Common(actionCell, data, operationFunction, operation
 			
 			// Can only create shelves for merge conflicts and commit failures
 			if (conflict.kind !== 'Merge conflict' &&
-				conflict.kind !== 'Commit failure') {
+				conflict.kind !== 'Commit failure' &&
+				conflict.kind !== 'Transfer error') {
 				shelfOption.addClass("disabled")
 				shelfOption.off('click')
 				// Bootstrap magic converts 'title' to 'data-original-title'
@@ -1652,10 +1698,10 @@ function renderActionsCell_Edge(actionCell, nodeData, edgeData, conflict=null) {
 }
 
 // Helper function to create last change cell
-function renderLastChangeCell_Common(botname, nodename, lastCl, operationFunction, operationArgs, catchupText=null, edgename=null) {
+function renderLastChangeCell_Common(botname, nodename, lastCl, swarmURL, operationFunction, operationArgs, catchupText=null, edgename=null) {
 	const lastChangeCell = $('<div>').addClass('lastchangecell')
 
-	const swarmLink = $(makeClLink(lastCl)).appendTo(lastChangeCell)
+	const swarmLink = $(makeClLink(lastCl, swarmURL)).appendTo(lastChangeCell)
 	if (catchupText) {
 		lastChangeCell.append($('<div>').addClass('catchup').text(catchupText))
 	}

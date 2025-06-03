@@ -56,22 +56,23 @@ private:
 	bool PerformFirstPassFilter(TArray<FAssetData>& OutAssetDataArray) const;
 	void ApplyFirstPassFilter(const FARFilter& InFilter, TArray<FAssetData>& InOutAssetDataArray) const;
 	bool BuildFirstPassFilter(FARFilter& InOutFilter) const;
-	bool BuildCollectionFilter(FARFilter& InOutFilter) const;
+	bool BuildCollectionFilter(FARFilter& InOutFilter, const TArray<FString>& Collections) const;
+	bool BuildPackagePathsFilter(FARFilter& InOutFilter) const;
 	bool BuildExcludeDerivedClassesFilter(FARFilter& InOutFilter) const;
 	bool PerformExcludeExactClassesFilter(TArray<FAssetData>& InOutAssetDataArray) const;
 	bool BuildExcludeExactClassesFilter(FARFilter& InOutFilter) const;
 	void ApplyExcludeExactClassesFilter(const FARFilter& InFilter, TArray<FAssetData>& InOutAssetDataArray) const;
 	void FilterAssetsBasedOnIncludeExcludePaths(TArray<FAssetData>& InOutAssetDataArray) const;
 	
-	void DiscoverExternalActors(TArray<FAssetData>& InOutAssetDataArray);
-	void RemoveExistingExternalActors(TArray<FAssetData>& InOutAssetDataArray, TArray<FName>& OutPartitionedWorldPackageNames) const;
+	bool DiscoverExternalActors(TArray<FAssetData>& InOutAssetDataArray);
+	void RemoveExistingExternalActors(TArray<FAssetData>& InOutAssetDataArray, const TSet<FName>* WorldPackageFilter, TSet<FName>& OutExternalActorsWorldPackageNames, TSet<FName>& OutGameFeatureDataPackageNames) const;
 
 	TSet<FName> GetPackageNamesToGather(const TArray<FAssetData>& InAssetDataArray) const;
 	void PopulatePackagesPendingGather(TSet<FName> PackageNamesToGather);
 	void ProcessAndRemoveCachedPackages(TMap<FName, TSet<FGuid>>& OutExternalActorsWithStaleOrMissingCaches);
 	void MergeInExternalActorsWithStaleOrMissingCaches(TMap<FName, TSet<FGuid>>& ExternalActorsWithStaleOrMissingCaches);
 
-	void LoadAndProcessUncachedPackages(TArray<FName>& OutPackagesWithStaleGatherCache);
+	bool LoadAndProcessUncachedPackages(TArray<FName>& OutPackagesWithStaleGatherCache);
 
 	void ReportStaleGatherCache(TArray<FName>& InPackagesWithStaleGatherCache) const;
 	/** Determines the loc cache state for a package. This determines whether the package should be fully loaded for gathering.*/
@@ -91,6 +92,9 @@ private:
 		/** The set of external actors to process for a world partition map package */
 		TSet<FGuid> ExternalActors;
 
+		/** The localization ID of this package, if any */
+		FString PackageLocalizationId;
+
 		/** Localization cache state of this package */
 		EPackageLocCacheState PackageLocCacheState;
 
@@ -106,6 +110,7 @@ private:
 	TArray<FString> ModulesToPreload;
 	TArray<FString> IncludePathFilters;
 	TArray<FString> CollectionFilters;
+	TArray<FString> WorldCollectionFilters;
 	TArray<FString> ExcludePathFilters;
 	TArray<FString> PackageFileNameFilters;
 	TArray<FString> ExcludeClassNames;
@@ -113,11 +118,15 @@ private:
 
 	TArray<FPackagePendingGather> PackagesPendingGather;
 
+	TSet<FName> PackagesWithDuplicateLocalizationIds;
+
 	/** Run a GC if the free system memory is less than this value (or zero to disable) */
 	uint64 MinFreeMemoryBytes;
 
 	/** Run a GC if the used process memory is greater than this value (or zero to disable) */
 	uint64 MaxUsedMemoryBytes;
+
+	uint64 NumPackagesDupLocId;
 
 	/** Array of objects that should be kept alive during the next call to CollectGarbage (used by PurgeGarbage and AddReferencedObjects) */
 	TSet<TObjectPtr<UObject>> ObjectsToKeepAlive;
@@ -127,6 +136,8 @@ private:
 	bool bReportStaleGatherCache;
 	bool bFixStaleGatherCache;
 	bool bFixMissingGatherCache;
+	bool bSearchAllAssets;
 	bool bShouldGatherFromEditorOnlyData;
 	bool bShouldExcludeDerivedClasses;
+	bool bFixPackageLocalizationIdConflict;
 };

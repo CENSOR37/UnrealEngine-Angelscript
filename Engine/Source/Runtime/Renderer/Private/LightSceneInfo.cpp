@@ -242,6 +242,7 @@ bool FLightSceneInfo::ShouldRenderLight(const FViewInfo& View, bool bOffscreen) 
 	return bLocalVisible
 		// Only render lights with static shadowing for reflection captures, since they are only captured at edit time
 		&& IsInDesiredSceneSubset(View, Proxy)
+		&& (Proxy->GetViewLightingChannelMask() & View.ViewLightingChannelMask)
 		// Only render lights in the default channel, or if there are any primitives outside the default channel
 		&& (Proxy->GetLightingChannelMask() & GetDefaultLightingChannelMask() || View.bUsesLightingChannels || bOffscreen);
 }
@@ -380,31 +381,33 @@ bool FLightSceneInfo::ShouldRecordShadowSubjectsForMobile() const
 	return bShouldRecordShadowSubjectsForMobile;
 }
 
-uint32 FLightSceneInfo::PackLightTypeAndShadowMapChannelMask(bool bAllowStaticLighting, bool bLightFunction) const
+uint32 FLightSceneInfo::PackExtraData(bool bAllowStaticLighting, bool bLightFunction, bool bMegaLight, bool bClusteredDeferredSupported) const
 {
 	uint32 Result = 0;
+	uint32 BitOffset = 0;
 
-	// Light type and shadow map
-	int32 ShadowMapChannel = Proxy->GetShadowMapChannel();
-	int32 CurrentDynamicShadowMapChannel = GetDynamicShadowMapChannel();
-
-	if (!bAllowStaticLighting)
 	{
-		ShadowMapChannel = INDEX_NONE;
+		int32 ShadowMapChannel = Proxy->GetShadowMapChannel();
+		int32 CurrentDynamicShadowMapChannel = GetDynamicShadowMapChannel();
+
+		if (!bAllowStaticLighting)
+		{
+			ShadowMapChannel = INDEX_NONE;
+		}
+
+		// Static shadowing uses ShadowMapChannel, dynamic shadows are packed into light attenuation using DynamicShadowMapChannel
+		uint32 ShadowMapChannelMask =
+			(ShadowMapChannel == 0 ? 1 : 0) |
+			(ShadowMapChannel == 1 ? 2 : 0) |
+			(ShadowMapChannel == 2 ? 4 : 0) |
+			(ShadowMapChannel == 3 ? 8 : 0) |
+			(CurrentDynamicShadowMapChannel == 0 ? 16 : 0) |
+			(CurrentDynamicShadowMapChannel == 1 ? 32 : 0) |
+			(CurrentDynamicShadowMapChannel == 2 ? 64 : 0) |
+			(CurrentDynamicShadowMapChannel == 3 ? 128 : 0);
+
+		Result |= ShadowMapChannelMask << BitOffset;					BitOffset += 8;
 	}
-
-	// Static shadowing uses ShadowMapChannel, dynamic shadows are packed into light attenuation using DynamicShadowMapChannel
-	Result =
-		(ShadowMapChannel == 0 ? 1 : 0) |
-		(ShadowMapChannel == 1 ? 2 : 0) |
-		(ShadowMapChannel == 2 ? 4 : 0) |
-		(ShadowMapChannel == 3 ? 8 : 0) |
-		(CurrentDynamicShadowMapChannel == 0 ? 16 : 0) |
-		(CurrentDynamicShadowMapChannel == 1 ? 32 : 0) |
-		(CurrentDynamicShadowMapChannel == 2 ? 64 : 0) |
-		(CurrentDynamicShadowMapChannel == 3 ? 128 : 0);
-
-	uint32 BitOffset = 8;
 
 	Result |= Proxy->GetLightingChannelMask() << BitOffset;				BitOffset += 8;					// This could be 3 bits
 
@@ -422,7 +425,17 @@ uint32 FLightSceneInfo::PackLightTypeAndShadowMapChannelMask(bool bAllowStaticLi
 	uint32 AffectsTranslucentLighting = Proxy->AffectsTranslucentLighting() ? 1 : 0;
 	Result |= AffectsTranslucentLighting << (BitOffset);				BitOffset += 1;
 
-	// 29 bits used, 3 bits free
+	uint32 MegaLight = bMegaLight ? 1 : 0;
+	Result |= MegaLight << BitOffset;									BitOffset += 1;
+
+	uint32 ClusteredDeferredSupported = bClusteredDeferredSupported ? 1 : 0;
+	Result |= ClusteredDeferredSupported << BitOffset;					BitOffset += 1;
+
+	const uint32 CastVolumetricShadows = Proxy->CastsVolumetricShadow() ? 1 : 0;
+	Result |= CastVolumetricShadows << BitOffset;
+	BitOffset += 1;
+
+	// 32 bits used
 
 	return Result;
 }

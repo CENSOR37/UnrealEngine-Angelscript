@@ -311,7 +311,7 @@ void FBlueprintUnloader::UnloadBlueprint(const bool bResetPackage)
 				ResetLoaders(OldPackage);
 				OldPackage->ClearFlags(RF_WasLoaded);
 				OldPackage->bHasBeenFullyLoaded = false;
-				OldPackage->GetMetaData()->RemoveMetaDataOutsidePackage();
+				OldPackage->GetMetaData().RemoveMetaDataOutsidePackage(OldPackage);
 			}
 		}
 
@@ -982,7 +982,7 @@ static UObject* ConformComponentsUtils::FindNativeArchetype(const UObject* Nativ
 
 	if (!NativeSubobject)
 	{
-		return Component->GetClass()->ClassDefaultObject;
+		return Component->GetClass()->GetDefaultObject(false);
 	}
 	else if (!Component->IsA(NativeSubobject->GetClass()))
 	{
@@ -1017,7 +1017,7 @@ void FKismetEditorUtilities::ConformBlueprintFlagsAndComponents(UBlueprint* Blue
 		GenClass->ClassFlags |= (ParentClass->ClassFlags & CLASS_ScriptInherit);
 		GenClass->ClassConfigName = ParentClass->ClassConfigName;
 		GenClass->ClassWithin = ParentClass->ClassWithin;
-		if (UObject* GenCDO = GenClass->ClassDefaultObject)
+		if (UObject* GenCDO = GenClass->GetDefaultObject(false))
 		{
 			ConformComponentsUtils::ConformRemovedNativeComponents(GenCDO);
 			GenCDO->InstanceSubobjectTemplates();
@@ -2410,7 +2410,7 @@ TSharedPtr<class IBlueprintEditor> FKismetEditorUtilities::GetIBlueprintEditorFo
 	return BlueprintEditor;
 }
 
-void FKismetEditorUtilities::PasteNodesHere( class UEdGraph* Graph, const FVector2D& Location )
+void FKismetEditorUtilities::PasteNodesHere( class UEdGraph* Graph, const UE::Slate::FDeprecateVector2DParameter& Location )
 {
 	TSharedPtr<class IBlueprintEditor> Kismet = GetIBlueprintEditorForObject(Graph,false);
 	if(Kismet.IsValid())

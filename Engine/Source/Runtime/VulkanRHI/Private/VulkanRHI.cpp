@@ -63,7 +63,7 @@ TAtomic<uint64> GVulkanDSetLayoutHandleIdCounter{ 0 };
 
 TAutoConsoleVariable<int32> GRHIThreadCvar(
 	TEXT("r.Vulkan.RHIThread"),
-	1,
+	2,
 	TEXT("0 to only use Render Thread\n")
 	TEXT("1 to use ONE RHI Thread\n")
 	TEXT("2 to use multiple RHI Thread\n")
@@ -104,14 +104,6 @@ static TAutoConsoleVariable<bool> CVarEnableVulkanPSOFileCacheWhenPrecachingActi
 	TEXT("false: If precaching is available (r.PSOPrecaching=1, r.Vulkan.UseChunkedPSOCache=1) then disable the PSO filecache. (default)\n")
 	TEXT("true: Allow both PSO file cache and precaching."),
 	ECVF_RenderThreadSafe | ECVF_ReadOnly);
-
-int32 GVulkanTempBlockSize = 4 * 1024 * 1024;
-static FAutoConsoleVariableRef GCVarVulkanTempBlockSize(
-	TEXT("r.Vulkan.TempBlockSize"),
-	GVulkanTempBlockSize,
-	TEXT("Size of the temporary blocks allocate by contexts, used for single use ub allocs and copies (default: 4MB)."),
-	ECVF_ReadOnly
-);
 
 int32 GVulkanAMDCompatibilityMode = 1;
 static FAutoConsoleVariableRef GCVarVulkanAMDCompatibilityMode(
@@ -273,7 +265,7 @@ static uint32 GetVulkanApiVersionForFeatureLevel(ERHIFeatureLevel::Type FeatureL
 	const FString ProfileName = FVulkanPlatform::GetVulkanProfileNameForFeatureLevel(FeatureLevel, bRaytracing);
 	VpProfileProperties ProfileProperties;
 	FMemory::Memzero(ProfileProperties);
-	FCStringAnsi::Strcpy(ProfileProperties.profileName, VP_MAX_PROFILE_NAME_SIZE, TCHAR_TO_ANSI(*ProfileName));
+	FCStringAnsi::Strncpy(ProfileProperties.profileName, TCHAR_TO_ANSI(*ProfileName), VP_MAX_PROFILE_NAME_SIZE);
 
 	const uint32 minApiVersion = vpGetProfileAPIVersion(&ProfileProperties);
 	if (minApiVersion)
@@ -304,7 +296,7 @@ static bool CheckVulkanProfile(ERHIFeatureLevel::Type FeatureLevel, bool bRaytra
 
 	VpProfileProperties ProfileProperties;
 	FMemory::Memzero(ProfileProperties);
-	FCStringAnsi::Strcpy(ProfileProperties.profileName, VP_MAX_PROFILE_NAME_SIZE, TCHAR_TO_ANSI(*ProfileName));
+	FCStringAnsi::Strncpy(ProfileProperties.profileName, TCHAR_TO_ANSI(*ProfileName), VP_MAX_PROFILE_NAME_SIZE);
 
 	VkBool32 bInstanceSupported = VK_FALSE;
 	VkResult InstanceResult = vpGetInstanceProfileSupport(nullptr, &ProfileProperties, &bInstanceSupported);  // :todo-jn: no VERIFYVULKANRESULT, this can fail and it's fine
@@ -429,92 +421,8 @@ FDynamicRHI* FVulkanDynamicRHIModule::CreateRHI(ERHIFeatureLevel::Type InRequest
 IMPLEMENT_MODULE(FVulkanDynamicRHIModule, VulkanRHI);
 
 
-FVulkanCommandListContext::FVulkanCommandListContext(FVulkanDynamicRHI* InRHI, FVulkanDevice* InDevice, FVulkanQueue* InQueue, FVulkanCommandListContext* InImmediate)
-	: RHI(InRHI)
-	, Immediate(InImmediate)
-	, Device(InDevice)
-	, Queue(InQueue)
-	, bSubmitAtNextSafePoint(false)
-	, CommandBufferManager(nullptr)
-	, PendingGfxState(nullptr)
-	, PendingComputeState(nullptr)
-	, FrameCounter(0)
-#if (RHI_NEW_GPU_PROFILER == 0)
-	, GpuProfiler(this, InDevice)
-#endif
-{
-#if (RHI_NEW_GPU_PROFILER == 0)
-	FrameTiming = new FVulkanGPUTiming(this, InDevice);
-#endif
-
-	// Create CommandBufferManager, contain all active buffers
-	CommandBufferManager = new FVulkanCommandBufferManager(InDevice, this);
-	CommandBufferManager->Init(this);
-
-#if (RHI_NEW_GPU_PROFILER == 0)
-	FrameTiming->Initialize();
-#endif
-
-	if (IsImmediate())
-	{
-		// Insert the Begin frame timestamp query. On EndDrawingViewport() we'll insert the End and immediately after a new Begin()
-		WriteBeginTimestamp(CommandBufferManager->GetActiveCmdBuffer());
-
-		// Flush the cmd buffer immediately to ensure a valid
-		// 'Last submitted' cmd buffer exists at frame 0.
-		CommandBufferManager->SubmitActiveCmdBuffer();
-		CommandBufferManager->PrepareForNewActiveCommandBuffer();
-	}
-
-	// Create Pending state, contains pipeline states such as current shader and etc..
-	PendingGfxState = new FVulkanPendingGfxState(Device, *this);
-	PendingComputeState = new FVulkanPendingComputeState(Device, *this);
-
-	// Currently used for UB and copies
-	{
-		const uint32 BlockAlignment = FMath::Max<uint32>(Device->GetLimits().minUniformBufferOffsetAlignment, 16u);
-		const VkBufferUsageFlags BufferUsageFlags = 
-			(Device->GetOptionalExtensions().HasBufferDeviceAddress ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0) |
-			VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
-			VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
-		TempBlockAllocator = new VulkanRHI::FTempBlockAllocator(InDevice, GVulkanTempBlockSize, BlockAlignment, BufferUsageFlags);
-	}
-
-	GlobalUniformBuffers.AddZeroed(FUniformBufferStaticSlotRegistry::Get().GetSlotCount());
-}
-
-void FVulkanCommandListContext::ReleasePendingState()
-{
-	delete PendingGfxState;
-	PendingGfxState = nullptr;
-	
-	delete PendingComputeState;
-	PendingComputeState = nullptr;
-}
-
-FVulkanCommandListContext::~FVulkanCommandListContext()
-{
-	if (GSupportsTimestampRenderQueries)
-	{
-#if (RHI_NEW_GPU_PROFILER == 0)
-		FrameTiming->Release();
-		delete FrameTiming;
-		FrameTiming = nullptr;
-#endif
-	}
-
-	check(CommandBufferManager != nullptr);
-	delete CommandBufferManager;
-	CommandBufferManager = nullptr;
-
-	delete TempBlockAllocator;
-	delete PendingGfxState;
-	delete PendingComputeState;
-}
-
-
-FVulkanCommandListContextImmediate::FVulkanCommandListContextImmediate(FVulkanDynamicRHI* InRHI, FVulkanDevice* InDevice, FVulkanQueue* InQueue)
-	: FVulkanCommandListContext(InRHI, InDevice, InQueue, nullptr)
+FVulkanCommandListContextImmediate::FVulkanCommandListContextImmediate(FVulkanDevice& InDevice)
+	: FVulkanCommandListContext(InDevice, ERHIPipeline::Graphics, nullptr)
 {
 }
 
@@ -532,9 +440,8 @@ FVulkanDynamicRHI::FVulkanDynamicRHI()
 	GTexturePoolSize = 0;
 	GRHISupportsMultithreading = true;
 	GRHISupportsMultithreadedResources = true;
-	GRHISupportsPipelineFileCache = true;
-	GRHITransitionPrivateData_SizeInBytes = sizeof(FVulkanPipelineBarrier);
-	GRHITransitionPrivateData_AlignInBytes = alignof(FVulkanPipelineBarrier);
+	GRHITransitionPrivateData_SizeInBytes = sizeof(FVulkanTransitionData);
+	GRHITransitionPrivateData_AlignInBytes = alignof(FVulkanTransitionData);
 	GConfig->GetInt(TEXT("TextureStreaming"), TEXT("PoolSizeVRAMPercentage"), GPoolSizeVRAMPercentage, GEngineIni);
 
 	GRHIGlobals.SupportsBarycentricsSemantic = true;
@@ -642,6 +549,8 @@ void FVulkanDynamicRHI::Shutdown()
 
 		// Flush all pending deletes before destroying the device.
 		FRHICommandListImmediate::Get().ImmediateFlush(EImmediateFlushType::FlushRHIThreadFlushResources);
+
+		ShutdownSubmissionPipe();
 	}
 
 	Device->Destroy();
@@ -751,6 +660,34 @@ void FVulkanDynamicRHI::CreateInstance()
 
 	VkResult Result = VulkanRHI::vkCreateInstance(&InstInfo, VULKAN_CPU_ALLOCATOR, &Instance);
 	
+	if (Result == VK_ERROR_LAYER_NOT_PRESENT)
+	{
+		UE_LOG(LogVulkanRHI, Warning, TEXT("Vulkan instance creation returned an error with the requested layers (%d):"), InstanceLayers.Num());
+
+		for (const ANSICHAR* AnsiLayerName : InstanceLayers)
+		{
+			const FString LayerStr = ANSI_TO_TCHAR(AnsiLayerName);
+			UE_LOG(LogVulkanRHI, Warning, TEXT("- %s"), *LayerStr);
+		}
+
+		const EAppReturnType::Type MsgBoxResult = FPlatformMisc::MessageBoxExt(EAppMsgType::YesNo, TEXT(
+			"ERROR: Vulkan driver couldn't load one of the requested layers (see log for details).\n\n"
+			"Retry without layers?"),
+			TEXT("Incompatible Vulkan layer found!"));
+
+		if (MsgBoxResult == EAppReturnType::Yes)
+		{
+			InstInfo.enabledLayerCount = 0;
+			Result = VulkanRHI::vkCreateInstance(&InstInfo, VULKAN_CPU_ALLOCATOR, &Instance);
+		}
+		else
+		{
+			FPlatformMisc::RequestExitWithStatus(true, 1);
+			// unreachable
+			return;
+		}
+	}
+
 	FVulkanPlatform::NotifyFoundInstanceLayersAndExtensions(InstanceLayers, InstanceExtensions);
 
 	if (Result == VK_ERROR_INCOMPATIBLE_DRIVER)
@@ -804,7 +741,7 @@ void FVulkanDynamicRHI::CreateInstance()
 	else if (Result != VK_SUCCESS)
 	{
 		FPlatformMisc::MessageBoxExt(EAppMsgType::Ok, TEXT(
-			"Vulkan failed to create instance (apiVersion=0x%x)\n\nDo you have a compatible Vulkan "
+			"Vulkan failed to create instance.\n\nDo you have a compatible Vulkan "
 			 "driver (ICD) installed?\nPlease look at "
 			 "the Getting Started guide for additional information."), TEXT("No Vulkan driver found!"));
 		FPlatformMisc::RequestExitWithStatus(true, 1);
@@ -905,6 +842,8 @@ void FVulkanDynamicRHI::SelectDevice()
 	}
 
 	GRHIPersistentThreadGroupCount = 1440; // TODO: Revisit based on vendor/adapter/perf query
+
+	GRHIGlobals.SupportsTimestampRenderQueries = FVulkanPlatform::SupportsTimestampRenderQueries() && (Device->GetLimits().timestampPeriod > 0.0f);
 }
 
 void FVulkanDynamicRHI::InitInstance()
@@ -939,11 +878,13 @@ void FVulkanDynamicRHI::InitInstance()
 		GSupportsDepthBoundsTest = Device->GetPhysicalDeviceFeatures().Core_1_0.depthBounds != 0;
 		GSupportsRenderTargetFormat_PF_G8 = false;	// #todo-rco
 		GRHISupportsTextureStreaming = true;
-		GSupportsTimestampRenderQueries = FVulkanPlatform::SupportsTimestampRenderQueries();
 		GRHISupportsGPUTimestampBubblesRemoval = true;
 		GSupportsMobileMultiView = Device->GetOptionalExtensions().HasKHRMultiview ? true : false;
 		GRHISupportsMSAAShaderResolve = Device->GetOptionalExtensions().HasQcomRenderPassShaderResolve ? true : false;
-		GRHISupportsRayTracing = RHISupportsRayTracing(GMaxRHIShaderPlatform) && Device->GetOptionalExtensions().HasRaytracingExtensions();
+		GRHISupportsRayTracing = RHI_RAYTRACING && RHISupportsRayTracing(GMaxRHIShaderPlatform) && Device->GetOptionalExtensions().HasRaytracingExtensions();
+		GRHIGlobals.SupportsMapWriteNoOverwrite = true;
+
+		GRHIGlobals.NeedsExtraTransitions = true;
 
 		// Use this compatibility mode avoid known issues at launch time with latest drivers at the time of release 5.5.  This will:
 		// - disable inline ray tracing and use ray tracing pipelines everywhere (instead of a mix of both)
@@ -970,6 +911,9 @@ void FVulkanDynamicRHI::InitInstance()
 			// Inline RayTracing SBT is needed if raytracing position fetch isn't available
 			GRHIGlobals.RayTracing.RequiresInlineRayTracingSBT = !VULKAN_SUPPORTS_RAY_TRACING_POSITION_FETCH;
 
+			static auto CVarRayTracingAllowCompaction = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Vulkan.RayTracing.AllowCompaction"));
+			GRHIGlobals.RayTracing.SupportsAccelerationStructureCompaction = CVarRayTracingAllowCompaction->GetInt() != 0;
+
 			GRHIRayTracingAccelerationStructureAlignment = 256; // TODO (currently handled by FVulkanAccelerationStructureBuffer)
 			//Some devices have 64 for min AS offset alignment meanwhile engine AS alignment is 256. hence using round up value
 			GRHIRayTracingScratchBufferAlignment = FPlatformMath::Max<uint32>(GRHIRayTracingAccelerationStructureAlignment, 
@@ -987,14 +931,21 @@ void FVulkanDynamicRHI::InitInstance()
 		GRHISupportsParallelRHIExecute = false;
 #else
 		GRHISupportsRHIThread = GRHIThreadCvar->GetInt() != 0;
-		GRHISupportsParallelRHIExecute = GRHIThreadCvar->GetInt() > 1;
+		GRHISupportsParallelRHIExecute = Device->SupportsParallelRendering() && (GRHIThreadCvar->GetInt() > 1);
 #endif
+
+		GRHISupportsParallelRenderPasses = GRHISupportsParallelRHIExecute;
+		GRHIParallelRHIExecuteChildWait = GRHISupportsParallelRHIExecute;
+		GRHIParallelRHIExecuteParentWait = GRHISupportsParallelRHIExecute;
+
+		GRHISupportsUAVFormatAliasing = true;
 
 		// Some platforms might only have CPU for an RHI thread, but not for parallel tasks
 		GSupportsParallelRenderingTasksWithSeparateRHIThread = GRHISupportsRHIThread ? FVulkanPlatform::SupportParallelRenderingTasks() : false;
 
 		//#todo-rco: Add newer Nvidia also
-		GSupportsEfficientAsyncCompute = (Device->ComputeContext != Device->ImmediateContext) && ((Device->GetVendorId() == EGpuVendorId::Amd) || FParse::Param(FCommandLine::Get(), TEXT("ForceAsyncCompute")));
+		GSupportsEfficientAsyncCompute = Device->HasAsyncComputeQueue();
+		UE_LOG(LogVulkanRHI, Display, TEXT("Vulkan Async Compute has been %s."), GSupportsEfficientAsyncCompute ? TEXT("ENABLED") : TEXT("DISABLED"));
 
 		GSupportsVolumeTextureRendering = FVulkanPlatform::SupportsVolumeTextureRendering();
 
@@ -1004,7 +955,8 @@ void FVulkanDynamicRHI::InitInstance()
 		GMaxShadowDepthBufferSizeX =  FPlatformMath::Min<int32>(Props.limits.maxImageDimension2D, GMaxShadowDepthBufferSizeX);
 		GMaxShadowDepthBufferSizeY =  FPlatformMath::Min<int32>(Props.limits.maxImageDimension2D, GMaxShadowDepthBufferSizeY);
 		GMaxTextureDimensions = Props.limits.maxImageDimension2D;
-		GMaxBufferDimensions = Props.limits.maxTexelBufferElements;
+		GRHIGlobals.MaxViewDimensionForTypedBuffer = Props.limits.maxTexelBufferElements;
+		GRHIGlobals.MaxViewSizeBytesForNonTypedBuffer = Props.limits.maxStorageBufferRange;
 		GMaxComputeSharedMemory = Props.limits.maxComputeSharedMemorySize;
 		GMaxTextureMipCount = FPlatformMath::CeilLogTwo( GMaxTextureDimensions ) + 1;
 		GMaxTextureMipCount = FPlatformMath::Min<int32>( MAX_TEXTURE_MIP_COUNT, GMaxTextureMipCount );
@@ -1018,9 +970,17 @@ void FVulkanDynamicRHI::InitInstance()
 		GRHISupportsSeparateDepthStencilCopyAccess = Device->SupportsParallelRendering();
 		GRHIBindlessSupport = Device->SupportsBindless() ? RHIGetBindlessSupport(GMaxRHIShaderPlatform) : ERHIBindlessSupport::Unsupported;
 		GMaxTextureSamplers = (int32)FMath::Min<uint32>(MAX_int32, Props.limits.maxPerStageDescriptorSamplers);
+		GRHISupportsLossyFramebufferCompression = Device->GetOptionalExtensions().HasEXTImageCompressionControl;
 		GRHIMaxDispatchThreadGroupsPerDimension.X = FMath::Min<uint32>(Limits.maxComputeWorkGroupCount[0], 0x7fffffff);
 		GRHIMaxDispatchThreadGroupsPerDimension.Y = FMath::Min<uint32>(Limits.maxComputeWorkGroupCount[1], 0x7fffffff);
 		GRHIMaxDispatchThreadGroupsPerDimension.Z = FMath::Min<uint32>(Limits.maxComputeWorkGroupCount[2], 0x7fffffff);
+		GRHISupportsBindingTexArrayPerSlice = true;
+
+		// Note: While the 2022/2024 profile limits state a minimum of 16, other profiles (even core) go down to 4
+		//       (see https://vulkan.lunarg.com/doc/view/1.3.290.0/windows/profiles_definitions.html)
+		// Since the RHI has historically always supported 8 UAV's, let's leave those specific devices out
+		uint32 DeviceMaxStorageDescriptorPerStage = FMath::Min(Props.limits.maxPerStageDescriptorStorageBuffers, Props.limits.maxPerStageDescriptorStorageImages);
+		GRHIGlobals.MaxSimultaneousUAVs = DeviceMaxStorageDescriptorPerStage >= 16 ? 16 : 8;
 
 		FVulkanPlatform::SetupFeatureLevels(GRHIGlobals.ShaderPlatformForFeatureLevel);
 
@@ -1142,6 +1102,13 @@ void FVulkanDynamicRHI::InitInstance()
 
 #endif
 
+#if PLATFORM_WINDOWS || PLATFORM_UNIX
+		GRHIDeviceIsIntegrated = (Device->GetDeviceProperties().deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
+		UE_LOG(LogVulkanRHI, Log, TEXT("Integrated GPU (iGPU): %s"), GRHIDeviceIsIntegrated ? TEXT("true") : TEXT("false"));
+#endif
+
+		InitializeSubmissionPipe();
+
 		FRenderResource::InitPreRHIResources();
 		GIsRHIInitialized = true;
 	}
@@ -1149,6 +1116,8 @@ void FVulkanDynamicRHI::InitInstance()
 
 void FVulkanDynamicRHI::RHIEndFrame_RenderThread(FRHICommandListImmediate& RHICmdList)
 {
+	// @todo dev-pr - refactor RHIEndFrame_RenderThread to reduce use of the immediate command list, and move cleanup work to RHIEndFrame() below.
+
 	RHICmdList.EnqueueLambdaMultiPipe(ERHIPipeline::Graphics, FRHICommandListBase::EThreadFence::Enabled, TEXT("Vulkan EndFrame"),
 		[this](FVulkanContextArray const& Contexts)
 	{
@@ -1157,31 +1126,28 @@ void FVulkanDynamicRHI::RHIEndFrame_RenderThread(FRHICommandListImmediate& RHICm
 		check(Context.IsImmediate());
 
 #if (RHI_NEW_GPU_PROFILER == 0)
-		Context.ReadAndCalculateGPUFrameTime();
 		Context.GpuProfiler.EndFrame();
 #endif
 
 		bool bTrimMemory = false;
-		Context.GetCommandBufferManager()->FreeUnusedCmdBuffers(bTrimMemory);
+		Context.FreeUnusedCmdBuffers(bTrimMemory);
 
-		Context.Device->GetStagingManager().ProcessPendingFree(false, true);
-		Context.Device->GetMemoryManager().ReleaseFreedPages(Context);
-		Context.Device->GetDeferredDeletionQueue().ReleaseResources();
+		Context.Device.GetStagingManager().ProcessPendingFree(false, true);
+		Context.Device.GetMemoryManager().ReleaseFreedPages(Context);
+		Context.Device.GetDeferredDeletionQueue().ReleaseResources();
 
 		if (UseVulkanDescriptorCache())
 		{
-			Context.Device->GetDescriptorSetCache().GC();
+			Context.Device.GetDescriptorSetCache().GC();
 		}
-		Context.Device->GetDescriptorPoolsManager().GC();
+		Context.Device.GetDescriptorPoolsManager().GC();
 
-		Context.Device->ReleaseUnusedOcclusionQueryPools();
+		Context.Device.RemoveStaleQueryPools();
 
-		Context.Device->GetPipelineStateCache()->TickLRU();
+		Context.Device.GetPipelineStateCache()->TickLRU();
 
-		Context.Device->GetBindlessDescriptorManager()->UpdateUBAllocator();
-		Context.GetTempBlockAllocator().UpdateBlocks();
-
-		++Context.FrameCounter;
+		Context.Device.GetBindlessDescriptorManager()->UpdateUBAllocator();
+		Context.Device.GetTempBlockAllocator().UpdateBlocks();
 	});
 
 	FDynamicRHI::RHIEndFrame_RenderThread(RHICmdList);
@@ -1202,22 +1168,84 @@ void FVulkanDynamicRHI::RHIEndFrame_RenderThread(FRHICommandListImmediate& RHICm
 
 		if (GRHISupportsRayTracing)
 		{
-			Context.Device->GetRayTracingCompactionRequestHandler()->Update(Context);
+			Context.Device.GetRayTracingCompactionRequestHandler()->Update(Context);
 		}
 	});
 }
 
 void FVulkanDynamicRHI::RHIEndFrame(const FRHIEndFrameArgs& Args)
 {
-	// @todo dev-pr - refactor RHIEndFrame_RenderThread to reduce use of the immediate command list, and move cleanup work to here.
+#if RHI_NEW_GPU_PROFILER
+	// Close the previous frame's timing and start a new one
+	auto Lambda = [this, OldTiming = MoveTemp(CurrentTimingPerQueue)]()
+	{
+		TArray<UE::RHI::GPUProfiler::FEventStream, TInlineAllocator<(int32)EVulkanQueueType::Count>> Streams;
+		for (auto const& Timing : OldTiming)
+		{
+			Streams.Add(MoveTemp(Timing->EventStream));
+		}
+		UE::RHI::GPUProfiler::ProcessEvents(Streams);
+	};
+
+	EnqueueEndOfPipeTask(MoveTemp(Lambda), [&](FVulkanPayload& Payload)
+		{
+			// Modify the payloads the EOP task will submit to include
+			// a new timing struct and a frame boundary event.
+
+			Payload.Timing = CurrentTimingPerQueue.CreateNew(Payload.Queue);
+
+			ERHIPipeline Pipeline;
+			switch (Payload.Queue.QueueType)
+			{
+			default: checkNoEntry(); [[fallthrough]];
+			case EVulkanQueueType::Graphics:     Pipeline = ERHIPipeline::Graphics; break;
+			case EVulkanQueueType::AsyncCompute: Pipeline = ERHIPipeline::AsyncCompute; break;
+
+			case EVulkanQueueType::Transfer:
+				// There is currently no high level RHI copy queue support
+				Pipeline = ERHIPipeline::None;
+				break;
+			}
+
+			// CPU timestamp for the frame boundary event is filled in by the submission thread
+			Payload.EndFrameEvent = UE::RHI::GPUProfiler::FEvent::FFrameBoundary(0, Args.FrameNumber
+#if WITH_RHI_BREADCRUMBS
+				, (Pipeline != ERHIPipeline::None) ? Args.GPUBreadcrumbs[Pipeline] : nullptr
+#endif
+#if STATS
+				, Args.StatsFrame
+#endif
+			);
+		});
+#else
+	{
+		FVulkanPlatformCommandList* Payloads = new FVulkanPlatformCommandList;
+		FVulkanPayload* Payload = new FVulkanPayload(*Device->GetGraphicsQueue());
+		Payload->bEndFrame = true;
+		Payloads->Add(Payload);
+		PendingPayloadsForSubmission.Enqueue(Payloads);
+	}
+#endif
+
+	// Pump the interrupt queue to gather completed events
+	// (required if we're not using an interrupt thread).
+	ProcessInterruptQueueUntil(nullptr);
 }
+
+#if RHI_NEW_GPU_PROFILER
+FVulkanTiming::FVulkanTiming(FVulkanQueue& InQueue)
+	: Queue(InQueue)
+	, EventStream(InQueue.GetProfilerQueue())
+{
+}
+#endif
 
 void FVulkanCommandListContext::RHIBeginDrawingViewport(FRHIViewport* ViewportRHI, FRHITexture* RenderTargetRHI)
 {
 	//FRCLog::Printf(FString::Printf(TEXT("FVulkanCommandListContext::RHIBeginDrawingViewport\n")));
 	check(ViewportRHI);
 	FVulkanViewport* Viewport = ResourceCast(ViewportRHI);
-	RHI->DrawingViewport = Viewport;
+	FVulkanDynamicRHI::Get().DrawingViewport = Viewport;
 
 	FRHICustomPresent* CustomPresent = Viewport->GetCustomPresent();
 	if (CustomPresent)
@@ -1232,27 +1260,23 @@ void FVulkanCommandListContext::RHIEndDrawingViewport(FRHIViewport* ViewportRHI,
 	//FRCLog::Printf(FString::Printf(TEXT("FVulkanCommandListContext::RHIEndDrawingViewport()")));
 	check(IsImmediate());
 	FVulkanViewport* Viewport = ResourceCast(ViewportRHI);
-	check(Viewport == RHI->DrawingViewport);
+	check(Viewport == FVulkanDynamicRHI::Get().DrawingViewport);
 
 	//#todo-rco: Unbind all pending state
 /*
 	check(bPresent);
 	RHI->Present();
 */
-	FVulkanCmdBuffer* CmdBuffer = CommandBufferManager->GetActiveCmdBuffer();
-	check(!CmdBuffer->HasEnded() && !CmdBuffer->IsInsideRenderPass());
+	FVulkanCommandBuffer& CommandBuffer = GetCommandBuffer();
+	check(!CommandBuffer.HasEnded() && !CommandBuffer.IsInsideRenderPass());
 
-	WriteEndTimestamp(CmdBuffer);
-
-	bool bNativePresent = Viewport->Present(this, CmdBuffer, Queue, Device->GetPresentQueue(), bLockToVsync);
+	bool bNativePresent = Viewport->Present(*this, Device.GetPresentQueue(), bLockToVsync);
 	if (bNativePresent)
 	{
 		//#todo-rco: Check for r.FinishCurrentFrame
 	}
 
-	RHI->DrawingViewport = nullptr;
-
-	WriteBeginTimestamp(CommandBufferManager->GetActiveCmdBuffer());
+	FVulkanDynamicRHI::Get().DrawingViewport = nullptr;
 }
 
 #if WITH_RHI_BREADCRUMBS
@@ -1264,7 +1288,7 @@ void FVulkanCommandListContext::RHIEndDrawingViewport(FRHIViewport* ViewportRHI,
 		{
 			if (!NameStr)
 			{
-				NameStr = Breadcrumb->Name.GetTCHAR(Buffer);
+				NameStr = Breadcrumb->GetTCHAR(Buffer);
 			}
 			return NameStr;
 		};
@@ -1274,7 +1298,7 @@ void FVulkanCommandListContext::RHIEndDrawingViewport(FRHIViewport* ViewportRHI,
 		if (ShouldEmitBreadcrumbs())
 		{
 		#if VULKAN_ENABLE_DRAW_MARKERS
-			if (auto CmdBeginLabel = Device->GetCmdBeginDebugLabel())
+			if (auto CmdBeginLabel = Device.GetCmdBeginDebugLabel())
 			{
 				FTCHARToUTF8 Converter(GetNameStr());
 				VkDebugUtilsLabelEXT Label;
@@ -1285,7 +1309,7 @@ void FVulkanCommandListContext::RHIEndDrawingViewport(FRHIViewport* ViewportRHI,
 				Label.color[1] = LColor.G;
 				Label.color[2] = LColor.B;
 				Label.color[3] = LColor.A;
-				CmdBeginLabel(GetCommandBufferManager()->GetActiveCmdBuffer()->GetHandle(), &Label);
+				CmdBeginLabel(GetCommandBuffer().GetHandle(), &Label);
 			}
 		#endif
 
@@ -1298,13 +1322,23 @@ void FVulkanCommandListContext::RHIEndDrawingViewport(FRHIViewport* ViewportRHI,
 		#endif
 		}
 		
-	#if (RHI_NEW_GPU_PROFILER == 0)
+#if RHI_NEW_GPU_PROFILER
+		if (bSupportsBreadcrumbs)
+		{
+			FlushProfilerStats();
+
+			auto& Event = GetCommandBuffer().EmplaceProfilerEvent<UE::RHI::GPUProfiler::FEvent::FBeginBreadcrumb>(Breadcrumb);
+			FVulkanQueryPool* CurrentPool = GetCurrentTimestampQueryPool();
+			const uint32 IndexInPool = CurrentPool->ReserveQuery(&Event.GPUTimestampTOP);
+			VulkanRHI::vkCmdWriteTimestamp(GetCommandBuffer().GetHandle(), VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, CurrentPool->GetHandle(), IndexInPool);
+		}
+#else
 		if (IsImmediate())
 		{
 		#if VULKAN_SUPPORTS_GPU_CRASH_DUMPS
 			if (GpuProfiler.bTrackingGPUCrashData)
 			{
-				GpuProfiler.PushMarkerForCrash(GetCommandBufferManager()->GetActiveCmdBuffer(), Device->GetCrashMarkerBuffer(), GetNameStr());
+				GpuProfiler.PushMarkerForCrash(GetActiveCmdBuffer(), Device.GetCrashMarkerBuffer(), GetNameStr());
 			}
 		#endif
 			if (GpuProfiler.IsProfilingGPU())
@@ -1312,12 +1346,22 @@ void FVulkanCommandListContext::RHIEndDrawingViewport(FRHIViewport* ViewportRHI,
 				GpuProfiler.PushEvent(GetNameStr(), Color);
 			}
 		}
-	#endif // (RHI_NEW_GPU_PROFILER == 0)
+#endif // RHI_NEW_GPU_PROFILER
 	}
 
 	void FVulkanCommandListContext::RHIEndBreadcrumbGPU(FRHIBreadcrumbNode* Breadcrumb)
 	{
-	#if (RHI_NEW_GPU_PROFILER == 0)
+#if RHI_NEW_GPU_PROFILER
+		if (bSupportsBreadcrumbs)
+		{
+			FlushProfilerStats();
+
+			auto& Event = GetCommandBuffer().EmplaceProfilerEvent<UE::RHI::GPUProfiler::FEvent::FEndBreadcrumb>(Breadcrumb);
+			FVulkanQueryPool* CurrentPool = GetCurrentTimestampQueryPool();
+			const uint32 IndexInPool = CurrentPool->ReserveQuery(&Event.GPUTimestampBOP);
+			VulkanRHI::vkCmdWriteTimestamp(GetCommandBuffer().GetHandle(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, CurrentPool->GetHandle(), IndexInPool);
+		}
+#else
 		//only valid on immediate context currently.  needs to be fixed for parallel rhi execute
 		if (IsImmediate())
 		{
@@ -1329,11 +1373,11 @@ void FVulkanCommandListContext::RHIEndDrawingViewport(FRHIViewport* ViewportRHI,
 		#if VULKAN_SUPPORTS_GPU_CRASH_DUMPS
 			if (GpuProfiler.bTrackingGPUCrashData)
 			{
-				GpuProfiler.PopMarkerForCrash(GetCommandBufferManager()->GetActiveCmdBuffer(), Device->GetCrashMarkerBuffer());
+				GpuProfiler.PopMarkerForCrash(GetActiveCmdBuffer(), Device.GetCrashMarkerBuffer());
 			}
 		#endif
 		}
-	#endif // (RHI_NEW_GPU_PROFILER == 0)
+#endif // RHI_NEW_GPU_PROFILER
 
 		if (ShouldEmitBreadcrumbs())
 		{
@@ -1345,9 +1389,9 @@ void FVulkanCommandListContext::RHIEndDrawingViewport(FRHIViewport* ViewportRHI,
 		#endif
 
 		#if VULKAN_ENABLE_DRAW_MARKERS
-			if (auto CmdEndLabel = Device->GetCmdEndDebugLabel())
+			if (auto CmdEndLabel = Device.GetCmdEndDebugLabel())
 			{
-				CmdEndLabel(GetCommandBufferManager()->GetActiveCmdBuffer()->GetHandle());
+				CmdEndLabel(GetCommandBuffer().GetHandle());
 			}
 		#endif
 		}
@@ -1367,7 +1411,7 @@ void FVulkanDynamicRHI::RHIFlushResources()
 {
 	FVulkanCommandListContextImmediate& ImmediateContext = GetDevice()->GetImmediateContext();
 	bool bTrimMemory = true;
-	ImmediateContext.GetCommandBufferManager()->FreeUnusedCmdBuffers(bTrimMemory);
+	ImmediateContext.FreeUnusedCmdBuffers(bTrimMemory);
 }
 
 // IVulkanDynamicRHI interface
@@ -1384,7 +1428,11 @@ VkInstance FVulkanDynamicRHI::RHIGetVkInstance() const
 
 VkDevice FVulkanDynamicRHI::RHIGetVkDevice() const
 {
-	return Device->GetInstanceHandle();
+	if (Device)
+	{
+		return Device->GetInstanceHandle();
+	}
+	return VK_NULL_HANDLE;
 }
 
 const uint8* FVulkanDynamicRHI::RHIGetVulkanDeviceUUID() const
@@ -1420,7 +1468,7 @@ uint32 FVulkanDynamicRHI::RHIGetGraphicsQueueFamilyIndex() const
 VkCommandBuffer FVulkanDynamicRHI::RHIGetActiveVkCommandBuffer()
 {
 	FVulkanCommandListContextImmediate& ImmediateContext = GetDevice()->GetImmediateContext();
-	VkCommandBuffer VulkanCommandBuffer = ImmediateContext.GetCommandBufferManager()->GetActiveCmdBuffer()->GetHandle();
+	VkCommandBuffer VulkanCommandBuffer = ImmediateContext.GetActiveCmdBuffer()->GetHandle();
 	return VulkanCommandBuffer;
 }
 
@@ -1466,6 +1514,11 @@ void* FVulkanDynamicRHI::RHIGetVkDeviceProcAddr(const char* InName) const
 void* FVulkanDynamicRHI::RHIGetVkInstanceProcAddr(const char* InName) const
 {
 	return (void*)VulkanRHI::vkGetInstanceProcAddr(Instance, InName);
+}
+
+void* FVulkanDynamicRHI::RHIGetVkInstanceGlobalProcAddr(const char* InName) const
+{
+	return (void*)VulkanRHI::vkGetInstanceProcAddr(nullptr, InName);
 }
 
 VkFormat FVulkanDynamicRHI::RHIGetSwapChainVkFormat(EPixelFormat InFormat) const
@@ -1569,7 +1622,7 @@ FVulkanRHIImageViewInfo FVulkanDynamicRHI::RHIGetImageViewInfo(FRHITexture* InTe
 
 FVulkanRHIAllocationInfo FVulkanDynamicRHI::RHIGetAllocationInfo(FRHIBuffer* InBuffer) const
 {
-	FVulkanResourceMultiBuffer* VulkanBuffer = ResourceCast(InBuffer);
+	FVulkanBuffer* VulkanBuffer = ResourceCast(InBuffer);
 	const VulkanRHI::FVulkanAllocation& Allocation = VulkanBuffer->GetCurrentAllocation();
 
 	FVulkanRHIAllocationInfo NewInfo{};
@@ -1583,21 +1636,21 @@ FVulkanRHIAllocationInfo FVulkanDynamicRHI::RHIGetAllocationInfo(FRHIBuffer* InB
 void FVulkanDynamicRHI::RHISetImageLayout(VkImage Image, VkImageLayout OldLayout, VkImageLayout NewLayout, const VkImageSubresourceRange& SubresourceRange)
 {
 	FVulkanCommandListContext& ImmediateContext = GetDevice()->GetImmediateContext();
-	FVulkanCmdBuffer* CmdBuffer = ImmediateContext.GetCommandBufferManager()->GetActiveCmdBuffer();
-	VulkanSetImageLayout(CmdBuffer->GetHandle(), Image, OldLayout, NewLayout, SubresourceRange);
+	FVulkanCommandBuffer& CommandBuffer = ImmediateContext.GetCommandBuffer();
+	VulkanSetImageLayout(CommandBuffer.GetHandle(), Image, OldLayout, NewLayout, SubresourceRange);
 }
 
 void FVulkanDynamicRHI::RHISetUploadImageLayout(VkImage Image, VkImageLayout OldLayout, VkImageLayout NewLayout, const VkImageSubresourceRange& SubresourceRange)
 {
 	FVulkanCommandListContext& ImmediateContext = GetDevice()->GetImmediateContext();
-	FVulkanCmdBuffer* CmdBuffer = ImmediateContext.GetCommandBufferManager()->GetUploadCmdBuffer();
-	VulkanSetImageLayout(CmdBuffer->GetHandle(), Image, OldLayout, NewLayout, SubresourceRange);
+	FVulkanCommandBuffer& CommandBuffer = ImmediateContext.GetCommandBuffer();
+	VulkanSetImageLayout(CommandBuffer.GetHandle(), Image, OldLayout, NewLayout, SubresourceRange);
 }
 
 void FVulkanDynamicRHI::RHIFinishExternalComputeWork(VkCommandBuffer InCommandBuffer)
 {
 	FVulkanCommandListContextImmediate& ImmediateContext = GetDevice()->GetImmediateContext();
-	check(InCommandBuffer == ImmediateContext.GetCommandBufferManager()->GetActiveCmdBuffer()->GetHandle());
+	check(InCommandBuffer == ImmediateContext.GetActiveCmdBuffer()->GetHandle());
 
 	ImmediateContext.GetPendingComputeState()->Reset();
 	ImmediateContext.GetPendingGfxState()->Reset();
@@ -1605,17 +1658,18 @@ void FVulkanDynamicRHI::RHIFinishExternalComputeWork(VkCommandBuffer InCommandBu
 
 void FVulkanDynamicRHI::RHIRegisterWork(uint32 NumPrimitives)
 {
+#if (RHI_NEW_GPU_PROFILER == 0)
 	FVulkanCommandListContextImmediate& ImmediateContext = GetDevice()->GetImmediateContext();
 	if (FVulkanPlatform::RegisterGPUWork() && ImmediateContext.IsImmediate())
 	{
 		ImmediateContext.RegisterGPUWork(NumPrimitives);
 	}
+#endif
 }
 
 void FVulkanDynamicRHI::RHISubmitUploadCommandBuffer()
 {
-	FVulkanCommandListContext& ImmediateContext = GetDevice()->GetImmediateContext();
-	ImmediateContext.GetCommandBufferManager()->SubmitUploadCmdBuffer();
+
 }
 
 void FVulkanDynamicRHI::RHIVerifyResult(VkResult Result, const ANSICHAR* VkFuntion, const ANSICHAR* Filename, uint32 Line)
@@ -2066,59 +2120,6 @@ void FVulkanDynamicRHI::TrimLRU()
 }
 #endif
 
-void FVulkanDynamicRHI::DestroySwapChain()
-{
-	if (IsInGameThread())
-	{
-		FlushRenderingCommands();
-	}
-
-	TArray<FVulkanViewport*> Viewports = GVulkanRHI->Viewports;
-	ENQUEUE_RENDER_COMMAND(VulkanDestroySwapChain)(
-		[Viewports](FRHICommandListImmediate& RHICmdList)
-	{
-		UE_LOG(LogVulkanRHI, Log, TEXT("Destroy swapchain ... "));
-		
-		for (FVulkanViewport* Viewport : Viewports)
-		{
-			Viewport->DestroySwapchain(nullptr);
-		}
-	});
-
-	if (IsInGameThread())
-	{
-		FlushRenderingCommands();
-	}
-}
-
-void FVulkanDynamicRHI::RecreateSwapChain(void* NewNativeWindow)
-{
-	if (NewNativeWindow)
-	{
-		if (IsInGameThread())
-		{
-			FlushRenderingCommands();
-		}
-
-		TArray<FVulkanViewport*> Viewports = GVulkanRHI->Viewports;
-		ENQUEUE_RENDER_COMMAND(VulkanRecreateSwapChain)(
-			[Viewports, NewNativeWindow](FRHICommandListImmediate& RHICmdList)
-		{
-			UE_LOG(LogVulkanRHI, Log, TEXT("Recreate swapchain ... "));
-			
-			for (FVulkanViewport* Viewport : Viewports)
-			{
-				Viewport->RecreateSwapchain(NewNativeWindow);
-			}
-		});
-
-		if (IsInGameThread())
-		{
-			FlushRenderingCommands();
-		}
-	}
-}
-
 void FVulkanDynamicRHI::VulkanSetImageLayout(VkCommandBuffer CmdBuffer, VkImage Image, VkImageLayout OldLayout, VkImageLayout NewLayout, const VkImageSubresourceRange& SubresourceRange)
 {
 	FVulkanPipelineBarrier Barrier;
@@ -2344,8 +2345,8 @@ void FVulkanDynamicRHI::RHIReplaceResources(FRHICommandListBase& RHICmdList, TAr
 
 				case FRHIResourceReplaceInfo::EType::Buffer:
 					{
-						FVulkanResourceMultiBuffer* Dst = ResourceCast(Info.GetBuffer().Dst);
-						FVulkanResourceMultiBuffer* Src = ResourceCast(Info.GetBuffer().Src);
+						FVulkanBuffer* Dst = ResourceCast(Info.GetBuffer().Dst);
+						FVulkanBuffer* Src = ResourceCast(Info.GetBuffer().Src);
 
 						if (Src)
 						{

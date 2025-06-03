@@ -2,14 +2,17 @@
 
 #include "Data/PCGLandscapeData.h"
 
+#include "PCGComponent.h"
 #include "PCGContext.h"
 #include "PCGSubsystem.h"
+#include "Data/PCGPointArrayData.h"
 #include "Data/PCGPointData.h"
 #include "Data/PCGSpatialDataTpl.h"
 #include "Data/PCGSurfaceData.h"
 #include "Grid/PCGLandscapeCache.h"
 #include "Helpers/PCGHelpers.h"
 #include "Helpers/PCGWorldQueryHelpers.h"
+#include "Utils/PCGLogErrors.h"
 
 #include "ChaosInterfaceWrapperCore.h"
 #include "Landscape.h"
@@ -74,47 +77,6 @@ void UPCGLandscapeData::Initialize(const TArray<TWeakObjectPtr<ALandscapeProxy>>
 	// Store cache pointer for easier access
 	UPCGSubsystem* PCGSubsystem = UPCGSubsystem::GetInstance(FirstLandscape->GetWorld());
 	LandscapeCache = PCGSubsystem ? PCGSubsystem->GetLandscapeCache() : nullptr;
-
-	// TODO: find a better way to do this - maybe there should be a prototype metadata in the landscape cache
-	if (LandscapeCache)
-	{
-		if (DataProps.bGetLayerWeights)
-		{
-			for (TSoftObjectPtr<ALandscapeProxy> Landscape : Landscapes)
-			{
-				const TArray<FName> Layers = LandscapeCache->GetLayerNames(Landscape.Get());
-
-				for (const FName& Layer : Layers)
-				{
-					if (!Metadata->HasAttribute(Layer))
-					{
-						Metadata->CreateFloatAttribute(Layer, 0.0f, /*bAllowInterpolation=*/true);
-					}
-				}
-			}
-		}
-	}
-	else
-	{
-		UE_LOG(LogPCG, Error, TEXT("Landscape is unable to access the landscape cache"));
-	}
-
-	// Create secondary attributes as we need them
-	if (DataProps.bGetActorReference)
-	{
-		Metadata->CreateAttribute<FSoftObjectPath>(PCGPointDataConstants::ActorReferenceAttribute, FSoftObjectPath(), /*bAllowInterpolation=*/false, /*bOverrideParent=*/false);
-	}
-
-	if (DataProps.bGetPhysicalMaterial)
-	{
-		Metadata->CreateAttribute<FSoftObjectPath>(PCGWorldQueryConstants::PhysicalMaterialReferenceAttribute, FSoftObjectPath(), /*bAllowInterpolation=*/false, /*bOverrideParent*/false);
-	}
-
-	if (DataProps.bGetComponentCoordinates)
-	{
-		Metadata->CreateInteger32Attribute(PCGLandscapeDataConstants::ComponentXAttribute, 0, /*bAllowsInterpolation=*/false);
-		Metadata->CreateInteger32Attribute(PCGLandscapeDataConstants::ComponentYAttribute, 0, /*bAllowsInterpolation=*/false);
-	}
 }
 
 void UPCGLandscapeData::PostLoad()
@@ -379,12 +341,7 @@ bool UPCGLandscapeData::ProjectPoint(const FTransform& InTransform, const FBox& 
 	const FVector LocalPoint = LandscapeTransform.InverseTransformPosition(InTransform.GetLocation());
 	const FIntPoint ComponentMapKey(FMath::FloorToInt(LocalPoint.X / LandscapeInfo->ComponentSizeQuads), FMath::FloorToInt(LocalPoint.Y / LandscapeInfo->ComponentSizeQuads));
 
-#if WITH_EDITOR
-	ULandscapeComponent* LandscapeComponent = LandscapeInfo->XYtoComponentMap.FindRef(ComponentMapKey);
-	const FPCGLandscapeCacheEntry * LandscapeCacheEntry = (LandscapeComponent ? LandscapeCache->GetCacheEntry(LandscapeComponent, ComponentMapKey) : nullptr);
-#else
-	const FPCGLandscapeCacheEntry* LandscapeCacheEntry = LandscapeCache->GetCacheEntry(LandscapeProxy, LandscapeProxy->GetOriginalLandscapeGuid(), ComponentMapKey);
-#endif
+	const FPCGLandscapeCacheEntry* LandscapeCacheEntry = LandscapeCache->GetCacheEntry(LandscapeInfo, ComponentMapKey);
 
 	if (!LandscapeCacheEntry)
 	{
@@ -406,7 +363,7 @@ bool UPCGLandscapeData::ProjectPoint(const FTransform& InTransform, const FBox& 
 
 	if (DataProps.bGetActorReference && OutMetadata && LandscapeCollisionComponent)
 	{
-		if (FPCGMetadataAttribute<FSoftObjectPath>* ActorReferenceAttribute = OutMetadata->GetMutableTypedAttribute<FSoftObjectPath>(PCGPointDataConstants::ActorReferenceAttribute))
+		if (FPCGMetadataAttribute<FSoftObjectPath>* ActorReferenceAttribute = OutMetadata->FindOrCreateAttribute<FSoftObjectPath>(PCGPointDataConstants::ActorReferenceAttribute))
 		{
 			// Landscape code seems to indicate the XYtoComponentMap can be sometimes invalid, so rely on the collision map instead
 			OutMetadata->InitializeOnSet(OutPoint.MetadataEntry);
@@ -416,7 +373,7 @@ bool UPCGLandscapeData::ProjectPoint(const FTransform& InTransform, const FBox& 
 
 	if (DataProps.bGetPhysicalMaterial && OutMetadata && LandscapeCollisionComponent)
 	{
-		if (FPCGMetadataAttribute<FSoftObjectPath>* PhysicalMaterialAttribute = OutMetadata->GetMutableTypedAttribute<FSoftObjectPath>(PCGWorldQueryConstants::PhysicalMaterialReferenceAttribute))
+		if (FPCGMetadataAttribute<FSoftObjectPath>* PhysicalMaterialAttribute = OutMetadata->FindOrCreateAttribute<FSoftObjectPath>(PCGWorldQueryConstants::PhysicalMaterialReferenceAttribute))
 		{
 			if(UPhysicalMaterial* PhysicalMaterial = LandscapeCollisionComponent->GetPhysicalMaterial(static_cast<float>(ComponentLocalPoint.X), static_cast<float>(ComponentLocalPoint.Y), EHeightfieldSource::Complex))
 			{
@@ -428,13 +385,13 @@ bool UPCGLandscapeData::ProjectPoint(const FTransform& InTransform, const FBox& 
 
 	if (DataProps.bGetComponentCoordinates && OutMetadata)
 	{
-		if(FPCGMetadataAttribute<int32>* ComponentXAttribute = OutMetadata->GetMutableTypedAttribute<int32>(PCGLandscapeDataConstants::ComponentXAttribute))
+		if(FPCGMetadataAttribute<int32>* ComponentXAttribute = OutMetadata->FindOrCreateAttribute<int32>(PCGLandscapeDataConstants::ComponentXAttribute))
 		{
 			OutMetadata->InitializeOnSet(OutPoint.MetadataEntry);
 			ComponentXAttribute->SetValue(OutPoint.MetadataEntry, ComponentMapKey.X);
 		}
 
-		if (FPCGMetadataAttribute<int32>* ComponentYAttribute = OutMetadata->GetMutableTypedAttribute<int32>(PCGLandscapeDataConstants::ComponentYAttribute))
+		if (FPCGMetadataAttribute<int32>* ComponentYAttribute = OutMetadata->FindOrCreateAttribute<int32>(PCGLandscapeDataConstants::ComponentYAttribute))
 		{
 			OutMetadata->InitializeOnSet(OutPoint.MetadataEntry);
 			ComponentYAttribute->SetValue(OutPoint.MetadataEntry, ComponentMapKey.Y);
@@ -471,16 +428,33 @@ const UPCGPointData* UPCGLandscapeData::CreatePointData(FPCGContext* Context, co
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGLandscapeData::CreatePointData);
 
+	return CastChecked<UPCGPointData>(CreateBasePointData(Context, InBounds, UPCGPointData::StaticClass()), ECastCheckedType::NullAllowed);
+}
+
+const UPCGPointArrayData* UPCGLandscapeData::CreatePointArrayData(FPCGContext* Context, const FBox& InBounds) const
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGLandscapeData::CreatePointArrayData);
+
+	return CastChecked<UPCGPointArrayData>(CreateBasePointData(Context, InBounds, UPCGPointArrayData::StaticClass()), ECastCheckedType::NullAllowed);
+}
+
+const UPCGBasePointData* UPCGLandscapeData::CreateBasePointData(FPCGContext* Context, const FBox& InBounds, TSubclassOf<UPCGBasePointData> PointDataClass) const
+{
 	if (LandscapeInfos.IsEmpty() || !LandscapeCache)
 	{
-		UE_LOG(LogPCG, Error, TEXT("PCG Landscape cache or Landscape info are not initialized"));
+		PCGLog::LogErrorOnGraph(NSLOCTEXT("PCGLandscapeData", "RequiredDataNotInitialized", "PCG Landscape cache or Landscape info are not initialized"), Context);
 		return nullptr;
 	}
 
-	UPCGPointData* Data = FPCGContext::NewObject_AnyThread<UPCGPointData>(Context);
-	Data->InitializeFromData(this);
-	TArray<FPCGPoint>& Points = Data->GetMutablePoints();
+	UPCGBasePointData* Data = FPCGContext::NewObject_AnyThread<UPCGBasePointData>(Context, GetTransientPackage(), PointDataClass);
 
+	FPCGInitializeFromDataParams InitializeFromDataParams(this);
+	InitializeFromDataParams.bInheritSpatialData = false;
+	Data->InitializeFromDataWithParams(InitializeFromDataParams);
+
+	// @todo_pcg: try to optimize allocation of BoundsMin/BoundsMax as it currently depends on the Landscape components and should always be the same.
+	EPCGPointNativeProperties PropertiesToAllocate = EPCGPointNativeProperties::Transform | EPCGPointNativeProperties::Seed | EPCGPointNativeProperties::BoundsMin | EPCGPointNativeProperties::BoundsMax;
+	
 	FBox EffectiveBounds = Bounds;
 	if (InBounds.IsValid)
 	{
@@ -493,7 +467,14 @@ const UPCGPointData* UPCGLandscapeData::CreatePointData(FPCGContext* Context, co
 		return Data;
 	}
 
+	// @todo_pcg: for now this method does not write out all the selected attributes (see UseMetaData())
 	UPCGMetadata* OutMetadata = DataProps.bGetLayerWeights ? Data->Metadata : nullptr;
+	if (OutMetadata)
+	{
+		PropertiesToAllocate |= EPCGPointNativeProperties::MetadataEntry;
+	}
+		
+	int32 NumPoints = 0;
 
 	// Most proxies we gathered will have the same landscape info, we shouldn't loop multiple times
 	// on them, unless we add the box filtering - but even then, depending on the transform we could have overlaps
@@ -525,11 +506,14 @@ const UPCGPointData* UPCGLandscapeData::CreatePointData(FPCGContext* Context, co
 		}
 
 		const int64 PointCountUpperBound = (1 + MaxX - MinX) * (1 + MaxY - MinY);
-		const int32 PointsBeforeNum = Points.Num();
+		const int32 PointsBeforeNum = NumPoints;
 		if (PointCountUpperBound > 0)
 		{
-			Points.Reserve(PointsBeforeNum + PointCountUpperBound);
+			Data->SetNumPoints(PointsBeforeNum + PointCountUpperBound);
+			Data->AllocateProperties(PropertiesToAllocate);
 		}
+
+		FPCGPointValueRanges OutRanges(Data, /*bAllocate=*/false);
 
 		const int32 MinComponentX = MinX / ComponentSizeQuads;
 		const int32 MaxComponentX = MaxX / ComponentSizeQuads;
@@ -542,12 +526,8 @@ const UPCGPointData* UPCGLandscapeData::CreatePointData(FPCGContext* Context, co
 			for (int32 ComponentY = MinComponentY; ComponentY <= MaxComponentY; ++ComponentY)
 			{
 				FIntPoint ComponentMapKey(ComponentX, ComponentY);
-#if WITH_EDITOR
-				ULandscapeComponent* LandscapeComponent = LandscapeInfo->XYtoComponentMap.FindRef(ComponentMapKey);
-				const FPCGLandscapeCacheEntry* LandscapeCacheEntry = LandscapeComponent ? LandscapeCache->GetCacheEntry(LandscapeComponent, ComponentMapKey) : nullptr;
-#else
-				const FPCGLandscapeCacheEntry* LandscapeCacheEntry = LandscapeCache->GetCacheEntry(LandscapeProxy, LandscapeGuid, ComponentMapKey);
-#endif
+
+				const FPCGLandscapeCacheEntry* LandscapeCacheEntry = LandscapeCache->GetCacheEntry(LandscapeInfo, ComponentMapKey);
 
 				if (!LandscapeCacheEntry)
 				{
@@ -569,7 +549,7 @@ const UPCGPointData* UPCGLandscapeData::CreatePointData(FPCGContext* Context, co
 					{
 						const int32 PointIndex = LocalX + LocalY * (ComponentSizeQuads + 1);
 
-						FPCGPoint& Point = Points.Emplace_GetRef();
+						FPCGPoint Point;
 						if (DataProps.bGetHeightOnly)
 						{
 							LandscapeCacheEntry->GetPointHeightOnly(PointIndex, Point);
@@ -577,17 +557,33 @@ const UPCGPointData* UPCGLandscapeData::CreatePointData(FPCGContext* Context, co
 						else
 						{
 							LandscapeCacheEntry->GetPoint(PointIndex, Point, OutMetadata);
+
+							if (OutMetadata)
+							{
+								OutRanges.MetadataEntryRange[NumPoints] = Point.MetadataEntry;
+							}
 						}
+
+						OutRanges.TransformRange[NumPoints] = Point.Transform;
+						OutRanges.SeedRange[NumPoints] = Point.Seed;
+						OutRanges.BoundsMinRange[NumPoints] = Point.BoundsMin;
+						OutRanges.BoundsMaxRange[NumPoints] = Point.BoundsMax;
+						++NumPoints;
 					}
 				}
 			}
 		}
 
-		check(Points.Num() - PointsBeforeNum <= PointCountUpperBound);
-		UE_LOG(LogPCG, Verbose, TEXT("Landscape %s extracted %d of %d potential points"), *LandscapeProxy->GetFName().ToString(), Points.Num() - PointsBeforeNum, PointCountUpperBound);
+		check(NumPoints - PointsBeforeNum <= PointCountUpperBound);
+		UE_LOG(LogPCG, Verbose, TEXT("Landscape %s extracted %d of %d potential points"), *LandscapeProxy->GetFName().ToString(), NumPoints - PointsBeforeNum, PointCountUpperBound);
 	}
 
 	return Data;
+}
+
+bool UPCGLandscapeData::UseMetadata() const
+{
+	return DataProps.bGetActorReference || DataProps.bGetComponentCoordinates || DataProps.bGetLayerWeights || DataProps.bGetPhysicalMaterial;
 }
 
 const ULandscapeInfo* UPCGLandscapeData::GetLandscapeInfo(const FVector& InPosition) const
@@ -627,4 +623,124 @@ UPCGSpatialData* UPCGLandscapeData::CopyInternal(FPCGContext* Context) const
 	NewLandscapeData->LandscapeCache = LandscapeCache;
 
 	return NewLandscapeData;
+}
+
+TArray<FPCGTaskId> UPCGLandscapeData::PrepareForSpatialQuery(FPCGContext* InContext, const FBox& InBounds) const
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGLandscapeData::PrepareForSpatialQuery);
+	if (!PCGSpatialData::CVarEnablePrepareForSpatialQuery.GetValueOnAnyThread())
+	{
+		return {};
+	}
+
+	if (LandscapeCache->SerializationMode == EPCGLandscapeCacheSerializationMode::NeverSerialize && PCGHelpers::IsRuntimeOrPIE())
+	{
+		PCGLog::Landscape::LogLandscapeCacheNotAvailableError(InContext);
+		return {};
+	}
+
+	const ULandscapeInfo* LandscapeInfo = GetLandscapeInfo(InBounds.GetCenter());
+	ALandscapeProxy* LandscapeProxy = LandscapeInfo ? LandscapeInfo->GetLandscapeProxy() : nullptr;
+	if (!LandscapeProxy)
+	{
+		return {};
+	}
+
+	const FTransform LandscapeTransform = LandscapeProxy->LandscapeActorToWorld();
+
+	FBox InverseTransformedBounds = InBounds.InverseTransformBy(LandscapeTransform);
+
+	const FVector MinPoint = InverseTransformedBounds.Min;
+	const FVector MaxPoint = InverseTransformedBounds.Max;
+
+	const FIntPoint MinComponentMapKey(FMath::FloorToInt(MinPoint.X / LandscapeInfo->ComponentSizeQuads), FMath::FloorToInt(MinPoint.Y / LandscapeInfo->ComponentSizeQuads));
+	const FIntPoint MaxComponentMapKey(FMath::FloorToInt(MaxPoint.X / LandscapeInfo->ComponentSizeQuads), FMath::FloorToInt(MaxPoint.Y / LandscapeInfo->ComponentSizeQuads));
+
+	// Already cached
+	if (LandscapeCache->AreCacheEntriesReady(LandscapeInfo, MinComponentMapKey, MaxComponentMapKey))
+	{
+		return {};
+	}
+
+	FPCGScheduleGenericParams Params([WeakThis = TWeakObjectPtr<const UPCGLandscapeData>(this), WeakLandscapeInfo = TWeakObjectPtr<const ULandscapeInfo>(LandscapeInfo), MinComponentMapKey, MaxComponentMapKey](FPCGContext* InContext)
+	{
+		const ULandscapeInfo* LandscapeInfo = WeakLandscapeInfo.Get();
+		const UPCGLandscapeData* LandscapeData = WeakThis.Get();
+		if (LandscapeInfo && LandscapeData)
+		{
+			LandscapeData->LandscapeCache->PrimeCache(LandscapeInfo, MinComponentMapKey, MaxComponentMapKey);
+		}
+				
+		return true;
+	},
+	InContext->ExecutionSource.Get());
+
+#if WITH_EDITOR
+	// Creation of new cache entries is not thread safe because of FLandscapeComponentDataInterface 
+	Params.bCanExecuteOnlyOnMainThread = true;
+#else
+	// Outside of editor we can only load existing entries which is thread safe
+	Params.bCanExecuteOnlyOnMainThread = false;
+#endif
+
+	return { InContext->ScheduleGeneric(Params) };
+}
+
+void UPCGLandscapeData::InitializeTargetMetadata(const FPCGInitializeFromDataParams& InParams, UPCGMetadata* MetadataToInitialize) const
+{
+	check(MetadataToInitialize);
+
+	// Initialize the new metadata normally
+	Super::InitializeTargetMetadata(InParams, MetadataToInitialize);
+
+	if (!UseMetadata())
+	{
+		// If we have no extra metadata, early out.
+		return;
+	}
+
+	// Only add those special attributes if the metadata to initialize support elements domain
+	FPCGMetadataDomain* MetadataDomain = MetadataToInitialize->GetMetadataDomain(PCGMetadataDomainID::Elements);
+	if (!MetadataDomain)
+	{
+		return;
+	}
+
+	// TODO: find a better way to do this - maybe there should be a prototype metadata in the landscape cache
+	if (LandscapeCache)
+	{
+		if (DataProps.bGetLayerWeights)
+		{
+			for (TSoftObjectPtr<ALandscapeProxy> Landscape : Landscapes)
+			{
+				const TArray<FName> Layers = LandscapeCache->GetLayerNames(Landscape.Get());
+
+				for (const FName& Layer : Layers)
+				{
+					MetadataDomain->FindOrCreateAttribute<float>(Layer, 0.0f, /*bAllowInterpolation=*/true);
+				}
+			}
+		}
+	}
+	else
+	{
+		UE_LOG(LogPCG, Error, TEXT("Landscape data is unable to access the landscape cache (Note: Will happen if there is no PCG world actor."));
+	}
+
+	// Create secondary attributes as we need them
+	if (DataProps.bGetActorReference)
+	{
+		MetadataDomain->FindOrCreateAttribute<FSoftObjectPath>(PCGPointDataConstants::ActorReferenceAttribute, FSoftObjectPath(), /*bAllowInterpolation=*/false, /*bOverrideParent=*/false);
+	}
+
+	if (DataProps.bGetPhysicalMaterial)
+	{
+		MetadataDomain->FindOrCreateAttribute<FSoftObjectPath>(PCGWorldQueryConstants::PhysicalMaterialReferenceAttribute, FSoftObjectPath(), /*bAllowInterpolation=*/false, /*bOverrideParent*/false);
+	}
+
+	if (DataProps.bGetComponentCoordinates)
+	{
+		MetadataDomain->FindOrCreateAttribute<int32>(PCGLandscapeDataConstants::ComponentXAttribute, 0, /*bAllowsInterpolation=*/false);
+		MetadataDomain->FindOrCreateAttribute<int32>(PCGLandscapeDataConstants::ComponentYAttribute, 0, /*bAllowsInterpolation=*/false);
+	}
 }

@@ -190,8 +190,13 @@ void UDNAAsset::InitializeRigRuntimeContext()
 		// Convert behavior data from DNA to UE space on the fly as RigLogic accesses it
 		RigLogicDNAReader BehaviorReaderInUESpace{BehaviorReader->Unwrap()};
 		FDNAReader<RigLogicDNAReader> BehaviorReaderInUESpaceWrapper{&BehaviorReaderInUESpace};
-		NewContext->RigLogic = MakeShared<FRigLogic>(&BehaviorReaderInUESpaceWrapper);
+		NewContext->RigLogic = MakeShared<FRigLogic>(&BehaviorReaderInUESpaceWrapper, RigLogicConfiguration);
 		NewContext->CacheVariableJointIndices();
+		if ((BehaviorReader->GetRBFSolverCount() != 0) || (BehaviorReader->GetSwingCount() != 0) || (BehaviorReader->GetTwistCount() != 0))
+		{
+			NewContext->CacheInverseNeutralJointRotations();
+		}
+
 		{
 			FWriteScopeLock ContextScopeLock{RigRuntimeContextUpdateLock};
 			RigRuntimeContext = NewContext;
@@ -227,9 +232,9 @@ TSharedPtr<FDNAIndexMapping> UDNAAsset::GetDNAIndexMapping(const USkeleton* Skel
 	TSharedPtr<FDNAIndexMapping> DNAIndexMapping;
 	for (auto Iterator = DNAIndexMappingContainer.CreateIterator(); Iterator; ++Iterator)
 	{
-		if (Iterator->Key.IsValid())
+		if ((Iterator->Key.SkeletalMesh.IsValid()) && (Iterator->Key.Skeleton.IsValid()))
 		{
-			if (Iterator->Key == SkeletalMesh)
+			if ((Iterator->Key.SkeletalMesh == SkeletalMesh) && (Iterator->Key.Skeleton == Skeleton))
 			{
 				DNAIndexMapping = Iterator->Value;
 			}
@@ -245,14 +250,8 @@ TSharedPtr<FDNAIndexMapping> UDNAAsset::GetDNAIndexMapping(const USkeleton* Skel
 	if (!DNAIndexMapping.IsValid() || (SkeletonGuid != DNAIndexMapping->SkeletonGuid))
 	{
 		DNAIndexMapping = MakeShared<FDNAIndexMapping>();
-		DNAIndexMapping->SkeletonGuid = SkeletonGuid;
-		DNAIndexMapping->MapControlCurves(BehaviorReader.Get(), Skeleton);
-		DNAIndexMapping->MapNeuralNetworkMaskCurves(BehaviorReader.Get(), Skeleton);
-		DNAIndexMapping->MapJoints(BehaviorReader.Get(), SkeletalMesh);
-		DNAIndexMapping->MapDriverJoints(BehaviorReader.Get(), SkeletalMesh);
-		DNAIndexMapping->MapMorphTargets(BehaviorReader.Get(), Skeleton, SkeletalMesh);
-		DNAIndexMapping->MapMaskMultipliers(BehaviorReader.Get(), Skeleton);
-		DNAIndexMappingContainer.Add(SkeletalMesh, DNAIndexMapping);
+		DNAIndexMapping->Init(BehaviorReader.Get(), Skeleton, SkeletalMesh);
+		DNAIndexMappingContainer.Add({SkeletalMesh, Skeleton}, DNAIndexMapping);
 	}
 
 	return DNAIndexMapping;
@@ -380,3 +379,22 @@ void UDNAAsset::Serialize(FArchive& Ar)
 	}
 }
 
+#if WITH_EDITOR
+void UDNAAsset::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
+{
+	Super::PostEditChangeProperty(PropertyChangedEvent);
+
+	if (PropertyChangedEvent.MemberProperty == nullptr)
+	{
+		return;
+	}
+
+	const FName& MemberPropertyName = PropertyChangedEvent.MemberProperty->GetFName();
+	if (MemberPropertyName == GET_MEMBER_NAME_CHECKED(UDNAAsset, RigLogicConfiguration))
+	{
+		FWriteScopeLock DNAScopeLock{DNAUpdateLock};
+		InvalidateRigRuntimeContext();
+		InitializeRigRuntimeContext();
+	}
+}
+#endif

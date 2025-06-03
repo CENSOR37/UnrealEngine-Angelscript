@@ -23,6 +23,8 @@
 
 #include "RigVMByteCode.generated.h"
 
+#define UE_API RIGVM_API
+
 class FArchive;
 class UObject;
 struct FRigVMByteCode;
@@ -96,7 +98,7 @@ struct FRigVMBranchInfoKey
 
 // A description of a predicate branch in the VM's bytecode
 USTRUCT()
-struct RIGVM_API FRigVMPredicateBranch
+struct FRigVMPredicateBranch
 {
 	GENERATED_BODY()
 
@@ -106,7 +108,7 @@ struct RIGVM_API FRigVMPredicateBranch
 		
 	}
 	
-	ERigVMExecuteResult Execute(FRigVMExtendedExecuteContext& Context);
+	UE_API ERigVMExecuteResult Execute(FRigVMExtendedExecuteContext& Context);
 	bool IsValid() { return BranchInfo.IsValid(); }
 	
 	FRigVMBranchInfo BranchInfo;
@@ -229,7 +231,7 @@ enum class ERigVMOpCode : uint8
 
 // Base class for all VM operations
 USTRUCT()
-struct RIGVM_API FRigVMBaseOp
+struct FRigVMBaseOp
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -245,7 +247,7 @@ struct RIGVM_API FRigVMBaseOp
 		return GetTypeHash(Op.OpCode);
 	}
 
-	void ZeroPaddedMemoryIfNeeded(FRigVMBaseOp* InMemory) const
+	static void ZeroPaddedMemoryIfNeeded(FRigVMBaseOp* InMemory)
 	{
 		RigVM::ZeroPaddedMemory(&InMemory->OpCode, reinterpret_cast<uint8*>(InMemory) + sizeof(FRigVMBaseOp));
 	}
@@ -254,7 +256,7 @@ struct RIGVM_API FRigVMBaseOp
 
 // execute a function
 USTRUCT()
-struct RIGVM_API FRigVMExecuteOp : public FRigVMBaseOp
+struct FRigVMExecuteOp : public FRigVMBaseOp
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -294,14 +296,14 @@ struct RIGVM_API FRigVMExecuteOp : public FRigVMBaseOp
 
 	uint16 GetOperandCount() const { return ArgumentCount; }
 
-	void Serialize(FArchive& Ar);
+	UE_API void Serialize(FArchive& Ar);
 	friend FArchive& operator<<(FArchive& Ar, FRigVMExecuteOp& P)
 	{
 		P.Serialize(Ar);
 		return Ar;
 	}
 	
-	void ZeroPaddedMemoryIfNeeded(FRigVMBaseOp* InMemory) const
+	static void ZeroPaddedMemoryIfNeeded(FRigVMBaseOp* InMemory)
 	{
 		FRigVMExecuteOp* This = reinterpret_cast<FRigVMExecuteOp*>(InMemory);
 		RigVM::ZeroPaddedMemory(&This->OpCode, &This->FunctionIndex);
@@ -310,7 +312,7 @@ struct RIGVM_API FRigVMExecuteOp : public FRigVMBaseOp
 
 // operator used for zero, false, true, increment, decrement
 USTRUCT()
-struct RIGVM_API FRigVMUnaryOp : public FRigVMBaseOp
+struct FRigVMUnaryOp : public FRigVMBaseOp
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -324,19 +326,19 @@ struct RIGVM_API FRigVMUnaryOp : public FRigVMBaseOp
 		: FRigVMBaseOp(InOpCode)
 		, Arg(InArg)
 	{
-		ensure(
-			uint8(InOpCode) == uint8(ERigVMOpCode::Zero) ||
-			uint8(InOpCode) == uint8(ERigVMOpCode::BoolFalse) ||
-			uint8(InOpCode) == uint8(ERigVMOpCode::BoolTrue) ||
-			uint8(InOpCode) == uint8(ERigVMOpCode::Increment) ||
-			uint8(InOpCode) == uint8(ERigVMOpCode::Decrement) ||
-			uint8(InOpCode) == uint8(ERigVMOpCode::JumpAbsoluteIf) ||
-			uint8(InOpCode) == uint8(ERigVMOpCode::JumpForwardIf) ||
-			uint8(InOpCode) == uint8(ERigVMOpCode::JumpBackwardIf) ||
-			uint8(InOpCode) == uint8(ERigVMOpCode::ChangeType) ||
-			uint8(InOpCode) == uint8(ERigVMOpCode::JumpToBranch) ||
-			uint8(InOpCode) == uint8(ERigVMOpCode::RunInstructions) ||
-			uint8(InOpCode) == uint8(ERigVMOpCode::SetupTraits)
+		check(
+			InOpCode == ERigVMOpCode::Zero ||
+			InOpCode == ERigVMOpCode::BoolFalse ||
+			InOpCode == ERigVMOpCode::BoolTrue ||
+			InOpCode == ERigVMOpCode::Increment ||
+			InOpCode == ERigVMOpCode::Decrement ||
+			InOpCode == ERigVMOpCode::JumpAbsoluteIf ||
+			InOpCode == ERigVMOpCode::JumpForwardIf ||
+			InOpCode == ERigVMOpCode::JumpBackwardIf ||
+			InOpCode == ERigVMOpCode::ChangeType ||
+			InOpCode == ERigVMOpCode::JumpToBranch ||
+			InOpCode == ERigVMOpCode::RunInstructions ||
+			InOpCode == ERigVMOpCode::SetupTraits
 		);
 	}
 
@@ -344,17 +346,17 @@ struct RIGVM_API FRigVMUnaryOp : public FRigVMBaseOp
 
 	friend uint32 GetTypeHash(const FRigVMUnaryOp& Op)
 	{
-		return HashCombine(GetTypeHash((const FRigVMBaseOp&)Op), GetTypeHash(Op.Arg));
+		return HashCombine(GetTypeHash(static_cast<const FRigVMBaseOp&>(Op)), GetTypeHash(Op.Arg));
 	}
 
-	void Serialize(FArchive& Ar);
+	UE_API void Serialize(FArchive& Ar);
 	friend FArchive& operator<<(FArchive& Ar, FRigVMUnaryOp& P)
 	{
 		P.Serialize(Ar);
 		return Ar;
 	}
 
-	void ZeroPaddedMemoryIfNeeded(FRigVMBaseOp* InMemory) const
+	static void ZeroPaddedMemoryIfNeeded(FRigVMBaseOp* InMemory)
 	{
 		FRigVMUnaryOp* This = reinterpret_cast<FRigVMUnaryOp*>(InMemory);
 		RigVM::ZeroPaddedMemory(&This->OpCode, &This->Arg);
@@ -364,7 +366,7 @@ struct RIGVM_API FRigVMUnaryOp : public FRigVMBaseOp
 
 // operator used for beginblock and array reset
 USTRUCT()
-struct RIGVM_API FRigVMBinaryOp : public FRigVMBaseOp
+struct FRigVMBinaryOp : public FRigVMBaseOp
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -387,20 +389,20 @@ struct RIGVM_API FRigVMBinaryOp : public FRigVMBaseOp
 
 	friend uint32 GetTypeHash(const FRigVMBinaryOp& Op)
 	{
-		uint32 Hash = GetTypeHash((const FRigVMBaseOp&)Op);
+		uint32 Hash = GetTypeHash(static_cast<const FRigVMBaseOp&>(Op));
 		Hash = HashCombine(Hash, GetTypeHash(Op.ArgA));
 		Hash = HashCombine(Hash, GetTypeHash(Op.ArgB));
 		return Hash;
 	}
 
-	void Serialize(FArchive& Ar);
+	UE_API void Serialize(FArchive& Ar);
 	friend FArchive& operator<<(FArchive& Ar, FRigVMBinaryOp& P)
 	{
 		P.Serialize(Ar);
 		return Ar;
 	}
 	
-	void ZeroPaddedMemoryIfNeeded(FRigVMBaseOp* InMemory) const
+	static void ZeroPaddedMemoryIfNeeded(FRigVMBaseOp* InMemory)
 	{
 		FRigVMBinaryOp* This = reinterpret_cast<FRigVMBinaryOp*>(InMemory);
 		RigVM::ZeroPaddedMemory(&This->OpCode, &This->ArgA);
@@ -411,7 +413,7 @@ struct RIGVM_API FRigVMBinaryOp : public FRigVMBaseOp
 
 // operator used for some array operations
 USTRUCT()
-struct RIGVM_API FRigVMTernaryOp : public FRigVMBaseOp
+struct FRigVMTernaryOp : public FRigVMBaseOp
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -437,21 +439,21 @@ struct RIGVM_API FRigVMTernaryOp : public FRigVMBaseOp
 
 	friend uint32 GetTypeHash(const FRigVMTernaryOp& Op)
 	{
-		uint32 Hash = GetTypeHash((const FRigVMBaseOp&)Op);
+		uint32 Hash = GetTypeHash(static_cast<const FRigVMBaseOp&>(Op));
 		Hash = HashCombine(Hash, GetTypeHash(Op.ArgA));
 		Hash = HashCombine(Hash, GetTypeHash(Op.ArgB));
 		Hash = HashCombine(Hash, GetTypeHash(Op.ArgC));
 		return Hash;
 	}
 
-	void Serialize(FArchive& Ar);
+	UE_API void Serialize(FArchive& Ar);
 	friend FArchive& operator<<(FArchive& Ar, FRigVMTernaryOp& P)
 	{
 		P.Serialize(Ar);
 		return Ar;
 	}
 
-	void ZeroPaddedMemoryIfNeeded(FRigVMBaseOp* InMemory) const
+	static void ZeroPaddedMemoryIfNeeded(FRigVMBaseOp* InMemory)
 	{
 		FRigVMTernaryOp* This = reinterpret_cast<FRigVMTernaryOp*>(InMemory);
 		RigVM::ZeroPaddedMemory(&This->OpCode, &This->ArgA);
@@ -463,7 +465,7 @@ struct RIGVM_API FRigVMTernaryOp : public FRigVMBaseOp
 
 // operator used for some array operations
 USTRUCT()
-struct RIGVM_API FRigVMQuaternaryOp : public FRigVMBaseOp
+struct FRigVMQuaternaryOp : public FRigVMBaseOp
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -483,9 +485,7 @@ struct RIGVM_API FRigVMQuaternaryOp : public FRigVMBaseOp
 		, ArgC(InArgC)
 		, ArgD(InArgD)
 	{
-		ensure(
-			uint8(InOpCode) == uint8(ERigVMOpCode::ArrayFind)
-		);
+		check(InOpCode == ERigVMOpCode::ArrayFind);
 	}
 
 	FRigVMOperand ArgA;
@@ -495,7 +495,7 @@ struct RIGVM_API FRigVMQuaternaryOp : public FRigVMBaseOp
 
 	friend uint32 GetTypeHash(const FRigVMQuaternaryOp& Op)
 	{
-		uint32 Hash = GetTypeHash((const FRigVMBaseOp&)Op);
+		uint32 Hash = GetTypeHash(static_cast<const FRigVMBaseOp&>(Op));
 		Hash = HashCombine(Hash, GetTypeHash(Op.ArgA));
 		Hash = HashCombine(Hash, GetTypeHash(Op.ArgB));
 		Hash = HashCombine(Hash, GetTypeHash(Op.ArgC));
@@ -503,14 +503,14 @@ struct RIGVM_API FRigVMQuaternaryOp : public FRigVMBaseOp
 		return Hash;
 	}
 
-	void Serialize(FArchive& Ar);
+	UE_API void Serialize(FArchive& Ar);
 	friend FArchive& operator<<(FArchive& Ar, FRigVMQuaternaryOp& P)
 	{
 		P.Serialize(Ar);
 		return Ar;
 	}
 	
-	void ZeroPaddedMemoryIfNeeded(FRigVMBaseOp* InMemory) const
+	static void ZeroPaddedMemoryIfNeeded(FRigVMBaseOp* InMemory)
 	{
 		FRigVMQuaternaryOp* This = reinterpret_cast<FRigVMQuaternaryOp*>(InMemory);
 		RigVM::ZeroPaddedMemory(&This->OpCode, &This->ArgA);
@@ -523,7 +523,7 @@ struct RIGVM_API FRigVMQuaternaryOp : public FRigVMBaseOp
 
 // operator used for some array operations
 USTRUCT()
-struct RIGVM_API FRigVMQuinaryOp : public FRigVMBaseOp
+struct FRigVMQuinaryOp : public FRigVMBaseOp
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -555,7 +555,7 @@ struct RIGVM_API FRigVMQuinaryOp : public FRigVMBaseOp
 
 	friend uint32 GetTypeHash(const FRigVMQuinaryOp& Op)
 	{
-		uint32 Hash = GetTypeHash((const FRigVMBaseOp&)Op);
+		uint32 Hash = GetTypeHash(static_cast<const FRigVMBaseOp&>(Op));
 		Hash = HashCombine(Hash, GetTypeHash(Op.ArgA));
 		Hash = HashCombine(Hash, GetTypeHash(Op.ArgB));
 		Hash = HashCombine(Hash, GetTypeHash(Op.ArgC));
@@ -564,14 +564,14 @@ struct RIGVM_API FRigVMQuinaryOp : public FRigVMBaseOp
 		return Hash;
 	}
 
-	void Serialize(FArchive& Ar);
+	UE_API void Serialize(FArchive& Ar);
 	friend FArchive& operator<<(FArchive& Ar, FRigVMQuinaryOp& P)
 	{
 		P.Serialize(Ar);
 		return Ar;
 	}
 	
-	void ZeroPaddedMemoryIfNeeded(FRigVMBaseOp* InMemory) const
+	static void ZeroPaddedMemoryIfNeeded(FRigVMBaseOp* InMemory)
 	{
 		FRigVMQuinaryOp* This = reinterpret_cast<FRigVMQuinaryOp*>(InMemory);
 		RigVM::ZeroPaddedMemory(&This->OpCode, &This->ArgA);
@@ -585,7 +585,7 @@ struct RIGVM_API FRigVMQuinaryOp : public FRigVMBaseOp
 
 // operator used for some array operations
 USTRUCT()
-struct RIGVM_API FRigVMSenaryOp : public FRigVMBaseOp
+struct FRigVMSenaryOp : public FRigVMBaseOp
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -620,7 +620,7 @@ struct RIGVM_API FRigVMSenaryOp : public FRigVMBaseOp
 
 	friend uint32 GetTypeHash(const FRigVMSenaryOp& Op)
 	{
-		uint32 Hash = GetTypeHash((const FRigVMBaseOp&)Op);
+		uint32 Hash = GetTypeHash(static_cast<const FRigVMBaseOp&>(Op));
 		Hash = HashCombine(Hash, GetTypeHash(Op.ArgA));
 		Hash = HashCombine(Hash, GetTypeHash(Op.ArgB));
 		Hash = HashCombine(Hash, GetTypeHash(Op.ArgC));
@@ -630,14 +630,14 @@ struct RIGVM_API FRigVMSenaryOp : public FRigVMBaseOp
 		return Hash;
 	}
 
-	void Serialize(FArchive& Ar);
+	UE_API void Serialize(FArchive& Ar);
 	friend FArchive& operator<<(FArchive& Ar, FRigVMSenaryOp& P)
 	{
 		P.Serialize(Ar);
 		return Ar;
 	}
 	
-	void ZeroPaddedMemoryIfNeeded(FRigVMBaseOp* InMemory) const
+	static void ZeroPaddedMemoryIfNeeded(FRigVMBaseOp* InMemory)
 	{
 		FRigVMSenaryOp* This = reinterpret_cast<FRigVMSenaryOp*>(InMemory);
 		RigVM::ZeroPaddedMemory(&This->OpCode, &This->ArgA);
@@ -661,7 +661,7 @@ enum class ERigVMCopyType : uint8
 
 // copy the content of one register to another
 USTRUCT()
-struct RIGVM_API FRigVMCopyOp : public FRigVMBaseOp
+struct FRigVMCopyOp : public FRigVMBaseOp
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -671,7 +671,6 @@ public:
 	: FRigVMBaseOp(ERigVMOpCode::Copy)
 	, Source()
 	, Target()
-	, NumBytes(0)
 	, RegisterType(ERigVMRegisterType::Invalid)
 	, CopyType(ERigVMCopyType::Default)
 	{
@@ -684,7 +683,6 @@ public:
 		: FRigVMBaseOp(ERigVMOpCode::Copy)
 		, Source(InSource)
 		, Target(InTarget)
-		, NumBytes(0)
 		, RegisterType(ERigVMRegisterType::Invalid)
 		, CopyType(ERigVMCopyType::Default)
 	{
@@ -704,26 +702,25 @@ public:
 
 	friend uint32 GetTypeHash(const FRigVMCopyOp& Op)
 	{
-		uint32 Hash = GetTypeHash((const FRigVMBaseOp&)Op);
+		uint32 Hash = GetTypeHash(static_cast<const FRigVMBaseOp&>(Op));
 		Hash = HashCombine(Hash, GetTypeHash(Op.Source));
 		Hash = HashCombine(Hash, GetTypeHash(Op.Target));
 		return Hash;
 	}
 
 private:
-	uint16 NumBytes;
 	ERigVMRegisterType RegisterType;
 	ERigVMCopyType CopyType;
 
 public:
-	void Serialize(FArchive& Ar);
+	UE_API void Serialize(FArchive& Ar);
 	friend FArchive& operator<<(FArchive& Ar, FRigVMCopyOp& P)
 	{
 		P.Serialize(Ar);
 		return Ar;
 	}
 
-	void ZeroPaddedMemoryIfNeeded(FRigVMBaseOp* InMemory) const
+	static void ZeroPaddedMemoryIfNeeded(FRigVMBaseOp* InMemory)
 	{
 		FRigVMCopyOp* This = reinterpret_cast<FRigVMCopyOp*>(InMemory);
 		RigVM::ZeroPaddedMemory(&This->OpCode, &This->Source);
@@ -736,7 +733,7 @@ public:
 
 // used for equals and not equals comparisons
 USTRUCT()
-struct RIGVM_API FRigVMComparisonOp : public FRigVMBaseOp
+struct FRigVMComparisonOp : public FRigVMBaseOp
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -759,9 +756,9 @@ struct RIGVM_API FRigVMComparisonOp : public FRigVMBaseOp
 		, B(InB)
 		, Result(InResult)
 	{
-		ensure(
-			uint8(InOpCode) == uint8(ERigVMOpCode::Equals) ||
-			uint8(InOpCode) == uint8(ERigVMOpCode::NotEquals)
+		check(
+			InOpCode == ERigVMOpCode::Equals ||
+			InOpCode == ERigVMOpCode::NotEquals
 			);
 	}
 
@@ -771,21 +768,21 @@ struct RIGVM_API FRigVMComparisonOp : public FRigVMBaseOp
 
 	friend uint32 GetTypeHash(const FRigVMComparisonOp& Op)
 	{
-		uint32 Hash = GetTypeHash((const FRigVMBaseOp&)Op);
+		uint32 Hash = GetTypeHash(static_cast<const FRigVMBaseOp&>(Op));
 		Hash = HashCombine(Hash, GetTypeHash(Op.A));
 		Hash = HashCombine(Hash, GetTypeHash(Op.B));
 		Hash = HashCombine(Hash, GetTypeHash(Op.Result));
 		return Hash;
 	}
 
-	void Serialize(FArchive& Ar);
+	UE_API void Serialize(FArchive& Ar);
 	friend FArchive& operator<<(FArchive& Ar, FRigVMComparisonOp& P)
 	{
 		P.Serialize(Ar);
 		return Ar;
 	}
 
-	void ZeroPaddedMemoryIfNeeded(FRigVMBaseOp* InMemory) const
+	static void ZeroPaddedMemoryIfNeeded(FRigVMBaseOp* InMemory)
 	{
 		FRigVMComparisonOp* This = reinterpret_cast<FRigVMComparisonOp*>(InMemory);
 		RigVM::ZeroPaddedMemory(&This->OpCode, &This->A);
@@ -799,7 +796,7 @@ struct RIGVM_API FRigVMComparisonOp : public FRigVMBaseOp
 // the instruction can be absolute, relative forward or relative backward
 // based on the opcode 
 USTRUCT()
-struct RIGVM_API FRigVMJumpOp : public FRigVMBaseOp
+struct FRigVMJumpOp : public FRigVMBaseOp
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -813,27 +810,27 @@ struct RIGVM_API FRigVMJumpOp : public FRigVMBaseOp
 	: FRigVMBaseOp(InOpCode)
 	, InstructionIndex(InInstructionIndex)
 	{
-		ensure(uint8(InOpCode) >= uint8(ERigVMOpCode::JumpAbsolute));
-		ensure(uint8(InOpCode) <= uint8(ERigVMOpCode::JumpBackward));
+		check(InOpCode >= ERigVMOpCode::JumpAbsolute);
+		check(InOpCode <= ERigVMOpCode::JumpBackward);
 	}
 
 	int32 InstructionIndex;
 
 	friend uint32 GetTypeHash(const FRigVMJumpOp& Op)
 	{
-		uint32 Hash = GetTypeHash((const FRigVMBaseOp&)Op);
+		uint32 Hash = GetTypeHash(static_cast<const FRigVMBaseOp&>(Op));
 		Hash = HashCombine(Hash, GetTypeHash(Op.InstructionIndex));
 		return Hash;
 	}
 
-	void Serialize(FArchive& Ar);
+	UE_API void Serialize(FArchive& Ar);
 	friend FArchive& operator<<(FArchive& Ar, FRigVMJumpOp& P)
 	{
 		P.Serialize(Ar);
 		return Ar;
 	}
 	
-	void ZeroPaddedMemoryIfNeeded(FRigVMBaseOp* InMemory) const
+	static void ZeroPaddedMemoryIfNeeded(FRigVMBaseOp* InMemory)
 	{
 		FRigVMJumpOp* This = reinterpret_cast<FRigVMJumpOp*>(InMemory);
 		RigVM::ZeroPaddedMemory(&This->OpCode, &This->InstructionIndex);
@@ -844,13 +841,12 @@ struct RIGVM_API FRigVMJumpOp : public FRigVMBaseOp
 // the instruction can be absolute, relative forward or relative backward
 // based on the opcode 
 USTRUCT()
-struct RIGVM_API FRigVMJumpIfOp : public FRigVMUnaryOp
+struct FRigVMJumpIfOp : public FRigVMUnaryOp
 {
 	GENERATED_USTRUCT_BODY()
 
 	FRigVMJumpIfOp()
-		: FRigVMUnaryOp()
-		, InstructionIndex(INDEX_NONE)
+		: InstructionIndex(INDEX_NONE)
 		, Condition(true)
 	{
 	}
@@ -860,8 +856,8 @@ struct RIGVM_API FRigVMJumpIfOp : public FRigVMUnaryOp
 		, InstructionIndex(InInstructionIndex)
 		, Condition(InCondition)
 	{
-		ensure(uint8(InOpCode) >= uint8(ERigVMOpCode::JumpAbsoluteIf));
-		ensure(uint8(InOpCode) <= uint8(ERigVMOpCode::JumpBackwardIf));
+		ensure(InOpCode >= ERigVMOpCode::JumpAbsoluteIf);
+		ensure(InOpCode <= ERigVMOpCode::JumpBackwardIf);
 	}
 
 	int32 InstructionIndex;
@@ -869,20 +865,20 @@ struct RIGVM_API FRigVMJumpIfOp : public FRigVMUnaryOp
 
 	friend uint32 GetTypeHash(const FRigVMJumpIfOp& Op)
 	{
-		uint32 Hash = GetTypeHash((const FRigVMUnaryOp&)Op);
+		uint32 Hash = GetTypeHash(static_cast<const FRigVMUnaryOp&>(Op));
 		Hash = HashCombine(Hash, GetTypeHash(Op.InstructionIndex));
 		Hash = HashCombine(Hash, GetTypeHash(Op.Condition));
 		return Hash;
 	}
 
-	void Serialize(FArchive& Ar);
+	UE_API void Serialize(FArchive& Ar);
 	friend FArchive& operator<<(FArchive& Ar, FRigVMJumpIfOp& P)
 	{
 		P.Serialize(Ar);
 		return Ar;
 	}
 	
-	void ZeroPaddedMemoryIfNeeded(FRigVMBaseOp* InMemory) const
+	static void ZeroPaddedMemoryIfNeeded(FRigVMBaseOp* InMemory)
 	{
 		FRigVMJumpIfOp* This = reinterpret_cast<FRigVMJumpIfOp*>(InMemory);
 		RigVM::ZeroPaddedMemory(&This->OpCode, &This->Arg);
@@ -893,11 +889,11 @@ struct RIGVM_API FRigVMJumpIfOp : public FRigVMUnaryOp
 
 // change the type of a register
 USTRUCT()
-struct RIGVM_API FRigVMChangeTypeOp : public FRigVMUnaryOp
+struct FRigVMChangeTypeOp : public FRigVMUnaryOp
 {
 	GENERATED_USTRUCT_BODY()
 
-	void Serialize(FArchive& Ar);
+	static UE_API void Serialize(FArchive& Ar);
 	friend FArchive& operator<<(FArchive& Ar, FRigVMChangeTypeOp& P)
 	{
 		P.Serialize(Ar);
@@ -907,7 +903,7 @@ struct RIGVM_API FRigVMChangeTypeOp : public FRigVMUnaryOp
 
 // invoke another entry
 USTRUCT()
-struct RIGVM_API FRigVMInvokeEntryOp : public FRigVMBaseOp
+struct FRigVMInvokeEntryOp : public FRigVMBaseOp
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -925,17 +921,17 @@ struct RIGVM_API FRigVMInvokeEntryOp : public FRigVMBaseOp
 
 	friend uint32 GetTypeHash(const FRigVMInvokeEntryOp& Op)
 	{
-		return HashCombine(GetTypeHash((const FRigVMBaseOp&)Op), GetTypeHash(Op.EntryName.ToString()));
+		return HashCombine(GetTypeHash(static_cast<const FRigVMBaseOp&>(Op)), GetTypeHash(Op.EntryName.ToString()));
 	}
 
-	void Serialize(FArchive& Ar);
+	UE_API void Serialize(FArchive& Ar);
 	friend FArchive& operator<<(FArchive& Ar, FRigVMInvokeEntryOp& P)
 	{
 		P.Serialize(Ar);
 		return Ar;
 	}
 
-	void ZeroPaddedMemoryIfNeeded(FRigVMBaseOp* InMemory) const
+	static void ZeroPaddedMemoryIfNeeded(FRigVMBaseOp* InMemory)
 	{
 		FRigVMInvokeEntryOp* This = reinterpret_cast<FRigVMInvokeEntryOp*>(InMemory);
 		RigVM::ZeroPaddedMemory(&This->OpCode, &This->EntryName);
@@ -944,7 +940,7 @@ struct RIGVM_API FRigVMInvokeEntryOp : public FRigVMBaseOp
 
 // jump into a branch based on a name argument
 USTRUCT()
-struct RIGVM_API FRigVMJumpToBranchOp : public FRigVMUnaryOp
+struct FRigVMJumpToBranchOp : public FRigVMUnaryOp
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -964,12 +960,12 @@ struct RIGVM_API FRigVMJumpToBranchOp : public FRigVMUnaryOp
 
 	friend uint32 GetTypeHash(const FRigVMJumpToBranchOp& Op)
 	{
-		uint32 Hash = GetTypeHash((const FRigVMBaseOp&)Op);
+		uint32 Hash = GetTypeHash(static_cast<const FRigVMBaseOp&>(Op));
 		Hash = HashCombine(Hash, GetTypeHash(Op.FirstBranchInfoIndex));
 		return Hash;
 	}
 
-	void Serialize(FArchive& Ar);
+	UE_API void Serialize(FArchive& Ar);
 	friend FArchive& operator<<(FArchive& Ar, FRigVMJumpToBranchOp& P)
 	{
 		P.Serialize(Ar);
@@ -979,7 +975,7 @@ struct RIGVM_API FRigVMJumpToBranchOp : public FRigVMUnaryOp
 
 // runs a set of instructions lazily
 USTRUCT()
-struct RIGVM_API FRigVMRunInstructionsOp : public FRigVMUnaryOp
+struct FRigVMRunInstructionsOp : public FRigVMUnaryOp
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -1002,13 +998,13 @@ struct RIGVM_API FRigVMRunInstructionsOp : public FRigVMUnaryOp
 
 	friend uint32 GetTypeHash(const FRigVMRunInstructionsOp& Op)
 	{
-		uint32 Hash = GetTypeHash((const FRigVMBaseOp&)Op);
+		uint32 Hash = GetTypeHash(static_cast<const FRigVMBaseOp&>(Op));
 		Hash = HashCombine(Hash, GetTypeHash(Op.StartInstruction));
 		Hash = HashCombine(Hash, GetTypeHash(Op.EndInstruction));
 		return Hash;
 	}
 
-	void Serialize(FArchive& Ar);
+	UE_API void Serialize(FArchive& Ar);
 	friend FArchive& operator<<(FArchive& Ar, FRigVMRunInstructionsOp& P)
 	{
 		P.Serialize(Ar);
@@ -1018,7 +1014,7 @@ struct RIGVM_API FRigVMRunInstructionsOp : public FRigVMUnaryOp
 
 // sets up a list of traits in the execute context
 USTRUCT()
-struct RIGVM_API FRigVMSetupTraitsOp : public FRigVMUnaryOp
+struct FRigVMSetupTraitsOp : public FRigVMUnaryOp
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -1038,11 +1034,11 @@ struct RIGVM_API FRigVMSetupTraitsOp : public FRigVMUnaryOp
  * a single instruction within the VM.
  */
 USTRUCT()
-struct RIGVM_API FRigVMInstruction
+struct FRigVMInstruction
 {
 	GENERATED_USTRUCT_BODY()
 
-	FRigVMInstruction(ERigVMOpCode InOpCode = ERigVMOpCode::Invalid, uint64 InByteCodeIndex = UINT64_MAX, uint8 InOperandAlignment = 0)
+	FRigVMInstruction(ERigVMOpCode InOpCode = ERigVMOpCode::Invalid, int32 InByteCodeIndex = INDEX_NONE, uint8 InOperandAlignment = 0)
 		: ByteCodeIndex(InByteCodeIndex)
 		, OpCode(InOpCode)
 		, OperandAlignment(InOperandAlignment)
@@ -1050,7 +1046,7 @@ struct RIGVM_API FRigVMInstruction
 	}
 
 	UPROPERTY()
-	uint64 ByteCodeIndex;
+	int32 ByteCodeIndex;
 
 	UPROPERTY()
 	ERigVMOpCode OpCode;
@@ -1065,19 +1061,19 @@ struct RIGVM_API FRigVMInstruction
  * each instruction's data.
  */
 USTRUCT()
-struct RIGVM_API FRigVMInstructionArray
+struct FRigVMInstructionArray
 {
 	GENERATED_USTRUCT_BODY()
 
 public:
 
-	FRigVMInstructionArray();
+	UE_API FRigVMInstructionArray();
 
 	// Resets the data structure and maintains all storage.
-	void Reset();
+	UE_API void Reset();
 
 	// Resets the data structure and removes all storage.
-	void Empty();
+	UE_API void Empty();
 
 	// Returns true if a given instruction index is valid.
 	bool IsValidIndex(int32 InIndex) const { return Instructions.IsValidIndex(InIndex); }
@@ -1094,7 +1090,7 @@ public:
 private:
 
 	// hide utility constructor
-	FRigVMInstructionArray(const FRigVMByteCode& InByteCode, bool bByteCodeIsAligned = true);
+	UE_API FRigVMInstructionArray(const FRigVMByteCode& InByteCode, bool bByteCodeIsAligned = true);
 
 	UPROPERTY()
 	TArray<FRigVMInstruction> Instructions;
@@ -1103,7 +1099,7 @@ private:
 };
 
 USTRUCT()
-struct RIGVM_API FRigVMByteCodeEntry
+struct FRigVMByteCodeEntry
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -1118,7 +1114,7 @@ struct RIGVM_API FRigVMByteCodeEntry
 	UPROPERTY()
 	int32 InstructionIndex;
 
-	FString GetSanitizedName() const;
+	UE_API FString GetSanitizedName() const;
 };
 
 /**
@@ -1128,17 +1124,17 @@ struct RIGVM_API FRigVMByteCodeEntry
  * use GetInstructions() to retrieve a FRigVMInstructionArray.
  */
 USTRUCT()
-struct RIGVM_API FRigVMByteCode
+struct FRigVMByteCode
 {
 	GENERATED_USTRUCT_BODY()
 
 public:
 
-	FRigVMByteCode();
+	UE_API FRigVMByteCode();
 
-	void Serialize(FArchive& Ar);
-	void Save(FArchive& Ar);
-	void Load(FArchive& Ar);
+	UE_API void Serialize(FArchive& Ar);
+	UE_API void Save(FArchive& Ar);
+	UE_API void Load(FArchive& Ar);
 	friend FArchive& operator<<(FArchive& Ar, FRigVMByteCode& P)
 	{
 		P.Serialize(Ar);
@@ -1146,16 +1142,16 @@ public:
 	}
 
 	// resets the container and maintains all memory
-	void Reset();
+	UE_API void Reset();
 
 	// resets the container and removes all memory
-	void Empty();
+	UE_API void Empty();
 
 	// returns a unique hash identifying this bytecode
-	uint32 GetByteCodeHash() const;
+	UE_API uint32 GetByteCodeHash() const;
 
 	// returns a unique hash for an operator at a given instruction index
-	uint32 GetOperatorHash(const FRigVMInstruction& InInstruction) const;
+	UE_API uint32 GetOperatorHash(const FRigVMInstruction& InInstruction) const;
 
 	// overload for GetTypeHash
 	friend uint32 GetTypeHash(const FRigVMByteCode& InByteCode)
@@ -1164,86 +1160,86 @@ public:
 	}
 	
 	// returns the number of instructions in this container
-	uint64 Num() const;
+	UE_API int32 Num() const;
 
 	// const accessor for a byte given its index
 	const uint8& operator[](int32 InIndex) const { return ByteCode[InIndex]; }
 
 	// returns the number of entries
-	uint64 NumEntries() const;
+	UE_API int32 NumEntries() const;
 
 	// returns the entry with a given index
-	const FRigVMByteCodeEntry& GetEntry(int32 InEntryIndex) const;
+	UE_API const FRigVMByteCodeEntry& GetEntry(int32 InEntryIndex) const;
 
 	// returns the index of an entry given a name or INDEX_NONE
-	int32 FindEntryIndex(const FName& InEntryName) const;
+	UE_API int32 FindEntryIndex(const FName& InEntryName) const;
 
 	// adds an execute operator given its function index operands
-	uint64 AddExecuteOp(uint16 InFunctionIndex, const FRigVMOperandArray& InOperands, const int32& StartPredicateIndex, const int32 PredicateCount);
+	UE_API int32 AddExecuteOp(int32 InFunctionIndex, const FRigVMOperandArray& InOperands, const int32 InStartPredicateIndex, const int32 InPredicateCount);
 	
 	// adds an execute operator given its function index operands
-	uint64 InlineFunction(const FRigVMByteCode* FunctionByteCode, const FRigVMOperandArray& InOperands);
+	UE_API int32 InlineFunction(const FRigVMByteCode* FunctionByteCode, const FRigVMOperandArray& InOperands);
 
 	// adds a zero operator to zero the memory of a given argument
-	uint64 AddZeroOp(const FRigVMOperand& InArg);
+	UE_API int32 AddZeroOp(const FRigVMOperand& InArg);
 
 	// adds a false operator to set a given argument to false
-	uint64 AddFalseOp(const FRigVMOperand& InArg);
+	UE_API int32 AddFalseOp(const FRigVMOperand& InArg);
 
 	// adds a true operator to set a given argument to true
-	uint64 AddTrueOp(const FRigVMOperand& InArg);
+	UE_API int32 AddTrueOp(const FRigVMOperand& InArg);
 
 	// adds a copy operator to copy the content of a source argument to a target argument
-	uint64 AddCopyOp(const FRigVMOperand& InSource, const FRigVMOperand& InTarget);
+	UE_API int32 AddCopyOp(const FRigVMOperand& InSource, const FRigVMOperand& InTarget);
 
 	// adds a copy operator to copy the content of a source argument to a target argument
-	uint64 AddCopyOp(const FRigVMCopyOp& InCopyOp);
+	UE_API int32 AddCopyOp(const FRigVMCopyOp& InCopyOp);
 
 	// adds an increment operator to increment a int32 argument
-	uint64 AddIncrementOp(const FRigVMOperand& InArg);
+	UE_API int32 AddIncrementOp(const FRigVMOperand& InArg);
 
 	// adds an decrement operator to decrement a int32 argument
-	uint64 AddDecrementOp(const FRigVMOperand& InArg);
+	UE_API int32 AddDecrementOp(const FRigVMOperand& InArg);
 
 	// adds an equals operator to store the comparison result of A and B into a Result argument
-	uint64 AddEqualsOp(const FRigVMOperand& InA, const FRigVMOperand& InB, const FRigVMOperand& InResult);
+	UE_API int32 AddEqualsOp(const FRigVMOperand& InA, const FRigVMOperand& InB, const FRigVMOperand& InResult);
 
 	// adds an not-equals operator to store the comparison result of A and B into a Result argument
-	uint64 AddNotEqualsOp(const FRigVMOperand& InA, const FRigVMOperand& InB, const FRigVMOperand& InResult);
+	UE_API int32 AddNotEqualsOp(const FRigVMOperand& InA, const FRigVMOperand& InB, const FRigVMOperand& InResult);
 
 	// adds an absolute, forward or backward jump operator
-	uint64 AddJumpOp(ERigVMOpCode InOpCode, uint16 InInstructionIndex);
+	UE_API int32 AddJumpOp(ERigVMOpCode InOpCode, int32 InInstructionIndex);
 
 	// adds an absolute, forward or backward jump operator based on a condition argument
-	uint64 AddJumpIfOp(ERigVMOpCode InOpCode, uint16 InInstructionIndex, const FRigVMOperand& InConditionArg, bool bJumpWhenConditionIs = false);
+	UE_API int32 AddJumpIfOp(ERigVMOpCode InOpCode, int32 InInstructionIndex, const FRigVMOperand& InConditionArg, bool bJumpWhenConditionIs = false);
 
 	// adds an exit operator to exit the execution loop
-	uint64 AddExitOp();
+	UE_API int32 AddExitOp();
 
 	// adds an operator to end the last memory slice
-	uint64 AddBeginBlockOp(FRigVMOperand InCountArg, FRigVMOperand InIndexArg);
+	UE_API int32 AddBeginBlockOp(FRigVMOperand InCountArg, FRigVMOperand InIndexArg);
 
 	// adds an operator to end the last memory slice
-	uint64 AddEndBlockOp();
+	UE_API int32 AddEndBlockOp();
 
 	// adds an invoke entry operator
-	uint64 AddInvokeEntryOp(const FName& InEntryName);
+	UE_API int32 AddInvokeEntryOp(const FName& InEntryName);
 
 	// adds a jump to branch operator
-	uint64 AddJumpToBranchOp(FRigVMOperand InBranchNameArg, int32 InFirstBranchInfoIndex);
+	UE_API int32 AddJumpToBranchOp(FRigVMOperand InBranchNameArg, int32 InFirstBranchInfoIndex);
 
 	// adds a run instructions op
-	uint64 AddRunInstructionsOp(FRigVMOperand InExecuteStateArg, int32 InStartInstruction, int32 InEndInstruction);
+	UE_API int32 AddRunInstructionsOp(FRigVMOperand InExecuteStateArg, int32 InStartInstruction, int32 InEndInstruction);
 
 	// adds a setup traits op
-	uint64 AddSetupTraitsOp(FRigVMOperand InTraitListArg);
+	UE_API int32 AddSetupTraitsOp(FRigVMOperand InTraitListArg);
 
 	// adds information about a branch for an instruction's argument
-	int32 AddBranchInfo(const FRigVMBranchInfo& InBranchInfo);
-	int32 AddBranchInfo(const FName& InBranchLabel, int32 InInstructionIndex, int32 InArgumentIndex, int32 InFirstBranchInstruction, int32 InLastBranchInstruction);
+	UE_API int32 AddBranchInfo(const FRigVMBranchInfo& InBranchInfo);
+	UE_API int32 AddBranchInfo(const FName& InBranchLabel, int32 InInstructionIndex, int32 InArgumentIndex, int32 InFirstBranchInstruction, int32 InLastBranchInstruction);
 
 	// adds information about a predicate branch for an instruction
-	int32 AddPredicateBranch(const FRigVMPredicateBranch& InPredicateBranch);
+	UE_API int32 AddPredicateBranch(const FRigVMPredicateBranch& InPredicateBranch);
 
 	// returns an instruction array for iterating over all operators
 	FRigVMInstructionArray GetInstructions() const
@@ -1252,21 +1248,21 @@ public:
 	}
 
 	// returns the opcode at a given byte index
-	ERigVMOpCode GetOpCodeAt(uint64 InByteCodeIndex) const
+	ERigVMOpCode GetOpCodeAt(int32 InByteCodeIndex) const
 	{
-		ensure(InByteCodeIndex >= 0 && InByteCodeIndex < ByteCode.Num());
-		return (ERigVMOpCode)ByteCode[InByteCodeIndex];
+		checkSlow(InByteCodeIndex >= 0 && InByteCodeIndex < ByteCode.Num());
+		return static_cast<ERigVMOpCode>(ByteCode[InByteCodeIndex]);
 	}
 
 	// returns the size of the operator in bytes at a given byte index
-	uint64 GetOpNumBytesAt(uint64 InByteCodeIndex, bool bIncludeOperands) const;
+	UE_API int32 GetOpNumBytesAt(int32 InByteCodeIndex, bool bIncludeOperands) const;
 
 	// returns an operator at a given byte code index
 	template<class OpType>
-	const OpType& GetOpAt(uint64 InByteCodeIndex) const
+	const OpType& GetOpAt(int32 InByteCodeIndex) const
 	{
-		ensure(InByteCodeIndex >= 0 && InByteCodeIndex <= ByteCode.Num() - sizeof(OpType));
-		return *(const OpType*)(ByteCode.GetData() + InByteCodeIndex);
+		checkSlow(InByteCodeIndex >= 0 && InByteCodeIndex <= ByteCode.Num() - sizeof(OpType));
+		return *reinterpret_cast<const OpType*>(ByteCode.GetData() + InByteCodeIndex);
 	}
 
 	// returns an operator for a given instruction
@@ -1278,10 +1274,10 @@ public:
 
 	// returns an operator at a given byte code index
 	template<class OpType>
-	OpType& GetOpAt(uint64 InByteCodeIndex)
+	OpType& GetOpAt(int32 InByteCodeIndex)
 	{
-		ensure(InByteCodeIndex >= 0 && InByteCodeIndex <= ByteCode.Num() - sizeof(OpType));
-		return *(OpType*)(ByteCode.GetData() + InByteCodeIndex);
+		checkSlow(InByteCodeIndex >= 0 && InByteCodeIndex <= ByteCode.Num() - sizeof(OpType));
+		return *reinterpret_cast<OpType*>(ByteCode.GetData() + InByteCodeIndex);
 	}
 
 	// returns an operator for a given instruction
@@ -1292,40 +1288,44 @@ public:
 	}
 
 	// returns a list of operands at a given byte code index
-	FRigVMOperandArray GetOperandsAt(uint64 InByteCodeIndex, uint16 InArgumentCount) const
+	FRigVMOperandArray GetOperandsAt(int32 InByteCodeIndex, int32 InArgumentCount) const
 	{
-		ensure(InByteCodeIndex >= 0 && InByteCodeIndex <= ByteCode.Num() - sizeof(FRigVMOperand) * InArgumentCount);
-		return FRigVMOperandArray((FRigVMOperand*)(ByteCode.GetData() + InByteCodeIndex), InArgumentCount);
+		if (InArgumentCount == 0)
+		{
+			return {};
+		}
+		
+		checkSlow(InByteCodeIndex >= 0 && InByteCodeIndex <= ByteCode.Num() - sizeof(FRigVMOperand) * InArgumentCount);
+		return FRigVMOperandArray(&GetOpAt<FRigVMOperand>(InByteCodeIndex), InArgumentCount);
 	}
 
 	// returns the operands for a given execute instruction
 	FRigVMOperandArray GetOperandsForExecuteOp(const FRigVMInstruction& InInstruction) const
 	{
-		uint64 ByteCodeIndex = InInstruction.ByteCodeIndex;
+		int32 ByteCodeIndex = InInstruction.ByteCodeIndex;
 		const FRigVMExecuteOp& ExecuteOp = GetOpAt<FRigVMExecuteOp>(ByteCodeIndex);
 		// if the bytecode is not aligned the OperandAlignment needs to be 0
-		ensure(bByteCodeIsAligned || InInstruction.OperandAlignment == 0);
-		ByteCodeIndex += sizeof(FRigVMExecuteOp) + (uint64)InInstruction.OperandAlignment;
+		check(bByteCodeIsAligned || InInstruction.OperandAlignment == 0);
+		ByteCodeIndex += sizeof(FRigVMExecuteOp) + InInstruction.OperandAlignment;
 		return GetOperandsAt(ByteCodeIndex, ExecuteOp.GetOperandCount());
 	}
 
 	// returns all of the operands for a given instruction
-	FRigVMOperandArray GetOperandsForOp(const FRigVMInstruction& InInstruction) const;
+	UE_API FRigVMOperandArray GetOperandsForOp(const FRigVMInstruction& InInstruction) const;
 
 	// returns the byte index of the first operand for this instructions
-	uint64 GetFirstOperandByteIndex(const FRigVMInstruction& InInstruction) const;
+	UE_API int32 GetFirstOperandByteIndex(const FRigVMInstruction& InInstruction) const;
 
 	// returns all of the operands for a given instruction
-	TArray<int32> GetInstructionsForOperand(const FRigVMOperand& InOperand) const;
+	UE_API TArray<int32> GetInstructionsForOperand(const FRigVMOperand& InOperand) const;
 
 	// returns true if the operator in question is used by multiple instructions
 	bool IsOperandShared(const FRigVMOperand& InOperand) const { return GetInstructionsForOperand(InOperand).Num() > 1; }
 
 	// returns the raw data of the byte code
-	const TArrayView<const uint8> GetByteCode() const
+	TConstArrayView<uint8> GetByteCode() const
 	{
-		const uint8* Data = ByteCode.GetData();
-		return TArrayView<const uint8>((uint8*)Data, ByteCode.Num());
+		return {ByteCode.GetData(), ByteCode.Num()};
 	}
 
 	// returns the statistics information
@@ -1333,7 +1333,7 @@ public:
 	{
 		FRigVMByteCodeStatistics Statistics;
 		Statistics.InstructionCount = GetInstructions().Num();
-		Statistics.DataBytes = ByteCode.GetAllocatedSize();
+		Statistics.DataBytes = static_cast<int32>(ByteCode.GetAllocatedSize());
 		return Statistics;
 	}
 
@@ -1341,64 +1341,64 @@ public:
 	int32 GetNumInstructions() const { return NumInstructions; }
 
 	// returns the alignment for an operator given its opcode
-	uint64 GetOpAlignment(ERigVMOpCode InOpCode) const;
+	static UE_API int32 GetOpAlignment(ERigVMOpCode InOpCode);
 
 	// returns the alignment for an operand
-	uint64 GetOperandAlignment() const;
+	static UE_API int32 GetOperandAlignment();
 
-	FString DumpToText() const;
+	UE_API FString DumpToText() const;
 
-	bool HasPublicContextPathName() const
+	bool HasPublicContextAssetPath() const
 	{
-		return bHasPublicContextPathName;
+		return bHasPublicContextAssetPath;
 	}
 
-	const FString& GetPublicContextPathName() const
+	const FTopLevelAssetPath& GetPublicContextAssetPath() const
 	{
-		return PublicContextPathName;
+		return PublicContextAssetPath;
 	}
 
-	void SetPublicContextPathName(const FString& InPublicContextPathName)
+	void SetPublicContextAssetPath(const FTopLevelAssetPath& InPublicContextAssetPath)
 	{
-		PublicContextPathName = InPublicContextPathName;
-		bHasPublicContextPathName = true;
+		PublicContextAssetPath = InPublicContextAssetPath;
+		bHasPublicContextAssetPath = true;
 	}
 
 #if WITH_EDITOR
 
 	// returns the subject which was used to inject a given instruction
-	UObject* GetSubjectForInstruction(int32 InInstructionIndex) const;
+	UE_API UObject* GetSubjectForInstruction(int32 InInstructionIndex) const;
 
 	// returns the first hit instruction index for a given subject (or INDEX_NONE)
-	int32 GetFirstInstructionIndexForSubject(UObject* InSubject) const;
+	UE_API int32 GetFirstInstructionIndexForSubject(UObject* InSubject) const;
 
 	// returns all found instruction indices for a given subject
-	const TArray<int32>& GetAllInstructionIndicesForSubject(UObject* InSubject) const;
+	UE_API const TArray<int32>& GetAllInstructionIndicesForSubject(UObject* InSubject) const;
 
 	// returns the callpath which was used to inject a given instruction
-	FString GetCallPathForInstruction(int32 InInstructionIndex) const;
+	UE_API FString GetCallPathForInstruction(int32 InInstructionIndex) const;
 
 	// returns the first hit instruction index for a given callpath (or INDEX_NONE)
-	int32 GetFirstInstructionIndexForCallPath(const FString& InCallPath, bool bStartsWith = false, bool bEndsWith = false) const;
+	UE_API int32 GetFirstInstructionIndexForCallPath(const FString& InCallPath, bool bStartsWith = false, bool bEndsWith = false) const;
 
 	// returns all found instruction indices for a given callpath
-	TArray<int32> GetAllInstructionIndicesForCallPath(const FString& InCallPath, bool bStartsWith = false, bool bEndsWith = false) const;
+	UE_API TArray<int32> GetAllInstructionIndicesForCallPath(const FString& InCallPath, bool bStartsWith = false, bool bEndsWith = false) const;
 
 	// returns the first hit instruction index for a given callpath (or INDEX_NONE)
-	int32 GetFirstInstructionIndexForCallstack(const TArray<TWeakObjectPtr<UObject>>& InCallstack) const;
+	UE_API int32 GetFirstInstructionIndexForCallstack(const TArray<TWeakObjectPtr<UObject>>& InCallstack) const;
 
 	// returns all found instruction indices for a given callpath
-	const TArray<int32>& GetAllInstructionIndicesForCallstack(const TArray<TWeakObjectPtr<UObject>>& InCallstack) const;
+	UE_API const TArray<int32>& GetAllInstructionIndicesForCallstack(const TArray<TWeakObjectPtr<UObject>>& InCallstack) const;
 
 	// returns the callstack which was used to inject a given instruction
-	const TArray<TWeakObjectPtr<UObject>>* GetCallstackForInstruction(int32 InInstructionIndex) const;
+	UE_API const TArray<TWeakObjectPtr<UObject>>* GetCallstackForInstruction(int32 InInstructionIndex) const;
 
 	// returns the callstack hash which was used to inject a given instruction
-	uint32 GetCallstackHashForInstruction(int32 InInstructionIndex) const;
+	UE_API uint32 GetCallstackHashForInstruction(int32 InInstructionIndex) const;
 
 	// computes a hash for a given callstack
-	static uint32 GetCallstackHash(const TArray<TWeakObjectPtr<UObject>>& InCallstack);
-	static uint32 GetCallstackHash(const TArrayView<TWeakObjectPtr<UObject> const>& InCallstack);
+	static UE_API uint32 GetCallstackHash(const TArray<TWeakObjectPtr<UObject>>& InCallstack);
+	static UE_API uint32 GetCallstackHash(const TArrayView<TWeakObjectPtr<UObject> const>& InCallstack);
 
 	// returns the input operands of a given instruction
 	FRigVMOperandArray GetInputOperands(int32 InInstructionIndex) const
@@ -1407,7 +1407,7 @@ public:
 		{
 			if(InputOperandsPerInstruction[InInstructionIndex].Num() > 0)
 			{
-				return FRigVMOperandArray((FRigVMOperand*)(InputOperandsPerInstruction[InInstructionIndex].GetData()), InputOperandsPerInstruction[InInstructionIndex].Num());
+				return FRigVMOperandArray(const_cast<FRigVMOperand*>(InputOperandsPerInstruction[InInstructionIndex].GetData()), InputOperandsPerInstruction[InInstructionIndex].Num());
 			}
 		}
 		return FRigVMOperandArray();
@@ -1420,21 +1420,21 @@ public:
 		{
 			if(OutputOperandsPerInstruction[InInstructionIndex].Num() > 0)
 			{
-				return FRigVMOperandArray((FRigVMOperand*)(OutputOperandsPerInstruction[InInstructionIndex].GetData()), OutputOperandsPerInstruction[InInstructionIndex].Num());
+				return FRigVMOperandArray(const_cast<FRigVMOperand*>(OutputOperandsPerInstruction[InInstructionIndex].GetData()), OutputOperandsPerInstruction[InInstructionIndex].Num());
 			}
 		}
 		return FRigVMOperandArray();
 	}
 
-	void SetOperandsForInstruction(int32 InInstructionIndex, const FRigVMOperandArray& InputOperands, const FRigVMOperandArray& OutputOperands);
+	UE_API void SetOperandsForInstruction(int32 InInstructionIndex, const FRigVMOperandArray& InputOperands, const FRigVMOperandArray& OutputOperands);
 
 #endif
 
 	// returns the traits for the provided memory
-	TMap<int32, TArray<FRigVMTraitScope>> GetTraits(FRigVMMemoryStorageStruct& InLiteralMemory, FRigVMMemoryStorageStruct& InWorkMemory, const UScriptStruct* InScriptStruct = nullptr) const;
+	UE_API TMap<int32, TArray<FRigVMTraitScope>> GetTraits(FRigVMMemoryStorageStruct& InLiteralMemory, FRigVMMemoryStorageStruct& InWorkMemory, const UScriptStruct* InScriptStruct = nullptr) const;
 
 	// returns the traits for the provided memory and any additional memory handles
-	TMap<int32, TArray<FRigVMTraitScope>> GetTraits(FRigVMMemoryStorageStruct& InLiteralMemory, FRigVMMemoryStorageStruct& InWorkMemory, TArray<FRigVMMemoryHandle>& OutAdditionalMemoryHandles, const UScriptStruct* InScriptStruct = nullptr) const;
+	UE_API TMap<int32, TArray<FRigVMTraitScope>> GetTraits(FRigVMMemoryStorageStruct& InLiteralMemory, FRigVMMemoryStorageStruct& InWorkMemory, TArray<FRigVMMemoryHandle>& OutAdditionalMemoryHandles, const UScriptStruct* InScriptStruct = nullptr) const;
 	
 	// returns the traits of a given type for the provided memory
 	template<typename T>
@@ -1451,10 +1451,10 @@ public:
 	}
 
 	// returns the traits for the provided memory for a single instruction
-	TArray<FRigVMTraitScope> GetTraitsForInstruction(const FRigVMInstruction& InInstruction, FRigVMMemoryStorageStruct& InLiteralMemory, FRigVMMemoryStorageStruct& InWorkMemory, const UScriptStruct* InScriptStruct = nullptr) const;
+	UE_API TArray<FRigVMTraitScope> GetTraitsForInstruction(const FRigVMInstruction& InInstruction, FRigVMMemoryStorageStruct& InLiteralMemory, FRigVMMemoryStorageStruct& InWorkMemory, const UScriptStruct* InScriptStruct = nullptr) const;
 
 	// returns the traits for the provided memory for a single instruction and any additional memory handles
-	TArray<FRigVMTraitScope> GetTraitsForInstruction(const FRigVMInstruction& InInstruction, FRigVMMemoryStorageStruct& InLiteralMemory, FRigVMMemoryStorageStruct& InWorkMemory, TArray<FRigVMMemoryHandle>& OutAdditionalMemoryHandles, const UScriptStruct* InScriptStruct = nullptr) const;
+	UE_API TArray<FRigVMTraitScope> GetTraitsForInstruction(const FRigVMInstruction& InInstruction, FRigVMMemoryStorageStruct& InLiteralMemory, FRigVMMemoryStorageStruct& InWorkMemory, TArray<FRigVMMemoryHandle>& OutAdditionalMemoryHandles, const UScriptStruct* InScriptStruct = nullptr) const;
 
 	// returns the traits of a given type for the provided memory for a single instruction
 	template<typename T>
@@ -1473,7 +1473,7 @@ public:
 private:
 
 	template<class OpType>
-	uint64 AddOp(const OpType& InOp)
+	int32 AddOp(const OpType& InOp)
 	{
 		check(
 			(InOp.OpCode > ERigVMOpCode::Execute_64_Operands) && 
@@ -1481,7 +1481,7 @@ private:
 			(InOp.OpCode < ERigVMOpCode::Invalid) 
 		);
 		
-		const uint64 ByteIndex = (uint64)ByteCode.AddZeroed(sizeof(OpType));
+		const int32 ByteIndex = ByteCode.AddZeroed(sizeof(OpType));
 		uint8* Pointer = &ByteCode[ByteIndex];
 		FMemory::Memcpy(Pointer, &InOp, sizeof(OpType));
 		InOp.ZeroPaddedMemoryIfNeeded(reinterpret_cast<OpType*>(Pointer));
@@ -1489,7 +1489,7 @@ private:
 		return ByteIndex;
 	}
 
-	void AlignByteCode();
+	UE_API void AlignByteCode();
 
 	// memory for all instructions
 	UPROPERTY()
@@ -1515,8 +1515,8 @@ private:
 
 #if WITH_EDITOR
 
-	void SetSubject(int32 InInstructionIndex, const FString& InCallPath, const TArray<TWeakObjectPtr<UObject>>& InCallstack);
-	void AddInstructionForSubject(UObject* InSubject, int32 InInstructionIndex);
+	UE_API void SetSubject(int32 InInstructionIndex, const FString& InCallPath, const TArray<TWeakObjectPtr<UObject>>& InCallstack);
+	UE_API void AddInstructionForSubject(UObject* InSubject, int32 InInstructionIndex);
 
 #endif
 
@@ -1533,17 +1533,17 @@ private:
 	TArray<FRigVMPredicateBranch> PredicateBranches;
 
 	UPROPERTY()
-	FString PublicContextPathName;
+	FTopLevelAssetPath PublicContextAssetPath;
 
-	const FRigVMBranchInfo* GetBranchInfo(const FRigVMBranchInfoKey& InBranchInfoKey) const;
+	UE_API const FRigVMBranchInfo* GetBranchInfo(const FRigVMBranchInfoKey& InBranchInfoKey) const;
 	mutable TMap<FRigVMBranchInfoKey, const FRigVMBranchInfo*> BranchInfoLookup;
 
 	// if this is set to true the stored bytecode is aligned / padded
 	bool bByteCodeIsAligned;
 	// If the serialization has loaded a PublicContextPathName, so we check on new versions and skip check on older
-	bool bHasPublicContextPathName = false;
+	bool bHasPublicContextAssetPath = false;
 
-	static TArray<int32> EmptyInstructionIndices;
+	static UE_API TArray<int32> EmptyInstructionIndices;
 
 	friend class URigVMCompiler;
 	friend class FRigVMByteCodeTest;
@@ -1551,3 +1551,5 @@ private:
 	friend class URigVM;
 	friend struct FRigVMCodeGenerator;
 };
+
+#undef UE_API

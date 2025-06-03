@@ -12,6 +12,7 @@
 #include "UObject/OverridableManager.h"
 
 #if WITH_EDITORONLY_DATA
+#include "UObject/InstanceDataObjectUtils.h"
 #include "Serialization/PropertyLocalizationDataGathering.h"
 #include "StructUtils/InstancedStruct.h"
 #endif	// WITH_EDITORONLY_DATA
@@ -133,20 +134,12 @@ FObjectInstancingGraph::FObjectInstancingGraph(bool bDisableInstancing)
 }
 
 FObjectInstancingGraph::FObjectInstancingGraph(EObjectInstancingGraphOptions InOptions)
-	: SourceRoot(nullptr)
-	, DestinationRoot(nullptr)
-	, InstancingOptions(InOptions)
-	, bCreatingArchetype(false)
-	, bLoadingObject(false)
+	: InstancingOptions(InOptions)
 {
 }
 
 FObjectInstancingGraph::FObjectInstancingGraph( UObject* DestinationSubobjectRoot, EObjectInstancingGraphOptions InOptions)
-	: SourceRoot(nullptr)
-	, DestinationRoot(nullptr)
-	, InstancingOptions(InOptions)
-	, bCreatingArchetype(false)
-	, bLoadingObject(false)
+	: InstancingOptions(InOptions)
 {
 	SetDestinationRoot(DestinationSubobjectRoot);
 }
@@ -171,6 +164,27 @@ void FObjectInstancingGraph::SetDestinationRoot(UObject* DestinationSubobjectRoo
 		//they should always have been created from the correct up-to-date template already.
 		bCreatingArchetype = false;
 	}
+
+	// If the destination root's underlying type should use dynamic instancing, enable it for this object graph.
+	if (DestinationSubobjectRoot->GetClass()->ShouldUseDynamicSubobjectInstancing())
+	{
+		bCanUseDynamicInstancing = true;
+	}
+
+	#if WITH_EDITORONLY_DATA
+	if (UE::IsInstanceDataObject(DestinationRoot))
+	{
+		const UClass* DestinationRootClass = DestinationRoot->GetClass();
+
+		for (const FProperty* Property = DestinationRootClass->RefLink; Property; Property = Property->NextRef)
+		{
+			if (UE::IsPropertyLoose(Property))
+			{
+				AddPropertyToSubobjectExclusionList(Property);
+			}
+		}
+	}
+	#endif
 }
 
 UObject* FObjectInstancingGraph::GetDestinationObject(UObject* SourceObject)
@@ -207,7 +221,7 @@ UObject* FObjectInstancingGraph::GetInstancedSubobject( UObject* SourceSubobject
 		if ( bShouldInstance )
 		{
 			// If the CurrentValue is within the SourceRoot, lets use it to instantiate as it must have come from the merge result of the serialization
-			const bool bIsInstantiatingSubObjectForOverridableSerialization = SourceSubobject && FOverridableManager::Get().NeedSubObjectTemplateInstantiation(*SourceSubobject);
+			const bool bIsInstantiatingSubObjectForOverridableSerialization = SourceSubobject && FOverridableManager::Get().NeedSubObjectTemplateInstantiation(SourceSubobject);
 			if (bIsInstantiatingSubObjectForOverridableSerialization && SourceSubobject != CurrentValue && CurrentValue->IsIn(SourceRoot))
 			{
 				SourceSubobject = CurrentValue;
@@ -262,6 +276,30 @@ UObject* FObjectInstancingGraph::GetInstancedSubobject( UObject* SourceSubobject
 
 							FName SubobjectName = SourceSubobject->GetFName();
 
+							// If a property serialized a reference to an instanced subobject and it is not type-compatible with the default value that the
+							// serializing (owner) object should be referencing at this point on load, the serialized object needs to be verified against
+							// the value the instancing graph will use during subobject instancing, which gets deferred until PostLoadSubobjects() on load.
+							if (IsLoadingObject()
+								&& CurrentValue == SourceSubobject
+								&& FOverridableManager::Get().IsEnabled(SubobjectOuter)
+								&& SubobjectOuter->GetClass()->HasAnyClassFlags(CLASS_CompiledFromBlueprint))
+							{
+								// Look for an existing instance with the same name at the outer scope. If we find one, we can infer that it's a subobject
+								// that has not been explicitly overridden, but that was serialized on save as a default-instanced subobject. In that case,
+								// we need to check the object's type against the type that we're about to instance below. If there's a mismatch, rename
+								// the existing object out of the way, as subobject recycling will assert in that case. Any serialized data will be lost.
+								UObject* ExistingObject = StaticFindObjectFast(nullptr, SubobjectOuter, SubobjectName);
+								if (ExistingObject
+									&& !ExistingObject->GetClass()->IsChildOf(SourceSubobject->GetClass()))
+								{
+									// Keep the existing base name and scope in case some other property was overridden and serialized this reference.
+									// If nothing else winds up referencing this object after load, the export will be garbage collected (which would
+									// happen whether or not we renamed the object below - that is being done in order to free up the name for instancing).
+									FName NewName = MakeUniqueObjectName(SubobjectOuter, ExistingObject->GetClass(), SubobjectName);
+									ExistingObject->Rename(*NewName.ToString(), nullptr, REN_DoNotDirty | REN_NonTransactional | REN_DontCreateRedirectors);
+								}
+							}
+
 							// Don't search for the existing subobjects on Blueprint-generated classes. What we'll find is a subobject
 							// created by the constructor which may not have all of its fields initialized to the correct value (which
 							// should be coming from a blueprint).
@@ -279,8 +317,12 @@ UObject* FObjectInstancingGraph::GetInstancedSubobject( UObject* SourceSubobject
 
 							if (!InstancedSubobject)
 							{
+								// use dynamic instancing if necessary
+								const UClass* SubobjectClass = SourceSubobject->GetClass();
+								TGuardValue<bool> UseDynamicInstancing(bCanUseDynamicInstancing, SubobjectClass->ShouldUseDynamicSubobjectInstancing());
+
 								// finally, create the subobject instance
-								FStaticConstructObjectParameters Params(SourceSubobject->GetClass());
+								FStaticConstructObjectParameters Params(SubobjectClass);
 								Params.Outer = SubobjectOuter;
 								Params.Name = SubobjectName;
 								Params.SetFlags = SubobjectOuter->GetMaskedFlags(RF_PropagateToSubObjects);
@@ -324,17 +366,38 @@ UObject* FObjectInstancingGraph::GetInstancedSubobject( UObject* SourceSubobject
 }
 
 
-UObject* FObjectInstancingGraph::InstancePropertyValue(UObject* SubObjectTemplate, UObject* CurrentValue, UObject* Owner, EInstancePropertyValueFlags Flags)
+UObject* FObjectInstancingGraph::InstancePropertyValue(UObject* SubObjectTemplate, TNotNull<UObject*> CurrentValue, TNotNull<UObject*> Owner, EInstancePropertyValueFlags Flags)
 {
 	bool bCausesInstancing   = !!(Flags & EInstancePropertyValueFlags::CausesInstancing);
 	bool bAllowSelfReference = !!(Flags & EInstancePropertyValueFlags::AllowSelfReference);
 
-	checkf(CurrentValue, TEXT("Null object value encountered while trying to instance subobject of %s. Instanced object properties are never expected to be null (template: %s)."), 
-		*GetFullNameSafe(Owner), *GetNameSafe(SubObjectTemplate));
-
 	if (CurrentValue->GetClass()->HasAnyClassFlags(CLASS_DefaultToInstanced))
 	{
 		bCausesInstancing = true; // these are always instanced no matter what
+	}
+	else if (!bCausesInstancing && bCanUseDynamicInstancing)
+	{
+		// Dynamic instancing means that we'll analyze the current value to determine how instancing should proceed. At
+		// construction time for example, the current value will have been initialized to the value from the default data
+		// object, so in that case we'll compare that value against the owner's archetype to see if it should be instanced.
+		if (CurrentValue == SourceRoot)
+		{
+			// In this case, the current value was initialized to reference the source graph's root. The instancing
+			// graph will already contain the mapping from the archetype source to the root instance, so we'll allow
+			// instancing to proceed, where it will resolve the archetype and return the current root as the new value.
+			bAllowSelfReference = true;
+
+			// Must also set the flag here b/c it's required later on (unlike the instancing flag)
+			Flags |= EInstancePropertyValueFlags::AllowSelfReference;
+		}
+		else if (CurrentValue->IsIn(SourceRoot))
+		{
+			// In this case, the current value was initialized from the default data to reference an archetype that's
+			// exists within the source object graph. The instancing graph may not yet contain a mapping for this
+			// archetype, so we allow instancing to proceed, where it will either construct a new instance under the
+			// current owner, or return a reference to the instance that was already created for the source archetype.
+			bCausesInstancing = true;
+		}
 	}
 
 	if (!IsSubobjectInstancingEnabled() || // if instancing is off
@@ -355,7 +418,7 @@ UObject* FObjectInstancingGraph::InstancePropertyValue(UObject* SubObjectTemplat
 	// if the object we're instancing the subobjects for (Owner) has the current subobject's outer in its archetype chain, and its archetype has a nullptr value
 	// for this subobject property it means that the archetype didn't instance its subobject, so we shouldn't either.
 
-	if (SubObjectTemplate == nullptr && (Owner != nullptr && Owner->IsBasedOnArchetype(CurrentValue->GetOuter())))
+	if (SubObjectTemplate == nullptr && Owner->IsBasedOnArchetype(CurrentValue->GetOuter()))
 	{
 		NewValue = nullptr;
 	}

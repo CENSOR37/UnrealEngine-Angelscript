@@ -132,8 +132,6 @@ struct FDataflowConnection
 	GENERATED_USTRUCT_BODY()
 
 protected:
-	FName Type;
-	FName Name;
 	FDataflowNode* OwningNode = nullptr;
 	const FProperty* Property = nullptr;
 	FGuid  Guid;
@@ -145,10 +143,25 @@ protected:
 	bool bCanHidePin:1 = false;
 	bool bPinIsHidden:1 = false;
 
+private:
+	FName OriginalType;
+	FName Type;
+	FName Name;
+
+	/** Lock the type from being changed */
+	bool bLockType:1 = false;
+
+	// Name of the group dependecy the connection is part of 
+	// This applies to anytype connections
+	// All other connection with the same group will inherit type from each other
+	FName TypeDependencyGroup;
+
 	friend struct FDataflowNode;
 	friend class UE::Dataflow::FGraph;
 
 protected:
+	DATAFLOWCORE_API void SetTypeInternal(FName NewType);
+
 	DATAFLOWCORE_API bool IsOwningNodeEnabled() const;
 
 	/** this should only be used for serialization */
@@ -157,7 +170,7 @@ protected:
 	/** this should only be used for serialization - for support of old simple TArray types*/
 	DATAFLOWCORE_API void ForceSimpleType(FName InType);
 	DATAFLOWCORE_API void FixAndPropagateType();
-	DATAFLOWCORE_API virtual void FixAndPropagateType(FName InType) { ensure(false); }
+	virtual void FixAndPropagateType(FName InType) { ensure(false); }
 
 	/** 
 	* returns true is the parameter type is an extension of the current type 
@@ -165,11 +178,18 @@ protected:
 	*/
 	DATAFLOWCORE_API bool IsExtendedType(FName InType) const;
 
-	/** 
-	* Set the concrete type of an anytype connection 
-	* @return true if the typewas effectivelly changed
+	/**
+	* reset the output to its original type 
+	* no-op for non enytypes types
+	* Anytypes connection will fail if it is already connected or has connected type dependencies
+	* @return true if the change was made 
 	*/
-	DATAFLOWCORE_API bool SetConcreteType(FName InType);
+	DATAFLOWCORE_API bool ResetToOriginalType();
+
+	/* Rename the connection */
+	DATAFLOWCORE_API void Rename(FName NewName);
+
+	DATAFLOWCORE_API void ForceTypeDependencyGroup(FName InTypeDependencyGroup);
 
 public:
 	FDataflowConnection() {};
@@ -199,7 +219,30 @@ public:
 		return UE::Dataflow::FConnectionKey(GetOffset(), GetContainerIndex(), GetContainerElementOffset());
 	}
 
+	/**
+	* Set the concrete type of an anytype connection
+	* Changing the type may fail or assert if :
+	*	- the connection is connected to another one, 
+	*	- the type is incompatible with the original type 
+	*	- the type has any type dependencies connected
+	*	- the type is locked ( see LockType() )
+	* (see IsSafeToTryChangingType)
+	* @return true if the type was effectivelly changed
+	*/
+	DATAFLOWCORE_API bool SetConcreteType(FName InType);
+
+	void LockType() { bLockType = true; }
+	void UnlockType() { bLockType = false; }
+	bool IsTypeLocked() const { return bLockType; }
+
 	FName GetType() const { return Type; }
+	FName GetOriginalType() const { return OriginalType; }
+
+	template <typename T>
+	bool IsType() const
+	{
+		return Type == UE::Dataflow::GetTypeName<T>();
+	}
 
 	FGuid GetGuid() const { return Guid; }
 	void SetGuid(FGuid InGuid) { Guid = InGuid; }
@@ -210,14 +253,29 @@ public:
 	virtual void* RealAddress() const { ensure(OwningNode);  return (void*)((size_t)OwningNode + (size_t)GetOffset()); };
 	UE::Dataflow::FContextCacheKey CacheKey() const { return GetTypeHash(Guid); };
 
+	/* 
+	* check is this connection can chage type 
+	* case where it cannot are : 
+	*	it is already connected
+	*	it has copnnected type dependencies
+	*/
+	DATAFLOWCORE_API bool IsSafeToTryChangingType() const;
+
+	virtual bool IsConnected() const { return false; }
 	virtual bool AddConnection(FDataflowConnection* In) { return false; };
 	virtual bool RemoveConnection(FDataflowConnection* In) { return false; }
+	virtual void GetConnections(TArray<FDataflowConnection*>& OutConnections) const {};
 
-	DATAFLOWCORE_API bool IsAnyType() const { return bIsAnyType; }
+	bool IsAnyType() const { return bIsAnyType; }
 	DATAFLOWCORE_API static bool IsAnyType(const FName& InType);
-	DATAFLOWCORE_API bool HasConcreteType() const { return bHasConcreteType; }
+	bool HasConcreteType() const { return bHasConcreteType; }
 	DATAFLOWCORE_API void SetTypePolicy(IDataflowTypePolicy* InTypePolicy);
 	DATAFLOWCORE_API bool SupportsType(FName InType) const;
+
+	DATAFLOWCORE_API FDataflowConnection& SetTypeDependencyGroup(FName DependencyGroupName);
+	FName GetTypeDependencyGroup() const { return TypeDependencyGroup;	}
+
+	DATAFLOWCORE_API bool IsAnytypeDependencyConnected() const;
 
 	template<class T>
 	bool IsA(const T* InVar) const
@@ -239,6 +297,13 @@ public:
 		bPinIsHidden = bInPinIsHidden;
 		return *this;
 	}
+
+	/**
+	* extract the type name from a FProperty 
+	* this method make sure the resulting typename is consistent with Dataflow standard where there's no space in the name
+	* for example FProperty returns : "TArray<TObjectPtr<UObject> >" but dataflow compatible typename is "TArray<TObjectPtr<UObject>>"
+	*/
+	DATAFLOWCORE_API static FName GetTypeNameFromProperty(const FProperty* Property);
 
 private:
 	void InitFromType();

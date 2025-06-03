@@ -181,8 +181,8 @@ namespace HordeAgent
 			services.AddHorde(options =>
 			{
 				options.ServerUrl = serverProfile.Url;
-				options.AccessToken = serverProfile.Token;
-				options.AllowAuthPrompt = false;
+				options.AccessToken = serverProfile.GetAuthToken();
+				options.AllowAuthPrompt = serverProfile.UseInteractiveAuth;
 				options.BackendCache.CacheDir = DirectoryReference.Combine(settings.WorkingDir, "Saved", "Bundles").FullName;
 				options.BackendCache.MaxSize = settings.BundleCacheSize * 1024 * 1024;
 			});
@@ -205,6 +205,8 @@ namespace HordeAgent
 			services.AddSingleton<JobHandlerFactory>();
 			services.AddSingleton<StatusService>();
 			services.AddHostedService<StatusService>(sp => sp.GetRequiredService<StatusService>());
+			services.AddSingleton<ManagementService>();
+			services.AddHostedService<ManagementService>(sp => sp.GetRequiredService<ManagementService>());
 
 			services.AddSingleton<LeaseHandlerFactory, ComputeHandlerFactory>();
 			services.AddSingleton<LeaseHandlerFactory, ConformHandlerFactory>();
@@ -237,16 +239,20 @@ namespace HordeAgent
 
 		static ISystemMetrics CreateSystemMetrics(DirectoryReference workingDir, ILogger logger)
 		{
-			if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+			try
 			{
-				try
+				if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
 				{
 					return new WindowsSystemMetrics(workingDir);
 				}
-				catch (Exception e)
+				if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
 				{
-					logger.LogError(e, "Unable to initialize system metric collector for telemetry. Disabling. Reason: {Message}", e.Message);
+					return new LinuxSystemMetrics(workingDir);
 				}
+			}
+			catch (Exception e)
+			{
+				logger.LogError(e, "Unable to initialize system metric collector for telemetry. Disabling. Reason: {Message}", e.Message);
 			}
 			return new DefaultSystemMetrics();
 		}

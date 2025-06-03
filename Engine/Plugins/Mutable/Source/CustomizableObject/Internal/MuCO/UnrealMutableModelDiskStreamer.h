@@ -14,16 +14,19 @@ class IAsyncReadFileHandle;
 class IAsyncReadRequest;
 class IBulkDataIORequest;
 class UCustomizableObject;
-namespace mu { class Model; }
+namespace mu {
+	class FModel;
+	enum class EDataType : uint8;
+}
 struct FMutableStreamableBlock;
 
-class UnrealMutableInputStream : public mu::InputStream
+class FUnrealMutableInputStream : public mu::FInputStream
 {
 public:
 
-	UnrealMutableInputStream(FArchive& ar);
+	FUnrealMutableInputStream(FArchive& ar);
 
-	// mu::InputStream interface
+	// mu::FInputStream interface
 	void Read(void* pData, uint64 size) override;
 
 private:
@@ -32,37 +35,38 @@ private:
 
 
 // Implementation of a mutable streamer using bulk storage.
-class CUSTOMIZABLEOBJECT_API FUnrealMutableModelBulkReader : public mu::ModelReader
+class FUnrealMutableModelBulkReader : public mu::FModelReader
 {
 public:
 	// 
-	~FUnrealMutableModelBulkReader();
+	CUSTOMIZABLEOBJECT_API ~FUnrealMutableModelBulkReader();
 
 	// Own interface
 
 	/** Make sure that the provided object can stream data. */
-	bool PrepareStreamingForObject(UCustomizableObject* Object);
+	CUSTOMIZABLEOBJECT_API bool PrepareStreamingForObject(UCustomizableObject* Object);
 
 #if WITH_EDITOR
 	/** Cancel any further streaming operations for the given object. This is necessary if the object compiled data is
 	 * going to be modified. This can only happen in the editor, when recompiling.
 	 * Any additional streaming requests for this object will fail.
 	 */
-	void CancelStreamingForObject(const UCustomizableObject* CustomizableObject);
+	CUSTOMIZABLEOBJECT_API void CancelStreamingForObject(const UCustomizableObject* CustomizableObject);
 
 	/** Checks if there are any streaming operations for the parameter object.
 	* @return true if there are streaming operations in flight
 	*/
-	bool AreTherePendingStreamingOperationsForObject(const UCustomizableObject* CustomizableObject) const;
+	CUSTOMIZABLEOBJECT_API bool AreTherePendingStreamingOperationsForObject(const UCustomizableObject* CustomizableObject) const;
 #endif
 
 	/** Release all the pending resources. This disables treamings for all objects. */
-	void EndStreaming();
+	CUSTOMIZABLEOBJECT_API void EndStreaming();
 
 	// mu::ModelReader interface
-	OPERATION_ID BeginReadBlock(const mu::Model*, uint32 key0, void* pBuffer, uint64 size, TFunction<void(bool bSuccess)>* CompletionCallback) override;
-	bool IsReadCompleted(OPERATION_ID) override;
-	bool EndRead(OPERATION_ID) override;
+	CUSTOMIZABLEOBJECT_API bool DoesBlockExist(const mu::FModel*, uint32 BlockKey) override;
+	CUSTOMIZABLEOBJECT_API FOperationID BeginReadBlock(const mu::FModel*, uint32 BlockKey, void* pBuffer, uint64 size, mu::EDataType ResourceType, TFunction<void(bool bSuccess)>* CompletionCallback) override;
+	CUSTOMIZABLEOBJECT_API bool IsReadCompleted(FOperationID) override;
+	CUSTOMIZABLEOBJECT_API bool EndRead(FOperationID) override;
 
 protected:
 
@@ -80,20 +84,13 @@ protected:
 	/** Streaming data for one object. */
 	struct FObjectData
 	{
-		TWeakPtr<const mu::Model> Model;
+		TWeakPtr<const mu::FModel> Model;
 
 		FString BulkFilePrefix;
-		TMap<OPERATION_ID, FReadRequest> CurrentReadRequests;
+		TMap<FOperationID, FReadRequest> CurrentReadRequests;
 		TMap<uint32, TSharedPtr<IAsyncReadFileHandle>> ReadFileHandles;
 
-		TSharedPtr<FModelStreamableBulkData> ModelStreamableBulkData;
-
-#if WITH_EDITORONLY_DATA
-		// DDC files streaming
-		bool bIsStoredInDDC = false;
-		UE::DerivedData::FCacheKey DDCKey;
-		UE::DerivedData::FCacheRecordPolicy DDCPolicy;
-#endif
+		TWeakPtr<FModelStreamableBulkData> ModelStreamableBulkData;
 	};
 
 	TArray<FObjectData> Objects;
@@ -101,19 +98,19 @@ protected:
 	FCriticalSection FileHandlesCritical;
 
 	/** This is used to generate unique ids for read requests. */
-	OPERATION_ID LastOperationID = 0;
+	FOperationID LastOperationID = 0;
 };
 
 
 #if WITH_EDITOR
 
-class UnrealMutableOutputStream : public mu::OutputStream
+class UnrealMutableOutputStream : public mu::FOutputStream
 {
 public:
 
 	UnrealMutableOutputStream(FArchive& ar);
 
-	// mu::OutputStream interface
+	// mu::FOutputStream interface
 	void Write(const void* pData, uint64 size) override;
 
 private:
@@ -122,16 +119,16 @@ private:
 
 
 // Implementation of a mutable streamer using bulk storage.
-class CUSTOMIZABLEOBJECT_API FUnrealMutableModelBulkWriterEditor : public mu::ModelWriter
+class FUnrealMutableModelBulkWriterEditor : public mu::FModelWriter
 {
 public:
 	// 
-	FUnrealMutableModelBulkWriterEditor(FArchive* InMainDataArchive = nullptr, FArchive* InStreamedDataArchive = nullptr);
+	CUSTOMIZABLEOBJECT_API FUnrealMutableModelBulkWriterEditor(FArchive* InMainDataArchive = nullptr, FArchive* InStreamedDataArchive = nullptr);
 
-	// mu::ModelWriter interface
-	void OpenWriteFile(uint32 BlockKey) override;
-	void Write(const void* pBuffer, uint64 size) override;
-	void CloseWriteFile() override;
+	// mu::FModelWriter interface
+	CUSTOMIZABLEOBJECT_API void OpenWriteFile(uint32 BlockKey, bool bIsStreamable) override;
+	CUSTOMIZABLEOBJECT_API void Write(const void* pBuffer, uint64 size) override;
+	CUSTOMIZABLEOBJECT_API void CloseWriteFile() override;
 
 protected:
 
@@ -147,16 +144,16 @@ protected:
 
 
 // Implementation of a mutable streamer using bulk storage.
-class CUSTOMIZABLEOBJECT_API FUnrealMutableModelBulkWriterCook : public mu::ModelWriter
+class FUnrealMutableModelBulkWriterCook : public mu::FModelWriter
 {
 public:
 	// 
-	FUnrealMutableModelBulkWriterCook(FArchive* InMainDataArchive = nullptr, MutablePrivate::FModelStreamableData* InStreamedData = nullptr);
+	CUSTOMIZABLEOBJECT_API FUnrealMutableModelBulkWriterCook(FArchive* InMainDataArchive = nullptr, MutablePrivate::FModelStreamableData* InStreamedData = nullptr);
 
-	// mu::ModelWriter interface
-	void OpenWriteFile(uint32 BlockKey) override;
-	void Write(const void* pBuffer, uint64 size) override;
-	void CloseWriteFile() override;
+	// mu::FModelWriter interface
+	CUSTOMIZABLEOBJECT_API void OpenWriteFile(uint32 BlockKey, bool bIsStreamable) override;
+	CUSTOMIZABLEOBJECT_API void Write(const void* pBuffer, uint64 size) override;
+	CUSTOMIZABLEOBJECT_API void CloseWriteFile() override;
 
 protected:
 
@@ -167,7 +164,7 @@ protected:
 	MutablePrivate::FModelStreamableData* StreamedData = nullptr;
 
 	uint32 CurrentKey = 0;
-
+	bool CurrentIsStreamable = false;
 };
 
 

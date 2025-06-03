@@ -11,6 +11,7 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Physics/PhysicsInterfaceUtils.h"
 #include "PhysicsReplication.h"
+#include "PhysicsReplicationLOD.h"
 #include "Physics/PhysicsReplicationCache.h"
 #include "PhysicsEngine/ClusterUnionComponent.h"
 #include "PhysicsEngine/ConstraintInstance.h"
@@ -19,6 +20,7 @@
 #include "PhysicsEngine/SkeletalBodySetup.h"
 #include "Chaos/PhysicsObjectInternalInterface.h"
 #include "Physics/Experimental/ChaosEventRelay.h"
+#include "Physics/Experimental/PhysScene_AsyncPhysicsStateJobQueue.h"
 #include "EngineUtils.h"
 
 #include "ChaosSolversModule.h"
@@ -29,6 +31,7 @@
 #include "Chaos/PendingSpatialData.h"
 #include "Chaos/PhysicsSolverBaseImpl.h"
 #include "Chaos/AsyncInitBodyHelper.h"
+#include "Chaos/Serialization/SerializedDataBuffer.h"
 #include "Misc/CoreMisc.h"
 
 #if WITH_EDITOR
@@ -48,6 +51,18 @@ TAutoConsoleVariable<int32> CVar_ChaosDrawHierarchyObjectBounds(TEXT("P.Chaos.Dr
 TAutoConsoleVariable<int32> CVar_ChaosDrawHierarchyCellElementThresh(TEXT("P.Chaos.DrawHierarchy.CellElementThresh"), 128, TEXT("Num elements to consider \"high\" for cell colouring when rendering."));
 TAutoConsoleVariable<int32> CVar_ChaosDrawHierarchyDrawEmptyCells(TEXT("P.Chaos.DrawHierarchy.DrawEmptyCells"), 1, TEXT("Whether to draw cells that are empty when cells are enabled."));
 TAutoConsoleVariable<int32> CVar_ChaosUpdateKinematicsOnDeferredSkelMeshes(TEXT("P.Chaos.UpdateKinematicsOnDeferredSkelMeshes"), 1, TEXT("Whether to defer update kinematics for skeletal meshes."));
+
+#endif
+
+#if UE_BUILD_SHIPPING
+inline constexpr bool GEmitSyncBodiesUObjectStats = false;
+#else
+
+static bool GEmitSyncBodiesUObjectStats = false;
+static FAutoConsoleVariableRef CVar_EmitSyncBodiesUObjectStats(
+	TEXT("p.Chaos.EmitSyncBodiesUObjectStats"),
+	GEmitSyncBodiesUObjectStats,
+	TEXT("Emits profiler scopes for uobjects updating in SyncBodies"));
 
 #endif
 
@@ -168,7 +183,7 @@ public:
 						ResimFrame = (ResimFrame == INDEX_NONE) ? PendingCommand.PhysicsStep :
 							FMath::Min(ResimFrame, PendingCommand.PhysicsStep);
 
-						RewindData->SetResimFrame(ResimFrame);
+						RewindData->RequestResimulation(ResimFrame);
 					}
 				}
 				else if (PendingCommand.PhysicsStep == CurrentFrame)
@@ -532,6 +547,7 @@ FPhysScene_Chaos::FPhysScene_Chaos(AActor* InSolverActor
 #endif
 	)
 	, PhysicsReplication(nullptr)
+	, PhysicsReplicationLOD(nullptr)
 	, SolverActor(InSolverActor)
 	, LastEventDispatchTime(Chaos::FReal(-1))
 	, LastBreakEventDispatchTime(Chaos::FReal(-1))
@@ -569,8 +585,11 @@ FPhysScene_Chaos::FPhysScene_Chaos(AActor* InSolverActor
 	Scene.GetSolver()->GetEvolution()->GetParticles().AddArray(BodyInstances.Get());
 #endif
 
-	// Create replication manager
+	// Create physics replication manager
 	CreatePhysicsReplication();
+
+	// Create physics replication LOD manager
+	CreatePhysicsReplicationLOD();
 
 	FPhysicsDelegates::OnPhysSceneInit.Broadcast(this);
 
@@ -589,6 +608,7 @@ FPhysScene_Chaos::~FPhysScene_Chaos()
 	
 	// Make sure physics replication is cleared before we're fully destructed
 	PhysicsReplication.Reset();
+	PhysicsReplicationLOD.Reset();
 	PhysicsReplicationCache.Reset();
 
 	FPhysicsDelegates::OnPhysSceneTerm.Broadcast(this);
@@ -631,11 +651,13 @@ AActor* FPhysScene_Chaos::GetSolverActor() const
 
 void FPhysScene_Chaos::RegisterForCollisionEvents(UPrimitiveComponent* Component)
 {
+	UE_CHAOS_ASYNC_INITBODY_WRITESCOPELOCK(CollisionEventRegistrationsLock);
 	CollisionEventRegistrations.Add(Component);
 }
 
 void FPhysScene_Chaos::UnRegisterForCollisionEvents(UPrimitiveComponent* Component)
 {
+	UE_CHAOS_ASYNC_INITBODY_WRITESCOPELOCK(CollisionEventRegistrationsLock);
 	CollisionEventRegistrations.Remove(Component);
 }
 
@@ -820,6 +842,27 @@ void FPhysScene_Chaos::RemoveObject(Chaos::FClusterUnionPhysicsProxy* InObject)
 	RemoveFromComponentMaps(InObject);
 }
 
+void FPhysScene_Chaos::PushPendingSerializedStateForObject(UObject* InComponent, Chaos::FSerializedDataBufferPtr&& InState)
+{
+	if (InComponent && ensure(InState))
+	{
+		PendingMigratedPhysicsStateByComponent.Emplace(InComponent, MoveTemp(InState));
+	}
+}
+
+Chaos::FSerializedDataBufferPtr FPhysScene_Chaos::PopPendingSerializedStateForObject(UObject* InComponent)
+{
+	if (PendingMigratedPhysicsStateByComponent.IsEmpty())
+	{
+		return nullptr;
+	}
+
+	Chaos::FSerializedDataBufferPtr FoundStateRef = nullptr;
+	PendingMigratedPhysicsStateByComponent.RemoveAndCopyValue(InComponent, FoundStateRef);
+
+	return MoveTemp(FoundStateRef);
+}
+
 IPhysicsReplication* FPhysScene_Chaos::GetPhysicsReplication()
 {
 	return PhysicsReplication.Get();
@@ -828,18 +871,43 @@ IPhysicsReplication* FPhysScene_Chaos::GetPhysicsReplication()
 IPhysicsReplication* FPhysScene_Chaos::CreatePhysicsReplication()
 {
 	// Create replication manager
-	PhysicsReplication
-		= PhysicsReplicationFactory.IsValid()
-		? PhysicsReplicationFactory->CreatePhysicsReplication(this)
-		: MakeUnique<FPhysicsReplication>(this);
+	PhysicsReplication = nullptr;
+	if (PhysicsReplicationFactory.IsValid())
+	{
+		PhysicsReplication = PhysicsReplicationFactory->CreatePhysicsReplication(this);
+	}
+
+	// Check that replication manager was created, else create the default implementation
+	if (PhysicsReplication == nullptr)
+	{
+		PhysicsReplication = MakeUnique<FPhysicsReplication>(this);
+	}
 
 	// Return ptr to the new physics rep
 	return PhysicsReplication.Get();
 }
 
-void FPhysScene_Chaos::SetPhysicsReplication(IPhysicsReplication* InPhysicsReplication)
+IPhysicsReplicationLOD* FPhysScene_Chaos::GetPhysicsReplicationLOD()
 {
-	PhysicsReplication = TUniquePtr<IPhysicsReplication>(InPhysicsReplication);
+	return PhysicsReplicationLOD.Get();
+}
+
+IPhysicsReplicationLOD* FPhysScene_Chaos::CreatePhysicsReplicationLOD()
+{
+	PhysicsReplicationLOD = nullptr;
+	if (PhysicsReplicationFactory.IsValid())
+	{
+		PhysicsReplicationLOD = PhysicsReplicationFactory->CreatePhysicsReplicationLOD(this);
+	}
+
+	// Check that replication LOD manager was created, else create the default implementation
+	if (PhysicsReplicationLOD == nullptr)
+	{
+		PhysicsReplicationLOD = MakeUnique<FPhysicsReplicationLOD>(this);
+	}
+
+	// Return ptr to the new physics replication LOD 
+	return PhysicsReplicationLOD.Get();
 }
 
 void FPhysScene_Chaos::AddReferencedObjects(FReferenceCollector& Collector)
@@ -895,7 +963,7 @@ const FBodyInstance* FPhysScene_Chaos::GetBodyInstanceFromProxyAndShape(IPhysics
 	if(ProxyInstance && InShapeIndex != INDEX_NONE)
 	{
 		PhysicsInterfaceTypes::FInlineShapeArray ShapeHandles;
-		FPhysicsInterface::GetAllShapes_AssumedLocked(ProxyInstance->GetPhysicsActorHandle(), ShapeHandles);
+		FPhysicsInterface::GetAllShapes_AssumedLocked(ProxyInstance->GetPhysicsActor(), ShapeHandles);
 
 		if(ShapeHandles.IsValidIndex(InShapeIndex))
 		{
@@ -1031,6 +1099,7 @@ void FPhysScene_Chaos::HandleCollisionEvents(const Chaos::FCollisionEventData& E
 	{
 		LastEventDispatchTime = Event.CollisionData.TimeCreated;
 
+		UE_CHAOS_ASYNC_INITBODY_READSCOPELOCK(CollisionEventRegistrationsLock);
 		// Iterate through the smallest between events registration and physics proxies
 		if (PhysicsProxyToCollisionIndicesMap.Num() <= CollisionEventRegistrations.Num())
 		{
@@ -1364,9 +1433,11 @@ void FPhysScene_Chaos::CreatePhysicsReplicationCache()
 void FPhysScene_Chaos::RemoveFromComponentMaps(IPhysicsProxyBase* InObject)
 {
 	UE_CHAOS_ASYNC_INITBODY_WRITESCOPELOCK(PhysicsProxyComponentMapsLock);
-	auto* const Component = PhysicsProxyToComponentMap.Find(InObject);
+	TObjectPtr<UPrimitiveComponent>* const Component = PhysicsProxyToComponentMap.Find(InObject);
 	if (Component)
 	{
+		PendingMigratedPhysicsStateByComponent.Remove(*Component);
+
 		TArray<IPhysicsProxyBase*>* ProxyArray = ComponentToPhysicsProxyMap.Find(*Component);
 		if (ProxyArray)
 		{
@@ -1493,22 +1564,22 @@ void FPhysScene_Chaos::AddCustomPhysics_AssumesLocked(FBodyInstance* BodyInstanc
 
 void FPhysScene_Chaos::AddForce_AssumesLocked(FBodyInstance* BodyInstance, const FVector& Force, bool bAllowSubstepping, bool bAccelChange)
 {
-	FPhysicsInterface::AddForce_AssumesLocked(BodyInstance->GetPhysicsActorHandle(), Force, bAllowSubstepping, bAccelChange);
+	FPhysicsInterface::AddForce_AssumesLocked(BodyInstance->GetPhysicsActor(), Force, bAllowSubstepping, bAccelChange);
 }
 
 void FPhysScene_Chaos::AddForceAtPosition_AssumesLocked(FBodyInstance* BodyInstance, const FVector& Force, const FVector& Position, bool bAllowSubstepping, bool bIsLocalForce /*= false*/)
 {
-	FPhysicsInterface::AddForceAtPosition_AssumesLocked(BodyInstance->GetPhysicsActorHandle(), Force, Position, bAllowSubstepping, bIsLocalForce);
+	FPhysicsInterface::AddForceAtPosition_AssumesLocked(BodyInstance->GetPhysicsActor(), Force, Position, bAllowSubstepping, bIsLocalForce);
 }
 
 void FPhysScene_Chaos::AddRadialForceToBody_AssumesLocked(FBodyInstance* BodyInstance, const FVector& Origin, const float Radius, const float Strength, const uint8 Falloff, bool bAccelChange, bool bAllowSubstepping)
 {
-	FPhysicsInterface::AddRadialForce_AssumesLocked(BodyInstance->GetPhysicsActorHandle(), Origin, Radius, Strength, Falloff, bAccelChange, bAllowSubstepping);
+	FPhysicsInterface::AddRadialForce_AssumesLocked(BodyInstance->GetPhysicsActor(), Origin, Radius, Strength, Falloff, bAccelChange, bAllowSubstepping);
 }
 
 void FPhysScene_Chaos::ClearForces_AssumesLocked(FBodyInstance* BodyInstance, bool bAllowSubstepping)
 {
-	FPhysicsActorHandle& Handle = BodyInstance->GetPhysicsActorHandle();
+	FPhysicsActorHandle Handle = BodyInstance->GetPhysicsActor();
 	if (ensure(FPhysicsInterface::IsValid(Handle)))
 	{
 		Handle->GetGameThreadAPI().ClearForces();
@@ -1517,12 +1588,12 @@ void FPhysScene_Chaos::ClearForces_AssumesLocked(FBodyInstance* BodyInstance, bo
 
 void FPhysScene_Chaos::AddTorque_AssumesLocked(FBodyInstance* BodyInstance, const FVector& Torque, bool bAllowSubstepping, bool bAccelChange)
 {
-	FPhysicsInterface::AddTorque_AssumesLocked(BodyInstance->GetPhysicsActorHandle(), Torque, bAllowSubstepping, bAccelChange);
+	FPhysicsInterface::AddTorque_AssumesLocked(BodyInstance->GetPhysicsActor(), Torque, bAllowSubstepping, bAccelChange);
 }
 
 void FPhysScene_Chaos::ClearTorques_AssumesLocked(FBodyInstance* BodyInstance, bool bAllowSubstepping)
 {
-	FPhysicsActorHandle& Handle = BodyInstance->GetPhysicsActorHandle();
+	FPhysicsActorHandle Handle = BodyInstance->GetPhysicsActor();
 	if (ensure(FPhysicsInterface::IsValid(Handle)))
 	{
 		Handle->GetGameThreadAPI().ClearTorques();
@@ -1533,12 +1604,12 @@ void FPhysScene_Chaos::SetKinematicTarget_AssumesLocked(FBodyInstance* BodyInsta
 {
 	// #todo : Implement
 	//for now just pass it into actor directly
-	FPhysicsInterface::SetKinematicTarget_AssumesLocked(BodyInstance->GetPhysicsActorHandle(), TargetTM);
+	FPhysicsInterface::SetKinematicTarget_AssumesLocked(BodyInstance->GetPhysicsActor(), TargetTM);
 }
 
 bool FPhysScene_Chaos::GetKinematicTarget_AssumesLocked(const FBodyInstance* BodyInstance, FTransform& OutTM) const
 {
-	OutTM = FPhysicsInterface::GetKinematicTarget_AssumesLocked(BodyInstance->ActorHandle);
+	OutTM = FPhysicsInterface::GetKinematicTarget_AssumesLocked(BodyInstance->GetPhysicsActor());
 	return true;
 }
 
@@ -1626,7 +1697,7 @@ void GatherActorsAndTransforms(
 	for (int32 i = 0; i < NumBodies; i++)
 	{
 		FBodyInstance* BodyInst = SkelComp->Bodies[i];
-		FPhysicsActorHandle& ActorHandle = BodyInst->ActorHandle;
+		FPhysicsActorHandle ActorHandle = BodyInst->GetPhysicsActor();
 		if (bTeleport || !BodyInst->IsInstanceSimulatingPhysics())
 		{
 			const int32 BoneIndex = BodyInst->InstanceBoneIndex;
@@ -1748,6 +1819,71 @@ void FPhysScene_Chaos::ProcessDeferredCreatePhysicsState()
 	DeferredCreatePhysicsStateComponents.Reset();
 }
 
+bool FPhysScene_Chaos::SupportsAsyncPhysicsStateCreation()
+{
+	return Chaos::CVars::bEnableAsyncInitBody;
+}
+
+bool FPhysScene_Chaos::SupportsAsyncPhysicsStateDestruction()
+{
+	return SupportsAsyncPhysicsStateCreation();
+}
+
+bool FPhysScene_Chaos::PushAsyncCreatePhysicsStateJob(IAsyncPhysicsStateProcessor* Processor)
+{
+	if (SupportsAsyncPhysicsStateCreation())
+	{
+		check(IsInGameThread());
+		check(!Processor->IsAsyncPhysicsStateCreated());
+		check(Processor->AllowsAsyncPhysicsStateCreation());
+
+		if (!AsyncPhysicsStateJobQueue.IsValid())
+		{
+			AsyncPhysicsStateJobQueue = MakeUnique<FPhysScene_AsyncPhysicsStateJobQueue>(this);
+		}
+		AsyncPhysicsStateJobQueue->AddJob({ Processor, FPhysScene_AsyncPhysicsStateJobQueue::EJobType::CreatePhysicsState });
+		return true;
+	}
+
+	return false;
+}
+
+bool FPhysScene_Chaos::PushAsyncDestroyPhysicsStateJob(IAsyncPhysicsStateProcessor* Processor)
+{
+	if (SupportsAsyncPhysicsStateDestruction())
+	{
+		check(IsInGameThread());
+		check(Processor->IsAsyncPhysicsStateCreated());
+		check(Processor->AllowsAsyncPhysicsStateDestruction());
+
+		if (!AsyncPhysicsStateJobQueue.IsValid())
+		{
+			AsyncPhysicsStateJobQueue = MakeUnique<FPhysScene_AsyncPhysicsStateJobQueue>(this);
+		}
+		AsyncPhysicsStateJobQueue->AddJob({ Processor, FPhysScene_AsyncPhysicsStateJobQueue::EJobType::DestroyPhysicsState });
+	}
+	return true;
+}
+
+void FPhysScene_Chaos::RemoveAsyncPhysicsStateJobs(IAsyncPhysicsStateProcessor* Processor)
+{
+	check(IsInGameThread());
+	if (AsyncPhysicsStateJobQueue.IsValid())
+	{
+		AsyncPhysicsStateJobQueue->RemoveJob({ Processor, FPhysScene_AsyncPhysicsStateJobQueue::EJobType::CreatePhysicsState });
+		AsyncPhysicsStateJobQueue->RemoveJob({ Processor, FPhysScene_AsyncPhysicsStateJobQueue::EJobType::DestroyPhysicsState });
+	}
+}
+
+void FPhysScene_Chaos::ProcessAsyncPhysicsStateJobs(bool bWaitForCompletion)
+{
+	check(IsInGameThread());
+	if (AsyncPhysicsStateJobQueue.IsValid())
+	{
+		AsyncPhysicsStateJobQueue->Tick(bWaitForCompletion);
+	}
+}
+
 // Collect the actors and transforms of all the bodies we have to move, and process them in bulk
 // to avoid locks in the Spatial Acceleration and the Solver's Dirty Proxy systems.
 void FPhysScene_Chaos::UpdateKinematicsOnDeferredSkelMeshes()
@@ -1823,7 +1959,7 @@ void FPhysScene_Chaos::UpdateKinematicsOnDeferredSkelMeshes()
 						continue;
 					}
 
-					FPhysicsActorHandle& ActorHandle = BodyInst->ActorHandle;
+					FPhysicsActorHandle ActorHandle = BodyInst->GetPhysicsActor();
 					if (GKinematicDeferralCheckValidBodies && (ActorHandle == nullptr || ActorHandle->GetSyncTimestamp() == nullptr || ActorHandle->GetMarkedDeleted()))
 					{
 						if (GKinematicDeferralLogInvalidBodies)
@@ -1838,7 +1974,7 @@ void FPhysScene_Chaos::UpdateKinematicsOnDeferredSkelMeshes()
 						continue;
 					}
 
-					if (!BodyInst->IsInstanceSimulatingPhysics())
+					if (!BodyInst->IsInstanceSimulatingPhysics() || Info.TeleportType != ETeleportType::None)
 					{
 						const int32 BoneIndex = BodyInst->InstanceBoneIndex;
 						if (BoneIndex != INDEX_NONE)
@@ -1908,7 +2044,7 @@ void FPhysScene_Chaos::UpdateKinematicsOnDeferredSkelMeshes()
 						continue;
 					}
 
-					FPhysicsActorHandle& ActorHandle = BodyInst->ActorHandle;
+					FPhysicsActorHandle ActorHandle = BodyInst->GetPhysicsActor();
 					if (GKinematicDeferralCheckValidBodies && (ActorHandle == nullptr || ActorHandle->GetSyncTimestamp() == nullptr || ActorHandle->GetMarkedDeleted()))
 					{
 						if (GKinematicDeferralLogInvalidBodies)
@@ -1924,31 +2060,38 @@ void FPhysScene_Chaos::UpdateKinematicsOnDeferredSkelMeshes()
 					}
 
 					Chaos::FRigidBodyHandle_External& Body_External = ActorHandle->GetGameThreadAPI();
-					if (!BodyInst->IsInstanceSimulatingPhysics())
+					if (!BodyInst->IsInstanceSimulatingPhysics() || Info.TeleportType != ETeleportType::None)
 					{
 						const int32 BoneIndex = BodyInst->InstanceBoneIndex;
 						if (BoneIndex != INDEX_NONE)
 						{
-							const FTransform BoneTransform = ComponentSpaceTransforms[BoneIndex] * CurrentLocalToWorld;
-
-							TeleportActorsPool[ActorPoolStartIndex + i] = ActorHandle;
-
-							// TODO: Kinematic targets. Check Teleport type on FDeferredKinematicUpdateInfo and don't always teleport.
-							Body_External.SetX(BoneTransform.GetLocation(), false);	// only set dirty once in SetR
-							Body_External.SetR(BoneTransform.GetRotation());
-							Body_External.UpdateShapeBounds(BoneTransform);
-
-							if (!PhysicsAsset->SkeletalBodySetups[i]->bSkipScaleFromAnimation)
+							if (ComponentSpaceTransforms.IsValidIndex(BoneIndex))
 							{
-								const FVector& MeshScale3D = CurrentLocalToWorld.GetScale3D();
-								if (MeshScale3D.IsUniform())
+								const FTransform BoneTransform = ComponentSpaceTransforms[BoneIndex] * CurrentLocalToWorld;
+
+								TeleportActorsPool[ActorPoolStartIndex + i] = ActorHandle;
+
+								// TODO: Kinematic targets. Check Teleport type on FDeferredKinematicUpdateInfo and don't always teleport.
+								Body_External.SetX(BoneTransform.GetLocation(), false);	// only set dirty once in SetR
+								Body_External.SetR(BoneTransform.GetRotation());
+								Body_External.UpdateShapeBounds(BoneTransform);
+
+								if (!PhysicsAsset->SkeletalBodySetups[i]->bSkipScaleFromAnimation)
 								{
-									BodiesUpdatingScale.Enqueue(BodyInstanceScalePair({ BodyInst, BoneTransform.GetScale3D() }));
+									const FVector& MeshScale3D = CurrentLocalToWorld.GetScale3D();
+									if (MeshScale3D.IsUniform())
+									{
+										BodiesUpdatingScale.Enqueue(BodyInstanceScalePair({ BodyInst, BoneTransform.GetScale3D() }));
+									}
+									else
+									{
+										BodiesUpdatingScale.Enqueue(BodyInstanceScalePair({ BodyInst, MeshScale3D }));
+									}
 								}
-								else
-								{
-									BodiesUpdatingScale.Enqueue(BodyInstanceScalePair({ BodyInst, MeshScale3D }));
-								}
+							}
+							else
+							{
+								UE_LOG(LogChaos,Log,TEXT("Bone Index %d out of bounds (%d Bones)"), BoneIndex, ComponentSpaceTransforms.Num());
 							}
 						}
 					}
@@ -2110,7 +2253,7 @@ void FPhysScene_Chaos::KillVisualDebugger()
 }
 
 DECLARE_CYCLE_STAT(TEXT("FPhysScene_Chaos::OnSyncBodies-FSingleParticlePhysicsProxy"), STAT_SyncBodiesSingleParticlePhysicsProxy, STATGROUP_Chaos);
-DECLARE_CYCLE_STAT(TEXT("FPhysScene_Chaos::OnSyncBodies-FJointConstraintPhysicsProxy"), STAT_SyncBodiesJointConstraintPhysicsProxy, STATGROUP_Chaos);
+DECLARE_CYCLE_STAT_WITH_FLAGS(TEXT("FPhysScene_Chaos::OnSyncBodies-FJointConstraintPhysicsProxy"), STAT_SyncBodiesJointConstraintPhysicsProxy, STATGROUP_Chaos, EStatFlags::Verbose);
 DECLARE_CYCLE_STAT(TEXT("FPhysScene_Chaos::OnSyncBodies-FGeometryCollectionPhysicsProxy"), STAT_SyncBodiesGeometryCollectionPhysicsProxy, STATGROUP_Chaos);
 DECLARE_CYCLE_STAT(TEXT("FPhysScene_Chaos::OnSyncBodies-FClusterUnionPhysicsProxy"), STAT_SyncBodiesClusterUnionPhysicsProxy, STATGROUP_Chaos);
 
@@ -2209,40 +2352,39 @@ void FPhysScene_Chaos::OnSyncBodies(Chaos::FPhysicsSolverBase* Solver)
 
 			if (FBodyInstance* BodyInstance = ChaosInterface::GetUserData(*(Proxy->GetParticle_LowLevel())))
 			{
-				if (BodyInstance->OwnerComponent.IsValid())
+				SCOPE_CYCLE_UOBJECT(Component, GEmitSyncBodiesUObjectStats ? BodyInstance->OwnerComponent.Get() : nullptr);
+
+				// Skip kinematics, unless they've been flagged to update following simulation
+				if (!BodyInstance->bUpdateKinematicFromSimulation && BodyInstance->IsInstanceSimulatingPhysics() == false)
 				{
-					// Skip kinematics, unless they've been flagged to update following simulation
-					if (!BodyInstance->bUpdateKinematicFromSimulation && BodyInstance->IsInstanceSimulatingPhysics() == false)
-					{
-						return;
-					}
-					UPrimitiveComponent* OwnerComponent = BodyInstance->OwnerComponent.Get();
-					if (OwnerComponent != nullptr)
-					{
-						bool bPendingMove = false;
-						FRigidTransform3 NewTransform(DirtyParticle->X(), DirtyParticle->R());
+					return;
+				}
 
-						if (!NewTransform.EqualsNoScale(OwnerComponent->GetComponentTransform()))
+				if (UPrimitiveComponent* OwnerComponent = BodyInstance->OwnerComponent.Get())
+				{
+					bool bPendingMove = false;
+					FRigidTransform3 NewTransform(DirtyParticle->X(), DirtyParticle->R());
+
+					if (!NewTransform.EqualsNoScale(OwnerComponent->GetComponentTransform()))
+					{
+						if (BodyInstance->InstanceBodyIndex == INDEX_NONE)
 						{
-							if (BodyInstance->InstanceBodyIndex == INDEX_NONE)
-							{
 
-								bPendingMove = true;
-								const FVector MoveBy = NewTransform.GetLocation() - OwnerComponent->GetComponentTransform().GetLocation();
-								const FQuat NewRotation = NewTransform.GetRotation();
-								PendingTransforms.Add(FPhysScenePendingComponentTransform_Chaos(OwnerComponent, MoveBy, NewRotation, Proxy->GetWakeEvent()));
+							bPendingMove = true;
+							const FVector MoveBy = NewTransform.GetLocation() - OwnerComponent->GetComponentTransform().GetLocation();
+							const FQuat NewRotation = NewTransform.GetRotation();
+							PendingTransforms.Add(FPhysScenePendingComponentTransform_Chaos(OwnerComponent, MoveBy, NewRotation, Proxy->GetWakeEvent()));
 
-							}
-
-							PhysScene->UpdateActorInAccelerationStructure(BodyInstance->ActorHandle);
 						}
 
-						if (Proxy->GetWakeEvent() != Chaos::EWakeEventEntry::None && !bPendingMove)
-						{
-							PendingTransforms.Add(FPhysScenePendingComponentTransform_Chaos(OwnerComponent, Proxy->GetWakeEvent()));
-						}
-						Proxy->ClearEvents();
+						PhysScene->UpdateActorInAccelerationStructure(BodyInstance->GetPhysicsActor());
 					}
+
+					if (Proxy->GetWakeEvent() != Chaos::EWakeEventEntry::None && !bPendingMove)
+					{
+						PendingTransforms.Add(FPhysScenePendingComponentTransform_Chaos(OwnerComponent, Proxy->GetWakeEvent()));
+					}
+					Proxy->ClearEvents();
 				}
 			}
 		}
@@ -2535,7 +2677,7 @@ void FPhysScene_Chaos::RegisterAsyncPhysicsTickActor(AActor* Actor)
 
 	if (!bAlreadyRegistered)
 	{ 
-		UE_LOG(LogChaos, Log, TEXT("RegisterAsyncPhysicsTickActor %s @ 0x%x"), *AActor::GetDebugName(Actor), (SIZE_T)Actor);
+		UE_LOG(LogChaos, Log, TEXT("RegisterAsyncPhysicsTickActor %s @ 0x%" SIZE_T_x_FMT), *AActor::GetDebugName(Actor), (SIZE_T)Actor);
 	}
 }
 
@@ -2545,7 +2687,7 @@ void FPhysScene_Chaos::UnregisterAsyncPhysicsTickActor(AActor* Actor)
 	{
 		if (AsyncPhysicsTickCallback->AsyncPhysicsTickActors.Contains(Actor))
 		{
-			UE_LOG(LogChaos, Log, TEXT("UnregisterAsyncPhysicsTickActor %s @ 0x%x"), *AActor::GetDebugName(Actor), (SIZE_T)Actor);
+			UE_LOG(LogChaos, Log, TEXT("UnregisterAsyncPhysicsTickActor %s @ 0x%" SIZE_T_x_FMT), *AActor::GetDebugName(Actor), (SIZE_T)Actor);
 		}
 
 		AsyncPhysicsTickCallback->AsyncPhysicsTickActors.Remove(Actor);

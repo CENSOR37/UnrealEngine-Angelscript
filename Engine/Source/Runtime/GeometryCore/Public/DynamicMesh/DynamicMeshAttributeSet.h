@@ -11,6 +11,7 @@
 #include "DynamicMesh/DynamicMeshOverlay.h"
 #include "DynamicMesh/DynamicMeshTriangleAttribute.h"
 #include "DynamicMesh/DynamicVertexAttribute.h"
+#include "DynamicMesh/DynamicMeshSculptLayers.h"
 #include "GeometryTypes.h"
 #include "HAL/PlatformCrt.h"
 #include "InfoTypes.h"
@@ -150,6 +151,9 @@ public:
 
 	/** @return true if the given vertex is a seam vertex in any overlay */
 	GEOMETRYCORE_API virtual bool IsSeamVertex(int VertexID, bool bBoundaryIsSeam = true) const;
+
+	/** @return true if the given vertex is a seam intersection vertex in any overlay */
+	GEOMETRYCORE_API virtual bool IsSeamIntersectionVertex(int32 VertexID) const;
 
 	/** @return true if the given edge is a material ID boundary */
 	GEOMETRYCORE_API virtual bool IsMaterialBoundaryEdge(int EdgeID) const;
@@ -487,6 +491,30 @@ public:
 		return BoneColorAttrib.Get();
 	}
 
+	const FDynamicMeshSculptLayers* GetSculptLayers() const
+	{
+		return &SculptLayers;
+	}
+	
+	FDynamicMeshSculptLayers* GetSculptLayers()
+	{
+		return &SculptLayers;
+	}
+
+	// Number of sculpt layers enabled on the mesh
+	inline int32 NumSculptLayers() const
+	{
+		return SculptLayers.Layers.Num();
+	}
+
+	// Enable sculpt layers on the mesh, if they are not already enabled.
+	// @param MinLayers Number of layers to enabled. If more layers already exist, no layers will be removed.
+	GEOMETRYCORE_API void EnableSculptLayers(int32 MinLayers);
+
+	// Discard sculpt layer data from the mesh.
+	GEOMETRYCORE_API void DiscardSculptLayers();
+
+
 	// Attach a new attribute (and transfer ownership of it to the attribute set)
 	void AttachAttribute(FName AttribName, FDynamicMeshAttributeBase* Attribute)
 	{
@@ -558,6 +586,8 @@ public:
 	*/
 	GEOMETRYCORE_API void Serialize(FArchive& Ar, const FCompactMaps* CompactMaps, bool bUseCompression);
 
+	GEOMETRYCORE_API SIZE_T GetByteCount() const;
+
 protected:
 	/** Parent mesh of this attribute set */
 	FDynamicMesh3* ParentMesh;
@@ -583,6 +613,13 @@ protected:
 
 	using GenericAttributesMap = TMap<FName, TUniquePtr<FDynamicMeshAttributeBase>>;
 	GenericAttributesMap GenericAttributes;
+
+private:
+
+	// Class to manage sculpt layer data, separated out mainly for clearer organization
+	FDynamicMeshSculptLayers SculptLayers;
+	friend class FDynamicMeshSculptLayers;
+	
 	
 protected:
 	friend class FDynamicMesh3;
@@ -625,6 +662,13 @@ protected:
 	 * @param FailMode Desired behavior if mesh is found invalid
 	 */
 	GEOMETRYCORE_API virtual bool CheckValidity(bool bAllowNonmanifold, EValidityCheckFailMode FailMode) const;
+
+private:
+
+	// Called by FDynamicMesh3 during a mesh append, to append a corresponding attribute set
+	void Append(const FDynamicMeshAttributeSet& ToAppend, const FDynamicMesh3::FAppendInfo& AppendInfo);
+	// Called by FDynamicMesh3 during a mesh append, to defaulted attributes when the ToAppend mesh did not have an attribute set
+	void AppendDefaulted(const FDynamicMesh3::FAppendInfo& AppendInfo);
 };
 
 

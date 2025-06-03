@@ -30,8 +30,10 @@
 #include "Math/Vector2D.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/Attribute.h"
+#include "Misc/KeyPasteArgs.h"
 #include "Misc/FrameRate.h"
 #include "Misc/Optional.h"
+#include "Modification//TransactionManager.h"
 #include "Templates/SharedPointer.h"
 #include "Templates/UniquePtr.h"
 #include "Tree/CurveEditorTree.h"
@@ -136,6 +138,8 @@ public:
 
 	virtual int32 GetSupportedTangentTypes();
 
+	UE::CurveEditor::FTransactionManager* GetTransactionManager() const { return TransactionManager.Get(); }
+
 public:
 
 	void SetPanel(TSharedPtr<SCurveEditorPanel> InPanel);
@@ -176,6 +180,10 @@ public:
 	 * @param Axes         (Optional) Axes to lock the zoom to
 	 */
 	void ZoomToFitSelection(EAxisList::Type Axes = EAxisList::All);
+
+	/** @return The config to use for scaling the zooms. */
+	const FCurveEditorZoomScaleConfig& GetZoomScaleConfig() const;
+	
 	/**
 	* Assign a new bounds container to this curve editor
 	*/
@@ -317,6 +325,8 @@ public:
 	const TMap<FCurveModelID, TUniquePtr<FCurveModel>>& GetCurves() const;
 
 	FCurveEditorSelection& GetSelection() { return Selection; }
+	const FCurveEditorSelection& GetSelection() const { return Selection; }
+	
 	/**
 	 * Generate a utility struct for snapping values
 	 */
@@ -494,6 +504,47 @@ public:
 	bool IsOutputSnappingEnabled() const;
 	void ToggleOutputSnapping();
 
+	/** Curve flip direction types **/
+	enum class ECurveFlipDirection : uint8
+	{
+		Horizontal,
+		Vertical
+	};
+
+	/** Curve Flip selection types **/
+	enum class ECurveFlipRangeType : uint8
+	{
+		KeyRange,
+		CurveRange,
+		CustomRange
+	};
+
+	/** Settings for Curve Flip dropdown menu selections **/
+	struct FCurveFlipRangeSettings
+	{
+		ECurveFlipRangeType RangeType;
+		float MinRange;
+		float MaxRange;
+
+		FCurveFlipRangeSettings()
+			: RangeType(ECurveFlipRangeType::CustomRange)
+			, MinRange(0.0f)
+			, MaxRange(1.0f)
+		{
+		}
+	};
+	FCurveFlipRangeSettings HorizontalCurveFlipRangeSettings;
+	FCurveFlipRangeSettings VerticalCurveFlipRangeSettings;
+
+	/**
+	 * Flip the selected curve horizontally or vertically
+	 */
+	void FlipCurve(ECurveFlipDirection Direction);
+	static void FlipCurveHorizontal(TArray<FKeyPosition>& AllKeyPositions, TArray<FKeyAttributes>& AllKeyAttributes, ECurveFlipRangeType RangeType,
+											float InRangeMin, float InRangeMax, double CurveMinTime, double CurveMaxTime);
+	static void FlipCurveVertical(TArray<FKeyPosition>& AllKeyPositions, TArray<FKeyAttributes>& AllKeyAttributes, ECurveFlipRangeType RangeType,
+											float InRangeMin, float InRangeMax, double CurveMinVal, double CurveMaxVal);
+
 public:
 
 	/**
@@ -514,15 +565,26 @@ public:
 protected:
 	void ImportCopyBufferFromText(const FString& TextToImport, /*out*/ TArray<UCurveEditorCopyBuffer*>& ImportedCopyBuffers) const;
 	TSet<FCurveModelID> GetTargetCurvesForPaste() const;
+	
+	UE_DEPRECATED(5.6, "Use the version that takes in ECurveEditorPasteMode and ECurveEditorPasteFlags instead.")
 	bool CopyBufferCurveToCurveID(const UCurveEditorCopyableCurveKeys* InSourceCurve, const FCurveModelID InTargetCurve, TOptional<double> InTimeOffset, const bool bInAddToSelection, const bool bInOverwriteRange);
-
+	bool CopyBufferCurveToCurveID(const UCurveEditorCopyableCurveKeys* InSourceCurve, const FCurveModelID InTargetCurve, TOptional<double> InTimeOffset,
+		UE::CurveEditor::ECurveEditorPasteMode InMode, UE::CurveEditor::ECurveEditorPasteFlags InFlags
+		);
+	
 	void GetChildCurveModelIDs(const FCurveEditorTreeItemID TreeItemID, TSet<FCurveModelID>& CurveModelIDs) const;
 
 public:
-	/**
-	 * Paste keys
-	 */
+	/** Paste keys*/
+	UE_DEPRECATED(5.6, "Use the version that takes FKeyPasteArg instead.")
 	void PasteKeys(TSet<FCurveModelID> CurveModelIDs, const bool bInOverwriteRange = false);
+
+	/**
+	 * Pastes keys.
+	 * @param CurveModelIds Only the curve model IDs specified in this set. If empty, paste all in the clipboard.
+	 * @param Flags Flags that modify the operation.
+	 */
+	void PasteKeys(UE::CurveEditor::FKeyPasteArgs InArgs = {});
 
 	/**
 	 * Delete the currently selected keys
@@ -539,6 +601,11 @@ public:
 	 */
 	void StraightenSelection();
 
+	/** 
+	* Sets the last keys tangents to match the first, if bFirstToLast is false do the opposite
+	*/
+	void MatchLastTangentToFirst(bool bLastToFirst = true);
+
 	/**
 	 * Set random curve colors
 	 */
@@ -553,6 +620,11 @@ public:
 	* Do we currently have keys to flatten or straighten?
 	*/
 	bool CanFlattenOrStraightenSelection() const;
+
+	/** Snaps the selected keys to their nearest whole frames and positions them on the frame intersection with the frame. */
+	void SmartSnapSelection();
+	/** @return Whether there is any key selection. */
+	bool CanSmartSnapSelection() const;
 
 public:
 
@@ -578,6 +650,9 @@ public:
 	 * Bind UI commands that this curve editor responds to
 	 */
 	void BindCommands();
+
+	/** @return The object managing which filters are promoted to the toolbar for quick access. */
+	TSharedPtr<UE::CurveEditor::FPromotedFilterContainer> GetToolbarPromotedFilters() const;
 
 public:
 
@@ -660,6 +735,9 @@ protected:
 	/** List of editor extensions we have initialized. */
 	TArray<TSharedRef<ICurveEditorExtension>> EditorExtensions;
 
+	/** The zoom scale config that was passed in to us in InitCurveEditor. */
+	TAttribute<const FCurveEditorZoomScaleConfig*> ZoomScalingAttr;
+
 	/** List of tool extensions we have initialized. */
 	TMap<FCurveEditorToolID, TUniquePtr<ICurveEditorToolExtension>> ToolExtensions;
 
@@ -671,7 +749,7 @@ protected:
 	* which allows Normalized views to push past their boundaries without the normalization ratio changing per-frame as you drag.
 	*/
 	bool bBoundTransformUpdatesSuppressed;
-	
+
 	/** Track which axis UI movements should be snapped to (where applicable) based on limitations imposed by the UI. */
 	FCurveEditorAxisSnap AxisSnapMetrics;
 
@@ -684,8 +762,10 @@ protected:
 	/** Counter to suspend broadcasting of changed delegates*/
 	int32 SuspendBroadcastCount;
 
-private:
+	/** Orchestrates transaction that affect this curve editor. */
+	TUniquePtr<UE::CurveEditor::FTransactionManager> TransactionManager;
 
+private:
 	/** Cached physical size of the panel representing this editor */
 	FVector2D CachedPhysicalSize;
 

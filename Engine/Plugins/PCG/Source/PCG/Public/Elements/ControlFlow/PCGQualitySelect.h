@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "PCGSettings.h"
+#include "PCGControlFlow.h"
 
 #include "PCGQualitySelect.generated.h"
 
@@ -10,7 +10,7 @@
  * Selects from input pins based on 'pcg.Quality' setting.
  */
 UCLASS(BlueprintType, ClassGroup = (Procedural), meta = (Keywords = "if bool switch quality"))
-class UPCGQualitySelectSettings : public UPCGSettings
+class UPCGQualitySelectSettings : public UPCGControlFlowSettings
 {
 	GENERATED_BODY()
 
@@ -52,8 +52,9 @@ public:
 class FPCGQualitySelectElement : public IPCGElement
 {
 public:
-	virtual void GetDependenciesCrc(const FPCGDataCollection& InInput, const UPCGSettings* InSettings, UPCGComponent* InComponent, FPCGCrc& OutCrc) const override;
+	virtual void GetDependenciesCrc(const FPCGGetDependenciesCrcParams& InParams, FPCGCrc& OutCrc) const override;
 
 protected:
 	virtual bool ExecuteInternal(FPCGContext* Context) const override;
+	virtual bool SupportsBasePointDataInputs(FPCGContext* InContext) const override { return true; }
 };

@@ -4,8 +4,10 @@
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 
+#include "VVMBytecode.h"
 #include "VVMCell.h"
 #include "VVMGlobalTrivialEmergentTypePtr.h"
+#include "VVMProcedure.h"
 #include <array>
 #include <type_traits>
 
@@ -23,6 +25,9 @@ struct VSuspension : VCell
 	TWriteBarrier<VFailureContext> FailureContext;
 	TWriteBarrier<VTask> Task;
 	TWriteBarrier<VSuspension> Next;
+#if WITH_EDITORONLY_DATA
+	TWriteBarrier<VPackage> CurrentPackage;
+#endif
 
 	VSuspension& Tail()
 	{
@@ -39,6 +44,9 @@ protected:
 		: VCell(Context, EmergentType)
 		, FailureContext(Context, FailureContext)
 		, Task(Context, Task)
+#if WITH_EDITORONLY_DATA
+		, CurrentPackage(Context, Context.GetCurrentPackage())
+#endif
 	{
 	}
 };
@@ -52,11 +60,15 @@ struct VBytecodeSuspension : public VSuspension
 	static VBytecodeSuspension& New(FAllocationContext Context, VFailureContext& FailureContext, VTask& Task, VProcedure& Procedure, FOp* PC, const Captures& TheCaptures)
 	{
 		static_assert(std::is_same_v<Captures, std::decay_t<Captures>>);
-		return *new (Context.AllocateFastCell(CapturesOffset<Captures>() + sizeof(Captures))) VBytecodeSuspension(Context, FailureContext, Task, Procedure, PC, TheCaptures);
+		std::byte* Allocation = std::is_trivially_destructible_v<Captures>
+								  ? Context.AllocateFastCell(CapturesOffset<Captures>() + sizeof(Captures))
+								  : Context.Allocate(FHeap::DestructorSpace, CapturesOffset<Captures>() + sizeof(Captures));
+		return *new (Allocation) VBytecodeSuspension(Context, FailureContext, Task, Procedure, PC, TheCaptures);
 	}
 
 	TWriteBarrier<VProcedure> Procedure;
-	FOp* PC;
+	const EOpcode Opcode;
+	const uint32 BytecodeOffset;
 
 	template <typename Captures>
 	Captures& GetCaptures()
@@ -79,11 +91,14 @@ private:
 	VBytecodeSuspension(FAllocationContext Context, VFailureContext& FailureContext, VTask& Task, VProcedure& Procedure, FOp* PC, const Captures& TheCaptures)
 		: VSuspension(Context, &GlobalTrivialEmergentType.Get(Context), &FailureContext, &Task)
 		, Procedure(Context, &Procedure)
-		, PC(PC)
+		, Opcode(PC->Opcode)
+		, BytecodeOffset(Procedure.BytecodeOffset(*PC))
 	{
 		static_assert(std::is_same_v<Captures, std::decay_t<Captures>>);
 		new (&GetCaptures<Captures>()) Captures(Context, TheCaptures);
 	}
+
+	~VBytecodeSuspension();
 };
 
 // This is used when you want to run a callback when a placeholder resolves its value.

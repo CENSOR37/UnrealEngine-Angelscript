@@ -123,6 +123,7 @@ struct FNiagaraGridCollection2DDIFunctionVersion
 	{
 		InitialVersion = 0,
 		AddReadMemberToFunctions = 1,
+		AddExecuteToSetNumCells = 2,
 
 		VersionPlusOne,
 		LatestVersion = VersionPlusOne - 1
@@ -401,6 +402,21 @@ bool UNiagaraDataInterfaceGrid2DCollection::UpgradeFunctionCall(FNiagaraFunction
 		}
 	}
 
+	if ( FunctionSignature.FunctionVersion < FNiagaraGridCollection2DDIFunctionVersion::AddExecuteToSetNumCells )
+	{
+		TArray<FNiagaraFunctionSignature> Sigs;
+		GetFunctionsInternal(Sigs);
+
+		for (const FNiagaraFunctionSignature& Sig : Sigs)
+		{
+			if (Sig.Name == FunctionSignature.Name && FunctionSignature.Name == SetNumCellsFunctionName)
+			{
+				FunctionSignature.Inputs = Sig.Inputs;
+				return true;
+			}
+		}
+	}
+
 	return false;
 }
 #endif
@@ -418,10 +434,10 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.Inputs.Add(FNiagaraVariable(FNiagaraTypeDefinition(GetClass()), TEXT("Grid")));
 		Sig.Inputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetIntDef(), TEXT("NumCellsX")));
 		Sig.Inputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetIntDef(), TEXT("NumCellsY")));
+		Sig.Inputs.Add_GetRef(FNiagaraVariable(FNiagaraTypeDefinition::GetBoolDef(), TEXT("Execute"))).SetValue(true);
 		Sig.Outputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetBoolDef(), TEXT("Success")));
 
 		Sig.ModuleUsageBitmask = ENiagaraScriptUsageMask::Emitter | ENiagaraScriptUsageMask::System;
-		Sig.bExperimental = true;
 		Sig.bMemberFunction = true;
 		Sig.bRequiresExecPin = true;
 		Sig.bRequiresContext = false;
@@ -440,7 +456,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.Inputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetIntDef(), TEXT("AttributeIndex")));
 		Sig.Outputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetFloatDef(), TEXT("Value")));
 
-		Sig.bExperimental = true;
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
 		Sig.ModuleUsageBitmask = ENiagaraScriptUsageMask::Particle;
@@ -462,7 +477,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.Inputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetIntDef(), TEXT("AttributeIndex")));
 		Sig.Outputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetFloatDef(), TEXT("Value")));
 
-		Sig.bExperimental = true;
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
 		Sig.ModuleUsageBitmask = ENiagaraScriptUsageMask::Particle;
@@ -485,7 +499,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.Inputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetFloatDef(), TEXT("Value")));
 		Sig.Outputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetIntDef(), TEXT("IGNORE")));
 
-		Sig.bExperimental = true;
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
 		Sig.bWriteFunction = true;
@@ -506,7 +519,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.Inputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetIntDef(), TEXT("AttributeIndex")));
 		Sig.Inputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetFloatDef(), TEXT("Value")));
 
-		Sig.bExperimental = true;
 		Sig.bRequiresExecPin = true;
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
@@ -526,7 +538,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.Inputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetIntDef(), TEXT("IndexX")));
 		Sig.Inputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetIntDef(), TEXT("IndexY")));
 
-		Sig.bExperimental = true;
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
 		Sig.bWriteFunction = true;
@@ -545,7 +556,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.Inputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetIntDef(), TEXT("IndexX")));
 		Sig.Inputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetIntDef(), TEXT("IndexY")));
 
-		Sig.bExperimental = true;
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
 		Sig.bWriteFunction = true;
@@ -568,7 +578,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 		Sig.bRequiresExecPin = true;
 		Sig.bWriteFunction = true;
 		Sig.ModuleUsageBitmask = ENiagaraScriptUsageMask::Particle;
@@ -588,7 +597,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 		Sig.ModuleUsageBitmask = ENiagaraScriptUsageMask::Particle;
 		Sig.bSupportsCPU = false;
 		Sig.bSupportsGPU = true;
@@ -611,7 +619,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 		Sig.ModuleUsageBitmask = ENiagaraScriptUsageMask::Particle;
 		Sig.bSupportsCPU = false;
 		Sig.bSupportsGPU = true;
@@ -634,7 +641,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 		Sig.ModuleUsageBitmask = ENiagaraScriptUsageMask::Particle;
 		Sig.bSupportsCPU = false;
 		Sig.bSupportsGPU = true;
@@ -658,7 +664,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 		Sig.bRequiresExecPin = true;
 		Sig.bWriteFunction = true;
 		Sig.ModuleUsageBitmask = ENiagaraScriptUsageMask::Particle;
@@ -683,7 +688,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 		Sig.ModuleUsageBitmask = ENiagaraScriptUsageMask::Particle;
 		Sig.bSupportsCPU = false;
 		Sig.bSupportsGPU = true;
@@ -706,7 +710,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 		Sig.ModuleUsageBitmask = ENiagaraScriptUsageMask::Particle;
 		Sig.bSupportsCPU = false;
 		Sig.bSupportsGPU = true;
@@ -729,7 +732,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 		Sig.ModuleUsageBitmask = ENiagaraScriptUsageMask::Particle;
 		Sig.bSupportsCPU = false;
 		Sig.bSupportsGPU = true;
@@ -753,7 +755,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 		Sig.bRequiresExecPin = true;
 		Sig.bWriteFunction = true;
 		Sig.ModuleUsageBitmask = ENiagaraScriptUsageMask::Particle;
@@ -778,7 +779,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 		Sig.ModuleUsageBitmask = ENiagaraScriptUsageMask::Particle;
 		Sig.bSupportsCPU = false;
 		Sig.bSupportsGPU = true;
@@ -801,7 +801,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 		Sig.ModuleUsageBitmask = ENiagaraScriptUsageMask::Particle;
 		Sig.bSupportsCPU = false;
 		Sig.bSupportsGPU = true;
@@ -824,7 +823,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 		Sig.ModuleUsageBitmask = ENiagaraScriptUsageMask::Particle;
 		Sig.bSupportsCPU = false;
 		Sig.bSupportsGPU = true;
@@ -848,7 +846,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 		Sig.bRequiresExecPin = true;
 		Sig.bWriteFunction = true;
 		Sig.ModuleUsageBitmask = ENiagaraScriptUsageMask::Particle;
@@ -868,7 +865,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 		Sig.ModuleUsageBitmask = ENiagaraScriptUsageMask::Particle;
 		Sig.bSupportsCPU = false;
 		Sig.bSupportsGPU = true;
@@ -891,7 +887,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 		Sig.ModuleUsageBitmask = ENiagaraScriptUsageMask::Particle;
 		Sig.bSupportsCPU = false;
 		Sig.bSupportsGPU = true;
@@ -914,7 +909,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 		Sig.ModuleUsageBitmask = ENiagaraScriptUsageMask::Particle;
 		Sig.bSupportsCPU = false;
 		Sig.bSupportsGPU = true;
@@ -937,7 +931,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.Inputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetIntDef(), TEXT("AttributeIndex")));
 		Sig.Outputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetFloatDef(), TEXT("Value")));
 
-		Sig.bExperimental = true;
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
 		Sig.ModuleUsageBitmask = ENiagaraScriptUsageMask::Particle;
@@ -957,7 +950,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.Inputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetIntDef(), TEXT("AttributeIndex")));
 		Sig.Outputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetFloatDef(), TEXT("Value")));
 
-		Sig.bExperimental = true;
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
 		Sig.ModuleUsageBitmask = ENiagaraScriptUsageMask::Particle;
@@ -976,7 +968,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.Inputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetIntDef(), TEXT("AttributeIndex")));
 		Sig.Outputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetFloatDef(), TEXT("Value")));
 
-		Sig.bExperimental = true;
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
 		Sig.ModuleUsageBitmask = ENiagaraScriptUsageMask::Particle;
@@ -994,7 +985,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 		Sig.Description = NSLOCTEXT("Niagara", "NiagaraDataInterfaceGridColl2D_GetVector4AttributeIndex", "Gets a attribute starting index value for Vector4 on the Grid by Attribute name. Returns -1 if not found.");
 		OutFunctions.Add(Sig);
 	}
@@ -1007,7 +997,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 		Sig.Description = NSLOCTEXT("Niagara", "NiagaraDataInterfaceGridColl2D_GetVector3AttributeIndex", "Gets a attribute starting index value for Vector3 on the Grid by Attribute name. Returns -1 if not found.");
 		OutFunctions.Add(Sig);
 	}
@@ -1020,7 +1009,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 		Sig.Description = NSLOCTEXT("Niagara", "NiagaraDataInterfaceGridColl2D_GetVector2AttributeIndex", "Gets a attribute starting index value for Vector2 on the Grid by Attribute name. Returns -1 if not found.");
 		OutFunctions.Add(Sig);
 	}
@@ -1033,7 +1021,6 @@ void UNiagaraDataInterfaceGrid2DCollection::GetFunctionsInternal(TArray<FNiagara
 		Sig.FunctionSpecifiers.Add(FName("Attribute"));
 		Sig.bMemberFunction = true;
 		Sig.bRequiresContext = false;
-		Sig.bExperimental = true;
 		Sig.Description = NSLOCTEXT("Niagara", "NiagaraDataInterfaceGridColl2D_GetFloatAttributeIndex", "Gets a attribute starting index value for float on the Grid by Attribute name. Returns -1 if not found.");
 		OutFunctions.Add(Sig);
 	}
@@ -1079,7 +1066,7 @@ void UNiagaraDataInterfaceGrid2DCollection::GetVMExternalFunction(const FVMExter
 	}
 	else if (BindingInfo.Name == SetNumCellsFunctionName)
 	{
-		check(BindingInfo.GetNumInputs() == 3 && BindingInfo.GetNumOutputs() == 1);
+		check(BindingInfo.GetNumInputs() == 4 && BindingInfo.GetNumOutputs() == 1);
 		NDI_FUNC_BINDER(UNiagaraDataInterfaceGrid2DCollection, VMSetNumCells)::Bind(this, OutFunc);
 	}
 
@@ -2502,13 +2489,15 @@ void UNiagaraDataInterfaceGrid2DCollection::VMSetNumCells(FVectorVMExternalFunct
 	VectorVM::FUserPtrHandler<FGrid2DCollectionRWInstanceData_GameThread> InstData(Context);
 	VectorVM::FExternalFuncInputHandler<int> InNumCellsX(Context);
 	VectorVM::FExternalFuncInputHandler<int> InNumCellsY(Context);
+	VectorVM::FExternalFuncInputHandler<FNiagaraBool> InExecute(Context);
 	VectorVM::FExternalFuncRegisterHandler<FNiagaraBool> OutSuccess(Context);
 
 	for (int32 InstanceIdx = 0; InstanceIdx < Context.GetNumInstances(); ++InstanceIdx)
 	{
 		int NewNumCellsX = InNumCellsX.GetAndAdvance();
 		int NewNumCellsY = InNumCellsY.GetAndAdvance();
-		bool bSuccess = (InstData.Get() != nullptr && Context.GetNumInstances() == 1 && NumCellsX >= 0 && NumCellsY >= 0);
+		bool bExecute = InExecute.GetAndAdvance();
+		bool bSuccess = (InstData.Get() != nullptr && Context.GetNumInstances() == 1 && NumCellsX >= 0 && NumCellsY >= 0) && bExecute;
 		*OutSuccess.GetDestAndAdvance() = bSuccess;
 		if (bSuccess)
 		{
@@ -2704,6 +2693,22 @@ void FGrid2DCollectionRWInstanceData_RenderThread::BeginSimulate(FRDGBuilder& Gr
 		Buffers.Emplace(DestinationData);
 
 		const FRDGTextureDesc TextureDesc = FRDGTextureDesc::Create2DArray(NumCells, PixelFormat.GetValue(), FClearValueBinding::Black, ETextureCreateFlags::ShaderResource | ETextureCreateFlags::UAV, uint16(NumAttributes));
+
+	#if 0
+		// Note: Invalid as the render target pool holds onto a pointer and can exist beyond the lifetime of the grid
+		TStringBuilder<128> StringBuilder;
+		SourceDIName.AppendString(StringBuilder);
+		StringBuilder.Append("_");
+		for (FName CurrName : Vars)
+		{
+			CurrName.AppendString(StringBuilder);
+			StringBuilder.Append("_");
+		}
+		StringBuilder.Append("Grid2DCollection");		
+		const TCHAR *GridTextureName = StringBuilder.ToString();
+		UE_LOG(LogNiagara, Warning, TEXT("%s"), *StringBuilder);		
+	#endif
+
 		DestinationData->Initialize(GraphBuilder, TEXT("Grid2D::GridTexture"), TextureDesc);
 
 		// This destination buffer will sometimes have old data in it.  Force it to clear.

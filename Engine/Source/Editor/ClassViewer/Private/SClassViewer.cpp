@@ -5,6 +5,7 @@
 #include "AddToProjectConfig.h"
 #include "AssetDiscoveryIndicator.h"
 #include "AssetRegistry/AssetData.h"
+#include "AssetRegistry/AssetRegistryHelpers.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "AssetToolsModule.h"
@@ -1388,6 +1389,8 @@ void FClassHierarchy::CreateOrUpdateUnloadedClassNode(TSharedPtr<FClassViewerNod
 
 void FClassHierarchy::PopulateClassHierarchy()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(FClassHierarchy::PopulateClassHierarchy);
+
 	// Fetch all classes from AssetRegistry blueprint data (which covers unloaded classes), and in-memory UClasses.
 	// Create a node for each one with unioned data from the AssetRegistry or UClass for that class.
 	// Set parent/child pointers to create a tree, and store this tree in this->ObjectClassRoot
@@ -1446,6 +1449,12 @@ void FClassHierarchy::PopulateClassHierarchy()
 		if (!Node->ParentClassPath.IsNull())
 		{
 			ParentNodePtr = ClassPathToNode.Find(Node->ParentClassPath);
+			if(!ParentNodePtr)
+			{
+				FSoftObjectPath SoftParentClass(Node->ParentClassPath);
+				UAssetRegistryHelpers::FixupRedirectedAssetPath(SoftParentClass);
+				ParentNodePtr = ClassPathToNode.Find(FTopLevelAssetPath(SoftParentClass.ToString()));
+			}
 		}
 		if (!ParentNodePtr)
 		{

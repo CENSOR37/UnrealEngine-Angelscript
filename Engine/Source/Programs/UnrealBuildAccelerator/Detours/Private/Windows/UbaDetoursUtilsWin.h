@@ -17,9 +17,14 @@ namespace uba
 		u32 desiredAccess = 0;
 		bool deleteOnClose = false;
 		bool ownsFileInfo = false;
+
+		// Is set to true once content of file has been accessed (ReadFile or MapViewOfFile)
+		bool wasUsed = false;
+
+
 		TString newName;
 	};
-	extern BlockAllocator<FileObject> g_fileObjectAllocator;
+	extern BlockAllocator<FileObject>& g_fileObjectAllocator;
 	inline void* FileObject::operator new(size_t size) { return g_fileObjectAllocator.Allocate(); }
 	inline void FileObject::operator delete(void* p) { g_fileObjectAllocator.Free(p); }
 
@@ -55,54 +60,11 @@ namespace uba
 
 	struct MemoryFile
 	{
-		MemoryFile(u8* data = nullptr, bool localOnly = true) : baseAddress(data), isLocalOnly(localOnly) {}
-		MemoryFile(bool localOnly, u64 reserveSize_) : isLocalOnly(localOnly)
-		{
-			Reserve(reserveSize_);
-		}
+		MemoryFile(u8* data = nullptr, bool localOnly = true);
+		MemoryFile(bool localOnly, u64 reserveSize_, bool isThrowAway_ = false, const tchar* fileName = nullptr);
 
-		void Reserve(u64 reserveSize_)
-		{
-			reserveSize = reserveSize_;
-			if (isLocalOnly)
-			{
-				baseAddress = (u8*)VirtualAlloc(NULL, reserveSize, MEM_RESERVE, PAGE_READWRITE);
-				if (!baseAddress)
-					FatalError(1354, L"VirtualAlloc failed trying to reserve %llu. (Error code: %u)", reserveSize, GetLastError());
-				mappedSize = reserveSize;
-			}
-			else
-			{
-				{
-					mappedSize = 32 * 1024 * 1024;
-					TimerScope ts(g_kernelStats.createFileMapping);
-					mappingHandle = True_CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE | SEC_RESERVE, ToHigh(reserveSize), ToLow(reserveSize), NULL);
-					if (!mappingHandle)
-						FatalError(1348, L"CreateFileMappingW failed trying to reserve %llu. (Error code: %u)", reserveSize, GetLastError());
-				}
-				TimerScope ts(g_kernelStats.mapViewOfFile);
-				baseAddress = (u8*)True_MapViewOfFile(mappingHandle, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, mappedSize);
-				if (!baseAddress)
-					FatalError(1353, L"MapViewOfFile failed trying to map %llu. ReservedSize: %llu (Error code: %u)", mappedSize, reserveSize, GetLastError());
-			}
-		}
-
-		void Unreserve()
-		{
-			if (isLocalOnly)
-			{
-				VirtualFree(baseAddress, 0, MEM_RELEASE);
-			}
-			else
-			{
-				True_UnmapViewOfFile(baseAddress);
-				CloseHandle(mappingHandle);
-				mappingHandle = nullptr;
-			}
-			baseAddress = nullptr;
-			committedSize = 0;
-		}
-
+		void Reserve(u64 reserveSize_, const tchar* fileName = nullptr);
+		void Unreserve();
 		void Write(struct DetouredHandle& handle, LPCVOID lpBuffer, u64 nNumberOfBytesToWrite);
 		void EnsureCommitted(const struct DetouredHandle& handle, u64 size);
 		void Remap(const struct DetouredHandle& handle, u64 size);
@@ -111,13 +73,15 @@ namespace uba
 		u64 fileTime = ~u64(0);
 		u32 volumeSerial = 0;
 
-		HANDLE mappingHandle = nullptr;
-		u8* baseAddress;
+		FileMappingHandle mappingHandle;
+		u8* baseAddress = nullptr;
 		u64 reserveSize = 0;
 		u64 mappedSize = 0;
 		u64 committedSize = 0;
 		u64 writtenSize = 0;
+		ReaderWriterLock lock;
 		bool isLocalOnly;
 		bool isReported = false;
+		bool isThrowAway = false;
 	};
 }

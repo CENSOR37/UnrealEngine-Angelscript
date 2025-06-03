@@ -2,11 +2,13 @@
 
 #pragma once
 
+#include "StateTreeAsyncExecutionContext.h"
 #include "StateTreeInstanceData.h"
 #include "StateTreeReference.h"
 #include "StateTreeTaskBase.h"
-
 #include "StateTreeRunParallelStateTreeTask.generated.h"
+
+#define UE_API STATETREEMODULE_API
 
 USTRUCT()
 struct FStateTreeRunParallelStateTreeTaskInstanceData
@@ -22,6 +24,21 @@ struct FStateTreeRunParallelStateTreeTaskInstanceData
 
 	UPROPERTY(Transient)
 	TObjectPtr<const UStateTree> RunningStateTree = nullptr;
+
+	/** The handle of the scheduled tick. */
+	UE::StateTree::FScheduledTickHandle ScheduledTickHandle;
+};
+
+USTRUCT()
+struct FStateTreeRunParallelStateTreeExecutionExtension : public FStateTreeExecutionExtension
+{
+	GENERATED_BODY()
+
+public:
+	virtual void ScheduleNextTick(const FContextParameters& Context) override;
+
+	FStateTreeWeakExecutionContext WeakExecutionContext;
+	UE::StateTree::FScheduledTickHandle ScheduledTickHandle;
 };
 
 /**
@@ -30,12 +47,12 @@ struct FStateTreeRunParallelStateTreeTaskInstanceData
 * Less efficient then Linked Asset state, it has the advantage of allowing multiple trees to run in parallel.
 */
 USTRUCT(meta = (DisplayName = "Run Parallel Tree", Category = "Common"))
-struct STATETREEMODULE_API FStateTreeRunParallelStateTreeTask : public FStateTreeTaskCommonBase
+struct FStateTreeRunParallelStateTreeTask : public FStateTreeTaskCommonBase
 {
 	GENERATED_BODY()
 	using FInstanceDataType = FStateTreeRunParallelStateTreeTaskInstanceData;
 	
-	FStateTreeRunParallelStateTreeTask();
+	UE_API FStateTreeRunParallelStateTreeTask();
 
 #if WITH_EDITORONLY_DATA
 	// Sets event handling priority
@@ -48,16 +65,16 @@ struct STATETREEMODULE_API FStateTreeRunParallelStateTreeTask : public FStateTre
 protected:
 	virtual const UStruct* GetInstanceDataType() const override { return FInstanceDataType::StaticStruct(); }
 
-	virtual EStateTreeRunStatus EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transitions) const override;
-	virtual EStateTreeRunStatus Tick(FStateTreeExecutionContext& Context, const float DeltaTime) const override;
-	virtual void TriggerTransitions(FStateTreeExecutionContext& Context) const override;
-	virtual void ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override;
+	UE_API virtual EStateTreeRunStatus EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transitions) const override;
+	UE_API virtual EStateTreeRunStatus Tick(FStateTreeExecutionContext& Context, const float DeltaTime) const override;
+	UE_API virtual void TriggerTransitions(FStateTreeExecutionContext& Context) const override;
+	UE_API virtual void ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override;
 
 #if WITH_EDITOR
-	virtual EDataValidationResult Compile(FStateTreeDataView InstanceDataView, TArray<FText>& ValidationMessages) override;
-	virtual void PostEditInstanceDataChangeChainProperty(const FPropertyChangedChainEvent& PropertyChangedEvent, FStateTreeDataView InstanceDataView) override;
-	virtual void PostLoad(FStateTreeDataView InstanceDataView) override;
-	virtual FText GetDescription(const FGuid& ID, FStateTreeDataView InstanceDataView, const IStateTreeBindingLookup& BindingLookup, EStateTreeNodeFormatting Formatting = EStateTreeNodeFormatting::Text) const override;
+	UE_API virtual EDataValidationResult Compile(UE::StateTree::ICompileNodeContext& Context) override;
+	UE_API virtual void PostEditInstanceDataChangeChainProperty(const FPropertyChangedChainEvent& PropertyChangedEvent, FStateTreeDataView InstanceDataView) override;
+	UE_API virtual void PostLoad(FStateTreeDataView InstanceDataView) override;
+	UE_API virtual FText GetDescription(const FGuid& ID, FStateTreeDataView InstanceDataView, const IStateTreeBindingLookup& BindingLookup, EStateTreeNodeFormatting Formatting = EStateTreeNodeFormatting::Text) const override;
 	virtual FName GetIconName() const override
 	{
 		return FName("StateTreeEditorStyle|Node.RunParallel");
@@ -68,7 +85,7 @@ protected:
 	}
 #endif // WITH_EDITOR
 
-	const FStateTreeReference& GetStateTreeToRun(FStateTreeExecutionContext& Context, FInstanceDataType& InstanceData) const;
+	UE_API const FStateTreeReference& GetStateTreeToRun(FStateTreeExecutionContext& Context, FInstanceDataType& InstanceData) const;
 
 	/** If set the task will look at the linked state tree override to replace the state tree it's running. */
 	UPROPERTY(EditAnywhere, Category = Parameter)
@@ -87,3 +104,5 @@ protected:
 	EStateTreeTransitionPriority EventHandlingPriority = EStateTreeTransitionPriority::Normal;
 #endif // WITH_EDITORONLY_DATA	
 };
+
+#undef UE_API

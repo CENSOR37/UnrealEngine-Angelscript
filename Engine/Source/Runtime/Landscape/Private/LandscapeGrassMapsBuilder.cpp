@@ -3,16 +3,20 @@
 #include "LandscapeGrassMapsBuilder.h"
 #include "Misc/ScopedSlowTask.h"
 #include "Landscape.h"
+#include "LandscapeAsyncTextureReadback.h"
 #include "LandscapePrivate.h"
 #include "LandscapeProxy.h"
 #include "LandscapeGrassWeightExporter.h"
 #include "MaterialCachedData.h"
+#include "LandscapeEditTypes.h"
 #include "LandscapeGrassType.h"
 #include "LandscapeSubsystem.h"
+#include "Logging/StructuredLog.h"
 #include "EngineUtils.h"
 #include "Materials/MaterialInstance.h"
 #include "Stats/Stats.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "LandscapeTextureHash.h"
 #include "SceneInterface.h"
 
 #define LOCTEXT_NAMESPACE "Landscape"
@@ -41,6 +45,12 @@ FAutoConsoleVariableRef CVarGrassMapUseRuntimeGeneration(
 	TEXT("grass.GrassMap.UseRuntimeGeneration"),
 	GGrassMapUseRuntimeGeneration,
 	TEXT("Enable runtime grass map generation to save disk space and runtime memory.  When enabled the grass density maps are not serialized and are built on the fly at runtime."));
+
+int32 GGrassMapEvictAll = 0;
+FAutoConsoleVariableRef CVarGrassMapEvictAll(
+	TEXT("grass.GrassMap.EvictAll"),
+	GGrassMapEvictAll,
+	TEXT("Remove all grass maps. In editor, or if runtime generation is enabled, the grass maps will repopulate automatically."));
 
 int32 GGrassMapUseAsyncFetch = 0;
 FAutoConsoleVariableRef CVarGrassMapUseAsyncFetch(
@@ -102,6 +112,12 @@ static FAutoConsoleVariableRef CVarGrassMapGuardBandDiscardMultiplier(
 	GGrassMapGuardBandDiscardMultiplier,
 	TEXT("Used to control discarding in the grass map runtime generation system. Approximate range, 1-4. Multiplied by the cull distance to control when we discard grass maps."));
 
+static float GGrassMapCameraCutTranslationThreshold = 10000.0f;
+static FAutoConsoleVariableRef CVarCameraCutTranslationThreshold(
+	TEXT("grass.GrassMap.CameraCutTranslationThreshold"),
+	GGrassMapCameraCutTranslationThreshold,
+	TEXT("The maximum camera translation distance in centimeters allowed between two frames before we consider it a camera cut and grass map priorities are immediately recalculated."));
+
 DECLARE_CYCLE_STAT(TEXT("Update Component GrassMap "), STAT_UpdateComponentGrassMaps, STATGROUP_Foliage);
 DECLARE_CYCLE_STAT(TEXT("Prioritize Pending GrassMaps"), STAT_PrioritizePendingGrassMaps, STATGROUP_Foliage);
 DECLARE_CYCLE_STAT(TEXT("Render GrassMap"), STAT_RenderGrassMap, STATGROUP_Foliage);
@@ -111,6 +127,7 @@ DECLARE_CYCLE_STAT(TEXT("Remove Grass Instances"), STAT_RemoveGrassInstances, ST
 FLandscapeGrassMapsBuilder::FLandscapeGrassMapsBuilder(UWorld* InOwner, FLandscapeTextureStreamingManager& InTextureStreamingManager)
 	: World(InOwner)
 	, TextureStreamingManager(InTextureStreamingManager)
+	, PreviousCameraHashGrid(GGrassMapCameraCutTranslationThreshold, FVector(TNumericLimits<double>::Lowest()))
 #if WITH_EDITOR
 	, OutdatedGrassMapCount(0)
 	, GrassMapsLastCheckTime(0)
@@ -135,16 +152,14 @@ namespace UE::Landscape
 		// Take into account any material state change : (excluding texture state)
 		Hash = FCrc::TypeCrc32(Material->ComputeAllStateCRC(), Hash);
 
-		// hash the heightmap texture (we use Source Id as it is a content hash, lighting guid is random)
-		const UTexture2D* Heightmap = Component->GetHeightmap();
-		check(Heightmap->Source.IsValid());
-		Hash = FCrc::TypeCrc32(Heightmap->Source.GetId(), Hash);
+		// hash the heightmap texture (we use the component's heightmap texture hash that ignores normals)
+		Hash = FCrc::TypeCrc32(ULandscapeTextureHash::GetHash(Component->GetHeightmap()), Hash);
 
 		// hash the weightmap textures
 		for (UTexture2D* Weightmap : Component->GetWeightmapTextures())
 		{
 			check(Weightmap->Source.IsValid());
-			Hash = FCrc::TypeCrc32(Weightmap->Source.GetId(), Hash);
+			Hash = FCrc::TypeCrc32(ULandscapeTextureHash::GetHash(Weightmap), Hash);
 		}
 	#endif // WITH_EDITOR
 
@@ -233,8 +248,13 @@ namespace UE::Landscape
 		return true;
 	}
 
+	bool IsRuntimeGrassMapGenerationSupported()
+	{
+		return GGrassMapUseRuntimeGeneration || GGrassMapAlwaysBuildRuntimeGenerationResources;
+	}
+
 	// calculates the minimum distance between any cameras and the specified Worldbounds.
-	static inline double CalculateMinDistanceToCameras(const TArray<FVector>& Cameras, const FBoxSphereBounds& WorldBounds)
+	static inline double CalculateMinDistanceToCamerasSquared(const TArray<FVector>& Cameras, const FBoxSphereBounds& WorldBounds)
 	{
 		if (!Cameras.Num())
 		{
@@ -374,13 +394,14 @@ FLandscapeGrassMapsBuilder::FComponentState::FComponentState(ULandscapeComponent
 #endif // WITH_EDITOR
 }
 
-void FLandscapeGrassMapsBuilder::FPendingComponent::UpdatePriorityDistance(const TArray<FVector>&Cameras)
+void FLandscapeGrassMapsBuilder::FPendingComponent::UpdatePriorityDistance(const TArray<FVector>&Cameras, float MustHaveDistanceScale)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FLandscapeGrassMapsBuilder::FPendingComponent::UpdatePriorityDistance);
 	ULandscapeComponent* Component = State->Component;
 	FBoxSphereBounds WorldBounds = Component->CalcBounds(Component->GetComponentTransform());
-	double MinSqrDistanceToComponent = UE::Landscape::CalculateMinDistanceToCameras(Cameras, WorldBounds);
-	PriorityKey = MinSqrDistanceToComponent;
+	const double MinSqrDistanceToComponent = UE::Landscape::CalculateMinDistanceToCamerasSquared(Cameras, WorldBounds);
+	const double ThresholdDistance = Component->GrassTypeSummary.MaxInstanceDiscardDistance * MustHaveDistanceScale;
+	PriorityKey = MinSqrDistanceToComponent - ThresholdDistance * ThresholdDistance;
 }
 
 void FAsyncFetchTask::DoWork()
@@ -416,8 +437,6 @@ bool FLandscapeGrassMapsBuilder::UpdateTrackedComponents(const TArray<FVector>& 
 	int32 ComponentStateIndex = 0;
 	for (auto It = ComponentStates.CreateIterator(); It; ++It, ++ComponentStateIndex)
 	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(UpdateComponentState);
-
 		FComponentState* State = It.Value();
 		ULandscapeComponent* Component = State->Component;
 		State->TickCount++;
@@ -612,39 +631,94 @@ void FLandscapeGrassMapsBuilder::StartPrioritizedGrassMapGeneration(const TArray
 	// no point in calling this if there are no cameras -- we can't calculate priority
 	check(Cameras.Num() > 0);
 
-	float MustHaveDistanceScale = GGrassMapGuardBandMultiplier * GGrassCullDistanceScale;
-
 	// update pending component priorities (distances)
 	check(PendingComponentsHeap.Num() == PendingCount);
 	if (PendingCount)
 	{
-		// We update the priority of one element in each heap level.
-		// Because the heap is ordered by distance, this approximately updates
-		// closer elements more often than distant elements.
-		// The closest element is updated every frame, the second and third every other frame, 4-7 every fourth frame, etc.
-		// This way we update at most Log2(N) elements each frame.
-		for (int32 LevelSize = 1; LevelSize <= 65536; LevelSize += LevelSize)
-		{
-			// this should select successive elements on the given Level as the counter is incremented
-			int32 UpdateIndex = (PendingUpdateAmortizationCounter & (LevelSize-1)) + (LevelSize-1);
-			if (UpdateIndex >= PendingCount)
-			{
-				break;
-			}
-			PendingComponentsHeap[UpdateIndex].UpdatePriorityDistance(Cameras);
-		}
-		PendingUpdateAmortizationCounter++;
+		// determine if we need to recalculate all the pending component heap priorities
+		bool bRecalculateAllPriorities = (FirstNewPendingComponent == 0);
 
-		// also check if any have a negative priority, which indicates newly pending components, and immediately calculate priority for those
-		// TODO [chris.tchou] : if the camera jumps for some reason, we should recalculate all priorities immediately.
-		for (FPendingComponent& Pending : PendingComponentsHeap)
+		// check if scales have changed
+		const float MustHaveDistanceScale = GGrassMapGuardBandMultiplier * GGrassCullDistanceScale;
+		if (MustHaveDistanceScale != LastMustHaveDistanceScale)
 		{
-			if (Pending.PriorityKey < 0.0)
+			bRecalculateAllPriorities = true;
+			LastMustHaveDistanceScale = MustHaveDistanceScale;
+		}
+
+		if (!bRecalculateAllPriorities)
+		{
+			// check if cameras jumped suddenly
+			// TODO [chris.tchou] : This is calculated in FViewInfo already - See GCameraCutTranslationThreshold
+			// however, we would need to somehow pass that info through to the FStreamingViewInfos, (and ideally flag position-only cuts as we don't care about angle)
+			float ThresholdSquared = GGrassMapCameraCutTranslationThreshold * GGrassMapCameraCutTranslationThreshold;
+			for (const FVector& CameraPos : Cameras)
 			{
-				Pending.UpdatePriorityDistance(Cameras);
+				TPair<FVector, double> Found = PreviousCameraHashGrid.FindAnyInRadius(CameraPos, GGrassMapCameraCutTranslationThreshold, [CameraPos](const FVector& OtherDistanceSqFunc) { return FVector::DistSquared(CameraPos, OtherDistanceSqFunc); });
+				if (Found.Value > ThresholdSquared)
+				{
+					// did not find any previous cameras within the threshold distance, implies the camera must have jumped farther than that distance
+					bRecalculateAllPriorities = true;
+					break;
+				}
 			}
+		}
+
+		// record camera positions for next frame
+		PreviousCameraHashGrid.Reset(GGrassMapCameraCutTranslationThreshold);
+		for (const FVector& CameraPos : Cameras)
+		{
+			PreviousCameraHashGrid.InsertPointUnsafe(CameraPos, CameraPos);
+		}
+
+		if (bRecalculateAllPriorities)
+		{
+			TRACE_CPUPROFILER_EVENT_SCOPE(RecalculateAllPriorities)
+			for (FPendingComponent& Pending : PendingComponentsHeap)
+			{
+				Pending.UpdatePriorityDistance(Cameras, MustHaveDistanceScale);
+			}
+		}
+		else
+		{
+			TRACE_CPUPROFILER_EVENT_SCOPE(AmortizedPriorityUpdate)
+
+			// immediately update any new pending components (at the end of the array)
+			if (FirstNewPendingComponent < PendingComponentsHeap.Num())
+			{
+				check(FirstNewPendingComponent >= 0);
+				for (int32 Index = FirstNewPendingComponent; Index < PendingComponentsHeap.Num(); Index++)
+				{
+					FPendingComponent& Pending = PendingComponentsHeap[Index];
+					Pending.UpdatePriorityDistance(Cameras, MustHaveDistanceScale);
+				}
+			}
+			else
+			{
+				// set temporarily so we can use it as the upper bound in the amortized update below
+				FirstNewPendingComponent = PendingComponentsHeap.Num();
+			}
+
+			// We update the priority of one element in each heap level.
+			// Because the heap is ordered by distance, this approximately updates
+			// closer elements more often than distant elements.
+			// The closest element is updated every frame, the second and third every other frame, 4-7 every fourth frame, etc.
+			// This way we update at most Log2(N) elements each frame.
+			for (int32 LevelSize = 1; LevelSize <= 65536; LevelSize += LevelSize)
+			{
+				// this should select successive elements on the given Level as the counter is incremented
+				int32 UpdateIndex = (PendingUpdateAmortizationCounter & (LevelSize - 1)) + (LevelSize - 1);
+				if (UpdateIndex >= FirstNewPendingComponent)
+				{
+					break;
+				}
+				PendingComponentsHeap[UpdateIndex].UpdatePriorityDistance(Cameras, MustHaveDistanceScale);
+			}
+			PendingUpdateAmortizationCounter++;
 		}
 	}
+
+	FirstNewPendingComponent = TNumericLimits<int32>::Max();
 
 	// re-heapify to reflect updated priorities
 	{
@@ -659,12 +733,12 @@ void FLandscapeGrassMapsBuilder::StartPrioritizedGrassMapGeneration(const TArray
 		FComponentState* State = Pending.State;
 		const ULandscapeComponent* Component = State->Component;
 		check(State->Stage == EComponentStage::Pending);
+		check(Pending.PriorityKey != TNumericLimits<double>::Lowest()); // default value, indicates the priority was never calculated
 
 		// if threshold is enabled, check if the nearest pending component is close enough
 		if (bOnlyWhenCloserThanEvictionRange)
 		{
-			const double MaxSpawnDistance = Component->GrassTypeSummary.MaxInstanceDiscardDistance * MustHaveDistanceScale;
-			if (Pending.PriorityKey > MaxSpawnDistance * MaxSpawnDistance)
+			if (Pending.PriorityKey > 0.0)
 			{
 				// the closest component is not close enough to generate yet
 				break;
@@ -672,11 +746,15 @@ void FLandscapeGrassMapsBuilder::StartPrioritizedGrassMapGeneration(const TArray
 		}
 
 		PendingComponentsHeap.HeapPopDiscard(EAllowShrinking::No);
+		State->bInPendingHeap = false;
+
 		if (StartGrassMapGeneration(*State, false))
 		{
 			MaxComponentsToStart--;
 		}
 	}
+
+	check(PendingComponentsHeap.Num() == PendingCount);
 
 	TotalComponentsWaitingCount = PendingComponentsHeap.Num();
 }
@@ -694,16 +772,19 @@ void FLandscapeGrassMapsBuilder::RegisterComponent(ULandscapeComponent* Componen
 	else
 	{
 		FComponentState* NewState = new(StatePoolAllocator.Allocate()) FComponentState(Component);
-
+		// we defer adding NewState to the pending component heap - to save the work of removing it if a fastpath is taken
 		ComponentStates.Add(Component, NewState);
-		PendingComponentsHeap.Add(FPendingComponent(NewState));
-
 		PendingCount++;
 
 		GRASS_DEBUG_LOG(TEXT("Register %s (%d total)"), *Component->GetName(), ComponentStates.Num());
 
 		// immediately after a new registration, check if fast paths apply
-		TryFastpathsFromPending(*NewState, /* bRecalculateHashes = */ false);
+		if (!TryFastpathsFromPending(*NewState, /* bRecalculateHashes = */ false))
+		{
+			// no fast path was taken, so add it to the pending component heap
+			check(NewState->Stage == EComponentStage::Pending);
+			AddToPendingComponentHeap(NewState);
+		}
 	}
 }
 
@@ -770,12 +851,17 @@ void FLandscapeGrassMapsBuilder::AmortizedUpdateGrassMaps(
 	}
 
 #if WITH_EDITOR
-	const bool bCancelAndEvictAllImmediately = false;
+	// In editor we want to build all of the grass maps, and generally keep them around so we don't have to rebuild them
+	// because we will want to serialize all of them to disk on save.
+	const bool bCancelAndEvictAllImmediately = (GGrassMapEvictAll != 0);
 	const bool bEvictWhenBeyondEvictionRange = false;
 #else
-	const bool bCancelAndEvictAllImmediately = !GGrassEnable;
-	const bool bEvictWhenBeyondEvictionRange = !!GGrassMapUseRuntimeGeneration;
+	// At runtime, if we are using runtime generation then we evict anything beyond the eviction range
+	// And we also evict everything if grass is disabled generally
+	const bool bCancelAndEvictAllImmediately = (GGrassMapEvictAll != 0) || (GGrassEnable == 0);
+	const bool bEvictWhenBeyondEvictionRange = (GGrassMapUseRuntimeGeneration != 0);
 #endif // WITH_EDITOR
+	GGrassMapEvictAll = 0;
 	UpdateTrackedComponents(Cameras, AmortizedMaxRendering, GGrassMapMaxDiscardChecksPerFrame, bCancelAndEvictAllImmediately, bEvictWhenBeyondEvictionRange);
 
 	// no point in looking to start new grass map generation if nothing is pending, if grass is disabled or there are no cameras
@@ -1021,18 +1107,28 @@ bool FLandscapeGrassMapsBuilder::CancelAndEvict(FComponentState& State, bool bCa
 				if (bCancelImmediately)
 				{
 					// release active render from the state, and cancel and self destruct it
+					// (this may cause a stall in the render thread waiting for GPU completion)
 					FLandscapeGrassWeightExporter* Render = State.ActiveRender.Release();
 					Render->CancelAndSelfDestruct();
 				}
-				else if (!State.ActiveRender->CheckAndUpdateAsyncReadback(bNewRenderCommands, State.TickCount > 4))
-				{
-					// we can't cancel yet.. must wait for the readback to complete
-					return false;
-				}
 				else
 				{
-					// readback is complete, we can delete the active render
-					State.ActiveRender.Reset();
+					// generally we arrive here when the Component was unregistered,
+					// but we must wait for the readback to complete before exiting the rendering state.
+					// Because Components can be re-registered and pick up where they left off, we don't want to cancel the operation outright just yet.
+					// To avoid potential render thread stalls we let the operation continue asynchronously for up to four ticks,
+					// before forcing completion (this also gives us more time for re-register)
+					if (!State.ActiveRender->CheckAndUpdateAsyncReadback(bNewRenderCommands, State.TickCount > 4))
+					{
+						// we can't evict yet.. must wait for the readback to complete
+						return false;
+					}
+					else
+					{
+						// readback is complete, we can delete the active render and move to the pending state
+						// (under the hood this queues deletion on render thread)
+						State.ActiveRender.Reset();
+					}
 				}
 			}
 			check(RenderingCount > 0);
@@ -1106,7 +1202,7 @@ bool FLandscapeGrassMapsBuilder::CancelAndEvict(FComponentState& State, bool bCa
 		if (State.Component != nullptr)
 		{
 			// don't bother to add if component is null as we will just have to remove it immediately in the deallocate
-			PendingComponentsHeap.Add(FPendingComponent(&State));
+			AddToPendingComponentHeap(&State);
 		}
 	}
 
@@ -1153,7 +1249,7 @@ bool FLandscapeGrassMapsBuilder::TryFastpathsFromPending(FComponentState& State,
 	}
 
 	// handle the easy case of empty grass types; skip directly to the populated state without running the pipeline
-	if (Component->GetGrassTypes().IsEmpty())
+	if (!Component->GrassTypeSummary.bHasAnyGrass)
 	{
 		PendingToPopulatedFastPathNoGrass(State);
 		return true;
@@ -1287,15 +1383,35 @@ void FLandscapeGrassMapsBuilder::PendingToStreaming(FComponentState& State)
 	State.TickCount = 0;
 }
 
+void FLandscapeGrassMapsBuilder::AddToPendingComponentHeap(FComponentState* State)
+{
+	check(!State->bInPendingHeap);
+	int32 NewIndex = PendingComponentsHeap.Add(FPendingComponent(State));
+	State->bInPendingHeap = true;
+	FirstNewPendingComponent = FMath::Min(FirstNewPendingComponent, NewIndex);
+}
+
 void FLandscapeGrassMapsBuilder::RemoveFromPendingComponentHeap(FComponentState* State)
 {
-	for (int32 Index = 0; Index < PendingComponentsHeap.Num(); Index++)
+	// may be removed more than once
+	if (State->bInPendingHeap)
 	{
-		if (PendingComponentsHeap[Index].State == State)
+		for (int32 Index = 0; Index < PendingComponentsHeap.Num(); Index++)
 		{
-			PendingComponentsHeap.RemoveAtSwap(Index);
-			break;
+			if (PendingComponentsHeap[Index].State == State)
+			{
+				PendingComponentsHeap.RemoveAtSwap(Index, EAllowShrinking::No);
+
+				if ((FirstNewPendingComponent <= PendingComponentsHeap.Num()) && (Index < FirstNewPendingComponent))
+				{
+					// this should be fairly rare, as we generally process new pending components before removing anything
+					// but if a new pending component does get swapped by the remove, we need to update the new range
+					FirstNewPendingComponent = Index;
+				}
+				break;
+			}
 		}
+		State->bInPendingHeap = false;
 	}
 }
 
@@ -1311,6 +1427,8 @@ void FLandscapeGrassMapsBuilder::KickOffRenderAndReadback(FComponentState& State
 
 	ULandscapeComponent* Component = State.Component;
 
+#if WITH_EDITORONLY_DATA
+	// the height mips data is discarded unless we are in editor, don't bother to request it otherwise
 	const bool bBakeMaterialPositionOffsetIntoCollision = (Component->GetLandscapeProxy() && Component->GetLandscapeProxy()->bBakeMaterialPositionOffsetIntoCollision);
 	if (bBakeMaterialPositionOffsetIntoCollision)
 	{
@@ -1323,6 +1441,7 @@ void FLandscapeGrassMapsBuilder::KickOffRenderAndReadback(FComponentState& State
 			HeightMips.Add(Component->SimpleCollisionMipLevel);
 		}
 	}
+#endif // WITH_EDITORONLY_DATA
 
 	check(State.ActiveRender == nullptr);
 	constexpr bool bInNeedsGrassmap = true;
@@ -1424,7 +1543,7 @@ bool FLandscapeGrassMapsBuilder::FComponentState::IsBeyondEvictionRange(const TA
 {
 	check(Stage == EComponentStage::GrassMapsPopulated);
 	const FBoxSphereBounds WorldBounds = Component->CalcBounds(Component->GetComponentTransform());
-	const float MinSqrDistanceToComponent = UE::Landscape::CalculateMinDistanceToCameras(Cameras, WorldBounds);
+	const float MinSqrDistanceToComponent = UE::Landscape::CalculateMinDistanceToCamerasSquared(Cameras, WorldBounds);
 	const float DiscardDistanceScale = GGrassMapGuardBandDiscardMultiplier * GGrassCullDistanceScale;
 	const float MinEvictDistance = Component->GrassTypeSummary.MaxInstanceDiscardDistance * DiscardDistanceScale;
 	return (MinSqrDistanceToComponent > MinEvictDistance * MinEvictDistance);
@@ -1433,7 +1552,13 @@ bool FLandscapeGrassMapsBuilder::FComponentState::IsBeyondEvictionRange(const TA
 
 #if WITH_EDITOR
 
+// Deprecated
 void FLandscapeGrassMapsBuilder::Build()
+{
+	Build(UE::Landscape::EBuildFlags::None);
+}
+
+void FLandscapeGrassMapsBuilder::Build(UE::Landscape::EBuildFlags InBuildFlags)
 {
 	if (World)
 	{
@@ -1442,6 +1567,7 @@ void FLandscapeGrassMapsBuilder::Build()
 
 		// iterate proxies, update grass types and create the list of components to build
 		TArray<TObjectPtr<ULandscapeComponent>> LandscapeComponentsToBuild;
+		TSet<ALandscapeProxy*> LandscapeProxiesToBuild;
 		for (TActorIterator<ALandscapeProxy> ProxyIt(World); ProxyIt; ++ProxyIt)
 		{
 			ALandscapeProxy* Proxy = *ProxyIt;
@@ -1462,6 +1588,7 @@ void FLandscapeGrassMapsBuilder::Build()
 				{
 					Component->MarkPackageDirty();
 					LandscapeComponentsToBuild.Add(Component);
+					LandscapeProxiesToBuild.Add(Proxy);
 				}
 			}
 
@@ -1479,6 +1606,11 @@ void FLandscapeGrassMapsBuilder::Build()
 
 			constexpr bool bMarkDirty = true;
 			BuildGrassMapsNowForComponents(LandscapeComponentsToBuild, &SlowTask, bMarkDirty);
+		}
+
+		if (EnumHasAnyFlags(InBuildFlags, UE::Landscape::EBuildFlags::WriteFinalLog))
+		{
+			UE_LOGFMT_LOC(LogLandscape, Log, "BuildGrassFinalLog", "Build Grass: {NumProxies} landscape {NumProxies}|plural(one=proxy,other=proxies) built.", ("NumProxies", LandscapeProxiesToBuild.Num()));
 		}
 	}
 }

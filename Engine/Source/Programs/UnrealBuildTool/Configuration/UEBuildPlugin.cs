@@ -97,8 +97,9 @@ namespace UnrealBuildTool
 		/// Public entry point to validate a module
 		/// </summary>
 		/// <param name="logger"></param>
+		/// <param name="rules"></param>
 		/// <returns>true if there are any fatal errors</returns>
-		public bool ValidatePlugin(ILogger logger)
+		public bool ValidatePlugin(ILogger logger, ReadOnlyTargetRules rules)
 		{
 			bool anyErrors = false;
 			if (Dependencies != null)
@@ -123,6 +124,12 @@ namespace UnrealBuildTool
 				}
 			}
 
+			if (!String.IsNullOrEmpty(Descriptor.DeprecatedEngineVersion))
+			{
+				logger.LogWarning("Project '{ProjectName}' depends on plugin '{PluginName}' which was deprecated in {EngineVersion} and will soon be removed. Please update your dependencies.",
+					rules.Name, Name, Descriptor.DeprecatedEngineVersion);
+			}
+			
 			// Check that any plugins with the NoCode specifier do not contain modules.
 			if (Descriptor.bNoCode && Modules.Any())
 			{

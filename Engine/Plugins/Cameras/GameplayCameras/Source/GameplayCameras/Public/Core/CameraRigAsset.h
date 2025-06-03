@@ -2,11 +2,11 @@
 
 #pragma once
 
-#include "Core/CameraBuildStatus.h"
+#include "Build/CameraBuildStatus.h"
+#include "Core/BaseCameraObject.h"
 #include "Core/CameraEventHandler.h"
-#include "Core/CameraNodeEvaluatorFwd.h"
+#include "Core/CameraObjectInterfaceParameterDefinition.h"
 #include "Core/CameraRigTransition.h"
-#include "Core/CameraVariableTableFwd.h"
 #include "Core/ObjectTreeGraphObject.h"
 #include "Core/ObjectTreeGraphRootObject.h"
 #include "CoreTypes.h"
@@ -35,132 +35,13 @@ namespace UE::Cameras
 
 		/** Called when the camera rig asset has been built. */
 		virtual void OnCameraRigBuilt(const UCameraRigAsset* CameraRigAsset) {}
+
+#if WITH_EDITOR
+		virtual void OnObjectAddedToGraph(const FName GraphName, UObject* Object) {}
+		virtual void OnObjectRemovedFromGraph(const FName GraphName, UObject* Object) {}
+#endif  // WITH_EDITOR
 	};
 }
-
-/**
- * Structure describing various allocations needed by a camera node.
- */
-USTRUCT()
-struct FCameraRigAllocationInfo
-{
-	GENERATED_BODY()
-
-	/** Allocation info for node evaluators. */
-	UPROPERTY()
-	FCameraNodeEvaluatorAllocationInfo EvaluatorInfo;
-
-	/** Allocation info for the camera variable. */
-	UPROPERTY()
-	FCameraVariableTableAllocationInfo VariableTableInfo;
-
-public:
-
-	GAMEPLAYCAMERAS_API void Append(const FCameraRigAllocationInfo& OtherAllocationInfo);
-
-	GAMEPLAYCAMERAS_API friend bool operator==(const FCameraRigAllocationInfo& A, const FCameraRigAllocationInfo& B);
-};
-
-template<>
-struct TStructOpsTypeTraits<FCameraRigAllocationInfo> : public TStructOpsTypeTraitsBase2<FCameraRigAllocationInfo>
-{
-	enum
-	{
-		WithCopy = true,
-		WithIdenticalViaEquality = true
-	};
-};
-
-/**
- * An exposed camera rig parameter that drives a specific parameter on one of
- * its camera nodes.
- */
-UCLASS(MinimalAPI, meta=(
-			ObjectTreeGraphSelfPinDirection="Output"))
-class UCameraRigInterfaceParameter
-	: public UObject
-	, public IObjectTreeGraphObject
-{
-	GENERATED_BODY()
-
-public:
-
-	/** The camera node that this parameter drives. */
-	UPROPERTY(meta=(ObjectTreeGraphHidden=true))
-	TObjectPtr<UCameraNode> Target;
-
-	/** The camera parameter on the target camera node that this parameter drives. */
-	UPROPERTY()
-	FName TargetPropertyName;
-
-	/** The exposed name for this parameter. */
-	UPROPERTY(EditAnywhere, Category=Camera)
-	FString InterfaceParameterName;
-
-	UPROPERTY()
-	FGuid Guid;
-
-	// Built on save/cook.
-
-	/**
-	 * The private camera variable created to drive the target camera parameter on
-	 * the target camera node. This variable is created by the build method on the
-	 * camera rig.
-	 */
-	UPROPERTY()
-	TObjectPtr<UCameraVariableAsset> PrivateVariable;
-
-protected:
-
-	// IObjectTreeGraphObject interface.
-#if WITH_EDITOR
-	virtual void GetGraphNodePosition(FName InGraphName, int32& NodePosX, int32& NodePosY) const override;
-	virtual void OnGraphNodeMoved(FName InGraphName, int32 NodePosX, int32 NodePosY, bool bMarkDirty) override;
-#endif
-
-	// UObject interface.
-	virtual void PostLoad() override;
-	virtual void PostInitProperties() override;
-	virtual void PostDuplicate(EDuplicateMode::Type DuplicateMode) override;
-
-private:
-
-#if WITH_EDITORONLY_DATA
-
-	UPROPERTY()
-	FIntVector2 GraphNodePos = FIntVector2::ZeroValue;
-
-#endif  // WITH_EDITORONLY_DATA
-};
-
-/**
- * Structure defining the public data interface of a camera rig asset.
- */
-USTRUCT()
-struct FCameraRigInterface
-{
-	GENERATED_BODY()
-
-public:
-
-	UPROPERTY()
-	FString DisplayName;
-
-	/** The list of exposed parameters on the camera rig. */
-	UPROPERTY(Instanced)
-	TArray<TObjectPtr<UCameraRigInterfaceParameter>> InterfaceParameters;
-
-public:
-	
-	/** Finds an exposed parameter by name. */
-	GAMEPLAYCAMERAS_API UCameraRigInterfaceParameter* FindInterfaceParameterByName(const FString& ParameterName) const;
-
-	/** Finds an exposed parameter by Guid. */
-	GAMEPLAYCAMERAS_API UCameraRigInterfaceParameter* FindInterfaceParameterByGuid(const FGuid& ParameterGuid) const;
-
-	/** Returns whether an exposed parameter with the given name exists. */
-	GAMEPLAYCAMERAS_API bool HasInterfaceParameter(const FString& ParameterName) const;
-};
 
 /**
  * List of packages that contain the definition of a camera rig.
@@ -174,7 +55,7 @@ using FCameraRigPackages = TArray<const UPackage*, TInlineAllocator<4>>;
  */
 UCLASS(MinimalAPI)
 class UCameraRigAsset
-	: public UObject
+	: public UBaseCameraObject
 	, public IGameplayTagAssetInterface
 	, public IHasCameraBuildStatus
 	, public IObjectTreeGraphObject
@@ -198,34 +79,20 @@ public:
 	UPROPERTY(EditAnywhere, Category=GameplayTags)
 	FGameplayTagContainer GameplayTags;
 
-	/** The public data interface of this camera rig. */
-	UPROPERTY()
-	FCameraRigInterface Interface;
-
 	/** List of enter transitions for this camera rig. */
-	UPROPERTY(Instanced, meta=(ObjectTreeGraphPinDirection=Input))
+	UPROPERTY(Instanced)
 	TArray<TObjectPtr<UCameraRigTransition>> EnterTransitions;
 
 	/** List of exist transitions for this camera rig. */
-	UPROPERTY(Instanced, meta=(ObjectTreeGraphPinDirection=Output))
+	UPROPERTY(Instanced)
 	TArray<TObjectPtr<UCameraRigTransition>> ExitTransitions;
 	
 	/** Default orientation initialization when this camera rig is activated. */
 	UPROPERTY(EditAnywhere, Category="Transition")
 	ECameraRigInitialOrientation InitialOrientation = ECameraRigInitialOrientation::None;
 
-	/** Allocation information for all the nodes and variables in this camera rig. */
-	UPROPERTY()
-	FCameraRigAllocationInfo AllocationInfo;
-
 	/** Gets the camera rig's unique ID. */
 	const FGuid& GetGuid() const { return Guid; }
-
-	/**
-	 * Gets the display name of this camera rig.
-	 * This is either the display name set on the interface object, or its internal name.
-	 */
-	GAMEPLAYCAMERAS_API FString GetDisplayName() const;
 
 public:
 
@@ -246,6 +113,9 @@ public:
 	GAMEPLAYCAMERAS_API void BuildCameraRig(UE::Cameras::FCameraBuildLog& InBuildLog);
 
 public:
+
+	// BaseCameraObject interface.
+	virtual UCameraNode* GetRootNode() override { return RootNode; }
 
 	// IGameplayTagAssetInterface interface.
 	virtual void GetOwnedGameplayTags(FGameplayTagContainer& TagContainer) const override;
@@ -273,7 +143,6 @@ protected:
 	virtual const FString& GetGraphNodeCommentText(FName InGraphName) const override;
 	virtual void OnUpdateGraphNodeCommentText(FName InGraphName, const FString& NewComment) override;
 	virtual void GetGraphNodeName(FName InGraphName, FText& OutName) const override;
-	virtual void OnRenameGraphNode(FName InGraphName, const FString& NewName) override;
 #endif
 
 	// IObjectTreeGraphRootObject interface.
@@ -288,9 +157,14 @@ protected:
 	virtual void PostInitProperties() override;
 	virtual void PostDuplicate(EDuplicateMode::Type DuplicateMode) override;
 	virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
+	virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
+#if WITH_EDITOR
+	virtual void GetAssetRegistryTagMetadata(TMap<FName, FAssetRegistryTagMetadata>& OutMetadata) const override;
+#endif
 
 private:
 
+	/** The camera rig's unique ID. */
 	UPROPERTY()
 	FGuid Guid;
 

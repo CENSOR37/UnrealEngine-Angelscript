@@ -140,8 +140,8 @@ void FMathStructCustomization::MakeHeaderRow(TSharedRef<class IPropertyHandle>& 
 	]
 	.ValueContent()
 	// Make enough space for each child handle
-	.MinDesiredWidth(125.0f * SortedChildHandles.Num())
-	.MaxDesiredWidth(125.0f * SortedChildHandles.Num())
+	.MinDesiredWidth(125.0f * static_cast<float>(SortedChildHandles.Num()))
+	.MaxDesiredWidth(125.0f * static_cast<float>(SortedChildHandles.Num()))
 	[
 		SAssignNew(HorizontalBox, SHorizontalBox)
 		.IsEnabled(this, &FMathStructCustomization::IsValueEnabled, StructWeakHandlePtr)
@@ -204,7 +204,7 @@ void FMathStructCustomization::MakeHeaderRow(TSharedRef<class IPropertyHandle>& 
 			.IsChecked(this, &FMathStructCustomization::IsPreserveScaleRatioChecked)
 			.OnCheckStateChanged(this, &FMathStructCustomization::OnPreserveScaleRatioToggled, StructWeakHandlePtr)
 			.Style(FAppStyle::Get(), "TransparentCheckBox")
-			.ToolTipText(LOCTEXT("PreserveScaleToolTip", "When locked, scales uniformly based on the current xyz scale values so the object maintains its shape in each direction when scaled"))
+			.ToolTipText(LOCTEXT("PreserveScaleToolTip", "When locked, all axis values scale together so the object maintains its proportions in all directions."))
 			[
 				SNew(SImage)
 				.Image(this, &FMathStructCustomization::GetPreserveScaleRatioImage)
@@ -475,7 +475,7 @@ TSharedRef<SWidget> FMathStructCustomization::MakeNumericWidget(
 			.Delta(Metadata.Delta)
 			// LinearDeltaSensitivity must be left unset if not provided, rather than being set to some default
 			.LinearDeltaSensitivity(Metadata.LinearDeltaSensitivity != 0 ? Metadata.LinearDeltaSensitivity : TAttribute<int32>())
-			.ToolTipText(this, &FMathStructCustomization::OnGetValueToolTip<NumericType>, WeakHandlePtr)
+			.ToolTipTextFormat(this, &FMathStructCustomization::OnGetValueToolTipTextFormat, WeakHandlePtr)
 			.TypeInterface(Metadata.TypeInterface);
 }
 
@@ -694,16 +694,26 @@ void FMathStructCustomization::SetValue(NumericType NewValue, EPropertyValueSetF
 template <typename NumericType>
 FText FMathStructCustomization::OnGetValueToolTip(TWeakPtr<IPropertyHandle> WeakHandlePtr) const
 {
-	if(TSharedPtr<IPropertyHandle> PropertyHandle = WeakHandlePtr.Pin())
-	{
-		TOptional<NumericType> Value = OnGetValue<NumericType>(WeakHandlePtr);
-		if (Value.IsSet())
-		{
-			return FText::Format(LOCTEXT("ValueToolTip", "{0}: {1}"),  PropertyHandle->GetPropertyDisplayName(), FText::AsNumber(Value.GetValue()));
-		}
-	}
-	
 	return FText::GetEmpty();
+}
+
+TOptional<FTextFormat> FMathStructCustomization::OnGetValueToolTipTextFormat(TWeakPtr<IPropertyHandle> WeakHandlePtr) const
+{
+	if (TSharedPtr<IPropertyHandle> PropertyHandle = WeakHandlePtr.Pin())
+	{
+		TStringBuilder<32> ToolTipTextFormatString;
+		FText TooltipText = PropertyHandle->GetToolTipText();
+		if (TooltipText.IsEmpty())
+		{
+			TooltipText = PropertyHandle->GetPropertyDisplayName();
+		}
+		ToolTipTextFormatString.Append(TooltipText.ToString());
+		ToolTipTextFormatString.Append(TEXT(": {0}"));
+
+		return TOptional<FTextFormat>(FText::FromString(ToolTipTextFormatString.ToString()));
+	}
+
+	return TOptional<FTextFormat>();
 }
 
 bool FMathStructCustomization::IsValueEnabled(TWeakPtr<IPropertyHandle> WeakHandlePtr) const

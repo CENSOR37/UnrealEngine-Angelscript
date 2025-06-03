@@ -6,17 +6,11 @@
 #include "Logging.h"
 #include "Misc/FileHelper.h"
 #include "PixelStreaming2AudioComponent.h"
-#include "PixelStreaming2InputComponent.h"
+#include "PixelStreaming2Utils.h"
 
 TSharedPtr<IPixelStreaming2Streamer> GetStreamer(FString StreamerId)
 {
-	IPixelStreaming2Module* Module = UE::PixelStreaming2::FPixelStreaming2Module::GetModule();
-	if (!Module)
-	{
-		UE_LOG(LogPixelStreaming2, Error, TEXT("Could not get Pixel Streaming module, so unable to get streamer by id."));
-		return nullptr;
-	}
-	TSharedPtr<IPixelStreaming2Streamer> Streamer = Module->FindStreamer(StreamerId);
+	TSharedPtr<IPixelStreaming2Streamer> Streamer = IPixelStreaming2Module::Get().FindStreamer(StreamerId);
 	if (Streamer)
 	{
 		return Streamer;
@@ -25,6 +19,20 @@ TSharedPtr<IPixelStreaming2Streamer> GetStreamer(FString StreamerId)
 	{
 		UE_LOG(LogPixelStreaming2, Error, TEXT("Unable to get streamer with id %s"), *StreamerId);
 		return nullptr;
+	}
+}
+
+void UPixelStreaming2Blueprints::SendResponse(FString Descriptor)
+{
+	StreamerSendResponse(GetDefaultStreamerID(), Descriptor);
+}
+
+	
+void UPixelStreaming2Blueprints::StreamerSendResponse(FString StreamerId, FString Descriptor)
+{
+	if (TSharedPtr<IPixelStreaming2Streamer> Streamer = GetStreamer(StreamerId))
+	{
+		Streamer->SendAllPlayersMessage(TEXT("Response"), Descriptor);
 	}
 }
 
@@ -136,13 +144,17 @@ TArray<FString> UPixelStreaming2Blueprints::StreamerGetConnectedPlayers(FString 
 
 FString UPixelStreaming2Blueprints::GetDefaultStreamerID()
 {
-	IPixelStreaming2Module* Module = UE::PixelStreaming2::FPixelStreaming2Module::GetModule();
-	if (!Module)
-	{
-		UE_LOG(LogPixelStreaming2, Error, TEXT("Pixel Streaming module not initialized yet - cannot get default streamer id."));
-		return FString(TEXT("ModuleNotInitializedYet"));
-	}
-	return Module->GetDefaultStreamerID();
+	return IPixelStreaming2Module::Get().GetDefaultStreamerID();
+}
+
+void UPixelStreaming2Blueprints::GetJsonStringValue(FString Descriptor, FString FieldName, FString& StringValue, bool& Success)
+{
+	UE::PixelStreaming2::ExtractJsonFromDescriptor(Descriptor, FieldName, StringValue, Success);
+}
+
+void UPixelStreaming2Blueprints::AddJsonStringValue(const FString& Descriptor, FString FieldName, FString StringValue, FString& NewDescriptor, bool& Success)
+{
+	UE::PixelStreaming2::ExtendJsonWithField(Descriptor, FieldName, StringValue, NewDescriptor, Success);
 }
 
 UPixelStreaming2Delegates* UPixelStreaming2Blueprints::GetDelegates()

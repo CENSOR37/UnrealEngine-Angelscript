@@ -2,6 +2,7 @@
 
 #include "SLandscapeLayerListDialog.h"
 #include "Landscape.h"
+#include "LandscapeEditLayer.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Widgets/Views/STableViewBase.h"
 #include "Widgets/Views/STableRow.h"
@@ -14,12 +15,13 @@
 
 struct FWidgetLayerListItem
 {
-	FWidgetLayerListItem(const FLandscapeLayer& InLayer, const TFunction<void(void)>& InOnLayerListUpdated, TArray<TSharedPtr<FWidgetLayerListItem>>* InWidgetLayerList)
-	: LayerName(InLayer.Name)
-	, LayerGuid(InLayer.Guid)
+	FWidgetLayerListItem(const ULandscapeEditLayerBase* InEditLayer, const TFunction<void(void)>& InOnLayerListUpdated, TArray<TSharedPtr<FWidgetLayerListItem>>* InWidgetLayerList)
+	: LayerName(InEditLayer->GetName())
+	, LayerGuid(InEditLayer->GetGuid())
 	, OnLayerListUpdated(InOnLayerListUpdated)
 	, WidgetLayerList(InWidgetLayerList)
-	{}
+	{ 
+	}
 
 	// Duplicated Layer Info
 	FName LayerName;
@@ -180,15 +182,15 @@ void SLandscapeLayerListDialog::Construct(const FArguments& InArgs, const TWeakO
 	check(Landscape.IsValid());
 
 	int32 LayerIndex = 0;
-	TArrayView<const FLandscapeLayer> LandscapeLayers = Landscape->GetLayers();
-	for (const FLandscapeLayer& Layer : LandscapeLayers)
+	const TArray<const ULandscapeEditLayerBase*> LandscapeEditLayers = Landscape->GetEditLayersConst();
+	for (const ULandscapeEditLayerBase* EditLayer : LandscapeEditLayers)
 	{
-		WidgetLayerList.Add(MakeShared<FWidgetLayerListItem>(LandscapeLayers[LandscapeLayers.Num() - 1 - LayerIndex], [this](){ OnLayerListUpdated(); }, &WidgetLayerList));
+		WidgetLayerList.Add(MakeShared<FWidgetLayerListItem>(LandscapeEditLayers[LandscapeEditLayers.Num() - 1 - LayerIndex], [this](){ OnLayerListUpdated(); }, &WidgetLayerList));
 		++LayerIndex;
 	}
 
 	WidgetLayerList[0]->bAllowedToDrag = true;
-	InsertedLayerIndex = LandscapeLayers.Num() - 1;
+	InsertedLayerIndex = LandscapeEditLayers.Num() - 1;
 	
 	// Construct list view
 	SAssignNew(LayerListView, SWidgetLayerListView)
@@ -256,7 +258,7 @@ TSharedRef<ITableRow> SLandscapeLayerListDialog::OnGenerateRow(TSharedPtr<FWidge
 void SLandscapeLayerListDialog::OnComplete()
 {
 	check(Landscape.IsValid());
-	TArrayView<const FLandscapeLayer> LandscapeLayers = Landscape->GetLayers();
+	const TArray<const ULandscapeEditLayerBase*> LandscapeEditLayers = Landscape->GetEditLayersConst();
 	// Find the draggable layer in WidgetLayerList
 	for (int WidgetLayerListIndex = 0; WidgetLayerListIndex < WidgetLayerList.Num(); ++WidgetLayerListIndex)
 	{
@@ -265,12 +267,12 @@ void SLandscapeLayerListDialog::OnComplete()
 		if (WidgetLayer->bAllowedToDrag)
 		{
 			// Find actual edit layer corresponding to draggable layer
-			for (int32 LayerIndex = 0; LayerIndex < LandscapeLayers.Num(); ++LayerIndex)
+			for (int32 LayerIndex = 0; LayerIndex < LandscapeEditLayers.Num(); ++LayerIndex)
 			{
-				const FLandscapeLayer& Layer = LandscapeLayers[LayerIndex];
+				const ULandscapeEditLayerBase* EditLayer = LandscapeEditLayers[LayerIndex];
 
 				// Once found, remove and copy edit layer into correct spot in LayerList
-				if (WidgetLayer->LayerGuid == Layer.Guid)
+				if (WidgetLayer->LayerGuid == EditLayer->GetGuid())
 				{
 					InsertedLayerIndex = WidgetLayerListIndex;
 					Landscape->ReorderLayer(LayerIndex, InsertedLayerIndex);

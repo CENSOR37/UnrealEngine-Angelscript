@@ -292,26 +292,16 @@ namespace DataprepSnapshotUtil
 				FObjectDependencyAnalyzer Analyzer( SubObject, SubObjectsSet );
 				SubObject->Serialize( Analyzer );
 
-				SubObjectDependencyGraph[SubObject].Append(Analyzer.DependentObjects);
-			}
-
-			bool bCyclingDependency = true;
-			for (auto& Entry : SubObjectDependencyGraph)
-			{
-				if (Entry.Value.Num() == 0)
+				if (!Analyzer.DependentObjects.IsEmpty())
 				{
-					bCyclingDependency = false;
-					break;
-				}
-			}
-
-			if (bCyclingDependency)
-			{
-				for (auto& Entry : SubObjectDependencyGraph)
-				{
-					if (Entry.Value.Num() == 1)
+					TSet<UObject*>& SubObjectEntry = SubObjectDependencyGraph.FindOrAdd(SubObject);
+					for (UObject* DependentObject : Analyzer.DependentObjects)
 					{
-						Entry.Value.Empty();
+						// Skip cyclical dependency
+						if (!SubObjectDependencyGraph.Contains(DependentObject))
+						{
+							SubObjectEntry.Add(DependentObject);
+						}
 					}
 				}
 			}
@@ -332,13 +322,18 @@ namespace DataprepSnapshotUtil
 
 						SubObjectsArray.Add(SubObject);
 
+						bool bNoEndlessLoop = SubObjectDependencyGraph.IsEmpty();
 						for(auto& SubEntry : SubObjectDependencyGraph)
 						{
 							if(SubEntry.Value.Num() > 0)
 							{
 								SubEntry.Value.Remove(SubObject);
 							}
+
+							bNoEndlessLoop |= SubEntry.Value.Num() == 0;
 						}
+
+						ensure(bNoEndlessLoop);
 
 						break;
 					}
@@ -351,7 +346,7 @@ namespace DataprepSnapshotUtil
 		MemAr << SubObjectsCount;
 
 		// Serialize class and path of each sub-object
-		for(int32 Index = SubObjectsArray.Num() - 1; Index >= 0; --Index)
+		for (int32 Index = 0; Index < SubObjectsArray.Num(); ++Index)
 		{
 			const UObject* SubObject = SubObjectsArray[Index];
 
@@ -367,7 +362,7 @@ namespace DataprepSnapshotUtil
 		// Serialize sub-objects' outer path and name
 		// Done in reverse order since a sub-object can be the outer of another sub-object
 		// it depends on. Not the opposite
-		for(int32 Index = SubObjectsArray.Num() - 1; Index >= 0; --Index)
+		for (int32 Index = 0; Index < SubObjectsArray.Num(); ++Index)
 		{
 			const UObject* SubObject = SubObjectsArray[Index];
 
@@ -421,7 +416,7 @@ namespace DataprepSnapshotUtil
 		// Create root name to avoid name collision
 		FString RootName = FGuid::NewGuid().ToString();
 
-		for(int32 Index = SubObjectsCount - 1; Index >= 0; --Index)
+		for (int32 Index = 0; Index < SubObjectsArray.Num(); ++Index)
 		{
 			FString ClassName;
 			MemAr << ClassName;
@@ -448,8 +443,8 @@ namespace DataprepSnapshotUtil
 		}
 
 		// Restore sub-objects' outer if original outer differs from Object
-		// Restoration is done in the order the serialization was done: reverse order
-		for(int32 Index = SubObjectsArray.Num() - 1; Index >= 0; --Index)
+		// Restore sub-objects' name 
+		for(int32 Index = 0; Index < SubObjectsArray.Num(); ++Index)
 		{
 			FString SoftPathString;
 			MemAr << SoftPathString;

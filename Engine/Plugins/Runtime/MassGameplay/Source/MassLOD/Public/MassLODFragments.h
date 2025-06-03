@@ -7,25 +7,25 @@
 #include "MassLODFragments.generated.h"
 
 USTRUCT()
-struct MASSLOD_API FMassHighLODTag : public FMassTag
+struct FMassHighLODTag : public FMassTag
 {
 	GENERATED_BODY()
 };
 
 USTRUCT()
-struct MASSLOD_API FMassMediumLODTag : public FMassTag
+struct FMassMediumLODTag : public FMassTag
 {
 	GENERATED_BODY()
 };
 
 USTRUCT()
-struct MASSLOD_API FMassLowLODTag : public FMassTag
+struct FMassLowLODTag : public FMassTag
 {
 	GENERATED_BODY()
 };
 
 USTRUCT()
-struct MASSLOD_API FMassOffLODTag : public FMassTag
+struct FMassOffLODTag : public FMassTag
 {
 	GENERATED_BODY()
 };
@@ -34,7 +34,7 @@ struct MASSLOD_API FMassOffLODTag : public FMassTag
  * Data fragment to store the calculated distances to viewers
  */
 USTRUCT()
-struct MASSLOD_API FMassViewerInfoFragment : public FMassFragment
+struct FMassViewerInfoFragment : public FMassFragment
 {
 	GENERATED_BODY()
 
@@ -48,7 +48,7 @@ struct MASSLOD_API FMassViewerInfoFragment : public FMassFragment
 };
 
 USTRUCT()
-struct MASSLOD_API FMassVariableTickChunkFragment : public FMassChunkFragment
+struct FMassVariableTickChunkFragment : public FMassChunkFragment
 {
 	GENERATED_BODY();
 
@@ -115,30 +115,30 @@ struct FMassCollectDistanceLODViewerInfoTag : public FMassTag
 };
 
 USTRUCT()
-struct MASSLOD_API FMassVisibilityCanBeSeenTag : public FMassTag
+struct FMassVisibilityCanBeSeenTag : public FMassTag
 {
 	GENERATED_BODY()
 };
 
 USTRUCT()
-struct MASSLOD_API FMassVisibilityCulledByFrustumTag : public FMassTag
+struct FMassVisibilityCulledByFrustumTag : public FMassTag
 {
 	GENERATED_BODY()
 };
 
 USTRUCT()
-struct MASSLOD_API FMassVisibilityCulledByDistanceTag : public FMassTag
+struct FMassVisibilityCulledByDistanceTag : public FMassTag
 {
 	GENERATED_BODY()
 };
 
 USTRUCT()
-struct MASSLOD_API FMassVisualizationChunkFragment : public FMassChunkFragment
+struct FMassVisualizationChunkFragment : public FMassChunkFragment
 {
 	GENERATED_BODY();
 
 	/**
-	 * Fetched existing chunk fragment to know if there is a possibility of a an entity that is visible
+	 * Fetched existing chunk fragment to know if there is a possibility of an entity that is visible.
 	 * In the case that there is not chunk information, we cannot assume that all entities are not visible.
 	 *
 	 * @param Context of the execution from the entity sub system
@@ -146,7 +146,8 @@ struct MASSLOD_API FMassVisualizationChunkFragment : public FMassChunkFragment
 	 */
 	static bool AreAnyEntitiesVisibleInChunk(const FMassExecutionContext& Context)
 	{
-		return Context.GetChunkFragment<FMassVisualizationChunkFragment>().AreAnyEntitiesVisible();
+		const FMassVisualizationChunkFragment* ChunkFragment = Context.GetChunkFragmentPtr<FMassVisualizationChunkFragment>();
+		return ChunkFragment == nullptr || ChunkFragment->AreAnyEntitiesVisible();
 	}
 
 	/**

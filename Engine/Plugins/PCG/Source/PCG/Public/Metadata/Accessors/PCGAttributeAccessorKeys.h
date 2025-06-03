@@ -4,11 +4,14 @@
 
 #include "Metadata/PCGMetadataCommon.h"
 
-
-struct FPCGPoint;
+#define UE_API PCG_API
 
 class FPCGMetadataAttributeBase;
+class FPCGMetadataDomain;
+struct FPCGPoint;
 class UPCGMetadata;
+class UPCGSplineData;
+class UPCGBasePointData;
 
 ///////////////////////////////////////////////////////////////////////
 
@@ -39,6 +42,26 @@ namespace PCGAttributeAccessorKeys
 
 		return true;
 	}
+
+	/**
+	 * Utility wrapper around IsChildOf to check if a class passed as argument is compatible with the templated class, which is what the keys are storing.
+	 * Can only be checked if ObjectType is a UClass or UStruct.
+	 * @tparam ObjectType Class of the underlying object. For example for the points keys, ObjectType will be FPCGPoint.
+	 * @param InClass Class of the requested object. A point property could check that the keys is supporting FPCGPoint.
+	 * @return True if it is supported. False otherwise.
+	 */
+	template <typename ObjectType>
+	bool IsClassSupported(const UStruct* InClass)
+	{		
+		if constexpr (TModels_V<CStaticClassProvider, ObjectType> || TModels_V<CStaticStructProvider, ObjectType>)
+		{
+			return InClass && InClass->IsChildOf<ObjectType>();
+		}
+		else
+		{
+			return false;
+		}
+	}
 }
 
 ///////////////////////////////////////////////////////////////////////
@@ -46,7 +69,7 @@ namespace PCGAttributeAccessorKeys
 /**
 * Base class to identify keys to use with an accessor.
 */
-class PCG_API IPCGAttributeAccessorKeys
+class IPCGAttributeAccessorKeys
 {
 public:
 	explicit IPCGAttributeAccessorKeys(bool bInReadOnly)
@@ -69,6 +92,17 @@ public:
 	// Same function but const.
 	template <typename ObjectType>
 	bool GetKeys(int32 InStart, TArrayView<const ObjectType*> OutKeys) const;
+
+	/**
+	 * Retrieve in the given array indices that can be accessed for Accessor/AccessorKeys that support it
+	 * It will wrap around if the index/range goes outside the number of keys.
+	 * @param InStart - Index to start looking in the keys.
+	 * @param InCount - Number of indices to get.
+	 * @param OutKeyIndices - Out array of key indices. 
+	 * @param OutContiguous - Out value notifying caller that OutKeyIndices is empty but key indices are contiguous so [InStart, InStart+Count-1] is a valid range for the accessor
+	 * @return true if it succeeded, false otherwise.
+	 */
+	virtual bool GetKeyIndices(int32 InStart, int32 InCount, TArray<int32>& OutKeyIndices, bool& bOutContiguous) const { return false; }
 
 	/**
 	* Retrieve in the given argument pointer of the wanted type.
@@ -117,6 +151,9 @@ public:
 
 	bool IsReadOnly() const { return bIsReadOnly; }
 
+	/** Returns true if GetGenericObjectKeys would return this class/struct */
+	virtual bool IsClassSupported(const UStruct* InClass) const { return false; }
+
 protected:
 	virtual bool GetPointKeys(int32 InStart, TArrayView<FPCGPoint*> OutPoints) { return false; }
 	virtual bool GetPointKeys(int32 InStart, TArrayView<const FPCGPoint*> OutPoints) const { return false; }
@@ -135,27 +172,33 @@ protected:
 /**
 * Key around a metadata entry key
 */
-class PCG_API FPCGAttributeAccessorKeysEntries : public IPCGAttributeAccessorKeys
+class FPCGAttributeAccessorKeysEntries : public IPCGAttributeAccessorKeys
 {
 public:
 	UE_DEPRECATED(5.5, "This key accessor is deprecated and replaced by the one taking a const or non-const UPCGMetadata object instead")
-	explicit FPCGAttributeAccessorKeysEntries(const FPCGMetadataAttributeBase* Attribute);
+	UE_API explicit FPCGAttributeAccessorKeysEntries(const FPCGMetadataAttributeBase* Attribute);
 
-	explicit FPCGAttributeAccessorKeysEntries(PCGMetadataEntryKey EntryKey);
-	explicit FPCGAttributeAccessorKeysEntries(const TArrayView<PCGMetadataEntryKey>& InEntries);
-	explicit FPCGAttributeAccessorKeysEntries(const TArrayView<const PCGMetadataEntryKey>& InEntries);
+	UE_API explicit FPCGAttributeAccessorKeysEntries(PCGMetadataEntryKey EntryKey);
+	UE_API explicit FPCGAttributeAccessorKeysEntries(const TArrayView<PCGMetadataEntryKey>& InEntries);
+	UE_API explicit FPCGAttributeAccessorKeysEntries(const TArrayView<const PCGMetadataEntryKey>& InEntries);
 
 	// Iterates on all the entries in the metadata. By default, const keys don't have the default value if empty, non-const have it if empty.
-	explicit FPCGAttributeAccessorKeysEntries(const UPCGMetadata* Metadata, bool bAddDefaultValueIfEmpty = false);
-	explicit FPCGAttributeAccessorKeysEntries(UPCGMetadata* Metadata, bool bAddDefaultValueIfEmpty = true);
+	UE_API explicit FPCGAttributeAccessorKeysEntries(const UPCGMetadata* Metadata, bool bAddDefaultValueIfEmpty = false);
+	UE_API explicit FPCGAttributeAccessorKeysEntries(UPCGMetadata* Metadata, bool bAddDefaultValueIfEmpty = true);
+
+	UE_API explicit FPCGAttributeAccessorKeysEntries(const FPCGMetadataDomain* Metadata, bool bAddDefaultValueIfEmpty = false);
+	UE_API explicit FPCGAttributeAccessorKeysEntries(FPCGMetadataDomain* Metadata, bool bAddDefaultValueIfEmpty = true);
 
 	virtual int32 GetNum() const override { return Entries.Num(); }
 
 protected:
-	virtual bool GetMetadataEntryKeys(int32 InStart, TArrayView<PCGMetadataEntryKey*> OutEntryKeys) override;
-	virtual bool GetMetadataEntryKeys(int32 InStart, TArrayView<const PCGMetadataEntryKey*> OutEntryKeys) const override;
+	/** For subclasses that have their own initialization logic, but protected to not make it default constructible. */
+	UE_API FPCGAttributeAccessorKeysEntries();
 
-	void InitializeFromMetadata(const UPCGMetadata* Metadata, bool bAddDefaultValueIfEmpty);
+	UE_API virtual bool GetMetadataEntryKeys(int32 InStart, TArrayView<PCGMetadataEntryKey*> OutEntryKeys) override;
+	UE_API virtual bool GetMetadataEntryKeys(int32 InStart, TArrayView<const PCGMetadataEntryKey*> OutEntryKeys) const override;
+
+	UE_API void InitializeFromMetadata(const FPCGMetadataDomain* Metadata, bool bAddDefaultValueIfEmpty);
 
 	TArrayView<PCGMetadataEntryKey> Entries;
 	TArray<PCGMetadataEntryKey> ExtractedEntries;
@@ -166,26 +209,30 @@ protected:
 /**
 * Key around points
 */
-class PCG_API FPCGAttributeAccessorKeysPoints : public IPCGAttributeAccessorKeys
+class FPCGAttributeAccessorKeysPoints : public IPCGAttributeAccessorKeys
 {
 public:
-	FPCGAttributeAccessorKeysPoints(const TArrayView<FPCGPoint>& InPoints);
-	FPCGAttributeAccessorKeysPoints(const TArrayView<const FPCGPoint>& InPoints);
+	UE_API FPCGAttributeAccessorKeysPoints(const TArrayView<FPCGPoint>& InPoints);
+	UE_API FPCGAttributeAccessorKeysPoints(const TArrayView<const FPCGPoint>& InPoints);
 
-	explicit FPCGAttributeAccessorKeysPoints(FPCGPoint& InPoint);
-	explicit FPCGAttributeAccessorKeysPoints(const FPCGPoint& InPoint);
+	UE_API explicit FPCGAttributeAccessorKeysPoints(FPCGPoint& InPoint);
+	UE_API explicit FPCGAttributeAccessorKeysPoints(const FPCGPoint& InPoint);
 
 	virtual int32 GetNum() const override { return Points.Num(); }
 
+	UE_API virtual bool IsClassSupported(const UStruct* InClass) const override;
+
 protected:
-	virtual bool GetPointKeys(int32 InStart, TArrayView<FPCGPoint*> OutPoints) override;
-	virtual bool GetPointKeys(int32 InStart, TArrayView<const FPCGPoint*> OutPoints) const override;
+	UE_API virtual bool GetKeyIndices(int32 InStart, int32 InCount, TArray<int32>& OutKeyIndices, bool& bOutContiguous) const override;
 
-	virtual bool GetGenericObjectKeys(int32 InStart, TArrayView<void*> OutObjects) override;
-	virtual bool GetGenericObjectKeys(int32 InStart, TArrayView<const void*> OutObjects) const override;
+	UE_API virtual bool GetPointKeys(int32 InStart, TArrayView<FPCGPoint*> OutPoints) override;
+	UE_API virtual bool GetPointKeys(int32 InStart, TArrayView<const FPCGPoint*> OutPoints) const override;
 
-	virtual bool GetMetadataEntryKeys(int32 InStart, TArrayView<PCGMetadataEntryKey*> OutEntryKeys) override;
-	virtual bool GetMetadataEntryKeys(int32 InStart, TArrayView<const PCGMetadataEntryKey*> OutEntryKeys) const override;
+	UE_API virtual bool GetGenericObjectKeys(int32 InStart, TArrayView<void*> OutObjects) override;
+	UE_API virtual bool GetGenericObjectKeys(int32 InStart, TArrayView<const void*> OutObjects) const override;
+
+	UE_API virtual bool GetMetadataEntryKeys(int32 InStart, TArrayView<PCGMetadataEntryKey*> OutEntryKeys) override;
+	UE_API virtual bool GetMetadataEntryKeys(int32 InStart, TArrayView<const PCGMetadataEntryKey*> OutEntryKeys) const override;
 
 	TArrayView<FPCGPoint> Points;
 };
@@ -195,28 +242,38 @@ protected:
 /**
 * Key around subset of points
 */
-class PCG_API FPCGAttributeAccessorKeysPointsSubset : public IPCGAttributeAccessorKeys
+class FPCGAttributeAccessorKeysPointsSubset : public IPCGAttributeAccessorKeys
 {
 public:
-	FPCGAttributeAccessorKeysPointsSubset(const TArrayView<FPCGPoint>& InPoints, const TArrayView<const int32>& InPointIndices);
-	FPCGAttributeAccessorKeysPointsSubset(const TArrayView<const FPCGPoint>& InPoints, const TArrayView<const int32>& InPointIndices);
+	UE_API FPCGAttributeAccessorKeysPointsSubset(const TArrayView<FPCGPoint>& InPoints, const TArrayView<const int32>& InPointIndices);
+	UE_API FPCGAttributeAccessorKeysPointsSubset(const TArrayView<const FPCGPoint>& InPoints, const TArrayView<const int32>& InPointIndices);
 
-	FPCGAttributeAccessorKeysPointsSubset(TArray<FPCGPoint*> InPointPtrs);
-	FPCGAttributeAccessorKeysPointsSubset(TArray<const FPCGPoint*> InPointPtrs);
+	UE_API FPCGAttributeAccessorKeysPointsSubset(TArray<FPCGPoint*> InPointPtrs);
+	UE_API FPCGAttributeAccessorKeysPointsSubset(TArray<const FPCGPoint*> InPointPtrs);
 
-	virtual int32 GetNum() const override { return Points.Num(); }
+	UE_API FPCGAttributeAccessorKeysPointsSubset(const UPCGBasePointData* InPointData, const TArrayView<const int32>& InPointIndices);
+	UE_API FPCGAttributeAccessorKeysPointsSubset(UPCGBasePointData* InPointData, const TArrayView<const int32>& InPointIndices);
+
+	virtual int32 GetNum() const override { return Points.Num() > 0 ? Points.Num() : PointIndices.Num(); }
+
+	UE_API virtual bool IsClassSupported(const UStruct* InClass) const override;
 
 protected:
-	virtual bool GetPointKeys(int32 InStart, TArrayView<FPCGPoint*> OutPoints) override;
-	virtual bool GetPointKeys(int32 InStart, TArrayView<const FPCGPoint*> OutPoints) const override;
+	UE_API virtual bool GetKeyIndices(int32 InStart, int32 InCount, TArray<int32>& OutKeyIndices, bool& bOutContiguous) const override;
 
-	virtual bool GetGenericObjectKeys(int32 InStart, TArrayView<void*> OutObjects) override;
-	virtual bool GetGenericObjectKeys(int32 InStart, TArrayView<const void*> OutObjects) const override;
+	UE_API virtual bool GetPointKeys(int32 InStart, TArrayView<FPCGPoint*> OutPoints) override;
+	UE_API virtual bool GetPointKeys(int32 InStart, TArrayView<const FPCGPoint*> OutPoints) const override;
 
-	virtual bool GetMetadataEntryKeys(int32 InStart, TArrayView<PCGMetadataEntryKey*> OutEntryKeys) override;
-	virtual bool GetMetadataEntryKeys(int32 InStart, TArrayView<const PCGMetadataEntryKey*> OutEntryKeys) const override;
+	UE_API virtual bool GetGenericObjectKeys(int32 InStart, TArrayView<void*> OutObjects) override;
+	UE_API virtual bool GetGenericObjectKeys(int32 InStart, TArrayView<const void*> OutObjects) const override;
+
+	UE_API virtual bool GetMetadataEntryKeys(int32 InStart, TArrayView<PCGMetadataEntryKey*> OutEntryKeys) override;
+	UE_API virtual bool GetMetadataEntryKeys(int32 InStart, TArrayView<const PCGMetadataEntryKey*> OutEntryKeys) const override;
 
 	TArray<FPCGPoint*> Points;
+
+	UPCGBasePointData* PointData = nullptr;
+	TArray<int32> PointIndices;
 };
 
 /////////////////////////////////////////////////////////////////
@@ -249,6 +306,11 @@ public:
 	{}
 
 	virtual int32 GetNum() const override { return Objects.Num(); }
+
+	virtual bool IsClassSupported(const UStruct* InClass) const override
+	{
+		return PCGAttributeAccessorKeys::IsClassSupported<ObjectType>(InClass);
+	}
 
 protected:
 	virtual bool GetGenericObjectKeys(int32 InStart, TArrayView<void*> OutObjects) override
@@ -295,6 +357,11 @@ public:
 
 	virtual int32 GetNum() const override { return 1; }
 
+	virtual bool IsClassSupported(const UStruct* InClass) const override
+	{
+		return PCGAttributeAccessorKeys::IsClassSupported<ObjectType>(InClass);
+	}
+
 protected:
 	virtual bool GetGenericObjectKeys(int32 InStart, TArrayView<void*> OutObjects) override
 	{
@@ -337,7 +404,7 @@ protected:
 * We can't use FPCGAttributeAccessorKeysGeneric since it has a constructor taking a reference on a object,
 * and you can't have void&.
 */
-class PCG_API FPCGAttributeAccessorKeysGenericPtrs : public IPCGAttributeAccessorKeys
+class FPCGAttributeAccessorKeysGenericPtrs : public IPCGAttributeAccessorKeys
 {
 public:
 	FPCGAttributeAccessorKeysGenericPtrs(const TArrayView<void*>& InPtrs)
@@ -364,6 +431,39 @@ protected:
 	}
 
 	TArrayView<void*> Ptrs;
+};
+
+/////////////////////////////////////////////////////////////////
+
+/**
+* Unique Key around a single spline data.
+*/
+class FPCGAttributeAccessorKeysSplineData : public FPCGAttributeAccessorKeysSingleObjectPtr<UPCGSplineData>
+{
+public:
+	FPCGAttributeAccessorKeysSplineData();
+	explicit FPCGAttributeAccessorKeysSplineData(UPCGSplineData* InPtr, bool bInGlobalData);
+	explicit FPCGAttributeAccessorKeysSplineData(const UPCGSplineData* InPtr, bool bInGlobalData);
+	
+	virtual int32 GetNum() const override;
+	
+private:
+	bool bGlobalData = false;
+};
+
+/**
+* Keys for metadata on a spline data
+*/
+class FPCGAttributeAccessorKeysSplineDataEntries : public FPCGAttributeAccessorKeysEntries
+{
+public:
+	explicit FPCGAttributeAccessorKeysSplineDataEntries(const UPCGSplineData* InSplineData);
+	explicit FPCGAttributeAccessorKeysSplineDataEntries(UPCGSplineData* InSplineData);
+
+	virtual int32 GetNum() const override;
+
+private:
+	const UPCGSplineData* Ptr = nullptr;
 };
 
 template <typename ObjectType>
@@ -416,3 +516,5 @@ inline bool IPCGAttributeAccessorKeys::GetKeys(int32 InStart, TArrayView<const O
 		return false;
 	}
 }
+
+#undef UE_API

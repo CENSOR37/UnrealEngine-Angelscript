@@ -21,12 +21,15 @@ namespace UnrealBuildTool.Rules
 					"ChaosFleshEngine",
 					"Engine",
 					"GeometryAlgorithms",
+					"GeometryCollectionEngine",
 					"GeometryCore",
+					"GeometryFramework",
 					"MeshConversion",
 					"MeshConversionEngineTypes",
 					"MeshDescription",
 					"TetMeshing", 
-					"DataflowNodes"
+					"DataflowNodes",
+					"SkeletalMeshDescription",
 				}
 			);
         }

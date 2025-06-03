@@ -2,40 +2,50 @@
 
 #pragma once
 
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_5
 #include "CoreMinimal.h"
+#include "MassCommonFragments.h"
+#endif
+#include "AI/Navigation/NavigationElement.h"
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "MassCommonFragments.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "MassCommonTypes.h"
-#include "MassNavigationTypes.h"
+#include "MassEntityTypes.h"
 #include "MassNavigationSubsystem.h"
+#include "MassNavigationTypes.h"
 #include "MassNavigationFragments.generated.h"
 
 class UWorld;
 
 /** Move target. */
 USTRUCT()
-struct MASSNAVIGATION_API FMassMoveTargetFragment : public FMassFragment
+struct FMassMoveTargetFragment : public FMassFragment
 {
 	GENERATED_BODY()
 
 	FMassMoveTargetFragment() : bNetDirty(false), bOffBoundaries(false), bSteeringFallingBehind(false) {}
 
 	/** To setup current action from the authoritative world */
-	void CreateNewAction(const EMassMovementAction InAction, const UWorld& InWorld);
+	MASSNAVIGATION_API void CreateNewAction(const EMassMovementAction InAction, const UWorld& InWorld);
 
 	/** To setup current action from replicated data */
-	void CreateReplicatedAction(const EMassMovementAction InAction, const uint16 InActionID, const double InWorldStartTime, const double InServerStartTime);
+	MASSNAVIGATION_API void CreateReplicatedAction(const EMassMovementAction InAction, const uint16 InActionID, const double InWorldStartTime, const double InServerStartTime);
 
 	void MarkNetDirty() { bNetDirty = true; }
 	bool GetNetDirty() const { return bNetDirty; }
 	void ResetNetDirty() { bNetDirty = false; }
 
 public:
-	FString ToString() const;
+	MASSNAVIGATION_API FString ToString() const;
 
 	EMassMovementAction GetPreviousAction() const { return PreviousAction; }
 	EMassMovementAction GetCurrentAction() const { return CurrentAction; }
 	double GetCurrentActionStartTime() const { return CurrentActionWorldStartTime; }
 	double GetCurrentActionServerStartTime() const { return CurrentActionServerStartTime; }
 	uint16 GetCurrentActionID() const { return CurrentActionID; }
+
+	static MASSNAVIGATION_API const float UnsetDistance;
 
 	/** Center of the move target. */
 	FVector Center = FVector::ZeroVector;
@@ -45,6 +55,9 @@ public:
 
 	/** Distance remaining to the movement goal. */
 	float DistanceToGoal = 0.0f;
+
+	/** Projected progress distance of the entity using the path. */
+	float EntityDistanceToGoal = UnsetDistance;
 
 	/** Allowed deviation around the movement target. */
 	float SlackRadius = 0.0f;
@@ -84,7 +97,7 @@ public:
 
 /** Ghost location used for standing navigation. */
 USTRUCT()
-struct MASSNAVIGATION_API FMassGhostLocationFragment : public FMassFragment
+struct FMassGhostLocationFragment : public FMassFragment
 {
 	GENERATED_BODY()
 
@@ -105,7 +118,7 @@ struct MASSNAVIGATION_API FMassGhostLocationFragment : public FMassFragment
 
 /** Cell location for dynamic obstacles */
 USTRUCT()
-struct MASSNAVIGATION_API FMassNavigationObstacleGridCellLocationFragment : public FMassFragment
+struct FMassNavigationObstacleGridCellLocationFragment : public FMassFragment
 {
 	GENERATED_BODY()
 	FNavigationObstacleHashGrid2D::FCellLocation CellLoc;
@@ -135,7 +148,7 @@ struct FMassPillCollider
 
 /** Fragment holding data for avoidance colliders */
 USTRUCT()
-struct MASSNAVIGATION_API FMassAvoidanceColliderFragment : public FMassFragment
+struct FMassAvoidanceColliderFragment : public FMassFragment
 {
 	GENERATED_BODY()
 
@@ -177,9 +190,41 @@ struct MASSNAVIGATION_API FMassAvoidanceColliderFragment : public FMassFragment
 };
 
 
-/** Component Tag to tell if the entity is in the navigation obstacle grid */
+/** Tag to tell if the entity is in the navigation obstacle grid */
 USTRUCT()
-struct MASSNAVIGATION_API FMassInNavigationObstacleGridTag : public FMassTag
+struct FMassInNavigationObstacleGridTag : public FMassTag
 {
 	GENERATED_BODY()
+};
+
+/**
+ * Shared Fragment holding the properties defining how a given entity should affect navigation data
+ */
+USTRUCT()
+struct FNavigationRelevantParameters : public FMassConstSharedFragment
+{
+	GENERATED_BODY()
+
+	/** If set, navmesh will not be generated under the surface of the geometry */
+	UPROPERTY()
+	bool bFillCollisionUnderneathForNavData = false;
+};
+
+/**
+ * Fragment holding the registration handle to the navigation element created from a Mass entity.
+ * The fragment is added to indicate that a Mass entity is relevant to the AI navigation system.
+ */
+USTRUCT()
+struct FNavigationRelevantFragment : public FMassFragment
+{
+	GENERATED_BODY()
+
+	FNavigationRelevantFragment() = default;
+	explicit FNavigationRelevantFragment(const FNavigationElementHandle Handle)
+		: Handle(Handle)
+	{
+	}
+
+	/** Handle to the Navigation element created and registered for the entity */
+	FNavigationElementHandle Handle;
 };

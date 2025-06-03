@@ -18,6 +18,7 @@ class UMoviePipelineAppleProResOutput : public UMoviePipelineVideoOutputBase
 		: UMoviePipelineVideoOutputBase()
 		, Codec(EAppleProResEncoderCodec::ProRes_4444XQ)
 		, bDropFrameTimecode(false)
+		, bIncludeAudio(true)
 		, bOverrideMaximumEncodingThreads(false)
 		, MaxNumberOfEncodingThreads(0)
 	{
@@ -31,7 +32,7 @@ protected:
 	virtual void BeginFinalize_EncodeThread(MovieRenderPipeline::IVideoCodecWriter* InWriter);
 	virtual void Finalize_EncodeThread(MovieRenderPipeline::IVideoCodecWriter* InWriter);
 	virtual const TCHAR* GetFilenameExtension() const override { return TEXT("mov"); }
-	virtual bool IsAudioSupported() const { return false; }
+	virtual bool IsAudioSupported() const { return true; }
 	// ~UMoviePipelineVideoOutputBase Interface
 
 	// UMoviePipelineOutputBase Interface
@@ -52,6 +53,10 @@ public:
 	/** Should the embedded timecode track be written using drop-frame format? Only applicable if the sequence framerate is 29.97 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Settings")
 	bool bDropFrameTimecode;
+
+	/** If true, audio will be included in the video file. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Settings")
+	bool bIncludeAudio;
 
 	/** Should we override the maximum number of encoding threads? */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Settings")

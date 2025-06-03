@@ -95,7 +95,6 @@
 #include "StaticMeshComponentLODInfo.h"
 #include "StaticMeshResources.h"
 #include "Stats/Stats.h"
-#include "Stats/Stats2.h"
 #include "Templates/Casts.h"
 #include "Templates/Function.h"
 #include "Templates/SubclassOf.h"
@@ -125,7 +124,7 @@ class UClass;
 #define LOCTEXT_NAMESPACE "FoliageEdMode"
 #define FOLIAGE_SNAP_TRACE (10000.f)
 
-DEFINE_LOG_CATEGORY_STATIC(LogFoliage, Log, Warning);
+DEFINE_LOG_CATEGORY_STATIC(LogFoliage, Log, Log);
 
 DECLARE_CYCLE_STAT(TEXT("Calculate Potential Instance"), STAT_FoliageCalculatePotentialInstance, STATGROUP_Foliage);
 DECLARE_CYCLE_STAT(TEXT("Add Instance Imp"), STAT_FoliageAddInstanceImp, STATGROUP_Foliage);
@@ -3383,7 +3382,7 @@ bool FEdModeFoliage::CanPaint(const UFoliageType* FoliageType, const ULevel* InL
 
 	// Non-shared objects can be painted only into their own level
 	// Assets can be painted everywhere
-	if (FoliageType->IsAsset() || FoliageType->GetOutermost() == InLevel->GetOutermost())
+	if (FoliageType->IsAsset() || FoliageType->GetTypedOuter<ULevel>() == InLevel)
 	{
 		return true;
 	}

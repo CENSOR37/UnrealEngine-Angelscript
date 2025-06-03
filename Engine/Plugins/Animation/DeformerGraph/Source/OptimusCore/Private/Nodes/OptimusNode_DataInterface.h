@@ -32,18 +32,17 @@ public:
 
 	virtual void SetDataInterfaceClass(TSubclassOf<UOptimusComputeDataInterface> InDataInterfaceClass);
 	bool IsComponentSourceCompatible(const UOptimusComponentSource* InComponentSource) const;
-
-	void RecreatePinsFromPinDefinitions();
-	void RenamePinFromPinDefinition(FName InOld, FName InNew);
-	void UpdateDisplayNameFromDataInterface();
-
+	
 	// -- UOptimusNode overrides
 	FName GetNodeCategory() const override 
 	{
 		return CategoryName::DataInterfaces;
 	}
 	void InitializeTransientData() override;
-
+	void RecreatePinsFromPinDefinitions() override;
+	void RenamePinFromPinDefinition(FName InOld, FName InNew) override;
+	void UpdateDisplayNameFromDataInterface() override;
+	
 	// -- UObject overrides
 	void Serialize(FArchive& Ar) override;
 
@@ -67,6 +66,7 @@ protected:
 	TOptional<FText> ValidateForCompile(const FOptimusPinTraversalContext& InContext) const override;
 	void PostLoadNodeSpecificData() override;
 	void OnDataTypeChanged(FName InTypeName) override;
+	FText GetTooltipText() const override;
 
 	void ExportState(FArchive& Ar) const override;
 	void ImportState(FArchive& Ar) override;
@@ -85,6 +85,9 @@ private:
 
 	void CreatePropertyPinsFromDataInterface(const UOptimusComputeDataInterface *InDataInterface, bool bSupportUndo);
 	void CreateComponentPin();
+
+	/** Allows the node to initialize all the pins display names from the definitions */
+	virtual void InitializePinsDisplayName() override;
 
 protected:
 	friend class UOptimusDeformer;

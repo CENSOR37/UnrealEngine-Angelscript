@@ -86,6 +86,12 @@ public:
 	void SetIsDeterministic(const bool bInIsDeterministic);
 
 	/**
+	 * @brief Get determinism.
+	 * Support for determinism requires that we sort active constraints each tick, so there is additional cost.
+	*/
+	bool GetIsDeterministic() const;
+
+	/**
 	 *  Clears the list of active constraints.
 	 * @todo(chaos): This is only required because of the way events work (see AdvanceOneTimeStepTask::DoWork)
 	*/
@@ -115,7 +121,8 @@ public:
 	/**
 	 * Apply modifiers to particle pair midphases
 	 */
-	CHAOS_API void ApplyMidPhaseModifier(const TArray<ISimCallbackObject*>& MidPhaseModifiers, FReal Dt);
+	UE_DEPRECATED(5.6, "Not supported. Use FPBDRigidsEvolutionGBF::ApplyMidPhaseModifier")
+	CHAOS_API void ApplyMidPhaseModifier(const TArray<ISimCallbackObject*>& MidPhaseModifiers, FReal Dt) {}
 
 	/**
 	 * Apply modifiers to CCD results
@@ -292,12 +299,18 @@ public:
 	CHAOS_API FConstHandles GetConstConstraintHandles() const;
 
 	CHAOS_API const FPBDCollisionConstraint& GetConstraint(int32 Index) const;
+	CHAOS_API const FPBDCollisionConstraint& GetConstConstraint(int32 Index) const;
 
 	Private::FCollisionConstraintAllocator& GetConstraintAllocator() { return ConstraintAllocator; }
 
 	CHAOS_API void UpdateConstraintMaterialProperties(FPBDCollisionConstraint& Contact);
 
 	const FPBDCollisionSolverSettings& GetSolverSettings() const { return SolverSettings; }
+
+	void SetSolverSettings(const FPBDCollisionSolverSettings& InSettings)
+	{
+		SolverSettings = InSettings;
+	}
 
 	const FCollisionDetectorSettings& GetDetectorSettings() const { return DetectorSettings; }
 

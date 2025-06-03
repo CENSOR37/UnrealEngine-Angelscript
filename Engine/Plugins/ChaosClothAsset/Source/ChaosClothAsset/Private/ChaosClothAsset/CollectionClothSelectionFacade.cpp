@@ -79,7 +79,9 @@ namespace UE::Chaos::ClothAsset
 	FName FCollectionClothSelectionConstFacade::GetSelectionSecondaryGroup(const FName& Name) const
 	{
 		check(IsValid());
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		check(HasSelectionSecondarySet(Name));	// Also checks the primary set exists
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		return ManagedArrayCollection->GetDependency(Name, Private::SelectionSecondaryGroup);
 	}
 
@@ -107,6 +109,11 @@ namespace UE::Chaos::ClothAsset
 
 	// --------------- FCollectionClothSelectionFacade -------------------------------
 
+	FCollectionClothSelectionFacade::FCollectionClothSelectionFacade(const TSharedRef<FManagedArrayCollection>& ManagedArrayCollection) :
+		FCollectionClothSelectionConstFacade(ManagedArrayCollection)
+	{}
+
+	// UE_DEPRECATED(5.6, "Use the constructor that takes a non const ManagedArrayCollection instead.")
 	FCollectionClothSelectionFacade::FCollectionClothSelectionFacade(const TSharedRef<const FManagedArrayCollection>& ManagedArrayCollection) :
 		FCollectionClothSelectionConstFacade(ManagedArrayCollection)
 	{}

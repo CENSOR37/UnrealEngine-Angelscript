@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "ControlRigSequencerEditorLibrary.h"
+#include "Animation/AnimSequence.h"
 #include "LevelSequence.h"
 #include "Sequencer/MovieSceneControlRigParameterTrack.h"
 #include "Sequencer/MovieSceneControlRigParameterSection.h"
@@ -25,9 +26,7 @@
 #include "Engine/SCS_Node.h"
 #include "ILevelSequenceEditorToolkit.h"
 #include "ISequencer.h"
-#include "Tools/ControlRigTweener.h"
 #include "LevelSequencePlayer.h"
-#include "LevelSequence.h"
 #include "LevelSequenceActor.h"
 #include "Logging/LogMacros.h"
 #include "Units/Execution/RigUnit_InverseExecution.h"
@@ -39,7 +38,8 @@
 #include "ControlRigSpaceChannelEditors.h"
 #include "LevelSequenceEditorBlueprintLibrary.h"
 #include "Tools/ConstraintBaker.h"
-#include "TransformConstraint.h"
+#include "Transform/TransformConstraint.h"
+#include "Transform/TransformConstraintUtil.h"
 #include "Rigs/FKControlRig.h"
 #include "Subsystems/UnrealEditorSubsystem.h"
 #include "EditorScriptingHelpers.h"
@@ -49,6 +49,9 @@
 #include "Sections/MovieSceneConstrainedSection.h"
 #include "BakingAnimationKeySettings.h"
 #include "EditMode/ControlRigEditMode.h"
+#include "SequencerTools.h"
+#include "EditMode/Tween/ControlRigTweenModel.h"
+#include "Math/Abstraction/KeyBlendingAbstraction.h"
 #include "Sequencer/AnimLayers/AnimLayers.h"
 
 
@@ -102,7 +105,6 @@ TArray<FControlRigSequencerBindingProxy> UControlRigSequencerEditorLibrary::GetC
 static TArray<UObject*> GetBoundObjects(UWorld* World, ULevelSequence* LevelSequence, const FMovieSceneBindingProxy& Binding, ULevelSequencePlayer** OutPlayer, ALevelSequenceActor** OutActor)
 {
 	FMovieSceneSequencePlaybackSettings Settings;
-	FLevelSequenceCameraSettings CameraSettings;
 
 	ULevelSequencePlayer* Player = ULevelSequencePlayer::CreateLevelSequencePlayer(World, LevelSequence, Settings, *OutActor);
 	*OutPlayer = Player;
@@ -110,7 +112,7 @@ static TArray<UObject*> GetBoundObjects(UWorld* World, ULevelSequence* LevelSequ
 	// Evaluation needs to occur in order to obtain spawnables
 	Player->SetPlaybackPosition(FMovieSceneSequencePlaybackParams(LevelSequence->GetMovieScene()->GetPlaybackRange().GetLowerBoundValue().Value, EUpdatePositionMethod::Play));
 
-	FMovieSceneSequenceID SequenceId = Player->State.FindSequenceId(LevelSequence);
+	FMovieSceneSequenceID SequenceId = Player->GetEvaluationState()->FindSequenceId(LevelSequence);
 
 	FMovieSceneObjectBindingID ObjectBinding = UE::MovieScene::FFixedObjectBindingID(Binding.BindingID, SequenceId);
 	TArray<UObject*> BoundObjects = Player->GetBoundObjects(ObjectBinding);
@@ -399,23 +401,59 @@ TArray<UMovieSceneTrack*> UControlRigSequencerEditorLibrary::FindOrCreateControl
 
 bool UControlRigSequencerEditorLibrary::TweenControlRig(ULevelSequence* LevelSequence, UControlRig* ControlRig, float TweenValue)
 {
+	using namespace UE::TweeningUtilsEditor;
+	using namespace UE::ControlRigEditor;
+	
 	TWeakPtr<ISequencer> WeakSequencer = GetSequencerFromAsset();
 	if (WeakSequencer.IsValid() && WeakSequencer.Pin()->GetFocusedMovieSceneSequence() == LevelSequence
 		&& ControlRig && LevelSequence->GetMovieScene())
 	{
-		FControlsToTween ControlsToTween;
 		LevelSequence->GetMovieScene()->Modify();
-		TArray<UControlRig*> SelectedControlRigs;
-		SelectedControlRigs.Add(ControlRig);
-		ControlsToTween.Setup(SelectedControlRigs, WeakSequencer);
-		ControlsToTween.Blend(WeakSequencer, TweenValue);
+		
+		TControlRigTweenModel<EBlendFunction::ControlsToTween> BlendTool(WeakSequencer); 
+		BlendTool.StartBlendOperationWithControlRigs({ ControlRig });
+		BlendTool.BlendValues(TweenValue);
+		BlendTool.StopBlendOperation();
 		return true;
 	}
 	return false;
 }
 
+namespace UE::ControlRigEditor::SequencerLibraryDetail
+{
+static bool BlendSingle(
+	const TWeakPtr<ISequencer>& InWeakSequencer,
+	const TWeakPtr<FControlRigEditMode> InWeakMode,
+	EAnimToolBlendOperation InOperation,
+	double InBlendValue
+	)
+{
+	using namespace TweeningUtilsEditor;
+	
+	switch (InOperation)
+	{
+	case EAnimToolBlendOperation::Tween:
+		return TControlRigTweenModel<EBlendFunction::ControlsToTween>(InWeakSequencer, InWeakMode).BlendSingle(InBlendValue);
+	case EAnimToolBlendOperation::BlendToNeighbor:
+		return TControlRigTweenModel<EBlendFunction::BlendNeighbor>(InWeakSequencer, InWeakMode).BlendSingle(InBlendValue);
+	case EAnimToolBlendOperation::PushPull:
+		return TControlRigTweenModel<EBlendFunction::PushPull>(InWeakSequencer, InWeakMode).BlendSingle(InBlendValue);
+	case EAnimToolBlendOperation::BlendRelative:
+		return TControlRigTweenModel<EBlendFunction::BlendRelative>(InWeakSequencer, InWeakMode).BlendSingle(InBlendValue);
+	case EAnimToolBlendOperation::BlendToEase:
+		return TControlRigTweenModel<EBlendFunction::BlendEase>(InWeakSequencer, InWeakMode).BlendSingle(InBlendValue);
+	case EAnimToolBlendOperation::SmoothRough:
+		return TControlRigTweenModel<EBlendFunction::SmoothRough>(InWeakSequencer, InWeakMode).BlendSingle(InBlendValue);
+	default: ensure(false); return false;
+	}
+}
+}
+
 bool UControlRigSequencerEditorLibrary::BlendValuesOnSelected(ULevelSequence* LevelSequence, EAnimToolBlendOperation BlendOperation, float BlendValue)
 {
+	using namespace UE::TweeningUtilsEditor;
+	using namespace UE::ControlRigEditor;
+	
 	TWeakPtr<ISequencer> WeakSequencer = GetSequencerFromAsset();
 	if (WeakSequencer.IsValid() && WeakSequencer.Pin()->GetFocusedMovieSceneSequence() == LevelSequence
 		&& LevelSequence->GetMovieScene())
@@ -423,54 +461,9 @@ bool UControlRigSequencerEditorLibrary::BlendValuesOnSelected(ULevelSequence* Le
 		if (FControlRigEditMode* EditMode = static_cast<FControlRigEditMode*>(GLevelEditorModeTools().GetActiveMode(FControlRigEditMode::ModeName)))
 		{
 			TWeakPtr<FControlRigEditMode> WeakMode = StaticCastSharedRef<FControlRigEditMode, FEdMode>(EditMode->AsShared()).ToWeakPtr();
-			
-			FControlsToTween ControlsToTween;
 			LevelSequence->GetMovieScene()->Modify();
-			switch(BlendOperation)
-			{ 
-			case EAnimToolBlendOperation::Tween:
-				{
-					FControlsToTween BlendTool;
-					BlendTool.Setup(WeakSequencer, WeakMode);
-					BlendTool.Blend(WeakSequencer, BlendValue);
-					return true;
-				}
-			case EAnimToolBlendOperation::BlendToNeighbor:
-				{
-					FBlendNeighborSlider BlendTool;
-					BlendTool.Setup(WeakSequencer, WeakMode);
-					BlendTool.Blend(WeakSequencer, BlendValue);
-					return true;
-				}
-			case EAnimToolBlendOperation::PushPull:
-				{
-					FPushPullSlider BlendTool;
-					BlendTool.Setup(WeakSequencer, WeakMode);
-					BlendTool.Blend(WeakSequencer, BlendValue);
-					return true;
-				}
-			case EAnimToolBlendOperation::BlendRelative:
-				{
-					FBlendRelativeSlider BlendTool;
-					BlendTool.Setup(WeakSequencer, WeakMode);
-					BlendTool.Blend(WeakSequencer, BlendValue);
-					return true;
-				}
-			case EAnimToolBlendOperation::BlendToEase:
-				{
-					FBlendToEaseSlider BlendTool;
-					BlendTool.Setup(WeakSequencer, WeakMode);
-					BlendTool.Blend(WeakSequencer, BlendValue);
-					return true;
-				}
-			case EAnimToolBlendOperation::SmoothRough:
-				{
-					FSmoothRoughSlider BlendTool;
-					BlendTool.Setup(WeakSequencer, WeakMode);
-					BlendTool.Blend(WeakSequencer, BlendValue);
-					return true;
-				}
-			}
+			
+			return SequencerLibraryDetail::BlendSingle(WeakSequencer, WeakMode, BlendOperation, BlendValue);
 		}
 	}
 	return false;
@@ -496,14 +489,14 @@ UTickableConstraint* UControlRigSequencerEditorLibrary::AddConstraint(UWorld* Wo
 		return nullptr;
 	}
 
-	UTickableTransformConstraint* Constraint = FTransformConstraintUtils::CreateFromType(World, InType);
+	UTickableTransformConstraint* Constraint = UE::TransformConstraintUtil::CreateFromType(World, InType);
 	if (!Constraint)
 	{
 		UE_LOG(LogControlRig, Error, TEXT("AddConstraint: Can not create constraint from type"));
 		return nullptr;
 	}
 
-	if(FTransformConstraintUtils::AddConstraint(World, InParentHandle, InChildHandle, Constraint, bMaintainOffset) == false)
+	if(UE::TransformConstraintUtil::AddConstraint(World, InParentHandle, InChildHandle, Constraint, bMaintainOffset) == false)
 	{
 		UE_LOG(LogControlRig, Error, TEXT("AddConstraint: Constraint not added"));
 		Constraint->MarkAsGarbage();
@@ -1059,7 +1052,6 @@ static void LocalSetControlRigWorldTransforms(ULevelSequence* LevelSequence,UCon
 					ConvertFramesToTickResolution(LevelSequence->GetMovieScene(), InFrames, TimeUnit, Frames);
 
 					UMovieScene* MovieScene = WeakSequencer.Pin().Get()->GetFocusedMovieSceneSequence()->GetMovieScene();
-					MovieScene->Modify();
 					FFrameRate TickResolution = MovieScene->GetTickResolution();
 					FRigControlModifiedContext Context;
 					Context.SetKey = SetKey;
@@ -1133,6 +1125,82 @@ bool UControlRigSequencerEditorLibrary::SmartReduce(FSmartReduceParams& ReducePa
 	return false;
 }
 
+bool UControlRigSequencerEditorLibrary::ExportAnimSequenceFromSequencer(UAnimSequence* AnimSequence, UAnimSeqExportOption* ExportOptions, const FMovieSceneBindingProxy& Binding, bool bCreateLink)
+{
+	//get level sequence if one exists...
+	TWeakPtr<ISequencer> WeakSequencer = GetSequencerFromAsset();
+	if (WeakSequencer.IsValid() == false)
+	{
+		UE_LOG(LogControlRig, Error, TEXT("UControlRigSequencerEditorLibrary::ExportAnimSequenceFromSequencer: No open level sequence"));
+		return false;
+	}
+	const TSharedPtr<ISequencer> ParentSequencer = WeakSequencer.Pin();
+
+	UMovieSceneSequence* MovieSceneSequence = ParentSequencer->GetFocusedMovieSceneSequence();
+	if (MovieSceneSequence == nullptr)
+	{
+		UE_LOG(LogControlRig, Error, TEXT("UControlRigSequencerEditorLibrary::ExportAnimSequenceFromSequencer: No valid UMovieSceneSequence"));
+		return false;
+	}
+	ULevelSequence* Sequence = Cast<ULevelSequence>(MovieSceneSequence);
+	if (Sequence == nullptr)
+	{
+		UE_LOG(LogControlRig, Error, TEXT("UControlRigSequencerEditorLibrary::ExportAnimSequenceFromSequencer: No valid ULevelSequence"));
+		return false;
+	}
+	UMovieScene* MovieScene = Sequence->GetMovieScene();
+	if (Binding.Sequence != Sequence || !AnimSequence)
+	{
+		return false;
+	}
+
+	bool bResult = false;
+
+	IMovieScenePlayer* Player = ParentSequencer.Get();
+	FMovieSceneSequenceIDRef Template = ParentSequencer->GetFocusedTemplateID();
+	TArrayView<TWeakObjectPtr<>>  Result = Player->FindBoundObjects(Binding.BindingID, Template);
+
+	if (Result.Num() > 0 && Result[0].IsValid())
+	{
+		UObject* BoundObject = Result[0].Get();
+		USkeleton* Skeleton = nullptr;
+		USkeletalMeshComponent* SkeletalMeshComp = nullptr;
+		AcquireSkeletonAndSkelMeshCompFromObject(BoundObject, &Skeleton, &SkeletalMeshComp);
+
+		if (SkeletalMeshComp && SkeletalMeshComp->GetSkeletalMeshAsset() && SkeletalMeshComp->GetSkeletalMeshAsset()->GetSkeleton())
+		{
+			AnimSequence->SetSkeleton(SkeletalMeshComp->GetSkeletalMeshAsset()->GetSkeleton());
+
+			UMovieSceneSequence* RootMovieSceneSequence = ParentSequencer->GetRootMovieSceneSequence();
+			FMovieSceneSequenceTransform RootToLocalTransform = ParentSequencer->GetFocusedMovieSceneSequenceTransform();
+			FAnimExportSequenceParameters AESQ;
+			AESQ.Player = Player;
+			AESQ.RootToLocalTransform = RootToLocalTransform;
+			AESQ.MovieSceneSequence = Sequence;
+			AESQ.RootMovieSceneSequence = RootMovieSceneSequence;
+			AESQ.bForceUseOfMovieScenePlaybackRange = ParentSequencer.Get()->GetSequencerSettings()->ShouldEvaluateSubSequencesInIsolation();
+			bResult = MovieSceneToolHelpers::ExportToAnimSequence(AnimSequence, ExportOptions, AESQ, SkeletalMeshComp);
+		}
+		else
+		{
+			UE_LOG(LogTemp, Warning, TEXT("UControlRigSequencerEditorLibrary::ExportAnimSequenceFromSequencer: No skeletal mesh on skel mesh found in Sequencer"));
+		}
+	}
+	else
+	{
+		UE_LOG(LogTemp, Warning, TEXT("UControlRigSequencerEditorLibrary::ExportAnimSequenceFromSequencer: No skel mesh found in Sequencer"));
+	}
+
+	//the recording will have sequencer evaluating the last frame, force an evaluation so it re-evaluates at the current frame.
+	WeakSequencer.Pin()->ForceEvaluate();
+
+	//create the link to the anim sequence
+	if (bResult && bCreateLink)
+	{
+		return USequencerToolsFunctionLibrary::LinkAnimSequence(Sequence, AnimSequence, ExportOptions, Binding);
+	}
+	return bResult;
+}
 
 bool UControlRigSequencerEditorLibrary::BakeToControlRig(UWorld* World, ULevelSequence* LevelSequence, UClass* InClass, UAnimSeqExportOption* ExportOptions, bool bReduceKeys, float Tolerance,
 	const FMovieSceneBindingProxy& Binding, bool bResetControls)
@@ -1148,7 +1216,6 @@ bool UControlRigSequencerEditorLibrary::BakeToControlRig(UWorld* World, ULevelSe
 
 	ALevelSequenceActor* OutActor = nullptr;
 	FMovieSceneSequencePlaybackSettings Settings;
-	FLevelSequenceCameraSettings CameraSettings;
 	FMovieSceneSequenceIDRef Template = MovieSceneSequenceID::Root;
 	FMovieSceneSequenceTransform RootToLocalTransform;
 	IMovieScenePlayer* Player = nullptr;
@@ -1194,6 +1261,7 @@ bool UControlRigSequencerEditorLibrary::BakeToControlRig(UWorld* World, ULevelSe
 				AESP.RootToLocalTransform = RootToLocalTransform;
 				AESP.MovieSceneSequence = LevelSequence;
 				AESP.RootMovieSceneSequence = LevelSequence;
+				AESP.bForceUseOfMovieScenePlaybackRange = false;
 				bResult = MovieSceneToolHelpers::ExportToAnimSequence(TempAnimSequence, ExportOptions, AESP, SkeletalMeshComp);
 				if (bResult == false)
 				{
@@ -1295,8 +1363,13 @@ bool UControlRigSequencerEditorLibrary::BakeToControlRig(UWorld* World, ULevelSe
 						DefaultInterpolation = WeakSequencer.Pin()->GetKeyInterpolation();
 					}
 					FFrameNumber StartFrame = MovieScene->GetPlaybackRange().GetLowerBoundValue();
+					UMovieSceneControlRigParameterSection::FLoadAnimSequenceData Data;
+					Data.bKeyReduce = bReduceKeys;
+					Data.Tolerance = Tolerance;
+					Data.bResetControls = bResetControls;
+					Data.StartFrame = FFrameNumber(0);
 					ParamSection->LoadAnimSequenceIntoThisSection(TempAnimSequence, StartFrame, MovieScene, SkeletalMeshComp,
-						bReduceKeys, Tolerance, bResetControls, FFrameNumber(0), DefaultInterpolation);
+						Data, DefaultInterpolation);
 
 					//Turn Off Any Skeletal Animation Tracks
 					UMovieSceneSkeletalAnimationTrack* SkelTrack = Cast<UMovieSceneSkeletalAnimationTrack>(MovieScene->FindTrack(UMovieSceneSkeletalAnimationTrack::StaticClass(), Binding.BindingID, NAME_None));
@@ -1343,8 +1416,18 @@ bool UControlRigSequencerEditorLibrary::BakeToControlRig(UWorld* World, ULevelSe
 	return bResult;
 }
 
+//deprecreated 5.6
 bool UControlRigSequencerEditorLibrary::LoadAnimSequenceIntoControlRigSection(UMovieSceneSection* MovieSceneSection, UAnimSequence* AnimSequence, USkeletalMeshComponent* SkelMeshComp,
-	FFrameNumber InStartFrame, EMovieSceneTimeUnit TimeUnit,bool bKeyReduce, float Tolerance, EMovieSceneKeyInterpolation Interpolation, bool bResetControls)
+	FFrameNumber InStartFrame, EMovieSceneTimeUnit TimeUnit, bool bKeyReduce, float Tolerance, EMovieSceneKeyInterpolation Interpolation, bool bResetControls)
+{
+	return  UControlRigSequencerEditorLibrary::LoadAnimSequenceIntoControlRigSectionWithRange(MovieSceneSection, AnimSequence, SkelMeshComp, InStartFrame,
+		false, FFrameNumber(0), FFrameNumber(0),
+		TimeUnit, bKeyReduce, Tolerance, Interpolation, bResetControls, false);
+}
+
+bool UControlRigSequencerEditorLibrary::LoadAnimSequenceIntoControlRigSectionWithRange(UMovieSceneSection* MovieSceneSection, UAnimSequence* AnimSequence, USkeletalMeshComponent* SkelMeshComp,
+	FFrameNumber InStartFrame, bool bUseCustomAnimRange, FFrameNumber AnimStartRange, FFrameNumber AnimEndRange,
+	EMovieSceneTimeUnit TimeUnit,bool bKeyReduce, float Tolerance, EMovieSceneKeyInterpolation Interpolation, bool bResetControls, bool bOntoSelectedControls)
 {
 	if (MovieSceneSection == nullptr || AnimSequence == nullptr || SkelMeshComp == nullptr)
 	{
@@ -1362,7 +1445,20 @@ bool UControlRigSequencerEditorLibrary::LoadAnimSequenceIntoControlRigSection(UM
 			InStartFrame = FFrameRate::TransformTime(FFrameTime(InStartFrame, 0), MovieScene->GetDisplayRate(),MovieScene->GetTickResolution()).RoundToFrame();
 		}
 		FFrameNumber StartFrame  = MovieScene->GetPlaybackRange().GetLowerBoundValue();
-		return Section->LoadAnimSequenceIntoThisSection(AnimSequence, StartFrame,  MovieScene, SkelMeshComp, bKeyReduce, Tolerance, bResetControls, InStartFrame, Interpolation);
+		UMovieSceneControlRigParameterSection::FLoadAnimSequenceData Data;
+		Data.bKeyReduce = bKeyReduce;
+		Data.Tolerance = Tolerance;
+		Data.bResetControls = bResetControls;
+		Data.StartFrame = InStartFrame;
+		Data.bOntoSelectedControls = bOntoSelectedControls;
+		if (bUseCustomAnimRange)
+		{
+			TRange<FFrameNumber> Range{ 0 };
+			Range.SetLowerBoundValue(AnimStartRange);
+			Range.SetUpperBoundValue(AnimEndRange);
+			Data.AnimFrameRange = Range;
+		}
+		return Section->LoadAnimSequenceIntoThisSection(AnimSequence, StartFrame,  MovieScene, SkelMeshComp, Data, Interpolation);
 	}
 	return false;
 }
@@ -1447,7 +1543,6 @@ static bool GetControlRigValues(UWorld* World, ULevelSequence* LevelSequence, UC
 	{
 		ALevelSequenceActor* OutActor = nullptr;
 		FMovieSceneSequencePlaybackSettings Settings;
-		FLevelSequenceCameraSettings CameraSettings;
 		FMovieSceneSequenceIDRef Template = MovieSceneSequenceID::Root;
 		FMovieSceneSequenceTransform RootToLocalTransform;
 		ULevelSequencePlayer* Player = ULevelSequencePlayer::CreateLevelSequencePlayer(World, LevelSequence, Settings, OutActor);
@@ -2100,13 +2195,16 @@ void UControlRigSequencerEditorLibrary::SetLocalControlRigRotator(ULevelSequence
 	{
 		return;
 	}
-	if (FRigControlElement* Element = ControlRig->FindControl(ControlName))
+	FRigControlElement* Element = ControlRig->FindControl(ControlName);
+	if (!Element)
 	{
-		if (Element->Settings.ControlType != ERigControlType::Rotator)
-		{
-			UE_LOG(LogControlRig, Error, TEXT("Control Rig Wrong Type"));
-			return;
-		}
+		UE_LOG(LogControlRig, Error, TEXT("Control name not found."));
+		return;
+	}
+	if (Element->Settings.ControlType != ERigControlType::Rotator)
+	{
+		UE_LOG(LogControlRig, Error, TEXT("Control Rig Wrong Type"));
+		return;
 	}
 	if (UMovieScene* MovieScene = LevelSequence->GetMovieScene())
 	{
@@ -2118,6 +2216,9 @@ void UControlRigSequencerEditorLibrary::SetLocalControlRigRotator(ULevelSequence
 		FRigControlModifiedContext Context;
 		Context.SetKey = bSetKey ? EControlRigSetKey::Always : EControlRigSetKey::DoNotCare;
 		Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
+
+		const FVector EulerAngle(Value.Roll, Value.Pitch, Value.Yaw);
+		ControlRig->GetHierarchy()->SetControlSpecifiedEulerAngle(Element, EulerAngle);
 		ControlRig->SetControlValue<FVector3f>(ControlName, (FVector3f)Value.Euler(), true, Context);
 	}
 }
@@ -2129,13 +2230,16 @@ void UControlRigSequencerEditorLibrary::SetLocalControlRigRotators(ULevelSequenc
 	{
 		return;
 	}
-	if (FRigControlElement* Element = ControlRig->FindControl(ControlName))
+	FRigControlElement* Element = ControlRig->FindControl(ControlName);
+	if (!Element)
 	{
-		if (Element->Settings.ControlType != ERigControlType::Rotator)
-		{
-			UE_LOG(LogControlRig, Error, TEXT("Control Rig Wrong Type"));
-			return;
-		}
+		UE_LOG(LogControlRig, Error, TEXT("Control name not found."));
+		return;
+	}
+	if (Element->Settings.ControlType != ERigControlType::Rotator)
+	{
+		UE_LOG(LogControlRig, Error, TEXT("Control Rig Wrong Type"));
+		return;
 	}
 	if (UMovieScene* MovieScene = LevelSequence->GetMovieScene())
 	{
@@ -2149,8 +2253,10 @@ void UControlRigSequencerEditorLibrary::SetLocalControlRigRotators(ULevelSequenc
 			{
 				Frame = FFrameRate::TransformTime(FFrameTime(Frame, 0), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()).RoundToFrame();
 			}
-			FRotator Value = Values[Index];
+			const FRotator Value = Values[Index];
 			Context.LocalTime = TickResolution.AsSeconds(FFrameTime(Frame));
+			const FVector EulerAngle(Value.Roll, Value.Pitch, Value.Yaw);
+			ControlRig->GetHierarchy()->SetControlSpecifiedEulerAngle(Element, EulerAngle);
 			ControlRig->SetControlValue<FVector3f>(ControlName, (FVector3f)Value.Euler(), true, Context);
 		}
 	}
@@ -2649,7 +2755,6 @@ bool UControlRigSequencerEditorLibrary::ImportFBXToControlRigTrack(UWorld* World
 	bool bValid = false;
 	ALevelSequenceActor* OutActor;
 	FMovieSceneSequencePlaybackSettings Settings;
-	FLevelSequenceCameraSettings CameraSettings;
 	ULevelSequencePlayer* Player = ULevelSequencePlayer::CreateLevelSequencePlayer(World, Sequence, Settings, OutActor);
 
 	INodeAndChannelMappings* ChannelMapping = Cast<INodeAndChannelMappings>(InTrack);
@@ -3335,6 +3440,7 @@ int32 UControlRigSequencerEditorLibrary::AddAnimLayerFromSelection()
 
 }
 
+//remove after 5.7
 bool UControlRigSequencerEditorLibrary::MergeAnimLayers(const TArray<int32>& Indices)
 {
 	TWeakPtr<ISequencer> WeakSequencer = GetSequencerFromAsset();
@@ -3346,7 +3452,27 @@ bool UControlRigSequencerEditorLibrary::MergeAnimLayers(const TArray<int32>& Ind
 	TSharedPtr<ISequencer> SequencerPtr = WeakSequencer.Pin();
 	if (UAnimLayers* AnimLayers = UAnimLayers::GetAnimLayers(SequencerPtr.Get()))
 	{
-		return AnimLayers->MergeAnimLayers(SequencerPtr.Get(), Indices, nullptr);
+		return AnimLayers->MergeAnimLayers(SequencerPtr, Indices, nullptr);
+	}
+	else
+	{
+		UE_LOG(LogControlRig, Error, TEXT("MergeAnimLayers: No Anim Layers on Level Sequence"));
+	}
+	return false;
+}
+
+bool UControlRigSequencerEditorLibrary::MergeAnimLayersWithSettings(const TArray<int32>& Indices, const FMergeAnimLayerSettings& MergeAnimLayerSettings)
+{
+	TWeakPtr<ISequencer> WeakSequencer = GetSequencerFromAsset();
+	if (WeakSequencer.IsValid() == false)
+	{
+		UE_LOG(LogControlRig, Error, TEXT("MergeAnimLayers: Need open Sequencer"));
+		return false;
+	}
+	TSharedPtr<ISequencer> SequencerPtr = WeakSequencer.Pin();
+	if (UAnimLayers* AnimLayers = UAnimLayers::GetAnimLayers(SequencerPtr.Get()))
+	{
+		return AnimLayers->MergeAnimLayers(SequencerPtr, Indices, &MergeAnimLayerSettings);
 	}
 	else
 	{

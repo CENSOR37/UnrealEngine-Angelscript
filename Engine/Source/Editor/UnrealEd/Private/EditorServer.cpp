@@ -3614,7 +3614,7 @@ void UEditorEngine::PasteSelectedActorsFromClipboard( UWorld* InWorld, const FTe
 				TArray<FAttachData, TInlineAllocator<8>> AttachData;
 				AttachData.Reserve(NumActorsToMove);
 
-				// Break any parent attachments and move the actors.
+				// Break any parent attachments
 				AActor* SingleActor = NULL;
 				for ( FSelectionIterator It( GetSelectedActorIterator() ) ; It ; ++It )
 				{
@@ -3636,6 +3636,12 @@ void UEditorEngine::PasteSelectedActorsFromClipboard( UWorld* InWorld, const FTe
 					}
 
 					SingleActor = Actor;
+				}
+
+				// Move the actors
+				for (FSelectionIterator It(GetSelectedActorIterator()); It; ++It)
+				{
+					AActor* Actor = static_cast<AActor*>(*It);
 					Actor->SetActorLocation(Actor->GetActorLocation() + Adjust, false);
 				}
 
@@ -3794,7 +3800,7 @@ bool UEditorEngine::GetPropertyColorationMatch(UObject* Object)
 					UObject* ReferencedObject = ObjectPropertyBase->GetObjectPropertyValue(ObjAddr);
 					Base = (uint8*) ReferencedObject;
 				}
-				else
+				else if (Base)
 				{
 					Base = Prop->ContainerPtrToValuePtr<uint8>(Base);
 				}
@@ -3861,7 +3867,7 @@ bool UEditorEngine::Map_Check( UWorld* InWorld, const TCHAR* Str, FOutputDevice&
 	{
 		FFormatNamedArguments Arguments;
 		Arguments.Add(TEXT("Name"), FText::FromString(FPackageName::GetShortName(InWorld->GetOutermost())));
-		Arguments.Add(TEXT("TimeStamp"), FText::AsDateTime(FDateTime::Now()));
+		Arguments.Add(TEXT("TimeStamp"), FText::AsDateTime(FDateTime::UtcNow()));
 		FText MapCheckPageName(FText::Format(LOCTEXT("MapCheckPageName", "{Name} - {TimeStamp}"), Arguments));
 		MapCheckLog.NewPage(MapCheckPageName);
 	}

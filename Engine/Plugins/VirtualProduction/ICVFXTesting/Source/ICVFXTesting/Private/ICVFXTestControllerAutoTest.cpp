@@ -176,7 +176,8 @@ public:
 	{
 		Super::Start(PrevState);
 
-		if (!ICVFXTest::CVarTraceFileName.GetValueOnAnyThread().IsEmpty())
+		const FString TraceFile = ICVFXTest::CVarTraceFileName.GetValueOnAnyThread();
+		if (!TraceFile.IsEmpty())
 		{
 			Controller->ConsoleCommand(*(FString(TEXT("trace.file ")) + ICVFXTest::CVarTraceFileName.GetValueOnAnyThread()));
 		}

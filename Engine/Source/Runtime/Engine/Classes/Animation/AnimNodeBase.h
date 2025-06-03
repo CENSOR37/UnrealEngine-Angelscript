@@ -162,7 +162,7 @@ public:
 
 	FAnimationUpdateSharedContext* SharedContext;
 
-	FAnimationBaseContext();
+	ENGINE_API FAnimationBaseContext();
 
 protected:
 	// DEPRECATED - Please use constructor that uses an FAnimInstanceProxy*
@@ -238,7 +238,30 @@ public:
 		
 		return nullptr;
 	}
-	
+
+	// Find the innermost scoped message of the specified type matching the condition of InFunction
+	template<typename TGraphMessageType>
+	TGraphMessageType* FindMessage(TFunctionRef<bool(TGraphMessageType&)> InFunction) const
+	{
+		if (ensure(SharedContext != nullptr))
+		{
+			TGraphMessageType* Message = nullptr;
+			SharedContext->MessageStack.ForEachMessage<TGraphMessageType>([&Message, &InFunction](TGraphMessageType& InMessage)
+			{
+				if (InFunction(InMessage))
+				{
+					Message = &InMessage;
+					return UE::Anim::FMessageStack::EEnumerate::Stop;
+				}
+				return UE::Anim::FMessageStack::EEnumerate::Continue;
+			});
+				
+			return Message;
+		}
+
+		return nullptr;
+	}
+
 	// Get the innermost scoped message of the specified type
 	template<typename TGraphMessageType>
 	TGraphMessageType& GetMessageChecked() const
@@ -480,6 +503,16 @@ public:
 
 		CurrentNodeId = SourceContext.CurrentNodeId;
 		PreviousNodeId = SourceContext.PreviousNodeId;
+	}
+
+	// This constructor allocates a new uninitialized pose, using the provided BoneContainer (when there is no AnimInstanceProxy available)
+	FPoseContext(const FBoneContainer& InRequiredBones, bool bInExpectsAdditivePose = false)
+		: FAnimationBaseContext()
+		, bExpectsAdditivePose(bInExpectsAdditivePose)
+	{
+		checkSlow(InRequiredBones.IsValid());
+		Pose.SetBoneContainer(&InRequiredBones);
+		Curve.InitFrom(InRequiredBones);
 	}
 
 	UE_DEPRECATED(5.2, "This function will be made private. It should never be called externally, use the constructor instead.")

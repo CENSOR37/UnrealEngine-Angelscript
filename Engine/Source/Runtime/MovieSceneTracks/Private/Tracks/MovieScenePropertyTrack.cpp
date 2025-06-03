@@ -26,13 +26,6 @@ void UMovieScenePropertyTrack::SetPropertyNameAndPath(FName InPropertyName, cons
 	check((InPropertyName != NAME_None) && !InPropertyPath.IsEmpty());
 
 	PropertyBinding = FMovieScenePropertyBinding(InPropertyName, InPropertyPath);
-
-#if WITH_EDITORONLY_DATA
-	if (UniqueTrackName == NAME_None)
-	{
-		UniqueTrackName = *InPropertyPath;
-	}
-#endif
 }
 
 
@@ -44,15 +37,6 @@ const TArray<UMovieSceneSection*>& UMovieScenePropertyTrack::GetAllSections() co
 
 void UMovieScenePropertyTrack::PostLoad()
 {
-#if WITH_EDITORONLY_DATA
-
-	if (UniqueTrackName.IsNone())
-	{
-		UniqueTrackName = PropertyBinding.PropertyPath;
-	}
-
-#endif
-
 	Super::PostLoad();
 }
 
@@ -90,6 +74,11 @@ FText UMovieScenePropertyTrack::GetDisplayNameToolTipText(const FMovieSceneLabel
 	const TArrayView<TWeakObjectPtr<>> FoundBoundObjects = LabelParams.Player->FindBoundObjects(LabelParams.BindingID, LabelParams.SequenceID);
 	for (const TWeakObjectPtr<> BoundObject : FoundBoundObjects)
 	{
+		if (!BoundObject.IsValid())
+		{
+			continue;
+		}
+
 		FTrackInstancePropertyBindings InstancePropertyBinding(GetPropertyName(), GetPropertyPath().ToString());
 		if (FProperty* BoundProperty = InstancePropertyBinding.GetProperty(*BoundObject))
 		{
@@ -122,23 +111,29 @@ FSlateColor UMovieScenePropertyTrack::GetLabelColor(const FMovieSceneLabelParams
 
 	// Return a normal colour if we have at least one bound object for which the property binding resolves
 	// correctly. Otherwise, return a red colour indicating a binding issue.
+	// TODO: if the property is custom, we are going to allocate and throw away a custom handler every frame here :(
+	FTrackInstancePropertyBindings InstancePropertyBinding(GetPropertyName(), GetPropertyPath().ToString());
 	const TArrayView<TWeakObjectPtr<>> FoundBoundObjects = LabelParams.Player->FindBoundObjects(LabelParams.BindingID, LabelParams.SequenceID);
 	for (const TWeakObjectPtr<> BoundObject : FoundBoundObjects)
 	{
-		FTrackInstancePropertyBindings InstancePropertyBinding(GetPropertyName(), GetPropertyPath().ToString());
-		if (InstancePropertyBinding.GetProperty(*BoundObject))
+		if (!BoundObject.IsValid())
+		{
+			continue;
+		}
+
+		if (InstancePropertyBinding.HasValidBinding(*BoundObject))
 		{
 			return LabelParams.bIsDimmed ? FSlateColor::UseSubduedForeground() : FSlateColor::UseForeground();
 		}
 	}
 	return LabelParams.bIsDimmed ? FSlateColor(FLinearColor::Red.Desaturate(0.6f)) : FLinearColor::Red;
 }
+#endif
 
 FName UMovieScenePropertyTrack::GetTrackName() const
 {
-	return UniqueTrackName;
+	return PropertyBinding.PropertyPath;
 }
-#endif
 
 void UMovieScenePropertyTrack::RemoveAllAnimationData()
 {
@@ -363,7 +358,7 @@ UMovieSceneSection* UMovieScenePropertyTrack::FindOrAddSection(FFrameNumber Time
 	NewSection->SetFlags(RF_Transactional);
 	NewSection->SetRange(TRange<FFrameNumber>::Inclusive(Time, Time));
 
-	Sections.Add(NewSection);
+	UMovieSceneTrack::AddSection(FSectionParameter(*NewSection));
 	
 	bSectionAdded = true;
 

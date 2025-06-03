@@ -4,6 +4,7 @@
 
 #include "HAL/Platform.h"
 #include "UObject/NameTypes.h"
+#include "UObject/ObjectPtr.h"
 #include "Math/Vector.h"
 #include <cinttypes>
 
@@ -11,6 +12,7 @@ namespace UE::Net
 {
 	class FNetHandle;
 	class FNetRefHandle;
+	class FNetToken;
 }
 
 namespace UE::Net
@@ -141,11 +143,19 @@ FTestMessage& operator<<(FTestMessage& Message, const FNetHandle& NetHandle);
 
 FTestMessage& operator<<(FTestMessage& Message, const FNetRefHandle& NetRefHandle);
 
+FTestMessage& operator<<(FTestMessage& Message, const FNetToken& NetToken);
+
 #if defined(_WIN32) && !defined(_WIN64)
 inline FTestMessage& operator<<(FTestMessage& Message, SIZE_T Value)
 {
 	return Message << TStringBuilder<32>().Appendf(TEXT("%" SIZE_T_FMT), Value).ToString();
 }
 #endif
+
+template<typename T>
+inline FTestMessage& operator<<(FTestMessage& Message, const TObjectPtr<T>& ObjectPtr)
+{
+	return Message << TStringBuilder<512>().Appendf(TEXT("%s (%p)"), ToCStr(ObjectPtr.GetName()), ObjectPtr.Get());
+}
 
 }

@@ -22,10 +22,9 @@ class SLeafWidget
 	: public SWidget
 {
 public:
-	SLeafWidget()
-	{
-		bCanHaveChildren = false;
-	}
+	SLATECORE_API SLeafWidget();
+
+	SLATECORE_API virtual ~SLeafWidget();
 
 	SLATECORE_API virtual void SetVisibility( TAttribute<EVisibility> InVisibility ) override final;
 

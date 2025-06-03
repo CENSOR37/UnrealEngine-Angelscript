@@ -51,6 +51,13 @@ template <> struct TIsValidVariadicFunctionArg<FBlackboard::FKey>
 };
 #endif
 
+#if WITH_EDITORONLY_DATA
+namespace UE::BehaviorTree::Messages
+{
+	extern AIMODULE_API FText BlackboardNotSet;
+}
+#endif // WITH_EDITORONLY_DATA
+
 enum class EBlackboardNotificationResult : uint8
 {
 	RemoveObserver,
@@ -677,6 +684,10 @@ public:
 	FORCEINLINE bool IsSet() const { return GetSelectedKeyID() != FBlackboard::InvalidKey; }
 	FORCEINLINE bool NeedsResolving() const { return GetSelectedKeyID() == FBlackboard::InvalidKey && SelectedKeyName.IsNone() == false; }
 	FORCEINLINE void InvalidateResolvedKey() { SelectedKeyID = FBlackboard::InvalidKey; }
+
+#if WITH_EDITOR
+	void PreSave(const UObject* Outer, const UBlackboardData& Blackboard, FName PropertyName);
+#endif // WITH_EDITOR
 
 	friend FBlackboardDecoratorDetails;
 };

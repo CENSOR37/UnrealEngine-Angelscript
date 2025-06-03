@@ -22,6 +22,7 @@
 
 #if WITH_EDITOR
 #include "Kismet2/CompilerResultsLog.h"
+#include "Overrides/SOverrideListWidget.h"
 #endif
 
 #include "ControlRigBlueprint.generated.h"
@@ -53,7 +54,7 @@ public:
 	{
 		if (InModule)
 		{
-			ModulePath = InModule->GetPath();
+			ModulePath = InModule->GetModulePath();
 			if (InModule->Class.IsValid())
 			{
 				ReferencedModule = InModule->Class.Get();
@@ -203,7 +204,10 @@ public:
 	TArray<FModuleReferenceData> ModuleReferenceData;
 
 	UPROPERTY()
-	TMap<FRigElementKey, FRigElementKey> ConnectionMap;
+	TMap<FRigElementKey, FRigElementKey> ConnectionMap_DEPRECATED;
+
+	UPROPERTY()
+	TMap<FRigElementKey, FRigElementKeyCollection> ArrayConnectionMap;
 
 	UFUNCTION(BlueprintPure, Category = "Control Rig Blueprint")
 	TArray<FModuleReferenceData> FindReferencesToModule() const;
@@ -211,15 +215,22 @@ public:
 	static EControlRigType GetRigType(const FAssetData& InAsset);
 	static TArray<FSoftObjectPath> GetReferencesToRigModule(const FAssetData& InModuleAsset);
 
+	UFUNCTION(BlueprintCallable, Category = "Control Rig Blueprint")
+	void UpdateExposedModuleConnectors() const;
+
+#if WITH_EDITOR
+	TArray<FOverrideStatusSubject> GetOverrideSubjects() const;
+	uint32 GetOverrideSubjectsHash() const;
+#endif
+	
 protected:
 
 	TArray<FModuleReferenceData> GetModuleReferenceData() const;
 
 	FOnRigTypeChanged OnRigTypeChangedDelegate;
 	
-	void UpdateExposedModuleConnectors() const;
-
 	bool ResolveConnector(const FRigElementKey& DraggedKey, const FRigElementKey& TargetKey, bool bSetupUndoRedo = true);
+	bool ResolveConnectorToArray(const FRigElementKey& DraggedKey, const TArray<FRigElementKey>& TargetKeys, bool bSetupUndoRedo = true);
 
 	void UpdateConnectionMapFromModel();
 
@@ -313,7 +324,7 @@ private:
 
 	/** The default skeletal mesh to use when previewing this asset */
 #if WITH_EDITORONLY_DATA
-	UPROPERTY(AssetRegistrySearchable)
+	UPROPERTY(AssetRegistrySearchable, EditAnywhere, Category="Control Rig Blueprint")
 	TSoftObjectPtr<USkeletalMesh> PreviewSkeletalMesh;
 #endif
 
@@ -388,7 +399,9 @@ private:
 	int32 ModulesRecompilationBracket = 0;
 
 
-	void HandleHierarchyModified(ERigHierarchyNotification InNotification, URigHierarchy* InHierarchy, const FRigBaseElement* InElement);
+	void HandleHierarchyModified(ERigHierarchyNotification InNotification, URigHierarchy* InHierarchy, const FRigNotificationSubject& InSubject);
+	void HandleHierarchyElementKeyChanged(const FRigElementKey& InOldKey, const FRigElementKey& InNewKey);
+	void HandleHierarchyComponentKeyChanged(const FRigComponentKey& InOldKey, const FRigComponentKey& InNewKey);
 
 	void HandleRigModulesModified(EModularRigNotification InNotification, const FRigModuleReference* InModule);
 
@@ -397,7 +410,7 @@ private:
 	virtual void HandleConfigureRigVMController(const FRigVMClient* InClient, URigVMController* InControllerToConfigure) override;
 #endif
 
-	void UpdateConnectionMapAfterRename(const FString& InOldNameSpace);
+	void UpdateConnectionMapAfterRename(const FString& InOldModuleName);
 
 	// Class used to temporarily cache all 
 	// current control values and reapply them
@@ -431,6 +444,10 @@ private:
 	friend class FControlRigBlueprintCompilerContext;
 	friend class SRigHierarchy;
 	friend class SRigCurveContainer;
+	friend class FControlRigBaseEditor;
+#if WITH_RIGVMLEGACYEDITOR
+	friend class FControlRigLegacyEditor;
+#endif
 	friend class FControlRigEditor;
 	friend class UEngineTestControlRig;
 	friend class FControlRigEditMode;
@@ -446,4 +463,5 @@ private:
 	friend struct FControlRigGraphSchemaAction_PromoteToVariable;
 	friend class UControlRigGraphSchema;
 	friend class FControlRigBlueprintDetails;
+	friend class FRigConnectorElementDetails;
 };

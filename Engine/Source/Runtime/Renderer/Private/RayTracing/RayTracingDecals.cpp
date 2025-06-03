@@ -11,6 +11,7 @@
 #include "DecalRenderingShared.h"
 #include "RayTracingTypes.h"
 #include "RayTracingDefinitions.h"
+#include "SceneProxies/DeferredDecalProxy.h"
 #include <limits>
 
 TAutoConsoleVariable<int32> CVarDecalGridResolution(
@@ -77,39 +78,37 @@ IMPLEMENT_GLOBAL_SHADER_PARAMETER_STRUCT(FDecalParametersRayTracing, "RayTracing
 static TUniformBufferRef<FDecalParametersRayTracing> CreateDecalParametersBuffer(
 	const FViewInfo& View,
 	EShaderPlatform Platform,
-	const FTransientDecalRenderData& DecalData,
+	const FVisibleDecal& VisibleDecal,
 	EUniformBufferUsage Usage)
 {
-	const FDeferredDecalProxy& DecalProxy = *DecalData.Proxy;
-
 	FDecalParametersRayTracing Parameters;
 
-	const FMatrix DecalToWorldMatrix = DecalProxy.ComponentTrans.ToMatrixWithScale();
-	const FMatrix WorldToDecalMatrix = DecalProxy.ComponentTrans.ToInverseMatrixWithScale();
+	const FMatrix DecalToWorldMatrix = VisibleDecal.ComponentTrans.ToMatrixWithScale();
+	const FMatrix WorldToDecalMatrix = VisibleDecal.ComponentTrans.ToInverseMatrixWithScale();
 	const FDFVector3 AbsoluteOrigin(DecalToWorldMatrix.GetOrigin());
 	const FVector3f PositionHigh = AbsoluteOrigin.High;
 	const FMatrix44f RelativeDecalToWorldMatrix = FDFMatrix::MakeToRelativeWorldMatrix(PositionHigh, DecalToWorldMatrix).M;
-	const FVector3f OrientationVector = (FVector3f)DecalProxy.ComponentTrans.GetUnitAxis(EAxis::X);
+	const FVector3f OrientationVector = (FVector3f)VisibleDecal.ComponentTrans.GetUnitAxis(EAxis::X);
 
 	Parameters.DecalPositionHigh = PositionHigh;
 	Parameters.WorldToDecal = FMatrix44f(FTranslationMatrix(-View.ViewMatrices.GetPreViewTranslation()) * WorldToDecalMatrix);
 	Parameters.DecalToWorld = RelativeDecalToWorldMatrix;
 	Parameters.DecalToWorldInvScale = static_cast<FVector3f>(DecalToWorldMatrix.GetScaleVector().Reciprocal());
 	Parameters.DecalOrientation = OrientationVector;
-	Parameters.DecalColorParam = DecalData.DecalColor;
+	Parameters.DecalColorParam = VisibleDecal.DecalColor;
 
 	float LifetimeAlpha = 1.0f;
 
 	// Certain engine captures (e.g. environment reflection) don't have a tick. Default to fully opaque.
 	if (View.Family->Time.GetWorldTimeSeconds())
 	{
-		LifetimeAlpha = FMath::Clamp(FMath::Min(View.Family->Time.GetWorldTimeSeconds() * -DecalProxy.InvFadeDuration + DecalProxy.FadeStartDelayNormalized, View.Family->Time.GetWorldTimeSeconds() * DecalProxy.InvFadeInDuration + DecalProxy.FadeInStartDelayNormalized), 0.0f, 1.0f);
+		LifetimeAlpha = FMath::Clamp(FMath::Min(View.Family->Time.GetWorldTimeSeconds() * -VisibleDecal.InvFadeDuration + VisibleDecal.FadeStartDelayNormalized, View.Family->Time.GetWorldTimeSeconds() * VisibleDecal.InvFadeInDuration + VisibleDecal.FadeInStartDelayNormalized), 0.0f, 1.0f);
 	}
 
-	Parameters.DecalParams = FVector2f(DecalData.FadeAlpha, LifetimeAlpha);
-	Parameters.DecalColorParam = DecalData.DecalColor;
+	Parameters.DecalParams = FVector2f(VisibleDecal.FadeAlpha, LifetimeAlpha);
+	Parameters.DecalColorParam = VisibleDecal.DecalColor;
 
-	Parameters.DecalWriteFlags = CalculateDecalWriteFlags(DecalData.BlendDesc);
+	Parameters.DecalWriteFlags = CalculateDecalWriteFlags(VisibleDecal.BlendDesc);
 
 	return CreateUniformBufferImmediate(Parameters, Usage);
 }
@@ -141,7 +140,7 @@ class FRayTracingBuildDecalGridCS : public FGlobalShader
 		SHADER_PARAMETER(unsigned, DecalGridMaxCount)
 		SHADER_PARAMETER(int, DecalGridAxis)
 
-		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D, RWDecalGrid)
+		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<uint>, RWDecalGrid)
 		SHADER_PARAMETER_RDG_BUFFER_UAV(RWBuffer<uint>, RWDecalGridData)
 	END_SHADER_PARAMETER_STRUCT()
 };
@@ -212,6 +211,11 @@ public:
 	static ERayTracingPayloadType GetRayTracingPayloadType(const int32 PermutationId)
 	{
 		return ERayTracingPayloadType::Decals;
+	}
+
+	static const FShaderBindingLayout* GetShaderBindingLayout(const FShaderPermutationParameters& Parameters)
+	{
+		return RayTracing::GetShaderBindingLayout(Parameters.Platform);
 	}
 
 	void GetShaderBindings(
@@ -324,6 +328,11 @@ public:
 	{
 		return ERayTracingPayloadType::Decals;
 	}
+
+	static const FShaderBindingLayout* GetShaderBindingLayout(const FShaderPermutationParameters& Parameters)
+	{
+		return RayTracing::GetShaderBindingLayout(Parameters.Platform);
+	}
 };
 
 using FRayTracingDecalMaterialCHS = TRayTracingDecalMaterial<false>;
@@ -359,6 +368,11 @@ class FDefaultOpaqueMeshDecalHitGroup : public FGlobalShader
 		return ERayTracingPayloadType::Decals;
 	}
 
+	static const FShaderBindingLayout* GetShaderBindingLayout(const FShaderPermutationParameters& Parameters)
+	{
+		return RayTracing::GetShaderBindingLayout(Parameters.Platform);
+	}
+
 	using FParameters = FEmptyShaderParameters;
 };
 
@@ -377,6 +391,11 @@ class FDefaultHiddenMeshDecalHitGroup : public FGlobalShader
 	static ERayTracingPayloadType GetRayTracingPayloadType(const int32 PermutationId)
 	{
 		return ERayTracingPayloadType::Decals;
+	}
+
+	static const FShaderBindingLayout* GetShaderBindingLayout(const FShaderPermutationParameters& Parameters)
+	{
+		return RayTracing::GetShaderBindingLayout(Parameters.Platform);
 	}
 
 	using FParameters = FEmptyShaderParameters;
@@ -399,35 +418,17 @@ void BuildDecalGrid(FRDGBuilder& GraphBuilder, uint32 NumDecals, FRDGBufferSRVRe
 	// if we have some decals -- build a decal grid
 	if (NumDecals > 0)
 	{
-		const uint32 Resolution = FMath::RoundUpToPowerOfTwo(CVarDecalGridResolution.GetValueOnRenderThread());
+		const uint32 Resolution = FMath::Clamp(CVarDecalGridResolution.GetValueOnRenderThread(), 1, 2048);
 		const uint32 MaxCount = FMath::Clamp(CVarDecalGridMaxCount.GetValueOnRenderThread(), 1, FMath::Min((int32)NumDecals, RAY_TRACING_DECAL_COUNT_MAXIMUM));
 		OutParameters.GridResolution = Resolution;
 		OutParameters.GridMaxCount = MaxCount;
 		OutParameters.GridAxis = CVarDecalGridAxis.GetValueOnRenderThread();
-
-		if (OutParameters.GridAxis < 0 || OutParameters.GridAxis > 2)
-		{
-			// pick the shortest axis if user did not explicitly pick an axis
-			FVector3f Diag = OutParameters.TranslatedBoundMax - OutParameters.TranslatedBoundMin;
-			if (Diag.X < Diag.Y && Diag.X < Diag.Z)
-			{
-				OutParameters.GridAxis = 0;
-			}
-			else if (Diag.Y < Diag.Z)
-			{
-				OutParameters.GridAxis = 1;
-			}
-			else
-			{
-				OutParameters.GridAxis = 2;
-			}
-		}
-
-		FRDGTextureDesc DecalGridDesc = FRDGTextureDesc::Create2D(
+		
+		FRDGTextureDesc DecalGridDesc = FRDGTextureDesc::Create2DArray(
 			FIntPoint(Resolution, Resolution),
 			PF_R32_UINT,
 			FClearValueBinding::None,
-			TexCreate_ShaderResource | TexCreate_UAV);
+			TexCreate_ShaderResource | TexCreate_UAV, 3);
 		FRDGTexture* DecalGridTexture = GraphBuilder.CreateTexture(DecalGridDesc, TEXT("PathTracer.DecalGrid"), ERDGTextureFlags::None);
 
 		EPixelFormat DecalGridDataFormat = PF_R32_UINT;
@@ -442,7 +443,7 @@ void BuildDecalGrid(FRDGBuilder& GraphBuilder, uint32 NumDecals, FRDGBufferSRVRe
 			DecalGridDataFormat = PF_R16_UINT;
 			DecalGridDataNumBytes = sizeof(uint16);
 		}
-		FRDGBufferDesc DecalGridDataDesc = FRDGBufferDesc::CreateBufferDesc(DecalGridDataNumBytes, MaxCount * Resolution * Resolution);
+		FRDGBufferDesc DecalGridDataDesc = FRDGBufferDesc::CreateBufferDesc(DecalGridDataNumBytes, 3 * MaxCount * Resolution * Resolution);
 		FRDGBuffer* DecalGridData = GraphBuilder.CreateBuffer(DecalGridDataDesc, TEXT("PathTracer.DecalGridData"));
 
 		auto* PassParameters = GraphBuilder.AllocParameters<FRayTracingBuildDecalGridCS::FParameters>();
@@ -463,7 +464,7 @@ void BuildDecalGrid(FRDGBuilder& GraphBuilder, uint32 NumDecals, FRDGBufferSRVRe
 			RDG_EVENT_NAME("Decal Grid Create (%u decals)", NumDecals),
 			ComputeShader,
 			PassParameters,
-			FComputeShaderUtils::GetGroupCount(FIntPoint(Resolution, Resolution), FComputeShaderUtils::kGolden2DGroupSize));
+			FComputeShaderUtils::GetGroupCount(FIntVector(Resolution, Resolution, 3), FIntVector(FComputeShaderUtils::kGolden2DGroupSize, FComputeShaderUtils::kGolden2DGroupSize, 1)));
 
 		// hookup to the actual rendering pass
 		OutParameters.Grid = DecalGridTexture;
@@ -485,13 +486,16 @@ void BuildDecalGrid(FRDGBuilder& GraphBuilder, uint32 NumDecals, FRDGBufferSRVRe
 	}
 }
 
-FTransientDecalRenderDataList GetSortedDecals(TConstArrayView<FDeferredDecalProxy*> Decals, FScene& Scene, const FViewInfo& View)
+FRelevantDecalList GetSortedDecals(FVisibleDecalList& VisibleDecals, TConstArrayView<FDeferredDecalProxy*> Decals, FScene& Scene, const FViewInfo& View)
 {
 	const float FadeMultiplier = DecalRendering::GetDecalFadeScreenSizeMultiplier();
 	const bool bIsPerspectiveProjection = View.IsPerspectiveProjection();
 
-	FTransientDecalRenderDataList SortedDecals;
+	FRelevantDecalList SortedDecals;
+
+	// NOTE: Reserve is critical here to avoid reallocation of the underlying array, since the sorted decals array holds a pointer!
 	SortedDecals.Reserve(Decals.Num());
+	VisibleDecals.Reserve(Decals.Num());
 
 	for (auto DecalProxy : Decals)
 	{
@@ -521,14 +525,13 @@ FTransientDecalRenderDataList GetSortedDecals(TConstArrayView<FDeferredDecalProx
 
 			if (bShouldRender)
 			{
-				FTransientDecalRenderData Data(*DecalProxy, 0.0f, FadeAlpha, Scene.GetShaderPlatform(), Scene.GetFeatureLevel());
-				SortedDecals.Add(MoveTemp(Data));
+				VisibleDecals.Emplace(*DecalProxy, 0.0f, FadeAlpha, Scene.GetShaderPlatform(), Scene.GetFeatureLevel());
+				SortedDecals.Emplace(&VisibleDecals.Last());
 			}
 		}
 	}
 
 	DecalRendering::SortDecalList(SortedDecals);
-
 	return SortedDecals;
 }
 
@@ -548,7 +551,8 @@ TRDGUniformBufferRef<FRayTracingDecals> CreateRayTracingDecalData(FRDGBuilder& G
 {
 	const EShaderPlatform ShaderPlatform = View.Family->GetShaderPlatform();
 
-	FTransientDecalRenderDataList SortedDecals = GetSortedDecals(Scene.Decals, Scene, View);
+	FVisibleDecalList VisibleDecals;
+	FRelevantDecalList SortedDecals = GetSortedDecals(VisibleDecals, Scene.Decals, Scene, View);
 
 	// Allocate from the graph builder so that we don't need to copy the data again when queuing the upload
 	auto& RayTracingDecals = GraphBuilder.AllocArray<FRayTracingDecal>();
@@ -560,9 +564,9 @@ TRDGUniformBufferRef<FRayTracingDecals> CreateRayTracingDecalData(FRDGBuilder& G
 
 	for (int32 Index = 0; Index < SortedDecals.Num(); ++Index)
 	{
-		const auto& DecalData = SortedDecals[Index];
+		const FVisibleDecal& VisibleDecal = *SortedDecals[Index];
 
-		const FMaterialRenderProxy* MaterialProxy = DecalData.MaterialProxy;
+		const FMaterialRenderProxy* MaterialProxy = VisibleDecal.MaterialProxy;
 		const FMaterial* MaterialResource = &MaterialProxy->GetMaterialWithFallback(View.GetFeatureLevel(), MaterialProxy);
 		const FMaterialShaderMap* MaterialShaderMap = MaterialResource->GetRenderingThreadShaderMap();
 
@@ -573,24 +577,27 @@ TRDGUniformBufferRef<FRayTracingDecals> CreateRayTracingDecalData(FRDGBuilder& G
 			continue;
 		}
 
-		TUniformBufferRef<FDecalParametersRayTracing> DecalParameters = CreateDecalParametersBuffer(View, ShaderPlatform, DecalData, EUniformBufferUsage::UniformBuffer_SingleFrame);
+		TUniformBufferRef<FDecalParametersRayTracing> DecalParameters = CreateDecalParametersBuffer(View, ShaderPlatform, VisibleDecal, EUniformBufferUsage::UniformBuffer_SingleFrame);
 
-		Scene.RayTracingScene.UniformBuffers.Add(DecalParameters); // Hold uniform buffer ref in RayTracingScene since FMeshDrawSingleShaderBindings doesn't
+		Scene.RayTracingSBT.TransientUniformBuffers.Add(DecalParameters); // Hold uniform buffer ref in RayTracingSBT since FMeshDrawSingleShaderBindings doesn't
 
-		FRayTracingShaderCommand& Command = Scene.RayTracingScene.CallableCommands.AddDefaulted_GetRef();
+		FRayTracingShaderCommand& Command = Scene.RayTracingSBT.CallableCommands.AddDefaulted_GetRef();
 		Command.SetShader(CallableShader);
 		Command.SlotInScene = BaseCallableSlotIndex + Index;
 
 		FMeshDrawSingleShaderBindings SingleShaderBindings = Command.ShaderBindings.GetSingleShaderBindings(SF_RayCallable);
 		CallableShader->GetShaderBindings(&Scene, Scene.GetFeatureLevel(), *MaterialProxy, *MaterialResource, View, DecalParameters, SingleShaderBindings);
 
-		const FBox BoxBounds = DecalData.Proxy->GetBounds().GetBox();
+		const FBox BoxBounds = VisibleDecal.BoxBounds;
 
 		FRayTracingDecal& DestDecal = RayTracingDecals.AddDefaulted_GetRef();
 		DestDecal.TranslatedBoundMin = FVector3f(BoxBounds.Min + View.ViewMatrices.GetPreViewTranslation());
 		DestDecal.TranslatedBoundMax = FVector3f(BoxBounds.Max + View.ViewMatrices.GetPreViewTranslation());
 		DestDecal.CallableSlotIndex = BaseCallableSlotIndex + Index;
-
+		{
+			const FMatrix WorldToDecalMatrix = VisibleDecal.ComponentTrans.ToInverseMatrixWithScale();
+			DestDecal.TranslatedWorldToDecal = FMatrix44f(FTranslationMatrix(-View.ViewMatrices.GetPreViewTranslation()) * WorldToDecalMatrix);
+		}
 		TranslatedBoundMin = FVector3f::Min(TranslatedBoundMin, DestDecal.TranslatedBoundMin);
 		TranslatedBoundMax = FVector3f::Max(TranslatedBoundMax, DestDecal.TranslatedBoundMax);
 	}

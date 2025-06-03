@@ -60,6 +60,7 @@ namespace UnrealGameSync
 		public bool AutoResolveConflicts { get; set; } = true;
 		public bool AlwaysClobberFiles { get; set; } = false;
 		public bool AlwaysDeleteFiles { get; set; } = false;
+		public bool AllowUEFNProjects { get; set; } = false;
 	}
 
 	public class GlobalSettingsFile
@@ -182,8 +183,6 @@ namespace UnrealGameSync
 			FilterSettings workspaceFilter,
 			ConfigSection? perforceSection)
 		{
-			
-
 			ISet<string> lines = new HashSet<string>();
 			foreach (string viewLine in Enumerable.Concat(globalFilter.View, workspaceFilter.View).Select(x => x.Trim()).Where(x => x.Length > 0 && !x.StartsWith(";", StringComparison.Ordinal)))
 			{

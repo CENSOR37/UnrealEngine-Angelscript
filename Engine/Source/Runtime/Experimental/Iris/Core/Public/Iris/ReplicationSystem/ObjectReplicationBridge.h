@@ -3,14 +3,21 @@
 #pragma once
 
 #include "HAL/Platform.h"
-#include "Net/Core/NetBitArray.h"
-#include "Net/Core/NetHandle/NetHandle.h"
+
 #include "Iris/ReplicationSystem/ReplicationBridge.h"
-#include "Delegates/IDelegateInstance.h"
 #include "Iris/ReplicationSystem/ReplicationSystemTypes.h"
 #include "Iris/ReplicationSystem/NetObjectFactory.h"
 #include "Iris/ReplicationSystem/NetObjectFactoryRegistry.h"
+
 #include "Containers/ArrayView.h"
+#include "Containers/Set.h"
+
+#include "Delegates/IDelegateInstance.h"
+
+#include "Misc/EnumClassFlags.h"
+
+#include "Net/Core/NetBitArray.h"
+#include "Net/Core/NetHandle/NetHandle.h"
 
 #include "ObjectReplicationBridge.generated.h"
 
@@ -28,6 +35,7 @@ namespace UE::Net
 	typedef uint32 FReplicationProtocolIdentifier;
 
 	class FNetObjectReference;
+	class FWorldLocations;
 
 	namespace Private
 	{
@@ -121,7 +129,7 @@ public:
 	IRISCORE_API FNetRefHandle GetRootObjectOfSubObject(FNetRefHandle SubObjectHandle) const;
 
 	/** Add static destruction info, this is used when stably named objects are destroyed prior to starting replication */
-	IRISCORE_API void AddStaticDestructionInfo(const FString& ObjectPath, const UObject* Outer, const FEndReplicationParameters& Parameters);
+	IRISCORE_API void AddStaticDestructionInfo(const FString& ObjectPath, const UObject* Outer, const FDestructionParameters& Parameters);
 	
 	/** PIE package name remapping support. */
 	virtual bool RemapPathForPIE(uint32 ConnectionId, FString& Path, bool bReading) const { return false; }
@@ -138,6 +146,9 @@ public:
 
 	/** Remove dependent object from parent. The dependent object will function as a standard standalone replicated object. */
 	IRISCORE_API void RemoveDependentObject(FNetRefHandle Parent, FNetRefHandle DependentObject);
+
+	/** Make an object dependent but it can only be relevant if it's parent is also relevant to the connection.  */
+	IRISCORE_API void AddDependentObjectWithParentRelevancy(FNetRefHandle Parent, FNetRefHandle DependentObject);
 
 	// Dormancy support
 
@@ -163,6 +174,35 @@ public:
 
 	/** Getter for CVar net.Iris.UseVerboseIrisCsvStats which is true if we want per-class iris stats output to CSV */
 	IRISCORE_API bool ShouldUseVerboseCsvStats() const;
+
+	/** Return the name of the default spatial filter config. @see UObjectReplicationBridgeConfig */
+	FName GetDefaultSpatialFilterName() const { return DefaultSpatialFilterName; }
+
+	/** Return true only if Handle was registered via PreRegisterNewObjectReferenceHandle or PreregisterObjectWithReferenceHandle */
+	IRISCORE_API bool IsNetRefHandlePreRegistered(FNetRefHandle Handle);
+
+	/** Get the Object from a handle, even if the object was pre-registered and hasn't replicated yet. */
+	IRISCORE_API UObject* GetPreRegisteredObject(FNetRefHandle Handle) const;
+
+	/**
+	 * Creates a NetRefHandle explicitly for object Instance and flags it as pre-registered in the ObjectReferenceCache.
+	 * If supported by an object factory, the pre-registered flag is meant to be serialized in a root object creation header
+	 * and when a client receives a dynamic object header with this flag, it will look for an instance already registered by
+	 * PreRegisterObjectWithReferenceHandle instead of creating a new instance of the object.
+	 * Meant for use by the NetDriver's CreateNetIDForObject function.
+	 * @see UNetDriver::CreateNetIDForObject, UObjectReplicationBridge::PreRegisterObjectWithReferenceHandle
+	 */
+	IRISCORE_API UE::Net::FNetRefHandle PreRegisterNewObjectReferenceHandle(UObject* Instance);
+
+	/**
+	 * Directly assigns Handle to object Instance and flags it as pre-registered in the ObjectReferenceCache.
+	 * If supported by the object factory, clients receiving an object creation header with the pre-registered flag
+	 * will look for existing instances registered by this function instead of creating a new instance and
+	 * use the found instance for replication.
+	 * Meant for use by the NetDriver's AssignNetIDToObject function.
+	 * @see UNetDriver::AssignNetIDToObject, UObjectReplicationBridge::PreRegisterNewObjectReferenceHandle
+	 */
+	IRISCORE_API void PreRegisterObjectWithReferenceHandle(const UObject* Instance, FNetRefHandle Handle);
 
 public:
 
@@ -217,14 +257,27 @@ public:
 
 public:
 
-	// Debug functions that are triggered via console commands
-	void PrintDynamicFilterClassConfig() const;
+	/** Print traits to control what gets logged in PrintIrisDebugInfoForNetHandle */
+	enum class EPrintDebugInfoTraits : uint32
+	{
+		Default = 0x0000,
+		// Do not print the entire protocol state when this is set 
+		NoProtocolState = 0x0001,
+		// Do not automatically print the debug information of child dependents
+		NoDependents = 0x0002,
+	};
+
+	// Debug functions that are triggered via console commands declared in ObjectReplicationBridgeDebugging.cpp
+	void PrintDynamicFilterClassConfig(uint32 ArgTraits);
 	void PrintReplicatedObjects(uint32 ArgTraits) const;
 	void PrintAlwaysRelevantObjects(uint32 ArgTraits) const;
 	void PrintRelevantObjects(uint32 ArgTraits) const;
 	void PrintRelevantObjectsForConnections(const TArray<FString>& Args) const;
 	void PrintNetCullDistances(const TArray<FString>& Args) const;
 	void PrintPushBasedStatuses() const;
+
+	void PrintDebugInfoForNetRefHandlesAndConnections(const TArray<FNetRefHandle>& NetHandles, const TArray<FString>& Args, EPrintDebugInfoTraits PrintTraits);
+	IRISCORE_API void PrintDebugInfoForNetRefHandle(const FNetRefHandle NetHandle, uint32 ConnectionId, EPrintDebugInfoTraits PrintTraits=EPrintDebugInfoTraits::Default) const;
 
 protected:
 	IRISCORE_API virtual ~UObjectReplicationBridge();
@@ -237,40 +290,29 @@ protected:
 	IRISCORE_API virtual void PreSendUpdate() override;	
 	IRISCORE_API virtual void OnStartPreSendUpdate() override;
 	IRISCORE_API virtual void OnPostSendUpdate() override;
+	IRISCORE_API virtual void OnPostReceiveUpdate() override;
 	IRISCORE_API virtual void UpdateInstancesWorldLocation() override;
 	IRISCORE_API virtual void PruneStaleObjects() override;	
 	IRISCORE_API virtual bool WriteNetRefHandleCreationInfo(FReplicationBridgeSerializationContext& Context, FNetRefHandle Handle) override;
 	IRISCORE_API virtual bool CacheNetRefHandleCreationInfo(FNetRefHandle Handle) override;
 	IRISCORE_API virtual FReplicationBridgeCreateNetRefHandleResult CreateNetRefHandleFromRemote(FNetRefHandle RootObjectNetHandle, FNetRefHandle WantedNetHandle, FReplicationBridgeSerializationContext& Context) override;
-	IRISCORE_API virtual void SubObjectCreatedFromReplication(FNetRefHandle SubObjectHandle) override;
+	IRISCORE_API virtual void SubObjectCreatedFromReplication(UE::Net::Private::FInternalNetRefIndex RootObjectIndex, FNetRefHandle SubObjectCreated) override;
 	IRISCORE_API virtual void PostApplyInitialState(UE::Net::Private::FInternalNetRefIndex InternalObjectIndex) final;
-	IRISCORE_API virtual void DetachInstanceFromRemote(FNetRefHandle Handle, EReplicationBridgeDestroyInstanceReason DestroyReason, EReplicationBridgeDestroyInstanceFlags DestroyFlags) override;
+	IRISCORE_API virtual void DetachInstanceFromRemote(FNetRefHandle Handle, EReplicationBridgeDestroyInstanceReason DestroyReason, EReplicationBridgeDestroyInstanceFlags DestroyFlags,  UE::Net::FNetObjectFactoryId NetFactoryId) override;
 	IRISCORE_API virtual void DetachInstance(FNetRefHandle Handle) override;
 	IRISCORE_API virtual void OnProtocolMismatchReported(FNetRefHandle RefHandle, uint32 ConnectionId) override;
 	IRISCORE_API virtual void OnErrorWithNetRefHandleReported(UE::Net::ENetRefHandleError ErrorType, FNetRefHandle RefHandle, uint32 ConnectionId) override;
+	IRISCORE_API virtual void OnErrorWithNetRefHandleReported(UE::Net::ENetRefHandleError ErrorType, FNetRefHandle RefHandle, uint32 ConnectionId, const TArray<FNetRefHandle>& ExtraHandles) override;
 	
 protected:
 	
-	/** Invoked for new replicated SubObjects after state has been applied to owner */
-	virtual void OnSubObjectCreatedFromReplication(FNetRefHandle SubObjectHandle) {};
-
-	struct FDestroyInstanceParams
-	{
-		UObject* Instance = nullptr;
-		UObject* RootObject = nullptr;
-		EReplicationBridgeDestroyInstanceReason DestroyReason = EReplicationBridgeDestroyInstanceReason::DoNotDestroy;
-		EReplicationBridgeDestroyInstanceFlags DestroyFlags = EReplicationBridgeDestroyInstanceFlags::None;
-	};
-
-	/** Destroy or tear-off the game instance on request from remote. */
-	virtual void DestroyInstanceFromRemote(const FDestroyInstanceParams& Params) {}
-
 	/** Called when we found a divergence between the local and remote protocols when trying to instantiate a remote replicated object. */
 	virtual void OnProtocolMismatchDetected(FNetRefHandle ObjectHandle) {}
 
-protected:
 	/** Lookup the UObject associated with the provided Handle. This function will not try to resolve the reference. */
 	IRISCORE_API UObject* GetObjectFromReferenceHandle(FNetRefHandle RefHandle) const;
+
+	IRISCORE_API UNetObjectFactory* GetNetFactory(UE::Net::FNetObjectFactoryId FactoryId) const;
 
 	/** Helper method that calls provided PreUpdateFunction and polls state data for all replicated instances with the NeedsPoll trait. */
 	using FInstancePreUpdateFunction = TFunction<void(TArrayView<UObject*>, const UReplicationBridge*)>;
@@ -280,15 +322,6 @@ protected:
 	
 	/** Get the function that we should call before copying state data. */
 	IRISCORE_API FInstancePreUpdateFunction GetInstancePreUpdateFunction() const;
-
-	/** Helper method to get the world location & cull distance for replicated instances with the HasWorldLocation trait. */
-	using FInstanceGetWorldObjectInfoFunction = TFunction<void(UE::Net::FNetRefHandle, const UObject*, FVector&, float&)>;
-
-	/** Set the function that we should call to get the world location of an object. */
-	IRISCORE_API void SetInstanceGetWorldObjectInfoFunction(FInstanceGetWorldObjectInfoFunction InGetWorldObjectInfoFunction);
-	
-	/** Get the function that we should call to get the world location of an object. */
-	IRISCORE_API FInstanceGetWorldObjectInfoFunction GetInstanceGetWorldObjectInfoFunction() const;
 
 	// Poll frequency support
 
@@ -306,6 +339,9 @@ protected:
 
 	/** Re-initialize config-driven parameters found in ObjectReplicationBridgeConfig. */
 	IRISCORE_API void LoadConfig();
+
+	/** Force the specified object to update it's cached WorldLocation data. */
+	IRISCORE_API void ForceUpdateWorldLocation(FNetRefHandle NetRefHandle, UE::Net::Private::FInternalNetRefIndex InternalObjectIndex);
 
 	/**
 	 * Set the function used to determine whether an object should use the default spatial filter
@@ -328,6 +364,9 @@ protected:
 
 	/** Returns true if the class is considered critical and we force a disconnection if a protocol mismatch prevents instances of this class from replicating. */
 	IRISCORE_API bool IsClassCritical(const UClass* Class);
+
+	/** Returns true if the class is replicated by default. This bridge will assume so. */
+	IRISCORE_API virtual bool IsClassReplicatedByDefault(const UClass* Class) const;
 
 	/** Returns the most relevant description of the client tied to this connection id. */
 	[[nodiscard]] IRISCORE_API virtual FString PrintConnectionInfo(uint32 ConnectionId) const;
@@ -397,11 +436,19 @@ private:
 	/** Marks a spatially filtered object as requiring or not requiring frequent world location updates independent of it having dirty replicated properties */
 	void OptionallySetObjectRequiresFrequentWorldLocationUpdate(FNetRefHandle RefHandle, bool bDesiresFrequentWorldLocationUpdate);
 
+	struct FUpdateWorldInfoContext
+	{
+		UE::Net::FWorldLocations& WorldLocations;
+		UE::Net::Private::FInternalNetRefIndex ObjectIndex;
+		FNetRefHandle NetRefHandle;
+	};
+	/** Update the WorldLocationInfo of a specific root object */
+	void UpdateRootObjectWorldInfo(const FUpdateWorldInfoContext& Context);
+
 	/** Returns the TypeStatsIndex this class should use */
 	int32 GetTypeStatsIndex(const UClass* Class);
 
 	FInstancePreUpdateFunction PreUpdateInstanceFunction;
-	FInstanceGetWorldObjectInfoFunction GetInstanceWorldObjectInfoFunction;
 	
 	FName GetConfigClassPathName(const UClass* Class);
 
@@ -410,8 +457,6 @@ private:
 	void DeinitNetObjectFactories();
 
 	void OnMaxInternalNetRefIndexIncreased(UE::Net::Private::FInternalNetRefIndex NewMaxInternalIndex);
-
-	UNetObjectFactory* GetNetFactory(UE::Net::FNetObjectFactoryId FactoryId) const;
 
 private:
 
@@ -481,6 +526,7 @@ private:
 	// Objects that needs to update their object references due to garbage collection.
 	UE::Net::FNetBitArray GarbageCollectionAffectedObjects;
 
+	FName DefaultSpatialFilterName;
 	UE::Net::FNetObjectFilterHandle DefaultSpatialFilterHandle;
 
 	FDelegateHandle OnCustomConditionChangedHandle;
@@ -497,6 +543,12 @@ private:
 
 protected:
 	bool bSuppressCreateInstanceFailedEnsure = false;
+
 private:
 	TMap<FObjectKey, bool> ArchetypesAlreadyPrinted;
+
+	/** Tells if we already logged a warning about a given object or a class type that had a location that is out of bounds. */
+	TSet<FObjectKey> WorldLocationOOBWarnings;
 };
+
+ENUM_CLASS_FLAGS(UObjectReplicationBridge::EPrintDebugInfoTraits);

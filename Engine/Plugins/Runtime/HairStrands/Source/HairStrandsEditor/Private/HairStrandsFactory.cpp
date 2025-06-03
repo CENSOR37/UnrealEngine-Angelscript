@@ -80,6 +80,7 @@ UObject* UHairStrandsFactory::FactoryCreateFile(UClass* InClass, UObject* InPare
 		|| FApp::IsUnattended()
 		|| IsRunningCommandlet()
 		|| GIsRunningUnattendedScript);
+	const bool ShowImportDialog = !bIsUnattended && !bImportAll;
 
 	// Translate the hair data from the file
 	TSharedPtr<IGroomTranslator> SelectedTranslator = GetTranslator(Filename);
@@ -140,6 +141,7 @@ UObject* UHairStrandsFactory::FactoryCreateFile(UClass* InClass, UObject* InPare
 				FGroomHairGroupPreview& OutGroup = GroupsPreview->Groups.AddDefaulted_GetRef();
 				OutGroup.GroupName  		= Group.Info.GroupName;
 				OutGroup.GroupID			= Group.Info.GroupID;
+				OutGroup.GroupIndex			= Group.Info.GroupIndex;
 				OutGroup.CurveCount 		= Group.Info.NumCurves;
 				OutGroup.GuideCount 		= Group.Info.NumGuides;
 				OutGroup.Attributes 		= Group.GetHairAttributes();
@@ -147,9 +149,9 @@ UObject* UHairStrandsFactory::FactoryCreateFile(UClass* InClass, UObject* InPare
 				OutGroup.Flags      		= Group.Info.Flags;
 				bGuidesOnly |= (OutGroup.CurveCount == 0 && OutGroup.GuideCount > 0);
 
-				if (OutGroup.GroupID < OutDescription.HairGroups.Num())
+				if (OutGroup.GroupIndex < OutDescription.HairGroups.Num())
 				{				
-					OutGroup.InterpolationSettings = ImportOptions->InterpolationSettings[OutGroup.GroupID];
+					OutGroup.InterpolationSettings = ImportOptions->InterpolationSettings[OutGroup.GroupIndex];
 				}
 			}
 		}
@@ -166,22 +168,28 @@ UObject* UHairStrandsFactory::FactoryCreateFile(UClass* InClass, UObject* InPare
 		}
 
 		// Don't bother saving the options coming from script
-		if (!bIsUnattended)
+		if (ShowImportDialog)
 		{
 			// Display import options and handle user cancellation
-			TSharedPtr<SGroomImportOptionsWindow> GroomOptionWindow = SGroomImportOptionsWindow::DisplayImportOptions(ImportOptions, GroomCacheImportOptions, GroupsPreview, Filename);
+			TSharedPtr<SGroomImportOptionsWindow> GroomOptionWindow = SGroomImportOptionsWindow::DisplayImportOptions(ImportOptions, GroomCacheImportOptions, GroupsPreview, nullptr/*GroupsMapping*/, Filename, true /*bShowImportAllButton*/);
+
 			if (!GroomOptionWindow->ShouldImport())
 			{
 				bOutOperationCanceled = true;
 				return nullptr;
 			}
 
+			if (GroomOptionWindow->ShouldImportAll())
+			{
+				bImportAll = true;
+			}
+
 			// Save the options as the new default
 			for (const FGroomHairGroupPreview& GroupPreview : GroupsPreview->Groups)
 			{
-				if (GroupPreview.GroupID < OutDescription.HairGroups.Num())
+				if (GroupPreview.GroupIndex < OutDescription.HairGroups.Num())
 				{
-					ImportOptions->InterpolationSettings[GroupPreview.GroupID] = GroupPreview.InterpolationSettings;
+					ImportOptions->InterpolationSettings[GroupPreview.GroupIndex] = GroupPreview.InterpolationSettings;
 				}
 			}
 			ImportOptions->SaveConfig();
@@ -287,6 +295,13 @@ TSharedPtr<IGroomTranslator> UHairStrandsFactory::GetTranslator(const FString& F
 		}
 	}
 	return {};
+}
+
+
+void UHairStrandsFactory::CleanUp() 
+{
+	bImportAll = false;
+	Super::CleanUp();
 }
 
 #undef LOCTEXT_NAMESPACE

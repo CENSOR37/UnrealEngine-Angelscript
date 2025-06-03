@@ -28,6 +28,7 @@ UnrealEngine.cpp: Implements the UEngine class and helpers.
 #include "Misc/OutputDeviceFile.h"
 #include "Math/ColorList.h"
 #include "Stats/StatsMisc.h"
+#include "Stats/ThreadIdleStats.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/CoreDelegates.h"
 #include "Misc/StringFormatArg.h"
@@ -35,6 +36,7 @@ UnrealEngine.cpp: Implements the UEngine class and helpers.
 #include "Net/Core/Trace/Private/NetTraceInternal.h"
 #include "UObject/UObjectIterator.h"
 #include "ParticleEmitterInstances.h"
+#include "UObject/CoreRedirects.h"
 #include "UObject/MetaData.h"
 #include "Particles/ParticleEmitter.h"
 #include "UObject/ObjectMemoryAnalyzer.h"
@@ -61,6 +63,7 @@ UnrealEngine.cpp: Implements the UEngine class and helpers.
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkinnedAssetCommon.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "EngineFontServices.h"
 #include "Engine/Texture2D.h"
 #include "Engine/Texture2DArray.h"
 #include "Engine/TextureRenderTarget2D.h"
@@ -126,6 +129,7 @@ UnrealEngine.cpp: Implements the UEngine class and helpers.
 #include "Misc/DelayedAutoRegister.h"
 #include <exception>
 #include "AssetCompilingManager.h"
+#include "UObject/UObjectSerializeContext.h"
 
 #if UE_WITH_IRIS
 #include "Iris/IrisConfig.h"
@@ -171,6 +175,8 @@ UnrealEngine.cpp: Implements the UEngine class and helpers.
 #include "BufferVisualizationData.h"
 #include "NaniteVisualizationData.h"
 #include "VirtualShadowMapVisualizationData.h"
+#include "RayTracingVisualizationData.h"
+#include "VT/VirtualTextureVisualizationData.h"
 #include "Misc/HotReloadInterface.h"
 #include "Widgets/Testing/STestSuite.h"
 #include "Engine/DemoNetDriver.h"
@@ -206,7 +212,7 @@ UnrealEngine.cpp: Implements the UEngine class and helpers.
 #include "Engine/LODActor.h"
 #include "Engine/AssetManager.h"
 #include "GameplayTagsManager.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 
 #if !UE_BUILD_SHIPPING
 #include "IAutomationWorkerModule.h"
@@ -243,7 +249,6 @@ UnrealEngine.cpp: Implements the UEngine class and helpers.
 #include "Particles/ParticleSystemManager.h"
 #include "ObjectTrace.h"
 #include "ObjectPropertyTrace.h"
-#include "StudioAnalytics.h"
 #include "Animation/SkinWeightProfileManager.h"
 
 #include "Particles/ParticlePerfStatsManager.h"
@@ -357,7 +362,11 @@ void FEngineModule::StartupModule()
 	UE::Anim::FSkeletonRemappingRegistry::Init();
 
 #if UE_WITH_IRIS
-	UE::Net::InitEngineNetObjectFactories();
+	FDelayedAutoRegisterHelper(EDelayedRegisterRunPhase::ObjectSystemReady,
+	[]
+	{
+		UE::Net::InitEngineNetObjectFactories();
+	});
 #endif
 
 	IUniversalObjectLocatorModule& UolModule = FModuleManager::Get().LoadModuleChecked<IUniversalObjectLocatorModule>("UniversalObjectLocator");
@@ -391,6 +400,9 @@ void FEngineModule::StartupModule()
 
 void FEngineModule::ShutdownModule()
 {
+	IPrimitiveComponent::RemoveImplementer(UPrimitiveComponent::StaticClass());
+	IStaticMeshComponent::RemoveImplementer(UStaticMeshComponent::StaticClass());
+
 #if UE_WITH_IRIS
 	UE::Net::ShutdownEngineNetObjectFactories();
 #endif
@@ -449,23 +461,6 @@ FSystemResolution GSystemResolution;
 
 ENGINE_API int32 GUnbuiltHLODCount = 0;
 
-TAutoConsoleVariable<int32> CVarAllowOneFrameThreadLag(
-	TEXT("r.OneFrameThreadLag"),
-	1,
-	TEXT("Whether to allow the rendering thread to lag one frame behind the game thread (0: disabled, otherwise enabled)")
-);
-
-TAutoConsoleVariable<int32> CVarGTSyncType(
-	TEXT("r.GTSyncType"),
-	0,
-	TEXT("Determines how the game thread syncs with the render thread, RHI thread and GPU.\n")
-	TEXT("Syncing to the GPU swap chain flip allows for lower frame latency.\n")
-	TEXT(" <= 0 - Sync the game thread with the N-1 render thread frame. Then sync with the N-m RHI thread frame where m is (2 + (-r.GTSyncType)) (i.e. negative values increase the amount of RHI thread overlap) (default = 0).\n")
-	TEXT("    1 - Sync the game thread with the N-1 RHI thread frame.\n")
-	TEXT("    2 - Sync the game thread with the GPU swap chain flip (only on supported platforms).\n"),
-	ECVF_Default
-);
-
 static FAutoConsoleVariable CVarSystemResolution(
 	TEXT("r.SetRes"),
 	TEXT("1280x720w"),
@@ -515,11 +510,11 @@ static FAutoConsoleVariableRef GDelayTrimMemoryDuringMapLoadModeCVar(
 );
 
 // Flush Rendering and RHI before GC in trim memory
-int32 GFlushRTAndRHIBeforeGCInTrimMemory = 1;
-static FAutoConsoleVariableRef GFlushRTAndRHIBeforeGCInTrimMemoryCVar(
-	TEXT("Engine.FlushRTAndRHIBeforeGCInTrimMemory"),
-	GFlushRTAndRHIBeforeGCInTrimMemory,
-	TEXT("Flush Rendering and RHI before GC in trim memory in case there are some UStreamableRenderAssets with pending RenderAssetUpdate RHI tasks (default: 1)"),
+int32 GSuspendAssetStreamerBeforePerformingFullGC = 0;
+static FAutoConsoleVariableRef GSuspendAssetStreamerBeforePerformingFullGCCVar(
+	TEXT("Engine.SuspendAssetStreamerBeforePerformingFullGC"),
+	GSuspendAssetStreamerBeforePerformingFullGC,
+	TEXT("Suspend asset streamer before performing a full GC (default: 0)"),
 	ECVF_Default
 );
 
@@ -657,7 +652,11 @@ ENGINE_API FString GetDebugStringForWorld(const UWorld* World)
 	{
 		WorldName = NSLOCTEXT("Engine", "PlayWorldBeingCreated", "(World Being Created)").ToString();
 	}
-	else
+	else if (World->WorldType == EWorldType::Editor)
+	{
+		WorldName = NSLOCTEXT("Engine", "PlayWorldIsEditor", "Editor").ToString();
+	}
+	else if (World->IsGameWorld())
 	{
 		FWorldContext* WorldContext = GEngine->GetWorldContextFromWorld(World);
 
@@ -747,8 +746,10 @@ void CalculateFPSTimings()
 	double CurrentTime = FPlatformTime::Seconds();
 	float FrameTimeMS = (float)((CurrentTime - LastTime) * 1000.0);
 
-	static auto CVarVsync = IConsoleManager::Get().FindConsoleVariable(TEXT("r.VSync"));
-	if (CVarGTSyncType.GetValueOnAnyThread() == 2 && CVarVsync->GetInt() != 0)
+	static auto CVarVsync      = IConsoleManager::Get().FindConsoleVariable(TEXT("r.VSync"));
+	static auto CVarGTSyncType = IConsoleManager::Get().FindConsoleVariable(TEXT("r.GTSyncType"));
+	
+	if (CVarGTSyncType->GetInt() == 2 && CVarVsync->GetInt() != 0)
 	{
 		float RHIFrameTime = RHIGetFrameTime();
 		if (RHIFrameTime != 0)
@@ -880,17 +881,14 @@ void ScalabilityCVarsSinkCallback()
 		return;
 	}
 
-	if (LocalScalabilityCVars.MaterialQualityLevel != GCachedScalabilityCVars.MaterialQualityLevel)
-	{
-		// Need to flush any in-flight uniform expression cache operations, when material quality changes.  The material quality level affects
-		// the result returned by calls to FMaterialRenderProxy::GetMaterialNoFallback, and in-flight operations will have been using a uniform
-		// buffer layout from the old version of the material, leading to an assert.
-		ENQUEUE_RENDER_COMMAND(UpdateDeferredCachedUniformExpressions)(
-			[](FRHICommandListImmediate& RHICmdList)
-			{
-				FMaterialRenderProxy::UpdateDeferredCachedUniformExpressions();
-			});
-	}
+	// Need to flush any in-flight uniform expression cache operations, when material quality changes.  The material quality level affects
+	// the result returned by calls to FMaterialRenderProxy::GetMaterialNoFallback, and in-flight operations will have been using a uniform
+	// buffer layout from the old version of the material, leading to an assert.
+	ENQUEUE_RENDER_COMMAND(UpdateDeferredCachedUniformExpressions)(
+		[](FRHICommandListImmediate& RHICmdList)
+		{
+			FMaterialRenderProxy::UpdateDeferredCachedUniformExpressions();
+		});
 
 	FlushRenderingCommands();
 
@@ -1327,6 +1325,10 @@ public:
 	*/
 	virtual bool CompressImage( const TArray< uint8 >& InUncompressedData, const int32 InWidth, const int32 InHeight, TArray< uint8 >& OutCompressedData )
 	{
+		// This incorrectly treats the colors as being RGBA order, not BGRA , eg. NOT FColor
+		//	that is benign as long as CompressImage/DecompressImage do the same thing
+		//	but if you used different functions (eg. ones that decode directly do FImage or assume FColor) then be aware.
+
 		bool bSucceeded = false;
 		OutCompressedData.Reset();
 		if( InUncompressedData.Num() > 0 )
@@ -1356,6 +1358,10 @@ public:
 	*/
 	virtual bool DecompressImage( const TArray< uint8 >& InCompressedData, const int32 InWidth, const int32 InHeight, TArray< uint8 >& OutUncompressedData )
 	{
+		// This incorrectly treats the colors as being RGBA order, not BGRA , eg. NOT FColor
+		//	that is benign as long as CompressImage/DecompressImage do the same thing
+		//	but if you used different functions (eg. ones that decode directly do FImage or assume FColor) then be aware.
+
 		bool bSucceeded = false;
 		OutUncompressedData.Reset();
 		if( InCompressedData.Num() > 0 )
@@ -1415,6 +1421,12 @@ public:
 	*/
 	virtual bool CompressImage( const TArray< uint8 >& InUncompressedData, const int32 InWidth, const int32 InHeight, TArray< uint8 >& OutCompressedData )
 	{
+		// This incorrectly treats the colors as being RGBA order, not BGRA , eg. NOT FColor
+		//	that is benign as long as CompressImage/DecompressImage do the same thing
+		//	but if you used different functions (eg. ones that decode directly do FImage or assume FColor) then be aware.
+
+		// BTW this does make the JPEG slightly less ideal because RB are swapped from how they should be converted to CbCr
+
 		bool bSucceeded = false;
 		OutCompressedData.Reset();
 		if( InUncompressedData.Num() > 0 )
@@ -1445,6 +1457,10 @@ public:
 	*/
 	virtual bool DecompressImage( const TArray< uint8 >& InCompressedData, const int32 InWidth, const int32 InHeight, TArray< uint8 >& OutUncompressedData )
 	{
+		// This incorrectly treats the colors as being RGBA order, not BGRA , eg. NOT FColor
+		//	that is benign as long as CompressImage/DecompressImage do the same thing
+		//	but if you used different functions (eg. ones that decode directly do FImage or assume FColor) then be aware.
+
 		bool bSucceeded = false;
 		OutUncompressedData.Reset();
 		if( InCompressedData.Num() > 0 )
@@ -1899,6 +1915,7 @@ void UEngine::ConditionalCollectGarbage()
 
 			if (bFullPurgeTriggered)
 			{
+				TGuardValue<bool> _FullGC(bGCPerformingFullPurge, true);
 				if (TryCollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS, true))
 				{
 					ForEachObjectOfClass(UWorld::StaticClass(),[](UObject* World)
@@ -2011,6 +2028,7 @@ void UEngine::PerformGarbageCollectionAndCleanupActors()
 		}
 
 		// Perform housekeeping.
+		TGuardValue<bool> _FullGC(bGCPerformingFullPurge, bForcePurge);
 		if (TryCollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS, bForcePurge))
 		{
 			ForEachObjectOfClass(UWorld::StaticClass(), [](UObject* World)
@@ -2099,6 +2117,31 @@ void UEngine::Init(IEngineLoop* InEngineLoop)
 
 	FCoreUObjectDelegates::GetPreGarbageCollectDelegate().AddStatic(UEngine::PreGarbageCollect);
 
+	FCoreUObjectDelegates::GetGarbageCollectStartedDelegate().AddLambda([]()
+		{
+			if (GSuspendAssetStreamerBeforePerformingFullGC != 0 && GEngine != nullptr && GEngine->bGCPerformingFullPurge)
+			{
+				// Flush render and RHI commands in case there are some UStreamableRenderAssets with pending RenderAssetUpdate RHI tasks
+				ENQUEUE_RENDER_COMMAND(FlushCommand)(
+					[](FRHICommandList& RHICmdList)
+					{
+						GRHICommandList.GetImmediateCommandList().ImmediateFlush(EImmediateFlushType::FlushRHIThread);
+					});
+				FlushRenderingCommands();
+
+				SuspendRenderAssetStreaming();
+			}
+		});
+
+	FCoreUObjectDelegates::GetPostGarbageCollect().AddLambda([]()
+		{
+			if (GSuspendAssetStreamerBeforePerformingFullGC != 0 && GEngine != nullptr && GEngine->bGCPerformingFullPurge && IsAssetStreamingSuspended())
+			{
+				ResumeRenderAssetStreaming();
+			}
+		});
+
+
 	if (!FApp::IsProjectNameEmpty())
 	{
 		// Initialize the HMDs and motion controllers, if any
@@ -2144,6 +2187,11 @@ void UEngine::Init(IEngineLoop* InEngineLoop)
 	// Set colors for selection materials
 	SelectedMaterialColor = DefaultSelectedMaterialColor;
 	SelectionOutlineColor = DefaultSelectedMaterialColor;
+
+	if (IsDefaultBackBufferLinearSDR())
+	{
+		DisplayGamma = 1.0f;
+	}
 
 #if WITH_EDITOR
 	FModuleManager::Get().LoadModule("WorldPartitionEditor");
@@ -2224,6 +2272,8 @@ void UEngine::Init(IEngineLoop* InEngineLoop)
 	GetBufferVisualizationData().Initialize();
 	GetNaniteVisualizationData().Initialize();
 	GetVirtualShadowMapVisualizationData().Initialize();
+	GetRayTracingVisualizationData(); // force initialization
+	GetVirtualTextureVisualizationData().Initialize();
 
 	// Initialize Portal services
 	if (!IsRunningCommandlet() && !IsRunningDedicatedServer())
@@ -2721,7 +2771,7 @@ void UEngine::UpdateTimeAndHandleMaxTickRate()
 		if( WaitTime > 0 )
 		{
 			// track all this waiting so that Game Thread is correct
-			FThreadIdleStats::FScopeIdle Scope;
+			UE::Stats::FThreadIdleStats::FScopeIdle Scope;
 
 			FSimpleScopeSecondsCounter ActualWaitTimeCounter(ActualWaitTime);
 			double WaitEndTime = CurrentRealTime + WaitTime;
@@ -3229,12 +3279,16 @@ void UEngine::InitializeObjectReferences()
 		LoadSpecialMaterial(TEXT("BoneWeightMaterialName"), BoneWeightMaterialName.ToString(), BoneWeightMaterial, false);
 		LoadSpecialMaterial(TEXT("ClothPaintMaterialName"), ClothPaintMaterialName.ToString(), ClothPaintMaterial, false);
 		LoadSpecialMaterial(TEXT("ClothPaintMaterialWireframeName"), ClothPaintMaterialWireframeName.ToString(), ClothPaintMaterialWireframe, false);
+		LoadSpecialMaterial(TEXT("ClothPaintOpaqueMaterialName"), ClothPaintOpaqueMaterialName.ToString(), ClothPaintOpaqueMaterial, false);
+		LoadSpecialMaterial(TEXT("ClothPaintOpaqueMaterialWireframeName"), ClothPaintOpaqueMaterialWireframeName.ToString(), ClothPaintOpaqueMaterialWireframe, false);
 		LoadSpecialMaterial(TEXT("DebugEditorMaterialName"), DebugEditorMaterialName.ToString(), DebugEditorMaterial, false);
 		LoadSpecialMaterial(TEXT("PhysicalMaterialMaskMaterialName"), PhysicalMaterialMaskMaterialName.ToString(), PhysicalMaterialMaskMaterial, false);
 		LoadSpecialMaterial(TEXT("TexturePaintingMaskMaterialName"), TexturePaintingMaskMaterialName.ToString(), TexturePaintingMaskMaterial, false);
 
 		ClothPaintMaterialInstance = UMaterialInstanceDynamic::Create(ClothPaintMaterial, nullptr);
 		ClothPaintMaterialWireframeInstance = UMaterialInstanceDynamic::Create(ClothPaintMaterialWireframe, nullptr);
+		ClothPaintOpaqueMaterialInstance = UMaterialInstanceDynamic::Create(ClothPaintOpaqueMaterial, nullptr);
+		ClothPaintOpaqueMaterialWireframeInstance = UMaterialInstanceDynamic::Create(ClothPaintOpaqueMaterialWireframe, nullptr);
 #endif
 		FString ValidPreviewShadowsIndicatorMaterialName = PreviewShadowsIndicatorMaterialName.ToString();
 		if (ValidPreviewShadowsIndicatorMaterialName.IsEmpty())
@@ -3428,7 +3482,7 @@ void UEngine::InitializeObjectReferences()
 		}
 	}
 
-	UUserInterfaceSettings* UISettings = GetMutableDefault<UUserInterfaceSettings>(UUserInterfaceSettings::StaticClass());
+	const UUserInterfaceSettings* UISettings = GetDefault<UUserInterfaceSettings>(UUserInterfaceSettings::StaticClass());
 	UISettings->ForceLoadResources();
 }
 
@@ -3440,14 +3494,23 @@ void UEngine::LoadDefaultBloomTexture()
 	}
 }
 
-void UEngine::LoadBlueNoiseTexture()
+void UEngine::LoadBlueNoiseTexture(bool LoadVector2BlueNoiseTexture)
 {
+	// Always load the scalar blue noise texture.
 	if (BlueNoiseScalarTexture == nullptr)
 	{
-		LoadEngineTexture(BlueNoiseScalarTexture, *BlueNoiseScalarTextureName.ToString());
+		if (GetFeatureLevelShadingPath(GMaxRHIFeatureLevel) == EShadingPath::Mobile)
+		{
+			LoadEngineTexture(BlueNoiseScalarTexture, *BlueNoiseScalarMobileTextureName.ToString());
+		}
+		else
+		{
+			LoadEngineTexture(BlueNoiseScalarTexture, *BlueNoiseScalarTextureName.ToString());
+		}
 	}
 
-	if (BlueNoiseVec2Texture == nullptr)
+	// Only load the vector2 blue noise texture if required.
+	if (LoadVector2BlueNoiseTexture && BlueNoiseVec2Texture == nullptr)
 	{
 		LoadEngineTexture(BlueNoiseVec2Texture, *BlueNoiseVec2TextureName.ToString());
 	}
@@ -3476,8 +3539,7 @@ void UEngine::ConditionallyLoadPreIntegratedSkinBRDFTexture()
 
 void UEngine::LoadLTCTextures()
 {
-	static const auto CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.Substrate"));
-	const bool bSubstrateEnabled = CVar && CVar->GetValueOnAnyThread() > 0;
+	const bool bSubstrateEnabled = Substrate::IsSubstrateEnabled();
 
 	const bool bGGX = true;
 	const bool bSheen = bSubstrateEnabled;
@@ -3504,10 +3566,15 @@ void UEngine::LoadEnergyTextures()
 	const bool bPathTracingEnabled = false;
 	#endif
 
-	static const auto CVarSubstrate = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.Substrate"));
-	const bool bSubstrateEnabled = CVarSubstrate && CVarSubstrate->GetValueOnAnyThread() > 0;
+	const bool bSubstrateEnabled = Substrate::IsSubstrateEnabled();
 
-	if ((bPathTracingEnabled || bSubstrateEnabled) && GGXReflectionEnergyTexture == nullptr && GGXReflectionEnergyTextureName.IsValid())
+	static const auto CVarEnergyConservation = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.Material.EnergyConservation"));
+	const bool bEnergyConservationEnabled = CVarEnergyConservation && CVarEnergyConservation->GetValueOnAnyThread() > 0;
+
+	// NOTE: this logic must match GetSettings from ShadingEnergyConservation.cpp
+	const bool bLoadEnergyConservationTextures = bPathTracingEnabled || bSubstrateEnabled || bEnergyConservationEnabled;
+
+	if (bLoadEnergyConservationTextures && GGXReflectionEnergyTexture == nullptr && GGXReflectionEnergyTextureName.IsValid())
 	{
 		LoadEngineTexture(GGXReflectionEnergyTexture, *GGXReflectionEnergyTextureName.ToString());
 	}
@@ -3815,6 +3882,8 @@ class FFakeStereoRenderingDevice : public IStereoRendering, public IStereoRender
 public:
 	FFakeStereoRenderingDevice(int ViewportWidth = 640, int ViewportHeight = 480, int RequestedNumViews = 2) 
 		: FOVInDegrees(GetDefault<UGeneralProjectSettings>()->FOVForFakeStereoRenderingDevice)
+		, TopFOVRatio(GetDefault<UGeneralProjectSettings>()->TopFOVRatioForFakeStereoRenderingDevice)
+		, DifferenceBetweenEyes(GetDefault<UGeneralProjectSettings>()->DifferenceBetweenEyesForFakeStereoRenderingDevice)
 		, Width(ViewportWidth)
 		, Height(ViewportHeight)
 		, NumViews(RequestedNumViews)
@@ -3845,8 +3914,8 @@ public:
 			NumViews = FMath::Clamp(V, 1, 32);
 		}
 
-		// mobile rendering path does not use side-by-side normally
-		bLayeredRTs = GetFeatureLevelShadingPath(GMaxRHIFeatureLevel) == EShadingPath::Mobile;
+		const UE::StereoRenderUtils::FStereoShaderAspects Aspects(GMaxRHIShaderPlatform);
+		bLayeredRTs = Aspects.IsMobileMultiViewEnabled();
 	}
 
 	virtual ~FFakeStereoRenderingDevice() {}
@@ -3916,9 +3985,12 @@ public:
 
 		if (ViewIndex == eSSE_MONOSCOPIC)
 		{
-			const float HalfFov = FMath::DegreesToRadians(FOVInDegrees) / 2.f;
-			const float CenterOffset = GNearClippingPlane + EyeOffset / FMath::Tan(HalfFov);
-			ViewLocation += ViewRotation.Quaternion().RotateVector(FVector(CenterOffset, 0, 0));
+			// Shift offset backwards so that the combined monoscopic frustum fully contains the frustums of each eye
+			const float UnifiedFov = FOVInDegrees * (1.f + DifferenceBetweenEyes);
+			const float HalfFov = FMath::DegreesToRadians(UnifiedFov) / 2.f;
+
+			const float CenterOffset = EyeOffset / FMath::Tan(HalfFov);
+			ViewLocation += ViewRotation.Quaternion().RotateVector(FVector(-CenterOffset, 0, 0));
 		}
 		else
 		{
@@ -3929,80 +4001,119 @@ public:
 
 	virtual FMatrix GetStereoProjectionMatrix(const int32 ViewIndex) const override
 	{
-		const float HalfFov = FMath::DegreesToRadians(FOVInDegrees) / 2.f;
-		const float InWidth = Width;
-		const float InHeight = Height;
-		const float XS = 1.0f / FMath::Tan(HalfFov);
-		const float YS = InWidth / FMath::Tan(HalfFov) / InHeight;
-		const float NearZ = GNearClippingPlane;
+		float AngleUp = TopFOVRatio * FOVInDegrees;
+		float AngleDown = -(1.0f - TopFOVRatio) * FOVInDegrees;
 
-		return FMatrix(
-			FPlane(XS, 0.0f, 0.0f, 0.0f),
-			FPlane(0.0f, YS, 0.0f, 0.0f),
-			FPlane(0.0f, 0.0f, 0.0f, 1.0f),
-			FPlane(0.0f, 0.0f, NearZ, 0.0f));
+		// Use sane default values
+		float AngleRight = 0.5f * FOVInDegrees;
+		float AngleLeft = -0.5f * FOVInDegrees;
+
+		// When difference is 0, the left and right angles are equal for each eye. When 1, each eye is only looking one way (i.e. left eye has AngleRight == 0 and vice versa)
+		float PrimaryEyeCoeff = (1.0f + DifferenceBetweenEyes) / 2.0f;
+		float SecondaryEyeCoeff = (1.0f - PrimaryEyeCoeff);
+		if (ViewIndex == eSSE_LEFT_EYE)
+		{
+			AngleLeft = -(PrimaryEyeCoeff) * FOVInDegrees;
+			AngleRight = SecondaryEyeCoeff * FOVInDegrees;
+		}
+		else if (ViewIndex == eSSE_RIGHT_EYE)
+		{
+			AngleLeft = -(SecondaryEyeCoeff) * FOVInDegrees;
+			AngleRight = PrimaryEyeCoeff * FOVInDegrees;
+		}
+
+		// Needed for frustum culling in instanced stereo or mobile-multi view
+		else if (ViewIndex == eSSE_MONOSCOPIC)
+		{
+			// Use the leftmost AngleLeft and the rightmost AngleRight
+			float MaxEyeCoeff = FMath::Max(PrimaryEyeCoeff, SecondaryEyeCoeff);
+			AngleLeft = -(MaxEyeCoeff) * FOVInDegrees;
+			AngleRight = MaxEyeCoeff * FOVInDegrees;
+		}
+
+		AngleUp = tan(FMath::DegreesToRadians(AngleUp));
+		AngleDown = tan(FMath::DegreesToRadians(AngleDown));
+		AngleLeft = tan(FMath::DegreesToRadians(AngleLeft));
+		AngleRight = tan(FMath::DegreesToRadians(AngleRight));
+
+		float ZNear = GNearClippingPlane_RenderThread;
+
+		float SumRL = (AngleRight + AngleLeft);
+		float SumTB = (AngleUp + AngleDown);
+		float InvRL = (1.0f / (AngleRight - AngleLeft));
+		float InvTB = (1.0f / (AngleUp - AngleDown));
+
+		FMatrix Mat = FMatrix(
+			FPlane((2.0f * InvRL), 0.0f, 0.0f, 0.0f),
+			FPlane(0.0f, (2.0f * InvTB), 0.0f, 0.0f),
+			FPlane((SumRL * -InvRL), (SumTB * -InvTB), 0.0f, 1.0f),
+			FPlane(0.0f, 0.0f, ZNear, 0.0f)
+		);
+
+		return Mat;
 	}
 
 	virtual void InitCanvasFromView(FSceneView* InView, UCanvas* Canvas) override
 	{
 	}
 
-	virtual void RenderTexture_RenderThread(FRHICommandListImmediate& RHICmdList, FRHITexture* BackBuffer, FRHITexture* SrcTexture, FVector2D WindowSize) const override
+	BEGIN_SHADER_PARAMETER_STRUCT(FScreenUnwrapSlicesPass, )
+		RDG_TEXTURE_ACCESS(SrcTexture, ERHIAccess::SRVGraphics)
+		RENDER_TARGET_BINDING_SLOTS()
+	END_SHADER_PARAMETER_STRUCT()
+
+	virtual void RenderTexture_RenderThread(class FRDGBuilder& GraphBuilder, FRDGTextureRef BackBuffer, FRDGTextureRef SrcTexture, FVector2f WindowSize) const
 	{
 		check(IsInRenderingThread());
 		checkf(bLayeredRTs, TEXT("Non-layered stereo can use the backbuffer directly"));
 
-		FRHIRenderPassInfo RPInfo(BackBuffer, ERenderTargetActions::Clear_Store);
-		RHICmdList.BeginRenderPass(RPInfo, TEXT("RenderTexture_RenderThread"));
+		FScreenUnwrapSlicesPass* Params = GraphBuilder.AllocParameters<FScreenUnwrapSlicesPass>();
+		Params->SrcTexture = SrcTexture;
+		Params->RenderTargets[0] = FRenderTargetBinding(BackBuffer, ERenderTargetLoadAction::EClear);
+		GraphBuilder.AddPass(RDG_EVENT_NAME("RenderTexture_RenderThread"), Params, ERDGPassFlags::Raster,
+			[Params, this](FRHICommandListImmediate& RHICmdList)
+			{
+				FGraphicsPipelineStateInitializer GraphicsPSOInit;
+				RHICmdList.ApplyCachedRenderTargets(GraphicsPSOInit);
+				GraphicsPSOInit.BlendState = TStaticBlendState<>::GetRHI();
+				GraphicsPSOInit.RasterizerState = TStaticRasterizerState<>::GetRHI();
+				GraphicsPSOInit.DepthStencilState = TStaticDepthStencilState<false, CF_Always>::GetRHI();
 
-			FGraphicsPipelineStateInitializer GraphicsPSOInit;
-			RHICmdList.ApplyCachedRenderTargets(GraphicsPSOInit);
-			GraphicsPSOInit.BlendState = TStaticBlendState<>::GetRHI();
-			GraphicsPSOInit.RasterizerState = TStaticRasterizerState<>::GetRHI();
-			GraphicsPSOInit.DepthStencilState = TStaticDepthStencilState<false, CF_Always>::GetRHI();
+				FGlobalShaderMap* ShaderMap = GetGlobalShaderMap(GMaxRHIShaderPlatform);
 
-			FGlobalShaderMap* ShaderMap = GetGlobalShaderMap(GMaxRHIShaderPlatform);
+				TShaderMapRef<FScreenVS> VertexShader(ShaderMap);
+				TShaderMapRef<FScreenUnwrapSlicesPS> PixelShader(ShaderMap);
 
-			TShaderMapRef<FScreenVS> VertexShader(ShaderMap);
-			TShaderMapRef<FScreenUnwrapSlicesPS> PixelShader(ShaderMap);
+				GraphicsPSOInit.BoundShaderState.VertexDeclarationRHI = GFilterVertexDeclaration.VertexDeclarationRHI;
+				GraphicsPSOInit.BoundShaderState.VertexShaderRHI = VertexShader.GetVertexShader();
+				GraphicsPSOInit.BoundShaderState.PixelShaderRHI = PixelShader.GetPixelShader();
+				GraphicsPSOInit.PrimitiveType = PT_TriangleList;
 
-			GraphicsPSOInit.BoundShaderState.VertexDeclarationRHI = GFilterVertexDeclaration.VertexDeclarationRHI;
-			GraphicsPSOInit.BoundShaderState.VertexShaderRHI = VertexShader.GetVertexShader();
-			GraphicsPSOInit.BoundShaderState.PixelShaderRHI = PixelShader.GetPixelShader();
-			GraphicsPSOInit.PrimitiveType = PT_TriangleList;
+				SetGraphicsPipelineState(RHICmdList, GraphicsPSOInit, 0);
 
-			SetGraphicsPipelineState(RHICmdList, GraphicsPSOInit, 0);
+				SetShaderParametersLegacyPS(RHICmdList, PixelShader, TStaticSamplerState<SF_Point>::GetRHI(), Params->SrcTexture->GetRHI());
 
-			RHICmdList.Transition(FRHITransitionInfo(SrcTexture, ERHIAccess::Unknown, ERHIAccess::SRVMask));
+				const int SourceWidth = Width;
+				const int SourceHeight = Height;
+				const int TargetWidth = Width;
+				const int TargetHeight = Height;
 
-			SetShaderParametersLegacyPS(RHICmdList, PixelShader, TStaticSamplerState<SF_Point>::GetRHI(), SrcTexture);
+				const int TargetX = 0;
+				const int TargetY = 0;
 
-			const int SourceWidth = Width;
-			const int SourceHeight = Height;
-			const int TargetWidth = Width;
-			const int TargetHeight = Height;
-
-			const int TargetX = 0;
-			const int TargetY = 0;
-
-			IRendererModule& RendererModule = FModuleManager::GetModuleChecked<IRendererModule>(FName("Renderer"));
-			RendererModule.DrawRectangle(
-				RHICmdList,
-				(float)TargetX, (float)TargetY,
-				(float)SourceWidth, (float)SourceHeight,
-				0.f, 0.f,
-				(float)SourceWidth, (float)SourceHeight,
-				FIntPoint(TargetWidth, TargetHeight),
-				FIntPoint(TargetWidth, TargetHeight),
-				VertexShader,
-				EDRF_UseTriangleOptimization);
-
-		RHICmdList.EndRenderPass();
-
-		const uint32 ViewportWidth = BackBuffer->GetSizeX();
-		const uint32 ViewportHeight = BackBuffer->GetSizeY();
-		RHICmdList.SetViewport( 0,0,0,ViewportWidth, ViewportHeight, 1.0f );
-	}
+				IRendererModule& RendererModule = FModuleManager::GetModuleChecked<IRendererModule>(FName("Renderer"));
+				RendererModule.DrawRectangle(
+					RHICmdList,
+					(float)TargetX, (float)TargetY,
+					(float)SourceWidth, (float)SourceHeight,
+					0.f, 0.f,
+					(float)SourceWidth, (float)SourceHeight,
+					FIntPoint(TargetWidth, TargetHeight),
+					FIntPoint(TargetWidth, TargetHeight),
+					VertexShader,
+					EDRF_UseTriangleOptimization);
+			});
+	};
 
 	virtual IStereoRenderTargetManager* GetRenderTargetManager() override { return this; }
 
@@ -4017,7 +4128,7 @@ public:
 
 		// We're only creating a 1x target here, but we don't know whether it'll be the targeted texture
 		// or the resolve texture. Because of this, we unify the input flags.
-		ETextureCreateFlags UnifiedCreateFlags = Flags | TargetableTextureFlags | TexCreate_Dynamic;
+		ETextureCreateFlags UnifiedCreateFlags = Flags | TargetableTextureFlags;
 
 		// We need to ensure we can sample from the texture in CopyTexture
 		UnifiedCreateFlags |= TexCreate_ShaderResource;
@@ -4072,6 +4183,11 @@ public:
 
 	/** max(HFOV, VFOV) in degrees of imaginable HMD */
 	float FOVInDegrees;
+	/** Proportion between Top FOV and Bottom FOV */
+	float TopFOVRatio;
+	/** How dissimilar are the eye frustums. If set to 0, they will be totally symmetric, if set to 1, totally different. */
+	float DifferenceBetweenEyes;
+
 	/** resolution of imaginable HMD (per eye) */
 	int32 Width, Height;
 	/** views of imaginable HMD */
@@ -5041,7 +5157,7 @@ bool UEngine::Exec( UWorld* InWorld, const TCHAR* Cmd, FOutputDevice& Ar )
 		return true;
 	}
 
-	if (GMalloc && (GMalloc->Exec( InWorld, Cmd,Ar) == true))
+	if (UE::Private::GMalloc && (UE::Private::GMalloc->Exec( InWorld, Cmd,Ar) == true))
 	{
 		return true;
 	}
@@ -5192,7 +5308,7 @@ bool UEngine::Exec( UWorld* InWorld, const TCHAR* Cmd, FOutputDevice& Ar )
 	}
 #endif
 
-#if WITH_PROFILEGPU
+#if WITH_PROFILEGPU && (RHI_NEW_GPU_PROFILER == 0)
 	else if( FParse::Command(&Cmd,TEXT("PROFILEGPU")) )
 	{
 		return HandleProfileGPUCommand( Cmd, Ar );
@@ -5557,14 +5673,14 @@ bool UEngine::HandleStatCommand( UWorld* World, FCommonViewportClient* ViewportC
 		{
 			FString StatNameStr = StatName.ToString();
 			StatNameStr.RemoveFromStart(TEXT("STATGROUP_"));
-			StatNames.Add_GetRef(StatNameStr);
+			StatNames.Add(StatNameStr);
 		}
 
 		for (int32 StatIdx = 0; StatIdx < EngineStats.Num(); StatIdx++)
 		{
 			const FEngineStatFuncs& EngineStat = EngineStats[StatIdx];
 			const FString EngineStatString = FString::Printf(TEXT("%s: %s"), *EngineStat.CommandNameString, *EngineStat.DescriptionString.ToString());
-			StatNames.Add_GetRef(EngineStatString);
+			StatNames.Add(EngineStatString);
 		}
 
 		StatNames.Sort();
@@ -5738,28 +5854,31 @@ bool UEngine::HandleHotReloadCommand( const TCHAR* Cmd, FOutputDevice& Ar )
 
 static void DumpHelp(UWorld* InWorld)
 {
-	UE_LOG(LogEngine, Display, TEXT("Console Help:"));
-	UE_LOG(LogEngine, Display, TEXT("============="));
-	UE_LOG(LogEngine, Display, TEXT(" "));
-	UE_LOG(LogEngine, Display, TEXT("A console variable is a engine wide key value pair. The key is a string usually starting with the subsystem prefix followed"));
-	UE_LOG(LogEngine, Display, TEXT("by '.' e.g. r.BloomQuality. The value can be of different tpe (e.g. float, int, string). A console command has no state associated with"));
-	UE_LOG(LogEngine, Display, TEXT("and gets executed immediately."));
-	UE_LOG(LogEngine, Display, TEXT(" "));
-	UE_LOG(LogEngine, Display, TEXT("Console variables can be put into ini files (e.g. ConsoleVariables.ini or BaseEngine.ini) with this syntax:"));
-	UE_LOG(LogEngine, Display, TEXT("<Console variable> = <value>"));
-	UE_LOG(LogEngine, Display, TEXT(" "));
-	UE_LOG(LogEngine, Display, TEXT("DumpConsoleCommands         Lists all console variables and commands that are registered (Some are not registered)"));
-	UE_LOG(LogEngine, Display, TEXT("<Console variable>          Get the console variable state"));
-	UE_LOG(LogEngine, Display, TEXT("<Console variable> ?        Get the console variable help text"));
-	UE_LOG(LogEngine, Display, TEXT("<Console variable> <value>  Set the console variable value"));
-	UE_LOG(LogEngine, Display, TEXT("<Console command> [Params]  Execute the console command with optional parameters"));
-
-	UE_LOG(LogEngine, Display, TEXT(" "));
-
 	FString FilePath = FPaths::ProjectSavedDir() + TEXT("ConsoleHelp.html");
 
-	UE_LOG(LogEngine, Display, TEXT("To browse console variables open this: '%s'"), *FilePath);
-	UE_LOG(LogEngine, Display, TEXT(" "));
+	UE_LOG(LogEngine, Display,
+		TEXT("Console Help:\n")
+		TEXT("=============\n")
+		TEXT("\n")
+		TEXT("A console variable is an engine wide key-value pair. The key is a string usually starting with the subsystem\n")
+		TEXT("prefix followed by '.' e.g. r.BloomQuality. Values can have different types such as float, int, or string.\n")
+		TEXT("\n")
+		TEXT("Console variables can be put into ini files (e.g. ConsoleVariables.ini or BaseEngine.ini) with this syntax:\n")
+		TEXT("<Console variable> = <value>\n")
+		TEXT("\n")
+		TEXT("A console command has no state associated with it and gets executed immediately.\n")
+		TEXT("\n")
+		TEXT("DumpCVars                   Lists all console variables\n")
+		TEXT("DumpCCmds                   Lists all registerd console commands. Not all commands are registered.\n")
+		TEXT("DumpConsoleCommands         Lists all console commands, registered and unregistered\n")
+		TEXT("\n")
+		TEXT("<Console variable>          Get the console variable value and how it was last set\n")
+		TEXT("<Console variable> ?        Get the console variable help text\n")
+		TEXT("<Console variable> <value>  Set the console variable value\n")
+		TEXT("\n")
+		TEXT("<Console command> [params]  Execute the console command with optional parameters\n")
+		TEXT("\n")
+		TEXT("To browse console variables open this file: '%s'"), *FilePath);
 
 	const bool bSuccess = ConsoleCommandLibrary_DumpLibraryHTML(InWorld, *GEngine, FilePath);
 
@@ -5800,7 +5919,7 @@ static void DumpHelp(UWorld* InWorld)
 		const FString DocTemplateFile = FPaths::Combine(FPaths::EngineDir(), "Documentation/Extras/ConsoleHelpTemplate.html");
 		if (!FPaths::FileExists(DocTemplateFile))
 		{
-				Info.SubText = NSLOCTEXT("UnrealEd", "ConsoleHelpExportFailedTip", "The template HTML file could not be found in the Engine/Documentation/Extras folder.\n\nIf you use a version control system or Unreal Game Sync (UGS), check that this folder is not excluded by your sync settings.");
+			Info.SubText = NSLOCTEXT("UnrealEd", "ConsoleHelpExportFailedTip", "The template HTML file could not be found in the Engine/Documentation/Extras folder.\n\nIf you use a version control system or Unreal Game Sync (UGS), check that this folder is not excluded by your sync settings.");
 		}
 		Info.bFireAndForget = true;
 		Info.ExpireDuration = 10.0f;
@@ -5821,7 +5940,7 @@ bool UEngine::HandleDumpConsoleCommandsCommand( const TCHAR* Cmd, FOutputDevice&
 {
 	Ar.Logf(TEXT("DumpConsoleCommands: %s*"), Cmd);
 	Ar.Logf(TEXT(""));
-	ConsoleCommandLibrary_DumpLibrary( InWorld, *GEngine, FString(Cmd) + TEXT("*"), Ar);
+	ConsoleCommandLibrary_DumpLibrary(InWorld, *GEngine, Cmd, Ar);
 	return true;
 }
 
@@ -6130,7 +6249,7 @@ bool UEngine::HandleDumpShaderCompileStatsCommand(const TCHAR* Cmd, FOutputDevic
 
 bool UEngine::HandleProfileCommand( const TCHAR* Cmd, FOutputDevice& Ar )
 {
-#if WITH_PROFILEGPU
+#if WITH_PROFILEGPU && (RHI_NEW_GPU_PROFILER == 0)
 	if ( FParse::Command(&Cmd,TEXT("GPU")) )
 	{
 		if (!FApp::CanEverRender())
@@ -6160,7 +6279,7 @@ bool UEngine::HandleProfileCommand( const TCHAR* Cmd, FOutputDevice& Ar )
 
 #endif // !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 
-#if WITH_PROFILEGPU
+#if WITH_PROFILEGPU && (RHI_NEW_GPU_PROFILER == 0)
 bool UEngine::HandleProfileGPUCommand( const TCHAR* Cmd, FOutputDevice& Ar )
 {
 	if (!FApp::CanEverRender())
@@ -6196,7 +6315,7 @@ bool UEngine::HandleProfileGPUCommand( const TCHAR* Cmd, FOutputDevice& Ar )
 	return true;
 }
 
-#endif // WITH_PROFILEGPU
+#endif // WITH_PROFILEGPU && (RHI_NEW_GPU_PROFILER == 0)
 
 #if WITH_DUMPGPU
 
@@ -6252,6 +6371,10 @@ bool UEngine::HandleGPUDebugCrashCommand(const TCHAR* Cmd, FOutputDevice& Ar)
 	if (FParse::Command(&Cmd, TEXT("assert")) && bSupportsPageFaultsAndPlatformBreak)
 	{
 		GRHIGlobals.TriggerGPUCrash = ERequestedGPUCrash::Type_Assert;
+	}
+	if (FParse::Command(&Cmd, TEXT("cmdlistcorruption")))
+	{
+		GRHIGlobals.TriggerGPUCrash = ERequestedGPUCrash::Type_CmdListCorruption;
 	}
 	if (FParse::Command(&Cmd, TEXT("hang")) || !bSupportsPageFaultsAndPlatformBreak)
 	{
@@ -7317,16 +7440,17 @@ bool UEngine::HandleListAnimsCommand(const TCHAR* Cmd, FOutputDevice& Ar)
 		int32 NumCurves = 0;
 		FString DebugString;
 
-		if (UAnimSequence* AnimSeq = Cast<UAnimSequence>(AnimAsset))
+		if (const UAnimSequence* AnimSeq = Cast<UAnimSequence>(AnimAsset))
 		{
 			NumKeys = AnimSeq->GetNumberOfSampledKeys();
 			SequenceLength = AnimSeq->GetPlayLength();
 			RateScale = AnimSeq->RateScale;
 			NumCurves = AnimSeq->GetCurveData().FloatCurves.Num();
 
-			if (AnimSeq->CompressedData.CompressedDataStructure != nullptr)
+			UAnimSequence::FScopedCompressedAnimSequence CompressedAnimSequence = AnimSeq->GetCompressedData();
+			if (CompressedAnimSequence.Get().CompressedDataStructure != nullptr)
 			{
-				DebugString = AnimSeq->CompressedData.CompressedDataStructure->GetDebugString();
+				DebugString = CompressedAnimSequence.Get().CompressedDataStructure->GetDebugString();
 			}
 			else
 			{
@@ -7786,7 +7910,7 @@ bool UEngine::HandleMemReportDeferredCommand( const TCHAR* Cmd, FOutputDevice& A
 	UE_LOG(LogEngine, Log, TEXT("MemReportDeferred: Executing \"%s\" profile."), *InTypeName);
 
 	// Turn off as it makes diffing hard
-	TGuardValue<ELogTimes::Type> DisableLogTimes(GPrintLogTimes, ELogTimes::None);
+	TGuardValue DisableLogTimes(GPrintLogTimes, ELogTimes::None);
 
 	// Flush rendering and do a GC
 	FlushAsyncLoading();
@@ -8277,7 +8401,7 @@ bool UEngine::HandleDumpParticleCountsCommand( const TCHAR* Cmd, FOutputDevice& 
 
 bool UEngine::HandleListLoadedPackagesCommand( const TCHAR* Cmd, FOutputDevice& Ar )
 {
-	TGuardValue<ELogTimes::Type> DisableLogTimes(GPrintLogTimes, ELogTimes::None);
+	TGuardValue DisableLogTimes(GPrintLogTimes, ELogTimes::None);
 
 	struct FPackageInfo
 	{
@@ -8314,7 +8438,7 @@ bool UEngine::HandleListLoadedPackagesCommand( const TCHAR* Cmd, FOutputDevice& 
 			UClass* AssetType = nullptr;
 			for (UObject* Object : ObjectsInPackageTemp)
 			{
-				if (!Object->IsA(UMetaData::StaticClass()) && !Object->IsA(UClass::StaticClass()) && !Object->HasAnyFlags(RF_ClassDefaultObject))
+				if (!Object->IsA(UClass::StaticClass()) && !Object->HasAnyFlags(RF_ClassDefaultObject))
 				{
 					AssetType = Object->GetClass();
 					break;
@@ -8361,7 +8485,7 @@ bool UEngine::HandleMemCommand( const TCHAR* Cmd, FOutputDevice& Ar )
 #endif
 	FPlatformMemory::DumpStats( Ar );
 	Ar.CategorizedLogf( CategoryName, ELogVerbosity::Log, TEXT("") );
-	GMalloc->DumpAllocatorStats( Ar );
+	UE::Private::GMalloc->DumpAllocatorStats( Ar );
 
 	if( bDetailed || bReport)
 	{
@@ -8932,16 +9056,20 @@ bool UEngine::HandleObjCommand( const TCHAR* Cmd, FOutputDevice& Ar )
 {
 	if( FParse::Command(&Cmd,TEXT("GARBAGE")) || FParse::Command(&Cmd,TEXT("GC")) )
 	{
+		bool bIncremental = FParse::Command(&Cmd, TEXT("INCREMENTAL"));
+
 		// Purge unclaimed objects.
 		Ar.Logf(TEXT("Collecting garbage and resetting GC timer."));
-		CollectGarbage( GARBAGE_COLLECTION_KEEPFLAGS );
+		CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS, !bIncremental);
 		TimeSinceLastPendingKillPurge = 0.f;
 		return true;
 	}
 	else if (FParse::Command(&Cmd, TEXT("TRYGC")))
 	{
+		bool bIncremental = FParse::Command(&Cmd, TEXT("INCREMENTAL"));
+
 		// Purge unclaimed objects.		
-		if (TryCollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS))
+		if (TryCollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS, !bIncremental))
 		{
 			Ar.Logf(TEXT("Collecting garbage and resetting GC timer."));
 			TimeSinceLastPendingKillPurge = 0.f;
@@ -9209,6 +9337,17 @@ bool UEngine::HandleObjCommand( const TCHAR* Cmd, FOutputDevice& Ar )
 		ParseObject<UClass>(Cmd, TEXT("CLASS="  ), CheckType, nullptr);
 		ParseObject<UObject>(Cmd, TEXT("OUTER="), CheckOuter, nullptr);
 
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		FRemoteServerId ServerId;
+		{
+			FString ServerIdText;
+			if (FParse::Value(Cmd, TEXT("SERVERID="), ServerIdText))
+			{
+				ServerId = FRemoteServerId(ServerIdText);
+			}
+		}
+#endif
+
 		ParseObject<UPackage>(Cmd, TEXT("PACKAGE="), InsidePackage, nullptr);
 		if (InsidePackage == nullptr)
 		{
@@ -9240,7 +9379,8 @@ bool UEngine::HandleObjCommand( const TCHAR* Cmd, FOutputDevice& Ar )
 		}
 
 		const bool bAll				= FParse::Param( Cmd, TEXT("ALL") );
-		const bool bShowMemory = !FParse::Param(Cmd, TEXT("SKIPMEMORYSIZE"));
+		// When listing objects with remote object handles enabled skip memory size calculation as the memory counting archive may accidentally attempt to resolve remote objects
+		const bool bShowMemory = !FParse::Param(Cmd, TEXT("SKIPMEMORYSIZE")) && !UE_WITH_REMOTE_OBJECT_HANDLE;
 
 		// if we specified a parameter in the command, but no objects of that parameter were found,
 		// and they didn't specify "all", then don't list all objects
@@ -9252,7 +9392,11 @@ bool UEngine::HandleObjCommand( const TCHAR* Cmd, FOutputDevice& Ar )
 				&&	(InsideObject	||	!FCString::Strifind(Cmd,TEXT("INSIDE=")))
 				&&	(InsideClass || !FCString::Strifind(Cmd, TEXT("INSIDECLASS=")))))
 		{
-			const bool bTrackDetailedObjectInfo = bAll || (CheckType != NULL && CheckType != UObject::StaticClass()) || CheckOuter != nullptr || InsideObject != nullptr || InsidePackage != nullptr || InsideClass != nullptr || !ObjectName.IsEmpty();
+			const bool bTrackDetailedObjectInfo = bAll || (CheckType != NULL && CheckType != UObject::StaticClass()) || CheckOuter != nullptr || InsideObject != nullptr || InsidePackage != nullptr || InsideClass != nullptr || !ObjectName.IsEmpty() 
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+				|| ServerId.IsValid()
+#endif
+				;
 			const bool bOnlyListGCObjects = FParse::Param(Cmd, TEXT("GCONLY"));
 			const bool bOnlyListGCObjectsNoClusters = FParse::Param(Cmd, TEXT("GCNOCLUSTERS"));
 			const bool bOnlyListRootObjects = FParse::Param(Cmd, TEXT("ROOTONLY"));
@@ -9361,6 +9505,17 @@ bool UEngine::HandleObjCommand( const TCHAR* Cmd, FOutputDevice& Ar )
 					}
 				}
 
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+				if (ServerId.IsValid())
+				{
+					FRemoteObjectId ObjectId(*It);
+					if (ObjectId.GetServerId() != ServerId)
+					{
+						continue;
+					}
+				}
+#endif
+
 				SIZE_T NumBytes = 0;
 				SIZE_T MaxBytes = 0;
 				FResourceSizeEx TrueResourceSize = FResourceSizeEx(EResourceSizeMode::Exclusive);
@@ -9443,8 +9598,15 @@ bool UEngine::HandleObjCommand( const TCHAR* Cmd, FOutputDevice& Ar )
 			else
 			{
 				Ar.Logf(
-					TEXT("%140s %10s %10s %10s %15s %15s %15s"),
+					TEXT("%140s")
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+					TEXT("%23s")
+#endif // UE_WITH_REMOTE_OBJECT_HANDLE
+					TEXT("%10s %10s %10s %15s %15s %15s"),
 					TEXT("Object"),
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+					TEXT("RemoteId"),
+#endif // UE_WITH_REMOTE_OBJECT_HANDLE
 					TEXT("NumKB"),
 					TEXT("MaxKB"),
 					TEXT("ResExcKB"),
@@ -9473,8 +9635,15 @@ bool UEngine::HandleObjCommand( const TCHAR* Cmd, FOutputDevice& Ar )
 				else
 				{
 					Ar.Logf(
-						TEXT("%140s %10.2f %10.2f %10.2f %15.2f %15.2f %15.2f"),
+						TEXT("%140s")
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+						TEXT("%23s")
+#endif // UE_WITH_REMOTE_OBJECT_HANDLE
+						TEXT("%10.2f %10.2f %10.2f %15.2f %15.2f %15.2f"),
 						*ObjItem.Object->GetFullName(),
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+						*FRemoteObjectId(ObjItem.Object).ToString(),
+#endif // UE_WITH_REMOTE_OBJECT_HANDLE
 						ObjItem.Num / 1024.0f,
 						ObjItem.Max / 1024.0f,
 						ObjItem.TrueResourceSize.GetTotalMemoryBytes() / 1024.0f,
@@ -10001,13 +10170,13 @@ bool UEngine::HandleTrackParticleRenderingStatsCommand( const TCHAR* Cmd, FOutpu
 
 bool UEngine::HandleDumpAllocatorStats( const TCHAR* Cmd, FOutputDevice& Ar )
 {
-	GMalloc->DumpAllocatorStats(Ar);
+	UE::Private::GMalloc->DumpAllocatorStats(Ar);
 	return true;
 }
 
 bool UEngine::HandleHeapCheckCommand( const TCHAR* Cmd, FOutputDevice& Ar )
 {
-	GMalloc->ValidateHeap();
+	UE::Private::GMalloc->ValidateHeap();
 	return true;
 }
 
@@ -10203,6 +10372,7 @@ bool UEngine::HandleGetIniCommand(const TCHAR* Cmd, FOutputDevice& Ar)
 			TEXT(" ADD"),
 			TEXT("UNIQ"),
 			TEXT("REMV"),
+			TEXT("EMPT"),
 			TEXT(" CLR"),
 			TEXT(" AOS"),
 			TEXT(" POC"),
@@ -11344,12 +11514,17 @@ bool UEngine::PerformError(const TCHAR* Cmd, FOutputDevice& Ar)
 				const size_t CurrentAllocBytes = CurrentAllocMB * 1024 * 1024;
 
 				// create and fill buffer
-				FRHIResourceCreateInfo Info(TEXT("Debug GPUAlloc"));
-				FBufferRHIRef Buf = RHICmdList.CreateBuffer(CurrentAllocBytes, EBufferUsageFlags::VertexBuffer, 32, ERHIAccess::Unknown, Info);
+				const FRHIBufferCreateDesc CreateDesc =
+					FRHIBufferCreateDesc::CreateVertex(TEXT("Debug GPUAlloc"), CurrentAllocBytes)
+					.SetInitActionInitializer()
+					.DetermineInitialState();
+
+				FRHIBufferInitializer Initializer = RHICmdList.CreateBufferInitializer(CreateDesc);
+				
 				// only need to touch some of the memory
-				void* Data = RHICmdList.LockBuffer(Buf, 0, CurrentAllocBytes, EResourceLockMode::RLM_WriteOnly);
-				FMemory::Memset(Data, 'd', CurrentAllocBytes);
-				RHICmdList.UnlockBuffer(Buf);
+				Initializer.FillWithValue('d');
+				
+				FBufferRHIRef Buf = Initializer.Finalize();
 
 				// store temporarily to avoid RAII
 				BufferRefs.Add(Buf);
@@ -11688,11 +11863,77 @@ void UEngine::SetMaxFPS(const float MaxFPS)
 	ConsoleVariable->Set(MaxFPS, ThisSetReason);
 }
 
-/**
-* Enables or disables the ScreenSaver (desktop only)
-*
-* @param bEnable	If true the enable the screen saver, if false disable it.
-*/
+double UEngine::GetUnifiedTimeBudgetForStreaming(float DeltaSeconds, bool bHighPriority)
+{
+	double UnifiedTime = (GAsyncLoadingTimeLimit + GLevelStreamingActorsUpdateTimeLimit) / 1000.0f;
+	if (bHighPriority)
+	{
+		UnifiedTime += (GPriorityAsyncLoadingExtraTime + GPriorityLevelStreamingActorsUpdateExtraTime) / 1000.0f;
+	}
+
+	// TODO handle FPS scaling
+	return UnifiedTime;
+}
+
+void UEngine::HandleUnifiedStreaming(float DeltaSeconds)
+{
+	SCOPED_NAMED_EVENT(Streaming, FColor::Silver);
+	SCOPE_TIME_GUARD(TEXT("UEngine::HandleUnifiedStreaming"));
+
+	// Give the async loading code more time if we're performing a high priority load or are in seamless travel
+	bool bIsHighPriorityLoad = false;
+
+	for (int32 WorldIdx = 0; WorldIdx < WorldList.Num(); ++WorldIdx)
+	{
+		FWorldContext& Context = WorldList[WorldIdx];
+		if (Context.World() != nullptr && Context.World()->ShouldTick())
+		{
+			AWorldSettings* WorldSettings = Context.World()->GetWorldSettings();
+			if (WorldSettings && (WorldSettings->bHighPriorityLoadingLocal || WorldSettings->bHighPriorityLoading || Context.World()->IsInSeamlessTravel()))
+			{
+				bIsHighPriorityLoad = true;
+				break;
+			}
+		}
+	}
+
+	// Start the timeout before first async load
+	double UnifiedBudget = GetUnifiedTimeBudgetForStreaming(DeltaSeconds, bIsHighPriorityLoad);
+	UE::FTimeout StreamingTimeout(UnifiedBudget);
+
+	double AsyncLoadBudget = (GAsyncLoadingTimeLimit / 1000.0);
+	if (bIsHighPriorityLoad)
+	{
+		AsyncLoadBudget += (GPriorityAsyncLoadingExtraTime / 1000.0);
+	}
+
+	// Handle async loading on the game thread right before level streaming so they can share a budget
+	// Use the full time during high priority loads to match the existing code in UWorld::Tick
+	StaticTick(DeltaSeconds, (GAsyncLoadingUseFullTimeLimit || bIsHighPriorityLoad), AsyncLoadBudget);
+
+	// If the process async loading did not use the full time budget it will be granted to UpdateLevelStreaming for all ticking worlds
+	// If process async loading exceeded the budget - UpdateLevelStreaming will amortize the hitch
+	for (int32 WorldIdx = 0; WorldIdx < WorldList.Num(); ++WorldIdx)
+	{
+		FWorldContext& Context = WorldList[WorldIdx];
+		if (Context.World() != nullptr && Context.World()->ShouldTick())
+		{
+			Context.World()->UpdateLevelStreaming(StreamingTimeout);
+		}
+	}
+
+	// If the Update LevelStreaming did not use full time budget, use the rest for async asset loading
+	constexpr double ExtraProcessingThreshold = 0.05 * 0.001;
+	double RemainingTime = StreamingTimeout.GetRemainingSeconds();
+
+	if (RemainingTime > ExtraProcessingThreshold)
+	{
+		constexpr bool bUseTimeLimit = true;
+		constexpr bool bUseFullTimeLimit = false;
+		ProcessAsyncLoading(bUseTimeLimit, bUseFullTimeLimit, RemainingTime);
+	}
+}
+
 void UEngine::EnableScreenSaver( bool bEnable )
 {
 #if PLATFORM_DESKTOP
@@ -11763,7 +12004,7 @@ void UEngine::AddTextureStreamingLoc(FVector InLoc, float BoostFactor, bool bOve
 
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 // Critical section used in AddOnScreenDebugMessage to handle concurrent insert.
-static FCriticalSection GOnScreenMessageCS;
+static FTransactionallySafeCriticalSection GOnScreenMessageCS;
 #endif
 
 /**
@@ -11781,7 +12022,7 @@ void UEngine::AddOnScreenDebugMessage(uint64 Key, float TimeToDisplay, FColor Di
 	if (bEnableOnScreenDebugMessages == true)
 	{
 		// Because some components add their message in concurrent work, we need a CS here.
-		FScopeLock ScopeLock(&GOnScreenMessageCS);
+		UE::TScopeLock ScopeLock(GOnScreenMessageCS);
 		if (Key == (uint64)-1)
 		{
 			if (bNewerOnTop)
@@ -11842,7 +12083,7 @@ void UEngine::RemoveOnScreenDebugMessage(uint64 Key)
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 	{
 		// Because some components add their message in concurrent work, we need a CS here.
-		FScopeLock ScopeLock(&GOnScreenMessageCS);
+		UE::TScopeLock ScopeLock(GOnScreenMessageCS);
 		ScreenMessages.Remove((int32)Key);
 	}
 #endif
@@ -11987,7 +12228,7 @@ void UEngine::ClearOnScreenDebugMessages()
 
 	{	
 		// Because some components add their message in concurrent work, we need a CS here.
-		FScopeLock ScopeLock(&GOnScreenMessageCS);
+		UE::TScopeLock ScopeLock(GOnScreenMessageCS);
 		ScreenMessages.Empty();
 		PriorityScreenMessages.Empty();
 	}
@@ -12677,11 +12918,11 @@ float DrawMapWarnings(UWorld* World, FViewport* Viewport, FCanvas* Canvas, UCanv
 
 	if (UWorldPartitionHLODRuntimeSubsystem* HLODSubsystem = World->GetSubsystem<UWorldPartitionHLODRuntimeSubsystem>())
 	{
-		uint32 NumOutdatedHLODActors = HLODSubsystem->GetNumOutdatedHLODActors();
-		if (NumOutdatedHLODActors)
+		uint32 NumOutdatedHLODObjects = HLODSubsystem->GetNumOutdatedHLODObjects();
+		if (NumOutdatedHLODObjects)
 		{
 			SmallTextItem.SetColor(FLinearColor::Yellow);
-			SmallTextItem.Text = FText::Format(LOCTEXT("OUTDATED_HLOD_ACTORS_FMT", "Outdated HLOD actors detected, HLODs need to be rebuilt ({0} outdated {0}|plural(one=actor,other=actors))"), NumOutdatedHLODActors);
+			SmallTextItem.Text = FText::Format(LOCTEXT("OUTDATED_HLOD_ACTORS_FMT", "Outdated HLODs detected, HLODs need to be rebuilt ({0} outdated)"), NumOutdatedHLODObjects);
 			Canvas->DrawItem(SmallTextItem, FVector2D(MessageX, MessageY));
 			MessageY += FontSizeY;
 		}
@@ -12804,7 +13045,34 @@ float UEngine::DrawOnscreenDebugMessages(UWorld* World, FViewport* Viewport, FCa
 	const int32 MaxYPos = CanvasObject ? CanvasObject->SizeY : 700;
 	{
 		// Because some components add their message in concurrent work, we need a CS here.
-		FScopeLock ScopeLock(&GOnScreenMessageCS);
+		UE::TScopeLock ScopeLock(GOnScreenMessageCS);
+
+		// Calculate the final amount of vertices for the batch or else we will end up resizing many times as the batching system only reserves the first draw call.
+		TSharedPtr<FSlateFontCache> FontCache = FEngineFontServices::Get().GetFontCache();
+		if (FontCache.IsValid() && FontCache->GetNumAtlasPages() > 0)
+		{
+			int32 TotalCharacterCount = 0;
+			for (const FScreenMessageString& Message : PriorityScreenMessages)
+			{
+				TotalCharacterCount += Message.ScreenMessage.Len();
+			}
+
+			for (const TTuple<int32, FScreenMessageString>& Tuple : ScreenMessages)
+			{
+				TotalCharacterCount += Tuple.Value.ScreenMessage.Len();
+			}
+
+			ISlateFontTexture* SlateFontTexture = FontCache->GetFontTexture(0);
+			const FTexture* FontTexture = SlateFontTexture->GetEngineTexture();
+			FBatchedElements* BatchedElements = Canvas->GetBatchedElements(FCanvas::ET_Triangle, nullptr, FontTexture, SE_BLEND_TranslucentAlphaOnly, FDepthFieldGlowInfo(), false);
+			check(BatchedElements);
+
+			const int32 TextEffects = 1; // Shadow
+			const int32 NumTris = 2 * (TextEffects + 1);
+			const int32 NumVerts = 4 * (TextEffects + 1);
+			BatchedElements->ReserveTriangles(TotalCharacterCount * NumTris, FontTexture, SE_BLEND_TranslucentAlphaOnly);
+			BatchedElements->ReserveVertices(TotalCharacterCount * NumVerts);
+		}
 
 		if (PriorityScreenMessages.Num() > 0)
 		{
@@ -13094,9 +13362,6 @@ void DrawStatsHUD( UWorld* World, FViewport* Viewport, FCanvas* Canvas, UCanvas*
 
 #endif // UE_BUILD_SHIPPING 
 
-#if !UE_BUILD_SHIPPING
-	if (bShowScreenMessages)
-#endif
 	{
 		int32 RightSideX = ((CanvasObject) ? CanvasObject->SizeX : TextureSize.X) / Canvas->GetDPIScale() - FPSXOffset;
 		int32 RightSideY = FMath::TruncToInt(TextureSize.Y * 0.20f) / Canvas->GetDPIScale();
@@ -13272,11 +13537,9 @@ DEFINE_STAT(STAT_RedrawViewports);
 DEFINE_STAT(STAT_UpdateLevelStreaming);
 DEFINE_STAT(STAT_RHITickTime);
 DEFINE_STAT(STAT_IntentionalHitch);
-DEFINE_STAT(STAT_FrameSyncTime);
 DEFINE_STAT(STAT_DeferredTickTime);
 
 /** Input stat */
-DEFINE_STAT(STAT_InputTime);
 DEFINE_STAT(STAT_InputLatencyTime);
 
 /** HUD stat */
@@ -13308,119 +13571,11 @@ UFont* GetStatsFont()
 
 namespace FFrameEndSync
 {
-	using ESyncDepth = FRenderCommandFence::ESyncDepth;
-
-	struct FRenderThreadFence
-	{
-		// Legacy game code assumes the game thread will never get further than 1 frame ahead of the render thread.
-		// This fence is used to sync the game thread with the N-1 render thread frame.
-		FRenderCommandFence Fence;
-
-		FRenderThreadFence()
-		{
-			Fence.BeginFence(ESyncDepth::RenderThread);
-		}
-
-		~FRenderThreadFence()
-		{
-			Fence.Wait(true);
-		}
-	};
-	TArray<FRenderThreadFence, TInlineAllocator<2>> RenderThreadFences;
-
-	// Additional fences to await. These sync with either the RHI thread or swapchain,
-	// and are used to prevent the game thread running too far ahead of presented frames.
-	TArray<FRenderCommandFence, TInlineAllocator<3>> PipelineFences;
-
 	void Sync(bool bFullSync)
 	{
-		// The "r.OneFrameThreadLag" cvar forces a full sync, meaning the game thread will
-		// not start work until all the rendering work for the previous frame has completed.
-		bFullSync |= CVarAllowOneFrameThreadLag.GetValueOnAnyThread() <= 0;
-
-		SCOPE_CYCLE_COUNTER(STAT_FrameSyncTime);
-
-		check(IsInGameThread());
-
-	#if !UE_BUILD_SHIPPING && PLATFORM_SUPPORTS_FLIP_TRACKING
-		// Set the FrameDebugInfo on platforms that have accurate frame tracking.
-		ENQUEUE_RENDER_COMMAND(FrameDebugInfo)(
-			[CurrentFrameCounter = GFrameCounter, CurrentInputTime = GInputTime](FRHICommandListImmediate& RHICmdList)
-		{
-			RHICmdList.EnqueueLambda(
-				[CurrentFrameCounter, CurrentInputTime](FRHICommandListImmediate&)
-			{
-				// Set the FrameCount and InputTime for input latency stats and flip debugging.
-				RHISetFrameDebugInfo(GRHIPresentCounter - 1, CurrentFrameCounter, CurrentInputTime);
-			});
-		});
-	#endif
-
-		// Always sync with the render thread (either current frame, or N-1 frame)
-		RenderThreadFences.Emplace();
-		while (RenderThreadFences.Num() > (bFullSync ? 0 : 1))
-		{
-			RenderThreadFences.RemoveAt(0);
-		}
-
-		// Insert an additional fence based on how we want to sync with the RHI thread / swapchain
-		ESyncDepth SyncDepth;
-		int32 NumFramesOverlap;
-
-		int32 const GTSyncType = CVarGTSyncType.GetValueOnAnyThread();
-
-		if (bFullSync)
-		{
-			SyncDepth = GTSyncType >= 2
-				? ESyncDepth::Swapchain
-				: ESyncDepth::RHIThread;
-
-			NumFramesOverlap = 0;
-		}
-		else if (GTSyncType >= 2)
-		{
-			SyncDepth = ESyncDepth::Swapchain;
-			NumFramesOverlap = 1;
-		}
-		else if (GTSyncType == 1)
-		{
-			SyncDepth = ESyncDepth::RHIThread;
-			NumFramesOverlap = 1;
-		}
-		else
-		{
-			check(GTSyncType <= 0);
-
-			// Modes <= 0 allows N frames of overlap with the RHI thread.
-			SyncDepth = ESyncDepth::RHIThread;
-			NumFramesOverlap = 2 + (-GTSyncType);
-		}
-
-		if (SyncDepth == ESyncDepth::Swapchain)
-		{
-			// Swapchain sync mode does not work when vsync is disabled. Fallback to RHI thread sync in that case.
-			static auto CVarVsync = IConsoleManager::Get().FindConsoleVariable(TEXT("r.VSync"));
-			check(CVarVsync != nullptr);
-
-			if (CVarVsync->GetInt() == 0)
-			{
-				SyncDepth = ESyncDepth::RHIThread;
-			}
-		}
-
-		PipelineFences.Emplace_GetRef().BeginFence(SyncDepth);
-
-		if (!FTaskGraphInterface::Get().IsThreadProcessingTasks(ENamedThreads::GameThread))
-		{
-			// need to process gamethread tasks at least once a frame no matter what
-			FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
-		}
-
-		while (PipelineFences.Num() > NumFramesOverlap)
-		{
-			PipelineFences[0].Wait(true);
-			PipelineFences.RemoveAt(0);
-		}
+		Sync(bFullSync
+			? EFlushMode::Threads
+			: EFlushMode::EndFrame);
 	}
 }
 
@@ -13562,7 +13717,7 @@ void UEngine::GetDynamicResolutionCurrentStateInfos(FDynamicResolutionStateInfos
 			ForceResolutionFraction = CVarForceDynamicResScreenPercentage.GetValueOnGameThread() / 100.0f;
 		#endif
 
-		if (!DynamicResolutionState.IsValid() || !DynamicResolutionState->IsSupported())
+		if (!DynamicResolutionState.IsValid())
 		{
 			return;
 		}
@@ -13575,6 +13730,10 @@ void UEngine::GetDynamicResolutionCurrentStateInfos(FDynamicResolutionStateInfos
 			OutInfos.ResolutionFractionUpperBounds = DynamicResolutionState->GetResolutionFractionsUpperBoundBudgetValue();
 		}
 		#endif
+		else if (!DynamicResolutionState->IsSupported())
+		{
+			return;
+		}
 		else if (DynamicResolutionState->IsEnabled())
 		{
 			OutInfos.Status = EDynamicResolutionStatus::Enabled;
@@ -13727,14 +13886,6 @@ void UEngine::EmitDynamicResolutionEvent(EDynamicResolutionStateEvent Event)
 	{
 		EDynamicResolutionStateEvent ExpectedPreviousEvent = EDynamicResolutionStateEvent(int32(Event) - 1);
 
-		// When doing a window resize, the game viewport client end up being drawn twice between BeginFrame and EndFrame.
-		// In this case we ignore duplicated Begin and End rendering events.
-		if (Event == EDynamicResolutionStateEvent::BeginDynamicResolutionRendering &&
-			LastDynamicResolutionEvent == EDynamicResolutionStateEvent::EndDynamicResolutionRendering)
-		{
-			return;
-		}
-
 		// If the previous event is going missing, automatically fire it.
 		if (LastDynamicResolutionEvent != ExpectedPreviousEvent)
 		{
@@ -13839,24 +13990,30 @@ const TArray<class ULocalPlayer*>& HandleFakeLocalPlayersList()
 	return FakeEmptyLocalPlayers;
 }
 
-const TArray<class ULocalPlayer*>& UEngine::GetGamePlayers(UWorld *World) const
+const TArray<class ULocalPlayer*>& UEngine::GetGamePlayers(UWorld* World) const
 {
-	const FWorldContext &Context = GetWorldContextFromWorldChecked(World);
-	if ( Context.OwningGameInstance == NULL )
+	const FWorldContext* Context = GetWorldContextFromWorld(World);
+	if (Context && Context->OwningGameInstance)
+	{
+		return Context->OwningGameInstance->GetLocalPlayers();
+	}
+	else
 	{
 		return HandleFakeLocalPlayersList();
 	}
-	return Context.OwningGameInstance->GetLocalPlayers();
 }
 
-const TArray<class ULocalPlayer*>& UEngine::GetGamePlayers(const UGameViewportClient *Viewport) const
+const TArray<class ULocalPlayer*>& UEngine::GetGamePlayers(const UGameViewportClient* Viewport) const
 {
-	const FWorldContext &Context = GetWorldContextFromGameViewportChecked(Viewport);
-	if ( Context.OwningGameInstance == NULL )
+	const FWorldContext* Context = GetWorldContextFromGameViewport(Viewport);
+	if (Context && Context->OwningGameInstance)
+	{
+		return Context->OwningGameInstance->GetLocalPlayers();
+	}
+	else
 	{
 		return HandleFakeLocalPlayersList();
 	}
-	return Context.OwningGameInstance->GetLocalPlayers();
 }
 
 ULocalPlayer* UEngine::FindFirstLocalPlayerFromControllerId(int32 ControllerId) const
@@ -14061,7 +14218,7 @@ void UEngine::ShutdownWorldNetDriver( UWorld * World )
 		for (int32 Index = 0; Index < Context.ActiveNetDrivers.Num(); Index++)
 		{
 			NetDriver = Context.ActiveNetDrivers[Index].NetDriver;
-			if (NetDriver && NetDriver->GetWorld() == World)
+			if (NetDriver && NetDriver->GetWorld() == World && !NetDriver->GetPendingDestruction())
 			{
 				UE_LOG(LogNet, Log, TEXT("World NetDriver shutdown %s [%s]"), *NetDriver->GetName(), *NetDriver->NetDriverName.ToString());
 				DestroyNamedNetDriver(World, NetDriver->NetDriverName);
@@ -14378,8 +14535,9 @@ namespace UE::Private
 
 		if (Definition != nullptr)
 		{
-			UClass* NetDriverClass = StaticLoadClass(UNetDriver::StaticClass(), nullptr, *Definition->DriverClassName.ToString(), nullptr,
-				LOAD_Quiet);
+			const FString RedirectedDriverClassName = FCoreRedirects::GetRedirectedName(ECoreRedirectFlags::Type_Class, FCoreRedirectObjectName(Definition->DriverClassName.ToString())).ToString();
+
+			UClass* NetDriverClass = StaticLoadClass(UNetDriver::StaticClass(), nullptr, *RedirectedDriverClassName, nullptr, LOAD_Quiet);
 
 			// if it fails, then fall back to standard fallback
 			if (NetDriverClass == nullptr || !NetDriverClass->GetDefaultObject<UNetDriver>()->IsAvailable())
@@ -14453,12 +14611,18 @@ namespace UE::Private
 		{
 			FNamedNetDriver& NamedNetDriver = Context.ActiveNetDrivers[Index];
 			UNetDriver* NetDriver = NamedNetDriver.NetDriver;
+
 			if (NetDriver && NetDriver->NetDriverName == NetDriverName)
 			{
-				UE_LOG(LogNet, Log, TEXT("DestroyNamedNetDriver %s [%s]"), *NetDriver->GetName(), *NetDriverName.ToString());
-				
-				ensureMsgf(!(NetDriver->IsInTick() && NetDriverName != NAME_PendingNetDriver), TEXT("Attempting to destroy NetDriver %s [%s] while it is ticking."), *NetDriver->GetName(), *NetDriverName.ToString());
+				// Can't destroy immediately while inside the NetDriver's tick.
+				if (NetDriver && NetDriver->IsInTick())
+				{
+					NetDriver->RequestNetDriverDestruction();
+					continue;
+				}
 
+				UE_LOG(LogNet, Log, TEXT("DestroyNamedNetDriver: %s "), *NetDriver->GetDescription());
+				
 				Context.ActiveNetDrivers.RemoveAtSwap(Index);
 				Context.GarbageObjectsToVerify.Add(NetDriver);
 				NetDriver->SetWorld(NULL);
@@ -15970,7 +16134,6 @@ bool UEngine::LoadMap( FWorldContext& WorldContext, FURL URL, class UPendingNetG
 	{
 		FRegisterComponentContext Context(WorldContext.World());
 		WorldContext.World()->InitializeActorsForPlay(URL, true, &Context);
-		Context.Process();
 	}
 
 	// calling it after InitializeActorsForPlay has been called to have all potential bounding boxed initialized
@@ -16065,19 +16228,20 @@ bool UEngine::LoadMap( FWorldContext& WorldContext, FURL URL, class UPendingNetG
 
 void UEngine::TrimMemory()
 {
-	if (GFlushRTAndRHIBeforeGCInTrimMemory > 0)
-	{
-		// Flush render and RHI commands in case there are some UStreamableRenderAssets with pending RenderAssetUpdate RHI tasks
-		ENQUEUE_RENDER_COMMAND(FlushCommand)(
-			[](FRHICommandList& RHICmdList)
-		{
-			GRHICommandList.GetImmediateCommandList().ImmediateFlush(EImmediateFlushType::FlushRHIThread);
-		});
-		FlushRenderingCommands();
-	}
-
 	// Clean up the previous level out of memory.
-	CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS, true);
+	{
+		if (GEngine != nullptr)
+		{
+			GEngine->bGCPerformingFullPurge = true;
+		}
+
+		CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS, true);
+
+		if (GEngine != nullptr)
+		{
+			GEngine->bGCPerformingFullPurge = false;
+		}
+	}
 
 	// For platforms which manage GPU memory directly we must Enqueue a flush, and wait for it to be processed
 	// so that any pending frees that depend on the GPU will be processed.  Otherwise a whole map's worth of GPU memory
@@ -16676,9 +16840,8 @@ void UEngine::DestroyWorldContext(UWorld * InWorld)
 	{
 		if (WorldList[idx].World() == InWorld)
 		{
-#if WITH_EDITOR
 			WorldContextDestroyedEvent.Broadcast(WorldList[idx]);
-#endif
+
 			// Set the current world to NULL so that any external referencers are cleaned up before we remove
 			WorldList[idx].SetCurrentWorld(NULL);
 			WorldList.RemoveAt(idx);
@@ -17117,7 +17280,10 @@ bool UEngine::CommitMapChange( FWorldContext &Context )
 		}
 
 		// Collect garbage. @todo streaming: make sure that this doesn't stall due to async loading in the background
-		CollectGarbage( GARBAGE_COLLECTION_KEEPFLAGS, true );
+		{
+			TGuardValue<bool> _FullGC(bGCPerformingFullPurge, true);
+			CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS, true);
+		}
 
 		// The new fake persistent level is first in the LevelsToLoadForPendingMapChange array.
 		FName	FakePersistentLevelName = Context.LevelsToLoadForPendingMapChange[0];
@@ -17232,7 +17398,10 @@ bool UEngine::CommitMapChange( FWorldContext &Context )
 		}
 
 		// Remove all unloaded levels from memory and perform full purge.
-		CollectGarbage( GARBAGE_COLLECTION_KEEPFLAGS, true );
+		{
+			TGuardValue<bool> _FullGC(bGCPerformingFullPurge, true);
+			CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS, true);
+		}
 
 		// if there are pending streaming changes replicated from the server, apply them immediately
 		if (Context.PendingLevelStreamingStatusUpdates.Num() > 0)
@@ -17427,8 +17596,7 @@ public:
 		}
 #endif // USE_STABLE_LOCALIZATION_KEYS
 
-		UE::FScopedIDOSerializationContext IDOSaveContext(SrcObject, *this);
-
+		UE::FScopedObjectSerializeContext ObjectSerializeContext(SrcObject, *this);
 		SrcObject->Serialize(*this);
 	}
 
@@ -17495,9 +17663,7 @@ public:
 		}
 #endif // USE_STABLE_LOCALIZATION_KEYS
 
-		// Enable IDO, if needed
-		UE::FScopedIDOSerializationContext IDOLoadContext(Obj, *this);
-		
+		UE::FScopedObjectSerializeContext ObjectSerializeContext(Obj, *this);
 		Obj->Serialize(*this);
 	}
 
@@ -17581,7 +17747,10 @@ public:
 struct FCPFUOReader : public FObjectReaderWithReplacement, public FCPFUOArchive
 {
 public:
-	FCPFUOReader(FCPFUOWriter& DataSrc, UObject* DstObject, const TMap<UObject*, UObject*>* InReferenceReplacementMap = nullptr, const TMap<UClass*, UClass*>* InClassReferenceReplacementMap = nullptr)
+	FCPFUOReader(
+		FCPFUOWriter& DataSrc, UObject* DstObject, const UEngine::FCopyPropertiesForUnrelatedObjectsParams& Params,
+		const TMap<UObject*, UObject*>* InReferenceReplacementMap = nullptr, const TMap<UClass*, UClass*>* InClassReferenceReplacementMap = nullptr
+		)
 		: FObjectReaderWithReplacement(DataSrc.SavedPropertyData, InReferenceReplacementMap, InClassReferenceReplacementMap)
 		, FCPFUOArchive(DataSrc)
 	{
@@ -17594,10 +17763,13 @@ public:
 			SetLocalizationNamespace(TextNamespaceUtil::EnsurePackageNamespace(DstObject));
 		}
 #endif // USE_STABLE_LOCALIZATION_KEYS
-
-		// Enable IDO, if needed
-		UE::FScopedIDOSerializationContext IDOLoadContext(DstObject, *this);
 		
+		if (Params.bPerformDuplication)
+		{
+			ArPortFlags |= PPF_Duplicate;
+		}
+
+		UE::FScopedObjectSerializeContext ObjectSerializeContext(DstObject, *this);
 		DstObject->Serialize(*this);
 	}
 
@@ -17614,6 +17786,153 @@ public:
 	virtual void MarkScriptSerializationEnd(const UObject* Object) override   { CloseTaggedDataScope(); }
 	// ~End FArchive Interface
 };
+
+namespace UE::Engine::Private
+{
+	static bool bUseOldDuplicateEditInlineSubObjectsPath = true;
+	static FAutoConsoleVariableRef CVarUseOldDuplicateEditInlineSubObjectsPath(
+		TEXT("CPFUO.UseOldDuplicateEditInlineSubObjectsPath"),
+		bUseOldDuplicateEditInlineSubObjectsPath,
+		TEXT("If true, CPFUO will revert back to relying on property flags to duplicate editinline subobjects."));
+
+	// Internal helper to duplicate or fix up any references to subobjects still owned by the old object that have not
+	// yet been duplicated under the new object. These are typically editinline types that get instanced at edit time.
+	static void DuplicateEditInlineSubObjects(
+		UObject* OldObject,
+		UObject* NewObject,
+		TMap<UObject*, UObject*>& ReferenceReplacementMap,
+		TArray<UObject*>& DuplicatedObjects,
+		TMap<UObject*, UObject*>* OptionalMappings)
+	{
+		if (bUseOldDuplicateEditInlineSubObjectsPath)
+		{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+			FFindInstancedReferenceSubobjectHelper::Duplicate(OldObject, NewObject, ReferenceReplacementMap, DuplicatedObjects, OptionalMappings);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+			return;
+		}
+
+		if (!OldObject->GetClass()->HasAnyClassFlags(CLASS_HasInstancedReference)
+			|| !NewObject->GetClass()->HasAnyClassFlags(CLASS_HasInstancedReference))
+		{
+			return;
+		}
+
+		// Gather all subobjects referenced by the old object
+		TArray<UObject*> OldObjectReferences;
+		FReferenceFinder(OldObjectReferences, OldObject).FindReferences(OldObject);
+		if (OldObjectReferences.IsEmpty())
+		{
+			return;
+		}
+
+		// Copy old subobjects referenced by non-transient object properties to the new object.
+		// The iterator is inclusive of any container or struct property inner references as well.
+		for (TPropertyValueIterator<FObjectProperty> It(NewObject->GetClass(), NewObject); It; ++It)
+		{
+			const FObjectProperty* ObjectProperty = It.Key();
+
+			check(ObjectProperty);
+			UObject* Obj = ObjectProperty->GetObjectPropertyValue(It.Value());
+			if (!Obj)
+			{
+				continue;
+			}
+
+			// We only care about new references to subobjects still outered to the old object.
+			const bool bNewObjectHasOldOuter = (Obj->GetOuter() == OldObject);
+			if (!bNewObjectHasOldOuter)
+			{
+				continue;
+			}
+
+			// If the old object doesn't reference it anymore then we don't want to keep it either.
+			// In this case the reference on the new object will be cleared during ref replacement.
+			const bool bKeptByOld = OldObjectReferences.Contains(Obj);
+			if (!bKeptByOld)
+			{
+				continue;
+			}
+
+			// We only care about non-transient references. Transient references still outered to
+			// the old object will either be cleared during ref replacement or instanced elsewhere.
+			const bool bIsTransient = ObjectProperty->HasAnyPropertyFlags(CPF_Transient);
+			if (bIsTransient)
+			{
+				continue;
+			}
+
+			// Duplicate the instance if it hasn't already been handled. Otherwise, ensure that
+			// we fix up the outer reference on the copy to correctly point back to the new object.
+			const bool bNotHandledYet = !ReferenceReplacementMap.Contains(Obj) &&
+				(!OptionalMappings || !OptionalMappings->Contains(Obj));
+			if (bNotHandledYet)
+			{
+				// This name may have been taken by an instanced subobject, since we're copying from
+				// an object we want to recreate it here with a duplicate of the old object. I'm 
+				// using a rename call here to reserve the name for ourself. These objects come from
+				// FObjectInitializer::InstanceSubobjects()
+				UObject* ExistingObject = StaticFindObjectFast(UObject::StaticClass(), NewObject, Obj->GetFName());
+				if (ExistingObject)
+				{
+					ExistingObject->Rename(
+						nullptr,
+						GetTransientPackage(),
+						REN_DoNotDirty | REN_DontCreateRedirectors | REN_NonTransactional);
+				}
+
+				UObject* NewEditInlineSubobject = StaticDuplicateObject(Obj, NewObject, Obj->GetFName());
+				ReferenceReplacementMap.Add(Obj, NewEditInlineSubobject);
+				if (OptionalMappings)
+				{
+					OptionalMappings->Add(Obj, NewEditInlineSubobject);
+				}
+
+				// NOTE: we cannot patch OldObject's linker table here, since we don't 
+				//       know the relation between the two objects (one could be of a 
+				//       super class, and the other a child)
+
+				// We also need to make sure to fixup any properties here
+				DuplicatedObjects.Add(NewEditInlineSubobject);
+			}
+			else
+			{
+				// make sure the object is outered correctly:
+				check(bNewObjectHasOldOuter);
+				UObject* RealNewSubobject = nullptr;
+				if (OptionalMappings)
+				{
+					UObject* const* Entry = OptionalMappings->Find(Obj);
+					if (Entry)
+					{
+						RealNewSubobject = *Entry;
+					}
+				}
+
+				if (!RealNewSubobject)
+				{
+					RealNewSubobject = ReferenceReplacementMap.FindChecked(Obj);
+				}
+				if (RealNewSubobject->GetOuter() != NewObject)
+				{
+					UObject* ExistingObject = StaticFindObjectFast(UObject::StaticClass(), NewObject, RealNewSubobject->GetFName());
+					if (ExistingObject)
+					{
+						ExistingObject->Rename(
+							nullptr,
+							GetTransientPackage(),
+							REN_DoNotDirty | REN_DontCreateRedirectors | REN_NonTransactional);
+						ReferenceReplacementMap.Add(ExistingObject, RealNewSubobject);
+					}
+					RealNewSubobject->Rename(
+						*(RealNewSubobject->GetName()),
+						NewObject,
+						REN_DoNotDirty | REN_DontCreateRedirectors | REN_NonTransactional);
+				}
+			}
+		}
+	}
+}
 
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 UEngine::FCopyPropertiesForUnrelatedObjectsParams::FCopyPropertiesForUnrelatedObjectsParams()
@@ -17687,7 +18006,7 @@ void UEngine::CopyPropertiesForUnrelatedObjects(UObject* OldObject, UObject* New
 	// may be missing, but testing will determine that:
 	const auto CollectAllSubobjects = [&Params](UObject* Object, TArray<UObject*>& OutSubobjectArray)
 	{
-		auto ShouldExcludeSubobjectFromCopy = FOverridableManager::Get().IsEnabled(*Object) ?
+		auto ShouldExcludeSubobjectFromCopy = FOverridableManager::Get().IsEnabled(Object) ?
 			[](UObject* SubObject)
 			{
 				// Here we are trying to prevent an extra copy of COD direct subobjects. The problem is that IsDefaultSubobject() 
@@ -17778,11 +18097,27 @@ void UEngine::CopyPropertiesForUnrelatedObjects(UObject* OldObject, UObject* New
 			SavedInstances.Add(pRecord);
 			pRecord->OldInstance = OldInstance;
 			OldInstanceMap.Add(OldInstance->GetPathName(OldObject), SavedInstances.Num() - 1);
-			const uint32 AdditionalPortFlags = Params.bCopyDeprecatedProperties ? PPF_UseDeprecatedProperties : PPF_None;
-			
-			UE::FScopedIDOSerializationContext IDOSaveContext(OldInstance, /*bImpersonate*/ true);
-			
-			FObjectWriter SubObjWriter(OldInstance, pRecord->SavedProperties, true, true, Params.bDoDelta, AdditionalPortFlags);
+
+			FObjectWriter SubObjWriter(pRecord->SavedProperties);
+
+			SubObjWriter.ArIgnoreArchetypeRef = true;
+			SubObjWriter.ArIgnoreClassRef = true;
+			SubObjWriter.ArNoDelta = !Params.bDoDelta;
+			SubObjWriter.ArPortFlags = PPF_None;
+			if (Params.bCopyDeprecatedProperties)
+			{
+				SubObjWriter.ArPortFlags |= PPF_UseDeprecatedProperties;
+			}
+
+		#if USE_STABLE_LOCALIZATION_KEYS
+			if (GIsEditor && !(SubObjWriter.ArPortFlags & (PPF_DuplicateVerbatim | PPF_DuplicateForPIE)))
+			{
+				SubObjWriter.SetLocalizationNamespace(TextNamespaceUtil::EnsurePackageNamespace(OldInstance));
+			}
+		#endif // USE_STABLE_LOCALIZATION_KEYS
+
+			UE::FScopedObjectSerializeContext ObjectSerializeContext(OldInstance, SubObjWriter);
+			OldInstance->Serialize(SubObjWriter);
 		}
 	}
 
@@ -17904,7 +18239,7 @@ void UEngine::CopyPropertiesForUnrelatedObjects(UObject* OldObject, UObject* New
 		// Serialize in the modified properties from the old CDO to the new CDO
 		if (Writer.SavedPropertyData.Num() > 0)
 		{
-			FCPFUOReader Reader(Writer, NewObject, OptionalReferenceReplacementMap, OptionalClassReferenceReplacementMap);
+			FCPFUOReader Reader(Writer, NewObject, Params, OptionalReferenceReplacementMap, OptionalClassReferenceReplacementMap);
 		}
 
 		TArray<UObject*> EditInlineSubobjectsOfComponents;
@@ -17915,13 +18250,13 @@ void UEngine::CopyPropertiesForUnrelatedObjects(UObject* OldObject, UObject* New
 				// Restore modified properties into the new instance
 				FInstancedObjectRecord& Record = SavedInstances[*pOldInstanceIndex];
 				FObjectReaderWithReplacement Reader(NewInstance, Record.SavedProperties, true, true, OptionalReferenceReplacementMap, OptionalClassReferenceReplacementMap);
-				FFindInstancedReferenceSubobjectHelper::Duplicate(Record.OldInstance, NewInstance, ReferenceReplacementMap, EditInlineSubobjectsOfComponents, Params.OptionalReplacementMappings);
+				UE::Engine::Private::DuplicateEditInlineSubObjects(Record.OldInstance, NewInstance, ReferenceReplacementMap, EditInlineSubobjectsOfComponents, Params.OptionalReplacementMappings);
 			}
 		}
 		ComponentsOnNewObject.Append(MoveTemp(EditInlineSubobjectsOfComponents));
 	}
 
-	FFindInstancedReferenceSubobjectHelper::Duplicate(OldObject, NewObject, ReferenceReplacementMap, ComponentsOnNewObject, Params.OptionalReplacementMappings);
+	UE::Engine::Private::DuplicateEditInlineSubObjects(OldObject, NewObject, ReferenceReplacementMap, ComponentsOnNewObject, Params.OptionalReplacementMappings);
 
 	// Replace anything with an outer of the old object with NULL, unless it already has a replacement or is marked pending kill
 	// Also, if requested, leave pointers to instances of renewed classes intact, assuming we are in the midst of reinstancing, and those will be reinstanced
@@ -18320,7 +18655,7 @@ int32 UEngine::RenderStatFPS(UWorld* World, FViewport* Viewport, FCanvas* Canvas
 	if (CustomTimeStep)
 	{
 		ECustomTimeStepSynchronizationState State = CustomTimeStep->GetSynchronizationState();
-		FString CustomTimeStepName = CustomTimeStep->GetName();
+		FString CustomTimeStepName = CustomTimeStep->GetDisplayName();
 		int32 NewX = X - Font->GetStringSize(*CustomTimeStepName);
 		switch (State)
 		{
@@ -19266,11 +19601,30 @@ static void SetupThreadConfig(const TArray<FString>& Args)
 	check(IsInGameThread());
 	SetPriorityAndAffinityOnGameThread();
 	FlushRenderingCommands();
-	
+
+	// Block the render thread while we're restarting workers
+	UE::FManualResetEvent ReadyEvent;
+	UE::FManualResetEvent WaitEvent;
+	UE::FManualResetEvent ExitEvent;
+	ENQUEUE_RENDER_COMMAND(StallRT)(
+		[&](FRHICommandListImmediate& RHICmdList)
+		{
+			ReadyEvent.Notify();
+			WaitEvent.Wait();
+			ExitEvent.Notify();
+		}
+	);
+
+	// Wait until the RT is really idle
+	ReadyEvent.Wait();
+
 	int32 NumWorkerThreads = FPlatformMisc::NumberOfWorkerThreadsToSpawn();
 	int32 NumBackgroundWorkers = FMath::Max(1, NumWorkerThreads - FMath::Min<int>(2, NumWorkerThreads));
 	int32 NumForegroundWorkers = FMath::Max(1, NumWorkerThreads - NumBackgroundWorkers);
 	LowLevelTasks::FScheduler::Get().RestartWorkers(NumForegroundWorkers, NumBackgroundWorkers, FForkProcessHelper::IsForkedMultithreadInstance() ? FThread::Forkable : FThread::NonForkable, TaskThreadConfig.Priority, TaskBPThreadConfig.Priority, TaskThreadConfig.Affinity, TaskBPThreadConfig.Affinity);
+
+	WaitEvent.Notify();
+	ExitEvent.Wait();
 
 	UE_LOG(LogConsoleResponse, Display, TEXT("Task Priority %s"), *ThreadPriorityToString(TaskThreadConfig.Priority));
 	UE_LOG(LogConsoleResponse, Display, TEXT("Task Affinity %016llX"), TaskThreadConfig.Affinity);
@@ -19296,8 +19650,18 @@ void InitThreadConfig()
 
 	if (GConfig)
 	{
+		FString PlatformVariant = FPlatformProperties::PlatformVariantName();
 		TArray<FString> ThreadConfigEntries;
-		GConfig->GetArray(TEXT("/Script/Engine.Engine"), TEXT("ThreadConfigs"), ThreadConfigEntries, GEngineIni);
+
+		if (PlatformVariant.IsEmpty())
+		{
+			GConfig->GetArray(TEXT("/Script/Engine.Engine"), TEXT("ThreadConfigs"), ThreadConfigEntries, GEngineIni);
+		}
+		else
+		{
+			GConfig->GetArray(TEXT("/Script/Engine.Engine"), *FString::Printf(TEXT("ThreadConfigs_%s"), *PlatformVariant), ThreadConfigEntries, GEngineIni);
+		}
+
 		if (!ThreadConfigEntries.IsEmpty())
 		{
 			SetupThreadConfig(ThreadConfigEntries);

@@ -1,12 +1,14 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+using EpicGames.Core;
+using Microsoft.CodeAnalysis;
+using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
-using EpicGames.Core;
-using Microsoft.Extensions.Logging;
 using UnrealBuildBase;
 
 namespace UnrealBuildTool
@@ -20,13 +22,42 @@ namespace UnrealBuildTool
 		protected FileReference? ProjectFile = null;
 		protected bool bMergeModules = false;
 		protected bool bAllowUbaCompression = false;
+		protected ReadOnlyTargetRules? TargetRules = null;
 
-		public override void SetUpGlobalEnvironment(ReadOnlyTargetRules Target)
+		public override void SetUpGlobalEnvironment(ReadOnlyTargetRules Target, CppCompileEnvironment GlobalCompileEnvironment, LinkEnvironment GlobalLinkEnvironment)
 		{
-			base.SetUpGlobalEnvironment(Target);
+			base.SetUpGlobalEnvironment(Target, GlobalCompileEnvironment, GlobalLinkEnvironment);
 			ProjectFile = Target.ProjectFile;
 			bMergeModules = Target.bMergeModules;
 			bAllowUbaCompression = Target.bAllowUbaCompression;
+			TargetRules = Target;
+		}
+
+		public override void GetExternalDependencies(HashSet<FileItem> ExternalDependencies)
+		{
+			base.GetExternalDependencies(ExternalDependencies);
+
+			ExternalDependencies.Add(FileItem.GetItemByPath(GetISPCHostCompilerPath(BuildHostPlatform.Current.Platform)));
+			string? ISPCHostBytecodeCompilerPath = GetISPCHostBytecodeCompilerPath(BuildHostPlatform.Current.Platform);
+			if (ISPCHostBytecodeCompilerPath != null)
+			{
+				ExternalDependencies.Add(FileItem.GetItemByPath(ISPCHostBytecodeCompilerPath));
+			}
+
+			if (TargetRules != null)
+			{
+				string Platform = TargetRules.Platform == UnrealTargetPlatform.Win64 ? "Windows" : TargetRules.Platform.ToString();
+				FileItem PlatformConfig = FileItem.GetItemByFileReference(FileReference.Combine(Unreal.EngineDirectory, "Platforms", Platform, "Config", $"{Platform}_SDK.json"));
+				if (PlatformConfig.Exists)
+				{
+					ExternalDependencies.Add(PlatformConfig);
+				}
+				PlatformConfig = FileItem.GetItemByFileReference(FileReference.Combine(Unreal.EngineDirectory, "Config", Platform, $"{Platform}_SDK.json"));
+				if (PlatformConfig.Exists)
+				{
+					ExternalDependencies.Add(PlatformConfig);
+				}
+			}
 		}
 
 		/// <summary>
@@ -43,7 +74,7 @@ namespace UnrealBuildTool
 				UEBuildPlatform.IsPlatformInGroup(Platform, UnrealPlatformGroup.Unix) ||
 				UEBuildPlatform.IsPlatformInGroup(Platform, UnrealPlatformGroup.Apple))
 			{
-				if (Arch.bIsX64)
+				if (Arch.bIsX64 || Arch == UnrealArch.Arm64ec)
 				{
 					ISPCTargets.AddRange(new string[] { "avx512skx-i32x8", "avx2", "avx", "sse4" });
 				}
@@ -120,7 +151,7 @@ namespace UnrealBuildTool
 				UEBuildPlatform.IsPlatformInGroup(Platform, UnrealPlatformGroup.Apple) ||
 				UEBuildPlatform.IsPlatformInGroup(Platform, UnrealPlatformGroup.Android))
 			{
-				if (Arch.bIsX64)
+				if (Arch.bIsX64 || Arch == UnrealArch.Arm64ec)
 				{
 					return "x86-64";
 				}
@@ -326,57 +357,74 @@ namespace UnrealBuildTool
 		}
 
 		/// <summary>
-		/// Normalize a path for use in a command line, making it relative to Engine/Source if under the root directory
+		/// Simple hash function for strings (can be chained)
 		/// </summary>
-		/// <param name="Reference">The FileSystemReference to normalize</param>
-		/// <returns>Normalized path as a string</returns>
-		protected virtual string NormalizeCommandLinePath(FileSystemReference Reference)
+		/// <param name="str">The string to hash</param>
+		/// <param name="hash">The hash input</param>
+		/// <returns>hash of input hash + string</returns>
+		protected static uint GetStringHash(string str, uint hash = 5381)
 		{
-			string path = Reference.FullName;
-			// Try to use a relative path to shorten command line length.
-			if (Reference.IsUnderDirectory(Unreal.RootDirectory))
+			for (int idx = 0; idx < str.Length; idx++)
 			{
-				path = Reference.MakeRelativeTo(Unreal.EngineSourceDirectory);
+				hash += (hash << 5) + str[idx];
 			}
-			if (Path.DirectorySeparatorChar == '/')
-			{
-				path = path.Replace("\\", "/");
-			}
-			else
-			{
-				path = path.Replace("\\", "\\\\");
-			}
-			return path;
+			return hash;
 		}
 
 		/// <summary>
-		/// Normalize a path for use in a command line, making it relative if under the Root Directory
+		/// Calculates hash bucket based on target and root paths
 		/// </summary>
-		/// <param name="Item">The FileItem to normalize</param>
-		/// <returns>Normalized path as a string</returns>
-		protected virtual string NormalizeCommandLinePath(FileItem Item)
+		/// <param name="target">Target rules</param>
+		/// <param name="rootPaths">Optional root paths. Should be null except in special scenario (using pch and vfs is disabled)</param>
+		/// <returns>bucket hash</returns>
+		public static uint GetCacheBucket(ReadOnlyTargetRules? target, CppRootPaths? rootPaths)
 		{
-			return NormalizeCommandLinePath(Item.Location);
-		}
-
-		protected virtual IEnumerable<DirectoryItem> GetEnvironmentBasePaths(CppCompileEnvironment CompileEnvironment)
-		{
-			yield return DirectoryItem.GetItemByDirectoryReference(Unreal.EngineDirectory);
-			if (ProjectFile != null && (!CompileEnvironment.bUseSharedBuildEnvironment || CompileEnvironment.AllIncludePath.Any(x => x.IsUnderDirectory(ProjectFile.Directory))))
+			if (target == null)
 			{
-				yield return DirectoryItem.GetItemByDirectoryReference(ProjectFile.Directory);
+				return 0;
 			}
-			yield return DirectoryItem.GetItemByDirectoryReference(Unreal.RootDirectory);
-		}
 
-		protected virtual IEnumerable<DirectoryItem> GetEnvironmentBasePaths(LinkEnvironment LinkEnvironment)
-		{
-			yield return DirectoryItem.GetItemByDirectoryReference(Unreal.EngineDirectory);
-			if (ProjectFile != null && LinkEnvironment.InputFiles.Any(x => x.Location.IsUnderDirectory(ProjectFile.Directory)))
+			uint cacheBucket = GetStringHash(target.Platform.ToString()); // Platform
+
+			cacheBucket = GetStringHash(target.Configuration.ToString(), cacheBucket); // Configuration
+
+			cacheBucket = GetStringHash(target.LinkType.ToString(), cacheBucket); // Modular or monolithic
+
+			if (!target.Architectures.bIsMultiArch)
 			{
-				yield return DirectoryItem.GetItemByDirectoryReference(ProjectFile.Directory);
+				cacheBucket = GetStringHash(target.Architecture.ToString(), cacheBucket); // arm64 or x64
 			}
-			yield return DirectoryItem.GetItemByDirectoryReference(Unreal.RootDirectory);
+
+			if (target.bPGOProfile)
+			{
+				cacheBucket = GetStringHash("PGOProfile", cacheBucket); // pgo profile
+			}
+			if (target.bPGOOptimize)
+			{
+				cacheBucket = GetStringHash("PGOOptimize", cacheBucket); // pgo profile
+			}
+
+			if (target.StaticAnalyzer != StaticAnalyzer.None)
+			{
+				cacheBucket = GetStringHash(target.StaticAnalyzer.ToString(), cacheBucket); // If static analyzer
+			}
+			if (!target.bUseUnityBuild)
+			{
+				cacheBucket = GetStringHash("NU", cacheBucket); // Non-unity. There might be matching cache entries between unity and non unity but this will keep bucket size down
+			}
+			if (target.bMergeModules)
+			{
+				cacheBucket = GetStringHash("MM", cacheBucket); // Merged modules.. will modify all .obj files
+			}
+
+			if (rootPaths != null) // Usually if vfs is disabled and pch is enabled
+			{
+				foreach (var (id, vfs, local) in rootPaths)
+				{
+					cacheBucket = GetStringHash(local.FullName, cacheBucket);
+				}
+			}
+			return cacheBucket;
 		}
 
 		protected override CPPOutput GenerateISPCHeaders(CppCompileEnvironment CompileEnvironment, IEnumerable<FileItem> InputFiles, DirectoryReference OutputDir, IActionGraphBuilder Graph)
@@ -387,6 +435,8 @@ namespace UnrealBuildTool
 			{
 				return Result;
 			}
+
+			CppRootPaths RootPaths = CompileEnvironment.RootPaths;
 
 			List<string> CompileTargets = GetISPCCompileTargets(CompileEnvironment.Platform, CompileEnvironment.Architecture);
 
@@ -422,13 +472,13 @@ namespace UnrealBuildTool
 			// Because ISPC response files don't support white space in arguments, paths with white space need to be passed to the command line directly.
 			foreach (DirectoryReference IncludePath in CompileEnvironment.UserIncludePaths)
 			{
-				GlobalArguments.Add($"-I\"{NormalizeCommandLinePath(IncludePath)}\"");
+				GlobalArguments.Add($"-I\"{NormalizeCommandLinePath(IncludePath, RootPaths)}\"");
 			}
 
 			// System include paths.
 			foreach (DirectoryReference SystemIncludePath in CompileEnvironment.SystemIncludePaths)
 			{
-				GlobalArguments.Add($"-I\"{NormalizeCommandLinePath(SystemIncludePath)}\"");
+				GlobalArguments.Add($"-I\"{NormalizeCommandLinePath(SystemIncludePath, RootPaths)}\"");
 			}
 
 			// Preprocessor definitions.
@@ -441,12 +491,10 @@ namespace UnrealBuildTool
 				}
 			}
 
-			List<DirectoryItem> RootPaths = new(GetEnvironmentBasePaths(CompileEnvironment));
-
 			foreach (FileItem ISPCFile in InputFiles)
 			{
 				Action CompileAction = Graph.CreateAction(ActionType.Compile);
-				CompileAction.RootPaths.AddRange(RootPaths);
+				CompileAction.RootPaths = CompileEnvironment.RootPaths;
 
 				CompileAction.CommandDescription = $"Generate Header [{ISPCArch}]";
 				CompileAction.WorkingDirectory = Unreal.EngineSourceDirectory;
@@ -454,8 +502,15 @@ namespace UnrealBuildTool
 				CompileAction.StatusDescription = Path.GetFileName(ISPCFile.AbsolutePath);
 				CompileAction.CommandVersion = GetISPCHostCompilerVersion(BuildHostPlatform.Current.Platform).ToString();
 				CompileAction.ArtifactMode = ArtifactMode.Enabled;
+				CompileAction.CacheBucket = GetCacheBucket(TargetRules, null);
 
 				CompileAction.bCanExecuteRemotely = true;
+				CompileAction.bCanExecuteInUBACrossArchitecture = false;
+
+				if (RuntimeInformation.ProcessArchitecture == Architecture.Arm64)
+				{
+					CompileAction.bCanExecuteInUBA = false;
+				}
 
 				// Disable remote execution to workaround mismatched case on XGE
 				CompileAction.bCanExecuteRemotelyWithXGE = false;
@@ -466,7 +521,7 @@ namespace UnrealBuildTool
 				List<string> Arguments = new List<string>();
 
 				// Add the ISPC obj file as a prerequisite of the action.
-				Arguments.Add($"\"{NormalizeCommandLinePath(ISPCFile)}\"");
+				Arguments.Add($"\"{NormalizeCommandLinePath(ISPCFile, RootPaths)}\"");
 
 				// Add the ISPC h file to the produced item list.
 				FileItem ISPCIncludeHeaderFile = FileItem.GetItemByFileReference(
@@ -476,22 +531,47 @@ namespace UnrealBuildTool
 						)
 					);
 
+				// Add the ISPC h files to the produced item list.
+				CompileAction.ProducedItems.Add(ISPCIncludeHeaderFile);
+				
+				// Add the target specific dummy headers to the produced item list.
+				// These are unused but should still be tracked.
+				if (CompileTargets.Count > 1)
+				{
+					foreach (string Target in CompileTargets)
+					{
+						string HeaderTarget = Target;
+
+						if (Target.Contains('-'))
+						{
+							// Remove lane width and gang size from header file name
+							HeaderTarget = Target.Split('-')[0];
+						}
+
+						FileItem ISPCTargetIncludeHeaderFile = FileItem.GetItemByFileReference(
+							FileReference.Combine(
+								OutputDir,
+								Path.GetFileName(ISPCFile.AbsolutePath) + ".generated.dummy_" + HeaderTarget + ".h"
+								)
+							);
+						CompileAction.ProducedItems.Add(ISPCTargetIncludeHeaderFile);
+					}
+				}
+
 				// Add the ISPC file to be compiled.
-				Arguments.Add($"-h \"{NormalizeCommandLinePath(ISPCIncludeHeaderFile)}\"");
+				Arguments.Add($"-h \"{NormalizeCommandLinePath(ISPCIncludeHeaderFile, RootPaths)}\"");
 
 				// Generate the included header dependency list
 				FileItem DependencyListFile = FileItem.GetItemByFileReference(FileReference.Combine(OutputDir, Path.GetFileName(ISPCFile.AbsolutePath) + ".txt"));
-				Arguments.Add($"-MMM \"{NormalizeCommandLinePath(DependencyListFile)}\"");
+				Arguments.Add($"-MMM \"{NormalizeCommandLinePath(DependencyListFile, RootPaths)}\"");
 				CompileAction.DependencyListFile = DependencyListFile;
 				CompileAction.ProducedItems.Add(DependencyListFile);
 
 				Arguments.AddRange(GlobalArguments);
 
-				CompileAction.ProducedItems.Add(ISPCIncludeHeaderFile);
-
 				FileReference ResponseFileName = GetResponseFileName(CompileEnvironment, ISPCIncludeHeaderFile);
 				FileItem ResponseFileItem = Graph.CreateIntermediateTextFile(ResponseFileName, Arguments.Select(x => Utils.ExpandVariables(x)));
-				CompileAction.CommandArguments = $"@\"{NormalizeCommandLinePath(ResponseFileName)}\"";
+				CompileAction.CommandArguments = $"@\"{NormalizeCommandLinePath(ResponseFileName, RootPaths)}\"";
 				CompileAction.PrerequisiteItems.Add(ResponseFileItem);
 
 				// Add the source file and its included files to the prerequisite item list.
@@ -527,6 +607,8 @@ namespace UnrealBuildTool
 			{
 				return Result;
 			}
+
+			CppRootPaths RootPaths = CompileEnvironment.RootPaths;
 
 			List<string> CompileTargets = GetISPCCompileTargets(CompileEnvironment.Platform, CompileEnvironment.Architecture);
 
@@ -598,13 +680,13 @@ namespace UnrealBuildTool
 			// Include paths. Don't use AddIncludePath() here, since it uses the full path and exceeds the max command line length.
 			foreach (DirectoryReference IncludePath in CompileEnvironment.UserIncludePaths)
 			{
-				GlobalArguments.Add($"-I\"{NormalizeCommandLinePath(IncludePath)}\"");
+				GlobalArguments.Add($"-I\"{NormalizeCommandLinePath(IncludePath, RootPaths)}\"");
 			}
 
 			// System include paths.
 			foreach (DirectoryReference SystemIncludePath in CompileEnvironment.SystemIncludePaths)
 			{
-				GlobalArguments.Add($"-I\"{NormalizeCommandLinePath(SystemIncludePath)}\"");
+				GlobalArguments.Add($"-I\"{NormalizeCommandLinePath(SystemIncludePath, RootPaths)}\"");
 			}
 
 			// Preprocessor definitions.
@@ -617,12 +699,10 @@ namespace UnrealBuildTool
 				}
 			}
 
-			List<DirectoryItem> RootPaths = new(GetEnvironmentBasePaths(CompileEnvironment));
-
 			foreach (FileItem ISPCFile in InputFiles)
 			{
 				Action CompileAction = Graph.CreateAction(ActionType.Compile);
-				CompileAction.RootPaths.AddRange(RootPaths);
+				CompileAction.RootPaths = RootPaths;
 				CompileAction.CommandDescription = $"Compile [{ISPCArch}]";
 				CompileAction.WorkingDirectory = Unreal.EngineSourceDirectory;
 				CompileAction.CommandPath = new FileReference(GetISPCHostCompilerPath(BuildHostPlatform.Current.Platform));
@@ -634,6 +714,12 @@ namespace UnrealBuildTool
 				}
 
 				CompileAction.bCanExecuteRemotely = true;
+				CompileAction.bCanExecuteInUBACrossArchitecture = false;
+
+				if (RuntimeInformation.ProcessArchitecture == Architecture.Arm64)
+				{
+					CompileAction.bCanExecuteInUBA = false;
+				}
 
 				// Disable remote execution to workaround mismatched case on XGE
 				CompileAction.bCanExecuteRemotelyWithXGE = false;
@@ -642,11 +728,12 @@ namespace UnrealBuildTool
 				CompileAction.bCanExecuteRemotelyWithSNDBS = false;
 
 				CompileAction.ArtifactMode = ArtifactMode.Enabled;
+				CompileAction.CacheBucket = GetCacheBucket(TargetRules, null);
 
 				List<string> Arguments = new List<string>();
 
 				// Add the ISPC file to be compiled.
-				Arguments.Add($"\"{NormalizeCommandLinePath(ISPCFile)}\"");
+				Arguments.Add($"\"{NormalizeCommandLinePath(ISPCFile, RootPaths)}\"");
 
 				List<FileItem> CompiledISPCObjFiles = new List<FileItem>();
 
@@ -702,7 +789,7 @@ namespace UnrealBuildTool
 				}
 
 				// Add the output ISPC obj file
-				Arguments.Add($"-o \"{NormalizeCommandLinePath(CompiledISPCObjFileNoISA)}\"");
+				Arguments.Add($"-o \"{NormalizeCommandLinePath(CompiledISPCObjFileNoISA, RootPaths)}\"");
 
 				// Generate the timing info
 				if (CompileEnvironment.bPrintTimingInfo)
@@ -733,7 +820,7 @@ namespace UnrealBuildTool
 					CompileAction.ProducedItems.Add(FileItem.GetItemByFileReference(FileReference.Combine(OutputDir, FileName + ".exi")));
 				}
 
-				CompileAction.CommandArguments = $"@\"{ResponseFileName}\"{AdditionalArguments}";
+				CompileAction.CommandArguments = $"@\"{NormalizeCommandLinePath(ResponseFileName, RootPaths)}\"{AdditionalArguments}";
 				CompileAction.PrerequisiteItems.Add(ResponseFileItem);
 
 				// Add the source file and its included files to the prerequisite item list.
@@ -761,10 +848,10 @@ namespace UnrealBuildTool
 							Action PostCompileAction = Graph.CreateAction(ActionType.Compile);
 
 							List<string> PostCompileArgs = new List<string>();
-							PostCompileArgs.Add($"\"{NormalizeCommandLinePath(CompiledBytecodeObjFile)}\"");
+							PostCompileArgs.Add($"\"{NormalizeCommandLinePath(CompiledBytecodeObjFile, RootPaths)}\"");
 							PostCompileArgs.Add("-c");
 							PostCompileArgs.AddRange(CommonArgs);
-							PostCompileArgs.Add($"-o \"{NormalizeCommandLinePath(FinalCompiledISPCObjFile)}\"");
+							PostCompileArgs.Add($"-o \"{NormalizeCommandLinePath(FinalCompiledISPCObjFile, RootPaths)}\"");
 
 							if (bMergeModules)
 							{
@@ -776,7 +863,7 @@ namespace UnrealBuildTool
 							// Write the args to a response file
 							FileReference PostCompileResponseFileName = GetResponseFileName(CompileEnvironment, FinalCompiledISPCObjFile);
 							FileItem PostCompileResponseFileItem = Graph.CreateIntermediateTextFile(PostCompileResponseFileName, PostCompileArgs.Select(x => Utils.ExpandVariables(x)));
-							PostCompileAction.CommandArguments = $"@\"{PostCompileResponseFileName}\"{AdditionalArguments}";
+							PostCompileAction.CommandArguments = $"@\"{NormalizeCommandLinePath(PostCompileResponseFileName, RootPaths)}\"{AdditionalArguments}";
 							PostCompileAction.PrerequisiteItems.Add(PostCompileResponseFileItem);
 
 							PostCompileAction.PrerequisiteItems.Add(CompiledBytecodeObjFile);
@@ -791,8 +878,9 @@ namespace UnrealBuildTool
 								CompileAction.CommandVersion = $"{CompileAction.CommandVersion} Compressed";
 							}
 
-							PostCompileAction.RootPaths.AddRange(RootPaths);
+							PostCompileAction.RootPaths = RootPaths;
 							PostCompileAction.ArtifactMode = ArtifactMode.Enabled;
+							PostCompileAction.CacheBucket = GetCacheBucket(TargetRules, null);
 
 							// Disable remote execution to workaround mismatched case on XGE
 							PostCompileAction.bCanExecuteRemotelyWithXGE = false;

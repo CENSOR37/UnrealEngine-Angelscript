@@ -30,44 +30,40 @@ FDetailPropertyRow::FDetailPropertyRow(TSharedPtr<FPropertyNode> InPropertyNode,
 	, bForceAutoExpansion( false )
 	, bCachedCustomTypeInterface(false)
 {
-	// Is this a set optional property?
-	TSharedPtr<FPropertyNode> ValueNode = PropertyNode.IsValid() ? PropertyNode->GetOptionalValueNode() : nullptr;
-	if (ValueNode.IsValid())
+	if (PropertyNode.IsValid())
 	{
-		// If we are selecting multiple options with different states (ie set/unset) dont use the
-		// Value node so optional multi-select logic is displayed (see SPropertyEditorOptional.h).
-		uint8 MixedValues = 0;
-		FProperty* MyProperty = PropertyNode->GetProperty();
-		if (FOptionalProperty* OptionalProperty = CastField<FOptionalProperty>(MyProperty))
+		// Is this a set optional property?
+		if (PropertyEditorHelpers::IsOptionalProperty(*PropertyNode) && PropertyNode->GetNumChildNodes())
 		{
-			void* Optional = NULL;
-			FReadAddressList Addresses;
-			if (PropertyNode->GetReadAddress(Addresses))
+			// If we are selecting multiple options with different states (ie set/unset) dont use the
+			// Value node so optional multi-select logic is displayed (see SPropertyEditorOptional.h).
+			uint8 MixedValues = 0;
+			FProperty* MyProperty = PropertyNode->GetProperty();
+			if (FOptionalProperty* OptionalProperty = CastField<FOptionalProperty>(MyProperty))
 			{
-				for (int i = 0; i < Addresses.Num(); i++)
+				void* Optional = NULL;
+				FReadAddressList Addresses;
+				if (PropertyNode->GetReadAddress(Addresses))
 				{
-					Optional = Addresses.GetAddress(i);
-					MixedValues |= OptionalProperty->IsSet(Optional) ? 1 : 2;
-					if (MixedValues == 3)
+					for (int i = 0; i < Addresses.Num(); i++)
 					{
-						break;
+						Optional = Addresses.GetAddress(i);
+						MixedValues |= OptionalProperty->IsSet(Optional) ? 1 : 2;
+						if (MixedValues == 3)
+						{
+							break;
+						}
 					}
 				}
 			}
+
+			if (MixedValues != 3)
+			{
+				// If we are set, only display our set value which is our child node
+				bForceShowOnlyChildren = true;
+			}
 		}
 
-		if (MixedValues != 3)
-		{
-			// Swap our property node with the value node.
-			// Note: We still use the display name of the option for this row. 
-			PropertyNode = ValueNode;
-		}
-	}
-
-	PropertyHandle = InParentCategory->GetParentLayoutImpl()->GetPropertyHandle(PropertyNode);
-
-	if (PropertyNode.IsValid())
-	{
 		TSharedRef<FPropertyNode> PropertyNodeRef = PropertyNode.ToSharedRef();
 
 		const TSharedRef<IPropertyUtilities> Utilities = InParentCategory->GetParentLayoutImpl()->GetPropertyUtilities();
@@ -81,13 +77,13 @@ FDetailPropertyRow::FDetailPropertyRow(TSharedPtr<FPropertyNode> InPropertyNode,
 		if (PropertyNode->AsComplexNode() && ExternalRootNode.IsValid()) // AsComplexNode works both for objects and structs
 		{
 			// We are showing an entirely different object inline.  Generate a layout for it now.
-			if (IDetailsViewPrivate* DetailsView = InParentCategory->GetDetailsView())
+			if (TSharedPtr<IDetailsViewPrivate> DetailsView = InParentCategory->GetDetailsViewSharedPtr())
 			{
 				ExternalObjectLayout = MakeShared<FDetailLayoutData>();
 				DetailsView->UpdateSinglePropertyMap(InExternalRootNode, *ExternalObjectLayout, true);
 			}
 		}
-		else if (PropertyNode->HasNodeFlags(EPropertyNodeFlags::EditInlineNew) && PropertyNode->GetProperty()->HasMetaData(InlineCustomizationKeyMeta))
+		else if ((PropertyNode->HasNodeFlags(EPropertyNodeFlags::EditInlineNew) || PropertyNode->HasNodeFlags(EPropertyNodeFlags::DynamicInstance)) && PropertyNode->GetProperty()->HasMetaData(InlineCustomizationKeyMeta))
 		{
 			// Allow customization of 'edit inline new' objects if the metadata key has been specified.
 			// The child of this node, if set, will be an object node that we will want to treat as an 'external object layout'
@@ -96,7 +92,7 @@ FDetailPropertyRow::FDetailPropertyRow(TSharedPtr<FPropertyNode> InPropertyNode,
 			if (ComplexChildNode.IsValid())
 			{
 				// We are showing an entirely different object inline.  Generate a layout for it now.
-				if (IDetailsViewPrivate* DetailsView = InParentCategory->GetDetailsView())
+				if (TSharedPtr<IDetailsViewPrivate> DetailsView = InParentCategory->GetDetailsViewSharedPtr())
 				{
 					ExternalObjectLayout = MakeShared<FDetailLayoutData>();
 					DetailsView->UpdateSinglePropertyMap(ComplexChildNode, *ExternalObjectLayout, true);
@@ -122,6 +118,8 @@ FDetailPropertyRow::FDetailPropertyRow(TSharedPtr<FPropertyNode> InPropertyNode,
 			}
 		}
 	}
+
+	PropertyHandle = InParentCategory->GetParentLayoutImpl()->GetPropertyHandle(PropertyNode);
 }
 
 bool FDetailPropertyRow::NeedsKeyNode(TSharedRef<FPropertyNode> InPropertyNode, TSharedRef<FDetailCategoryImpl> InParentCategory)
@@ -154,10 +152,11 @@ IDetailPropertyRow& FDetailPropertyRow::ShowPropertyButtons( bool bInShowPropert
 	return *this;
 }
 
-IDetailPropertyRow& FDetailPropertyRow::EditCondition( TAttribute<bool> EditConditionValue, FOnBooleanValueChanged OnEditConditionValueChanged )
+IDetailPropertyRow& FDetailPropertyRow::EditCondition( TAttribute<bool> EditConditionValue, FOnBooleanValueChanged OnEditConditionValueChanged, ECustomEditConditionMode EditConditionMode )
 {
 	CustomEditConditionValue = EditConditionValue;
 	CustomEditConditionValueChanged = OnEditConditionValueChanged;
+	CustomEditConditionMode = EditConditionMode;
 	return *this;
 }
 
@@ -396,7 +395,8 @@ void FDetailPropertyRow::OnItemNodeInitialized( TSharedRef<FDetailCategoryImpl> 
 		}
 	}
 
-	IDetailPropertyChildrenCustomizationHandler* CustomizationHandler = InParentCategory->GetDetailsView() ? InParentCategory->GetDetailsView()->GetChildrenCustomizationHandler().Get() : nullptr;
+	TSharedPtr<IDetailsView> DetailsView = InParentCategory->GetDetailsViewSharedPtr();
+	IDetailPropertyChildrenCustomizationHandler* CustomizationHandler = DetailsView ? DetailsView->GetChildrenCustomizationHandler().Get() : nullptr;
 	if (CustomizationHandler && CustomizationHandler->ShouldCustomizeChildren(PropertyHandle.ToSharedRef()))
 	{
 		PropertyTypeLayoutBuilder = MakeShared<FCustomChildrenBuilder>(InParentCategory, InParentGroup);
@@ -500,59 +500,68 @@ void FDetailPropertyRow::GenerateChildrenForPropertyNode( TSharedPtr<FPropertyNo
 					TArray<TSharedRef<FDetailTreeNode>> PropNodes;
 					bool bHasKeyNode = false;
 
-					// Create and initialize the child first
-					FDetailLayoutCustomization Customization;
-					Customization.PropertyRow = MakeShared<FDetailPropertyRow>(ChildNode, ParentCategoryRef);
-
-					if (CustomResetToDefault.IsSet() && CustomResetToDefault->PropagatesToChildren())
+					FCategoryPropertyNode* CategoryNode = ChildNode->AsCategoryNode();
+					if (CategoryNode && CategoryNode->GetCategoryName() == NAME_None)
 					{
-						Customization.PropertyRow->OverrideResetToDefault(CustomResetToDefault.GetValue());
-					}
-
-					TSharedRef<FDetailItemNode> ChildNodeItem = MakeShared<FDetailItemNode>(Customization, ParentCategoryRef, ParentEnabledState);
-					ChildNodeItem->Initialize();
-
-					if ( ChildNode->GetPropertyKeyNode().IsValid() )
-					{
-						// If the child has a key property, only create a second node for the key if the child did not already create a property
-						// editor for it
-						if ( !Customization.PropertyRow->PropertyKeyEditor.IsValid() )
-						{
-							FDetailLayoutCustomization KeyCustom;
-							KeyCustom.PropertyRow = MakeShared<FDetailPropertyRow>(ChildNode->GetPropertyKeyNode(), ParentCategoryRef);
-							TSharedRef<FDetailItemNode> KeyNodeItem = MakeShared<FDetailItemNode>(KeyCustom, ParentCategoryRef, ParentEnabledState);
-							KeyNodeItem->Initialize();
-							
-							PropNodes.Add(KeyNodeItem);
-							bHasKeyNode = true;
-						}
-					}
-
-					// Add the child node 
-					PropNodes.Add(ChildNodeItem);
-					
-					// For set properties, set the name override to match the index
-					if (bSetProperty)
-					{
-						ChildNode->SetDisplayNameOverride(FText::AsNumber(ChildIndex));
-					}
-
-					if (bMapProperty && bHasKeyNode)
-					{
-						// Group the key/value nodes for map properties
-						static FText KeyValueGroupNameFormat = LOCTEXT("KeyValueGroupName", "Element {0}");
-						FText KeyValueGroupName = FText::Format(KeyValueGroupNameFormat, ChildIndex);
-
-						TSharedRef<FDetailCategoryGroupNode> KeyValueGroupNode = MakeShared<FDetailCategoryGroupNode>(FName(*KeyValueGroupName.ToString()), ParentCategoryRef);
-						KeyValueGroupNode->SetChildren(PropNodes);
-						KeyValueGroupNode->SetShowBorder(false);
-						KeyValueGroupNode->SetHasSplitter(true);
-
-						OutChildren.Add(KeyValueGroupNode);
+						// Skip the category node and repoarent everything to the ParentCategory
+						GenerateChildrenForPropertyNode(ChildNode, OutChildren);
 					}
 					else
 					{
-						OutChildren.Append(PropNodes);
+						// Create and initialize the child first
+						FDetailLayoutCustomization Customization;
+						Customization.PropertyRow = MakeShared<FDetailPropertyRow>(ChildNode, ParentCategoryRef);
+
+						if (CustomResetToDefault.IsSet() && CustomResetToDefault->PropagatesToChildren())
+						{
+							Customization.PropertyRow->OverrideResetToDefault(CustomResetToDefault.GetValue());
+						}
+
+						TSharedRef<FDetailItemNode> ChildNodeItem = MakeShared<FDetailItemNode>(Customization, ParentCategoryRef, ParentEnabledState);
+						ChildNodeItem->Initialize();
+
+						if ( ChildNode->GetPropertyKeyNode().IsValid() )
+						{
+							// If the child has a key property, only create a second node for the key if the child did not already create a property
+							// editor for it
+							if ( !Customization.PropertyRow->PropertyKeyEditor.IsValid() )
+							{
+								FDetailLayoutCustomization KeyCustom;
+								KeyCustom.PropertyRow = MakeShared<FDetailPropertyRow>(ChildNode->GetPropertyKeyNode(), ParentCategoryRef);
+								TSharedRef<FDetailItemNode> KeyNodeItem = MakeShared<FDetailItemNode>(KeyCustom, ParentCategoryRef, ParentEnabledState);
+								KeyNodeItem->Initialize();
+							
+								PropNodes.Add(KeyNodeItem);
+								bHasKeyNode = true;
+							}
+						}
+
+						// Add the child node 
+						PropNodes.Add(ChildNodeItem);
+					
+						// For set properties, set the name override to match the index
+						if (bSetProperty)
+						{
+							ChildNode->SetDisplayNameOverride(FText::AsNumber(ChildIndex));
+						}
+
+						if (bMapProperty && bHasKeyNode)
+						{
+							// Group the key/value nodes for map properties
+							static FText KeyValueGroupNameFormat = LOCTEXT("KeyValueGroupName", "Element {0}");
+							FText KeyValueGroupName = FText::Format(KeyValueGroupNameFormat, ChildIndex);
+
+							TSharedRef<FDetailCategoryGroupNode> KeyValueGroupNode = MakeShared<FDetailCategoryGroupNode>(FName(*KeyValueGroupName.ToString()), ParentCategoryRef);
+							KeyValueGroupNode->SetChildren(PropNodes);
+							KeyValueGroupNode->SetShowBorder(false);
+							KeyValueGroupNode->SetHasSplitter(true);
+
+							OutChildren.Add(KeyValueGroupNode);
+						}
+						else
+						{
+							OutChildren.Append(PropNodes);
+						}
 					}
 				}
 			}
@@ -688,30 +697,39 @@ void MakeExternalStructPropertyRowCustomization(const T& Struct, const UStruct* 
 	}
 	else
 	{
-		static const FName PropertyEditorModuleName("PropertyEditor");
-		FPropertyEditorModule& PropertyEditorModule = FModuleManager::GetModuleChecked<FPropertyEditorModule>(PropertyEditorModuleName);
+		if (bAllowChildren && InitParams.bCreateCategoryNodes)
+		{
+			// Using the RootPropertyNode as the property node enables sub categories
+			OutCustomization.PropertyRow = MakeShared<FDetailPropertyRow>(RootPropertyNode, ParentCategory, RootPropertyNode);
+			OutCustomization.PropertyRow->SetCustomExpansionId(Parameters.GetUniqueId());
+		}
+		else
+		{
+			static const FName PropertyEditorModuleName("PropertyEditor");
+			FPropertyEditorModule& PropertyEditorModule = FModuleManager::GetModuleChecked<FPropertyEditorModule>(PropertyEditorModuleName);
 
-		// Make a "fake" struct property to represent the entire struct
-		FStructProperty* StructProperty = PropertyEditorModule.RegisterStructProperty(StructClass);
+			// Make a "fake" struct property to represent the entire struct
+			FStructProperty* StructProperty = PropertyEditorModule.RegisterStructProperty(StructClass);
 
-		// Generate a node for the struct
-		TSharedPtr<FItemPropertyNode> ItemNode = MakeShared<FItemPropertyNode>();
+			// Generate a node for the struct
+			TSharedPtr<FItemPropertyNode> ItemNode = MakeShared<FItemPropertyNode>();
 
-		FPropertyNodeInitParams ItemNodeInitParams;
-		ItemNodeInitParams.ParentNode = RootPropertyNode;
-		ItemNodeInitParams.Property = StructProperty;
-		ItemNodeInitParams.ArrayOffset = 0;
-		ItemNodeInitParams.ArrayIndex = INDEX_NONE;
-		ItemNodeInitParams.bAllowChildren = true;
-		ItemNodeInitParams.bForceHiddenPropertyVisibility = Parameters.ShouldForcePropertyVisible() || FPropertySettings::Get().ShowHiddenProperties();
-		ItemNodeInitParams.bCreateCategoryNodes = false;
+			FPropertyNodeInitParams ItemNodeInitParams;
+			ItemNodeInitParams.ParentNode = RootPropertyNode;
+			ItemNodeInitParams.Property = StructProperty;
+			ItemNodeInitParams.ArrayOffset = 0;
+			ItemNodeInitParams.ArrayIndex = INDEX_NONE;
+			ItemNodeInitParams.bAllowChildren = true;
+			ItemNodeInitParams.bForceHiddenPropertyVisibility = Parameters.ShouldForcePropertyVisible() || FPropertySettings::Get().ShowHiddenProperties();
+			ItemNodeInitParams.bCreateCategoryNodes = false;
 
-		ItemNode->InitNode(ItemNodeInitParams);
+			ItemNode->InitNode(ItemNodeInitParams);
 
-		RootPropertyNode->AddChildNode(ItemNode);
+			RootPropertyNode->AddChildNode(ItemNode);
 
-		OutCustomization.PropertyRow = MakeShared<FDetailPropertyRow>(ItemNode, ParentCategory, RootPropertyNode);
-		OutCustomization.PropertyRow->SetCustomExpansionId(Parameters.GetUniqueId());
+			OutCustomization.PropertyRow = MakeShared<FDetailPropertyRow>(ItemNode, ParentCategory, RootPropertyNode);
+			OutCustomization.PropertyRow->SetCustomExpansionId(Parameters.GetUniqueId());
+		}
 	}
 }
 
@@ -875,20 +893,28 @@ bool FDetailPropertyRow::GetEnabledState() const
 
 bool FDetailPropertyRow::IsEditConditionMet() const
 {
+	bool bIsEditConditionMet = true;
+
 	if (HasEditCondition())
 	{
 		if (CustomEditConditionValue.IsSet())
 		{
-			return CustomEditConditionValue.Get();
+			bIsEditConditionMet = bIsEditConditionMet && CustomEditConditionValue.Get();
+			
+			// In override mode, we ship checking the native property edit condition
+			if (CustomEditConditionMode == ECustomEditConditionMode::Override)
+			{
+				return bIsEditConditionMet;
+			}
 		}
-		else if (PropertyEditor.IsValid())
+
+		if (PropertyEditor.IsValid())
 		{
-			return PropertyEditor->IsEditConditionMet();
+			bIsEditConditionMet = bIsEditConditionMet && PropertyEditor->IsEditConditionMet();
 		}
 	}
 
-	// Default to True, matching the default output of FPropertyNode::IsEditConditionMet().
-	return true;
+	return bIsEditConditionMet;
 }
 
 bool FDetailPropertyRow::IsOnlyVisibleWhenEditConditionMet() const
@@ -938,10 +964,10 @@ static void ExecuteCustomEditConditionToggle(bool bValue, FOnBooleanValueChanged
 void FDetailPropertyRow::SetWidgetRowProperties(FDetailWidgetRow& Row) const
 {
 	// set edit condition handlers - use customized if provided
-	TAttribute<bool> EditConditionValue = CustomEditConditionValue;
-	if (!EditConditionValue.IsSet() && PropertyEditor.IsValid())
+	TAttribute<bool> EditConditionValue;
+	if (HasEditCondition())
 	{
-		EditConditionValue = TAttribute<bool>(PropertyEditor.ToSharedRef(), &FPropertyEditor::IsEditConditionMet);
+		EditConditionValue = TAttribute<bool>::CreateSP(this, &FDetailPropertyRow::IsEditConditionMet);
 	}
 
 	FOnBooleanValueChanged OnEditConditionValueChanged;
@@ -1034,7 +1060,7 @@ void FDetailPropertyRow::MakeNameOrKeyWidget( FDetailWidgetRow& Row, const TShar
 		}
 
 	}
-	else if (PropertyNode->IsOptionalValueNode())
+	else if (PropertyEditorHelpers::IsChildOfOption(*PropertyNode))
 	{
 		TSharedRef<FPropertyEditor> ParentEditor = FPropertyEditor::Create(
 			PropertyNode->GetParentNode()->AsShared(), 
@@ -1112,6 +1138,7 @@ void FDetailPropertyRow::MakeValueWidget( FDetailWidgetRow& Row, const TSharedPt
 		MaxWidth = InCustomRow->ValueWidget.MaxWidth;
 
 		ValueWidget->AddSlot()
+			.VAlign(VerticalAlignment)
 		[
 			InCustomRow->ValueWidget.Widget
 		];

@@ -45,7 +45,7 @@ wchar_t* Detoured__wfullpath(wchar_t* absPath, const wchar_t* relPath, size_t ma
 		res = absPath;
 	}
 
-	DEBUG_LOG_DETOURED(L"_wfullpath", L"(%ls) -> %ls", relPath, res);
+	//DEBUG_LOG_DETOURED(L"_wfullpath", L"(%ls) -> %ls", relPath, res); // This is very spammy
 
 #if UBA_DEBUG_VALIDATE
 	if (g_validateFileAccess && !g_runningRemote)
@@ -113,15 +113,9 @@ char* Detoured__fullpath(char* absPath, const char* relPath, size_t maxLength)
 errno_t Detoured__get_wpgmptr(wchar_t** pValue)
 {
 	DETOURED_CALL(_get_wpgmptr);
-	if (g_runningRemote)
-	{
-		DEBUG_LOG_DETOURED(L"_get_wpgmptr", L"(%ls)", g_virtualApplication.data);
-		*pValue = (wchar_t*)g_virtualApplication.data;
-		return 0;
-	}
-	auto res = True__get_wpgmptr(pValue);
-	DEBUG_LOG_TRUE(L"_get_wpgmptr", L"%ls -> %u", pValue ? *pValue : L"<NoString>", res);
-	return res;
+	DEBUG_LOG_DETOURED(L"_get_wpgmptr", L"(%ls)", g_virtualApplication.data);
+	*pValue = (wchar_t*)g_virtualApplication.data;
+	return 0;
 }
 
 #if UBA_DEBUG_LOG_ENABLED
@@ -146,23 +140,29 @@ const wchar_t* WaccessResultToString(errno_t res)
 errno_t Detoured__waccess_s(const wchar_t* path, int mode)
 {
 	DETOURED_CALL(_waccess_s);
+
 	StringBuffer<> fixedPath;
 	FixPath(fixedPath, path);
+
+	const wchar_t* originalPath = path;(void)originalPath;
 	path = fixedPath.data;
 
-	StringBuffer<> temp;
-	if (g_runningRemote && StartsWith(path, g_exeDir.data))
+	if (g_runningRemote && fixedPath.StartsWith(g_exeDir.data))
 	{
-		temp.Append(g_virtualApplicationDir).Append(path + g_exeDir.count);
-		path = temp.data;
+		StringBuffer<> temp;
+		temp.Append(g_virtualApplicationDir).Append(fixedPath.data + g_exeDir.count);
+		fixedPath.Clear().Append(temp);
 	}
+
 
 	if (!CanDetour(path))
 	{
 		auto res = True__waccess_s(path, mode);
-		DEBUG_LOG_TRUE(L"_waccess_s", L"(NODETOUR) %ls %i -> %ls", path, mode, WaccessResultToString(res));
+		DEBUG_LOG_TRUE(L"_waccess_s", L"(NODETOUR) %ls %i -> %ls", originalPath, mode, WaccessResultToString(res));
 		return res;
 	}
+
+	DevirtualizePath(fixedPath);
 
 	FileAttributes attr;
 	const wchar_t* realName = Shared_GetFileAttributes(attr, path);
@@ -170,14 +170,14 @@ errno_t Detoured__waccess_s(const wchar_t* path, int mode)
 	if (!attr.useCache)
 	{
 		auto res = True__waccess_s(realName, mode);
-		DEBUG_LOG_TRUE(L"_waccess_s", L"(NOCACHE) %ls %i -> %ls", path, mode, WaccessResultToString(res));
+		DEBUG_LOG_TRUE(L"_waccess_s", L"(NOCACHE) %ls %i -> %ls", originalPath, mode, WaccessResultToString(res));
 		return res;
 	}
 
 	SetLastError(attr.lastError);
 
 	errno_t res = attr.exists ? 0 : ENOENT;
-	DEBUG_LOG_DETOURED(L"_waccess_s", L"%ls %i -> %ls", path, mode, WaccessResultToString(res));
+	DEBUG_LOG_DETOURED(L"_waccess_s", L"%ls %i -> %ls", originalPath, mode, WaccessResultToString(res));
 	return res;
 }
 
@@ -220,6 +220,7 @@ intptr_t Detoured__get_osfhandle(int fd)
 	return res;
 }
 
+#if !defined(_M_ARM64)
 int Detoured__isatty(int fd)
 {
 	DETOURED_CALL(_isatty);
@@ -229,6 +230,7 @@ int Detoured__isatty(int fd)
 	// DEBUG_LOG_TRUE(L"_isatty", L"(%i) -> %i", fd, res); // Spam
 	return res;
 }
+#endif
 
 int Detoured__write(int fd, const void* buffer, unsigned int count)
 {
@@ -339,6 +341,7 @@ int Detoured__wspawnl(int mode, const wchar_t* cmdname, const wchar_t* arg0, con
 	return exitCode;
 }
 
+#if !defined(__clang__)
 errno_t Detoured__wsplitpath_s(const wchar_t* path, wchar_t* drive, size_t driveNumberOfElements, wchar_t* dir, size_t dirNumberOfElements, wchar_t* fname, size_t nameNumberOfElements, wchar_t* ext, size_t extNumberOfElements)
 {
 	DETOURED_CALL(_wsplitpath_s);
@@ -348,6 +351,7 @@ errno_t Detoured__wsplitpath_s(const wchar_t* path, wchar_t* drive, size_t drive
 	//DEBUG_LOG_TRUE(L"_wsplitpath_s", L"%ls %ls %ls %ls %ls", path, drive, dir, fname, ext);
 	return res;
 }
+#endif
 
 #if defined(DETOURED_INCLUDE_DEBUG)
 int Detoured__wcsnicoll_l(const wchar_t* string1, const wchar_t* string2, size_t count, _locale_t locale)

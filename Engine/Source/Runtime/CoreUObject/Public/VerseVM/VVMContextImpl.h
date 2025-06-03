@@ -10,6 +10,7 @@
 #include "Containers/Set.h"
 #include "Experimental/Async/ConditionVariable.h"
 #include "HAL/Platform.h"
+#include "HAL/Thread.h"
 #include "Misc/AssertionMacros.h"
 #include "Templates/AlignmentTemplates.h"
 #include "Templates/Function.h"
@@ -25,6 +26,7 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <thread> // for when UE is set to SingleThreaded
 
 namespace Verse
 {
@@ -34,14 +36,19 @@ struct FHandshakeContext;
 struct FHardHandshakeContext;
 struct FIOContext;
 struct FIOContextScope;
+struct FOp;
 struct FRunningContext;
 struct FStoppedWorld;
 struct FThreadLocalContextHolder;
 struct FTransaction;
 struct VCell;
-struct VValue;
 struct VFailureContext;
+struct VFrame;
+struct VNativeFunction;
+struct VPackage;
 struct VTask;
+struct VValue;
+struct VWeakCellMap;
 
 template <typename T>
 struct TWriteBarrier;
@@ -72,20 +79,34 @@ enum class EContextLifecycleState
 	LiveAndInUse
 };
 
-// Context variables stashed in the context during native C++ code invocation from the VM
-struct FNativeContext
+enum class EEnterVMMode
+{
+	Auto,
+	NewTransaction // ensures a new transaction is made
+};
+
+// A frame which we execute C++ from in the VM
+struct FNativeFrame
 {
 	VFailureContext* FailureContext;
 	VTask* Task;
+	const VNativeFunction* Callee;
+	const FOp* CallerPC;
+	VFrame* CallerFrame;
+	FNativeFrame* PreviousNativeFrame;
 
-	bool IsValid() const
-	{
-		checkSlow(!FailureContext == !Task); // Either both must be present or both absent
-		return FailureContext != nullptr;
-	}
+	COREUOBJECT_API ~FNativeFrame();
 
 	COREUOBJECT_API void Start(FRunningContext Context) const;
-	COREUOBJECT_API void Commit(FRunningContext Context) const;
+	COREUOBJECT_API void CommitIfNoAbort(FRunningContext Context) const;
+	template <typename FrameCallback>
+	void WalkTaskFrames(VTask* InTask, FrameCallback Callback) const
+	{
+		for (const FNativeFrame* I = this; I && I->Task == InTask; I = I->PreviousNativeFrame)
+		{
+			Callback(*I);
+		};
+	}
 };
 
 // One must have a FContext to talk to Verse VM objects on some thread. Each thread should only have one
@@ -141,18 +162,24 @@ struct FContextImpl
 		}
 	}
 
-	void CheckForHandshake()
+	template <typename IfDebuggerOrProfilerCallback>
+	void CheckForHandshake(IfDebuggerOrProfilerCallback Callback)
 	{
 		std::atomic_signal_fence(std::memory_order_seq_cst);
-		if (State != HasAccessBit)
+		uint8 CurrentState = State.load(std::memory_order_relaxed);
+		if (CurrentState != HasAccessBit)
 		{
 			CheckForHandshakeSlow();
+			Callback();
 		}
 	}
 
 	COREUOBJECT_API void RequestStop();
 	COREUOBJECT_API void WaitForStop();
 	COREUOBJECT_API void CancelStop();
+
+	COREUOBJECT_API void RequestRuntimeError();
+	COREUOBJECT_API void ClearRuntimeErrorRequest();
 
 	COREUOBJECT_API void PairHandshake(FContextImpl* TargetContext, TFunctionRef<void(FHandshakeContext)> HandshakeAction);
 	COREUOBJECT_API void SoftHandshake(TFunctionRef<void(FHandshakeContext)> HandshakeAction);
@@ -176,6 +203,10 @@ struct FContextImpl
 	bool IsStopRequested() const
 	{
 		return State.load(std::memory_order_relaxed) & StopRequestedBit;
+	}
+	bool IsRuntimeErrorRequested()
+	{
+		return State.load(std::memory_order_relaxed) & RuntimeErrorRequestedBit;
 	}
 
 	void RunWriteBarrierNonNull(const VCell* Cell)
@@ -372,6 +403,8 @@ struct FContextImpl
 
 	COREUOBJECT_API void SetIsInManuallyEmptyStack(bool bInIsInManuallyEmptyStack);
 
+	COREUOBJECT_API void MarkConservativeStack();
+
 	COREUOBJECT_API void MarkReferencedCells();
 
 	COREUOBJECT_API void ClearManualStackScanRequest();
@@ -393,20 +426,33 @@ struct FContextImpl
 		_CurrentTransaction = Transaction;
 	}
 
-	const FNativeContext& NativeContext() const
+	const FNativeFrame* NativeFrame() const
 	{
-		return _NativeContext;
+		return _NativeFrame;
 	}
 
 	// Run the functor in the same transaction with the given native context stashed in this context
 	// TFunctor is ()->void
 	template <typename TFunctor>
-	void RunInNativeContext(VFailureContext* FailureContext, VTask* Task, const TFunctor& F);
+	void PushNativeFrame(VFailureContext*, const VNativeFunction* Callee, const FOp*, VFrame*, VTask*, const TFunctor&);
 
-	// Run the functor in a new transaction with a fresh native context stashed in this context
-	// TFunctor is ()->void
-	template <typename TFunctor>
-	void TransactInNewNativeContext(const TFunctor& F);
+	COREUOBJECT_API void StartComputationWatchdog();
+	void PauseComputationWatchdog() { bVerseIsRunning.store(false, std::memory_order_seq_cst); }
+	void StopComputationWatchdog();
+	static void AttachedDebugger();
+	static void DetachedDebugger();
+
+	COREUOBJECT_API VPackage* SetCurrentPackage(VPackage* Package);
+	VPackage* GetCurrentPackage()
+	{
+#if WITH_EDITORONLY_DATA
+		return CurrentPackage;
+#else
+		return nullptr;
+#endif
+	}
+	void RecordCell(VCell* Cell);
+	VPackage* PackageForCell(VCell* Cell);
 
 private:
 	friend struct FAccessContext;
@@ -490,13 +536,16 @@ private:
 
 	COREUOBJECT_API void ClearManualStackScanRequestWhileHoldingLock();
 
-	COREUOBJECT_API FNativeContext MakeNewNativeContext();
+	template <typename Function>
+	static void AttachedOrDetachedDebuggerOrProfilerImpl(Function F);
 
 	EContextLifecycleState LifecycleState = EContextLifecycleState::Free;
 
 	static constexpr TState HasAccessBit = 1;
 	static constexpr TState HandshakeRequestedBit = 2;
 	static constexpr TState StopRequestedBit = 4;
+	static constexpr TState HasDebuggerBit = 8;
+	static constexpr TState RuntimeErrorRequestedBit = 16;
 
 	// This variable has a very particular synchronization story:
 	// - The thread that this context belongs to may CAS this without holding the StateMutex.
@@ -557,7 +606,7 @@ private:
 	FConservativeStackExitFrame* TopExitFrame = nullptr;
 
 	FTransaction* _CurrentTransaction = nullptr;
-	FNativeContext _NativeContext{};
+	FNativeFrame* _NativeFrame = nullptr;
 
 	EContextHeapRole HeapRole;
 
@@ -597,6 +646,20 @@ private:
 	// while the world is stopped, and soft handshakes need to lock out context creation right at the beginning of
 	// the soft handshake.
 	COREUOBJECT_API static UE::FMutex StoppedWorldMutex;
+
+	// A thread which is kicked off to check the computation time limit of executing Verse (mutator threads only)
+	FThread ComputationWatchdog;
+	std::thread StdComputationWatchdog;
+	std::atomic<double> StartTime = 0.0;
+	std::atomic<bool> bStopRequested = false;
+	std::atomic<bool> bVerseIsRunning = true;
+	FCriticalSection WaitMutex;
+	UE::FConditionVariable WaitForVerseCondition;
+
+#if WITH_EDITORONLY_DATA
+	VWeakCellMap* CellToPackage = nullptr;
+	VPackage* CurrentPackage = nullptr;
+#endif
 };
 
 } // namespace Verse

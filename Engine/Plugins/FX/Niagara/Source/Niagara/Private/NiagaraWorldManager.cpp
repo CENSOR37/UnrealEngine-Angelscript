@@ -43,11 +43,11 @@ DECLARE_CYCLE_STAT(TEXT("Niagara Manager Wait Pre Garbage Collect [GT]"), STAT_N
 DECLARE_CYCLE_STAT(TEXT("Niagara Manager Refresh Owner Allows Scalability"), STAT_NiagaraWorldManRefreshOwnerAllowsScalability, STATGROUP_Niagara);
 DECLARE_CYCLE_STAT(TEXT("Niagara Manager Tick Parameter Collections [GT]"), STAT_NiagaraWorldManTickParamCollections, STATGROUP_Niagara);
 
-bool GNiagaraWorldManagerKillUniqueSims = 1;
-static FAutoConsoleVariableRef CVarNiagaraWorldManagerKillUniqueSims(
-	TEXT("fx.Niagara.WorldManager.KillUniqueSims"),
-	GNiagaraWorldManagerKillUniqueSims,
-	TEXT("System simulations will be removed when unique rather that waiting for GC."),
+bool GNiagaraWorldManagerUseTickPasses = false;
+static FAutoConsoleVariableRef CVarNiagaraWorldManagerUseTickPasses(
+	TEXT("fx.Niagara.WorldManager.UseTickPasses"),
+	GNiagaraWorldManagerUseTickPasses,
+	TEXT("When enabled we will use the tick passes to avoid blocking overlapping sims at tick boundaries."),
 	ECVF_Default
 );
 
@@ -58,14 +58,6 @@ static FAutoConsoleVariableRef CVarNiagaraWorldManagerObjectPoolEnabled(
 	TEXT("Should we pool objects, yay or nay."),
 	ECVF_Default
 );
-
-static int GNiagaraAllowAsyncWorkToEndOfFrame = 1;
-static FAutoConsoleVariableRef CVarNiagaraAllowAsyncWorkToEndOfFrame(
-	TEXT("fx.Niagara.AllowAsyncWorkToEndOfFrame"),
-	GNiagaraAllowAsyncWorkToEndOfFrame,
-	TEXT("Allow async work to continue until the end of the frame, if false it will complete within the tick group it's started in."),
-	ECVF_Default
-); 
 
 static int GNiagaraWaitOnPreGC = 1;
 static FAutoConsoleVariableRef CVarNiagaraWaitOnPreGC(
@@ -99,16 +91,18 @@ static FAutoConsoleVariableRef CVarAllowVisibilityCullingForDynamicBounds(
 	ECVF_Default
 );
 
-FAutoConsoleCommandWithWorld DumpNiagaraWorldManagerCommand(
+FAutoConsoleCommandWithWorldAndArgs DumpNiagaraWorldManagerCommand(
 	TEXT("DumpNiagaraWorldManager"),
 	TEXT("Dump Information About the Niagara World Manager Contents"),
-	FConsoleCommandWithWorldDelegate::CreateLambda(
-		[](UWorld* World)
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda(
+		[](const TArray<FString>& Args, UWorld* World)
 		{
 			FNiagaraWorldManager* WorldManager = FNiagaraWorldManager::Get(World);
 			if (WorldManager != nullptr && GLog != nullptr)
 			{
-				WorldManager->DumpDetails(*GLog);
+				const bool bDetailed = Args.Num() > 0 ? FCString::Atoi(*Args[0]) != 0 : false;
+
+				WorldManager->DumpDetails(*GLog, bDetailed);
 			}
 		}
 	)
@@ -316,6 +310,16 @@ namespace NiagaraWorldManagerInternal
 		),
 		ECVF_Default
 	); 
+
+	static bool GTickParameterCollectionsOncePerFrame = true;
+	static FAutoConsoleVariableRef CVarTickParameterCollectionsOncePerFrame(
+		TEXT("fx.Niagara.WorldManager.TickParameterCollectionsOncePerFrame"),
+		GTickParameterCollectionsOncePerFrame,
+		TEXT("When true parameter collection updates will occur once per frame in the first tick group.\n")
+		TEXT("When false updates will occur every tick group.\n")
+		TEXT("Updating constantly can cost performance but can fix issues with NPC values updated then used from a system in a later tick group, this would be a frame out without updateing each tick group."),
+		ECVF_Default | ECVF_Scalability
+	);
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -323,7 +327,7 @@ namespace NiagaraWorldManagerInternal
 void FNiagaraWorldManagerTickFunction::ExecuteTick(float DeltaTime, enum ELevelTick TickType, ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent)
 {
 	check(Owner);
-	Owner->Tick(TickGroup, DeltaTime, TickType, CurrentThread, MyCompletionGraphEvent);
+	Owner->Tick(TickPass, TickGroup, DeltaTime, MyCompletionGraphEvent);
 }
 
 FString FNiagaraWorldManagerTickFunction::DiagnosticMessage()
@@ -358,10 +362,10 @@ void FNiagaraWorldManager::SetScalabilityCullingMode(ENiagaraScalabilityCullingM
 	}
 }
 
-
 FNiagaraWorldManager::FNiagaraWorldManager()
 	: World(nullptr)
 	, ActiveNiagaraTickGroup(-1)
+	, bUseTickPasses(GNiagaraWorldManagerUseTickPasses)
 	, bAppHasFocus(true)
 	, DataChannelManager(new FNiagaraDataChannelManager(this))
 {
@@ -382,20 +386,32 @@ void FNiagaraWorldManager::Init(UWorld* InWorld)
 	DebugPlaybackRate = 1.0f;
 
 	World = InWorld;
-	for (int32 TickGroup = 0; TickGroup < NiagaraNumTickGroups; ++TickGroup)
-	{
-		FNiagaraWorldManagerTickFunction& TickFunc = TickFunctions[TickGroup];
-		TickFunc.TickGroup = ETickingGroup(NiagaraFirstTickGroup + TickGroup);
-		TickFunc.EndTickGroup = GNiagaraAllowAsyncWorkToEndOfFrame ? TG_LastDemotable : (ETickingGroup)TickFunc.TickGroup;
-		TickFunc.bCanEverTick = true;
-		TickFunc.bStartWithTickEnabled = true;
-		TickFunc.bAllowTickOnDedicatedServer = false;
-		TickFunc.bHighPriority = NiagaraWorldManagerInternal::GetNiagaraTickGroupPriority(TickGroup);
-		TickFunc.Owner = this;
-		TickFunc.RegisterTickFunction(InWorld->PersistentLevel);
-	}
 
 	ComponentPool = NewObject<UNiagaraComponentPool>();
+
+	for (int32 TickGroup = 0; TickGroup < NiagaraNumTickGroups; ++TickGroup)
+	{
+		for (int32 iTickPass=0; iTickPass < int32(ENiagaraWorldManagerTickPass::Num); ++iTickPass )
+		{
+			const ENiagaraWorldManagerTickPass TickPass = ENiagaraWorldManagerTickPass(iTickPass);
+
+			FNiagaraWorldManagerTickFunction& TickFunc = TickFunctions[TickGroup][iTickPass];
+			TickFunc.TickGroup						= ETickingGroup(NiagaraFirstTickGroup + TickGroup);
+			TickFunc.EndTickGroup					= TickPass == ENiagaraWorldManagerTickPass::Overlapping ? TG_LastDemotable : (ETickingGroup)TickFunc.TickGroup;
+			TickFunc.bCanEverTick					= true;
+			TickFunc.bStartWithTickEnabled			= TickPass == ENiagaraWorldManagerTickPass::Overlapping;
+			TickFunc.bAllowTickOnDedicatedServer	= false;
+			TickFunc.bHighPriority					= NiagaraWorldManagerInternal::GetNiagaraTickGroupPriority(TickGroup);
+			TickFunc.Owner							= this;
+			TickFunc.TickPass						= TickPass;
+			TickFunc.SetTickFunctionEnable(TickFunc.bStartWithTickEnabled);
+			TickFunc.RegisterTickFunction(InWorld->PersistentLevel);
+			if (iTickPass > 0)
+			{
+				TickFunc.AddPrerequisite(ComponentPool, TickFunctions[TickGroup][iTickPass - 1]);
+			}
+		}
+	}
 
 	//Ideally we'd do this here but it's too early in the init process and the world does not have a Scene yet.
 	//Possibly a later hook we can use.
@@ -642,30 +658,44 @@ FNiagaraSystemSimulationRef FNiagaraWorldManager::GetSystemSimulation(ETickingGr
 		ActualTickGroup = DemotedTickGroup == ActualTickGroup ? 0 : DemotedTickGroup;
 	}
 
-	FNiagaraSystemSimulationRef* SimPtr = SystemSimulations[ActualTickGroup].Find(System);
+	const bool bCanOverlapTickGroups = System->AsyncWorkCanOverlapTickGroups();
+	const ENiagaraWorldManagerTickPass TickPass = bCanOverlapTickGroups || bUseTickPasses == false ? ENiagaraWorldManagerTickPass::Overlapping : ENiagaraWorldManagerTickPass::NoneOverlapping;
+	FNiagaraSystemSimulationRef* SimPtr = SystemSimulations[ActualTickGroup][int(TickPass)].Find(System);
 	if (SimPtr != nullptr)
 	{
 		return *SimPtr;
 	}
 	
 	FNiagaraSystemSimulationRef Sim = MakeShared<FNiagaraSystemSimulation, ESPMode::ThreadSafe>();
-	SystemSimulations[ActualTickGroup].Add(System, Sim);
+	SystemSimulations[ActualTickGroup][int(TickPass)].Add(System, Sim);
 	Sim->Init(System, World, false, TickGroup);
 
-	//If this system doesn't allow async work to overlap TGs then we must ensure our Tick task is performed in it's correct TG.
-	//The async work for this system can then properly be chained to the tick task so that everything completes on time.
-	//Most systems most of the time will no need this and we'll clear this requirement as soon as all systems no longer need it.
-	//TODO: This should go away when we move over to the new task graph system and rejig our dependency tracking.
-	if(!System->AsyncWorkCanOverlapTickGroups())
+	// Old path which will block simulation at tick boundaries
+	if (bUseTickPasses == false)
 	{
-		TickFunctions[ActualTickGroup].EndTickGroup = (ETickingGroup)ActualTickGroup;
+		//If this system doesn't allow async work to overlap TGs then we must ensure our Tick task is performed in it's correct TG.
+		//The async work for this system can then properly be chained to the tick task so that everything completes on time.
+		//Most systems most of the time will no need this and we'll clear this requirement as soon as all systems no longer need it.
+		//TODO: This should go away when we move over to the new task graph system and rejig our dependency tracking.
+		if(!bCanOverlapTickGroups)
+		{
+			TickFunctions[ActualTickGroup][int(TickPass)].EndTickGroup = (ETickingGroup)ActualTickGroup;
+		}
+	}
+	// New path which will only block none overlapping simulations are tick boundaries
+	else
+	{
+		// Ensure tick function is running
+		if (TickFunctions[ActualTickGroup][int(TickPass)].IsTickFunctionEnabled() == false )
+		{
+			TickFunctions[ActualTickGroup][int(TickPass)].SetTickFunctionEnable(true);
+		}
 	}
 
 #if WITH_EDITOR
 	if (!SystemPostChangeDelegateHandles.Contains(System))
 	{
-		SystemPostChangeDelegateHandles.Emplace(System,
-			System->OnSystemPostEditChange().AddRaw(this, &FNiagaraWorldManager::OnSystemPostChange));
+		SystemPostChangeDelegateHandles.Emplace(System, System->OnSystemPostEditChange().AddRaw(this, &FNiagaraWorldManager::OnSystemPostChange));
 	}
 #endif
 
@@ -676,17 +706,23 @@ void FNiagaraWorldManager::DestroySystemSimulation(UNiagaraSystem* System)
 {
 	for ( int TG=0; TG < NiagaraNumTickGroups; ++TG )
 	{
-		FNiagaraSystemSimulationRef* Simulation = SystemSimulations[TG].Find(System);
-		if (Simulation != nullptr)
+		for (int iTickPass=0; iTickPass < int(ENiagaraWorldManagerTickPass::Num); ++iTickPass)
 		{
-			SimulationsWithPostActorWork.Remove(*Simulation);
-			SimulationsWithEndOfFrameWait.Remove(*Simulation);
+			FNiagaraSystemSimulationRef* Simulation = SystemSimulations[TG][iTickPass].Find(System);
+			if (Simulation != nullptr)
+			{
+				SimulationsWithPostActorWork.Remove(*Simulation);
+				SimulationsWithEndOfFrameWait.Remove(*Simulation);
 
-			(*Simulation)->Destroy();
-			SystemSimulations[TG].Remove(System);
+				(*Simulation)->Destroy();
+				SystemSimulations[TG][iTickPass].Remove(System);
+			}
 		}
 	}
-	ComponentPool->RemoveComponentsBySystem(System);
+	if (ComponentPool)
+	{
+		ComponentPool->RemoveComponentsBySystem(System);
+	}
 
 #if WITH_EDITOR
 	if (FDelegateHandle* Handle = SystemPostChangeDelegateHandles.Find(System))
@@ -729,7 +765,10 @@ void FNiagaraWorldManager::OnComputeDispatchInterfaceDestroyed_Internal(FNiagara
 void FNiagaraWorldManager::OnWorldBeginTearDown()
 {
 	bIsTearingDown = true;
-	ComponentPool->Cleanup(World);
+	if (ComponentPool)
+	{
+		ComponentPool->Cleanup(World);
+	}
 	DataChannelManager->Cleanup();
 }
 
@@ -738,17 +777,23 @@ void FNiagaraWorldManager::OnWorldCleanup(bool bSessionEnded, bool bCleanupResou
 	bIsCleaningUp = true;
 
 	DeferredMethods.ExecuteAndClear();
-	ComponentPool->Cleanup(World);
+	if (ComponentPool)
+	{
+		ComponentPool->Cleanup(World);
+	}
 
 	DataChannelManager->Cleanup();
 
 	for (int TG = 0; TG < NiagaraNumTickGroups; ++TG)
 	{
-		for (TPair<UNiagaraSystem*, FNiagaraSystemSimulationRef>& SimPair : SystemSimulations[TG])
+		for (int iTickPass = 0; iTickPass < int(ENiagaraWorldManagerTickPass::Num); ++iTickPass)
 		{
-			SimPair.Value->Destroy();
+			for (TPair<UNiagaraSystem*, FNiagaraSystemSimulationRef>& SimPair : SystemSimulations[TG][iTickPass])
+			{
+				SimPair.Value->Destroy();
+			}
+			SystemSimulations[TG][iTickPass].Empty();
 		}
-		SystemSimulations[TG].Empty();
 	}
 	CleanupParameterCollections();
 
@@ -776,7 +821,10 @@ void FNiagaraWorldManager::OnWorldCleanup(bool bSessionEnded, bool bCleanupResou
 
 void FNiagaraWorldManager::OnPostWorldCleanup(bool bSessionEnded, bool bCleanupResources)
 {
-	ComponentPool->Cleanup(World);
+	if (ComponentPool)
+	{
+		ComponentPool->Cleanup(World);
+	}
 }
 
 void FNiagaraWorldManager::PreGarbageCollect()
@@ -784,15 +832,10 @@ void FNiagaraWorldManager::PreGarbageCollect()
 	if (GNiagaraWaitOnPreGC)
 	{
 		SCOPE_CYCLE_COUNTER(STAT_NiagaraWorldManWaitPreGC);
+
 		// We must wait for system simulation & instance async ticks to complete before garbage collection can start
 		// The reason for this is that our async ticks could be referencing GC objects, i.e. skel meshes, etc, and we don't want them to become unreachable while we are potentially using them
-		for (int TG = 0; TG < NiagaraNumTickGroups; ++TG)
-		{
-			for (TPair<UNiagaraSystem*, FNiagaraSystemSimulationRef>& SimPair : SystemSimulations[TG])
-			{
-				SimPair.Value->WaitForInstancesTickComplete();
-			}
-		}
+		WaitForAsyncWork();
 	}
 	
 	for (auto It = ScalabilityManagers.CreateIterator(); It; ++It)
@@ -815,9 +858,15 @@ void FNiagaraWorldManager::PreGarbageCollect()
 
 void FNiagaraWorldManager::PostReachabilityAnalysis()
 {
+	// Post garbage collection we must mark parameter stores with UObjects dirty to ensure any objects which are nullptr are updated in the various parameter stores.
+	// We must also mark the component render data as dirty to ensure any material references in renderers are updated as they could also have become nullptr.
 	for (TObjectIterator<UNiagaraComponent> ComponentIt; ComponentIt; ++ComponentIt)
 	{
 		ComponentIt->GetOverrideParameters().MarkUObjectsDirty();
+		if (ComponentIt->GetOverrideParameters().GetUObjects().Num() > 0)
+		{
+			ComponentIt->MarkRenderStateDirty();
+		}
 	}
 }
 
@@ -887,13 +936,12 @@ UNiagaraDataChannelHandler* FNiagaraWorldManager::FindDataChannelHandler(const U
 
 void FNiagaraWorldManager::WaitForAsyncWork()
 {
-	for (int TG = 0; TG < NiagaraNumTickGroups; ++TG)
-	{
-		for (TPair<UNiagaraSystem*, FNiagaraSystemSimulationRef>& SimPair : SystemSimulations[TG])
+	ForAllSystemSimulations(
+		[](FNiagaraSystemSimulation& SystemSimulation)
 		{
-			SimPair.Value->WaitForInstancesTickComplete();
+			SystemSimulation.WaitForInstancesTickComplete();
 		}
-	}
+	);
 }
 
 void FNiagaraWorldManager::OnWorldInit(UWorld* World, const UWorld::InitializationValues IVS)
@@ -972,17 +1020,6 @@ void FNiagaraWorldManager::OnWorldBeginTearDown(UWorld* World)
 			WorldMan->OnWorldBeginTearDown();
 		}		
 	}
-// 	FNiagaraWorldManager** Manager = WorldManagers.Find(World);
-// 	if (Manager)
-// 	{
-// 		delete (*Manager);
-// 		WorldManagers.Remove(World);
-// 	}
-// 	FNiagaraWorldManager** Manager = WorldManagers.Find(World);
-// 	if (Manager)
-// 	{
-// 		Manager->SystemSimulations
-// 	}
 }
 
 void FNiagaraWorldManager::OnComputeDispatchInterfaceDestroyed(FNiagaraGpuComputeDispatchInterface* InComputeDispatchInterface)
@@ -1103,6 +1140,12 @@ void FNiagaraWorldManager::PostActorTick(float DeltaSeconds)
 	// - Instances that were spawned and we need to ensure the async tick is complete
 	if (SimulationsWithPostActorWork.Num() > 0)
 	{
+		// Tick Parameter Collections to ensure they are up to date
+		if (NiagaraWorldManagerInternal::GTickParameterCollectionsOncePerFrame == false)
+		{
+			TickParameterCollections();
+		}
+
 		// Ensure completion of all systems
 		for (int32 i = 0; i < SimulationsWithPostActorWork.Num(); ++i)
 		{
@@ -1318,7 +1361,7 @@ bool FNiagaraWorldManager::PrepareCachedViewInfo(const APlayerController* Player
 	return false;
 }
 
-void FNiagaraWorldManager::Tick(ETickingGroup TickGroup, float DeltaSeconds, ELevelTick TickType, ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent)
+void FNiagaraWorldManager::Tick(ENiagaraWorldManagerTickPass TickPass, ETickingGroup TickGroup, float DeltaSeconds, const FGraphEventRef& MyCompletionGraphEvent)
 {
 	check(TickGroup >= NiagaraFirstTickGroup && TickGroup <= NiagaraLastTickGroup);
 
@@ -1327,12 +1370,52 @@ void FNiagaraWorldManager::Tick(ETickingGroup TickGroup, float DeltaSeconds, ELe
 	SCOPE_CYCLE_COUNTER(STAT_NiagaraWorldManTick);
 	SCOPE_CYCLE_COUNTER(STAT_NiagaraOverview_GT);
 
+	// Modify playback rate
+	DeltaSeconds *= DebugPlaybackRate;
+
+	// Determine what work needs to run
+	const int ActualTickGroup = NiagaraWorldManagerInternal::GetNiagaraTickGroup(TickGroup);
+	const FNiagaraWorldManagerTickFunction& NonOverlappingTickFunction = TickFunctions[ActualTickGroup][int(ENiagaraWorldManagerTickPass::NoneOverlapping)];
+	const bool bIsFirstPass = TickPass == ENiagaraWorldManagerTickPass::First || NonOverlappingTickFunction.IsTickFunctionEnabled() == false;
+	const bool bIsLastPass = TickPass == ENiagaraWorldManagerTickPass::Last || NonOverlappingTickFunction.IsTickFunctionEnabled() == false;
+
+	// Execute work at the start of each tick group
+	if (bIsFirstPass)
+	{
+		ExecutePreTickWork(TickGroup, DeltaSeconds);
+	}
+
+	// If we are in paused don't do anything
+	if (DebugPlaybackMode == ENiagaraDebugPlaybackMode::Paused)
+	{
+		return;
+	}
+
+	// Tick generated data (First tick pass only)
+	if (bIsFirstPass)
+	{
+		CSV_SCOPED_TIMING_STAT(Particles, CoreSystems_NiagaraDIGeneratedData);
+		for (auto& GeneratedData : DIGeneratedData)
+		{
+			GeneratedData.Value->Tick(TickGroup, DeltaSeconds);
+		}
+	}
+
+	// Execute simulations for this tick group
+	ExecuteSimulations(TickPass, TickGroup, DeltaSeconds, MyCompletionGraphEvent);
+
+	// Execute work at the end of each tick group
+	if (bIsLastPass)
+	{
+		ExecutePostTickWork(TickGroup, DeltaSeconds);
+	}
+}
+
+void FNiagaraWorldManager::ExecutePreTickWork(ETickingGroup TickGroup, float DeltaSeconds)
+{
 	// Execute any global and local deferred functions
 	NiagaraWorldManagerInternal::ExecuteGlobalDeferredCallbacks();
 	DeferredMethods.ExecuteAndClear();
-
-	// Modify playback rate
-	DeltaSeconds *= DebugPlaybackRate;
 
 	//Tick DataChannel Manager.
 	DataChannelManager->Tick(DeltaSeconds, TickGroup);
@@ -1437,39 +1520,34 @@ void FNiagaraWorldManager::Tick(ETickingGroup TickGroup, float DeltaSeconds, ELe
 
 		TickParameterCollections();
 	}
-
-	// If we are in paused don't do anything
-	if ( DebugPlaybackMode == ENiagaraDebugPlaybackMode::Paused )
+	else
 	{
-		return;
-	}
-
-	// Tick generated data
-	{
-		CSV_SCOPED_TIMING_STAT(Particles, CoreSystems_NiagaraDIGeneratedData);
-		for (auto& GeneratedData : DIGeneratedData)
+		// Tick Parameter Collections to ensure they are up to date
+		if (NiagaraWorldManagerInternal::GTickParameterCollectionsOncePerFrame == false)
 		{
-			GeneratedData.Value->Tick(TickGroup, DeltaSeconds);
+			TickParameterCollections();
 		}
 	}
+}
 
+void FNiagaraWorldManager::ExecuteSimulations(ENiagaraWorldManagerTickPass TickPass, ETickingGroup TickGroup, float DeltaSeconds, const FGraphEventRef& MyCompletionGraphEvent)
+{
 	// Now tick all system instances. 
 	const int ActualTickGroup = NiagaraWorldManagerInternal::GetNiagaraTickGroup(TickGroup);
 
 	ActiveNiagaraTickGroup = ActualTickGroup;
 
-	const bool bKillUniqueSims = GNiagaraWorldManagerKillUniqueSims;
-	bool bTickFunctionCanOverlapTickGroups = GNiagaraAllowAsyncWorkToEndOfFrame != 0;
-	for (auto SimIt=SystemSimulations[ActualTickGroup].CreateIterator(); SimIt; ++SimIt)
+	bool bHasSimulationsInTickPass = false;
+	bool bCanOverlapTickGroups = true;
+	for (auto SimIt=SystemSimulations[ActualTickGroup][int(TickPass)].CreateIterator(); SimIt; ++SimIt)
 	{
 		FNiagaraSystemSimulation* Sim = &SimIt.Value().Get();
 
-		const bool bUniqueKill = bKillUniqueSims && SimIt.Value().IsUnique();
-		if (!bUniqueKill && Sim->IsValid())
+		if (!SimIt.Value().IsUnique() && Sim->IsValid())
 		{
+			bHasSimulationsInTickPass = true;
 			Sim->Tick_GameThread(DeltaSeconds, MyCompletionGraphEvent);
-
-			bTickFunctionCanOverlapTickGroups &= Sim->GetSystem()->AsyncWorkCanOverlapTickGroups();
+			bCanOverlapTickGroups &= Sim->GetSystem()->AsyncWorkCanOverlapTickGroups();
 		}
 		else
 		{
@@ -1478,21 +1556,39 @@ void FNiagaraWorldManager::Tick(ETickingGroup TickGroup, float DeltaSeconds, ELe
 		}
 	}
 
-	//If all systems in this TG can overlap their async work then we can allow the tick as a whole to run until last demotable.
-	//When adding new system sims to this tick group we can change this.
-	//Any systems needing their async work to complete must have this Tick function finish inside this TG so that we can properly complete our async work before the TG finishes.
-	if(bTickFunctionCanOverlapTickGroups)
+	// New path that uses different tick passes for overlapping / non overlapping work
+	if (bUseTickPasses)
 	{
-		//Set here but this wont take effect until next tick.
-		TickFunctions[ActualTickGroup].EndTickGroup = TG_LastDemotable;
+		// Should we disable the none overlapping tick function from running?
+		if (TickPass == ENiagaraWorldManagerTickPass::NoneOverlapping && !bHasSimulationsInTickPass)
+		{
+			FNiagaraWorldManagerTickFunction& NonOverlappingTickFunction = TickFunctions[ActualTickGroup][int(ENiagaraWorldManagerTickPass::NoneOverlapping)];
+			NonOverlappingTickFunction.SetTickFunctionEnable(false);
+		}
 	}
+	// Old tick path which modifies the end tick group which can cause stalls
 	else
 	{
-		TickFunctions[ActualTickGroup].EndTickGroup = (ETickingGroup)ActualTickGroup;
+		//If all systems in this TG can overlap their async work then we can allow the tick as a whole to run until last demotable.
+		//When adding new system sims to this tick group we can change this.
+		//Any systems needing their async work to complete must have this Tick function finish inside this TG so that we can properly complete our async work before the TG finishes.
+		if ( bCanOverlapTickGroups )
+		{
+			//Set here but this wont take effect until next tick.
+			TickFunctions[ActualTickGroup][int(TickPass)].EndTickGroup = TG_LastDemotable;
+		}
+		else
+		{
+			TickFunctions[ActualTickGroup][int(TickPass)].EndTickGroup = (ETickingGroup)ActualTickGroup;
+		}
 	}
 
-	ActiveNiagaraTickGroup = -1;
 
+	ActiveNiagaraTickGroup = -1;
+}
+
+void FNiagaraWorldManager::ExecutePostTickWork(ETickingGroup TickGroup, float DeltaSeconds)
+{
 	//We update scalability managers here so that any new systems can be culled or setup with other scalability based parameters correctly for their spawn.
 	UpdateScalabilityManagers(DeltaSeconds, true);
 
@@ -1511,31 +1607,44 @@ void FNiagaraWorldManager::Tick(ETickingGroup TickGroup, float DeltaSeconds, ELe
 	}
 }
 
-void FNiagaraWorldManager::DumpDetails(FOutputDevice& Ar)
+void FNiagaraWorldManager::DumpDetails(FOutputDevice& Ar, bool bDetailed)
 {
-	Ar.Logf(TEXT("=== FNiagaraWorldManager Dumping Detailed Information"));
+	Ar.Logf(TEXT("=== FNiagaraWorldManager Dumping Information"));
 
-	static const UEnum* TickingGroupEnum = FindObjectChecked<UEnum>(nullptr, TEXT("/Script/Engine.ETickingGroup"));
-
+	const UEnum* TickingGroupEnum = StaticEnum<ETickingGroup>();
 	for ( int TG=0; TG < NiagaraNumTickGroups; ++TG )
 	{
-		if (SystemSimulations[TG].Num() == 0 )
+		TStringBuilder<8> TickStateString;
+		int32 TotalSimulations = 0;
+		for (int iTickPass=0; iTickPass < int(ENiagaraWorldManagerTickPass::Num); ++iTickPass)
 		{
-			continue;
+			TickStateString.Append(TickFunctions[TG][iTickPass].IsTickFunctionEnabled() ? TEXT("X") : TEXT("."));
+			TotalSimulations += SystemSimulations[TG][iTickPass].Num();
 		}
 
-		Ar.Logf(TEXT("TickingGroup %s"), *TickingGroupEnum->GetNameStringByIndex(TG + NiagaraFirstTickGroup));
+		Ar.Logf(
+			TEXT("%-20s | TickState(%s) | %d Simulations"),
+			*TickingGroupEnum->GetNameStringByIndex(TG + NiagaraFirstTickGroup),
+			TickStateString.ToString(),
+			TotalSimulations
+		);
 
-		for (TPair<UNiagaraSystem*, FNiagaraSystemSimulationRef>& SystemSim : SystemSimulations[TG])
+		if (bDetailed)
 		{
-			FNiagaraSystemSimulation* Sim = &SystemSim.Value.Get();
-			if ( !Sim->IsValid() )
+			for (int iTickPass = 0; iTickPass < int(ENiagaraWorldManagerTickPass::Num); ++iTickPass)
 			{
-				continue;
-			}
+				for (TPair<UNiagaraSystem*, FNiagaraSystemSimulationRef>& SystemSim : SystemSimulations[TG][iTickPass])
+				{
+					FNiagaraSystemSimulation* Sim = &SystemSim.Value.Get();
+					if (!Sim->IsValid())
+					{
+						continue;
+					}
 
-			Ar.Logf(TEXT("\tSimulation %s"), *Sim->GetSystem()->GetFullName());
-			Sim->DumpTickInfo(Ar);
+					Ar.Logf(TEXT("\tSimulation %s"), *Sim->GetSystem()->GetFullName());
+					Sim->DumpTickInfo(Ar);
+				}
+			}
 		}
 	}
 }
@@ -1613,6 +1722,10 @@ void FNiagaraWorldManager::UpdateScalabilityManagers(float DeltaSeconds, bool bN
 	SCOPE_CYCLE_COUNTER(STAT_UpdateScalabilityManagers);
 	CSV_SCOPED_TIMING_STAT(Particles, CoreSystems_NiagaraUpdateScalabilityManagers);
 
+#if DO_CHECK
+	TGuardValue<bool> GuardScalabilityManagersLocked(bScalabilityManagersLocked, true);
+#endif
+
 	for (auto& Pair : ScalabilityManagers)
 	{
 		FNiagaraScalabilityManager& ScalabilityMan = Pair.Value;
@@ -1644,6 +1757,9 @@ void FNiagaraWorldManager::RegisterWithScalabilityManager(UNiagaraComponent* Com
 
 		if (!ScalabilityManager)
 		{
+		#if DO_CHECK
+			ensureMsgf(bScalabilityManagersLocked == false, TEXT("ScalabilityManagers modified while iterating, by Component (%s) System (%s)"), *GetNameSafe(Component), *GetNameSafe(Component ? Component->GetAsset() : nullptr));
+		#endif
 			ScalabilityManager = &ScalabilityManagers.Add(EffectType);
 			ScalabilityManager->EffectType = EffectType;
 		}
@@ -2158,7 +2274,7 @@ void FNiagaraWorldManager::PrimePoolForAllWorlds(UNiagaraSystem* System)
 
 void FNiagaraWorldManager::PrimePoolForAllSystems()
 {
-	if (GNigaraAllowPrimedPools && HasActiveWorld() && World->IsGameWorld())
+	if (GNigaraAllowPrimedPools && HasActiveWorld() && World->IsGameWorld() && ComponentPool)
 	{
 		//Prime the pool for all currently loaded systems.
 		for (TObjectIterator<UNiagaraSystem> It; It; ++It)
@@ -2174,11 +2290,21 @@ void FNiagaraWorldManager::PrimePoolForAllSystems()
 
 void FNiagaraWorldManager::PrimePool(UNiagaraSystem* System)
 {
-	if (GNigaraAllowPrimedPools && HasActiveWorld() && World->IsGameWorld())
+	if (GNigaraAllowPrimedPools && HasActiveWorld() && World->IsGameWorld() && ComponentPool)
 	{
 		ComponentPool->PrimePool(System, World);
 	}
 }
+
+#if WITH_NIAGARA_DEBUGGER
+void FNiagaraWorldManager::AddDebugHUDMessage(FName Key, const FNiagaraDebugMessage& Message)
+{
+	if(NiagaraDebugHud)
+	{
+		NiagaraDebugHud->AddMessage(Key, Message);
+	}
+}
+#endif
 
 void FNiagaraWorldManager::FlushComputeAndDeferredQueues(bool bWaitForGPU)
 {
@@ -2280,7 +2406,10 @@ bool FNiagaraWorldManager::IsComponentLocalPlayerLinked(const USceneComponent* I
 void FNiagaraWorldManager::SetTickGroupPriority(const int32 NiagaraTickGroupIndex, const bool bHighPriority)
 {
 	check ((NiagaraTickGroupIndex >= 0) && (NiagaraTickGroupIndex < NiagaraNumTickGroups));
-	TickFunctions[NiagaraTickGroupIndex].SetPriorityIncludingPrerequisites(bHighPriority);
+	for ( int iTickPass=0; iTickPass < int(ENiagaraWorldManagerTickPass::Num); ++iTickPass)
+	{
+		TickFunctions[NiagaraTickGroupIndex][iTickPass].SetPriorityIncludingPrerequisites(bHighPriority);
+	}
 }
 
 #if DEBUG_SCALABILITY_STATE

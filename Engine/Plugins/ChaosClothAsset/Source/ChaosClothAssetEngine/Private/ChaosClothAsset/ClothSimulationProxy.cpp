@@ -44,6 +44,11 @@ namespace UE::Chaos::ClothAsset
 	float DeltaTimeDecay = 0.03;
 	FAutoConsoleVariableRef CVarDeltaTimeDecay(TEXT("p.ChaosClothAsset.DeltaTimeDecay"), DeltaTimeDecay, TEXT("Delta Time smoothing decay (1 = no smoothing)"));
 
+	bool bEnableAsyncClothInitialization = false;
+	FAutoConsoleVariableRef CVarEnableAsyncClothInitialization(TEXT("p.ChaosClothAsset.EnableAsyncClothInitialization"), bEnableAsyncClothInitialization, TEXT("Enable asynchronous cloth proxy initialization"));
+	bool bWaitForAsyncClothInitialization = true;
+	FAutoConsoleVariableRef CVarWaitForAsyncClothInitialization(TEXT("p.ChaosClothAsset.WaitForAsyncClothInitialization"), bWaitForAsyncClothInitialization, TEXT("When asynchronous cloth proxy initialization is enabled, wait for initialization to complete to start up cloth simulation. Otherwise, cloth simulation will be disabled until initialization has completed."));
+
 	static FAutoConsoleTaskPriority CPrio_ClothSimulationProxyParallelTask(
 		TEXT("TaskGraph.TaskPriorities.ClothSimulationProxyParallelTask"),
 		TEXT("Task and thread priority for the cloth simulation proxy."),
@@ -54,8 +59,15 @@ namespace UE::Chaos::ClothAsset
 	class FClothSimulationProxyParallelTask
 	{
 	public:
-		FClothSimulationProxyParallelTask(FClothSimulationProxy& InClothSimulationProxy)
+		enum struct EType : uint8
+		{
+			Tick = 0,
+			Initialization
+		};
+
+		FClothSimulationProxyParallelTask(FClothSimulationProxy& InClothSimulationProxy, EType InType = EType::Tick)
 			: ClothSimulationProxy(InClothSimulationProxy)
+			, Type(InType)
 		{
 		}
 
@@ -85,12 +97,21 @@ namespace UE::Chaos::ClothAsset
 			FScopeCycleCounterUObject ContextScope(ClothSimulationProxy.ClothComponent.GetSkinnedAsset());
 			SCOPE_CYCLE_COUNTER(STAT_ClothTotalTime);
 			CSV_SCOPED_TIMING_STAT(Animation, Cloth);
-
-			ClothSimulationProxy.Tick();
+			switch (Type)
+			{
+			case EType::Initialization:
+				ClothSimulationProxy.ExecuteInitialization();
+				break;
+			case EType::Tick:
+			default:
+				ClothSimulationProxy.Tick();
+				break;
+			}
 		}
 
 	private:
 		FClothSimulationProxy& ClothSimulationProxy;
+		EType Type = EType::Tick;
 	};
 
 	FClothSimulationProxy::FClothSimulationProxy(const UChaosClothComponent& InClothComponent)
@@ -101,12 +122,49 @@ namespace UE::Chaos::ClothAsset
 		, Visualization(nullptr)
 		, MaxDeltaTime(UPhysicsSettings::Get()->MaxPhysicsDeltaTime)
 	{
+	}
+
+	FClothSimulationProxy::~FClothSimulationProxy()
+	{
+		WaitForParallelInitialization_GameThread();
+		CompleteParallelSimulation_GameThread();
+	}
+
+	void FClothSimulationProxy::PostConstructor()
+	{
+		PostConstructorInternal(bEnableAsyncClothInitialization);
+	}
+
+	void FClothSimulationProxy::PostConstructorInternal(bool bAsyncInitialization)
+	{
+		BeginInitialization_GameThread();
+		if (bAsyncInitialization)
+		{
+			ParallelInitializationTask = TGraphTask<FClothSimulationProxyParallelTask>::CreateTask(nullptr, ENamedThreads::GameThread).ConstructAndDispatchWhenReady(*this, FClothSimulationProxyParallelTask::EType::Initialization);
+			// Note: Complete Initialization will be handled when the parallel task completes.
+		}
+		else
+		{
+			ExecuteInitialization();
+			CompleteInitialization_GameThread();
+		}
+	}
+
+	void FClothSimulationProxy::BeginInitialization_GameThread()
+	{
+		LLM_SCOPE_BYNAME(TEXT("Physics/Cloth"));
 		using namespace ::Chaos;
 
 		check(IsInGameThread());
 
+		// Reset all simulation arrays
+		Configs.Reset();
+		Meshes.Reset();
+		Colliders.Reset();
+		Cloths.Reset();
+
 		// Create solver config simulation thread object first. Need to know which solver type we're creating.
-		const int32 SolverConfigIndex = Configs.Emplace(MakeUnique<FClothingSimulationConfig>(ClothComponent.GetPropertyCollections()));  // TODO: Use a separate solver config for outfits
+		const int32 SolverConfigIndex = Configs.Emplace(MakeUnique<FClothingSimulationConfig>(ClothComponent.GetSolverPropertyCollections()));
 
 		// Use new SoftsEvolution, not PBDEvolution.
 		constexpr bool bUseLegacySolver = false;
@@ -128,150 +186,250 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		Solver->SetLocalSpaceRotation((FQuat)ClothSimulationContext->ComponentTransform.GetRotation());
 
 		// Create mesh simulation thread object
-		const UChaosClothAsset* const ClothAsset = ClothComponent.GetClothAsset();
-		if (!ClothAsset)
+		const UChaosClothAssetBase* const Asset = ClothComponent.GetAsset();
+		if (!Asset)
 		{
 			return;
 		}
-		ClothSimulationModel = ClothAsset->GetClothSimulationModel();
-		check(ClothSimulationModel.IsValid());
+		const FReferenceSkeleton* const ReferenceSkeleton = &Asset->GetRefSkeleton();
+		
+		for (int32 ModelIndex = 0; ModelIndex < Asset->GetNumClothSimulationModels(); ++ModelIndex)
+		{
+			const TSharedPtr<const FChaosClothSimulationModel>& ClothSimulationModel = Asset->GetClothSimulationModel(ModelIndex);
 
-		FString DebugName;
+			FString DebugName;
 #if !UE_BUILD_SHIPPING
-		DebugName = ClothComponent.GetOwner() ?
-			FString::Format(TEXT("{0}|{1}"), { ClothComponent.GetOwner()->GetActorNameOrLabel(), ClothComponent.GetName() }) :
-			ClothComponent.GetName();
+			DebugName = ClothComponent.GetOwner() ?
+				FString::Format(TEXT("{0}|{1}"), { ClothComponent.GetOwner()->GetActorNameOrLabel(), ClothComponent.GetName() }) :
+				ClothComponent.GetName();
 #endif
-		const int32 MeshIndex = Meshes.Emplace(MakeUnique<FClothSimulationMesh>(*ClothSimulationModel, *ClothSimulationContext, DebugName));
+			const int32 MeshIndex = Meshes.Emplace(MakeUnique<FClothSimulationMesh>(*ClothSimulationModel, *ClothSimulationContext, Asset->GetCollections(ModelIndex), DebugName));
 
-		// Create collider simulation thread object
-		const FReferenceSkeleton* const ReferenceSkeleton = &ClothAsset->GetRefSkeleton();
-		const int32 ColliderIndex = Colliders.Emplace(MakeUnique<FClothingSimulationCollider>(ClothComponent.GetPhysicsAsset(), ReferenceSkeleton));
-		Colliders[ColliderIndex]->SetCollisionData(&CollisionSourcesProxy->GetCollisionData());
+			// Create collider simulation thread object
+			const int32 ColliderIndex = Colliders.Emplace(MakeUnique<FClothingSimulationCollider>(Asset->GetPhysicsAssetForModel(ModelIndex), ReferenceSkeleton));
+			Colliders[ColliderIndex]->SetCollisionData(&CollisionSourcesProxy->GetCollisionData());
 
-		// Create cloth config simulation thread object
-		const int32 ClothConfigIndex = Configs.Emplace(MakeUnique<FClothingSimulationConfig>(ClothComponent.GetPropertyCollections()));
+			// Create cloth config simulation thread object
+			const int32 ClothConfigIndex = Configs.Emplace(MakeUnique<FClothingSimulationConfig>(ClothComponent.GetPropertyCollections(ModelIndex)));
 
-		// Create cloth simulation thread object
-		constexpr uint32 GroupId = 0;
+			// Create cloth simulation thread object
+			const int32 ClothIndex = Cloths.Emplace(MakeUnique<FClothingSimulationCloth>(
+				Configs[ClothConfigIndex].Get(),
+				Meshes[MeshIndex].Get(),
+				ColliderIndex != INDEX_NONE ? TArray<FClothingSimulationCollider*>({ Colliders[ColliderIndex].Get() }) : TArray<FClothingSimulationCollider*>(),
+				ModelIndex));
+		}
+	}
 
-		const int32 ClothIndex = Cloths.Emplace(MakeUnique<FClothingSimulationCloth>(
-			Configs[ClothConfigIndex].Get(),
-			Meshes[MeshIndex].Get(),
-			ColliderIndex != INDEX_NONE ? TArray<FClothingSimulationCollider*>({ Colliders[ColliderIndex].Get() }) : TArray<FClothingSimulationCollider*>(),
-			GroupId));
-
-		Solver->AddCloth(Cloths[ClothIndex].Get());
-		Cloths[ClothIndex]->Reset();
+	void FClothSimulationProxy::ExecuteInitialization()
+	{
+		LLM_SCOPE_BYNAME(TEXT("Physics/Cloth"));
+		int32 LocalNumCloths = 0;
+		int32 LocalNumKinematicParticles = 0;
+		int32 LocalNumDynamicParticles = 0;
+		for (TUniquePtr<::Chaos::FClothingSimulationCloth>& Cloth : Cloths)
+		{
+			Solver->AddCloth(Cloth.Get());
+			Cloth->Reset();
+			++LocalNumCloths;
+			LocalNumKinematicParticles += Cloth->GetNumActiveKinematicParticles();
+			LocalNumDynamicParticles += Cloth->GetNumActiveDynamicParticles();
+		}
 
 		// Update cloth stats
-		NumCloths = 1;
-		NumKinematicParticles = Cloths[ClothIndex]->GetNumActiveKinematicParticles();
-		NumDynamicParticles = Cloths[ClothIndex]->GetNumActiveDynamicParticles();
+		NumCloths = LocalNumCloths;
+		NumKinematicParticles = LocalNumKinematicParticles;
+		NumDynamicParticles = LocalNumDynamicParticles;
+	}
+
+	void FClothSimulationProxy::WaitForParallelInitialization_GameThread()
+	{
+		check(IsInGameThread());
+		using namespace ::Chaos;
+		if (IsValidRef(ParallelInitializationTask))
+		{
+			TRACE_CPUPROFILER_EVENT_SCOPE(STAT_ClothSimulationProxy_CompleteInitialization);
+			CSV_SCOPED_SET_WAIT_STAT(Cloth);
+
+			FTaskGraphInterface::Get().WaitUntilTaskCompletes(ParallelInitializationTask, ENamedThreads::GameThread);
+
+			// No longer need this task, it has completed
+			ParallelInitializationTask.SafeRelease();
+		}
+	}
+
+	void FClothSimulationProxy::CompleteInitialization_GameThread()
+	{
+		check(IsInGameThread());
+		using namespace ::Chaos;
+
+		WaitForParallelInitialization_GameThread();
 
 		// Set start pose (update the context, then the solver without advancing the simulation)
+		constexpr Softs::FSolverReal NoAdvanceDt = 0.f;
 		ClothSimulationContext->Fill(ClothComponent, NoAdvanceDt, MaxDeltaTime);
 		Solver->Update((Softs::FSolverReal)ClothSimulationContext->DeltaTime);
-	}
-
-	FClothSimulationProxy::~FClothSimulationProxy()
-	{
-		CompleteParallelSimulation_GameThread();
-	}
-	
-	void FClothSimulationProxy::PreSolveProxy(const float DeltaTime)
-	{
-		SetupSimulationData(DeltaTime);
+		bIsInitialized = true;
 	}
 
 	bool FClothSimulationProxy::SetupSimulationData(float DeltaTime)
 	{
+		PreProcess_GameThread(DeltaTime);
+		PreSimulate_GameThread(DeltaTime);
+		PostProcess_GameThread();
+		return bIsSimulating;
+	}
+
+	void FClothSimulationProxy::PreProcess_GameThread(float DeltaTime, bool bForceWaitForInitialization)
+	{
 		SCOPE_CYCLE_COUNTER(STAT_ClothSimulationProxy_TickGame);
 
-		// Fill a new context, note the context is also needed when the simulation is suspended
-		constexpr bool bIsInitializationFalse = false;
-		FillSimulationContext(DeltaTime, bIsInitializationFalse);
-
-		// Check that the render mesh current LOD isn't just fully skinned
-		const int32 LodIndex = ClothSimulationContext->LodIndex;
-		const UChaosClothAsset* const ClothAsset = ClothComponent.GetClothAsset();
-		if (!ClothAsset ||
-			!ClothAsset->GetResourceForRendering() ||
-			!ClothAsset->GetResourceForRendering()->LODRenderData.IsValidIndex(LodIndex) ||
-			!ClothAsset->GetResourceForRendering()->LODRenderData[LodIndex].HasClothData())
+		// Set bIsSimulating to its default value, this will be changed in PreSimulate_GameThread if the simulation ever runs
+		bIsSimulating = false;
+		bIsPreProcessed = false;
+		if (IsValidRef(ParallelInitializationTask))
 		{
-			return false; // Not Simulating
+			if (!bForceWaitForInitialization && !bWaitForAsyncClothInitialization && !ParallelInitializationTask->IsComplete())
+			{
+				return;
+			}
+			CompleteInitialization_GameThread();
 		}
+
+		PreProcess_Internal(DeltaTime);
+	}
+
+	void FClothSimulationProxy::PreProcess_Internal(float DeltaTime)
+	{
+		check(bIsInitialized);
+
+		bIsPreProcessed = true;
+
+		// Fill a new context, note the context is also needed when the simulation is suspended or playing back the cache
+		constexpr bool bIsInitializationFalse = false;
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		FillSimulationContext(DeltaTime, bIsInitializationFalse);
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		// Check whether the solver should be enabled for caching purpose
-		const bool bShouldEnableSolver = ShouldEnableSolver(Solver->GetEnableSolver());
+		const bool bShouldEnableSolver = ShouldEnableSolver(Solver->GetEnableSolver());  // Note: needs to be called after filling the context
 		Solver->SetEnableSolver(bShouldEnableSolver);
 
-		// Prepare the solver task
-		const bool bUseCache = ClothSimulationContext->CacheData.HasData();
-		const bool bCreateParallelTask = (DeltaTime > 0.f && !ClothComponent.IsSimulationSuspended()) || bUseCache;
-		if (bCreateParallelTask)
+		// If a cache is provided, then read it now in the Tick function
+		if (!bShouldEnableSolver && ClothSimulationContext->CacheData.HasData())
 		{
-			if (bShouldEnableSolver)
-			{
-				// Update the config properties
-				InitializeConfigs();
-
-				// Update world forces
-				if (UWorld* const World = ClothComponent.GetWorld())
-				{
-					if (UPhysicsFieldComponent* const PhysicsField = World->PhysicsField)
-					{
-						const FBox BoundingBox = CalculateBounds_AnyThread().GetBox().TransformBy(ClothComponent.GetComponentTransform());
-
-						PhysicsField->FillTransientCommands(false, BoundingBox, Solver->GetTime(), Solver->GetPerSolverField().GetTransientCommands());
-						PhysicsField->FillPersistentCommands(false, BoundingBox, Solver->GetTime(), Solver->GetPerSolverField().GetPersistentCommands());
-					}
-				}
-
-				// Update external collision sources
-				CollisionSourcesProxy->ExtractCollisionData();
-			}
-
-			return true;  // Simulating
+			// Tick with the solver disabled to read the sim from the cache, the simulation won't be called
+			Tick();
 		}
-
-		// It still needs to write back to the GT cache as the context has changed
-		UpdateClothLODs();
-		if (ClothComponent.IsSimulationEnabled())
-		{
-			WriteSimulationData();
-		}
-		else
-		{
-			CurrentSimulationData.Reset();
-		}
-
-		return false;  // Not simulating
 	}
 
 	bool FClothSimulationProxy::PreSimulate_GameThread(float DeltaTime)
 	{
 		SCOPE_CYCLE_COUNTER(STAT_ClothSimulationProxy_TickGame);
 
-		const bool bIsSimulating = SetupSimulationData(DeltaTime);
-		if(bIsSimulating && ClothSimulationContext->CacheData.HasData())
+		if (!bIsPreProcessed)
 		{
-			// Start the the cloth simulation thread only when reading cache
-			ParallelTask = TGraphTask<FClothSimulationProxyParallelTask>::CreateTask(nullptr, ENamedThreads::GameThread).ConstructAndDispatchWhenReady(*this);
+			return false;
 		}
+
+		// Check if it is playing the cache back
+		const bool bIsSolverEnabled = Solver->GetEnableSolver();
+		if (!bIsSolverEnabled && ClothSimulationContext->CacheData.HasData())
+		{
+			return false;
+		}
+
+		// Check that the render mesh current LOD isn't just fully skinned
+		const int32 LodIndex = ClothSimulationContext->LodIndex;
+		const UChaosClothAssetBase* const Asset = ClothComponent.GetAsset();
+		if (!Asset ||
+			!Asset->GetResourceForRendering() ||
+			!Asset->GetResourceForRendering()->LODRenderData.IsValidIndex(LodIndex) ||
+			!Asset->GetResourceForRendering()->LODRenderData[LodIndex].HasClothData())
+		{
+			return false;
+		}
+
+		// Check whether there some actual simulation needs to happen
+		bIsSimulating = (DeltaTime > 0.f && !ClothComponent.IsSimulationSuspended() && bIsSolverEnabled);
+		if (!bIsSimulating)
+		{
+			return false;
+		}
+
+		// Update the config properties
+		InitializeConfigs();
+
+		// Update world forces
+		if (UWorld* const World = ClothComponent.GetWorld())
+		{
+			if (UPhysicsFieldComponent* const PhysicsField = World->PhysicsField)
+			{
+				const FBox BoundingBox = CalculateBounds_AnyThread().GetBox().TransformBy(ClothComponent.GetComponentTransform());
+
+				PhysicsField->FillTransientCommands(false, BoundingBox, Solver->GetTime(), Solver->GetPerSolverField().GetTransientCommands());
+				PhysicsField->FillPersistentCommands(false, BoundingBox, Solver->GetTime(), Solver->GetPerSolverField().GetPersistentCommands());
+			}
+		}
+
+		// Update external collision sources
+		CollisionSourcesProxy->ExtractCollisionData();
+
 		return bIsSimulating;
+	}
+
+	void FClothSimulationProxy::PostSimulate_GameThread()
+	{
+		if (bIsSimulating)
+		{
+			WriteSimulationData();
+		}
+	}
+
+	void FClothSimulationProxy::PostProcess_GameThread()
+	{
+		if (!bIsPreProcessed)
+		{
+			CurrentSimulationData.Reset();
+			return;
+		}
+		if (!bIsSimulating)
+		{
+			// Take care of the LOD switching, as the simulation won't do it
+			UpdateClothLODs();
+
+			// If the simulation is enabled, then it is suspended or reading from cache and the simulation data still needs updating (transforms and LODs)
+			if (ClothComponent.IsSimulationEnabled())
+			{
+				WriteSimulationData();
+			}
+			else
+			{
+				CurrentSimulationData.Reset();
+			}
+		}
 	}
 
 	bool FClothSimulationProxy::Tick_GameThread(float DeltaTime)
 	{
 		SCOPE_CYCLE_COUNTER(STAT_ClothSimulationProxy_TickGame);
 
-		const bool bIsSimulating = SetupSimulationData(DeltaTime);
-		if(bIsSimulating)
+		PreProcess_GameThread(DeltaTime);
+		PreSimulate_GameThread(DeltaTime);
+
+		if (bIsSimulating)
 		{
 			// Start the the cloth simulation thread
 			ParallelTask = TGraphTask<FClothSimulationProxyParallelTask>::CreateTask(nullptr, ENamedThreads::GameThread).ConstructAndDispatchWhenReady(*this);
+
+			// Note: Post simulate and post process will be handled when the parallel task completes
+		}
+		else
+		{
+			// The post simulate doesn't do much right now, but better still call it for completion in case it one day does
+			PostSimulate_GameThread();
+			// The post process only happens when there isn't any simulation
+			PostProcess_GameThread();
 		}
 		return bIsSimulating;
 	}
@@ -279,6 +437,11 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	void FClothSimulationProxy::Tick()
 	{
 		using namespace ::Chaos;
+
+		if (!bIsPreProcessed)
+		{
+			return;
+		}
 
 		TRACE_CPUPROFILER_EVENT_SCOPE(FClothSimulationProxy_TickPhysics);
 		SCOPE_CYCLE_COUNTER(STAT_ClothSimulationProxy_TickPhysics);
@@ -391,6 +554,9 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		static const TConsoleVariableData<bool>* const DebugDrawSelfIntersectionCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawSelfIntersection"));
 		static const TConsoleVariableData<bool>* const DebugDrawParticleIndicesCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawParticleIndices"));
 		static const TConsoleVariableData<bool>* const DebugDrawElementIndicesCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawElementIndices"));
+		static const TConsoleVariableData<bool>* const DebugDrawClothClothConstraintsCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawClothClothConstraints"));
+		static const TConsoleVariableData<bool>* const DebugDrawTeleportResetCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawTeleportReset"));
+		static const TConsoleVariableData<bool>* const DebugDrawExtremlyDeformedEdgesCVar = IConsoleManager::Get().FindTConsoleVariableDataBool(TEXT("p.ChaosCloth.DebugDrawExtremlyDeformedEdges"));
 
 		if (DebugDrawLocalSpaceCVar && DebugDrawLocalSpaceCVar->GetValueOnAnyThread()) { Visualization->DrawLocalSpace(); }
 		if (DebugDrawBoundsCVar && DebugDrawBoundsCVar->GetValueOnAnyThread()) { Visualization->DrawBounds(); }
@@ -414,6 +580,18 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		if (DebugDrawSelfIntersectionCVar && DebugDrawSelfIntersectionCVar->GetValueOnAnyThread()) { Visualization->DrawSelfIntersection(); }
 		if (DebugDrawParticleIndicesCVar && DebugDrawParticleIndicesCVar->GetValueOnAnyThread()) { Visualization->DrawParticleIndices(); }
 		if (DebugDrawElementIndicesCVar && DebugDrawElementIndicesCVar->GetValueOnAnyThread()) { Visualization->DrawElementIndices(); }
+		if (DebugDrawClothClothConstraintsCVar && DebugDrawClothClothConstraintsCVar->GetValueOnAnyThread())
+		{
+			Visualization->DrawClothClothConstraints();
+		}
+		if (DebugDrawTeleportResetCVar  && DebugDrawTeleportResetCVar->GetValueOnAnyThread())
+		{
+			Visualization->DrawTeleportReset();
+		}
+		if (DebugDrawExtremlyDeformedEdgesCVar && DebugDrawExtremlyDeformedEdgesCVar->GetValueOnAnyThread())
+		{
+			Visualization->DrawExtremlyDeformedEdges();
+		}
 #endif  // #if CHAOS_DEBUG_DRAW
 	}
 
@@ -433,13 +611,16 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			ParallelTask.SafeRelease();
 
 			// Write back to the GT cache
-			WriteSimulationData();
+			PostSimulate_GameThread();
+			PostProcess_GameThread();
 		}
 	}
 
 	void FClothSimulationProxy::UpdateClothLODs()
 	{
 		using namespace ::Chaos;
+		check(!IsValidRef(ParallelInitializationTask));
+		check(bIsPreProcessed);
 
 		bool bAnyLODsChanged = false;
 		for (const TUniquePtr<FClothingSimulationCloth>& Cloth : Cloths)
@@ -472,6 +653,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	void FClothSimulationProxy::WriteSimulationData()
 	{
 		using namespace ::Chaos;
+		check(!IsValidRef(ParallelInitializationTask));
+		check(bIsPreProcessed);
 
 		CSV_SCOPED_TIMING_STAT(Animation, Cloth);
 		TRACE_CPUPROFILER_EVENT_SCOPE(FClothSimulationProxy_WriteSimulationData);
@@ -598,7 +781,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		// This is called during EndOfFrameUpdates, usually in a parallel-for loop. We need to be sure that
 		// the cloth task (if there is one) is complete, but it cannot be waited for here. See OnPreEndOfFrameUpdateSync
 		// which is called just before EOF updates and is where we would have waited for the cloth task.
-		if (!IsValidRef(ParallelTask) || ParallelTask->IsComplete())
+		if (bIsPreProcessed && (!IsValidRef(ParallelTask) || ParallelTask->IsComplete()))
 		{
 			return CurrentSimulationData;
 		}
@@ -611,7 +794,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		SCOPE_CYCLE_COUNTER(STAT_ClothSimulationProxy_CalculateBounds);
 
 		check(Solver);
-		if (!IsValidRef(ParallelTask) || ParallelTask->IsComplete())
+		if (bIsPreProcessed && (!IsValidRef(ParallelTask) || ParallelTask->IsComplete()))
 		{
 			FBoxSphereBounds Bounds = Solver->CalculateBounds();
 
@@ -635,11 +818,13 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	void FClothSimulationProxy::InitializeConfigs()
 	{
 		// Replace physics thread's configs with the game thread's configs
-		for (const TUniquePtr<::Chaos::FClothingSimulationConfig>& Config : Configs)
+		for (int32 ConfigIndex = 0; ConfigIndex < Configs.Num(); ++ConfigIndex)
 		{
-			Config->Initialize(ClothComponent.GetPropertyCollections());  // TODO: Outfit and multi-cloths/solver config update
+			const int32 ModelIndex = ConfigIndex - 1;
+			Configs[ConfigIndex]->Initialize(ModelIndex < 0 ?
+				ClothComponent.GetSolverPropertyCollections() :  // Config 0 is the solver config
+				ClothComponent.GetPropertyCollections(ModelIndex));
 		}
-		// TODO: separate solver config lod from cloth component
 		Solver->SetSolverLOD(ClothSimulationContext->LodIndex);
 	}
 

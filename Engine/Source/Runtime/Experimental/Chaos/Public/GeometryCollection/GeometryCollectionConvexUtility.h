@@ -3,18 +3,15 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "GeometryCollection/ManagedArrayAccessor.h"
 #include "GeometryCollection/ManagedArrayCollection.h"
 #include "Chaos/ImplicitFwd.h"
+#include "CompGeom/ConvexDecomposition3.h"
 
 #include "GeometryCollectionConvexUtility.generated.h"
 
 class FGeometryCollection;
 
-namespace UE::Geometry
-{
-	class FSphereCovering;
-	struct FNegativeSpaceSampleSettings;
-}
 
 UENUM()
 enum class EConvexOverlapRemoval : int32
@@ -40,13 +37,25 @@ enum class EGenerateConvexMethod : uint8
 	IntersectExternalWithComputed
 };
 
-UENUM()
+// Controls which bones are allowed to merge their convex hulls
+UENUM(meta=(DisplayName="Allow Convex Bone Merge Method"))
 enum class EAllowConvexMergeMethod : uint8
 {
-	// Only allow merging convex hulls that are in proximity
-	ByProximity,
+	// Only allow merging convex hulls of bones that are in proximity
+	ByProximity UMETA(DisplayName = "By Bone Proximity"),
 	// Allow any pair of convex hulls to merge
 	Any
+};
+
+// Controls which individual convex hulls are considered for merges
+UENUM()
+enum class EConvexHullProximityFilter : uint8
+{
+	// Do not require convex hull geometry to be in proximity to merge
+	// Note: May still use bone proximity to limit possible merges in the cluster merge case, via the Allow Convex Bone Merge Method options
+	None,
+	// Only consider convex hull merges if their bounding boxes are in proximity
+	BoundingBox
 };
 
 namespace UE::GeometryCollectionConvexUtility
@@ -124,7 +133,14 @@ public:
 		int32 ConvexCount = 4;
 		double ErrorToleranceInCm = 0.0;
 		bool bUseExternalCollisionIfAvailable = true;
+		// Option to apply the same hull merging settings to leaf hulls
+		bool bAllowMergingLeafHulls = false;
+		// How to allow merges between hulls on different bones
 		EAllowConvexMergeMethod AllowMergesMethod = EAllowConvexMergeMethod::ByProximity;
+		// How to filter by proximity for all merges (including within bones)
+		EConvexHullProximityFilter ProximityFilter = EConvexHullProximityFilter::None;
+		float ProximityDistanceThreshold = 0.1f;
+
 		UE::Geometry::FSphereCovering* EmptySpace = nullptr;
 	};
 
@@ -142,6 +158,9 @@ public:
 
 		// Optional settings to compute targeted empty space per-bone
 		UE::Geometry::FNegativeSpaceSampleSettings* ComputeEmptySpacePerBoneSettings = nullptr;
+
+		EConvexHullProximityFilter ProximityFilter = EConvexHullProximityFilter::None;
+		float ProximityDistanceThreshold = 0.1f;
 	};
 	// Merge convex hulls that are currently on each (selected) transform. If convex hulls are not present, does nothing.
 	// @params OptionalSphereCoveringOut		If non-null, will be filled with spheres from all used sphere covering.
@@ -160,24 +179,17 @@ public:
 	// Settings to control convex decompositions. Note the default values are set to *not* perform any decomposition
 	struct FConvexDecompositionSettings
 	{
-		FConvexDecompositionSettings() :
-			MinGeoVolumeToDecompose(0.f),
-			MaxGeoToHullVolumeRatioToDecompose(1.f),
-			MaxHullsPerGeometry(1),
-			ErrorTolerance(0.f),
-			MinThicknessTolerance(0.f),
-			NumAdditionalSplits(4)
-		{}
+		FConvexDecompositionSettings() = default;
 
 		///
 		/// These settings are filters that control whether convex decomposition is performed
 		///
 		
 		// If greater than zero, the minimum geometry volume to consider for convex decomposition
-		float MinGeoVolumeToDecompose;
+		float MinGeoVolumeToDecompose = 0.f;
 
 		// If the geo volume / hull volume ratio is greater than this, do not consider convex decomposition
-		float MaxGeoToHullVolumeRatioToDecompose;
+		float MaxGeoToHullVolumeRatioToDecompose = 1.f;
 
 
 		///
@@ -185,17 +197,33 @@ public:
 		///
 		
 		// If > 0, specify the maximum number of convex hulls to create.  Hull merges will be attempted until this number of hulls remains, or no merges are possible.
-		int32 MaxHullsPerGeometry;
+		int32 MaxHullsPerGeometry = 1;
 
 		// Stop splitting when hulls have error less than this (expressed in cm; will be cubed for volumetric error). Overrides NumOutputHulls if non-zero.
-		float ErrorTolerance;
+		float ErrorTolerance = 0.f;
 
 		// Optionally specify a minimum thickness (in cm) for convex parts; parts below this thickness will always be merged away. Will merge hulls with greater error than ErrorTolerance when needed.
-		float MinThicknessTolerance;
+		float MinThicknessTolerance = 0.f;
 
 		// How far to go beyond the target number of hulls for initial decomposition (before merges) -- larger values will require more computation but can find better convex decompositions
-		int32 NumAdditionalSplits;
+		int32 NumAdditionalSplits = 4;
 
+		// How much to thicken a hull on failure to construct -- to allow 3D decomposition of planar or degenerate meshes and parts-of-meshes
+		//~ Note Chaos::FConvex has its own process to thicken hulls that are smaller than .1 units across (specified by Chaos::TriQuadPrismInflation)
+		//~ Applying some smaller thickening earlier in the decomposition process just allows degenerate parts to make it through the decomposition.
+		float ThickenHullOnFailure = UE_KINDA_SMALL_NUMBER;
+
+		/** Whether to use a sphere cover to define negative space that should not be covered by convex hulls */
+		bool bProtectNegativeSpace = false;
+
+		/** When protecting negative space, only look for space that is connected out to the convex hull. This removes inaccessable internal negative space from consideration. */
+		bool bOnlyConnectedToHull = true;
+
+		/** Amount of space to leave between convex hulls and protected negative space */
+		float NegativeSpaceTolerance = 2.0f;
+
+		/** Spheres smaller than this are not included in the negative space */
+		float NegativeSpaceMinRadius = 10.0f;
 	};
 
 	// Settings to control how convex hulls are generated for rigid/leaf nodes, from the geometry and/or imported collision shapes
@@ -222,18 +250,41 @@ public:
 		// Note: It seems more logical for this setting to be true, but we expose it as an option because in some special cases the results when it was false were preferred
 		bool bComputeIntersectionsBeforeHull = true;
 	};
+
+	// Computed sphere covering, and optional associated transform/bone
+	struct FSphereCoveringInfo
+	{
+		FTransform Transform = FTransform::Identity;
+		int32 SourceBoneIndex = INDEX_NONE;
+		UE::Geometry::FSphereCovering SphereCovering;
+	};
 	
-	static CHAOS_API void GenerateLeafConvexHulls(FGeometryCollection& Collection, bool bRestrictToSelection, const TArrayView<const int32> TransformSubset, const FLeafConvexHullSettings& Settings);
+	static CHAOS_API void GenerateLeafConvexHulls(
+		FGeometryCollection& Collection, bool bRestrictToSelection, 
+		const TArrayView<const int32> TransformSubset, const FLeafConvexHullSettings& Settings,
+		TArray<FSphereCoveringInfo>* OutComputedNavigableSpheres = nullptr
+	);
 
 	/** Returns the convex hull of the vertices contained in the specified geometry. */
 	static CHAOS_API Chaos::FConvexPtr GetConvexHull(const FGeometryCollection* GeometryCollection, int32 GeometryIndex);
 
 	UE_DEPRECATED(5.4, "Please Use GetConvexHull instead.")
-	static CHAOS_API TUniquePtr<Chaos::FConvex> FindConvexHull(const FGeometryCollection* GeometryCollection, int32 GeometryIndex)
+	static TUniquePtr<Chaos::FConvex> FindConvexHull(const FGeometryCollection* GeometryCollection, int32 GeometryIndex)
 	{
 		check(false);
 		return nullptr;
 	}
+
+	/** 
+	 * Copy convex hulls on the specified transforms from a source collection to the collection 
+	 * @param GeometryCollection The collection to copy convex hulls to
+	 * @param TransformIndices The transforms on the GeometryCollection to update w/ copied convex hulls. Must be same length as SourceTransformIndices array.
+	 * @param SourceCollection The collection to copy convex hulls from
+	 * @param SourceTransformIndices The transforms on the SourceCollection to copy from. Must be same length as TransformIndices array.
+	 * @param bSkipIfEmpty Whether to skip copying from transforms that have no convex hulls
+	 */
+	static CHAOS_API bool CopyConvexHulls(FManagedArrayCollection& Collection, const TArray<int32>& TransformIndices,
+		const FManagedArrayCollection& SourceCollection, const TArray<int32>& SourceTransformIndices, bool bSkipIfEmpty = false);
 
 	/** Delete the convex hulls pointed at by the transform indices provided. */
 	static CHAOS_API void RemoveConvexHulls(FManagedArrayCollection* GeometryCollection, const TArray<int32>& TransformsToClearHullsFrom);
@@ -283,7 +334,8 @@ public:
 	static CHAOS_API UE::GeometryCollectionConvexUtility::FConvexHulls ComputeLeafHulls(FGeometryCollection* GeometryCollection, const TArray<FTransform>& GlobalTransformArray, double SimplificationDistanceThreshold = 0.0, double OverlapRemovalShrinkPercent = 0.0,
 		TFunction<bool(int32)> SkipBoneFn = nullptr, const FConvexDecompositionSettings* OptionalDecompositionSettings = nullptr,
 		const TArray<FTransformedConvex>* OptionalIntersectConvexHulls = nullptr,
-		const TArray<TSet<int32>>* OptionalTransformToIntersectHulls = nullptr);
+		const TArray<TSet<int32>>* OptionalTransformToIntersectHulls = nullptr,
+		TArray<FGeometryCollectionConvexUtility::FSphereCoveringInfo>* OutComputedNavigableSpheres = nullptr);
 
 	// generate a list of convex out of a hierarchy of implciit shapes
 	// suported shapes are scaled / transformed implicits as well as Boxes, convexes, spheres and capsules

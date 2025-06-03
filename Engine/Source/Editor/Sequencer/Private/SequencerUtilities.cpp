@@ -201,12 +201,15 @@ void FSequencerUtilities::PopulateTimeWarpSubMenu(FMenuBuilder& MenuBuilder, TFu
 		const UClass* IconClass = FClassIconFinder::GetIconClassForAssetData(AssetData);
 		const UClass* Class     = Cast<const UClass>(AssetData.FastGetAsset());
 
-		MenuBuilder.AddMenuEntry(
-			Class ? Class->GetDisplayNameText() : FText::FromName(ClassPath.GetAssetName()),
-			Class ? Class->GetToolTipText()     : FText(),
-			FSlateIconFinder::FindIconForClass(IconClass),
-			FUIAction(FExecuteAction::CreateLambda(HandleTimeWarpSelection, ClassPath))
-		);
+		if (!Class->HasMetaData("Hidden"))
+		{
+			MenuBuilder.AddMenuEntry(
+				Class ? Class->GetDisplayNameText() : FText::FromName(ClassPath.GetAssetName()),
+				Class ? Class->GetToolTipText()     : FText(),
+				FSlateIconFinder::FindIconForClass(IconClass),
+				FUIAction(FExecuteAction::CreateLambda(HandleTimeWarpSelection, ClassPath))
+			);
+		}
 	}
 
 	MenuBuilder.EndSection();
@@ -311,8 +314,8 @@ void FSequencerUtilities::PopulateMenu_CreateNewSection(FMenuBuilder& MenuBuilde
 	
 	auto CreateNewSection = [Track, InSequencer, RowIndex](EMovieSceneBlendType BlendType)
 	{
-		TSharedPtr<ISequencer> Sequencer = InSequencer.Pin();
-		if (!Sequencer.IsValid())
+		TSharedPtr<ISequencer> Sequencer = InSequencer.IsValid() ? InSequencer.Pin() : nullptr;
+		if (!Sequencer)
 		{
 			return;
 		}
@@ -1618,7 +1621,7 @@ FMovieScenePossessable* FSequencerUtilities::ConvertToCustomBinding(TSharedRef<I
 	{
 		Sequencer->GetSpawnRegister().DestroySpawnedObject(BindingGuid, Sequencer->GetFocusedTemplateID(), Sequencer->GetSharedPlaybackState(), BindingIndex);
 	}
-	else if (bConvertFromPossessable)
+	else if (bConvertFromPossessable && NewCustomBinding->WillSpawnObject(Sequencer->GetSharedPlaybackState()))
 	{
 		// We have an old possessable to destroy
 		Sequencer->GetSpawnRegister().HandleConvertPossessableToSpawnable(ObjectToConvert, *Sequencer, TransformData);
@@ -1664,7 +1667,7 @@ void ExportObjectsToText(const TArray<UObject*>& ObjectsToExport, FString& Expor
 		UObject* ThisOuter = ObjectToExport->GetOuter();
 		if (LastOuter != nullptr && ThisOuter != LastOuter)
 		{
-			UE_LOG(LogSequencer, Warning, TEXT("Cannot copy objects from different outers. Only copying from %s"), *LastOuter->GetName());
+			UE_LOG(LogSequencer, Error, TEXT("Cannot copy objects from different outers. Only copying from %s"), *LastOuter->GetName());
 			continue;
 		}
 		LastOuter = ThisOuter;
@@ -1705,6 +1708,61 @@ void FSequencerUtilities::CopyFolders(const TArray<UMovieSceneFolder*>& Folders,
 	}
 
 	ExportObjectsToText(Objects, /*out*/ ExportedText);
+}
+
+void GatherFolderContents(UMovieSceneFolder* Folder, TArray<UMovieSceneFolder*>& Folders, TArray<UMovieSceneTrack*>& Tracks, TArray<FMovieSceneBindingProxy>& Bindings)
+{
+	if (!Folder)
+	{
+		return;
+	}
+
+	Folders.AddUnique(Folder);
+
+	UMovieScene* MovieScene = CastChecked<UMovieScene>(Folder->GetOuter());
+
+	UMovieSceneSequence* Sequence = CastChecked<UMovieSceneSequence>(MovieScene->GetOuter());
+
+	for (const FGuid& ObjectBinding : Folder->GetChildObjectBindings())
+	{
+		Bindings.AddUnique(FMovieSceneBindingProxy(ObjectBinding, Sequence));
+	}
+
+	for (UMovieSceneTrack* ChildTrack : Folder->GetChildTracks())
+	{
+		Tracks.AddUnique(ChildTrack);
+	}
+
+	for (UMovieSceneFolder* ChildFolder : Folder->GetChildFolders())
+	{
+		if (ChildFolder)
+		{
+			GatherFolderContents(ChildFolder, Folders, Tracks, Bindings);
+		}
+	}
+}
+
+void FSequencerUtilities::CopyFolders(TSharedRef<ISequencer> Sequencer, const TArray<UMovieSceneFolder*>& InFolders, FString& FoldersExportedText, FString& TracksExportedText, FString& ObjectsExportedText)
+{
+	TArray<UMovieSceneFolder*> Folders;
+	TArray<UMovieSceneTrack*> Tracks;
+	TArray<FMovieSceneBindingProxy> Bindings;
+
+	for (UMovieSceneFolder* Folder : InFolders)
+	{
+		GatherFolderContents(Folder, Folders, Tracks, Bindings);
+	}
+
+	CopyTracks(Tracks, Folders, TracksExportedText);
+	CopyBindings(Sequencer, Bindings, Folders, ObjectsExportedText);
+
+	TArray<UObject*> Objects;
+	for (UMovieSceneFolder* Folder : Folders)
+	{
+		Objects.Add(Folder);
+	}
+
+	ExportObjectsToText(Objects, /*out*/ FoldersExportedText);
 }
 
 class FFolderObjectTextFactory : public FCustomizableTextObjectFactory
@@ -2159,6 +2217,12 @@ bool FSequencerUtilities::PasteSections(const FString& TextToImport, FMovieScene
 	for (int32 Index = 0; Index < PasteSectionsParams.Tracks.Num(); ++Index)
 	{
 		UMovieSceneTrack* Track = PasteSectionsParams.Tracks[Index];
+		if (!Track)
+		{
+			continue;
+		}
+
+		const bool bAllowOverlap = Track->SupportsMultipleRows() || Track->GetSupportedBlendTypes().Num() > 0;
 
 		for (int32 SectionIndex = 0; SectionIndex < ImportedSections.Num(); ++SectionIndex)
 		{
@@ -2168,9 +2232,21 @@ bool FSequencerUtilities::PasteSections(const FString& TextToImport, FMovieScene
 				continue;
 			}
 
-			int32 RowIndex = SectionIndex < PasteSectionsParams.TrackRowIndices.Num() ? PasteSectionsParams.TrackRowIndices[SectionIndex] : Section->GetRowIndex();
+			int32 RowIndex = Section->GetRowIndex();
 
-			SectionIndicesImported.AddUnique(SectionIndex);
+			// If there is only 1 track to paste onto, paste the sections all onto the that track's row index
+			if (PasteSectionsParams.TrackRowIndices.Num() == 1)
+			{
+				RowIndex = PasteSectionsParams.TrackRowIndices[0];
+			}
+			// Otherwise if pasting onto multiple track rows, paste onto the same row index as the copied section
+			else if (Index < PasteSectionsParams.TrackRowIndices.Num())
+			{
+				if (PasteSectionsParams.TrackRowIndices[Index] != Section->GetRowIndex())
+				{
+					continue;
+				}
+			}
 
 			Track->Modify();
 
@@ -2195,6 +2271,17 @@ bool FSequencerUtilities::PasteSections(const FString& TextToImport, FMovieScene
 				Section->MoveSection(NewStartFrame - Section->GetInclusiveStartFrame());
 			}
 
+			if (!bAllowOverlap)
+			{
+				if (Section->OverlapsWithSections(Track->GetAllSections()))
+				{
+					Track->RemoveSection(*Section);
+					UE_LOG(LogSequencer, Error, TEXT("Could not paste section because it overlaps with existing sections and this track type does not allow overlaps"));
+					continue;
+				}
+			}
+
+			SectionIndicesImported.AddUnique(SectionIndex);
 			OutSections.Add(Section);
 		}
 
@@ -2206,6 +2293,11 @@ bool FSequencerUtilities::PasteSections(const FString& TextToImport, FMovieScene
 			int32 MaxAvailableRowIndex = -1;
 			for (UMovieSceneSection* Section : OutSections)
 			{
+				if (!Track->SupportsType(Section->GetClass()))
+				{
+					continue;
+				}
+
 				if (MovieSceneToolHelpers::OverlapsSection(Track, Section, OutSections))
 				{
 					int32 AvailableRowIndex = MovieSceneToolHelpers::FindAvailableRowIndex(Track, Section, OutSections);
@@ -2222,23 +2314,10 @@ bool FSequencerUtilities::PasteSections(const FString& TextToImport, FMovieScene
 			}
 		}
 
-		// Regenerate for pasting onto the next track 
-		ImportedSections.Empty();
-		ImportedTracks.Empty();
-
-		ImportTracksFromText(TextToImport, ImportedTracks);
-
-		for (UMovieSceneCopyableTrack* CopyableTrack : ImportedTracks)
+		// Remove sections that were pasted so that they aren't pasted again to another track
+		for (UMovieSceneSection* OutSection : OutSections)
 		{
-			for (UMovieSceneSection* CopyableSection : CopyableTrack->Track->GetAllSections())
-			{
-				ImportedSections.Add(CopyableSection);
-			}
-		}
-
-		if (ImportedSections.Num() == 0)
-		{
-			ImportSectionsFromText(TextToImport, ImportedSections);
+			ImportedSections.Remove(OutSection);
 		}
 	}
 
@@ -2246,7 +2325,7 @@ bool FSequencerUtilities::PasteSections(const FString& TextToImport, FMovieScene
 	{
 		if (!SectionIndicesImported.Contains(SectionIndex))
 		{
-			UE_LOG(LogSequencer, Display, TEXT("Could not paste section of type %s"), *ImportedSections[SectionIndex]->GetClass()->GetName());
+			UE_LOG(LogSequencer, Error, TEXT("Could not paste section of type %s"), *ImportedSections[SectionIndex]->GetClass()->GetName());
 		}
 	}
 
@@ -2393,6 +2472,8 @@ void FSequencerUtilities::CopyBindings(TSharedRef<ISequencer> Sequencer, const T
 
 void FSequencerUtilities::CopyBindings(TSharedRef<ISequencer> Sequencer, const TArray<FMovieSceneBindingProxy>& Bindings, const TArray<UMovieSceneFolder*>& InFolders, FOutputDevice& Ar)
 {
+	UWorld* World = GCurrentLevelEditingViewportClient ? GCurrentLevelEditingViewportClient->GetWorld() : nullptr;
+
 	TArray<UMovieSceneCopyableBinding*> Objects;
 	for (const FMovieSceneBindingProxy& ObjectBinding : Bindings)
 	{
@@ -2408,12 +2489,6 @@ void FSequencerUtilities::CopyBindings(TSharedRef<ISequencer> Sequencer, const T
 		FMovieScenePossessable* Possessable = MovieScene->FindPossessable(ObjectBinding.BindingID);
 		if (Possessable)
 		{
-			UObject* ResolutionContext = FindResolutionContext(Sequencer
-				, *MovieScene->GetTypedOuter<UMovieSceneSequence>()
-				, *MovieScene
-				, Possessable->GetParent()
-				, Sequencer->GetPlaybackContext());
-
 			CopyableBinding->Possessable = *Possessable;
 
 			// Store any custom bindings
@@ -2444,7 +2519,7 @@ void FSequencerUtilities::CopyBindings(TSharedRef<ISequencer> Sequencer, const T
 					}
 					else if (UObject* RuntimeObject = MovieSceneHelpers::GetSingleBoundObject(ObjectBinding.Sequence, ObjectBinding.BindingID, Sequencer->GetSharedPlaybackState(), BindingIndex))
 					{
-						CopyableBinding->BoundObjectNames.Add(RuntimeObject->GetPathName(ResolutionContext));
+						CopyableBinding->BoundObjectNames.Add(RuntimeObject->GetPathName(World));
 					}
 					BindingIndex++;
 				}
@@ -2455,7 +2530,7 @@ void FSequencerUtilities::CopyBindings(TSharedRef<ISequencer> Sequencer, const T
 
 				for (TWeakObjectPtr<> RuntimeObject : Sequencer->FindBoundObjects(CopyableBinding->Possessable.GetGuid(), Sequencer->GetFocusedTemplateID()))
 				{
-					CopyableBinding->BoundObjectNames.Add(RuntimeObject->GetPathName(ResolutionContext));
+					CopyableBinding->BoundObjectNames.Add(RuntimeObject->GetPathName(World));
 				}
 			}
 		}
@@ -2656,11 +2731,14 @@ FGuid TryCreateCustomBinding(TSharedPtr<ISequencer> Sequencer, UObject* CustomBi
 
 		for (const TSubclassOf<UMovieSceneCustomBinding>& CustomBindingType : PrioritySortedCustomBindingTypes)
 		{
-			// If 'spawnable' has been passed in, we only want to use children of UMovieSceneSpawnableBindingBase and vice versa
+			// If 'spawnable' has been passed in, we can use children of UMovieSceneSpawnableBindingBase
+			// If 'replaceable' has been passed in, we can use children of UMovieSceneReplaceableBindingBase
+			// Otherwise if neither has been passed in, we only want to use bindings that aren't children of either.
 			const bool bIsCustomSpawnableBinding = CustomBindingType->IsChildOf<UMovieSceneSpawnableBindingBase>();
 			const bool bIsCustomReplaceableBinding = CustomBindingType->IsChildOf<UMovieSceneReplaceableBindingBase>();
 			if ((bSpawnable && bIsCustomSpawnableBinding) ||
-				(bReplaceable && bIsCustomReplaceableBinding))
+				(bReplaceable && bIsCustomReplaceableBinding) ||
+				(!bSpawnable && !bReplaceable && !bIsCustomSpawnableBinding && !bIsCustomReplaceableBinding))
 			{
 				if (UMovieSceneCustomBinding* CustomBindingCDO = CustomBindingType ? CustomBindingType->GetDefaultObject<UMovieSceneCustomBinding>() : nullptr)
 				{
@@ -2735,7 +2813,7 @@ FGuid TryCreateCustomBinding(TSharedPtr<ISequencer> Sequencer, UObject* CustomBi
 				FTransformData TransformData;
 				Sequencer->GetSpawnRegister().SetupDefaultsForSpawnable(SpawnedObject, NewID, TransformData, Sequencer.ToSharedRef(), Sequencer->GetSequencerSettings());
 			}
-			Sequencer->State.Invalidate(NewID, Sequencer->GetFocusedTemplateID());
+			Sequencer->GetEvaluationState()->Invalidate(NewID, Sequencer->GetFocusedTemplateID());
 			Sequencer->ForceEvaluate();
 
 			// We don't call these events in the case bSetupDefaults is false because they may add tracks.
@@ -2950,7 +3028,7 @@ FGuid CreateGenericBinding(TSharedPtr<ISequencer> Sequencer, UMovieSceneSequence
 				BindingReferences->AddOrReplaceBinding(NewID, MoveTemp(Locator), InParams.BindingIndex);
 				if (Sequencer)
 				{
-					Sequencer->State.Invalidate(NewID, Sequencer->GetFocusedTemplateID());
+					Sequencer->GetEvaluationState()->Invalidate(NewID, Sequencer->GetFocusedTemplateID());
 				}
 			}
 			else
@@ -3087,8 +3165,12 @@ bool FSequencerUtilities::PasteBindings(const FString& TextToImport, TSharedRef<
 								{
 									if (CopyableBinding->SpawnableObjectTemplates.IsValidIndex(SpawnableBindingIndex))
 									{
-										UObject* NewObjectTemplate = StaticDuplicateObject(CopyableBinding->SpawnableObjectTemplates[SpawnableBindingIndex++], MovieScene);
-										SpawnableBinding->SetObjectTemplate(NewObjectTemplate);
+										UObject* SpawnableObjectTemplate = CopyableBinding->SpawnableObjectTemplates[SpawnableBindingIndex++];
+										if (SpawnableObjectTemplate)
+										{
+											UObject* NewObjectTemplate = StaticDuplicateObject(SpawnableObjectTemplate, MovieScene);
+											SpawnableBinding->SetObjectTemplate(NewObjectTemplate);
+										}
 									}
 
 									// If this is a preview spawnable, find the just added replaceable and link with that rather than creating a new binding
@@ -3159,16 +3241,6 @@ bool FSequencerUtilities::PasteBindings(const FString& TextToImport, TSharedRef<
 					}
 				}
 
-				// Set the parent to the pasted target only if it's not an actor
-				const UClass* PossessedObjectClass = CopyableBinding->Possessable.GetPossessedObjectClass();
-				if (PossessedObjectClass && !PossessedObjectClass->IsChildOf(AActor::StaticClass()))
-				{
-					if (TargetIndex < PasteBindingsParams.Bindings.Num())
-					{
-						Possessable->SetParent(PasteBindingsParams.Bindings[TargetIndex].BindingID, MovieScene);
-					}
-				}
-
 				// Find the objects that this pasted binding should bind to
 				TArray<UObject*> ObjectsToBind;
 
@@ -3183,7 +3255,7 @@ bool FSequencerUtilities::PasteBindings(const FString& TextToImport, TSharedRef<
 					for (TActorIterator<AActor> ActorItr(World); ActorItr; ++ActorItr)
 					{
 						AActor* Actor = *ActorItr;
-						if (Actor && CopyableBinding->BoundObjectNames.Contains(Actor->GetPathName(ResolutionContext)))
+						if (Actor && CopyableBinding->BoundObjectNames.Contains(Actor->GetPathName(World)))
 						{
 							// If this actor is already bound and we're not duplicating actors, don't bind to anything
 							if (!PasteBindingsParams.bDuplicateExistingActors && Sequencer->FindObjectId(*Actor, Sequencer->GetFocusedTemplateID()).IsValid())
@@ -3192,11 +3264,34 @@ bool FSequencerUtilities::PasteBindings(const FString& TextToImport, TSharedRef<
 							}
 
 							ObjectsToBind.Add(Actor);
-							CopyableBinding->BoundObjectNames.Remove(Actor->GetPathName(ResolutionContext));
+							CopyableBinding->BoundObjectNames.Remove(Actor->GetPathName(World));
 						}
 					}
 				}
 
+				bool bSetParent = false;
+				if (const UClass* PossessedObjectClass = CopyableBinding->Possessable.GetPossessedObjectClass())
+				{
+					if (!PossessedObjectClass->IsChildOf(AActor::StaticClass()))
+					{
+						// Attempt to set the parent to be the paste target only if the possessed object class is not an actor
+						bSetParent = true;
+					}
+				}
+				else if (ObjectsToBind.IsEmpty())
+				{
+					// Attempt to set the parent to be the paste target only if the binding does not resolve to an actor in the world.
+					bSetParent = true;
+				}
+				
+				if (bSetParent)
+				{
+					if (TargetIndex < PasteBindingsParams.Bindings.Num())
+					{
+						Possessable->SetParent(PasteBindingsParams.Bindings[TargetIndex].BindingID, MovieScene);
+					}
+				}
+				
 				if (ObjectsToBind.Num() != 0)
 				{
 					if (PasteBindingsParams.bDuplicateExistingActors)
@@ -3486,6 +3581,41 @@ bool FSequencerUtilities::PasteBindings(const FString& TextToImport, TSharedRef<
 					SpawnableParent->AddChildPossessable(PossessableGuid);
 				}
 			}
+		}
+	}
+
+	// Find all the sections that have been added and only remap bindings in those sections
+	TSet<UMovieSceneSection*> Sections;
+	for (auto BindingPasted : BindingsPasted)
+	{
+		if (FMovieSceneBinding* Binding = MovieScene->FindBinding(BindingPasted.GetObjectGuid()))
+		{
+			for (UMovieSceneTrack* Track : Binding->GetTracks())
+			{
+				for (UMovieSceneSection* Section : Track->GetAllSections())
+				{
+					Sections.Add(Section);
+				}
+			}
+		}
+	}
+
+	if (Sections.Num() != 0)
+	{
+		FMovieSceneSequenceIDRef FocusedGuid = Sequencer->GetFocusedTemplateID();
+
+		TMap<UE::MovieScene::FFixedObjectBindingID, UE::MovieScene::FFixedObjectBindingID> OldFixedToNewFixedMap;
+
+		TSharedRef<UE::MovieScene::FSharedPlaybackState> SharedPlaybackState = Sequencer->GetSharedPlaybackState();
+
+		for (TPair<FGuid, FGuid> GuidPair : OldToNewGuidMap)
+		{
+			OldFixedToNewFixedMap.Add(UE::MovieScene::FFixedObjectBindingID(GuidPair.Key, FocusedGuid), UE::MovieScene::FFixedObjectBindingID(GuidPair.Value, FocusedGuid));
+		}
+
+		for (UMovieSceneSection* Section : Sections)
+		{	
+			Section->OnBindingIDsUpdated(OldFixedToNewFixedMap, FocusedGuid, SharedPlaybackState);
 		}
 	}
 
@@ -3861,8 +3991,10 @@ FGuid FSequencerUtilities::AssignActor(TSharedRef<ISequencer> Sequencer, AActor*
 		// Replace
 		OwnerMovieScene->ReplacePossessable(OldComponentGuid, NewPossessable);
 		OwnerSequence->UnbindPossessableObjects(OldComponentGuid);
-		Sequencer->State.Invalidate(OldComponentGuid, FocusedGuid);
-		Sequencer->State.Invalidate(NewPossessable.GetGuid(), FocusedGuid);
+		
+		FMovieSceneEvaluationState* State = Sequencer->GetEvaluationState();
+		State->Invalidate(OldComponentGuid, FocusedGuid);
+		State->Invalidate(NewPossessable.GetGuid(), FocusedGuid);
 
 		NewComponentGuids.Add(NewPossessable.GetGuid());
 	};
@@ -3932,8 +4064,9 @@ FGuid FSequencerUtilities::AssignActor(TSharedRef<ISequencer> Sequencer, AActor*
 	OwnerMovieScene->ReplacePossessable(InObjectBinding, NewPossessableActor);
 	OwnerSequence->UnbindPossessableObjects(InObjectBinding);
 
-	Sequencer->State.Invalidate(InObjectBinding, Sequencer->GetFocusedTemplateID());
-	Sequencer->State.Invalidate(NewPossessableActor.GetGuid(), Sequencer->GetFocusedTemplateID());
+	FMovieSceneEvaluationState* State = Sequencer->GetEvaluationState();
+	State->Invalidate(InObjectBinding, Sequencer->GetFocusedTemplateID());
+	State->Invalidate(NewPossessableActor.GetGuid(), Sequencer->GetFocusedTemplateID());
 
 	for (const FGuid& NewComponentGuid : NewComponentGuids)
 	{
@@ -4056,6 +4189,7 @@ void FSequencerUtilities::AddObjectsToBinding(TSharedRef<ISequencer> InSequencer
 		FGuid AddedGuid = InSequencer->GetHandleToObject(ObjectToAdd, false);
 		if (AddedGuid.IsValid())
 		{
+			AddedObjects.Add(ObjectToAdd);
 			continue;
 		}
 

@@ -35,6 +35,12 @@ namespace AutomationTool.Tasks
 		public string To { get; set; }
 
 		/// <summary>
+		/// Optional pattern(s) to exclude from the copy for example, Engine/NoCopy*.txt)
+		/// </summary>
+		[TaskParameter(Optional = true, ValidationType = TaskParameterValidationType.FileSpec)]
+		public string Exclude { get; set; }
+
+		/// <summary>
 		/// Whether or not to overwrite existing files.
 		/// </summary>
 		[TaskParameter(Optional = true)]
@@ -97,12 +103,36 @@ namespace AutomationTool.Tasks
 				// Build the file mapping
 				Dictionary<FileReference, FileReference> targetFileToSourceFile = FilePattern.CreateMapping(files, ref sourcePattern, ref targetPattern);
 
+				if (!String.IsNullOrEmpty(_parameters.Exclude))
+				{
+					FileFilter excludeFilter = new FileFilter();
+					foreach (string excludeRule in SplitDelimitedList(_parameters.Exclude))
+					{
+						// use "Include" because we want to match against the files we will explicitly exclude later
+						excludeFilter.Include(excludeRule);
+					}
+
+					List<FileReference> excludedFiles = new List<FileReference>();
+					foreach (KeyValuePair<FileReference, FileReference> filePair in targetFileToSourceFile)
+					{
+						if (excludeFilter.Matches(filePair.Value.ToString()))
+						{
+							excludedFiles.Add(filePair.Key);
+						}
+					}
+
+					foreach (FileReference excludedFile in excludedFiles)
+					{
+						targetFileToSourceFile.Remove(excludedFile);
+					}
+				}
+
 				// Check we got some files
 				if (targetFileToSourceFile.Count == 0)
 				{
 					if (_parameters.ErrorIfNotFound)
 					{
-						Logger.LogError("No files found matching '{SourcePattern}'", sourcePattern);
+						throw new AutomationException("No files found matching '{0}'", sourcePattern);
 					}
 					else
 					{
@@ -128,11 +158,11 @@ namespace AutomationTool.Tasks
 			{
 				if (_parameters.ErrorIfNotFound)
 				{
-					Logger.LogError(ex, "Error while trying to create file pattern match for '{SourcePattern}', error {ExceptionString}", sourcePattern, ex.Message);
+					throw new AutomationException(ex, "Error while trying to create file pattern match for '{0}': {1}", sourcePattern, ex.Message);
 				}
 				else
 				{
-					Logger.LogInformation(ex, "Error while trying to create file pattern match for '{SourcePattern}', error {ExceptionString}", sourcePattern, ex.Message);
+					Logger.LogInformation(ex, "Error while trying to create file pattern match for '{SourcePattern}': {Message}", sourcePattern, ex.Message);
 				}
 			}
 		}
@@ -160,7 +190,7 @@ namespace AutomationTool.Tasks
 				}
 				if (filteredTargetToSourceFile.Count == 0)
 				{
-					Logger.LogWarning("All files already exist, exiting early.");
+					Logger.LogInformation("All files already exist, exiting early.");
 					return;
 				}
 				targetFileToSourceFile = filteredTargetToSourceFile;

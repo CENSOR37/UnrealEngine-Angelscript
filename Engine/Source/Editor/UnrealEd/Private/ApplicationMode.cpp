@@ -30,10 +30,8 @@ void FApplicationMode::DeactivateMode(TSharedPtr<FTabManager> InTabManager)
 {
 	// Save the layout to INI
 	check(InTabManager.IsValid());
-	if (FUnrealEdMisc::Get().IsSavingLayoutOnClosedAllowed())
-	{
-		FLayoutSaveRestore::SaveToConfig(GEditorLayoutIni, InTabManager->PersistLayout());
-	}
+	FLayoutSaveRestore::SaveToConfig(LayoutIni, InTabManager->PersistLayout());
+
 	// Unregister the tabs
 	/*
 	for (int32 Index = 0; Index < AllowableTabs.Num(); ++Index)
@@ -61,7 +59,7 @@ TSharedRef<FTabManager::FLayout> FApplicationMode::ActivateMode(TSharedPtr<FTabM
 
 	// Try loading the layout from INI
 	check(TabLayout.IsValid());
-	return FLayoutSaveRestore::LoadFromConfig(GEditorLayoutIni, TabLayout.ToSharedRef());
+	return FLayoutSaveRestore::LoadFromConfig(LayoutIni, TabLayout.ToSharedRef());
 }
 
 #undef LOCTEXT_NAMESPACE

@@ -2,7 +2,7 @@
 
 #include "Rig/IKRigProcessor.h"
 #include "Rig/IKRigDefinition.h"
-#include "Rig/Solvers/IKRigSolver.h"
+#include "Rig/Solvers/IKRigSolverBase.h"
 
 #include "Engine/SkeletalMesh.h"
 
@@ -10,22 +10,19 @@
 
 #define LOCTEXT_NAMESPACE "IKRigProcessor"
 
-UIKRigProcessor::UIKRigProcessor()
-{
-	const FName LogName = FName("IKRig_",GetUniqueID());
-	Log.SetLogTarget(LogName, LOCTEXT("IKRigLogName", "IK Rig Log"));
-}
 
-void UIKRigProcessor::Initialize(
+void FIKRigProcessor::Initialize(
 	const UIKRigDefinition* InRigAsset,
-	const USkeletalMesh* SkeletalMesh,
-	const TArray<FName>& ExcludedGoals)
+	const USkeletalMesh* InSkeletalMesh,
+	const FIKRigGoalContainer& InOptionalGoals)
 {
-	// we instantiate UObjects here which MUST be done on game thread...
-	check(IsInGameThread());
-	check(InRigAsset);
-	
 	bInitialized = false;
+	
+	// can't initialize without a rig definition
+	if (!InRigAsset)
+	{
+		return;
+	}
 
 	// bail out if we've already tried initializing with this exact version of the rig asset
 	if (bTriedToInitialize)
@@ -37,7 +34,7 @@ void UIKRigProcessor::Initialize(
 	bTriedToInitialize = true;
 
 	// copy skeleton data from the actual skeleton we want to run on
-	Skeleton.SetInputSkeleton(SkeletalMesh, InRigAsset->GetSkeleton().ExcludedBones);
+	Skeleton.SetInputSkeleton(InSkeletalMesh, InRigAsset->GetSkeleton().ExcludedBones);
 	
 	if (InRigAsset->GetSkeleton().BoneNames.IsEmpty())
 	{
@@ -47,7 +44,7 @@ void UIKRigProcessor::Initialize(
 		return;
 	}
 
-	if (!UIKRigProcessor::IsIKRigCompatibleWithSkeleton(InRigAsset, SkeletalMesh, &Log))
+	if (!FIKRigProcessor::IsIKRigCompatibleWithSkeleton(InRigAsset, InSkeletalMesh, &Log))
 	{
 		Log.LogError(FText::Format(
 			LOCTEXT("SkeletonMissingRequiredBones", "Trying to initialize IKRig, '{0}' with a Skeleton that is missing required bones. See prior warnings."),
@@ -55,54 +52,96 @@ void UIKRigProcessor::Initialize(
 		return;
 	}
 	
-	// initialize goals based on source asset
+	// initialize goal container
 	GoalContainer.Empty();
-	const TArray<UIKRigEffectorGoal*>& EffectorGoals = InRigAsset->GetGoalArray();
-	for (const UIKRigEffectorGoal* EffectorGoal : EffectorGoals)
+	if (InOptionalGoals.IsEmpty())
 	{
-		// skip excluded goals
-		if (ExcludedGoals.Contains(EffectorGoal->GoalName))
+		// use goals from IK Rig
+		const TArray<UIKRigEffectorGoal*>& EffectorGoals = InRigAsset->GetGoalArray();
+		GoalContainer.FillWithGoalArray(EffectorGoals);
+	}
+	else
+	{
+		// use the optional goals passed in
+		GoalContainer = InOptionalGoals;
+	}
+
+	// get the set of ALL required goals so we can validate that each goal is used by at least 1 solver
+	const TArray<FInstancedStruct>& AssetSolverStructs = InRigAsset->GetSolverStructs();
+	TSet<FName> AllRequiredGoals;
+	for (const FInstancedStruct& AssetSolverStruct : AssetSolverStructs)
+	{
+		const FIKRigSolverBase& AssetSolver = AssetSolverStruct.Get<FIKRigSolverBase>();
+		AssetSolver.GetRequiredGoals(AllRequiredGoals);
+	}
+
+	// generate list of excluded goals
+	// (these are goals that were not in the supplied GoalContainer but are used by at least 1 solver)
+	TSet<FName> ExcludedGoals;
+	for (FName RequiredGoalName : AllRequiredGoals)
+	{
+		const FIKRigGoal* RequiredGoal = GoalContainer.FindGoalByName(RequiredGoalName);
+		if (!RequiredGoal)
 		{
-			continue;
+			ExcludedGoals.Add(RequiredGoalName);
 		}
-		
-		// add a copy of the Goal to the container
-		GoalContainer.SetIKGoal(EffectorGoal);
+	}
+	// exclude disabled goals
+	if (!InOptionalGoals.IsEmpty())
+	{
+		for (const FIKRigGoal& InputGoal : InOptionalGoals.GetGoalArray())
+		{
+			if (!InputGoal.bEnabled)
+			{
+				ExcludedGoals.Add(InputGoal.Name);
+			}
+		}
 	}
 	
 	// initialize goal bones from asset
 	GoalBones.Reset();
-	for (const UIKRigEffectorGoal* EffectorGoal : EffectorGoals)
+	for (const FIKRigGoal& Goal : GoalContainer.GetGoalArray())
 	{
-		// skip excluded goals
-		if (ExcludedGoals.Contains(EffectorGoal->GoalName))
+		// default to using the bone name supplied by the goal
+		FName BoneNameToUse = Goal.BoneName;
+		
+		// if the goal itself didn't come with a bone name, try to find it from the asset
+		if (BoneNameToUse == NAME_None)
 		{
-			continue;
+			const TArray<UIKRigEffectorGoal*>& EffectorGoals = InRigAsset->GetGoalArray();
+			for (const UIKRigEffectorGoal* EffectorGoal : EffectorGoals)
+			{
+				if (EffectorGoal->GoalName == Goal.Name)
+				{
+					BoneNameToUse = EffectorGoal->BoneName;
+					break;
+				}
+			}
 		}
 		
 		FGoalBone NewGoalBone;
-		NewGoalBone.BoneName = EffectorGoal->BoneName;
-		NewGoalBone.BoneIndex = Skeleton.GetBoneIndexFromName(EffectorGoal->BoneName);
+		NewGoalBone.BoneName = BoneNameToUse;
+		NewGoalBone.BoneIndex = Skeleton.GetBoneIndexFromName(Goal.BoneName);
 
 		// validate that the skeleton we are trying to solve this goal on contains the bone the goal expects
 		if (NewGoalBone.BoneIndex == INDEX_NONE)
 		{
 			Log.LogError(FText::Format(
 				LOCTEXT("MissingGoalBone", "IK Rig, '{0}' has a Goal, '{1}' that references an unknown bone, '{2}'. Cannot evaluate."),
-				FText::FromString(InRigAsset->GetName()), FText::FromName(EffectorGoal->GoalName), FText::FromName(EffectorGoal->BoneName) ));
+				FText::FromString(InRigAsset->GetName()), FText::FromName(Goal.Name), FText::FromName(Goal.BoneName) ));
 			return;
 		}
 
 		// validate that there is not already a different goal, with the same name, that is using a different bone
 		// (all goals with the same name must reference the same bone within a single IK Rig)
-		if (const FGoalBone* Bone = GoalBones.Find(EffectorGoal->GoalName))
+		if (const FGoalBone* Bone = GoalBones.Find(Goal.Name))
 		{
 			if (Bone->BoneName != NewGoalBone.BoneName)
 			{
 				Log.LogError(FText::Format(
 				LOCTEXT("DuplicateGoal", "IK Rig, '{0}' has a Goal, '{1}' that references different bones in different solvers, '{2}' and '{3}'. Cannot evaluate."),
                 FText::FromString(InRigAsset->GetName()),
-                FText::FromName(EffectorGoal->GoalName),
+                FText::FromName(Goal.Name),
                 FText::FromName(Bone->BoneName), 
                 FText::FromName(NewGoalBone.BoneName)));
 				return;
@@ -110,32 +149,21 @@ void UIKRigProcessor::Initialize(
 		}
 
 		// warn if goal is not connected to any solvers
-		bool bIsGoalConnectedToAnySolver = false;
-		const TArray<UIKRigSolver*>& AssetSolvers = InRigAsset->GetSolverArray();
-		for (const UIKRigSolver* IKRigSolver : AssetSolvers)
-		{
-			if (IKRigSolver->IsGoalConnected(EffectorGoal->GoalName))
-			{
-				bIsGoalConnectedToAnySolver = true;
-			}
-		}
-		if (!bIsGoalConnectedToAnySolver)
+		if (!AllRequiredGoals.Contains(Goal.Name))
 		{
 			Log.LogWarning(FText::Format(
 				LOCTEXT("DisconnectedGoal", "IK Rig, '{0}' has a Goal, '{1}' that is not connected to any solvers. It will have no effect."),
-				FText::FromString(InRigAsset->GetName()), FText::FromName(EffectorGoal->GoalName)));
+				FText::FromString(InRigAsset->GetName()), FText::FromName(Goal.Name)));
 		}
 		
-		GoalBones.Add(EffectorGoal->GoalName, NewGoalBone);
+		GoalBones.Add(Goal.Name, NewGoalBone);
 	}
 
 	// create copies of all the solvers in the IK rig
-	const TArray<UIKRigSolver*>& AssetSolvers = InRigAsset->GetSolverArray();
-	Solvers.Reset(AssetSolvers.Num());
-	int32 SolverIndex = 0;
-	for (const UIKRigSolver* IKRigSolver : AssetSolvers)
+	Solvers.Reset(AssetSolverStructs.Num());
+	for (const FInstancedStruct& AssetSolverStruct : AssetSolverStructs)
 	{
-		if (!IKRigSolver)
+		if (!AssetSolverStruct.IsValid())
 		{
 			// this can happen if asset references deleted IK Solver type which should only happen during development (if at all)
 			Log.LogWarning(FText::Format(
@@ -144,20 +172,19 @@ void UIKRigProcessor::Initialize(
 			continue;
 		}
 
-		// create duplicate solver instance with unique name
-		const FName BaseName = FName(*(IKRigSolver->GetName() + "_SolverInstance_"));
-		const FName UniqueName = MakeUniqueObjectName(this, IKRigSolver->GetClass(), BaseName, EUniqueObjectNameOptions::GloballyUnique);
-		UIKRigSolver* Solver = DuplicateObject(IKRigSolver, this, UniqueName);
+		// copy the solver memory into the processor
+		const int32 NewSolverIndex = Solvers.Emplace(AssetSolverStruct);
+		FIKRigSolverBase* NewSolver = Solvers[NewSolverIndex].GetMutablePtr<FIKRigSolverBase>();
 
 		// remove excluded goals from the solver
-		for (const FName& ExcludedGoal : ExcludedGoals)
+		// this must be done BEFORE initializing the solver
+		for (const FName ExcludedGoalName : ExcludedGoals)
 		{
-			Solver->RemoveGoal(ExcludedGoal);
+			NewSolver->OnGoalRemoved(ExcludedGoalName);
 		}
 
 		// initialize it and store in the processor
-		Solver->Initialize(Skeleton);
-		Solvers.Add(Solver);
+		NewSolver->Initialize(Skeleton);
 	}
 
 	// validate retarget chains
@@ -169,18 +196,20 @@ void UIKRigProcessor::Initialize(
 		{
 			Log.LogWarning(FText::Format(
 				LOCTEXT("InvalidRetargetChain", "Invalid Retarget Chain: '{0}'. End bone is not a child of the start bone in Skeletal Mesh, '{1}'."),
-				FText::FromString(Chain.ChainName.ToString()), FText::FromString(SkeletalMesh->GetName())));
+				FText::FromString(Chain.ChainName.ToString()), FText::FromString(InSkeletalMesh->GetName())));
 		}
 	}
 
 	Log.LogInfo(FText::Format(
 				LOCTEXT("SuccessfulInit", "IK Rig, '{0}' ready to run on {1}."),
-				FText::FromString(InRigAsset->GetName()), FText::FromString(SkeletalMesh->GetName())));
-	
+				FText::FromString(InRigAsset->GetName()), FText::FromString(InSkeletalMesh->GetName())));
+
+	GoalContainer.bRigNeedsInitialized = false;
+	bTriedToInitialize = false;
 	bInitialized = true;
 }
 
-bool UIKRigProcessor::IsIKRigCompatibleWithSkeleton(
+bool FIKRigProcessor::IsIKRigCompatibleWithSkeleton(
 	const UIKRigDefinition* InRigAsset,
 	const FIKRigInputSkeleton& InputSkeleton,
 	const FIKRigLogger* Log)
@@ -188,16 +217,11 @@ bool UIKRigProcessor::IsIKRigCompatibleWithSkeleton(
 	// first we validate that all the required bones are in the input skeleton...
 	
 	TSet<FName> RequiredBones;
-	const TArray<UIKRigSolver*>& AssetSolvers = InRigAsset->GetSolverArray();
-	for (const UIKRigSolver* Solver : AssetSolvers)
+	const TArray<FInstancedStruct>& AssetSolverStructs = InRigAsset->GetSolverStructs();
+	for (const FInstancedStruct& AssetSolverStruct : AssetSolverStructs)
 	{
-		const FName RootBone = Solver->GetRootBone();
-		if (RootBone != NAME_None)
-		{
-			RequiredBones.Add(RootBone);
-		}
-
-		Solver->GetBonesWithSettings(RequiredBones);
+		const FIKRigSolverBase& AssetSolver = AssetSolverStruct.Get<FIKRigSolverBase>();
+		AssetSolver.GetRequiredBones(RequiredBones);
 	}
 
 	const TArray<UIKRigEffectorGoal*>& Goals = InRigAsset->GetGoalArray();
@@ -205,6 +229,9 @@ bool UIKRigProcessor::IsIKRigCompatibleWithSkeleton(
 	{
 		RequiredBones.Add(Goal->BoneName);
 	}
+
+	// strip None out (in case of lost bones in solver)
+	RequiredBones.Remove(NAME_None);
 
 	bool bAllRequiredBonesFound = true;
 	for (const FName& RequiredBone : RequiredBones)
@@ -281,63 +308,87 @@ bool UIKRigProcessor::IsIKRigCompatibleWithSkeleton(
 	return bAllParentsValid;
 }
 
-void UIKRigProcessor::SetInputPoseGlobal(const TArray<FTransform>& InGlobalBoneTransforms) 
+void FIKRigProcessor::SetInputPoseGlobal(const TArray<FTransform>& InGlobalBoneTransforms) 
 {
-	check(bInitialized);
+	if (!ensure(bInitialized))
+	{
+		return;
+	}
 	check(InGlobalBoneTransforms.Num() == Skeleton.CurrentPoseGlobal.Num());
 	Skeleton.CurrentPoseGlobal = InGlobalBoneTransforms;
 	Skeleton.UpdateAllLocalTransformFromGlobal();
 }
 
-void UIKRigProcessor::SetInputPoseToRefPose()
+void FIKRigProcessor::SetInputPoseToRefPose()
 {
-	check(bInitialized);
+	if (!ensure(bInitialized))
+	{
+		return;
+	}
+	
 	Skeleton.CurrentPoseGlobal = Skeleton.RefPoseGlobal;
 	Skeleton.UpdateAllLocalTransformFromGlobal();
 }
 
-void UIKRigProcessor::SetIKGoal(const FIKRigGoal& InGoal)
+void FIKRigProcessor::ApplyGoalsFromOtherContainer(const FIKRigGoalContainer& InGoalContainer)
 {
-	check(bInitialized);
+	for (const FIKRigGoal& InGoal : InGoalContainer.GetGoalArray())
+	{
+		SetIKGoal(InGoal);
+	}
+}
+
+void FIKRigProcessor::SetIKGoal(const FIKRigGoal& InGoal)
+{
+	if (!ensure(bInitialized))
+	{
+		return;
+	}
+
 	GoalContainer.SetIKGoal(InGoal);
 }
 
-void UIKRigProcessor::SetIKGoal(const UIKRigEffectorGoal* InGoal)
+void FIKRigProcessor::SetIKGoal(const UIKRigEffectorGoal* InGoal)
 {
-	check(bInitialized);
+	if (!ensure(bInitialized))
+	{
+		return;
+	}
+	
 	GoalContainer.SetIKGoal(InGoal);
 }
 
-void UIKRigProcessor::Solve(const FTransform& ComponentToWorld)
+void FIKRigProcessor::Solve(const FTransform& ComponentToWorld)
 {
-	check(bInitialized);
+	if (!bInitialized)
+	{
+		return;
+	}
 	
 	// convert goals into component space and blend towards input pose by alpha
 	ResolveFinalGoalTransforms(ComponentToWorld);
 
 	// run all the solvers
-	for (UIKRigSolver* Solver : Solvers)
+	for (FInstancedStruct& SolverStruct : Solvers)
 	{
-		#if WITH_EDITOR
+		FIKRigSolverBase* Solver = SolverStruct.GetMutablePtr<FIKRigSolverBase>();
 		if (Solver->IsEnabled())
 		{
 			Solver->Solve(Skeleton, GoalContainer);
 		}
-		#else
-		Solver->Solve(Skeleton, GoalContainer);
-		#endif
 	}
 
 	// make sure rotations are normalized coming out
 	Skeleton.NormalizeRotations(Skeleton.CurrentPoseGlobal);
 }
 
-void UIKRigProcessor::CopyOutputGlobalPoseToArray(TArray<FTransform>& OutputPoseGlobal) const
+void FIKRigProcessor::GetOutputPoseGlobal(TArray<FTransform>& OutputPoseGlobal) const
 {
+	// TODO, remove this copy
 	OutputPoseGlobal = Skeleton.CurrentPoseGlobal;
 }
 
-void UIKRigProcessor::Reset()
+void FIKRigProcessor::Reset()
 {
 	Solvers.Reset();
 	GoalContainer.Empty();
@@ -346,15 +397,28 @@ void UIKRigProcessor::Reset()
 	SetNeedsInitialized();
 }
 
-void UIKRigProcessor::SetNeedsInitialized()
+void FIKRigProcessor::SetNeedsInitialized()
 {
 	bInitialized = false;
 	bTriedToInitialize = false;
-};
+}
 
-void UIKRigProcessor::CopyAllInputsFromSourceAssetAtRuntime(const UIKRigDefinition* SourceAsset)
+const FIKRigSolverBase* FIKRigProcessor::GetSolver(const int32 InSolverIndex) const
 {
-	check(SourceAsset)
+	if (Solvers.IsValidIndex(InSolverIndex))
+	{
+		return Solvers[InSolverIndex].GetPtr<FIKRigSolverBase>();
+	}
+	
+	return nullptr;
+}
+
+void FIKRigProcessor::CopyAllSettingsFromAsset(const UIKRigDefinition* SourceAsset)
+{
+	if (!IsValid(SourceAsset))
+	{
+		return;
+	}
 	
 	if (!bInitialized)
 	{
@@ -369,37 +433,38 @@ void UIKRigProcessor::CopyAllInputsFromSourceAssetAtRuntime(const UIKRigDefiniti
 	}
 
 	// copy solver settings
-	const TArray<UIKRigSolver*>& AssetSolvers = SourceAsset->GetSolverArray();
-	check(Solvers.Num() == AssetSolvers.Num()); // if number of solvers has been changed, processor should have been reinitialized
+	const TArray<FInstancedStruct>& AssetSolverStructs = SourceAsset->GetSolverStructs();
+	check(Solvers.Num() == AssetSolverStructs.Num()); // if number of solvers has been changed, processor should have been reinitialized
 	for (int32 SolverIndex=0; SolverIndex<Solvers.Num(); ++SolverIndex)
 	{
-		Solvers[SolverIndex]->SetEnabled(AssetSolvers[SolverIndex]->IsEnabled());
-		Solvers[SolverIndex]->UpdateSolverSettings(AssetSolvers[SolverIndex]);
+		const FIKRigSolverBase& AssetSolver = AssetSolverStructs[SolverIndex].Get<FIKRigSolverBase>();
+		FIKRigSolverBase& RunningSolver = Solvers[SolverIndex].GetMutable<FIKRigSolverBase>();
+		RunningSolver.UpdateSettingsFromAsset(AssetSolver);
 	}
 }
 
-const FIKRigGoalContainer& UIKRigProcessor::GetGoalContainer() const
+const FIKRigGoalContainer& FIKRigProcessor::GetGoalContainer() const
 {
 	check(bInitialized);
 	return GoalContainer;
 }
 
-const FGoalBone* UIKRigProcessor::GetGoalBone(const FName& GoalName) const
+const FGoalBone* FIKRigProcessor::GetGoalBone(const FName& GoalName) const
 {
 	return GoalBones.Find(GoalName);
 }
 
-FIKRigSkeleton& UIKRigProcessor::GetSkeletonWriteable()
+FIKRigSkeleton& FIKRigProcessor::GetSkeletonWriteable()
 {
 	return Skeleton;
 }
 
-const FIKRigSkeleton& UIKRigProcessor::GetSkeleton() const
+const FIKRigSkeleton& FIKRigProcessor::GetSkeleton() const
 {
 	return Skeleton;
 }
 
-void UIKRigProcessor::ResolveFinalGoalTransforms(const FTransform& WorldToComponent)
+void FIKRigProcessor::ResolveFinalGoalTransforms(const FTransform& WorldToComponent)
 {
 	for (FIKRigGoal& Goal : GoalContainer.Goals)
 	{
@@ -484,7 +549,7 @@ void UIKRigProcessor::ResolveFinalGoalTransforms(const FTransform& WorldToCompon
             ComponentSpaceGoalPosition,
             Goal.PositionAlpha);
 		
-		Goal.FinalBlendedRotation = FQuat::FastLerp(
+		Goal.FinalBlendedRotation = FQuat::Slerp(
             InputPoseBoneTransform.GetRotation(),
             ComponentSpaceGoalRotation,
             Goal.RotationAlpha);

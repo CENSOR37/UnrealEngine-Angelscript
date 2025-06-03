@@ -31,9 +31,6 @@ struct FWaterBodyHeightmapSettings
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = TerrainCarvingSettings)
 	EWaterBrushBlendType BlendMode;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = TerrainCarvingSettings)
-	bool bInvertShape;
-
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = TerrainCarvingSettings)
 	FWaterFalloffSettings FalloffSettings;
 
@@ -41,9 +38,8 @@ struct FWaterBodyHeightmapSettings
 	FWaterBrushEffects Effects;
 
 	UPROPERTY()
+	bool bInvertShape_DEPRECATED = false;
+
+	UPROPERTY()
 	int32 Priority_DEPRECATED = 0;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

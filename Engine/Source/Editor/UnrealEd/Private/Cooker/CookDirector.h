@@ -2,11 +2,11 @@
 
 #pragma once
 
-#include "CompactBinaryTCP.h"
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
 #include "Containers/Map.h"
 #include "Containers/UnrealString.h"
+#include "Cooker/CompactBinaryTCP.h"
 #include "Cooker/CookSockets.h"
 #include "Cooker/CookTypes.h"
 #include "Cooker/MPCollector.h"
@@ -30,6 +30,7 @@ class UCookOnTheFlyServer;
 namespace UE::Cook { class FCookWorkerServer; }
 namespace UE::Cook { struct FAssignPackageExtraData; }
 namespace UE::Cook { struct FCookWorkerProfileData; }
+namespace UE::Cook { struct FDirectorEventMessage; }
 namespace UE::Cook { struct FGeneratorEventMessage; }
 namespace UE::Cook { struct FGenerationHelper; }
 namespace UE::Cook { struct FHeartbeatMessage; }
@@ -55,6 +56,16 @@ enum class ECookDirectorThread : uint8
 };
 
 /**
+ * Timings for messages sent to CookWorker or CookDirector through the public Broadcast functions.
+ * The timing indicates at which point in the network tick the message should be sent.
+ */
+enum class ECookBroadcastTiming : uint8
+{
+	Immediate,
+	AfterAssignPackages,
+};
+
+/**
  * Helper for CookOnTheFlyServer that sends requests to CookWorker processes for load/save and merges
  * their replies into the local process's cook results.
  */
@@ -62,7 +73,7 @@ class FCookDirector
 {
 public:
 
-	FCookDirector(UCookOnTheFlyServer& InCOTFS, int32 CookProcessCount);
+	FCookDirector(UCookOnTheFlyServer& InCOTFS, int32 CookProcessCount, bool bInCookProcessCountSetByCommandLine);
 	~FCookDirector();
 
 	bool IsMultiprocessAvailable() const;
@@ -78,10 +89,23 @@ public:
 	void RemoveFromWorker(FPackageData& PackageData);
 
 	/**
-	 * Report EGeneratorEvent::QueuedGeneratedPackagesFencePassed to all CookWorkers so any of them
-	 * waiting on the fence to be passed before clearing their data can clear their data.
+	 * Send a message to all CookWorkers to match a state change on the Director.
+	 * The message will be sent at the time indicated by the Timing argument; either Immediate, before any other messages
+	 * from the director that are triggered after the call, or at the specified later time.
 	 */
-	void BroadcastGeneratorMessage(FGeneratorEventMessage&& Message);
+	void BroadcastMessage(const IMPCollectorMessage& Message,
+		ECookBroadcastTiming Timing = ECookBroadcastTiming::Immediate);
+	void BroadcastMessage(UE::CompactBinaryTCP::FMarshalledMessage&& Message,
+		ECookBroadcastTiming Timing = ECookBroadcastTiming::Immediate);
+
+	/**
+	 * Increment the current heartbeat number, send a heartbeat message to all CookWorkers, and return the number in
+	 * the broadcast. This number can then be queried for whether the CookWorkers have acknowledged it in a round trip
+	 * message.
+	 */
+	int32 InsertBroadcastFence();
+	/** Report whether all CookWorkers have acknowledged a previously inserted fence.. */
+	bool IsBroadcastFencePassed(int32 Fence, TArray<FWorkerId>* OutPendingWorkers);
 
 	/** Periodic tick function. Sends/Receives messages to CookWorkers. */
 	void TickFromSchedulerThread();
@@ -120,6 +144,8 @@ public:
 		FString WorkerCommandLine;
 	};
 	FLaunchInfo GetLaunchInfo(FWorkerId WorkerId, int32 ProfileId);
+
+	FString GetDisplayName(const FWorkerId& WorkerId, int32 PreferredWidth = -1) const;
 
 	/** The message CookWorkerServer sends to the remote process once it is ready to connect. */
 	const FInitialConfigMessage& GetInitialConfigMessage();
@@ -162,8 +188,8 @@ private:
 	/** Initialization helper: create the listen socket. */
 	bool TryCreateWorkerConnectSocket();
 	/**
-	 * Construct CookWorkerServers and communication thread if not yet constructed.
-	 * The CookWorkerServers are constructed to Uninitialized; the worker process is created later.
+	 * Construct CookWorkerServers and communication thread if not yet constructed. The CookWorkerServers are
+	 * constructed to Uninitialized; the worker process is created asynchronously during TickCommunication.
 	 */
 	void InitializeWorkers();
 	/**
@@ -226,7 +252,6 @@ private:
 
 	TArray<TRefCountPtr<FCookWorkerServer>> CopyRemoteWorkers() const;
 	void DisplayRemainingPackages() const;
-	FString GetDisplayName(const FWorkerId& WorkerId, int32 PreferredWidth = -1) const;
 	FString GetDisplayName(const FCookWorkerServer& RemoteWorker, int32 PreferredWidth=-1) const;
 	const TRefCountPtr<FCookWorkerServer>* FindRemoteWorkerInLock(const FWorkerId& WorkerId) const;
 
@@ -245,7 +270,7 @@ private:
 	TArray<FCookWorkerProfileData> RemoteWorkerProfileDatas;
 	TArray<FPendingConnection> PendingConnections;
 	TUniquePtr<FCookWorkerProfileData> LocalWorkerProfileData;
-	TArray<FGeneratorEventMessage> QueuedGeneratorBroadcasts;
+	TArray<TPair<UE::CompactBinaryTCP::FMarshalledMessage, ECookBroadcastTiming>> QueuedBroadcasts;
 	UCookOnTheFlyServer& COTFS;
 	double WorkersStalledStartTimeSeconds = 0.;
 	double WorkersStalledWarnTimeSeconds = 0.;
@@ -260,6 +285,8 @@ private:
 	bool bWorkersStalled = false;
 	bool bMultiprocessAvailable = false;
 	bool bReceivingMessages = false;
+	bool bForceNextHeartbeat = false;
+	bool bCookProcessCountSetByCommandLine = false;
 
 	// Data that is read-only while the CommunicationThread is active and is readable from any thread
 	FBeginCookContextForWorker BeginCookContext;
@@ -340,6 +367,36 @@ struct FRetractionResultsMessage : public IMPCollectorMessage
 
 public:
 	TArray<FName> ReturnedPackages;
+	static FGuid MessageType;
+};
+
+/** Director status Events that can be broadcast from CookDirector to CookWorkers. */
+enum class EDirectorEvent : uint8
+{
+	KickBuildDependencies,
+	Count,
+};
+/** Message sent from CookDirector to CookWorkers to notify them of an EDirectorEvent. */
+struct FDirectorEventMessage : public IMPCollectorMessage
+{
+	explicit FDirectorEventMessage(EDirectorEvent InEvent = EDirectorEvent::Count)
+		: Event(InEvent)
+	{
+	}
+
+	virtual void Write(FCbWriter& Writer) const override;
+	virtual bool TryRead(FCbObjectView Object) override;
+	virtual FGuid GetMessageType() const override
+	{
+		return MessageType;
+	}
+	virtual const TCHAR* GetDebugName() const override
+	{
+		return TEXT("DirectorEventMessage");
+	}
+
+public:
+	EDirectorEvent Event;
 	static FGuid MessageType;
 };
 

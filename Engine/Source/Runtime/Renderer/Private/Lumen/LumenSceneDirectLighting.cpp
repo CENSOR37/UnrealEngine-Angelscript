@@ -14,12 +14,6 @@
 #include "LumenTracingUtils.h"
 #include "LightFunctionAtlas.h"
 #include "LightFunctionRendering.h"
-#include "Containers/StaticBitArray.h"
-
-CSV_DEFINE_CATEGORY(LumenSceneDirectLighting, true);
-
-DECLARE_DWORD_COUNTER_STAT(TEXT("LightIdMod256 Collisions"), STAT_LightIdMod256Collisions, STATGROUP_LightRendering);
-DECLARE_FLOAT_COUNTER_STAT(TEXT("LightIdMod256 Collision Rate"), STAT_LightIdMod256CollisionRate, STATGROUP_LightRendering);
 
 using namespace LightFunctionAtlas;
 
@@ -104,7 +98,7 @@ static TAutoConsoleVariable<int32> CVarLumenDirectLightingHWRTAdaptiveShadowTrac
 
 static TAutoConsoleVariable<int32> CVarLumenDirectLightingBatchShadows(
 	TEXT("r.LumenScene.DirectLighting.BatchShadows"),
-	1,
+	2,
 	TEXT("Whether to enable batching lumen light shadow passes. This cvar mainly exists for debugging."),
 	ECVF_RenderThreadSafe);
 
@@ -130,6 +124,11 @@ float LumenSceneDirectLighting::GetHardwareRayTracingShadowRayBias()
 	return FMath::Max(CVarLumenDirectLightingHardwareRayTracingShadowRayBias.GetValueOnRenderThread(), 0.0f);
 }
 
+bool LumenSceneDirectLighting::UseLightTilesPerLightType()
+{
+	return CVarLumenDirectLightingBatchShadows.GetValueOnRenderThread() == 2;
+}
+
 EPixelFormat Lumen::GetDirectLightingAtlasFormat()
 {
 	return Lumen::GetLightingDataFormat();
@@ -144,30 +143,15 @@ class FLumenGatheredLight
 {
 public:
 	FLumenGatheredLight(
-		FScene* Scene,
+		const FScene* Scene,
 		TConstArrayView<FViewInfo> Views,
 		const FLumenSceneFrameTemporaries& FrameTemporaries,
 		const FLightSceneInfo* InLightSceneInfo,
-		uint32 InLightIndex,
-		bool bUseHardwareRayTracing)
+		uint32 InLightIndex)
 	{
 		LightIndex = InLightIndex;
 		LightSceneInfo = InLightSceneInfo;
 		bHasShadows = InLightSceneInfo->Proxy->CastsDynamicShadow();
-
-		const int32 LightId = LightSceneInfo->GetPersistentIndex();
-		if (LightId >= 0)
-		{
-			if (Scene->LumenLightIdRemap.Num() <= LightId)
-			{
-				Scene->LumenLightIdRemap.SetNumZeroed(LightId + 1);
-			}
-			if (Scene->LumenLightIdRemap[LightId] == 0)
-			{
-				Scene->LumenLightIdRemap[LightId] = ++Scene->LumenLightIdRemapAllocator;
-			}
-			PersistentId = Scene->LumenLightIdRemap[LightId] - 1;
-		}
 
 		const FViewInfo& View = Views[0];
 		const FLightSceneProxy* Proxy = LightSceneInfo->Proxy;
@@ -202,8 +186,9 @@ public:
 		// The assumption is that such lights are not common so we are not optimizing for them.
 		bBatchedShadowsEligible = !bMayCastCloudTransmittance && bBatchableLightFunction && Type != ELumenLightType::Directional;
 
-		// Non-raytraced and distance field shadows require the light uniform buffer struct for each view.
-		if ((!bUseHardwareRayTracing && bHasShadows) || NeedsShadowMask())
+		// Non-raytraced and distance field shadows require the light uniform buffer struct for each view but
+		// only for standalone lights if we do a single dispatch per light type.
+		if (NeedsShadowMask() && (!LumenSceneDirectLighting::UseLightTilesPerLightType() || !CanUseBatchedShadows()))
 		{
 			int32 NumViewOrigins = FrameTemporaries.ViewOrigins.Num();
 			DeferredLightUniformBuffers.SetNum(NumViewOrigins);
@@ -234,7 +219,6 @@ public:
 	const FLightSceneInfo* LightSceneInfo = nullptr;
 	const FMaterialRenderProxy* LightFunctionMaterialProxy = nullptr;
 	uint32 LightIndex = 0; // Index in the GatheredLights array
-	uint32 PersistentId = MAX_uint32;
 	ELumenLightType Type = ELumenLightType::MAX;
 	bool bHasShadows = false;
 	bool bMayCastCloudTransmittance = false;
@@ -250,6 +234,7 @@ BEGIN_SHADER_PARAMETER_STRUCT(FLumenLightTileScatterParameters, )
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, LightTileAllocator)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint2>, LightTiles)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, LightTileOffsetsPerLight)
+	SHADER_PARAMETER(int32, bUseLightTilesPerLightType)
 END_SHADER_PARAMETER_STRUCT()
 
 class FSpliceCardPagesIntoTilesCS : public FGlobalShader
@@ -441,6 +426,7 @@ class FBuildLightTilesCS : public FGlobalShader
 		SHADER_PARAMETER_ARRAY(FVector4f, PreViewTranslationHigh, [LUMEN_MAX_VIEWS])
 		SHADER_PARAMETER_ARRAY(FVector4f, PreViewTranslationLow, [LUMEN_MAX_VIEWS])
 		SHADER_PARAMETER(FVector2f, ViewExposure)
+		SHADER_PARAMETER(int32, bUseLightTilesPerLightType)
 	END_SHADER_PARAMETER_STRUCT()
 
 	class FMaxLightSamples : SHADER_PERMUTATION_SPARSE_INT("MAX_LIGHT_SAMPLES", 1, 2, 4, 8, 16, 32);
@@ -455,6 +441,7 @@ class FBuildLightTilesCS : public FGlobalShader
 	{
 		FGlobalShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
 		OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE"), GetGroupSize());
+		OutEnvironment.CompilerFlags.Add(CFLAG_Wave32);
 	}
 
 	static int32 GetGroupSize()
@@ -473,9 +460,14 @@ class FComputeLightTileOffsetsPerLightCS : public FGlobalShader
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint>, RWLightTileOffsetsPerLight)
 		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, LightTileAllocatorPerLight)
+		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<int>, StandaloneLightIndices)
 		SHADER_PARAMETER(uint32, NumLights)
 		SHADER_PARAMETER(uint32, NumViews)
+		SHADER_PARAMETER(uint32, NumStandaloneLights)
 	END_SHADER_PARAMETER_STRUCT()
+
+	class FUseStandaloneLightIndices : SHADER_PERMUTATION_BOOL("USE_STANDALONE_LIGHT_INDICES");
+	using FPermutationDomain = TShaderPermutationDomain<FUseStandaloneLightIndices>;
 
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
@@ -513,6 +505,7 @@ class FCompactLightTilesCS : public FGlobalShader
 		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, LightTileOffsetNumPerCardTile)
 		SHADER_PARAMETER(uint32, NumLights)
 		SHADER_PARAMETER(uint32, NumViews)
+		SHADER_PARAMETER(int32, bUseLightTilesPerLightType)
 	END_SHADER_PARAMETER_STRUCT()
 
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
@@ -641,6 +634,7 @@ class FLumenCardBatchDirectLightingCS : public FGlobalShader
 		SHADER_PARAMETER_ARRAY(FVector4f, PreViewTranslationLow, [LUMEN_MAX_VIEWS])
 		SHADER_PARAMETER(FVector2f, ViewExposure)
 		SHADER_PARAMETER(FVector3f, TargetFormatQuantizationError)
+		SHADER_PARAMETER(float, CachedLightingPreExposure)
 	END_SHADER_PARAMETER_STRUCT()
 
 	class FMultiView : SHADER_PERMUTATION_BOOL("HAS_MULTIPLE_VIEWS");
@@ -690,7 +684,6 @@ IMPLEMENT_GLOBAL_SHADER(FLumenCardBatchDirectLightingCS, "/Engine/Private/Lumen/
 
 BEGIN_SHADER_PARAMETER_STRUCT(FPerLightParameters, )
 	SHADER_PARAMETER(uint32, LightIndex)
-	SHADER_PARAMETER(uint32, LightPersistentId)
 	SHADER_PARAMETER(float, TanLightSourceAngle)
 	SHADER_PARAMETER_STRUCT_REF(FDeferredLightUniformStruct, DeferredLightUniforms)
 END_SHADER_PARAMETER_STRUCT()
@@ -705,11 +698,12 @@ BEGIN_SHADER_PARAMETER_STRUCT(FLumenDirectLightingNonRayTracedShadowsParameters,
 	SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FLumenCardScene, LumenCardScene)
 	SHADER_PARAMETER_STRUCT_INCLUDE(FPerLightParameters, LightParameters)
 	SHADER_PARAMETER_STRUCT_INCLUDE(FLumenLightTileScatterParameters, LightTileScatterParameters)
+	SHADER_PARAMETER_STRUCT_INCLUDE(LumenSceneDirectLighting::FLightDataParameters, LumenLightData)
 	SHADER_PARAMETER(uint32, CardScatterInstanceIndex)
 	SHADER_PARAMETER(uint32, ViewIndex)
 	SHADER_PARAMETER(uint32, NumViews)
 	SHADER_PARAMETER(uint32, DummyZeroForFixingShaderCompilerBug)
-	SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FForwardLightData, ForwardLightData)
+	SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FForwardLightUniformParameters, ForwardLightStruct)
 	SHADER_PARAMETER_STRUCT_INCLUDE(FLightCloudTransmittanceParameters, LightCloudTransmittanceParameters)
 	SHADER_PARAMETER(float, HeightfieldShadowReceiverBias)
 	SHADER_PARAMETER(float, StepFactor)
@@ -860,6 +854,7 @@ class FLumenSceneDirectLightingTraceDistanceFieldShadowsCS : public FGlobalShade
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FLumenCardScene, LumenCardScene)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FPerLightParameters, LightParameters)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FLumenLightTileScatterParameters, LightTileScatterParameters)
+		SHADER_PARAMETER_STRUCT_INCLUDE(LumenSceneDirectLighting::FLightDataParameters, LumenLightData)
 		SHADER_PARAMETER(uint32, ViewIndex)
 		SHADER_PARAMETER(uint32, NumViews)
 		SHADER_PARAMETER(uint32, DummyZeroForFixingShaderCompilerBug)
@@ -1115,6 +1110,7 @@ static void RenderDirectLightIntoLumenCardsBatched(
 	PassParameters->RWDirectLightingAtlas = DirectLightingAtlasUAV;
 	PassParameters->RWTileShadowDownsampleFactorAtlas = GraphBuilder.CreateUAV(FrameTemporaries.TileShadowDownsampleFactorAtlas, PF_R32G32B32A32_UINT);
 	PassParameters->TargetFormatQuantizationError = Lumen::GetLightingQuantizationError();
+	PassParameters->CachedLightingPreExposure = Lumen::GetCachedLightingPreExposure();
 
 	int32 NumViewOrigins = FrameTemporaries.ViewOrigins.Num();
 	for (int32 OriginIndex = 0; OriginIndex < NumViewOrigins; ++OriginIndex)
@@ -1166,7 +1162,6 @@ struct FViewBatchedLightParameters
 static void SetPerLightParameters(FPerLightParameters& DstParameters, const FLumenGatheredLight& Light, int32 ViewIndex)
 {
 	DstParameters.LightIndex = Light.LightIndex;
-	DstParameters.LightPersistentId = Light.PersistentId;
 	DstParameters.TanLightSourceAngle = FMath::Tan(Light.LightSceneInfo->Proxy->GetLightSourceAngle());
 	DstParameters.DeferredLightUniforms = Light.DeferredLightUniformBuffers[ViewIndex];
 }
@@ -1182,6 +1177,7 @@ static int32 ComputeShadowMaskFromLightAttenuation(
 	TConstArrayView<int32> StandaloneLightIndices,
 	const FViewBatchedLightParameters& ViewBatchedLightParameters,
 	const FLumenLightTileScatterParameters& LightTileScatterParameters,
+	const LumenSceneDirectLighting::FLightDataParameters& LumenLightData,
 	int32 ViewIndex,
 	int32 NumViews,
 	const bool bHasLightFunctions, 
@@ -1193,7 +1189,7 @@ static int32 ComputeShadowMaskFromLightAttenuation(
 {
 	check(NumViews <= LUMEN_MAX_VIEWS);
 
-	auto SetCommonParameters = [&](FLumenDirectLightingNonRayTracedShadowsParameters& CommonParameters)
+	auto SetCommonParameters = [&](FLumenDirectLightingNonRayTracedShadowsParameters& CommonParameters, bool bStandaloneLight)
 	{
 		CommonParameters.IndirectArgBuffer = LightTileScatterParameters.DispatchIndirectArgs;
 		CommonParameters.RWShadowMaskTiles = ShadowMaskTilesUAV;
@@ -1204,15 +1200,21 @@ static int32 ComputeShadowMaskFromLightAttenuation(
 		CommonParameters.View = View.ViewUniformBuffer;
 		CommonParameters.LumenCardScene = LumenCardSceneUniformBuffer;
 		CommonParameters.LightTileScatterParameters = LightTileScatterParameters;
+		CommonParameters.LumenLightData = LumenLightData;
 		CommonParameters.CardScatterInstanceIndex = 0;
 		CommonParameters.ViewIndex = ViewIndex;
 		CommonParameters.NumViews = NumViews;
 		CommonParameters.DummyZeroForFixingShaderCompilerBug = 0;
-		CommonParameters.ForwardLightData = View.ForwardLightingResources.ForwardLightUniformBuffer;
+		CommonParameters.ForwardLightStruct = View.ForwardLightingResources.ForwardLightUniformBuffer;
 		CommonParameters.MaxTraceDistance = Lumen::GetMaxTraceDistance(View);
 		CommonParameters.StepFactor = FMath::Clamp(GOffscreenShadowingTraceStepFactor, .1f, 10.0f);
 		CommonParameters.HeightfieldShadowReceiverBias = Lumen::GetHeightfieldReceiverBias();
 		CommonParameters.bAdaptiveShadowTracing = CVarLumenDirectLightingHWRTAdaptiveShadowTracing.GetValueOnRenderThread();
+
+		if (bStandaloneLight)
+		{
+			CommonParameters.LightTileScatterParameters.bUseLightTilesPerLightType = 0;
+		}
 	};
 
 	int32 NumLightsNeedShadowMasks = StandaloneLightIndices.Num();
@@ -1224,12 +1226,13 @@ static int32 ComputeShadowMaskFromLightAttenuation(
 
 		const FMaterialRenderProxy* LightFunctionMaterialProxy = Light.LightFunctionMaterialProxy;
 		const bool bMayUseCloudTransmittance = GLumenDirectLightingCloudTransmittance != 0 && Light.bMayCastCloudTransmittance;
-		const uint32 DispatchIndirectArgOffset = (Light.LightIndex * NumViews + ViewIndex) * sizeof(FRHIDispatchIndirectParameters);
+		const uint32 SlotIndex = LumenSceneDirectLighting::NumBatchableLightTypes + Light.LightIndex;
+		const uint32 DispatchIndirectArgOffset = (SlotIndex * NumViews + ViewIndex) * sizeof(FRHIDispatchIndirectParameters);
 
 		if (LightFunctionMaterialProxy)
 		{
 			FLumenDirectLightingShadowMaskFromLightAttenuationWithLightFunctionCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FLumenDirectLightingShadowMaskFromLightAttenuationWithLightFunctionCS::FParameters>();
-			SetCommonParameters(PassParameters->Common);
+			SetCommonParameters(PassParameters->Common, true);
 			SetPerLightParameters(PassParameters->Common.LightParameters, Light, ViewIndex);
 			const bool bUseCloudTransmittance = SetupLightCloudTransmittanceParameters(
 				GraphBuilder,
@@ -1271,7 +1274,7 @@ static int32 ComputeShadowMaskFromLightAttenuation(
 		else
 		{
 			FLumenDirectLightingShadowMaskFromLightAttenuationCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FLumenDirectLightingShadowMaskFromLightAttenuationCS::FParameters>();
-			SetCommonParameters(PassParameters->Common);
+			SetCommonParameters(PassParameters->Common, true);
 			SetPerLightParameters(PassParameters->Common.LightParameters, Light, ViewIndex);
 			const bool bUseCloudTransmittance = SetupLightCloudTransmittanceParameters(
 				GraphBuilder,
@@ -1308,7 +1311,7 @@ static int32 ComputeShadowMaskFromLightAttenuation(
 		if (BatchedLightParameters.Num() > 0)
 		{
 			FLumenDirectLightingShadowMaskFromLightAttenuationCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FLumenDirectLightingShadowMaskFromLightAttenuationCS::FParameters>();
-			SetCommonParameters(PassParameters->Common);
+			SetCommonParameters(PassParameters->Common, false);
 			SetupLightCloudTransmittanceParameters(GraphBuilder, Scene, View, nullptr, PassParameters->Common.LightCloudTransmittanceParameters);
 			if (bUseLightFunctionAtlas)
 			{
@@ -1323,29 +1326,50 @@ static int32 ComputeShadowMaskFromLightAttenuation(
 			PermutationVector.Set<FLumenDirectLightingShadowMaskFromLightAttenuationCS::FLightFunctionAtlas>(bUseLightFunctionAtlas);
 			TShaderRef<FLumenDirectLightingShadowMaskFromLightAttenuationCS> ComputeShader = View.ShaderMap->GetShader<FLumenDirectLightingShadowMaskFromLightAttenuationCS>(PermutationVector);
 
-			const FShaderParametersMetadata* ParametersMetaData = FLumenDirectLightingShadowMaskFromLightAttenuationCS::FParameters::FTypeInfo::GetStructMetadata();
-			FRDGBufferRef IndirectArgsBuffer = LightTileScatterParameters.DispatchIndirectArgs;
-			ClearUnusedGraphResourcesImpl(ComputeShader->Bindings, ParametersMetaData, PassParameters, { IndirectArgsBuffer });
+			if (LumenSceneDirectLighting::UseLightTilesPerLightType())
+			{
+				check(LightTypeIndex > 0);
+				const uint32 IndirectArgsOffset = ((LightTypeIndex - 1) * NumViews + ViewIndex) * sizeof(FRHIDispatchIndirectParameters);
 
-			GraphBuilder.AddPass(
-				RDG_EVENT_NAME("ShadowMaskFromLightAttenuationPass(LightType=%d,BatchedNum=%d)", LightTypeIndex, BatchedLightParameters.Num()),
-				PassParameters,
-				ComputePassFlags,
-				[PassParameters, ComputeShader, IndirectArgsBuffer, NumViews, ViewIndex, BatchedLightParameters](FRDGAsyncTask, FRHIComputeCommandList& RHICmdList)
-				{
-					// Marks the indirect draw parameter as used by the pass manually, given it can't be bound directly by any of the shader,
-					// meaning SetShaderParameters() won't be able to do it.
-					IndirectArgsBuffer->MarkResourceAsUsed();
+				// This is skipped via a dynamic branch so not used but still needs to be bound
+				PassParameters->Common.LightParameters = BatchedLightParameters[0];
 
-					for (const FPerLightParameters& LightParameterValues : BatchedLightParameters)
+				FComputeShaderUtils::AddPass(
+					GraphBuilder,
+					RDG_EVENT_NAME("ShadowMaskFromLightAttenuationPass(LightType=%d)", LightTypeIndex),
+					ComputePassFlags,
+					ComputeShader,
+					PassParameters,
+					LightTileScatterParameters.DispatchIndirectArgs,
+					IndirectArgsOffset);
+			}
+			else
+			{
+				const FShaderParametersMetadata* ParametersMetaData = FLumenDirectLightingShadowMaskFromLightAttenuationCS::FParameters::FTypeInfo::GetStructMetadata();
+				FRDGBufferRef IndirectArgsBuffer = LightTileScatterParameters.DispatchIndirectArgs;
+				ClearUnusedGraphResourcesImpl(ComputeShader->Bindings, ParametersMetaData, PassParameters, { IndirectArgsBuffer });
+
+				GraphBuilder.AddPass(
+					RDG_EVENT_NAME("ShadowMaskFromLightAttenuationPass(LightType=%d,BatchedNum=%d)", LightTypeIndex, BatchedLightParameters.Num()),
+					PassParameters,
+					ComputePassFlags,
+					[PassParameters, ComputeShader, IndirectArgsBuffer, NumViews, ViewIndex, BatchedLightParameters](FRDGAsyncTask, FRHIComputeCommandList& RHICmdList)
 					{
-						const uint32 IndirectArgsOffset = (LightParameterValues.LightIndex * NumViews + ViewIndex) * sizeof(FRHIDispatchIndirectParameters);
+						// Marks the indirect draw parameter as used by the pass manually, given it can't be bound directly by any of the shader,
+						// meaning SetShaderParameters() won't be able to do it.
+						IndirectArgsBuffer->MarkResourceAsUsed();
 
-						// TODO: Only set changed paramters
-						PassParameters->Common.LightParameters = LightParameterValues;
-						FComputeShaderUtils::DispatchIndirect(RHICmdList, ComputeShader, *PassParameters, IndirectArgsBuffer->GetIndirectRHICallBuffer(), IndirectArgsOffset);
-					}
-				});
+						for (const FPerLightParameters& LightParameterValues : BatchedLightParameters)
+						{
+							const uint32 SlotIndex = LumenSceneDirectLighting::NumBatchableLightTypes + LightParameterValues.LightIndex;
+							const uint32 IndirectArgsOffset = (SlotIndex * NumViews + ViewIndex) * sizeof(FRHIDispatchIndirectParameters);
+
+							// TODO: Only set changed paramters
+							PassParameters->Common.LightParameters = LightParameterValues;
+							FComputeShaderUtils::DispatchIndirect(RHICmdList, ComputeShader, *PassParameters, IndirectArgsBuffer->GetIndirectRHICallBuffer(), IndirectArgsOffset);
+						}
+					});
+			}
 		}
 	}
 
@@ -1361,6 +1385,7 @@ void TraceDistanceFieldShadows(
 	TConstArrayView<int32> StandaloneLightIndices,
 	FViewBatchedLightParameters& ViewBatchedLightParameters,
 	const FLumenLightTileScatterParameters& LightTileScatterParameters,
+	const LumenSceneDirectLighting::FLightDataParameters& LumenLightData,
 	const FDistanceFieldObjectBufferParameters& ObjectBufferParameters,
 	int32 ViewIndex,
 	int32 NumViews,
@@ -1373,7 +1398,8 @@ void TraceDistanceFieldShadows(
 	auto SetCommonParameters = [&](
 		FLumenSceneDirectLightingTraceDistanceFieldShadowsCS::FParameters* PassParameters,
 		const FLightTileIntersectionParameters& LightTileIntersectionParameters,
-		const FMatrix& WorldToMeshSDFShadowValue)
+		const FMatrix& WorldToMeshSDFShadowValue,
+		bool bStandaloneLight)
 	{
 		PassParameters->IndirectArgBuffer = LightTileScatterParameters.DispatchIndirectArgs;
 		PassParameters->RWShadowMaskTiles = ShadowMaskTilesUAV;
@@ -1381,6 +1407,7 @@ void TraceDistanceFieldShadows(
 		PassParameters->View = View.ViewUniformBuffer;
 		PassParameters->LumenCardScene = LumenCardSceneUniformBuffer;
 		PassParameters->LightTileScatterParameters = LightTileScatterParameters;
+		PassParameters->LumenLightData = LumenLightData;
 		PassParameters->ViewIndex = ViewIndex;
 		PassParameters->NumViews = NumViews;
 		PassParameters->DummyZeroForFixingShaderCompilerBug = 0;
@@ -1400,6 +1427,11 @@ void TraceDistanceFieldShadows(
 		PassParameters->HeightfieldShadowRayBias = LumenSceneDirectLighting::GetHeightfieldShadowRayBias();
 		PassParameters->GlobalSDFShadowRayBias = LumenSceneDirectLighting::GetGlobalSDFShadowRayBias();
 		PassParameters->HeightfieldMaxTracingSteps = Lumen::GetHeightfieldMaxTracingSteps();
+
+		if (bStandaloneLight)
+		{
+			PassParameters->LightTileScatterParameters.bUseLightTilesPerLightType = 0;
+		}
 	};
 
 	const bool bThreadGroupSize32 = Lumen::UseThreadGroupSize32();
@@ -1472,7 +1504,7 @@ void TraceDistanceFieldShadows(
 		}
 
 		FLumenSceneDirectLightingTraceDistanceFieldShadowsCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FLumenSceneDirectLightingTraceDistanceFieldShadowsCS::FParameters>();
-		SetCommonParameters(PassParameters, LightTileIntersectionParameters, WorldToMeshSDFShadowValue);
+		SetCommonParameters(PassParameters, LightTileIntersectionParameters, WorldToMeshSDFShadowValue, true);
 		SetPerLightParameters(PassParameters->LightParameters, Light, ViewIndex);
 
 		FLumenSceneDirectLightingTraceDistanceFieldShadowsCS::FPermutationDomain PermutationVector;
@@ -1487,7 +1519,8 @@ void TraceDistanceFieldShadows(
 
 		TShaderRef<FLumenSceneDirectLightingTraceDistanceFieldShadowsCS> ComputeShader = View.ShaderMap->GetShader<FLumenSceneDirectLightingTraceDistanceFieldShadowsCS>(PermutationVector);
 
-		const uint32 DispatchIndirectArgOffset = (Light.LightIndex * NumViews + ViewIndex) * sizeof(FRHIDispatchIndirectParameters);
+		const uint32 SlotIndex = LumenSceneDirectLighting::NumBatchableLightTypes + Light.LightIndex;
+		const uint32 DispatchIndirectArgOffset = (SlotIndex * NumViews + ViewIndex) * sizeof(FRHIDispatchIndirectParameters);
 
 		FComputeShaderUtils::AddPass(
 			GraphBuilder,
@@ -1506,7 +1539,7 @@ void TraceDistanceFieldShadows(
 		if (BatchedLightParameters.Num() > 0)
 		{
 			FLumenSceneDirectLightingTraceDistanceFieldShadowsCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FLumenSceneDirectLightingTraceDistanceFieldShadowsCS::FParameters>();
-			SetCommonParameters(PassParameters, FLightTileIntersectionParameters(), FMatrix::Identity);
+			SetCommonParameters(PassParameters, FLightTileIntersectionParameters(), FMatrix::Identity, false);
 
 			FLumenSceneDirectLightingTraceDistanceFieldShadowsCS::FPermutationDomain PermutationVector;
 			PermutationVector.Set<FLumenSceneDirectLightingTraceDistanceFieldShadowsCS::FThreadGroupSize32>(bThreadGroupSize32);
@@ -1520,29 +1553,50 @@ void TraceDistanceFieldShadows(
 
 			TShaderRef<FLumenSceneDirectLightingTraceDistanceFieldShadowsCS> ComputeShader = View.ShaderMap->GetShader<FLumenSceneDirectLightingTraceDistanceFieldShadowsCS>(PermutationVector);
 
-			const FShaderParametersMetadata* ParametersMetaData = FLumenSceneDirectLightingTraceDistanceFieldShadowsCS::FParameters::FTypeInfo::GetStructMetadata();
-			FRDGBufferRef IndirectArgsBuffer = LightTileScatterParameters.DispatchIndirectArgs;
-			ClearUnusedGraphResourcesImpl(ComputeShader->Bindings, ParametersMetaData, PassParameters, { IndirectArgsBuffer });
+			if (LumenSceneDirectLighting::UseLightTilesPerLightType())
+			{
+				check(LightTypeIndex > 0);
+				const uint32 IndirectArgsOffset = ((LightTypeIndex - 1) * NumViews + ViewIndex) * sizeof(FRHIDispatchIndirectParameters);
 
-			GraphBuilder.AddPass(
-				RDG_EVENT_NAME("DistanceFieldShadowPass LightType=%d BatchedNum=%d", LightTypeIndex, BatchedLightParameters.Num()),
-				PassParameters,
-				ComputePassFlags,
-				[PassParameters, ComputeShader, IndirectArgsBuffer, NumViews, ViewIndex, LocalBatchedLightParameters = MoveTemp(BatchedLightParameters)](FRDGAsyncTask, FRHIComputeCommandList& RHICmdList) mutable
-				{
-					// Marks the indirect draw parameter as used by the pass manually, given it can't be bound directly by any of the shader,
-					// meaning SetShaderParameters() won't be able to do it.
-					IndirectArgsBuffer->MarkResourceAsUsed();
+				// This is skipped via a dynamic branch so not used but still needs to be bound
+				PassParameters->LightParameters = BatchedLightParameters[0];
 
-					for (FPerLightParameters& LightParameterValues : LocalBatchedLightParameters)
+				FComputeShaderUtils::AddPass(
+					GraphBuilder,
+					RDG_EVENT_NAME("DistanceFieldShadowPass LightType=%d", LightTypeIndex),
+					ComputePassFlags,
+					ComputeShader,
+					PassParameters,
+					LightTileScatterParameters.DispatchIndirectArgs,
+					IndirectArgsOffset);
+			}
+			else
+			{
+				const FShaderParametersMetadata* ParametersMetaData = FLumenSceneDirectLightingTraceDistanceFieldShadowsCS::FParameters::FTypeInfo::GetStructMetadata();
+				FRDGBufferRef IndirectArgsBuffer = LightTileScatterParameters.DispatchIndirectArgs;
+				ClearUnusedGraphResourcesImpl(ComputeShader->Bindings, ParametersMetaData, PassParameters, { IndirectArgsBuffer });
+
+				GraphBuilder.AddPass(
+					RDG_EVENT_NAME("DistanceFieldShadowPass LightType=%d BatchedNum=%d", LightTypeIndex, BatchedLightParameters.Num()),
+					PassParameters,
+					ComputePassFlags,
+					[PassParameters, ComputeShader, IndirectArgsBuffer, NumViews, ViewIndex, LocalBatchedLightParameters = MoveTemp(BatchedLightParameters)](FRDGAsyncTask, FRHIComputeCommandList& RHICmdList) mutable
 					{
-						const uint32 IndirectArgsOffset = (LightParameterValues.LightIndex * NumViews + ViewIndex) * sizeof(FRHIDispatchIndirectParameters);
+						// Marks the indirect draw parameter as used by the pass manually, given it can't be bound directly by any of the shader,
+						// meaning SetShaderParameters() won't be able to do it.
+						IndirectArgsBuffer->MarkResourceAsUsed();
 
-						// TODO: Only set changed paramters
-						PassParameters->LightParameters = MoveTemp(LightParameterValues);
-						FComputeShaderUtils::DispatchIndirect(RHICmdList, ComputeShader, *PassParameters, IndirectArgsBuffer->GetIndirectRHICallBuffer(), IndirectArgsOffset);
-					}
-				});
+						for (FPerLightParameters& LightParameterValues : LocalBatchedLightParameters)
+						{
+							const uint32 SlotIndex = LumenSceneDirectLighting::NumBatchableLightTypes + LightParameterValues.LightIndex;
+							const uint32 IndirectArgsOffset = (SlotIndex * NumViews + ViewIndex) * sizeof(FRHIDispatchIndirectParameters);
+
+							// TODO: Only set changed paramters
+							PassParameters->LightParameters = MoveTemp(LightParameterValues);
+							FComputeShaderUtils::DispatchIndirect(RHICmdList, ComputeShader, *PassParameters, IndirectArgsBuffer->GetIndirectRHICallBuffer(), IndirectArgsOffset);
+						}
+					});
+			}
 		}
 	}
 }
@@ -1577,10 +1631,10 @@ struct FLumenPackedLight
 	FVector2f SinCosConeAngleOrRectLightAtlasUVScale;
 	FVector2f RectLightAtlasUVOffset;
 
-	uint32 LightFunctionAtlasIndex_bHasShadowMask_bIsStandalone;
+	uint32 LightFunctionAtlasIndex_bHasShadowMask_bIsStandalone_bCastDynamicShadows;
 	float IESAtlasIndex;
 	float InverseExposureBlend;
-	uint32 PersistentId;
+	float Padding0;
 };
 
 struct FLightTileCullContext
@@ -1603,6 +1657,7 @@ static void CullDirectLightingTiles(
 	const FLumenCardUpdateContext& CardUpdateContext,
 	TRDGUniformBufferRef<FLumenCardScene> LumenCardSceneUniformBuffer,
 	TConstArrayView<FLumenGatheredLight> GatheredLights,
+	TConstArrayView<int32> StandaloneLightIndices,
 	const LumenSceneDirectLighting::FLightDataParameters& LumenLightData,
 	FLightTileCullContext& CullContext,
 	FLumenCardTileUpdateContext& CardTileUpdateContext,
@@ -1614,7 +1669,8 @@ static void CullDirectLightingTiles(
 	int32 NumViewOrigins = FrameTemporaries.ViewOrigins.Num();
 
 	const uint32 MaxLightTiles = CardUpdateContext.MaxUpdateTiles;
-	const uint32 NumLightsRoundedUp = FMath::RoundUpToPowerOfTwo(FMath::Max(GatheredLights.Num(), 1)) * NumViewOrigins;
+	const uint32 NumLightSlots = LumenSceneDirectLighting::NumBatchableLightTypes + GatheredLights.Num();
+	const uint32 NumLightsRoundedUp = FMath::RoundUpToPowerOfTwo(NumLightSlots) * NumViewOrigins;
 	const uint32 MaxLightsPerTile = FMath::RoundUpToPowerOfTwo(FMath::Clamp(CVarLumenDirectLightingMaxLightsPerTile.GetValueOnRenderThread(), 1, 32));
 	const uint32 MaxCulledCardTiles = MaxLightsPerTile * MaxLightTiles;
 
@@ -1682,6 +1738,7 @@ static void CullDirectLightingTiles(
 		PassParameters->MaxLightsPerTile = MaxLightsPerTile;
 		PassParameters->NumLights = GatheredLights.Num();
 		PassParameters->NumViews = NumViewOrigins;
+		PassParameters->bUseLightTilesPerLightType = LumenSceneDirectLighting::UseLightTilesPerLightType() ? 1 : 0;
 		check(NumViewOrigins <= PassParameters->FrustumTranslatedWorldToClip.Num());
 
 		for (int32 OriginIndex = 0; OriginIndex < NumViewOrigins; ++OriginIndex)
@@ -1711,13 +1768,24 @@ static void CullDirectLightingTiles(
 
 	// Compute prefix sum for card tile array
 	{
+		const bool bUseStandaloneLightIndices = LumenSceneDirectLighting::UseLightTilesPerLightType();
+
 		FComputeLightTileOffsetsPerLightCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FComputeLightTileOffsetsPerLightCS::FParameters>();
 		PassParameters->RWLightTileOffsetsPerLight = GraphBuilder.CreateUAV(LightTileOffsetsPerLight);
 		PassParameters->LightTileAllocatorPerLight = GraphBuilder.CreateSRV(LightTileAllocatorPerLight);
 		PassParameters->NumLights = GatheredLights.Num();
 		PassParameters->NumViews = NumViewOrigins;
+		if (bUseStandaloneLightIndices)
+		{
+			FRDGBufferRef StandaloneLightIndicesBuffer = CreateStructuredBuffer(GraphBuilder, TEXT("Lumen.DirectLighting.StandaloneLightIndices"), StandaloneLightIndices, ERDGInitialDataFlags::NoCopy);
+			PassParameters->StandaloneLightIndices = GraphBuilder.CreateSRV(StandaloneLightIndicesBuffer);
+			PassParameters->NumStandaloneLights = (uint32)StandaloneLightIndices.Num();
+		}
 
-		auto ComputeShader = GlobalShaderMap->GetShader<FComputeLightTileOffsetsPerLightCS>();
+		FComputeLightTileOffsetsPerLightCS::FPermutationDomain PermutationVector;
+		PermutationVector.Set<FComputeLightTileOffsetsPerLightCS::FUseStandaloneLightIndices>(bUseStandaloneLightIndices);
+
+		auto ComputeShader = GlobalShaderMap->GetShader<FComputeLightTileOffsetsPerLightCS>(PermutationVector);
 
 		FComputeShaderUtils::AddPass(
 			GraphBuilder,
@@ -1748,13 +1816,13 @@ static void CullDirectLightingTiles(
 		PassParameters->LightTileAllocatorPerLight = GraphBuilder.CreateSRV(LightTileAllocatorPerLight);
 		PassParameters->VertexCountPerInstanceIndirect = GRHISupportsRectTopology ? 3 : 6;
 		PassParameters->PerLightDispatchFactor = Lumen::UseThreadGroupSize32() ? 2 : 1;
-		PassParameters->NumLights = GatheredLights.Num();
+		PassParameters->NumLights = NumLightSlots;
 		PassParameters->NumViews = NumViewOrigins;
 
 		auto ComputeShader = GlobalShaderMap->GetShader<FInitializeLightTileIndirectArgsCS>();
 
 		const FIntVector GroupSize = FComputeShaderUtils::GetGroupCount(
-			FMath::Max(GatheredLights.Num() * NumViewOrigins, 1), // Dispatch at least one group in order to init global tile indirect arguments
+			FMath::Max((int32)NumLightSlots * NumViewOrigins, 1), // Dispatch at least one group in order to init global tile indirect arguments
 			FInitializeLightTileIndirectArgsCS::GetGroupSize());
 
 		FComputeShaderUtils::AddPass(
@@ -1786,6 +1854,7 @@ static void CullDirectLightingTiles(
 		PassParameters->LightTileOffsetNumPerCardTile = GraphBuilder.CreateSRV(LightTileOffsetNumPerCardTile);
 		PassParameters->NumLights = GatheredLights.Num();
 		PassParameters->NumViews = NumViewOrigins;
+		PassParameters->bUseLightTilesPerLightType = LumenSceneDirectLighting::UseLightTilesPerLightType() ? 1 : 0;
 
 		auto ComputeShader = GlobalShaderMap->GetShader<FCompactLightTilesCS>();
 
@@ -1806,6 +1875,7 @@ static void CullDirectLightingTiles(
 	CullContext.LightTileScatterParameters.LightTileAllocator = GraphBuilder.CreateSRV(LightTileAllocator);
 	CullContext.LightTileScatterParameters.LightTiles = GraphBuilder.CreateSRV(LightTiles);
 	CullContext.LightTileScatterParameters.LightTileOffsetsPerLight = GraphBuilder.CreateSRV(LightTileOffsetsPerLight);
+	CullContext.LightTileScatterParameters.bUseLightTilesPerLightType = LumenSceneDirectLighting::UseLightTilesPerLightType() ? 1 : 0;
 
 	CullContext.LightTiles = LightTiles;
 	CullContext.LightTileAllocator = LightTileAllocator;
@@ -1826,12 +1896,12 @@ struct FLumenDirectLightingTaskData
 	mutable TArray<FViewBatchedLightParameters, TInlineAllocator<1>> ViewBatchedLightParameters;
 	// Note: All standalone (non-batched) lights need shadow masks but may not cast ray traced shadows
 	TArray<int32, TInlineAllocator<4>> StandaloneLightIndices;
+	// Needed when we batch lights of the same type into a single dispatch. The UB is not accessed but
+	// still needs to be bound because it is skipped via a dynamic branch
+	TUniformBufferRef<FDeferredLightUniformStruct> DummyLightUniformBuffer;
 	bool bHasIESLights = false;
 	bool bHasRectLights = false;
 	bool bHasLightFunctions = false;
-#if STATS || CSV_PROFILER
-	int32 LightIdMod256CollisionCount = 0;
-#endif
 };
 
 uint32 PackRG16(float In0, float In1);
@@ -1868,9 +1938,9 @@ void FDeferredShadingSceneRenderer::BeginGatherLumenLights(const FLumenSceneFram
 
 		const bool bUseHardwareRayTracing = Lumen::UseHardwareRayTracedDirectLighting(ViewFamily);
 		const bool bUseBatchedShadows = CVarLumenDirectLightingBatchShadows.GetValueOnAnyThread() != 0;
+		const bool bUseLightTilesPerLightType = LumenSceneDirectLighting::UseLightTilesPerLightType();
 		constexpr int32 NumLightTypes = (int32)ELumenLightType::MAX;
 		int32 BatchedLightCounts[NumLightTypes] = {};
-		TStaticBitArray<256> LightIdMod256Mask;
 
 		for (auto LightIt = Scene->Lights.CreateConstIterator(); LightIt; ++LightIt)
 		{
@@ -1884,7 +1954,7 @@ void FDeferredShadingSceneRenderer::BeginGatherLumenLights(const FLumenSceneFram
 				{
 					if (LightSceneInfo->ShouldRenderLight(View, true))
 					{
-						const FLumenGatheredLight GatheredLight(Scene, Views, FrameTemporaries, LightSceneInfo, /*LightIndex*/ TaskData->GatheredLights.Num(), bUseHardwareRayTracing);
+						const FLumenGatheredLight GatheredLight(Scene, Views, FrameTemporaries, LightSceneInfo, /*LightIndex*/ TaskData->GatheredLights.Num());
 
 						if (GatheredLight.NeedsShadowMask())
 						{
@@ -1898,17 +1968,6 @@ void FDeferredShadingSceneRenderer::BeginGatherLumenLights(const FLumenSceneFram
 							}
 						}
 
-#if STATS || CSV_PROFILER
-						const uint32 BitIndex = GatheredLight.PersistentId & 0xff;
-						if (LightIdMod256Mask[BitIndex])
-						{
-							++TaskData->LightIdMod256CollisionCount;
-						}
-						else
-						{
-							LightIdMod256Mask[BitIndex] = true;
-						}
-#endif
 						TaskData->bHasIESLights |= LightSceneInfo->Proxy->GetIESTexture() != nullptr;
 						TaskData->bHasRectLights |= GatheredLight.Type == ELumenLightType::Rect;
 						TaskData->bHasLightFunctions |= GatheredLight.LightFunctionMaterialProxy != nullptr;
@@ -1929,7 +1988,21 @@ void FDeferredShadingSceneRenderer::BeginGatherLumenLights(const FLumenSceneFram
 		{
 			for (int32 LightTypeIndex = 0; LightTypeIndex < NumLightTypes; ++LightTypeIndex)
 			{
-				ViewLightParameters.PerLightTypeParameters[LightTypeIndex].Empty(BatchedLightCounts[LightTypeIndex]);
+				if (bUseLightTilesPerLightType && BatchedLightCounts[LightTypeIndex] > 0)
+				{
+					if (!TaskData->DummyLightUniformBuffer)
+					{
+						FDeferredLightUniformStruct DeferredLightUniforms;
+						FMemory::Memset(&DeferredLightUniforms, 0, sizeof(FDeferredLightUniformStruct));
+						TaskData->DummyLightUniformBuffer = CreateUniformBufferImmediate(DeferredLightUniforms, UniformBuffer_SingleFrame);
+					}
+					FPerLightParameters& LightParameters = ViewLightParameters.PerLightTypeParameters[LightTypeIndex].AddZeroed_GetRef();
+					LightParameters.DeferredLightUniforms = TaskData->DummyLightUniformBuffer;
+				}
+				else
+				{
+					ViewLightParameters.PerLightTypeParameters[LightTypeIndex].Empty(BatchedLightCounts[LightTypeIndex]);
+				}
 			}
 		}
 
@@ -1944,6 +2017,15 @@ void FDeferredShadingSceneRenderer::BeginGatherLumenLights(const FLumenSceneFram
 
 			FLightRenderParameters ShaderParameters;
 			LightSceneInfo->Proxy->GetLightShaderParameters(ShaderParameters);
+
+			const uint8 LightType = LightSceneInfo->Proxy->GetLightType();
+			if (LightType == LightType_Directional && LightSceneInfo->Proxy->GetUsePerPixelAtmosphereTransmittance())
+			{
+				// When using PerPixelTransmittance, transmittance is evaluated per pixel by sampling the transmittance texture. It gives better gradient on large scale objects such as mountains.
+				// However, to skip doing that texture sampling in Lumen card lighting or having the lumen shadow cache forced to be colored, we use the simple planet top ground transmittance as a simplification.
+				// That will work for most of the cases for most of the map/terrain at the top of the virtual planet.
+				ShaderParameters.Color *= LightSceneInfo->Proxy->GetAtmosphereTransmittanceTowardSun();
+			}
 
 			if (LightSceneInfo->Proxy->IsInverseSquared())
 			{
@@ -1977,7 +2059,7 @@ void FDeferredShadingSceneRenderer::BeginGatherLumenLights(const FLumenSceneFram
 			LightData.RectLightBarnCosAngle = ShaderParameters.RectLightBarnCosAngle;
 			LightData.RectLightBarnLength = ShaderParameters.RectLightBarnLength;
 			LightData.RectLightAtlasMaxLevel = ShaderParameters.RectLightAtlasMaxLevel > 0.0f ? ShaderParameters.RectLightAtlasMaxLevel : 0.0f;
-			LightData.LightType = LightSceneInfo->Proxy->GetLightType();
+			LightData.LightType = LightType;
 
 			if (LightData.LightType == LightType_Rect)
 			{
@@ -1989,14 +2071,15 @@ void FDeferredShadingSceneRenderer::BeginGatherLumenLights(const FLumenSceneFram
 			}
 			LightData.RectLightAtlasUVOffset = ShaderParameters.RectLightAtlasUVOffset;
 			LightData.IESAtlasIndex = ShaderParameters.IESAtlasIndex;
-			LightData.LightFunctionAtlasIndex_bHasShadowMask_bIsStandalone = 
-				(ShaderParameters.LightFunctionAtlasLightIndex & 0x3FFFFFFFu) | 
-				( LumenLight.NeedsShadowMask()      ? (1 << 31) : 0)|
-				(!LumenLight.CanUseBatchedShadows() ? (1 << 30) : 0);
+			LightData.LightFunctionAtlasIndex_bHasShadowMask_bIsStandalone_bCastDynamicShadows = 
+				(ShaderParameters.LightFunctionAtlasLightIndex & 0x1FFFFFFFu) | 
+				( LumenLight.NeedsShadowMask()      ? (1 << 31) : 0) |
+				(!LumenLight.CanUseBatchedShadows() ? (1 << 30) : 0) |
+				(LumenLight.bHasShadows ? 1u << 29 : 0);
 			LightData.InverseExposureBlend = ShaderParameters.InverseExposureBlend;
-			LightData.PersistentId = LumenLight.PersistentId;
+			LightData.Padding0 = 0;
 
-			if (bUseBatchedShadows && LumenLight.NeedsShadowMask() && LumenLight.CanUseBatchedShadows())
+			if (bUseBatchedShadows && !bUseLightTilesPerLightType && LumenLight.NeedsShadowMask() && LumenLight.CanUseBatchedShadows())
 			{
 				for (int32 OriginIndex = 0; OriginIndex < NumViewOrigins; ++OriginIndex)
 				{
@@ -2011,7 +2094,14 @@ void FDeferredShadingSceneRenderer::BeginGatherLumenLights(const FLumenSceneFram
 		{
 			for (int32 LightTypeIndex = 0; LightTypeIndex < NumLightTypes; ++LightTypeIndex)
 			{
-				check(ViewLightParameters.PerLightTypeParameters[LightTypeIndex].Num() == BatchedLightCounts[LightTypeIndex]);
+				if (bUseLightTilesPerLightType)
+				{
+					check(ViewLightParameters.PerLightTypeParameters[LightTypeIndex].Num() == FMath::Min(BatchedLightCounts[LightTypeIndex], 1));
+				}
+				else
+				{
+					check(ViewLightParameters.PerLightTypeParameters[LightTypeIndex].Num() == BatchedLightCounts[LightTypeIndex]);
+				}
 			}
 		}
 #endif
@@ -2159,11 +2249,6 @@ void FDeferredShadingSceneRenderer::RenderDirectLightingForLumenScene(
 	if (LightingTaskData)
 	{
 		LightingTaskData->Task.Wait();
-
-		SET_DWORD_STAT(STAT_LightIdMod256Collisions, LightingTaskData->LightIdMod256CollisionCount);
-		SET_FLOAT_STAT(STAT_LightIdMod256CollisionRate, (float)LightingTaskData->LightIdMod256CollisionCount / LightingTaskData->GatheredLights.Num());
-		CSV_CUSTOM_STAT(LumenSceneDirectLighting, LightIdMod256CollisionCount, LightingTaskData->LightIdMod256CollisionCount, ECsvCustomStatOp::Set);
-		CSV_CUSTOM_STAT(LumenSceneDirectLighting, LightIdMod256CollisionRate, (float)LightingTaskData->LightIdMod256CollisionCount / LightingTaskData->GatheredLights.Num(), ECsvCustomStatOp::Set);
 	}
 
 	if (CVarLumenLumenSceneDirectLighting.GetValueOnRenderThread() != 0 && CardUpdateContext.MaxUpdateTiles > 0)
@@ -2200,7 +2285,7 @@ void FDeferredShadingSceneRenderer::RenderDirectLightingForLumenScene(
 
 		FLightTileCullContext CullContext;
 		FLumenCardTileUpdateContext CardTileUpdateContext;
-		CullDirectLightingTiles(GraphBuilder, Views, FrameTemporaries, CardUpdateContext, LumenCardSceneUniformBuffer, GatheredLights, LumenLightData, CullContext, CardTileUpdateContext, ComputePassFlags);
+		CullDirectLightingTiles(GraphBuilder, Views, FrameTemporaries, CardUpdateContext, LumenCardSceneUniformBuffer, GatheredLights, LightingTaskData->StandaloneLightIndices, LumenLightData, CullContext, CardTileUpdateContext, ComputePassFlags);
 
 		// 8 bits per shadow mask texel. But if colored light function atlas is used, then 16bits per shadow mask texel.
 		const uint32 ShadowMaskTilesSizeFactor = GetLightFunctionAtlasFormat() > 0 ? 2 : 1;
@@ -2216,7 +2301,7 @@ void FDeferredShadingSceneRenderer::RenderDirectLightingForLumenScene(
 
 			ShadowTraceAllocator = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), 1), TEXT("Lumen.DirectLighting.ShadowTraceAllocator"));
 			ShadowTraces = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), MaxShadowTraces), TEXT("Lumen.DirectLighting.ShadowTraces"));
-			AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(ShadowTraceAllocator), 0);
+			AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(ShadowTraceAllocator), 0, ComputePassFlags);
 		}
 
 		// Compute shadow mask based on light attenuation (IES/LightFunction/Distance fall) to reduce need for shadow tracing done after.
@@ -2243,6 +2328,7 @@ void FDeferredShadingSceneRenderer::RenderDirectLightingForLumenScene(
 					LightingTaskData->StandaloneLightIndices,
 					LightingTaskData->ViewBatchedLightParameters[OriginIndex],
 					CullContext.LightTileScatterParameters,
+					LumenLightData,
 					OriginIndex,
 					NumViewOrigins,
 					LightingTaskData->bHasLightFunctions,
@@ -2331,6 +2417,7 @@ void FDeferredShadingSceneRenderer::RenderDirectLightingForLumenScene(
 						LightingTaskData->StandaloneLightIndices,
 						LightingTaskData->ViewBatchedLightParameters[OriginIndex],
 						CullContext.LightTileScatterParameters,
+						LumenLightData,
 						ObjectBufferParameters,
 						OriginIndex,
 						NumViewOrigins,

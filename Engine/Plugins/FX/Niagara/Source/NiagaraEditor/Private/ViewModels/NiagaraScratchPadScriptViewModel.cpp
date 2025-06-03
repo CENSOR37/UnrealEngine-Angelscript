@@ -12,6 +12,7 @@
 #include "ViewModels/NiagaraScriptGraphViewModel.h"
 #include "ViewModels/NiagaraSystemViewModel.h"
 
+#include "FileHelpers.h"
 #include "ScopedTransaction.h"
 #include "Framework/Commands/UICommandList.h"
 
@@ -78,7 +79,7 @@ void FNiagaraScratchPadScriptViewModel::Initialize(UNiagaraScript* Script, UNiag
 	);
 	ParameterPaneViewModel->Init(UIContext);
 
-	ScriptHierarchyViewModel = NewObject<UNiagaraHierarchyScriptParametersViewModel>();
+	ScriptHierarchyViewModel = NewObject<UNiagaraScriptParametersHierarchyViewModel>();
 	ScriptHierarchyViewModel->Initialize(AsShared());
 
 	ScriptHierarchyViewModel->OnHierarchyChanged().AddSP(this, &FNiagaraScratchPadScriptViewModel::OnHierarchyChanged);
@@ -137,7 +138,7 @@ TArray<UNiagaraGraph*> FNiagaraScratchPadScriptViewModel::GetEditableGraphs()
 	return EditableGraphs;
 }
 
-UNiagaraHierarchyScriptParametersViewModel* FNiagaraScratchPadScriptViewModel::GetHierarchyViewModel()
+UNiagaraScriptParametersHierarchyViewModel* FNiagaraScratchPadScriptViewModel::GetHierarchyViewModel()
 {
 	return ScriptHierarchyViewModel;
 }
@@ -259,6 +260,15 @@ void FNiagaraScratchPadScriptViewModel::ApplyChanges()
 	TSharedRef<FNiagaraScratchPadScriptViewModel> ScratchPadScriptViewModel = StaticCastSharedRef<FNiagaraScratchPadScriptViewModel>(ViewModel);
 	OnHasUnappliedChangesChangedDelegate.Broadcast();
 	OnChangesAppliedDelegate.Broadcast(ScratchPadScriptViewModel);
+}
+
+void FNiagaraScratchPadScriptViewModel::ApplyChangesAndSave()
+{
+	ApplyChanges();
+
+	const bool bCheckDirty = false;
+	const bool bPromptToSave = false;
+	FEditorFileUtils::PromptForCheckoutAndSave({ OriginalScript->GetPackage() }, bCheckDirty, bPromptToSave);
 }
 
 void FNiagaraScratchPadScriptViewModel::DiscardChanges()

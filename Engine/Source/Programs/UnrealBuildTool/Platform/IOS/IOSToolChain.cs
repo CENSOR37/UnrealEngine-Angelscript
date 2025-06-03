@@ -17,13 +17,13 @@ namespace UnrealBuildTool
 {
 	class IOSToolChainSettings : AppleToolChainSettings
 	{
-		public IOSToolChainSettings(ILogger Logger)
-			: this("iPhoneOS", "iPhoneSimulator", "ios", Logger)
+		public IOSToolChainSettings(IOSProjectSettings ProjectSettings, ILogger Logger)
+			: this("iPhoneOS", "iPhoneSimulator", "ios", ProjectSettings, Logger)
 		{
 		}
 
-		protected IOSToolChainSettings(string DevicePlatformName, string SimulatorPlatformName, string TargetOSName, ILogger Logger)
-			: base(DevicePlatformName, SimulatorPlatformName, TargetOSName, true, Logger)
+		protected IOSToolChainSettings(string DevicePlatformName, string SimulatorPlatformName, string TargetOSName, IOSProjectSettings ProjectSettings, ILogger Logger)
+			: base(DevicePlatformName, SimulatorPlatformName, TargetOSName, ProjectSettings.RuntimeVersion, true, Logger)
 		{
 		}
 	}
@@ -35,7 +35,7 @@ namespace UnrealBuildTool
 		protected IOSProjectSettings ProjectSettings;
 
 		public IOSToolChain(ReadOnlyTargetRules? Target, IOSProjectSettings InProjectSettings, ClangToolChainOptions ToolchainOptions, ILogger InLogger)
-			: this(Target, InProjectSettings, () => new IOSToolChainSettings(InLogger), ToolchainOptions, InLogger)
+			: this(Target, InProjectSettings, () => new IOSToolChainSettings(InProjectSettings, InLogger), ToolchainOptions, InLogger)
 		{
 		}
 
@@ -70,18 +70,11 @@ namespace UnrealBuildTool
 		/// </summary>
 		private const string IOSArchiver = "libtool";
 
-		private IOSToolChainSettings Settings => (IOSToolChainSettings)ToolChainSettings.Value;
-
 		protected override ClangToolChainInfo GetToolChainInfo()
 		{
 			FileReference CompilerPath = FileReference.Combine(Settings.ToolchainDir, IOSCompiler);
 			FileReference ArchiverPath = FileReference.Combine(Settings.ToolchainDir, IOSArchiver);
-			return new AppleToolChainInfo(UnrealTargetPlatform.IOS, IOSToolChainSettings.XcodeDeveloperDir, CompilerPath, ArchiverPath, Logger);
-		}
-
-		public override string GetSDKVersion()
-		{
-			return Settings.SDKVersionFloat.ToString();
+			return new AppleToolChainInfo(UnrealTargetPlatform.IOS, ApplePlatformSDK.DeveloperDir, CompilerPath, ArchiverPath, Logger);
 		}
 
 		public override void ModifyBuildProducts(ReadOnlyTargetRules Target, UEBuildBinary Binary, IEnumerable<string> Libraries, IEnumerable<UEBuildBundleResource> BundleResources, Dictionary<FileReference, BuildProductType> BuildProducts)
@@ -181,14 +174,12 @@ namespace UnrealBuildTool
 			// TODO: Reconcile with base
 			//base.GetCompilerArguments_Sanitizers(CompileEnvironment, Arguments);
 
-			string? SanitizerMode = Environment.GetEnvironmentVariable("ENABLE_ADDRESS_SANITIZER");
-			if ((SanitizerMode != null && SanitizerMode == "YES") || (Options.HasFlag(ClangToolChainOptions.EnableAddressSanitizer)))
+			if (Options.HasFlag(ClangToolChainOptions.EnableAddressSanitizer))
 			{
-				Arguments.Add("-fsanitize=address -fno-omit-frame-pointer -DFORCE_ANSI_ALLOCATOR=1");
+				Arguments.Add("-fsanitize=address -fno-omit-frame-pointer");
 			}
 
-			string? UndefSanitizerMode = Environment.GetEnvironmentVariable("ENABLE_UNDEFINED_BEHAVIOR_SANITIZER");
-			if ((UndefSanitizerMode != null && UndefSanitizerMode == "YES") || (Options.HasFlag(ClangToolChainOptions.EnableUndefinedBehaviorSanitizer)))
+			if (Options.HasFlag(ClangToolChainOptions.EnableUndefinedBehaviorSanitizer))
 			{
 				Arguments.Add("-fsanitize=undefined -fno-sanitize=bounds,enum,return,float-divide-by-zero");
 			}
@@ -209,6 +200,8 @@ namespace UnrealBuildTool
 		{
 			base.GetCompileArguments_Global(CompileEnvironment, Arguments);
 
+			CppRootPaths RootPaths = CompileEnvironment.RootPaths;
+
 			if (CompileEnvironment.Configuration == CppConfiguration.Shipping)
 			{
 				Arguments.Add("-ffunction-sections");
@@ -225,13 +218,7 @@ namespace UnrealBuildTool
 			// What architecture(s) to build for
 			Arguments.Add(FormatArchitectureArg(CompileEnvironment.Architectures));
 
-			Arguments.Add($"-isysroot \"{Settings.GetSDKPath(CompileEnvironment.Architecture)}\"");
-
-			string MinVersionParam = GetXcodeMinVersionParam(CompileEnvironment.Architecture);
-			if (MinVersionParam != "")
-			{
-				Arguments.Add($"-m{MinVersionParam}={ProjectSettings.RuntimeVersion}");
-			}
+			Arguments.Add($"-isysroot \"{NormalizeCommandLinePath(Settings.GetSDKPath(CompileEnvironment.Architecture), RootPaths)}\"");
 
 			// Add additional frameworks so that their headers can be found
 			foreach (UEBuildFramework Framework in CompileEnvironment.AdditionalFrameworks)
@@ -241,14 +228,13 @@ namespace UnrealBuildTool
 					DirectoryReference? FrameworkDirectory = Framework.GetFrameworkDirectory(CompileEnvironment.Platform, CompileEnvironment.Architecture, Logger);
 					if (FrameworkDirectory != null)
 					{
-						string FrameworkDir = FrameworkDirectory.FullName;
 						// embedded frameworks have a framework inside of this directory, so we use this directory. regular frameworks need to go one up to point to the 
 						// directory containing the framework. -F gives a path to look for the -framework
-						if (FrameworkDir.EndsWith(".framework"))
+						if (FrameworkDirectory.FullName.EndsWith(".framework"))
 						{
-							FrameworkDir = Path.GetDirectoryName(FrameworkDir)!;
+							FrameworkDirectory = FrameworkDirectory.ParentDirectory;
 						}
-						Arguments.Add($"-F\"{FrameworkDir}\"");
+						Arguments.Add($"-F \"{NormalizeCommandLinePath(FrameworkDirectory!, RootPaths)}\"");
 					}
 				}
 			}
@@ -301,11 +287,6 @@ namespace UnrealBuildTool
 			RunExecutableAndWait("mkdir", String.Format("-p \"{0}\"", Path), out ResultsText);
 		}
 
-		public virtual string GetXcodeMinVersionParam(UnrealArch Architecture)
-		{
-			return (Architecture != UnrealArch.IOSSimulator) ? "iphoneos-version-min" : "iphonesimulator-version-min";
-		}
-
 		public string GetAdditionalLinkerFlags(CppConfiguration InConfiguration)
 		{
 			if (InConfiguration != CppConfiguration.Shipping)
@@ -326,12 +307,13 @@ namespace UnrealBuildTool
 			DirectoryReference SDKPath = Settings.GetSDKPath(LinkEnvironment.Architecture);
 			Arguments.Add($" -isysroot \"{SDKPath}\"");
 
+			// needed to find swift directories for some versions of the SDK
+			string PlatformName = LinkEnvironment.Architecture == UnrealArch.IOSSimulator ? Settings.SimulatorPlatformDirName : Settings.PlatformDirName;
+			Arguments.Add($"-L{ApplePlatformSDK.GetToolchainDirectory()}/../lib/swift/{PlatformName}");
+
+
 			Arguments.Add("-dead_strip");
-			string MinVersionParam = GetXcodeMinVersionParam(LinkEnvironment.Architecture);
-			if (MinVersionParam != "")
-			{
-				Arguments.Add($"-m{MinVersionParam}={ProjectSettings.RuntimeVersion}");
-			}
+			Arguments.Add($"-target {Settings.GetTargetTuple(LinkEnvironment.Architecture, Target!.Platform, Target!.Type)}");
 			Arguments.Add("-Wl-no_pie");
 			Arguments.Add("-stdlib=libc++");
 			Arguments.Add("-ObjC");
@@ -345,15 +327,13 @@ namespace UnrealBuildTool
 				Arguments.Add("-flto");
 			}
 
-			string? SanitizerMode = Environment.GetEnvironmentVariable("ENABLE_ADDRESS_SANITIZER");
-			if ((SanitizerMode != null && SanitizerMode == "YES") || (Options.HasFlag(ClangToolChainOptions.EnableAddressSanitizer)))
+			if (Options.HasFlag(ClangToolChainOptions.EnableAddressSanitizer))
 			{
 				Arguments.Add("-rpath \"@executable_path/Frameworks\"");
 				Arguments.Add("-fsanitize=address");
 			}
 
-			string? UndefSanitizerMode = Environment.GetEnvironmentVariable("ENABLE_UNDEFINED_BEHAVIOR_SANITIZER");
-			if ((UndefSanitizerMode != null && UndefSanitizerMode == "YES") || (Options.HasFlag(ClangToolChainOptions.EnableUndefinedBehaviorSanitizer)))
+			if (Options.HasFlag(ClangToolChainOptions.EnableUndefinedBehaviorSanitizer))
 			{
 				Arguments.Add("-rpath \"@executable_path/libclang_rt.ubsan_ios_dynamic.dylib\"");
 				Arguments.Add("-fsanitize=undefined");
@@ -414,7 +394,7 @@ namespace UnrealBuildTool
 
 			// Create an action that invokes the linker.
 			Action LinkAction = Graph.CreateAction(ActionType.Link);
-			LinkAction.RootPaths.AddRange(GetEnvironmentBasePaths(LinkEnvironment));
+			LinkAction.RootPaths = LinkEnvironment.RootPaths;
 
 			// RPC utility parameters are in terms of the Mac side
 			LinkAction.WorkingDirectory = GetMacDevSrcRoot();
@@ -467,10 +447,6 @@ namespace UnrealBuildTool
 					// and add to the commandline
 					LinkCommandArguments += String.Format(" \\\"{0}\\\"", Library.FullName);
 				}
-
-				// allow for auto-linked swift libs to be found
-				// @todo Mac will need this too - a lot of this code should probably be moved up to AppleToolChain and shared
-				LinkCommandArguments += $" -L{ToolChainSettings.Value.GetSDKPath(LinkEnvironment.Architecture)}/usr/lib/swift";
 			}
 
 			// Handle additional framework assets that might need to be shadowed
@@ -676,26 +652,23 @@ namespace UnrealBuildTool
 
 			GenDebugAction.WorkingDirectory = GetMacDevSrcRoot();
 			GenDebugAction.CommandPath = BuildHostPlatform.Current.Shell;
-			string ExtraOptions;
-			string DsymutilPath = GetDsymutilPath(Logger, out ExtraOptions, bIsForLTOBuild: bIsForLTOBuild);
+			string DsymutilPath = "/usr/bin/dsymutil";
 			if (ProjectSettings.bGeneratedSYMBundle)
 			{
-				GenDebugAction.CommandArguments = String.Format("-c \"rm -rf \\\"{2}\\\"; \\\"{0}\\\" \\\"{1}\\\" {4} -o \\\"{2}\\\"; cd \\\"{2}/..\\\"; zip -r -y -1 {3}.zip {3}\"",
+				GenDebugAction.CommandArguments = String.Format("-c \"rm -rf \\\"{2}\\\"; \\\"{0}\\\" \\\"{1}\\\" -o \\\"{2}\\\"; cd \\\"{2}/..\\\"; zip -r -y -1 {3}.zip {3}\"",
 					DsymutilPath,
 					Executable.AbsolutePath,
 					OutputFile.AbsolutePath,
-					Path.GetFileName(FullDestPathRoot),
-					ExtraOptions);
+					Path.GetFileName(FullDestPathRoot));
 				GenDebugAction.ProducedItems.Add(ZipOutputFile);
 				Logger.LogInformation("Zip file: {File}", ZipOutputFile.AbsolutePath);
 			}
 			else
 			{
-				GenDebugAction.CommandArguments = String.Format("-c \"rm -rf \\\"{2}\\\"; \\\"{0}\\\" \\\"{1}\\\" {3} -f -o \\\"{2}\\\"\"",
+				GenDebugAction.CommandArguments = String.Format("-c \"rm -rf \\\"{2}\\\"; \\\"{0}\\\" \\\"{1}\\\" -f -o \\\"{2}\\\"\"",
 						DsymutilPath,
 						Executable.AbsolutePath,
-						OutputFile.AbsolutePath,
-						ExtraOptions);
+						OutputFile.AbsolutePath);
 			}
 			GenDebugAction.PrerequisiteItems.Add(Executable);
 			GenDebugAction.ProducedItems.Add(OutputFile);
@@ -1293,7 +1266,7 @@ namespace UnrealBuildTool
 			}
 
 			string FabricPath = Unreal.EngineDirectory + "/Intermediate/UnzippedFrameworks/Crashlytics/Fabric.embeddedframework";
-			if (Directory.Exists(FabricPath) && Unreal.IsBuildMachine())
+			if (Directory.Exists(FabricPath) && UnrealBuildBase.Unreal.IsBuildMachine())
 			{
 				//string PlistFile = ProjectDir + "/Intermediate/IOS/" + ProjectName + "-Info.plist";
 				Process FabricProcess = new Process();
@@ -1603,7 +1576,7 @@ namespace UnrealBuildTool
 						Writer.WriteLine(String.Format("rm -rf \"{0}\"", FrameworkPayloadDirectory));
 
 						// Build the framework wrapper
-						CmdLine = FileReference.Combine(AppleToolChainSettings.XcodeDeveloperDir, "usr/bin/xcodebuild").FullName +
+						CmdLine = FileReference.Combine(ApplePlatformSDK.DeveloperDir, "usr/bin/xcodebuild").FullName +
 							" -project \"" + WrapperProject + "\"" +
 								" -configuration \"" + ConfigName + "\"" +
 							" -scheme '" + SchemeName + "'" +
@@ -1616,7 +1589,7 @@ namespace UnrealBuildTool
 					else
 					{
 						// code sign the project
-						CmdLine = FileReference.Combine(AppleToolChainSettings.XcodeDeveloperDir, "usr/bin/xcodebuild").FullName +
+						CmdLine = FileReference.Combine(ApplePlatformSDK.DeveloperDir, "usr/bin/xcodebuild").FullName +
 							" -workspace \"" + XcodeWorkspaceDir + "\"" +
 								" -configuration \"" + ConfigName + "\"" +
 							" -scheme '" + SchemeName + "'" +

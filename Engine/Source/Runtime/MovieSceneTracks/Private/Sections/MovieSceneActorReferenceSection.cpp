@@ -70,9 +70,9 @@ int32 FMovieSceneActorReferenceData::GetIndex(FKeyHandle Handle)
 	return GetData().GetIndex(Handle);
 }
 
-void FMovieSceneActorReferenceData::ChangeFrameResolution(FFrameRate SourceRate, FFrameRate DestinationRate)
+void FMovieSceneActorReferenceData::RemapTimes(const UE::MovieScene::IRetimingInterface& Retimer)
 {
-	GetData().ChangeFrameResolution(SourceRate, DestinationRate);
+	GetData().RemapTimes(Retimer);
 }
 
 TRange<FFrameNumber> FMovieSceneActorReferenceData::ComputeEffectiveRange() const

@@ -40,6 +40,8 @@ private:
 	void OnCopyTransition() const;
 	void OnPasteTransition() const;
 
+	FSlateColor GetContentRowColor() const;
+
 	FReply OnRowMouseDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent);
 	FReply OnRowMouseUp(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent);
 	TSharedRef<SWidget> GenerateOptionsMenu();
@@ -50,6 +52,7 @@ private:
 	TSharedPtr<IPropertyHandle> TriggerProperty;
 	TSharedPtr<IPropertyHandle> PriorityProperty;
 	TSharedPtr<IPropertyHandle> RequiredEventProperty;
+	TSharedPtr<IPropertyHandle> DelegateListener;
 	TSharedPtr<IPropertyHandle> StateProperty;
 	TSharedPtr<IPropertyHandle> DelayTransitionProperty;
 	TSharedPtr<IPropertyHandle> DelayDurationProperty;

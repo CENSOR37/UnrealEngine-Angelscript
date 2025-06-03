@@ -4,12 +4,16 @@
 #include "MassProcessor.h"
 #include "MassEntityManager.h"
 #include "MassEntityQuery.h"
+#include "MassProcessingPhaseManager.h"
 #include "Engine/Engine.h"
 #include "MassDebugger.h"
 #include "MassDebuggerSettings.h"
 #include "UObject/UObjectIterator.h"
 #include "Containers/UnrealString.h"
 #include "MassArchetypeData.h"
+#include "Engine/World.h"
+#include "SMassEntitiesView.h"
+#include "SMassDebugger.h"
 
 #define LOCTEXT_NAMESPACE "SMassDebugger"
 
@@ -41,7 +45,8 @@ namespace UE::Mass::Debugger::Private
 		{
 			return;
 		}
-		
+
+		OutDisplayName.RemoveFromStart(TEXT("Default__"), ESearchCase::CaseSensitive);
 		OutDisplayName.RemoveFromStart(TEXT("Mass"), ESearchCase::CaseSensitive);
 	}
 
@@ -71,7 +76,7 @@ FString FMassDebuggerEnvironment::GetDisplayName() const
 	FString DisplayName;
 
 #if WITH_MASSENTITY_DEBUG
-	if (const FMassEntityManager* EntityManagerPtr = GetEntityManager())
+	if (TSharedPtr<const FMassEntityManager> EntityManagerPtr = GetEntityManager())
 	{
 		DisplayName += EntityManagerPtr->DebugGetName();
 		if (DisplayName.Len())
@@ -82,13 +87,13 @@ FString FMassDebuggerEnvironment::GetDisplayName() const
 #endif // WITH_MASSENTITY_DEBUG
 	
 	const UWorld* WorldPtr = World.Get();
-	DisplayName += WorldPtr ? WorldPtr->GetPathName() : TEXT("No World");
+	DisplayName += WorldPtr ? WorldPtr->GetDebugDisplayName() : TEXT("No World");
 	return DisplayName;
 }
 
-const FMassEntityManager* FMassDebuggerEnvironment::GetEntityManager() const
+TSharedPtr<const FMassEntityManager> FMassDebuggerEnvironment::GetEntityManager() const
 {
-	return EntityManager.Pin().Get();
+	return EntityManager.Pin();
 }
 
 //----------------------------------------------------------------------//
@@ -140,17 +145,21 @@ FMassDebuggerProcessorData::FMassDebuggerProcessorData(const UMassProcessor& InP
 #endif // WITH_MASSENTITY_DEBUG
 }
 
-FMassDebuggerProcessorData::FMassDebuggerProcessorData(const FMassEntityManager& EntityManager, UMassProcessor& InProcessor
+FMassDebuggerProcessorData::FMassDebuggerProcessorData(const FMassEntityManager& InEntityManager, const UMassProcessor& InProcessor
 	, const TMap<FMassArchetypeHandle, TSharedPtr<FMassDebuggerArchetypeData>>& InTransientArchetypesMap)
 {
 	SetProcessor(InProcessor);
 #if WITH_MASSENTITY_DEBUG
-	TConstArrayView<FMassEntityQuery*> ProcessorQueries = FMassDebugger::GetUpToDateProcessorQueries(EntityManager, InProcessor);
+	EntityManager = InEntityManager.AsWeak();
+
+	// yeah, it's ugly. But it's debugging code, so... 
+	UMassProcessor& MutableProcessor = const_cast<UMassProcessor&>(InProcessor);
+	TConstArrayView<FMassEntityQuery*> ProcessorQueries = FMassDebugger::GetUpToDateProcessorQueries(InEntityManager, MutableProcessor);
 
 	ProcessorRequirements = MakeShareable(new FMassDebuggerQueryData(InProcessor.GetProcessorRequirements(), LOCTEXT("MassProcessorRequirementsLabel", "Processor Requirements")));
 
 	const FMassEntityHandle SelectedEntityHandle = UE::Mass::Debug::bTestSelectedEntityAgainstProcessorQueries
-		? FMassDebugger::GetSelectedEntity(EntityManager)
+		? FMassDebugger::GetSelectedEntity(InEntityManager)
 		: FMassEntityHandle();
 	FStringOutputDevice SelectedEntityFailureJustificationLog;
 	SelectedEntityFailureJustificationLog.SetAutoEmitLineTerminator(true);
@@ -166,7 +175,7 @@ FMassDebuggerProcessorData::FMassDebuggerProcessorData(const FMassEntityManager&
 
 		if (SelectedEntityHandle.IsValid())
 		{
-			const FMassArchetypeHandle ArchetypeHandle = EntityManager.GetArchetypeForEntity(SelectedEntityHandle);
+			const FMassArchetypeHandle ArchetypeHandle = InEntityManager.GetArchetypeForEntity(SelectedEntityHandle);
 			if (ArchetypeHandle.IsValid() && Query->GetArchetypes().Contains(ArchetypeHandle) == false)
 			{
 				if (FMassArchetypeHelper::DoesArchetypeMatchRequirements(FMassArchetypeHelper::ArchetypeDataFromHandleChecked(ArchetypeHandle), *Query
@@ -196,7 +205,13 @@ void FMassDebuggerProcessorData::SetProcessor(const UMassProcessor& InProcessor)
 	Name = InProcessor.GetProcessorName();
 	UE::Mass::Debugger::Private::MakeDisplayName(Name, Label);
 
+	Processor = &InProcessor;
 	ProcessorHash = UE::Mass::Debugger::Private::CalcProcessorHash(InProcessor);
+	bIsActive = InProcessor.IsActive();
+	if (bIsActive == false)
+	{
+		Label.InsertAt(0, TEXT("[INACTIVE] "));
+	}
 
 #if WITH_MASSENTITY_DEBUG
 	FStringOutputDevice DescriptionDevice;
@@ -214,6 +229,7 @@ void FMassDebuggerProcessorData::SetProcessor(const UMassProcessor& InProcessor)
 FMassDebuggerArchetypeData::FMassDebuggerArchetypeData(const FMassArchetypeHandle& ArchetypeHandle)
 {
 #if WITH_MASSENTITY_DEBUG
+	Handle = ArchetypeHandle;
 	Composition = FMassDebugger::GetArchetypeComposition(ArchetypeHandle);
 
 	// @todo should ensure we're using same hashing as the EntityManager here
@@ -326,11 +342,11 @@ FText FMassDebuggerProcessingGraphNode::GetLabel() const
 //----------------------------------------------------------------------//
 // FMassDebuggerProcessingGraph
 //----------------------------------------------------------------------//
-FMassDebuggerProcessingGraph::FMassDebuggerProcessingGraph(const FMassDebuggerModel& DebuggerModel, UMassCompositeProcessor& InGraphOwner)
+FMassDebuggerProcessingGraph::FMassDebuggerProcessingGraph(const FMassDebuggerModel& DebuggerModel, TNotNull<const UMassCompositeProcessor*> InGraphOwner)
 {
-	Label = InGraphOwner.GetProcessorName();
+	Label = InGraphOwner->GetProcessorName();
 #if WITH_MASSENTITY_DEBUG
-	TConstArrayView<UMassCompositeProcessor::FDependencyNode> ProcessingGraph = FMassDebugger::GetProcessingGraph(InGraphOwner);
+	TConstArrayView<UMassCompositeProcessor::FDependencyNode> ProcessingGraph = FMassDebugger::GetProcessingGraph(*InGraphOwner);
 
 	if (ProcessingGraph.Num() > 0)
 	{
@@ -345,9 +361,9 @@ FMassDebuggerProcessingGraph::FMassDebuggerProcessingGraph(const FMassDebuggerMo
 	}
 	// it's possible for the graph to be empty if InGraphOwner has been populated for a single-thread execution.
 	// See if there are any processors owned by InGraphOwner.
-	else if (InGraphOwner.IsEmpty() == false)
+	else if (InGraphOwner->IsEmpty() == false)
 	{
-		TConstArrayView<TObjectPtr<UMassProcessor>> HostedProcessors = FMassDebugger::GetHostedProcessors(InGraphOwner);
+		TConstArrayView<TObjectPtr<UMassProcessor>> HostedProcessors = FMassDebugger::GetHostedProcessors(*InGraphOwner);
 		for (const TObjectPtr<UMassProcessor>& Processor : HostedProcessors)
 		{
 			check(Processor);
@@ -363,6 +379,15 @@ FMassDebuggerProcessingGraph::FMassDebuggerProcessingGraph(const FMassDebuggerMo
 }
 
 //----------------------------------------------------------------------//
+// FMassDebuggerEnvironment
+//----------------------------------------------------------------------//
+FMassDebuggerEnvironment::FMassDebuggerEnvironment(const TSharedRef<const FMassEntityManager>& InEntityManager)
+	: EntityManager(InEntityManager), World(InEntityManager->GetWorld()), bNeedsValidWorld(InEntityManager->GetWorld() != nullptr)
+{
+	
+}
+
+//----------------------------------------------------------------------//
 // FMassDebuggerModel
 //----------------------------------------------------------------------//
 FMassDebuggerModel::FMassDebuggerModel()
@@ -372,6 +397,8 @@ FMassDebuggerModel::FMassDebuggerModel()
 #endif // WITH_MASSENTITY_DEBUG
 }
 
+// disabling to avoid reporting CachedProcessors deprecation
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 FMassDebuggerModel::~FMassDebuggerModel()
 {
 #if WITH_MASSENTITY_DEBUG
@@ -381,9 +408,11 @@ FMassDebuggerModel::~FMassDebuggerModel()
 	}
 #endif // WITH_MASSENTITY_DEBUG
 }
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 void FMassDebuggerModel::SetEnvironment(const TSharedPtr<FMassDebuggerEnvironment>& Item)
 {
+#if WITH_MASSENTITY_DEBUG
 	if (Item)
 	{
 		Environment = Item;
@@ -396,19 +425,26 @@ void FMassDebuggerModel::SetEnvironment(const TSharedPtr<FMassDebuggerEnvironmen
 	}
 
 	RefreshAll();
+#endif // WITH_MASSENTITY_DEBUG
 }
 
 void FMassDebuggerModel::RefreshAll()
 {
-	TMap<FMassArchetypeHandle, TSharedPtr<FMassDebuggerArchetypeData>> TransientArchetypesMap;
+#if WITH_MASSENTITY_DEBUG
+	if (Environment)
+	{
+		TMap<FMassArchetypeHandle, TSharedPtr<FMassDebuggerArchetypeData>> TransientArchetypesMap;
 
-	CacheArchetypesData(TransientArchetypesMap);
-	CacheProcessorsData(TransientArchetypesMap);
-	CacheProcessingGraphs();
+		CacheArchetypesData(TransientArchetypesMap);
+		TArray<TNotNull<const UMassCompositeProcessor*>> CompositeProcessors;
+		CacheProcessorsData(TransientArchetypesMap, CompositeProcessors);
+		CacheProcessingGraphs(CompositeProcessors);
 
-	ClearArchetypeSelection();
+		ClearArchetypeSelection();
 
-	OnRefreshDelegate.Broadcast();
+		OnRefreshDelegate.Broadcast();
+	}
+#endif // WITH_MASSENTITY_DEBUG
 }
 
 void FMassDebuggerModel::SelectProcessor(TSharedPtr<FMassDebuggerProcessorData>& Processor)
@@ -458,7 +494,7 @@ void FMassDebuggerModel::SelectArchetypes(TArrayView<TSharedPtr<FMassDebuggerArc
 
 	SelectedArchetypes = InSelectedArchetypes;
 
-	for (TSharedPtr<FMassDebuggerProcessorData>& ProcessorData : CachedProcessors)
+	for (TSharedPtr<FMassDebuggerProcessorData>& ProcessorData : AllCachedProcessors)
 	{
 		check(ProcessorData.IsValid());
 		for (const TSharedPtr<FMassDebuggerArchetypeData>& ArchetypeData : InSelectedArchetypes)
@@ -483,28 +519,69 @@ void FMassDebuggerModel::ClearArchetypeSelection()
 	OnArchetypesSelectedDelegate.Broadcast(SelectedArchetypes, ESelectInfo::Direct);
 }
 
-void FMassDebuggerModel::CacheProcessorsData(const TMap<FMassArchetypeHandle, TSharedPtr<FMassDebuggerArchetypeData>>& InTransientArchetypesMap)
+void FMassDebuggerModel::CacheProcessorsData(const TMap<FMassArchetypeHandle, TSharedPtr<FMassDebuggerArchetypeData>>& InTransientArchetypesMap, TArray<TNotNull<const UMassCompositeProcessor*>>& OutCompositeProcessors)
 {
-	CachedProcessors.Reset();
-
-	UWorld* World = Environment ? Environment->World.Get() : nullptr;
-	const FMassEntityManager* EntityManager = Environment ? Environment->GetEntityManager() : nullptr;
-
-	if (EntityManager)
+	static auto SortPredicate = [](const TSharedPtr<FMassDebuggerProcessorData>& A, const TSharedPtr<FMassDebuggerProcessorData>& B)
 	{
-		for (FThreadSafeObjectIterator It(UMassProcessor::StaticClass()); It; ++It)
+		return A->Label < B->Label;
+	};
+
+	CachedProcessorCollections.Reset();
+	AllCachedProcessors.Reset();
+	
+	if (Environment == nullptr)
+	{
+		return;
+	}
+
+	UWorld* World = Environment->World.Get();
+
+	if (TSharedPtr<const FMassEntityManager> EntityManager = Environment->GetEntityManager())
+	{
+		// run all the processor providers and convert the data to FMassDebuggerProcessorData
+		TArray<const UMassProcessor*> TmpProcessors;
+		for (auto& Providers : Environment->ProcessorProviders)
 		{
-			UMassProcessor* Processor = Cast<UMassProcessor>(*It);
-			if (Processor 
-				&& Cast<UMassCompositeProcessor>(Processor) == nullptr
-				&& UE::Mass::Debugger::Private::IsDebuggableProcessor(World, *Processor))
+			
+			// this will fill TmpProcessors with results of the stored FMassDebugger::FProcessorProviderFunction,
+			// the "Value" is of type FMassDebugger::FProcessorProviderFunction
+			Providers.Value(TmpProcessors);
+			if (TmpProcessors.IsEmpty())
 			{
-				CachedProcessors.Add(MakeShareable(new FMassDebuggerProcessorData(*EntityManager, *Processor, InTransientArchetypesMap)));
+				continue;
 			}
+
+			TSharedPtr<FProcessorCollection>& Collection = CachedProcessorCollections.Add_GetRef(MakeShareable(new FProcessorCollection(Providers.Key)));
+			TArray<TSharedPtr<FMassDebuggerProcessorData>>& Container = Collection->Container;
+			Container.Reserve(TmpProcessors.Num());
+			for (const UMassProcessor* Processor : TmpProcessors)
+			{
+				if (Processor)
+				{
+					if (const UMassCompositeProcessor* CompositeProcessor = Cast<const UMassCompositeProcessor>(Processor))
+					{
+						// The composite processors are collected in a dedicated container to get processed
+						// in a special way. These processors will be shown in "processing phase" tab.
+						// @todo rename the mentioned tab to indicate that it contains all provided composite processors.
+						OutCompositeProcessors.Emplace(CompositeProcessor);
+					}
+					else
+					{
+						AllCachedProcessors.Add(
+							Container.Add_GetRef(MakeShareable(new FMassDebuggerProcessorData(*EntityManager, *Processor, InTransientArchetypesMap)))
+							);
+					}
+				}
+			}
+			Container.Sort(SortPredicate);
+
+			TmpProcessors.Reset();
 		}
 	}
 	else
 	{
+		TSharedPtr<FProcessorCollection>& Collection = CachedProcessorCollections.Add_GetRef(MakeShareable(new FProcessorCollection(TEXT("Global view"))));
+		TArray<TSharedPtr<FMassDebuggerProcessorData>>& Container = Collection->Container;
 		for (FThreadSafeObjectIterator It(UMassProcessor::StaticClass()); It; ++It)
 		{
 			UMassProcessor* Processor = Cast<UMassProcessor>(*It);
@@ -512,30 +589,23 @@ void FMassDebuggerModel::CacheProcessorsData(const TMap<FMassArchetypeHandle, TS
 				&& Cast<UMassCompositeProcessor>(Processor) == nullptr
 				&& UE::Mass::Debugger::Private::IsDebuggableProcessor(World, *Processor))
 			{
-				CachedProcessors.Add(MakeShareable(new FMassDebuggerProcessorData(*Processor)));
+				Container.Add(MakeShareable(new FMassDebuggerProcessorData(*Processor)));
 			}
 		}
+		Container.Sort(SortPredicate);
 	}
 
-	CachedProcessors.Sort([](const TSharedPtr<FMassDebuggerProcessorData>& A, const TSharedPtr<FMassDebuggerProcessorData>& B)
-	{
-		return A->Label < B->Label;
-	});
+	AllCachedProcessors.Sort(SortPredicate);
 }
 
-void FMassDebuggerModel::CacheProcessingGraphs()
+void FMassDebuggerModel::CacheProcessingGraphs(TConstArrayView<TNotNull<const UMassCompositeProcessor*>> InCompositeProcessors)
 {
 	CachedProcessingGraphs.Reset();
 
-	UWorld* World = Environment ? Environment->World.Get() : nullptr;
-	for (FThreadSafeObjectIterator It(UMassProcessor::StaticClass()); It; ++It)
+	for (TNotNull<const UMassCompositeProcessor*> Processor : InCompositeProcessors)
 	{
-		UMassCompositeProcessor* Processor = Cast<UMassCompositeProcessor>(*It);
-		if (Processor && UE::Mass::Debugger::Private::IsDebuggableProcessor(World, *Processor))
-		{
-			CachedProcessingGraphs.Add(MakeShareable(new FMassDebuggerProcessingGraph(*this, *Processor)));
-		}
-	}	
+		CachedProcessingGraphs.Add(MakeShareable(new FMassDebuggerProcessingGraph(*this, Processor)));
+	}
 }
 
 void FMassDebuggerModel::CacheArchetypesData(TMap<FMassArchetypeHandle, TSharedPtr<FMassDebuggerArchetypeData>>& OutTransientArchetypesMap)
@@ -545,7 +615,7 @@ void FMassDebuggerModel::CacheArchetypesData(TMap<FMassArchetypeHandle, TSharedP
 
 	if (Environment)
 	{
-		if (const FMassEntityManager* EntityManager = Environment->GetEntityManager())
+		if (TSharedPtr<const FMassEntityManager> EntityManager = Environment->GetEntityManager())
 		{
 			StoreArchetypes(*EntityManager, OutTransientArchetypesMap);
 		}
@@ -652,17 +722,94 @@ bool FMassDebuggerModel::IsStale() const
 
 const TSharedPtr<FMassDebuggerProcessorData>& FMassDebuggerModel::GetProcessorDataChecked(const UMassProcessor& Processor) const
 {
-	check(CachedProcessors.Num());
+	check(AllCachedProcessors.Num());
 
 	const uint32 ProcessorHash = UE::Mass::Debugger::Private::CalcProcessorHash(Processor);
-
-	const TSharedPtr<FMassDebuggerProcessorData>* DataFound = CachedProcessors.FindByPredicate([ProcessorHash](const TSharedPtr<FMassDebuggerProcessorData>& Element)
+	auto SearchPredicate = [ProcessorHash](const TSharedPtr<FMassDebuggerProcessorData>& Element)
 		{
 			return Element->ProcessorHash == ProcessorHash;
-		});
+		};
+
+	// @todo could convert AllCachedProcessors to a map if this search becomes too slow
+	const TSharedPtr<FMassDebuggerProcessorData>* DataFound = AllCachedProcessors.FindByPredicate(SearchPredicate);
 
 	check(DataFound);
 	return *DataFound;
+}
+
+void FMassDebuggerModel::RegisterEntitiesView(TSharedRef<SMassEntitiesView> EntitiesView, int32 Index)
+{
+	if (EntityViews.Num() < (Index + 1))
+	{
+		EntityViews.SetNum(Index + 1);
+	}
+	EntityViews[Index] = EntitiesView;
+}
+
+void FMassDebuggerModel::ShowEntitiesView(int Index, FMassArchetypeHandle ArchetypeHandle)
+{
+	TWeakPtr<SMassEntitiesView> View = ShowEntitiesView(Index);
+	if (!View.IsValid())
+	{
+		return;
+	}
+	View.Pin()->ShowEntities(ArchetypeHandle);
+}
+
+void FMassDebuggerModel::ShowEntitiesView(int Index, TArray<FMassEntityHandle> EntitieHandles)
+{
+	TWeakPtr<SMassEntitiesView> View = ShowEntitiesView(Index);
+	if (!View.IsValid())
+	{
+		return;
+	}
+	View.Pin()->ShowEntities(EntitieHandles);
+}
+
+void FMassDebuggerModel::ShowEntitiesView(int Index, FMassEntityQuery& Query)
+{
+	TWeakPtr<SMassEntitiesView> View = ShowEntitiesView(Index);
+	if (!View.IsValid())
+	{
+		return;
+	}
+	View.Pin()->ShowEntities(Query);
+}
+
+void FMassDebuggerModel::ShowEntitiesView(int Index, TConstArrayView<FMassEntityQuery*> InQueries)
+{
+	TWeakPtr<SMassEntitiesView> View = ShowEntitiesView(Index);
+	if (!View.IsValid())
+	{
+		return;
+	}
+	View.Pin()->ShowEntities(InQueries);
+}
+
+TWeakPtr<SMassEntitiesView> FMassDebuggerModel::ShowEntitiesView(int32 Index)
+{
+	if (DebuggerWindow.IsValid())
+	{
+		DebuggerWindow.Pin()->ShowEntitesView();
+	}
+
+	check(Index < MaxEntityViewCount);
+	if (EntityViews.Num() < (Index + 1))
+	{
+		// TODO: create the tab and set focus to it
+	}
+	return EntityViews[Index];
+}
+
+void FMassDebuggerModel::ResetEntitiesViews()
+{
+	for (int i = 0; i < MaxEntityViewCount; i++)
+	{
+		if (EntityViews[i].IsValid())
+		{
+			EntityViews[i].Pin()->ClearEntities();
+		}
+	}
 }
 
 void FMassDebuggerModel::ResetSelectedArchetypes()
@@ -676,8 +823,8 @@ void FMassDebuggerModel::ResetSelectedArchetypes()
 
 void FMassDebuggerModel::ResetSelectedProcessors()
 {
-	// using CachedProcessors instead of SelectedProcessors to be on the safe side
-	for (TSharedPtr<FMassDebuggerProcessorData>& ProcessorData : CachedProcessors)
+	// resetting marking of all the processors instead of SelectedProcessors to be on the safe side
+	for (TSharedPtr<FMassDebuggerProcessorData>& ProcessorData : AllCachedProcessors)
 	{
 		check(ProcessorData.IsValid());
 		ProcessorData->Selection = EMassDebuggerProcessorSelection::None;
@@ -687,7 +834,7 @@ void FMassDebuggerModel::ResetSelectedProcessors()
 
 void FMassDebuggerModel::OnEntitySelected(const FMassEntityManager& EntityManager, const FMassEntityHandle EntityHandle)
 {
-	if (!Environment || Environment->GetEntityManager() != &EntityManager)
+	if (!Environment || Environment->GetEntityManager().Get() != &EntityManager)
 	{
 		// not the entity manager we're debugging right now
 		return;
@@ -713,6 +860,17 @@ void FMassDebuggerModel::OnEntitySelected(const FMassEntityManager& EntityManage
 	{
 		SelectArchetypes(MakeArrayView(DebuggerArchetypeData, 1), ESelectInfo::Direct);
 	}
+}
+
+void FMassDebuggerModel::SelectFragment(FName InFragementName)
+{
+	SelectedFragmentName = InFragementName;
+	OnFragmentSelectedDelegate.Broadcast(SelectedFragmentName);
+}
+
+FName FMassDebuggerModel::GetSelectedFragment()
+{
+	return SelectedFragmentName;
 }
 
 #undef LOCTEXT_NAMESPACE

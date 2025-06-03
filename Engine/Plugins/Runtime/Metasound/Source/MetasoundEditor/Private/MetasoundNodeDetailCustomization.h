@@ -154,7 +154,10 @@ namespace Metasound
 
 				if (GraphMember.IsValid())
 				{
-					GraphMember->SetDisplayName(InText, true);
+					// At future points in processing, the display name may be used as a member name and needs to match the length requirements of an FName.
+					// The text edit box used does not have a public function to display an error and it would be difficult to notify to the user, thus 
+					// we are just silently truncating the DisplayName text here. 
+					GraphMember->SetDisplayName(FText::FromString(InText.ToString().Left(NAME_SIZE - 1)), true);
 				}
 			}
 		};
@@ -318,6 +321,13 @@ namespace Metasound
 			FName ArrayTypeName;
 		};
 
+		class FMetaSoundNodeDetailCustomization : public IDetailCustomization
+		{
+			// IDetailCustomization interface
+			virtual void CustomizeDetails(IDetailLayoutBuilder& InDetailLayout) override;
+			// End of IDetailCustomization interface
+		};
+
 		class FMetasoundMemberDetailCustomization : public IDetailCustomization
 		{
 		public:
@@ -357,7 +367,6 @@ namespace Metasound
 			// End of IDetailCustomization interface
 
 			void OnNameChanged(const FText& InNewName);
-			Frontend::FDocumentHandle GetDocumentHandle() const;
 			FText GetName() const;
 			bool IsGraphEditable() const;
 			FText GetDisplayName() const;

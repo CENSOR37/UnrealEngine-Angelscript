@@ -27,6 +27,7 @@ struct FChunkDependencyTreeNode;
 struct FSoftObjectPath;
 namespace UE::Cook { class FAssetRegistryMPCollector; }
 namespace UE::Cook { class FAssetRegistryPackageMessage; }
+namespace UE::Cook { class FAssetRegistryReporterRemote; }
 namespace UE::Cook { class FCookSandbox; }
 namespace UE::Cook { class FCookWorkerClient; }
 namespace UE::Cook { struct FPackageData; }
@@ -50,7 +51,7 @@ public:
 	/**
 	 * Initializes manifest generator - creates manifest lists, hooks up delegates.
 	 */
-	void Initialize(const TArray<FName> &StartupPackages, bool bInitializeFromExisting);
+	void Initialize(bool bInitializeFromExisting);
 	/**
 	 * Used by DLC which does not Clone the entire global AR. Copies data from the global assetregistry
 	 * for all packages present in the previous AssetRegistry
@@ -74,11 +75,14 @@ public:
 		bool bRecurseModifications;
 		/** if true, modified script / c++ packages are recursed, if false only asset references are recursed */
 		bool bRecurseScriptModifications;
-		/** If true, use the AllowList and DenyList for classes on a package's used classes to decide whether the package is iterable. */
-		bool bIterativeUseClassFilters;
+		/**
+		 * If true, use the AllowList and DenyList for classes on a package's used classes to decide in
+		 * legacyiterative cooks whether the package can be skipped if unmodified.
+		 */
+		bool bLegacyIterativeUseClassFilters;
 	};
 
-	/** Info about a GeneratorPackage (see ICookPackageSplitter) loaded from previous iterative cooks. */
+	/** Info about a GeneratorPackage (see ICookPackageSplitter) loaded from previous incremental cooks. */
 	struct FGeneratorPackageInfo
 	{
 		TMap<FName, FAssetPackageData> Generated;
@@ -124,7 +128,7 @@ public:
 		TMap<FName, FGeneratorPackageInfo> GeneratorPackages;
 	};
 
-	/** Sets asset registry from a previous run that is used for iterative cooking. */
+	/** Sets asset registry from a previous run that is used for incremental cooking. */
 	void SetPreviousAssetRegistry(TUniquePtr<FAssetRegistryState>&& PreviousState);
 
 	/**
@@ -155,9 +159,12 @@ public:
 	 *        If false, no manifest is written and all packages are implicitly assigned to chunk 0 by the automation tool.
 	 *        If true, packages are assigned to chunks based on settings (possibly all in chunk 0 if settings are empty)
 	 *        and a manifest of packagenames is written for each chunk
+	 * @param StartupPackages The packages the cooker recorded as being loaded at startup.
+	 *        These packages have special chunk rules.
 	 */
 	void FinalizeChunkIDs(const TSet<FName>& CookedPackages, const TSet<FName>& DevelopmentOnlyPackages,
-		UE::Cook::FCookSandbox& InSandboxFile, bool bGenerateStreamingInstallManifest);
+		UE::Cook::FCookSandbox& InSandboxFile, bool bGenerateStreamingInstallManifest,
+		const TSet<FName>& StartupPackages);
 
 	/**
 	 * Register a chunk data generator with this generator.
@@ -238,11 +245,6 @@ public:
 	int32 GetPakchunkIndex(int32 ChunkId) const;
 
 	/**
-	 * Returns the chunks
-	 */
-	void GetChunkAssignments(TArray<TSet<FName>>& OutAssignments) const;
-
-	/**
 	 * Attempts to update the metadata for a package in an asset registry generator.
 	 * This is only called for CookByTheBook.
 	 *
@@ -265,6 +267,12 @@ public:
 	 */
 	static void UpdateAssetManagerDatabase();
 
+	/** Sets the generated pak chunk to be named the given OverrideName rather than the chunkId. This does not update the internal asset registry number only the generated pak chunk file name. */
+	static UNREALED_API void AddChunkIdStringOverride(const int32 ChunkId, const FString& OverrideName);
+
+	/** Removes the String Override for the given ChunkId. Returns true if an override was removed. */
+	static UNREALED_API bool ClearChunkIdOverride(const int32 ChunkId);
+
 private:
 	class FGetShortestReferenceChain;
 
@@ -283,6 +291,16 @@ private:
 	 */
 	void UpdateKeptPackages();
 
+	static UE::Cook::FAssetRegistryPackageMessage RecordUpdateAssetRegistryData(FName PackageName,
+		const ITargetPlatform* TargetPlatform, UE::Cook::ECookResult CookResult,
+		FSavePackageResultStruct* SavePackageResult,
+		TOptional<TArray<FAssetData>>&& AssetDatasFromSave,
+		TOptional<FAssetPackageData>&& OverrideAssetPackageData,
+		TOptional<TArray<FAssetDependency>>&& OverridePackageDependencies);
+	void StoreUpdateAssetRegistryData(FName PackageName, UE::Cook::FAssetRegistryPackageMessage&& Message);
+	/** Delete Assets we copied from the global AssetRegistry that no longer exist in the cook save of the package. */
+	void RemovePackageAssetsThatDoNotExistInCookedPackage(FName PackageName,
+		const TArray<FAssetData>& AssetDatasFromSave, bool bCookSucceeded);
 	void SetOverridePackageDependencies(FName PackageName, TConstArrayView<FAssetDependency> OverridePackageDependencies);
 
 	bool ComputePackageDifferences_IsPackageFileUnchanged(const FComputeDifferenceOptions& Options, FName PackageName,
@@ -305,8 +323,6 @@ private:
 		TArray<FAssetDependency> PackageReferencers;
 	};
 	TMap<FName, FIterativelySkippedPackageUpdateData> PreviousPackagesToUpdate;
-	/** List of packages that were loaded at startup */
-	TSet<FName> StartupPackages;
 	/** List of packages that were successfully cooked */
 	TSet<FName> CookedPackages;
 	/** List of packages that were filtered out from cooking */
@@ -348,6 +364,22 @@ private:
 
 	/** Mapping from chunk id to pakchunk file index. If not defined, Pakchunk index will be the same as chunk id by default */
 	TMap<int32, int32> ChunkIdPakchunkIndexMapping;
+
+	/**
+	 * Gets the chunkId -> String map from the asset manager
+	 * Wrapper function to confirm and error when there's an invalid characters used.
+	 */
+	TMap<int32, FString> GetPakChunkIdToStringOverrideMap();
+
+	/**
+	 * Returns the PakChunkName for the given chunk id.
+	 * When a PakChunkId is overridden name will be wrapped by the Delimiter - so that there is an agreed format for regexing on later when loading these.
+	 * Paks will fall into the format of:
+	 * PakChunk0.pak
+	 * PakChunk-MyName-.pak
+	 */
+	FString GetPakChunkNameForId(const TMap<int32, FString>& ChunkIdToStringOveride, const int32 PakChunkId);
+	FString GetPakChunkNameForId(const int32 PakChunkId);
 
 	/**
 	 * Updates AssetData with TagsAndValues corresponding to any collections 
@@ -396,7 +428,7 @@ private:
 	int64 GetMaxChunkSizePerPlatform( const ITargetPlatform* Platform ) const;
 
 	/** Returns an array of chunks ID for a package name that have been assigned during the cook process. */
-	TArray<int32> GetExistingPackageChunkAssignments(FName PackageFName);
+	TArray<int32> GetExistingPackageChunkAssignments(FName PackageFName, const TSet<FName>& StartupPackages);
 
 	/**
 	 * Get chunks IDs for a package that were assigned to the package in the editor from AssetFileContextMenu.
@@ -406,7 +438,8 @@ private:
 
 	/** Calculate the final ChunkIds used by the package and store the package in the manifest for each of those chunks. */
 	void CalculateChunkIdsAndAssignToManifest(const FName& PackageFName, const FString& PackagePathName,
-		const FString& SandboxFilename, const FString& LastLoadedMapName, UE::Cook::FCookSandbox& InSandboxFile);
+		const FString& SandboxFilename, const FString& LastLoadedMapName, UE::Cook::FCookSandbox& InSandboxFile,
+		const TSet<FName>& StartupPackages);
 
 	/** Returns true if the specific platform desires multiple chunks suitable for streaming install */
 	bool ShouldPlatformGenerateStreamingInstallManifest(const ITargetPlatform* Platform) const;
@@ -434,17 +467,13 @@ private:
 	/** Helper function to verify Chunk asset assignment is valid */
 	bool CheckChunkAssetsAreNotInChild(const FChunkDependencyTreeNode& Node);
 
-	/** Helper function to create a given collection. */
-	bool CreateOrEmptyCollection(FName CollectionName);
-
-	/** Helper function to fill a given collection with a set of packages */
-	void WriteCollection(FName CollectionName, const TArray<FName>& PackageNames);
-	
 	/** Initialize ChunkIdPakchunkIndexMapping and PakchunkIndexChunkIdMapping. */
 	void InitializeChunkIdPakchunkIndexMapping();
 
 	/** If InState records PackageName is generated, return the name of the Generator, otherwise return NAME_None. */
 	static FName GetGeneratorPackage(FName PackageName, const FAssetRegistryState& InState);
+
+	friend class UE::Cook::FAssetRegistryReporterRemote;
 };
 
 namespace UE::Cook

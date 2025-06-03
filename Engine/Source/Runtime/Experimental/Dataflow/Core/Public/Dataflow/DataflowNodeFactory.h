@@ -4,46 +4,50 @@
 
 #include "CoreMinimal.h"
 #include "Dataflow/DataflowGraph.h"
+#include "UObject/Package.h"
 
 struct FDataflowNode;
 struct FDataflowConnection;
 
 namespace UE::Dataflow
 {
-	struct FNewNodeParameters {
+	struct FNewNodeParameters
+	{
 		FGuid Guid;
 		FName Type;
 		FName Name;
 		UObject* OwningObject = nullptr;
 	};
 
-	struct FFactoryParameters {
-		FFactoryParameters() {}
-		FFactoryParameters(FName InTypeName, FName InDisplayName, FName InCategory, FString InTags, FString InToolTip, bool bInIsDeprecated, bool bInIsExperimental, FName InNodeVersion)
-		: TypeName(InTypeName), DisplayName(InDisplayName), Category(InCategory), Tags(InTags), ToolTip(InToolTip), bIsDeprecated(bInIsDeprecated), bIsExperimental(bInIsExperimental), NodeVersion(InNodeVersion) {}
-
-		FName TypeName = FName("");
-		FName DisplayName = FName("");
-		FName Category = FName("");
-		FString Tags = FString("");
-		FString ToolTip = FString("");
+	struct FFactoryParameters
+	{
+		FName TypeName;
+		FName DisplayName;
+		FName Category;
+		FString Tags;
+		FString ToolTip;
 		bool bIsDeprecated = false;
 		bool bIsExperimental = false;
 		FName NodeVersion = FName(TEXT("v1"));
+		TSharedPtr<FDataflowNode> DefaultNodeObject;
 
-		bool IsValid() const {
+		bool IsValid() const
+		{
 			return !TypeName.ToString().IsEmpty() && !DisplayName.ToString().IsEmpty();
 		}
 
-		bool IsDeprecated() const {
+		bool IsDeprecated() const
+		{
 			return bIsDeprecated;
 		}
 
-		bool IsExperimental() const {
+		bool IsExperimental() const
+		{
 			return bIsExperimental;
 		}
 
-		FName GetVersion() const {
+		FName GetVersion() const
+		{
 			return NodeVersion;
 		}
 	};
@@ -53,12 +57,16 @@ namespace UE::Dataflow
 	//
 	class FNodeFactory
 	{
+	public:
 		typedef TFunction<TUniquePtr<FDataflowNode> (const FNewNodeParameters&)> FNewNodeFunction;
 
+	private:
 		// All Maps indexed by TypeName
 		TMap<FName, FNewNodeFunction > ClassMap;			// [TypeName] -> NewNodeFunction
 		TMap<FName, FFactoryParameters > ParametersMap;		// [TypeName] -> Parameters
 		TMap<FName, TArray<FName>> VersionMap;				// [TypeNameNoVersion] -> Array of TypeName(versions)
+
+		TMap<FName, FName> GetterNodesByAssetType;	// list of getter nodes that relate to a specific asset type
 
 		DATAFLOWCORE_API static FNodeFactory* Instance;
 		FNodeFactory() {};
@@ -79,16 +87,23 @@ namespace UE::Dataflow
 		template<typename T>
 		static void RegisterNodeFromType()
 		{
-			FFactoryParameters FactoryParameters =
+			UE::Dataflow::FNodeParameters CreateParams
 			{
-				T::StaticType(),
-				T::StaticDisplay(),
-				T::StaticCategory(),
-				T::StaticTags(),
-				GetToolTipFromStruct(T::StaticStruct(), T::StaticType(), T::StaticDisplay()),
-				IsNodeDeprecated(T::StaticStruct()),
-				IsNodeExperimental(T::StaticStruct()),
-				GetVersionFromTypeName(T::StaticType())
+				.Name			= T::StaticType(),
+				.OwningObject	= GetTransientPackage(),
+			};
+
+			FFactoryParameters FactoryParameters
+			{
+				.TypeName		= T::StaticType(),
+				.DisplayName	= T::StaticDisplay(),
+				.Category		= T::StaticCategory(),
+				.Tags		= T::StaticTags(),
+				.ToolTip		= GetToolTipFromStruct(T::StaticStruct(), T::StaticType(), T::StaticDisplay()),
+				.bIsDeprecated	= IsNodeDeprecated(T::StaticStruct()),
+				.bIsExperimental= IsNodeExperimental(T::StaticStruct()),
+				.NodeVersion	= GetVersionFromTypeName(T::StaticType()),
+				.DefaultNodeObject = MakeShared<T>(CreateParams),
 			};
 
 			auto CreationFunction = [](const UE::Dataflow::FNewNodeParameters& InParam)
@@ -102,6 +117,10 @@ namespace UE::Dataflow
 
 			GetInstance()->RegisterNode(FactoryParameters, CreationFunction);
 		}
+
+		DATAFLOWCORE_API void RegisterGetterNodeForAssetType(FName AssetTypeName, FName NodeTypeName);
+
+		DATAFLOWCORE_API FName GetGetterNodeFromAssetClass(const UClass& AssetClass) const;
 
 		DATAFLOWCORE_API const FFactoryParameters& GetParameters(FName InTypeName) const;
 

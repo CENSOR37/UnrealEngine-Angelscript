@@ -9,6 +9,7 @@ VolumetricFog.cpp
 #include "FogRendering.h"
 #include "RendererPrivate.h"
 #include "ScenePrivate.h"
+#include "SceneProxies/SkyLightSceneProxy.h"
 #include "SceneUtils.h"
 #include "GlobalDistanceField.h"
 #include "GlobalDistanceFieldParameters.h"
@@ -30,8 +31,9 @@ VolumetricFog.cpp
 #include "LightFunctionAtlas.h"
 #include "Math/UnrealMathUtility.h"
 #include "RayTracing/RayTracing.h"
+#include "Nanite/NaniteRayTracing.h"
 #include "RHIResourceUtils.h"
-#include "GlobalPSOPrecache.h"
+#include "PSOPrecacheValidation.h"
 
 using namespace LightFunctionAtlas;
 
@@ -397,6 +399,8 @@ class FInjectShadowedLocalLightRGS : public FGlobalShader
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT_INCLUDE(FInjectShadowedLocalLightCommonParameters, Common)
+		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneUniformParameters, Scene)
+		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FNaniteRayTracingUniformParameters, NaniteRayTracing)
 
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture3D, OutVolumeTexture)
 		SHADER_PARAMETER_RDG_BUFFER_SRV(RaytracingAccelerationStructure, TLAS)
@@ -448,7 +452,9 @@ class FRayTraceDirectionalLightVolumeShadowMapRGS : public FGlobalShader
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
-		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FForwardLightData, Forward)
+		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneUniformParameters, Scene)
+		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FNaniteRayTracingUniformParameters, NaniteRayTracing)
+		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FForwardLightUniformParameters, ForwardLightStruct)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FVolumetricFogIntegrationParameters, VolumetricFogParameters)
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture3D, OutShadowVolumeTexture)
 		SHADER_PARAMETER_RDG_BUFFER_SRV(RaytracingAccelerationStructure, TLAS)
@@ -531,27 +537,30 @@ static void RenderRaytracedDirectionalShadowVolume(
 		PassParameters->OutShadowVolumeTexture = GraphBuilder.CreateUAV(OutRaytracedShadowsVolume);
 		PassParameters->TLAS = View.GetRayTracingSceneLayerViewChecked(ERayTracingSceneLayer::Base);
 		PassParameters->View = View.ViewUniformBuffer;
-		PassParameters->Forward = View.ForwardLightingResources.ForwardLightUniformBuffer;
+		PassParameters->Scene = GetSceneUniformBufferRef(GraphBuilder, View);
+		PassParameters->NaniteRayTracing = Nanite::GRayTracingManager.GetUniformBuffer();
+		PassParameters->ForwardLightStruct = View.ForwardLightingResources.ForwardLightUniformBuffer;
 		PassParameters->LightScatteringSampleJitterMultiplier = GVolumetricFogJitter ? GLightScatteringSampleJitterMultiplier : 0;
 		SetupVolumetricFogIntegrationParameters(PassParameters->VolumetricFogParameters, View, IntegrationData);
 
 		TShaderRef<FRayTraceDirectionalLightVolumeShadowMapRGS> RayGenerationShader = View.ShaderMap->GetShader<FRayTraceDirectionalLightVolumeShadowMapRGS>();
 		ClearUnusedGraphResources(RayGenerationShader, PassParameters);
-
-		FRHIUniformBuffer* SceneUniformBuffer = View.GetSceneUniforms().GetBufferRHI(GraphBuilder);
-
+		
 		const uint32 DispatchSize = VolumetricFogResourceGridSize.X * VolumetricFogResourceGridSize.Y * VolumetricFogResourceGridSize.Z;
 		GraphBuilder.AddPass(
 			RDG_EVENT_NAME("RayTracedShadowedDirectionalLight"),
 			PassParameters,
 			ERDGPassFlags::Compute,
-			[&View, SceneUniformBuffer, RayGenerationShader, PassParameters, DispatchSize](FRDGAsyncTask, FRHICommandList& RHICmdList)
+			[&View, RayGenerationShader, PassParameters, DispatchSize](FRDGAsyncTask, FRHICommandList& RHICmdList)
 			{
 				FRHIBatchedShaderParameters& GlobalResources = RHICmdList.GetScratchShaderParameters();
-				SetShaderParameters(GlobalResources, RayGenerationShader, *PassParameters);				
-				TOptional<FScopedUniformBufferStaticBindings> StaticUniformBufferScope = RayTracing::BindStaticUniformBufferBindings(View, SceneUniformBuffer, RHICmdList);
+				SetShaderParameters(GlobalResources, RayGenerationShader, *PassParameters);	
+				
+				FRHIUniformBuffer* SceneUniformBuffer = PassParameters->Scene->GetRHI();
+				FRHIUniformBuffer* NaniteRayTracingUniformBuffer = PassParameters->NaniteRayTracing->GetRHI();
+				TOptional<FScopedUniformBufferStaticBindings> StaticUniformBufferScope = RayTracing::BindStaticUniformBufferBindings(View, SceneUniformBuffer, NaniteRayTracingUniformBuffer, RHICmdList);
 
-				RHICmdList.RayTraceDispatch(View.RayTracingMaterialPipeline, RayGenerationShader.GetRayTracingShader(), View.RayTracingSBT, GlobalResources, DispatchSize, 1);
+				RHICmdList.RayTraceDispatch(View.MaterialRayTracingData.PipelineState, RayGenerationShader.GetRayTracingShader(), View.MaterialRayTracingData.ShaderBindingTable, GlobalResources, DispatchSize, 1);
 			}
 		);
 	}
@@ -559,7 +568,7 @@ static void RenderRaytracedDirectionalShadowVolume(
 
 void FDeferredShadingSceneRenderer::PrepareRayTracingVolumetricFogShadows(const FViewInfo& View, const FScene& Scene, TArray<FRHIRayTracingShader*>& OutRayGenShaders)
 {
-	const bool bEnabled = Scene.bHasLightsWithRayTracedShadows && View.IsRayTracingAllowedForView() && ::ShouldRenderVolumetricFog(&Scene, *View.Family) && GVolumetricFogInjectRaytracedLights;
+	const bool bEnabled = View.bHasRayTracingShadows && View.IsRayTracingAllowedForView() && ::ShouldRenderVolumetricFog(&Scene, *View.Family) && GVolumetricFogInjectRaytracedLights;
 	if (!bEnabled)
 	{
 		return;
@@ -614,7 +623,7 @@ bool LightHasRayTracedShadows(const FLightSceneInfo* LightSceneInfo, const FScen
 bool LightNeedsSeparateInjectionIntoVolumetricFogForOpaqueShadow(const FViewInfo& View, const FLightSceneInfo* LightSceneInfo, const FVisibleLightInfo& VisibleLightInfo, const FScene& InScene)
 {
 #if RHI_RAYTRACING
-	bool bTestRayTracedShadows = InScene.bHasLightsWithRayTracedShadows && View.IsRayTracingAllowedForView();
+	bool bTestRayTracedShadows = View.bHasRayTracingShadows && View.IsRayTracingAllowedForView();
 #else
 	bool bTestRayTracedShadows = false;
 #endif
@@ -669,11 +678,13 @@ public:
 
 	virtual void InitRHI(FRHICommandListBase& RHICmdList) override
 	{
-		const int32 NumTriangles = NumVertices - 2;
-		const uint32 Size = NumVertices * sizeof(FScreenVertex);
-		FRHIResourceCreateInfo CreateInfo(TEXT("FCircleRasterizeVertexBuffer"));
-		VertexBufferRHI = RHICmdList.CreateBuffer(Size, BUF_Static | BUF_VertexBuffer, 0, ERHIAccess::VertexOrIndexBuffer, CreateInfo);
-		FScreenVertex* DestVertex = (FScreenVertex*)RHICmdList.LockBuffer(VertexBufferRHI, 0, Size, RLM_WriteOnly);
+		const FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::CreateVertex<FScreenVertex>(TEXT("FCircleRasterizeVertexBuffer"), NumVertices)
+			.AddUsage(EBufferUsageFlags::Static)
+			.SetInitialState(ERHIAccess::VertexOrIndexBuffer)
+			.SetInitActionInitializer();
+
+		TRHIBufferInitializer<FScreenVertex> DestVertex = RHICmdList.CreateBufferInitializer(CreateDesc);
 
 		const int32 NumSegments = NumVertices - 1;
 		const float RadiansPerRingSegment = PI / (float)NumSegments;
@@ -689,7 +700,7 @@ public:
 			DestVertex[VertexIndex].UV = FVector2f(RadiusScale * FMath::Cos(Angle) * .5f + .5f, RadiusScale * FMath::Sin(Angle) * .5f + .5f);
 		}
 
-		RHICmdList.UnlockBuffer(VertexBufferRHI);
+		VertexBufferRHI = DestVertex.Finalize();
 	}
 
 	static int32 NumVertices;
@@ -843,7 +854,15 @@ void FSceneRenderer::RenderLocalLightsForVolumetricFog(
 						RHICmdList.ApplyCachedRenderTargets(GraphicsPSOInit);
 
 						SetupInjectShadowedLocalLightPSO(VertexShader.GetVertexShader(), GeometryShader.GetGeometryShader(), PixelShader.GetPixelShader(), GraphicsPSOInit);
-					
+												
+					#if PSO_PRECACHING_VALIDATE
+						if (PSOCollectorStats::IsFullPrecachingValidationEnabled())
+						{
+							static const int32 GlobalPSOCollectorIndex = FGlobalPSOCollectorManager::GetIndex(VolumetricFogGlobalPSOCollectorName);
+							PSOCollectorStats::CheckGlobalGraphicsPipelineStateInCache(GraphicsPSOInit, GlobalPSOCollectorIndex);
+						}
+					#endif // PSO_PRECACHING_VALIDATE
+
 						SetGraphicsPipelineState(RHICmdList, GraphicsPSOInit, 0);
 
 						SetShaderParameters(RHICmdList, PixelShader, PixelShader.GetPixelShader(), *PassParameters);
@@ -899,6 +918,8 @@ void FSceneRenderer::RenderLocalLightsForVolumetricFog(
 				PassParameters->OutVolumeTexture = GraphBuilder.CreateUAV(OutLocalShadowedLightScattering);
 				PassParameters->TLAS = View.GetRayTracingSceneLayerViewChecked(ERayTracingSceneLayer::Base);
 				PassParameters->FirstSlice = VolumeZBounds.X;
+				PassParameters->Scene = GetSceneUniformBufferRef(GraphBuilder);
+				PassParameters->NaniteRayTracing = Nanite::GRayTracingManager.GetUniformBuffer();
 
 				bool bValid = SetupInjectShadowedLocalLightCommonParameters(
 					GraphBuilder,
@@ -925,8 +946,6 @@ void FSceneRenderer::RenderLocalLightsForVolumetricFog(
 
 				ClearUnusedGraphResources(RayGenerationShader, PassParameters);
 
-				FRHIUniformBuffer* SceneUniformBuffer = View.GetSceneUniforms().GetBufferRHI(GraphBuilder);
-
 				// TODO: better bounds
 				const int32 NumSlices = VolumeZBounds.Y - VolumeZBounds.X;
 				const uint32 DispatchSize = VolumeDesc.Extent.X * VolumeDesc.Extent.Y * NumSlices;
@@ -934,13 +953,16 @@ void FSceneRenderer::RenderLocalLightsForVolumetricFog(
 					RDG_EVENT_NAME("RayTracedShadowedLights"),
 					PassParameters,
 					ERDGPassFlags::Compute,
-					[this, &View, SceneUniformBuffer, RayGenerationShader, PassParameters, DispatchSize](FRDGAsyncTask, FRHICommandList& RHICmdList)
+					[this, &View, RayGenerationShader, PassParameters, DispatchSize](FRDGAsyncTask, FRHICommandList& RHICmdList)
 					{
 						FRHIBatchedShaderParameters& GlobalResources = RHICmdList.GetScratchShaderParameters();
-						SetShaderParameters(GlobalResources, RayGenerationShader, *PassParameters);						
-						TOptional<FScopedUniformBufferStaticBindings> StaticUniformBufferScope = RayTracing::BindStaticUniformBufferBindings(View, SceneUniformBuffer, RHICmdList);
+						SetShaderParameters(GlobalResources, RayGenerationShader, *PassParameters);
 
-						RHICmdList.RayTraceDispatch(View.RayTracingMaterialPipeline, RayGenerationShader.GetRayTracingShader(), View.RayTracingSBT, GlobalResources, DispatchSize, 1);
+						FRHIUniformBuffer* SceneUniformBuffer = PassParameters->Scene->GetRHI();
+						FRHIUniformBuffer* NaniteRayTracingUniformBuffer = PassParameters->NaniteRayTracing->GetRHI();
+						TOptional<FScopedUniformBufferStaticBindings> StaticUniformBufferScope = RayTracing::BindStaticUniformBufferBindings(View, SceneUniformBuffer, NaniteRayTracingUniformBuffer, RHICmdList);
+
+						RHICmdList.RayTraceDispatch(View.MaterialRayTracingData.PipelineState, RayGenerationShader.GetRayTracingShader(), View.MaterialRayTracingData.ShaderBindingTable, GlobalResources, DispatchSize, 1);
 					}
 				);
 			}
@@ -979,7 +1001,7 @@ class FVolumetricFogLightScatteringCS : public FGlobalShader
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
-		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FForwardLightData, Forward)
+		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FForwardLightUniformParameters, ForwardLightStruct)
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FFogUniformParameters, Fog)
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FLightFunctionAtlasGlobalParameters, LightFunctionAtlas)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FVolumetricFogIntegrationParameters, VolumetricFogParameters)
@@ -1177,50 +1199,10 @@ bool ShouldRenderVolumetricFog(const FScene* Scene, const FSceneViewFamily& View
 
 FVector GetVolumetricFogGridZParams(float VolumetricFogStartDistance, float NearPlane, float FarPlane, int32 GridSizeZ)
 {
-	// S = distribution scale
-	// B, O are solved for given the z distances of the first+last slice, and the # of slices.
-	//
-	// slice = log2(z*B + O) * S
-
 	// Don't spend lots of resolution right in front of the near plane
-
 	NearPlane = FMath::Max(NearPlane, double(VolumetricFogStartDistance));
 
-	double NearOffset = .095 * 100.0;
-	// Space out the slices so they aren't all clustered at the near plane
-	double S = GVolumetricFogDepthDistributionScale;
-
-	double N = NearPlane + NearOffset;
-	double F = FarPlane;
-
-	double O = (F - N * FMath::Exp2((GridSizeZ - 1) / S)) / (F - N);
-	double B = (1 - O) / N;
-
-	double O2 = (FMath::Exp2((GridSizeZ - 1) / S) - F / N) / (-F / N + 1);
-
-	float FloatN = (float)N;
-	float FloatF = (float)F;
-	float FloatB = (float)B;
-	float FloatO = (float)O;
-	float FloatS = (float)S;
-
-	float NSlice = FMath::Log2(FloatN*FloatB + FloatO) * FloatS;
-	float NearPlaneSlice = FMath::Log2(NearPlane*FloatB + FloatO) * FloatS;
-	float FSlice = FMath::Log2(FloatF*FloatB + FloatO) * FloatS;
-	// y = log2(z*B + O) * S
-	// f(N) = 0 = log2(N*B + O) * S
-	// 1 = N*B + O
-	// O = 1 - N*B
-	// B = (1 - O) / N
-
-	// f(F) = GLightGridSizeZ - 1 = log2(F*B + O) * S
-	// exp2((GLightGridSizeZ - 1) / S) = F*B + O
-	// exp2((GLightGridSizeZ - 1) / S) = F * (1 - O) / N + O
-	// exp2((GLightGridSizeZ - 1) / S) = F / N - F / N * O + O
-	// exp2((GLightGridSizeZ - 1) / S) = F / N + (-F / N + 1) * O
-	// O = (exp2((GLightGridSizeZ - 1) / S) - F / N) / (-F / N + 1)
-
-	return FVector(B, O, S);
+	return CalculateGridZParams(NearPlane, FarPlane, GVolumetricFogDepthDistributionScale, GridSizeZ);
 }
 
 static FIntVector GetVolumetricFogGridSize(const FIntPoint& TargetResolution, int32& OutVolumetricFogGridPixelSize)
@@ -1457,7 +1439,7 @@ void FSceneRenderer::ComputeVolumetricFog(FRDGBuilder& GraphBuilder,
 					if ((View.ViewMatrices.GetViewOrigin() - LightBounds.Center).SizeSquared() < (FogInfo.VolumetricFogDistance + LightBounds.W) * (FogInfo.VolumetricFogDistance + LightBounds.W))
 					{
 #if RHI_RAYTRACING
-						const bool bRayTracedLight = (Scene->bHasLightsWithRayTracedShadows && View.IsRayTracingAllowedForView()) ? LightHasRayTracedShadows(LightSceneInfo, ViewFamily) : false;
+						const bool bRayTracedLight = (View.bHasRayTracingShadows && View.IsRayTracingAllowedForView()) ? LightHasRayTracedShadows(LightSceneInfo, ViewFamily) : false;
 						if (bRayTracedLight)
 						{
 							LightsToInject.RayTracedLights.Add(LightSceneInfo);
@@ -1671,7 +1653,7 @@ void FSceneRenderer::ComputeVolumetricFog(FRDGBuilder& GraphBuilder,
 			FVolumetricFogLightScatteringCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FVolumetricFogLightScatteringCS::FParameters>();
 
 			PassParameters->View = View.ViewUniformBuffer;
-			PassParameters->Forward = View.ForwardLightingResources.ForwardLightUniformBuffer;
+			PassParameters->ForwardLightStruct = View.ForwardLightingResources.ForwardLightUniformBuffer;
 			PassParameters->Fog = FogUniformBuffer;
 			SetupVolumetricFogIntegrationParameters(PassParameters->VolumetricFogParameters, View, IntegrationData);
 
@@ -1817,7 +1799,7 @@ void FSceneRenderer::ComputeVolumetricFog(FRDGBuilder& GraphBuilder,
 				&& Scene->SkyLight
 				&& Scene->SkyLight->bCastShadows
 				&& Scene->SkyLight->bCastVolumetricShadow
-				&& ShouldRenderDistanceFieldAO()
+				&& ShouldRenderDistanceFieldAO(Views, ViewFamily.EngineShowFlags)
 				&& SupportsDistanceFieldAO(View.GetFeatureLevel(), View.GetShaderPlatform())
 				&& bUseGlobalDistanceField
 				&& Views.Num() == 1

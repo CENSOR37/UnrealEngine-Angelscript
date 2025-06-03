@@ -5,6 +5,8 @@
 #include "WaterBodyActor.h"
 #include "WaterBodyCustomActor.generated.h"
 
+#define UE_API WATER_API
+
 class UDEPRECATED_CustomMeshGenerator;
 class UStaticMeshComponent;
 
@@ -22,12 +24,12 @@ public:
 
 // ----------------------------------------------------------------------------------
 
-UCLASS(Blueprintable)
-class WATER_API AWaterBodyCustom : public AWaterBody
+UCLASS(MinimalAPI, Blueprintable)
+class AWaterBodyCustom : public AWaterBody
 {
 	GENERATED_UCLASS_BODY()
 protected:
-	virtual void PostLoad() override;
+	UE_API virtual void PostLoad() override;
 
 #if WITH_EDITORONLY_DATA
 	UPROPERTY(NonPIEDuplicateTransient)
@@ -35,6 +37,4 @@ protected:
 #endif
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif
+#undef UE_API

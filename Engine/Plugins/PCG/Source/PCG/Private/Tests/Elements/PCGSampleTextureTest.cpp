@@ -88,13 +88,16 @@ protected:
 		Settings->TextureMappingMethod = Parameters.TextureMappingMethod;
 	
 		FPCGTaggedData& PointInputs = TestData.InputData.TaggedData.Emplace_GetRef();
-		UPCGPointData* InData = PCGTestsCommon::CreatePointData();
+		UPCGBasePointData* InData = PCGTestsCommon::CreateBasePointData();
 		PointInputs.Data = InData;
 		PointInputs.Pin = PCGSampleTextureConstants::InputPointLabel;
 
 		FPCGMetadataAttribute<FVector2D>* InputUV = InData->Metadata->CreateAttribute<FVector2D>(Parameters.UVAttribute, FVector2D::ZeroVector, /*bAllowsInterpolation=*/true, /*bOverrideParent=*/true);
-		TArray<FPCGPoint>& Points = InData->GetMutablePoints();
-		Points.SetNum(16);
+		InData->SetNumPoints(16);
+
+		TPCGValueRange<FTransform> TransformRange = InData->GetTransformValueRange();
+		TPCGValueRange<int64> MetadataEntryRange = InData->GetMetadataEntryValueRange();
+
 		for (int i = 0; i < 4; ++i)
 		{
 			for (int j = 0; j < 4; ++j)
@@ -102,11 +105,11 @@ protected:
 				int CurrentPoint = i * 4 + j;
 
 				// Place each point at the texel center for easy UV access
-				Points[CurrentPoint].Transform.SetLocation(FVector((j + 0.5) * 0.25, (i + 0.5) * 0.25, 0.0));
+				TransformRange[CurrentPoint].SetLocation(FVector((j + 0.5) * 0.25, (i + 0.5) * 0.25, 0.0));
 
 				// Set the UV metadata for each point
-				InData->Metadata->InitializeOnSet(Points[CurrentPoint].MetadataEntry);
-				InputUV->SetValue(Points[CurrentPoint].MetadataEntry, FVector2D(Points[CurrentPoint].Transform.GetLocation()));
+				InData->Metadata->InitializeOnSet(MetadataEntryRange[CurrentPoint]);
+				InputUV->SetValue(MetadataEntryRange[CurrentPoint], FVector2D(TransformRange[CurrentPoint].GetLocation()));
 			}
 		}
 
@@ -124,13 +127,11 @@ protected:
 
 		UTEST_EQUAL("Output count", Outputs.Num(), 1);
 
-		const UPCGPointData* OutPointData = Cast<UPCGPointData>(Outputs[0].Data);
+		const UPCGBasePointData* OutPointData = Cast<UPCGBasePointData>(Outputs[0].Data);
 
 		UTEST_NOT_NULL("Output point data", OutPointData);
 
-		const TArray<FPCGPoint>& OutPoints = OutPointData->GetPoints();
-
-		UTEST_EQUAL("Output point count", OutPoints.Num(), 16);
+		UTEST_EQUAL("Output point count", OutPointData->GetNumPoints(), 16);
 
 		const FPCGMetadataAttribute<FVector2D>* OutputUV = OutPointData->Metadata->GetConstTypedAttribute<FVector2D>(Parameters.UVAttribute);
 		UTEST_NOT_NULL("UV Attribute exists", OutputUV);
@@ -139,12 +140,13 @@ protected:
 
 		UTEST_TRUE("Output Value Key is not default value key.", ValueKey != PCGDefaultValueKey)
 
-		for (const FPCGPoint& OutPoint : OutPoints)
+		const FConstPCGPointValueRanges OutRanges(OutPointData);
+		for (int32 PointIndex = 0; PointIndex < OutPointData->GetNumPoints(); ++PointIndex)
 		{
-			if (OutputUV->GetValueKey(OutPoint.MetadataEntry) == ValueKey)
+			if (OutputUV->GetValueKey(OutRanges.MetadataEntryRange[PointIndex]) == ValueKey)
 			{
-				UTEST_EQUAL("Point Color", OutPoint.Color, Parameters.ExpectedColor);
-				UTEST_EQUAL("Point Density", OutPoint.Density, Parameters.ExpectedDensity);
+				UTEST_EQUAL("Point Color", OutRanges.ColorRange[PointIndex], Parameters.ExpectedColor);
+				UTEST_EQUAL("Point Density", OutRanges.DensityRange[PointIndex], Parameters.ExpectedDensity);
 			}
 		}
 

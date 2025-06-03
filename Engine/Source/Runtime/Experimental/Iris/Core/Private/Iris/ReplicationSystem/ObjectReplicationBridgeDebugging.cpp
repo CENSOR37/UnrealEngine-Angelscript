@@ -7,18 +7,28 @@
 #include "Iris/Core/IrisLog.h"
 #include "Iris/Core/IrisDebugging.h"
 
-#include "Iris/ReplicationSystem/NetCullDistanceOverrides.h"
-
 #include "Iris/ReplicationSystem/ReplicationSystem.h"
 #include "Iris/ReplicationSystem/ReplicationSystemTypes.h"
 #include "Iris/ReplicationSystem/ReplicationSystemInternal.h"
 #include "Iris/ReplicationSystem/ReplicationOperations.h"
+#include "Iris/ReplicationSystem/ReplicationReader.h"
+#include "Iris/ReplicationSystem/ReplicationWriter.h"
 
+#include "Iris/ReplicationSystem/DeltaCompression/DeltaCompressionBaselineManager.h"
+
+#include "Iris/ReplicationSystem/Filtering/NetObjectFilterDefinitions.h"
 #include "Iris/ReplicationSystem/Filtering/ReplicationFiltering.h"
 
+#include "Iris/ReplicationSystem/Prioritization/ReplicationPrioritization.h"
+
+#include "Iris/ReplicationSystem/ObjectReplicationBridgeConfig.h"
+
 #include "Net/Core/NetBitArrayPrinter.h"
+#include "Net/Core/NetHandle/NetHandleManager.h"
 #include "Net/Core/Trace/NetDebugName.h"
 
+#include "Templates/UnrealTemplate.h"
+#include "UObject/ClassTree.h"
 #include "UObject/CoreNet.h"
 
 /**
@@ -34,6 +44,9 @@
 namespace UE::Net::Private::ObjectBridgeDebugging
 {
 
+/** 
+ * Generic traits to control what and how we log debug information
+ */
 enum class EPrintTraits : uint32
 {
 	Default					= 0x0000,
@@ -46,6 +59,7 @@ enum class EPrintTraits : uint32
 };
 ENUM_CLASS_FLAGS(EPrintTraits);
 
+/** Extracts the print traits from console arguments */
 EPrintTraits FindPrintTraitsFromArgs(const TArray<FString>& Args)
 {
 	EPrintTraits Traits = EPrintTraits::Default;
@@ -62,6 +76,52 @@ EPrintTraits FindPrintTraitsFromArgs(const TArray<FString>& Args)
 	else if (Args.FindByPredicate([](const FString& Str) { return Str.Contains(TEXT("SortByNetRefHandle")); }))
 	{
 		Traits = Traits | EPrintTraits::SortByNetRefHandle;
+	}
+
+	return Traits;
+}
+
+/**
+ * Print traits to control the dynamic filter debug commands
+ */
+enum class EDynamicFilterPrintTraits : uint32
+{
+	Default							= 0x0000,
+	// Print classes and what filter they will set. Includes configured classes as well as all replicated classes that have been automatically assigned a filter so far. 
+	Config							= 0x0001,
+	// Detect issues like non-existing classes being configured or child classes not being configured and ending up with a different filter
+	IssueDetection					= 0x0002,
+	// Ignore blueprint classes if filter config IssueDetection is enabled.
+	SkipBPIssueDetection			= 0x0004,
+	// Ignore issues related to classes whose nearest configured super class is Actor
+	SkipActorChildIssueDetection	= 0x0008,
+
+};
+ENUM_CLASS_FLAGS(EDynamicFilterPrintTraits);
+
+/** Extract dynamic filter print traits from console arguments */
+EDynamicFilterPrintTraits FindDynamicFilterPrintTraitsFromArgs(const TArray<FString>& Args)
+{
+	EDynamicFilterPrintTraits Traits = EDynamicFilterPrintTraits::Default;
+
+	if (Args.FindByPredicate([](const FString& Str) { return Str.Contains(TEXT("Config")); }))
+	{
+		Traits = Traits | EDynamicFilterPrintTraits::Config;
+	}
+
+	if (Args.FindByPredicate([](const FString& Str) { return Str.Contains(TEXT("IssueDetection")); }))
+	{
+		Traits = Traits | EDynamicFilterPrintTraits::IssueDetection;
+	}
+
+	if (Args.FindByPredicate([](const FString& Str) { return Str.Contains(TEXT("SkipBPIssueDetection")); }) )
+	{
+		Traits = Traits | EDynamicFilterPrintTraits::SkipBPIssueDetection;
+	}
+
+	if (Args.FindByPredicate([](const FString& Str) { return Str.Contains(TEXT("SkipActorChildIssueDetection")); }) )
+	{
+		Traits = Traits | EDynamicFilterPrintTraits::SkipActorChildIssueDetection;
 	}
 
 	return Traits;
@@ -132,6 +192,7 @@ void SortViaTrait(TArray<FRootObjectData>& OutArray, EPrintTraits ArgTraits, EPr
 	}
 }
 
+/** Print all the protocols of the default state of an object (so it's CDO/Archetype baseline) */
 void PrintDefaultNetObjectState(UReplicationSystem* ReplicationSystem, uint32 ConnectionId, const FReplicationFragments& RegisteredFragments, FStringBuilderBase& StringBuilder)
 {
 	FReplicationSystemInternal* ReplicationSystemInternal = ReplicationSystem->GetReplicationSystemInternal();
@@ -168,7 +229,9 @@ void RemoteProtocolMismatchDetected(TMap<FObjectKey, bool>& ArchetypesAlreadyPri
 		}
 	}
 }
-
+/**
+ * Find the replication system from console arguments: 'RepSystemId=0...'
+ */
 UReplicationSystem* FindReplicationSystemFromArg(const TArray<FString>& Args)
 {
 	uint32 RepSystemId = 0;
@@ -250,6 +313,44 @@ void LogViaTrait(FLogContext& LogContext, EPrintTraits ArgTraits, EPrintTraits D
 	LogRootObjectList(LogContext, bLogSubObjects);	
 }
 
+/** 
+ * Returns a list of NetRefHandles of replicated objects from console arguments
+ */
+TArray<FNetRefHandle> FindNetRefHandlesFromArg(UReplicationSystem* RepSystem, const TArray<FString>& Args)
+{
+	//TODO: Add more ways to find objects FindByInternalIndex, FindByPtr, FindByName, etc.
+	TArray<FNetRefHandle> NetRefHandles;
+	 
+	const FNetRefHandleManager&  NetRefHandleManager = RepSystem->GetReplicationSystemInternal()->GetNetRefHandleManager();
+
+	if (const FString* FindByClass = Args.FindByPredicate([](const FString& Str) { return Str.Contains(TEXT("FindByClass=")); }))
+	{
+		FString ClassNameToFind;
+		FParse::Value(**FindByClass, TEXT("FindByClass="), ClassNameToFind);
+
+		for (const auto& MapIt : NetRefHandleManager.GetReplicatedHandles())
+		{
+			const FInternalNetRefIndex InternalIndex = NetRefHandleManager.GetInternalIndex(MapIt.Key);
+			UObject* ReplicatedObject = NetRefHandleManager.GetReplicatedObjectInstance(InternalIndex);
+			if (IsValid(ReplicatedObject))
+			{
+				for (const UClass* Class = ReplicatedObject->GetClass(); Class; Class = Class->GetSuperClass())
+				{
+					const FString ClassName = Class->GetPathName();
+					if (ClassName.Contains(ClassNameToFind))
+					{
+						// Found it
+						NetRefHandles.Emplace(MapIt.Key);
+						break;
+					}
+				}
+			}
+		}
+	}
+
+	return NetRefHandles;
+}
+
 } // end namespace UE::Net::Private::ObjectBridgeDebugging
 
 // --------------------------------------------------------------------------------------------------------------------------------------------
@@ -257,7 +358,7 @@ void LogViaTrait(FLogContext& LogContext, EPrintTraits ArgTraits, EPrintTraits D
 // --------------------------------------------------------------------------------------------------------------------------------------------
 
 //-----------------------------------------------
-FAutoConsoleCommand ObjectBridgePrintDynamicFilter(
+FAutoConsoleCommand ObjectBridgePrintDynamicFilterConfig(
 	TEXT("Net.Iris.PrintDynamicFilterClassConfig"), 
 	TEXT("Prints the dynamic filter configured to be assigned to specific classes."), 
 	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray< FString >& Args)
@@ -278,26 +379,236 @@ FAutoConsoleCommand ObjectBridgePrintDynamicFilter(
 		return;
 	}
 
-	ObjectBridge->PrintDynamicFilterClassConfig();
+	const EDynamicFilterPrintTraits PrintTraits = EDynamicFilterPrintTraits::Config | FindDynamicFilterPrintTraitsFromArgs(Args);
+	ObjectBridge->PrintDynamicFilterClassConfig(static_cast<uint32>(PrintTraits));
 }));
 
-void UObjectReplicationBridge::PrintDynamicFilterClassConfig() const
+FAutoConsoleCommand ObjectBridgePrintDynamicFilterConfigIssues(
+	TEXT("Net.Iris.PrintDynamicFilterClassConfigIssues"), 
+	TEXT("Prints potential issues with the class filter config. Optional argument SkipBPIssueDetection will ignore blueprint classes. Optional argument SkipActorChildIssueDetection will ignore issues related to classes whose nearest configured super class is Actor."), 
+	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray< FString >& Args)
 {
+	using namespace UE::Net::Private::ObjectBridgeDebugging;
+
+	UReplicationSystem* RepSystem = FindReplicationSystemFromArg(Args);
+	if (!RepSystem)
+	{
+		UE_LOG(LogIrisBridge, Error, TEXT("Could not find ReplicationSystem."));
+		return;
+	}
+
+	UObjectReplicationBridge* ObjectBridge = CastChecked<UObjectReplicationBridge>(RepSystem->GetReplicationBridge());
+	if (!ObjectBridge)
+	{
+		UE_LOG(LogIrisBridge, Error, TEXT("Could not find ObjectReplicationBridge."));
+		return;
+	}
+
+	const EDynamicFilterPrintTraits PrintTraits = EDynamicFilterPrintTraits::IssueDetection | FindDynamicFilterPrintTraitsFromArgs(Args);
+	ObjectBridge->PrintDynamicFilterClassConfig(static_cast<uint32>(PrintTraits));
+}));
+
+void UObjectReplicationBridge::PrintDynamicFilterClassConfig(uint32 ArgTraits)
+{
+	using namespace UE::Net;
+	using namespace UE::Net::Private::ObjectBridgeDebugging;
+
 	const UReplicationSystem* RepSystem = GetReplicationSystem();
 
 	UE_LOG(LogIrisFilterConfig, Display, TEXT(""));
-	UE_LOG(LogIrisFilterConfig, Display, TEXT("Default Dynamic Filter Class Config:"));
+
+	const EDynamicFilterPrintTraits PrintTraits = static_cast<EDynamicFilterPrintTraits>(ArgTraits);
+	if (EnumHasAnyFlags(PrintTraits, EDynamicFilterPrintTraits::Config))
 	{
-		TMap<FName, FClassFilterInfo> SortedClassConfig = ClassesWithDynamicFilter;
-
-		SortedClassConfig.KeyStableSort([](FName lhs, FName rhs){return lhs.Compare(rhs) < 0;});
-		for (auto MapIt = SortedClassConfig.CreateConstIterator(); MapIt; ++MapIt)
+		UE_LOG(LogIrisFilterConfig, Display, TEXT("### Begin Default Dynamic Filter Class Config ###"));
 		{
-			const FName ClassName = MapIt.Key();
-			const FClassFilterInfo FilterInfo = MapIt.Value();
+			TMap<FName, FClassFilterInfo> SortedClassConfig = ClassesWithDynamicFilter;
 
-			UE_LOG(LogIrisFilterConfig, Display, TEXT("\t%s -> %s"), *ClassName.ToString(), *RepSystem->GetFilterName(FilterInfo.FilterHandle).ToString());
+			SortedClassConfig.KeyStableSort([](FName lhs, FName rhs) { return lhs.Compare(rhs) < 0; });
+			for (auto MapIt = SortedClassConfig.CreateConstIterator(); MapIt; ++MapIt)
+			{
+				const FName ClassName = MapIt.Key();
+				const FClassFilterInfo FilterInfo = MapIt.Value();
+
+				UE_LOG(LogIrisFilterConfig, Display, TEXT("\t%s -> %s"), *ClassName.ToString(), *RepSystem->GetFilterName(FilterInfo.FilterHandle).ToString());
+			}
 		}
+		UE_LOG(LogIrisFilterConfig, Display, TEXT("### End Default Dynamic Filter Class Config ###"));
+	}
+
+	if (EnumHasAnyFlags(PrintTraits, EDynamicFilterPrintTraits::IssueDetection))
+	{
+		UE_LOG(LogIrisFilterConfig, Display, TEXT("### Begin Dynamic Filter Class Config Issue Detection ###"));
+		{
+			const UObjectReplicationBridgeConfig* BridgeConfig = UObjectReplicationBridgeConfig::GetConfig();
+
+			// Guard ClassesWithDynamicFilter. We want to use regular functions to validate the setup
+			TGuardValue<TMap<FName, FClassFilterInfo>> GuardClassesWithDynamicFilter(ClassesWithDynamicFilter, TMap<FName, FClassFilterInfo>());
+
+			// Populate ClassesWithDynamicFilter with the user config
+			for (const FObjectReplicationBridgeFilterConfig& FilterConfig : BridgeConfig->GetFilterConfigs())
+			{
+				FClassFilterInfo FilterInfo;
+				FilterInfo.FilterHandle = ReplicationSystem->GetFilterHandle(FilterConfig.DynamicFilterName);
+				FilterInfo.FilterProfile = FilterConfig.FilterProfile;
+				FilterInfo.bForceEnable = FilterConfig.bForceEnableOnAllInstances;
+				ClassesWithDynamicFilter.Add(FilterConfig.ClassName, FilterInfo);
+			}
+
+			// Populate a class tree in order to be able to more easily traverse classes top down and stop validating on subclasses with specific filter configs.
+			FClassTree FilterConfigClassTree(UObject::StaticClass());
+			if (!ClassesWithDynamicFilter.IsEmpty())
+			{
+				TArray<UObject*> Classes;
+				Classes.Reserve(128*1024);
+				constexpr bool bIncludeDerivedClasses = true;
+				GetObjectsOfClass(UClass::StaticClass(), Classes, bIncludeDerivedClasses, RF_ClassDefaultObject, GetObjectIteratorDefaultInternalExclusionFlags(EInternalObjectFlags::None));
+				if (EnumHasAnyFlags(PrintTraits, EDynamicFilterPrintTraits::SkipBPIssueDetection))
+				{
+					for (UObject* Object : Classes)
+					{
+						UClass* Class = static_cast<UClass*>(Object);
+						if (Class->HasAnyClassFlags(CLASS_Native))
+						{
+							FilterConfigClassTree.AddClass(Class);
+						}
+					}
+				}
+				else
+				{
+					for (UObject* Object : Classes)
+					{
+						UClass* Class = static_cast<UClass*>(Object);
+						FilterConfigClassTree.AddClass(Class);
+					}
+				}
+			}
+
+			// Iterate over class filter configs and see if we can find issues with it.
+			TSet<UClass*> ClassesWithConfig;
+			TSet<UClass*> ValidatedClasses;
+			TArray<const FClassTree*> ClassesToValidate;
+			TArray<const FClassTree*> ClassesToValidateNext;
+			const bool bSkipActorChildIssues = EnumHasAnyFlags(PrintTraits, EDynamicFilterPrintTraits::SkipActorChildIssueDetection);
+
+			// Store all classes with config for easy validation termination of subclass trees
+			for (const FObjectReplicationBridgeFilterConfig& FilterConfig : BridgeConfig->GetFilterConfigs())
+			{
+				const FString& ClassName = FilterConfig.ClassName.ToString();
+
+				constexpr UObject* ClassOuter = nullptr;
+				constexpr bool bExactClass = true;
+				UClass* Class = Cast<UClass>(StaticFindObject(UClass::StaticClass(), ClassOuter, ToCStr(ClassName), bExactClass));
+				if (Class)
+				{
+					ClassesWithConfig.Add(Class);
+				}
+				else
+				{
+					UE_LOG(LogIrisFilterConfig, Warning, TEXT("\tCan't find class %s. Check spelling."), ToCStr(ClassName));
+				}
+			}
+
+			// Validate classes in top down order
+			TArray<UClass*> RootClassProspects;
+			bool bAlreadyValidated = false;
+			for (UClass* Class : ClassesWithConfig)
+			{
+				if (ValidatedClasses.Find(Class))
+				{
+					continue;
+				}
+
+				// Iterate over super classes and see if any has an explicit filter config
+				RootClassProspects.Reset();
+				RootClassProspects.Add(Class);
+				for (UClass* SuperClass = Class->GetSuperClass(); SuperClass; SuperClass = SuperClass->GetSuperClass())
+				{
+					if (ClassesWithConfig.Find(SuperClass))
+					{
+						RootClassProspects.Add(SuperClass);
+					}
+				}
+
+				UClass* ClassToValidate = RootClassProspects.Last();
+				ValidatedClasses.FindOrAdd(ClassToValidate, &bAlreadyValidated);
+				if (bAlreadyValidated)
+				{
+					continue;
+				}
+
+				const FClassTree* ClassTreeToValidate = FilterConfigClassTree.FindNode(ClassToValidate);
+				if (ClassTreeToValidate)
+				{
+					constexpr bool bRecurse = false;
+					ClassTreeToValidate->GetChildClasses(ClassesToValidate, bRecurse);
+				}
+
+				while (!ClassesToValidate.IsEmpty())
+				{
+					for (const FClassTree* ChildClassTree : ClassesToValidate)
+					{
+						if (!ChildClassTree)
+						{
+							continue;
+						}
+
+						UClass* ChildClass = ChildClassTree->GetClass();
+
+						ValidatedClasses.FindOrAdd(ChildClass, &bAlreadyValidated);
+						if (bAlreadyValidated)
+						{
+							continue;
+						}
+
+						// Validate classes that are replicated by default
+						bool bShouldValidateChildClasses = true;
+						if (IsClassReplicatedByDefault(ChildClass))
+						{
+							constexpr bool bRequireForceEnabled = false;
+							FName FilterProfile;
+							const FNetObjectFilterHandle ChildClassFilter = GetDynamicFilter(ChildClass, bRequireForceEnabled, FilterProfile);
+
+							// If the child class doesn't have an explicit config make sure its closest parent class with a config uses the same filter
+							bShouldValidateChildClasses = ClassesWithConfig.Contains(ChildClass);
+							if (!bShouldValidateChildClasses)
+							{
+								for (UClass* SuperClass = ChildClass->GetSuperClass(); SuperClass; SuperClass = SuperClass->GetSuperClass())
+								{
+									const FName SuperClassPath = GetConfigClassPathName(SuperClass);
+									if (const FClassFilterInfo* SuperClassFilterInfo = ClassesWithDynamicFilter.Find(SuperClassPath))
+									{
+										if (SuperClassFilterInfo->FilterHandle == ChildClassFilter || (bSkipActorChildIssues && SuperClass->GetFName() == NAME_Actor))
+										{
+											bShouldValidateChildClasses = true;
+										}
+										else
+										{
+											// Log a message and don't recurse into child classes
+											UE_LOG(LogIrisFilterConfig, Display, TEXT("Child class %s uses a different filter than its closest configured super class %s. Child class filter: %s Parent class filter: %s. Recommend adding an explicit filter config."), ToCStr(GetConfigClassPathName(ChildClass).ToString()), ToCStr(SuperClassPath.ToString()), ToCStr(RepSystem->GetFilterName(ChildClassFilter).ToString()), ToCStr(RepSystem->GetFilterName(SuperClassFilterInfo->FilterHandle).ToString()));
+										}
+										break;
+									}
+								}
+							}
+						}
+
+						// Don't traverse subclasses to classes with potential issues.
+						if (bShouldValidateChildClasses)
+						{
+							TArray<const FClassTree*> ChildClasses;
+							constexpr bool bRecurse = false;
+							ChildClassTree->GetChildClasses(ChildClasses, bRecurse);
+							ClassesToValidateNext.Append(ChildClasses);
+						}
+					}
+
+					Swap(ClassesToValidate, ClassesToValidateNext);
+					ClassesToValidateNext.Reset();
+				}
+			}
+		}
+		UE_LOG(LogIrisFilterConfig, Display, TEXT("### End Dynamic Filter Class Config Issue Dection ###"));
 	}
 }
 
@@ -438,6 +749,23 @@ void UObjectReplicationBridge::PrintAlwaysRelevantObjects(uint32 ArgTraits) cons
 	AlwaysRelevantList.Init(NetRefHandleManager->GetCurrentMaxInternalNetRefIndex());
 	
 	ReplicationSystemInternal->GetFiltering().BuildAlwaysRelevantList(MakeNetBitArrayView(AlwaysRelevantList), ReplicationSystemInternal->GetNetRefHandleManager().GetGlobalScopableInternalIndices());
+
+	// Include objects configured with an AlwaysRelveantNetObjectFilter
+	{
+		const FName AlwaysRelevantFilterName("/Script/IrisCore.AlwaysRelevantNetObjectFilter");
+		const UNetObjectFilterDefinitions* FilterDefinitions = GetDefault<UNetObjectFilterDefinitions>();
+		for (const FNetObjectFilterDefinition& FilterConfig : FilterDefinitions->GetFilterDefinitions())
+		{
+			// In theory there can be multiple filters using the AlwaysRelevantNetObjectFilter. While unlikely we do support it.
+			if (FilterConfig.ClassName == AlwaysRelevantFilterName)
+			{
+				FNetBitArray DynamicFilterAlwaysRelevantRelevant;
+				DynamicFilterAlwaysRelevantRelevant.Init(NetRefHandleManager->GetCurrentMaxInternalNetRefIndex());
+				ReplicationSystemInternal->GetFiltering().BuildObjectsInFilterList(MakeNetBitArrayView(DynamicFilterAlwaysRelevantRelevant), FilterConfig.FilterName);
+				MakeNetBitArrayView(AlwaysRelevantList).Combine(MakeNetBitArrayView(DynamicFilterAlwaysRelevantRelevant), FNetBitArrayView::OrOp);
+			}
+		}
+	}
 
 	// Remove subobjects from the list.
 	MakeNetBitArrayView(AlwaysRelevantList).Combine(NetRefHandleManager->GetSubObjectInternalIndicesView(), FNetBitArrayView::AndNotOp);
@@ -597,7 +925,6 @@ void UObjectReplicationBridge::PrintNetCullDistances(const TArray<FString>& Args
 
 	FReplicationSystemInternal* ReplicationSystemInternal = GetReplicationSystem()->GetReplicationSystemInternal();
 	const FWorldLocations& WorldLocations = ReplicationSystemInternal->GetWorldLocations();
-	const FNetCullDistanceOverrides& CullDistanceOverrides = ReplicationSystemInternal->GetNetCullDistanceOverrides();
 
 	struct FCullDistanceInfo
 	{
@@ -606,6 +933,9 @@ void UObjectReplicationBridge::PrintNetCullDistances(const TArray<FString>& Args
 
 		// Total replicated root objects of this class
 		uint32 NumTotal = 0;
+
+		// Total objects with a cull distance override
+		uint32 NumOverrides = 0;
 
 		// Track unique culldistance values for replicated root objects
 		TMap<float /*CullDistance*/, uint32 /*ActorCount with culldistance value*/> UniqueCullDistances; 
@@ -648,44 +978,62 @@ void UObjectReplicationBridge::PrintNetCullDistances(const TArray<FString>& Args
 		if( UObject* RepObj = NetRefHandleManager->GetReplicatedObjectInstance(RootObjectIndex) )
 		{
 			UClass* RepObjClass = RepObj->GetClass();
-			// Find this object's current net cull distance
-			float RootObjectCullDistance = WorldLocations.GetCullDistance(RootObjectIndex);
-			if (CullDistanceOverrides.HasCullDistanceOverride(RootObjectIndex))
-			{
-				RootObjectCullDistance = FMath::Sqrt(CullDistanceOverrides.GetCullDistanceSqr(RootObjectIndex));
-			}
 
 			FCullDistanceInfo& Info = ClassCullDistanceMap.FindOrAdd(RepObjClass);
+
+			// Find the CullDistance of the CDO the first time we discover a new class 
 			if (Info.Class == nullptr)
 			{
-				UObject* RepClassCDO = RepObjClass->GetDefaultObject();
-
-				// Find the CullDistance of the CDO.
-				float CDOCullDistance = 0.0;
-				if (GetInstanceWorldObjectInfoFunction)
+				UNetObjectFactory* NetFactory = GetNetFactory(NetRefHandleManager->GetReplicatedObjectData(RootObjectIndex).NetFactoryId);
+				const UNetObjectFactory::FWorldInfoContext Context
 				{
-					FVector Loc;
-					GetInstanceWorldObjectInfoFunction(NetRefHandleManager->GetNetRefHandleFromInternalIndex(RootObjectIndex), RepClassCDO, Loc, CDOCullDistance);
-				}
+					.Instance = RepObjClass->GetDefaultObject(), // Cheat by passing the CDO as the instance here.
+					.Handle = FNetRefHandle::GetInvalid(), // Set an invalid handle since the CDO instance is not replicated.
+					.InfoRequested = UNetObjectFactory::EWorldInfoRequested::CullDistance
+				};
+
+				UNetObjectFactory::FWorldInfoData WorldData;
+				NetFactory->GetWorldInfo(Context, WorldData);
 
 				Info.Class = RepObjClass;
-				Info.CDOCullDistance = CDOCullDistance;
+				Info.CDOCullDistance = WorldData.CullDistance;
 			}
 
 			Info.NumTotal++;
+
+			if (WorldLocations.HasCullDistanceOverride(RootObjectIndex))
+			{
+				Info.NumOverrides++;
+			}
+
+			// Find this object's current net cull distance
+			float RootObjectCullDistance = WorldLocations.GetCullDistance(RootObjectIndex);
 
 			uint32& NumUsingCullDistance = Info.UniqueCullDistances.FindOrAdd(RootObjectCullDistance, 0);
 			++NumUsingCullDistance;
 		}
 	});
 
-	// Sort from highest to lowest
-	ClassCullDistanceMap.ValueSort([](const FCullDistanceInfo& lhs, const FCullDistanceInfo& rhs) 
-	{ 
-		const float LHSSortingCullDistance = lhs.FindMostUsedCullDistance();
-		const float RHSSortingCullDistance = rhs.FindMostUsedCullDistance();
-		return LHSSortingCullDistance >= RHSSortingCullDistance;
-	});
+	EPrintTraits PrintArgs = FindPrintTraitsFromArgs(Args);
+
+
+	if (PrintArgs == EPrintTraits::Default)
+	{
+		// Sort from highest to lowest
+		ClassCullDistanceMap.ValueSort([](const FCullDistanceInfo& lhs, const FCullDistanceInfo& rhs) 
+		{ 
+			const float LHSSortingCullDistance = lhs.FindMostUsedCullDistance();
+			const float RHSSortingCullDistance = rhs.FindMostUsedCullDistance();
+			return LHSSortingCullDistance >= RHSSortingCullDistance;
+		});
+	}
+	else if (PrintArgs == EPrintTraits::SortByClass)
+	{
+		ClassCullDistanceMap.KeySort([](const UClass& lhs, const UClass& rhs)
+		{
+				return lhs.GetName() < rhs.GetName();
+		});
+	}
 
 	UE_LOG(LogIrisBridge, Display, TEXT("################ Start Printing NetCullDistance Values ################"));
 	UE_LOG(LogIrisBridge, Display, TEXT(""));
@@ -696,7 +1044,7 @@ void UObjectReplicationBridge::PrintNetCullDistances(const TArray<FString>& Args
 		FCullDistanceInfo& Info = ClassIt.Value();
 		UClass* Class = Info.Class;
 
-		UE_LOG(LogIrisBridge, Display, TEXT("MostCommon NetCullDistance: %f | Class: %s | Instances: %u"), Info.FindMostUsedCullDistance(), *Info.Class->GetName(), Info.NumTotal);
+		UE_LOG(LogIrisBridge, Display, TEXT("MostCommon NetCullDistance: %f | Class: %s | Instances: %u | Overrides: %u"), Info.FindMostUsedCullDistance(), *Info.Class->GetName(), Info.NumTotal, Info.NumOverrides);
 
 		Info.UniqueCullDistances.KeySort([](const float& lhs, const float& rhs){ return lhs >= rhs; });
 		for (auto DivergentIt = Info.UniqueCullDistances.CreateConstIterator(); DivergentIt; ++DivergentIt)
@@ -820,4 +1168,206 @@ void UObjectReplicationBridge::PrintPushBasedStatuses() const
 
 	UE_LOG(LogIrisBridge, Display, TEXT(""));
 	UE_LOG(LogIrisBridge, Display, TEXT("################ Stop Printing Push-Based Statuses ################"));
+}
+
+//-----------------------------------------------
+FAutoConsoleCommand ObjectBridgePrintDebugInfoOfNetHandle(
+	TEXT("Net.Iris.PrintDebugInfoOfNetHandle"),
+	TEXT("Prints all relevant information about a NetHandle and a connection."),
+FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray< FString >& Args)
+{
+	using namespace UE::Net;
+	using namespace UE::Net::Private;
+	using namespace UE::Net::Private::ObjectBridgeDebugging;
+
+	UReplicationSystem* RepSystem = FindReplicationSystemFromArg(Args);
+	if (!RepSystem)
+	{
+		UE_LOG(LogIrisBridge, Error, TEXT("Could not find ReplicationSystem."));
+		return;
+	}
+
+	UObjectReplicationBridge* ObjectBridge = RepSystem->GetReplicationBridgeAs<UObjectReplicationBridge>();
+	if (!ObjectBridge)
+	{
+		UE_LOG(LogIrisBridge, Error, TEXT("Could not find ObjectReplicationBridge."));
+		return;
+	}
+
+	const TArray<FNetRefHandle> NetHandles = FindNetRefHandlesFromArg(RepSystem, Args);
+
+	UObjectReplicationBridge::EPrintDebugInfoTraits PrintTraits = UObjectReplicationBridge::EPrintDebugInfoTraits::Default;
+	ObjectBridge->PrintDebugInfoForNetRefHandlesAndConnections(NetHandles, Args, PrintTraits);
+	
+}));
+
+void UObjectReplicationBridge::PrintDebugInfoForNetRefHandlesAndConnections(const TArray<FNetRefHandle>& NetHandles, const TArray<FString>& Args, EPrintDebugInfoTraits PrintTraits)
+{
+	using namespace UE::Net;
+	using namespace UE::Net::Private;
+	using namespace UE::Net::Private::ObjectBridgeDebugging;
+
+	FReplicationConnections& Connections = GetReplicationSystem()->GetReplicationSystemInternal()->GetConnections();
+	const FNetBitArray& ValidConnections = Connections.GetValidConnections();
+
+	// Default to all connections
+	FNetBitArray ConnectionsToPrint(ValidConnections);
+
+	// Filter down the list if specific connections were specified
+	{
+		const TArray<uint32> RequestedConnectionList = FindConnectionsFromArgs(Args);
+		if (!RequestedConnectionList.IsEmpty())
+		{
+			ConnectionsToPrint.ClearAllBits();
+
+			for (uint32 ConnectionId : RequestedConnectionList)
+			{
+				ConnectionsToPrint.SetBitValue(ConnectionId, ValidConnections.GetBit(ConnectionId));
+			}
+		}
+	}
+
+	EPrintDebugInfoTraits DebugPrintTraits = (EPrintDebugInfoTraits)PrintTraits;
+
+	ConnectionsToPrint.ForAllSetBits([&](uint32 ConnectionId)
+	{
+		for (const FNetRefHandle& NetHandle : NetHandles)
+		{
+			PrintDebugInfoForNetRefHandle(NetHandle, ConnectionId, DebugPrintTraits);
+		}
+
+		// Do not print the object state for the other connections since there is only one global state for all
+		EnumAddFlags(DebugPrintTraits, EPrintDebugInfoTraits::NoProtocolState);
+	});
+}
+
+
+void UObjectReplicationBridge::PrintDebugInfoForNetRefHandle(const FNetRefHandle NetRefHandle, uint32 ConnectionId, EPrintDebugInfoTraits PrintTraits) const
+{
+	using namespace UE::Net::Private;
+	using namespace UE::Net;
+	using namespace UE::Net::Private::ObjectBridgeDebugging;
+
+	FReplicationSystemInternal* ReplicationSystemInternal = GetReplicationSystem()->GetReplicationSystemInternal();
+
+	const FWorldLocations& WorldLocations = ReplicationSystemInternal->GetWorldLocations();
+	const FReplicationConnections& Connections = ReplicationSystemInternal->GetConnections();
+	const FReplicationPrioritization& Prioritization = ReplicationSystemInternal->GetPrioritization();
+	const FDeltaCompressionBaselineManager& DeltaManager = ReplicationSystemInternal->GetDeltaCompressionBaselineManager();
+	const FReplicationFiltering& Filtering = ReplicationSystemInternal->GetFiltering();
+
+	const FInternalNetRefIndex ObjectIndex = NetRefHandleManager->GetInternalIndex(NetRefHandle);
+
+	UE_LOG(LogIris, Display, TEXT("################ Start Printing debug info for: %s ################"), *NetRefHandleManager->PrintObjectFromNetRefHandle(NetRefHandle));
+	UE_LOG(LogIris, Display, TEXT(""));
+	UE_LOG(LogIris, Display, TEXT("For Connection: %s"), *PrintConnectionInfo(ConnectionId))
+	UE_LOG(LogIris, Display, TEXT(""));
+
+#if !UE_BUILD_SHIPPING
+	if (!EnumHasAnyFlags(PrintTraits, EPrintDebugInfoTraits::NoProtocolState))
+	{
+		TStringBuilder<4096> StringBuilder;
+		IrisDebugHelper::NetObjectStateToString(StringBuilder, NetRefHandle);
+
+		// Protocol state
+		UE_LOG(LogIris, Display, TEXT("\tNetObjectState: %s"), *StringBuilder);
+	}
+#endif
+
+	if (GetReplicationSystem()->IsServer())
+	{
+		// World location
+		if (WorldLocations.HasInfoForObject(ObjectIndex))
+		{
+			const FWorldLocations::FWorldInfo WorldInfo = WorldLocations.GetWorldInfo(ObjectIndex);
+			UE_LOG(LogIris, Display, TEXT("\tWorldLocation: %s | CullDistance: %f"), *WorldInfo.WorldLocation.ToCompactString(), WorldInfo.CullDistance);
+		}
+		else
+		{
+			UE_LOG(LogIris, Display, TEXT("\tWorldLocation: None"));
+		}
+
+		// Filter Info
+		UE_LOG(LogIris, Display, TEXT("\tFilterInfo: %s"), *Filtering.PrintFilterObjectInfo(ObjectIndex, ConnectionId));
+
+		// Connection info
+		if (const FReplicationConnection* Connection = Connections.GetConnection(ConnectionId))
+		{
+			if (Filtering.GetRelevantObjectsInScope(ConnectionId).IsBitSet(ObjectIndex))
+			{
+				UE_LOG(LogIris, Display, TEXT("\tRelevant to connection: %d"), ConnectionId);
+			}
+			else
+			{
+				UE_LOG(LogIris, Display, TEXT("\tNot relevant to connection: %d"), ConnectionId);
+			}
+
+			if (const FReplicationWriter* ReplicationWriter = Connection->ReplicationWriter)
+			{
+				// Replication Writer Info
+				UE_LOG(LogIris, Display, TEXT("\tReplicationWriter: %s"), *ReplicationWriter->PrintObjectInfo(ObjectIndex));
+			}
+			else
+			{
+				UE_LOG(LogIris, Display, TEXT("\tReplicationWriter: not found ?"));
+			}
+
+			// Prioritizer
+			UE_LOG(LogIris, Display, TEXT("\tPrioritizer: Priority: %f"), Prioritization.GetObjectPriorityForConnection(ConnectionId, ObjectIndex));
+
+			// DeltaCompression info
+			if (DeltaManager.GetDeltaCompressionStatus(ObjectIndex) == ENetObjectDeltaCompressionStatus::Allow)
+			{
+				UE_LOG(LogIris, Display, TEXT("\tDeltaCompression: %s"), *DeltaManager.PrintDeltaCompressionStatus(ConnectionId, ObjectIndex));
+			}
+			else
+			{
+				UE_LOG(LogIris, Display, TEXT("\tDeltaCompression: not enabled"));
+			}
+		}
+		else
+		{
+			UE_LOG(LogIris, Display, TEXT("\tNo valid connection with id: %u"), ConnectionId);
+		}
+
+		// Dependents
+		{
+			UE_LOG(LogIris, Display, TEXT("\tChildDependents: %d objects"), NetRefHandleManager->GetDependentObjectInfos(ObjectIndex).Num());
+			UE_LOG(LogIris, Display, TEXT("\tParentDependents: %d objects"), NetRefHandleManager->GetDependentObjectParents(ObjectIndex).Num());
+		}
+	}
+	else
+	{
+		if (const FReplicationConnection* Connection = Connections.GetConnection(ConnectionId))
+		{
+			if (const FReplicationReader* ReplicationReader = Connection->ReplicationReader)
+			{
+				UE_LOG(LogIris, Display, TEXT("\tReplicationReader: %s"), *ReplicationReader->PrintObjectInfo(ObjectIndex, NetRefHandle));
+			}
+			else
+			{
+				UE_LOG(LogIris, Display, TEXT("\tReplicationReader not found ?"));
+			}
+		}
+		else
+		{
+			UE_LOG(LogIris, Display, TEXT("\tNo valid connection with id: %u"), ConnectionId);
+		}
+	}
+	
+	UE_LOG(LogIris, Display, TEXT(""));
+	UE_LOG(LogIris, Display, TEXT("################ Stopped Printing debug info for: %s ################"), *NetRefHandleManager->PrintObjectFromNetRefHandle(NetRefHandle));
+
+	// Log dependents if requested
+	if (GetReplicationSystem()->IsServer() && !EnumHasAnyFlags(PrintTraits, EPrintDebugInfoTraits::NoDependents))
+	{
+		const TArrayView<const FDependentObjectInfo> ChildDependents = NetRefHandleManager->GetDependentObjectInfos(ObjectIndex);
+		for (const FDependentObjectInfo& DependentInfo : ChildDependents)
+		{
+			UE_LOG(LogIris, Display, TEXT(""));
+			UE_LOG(LogIris, Display, TEXT("################ Start printing dependent %s of parent %s ################"), *NetRefHandleManager->PrintObjectFromIndex(DependentInfo.NetRefIndex), *NetRefHandleManager->PrintObjectFromIndex(ObjectIndex));
+			UE_LOG(LogIris, Display, TEXT(""));
+			PrintDebugInfoForNetRefHandle(NetRefHandleManager->GetNetRefHandleFromInternalIndex(DependentInfo.NetRefIndex), ConnectionId, PrintTraits);
+		}
+	}
 }

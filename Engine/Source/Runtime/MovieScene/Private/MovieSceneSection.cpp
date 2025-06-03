@@ -6,6 +6,8 @@
 #include "MovieSceneSequence.h"
 #include "MovieSceneCommonHelpers.h"
 #include "MovieSceneTimeHelpers.h"
+#include "Decorations/IMovieSceneSectionDecoration.h"
+#include "Decorations/IMovieSceneLifetimeDecoration.h"
 #include "Evaluation/MovieSceneEvalTemplate.h"
 #include "EntitySystem/MovieSceneEntityManager.h"
 #include "Generators/MovieSceneEasingCurves.h"
@@ -22,6 +24,11 @@
 #include "Misc/FeedbackContext.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MovieSceneSection)
+
+#if WITH_EDITORONLY_DATA
+FOnMovieSceneSectionAddedToTrack UMovieSceneSection::OnAddedToTrackEvent;
+FOnMovieSceneSectionChanged UMovieSceneSection::OnRemovedFromTrackEvent;
+#endif
 
 UMovieSceneSection::UMovieSceneSection(const FObjectInitializer& ObjectInitializer)
 	: Super( ObjectInitializer )
@@ -127,6 +134,94 @@ void UMovieSceneSection::Serialize(FArchive& Ar)
 }
 
 #if WITH_EDITORONLY_DATA
+
+FOnMovieSceneSectionAddedToTrack& UMovieSceneSection::GetOnSectionAddedToTrack()
+{
+	return OnAddedToTrackEvent;
+}
+
+FOnMovieSceneSectionChanged& UMovieSceneSection::GetOnSectionRemovedFromTrack()
+{
+	return OnRemovedFromTrackEvent;
+}
+
+#endif  // WITH_EDITORONLY_DATA
+
+void UMovieSceneSection::OnAddedToTrack(UMovieSceneTrack* Track)
+{
+	OnAddedToTrackImpl(Track);
+
+	if (UMovieScene* MovieScene = Track->GetTypedOuter<UMovieScene>())
+	{
+		for (UObject* Decoration : GetDecorations())
+		{
+			if (IMovieSceneLifetimeDecoration* Lifetime = Cast<IMovieSceneLifetimeDecoration>(Decoration))
+			{
+				Lifetime->OnReconstruct(MovieScene);
+			}
+		}
+	}
+
+#if WITH_EDITORONLY_DATA
+	OnAddedToTrackEvent.Broadcast(Track, this);
+#endif
+}
+
+void UMovieSceneSection::OnRemovedFromTrack()
+{
+	OnRemovedFromTrackImpl();
+
+	if (UMovieScene* MovieScene = GetTypedOuter<UMovieScene>())
+	{
+		for (UObject* Decoration : GetDecorations())
+		{
+			if (IMovieSceneLifetimeDecoration* Lifetime = Cast<IMovieSceneLifetimeDecoration>(Decoration))
+			{
+				Lifetime->OnDestroy(MovieScene);
+			}
+		}
+	}
+
+#if WITH_EDITORONLY_DATA
+	OnRemovedFromTrackEvent.Broadcast(this);
+#endif
+}
+
+void UMovieSceneSection::OnDecorationAdded(UObject* NewDecoration)
+{
+	UMovieScene* MovieScene = GetTypedOuter<UMovieScene>();
+	IMovieSceneLifetimeDecoration* Lifetime = Cast<IMovieSceneLifetimeDecoration>(NewDecoration);
+
+	if (MovieScene && Lifetime)
+	{
+		Lifetime->OnReconstruct(MovieScene);
+	}
+	if (IMovieSceneSectionDecoration* DecorationInterface = Cast<IMovieSceneSectionDecoration>(NewDecoration))
+	{
+		DecorationInterface->OnDecorationAdded(this);
+	}
+
+	EventHandlers.Trigger(&UE::MovieScene::ISectionEventHandler::OnDecorationAdded, NewDecoration);
+}
+
+void UMovieSceneSection::OnDecorationRemoved(UObject* Decoration)
+{
+	if (IMovieSceneSectionDecoration* DecorationInterface = Cast<IMovieSceneSectionDecoration>(Decoration))
+	{
+		DecorationInterface->OnDecorationRemoved();
+	}
+
+	UMovieScene* MovieScene = GetTypedOuter<UMovieScene>();
+	IMovieSceneLifetimeDecoration* Lifetime = Cast<IMovieSceneLifetimeDecoration>(Decoration);
+
+	if (MovieScene && Lifetime)
+	{
+		Lifetime->OnDestroy(MovieScene);
+	}
+	EventHandlers.Trigger(&UE::MovieScene::ISectionEventHandler::OnDecorationRemoved, Decoration);
+}
+
+#if WITH_EDITORONLY_DATA
 void UMovieSceneSection::DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass)
 {
 	Super::DeclareConstructClasses(OutConstructClasses, SpecificSubclass);
@@ -150,6 +245,19 @@ void UMovieSceneSection::PostRename(UObject* OldOuter, const FName OldName)
 	if (ChannelProxyType == EMovieSceneChannelProxyType::Dynamic)
 	{
 		ChannelProxy = nullptr;
+	}
+
+	UMovieScene* NewMovieScene = GetTypedOuter<UMovieScene>();
+	if (NewMovieScene && NewMovieScene != OldOuter->GetTypedOuter<UMovieScene>())
+	{
+		for (UObject* Decoration : GetDecorations())
+		{
+			// If this is being renamed into a movie scene structure, call reconstruct on its decorations
+			if (IMovieSceneLifetimeDecoration* DecorationInterface = Cast<IMovieSceneLifetimeDecoration>(Decoration))
+			{
+				DecorationInterface->OnReconstruct(NewMovieScene);
+			}
+		}
 	}
 
 	Super::PostRename(OldOuter, OldName);
@@ -1017,6 +1125,11 @@ void UMovieSceneSection::PostPaste()
 	{
 		DefaultEaseOut->ClearFlags(RF_Transient);
 	}
+
+	for (UObject* Decoration : GetDecorations())
+	{
+		Decoration->ClearFlags(RF_Transient);
+	}
 }
 
 ECookOptimizationFlags UMovieSceneSection::GetCookOptimizationFlags() const
@@ -1032,8 +1145,6 @@ ECookOptimizationFlags UMovieSceneSection::GetCookOptimizationFlags() const
 
 void UMovieSceneSection::RemoveForCook()
 {
-	Modify();
-
 	for (const FMovieSceneChannelEntry& Entry : GetChannelProxy().GetAllEntries())
 	{
 		for (FMovieSceneChannel* Channel : Entry.GetChannels())

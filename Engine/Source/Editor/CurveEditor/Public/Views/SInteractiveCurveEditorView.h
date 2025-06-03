@@ -43,6 +43,7 @@ struct FGeometry;
 struct FOptionalSize;
 struct FPointerEvent;
 struct FKeyAttributes;
+struct FKeyHandleSet;
 
 namespace CurveViewConstants
 {
@@ -127,6 +128,7 @@ protected:
 	virtual void OnMouseEnter(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	virtual void OnMouseLeave(const FPointerEvent& MouseEvent) override;
 	virtual FReply OnMouseMove(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
+	virtual void OnFinishedPointerInput() override;
 	virtual FReply OnMouseWheel(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	virtual FReply OnMouseButtonUp(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	virtual FReply OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
@@ -138,11 +140,18 @@ protected:
 	void DrawGridLines(TSharedRef<FCurveEditor> CurveEditor, const FGeometry& AllottedGeometry, FSlateWindowElementList& OutDrawElements, int32 BaseLayerId, ESlateDrawEffect DrawEffects) const;
 	void DrawCurves(TSharedRef<FCurveEditor> CurveEditor, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 BaseLayerId, const FWidgetStyle& InWidgetStyle, ESlateDrawEffect DrawEffects) const;
 	void DrawBufferedCurves(TSharedRef<FCurveEditor> CurveEditor, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 BaseLayerId, const FWidgetStyle& InWidgetStyle, ESlateDrawEffect DrawEffects) const;
-
+	void DrawValueIndicatorLines(TSharedRef<FCurveEditor> InCurveEditor, const FGeometry& InAllottedGeometry, FSlateWindowElementList& OutDrawElements, int32 InBaseLayerId) const;
+	
+	/** Updates the keys that will be drawn with value indicator lines. */
+	void UpdatedKeysWithValueIndicatorLines(const FCurveEditor& InCurveEditor) const;
+	/** Picks which keys will have value indicator lines drawn for them. Returns true if the selection. */
+	bool PickPointsToPlaceValueIndicatorLinesOn(const FCurveModel& InCurveModel, const FKeyHandleSet& InUserSelectedKeys, FKeyHandle& OutMinKey, FKeyHandle& OutMaxKey) const;
+	
 	FSlateColor GetCurveCaptionColor() const;
 	FText GetCurveCaption() const;
 
 private:
+	
 	void HandleDirectKeySelectionByMouse(TSharedPtr<FCurveEditor> CurveEditor, const FPointerEvent& MouseEvent, TOptional<FCurvePointHandle> MouseDownPoint);
 
 	void CreateContextMenu(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent);
@@ -175,6 +184,7 @@ private:
 	void PasteKeys(TSet<FCurveModelID> ToCurves);
 
 	void OnCurveEditorToolChanged(FCurveEditorToolID InToolId);
+	void OnShowValueIndicatorsChanged();
 
 	/**
 	 * Rebind contextual command mappings that rely on the mouse position
@@ -201,6 +211,8 @@ private:
 
 	/** (Optional) the current drag operation */
 	TOptional<FCurveEditorDelayedDrag> DragOperation;
+	/** Whether DragOperation needs to have OnFinishedPointerInput called this tick. */
+	bool bHadMouseMovesThisTick = false;
 
 	struct FCachedToolTipData
 	{
@@ -229,4 +241,32 @@ private:
 	mutable FSlateColor CachedCurveCaptionColor;
 
 	mutable bool bNeedsRefresh = false;
+	
+	struct FValueIndicatorLineData
+	{
+		/** The curve for which the value indicator lines are being drawn. */
+		const FCurveModelID HighlightedCurve;
+
+		/** Key handle to the min item through which a value indicator line is being drawn. */
+		FKeyHandle MinKey = FKeyHandle::Invalid();
+		/** Key handle to the max item through which a value indicator line is being drawn. If the user only has 1 key selected, this is FKeyHandle::Invalid(). */
+		FKeyHandle MaxKey = FKeyHandle::Invalid();
+
+		explicit FValueIndicatorLineData(const FCurveModelID& HighlightedCurve, const FKeyHandle& MinKey, const FKeyHandle& MaxKey)
+			: HighlightedCurve(HighlightedCurve) , MinKey(MinKey), MaxKey(MaxKey)
+		{}
+	};
+	/**
+	 * We draw up to 2 horizontal value indicator line on the keys that a user selects.
+	 * This makes it easier for the user to see a selected key's value in relation to other keys.
+	 *
+	 * Requirements:
+	 * - Only draw value indicator line if 1 curve is selected. More curves selected = no line.
+	 * - The value indicator lines are drawn through the min and max value keys in the selected range.
+	 * - If only 1 key is selected, only draw 1 line (obviously). 
+	 * The per-curve upper limit of value indicator lines that are drawn is configured in UCurveEditorSettings::MaxNumHorizontalSelectionLinesPerCurve.
+	 *
+	 * This is called in OnPaint, which is const. Mutable is a workaround.
+	 */
+	mutable TOptional<FValueIndicatorLineData> ValueIndicatorLineDrawData;
 };

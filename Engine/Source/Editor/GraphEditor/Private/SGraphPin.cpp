@@ -104,7 +104,7 @@ TSharedPtr<SGraphPin> FGraphPinHandle::FindInGraphPanel(const SGraphPanel& InPan
 SGraphPin::SGraphPin()
 	: GraphPinObj(nullptr)
 	, PinColorModifier(FLinearColor::White)
-	, CachedNodeOffset(FVector2D::ZeroVector)
+	, CachedNodeOffset(FVector2f::ZeroVector)
 	, Custom_Brush_Connected(nullptr)
 	, Custom_Brush_Disconnected(nullptr)
 	, bGraphDataInvalid(false)
@@ -236,7 +236,7 @@ void SGraphPin::Construct(const FArguments& InArgs, UEdGraphPin* InPin)
 		SNew(SButton)
 		.ButtonStyle(FAppStyle::Get(), NAME_NoBorder)
 		.Visibility(this, &SGraphPin::GetPinStatusIconVisibility)
-		.ContentPadding(0)
+		.ContentPadding(0.0f)
 		.OnClicked(this, &SGraphPin::ClickedOnPinStatusIcon)
 		[
 			SNew(SImage)
@@ -278,7 +278,7 @@ void SGraphPin::Construct(const FArguments& InArgs, UEdGraphPin* InPin)
 		{
 			TSharedPtr<SBox> ValueBox;
 			LabelAndValue->AddSlot()
-				.Padding(bIsInput ? FMargin(InArgs._SideToSideMargin, 0, 0, 0) : FMargin(0, 0, InArgs._SideToSideMargin, 0))
+				.Padding(bIsInput ? FMargin(InArgs._SideToSideMargin, 0.0f, 0.0f, 0.0f) : FMargin(0.0f, 0.0f, InArgs._SideToSideMargin, 0.0f))
 				.VAlign(VAlign_Center)
 				[
 					SAssignNew(ValueBox, SBox)
@@ -310,7 +310,7 @@ void SGraphPin::Construct(const FArguments& InArgs, UEdGraphPin* InPin)
 			+SHorizontalBox::Slot()
 			.AutoWidth()
 			.VAlign(VAlign_Center)
-			.Padding(0, 0, InArgs._SideToSideMargin, 0)
+			.Padding(0.0f, 0.0f, InArgs._SideToSideMargin, 0.0f)
 			[
 				PinWidgetRef
 			]
@@ -334,7 +334,7 @@ void SGraphPin::Construct(const FArguments& InArgs, UEdGraphPin* InPin)
 			+SHorizontalBox::Slot()
 			.AutoWidth()
 			.VAlign(VAlign_Center)
-			.Padding(InArgs._SideToSideMargin, 0, 0, 0)
+			.Padding(InArgs._SideToSideMargin, 0.0f, 0.0f, 0.0f)
 			[
 				PinWidgetRef
 			];
@@ -842,11 +842,11 @@ FReply SGraphPin::OnDrop( const FGeometry& MyGeometry, const FDragDropEvent& Dra
 	{
 		TSharedPtr<FGraphEditorDragDropAction> DragConnectionOp = StaticCastSharedPtr<FGraphEditorDragDropAction>(Operation);
 
-		FVector2D NodeAddPosition = FVector2D::ZeroVector;
+		FVector2f NodeAddPosition = FVector2f::ZeroVector;
 		TSharedPtr<SGraphNode> OwnerNode = OwnerNodePtr.Pin();
 		if (OwnerNode.IsValid())
 		{
-			NodeAddPosition	= OwnerNode->GetPosition() + FVector2D(MyGeometry.Position);
+			NodeAddPosition	= OwnerNode->GetPosition2f() + MyGeometry.Position;
 
 			//Don't have access to bounding information for node, using fixed offset that should work for most cases.
 			const float FixedOffset = 200.0f;
@@ -857,8 +857,8 @@ FReply SGraphPin::OnDrop( const FGeometry& MyGeometry, const FDragDropEvent& Dra
 			// if the pin widget is nested into another compound
 			if (MyGeometry.Position == FVector2f::ZeroVector)
 			{
-				FVector2D PinOffsetPosition = FVector2D(MyGeometry.AbsolutePosition) - FVector2D(NodeWidget->GetTickSpaceGeometry().AbsolutePosition);
-				NodeAddPosition = OwnerNode->GetPosition() + PinOffsetPosition;
+				FVector2f PinOffsetPosition = MyGeometry.AbsolutePosition - NodeWidget->GetTickSpaceGeometry().AbsolutePosition;
+				NodeAddPosition = OwnerNode->GetPosition2f() + PinOffsetPosition;
 			}
 
 			if(GetDirection() == EEdGraphPinDirection::EGPD_Input)
@@ -887,7 +887,7 @@ FReply SGraphPin::OnDrop( const FGeometry& MyGeometry, const FDragDropEvent& Dra
 			TSharedPtr<FAssetDragDropOp> AssetOp = StaticCastSharedPtr<FAssetDragDropOp>(Operation);
 			if (AssetOp->HasAssets())
 			{
-				Node->GetSchema()->DroppedAssetsOnPin(AssetOp->GetAssets(), NodeWidget->GetPosition() + FVector2D(MyGeometry.Position), GraphPinObj);
+				Node->GetSchema()->DroppedAssetsOnPin(AssetOp->GetAssets(), NodeWidget->GetPosition2f() + MyGeometry.Position, GraphPinObj);
 			}
 		}
 		return FReply::Handled();
@@ -898,7 +898,7 @@ FReply SGraphPin::OnDrop( const FGeometry& MyGeometry, const FDragDropEvent& Dra
 
 void SGraphPin::Tick( const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime )
 {
-	CachedNodeOffset = FVector2D(AllottedGeometry.AbsolutePosition)/AllottedGeometry.Scale - OwnerNodePtr.Pin()->GetUnscaledPosition();
+	CachedNodeOffset = AllottedGeometry.AbsolutePosition / AllottedGeometry.Scale - UE::Slate::CastToVector2f(OwnerNodePtr.Pin()->GetUnscaledPosition());
 	CachedNodeOffset.Y += AllottedGeometry.Size.Y * 0.5f;
 
 	if (!ValueInspectorTooltip.IsValid() && IsHovered() && FKismetDebugUtilities::CanInspectPinValue(GetPinObj()))
@@ -908,7 +908,7 @@ void SGraphPin::Tick( const FGeometry& AllottedGeometry, const double InCurrentT
 
 		if (ValueTooltip.IsValid())
 		{
-			FVector2D TooltipLocation;
+			FVector2f TooltipLocation;
 			GetInteractiveTooltipLocation(TooltipLocation);
 			ValueTooltip->MoveTooltip(TooltipLocation);
 		}
@@ -961,7 +961,7 @@ EVisibility SGraphPin::IsPinVisibleAsAdvanced() const
 	return (bIsAdvancedPin && bHideAdvancedPin && bCanBeHidden) ? EVisibility::Collapsed : EVisibility::Visible;
 }
 
-FVector2D SGraphPin::GetNodeOffset() const
+UE::Slate::FDeprecateVector2DResult SGraphPin::GetNodeOffset() const
 {
 	return CachedNodeOffset;
 }
@@ -1399,6 +1399,7 @@ FText SGraphPin::GetTooltipText() const
 
 void SGraphPin::GetInteractiveTooltipLocation(FVector2D& InOutDesiredLocation) const
 {
+	FVector2f OutDesiredLocation = UE::Slate::CastToVector2f(InOutDesiredLocation);
 	TSharedPtr<SGraphNode> OwnerNode = OwnerNodePtr.Pin();
 	if (OwnerNode.IsValid())
 	{
@@ -1406,10 +1407,10 @@ void SGraphPin::GetInteractiveTooltipLocation(FVector2D& InOutDesiredLocation) c
 		if (GraphPanel.IsValid())
 		{
 			// Reset to the pin's location in graph space.
-			InOutDesiredLocation = OwnerNode->GetPosition() + CachedNodeOffset;
-			
+			OutDesiredLocation = OwnerNode->GetPosition2f() + CachedNodeOffset;
+
 			// Shift the desired location to the right edge of the pin's geometry.
-			InOutDesiredLocation.X += GetTickSpaceGeometry().Size.X;
+			OutDesiredLocation.X += GetTickSpaceGeometry().Size.X;
 
 			// Align to the first entry in the inspector's tree view.
 			TSharedPtr<FPinValueInspectorTooltip> Inspector = ValueInspectorTooltip.Pin();
@@ -1421,22 +1422,33 @@ void SGraphPin::GetInteractiveTooltipLocation(FVector2D& InOutDesiredLocation) c
 
 				if (Inspector->ValueInspectorWidget->ShouldShowSearchFilter())
 				{
-					InOutDesiredLocation.Y -= VerticalOffsetWithSearchFilter;
+					OutDesiredLocation.Y -= VerticalOffsetWithSearchFilter;
 				}
 				else
 				{
-					InOutDesiredLocation.Y -= VerticalOffsetWithoutSearchFilter;
+					OutDesiredLocation.Y -= VerticalOffsetWithoutSearchFilter;
 				}
 			}
 
 			// Convert our desired location from graph coordinates into panel space.
-			InOutDesiredLocation -= GraphPanel->GetViewOffset();
-			InOutDesiredLocation *= GraphPanel->GetZoomAmount();
+			OutDesiredLocation -= GraphPanel->GetViewOffset();
+			OutDesiredLocation *= GraphPanel->GetZoomAmount();
 
 			// Finally, convert the modified location from panel space into screen space.
-			InOutDesiredLocation = GraphPanel->GetTickSpaceGeometry().LocalToAbsolute(InOutDesiredLocation);
+			OutDesiredLocation = GraphPanel->GetTickSpaceGeometry().LocalToAbsolute(OutDesiredLocation);
 		}
 	}
+
+	InOutDesiredLocation = FVector2D(OutDesiredLocation);
+}
+
+void SGraphPin::GetInteractiveTooltipLocation(FVector2f& InOutDesiredLocation) const
+{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	FVector2D TempVector2f = FVector2D(InOutDesiredLocation);
+	GetInteractiveTooltipLocation(TempVector2f);
+	InOutDesiredLocation = UE::Slate::CastToVector2f(TempVector2f);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 bool SGraphPin::IsEditingEnabled() const

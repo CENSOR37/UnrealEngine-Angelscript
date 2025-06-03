@@ -3,6 +3,7 @@
 #include "UObject/UnrealType.h"
 #include "UObject/PropertyOptional.h"
 #include "Serialization/ArchiveUObjectFromStructuredArchive.h"
+#include "StructUtils/InstancedStruct.h"
 
 DEFINE_LOG_CATEGORY(LogType);
 
@@ -53,10 +54,21 @@ FPropertyValueIterator::EPropertyValueFlags FPropertyValueIterator::GetPropertyV
 
 void FPropertyValueIterator::FillStructProperties(const UStruct* Struct, FPropertyValueStackEntry& Entry)
 {
-	FPropertyValueStackEntry::FValueArrayType& ValueArray = Entry.ValueArray;
-	for (TFieldIterator<FProperty> It(Struct, EFieldIteratorFlags::IncludeSuper, DeprecatedPropertyFlags, EFieldIteratorFlags::ExcludeInterfaces); It; ++It)
+	if (Struct == TBaseStructure<FInstancedStruct>::Get())
 	{
-		const FProperty* Property  = *It;
+		const FInstancedStruct* InstancedStruct = reinterpret_cast<const FInstancedStruct*>(Entry.Owner);
+		if (InstancedStruct->GetScriptStruct() && InstancedStruct->GetMemory())
+		{
+			Entry.Owner = InstancedStruct->GetMemory();
+			Struct = InstancedStruct->GetScriptStruct();
+		}
+	}
+
+	const void* Owner = Entry.Owner;
+	FPropertyValueStackEntry::FValueArrayType& ValueArray = Entry.ValueArray;
+
+	auto AddPropertyToValueArray = [this, Owner, &ValueArray](const FProperty* Property)
+	{
 		EPropertyValueFlags PropertyValueFlags = GetPropertyValueFlags(Property);
 		if (PropertyValueFlags != EPropertyValueFlags::None)
 		{
@@ -64,9 +76,32 @@ void FPropertyValueIterator::FillStructProperties(const UStruct* Struct, FProper
 			ValueArray.Reserve(ValueArray.Num() + Num);
 			for (int32 StaticIndex = 0; StaticIndex < Num; ++StaticIndex)
 			{
-				const void* PropertyValue = Property->ContainerPtrToValuePtr<void>(Entry.Owner, StaticIndex);
+				const void* PropertyValue = Property->ContainerPtrToValuePtr<void>(Owner, StaticIndex);
 				ValueArray.Emplace(BasePairType(Property, PropertyValue), PropertyValueFlags);
 			}
+		}
+	};
+
+	if (PropertyClass->IsChildOf(FObjectPropertyBase::StaticClass()))
+	{
+		const bool bIncludeDeprecated = EnumHasAnyFlags((EFieldIterationFlags)DeprecatedPropertyFlags, EFieldIterationFlags::IncludeDeprecated);
+
+		// Note: This includes properties that contain object references (e.g. array), along with any inherited reference properties.
+		for (FProperty* RefProp = Struct->RefLink; RefProp; RefProp = RefProp->NextRef)
+		{
+			if (!bIncludeDeprecated && RefProp->HasAnyPropertyFlags(CPF_Deprecated))
+			{
+				continue;
+			}
+
+			AddPropertyToValueArray(RefProp);
+		}
+	}
+	else
+	{
+		for (TFieldIterator<FProperty> It(Struct, EFieldIteratorFlags::IncludeSuper, DeprecatedPropertyFlags, EFieldIteratorFlags::ExcludeInterfaces); It; ++It)
+		{
+			AddPropertyToValueArray(*It);
 		}
 	}
 }

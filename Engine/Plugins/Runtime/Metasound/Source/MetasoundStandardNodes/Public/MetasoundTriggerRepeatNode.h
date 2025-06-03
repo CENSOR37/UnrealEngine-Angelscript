@@ -13,17 +13,21 @@
 #include "MetasoundTime.h"
 #include "MetasoundTrigger.h"
 
+#define UE_API METASOUNDSTANDARDNODES_API
+
 
 namespace Metasound
 {
-	class METASOUNDSTANDARDNODES_API FTriggerRepeatNode : public FNodeFacade
+	class FTriggerRepeatNode : public FNodeFacade
 	{
 		public:
-			FTriggerRepeatNode(const FNodeInitData& InInitData);
+			UE_API FTriggerRepeatNode(const FNodeInitData& InInitData);
+			UE_API FTriggerRepeatNode(FNodeData InNodeData, TSharedRef<const FNodeClassMetadata> InMetadata);
 
 			virtual ~FTriggerRepeatNode() = default;
 
-		private:
-			float DefaultPeriod = 1.0f;
+			static UE_API FNodeClassMetadata CreateNodeClassMetadata();
 	};
 }
+
+#undef UE_API

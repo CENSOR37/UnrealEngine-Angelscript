@@ -44,17 +44,31 @@ namespace PCGLog::Metadata
 {
 	namespace Format
 	{
-		const FTextFormat CreateAccessorFailure = LOCTEXT("CreateAccessorFailure", "Couldn't create accessor. Attribute '{0}' was not found.");
-		const FTextFormat CreateAttributeFailure = LOCTEXT("CreateAttributeFailure", "Couldn't create attribute '{0}' of type '{1}'.");
-		const FTextFormat GetAttributeFailure = LOCTEXT("GetAttributeFailure", "Couldn't retrieve attribute '{0}' value.");
-		const FTextFormat GetTypedAttributeFailure = LOCTEXT("GetTypedAttributeFailure", "Couldn't retrieve attribute '{0}' value. Expected type: {1}, Actual Type: {2}.");
-		const FTextFormat GetTypedAttributeFailureNoAccessor = LOCTEXT("GetTypedAttributeFailureNoAccessor", "Couldn't retrieve attribute '{0}' value of type: '{1}.");
+		const FTextFormat CreateAccessorFailure = LOCTEXT("CreateAccessorFailure", "Could not create accessor. Attribute '{0}' was not found.");
+		const FTextFormat CreateAttributeFailure = LOCTEXT("CreateAttributeFailure", "Could not create attribute '{0}' of type '{1}'.");
+		const FTextFormat GetAttributeFailure = LOCTEXT("GetAttributeFailure", "Could not retrieve attribute '{0}' value.");
+		const FTextFormat GetTypedAttributeFailure = LOCTEXT("GetTypedAttributeFailure", "Could not retrieve attribute '{0}' value. Expected type: {1}, Actual Type: {2}.");
+		const FTextFormat GetTypedAttributeFailureNoAccessor = LOCTEXT("GetTypedAttributeFailureNoAccessor", "Could not retrieve attribute '{0}' value of type: '{1}.");
+		const FTextFormat SetTypedAttributeFailure = LOCTEXT("SetTypedAttributeFailure", "Could not set value in attribute '{0}'. Attribute type: {1}, Value Type: {2}.");
+		const FTextFormat SetTypedAttributeFailureNoAccessor = LOCTEXT("SetTypedAttributeFailureNoAccessor", "Could not set value in attribute '{0}' value of type: '{1}.");
 		const FTextFormat IncomparableTypesFailure = LOCTEXT("IncomparableTypesFailure", "Attributes '{0}' and '{1}' are incomparable. Ensure they are either of the same or compatible types.");
+		const FTextFormat InvalidMetadataDomain = LOCTEXT("InvalidMetadataDomain", "Metadata domain {0} is invalid for this data.");
+		const FText InvalidMetadata = LOCTEXT("InvalidMetadata", "Metadata is unsupported or invalid for this data.");
 	}
 
 	void LogFailToCreateAccessorError(const FPCGAttributePropertySelector& Selector, const FPCGContext* InContext)
 	{
 		LogErrorOnGraph(FText::Format(Format::CreateAccessorFailure, Selector.GetDisplayText()), InContext);
+	}
+
+	void LogInvalidMetadata(const FPCGContext* InContext)
+	{
+		LogErrorOnGraph(Format::InvalidMetadata, InContext);
+	}
+
+	void LogInvalidMetadataDomain(const FPCGAttributePropertySelector& Selector, const FPCGContext* InContext)
+	{
+		LogErrorOnGraph(FText::Format(Format::InvalidMetadataDomain, FText::FromName(Selector.GetDomainName())), InContext);
 	}
 
 	void LogFailToGetAttributeError(const FText& AttributeName, const FPCGContext* InContext)
@@ -103,6 +117,53 @@ namespace PCGLog::Parsing
 	void LogInvalidExpressionInParsedStringError(const FStringView& ParsedString, const FPCGContext* InContext)
 	{
 		LogErrorOnGraph(FText::Format(Format::InvalidExpression, FText::FromStringView(ParsedString)), InContext);
+	}
+}
+
+namespace PCGLog::Component
+{
+	namespace Format
+	{
+		const FText ComponentAttachmentFailed = LOCTEXT("ComponentAttachmentFailed", "Failed to attach the component, check the logs.");
+	}
+	
+	void LogComponentAttachmentFailedWarning(const FPCGContext* InContext)
+	{
+		LogWarningOnGraph(Format::ComponentAttachmentFailed, InContext);
+	}
+}
+
+namespace PCGLog::Settings
+{
+	namespace Format
+	{
+		const FTextFormat InvalidPreconfiguration = LOCTEXT("InvalidPreconfiguration", "Invalid preconfiguration index '{0}' for node settings '{1}'. Default settings will be used.");
+		const FTextFormat InvalidConversion = LOCTEXT("InvalidConversion", "Invalid conversion for preconfiguration index '{0}' for node settings '{1}'. Reason: {2}");
+	}
+
+	// Warnings
+	void LogInvalidPreconfigurationWarning(const int32 PreconfigurationIndex, const FText& NodeTitle)
+	{
+		LogWarningOnGraph(FText::Format(Format::InvalidPreconfiguration, FText::AsNumber(PreconfigurationIndex), NodeTitle));
+	}
+
+	// Errors
+	void LogInvalidConversionError(const int32 PreconfigurationIndex, const FText& NodeTitle, const FText& Reason)
+	{
+		LogErrorOnGraph(FText::Format(Format::InvalidConversion, FText::AsNumber(PreconfigurationIndex), NodeTitle, Reason));
+	}
+}
+
+namespace PCGLog::Landscape
+{
+	namespace Format
+	{
+		const FText LandscapeCacheNotAvailable = LOCTEXT("LandscapeCacheNotAvailableInPIEOrCookedBuilds", "PCG Landscape cache (on the PCG World Actor) is not set to be serialized and will not work in non-editor modes.");
+	}
+
+	void LogLandscapeCacheNotAvailableError(const FPCGContext* InContext)
+	{
+		LogErrorOnGraph(Format::LandscapeCacheNotAvailable, InContext);
 	}
 }
 

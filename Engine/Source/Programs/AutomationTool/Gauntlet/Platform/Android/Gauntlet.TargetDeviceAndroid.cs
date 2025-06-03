@@ -99,6 +99,9 @@ namespace Gauntlet
 		/// </summary>
 		public string DeviceLogPath { get; protected set; }
 
+		[AutoParam((int)(60 * 15))]
+		public int MaxInstallTime { get; protected set; }
+
 		/// <summary>
 		/// Path to a command line if installed
 		/// </summary>
@@ -112,6 +115,8 @@ namespace Gauntlet
 
 		public TargetDeviceAndroid(string InDeviceName = "", AndroidDeviceData DeviceData = null, string InCachePath = null)
 		{
+			AutoParam.ApplyParamsAndDefaults(this, Globals.Params.AllArguments);
+
 			AdbCredentialCache.AddInstance(DeviceData);
 
 			// If no device name or its 'default' then use the first default device
@@ -151,15 +156,14 @@ namespace Gauntlet
 			var ConnectedDevices = GetAllConnectedDevices();
 
 			IsExistingDevice = ConnectedDevices.Keys.Contains(DeviceName);
-
+			if (!IsExistingDevice && !DeviceName.Contains(":"))
+			{
+				// adb uses port 5555 by default
+				DeviceName += ":5555";
+				IsExistingDevice = ConnectedDevices.Keys.Contains(DeviceName);
+			}
 			if (!IsExistingDevice)
 			{
-				// adb uses 5555 by default
-				if (DeviceName.Contains(":") == false)
-				{
-					DeviceName = DeviceName + ":5555";
-				}
-
 				lock (Globals.MainLock)
 				{
 					using (var PauseEC = new ScopedSuspendECErrorParsing())
@@ -168,16 +172,38 @@ namespace Gauntlet
 
 						if (AdbResult.ExitCode != 0)
 						{
-							throw new AutomationException("adb failed to connect to {0}. {1}", DeviceName, AdbResult.Output);
+							throw new DeviceException("adb failed to connect to {0}. {1}", DeviceName, AdbResult.Output);
 						}
 					}
 
-					Log.Info("Connected to {0}", DeviceName);
+					Log.Info("Connecting to {0}", DeviceName);
 
 					// Need to sleep for adb service process to register, otherwise get an unauthorized (especially on parallel device use)
 					Thread.Sleep(5000);
 				}
+
+				ConnectedDevices = GetAllConnectedDevices();
+
+				// sanity check that it was now found
+				if (!ConnectedDevices.Keys.Contains(DeviceName))
+				{
+					throw new DeviceException("Failed to find new device {0} in connection list", DeviceName);
+				}
 			}
+
+			if (ConnectedDevices[DeviceName] != "device")
+			{
+				Dispose();
+				throw new DeviceException("Device {0} is '{1}'.", DeviceName, ConnectedDevices[DeviceName]);
+			}
+
+			// Get the external storage path from the device (once the device is validated as connected)
+			IProcessResult StorageQueryResult = RunAdbDeviceCommand(AndroidPlatform.GetStorageQueryCommand());
+			if (StorageQueryResult.ExitCode != 0)
+			{
+				throw new DeviceException("Failed to query external storage setup on {0}", DeviceName);
+			}
+			StoragePath = StorageQueryResult.Output.Trim();
 
 			LocalDirectoryMappings = new Dictionary<EIntendedBaseCopyDirectory, string>();
 
@@ -186,27 +212,6 @@ namespace Gauntlet
 
 			// Temp path used when pulling artifact
 			LocalCachePath = InCachePath ?? Path.Combine(Globals.TempDir, "AndroidDevice_" + Name);
-
-			IProcessResult StorageQueryResult = RunAdbDeviceCommand(AndroidPlatform.GetStorageQueryCommand());
-			if(StorageQueryResult.ExitCode != 0)
-			{
-				throw new AutomationException("Failed to find root storage path");
-			}
-			StoragePath = StorageQueryResult.Output.Trim();
-
-			ConnectedDevices = GetAllConnectedDevices();
-
-			// sanity check that it was now dound
-			if (ConnectedDevices.Keys.Contains(DeviceName) == false)
-			{
-				throw new AutomationException("Failed to find new device {0} in connection list", DeviceName);
-			}
-
-			if (ConnectedDevices[DeviceName] != "device")
-			{
-				Dispose();
-				throw new AutomationException("Device {0} is '{1}'.", DeviceName, ConnectedDevices[DeviceName]);
-			}
 		}
 
 		~TargetDeviceAndroid()
@@ -344,17 +349,27 @@ namespace Gauntlet
 			}
 		}
 
-		public void CleanArtifacts()
+		public void CleanArtifacts(UnrealAppConfig AppConfig = null)
 		{
-			if(!string.IsNullOrEmpty(DeviceExternalStorageSavedPath))
+			if (AppConfig == null)
 			{
-				RunAdbDeviceCommand(string.Format("shell rm -r {0}/*", DeviceExternalStorageSavedPath));
+				Log.Warning("{Platform} expects an non-null AppConfig value to reliably determine which artifact path to clear! Skipping clean", Platform);
+				return;
 			}
 
-			if (!string.IsNullOrEmpty(DeviceExternalFilesSavedPath))
+			if (AppConfig.Build is not AndroidBuild Build)
 			{
-				RunAdbDeviceCommand(string.Format("shell rm -r {0}/*", DeviceExternalFilesSavedPath));
+				return;
 			}
+
+			string ExternalStoragePath = StoragePath + "/UnrealGame/" + AppConfig.ProjectName;
+			string ExternalFilesPath = StoragePath + "/Android/data/" + Build.AndroidPackageName + "/files/UnrealGame/" + AppConfig.ProjectName;
+
+			string ExternalAppStorage = string.Format("{0}/{1}/Saved", ExternalStoragePath, AppConfig.ProjectName);
+			string ExternalAppFiles = string.Format("{0}/{1}/Saved", ExternalFilesPath, AppConfig.ProjectName);
+
+			RunAdbDeviceCommand(string.Format("shell rm -r {0}/*", ExternalAppStorage));
+			RunAdbDeviceCommand(string.Format("shell rm -r {0}/*", ExternalAppFiles));
 		}
 
 		public void InstallBuild(UnrealAppConfig AppConfig)
@@ -382,9 +397,6 @@ namespace Gauntlet
 			{
 				CopyOBBFiles(AppConfig, Build.FilesToInstall, Package);
 			}
-
-			// Now, create and push the UECommandline.txt file
-			CopyCommandlineFile(AppConfig, AppConfig.CommandLine, Package, AppConfig.ProjectName, Build.UsesExternalFilesDir);
 		}
 
 		public IAppInstall CreateAppInstall(UnrealAppConfig AppConfig)
@@ -404,7 +416,7 @@ namespace Gauntlet
 
 			PopulateDirectoryMappings(Path.GetDirectoryName(DeviceArtifactPath));
 
-			return new AndroidAppInstall(this, AppConfig.ProjectName, Build.AndroidPackageName, AppConfig.CommandLine, AppConfig.ProjectFile, AppConfig.Build.Configuration);
+			return new AndroidAppInstall(AppConfig, this, AppConfig.ProjectName, Build.AndroidPackageName, AppConfig.CommandLine, AppConfig.ProjectFile, AppConfig.Build.Configuration);
 		}
 
 		public void CopyAdditionalFiles(IEnumerable<UnrealFileToCopy> FilesToCopy)
@@ -436,6 +448,10 @@ namespace Gauntlet
 			{
 				PowerOn();
 			}
+
+			// Now, create and push the UECommandline.txt file
+			bool bUseExternalFileDirectory = (Install.AppConfig.Build as AndroidBuild)?.UsesExternalFilesDir ?? false;
+			CopyCommandlineFile(Install.AppConfig, Install.AppConfig.CommandLine, Install.AndroidPackageName, Install.AppConfig.ProjectName, bUseExternalFileDirectory);
 
 			// kill any currently running instance:
 			KillRunningProcess(Install.AndroidPackageName);
@@ -547,24 +563,24 @@ namespace Gauntlet
 		/// <param name="bShouldLogCommand"></param>
 		/// <param name="bPauseErrorParsing"></param>
 		/// <returns></returns>
-		public IProcessResult RunAdbDeviceCommand(string Args, bool Wait = true, bool bShouldLogCommand = false, bool bPauseErrorParsing = false)
+		public IProcessResult RunAdbDeviceCommand(string Args, bool Wait = true, bool bShouldLogCommand = false, bool bPauseErrorParsing = false, int TimeoutSec = 60 * 15)
 		{
 			if (string.IsNullOrEmpty(DeviceName) == false)
 			{
 				Args = string.Format("-s {0} {1}", DeviceName, Args);
 			}
 
-			return RunAdbGlobalCommand(Args, Wait, bShouldLogCommand, bPauseErrorParsing);
+			return RunAdbGlobalCommand(Args, Wait, bShouldLogCommand, bPauseErrorParsing, TimeoutSec);
 		}
 
-		public IProcessResult RunAFSDeviceCommand(string Args, bool Wait = true, bool bShouldLogCommand = false, bool bPauseErrorParsing = false)
+		public IProcessResult RunAFSDeviceCommand(string Args, bool Wait = true, bool bShouldLogCommand = false, bool bPauseErrorParsing = false, int TimeoutSec = 60 * 15)
 		{
 			if (string.IsNullOrEmpty(DeviceName) == false)
 			{
 				Args = string.Format("-s {0} {1}", DeviceName, Args);
 			}
 
-			return RunAFSGlobalCommand(Args, Wait, bShouldLogCommand, bPauseErrorParsing);
+			return RunAFSGlobalCommand(Args, Wait, bShouldLogCommand, bPauseErrorParsing, TimeoutSec);
 		}
 
 		/// <summary>
@@ -584,7 +600,7 @@ namespace Gauntlet
 
 			if (Result.ExitCode != 0)
 			{
-				throw new AutomationException("adb command {0} failed. {1}", Args, Result.Output);
+				throw new DeviceException("adb command {0} failed. {1}", Args, Result.Output);
 			}
 
 			return Result.Output;
@@ -598,7 +614,7 @@ namespace Gauntlet
 		/// <param name="bShouldLogCommand"></param>
 		/// <param name="bPauseErrorParsing"></param>
 		/// <returns></returns>
-		public static IProcessResult RunAdbGlobalCommand(string Args, bool Wait = true, bool bShouldLogCommand = false, bool bPauseErrorParsing = false)
+		public static IProcessResult RunAdbGlobalCommand(string Args, bool Wait = true, bool bShouldLogCommand = false, bool bPauseErrorParsing = false, int TimeoutSec = 60 * 15)
 		{
 			CommandUtils.ERunOptions RunOptions = CommandUtils.ERunOptions.AppMustExist | CommandUtils.ERunOptions.NoWaitForExit | CommandUtils.ERunOptions.SpewIsVerbose;
 			RunOptions |= Log.IsVeryVerbose? ERunOptions.AllowSpew : ERunOptions.NoLoggingOfRunCommand;
@@ -616,7 +632,15 @@ namespace Gauntlet
 
 				if (Wait)
 				{
-					Process.WaitForExit();
+					Process.ProcessObject.WaitForExit(TimeoutSec * 1000);
+
+					if (!Process.HasExited)
+					{
+						Log.Info("ADB Command 'adb {Args}' timed out after {Timeout} sec.", Args, TimeoutSec);
+
+						Process.ProcessObject?.Kill();
+						Process.ProcessObject?.WaitForExit(15000);
+					}
 				}
 			}
 
@@ -637,11 +661,11 @@ namespace Gauntlet
 			CommandUtils.ERunOptions RunOptions = CommandUtils.ERunOptions.AppMustExist | CommandUtils.ERunOptions.NoWaitForExit | CommandUtils.ERunOptions.SpewIsVerbose;
 			RunOptions |= Log.IsVeryVerbose ? ERunOptions.AllowSpew : ERunOptions.NoLoggingOfRunCommand;
 
-			string AdbCommand = Environment.ExpandEnvironmentVariables("%ANDROID_HOME%/platform-tools/adb" + (RuntimePlatform.IsWindows ? ".exe" : ""));
+			string AdbCommand = Environment.ExpandEnvironmentVariables("%ANDROID_HOME%/platform-tools/adb" + (OperatingSystem.IsWindows() ? ".exe" : ""));
 			return new LongProcessResult(AdbCommand, Args, RunOptions, LocalCache: LocalCache);
 		}
 
-		public static IProcessResult RunAFSGlobalCommand(string Args, bool Wait = true, bool bShouldLogCommand = false, bool bPauseErrorParsing = false)
+		public static IProcessResult RunAFSGlobalCommand(string Args, bool Wait = true, bool bShouldLogCommand = false, bool bPauseErrorParsing = false, int TimeoutSec = 60 * 15 )
 		{
 			CommandUtils.ERunOptions RunOptions = CommandUtils.ERunOptions.AppMustExist | CommandUtils.ERunOptions.NoWaitForExit | CommandUtils.ERunOptions.SpewIsVerbose;
 
@@ -667,7 +691,15 @@ namespace Gauntlet
 
 				if (Wait)
 				{
-					Process.WaitForExit();
+					Process.ProcessObject.WaitForExit(TimeoutSec * 1000);
+
+					if (!Process.HasExited)
+					{
+						Log.Info("AFS Command 'UnrealAndroidFileTool {Args}' timed out after {Timeout} sec.", Args, TimeoutSec);
+
+						Process.ProcessObject?.Kill();
+						Process.ProcessObject?.WaitForExit(15000);
+					}
 				}
 			}
 
@@ -862,7 +894,7 @@ namespace Gauntlet
 
 					if (AdbResult.ExitCode != 0)
 					{
-						throw new AutomationException("Failed to install {0}. Error {1}", SourcePath, AdbResult.Output);
+						throw new DeviceException("Failed to install {0}. Error {1}", SourcePath, AdbResult.Output);
 					}
 
 					// for APK query the package info and get the update time
@@ -876,14 +908,14 @@ namespace Gauntlet
 					if (UseAFS)
 					{
 						Log.Info("Copying {0} to {1} via AFS", QuotedSourcePath, DestPath);
-						AdbResult = RunAFSDeviceCommand(string.Format("-p \"{0}\" -k \"{1}\" push \"{2}\" \"{3}\"", PackageName, AFSToken, SourcePath, DestPath));
+						AdbResult = RunAFSDeviceCommand(string.Format("-p \"{0}\" -k \"{1}\" push \"{2}\" \"{3}\"", PackageName, AFSToken, SourcePath, DestPath), TimeoutSec: MaxInstallTime);
 					}
 					else
 					{
 						RunAdbDeviceCommand(string.Format("shell mkdir -p {0}/", FileDirectory));
 
 						Log.Info("Copying {0} to {1} via adb push", QuotedSourcePath, DestPath);
-						AdbResult = RunAdbDeviceCommand(string.Format("push {0} {1}", QuotedSourcePath, DestPath));
+						AdbResult = RunAdbDeviceCommand(string.Format("push {0} {1}", QuotedSourcePath, DestPath), TimeoutSec: MaxInstallTime);
 					}
 
 					// Note: Presently, AdbResult NEVER reports failures to push when using AFS. Should be fixed at some point.
@@ -900,26 +932,26 @@ namespace Gauntlet
 								if (UseAFS)
 								{
 									Log.Info("Retrying to copy via AFS...");
-									AdbResult = RunAFSDeviceCommand(string.Format("-p {0} -k {1} push \"{2}\" \"{3}\"", PackageName, AFSToken, SourcePath, DestPath));
+									AdbResult = RunAFSDeviceCommand(string.Format("-p {0} -k {1} push \"{2}\" \"{3}\"", PackageName, AFSToken, SourcePath, DestPath), TimeoutSec: MaxInstallTime);
 								}
 								else
 								{
 									Log.Info("Retrying to copy via adb push...");
-									AdbResult = RunAdbDeviceCommand(string.Format("push {0} {1}", QuotedSourcePath, DestPath));
+									AdbResult = RunAdbDeviceCommand(string.Format("push {0} {1}", QuotedSourcePath, DestPath), TimeoutSec: MaxInstallTime);
 								}
 								if (AdbResult.ExitCode != 0)
 								{
-									throw new AutomationException("Failed to push {0} to device. Error {1}", SourcePath, AdbResult.Output);
+									throw new DeviceException("Failed to push {0} to device. Error {1}", SourcePath, AdbResult.Output);
 								}
 							}
 							else
 							{
-								throw new AutomationException("Failed to reconnect {0}", Name);
+								throw new DeviceException("Failed to reconnect {0}", Name);
 							}
 						}
 						else
 						{
-							throw new AutomationException("Failed to push {0} to device. Error {1}", SourcePath, AdbResult.Output);
+							throw new DeviceException("Failed to push {0} to device. Error {1}", SourcePath, AdbResult.Output);
 						}
 					}
 
@@ -961,7 +993,7 @@ namespace Gauntlet
 		/// </summary>
 		public void EnablePermissions(string AndroidPackageName)
 		{
-			List<string> Permissions = new List<string> { "WRITE_EXTERNAL_STORAGE", "READ_EXTERNAL_STORAGE", "GET_ACCOUNTS", "RECORD_AUDIO" };
+			List<string> Permissions = new List<string> { "POST_NOTIFICATIONS", "WRITE_EXTERNAL_STORAGE", "READ_EXTERNAL_STORAGE", "GET_ACCOUNTS", "RECORD_AUDIO" };
 			Permissions.ForEach(Permission =>
 			{
 				string CommandLine = string.Format("shell pm grant {0} android.permission.{1}", AndroidPackageName, Permission);
@@ -1397,7 +1429,7 @@ namespace Gauntlet
 
 			CopyCommandlineFile(AppConfig, AppConfig.CommandLine, Build.AndroidPackageName, AppConfig.ProjectName, Build.UsesExternalFilesDir);
 
-			AndroidAppInstall AppInstall = new AndroidAppInstall(this, InApkPath: ApkPath, AppConfig.ProjectName, Build.AndroidPackageName, AppConfig.CommandLine, AppConfig.ProjectFile, Build.Configuration);
+			AndroidAppInstall AppInstall = new AndroidAppInstall(AppConfig, this, InApkPath: ApkPath, AppConfig.ProjectName, Build.AndroidPackageName, AppConfig.CommandLine, AppConfig.ProjectFile, Build.Configuration);
 
 			return AppInstall;
 		}
@@ -1423,9 +1455,12 @@ namespace Gauntlet
 		public FileReference ProjectFile { get; protected set; }
 
 		public UnrealTargetConfiguration Configuration { get; protected set; }
+		
+		public UnrealAppConfig AppConfig { get; protected set; }
 
-		public AndroidAppInstall(TargetDeviceAndroid InDevice, string InName, string InAndroidPackageName, string InCommandLine, FileReference InProjectFile, UnrealTargetConfiguration InConfiguration, string InAppTag = "UE")
+		public AndroidAppInstall(UnrealAppConfig InAppConfig, TargetDeviceAndroid InDevice, string InName, string InAndroidPackageName, string InCommandLine, FileReference InProjectFile, UnrealTargetConfiguration InConfiguration, string InAppTag = "UE")
 		{
+			AppConfig = InAppConfig;
 			AndroidDevice = InDevice;
 			Name = InName;
 			AndroidPackageName = InAndroidPackageName;
@@ -1435,8 +1470,9 @@ namespace Gauntlet
 			Configuration = InConfiguration;
 		}
 
-		public AndroidAppInstall(TargetDeviceAndroid InDevice, string InApkPath, string InName, string InAndroidPackageName, string InCommandLine, FileReference InProjectFile, UnrealTargetConfiguration InConfiguration, string InAppTag = "UE")
+		public AndroidAppInstall(UnrealAppConfig InAppConfig, TargetDeviceAndroid InDevice, string InApkPath, string InName, string InAndroidPackageName, string InCommandLine, FileReference InProjectFile, UnrealTargetConfiguration InConfiguration, string InAppTag = "UE")
 		{
+			AppConfig = InAppConfig;
 			AndroidDevice = InDevice;
 			ApkPath = InApkPath;
 			Name = InName;
@@ -1499,7 +1535,7 @@ namespace Gauntlet
 					return true;
 				}
 
-				return IsActivityRunning();
+				return !IsActivityRunning();
 			}
 		}
 
@@ -1535,8 +1571,6 @@ namespace Gauntlet
 
 		protected bool bHaveSavedArtifacts;
 
-		private static readonly TimeSpan ActivityCheckDelta = TimeSpan.FromSeconds(10);
-		private DateTime ActivityCheckTime = DateTime.UtcNow;
 		private bool ActivityExited = false;
 
 		public AdbScreenRecorder Recorder;
@@ -1619,32 +1653,23 @@ namespace Gauntlet
 			string SavedDirectory = Path.Combine(Install.AndroidDevice.LocalCachePath, "Saved");
 			string LogcatFilename = "Logcat.log";
 			// Save logcat dump to local artifact path.
+			if (!Directory.Exists(SavedDirectory))
+			{
+				Directory.CreateDirectory(SavedDirectory);
+			}
 			File.WriteAllText(Path.Combine(SavedDirectory, LogcatFilename), LogcatResult.Output);
 			bHaveSavedArtifacts = true;
 		}
 
 		/// <summary>
-		/// Checks on device whether the activity is running, this is an expensive shell with output operation
-		/// the result is cached, with checks at ActivityCheckDelta seconds
+		/// Checks on device whether the activity is running
 		/// </summary>
 		private bool IsActivityRunning()
 		{
-			if (ActivityExited)
-			{
-				return true;
-			}
-
-			if ((DateTime.UtcNow - ActivityCheckTime) < ActivityCheckDelta)
+			if (ActivityExited || AndroidDevice.Disposed)
 			{
 				return false;
 			}
-
-			if (AndroidDevice.Disposed)
-			{
-				return false;
-			}
-
-			ActivityCheckTime = DateTime.UtcNow;
 
 			// get activities filtered by our package name
 			IProcessResult ActivityQuery = AndroidDevice.RunAdbDeviceCommand("shell dumpsys activity -p " + Install.AndroidPackageName + " a");
@@ -1665,10 +1690,10 @@ namespace Gauntlet
 				Log.VeryVerbose("{0}: process exited, Activity running={1}, Activity in foreground={2} ", ToString(), bActivityPresent.ToString(), bActivityInForeground.ToString());
 			}
 
-			return bHasExited;
-
+			return !bHasExited;
 		}
 	}
+
 	public class AdbScreenRecorder : IDisposable
 	{
 		private Process ADBProcess;
@@ -1681,7 +1706,7 @@ namespace Gauntlet
 				throw new InvalidOperationException("A screen recording session is already in progress.");
 			}
 
-			string AdbCommand = Environment.ExpandEnvironmentVariables("%ANDROID_HOME%/platform-tools/adb" + (RuntimePlatform.IsWindows ? ".exe" : ""));
+			string AdbCommand = Environment.ExpandEnvironmentVariables("%ANDROID_HOME%/platform-tools/adb" + (OperatingSystem.IsWindows() ? ".exe" : ""));
 
 			ADBProcess = new Process
 			{
@@ -2016,5 +2041,11 @@ namespace Gauntlet
 				Thread.Sleep(SleepTime);
 			}
 		}
+	}
+
+	class AndroidPlatformSupport : TargetPlatformSupportBase
+	{
+		public override UnrealTargetPlatform? Platform => UnrealTargetPlatform.Android;
+		public override bool IsHostMountingSupported() => false;
 	}
 }

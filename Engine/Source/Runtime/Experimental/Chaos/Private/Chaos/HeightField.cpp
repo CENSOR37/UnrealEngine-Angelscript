@@ -325,11 +325,6 @@ namespace Chaos
 
 			auto TestTriangle = [&](int32 FaceIndex, const VectorRegister4Float& A, const VectorRegister4Float& B, const VectorRegister4Float& C) -> bool
 			{
-				if(OutTime == 0)
-				{
-					return false;
-				}
-
 				//Convert into local space of A to get better precision
 				FTriangleRegister Triangle(VectorZero(), VectorSubtract(B, A), VectorSubtract(C, A));
 
@@ -373,6 +368,8 @@ namespace Chaos
 							OutTime = Time;
 							OutFaceIndex = FaceIndex;
 
+							// If there's an initial overlap, we can't terminate right away as the first hit might not be the "best" (min distance). 
+							// We have to process all initial overlaps no matter what, however we can still update CurrentLength to not process non-initial overlaps.
 							if(Time <= 0) //initial overlap or MTD, so stop
 							{
 								// This is incorrect. To prevent objects pushing through the surface of the heightfield
@@ -390,8 +387,14 @@ namespace Chaos
 								OutNormal.Y = OutFloat[1];
 								OutNormal.Z = OutFloat[2];
 
-								CurrentLength = 0;
-								return false;
+								// In an ideal world, we'd update CurrentLength to 0 so as to prevent getting any non-zero TOI intersections,
+								// however GJKRaycast does not allow a ray length of 0. We could switch to GJKPenetration, 
+								// however there is currently no SIMD implementation. To work around this, we can set CurrentLength to a small number instead.
+								// Doing this will always produce the correct result (in the edge case we get a TOI between 0 and espilon, we'll still pick the smallest TOI).
+								// This might be slightly slower in this edge case as GJK might've been able to terminate earlier.
+								// #TODO Replace this pathway with a call to GJKPenetration when a SIMD version is created.
+								CurrentLength = UE_KINDA_SMALL_NUMBER;
+								return true;
 							}
 
 							CurrentLength = Time;
@@ -415,8 +418,8 @@ namespace Chaos
 					TestTriangle(Payload * 2 + 1, Points[0], Points[3], Points[2]);
 				}
 			}
-
-			return OutTime > 0;
+			// There is no way to early terminate, even if there is an initial overlap since another cell might have a "better" initial overlap.
+			return true;
 		}
 
 		FReal OutTime;
@@ -502,7 +505,7 @@ namespace Chaos
 				// Checks the query geometry support point along the normal at the sweep end point
 				// NOTE: We are using SupportCore, so we need to add Radius to the early-out distance check. We could just use Support
 				// but this way avoids an extra sqrt. We don't modify IgnorePenetration in the ctor because it gets used below.
-				VectorRegister4Float RadiusV = MakeVectorRegisterFloatFromDouble(VectorSetFloat1(OtherGeom.GetRadius()));
+				VectorRegister4Float RadiusV = VectorSetFloat1(OtherGeom.GetRadiusf());
 				VectorRegister4Float IgnorePenetrationSimd = VectorSubtract(MakeVectorRegisterFloatFromDouble(VectorSetFloat1(IgnorePenetration)), RadiusV);
 				VectorRegister4Float TriangleNormalSimd = VectorNormalize(VectorCross(VectorSubtract(B, A), VectorSubtract(C, A)));
 				VectorRegister4Float OtherTriangleNormalSimd = VectorQuaternionInverseRotateVector(RotationSimd, TriangleNormalSimd);
@@ -594,8 +597,8 @@ namespace Chaos
 	};
 
 
-	template<typename BufferType>
-	void BuildGeomData(TArrayView<BufferType> BufferView, TArrayView<const uint8> MaterialIndexView, int32 NumRows, int32 NumCols, const FVec3& InScale, TUniqueFunction<FReal(const BufferType)> ToRealFunc, typename FHeightField::FDataType& OutData, FAABB3& OutBounds)
+	template<typename BufferType, typename ToRealFuncType>
+	void BuildGeomData(TArrayView<BufferType> BufferView, TArrayView<const uint8> MaterialIndexView, int32 NumRows, int32 NumCols, const FVec3& InScale, ToRealFuncType ToRealFunc, typename FHeightField::FDataType& OutData, FAABB3& OutBounds)
 	{
 		using FDataType = typename FHeightField::FDataType;
 
@@ -670,8 +673,8 @@ namespace Chaos
 		}
 	}
 
-	template<typename BufferType>
-	void EditGeomData(TArrayView<BufferType> BufferView, int32 InBeginRow, int32 InBeginCol, int32 NumRows, int32 NumCols, TUniqueFunction<FReal(const BufferType)> ToRealFunc, typename FHeightField::FDataType& OutData, FAABB3& OutBounds)
+	template<typename BufferType, typename ToRealFuncType>
+	void EditGeomData(TArrayView<BufferType> BufferView, int32 InBeginRow, int32 InBeginCol, int32 NumRows, int32 NumCols, ToRealFuncType ToRealFunc, typename FHeightField::FDataType& OutData, FAABB3& OutBounds)
 	{
 		using FDataType = typename FHeightField::FDataType;
 
@@ -760,12 +763,12 @@ namespace Chaos
 	FHeightField::FHeightField(TArray<FReal>&& Height, TArray<uint8>&& InMaterialIndices, int32 NumRows, int32 NumCols, const FVec3& InScale)
 		: FImplicitObject(EImplicitObject::HasBoundingBox, ImplicitObjectType::HeightField)
 	{
-		TUniqueFunction<FReal(FReal)> ConversionFunc = [](const FReal InVal) -> FReal
+		auto ConversionFunc = [](const FReal InVal) -> FReal
 		{
 			return InVal;
 		};
 
-		BuildGeomData<FReal>(MakeArrayView(Height), MakeArrayView(InMaterialIndices), NumRows, NumCols, FVec3(1), MoveTemp(ConversionFunc), GeomData, LocalBounds);
+		BuildGeomData<FReal>(MakeArrayView(Height), MakeArrayView(InMaterialIndices), NumRows, NumCols, FVec3(1), ConversionFunc, GeomData, LocalBounds);
 		CalcBounds();
 		SetScale(InScale);
 	}
@@ -773,12 +776,12 @@ namespace Chaos
 	Chaos::FHeightField::FHeightField(TArrayView<const uint16> InHeights, TArrayView<const uint8> InMaterialIndices, int32 InNumRows, int32 InNumCols, const FVec3& InScale)
 		: FImplicitObject(EImplicitObject::HasBoundingBox, ImplicitObjectType::HeightField)
 	{
-		TUniqueFunction<FReal(const uint16)> ConversionFunc = [](const uint16 InVal) -> FReal
+		auto ConversionFunc = [](const uint16 InVal) -> FReal
 		{
 			return (FReal)((int32)InVal - 32768);
 		};
 
-		BuildGeomData<const uint16>(InHeights, InMaterialIndices, InNumRows, InNumCols, FVec3(1), MoveTemp(ConversionFunc), GeomData, LocalBounds);
+		BuildGeomData<const uint16>(InHeights, InMaterialIndices, InNumRows, InNumCols, FVec3(1), ConversionFunc, GeomData, LocalBounds);
 		CalcBounds();
 		SetScale(InScale);
 	}
@@ -791,12 +794,12 @@ namespace Chaos
 
 		if(ensure(InHeights.Num() == NumExpectedValues && InBeginRow >= 0 && InBeginCol >= 0 && EndRow < GeomData.NumRows && EndCol < GeomData.NumCols))
 		{
-			TUniqueFunction<FReal(const uint16)> ConversionFunc = [](const uint16 InVal) -> FReal
+			auto ConversionFunc = [](const uint16 InVal) -> FReal
 			{
 				return (FReal)((int32)InVal - 32768);
 			};
 
-			EditGeomData<const uint16>(InHeights, InBeginRow, InBeginCol, InNumRows, InNumCols, MoveTemp(ConversionFunc), GeomData, LocalBounds);
+			EditGeomData<const uint16>(InHeights, InBeginRow, InBeginCol, InNumRows, InNumCols, ConversionFunc, GeomData, LocalBounds);
 
 			// Slow and dumb. TODO: Actually fix CellHeights inside EditGeomData.
 			CalcBounds();
@@ -811,12 +814,12 @@ namespace Chaos
 
 		if(ensure(InHeights.Num() == NumExpectedValues && InBeginRow >= 0 && InBeginCol >= 0 && EndRow < GeomData.NumRows && EndCol < GeomData.NumCols))
 		{
-			TUniqueFunction<FReal(FReal)> ConversionFunc = [](const FReal InVal) -> FReal
+			auto ConversionFunc = [](const FReal InVal) -> FReal
 			{
 				return InVal;
 			};
 
-			EditGeomData<FReal>(InHeights, InBeginRow, InBeginCol, InNumRows, InNumCols, MoveTemp(ConversionFunc), GeomData, LocalBounds);
+			EditGeomData<FReal>(InHeights, InBeginRow, InBeginCol, InNumRows, InNumCols, ConversionFunc, GeomData, LocalBounds);
 
 			// Slow and dumb. TODO: Actually fix CellHeights inside EditGeomData.
 			CalcBounds();
@@ -931,7 +934,7 @@ namespace Chaos
 		const Chaos::FReal FractionX = FMath::Frac(ClampedGridLocationLocal[0]);
 		const Chaos::FReal FractionY = FMath::Frac(ClampedGridLocationLocal[1]);
 
-		if(FractionX > FractionY)
+		if(FractionX < FractionY)
 		{
 			if(bFillHeight)
 			{
@@ -1144,7 +1147,6 @@ namespace Chaos
 			}
 
 		}
-		return true;
 	}
 
 	// Raycast is navigating fast on the high resolution height field
@@ -1221,7 +1223,6 @@ namespace Chaos
 				return true;
 			}
 		} 
-		return true;
 	}
 
 	// Raycast is navigating a low resolution height field
@@ -1296,7 +1297,6 @@ namespace Chaos
 			}
 			WalkingData.NextStart = WalkingData.NextStart + WalkingData.Dir * BestTime;
 		}
-		return false;
 	}
 	
 	FORCEINLINE bool FHeightField::GridCast(const FVec3& StartPoint, const FVec3& Dir, const FReal Length, FHeightfieldRaycastVisitor& Visitor) const
@@ -1878,7 +1878,7 @@ namespace Chaos
 		return GJKContactPointImp(QueryGeom, QueryTM, Thickness, ContactLocation, ContactNormal, ContactPhi, ContactFaceIndex);
 	}
 
-	bool FHeightField::GJKContactPoint(const TSphere<FReal, 3>& QueryGeom, const FRigidTransform3& QueryTM, const FReal Thickness, FVec3& ContactLocation, FVec3& ContactNormal, FReal& ContactPhi, int32& ContactFaceIndex) const
+	bool FHeightField::GJKContactPoint(const FSphere& QueryGeom, const FRigidTransform3& QueryTM, const FReal Thickness, FVec3& ContactLocation, FVec3& ContactNormal, FReal& ContactPhi, int32& ContactFaceIndex) const
 	{
 		return GJKContactPointImp(QueryGeom, QueryTM, Thickness, ContactLocation, ContactNormal, ContactPhi, ContactFaceIndex);
 	}
@@ -1898,7 +1898,7 @@ namespace Chaos
 		return GJKContactPointImp(QueryGeom, QueryTM, Thickness, ContactLocation, ContactNormal, ContactPhi, ContactFaceIndex);
 	}
 
-	bool FHeightField::GJKContactPoint(const TImplicitObjectScaled < TSphere<FReal, 3>>& QueryGeom, const FRigidTransform3& QueryTM, const FReal Thickness, FVec3& ContactLocation, FVec3& ContactNormal, FReal& ContactPhi, int32& ContactFaceIndex) const
+	bool FHeightField::GJKContactPoint(const TImplicitObjectScaled < FSphere>& QueryGeom, const FRigidTransform3& QueryTM, const FReal Thickness, FVec3& ContactLocation, FVec3& ContactNormal, FReal& ContactPhi, int32& ContactFaceIndex) const
 	{
 		return GJKContactPointImp(QueryGeom, QueryTM, Thickness, ContactLocation, ContactNormal, ContactPhi, ContactFaceIndex);
 	}
@@ -1957,7 +1957,7 @@ namespace Chaos
 			const VectorRegister4Float Offset = VectorCross(AB, AC);
 
 			FTriangleRegister TriangleConvex(A, B, C);
-			return GJKIntersectionSameSpaceSimd(TriangleConvex, QueryGeom, Thickness, VectorNormalizeSafe(Offset, GlobalVectorConstants::Float1000));
+			return GJKIntersectionSameSpaceSimd(TriangleConvex, QueryGeom, FRealSingle(Thickness), VectorNormalizeSafe(Offset, GlobalVectorConstants::Float1000));
 		};
 
 		bool bResult = false;
@@ -2003,30 +2003,30 @@ namespace Chaos
 				[[maybe_unused]] FAABBSimd AABBSimd;
 				if constexpr (std::is_same<QueryGeomType, FCapsule>::value)
 				{
-					Radius = FRealSingle(QueryGeom.GetRadius());
-					const FVec3f X1f = QueryGeom.GetX1();
-					const FVec3f X2f = QueryGeom.GetX2();
+					Radius = QueryGeom.GetRadiusf();
+					const FVec3f X1f = QueryGeom.GetX1f();
+					const FVec3f X2f = QueryGeom.GetX2f();
 					X1 = VectorLoadFloat3(&X1f.X);
 					X2 = VectorLoadFloat3(&X2f.X);
 				}
 				else if constexpr (std::is_same<QueryGeomType, TImplicitObjectScaled < FCapsule>>::value)
 				{
-					Radius = FRealSingle(QueryGeom.GetRadius());
-					const FVec3f X1f = QueryGeom.GetUnscaledObject()->GetX1() * QueryGeom.GetScale();
-					const FVec3f X2f = QueryGeom.GetUnscaledObject()->GetX2() * QueryGeom.GetScale();
+					Radius = QueryGeom.GetRadiusf();
+					const FVec3f X1f = QueryGeom.GetUnscaledObject()->GetX1f() * QueryGeom.GetScale();
+					const FVec3f X2f = QueryGeom.GetUnscaledObject()->GetX2f() * QueryGeom.GetScale();
 					X1 = VectorLoadFloat3(&X1f.X);
 					X2 = VectorLoadFloat3(&X2f.X);
 				}
 				else if constexpr (std::is_same<QueryGeomType, Chaos::FSphere>::value)
 				{
-					Radius = FRealSingle(QueryGeom.GetRadius());
-					const FVec3f X1f = QueryGeom.GetCenter();
+					Radius = QueryGeom.GetRadiusf();
+					const FVec3f X1f = QueryGeom.GetCenterf();
 					X1 = VectorLoadFloat3(&X1f.X);
 				}
 				else if constexpr (std::is_same<QueryGeomType, TImplicitObjectScaled < Chaos::FSphere>>::value)
 				{
 					Radius = FRealSingle(QueryGeom.GetRadius());
-					const FVec3f X1f = QueryGeom.GetUnscaledObject()->GetCenter() * QueryGeom.GetScale();
+					const FVec3f X1f = QueryGeom.GetUnscaledObject()->GetCenterf() * QueryGeom.GetScale();
 					X1 = VectorLoadFloat3(&X1f.X);
 				}
 				else if constexpr (std::is_same<QueryGeomType, TBox<FReal, 3>>::value || std::is_same<QueryGeomType, TImplicitObjectScaled<TBox<FReal, 3>>>::value)
@@ -2109,7 +2109,7 @@ namespace Chaos
 		return false;
 	}
 
-	bool FHeightField::OverlapGeom(const TSphere<FReal, 3>& QueryGeom, const FRigidTransform3& QueryTM, const FReal Thickness, FMTDInfo* OutMTD) const
+	bool FHeightField::OverlapGeom(const FSphere& QueryGeom, const FRigidTransform3& QueryTM, const FReal Thickness, FMTDInfo* OutMTD) const
 	{
 		return OverlapGeomImp(QueryGeom, QueryTM, Thickness, OutMTD);
 	}
@@ -2129,7 +2129,7 @@ namespace Chaos
 		return OverlapGeomImp(QueryGeom, QueryTM, Thickness, OutMTD);
 	}
 
-	bool FHeightField::OverlapGeom(const TImplicitObjectScaled<TSphere<FReal, 3>>& QueryGeom, const FRigidTransform3& QueryTM, const FReal Thickness, FMTDInfo* OutMTD) const
+	bool FHeightField::OverlapGeom(const TImplicitObjectScaled<FSphere>& QueryGeom, const FRigidTransform3& QueryTM, const FReal Thickness, FMTDInfo* OutMTD) const
 	{
 		return OverlapGeomImp(QueryGeom, QueryTM, Thickness, OutMTD);
 	}
@@ -2177,7 +2177,7 @@ namespace Chaos
 		return bHit;
 	}
 
-	bool FHeightField::SweepGeom(const TSphere<FReal, 3>& QueryGeom, const FRigidTransform3& StartTM, const FVec3& Dir, const FReal Length, FReal& OutTime, FVec3& OutPosition, FVec3& OutNormal, int32& OutFaceIndex, FVec3& OutFaceNormal, const FReal Thickness, bool bComputeMTD) const
+	bool FHeightField::SweepGeom(const FSphere& QueryGeom, const FRigidTransform3& StartTM, const FVec3& Dir, const FReal Length, FReal& OutTime, FVec3& OutPosition, FVec3& OutNormal, int32& OutFaceIndex, FVec3& OutFaceNormal, const FReal Thickness, bool bComputeMTD) const
 	{
 		return SweepGeomImp(QueryGeom, StartTM, Dir, Length, OutTime, OutPosition, OutNormal, OutFaceIndex, Thickness, bComputeMTD);
 	}
@@ -2197,7 +2197,7 @@ namespace Chaos
 		return SweepGeomImp(QueryGeom, StartTM, Dir, Length, OutTime, OutPosition, OutNormal, OutFaceIndex, Thickness, bComputeMTD);
 	}
 
-	bool FHeightField::SweepGeom(const TImplicitObjectScaled<TSphere<FReal, 3>>& QueryGeom, const FRigidTransform3& StartTM, const FVec3& Dir, const FReal Length, FReal& OutTime, FVec3& OutPosition, FVec3& OutNormal, int32& OutFaceIndex, FVec3& OutFaceNormal, const FReal Thickness, bool bComputeMTD) const
+	bool FHeightField::SweepGeom(const TImplicitObjectScaled<FSphere>& QueryGeom, const FRigidTransform3& StartTM, const FVec3& Dir, const FReal Length, FReal& OutTime, FVec3& OutPosition, FVec3& OutNormal, int32& OutFaceIndex, FVec3& OutFaceNormal, const FReal Thickness, bool bComputeMTD) const
 	{
 		return SweepGeomImp(QueryGeom, StartTM, Dir, Length, OutTime, OutPosition, OutNormal, OutFaceIndex, Thickness, bComputeMTD);
 	}
@@ -2255,7 +2255,7 @@ namespace Chaos
 		return bHit;
 	}
 
-	bool FHeightField::SweepGeomCCD(const TSphere<FReal, 3>& QueryGeom, const FRigidTransform3& StartTM, const FVec3& Dir, const FReal Length, const FReal IgnorePenetration, const FReal TargetPenetration, FReal& OutTOI, FReal& OutPhi, FVec3& OutPosition, FVec3& OutNormal, int32& OutFaceIndex, FVec3& OutFaceNormal) const
+	bool FHeightField::SweepGeomCCD(const FSphere& QueryGeom, const FRigidTransform3& StartTM, const FVec3& Dir, const FReal Length, const FReal IgnorePenetration, const FReal TargetPenetration, FReal& OutTOI, FReal& OutPhi, FVec3& OutPosition, FVec3& OutNormal, int32& OutFaceIndex, FVec3& OutFaceNormal) const
 	{
 		return SweepGeomCCDImp(QueryGeom, StartTM, Dir, Length, IgnorePenetration, TargetPenetration, OutTOI, OutPhi, OutPosition, OutNormal, OutFaceIndex);
 	}
@@ -2275,7 +2275,7 @@ namespace Chaos
 		return SweepGeomCCDImp(QueryGeom, StartTM, Dir, Length, IgnorePenetration, TargetPenetration, OutTOI, OutPhi, OutPosition, OutNormal, OutFaceIndex);
 	}
 
-	bool FHeightField::SweepGeomCCD(const TImplicitObjectScaled<TSphere<FReal, 3>>& QueryGeom, const FRigidTransform3& StartTM, const FVec3& Dir, const FReal Length, const FReal IgnorePenetration, const FReal TargetPenetration, FReal& OutTOI, FReal& OutPhi, FVec3& OutPosition, FVec3& OutNormal, int32& OutFaceIndex, FVec3& OutFaceNormal) const
+	bool FHeightField::SweepGeomCCD(const TImplicitObjectScaled<FSphere>& QueryGeom, const FRigidTransform3& StartTM, const FVec3& Dir, const FReal Length, const FReal IgnorePenetration, const FReal TargetPenetration, FReal& OutTOI, FReal& OutPhi, FVec3& OutPosition, FVec3& OutNormal, int32& OutFaceIndex, FVec3& OutFaceNormal) const
 	{
 		return SweepGeomCCDImp(QueryGeom, StartTM, Dir, Length, IgnorePenetration, TargetPenetration, OutTOI, OutPhi, OutPosition, OutNormal, OutFaceIndex);
 	}
@@ -2458,7 +2458,7 @@ namespace Chaos
 			return Normal;
 		}
 
-		return FVec3(0, 0, 1);
+		return OriginalNormal;
 	}
 
 	void FHeightField::CalcBounds()

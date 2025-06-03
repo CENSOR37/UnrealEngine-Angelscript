@@ -87,7 +87,7 @@ bool FGridBase::ScaleGrid()
 		double Length = 0;
 		for (int32 IndexV = 1; IndexV < CuttingCount[EIso::IsoV]; ++IndexV)
 		{
-			Length += Points3D[Index].Distance(Points3D[Index + CuttingCount[EIso::IsoU]]);
+			Length += FVector::Distance(Points3D[Index], Points3D[Index + CuttingCount[EIso::IsoU]]);
 			Index += CuttingCount[EIso::IsoU];
 		}
 		LengthsV[IndexU] = Length;
@@ -100,7 +100,7 @@ bool FGridBase::ScaleGrid()
 		double Length = 0;
 		for (int32 IndexU = 1; IndexU < CuttingCount[EIso::IsoU]; ++IndexU)
 		{
-			Length += Points3D[Index].Distance(Points3D[Index + 1]);
+			Length += FVector::Distance(Points3D[Index], Points3D[Index + 1]);
 			Index++;
 		}
 		Index++;
@@ -153,12 +153,12 @@ bool FGridBase::ScaleGrid()
 		for (int32 IPointU = 0; IPointU < CuttingCount[EIso::IsoU]; ++IPointU)
 		{
 			double Length = 0;
-			FPoint LastPoint = MiddlePoints.Points3D[IPointU];
+			FVector LastPoint = MiddlePoints.Points3D[IPointU];
 			for (int32 IPointV = StartIndexUp; IPointV < CuttingCount[EIso::IsoV]; ++IPointV)
 			{
 				NumUV = IPointV * CuttingCount[EIso::IsoU] + IPointU;
-				Length += LastPoint.Distance(Points3D[NumUV]);
-				Points2D[EGridSpace::Scaled][NumUV].Set(Points2D[EGridSpace::UniformScaled][NumUV].U, Length);
+				Length += FVector::Distance(LastPoint, Points3D[NumUV]);
+				Points2D[EGridSpace::Scaled][NumUV].Set(Points2D[EGridSpace::UniformScaled][NumUV].X, Length);
 				LastPoint = Points3D[NumUV];
 			}
 
@@ -167,8 +167,8 @@ bool FGridBase::ScaleGrid()
 			for (int32 IPointV = StartIndexDown; IPointV >= 0; --IPointV)
 			{
 				NumUV = IPointV * CuttingCount[EIso::IsoU] + IPointU;
-				Length -= LastPoint.Distance(Points3D[NumUV]);
-				Points2D[EGridSpace::Scaled][NumUV].Set(Points2D[EGridSpace::UniformScaled][NumUV].U, Length);
+				Length -= FVector::Distance(LastPoint, Points3D[NumUV]);
+				Points2D[EGridSpace::Scaled][NumUV].Set(Points2D[EGridSpace::UniformScaled][NumUV].X, Length);
 				LastPoint = Points3D[NumUV];
 			}
 		}
@@ -191,12 +191,12 @@ bool FGridBase::ScaleGrid()
 		for (int32 IPointV = 0; IPointV < CuttingCount[EIso::IsoV]; ++IPointV)
 		{
 			double Length = 0;
-			FPoint LastPoint = MiddlePoints.Points3D[IPointV];
+			FVector LastPoint = MiddlePoints.Points3D[IPointV];
 			for (int32 IPointU = StartIndexUp; IPointU < CuttingCount[EIso::IsoU]; ++IPointU)
 			{
 				NumUV = IPointV * CuttingCount[EIso::IsoU] + IPointU;
-				Length += LastPoint.Distance(Points3D[NumUV]);
-				Points2D[EGridSpace::Scaled][NumUV].Set(Length, Points2D[EGridSpace::UniformScaled][NumUV].V);
+				Length += FVector::Distance(LastPoint, Points3D[NumUV]);
+				Points2D[EGridSpace::Scaled][NumUV].Set(Length, Points2D[EGridSpace::UniformScaled][NumUV].Y);
 				LastPoint = Points3D[NumUV];
 			}
 
@@ -205,8 +205,8 @@ bool FGridBase::ScaleGrid()
 			for (int32 IPointU = StartIndexDown; IPointU >= 0; --IPointU)
 			{
 				NumUV = IPointV * CuttingCount[EIso::IsoU] + IPointU;
-				Length -= LastPoint.Distance(Points3D[NumUV]);
-				Points2D[EGridSpace::Scaled][NumUV].Set(Length, Points2D[EGridSpace::UniformScaled][NumUV].V);
+				Length -= FVector::Distance(LastPoint, Points3D[NumUV]);
+				Points2D[EGridSpace::Scaled][NumUV].Set(Length, Points2D[EGridSpace::UniformScaled][NumUV].Y);
 				LastPoint = Points3D[NumUV];
 			}
 		}
@@ -217,7 +217,7 @@ bool FGridBase::ScaleGrid()
 	return true;
 }
 
-void FGridBase::TransformPoints(EGridSpace DestinationSpace, const TArray<FPoint2D>& InPointsToScale, TArray<FPoint2D>& OutTransformedPoints) const
+void FGridBase::TransformPoints(EGridSpace DestinationSpace, const TArray<FVector2d>& InPointsToScale, TArray<FVector2d>& OutTransformedPoints) const
 {
 	const FCoordinateGrid& CoordinateGrid = GetCoordinateGrid();
 
@@ -227,10 +227,10 @@ void FGridBase::TransformPoints(EGridSpace DestinationSpace, const TArray<FPoint
 	int32 IndexV = 0;
 	for (int32 Index = 0; Index < InPointsToScale.Num(); ++Index)
 	{
-		const FPoint2D& Point = InPointsToScale[Index];
+		const FVector2d& Point = InPointsToScale[Index];
 
-		ArrayUtils::FindCoordinateIndex(CoordinateGrid[EIso::IsoU], Point.U, IndexU);
-		ArrayUtils::FindCoordinateIndex(CoordinateGrid[EIso::IsoV], Point.V, IndexV);
+		ArrayUtils::FindCoordinateIndex(CoordinateGrid[EIso::IsoU], Point.X, IndexU);
+		ArrayUtils::FindCoordinateIndex(CoordinateGrid[EIso::IsoV], Point.Y, IndexV);
 
 		ComputeNewCoordinate(Points2D[DestinationSpace], IndexU, IndexV, Point, OutTransformedPoints[Index]);
 	}

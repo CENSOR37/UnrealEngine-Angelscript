@@ -28,6 +28,8 @@
 #include "Misc/ScopedSlowTask.h"
 #include "Modules/ModuleManager.h"
 
+#define LOCTEXT_NAMESPACE "RuntimeSpatialHashHLOD"
+
 DEFINE_LOG_CATEGORY_STATIC(LogWorldPartitionRuntimeSpatialHashHLOD, Log, All);
 
 static void SavePackage(UPackage* Package, ISourceControlHelper* SourceControlHelper)
@@ -150,9 +152,9 @@ static TArray<FGuid> GenerateHLODActorsForGrid(UWorldPartition* WorldPartition, 
 		}
 	});
 
-	UE_LOG(LogWorldPartitionRuntimeSpatialHashHLOD, Verbose, TEXT("Building HLODs for grid %s..."), *RuntimeGrid.GridName.ToString());
+	UE_LOG(LogWorldPartitionRuntimeSpatialHashHLOD, Verbose, TEXT("%s %s..."), *LOCTEXT("BuildingHLODsForGrid", "Building HLODs for grid").ToString(), *RuntimeGrid.GridName.ToString());
 
-	FScopedSlowTask SlowTask(NbCellsToProcess, FText::FromString(FString::Printf(TEXT("Building HLODs for grid %s..."), *RuntimeGrid.GridName.ToString())));
+	FScopedSlowTask SlowTask(NbCellsToProcess, FText::FromString(FString::Printf(TEXT("%s %s..."), *LOCTEXT("BuildingHLODsForGrid", "Building HLODs for grid").ToString(), *RuntimeGrid.GridName.ToString())));
 	SlowTask.MakeDialog();
 
 	TArray<FGuid> GridHLODActors;
@@ -179,11 +181,11 @@ static TArray<FGuid> GenerateHLODActorsForGrid(UWorldPartition* WorldPartition, 
 				const FGuid CellGuid = UWorldPartitionRuntimeSpatialHash::GetCellGuid(RuntimeGrid.GridName, RuntimeGrid.CellSize, CellGlobalCoord, GridCellDataChunk.GetDataLayersID(), GridCellDataChunk.GetContentBundleID());
 				const FString CellName = UWorldPartitionRuntimeSpatialHash::GetCellNameString(OuterWorld, RuntimeGrid.GridName, CellGlobalCoord, GridCellDataChunk.GetDataLayersID(), GridCellDataChunk.GetContentBundleID());
 
-				UE_LOG(LogWorldPartitionRuntimeSpatialHashHLOD, Verbose, TEXT("Creating HLOD for cell %s at %s..."), *CellName, *CellCoord.ToString());
+				UE_LOG(LogWorldPartitionRuntimeSpatialHashHLOD, Verbose, TEXT("%s %s -> %s..."), *CellName, *LOCTEXT("CreatingHLODCell", "Creating HLOD for cell").ToString() , *CellCoord.ToString());
 
 				TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*CellCoord.ToString());
 
-				UE_LOG(LogWorldPartitionRuntimeSpatialHashHLOD, Display, TEXT("[%d / %d] Processing cell %s..."), (int32)SlowTask.CompletedWork + 1, (int32)SlowTask.TotalAmountOfWork, *CellName);
+				UE_LOG(LogWorldPartitionRuntimeSpatialHashHLOD, Display, TEXT("[%d / %d] %s %s..."), (int32)SlowTask.CompletedWork + 1, (int32)SlowTask.TotalAmountOfWork, *LOCTEXT("ProcessingCell", "Processing cell").ToString(), *CellName);
 
 				// We know the cell's 2D bound but must figure out the bounds in Z
 				FBox CellBounds = FBox(FVector(CellBounds2D.Min, MAX_dbl), FVector(CellBounds2D.Max, -MAX_dbl));
@@ -195,9 +197,12 @@ static TArray<FGuid> GenerateHLODActorsForGrid(UWorldPartition* WorldPartition, 
 					{
 						const IStreamingGenerationContext::FActorInstance& ActorInstance = ActorInstances.Emplace_GetRef(ActorGuid, ActorSetInstance);
 						const FBox RuntimeBounds = ActorInstance.GetActorDescView().GetRuntimeBounds();
-						check(RuntimeBounds.IsValid);
-						CellBounds.Min.Z = FMath::Min(CellBounds.Min.Z, RuntimeBounds.Min.Z);
-						CellBounds.Max.Z = FMath::Max(CellBounds.Max.Z, RuntimeBounds.Max.Z);
+
+						if (RuntimeBounds.IsValid)
+						{
+							CellBounds.Min.Z = FMath::Min(CellBounds.Min.Z, RuntimeBounds.Min.Z);
+							CellBounds.Max.Z = FMath::Max(CellBounds.Max.Z, RuntimeBounds.Max.Z);
+						}
 					});
 				}
 
@@ -366,14 +371,17 @@ static void UpdateHLODGridsActors(UWorld* World, const UActorDescContainerInstan
 	TMap<FName, ASpatialHashRuntimeGridInfo*> ExistingGridActors;
 	for (UActorDescContainerInstance::TConstIterator<ASpatialHashRuntimeGridInfo> Iterator(ContainerInstance); Iterator; ++Iterator)
 	{
-		if (ASpatialHashRuntimeGridInfo* GridActor = CastChecked<ASpatialHashRuntimeGridInfo>(Iterator->GetActor()))
+		if (Iterator->IsLoaded())
 		{
-			const FSpatialHashRuntimeGrid* HLODGrid = HLODGrids.Find(GridActor->GridSettings.GridName);
-			if (HLODGrid && GridActor->GridSettings.Priority && GridActor->GridSettings.HLODLayer)
-			{
-				check(GridActor->GetContentBundleGuid() == ContainerInstance->GetContentBundleGuid());
-				ExistingGridActors.Emplace(GridActor->GridSettings.GridName, GridActor);
-			}
+		    if (ASpatialHashRuntimeGridInfo* GridActor = CastChecked<ASpatialHashRuntimeGridInfo>(Iterator->GetActor()))
+		    {
+			    const FSpatialHashRuntimeGrid* HLODGrid = HLODGrids.Find(GridActor->GridSettings.GridName);
+			    if (HLODGrid && GridActor->GridSettings.Priority && GridActor->GridSettings.HLODLayer)
+			    {
+				    check(GridActor->GetContentBundleGuid() == ContainerInstance->GetContentBundleGuid());
+				    ExistingGridActors.Emplace(GridActor->GridSettings.GridName, GridActor);
+			    }
+		    }
 		}
 	}
 
@@ -670,3 +678,5 @@ void UWorldPartitionRuntimeSpatialHash::PostSetupHLODActors(const UWorldPartitio
 }
 
 #endif // #if WITH_EDITOR
+
+#undef LOCTEXT_NAMESPACE

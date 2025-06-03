@@ -6,7 +6,7 @@
 #include "Misc/AssertionMacros.h"
 #include "Misc/IntrusiveUnsetOptionalState.h"
 #include "HAL/UnrealMemory.h"
-#include "Templates/FunctionFwd.h"
+#include "Templates/FunctionFwd.h" // IWYU pragma: export
 #include "Templates/UnrealTypeTraits.h"
 #include "Templates/Invoke.h"
 #include "Templates/UnrealTemplate.h"
@@ -195,11 +195,12 @@ namespace UE::Core::Private::Function
 			Owned->Destroy();
 		}
 
-		void* HeapAllocation;
 		#if TFUNCTION_USES_INLINE_STORAGE
 			// Inline storage for an owned object
-			TAlignedBytes<TFUNCTION_INLINE_SIZE, TFUNCTION_INLINE_ALIGNMENT> InlineAllocation;
+			alignas(TFUNCTION_INLINE_ALIGNMENT) uint8 InlineAllocation[TFUNCTION_INLINE_SIZE];
 		#endif
+
+		void* HeapAllocation;
 	};
 
 	template <bool bUnique>
@@ -482,6 +483,9 @@ namespace UE::Core::Private::Function
 			Storage.Unbind();
 		}
 
+		/**
+		 * Removes any bound callable from the function, restoring it to the default 'empty' state.
+		 */
 		void Reset()
 		{
 			if (Callable)
@@ -762,17 +766,26 @@ public:
 	}
 
 	/**
-	 * Removes any bound callable from the TFunction, restoring it to the default 'empty' state.
+	 * Assignment to null is a form of Reset.
 	 */
-	void Reset()
+	TFunction& operator=(TYPE_OF_NULLPTR)
 	{
-		*this = nullptr;
+		Super::Reset();
+		return *this;
 	}
 
 	/**
 	 * Tests if the TFunction is callable.
 	 */
 	FORCEINLINE explicit operator bool() const
+	{
+		return Super::IsSet();
+	}
+
+	/**
+	 * Tests if the TFunction is callable.
+	 */
+	FORCEINLINE bool IsSet() const
 	{
 		return Super::IsSet();
 	}
@@ -892,6 +905,14 @@ public:
 	 * Tests if the TUniqueFunction is callable.
 	 */
 	FORCEINLINE explicit operator bool() const
+	{
+		return Super::IsSet();
+	}
+
+	/**
+	 * Tests if the TUniqueFunction is callable.
+	 */
+	FORCEINLINE bool IsSet() const
 	{
 		return Super::IsSet();
 	}

@@ -7,6 +7,7 @@
 #include "WorldPartition/WorldPartitionActorLoaderInterface.h"
 #include "WorldPartition/WorldPartitionHandle.h"
 #include "Templates/PimplPtr.h"
+#include "UObject/ObjectKey.h"
 
 #include "HLODEditorSubsystem.generated.h"
 
@@ -76,6 +77,8 @@ private:
 	void OnWorldPartitionEditorSettingsChanged(const FName& PropertyName, const UWorldPartitionEditorSettings& WorldPartitionEditorSettings);
 	void ApplyHLODSettingsFiltering();
 
+	void OnColorHandlerPropertyChangedEvent(UObject* InObject, FPropertyChangedEvent& InPropertyChangedEvent);
+
 private:
 	FVector CachedCameraLocation;
 	double CachedHLODMinDrawDistance;
@@ -83,7 +86,7 @@ private:
 	bool bCachedShowHLODsOverLoadedRegions;
 	bool bForceHLODStateUpdate;
 
-	TPimplPtr<FWorldPartitionHLODEditorData> HLODEditorData;
+	TMap<TObjectKey<UWorldPartition>, TPimplPtr<FWorldPartitionHLODEditorData>> WorldPartitionsHLODEditorData;
 
 	typedef TMap<TSoftObjectPtr<UStruct>, TSet<FName>> FStructsPropertiesMap;
 	static TMap<EHLODSettingsVisibility, FStructsPropertiesMap> StructsPropertiesVisibility;

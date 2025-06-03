@@ -7,6 +7,8 @@
 #include "Helpers/PCGHelpers.h"
 
 #include "Landscape.h"
+#include "Components/RuntimeVirtualTextureComponent.h"
+#include "VT/RuntimeVirtualTextureVolume.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PCGTypedGetter)
 
@@ -83,7 +85,7 @@ FPCGElementPtr UPCGGetLandscapeSettings::CreateElement() const
 	return MakeShared<FPCGGetLandscapeDataElement>();
 }
 
-void FPCGGetLandscapeDataElement::ProcessActors(FPCGContext* Context, const UPCGDataFromActorSettings* InSettings, const TArray<AActor*>& FoundActors) const
+void FPCGGetLandscapeDataElement::ProcessActors(FPCGContext* Context, const UPCGDataFromActorSettings* InSettings, const TArray<AActor*>& FoundActors, TArray<FPCGTaskId>& OutDynamicDependencies) const
 {
 	check(Context);
 	check(InSettings);
@@ -100,13 +102,13 @@ void FPCGGetLandscapeDataElement::ProcessActors(FPCGContext* Context, const UPCG
 
 	for (AActor* FoundActor : FoundActors)
 	{
-		if (!FoundActor || !IsValid(FoundActor))
+		if (!IsValid(FoundActor))
 		{
 			continue;
 		}
 
 		ALandscapeProxy* Landscape = Cast<ALandscapeProxy>(FoundActor);
-		if (ensure(Landscape))
+		if (Landscape)
 		{
 			Landscapes.Add(Landscape);
 			LandscapeBounds += PCGHelpers::GetGridBounds(Landscape, nullptr);
@@ -123,10 +125,21 @@ void FPCGGetLandscapeDataElement::ProcessActors(FPCGContext* Context, const UPCG
 		UPCGLandscapeData* LandscapeData = FPCGContext::NewObject_AnyThread<UPCGLandscapeData>(Context);
 		LandscapeData->Initialize(Landscapes, LandscapeBounds, Settings->SamplingProperties);
 		
+		// Prepare data for the PCG Bounds in Editor only as it can create cache entries which isn't thread safe
+#if WITH_EDITOR
+		const FBox PrepareBounds = Context->ExecutionSource.IsValid() && !Settings->bUnbounded ? Context->ExecutionSource->GetExecutionState().GetBounds() : LandscapeBounds;
+		OutDynamicDependencies.Append(LandscapeData->PrepareForSpatialQuery(Context, PrepareBounds));
+#endif
+
 		FPCGTaggedData& TaggedData = Context->OutputData.TaggedData.Emplace_GetRef();
 		TaggedData.Data = LandscapeData;
 		TaggedData.Tags = LandscapeTags;
 	}
+}
+
+void FPCGGetLandscapeDataElement::ProcessActors(FPCGContext* Context, const UPCGDataFromActorSettings* InSettings, const TArray<AActor*>& FoundActors) const
+{
+	checkf(false, TEXT("This should never be called directly"));
 }
 
 void FPCGGetLandscapeDataElement::ProcessActor(FPCGContext* Context, const UPCGDataFromActorSettings* Settings, AActor* FoundActor) const
@@ -221,5 +234,50 @@ FText UPCGGetPCGComponentSettings::GetNodeTooltipText() const
 		"Note: a component cannot get component data from itself or other components in its execution context, as it could create a circular dependency.");
 }
 #endif
+
+UPCGGetVirtualTextureSettings::UPCGGetVirtualTextureSettings()
+{
+	Mode = EPCGGetDataFromActorMode::ParseActorComponents;
+
+	ActorSelector.ActorFilter = EPCGActorFilter::AllWorldActors;
+	ActorSelector.bShowActorFilter = false;
+	ActorSelector.ActorSelection = EPCGActorSelection::ByClass;
+	ActorSelector.ActorSelectionClass = ARuntimeVirtualTextureVolume::StaticClass();
+	ActorSelector.bShowActorSelection = false;
+	ActorSelector.bShowActorSelectionClass = false;
+	ActorSelector.bIncludeChildren = false;
+	ActorSelector.bSelectMultiple = true;
+	ActorSelector.bShowSelectMultiple = false;
+
+	ComponentSelector.ComponentSelection = EPCGComponentSelection::ByClass;
+	ComponentSelector.ComponentSelectionClass = URuntimeVirtualTextureComponent::StaticClass();
+	ComponentSelector.bShowComponentSelectionClass = false;
+}
+
+#if WITH_EDITOR
+FText UPCGGetVirtualTextureSettings::GetNodeTooltipText() const
+{
+	return LOCTEXT("GetVirtualTextureTooltip", "Builds a collection of virtual texture data from the selected actors.");
+}
+#endif
+
+FString UPCGGetVirtualTextureSettings::GetAdditionalTitleInformation() const
+{
+	// Do not use the version from data from actor otherwise we'll show the selected actor class, which serves no purpose
+	return UPCGSettings::GetAdditionalTitleInformation();
+}
+
+TArray<FPCGPinProperties> UPCGGetVirtualTextureSettings::OutputPinProperties() const
+{
+	TArray<FPCGPinProperties> PinProperties;
+	PinProperties.Emplace(PCGPinConstants::DefaultOutputLabel, EPCGDataType::VirtualTexture);
+
+	return PinProperties;
+}
+
+TSubclassOf<AActor> UPCGGetVirtualTextureSettings::GetDefaultActorSelectorClass() const
+{
+	return ARuntimeVirtualTextureVolume::StaticClass();
+}
 
 #undef LOCTEXT_NAMESPACE

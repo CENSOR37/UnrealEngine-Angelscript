@@ -15,7 +15,7 @@ import { AuditLogView } from './components/AuditLog';
 import { AutomationView } from './components/AutomationView';
 import { DashboardView } from './components/DashboardView';
 import { DebugView } from './components/DebugView';
-import { DeviceView } from './components/DeviceView';
+import { DeviceView } from './components/devices/DeviceView';
 import { ErrorDialog, ErrorHandler } from './components/ErrorHandler';
 import { JobRedirector } from './components/JobRedirector';
 import { LogView } from './components/LogView';
@@ -160,6 +160,7 @@ const Main: React.FC = () => {
                { path: "audit/agent/:agentId", element: <AuditLogView /> },
                { path: "audit/issue/:issueId", element: <AuditLogView /> },
                { path: "audit/device/:deviceId", element: <AuditLogView /> },
+               { path: "audit/job/:jobId", element: <AuditLogView /> },
                { path: "audit/template/:streamId/:templateId", element: <AuditLogView /> },
                { path: "automation", element: <AutomationView /> },
                { path: "tools", element: <ToolView /> },

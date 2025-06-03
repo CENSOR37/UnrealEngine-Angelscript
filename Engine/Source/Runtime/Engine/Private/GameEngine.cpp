@@ -52,10 +52,11 @@
 #include "Components/ReflectionCaptureComponent.h"
 #include "GameFramework/GameUserSettings.h"
 #include "GameDelegates.h"
+#include "ImageUtils.h"
+#include "Misc/FileHelper.h"
 #include "Misc/EmbeddedCommunication.h"
 #include "Engine/CoreSettings.h"
 #include "EngineAnalytics.h"
-#include "StudioAnalytics.h"
 #include "Engine/DemoNetDriver.h"
 
 #include "AssetRegistry/AssetRegistryModule.h"
@@ -66,6 +67,11 @@
 #include "RenderGraphBuilder.h"
 #include "CustomResourcePool.h"
 #include "ComponentRecreateRenderStateContext.h"
+
+#if PLATFORM_WINDOWS
+#include "Windows/WindowsWindow.h"
+#include "Windows/WindowsPlatformCrashContext.h"
+#endif
 
 #if WITH_EDITOR
 #include "PIEPreviewDeviceProfileSelectorModule.h"
@@ -265,7 +271,21 @@ void UGameEngine::CreateGameViewport( UGameViewportClient* GameViewportClient )
 	int32 SaveWinPos;
 	if (FParse::Value(FCommandLine::Get(), TEXT("SAVEWINPOS="), SaveWinPos) && SaveWinPos > 0 )
 	{
-		Window->SetOnWindowMoved( FOnWindowMoved::CreateUObject( this, &UGameEngine::OnGameWindowMoved ) );
+		// Convert to 0-based slot index
+		const int32 SaveWinPosIndex = SaveWinPos - 1;
+		const int32 MaxSlots = GetGameUserSettings()->GetMaxNumWindowPositionSaveSlots();
+
+		if (SaveWinPosIndex < MaxSlots)
+		{
+			Window->SetOnWindowMoved(FOnWindowMoved::CreateWeakLambda(this, [SaveWinPosIndex, this](const TSharedRef<SWindow>& WindowBeingMoved)
+				{
+					this->OnGameWindowMoved_SavePosition(WindowBeingMoved, SaveWinPosIndex);
+				}));
+		}
+		else
+		{
+			UE_LOG(LogEngine, Warning, TEXT("SaveWinPos index %d exceeds the maximum of %d. See cvar GameUserSettings.WindowPositionsMaxSize. Window position won't be saved."), SaveWinPosIndex, MaxSlots - 1);
+		}
 	}
 
 	SceneViewport = MakeShareable( GameViewportClient->CreateGameViewport(GameViewportWidgetRef) );
@@ -310,17 +330,6 @@ void UGameEngine::ConditionallyOverrideSettings(int32& ResolutionX, int32& Resol
 			static auto CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.FullScreenMode"));
 			check(CVar);
 			WindowMode = CVar->GetValueOnGameThread() == 0 ? EWindowMode::Fullscreen : EWindowMode::WindowedFullscreen;
-
-			if (PLATFORM_WINDOWS && WindowMode == EWindowMode::Fullscreen)
-			{
-				// Handle fullscreen mode differently for D3D11/D3D12
-				static const bool bD3D12 = FParse::Param(FCommandLine::Get(), TEXT("d3d12")) || FParse::Param(FCommandLine::Get(), TEXT("dx12"));
-				if (bD3D12)
-				{
-					// Force D3D12 RHI to use windowed fullscreen mode
-					WindowMode = EWindowMode::WindowedFullscreen;
-				}
-			}
 		}
 	}
 
@@ -562,10 +571,38 @@ TSharedRef<SWindow> UGameEngine::CreateGameWindow()
 		FString ScriptEngineCategory = TEXT("/Script/Engine.Engine");
 		FString GameUserSettingsCategory = TEXT("/Script/Engine.GameUserSettings");
 		GConfig->GetString(*ScriptEngineCategory, TEXT("GameUserSettingsClassName"), GameUserSettingsCategory, GEngineIni);
+
+		// Backwards compatibility for the move from a single saved window position to an array to handle multiple instances.
+		// Old behavior: If SaveWinPos > 0 and WindowPosX and WindowPosY config values exist, use those values for the window position.
+		// New behavior: If SaveWinPos > 0, use this value as a slot number to save multiple positions in the WindowPositions array.
+		// For compatibility, if WindowPosX and WindowPosY exist in the config, use the old behavior.
+		// Upon re-saving the config, those values will be moved into the new WindowPositions array.
 		if (GConfig->GetInt(*GameUserSettingsCategory, TEXT("WindowPosX"), WinX, GGameUserSettingsIni) &&
 			GConfig->GetInt(*GameUserSettingsCategory, TEXT("WindowPosY"), WinY, GGameUserSettingsIni))
 		{
 			AutoCenterType = EAutoCenter::None;
+		}
+		else
+		{
+			TArray<FString> PositionStrings;
+			GConfig->GetArray(*GameUserSettingsCategory, TEXT("WindowPositions"), PositionStrings, GGameUserSettingsIni);
+
+			// SaveWinPos is 1-based, the WindowPositions array is 0-based.
+			int32 Index = SaveWinPos - 1;
+			if (PositionStrings.IsValidIndex(Index))
+			{
+				FIntPoint Position;
+				if (Position.InitFromString(PositionStrings[Index]))
+				{
+					WinX = Position.X;
+					WinY = Position.Y;
+					AutoCenterType = EAutoCenter::None;
+				}
+				else
+				{
+					UE_LOG(LogEngine, Warning, TEXT("Saved position for SaveWinPos=%d invalid, ignoring."), SaveWinPos);
+				}
+			}
 		}
 	}
 
@@ -717,11 +754,22 @@ void UGameEngine::OnGameWindowClosed( const TSharedRef<SWindow>& WindowBeingClos
 	SceneViewport.Reset();
 }
 
-void UGameEngine::OnGameWindowMoved( const TSharedRef<SWindow>& WindowBeingMoved )
+void UGameEngine::OnGameWindowMoved_SavePosition(const TSharedRef<SWindow>& WindowBeingMoved, int32 SaveWinPosIndex)
 {
 	const FSlateRect WindowRect = WindowBeingMoved->GetRectInScreen();
-	GetGameUserSettings()->SetWindowPosition(WindowRect.Left, WindowRect.Top);
+
+	// Reload config in case another running instance has modified it since the last load.
+	// Prevents this instance from clobbering other SaveWinPos slots.
+	GetGameUserSettings()->ReloadWindowPositions();
+
+	// The -SaveWinPos=X command-line option is 1-based, but the GameUserSettings array is 0-based.
+	GetGameUserSettings()->SetWindowPosition(WindowRect.Left, WindowRect.Top, SaveWinPosIndex);
 	GetGameUserSettings()->SaveConfig();
+}
+
+void UGameEngine::OnGameWindowMoved(const TSharedRef<SWindow>& WindowBeingMoved)
+{
+	OnGameWindowMoved_SavePosition(WindowBeingMoved, 0);
 }
 
 void UGameEngine::RedrawViewports( bool bShouldPresent /*= true*/ )
@@ -755,6 +803,52 @@ void UGameEngine::OnViewportResized(FViewport* Viewport, uint32 Unused)
 			Settings->RequestUIUpdate();
 		}
 	}
+}
+
+void UGameEngine::OnGPUCrash()
+{
+#if PLATFORM_WINDOWS
+	static IConsoleVariable* ScreenshotOnCrash = IConsoleManager::Get().FindConsoleVariable(TEXT("WindowsPlatformCrashContext.ScreenshotOnGPUCrash"));
+	if (GIsEditor || !ScreenshotOnCrash || !ScreenshotOnCrash->GetBool())
+	{
+		return;
+	}
+
+	// Find the game window and attempt to retrieve its pixels.
+	uint32 Width = 0, Height = 0;
+	TArray<FColor> Pixels;
+
+	TSharedPtr<SWindow> Window = GameViewportWindow.Pin();
+	if (Window)
+	{
+		TSharedPtr<FGenericWindow> NativeWindow = Window->GetNativeWindow();
+		if (NativeWindow && NativeWindow->IsDefinitionValid())
+		{
+			const TSharedPtr<FWindowsWindow> WindowsWindow = StaticCastSharedPtr<FWindowsWindow>(NativeWindow);
+			Pixels = WindowsWindow->GetWindowPixels(Width, Height);
+		}
+	}
+
+	if (!Pixels.IsEmpty())
+	{
+		check(Width > 0 && Height > 0);
+		TArray64<uint8> JPGData;
+		FImageView Image((void*)Pixels.GetData(), Width, Height, ERawImageFormat::BGRA8);
+		FImageUtils::CompressImage(JPGData, TEXT("jpg"), Image, 70);
+
+		FString ScreenshotPath = FPaths::Combine(FPaths::ProjectLogDir(), TEXT("CrashCapture.jpg"));
+		if (FFileHelper::SaveArrayToFile(JPGData, *ScreenshotPath))
+		{
+			FWindowsPlatformCrashContext::SetEngineData(TEXT("CrashScreenshotWidth"), FString::FromInt(Width));
+			FWindowsPlatformCrashContext::SetEngineData(TEXT("CrashScreenshotHeight"), FString::FromInt(Height));
+			FWindowsPlatformCrashContext::AddOptionalAttachment(ScreenshotPath);
+		}
+		else
+		{
+			UE_LOG(LogEngine, Warning, TEXT("Error saving crash screenshot to file: %s"), *ScreenshotPath);
+		}
+	}
+#endif
 }
 
 /*-----------------------------------------------------------------------------
@@ -1727,7 +1821,7 @@ void UGameEngine::Tick( float DeltaSeconds, bool bIdleMode )
 	}
 #endif
 
-	// Update subsystems.
+	if (!GUseUnifiedTimeBudgetForStreaming)
 	{
 		// This assumes that UObject::StaticTick only calls ProcessAsyncLoading.
 		SCOPE_TIME_GUARD(TEXT("UGameEngine::Tick - StaticTick"));
@@ -1824,7 +1918,7 @@ void UGameEngine::Tick( float DeltaSeconds, bool bIdleMode )
 		}
 
 		// streamingServer
-		if( GIsServer == true )
+		if( GIsServer == true && !GUseUnifiedTimeBudgetForStreaming)
 		{
 			SCOPE_CYCLE_COUNTER(STAT_UpdateLevelStreaming);
 			Context.World()->UpdateLevelStreaming();
@@ -1892,14 +1986,22 @@ void UGameEngine::Tick( float DeltaSeconds, bool bIdleMode )
 	}
 
 	const bool bRenderingSuspended = IsRenderingSuspended();
+	const bool bIsRenderingScene = !bIdleMode && !IsRunningDedicatedServer() && !IsRunningCommandlet() && FEmbeddedCommunication::IsAwakeForRendering();
 
-	if (!bIdleMode && !IsRunningDedicatedServer() && !IsRunningCommandlet() && FEmbeddedCommunication::IsAwakeForRendering())
+	if (bIsRenderingScene && !bRenderingSuspended)
+	{
+		RedrawViewports();
+	}
+
+	if (GUseUnifiedTimeBudgetForStreaming)
+	{
+		HandleUnifiedStreaming(DeltaSeconds);
+	}
+
+	if (bIsRenderingScene)
 	{
 		if (!bRenderingSuspended)
 		{
-			// Render everything.
-			RedrawViewports();
-
 			// CPU/GPU synchronization is achieved by calling EndDrawingViewport. If no viewports are updated (because the game is hidden),
 			// we need to explicitly wait for the GPU to finish here, to prevent the CPU from submitting work faster than the GPU
 			// can process it, which leads to an unbounded accumulation of resources.
@@ -1916,9 +2018,10 @@ void UGameEngine::Tick( float DeltaSeconds, bool bIdleMode )
 				GetRendererModule().PostRenderAllViewports();
 			}
 		}
-		else
+		else if (!GUseUnifiedTimeBudgetForStreaming)
 		{
 			// Still need to call UpdateLevelStreaming() even when not rendering
+			// unless we are using the unified streaming budget
 			if (GameViewport && GameViewport->Viewport)
 			{
 				if (FViewportClient* ViewportClient = GameViewport->Viewport->GetClient())

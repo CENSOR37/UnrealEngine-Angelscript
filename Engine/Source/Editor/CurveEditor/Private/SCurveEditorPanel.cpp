@@ -17,6 +17,7 @@
 #include "Curves/KeyHandle.h"
 #include "Delegates/Delegate.h"
 #include "Editor.h"
+#include "Filters/FilterUtils.h"
 #include "Filters/CurveEditorBakeFilter.h"
 #include "Filters/CurveEditorReduceFilter.h"
 #include "Filters/SCurveEditorFilterPanel.h"
@@ -33,6 +34,7 @@
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformCrt.h"
 #include "ICurveEditorDragOperation.h"
+#include "ICurveEditorExtension.h"
 #include "ICurveEditorModule.h"
 #include "ICurveEditorToolExtension.h"
 #include "IPropertyRowGenerator.h"
@@ -62,6 +64,10 @@
 #include "SGridLineSpacingList.h"
 #include "ScopedTransaction.h"
 #include "SlotBase.h"
+#include "Filters/CurveEditorEulerFilter.h"
+#include "Filters/PromotedFilterContainer.h"
+#include "Misc/ResizeParamUtils.h"
+#include "Modification/Utils/ScopedSelectionTransaction.h"
 #include "Styling/AppStyle.h"
 #include "Styling/CoreStyle.h"
 #include "Styling/ISlateStyle.h"
@@ -156,6 +162,10 @@ void SCurveEditorPanel::Construct(const FArguments& InArgs, TSharedRef<FCurveEdi
 
 	CommandList = MakeShared<FUICommandList>();
 	CommandList->Append(InCurveEditor->GetCommands().ToSharedRef());
+	
+	ToolbarPromotedFilterBinder = MakeUnique<UE::CurveEditor::FPromotedFilterCommandBinder>(
+		GetCurveEditor()->GetToolbarPromotedFilters().ToSharedRef(), CommandList.ToSharedRef(), CurveEditor.ToSharedRef()
+		);
 
 	BindCommands();
 
@@ -286,12 +296,14 @@ void SCurveEditorPanel::Construct(const FArguments& InArgs, TSharedRef<FCurveEdi
 
 			+ SSplitter::Slot()
 			.Value(FillCoefficient_0)
+			.MinSize(1.f)
 			.OnSlotResized(SSplitter::FOnSlotResized::CreateSP(this, &SCurveEditorPanel::OnColumnFillCoefficientChanged, 0))
 			[
 				InArgs._TreeContent.Widget
 			]
 
 			+ SSplitter::Slot()
+			.MinSize(1.f)
 			.Value(FillCoefficient_1)
 			.OnSlotResized(SSplitter::FOnSlotResized::CreateSP(this, &SCurveEditorPanel::OnColumnFillCoefficientChanged, 1))
 			[
@@ -385,6 +397,7 @@ void SCurveEditorPanel::BindCommands()
 		}
 	}
 
+	const FCanExecuteAction CanExtrapolate = FCanExecuteAction::CreateLambda([this](){ return CanSetKeyInterpolation(); });
 	// Pre Extrapolation Modes
 	{
 		FExecuteAction SetCycle           = FExecuteAction::CreateSP(this, &SCurveEditorPanel::SetCurveAttributes, FCurveAttributes().SetPreExtrapolation(RCCE_Cycle),           LOCTEXT("SetPreExtrapCycle",           "Set Pre Extrapolation (Cycle)"));
@@ -399,11 +412,11 @@ void SCurveEditorPanel::BindCommands()
 		FIsActionChecked IsLinearCommon          = FIsActionChecked::CreateSP(this, &SCurveEditorPanel::CompareCommonPreExtrapolationMode, RCCE_Linear);
 		FIsActionChecked IsConstantCommon        = FIsActionChecked::CreateSP(this, &SCurveEditorPanel::CompareCommonPreExtrapolationMode, RCCE_Constant);
 
-		CommandList->MapAction(FCurveEditorCommands::Get().SetPreInfinityExtrapCycle, SetCycle, FCanExecuteAction(), IsCycleCommon);
-		CommandList->MapAction(FCurveEditorCommands::Get().SetPreInfinityExtrapCycleWithOffset, SetCycleWithOffset, FCanExecuteAction(), IsCycleWithOffsetCommon);
-		CommandList->MapAction(FCurveEditorCommands::Get().SetPreInfinityExtrapOscillate, SetOscillate, FCanExecuteAction(), IsOscillateCommon);
-		CommandList->MapAction(FCurveEditorCommands::Get().SetPreInfinityExtrapLinear, SetLinear, FCanExecuteAction(), IsLinearCommon);
-		CommandList->MapAction(FCurveEditorCommands::Get().SetPreInfinityExtrapConstant, SetConstant, FCanExecuteAction(), IsConstantCommon);
+		CommandList->MapAction(FCurveEditorCommands::Get().SetPreInfinityExtrapCycle, SetCycle, CanExtrapolate, IsCycleCommon);
+		CommandList->MapAction(FCurveEditorCommands::Get().SetPreInfinityExtrapCycleWithOffset, SetCycleWithOffset, CanExtrapolate, IsCycleWithOffsetCommon);
+		CommandList->MapAction(FCurveEditorCommands::Get().SetPreInfinityExtrapOscillate, SetOscillate, CanExtrapolate, IsOscillateCommon);
+		CommandList->MapAction(FCurveEditorCommands::Get().SetPreInfinityExtrapLinear, SetLinear, CanExtrapolate, IsLinearCommon);
+		CommandList->MapAction(FCurveEditorCommands::Get().SetPreInfinityExtrapConstant, SetConstant, CanExtrapolate, IsConstantCommon);
 	}
 
 	// Post Extrapolation Modes
@@ -420,11 +433,11 @@ void SCurveEditorPanel::BindCommands()
 		FIsActionChecked IsLinearCommon          = FIsActionChecked::CreateSP(this, &SCurveEditorPanel::CompareCommonPostExtrapolationMode, RCCE_Linear);
 		FIsActionChecked IsConstantCommon        = FIsActionChecked::CreateSP(this, &SCurveEditorPanel::CompareCommonPostExtrapolationMode, RCCE_Constant);
 
-		CommandList->MapAction(FCurveEditorCommands::Get().SetPostInfinityExtrapCycle, SetCycle, FCanExecuteAction(), IsCycleCommon);
-		CommandList->MapAction(FCurveEditorCommands::Get().SetPostInfinityExtrapCycleWithOffset, SetCycleWithOffset, FCanExecuteAction(), IsCycleWithOffsetCommon);
-		CommandList->MapAction(FCurveEditorCommands::Get().SetPostInfinityExtrapOscillate, SetOscillate, FCanExecuteAction(), IsOscillateCommon);
-		CommandList->MapAction(FCurveEditorCommands::Get().SetPostInfinityExtrapLinear, SetLinear, FCanExecuteAction(), IsLinearCommon);
-		CommandList->MapAction(FCurveEditorCommands::Get().SetPostInfinityExtrapConstant, SetConstant, FCanExecuteAction(), IsConstantCommon);
+		CommandList->MapAction(FCurveEditorCommands::Get().SetPostInfinityExtrapCycle, SetCycle, CanExtrapolate, IsCycleCommon);
+		CommandList->MapAction(FCurveEditorCommands::Get().SetPostInfinityExtrapCycleWithOffset, SetCycleWithOffset, CanExtrapolate, IsCycleWithOffsetCommon);
+		CommandList->MapAction(FCurveEditorCommands::Get().SetPostInfinityExtrapOscillate, SetOscillate, CanExtrapolate, IsOscillateCommon);
+		CommandList->MapAction(FCurveEditorCommands::Get().SetPostInfinityExtrapLinear, SetLinear, CanExtrapolate, IsLinearCommon);
+		CommandList->MapAction(FCurveEditorCommands::Get().SetPostInfinityExtrapConstant, SetConstant, CanExtrapolate, IsConstantCommon);
 	}
 
 	// Absolute, Stacked and Normalized views.
@@ -448,6 +461,7 @@ void SCurveEditorPanel::BindCommands()
 		TSharedPtr<FCurveEditor> LocalCurveEditor = CurveEditor;
 		FExecuteAction DeselectAllAction = FExecuteAction::CreateLambda([LocalCurveEditor] { if (LocalCurveEditor.IsValid())
 			{
+				const UE::CurveEditor::FScopedSelectionTransaction Transaction(LocalCurveEditor, LOCTEXT("DeselectAllKeys", "Deselect all keys"));
 				LocalCurveEditor->GetSelection().Clear();
 			} 
 		});
@@ -460,7 +474,7 @@ void SCurveEditorPanel::BindCommands()
 
 	// User Implementable Filter  just defaults to Bake since we know it exists...
 	CommandList->MapAction(FCurveEditorCommands::Get().OpenUserImplementableFilterWindow, FExecuteAction::CreateSP(this, &SCurveEditorPanel::ShowCurveFilterUI, TSubclassOf<UCurveEditorFilterBase>(UCurveEditorBakeFilter::StaticClass())));
-
+	
 	// Axis Snapping
 	{
 		FUIAction SetSnappingNoneAction(FExecuteAction::CreateSP(this, &SCurveEditorPanel::SetAxisSnapping, ECurveEditorSnapAxis::CESA_None));
@@ -500,7 +514,6 @@ void SCurveEditorPanel::UpdateAxisSnapping()
 
 void SCurveEditorPanel::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
 {
-	bool bWasRefreshed = false;
 	if (bNeedsRefresh || CachedActiveCurvesSerialNumber != CurveEditor->GetActiveCurvesSerialNumber())
 	{
 		RebuildCurveViews();
@@ -511,7 +524,6 @@ void SCurveEditorPanel::Tick(const FGeometry& AllottedGeometry, const double InC
 		}
 		bNeedsRefresh = false;
 		CachedActiveCurvesSerialNumber = CurveEditor->GetActiveCurvesSerialNumber();
-		bWasRefreshed = true;
 	}
 
 	UpdateCommonCurveInfo();
@@ -729,6 +741,8 @@ void SCurveEditorPanel::RebuildCurveViews()
 	{
 		CurveViewsContainer->AddView(View.ToSharedRef());
 	}
+
+	OnPostRebuildCurveViewsDelegate.Broadcast();
 }
 
 void SCurveEditorPanel::UpdateCommonCurveInfo()
@@ -895,6 +909,135 @@ void SCurveEditorPanel::UpdateEditBox()
 	KeyDetailsView->GetPropertyRowGenerator()->SetObjects(AllEditObjects);
 }
 
+TSharedRef<SWidget> SCurveEditorPanel::MakeTangentModeMenu()
+{
+	FMenuBuilder MenuBuilder(true, GetCommands());
+	
+	const int32 SupportedTangentTypes = CurveEditor->GetSupportedTangentTypes();
+	if (SupportedTangentTypes & (int32)ECurveEditorTangentTypes::InterpolationCubicSmartAuto)
+	{
+		MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().InterpolationCubicSmartAuto);
+	};
+	if (SupportedTangentTypes & (int32)ECurveEditorTangentTypes::InterpolationCubicAuto)
+	{
+		MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().InterpolationCubicAuto);
+	};
+	if (SupportedTangentTypes & (int32)ECurveEditorTangentTypes::InterpolationCubicUser)
+	{
+		MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().InterpolationCubicUser);
+	}
+	if (SupportedTangentTypes & (int32)ECurveEditorTangentTypes::InterpolationCubicBreak)
+	{
+		MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().InterpolationCubicBreak);
+	}
+	if (SupportedTangentTypes & (int32)ECurveEditorTangentTypes::InterpolationLinear)
+	{
+		MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().InterpolationLinear);
+	}
+	if (SupportedTangentTypes & (int32)ECurveEditorTangentTypes::InterpolationConstant)
+	{
+		MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().InterpolationConstant);
+	}
+
+	return MenuBuilder.MakeWidget();
+}
+
+FText SCurveEditorPanel::GetTangentModeLabel() const
+{
+	switch (DetermineTangentMode())
+	{
+	case ETangentModeComboState::NoSelection: return LOCTEXT("TangentMode.NoSelection.Label", "Mode");
+	case ETangentModeComboState::Constant: return LOCTEXT("TangentMode.Constant.Label", "Constant");
+	case ETangentModeComboState::Linear: return LOCTEXT("TangentMode.Linear.Label", "Linear");
+	case ETangentModeComboState::CubicAuto: return LOCTEXT("TangentMode.CubicAuto.Label", "Cubic (auto)");
+	case ETangentModeComboState::CubicSmartAuto: return LOCTEXT("TangentMode.CubicSmartAuto.Label", "Cubic (smart)");
+	case ETangentModeComboState::CubicUser: return LOCTEXT("TangentMode.CubicUser.Label", "Cubic (flat)");
+	case ETangentModeComboState::CubicBreak: return LOCTEXT("TangentMode.CubicBreak.Label", "Cubic (broken)");
+	case ETangentModeComboState::Mixed: return LOCTEXT("TangentMode.Mixed.Label", "Mixed");
+	default: checkNoEntry(); return FText::GetEmpty();
+	}
+}
+
+FText SCurveEditorPanel::GetTangentModeTooltip() const
+{
+	switch (DetermineTangentMode())
+	{
+	case ETangentModeComboState::NoSelection: return LOCTEXT("TangentMode.NoSelection.Tooltip", "Select keys to set tangent mode");
+	case ETangentModeComboState::Constant: return FCurveEditorCommands::Get().InterpolationConstant->GetDescription();
+	case ETangentModeComboState::Linear: return FCurveEditorCommands::Get().InterpolationLinear->GetDescription();
+	case ETangentModeComboState::CubicAuto: return FCurveEditorCommands::Get().InterpolationCubicAuto->GetDescription();
+	case ETangentModeComboState::CubicSmartAuto: return FCurveEditorCommands::Get().InterpolationCubicSmartAuto->GetDescription();
+	case ETangentModeComboState::CubicUser: return FCurveEditorCommands::Get().InterpolationCubicUser->GetDescription();
+	case ETangentModeComboState::CubicBreak: return FCurveEditorCommands::Get().InterpolationCubicBreak->GetDescription();
+	case ETangentModeComboState::Mixed: return LOCTEXT("TangentMode.Mixed.Tooltip", "The selected keys have different tangent modes.");
+	default: checkNoEntry(); return FText::GetEmpty();
+	}
+}
+
+FSlateIcon SCurveEditorPanel::GetTangentModeIcon() const
+{
+	switch (DetermineTangentMode())
+	{
+	case ETangentModeComboState::NoSelection: return FSlateIcon(FAppStyle::Get().GetStyleSetName(), "GenericCurveEditor.InterpolationNoSelection");
+	case ETangentModeComboState::Constant: return FSlateIcon(FAppStyle::Get().GetStyleSetName(), "GenericCurveEditor.InterpolationConstant");
+	case ETangentModeComboState::Linear: return FSlateIcon(FAppStyle::Get().GetStyleSetName(), "GenericCurveEditor.InterpolationLinear");
+	case ETangentModeComboState::CubicAuto: return FSlateIcon(FAppStyle::Get().GetStyleSetName(), "GenericCurveEditor.InterpolationCubicAuto");
+	case ETangentModeComboState::CubicSmartAuto: return FSlateIcon(FAppStyle::Get().GetStyleSetName(), "GenericCurveEditor.InterpolationCubicSmartAuto");
+	case ETangentModeComboState::CubicUser: return FSlateIcon(FAppStyle::Get().GetStyleSetName(), "GenericCurveEditor.InterpolationCubicUser");
+	case ETangentModeComboState::CubicBreak: return FSlateIcon(FAppStyle::Get().GetStyleSetName(), "GenericCurveEditor.InterpolationCubicBreak");
+	case ETangentModeComboState::Mixed: return FSlateIcon(FAppStyle::Get().GetStyleSetName(), "GenericCurveEditor.InterpolationMixed");
+	default: checkNoEntry(); return FSlateIcon();
+	}
+}
+
+bool SCurveEditorPanel::IsTangentModeComboEnabled() const
+{
+	const ETangentModeComboState ComboState = DetermineTangentMode();
+	return ComboState != ETangentModeComboState::NoSelection;
+}
+
+SCurveEditorPanel::ETangentModeComboState SCurveEditorPanel::DetermineTangentMode() const
+{
+	if (CurveEditor->Selection.IsEmpty())
+	{
+		return ETangentModeComboState::NoSelection;
+	}
+	
+	const bool bIsConstantCommon		= CompareCommonInterpolationMode(RCIM_Constant);
+	const bool bIsLinearCommon			= CompareCommonInterpolationMode(RCIM_Linear);
+	const bool bIsCubicAutoCommon		= CompareCommonTangentMode(RCIM_Cubic, RCTM_Auto);
+	const bool bIsCubicSmartAutoCommon	= CompareCommonTangentMode(RCIM_Cubic, RCTM_SmartAuto);
+	const bool bIsCubicUserCommon		= CompareCommonTangentMode(RCIM_Cubic, RCTM_User);
+	const bool bIsCubicBreakCommon		= CompareCommonTangentMode(RCIM_Cubic, RCTM_Break);
+
+	if (bIsConstantCommon)
+	{
+		return ETangentModeComboState::Constant;
+	}
+	if (bIsLinearCommon)
+	{
+		return ETangentModeComboState::Linear;
+	}
+	if (bIsCubicAutoCommon)
+	{
+		return ETangentModeComboState::CubicAuto;
+	}
+	if (bIsCubicSmartAutoCommon)
+	{
+		return ETangentModeComboState::CubicSmartAuto;
+	}
+	if (bIsCubicUserCommon)
+	{
+		return ETangentModeComboState::CubicUser;
+	}
+	if (bIsCubicBreakCommon)
+	{
+		return ETangentModeComboState::CubicBreak;
+	}
+	
+	return ETangentModeComboState::Mixed;
+}
+
 EVisibility SCurveEditorPanel::GetSplitterVisibility() const
 {
 	return EVisibility::Visible;
@@ -996,6 +1139,7 @@ FReply SCurveEditorPanel::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent
 {
 	if (InKeyEvent.GetKey() == EKeys::Escape)
 	{
+		const UE::CurveEditor::FScopedSelectionTransaction Transaction(GetCurveEditor(), LOCTEXT("EscapeKeys", "Press escape"));
 		CurveEditor->Selection.Clear();
 		return FReply::Handled();
 	}
@@ -1023,10 +1167,25 @@ void SCurveEditorPanel::EnablePendingFocusOnHovering(const bool InEnabled)
 	PendingFocus.Enable(InEnabled);
 }
 
-TSharedRef<SWidget> SCurveEditorPanel::MakeCurveEditorCurveViewOptionsMenu()
+TSharedRef<SWidget> SCurveEditorPanel::MakeCurveEditorCurveViewOptionsMenu(TSharedPtr<FExtender> InExtender)
 {
-	// This builds the dropdown menu when looking at the Curve View Options combobox.
-	FMenuBuilder MenuBuilder(true, CurveEditor->GetCommands());
+	FMenuBuilder MenuBuilder(true, CurveEditor->GetCommands(), InExtender);
+
+	// Framing
+	MenuBuilder.BeginSection("Framing", LOCTEXT("FrameHeader", "Frame"));
+	{
+		MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().ZoomToFit);
+	}
+	MenuBuilder.EndSection();
+	
+	// Viewing mode
+	MenuBuilder.BeginSection("CurveViewMode", LOCTEXT("CurveViewModeHeader", "Curve View Mode"));
+	{
+		MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetViewModeAbsolute);
+		MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetViewModeStacked);
+		MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetViewModeNormalized);
+	}
+	MenuBuilder.EndSection();
 
 	MenuBuilder.BeginSection("TangentVisibility", LOCTEXT("CurveEditorMenuTangentVisibilityHeader", "Tangent Visibility"));
 	{
@@ -1042,6 +1201,7 @@ TSharedRef<SWidget> SCurveEditorPanel::MakeCurveEditorCurveViewOptionsMenu()
 	MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().ToggleShowBufferedCurves);
 	MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().ToggleShowBars);
 	MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().ToggleShowCurveEditorCurveToolTips);
+	MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().ToggleShowValueIndicatorLines);
 
 	MenuBuilder.BeginSection("Organize", LOCTEXT("CurveEditorMenuOrganizeHeader", "Organize"));
 	{
@@ -1060,38 +1220,38 @@ TSharedRef<SWidget> SCurveEditorPanel::MakeCurveEditorCurveViewOptionsMenu()
 	return MenuBuilder.MakeWidget();
 }
 
-TSharedRef<SWidget> SCurveEditorPanel::MakeCurveExtrapolationMenu(const bool bInPostExtrapolation)
+TSharedRef<SWidget> SCurveEditorPanel::MakeCurvesMenu(TSharedPtr<FExtender> InExtender)
 {
-	// This builds the dropdown menu when looking at the Curve View Options combobox.
-	FMenuBuilder MenuBuilder(true, CurveEditor->GetCommands());
-
-	if (!bInPostExtrapolation)
-	{
-		MenuBuilder.BeginSection("PreInfinity", LOCTEXT("CurveEditorMenuPreInfinityHeader", "Pre-Infinity"));
-		{
-			MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetPreInfinityExtrapConstant);
-			MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetPreInfinityExtrapCycle);
-			MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetPreInfinityExtrapCycleWithOffset);
-			MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetPreInfinityExtrapLinear);
-			MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetPreInfinityExtrapOscillate);
-		}
-		MenuBuilder.EndSection();
-	}
-	else
-	{
-		MenuBuilder.BeginSection("PostInfinity", LOCTEXT("CurveEditorMenuPostInfinityHeader", "Post-Infinity"));
-		{
-			MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetPostInfinityExtrapConstant);
-			MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetPostInfinityExtrapCycle);
-			MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetPostInfinityExtrapCycleWithOffset);
-			MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetPostInfinityExtrapLinear);
-			MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetPostInfinityExtrapOscillate);
-		}
-		MenuBuilder.EndSection();
-	}
-
-
+	FMenuBuilder MenuBuilder(true, CurveEditor->GetCommands(), InExtender);
+	AddPreInfinityToMenu(MenuBuilder);
+	AddPostInfinityToMenu(MenuBuilder);
 	return MenuBuilder.MakeWidget();
+}
+
+void SCurveEditorPanel::AddPreInfinityToMenu(FMenuBuilder& InMenuBuilder)
+{
+	InMenuBuilder.BeginSection("PreInfinity", LOCTEXT("CurveEditorMenuPreInfinityHeader", "Pre-Infinity"));
+	{
+		InMenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetPreInfinityExtrapConstant);
+		InMenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetPreInfinityExtrapCycle);
+		InMenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetPreInfinityExtrapCycleWithOffset);
+		InMenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetPreInfinityExtrapLinear);
+		InMenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetPreInfinityExtrapOscillate);
+	}
+	InMenuBuilder.EndSection();
+}
+
+void SCurveEditorPanel::AddPostInfinityToMenu(FMenuBuilder& InMenuBuilder)
+{
+	InMenuBuilder.BeginSection("PostInfinity", LOCTEXT("CurveEditorMenuPostInfinityHeader", "Post-Infinity"));
+	{
+		InMenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetPostInfinityExtrapConstant);
+		InMenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetPostInfinityExtrapCycle);
+		InMenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetPostInfinityExtrapCycleWithOffset);
+		InMenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetPostInfinityExtrapLinear);
+		InMenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetPostInfinityExtrapOscillate);
+	}
+	InMenuBuilder.EndSection();
 }
 
 FSlateIcon SCurveEditorPanel::GetCurveExtrapolationPreIcon() const
@@ -1181,208 +1341,218 @@ const FGeometry& SCurveEditorPanel::GetViewContainerGeometry() const
 	return CurveViewsContainer->GetCachedGeometry();
 }
 
+namespace UE::CurveEditor::PanelDetail
+{
+	
+static void FillToolbar(
+	FToolBarBuilder& ToolBarBuilder,
+	TSharedRef<SCurveKeyDetailPanel> InKeyDetailsPanel,
+	TSharedRef<SCurveEditorPanel> InEditorPanel,
+	TSharedRef<FPromotedFilterContainer> InToolbarPromotedFilters,
+	TSharedPtr<FExtender> InExtender
+	)
+{
+	
+} 
+}
+
 TSharedPtr<FExtender> SCurveEditorPanel::GetToolbarExtender()
 {
+	using namespace UE::CurveEditor::PanelDetail;
+	
 	// We're going to create a new Extender and add the main Curve Editor icons to it.
 	// We combine this with the extender provided by the Curve Editor Module as that extender has been extended by tools
+	TSharedPtr<FExtender> Extender = CombineEditorExtensions();
+
+	Extender->AddToolBarExtension(
+		"Asset", EExtensionHook::After, GetCommands(),
+		FToolBarExtensionDelegate::CreateSP(this, &SCurveEditorPanel::BuildToolbar, Extender)
+	);
+
+	return Extender;
+}
+
+TSharedPtr<FExtender> SCurveEditorPanel::CombineEditorExtensions() const
+{
+	const TSharedRef<FUICommandList>& CommandListRef = GetCommands().ToSharedRef();
+	
 	ICurveEditorModule& CurveEditorModule = FModuleManager::Get().LoadModuleChecked<ICurveEditorModule>("CurveEditor");
 	TArray<TSharedPtr<FExtender>> ToolbarExtenders;
 	for (ICurveEditorModule::FCurveEditorMenuExtender& ExtenderCallback : CurveEditorModule.GetAllToolBarMenuExtenders())
 	{
-		ToolbarExtenders.Add(ExtenderCallback.Execute(GetCommands().ToSharedRef()));
+		ToolbarExtenders.Add(ExtenderCallback.Execute(CommandListRef));
 	}
-	TSharedPtr<FExtender> Extender = FExtender::Combine(ToolbarExtenders);
-
-	struct Local
+	for (const TSharedRef<ICurveEditorExtension>& Extension : CurveEditor->GetEditorExtensions())
 	{
-		static void FillToolbar(FToolBarBuilder& ToolBarBuilder, TSharedRef<SCurveKeyDetailPanel> InKeyDetailsPanel, TSharedRef<SCurveEditorPanel> InEditorPanel)
+		if (const TSharedPtr<FExtender> OptionalExtender = Extension->MakeToolbarExtender(CommandListRef))
 		{
-			ToolBarBuilder.BeginSection("View");
-			ToolBarBuilder.BeginStyleOverride("CurveEditorToolbar");
-			{
-				// Dropdown Menu for choosing your viewing mode
-				TAttribute<FSlateIcon> ViewModeIcon;
-				ViewModeIcon.Bind(TAttribute<FSlateIcon>::FGetter::CreateLambda([InEditorPanel] {
-					switch (InEditorPanel->GetViewMode())
-					{
-					case ECurveEditorViewID::Absolute:
-						return FCurveEditorCommands::Get().SetViewModeAbsolute->GetIcon();
-					case ECurveEditorViewID::Stacked:
-						return FCurveEditorCommands::Get().SetViewModeStacked->GetIcon();
-					case ECurveEditorViewID::Normalized:
-						return FCurveEditorCommands::Get().SetViewModeNormalized->GetIcon();
-					default: // EKeyGroupMode::None
-						return FCurveEditorCommands::Get().SetAxisSnappingNone->GetIcon();
-					}
-				}));
-
-				ToolBarBuilder.AddComboButton(
-					FUIAction(),
-					FOnGetContent::CreateSP(InEditorPanel, &SCurveEditorPanel::MakeViewModeMenu),
-					LOCTEXT("ViewModeDropdown", "Curve View Modes"),
-					LOCTEXT("ViewModeDropdownToolTip", "Choose the viewing mode for the curves."),
-					ViewModeIcon);
-			}
-			ToolBarBuilder.EndSection();
-
-			ToolBarBuilder.BeginSection("Framing");
-			{
-				// Framing
-				ToolBarBuilder.AddToolBarButton(FCurveEditorCommands::Get().ZoomToFit);
-			}
-			ToolBarBuilder.EndSection();
-
-			ToolBarBuilder.BeginSection("Visibility");
-			{
-				// Curve Visibility
-				ToolBarBuilder.AddComboButton(
-					FUIAction(),
-					FOnGetContent::CreateSP(InEditorPanel, &SCurveEditorPanel::MakeCurveEditorCurveViewOptionsMenu),
-					LOCTEXT("CurveEditorCurveOptions", "Curves Options"),
-					LOCTEXT("CurveEditorCurveOptionsToolTip", "Curve Options"),
-					FSlateIcon(FAppStyle::Get().GetStyleSetName(), "Icons.Visibility"));
-
-			}
-			ToolBarBuilder.EndSection();
-
-			ToolBarBuilder.BeginSection("Key Details");
-			{
-				ToolBarBuilder.AddWidget(InKeyDetailsPanel);
-			}
-			ToolBarBuilder.EndSection();
-
-			ToolBarBuilder.BeginSection("Tools");
-			{
-				ToolBarBuilder.AddToolBarButton(FCurveEditorCommands::Get().DeactivateCurrentTool);
-			}
-			ToolBarBuilder.EndSection();
-
-			ToolBarBuilder.BeginSection("Adjustment");
-			{
-				// Toggle Button for Time Snapping
-				ToolBarBuilder.AddToolBarButton(FCurveEditorCommands::Get().ToggleInputSnapping);
-
-				// Dropdown Menu to choose the snapping scale.
-				FUIAction TimeSnapMenuAction(FExecuteAction(), FCanExecuteAction::CreateLambda([InEditorPanel] { return !InEditorPanel->DisabledTimeSnapTooltipAttribute.IsSet(); }));
-				ToolBarBuilder.AddComboButton(
-					TimeSnapMenuAction,
-					FOnGetContent::CreateSP(InEditorPanel, &SCurveEditorPanel::MakeTimeSnapMenu),
-					LOCTEXT("TimeSnappingOptions", "Time Snapping"),
-					TAttribute<FText>(InEditorPanel, &SCurveEditorPanel::GetTimeSnapMenuTooltip),
-					TAttribute<FSlateIcon>(),
-					true);
-
-				// Toggle Button for Value Snapping
-				ToolBarBuilder.AddToolBarButton(FCurveEditorCommands::Get().ToggleOutputSnapping);
-
-				// Dropdown Menu to choose the snapping scale.
-				ToolBarBuilder.AddComboButton(
-					FUIAction(),
-					FOnGetContent::CreateSP(InEditorPanel, &SCurveEditorPanel::MakeGridSpacingMenu),
-					LOCTEXT("GridSnappingOptions", "Grid Snapping"),
-					LOCTEXT("GridSnappingOptionsToolTip", "Choose the spacing between horizontal grid lines."),
-					TAttribute<FSlateIcon>(),
-					true);
-
-
-				// Dropdown Menu for choosing your axis snapping for tool movement
-				TAttribute<FSlateIcon> AxisSnappingModeIcon;
-				AxisSnappingModeIcon.Bind(TAttribute<FSlateIcon>::FGetter::CreateLambda([InEditorPanel] {
-					switch (InEditorPanel->GetCurveEditor()->GetAxisSnap().RestrictedAxisList)
-					{
-					case ECurveEditorSnapAxis::CESA_X:
-						return FCurveEditorCommands::Get().SetAxisSnappingHorizontal->GetIcon();
-					case ECurveEditorSnapAxis::CESA_Y:
-						return FCurveEditorCommands::Get().SetAxisSnappingVertical->GetIcon();
-					default: // ECurveEditorSnapAxis::CESA_None
-						return FCurveEditorCommands::Get().SetAxisSnappingNone->GetIcon();
-					}
-				}));
-
-				ToolBarBuilder.AddComboButton(
-					FUIAction(),
-					FOnGetContent::CreateSP(InEditorPanel, &SCurveEditorPanel::MakeAxisSnapMenu),
-					LOCTEXT("AxisSnappingOptions", "Axis Snapping"),
-					LOCTEXT("AxisSnappingOptionsToolTip", "Choose which axes movement tools are locked to."),
-					AxisSnappingModeIcon);
-			}
-			ToolBarBuilder.EndSection();
-
-			ToolBarBuilder.BeginSection("Tangents");
-			{
-				int32 SupportedTangentTypes = InEditorPanel->CurveEditor->GetSupportedTangentTypes();
-				if (SupportedTangentTypes & (int32)ECurveEditorTangentTypes::InterpolationCubicSmartAuto)
-				{
-					ToolBarBuilder.AddToolBarButton(FCurveEditorCommands::Get().InterpolationCubicSmartAuto);
-				};
-				if (SupportedTangentTypes & (int32)ECurveEditorTangentTypes::InterpolationCubicAuto)
-				{
-					ToolBarBuilder.AddToolBarButton(FCurveEditorCommands::Get().InterpolationCubicAuto);
-				};
-				if (SupportedTangentTypes & (int32)ECurveEditorTangentTypes::InterpolationCubicUser)
-				{
-					ToolBarBuilder.AddToolBarButton(FCurveEditorCommands::Get().InterpolationCubicUser);
-				}
-				if (SupportedTangentTypes & (int32)ECurveEditorTangentTypes::InterpolationCubicBreak)
-				{
-					ToolBarBuilder.AddToolBarButton(FCurveEditorCommands::Get().InterpolationCubicBreak);
-				}
-				if (SupportedTangentTypes & (int32)ECurveEditorTangentTypes::InterpolationLinear)
-				{
-					ToolBarBuilder.AddToolBarButton(FCurveEditorCommands::Get().InterpolationLinear);
-				}
-				if (SupportedTangentTypes & (int32)ECurveEditorTangentTypes::InterpolationConstant)
-				{
-					ToolBarBuilder.AddToolBarButton(FCurveEditorCommands::Get().InterpolationConstant);
-				}
-				if (SupportedTangentTypes & (int32)ECurveEditorTangentTypes::InterpolationCubicWeighted)
-				{
-					ToolBarBuilder.AddToolBarButton(FCurveEditorCommands::Get().InterpolationToggleWeighted);
-				}
-
-				// We re-use key interpolation checks here, as you can set them under the same conditions.
-				FCanExecuteAction CanSetInfinities = FCanExecuteAction::CreateSP(InEditorPanel, &SCurveEditorPanel::CanSetKeyInterpolation);
-				
-				// Dropdown Menu for choosing your pre infinity for selected curves.
-				ToolBarBuilder.AddComboButton(
-					FUIAction(FExecuteAction(), CanSetInfinities),
-					FOnGetContent::CreateSP(InEditorPanel, &SCurveEditorPanel::MakeCurveExtrapolationMenu, false),
-					LOCTEXT("CurveEditorPreInfinityOptions", "Pre Infinity"),
-					LOCTEXT("CurveEditorPreInfinityOptionsToolTip", "Choose how the curve is evaluated if sampled before the first key"),
-					TAttribute<FSlateIcon>(InEditorPanel, &SCurveEditorPanel::GetCurveExtrapolationPreIcon)
-				);
-
-					// Dropdown menu for choosing your post infinity for selected curves
-				ToolBarBuilder.AddComboButton(
-					FUIAction(FExecuteAction(), CanSetInfinities),
-					FOnGetContent::CreateSP(InEditorPanel, &SCurveEditorPanel::MakeCurveExtrapolationMenu, true),
-					LOCTEXT("CurveEditorPostInfinityOptions", "Post Infinity"),
-					LOCTEXT("CurveEditorPostInfinityOptionsToolTip", "Choose how the curve is evaluated if sampled after the last key"),
-					TAttribute<FSlateIcon>(InEditorPanel, &SCurveEditorPanel::GetCurveExtrapolationPostIcon)
-				);
-			}
-			ToolBarBuilder.EndSection();
-
-			ToolBarBuilder.BeginSection("Filters");
-			{
-				ToolBarBuilder.AddToolBarButton(FCurveEditorCommands::Get().FlattenTangents);
-				ToolBarBuilder.AddToolBarButton(FCurveEditorCommands::Get().StraightenTangents);
-				ToolBarBuilder.AddToolBarButton(FCurveEditorCommands::Get().OpenUserImplementableFilterWindow);
-			}
-			ToolBarBuilder.EndSection();
-			ToolBarBuilder.EndStyleOverride();
+			ToolbarExtenders.Add(OptionalExtender);
 		}
+	}
+	return FExtender::Combine(ToolbarExtenders);
+}
 
-	};
+void SCurveEditorPanel::BuildToolbar(FToolBarBuilder& InToolBarBuilder, TSharedPtr<FExtender> InBaseExtender)
+{
+	using namespace UE::CurveEditor;
+	
+	InToolBarBuilder.BeginSection("View");
+	InToolBarBuilder.BeginStyleOverride("CurveEditorToolbar");
+	{
+		InToolBarBuilder.SetLabelVisibility(EVisibility::Visible); // Show label..
+		InToolBarBuilder.AddComboButton(
+			FUIAction(),
+			FOnGetContent::CreateSP(this, &SCurveEditorPanel::MakeCurveEditorCurveViewOptionsMenu, InBaseExtender),
+			LOCTEXT("CurveEditor.ViewOptions.Label", "View"),
+			LOCTEXT("CurveEditor.ViewOptions.ToolTip", "View Options"),
+			FSlateIcon(FAppStyle::Get().GetStyleSetName(), "Icons.Visibility"),
+			false, NAME_None, {}, {}, {}, EUserInterfaceActionType::Button,
+			MakeResizeParams(TEXT("View"))
+			);
+		InToolBarBuilder.SetLabelVisibility(EVisibility::Collapsed); // ... but don't affect the other entries
+	}
+	InToolBarBuilder.EndSection();
 
-	Extender->AddToolBarExtension(
-		"Asset",
-		EExtensionHook::After,
-		GetCommands(),
-		FToolBarExtensionDelegate::CreateStatic(&Local::FillToolbar, KeyDetailsView.ToSharedRef(), SharedThis(this))
-	);
+	InToolBarBuilder.BeginSection("Tools");
+	{
+		InToolBarBuilder.BeginStyleOverride("CurveEditorToolBar.ToolsCombo"); // Min size for combo button so size stays consistent independent of label size
+		InToolBarBuilder.SetLabelVisibility(EVisibility::Visible); // Show label..
+		InToolBarBuilder.AddComboButton(
+			FUIAction(),
+			FOnGetContent::CreateSP(this, &SCurveEditorPanel::MakeToolsComboMenu, InBaseExtender),
+			TAttribute<FText>(this, &SCurveEditorPanel::GetCurrentToolLabel),
+			FText::GetEmpty(),
+			TAttribute<FSlateIcon>(this, &SCurveEditorPanel::GetCurrentToolIcon),
+			false, NAME_None, {}, {}, {}, EUserInterfaceActionType::Button,
+			MakeResizeParams(TEXT("Tools"))
+			);
+		InToolBarBuilder.SetLabelVisibility(EVisibility::Collapsed); // ... but don't affect the other entries
+		InToolBarBuilder.EndStyleOverride();
+	}
+	InToolBarBuilder.EndSection();
 
-	return Extender;
+	InToolBarBuilder.BeginSection("Key Details");
+	{
+		InToolBarBuilder.AddWidget(KeyDetailsView.ToSharedRef(), {}, NAME_None, true, {}, {}, MakeResizeParams(TEXT("KeyDetails")));
+	}
+	InToolBarBuilder.EndSection();
+
+	InToolBarBuilder.BeginSection("Adjustment");
+	{
+		// Dropdown Menu for choosing your axis snapping for tool movement
+		TAttribute<FSlateIcon> AxisSnappingModeIcon;
+		AxisSnappingModeIcon.Bind(TAttribute<FSlateIcon>::FGetter::CreateLambda([this] {
+			switch (this->GetCurveEditor()->GetAxisSnap().RestrictedAxisList)
+			{
+			case ECurveEditorSnapAxis::CESA_X:
+				return FCurveEditorCommands::Get().SetAxisSnappingHorizontal->GetIcon();
+			case ECurveEditorSnapAxis::CESA_Y:
+				return FCurveEditorCommands::Get().SetAxisSnappingVertical->GetIcon();
+			default: // ECurveEditorSnapAxis::CESA_None
+				return FCurveEditorCommands::Get().SetAxisSnappingNone->GetIcon();
+			}
+		}));
+		InToolBarBuilder.AddComboButton(
+			FUIAction(),
+			FOnGetContent::CreateSP(this, &SCurveEditorPanel::MakeAxisSnapMenu),
+			LOCTEXT("AxisSnappingOptions", "Axis Snapping"),
+			LOCTEXT("AxisSnappingOptionsToolTip", "Choose which axes movement tools are locked to."),
+			AxisSnappingModeIcon,
+			false, NAME_None, {}, {}, {}, EUserInterfaceActionType::Button,
+			MakeResizeParams(TEXT("AxisSnapping"))
+			);
+		
+		// Toggle Button for Time Snapping
+		InToolBarBuilder.AddToolBarButton(
+			FCurveEditorCommands::Get().ToggleInputSnapping,
+			NAME_None, {}, {}, {}, NAME_None, {}, {}, {},
+			MakeResizeParams(TEXT("ToggleInputSnapping"))
+			);
+
+		// Dropdown Menu to choose the snapping scale.
+		FUIAction TimeSnapMenuAction(FExecuteAction(), FCanExecuteAction::CreateLambda([this] { return !this->DisabledTimeSnapTooltipAttribute.IsSet(); }));
+		InToolBarBuilder.AddComboButton(
+			TimeSnapMenuAction,
+			FOnGetContent::CreateSP(this, &SCurveEditorPanel::MakeTimeSnapMenu),
+			LOCTEXT("TimeSnappingOptions", "Time Snapping"),
+			TAttribute<FText>(this, &SCurveEditorPanel::GetTimeSnapMenuTooltip),
+			TAttribute<FSlateIcon>(),
+			true,
+			NAME_None, {}, {}, {}, EUserInterfaceActionType::Button,
+			MakeResizeParams(TEXT("TimeSnapping"))
+			);
+
+		// Toggle Button for Value Snapping
+		InToolBarBuilder.AddToolBarButton(FCurveEditorCommands::Get().ToggleOutputSnapping,
+			NAME_None, {}, {}, {}, NAME_None, {}, {}, {},
+			MakeResizeParams(TEXT("ToggleOutputSnapping"))
+			);
+
+		// Dropdown Menu to choose the snapping scale.
+		InToolBarBuilder.AddComboButton(
+			FUIAction(),
+			FOnGetContent::CreateSP(this, &SCurveEditorPanel::MakeGridSpacingMenu),
+			LOCTEXT("GridSnappingOptions", "Grid Snapping"),
+			LOCTEXT("GridSnappingOptionsToolTip", "Choose the spacing between horizontal grid lines."),
+			TAttribute<FSlateIcon>(),
+			true,
+			NAME_None, {}, {}, {}, EUserInterfaceActionType::Button,
+			MakeResizeParams(TEXT("GridSnapping"))
+			);
+	}
+	InToolBarBuilder.EndSection();
+
+	InToolBarBuilder.BeginSection("Tangents");
+	{
+		InToolBarBuilder.BeginStyleOverride("CurveEditorToolBar.TangentMode"); // Min size for combo button so size stays consistent independent of label size
+		InToolBarBuilder.SetLabelVisibility(EVisibility::Visible); // Show label...
+		InToolBarBuilder.AddComboButton(
+			FUIAction(FExecuteAction(), FCanExecuteAction::CreateSP(this, &SCurveEditorPanel::IsTangentModeComboEnabled)),
+			FOnGetContent::CreateSP(this, &SCurveEditorPanel::MakeTangentModeMenu),
+			TAttribute<FText>::CreateSP(this, &SCurveEditorPanel::GetTangentModeLabel),
+			TAttribute<FText>::CreateSP(this, &SCurveEditorPanel::GetTangentModeTooltip),
+			TAttribute<FSlateIcon>::CreateSP(this, &SCurveEditorPanel::GetTangentModeIcon),
+			false, NAME_None, {}, {}, {}, EUserInterfaceActionType::Button,
+			MakeResizeParams(TEXT("TangentMenu"))
+			);
+		InToolBarBuilder.SetLabelVisibility(EVisibility::Collapsed); // ... but don't affect the other entries
+		InToolBarBuilder.EndStyleOverride();
+		
+		const int32 SupportedTangentTypes = this->CurveEditor->GetSupportedTangentTypes();
+		if (SupportedTangentTypes & (int32)ECurveEditorTangentTypes::InterpolationCubicWeighted)
+		{
+			InToolBarBuilder.AddToolBarButton(FCurveEditorCommands::Get().InterpolationToggleWeighted,
+				NAME_None, {}, {}, {}, NAME_None, {}, {}, {},
+				MakeResizeParams(TEXT("InterpolationToggleWeighted"))
+				);
+		}
+		InToolBarBuilder.AddToolBarButton(FCurveEditorCommands::Get().FlattenTangents,
+			NAME_None, {}, {}, {}, NAME_None, {}, {}, {},
+			MakeResizeParams(TEXT("FlattenTangents"))
+			);
+		InToolBarBuilder.AddToolBarButton(FCurveEditorCommands::Get().StraightenTangents,
+			NAME_None, {}, {}, {}, NAME_None, {}, {}, {},
+			MakeResizeParams(TEXT("StraightenTangents"))
+			);
+	}
+	InToolBarBuilder.EndSection();
+
+	InToolBarBuilder.BeginSection("Curves");
+	{
+		InToolBarBuilder.SetLabelVisibility(EVisibility::Visible); // Show label...
+		InToolBarBuilder.AddComboButton(
+			FUIAction(),
+			FOnGetContent::CreateSP(this, &SCurveEditorPanel::MakeCurvesMenu, InBaseExtender),
+			LOCTEXT("CurveEditor.CurvesCombo.Label", "Curves"),
+			LOCTEXT("CurveEditor.CurvesCombo.ToolTip", "Curves"),
+			FSlateIcon(FAppStyle::Get().GetStyleSetName(), "GenericCurveEditor.Curves")
+			);
+		InToolBarBuilder.SetLabelVisibility(EVisibility::Collapsed); // ... but don't affect the other entries
+				
+		GetCurveEditor()->GetToolbarPromotedFilters()->AppendToBuilder(InToolBarBuilder);
+		InToolBarBuilder.AddToolBarButton(FCurveEditorCommands::Get().OpenUserImplementableFilterWindow);
+	}
+	InToolBarBuilder.EndStyleOverride();
 }
 
 TSharedRef<SWidget> SCurveEditorPanel::MakeTimeSnapMenu()
@@ -1446,27 +1616,148 @@ TSharedRef<SWidget> SCurveEditorPanel::MakeGridSpacingMenu()
 	return OutputSnapWidget;
 }
 
+TSharedRef<SWidget> SCurveEditorPanel::MakeFlipCurveMenu(FCurveEditor::ECurveFlipDirection Direction)
+{
+	FMenuBuilder MenuBuilder(true, nullptr);
+	MenuBuilder.BeginSection("Header", LOCTEXT("CurveEditorMenuCurveFlipgHeader", "Curve Flip Settings"));
+
+	FCurveEditor::FCurveFlipRangeSettings* RangeSetting = (Direction == FCurveEditor::ECurveFlipDirection::Horizontal) ? &CurveEditor->HorizontalCurveFlipRangeSettings : &CurveEditor->VerticalCurveFlipRangeSettings;
+	
+	// For the x axis, the range of keys and the range of curve should be the same
+	if (Direction == FCurveEditor::ECurveFlipDirection::Horizontal)
+	{
+		// Add menu entry: "Use key/curve range"
+		MenuBuilder.AddMenuEntry(
+			LOCTEXT("UseKeyCurveRange", "Use Key/Curve Range"),
+			LOCTEXT("UseKeyCurveRangeTooltip", "Flip curve within the range of keys/curve"),
+			FSlateIcon(),
+			FUIAction(
+				FExecuteAction::CreateLambda([RangeSetting]()
+					{
+						RangeSetting->RangeType = FCurveEditor::ECurveFlipRangeType::CurveRange;
+					}),
+				FCanExecuteAction(),
+				FIsActionChecked::CreateLambda([RangeSetting]() { return RangeSetting->RangeType == FCurveEditor::ECurveFlipRangeType::CurveRange; })
+			),
+			NAME_None,
+			EUserInterfaceActionType::RadioButton
+		);
+	}
+
+	// For the y axis, the range of curve can be different than range of keys if tangent is set
+	if (Direction == FCurveEditor::ECurveFlipDirection::Vertical)
+	{
+		// Add menu entry: "Use key range"
+		MenuBuilder.AddMenuEntry(
+			LOCTEXT("UseKeyRange", "Use Key Range"),
+			LOCTEXT("UseKeyRangeTooltip", "Flip curve within the range of the keys"),
+			FSlateIcon(),
+			FUIAction(
+				FExecuteAction::CreateLambda([RangeSetting]()
+					{
+						RangeSetting->RangeType = FCurveEditor::ECurveFlipRangeType::KeyRange;
+					}),
+				FCanExecuteAction(),
+				FIsActionChecked::CreateLambda([RangeSetting]() { return RangeSetting->RangeType == FCurveEditor::ECurveFlipRangeType::KeyRange; })
+			),
+			NAME_None,
+			EUserInterfaceActionType::RadioButton
+		);
+
+		// Add menu entry: "Use curve range"
+		MenuBuilder.AddMenuEntry(
+			LOCTEXT("UseCurveRange", "Use Curve Range"),
+			LOCTEXT("UseCurveRangeTooltip", "Flip curve within the range of the curve"),
+			FSlateIcon(),
+			FUIAction(
+				FExecuteAction::CreateLambda([RangeSetting]()
+					{
+						RangeSetting->RangeType = FCurveEditor::ECurveFlipRangeType::CurveRange;
+					}),
+				FCanExecuteAction(),
+				FIsActionChecked::CreateLambda([RangeSetting]() { return RangeSetting->RangeType == FCurveEditor::ECurveFlipRangeType::CurveRange; })
+			),
+			NAME_None,
+			EUserInterfaceActionType::RadioButton
+		);
+	}
+
+	// Add "Custom Range" menu entry
+	MenuBuilder.AddMenuEntry(
+		LOCTEXT("CustomRange", "Use Custom Range"),
+		LOCTEXT("CustomRangeTooltip", "Flip curve within the range of float inputs (Default range is 0 to 1)"),
+		FSlateIcon(),
+		FUIAction(
+			FExecuteAction::CreateLambda([RangeSetting]()
+				{
+					RangeSetting->RangeType = FCurveEditor::ECurveFlipRangeType::CustomRange;
+				}),
+			FCanExecuteAction(),
+			FIsActionChecked::CreateLambda([RangeSetting]() { return RangeSetting->RangeType == FCurveEditor::ECurveFlipRangeType::CustomRange; })
+		),
+		NAME_None,
+		EUserInterfaceActionType::RadioButton
+	);
+
+	// Create a custom widget that includes two input boxes: one for "Min" and one for "Max"
+	TSharedRef<SWidget> CustomRangeWidget =
+		SNew(SVerticalBox)
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		.Padding(FMargin(0, 6, 0, 0))
+		[
+			SNew(STextBlock)
+				.Text(LOCTEXT("MinRangeLabel", "Min:"))
+		]
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		[
+			SNew(SEditableTextBox)
+				.MinDesiredWidth(60.0f)
+				.Text_Lambda([RangeSetting]() -> FText {
+				return FText::AsNumber(RangeSetting->MinRange);
+					})
+				.OnTextCommitted_Lambda([RangeSetting](const FText& InText, ETextCommit::Type CommitType)
+					{
+						RangeSetting->MinRange = FCString::Atof(*InText.ToString());
+					})
+		]
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		.Padding(FMargin(0, 8, 0, 0))
+		[
+			SNew(STextBlock)
+				.Text(LOCTEXT("MaxRangeLabel", "Max:"))
+		]
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		[
+			SNew(SEditableTextBox)
+				.MinDesiredWidth(60.0f)
+				.Text_Lambda([RangeSetting]() -> FText {
+				return FText::AsNumber(RangeSetting->MaxRange);
+					})
+				.OnTextCommitted_Lambda([RangeSetting](const FText& InText, ETextCommit::Type CommitType)
+					{
+						RangeSetting->MaxRange = FCString::Atof(*InText.ToString());
+					})
+		];
+
+	// Only enable the custom range input widget when "Custom Range" is selected.
+	CustomRangeWidget->SetEnabled(TAttribute<bool>::CreateLambda([RangeSetting]() { return RangeSetting->RangeType == FCurveEditor::ECurveFlipRangeType::CustomRange; }));
+
+	MenuBuilder.AddWidget(CustomRangeWidget, LOCTEXT("CustomRangeInputs", "Range"));
+	return MenuBuilder.MakeWidget();
+}
+
 TSharedRef<SWidget> SCurveEditorPanel::MakeAxisSnapMenu()
 {
-	// This builds the dropdown menu when looking at the Curve View Options combobox.
 	FMenuBuilder MenuBuilder(true, GetCommands());
 
 	MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetAxisSnappingNone);
 	MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetAxisSnappingHorizontal);
 	MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetAxisSnappingVertical);
 	
-	return MenuBuilder.MakeWidget();
-}
-
-TSharedRef<SWidget> SCurveEditorPanel::MakeViewModeMenu()
-{
-	// This builds the dropdown menu when looking at the Curve View Modes
-	FMenuBuilder MenuBuilder(true, GetCommands());
-
-	MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetViewModeAbsolute);
-	MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetViewModeStacked);
-	MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().SetViewModeNormalized);
-
 	return MenuBuilder.MakeWidget();
 }
 
@@ -1480,6 +1771,35 @@ EVisibility SCurveEditorPanel::ShouldInstructionOverlayBeVisible() const
 	// The instruction overlay is visible if they have no selection in the tree.
 	const bool bCurvesAreVisible = CurveEditor->GetTreeSelection().Num() > 0 || CurveEditor->GetPinnedCurves().Num() > 0;
 	return bCurvesAreVisible ? EVisibility::Hidden : EVisibility::HitTestInvisible;
+}
+
+TSharedRef<SWidget> SCurveEditorPanel::MakeToolsComboMenu(TSharedPtr<FExtender> InExtender)
+{
+	FMenuBuilder MenuBuilder(true, CurveEditor->GetCommands(), InExtender);
+
+	MenuBuilder.BeginSection(TEXT("Tools"));
+	MenuBuilder.AddMenuEntry(FCurveEditorCommands::Get().DeactivateCurrentTool);
+	MenuBuilder.EndSection();
+
+	return MenuBuilder.MakeWidget();
+}
+
+FText SCurveEditorPanel::GetCurrentToolLabel() const
+{
+	const ICurveEditorToolExtension* CurrentTool = GetCurveEditor()->GetCurrentTool();
+	return CurrentTool ? CurrentTool->GetLabel() : FCurveEditorCommands::Get().DeactivateCurrentTool->GetLabel();
+}
+
+FText SCurveEditorPanel::GetCurrentToolDescription() const
+{
+	const ICurveEditorToolExtension* CurrentTool = GetCurveEditor()->GetCurrentTool();
+	return CurrentTool ? CurrentTool->GetDescription() : FCurveEditorCommands::Get().DeactivateCurrentTool->GetDescription();
+}
+
+FSlateIcon SCurveEditorPanel::GetCurrentToolIcon() const
+{
+	const ICurveEditorToolExtension* CurrentTool = GetCurveEditor()->GetCurrentTool();
+	return CurrentTool ? CurrentTool->GetIcon() : FCurveEditorCommands::Get().DeactivateCurrentTool->GetIcon();
 }
 
 void SCurveEditorPanel::OnSplitterFinishedResizing()

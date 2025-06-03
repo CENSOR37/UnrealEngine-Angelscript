@@ -17,29 +17,10 @@ void FMaterialXBase::UpdateDocumentRecursively(MaterialX::GraphElementPtr Graph)
 {
 	AddTexCoordToTiledImageNodes(Graph);
 
-	static std::set<std::string> SkippedCategories{
-		mx::Category::Extract,
-		mx::Category::OpenPBRSurface,
-		mx::Category::Place2D,
-		mx::Category::Ramp4,
-		mx::Category::Saturate,
-		mx::Category::Separate2,
-		mx::Category::Separate3,
-		mx::Category::Separate4,
-		mx::Category::StandardSurface,
-		mx::Category::UsdPreviewSurface
-	};
-
-	auto FilterNode = [](mx::NodePtr Node)
-	{
-		const std::string& Category = Node->getCategory();
-		return SkippedCategories.find(Category) == SkippedCategories.end();
-	};
-
 	//This function will replace all the nodes that are defined with a nodegraph with their equivalent node network
 	//This allows us to handle nodes defined with a nodegraph, with nodes that we already support while traversing the current node graph
 	//For example the node tiledimage is just a succession of the nodes image, multiply, add, etc.
-	Graph->flattenSubgraphs(mx::EMPTY_STRING, FilterNode);
+	Graph->flattenSubgraphs(mx::EMPTY_STRING, [](mx::NodePtr Node){return FMaterialXManager::GetInstance().FilterNodeGraph(Node);} );
 
 	ConvertNeutralNodesToDot(Graph);
 
@@ -52,6 +33,11 @@ void FMaterialXBase::UpdateDocumentRecursively(MaterialX::GraphElementPtr Graph)
 			UpdateDocumentRecursively(SubGraph);
 		}
 	}
+}
+
+void FMaterialXBase::SetNodeDefinition(const char* NodeDef)
+{
+	this->NodeDefinition = NodeDef;
 }
 
 

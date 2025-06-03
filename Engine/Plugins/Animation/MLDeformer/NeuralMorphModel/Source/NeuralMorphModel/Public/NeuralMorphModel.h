@@ -8,6 +8,8 @@
 #include "Containers/Map.h"
 #include "NeuralMorphModel.generated.h"
 
+#define UE_API NEURALMORPHMODEL_API
+
 class USkeletalMesh;
 class UGeometryCache;
 class UAnimSequence;
@@ -30,35 +32,42 @@ NEURALMORPHMODEL_API DECLARE_LOG_CATEGORY_EXTERN(LogNeuralMorphModel, Log, All);
  * The neural morph model has two modes: local and global. See the ENeuralMorphMode for a description of the two.
  * @see ENeuralMorphMode
  */
-UCLASS()
-class NEURALMORPHMODEL_API UNeuralMorphModel 
+UCLASS(MinimalAPI)
+class UNeuralMorphModel 
 	: public UMLDeformerMorphModel
 {
 	GENERATED_BODY()
 
 public:
-	UNeuralMorphModel(const FObjectInitializer& ObjectInitializer);
+	UE_API UNeuralMorphModel(const FObjectInitializer& ObjectInitializer);
 
 	// UObject overrides.
-	virtual void Serialize(FArchive& Archive) override;
-	virtual void PostLoad() override;
-	virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
+	UE_API virtual void Serialize(FArchive& Archive) override;
+	UE_API virtual void PostLoad() override;
+	UE_API virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
 	UE_DEPRECATED(5.4, "Implement the version that takes FAssetRegistryTagsContext instead.")
-	virtual void GetAssetRegistryTags(TArray<FAssetRegistryTag>& OutTags) const override;
+	UE_API virtual void GetAssetRegistryTags(TArray<FAssetRegistryTag>& OutTags) const override;
 	// ~END UObject overrides.
 
 	// UMLDeformerModel overrides.
 	virtual FString GetDisplayName() const override					{ return "Neural Morph Model"; }
-	virtual UMLDeformerModelInstance* CreateModelInstance(UMLDeformerComponent* Component) override;
-	virtual UMLDeformerInputInfo* CreateInputInfo() override;
-	virtual int32 GetNumFloatsPerCurve() const override;
-	virtual bool IsTrained() const override;
+	UE_API virtual UMLDeformerModelInstance* CreateModelInstance(UMLDeformerComponent* Component) override;
+	UE_API virtual UMLDeformerInputInfo* CreateInputInfo() override;
+	UE_API virtual int32 GetNumFloatsPerCurve() const override;
+	UE_API virtual bool IsTrained() const override;
 	// ~END UMLDeformerModel overrides.
+
+	/**
+	 * Check if only global mode should be supported or not.
+	 * Models that inherit from this model can disable this if they only want the global mode.
+	 * This will automatically hide the UI elements related to the mode.
+	 */
+	virtual bool SupportsGlobalModeOnly() const						{ return false; }
 
 	const TArray<FNeuralMorphBoneGroup>& GetBoneGroups() const		{ return BoneGroups; }
 	const TArray<FNeuralMorphCurveGroup>& GetCurveGroups() const	{ return CurveGroups; }
 	UNeuralMorphNetwork* GetNeuralMorphNetwork() const				{ return NeuralMorphNetwork.Get(); }
-	ENeuralMorphMode GetModelMode() const							{ return Mode; }
+	ENeuralMorphMode GetModelMode() const							{ return SupportsGlobalModeOnly() ? ENeuralMorphMode::Global : Mode; }
 	int32 GetLocalNumMorphsPerBone() const							{ return LocalNumMorphTargetsPerBone; }
 	int32 GetLocalNumHiddenLayers() const							{ return LocalNumHiddenLayers; }
 	int32 GetLocalNumNeuronsPerLayer() const						{ return LocalNumNeuronsPerLayer; }
@@ -73,9 +82,15 @@ public:
 	float GetRegularizationFactor() const							{ return RegularizationFactor; }
 	bool IsBoneMaskingEnabled() const								{ return bEnableBoneMasks; }
 
-	void UpdateMissingGroupNames();
-	void SetNeuralMorphNetwork(UNeuralMorphNetwork* Net);
+	EMLDeformerSkinningMode GetSkinningMode() const					{ return SkinningMode; }
+	void SetSkinningMode(EMLDeformerSkinningMode SkinMode)			{ SkinningMode = SkinMode; }
+
+	UE_API void UpdateMissingGroupNames();
+	UE_API void SetNeuralMorphNetwork(UNeuralMorphNetwork* Net);
 	void SetNumIterations(int32 InNumIterations)					{ check(InNumIterations > 0); NumIterations = InNumIterations; }
+
+	static FName GetModePropertyName()								{ return GET_MEMBER_NAME_CHECKED(UNeuralMorphModel, Mode); }
+	static FName GetSkinningModePropertyName()						{ return GET_MEMBER_NAME_CHECKED(UNeuralMorphModel, SkinningMode); }
 
 public:
 	/**
@@ -198,7 +213,7 @@ public:
 	 * The benefit of enabling this can be reduced GPU memory footprint, faster GPU performance and more localized deformations.
 	 * If deformations do not happen near the joint then this enabling this setting can lead to those deformations possibly not being captured.
 	 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = "Training Settings", meta = (EditCondition = "Mode == ENeuralMorphMode::Local"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, AdvancedDisplay, Category = "Training Settings", meta = (EditCondition = "Mode == ENeuralMorphMode::Local", EditConditionHides))
 	bool bEnableBoneMasks = false;
 
 	/**
@@ -211,9 +226,19 @@ public:
 	float SmoothLossBeta = 0.0f;
 
 	/**
+	 * The base skinning mode to use. The learned deltas will be applied on top of this basis.
+	 * Please keep in mind that you use the same type of skinning on your character, otherwise the applied deltas are wrong.
+	 * If you train using Dual Quaternions you should also run a Dual Quaternion skinning deformer before applying the ML Deltas on top.
+	 */
+	UPROPERTY(EditAnywhere, AdvancedDisplay, Category = "Training Settings")
+	EMLDeformerSkinningMode SkinningMode = EMLDeformerSkinningMode::Linear;
+
+	/**
 	 * The neural morph model network.
 	 * This is a specialized network used for inference, for performance reasons.
 	 */
 	UPROPERTY()
 	TObjectPtr<UNeuralMorphNetwork> NeuralMorphNetwork;
 };
+
+#undef UE_API

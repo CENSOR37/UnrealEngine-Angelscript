@@ -36,9 +36,29 @@ public:
 	/**
 	 * Unicode implementation
 	 **/
-	CORE_API static WIDECHAR* Strcpy(WIDECHAR* Dest, SIZE_T DestCount, const WIDECHAR* Src);
+	CORE_API static WIDECHAR* Strcpy(WIDECHAR* Dest, const WIDECHAR* Src);
+	// This version was deprecated because Strcpy taking a size field does not match the CRT strcpy, and on some platforms the size field was being ignored.
+	// If the memzeroing causes a performance problem, request a new function StrcpyTruncate.
+	UE_DEPRECATED(5.6, "Use Strncpy instead. Note that Strncpy has a behavior difference from Strcpy: it memzeroes the entire DestCount-sized buffer after the end of string.")
+	static WIDECHAR* Strcpy(WIDECHAR* Dest, SIZE_T DestCount, const WIDECHAR* Src)
+	{
+		return Strcpy(Dest, Src);
+	}
 	CORE_API static WIDECHAR* Strncpy(WIDECHAR* Dest, const WIDECHAR* Src, SIZE_T MaxLen);
-	CORE_API static WIDECHAR* Strcat(WIDECHAR* Dest, SIZE_T DestCount, const WIDECHAR* Src);
+	CORE_API static WIDECHAR* Strcat(WIDECHAR* Dest, const WIDECHAR* Src);
+	// This version was deprecated because Strcat taking a size field does not match the CRT strcat, and on some platforms the size field was being ignored.
+	UE_DEPRECATED(5.6, "Use Strncat instead. !!NOTE THAT STRNCAT takes SrcLen rather than DestCount. You must call Strncat(Dest, Src, DestCount - Strlen(Dest) - 1).")
+	static WIDECHAR* Strcat(WIDECHAR* Dest, SIZE_T DestCount, const WIDECHAR* Src)
+	{
+		SIZE_T DestLen = Strlen(Dest);
+		return Strncat(Dest, Src, DestLen + 1 <= DestCount ? DestCount - DestLen - 1 : 0);
+	}
+	/**
+	 * Appends the first SrcLen characters of Src to Dest, plus a terminating null-character.
+	 * If the length of the string in Src is less than SrcLen, only the content up to the terminating
+	 * null-character is copied.
+	 */
+	CORE_API static WIDECHAR* Strncat(WIDECHAR* Dest, const WIDECHAR* Src, SIZE_T SrcLen);
 
 	static int32 Strcmp( const WIDECHAR* String1, const WIDECHAR* String2 )
 	{
@@ -192,12 +212,20 @@ public:
 	/**
 	 * Ansi implementation
 	 **/
-	static FORCEINLINE ANSICHAR* Strcpy(ANSICHAR* Dest, SIZE_T DestCount, const ANSICHAR* Src)
+	static FORCEINLINE ANSICHAR* Strcpy(ANSICHAR* Dest, const ANSICHAR* Src)
 	{
 // Skip suggestions about using strcpy_s instead.
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		return strcpy( Dest, Src );
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+
+	// This version was deprecated because Strcpy taking a size field does not match the CRT strcpy, and on some platforms the size field was being ignored.
+	// If the memzeroing causes a performance problem, request a new function StrcpyTruncate.
+	UE_DEPRECATED(5.6, "Use Strncpy instead. Note that Strncpy has a behavior difference from Strcpy: it memzeroes the entire DestCount-sized buffer after the end of string.")
+	static FORCEINLINE ANSICHAR* Strcpy(ANSICHAR* Dest, SIZE_T DestCount, const ANSICHAR* Src)
+	{
+		return Strcpy(Dest, Src);
 	}
 
 	static FORCEINLINE ANSICHAR* Strncpy(ANSICHAR* Dest, const ANSICHAR* Src, SIZE_T MaxLen)
@@ -210,11 +238,31 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		return Dest;
 	}
 
-	static FORCEINLINE ANSICHAR* Strcat(ANSICHAR* Dest, SIZE_T DestCount, const ANSICHAR* Src)
+	static FORCEINLINE ANSICHAR* Strcat(ANSICHAR* Dest, const ANSICHAR* Src)
 	{
 // Skip suggestions about using strcat_s instead.
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		return strcat( Dest, Src );
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+
+	// This version was deprecated because Strcat taking a size field does not match the CRT strcat, and on some platforms the size field was being ignored.
+	UE_DEPRECATED(5.6, "Use Strncat instead. !!NOTE THAT STRNCAT takes SrcLen rather than DestCount. You must call Strncat(Dest, Src, DestCount - Strlen(Dest) - 1).")
+	static FORCEINLINE ANSICHAR* Strcat(ANSICHAR* Dest, SIZE_T DestCount, const ANSICHAR* Src)
+	{
+		return Strcat(Dest, Src);
+	}
+
+	/**
+	 * Appends the first SrcLen characters of Src to Dest, plus a terminating null-character.
+	 * If the length of the string in Src is less than SrcLen, only the content up to the terminating
+	 * null-character is copied.
+	 */
+	static FORCEINLINE ANSICHAR* Strncat(ANSICHAR* Dest, const ANSICHAR* Src, SIZE_T SrcLen)
+	{
+// Skip suggestions about using strcat_s instead.
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		return strncat(Dest, Src, SrcLen);
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
@@ -230,12 +278,12 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	static FORCEINLINE int32 Strlen( const ANSICHAR* String )
 	{
-		return strlen( String );
+		return (int32)strlen( String );
 	}
 
 	static FORCEINLINE int32 Strnlen( const ANSICHAR* String, SIZE_T StringSize )
 	{
-		return strnlen( String, StringSize );
+		return (int32)strnlen( String, StringSize );
 	}
 
 	static FORCEINLINE const ANSICHAR* Strstr( const ANSICHAR* String, const ANSICHAR* Find)
@@ -275,7 +323,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	static FORCEINLINE int32 Strtoi( const ANSICHAR* Start, ANSICHAR** End, int32 Base )
 	{
-		return strtol( Start, End, Base );
+		return (int32)strtol( Start, End, Base );
 	}
 
 	static FORCEINLINE int64 Strtoi64( const ANSICHAR* Start, ANSICHAR** End, int32 Base )
@@ -298,13 +346,50 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	static int32 GetVarArgs( ANSICHAR* Dest, SIZE_T DestSize, const ANSICHAR*& Fmt, va_list ArgPtr )
 	{
+#if PLATFORM_USE_S_SPEC_FOR_NARROWCHAR_IN_VSPRINTF
+		// fix up the Fmt string, as fast as possible, without using an FAnsiString
+		ANSICHAR* NewFormat = (ANSICHAR*)alloca(Strlen(Fmt) + 1);
+
+		const ANSICHAR* From = Fmt;
+		ANSICHAR* To = NewFormat;
+		for (;;)
+		{
+			ANSICHAR FromCh = *From++;
+			*To++ = FromCh;
+			if (FromCh != '%')
+			{
+				if (!FromCh)
+				{
+					break;
+				}
+
+				continue;
+			}
+
+			if (From[0] == 'h' && From[1] == 's')
+			{
+				// Skip the h and copy the s next time to give %s
+				++From;
+			}
+		}
+		int32 Result = vsnprintf(Dest, DestSize, NewFormat, ArgPtr);
+#else
 		int32 Result = vsnprintf(Dest, DestSize, Fmt, ArgPtr);
+#endif
 		return (Result != -1 && Result < (int32)DestSize) ? Result : -1;
 	}
 
 	/**
 	 * UTF8CHAR implementation.
 	 */
+	static FORCEINLINE UTF8CHAR* Strcpy(UTF8CHAR* Dest, const UTF8CHAR* Src)
+	{
+		return (UTF8CHAR*)Strcpy((ANSICHAR*)Dest, (const ANSICHAR*)Src);
+	}
+
+	// This version was deprecated because Strcpy taking a size field does not match the CRT strcpy, and on some platforms the size field was being ignored.
+	// If the memzeroing causes a performance problem, request a new function StrcpyTruncate.
+	UE_DEPRECATED(5.6, "Use Strncpy instead. Note that Strncpy has a behavior difference from Strcpy: it memzeroes the entire DestCount-sized buffer after the end of string.")
 	static FORCEINLINE UTF8CHAR* Strcpy(UTF8CHAR* Dest, SIZE_T DestCount, const UTF8CHAR* Src)
 	{
 		return (UTF8CHAR*)Strcpy((ANSICHAR*)Dest, DestCount, (const ANSICHAR*)Src);
@@ -315,9 +400,26 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		return (UTF8CHAR*)Strncpy((ANSICHAR*)Dest, (const ANSICHAR*)Src, MaxLen);
 	}
 
+	static FORCEINLINE UTF8CHAR* Strcat(UTF8CHAR* Dest, const UTF8CHAR* Src)
+	{
+		return (UTF8CHAR*)Strcat((ANSICHAR*)Dest, (const ANSICHAR*)Src);
+	}
+
+	// This version was deprecated because Strcat taking a size field does not match the CRT strcat, and on some platforms the size field was being ignored.
+	UE_DEPRECATED(5.6, "Use Strncat instead. !!NOTE THAT STRNCAT takes SrcLen rather than DestCount. You must call Strncat(Dest, Src, DestCount - Strlen(Dest) - 1).")
 	static FORCEINLINE UTF8CHAR* Strcat(UTF8CHAR* Dest, SIZE_T DestCount, const UTF8CHAR* Src)
 	{
-		return (UTF8CHAR*)Strcat((ANSICHAR*)Dest, DestCount, (const ANSICHAR*)Src);
+		return Strcat(Dest, Src);
+	}
+
+	/**
+	 * Appends the first SrcLen characters of Src to Dest, plus a terminating null-character.
+	 * If the length of the string in Src is less than SrcLen, only the content up to the terminating
+	 * null-character is copied.
+	 */
+	static FORCEINLINE UTF8CHAR* Strncat(UTF8CHAR* Dest, const UTF8CHAR* Src, SIZE_T SrcLen)
+	{
+		return (UTF8CHAR*)Strncat((ANSICHAR*)Dest, (const ANSICHAR*)Src, SrcLen);
 	}
 
 	static FORCEINLINE int32 Strcmp(const UTF8CHAR* String1, const UTF8CHAR* String2)

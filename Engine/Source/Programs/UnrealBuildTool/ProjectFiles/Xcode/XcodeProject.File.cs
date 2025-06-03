@@ -127,6 +127,7 @@ namespace UnrealBuildTool.XcodeProjectXcconfig
 			".png",
 			".xcprivacy",
 			".plist",
+			".bin",
 			// no extensions will be folders, like "cookeddata" that we want to copy as a resource
 			"",
 		};
@@ -136,6 +137,7 @@ namespace UnrealBuildTool.XcodeProjectXcconfig
 			".c",
 			".cc",
 			".cpp",
+			".cxx",
 			".m",
 			".mm",
 		};
@@ -146,6 +148,7 @@ namespace UnrealBuildTool.XcodeProjectXcconfig
 			{ ".m", "sourcecode.c.objc" },
 			{ ".cc", "sourcecode.cpp.objcpp" },
 			{ ".cpp", "sourcecode.cpp.objcpp" },
+			{ ".cxx", "sourcecode.cpp.objcpp" },
 			{ ".mm", "sourcecode.cpp.objcpp" },
 			{ ".h", "sourcecode.c.h" },
 			{ ".hpp", "sourcecode.cpp.h" },
@@ -258,8 +261,9 @@ namespace UnrealBuildTool.XcodeProjectXcconfig
 					if (BuildFileOffset != -1)
 					{
 						// first find the build.cs file 
-						// look if it contains any of the exluded names, and is so, don't include it
-						if (!ExcludedFolders.Any(x => File.Reference.ContainsName(x, BuildFileOffset)))
+						// look if it contains any of the excluded names, and is so, don't include it
+						bool isExtension = File.Reference.FullName.Contains("Extensions");
+						if (isExtension || !ExcludedFolders.Any(x => File.Reference.ContainsName(x, BuildFileOffset)))
 						{
 							// will fill in the response file later
 							BuildableFilesToResponseFile[File] = new();
@@ -388,11 +392,21 @@ namespace UnrealBuildTool.XcodeProjectXcconfig
 				string RelativePath = Utils.CleanDirectorySeparators(File.Reference.MakeRelativeTo(ProjectDirectory), '/');
 				string SourceTree = "SOURCE_ROOT";
 
+				if (FileName.Contains("UserNotifications.framework"))
+				{
+					SourceTree = "DEVELOPER_DIR";
+					RelativePath = File.Reference.FullName;
+				}
 				Content.WriteLine($"\t\t{File.FileRefGuid} = {{isa = PBXFileReference; {FileKey} = {FileType}; name = \"{FileName}\"; path = \"{RelativePath}\"; sourceTree = {SourceTree}; }};");
 			}
 			foreach (ManualFileReference File in ManualFiles)
 			{
 				string FileName = Path.GetFileName(File.RelativePath);
+				if (FileName.Contains("UserNotifications.framework"))
+				{
+					File.SourceTree = "PLATFORM_DEVELOPER_SDK_DIR";
+					File.RelativePath = "iPhoneOS.sdk/System/Library/Frameworks/UserNotifications.framework";
+				}
 				Content.WriteLine($"\t\t{File.Guid} = {{isa = PBXFileReference; {File.FileKey} = {File.FileType}; name = \"{FileName}\"; path = \"{File.RelativePath}\"; sourceTree = {File.SourceTree}; }};");
 			}
 			Content.WriteLine("/* End PBXFileReference section */");

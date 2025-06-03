@@ -3,7 +3,10 @@
 #include "SNiagaraSystemViewport.h"
 
 #include "AdvancedPreviewScene.h"
+#include "AdvancedPreviewSceneMenus.h"
+#include "AssetViewerSettings.h"
 #include "CanvasItem.h"
+#include "DrawDebugHelpers.h"
 #include "EditorViewportCommands.h"
 #include "EngineUtils.h"
 #include "ImageUtils.h"
@@ -35,11 +38,14 @@
 #include "Slate/SceneViewport.h"
 #include "ThumbnailRendering/ThumbnailManager.h"
 #include "ToolMenus.h"
+#include "Toolkits/SystemToolkitModes/NiagaraSystemToolkitModeBase.h"
 #include "ViewportToolbar/UnrealEdViewportToolbar.h"
 #include "ViewModels/NiagaraEmitterHandleViewModel.h"
 #include "ViewModels/NiagaraSystemViewModel.h"
 #include "Widgets/Docking/SDockTab.h"
 #include "Widgets/Layout/SBox.h"
+#include "Components/LineBatchComponent.h"
+
 
 #define LOCTEXT_NAMESPACE "SNiagaraSystemViewport"
 
@@ -221,10 +227,23 @@ void FNiagaraSystemViewportClient::Draw(FViewport* InViewport, FCanvas* Canvas)
 		}
 	}
 
-	//-TODO:Stateless: Temporary to draw some debug information
+	const bool bDrawBounds = NiagaraViewport.IsValid() && NiagaraViewport->GetDrawElement(SNiagaraSystemViewport::EDrawElements::Bounds);
+	if (bDrawBounds)
+	{
+		EngineShowFlags.SetBounds(true);
+		EngineShowFlags.Game = 1;
+	}
+	else
+	{
+		EngineShowFlags.SetBounds(false);
+		EngineShowFlags.Game = 0;
+	}
+
 	if (ParticleSystem && Component)
 	{
 		UWorld* World = Component->GetWorld();
+
+		//-TODO:Stateless: Temporary to draw some debug information
 		for (const FNiagaraEmitterHandle& EmitterHandle : ParticleSystem->GetEmitterHandles())
 		{
 			UNiagaraStatelessEmitter* StatelessEmitter = EmitterHandle.GetStatelessEmitter();
@@ -235,17 +254,22 @@ void FNiagaraSystemViewportClient::Draw(FViewport* InViewport, FCanvas* Canvas)
 
 			StatelessEmitter->DrawModuleDebug(World, Component->GetComponentTransform());
 		}
-	}
 
-	if (NiagaraViewport.IsValid() && NiagaraViewport->GetDrawElement(SNiagaraSystemViewport::EDrawElements::Bounds))
-	{
-		EngineShowFlags.SetBounds(true);
-		EngineShowFlags.Game = 1;
-	}
-	else
-	{
-		EngineShowFlags.SetBounds(false);
-		EngineShowFlags.Game = 0;
+		// Draw Streaming Bounds if enabled
+		if (bDrawBounds)
+		{
+			const FBox StreamingBounds = ParticleSystem->GetInitialStreamingBounds();
+			if (StreamingBounds.IsValid)
+			{
+				DrawDebugBox(
+					World,
+					StreamingBounds.GetCenter(),
+					StreamingBounds.GetExtent(),
+					FQuat::Identity,
+					FColor::Green
+				);
+			}
+		}
 	}
 
 	FEditorViewportClient::Draw(InViewport, Canvas);
@@ -286,6 +310,24 @@ void FNiagaraSystemViewportClient::Draw(FViewport* InViewport, FCanvas* Canvas)
 		{
 			UFont* TinyFont = GEngine->GetTinyFont();
 			DrawStatelessInfo(Component, InViewport, Canvas, TinyFont, TinyFont->GetMaxCharHeight() * 1.1f);
+		}
+		if (NiagaraViewport->GetDrawElement(SNiagaraSystemViewport::EDrawElements::OriginAxis) && Component)
+		{
+			UWorld* World = Component->GetWorld();
+			ULineBatchComponent* LineBatcher = World->GetLineBatcher(UWorld::ELineBatcherType::World);
+
+			const FVector XAxis(1, 0, 0);
+			const FVector YAxis(0, 1, 0);
+			const FVector ZAxis(0, 0, 1);
+
+			FMatrix ArrowMatrix = FMatrix(XAxis, YAxis, ZAxis, FVector::ZeroVector);
+			LineBatcher->DrawDirectionalArrow(ArrowMatrix, FColorList::Red, 50.f, 4.0f, SDPG_World);
+
+			ArrowMatrix = FMatrix(YAxis, ZAxis, XAxis, FVector::ZeroVector);
+			LineBatcher->DrawDirectionalArrow(ArrowMatrix, FColorList::Green, 50.f, 4.0f, SDPG_World);
+
+			ArrowMatrix = FMatrix(ZAxis, XAxis, YAxis, FVector::ZeroVector);
+			LineBatcher->DrawDirectionalArrow(ArrowMatrix, FColorList::Blue, 50.f, 4.0f, SDPG_World);
 		}
 	}
 
@@ -814,7 +856,8 @@ void SNiagaraSystemViewport::Construct(const FArguments& InArgs, TSharedRef<FNia
 
 	OnThumbnailCapturedDelegate = InArgs._OnThumbnailCaptured;
 	Sequencer = InArgs._Sequencer;
-	
+	AssetEditorToolkit = InArgs._AssetEditorToolkit;
+
 	SEditorViewport::Construct( SEditorViewport::FArguments() );
 
 	Client->EngineShowFlags.SetGrid(Settings->IsShowGridInViewport());
@@ -832,6 +875,8 @@ void SNiagaraSystemViewport::Construct(const FArguments& InArgs, TSharedRef<FNia
 			}
 		);
 	}
+	
+	UE::AdvancedPreviewScene::BindDefaultOnSettingsChangedHandler(AdvancedPreviewScene, Client);
 }
 
 SNiagaraSystemViewport::~SNiagaraSystemViewport()
@@ -1031,6 +1076,17 @@ void SNiagaraSystemViewport::BindCommands()
 	);
 
 	CommandList->MapAction(
+		Commands.ToggleOriginAxis,		
+		FExecuteAction::CreateLambda([Viewport = this]()
+		{
+			Viewport->ToggleDrawElement(EDrawElements::OriginAxis);
+			Viewport->RefreshViewport();
+		}),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateLambda([Viewport = this]() -> bool { return Viewport->GetDrawElement(EDrawElements::OriginAxis); })
+	);
+
+	CommandList->MapAction(
 		Commands.ToggleInstructionCounts,
 		FExecuteAction::CreateLambda([Viewport=this]()
 		{
@@ -1200,45 +1256,19 @@ TSharedPtr<SWidget> SNiagaraSystemViewport::BuildViewportToolbar()
 
 		// Add the left-aligned part of the viewport toolbar.
 		{
-			FToolMenuSection& LeftSection = ViewportToolbarMenu->FindOrAddSection("Left");
+			FToolMenuSection& LeftSection = ViewportToolbarMenu->AddSection("Left");
 		}
 
 		// Add the right-aligned part of the viewport toolbar.
 		{
-			// Add the submenus of this section as EToolMenuInsertType::Last to sort them after any
-			// default-positioned submenus external code might add.
-			FToolMenuSection& RightSection = ViewportToolbarMenu->FindOrAddSection("Right");
+			FToolMenuSection& RightSection = ViewportToolbarMenu->AddSection("Right");
 			RightSection.Alignment = EToolMenuSectionAlign::Last;
 
 			// Add the "Camera" submenu.
 			{
-				const FName GrandParentSubmenuName = "UnrealEd.ViewportToolbar.Camera";
-				const FName ParentSubmenuName = "NiagaraSystemEditor.ViewportToolbar.Camera";
-				const FName SubmenuName = "NiagaraSystemEditor.ViewportToolbar.CameraOptions";
-
-				// Create our grandparent menu.
-				if (!UToolMenus::Get()->IsMenuRegistered(GrandParentSubmenuName))
-				{
-					UToolMenus::Get()->RegisterMenu(GrandParentSubmenuName);
-				}
-
-				// Create our parent menu.
-				if (!UToolMenus::Get()->IsMenuRegistered(ParentSubmenuName))
-				{
-					UToolMenus::Get()->RegisterMenu(ParentSubmenuName, GrandParentSubmenuName);
-				}
-
-				// Create our menu.
-				UToolMenus::Get()->RegisterMenu(SubmenuName, ParentSubmenuName);
-
-				UE::UnrealEd::ExtendCameraSubmenu(SubmenuName);
+				RightSection.AddEntry(UE::UnrealEd::CreateCameraSubmenu(UE::UnrealEd::FViewportCameraMenuOptions().ShowLensControls()));
+				const FName SubmenuName = UToolMenus::JoinMenuPaths(ViewportToolbarName, "Camera");
 				UE::NiagaraSystemEditor::Private::ExtendCameraSubmenu(SubmenuName);
-
-				FToolMenuEntry CameraSubmenu = UE::UnrealEd::CreateViewportToolbarCameraSubmenu();
-				CameraSubmenu.InsertPosition.Position = EToolMenuInsertType::First;
-				RightSection.AddEntry(CameraSubmenu);
-
-				// TODO: add navigation options --> Orbit Mode toggle
 			}
 
 			// Add the "View Modes" sub menu.
@@ -1256,55 +1286,34 @@ TSharedPtr<SWidget> SNiagaraSystemViewport::BuildViewportToolbar()
 					UToolMenus::Get()->RegisterMenu("NiagaraSystemEditor.ViewportToolbar.ViewModes", ParentSubmenuName);
 				}
 
-				FToolMenuEntry ViewModesSubmenu = UE::UnrealEd::CreateViewportToolbarViewModesSubmenu();
-				ViewModesSubmenu.InsertPosition.Position = EToolMenuInsertType::First;
-				RightSection.AddEntry(ViewModesSubmenu);
-
-				FToolMenuEntry PerformanceAndScalabilitySubmenu = UE::UnrealEd::CreatePerformanceAndScalabilitySubmenu();
-				PerformanceAndScalabilitySubmenu.InsertPosition.Position = EToolMenuInsertType::First;
-				RightSection.AddEntry(PerformanceAndScalabilitySubmenu);
+				RightSection.AddEntry(UE::UnrealEd::CreateViewModesSubmenu());
 			}
 
-			// Add the Show submenu.
-			{
-				FToolMenuEntry ShowSubmenu = UE::NiagaraSystemEditor::CreateShowSubmenu();
-				ShowSubmenu.InsertPosition.Position = EToolMenuInsertType::First;
-				RightSection.AddEntry(ShowSubmenu);
-			}
+			RightSection.AddEntry(UE::NiagaraSystemEditor::CreateShowSubmenu());
+			RightSection.AddEntry(UE::UnrealEd::CreatePerformanceAndScalabilitySubmenu());
 
-			// Add the Performance and Scalability submenu.
+			// Add Preview Scene Submenu
 			{
-				FToolMenuEntry PerformanceAndScalabilitySubmenu = UE::UnrealEd::CreatePerformanceAndScalabilitySubmenu();
-				PerformanceAndScalabilitySubmenu.InsertPosition.Position = EToolMenuInsertType::First;
-				RightSection.AddEntry(PerformanceAndScalabilitySubmenu);
-			}
-
-			// Add the "Preview Profile" sub menu.
-			{
-				PreviewProfileController = MakeShared<FPreviewProfileController>();
-				FToolMenuEntry PreviewProfileSubmenu =
-					UE::UnrealEd::CreateViewportToolbarAssetViewerProfileSubmenu(PreviewProfileController);
-				PreviewProfileSubmenu.InsertPosition.Position = EToolMenuInsertType::Last;
-				RightSection.AddEntry(PreviewProfileSubmenu);
-			}
-
-			// Add the Settings submenu.
-			{
-				FToolMenuEntry SettingsSubmenu = UE::NiagaraSystemEditor::CreateSettingsSubmenu();
-				SettingsSubmenu.InsertPosition.Position = EToolMenuInsertType::First;
-				RightSection.AddEntry(SettingsSubmenu);
+				const FName AssetViewerProfileMenuName = "NiagaraSystemEditor.ViewportToolbar.AssetViewerProfile";
+				RightSection.AddEntry(UE::UnrealEd::CreateAssetViewerProfileSubmenu());
+				UE::AdvancedPreviewScene::Menus::ExtendAdvancedPreviewSceneSettings(AssetViewerProfileMenuName);
+				UE::NiagaraSystemEditor::ExtendPreviewSceneSettingsSubmenu(AssetViewerProfileMenuName);
+				UE::UnrealEd::ExtendPreviewSceneSettingsWithTabEntry(AssetViewerProfileMenuName);
 			}
 		}
 	}
 
 	FToolMenuContext ViewportToolbarContext;
 	{
+		ViewportToolbarContext.AppendCommandList(AdvancedPreviewScene->GetCommandList());
 		ViewportToolbarContext.AppendCommandList(GetCommandList());
 
 		// Add the UnrealEd viewport toolbar context.
 		{
 			UUnrealEdViewportToolbarContext* const ContextObject = NewObject<UUnrealEdViewportToolbarContext>();
 			ContextObject->Viewport = SharedThis(this);
+			ContextObject->AssetEditorToolkit = AssetEditorToolkit;
+			ContextObject->PreviewSettingsTabId = FNiagaraSystemToolkitModeBase::PreviewSettingsTabId;
 
 			// Hook up our toolbar's filter for supported view modes.
 			ContextObject->IsViewModeSupported = UE::UnrealEd::IsViewModeSupportedDelegate::CreateLambda(
@@ -1330,20 +1339,12 @@ TSharedPtr<SWidget> SNiagaraSystemViewport::BuildViewportToolbar()
 		}
 	}
 
-	// clang-format off
-	const TSharedRef<SWidget> NewViewportToolbar = SNew(SBox)
-	.Visibility_Lambda(
-		[this]() -> EVisibility
-		{
-			return  UE::UnrealEd::ShowNewViewportToolbars() ? EVisibility::Visible: EVisibility::Collapsed;
-		}
-	)
-	[
-		UToolMenus::Get()->GenerateWidget(ViewportToolbarName, ViewportToolbarContext)
-	];
-	// clang-format on
+	return UToolMenus::Get()->GenerateWidget(ViewportToolbarName, ViewportToolbarContext);
+}
 
-	return NewViewportToolbar;
+TSharedPtr<IPreviewProfileController> SNiagaraSystemViewport::CreatePreviewProfileController()
+{
+	return MakeShared<FPreviewProfileController>();
 }
 
 EVisibility SNiagaraSystemViewport::OnGetViewportContentVisibility() const
@@ -1382,22 +1383,19 @@ FText SNiagaraSystemViewport::GetViewportCompileStatusText() const
 
 void SNiagaraSystemViewport::PopulateViewportOverlays(TSharedRef<class SOverlay> Overlay)
 {
-	if (UE::UnrealEd::ShowOldViewportToolbars())
-	{
-		// clang-format off
-		Overlay->AddSlot()
-		.VAlign(VAlign_Top)
-		[
-			SNew(SNiagaraSystemViewportToolBar, SharedThis(this))
-			.Sequencer(Sequencer)
-			.Visibility_Lambda([]()
-				{
-					return UE::UnrealEd::ShowOldViewportToolbars() ? EVisibility::Visible : EVisibility::Collapsed;
-				}
-			)
-		];
-		// clang-format on
-	}
+	// clang-format off
+	Overlay->AddSlot()
+	.VAlign(VAlign_Top)
+	[
+		SNew(SNiagaraSystemViewportToolBar, SharedThis(this))
+		.Sequencer(Sequencer)
+		.Visibility_Lambda([]()
+			{
+				return UE::UnrealEd::ShowOldViewportToolbars() ? EVisibility::Visible : EVisibility::Collapsed;
+			}
+		)
+	];
+	// clang-format on
 
 	Overlay->AddSlot()
 	.VAlign(VAlign_Center)
@@ -1496,9 +1494,9 @@ void FNiagaraBaselineViewportClient::Tick(float DeltaSeconds)
 	{
 		if (!World->GetBegunPlay())
 		{
-			for (FActorIterator It(World); It; ++It)
+			for (TActorIterator<ANiagaraPerfBaselineActor> It(World); It; ++It)
 			{
-				if (ANiagaraPerfBaselineActor* BaselineActor = Cast<ANiagaraPerfBaselineActor>(*It))
+				if (ANiagaraPerfBaselineActor* BaselineActor = *It)
 				{
 					It->DispatchBeginPlay();
 				}

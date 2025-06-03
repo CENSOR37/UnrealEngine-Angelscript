@@ -23,6 +23,7 @@
 #include "UObject/ObjectSaveContext.h"
 #include "UObject/Package.h"
 #include "UObject/UnrealType.h"
+#include "UObject/UObjectAnnotation.h"
 #include "Widgets/Notifications/SNotificationList.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PoseAsset)
@@ -34,6 +35,11 @@
 // FPoseDataContainer
 //
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+
+#if WITH_EDITOR
+namespace UE { namespace Anim { FUObjectAnnotationSparseBool GRegeneratedPoseAssets; } }
+#endif // WITH_EDITOR
 
 bool FPoseDataContainer::Serialize(FArchive& Ar)
 {
@@ -943,15 +949,16 @@ void UPoseAsset::PostLoad()
 				}
 			}
 			SourceAnimation->ConditionalPostLoad();
-			
-			if (SourceAnimationRawDataGUID.IsValid() && SourceAnimationRawDataGUID != SourceAnimation->GetDataModel()->GenerateGuid())
+
+			const FGuid DataModelGuid = GetSourceAnimationGuid();
+			if (SourceAnimationRawDataGUID.IsValid() && SourceAnimationRawDataGUID != DataModelGuid)
 			{
 				FFormatNamedArguments Args;
 				Args.Add(TEXT("AssetName"), FText::FromString(GetPathName()));
 				Args.Add(TEXT("SourceAsset"), FText::FromString(SourceAnimation->GetPathName()));
 
 				Args.Add(TEXT("Stored"), FText::FromString(SourceAnimationRawDataGUID.ToString()));
-				Args.Add(TEXT("Found"), FText::FromString(SourceAnimation->GetDataModel()->GenerateGuid().ToString()));
+				Args.Add(TEXT("Found"), FText::FromString(DataModelGuid.ToString()));
 				
 				const FText ResultText = FText::Format(LOCTEXT("PoseAssetSourceOutOfDate", "PoseAsset {AssetName} is out-of-date with its source animation {SourceAsset} {Stored} vs {Found}"), Args);
 				UE_LOG(LogAnimation, Warning,TEXT("%s"), *ResultText.ToString());
@@ -1003,13 +1010,6 @@ void UPoseAsset::Serialize(FArchive& Ar)
 	Ar.UsingCustomVersion(FUE5ReleaseStreamObjectVersion::GUID);
 
 	Super::Serialize(Ar);
-}
-
-void UPoseAsset::PreSave(const ITargetPlatform* TargetPlatform)
-{
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-	Super::PreSave(TargetPlatform);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
 }
 
 void UPoseAsset::PreSave(FObjectPreSaveContext ObjectSaveContext)
@@ -1508,7 +1508,7 @@ void UPoseAsset::CreatePoseFromAnimation(class UAnimSequence* AnimSequence, cons
 				NewPose.Reset(NumTracks);
 				NewPose.AddUninitialized(NumTracks);
 				
-				float IntervalBetweenKeys = (NumPoses > 1)? AnimSequence->GetPlayLength() / (NumPoses -1 ) : 0.f;
+				const double IntervalBetweenKeys = (NumPoses > 1)? AnimSequence->GetPlayLength() / (NumPoses -1 ) : 0.f;
 
 				// add curves - only float curves
 				const FAnimationCurveData& AnimationCurveData = DataModel->GetCurveData();
@@ -1541,7 +1541,7 @@ void UPoseAsset::CreatePoseFromAnimation(class UAnimSequence* AnimSequence, cons
 						// have to do iterate over time
 						// support curve
 						FBlendedCurve SourceCurve;
-						AnimSequence->EvaluateCurveData(SourceCurve, PoseIndex*IntervalBetweenKeys, true);
+						AnimSequence->EvaluateCurveData(SourceCurve, FAnimExtractContext(PoseIndex*IntervalBetweenKeys), true);
 						
 						SourceCurve.ForEachElement([&CurveData](const UE::Anim::FCurveElement& InElement)
 						{
@@ -1557,7 +1557,10 @@ void UPoseAsset::CreatePoseFromAnimation(class UAnimSequence* AnimSequence, cons
 				PostProcessData();
 			}
 
-			SourceAnimationRawDataGUID = AnimSequence->GetDataModel()->GenerateGuid();
+			// Mark PoseAsset as (re-)generated
+			UE::Anim::GRegeneratedPoseAssets.Set(this);
+			
+			SourceAnimationRawDataGUID = GetSourceAnimationGuid();
 		}
 	}
 }
@@ -1723,6 +1726,17 @@ FTransform UPoseAsset::GetComponentSpaceTransform(FName BoneName, const TArray<F
 	}
 
 	return ComponentSpaceTransform;
+}
+
+const FTransform& UPoseAsset::GetLocalSpaceTransform(FName BoneName, int32 PoseIndex) const
+{
+	const int32 TrackIdx = GetTrackIndexByName(BoneName);
+	if (!PoseContainer.Poses.IsValidIndex(PoseIndex) || TrackIdx == INDEX_NONE)
+	{
+		UE_LOG(LogAnimation, Error, TEXT("Can't find bone with name %s when trying to get local space transform"), *BoneName.ToString());
+		return FTransform::Identity;
+	}
+	return PoseContainer.Poses[PoseIndex].SourceLocalSpacePose[TrackIdx];
 }
 
 bool UPoseAsset::ConvertSpace(bool bNewAdditivePose, int32 NewBasePoseIndex)
@@ -1924,6 +1938,28 @@ FName UPoseAsset::GetUniquePoseName(UPoseAsset* PoseAsset)
 	while(PoseAsset->ContainsPose(NewName));
 	
 	return NewName;
+}
+
+FGuid UPoseAsset::GetSourceAnimationGuid() const
+{	
+	if (SourceAnimation)
+	{
+		IAnimationDataModel::FGuidGenerationSettings Settings;
+		if (GetLinkerCustomVersion(FUE5ReleaseStreamObjectVersion::GUID) < FUE5ReleaseStreamObjectVersion::AnimModelGuidGenerationSettings)
+		{
+			Settings.bIncludeTimingData = false;
+		}		
+
+		// If pose asset was re-generated during editor runtime, use the new GUID format
+		if(UE::Anim::GRegeneratedPoseAssets.Get(this))
+		{
+			Settings.bIncludeTimingData = true;	
+		}
+		
+		return SourceAnimation->GetDataModel()->GenerateGuid(Settings);
+	}
+
+	return FGuid();
 }
 
 void UPoseAsset::RemapTracksToNewSkeleton(USkeleton* NewSkeleton, bool bConvertSpaces)

@@ -12,8 +12,10 @@
 #include "StateTreePropertyHelpers.h"
 #include "StateTreeTaskBase.h"
 #include "Algo/LevenshteinDistance.h"
+#include "Customizations/StateTreeBindingExtension.h"
 #include "Customizations/StateTreeEditorNodeUtils.h"
 #include "Modules/ModuleManager.h"
+#include "UObject/UE5SpecialProjectStreamObjectVersion.h"
 
 #if WITH_EDITOR
 #include "StructUtilsDelegates.h"
@@ -26,15 +28,23 @@
 
 namespace UE::StateTree::Editor
 {
+	FAutoConsoleVariable CVarLogEnableBindingSelectionNodeToInstanceData(
+		TEXT("StateTree.Compiler.EnableBindingSelectionNodeToInstanceData"),
+		true,
+		TEXT("Enable binding from enter condition, utility/consideration and state argument to bind to task instance data.\n")
+		TEXT("The task instance data is only available once the transition is completed.")
+		TEXT("A parent state can enter a child state during state selection (before the transition completes).")
+	);
+
 	const FString GlobalStateName(TEXT("Global"));
 	const FString PropertyFunctionStateName(TEXT("Property Functions"));
 	const FName ParametersNodeName(TEXT("Parameters"));
 
 	bool IsPropertyFunctionOwnedByNode(FGuid NodeID, FGuid PropertyFuncID, const FStateTreeEditorPropertyBindings& EditorBindings)
 	{
-		for (const FStateTreePropertyPathBinding& Binding : EditorBindings.GetBindings())
+		for (const FPropertyBindingBinding& Binding : EditorBindings.GetBindings())
 		{
-			const FGuid TargetID = Binding.GetTargetPath().GetStructID();			
+			const FGuid TargetID = Binding.GetTargetPath().GetStructID();
 			if (TargetID == NodeID)
 			{
 				return true;
@@ -52,16 +62,20 @@ namespace UE::StateTree::Editor
 
 		return false;
 	}
+
+	FStateTreeEditorColor CreateDefaultColor()
+	{
+		FStateTreeEditorColor DefaultColor;
+		DefaultColor.ColorRef = FStateTreeEditorColorRef();
+		DefaultColor.Color = FLinearColor(FColor(31, 151, 167));
+		DefaultColor.DisplayName = TEXT("Default Color");
+		return DefaultColor;
+	}
 }
 
 UStateTreeEditorData::UStateTreeEditorData()
 {
-	FStateTreeEditorColor DefaultColor;
-	DefaultColor.ColorRef = FStateTreeEditorColorRef();
-	DefaultColor.Color = FLinearColor(FColor(31, 151, 167));
-	DefaultColor.DisplayName = TEXT("Default Color");
-
-	Colors.Add(MoveTemp(DefaultColor));
+	Colors.Add(UE::StateTree::Editor::CreateDefaultColor());
 
 	EditorBindings.SetBindingsOwner(this);
 }
@@ -70,14 +84,24 @@ void UStateTreeEditorData::PostInitProperties()
 {
 	Super::PostInitProperties();
 
-	RootParameters.ID = FGuid::NewGuid();
+	RootParametersGuid = FGuid::NewGuid();
 
 #if WITH_EDITOR
-	OnObjectsReinstancedHandle = FCoreUObjectDelegates::OnObjectsReinstanced.AddUObject(this, &UStateTreeEditorData::OnObjectsReinstanced);
-	OnUserDefinedStructReinstancedHandle = UE::StructUtils::Delegates::OnUserDefinedStructReinstanced.AddUObject(this, &UStateTreeEditorData::OnUserDefinedStructReinstanced);
-	OnParametersChangedHandle = UE::StateTree::Delegates::OnParametersChanged.AddUObject(this, &UStateTreeEditorData::OnParametersChanged);
-	OnStateParametersChangedHandle = UE::StateTree::Delegates::OnStateParametersChanged.AddUObject(this, &UStateTreeEditorData::OnStateParametersChanged);
+	if (!HasAnyFlags(RF_ClassDefaultObject))
+	{
+		OnObjectsReinstancedHandle = FCoreUObjectDelegates::OnObjectsReinstanced.AddUObject(this, &UStateTreeEditorData::OnObjectsReinstanced);
+		OnUserDefinedStructReinstancedHandle = UE::StructUtils::Delegates::OnUserDefinedStructReinstanced.AddUObject(this, &UStateTreeEditorData::OnUserDefinedStructReinstanced);
+		OnParametersChangedHandle = UE::StateTree::Delegates::OnParametersChanged.AddUObject(this, &UStateTreeEditorData::OnParametersChanged);
+		OnStateParametersChangedHandle = UE::StateTree::Delegates::OnStateParametersChanged.AddUObject(this, &UStateTreeEditorData::OnStateParametersChanged);
+	}
+	
 #endif
+}
+
+void UStateTreeEditorData::Serialize(FArchive& Ar)
+{
+	Super::Serialize(Ar);	
+	Ar.UsingCustomVersion(FUE5SpecialProjectStreamObjectVersion::GUID);
 }
 
 #if WITH_EDITOR
@@ -199,11 +223,20 @@ void UStateTreeEditorData::PostLoad()
 {
 	Super::PostLoad();
 
+	if (GetLinkerCustomVersion(FUE5SpecialProjectStreamObjectVersion::GUID) < FUE5SpecialProjectStreamObjectVersion::StateTreeGlobalParameterChanges)
+	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		RootParameterPropertyBag = RootParameters.Parameters;
+		RootParametersGuid = RootParameters.ID;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+
 	// Ensure the schema and states have had their PostLoad() fixed applied as we may need them in the later calls (or StateTree compile which might be calling this).
 	if (Schema)
 	{
 		Schema->ConditionalPostLoad();
 	}
+
 	VisitHierarchy([](UStateTreeState& State, UStateTreeState* ParentState) mutable 
 	{
 		State.ConditionalPostLoad();
@@ -238,7 +271,7 @@ void UStateTreeEditorData::PostEditChangeChainProperty(FPropertyChangedChainEven
 		{			
 			UE::StateTree::Delegates::OnSchemaChanged.Broadcast(*StateTree);
 		}
-		else if (MemberName == GET_MEMBER_NAME_CHECKED(UStateTreeEditorData, RootParameters))
+		else if (MemberName == GET_MEMBER_NAME_CHECKED(UStateTreeEditorData, RootParameterPropertyBag))
 		{
 			UE::StateTree::Delegates::OnParametersChanged.Broadcast(*StateTree);
 		}
@@ -272,10 +305,10 @@ void UStateTreeEditorData::PostEditChangeChainProperty(FPropertyChangedChainEven
 			if (MemberProperty->GetFName() == GET_MEMBER_NAME_CHECKED(UStateTreeEditorData, Evaluators)
 				|| MemberProperty->GetFName() == GET_MEMBER_NAME_CHECKED(UStateTreeEditorData, GlobalTasks))
 			{
-				TMap<FGuid, const FStateTreeDataView> AllStructValues;
+				TMap<FGuid, const FPropertyBindingDataView> AllStructValues;
 				GetAllStructValues(AllStructValues);
 				Modify();
-				EditorBindings.RemoveUnusedBindings(AllStructValues);
+				EditorBindings.RemoveInvalidBindings(AllStructValues);
 			}
 		}
 
@@ -286,18 +319,41 @@ void UStateTreeEditorData::PostEditChangeChainProperty(FPropertyChangedChainEven
 			UE::StateTree::Delegates::OnGlobalDataChanged.Broadcast(*StateTree);
 		}
 
-		// Notify that the color data has changed
+		// Notify that the color data has changed and fix existing data
 		if (MemberName == GET_MEMBER_NAME_CHECKED(UStateTreeEditorData, Colors))
 		{
+			if (Colors.IsEmpty())
+			{
+				// Add default color
+				Colors.Add(UE::StateTree::Editor::CreateDefaultColor());
+			}
+			VisitHierarchy([Self=this](UStateTreeState& State, UStateTreeState* ParentState)
+			{
+				if (!Self->FindColor(State.ColorRef))
+				{
+					State.Modify();
+					State.ColorRef = FStateTreeEditorColorRef();
+				}
+				return EStateTreeVisitor::Continue;
+			});
+
 			UE::StateTree::Delegates::OnVisualThemeChanged.Broadcast(*StateTree);
 		}
 	}
 
 	UE::StateTree::PropertyHelpers::DispatchPostEditToNodes(*this, PropertyChangedEvent, *this);
 }
+
+void UStateTreeEditorData::PostDuplicate(EDuplicateMode::Type DuplicateMode)
+{
+	Super::PostDuplicate(DuplicateMode);
+
+	EditorBindings.SetBindingsOwner(this);
+	DuplicateIDs();
+}
 #endif // WITH_EDITOR
 
-void UStateTreeEditorData::GetAccessibleStructs(const FGuid TargetStructID, TArray<FStateTreeBindableStructDesc>& OutStructDescs) const
+void UStateTreeEditorData::GetBindableStructs(const FGuid TargetStructID, TArray<TInstancedStruct<FPropertyBindingBindableStructDescriptor>>& OutStructDescs) const
 {
 	// Find the states that are updated before the current state.
 	TArray<const UStateTreeState*> Path;
@@ -315,19 +371,24 @@ void UStateTreeEditorData::GetAccessibleStructs(const FGuid TargetStructID, TArr
 		State = State->Parent;
 	}
 	
-	GetAccessibleStructs(Path, TargetStructID, OutStructDescs);
+	GetAccessibleStructsInExecutionPath(Path, TargetStructID, OutStructDescs);
 }
 
-void UStateTreeEditorData::GetAccessibleStructs(const TConstArrayView<const UStateTreeState*> Path, const FGuid TargetStructID, TArray<FStateTreeBindableStructDesc>& OutStructDescs) const
+void UStateTreeEditorData::GetAccessibleStructsInExecutionPath(const TConstArrayView<const UStateTreeState*> Path, const FGuid TargetStructID, TArray<TInstancedStruct<FPropertyBindingBindableStructDescriptor>>& OutStructDescs) const
 {
 	const UStateTree* StateTree = GetTypedOuter<UStateTree>();
 	checkf(StateTree, TEXT("UStateTreeEditorData should only be allocated within a UStateTree"));
 
-	FStateTreeBindableStructDesc TargetStructDesc;
+	bool bAcceptTaskInstanceData = true;
+	TInstancedStruct<FPropertyBindingBindableStructDescriptor> TargetStructDesc;
 	bool bIsTargetPropertyFunction = false;
-	if (GetStructByID(TargetStructID, TargetStructDesc))
+	if (GetBindableStructByID(TargetStructID, TargetStructDesc))
 	{
-		bIsTargetPropertyFunction = TargetStructDesc.DataSource == EStateTreeBindableStructSource::PropertyFunction;
+		bIsTargetPropertyFunction = TargetStructDesc.Get<FStateTreeBindableStructDesc>().DataSource == EStateTreeBindableStructSource::PropertyFunction;
+		if (!UE::StateTree::Editor::CVarLogEnableBindingSelectionNodeToInstanceData->GetBool())
+		{
+			bAcceptTaskInstanceData = UE::StateTree::AcceptTaskInstanceData(TargetStructDesc.Get<FStateTreeBindableStructDesc>().DataSource);
+		}
 	}
 
 	EStateTreeVisitor BaseProgress = VisitGlobalNodes([&OutStructDescs, TargetStructID]
@@ -338,14 +399,14 @@ void UStateTreeEditorData::GetAccessibleStructs(const TConstArrayView<const USta
 			return EStateTreeVisitor::Break;
 		}
 		
-		OutStructDescs.Add(Desc);
+		OutStructDescs.Add(TInstancedStruct<FStateTreeBindableStructDesc>::Make(Desc));
 		
 		return EStateTreeVisitor::Continue;
 	});
 
 	if (BaseProgress == EStateTreeVisitor::Continue)
 	{
-		TArray<FStateTreeBindableStructDesc, TInlineAllocator<32>> BindableDescs;
+		TArray<TInstancedStruct<FStateTreeBindableStructDesc>, TInlineAllocator<32>> BindableDescs;
 
 		for (const UStateTreeState* State : Path)
 		{
@@ -354,7 +415,8 @@ void UStateTreeEditorData::GetAccessibleStructs(const TConstArrayView<const USta
 				continue;
 			}
 			
-			const EStateTreeVisitor StateProgress = VisitStateNodes(*State, [&OutStructDescs, &BindableDescs, &Path, TargetStructID, bIsTargetPropertyFunction, this]
+			const EStateTreeVisitor StateProgress = VisitStateNodes(*State,
+				[&OutStructDescs, &BindableDescs, &Path, TargetStructID, bIsTargetPropertyFunction, bAcceptTaskInstanceData, this]
 				(const UStateTreeState* State, const FStateTreeBindableStructDesc& Desc, const FStateTreeDataView Value)
 				{
 					// Stop iterating as soon as we find the target node.
@@ -368,9 +430,15 @@ void UStateTreeEditorData::GetAccessibleStructs(const TConstArrayView<const USta
 					switch (Desc.DataSource)
 					{
 						case EStateTreeBindableStructSource::StateParameter:
-						case EStateTreeBindableStructSource::Task:
 						case EStateTreeBindableStructSource::StateEvent:
-							BindableDescs.Add(Desc);
+							BindableDescs.Add(TInstancedStruct<FStateTreeBindableStructDesc>::Make(Desc));
+							break;
+
+						case EStateTreeBindableStructSource::Task:
+							if (bAcceptTaskInstanceData)
+							{
+								BindableDescs.Add(TInstancedStruct<FStateTreeBindableStructDesc>::Make(Desc));
+							}
 							break;
 
 						case EStateTreeBindableStructSource::TransitionEvent:
@@ -388,7 +456,7 @@ void UStateTreeEditorData::GetAccessibleStructs(const TConstArrayView<const USta
 										{
 											if (Transition.GetEventID() == Desc.ID)
 											{
-												BindableDescs.Add(Desc);
+												BindableDescs.Add(TInstancedStruct<FStateTreeBindableStructDesc>::Make(Desc));
 											}
 
 											bFoundOwningTransition = true;
@@ -411,7 +479,7 @@ void UStateTreeEditorData::GetAccessibleStructs(const TConstArrayView<const USta
 							{
 								if (UE::StateTree::Editor::IsPropertyFunctionOwnedByNode(TargetStructID, Desc.ID, EditorBindings))
 								{
-									BindableDescs.Add(Desc);
+									BindableDescs.Add(TInstancedStruct<FStateTreeBindableStructDesc>::Make(Desc));
 								}
 							}
 						}
@@ -498,7 +566,7 @@ EStateTreeVisitor UStateTreeEditorData::EnumerateBindablePropertyFunctionNodes(T
 	FStateTreeNodeClassCache* ClassCache = EditorModule.GetNodeClassCache().Get();
 	check(ClassCache);
 
-	TArray<TSharedPtr<FStateTreeNodeClassData>> StructNodes;	
+	TArray<TSharedPtr<FStateTreeNodeClassData>> StructNodes;
 	ClassCache->GetStructs(FStateTreePropertyFunctionBase::StaticStruct(), StructNodes);
 	for (const TSharedPtr<FStateTreeNodeClassData>& NodeClassData : StructNodes)
 	{
@@ -533,9 +601,18 @@ EStateTreeVisitor UStateTreeEditorData::EnumerateBindablePropertyFunctionNodes(T
 	return EStateTreeVisitor::Continue;
 }
 
+void UStateTreeEditorData::AppendBindablePropertyFunctionStructs(TArray<TInstancedStruct<FPropertyBindingBindableStructDescriptor>>& InOutStructs) const
+{
+	EnumerateBindablePropertyFunctionNodes([&InOutStructs](const UScriptStruct*, const FStateTreeBindableStructDesc& Desc, const FPropertyBindingDataView)
+		{
+			InOutStructs.Add(TInstancedStruct<FStateTreeBindableStructDesc>::Make(Desc));
+			return EStateTreeVisitor::Continue;
+		});
+}
+
 bool UStateTreeEditorData::CanCreateParameter(const FGuid StructID) const
 {
-	if (RootParameters.ID == StructID)
+	if (RootParametersGuid == StructID)
 	{
 		return true;
 	}
@@ -555,57 +632,28 @@ bool UStateTreeEditorData::CanCreateParameter(const FGuid StructID) const
 	return bFoundStructID;
 }
 
-void UStateTreeEditorData::CreateParameters(const FGuid StructID, TArrayView<FStateTreeEditorPropertyCreationDesc> InOutCreationDescs)
+void UStateTreeEditorData::CreateParametersForStruct(const FGuid StructID, TArrayView<UE::PropertyBinding::FPropertyCreationDescriptor> InOutCreationDescs)
 {
 	if (InOutCreationDescs.IsEmpty())
 	{
 		return;
 	}
 
-	auto CreateProperties = [&InOutCreationDescs](FInstancedPropertyBag& PropertyBag)
-	{
-		TArray<FPropertyBagPropertyDesc, TInlineAllocator<1>> PropertyDescs;
-		PropertyDescs.Reserve(InOutCreationDescs.Num());
-
-		// Generate unique names for the incoming property descs to avoid changing the existing properties in the bag
-		for (FStateTreeEditorPropertyCreationDesc& CreationDesc : InOutCreationDescs)
-		{
-			int32 Index = CreationDesc.PropertyDesc.Name.GetNumber();
-			while (PropertyBag.FindPropertyDescByName(CreationDesc.PropertyDesc.Name))
-			{
-				CreationDesc.PropertyDesc.Name = FName(CreationDesc.PropertyDesc.Name, Index++);
-			}
-			PropertyDescs.Add(CreationDesc.PropertyDesc);
-		}
-
-		PropertyBag.AddProperties(PropertyDescs);
-
-		for (const FStateTreeEditorPropertyCreationDesc& CreationDesc : InOutCreationDescs)
-		{
-			// Attempt to copy the value from the Source Property / Addr to Property Desc
-			// There could be Type Mismatches if the Descs don't match the Source Property, but attempt to do it on all property descs
-			if (CreationDesc.SourceProperty && CreationDesc.SourceContainerAddress)
-			{
-				PropertyBag.SetValue(CreationDesc.PropertyDesc.Name, CreationDesc.SourceProperty, CreationDesc.SourceContainerAddress);
-			}
-		}
-	};
-
 	const UStateTree* StateTree = GetTypedOuter<UStateTree>();
 	checkf(StateTree, TEXT("UStateTreeEditorData should only be allocated within a UStateTree"));
 
-	if (RootParameters.ID == StructID)
+	if (RootParametersGuid == StructID)
 	{
-		CreateProperties(RootParameters.Parameters);
+		CreateRootProperties(InOutCreationDescs);
 		UE::StateTree::Delegates::OnParametersChanged.Broadcast(*StateTree);
 		return;
 	}
 
-	VisitHierarchy([&StructID, &CreateProperties, StateTree](UStateTreeState& State, UStateTreeState* ParentState)->EStateTreeVisitor
+	VisitHierarchy([&StructID, StateTree, &InOutCreationDescs](UStateTreeState& State, UStateTreeState* ParentState)->EStateTreeVisitor
 	{
 		if (State.Parameters.ID == StructID)
 		{
-			CreateProperties(State.Parameters.Parameters);
+			UE::PropertyBinding::CreateUniquelyNamedPropertiesInPropertyBag(InOutCreationDescs,State.Parameters.Parameters);
 			UE::StateTree::Delegates::OnStateParametersChanged.Broadcast(*StateTree, State.ID);
 			return EStateTreeVisitor::Break;
 		}
@@ -613,13 +661,18 @@ void UStateTreeEditorData::CreateParameters(const FGuid StructID, TArrayView<FSt
 	});
 }
 
-bool UStateTreeEditorData::GetStructByID(const FGuid StructID, FStateTreeBindableStructDesc& OutStructDesc) const
+void UStateTreeEditorData::OnPropertyBindingChanged(const FPropertyBindingPath& InSourcePath, const FPropertyBindingPath& InTargetPath)
+{
+	UE::StateTree::PropertyBinding::OnStateTreePropertyBindingChanged.Broadcast(InSourcePath, InTargetPath);
+}
+
+bool UStateTreeEditorData::GetBindableStructByID(const FGuid StructID, TInstancedStruct<FPropertyBindingBindableStructDescriptor>& OutStructDesc) const
 {
 	VisitAllNodes([&OutStructDesc, StructID](const UStateTreeState* State, const FStateTreeBindableStructDesc& Desc, const FStateTreeDataView Value)
 	{
 		if (Desc.ID == StructID)
 		{
-			OutStructDesc = Desc;
+			OutStructDesc = TInstancedStruct<FStateTreeBindableStructDesc>::Make(Desc);
 			return EStateTreeVisitor::Break;
 		}
 		return EStateTreeVisitor::Continue;
@@ -628,7 +681,7 @@ bool UStateTreeEditorData::GetStructByID(const FGuid StructID, FStateTreeBindabl
 	return OutStructDesc.IsValid();
 }
 
-bool UStateTreeEditorData::GetDataViewByID(const FGuid StructID, FStateTreeDataView& OutDataView) const
+bool UStateTreeEditorData::GetBindingDataViewByID(const FGuid StructID, FPropertyBindingDataView& OutDataView) const
 {
 	bool bFound = false;
 	VisitAllNodes([&OutDataView, &bFound, StructID](const UStateTreeState* State, const FStateTreeBindableStructDesc& Desc, const FStateTreeDataView Value)
@@ -686,30 +739,30 @@ UStateTreeState* UStateTreeEditorData::GetMutableStateByID(const FGuid StateID)
 	return Result;
 }
 
-void UStateTreeEditorData::GetAllStructIDs(TMap<FGuid, const UStruct*>& AllStructs) const
+void UStateTreeEditorData::GetAllStructValues(TMap<FGuid, const FPropertyBindingDataView>& OutAllValues) const
 {
-	AllStructs.Reset();
+	OutAllValues.Reset();
 
 	const UStateTree* StateTree = GetTypedOuter<UStateTree>();
 	checkf(StateTree, TEXT("UStateTreeEditorData should only be allocated within a UStateTree"));
 
-	VisitAllNodes([&AllStructs](const UStateTreeState* State, const FStateTreeBindableStructDesc& Desc, const FStateTreeDataView Value)
+	VisitAllNodes([&OutAllValues](const UStateTreeState* State, const FStateTreeBindableStructDesc& Desc, const FStateTreeDataView Value)
 		{
-			AllStructs.Emplace(Desc.ID, Desc.Struct);
+			OutAllValues.Emplace(Desc.ID, Value);
 			return EStateTreeVisitor::Continue;
 		});
 }
 
-void UStateTreeEditorData::GetAllStructValues(TMap<FGuid, const FStateTreeDataView>& AllValues) const
+void UStateTreeEditorData::GetAllStructValues(TMap<FGuid, const FStateTreeDataView>& OutAllValues) const
 {
-	AllValues.Reset();
+	OutAllValues.Reset();
 
 	const UStateTree* StateTree = GetTypedOuter<UStateTree>();
 	checkf(StateTree, TEXT("UStateTreeEditorData should only be allocated within a UStateTree"));
 
-	VisitAllNodes([&AllValues](const UStateTreeState* State, const FStateTreeBindableStructDesc& Desc, const FStateTreeDataView Value)
+	VisitAllNodes([&OutAllValues](const UStateTreeState* State, const FStateTreeBindableStructDesc& Desc, const FStateTreeDataView Value)
 		{
-			AllValues.Emplace(Desc.ID, Value);
+			OutAllValues.Emplace(Desc.ID, Value);
 			return EStateTreeVisitor::Continue;
 		});
 }
@@ -968,16 +1021,144 @@ void UStateTreeEditorData::FixDuplicateIDs()
 	});
 
 	// It is possible that the user has changed the node type so some of the bindings might not make sense anymore, clean them up.
-	TMap<FGuid, const FStateTreeDataView> AllValues;
+	TMap<FGuid, const FPropertyBindingDataView> AllValues;
 	GetAllStructValues(AllValues);
-	EditorBindings.RemoveUnusedBindings(AllValues);
+	EditorBindings.RemoveInvalidBindings(AllValues);
+}
+
+void UStateTreeEditorData::DuplicateIDs()
+{
+	TMap<FGuid, FGuid> OldToNewIDs;
+
+	// Visit and create new ids
+	{
+		auto AddId = [&OldToNewIDs](const FGuid& OldID, bool bTestIfContains = true)
+		{
+			ensureAlwaysMsgf(bTestIfContains == false || !OldToNewIDs.Contains(OldID), TEXT("The id is duplicated and FixDuplicateIDs failed to fix it."));
+
+			if (OldID.IsValid())
+			{
+				const FGuid NewID = FGuid::NewGuid();
+				OldToNewIDs.Add(OldID, NewID);
+			}
+		};
+
+		auto AddIds = [&AddId](TArrayView<FStateTreeEditorNode> Nodes)
+		{
+			for (FStateTreeEditorNode& Node : Nodes)
+			{
+				AddId(Node.ID);
+			}
+		};
+
+		// Do not use the VisitGlobalNodes because the schema should not be included in OldToNewIDs 
+		OldToNewIDs.Add(RootParametersGuid, FGuid::NewGuid());
+		AddIds(Evaluators);
+		AddIds(GlobalTasks);
+		for (FStateTreeEditorColor& Color : Colors)
+		{
+			AddId(Color.ColorRef.ID);
+		}
+
+		VisitHierarchy([Self = this, &AddId, &OldToNewIDs](const UStateTreeState& State, UStateTreeState* ParentState)
+		{
+			AddId(State.ID);
+			AddId(State.Parameters.ID);
+
+			for (const FStateTreeTransition& Transition : State.Transitions)
+			{
+				AddId(Transition.ID);
+			}
+
+			return Self->VisitStateNodes(State, [&AddId](const UStateTreeState* State, const FStateTreeBindableStructDesc& Desc, const FStateTreeDataView Value)
+			{
+				AddId(Desc.ID, /*bTestIfContains*/false);
+				return EStateTreeVisitor::Continue;
+			});
+		});
+
+		// Confirms that we collected everything.
+		{
+			TMap<FGuid, const FStateTreeDataView> AllStructValues;
+			GetAllStructValues(AllStructValues);
+			// Schema ids are not duplicated
+			if (Schema != nullptr)
+			{
+				for (const FStateTreeExternalDataDesc& ContextDesc : Schema->GetContextDataDescs())
+				{
+					AllStructValues.Remove(ContextDesc.ID);
+				}
+			}
+			for (auto& StructValue : AllStructValues)
+			{
+				ensureMsgf(OldToNewIDs.Contains(StructValue.Key), TEXT("An ID container was not duplicated for asset '%s'."), *GetOutermost()->GetName());
+			}
+		}
+	}
+
+	// Remap ids properties to the new generated ids
+	{
+		TArray<const UObject*> ObjectToSearch;
+		TSet<const UObject*> ObjectSearched;
+		ObjectToSearch.Add(this);
+		ObjectSearched.Add(this);
+		while (ObjectToSearch.Num())
+		{
+			const UObject* CurrentObject = ObjectToSearch.Pop();
+			for (TPropertyValueIterator<FProperty> It(CurrentObject->GetClass(), CurrentObject, EPropertyValueIteratorFlags::FullRecursion, EFieldIteratorFlags::ExcludeDeprecated); It; ++It)
+			{
+				const FProperty* Property = It.Key();
+				if (const FStructProperty* StructProperty = CastField<FStructProperty>(Property))
+				{
+					if (StructProperty->Struct == TBaseStructure<FGuid>::Get())
+					{
+						// Skip the guid properties.
+						It.SkipRecursiveProperty();
+
+						// Modify the value if needed.
+						// We const_cast because we don't change the layout and the iterator advance is still going to work.
+						FGuid* GuidValue = reinterpret_cast<FGuid*>(const_cast<void*>(It.Value()));
+						if (FGuid* NewGuidValue = OldToNewIDs.Find(*GuidValue))
+						{
+							*GuidValue = *NewGuidValue;
+						}
+					}
+				}
+				else if (const FObjectProperty* ObjectProperty = CastField<FObjectProperty>(Property))
+				{
+					if (const UObject* ObjectValue = ObjectProperty->GetPropertyValue(It.Value()))
+					{
+						if (!ObjectSearched.Contains(ObjectValue))
+						{
+							// Add the inner properties of this instanced object.
+							bool bAddObject = false;
+							if (Property->HasAllPropertyFlags(CPF_ExportObject) && ObjectValue->GetClass()->HasAllClassFlags(CLASS_EditInlineNew))
+							{
+								bAddObject = true;
+							}
+							else if (Property->HasAllPropertyFlags(CPF_InstancedReference))
+							{
+								bAddObject = true;
+							}
+
+							if (bAddObject)
+							{
+								ObjectSearched.Add(ObjectValue);
+								ObjectToSearch.Add(ObjectValue);
+							}
+						}
+					}
+				}
+			}
+		}
+	}
 }
 
 void UStateTreeEditorData::UpdateBindingsInstanceStructs()
 {
 	TMap<FGuid, const FStateTreeDataView> AllValues;
 	GetAllStructValues(AllValues);
-	for (FStateTreePropertyPathBinding& Binding : EditorBindings.GetMutableBindings())
+	for (FPropertyBindingBinding& Binding : EditorBindings.GetMutableBindings())
 	{
 		if (AllValues.Contains(Binding.GetSourcePath().GetStructID()))
 		{
@@ -1010,117 +1191,6 @@ void UStateTreeEditorData::CallPostLoadOnNodes()
 			GlobalTaskNode->PostLoad(GlobalTaskEditorNode.GetInstance());
 		}
 	}
-}
-
-EStateTreeVisitor UStateTreeEditorData::VisitStateNodes(const UStateTreeState& State, TFunctionRef<EStateTreeVisitor(const UStateTreeState* State, const FGuid& ID, const FName& Name, const EStateTreeNodeType NodeType, const UScriptStruct* NodeStruct, const UStruct* InstanceStruct)> InFunc) const
-{
-	bool bContinue = true;
-
-	auto VisitFuncNodes = [&InFunc, &State, this](const FGuid StructID, const FName NodeName)
-	{
-		const FString StatePath = FString::Printf(TEXT("%s/%s"), *State.GetPath(), *NodeName.ToString());
-		return VisitStructBoundPropertyFunctions(StructID, StatePath, [&InFunc, &State](const FStateTreeEditorNode& EditorNode, const FStateTreeBindableStructDesc& Desc, FStateTreeDataView Value)
-		{
-			return InFunc(&State, EditorNode.ID, EditorNode.GetName(), EStateTreeNodeType::PropertyFunction, EditorNode.Node.GetScriptStruct(), EditorNode.GetInstance().GetStruct());
-		});
-	};
-
-	if (bContinue)
-	{
-		// Enter conditions
-		for (const FStateTreeEditorNode& Node : State.EnterConditions)
-		{
-			if (VisitFuncNodes(Node.ID, Node.GetName()) == EStateTreeVisitor::Break)
-			{
-				bContinue = false;
-				break;
-			}
-			else if (const FStateTreeConditionBase* Cond = Node.Node.GetPtr<FStateTreeConditionBase>())
-			{
-				if (InFunc(&State, Node.ID, Node.Node.GetScriptStruct()->GetFName(), EStateTreeNodeType::EnterCondition, Node.Node.GetScriptStruct(), Cond->GetInstanceDataType()) == EStateTreeVisitor::Break)
-				{
-					bContinue = false;
-					break;
-				}
-			}
-		}
-	}
-	if (bContinue)
-	{
-		// Tasks
-		for (const FStateTreeEditorNode& Node : State.Tasks)
-		{
-			if (VisitFuncNodes(Node.ID, Node.GetName()) == EStateTreeVisitor::Break)
-			{
-				bContinue = false;
-				break;
-			}
-			else if (const FStateTreeTaskBase* Task = Node.Node.GetPtr<FStateTreeTaskBase>())
-			{
-				if (InFunc(&State, Node.ID, Task->Name, EStateTreeNodeType::Task, Node.Node.GetScriptStruct(), Task->GetInstanceDataType()) == EStateTreeVisitor::Break)
-				{
-					bContinue = false;
-					break;
-				}
-			}
-		}
-	}
-	if (bContinue)
-	{
-		if (const FStateTreeTaskBase* Task = State.SingleTask.Node.GetPtr<FStateTreeTaskBase>())
-		{
-			if (VisitFuncNodes(State.SingleTask.ID, State.SingleTask.GetName()) == EStateTreeVisitor::Break)
-			{
-				bContinue = false;
-			}
-			else if (InFunc(&State, State.SingleTask.ID, Task->Name, EStateTreeNodeType::Task, State.SingleTask.Node.GetScriptStruct(), Task->GetInstanceDataType()) == EStateTreeVisitor::Break)
-			{
-				bContinue = false;
-			}
-		}
-
-	}
-	if (bContinue)
-	{
-		// Transitions
-		for (const FStateTreeTransition& Transition : State.Transitions)
-		{
-			for (const FStateTreeEditorNode& Node : Transition.Conditions)
-			{
-				if (VisitFuncNodes(Node.ID, Node.GetName()) == EStateTreeVisitor::Break)
-				{
-					bContinue = false;
-					break;
-				}
-				else if (const FStateTreeConditionBase* Cond = Node.Node.GetPtr<FStateTreeConditionBase>())
-				{
-					if (InFunc(&State, Node.ID, Node.Node.GetScriptStruct()->GetFName(), EStateTreeNodeType::TransitionCondition, Node.Node.GetScriptStruct(), Cond->GetInstanceDataType()) == EStateTreeVisitor::Break)
-					{
-						bContinue = false;
-						break;
-					}
-				}
-			}
-		}
-	}
-	if (bContinue)
-	{
-		// Bindable state parameters
-		if (State.Type != EStateTreeStateType::Subtree
-			&& State.Parameters.Parameters.IsValid())
-		{
-			if (VisitFuncNodes(State.Parameters.ID, UE::StateTree::Editor::ParametersNodeName) == EStateTreeVisitor::Break)
-			{
-				bContinue = false;
-			}
-			else if (InFunc(&State, State.Parameters.ID, State.Name, EStateTreeNodeType::StateParameters, nullptr, State.Parameters.Parameters.GetPropertyBagStruct()) == EStateTreeVisitor::Break)
-			{
-				bContinue = false;
-			}
-		}
-	}
-
-	return bContinue ? EStateTreeVisitor::Continue : EStateTreeVisitor::Break;
 }
 
 EStateTreeVisitor UStateTreeEditorData::VisitStateNodes(const UStateTreeState& State, TFunctionRef<EStateTreeVisitor(const UStateTreeState* State, const FStateTreeBindableStructDesc& Desc, const FStateTreeDataView Value)> InFunc) const
@@ -1299,6 +1369,21 @@ EStateTreeVisitor UStateTreeEditorData::VisitStateNodes(const UStateTreeState& S
 			const FStateTreeTransition& Transition = State.Transitions[TransitionIndex];
 			const FString StatePathWithTransition = StatePath + FString::Printf(TEXT("/Transition[%d]"), TransitionIndex);
 
+			{
+				FStateTreeBindableStructDesc Desc;
+				Desc.StatePath = StatePathWithTransition;
+				Desc.Struct = FStateTreeTransition::StaticStruct();
+				Desc.Name = FName(TEXT("Transition"));
+				Desc.ID = Transition.ID;
+				Desc.DataSource = EStateTreeBindableStructSource::Transition;
+
+				if (InFunc(&State, Desc, FStateTreeDataView(FStructView::Make(const_cast<FStateTreeTransition&>(Transition)))) == EStateTreeVisitor::Break)
+				{
+					bContinue = false;
+					break;
+				}
+			}
+
 			if (Transition.Trigger == EStateTreeTransitionTrigger::OnEvent)
 			{
 				FStateTreeBindableStructDesc Desc;
@@ -1346,10 +1431,10 @@ EStateTreeVisitor UStateTreeEditorData::VisitStateNodes(const UStateTreeState& S
 
 EStateTreeVisitor UStateTreeEditorData::VisitStructBoundPropertyFunctions(FGuid StructID, const FString& StatePath, TFunctionRef<EStateTreeVisitor(const FStateTreeEditorNode& EditorNode, const FStateTreeBindableStructDesc& Desc, const FStateTreeDataView Value)> InFunc) const
 {
-	TArray<const FStateTreePropertyPathBinding*> Bindings;
-	EditorBindings.GetPropertyBindingsFor(StructID, Bindings);
+	TArray<const FPropertyBindingBinding*> Bindings;
+	EditorBindings.FPropertyBindingBindingCollection::GetBindingsFor(StructID, Bindings);
 
-	for (const FStateTreePropertyPathBinding* Binding : Bindings)
+	for (const FPropertyBindingBinding* Binding : Bindings)
 	{
 		const FConstStructView FunctionNodeView = Binding->GetPropertyFunctionNode();
 		if (const FStateTreeEditorNode* FunctionNode = FunctionNodeView.GetPtr<const FStateTreeEditorNode>())
@@ -1424,28 +1509,18 @@ EStateTreeVisitor UStateTreeEditorData::VisitHierarchy(TFunctionRef<EStateTreeVi
 	return EStateTreeVisitor::Continue;
 }
 
-void UStateTreeEditorData::VisitHierarchyNodes(TFunctionRef<EStateTreeVisitor(const UStateTreeState* State, const FGuid& ID, const FName& Name, const EStateTreeNodeType NodeType, const UScriptStruct* NodeStruct, const UStruct* InstanceStruct)> InFunc) const
-{
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	VisitHierarchy([this, &InFunc](const UStateTreeState& State, UStateTreeState* /*ParentState*/)
-	{
-		return VisitStateNodes(State, InFunc);
-	});
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-}
-
 EStateTreeVisitor UStateTreeEditorData::VisitGlobalNodes(TFunctionRef<EStateTreeVisitor(const UStateTreeState* State, const FStateTreeBindableStructDesc& Desc, const FStateTreeDataView Value)> InFunc) const
 {
 	// Root parameters
 	{
 		FStateTreeBindableStructDesc Desc;
 		Desc.StatePath = UE::StateTree::Editor::GlobalStateName;
-		Desc.Struct = RootParameters.Parameters.GetPropertyBagStruct();
+		Desc.Struct = GetRootParametersPropertyBag().GetPropertyBagStruct();
 		Desc.Name = FName(TEXT("Parameters"));
-		Desc.ID = RootParameters.ID;
+		Desc.ID = RootParametersGuid;
 		Desc.DataSource = EStateTreeBindableStructSource::Parameter;
 		
-		if (InFunc(nullptr, Desc, FStateTreeDataView(const_cast<FInstancedPropertyBag&>(RootParameters.Parameters).GetMutableValue())) == EStateTreeVisitor::Break)
+		if (InFunc(nullptr, Desc, FStateTreeDataView(const_cast<FInstancedPropertyBag&>(GetRootParametersPropertyBag()).GetMutableValue())) == EStateTreeVisitor::Break)
 		{
 			return EStateTreeVisitor::Break;
 		}
@@ -1602,12 +1677,5 @@ bool UStateTreeEditorData::RemoveBreakpoint(const FGuid ID, const EStateTreeBrea
 }
 
 #endif // WITH_STATETREE_TRACE_DEBUGGER
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-void UStateTreeEditorData::AddPropertyBinding(const FStateTreeEditorPropertyPath& SourcePath, const FStateTreeEditorPropertyPath& TargetPath)
-{
-	EditorBindings.AddPropertyBinding(UE::StateTree::Private::ConvertEditorPath(SourcePath), UE::StateTree::Private::ConvertEditorPath(TargetPath));
-}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 #undef LOCTEXT_NAMESPACE

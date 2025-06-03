@@ -2,9 +2,13 @@
 
 #pragma once
 
+#include "MassEntityHandle.h"
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "MassEntityTypes.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "HierarchicalHashGrid2D.h"
 #include "MassSubsystemBase.h"
+#include "MassExternalSubsystemTraits.h"
 #include "MassNavigationSubsystem.generated.h"
 
 UENUM()
@@ -28,20 +32,20 @@ struct FMassNavigationObstacleItem
 
 typedef THierarchicalHashGrid2D<2, 4, FMassNavigationObstacleItem> FNavigationObstacleHashGrid2D;	// 2 levels of hierarchy, 4 ratio between levels
 
-UCLASS()
-class MASSNAVIGATION_API UMassNavigationSubsystem : public UMassSubsystemBase
+UCLASS(MinimalAPI)
+class UMassNavigationSubsystem : public UMassSubsystemBase
 {
 	GENERATED_BODY()
 
 public:
-	UMassNavigationSubsystem();
+	MASSNAVIGATION_API UMassNavigationSubsystem();
 
 	const FNavigationObstacleHashGrid2D& GetObstacleGrid() const { return AvoidanceObstacleGrid; }
 	FNavigationObstacleHashGrid2D& GetObstacleGridMutable() { return AvoidanceObstacleGrid; }
 
 protected:
 	// USubsystem BEGIN
-	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+	MASSNAVIGATION_API virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	// USubsystem END
 
 	FNavigationObstacleHashGrid2D AvoidanceObstacleGrid;
@@ -52,6 +56,7 @@ struct TMassExternalSubsystemTraits<UMassNavigationSubsystem> final
 {
 	enum
 	{
-		GameThreadOnly = false
+		GameThreadOnly = false,
+		ThreadSafeWrite = false
 	};
 };

@@ -8,7 +8,7 @@ using EpicGames.Perforce;
 
 namespace UnrealGameSync.Forms
 {
-	partial class AutomatedBuildWindow : Form
+	partial class AutomatedBuildWindow : ThemedForm
 	{
 		public class BuildInfo
 		{
@@ -32,14 +32,16 @@ namespace UnrealGameSync.Forms
 		string? _serverAndPortOverride;
 		string? _userNameOverride;
 		readonly IPerforceSettings _defaultPerforceSettings;
+		readonly UserSettings _settings;
 
 		BuildInfo? _result;
 
-		private AutomatedBuildWindow(string streamName, int changelist, string command, IPerforceSettings defaultPerforceSettings, string? defaultWorkspaceName, string? defaultProjectPath, IServiceProvider serviceProvider)
+		private AutomatedBuildWindow(string streamName, int changelist, string command, IPerforceSettings defaultPerforceSettings, string? defaultWorkspaceName, string? defaultProjectPath, UserSettings settings, IServiceProvider serviceProvider)
 		{
 			_streamName = streamName;
 			_defaultPerforceSettings = defaultPerforceSettings;
 			_serviceProvider = serviceProvider;
+			_settings = settings;
 
 			InitializeComponent();
 			Font = new System.Drawing.Font("Segoe UI", 8.25F, System.Drawing.FontStyle.Regular, System.Drawing.GraphicsUnit.Point, ((byte)(0)));
@@ -93,7 +95,7 @@ namespace UnrealGameSync.Forms
 				}
 			}
 
-			using AutomatedBuildWindow window = new AutomatedBuildWindow(streamName, changelist, command, defaultPerforceSettings, defaultWorkspaceName, defaultProjectPath, loggerFactory);
+			using AutomatedBuildWindow window = new AutomatedBuildWindow(streamName, changelist, command, defaultPerforceSettings, defaultWorkspaceName, defaultProjectPath, settings, loggerFactory);
 			if (window.ShowDialog() == DialogResult.OK)
 			{
 				buildInfo = window._result!;
@@ -122,7 +124,7 @@ namespace UnrealGameSync.Forms
 		private void WorkspaceNameNewBtn_Click(object sender, EventArgs e)
 		{
 			string? workspaceName;
-			if (NewWorkspaceWindow.ShowModal(this, Perforce, _streamName, WorkspaceNameTextBox.Text, _serviceProvider, out workspaceName))
+			if (NewWorkspaceWindow.ShowModal(this, Perforce, _streamName, WorkspaceNameTextBox.Text, _settings, _serviceProvider, out workspaceName))
 			{
 				WorkspaceNameTextBox.Text = workspaceName;
 				UpdateOkButton();
@@ -171,7 +173,7 @@ namespace UnrealGameSync.Forms
 			if (TryGetWorkspaceName(out workspaceName))
 			{
 				string? workspacePath = WorkspacePathTextBox.Text.Trim();
-				if (SelectProjectFromWorkspaceWindow.ShowModal(this, Perforce, workspaceName, workspacePath, _serviceProvider, out workspacePath))
+				if (SelectProjectFromWorkspaceWindow.ShowModal(this, Perforce, workspaceName, workspacePath, _serviceProvider, _settings.Global.AllowUEFNProjects, out workspacePath))
 				{
 					WorkspacePathTextBox.Text = workspacePath;
 					UpdateOkButton();

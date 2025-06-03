@@ -3,9 +3,9 @@
 #include "USDTransactor.h"
 
 #include "UnrealUSDWrapper.h"
+#include "USDErrorUtils.h"
 #include "USDLayerUtils.h"
 #include "USDListener.h"
-#include "USDLog.h"
 #include "USDMemory.h"
 #include "USDPrimConversion.h"
 #include "USDStageActor.h"
@@ -35,8 +35,6 @@ namespace UsdUtils
 	// Objects adapted from USDListener, since we use slightly different data here
 	struct FTransactorAttributeChange
 	{
-		FString PropertyName;
-		bool bIsRelationship = false;
 		FString Field;
 		FString AttributeTypeName;	   // Full SdfValueTypeName of the attribute (e.g. normal3f, bool, texCoord3d, float2) so that we can undo/redo
 									   // attribute creation
@@ -49,15 +47,24 @@ namespace UsdUtils
 
 	struct FTransactorObjectChange
 	{
-		TArray<FTransactorAttributeChange> AttributeChanges;
+		TArray<FTransactorAttributeChange> FieldChanges;
 		FPrimChangeFlags Flags;
 		FString PrimTypeName;
 		TArray<FString> PrimAppliedSchemas;
 		FString OldPath;
 	};
 
+	enum class EObjectType
+	{
+		Prim,
+		Attribute,
+		Relationship
+	};
+
 	struct FTransactorRecordedEdit
 	{
+		EObjectType ObjectType;	   // Describes what object that ObjectPath is pointing to, and also what the "Field" values inside the ObjectChanges
+								   // mean (e.g. if ObjectPath describes an Attribute, we know the ObjectChanges are attribute metadata changes)
 		FString ObjectPath;
 		TArray<FTransactorObjectChange> ObjectChanges;
 	};
@@ -65,6 +72,7 @@ namespace UsdUtils
 	struct FTransactorRecordedEdits
 	{
 		FString EditTargetIdentifier;
+		FString IsolatedLayerIdentifier;
 		TArray<FTransactorRecordedEdit> Edits;	  // Kept in the order of recording
 	};
 
@@ -79,10 +87,8 @@ namespace UsdUtils
 
 FArchive& operator<<(FArchive& Ar, UsdUtils::FTransactorAttributeChange& Change)
 {
-	Ar << Change.PropertyName;
 	Ar << Change.Field;
 	Ar << Change.AttributeTypeName;
-	Ar << Change.bIsRelationship;
 	Ar << Change.OldValue;
 	Ar << Change.NewValue;
 	Ar << Change.TimeSamples;
@@ -113,7 +119,7 @@ FArchive& operator<<(FArchive& Ar, UsdUtils::FPrimChangeFlags& Flags)
 
 FArchive& operator<<(FArchive& Ar, UsdUtils::FTransactorObjectChange& Change)
 {
-	Ar << Change.AttributeChanges;
+	Ar << Change.FieldChanges;
 	Ar << Change.Flags;
 	Ar << Change.PrimTypeName;
 	Ar << Change.PrimAppliedSchemas;
@@ -123,6 +129,7 @@ FArchive& operator<<(FArchive& Ar, UsdUtils::FTransactorObjectChange& Change)
 
 FArchive& operator<<(FArchive& Ar, UsdUtils::FTransactorRecordedEdit& Edit)
 {
+	Ar << Edit.ObjectType;
 	Ar << Edit.ObjectPath;
 	Ar << Edit.ObjectChanges;
 	return Ar;
@@ -131,6 +138,7 @@ FArchive& operator<<(FArchive& Ar, UsdUtils::FTransactorRecordedEdit& Edit)
 FArchive& operator<<(FArchive& Ar, UsdUtils::FTransactorRecordedEdits& Edits)
 {
 	Ar << Edits.EditTargetIdentifier;
+	Ar << Edits.IsolatedLayerIdentifier;
 	Ar << Edits.Edits;
 	return Ar;
 }
@@ -147,11 +155,21 @@ namespace UsdUtils
 
 		for (const TPair<FString, TArray<FSdfChangeListEntry>>& ChangesByPrimPath : InChanges)
 		{
-			const FString& PrimPath = ChangesByPrimPath.Key;
+			const FString& ObjectPath = ChangesByPrimPath.Key;
 			const TArray<FSdfChangeListEntry>& Changes = ChangesByPrimPath.Value;
 
+			UE::FSdfPath UEObjectPath{*ObjectPath};
+
+			UE::FSdfPath PrimPath = UEObjectPath.GetAbsoluteRootOrPrimPath();
+			UE::FUsdPrim Prim = InStage.GetPrimAtPath(PrimPath);
+
+			FString PropertyName = UEObjectPath.IsPropertyPath() ? UEObjectPath.GetName() : FString{};
+
 			FTransactorRecordedEdit& Edit = InOutEdits.Edits.Emplace_GetRef();
-			Edit.ObjectPath = PrimPath;
+			Edit.ObjectPath = ObjectPath;
+			Edit.ObjectType = UEObjectPath.IsAbsoluteRootOrPrimPath()		  ? EObjectType::Prim
+							  : (Prim && Prim.HasRelationship(*PropertyName)) ? EObjectType::Relationship
+																			  : EObjectType::Attribute;
 
 			for (const FSdfChangeListEntry& Change : Changes)
 			{
@@ -159,11 +177,12 @@ namespace UsdUtils
 				ConvertedChange.Flags = Change.Flags;
 				ConvertedChange.OldPath = Change.OldPath;
 
-				UE::FUsdPrim Prim = InStage.GetPrimAtPath(UE::FSdfPath{*PrimPath});
-
+				// Adding/removing prim --> Record prim info
 				if (Prim
-					&& (ConvertedChange.Flags.bDidAddInertPrim || ConvertedChange.Flags.bDidAddNonInertPrim
-						|| ConvertedChange.Flags.bDidRemoveInertPrim || ConvertedChange.Flags.bDidRemoveNonInertPrim))
+					&& (ConvertedChange.Flags.bDidAddInertPrim ||		//
+						ConvertedChange.Flags.bDidAddNonInertPrim ||	//
+						ConvertedChange.Flags.bDidRemoveInertPrim ||	//
+						ConvertedChange.Flags.bDidRemoveNonInertPrim))
 				{
 					ConvertedChange.PrimTypeName = Prim.GetTypeName().ToString();
 
@@ -174,12 +193,10 @@ namespace UsdUtils
 						ConvertedChange.PrimAppliedSchemas.Add(SchemaName.ToString());
 					}
 
-					UE_LOG(
-						LogUsd,
-						Log,
+					USD_LOG_INFO(
 						TEXT("Recorded the %s of prim '%s' with TypeName '%s' and PrimAppliedSchemas [%s]"),
 						(ConvertedChange.Flags.bDidAddInertPrim || ConvertedChange.Flags.bDidAddNonInertPrim) ? TEXT("addition") : TEXT("removal"),
-						*PrimPath,
+						*ObjectPath,
 						*ConvertedChange.PrimTypeName,
 						*FString::Join(ConvertedChange.PrimAppliedSchemas, TEXT(", "))
 					);
@@ -191,59 +208,50 @@ namespace UsdUtils
 					// We expect not to find the prim if the change says it was just removed though
 					if (!ConvertedChange.Flags.bDidRemoveInertPrim && !ConvertedChange.Flags.bDidRemoveNonInertPrim)
 					{
-						UE_LOG(LogUsd, Warning, TEXT("Failed to find prim at path '%s' when serializing object changes in transactor"), *PrimPath);
+						USD_LOG_WARNING(TEXT("Failed to find prim at path '%s' when serializing object changes in transactor"), *ObjectPath);
 					}
 					continue;
 				}
 
-				for (const FAttributeChange& AttributeChange : Change.AttributeChanges)
+				for (const FFieldChange& FieldChange : Change.FieldChanges)
 				{
-					// We won't be able to do anything with this, so just ignore it
-					if (AttributeChange.PropertyName.IsEmpty())
-					{
-						continue;
-					}
-
-					FTransactorAttributeChange& ConvertedAttributeChange = ConvertedChange.AttributeChanges.Emplace_GetRef();
-					ConvertedAttributeChange.PropertyName = AttributeChange.PropertyName;
-					ConvertedAttributeChange.Field = AttributeChange.Field;
+					FTransactorAttributeChange& ConvertedAttributeChange = ConvertedChange.FieldChanges.Emplace_GetRef();
+					ConvertedAttributeChange.Field = FieldChange.Field;
 
 					FConvertedVtValue ConvertedOldValue;
-					if (UsdToUnreal::ConvertValue(AttributeChange.OldValue, ConvertedOldValue))
+					if (UsdToUnreal::ConvertValue(FieldChange.OldValue, ConvertedOldValue))
 					{
 						ConvertedAttributeChange.OldValue = ConvertedOldValue;
 					}
 
 					FConvertedVtValue ConvertedNewValue;
-					if (UsdToUnreal::ConvertValue(AttributeChange.NewValue, ConvertedNewValue))
+					if (UsdToUnreal::ConvertValue(FieldChange.NewValue, ConvertedNewValue))
 					{
 						ConvertedAttributeChange.NewValue = ConvertedNewValue;
 					}
 
 					// We likely won't be able to fetch the attribute if it was removed, so try deducing the typename from the value just so that we
 					// have *something*
-					if (!AttributeChange.OldValue.IsEmpty()
-						&& (ConvertedChange.Flags.bDidRemoveProperty || ConvertedChange.Flags.bDidRemovePropertyWithOnlyRequiredFields))
+					if (!FieldChange.OldValue.IsEmpty()
+						&& (ConvertedChange.Flags.bDidRemoveProperty ||	   //
+							ConvertedChange.Flags.bDidRemovePropertyWithOnlyRequiredFields))
 					{
-						ConvertedAttributeChange.AttributeTypeName = UsdUtils::GetImpliedTypeName(AttributeChange.OldValue);
-						UE_LOG(
-							LogUsd,
-							Log,
-							TEXT("Recording the removal of properties is not fully supported: Using underlying type '%s' for record of attribute "
-								 "'%s' of prim '%s', as we don't have access to the attribute's role"),
+						ConvertedAttributeChange.AttributeTypeName = UsdUtils::GetImpliedTypeName(FieldChange.OldValue);
+						USD_LOG_INFO(
+							TEXT(
+								"Recording the removal of properties is not fully supported: Using underlying type '%s' for record of attribute '%s' of prim '%s', as we don't have access to the attribute's role"
+							),
 							*ConvertedAttributeChange.AttributeTypeName,
-							*ConvertedAttributeChange.PropertyName,
-							*PrimPath
+							*PropertyName,
+							*ObjectPath
 						);
 					}
 
-					// If the prim is the root, this is a stage info change, and PropertyName is actually a metadata key, so
-					// it's not possible (or required) to know its SdfValueTypeName to e.g. undo/redo the creation of the property
-					if (!Prim.IsPseudoRoot() && ConvertedAttributeChange.PropertyName != TEXT("kind")
-						&& !ConvertedAttributeChange.PropertyName.IsEmpty() && !ConvertedChange.Flags.bDidRemoveProperty
-						&& !ConvertedChange.Flags.bDidRemovePropertyWithOnlyRequiredFields)
+					// Record attribute typename/timeSamples if we can find it
+					if (Edit.ObjectType == EObjectType::Attribute && !Prim.IsPseudoRoot() && !PropertyName.IsEmpty()
+						&& !ConvertedChange.Flags.bDidRemoveProperty && !ConvertedChange.Flags.bDidRemovePropertyWithOnlyRequiredFields)
 					{
-						if (UE::FUsdAttribute Attribute = Prim.GetAttribute(*ConvertedAttributeChange.PropertyName))
+						if (UE::FUsdAttribute Attribute = Prim.GetAttribute(*PropertyName))
 						{
 							ConvertedAttributeChange.AttributeTypeName = Attribute.GetTypeName().ToString();
 
@@ -264,18 +272,12 @@ namespace UsdUtils
 								}
 							}
 						}
-						else if (UE::FUsdRelationship Relationship = Prim.GetRelationship(*ConvertedAttributeChange.PropertyName))
-						{
-							ConvertedAttributeChange.bIsRelationship = true;
-						}
 						else
 						{
-							UE_LOG(
-								LogUsd,
-								Warning,
+							USD_LOG_WARNING(
 								TEXT("Failed to find attribute '%s' for prim at path '%s' when serializing object changes in transactor"),
-								*ConvertedAttributeChange.PropertyName,
-								*PrimPath
+								*PropertyName,
+								*PrimPath.GetString()
 							);
 						}
 					}
@@ -299,7 +301,7 @@ namespace UsdUtils
 
 		if ((bAdd && Direction == EApplicationDirection::Forward) || (bRemove && Direction == EApplicationDirection::Reverse))
 		{
-			UE_LOG(LogUsd, Log, TEXT("Creating prim '%s' with typename '%s'"), *PrimPath.GetString(), *PrimChange.PrimTypeName);
+			USD_LOG_INFO(TEXT("Creating prim '%s' with typename '%s'"), *PrimPath.GetString(), *PrimChange.PrimTypeName);
 
 			UE::FUsdPrim Prim = Stage.DefinePrim(PrimPath, *PrimChange.PrimTypeName);
 			if (!Prim)
@@ -311,7 +313,7 @@ namespace UsdUtils
 		}
 		else if ((bAdd && Direction == EApplicationDirection::Reverse) || (bRemove && Direction == EApplicationDirection::Forward))
 		{
-			UE_LOG(LogUsd, Log, TEXT("Removing prim '%s' with typename '%s'"), *PrimPath.GetString(), *PrimChange.PrimTypeName);
+			USD_LOG_INFO(TEXT("Removing prim '%s' with typename '%s'"), *PrimPath.GetString(), *PrimChange.PrimTypeName);
 
 			UsdUtils::RemoveAllLocalPrimSpecs(Stage.GetPrimAtPath(PrimPath), Stage.GetEditTarget());
 			return true;
@@ -340,7 +342,7 @@ namespace UsdUtils
 
 			if (UE::FUsdPrim Prim = Stage.GetPrimAtPath(UsdCurrentPath))
 			{
-				UE_LOG(LogUsd, Log, TEXT("Renaming prim '%s' to '%s'"), *Prim.GetPrimPath().GetString(), *NewName);
+				USD_LOG_INFO(TEXT("Renaming prim '%s' to '%s'"), *Prim.GetPrimPath().GetString(), *NewName);
 
 				const bool bDidRename = UsdUtils::RenamePrim(Prim, *NewName);
 				if (bDidRename)
@@ -357,26 +359,27 @@ namespace UsdUtils
 				return true;
 			}
 
-			UE_LOG(LogUsd, Warning, TEXT("Failed to rename prim at path '%s' to name '%s'"), *CurrentPath, *NewName);
+			USD_LOG_WARNING(TEXT("Failed to rename prim at path '%s' to name '%s'"), *CurrentPath, *NewName);
 		}
 
 		return false;
 	}
 
-	bool ApplyAttributeTimeSamples(const FTransactorAttributeChange& AttributeChange, UE::FUsdPrim& Prim)
+	bool ApplyAttributeTimeSamples(const FTransactorAttributeChange& AttributeChange, const UE::FSdfPath& ObjectPath, UE::FUsdPrim& Prim)
 	{
-		if (!Prim || AttributeChange.TimeSamples.Num() == 0 || AttributeChange.TimeSamples.Num() != AttributeChange.TimeValues.Num()
-			|| AttributeChange.Field != TEXT("timeSamples"))
+		if (!Prim || AttributeChange.TimeSamples.Num() == 0 || AttributeChange.TimeSamples.Num() != AttributeChange.TimeValues.Num())
 		{
 			return false;
 		}
 
+		FString PropertyName = ObjectPath.GetName();
+
 		// Try Getting first because we shouldn't trust our AttributeTypeName to always just CreateAttribute, as it may be just deduced from a value
 		// and be different
-		UE::FUsdAttribute Attribute = Prim.GetAttribute(*AttributeChange.PropertyName);
+		UE::FUsdAttribute Attribute = Prim.GetAttribute(*PropertyName);
 		if (!Attribute)
 		{
-			Attribute = Prim.CreateAttribute(*AttributeChange.PropertyName, *AttributeChange.AttributeTypeName);
+			Attribute = Prim.CreateAttribute(*PropertyName, *AttributeChange.AttributeTypeName);
 		}
 		if (!Attribute)
 		{
@@ -387,12 +390,10 @@ namespace UsdUtils
 		// This corresponds to the token SdfFieldKeys->TimeSamples, and is extracted from UsdAttribute::Clear
 		Attribute.ClearMetadata(TEXT("timeSamples"));
 
-		UE_LOG(
-			LogUsd,
-			Log,
+		USD_LOG_INFO(
 			TEXT("Applying '%d' timeSamples for attribute '%s' of prim '%s'"),
 			AttributeChange.TimeSamples.Num(),
-			*AttributeChange.PropertyName,
+			*PropertyName,
 			*Prim.GetPrimPath().GetString()
 		);
 
@@ -404,13 +405,11 @@ namespace UsdUtils
 			{
 				if (!Attribute.Set(Value, AttributeChange.TimeSamples[Index]))
 				{
-					UE_LOG(
-						LogUsd,
-						Warning,
+					USD_LOG_WARNING(
 						TEXT("Failed to apply value '%s' at timesample '%f' for attribute '%s' of prim '%s'"),
 						*UsdUtils::Stringify(Value),
 						AttributeChange.TimeSamples[Index],
-						*AttributeChange.PropertyName,
+						*PropertyName,
 						*Prim.GetPrimPath().GetString()
 					);
 					bSuccess = false;
@@ -418,12 +417,10 @@ namespace UsdUtils
 			}
 			else
 			{
-				UE_LOG(
-					LogUsd,
-					Warning,
+				USD_LOG_WARNING(
 					TEXT("Failed to convert value for timesample '%f' for attribute '%s' of prim '%s'"),
 					AttributeChange.TimeSamples[Index],
-					*AttributeChange.PropertyName,
+					*PropertyName,
 					*Prim.GetPrimPath().GetString()
 				);
 				bSuccess = false;
@@ -434,14 +431,14 @@ namespace UsdUtils
 	}
 
 	bool ApplyAttributeChange(
-		const FString& PropertyName,
-		const FString& Field,
-		const FString& AttributeTypeName,
-		bool bIsRelationship,
-		bool bRemoveProperty,
-		const FConvertedVtValue& Value,
-		UE::FUsdPrim& Prim,
-		TOptional<double> Time = {}
+		const UE::FUsdPrim& Prim,			 // This is always the leafmost, relevant prim. Regardless of ObjectType
+		const UE::FSdfPath& ObjectPath,		 // Path to the object containing the field. Could be a property or prim
+		const EObjectType ObjectType,		 // Describes what the ObjectPath is pointing to
+		const FString& Field,				 // The actual field name. "default" for attr default values, or "kind"/"payload" for metadata, etc.
+		const FString& AttributeTypeName,	 // If ObjectType == EObjectType::Attribute, this describes the type name of the attribute's values
+		bool bRemoveProperty,				 // Whether to remove the property instead of just applying values
+		const FConvertedVtValue& Value,		 // The value to apply to the field
+		TOptional<double> Time = {}			 // The time at which to apply/clear the value to the field
 	)
 	{
 		if (!Prim)
@@ -450,136 +447,106 @@ namespace UsdUtils
 		}
 
 		bool bCreated = false;
+
+		FString PropertyName = ObjectPath.IsPropertyPath() ? ObjectPath.GetName() : FString{};
 		UE::FUsdAttribute Attribute;
 		UE::FUsdRelationship Relationship;
 
-		if (PropertyName != TEXT("kind"))	 // Kind is prim metadata, not an attribute
+		if (bRemoveProperty)
 		{
-			if (bRemoveProperty)
+			if (ObjectType == EObjectType::Relationship)
 			{
-				if (bIsRelationship)
+				PropertyName = ObjectPath.GetName();
+				Relationship = Prim.GetRelationship(*PropertyName);
+				if (!Relationship)
 				{
-					Relationship = Prim.GetRelationship(*PropertyName);
-					if (!Relationship)
-					{
-						return true;
-					}
-				}
-				else
-				{
-					Attribute = Prim.GetAttribute(*PropertyName);
-					if (!Attribute)
-					{
-						return true;
-					}
+					return true;
 				}
 			}
-			else
+			else if (ObjectType == EObjectType::Attribute)
 			{
-				if (bIsRelationship)
+				PropertyName = ObjectPath.GetName();
+				Attribute = Prim.GetAttribute(*PropertyName);
+				if (!Attribute)
 				{
-					bool bHadRelationship = Prim.HasRelationship(*PropertyName);
-					Relationship = Prim.CreateRelationship(*PropertyName);
-					if (!Relationship)
+					return true;
+				}
+			}
+		}
+		else
+		{
+			if (ObjectType == EObjectType::Relationship)
+			{
+				bool bHadRelationship = Prim.HasRelationship(*PropertyName);
+				Relationship = Prim.CreateRelationship(*PropertyName);
+				if (!Relationship)
+				{
+					USD_LOG_WARNING(TEXT("Failed to create relationship '%s' with for prim '%s'"), *PropertyName, *Prim.GetPrimPath().GetString());
+
+					return false;
+				}
+
+				bCreated = !bHadRelationship;
+			}
+			else if (ObjectType == EObjectType::Attribute)
+			{
+				bool bHadAttr = Prim.HasAttribute(*PropertyName);
+				Attribute = Prim.CreateAttribute(*PropertyName, *AttributeTypeName);
+				if (!Attribute)
+				{
+					// We expect to fail to create an attribute if we have no typename here (e.g. undo remove property)
+					if (AttributeTypeName.IsEmpty())
 					{
-						UE_LOG(
-							LogUsd,
-							Warning,
-							TEXT("Failed to create relationship '%s' with for prim '%s'"),
+						USD_LOG_WARNING(
+							TEXT("Failed to create attribute '%s' with typename '%s' for prim '%s'"),
 							*PropertyName,
+							*AttributeTypeName,
 							*Prim.GetPrimPath().GetString()
 						);
-
-						return false;
 					}
 
-					bCreated = !bHadRelationship;
+					return false;
 				}
-				else
-				{
-					bool bHadAttr = Prim.HasAttribute(*PropertyName);
-					Attribute = Prim.CreateAttribute(*PropertyName, *AttributeTypeName);
-					if (!Attribute)
-					{
-						// We expect to fail to create an attribute if we have no typename here (e.g. undo remove property)
-						if (AttributeTypeName.IsEmpty())
-						{
-							UE_LOG(
-								LogUsd,
-								Warning,
-								TEXT("Failed to create attribute '%s' with typename '%s' for prim '%s'"),
-								*PropertyName,
-								*AttributeTypeName,
-								*Prim.GetPrimPath().GetString()
-							);
-						}
 
-						return false;
-					}
-
-					bCreated = !bHadAttr;
-				}
+				bCreated = !bHadAttr;
 			}
 		}
 
 		UE::FVtValue WrapperValue;
 		if (!UnrealToUsd::ConvertValue(Value, WrapperValue))
 		{
-			UE_LOG(
-				LogUsd,
-				Warning,
-				TEXT("Failed to convert VtValue back to USD when applying it to property '%s' of prim '%s'"),
-				*PropertyName,
-				*Prim.GetPrimPath().GetString()
+			USD_LOG_WARNING(
+				TEXT("Failed to convert VtValue back to USD when applying it to object '%s' field '%s'"),
+				*ObjectPath.GetString(),
+				*Field
 			);
 			return false;
 		}
 
-		UE_LOG(
-			LogUsd,
-			Log,
-			TEXT("%s property '%s' (typename '%s'), field '%s' of prim '%s' with value '%s' at time '%s'"),
+		USD_LOG_INFO(
+			TEXT("%s object '%s' (typename '%s'), field '%s' with value '%s' at time '%s'"),
 			bCreated				 ? TEXT("Creating")
 			: WrapperValue.IsEmpty() ? bRemoveProperty ? TEXT("Removing") : TEXT("Clearing")
 									 : TEXT("Setting"),
-			*PropertyName,
+			*ObjectPath.GetString(),
 			*AttributeTypeName,
 			*Field,
-			*Prim.GetPrimPath().GetString(),
 			WrapperValue.IsEmpty() ? TEXT("<empty>") : *UsdUtils::Stringify(WrapperValue),
 			Time.IsSet() ? *LexToString(Time.GetValue()) : TEXT("<unset>")
 		);
 
-		if (PropertyName == TEXT("kind"))
+		// If we just want to remove the property don't really bother doing anything else.
+		// Note: We never get this flag set to true when dealing with metadata, only properties (attributes and relationships)
+		if (bRemoveProperty && !PropertyName.IsEmpty())
 		{
-#if USE_USD_SDK
-			if (Value.Entries.Num() == 1 && Value.Entries[0].Num() == 1)
-			{
-				if (const FString* KindString = Value.Entries[0][0].TryGet<FString>())
-				{
-					if (!IUsdPrim::SetKind(Prim, UnrealToUsd::ConvertToken(**KindString).Get()))
-					{
-						UE_LOG(LogUsd, Warning, TEXT("Failed to set Kind '%s' for prim '%s'"), **KindString, *Prim.GetPrimPath().GetString());
-					}
-				}
-			}
-			else
-			{
-				if (!IUsdPrim::ClearKind(Prim))
-				{
-					UE_LOG(LogUsd, Warning, TEXT("Failed to clear Kind for prim '%s'"), *Prim.GetPrimPath().GetString());
-				}
-			}
-#endif	  // USE_USD_SDK
+			Prim.RemoveProperty(*PropertyName);
+			return true;
 		}
-		else if (Field == TEXT("default"))
+
+		if (Field == TEXT("default"))
 		{
 			if (WrapperValue.IsEmpty())
 			{
-				if (bRemoveProperty)
-				{
-					Prim.RemoveProperty(*PropertyName);
-				}
 				if (Time.IsSet() && Attribute)
 				{
 					Attribute.ClearAtTime(Time.GetValue());
@@ -595,25 +562,18 @@ namespace UsdUtils
 			}
 		}
 		// This seems to be the field name for the actual value in pxr:UsdRelationship
-		else if (Field == TEXT("targetPaths"))
+		else if (ObjectType == EObjectType::Relationship && Field == TEXT("targetPaths"))
 		{
 			if (WrapperValue.IsEmpty())
 			{
-				if (bRemoveProperty)
+				if (Attribute)
 				{
-					Prim.RemoveProperty(*PropertyName);
+					Attribute.Clear();
 				}
-				else
+				else if (Relationship)
 				{
-					if (Attribute)
-					{
-						Attribute.Clear();
-					}
-					else if (Relationship)
-					{
-						bool bRemoveSpec = false;
-						Relationship.ClearTargets(bRemoveSpec);
-					}
+					bool bRemoveSpec = false;
+					Relationship.ClearTargets(bRemoveSpec);
 				}
 			}
 			else
@@ -640,7 +600,7 @@ namespace UsdUtils
 				}
 			}
 		}
-		else	// variability, colorSpace, etc.
+		else	// Other metadata fields (on prims or properties)
 		{
 			if (WrapperValue.IsEmpty())
 			{
@@ -651,6 +611,10 @@ namespace UsdUtils
 				else if (Relationship)
 				{
 					Relationship.ClearMetadata(*Field);
+				}
+				else
+				{
+					Prim.ClearMetadata(*Field);
 				}
 			}
 			else
@@ -663,15 +627,19 @@ namespace UsdUtils
 				{
 					Relationship.SetMetadata(*Field, WrapperValue);
 				}
+				else
+				{
+					Prim.SetMetadata(*Field, WrapperValue);
+				}
 			}
 		}
 
 		return true;
 	}
 
-	bool ApplyStageMetadataChange(const FString& PropertyName, const FConvertedVtValue& Value, UE::FUsdStage& Stage)
+	bool ApplyStageMetadataChange(const FString& FieldName, const FConvertedVtValue& Value, UE::FUsdStage& Stage)
 	{
-		if (!Stage || PropertyName.IsEmpty())
+		if (!Stage || FieldName.IsEmpty())
 		{
 			return false;
 		}
@@ -679,22 +647,22 @@ namespace UsdUtils
 		UE::FVtValue WrapperValue;
 		if (!UnrealToUsd::ConvertValue(Value, WrapperValue))
 		{
-			UE_LOG(LogUsd, Warning, TEXT("Failed to convert VtValue back to USD when applying it to stage metadata field '%s'"), *PropertyName);
+			USD_LOG_WARNING(TEXT("Failed to convert VtValue back to USD when applying it to stage metadata field '%s'"), *FieldName);
 			return false;
 		}
 
-		UE_LOG(LogUsd, Log, TEXT("Setting stage metadata '%s', with value '%s'"), *PropertyName, *UsdUtils::Stringify(WrapperValue));
+		USD_LOG_INFO(TEXT("Setting stage metadata '%s', with value '%s'"), *FieldName, *UsdUtils::Stringify(WrapperValue));
 
 		UE::FSdfLayer OldEditTarget = Stage.GetEditTarget();
 		Stage.SetEditTarget(Stage.GetRootLayer());	  // Stage metadata always needs to be set at the root layer
 		{
 			if (WrapperValue.IsEmpty())
 			{
-				Stage.ClearMetadata(*PropertyName);
+				Stage.ClearMetadata(*FieldName);
 			}
 			else
 			{
-				Stage.SetMetadata(*PropertyName, WrapperValue);
+				Stage.SetMetadata(*FieldName, WrapperValue);
 			}
 		}
 		Stage.SetEditTarget(OldEditTarget);
@@ -703,8 +671,9 @@ namespace UsdUtils
 	}
 
 	/** Applies the field value pairs to all prims on the stage, and returns a list of prim paths for modified prims */
-	TSet<FString> ApplyFieldMapToStage(const FTransactorEditStorage& EditStorage, EApplicationDirection Direction, UE::FUsdStage& Stage, double Time)
+	TSet<FString> ApplyFieldMapToStage(const FTransactorEditStorage& EditStorage, EApplicationDirection Direction, AUsdStageActor* StageActor)
 	{
+		UE::FUsdStage& Stage = StageActor->GetOrOpenUsdStage();
 		if (!Stage)
 		{
 			return {};
@@ -735,15 +704,26 @@ namespace UsdUtils
 		{
 			const FTransactorRecordedEdits& Edits = EditStorage[EditIndex];
 
+			// Isolate the correct layer (empty string here means to stop isolating / don't isolate anything)
+			const FString CurrentIsolatedLayer = StageActor->GetIsolatedRootLayer();
+			if (CurrentIsolatedLayer != Edits.IsolatedLayerIdentifier)
+			{
+				UE::FSdfLayer LayerToIsolate = Edits.IsolatedLayerIdentifier.IsEmpty() ? UE::FSdfLayer{}
+																					   : UE::FSdfLayer::FindOrOpen(*Edits.IsolatedLayerIdentifier);
+
+				// Don't load here, as we'll get our assets, actors and components back from the UE transaction being
+				// undone/redone already
+				const bool bLoadUsdStage = false;
+				StageActor->IsolateLayer(LayerToIsolate, bLoadUsdStage);
+			}
+
 			if (Edits.EditTargetIdentifier != LastEditTargetIdentifier)
 			{
 #if USE_USD_SDK
 				UE::FSdfLayer EditTarget = UsdUtils::FindLayerForIdentifier(*Edits.EditTargetIdentifier, Stage);
 				if (!EditTarget)
 				{
-					UE_LOG(
-						LogUsd,
-						Warning,
+					USD_LOG_WARNING(
 						TEXT("Ignoring application of recorded USD stage changes as the edit target with identifier '%s' cannot be found or opened"),
 						*Edits.EditTargetIdentifier
 					)
@@ -768,10 +748,10 @@ namespace UsdUtils
 				{
 					for (const FTransactorObjectChange& PrimChange : Edit.ObjectChanges)
 					{
-						for (const FTransactorAttributeChange& AttributeChange : PrimChange.AttributeChanges)
+						for (const FTransactorAttributeChange& AttributeChange : PrimChange.FieldChanges)
 						{
 							ApplyStageMetadataChange(
-								AttributeChange.PropertyName,
+								AttributeChange.Field,
 								Direction == EApplicationDirection::Forward ? AttributeChange.NewValue : AttributeChange.OldValue,
 								Stage
 							);
@@ -782,7 +762,8 @@ namespace UsdUtils
 				{
 					for (const FTransactorObjectChange& PrimChange : Edit.ObjectChanges)
 					{
-						UE::FSdfPath PrimPath = UE::FSdfPath{*Edit.ObjectPath};
+						UE::FSdfPath UEObjectPath = UE::FSdfPath{*Edit.ObjectPath};
+						UE::FSdfPath PrimPath = UEObjectPath.GetAbsoluteRootOrPrimPath();
 						if (ApplyPrimChange(PrimPath, PrimChange, Stage, Direction))
 						{
 							// If we managed to apply a prim change, we know there aren't any other attribute changes in the same ObjectChange
@@ -806,23 +787,23 @@ namespace UsdUtils
 
 						if (PrimChange.Flags.bDidChangeAttributeTimeSamples)
 						{
-							for (const FTransactorAttributeChange& AttributeChange : PrimChange.AttributeChanges)
+							for (const FTransactorAttributeChange& AttributeChange : PrimChange.FieldChanges)
 							{
-								ApplyAttributeTimeSamples(AttributeChange, Prim);
+								ApplyAttributeTimeSamples(AttributeChange, UEObjectPath, Prim);
 							}
 						}
 						else
 						{
-							for (const FTransactorAttributeChange& AttributeChange : PrimChange.AttributeChanges)
+							for (const FTransactorAttributeChange& FieldChange : PrimChange.FieldChanges)
 							{
 								ApplyAttributeChange(
-									AttributeChange.PropertyName,
-									AttributeChange.Field,
-									AttributeChange.AttributeTypeName,
-									AttributeChange.bIsRelationship,
+									Prim,
+									UEObjectPath,
+									Edit.ObjectType,
+									FieldChange.Field,
+									FieldChange.AttributeTypeName,
 									bShouldRemove,
-									Direction == EApplicationDirection::Forward ? AttributeChange.NewValue : AttributeChange.OldValue,
-									Prim
+									Direction == EApplicationDirection::Forward ? FieldChange.NewValue : FieldChange.OldValue
 								);
 							}
 						}
@@ -985,13 +966,10 @@ namespace UsdUtils
 			// transaction buffer.
 			FScopedBlockNotices BlockNotices(StageActor->GetUsdListener());
 
-			UE::FUsdStage& Stage = StageActor->GetOrOpenUsdStage();
-
 			TSet<FString> PrimsChanged = UsdUtils::ApplyFieldMapToStage(	//
 				Values,
 				UsdUtils::EApplicationDirection::Reverse,
-				Stage,
-				StageActor->GetTime()
+				StageActor
 			);
 
 			// Partial rebuild of the info cache after we have undone the USD stage changes for this transaction
@@ -1049,14 +1027,13 @@ namespace UsdUtils
 				PrimsChanged = UsdUtils::ApplyFieldMapToStage(
 					ReceivedValuesBeforeUndo.GetValue(),
 					UsdUtils::EApplicationDirection::Reverse,
-					Stage,
-					StageActor->GetTime()
+					StageActor
 				);
 			}
 			else
 			{
 				// Just a common Redo operation or any other type of ConcertSync transaction, so just apply the new values
-				PrimsChanged = UsdUtils::ApplyFieldMapToStage(Values, UsdUtils::EApplicationDirection::Forward, Stage, StageActor->GetTime());
+				PrimsChanged = UsdUtils::ApplyFieldMapToStage(Values, UsdUtils::EApplicationDirection::Forward, StageActor);
 
 				// Partial rebuild of the info cache after we have redone the USD stage changes for this transaction
 				StageActor->RebuildInfoCacheFromStoredChanges();
@@ -1204,6 +1181,7 @@ void UUsdTransactor::Update(const UsdUtils::FObjectChangesByPath& NewInfoChanges
 
 	UsdUtils::FTransactorRecordedEdits NewEdits;
 	NewEdits.EditTargetIdentifier = EditTarget.GetIdentifier();
+	NewEdits.IsolatedLayerIdentifier = StageActorPtr->GetIsolatedRootLayer();
 
 	UsdUtils::ConvertFieldValueMap(NewInfoChanges, Stage, NewEdits);
 	UsdUtils::ConvertFieldValueMap(NewResyncChanges, Stage, NewEdits);

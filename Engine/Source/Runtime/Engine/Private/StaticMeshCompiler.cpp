@@ -18,6 +18,7 @@
 #include "Templates/GuardValueAccessors.h"
 #include "ProfilingDebugging/CountersTrace.h"
 #include "TextureCompiler.h"
+#include "StaticMeshResources.h"
 #include "ShaderCompiler.h"
 #include "ContentStreaming.h"
 #include "EngineUtils.h"
@@ -59,6 +60,13 @@ static TAutoConsoleVariable<bool> CVarAsyncStaticMeshDebugDraw(
 	TEXT("Any static meshes that were waited on due to being too close to the player will have their bounding box drawn in red for a couple of seconds."),
 	ECVF_Default);
 
+static bool GAsyncStaticMeshCompilationCancelable = true;
+static FAutoConsoleVariableRef CVarAsyncStaticMeshCompilationCancelable(
+	TEXT("Editor.AsyncStaticMeshCompilationCancelable"),
+	GAsyncStaticMeshCompilationCancelable,
+	TEXT("Whether or not to allow early cancelation of static meshes during async compilation."),
+	ECVF_Default);
+
 namespace StaticMeshCompilingManagerImpl
 {
 	static void EnsureInitializedCVars()
@@ -86,6 +94,53 @@ FStaticMeshCompilingManager::FStaticMeshCompilingManager()
 	PostReachabilityAnalysisHandle = FCoreUObjectDelegates::PostReachabilityAnalysis.AddRaw(this, &FStaticMeshCompilingManager::OnPostReachabilityAnalysis);
 }
 
+bool FStaticMeshCompilingManager::IsAsyncCompilationCancelable() const
+{
+	return GAsyncStaticMeshCompilationCancelable;
+}
+
+void FStaticMeshCompilingManager::MarkCompilationAsCanceled(TArrayView<UObject* const> InObjects)
+{
+	if (GetNumRemainingMeshes() && InObjects.Num())
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FStaticMeshCompilingManager::MarkCompilationAsCanceled);
+
+		TSet<UStaticMesh*> StaticMeshes;
+		for (UObject* Object : InObjects)
+		{
+			if (UStaticMesh* StaticMesh = Cast<UStaticMesh>(Object))
+			{
+				StaticMeshes.Add(StaticMesh);
+			}
+		}
+
+		if (StaticMeshes.Num())
+		{
+			auto CancelOrMarkCanceled = [&StaticMeshes](TSet<TWeakObjectPtr<UStaticMesh>>& Set)
+			{
+				for (auto Iterator = Set.CreateIterator(); Iterator; ++Iterator)
+				{
+					UStaticMesh* StaticMesh = Iterator->GetEvenIfUnreachable();
+					if (StaticMesh && StaticMeshes.Contains(StaticMesh))
+					{
+						UE_LOG(LogStaticMesh, Verbose, TEXT("Canceling static mesh %s async compilation as requested"), *StaticMesh->GetName());
+
+						// On success, we can remove them from the list right away.
+						// Otherwise, they are marked as canceled and will finish ASAP if the tasks support early cancellation.
+						if (StaticMesh->TryCancelAsyncTasks())
+						{
+							Iterator.RemoveCurrent();
+						}
+					}
+				}
+			};
+
+			CancelOrMarkCanceled(RegisteredStaticMesh);
+			CancelOrMarkCanceled(StaticMeshesWithPendingDependencies);
+		}
+	}
+}
+
 void FStaticMeshCompilingManager::OnPostReachabilityAnalysis()
 {
 	if (GetNumRemainingMeshes())
@@ -95,25 +150,34 @@ void FStaticMeshCompilingManager::OnPostReachabilityAnalysis()
 		TArray<UStaticMesh*> PendingStaticMeshes;
 		PendingStaticMeshes.Reserve(GetNumRemainingMeshes());
 
-		for (auto Iterator = RegisteredStaticMesh.CreateIterator(); Iterator; ++Iterator)
+		auto CancelOrCollectUnreachable = [&PendingStaticMeshes](TSet<TWeakObjectPtr<UStaticMesh>>& Set)
 		{
-			UStaticMesh* StaticMesh = Iterator->GetEvenIfUnreachable();
-			if (StaticMesh && StaticMesh->IsUnreachable())
+			for (auto Iterator = Set.CreateIterator(); Iterator; ++Iterator)
 			{
-				UE_LOG(LogStaticMesh, Verbose, TEXT("Cancelling static mesh %s async compilation because it's being garbage collected"), *StaticMesh->GetName());
+				UStaticMesh* StaticMesh = Iterator->GetEvenIfUnreachable();
+				if (StaticMesh && StaticMesh->IsUnreachable())
+				{
+					UE_LOG(LogStaticMesh, Verbose, TEXT("Cancelling static mesh %s async compilation because it's being garbage collected"), *StaticMesh->GetName());
 
-				if (StaticMesh->TryCancelAsyncTasks())
-				{
-					Iterator.RemoveCurrent();
-				}
-				else
-				{
-					PendingStaticMeshes.Add(StaticMesh);
+					if (StaticMesh->TryCancelAsyncTasks())
+					{
+						Iterator.RemoveCurrent();
+					}
+					else
+					{
+						PendingStaticMeshes.Add(StaticMesh);
+					}
 				}
 			}
-		}
+		};
 
-		FinishCompilation(PendingStaticMeshes);
+		CancelOrCollectUnreachable(RegisteredStaticMesh);
+		CancelOrCollectUnreachable(StaticMeshesWithPendingDependencies);
+
+		if (!PendingStaticMeshes.IsEmpty())
+		{
+			FinishCompilation(PendingStaticMeshes);
+		}
 	}
 }
 
@@ -179,19 +243,28 @@ void FStaticMeshCompilingManager::Shutdown()
 		TArray<UStaticMesh*> PendingStaticMeshes;
 		PendingStaticMeshes.Reserve(GetNumRemainingMeshes());
 
-		for (TWeakObjectPtr<UStaticMesh>& WeakStaticMesh : RegisteredStaticMesh)
+		auto CancelOrCollect = [&PendingStaticMeshes] (TSet<TWeakObjectPtr<UStaticMesh>>& Set)
 		{
-			if (WeakStaticMesh.IsValid())
+			for (TWeakObjectPtr<UStaticMesh>& WeakStaticMesh : Set)
 			{
-				UStaticMesh* StaticMesh = WeakStaticMesh.Get();
-				if (!StaticMesh->TryCancelAsyncTasks())
+				if (WeakStaticMesh.IsValid())
 				{
-					PendingStaticMeshes.Add(StaticMesh);
+					UStaticMesh* StaticMesh = WeakStaticMesh.Get();
+					if (!StaticMesh->TryCancelAsyncTasks())
+					{
+						PendingStaticMeshes.Add(StaticMesh);
+					}
 				}
 			}
-		}
+		};
 
-		FinishCompilation(PendingStaticMeshes);
+		CancelOrCollect(RegisteredStaticMesh);
+		CancelOrCollect(StaticMeshesWithPendingDependencies);
+
+		if (!PendingStaticMeshes.IsEmpty())
+		{
+			FinishCompilation(PendingStaticMeshes);
+		}
 	}
 
 	FCoreUObjectDelegates::PostReachabilityAnalysis.Remove(PostReachabilityAnalysisHandle);
@@ -236,6 +309,9 @@ void FStaticMeshCompilingManager::PostCompilation(TArrayView<UStaticMesh* const>
 		{
 			FAssetCompilingManager::Get().OnAssetPostCompileEvent().Broadcast(AssetsData);
 		}
+
+		// Schedule compilations that were dependent upon others
+		SchedulePendingCompilations();
 	}
 }
 
@@ -261,10 +337,42 @@ void FStaticMeshCompilingManager::PostCompilation(UStaticMesh* StaticMesh)
 			TUniquePtr<FStaticMeshAsyncBuildTask> LocalAsyncTask = MoveTemp(StaticMesh->AsyncTask);
 			LocalAsyncTask->EnsureCompletion();
 
-			// Do not do anything else if the staticmesh is being garbage collected
-			if (StaticMesh->IsUnreachable())
+			const bool bWasCanceled = 
+				LocalAsyncTask->GetTask().BuildContext.IsValid() ? LocalAsyncTask->GetTask().BuildContext->CancellationToken.IsCanceled() : false ||
+				LocalAsyncTask->GetTask().PostLoadContext.IsValid() ? LocalAsyncTask->GetTask().PostLoadContext->CancellationToken.IsCanceled() : false;
+
+			// if it has dependencies, remove it from each dependent's reverse lookup
+			for (UStaticMesh* Dependency : StaticMesh->GetCachedNaniteAssemblyReferences())
 			{
-				StaticMesh->ReleaseAsyncProperty();
+				if (Dependency)
+				{
+					if (TSet<TWeakObjectPtr<UStaticMesh>>* ReverseDeps = ReverseDependencyLookup.Find(Dependency))
+					{
+						ReverseDeps->Remove(StaticMesh);
+						if (ReverseDeps->IsEmpty())
+						{
+							ReverseDependencyLookup.Remove(Dependency);
+						}
+					}
+				}
+			}
+
+			// Do not do anything else if the staticmesh is being garbage collected or has been canceled
+			if (bWasCanceled || StaticMesh->IsUnreachable())
+			{
+				{
+					FStaticMeshAsyncBuildScope AsyncBuildScope(StaticMesh);
+					// Invalidate the render data to make sure nothing tries to access it as it might 
+					// be in an invalid state after cancelation.
+					StaticMesh->SetRenderData(nullptr);
+					StaticMesh->ReleaseAsyncProperty();
+				}
+
+				// Notify other systems that this static mesh has been canceled.
+				// This might be a redundant call but the first one might have raced with distance field and 
+				// mesh card tasks that can be added from worker threads.
+				FAssetCompilingManager::Get().MarkCompilationAsCanceled({ StaticMesh });
+
 				return;
 			}
 
@@ -294,6 +402,7 @@ void FStaticMeshCompilingManager::PostCompilation(UStaticMesh* StaticMesh)
 				StaticMesh->FinishBuildInternal(
 					ComponentsToUpdate,
 					LocalAsyncTask->GetTask().BuildContext->bHasRenderDataChanged,
+					LocalAsyncTask->GetTask().BuildContext->BuildParameters.bIgnoreBoundsDiff,
 					LocalAsyncTask->GetTask().BuildContext->bShouldComputeExtendedBounds
 				);
 
@@ -320,6 +429,51 @@ void FStaticMeshCompilingManager::PostCompilation(UStaticMesh* StaticMesh)
 	}
 }
 
+void FStaticMeshCompilingManager::SchedulePendingCompilations()
+{
+	TArray<UStaticMesh*> ReadyToSchedule;
+	for (auto It = StaticMeshesWithPendingDependencies.CreateIterator(); It; ++It)
+	{
+		if (UStaticMesh* StaticMesh = It->Get())
+		{
+			if (StaticMesh->HasAnyDependenciesCompiling())
+			{
+				continue;
+			}
+			ReadyToSchedule.Emplace(StaticMesh);
+		}
+		It.RemoveCurrent();
+	}
+
+	if (ReadyToSchedule.Num() == 0)
+	{
+		return;
+	}
+
+	for (UStaticMesh* StaticMesh : ReadyToSchedule)
+	{
+		// The mesh's task hasn't been kicked yet, so start it now
+		check(StaticMesh->AsyncTask != nullptr && StaticMesh->AsyncTask->IsIdle());
+		int64 BuildRequiredMemory = 0;
+		{
+			// Get access to source meshes without causing a stall here.
+			// NOTE: It's only safe to do this because we know the task has not been started
+			FStaticMeshAsyncBuildScope AsyncBuildScope(StaticMesh);
+			BuildRequiredMemory = StaticMesh->GetBuildRequiredMemoryEstimate();
+		}
+		StaticMesh->AsyncTask->StartBackgroundTask(
+			GetThreadPool(),
+			GetBasePriority(StaticMesh),
+			EQueuedWorkFlags::DoNotRunInsideBusyWait,
+			BuildRequiredMemory,
+			TEXT("StaticMesh")
+		);
+	}
+
+	// Add the static meshes that are now in progress
+	AddStaticMeshes(ReadyToSchedule);
+}
+
 bool FStaticMeshCompilingManager::IsAsyncCompilationAllowed(UStaticMesh* StaticMesh) const
 {
 	return IsAsyncStaticMeshCompilationEnabled();
@@ -333,7 +487,7 @@ FStaticMeshCompilingManager& FStaticMeshCompilingManager::Get()
 
 int32 FStaticMeshCompilingManager::GetNumRemainingMeshes() const
 {
-	return RegisteredStaticMesh.Num();
+	return RegisteredStaticMesh.Num() + StaticMeshesWithPendingDependencies.Num();
 }
 
 int32 FStaticMeshCompilingManager::GetNumRemainingAssets() const
@@ -359,31 +513,99 @@ void FStaticMeshCompilingManager::AddStaticMeshes(TArrayView<UStaticMesh* const>
 	TRACE_COUNTER_SET(QueuedStaticMeshCompilation, GetNumRemainingMeshes());
 }
 
-void FStaticMeshCompilingManager::FinishCompilation(TArrayView<UStaticMesh* const> InStaticMeshes)
+void FStaticMeshCompilingManager::AddStaticMeshesWithDependencies(TArrayView<UStaticMesh* const> InStaticMeshes)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(FStaticMeshCompilingManager::AddStaticMeshes)
+	check(IsInGameThread());
+
+	for (UStaticMesh* StaticMesh : InStaticMeshes)
+	{
+		for (UStaticMesh* Dependency : StaticMesh->GetCachedNaniteAssemblyReferences())
+		{
+			if (Dependency)
+			{
+				TSet<TWeakObjectPtr<UStaticMesh>>& ReverseLookupSet = ReverseDependencyLookup.FindOrAdd(Dependency);
+				ReverseLookupSet.Add(StaticMesh);
+			}
+		}
+
+		check(StaticMesh->AsyncTask != nullptr);
+		if (StaticMesh->AsyncTask->IsIdle())
+		{
+			// Async task couldn't be started yet, put it in the pending queue
+			StaticMeshesWithPendingDependencies.Emplace(StaticMesh);
+		}
+		else
+		{
+			RegisteredStaticMesh.Emplace(StaticMesh);
+		}
+	}
+
+	TRACE_COUNTER_SET(QueuedStaticMeshCompilation, GetNumRemainingMeshes());
+}
+
+void FStaticMeshCompilingManager::FinishCompilation(TArrayView<UStaticMesh* const> InStaticMeshes, const FFinishCompilationOptions& Options)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FStaticMeshCompilingManager::FinishCompilation);
 
 	// Allow calls from any thread if the meshes are already finished compiling.
-	if (Algo::NoneOf(InStaticMeshes, &UStaticMesh::IsCompiling))
+	if (!Options.bIncludeDependentMeshes && Algo::NoneOf(InStaticMeshes, &UStaticMesh::IsCompiling))
 	{
 		return;
 	}
 
 	check(IsInGameThread());
 
-	TArray<UStaticMesh*> PendingStaticMeshes;
+	TArray<UStaticMesh*> PendingStaticMeshes, NextPendingStaticMeshes;
 	PendingStaticMeshes.Reserve(InStaticMeshes.Num());
 
-	int32 StaticMeshIndex = 0;
-	for (UStaticMesh* StaticMesh : InStaticMeshes)
+	auto FilterIntoPendingLists =
+		[this, &PendingStaticMeshes, &NextPendingStaticMeshes, &Options] (TArrayView<UStaticMesh* const> Meshes)
 	{
-		if (RegisteredStaticMesh.Contains(StaticMesh))
-		{
-			PendingStaticMeshes.Emplace(StaticMesh);
-		}
-	}
+		PendingStaticMeshes.SetNum(0, EAllowShrinking::No);
+		NextPendingStaticMeshes.SetNum(0, EAllowShrinking::No);
 
-	if (PendingStaticMeshes.Num())
+		int32 StaticMeshIndex = 0;
+		for (UStaticMesh* StaticMesh : Meshes)
+		{
+			if (RegisteredStaticMesh.Contains(StaticMesh))
+			{
+				PendingStaticMeshes.AddUnique(StaticMesh);
+			}
+
+			if (StaticMeshesWithPendingDependencies.Contains(StaticMesh))
+			{
+				// Add it to the next wave of meshes to finish, add its dependencies to the pending list
+				NextPendingStaticMeshes.AddUnique(StaticMesh);
+				for (UStaticMesh* DependentMesh : StaticMesh->GetCachedNaniteAssemblyReferences())
+				{
+					if (RegisteredStaticMesh.Contains(DependentMesh))
+					{
+						PendingStaticMeshes.AddUnique(DependentMesh);
+					}
+				}
+			}
+
+			if (Options.bIncludeDependentMeshes)
+			{
+				// If we're stalling on the mesh compilation because we're about to edit the mesh, we have to stall on any
+				// compiling mesh that depends on us as well, to make sure we don't write to the mesh while it's being read
+				if (TSet<TWeakObjectPtr<UStaticMesh>>* ReverseLookup = ReverseDependencyLookup.Find(StaticMesh))
+				{
+					for (TWeakObjectPtr<UStaticMesh>& ReverseDependency : *ReverseLookup)
+					{
+						if (ReverseDependency.IsValid())
+						{
+							NextPendingStaticMeshes.AddUnique(ReverseDependency.Get());
+						}
+					}
+				}
+			}
+		}
+	};
+
+	FilterIntoPendingLists(InStaticMeshes);
+	while (PendingStaticMeshes.Num())
 	{
 		class FCompilableStaticMesh : public AsyncCompilationHelpers::TCompilableAsyncTask<FStaticMeshAsyncBuildTask>
 		{
@@ -418,7 +640,13 @@ void FStaticMeshCompilingManager::FinishCompilation(TArrayView<UStaticMesh* cons
 		);
 
 		PostCompilation(PendingStaticMeshes);
+
+		TArray<UStaticMesh*> Temp = MoveTemp(NextPendingStaticMeshes);
+		FilterIntoPendingLists(Temp);
 	}
+
+	// Sanity check - if no dependencies are pending, it should have already been put in the active list
+	check(NextPendingStaticMeshes.Num() == 0);
 }
 
 void FStaticMeshCompilingManager::FinishCompilationsForGame()
@@ -574,20 +802,30 @@ void FStaticMeshCompilingManager::FinishAllCompilation()
 	check(IsInGameThread());
 	TRACE_CPUPROFILER_EVENT_SCOPE(FStaticMeshCompilingManager::FinishAllCompilation)
 
-	if (GetNumRemainingMeshes())
+	int32 NumRemainingMeshes = GetNumRemainingMeshes();
+	if (NumRemainingMeshes)
 	{
 		TArray<UStaticMesh*> PendingStaticMeshes;
-		PendingStaticMeshes.Reserve(GetNumRemainingMeshes());
+		PendingStaticMeshes.Reserve(NumRemainingMeshes);
 
-		for (TWeakObjectPtr<UStaticMesh>& StaticMesh : RegisteredStaticMesh)
+		auto CollectAllValid = [&PendingStaticMeshes](TSet<TWeakObjectPtr<UStaticMesh>>& Set)
 		{
-			if (StaticMesh.IsValid())
+			for (TWeakObjectPtr<UStaticMesh>& StaticMesh : Set)
 			{
-				PendingStaticMeshes.Add(StaticMesh.Get());
+				if (StaticMesh.IsValid())
+				{
+					PendingStaticMeshes.Add(StaticMesh.Get());
+				}
 			}
-		}
+		};
 
-		FinishCompilation(PendingStaticMeshes);
+		CollectAllValid(RegisteredStaticMesh);
+		CollectAllValid(StaticMeshesWithPendingDependencies);
+
+		if (!PendingStaticMeshes.IsEmpty())
+		{
+			FinishCompilation(PendingStaticMeshes);
+		}
 	}
 }
 
@@ -747,7 +985,10 @@ void FStaticMeshCompilingManager::ProcessStaticMeshes(bool bLimitExecutionTime, 
 
 			RegisteredStaticMesh = MoveTemp(StaticMeshesToPostpone);
 
-			PostCompilation(ProcessedStaticMeshes);
+			if (ProcessedStaticMeshes.Num())
+			{
+				PostCompilation(ProcessedStaticMeshes);
+			}
 		}
 	}
 }

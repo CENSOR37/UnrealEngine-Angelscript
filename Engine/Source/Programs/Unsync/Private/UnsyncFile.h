@@ -15,6 +15,8 @@ namespace unsync {
 
 extern bool GForceBufferedFiles;
 
+static constexpr uint32 MAX_IO_PIPELINE_DEPTH = 16;
+
 enum class EFileMode : uint32 {
 	None	   = 0,
 
@@ -27,10 +29,10 @@ enum class EFileMode : uint32 {
 	IgnoreDryRun = 1 << 4,	// allow write operations even in dry run mode
 
 	// Commonly used mode combinations
-	ReadOnly		   = Read,
-	ReadOnlyUnbuffered = Read | Unbuffered,
-	CreateReadWrite	   = Read | Write | Create,
-	CreateWriteOnly	   = Write | Create,
+	ReadOnly				  = Read,
+	ReadOnlyUnbuffered		  = Read | Unbuffered,
+	CreateReadWrite			  = Read | Write | Create,
+	CreateWriteOnly			  = Write | Create,
 
 	// Masks
 	CommonModeMask	 = Create | Read | Write | Unbuffered,
@@ -90,6 +92,12 @@ struct FIOBuffer
 		return DataSize;
 	}
 
+	uint64 GetMemorySize() const
+	{
+		UNSYNC_ASSERT(Canary == CANARY);
+		return MemorySize;
+	}
+
 	void Clear();
 
 	void SetDataRange(uint64 Offset, uint64 Size)
@@ -130,31 +138,39 @@ using IOCallback = std::function<void(FIOBuffer Buffer, uint64 SourceOffset, uin
 struct FIOBase
 {
 	virtual ~FIOBase()		  = default;
-	virtual void   FlushAll() = 0;
-	virtual void   FlushOne() = 0;
 	virtual uint64 GetSize()  = 0;
 	virtual bool   IsValid()  = 0;
 	virtual void   Close()	  = 0;
 	virtual int32  GetError() = 0;
 };
 
+struct FAsyncReader
+{
+	virtual ~FAsyncReader()																			   = default;
+	virtual uint64 GetSize()																		   = 0;
+	virtual bool   IsValid()																		   = 0;
+	virtual bool   EnqueueRead(uint64 SourceOffset, uint64 Size, uint64 UserData, IOCallback Callback) = 0; // NOT thread-safe
+	virtual void   Flush()																			   = 0; // NOT thread-safe
+};
+
 struct FIOReader : virtual FIOBase
 {
 	virtual uint64 Read(void* Dest, uint64 SourceOffset, uint64 Size) = 0;
-	virtual bool   ReadAsync(uint64 SourceOffset, uint64 Size, uint64 UserData, IOCallback Callback)
-	{
-		if (Size != 0)
-		{
-			FIOBuffer Buffer   = FIOBuffer::Alloc(Size, L"FIOReader::ReadAsync");
-			uint64	  ReadSize = Read(Buffer.GetData(), SourceOffset, Size);
-			Callback(std::move(Buffer), SourceOffset, ReadSize, UserData);
-			return true;
-		}
-		else
-		{
-			return false;
-		}
-	}
+
+	virtual std::unique_ptr<FAsyncReader> CreateAsyncReader(uint32 MaxPipelineDepth = MAX_IO_PIPELINE_DEPTH);
+};
+
+struct FDummyAsyncReader final : FAsyncReader
+{
+	FDummyAsyncReader(FIOReader& InReader);
+
+	virtual uint64 GetSize() override { return Inner.GetSize(); }
+	virtual bool   IsValid() override { return Inner.IsValid(); }
+	virtual bool   EnqueueRead(uint64 SourceOffset, uint64 Size, uint64 UserData, IOCallback Callback) override;
+	virtual void   Flush() override {};
+
+private:
+	FIOReader& Inner;
 };
 
 struct FIOWriter : virtual FIOBase
@@ -169,20 +185,20 @@ struct FIOReaderWriter : FIOReader, FIOWriter
 #if UNSYNC_PLATFORM_WINDOWS
 struct FWindowsFile : FIOReaderWriter
 {
+	friend struct FWindowsAsyncFileReader;
+
 	FWindowsFile(const FPath& Filename, EFileMode Mode = EFileMode::ReadOnly, uint64 InSize = 0);
 	~FWindowsFile();
 
 	// IOBase
-	virtual void   FlushAll() override;
-	virtual void   FlushOne() override;
 	virtual uint64 GetSize() override { return FileSize; }
 	virtual bool   IsValid() override;
 	virtual void   Close() override;
 	virtual int32  GetError() override { return LastError; }
 
 	// IORead
-	virtual uint64 Read(void* Dest, uint64 SourceOffset, uint64 ReadSize) override;
-	virtual bool   ReadAsync(uint64 SourceOffset, uint64 Size, uint64 UserData, IOCallback Callback) override;
+	virtual uint64						  Read(void* Dest, uint64 SourceOffset, uint64 ReadSize) override;
+	virtual std::unique_ptr<FAsyncReader> CreateAsyncReader(uint32 MaxPipelineDepth = MAX_IO_PIPELINE_DEPTH) override;
 
 	// IOWrite
 	virtual uint64 Write(const void* InData, uint64 DestOffset, uint64 WriteSize) override;
@@ -191,20 +207,6 @@ struct FWindowsFile : FIOReaderWriter
 	HANDLE FileHandle = INVALID_HANDLE_VALUE;
 	int32  LastError  = 0;
 
-	static constexpr uint32 NUM_QUEUES					 = 16;
-	HANDLE					OverlappedEvents[NUM_QUEUES] = {};
-	struct Command
-	{
-		OVERLAPPED Overlapped	= {};
-		uint64	   SourceOffset = 0;
-		uint64	   ReadSize		= 0;
-		uint64	   UserData		= 0;
-		bool	   bActive		= false;
-		FIOBuffer  Buffer;
-		IOCallback Callback = {};
-	};
-	Command Commands[NUM_QUEUES] = {};
-
 	FPath Filename;
 
 	static constexpr uint32 UNBUFFERED_READ_ALIGNMENT = 4096;
@@ -212,14 +214,17 @@ struct FWindowsFile : FIOReaderWriter
 private:
 
 	// All internal methods expect the Mutex to be locked
-	void   InternalFlushAll();
-	uint32 CompleteReadCommand(Command& Cmd);
 	bool   OpenFileHandle(EFileMode InMode);
 
 private:
 	EFileMode Mode;
 
 	std::mutex Mutex;
+
+	void								  FlushAsyncReaders();
+	void								  AddAsyncReader(FWindowsAsyncFileReader* Reader);
+	void								  RemoveAsyncReader(FWindowsAsyncFileReader* Reader);
+	std::vector<FWindowsAsyncFileReader*> AsyncReaders;
 };
 using FNativeFile = FWindowsFile;
 #endif	// UNSYNC_PLATFORM_WINDOWS
@@ -231,8 +236,6 @@ struct FUnixFile : FIOReaderWriter
 	~FUnixFile();
 
 	// IOBase
-	virtual void   FlushAll() override;
-	virtual void   FlushOne() override;
 	virtual uint64 GetSize() override { return FileSize; }
 	virtual bool   IsValid() override { return FileHandle != nullptr; }
 	virtual void   Close() override;
@@ -240,7 +243,6 @@ struct FUnixFile : FIOReaderWriter
 
 	// IORead
 	virtual uint64 Read(void* Dest, uint64 SourceOffset, uint64 ReadSize) override;
-	virtual bool   ReadAsync(uint64 SourceOffset, uint64 ReadSize, uint64 UserData, IOCallback Callback) override;
 
 	// IOWrite
 	virtual uint64 Write(const void* Indata, uint64 DestOffset, uint64 WriteSize) override;
@@ -295,8 +297,6 @@ struct FMemReader : FIOReader
 	FMemReader(const uint8* InData, uint64 InDataSize);
 
 	// IOBase
-	virtual void   FlushAll() override {}
-	virtual void   FlushOne() override {}
 	virtual uint64 GetSize() override { return Size; }
 	virtual bool   IsValid() override { return Data != nullptr; }
 	virtual void   Close() override
@@ -354,11 +354,9 @@ struct FNullReaderWriter : FIOReaderWriter
 	explicit FNullReaderWriter(FInvalid) : DataSize(0), bValid(false) {}
 
 	// IOBase
-	virtual void   FlushAll() override{};
-	virtual void   FlushOne() override{};
 	virtual uint64 GetSize() override { return DataSize; }
 	virtual bool   IsValid() override { return bValid; }
-	virtual void   Close() override{};
+	virtual void   Close() override {};
 	virtual int32  GetError() override { return 0; }
 
 	// IORead
@@ -366,13 +364,6 @@ struct FNullReaderWriter : FIOReaderWriter
 	{
 		memset(Dest, 0, ReadSize);
 		return ReadSize;
-	}
-	virtual bool ReadAsync(uint64 SourceOffset, uint64 Size, uint64 UserData, IOCallback Callback) override
-	{
-		FIOBuffer Buffer   = FIOBuffer::Alloc(Size, L"NullReaderWriter::ReadAsync");
-		uint64	  ReadSize = Read(Buffer.GetData(), SourceOffset, Size);
-		Callback(std::move(Buffer), SourceOffset, ReadSize, UserData);
-		return true;
 	}
 
 	// IOWrite
@@ -389,8 +380,6 @@ struct FDeferredOpenReader : FIOReader
 	FDeferredOpenReader(FOpenCallback InOpenCallback) : OpenCallback(InOpenCallback) {}
 
 	// IOBase
-	virtual void   FlushAll() override { GetOrOpenInner()->FlushAll(); }
-	virtual void   FlushOne() override { GetOrOpenInner()->FlushOne(); }
 	virtual uint64 GetSize() override { return GetOrOpenInner()->GetSize(); }
 	virtual bool   IsValid() override { return GetOrOpenInner()->IsValid(); }
 	virtual void   Close() override { if (Inner) { Inner->Close(); } }
@@ -401,9 +390,9 @@ struct FDeferredOpenReader : FIOReader
 	{
 		return GetOrOpenInner()->Read(Dest, SourceOffset, ReadSize);
 	}
-	virtual bool ReadAsync(uint64 SourceOffset, uint64 Size, uint64 UserData, IOCallback Callback) override
+	virtual std::unique_ptr<FAsyncReader> CreateAsyncReader(uint32 MaxPipelineDepth = MAX_IO_PIPELINE_DEPTH) override
 	{
-		return GetOrOpenInner()->ReadAsync(SourceOffset, Size, UserData, Callback);
+		return GetOrOpenInner()->CreateAsyncReader(MaxPipelineDepth);
 	}
 
 	FIOReader* GetOrOpenInner()
@@ -460,11 +449,12 @@ bool	WriteBufferToFile(const FPath& Filename, const std::string& Buffer, EFileMo
 
 struct FFileAttributes
 {
-	uint64 Mtime	  = 0;	// Windows file time (100ns ticks since 1601-01-01T00:00:00Z)
-	uint64 Size		  = 0;
-	bool   bDirectory = false;
-	bool   bValid	  = false;
-	bool   bReadOnly  = false;
+	uint64 Mtime	     = 0;	// Windows file time (100ns ticks since 1601-01-01T00:00:00Z)
+	uint64 Size		     = 0;
+	bool   bDirectory    = false;
+	bool   bValid	     = false;
+	bool   bReadOnly     = false;
+	bool   bIsExecutable = false;
 };
 
 struct FFileAttributeCache
@@ -477,7 +467,17 @@ struct FFileAttributeCache
 inline bool
 IsReadOnly(std::filesystem::perms Perms)
 {
-	return (Perms & std::filesystem::perms::owner_write) == std::filesystem::perms::none;
+	return ((Perms & std::filesystem::perms::owner_write)  == std::filesystem::perms::none) &&
+		   ((Perms & std::filesystem::perms::group_write)  == std::filesystem::perms::none) &&
+		   ((Perms & std::filesystem::perms::others_write) == std::filesystem::perms::none);
+}
+
+inline bool
+IsExecutable(std::filesystem::perms Perms)
+{
+	return ((Perms & std::filesystem::perms::owner_exec)  != std::filesystem::perms::none) ||
+           ((Perms & std::filesystem::perms::group_exec)  != std::filesystem::perms::none) ||
+           ((Perms & std::filesystem::perms::others_exec) != std::filesystem::perms::none);
 }
 
 uint64 BlockingReadLarge(FIOReader& Reader, uint64 Offset, uint64 Size, uint8* OutputBuffer, uint64 OutputBufferSize);
@@ -487,6 +487,7 @@ FFileAttributes GetCachedFileAttrib(const FPath& Path, FFileAttributeCache& Attr
 
 bool			SetFileMtime(const FPath& Path, uint64 Mtime, bool bAllowInDryRun = false);
 bool			SetFileReadOnly(const FPath& Path, bool ReadOnly);
+bool            SetFileExecutable(const FPath& Path,  bool Executable);
 bool			IsDirectory(const FPath& Path);
 bool			PathExists(const FPath& Path);
 bool			PathExists(const FPath& Path, std::error_code& OutErrorCode);
@@ -516,6 +517,7 @@ std::filesystem::directory_iterator DirectoryScan(const FPath& Path);
 
 uint64 ToWindowsFileTime(const std::filesystem::file_time_type& T);
 std::filesystem::file_time_type FromWindowsFileTime(uint64 Ticks);
+std::chrono::system_clock::time_point SystemTimeFromFileTime(std::filesystem::file_time_type FileTime);
 
 struct FSyncFilter;
 FFileAttributeCache CreateFileAttributeCache(const FPath& Root, const FSyncFilter* SyncFilter = nullptr);
@@ -528,5 +530,8 @@ FPath MakeExtendedAbsolutePath(const FPath& InAbsolutePath);
 // Removes `\\?\` or `\\?\UNC\` prefix from a given path.
 // Returns original path on non-Windows.
 FPath RemoveExtendedPathPrefix(const FPath& InPath);
+
+using FPathFilterCallback = std::function<bool(const FPath& Path)>;
+void DeleteOldFilesInDirectory(const FPath& Path, uint32 MaxFilesToKeep, bool bAllowInDryRun = false, const FPathFilterCallback& Filter = {});
 
 }  // namespace unsync

@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "USDInfoCache.h"
+#include "Objects/USDInfoCache.h"
 #include "USDInfoCacheObject.h"
 #include "USDLevelSequenceHelper.h"
 #include "USDListener.h"
@@ -25,6 +25,7 @@ class UUsdAssetCache3;
 class UUsdPrimTwin;
 class UUsdTransactor;
 enum class EMovieSceneDataChangeType;
+enum class EUsdCollisionType : uint8;
 struct FUsdSchemaTranslationContext;
 namespace UE
 {
@@ -62,10 +63,21 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "USD")
 	TObjectPtr<UUsdAssetCache3> AssetCache;
 
-	UPROPERTY()
+	/**
+	 * 'Transient' as this shouldn't be saved and should be zero'd when loading (i.e. each stage actor should always have
+	 * a unique instance).
+	 *
+	 * 'Instanced' or else even though this is created as a DefaultSubObject the engine will still share the same object
+	 * between different stage actors in some scenarios (e.g. spawnables going into PIE), which we absolutely never want.
+	 *
+	 * In addition, we manually serialize this, PrimLinkCache and RootUsdTwin when going into PIE via ::Serialize
+	 * (as opposed to letting the engine leave us with reset property values), as we won't LoadUsdStage() when
+	 * duplicating for PIE, given that the engine will already duplicate our actor/component spawns anyway
+	 */
+	UPROPERTY(Transient, Instanced)
 	TObjectPtr<UUsdInfoCache> UsdInfoCache;
 
-	UPROPERTY()
+	UPROPERTY(Transient, Instanced)
 	TObjectPtr<UUsdPrimLinkCache> PrimLinkCache;
 
 	UPROPERTY()
@@ -145,6 +157,10 @@ public:
 	// Describes what to add to the root bone animation within generated AnimSequences, if anything
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "USD", config)
 	EUsdRootMotionHandling RootMotionHandling;
+
+	// What type of collision to use for static meshes generated from Prims that don't have physics schemas applied
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "USD", config)
+	EUsdCollisionType FallbackCollisionType;
 
 	/**
 	 * Subdivision level to use for all subdivision meshes on the opened stage. 0 means "don't subdivide".
@@ -236,6 +252,9 @@ public:
 	USDSTAGE_API void SetRootMotionHandling(EUsdRootMotionHandling NewHandlingStrategy);
 
 	UFUNCTION(BlueprintCallable, Category = "USD", meta = (CallInEditor = "true"))
+	USDSTAGE_API void SetFallbackCollisionType(EUsdCollisionType NewCollisionType);
+
+	UFUNCTION(BlueprintCallable, Category = "USD", meta = (CallInEditor = "true"))
 	USDSTAGE_API void SetSubdivisionLevel(int32 NewLevel);
 
 	UFUNCTION(BlueprintCallable, Category = "USD|Metadata", meta = (CallInEditor = "true"))
@@ -260,7 +279,7 @@ public:
 	USDSTAGE_API void SetTime(float InTime);
 
 	UFUNCTION(BlueprintCallable, Category = "USD", meta = (CallInEditor = "true"))
-	USDSTAGE_API ULevelSequence* GetLevelSequence();
+	USDSTAGE_API ULevelSequence* GetLevelSequence() const;
 
 	/**
 	 * Gets the transient component that was generated for a prim with a given prim path.
@@ -329,14 +348,18 @@ public:
 
 	USDSTAGE_API void SetUsdStage(const UE::FUsdStage& NewStage);
 
-	// Enters isolated mode by creating a new USD Stage using the provided layer as its root
-	USDSTAGE_API void IsolateLayer(const UE::FSdfLayer& Layer);
+	/**
+	 * Enters isolated mode by creating a new USD Stage using the provided layer as its root.
+	 * @param bLoadUsdStage - Whether to load assets, actors and components from the isolated stage
+	 */
+	USDSTAGE_API void IsolateLayer(const UE::FSdfLayer& Layer, bool bLoadUsdStage = true);
 
 	UE_DEPRECATED(5.5, "This function has been renamed into 'RegenerateLevelSequence', which better describes what it does")
 	USDSTAGE_API void ReloadAnimations();
 
-	// Creates new ULevelSequence assets for the root layer and sublayers
-	USDSTAGE_API void RegenerateLevelSequence();
+	// Creates new ULevelSequence assets for the root layer and sublayers.
+	// If we already had a previous LevelSequence opened, we will close its Sequencer and return true
+	USDSTAGE_API bool RegenerateLevelSequence();
 
 	/**
 	 * Fills in the current LevelSequences with animations for the prims of the opened stage.
@@ -345,6 +368,8 @@ public:
 	 * current LevelSequence, adding/removing tracks and bindings as needed.
 	 */
 	USDSTAGE_API void RepopulateLevelSequence();
+
+	USDSTAGE_API void OpenLevelSequence();
 
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	UE_DEPRECATED(5.5, "The FUsdInfoCache struct is deprecated in favor of the UUsdInfoCache and UUsdPrimLinkCache, referenced via UPROPERTYs")
@@ -470,18 +495,20 @@ protected:
 	UPROPERTY(VisibleAnywhere, Category = "USD", Transient)
 	TObjectPtr<ULevelSequence> LevelSequence;
 
-	// Note: This cannot be instanced: Read the comment in the constructor
-	UPROPERTY(Transient)
+	/*
+	 * c.f. UsdInfoCache UPROPERTY for property flag reasoning.
+	 */
+	UPROPERTY(Transient, Instanced)
 	TObjectPtr<UUsdPrimTwin> RootUsdTwin;
+
+	UPROPERTY(Transient, Instanced)
+	TObjectPtr<UUsdTransactor> Transactor;
 
 	UPROPERTY(Transient)
 	TSet<FString> PrimsToAnimate;
 
 	UPROPERTY(Transient)
 	TMap<TObjectPtr<UObject>, FString> ObjectsToWatch;
-
-	UPROPERTY(Transient)
-	TObjectPtr<UUsdTransactor> Transactor;
 
 	/**
 	 * USD can emit multiple notices within the same UE transaction. We accumulate these in here, and respond

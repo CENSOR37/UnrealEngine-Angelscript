@@ -15,20 +15,21 @@ namespace Chaos
 		/**
 		 * Runs the solvers for a set of constraints belonging to a JointConstraints container.
 		 * 
-		 * For the main scene, each IslandGroup owns a FPBDJointContainerSolver and the list of constraints to be solved
-		 * and the order in which they are solved is determined by the constraint graph.
+		 * For the main scene, each IslandGroup owns two TPBDJointContainerSolvers (one for linear and one for nonlinear) and the list of constraints to be solved
+		 * and the order in which they are solved is determined by the constraint graph. The two TPBDJointContainerSolvers are grouped under struct FPBDJointCombinedConstraints.
 		 * 
-		 * For RBAN, there is one FPBDJointContainerSolver that solves all joints in the simulation in the order that
+		 * For RBAN, there is one FPBDJointCombinedConstraints with two TPBDJointContainerSolvers (linear & nonlinear) that solves all joints in the simulation in the order that
 		 * they occur in the container.
 		*/
-		class FPBDJointContainerSolver : public FConstraintContainerSolver
+		template <typename JointSolverType>
+		class TPBDJointContainerSolver : public FConstraintContainerSolver
 		{
 		public:
-			FPBDJointContainerSolver(FPBDJointConstraints& InConstraintContainer, const int32 InPriority);
-			~FPBDJointContainerSolver();
+			TPBDJointContainerSolver(FPBDJointConstraints& InConstraintContainer, const int32 InPriority);
+			~TPBDJointContainerSolver();
 
 			// FConstraintContainerSolver impl
-			virtual int32 GetNumConstraints() const override final { return ContainerConstraintIndices.Num(); }
+			virtual int32 GetNumConstraints() const override final { return ContainerIndices.Num();}
 			virtual void Reset(const int32 InMaxCollisions) override final;
 			virtual void AddConstraints() override final;
 			virtual void AddConstraints(const TArrayView<Private::FPBDIslandConstraint*>& IslandConstraints) override final;
@@ -43,9 +44,8 @@ namespace Chaos
 
 			FPBDJointConstraints& GetContainer() const { return ConstraintContainer; }
 			const FPBDJointSolverSettings& GetSettings() const { return ConstraintContainer.GetSettings(); }
-			const FPBDJointSettings& GetConstraintSettings(const int32 InConstraintIndex) const { return ConstraintContainer.GetConstraintSettings(ContainerConstraintIndices[InConstraintIndex]); }
-			int32 GetContainerConstraintIndex(const int32 InConstraintIndex) const { return ContainerConstraintIndices[InConstraintIndex]; }
-
+			const FPBDJointSettings& GetConstraintSettings(const int32 InConstraintIndex) const { return ConstraintContainer.GetConstraintSettings(ContainerIndices[InConstraintIndex]);}
+			int32 GetContainerConstraintIndex(const int32 InConstraintIndex) const { return ContainerIndices[InConstraintIndex];}
 		private:
 			bool UseLinearSolver() const;
 			void AddConstraint(const int32 InContainerConstraintIndex);
@@ -55,13 +55,11 @@ namespace Chaos
 
 			FPBDJointConstraints& ConstraintContainer;
 
-			// Index remapping from internal index [0,NumToSolve) to index in the joint container [0,NumJointsInWorld)
-			TArray<int32> ContainerConstraintIndices;
+			TArray<JointSolverType> ConstraintSolvers;
 
-			// The linear and non-linear joint solvers. One for each joint we wish to solve in the order that they are solved
-			TArray<FPBDJointCachedSolver> LinearConstraintSolvers;
-			TArray<FPBDJointSolver> NonLinearConstraintSolvers;
+			// Index remapping from respective internal index of each array to index in the joint container [0,NumJointsInWorld)
+			TArray<int32> ContainerIndices;
 		};
-
+		
 	}
 }

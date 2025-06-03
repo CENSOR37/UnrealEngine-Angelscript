@@ -19,5 +19,11 @@ namespace SceneOutliner
 		static TSharedPtr<SWidget> GetClassHyperlink(UObject* InObject);
 		
 		static void PopulateExtraSearchStrings(const ISceneOutlinerTreeItem& TreeItem, TArray< FString >& OutSearchStrings);
+
+		static bool ValidateFolderName(const FFolder& InFolder, UWorld* World, const FText& InLabel, FText& OutErrorMessage);
+
+		static void RenameFolder(const FFolder& InFolder, const FText& NewFolderName, UWorld* World);
+		
+		static bool IsFolderCurrent(const FFolder& InFolder, UWorld* World);
 	};
 };

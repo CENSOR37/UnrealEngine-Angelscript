@@ -35,6 +35,8 @@ namespace ECompilationResult
 		RulesError = 8,
 		/** Compilation failed due to invalid action graph */
 		ActionGraphInvalid = 9,
+		/** Another instance of UBT was already running */
+		ConflictingInstance = 10,
 		/** Compilation is not supported in the current build */
 		Unsupported,
 		/** Unknown error */
@@ -44,7 +46,7 @@ namespace ECompilationResult
 	/**
 	* Converts ECompilationResult enum to string.
 	*/
-	static FORCEINLINE const TCHAR* ToString(ECompilationResult::Type Result)
+	inline const TCHAR* ToString(ECompilationResult::Type Result)
 	{
 		switch (Result)
 		{
@@ -75,7 +77,7 @@ namespace ECompilationResult
 	/**
 	* Returns false if the provided Result is either UpToDate or Succeeded.
 	*/
-	static FORCEINLINE bool Failed(ECompilationResult::Type Result)
+	inline bool Failed(ECompilationResult::Type Result)
 	{
 		return !(Result == ECompilationResult::Succeeded || Result == ECompilationResult::UpToDate);
 	}

@@ -111,7 +111,7 @@ namespace HordeAgent.Services
 
 			// Print the server info
 			ServerProfile serverProfile = currentSettings.GetCurrentServerProfile();
-			logger.LogInformation("Server: {Server}", serverProfile.Url);
+			logger.LogInformation("Server URL: {Server} Profile: {ProfileName}", serverProfile.Url, serverProfile.Name);
 
 			// Show the worker capabilities
 			RpcAgentCapabilities capabilities = await capabilitiesService.GetCapabilitiesAsync(workingDir);
@@ -157,7 +157,7 @@ namespace HordeAgent.Services
 			{
 				statusService.SetDescription(AgentStatusMessage.WaitingForEnrollment);
 
-				registrationInfo = await RegisterAgentAsync(grpcService, currentSettings, capabilities, logger, cancellationToken);
+				registrationInfo = await RegisterAgentAsync(hordeClientFactory, currentSettings, capabilities, logger, cancellationToken);
 				registrationList.Entries.Add(registrationInfo);
 
 				await WriteRegistrationListAsync(registrationFile, registrationList, cancellationToken);
@@ -167,12 +167,17 @@ namespace HordeAgent.Services
 			{
 				logger.LogInformation("Cached server <-> agent registration info loaded from {File}. AgentId={AgentId}", registrationFile, registrationInfo.Id);
 			}
+			
+			// Try using the token returned from agent registration.
+			// For a pre-shared token, this new registration token is to be used (dedicated agent)
+			// A workstation agent never receives a registration as it will always authenticate as the current user
+			string? accessToken = !String.IsNullOrEmpty(registrationInfo.Token) ? registrationInfo.Token : serverProfile.GetAuthToken();
 
 			// Create the session
 			statusService.SetDescription(AgentStatusMessage.ConnectingToServer);
 
 			RpcCreateSessionResponse createSessionResponse;
-			await using (HordeClient sessionClient = hordeClientFactory.Create(accessToken: registrationInfo.Token))
+			await using (HordeClient sessionClient = hordeClientFactory.Create(accessToken: accessToken))
 			{
 				HordeRpc.HordeRpcClient rpcClient = await sessionClient.CreateGrpcClientAsync<HordeRpc.HordeRpcClient>(cancellationToken);
 
@@ -255,20 +260,18 @@ namespace HordeAgent.Services
 			await FileReference.WriteAllBytesAsync(settingsFile, data, cancellationToken);
 		}
 
-		static async Task<AgentRegistration> RegisterAgentAsync(GrpcService grpcService, AgentSettings agentSettings, RpcAgentCapabilities capabilities, ILogger logger, CancellationToken cancellationToken)
+		static async Task<AgentRegistration> RegisterAgentAsync(HordeClientFactory hordeClientFactory, AgentSettings agentSettings, RpcAgentCapabilities capabilities, ILogger logger, CancellationToken cancellationToken)
 		{
 			ServerProfile serverProfile = agentSettings.GetCurrentServerProfile();
-			using GrpcChannel grpcChannel = await grpcService.CreateGrpcChannelAsync(serverProfile.Token, cancellationToken);
+			await using HordeClient sessionClient = hordeClientFactory.Create(accessToken: serverProfile.GetAuthToken());
+			using GrpcChannel grpcChannel = await sessionClient.CreateGrpcChannelAsync(cancellationToken);
 
-			if (!String.IsNullOrEmpty(serverProfile.Token))
+			if (!String.IsNullOrEmpty(serverProfile.Token) || serverProfile.UseInteractiveAuth)
 			{
-				logger.LogInformation("Registering agent directly...");
-				HordeRpc.HordeRpcClient rpcClient = new HordeRpc.HordeRpcClient(grpcChannel);
+				logger.LogInformation("Registering agent...");
+				HordeRpc.HordeRpcClient rpcClient = new (grpcChannel);
 
-				RpcCreateAgentRequest createAgentRequest = new RpcCreateAgentRequest();
-				createAgentRequest.Name = agentSettings.GetAgentName();
-				createAgentRequest.Ephemeral = agentSettings.Ephemeral;
-
+				RpcCreateAgentRequest createAgentRequest = new() { Name = agentSettings.GetAgentName(), Ephemeral = agentSettings.Ephemeral, Mode = agentSettings.GetMode() };
 				RpcCreateAgentResponse createAgentResponse = await rpcClient.CreateAgentAsync(createAgentRequest, null, null, cancellationToken);
 				return new AgentRegistration(serverProfile.Url, createAgentResponse.Id, createAgentResponse.Token);
 			}

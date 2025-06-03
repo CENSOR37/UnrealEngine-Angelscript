@@ -333,9 +333,16 @@ void UChooserTable::PostEditChangeProperty(FPropertyChangedEvent& PropertyChange
 	}
 }
 
+void UChooserTable::AddRecentContextObject(const FString& ObjectName) const
+{
+	FScopeLock Lock(&DebugLock);
+	RecentContextObjects.AddUnique(ObjectName);
+}
+
 void UChooserTable::IterateRecentContextObjects(TFunction<void(const FString&)> Callback) const
 {
 	FScopeLock Lock(&DebugLock);
+	RecentContextObjects.StableSort();
 	for (const FString& ObjectName : RecentContextObjects)
 	{
 		Callback(ObjectName);
@@ -344,8 +351,6 @@ void UChooserTable::IterateRecentContextObjects(TFunction<void(const FString&)> 
 
 void UChooserTable::UpdateDebugging(FChooserEvaluationContext& Context) const
 {
-	FScopeLock Lock(&DebugLock);
-
 	const UChooserTable* RootTable = GetRootChooser();
 
 	for (const FStructView& Param : Context.Params)
@@ -398,6 +403,15 @@ bool UChooserTable::ResultAssetFilter(const FAssetData& AssetData)
 }
 
 FObjectChooserBase::EIteratorStatus UChooserTable::EvaluateChooser(FChooserEvaluationContext& Context, const UChooserTable* Chooser, FObjectChooserBase::FObjectChooserIteratorCallback Callback)
+{
+	return EvaluateChooser(Context, Chooser, FObjectChooserBase::FObjectChooserSoftObjectIteratorCallback::CreateLambda([Callback](const TSoftObjectPtr<UObject>& ObjectPtr)
+	{
+		return Callback.Execute(ObjectPtr.Get());
+	}));
+}
+
+FObjectChooserBase::EIteratorStatus UChooserTable::EvaluateChooser(FChooserEvaluationContext& Context, const UChooserTable* Chooser,
+	FObjectChooserBase::FObjectChooserSoftObjectIteratorCallback Callback)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(EvaluateChooser);
 
@@ -607,6 +621,15 @@ FObjectChooserBase::EIteratorStatus UChooserTable::IterateChooser(const UChooser
 	return FObjectChooserBase::EIteratorStatus::Continue;
 }
 
+void FEvaluateChooser::ChooseObject(FChooserEvaluationContext& Context, TSoftObjectPtr<UObject>& Result) const
+{
+    UChooserTable::EvaluateChooser(Context, Chooser, FObjectChooserSoftObjectIteratorCallback::CreateLambda([&Result](const TSoftObjectPtr<UObject>& InResult)
+    {
+    	Result = InResult;
+    	return FObjectChooserBase::EIteratorStatus::Stop;
+    }));
+}
+
 UObject* FEvaluateChooser::ChooseObject(FChooserEvaluationContext& Context) const
 {
 	UObject* Result = nullptr;
@@ -620,6 +643,12 @@ UObject* FEvaluateChooser::ChooseObject(FChooserEvaluationContext& Context) cons
 }
 
 FObjectChooserBase::EIteratorStatus FEvaluateChooser::ChooseMulti(FChooserEvaluationContext& Context, FObjectChooserIteratorCallback Callback) const
+{
+	return UChooserTable::EvaluateChooser(Context, Chooser, Callback);
+}
+
+FObjectChooserBase::EIteratorStatus FEvaluateChooser::ChooseMulti(FChooserEvaluationContext& Context,
+	FObjectChooserSoftObjectIteratorCallback Callback) const
 {
 	return UChooserTable::EvaluateChooser(Context, Chooser, Callback);
 }
@@ -642,6 +671,15 @@ FNestedChooser::FNestedChooser()
 {
 }
 
+void FNestedChooser::ChooseObject(FChooserEvaluationContext& Context, TSoftObjectPtr<UObject>& Result) const
+{
+    UChooserTable::EvaluateChooser(Context, Chooser, FObjectChooserSoftObjectIteratorCallback::CreateLambda([&Result](const TSoftObjectPtr<UObject>& InResult)
+    {
+    	Result = InResult;
+    	return FObjectChooserBase::EIteratorStatus::Stop;
+    }));
+}
+
 UObject* FNestedChooser::ChooseObject(FChooserEvaluationContext& Context) const
 {
 	UObject* Result = nullptr;
@@ -655,6 +693,11 @@ UObject* FNestedChooser::ChooseObject(FChooserEvaluationContext& Context) const
 }
 
 FObjectChooserBase::EIteratorStatus FNestedChooser::ChooseMulti(FChooserEvaluationContext& Context, FObjectChooserIteratorCallback Callback) const
+{
+	return UChooserTable::EvaluateChooser(Context, Chooser, Callback);
+}
+
+FObjectChooserBase::EIteratorStatus FNestedChooser::ChooseMulti(FChooserEvaluationContext& Context, FObjectChooserSoftObjectIteratorCallback Callback) const
 {
 	return UChooserTable::EvaluateChooser(Context, Chooser, Callback);
 }
@@ -688,6 +731,28 @@ static FAutoConsoleCommand CCmdTestCookChoosers(
 
 void UChooserTable::AddNestedChooser(UChooserTable* Chooser)
 {
+	FName NewChooserName = Chooser->GetFName();
+	FString NewChooserPlainName = NewChooserName.GetPlainNameString();
+	bool bNameConflict = false;
+	int MaxNumber = NewChooserName.GetNumber();
+	for(UChooserTable* NestedChooserIterator : NestedChoosers)
+	{
+		FName NestedChooserName = NestedChooserIterator->GetFName();
+		if (NestedChooserName.GetPlainNameString() == NewChooserPlainName)
+		{
+			MaxNumber = FMath::Max(MaxNumber, NestedChooserName.GetNumber());
+			if(NestedChooserName.GetNumber() == NewChooserName.GetNumber())
+			{
+				bNameConflict = true;
+			}
+		}
+	}
+	if (bNameConflict)
+	{
+		NewChooserName.SetNumber(MaxNumber + 1);
+		Chooser->Rename(*NewChooserName.ToString());
+	}
+	
 	NestedChoosers.Add(Chooser);
 	NestedChoosersChanged.Broadcast();
 }

@@ -127,6 +127,8 @@ public:
 		SHADER_PARAMETER(FVector4f, HistoryBufferUVMinMax)
 		SHADER_PARAMETER(FVector4f, ScreenPosToHistoryBufferUV)
 
+		SHADER_PARAMETER(float, CoCBilateralFilterStrength)
+
 		// Temporal upsample specific parameters.
 		SHADER_PARAMETER(FVector4f, InputViewSize)
 		SHADER_PARAMETER(FVector2f, InputViewMin)
@@ -477,7 +479,7 @@ void SetupSampleWeightParameters(FTemporalAA::FParameters* OutTAAParameters, con
 	}
 }
 
-DECLARE_GPU_STAT(TAA)
+DECLARE_GPU_STAT(TAA);
 
 const TCHAR* const kTAAOutputNames[] = {
 	TEXT("TAA.History"),
@@ -772,6 +774,8 @@ FTAAOutputs AddTemporalAAPass(
 				InputViewSizeScale * InputViewRect.Width(), InputViewSizeScale * InputViewRect.Height(),
 				InputViewSizeInvScale / InputViewRect.Width(), InputViewSizeInvScale / InputViewRect.Height());
 		}
+
+		PassParameters->CoCBilateralFilterStrength = Inputs.CoCBilateralFilterStrength;
 
 		PassParameters->OutputViewportSize = FVector4f(
 			PracticableDestRect.Width(), PracticableDestRect.Height(), 1.0f / float(PracticableDestRect.Width()), 1.0f / float(PracticableDestRect.Height()));
@@ -1072,6 +1076,11 @@ FDefaultTemporalUpscaler::FOutputs AddGen4MainTemporalAAPasses(
 		TAAParameters.OutputViewRect.Min.Y = 0;
 		TAAParameters.OutputViewRect.Max = HistoryViewSize;
 	}
+
+	// Post process material access the alpha after TAA pass requires the buffer to be rendertargetable in the main pass.
+	TAAParameters.bOutputRenderTargetable = TAAParameters.Pass == ETAAPassConfig::Main || 
+		                                    TAAParameters.Pass == ETAAPassConfig::MainUpsampling || 
+		                                    TAAParameters.Pass == ETAAPassConfig::MainSuperSampling;
 
 	TAAParameters.DownsampleOverrideFormat = PassInputs.DownsampleOverrideFormat;
 

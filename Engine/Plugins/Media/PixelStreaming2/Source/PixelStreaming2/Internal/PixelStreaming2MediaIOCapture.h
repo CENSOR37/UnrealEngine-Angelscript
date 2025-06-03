@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "Containers/Deque.h"
 #include "MediaCapture.h"
 #include "Slate/SceneViewport.h"
 #include "VideoProducer.h"
@@ -43,6 +44,8 @@ public:
 	virtual void StopCaptureImpl(bool bAllowPendingFrameToBeProcess) override;
 	// We override the texture flags because on Mac we want the texture to have the CPU_Readback flag
 	virtual ETextureCreateFlags GetOutputTextureFlags() const override;
+	virtual void WaitForGPU(FRHITexture* InRHITexture) override;
+	virtual TSharedPtr<FMediaCaptureUserData, ESPMode::ThreadSafe> GetCaptureFrameUserData_GameThread() override;
 	//~ End UMediaCapture interface
 
 	TSharedPtr<FSceneViewport>				GetViewport() const { return SceneViewport.Pin(); }
@@ -55,7 +58,7 @@ public:
 	FOnCaptureViewportInitialized OnCaptureViewportInitialized;
 
 private:
-	void HandleCapturedFrame(FTextureRHIRef InTexture);
+	void HandleCapturedFrame(FTextureRHIRef InTexture, TSharedPtr<FMediaCaptureUserData, ESPMode::ThreadSafe> InUserData);
 	void UpdateCaptureResolution(int32 Width, int32 Height);
 
 private:
@@ -70,4 +73,6 @@ private:
 
 	/* Whether we want the UMediaCapture to read back to frame into cpu memory or not. */
 	bool bDoGPUCopy = true;
+
+	TDeque<FGPUFenceRHIRef> Fences;
 };

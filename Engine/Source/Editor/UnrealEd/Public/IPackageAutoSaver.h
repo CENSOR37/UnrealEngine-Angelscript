@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Engine/EngineTypes.h"
 
 /** An interface to handle the creation, destruction, and restoration of auto-saved packages */
 class IPackageAutoSaver
@@ -36,11 +37,17 @@ public:
 	 */
 	virtual void ForceMinimumTimeTillAutoSave(const float TimeTillAutoSave = 10.0f) = 0;
 
-	/** Attempts to auto-save the level and/or content packages, if those features are enabled. */
-	virtual void AttemptAutoSave() = 0;
+	/**
+	 * Attempts to auto-save the level and/or content packages, if those features are enabled.
+	 * 
+	 * @param bForceAutoSave Force the auto-save to happen, regardless of the current timer or other mode restrictions/user interaction. The caller is responsible for ensuring the editor is in a good state to auto-save when passing bForceAutoSave as true.
+	 * 
+	 * @return True if an auto-save ran successfully, false otherwise.
+	 */
+	virtual bool AttemptAutoSave(const bool bForceAutoSave = false) = 0;
 
-	/** @return If we are currently auto-saving */
-	virtual bool IsAutoSaving() const = 0;
+	/** @return If we are currently auto-saving (default is to only check for transient auto-saves for legacy reasons) */
+	virtual bool IsAutoSaving(const EPackageAutoSaveType AutoSaveType = EPackageAutoSaveType::Transient) const = 0;
 
 	/** Load the restore file from disk (if present) */
 	virtual void LoadRestoreFile() = 0;

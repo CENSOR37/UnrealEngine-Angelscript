@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #pragma once
 
+#include "AudioSpectrogram.h"
 #include "AudioSpectrumAnalyzer.h"
 #include "MetasoundFrontendDocument.h"
 #include "Misc/CoreDefines.h"
@@ -98,39 +99,6 @@ struct FMetasoundAnalyzerAnimationSettings
 	/** Maximum height scalar of wire signal analyzers (ex. audio, triggers). */
 	UPROPERTY(EditAnywhere, config, Category = GraphAnimation, meta = (EditCondition = "bAnimateConnections", UIMin = 1, UIMax = 5, ClampMin = 1))
 	float WireScalarMax = 4.5f;
-};
-
-USTRUCT()
-struct FMetasoundEditorSpectrumAnalyzerSettings
-{
-	GENERATED_BODY()
-	
-	UPROPERTY(EditAnywhere, config, Category = SpectrumAnalyzer)
-	EAudioSpectrumAnalyzerBallistics Ballistics = EAudioSpectrumAnalyzerBallistics::Digital;
-
-	UPROPERTY(EditAnywhere, config, Category = SpectrumAnalyzer)
-	EAudioSpectrumAnalyzerType AnalyzerType = EAudioSpectrumAnalyzerType::CQT;
-
-	UPROPERTY(EditAnywhere, config, Category = SpectrumAnalyzer, meta = (DisplayName = "FFT Size (FFT Analyzer)"))
-	EFFTSize FFTAnalyzerFFTSize = EFFTSize::Max;
-
-	UPROPERTY(EditAnywhere, config, Category = SpectrumAnalyzer, meta = (DisplayName = "FFT Size (CQT Analyzer)"))
-	EConstantQFFTSizeEnum CQTAnalyzerFFTSize = EConstantQFFTSizeEnum::XXLarge;
-
-	UPROPERTY(EditAnywhere, config, Category = SpectrumAnalyzer)
-	EAudioSpectrumPlotTilt TiltSpectrum = EAudioSpectrumPlotTilt::NoTilt;
-
-	UPROPERTY(EditAnywhere, config, Category = SpectrumAnalyzer)
-	EAudioSpectrumPlotFrequencyAxisPixelBucketMode PixelPlotMode = EAudioSpectrumPlotFrequencyAxisPixelBucketMode::Average;
-
-	UPROPERTY(EditAnywhere, config, Category = SpectrumAnalyzer)
-	EAudioSpectrumPlotFrequencyAxisScale FrequencyScale = EAudioSpectrumPlotFrequencyAxisScale::Logarithmic;
-
-	UPROPERTY(EditAnywhere, config, Category = SpectrumAnalyzer)
-	bool bDisplayFrequencyAxisLabels = false;
-
-	UPROPERTY(EditAnywhere, config, Category = SpectrumAnalyzer)
-	bool bDisplaySoundLevelAxisLabels = false;
 };
 
 UCLASS(config=EditorPerProjectUserSettings)
@@ -254,9 +222,13 @@ public:
 	UPROPERTY(EditAnywhere, config, Category = NodeTitleColors)
 	FLinearColor VariableNodeTitleColor;
 
+	/** Settings for metasound output spectrogram widget */
+	UPROPERTY(EditAnywhere, config, Category = Spectrogram, meta = (ShowOnlyInnerProperties))
+	FSpectrogramRackUnitSettings SpectrogramSettings;
+
 	/** Settings for metasound output spectrum analyzer widget */
 	UPROPERTY(EditAnywhere, config, Category = SpectrumAnalyzer, meta = (ShowOnlyInnerProperties))
-	FMetasoundEditorSpectrumAnalyzerSettings SpectrumAnalyzerSettings;
+	FSpectrumAnalyzerRackUnitSettings SpectrumAnalyzerSettings;
 
 	/** Widget type to show on input nodes by default */
 	UPROPERTY(EditAnywhere, config, Category = General)
@@ -295,19 +267,7 @@ public:
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 #endif // WITH_EDITOR
 	//~UObject
-		
-	/** Get the AudioMaterialKnob Style. If KnobStyleOverride is not set, returns default style.*/
-	const FAudioMaterialKnobStyle* GetKnobStyle() const;
-
-	/** Get the AudioMaterialSlider Style. If SliderStyleOverride is not set, returns default style.*/
-	const FAudioMaterialSliderStyle* GetSliderStyle() const;
 	
-	/** Get the AudioMaterialButton Style. If ButtonStyleOverride is not set, returns default style.*/
-	const FAudioMaterialButtonStyle* GetButtonStyle() const;
-	
-	/** Get the AudioMaterialMeter Style. If MeterStyleOverride is not set, returns default style.*/
-	const FAudioMaterialMeterStyle* GetMeterStyle() const;
-
 	Metasound::Engine::FPageResolutionEditorResults ResolveAuditionPage(const TArray<FGuid>& InPageIDs) const;
 	
 	/** Given the provided AuditionPageID, returns the resolved PageID from the provided array of values based on fallback logic. */

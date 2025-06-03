@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "Core/CameraVariableTableFwd.h"
+#include "Core/CameraVariableReferences.h"
 #include "IPropertyTypeCustomization.h"
 
 class FPropertyEditorModule;
@@ -31,9 +31,16 @@ public:
 	virtual void CustomizeHeader(TSharedRef<IPropertyHandle> PropertyHandle, FDetailWidgetRow& HeaderRow, IPropertyTypeCustomizationUtils& CustomizationUtils) override;
 	virtual void CustomizeChildren(TSharedRef<IPropertyHandle> PropertyHandle, IDetailChildrenBuilder& ChildBuilder, IPropertyTypeCustomizationUtils& CustomizationUtils) override;
 
+protected:
+
+	virtual bool HasNonUserOverride(void* InRawData) const = 0;
+	virtual void SetReferenceVariable(void* InRawData, UCameraVariableAsset* InVariable) = 0;
+
 private:
 
 	TSharedRef<SWidget> BuildCameraVariableBrowser();
+
+	bool IsCameraVariableBrowserEnabled() const;
 
 	FText GetVariableName() const;
 
@@ -59,6 +66,9 @@ protected:
 #define UE_CAMERA_VARIABLE_FOR_TYPE(ValueType, ValueName)\
 class F##ValueName##CameraVariableReferenceDetailsCustomization : public FCameraVariableReferenceDetailsCustomization\
 {\
+protected:\
+	virtual bool HasNonUserOverride(void* InRawData) const override;\
+	virtual void SetReferenceVariable(void* InRawData, UCameraVariableAsset* InVariable) override;\
 };
 UE_CAMERA_VARIABLE_FOR_ALL_TYPES()
 #undef UE_CAMERA_VARIABLE_FOR_TYPE

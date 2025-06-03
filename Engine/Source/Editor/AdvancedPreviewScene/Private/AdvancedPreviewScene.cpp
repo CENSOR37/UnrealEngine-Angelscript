@@ -24,6 +24,7 @@
 #include "Framework/Commands/UICommandList.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Editor.h"
+#include "ShowFlagMenuCommands.h"
 
 FAdvancedPreviewScene::FAdvancedPreviewScene(ConstructionValues CVS, float InFloorOffset)
 	: FPreviewScene(CVS)
@@ -101,6 +102,9 @@ FAdvancedPreviewScene::FAdvancedPreviewScene(ConstructionValues CVS, float InFlo
 
 	PreviousRotation = Profile.LightingRigRotation;
 	UILightingRigRotationDelta = 0.0f;
+
+	// Ensure visibility properties etc are set (note that UpdateScene doesn't get called continuously)
+	UpdateScene(Profile);
 }
 
 FAdvancedPreviewScene::~FAdvancedPreviewScene()
@@ -229,6 +233,15 @@ void FAdvancedPreviewScene::SetProfileIndex(const int32 InProfileIndex)
 	DefaultSettings->OnAssetViewerSettingsChanged().Broadcast(NAME_None);
 }
 
+FPreviewSceneProfile* FAdvancedPreviewScene::GetCurrentProfile() const
+{
+	if (DefaultSettings->Profiles.IsValidIndex(CurrentProfileIndex))
+	{
+		return &DefaultSettings->Profiles[CurrentProfileIndex];
+	}
+	return nullptr;
+}
+
 void FAdvancedPreviewScene::Tick(float DeltaTime)
 {
 	checkf(DefaultSettings && DefaultSettings->Profiles.IsValidIndex(CurrentProfileIndex), TEXT("Invalid default settings pointer or current profile index"));
@@ -311,19 +324,6 @@ const bool FAdvancedPreviewScene::HandleViewportInput(FViewport* InViewport, FIn
 
 	return bResult;
 }
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-const bool FAdvancedPreviewScene::HandleViewportInput(FViewport* InViewport, int32 ControllerId, FKey Key, float Delta, float DeltaTime, int32 NumSamples, bool bGamepad)
-{
-	return HandleViewportInput(InViewport, FInputDeviceId::CreateFromInternalId(ControllerId), Key, Delta, DeltaTime, NumSamples, bGamepad);
-}
-
-const bool FAdvancedPreviewScene::HandleInputKey(FViewport* InViewport, int32 ControllerId, FKey Key, EInputEvent Event, float AmountDepressed, bool Gamepad)
-{
-	FInputKeyEventArgs Args(InViewport, ControllerId, Key, Event, AmountDepressed, false);
-	return HandleInputKey(Args);
-}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 const bool FAdvancedPreviewScene::HandleInputKey(const FInputKeyEventArgs& EventArgs)
 {
@@ -423,18 +423,45 @@ const UStaticMeshComponent* FAdvancedPreviewScene::GetFloorMeshComponent() const
 
 void FAdvancedPreviewScene::BindCommands()
 {
-	UICommandList = MakeShared<FUICommandList>();
+	UICommandList = CreateCommandList();
 
 	const FAdvancedPreviewSceneCommands& Commands = FAdvancedPreviewSceneCommands::Get();
 
 	UICommandList->MapAction(Commands.ToggleFloor,
-		FExecuteAction::CreateRaw(this, &FAdvancedPreviewScene::HandleToggleFloor));
+		FExecuteAction::CreateRaw(this, &FAdvancedPreviewScene::HandleToggleFloor),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateRaw(this, &FAdvancedPreviewScene::IsFloorEnabled)
+	);
 
 	UICommandList->MapAction(Commands.ToggleEnvironment,
-		FExecuteAction::CreateRaw(this, &FAdvancedPreviewScene::HandleToggleEnvironment));
+		FExecuteAction::CreateRaw(this, &FAdvancedPreviewScene::HandleToggleEnvironment),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateRaw(this, &FAdvancedPreviewScene::IsEnvironmentEnabled)
+	);
+	
+	UICommandList->MapAction(Commands.ToggleGrid,
+		FExecuteAction::CreateRaw(this, &FAdvancedPreviewScene::HandleToggleGrid),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateRaw(this, &FAdvancedPreviewScene::IsGridEnabled)
+	);
+	
+	// Override the grid toggle command so that toggling the grid toggles the setting first
+	UICommandList->MapAction(FShowFlagMenuCommands::Get().FindCommandForFlag(FEngineShowFlags::SF_Grid),
+		FExecuteAction::CreateRaw(this, &FAdvancedPreviewScene::HandleToggleGrid),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateRaw(this, &FAdvancedPreviewScene::IsGridEnabled)
+	);
 
 	UICommandList->MapAction(Commands.TogglePostProcessing,
-		FExecuteAction::CreateRaw(this, &FAdvancedPreviewScene::HandleTogglePostProcessing));
+		FExecuteAction::CreateRaw(this, &FAdvancedPreviewScene::HandleTogglePostProcessing),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateRaw(this, &FAdvancedPreviewScene::IsPostProcessingEnabled)
+	);
+}
+
+TSharedRef<FUICommandList> FAdvancedPreviewScene::CreateCommandList()
+{
+	return MakeShared<FUICommandList>();
 }
 
 void FAdvancedPreviewScene::HandleToggleEnvironment()
@@ -442,9 +469,33 @@ void FAdvancedPreviewScene::HandleToggleEnvironment()
 	SetEnvironmentVisibility(!DefaultSettings->Profiles[CurrentProfileIndex].bShowEnvironment);
 }
 
+bool FAdvancedPreviewScene::IsEnvironmentEnabled() const
+{
+	return DefaultSettings->Profiles[CurrentProfileIndex].bShowEnvironment;
+}
+
 void FAdvancedPreviewScene::HandleToggleFloor()
 {
 	SetFloorVisibility(!DefaultSettings->Profiles[CurrentProfileIndex].bShowFloor);
+}
+
+bool FAdvancedPreviewScene::IsFloorEnabled() const
+{
+	return DefaultSettings->Profiles[CurrentProfileIndex].bShowFloor;
+}
+
+void FAdvancedPreviewScene::HandleToggleGrid()
+{
+	FProperty* GridProperty = FindFProperty<FProperty>(FPreviewSceneProfile::StaticStruct(), GET_MEMBER_NAME_CHECKED(FPreviewSceneProfile, bShowGrid));
+	DefaultSettings->Profiles[CurrentProfileIndex].bShowGrid = !DefaultSettings->Profiles[CurrentProfileIndex].bShowGrid;
+
+	FPropertyChangedEvent PropertyEvent(GridProperty);
+	DefaultSettings->PostEditChangeProperty(PropertyEvent);
+}
+
+bool FAdvancedPreviewScene::IsGridEnabled() const
+{
+	return DefaultSettings->Profiles[CurrentProfileIndex].bShowGrid;
 }
 
 void FAdvancedPreviewScene::HandleTogglePostProcessing()
@@ -460,6 +511,11 @@ void FAdvancedPreviewScene::HandleTogglePostProcessing()
 	DefaultSettings->PostEditChangeProperty(PropertyEvent);	
 }
 
+bool FAdvancedPreviewScene::IsPostProcessingEnabled() const
+{
+	return DefaultSettings->Profiles[CurrentProfileIndex].bPostProcessingEnabled;
+}
+
 void FAdvancedPreviewScene::OnAssetViewerSettingsRefresh(const FName& InPropertyName)
 {
 	// If the profile was changed, update the current index and the scene.
@@ -471,6 +527,8 @@ void FAdvancedPreviewScene::OnAssetViewerSettingsRefresh(const FName& InProperty
 		UILightingRigRotationDelta = 0.0f;
 
 		UpdateScene(DefaultSettings->Profiles[CurrentProfileIndex]);
+		
+		OnProfileChangedDelegate.Broadcast(DefaultSettings->Profiles[CurrentProfileIndex], InPropertyName);
 	}
 	else if (DefaultSettings->Profiles.IsValidIndex(CurrentProfileIndex))
 	{
@@ -485,5 +543,7 @@ void FAdvancedPreviewScene::OnAssetViewerSettingsRefresh(const FName& InProperty
 		PreviousRotation = DefaultSettings->Profiles[CurrentProfileIndex].LightingRigRotation;
 
 		UpdateScene(DefaultSettings->Profiles[CurrentProfileIndex], bUpdateSkyLight || bNameNone, bUpdateEnvironment || bNameNone, bUpdatePostProcessing || bNameNone, bUpdateDirectionalLight || bNameNone);
+		
+		OnProfileChangedDelegate.Broadcast(DefaultSettings->Profiles[CurrentProfileIndex], InPropertyName);
 	}
 }

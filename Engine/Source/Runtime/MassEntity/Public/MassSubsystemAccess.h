@@ -19,18 +19,19 @@
 #endif // WITH_EDITOR
 
 
-struct MASSENTITY_API FMassSubsystemAccess
+struct FMassSubsystemAccess
 {
-	explicit FMassSubsystemAccess(UWorld* InWorld = nullptr);
+	MASSENTITY_API explicit FMassSubsystemAccess(UWorld* InWorld = nullptr);
 
-	//////////////////////////////////////////////////////////////////////////
+	//-----------------------------------------------------------------------------
 	// Statically-typed subsystems
-
+	//-----------------------------------------------------------------------------
 	template<typename T, typename = typename TEnableIf<TIsDerivedFrom<T, USubsystem>::IsDerived>::Type>
 	T* GetMutableSubsystem()
 	{
 		const uint32 SystemIndex = FMassExternalSubsystemBitSet::GetTypeIndex<T>();
-		if (ensure(MutableSubsystemsBitSet.IsBitSet(SystemIndex)))
+		if (ensureMsgf(MutableSubsystemsBitSet.IsBitSet(SystemIndex)
+			, TEXT("Missing 'template<> struct TMassExternalSubsystemTraits<U%s>' for this subsystem"), *GetNameSafe(T::StaticClass())))
 		{
 			return GetSubsystemInternal<T>(SystemIndex);
 		}
@@ -50,7 +51,8 @@ struct MASSENTITY_API FMassSubsystemAccess
 	const T* GetSubsystem()
 	{
 		const uint32 SystemIndex = FMassExternalSubsystemBitSet::GetTypeIndex<T>();
-		if (ensure(ConstSubsystemsBitSet.IsBitSet(SystemIndex) || MutableSubsystemsBitSet.IsBitSet(SystemIndex)))
+		if (ensureMsgf(ConstSubsystemsBitSet.IsBitSet(SystemIndex) || MutableSubsystemsBitSet.IsBitSet(SystemIndex)
+			, TEXT("Missing 'template<> struct TMassExternalSubsystemTraits<U%s>' for this subsystem"), *GetNameSafe(T::StaticClass())))
 		{
 			return GetSubsystemInternal<T>(SystemIndex);
 		}
@@ -65,14 +67,15 @@ struct MASSENTITY_API FMassSubsystemAccess
 		return *InstancePtr;
 	}
 
-	//////////////////////////////////////////////////////////////////////////
+	//-----------------------------------------------------------------------------
 	// UClass-provided subsystems
-
+	//-----------------------------------------------------------------------------
 	template<typename T, typename = typename TEnableIf<TIsDerivedFrom<T, USubsystem>::IsDerived>::Type>
 	T* GetMutableSubsystem(const TSubclassOf<USubsystem> SubsystemClass)
 	{
 		const uint32 SystemIndex = FMassExternalSubsystemBitSet::GetTypeIndex(**SubsystemClass);
-		if (ensure(MutableSubsystemsBitSet.IsBitSet(SystemIndex)))
+		if (ensureMsgf(MutableSubsystemsBitSet.IsBitSet(SystemIndex)
+			, TEXT("Missing 'template<> struct TMassExternalSubsystemTraits<U%s>' for this subsystem"), *GetNameSafe(SubsystemClass)))
 		{
 			return GetSubsystemInternal<T>(SystemIndex, SubsystemClass);
 		}
@@ -92,7 +95,8 @@ struct MASSENTITY_API FMassSubsystemAccess
 	const T* GetSubsystem(const TSubclassOf<USubsystem> SubsystemClass)
 	{
 		const uint32 SystemIndex = FMassExternalSubsystemBitSet::GetTypeIndex(**SubsystemClass);
-		if (ensure(ConstSubsystemsBitSet.IsBitSet(SystemIndex) || MutableSubsystemsBitSet.IsBitSet(SystemIndex)))
+		if (ensureMsgf(ConstSubsystemsBitSet.IsBitSet(SystemIndex) || MutableSubsystemsBitSet.IsBitSet(SystemIndex)
+			, TEXT("Missing 'template<> struct TMassExternalSubsystemTraits<U%s>' for this subsystem"), *GetNameSafe(SubsystemClass)))
 		{
 			return GetSubsystemInternal<T>(SystemIndex, SubsystemClass);
 		}
@@ -107,11 +111,11 @@ struct MASSENTITY_API FMassSubsystemAccess
 		return *InstancePtr;
 	}
 
-	//////////////////////////////////////////////////////////////////////////
+	//-----------------------------------------------------------------------------
 	// remaining API
-
-	bool CacheSubsystemRequirements(const FMassSubsystemRequirements& SubsystemRequirements);
-	void SetSubsystemRequirements(const FMassSubsystemRequirements& SubsystemRequirements);
+	//-----------------------------------------------------------------------------
+	MASSENTITY_API bool CacheSubsystemRequirements(const FMassSubsystemRequirements& SubsystemRequirements);
+	MASSENTITY_API void SetSubsystemRequirements(const FMassSubsystemRequirements& SubsystemRequirements);
 
 	void GetSubsystemRequirementBits(FMassExternalSubsystemBitSet& OutConstSubsystemsBitSet, FMassExternalSubsystemBitSet& OutMutableSubsystemsBitSet)
 	{
@@ -178,7 +182,7 @@ struct MASSENTITY_API FMassSubsystemAccess
 		}
 	}
 
-	static USubsystem* FetchSubsystemInstance(UWorld* World, TSubclassOf<USubsystem> SubsystemClass);
+	static MASSENTITY_API USubsystem* FetchSubsystemInstance(UWorld* World, TSubclassOf<USubsystem> SubsystemClass);
 
 protected:
 	template<typename T>
@@ -222,7 +226,7 @@ protected:
 		return Cast<T>(SystemInstance);
 	}
 
-	bool CacheSubsystem(const uint32 SystemIndex);
+	MASSENTITY_API bool CacheSubsystem(const uint32 SystemIndex);
 
 	FMassExternalSubsystemBitSet ConstSubsystemsBitSet;
 	FMassExternalSubsystemBitSet MutableSubsystemsBitSet;

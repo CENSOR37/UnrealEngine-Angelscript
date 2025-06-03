@@ -22,20 +22,25 @@ GPUSkinCache.cpp: Performs skinning on a compute shader into a buffer to avoid v
 #include "RenderUtils.h"
 #include "RendererInterface.h"
 #include "RenderingThread.h"
+#include "RHIResourceUtils.h"
 #include "Stats/StatsTrace.h"
 #include "UObject/UObjectIterator.h"
 #include "Algo/Sort.h"
 #include "ComponentRecreateRenderStateContext.h"
-#include "Algo/Sort.h"
+#include "RenderGraphUtils.h"
+#include "DataDrivenShaderPlatformInfo.h"
+#include "ShaderCompilerCore.h"
 
+DECLARE_DWORD_COUNTER_STAT(TEXT("Num Dispatches"), STAT_GPUSkinCache_NumDispatches, STATGROUP_GPUSkinCache);
+DECLARE_DWORD_COUNTER_STAT(TEXT("Num Buffers"), STAT_GPUSkinCache_NumBuffers, STATGROUP_GPUSkinCache);
+DECLARE_DWORD_COUNTER_STAT(TEXT("Num RayTracing Dispatches"), STAT_GPUSkinCache_NumRayTracingDispatches, STATGROUP_GPUSkinCache);
+DECLARE_DWORD_COUNTER_STAT(TEXT("Num RayTracing Buffers"), STAT_GPUSkinCache_NumRayTracingBuffers, STATGROUP_GPUSkinCache);
 DEFINE_STAT(STAT_GPUSkinCache_TotalNumChunks);
 DEFINE_STAT(STAT_GPUSkinCache_TotalNumVertices);
 DEFINE_STAT(STAT_GPUSkinCache_TotalMemUsed);
 DEFINE_STAT(STAT_GPUSkinCache_TangentsIntermediateMemUsed);
 DEFINE_STAT(STAT_GPUSkinCache_NumTrianglesForRecomputeTangents);
 DEFINE_STAT(STAT_GPUSkinCache_NumSectionsProcessed);
-DEFINE_STAT(STAT_GPUSkinCache_NumSetVertexStreams);
-DEFINE_STAT(STAT_GPUSkinCache_NumPreGDME);
 DEFINE_LOG_CATEGORY_STATIC(LogSkinCache, Log, All);
 
 /** Exec helper to handle GPU Skin Cache related commands. */
@@ -122,7 +127,7 @@ TAutoConsoleVariable<int32> CVarGPUSkinCacheRecomputeTangents(
 	TEXT("r.SkinCache.RecomputeTangents"),
 	2,
 	TEXT("This option enables recomputing the vertex tangents on the GPU.\n")
-	TEXT("Can be changed at runtime, requires both r.SkinCache.CompileShaders=1, r.SkinCache.Mode=1 and r.SkinCache.Allow=1\n")
+	TEXT("Can be changed at runtime, requires both r.SkinCache.CompileShaders=1, r.SkinCache.Mode=1, r.SkinCache.Allow=1 and r.SkinCache.StoreDuplicatedVerticesForRecomputeTangents\n")
 	TEXT(" 0: off\n")
 	TEXT(" 1: on, forces all skinned object to Recompute Tangents\n")
 	TEXT(" 2: on, only recompute tangents on skinned objects who ticked the Recompute Tangents checkbox(default)\n"),
@@ -153,12 +158,21 @@ static TAutoConsoleVariable<float> CVarGPUSkinCacheSceneMemoryLimitInMB(
 	ECVF_RenderThreadSafe
 );
 
-static int32 GAllowDupedVertsForRecomputeTangents = 0;
+static int32 GStoreDuplicatedVerticesForRecomputeTangents = 0;
+FAutoConsoleVariableRef CVarGPUSkinCacheStoreDuplicatedVerticesForRecomputeTangents(
+	TEXT("r.SkinCache.StoreDuplicatedVerticesForRecomputeTangents"),
+	GStoreDuplicatedVerticesForRecomputeTangents,
+	TEXT("0: Don't store duplicated vertices for all skeletal mesh render sections. It will still be stored if the render section has bRecomputeTangent set. (default)\n")
+	TEXT("1: Store duplicated vertices for all skeletal mesh render sections.\n"),
+	ECVF_ReadOnly
+);
+
+static int32 GUseDuplicatedVerticesForRecomputeTangents = 1;
 FAutoConsoleVariableRef CVarGPUSkinCacheAllowDupedVertesForRecomputeTangents(
-	TEXT("r.SkinCache.AllowDupedVertsForRecomputeTangents"),
-	GAllowDupedVertsForRecomputeTangents,
-	TEXT("0: off (default)\n")
-	TEXT("1: Forces that vertices at the same position will be treated differently and has the potential to cause seams when verts are split.\n"),
+	TEXT("r.SkinCache.UseDuplicatedVerticesForRecomputeTangents"),
+	GUseDuplicatedVerticesForRecomputeTangents,
+	TEXT("0: Disable usage of duplicated vertices for runtime tangent recomputation/\n")
+	TEXT("1: Use stored duplicated vertices if they are available (default).\n"),
 	ECVF_RenderThreadSafe
 );
 
@@ -172,14 +186,6 @@ FAutoConsoleVariableRef CVarRecomputeTangentsParallelDispatch(
 	ECVF_RenderThreadSafe
 );
 
-static int32 GSkinCacheMaxDispatchesPerCmdList = 0;
-FAutoConsoleVariableRef CVarGPUSkinCacheMaxDispatchesPerCmdList(
-	TEXT("r.SkinCache.MaxDispatchesPerCmdList"),
-	GSkinCacheMaxDispatchesPerCmdList,
-	TEXT("Maximum number of compute shader dispatches which are batched together into a single command list to fix potential TDRs."),
-	ECVF_RenderThreadSafe
-);
-
 static int32 GSkinCachePrintMemorySummary = 0;
 FAutoConsoleVariableRef CVarGPUSkinCachePrintMemorySummary(
 	TEXT("r.SkinCache.PrintMemorySummary"),
@@ -188,6 +194,15 @@ FAutoConsoleVariableRef CVarGPUSkinCachePrintMemorySummary(
 	TEXT(" 0: off (default),")
 	TEXT(" 1: print when out of memory,")
 	TEXT(" 2: print every frame"),
+	ECVF_RenderThreadSafe
+);
+
+bool GSkinCacheAsyncCompute = false;
+FAutoConsoleVariableRef CVarSkinCacheAsyncCompute(
+	TEXT("r.SkinCache.AsyncCompute"),
+	GSkinCacheAsyncCompute,
+	TEXT(" 0: off\n")
+	TEXT(" 1: on\n"),
 	ECVF_RenderThreadSafe
 );
 
@@ -247,20 +262,298 @@ bool ShouldWeCompileGPUSkinVFShaders(EShaderPlatform Platform, ERHIFeatureLevel:
 	return (PerPlatformCVar.Get(Platform) == false);
 }
 
+ESkinCacheDefaultBehavior GetSkinCacheDefaultBehavior()
+{
+	return ESkinCacheDefaultBehavior(CVarDefaultGPUSkinCacheBehavior->GetInt()) == ESkinCacheDefaultBehavior::Inclusive
+		? ESkinCacheDefaultBehavior::Inclusive
+		: ESkinCacheDefaultBehavior::Exclusive;
+}
+
 ENGINE_API bool GPUSkinCacheNeedsDuplicatedVertices()
 {
 #if WITH_EDITOR // Duplicated vertices are used in the editor when merging meshes
 	return true;
 #else
-	return GAllowDupedVertsForRecomputeTangents == 0;
+	return GPUSkinCacheStoreDuplicatedVertices();
 #endif
 }
 
-// determine if during DispatchUpdateSkinning caching should occur
-enum class EGPUSkinCacheDispatchFlags
+ENGINE_API bool GPUSkinCacheStoreDuplicatedVertices()
 {
-	DispatchPrevPosition	= 1 << 0,
-	DispatchPosition		= 1 << 1,
+	return GStoreDuplicatedVerticesForRecomputeTangents > 0;
+}
+
+RDG_REGISTER_BLACKBOARD_STRUCT(FGPUSkinCache::FTaskData);
+
+// determine if during DispatchUpdateSkinning caching should occur
+enum class EGPUSkinCacheDispatchFlags : uint8
+{
+	None                 = 0,
+	Position             = 1 << 0,
+	PositionPrevious     = 1 << 1,
+	RecomputeTangents    = 1 << 2
+};
+ENUM_CLASS_FLAGS(EGPUSkinCacheDispatchFlags);
+
+enum class EGPUSkinCacheBufferBits : uint8
+{
+	None                 = 0,
+	IntermediateTangents = 1 << 1,
+	PositionPrevious     = 1 << 2,
+};
+ENUM_CLASS_FLAGS(EGPUSkinCacheBufferBits);
+
+struct FGPUSkinCache::FSkinCacheRWBuffer
+{
+	FRWBuffer	Buffer;
+	ERHIAccess	AccessState = ERHIAccess::Unknown;	// Keep track of current access state
+	mutable uint32	LastTransitionFence = 0;
+
+	void Release()
+	{
+		Buffer.Release();
+		AccessState = ERHIAccess::Unknown;
+	}
+
+	bool UpdateFence(uint32 NextTransitionFence)
+	{
+		const bool bUpdateRequired = LastTransitionFence != NextTransitionFence;
+		LastTransitionFence = NextTransitionFence;
+		return bUpdateRequired;
+	}
+
+	// Update the access state and return transition info
+	FRHITransitionInfo UpdateAccessState(ERHIAccess NewState)
+	{
+		ERHIAccess OldState = AccessState;
+		AccessState = NewState;
+		return FRHITransitionInfo(Buffer.UAV.GetReference(), OldState, AccessState);
+	}
+};
+
+struct FGPUSkinCache::FRWBuffersAllocationInitializer
+{
+	static const uint32 PositionStride = 4;
+
+	EGPUSkinCacheBufferBits BufferBits = EGPUSkinCacheBufferBits::None;
+	uint32 NumVertices = 0;
+	uint32 IntermediateAccumulatedTangentsSize = 0;
+	EPixelFormat TangentFormat = PF_Unknown;
+
+	static uint32 GetPositionStride()
+	{
+		return PositionStride;
+	}
+
+	uint32 GetTangentStride() const
+	{
+		return GPixelFormats[TangentFormat].BlockBytes;
+	}
+
+	uint32 GetBufferSize() const
+	{
+		const bool bIntermediateTangents = EnumHasAnyFlags(BufferBits, EGPUSkinCacheBufferBits::IntermediateTangents);
+		const bool bPositionPrevious = EnumHasAnyFlags(BufferBits, EGPUSkinCacheBufferBits::PositionPrevious);
+
+		const uint32 TangentStride = GetTangentStride();
+
+		const uint32 PositionBufferSize = PositionStride * NumVertices * 3 * (bPositionPrevious ? NUM_BUFFERS : 1);
+		const uint32 TangentBufferSize =  TangentStride * NumVertices * 2;
+		const uint32 IntermediateTangentBufferSize = bIntermediateTangents ? TangentStride * NumVertices * 2 : 0;
+		const uint32 AccumulatedTangentBufferSize = IntermediateAccumulatedTangentsSize * FGPUSkinCache::IntermediateAccumBufferNumInts * sizeof(int32);
+
+		return TangentBufferSize + IntermediateTangentBufferSize + PositionBufferSize + AccumulatedTangentBufferSize;
+	}
+};
+
+struct FGPUSkinCache::FRWBuffersAllocation
+{
+	friend FRWBufferTracker;
+
+	FRWBuffersAllocation(FRHICommandList& RHICmdList, const FRWBuffersAllocationInitializer& InInitializer, const FName& OwnerName)
+		: Initializer(InInitializer)
+	{
+		const static FLazyName PositionsName(TEXT("SkinCachePositions"));
+		const static FLazyName TangentsName(TEXT("SkinCacheTangents"));
+		const static FLazyName IntermediateTangentsName(TEXT("SkinCacheIntermediateTangents"));
+		const static FLazyName IntermediateAccumulatedTangentsName(TEXT("SkinCacheIntermediateAccumulatedTangents"));
+
+		const int32 NumBuffers = EnumHasAnyFlags(Initializer.BufferBits, EGPUSkinCacheBufferBits::PositionPrevious) ? NUM_BUFFERS : 1;
+		
+		const uint32 PositionStride = InInitializer.GetPositionStride();
+		const uint32 TangentStride = InInitializer.GetTangentStride();
+
+		for (int32 Index = 0; Index < NumBuffers; ++Index)
+		{
+			PositionBuffers[Index].Buffer.ClassName = PositionsName;
+			PositionBuffers[Index].Buffer.OwnerName = OwnerName;
+			PositionBuffers[Index].Buffer.Initialize(RHICmdList, TEXT("SkinCachePositions"), PositionStride, Initializer.NumVertices * 3, PF_R32_FLOAT, ERHIAccess::SRVMask, BUF_Static);
+			PositionBuffers[Index].Buffer.Buffer->SetOwnerName(OwnerName);
+			PositionBuffers[Index].AccessState = ERHIAccess::Unknown;
+		}
+
+		// Tangents are skinned inside the main skinning compute shader and are always allocated, even if the recompute tangents pass doesn't run.
+		Tangents.Buffer.ClassName = TangentsName;
+		Tangents.Buffer.OwnerName = OwnerName;
+		Tangents.Buffer.Initialize(RHICmdList, TEXT("SkinCacheTangents"), TangentStride, Initializer.NumVertices * 2, Initializer.TangentFormat, BUF_Static);
+		Tangents.Buffer.Buffer->SetOwnerName(OwnerName);
+		Tangents.AccessState = ERHIAccess::Unknown;
+
+		if (EnumHasAnyFlags(Initializer.BufferBits, EGPUSkinCacheBufferBits::IntermediateTangents))
+		{
+			IntermediateTangents.Buffer.ClassName = IntermediateTangentsName;
+			IntermediateTangents.Buffer.OwnerName = OwnerName;
+			IntermediateTangents.Buffer.Initialize(RHICmdList, TEXT("SkinCacheIntermediateTangents"), TangentStride, Initializer.NumVertices * 2, Initializer.TangentFormat, BUF_Static);
+			IntermediateTangents.Buffer.Buffer->SetOwnerName(OwnerName);
+			IntermediateTangents.AccessState = ERHIAccess::Unknown;
+		}
+
+		if (Initializer.IntermediateAccumulatedTangentsSize > 0)
+		{
+			IntermediateAccumulatedTangents.Buffer.ClassName = IntermediateAccumulatedTangentsName;
+			IntermediateAccumulatedTangents.Buffer.OwnerName = OwnerName;
+			IntermediateAccumulatedTangents.Buffer.Initialize(RHICmdList, TEXT("SkinCacheIntermediateAccumulatedTangents"), sizeof(int32), Initializer.IntermediateAccumulatedTangentsSize * FGPUSkinCache::IntermediateAccumBufferNumInts, PF_R32_SINT, BUF_UnorderedAccess);
+			IntermediateAccumulatedTangents.Buffer.Buffer->SetOwnerName(OwnerName);
+			IntermediateAccumulatedTangents.AccessState = ERHIAccess::Unknown;
+
+			// The UAV must be zero-filled. We leave it zeroed after each round (see RecomputeTangentsPerVertexPass.usf), so this is only needed on when the buffer is first created.
+			RHICmdList.ClearUAVUint(IntermediateAccumulatedTangents.Buffer.UAV, FUintVector4(0, 0, 0, 0));
+		}
+	}
+
+	~FRWBuffersAllocation()
+	{
+		for (int32 Index = 0; Index < NUM_BUFFERS; ++Index)
+		{
+			PositionBuffers[Index].Release();
+		}
+
+		Tangents.Release();
+		IntermediateTangents.Release();
+		IntermediateAccumulatedTangents.Release();
+	}
+
+	uint64 GetBufferSize() const
+	{
+		return Initializer.GetBufferSize();
+	}
+
+	FSkinCacheRWBuffer* GetTangentBuffer()
+	{
+		return &Tangents;
+	}
+
+	FSkinCacheRWBuffer* GetIntermediateTangentBuffer()
+	{
+		return EnumHasAllFlags(Initializer.BufferBits, EGPUSkinCacheBufferBits::IntermediateTangents) ? &IntermediateTangents : nullptr;
+	}
+
+	FSkinCacheRWBuffer* GetIntermediateAccumulatedTangentBuffer()
+	{
+		return Initializer.IntermediateAccumulatedTangentsSize > 0 ? &IntermediateAccumulatedTangents : nullptr;
+	}
+
+	bool HasPreviousBuffer() const
+	{
+		return EnumHasAllFlags(Initializer.BufferBits, EGPUSkinCacheBufferBits::PositionPrevious);
+	}
+
+	FSkinCacheRWBuffer& GetPositionBuffer()
+	{
+		return PositionBuffers[0];
+	}
+
+private:
+	// Output of the GPU skinning (ie Pos, Normals)
+	FSkinCacheRWBuffer PositionBuffers[NUM_BUFFERS];
+
+	FSkinCacheRWBuffer Tangents;
+	FSkinCacheRWBuffer IntermediateTangents;
+	FSkinCacheRWBuffer IntermediateAccumulatedTangents;	// Intermediate buffer used to accumulate results of triangle pass to be passed onto vertex pass
+
+	const FRWBuffersAllocationInitializer Initializer;
+};
+
+struct FGPUSkinCache::FRWBufferTracker
+{
+	FRWBuffersAllocation* Allocation;
+
+	FRWBufferTracker()
+		: Allocation(nullptr)
+	{
+		Reset();
+	}
+
+	void Reset()
+	{
+		for (int32 Index = 0; Index < NUM_BUFFERS; ++Index)
+		{
+			Revisions[Index] = 0;
+			BoneBuffers[Index] = nullptr;
+		}
+	}
+
+	uint32 GetBufferSize() const
+	{
+		return Allocation->GetBufferSize();
+	}
+
+	FSkinCacheRWBuffer* Find(const FVertexBufferAndSRV& BoneBuffer, uint32 Revision)
+	{
+		for (int32 Index = 0; Index < NUM_BUFFERS; ++Index)
+		{
+			if (Revisions[Index] == Revision && BoneBuffers[Index] == &BoneBuffer)
+			{
+				return &Allocation->PositionBuffers[Index];
+			}
+		}
+
+		return nullptr;
+	}
+
+	FSkinCacheRWBuffer* GetTangentBuffer()
+	{
+		return Allocation ? Allocation->GetTangentBuffer() : nullptr;
+	}
+
+	FSkinCacheRWBuffer* GetIntermediateTangentBuffer()
+	{
+		return Allocation ? Allocation->GetIntermediateTangentBuffer() : nullptr;
+	}
+
+	FSkinCacheRWBuffer* GetIntermediateAccumulatedTangentBuffer()
+	{
+		return Allocation ? Allocation->GetIntermediateAccumulatedTangentBuffer() : nullptr;
+	}
+
+	// Allocates an element that's not the "Used" element passed in (or if Used is NULL, allocates any element).
+	FSkinCacheRWBuffer* AllocateUnused(const FVertexBufferAndSRV& BoneBuffer, uint32 Revision, const FSkinCacheRWBuffer* Used)
+	{
+		int32 UnusedIndex = Used == &Allocation->PositionBuffers[0] ? 1 : 0;
+		Revisions[UnusedIndex] = Revision;
+		BoneBuffers[UnusedIndex] = &BoneBuffer;
+
+		return &Allocation->PositionBuffers[UnusedIndex];
+	}
+
+	// On recreate of the render state where the GPU skin cache entry is preserved, the bone buffer will have been reallocated,
+	// even though the transforms didn't change.  We need to force the Find() call above to treat the data as up-to-date, which
+	// can be accomplished by updating the BoneBuffer pointer for the previous Revision, so it matches again.
+	void UpdatePreviousBoneBuffer(const FVertexBufferAndSRV& PreviousBoneBuffer, uint32 PreviousRevision)
+	{
+		for (int32 Index = 0; Index < NUM_BUFFERS; ++Index)
+		{
+			if (Revisions[Index] == PreviousRevision)
+			{
+				BoneBuffers[Index] = &PreviousBoneBuffer;
+				break;
+			}
+		}
+	}
+
+private:
+	uint32 Revisions[NUM_BUFFERS];
+	const FVertexBufferAndSRV* BoneBuffers[NUM_BUFFERS];
 };
 
 class FGPUSkinCacheEntry
@@ -303,8 +596,7 @@ public:
 		// 0:normal, 1:with morph target, 2:with APEX cloth (not yet implemented)
 		uint16 SkinType = 0;
 
-		// See EGPUSkinCacheDispatchFlags
-		uint16 DispatchFlags = 0;
+		EGPUSkinCacheDispatchFlags DispatchFlags = EGPUSkinCacheDispatchFlags::None;
 
 		uint32 UpdatedFrameNumber = 0;
 		
@@ -345,7 +637,7 @@ public:
 		FGPUSkinCache::FSkinCacheRWBuffer* TangentBuffer = nullptr;
 		FGPUSkinCache::FSkinCacheRWBuffer* IntermediateTangentBuffer = nullptr;
 		FGPUSkinCache::FSkinCacheRWBuffer* IntermediateAccumulatedTangentBuffer = nullptr;
-		uint32 IntermediateAccumulatedTangentBufferOffset = 0;
+		uint32 IntermediateAccumulatedTangentBufferOffset = INDEX_NONE;
 		FGPUSkinCache::FSkinCacheRWBuffer* PositionBuffer = nullptr;
 		FGPUSkinCache::FSkinCacheRWBuffer* PreviousPositionBuffer = nullptr;
 
@@ -369,6 +661,7 @@ public:
 
 		inline FGPUSkinCache::FSkinCacheRWBuffer* GetTangentRWBuffer() const
 		{
+			check(TangentBuffer);
 			return TangentBuffer;
 		}
 
@@ -384,22 +677,25 @@ public:
 			return IntermediateAccumulatedTangentBuffer;
 		}
 
-		void UpdateVertexFactoryDeclaration(FRHICommandListBase& RHICmdList)
+		void UpdateVertexFactoryDeclaration(FRHICommandListBase& RHICmdList, EGPUSkinCacheEntryMode InMode)
 		{
+			FRHIShaderResourceView* CurrentPositionSRV = PositionBuffer->Buffer.SRV;
+			FRHIShaderResourceView* PreviousPositionSRV = PreviousPositionBuffer ? PreviousPositionBuffer->Buffer.SRV.GetReference() : CurrentPositionSRV;
+
 			FGPUSkinPassthroughVertexFactory::FAddVertexAttributeDesc Desc;
-			Desc.FrameNumber = SourceVertexFactory->GetShaderData().UpdatedFrameNumber;
-			Desc.StreamBuffers[FGPUSkinPassthroughVertexFactory::EVertexAttribute::VertexPosition] = GetPositionRWBuffer()->Buffer.Buffer;
-			Desc.StreamBuffers[FGPUSkinPassthroughVertexFactory::EVertexAttribute::VertexTangent] = GetTangentRWBuffer()->Buffer.Buffer;
-			Desc.SRVs[FGPUSkinPassthroughVertexFactory::EShaderResource::Position] = GetPositionRWBuffer()->Buffer.SRV;
-			Desc.SRVs[FGPUSkinPassthroughVertexFactory::EShaderResource::PreviousPosition] = GetPreviousPositionRWBuffer()->Buffer.SRV;
-			Desc.SRVs[FGPUSkinPassthroughVertexFactory::EShaderResource::Tangent] = GetTangentRWBuffer()->Buffer.SRV;
+			Desc.FrameNumber = InMode == EGPUSkinCacheEntryMode::Raster ? SourceVertexFactory->GetShaderData().UpdatedFrameNumber : 0;
+			Desc.StreamBuffers[FGPUSkinPassthroughVertexFactory::EVertexAttribute::VertexPosition] = PositionBuffer->Buffer.Buffer;
+			Desc.StreamBuffers[FGPUSkinPassthroughVertexFactory::EVertexAttribute::VertexTangent] = TangentBuffer->Buffer.Buffer;
+			Desc.SRVs[FGPUSkinPassthroughVertexFactory::EShaderResource::Position] = CurrentPositionSRV;
+			Desc.SRVs[FGPUSkinPassthroughVertexFactory::EShaderResource::PreviousPosition] = PreviousPositionSRV;
+			Desc.SRVs[FGPUSkinPassthroughVertexFactory::EShaderResource::Tangent] = TangentBuffer->Buffer.SRV;
 			TargetVertexFactory->SetVertexAttributes(RHICmdList, SourceVertexFactory, Desc);
 		}
 	};
 
 	void UpdateVertexFactoryDeclaration(FRHICommandListBase& RHICmdList, int32 Section)
 	{
-		DispatchData[Section].UpdateVertexFactoryDeclaration(RHICmdList);
+		DispatchData[Section].UpdateVertexFactoryDeclaration(RHICmdList, Mode);
 	}
 
 	inline FCachedGeometry::Section GetCachedGeometry(int32 SectionIndex) const
@@ -444,7 +740,7 @@ public:
 
 	void UpdateSkinWeightBuffer()
 	{
-		FSkinWeightVertexBuffer* WeightBuffer = GPUSkin->GetSkinWeightVertexBuffer(LOD);
+		const FSkinWeightVertexBuffer* WeightBuffer = GPUSkin->GetSkinWeightVertexBuffer(LOD);
 		bUse16BitBoneIndex = WeightBuffer->Use16BitBoneIndex();
 		bUse16BitBoneWeight = WeightBuffer->Use16BitBoneWeight();
 		InputWeightIndexSize = WeightBuffer->GetBoneIndexByteSize() | (WeightBuffer->GetBoneWeightByteSize() << 8);
@@ -528,8 +824,6 @@ public:
 			}
 		}
 
-		//INC_DWORD_STAT(STAT_GPUSkinCache_TotalNumChunks);
-
 		// SkinType 0:normal, 1:with morph target, 2:with cloth
 		Data.SkinType = ClothVertexBuffer ? 2 : (bMorph ? 1 : 0);
 		Data.InputStreamStart = InputStreamStart;
@@ -572,7 +866,8 @@ public:
 		OutVertexBuffers.SetNum(DispatchData.Num());
 		for (int32 SectionIdx = 0; SectionIdx < DispatchData.Num(); SectionIdx++)
 		{
-			OutVertexBuffers[SectionIdx] = DispatchData[SectionIdx].PositionBuffer->Buffer.Buffer;
+			FGPUSkinCache::FSkinCacheRWBuffer* PositionBuffer = DispatchData[SectionIdx].PositionBuffer;
+			OutVertexBuffers[SectionIdx] = PositionBuffer ? PositionBuffer->Buffer.Buffer : nullptr;
 		}
 	}
 #endif // RHI_RAYTRACING
@@ -773,6 +1068,11 @@ public:
 		OutEnvironment.SetDefine(TEXT("GPUSKIN_RWBUFFER_OFFSET_TANGENT_Z"), FGPUSkinCache::RWTangentZOffsetInFloats);
 		OutEnvironment.SetDefine(TEXT("GPUSKIN_BONE_INDEX_UINT16"), bBoneIndex16);
 		OutEnvironment.SetDefine(TEXT("GPUSKIN_BONE_WEIGHTS_UINT16"), bBoneWeights16);
+
+		if (FDataDrivenShaderPlatformInfo::GetSupportsRealTypes(Parameters.Platform) == ERHIFeatureSupport::RuntimeGuaranteed)
+		{
+			OutEnvironment.CompilerFlags.Add(CFLAG_AllowRealTypes);
+		}
 	}
 
 	TGPUSkinCacheCS(const ShaderMetaType::CompiledShaderInitializerType& Initializer)
@@ -819,6 +1119,11 @@ FGPUSkinCache::FGPUSkinCache(ERHIFeatureLevel::Type InFeatureLevel, bool bInRequ
 	, World(InWorld)
 {
 	check(World);
+
+	if (GSkinCacheRecomputeTangents == 1 && GStoreDuplicatedVerticesForRecomputeTangents == 0)
+	{
+		UE_LOG(LogSkinCache, Warning, TEXT("r.SkinCache.RecomputeTangents is set to 1 to update all skinned objects but duplicated vertices are not are not always stored. Set r.SkinCache.RecomputeTangents to 2 or r.SkinCache.StoreDuplicatedVerticesForRecomputeTangents to 1."));
+	}
 }
 
 FGPUSkinCache::~FGPUSkinCache()
@@ -838,27 +1143,6 @@ void FGPUSkinCache::Cleanup()
 		Release(Entries.Last());
 	}
 	ensure(Allocations.Num() == 0);
-}
-
-void FGPUSkinCache::TransitionAllToReadable(FRHICommandList& RHICmdList, const TArray<FSkinCacheRWBuffer*>& BuffersToTransitionToRead)
-{
-	TRACE_CPUPROFILER_EVENT_SCOPE(FGPUSkinCache::TransitionAllToReadable);
-
-	if (BuffersToTransitionToRead.Num() > 0)
-	{
-		TArray<FRHITransitionInfo, SceneRenderingAllocator> UAVs;
-		UAVs.Reserve(BuffersToTransitionToRead.Num());
-		for (TArray<FSkinCacheRWBuffer*>::TConstIterator SetIt(BuffersToTransitionToRead); SetIt; ++SetIt)
-		{
-			FSkinCacheRWBuffer* Buffer = *SetIt;
-			constexpr ERHIAccess ToState = ERHIAccess::VertexOrIndexBuffer | ERHIAccess::SRVMask;
-			if (Buffer->AccessState != ToState)
-			{
-				UAVs.Add(Buffer->UpdateAccessState(ToState));
-			}
-		}
-		RHICmdList.Transition(UAVs, ERHIPipeline::Graphics, IsGPUSkinCacheRayTracingSupported() ? ERHIPipeline::All : ERHIPipeline::Graphics);
-	}
 }
 
 /** base of the FRecomputeTangentsPerTrianglePassCS class */
@@ -924,7 +1208,7 @@ public:
 		SetUAVParameter(BatchedParameters, IntermediateAccumBufferUAV, StagingBuffer.UAV);
 		SetShaderValue(BatchedParameters, IntermediateAccumBufferOffset, GRecomputeTangentsParallelDispatch * DispatchData.IntermediateAccumulatedTangentBufferOffset);
 
-        if (!GAllowDupedVertsForRecomputeTangents)
+        if (DispatchData.DuplicatedIndices)
         {
 		    SetSRVParameter(BatchedParameters, DuplicatedIndices, DispatchData.DuplicatedIndices);
             SetSRVParameter(BatchedParameters, DuplicatedIndicesIndices, DispatchData.DuplicatedIndicesIndices);
@@ -1081,7 +1365,50 @@ class FRecomputeTangentsPerVertexPassCS : public FBaseRecomputeTangentsPerVertex
 IMPLEMENT_SHADER_TYPE(template<>, FRecomputeTangentsPerVertexPassCS<0>, TEXT("/Engine/Private/RecomputeTangentsPerVertexPass.usf"), TEXT("MainCS"), SF_Compute);
 IMPLEMENT_SHADER_TYPE(template<>, FRecomputeTangentsPerVertexPassCS<1>, TEXT("/Engine/Private/RecomputeTangentsPerVertexPass.usf"), TEXT("MainCS"), SF_Compute);
 
-void FGPUSkinCache::DispatchUpdateSkinTangents(FRHICommandList& RHICmdList, FGPUSkinCacheEntry* Entry, int32 SectionIndex, FSkinCacheRWBuffer*& StagingBuffer, bool bTrianglePass)
+void FGPUSkinCache::DispatchUpdateSkinTangentsVertexPass(FRHICommandList& RHICmdList, FGPUSkinCacheEntry* Entry, int32 SectionIndex, FSkinCacheRWBuffer*& StagingBuffer)
+{
+	FGPUSkinCacheEntry::FSectionDispatchData& DispatchData = Entry->DispatchData[SectionIndex];
+
+	SCOPED_CONDITIONAL_DRAW_EVENTF(RHICmdList, SkinTangents_PerVertexPass, GetEmitDrawEvents(), TEXT("%sTangentsVertex Mesh=%s, LOD=%d, Chunk=%d, InputStreamStart=%d, OutputStreamStart=%d, Vert=%d")
+		, RHI_BREADCRUMB_FORCE_STRING_LITERAL(Entry->Mode == EGPUSkinCacheEntryMode::RayTracing ? TEXT("[RT]") : TEXT(""))
+		, GetSkeletalMeshObjectDebugName(Entry->GPUSkin)
+		, Entry->LOD
+		, SectionIndex
+		, DispatchData.InputStreamStart
+		, DispatchData.OutputStreamStart
+		, DispatchData.NumVertices
+	);
+
+	//#todo-gpuskin Feature level?
+	auto* GlobalShaderMap = GetGlobalShaderMap(GetFeatureLevel());
+	TShaderMapRef<FRecomputeTangentsPerVertexPassCS<0>> ComputeShader0(GlobalShaderMap);
+	TShaderMapRef<FRecomputeTangentsPerVertexPassCS<1>> ComputeShader1(GlobalShaderMap);
+	TShaderRef<FBaseRecomputeTangentsPerVertexShader> ComputeShader;
+	if (DispatchData.Section->RecomputeTangentsVertexMaskChannel < ESkinVertexColorChannel::None)
+		ComputeShader = ComputeShader1;
+	else
+		ComputeShader = ComputeShader0;
+
+	uint32 VertexCount = DispatchData.NumVertices;
+	uint32 ThreadGroupCountValue = FMath::DivideAndRoundUp(VertexCount, ComputeShader->ThreadGroupSizeX);
+
+	if (!GRecomputeTangentsParallelDispatch)
+	{
+		// When triangle & vertex passes are interleaved, resource transition is needed in between.
+		RHICmdList.Transition({
+			DispatchData.GetTangentRWBuffer()->UpdateAccessState(ERHIAccess::UAVCompute),
+			StagingBuffer->UpdateAccessState(ERHIAccess::UAVCompute)
+		}, ERHITransitionCreateFlags::AllowDecayPipelines);
+	}
+
+	SetComputePipelineState(RHICmdList, ComputeShader.GetComputeShader());
+
+	SetShaderParametersLegacyCS(RHICmdList, ComputeShader, Entry, DispatchData, GRecomputeTangentsParallelDispatch ? DispatchData.GetIntermediateAccumulatedTangentBuffer()->Buffer : StagingBuffer->Buffer);
+	DispatchComputeShader(RHICmdList, ComputeShader.GetShader(), ThreadGroupCountValue, 1, 1);
+	UnsetShaderParametersLegacyCS(RHICmdList, ComputeShader);
+}
+
+void FGPUSkinCache::DispatchUpdateSkinTangentsTrianglePass(FRHICommandList& RHICmdList, FGPUSkinCacheEntry* Entry, int32 SectionIndex, FSkinCacheRWBuffer*& StagingBuffer)
 {
 	FGPUSkinCacheEntry::FSectionDispatchData& DispatchData = Entry->DispatchData[SectionIndex];
 
@@ -1089,329 +1416,526 @@ void FGPUSkinCache::DispatchUpdateSkinTangents(FRHICommandList& RHICmdList, FGPU
 	const int32 LODIndex = Entry->LOD;
 	FSkeletalMeshLODRenderData& LodData = SkelMeshRenderData.LODRenderData[LODIndex];
 
-	if (bTrianglePass)
+	if (!GRecomputeTangentsParallelDispatch)
 	{
-		if (!GRecomputeTangentsParallelDispatch)
-		{	
-			if (StagingBuffers.Num() != GNumTangentIntermediateBuffers)
-			{
-				// Release extra buffers if shrinking
-				for (int32 Index = GNumTangentIntermediateBuffers; Index < StagingBuffers.Num(); ++Index)
-				{
-					StagingBuffers[Index].Release();
-				}
-				StagingBuffers.SetNum(GNumTangentIntermediateBuffers, EAllowShrinking::No);
-			}
-
-			// no need to clear the staging buffer because we create it cleared and clear it after each usage in the per vertex pass
-			uint32 NumIntsPerBuffer = DispatchData.NumVertices * FGPUSkinCache::IntermediateAccumBufferNumInts;
-			CurrentStagingBufferIndex = (CurrentStagingBufferIndex + 1) % StagingBuffers.Num();
-			StagingBuffer = &StagingBuffers[CurrentStagingBufferIndex];
-			if (StagingBuffer->Buffer.NumBytes < NumIntsPerBuffer * sizeof(uint32))
-			{
-				StagingBuffer->Release();
-				StagingBuffer->Buffer.Initialize(RHICmdList, TEXT("SkinTangentIntermediate"), sizeof(int32), NumIntsPerBuffer, PF_R32_SINT, BUF_UnorderedAccess);
-				RHICmdList.BindDebugLabelName(StagingBuffer->Buffer.UAV, TEXT("SkinTangentIntermediate"));
-
-				const uint32 MemSize = NumIntsPerBuffer * sizeof(uint32);
-				SET_MEMORY_STAT(STAT_GPUSkinCache_TangentsIntermediateMemUsed, MemSize);
-
-				// The UAV must be zero-filled. We leave it zeroed after each round (see RecomputeTangentsPerVertexPass.usf), so this is only needed on when the buffer is first created.
-				RHICmdList.ClearUAVUint(StagingBuffer->Buffer.UAV, FUintVector4(0, 0, 0, 0));
-			}
-		}
-
+		if (StagingBuffers.Num() != GNumTangentIntermediateBuffers)
 		{
-			auto* GlobalShaderMap = GetGlobalShaderMap(GetFeatureLevel());
-			TShaderMapRef<FRecomputeTangentsPerTrianglePassCS<0>> ComputeShader00(GlobalShaderMap);
-			TShaderMapRef<FRecomputeTangentsPerTrianglePassCS<1>> ComputeShader01(GlobalShaderMap);
-			TShaderMapRef<FRecomputeTangentsPerTrianglePassCS<2>> ComputeShader10(GlobalShaderMap);
-			TShaderMapRef<FRecomputeTangentsPerTrianglePassCS<3>> ComputeShader11(GlobalShaderMap);
-
-			bool bFullPrecisionUV = LodData.StaticVertexBuffers.StaticMeshVertexBuffer.GetUseFullPrecisionUVs();
-
-			TShaderRef<FBaseRecomputeTangentsPerTriangleShader> Shader;
-
-			if (bFullPrecisionUV)
+			// Release extra buffers if shrinking
+			for (int32 Index = GNumTangentIntermediateBuffers; Index < StagingBuffers.Num(); ++Index)
 			{
-				if (GAllowDupedVertsForRecomputeTangents) Shader = ComputeShader01;
-				else Shader = ComputeShader11;
+				StagingBuffers[Index].Release();
 			}
-			else
-			{
-				if (GAllowDupedVertsForRecomputeTangents) Shader = ComputeShader00;
-				else Shader = ComputeShader10;
-			}
-
-			check(Shader.IsValid());
-
-			uint32 NumTriangles = DispatchData.NumTriangles;
-			uint32 ThreadGroupCountValue = FMath::DivideAndRoundUp(NumTriangles, FBaseRecomputeTangentsPerTriangleShader::ThreadGroupSizeX);
-
-			SCOPED_DRAW_EVENTF(RHICmdList, SkinTangents_PerTrianglePass, TEXT("%sTangentsTri  Mesh=%s, LOD=%d, Chunk=%d, IndexStart=%d Tri=%d BoneInfluenceType=%d UVPrecision=%d")
-				, RHI_BREADCRUMB_FORCE_STRING_LITERAL(Entry->Mode == EGPUSkinCacheEntryMode::RayTracing ? TEXT("[RT]") : TEXT(""))
-				, GetSkeletalMeshObjectDebugName(Entry->GPUSkin)
-				, LODIndex
-				, SectionIndex
-				, DispatchData.IndexBufferOffsetValue
-				, DispatchData.NumTriangles
-				, Entry->BoneInfluenceType
-				, bFullPrecisionUV
-			);
-
-			if (!GAllowDupedVertsForRecomputeTangents)
-			{
-#if WITH_EDITOR
-				check(LodData.RenderSections[SectionIndex].DuplicatedVerticesBuffer.DupVertData.Num() && LodData.RenderSections[SectionIndex].DuplicatedVerticesBuffer.DupVertIndexData.Num());
-#endif
-				DispatchData.DuplicatedIndices = LodData.RenderSections[SectionIndex].DuplicatedVerticesBuffer.DuplicatedVerticesIndexBuffer.VertexBufferSRV;
-				DispatchData.DuplicatedIndicesIndices = LodData.RenderSections[SectionIndex].DuplicatedVerticesBuffer.LengthAndIndexDuplicatedVerticesIndexBuffer.VertexBufferSRV;
-			}
-
-			if (!GRecomputeTangentsParallelDispatch)
-			{
-				// When triangle & vertex passes are interleaved, resource transition is needed in between.
-				RHICmdList.Transition({
-					DispatchData.GetActiveTangentRWBuffer()->UpdateAccessState(ERHIAccess::SRVCompute),
-					StagingBuffer->UpdateAccessState(ERHIAccess::UAVCompute)
-				}, ERHITransitionCreateFlags::NoFence);
-			}
-
-			INC_DWORD_STAT_BY(STAT_GPUSkinCache_NumTrianglesForRecomputeTangents, NumTriangles);
-
-			const FRWBuffer& ShaderStagingBuffer = GRecomputeTangentsParallelDispatch ? DispatchData.GetIntermediateAccumulatedTangentBuffer()->Buffer : StagingBuffer->Buffer;
-
-			FRHIComputeShader* ShaderRHI = Shader.GetComputeShader();
-			SetComputePipelineState(RHICmdList, Shader.GetComputeShader());
-
-			SetShaderParametersLegacyCS(RHICmdList, Shader, Entry, DispatchData, ShaderStagingBuffer);
-			DispatchComputeShader(RHICmdList, Shader.GetShader(), ThreadGroupCountValue, 1, 1);
-			UnsetShaderParametersLegacyCS(RHICmdList, Shader);
-
-			IncrementDispatchCounter(RHICmdList);
+			StagingBuffers.SetNum(GNumTangentIntermediateBuffers, EAllowShrinking::No);
 		}
+
+		// no need to clear the staging buffer because we create it cleared and clear it after each usage in the per vertex pass
+		uint32 NumIntsPerBuffer = DispatchData.NumVertices * FGPUSkinCache::IntermediateAccumBufferNumInts;
+		CurrentStagingBufferIndex = (CurrentStagingBufferIndex + 1) % StagingBuffers.Num();
+		StagingBuffer = &StagingBuffers[CurrentStagingBufferIndex];
+		if (StagingBuffer->Buffer.NumBytes < NumIntsPerBuffer * sizeof(uint32))
+		{
+			StagingBuffer->Release();
+			StagingBuffer->Buffer.Initialize(RHICmdList, TEXT("SkinTangentIntermediate"), sizeof(int32), NumIntsPerBuffer, PF_R32_SINT, BUF_UnorderedAccess);
+			RHICmdList.BindDebugLabelName(StagingBuffer->Buffer.UAV, TEXT("SkinTangentIntermediate"));
+
+			const uint32 MemSize = NumIntsPerBuffer * sizeof(uint32);
+			SET_MEMORY_STAT(STAT_GPUSkinCache_TangentsIntermediateMemUsed, MemSize);
+
+			// The UAV must be zero-filled. We leave it zeroed after each round (see RecomputeTangentsPerVertexPass.usf), so this is only needed on when the buffer is first created.
+			RHICmdList.ClearUAVUint(StagingBuffer->Buffer.UAV, FUintVector4(0, 0, 0, 0));
+		}
+	}
+
+	auto* GlobalShaderMap = GetGlobalShaderMap(GetFeatureLevel());
+	TShaderMapRef<FRecomputeTangentsPerTrianglePassCS<0>> ComputeShader00(GlobalShaderMap);
+	TShaderMapRef<FRecomputeTangentsPerTrianglePassCS<1>> ComputeShader01(GlobalShaderMap);
+	TShaderMapRef<FRecomputeTangentsPerTrianglePassCS<2>> ComputeShader10(GlobalShaderMap);
+	TShaderMapRef<FRecomputeTangentsPerTrianglePassCS<3>> ComputeShader11(GlobalShaderMap);
+
+	bool bFullPrecisionUV = LodData.StaticVertexBuffers.StaticMeshVertexBuffer.GetUseFullPrecisionUVs();
+
+	bool bUseDuplicatedVertices = GUseDuplicatedVerticesForRecomputeTangents && LodData.RenderSections[SectionIndex].DuplicatedVerticesBuffer.DuplicatedVerticesIndexBuffer.VertexBufferSRV;
+
+	TShaderRef<FBaseRecomputeTangentsPerTriangleShader> Shader;
+
+	if (bFullPrecisionUV)
+	{
+		if (bUseDuplicatedVertices) Shader = ComputeShader11;
+		else Shader = ComputeShader01;
 	}
 	else
 	{
-		SCOPED_DRAW_EVENTF(RHICmdList, SkinTangents_PerVertexPass, TEXT("%sTangentsVertex Mesh=%s, LOD=%d, Chunk=%d, InputStreamStart=%d, OutputStreamStart=%d, Vert=%d")
-			, RHI_BREADCRUMB_FORCE_STRING_LITERAL(Entry->Mode == EGPUSkinCacheEntryMode::RayTracing ? TEXT("[RT]") : TEXT(""))
-			, GetSkeletalMeshObjectDebugName(Entry->GPUSkin)
-			, LODIndex
-			, SectionIndex
-			, DispatchData.InputStreamStart
-			, DispatchData.OutputStreamStart
-			, DispatchData.NumVertices
-		);
-
-		//#todo-gpuskin Feature level?
-		auto* GlobalShaderMap = GetGlobalShaderMap(GetFeatureLevel());
-		TShaderMapRef<FRecomputeTangentsPerVertexPassCS<0>> ComputeShader0(GlobalShaderMap);
-		TShaderMapRef<FRecomputeTangentsPerVertexPassCS<1>> ComputeShader1(GlobalShaderMap);
-		TShaderRef<FBaseRecomputeTangentsPerVertexShader> ComputeShader;
-		if (DispatchData.Section->RecomputeTangentsVertexMaskChannel < ESkinVertexColorChannel::None)
-			ComputeShader = ComputeShader1;
-		else
-			ComputeShader = ComputeShader0;
-
-		uint32 VertexCount = DispatchData.NumVertices;
-		uint32 ThreadGroupCountValue = FMath::DivideAndRoundUp(VertexCount, ComputeShader->ThreadGroupSizeX);
-
-		if (!GRecomputeTangentsParallelDispatch)
-		{
-			// When triangle & vertex passes are interleaved, resource transition is needed in between.
-			RHICmdList.Transition({
-				DispatchData.GetTangentRWBuffer()->UpdateAccessState(ERHIAccess::UAVCompute),
-				StagingBuffer->UpdateAccessState(ERHIAccess::UAVCompute)
-			}, ERHITransitionCreateFlags::NoFence);
-		}
-
-		SetComputePipelineState(RHICmdList, ComputeShader.GetComputeShader());
-
-		SetShaderParametersLegacyCS(RHICmdList, ComputeShader, Entry, DispatchData, GRecomputeTangentsParallelDispatch ? DispatchData.GetIntermediateAccumulatedTangentBuffer()->Buffer : StagingBuffer->Buffer);
-		DispatchComputeShader(RHICmdList, ComputeShader.GetShader(), ThreadGroupCountValue, 1, 1);
-		UnsetShaderParametersLegacyCS(RHICmdList, ComputeShader);
-
-		IncrementDispatchCounter(RHICmdList);
+		if (bUseDuplicatedVertices) Shader = ComputeShader10;
+		else Shader = ComputeShader00;
 	}
-}
 
-FGPUSkinCache::FRWBuffersAllocation* FGPUSkinCache::TryAllocBuffer(uint32 NumVertices, bool WithTangnents, bool UseIntermediateTangents, uint32 NumTriangles, FRHICommandList& RHICmdList, const FName& OwnerName)
-{
-	uint64 MaxSizeInBytes = (uint64)(GSkinCacheSceneMemoryLimitInMB * 1024.0f * 1024.0f);
-	uint64 RequiredMemInBytes = FRWBuffersAllocation::CalculateRequiredMemory(NumVertices, WithTangnents, UseIntermediateTangents, NumTriangles);
-	if (bRequiresMemoryLimit && UsedMemoryInBytes + RequiredMemInBytes >= MaxSizeInBytes)
+	check(Shader.IsValid());
+
+	uint32 NumTriangles = DispatchData.NumTriangles;
+	uint32 ThreadGroupCountValue = FMath::DivideAndRoundUp(NumTriangles, FBaseRecomputeTangentsPerTriangleShader::ThreadGroupSizeX);
+
+	SCOPED_CONDITIONAL_DRAW_EVENTF(RHICmdList, SkinTangents_PerTrianglePass, GetEmitDrawEvents(), TEXT("%sTangentsTri  Mesh=%s, LOD=%d, Chunk=%d, IndexStart=%d Tri=%d BoneInfluenceType=%d UVPrecision=%d")
+		, RHI_BREADCRUMB_FORCE_STRING_LITERAL(Entry->Mode == EGPUSkinCacheEntryMode::RayTracing ? TEXT("[RT]") : TEXT(""))
+		, GetSkeletalMeshObjectDebugName(Entry->GPUSkin)
+		, LODIndex
+		, SectionIndex
+		, DispatchData.IndexBufferOffsetValue
+		, DispatchData.NumTriangles
+		, Entry->BoneInfluenceType
+		, bFullPrecisionUV
+	);
+
+	if (bUseDuplicatedVertices)
 	{
-		ExtraRequiredMemory += RequiredMemInBytes;
-
-		// Can't fit
-		return nullptr;
+#if WITH_EDITOR
+		check(LodData.RenderSections[SectionIndex].DuplicatedVerticesBuffer.DupVertData.Num() && LodData.RenderSections[SectionIndex].DuplicatedVerticesBuffer.DupVertIndexData.Num());
+#endif
+		DispatchData.DuplicatedIndices = LodData.RenderSections[SectionIndex].DuplicatedVerticesBuffer.DuplicatedVerticesIndexBuffer.VertexBufferSRV;
+		DispatchData.DuplicatedIndicesIndices = LodData.RenderSections[SectionIndex].DuplicatedVerticesBuffer.LengthAndIndexDuplicatedVerticesIndexBuffer.VertexBufferSRV;
 	}
 
-	FRWBuffersAllocation* NewAllocation = new FRWBuffersAllocation(NumVertices, WithTangnents, UseIntermediateTangents, NumTriangles, RHICmdList, OwnerName);
-	Allocations.Add(NewAllocation);
+	if (!GRecomputeTangentsParallelDispatch)
+	{
+		// When triangle & vertex passes are interleaved, resource transition is needed in between.
+		RHICmdList.Transition({
+			DispatchData.GetActiveTangentRWBuffer()->UpdateAccessState(ERHIAccess::SRVCompute),
+			StagingBuffer->UpdateAccessState(ERHIAccess::UAVCompute)
+		}, ERHITransitionCreateFlags::AllowDecayPipelines);
+	}
 
-	UsedMemoryInBytes += RequiredMemInBytes;
-	INC_MEMORY_STAT_BY(STAT_GPUSkinCache_TotalMemUsed, RequiredMemInBytes);
+	INC_DWORD_STAT_BY(STAT_GPUSkinCache_NumTrianglesForRecomputeTangents, NumTriangles);
 
-	return NewAllocation;
+	const FRWBuffer& ShaderStagingBuffer = GRecomputeTangentsParallelDispatch ? DispatchData.GetIntermediateAccumulatedTangentBuffer()->Buffer : StagingBuffer->Buffer;
+
+	FRHIComputeShader* ShaderRHI = Shader.GetComputeShader();
+	SetComputePipelineState(RHICmdList, Shader.GetComputeShader());
+
+	SetShaderParametersLegacyCS(RHICmdList, Shader, Entry, DispatchData, ShaderStagingBuffer);
+	DispatchComputeShader(RHICmdList, Shader.GetShader(), ThreadGroupCountValue, 1, 1);
+	UnsetShaderParametersLegacyCS(RHICmdList, Shader);
 }
 
 DECLARE_GPU_STAT(GPUSkinCache);
 
-void FGPUSkinCache::MakeBufferTransitions(FRHICommandList& RHICmdList, TArray<FSkinCacheRWBuffer*>& Buffers, ERHIAccess ToState)
+void FGPUSkinCache::TransitionBuffers(FRHICommandList& RHICmdList, TArray<FSkinCacheRWBuffer*>& Buffers, ERHIAccess ToState)
 {
-	if (Buffers.Num() > 0)
+	if (!Buffers.IsEmpty())
 	{
-		// The tangent accumulation buffers are shared between sections so they can end up in the list more than once. We
-		// need to make sure we don't issue multiple transitions for the same resource in a single call, the RHIs can't deal with that.
-		Algo::Sort(Buffers);
+		TRACE_CPUPROFILER_EVENT_SCOPE(TransitionBuffers);
+		const uint32 NextTransitionFence = GetNextTransitionFence();
 
 		TArray<FRHITransitionInfo, SceneRenderingAllocator> UAVs;
 		UAVs.Reserve(Buffers.Num());
-		
+
 		FSkinCacheRWBuffer* LastBuffer = nullptr;
 		for (FSkinCacheRWBuffer* Buffer : Buffers)
 		{
-			if (Buffer == LastBuffer)
+			if (!Buffer->UpdateFence(NextTransitionFence))
 			{
 				continue;
 			}
 
 			LastBuffer = Buffer;
-			if ( EnumHasAnyFlags(ToState, ERHIAccess::UAVMask) || Buffer->AccessState != ToState)
+			if (EnumHasAnyFlags(ToState, ERHIAccess::UAVMask) || Buffer->AccessState != ToState)
 			{
 				UAVs.Add(Buffer->UpdateAccessState(ToState));
 			}
 		}
-		RHICmdList.Transition(MakeArrayView(UAVs.GetData(), UAVs.Num()), ERHITransitionCreateFlags::NoFence);
+
+		// The NoFence flag is necessary to silence the validator for transitioning from All pipes to Graphics.
+		RHICmdList.Transition(MakeArrayView(UAVs.GetData(), UAVs.Num()), ERHITransitionCreateFlags::AllowDecayPipelines);
 	}
 }
 
-void FGPUSkinCache::GetBufferUAVs(const TArray<FSkinCacheRWBuffer*>& InBuffers, TArray<FRHIUnorderedAccessView*>& OutUAVs)
+void FGPUSkinCache::TransitionBufferUAVs(FRHICommandList& RHICmdList, const TArray<FSkinCacheRWBuffer*>& Buffers, TArray<FRHIUnorderedAccessView*>& OutUAVs)
 {
-	OutUAVs.Reset(InBuffers.Num());
+	if (!Buffers.IsEmpty())
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(TransitionBufferUAVs);
+		const uint32 NextTransitionFence = GetNextTransitionFence();
 
-	// It looks like BeginUAVOverlap wants to get in unique buffers, without any overlaps. Previously that worked out
-	// because InBuffers was being filled with AddUnique, but that can add quite a bit of cost when there are many
-	// skinned meshes to process here.
-	//
-	// Using a TSet instead of TArray with AddUnique improves things, but it still came up slower than just pushing
-	// everything and dealing with duplicates separately.
-	//
-	// So here I've added a member to FSkinCacheRWBuffer that we can just use to check if it's already been visited. On
-	// 64-bit, it's not increasing the struct size (since there's a trailing ERHIAccess/uint32 already, it gets padded
-	// up to an 8 byte multiple).
-	for (const FSkinCacheRWBuffer* Buffer : InBuffers)
-	{
-		Buffer->UniqueOpToken = 0;
-	}
-	for (const FSkinCacheRWBuffer* Buffer : InBuffers)
-	{
-		if (Buffer->UniqueOpToken == 0)
+		TArray<FRHITransitionInfo, SceneRenderingAllocator> UAVs;
+		UAVs.Reserve(Buffers.Num());
+		OutUAVs.Reset(Buffers.Num());
+
+		for (FSkinCacheRWBuffer* Buffer : Buffers)
 		{
-			Buffer->UniqueOpToken = 1;
+			if (!Buffer->UpdateFence(NextTransitionFence))
+			{
+				continue;
+			}
+
+			UAVs.Add(Buffer->UpdateAccessState(ERHIAccess::UAVCompute));
 			OutUAVs.Add(Buffer->Buffer.UAV);
 		}
+
+		// The NoFence flag is necessary to silence the validator for transitioning from All pipes to Graphics.
+		RHICmdList.Transition(MakeArrayView(UAVs.GetData(), UAVs.Num()), ERHITransitionCreateFlags::AllowDecayPipelines);
 	}
 }
 
-void FGPUSkinCache::DoDispatch(FRHICommandList& RHICmdList)
+ERHIPipeline FGPUSkinCache::GetDispatchPipeline(FRDGBuilder& GraphBuilder)
 {
-	int32 BatchCount = BatchDispatches.Num();
-	INC_DWORD_STAT_BY(STAT_GPUSkinCache_TotalNumChunks, BatchCount);
+	// Morph targets require the skeletal mesh updater to be able to support async compute.
+	extern bool GUseSkeletalMeshUpdater;
+	return GUseSkeletalMeshUpdater && GSkinCacheAsyncCompute && GraphBuilder.IsAsyncComputeEnabled() ? ERHIPipeline::AsyncCompute : ERHIPipeline::Graphics;
+}
 
-	if (!BatchCount)
+struct FGPUSkinCache::FTaskData
+{
+	FTaskData(FRDGBuilder& GraphBuilder, ERHIPipeline InPipeline)
+		: Pipeline(InPipeline)
+		, bAsyncCommandList(GraphBuilder.IsParallelSetupEnabled() && !GNumDispatchesToCapture)
+	{
+		if (bAsyncCommandList)
+		{
+			RHICmdList = new FRHICommandList;
+
+			FRHICommandListScopedPipeline ScopedPipeline(GraphBuilder.RHICmdList, Pipeline);
+			GraphBuilder.RHICmdList.QueueAsyncCommandListSubmit(RHICmdList);
+		}
+		else
+		{
+			RHICmdList = &GraphBuilder.RHICmdList;
+		}
+	}
+
+	void Begin()
+	{
+		OriginalPipeline = RHICmdList->SwitchPipeline(Pipeline);
+
+		RHICmdListScopedFence.Emplace(*RHICmdList);
+	}
+
+	void End()
+	{
+		RHICmdListScopedFence.Reset();
+
+		if (bAsyncCommandList)
+		{
+			RHICmdList->FinishRecording();
+		}
+		else
+		{
+			RHICmdList->SwitchPipeline(OriginalPipeline);
+		}
+	}
+
+	TArray<FDispatchEntry> TangentDispatches;
+	TArray<FSortedDispatchEntry> SortedDispatches;
+	TOptional<FRHICommandListScopedFence> RHICmdListScopedFence;
+	FRHICommandList* RHICmdList = nullptr;
+
+	struct
+	{
+		TArray<FSkinCacheRWBuffer*> FinalRead;
+
+		struct
+		{
+			TArray<FSkinCacheRWBuffer*> Write;
+			TArray<FRHIUnorderedAccessView*> Overlap;
+
+		} Skinning;
+
+		struct
+		{
+			TArray<FSkinCacheRWBuffer*> Write;
+			TArray<FSkinCacheRWBuffer*> Read;
+
+		} RecomputeTangents;
+
+	} Transitions;
+
+	UE::Tasks::FTask SetupTask;
+	ERHIPipeline Pipeline = ERHIPipeline::Graphics;
+	ERHIPipeline OriginalPipeline = ERHIPipeline::Graphics;
+	const FRHITransition* AsyncComputeTransition = nullptr;
+	bool bAsyncCommandList = false;
+	bool bWaitPassAdded = false;
+	bool bSignalPassAdded = false;
+};
+
+UE::Tasks::FTask FGPUSkinCache::Dispatch(FRDGBuilder& GraphBuilder, const UE::Tasks::FTask& PrerequisitesTask, ERHIPipeline InPipeline)
+{
+	FTaskData* TaskData = &GraphBuilder.Blackboard.Create<FTaskData>(GraphBuilder, InPipeline);
+
+	TaskData->SetupTask = GraphBuilder.AddSetupTask([this, TaskData]
+	{
+		TaskData->Begin();
+		DispatchPassSetup(*TaskData);
+
+	}, PrerequisitesTask, UE::Tasks::ETaskPriority::High, TaskData->bAsyncCommandList);
+
+	GraphBuilder.AddSetupTask([this, TaskData]
+	{
+		FTaskTagScope TagScope(ETaskTag::EParallelRenderingThread);
+		DispatchPassExecute(*TaskData);
+		TaskData->End();
+
+	}, TaskData->SetupTask, UE::Tasks::ETaskPriority::BackgroundHigh, TaskData->bAsyncCommandList);
+
+	if (TaskData->Pipeline == ERHIPipeline::AsyncCompute)
+	{
+		// Tell the builder that we will manually sync async compute work back to graphics.
+		GraphBuilder.SkipInitialAsyncComputeFence();
+
+		GraphBuilder.AddPostExecuteCallback([TaskData, &RHICmdList = GraphBuilder.RHICmdList]
+		{
+			checkf(TaskData->bWaitPassAdded, TEXT("FGPUSkinCache::AddAsyncComputeWait was never called!"));
+		});
+	}
+
+	return TaskData->SetupTask;
+}
+
+void FGPUSkinCache::AddAsyncComputeSignal(FRDGBuilder& GraphBuilder)
+{
+	FTaskData* TaskData = GraphBuilder.Blackboard.GetMutable<FTaskData>();
+
+	if (TaskData && !TaskData->bSignalPassAdded && TaskData->Pipeline == ERHIPipeline::AsyncCompute)
+	{
+		AddPass(GraphBuilder, RDG_EVENT_NAME("GPUSkinCache_AsyncComputeSignal"), [] (FRDGAsyncTask, FRHICommandList& RHICmdList)
+		{
+			RHICmdList.Transition({}, ERHIPipeline::Graphics, ERHIPipeline::AsyncCompute);
+		});
+		TaskData->bSignalPassAdded = true;
+	}
+}
+
+void FGPUSkinCache::AddAsyncComputeWait(FRDGBuilder& GraphBuilder)
+{
+	FTaskData* TaskData = GraphBuilder.Blackboard.GetMutable<FTaskData>();
+
+	if (!TaskData)
 	{
 		return;
 	}
 
-	TRACE_CPUPROFILER_EVENT_SCOPE(FGPUSkinCache::DoDispatch);
+	if (TaskData->SetupTask.IsValid())
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FGPUSkinCache::EndDispatch);
+		TaskData->SetupTask.Wait();
+		TaskData->SetupTask = {};
+	}
+
+	if (!TaskData->bWaitPassAdded && TaskData->Pipeline == ERHIPipeline::AsyncCompute)
+	{
+		AddPass(GraphBuilder, RDG_EVENT_NAME("GPUSkinCache_AsyncComputeWait"), [TaskData](FRDGAsyncTask, FRHICommandList& RHICmdList)
+		{
+			check(TaskData->AsyncComputeTransition);
+			RHICmdList.EndTransition(TaskData->AsyncComputeTransition);
+		});
+		TaskData->bWaitPassAdded = true;
+	}
+}
+
+void FGPUSkinCache::DispatchPassSetup(FTaskData& TaskData)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(FGPUSkinCache::DispatchPassSetup);
+
+	const int32 NumDispatches = BatchDispatches.Num();
+
+	TaskData.TangentDispatches.Reserve(NumDispatches);
+	TaskData.Transitions.FinalRead.Reserve(NumDispatches * NUM_BUFFERS);
+	TaskData.Transitions.Skinning.Write.Reserve(NumDispatches * NUM_BUFFERS);
+	TaskData.Transitions.RecomputeTangents.Read.Reserve(NumDispatches * 2);
+
+	if (GRecomputeTangentsParallelDispatch)
+	{
+		TaskData.Transitions.RecomputeTangents.Write.Reserve(NumDispatches);
+	}
+
+	struct
+	{
+		int32 NumRayTracingDispatches = 0;
+		int32 NumRayTracingBuffers = 0;
+		int32 NumBuffers = 0;
+
+	} Stats;
+
+	for (const FDispatchEntry& DispatchItem : BatchDispatches)
+	{
+		FGPUSkinCacheEntry* Entry = DispatchItem.SkinCacheEntry;
+		Entry->bQueuedForDispatch = false;
+
+		FGPUSkinCacheEntry::FSectionDispatchData& DispatchData = Entry->DispatchData[DispatchItem.Section];
+		DispatchData.DispatchFlags = EGPUSkinCacheDispatchFlags::None;
+		DispatchData.PreviousPositionBuffer = nullptr;
+		DispatchData.RevisionNumber = 0;
+
+		if (DispatchData.PositionTracker.Allocation->HasPreviousBuffer())
+		{
+			const FGPUBaseSkinVertexFactory::FShaderDataType& ShaderData = DispatchData.SourceVertexFactory->GetShaderData();
+
+			const FVertexBufferAndSRV& BoneBuffer = ShaderData.GetBoneBufferForReading(false);
+			const uint32 CurrentRevision = ShaderData.GetRevisionNumber(false);
+			DispatchData.PositionBuffer = DispatchData.PositionTracker.Find(BoneBuffer, CurrentRevision);
+
+			const FVertexBufferAndSRV& PreviousBoneBuffer = ShaderData.GetBoneBufferForReading(true);
+			const uint32 PreviousRevision = ShaderData.GetRevisionNumber(true);
+			DispatchData.PreviousPositionBuffer = DispatchData.PositionTracker.Find(PreviousBoneBuffer, PreviousRevision);
+
+			// Allocate buffers if not found, excluding buffers already in use.  Or make the current buffer distinct if it happens to equal previous.
+			if (!DispatchData.PositionBuffer || DispatchData.PositionBuffer == DispatchData.PreviousPositionBuffer)
+			{
+				DispatchData.PositionBuffer = DispatchData.PositionTracker.AllocateUnused(BoneBuffer, CurrentRevision, DispatchData.PreviousPositionBuffer);
+				DispatchData.DispatchFlags |= EGPUSkinCacheDispatchFlags::Position;
+
+				TaskData.Transitions.Skinning.Write.Emplace(DispatchData.PositionBuffer);
+				TaskData.Transitions.FinalRead.Emplace(DispatchData.PositionBuffer);
+			}
+
+			if (!DispatchData.PreviousPositionBuffer)
+			{
+				DispatchData.PreviousPositionBuffer = DispatchData.PositionTracker.AllocateUnused(PreviousBoneBuffer, PreviousRevision, DispatchData.PositionBuffer);
+				DispatchData.DispatchFlags |= EGPUSkinCacheDispatchFlags::PositionPrevious;
+
+				TaskData.Transitions.Skinning.Write.Emplace(DispatchData.PreviousPositionBuffer);
+				TaskData.Transitions.FinalRead.Emplace(DispatchData.PreviousPositionBuffer);
+			}
+		}
+		else
+		{
+			DispatchData.PositionBuffer = &DispatchData.PositionTracker.Allocation->GetPositionBuffer();
+			DispatchData.DispatchFlags |= EGPUSkinCacheDispatchFlags::Position;
+
+			TaskData.Transitions.Skinning.Write.Emplace(DispatchData.PositionBuffer);
+			TaskData.Transitions.FinalRead.Emplace(DispatchData.PositionBuffer);
+		}
+
+		check(DispatchData.PreviousPositionBuffer != DispatchData.PositionBuffer);
+
+		DispatchData.IntermediateTangentBuffer = DispatchData.PositionTracker.GetIntermediateTangentBuffer();
+		DispatchData.IntermediateAccumulatedTangentBuffer = DispatchData.PositionTracker.GetIntermediateAccumulatedTangentBuffer();
+		DispatchData.TangentBuffer = DispatchData.PositionTracker.GetTangentBuffer();
+
+		if (EnumHasAnyFlags(DispatchData.DispatchFlags, EGPUSkinCacheDispatchFlags::Position))
+		{
+			if (DispatchData.IntermediateTangentBuffer && DispatchData.IntermediateAccumulatedTangentBufferOffset != INDEX_NONE)
+			{
+				DispatchData.DispatchFlags |= EGPUSkinCacheDispatchFlags::RecomputeTangents;
+
+				TaskData.Transitions.Skinning.Write.Emplace(DispatchData.IntermediateTangentBuffer);
+				TaskData.Transitions.RecomputeTangents.Read.Emplace(DispatchData.IntermediateTangentBuffer);
+				TaskData.Transitions.RecomputeTangents.Read.Emplace(DispatchData.PositionBuffer);
+
+				if (GRecomputeTangentsParallelDispatch)
+				{
+					TaskData.Transitions.RecomputeTangents.Write.Add(DispatchData.GetIntermediateAccumulatedTangentBuffer());
+				}
+
+				TaskData.TangentDispatches.Emplace(DispatchItem);
+			}
+
+			TaskData.Transitions.Skinning.Write.Emplace(DispatchData.TangentBuffer);
+			TaskData.Transitions.FinalRead.Emplace(DispatchData.TangentBuffer);
+		}
+
+		int32 NumBuffers = 0;
+		NumBuffers += DispatchData.PositionBuffer ? 1 : 0;
+		NumBuffers += DispatchData.PreviousPositionBuffer ? 1 : 0;
+		NumBuffers += DispatchData.TangentBuffer ? 1 : 0;
+		NumBuffers += DispatchData.IntermediateTangentBuffer ? 1 : 0;
+		NumBuffers += DispatchData.IntermediateAccumulatedTangentBuffer ? 1 : 0;
+
+		Stats.NumBuffers += NumBuffers;
+		Stats.NumRayTracingBuffers    += Entry->Mode == EGPUSkinCacheEntryMode::RayTracing ? NumBuffers : 0;
+		Stats.NumRayTracingDispatches += Entry->Mode == EGPUSkinCacheEntryMode::RayTracing ? 1 : 0;
+	}
+
+	SET_DWORD_STAT(STAT_GPUSkinCache_NumBuffers, Stats.NumBuffers);
+	SET_DWORD_STAT(STAT_GPUSkinCache_NumRayTracingBuffers, Stats.NumRayTracingBuffers);
+	SET_DWORD_STAT(STAT_GPUSkinCache_NumRayTracingDispatches, Stats.NumRayTracingDispatches);
+	SET_DWORD_STAT(STAT_GPUSkinCache_NumDispatches, BatchDispatches.Num());
+
+#if RHI_RAYTRACING
+	if (IsGPUSkinCacheRayTracingSupported() && IsRayTracingEnabled())
+	{
+		for (FGPUSkinCacheEntry* SkinCacheEntry : PendingProcessRTGeometryEntries)
+		{
+			ProcessRayTracingGeometryToUpdate(*TaskData.RHICmdList, SkinCacheEntry);
+		}
+	}
+
+	PendingProcessRTGeometryEntries.Reset();
+#endif
+}
+
+void FGPUSkinCache::DispatchPassExecute(FTaskData& TaskData)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(FGPUSkinCache::DispatchPassExecute);
+
+	const int32 BatchCount = BatchDispatches.Num();
+	INC_DWORD_STAT_BY(STAT_GPUSkinCache_TotalNumChunks, BatchCount);
+	FRHICommandList& RHICmdList = *TaskData.RHICmdList;
 
 	bool bCapture = BatchCount > 0 && GNumDispatchesToCapture > 0;
 	RenderCaptureInterface::FScopedCapture RenderCapture(bCapture, &RHICmdList);
 	GNumDispatchesToCapture -= bCapture ? 1 : 0;
+	TaskData.SortedDispatches.Reserve(BatchCount);
 
-	RHI_BREADCRUMB_EVENT_STAT(RHICmdList, GPUSkinCache, "GPUSkinCache");
-	SCOPED_GPU_STAT(RHICmdList, GPUSkinCache);
-
-	TArray<FSkinCacheRWBuffer*> BuffersToTransitionForSkinning;
-	BuffersToTransitionForSkinning.Reserve(BatchCount * 2);
 	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(GPUSkinCache_PrepareUpdateSkinning);
+		TRACE_CPUPROFILER_EVENT_SCOPE(BuildSortedDispatchList);
+		int32 NumRayTracingDispatches = 0;
 
-		for (int32 i = 0; i < BatchCount; ++i)
+		for (int32 BatchIndex = 0; BatchIndex < BatchCount; ++BatchIndex)
 		{
-			FDispatchEntry& DispatchItem = BatchDispatches[i];
-			PrepareUpdateSkinning(DispatchItem.SkinCacheEntry, DispatchItem.Section, DispatchItem.SkinCacheEntry->DispatchData[DispatchItem.Section].RevisionNumber, &BuffersToTransitionForSkinning);
+			FDispatchEntry& DispatchItem = BatchDispatches[BatchIndex];
+			FGPUSkinCacheEntry* Entry = DispatchItem.SkinCacheEntry;
+			int32 Section = DispatchItem.Section;
+			FGPUSkinCacheEntry::FSectionDispatchData& DispatchData = Entry->DispatchData[Section];
 
-			// Clear the flag that this is queued for dispatch.
-			DispatchItem.SkinCacheEntry->bQueuedForDispatch = false;
-			DispatchItem.SkinCacheEntry->DispatchData[DispatchItem.Section].RevisionNumber = 0;
+			if (EnumHasAnyFlags(DispatchData.DispatchFlags, EGPUSkinCacheDispatchFlags::PositionPrevious | EGPUSkinCacheDispatchFlags::Position))
+			{
+				// For 'unlimited' bone indexes, we pass in the index and weight sizes via a shader parameter and so we
+				// can re-use the same shader permutation as for 8-bit indexes.
+				bool bUse16BitBoneIndex = Entry->bUse16BitBoneIndex;
+				bool bUse16BitBoneWeight = Entry->bUse16BitBoneWeight;
+				if (Entry->BoneInfluenceType == 2)
+				{
+					bUse16BitBoneIndex = bUse16BitBoneWeight = false;
+				}
+
+				FSortedDispatchEntry SortedEntry;
+
+				SortedEntry.ShaderIndex = SKIN_CACHE_SHADER_IDX(
+					static_cast<int32>(bUse16BitBoneWeight),
+					static_cast<int32>(bUse16BitBoneIndex),
+					Entry->BoneInfluenceType,
+					DispatchData.SkinType);
+				SortedEntry.BatchIndex = BatchIndex;
+
+				TaskData.SortedDispatches.Add(SortedEntry);
+			}
 		}
 
+		Algo::Sort(TaskData.SortedDispatches, [](const FSortedDispatchEntry& A, const FSortedDispatchEntry& B)
 		{
-			TRACE_CPUPROFILER_EVENT_SCOPE(MakeBufferTransitions);
-			MakeBufferTransitions(RHICmdList, BuffersToTransitionForSkinning, ERHIAccess::UAVCompute);
+			if (A.ShaderIndex != B.ShaderIndex)
+			{
+				return A.ShaderIndex < B.ShaderIndex;
+			}
+			return A.BatchIndex < B.BatchIndex;
+		});
+	}
+
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(UpdateVertexFactoryDeclarations);
+
+		for (FDispatchEntry& DispatchItem : BatchDispatches)
+		{
+			DispatchItem.SkinCacheEntry->UpdateVertexFactoryDeclaration(*TaskData.RHICmdList, DispatchItem.Section);
 		}
 	}
 
-	TArray<FSkinCacheRWBuffer*> BuffersToTransitionToRead;
+	TransitionBufferUAVs(*TaskData.RHICmdList, TaskData.Transitions.Skinning.Write, TaskData.Transitions.Skinning.Overlap);
+	RHICmdList.BeginUAVOverlap(TaskData.Transitions.Skinning.Overlap);
 
-	TArray<FRHIUnorderedAccessView*> SkinningBuffersToOverlap;
-	GetBufferUAVs(BuffersToTransitionForSkinning, SkinningBuffersToOverlap);
-	RHICmdList.BeginUAVOverlap(SkinningBuffersToOverlap);
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(GPUSkinCache_UpdateSkinningBatches);
 		SCOPED_DRAW_EVENT(RHICmdList, GPUSkinCache_UpdateSkinningBatches);
 
 		auto* GlobalShaderMap = GetGlobalShaderMap(GetFeatureLevel());
-
-		TArray<FSortedDispatchEntry> SortedDispatches;
-		SortedDispatches.Reserve(BatchCount);
-		{
-			TRACE_CPUPROFILER_EVENT_SCOPE(BuildSortedDispatchList);
-
-			for (int32 i = 0; i < BatchCount; ++i)
-			{
-				FDispatchEntry& DispatchItem = BatchDispatches[i];
-				FGPUSkinCacheEntry* Entry = DispatchItem.SkinCacheEntry;
-				int32 Section = DispatchItem.Section;
-				FGPUSkinCacheEntry::FSectionDispatchData& DispatchData = Entry->DispatchData[Section];
-
-				if ((DispatchData.DispatchFlags & ((uint32)EGPUSkinCacheDispatchFlags::DispatchPrevPosition | (uint32)EGPUSkinCacheDispatchFlags::DispatchPosition)) != 0)
-				{
-					// For 'unlimited' bone indexes, we pass in the index and weight sizes via a shader parameter and so we
-					// can re-use the same shader permutation as for 8-bit indexes.
-					bool bUse16BitBoneIndex = Entry->bUse16BitBoneIndex;
-					bool bUse16BitBoneWeight = Entry->bUse16BitBoneWeight;
-					if (Entry->BoneInfluenceType == 2)
-					{
-						bUse16BitBoneIndex = bUse16BitBoneWeight = false;
-					}
-
-					FSortedDispatchEntry SortedEntry;
-
-					SortedEntry.ShaderIndex = SKIN_CACHE_SHADER_IDX(
-						static_cast<int32>(bUse16BitBoneWeight),
-						static_cast<int32>(bUse16BitBoneIndex),
-						Entry->BoneInfluenceType,
-						DispatchData.SkinType);
-					SortedEntry.BatchIndex = i;
-
-					SortedDispatches.Add(SortedEntry);
-				}
-			}
-
-			Algo::Sort(SortedDispatches,
-				[](const FSortedDispatchEntry& A, const FSortedDispatchEntry& B)
-				{
-					if (A.ShaderIndex != B.ShaderIndex)
-					{
-						return A.ShaderIndex < B.ShaderIndex;
-					}
-			return A.BatchIndex < B.BatchIndex;
-				});
-		}
 
 		int32 LastShaderIndex = -1;
 		TShaderRef<FBaseGPUSkinCacheCS> Shader;
@@ -1421,10 +1945,9 @@ void FGPUSkinCache::DoDispatch(FRHICommandList& RHICmdList)
 		SKIN_CACHE_SHADER_ALL();
 #undef SKIN_CACHE_SHADER
 
-		int32 SortedCount = SortedDispatches.Num();
-		for (int32 i = 0; i < SortedCount; ++i)
+		int32 SortedCount = TaskData.SortedDispatches.Num();
+		for (const FSortedDispatchEntry& SortedEntry : TaskData.SortedDispatches)
 		{
-			const FSortedDispatchEntry& SortedEntry = SortedDispatches[i];
 			if (SortedEntry.ShaderIndex != LastShaderIndex)
 			{
 				TRACE_CPUPROFILER_EVENT_SCOPE(ChangeShader);
@@ -1450,7 +1973,7 @@ void FGPUSkinCache::DoDispatch(FRHICommandList& RHICmdList)
 			FGPUSkinCacheEntry::FSectionDispatchData& DispatchData = Entry->DispatchData[DispatchEntry.Section];
 			FGPUBaseSkinVertexFactory::FShaderDataType& ShaderData = DispatchData.SourceVertexFactory->GetShaderData();
 
-			SCOPED_DRAW_EVENTF(RHICmdList, SkinCacheDispatch, TEXT("%sSkinning%d%d%d%d Mesh=%s LOD=%d Chunk=%d InStreamStart=%d OutStart=%d Vert=%d Morph=%d/%d")
+			SCOPED_CONDITIONAL_DRAW_EVENTF(RHICmdList, SkinCacheDispatch, GetEmitDrawEvents(), TEXT("%sSkinning%d%d%d%d Mesh=%s LOD=%d Chunk=%d InStreamStart=%d OutStart=%d Vert=%d Morph=%d/%d")
 				, RHI_BREADCRUMB_FORCE_STRING_LITERAL(Entry->Mode == EGPUSkinCacheEntryMode::RayTracing ? TEXT("[RT]") : TEXT(""))
 				, (int32)Entry->bUse16BitBoneIndex
 				, (int32)Entry->bUse16BitBoneWeight
@@ -1468,7 +1991,10 @@ void FGPUSkinCache::DoDispatch(FRHICommandList& RHICmdList)
 
 			uint32 VertexCountAlign64 = FMath::DivideAndRoundUp(DispatchData.NumVertices, (uint32)64);
 
-			if ((DispatchData.DispatchFlags & (uint32)EGPUSkinCacheDispatchFlags::DispatchPrevPosition) != 0)
+			FSkinCacheRWBuffer* TangentBuffer = DispatchData.GetActiveTangentRWBuffer();
+			check(TangentBuffer);
+
+			if (EnumHasAnyFlags(DispatchData.DispatchFlags, EGPUSkinCacheDispatchFlags::PositionPrevious))
 			{
 				const FVertexBufferAndSRV& PrevBoneBuffer = ShaderData.GetBoneBufferForReading(true);
 
@@ -1479,16 +2005,14 @@ void FGPUSkinCache::DoDispatch(FRHICommandList& RHICmdList)
 					Entry,
 					DispatchData,
 					DispatchData.GetPreviousPositionRWBuffer()->Buffer.UAV,
-					DispatchData.GetActiveTangentRWBuffer() ? DispatchData.GetActiveTangentRWBuffer()->Buffer.UAV.GetReference() : nullptr
+					TangentBuffer->Buffer.UAV
 				);
 
 				INC_DWORD_STAT_BY(STAT_GPUSkinCache_TotalNumVertices, VertexCountAlign64 * 64);
 				RHICmdList.DispatchComputeShader(VertexCountAlign64, 1, 1);
-
-				BuffersToTransitionToRead.Add(DispatchData.GetPreviousPositionRWBuffer());
 			}
 
-			if ((DispatchData.DispatchFlags & (uint32)EGPUSkinCacheDispatchFlags::DispatchPosition) != 0)
+			if (EnumHasAnyFlags(DispatchData.DispatchFlags, EGPUSkinCacheDispatchFlags::Position))
 			{
 				const FVertexBufferAndSRV& BoneBuffer = ShaderData.GetBoneBufferForReading(false);
 
@@ -1499,22 +2023,13 @@ void FGPUSkinCache::DoDispatch(FRHICommandList& RHICmdList)
 					Entry,
 					DispatchData,
 					DispatchData.GetPositionRWBuffer()->Buffer.UAV,
-					DispatchData.GetActiveTangentRWBuffer() ? DispatchData.GetActiveTangentRWBuffer()->Buffer.UAV.GetReference() : nullptr
+					TangentBuffer->Buffer.UAV
 				);
 
 				INC_DWORD_STAT_BY(STAT_GPUSkinCache_TotalNumVertices, VertexCountAlign64 * 64);
 				RHICmdList.DispatchComputeShader(VertexCountAlign64, 1, 1);
-
-				BuffersToTransitionToRead.Add(DispatchData.GetPositionRWBuffer());
 			}
 
-			if (IncrementDispatchCounter(RHICmdList))
-			{
-				// The command list was submitted so rebind the shader on the next loop.
-				LastShaderIndex = -1;
-			}
-
-			BuffersToTransitionToRead.Add(DispatchData.GetTangentRWBuffer());
 			check(DispatchData.PreviousPositionBuffer != DispatchData.PositionBuffer);
 		}
 
@@ -1523,104 +2038,95 @@ void FGPUSkinCache::DoDispatch(FRHICommandList& RHICmdList)
 			UnsetShaderParametersLegacyCS(RHICmdList, Shader);
 		}
 	}
-	RHICmdList.EndUAVOverlap(SkinningBuffersToOverlap);
 
-	// Do necessary buffer transitions before recomputing tangents
-	TArray<FSkinCacheRWBuffer*> BuffersToSRVForRecomputeTangents;
-	TArray<FSkinCacheRWBuffer*> IntermediateAccumulatedTangentBuffers;
-	for (int32 i = 0; i < BatchCount; ++i)
+	RHICmdList.EndUAVOverlap(TaskData.Transitions.Skinning.Overlap);
+
+	if (!TaskData.Transitions.RecomputeTangents.Read.IsEmpty())
 	{
-		FDispatchEntry& DispatchItem = BatchDispatches[i];
-		FGPUSkinCacheEntry::FSectionDispatchData& DispatchData = DispatchItem.SkinCacheEntry->DispatchData[DispatchItem.Section];
-		if (DispatchData.IndexBuffer)
+		TArray<FRHIUnorderedAccessView*> IntermediateAccumulatedTangentBuffersToOverlap;
+		TransitionBuffers(RHICmdList, TaskData.Transitions.RecomputeTangents.Read, ERHIAccess::SRVCompute);
+		TransitionBufferUAVs(RHICmdList, TaskData.Transitions.RecomputeTangents.Write, IntermediateAccumulatedTangentBuffersToOverlap);
+		RHICmdList.BeginUAVOverlap(IntermediateAccumulatedTangentBuffersToOverlap);
+
 		{
-			BuffersToSRVForRecomputeTangents.Add(DispatchData.GetPositionRWBuffer());
-			BuffersToSRVForRecomputeTangents.Add(DispatchData.GetActiveTangentRWBuffer());
+			SCOPED_DRAW_EVENT(RHICmdList, GPUSkinCache_RecomputeTangentsBatches);
+			FSkinCacheRWBuffer* StagingBuffer = nullptr;
+			TArray<FSkinCacheRWBuffer*> TangentBuffers;
+
 			if (GRecomputeTangentsParallelDispatch)
 			{
-				IntermediateAccumulatedTangentBuffers.Add(DispatchData.GetIntermediateAccumulatedTangentBuffer());
+				TangentBuffers.Reserve(TaskData.TangentDispatches.Num());
 			}
-			BuffersToTransitionToRead.Add(DispatchData.GetPositionRWBuffer());
-		}	
-	}
-	MakeBufferTransitions(RHICmdList, BuffersToSRVForRecomputeTangents, ERHIAccess::SRVCompute);
-	MakeBufferTransitions(RHICmdList, IntermediateAccumulatedTangentBuffers, ERHIAccess::UAVCompute);
 
-	TArray<FRHIUnorderedAccessView*> IntermediateAccumulatedTangentBuffersToOverlap;
-	GetBufferUAVs(IntermediateAccumulatedTangentBuffers, IntermediateAccumulatedTangentBuffersToOverlap);
-	RHICmdList.BeginUAVOverlap(IntermediateAccumulatedTangentBuffersToOverlap);
-	{
-		SCOPED_DRAW_EVENT(RHICmdList, GPUSkinCache_RecomputeTangentsBatches);
-		FSkinCacheRWBuffer* StagingBuffer = nullptr;
-		for (int32 i = 0; i < BatchCount; ++i)
-		{
-			FDispatchEntry& DispatchItem = BatchDispatches[i];
-			if (DispatchItem.SkinCacheEntry->DispatchData[DispatchItem.Section].IndexBuffer)
+			for (const FDispatchEntry& DispatchItem : TaskData.TangentDispatches)
 			{
-				DispatchUpdateSkinTangents(RHICmdList, DispatchItem.SkinCacheEntry, DispatchItem.Section, StagingBuffer, true);
-				if (!GRecomputeTangentsParallelDispatch)
+				DispatchUpdateSkinTangentsTrianglePass(RHICmdList, DispatchItem.SkinCacheEntry, DispatchItem.Section, StagingBuffer);
+
+				if (GRecomputeTangentsParallelDispatch)
 				{
-					// When parallel dispatching is off, triangle pass and vertex pass are dispatched interleaved.
-					DispatchUpdateSkinTangents(RHICmdList, DispatchItem.SkinCacheEntry, DispatchItem.Section, StagingBuffer, false);
+					TangentBuffers.Add(DispatchItem.SkinCacheEntry->DispatchData[DispatchItem.Section].GetTangentRWBuffer());
+				}
+				else
+				{
+					DispatchUpdateSkinTangentsVertexPass(RHICmdList, DispatchItem.SkinCacheEntry, DispatchItem.Section, StagingBuffer);
 				}
 			}
-		}
-		if (GRecomputeTangentsParallelDispatch)
-		{
-			// Do necessary buffer transitions before vertex pass dispatches
-			TArray<FSkinCacheRWBuffer*> TangentBuffers;
-			for (int32 i = 0; i < BatchCount; ++i)
+
+			if (GRecomputeTangentsParallelDispatch)
 			{
-				FDispatchEntry& DispatchItem = BatchDispatches[i];
-				FGPUSkinCacheEntry::FSectionDispatchData& DispatchData = DispatchItem.SkinCacheEntry->DispatchData[DispatchItem.Section];
-				TangentBuffers.Add(DispatchData.GetTangentRWBuffer());
-				BuffersToTransitionToRead.Add(DispatchData.GetTangentRWBuffer());
-			}
-			MakeBufferTransitions(RHICmdList, TangentBuffers, ERHIAccess::UAVCompute);
-			MakeBufferTransitions(RHICmdList, IntermediateAccumulatedTangentBuffers, ERHIAccess::UAVCompute);
-		
-			TArray<FRHIUnorderedAccessView*> TangentBuffersToOverlap;
-			GetBufferUAVs(TangentBuffers, TangentBuffersToOverlap);
-			RHICmdList.BeginUAVOverlap(TangentBuffersToOverlap);
-			for (int32 i = 0; i < BatchCount; ++i)
-			{
-				FDispatchEntry& DispatchItem = BatchDispatches[i];
-				if (DispatchItem.SkinCacheEntry->DispatchData[DispatchItem.Section].IndexBuffer)
+				TArray<FRHIUnorderedAccessView*> TangentBuffersToOverlap;
+				TransitionBuffers(RHICmdList, TaskData.Transitions.RecomputeTangents.Write, ERHIAccess::UAVCompute);
+				TransitionBufferUAVs(RHICmdList, TangentBuffers, TangentBuffersToOverlap);
+				RHICmdList.BeginUAVOverlap(TangentBuffersToOverlap);
+
+				for (const FDispatchEntry& DispatchItem : TaskData.TangentDispatches)
 				{
-					DispatchUpdateSkinTangents(RHICmdList, DispatchItem.SkinCacheEntry, DispatchItem.Section, StagingBuffer, false);
+					DispatchUpdateSkinTangentsVertexPass(RHICmdList, DispatchItem.SkinCacheEntry, DispatchItem.Section, StagingBuffer);
 				}
+
+				RHICmdList.EndUAVOverlap(TangentBuffersToOverlap);
 			}
-			RHICmdList.EndUAVOverlap(TangentBuffersToOverlap);
 		}
-	}
-	RHICmdList.EndUAVOverlap(IntermediateAccumulatedTangentBuffersToOverlap);
 
-	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(UpdateVertexFactoryDeclarations);
-
-		for (int32 i = 0; i < BatchCount; ++i)
-		{
-			FDispatchEntry& DispatchItem = BatchDispatches[i];
-			DispatchItem.SkinCacheEntry->UpdateVertexFactoryDeclaration(RHICmdList, DispatchItem.Section);
-		}
+		RHICmdList.EndUAVOverlap(IntermediateAccumulatedTangentBuffersToOverlap);
 	}
 
+	TArray<FRHITransitionInfo, SceneRenderingAllocator> TransitionInfos;
+
+	if (!TaskData.Transitions.FinalRead.IsEmpty())
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(TransitionAllToReadable);
-		TransitionAllToReadable(RHICmdList, BuffersToTransitionToRead);
-	}
+		const uint32 NextTransitionFence = GetNextTransitionFence();
+		const ERHIAccess ReadState = ERHIAccess::VertexOrIndexBuffer | ERHIAccess::SRVMask;
 
-#if RHI_RAYTRACING
-	if (IsGPUSkinCacheRayTracingSupported())
-	{
-		for (FGPUSkinCacheEntry* SkinCacheEntry : PendingProcessRTGeometryEntries)
+		TransitionInfos.Reserve(TaskData.Transitions.FinalRead.Num());
+		for (FSkinCacheRWBuffer* Buffer : TaskData.Transitions.FinalRead)
 		{
-			ProcessRayTracingGeometryToUpdate(RHICmdList, SkinCacheEntry);
+			if (!Buffer->UpdateFence(NextTransitionFence))
+			{
+				continue;
+			}
+
+			if (Buffer->AccessState != ReadState)
+			{
+				TransitionInfos.Add(Buffer->UpdateAccessState(ReadState));
+			}
 		}
 
-		PendingProcessRTGeometryEntries.Reset();
+		if (TaskData.Pipeline == ERHIPipeline::Graphics)
+		{
+			RHICmdList.Transition(TransitionInfos, ERHIPipeline::Graphics, IsGPUSkinCacheRayTracingSupported() && !FRDGBuilder::IsImmediateMode() ? ERHIPipeline::All : ERHIPipeline::Graphics);
+		}
 	}
-#endif
+
+	// When async compute is enabled the transition also acts as the fence back to the graphics pipe.
+	if (TaskData.Pipeline == ERHIPipeline::AsyncCompute)
+	{
+		TaskData.AsyncComputeTransition = RHICreateTransition({ ERHIPipeline::AsyncCompute, ERHIPipeline::All, ERHITransitionCreateFlags::None, TransitionInfos });
+		RHICmdList.BeginTransition(TaskData.AsyncComputeTransition);
+		RHICmdList.EndTransition(TaskData.AsyncComputeTransition);
+		RHICmdList.SetTrackedAccess(TransitionInfos, ERHIPipeline::All);
+	}
 
 	BatchDispatches.Reset();
 }
@@ -1641,14 +2147,13 @@ bool FGPUSkinCache::ProcessEntry(
 	uint32 RevisionNumber, 
 	int32 Section,
 	int32 LODIndex,
-	bool bRecreating,
+	bool& bRecreating,
 	FGPUSkinCacheEntry*& InOutEntry
 	)
 {
 	INC_DWORD_STAT(STAT_GPUSkinCache_NumSectionsProcessed);
 
 	const int32 NumVertices = BatchElement.GetNumVertices();
-	//#todo-gpuskin Check that stream 0 is the position stream
 	const uint32 InputStreamStart = BatchElement.BaseVertexIndex;
 
 	FSkeletalMeshRenderData& SkelMeshRenderData = Skin->GetSkeletalMeshRenderData();
@@ -1660,27 +2165,43 @@ bool FGPUSkinCache::ProcessEntry(
 		InvalidateAllEntries();
 	}
 
-	int32 RecomputeTangentsMode = GSkinCacheRecomputeTangents;
-	bool bShouldRecomputeTangent = false;
+	EGPUSkinCacheBufferBits BufferBits = EGPUSkinCacheBufferBits::None;
 
 	// IntermediateAccumulatedTangents buffer is needed if mesh has at least one section needing recomputing tangents.
-	uint32 InterAccumTangentBufferSize = 0;
-	uint32 CurrInterAccumTangentBufferOffset = 0;
-	if (RecomputeTangentsMode > 0)
+	uint32 IntermediateAccumulatedTangentBufferSize = 0;
+	uint32 IntermediateAccumulatedTangentBufferOffset = 0;
+
+	if (Mode == EGPUSkinCacheEntryMode::Raster)
 	{
-		for (int32 i = 0; i < LodData.RenderSections.Num(); ++i)
-		{			
-			const FSkelMeshRenderSection& RenderSection = LodData.RenderSections[i];
-			if (RecomputeTangentsMode == 1 || RenderSection.bRecomputeTangent)
+		if (GSkinCacheRecomputeTangents > 0)
+		{
+			for (int32 Index = 0; Index < LodData.RenderSections.Num(); ++Index)
 			{
-				bShouldRecomputeTangent = true;
-				InterAccumTangentBufferSize += RenderSection.GetNumVertices();
-				if (i < Section)
+				const FSkelMeshRenderSection& RenderSection = LodData.RenderSections[Index];
+				if (GSkinCacheRecomputeTangents == 1 || RenderSection.bRecomputeTangent)
 				{
-					CurrInterAccumTangentBufferOffset += RenderSection.GetNumVertices();
+					if (Index < Section)
+					{
+						IntermediateAccumulatedTangentBufferOffset += RenderSection.GetNumVertices();
+					}
+
+					if (RenderSection.RecomputeTangentsVertexMaskChannel < ESkinVertexColorChannel::None && LodData.MultiSizeIndexContainer.GetIndexBuffer())
+					{
+						BufferBits |= EGPUSkinCacheBufferBits::IntermediateTangents;
+					}
+
+					IntermediateAccumulatedTangentBufferSize += RenderSection.GetNumVertices();
 				}
 			}
 		}
+
+		BufferBits |= EGPUSkinCacheBufferBits::PositionPrevious;
+	}
+
+	// Don't allocate the accumulated tangents buffer if none of the sections are using it.
+	if (!EnumHasAnyFlags(BufferBits, EGPUSkinCacheBufferBits::IntermediateTangents))
+	{
+		IntermediateAccumulatedTangentBufferSize = 0;
 	}
 
 	if (InOutEntry)
@@ -1696,8 +2217,18 @@ bool FGPUSkinCache::ProcessEntry(
 			if (!InOutEntry->IsSectionValid(Section) || !InOutEntry->IsSourceFactoryValid(Section, VertexFactory))
 			{
 				// This section might not be valid yet, so set it up
-				InOutEntry->SetupSection(Section, InOutEntry->PositionAllocation, &LodData.RenderSections[Section], MorphVertexBuffer, ClothVertexBuffer, NumVertices, InputStreamStart, 
-											VertexFactory, TargetVertexFactory, CurrInterAccumTangentBufferOffset, SimData);
+				InOutEntry->SetupSection(
+					Section,
+					InOutEntry->PositionAllocation,
+					&LodData.RenderSections[Section],
+					MorphVertexBuffer,
+					ClothVertexBuffer,
+					NumVertices,
+					InputStreamStart,
+					VertexFactory,
+					TargetVertexFactory,
+					IntermediateAccumulatedTangentBufferOffset,
+					SimData);
 			}
 		}
 	}
@@ -1708,32 +2239,39 @@ bool FGPUSkinCache::ProcessEntry(
 		// If something caused the existing entry to be invalid, disable recreate logic for the rest of the function
 		bRecreating = false;
 
-		const bool WithTangents = true;
-		int32 TotalNumVertices = VertexFactory->GetNumVertices();
-		
-		// IntermediateTangents buffer is needed if mesh has at least one section using vertex color as recompute tangents blending mask
-		bool bEntryUseIntermediateTangents = false;
-		if (bShouldRecomputeTangent)
+		FRWBuffersAllocationInitializer Initializer
 		{
-			for (const FSkelMeshRenderSection& RenderSection : LodData.RenderSections)
-			{
-				if (RenderSection.RecomputeTangentsVertexMaskChannel < ESkinVertexColorChannel::None)
-				{
-					bEntryUseIntermediateTangents = true;
-					break;
-				}
-			}
+			  .BufferBits = BufferBits
+			, .NumVertices = VertexFactory->GetNumVertices()
+			, .IntermediateAccumulatedTangentsSize = IntermediateAccumulatedTangentBufferSize
+		};
+
+		// OpenGL ES does not support writing to RGBA16_SNORM images, so use the packed format instead.
+		if (IsOpenGLPlatform(GMaxRHIShaderPlatform))
+		{
+			Initializer.TangentFormat = PF_R16G16B16A16_SINT;
+		}
+		else if (GPixelFormats[TargetVertexFactory->GetTangentFormat()].BlockBytes == 4)
+		{
+			Initializer.TangentFormat = PF_R8G8B8A8_SNORM;
+		}
+		else
+		{
+			Initializer.TangentFormat = PF_R16G16B16A16_SNORM;
 		}
 
-		FRWBuffersAllocation* NewPositionAllocation = TryAllocBuffer(TotalNumVertices, WithTangents, bEntryUseIntermediateTangents, InterAccumTangentBufferSize, RHICmdList, Skin->GetAssetPathName(LODIndex));
-		if (!NewPositionAllocation)
+		const uint32 BufferSize = Initializer.GetBufferSize();
+		const uint32 MaxSizeInBytes = (GSkinCacheSceneMemoryLimitInMB * 1024.0f * 1024.0f);
+
+		if (bRequiresMemoryLimit && UsedMemoryInBytes + BufferSize >= MaxSizeInBytes)
 		{
+			ExtraRequiredMemory += BufferSize;
+
 			if (GSkinCachePrintMemorySummary > 0)
 			{
-				uint64 RequiredMemInBytes = FRWBuffersAllocation::CalculateRequiredMemory(TotalNumVertices, WithTangents, bEntryUseIntermediateTangents, InterAccumTangentBufferSize);
 				UE_LOG(LogSkinCache, Warning, TEXT("FGPUSkinCache::ProcessEntry%s failed to allocate %.3fMB for mesh %s LOD%d, extra required memory increased to %.3fMB")
 					, Mode == EGPUSkinCacheEntryMode::RayTracing ? TEXT("[RT]") : TEXT("")
-					, RequiredMemInBytes / MBSize
+					, BufferSize / MBSize
 					, *GetSkeletalMeshObjectName(Skin)
 					, LODIndex
 					, ExtraRequiredMemory / MBSize
@@ -1744,11 +2282,28 @@ bool FGPUSkinCache::ProcessEntry(
 			return false;
 		}
 
-		InOutEntry = new FGPUSkinCacheEntry(this, Skin, NewPositionAllocation, LODIndex, Mode);
+		FRWBuffersAllocation* BufferAllocation = new FRWBuffersAllocation(RHICmdList, Initializer, Skin->GetAssetPathName(LODIndex));
+		Allocations.Add(BufferAllocation);
+
+		UsedMemoryInBytes += BufferSize;
+		INC_MEMORY_STAT_BY(STAT_GPUSkinCache_TotalMemUsed, BufferSize);
+
+		InOutEntry = new FGPUSkinCacheEntry(this, Skin, BufferAllocation, LODIndex, Mode);
 		InOutEntry->GPUSkin = Skin;
 
-		InOutEntry->SetupSection(Section, NewPositionAllocation, &LodData.RenderSections[Section], MorphVertexBuffer, ClothVertexBuffer, NumVertices, InputStreamStart, 
-									VertexFactory, TargetVertexFactory, CurrInterAccumTangentBufferOffset, SimData);
+		InOutEntry->SetupSection(
+			Section,
+			BufferAllocation,
+			&LodData.RenderSections[Section],
+			MorphVertexBuffer,
+			ClothVertexBuffer,
+			NumVertices,
+			InputStreamStart,
+			VertexFactory,
+			TargetVertexFactory,
+			IntermediateAccumulatedTangentBufferOffset,
+			SimData);
+
 		Entries.Add(InOutEntry);
 	}
 
@@ -1768,7 +2323,7 @@ bool FGPUSkinCache::ProcessEntry(
 		SectionDispatchData.MorphBufferOffset = BatchElement.BaseVertexIndex;
 
 		// weight buffer
-		FSkinWeightVertexBuffer* WeightBuffer = Skin->GetSkinWeightVertexBuffer(LODIndex);
+		const FSkinWeightVertexBuffer* WeightBuffer = Skin->GetSkinWeightVertexBuffer(LODIndex);
 		uint32 WeightStride = WeightBuffer->GetConstantInfluencesVertexStride();
 		SectionDispatchData.InputWeightStart = (WeightStride * BatchElement.BaseVertexIndex) / sizeof(float);
 		InOutEntry->InputWeightStride = WeightStride;
@@ -1777,6 +2332,7 @@ bool FGPUSkinCache::ProcessEntry(
 
     if (ClothVertexBuffer)
     {
+		TRACE_CPUPROFILER_EVENT_SCOPE(SetupCloth);
 		FVertexBufferAndSRV ClothPositionAndNormalsBuffer;
 		TSkeletalMeshVertexData<FVector3f> VertexAndNormalData(true);
         InOutEntry->ClothBuffer = ClothVertexBuffer->GetSRV();
@@ -1818,9 +2374,18 @@ bool FGPUSkinCache::ProcessEntry(
 	        FResourceArrayInterface* ResourceArray = VertexAndNormalData.GetResourceArray();
 	        check(ResourceArray->GetResourceDataSize() > 0);
 
-	        FRHIResourceCreateInfo CreateInfo(TEXT("ClothPositionAndNormalsBuffer"), ResourceArray);
-	        ClothPositionAndNormalsBuffer.VertexBufferRHI = RHICmdList.CreateVertexBuffer( ResourceArray->GetResourceDataSize(), BUF_Static | BUF_ShaderResource, CreateInfo);
-	        ClothPositionAndNormalsBuffer.VertexBufferSRV = RHICmdList.CreateShaderResourceView(ClothPositionAndNormalsBuffer.VertexBufferRHI, sizeof(FVector2f), PF_G32R32F);
+			const FRHIBufferCreateDesc CreateDesc =
+				FRHIBufferCreateDesc::CreateVertex(TEXT("ClothPositionAndNormalsBuffer"), ResourceArray->GetResourceDataSize())
+				.AddUsage(BUF_Static | BUF_ShaderResource)
+				.SetInitActionResourceArray(ResourceArray)
+				.DetermineInitialState();
+
+	        ClothPositionAndNormalsBuffer.VertexBufferRHI = RHICmdList.CreateBuffer(CreateDesc);
+	        ClothPositionAndNormalsBuffer.VertexBufferSRV = RHICmdList.CreateShaderResourceView(
+				ClothPositionAndNormalsBuffer.VertexBufferRHI, 
+				FRHIViewDesc::CreateBufferSRV()
+					.SetType(FRHIViewDesc::EBufferType::Typed)
+					.SetFormat(PF_G32R32F));
 			SectionDispatchData.ClothPositionsAndNormalsBuffer = ClothPositionAndNormalsBuffer.VertexBufferSRV;
 		}
 		else
@@ -1831,37 +2396,31 @@ bool FGPUSkinCache::ProcessEntry(
 		SectionDispatchData.ClothBlendWeight = ClothBlendWeight;
 		SectionDispatchData.ClothToLocal = ClothToLocal;
 		SectionDispatchData.WorldScale = WorldScale;
-    }
+	}
 	SectionDispatchData.SkinType = ClothVertexBuffer && SectionDispatchData.ClothPositionsAndNormalsBuffer ? 2 : (bMorph ? 1 : 0);
 
 	// Need to update the previous bone buffer pointer, so logic that checks if the bone buffers changed (FGPUSkinCache::FRWBufferTracker::Find)
 	// doesn't invalidate the previous frame position data.  Recreating the render state will have generated new bone buffers.
-	if (bRecreating)
+	if (bRecreating && Mode == EGPUSkinCacheEntryMode::Raster)
 	{
 		FGPUBaseSkinVertexFactory::FShaderDataType& ShaderData = VertexFactory->GetShaderData();
 		if (ShaderData.HasBoneBufferForReading(true))
 		{
-			SectionDispatchData.PositionTracker.UpdatePreviousBoneBuffer(ShaderData.GetBoneBufferForReading(true), VertexFactory->GetShaderData().GetRevisionNumber(true));
+			SectionDispatchData.PositionTracker.UpdatePreviousBoneBuffer(ShaderData.GetBoneBufferForReading(true), ShaderData.GetRevisionNumber(true));
 		}
 	}
 
+	InOutEntry->bQueuedForDispatch = true;
+
+	// Check if the combo of skin cache entry and section index already exists, if so use the entry and update to latest revision number.
+	if (SectionDispatchData.RevisionNumber != 0)
 	{
-		InOutEntry->bQueuedForDispatch = true;
-
-		bool bFoundEntry = false;
-
-		if (SectionDispatchData.RevisionNumber != 0)
-		{
-			// Check if the combo of skin cache entry and section index already exists, if so use the entry and update to latest revision number.
-			SectionDispatchData.RevisionNumber = FMath::Max(InOutEntry->DispatchData[Section].RevisionNumber, RevisionNumber);
-			bFoundEntry = true;
-		}
-
-		if (!bFoundEntry)
-		{
-			SectionDispatchData.RevisionNumber = RevisionNumber;
-			BatchDispatches.Add({ InOutEntry, uint32(Section) });
-		}
+		SectionDispatchData.RevisionNumber = FMath::Max(InOutEntry->DispatchData[Section].RevisionNumber, RevisionNumber);
+	}
+	else
+	{
+		SectionDispatchData.RevisionNumber = RevisionNumber;
+		BatchDispatches.Add({ InOutEntry, uint32(Section) });
 	}
 
 #if RHI_RAYTRACING
@@ -1890,7 +2449,9 @@ bool FGPUSkinCache::IsGPUSkinCacheRayTracingSupported()
 
 void FGPUSkinCache::ProcessRayTracingGeometryToUpdate(FRHICommandList& RHICmdList, FGPUSkinCacheEntry* SkinCacheEntry)
 {
-	if (IsGPUSkinCacheRayTracingSupported() && SkinCacheEntry && SkinCacheEntry->GPUSkin && SkinCacheEntry->GPUSkin->bSupportRayTracing)
+	check(IsGPUSkinCacheRayTracingSupported() && IsRayTracingEnabled());
+
+	if (SkinCacheEntry && SkinCacheEntry->GPUSkin && SkinCacheEntry->GPUSkin->bSupportRayTracing)
 	{
  		TArray<FBufferRHIRef> VertexBuffers;
  		SkinCacheEntry->GetRayTracingSegmentVertexBuffers(VertexBuffers);
@@ -1906,202 +2467,51 @@ void FGPUSkinCache::ProcessRayTracingGeometryToUpdate(FRHICommandList& RHICmdLis
 
 #endif
 
+void FGPUSkinCache::Dequeue(FGPUSkinCacheEntry* SkinCacheEntry)
+{
+	if (!SkinCacheEntry)
+	{
+		return;
+	}
+	
+	FGPUSkinCache* SkinCache = SkinCacheEntry->SkinCache;
+	checkf(SkinCache, TEXT("Attempting to dequeue a skin cache entry not linked to a parent skin cache"));
+	
+	SkinCache->PendingProcessRTGeometryEntries.Remove(SkinCacheEntry);
+
+	if (SkinCacheEntry->bQueuedForDispatch)
+	{
+		for (int32 Index = 0; Index < SkinCache->BatchDispatches.Num(); )
+		{
+			FDispatchEntry& Dispatch = SkinCache->BatchDispatches[Index];
+			
+			if (Dispatch.SkinCacheEntry == SkinCacheEntry)
+			{
+				// Reset the revision, may not kick off the update otherwise
+				SkinCacheEntry->DispatchData[Dispatch.Section].RevisionNumber = 0;
+				
+				SkinCache->BatchDispatches.RemoveAtSwap(Index);
+
+				// Continue to search for other sections associated with this skin cache entry.
+			}
+			else
+			{
+				++Index;
+			}
+		}
+		
+		SkinCacheEntry->bQueuedForDispatch = false;
+	}
+}
+
 void FGPUSkinCache::Release(FGPUSkinCacheEntry*& SkinCacheEntry)
 {
 	if (SkinCacheEntry)
 	{
-		FGPUSkinCache* SkinCache = SkinCacheEntry->SkinCache;
-		check(SkinCache);
-		SkinCache->PendingProcessRTGeometryEntries.Remove(SkinCacheEntry);
-
-		if (SkinCacheEntry->bQueuedForDispatch)
-		{
-			for (int32 Index = 0; Index < SkinCache->BatchDispatches.Num(); )
-			{
-				if (SkinCache->BatchDispatches[Index].SkinCacheEntry == SkinCacheEntry)
-				{
-					SkinCache->BatchDispatches.RemoveAtSwap(Index);
-
-					// Continue to search for other sections associated with this skin cache entry.
-				}
-				else
-				{
-					++Index;
-				}
-			}
-			SkinCacheEntry->bQueuedForDispatch = false;
-		}
+		Dequeue(SkinCacheEntry);
 
 		ReleaseSkinCacheEntry(SkinCacheEntry);
 		SkinCacheEntry = nullptr;
-	}
-}
-
-void FGPUSkinCache::PrepareUpdateSkinning(FGPUSkinCacheEntry* Entry, int32 Section, uint32 RevisionNumber, TArray<FSkinCacheRWBuffer*>* OverlappedUAVs)
-{
-	FGPUSkinCacheEntry::FSectionDispatchData& DispatchData = Entry->DispatchData[Section];
-	FGPUBaseSkinVertexFactory::FShaderDataType& ShaderData = DispatchData.SourceVertexFactory->GetShaderData();
-
-	const FVertexBufferAndSRV& BoneBuffer = ShaderData.GetBoneBufferForReading(false);
-	const FVertexBufferAndSRV& PrevBoneBuffer = ShaderData.GetBoneBufferForReading(true);
-
-	uint32 CurrentRevision = ShaderData.GetRevisionNumber(false);
-	uint32 PreviousRevision = ShaderData.GetRevisionNumber(true);
-
-	DispatchData.DispatchFlags = 0;
-
-	// Find existing buffers
-	DispatchData.PositionBuffer = DispatchData.PositionTracker.Find(BoneBuffer, CurrentRevision);
-	DispatchData.PreviousPositionBuffer = DispatchData.PositionTracker.Find(PrevBoneBuffer, PreviousRevision);
-
-	// Allocate buffers if not found, excluding buffers already in use.  Or make the current buffer distinct if it happens to equal previous.
-	if (!DispatchData.PositionBuffer || DispatchData.PositionBuffer == DispatchData.PreviousPositionBuffer)
-	{
-		DispatchData.PositionBuffer = DispatchData.PositionTracker.AllocateUnused(BoneBuffer, CurrentRevision, DispatchData.PreviousPositionBuffer, OverlappedUAVs);
-		DispatchData.DispatchFlags |= (uint32)EGPUSkinCacheDispatchFlags::DispatchPosition;
-	}
-	if (!DispatchData.PreviousPositionBuffer)
-	{
-		DispatchData.PreviousPositionBuffer = DispatchData.PositionTracker.AllocateUnused(PrevBoneBuffer, PreviousRevision, DispatchData.PositionBuffer, OverlappedUAVs);
-		DispatchData.DispatchFlags |= (uint32)EGPUSkinCacheDispatchFlags::DispatchPrevPosition;
-	}
-
-	DispatchData.TangentBuffer = DispatchData.PositionTracker.GetTangentBuffer();
-	DispatchData.IntermediateTangentBuffer = DispatchData.PositionTracker.GetIntermediateTangentBuffer();
-	DispatchData.IntermediateAccumulatedTangentBuffer = DispatchData.PositionTracker.GetIntermediateAccumulatedTangentBuffer();
-
-	if (OverlappedUAVs && DispatchData.DispatchFlags != 0 && DispatchData.GetActiveTangentRWBuffer())
-	{
-		(*OverlappedUAVs).Add(DispatchData.GetActiveTangentRWBuffer());
-	}
-
-	check(DispatchData.PreviousPositionBuffer != DispatchData.PositionBuffer);
-}
-
-void FGPUSkinCache::DispatchUpdateSkinning(FRHICommandList& RHICmdList, FGPUSkinCacheEntry* Entry, int32 Section, uint32 RevisionNumber, TArray<FSkinCacheRWBuffer*>& BuffersToTransitionToRead)
-{
-	FGPUSkinCacheEntry::FSectionDispatchData& DispatchData = Entry->DispatchData[Section];
-	FGPUBaseSkinVertexFactory::FShaderDataType& ShaderData = DispatchData.SourceVertexFactory->GetShaderData();
-
-	SCOPED_DRAW_EVENTF(RHICmdList, SkinCacheDispatch, TEXT("%sSkinning%d%d%d%d Mesh=%s LOD=%d Chunk=%d InStreamStart=%d OutStart=%d Vert=%d Morph=%d/%d")
-		, RHI_BREADCRUMB_FORCE_STRING_LITERAL(Entry->Mode == EGPUSkinCacheEntryMode::RayTracing ? TEXT("[RT]") : TEXT(""))
-		, (int32)Entry->bUse16BitBoneIndex
-		, (int32)Entry->bUse16BitBoneWeight
-		, (int32)Entry->BoneInfluenceType
-		, DispatchData.SkinType
-		, GetSkeletalMeshObjectDebugName(Entry->GPUSkin)
-		, Entry->LOD
-		, DispatchData.SectionIndex
-		, DispatchData.InputStreamStart
-		, DispatchData.OutputStreamStart
-		, DispatchData.NumVertices
-		, Entry->MorphBuffer != 0
-		, DispatchData.MorphBufferOffset
-	);
-
-	auto* GlobalShaderMap = GetGlobalShaderMap(GetFeatureLevel());
-
-	// For 'unlimited' bone indexes, we pass in the index and weight sizes via a shader parameter and so we
-	// can re-use the same shader permutation as for 8-bit indexes.
-	bool bUse16BitBoneIndex = Entry->bUse16BitBoneIndex;
-	bool bUse16BitBoneWeight = Entry->bUse16BitBoneWeight;
-	if (Entry->BoneInfluenceType == 2)
-	{
-		bUse16BitBoneIndex = bUse16BitBoneWeight = false;
-	}
-
-	int32 ShaderIndex = SKIN_CACHE_SHADER_IDX(
-		static_cast<int32>(bUse16BitBoneWeight),
-		static_cast<int32>(bUse16BitBoneIndex),
-		Entry->BoneInfluenceType,
-		DispatchData.SkinType);
-
-	TShaderRef<FBaseGPUSkinCacheCS> Shader;
-	switch (ShaderIndex)
-	{
-#define SKIN_CACHE_SHADER(_SHADER_IDX_) case _SHADER_IDX_: Shader = TShaderMapRef<TGPUSkinCacheCS<_SHADER_IDX_>>(GlobalShaderMap); break;
-		SKIN_CACHE_SHADER_ALL()
-#undef SKIN_CACHE_SHADER
-	}
-
-	check(Shader.IsValid());
-
-	const bool bDispatchPrevPosition = (DispatchData.DispatchFlags & (uint32)EGPUSkinCacheDispatchFlags::DispatchPrevPosition) != 0;
-	const bool bDispatchPosition = (DispatchData.DispatchFlags & (uint32)EGPUSkinCacheDispatchFlags::DispatchPosition) != 0;
-
-	if (bDispatchPrevPosition || bDispatchPosition)
-	{
-		uint32 VertexCountAlign64 = FMath::DivideAndRoundUp(DispatchData.NumVertices, (uint32)64);
-
-		if (bDispatchPrevPosition)
-		{
-			const FVertexBufferAndSRV& PrevBoneBuffer = ShaderData.GetBoneBufferForReading(true);
-
-			SetComputePipelineState(RHICmdList, Shader.GetComputeShader());
-
-			SetShaderParametersLegacyCS(
-				RHICmdList,
-				Shader,
-				PrevBoneBuffer,
-				Entry,
-				DispatchData,
-				DispatchData.GetPreviousPositionRWBuffer()->Buffer.UAV,
-				DispatchData.GetActiveTangentRWBuffer() ? DispatchData.GetActiveTangentRWBuffer()->Buffer.UAV : nullptr
-			);
-
-			INC_DWORD_STAT_BY(STAT_GPUSkinCache_TotalNumVertices, VertexCountAlign64 * 64);
-			RHICmdList.DispatchComputeShader(VertexCountAlign64, 1, 1);
-
-			IncrementDispatchCounter(RHICmdList);
-			BuffersToTransitionToRead.Add(DispatchData.GetPreviousPositionRWBuffer());
-		}
-
-		if (bDispatchPosition)
-		{
-			const FVertexBufferAndSRV& BoneBuffer = ShaderData.GetBoneBufferForReading(false);
-
-			SetComputePipelineState(RHICmdList, Shader.GetComputeShader());
-
-			SetShaderParametersLegacyCS(
-				RHICmdList,
-				Shader,
-				BoneBuffer,
-				Entry,
-				DispatchData,
-				DispatchData.GetPositionRWBuffer()->Buffer.UAV,
-				DispatchData.GetActiveTangentRWBuffer() ? DispatchData.GetActiveTangentRWBuffer()->Buffer.UAV : nullptr
-			);
-
-			INC_DWORD_STAT_BY(STAT_GPUSkinCache_TotalNumVertices, VertexCountAlign64 * 64);
-			RHICmdList.DispatchComputeShader(VertexCountAlign64, 1, 1);
-
-
-			IncrementDispatchCounter(RHICmdList);
-			BuffersToTransitionToRead.Add(DispatchData.GetPositionRWBuffer());
-		}
-
-		UnsetShaderParametersLegacyCS(RHICmdList, Shader);
-	}
-
-	BuffersToTransitionToRead.Add(DispatchData.GetTangentRWBuffer());
-	check(DispatchData.PreviousPositionBuffer != DispatchData.PositionBuffer);
-}
-
-void FGPUSkinCache::FRWBuffersAllocation::RemoveAllFromTransitionArray(TSet<FSkinCacheRWBuffer*>& InBuffersToTransition)
-{
-	for (uint32 i = 0; i < NUM_BUFFERS; i++)
-	{
-		FSkinCacheRWBuffer& RWBuffer = PositionBuffers[i];
-		InBuffersToTransition.Remove(&RWBuffer);
-		
-		if (auto TangentBuffer = GetTangentBuffer())
-		{
-			InBuffersToTransition.Remove(TangentBuffer);
-		}
-		if (auto IntermediateTangentBuffer = GetIntermediateTangentBuffer())
-		{
-			InBuffersToTransition.Remove(IntermediateTangentBuffer);
-		}
 	}
 }
 
@@ -2112,9 +2522,9 @@ void FGPUSkinCache::ReleaseSkinCacheEntry(FGPUSkinCacheEntry* SkinCacheEntry)
 	FRWBuffersAllocation* PositionAllocation = SkinCacheEntry->PositionAllocation;
 	if (PositionAllocation)
 	{
-		uint64 RequiredMemInBytes = PositionAllocation->GetNumBytes();
-		SkinCache->UsedMemoryInBytes -= RequiredMemInBytes;
-		DEC_MEMORY_STAT_BY(STAT_GPUSkinCache_TotalMemUsed, RequiredMemInBytes);
+		uint32 BufferSize = PositionAllocation->GetBufferSize();
+		SkinCache->UsedMemoryInBytes -= BufferSize;
+		DEC_MEMORY_STAT_BY(STAT_GPUSkinCache_TotalMemUsed, BufferSize);
 
 		SkinCache->Allocations.Remove(PositionAllocation);
 
@@ -2147,22 +2557,11 @@ void FGPUSkinCache::InvalidateAllEntries()
 	SET_MEMORY_STAT(STAT_GPUSkinCache_TangentsIntermediateMemUsed, 0);
 }
 
-FGPUSkinCacheEntry const* FGPUSkinCache::GetSkinCacheEntry(uint32 ComponentId) const
-{
-	for (FGPUSkinCacheEntry* Entry : Entries)
-	{
-		if (Entry && Entry->GPUSkin && Entry->GPUSkin->GetComponentId() == ComponentId)
-		{
-			return Entry;
-		}
-	}
-	return nullptr;
-}
-
-FRWBuffer* FGPUSkinCache::GetPositionBuffer(FGPUSkinCacheEntry const* Entry, uint32 SectionIndex)
+FRWBuffer* FGPUSkinCache::GetPositionBuffer(FRDGBuilder& GraphBuilder, FGPUSkinCacheEntry const* Entry, uint32 SectionIndex)
 {
 	if (Entry)
 	{
+		Entry->SkinCache->AddAsyncComputeWait(GraphBuilder);
 		FGPUSkinCacheEntry::FSectionDispatchData const& DispatchData = Entry->GetDispatchData()[SectionIndex];
 		FSkinCacheRWBuffer* SkinCacheRWBuffer = DispatchData.PositionBuffer;
 		return SkinCacheRWBuffer != nullptr ? &SkinCacheRWBuffer->Buffer : nullptr;
@@ -2170,10 +2569,11 @@ FRWBuffer* FGPUSkinCache::GetPositionBuffer(FGPUSkinCacheEntry const* Entry, uin
 	return nullptr;
 }
 
-FRWBuffer* FGPUSkinCache::GetPreviousPositionBuffer(FGPUSkinCacheEntry const* Entry, uint32 SectionIndex)
+FRWBuffer* FGPUSkinCache::GetPreviousPositionBuffer(FRDGBuilder& GraphBuilder, FGPUSkinCacheEntry const* Entry, uint32 SectionIndex)
 {
 	if (Entry)
 	{
+		Entry->SkinCache->AddAsyncComputeWait(GraphBuilder);
 		FGPUSkinCacheEntry::FSectionDispatchData const& DispatchData = Entry->GetDispatchData()[SectionIndex];
 		FSkinCacheRWBuffer* SkinCacheRWBuffer = DispatchData.PreviousPositionBuffer;
 		return SkinCacheRWBuffer != nullptr ? &SkinCacheRWBuffer->Buffer : nullptr;
@@ -2181,10 +2581,11 @@ FRWBuffer* FGPUSkinCache::GetPreviousPositionBuffer(FGPUSkinCacheEntry const* En
 	return nullptr;
 }
 
-FRWBuffer* FGPUSkinCache::GetTangentBuffer(FGPUSkinCacheEntry const* Entry, uint32 SectionIndex)
+FRWBuffer* FGPUSkinCache::GetTangentBuffer(FRDGBuilder& GraphBuilder, FGPUSkinCacheEntry const* Entry, uint32 SectionIndex)
 {
 	if (Entry)
 	{
+		Entry->SkinCache->AddAsyncComputeWait(GraphBuilder);
 		FGPUSkinCacheEntry::FSectionDispatchData const& DispatchData = Entry->GetDispatchData()[SectionIndex];
 		FSkinCacheRWBuffer* SkinCacheRWBuffer = DispatchData.TangentBuffer;
 		return SkinCacheRWBuffer != nullptr ? &SkinCacheRWBuffer->Buffer : nullptr;
@@ -2192,15 +2593,15 @@ FRWBuffer* FGPUSkinCache::GetTangentBuffer(FGPUSkinCacheEntry const* Entry, uint
 	return nullptr;
 }
 
-uint32 FGPUSkinCache::GetUpdatedFrame(FGPUSkinCacheEntry const* Entry, uint32 SectionIndex)
-{
-	return Entry != nullptr ? Entry->GetDispatchData()[SectionIndex].UpdatedFrameNumber : 0;
-}
-
 void FGPUSkinCache::UpdateSkinWeightBuffer(FGPUSkinCacheEntry* Entry)
 {
 	if (Entry)
 	{
+		// Dequeue any pending updates to the entries
+		//   Skin weight updates reinitialize the vertex factories RHI state, which will in turn invalidate the bone data
+		//   for any pending update in the dispatch list.
+		FGPUSkinCache::Dequeue(Entry);
+		
 		Entry->UpdateSkinWeightBuffer();
 	}
 }
@@ -2209,6 +2610,20 @@ void FGPUSkinCache::SetEntryGPUSkin(FGPUSkinCacheEntry* Entry, FSkeletalMeshObje
 {
 	if (Entry)
 	{
+		// Dequeue any pending updates to the entries
+		//   When transferring owner there is a small window in which we may still reference the original vertex factory
+		//   before the new owner has updated the entry. If the entry is pending an update in the dispatch list, we risk
+		//   accessing invalid bone data if the original owner is released. The original owner *does* dequeue on release,
+		//   however, the transfer nulls the old entry.
+		FGPUSkinCache::Dequeue(Entry);
+
+		for (FGPUSkinCacheEntry::FSectionDispatchData& DispatchData : Entry->DispatchData)
+		{
+			// Reset VF pointers to ensure IsSourceFactoryValid returns false when entry will get updated in next ProcessEntry call
+			DispatchData.SourceVertexFactory = nullptr;
+			DispatchData.TargetVertexFactory = nullptr;
+		}
+
 		Entry->GPUSkin = Skin;
 	}
 }
@@ -2248,7 +2663,12 @@ void FGPUSkinCache::CVarSinkFunction()
 
 	if (NewGPUSkinCacheValue != GEnableGPUSkinCache || NewRecomputeTangentsValue != GSkinCacheRecomputeTangents
 		|| NewSceneMaxSizeInMb != GSkinCacheSceneMemoryLimitInMB || NewNumTangentIntermediateBuffers != GNumTangentIntermediateBuffers)
-	{
+	{		
+		if (NewRecomputeTangentsValue == 1 && GStoreDuplicatedVerticesForRecomputeTangents == 0)
+		{
+			UE_LOG(LogSkinCache, Warning, TEXT("r.SkinCache.RecomputeTangents is set to 1 to update all skinned objects but duplicated vertices are not are not always stored. Set r.SkinCache.RecomputeTangents to 2 or r.SkinCache.StoreDuplicatedVerticesForRecomputeTangents to 1."));
+		}
+
 		ENQUEUE_RENDER_COMMAND(DoEnableSkinCaching)(UE::RenderCommandPipe::SkeletalMesh,
 			[NewRecomputeTangentsValue, NewGPUSkinCacheValue, NewSceneMaxSizeInMb, NewNumTangentIntermediateBuffers](FRHICommandList& RHICmdList)
 		{
@@ -2274,22 +2694,6 @@ void FGPUSkinCache::CVarSinkFunction()
 }
 
 FAutoConsoleVariableSink FGPUSkinCache::CVarSink(FConsoleCommandDelegate::CreateStatic(&CVarSinkFunction));
-
-bool FGPUSkinCache::IncrementDispatchCounter(FRHICommandList& RHICmdList)
-{
-	if (GSkinCacheMaxDispatchesPerCmdList > 0)
-	{
-		DispatchCounter++;
-		if (DispatchCounter >= GSkinCacheMaxDispatchesPerCmdList)
-		{
-			//UE_LOG(LogSkinCache, Log, TEXT("SubmitCommandsHint issued after %d dispatches"), DispatchCounter);
-			RHICmdList.SubmitCommandsHint();
-			DispatchCounter = 0;
-			return true;
-		}
-	}
-	return false;
-}
 
 uint64 FGPUSkinCache::GetExtraRequiredMemoryAndReset()
 {
@@ -2334,7 +2738,7 @@ void FGPUSkinCache::PrintMemorySummary() const
 				RecomputeTangentSections = TEXT("Off");
 			}
 
-			uint64 MemInBytes = Entry->PositionAllocation ? Entry->PositionAllocation->GetNumBytes() : 0;
+			uint64 MemInBytes = Entry->PositionAllocation ? Entry->PositionAllocation->GetBufferSize() : 0;
 			uint64 TangentsInBytes = (Entry->PositionAllocation && Entry->PositionAllocation->GetTangentBuffer()) ? Entry->PositionAllocation->GetTangentBuffer()->Buffer.NumBytes : 0;
 			uint64 IntermediateTangentsInBytes = (Entry->PositionAllocation && Entry->PositionAllocation->GetIntermediateTangentBuffer()) ? Entry->PositionAllocation->GetIntermediateTangentBuffer()->Buffer.NumBytes : 0;
 			uint64 IntermediateAccumulatedTangentsInBytes = (Entry->PositionAllocation && Entry->PositionAllocation->GetIntermediateAccumulatedTangentBuffer()) ? Entry->PositionAllocation->GetIntermediateAccumulatedTangentBuffer()->Buffer.NumBytes : 0;
@@ -2403,12 +2807,12 @@ FColor FGPUSkinCache::GetVisualizationDebugColor(const FName& GPUSkinCacheVisual
 		}
 		else if (ModeType == FGPUSkinCacheVisualizationData::FModeType::Memory)
 		{
-			uint64 MemoryInBytes = (Entry && Entry->PositionAllocation) ? Entry->PositionAllocation->GetNumBytes() : 0;
+			uint64 MemoryInBytes = (Entry && Entry->PositionAllocation) ? Entry->PositionAllocation->GetBufferSize() : 0;
 #if RHI_RAYTRACING
 			if (RayTracingEntry && RayTracingEntry != Entry)
 			{
 				// Separate ray tracing entry
-				MemoryInBytes += RayTracingEntry->PositionAllocation ? RayTracingEntry->PositionAllocation->GetNumBytes() : 0;
+				MemoryInBytes += RayTracingEntry->PositionAllocation ? RayTracingEntry->PositionAllocation->GetBufferSize() : 0;
 			}
 #endif
 			float MemoryInMB = MemoryInBytes / MBSize;

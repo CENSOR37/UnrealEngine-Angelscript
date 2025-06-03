@@ -2,6 +2,7 @@
 
 #include "Elements/PCGPointOperationElementBase.h"
 
+#include "Data/PCGBasePointData.h"
 #include "Data/PCGPointData.h"
 #include "Helpers/PCGAsync.h"
 
@@ -44,22 +45,37 @@ bool FPCGPointOperationElementBase::PreparePointOperationData(ContextType* InCon
 				return EPCGTimeSliceInitResult::NoOperation;
 			}
 
-			OutState.InputPointData = SpatialData->ToPointData(InContext);
-
-			if (!OutState.InputPointData)
+			OutState.InputData = SupportsBasePointDataInputs(InContext) ? SpatialData->ToBasePointData(InContext) : SpatialData->ToPointData(InContext);
+			if (!OutState.InputData)
 			{
 				PCGLog::LogErrorOnGraph(LOCTEXT("InputMissingPointData", "Unable to get Point data from input"), InContext);
 				return EPCGTimeSliceInitResult::NoOperation;
 			}
 
-			OutState.NumPoints = OutState.InputPointData->GetPoints().Num();
+			OutState.NumPoints = OutState.InputData->GetNumPoints();
 
 			// Create and initialize the output points
-			OutState.OutputPointData = FPCGContext::NewObject_AnyThread<UPCGPointData>(InContext);
-			OutState.OutputPointData->InitializeFromData(OutState.InputPointData);
-			OutState.OutputPointData->GetMutablePoints().SetNumUninitialized(OutState.NumPoints);
+			OutState.OutputData = SupportsBasePointDataInputs(InContext) ? FPCGContext::NewPointData_AnyThread(InContext) : FPCGContext::NewObject_AnyThread<UPCGPointData>(InContext);
+			OutState.OutputData->InitializeFromData(OutState.InputData);
+			OutState.OutputData->SetNumPoints(OutState.NumPoints, /*bInitializeValues=*/false);
 
-			Output.Data = OutState.OutputPointData;
+			// Allocate properties that we are going to modify
+			EPCGPointNativeProperties PropertiesToAllocate = GetPropertiesToAllocate(InContext);
+			
+			// If data doesn't support parenting also allocate properties we are going to copy from input
+			if (!OutState.OutputData->HasSpatialDataParent())
+			{
+				PropertiesToAllocate |= OutState.InputData->GetAllocatedProperties();
+			}
+
+			OutState.OutputData->AllocateProperties(PropertiesToAllocate);
+
+			Output.Data = OutState.OutputData;
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+			OutState.InputPointData = Cast<UPCGPointData>(OutState.InputData);
+			OutState.OutputPointData = Cast<UPCGPointData>(OutState.OutputData);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 			return EPCGTimeSliceInitResult::Success;
 		});
@@ -67,51 +83,112 @@ bool FPCGPointOperationElementBase::PreparePointOperationData(ContextType* InCon
 	return true;
 }
 
-bool FPCGPointOperationElementBase::ExecutePointOperation(ContextType* Context, TFunctionRef<PointExecSignature> PointFunction, int32 PointsPerChunk) const
+namespace PCGPointOperationElementBase
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGPointOperationElementBase::ExecutePointProcessing);
-	check(Context);
-
-	// Standard check that the time slice state has been prepared. If the result is NoOp or Failure, result in no output
-	if (!Context->DataIsPreparedForExecution() || Context->GetExecutionStateResult() != EPCGTimeSliceInitResult::Success)
+	bool ExecuteSliceOneToOne(FPCGPointOperationElementBase::ContextType* Context, const FPCGPointOperationElementBase::IterStateType& IterState, TFunctionRef<bool(const FPCGPoint& InPoint, FPCGPoint& OutPoint)> Callback, int32 PointsPerChunk, bool bShouldCopyPoints)
 	{
-		Context->OutputData.TaggedData.Empty();
-		return true;
-	}
-
-	return ExecuteSlice(Context, [this, &PointFunction, &PointsPerChunk](ContextType* Context, const ExecStateType& ExecState, const IterStateType& IterState, const uint32 IterIndex)
-	{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		check(IterState.InputPointData && IterState.OutputPointData);
 		const TArray<FPCGPoint>& InPoints = IterState.InputPointData->GetPoints();
 		TArray<FPCGPoint>& OutPoints = IterState.OutputPointData->GetMutablePoints();
-
-		// If this input created an error, result in no output
-		if (Context->GetIterationStateResult(IterIndex) != EPCGTimeSliceInitResult::Success)
-		{
-			OutPoints.Empty();
-			return true;
-		}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		// Conversion lambda from index to point ref for ease of use
-		auto InternalPointFunction = [&PointFunction, &InPoints, &OutPoints](int32 ReadIndex, int32 WriteIndex)->bool
+		auto InternalPointFunction = [&Callback, &InPoints, &OutPoints, bShouldCopyPoints](int32 ReadIndex, int32 WriteIndex) -> bool
 		{
-			return PointFunction(InPoints[ReadIndex], OutPoints[WriteIndex]);
+			if(bShouldCopyPoints)
+			{
+				OutPoints[WriteIndex] = InPoints[ReadIndex];
+			}
+
+			return Callback(InPoints[ReadIndex], OutPoints[WriteIndex]);
 		};
 
-		const bool bAsyncDone = FPCGAsync::AsyncProcessingOneToOneEx(
+		return FPCGAsync::AsyncProcessingOneToOneEx(
 			&Context->AsyncState,
 			IterState.NumPoints,
 			/*InitializeFunc=*/[] {}, // Not useful for this context, since its preferred to initialize in PrepareDataInternal, so empty lambda
 			std::move(InternalPointFunction),
 			Context->TimeSliceIsEnabled(),
 			PointsPerChunk);
+	}
 
-		if (bAsyncDone)
+	bool ExecuteSliceRange(FPCGPointOperationElementBase::ContextType* Context, const FPCGPointOperationElementBase::IterStateType& IterState, TFunctionRef<bool(const UPCGBasePointData* InPointData, UPCGBasePointData* OutPointData, int32 InStartIndex, int32 InCount)> Callback, int32 PointsPerChunk, bool bShouldCopyPoints)
+	{
+		const UPCGBasePointData* InputData = IterState.InputData;
+		UPCGBasePointData* OutputData = IterState.OutputData;
+
+		auto ProcessRangeFunc = [&Callback, &InputData, &OutputData, bShouldCopyPoints](int32 StartReadIndex, int32 StartWriteIndex, int32 Count)
 		{
-			PCGE_LOG_C(Verbose, LogOnly, Context, FText::Format(LOCTEXT("PointProcessInfo", "Processed {0} points"), IterState.NumPoints));
+			check(StartReadIndex == StartWriteIndex);
+			if(bShouldCopyPoints && !OutputData->HasSpatialDataParent())
+			{
+				InputData->CopyPointsTo(OutputData, StartReadIndex, StartReadIndex, Count);
+			}
+						
+			Callback(InputData, OutputData, StartReadIndex, Count);
+			return Count;
+		};
+
+		return FPCGAsync::AsyncProcessingOneToOneRangeEx(
+			&Context->AsyncState,
+			IterState.NumPoints,
+			/*InitializeFunc=*/[] {}, // Not useful for this context, since its preferred to initialize in PrepareDataInternal, so empty lambda
+			std::move(ProcessRangeFunc),
+			Context->TimeSliceIsEnabled(),
+			PointsPerChunk);
+	}
+
+	template <typename Func>
+	bool ExecutePointOperation(const FPCGPointOperationElementBase* Element, FPCGPointOperationElementBase::ContextType* Context, Func Callback, int32 PointsPerChunk, bool bShouldCopyPoints)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FPCGPointOperationElementBase::ExecutePointProcessing);
+		check(Context);
+
+		// Standard check that the time slice state has been prepared. If the result is NoOp or Failure, result in no output
+		if (!Context->DataIsPreparedForExecution() || Context->GetExecutionStateResult() != EPCGTimeSliceInitResult::Success)
+		{
+			Context->OutputData.TaggedData.Empty();
+			return true;
 		}
 
-		return bAsyncDone;
-	});
+		return Element->ExecuteSlice(Context, [&Callback, &PointsPerChunk, &bShouldCopyPoints](FPCGPointOperationElementBase::ContextType* Context, const FPCGPointOperationElementBase::ExecStateType& ExecState, const FPCGPointOperationElementBase::IterStateType& IterState, const uint32 IterIndex)
+		{
+			// If this input created an error, result in no output
+			if (Context->GetIterationStateResult(IterIndex) != EPCGTimeSliceInitResult::Success)
+			{
+				IterState.OutputData->SetNumPoints(0);
+				return true;
+			}
+
+			bool bAsyncDone = false;
+			if constexpr (std::is_invocable_v<Func, const FPCGPoint&, FPCGPoint&>)
+			{
+				bAsyncDone = ExecuteSliceOneToOne(Context, IterState, Callback, PointsPerChunk, bShouldCopyPoints);
+			}
+			else
+			{
+				bAsyncDone = ExecuteSliceRange(Context, IterState, Callback, PointsPerChunk, bShouldCopyPoints);
+			}
+
+			if (bAsyncDone)
+			{
+				PCGE_LOG_C(Verbose, LogOnly, Context, FText::Format(LOCTEXT("PointProcessInfo", "Processed {0} points"), IterState.NumPoints));
+			}
+
+			return bAsyncDone;
+		});
+	}
+}
+
+bool FPCGPointOperationElementBase::ExecutePointOperationWithPoints(ContextType* Context, TFunctionRef<bool(const FPCGPoint& InPoint, FPCGPoint& OutPoint)> Callback, int32 PointsPerChunk) const
+{
+	return PCGPointOperationElementBase::ExecutePointOperation(this, Context, Callback, PointsPerChunk, ShouldCopyPoints());
+}
+
+bool FPCGPointOperationElementBase::ExecutePointOperationWithIndices(ContextType* Context, TFunctionRef<bool(const UPCGBasePointData* InPointData, UPCGBasePointData* OutPointData, int32 InStartIndex, int32 InCount)> Callback, int32 PointsPerChunk) const
+{
+	return PCGPointOperationElementBase::ExecutePointOperation(this, Context, Callback, PointsPerChunk, ShouldCopyPoints());
 }
 
 #undef LOCTEXT_NAMESPACE

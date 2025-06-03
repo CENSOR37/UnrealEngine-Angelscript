@@ -9,7 +9,7 @@ from PySide6 import QtCore, QtWidgets
 from switchboard.config import SETTINGS, CONFIG
 from switchboard.switchboard_scripting import ScriptManager
 from .switchboard_dialog import SwitchboardDialog
-from .switchboard_logging import LOGGER
+from .switchboard_logging import LOGGER, FILE_HANDLER
 
 
 # Build resources
@@ -36,13 +36,12 @@ def launch():
         app_id = u'epicgames.virtualproduction.switchboard.0.1'
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
 
-    QtWidgets.QApplication.setAttribute(QtCore.Qt.AA_EnableHighDpiScaling)
     app = QtWidgets.QApplication(sys.argv)
 
     # Global variables can be inited after QT has been started (they may show dialogues if there are errors)
     SETTINGS.init()
     CONFIG.init(SETTINGS.CONFIG)
-    
+
     # parse arguments
     args = parse_arguments()
 
@@ -76,11 +75,16 @@ def launch():
 
     main_window.window.show()
 
-    # Enable file logging.
-    LOGGER.enable_file_logging()
-
     # Logging start.
     LOGGER.info('----==== Switchboard ====----')
+    LOGGER.info(f'Log file: {FILE_HANDLER.baseFilename}')
+
+    # Log unhandled exceptions.
+    def except_hook(exc_type: type[BaseException], exc_value: BaseException, exc_traceback):
+        exc_info=(exc_type, exc_value, exc_traceback)
+        LOGGER.critical('Unhandled exception', exc_info=exc_info)
+
+    sys.excepthook = except_hook
 
     # this will pump the event loop every 200ms so we can react faster on a SIGINT.
     # otherwise it will take several seconds before sigint_handler is called.

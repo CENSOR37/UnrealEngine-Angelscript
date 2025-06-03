@@ -4,12 +4,8 @@
 
 #include "MediaCapture.h"
 #include "HAL/CriticalSection.h"
-#include "Misc/FrameRate.h"
-#include "NDIMediaOutput.h"
 
 #include "NDIMediaCapture.generated.h"
-
-DECLARE_LOG_CATEGORY_EXTERN(LogNDIMedia, Log, All);
 
 /**
  * 
@@ -20,13 +16,15 @@ class NDIMEDIA_API UNDIMediaCapture : public UMediaCapture
 	GENERATED_BODY()
 
 public:
-	virtual ~UNDIMediaCapture();	// so we can pimpl.
+	virtual ~UNDIMediaCapture();
 
 protected:
 	virtual void OnFrameCaptured_RenderingThread(const FCaptureBaseData& InBaseData, TSharedPtr<FMediaCaptureUserData, ESPMode::ThreadSafe> InUserData, void* InBuffer, int32 Width, int32 Height, int32 BytesPerRow) override;
 	virtual bool InitializeCapture() override;
 	virtual bool PostInitializeCaptureViewport(TSharedPtr<FSceneViewport>& InSceneViewport) override;
 	virtual bool PostInitializeCaptureRenderTarget(UTextureRenderTarget2D* InRenderTarget) override;
+	virtual bool PostInitializeCaptureRHIResource(const FRHICaptureResourceDescription& InResourceDescription) override;
+	virtual bool UpdateAudioDeviceImpl(const FAudioDeviceHandle& InAudioDeviceHandle) override;
 	virtual void StopCaptureImpl(bool bAllowPendingFrameToBeProcess) override;
 
 private:

@@ -52,8 +52,15 @@ public:
 	/** Retrieves the static mesh component. */
 	virtual UStaticMeshComponent* GetStaticMeshComponent() const = 0;
 
-	/** Retrieves the currently selected socket from the Socket Manager. */
+	/** Retrieves the first currently selected socket from the Socket Manager. */
+	UE_DEPRECATED(5.6, "GetSelectedSocket is deprecated, use GetSelectedSockets instead.")
 	virtual UStaticMeshSocket* GetSelectedSocket() const = 0;
+	
+	/** Retrieves the currently selected sockets from the Socket Manager. */
+	virtual TArray<UStaticMeshSocket*> GetSelectedSockets() const = 0;
+
+	/** Returns true if at least one socket is selected. */
+	virtual bool HasSelectedSockets() const = 0;
 
 	/**
 	 *	Set the currently selected socket in the Socket Manager.
@@ -62,8 +69,26 @@ public:
 	 */
 	virtual void SetSelectedSocket(UStaticMeshSocket* InSelectedSocket) = 0;
 
-	/** Duplicate the selected socket */
+	/**
+	 *	Adds a socket to the currently selected sockets in the Socket Manager.
+	 *
+	 *	@param	InSelectedSocket		The socket to add to the current selection in the Socket Manager.
+	 */
+	virtual void AddSelectedSocket(UStaticMeshSocket* InSelectedSocket) = 0;
+
+	/**
+	*	Removes a socket form the currently selected sockets in the Socket Manager.
+	*
+	*	@param	InSelectedSocket		The socket to removed from the current selection in the Socket Manager.
+	*/
+	virtual void RemoveSelectedSocket(const UStaticMeshSocket* InSelectedSocket) = 0;
+	
+	/** Duplicate the first selected socket */
+	UE_DEPRECATED(5.6, "DuplicateSelectedSocket is deprecated, use DuplicateSelectedSockets instead.")
 	virtual void DuplicateSelectedSocket() = 0;
+	
+	/** Duplicate the selected sockets */
+	virtual void DuplicateSelectedSockets() = 0;
 
 	/** Requests to rename selected socket */
 	virtual void RequestRenameSelectedSocket() = 0;
@@ -252,7 +277,7 @@ public:
 	/* Register callback to be able to be notify when the select LOD is change */
 	virtual void RegisterOnSelectedLODChanged(const FOnSelectedLODChanged &Delegate, bool UnregisterOnRefresh) = 0;
 	/* Unregister callback to free up the ressources */
-	virtual void UnRegisterOnSelectedLODChanged(void* Thing) = 0;
+	virtual void UnRegisterOnSelectedLODChanged(FDelegateUserObject Thing) = 0;
 
 	/* Broadcast when selected LOD changes */
 	virtual void BroadcastOnSelectedLODChanged() = 0;

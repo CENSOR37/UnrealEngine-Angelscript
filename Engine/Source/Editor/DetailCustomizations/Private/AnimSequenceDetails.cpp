@@ -52,12 +52,15 @@
 #include "UObject/UnrealType.h"
 #include "Viewports.h"
 #include "Widgets/Input/SButton.h"
+#include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SViewport.h"
 #include "Widgets/Text/STextBlock.h"
 #include "PropertyCustomizationHelpers.h"
 #include "IDetailChildrenBuilder.h"
+#include "IDetailGroup.h"
+#include "CompressedAnimationDataNodeBuilder.h"
 
 class SWidget;
 struct FGeometry;
@@ -163,7 +166,7 @@ void FAnimSequenceDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilder)
 		.OnComboBoxOpening(this, &FAnimSequenceDetails::OnRetargetSourceComboOpening)
 		.InitiallySelectedItem(InitialSelected)
 		.IsEnabled( FSlateApplication::Get().GetNormalExecutionAttribute() )
-		.ContentPadding(0)
+		.ContentPadding(0.f)
 		.Content()
 		[
 			SNew( STextBlock )
@@ -206,36 +209,88 @@ void FAnimSequenceDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBuilder)
 	DetailBuilder.HideProperty(RetargetSourceAssetHandle);
 
 	// *** Animation Track Names ***
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	AnimationTrackNamesHandle = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UAnimSequence, AnimationTrackNames));
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
-	if (AnimationTrackNamesHandle.IsValid())
+	TArray<TWeakObjectPtr<UAnimSequence>> AnimSequences = DetailBuilder.GetSelectedObjectsOfType<UAnimSequence>();
+	AnimationTrackNamesList.Empty();
+	if (!AnimSequences.IsEmpty())
 	{
-		TArray<TWeakObjectPtr<UAnimSequence>> AnimSequences = DetailBuilder.GetSelectedObjectsOfType<UAnimSequence>();
-		AnimationTrackNamesList.Empty();
-
-		if (!AnimSequences.IsEmpty())
+		for (const TWeakObjectPtr<UAnimSequence>& AnimSequenceWeak : AnimSequences)
 		{
-			for (const TWeakObjectPtr<UAnimSequence>& AnimSequenceWeak : AnimSequences)
-			{
-				if(AnimSequenceWeak.IsValid())
-				{ 
-					if (AnimSequenceWeak->IsDataModelValid())
-					{
-						AnimSequenceWeak->GetDataModelInterface()->GetBoneTrackNames(AnimationTrackNamesList);
-					}
+			if(AnimSequenceWeak.IsValid())
+			{ 
+				if (AnimSequenceWeak->IsDataModelValid())
+				{
+					AnimSequenceWeak->GetDataModelInterface()->GetBoneTrackNames(AnimationTrackNamesList);
 				}
 			}
 		}
-
-		TSharedRef<FDetailArrayBuilder> AnimationTrackNamesArrayBuilder = MakeShareable(new FDetailArrayBuilder(AnimationTrackNamesHandle.ToSharedRef(), true, false, true));
-		AnimationTrackNamesArrayBuilder->OnGenerateArrayElementWidget(FOnGenerateArrayElementWidget::CreateSP(this, &FAnimSequenceDetails::GenerateAnimationTrackNameArrayElementWidget, &DetailBuilder));
-		AnimationCategory.AddCustomBuilder(AnimationTrackNamesArrayBuilder);
-
-		DetailBuilder.HideProperty(AnimationTrackNamesHandle);
 	}
 
+	if (AnimationTrackNamesList.Num())
+	{
+		const FName AnimTrackNamesGroupName("AnimationTrackNames");
+
+		const FText TrackNameDisplayText = LOCTEXT("AnimTrackNamesLabel", "Animation Track Names");
+		IDetailGroup& AnimTrackNamesGroup = AnimationCategory.AddGroup(AnimTrackNamesGroupName, TrackNameDisplayText);
+		AnimTrackNamesGroup.HeaderRow()
+		.NameContent()
+		[
+			SNew( SButton )
+			.ButtonStyle( FAppStyle::Get(), "NoBorder" )
+			.ContentPadding(FMargin(0,2,0,2))
+			.OnClicked_Lambda( [&AnimTrackNamesGroup]() { AnimTrackNamesGroup.ToggleExpansion(!AnimTrackNamesGroup.GetExpansionState()); return FReply::Handled(); } )				
+			.ForegroundColor( FSlateColor::UseForeground() )
+			.Content()
+			[
+				SNew(STextBlock)
+				.Font(IDetailLayoutBuilder::GetDetailFont())
+				.Text(TrackNameDisplayText)
+			]
+		]
+		.ValueWidget
+		[
+			SNew(STextBlock)
+			.Text_Lambda([NumTracks = AnimationTrackNamesList.Num()]()
+			{
+				return FText::Format(LOCTEXT("NumTracksFormat", "Number of Tracks: {0}"), FText::AsNumber(NumTracks));
+			})
+			.Font(DetailBuilder.GetDetailFont())
+		];
+		for (int32 Index = 0; Index < AnimationTrackNamesList.Num(); Index++)
+		{
+			FDetailWidgetRow& PropRow = AnimTrackNamesGroup.AddWidgetRow();
+			PropRow.OverrideResetToDefault(FResetToDefaultOverride::Hide());
+			PropRow.WholeRowWidget
+			[
+				SNew(SHorizontalBox)
+					+ SHorizontalBox::Slot()
+					.VAlign(VAlign_Center)
+					.HAlign(HAlign_Fill)
+					.Padding(5, 0, 0, 0)
+					.AutoWidth()
+					[
+						SNew(STextBlock)
+							.Text_Lambda([this, Index]()
+							{
+								if (AnimationTrackNamesList.IsValidIndex(Index))
+								{
+									return FText::FromName(AnimationTrackNamesList[Index]);
+								}
+						
+								return FText::GetEmpty();
+							})
+							.Font(DetailBuilder.GetDetailFont())
+					]
+			];
+		}
+	}
+
+	// *** Compressed Animation Data information ***
+	if (AnimSequences.Num() == 1)
+	{
+		IDetailCategoryBuilder& CompressionSettingsCategory = DetailBuilder.EditCategory("Compression");
+		UAnimSequence* AnimSequence = AnimSequences[0].Get();
+		CompressionSettingsCategory.AddCustomBuilder(MakeShared<FCompressedAnimationDataNodeBuilder>(AnimSequence));
+	}
 
 	/////////////////////////////////////////////////////////////////////////////
 	// Additive settings category
@@ -751,7 +806,7 @@ float SAnimationRefPoseViewport::GetViewMaxInput() const
 		}
 		else if (PreviewComponent->GetAnimInstance() != NULL)
 		{
-			return PreviewComponent->GetAnimInstance()->LifeTimer;
+			return static_cast<float>(PreviewComponent->GetAnimInstance()->LifeTimer);
 		}
 	}
 
@@ -765,8 +820,8 @@ TArray<float> SAnimationRefPoseViewport::GetBars() const
 	{
 		int32 RefFrameIndex;
 		RefFrameIndexPropertyHandle->GetValue(RefFrameIndex);
-		float Fraction = (PreviewAnimationSequence->GetNumberOfSampledKeys() > 0)? FMath::Clamp<float>((float)RefFrameIndex/(float)PreviewAnimationSequence->GetNumberOfSampledKeys(), 0.f, 1.f) : 0.f;
-		Bars.Add(PreviewAnimationSequence->GetPlayLength() * Fraction);
+		float Fraction = (PreviewAnimationSequence->GetNumberOfSampledKeys() > 0)? FMath::Clamp((float)RefFrameIndex/(float)PreviewAnimationSequence->GetNumberOfSampledKeys(), 0.f, 1.f) : 0.f;
+		Bars.Add(static_cast<float>(PreviewAnimationSequence->GetPlayLength() * Fraction));
 	}
 	else
 	{
@@ -779,7 +834,7 @@ void SAnimationRefPoseViewport::OnBarDrag(int32 Index, float Position)
 {
 	if (PreviewAnimationSequence)
 	{
-		int RefFrameIndex = FMath::Clamp<int>(PreviewAnimationSequence->GetPlayLength() > 0.0f? (int)(Position * (float)PreviewAnimationSequence->GetNumberOfSampledKeys() / PreviewAnimationSequence->GetPlayLength() + 0.5f) : 0.0f, 0, PreviewAnimationSequence->GetNumberOfSampledKeys() - 1);
+		int RefFrameIndex = FMath::Clamp(PreviewAnimationSequence->GetPlayLength() > 0.0 ? (int)(Position * (float)PreviewAnimationSequence->GetNumberOfSampledKeys() / static_cast<float>(PreviewAnimationSequence->GetPlayLength()) + 0.5f) : static_cast<int>(0), static_cast<int>(0), static_cast<int>(PreviewAnimationSequence->GetNumberOfSampledKeys() - 1));
 		RefFrameIndexPropertyHandle->SetValue(RefFrameIndex);
 	}
 }

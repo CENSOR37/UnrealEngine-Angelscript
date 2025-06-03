@@ -2,14 +2,16 @@
 
 import json
 import os
-import sys
-from pathlib import Path, PurePosixPath
 import socket
 import struct
+import sys
 import traceback
 import uuid
-from typing import Optional, List
+
 from enum import Enum
+from ipaddress import ip_address
+from pathlib import Path, PurePosixPath
+from typing import Optional, List
 
 from PySide6 import QtCore
 from PySide6 import QtWidgets
@@ -48,6 +50,7 @@ class LaunchMode(Enum):
 
     Standalone = "Standalone (ICVFX)"
     Packaged = "Packaged Game"
+
 
 class AddnDisplayDialog(AddDeviceDialog):
     def __init__(self, existing_devices, parent=None):
@@ -137,7 +140,7 @@ class AddnDisplayDialog(AddDeviceDialog):
         self.existing_ndisplay_devices = []
 
         for device in existing_devices:
-            if device.device_type == "nDisplay":
+            if device.device_type == "nDisplay" or str(device.device_type).startswith("nDisplay"):
                 self.existing_ndisplay_devices.append(device)
 
         if self.existing_ndisplay_devices:
@@ -292,7 +295,7 @@ class AddnDisplayDialog(AddDeviceDialog):
 
             return devices
 
-        except (IndexError, KeyError):
+        except (IndexError, KeyError, FileNotFoundError):
             LOGGER.error(f"Error parsing nDisplay config file {cfg_file}")
             return []
 
@@ -374,7 +377,6 @@ class DisplayConfig(object):
         self.uasset_path = ''
 
 
-
 class DevicenDisplay(DeviceUnreal):
 
     add_device_dialog = AddnDisplayDialog
@@ -409,6 +411,13 @@ class DevicenDisplay(DeviceUnreal):
             show_ui=True,
             file_path_filter="Programs and Scripts (*.exe;*.bat;*.sh);;All Files (*)",
             category="General Settings",
+        ),
+        'overwrite_remote_ndc_asset': BoolSetting(
+            attr_name="overwrite_remote_ndc_asset",
+            nice_name="Overwrite nDisplay UAsset",
+            tool_tip="Overwrite the remote nDisplay .uasset from the local one when launching, if it exists",
+            value=False,
+            category="Network Settings",
         ),
         'use_all_available_cores': BoolSetting(
             attr_name="use_all_available_cores",
@@ -445,7 +454,7 @@ class DevicenDisplay(DeviceUnreal):
         'incremental_gc_reachability': BoolSetting(
             attr_name="incremental_gc_reachability",
             nice_name="Incremental GC reachability",
-            value=False,
+            value=True,
             tool_tip='When checked, will set the CVar gc.AllowIncrementalReachability to 1',
             category="UE Settings",
         ),
@@ -793,10 +802,10 @@ class DevicenDisplay(DeviceUnreal):
     def create_monitor_if_necessary(cls):
         ''' Creates the nDisplay Monitor if it doesn't exist yet.
         '''
-        if not cls.ndisplay_monitor:
-            cls.ndisplay_monitor = nDisplayMonitor(None)
+        if not DevicenDisplay.ndisplay_monitor:
+            DevicenDisplay.ndisplay_monitor = nDisplayMonitor(None)
 
-        return cls.ndisplay_monitor
+        return DevicenDisplay.ndisplay_monitor
 
     def on_change_setting_affecting_command_line(self, oldval, newval):
         self.generate_unreal_command_line()
@@ -832,8 +841,10 @@ class DevicenDisplay(DeviceUnreal):
             DevicenDisplay.csettings['mediaprofile'],
             DevicenDisplay.csettings['graphics_adapter'],
             DevicenDisplay.csettings['packaged_game_path'],
+            DevicenDisplay.csettings['render_mode'],
             CONFIG.ENGINE_DIR,
             CONFIG.SOURCE_CONTROL_WORKSPACE,
+            CONFIG.PROJECT_WORKSPACE,
             CONFIG.UPROJECT_PATH,
         ]
 
@@ -1170,8 +1181,25 @@ class DevicenDisplay(DeviceUnreal):
             f'{udpm_transport_static}',   # -UDPMESSAGING_TRANSPORT_STATIC=
         ]
 
+        # Add -multiprocess to all except the first co-hosted node, sorted by name.
+        # Used to avoid race conditions when writing or deleting certain files on disk, such as
+        # shader caches.
+
+        shared_ip_connected_nodes = [
+            node for node in self.get_connected_devices()
+            if ip_address(node.address) == ip_address(self.address)
+        ]
+
+        # Launch command is also generated when devices are not yet connected, so empty shared_ip_connected_nodes
+        # is a valid situation when the cluster is not being actually launched.
+        if len(shared_ip_connected_nodes):
+            first_cohosted_node = sorted(shared_ip_connected_nodes, key=lambda node: node.name)[0]
+
+            if self != first_cohosted_node:
+                args.append('-multiprocess')
+
         # Specify multiplayer with listen server mode by arg for clients if enabled
-        if DevicenDisplay.csettings["multiplayer_mode"].get_value() == 'Listen server'and not self.is_primary():
+        if DevicenDisplay.csettings["multiplayer_mode"].get_value() == 'Listen server' and not self.is_primary():
             args.extend([
                 '-dc_replicationserver_type listen'
             ])
@@ -1276,9 +1304,15 @@ class DevicenDisplay(DeviceUnreal):
         if DevicenDisplay.csettings['incremental_gc_reachability'].get_value(self.name):
             dp_cvars.append('gc.AllowIncrementalReachability=1')
 
+        # PSO Eviction time.
+        #
+        # PSO eviction may cause PSO rebuilding and may induce hitches.
+        # Currently, only non-editor builds support pre-caching, so for now a way to avoid
+        # these hitches is by lengthening the eviction time from the default 60 seconds.
+        dp_cvars.append(f'r.pso.evictiontime={60*60}')
+
         # Add user set dp cvars, overriding any of the forced ones.
-        user_dp_cvars = self.csettings['ndisplay_dp_cvars'].get_value(self.name)
-        user_dp_cvars = [cvar.strip() for cvar in user_dp_cvars if len(cvar.strip()) and len(cvar.split('=')) == 2]
+        user_dp_cvars = self.conform_dpcvars(self.csettings['ndisplay_dp_cvars'].get_value(self.name))
         dp_cvars = self.add_or_override_cvars(dp_cvars, user_dp_cvars)
 
         # add accumulated dpcvars to args
@@ -1530,7 +1564,7 @@ class DevicenDisplay(DeviceUnreal):
 
         devices = [
             dev for dev in cls.active_unreal_devices
-            if dev.device_type == 'nDisplay']
+            if dev.device_type == 'nDisplay' or str(dev.device_type).startswith('nDisplay')]
 
         shown_unknown_node_warning = False
 
@@ -1683,7 +1717,11 @@ class DevicenDisplay(DeviceUnreal):
         '''
         Updates settings that are exclusively controlled by the config file.
         '''
-        config = self.__class__.parse_config(cfg_file)
+        try:
+            config = self.__class__.parse_config(cfg_file)
+        except Exception as e:
+            LOGGER.error(f"Error parsing config file {cfg_file}: {e}")
+            return
 
         self.bp_object_path = config.uasset_path
         nodes = config.nodes
@@ -1796,8 +1834,10 @@ class DevicenDisplay(DeviceUnreal):
             cfg_content, cfg_destination)
         self.unreal_client.send_message(cfg_msg)
 
-        # Send .uasset but only if not launching packaged
-        if self.bp_object_path and not self.is_packaged_game():
+        overwrite_ndc = DevicenDisplay.csettings['overwrite_remote_ndc_asset'].get_value(self.name)
+
+        # When desired, send .uasset but only if not launching packaged
+        if overwrite_ndc and self.bp_object_path and not self.is_packaged_game():
             local_project_path = os.path.dirname(
                 CONFIG.UPROJECT_PATH.get_value())
             dest_project_path = os.path.dirname(

@@ -81,7 +81,7 @@ protected:
 
 	/** The source component from which to sample. Takes precedence over the direct mesh. Not exposed to the user, only indirectly accessible from blueprints. */
 	UPROPERTY(Transient)
-	TObjectPtr<UStaticMeshComponent> SourceComponent;
+	TWeakObjectPtr<UStaticMeshComponent> SourceComponent;
 public:
 
 	/** Array of filters the can be used to limit sampling to certain sections of the mesh. */
@@ -189,7 +189,7 @@ public:
 #endif
 	//~ UNiagaraDataInterface interface
 
-	NIAGARA_API UStaticMesh* GetStaticMesh(USceneComponent*& OutComponent, class FNiagaraSystemInstance* SystemInstance = nullptr, UObject* ParameterBindingValue = nullptr);
+	NIAGARA_API UStaticMesh* ResolveStaticMesh(UObject*& OutComponent, class FNiagaraSystemInstance* SystemInstance = nullptr, UObject* ParameterBindingValue = nullptr) const;
 	NIAGARA_API void SetSourceComponentFromBlueprints(UStaticMeshComponent* ComponentToUse);
 	NIAGARA_API void SetDefaultMeshFromBlueprints(UStaticMesh* MeshToUse);
 

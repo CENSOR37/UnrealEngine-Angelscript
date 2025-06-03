@@ -24,6 +24,7 @@
 class FMeshElementCollector;
 class FNiagaraRenderer;
 class UNiagaraEffectType;
+class INiagaraSceneComponentUtils;
 class UNiagaraSystem;
 class UNiagaraParameterCollection;
 class UNiagaraParameterCollectionInstance;
@@ -607,6 +608,8 @@ public:
 #endif
 
 #if WITH_EDITOR
+	NIAGARA_API virtual bool CanEditChange(const FProperty* InProperty) const override;
+
 	NIAGARA_API virtual void PreEditChange(FProperty* PropertyAboutToChange) override;
 	NIAGARA_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 
@@ -696,6 +699,8 @@ private:
 	 * subobject handling on components when they're spawned from templates which can cause invalid cross package references.
  	 */
 	NIAGARA_API void FixDataInterfaceOuters();
+
+	void FixDataInterfaceObjectFlags();
 #endif
 
 public:
@@ -783,6 +788,14 @@ public:
 	UFUNCTION(BlueprintCallable, Category = SimCache)
 	void ClearSimCache(bool bResetSystem = false) { SetSimCache(nullptr, bResetSystem); }
 
+	// DO NOT USE THIS IN EXTERNAL CODE as it is subject to change
+	// Methods to handle interop between Actor/Entity/Desc
+	UE_DEPRECATED(5.5, "This function is experimental and subject to change.")
+	INiagaraSceneComponentUtils* CreateSceneComponentUtils();
+	UE_DEPRECATED(5.5, "This function is experimental and subject to change.")
+	void SetCreateSceneComponentUtilsFunction(TFunction<INiagaraSceneComponentUtils*()> Function) { CreateSceneComponentUtilsFunction = Function; }
+	// DO NOT USE THIS IN EXTERNAL CODE as it is subject to change
+
 	/** Set whether this component is allowed to perform scalability checks and potentially be culled etc. Occasionally it is useful to disable this for specific components. E.g. Effects on the local player. */
 	UFUNCTION(BlueprintSetter, Category = Scalability, meta = (Keywords = "LOD scalability"))
 	NIAGARA_API void SetAllowScalability(bool bAllow);
@@ -834,6 +847,9 @@ private:
 	/** True if this component has been culled by the scalability manager. */
 	uint32 bIsCulledByScalability : 1;
 
+	/** True if this component has been fully completed. If false then we are still pending a final call to OnSystemComplete(). */
+	uint32 bIsFullyComplete : 1;
+
 	/** Flag to mark us as currently changing auto attachment as part of Activate/Deactivate so we don't reset in the OnAttachmentChanged() callback. */
 	//uint32 bIsChangingAutoAttachment : 1;
 
@@ -879,6 +895,8 @@ private:
 	FEmitterOverrideInfo& FindOrAddEmitterOverrideInfo(FName EmitterName);
 
 	float CustomTimeDilation = 1.0f;
+
+	TFunction<INiagaraSceneComponentUtils*()> CreateSceneComponentUtilsFunction;
 
 	UPROPERTY(transient)
 	TObjectPtr<class UNiagaraSimCache> SimCache;

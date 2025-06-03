@@ -154,7 +154,7 @@ public:
 	INTERCHANGEENGINE_API int32 GetNumberOfPipelines() const;
 
 	UFUNCTION(BlueprintCallable, Category = "Interchange | AssetImportData")
-	INTERCHANGEENGINE_API void SetPipelines(const TArray<UObject*>& InPipelines) const;
+	INTERCHANGEENGINE_API void SetPipelines(const TArray<UObject*>& InPipelines);
 
 
 	UFUNCTION(BlueprintCallable, Category = "Interchange | AssetImportData")
@@ -201,6 +201,8 @@ private:
 	/** Source file data describing the files that were used to import this asset. Temporary, Primary usage is for Re-import cancellations. */
 	mutable FAssetImportInfo SourceDataBackup;
 #endif
+	// #todo_interchange: TODO: Move to as a IntercnageManager utility method
+	static TMap<FString, UClass*> GetPipelineClassPerName();
 };
 
 /**

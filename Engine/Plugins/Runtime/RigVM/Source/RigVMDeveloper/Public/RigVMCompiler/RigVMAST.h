@@ -1189,8 +1189,11 @@ struct RIGVMDEVELOPER_API FRigVMParserASTSettings
 
 	void Report(EMessageSeverity::Type InSeverity, UObject* InSubject, const FString& InMessage) const;
 
-	template <typename FmtType, typename... Types>
-	void Reportf(EMessageSeverity::Type InSeverity, UObject* InSubject, const FmtType& Fmt, Types... Args) const
+	template <typename... Types>
+		void Reportf(EMessageSeverity::Type InSeverity,
+								 UObject* InSubject,
+								 UE::Core::TCheckedFormatString<FString::FmtCharType, Types...> Fmt,
+								 Types... Args) const
 	{
 		Report(InSeverity, InSubject, FString::Printf(Fmt, Args...));
 	}

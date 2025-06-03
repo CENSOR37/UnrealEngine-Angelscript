@@ -1,28 +1,39 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "SReferencedPropertiesNode.h"
+#include "ReferenceViewer/EdGraphNode_Reference.h"
 #include "ReferenceViewer/EdGraphNode_ReferencedProperties.h"
 #include "ReferenceViewerStyle.h"
 #include "SlateOptMacros.h"
 #include "Styling/SlateIconFinder.h"
-#include "Widgets/Layout/SBox.h"
-#include "Widgets/SBoxPanel.h"
 #include "Widgets/Images/SImage.h"
+#include "Widgets/Input/SButton.h"
+#include "Widgets/Layout/SBox.h"
+#include "Widgets/Layout/SSpacer.h"
+#include "Widgets/SBoxPanel.h"
 
 #define LOCTEXT_NAMESPACE "ReferencedPropertyNode"
+
+namespace UE::ReferenceViewer::Private
+{
+FText GetInvalidReferenceDescription()
+{
+	return LOCTEXT("ReferenceNameInvalidTooltip", "Invalid reference description");
+}
+}
 
 /**
  * Widget representing a referencing property
  */
-class SReferencedPropertyNode : public SCompoundWidget
+class SReferencedPropertyNode : public STableRow<FReferencingPropertyDescriptionPtr>
 {
 public:
-	SLATE_BEGIN_ARGS(SReferencedPropertiesNode)
+	SLATE_BEGIN_ARGS(SReferencedPropertyNode)
 		{
 		}
 
 	SLATE_END_ARGS()
-	void Construct(const FArguments& InArgs, const FReferencingPropertyDescription& InReferencingPropertyDescription);
+	void Construct(const FArguments& InArgs, const FReferencingPropertyDescriptionPtr& InReferencingPropertyDescription, const TSharedRef<STableViewBase>& InOwnerTableView);
 
 private:
 	FText GetPropertyDisplayName() const;
@@ -32,7 +43,7 @@ private:
 	const FSlateBrush* GetIndirectReferenceIconBrush() const;
 	EVisibility GetIndirectReferenceVisibility() const;
 
-	FReferencingPropertyDescription PropertyDescription;
+	TWeakPtr<FReferencingPropertyDescription> PropertyDescription;
 };
 
 void SReferencedPropertiesNode::Construct(const FArguments& InArgs, UEdGraphNode_ReferencedProperties* InReferencedPropertiesNode)
@@ -67,45 +78,107 @@ void SReferencedPropertiesNode::UpdateGraphNode()
 
 	ContentScale.Bind(this, &SReferencedPropertiesNode::GetContentScale);
 
-	TSharedPtr<SVerticalBox> PropertiesBox;
+	TSharedPtr<SWidget> MainWidget;
 
+	if (const UEdGraphNode_ReferencedProperties* ReferencedProperties = Cast<UEdGraphNode_ReferencedProperties>(GraphNode))
+	{
+		ReferencingPropertiesSource = ReferencedProperties->GetReferencedPropertiesDescription();
+
+		PropertiesTreeView = SNew(SListView<FReferencingPropertyDescriptionPtr>)
+				.ConsumeMouseWheel(EConsumeMouseWheel::Always)
+				.OnGenerateRow(this, &SReferencedPropertiesNode::OnGenerateRow)
+				.SelectionMode(ESelectionMode::None)
+				.ListViewStyle(&FAppStyle::Get().GetWidgetStyle<FTableViewStyle>("SimpleListView"))
+				.Orientation(Orient_Vertical)
+				.ListItemsSource(&ReferencingPropertiesSource);
+
+		if (!ReferencingPropertiesSource.IsEmpty())
+		{
+			MainWidget = PropertiesTreeView;
+			PropertiesTreeView->RequestListRefresh();
+		}
+		else
+		{
+			MainWidget = 
+            	SNew(STextBlock)
+            	.TextStyle(FReferenceViewerStyle::Get(), "Graph.ReferencedPropertiesText")
+	            .Text(LOCTEXT("ReferencingPropertyDataUnavailable", "Impossible to retrieve at this time."));
+		}
+	}
+	else
+	{
+		MainWidget = SNullWidget::NullWidget;
+	}
+
+	const FButtonStyle* CloseButtonStyle =
+		&FReferenceViewerStyle::Get().GetWidgetStyle<FButtonStyle>(TEXT("Graph.ReferencedPropertiesCloseButton"));
+
+	// clang-format off
 	GetOrAddSlot(ENodeZone::Center)
 	.HAlign(HAlign_Center)
 	.VAlign(VAlign_Center)
 	[
 		SNew(SBorder)
-		.Padding(FMargin(6.0f, 4.0f, 6.0f, 4.0f))
-		.BorderImage(FReferenceViewerStyle::Get().GetBrush(TEXT("Graph.ReferencedPropertiesBrush")))
+		.ToolTipText(this, &SReferencedPropertiesNode::GetTooltipText)
+		.ColorAndOpacity(FLinearColor::White)
+		.BorderImage(FReferenceViewerStyle::Get().GetBrush("Graph.Node.BodyBackground"))
+		.Padding(0.0f)
 		[
-			SAssignNew(PropertiesBox, SVerticalBox)
+			SNew(SBorder)
+			.BorderImage(FReferenceViewerStyle::Get().GetBrush("Graph.Node.BodyBorder"))
+			.BorderBackgroundColor(FLinearColor(0.5f, 0.5f, 0.5f, 0.4f))
+			.Padding(0.0f)
+			[
+				SNew(SBorder)
+				.BorderImage(FReferenceViewerStyle::Get().GetBrush("Graph.Node.Body"))
+				.Padding(0.0f)
+				[
+					SNew(SVerticalBox)
+					+ SVerticalBox::Slot()
+					.AutoHeight()
+					[
+						SNew(SBox)
+						.Padding(4.0f)
+						[
+							SNew(SHorizontalBox)
+							+ SHorizontalBox::Slot()
+							.HAlign(HAlign_Left)
+							.AutoWidth()
+							.Padding(4.0, 2.0f, 0.0f, 0.0f)
+							[
+								SNew(STextBlock)
+								.TextStyle(&FReferenceViewerStyle::Get(), TEXT("Graph.Node.NodeTitleExtraLines"))
+								.Text(LOCTEXT("ReferencingPropertiesLabel", "Referencing Properties"))
+							]
+							+ SHorizontalBox::Slot()
+							.HAlign(HAlign_Right)
+							[
+								SNew(SButton)
+								.ContentPadding(1.0f)
+								.ButtonStyle(CloseButtonStyle)
+								.OnClicked(this, &SReferencedPropertiesNode::CloseNode)
+								[
+									SNew(SSpacer)
+									.Size(CloseButtonStyle->Normal.ImageSize)
+								]
+							]
+						]
+					]
+					+ SVerticalBox::Slot()
+					[
+						SNew(SBox)
+						.MaxDesiredHeight(200.0f)
+						.MinDesiredWidth(200.0f)
+						.Padding(2.0f)
+						[
+							MainWidget.ToSharedRef()
+						]
+					]
+				]
+			]
 		]
 	];
-
-	if (const UEdGraphNode_ReferencedProperties* ReferencedProperties = Cast<UEdGraphNode_ReferencedProperties>(GraphNode))
-	{
-        TArray<FReferencingPropertyDescription> ReferencePropertiesDescription = ReferencedProperties->GetReferencedPropertiesDescription();
-
-		if (!ReferencePropertiesDescription.IsEmpty())
-		{
-			for (const FReferencingPropertyDescription& PropertyDescription : ReferencedProperties->GetReferencedPropertiesDescription())
-			{
-				PropertiesBox->AddSlot()
-				[
-					SNew(SReferencedPropertyNode, PropertyDescription)
-				];
-			}
-		}
-		else
-		{
-			PropertiesBox->AddSlot()
-			.Padding(FMargin(6.0f, 4.0f, 6.0f, 4.0f))
-            [
-            	SNew(STextBlock)
-            	.TextStyle(FReferenceViewerStyle::Get(), "Graph.ReferencedPropertiesText")
-	            .Text(LOCTEXT("ReferencingPropertyDataUnavailable", "Impossible to retrieve at this time."))
-            ];
-		}
-	}
+	// clang-format on
 }
 
 void SReferencedPropertiesNode::Tick(const FGeometry& InAllottedGeometry, const double InCurrentTime, const float InDeltaTime)
@@ -119,10 +192,54 @@ void SReferencedPropertiesNode::Tick(const FGeometry& InAllottedGeometry, const 
 	}
 }
 
+TSharedRef<ITableRow> SReferencedPropertiesNode::OnGenerateRow(
+	FReferencingPropertyDescriptionPtr ReferencingPropertyDescription, const TSharedRef<STableViewBase>& TableViewBase
+) const
+{
+	return SNew(SReferencedPropertyNode, ReferencingPropertyDescription, TableViewBase);
+}
+
+FReply SReferencedPropertiesNode::CloseNode() const
+{
+	if (UEdGraphNode_ReferencedProperties* ReferencedPropertiesNode = Cast<UEdGraphNode_ReferencedProperties>(GraphNode))
+	{
+		if (UEdGraph_ReferenceViewer* Graph = Cast<UEdGraph_ReferenceViewer>(GraphNode->GetGraph()))
+		{
+			Graph->CloseReferencedPropertiesNode(ReferencedPropertiesNode);
+		}
+	}
+
+	return FReply::Handled();
+}
+
+FText SReferencedPropertiesNode::GetTooltipText() const
+{
+	if (UEdGraphNode_ReferencedProperties* ReferencedPropertiesNode = Cast<UEdGraphNode_ReferencedProperties>(GraphNode))
+	{
+		TObjectPtr<UEdGraphNode_Reference> ReferencedNode = ReferencedPropertiesNode->GetReferencedNode();
+		TObjectPtr<UEdGraphNode_Reference> ReferencingNode = ReferencedPropertiesNode->GetReferencingNode();
+
+		if (ReferencedNode && ReferencingNode)
+		{
+			FFormatNamedArguments Arguments;
+			Arguments.Add(TEXT("0"), FText::FromName(ReferencingNode->GetAssetData().AssetName));
+			Arguments.Add(TEXT("1"), FText::FromName(ReferencedNode->GetAssetData().AssetName));
+
+			return FText::Format(LOCTEXT("ReferencingPropertiesNodeTooltip", "{0} properties referencing {1}"), Arguments);
+		}
+	}
+
+	return FText();
+}
+
 BEGIN_SLATE_FUNCTION_BUILD_OPTIMIZATION
 
-void SReferencedPropertyNode::Construct(const FArguments& InArgs, const FReferencingPropertyDescription& InReferencingPropertyDescription)
+void SReferencedPropertyNode::Construct(const FArguments& InArgs, const FReferencingPropertyDescriptionPtr& InReferencingPropertyDescription, const TSharedRef<STableViewBase>& InOwnerTableView)
 {
+	STableRow::FArguments Args = STableRow::FArguments();
+	Args.Style(&FReferenceViewerStyle::Get().GetWidgetStyle<FTableRowStyle>(TEXT("Graph.ReferencedPropertiesTableRow")));
+
+	STableRow<FReferencingPropertyDescriptionPtr>::Construct(Args, InOwnerTableView);
 	PropertyDescription = InReferencingPropertyDescription;
 
 	// clang-format off
@@ -173,47 +290,65 @@ END_SLATE_FUNCTION_BUILD_OPTIMIZATION
 
 FText SReferencedPropertyNode::GetPropertyDisplayName() const
 {
-	return FText::FromString(PropertyDescription.GetName());
+	if (TSharedPtr<FReferencingPropertyDescription> PropertyDescriptionPinned = PropertyDescription.Pin())
+	{
+		return FText::FromString(PropertyDescriptionPinned->GetName());
+	}
+
+	return FText();
 }
 
 FText SReferencedPropertyNode::GetTooltipText() const
 {
-	FFormatNamedArguments Arguments;
-	Arguments.Add(TEXT("0"), FText::FromString(PropertyDescription.GetReferencedNodeName()));
-	Arguments.Add(TEXT("1"), FText::FromString(PropertyDescription.GetTypeAsString()));
+	if (TSharedPtr<FReferencingPropertyDescription> PropertyDescriptionPinned = PropertyDescription.Pin())
+	{
+		FFormatNamedArguments Arguments;
+		Arguments.Add(TEXT("0"), FText::FromString(PropertyDescriptionPinned->GetReferencedNodeName()));
+		Arguments.Add(TEXT("1"), FText::FromString(PropertyDescriptionPinned->GetTypeAsString()));
 
-	return FText::Format(LOCTEXT("ReferenceNameTooltip", "Reference to {0} used as {1}"), Arguments);
+		return FText::Format(LOCTEXT("ReferenceNameTooltip", "Reference to {0} used as {1}"), Arguments);
+	}
+
+	return UE::ReferenceViewer::Private::GetInvalidReferenceDescription();
 }
 
 FText SReferencedPropertyNode::GetIndirectReferenceTooltipText() const
 {
-	FFormatNamedArguments Arguments;
-	Arguments.Add(TEXT("0"), FText::FromString(PropertyDescription.GetName()));
-	Arguments.Add(TEXT("1"), FText::FromString(PropertyDescription.GetReferencedNodeName()));
+	if (TSharedPtr<FReferencingPropertyDescription> PropertyDescriptionPinned = PropertyDescription.Pin())
+	{
+		FFormatNamedArguments Arguments;
+		Arguments.Add(TEXT("0"), FText::FromString(PropertyDescriptionPinned->GetName()));
+		Arguments.Add(TEXT("1"), FText::FromString(PropertyDescriptionPinned->GetReferencedNodeName()));
 
-	return FText::Format(LOCTEXT("IndirectReferenceTooltip", "Indirect reference: {0} is referencing {1}"), Arguments);
+		return FText::Format(LOCTEXT("IndirectReferenceTooltip", "Indirect reference: {0} is referencing {1}"), Arguments);
+	}
+
+	return UE::ReferenceViewer::Private::GetInvalidReferenceDescription();
 }
 
 const FSlateBrush* SReferencedPropertyNode::GetIconBrush() const
 {
-	const UClass* Class = PropertyDescription.GetPropertyClass();
+	const FSlateBrush* ComponentIcon = nullptr;
 
-	const FSlateBrush* ComponentIcon;
+	if (TSharedPtr<FReferencingPropertyDescription> PropertyDescriptionPinned = PropertyDescription.Pin())
+	{
+		const UClass* Class = PropertyDescriptionPinned->GetPropertyClass();
 
-	if (Class)
-	{
-		ComponentIcon = FSlateIconFinder::FindIconBrushForClass(Class);
-	}
-	else
-	{
-		if (PropertyDescription.GetType() == FReferencingPropertyDescription::EAssetReferenceType::Component)
+		if (Class)
 		{
-			ComponentIcon = FSlateIconFinder::FindIconBrushForClass(UActorComponent::StaticClass(), TEXT("SCS.Component"));
+			ComponentIcon = FSlateIconFinder::FindIconBrushForClass(Class);
 		}
 		else
 		{
-			ComponentIcon = FSlateIconFinder::FindIconBrushForClass(UObject::StaticClass());
+			if (PropertyDescriptionPinned->GetType() == FReferencingPropertyDescription::EAssetReferenceType::Component)
+			{
+				ComponentIcon = FSlateIconFinder::FindIconBrushForClass(UActorComponent::StaticClass(), TEXT("SCS.Component"));
+			}
 		}
+	}
+	else
+	{
+		ComponentIcon = FSlateIconFinder::FindIconBrushForClass(UObject::StaticClass());
 	}
 
 	return ComponentIcon;
@@ -226,7 +361,11 @@ const FSlateBrush* SReferencedPropertyNode::GetIndirectReferenceIconBrush() cons
 
 EVisibility SReferencedPropertyNode::GetIndirectReferenceVisibility() const
 {
-	return PropertyDescription.IsIndirect() ? EVisibility::Visible : EVisibility::Collapsed;
+	if (TSharedPtr<FReferencingPropertyDescription> PropertyDescriptionPinned = PropertyDescription.Pin())
+	{
+		return PropertyDescriptionPinned->IsIndirect() ? EVisibility::Visible : EVisibility::Collapsed;
+	}
+	return EVisibility::Collapsed;
 }
 
 #undef LOCTEXT_NAMESPACE

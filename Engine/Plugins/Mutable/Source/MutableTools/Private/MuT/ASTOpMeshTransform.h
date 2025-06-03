@@ -32,13 +32,14 @@ struct FProgram;
 		~ASTOpMeshTransform();
 
 		// ASTOp interface
-		OP_TYPE GetOpType() const override { return OP_TYPE::ME_TRANSFORM; }
+		EOpType GetOpType() const override { return EOpType::ME_TRANSFORM; }
 		uint64 Hash() const override;
 		void ForEachChild(const TFunctionRef<void(ASTChild&)>) override;
 		bool IsEqual(const ASTOp& otherUntyped) const override;
 		Ptr<ASTOp> Clone(MapChildFuncRef mapChild) const override;
 		void Link(FProgram& program, FLinkerOptions* Options) override;
 		virtual FSourceDataDescriptor GetSourceDataDescriptor(FGetSourceDataDescriptorContext*) const override;
+		virtual EClosedMeshTest IsClosedMesh(TMap<const ASTOp*, EClosedMeshTest>* Cache) const override;
 
 	};
 

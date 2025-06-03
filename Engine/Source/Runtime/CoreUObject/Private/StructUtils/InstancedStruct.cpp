@@ -3,6 +3,7 @@
 #include "StructUtils/StructView.h"
 #include "Serialization/CustomVersion.h"
 #include "UObject/Linker.h"
+#include "UObject/CoreRedirects.h"
 
 #if WITH_EDITOR
 #include "Serialization/MemoryReader.h"
@@ -107,7 +108,9 @@ void FInstancedStruct::Reset()
 	if (uint8* Memory = GetMutableMemory())
 	{
 		check(StructMemory != nullptr);
-		if (ScriptStruct != nullptr)
+
+		// We check if the struct is still valid, otherwise `static` Instanced Structs can crash here during teardown
+		if (ScriptStruct != nullptr && !ScriptStruct->HasAnyFlags(RF_BeginDestroyed | RF_FinishDestroyed | RF_MirroredGarbage))
 		{
 			ScriptStruct->DestroyStruct(GetMutableMemory());
 		}
@@ -116,7 +119,7 @@ void FInstancedStruct::Reset()
 	ResetStructData();
 }
 
-bool FInstancedStruct::Serialize(FArchive& Ar)
+bool FInstancedStruct::Serialize(FArchive& Ar, UStruct* DefaultsStruct, const void* Defaults)
 {
 	Ar.UsingCustomVersion(GInstancedStructCustomVersion.GUID);
 
@@ -142,24 +145,28 @@ bool FInstancedStruct::Serialize(FArchive& Ar)
 		}
 	}
 
-	UScriptStruct* NonConstStruct = const_cast<UScriptStruct*>(GetScriptStruct());
-
 	if (Ar.IsLoading())
 	{
 		// UScriptStruct type
-		Ar << NonConstStruct;
-		if (NonConstStruct)
+		UScriptStruct* SerializedScriptStruct = nullptr;
+		Ar << SerializedScriptStruct;
+		if (SerializedScriptStruct)
 		{
-			Ar.Preload(NonConstStruct);
+			Ar.Preload(SerializedScriptStruct);
 		}
-		InitializeAs(NonConstStruct);
+
+		// Initialize only if the type changes.
+		if (ScriptStruct != SerializedScriptStruct)
+		{
+			InitializeAs(SerializedScriptStruct);
+		}
 
 		// Size of the serialized memory
 		int32 SerialSize = 0; 
 		Ar << SerialSize;
 
 		// Serialized memory
-		if (NonConstStruct == nullptr && SerialSize > 0)
+		if (ScriptStruct == nullptr && SerialSize > 0)
 		{
 			// A null struct indicates an old struct or an unsupported one for the current target.
 			// In this case we manually seek in the archive to skip its serialized content. 
@@ -171,16 +178,16 @@ bool FInstancedStruct::Serialize(FArchive& Ar)
 				Ar.GetLinker() ? *GetPathNameSafe(Ar.GetLinker()->LinkerRoot) : TEXT("NoLinker"));
 			Ar.Seek(Ar.Tell() + SerialSize);
 		}
-		else if (NonConstStruct != nullptr && ensureMsgf(GetMutableMemory() != nullptr, TEXT("A valid script struct should always have allocated memory")))
+		else if (ScriptStruct != nullptr && ensureMsgf(GetMutableMemory() != nullptr, TEXT("A valid script struct should always have allocated memory")))
 		{
-			NonConstStruct->SerializeItem(Ar, GetMutableMemory(), /* Defaults */ nullptr);
+			ConstCast(ScriptStruct)->SerializeItem(Ar, GetMutableMemory(), /* Defaults */ nullptr);
 		}
 	}
 	else if (Ar.IsSaving())
 	{
 		// UScriptStruct type
 #if WITH_EDITOR
-		const UUserDefinedStruct* UserDefinedStruct = Cast<UUserDefinedStruct>(NonConstStruct);
+		const UUserDefinedStruct* UserDefinedStruct = Cast<UUserDefinedStruct>(ScriptStruct);
 		if (UserDefinedStruct
 			&& UserDefinedStruct->Status == EUserDefinedStructureStatus::UDSS_Duplicate
 			&& UserDefinedStruct->PrimaryStruct.IsValid())
@@ -193,7 +200,7 @@ bool FInstancedStruct::Serialize(FArchive& Ar)
 		else
 #endif // WITH_EDITOR
 		{
-			Ar << NonConstStruct;
+			Ar << ScriptStruct;
 		}
 	
 		// Size of the serialized memory (reserve location)
@@ -203,9 +210,9 @@ bool FInstancedStruct::Serialize(FArchive& Ar)
 		
 		// Serialized memory
 		const int64 InitialOffset = Ar.Tell(); // Position before struct serialization to compute its serial size
-		if (NonConstStruct != nullptr && ensureMsgf(GetMutableMemory() != nullptr, TEXT("A valid script struct should always have allocated memory")))
+		if (ScriptStruct != nullptr && ensureMsgf(GetMutableMemory() != nullptr, TEXT("A valid script struct should always have allocated memory")))
 		{
-			NonConstStruct->SerializeItem(Ar, GetMutableMemory(), /* Defaults */ nullptr);
+			ConstCast(ScriptStruct)->SerializeItem(Ar, GetMutableMemory(), /* Defaults */ nullptr);
 		}
 		const int64 FinalOffset = Ar.Tell(); // Keep current offset to reset the archive pos after write the serial size
 
@@ -218,12 +225,12 @@ bool FInstancedStruct::Serialize(FArchive& Ar)
 	else if (Ar.IsCountingMemory() || Ar.IsModifyingWeakAndStrongReferences() || Ar.IsObjectReferenceCollector())
 	{
 		// Report type
-		Ar << NonConstStruct;
+		Ar << ScriptStruct;
 	
 		// Report value
-		if (NonConstStruct != nullptr && ensureMsgf(GetMutableMemory() != nullptr, TEXT("A valid script struct should always have allocated memory")))
+		if (ScriptStruct != nullptr && ensureMsgf(GetMutableMemory() != nullptr, TEXT("A valid script struct should always have allocated memory")))
 		{
-			NonConstStruct->SerializeItem(Ar, GetMutableMemory(), /* Defaults */ nullptr);
+			ConstCast(ScriptStruct)->SerializeItem(Ar, GetMutableMemory(), /* Defaults */ nullptr);
 		}
 	}
 
@@ -235,7 +242,8 @@ bool FInstancedStruct::ExportTextItem(FString& ValueStr, FInstancedStruct const&
 	if (const UScriptStruct* StructTypePtr = GetScriptStruct())
 	{
 		ValueStr += StructTypePtr->GetPathName();
-		StructTypePtr->ExportText(ValueStr, GetMemory(), StructTypePtr == DefaultValue.GetScriptStruct() ? DefaultValue.GetMemory() : nullptr, Parent, PortFlags, ExportRootScope);
+		// Force the default to Value to disable delta serialization because we reset the memory in import text.
+		StructTypePtr->ExportText(ValueStr, GetMemory(), GetMemory(), Parent, PortFlags, ExportRootScope);
 	}
 	else
 	{
@@ -267,6 +275,15 @@ bool FInstancedStruct::ImportTextItem(const TCHAR*& Buffer, int32 PortFlags, UOb
 	}
 	else
 	{
+		// Redirect the struct name if required
+		FCoreRedirectObjectName OldName = FCoreRedirectObjectName(StructPathName.ToString());
+		FCoreRedirectObjectName NewName = FCoreRedirects::GetRedirectedName(ECoreRedirectFlags::Type_Struct, OldName, ECoreRedirectMatchFlags::AllowPartialMatch);
+		if(OldName != NewName)
+		{
+			StructPathName.Reset();
+			StructPathName.Append(NewName.ToString());
+		}
+
 		// Make sure the struct is actually loaded before trying to import the text (this boils down to FindObject if the struct is already loaded).
 		// This is needed for user defined structs, BP pin values, config, copy/paste, where there's no guarantee that the referenced struct has actually been loaded yet.
 		UScriptStruct* StructTypePtr = LoadObject<UScriptStruct>(nullptr, StructPathName.ToString());
@@ -351,15 +368,33 @@ bool FInstancedStruct::SerializeFromMismatchedTag(const FPropertyTag& Tag, FStru
 		SerializeStructVariant();
 		return true;
 	}
+	
+	if (Tag.Type == NAME_StructProperty)
+	{
+		FPropertyTag InnerPropertyTag;
+		InnerPropertyTag.SetType(Tag.GetType().GetParameter(0));
+		InnerPropertyTag.Name = Tag.Name;
+		InnerPropertyTag.ArrayIndex = 0;
+
+		const FString StructName = *WriteToString<64>(Tag.GetType().GetParameter(0).GetName());
+		if (UScriptStruct* StructTypePtr = FindFirstObject<UScriptStruct>(*StructName
+			, EFindFirstObjectOptions::NativeFirst | EFindFirstObjectOptions::EnsureIfAmbiguous))
+		{
+			InitializeAs(StructTypePtr);
+			StructTypePtr->SerializeItem(Slot, GetMutableMemory(), /*Defaults*/nullptr);
+
+			return true;
+		}
+	}
 
 	return false;
 }
 
 void FInstancedStruct::GetPreloadDependencies(TArray<UObject*>& OutDeps)
 {
-	if (UScriptStruct* NonConstStruct = const_cast<UScriptStruct*>(GetScriptStruct()))
+	if (ScriptStruct)
 	{
-		OutDeps.Add(NonConstStruct);
+		OutDeps.Add(ConstCast(ScriptStruct));
 
 		// Report direct dependencies of the instanced struct
 		if (UScriptStruct::ICppStructOps* CppStructOps = GetScriptStruct()->GetCppStructOps())
@@ -469,14 +504,14 @@ bool FInstancedStruct::NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSu
 	{
 		if (Ar.IsLoading())
 		{
-			UScriptStruct* NonConstStruct = nullptr;
+			UScriptStruct* SerializedScriptStruct = nullptr;
 
-			Ar << NonConstStruct;
+			Ar << SerializedScriptStruct;
 
 			// Initialize only if the type changes.
-			if (ScriptStruct != NonConstStruct)
+			if (ScriptStruct != SerializedScriptStruct)
 			{
-				InitializeAs(NonConstStruct);
+				InitializeAs(SerializedScriptStruct);
 			}
 
 			if (!IsValid())
@@ -538,16 +573,15 @@ bool FInstancedStruct::FindInnerPropertyInstance(FName PropertyName, const FProp
 	return false;
 }
 
-EPropertyVisitorControlFlow FInstancedStruct::Visit(FPropertyVisitorPath& Path, const FPropertyVisitorData& InData, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorPath& /*Path*/, const FPropertyVisitorData& /*Data*/)> InFunc) const
+EPropertyVisitorControlFlow FInstancedStruct::Visit(FPropertyVisitorContext& Context, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorContext& /*Context*/)> InFunc) const
 {
 	if (!ScriptStruct || !StructMemory)
 	{
 		return EPropertyVisitorControlFlow::StepOver;
 	}
 
-	FPropertyVisitorData Data = InData.VisitPropertyData(StructMemory);
-
-	return ScriptStruct->Visit(Path, Data, InFunc);
+	FPropertyVisitorContext SubContext = Context.VisitPropertyData(StructMemory);
+	return ScriptStruct->Visit(SubContext, InFunc);
 }
 
 void* FInstancedStruct::ResolveVisitedPathInfo(const FPropertyVisitorInfo& Info) const

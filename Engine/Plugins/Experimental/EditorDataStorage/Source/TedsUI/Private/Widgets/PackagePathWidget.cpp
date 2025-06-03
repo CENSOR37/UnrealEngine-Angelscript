@@ -11,14 +11,14 @@
 // UPackagePathWidgetFactory
 //
 
-void UPackagePathWidgetFactory::RegisterWidgetConstructors(IEditorDataStorageProvider& DataStorage,
-	IEditorDataStorageUiProvider& DataStorageUi) const
+void UPackagePathWidgetFactory::RegisterWidgetConstructors(UE::Editor::DataStorage::ICoreProvider& DataStorage,
+	UE::Editor::DataStorage::IUiProvider& DataStorageUi) const
 {
 	using namespace UE::Editor::DataStorage::Queries;
 
-	DataStorageUi.RegisterWidgetFactory<FPackagePathWidgetConstructor>(FName(TEXT("General.Cell")),
+	DataStorageUi.RegisterWidgetFactory<FPackagePathWidgetConstructor>(DataStorageUi.FindPurpose(DataStorageUi.GetGeneralWidgetPurposeID()),
 		TColumn<FTypedElementPackagePathColumn>());
-	DataStorageUi.RegisterWidgetFactory<FLoadedPackagePathWidgetConstructor>(FName(TEXT("General.Cell")),
+	DataStorageUi.RegisterWidgetFactory<FLoadedPackagePathWidgetConstructor>(DataStorageUi.FindPurpose(DataStorageUi.GetGeneralWidgetPurposeID()),
 		TColumn<FTypedElementPackageLoadedPathColumn>());
 }
 
@@ -46,8 +46,8 @@ TSharedPtr<SWidget> FPackagePathWidgetConstructor::CreateWidget(const UE::Editor
 }
 
 bool FPackagePathWidgetConstructor::FinalizeWidget(
-	IEditorDataStorageProvider* DataStorage,
-	IEditorDataStorageUiProvider* DataStorageUi,
+	UE::Editor::DataStorage::ICoreProvider* DataStorage,
+	UE::Editor::DataStorage::IUiProvider* DataStorageUi,
 	UE::Editor::DataStorage::RowHandle Row,
 	const TSharedPtr<SWidget>& Widget)
 {
@@ -78,8 +78,8 @@ FLoadedPackagePathWidgetConstructor::FLoadedPackagePathWidgetConstructor()
 }
 
 bool FLoadedPackagePathWidgetConstructor::FinalizeWidget(
-	IEditorDataStorageProvider* DataStorage,
-	IEditorDataStorageUiProvider* DataStorageUi,
+	UE::Editor::DataStorage::ICoreProvider* DataStorage,
+	UE::Editor::DataStorage::IUiProvider* DataStorageUi,
 	UE::Editor::DataStorage::RowHandle Row,
 	const TSharedPtr<SWidget>& Widget)
 {

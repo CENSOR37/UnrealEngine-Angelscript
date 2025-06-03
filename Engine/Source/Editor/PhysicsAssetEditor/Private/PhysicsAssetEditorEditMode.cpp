@@ -16,6 +16,7 @@
 #include "PhysicsAssetEditor.h"
 #include "PhysicsAssetEditorHitProxies.h"
 #include "PhysicsAssetEditorPhysicsHandleComponent.h"
+#include "PhysicsAssetEditorSelection.h"
 #include "PhysicsAssetRenderUtils.h"
 #include "DrawDebugHelpers.h"
 #include "SEditorViewport.h"
@@ -23,6 +24,8 @@
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Engine/Font.h"
+
+#include "SceneView.h"
 
 #define LOCTEXT_NAMESPACE "PhysicsAssetEditorEditMode"
 
@@ -52,42 +55,42 @@ bool FPhysicsAssetEditorEditMode::GetCameraTarget(FSphere& OutTarget) const
 
 	float NumSelected = 0.0f;
 	FBox Bounds(ForceInit);
-	for (int32 BodyIndex = 0; BodyIndex < SharedData->SelectedBodies.Num(); ++BodyIndex)
+
+	for (const FPhysicsAssetEditorSharedData::FSelection& SelectedObject : SharedData->UniqueSelectionReferencingBodies())
 	{
-		FPhysicsAssetEditorSharedData::FSelection& SelectedObject = SharedData->SelectedBodies[BodyIndex];
-		int32 BoneIndex = SharedData->EditorSkelComp->GetBoneIndex(SharedData->PhysicsAsset->SkeletalBodySetups[SelectedObject.Index]->BoneName);
-		UBodySetup* BodySetup = SharedData->PhysicsAsset->SkeletalBodySetups[SelectedObject.Index];
+		int32 BoneIndex = SharedData->EditorSkelComp->GetBoneIndex(SharedData->PhysicsAsset->SkeletalBodySetups[SelectedObject.GetIndex()]->BoneName);
+		UBodySetup* BodySetup = SharedData->PhysicsAsset->SkeletalBodySetups[SelectedObject.GetIndex()];
 		const FKAggregateGeom& AggGeom = BodySetup->AggGeom;
 
 		FTransform BoneTM = SharedData->EditorSkelComp->GetBoneTransform(BoneIndex);
 		const float Scale = BoneTM.GetScale3D().GetAbsMax();
 		BoneTM.RemoveScaling();
 
-		if (SelectedObject.PrimitiveType == EAggCollisionShape::Sphere)
+		if (SelectedObject.GetPrimitiveType() == EAggCollisionShape::Sphere)
 		{
 			Bounds += AggGeom.SphereElems[SelectedObject.PrimitiveIndex].CalcAABB(BoneTM, Scale);
 		}
-		else if (SelectedObject.PrimitiveType == EAggCollisionShape::Box)
+		else if (SelectedObject.GetPrimitiveType() == EAggCollisionShape::Box)
 		{
 			Bounds += AggGeom.BoxElems[SelectedObject.PrimitiveIndex].CalcAABB(BoneTM, Scale);
 		}
-		else if (SelectedObject.PrimitiveType == EAggCollisionShape::Sphyl)
+		else if (SelectedObject.GetPrimitiveType() == EAggCollisionShape::Sphyl)
 		{
 			Bounds += AggGeom.SphylElems[SelectedObject.PrimitiveIndex].CalcAABB(BoneTM, Scale);
 		}
-		else if (SelectedObject.PrimitiveType == EAggCollisionShape::Convex)
+		else if (SelectedObject.GetPrimitiveType() == EAggCollisionShape::Convex)
 		{
 			Bounds += AggGeom.ConvexElems[SelectedObject.PrimitiveIndex].CalcAABB(BoneTM, BoneTM.GetScale3D());
 		}
-		else if (SelectedObject.PrimitiveType == EAggCollisionShape::TaperedCapsule)
+		else if (SelectedObject.GetPrimitiveType() == EAggCollisionShape::TaperedCapsule)
 		{
 			Bounds += AggGeom.TaperedCapsuleElems[SelectedObject.PrimitiveIndex].CalcAABB(BoneTM, Scale);
 		}
-		else if (SelectedObject.PrimitiveType == EAggCollisionShape::LevelSet)
+		else if (SelectedObject.GetPrimitiveType() == EAggCollisionShape::LevelSet)
 		{
 			Bounds += AggGeom.LevelSetElems[SelectedObject.PrimitiveIndex].CalcAABB(BoneTM, BoneTM.GetScale3D());
 		}
-		else if (SelectedObject.PrimitiveType == EAggCollisionShape::SkinnedLevelSet)
+		else if (SelectedObject.GetPrimitiveType() == EAggCollisionShape::SkinnedLevelSet)
 		{
 			Bounds += AggGeom.SkinnedLevelSetElems[SelectedObject.PrimitiveIndex].CalcAABB(BoneTM, BoneTM.GetScale3D());
 		}
@@ -95,11 +98,9 @@ bool FPhysicsAssetEditorEditMode::GetCameraTarget(FSphere& OutTarget) const
 		bHandled = true;
 	}
 
-	for (int32 ConstraintIndex = 0; ConstraintIndex < SharedData->SelectedConstraints.Num(); ++ConstraintIndex)
+	for (const FPhysicsAssetEditorSharedData::FSelection& SelectedConstraint : SharedData->SelectedConstraints())
 	{
-		FPhysicsAssetEditorSharedData::FSelection& SelectedObject = SharedData->SelectedConstraints[ConstraintIndex];
-		Bounds += SharedData->GetConstraintWorldTM(&SelectedObject, EConstraintFrame::Frame2).GetLocation();
-
+		Bounds += SharedData->GetConstraintWorldTM(&SelectedConstraint, EConstraintFrame::Frame2).GetLocation();
 		bHandled = true;
 	}
 
@@ -147,11 +148,13 @@ bool FPhysicsAssetEditorEditMode::EndTransform(const FGizmoState& InState)
 
 bool FPhysicsAssetEditorEditMode::HandleBeginTransform()
 {
-	if (!SharedData->bRunningSimulation && !SharedData->bManipulating)
+	if (!SharedData->bRunningSimulation && !SharedData->IsManipulating())
 	{
-		if(SharedData->GetSelectedBody() || SharedData->GetSelectedConstraint() || SharedData->GetSelectedCoM())
+		bool bManipulating = false;
+
+		if(SharedData->GetSelectedBodyOrPrimitive() || SharedData->GetSelectedConstraint() || SharedData->GetSelectedCoM())
 		{
-			if(SharedData->GetSelectedBody())
+			if(SharedData->GetSelectedBodyOrPrimitive())
 			{
 				GEditor->BeginTransaction(NSLOCTEXT("UnrealEd", "MoveElement", "Move Element"));
 			}
@@ -165,87 +168,81 @@ bool FPhysicsAssetEditorEditMode::HandleBeginTransform()
 			}
 		}
 
-		if (SharedData->GetSelectedBody())
+		if (SharedData->GetSelectedBodyOrPrimitive())
 		{
-			for (int32 i = 0; i<SharedData->SelectedBodies.Num(); ++i)
+			for (const FPhysicsAssetEditorSharedData::FSelection& SelectedBody : SharedData->SelectedPrimitives())
 			{
-				SharedData->PhysicsAsset->SkeletalBodySetups[SharedData->SelectedBodies[i].Index]->Modify();
-				SharedData->SelectedBodies[i].ManipulateTM = FTransform::Identity;
-				SharedData->SelectedBodies[i].CoMPosition = SharedData->EditorSkelComp->Bodies[SharedData->SelectedBodies[i].Index]->GetCOMPosition();
+				SharedData->PhysicsAsset->SkeletalBodySetups[SelectedBody.Index]->Modify();
 			}
 
-			SharedData->bManipulating = true;
+			bManipulating = true;
 		}
 	
 		if (SharedData->GetSelectedCoM())
 		{
-			for (int32 i = 0; i < SharedData->SelectedCoMs.Num(); ++i)
+			for(const FPhysicsAssetEditorSharedData::FSelection& SelectedCoM : SharedData->SelectedCoMs())
 			{
-				const int32 BodyIndex = SharedData->SelectedCoMs[i].Index;
-				SharedData->PhysicsAsset->SkeletalBodySetups[BodyIndex]->Modify();
-				SharedData->SelectedCoMs[i].ManipulateTM = FTransform::Identity;
-				SharedData->SelectedCoMs[i].CoMPosition = SharedData->EditorSkelComp->Bodies[BodyIndex]->GetCOMPosition();
+				SharedData->PhysicsAsset->SkeletalBodySetups[SelectedCoM.Index]->Modify();
 			}
 
-			SharedData->bManipulating = true;
+			bManipulating = true;
 		}
 
 		if (SharedData->GetSelectedConstraint())
 		{
-			const int32 Count = SharedData->SelectedConstraints.Num();
+			const TArray<FPhysicsAssetEditorSharedData::FSelection> SelectedConstraints = SharedData->SelectedConstraints().ToArray();
+
+			const int32 Count = SelectedConstraints.Num();
+			ManConTM.SetNumUninitialized(Count);
 			StartManRelConTM.SetNumUninitialized(Count);
 			StartManParentConTM.SetNumUninitialized(Count);
 			StartManChildConTM.SetNumUninitialized(Count);
 
-			for (int32 i = 0; i < SharedData->SelectedConstraints.Num(); ++i)
+			for (int32 i = 0; i < Count; ++i)
 			{
-				FPhysicsAssetEditorSharedData::FSelection& Constraint = SharedData->SelectedConstraints[i];
+				const FPhysicsAssetEditorSharedData::FSelection& Constraint = SelectedConstraints[i];
 				SharedData->PhysicsAsset->ConstraintSetup[Constraint.Index]->Modify();
-				Constraint.ManipulateTM = FTransform::Identity;
 
 				const FTransform WParentFrame = SharedData->GetConstraintWorldTM(&Constraint, EConstraintFrame::Frame2);
 				const FTransform WChildFrame = SharedData->GetConstraintWorldTM(&Constraint, EConstraintFrame::Frame1);
 				const UPhysicsConstraintTemplate* Setup = SharedData->PhysicsAsset->ConstraintSetup[Constraint.Index];
 
+				ManConTM[i] = FTransform::Identity;
 				StartManRelConTM[i] = WChildFrame * WParentFrame.Inverse();
 				StartManParentConTM[i] = Setup->DefaultInstance.GetRefFrame(EConstraintFrame::Frame2);
 				StartManChildConTM[i] = Setup->DefaultInstance.GetRefFrame(EConstraintFrame::Frame1);
 			}
 
-			SharedData->bManipulating = true;
+			bManipulating = true;
+		}
+
+		if (bManipulating)
+		{
+			SharedData->BeginManipulation();
 		}
 	}
 	
-	return SharedData->bManipulating;
+	return SharedData->IsManipulating();
 }
 
 bool FPhysicsAssetEditorEditMode::HandleEndTransform(FEditorViewportClient* InViewportClient) const
 {
-	if (SharedData->bManipulating)
+	if (SharedData->IsManipulating())
 	{
-		SharedData->bManipulating = false;
-
-		for (int32 i = 0; i<SharedData->SelectedBodies.Num(); ++i)
+		for (const FPhysicsAssetEditorSharedData::FSelection& SelectedObject : SharedData->SelectedPrimitives())
 		{
-			FPhysicsAssetEditorSharedData::FSelection & SelectedObject = SharedData->SelectedBodies[i];
-			UBodySetup* BodySetup = SharedData->PhysicsAsset->SkeletalBodySetups[SelectedObject.Index];
+			UBodySetup* const BodySetup = SharedData->PhysicsAsset->SkeletalBodySetups[SelectedObject.GetIndex()];
 
-			FKAggregateGeom* AggGeom = &BodySetup->AggGeom;
-
-			if (SelectedObject.PrimitiveType == EAggCollisionShape::Convex)
+			if (SelectedObject.GetPrimitiveType() == EAggCollisionShape::Convex)
 			{
-				FKConvexElem& Convex = AggGeom->ConvexElems[SelectedObject.PrimitiveIndex];
-				Convex.SetTransform(SelectedObject.ManipulateTM * Convex.GetTransform());
-
 				BodySetup->InvalidatePhysicsData();
 				BodySetup->CreatePhysicsMeshes();
 			}
 		}
 
-		SharedData->bShouldUpdatedSelectedCoMs = true;
+		SharedData->EndManipulation();
 
 		GEditor->EndTransaction();
-		SharedData->RefreshPhysicsAssetChange(SharedData->PhysicsAsset, false);
 
 		if (InViewportClient)
 		{
@@ -317,7 +314,7 @@ bool FPhysicsAssetEditorEditMode::InputAxis(FEditorViewportClient* InViewportCli
 {
 	bool bHandled = false;
 	// If we are 'manipulating' don't move the camera but do something else with mouse input.
-	if (SharedData->bManipulating)
+	if (SharedData->IsManipulating())
 	{
 		bool bCtrlDown = InViewport->KeyState(EKeys::LeftControl) || InViewport->KeyState(EKeys::RightControl);
 
@@ -388,82 +385,81 @@ bool FPhysicsAssetEditorEditMode::InputDelta(FEditorViewportClient* InViewportCl
 
 	bool bHandled = false;
 	const EAxisList::Type CurrentAxis = InViewportClient->GetCurrentWidgetAxis();
-	if (!SharedData->bRunningSimulation && SharedData->bManipulating && CurrentAxis != EAxisList::None)
+	if (!SharedData->bRunningSimulation && SharedData->IsManipulating() && CurrentAxis != EAxisList::None)
 	{
-		for (int32 i = 0; i< SharedData->SelectedBodies.Num(); ++i)
+		for(const FPhysicsAssetEditorSharedData::FSelection& SelectedObject : SharedData->SelectedPrimitives())
 		{
-			FPhysicsAssetEditorSharedData::FSelection & SelectedObject = SharedData->SelectedBodies[i];
-			if (SharedData->bManipulating)
+			if (SharedData->IsManipulating())
 			{
 				float BoneScale = 1.f;
-
-				int32 BoneIndex = SharedData->EditorSkelComp->GetBoneIndex(SharedData->PhysicsAsset->SkeletalBodySetups[SelectedObject.Index]->BoneName);
+				int32 BoneIndex = SharedData->EditorSkelComp->GetBoneIndex(SharedData->PhysicsAsset->SkeletalBodySetups[SelectedObject.GetIndex()]->BoneName);
 
 				FTransform BoneTM = SharedData->EditorSkelComp->GetBoneTransform(BoneIndex);
 				BoneScale = BoneTM.GetScale3D().GetAbsMax();
 				BoneTM.RemoveScaling();
 
-				SelectedObject.WidgetTM = SharedData->EditorSkelComp->GetPrimitiveTransform(BoneTM, SelectedObject.Index, SelectedObject.PrimitiveType, SelectedObject.PrimitiveIndex, BoneScale);
-
+				FTransform SelectedObjectWidgetTM = SharedData->EditorSkelComp->GetPrimitiveTransform(BoneTM, SelectedObject.GetIndex(), SelectedObject.GetPrimitiveType(), SelectedObject.PrimitiveIndex, BoneScale);
+				FTransform ManipulateTM;
+				
 				if(InViewportClient->GetWidgetMode() == UE::Widget::WM_Translate || InViewportClient->GetWidgetMode() == UE::Widget::WM_Rotate)
 				{
 					if (InViewportClient->GetWidgetMode() == UE::Widget::WM_Translate)
 					{
-						FVector DragToUse = GetLocalTranslation(InViewportClient, InDrag, SelectedObject.WidgetTM);
-						FVector Dir = SelectedObject.WidgetTM.InverseTransformVector(DragToUse.GetSafeNormal());
+						FVector DragToUse = GetLocalTranslation(InViewportClient, InDrag, SelectedObjectWidgetTM);
+						FVector Dir = SelectedObjectWidgetTM.InverseTransformVector(DragToUse.GetSafeNormal());
 						FVector DragVec = Dir * DragToUse.Size() / BoneScale;
-						SelectedObject.ManipulateTM.AddToTranslation(DragVec);
+
+						ManipulateTM.AddToTranslation(DragVec);
 					}
 					else if (InViewportClient->GetWidgetMode() == UE::Widget::WM_Rotate)
 					{
-						FRotator RotatorToUse = GetLocalRotation(InViewportClient, InRot, SelectedObject.WidgetTM);
+						FRotator RotatorToUse = GetLocalRotation(InViewportClient, InRot, SelectedObjectWidgetTM);
 
 						FVector Axis;
 						float Angle;
 						RotatorToUse.Quaternion().ToAxisAndAngle(Axis, Angle);
 
-						Axis = SelectedObject.WidgetTM.InverseTransformVectorNoScale(Axis);
+						Axis = SelectedObjectWidgetTM.InverseTransformVectorNoScale(Axis);
 
-						const FQuat Start = SelectedObject.ManipulateTM.GetRotation();
+						const FQuat Start = ManipulateTM.GetRotation(); // TODO - get rid of this Start quat
 						const FQuat Delta = FQuat(Axis, Angle);
 						const FQuat Result = Delta * Start;
 
-						SelectedObject.ManipulateTM = FTransform(Result);
+						ManipulateTM = FTransform(Result);
 					}
 				
-					UBodySetup* BodySetup = SharedData->PhysicsAsset->SkeletalBodySetups[SelectedObject.Index];
+					UBodySetup* BodySetup = SharedData->PhysicsAsset->SkeletalBodySetups[SelectedObject.GetIndex()];
 					FKAggregateGeom* AggGeom = &BodySetup->AggGeom;
 
 					// for all but convex shapes, we apply straight away
-					if (SelectedObject.PrimitiveType == EAggCollisionShape::Sphere)
+					if (SelectedObject.GetPrimitiveType() == EAggCollisionShape::Sphere)
 					{
-						AggGeom->SphereElems[SelectedObject.PrimitiveIndex].Center = (SelectedObject.ManipulateTM * AggGeom->SphereElems[SelectedObject.PrimitiveIndex].GetTransform()).GetLocation();
-						SelectedObject.ManipulateTM.SetIdentity();
+						AggGeom->SphereElems[SelectedObject.PrimitiveIndex].Center = (ManipulateTM * AggGeom->SphereElems[SelectedObject.PrimitiveIndex].GetTransform()).GetLocation();
 					}
-					else if (SelectedObject.PrimitiveType == EAggCollisionShape::Box)
+					else if (SelectedObject.GetPrimitiveType() == EAggCollisionShape::Box)
 					{
-						AggGeom->BoxElems[SelectedObject.PrimitiveIndex].SetTransform(SelectedObject.ManipulateTM * AggGeom->BoxElems[SelectedObject.PrimitiveIndex].GetTransform());
-						SelectedObject.ManipulateTM.SetIdentity();
+						AggGeom->BoxElems[SelectedObject.PrimitiveIndex].SetTransform(ManipulateTM * AggGeom->BoxElems[SelectedObject.PrimitiveIndex].GetTransform());
 					}
-					else if (SelectedObject.PrimitiveType == EAggCollisionShape::Sphyl)
+					else if (SelectedObject.GetPrimitiveType() == EAggCollisionShape::Sphyl)
 					{
-						AggGeom->SphylElems[SelectedObject.PrimitiveIndex].SetTransform(SelectedObject.ManipulateTM * AggGeom->SphylElems[SelectedObject.PrimitiveIndex].GetTransform());
-						SelectedObject.ManipulateTM.SetIdentity();
+						AggGeom->SphylElems[SelectedObject.PrimitiveIndex].SetTransform(ManipulateTM * AggGeom->SphylElems[SelectedObject.PrimitiveIndex].GetTransform());
 					}
-					else if (SelectedObject.PrimitiveType == EAggCollisionShape::TaperedCapsule)
+					else if (SelectedObject.GetPrimitiveType() == EAggCollisionShape::TaperedCapsule)
 					{
-						AggGeom->TaperedCapsuleElems[SelectedObject.PrimitiveIndex].SetTransform(SelectedObject.ManipulateTM * AggGeom->TaperedCapsuleElems[SelectedObject.PrimitiveIndex].GetTransform());
-						SelectedObject.ManipulateTM.SetIdentity();
+						AggGeom->TaperedCapsuleElems[SelectedObject.PrimitiveIndex].SetTransform(ManipulateTM * AggGeom->TaperedCapsuleElems[SelectedObject.PrimitiveIndex].GetTransform());
 					}
-					else if (SelectedObject.PrimitiveType == EAggCollisionShape::LevelSet)
+					else if (SelectedObject.GetPrimitiveType() == EAggCollisionShape::LevelSet)
 					{
-						AggGeom->LevelSetElems[SelectedObject.PrimitiveIndex].SetTransform(SelectedObject.ManipulateTM * AggGeom->LevelSetElems[SelectedObject.PrimitiveIndex].GetTransform());
-						SelectedObject.ManipulateTM.SetIdentity();
+						AggGeom->LevelSetElems[SelectedObject.PrimitiveIndex].SetTransform(ManipulateTM * AggGeom->LevelSetElems[SelectedObject.PrimitiveIndex].GetTransform());
+					}
+					else if (SelectedObject.GetPrimitiveType() == EAggCollisionShape::Convex)
+					{
+						AggGeom->ConvexElems[SelectedObject.PrimitiveIndex].SetTransform(ManipulateTM * AggGeom->ConvexElems[SelectedObject.PrimitiveIndex].GetTransform());
 					}
 				}
 				else if (InViewportClient->GetWidgetMode() == UE::Widget::WM_Scale)
 				{
-					ModifyPrimitiveSize(SelectedObject.Index, SelectedObject.PrimitiveType, SelectedObject.PrimitiveIndex, InScale);
+					ModifyPrimitiveSize(SelectedObject.GetIndex(), SelectedObject.GetPrimitiveType(), SelectedObject.GetPrimitiveIndex(), InScale);
 				}
 
 				bHandled = true;
@@ -475,60 +471,63 @@ bool FPhysicsAssetEditorEditMode::InputDelta(FEditorViewportClient* InViewportCl
 			SharedData->UpdateClothPhysics();
 		}
 
-		for (int32 i = 0; i<SharedData->SelectedConstraints.Num(); ++i)
+		for (UPhysicsAssetEditorSelection::Iterator SelectedConstraintIterator = SharedData->SelectedConstraints().CreateConstIterator(); SelectedConstraintIterator; ++SelectedConstraintIterator)
 		{
-			FPhysicsAssetEditorSharedData::FSelection & SelectedObject = SharedData->SelectedConstraints[i];
-			if (SharedData->bManipulating)
+			if (SharedData->IsManipulating())
 			{
+				const FPhysicsAssetEditorSharedData::FSelection& SelectedObject = *SelectedConstraintIterator;				
+				const int32 SelectedConstraintIndex = SelectedConstraintIterator.GetIndexIntoFilteredSelection();
+
 				float BoneScale = 1.f;
-				SelectedObject.WidgetTM = SharedData->GetConstraintMatrix(SelectedObject.Index, GetConstraintFrameForWidget(), 1.f);
+				FTransform SelectedObjectWidgetTM = SharedData->GetConstraintMatrix(SelectedObject.GetIndex(), GetConstraintFrameForWidget(), 1.f);
+				FTransform& ManipulateTM = ManConTM[SelectedConstraintIndex];
 
 				if (InViewportClient->GetWidgetMode() == UE::Widget::WM_Translate)
 				{
-					FVector DragToUse = GetLocalTranslation(InViewportClient, InDrag, SelectedObject.WidgetTM);
-					FVector Dir = SelectedObject.WidgetTM.InverseTransformVector(DragToUse.GetSafeNormal());
+					FVector DragToUse = GetLocalTranslation(InViewportClient, InDrag, SelectedObjectWidgetTM);
+					FVector Dir = SelectedObjectWidgetTM.InverseTransformVector(DragToUse.GetSafeNormal());
 					FVector DragVec = Dir * DragToUse.Size() / BoneScale;
-					SelectedObject.ManipulateTM.AddToTranslation(DragVec);
+					ManipulateTM.AddToTranslation(DragVec);
 				}
 				else if (InViewportClient->GetWidgetMode() == UE::Widget::WM_Rotate)
 				{
-					FRotator RotatorToUse = GetLocalRotation(InViewportClient, InRot, SelectedObject.WidgetTM);
+					FRotator RotatorToUse = GetLocalRotation(InViewportClient, InRot, SelectedObjectWidgetTM);
 
 					FVector Axis;
 					float Angle;
 					RotatorToUse.Quaternion().ToAxisAndAngle(Axis, Angle);
 
-					Axis = SelectedObject.WidgetTM.InverseTransformVectorNoScale(Axis);
+					Axis = SelectedObjectWidgetTM.InverseTransformVectorNoScale(Axis);
 
-					const FQuat Start = SelectedObject.ManipulateTM.GetRotation();
+					const FQuat Start = ManipulateTM.GetRotation();
 					const FQuat Delta = FQuat(Axis, Angle);
 					const FQuat Result = Delta * Start;
 
-					SelectedObject.ManipulateTM = FTransform(Result);
+					ManipulateTM = FTransform(Result);
 				}
 
 				// Apply manipulations to Child or Parent or both transforms according to the constraint's view port manipulation flags.
 				{
-					UPhysicsConstraintTemplate* ConstraintSetup = SharedData->PhysicsAsset->ConstraintSetup[SelectedObject.Index];
+					UPhysicsConstraintTemplate* ConstraintSetup = SharedData->PhysicsAsset->ConstraintSetup[SelectedObject.GetIndex()];
 					FPhysicsAssetRenderSettings* const RenderSettings = SharedData->GetRenderSettings();
 
 					if (RenderSettings && !EnumHasAnyFlags(RenderSettings->ConstraintViewportManipulationFlags, EConstraintTransformComponentFlags::AllChild))
 					{
 						// Rotate or move the parent transform only.
-						ConstraintSetup->DefaultInstance.SetRefFrame(EConstraintFrame::Frame2, SelectedObject.ManipulateTM * StartManParentConTM[i]);
-						ConstraintSetup->DefaultInstance.SetRefFrame(EConstraintFrame::Frame1, FTransform(StartManChildConTM[i]));
+						ConstraintSetup->DefaultInstance.SetRefFrame(EConstraintFrame::Frame2, ManipulateTM * StartManParentConTM[SelectedConstraintIndex]);
+						ConstraintSetup->DefaultInstance.SetRefFrame(EConstraintFrame::Frame1, FTransform(StartManChildConTM[SelectedConstraintIndex]));
 					}
 					else if (RenderSettings && !EnumHasAnyFlags(RenderSettings->ConstraintViewportManipulationFlags, EConstraintTransformComponentFlags::AllParent))
 					{
 						// Rotate or move the child transform only.
-						ConstraintSetup->DefaultInstance.SetRefFrame(EConstraintFrame::Frame1, SelectedObject.ManipulateTM * StartManChildConTM[i]);
-						ConstraintSetup->DefaultInstance.SetRefFrame(EConstraintFrame::Frame2, FTransform(StartManParentConTM[i]));
+						ConstraintSetup->DefaultInstance.SetRefFrame(EConstraintFrame::Frame1, ManipulateTM * StartManChildConTM[SelectedConstraintIndex]);
+						ConstraintSetup->DefaultInstance.SetRefFrame(EConstraintFrame::Frame2, FTransform(StartManParentConTM[SelectedConstraintIndex]));
 					}
 					else
 					{
 						// Rotate or move both the parent and child transform.
-						ConstraintSetup->DefaultInstance.SetRefFrame(EConstraintFrame::Frame2, SelectedObject.ManipulateTM * StartManParentConTM[i]);
-						SharedData->SetConstraintRelTM(&SelectedObject, StartManRelConTM[i]);
+						ConstraintSetup->DefaultInstance.SetRefFrame(EConstraintFrame::Frame2, ManipulateTM * StartManParentConTM[SelectedConstraintIndex]);
+						SharedData->SetConstraintRelTM(&SelectedObject, StartManRelConTM[SelectedConstraintIndex]);
 					}
 
 					bHandled = true;
@@ -536,32 +535,39 @@ bool FPhysicsAssetEditorEditMode::InputDelta(FEditorViewportClient* InViewportCl
 			}
 		}
 
-		for (int32 i = 0; i < SharedData->SelectedCoMs.Num(); ++i)
-		{
-			FPhysicsAssetEditorSharedData::FSelection& SelectedObject = SharedData->SelectedCoMs[i];
-			if (SharedData->bManipulating)
+		for(UPhysicsAssetEditorSelection::Iterator SelectedCoMIterator = SharedData->SelectedCoMs().CreateConstIterator(); SelectedCoMIterator; ++SelectedCoMIterator)
+		{	
+			if (SharedData->IsManipulating())
 			{
-				const int32 BodyIndex = SelectedObject.Index;
-				const int32 BoneIndex = SharedData->EditorSkelComp->GetBoneIndex(SharedData->PhysicsAsset->SkeletalBodySetups[BodyIndex]->BoneName);
-				FTransform BoneTM = SharedData->EditorSkelComp->GetBoneTransform(BoneIndex);
-				const float BoneScale = BoneTM.GetScale3D().GetAbsMax();
-				BoneTM.RemoveScaling();
-
-				SelectedObject.WidgetTM.SetRotation(BoneTM.GetRotation());
-				SelectedObject.WidgetTM.SetTranslation(SelectedObject.CoMPosition);
-	
-				if (InViewportClient->GetWidgetMode() == UE::Widget::WM_Translate)
+				const FPhysicsAssetEditorSharedData::FSelection& SelectedObject = *SelectedCoMIterator;
+				FVector* const ManipulatedBodyCoMPosition = SharedData->FindManipulatedBodyCoMPosition(SelectedObject.GetIndex());
+				check(ManipulatedBodyCoMPosition); // Expect to find this for any CoM undergoing manipulation.
+				if (ManipulatedBodyCoMPosition)
 				{
-					FVector DragToUse = GetLocalTranslation(InViewportClient, InDrag, SelectedObject.WidgetTM);
-					FVector Dir = DragToUse.GetSafeNormal();
-					FVector DragVec = Dir * DragToUse.Size() / BoneScale;
+					const int32 SelectedCoMIndex = SelectedCoMIterator.GetIndexIntoFilteredSelection();
 
-					SelectedObject.CoMPosition += DragVec; // Use widget movement to update selected objects target worldspace location, then calculate the correct CoM nudge to position the world space CoM at this location when manipulation ends.
+					const int32 BodyIndex = SelectedObject.GetIndex();
+					const int32 BoneIndex = SharedData->EditorSkelComp->GetBoneIndex(SharedData->PhysicsAsset->SkeletalBodySetups[BodyIndex]->BoneName);
+					FTransform BoneTM = SharedData->EditorSkelComp->GetBoneTransform(BoneIndex);
+					const float BoneScale = BoneTM.GetScale3D().GetAbsMax();
+					BoneTM.RemoveScaling();
+					FTransform SelectedObjectWidgetTM;
+					SelectedObjectWidgetTM.SetRotation(BoneTM.GetRotation());
+					SelectedObjectWidgetTM.SetTranslation(*ManipulatedBodyCoMPosition);
 
-					// Update CoM nudge value in body instance to ensure the values in the details panel update as the manipulator is moved in the viewport.
-					const FVector CalculatedCoMOffset = CalculateCoMNudgeForWorldSpacePosition(BodyIndex, SelectedObject.CoMPosition);
-					SharedData->EditorSkelComp->Bodies[BodyIndex]->COMNudge = CalculatedCoMOffset;
-					SharedData->PhysicsAsset->SkeletalBodySetups[BodyIndex]->DefaultInstance.COMNudge = CalculatedCoMOffset;
+					if (InViewportClient->GetWidgetMode() == UE::Widget::WM_Translate)
+					{
+						FVector DragToUse = GetLocalTranslation(InViewportClient, InDrag, SelectedObjectWidgetTM);
+						FVector Dir = DragToUse.GetSafeNormal();
+						FVector DragVec = Dir * DragToUse.Size() / BoneScale;
+
+						*ManipulatedBodyCoMPosition += DragVec; // Use widget movement to update selected objects target worldspace location, then calculate the correct CoM nudge to position the world space CoM at this location when manipulation ends.
+
+						// Update CoM nudge value in body instance to ensure the values in the details panel update as the manipulator is moved in the viewport.
+						const FVector CalculatedCoMOffset = SharedData->CalculateCoMNudgeForWorldSpacePosition(BodyIndex, *ManipulatedBodyCoMPosition);
+						SharedData->EditorSkelComp->Bodies[BodyIndex]->COMNudge = CalculatedCoMOffset;
+						SharedData->PhysicsAsset->SkeletalBodySetups[BodyIndex]->DefaultInstance.COMNudge = CalculatedCoMOffset;
+					}
 				}
 			}
 
@@ -574,53 +580,68 @@ bool FPhysicsAssetEditorEditMode::InputDelta(FEditorViewportClient* InViewportCl
 
 void FPhysicsAssetEditorEditMode::Tick(FEditorViewportClient* ViewportClient, float DeltaTime)
 {
-	if (SharedData->bRunningSimulation)
+	if (ViewportClient)
 	{
-		// check if PIE disabled the realtime viewport and quit sim if so
-		if (!ViewportClient->IsRealtime())
+		if (SharedData->bRunningSimulation)
 		{
-			SharedData->ToggleSimulation();
+			// check if PIE disabled the realtime viewport and quit sim if so
+			if (!ViewportClient->IsRealtime())
+			{
+				SharedData->ToggleSimulation();
 
-			ViewportClient->Invalidate();
+				ViewportClient->Invalidate();
+			}
+
+			UWorld* World = SharedData->PreviewScene.Pin()->GetWorld();
+			AWorldSettings* Setting = World->GetWorldSettings();
+			Setting->WorldGravityZ = SharedData->bNoGravitySimulation ? 0.0f : (SharedData->EditorOptions->bUseGravityOverride ? SharedData->EditorOptions->GravityOverrideZ : (UPhysicsSettings::Get()->DefaultGravityZ * SharedData->EditorOptions->GravScale));
+			Setting->bWorldGravitySet = true;
+
+			// We back up the transforms array now
+			SharedData->EditorSkelComp->AnimationSpaceBases = SharedData->EditorSkelComp->GetComponentSpaceTransforms();
+			// When using the World solver, we must specify how much of the solver output gets blended into the animated mesh pose
+			// When using other solvers in PhAT, we don't want SetPhysicsBlendWeight function to re-enale the main solver physics
+			if (SharedData->PhysicsAsset->SolverType == EPhysicsAssetSolverType::World)
+			{
+				SharedData->EditorSkelComp->SetPhysicsBlendWeight(SharedData->EditorOptions->PhysicsBlend);
+			}
+			SharedData->EditorSkelComp->bUpdateJointsFromAnimation = SharedData->EditorOptions->bUpdateJointsFromAnimation;
+			SharedData->EditorSkelComp->PhysicsTransformUpdateMode = SharedData->EditorOptions->PhysicsUpdateMode;
+
+			static FPhysicalAnimationData EmptyProfile;
+
+			SharedData->PhysicalAnimationComponent->ApplyPhysicalAnimationProfileBelow(NAME_None, SharedData->PhysicsAsset->CurrentPhysicalAnimationProfileName, /*Include Self=*/true, /*Clear Not Found=*/true);
 		}
 
-		UWorld* World = SharedData->PreviewScene.Pin()->GetWorld();
-		AWorldSettings* Setting = World->GetWorldSettings();
-		Setting->WorldGravityZ = SharedData->bNoGravitySimulation ? 0.0f : (SharedData->EditorOptions->bUseGravityOverride ? SharedData->EditorOptions->GravityOverrideZ : (UPhysicsSettings::Get()->DefaultGravityZ * SharedData->EditorOptions->GravScale));
-		Setting->bWorldGravitySet = true;
+		// Update the constraint view port manipulation flags from state of the modifier keys. These flags determine which parts of the constraint transform (Parent, child or both) should be modified when a view port widget is manipulated.
+		FPhysicsAssetRenderSettings* const RenderSettings = SharedData->GetRenderSettings();
 
-		// We back up the transforms array now
-		SharedData->EditorSkelComp->AnimationSpaceBases = SharedData->EditorSkelComp->GetComponentSpaceTransforms();
-		// When using the World solver, we must specify how much of the solver output gets blended into the animated mesh pose
-		// When using other solvers in PhAT, we don't want SetPhysicsBlendWeight function to re-enale the main solver physics
-		if (SharedData->PhysicsAsset->SolverType == EPhysicsAssetSolverType::World)
+		if (RenderSettings)
 		{
-			SharedData->EditorSkelComp->SetPhysicsBlendWeight(SharedData->EditorOptions->PhysicsBlend);
+			RenderSettings->ConstraintViewportManipulationFlags = EConstraintTransformComponentFlags::All;
+
+			if (ViewportClient->IsPrioritizedInputChordPressed(InputChordName_EditConstraintChildTransform)) // Rotate or move the child transform only.
+			{
+				EnumRemoveFlags(RenderSettings->ConstraintViewportManipulationFlags, EConstraintTransformComponentFlags::AllParent); // Remove Parent Frame flags.
+			}
+			else if (ViewportClient->IsAltPressed()) // Rotate or move the parent transform only.
+			{
+				EnumRemoveFlags(RenderSettings->ConstraintViewportManipulationFlags, EConstraintTransformComponentFlags::AllChild); // Remove Child Frame flags.
+			}
 		}
-		SharedData->EditorSkelComp->bUpdateJointsFromAnimation = SharedData->EditorOptions->bUpdateJointsFromAnimation;
-		SharedData->EditorSkelComp->PhysicsTransformUpdateMode = SharedData->EditorOptions->PhysicsUpdateMode;
 
-		static FPhysicalAnimationData EmptyProfile;
-
-		SharedData->PhysicalAnimationComponent->ApplyPhysicalAnimationProfileBelow(NAME_None, SharedData->PhysicsAsset->CurrentPhysicalAnimationProfileName, /*Include Self=*/true, /*Clear Not Found=*/true);
+		SharedData->SetGroupSelectionActive(ViewportClient->IsCtrlPressed() || ViewportClient->IsShiftPressed());
 	}
 
-	// Update the constraint view port manipulation flags from state of the modifier keys. These flags determine which parts of the constraint transform (Parent, child or both) should be modified when a view port widget is manipulated.
-	if (FPhysicsAssetRenderSettings* const RenderSettings = SharedData->GetRenderSettings())
+	SharedData->UpdateCoM();
+
+	if (SharedData->bManipulating)
 	{
-		RenderSettings->ConstraintViewportManipulationFlags = EConstraintTransformComponentFlags::All;
-
-		if (ViewportClient->IsPrioritizedInputChordPressed(InputChordName_EditConstraintChildTransform)) // Rotate or move the child transform only.
+		for (const FPhysicsAssetEditorSharedData::FSelection& SelectedBody : SharedData->UniqueSelectionReferencingBodies())
 		{
-			EnumRemoveFlags(RenderSettings->ConstraintViewportManipulationFlags, EConstraintTransformComponentFlags::AllParent); // Remove Parent Frame flags.
+			SharedData->UpdateOverlappingBodyPairs(SelectedBody.Index);
 		}
-		else if (ViewportClient->IsAltPressed()) // Rotate or move the parent transform only.
-		{
-			EnumRemoveFlags(RenderSettings->ConstraintViewportManipulationFlags, EConstraintTransformComponentFlags::AllChild); // Remove Child Frame flags.
-		}	
 	}
-
-	UpdateCoM();
 }
 
 void FPhysicsAssetEditorEditMode::Render(const FSceneView* View, FViewport* Viewport, FPrimitiveDrawInterface* PDI)
@@ -705,7 +726,7 @@ void FPhysicsAssetEditorEditMode::DrawHUD(FEditorViewportClient* ViewportClient,
 			// iterate over each body
 			for (int32 BodyIndex = 0, BodyCount = SharedData->EditorSkelComp->Bodies.Num(); BodyIndex < BodyCount; ++BodyIndex)
 			{
-				if (!bDrawSelectedOnly || SharedData->IsBodySelected(BodyIndex))
+				if (!SharedData->IsBodyHidden(BodyIndex) && (!bDrawSelectedOnly || SharedData->IsBodySelected(BodyIndex)) && !(RenderSettings->bHideCenterOfMassForKinematicBodies && IsBodyKinematic(SharedData->PhysicsAsset.Get(), BodyIndex)))
 				{
 					FBodyInstance* BodyInst = SharedData->EditorSkelComp->Bodies[BodyIndex];
 					check(BodyInst);
@@ -737,7 +758,7 @@ bool FPhysicsAssetEditorEditMode::AllowWidgetMove()
 
 bool FPhysicsAssetEditorEditMode::ShouldDrawWidget() const
 {
-	return !SharedData->bRunningSimulation && (SharedData->GetSelectedBody() || SharedData->GetSelectedConstraint() || SharedData->GetSelectedCoM());
+	return !SharedData->bRunningSimulation && (SharedData->GetSelectedBodyOrPrimitive() || SharedData->GetSelectedConstraint() || SharedData->GetSelectedCoM());
 }
 
 bool FPhysicsAssetEditorEditMode::UsesTransformWidget() const
@@ -778,33 +799,43 @@ EConstraintFrame::Type FPhysicsAssetEditorEditMode::GetConstraintFrameForWidget(
 bool FPhysicsAssetEditorEditMode::GetCustomDrawingCoordinateSystem(FMatrix& InMatrix, void* InData)
 {
 	// Don't draw widget if nothing selected.
-	if (SharedData->GetSelectedBody())
+	if (const FPhysicsAssetEditorSharedData::FSelection* const SelectedPrimitive = SharedData->GetSelectedPrimitive())
 	{
-		int32 BoneIndex = SharedData->EditorSkelComp->GetBoneIndex(SharedData->PhysicsAsset->SkeletalBodySetups[SharedData->GetSelectedBody()->Index]->BoneName);
-		if(BoneIndex != INDEX_NONE)
+		if (SharedData->PhysicsAsset->SkeletalBodySetups.IsValidIndex(SelectedPrimitive->GetIndex())) // TODO - investigate - why do we sometimes get an invalid selected object when this fn is called via ForEachEdMode from FEditorModeTools::GetCustomCoordinateSystem ?
 		{
-			FTransform BoneTM = SharedData->EditorSkelComp->GetBoneTransform(BoneIndex);
-			BoneTM.RemoveScaling();
+			const FName BoneName = SharedData->PhysicsAsset->SkeletalBodySetups[SelectedPrimitive->GetIndex()]->BoneName;
+			const int32 BoneIndex = SharedData->EditorSkelComp->GetBoneIndex(BoneName);
 
-			InMatrix = SharedData->EditorSkelComp->GetPrimitiveTransform(BoneTM, SharedData->GetSelectedBody()->Index, SharedData->GetSelectedBody()->PrimitiveType, SharedData->GetSelectedBody()->PrimitiveIndex, 1.f).ToMatrixNoScale().RemoveTranslation();
-			return true;
+			if (BoneIndex != INDEX_NONE)
+			{
+				FTransform BoneTM = SharedData->EditorSkelComp->GetBoneTransform(BoneIndex);
+				BoneTM.RemoveScaling();
+
+				InMatrix = SharedData->EditorSkelComp->GetPrimitiveTransform(BoneTM, SelectedPrimitive->GetIndex(), SelectedPrimitive->GetPrimitiveType(), SelectedPrimitive->GetPrimitiveIndex(), 1.f).ToMatrixNoScale().RemoveTranslation();
+				return true;
+			}
 		}
 	}
 	else if (SharedData->GetSelectedCoM())
 	{
-		const int32 BoneIndex = SharedData->EditorSkelComp->GetBoneIndex(SharedData->PhysicsAsset->SkeletalBodySetups[SharedData->GetSelectedCoM()->Index]->BoneName);
-		if (BoneIndex != INDEX_NONE)
-		{
-			FTransform SelectedCoMTM = SharedData->EditorSkelComp->GetBoneTransform(BoneIndex);
-			SelectedCoMTM.RemoveScaling();
+		const int32 BodyIndex = SharedData->GetSelectedCoM()->GetIndex();
 
-			InMatrix = SelectedCoMTM.ToMatrixNoScale().RemoveTranslation();
-			return true;
+		if (SharedData->PhysicsAsset->SkeletalBodySetups.IsValidIndex(BodyIndex))
+		{
+			const int32 BoneIndex = SharedData->EditorSkelComp->GetBoneIndex(SharedData->PhysicsAsset->SkeletalBodySetups[BodyIndex]->BoneName);
+			if (BoneIndex != INDEX_NONE)
+			{
+				FTransform SelectedCoMTM = SharedData->EditorSkelComp->GetBoneTransform(BoneIndex);
+				SelectedCoMTM.RemoveScaling();
+
+				InMatrix = SelectedCoMTM.ToMatrixNoScale().RemoveTranslation();
+				return true;
+			}
 		}
 	}
 	else if (SharedData->GetSelectedConstraint())
 	{
-		InMatrix = SharedData->GetConstraintMatrix(SharedData->GetSelectedConstraint()->Index, GetConstraintFrameForWidget(), 1.f).ToMatrixNoScale().RemoveTranslation();
+		InMatrix = SharedData->GetConstraintMatrix(SharedData->GetSelectedConstraint()->GetIndex(), GetConstraintFrameForWidget(), 1.f).ToMatrixNoScale().RemoveTranslation();
 		return true;
 	}
 
@@ -819,33 +850,26 @@ bool FPhysicsAssetEditorEditMode::GetCustomInputCoordinateSystem(FMatrix& InMatr
 FVector FPhysicsAssetEditorEditMode::GetWidgetLocation() const
 {
 	// Don't draw widget if nothing selected.
-	if (SharedData->GetSelectedBody())
+	if (const FPhysicsAssetEditorSharedData::FSelection* const SelectedObject = SharedData->GetSelectedBodyOrPrimitive())
 	{
-		int32 BoneIndex = SharedData->EditorSkelComp->GetBoneIndex(SharedData->PhysicsAsset->SkeletalBodySetups[SharedData->GetSelectedBody()->Index]->BoneName);
-		if(BoneIndex != INDEX_NONE)
+		const int32 BoneIndex = SharedData->EditorSkelComp->GetBoneIndex(SharedData->PhysicsAsset->SkeletalBodySetups[SelectedObject->GetIndex()]->BoneName);
+		check(SelectedObject->GetPrimitiveIndex() != INDEX_NONE); // Expected valid primitive index - all body selections should reference a valid primitive
+		if((BoneIndex != INDEX_NONE) && (SelectedObject->GetPrimitiveIndex() != INDEX_NONE))
 		{
 			FTransform BoneTM = SharedData->EditorSkelComp->GetBoneTransform(BoneIndex);
 			const float Scale = BoneTM.GetScale3D().GetAbsMax();
 			BoneTM.RemoveScaling();
 
-			return SharedData->EditorSkelComp->GetPrimitiveTransform(BoneTM, SharedData->GetSelectedBody()->Index, SharedData->GetSelectedBody()->PrimitiveType, SharedData->GetSelectedBody()->PrimitiveIndex, Scale).GetTranslation();
+			return SharedData->EditorSkelComp->GetPrimitiveTransform(BoneTM, SelectedObject->GetIndex(), SelectedObject->GetPrimitiveType(), SelectedObject->GetPrimitiveIndex(), Scale).GetTranslation();
 		}
 	}
 	else if (SharedData->GetSelectedCoM())
 	{
-		if (SharedData->bManipulating)
-		{
-			// return the CoM position from the FSelection object because the physics body's CoM position will only be updated at the end of manipulation.
-			return SharedData->GetSelectedCoM()->CoMPosition;
-		}
-		else
-		{
-			return SharedData->EditorSkelComp->Bodies[SharedData->GetSelectedCoM()->Index]->GetCOMPosition();
-		}
+		return SharedData->GetSelectedCoMPosition();
 	}
 	else if (SharedData->GetSelectedConstraint())
 	{
-		return SharedData->GetConstraintMatrix(SharedData->GetSelectedConstraint()->Index, GetConstraintFrameForWidget(), 1.f).GetTranslation();
+		return SharedData->GetConstraintMatrix(SharedData->GetSelectedConstraint()->GetIndex(), GetConstraintFrameForWidget(), 1.f).GetTranslation();
 	}
 
 	return FVector::ZeroVector;
@@ -853,6 +877,8 @@ FVector FPhysicsAssetEditorEditMode::GetWidgetLocation() const
 
 bool FPhysicsAssetEditorEditMode::HandleClick(FEditorViewportClient* InViewportClient, HHitProxy *HitProxy, const FViewportClick &Click)
 {
+	bool bHandled = false;
+
 	if (!SharedData->bRunningSimulation)
 	{
 		if (Click.GetKey() == EKeys::LeftMouseButton)
@@ -861,26 +887,26 @@ bool FPhysicsAssetEditorEditMode::HandleClick(FEditorViewportClient* InViewportC
 			{
 				HPhysicsAssetEditorEdBoneProxy* BoneProxy = (HPhysicsAssetEditorEdBoneProxy*)HitProxy;
 
-				SharedData->HitBone(BoneProxy->BodyIndex, BoneProxy->PrimType, BoneProxy->PrimIndex, InViewportClient->IsCtrlPressed() || InViewportClient->IsShiftPressed());
-				return true;
+				SharedData->HitBone(BoneProxy->BodyIndex, BoneProxy->PrimType, BoneProxy->PrimIndex, IsGroupSelectionActive());
+				bHandled = true;
 			}
 			else if (HitProxy && HitProxy->IsA(HPhysicsAssetEditorEdConstraintProxy::StaticGetType()))
 			{
 				HPhysicsAssetEditorEdConstraintProxy* ConstraintProxy = (HPhysicsAssetEditorEdConstraintProxy*)HitProxy;
 
-				SharedData->HitConstraint(ConstraintProxy->ConstraintIndex, InViewportClient->IsCtrlPressed() || InViewportClient->IsShiftPressed());
-				return true;
+				SharedData->HitConstraint(ConstraintProxy->ConstraintIndex, IsGroupSelectionActive());
+				bHandled = true;
 			}
 			else if (HitProxy && HitProxy->IsA(HPhysicsAssetEditorEdCoMProxy::StaticGetType()))
 			{
 				HPhysicsAssetEditorEdCoMProxy* CoMProxy = (HPhysicsAssetEditorEdCoMProxy*)HitProxy;
 
-				SharedData->HitCoM(CoMProxy->BodyIndex, InViewportClient->IsCtrlPressed() || InViewportClient->IsShiftPressed());
-				return true;
+				SharedData->HitCoM(CoMProxy->BodyIndex, IsGroupSelectionActive());
+				bHandled = true;
 			}
 			else
 			{
-				HitNothing(InViewportClient);
+				HitNothing(InViewportClient, IsGroupSelectionActive());
 			}
 		}
 		else if (Click.GetKey() == EKeys::RightMouseButton)
@@ -889,41 +915,30 @@ bool FPhysicsAssetEditorEditMode::HandleClick(FEditorViewportClient* InViewportC
 			{
 				HPhysicsAssetEditorEdBoneProxy* BoneProxy = (HPhysicsAssetEditorEdBoneProxy*)HitProxy;
 
-				// Select body under cursor if not already selected	(if ctrl is held down we only add, not remove)
-				FPhysicsAssetEditorSharedData::FSelection Selection(BoneProxy->BodyIndex, BoneProxy->PrimType, BoneProxy->PrimIndex);
-				if (!SharedData->IsBodySelected(Selection))
+				// Select body under cursor if not already selected.
+				FPhysicsAssetEditorSharedData::FSelection Selection = MakePrimitiveSelection(BoneProxy->BodyIndex, BoneProxy->PrimType, BoneProxy->PrimIndex);
+				
+				if (!SharedData->IsSelected(Selection))
 				{
-					if(!InViewportClient->IsCtrlPressed())
-					{
-						SharedData->ClearSelectedBody();
-						SharedData->ClearSelectedConstraints();
-					}
-
-					SharedData->SetSelectedBody(Selection, true);
+					SharedData->ModifySelectedBodies(Selection, true);
 				}
-
+				
 				// Pop up menu, if we have a body selected.
-				if (SharedData->GetSelectedBody())
+				if (SharedData->GetSelectedBodyOrPrimitive())
 				{
 					OpenBodyMenu(InViewportClient);
 				}
 
-				return true;
+				bHandled = true;
 			}
 			else if (HitProxy && HitProxy->IsA(HPhysicsAssetEditorEdConstraintProxy::StaticGetType()))
 			{
 				HPhysicsAssetEditorEdConstraintProxy* ConstraintProxy = (HPhysicsAssetEditorEdConstraintProxy*)HitProxy;
 
-				// Select constraint under cursor if not already selected (if ctrl is held down we only add, not remove)
+				// Select constraint under cursor if not already selected
 				if (!SharedData->IsConstraintSelected(ConstraintProxy->ConstraintIndex))
 				{
-					if(!InViewportClient->IsCtrlPressed())
-					{
-						SharedData->ClearSelectedBody();
-						SharedData->ClearSelectedConstraints();
-					}
-
-					SharedData->SetSelectedConstraint(ConstraintProxy->ConstraintIndex, true);
+					SharedData->ModifySelectedConstraints(ConstraintProxy->ConstraintIndex, true);
 				}
 
 				// Pop up menu, if we have a constraint selected.
@@ -932,17 +947,19 @@ bool FPhysicsAssetEditorEditMode::HandleClick(FEditorViewportClient* InViewportC
 					OpenConstraintMenu(InViewportClient);
 				}
 
-				return true;
+				bHandled = true;
 			}
 			else
 			{
 				OpenSelectionMenu(InViewportClient);
-				return true;
+				bHandled = true;
 			}
 		}
 	}
 
-	return false;
+	SharedData->BroadcastSelectionChanged(); // Ensure selection in skeleton tree matches selection in viewport.
+
+	return bHandled;
 }
 
 bool FPhysicsAssetEditorEditMode::ReceivedFocus(FEditorViewportClient* ViewportClient, FViewport* Viewport)
@@ -1169,7 +1186,7 @@ bool FPhysicsAssetEditorEditMode::SimMouseWheelDown(FEditorViewportClient* InVie
 
 void FPhysicsAssetEditorEditMode::ModifyPrimitiveSize(int32 BodyIndex, EAggCollisionShape::Type PrimType, int32 PrimIndex, FVector DeltaSize)
 {
-	check(SharedData->GetSelectedBody());
+	check(SharedData->GetSelectedBodyOrPrimitive());
 
 	FKAggregateGeom* AggGeom = &SharedData->PhysicsAsset->SkeletalBodySetups[BodyIndex]->AggGeom;
 
@@ -1212,9 +1229,14 @@ void FPhysicsAssetEditorEditMode::ModifyPrimitiveSize(int32 BodyIndex, EAggColli
 	}
 }
 
-void FPhysicsAssetEditorEditMode::HitNothing(FEditorViewportClient* InViewportClient)
+bool FPhysicsAssetEditorEditMode::IsGroupSelectionActive() const
 {
-	if (InViewportClient->IsCtrlPressed() == false)	//we only want to deselect if Ctrl is not used
+	return SharedData && SharedData->IsGroupSelectionActive();
+}
+
+void FPhysicsAssetEditorEditMode::HitNothing(FEditorViewportClient* InViewportClient, const bool bGroupSelect)
+{
+	if (!bGroupSelect)	//we only want to de-select if input was not part of a group select.
 	{
 		SharedData->ClearSelectedBody();
 		SharedData->ClearSelectedConstraints();
@@ -1222,69 +1244,6 @@ void FPhysicsAssetEditorEditMode::HitNothing(FEditorViewportClient* InViewportCl
 
 	InViewportClient->Invalidate();
 	PhysicsAssetEditorPtr.Pin()->RefreshHierachyTree();
-}
-
-void FPhysicsAssetEditorEditMode::UpdateCoM()
-{
-	if (SharedData->bShouldUpdatedSelectedCoMs) // < This calculation must be delayed by a frame s.t. changes to the physics state have been propagated to the physics bodies.
-	{
-		TSet<int32> EncounteredBodyIndexs;
-
-		for (int32 i = 0; i < SharedData->SelectedBodies.Num(); ++i)
-		{
-			FPhysicsAssetEditorSharedData::FSelection& SelectedObject = SharedData->SelectedBodies[i];
-			const int32 BodyIndex = SelectedObject.Index;
-			FBodyInstance* const EditorBodyInstance = SharedData->EditorSkelComp->Bodies[BodyIndex];
-
-			if (SharedData->IsCoMAxisFixedInComponentSpace(BodyIndex, EAxis::X) || SharedData->IsCoMAxisFixedInComponentSpace(BodyIndex, EAxis::Y) || SharedData->IsCoMAxisFixedInComponentSpace(BodyIndex, EAxis::Z))
-			{
-				if (!EncounteredBodyIndexs.Contains(BodyIndex)) // Ensure we only update the CoM of each physics body once (SelectedBodies actually contains a list of selected primitives).
-				{
-					EncounteredBodyIndexs.Add(BodyIndex);
-
-					const FVector CoMOffset = EditorBodyInstance->COMNudge;
-
-					FVector	CalculatedCoMOffset = CalculateCoMNudgeForWorldSpacePosition(BodyIndex, SelectedObject.CoMPosition);
-
-					// Only apply lock to the specified Axis in bone space.
-					if (!SharedData->IsCoMAxisFixedInComponentSpace(BodyIndex, EAxis::X)) { CalculatedCoMOffset.X = CoMOffset.X; }
-					if (!SharedData->IsCoMAxisFixedInComponentSpace(BodyIndex, EAxis::Y)) { CalculatedCoMOffset.Y = CoMOffset.Y; }
-					if (!SharedData->IsCoMAxisFixedInComponentSpace(BodyIndex, EAxis::Z)) { CalculatedCoMOffset.Z = CoMOffset.Z; }
-
-					SharedData->PhysicsAsset->SkeletalBodySetups[BodyIndex]->DefaultInstance.COMNudge = CalculatedCoMOffset;
-				}
-			}
-		}
-
-		for (int32 i = 0; i < SharedData->SelectedCoMs.Num(); ++i)
-		{
-			FPhysicsAssetEditorSharedData::FSelection& SelectedObject = SharedData->SelectedCoMs[i];
-			const FVector CalculatedCoMOffset = CalculateCoMNudgeForWorldSpacePosition(SelectedObject.Index, SelectedObject.CoMPosition);
-			SharedData->PhysicsAsset->SkeletalBodySetups[SelectedObject.Index]->DefaultInstance.COMNudge = CalculatedCoMOffset;
-		}
-
-		SharedData->RefreshPhysicsAssetChange(SharedData->PhysicsAsset, false);
-
-		SharedData->bShouldUpdatedSelectedCoMs = false;
-	}
-}
-
-FVector FPhysicsAssetEditorEditMode::CalculateCoMNudgeForWorldSpacePosition(const int32 BodyIndex, const FVector& CoMPositionWorldSpace) const
-{
-	FVector	CalculatedCoMOffset = FVector::ZeroVector;
-
-	if (SharedData->EditorSkelComp->Bodies.IsValidIndex(BodyIndex))
-	{
-		if (FBodyInstance* const EditorBodyInstance = SharedData->EditorSkelComp->Bodies[BodyIndex])
-		{
-			const int32 BoneIndex = SharedData->EditorSkelComp->GetBoneIndex(SharedData->PhysicsAsset->SkeletalBodySetups[BodyIndex]->BoneName);
-			const FTransform BoneTM = SharedData->EditorSkelComp->GetBoneTransform(BoneIndex);
-			const FVector CoMWithoutNudge = EditorBodyInstance->GetMassSpaceLocal().GetTranslation() - EditorBodyInstance->COMNudge;
-			CalculatedCoMOffset = BoneTM.InverseTransformPosition(CoMPositionWorldSpace) - CoMWithoutNudge;
-		}
-	}
-
-	return CalculatedCoMOffset;
 }
 
 #undef LOCTEXT_NAMESPACE

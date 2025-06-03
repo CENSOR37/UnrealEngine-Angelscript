@@ -44,8 +44,14 @@ public:
 	/** Get the default font for Slate */
 	static SLATECORE_API TSharedRef<const FCompositeFont> GetDefaultFont();
 
-	/** Get a font style using the default for for Slate */
+	/** Get the icon font for Slate (works only in Editor, otherwise the DefaultFont is returned) */
+	static SLATECORE_API TSharedRef<const FCompositeFont> GetIconFont();
+
+	/** Get a font style using the default font for Slate */
 	static SLATECORE_API FSlateFontInfo GetDefaultFontStyle(const FName InTypefaceFontName, const float InSize, const FFontOutlineSettings& InOutlineSettings = FFontOutlineSettings());
+
+	/** Get a font style using the icon font for Slate (always using "Regular" typeface */
+	static SLATECORE_API FSlateFontInfo GetRegularIconFontStyle(const float InSize, const FFontOutlineSettings& InOutlineSettings = FFontOutlineSettings());
 
 	static SLATECORE_API void ResetToDefault( );
 
@@ -64,7 +70,8 @@ public:
 	static const int32 RegularTextSize = 9;
 	static const int32 SmallTextSize = 8;
 
-	static SLATECORE_API bool IsStarshipStyle();
+	UE_DEPRECATED(5.6, "IsStarshipStyle is deprecated, this function will always return true. Please remove any special case handling for the legacy slate style and calls to this function.")
+	static constexpr bool IsStarshipStyle() { return true; }
 
 	static bool IsInitialized() { return Instance.IsValid(); }
 
@@ -87,6 +94,7 @@ namespace CoreStyleConstants
 	inline const UE::Slate::FDeprecateVector2DResult Icon8x4(8.0f, 4.0f);
 	inline const UE::Slate::FDeprecateVector2DResult Icon16x4(16.0f, 4.0f);
 	inline const UE::Slate::FDeprecateVector2DResult Icon8x8(8.0f, 8.0f);
+	inline const UE::Slate::FDeprecateVector2DResult Icon4x4(4.0f, 4.0f);
 	inline const UE::Slate::FDeprecateVector2DResult Icon10x10(10.0f, 10.0f);
 	inline const UE::Slate::FDeprecateVector2DResult Icon12x12(12.0f, 12.0f);
 	inline const UE::Slate::FDeprecateVector2DResult Icon12x16(12.0f, 16.0f);

@@ -27,12 +27,9 @@ public:
 
 	// open asset settings
 	TSharedPtr< FUICommandInfo > ShowAssetSettings;
-	// open global settings
-	TSharedPtr< FUICommandInfo > ShowGlobalSettings;
-	// open root settings
-	TSharedPtr< FUICommandInfo > ShowRootSettings;
-	// open post settings
-	TSharedPtr< FUICommandInfo > ShowPostSettings;
+	
+	// add default ops to the stack
+	TSharedPtr< FUICommandInfo > AddDefaultOps;
 
 	// enable Root retarget pass
 	TSharedPtr< FUICommandInfo > EnableRoot;
@@ -50,14 +47,12 @@ public:
 	// reset retarget pose to ref pose
 	TSharedPtr< FUICommandInfo > ResetSelectedAndChildrenBones;
 
-	// auto generate retarget pose
-	TSharedPtr< FUICommandInfo > AutoAlignAllBones;
+	// auto align all bones in skeleton
+	TSharedPtr< FUICommandInfo > AlignAllBones;
 	// auto align selected bones
 	TSharedPtr< FUICommandInfo > AlignSelected;
 	// auto align selected bones and children
 	TSharedPtr< FUICommandInfo > AlignSelectedAndChildren;
-	// auto align selected bones
-	TSharedPtr< FUICommandInfo > AlignSelectedUsingMesh;
 	// auto align selected bones
 	TSharedPtr< FUICommandInfo > SnapCharacterToGround;
 	

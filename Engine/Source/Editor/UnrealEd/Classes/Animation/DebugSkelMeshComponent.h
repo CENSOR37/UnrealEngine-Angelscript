@@ -114,6 +114,7 @@ public:
 
 	bool bFlipNormal;
 
+	bool bDoubleSidedOpaqueCloth;
 	int32 ClothingSimDataIndexWhenPainting;
 	TArray<uint32> ClothingSimIndices;
 
@@ -284,6 +285,9 @@ class UDebugSkelMeshComponent : public USkeletalMeshComponent
 	/** Playback time last time ConsumeRootmotion was called */
 	UPROPERTY(transient)
 	float ConsumeRootMotionPreviousPlaybackTime;
+	
+	UPROPERTY(transient)
+	TEnumAsByte<EAdditiveAnimationType> ConsumeRootMotionPreviousAdditiveAnimType = AAT_MAX;
 
 	UPROPERTY(transient)
 	uint32 bShowClothData : 1;
@@ -387,7 +391,7 @@ class UDebugSkelMeshComponent : public USkeletalMeshComponent
 	//~ End UPrimitiveComponent Interface.
 
 	//~ Begin SkinnedMeshComponent Interface
-	UNREALED_API virtual bool ShouldCPUSkin() override;
+	UNREALED_API virtual bool ShouldCPUSkin() const override;
 	UNREALED_API virtual bool ShouldNaniteSkin() override;
 	UNREALED_API virtual void PostInitMeshObject(class FSkeletalMeshObject* MeshObject) override;
 	UNREALED_API virtual void RefreshBoneTransforms(FActorComponentTickFunction* TickFunction = NULL) override;
@@ -633,6 +637,8 @@ private:
 	UNREALED_API void RebuildCachedClothBounds();
 
 	UNREALED_API void SetProcessRootMotionModeInternal(EProcessRootMotionMode Mode);
+
+	void ResetRootTransform();
 protected:
 
 	// Overridden to support single clothing ticks

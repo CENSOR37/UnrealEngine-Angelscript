@@ -72,6 +72,11 @@ namespace EpicGames.Core
 		ActionGraphInvalid = 9,
 
 		/// <summary>
+		/// Another instance of UBT was already running
+		/// </summary>
+		ConflictingInstance = 10,
+
+		/// <summary>
 		/// Compilation is not supported in the current build
 		/// </summary>
 		Unsupported,
@@ -154,10 +159,9 @@ namespace EpicGames.Core
 		Native = 0x00000080u,
 
 		/// <summary>
-		/// Don't export to C++ header.
+		/// Instances of this class can migrate to another server even if loaded from disk.
 		/// </summary>
-		[Obsolete("No longer used in the engine.")]
-		NoExport = 0x00000100u,
+		MigratingAsset = 0x00000100u,
 
 		/// <summary>
 		/// Do not allow users to create in the editor.
@@ -277,7 +281,7 @@ namespace EpicGames.Core
 		/// <summary>
 		/// Flags to inherit from base class
 		/// </summary>
-		Inherit = Transient | Optional | DefaultConfig | Config | PerObjectConfig | ConfigDoNotCheckDefaults | NotPlaceable | Const | HasInstancedReference |
+		Inherit = Transient | Optional | DefaultConfig | Config | PerObjectConfig | ConfigDoNotCheckDefaults | MigratingAsset | NotPlaceable | Const | HasInstancedReference |
 			Deprecated | DefaultToInstanced | GlobalUserConfig | ProjectUserConfig | NeedsDeferredDependencyLoading,
 
 		/// <summary>
@@ -298,7 +302,7 @@ namespace EpicGames.Core
 		/// <summary>
 		/// This is used as a mask for the flags put into generated code for "compiled in" classes.
 		/// </summary>
-		SaveInCompiledInClasses = Abstract | DefaultConfig | GlobalUserConfig | ProjectUserConfig | PerPlatformConfig | Config | Transient | Optional | Native | NotPlaceable | PerObjectConfig |
+		SaveInCompiledInClasses = Abstract | DefaultConfig | GlobalUserConfig | ProjectUserConfig | PerPlatformConfig | Config | Transient | Optional | Native | MigratingAsset | NotPlaceable | PerObjectConfig |
 			ConfigDoNotCheckDefaults | EditInlineNew | CollapseCategories | Interface | DefaultToInstanced | HasInstancedReference | Hidden | Deprecated |
 			HideDropDown | Intrinsic | Const | MinimalAPI | RequiredAPI | MatchedSerializers | NeedsDeferredDependencyLoading,
 	};
@@ -388,10 +392,17 @@ namespace EpicGames.Core
 		FMulticastInlineDelegateProperty = 0x0004000000000000,
 		FMulticastSparseDelegateProperty = 0x0008000000000000,
 		FFieldPathProperty = 0x0010000000000000,
+		// = 0x0020000000000000,
+		// = 0x0040000000000000,
 		FLargeWorldCoordinatesRealProperty = 0x0080000000000000,
 		FOptionalProperty = 0x0100000000000000,
 		FVValueProperty = 0x0200000000000000,
 		FVRestValueProperty = 0x0400000000000000,
+		FVerseStringProperty = 0x0800000000000000,
+		FUtf8StrProperty = 0x1000000000000000,
+		FAnsiStrProperty = 0x2000000000000000,
+		FVCellProperty = 0x4000000000000000,
+		// = 0x8000000000000000,
 		AllFlags = UInt64.MaxValue,
 	};
 
@@ -660,77 +671,94 @@ namespace EpicGames.Core
 		/// <summary>
 		/// One of the flags used by Garbage Collector to determine UObject's reachability state
 		/// </summary>
-		ReachabilityFlag0 = 1 << 0,
+		ReachabilityFlag0 = 1 << 14,
 
 		/// <summary>
 		/// One of the flags used by Garbage Collector to determine UObject's reachability state
 		/// </summary>
-		ReachabilityFlag1 = 1 << 1,
+		ReachabilityFlag1 = 1 << 15,
 
 		/// <summary>
 		/// One of the flags used by Garbage Collector to determine UObject's reachability state
 		/// </summary>
-		ReachabilityFlag2 = 1 << 2,
+		ReachabilityFlag2 = 1 << 16,
+
+		/// <summary>
+		/// Object is no longer owned by this process
+		/// </summary>
+		Remote = 1 << 17,
+
+		/// <summary>
+		/// Object referenced by remote process
+		/// </summary>
+		RemoteReference = 1 << 18,
 
 		/// <summary>
 		/// Object is ready to be imported by another package during loading
 		/// </summary>
-		LoaderImport = 1 << 20,
+		LoaderImport = 1 << 19,
 
 		/// <summary>
 		/// Garbage from logical point of view and should not be referenced. This flag is mirrored in EObjectFlags as RF_Garbage for performance
 		/// </summary>
-		Garbage = 1 << 21,
-
-		/// <summary>
-		/// External reference to object in cluster exists
-		/// </summary>
-		ReachableInCluster = 1 << 23,
-
-		/// <summary>
-		/// Root of a cluster
-		/// </summary>
-		ClusterRoot = 1 << 24,
-
-		/// <summary>
-		/// Native (UClass only).
-		/// </summary>
-		Native = 1 << 25,
-
-		/// <summary>
-		/// Object exists only on a different thread than the game thread.
-		/// </summary>
-		Async = 1 << 26,
+		Garbage = 1 << 20,
 
 		/// <summary>
 		/// Object is being asynchronously loaded.
 		/// </summary>
-		AsyncLoading = 1 << 27,
+		AsyncLoadingPhase1 = 1 << 21,
+
+		/// <summary>
+		/// External reference to object in cluster exists
+		/// </summary>
+		ReachableInCluster = 1 << 22,
+
+		/// <summary>
+		/// Root of a cluster
+		/// </summary>
+		ClusterRoot = 1 << 23,
+
+		/// <summary>
+		/// Native (UClass only).
+		/// </summary>
+		Native = 1 << 24,
+
+		/// <summary>
+		/// Object exists only on a different thread than the game thread.
+		/// </summary>
+		Async = 1 << 25,
+
+		/// <summary>
+		/// Object is being asynchronously loaded.
+		/// </summary>
+		AsyncLoadingPhase2 = 1 << 26,
 
 		/// <summary>
 		/// Object is not reachable on the object graph.
 		/// </summary>
-		Unreachable = 1 << 28,
+		Unreachable = 1 << 27,
 
 		/// <summary>
 		/// Object currently has ref-counts associated with it.
 		/// </summary>
-		RefCounted = 1 << 29,
+		RefCounted = 1 << 28,
 
 		/// <summary>
 		/// Object will not be garbage collected, even if unreferenced.
 		/// </summary>
-		RootSet = 1 << 30,
+		RootSet = 1 << 29,
 
 		/// <summary>
 		/// Object didn't have its class constructor called yet (only the UObjectBase one to initialize its most basic members)
 		/// </summary>
-		PendingConstruction = 1 << 31,
+		PendingConstruction = 1 << 30,
 
-		GarbageCollectionKeepFlags = Native | Async | AsyncLoading | LoaderImport | RefCounted,
+		/// <summary>
+		/// Object was constructed in an AutoRTFM transaction that has been aborted
+		/// </summary>
+		AutoRTFMConstructionAborted = 1 << 31,
 
-		//~ Make sure this is up to date!
-		AllFlags = ReachabilityFlag0 | ReachabilityFlag1 | ReachabilityFlag2 | LoaderImport | Garbage | ReachableInCluster | ClusterRoot | Native | Async | AsyncLoading | Unreachable | RootSet | PendingConstruction | RefCounted
+		AsyncLoading = AsyncLoadingPhase1 | AsyncLoadingPhase2,
 	};
 
 	/// <summary>
@@ -823,7 +851,10 @@ namespace EpicGames.Core
 		/// </summary>
 		NotExternallyReferenceable = 0x00000800,
 
-		// Unused = 0x00001000,
+		/// <summary>
+		/// Objects in this package can only be referenced in a different plugin or mount point by Epic
+		/// </summary>
+		AccessSpecifierEpicInternal = 0x00001000,
 
 		/// <summary>
 		/// Uses unversioned property serialization instead of versioned tagged property serialization
@@ -1041,7 +1072,10 @@ namespace EpicGames.Core
 		/// </summary>
 		InstancedReference = 0x0000000000080000,
 
-		// Unused = 0x0000000000100000,
+		/// <summary>
+		/// Property saves objects in separate files, breaks hard links and reload them based on discovery.
+		/// </summary>
+		ExperimentalExternalObjects = 0x0000000000100000,
 
 		/// <summary>
 		/// Property should always be reset to the default value during any type of duplication (copy/paste, binary duplication, etc.)
@@ -1231,6 +1265,11 @@ namespace EpicGames.Core
 		ExperimentalNeverOverriden = 0x0800000000000000,
 
 		/// <summary>
+		/// Enables the instancing graph self referencing logic, delegates and verse function are already using this
+		/// </summary>
+		AllowSelfReference = 0x1000000000000000,
+
+		/// <summary>
 		/// All Native Access Specifier flags
 		/// </summary>
 		NativeAccessSpecifiers = NativeAccessSpecifierPublic | NativeAccessSpecifierProtected | NativeAccessSpecifierPrivate,
@@ -1239,6 +1278,11 @@ namespace EpicGames.Core
 		/// All parameter flags
 		/// </summary>
 		ParmFlags = Parm | OutParm | ReturnParm | ReferenceParm | ConstParm | RequiredParm,
+
+		/// <summary>
+		/// Flags to keep in the inner type when propagating container flags 
+		/// </summary>
+		PropagateKeepInInner = NonNullable,
 
 		/// <summary>
 		/// Flags that are propagated to properties inside array container
@@ -1293,7 +1337,7 @@ namespace EpicGames.Core
 	{
 		private static readonly Lazy<List<string>> BitNames = new Lazy<List<string>>(() =>
 		{
-			List<string> Out = new List<string>();
+			List<string> Out = [];
 			FieldInfo[] Fields = typeof(EPropertyFlags).GetFields();
 			for (int Bit = 0; Bit < 64; ++Bit)
 			{
@@ -1343,7 +1387,7 @@ namespace EpicGames.Core
 		{
 			List<string> LocalBitNames = BitNames.Value;
 			ulong IntFlags = (ulong)InFlags;
-			List<string> Out = new List<string>();
+			List<string> Out = [];
 			for (int Bit = 0; Bit < 64; ++Bit)
 			{
 				ulong Mask = (ulong)1 << Bit;

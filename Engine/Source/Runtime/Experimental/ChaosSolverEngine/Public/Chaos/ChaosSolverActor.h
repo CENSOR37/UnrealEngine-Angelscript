@@ -168,10 +168,10 @@ public:
 	virtual const FDataflowSimulationAsset& GetSimulationAsset() const override {return SimulationAsset;};
 	virtual FDataflowSimulationProxy* GetSimulationProxy() override {return &RigidSolverProxy;}
 	virtual const FDataflowSimulationProxy* GetSimulationProxy() const  override {return &RigidSolverProxy;}
-	virtual void BuildSimulationProxy() override;
-	virtual void ResetSimulationProxy() override;
-	virtual void WriteToSimulation(const float DeltaTime, const bool bAsyncTask) override;
-	virtual void ReadFromSimulation(const float DeltaTime, const bool bAsyncTask) override;
+	CHAOSSOLVERENGINE_API virtual void BuildSimulationProxy() override;
+	CHAOSSOLVERENGINE_API virtual void ResetSimulationProxy() override;
+	CHAOSSOLVERENGINE_API virtual void WriteToSimulation(const float DeltaTime, const bool bAsyncTask) override;
+	CHAOSSOLVERENGINE_API virtual void ReadFromSimulation(const float DeltaTime, const bool bAsyncTask) override;
 	//~ End IDataflowPhysicsSolverInterface interface
 
 	/*

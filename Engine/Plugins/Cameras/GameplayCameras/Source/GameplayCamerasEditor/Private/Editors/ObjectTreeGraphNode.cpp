@@ -28,10 +28,12 @@ void UObjectTreeGraphNode::Initialize(UObject* InObject)
 
 	const FNodeContext NodeContext = GetNodeContext();
 	IObjectTreeGraphObject* GraphObject = Cast<IObjectTreeGraphObject>(InObject);
-	if (GraphObject && GraphObject->HasSupportFlags(NodeContext.GraphConfig.GraphName, EObjectTreeGraphObjectSupportFlags::CommentText))
+	if (GraphObject && GraphObject->HasAnySupportFlags(NodeContext.GraphConfig.GraphName, EObjectTreeGraphObjectSupportFlags::CommentText))
 	{
 		NodeComment = GraphObject->GetGraphNodeCommentText(NodeContext.GraphConfig.GraphName);
 	}
+
+	OnInitialize();
 }
 
 FText UObjectTreeGraphNode::GetNodeTitle(ENodeTitleType::Type TitleType) const
@@ -53,13 +55,21 @@ TSharedPtr<SGraphNode> UObjectTreeGraphNode::CreateVisualWidget()
 FLinearColor UObjectTreeGraphNode::GetNodeTitleColor() const
 {
 	const FNodeContext NodeContext = GetNodeContext();
-	return NodeContext.ObjectClassConfig.NodeTitleColor().Get(NodeContext.GraphConfig.DefaultGraphNodeTitleColor);
+	return NodeContext.ObjectClassConfigs.NodeTitleColor().Get(NodeContext.GraphConfig.DefaultGraphNodeTitleColor);
 }
+
+#if UE_VERSION_NEWER_THAN_OR_EQUAL(5,6,0)
+FLinearColor UObjectTreeGraphNode::GetNodeTitleTextColor() const
+{
+	const FNodeContext NodeContext = GetNodeContext();
+	return NodeContext.ObjectClassConfigs.NodeTitleTextColor().Get(NodeContext.GraphConfig.DefaultGraphNodeTitleTextColor);
+}
+#endif
 
 FLinearColor UObjectTreeGraphNode::GetNodeBodyTintColor() const
 {
 	const FNodeContext NodeContext = GetNodeContext();
-	return NodeContext.ObjectClassConfig.NodeBodyTintColor().Get(NodeContext.GraphConfig.DefaultGraphNodeBodyTintColor);
+	return NodeContext.ObjectClassConfigs.NodeBodyTintColor().Get(NodeContext.GraphConfig.DefaultGraphNodeBodyTintColor);
 }
 
 FText UObjectTreeGraphNode::GetTooltipText() const
@@ -82,15 +92,15 @@ void UObjectTreeGraphNode::AllocateDefaultPins()
 
 	const FNodeContext NodeContext = GetNodeContext();
 	const FObjectTreeGraphConfig& OuterGraphConfig = NodeContext.GraphConfig;
-	const FObjectTreeGraphClassConfig& ObjectClassConfig = NodeContext.ObjectClassConfig;
+	const FObjectTreeGraphClassConfigs ObjectClassConfigs = NodeContext.ObjectClassConfigs;
 
-	if (ObjectClassConfig.HasSelfPin())
+	if (ObjectClassConfigs.HasSelfPin())
 	{
 		FEdGraphPinType SelfPinType;
 		SelfPinType.PinCategory = UObjectTreeGraphSchema::PC_Self;
-		const FName& SelfPinName = ObjectClassConfig.SelfPinName();
+		const FName& SelfPinName = ObjectClassConfigs.SelfPinName(OuterGraphConfig.DefaultSelfPinName);
 		UEdGraphPin* SelfPin = CreatePin(OuterGraphConfig.GetSelfPinDirection(NodeContext.ObjectClass), SelfPinType, SelfPinName);
-		SelfPin->PinFriendlyName = ObjectClassConfig.SelfPinFriendlyName();
+		SelfPin->PinFriendlyName = ObjectClassConfigs.SelfPinFriendlyName(OuterGraphConfig.DefaultSelfPinFriendlyName);
 	}
 
 	for (TFieldIterator<FProperty> PropertyIt(NodeContext.ObjectClass); PropertyIt; ++PropertyIt)
@@ -109,6 +119,7 @@ void UObjectTreeGraphNode::AllocateDefaultPins()
 				continue;
 			}
 
+			// Make a new pin for connecting this property to another object node.
 			ChildPinType.PinSubCategory = UObjectTreeGraphSchema::PSC_ObjectProperty;
 			UEdGraphPin* PropertyPin = CreatePin(PinDirection, ChildPinType, PropertyName);
 
@@ -122,6 +133,7 @@ void UObjectTreeGraphNode::AllocateDefaultPins()
 				continue;
 			}
 
+			// Make a new invisible pin that will be the parent pin to each array item's pin.
 			FObjectProperty* InnerProperty = CastFieldChecked<FObjectProperty>(ArrayProperty->Inner);
 
 			ChildPinType.PinSubCategory = UObjectTreeGraphSchema::PSC_ArrayProperty;
@@ -132,7 +144,10 @@ void UObjectTreeGraphNode::AllocateDefaultPins()
 			ArrayPin->PinToolTip = InnerProperty->PropertyClass->GetName();
 			ArrayPin->bHidden = true;  // Always hidden, we only ever show the sub-pins.
 
-			CreateNewItemPin(ArrayPin);
+			// Create pins for each array item.
+			FScriptArrayHelper ArrayHelper(ArrayProperty, ArrayProperty->ContainerPtrToValuePtr<void>(Object));
+			const int32 ArrayNum = ArrayHelper.Num();
+			CreateNewItemPins(ArrayPin, ArrayNum);
 		}
 	}
 }
@@ -151,6 +166,23 @@ void UObjectTreeGraphNode::AutowireNewNode(UEdGraphPin* FromPin)
 
 void UObjectTreeGraphNode::PinConnectionListChanged(UEdGraphPin* Pin)
 {
+	// Auto-remove orphaned pins when they are disconnected.
+	if (Pin->bOrphanedPin && Pin->LinkedTo.IsEmpty())
+	{
+		if (Pin->ParentPin)
+		{
+			Pin->ParentPin->SubPins.Remove(Pin);
+		}
+
+		RemovePin(Pin);
+
+		UEdGraph* OuterGraph = GetGraph();
+		if (OuterGraph)
+		{
+			OuterGraph->NotifyNodeChanged(this);
+		}
+	}
+
 	Super::PinConnectionListChanged(Pin);
 }
 
@@ -162,10 +194,95 @@ void UObjectTreeGraphNode::NodeConnectionListChanged()
 void UObjectTreeGraphNode::OnPinRemoved(UEdGraphPin* InRemovedPin)
 {
 	Super::OnPinRemoved(InRemovedPin);
-	RefreshArrayPropertyPinNames();
+
+	if (InRemovedPin && 
+			InRemovedPin->PinType.PinCategory == UObjectTreeGraphSchema::PC_Property &&
+			InRemovedPin->PinType.PinSubCategory == UObjectTreeGraphSchema::PSC_ArrayPropertyItem)
+	{
+		RefreshArrayPropertyPinNames();
+	}
 }
 
-void UObjectTreeGraphNode::CreateNewItemPin(FArrayProperty& InArrayProperty)
+void UObjectTreeGraphNode::ReconstructNode()
+{
+	Modify(false);
+
+	ErrorMsg.Reset();
+
+	// Save old pins.
+	TMap<FName, UEdGraphPin*> OldPins;
+	for (auto NodeIt = Pins.CreateIterator(); NodeIt; ++NodeIt)
+	{
+		UEdGraphPin* Pin(*NodeIt);
+		OldPins.Add(Pin->PinName, Pin);
+	}
+
+	// Reconstruct all pins from scratch.
+	Pins.Reset();
+	AllocateDefaultPins();
+
+	// Rewire existing connections to new pins, matched by name, direction, and type.
+	TArray<UEdGraphPin*> ErrorPins;
+	for (UEdGraphPin* NewPin : Pins)
+	{
+		UEdGraphPin* OldPin = nullptr;
+		OldPins.RemoveAndCopyValue(NewPin->PinName, OldPin);
+		if (OldPin)
+		{
+			const bool bOldMatchesNew = (
+				OldPin->Direction == NewPin->Direction &&
+				OldPin->PinType == NewPin->PinType);
+			if (bOldMatchesNew)
+			{
+				NewPin->MovePersistentDataFromOldPin(*OldPin);
+			}
+			else if (OldPin->LinkedTo.Num() > 0)
+			{
+				ErrorPins.Add(OldPin);
+			}
+		}
+	}
+
+	// Old pins that had connections must be preserved, but made into orphans.
+	for (TPair<FName, UEdGraphPin*> Pair : OldPins)
+	{
+		if (Pair.Value->LinkedTo.Num() > 0)
+		{
+			ErrorPins.Add(Pair.Value);
+		}
+	}
+	for (UEdGraphPin* ErrorPin : ErrorPins)
+	{
+		Pins.Add(ErrorPin);
+		ErrorPin->bOrphanedPin = true;
+	}
+
+	GetGraph()->NotifyNodeChanged(this);
+
+	Super::ReconstructNode();
+}
+
+void UObjectTreeGraphNode::GetArrayProperties(TArray<FArrayProperty*>& OutArrayProperties, EEdGraphPinDirection Direction) const
+{
+	const FNodeContext NodeContext = GetNodeContext();
+
+	for (UEdGraphPin* Pin : Pins)
+	{
+		if (Pin->Direction == Direction &&
+				Pin->PinType.PinCategory == UObjectTreeGraphSchema::PC_Property &&
+				Pin->PinType.PinSubCategory == UObjectTreeGraphSchema::PSC_ArrayProperty &&
+				Pin->ParentPin == nullptr)
+		{
+			FProperty* Property = NodeContext.ObjectClass->FindPropertyByName(Pin->GetFName());
+			if (FArrayProperty* ArrayProperty = CastField<FArrayProperty>(Property))
+			{
+				OutArrayProperties.Add(ArrayProperty);
+			}
+		}
+	}
+}
+
+void UObjectTreeGraphNode::CreateNewItemPins(FArrayProperty& InArrayProperty, int32 NumExtraPins)
 {
 	UEdGraphPin** ParentArrayPinPtr = Pins.FindByPredicate([&InArrayProperty](UEdGraphPin* Item)
 			{
@@ -173,16 +290,82 @@ void UObjectTreeGraphNode::CreateNewItemPin(FArrayProperty& InArrayProperty)
 			});
 	if (ensure(ParentArrayPinPtr))
 	{
-		CreateNewItemPin(*ParentArrayPinPtr);
+		CreateNewItemPins(*ParentArrayPinPtr, NumExtraPins);
 	}
 }
 
-void UObjectTreeGraphNode::CreateNewItemPin(UEdGraphPin* InParentArrayPin)
+void UObjectTreeGraphNode::CreateNewItemPins(UEdGraphPin* InParentArrayPin, int32 NumExtraPins)
 {
+	if (!ensure(InParentArrayPin && NumExtraPins >= 0))
+	{
+		return;
+	}
+
+	if (NumExtraPins == 0)
+	{
+		return;
+	}
+
 	const FNodeContext NodeContext = GetNodeContext();
 
 	const FName PropertyName = InParentArrayPin->GetFName();
-	const int32 NewIndex = InParentArrayPin->SubPins.Num();
+	const int32 StartIndex = InParentArrayPin->SubPins.Num();
+
+	const int32 ParentPinIndex = Pins.Find(InParentArrayPin);
+	ensure(ParentPinIndex >= 0);
+
+	FEdGraphPinType ChildPinType;
+	ChildPinType.PinCategory = UObjectTreeGraphSchema::PC_Property;
+	ChildPinType.PinSubCategory = UObjectTreeGraphSchema::PSC_ArrayPropertyItem;
+
+	const EEdGraphPinDirection PinDirection = NodeContext.GraphConfig.GetPropertyPinDirection(NodeContext.ObjectClass, PropertyName);
+
+	InParentArrayPin->Modify();
+
+	for (int32 Index = 0; Index < NumExtraPins; ++Index)
+	{
+		const int32 NewIndex = StartIndex + Index;
+
+		FName ChildPinName = PropertyName;
+		ChildPinName.SetNumber(NewIndex);
+		UEdGraphPin* ChildPin = CreatePin(PinDirection, ChildPinType, ChildPinName);
+		if (NewIndex == 0)
+		{
+			ChildPin->PinFriendlyName = FText::Format(
+					LOCTEXT("ArrayPinFriendlyNameFmt", "{0} {1}"), FText::FromName(PropertyName), NewIndex);
+		}
+		else
+		{
+			ChildPin->PinFriendlyName = FText::AsNumber(NewIndex);
+		}
+
+		ChildPin->ParentPin = InParentArrayPin;
+		InParentArrayPin->SubPins.Add(ChildPin);
+
+		// Always re-insert the child pin so that all child pins are just after
+		// the parent array pin.
+		const int32 ChildPinIndex = ParentPinIndex + InParentArrayPin->SubPins.Num();
+		Pins.Pop(EAllowShrinking::No);
+		Pins.Insert(ChildPin, ChildPinIndex);
+	}
+}
+
+void UObjectTreeGraphNode::InsertNewItemPin(UEdGraphPin* InParentArrayPin, int32 Index)
+{
+	if (!ensure(InParentArrayPin))
+	{
+		return;
+	}
+	if (!ensure(Index >= 0 && Index < InParentArrayPin->SubPins.Num()))
+	{
+		return;
+	}
+
+	const FNodeContext NodeContext = GetNodeContext();
+
+	const FName PropertyName = InParentArrayPin->GetFName();
+	const int32 ParentPinIndex = Pins.Find(InParentArrayPin);
+	ensure(ParentPinIndex >= 0);
 
 	FEdGraphPinType ChildPinType;
 	ChildPinType.PinCategory = UObjectTreeGraphSchema::PC_Property;
@@ -193,22 +376,30 @@ void UObjectTreeGraphNode::CreateNewItemPin(UEdGraphPin* InParentArrayPin)
 	InParentArrayPin->Modify();
 
 	FName ChildPinName = PropertyName;
-	ChildPinName.SetNumber(NewIndex);
+	ChildPinName.SetNumber(Index);
 	UEdGraphPin* ChildPin = CreatePin(PinDirection, ChildPinType, ChildPinName);
-	ChildPin->PinFriendlyName = FText::Format(LOCTEXT("ArrayPinFriendlyNameFmt", "{0} {1}"), FText::FromName(PropertyName), NewIndex);
+	if (Index == 0)
+	{
+		ChildPin->PinFriendlyName = FText::Format(
+				LOCTEXT("ArrayPinFriendlyNameFmt", "{0} {1}"), FText::FromName(PropertyName), Index);
+	}
+	else
+	{
+		ChildPin->PinFriendlyName = FText::AsNumber(Index);
+	}
 
 	ChildPin->ParentPin = InParentArrayPin;
-	InParentArrayPin->SubPins.Add(ChildPin);
+	InParentArrayPin->SubPins.Insert(ChildPin, Index);
 
 	// Always re-insert the child pin so that all child pins are just after
 	// the parent array pin.
-	const int32 ParentPinIndex = Pins.Find(InParentArrayPin);
-	if (ensure(ParentPinIndex >= 0))
-	{
-		const int32 ChildPinIndex = ParentPinIndex + InParentArrayPin->SubPins.Num();
-		Pins.Pop(EAllowShrinking::No);
-		Pins.Insert(ChildPin, ChildPinIndex);
-	}
+	const int32 ChildPinIndex = ParentPinIndex + Index + 1;
+	Pins.Pop(EAllowShrinking::No);
+	Pins.Insert(ChildPin, ChildPinIndex);
+
+	// Rename all subsequent pins so they display the correct index.
+	// NOTE: this will actually rename *all* array property pins, which is a bit heavy handed.
+	RefreshArrayPropertyPinNames();
 }
 
 void UObjectTreeGraphNode::RemoveItemPin(UEdGraphPin* InItemPin)
@@ -246,7 +437,16 @@ void UObjectTreeGraphNode::RefreshArrayPropertyPinNames()
 			{
 				UEdGraphPin* ChildPin = Pin->SubPins[PinIndex];
 				ChildPin->PinName.SetNumber(PinIndex);
-				ChildPin->PinFriendlyName = FText::Format(LOCTEXT("ArrayPinFriendlyNameFmt", "{0} {1}"), FText::FromName(PropertyName), PinIndex);
+
+				if (PinIndex == 0)
+				{
+					ChildPin->PinFriendlyName = FText::Format(
+							LOCTEXT("ArrayPinFriendlyNameFmt", "{0} {1}"), FText::FromName(PropertyName), PinIndex);
+				}
+				else
+				{
+					ChildPin->PinFriendlyName = FText::AsNumber(PinIndex);
+				}
 			}
 		}
 	}
@@ -317,23 +517,7 @@ UEdGraphPin* UObjectTreeGraphNode::GetPinForProperty(FObjectProperty* InProperty
 	return nullptr;
 }
 
-UEdGraphPin* UObjectTreeGraphNode::GetPinForProperty(FArrayProperty* InProperty, int32 Index) const
-{
-	UEdGraphPin* const* FoundItem = Pins.FindByPredicate(
-			[InProperty](UEdGraphPin* Item)
-			{ 
-				return Item->PinType.PinCategory == UObjectTreeGraphSchema::PC_Property &&
-					Item->PinType.PinSubCategory == UObjectTreeGraphSchema::PSC_ArrayProperty &&
-					Item->GetFName() == InProperty->GetFName(); 
-			});
-	if (FoundItem && ensure((*FoundItem)->SubPins.IsValidIndex(Index)))
-	{
-		return (*FoundItem)->SubPins[Index];
-	}
-	return nullptr;
-}
-
-UEdGraphPin* UObjectTreeGraphNode::GetPinForPropertyNewItem(FArrayProperty* InProperty, bool bCreateNew)
+UEdGraphPin* UObjectTreeGraphNode::GetPinForProperty(FArrayProperty* InProperty) const
 {
 	UEdGraphPin* const* FoundItem = Pins.FindByPredicate(
 			[InProperty](UEdGraphPin* Item)
@@ -344,13 +528,17 @@ UEdGraphPin* UObjectTreeGraphNode::GetPinForPropertyNewItem(FArrayProperty* InPr
 			});
 	if (FoundItem)
 	{
-		ensure((*FoundItem)->SubPins.Num() > 0 && (*FoundItem)->SubPins.Last()->LinkedTo.IsEmpty());
-		UEdGraphPin* NewItemPin = (*FoundItem)->SubPins.Last();
-		if (bCreateNew)
-		{
-			CreateNewItemPin(*FoundItem);
-		}
-		return NewItemPin;
+		return *FoundItem;
+	}
+	return nullptr;
+}
+
+UEdGraphPin* UObjectTreeGraphNode::GetPinForProperty(FArrayProperty* InProperty, int32 Index) const
+{
+	UEdGraphPin* ArrayPin = GetPinForProperty(InProperty);
+	if (ArrayPin && ensure(ArrayPin->SubPins.IsValidIndex(Index)))
+	{
+		return ArrayPin->SubPins[Index];
 	}
 	return nullptr;
 }
@@ -517,7 +705,7 @@ bool UObjectTreeGraphNode::GetCanRenameNode() const
 	UObject* Object = WeakObject.Get();
 	const FNodeContext NodeContext = GetNodeContext();
 	IObjectTreeGraphObject* GraphObject = Cast<IObjectTreeGraphObject>(Object);
-	return GraphObject && GraphObject->HasSupportFlags(NodeContext.GraphConfig.GraphName, EObjectTreeGraphObjectSupportFlags::CustomRename);
+	return GraphObject && GraphObject->HasAnySupportFlags(NodeContext.GraphConfig.GraphName, EObjectTreeGraphObjectSupportFlags::CustomRename);
 }
 
 void UObjectTreeGraphNode::OnRenameNode(const FString& NewName)
@@ -536,8 +724,8 @@ void UObjectTreeGraphNode::OnRenameNode(const FString& NewName)
 
 bool UObjectTreeGraphNode::CanDuplicateNode() const
 {
-	const FObjectTreeGraphClassConfig& ObjectClassConfig = GetObjectClassConfig();
-	if (!ObjectClassConfig.CanCreateNew())  // If it can't be created, it shouldn't be worked around by copy/pasting
+	const FObjectTreeGraphClassConfigs ObjectClassConfigs = GetObjectClassConfigs();
+	if (!ObjectClassConfigs.CanCreateNew())  // If it can't be created, it shouldn't be worked around by copy/pasting
 	{
 		return false;
 	}
@@ -547,8 +735,8 @@ bool UObjectTreeGraphNode::CanDuplicateNode() const
 
 bool UObjectTreeGraphNode::CanUserDeleteNode() const
 {
-	const FObjectTreeGraphClassConfig& ObjectClassConfig = GetObjectClassConfig();
-	if (!ObjectClassConfig.CanDelete())
+	const FObjectTreeGraphClassConfigs ObjectClassConfigs = GetObjectClassConfigs();
+	if (!ObjectClassConfigs.CanDelete())
 	{
 		return false;
 	}
@@ -561,7 +749,7 @@ bool UObjectTreeGraphNode::SupportsCommentBubble() const
 	UObject* Object = WeakObject.Get();
 	const FNodeContext NodeContext = GetNodeContext();
 	IObjectTreeGraphObject* GraphObject = Cast<IObjectTreeGraphObject>(Object);
-	return GraphObject && GraphObject->HasSupportFlags(NodeContext.GraphConfig.GraphName, EObjectTreeGraphObjectSupportFlags::CommentText);
+	return GraphObject && GraphObject->HasAnySupportFlags(NodeContext.GraphConfig.GraphName, EObjectTreeGraphObjectSupportFlags::CommentText);
 }
 
 void UObjectTreeGraphNode::OnUpdateCommentText(const FString& NewComment)
@@ -598,20 +786,20 @@ UObjectTreeGraphNode::FNodeContext UObjectTreeGraphNode::GetNodeContext() const
 	if (UObject* Object = WeakObject.Get())
 	{
 		UClass* ObjectClass = Object->GetClass();
-		const FObjectTreeGraphClassConfig& ObjectClassConfig = OuterGraphConfig.GetObjectClassConfig(ObjectClass);
+		const FObjectTreeGraphClassConfigs ObjectClassConfigs = OuterGraphConfig.GetObjectClassConfigs(ObjectClass);
 
-		return FNodeContext{ ObjectClass, OuterGraph, OuterGraphConfig, ObjectClassConfig };
+		return FNodeContext{ ObjectClass, OuterGraph, OuterGraphConfig, ObjectClassConfigs };
 	}
 	else
 	{
-		const FObjectTreeGraphClassConfig& ObjectClassConfig = OuterGraphConfig.GetObjectClassConfig(nullptr);
-		return FNodeContext{ nullptr, OuterGraph, OuterGraphConfig, ObjectClassConfig };
+		const FObjectTreeGraphClassConfigs ObjectClassConfigs = OuterGraphConfig.GetObjectClassConfigs(nullptr);
+		return FNodeContext{ nullptr, OuterGraph, OuterGraphConfig, ObjectClassConfigs };
 	}
 }
 
-const FObjectTreeGraphClassConfig& UObjectTreeGraphNode::GetObjectClassConfig() const
+const FObjectTreeGraphClassConfigs UObjectTreeGraphNode::GetObjectClassConfigs() const
 {
-	return GetNodeContext().ObjectClassConfig;
+	return GetNodeContext().ObjectClassConfigs;
 }
 
 #undef LOCTEXT_NAMESPACE

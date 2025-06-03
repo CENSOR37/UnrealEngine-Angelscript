@@ -28,9 +28,10 @@ namespace UE::Anim::MotionExtractorUtility
 		bool bMeetsCriterion = false;
 		for (int32 Step = 0; Step < NumSteps; ++Step)
 		{
-			const float Time = static_cast<float>(Step) * SampleInterval;
-			const bool bAllowLooping = false;
-			const FTransform RootMotion = Animation->ExtractRootMotion(Time, SampleInterval, bAllowLooping);
+			const double Time = static_cast<double>(Step) * SampleInterval;
+			constexpr bool bAllowLooping = false;
+			const FAnimExtractContext Context(Time, true, FDeltaTimeRecord(SampleInterval), bAllowLooping);
+			const FTransform RootMotion = Animation->ExtractRootMotion(Context);
 			const bool bMetCriterion = bMeetsCriterion;
 			bMeetsCriterion = ::Invoke(Pred, RootMotion, SampleInterval);
 
@@ -245,13 +246,13 @@ double UMotionExtractorUtilityLibrary::CalculateMagnitude(const FVector& Vector,
 {
 	switch (Axis)
 	{
-	case EMotionExtractor_Axis::X:		return FMath::Abs(Vector.X); break;
-	case EMotionExtractor_Axis::Y:		return FMath::Abs(Vector.Y); break;
-	case EMotionExtractor_Axis::Z:		return FMath::Abs(Vector.Z); break;
-	case EMotionExtractor_Axis::XY:		return FMath::Sqrt(Vector.X * Vector.X + Vector.Y * Vector.Y); break;
-	case EMotionExtractor_Axis::XZ:		return FMath::Sqrt(Vector.X * Vector.X + Vector.Z * Vector.Z); break;
-	case EMotionExtractor_Axis::YZ:		return FMath::Sqrt(Vector.Y * Vector.Y + Vector.Z * Vector.Z); break;
-	case EMotionExtractor_Axis::XYZ:	return FMath::Sqrt(Vector.X * Vector.X + Vector.Y * Vector.Y + Vector.Z * Vector.Z); break;
+	case EMotionExtractor_Axis::X:		return FMath::Abs(Vector.X);
+	case EMotionExtractor_Axis::Y:		return FMath::Abs(Vector.Y);
+	case EMotionExtractor_Axis::Z:		return FMath::Abs(Vector.Z);
+	case EMotionExtractor_Axis::XY:		return FMath::Sqrt(Vector.X * Vector.X + Vector.Y * Vector.Y);
+	case EMotionExtractor_Axis::XZ:		return FMath::Sqrt(Vector.X * Vector.X + Vector.Z * Vector.Z);
+	case EMotionExtractor_Axis::YZ:		return FMath::Sqrt(Vector.Y * Vector.Y + Vector.Z * Vector.Z);
+	case EMotionExtractor_Axis::XYZ:	return FMath::Sqrt(Vector.X * Vector.X + Vector.Y * Vector.Y + Vector.Z * Vector.Z);
 	default: check(false); break;
 	}
 

@@ -7,6 +7,8 @@
 #include "Engine/World.h"
 #include "MassCommandBuffer.h"
 #include "MassExecutionContext.h"
+#include "ProfilingDebugging/CsvProfiler.h"
+#include "MassQueryExecutor.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MassProcessor)
 
@@ -16,12 +18,22 @@ DECLARE_CYCLE_STAT(TEXT("Mass Processor Task"), STAT_Mass_DoTask, STATGROUP_Mass
 #if WITH_MASSENTITY_DEBUG
 namespace UE::Mass::Debug
 {
-	bool bLogProcessingGraph = false;
-	FAutoConsoleVariableRef CVarLogProcessingGraph(TEXT("mass.LogProcessingGraph"), bLogProcessingGraph
-		, TEXT("When enabled will log task graph tasks created while dispatching processors to other threads, along with their dependencies"), ECVF_Cheat);
-}
+	bool bLogProcessingGraphEveryFrame = false;
+	bool bLogNewProcessingGraph = true;
 
-#define PROCESSOR_LOG(Verbosity, Fmt, ...) UE_VLOG_UELOG(this, LogMass, Verbosity, Fmt, ##__VA_ARGS__)
+	namespace
+	{
+		FAutoConsoleVariableRef CVars[] = {
+			{ TEXT("mass.LogProcessingGraph"), bLogProcessingGraphEveryFrame
+				, TEXT("When enabled every composite processor, every frame, will log task graph tasks created while dispatching processors to other threads, along with their dependencies.")
+				, ECVF_Cheat }
+			, { TEXT("mass.LogNewProcessingGraph"), bLogNewProcessingGraph
+				, TEXT("When enabled every time a new processing graph is created the composite processor hosting it will log it during first execution.")
+				, ECVF_Cheat }
+		};
+	}
+
+}
 
 // change to 1 to enable more detailed processing tasks logging
 #if 0
@@ -31,7 +43,6 @@ namespace UE::Mass::Debug
 #endif // 0
 
 #else 
-#define PROCESSOR_LOG(...)
 #define PROCESSOR_TASK_LOG(...) 
 #endif // WITH_MASSENTITY_DEBUG
 
@@ -62,6 +73,7 @@ public:
 		checkf(Processor, TEXT("Expecting a valid processor to execute"));
 
 		PROCESSOR_TASK_LOG(TEXT("+--+ Task %s started on %u"), *Processor->GetProcessorName(), FPlatformTLS::GetCurrentThreadId());
+		CSV_SCOPED_TIMING_STAT_EXCLUSIVE(MassProcessorTask);
 		SCOPE_CYCLE_COUNTER(STAT_Mass_DoTask);
 		SCOPE_CYCLE_COUNTER(STAT_Mass_Total);
 
@@ -105,7 +117,8 @@ public:
 
 	static ENamedThreads::Type GetDesiredThread()
 	{
-		return ENamedThreads::GameThread;
+		// Use a high priority task so processor chains that touch the game thread will take priority over normal ticks
+		return ENamedThreads::SetTaskPriority(ENamedThreads::GameThread, ENamedThreads::HighTaskPriority);
 	}
 };
 
@@ -122,9 +135,77 @@ UMassProcessor::UMassProcessor()
 {
 }
 
-void UMassProcessor::Initialize(UObject& Owner)
+void UMassProcessor::CallInitialize(const TNotNull<UObject*> Owner, const TSharedRef<FMassEntityManager>& EntityManager)
 {
-	bInitialized = true;
+	if (ensure(HasAnyFlags(RF_ClassDefaultObject) == false 
+		&& GetClass()->HasAnyClassFlags(CLASS_Abstract) == false))
+	{
+
+#if WITH_MASSENTITY_DEBUG
+		if (EntityManager.Get().DebugHasAllDebugFeatures(FMassEntityManager::EDebugFeatures::TraceProcessors))
+		{
+			DebugDescription = *GetProcessorName();
+			FString NetMode = EntityManager.Get().GetWorld() ? ToString(EntityManager.Get().GetWorld()->GetNetMode()) : TEXT("None");
+			//                       DebugDescription       " ("  NetMode        ")"
+			DebugDescription.Reserve(DebugDescription.Len() + 2 + NetMode.Len() + 1);
+			DebugDescription.Append(TEXT(" ("));
+			DebugDescription.Append(*NetMode);
+			DebugDescription.Append(TEXT(")"));
+		}
+		else
+		{
+			DebugDescription = FString::Printf(TEXT("%s (%s)"), *GetProcessorName(), EntityManager.Get().GetWorld() ? *ToString(EntityManager.Get().GetWorld()->GetNetMode()) : TEXT("No World"));
+		}
+#endif
+
+		for (FMassEntityQuery* Query : OwnedQueries)
+		{
+			// we should never get nulls here since OwnedQueries is private and the only way to
+			// add queries to it is to go through RegisterQuery, which in turn ensures the
+			// input query is a member variable of the processor.
+			checkfSlow(Query, TEXT("We never expect nulls in OwnedQueries - those pointers are supposed to point at member variable."));
+			Query->Initialize(EntityManager);
+		}
+
+		ConfigureQueries(EntityManager);
+
+		bool bNeedsGameThread = ProcessorRequirements.DoesRequireGameThreadExecution();
+		for (const FMassEntityQuery* QueryPtr : OwnedQueries)
+		{
+			CA_ASSUME(QueryPtr);
+			bNeedsGameThread = (bNeedsGameThread || QueryPtr->DoesRequireGameThreadExecution());
+		}
+
+		UE_CLOG(bRequiresGameThreadExecution != bNeedsGameThread, LogMass, Verbose
+			, TEXT("%s is marked bRequiresGameThreadExecution = %s, while the registered queries' or processor requirements indicate the opposite")
+			, *GetProcessorName(), bRequiresGameThreadExecution ? TEXT("TRUE") : TEXT("FALSE"));
+
+		// better safe than sorry - if queries or processor requirements indicate the game thread execution is required, then we mark the whole processor as such
+		bRequiresGameThreadExecution = bRequiresGameThreadExecution || bNeedsGameThread;
+
+		InitializeInternal(*Owner, EntityManager);
+
+		bInitialized = true;
+	}
+}
+
+void UMassProcessor::InitializeInternal(UObject&, const TSharedRef<FMassEntityManager>&)
+{
+	// empty in base class
+}
+
+void UMassProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>&)
+{
+	if (AutoExecuteQuery.IsValid())
+	{
+		AutoExecuteQuery->ConfigureQuery(ProcessorRequirements);
+	}
+	else
+	{
+		UE_CVLOG_UELOG(OwnedQueries.Num(), this, LogMass, Warning
+			, TEXT("%s has entity queries registered. Make sure to override ConfigureQueries to configure the queries, and do not call the Super implementation")
+			, *GetProcessorName());
+	}
 }
 
 void UMassProcessor::SetShouldAutoRegisterWithGlobalList(const bool bAutoRegister)
@@ -146,10 +227,12 @@ void UMassProcessor::SetShouldAutoRegisterWithGlobalList(const bool bAutoRegiste
 
 void UMassProcessor::GetArchetypesMatchingOwnedQueries(const FMassEntityManager& EntityManager, TArray<FMassArchetypeHandle>& OutArchetype)
 {
+	UE_CLOG(OwnedQueries.Num() == 0, LogMass, Warning, TEXT("%s has no registered queries while being asked for matching archetypes"), *GetName());
+
 	for (FMassEntityQuery* QueryPtr : OwnedQueries)
 	{
 		CA_ASSUME(QueryPtr);
-		QueryPtr->CacheArchetypes(EntityManager);
+		QueryPtr->CacheArchetypes();
 
 		for (const FMassArchetypeHandle& ArchetypeHandle : QueryPtr->GetArchetypes())
 		{
@@ -163,7 +246,7 @@ bool UMassProcessor::DoesAnyArchetypeMatchOwnedQueries(const FMassEntityManager&
 	for (FMassEntityQuery* QueryPtr : OwnedQueries)
 	{
 		CA_ASSUME(QueryPtr);
-		QueryPtr->CacheArchetypes(EntityManager);
+		QueryPtr->CacheArchetypes();
 
 		if (QueryPtr->GetArchetypes().Num() > 0)
 		{
@@ -177,27 +260,6 @@ void UMassProcessor::PostInitProperties()
 {
 	Super::PostInitProperties();
 
-	// We want even the CDO processors to be fully set up so that we can reason about processors based on CDOs, without 
-	// needing to instantiate processors based on a given class.
-	// Note that we skip abstract processors because we're not going to instantiate them at runtime anyway.
-	if (GetClass()->HasAnyClassFlags(CLASS_Abstract) == false)
-	{
-		ConfigureQueries();
-
-		bool bNeedsGameThread = ProcessorRequirements.DoesRequireGameThreadExecution();
-		for (const FMassEntityQuery* QueryPtr : OwnedQueries)
-		{
-			CA_ASSUME(QueryPtr);
-			bNeedsGameThread = (bNeedsGameThread || QueryPtr->DoesRequireGameThreadExecution());
-		}
-
-		UE_CLOG(bRequiresGameThreadExecution != bNeedsGameThread, LogMass, Verbose
-			, TEXT("%s is marked bRequiresGameThreadExecution = %s, while the registered queries' or processor requirements indicate the opposite")
-			, *GetProcessorName(), bRequiresGameThreadExecution ? TEXT("TRUE") : TEXT("FALSE"));
-
-		// better safe than sorry - if queries or processor requirements indicate the game thread execution is required, then we marked the whole processor as such
-		bRequiresGameThreadExecution = bRequiresGameThreadExecution || bNeedsGameThread;
-	}
 #if CPUPROFILERTRACE_ENABLED
 	StatId = GetProcessorName();
 #endif
@@ -205,30 +267,52 @@ void UMassProcessor::PostInitProperties()
 
 void UMassProcessor::CallExecute(FMassEntityManager& EntityManager, FMassExecutionContext& Context)
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*StatId);
-	LLM_SCOPE_BYNAME(TEXT("Mass/ExecuteProcessor"));
-	// Not using a more specific scope by default (i.e. LLM_SCOPE_BYNAME(*StatId)) since LLM is more strict regarding the provided string (no spaces or '_')
+	if (LIKELY(ensureMsgf(IsActive(), TEXT("Trying to CallExecute for an inactive processor %s"), *GetProcessorName())))
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*StatId);
+		LLM_SCOPE_BYNAME(TEXT("Mass/ExecuteProcessor"));
+		// Not using a more specific scope by default (i.e. LLM_SCOPE_BYNAME(*StatId)) since LLM is more strict regarding the provided string (no spaces or '_')
 
 #if WITH_MASSENTITY_DEBUG
-	Context.DebugSetExecutionDesc(FString::Printf(TEXT("%s (%s)"), *GetProcessorName(), EntityManager.GetWorld() ? *ToString(EntityManager.GetWorld()->GetNetMode()) : TEXT("No World")));
+		Context.DebugSetExecutionDesc(DebugDescription);
+		Context.DebugSetProcessor(this);
 #endif
-	// CacheSubsystemRequirements will return true only if all requirements declared with ProcessorRequirements are met
-	// meaning if it fails there's no point in calling Execute.
-	// Note that we're not testing individual queries in OwnedQueries - processors can function just fine with some 
-	// of their queries not having anything to do.
-	if (Context.CacheSubsystemRequirements(ProcessorRequirements))
+		// CacheSubsystemRequirements will return true only if all requirements declared with ProcessorRequirements are met
+		// meaning if it fails there's no point in calling Execute.
+		// Note that we're not testing individual queries in OwnedQueries - processors can function just fine with some 
+		// of their queries not having anything to do.
+		if (Context.CacheSubsystemRequirements(ProcessorRequirements))
+		{
+			Execute(EntityManager, Context);
+		}
+		else
+		{
+			UE_VLOG_UELOG(this, LogMass, VeryVerbose, TEXT("%s Skipping Execute due to subsystem requirements not being met"), *GetProcessorName());
+		}
+
+		if (ActivationState == EActivationState::OneShot)
+		{
+			MakeInactive();
+		}
+	}
+}
+
+void UMassProcessor::Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context)
+{
+	if (AutoExecuteQuery.IsValid())
 	{
-		Execute(EntityManager, Context);
+		AutoExecuteQuery->CallExecute(Context);
 	}
 	else
 	{
-		PROCESSOR_LOG(VeryVerbose, TEXT("%s Skipping Execute due to subsystem requirements not being met"), *GetProcessorName());
+		static constexpr TCHAR MessageFormat[] = TEXT("UMassProcessor::Execute should never be called without an AutoExecuteQuery set. Override the function or populate AutoExecuteQuery. Processor name: %s");
+		checkf(false, MessageFormat, *GetProcessorName());
 	}
 }
 
 bool UMassProcessor::ShouldAllowQueryBasedPruning(const bool bRuntimeMode) const
 {
-	return bRuntimeMode;
+	return bRuntimeMode && QueryBasedPruning == EMassQueryBasedPruning::Prune;
 }
 
 EMassProcessingPhase UMassProcessor::GetProcessingPhase() const
@@ -272,14 +356,17 @@ void UMassProcessor::RegisterQuery(FMassEntityQuery& Query)
 FGraphEventRef UMassProcessor::DispatchProcessorTasks(const TSharedPtr<FMassEntityManager>& EntityManager, FMassExecutionContext& ExecutionContext, const FGraphEventArray& Prerequisites)
 {
 	FGraphEventRef ReturnVal;
-	if (bRequiresGameThreadExecution)
+	if (LIKELY(ensureMsgf(IsActive(), TEXT("Trying to dispatch processor task for inactive processor %s"), *GetProcessorName())))
 	{
-		ReturnVal = TGraphTask<FMassProcessorsTask_GameThread>::CreateTask(&Prerequisites).ConstructAndDispatchWhenReady(EntityManager, ExecutionContext, *this);
+		if (bRequiresGameThreadExecution)
+		{
+			ReturnVal = TGraphTask<FMassProcessorsTask_GameThread>::CreateTask(&Prerequisites).ConstructAndDispatchWhenReady(EntityManager, ExecutionContext, *this);
+		}
+		else
+		{
+			ReturnVal = TGraphTask<FMassProcessorTask>::CreateTask(&Prerequisites).ConstructAndDispatchWhenReady(EntityManager, ExecutionContext, *this);
+		}
 	}
-	else
-	{
-		ReturnVal = TGraphTask<FMassProcessorTask>::CreateTask(&Prerequisites).ConstructAndDispatchWhenReady(EntityManager, ExecutionContext, *this);
-	}	
 	return ReturnVal;
 }
 
@@ -307,41 +394,78 @@ UMassCompositeProcessor::UMassCompositeProcessor()
 	bAutoRegisterWithProcessingPhases = false;
 }
 
-void UMassCompositeProcessor::SetChildProcessors(TArray<UMassProcessor*>&& InProcessors)
+void UMassCompositeProcessor::SetChildProcessors(TArrayView<UMassProcessor*> InProcessors)
+{
+	ChildPipeline.SetProcessors(InProcessors);
+}
+
+void UMassCompositeProcessor::SetChildProcessors(TArray<TObjectPtr<UMassProcessor>>&& InProcessors)
 {
 	ChildPipeline.SetProcessors(MoveTemp(InProcessors));
 }
 
-void UMassCompositeProcessor::ConfigureQueries()
+void UMassCompositeProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
-	// nothing to do here since ConfigureQueries will get automatically called for all the processors in ChildPipeline
-	// via their individual PostInitProperties call
+	// nothing to do here since ConfigureQueries will get independently called for all the processors during their creation
 }
 
 FGraphEventRef UMassCompositeProcessor::DispatchProcessorTasks(const TSharedPtr<FMassEntityManager>& EntityManager, FMassExecutionContext& ExecutionContext, const FGraphEventArray& InPrerequisites)
 {
 	FGraphEventArray Events;
-	Events.Reserve(FlatProcessingGraph.Num());
-		
-	for (FDependencyNode& ProcessingNode : FlatProcessingGraph)
-	{
-		FGraphEventArray Prerequisites;
-		for (const int32 DependencyIndex : ProcessingNode.Dependencies)
-		{
-			Prerequisites.Add(Events[DependencyIndex]);
-		}
+	Events.AddDefaulted(FlatProcessingGraph.Num());
 
-		// we don't expect any group nodes at this point. If we get any there's a bug in dependencies solving
-		if (ensure(ProcessingNode.Processor))
+	FGraphEventArray Prerequisites;
+	// we'll fill this one with dependencies of disabled processors. We initialize it lazily
+	TArray<FGraphEventArray> AdditionalEvents;
+		
+	for (int32 NodeIndex = 0; NodeIndex < FlatProcessingGraph.Num(); ++NodeIndex)
+	{
+		FDependencyNode& ProcessingNode = FlatProcessingGraph[NodeIndex];
+
+		if (ensureMsgf(ProcessingNode.Processor, TEXT("We don't expect any group nodes at this point. If we get any there's a bug in dependencies solving.")))
 		{
-			Events.Add(ProcessingNode.Processor->DispatchProcessorTasks(EntityManager, ExecutionContext, Prerequisites));
+			Prerequisites.Reset(ProcessingNode.Dependencies.Num());
+			for (const int32 DependencyIndex : ProcessingNode.Dependencies)
+			{
+				checkSlow(DependencyIndex < NodeIndex);
+				Prerequisites.Add(Events[DependencyIndex]);
+			}
+			// this means there are some inactive processors so we need to consider additional dependencies
+			if (AdditionalEvents.Num())
+			{
+				for (const int32 DependencyIndex : ProcessingNode.Dependencies)
+				{
+					Prerequisites.Append(AdditionalEvents[DependencyIndex]);
+				}
+			}
+
+			if (ProcessingNode.Processor->IsActive())
+			{
+				Events[NodeIndex] = ProcessingNode.Processor->DispatchProcessorTasks(EntityManager, ExecutionContext, Prerequisites);
+			}
+			else
+			{
+				if (AdditionalEvents.Num() == 0)
+				{
+					// lazy initialization
+					AdditionalEvents.AddDefaulted(FlatProcessingGraph.Num());
+				}
+				// if the processor is not going to run at all we store its Prerequisites so that
+				// processors waiting for this given processor to finish will keep their place
+				// in the overall processing graph
+				// NOTE: this is safer than just ignoring the dependencies since even though this
+				// processor is not running, the subsequent processors might unknowingly rely on
+				// implicit dependencies that the current processor was ensuring. 
+				AdditionalEvents[NodeIndex].Append(MoveTemp(Prerequisites));
+			}
 		}
 	}
 
-
 #if WITH_MASSENTITY_DEBUG
-	if (UE::Mass::Debug::bLogProcessingGraph)
+	if (UE::Mass::Debug::bLogProcessingGraphEveryFrame || bDebugLogNewProcessingGraph)
 	{
+		FScopedCategoryAndVerbosityOverride LogOverride(TEXT("LogMass"), ELogVerbosity::Log);
+
 		for (int i = 0; i < FlatProcessingGraph.Num(); ++i)
 		{
 			FDependencyNode& ProcessingNode = FlatProcessingGraph[i];
@@ -352,9 +476,20 @@ FGraphEventRef UMassCompositeProcessor::DispatchProcessorTasks(const TSharedPtr<
 			}
 
 			check(ProcessingNode.Processor);
-			PROCESSOR_TASK_LOG(TEXT("Task %u %s%s%s"), Events[i]->GetTraceId(), *ProcessingNode.Processor->GetProcessorName()
-				, DependenciesDesc.Len() > 0 ? TEXT(" depends on ") : TEXT(""), *DependenciesDesc);
+			if (Events[i].IsValid())
+			{
+				PROCESSOR_TASK_LOG(TEXT("Task %u %s%s%s"), Events[i]->GetTraceId(), *ProcessingNode.Processor->GetProcessorName()
+					, DependenciesDesc.Len() > 0 ? TEXT(" depends on ") : TEXT(""), *DependenciesDesc);
+			}
+			else
+			{
+				ensureMsgf(ProcessingNode.Processor->IsActive() == false, TEXT("This path is expected to trigger only for inactive processors"))
+				PROCESSOR_TASK_LOG(TEXT("Task [INACTIVE] %s%s%s"), *ProcessingNode.Processor->GetProcessorName()
+					, DependenciesDesc.Len() > 0 ? TEXT(" depends on ") : TEXT(""), *DependenciesDesc);
+			}
 		}
+
+		bDebugLogNewProcessingGraph = false;
 	}
 #endif // WITH_MASSENTITY_DEBUG
 
@@ -368,15 +503,17 @@ void UMassCompositeProcessor::Execute(FMassEntityManager& EntityManager, FMassEx
 {
 	for (UMassProcessor* Proc : ChildPipeline.GetMutableProcessors())
 	{
-		check(Proc);
-		Proc->CallExecute(EntityManager, Context);
+		if (LIKELY(ensure(Proc) && Proc->IsActive()))
+		{
+			Proc->CallExecute(EntityManager, Context);
+		}
 	}
 }
 
-void UMassCompositeProcessor::Initialize(UObject& Owner)
+void UMassCompositeProcessor::InitializeInternal(UObject& Owner, const TSharedRef<FMassEntityManager>& EntityManager)
 {
-	ChildPipeline.Initialize(Owner);
-	Super::Initialize(Owner);
+	ChildPipeline.Initialize(Owner, EntityManager);
+	Super::InitializeInternal(Owner, EntityManager);
 }
 
 void UMassCompositeProcessor::SetProcessors(TArrayView<UMassProcessor*> InProcessorInstances, const TSharedPtr<FMassEntityManager>& EntityManager)
@@ -446,6 +583,8 @@ void UMassCompositeProcessor::BuildFlatProcessingGraph(TConstArrayView<FMassProc
 		}
 		++Index;
 	}
+
+	bDebugLogNewProcessingGraph = UE::Mass::Debug::bLogNewProcessingGraph;
 #endif // WITH_MASSENTITY_DEBUG
 }
 
@@ -572,8 +711,26 @@ UMassCompositeProcessor* UMassCompositeProcessor::FindOrAddGroupProcessor(FName 
 //-----------------------------------------------------------------------------
 // DEPRECATED
 //-----------------------------------------------------------------------------
-void UMassCompositeProcessor::Populate(TConstArrayView<FMassProcessorOrderInfo> OrderedProcessors)
+
+void UMassProcessor::Initialize(UObject& Owner)
 {
-	TArray<FMassProcessorOrderInfo> OrderedProcessorsCopy(OrderedProcessors);
-	UpdateProcessorsCollection(OrderedProcessorsCopy, EProcessorExecutionFlags::None);
+	FMassEntityManager* EntityManager = UE::Mass::Utils::GetEntityManager(Owner.GetWorld());
+	if (ensureMsgf(EntityManager, TEXT("Unable to determine the current MassEntityManager")))
+	{
+		InitializeInternal(Owner, EntityManager->AsShared());
+	}
+}
+
+//void UMassCompositeProcessor::Initialize(UObject& Owner)
+//{
+//	FMassEntityManager* EntityManager = UE::Mass::Utils::GetEntityManager(Owner.GetWorld());
+//	if (ensureMsgf(EntityManager, TEXT("Unable to determine the current MassEntityManager")))
+//	{
+//		InitializeInternal(Owner, EntityManager->AsShared());
+//	}
+//}
+
+void UMassCompositeProcessor::SetChildProcessors(TArray<UMassProcessor*>&& InProcessors)
+{
+	SetChildProcessors(MakeArrayView(InProcessors.GetData(), InProcessors.Num()));
 }

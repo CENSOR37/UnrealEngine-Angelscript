@@ -3,8 +3,8 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeProjectorParameter.h"
 
 #include "MuCO/CustomizableObjectCustomVersion.h"
+#include "MuCOE/CustomizableObjectMacroLibrary/CustomizableObjectMacroLibrary.h"
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
-#include "MuCOE/UnrealEditorPortabilityHelpers.h"
 
 class UCustomizableObjectNodeRemapPins;
 
@@ -30,16 +30,6 @@ void UCustomizableObjectNodeProjectorParameter::PostEditChangeProperty(FProperty
 }
 
 
-void UCustomizableObjectNodeProjectorParameter::AllocateDefaultPins(UCustomizableObjectNodeRemapPins* RemapPins)
-{
-	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
-
-	FString PinName = TEXT("Value");
-	UEdGraphPin* ValuePin = CustomCreatePin(EGPD_Output, Schema->PC_Projector, FName(*PinName));
-	ValuePin->bDefaultValueIsIgnored = true;
-}
-
-
 void UCustomizableObjectNodeProjectorParameter::BackwardsCompatibleFixup(int32 CustomizableObjectCustomVersion)
 {
 	Super::BackwardsCompatibleFixup(CustomizableObjectCustomVersion);
@@ -48,11 +38,24 @@ void UCustomizableObjectNodeProjectorParameter::BackwardsCompatibleFixup(int32 C
 	{
 		DefaultValue.ProjectionType = ProjectionType_DEPRECATED;
 	}
-
-	if (CustomizableObjectCustomVersion == FCustomizableObjectCustomVersion::SnapToBoneComponentIndexToName)
+	else if (CustomizableObjectCustomVersion == FCustomizableObjectCustomVersion::SnapToBoneComponentIndexToName)
 	{
 		ReferenceSkeletonComponent = FName(FString::FromInt(ReferenceSkeletonIndex_DEPRECATED));
 	}
+	else if (CustomizableObjectCustomVersion == FCustomizableObjectCustomVersion::UpdatedNodesPinName2)
+	{
+		if (UEdGraphPin* Pin = FindPin(TEXT("Value")))
+		{
+			Pin->PinName = TEXT("Projector");
+			Pin->PinFriendlyName = LOCTEXT("Projector_Pin_Category", "Projector");
+		}
+	}
+}
+
+
+FName UCustomizableObjectNodeProjectorParameter::GetCategory() const
+{
+	return UEdGraphSchema_CustomizableObject::PC_Projector;
 }
 
 
@@ -121,43 +124,5 @@ void UCustomizableObjectNodeProjectorParameter::SetProjectorDefaultAngle(float A
 	ProjectionAngle = Angle;
 }
 
-
-FText UCustomizableObjectNodeProjectorParameter::GetNodeTitle(ENodeTitleType::Type TitleType) const
-{
-	if (TitleType == ENodeTitleType::ListView || ParameterName.IsEmpty())
-	{
-		return LOCTEXT("Projector_Parameter", "Projector Parameter");
-	}
-	else if (TitleType == ENodeTitleType::EditableTitle)
-	{
-		return FText::Format(LOCTEXT("Projector_Parameter_EditableTitle", "{0}"), FText::FromString(ParameterName));
-	}
-	else
-	{
-		return FText::Format(LOCTEXT("Projector_Parameter_Title", "{0}\nProjector Parameter"), FText::FromString(ParameterName));
-	}
-}
-
-
-FLinearColor UCustomizableObjectNodeProjectorParameter::GetNodeTitleColor() const
-{
-	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
-	return Schema->GetPinTypeColor(Schema->PC_Projector);
-}
-
-
-FText UCustomizableObjectNodeProjectorParameter::GetTooltipText() const
-{
-	return LOCTEXT("Projector_Parameter_Tooltip", "Exposes a runtime modifiable projector parameter from the Customizable Object.");
-}
-
-
-void UCustomizableObjectNodeProjectorParameter::OnRenameNode(const FString& NewName)
-{
-	if (!NewName.IsEmpty())
-	{
-		ParameterName = NewName;
-	}
-}
 
 #undef LOCTEXT_NAMESPACE

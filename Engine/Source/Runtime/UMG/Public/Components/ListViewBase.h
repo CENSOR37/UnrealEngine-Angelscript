@@ -15,6 +15,7 @@
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnListEntryGeneratedDynamic, UUserWidget*, Widget);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnListEntryReleasedDynamic, UUserWidget*, Widget);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnListEntriesGeneratedDynamic, int32, NumEntries);
 
 //////////////////////////////////////////////////////////////////////////
 // ITypedUMGListView<T>
@@ -236,6 +237,7 @@ protected:
 		bool bClearSelectionOnClick = false;
 		EConsumeMouseWheel ConsumeMouseWheel = EConsumeMouseWheel::WhenScrollingPossible;
 		bool bReturnFocusToSelection = false;
+		bool bClearScrollVelocityOnSelection = true;
 		EOrientation Orientation = Orient_Vertical;
 		EScrollIntoViewAlignment ScrollIntoViewAlignment = EScrollIntoViewAlignment::CenterAligned;
 		const FTableViewStyle* ListViewStyle = &FUMGCoreStyle::Get().GetWidgetStyle<FTableViewStyle>("ListView");
@@ -250,7 +252,7 @@ protected:
 		const FListViewConstructArgs& Args = FListViewConstructArgs())
 	{
 		static_assert(TIsDerivedFrom<ListViewT<ItemType>, SListView<ItemType>>::IsDerived, "ConstructListView can only construct instances of SListView classes");
-		return SNew(ListViewT<ItemType>)
+		TSharedRef<ListViewT<ItemType>> ListView = SNew(ListViewT<ItemType>)
 			.HandleGamepadEvents(true)
 			.ListItemsSource(&ListItems)
 			.IsFocusable(Args.bAllowFocus)
@@ -258,6 +260,7 @@ protected:
 			.ConsumeMouseWheel(Args.ConsumeMouseWheel)
 			.SelectionMode(Args.SelectionMode)
 			.ReturnFocusToSelection(Args.bReturnFocusToSelection)
+			.ClearScrollVelocityOnSelection(Args.bClearScrollVelocityOnSelection)
 			.Orientation(Args.Orientation)
 			.ScrollIntoViewAlignment(Args.ScrollIntoViewAlignment)
 			.ListViewStyle(Args.ListViewStyle)
@@ -273,6 +276,9 @@ protected:
 			.OnFinishedScrolling_UObject(Implementer, &UListViewBaseT::HandleFinishedScrolling)
 			.OnMouseButtonClick_UObject(Implementer, &UListViewBaseT::HandleItemClicked)
 			.OnMouseButtonDoubleClick_UObject(Implementer, &UListViewBaseT::HandleItemDoubleClicked);
+		ListView->BindToRefreshRow(TSlateDelegates< ItemType >::FOnRefreshRow::CreateUObject(Implementer, &UListViewBaseT::HandleRefreshRow));
+
+		return ListView;
 	}
 
 	struct FTileViewConstructArgs : public FListViewConstructArgs
@@ -291,7 +297,7 @@ protected:
 		const FTileViewConstructArgs& Args = FTileViewConstructArgs())
 	{
 		static_assert(TIsDerivedFrom<TileViewT<ItemType>, STileView<ItemType>>::IsDerived, "ConstructTileView can only construct instances of STileView classes");
-		return SNew(TileViewT<ItemType>)
+		TSharedRef<TileViewT<ItemType>> TileView = SNew(TileViewT<ItemType>)
 			.HandleGamepadEvents(true)
 			.ListItemsSource(&ListItems)
 			.IsFocusable(Args.bAllowFocus)
@@ -311,8 +317,12 @@ protected:
 			.OnIsSelectableOrNavigable_UObject(Implementer, &UListViewBaseT::HandleIsSelectableOrNavigable)
 			.OnItemScrolledIntoView_UObject(Implementer, &UListViewBaseT::HandleItemScrolledIntoView)
 			.OnTileViewScrolled_UObject(Implementer, &UListViewBaseT::HandleListViewScrolled)
+			.OnFinishedScrolling_UObject(Implementer, &UListViewBaseT::HandleFinishedScrolling)
 			.OnMouseButtonClick_UObject(Implementer, &UListViewBaseT::HandleItemClicked)
 			.OnMouseButtonDoubleClick_UObject(Implementer, &UListViewBaseT::HandleItemDoubleClicked);
+		TileView->BindToRefreshRow(TSlateDelegates< ItemType >::FOnRefreshRow::CreateUObject(Implementer, &UListViewBaseT::HandleRefreshRow));
+
+		return TileView;
 	}
 
 	struct FTreeViewConstructArgs
@@ -331,7 +341,7 @@ protected:
 		const FTreeViewConstructArgs& Args = FTreeViewConstructArgs())
 	{
 		static_assert(TIsDerivedFrom<TreeViewT<ItemType>, STreeView<ItemType>>::IsDerived, "ConstructTreeView can only construct instances of STreeView classes");
-		return SNew(TreeViewT<ItemType>)
+		TSharedRef<TreeViewT<ItemType>> TreeView = SNew(TreeViewT<ItemType>)
 			.HandleGamepadEvents(true)
 			.TreeItemsSource(&ListItems)
 			.ClearSelectionOnClick(Args.bClearSelectionOnClick)
@@ -346,10 +356,14 @@ protected:
 			.OnRowReleased_UObject(Implementer, &UListViewBaseT::HandleRowReleased)
 			.OnItemScrolledIntoView_UObject(Implementer, &UListViewBaseT::HandleItemScrolledIntoView)
 			.OnTreeViewScrolled_UObject(Implementer, &UListViewBaseT::HandleListViewScrolled)
+			.OnFinishedScrolling_UObject(Implementer, &UListViewBaseT::HandleFinishedScrolling)
 			.OnMouseButtonClick_UObject(Implementer, &UListViewBaseT::HandleItemClicked)
 			.OnMouseButtonDoubleClick_UObject(Implementer, &UListViewBaseT::HandleItemDoubleClicked)
 			.OnGetChildren_UObject(Implementer, &UListViewBaseT::HandleGetChildren)
 			.OnExpansionChanged_UObject(Implementer, &UListViewBaseT::HandleExpansionChanged);
+		TreeView->BindToRefreshRow(TSlateDelegates< ItemType >::FOnRefreshRow::CreateUObject(Implementer, &UListViewBaseT::HandleRefreshRow));
+
+		return TreeView;
 	}
 
 protected:
@@ -386,6 +400,7 @@ protected:
 	virtual bool OnIsSelectableOrNavigableInternal(ItemType FirstSelectedItem) { return OnIsItemSelectableOrNavigable().IsBound() ? OnIsItemSelectableOrNavigable().Execute(FirstSelectedItem) : true; }
 	virtual void OnItemScrolledIntoViewInternal(ItemType Item, UUserWidget& EntryWidget) {}
 	virtual void OnListViewScrolledInternal(float ItemOffset, float DistanceRemaining) {}
+	virtual void OnListViewFinishedScrollingInternal() {}
 	virtual void OnItemExpansionChangedInternal(ItemType Item, bool bIsExpanded) {}
 
 private:
@@ -402,6 +417,16 @@ private:
 		TSharedPtr<SWidget> CachedWidget = EntryWidget.GetCachedWidget();
 		CachedWidget->SetCanTick(true); // this is a hack to force ticking to true so selection works (which should NOT require ticking! but currently does)
 		return StaticCastSharedPtr<SObjectTableRow<ItemType>>(CachedWidget).ToSharedRef();
+	}
+
+	void HandleRefreshRow(ItemType Item)
+	{
+		UUserWidget* RowWidget = GetEntryWidgetFromItem(Item);
+		if (RowWidget)
+		{
+			const FMargin DefaultPadding = RowWidget->GetClass()->GetDefaultObject<UUserWidget>()->GetPadding();
+			RowWidget->SetPadding(DefaultPadding + GetDesiredEntryPadding(Item));
+		}
 	}
 
 	void HandleItemClicked(ItemType Item)
@@ -441,6 +466,7 @@ private:
 
 	void HandleFinishedScrolling()
 	{
+		OnListViewFinishedScrollingInternal();
 		OnFinishedScrolling().Broadcast();
 	}
 
@@ -519,7 +545,7 @@ public:
 	UMG_API float GetScrollOffset() const;
 
 	/** Get the corresponding list object for this userwidget entry. Override this to call ITypedUMGListView::ItemFromEntryWidget in concrete widgets. */
-	UMG_API virtual UObject* GetListObjectFromEntry(UUserWidget& EntryWidget) { return nullptr; }
+	virtual UObject* GetListObjectFromEntry(UUserWidget& EntryWidget) { return nullptr; }
 
 	/**
 	 * Full regeneration of all entries in the list. Note that the entry UWidget instances will not be destroyed, but they will be released and re-generated.
@@ -593,6 +619,11 @@ protected:
     UPROPERTY(BlueprintAssignable, Category = Events, meta = (DisplayName = "On Entry Generated"))
     FOnListEntryGeneratedDynamic BP_OnEntryGenerated;
 	virtual void NativeOnEntryGenerated(UUserWidget* EntryWidget) {};
+
+	/** Called when all row widgets are generated for all list items */
+	UPROPERTY(BlueprintAssignable, Category = Events, meta = (DisplayName = "On Entries Generated"))
+	FOnListEntriesGeneratedDynamic BP_OnEntriesGenerated;
+	virtual void NativeOnEntriesGenerated() {};
 
 	/**
 	* Normally these are processed by UListViewBase::FinishGeneratingEntry which uses World->GetTimerManager() to generate entries next frame
@@ -695,7 +726,7 @@ protected:
 	float ScrollingAnimationInterpolationSpeed = 12.f;
 
 	/** True to enable lerped animation when scrolling through the list with touch*/
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Scrolling)
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Scrolling, DisplayName = "Enable Touch Animated Scrolling")
 	bool bInEnableTouchAnimatedScrolling = false;
 
 	/**  Disable to stop scrollbars from activating inertial overscrolling */
@@ -733,6 +764,10 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Input)
 	bool bAllowDragging = true;
 
+	/** If true, items will be "selected" (in addition to focused) when navigating to them. If false, they will only be focused. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = ListView)
+	bool bSelectItemOnNavigation = true;
+
 	/** Called when a row widget is released by the list (i.e. when it no longer represents a list item) */
 	UPROPERTY(BlueprintAssignable, Category = Events, meta = (DisplayName = "On Entry Released"))
 	FOnListEntryReleasedDynamic BP_OnEntryReleased;
@@ -766,7 +801,7 @@ private:
 #define IMPLEMENT_TYPED_UMG_LIST(ItemType, ListPropertyName)	\
 protected:	\
 	virtual SListView<ItemType>* GetMyListView() const override { return ListPropertyName.Get(); }	\
-	virtual uint32 GetOwningUserIndex() const override \
+	virtual uint32 GetOwningUserIndex() const override	\
 	{	\
 		const ULocalPlayer* LocalPlayer = GetOwningLocalPlayer();	\
 		int32 SlateUserIndex = LocalPlayer ? FSlateApplication::Get().GetUserIndexForController(LocalPlayer->GetControllerId()) : 0;	\
@@ -784,7 +819,7 @@ private:	\
 	mutable FOnFinishedScrolling OnFinishedScrollingEvent;	\
 	mutable FOnItemExpansionChanged OnItemExpansionChangedEvent;	\
 	mutable FOnGetEntryClassForItem OnGetEntryClassForItemDelegate;	\
-	mutable FOnIsItemSelectableOrNavigable OnIsItemSelectableOrNavigableDelegate; \
+	mutable FOnIsItemSelectableOrNavigable OnIsItemSelectableOrNavigableDelegate;	\
 public:	\
 	virtual TSubclassOf<UUserWidget> GetDefaultEntryClass() const override { return EntryWidgetClass; }	\
 	virtual FSimpleListItemEvent& OnItemClicked() const override { return OnItemClickedEvent; }	\
@@ -795,5 +830,5 @@ public:	\
 	virtual FOnListViewScrolled& OnListViewScrolled() const override { return OnListViewScrolledEvent; }	\
 	virtual FOnFinishedScrolling& OnFinishedScrolling() const override { return OnFinishedScrollingEvent; }	\
 	virtual FOnItemExpansionChanged& OnItemExpansionChanged() const override { return OnItemExpansionChangedEvent; }	\
-	virtual FOnGetEntryClassForItem& OnGetEntryClassForItem() const override { return OnGetEntryClassForItemDelegate; } \
+	virtual FOnGetEntryClassForItem& OnGetEntryClassForItem() const override { return OnGetEntryClassForItemDelegate; }	\
 	virtual FOnIsItemSelectableOrNavigable& OnIsItemSelectableOrNavigable() const override { return OnIsItemSelectableOrNavigableDelegate; }

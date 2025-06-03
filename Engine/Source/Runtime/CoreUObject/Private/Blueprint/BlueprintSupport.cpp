@@ -30,6 +30,10 @@
 #include "UObject/UObjectIterator.h"
 #endif
 
+#if WITH_EDITORONLY_DATA
+#include "UObject/PropertyStateTracking.h"
+#endif
+
 DEFINE_LOG_CATEGORY_STATIC(LogBlueprintSupport, Log, All);
 
 const FName FBlueprintTags::GeneratedClassPath(TEXT("GeneratedClass"));
@@ -128,6 +132,7 @@ bool FBlueprintSupport::IsDeferredCDOInitializationDisabled()
 }
 
 static FFlushReinstancingQueueFPtr FlushReinstancingQueueFPtr = nullptr;
+static FFlushCompilationQueueFPtr FlushCompilationQueueFPtr = nullptr;
 static FClassReparentingFPtr ClassReparentingFPtr = nullptr;
 
 void FBlueprintSupport::FlushReinstancingQueue()
@@ -135,6 +140,14 @@ void FBlueprintSupport::FlushReinstancingQueue()
 	if(FlushReinstancingQueueFPtr)
 	{
 		(*FlushReinstancingQueueFPtr)();
+	}
+}
+
+void FBlueprintSupport::FlushCompilationQueue(FUObjectSerializeContext* InLoadContext)
+{
+	if (FlushCompilationQueueFPtr)
+	{
+		(*FlushCompilationQueueFPtr)(InLoadContext);
 	}
 }
 
@@ -149,6 +162,11 @@ void FBlueprintSupport::ReparentHierarchies(const TMap<UClass*, UClass*>& OldCla
 void FBlueprintSupport::SetFlushReinstancingQueueFPtr(FFlushReinstancingQueueFPtr Ptr)
 {
 	FlushReinstancingQueueFPtr = Ptr;
+}
+
+void FBlueprintSupport::SetFlushCompilationQueueFPtr(FFlushCompilationQueueFPtr Ptr)
+{
+	FlushCompilationQueueFPtr = Ptr;
 }
 
 void FBlueprintSupport::SetClassReparentingFPtr(FClassReparentingFPtr Ptr)
@@ -700,7 +718,7 @@ bool FLinkerLoad::RegenerateBlueprintClass(UClass* LoadClass, UObject* ClassDefa
 	{
 		// "Re-preload" cyclic dependencies.
 		// 
-		// Some known objects, specifically UMetadata and UBlueprint, have a cyclic relationship with the current class.
+		// Some known objects, specifically FMetaData and UBlueprint, have a cyclic relationship with the current class.
 		// When these objects preload a UClass, they may not have finished preloading their remaining fields.
 		// In these cases, we need to effectively "re-preload" them to ensure that they actually complete the preload step.
 		// 
@@ -791,8 +809,8 @@ bool FLinkerLoad::RegenerateBlueprintClass(UClass* LoadClass, UObject* ClassDefa
 	// manually... do this before we Preload() any children members so that if 
 	// one of those preloads subsequently ends up back here for this class, 
 	// then the ExportObject is carried along and used in the eventual RegenerateClass() call
-	check(!bAlreadyRegenerating || (LoadClass->ClassDefaultObject == ClassDefaultObject));
-	LoadClass->ClassDefaultObject = ClassDefaultObject;
+	check(!bAlreadyRegenerating || (LoadClass->GetDefaultObject(false) == ClassDefaultObject));
+	LoadClass->SetDefaultObject(ClassDefaultObject);
 
 	// Finish loading the class here, so we have all the appropriate data to copy over to the new CDO
 	TArray<UObject*> AllChildMembers;
@@ -847,7 +865,7 @@ bool FLinkerLoad::RegenerateBlueprintClass(UClass* LoadClass, UObject* ClassDefa
 				FPreloadMembersHelper::PreloadMembers(SuperClassSourceObject);
 				// recurse into this function for this parent class; 
 				// 'ClassDefaultObject' should be the class's original ExportObject
-				RegenerateBlueprintClass(SuperClass, SuperClass->ClassDefaultObject);
+				RegenerateBlueprintClass(SuperClass, SuperClass->GetDefaultObject(false));
 			}
 		}
 
@@ -972,7 +990,7 @@ static UObject* FindExistingImportObject(const int32 Index, const TArray<FObject
 				// emulate/keep the contract that that block provides, we'll only 
 				// lookup the object if its class is loaded, and has a CDO (this
 				// is just to mitigate risk from this change)
-				if (!ImportClass->HasAnyFlags(RF_NeedLoad) && ImportClass->ClassDefaultObject)
+				if (!ImportClass->HasAnyFlags(RF_NeedLoad) && ImportClass->GetDefaultObject(false))
 				{
 					FoundObject = StaticFindObjectFast(ImportClass, FindOuter, Import.ObjectName);
 				}				
@@ -1389,9 +1407,10 @@ bool FLinkerLoad::DeferExportCreation(const int32 Index, UObject* Outer)
 	const bool bIsPlaceholderClass = (AsPlaceholderClass != nullptr);
 
 	FLinkerLoad* ClassLinker = LoadClass->GetLinker();
+	const UObject* ClassDefaultObject = LoadClass->GetDefaultObject(false);
 	if (!bIsPlaceholderClass
 		&& ((ClassLinker == nullptr) || !ClassLinker->IsBlueprintFinalizationPending())
-		&& (!LoadClass->ClassDefaultObject || LoadClass->ClassDefaultObject->HasAnyFlags(RF_LoadCompleted) || !LoadClass->ClassDefaultObject->HasAnyFlags(RF_WasLoaded)))
+		&& (!ClassDefaultObject || ClassDefaultObject->HasAnyFlags(RF_LoadCompleted) || !ClassDefaultObject->HasAnyFlags(RF_WasLoaded)))
 	{
 		return false;
 	}
@@ -1406,13 +1425,17 @@ bool FLinkerLoad::DeferExportCreation(const int32 Index, UObject* Outer)
 	// the midst of doing so somewhere up the callstack)
 	if (!bIsLoadingExportClass || (LoadFlags & LOAD_ResolvingDeferredExports) != 0)
 	{
-		DEFERRED_DEPENDENCY_CHECK(!IsExportBeingResolved(Index));
+		bool bAlreadyResolvingExport = IsExportBeingResolved(Index);
 		FScopedResolvingExportTracker ReentranceGuard(this, Index);
 
 		// we want to be very careful, since we haven't filled in the export yet,
 		// we could get stuck in a recursive loop here (force-finalizing the 
 		// class here ends us back 
-		ForceRegenerateClass(LoadClass);
+		if (!bAlreadyResolvingExport || GetLoaderType() != ELoaderType::ZenLoader)
+		{
+			ForceRegenerateClass(LoadClass);
+		}
+
 		return false;
 	}
 	
@@ -1433,8 +1456,8 @@ bool FLinkerLoad::DeferExportCreation(const int32 Index, UObject* Outer)
 
 	if (bIsCDOExport)
 	{
-		DEFERRED_DEPENDENCY_CHECK(LoadClass->ClassDefaultObject == nullptr);
-		LoadClass->ClassDefaultObject = Placeholder;
+		DEFERRED_DEPENDENCY_CHECK(LoadClass->GetDefaultObject(false) == nullptr);
+		LoadClass->SetDefaultObject(Placeholder);
 	}
 #endif // USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
 
@@ -1939,7 +1962,7 @@ void FLinkerLoad::FinalizeBlueprint(UClass* LoadClass)
 		if ((SuperLinker != nullptr) && SuperLinker->IsBlueprintFinalizationPending())
 		{
 			DEFERRED_DEPENDENCY_CHECK(SuperLinker->DeferredCDOIndex != INDEX_NONE || SuperLinker->bForceBlueprintFinalization);
-			UObject* SuperCDO = SuperLinker->DeferredCDOIndex != INDEX_NONE ? ToRawPtr(SuperLinker->ExportMap[SuperLinker->DeferredCDOIndex].Object) : ToRawPtr(SuperClass->ClassDefaultObject);
+			UObject* SuperCDO = SuperLinker->DeferredCDOIndex != INDEX_NONE ? ToRawPtr(SuperLinker->ExportMap[SuperLinker->DeferredCDOIndex].Object) : SuperClass->GetDefaultObject(false);
 			// we MUST have the super fully serialized before we can finalize  
 			// this (class and CDO); if the SuperCDO is already in the midst of 
 			// serializing somewhere up the stack (and a cyclic dependency has  
@@ -2026,7 +2049,7 @@ void FLinkerLoad::FinalizeBlueprint(UClass* LoadClass)
 	if (IsBlueprintFinalizationPending())
 	{
 		int32 DeferredCDOIndexCopy = DeferredCDOIndex;
-		UObject* CDO = DeferredCDOIndex != INDEX_NONE ? ToRawPtr(ExportMap[DeferredCDOIndexCopy].Object) : ToRawPtr(LoadClass->ClassDefaultObject);
+		UObject* CDO = DeferredCDOIndex != INDEX_NONE ? ToRawPtr(ExportMap[DeferredCDOIndexCopy].Object) : LoadClass->GetDefaultObject(false);
 		// clear this so IsBlueprintFinalizationPending() doesn't report true:
 		FLinkerLoad::bForceBlueprintFinalization = false;
 		// clear this because we're processing this CDO now:
@@ -2074,16 +2097,16 @@ void FLinkerLoad::FinalizeBlueprint(UClass* LoadClass)
 		if (!LoadClass->bCooked)
 #endif
 		{
-			UObject* OldCDO = LoadClass->ClassDefaultObject;
+			UObject* OldCDO = LoadClass->GetDefaultObject(false);
 			if (RegenerateBlueprintClass(LoadClass, CDO))
 			{
 				// emulate class CDO serialization (RegenerateBlueprintClass() could 
 				// have a side-effect where it overwrites the class's CDO; so we 
 				// want to make sure that we don't overwrite that new CDO with a 
 				// stale one)
-				if (OldCDO == LoadClass->ClassDefaultObject)
+				if (OldCDO == LoadClass->GetDefaultObject(false))
 				{
-					LoadClass->ClassDefaultObject = CDO;
+					LoadClass->SetDefaultObject(CDO);
 				}
 			}
 		}
@@ -2107,7 +2130,7 @@ void FLinkerLoad::ResolveDeferredExports(UClass* LoadClass)
 	{
 		if (ULinkerPlaceholderExportObject* PlaceholderExport = Cast<ULinkerPlaceholderExportObject>(ExportMap[DeferredCDOIndex].Object))
 		{
-			LoadClass->ClassDefaultObject = nullptr;
+			LoadClass->SetDefaultObject(nullptr);
 			PlaceholderExport->SetLinker(nullptr, INDEX_NONE);
 			ExportMap[DeferredCDOIndex].ResetObject();
 			UObject* ExportObj = CreateExport(DeferredCDOIndex);
@@ -2116,11 +2139,11 @@ void FLinkerLoad::ResolveDeferredExports(UClass* LoadClass)
 			ResolvedDeferredSubobjects(PlaceholderExport);
 			PlaceholderExport->MarkAsGarbage();
 
-			DEFERRED_DEPENDENCY_CHECK(LoadClass->ClassDefaultObject == ExportObj);
+			DEFERRED_DEPENDENCY_CHECK(LoadClass->GetDefaultObject(false) == ExportObj);
 		}
 	}
 
-	UObject* BlueprintCDO = DeferredCDOIndex != INDEX_NONE ? ToRawPtr(ExportMap[DeferredCDOIndex].Object) : ToRawPtr(LoadClass->ClassDefaultObject);
+	UObject* BlueprintCDO = DeferredCDOIndex != INDEX_NONE ? ToRawPtr(ExportMap[DeferredCDOIndex].Object) : LoadClass->GetDefaultObject(false);
 	DEFERRED_DEPENDENCY_CHECK(BlueprintCDO != nullptr);
 	
 	TArray<int32> DeferredTemplateObjects;
@@ -2621,6 +2644,13 @@ bool UObject::IsInBlueprint() const
 
 void UObject::DestroyNonNativeProperties()
 {
+	if (HasAnyInternalFlags(EInternalObjectFlags::AutoRTFMConstructionAborted))
+	{
+		// Object was constructed in a transaction that was aborted.
+		// Return as the object is unlikely to be in a valid state.
+		return;
+	}
+
 	// Destroy properties that won't be destroyed by the native destructor
 	GetClass()->DestroyPersistentUberGraphFrame(this);
 
@@ -2818,10 +2848,10 @@ bool FDeferredCdoInitializationTracker::DeferPreload(UObject* Object)
 		{
 			UClass* OwningClass = Cast<UClass>(Object->GetOuter());
 
-			DEFERRED_DEPENDENCY_CHECK(OwningClass && OwningClass->ClassDefaultObject);
+			DEFERRED_DEPENDENCY_CHECK(OwningClass && OwningClass->GetDefaultObject(false));
 			if (OwningClass)
 			{
-				bDeferPostload = ShouldDeferSubObjectPreload(OwningClass->ClassDefaultObject);
+				bDeferPostload = ShouldDeferSubObjectPreload(OwningClass->GetDefaultObject(false));
 			}
 		}
 	}
@@ -2953,7 +2983,7 @@ FObjectInitializer* FDeferredObjInitializationHelper::DeferObjectInitializerIfNe
 				// component's CDO is used, which is probably wrong)
 				// 
 				// So if the super CDO isn't ready, we need to defer this sub-object
-				const UObject* SuperCDO = SuperClass->ClassDefaultObject;
+				const UObject* SuperCDO = SuperClass->GetDefaultObject(false);
 				FDeferredCdoInitializationTracker& CdoInitDeferalSys = FDeferredCdoInitializationTracker::Get();
 				if (!IsSuperCdoReadyToBeCopied(CdoInitDeferalSys, OwnerClass, SuperCDO))
 				{

@@ -5,11 +5,12 @@
 #include "ISequencer.h"
 #include "Evaluation/MovieSceneEvaluationTemplateInstance.h"
 
-#include "TransformableHandle.h"
 #include "LevelSequence.h"
 #include "MovieSceneToolHelpers.h"
 
-#include "TransformConstraint.h"
+#include "Transform/TransformableHandle.h"
+#include "Transform/TransformConstraint.h"
+#include "Transform/TransformConstraintUtil.h"
 #include "Algo/Copy.h"
 
 #include "ScopedTransaction.h"
@@ -21,6 +22,8 @@
 #include "MovieSceneToolsModule.h"
 #include "Channels/MovieSceneChannelTraits.h"
 #include "Constraints/TransformConstraintChannelInterface.h"
+#include "Framework/Notifications/NotificationManager.h"
+#include "Widgets/Notifications/SNotificationList.h"
 
 
 /*
@@ -34,11 +37,9 @@ FCompensationEvaluator::FCompensationEvaluator(UTickableTransformConstraint* InC
 	, Handle(InConstraint ? InConstraint->ChildTRSHandle : nullptr)
 {}
 
-void FCompensationEvaluator::ComputeLocalTransforms(
-	UWorld* InWorld, const TSharedPtr<ISequencer>& InSequencer,
-	const TArray<FFrameNumber>& InFrames, const bool bToActive)
+void FCompensationEvaluator::ComputeLocalTransforms(UWorld* InWorld, const FEvalParameters& InEvalParams)
 {
-	if (InFrames.IsEmpty())
+	if (!InEvalParams.IsValid())
 	{
 		return;
 	}
@@ -60,22 +61,31 @@ void FCompensationEvaluator::ComputeLocalTransforms(
 	auto GetLastActiveConstraint = [ConstraintsMinusThis]()
 	{
 		// find last active constraint in the list that is different than the one we want to compensate for
-		const int32 LastActiveIndex = FTransformConstraintUtils::GetLastActiveConstraintIndex(ConstraintsMinusThis);
+		const int32 LastActiveIndex = UE::TransformConstraintUtil::GetLastActiveConstraintIndex(ConstraintsMinusThis);
 
 		// if found, return its parent global transform
 		return LastActiveIndex > INDEX_NONE ? Cast<UTickableTransformConstraint>(ConstraintsMinusThis[LastActiveIndex]) : nullptr;
 	};
 
-	UMovieScene* MovieScene = InSequencer->GetFocusedMovieSceneSequence()->GetMovieScene();
+	ISequencer* Sequencer = InEvalParams.Sequencer;
+	UMovieScene* MovieScene = Sequencer->GetFocusedMovieSceneSequence()->GetMovieScene();
 	const FFrameRate TickResolution = MovieScene->GetTickResolution();
-	const EMovieScenePlayerStatus::Type PlaybackStatus = InSequencer->GetPlaybackStatus();
+	const EMovieScenePlayerStatus::Type PlaybackStatus = Sequencer->GetPlaybackStatus();
 
-	const int32 NumFrames = InFrames.Num();
+	const TConstArrayView<FFrameNumber> Frames(InEvalParams.Frames);
+	const int32 NumFrames = Frames.Num();
+
+	const FTransform CurrentLocal = Handle->GetLocalTransform();
+	const FTransform CurrentGlobal = Handle->GetGlobalTransform();
 
 	// resize arrays to num frames + 1 as we also evaluate at InFrames[0]-1
 	ChildLocals.SetNum(NumFrames + 1);
 	ChildGlobals.SetNum(NumFrames + 1);
 	SpaceGlobals.SetNum(NumFrames + 1);
+
+	// avoid transacting when evaluating sequencer
+	TGuardValue<ITransaction*> TransactionGuard(GUndo, nullptr);
+	
 	const TArray<IMovieSceneToolsAnimationBakeHelper*>& BakeHelpers = FMovieSceneToolsModule::Get().GetAnimationBakeHelpers();
 	for (IMovieSceneToolsAnimationBakeHelper* BakeHelper : BakeHelpers)
 	{
@@ -90,11 +100,11 @@ void FCompensationEvaluator::ComputeLocalTransforms(
 	static constexpr bool bSorted = true, bTickHandles = true;
 	const TArray<ConstraintPtr> AllConstraints = Controller.GetAllConstraints(bSorted);
 
-	FMovieSceneInverseSequenceTransform LocalToRootTransform = InSequencer->GetFocusedMovieSceneSequenceTransform().Inverse();
+	FMovieSceneInverseSequenceTransform LocalToRootTransform = Sequencer->GetFocusedMovieSceneSequenceTransform().Inverse();
 
 	for (int32 Index = 0; Index < NumFrames + 1; ++Index)
 	{
-		FFrameNumber FrameNumber = (Index == 0) ? InFrames[0] - 1 : InFrames[Index - 1];
+		FFrameNumber FrameNumber = (Index == 0) ? Frames[0] - 1 : Frames[Index - 1];
 		TOptional<FFrameTime> RootTime = LocalToRootTransform.TryTransformTime(FrameNumber);
 		if (!RootTime)
 		{
@@ -114,7 +124,7 @@ void FCompensationEvaluator::ComputeLocalTransforms(
 				BakeHelper->PreEvaluation(MovieScene, FrameNumber);
 			}
 		}
-		InSequencer->GetEvaluationTemplate().EvaluateSynchronousBlocking(Context);
+		Sequencer->GetEvaluationTemplate().EvaluateSynchronousBlocking(Context);
 
 		// evaluate constraints
 		for (const TWeakObjectPtr<UTickableConstraint>& InConstraint : AllConstraints)
@@ -137,15 +147,22 @@ void FCompensationEvaluator::ComputeLocalTransforms(
 		FTransform& ChildGlobal = ChildGlobals[Index];
 		FTransform& SpaceGlobal = SpaceGlobals[Index];
 
-		// store child transforms        	
-		ChildLocal = Handle->GetLocalTransform();
-		Handle->PreEvaluate();
-		ChildGlobal = Handle->GetGlobalTransform();
+		if (InEvalParams.bKeepCurrent && Index < 2)
+		{
+			ChildGlobal = CurrentGlobal;
+		}
+		else
+		{
+			// store child transforms        	
+			ChildLocal = Handle->GetLocalTransform();
+			Handle->PreEvaluate();
+			ChildGlobal = Handle->GetGlobalTransform();
+		}
 
 		const UTickableTransformConstraint* LastConstraint = GetLastActiveConstraint();
 
 		// store constraint/parent space global transform
-		if (bToActive)
+		if (InEvalParams.bToActive)
 		{
 			// if activating the constraint, store last constraint or parent space at T[0]-1
 			// and constraint space for all other times
@@ -155,17 +172,21 @@ void FCompensationEvaluator::ComputeLocalTransforms(
 				{
 					SpaceGlobal = LastConstraint->GetParentGlobalTransform();
 					TOptional<FTransform> Relative =
-						FTransformConstraintUtils::GetConstraintsRelativeTransform(ConstraintsMinusThis, ChildLocal, ChildGlobal);
+						UE::TransformConstraintUtil::GetConstraintsRelativeTransform(ConstraintsMinusThis, ChildLocal, ChildGlobal);
 					if (Relative)
 					{
 						ChildLocal = *Relative;
 					}
 				}
+				else if (InEvalParams.bKeepCurrent)
+				{
+					ChildLocal = CurrentLocal;
+				}
 			}
 			else
 			{
 				SpaceGlobal = Constraint->GetParentGlobalTransform();
-				ChildLocal = FTransformConstraintUtils::ComputeRelativeTransform(
+				ChildLocal = UE::TransformConstraintUtil::ComputeRelativeTransform(
 					ChildLocal, ChildGlobal, SpaceGlobal, Constraint);
 			}
 		}
@@ -176,7 +197,7 @@ void FCompensationEvaluator::ComputeLocalTransforms(
 			if (Index == 0)
 			{
 				SpaceGlobal = Constraint->GetParentGlobalTransform();
-				ChildLocal = FTransformConstraintUtils::ComputeRelativeTransform(
+				ChildLocal = UE::TransformConstraintUtil::ComputeRelativeTransform(
 					ChildLocal, ChildGlobal, SpaceGlobal, Constraint);
 			}
 			else
@@ -185,7 +206,7 @@ void FCompensationEvaluator::ComputeLocalTransforms(
 				{
 					SpaceGlobal = LastConstraint->GetParentGlobalTransform();
 					TOptional<FTransform> Relative =
-						FTransformConstraintUtils::GetConstraintsRelativeTransform(ConstraintsMinusThis, ChildLocal, ChildGlobal);
+						UE::TransformConstraintUtil::GetConstraintsRelativeTransform(ConstraintsMinusThis, ChildLocal, ChildGlobal);
 					if (Relative)
 					{
 						ChildLocal = *Relative;
@@ -202,12 +223,12 @@ void FCompensationEvaluator::ComputeLocalTransforms(
 		}
 	}
 	//get back to where we are at, should also make sure things are active
-	InSequencer->ForceEvaluate();
+	Sequencer->ForceEvaluate();
 }
 
-void FCompensationEvaluator::ComputeLocalTransformsForBaking(UWorld* InWorld, const TSharedPtr<ISequencer>& InSequencer, const TArray<FFrameNumber>& InFrames)
+void FCompensationEvaluator::ComputeLocalTransformsForBaking(UWorld* InWorld, const FEvalParameters& InEvalParams)
 {
-	if (InFrames.IsEmpty())
+	if (!InEvalParams.IsValid())
 	{
 		return;
 	}
@@ -229,17 +250,19 @@ void FCompensationEvaluator::ComputeLocalTransformsForBaking(UWorld* InWorld, co
 	auto GetLastActiveConstraint = [ConstraintsMinusThis]()
 	{
 		// find last active constraint in the list that is different than the one we want to compensate for
-		const int32 LastActiveIndex = FTransformConstraintUtils::GetLastActiveConstraintIndex(ConstraintsMinusThis);
+		const int32 LastActiveIndex = UE::TransformConstraintUtil::GetLastActiveConstraintIndex(ConstraintsMinusThis);
 
 		// if found, return its parent global transform
 		return LastActiveIndex > INDEX_NONE ? Cast<UTickableTransformConstraint>(ConstraintsMinusThis[LastActiveIndex]) : nullptr;
 	};
 
-	UMovieScene* MovieScene = InSequencer->GetFocusedMovieSceneSequence()->GetMovieScene();
+	ISequencer* Sequencer = InEvalParams.Sequencer;
+	UMovieScene* MovieScene = Sequencer->GetFocusedMovieSceneSequence()->GetMovieScene();
 	const FFrameRate TickResolution = MovieScene->GetTickResolution();
-	const EMovieScenePlayerStatus::Type PlaybackStatus = InSequencer->GetPlaybackStatus();
+	const EMovieScenePlayerStatus::Type PlaybackStatus = Sequencer->GetPlaybackStatus();
 
-	const int32 NumFrames = InFrames.Num();
+	const TConstArrayView<FFrameNumber> Frames(InEvalParams.Frames);
+	const int32 NumFrames = Frames.Num();
 
 	ChildLocals.SetNum(NumFrames);
 	ChildGlobals.SetNum(NumFrames);
@@ -261,11 +284,11 @@ void FCompensationEvaluator::ComputeLocalTransformsForBaking(UWorld* InWorld, co
 			BakeHelper->StartBaking(MovieScene);
 		}
 	}
-	FMovieSceneInverseSequenceTransform LocalToRootTransform = InSequencer->GetFocusedMovieSceneSequenceTransform().Inverse();
+	FMovieSceneInverseSequenceTransform LocalToRootTransform = Sequencer->GetFocusedMovieSceneSequenceTransform().Inverse();
 
 	for (int32 Index = 0; Index < NumFrames; ++Index)
 	{
-		TOptional<FFrameTime> RootTime = LocalToRootTransform.TryTransformTime(InFrames[Index]);
+		TOptional<FFrameTime> RootTime = LocalToRootTransform.TryTransformTime(Frames[Index]);
 		if (!RootTime)
 		{
 			continue;
@@ -284,7 +307,7 @@ void FCompensationEvaluator::ComputeLocalTransformsForBaking(UWorld* InWorld, co
 				BakeHelper->PreEvaluation(MovieScene, FrameNumber);
 			}
 		}
-		InSequencer->GetEvaluationTemplate().EvaluateSynchronousBlocking(Context);
+		Sequencer->GetEvaluationTemplate().EvaluateSynchronousBlocking(Context);
 
 		// evaluate constraints
 		for (const TWeakObjectPtr<UTickableConstraint>& InConstraint : AllConstraints)
@@ -319,7 +342,7 @@ void FCompensationEvaluator::ComputeLocalTransformsForBaking(UWorld* InWorld, co
 		{
 			SpaceGlobal = LastConstraint->GetParentGlobalTransform();
 			TOptional<FTransform> Relative =
-				FTransformConstraintUtils::GetConstraintsRelativeTransform(ConstraintsMinusThis, ChildLocal, ChildGlobal);
+				UE::TransformConstraintUtil::GetConstraintsRelativeTransform(ConstraintsMinusThis, ChildLocal, ChildGlobal);
 			if (Relative)
 			{
 				ChildLocal = *Relative;
@@ -339,15 +362,12 @@ void FCompensationEvaluator::ComputeLocalTransformsForBaking(UWorld* InWorld, co
 	{
 		// the handle might not be valid after baking due to spawnables or baking out of the sequence boundaries
 		// so force sequencer evaluation to make sure we're back to normal
-		InSequencer->ForceEvaluate();
+		Sequencer->ForceEvaluate();
 	}
 }
-void FCompensationEvaluator::ComputeLocalTransformsBeforeDeletion(
-	UWorld* InWorld,
-	const TSharedPtr<ISequencer>& InSequencer,
-	const TArray<FFrameNumber>& InFrames)
+void FCompensationEvaluator::ComputeLocalTransformsBeforeDeletion(UWorld* InWorld, const FEvalParameters& InEvalParams)
 {
-	if (InFrames.IsEmpty())
+	if (!InEvalParams.IsValid())
 	{
 		return;
 	}
@@ -364,7 +384,7 @@ void FCompensationEvaluator::ComputeLocalTransformsBeforeDeletion(
 	auto GetLastActiveConstraint = [this, ConstraintsMinusThis]()
 	{
 		// find last active constraint in the list that is different than the on we want to compensate for
-		const int32 LastActiveIndex = FTransformConstraintUtils::GetLastActiveConstraintIndex(ConstraintsMinusThis);
+		const int32 LastActiveIndex = UE::TransformConstraintUtil::GetLastActiveConstraintIndex(ConstraintsMinusThis);
 
 		// if found, return its parent global transform
 		return LastActiveIndex > INDEX_NONE ? Cast<UTickableTransformConstraint>(ConstraintsMinusThis[LastActiveIndex]) : nullptr;
@@ -374,16 +394,22 @@ void FCompensationEvaluator::ComputeLocalTransformsBeforeDeletion(
 	const FConstraintsManagerController& Controller = FConstraintsManagerController::Get(InWorld);
 	static constexpr bool bSorted = true;
 	const TArray<ConstraintPtr> AllConstraints = Controller.GetAllConstraints(bSorted);
-	
-	UMovieScene* MovieScene = InSequencer->GetFocusedMovieSceneSequence()->GetMovieScene();
-	const FFrameRate TickResolution = MovieScene->GetTickResolution();
-	const EMovieScenePlayerStatus::Type PlaybackStatus = InSequencer->GetPlaybackStatus();
 
-	const int32 NumFrames = InFrames.Num();
+	ISequencer* Sequencer = InEvalParams.Sequencer;
+	UMovieScene* MovieScene = Sequencer->GetFocusedMovieSceneSequence()->GetMovieScene();
+	const FFrameRate TickResolution = MovieScene->GetTickResolution();
+	const EMovieScenePlayerStatus::Type PlaybackStatus = Sequencer->GetPlaybackStatus();
+
+	const TConstArrayView<FFrameNumber> Frames(InEvalParams.Frames);
+	const int32 NumFrames = Frames.Num();
 
 	ChildLocals.SetNum(NumFrames);
 	ChildGlobals.SetNum(NumFrames);
 	SpaceGlobals.SetNum(NumFrames);
+
+	// avoid transacting when evaluating sequencer
+	TGuardValue<ITransaction*> TransactionGuard(GUndo, nullptr);
+	
 	const TArray<IMovieSceneToolsAnimationBakeHelper*>& BakeHelpers = FMovieSceneToolsModule::Get().GetAnimationBakeHelpers();
 	for (IMovieSceneToolsAnimationBakeHelper* BakeHelper : BakeHelpers)
 	{
@@ -392,11 +418,11 @@ void FCompensationEvaluator::ComputeLocalTransformsBeforeDeletion(
 			BakeHelper->StartBaking(MovieScene);
 		}
 	}
-	FMovieSceneInverseSequenceTransform LocalToRootTransform = InSequencer->GetFocusedMovieSceneSequenceTransform().Inverse();
+	FMovieSceneInverseSequenceTransform LocalToRootTransform = Sequencer->GetFocusedMovieSceneSequenceTransform().Inverse();
 
 	for (int32 Index = 0; Index < NumFrames; ++Index)
 	{
-		TOptional<FFrameTime> RootTime = LocalToRootTransform.TryTransformTime(InFrames[Index]);
+		TOptional<FFrameTime> RootTime = LocalToRootTransform.TryTransformTime(Frames[Index]);
 		if (!RootTime)
 		{
 			continue;
@@ -415,7 +441,7 @@ void FCompensationEvaluator::ComputeLocalTransformsBeforeDeletion(
 				BakeHelper->PreEvaluation(MovieScene, FrameNumber);
 			}
 		}
-		InSequencer->GetEvaluationTemplate().EvaluateSynchronousBlocking(Context);
+		Sequencer->GetEvaluationTemplate().EvaluateSynchronousBlocking(Context);
 
 		// evaluate constraints
 		for (const TWeakObjectPtr<UTickableConstraint>& InConstraint : AllConstraints)
@@ -449,7 +475,7 @@ void FCompensationEvaluator::ComputeLocalTransformsBeforeDeletion(
 		{
 			SpaceGlobal = LastConstraint->GetParentGlobalTransform();
 			TOptional<FTransform> Relative =
-				FTransformConstraintUtils::GetConstraintsRelativeTransform(Constraints, ChildLocal, ChildGlobal);
+				UE::TransformConstraintUtil::GetConstraintsRelativeTransform(Constraints, ChildLocal, ChildGlobal);
 			if(Relative)
 			{
 				ChildLocal = *Relative;
@@ -478,7 +504,7 @@ void FCompensationEvaluator::ComputeCompensation(UWorld* InWorld, const TSharedP
 	auto GetLastActiveConstraint = [this, Constraints]()
 	{
 		// find last active constraint in the list that is different than the on we want to compensate for
-		const int32 LastActiveIndex = FTransformConstraintUtils::GetLastActiveConstraintIndex(Constraints);
+		const int32 LastActiveIndex = UE::TransformConstraintUtil::GetLastActiveConstraintIndex(Constraints);
 
 		// if found, return its parent global transform
 		return LastActiveIndex > INDEX_NONE ? Cast<UTickableTransformConstraint>(Constraints[LastActiveIndex]) : nullptr;
@@ -488,6 +514,9 @@ void FCompensationEvaluator::ComputeCompensation(UWorld* InWorld, const TSharedP
 	const FConstraintsManagerController& Controller = FConstraintsManagerController::Get(InWorld);
 	static constexpr bool bSorted = true;
 	const TArray<ConstraintPtr> AllConstraints = Controller.GetAllConstraints(bSorted);
+
+	// avoid transacting when evaluating sequencer
+	TGuardValue<ITransaction*> TransactionGuard(GUndo, nullptr);
 	
 	UMovieScene* MovieScene = InSequencer->GetFocusedMovieSceneSequence()->GetMovieScene();
 	const TArray<IMovieSceneToolsAnimationBakeHelper*>& BakeHelpers = FMovieSceneToolsModule::Get().GetAnimationBakeHelpers();
@@ -577,7 +606,7 @@ void FCompensationEvaluator::ComputeCompensation(UWorld* InWorld, const TSharedP
 	{
 		SpaceGlobals[0] = LastConstraint->GetParentGlobalTransform();
 		TOptional<FTransform> Relative =
-			FTransformConstraintUtils::GetConstraintsRelativeTransform(Constraints, ChildLocals[0], ChildGlobals[0]);
+			UE::TransformConstraintUtil::GetConstraintsRelativeTransform(Constraints, ChildLocals[0], ChildGlobals[0]);
 		if(Relative)
 		{
 			ChildLocals[0] = *Relative;
@@ -594,9 +623,9 @@ void FCompensationEvaluator::ComputeCompensation(UWorld* InWorld, const TSharedP
 	}
 }
 
-void FCompensationEvaluator::CacheTransforms(UWorld* InWorld, const TSharedPtr<ISequencer>& InSequencer, const TArray<FFrameNumber>& InTime)
+void FCompensationEvaluator::CacheTransforms(UWorld* InWorld, const FEvalParameters& InEvalParams)
 {
-	if (InTime.IsEmpty())
+	if (!InEvalParams.IsValid())
 	{
 		return;
 	}
@@ -608,11 +637,13 @@ void FCompensationEvaluator::CacheTransforms(UWorld* InWorld, const TSharedPtr<I
 	static constexpr bool bSorted = true;
 	const TArray<ConstraintPtr> AllConstraints = Controller.GetAllConstraints(bSorted);
 
-	UMovieScene* MovieScene = InSequencer->GetFocusedMovieSceneSequence()->GetMovieScene();
-	const FFrameRate TickResolution = InSequencer->GetRootMovieSceneSequence()->GetMovieScene()->GetTickResolution();
-	const EMovieScenePlayerStatus::Type PlaybackStatus = InSequencer->GetPlaybackStatus();
+	ISequencer* Sequencer = InEvalParams.Sequencer;
+	UMovieScene* MovieScene = Sequencer->GetFocusedMovieSceneSequence()->GetMovieScene();
+	const FFrameRate TickResolution = Sequencer->GetRootMovieSceneSequence()->GetMovieScene()->GetTickResolution();
+	const EMovieScenePlayerStatus::Type PlaybackStatus = Sequencer->GetPlaybackStatus();
 
-	const int32 NumFrames = InTime.Num();
+	const TConstArrayView<FFrameNumber> Frames(InEvalParams.Frames);
+	const int32 NumFrames = Frames.Num();
 
 	ChildLocals.SetNum(NumFrames);
 	ChildGlobals.SetNum(NumFrames);
@@ -620,7 +651,7 @@ void FCompensationEvaluator::CacheTransforms(UWorld* InWorld, const TSharedPtr<I
 
 	const TArray<IMovieSceneToolsAnimationBakeHelper*>& BakeHelpers = FMovieSceneToolsModule::Get().GetAnimationBakeHelpers();
 
-	FMovieSceneInverseSequenceTransform LocalToRootTransform = InSequencer->GetFocusedMovieSceneSequenceTransform().Inverse();
+	FMovieSceneInverseSequenceTransform LocalToRootTransform = Sequencer->GetFocusedMovieSceneSequenceTransform().Inverse();
 
 	auto EvaluateAt = [&](FFrameNumber InFrame)
 	{
@@ -640,7 +671,7 @@ void FCompensationEvaluator::CacheTransforms(UWorld* InWorld, const TSharedPtr<I
 				BakeHelper->PreEvaluation(MovieScene, InFrame);
 			}
 		}
-		InSequencer->GetEvaluationTemplate().EvaluateSynchronousBlocking(Context);
+		Sequencer->GetEvaluationTemplate().EvaluateSynchronousBlocking(Context);
 
 		// evaluate constraints
 		for (const TWeakObjectPtr<UTickableConstraint>& InConstraint : AllConstraints)
@@ -660,6 +691,9 @@ void FCompensationEvaluator::CacheTransforms(UWorld* InWorld, const TSharedPtr<I
 		}
 	};
 
+	// avoid transacting when evaluating sequencer
+	TGuardValue<ITransaction*> TransactionGuard(GUndo, nullptr);
+	
 	for (IMovieSceneToolsAnimationBakeHelper* BakeHelper : BakeHelpers)
 	{
 		if (BakeHelper)
@@ -671,7 +705,7 @@ void FCompensationEvaluator::CacheTransforms(UWorld* InWorld, const TSharedPtr<I
 	for (int32 Index = 0; Index < NumFrames; ++Index)
 	{
 		// evaluate animation
-		EvaluateAt(InTime[Index]);
+		EvaluateAt(Frames[Index]);
 
 		// store transforms        	
 		ChildLocals[Index] = Handle->GetLocalTransform();
@@ -713,7 +747,7 @@ void FCompensationEvaluator::ComputeCurrentTransforms(UWorld* InWorld)
 	auto GetLastActiveConstraint = [Constraints]()
 	{
 		// find last active constraint in the list that is different than the one we want to compensate for
-		const int32 LastActiveIndex = FTransformConstraintUtils::GetLastActiveConstraintIndex(Constraints);
+		const int32 LastActiveIndex = UE::TransformConstraintUtil::GetLastActiveConstraintIndex(Constraints);
 
 		// if found, return its parent global transform
 		return LastActiveIndex > INDEX_NONE ? Cast<UTickableTransformConstraint>(Constraints[LastActiveIndex]) : nullptr;
@@ -723,7 +757,7 @@ void FCompensationEvaluator::ComputeCurrentTransforms(UWorld* InWorld)
 	{
 		SpaceGlobals[0] = LastConstraint->GetParentGlobalTransform();
 		TOptional<FTransform> Relative =
-			FTransformConstraintUtils::GetConstraintsRelativeTransform(Constraints, ChildLocals[0], ChildGlobals[0]);
+			UE::TransformConstraintUtil::GetConstraintsRelativeTransform(Constraints, ChildLocals[0], ChildGlobals[0]);
 		if (Relative)
 		{
 			ChildLocals[0] = *Relative;
@@ -789,17 +823,18 @@ void FMovieSceneConstraintChannelHelper::HandleConstraintRemoved(
 		TArray<FFrameNumber> FramesToCompensate;
 		if (FloatTransformChannels.Num() > 0)
 		{
-			FMovieSceneConstraintChannelHelper::GetFramesWithinActiveState(*InConstraintChannel, FloatTransformChannels, FramesToCompensate);
+			GetFramesWithinActiveState(*InConstraintChannel, FloatTransformChannels, FramesToCompensate);
 		}
 		else
 		{
-			FMovieSceneConstraintChannelHelper::GetFramesWithinActiveState(*InConstraintChannel, DoubleTransformChannels, FramesToCompensate);
+			GetFramesWithinActiveState(*InConstraintChannel, DoubleTransformChannels, FramesToCompensate);
 		}
 		// do the compensation
 		UWorld* World = GCurrentLevelEditingViewportClient ? GCurrentLevelEditingViewportClient->GetWorld() : nullptr;
 
 		FCompensationEvaluator Evaluator(Constraint);
-		Evaluator.ComputeLocalTransformsBeforeDeletion(World, InSequencer, FramesToCompensate);
+		const FCompensationEvaluator::FEvalParameters EvalParams(InSequencer, FramesToCompensate);
+		Evaluator.ComputeLocalTransformsBeforeDeletion(World, EvalParams);
 		const TArray<FTransform>& ChildLocals = Evaluator.ChildLocals;
 
 		const EMovieSceneTransformChannel ChannelsToKey = Constraint->GetChannelsToKey();
@@ -807,6 +842,44 @@ void FMovieSceneConstraintChannelHelper::HandleConstraintRemoved(
 
 		ControlHandle->AddTransformKeys(FramesToCompensate,
 			ChildLocals, ChannelsToKey, TickResolution, InSection);
+
+		// clean double keys
+		if (IMovieSceneConstrainedSection* Section = Cast<IMovieSceneConstrainedSection>(InSection))
+		{
+			// get constraints acting on the same child that is different that InConstraint
+			const TArray<FConstraintAndActiveChannel>& ConstraintChannels = Section->GetConstraintsChannels();
+			const TArray<FConstraintAndActiveChannel> OtherConstraints = ConstraintChannels.FilterByPredicate([Constraint](const FConstraintAndActiveChannel& Channel)
+			{
+				if (const UTickableTransformConstraint* TransformConstraint = Cast< UTickableTransformConstraint>(Channel.GetConstraint()))
+				{
+					return TransformConstraint->GetTargetHash() == Constraint->GetTargetHash() && TransformConstraint != Constraint;
+				}
+				return false;
+			});
+
+			// disable extra compensation when removing keys
+			if (OtherConstraints.IsEmpty())
+			{
+				// this was the only constraint so we can remove its double keys
+				const EMovieSceneKeyInterpolation KeyType = InSequencer->GetKeyInterpolation();
+				for (const FFrameNumber& Time: Times)
+				{
+					const FFrameNumber TimeMinusOne = Time - 1;
+					if (FloatTransformChannels.Num() > 0)
+					{
+						DeleteTransformKeys(FloatTransformChannels, TimeMinusOne);
+						//we also set the tangent at the break to the default type
+						ChangeKeyInterpolation(FloatTransformChannels, Time, KeyType);
+					}
+					else if (DoubleTransformChannels.Num() > 0)
+					{
+						DeleteTransformKeys(DoubleTransformChannels, TimeMinusOne);
+						//we also set the tangent at the break to the default type
+						ChangeKeyInterpolation(DoubleTransformChannels, Time, KeyType);
+					}
+				}
+			}
+		}
 	}
 }
 
@@ -817,7 +890,7 @@ void FMovieSceneConstraintChannelHelper::HandleConstraintKeyDeleted(
 	UMovieSceneSection* InSection,
 	const FFrameNumber& InTime)
 {
-	if (bDoNotCompensate)
+	if (bDoNotCompensate == true || IsInGameThread() == false) //this may happen in an non game thread via a parallel for when we are deleting many channels
 	{
 		return;
 	}
@@ -826,6 +899,7 @@ void FMovieSceneConstraintChannelHelper::HandleConstraintKeyDeleted(
 	{
 		return;
 	}
+
 	
 	const FFrameNumber TimeMinusOne(InTime - 1);
 
@@ -861,9 +935,11 @@ void FMovieSceneConstraintChannelHelper::HandleConstraintKeyDeleted(
 			GetFramesAfter(*InConstraintChannel,  InTime, DoubleTransformChannels, FramesToCompensate);
 		}
 		// do the compensation
-		FCompensationEvaluator Evaluator(InConstraint);
 		UWorld* World = GCurrentLevelEditingViewportClient ? GCurrentLevelEditingViewportClient->GetWorld() : nullptr;
-		Evaluator.ComputeLocalTransforms(World, InSequencer, FramesToCompensate, PreviousValue);
+		FCompensationEvaluator Evaluator(InConstraint);
+        FCompensationEvaluator::FEvalParameters EvalParams(InSequencer, FramesToCompensate);
+        EvalParams.bToActive = PreviousValue;
+		Evaluator.ComputeLocalTransforms(World, EvalParams);
 		TArray<FTransform>& ChildLocals = Evaluator.ChildLocals;
 		//turn off constraint, if we delete the key it may not evaluate to false
 		InConstraint->SetActive(false);
@@ -929,6 +1005,64 @@ void FMovieSceneConstraintChannelHelper::HandleConstraintKeyMoved(
 
 }
 
+namespace UE::Constraints::Private
+{
+
+void ShowSpawnableWarning(const FText& InNotification)
+{
+	// output log notification
+	UE_LOG(LogTemp, Warning, TEXT("%s"), *InNotification.ToString());
+
+	// editor notification
+	FNotificationInfo Info(InNotification);
+	Info.Image = FAppStyle::GetBrush(TEXT("MessageLog.Warning"));
+	Info.ExpireDuration = 5.0f;
+
+	FSlateNotificationManager::Get().AddNotification(Info);
+}
+	
+static void ShowSpawnableDiscrepancyWarning(
+	const TObjectPtr<UTransformableHandle>& InSpawnableHandle, const TObjectPtr<UTransformableHandle>& InNonSpawnableHandle)
+{
+	if (!IsValid(InSpawnableHandle) || !IsValid(InNonSpawnableHandle))
+	{
+		return;
+	}
+
+	FFormatNamedArguments Args;
+	Args.Add(TEXT("Spawnable"), FText::FromString(InSpawnableHandle->GetLabel()));
+	Args.Add(TEXT("NonSpawnable"), FText::FromString(InNonSpawnableHandle->GetLabel()));
+
+	const FText Notification = FText::Format(
+		NSLOCTEXT("FMovieSceneConstraintChannelHelper", "ChildParentSpawnableDiscrepancy",
+		"Object '{Spawnable}' is spawnable whereas '{NonSpawnable}' is not.\n"
+		"Consider making '{NonSpawnable}' spawnable to avoid a future undefined state of this constraint."), Args);
+
+	ShowSpawnableWarning(Notification);
+}
+
+static void ShowNonSpawnableWarning(
+	const TObjectPtr<UTransformableHandle>& InNonSpawnableHandle0, const TObjectPtr<UTransformableHandle>& InNonSpawnableHandle1)
+{
+	if (!IsValid(InNonSpawnableHandle0) || !IsValid(InNonSpawnableHandle1))
+	{
+		return;
+	}
+
+	FFormatNamedArguments Args;
+	Args.Add(TEXT("NonSpawnable0"), FText::FromString(InNonSpawnableHandle0->GetLabel()));
+	Args.Add(TEXT("NonSpawnable1"), FText::FromString(InNonSpawnableHandle1->GetLabel()));
+
+	const FText Notification = FText::Format(
+		NSLOCTEXT("FMovieSceneConstraintChannelHelper", "ChildParentNonSpawnable",
+		"Objects '{NonSpawnable0}' and '{NonSpawnable1}' are not spawnable.\n"
+		"Consider making them spawnable if you want them, as well as this constraint, to be fully integrated to your level sequence."), Args);
+
+	ShowSpawnableWarning(Notification);
+}
+	
+}
+
 bool FMovieSceneConstraintChannelHelper::AddConstraintToSequencer(
 	const TSharedPtr<ISequencer>& InSequencer,
 	UTickableTransformConstraint* InConstraint)
@@ -944,6 +1078,9 @@ bool FMovieSceneConstraintChannelHelper::AddConstraintToSequencer(
 		return false;
 	}
 
+	const bool bIsChildSpawnable = IsHandleSpawnable(InSequencer, InConstraint->ChildTRSHandle);
+	const bool bIsParentSpawnable = IsHandleSpawnable(InSequencer, InConstraint->ParentTRSHandle);
+
 	// create bindings before smart keying so added to spawn copies
 	CreateBindingIDForHandle(InSequencer, InConstraint->ChildTRSHandle);
 	CreateBindingIDForHandle(InSequencer, InConstraint->ParentTRSHandle);
@@ -953,6 +1090,24 @@ bool FMovieSceneConstraintChannelHelper::AddConstraintToSequencer(
 	if (IsOuterASection)
 	{
 		return true;
+	}
+
+	// notify of spawnable discrepancy 
+	if (bIsChildSpawnable != bIsParentSpawnable)
+	{
+		const TObjectPtr<UTransformableHandle>& SpawnableHandle = bIsChildSpawnable ? InConstraint->ChildTRSHandle : InConstraint->ParentTRSHandle;
+		const TObjectPtr<UTransformableHandle>& NonSpawnableHandle = bIsChildSpawnable ?  InConstraint->ParentTRSHandle : InConstraint->ChildTRSHandle;
+
+		UE::Constraints::Private::ShowSpawnableDiscrepancyWarning(SpawnableHandle, NonSpawnableHandle);
+	}
+	else if (!bIsChildSpawnable && !bIsParentSpawnable)
+	{
+		const FMovieSceneObjectBindingID& ChildBindingID = InConstraint->ChildTRSHandle->ConstraintBindingID;
+		const FMovieSceneObjectBindingID& ParentBindingID = InConstraint->ParentTRSHandle->ConstraintBindingID;
+		if (ChildBindingID.IsValid() && ParentBindingID.IsValid())
+		{
+			UE::Constraints::Private::ShowNonSpawnableWarning(InConstraint->ChildTRSHandle, InConstraint->ParentTRSHandle);
+		}
 	}
 
 	const FFrameRate TickResolution = InSequencer->GetFocusedTickResolution();
@@ -1266,6 +1421,24 @@ ITransformConstraintChannelInterface* FMovieSceneConstraintChannelHelper::GetHan
 	return InterfaceRegistry.FindConstraintChannelInterface(InHandle->GetClass());
 }
 
+bool FMovieSceneConstraintChannelHelper::IsHandleSpawnable(const TSharedPtr<ISequencer>& InSequencer, const UTransformableHandle* InHandle)
+{
+	if (!InHandle || !InSequencer.IsValid())
+	{
+		return false;
+	}
+	
+	if (USceneComponent* SceneComponent = Cast<USceneComponent>(InHandle->GetTarget().Get()))
+	{
+		if (AActor* Actor = SceneComponent->GetTypedOuter<AActor>())
+		{
+			const TOptional<FMovieSceneSpawnableAnnotation> Spawnable = FMovieSceneSpawnableAnnotation::Find(Actor);
+			return Spawnable.IsSet();
+		}
+	}
+
+	return false;
+}
 
 void FMovieSceneConstraintChannelHelper::CreateBindingIDForHandle(const TSharedPtr<ISequencer>& InSequencer, UTransformableHandle* InHandle)
 {
@@ -1398,8 +1571,9 @@ void FMovieSceneConstraintChannelHelper::CompensateScale(
 	InSection->Modify();
 	
 	FCompensationEvaluator Evaluator(InParentConstraint);
+	const FCompensationEvaluator::FEvalParameters EvalParams(InSequencer, ActiveTimes);
 	UWorld* World = GCurrentLevelEditingViewportClient ? GCurrentLevelEditingViewportClient->GetWorld() : nullptr;
-	Evaluator.CacheTransforms(World, InSequencer, ActiveTimes);
+	Evaluator.CacheTransforms(World, EvalParams);
 
 	TArray<FTransform>& ChildLocals = Evaluator.ChildLocals;
 	const TArray<FTransform>& ChildGlobals = Evaluator.ChildGlobals;

@@ -681,6 +681,18 @@ void WriteTextFormatToBuffer(FString& Buffer, const FString& TokenMarker, const 
 ///////////////////////////////////////
 // FTextHistory
 
+uint16 FTextHistory::GetGlobalHistoryRevision() const
+{
+	UE::TScopeLock _(Mutex);
+	return GlobalRevision;
+}
+
+uint16 FTextHistory::GetLocalHistoryRevision() const
+{
+	UE::TScopeLock _(Mutex);
+	return LocalRevision;
+}
+
 void FTextHistory::UpdateDisplayStringIfOutOfDate()
 {
 	if (CanUpdateDisplayString())
@@ -688,6 +700,9 @@ void FTextHistory::UpdateDisplayStringIfOutOfDate()
 		uint16 CurrentGlobalRevision = 0;
 		uint16 CurrentLocalRevision = 0;
 		FTextLocalizationManager::Get().GetTextRevisions(GetTextId(), CurrentGlobalRevision, CurrentLocalRevision);
+
+		// GlobalRevision and LocalRevision can be updated by concurrent threads!
+		UE::TScopeLock _(Mutex);
 
 		if (GlobalRevision != CurrentGlobalRevision || LocalRevision != CurrentLocalRevision)
 		{
@@ -701,13 +716,21 @@ void FTextHistory::UpdateDisplayStringIfOutOfDate()
 
 void FTextHistory::MarkDisplayStringOutOfDate()
 {
+	// GlobalRevision and LocalRevision can be updated by concurrent threads!
+	UE::TScopeLock _(Mutex);
+
 	GlobalRevision = 0;
 	LocalRevision = 0;
 }
 
 void FTextHistory::MarkDisplayStringUpToDate()
 {
-	if (CanUpdateDisplayString())
+	const bool bCanUpdate = CanUpdateDisplayString();
+
+	// GlobalRevision and LocalRevision can be updated by concurrent threads!
+	UE::TScopeLock _(Mutex);
+
+	if (bCanUpdate)
 	{
 		FTextLocalizationManager::Get().GetTextRevisions(GetTextId(), GlobalRevision, LocalRevision);
 	}
@@ -849,6 +872,14 @@ void FTextHistory_Base::Serialize(FStructuredArchive::FRecord Record)
 			if (GIsEditor && Key.IsEmpty() && (BaseArchive.IsPersistent() && !BaseArchive.HasAnyPortFlags(PPF_Duplicate)))
 			{
 				Key = FGuid::NewGuid().ToString();
+			}
+
+			// If the ID changed, and this is a persistent archive with a linker (meaning we're saving a package to disk), then apply the updated ID to the in-memory state
+			if (GIsEditor && BaseArchive.IsPersistent() && BaseArchive.GetLinker() && (TextId.GetNamespace() != Namespace || TextId.GetKey() != Key))
+			{
+				TextId = FTextId(Namespace, Key);
+				LocalizedString.Reset();
+				MarkDisplayStringOutOfDate();
 			}
 #endif // WITH_EDITOR
 		}
@@ -2537,8 +2568,8 @@ void FTextHistory_StringTableEntry::FStringTableReferenceData::Initialize(FName 
 
 bool FTextHistory_StringTableEntry::FStringTableReferenceData::IsIdentical(const FStringTableReferenceData& Other) const
 {
-	FScopeLock ScopeLock(&DataCS);
-	FScopeLock OtherScopeLock(&Other.DataCS);
+	UE::TScopeLock ScopeLock(DataCS);
+	UE::TScopeLock OtherScopeLock(Other.DataCS);
 
 	return TableId == Other.TableId
 		&& Key == Other.Key;
@@ -2546,19 +2577,19 @@ bool FTextHistory_StringTableEntry::FStringTableReferenceData::IsIdentical(const
 
 FName FTextHistory_StringTableEntry::FStringTableReferenceData::GetTableId() const
 {
-	FScopeLock ScopeLock(&DataCS);
+	UE::TScopeLock ScopeLock(DataCS);
 	return TableId;
 }
 
 FTextKey FTextHistory_StringTableEntry::FStringTableReferenceData::GetKey() const
 {
-	FScopeLock ScopeLock(&DataCS);
+	UE::TScopeLock ScopeLock(DataCS);
 	return Key;
 }
 
 void FTextHistory_StringTableEntry::FStringTableReferenceData::GetTableIdAndKey(FName& OutTableId, FTextKey& OutKey) const
 {
-	FScopeLock ScopeLock(&DataCS);
+	UE::TScopeLock ScopeLock(DataCS);
 	OutTableId = TableId;
 	OutKey = Key;
 }
@@ -2576,7 +2607,7 @@ void FTextHistory_StringTableEntry::FStringTableReferenceData::CollectStringTabl
 {
 	if (Record.GetUnderlyingArchive().IsObjectReferenceCollector())
 	{
-		FScopeLock ScopeLock(&DataCS);
+		UE::TScopeLock ScopeLock(DataCS);
 
 		const FName OldTableId = TableId;
 		IStringTableEngineBridge::CollectStringTableAssetReferences(TableId, Record.EnterField(TEXT("AssetReferences")));
@@ -2601,7 +2632,7 @@ FStringTableEntryConstPtr FTextHistory_StringTableEntry::FStringTableReferenceDa
 
 	if (!StringTableEntryPin.IsValid() || !StringTableEntryPin->IsOwned())
 	{
-		FScopeLock ScopeLock(&DataCS);
+		UE::TScopeLock ScopeLock(DataCS);
 
 		// Reset for the case it was disowned rather than became null
 		StringTableEntry.Reset();
@@ -2657,7 +2688,7 @@ void FTextHistory_StringTableEntry::FStringTableReferenceData::ConditionalBeginA
 
 	FName TableIdToLoad;
 	{
-		FScopeLock ScopeLock(&DataCS);
+		UE::TScopeLock ScopeLock(DataCS);
 
 		if (LoadingPhase != EStringTableLoadingPhase::PendingLoad)
 		{
@@ -2677,7 +2708,7 @@ void FTextHistory_StringTableEntry::FStringTableReferenceData::ConditionalBeginA
 			return;
 		}
 
-		FScopeLock ScopeLock(&This->DataCS);
+		UE::TScopeLock ScopeLock(This->DataCS);
 		check(This->TableId == InRequestedTableId);
 
 		// If this string table loaded, then update the table ID using the potentially redirected value

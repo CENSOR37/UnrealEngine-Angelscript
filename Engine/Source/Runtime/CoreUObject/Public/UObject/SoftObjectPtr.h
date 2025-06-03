@@ -43,27 +43,39 @@ struct TIsSoftObjectPointerType
  */
 struct FSoftObjectPtr : public TPersistentObjectPtr<FSoftObjectPath>
 {
+private:
+	using Super = TPersistentObjectPtr<FSoftObjectPath>;
+
 public:	
-	FORCEINLINE FSoftObjectPtr() = default;
-	FORCEINLINE FSoftObjectPtr(const FSoftObjectPtr& Other) = default;
-	FORCEINLINE FSoftObjectPtr(FSoftObjectPtr&& Other) = default;
+	[[nodiscard]] FORCEINLINE FSoftObjectPtr() = default;
+	[[nodiscard]] FORCEINLINE FSoftObjectPtr(const FSoftObjectPtr& Other) = default;
+	[[nodiscard]] FORCEINLINE FSoftObjectPtr(FSoftObjectPtr&& Other) = default;
 	FORCEINLINE ~FSoftObjectPtr() = default;
 	FORCEINLINE FSoftObjectPtr& operator=(const FSoftObjectPtr& Other) = default;
 	FORCEINLINE FSoftObjectPtr& operator=(FSoftObjectPtr&& Other) = default;
 
-	explicit FORCEINLINE FSoftObjectPtr(const FSoftObjectPath& ObjectPath)
-		: TPersistentObjectPtr<FSoftObjectPath>(ObjectPath)
+	[[nodiscard]] explicit FORCEINLINE FSoftObjectPtr(const FSoftObjectPath& ObjectPath)
+		: Super(ObjectPath)
 	{
 	}
 
-	explicit FORCEINLINE FSoftObjectPtr(const UObject* Object)
+	[[nodiscard]] explicit FORCEINLINE FSoftObjectPtr(FObjectPtr Object)
 	{
 		(*this)=Object;
 	}
-
-	explicit FORCEINLINE FSoftObjectPtr(TObjectPtr<UObject> Object)
+	[[nodiscard]] explicit FORCEINLINE FSoftObjectPtr(const UObject* Object)
+		: FSoftObjectPtr(FObjectPtr(const_cast<UObject*>(Object)))
 	{
-		(*this)=Object;
+	}
+	template <typename T>
+	[[nodiscard]] explicit FORCEINLINE FSoftObjectPtr(TObjectPtr<T> Object)
+		: FSoftObjectPtr(FObjectPtr(Object))
+	{
+		// This needs to be a template instead of TObjectPtr<const UObject> because C++ does derived-to-base
+		// pointer conversions ('standard conversion sequences') in situations that TSmartPtr<Derived>-to-TSmartPtr<Base>
+		// conversions ('user-defined conversions') doesn't, meaning it won't auto-convert in many real use cases.
+		//
+		// https://en.cppreference.com/w/cpp/language/implicit_conversion
 	}
 
 	/** Synchronously load (if necessary) and return the asset object represented by this asset ptr */
@@ -81,38 +93,38 @@ public:
 	}
 
 	/** Returns the StringObjectPath that is wrapped by this SoftObjectPtr */
-	FORCEINLINE const FSoftObjectPath& ToSoftObjectPath() const
+	[[nodiscard]] FORCEINLINE const FSoftObjectPath& ToSoftObjectPath() const
 	{
 		return GetUniqueID();
 	}
 
 	/** Returns string representation of reference, in form /package/path.assetname */
-	FORCEINLINE FString ToString() const
+	[[nodiscard]] FORCEINLINE FString ToString() const
 	{
 		return ToSoftObjectPath().ToString();
 	}
 
 	/** Returns /package/path string, leaving off the asset name */
-	FORCEINLINE FString GetLongPackageName() const
+	[[nodiscard]] FORCEINLINE FString GetLongPackageName() const
 	{
 		return ToSoftObjectPath().GetLongPackageName();
 	}
 	
 	/** Returns /package/path name, leaving off the asset name */
-	FORCEINLINE FName GetLongPackageFName() const
+	[[nodiscard]] FORCEINLINE FName GetLongPackageFName() const
 	{
 		return ToSoftObjectPath().GetLongPackageFName();
 	}
 
 	/** Returns assetname string, leaving off the /package/path. part */
-	FORCEINLINE FString GetAssetName() const
+	[[nodiscard]] FORCEINLINE FString GetAssetName() const
 	{
 		return ToSoftObjectPath().GetAssetName();
 	}
 
 #if WITH_EDITOR
 	/** Overridden to deal with PIE lookups */
-	FORCEINLINE UObject* Get() const
+	[[nodiscard]] FORCEINLINE UObject* Get() const
 	{
 		if (UE::GetPlayInEditorID() != INDEX_NONE)
 		{
@@ -121,17 +133,32 @@ public:
 			// If this object is pending kill or otherwise invalid, this will return nullptr just like TPersistentObjectPtr<FSoftObjectPath>::Get()
 			return Result.Get();
 		}
-		return TPersistentObjectPtr<FSoftObjectPath>::Get();
+		return Super::Get();
 	}
 #endif
 
 	// Implicit conversion from UObject* via assignment shouldn't really be allowed if the constructor is explicit
 	using TPersistentObjectPtr<FSoftObjectPath>::operator=;
-	FSoftObjectPtr& operator=(TObjectPtr<UObject> Ptr)
+	FSoftObjectPtr& operator=(FObjectPtr Ptr)
 	{
-		// It should be possible to do this without resolving
-		(*this) = Ptr.Get();
+		Super* SuperThis = this;
+		(*SuperThis) = Ptr;
 		return *this;
+	}
+	FORCEINLINE FSoftObjectPtr& operator=(const UObject* Ptr)
+	{
+		return *this = FObjectPtr(const_cast<UObject*>(Ptr));
+	}
+	template <typename T>
+	FORCEINLINE FSoftObjectPtr& operator=(TObjectPtr<T> Ptr)
+	{
+		// This needs to be a template instead of TObjectPtr<const UObject> because C++ does derived-to-base
+		// pointer conversions ('standard conversion sequences') in situations that TSmartPtr<Derived>-to-TSmartPtr<Base>
+		// conversions ('user-defined conversions') doesn't, meaning it won't auto-convert in many real use cases.
+		//
+		// https://en.cppreference.com/w/cpp/language/implicit_conversion
+
+		return *this = FObjectPtr(Ptr);
 	}
 };
 
@@ -151,9 +178,9 @@ struct TSoftObjectPtr
 public:
 	using ElementType = T;
 	
-	FORCEINLINE TSoftObjectPtr() = default;
-	FORCEINLINE TSoftObjectPtr(const TSoftObjectPtr& Other) = default;
-	FORCEINLINE TSoftObjectPtr(TSoftObjectPtr&& Other) = default;
+	[[nodiscard]] FORCEINLINE TSoftObjectPtr() = default;
+	[[nodiscard]] FORCEINLINE TSoftObjectPtr(const TSoftObjectPtr& Other) = default;
+	[[nodiscard]] FORCEINLINE TSoftObjectPtr(TSoftObjectPtr&& Other) = default;
 	FORCEINLINE ~TSoftObjectPtr() = default;
 	FORCEINLINE TSoftObjectPtr& operator=(const TSoftObjectPtr& Other) = default;
 	FORCEINLINE TSoftObjectPtr& operator=(TSoftObjectPtr&& Other) = default;
@@ -163,7 +190,7 @@ public:
 		class U
 		UE_REQUIRES(std::is_convertible_v<U*, T*>)
 	>
-	FORCEINLINE TSoftObjectPtr(const TSoftObjectPtr<U>& Other)
+	[[nodiscard]] FORCEINLINE TSoftObjectPtr(const TSoftObjectPtr<U>& Other)
 		: SoftObjectPtr(Other.SoftObjectPtr)
 	{
 	}
@@ -172,7 +199,7 @@ public:
 		UE_REQUIRES(!std::is_convertible_v<U*, T*>)
 	>
 	UE_SOFTOBJECTPTR_CONVERSION_DEPRECATED(5.5, "Constructing TSoftObjectPtr from an incompatible pointer type has been deprecated.")
-	FORCEINLINE TSoftObjectPtr(const TSoftObjectPtr<U>& Other)
+	[[nodiscard]] FORCEINLINE TSoftObjectPtr(const TSoftObjectPtr<U>& Other)
 		: SoftObjectPtr(Other.SoftObjectPtr)
 	{
 	}
@@ -182,7 +209,7 @@ public:
 		class U
 		UE_REQUIRES(std::is_convertible_v<U*, T*>)
 	>
-	FORCEINLINE TSoftObjectPtr(TSoftObjectPtr<U>&& Other)
+	[[nodiscard]] FORCEINLINE TSoftObjectPtr(TSoftObjectPtr<U>&& Other)
 		: SoftObjectPtr(MoveTemp(Other.SoftObjectPtr))
 	{
 	}
@@ -191,7 +218,7 @@ public:
 		UE_REQUIRES(!std::is_convertible_v<U*, T*>)
 	>
 	UE_SOFTOBJECTPTR_CONVERSION_DEPRECATED(5.5, "Constructing TSoftObjectPtr from an incompatible pointer type has been deprecated.")
-	FORCEINLINE TSoftObjectPtr(TSoftObjectPtr<U>&& Other)
+	[[nodiscard]] FORCEINLINE TSoftObjectPtr(TSoftObjectPtr<U>&& Other)
 		: SoftObjectPtr(MoveTemp(Other.SoftObjectPtr))
 	{
 	}
@@ -201,7 +228,7 @@ public:
 		typename U
 		UE_REQUIRES(std::is_convertible_v<U*, T*>)
 	>
-	FORCEINLINE TSoftObjectPtr(U* Object)
+	[[nodiscard]] FORCEINLINE TSoftObjectPtr(U* Object)
 		: SoftObjectPtr(Object)
 	{
 	}
@@ -210,17 +237,38 @@ public:
 		UE_REQUIRES(!std::is_convertible_v<U*, T*>)
 	>
 	UE_SOFTOBJECTPTR_CONVERSION_DEPRECATED(5.5, "Constructing TSoftObjectPtr from an incompatible pointer type has been deprecated.")
-	FORCEINLINE TSoftObjectPtr(U* Object)
+	[[nodiscard]] FORCEINLINE TSoftObjectPtr(U* Object)
 		: SoftObjectPtr(Object)
 	{
 	}
+
+#if UE_ENABLE_NOTNULL_WRAPPER
+	/** Construct from an object already in memory. Convenience function for implicit initialization from TNotNull pointers. */
+	template <
+		typename U
+		UE_REQUIRES(std::is_convertible_v<U*, T*>)
+	>
+	[[nodiscard]] FORCEINLINE TSoftObjectPtr(TNotNull<U*> Object)
+		: SoftObjectPtr(Object)
+	{
+	}
+	/** Construct from an object already in memory. Convenience function for implicit initialization from TNotNull pointers. */
+	template <
+		typename U
+		UE_REQUIRES(std::is_convertible_v<U*, T*>)
+	>
+	[[nodiscard]] FORCEINLINE TSoftObjectPtr(TNotNull<TObjectPtr<U>> Object)
+		: SoftObjectPtr(static_cast<TObjectPtr<U>>(Object).Get())
+	{
+	}
+#endif
 
 	/** Construct from a TObjectPtr<U> which may or may not be in memory. */
 	template <
 		typename U
 		UE_REQUIRES(std::is_convertible_v<U*, T*>)
 	>
-	FORCEINLINE TSoftObjectPtr(const TObjectPtr<U> Object)
+	[[nodiscard]] FORCEINLINE TSoftObjectPtr(const TObjectPtr<U> Object)
 		: SoftObjectPtr(Object.Get())
 	{
 	}
@@ -229,13 +277,13 @@ public:
 		UE_REQUIRES(!std::is_convertible_v<U*, T*>)
 	>
 	UE_SOFTOBJECTPTR_CONVERSION_DEPRECATED(5.5, "Constructing TSoftObjectPtr from an incompatible pointer type has been deprecated.")
-	FORCEINLINE TSoftObjectPtr(const TObjectPtr<U> Object)
+	[[nodiscard]] FORCEINLINE TSoftObjectPtr(const TObjectPtr<U> Object)
 		: SoftObjectPtr(Object.Get())
 	{
 	}
 
 	/** Construct from a nullptr */
-	FORCEINLINE TSoftObjectPtr(TYPE_OF_NULLPTR)
+	[[nodiscard]] FORCEINLINE TSoftObjectPtr(TYPE_OF_NULLPTR)
 		: SoftObjectPtr(nullptr)
 	{
 	}
@@ -245,7 +293,7 @@ public:
 		typename SoftObjectPathType
 		UE_REQUIRES(std::is_same_v<SoftObjectPathType, FSoftObjectPath>)
 	>
-	explicit FORCEINLINE TSoftObjectPtr(SoftObjectPathType ObjectPath)
+	[[nodiscard]] explicit FORCEINLINE TSoftObjectPtr(SoftObjectPathType ObjectPath)
 		: SoftObjectPtr(MoveTemp(ObjectPath))
 	{
 		// The reason for the strange templated/constrained signature is to prevent this type hole:
@@ -256,7 +304,7 @@ public:
 		// The real fix is to make the FSoftObjectPath(const UObject*) constructor explicit, but that will involve substantially more changes.
 	}
 	UE_SOFTOBJECTPTR_CONVERSION_DEPRECATED(5.5, "Constructing TSoftObjectPtr from an FString has been deprecated - instead, explicitly construct a FSoftObjectPath.")
-	explicit TSoftObjectPtr(const FString& Path)
+	[[nodiscard]] explicit TSoftObjectPtr(const FString& Path)
 		: SoftObjectPtr(FSoftObjectPath(Path))
 	{
 	}
@@ -293,6 +341,29 @@ public:
 		SoftObjectPtr = Object;
 		return *this;
 	}
+
+#if UE_ENABLE_NOTNULL_WRAPPER
+	/** Copy from an object already in memory. Convenience function for implicit assignment from TNotNull pointers. */
+	template <
+		typename U
+		UE_REQUIRES(std::is_convertible_v<U*, T*>)
+	>
+	FORCEINLINE TSoftObjectPtr& operator=(TNotNull<U*> Object)
+	{
+		SoftObjectPtr = Object;
+		return *this;
+	}
+	/** Copy from an object already in memory. Convenience function for implicit assignment from TNotNull pointers. */
+	template <
+		typename U
+		UE_REQUIRES(std::is_convertible_v<U*, T*>)
+	>
+	FORCEINLINE TSoftObjectPtr& operator=(TNotNull<TObjectPtr<U>> Object)
+	{
+		SoftObjectPtr = static_cast<TObjectPtr<U>>(Object).Get();
+		return *this;
+	}
+#endif
 
 	/** Copy from a TObjectPtr<U> which may or may not be in memory. */
 	template <
@@ -377,7 +448,7 @@ public:
 	 *
 	 * @param Other soft pointer to compare to
 	 */
-	FORCEINLINE bool operator==(const TSoftObjectPtr& Rhs) const
+	[[nodiscard]] FORCEINLINE bool operator==(const TSoftObjectPtr& Rhs) const
 	{
 		return SoftObjectPtr == Rhs.SoftObjectPtr;
 	}
@@ -385,7 +456,7 @@ public:
 		typename U
 		UE_REQUIRES(TModels_V<CEqualityComparableWith, T*, U*>)
 	>
-	FORCEINLINE bool operator==(const TSoftObjectPtr<U>& Rhs) const
+	[[nodiscard]] FORCEINLINE bool operator==(const TSoftObjectPtr<U>& Rhs) const
 	{
 		return SoftObjectPtr == Rhs.SoftObjectPtr;
 	}
@@ -394,7 +465,7 @@ public:
 		UE_REQUIRES(!TModels_V<CEqualityComparableWith, T*, U*>)
 	>
 	UE_SOFTOBJECTPTR_CONVERSION_DEPRECATED(5.5, "Comparing TSoftObjectPtrs of incompatible pointer types has been deprecated.")
-	FORCEINLINE bool operator==(const TSoftObjectPtr<U>& Rhs) const
+	[[nodiscard]] FORCEINLINE bool operator==(const TSoftObjectPtr<U>& Rhs) const
 	{
 		return SoftObjectPtr == Rhs.SoftObjectPtr;
 	}
@@ -402,7 +473,7 @@ public:
 		typename U
 		UE_REQUIRES(TModels_V<CEqualityComparableWith, T*, U*>)
 	>
-	FORCEINLINE bool operator==(U* Rhs) const
+	[[nodiscard]] FORCEINLINE bool operator==(U* Rhs) const
 	{
 		return SoftObjectPtr == TSoftObjectPtr<U>(Rhs).SoftObjectPtr;
 	}
@@ -411,11 +482,11 @@ public:
 		UE_REQUIRES(!TModels_V<CEqualityComparableWith, T*, U*>)
 	>
 	UE_SOFTOBJECTPTR_CONVERSION_DEPRECATED(5.5, "Comparing TSoftObjectPtrs of incompatible pointer types has been deprecated.")
-	FORCEINLINE bool operator==(U* Rhs) const
+	[[nodiscard]] FORCEINLINE bool operator==(U* Rhs) const
 	{
 		return SoftObjectPtr == TSoftObjectPtr<U>(Rhs).SoftObjectPtr;
 	}
-	FORCEINLINE bool operator==(TYPE_OF_NULLPTR) const
+	[[nodiscard]] FORCEINLINE bool operator==(TYPE_OF_NULLPTR) const
 	{
 		return SoftObjectPtr == nullptr;
 	}
@@ -425,16 +496,16 @@ public:
 	 *
 	 * @return nullptr if this object is gone or the lazy pointer was null, otherwise a valid UObject pointer
 	 */
-	T* Get() const;
+	[[nodiscard]] T* Get() const;
 
 	/** Dereference the soft pointer */
-	FORCEINLINE T& operator*() const
+	[[nodiscard]] FORCEINLINE T& operator*() const
 	{
 		return *Get();
 	}
 
 	/** Dereference the soft pointer */
-	FORCEINLINE T* operator->() const
+	[[nodiscard]] FORCEINLINE T* operator->() const
 	{
 		return Get();
 	}
@@ -446,12 +517,25 @@ public:
 		return Cast<T>(Asset);
 	}
 
+	/**
+	 * Attempts to asynchronously load the object referenced by this soft pointer.
+	 * This is a wrapper around the LoadAsync function in SoftObjectPath, and the delegate is responsible for validating it loaded the correct type
+	 *
+	 * @param	InCompletionDelegate	Delegate to be invoked when the async load finishes, this will execute on the game thread as soon as the load succeeds or fails
+	 * @param	InOptionalParams		Optional parameters for async loading the asset
+	 * @return Unique ID associated with this load request (the same object or package can be associated with multiple IDs).
+	 */
+	int32 LoadAsync(FLoadSoftObjectPathAsyncDelegate InCompletionDelegate, FLoadAssetAsyncOptionalParams InOptionalParams = FLoadAssetAsyncOptionalParams()) const
+	{
+		return SoftObjectPtr.ToSoftObjectPath().LoadAsync(MoveTemp(InCompletionDelegate), MoveTemp(InOptionalParams));
+	}
+
 	/**  
 	 * Test if this points to a live UObject
 	 *
 	 * @return true if Get() would return a valid non-null pointer
 	 */
-	FORCEINLINE bool IsValid() const
+	[[nodiscard]] FORCEINLINE bool IsValid() const
 	{
 		// This does the runtime type check
 		return Get() != nullptr;
@@ -462,7 +546,7 @@ public:
 	 *
 	 * @return true if this does not point to a real object, but could possibly
 	 */
-	FORCEINLINE bool IsPending() const
+	[[nodiscard]] FORCEINLINE bool IsPending() const
 	{
 		return SoftObjectPtr.IsPending();
 	}
@@ -472,55 +556,55 @@ public:
 	 *
 	 * @return true if this is explicitly pointing to no object
 	 */
-	FORCEINLINE bool IsNull() const
+	[[nodiscard]] FORCEINLINE bool IsNull() const
 	{
 		return SoftObjectPtr.IsNull();
 	}
 
 	/** Returns the StringObjectPath that is wrapped by this SoftObjectPtr */
-	FORCEINLINE const FSoftObjectPath& GetUniqueID() const
+	[[nodiscard]] FORCEINLINE const FSoftObjectPath& GetUniqueID() const
 	{
 		return SoftObjectPtr.GetUniqueID();
 	}
 
 	/** Returns the StringObjectPath that is wrapped by this SoftObjectPtr */
-	FORCEINLINE const FSoftObjectPath& ToSoftObjectPath() const
+	[[nodiscard]] FORCEINLINE const FSoftObjectPath& ToSoftObjectPath() const
 	{
 		return SoftObjectPtr.GetUniqueID();
 	}
 
 	/** Returns string representation of reference, in form /package/path.assetname */
-	FORCEINLINE FString ToString() const
+	[[nodiscard]] FORCEINLINE FString ToString() const
 	{
 		return ToSoftObjectPath().ToString();
 	}
 
 	/** Returns /package/path string, leaving off the asset name */
-	FORCEINLINE FString GetLongPackageName() const
+	[[nodiscard]] FORCEINLINE FString GetLongPackageName() const
 	{
 		return ToSoftObjectPath().GetLongPackageName();
 	}
 	
 	/** Returns /package/path name, leaving off the asset name */
-	FORCEINLINE FName GetLongPackageFName() const
+	[[nodiscard]] FORCEINLINE FName GetLongPackageFName() const
 	{
 		return ToSoftObjectPath().GetLongPackageFName();
 	}
 
 	/** Returns assetname string, leaving off the /package/path part */
-	FORCEINLINE FString GetAssetName() const
+	[[nodiscard]] FORCEINLINE FString GetAssetName() const
 	{
 		return ToSoftObjectPath().GetAssetName();
 	}
 
 	/** Dereference soft pointer to see if it points somewhere valid */
-	FORCEINLINE explicit operator bool() const
+	[[nodiscard]] FORCEINLINE explicit operator bool() const
 	{
 		return IsValid();
 	}
 
 	/** Hash function */
-	FORCEINLINE uint32 GetPtrTypeHash() const
+	[[nodiscard]] FORCEINLINE uint32 GetPtrTypeHash() const
 	{
 		return GetTypeHash(static_cast<const TPersistentObjectPtr<FSoftObjectPath>&>(SoftObjectPtr));
 	}
@@ -543,7 +627,7 @@ template <
 	typename RhsType
 	UE_REQUIRES(TModels_V<CEqualityComparableWith, LhsType*, RhsType*>)
 >
-FORCEINLINE bool operator==(LhsType* Lhs, const TSoftObjectPtr<RhsType>& Rhs)
+[[nodiscard]] FORCEINLINE bool operator==(LhsType* Lhs, const TSoftObjectPtr<RhsType>& Rhs)
 {
 	return Rhs == Lhs;
 }
@@ -553,12 +637,12 @@ template <
 	UE_REQUIRES(!TModels_V<CEqualityComparableWith, LhsType*, RhsType*>)
 >
 UE_SOFTOBJECTPTR_CONVERSION_DEPRECATED(5.5, "Comparing TSoftObjectPtrs of incompatible pointer types has been deprecated.")
-FORCEINLINE bool operator==(LhsType* Lhs, const TSoftObjectPtr<RhsType>& Rhs)
+[[nodiscard]] FORCEINLINE bool operator==(LhsType* Lhs, const TSoftObjectPtr<RhsType>& Rhs)
 {
 	return Rhs == Lhs;
 }
 template <typename RhsType>
-FORCEINLINE bool operator==(TYPE_OF_NULLPTR Lhs, const TSoftObjectPtr<RhsType>& Rhs)
+[[nodiscard]] FORCEINLINE bool operator==(TYPE_OF_NULLPTR Lhs, const TSoftObjectPtr<RhsType>& Rhs)
 {
 	return Rhs == Lhs;
 }
@@ -567,7 +651,7 @@ template <
 	typename RhsType
 	UE_REQUIRES(TModels_V<CEqualityComparableWith, LhsType*, RhsType*>)
 >
-FORCEINLINE bool operator!=(const TSoftObjectPtr<LhsType>& Lhs, const TSoftObjectPtr<RhsType>& Rhs)
+[[nodiscard]] FORCEINLINE bool operator!=(const TSoftObjectPtr<LhsType>& Lhs, const TSoftObjectPtr<RhsType>& Rhs)
 {
 	return !(Lhs == Rhs);
 }
@@ -577,7 +661,7 @@ template <
 	UE_REQUIRES(!TModels_V<CEqualityComparableWith, LhsType*, RhsType*>)
 >
 UE_SOFTOBJECTPTR_CONVERSION_DEPRECATED(5.5, "Comparing TSoftObjectPtrs of incompatible pointer types has been deprecated.")
-FORCEINLINE bool operator!=(const TSoftObjectPtr<LhsType>& Lhs, const TSoftObjectPtr<RhsType>& Rhs)
+[[nodiscard]] FORCEINLINE bool operator!=(const TSoftObjectPtr<LhsType>& Lhs, const TSoftObjectPtr<RhsType>& Rhs)
 {
 	return !(Lhs == Rhs);
 }
@@ -586,7 +670,7 @@ template <
 	typename RhsType
 	UE_REQUIRES(TModels_V<CEqualityComparableWith, LhsType*, RhsType*>)
 >
-FORCEINLINE bool operator!=(const TSoftObjectPtr<LhsType>& Lhs, RhsType* Rhs)
+[[nodiscard]] FORCEINLINE bool operator!=(const TSoftObjectPtr<LhsType>& Lhs, RhsType* Rhs)
 {
 	return !(Lhs == Rhs);
 }
@@ -596,12 +680,12 @@ template <
 	UE_REQUIRES(!TModels_V<CEqualityComparableWith, LhsType*, RhsType*>)
 >
 UE_SOFTOBJECTPTR_CONVERSION_DEPRECATED(5.5, "Comparing TSoftObjectPtrs of incompatible pointer types has been deprecated.")
-FORCEINLINE bool operator!=(const TSoftObjectPtr<LhsType>& Lhs, RhsType* Rhs)
+[[nodiscard]] FORCEINLINE bool operator!=(const TSoftObjectPtr<LhsType>& Lhs, RhsType* Rhs)
 {
 	return !(Lhs == Rhs);
 }
 template <typename LhsType>
-FORCEINLINE bool operator!=(const TSoftObjectPtr<LhsType>& Lhs, TYPE_OF_NULLPTR Rhs)
+[[nodiscard]] FORCEINLINE bool operator!=(const TSoftObjectPtr<LhsType>& Lhs, TYPE_OF_NULLPTR Rhs)
 {
 	return !(Lhs == Rhs);
 }
@@ -610,7 +694,7 @@ template <
 	typename RhsType
 	UE_REQUIRES(TModels_V<CEqualityComparableWith, LhsType*, RhsType*>)
 >
-FORCEINLINE bool operator!=(LhsType* Lhs, const TSoftObjectPtr<RhsType>& Rhs)
+[[nodiscard]] FORCEINLINE bool operator!=(LhsType* Lhs, const TSoftObjectPtr<RhsType>& Rhs)
 {
 	return !(Lhs == Rhs);
 }
@@ -620,12 +704,12 @@ template <
 	UE_REQUIRES(!TModels_V<CEqualityComparableWith, LhsType*, RhsType*>)
 >
 UE_SOFTOBJECTPTR_CONVERSION_DEPRECATED(5.5, "Comparing TSoftObjectPtrs of incompatible pointer types has been deprecated.")
-FORCEINLINE bool operator!=(LhsType* Lhs, const TSoftObjectPtr<RhsType>& Rhs)
+[[nodiscard]] FORCEINLINE bool operator!=(LhsType* Lhs, const TSoftObjectPtr<RhsType>& Rhs)
 {
 	return !(Lhs == Rhs);
 }
 template <typename RhsType>
-FORCEINLINE bool operator!=(TYPE_OF_NULLPTR Lhs, const TSoftObjectPtr<RhsType>& Rhs)
+[[nodiscard]] FORCEINLINE bool operator!=(TYPE_OF_NULLPTR Lhs, const TSoftObjectPtr<RhsType>& Rhs)
 {
 	return !(Lhs == Rhs);
 }
@@ -633,7 +717,7 @@ FORCEINLINE bool operator!=(TYPE_OF_NULLPTR Lhs, const TSoftObjectPtr<RhsType>& 
 
 /** Hash function */
 template<class T>
-FORCEINLINE uint32 GetTypeHash(const TSoftObjectPtr<T>& Ptr)
+[[nodiscard]] FORCEINLINE uint32 GetTypeHash(const TSoftObjectPtr<T>& Ptr)
 {
 	return Ptr.GetPtrTypeHash();
 }
@@ -658,14 +742,14 @@ struct TCallTraits<TSoftObjectPtr<T>> : public TCallTraitsBase<TSoftObjectPtr<T>
 
 /** Utility to create a TSoftObjectPtr without specifying the type */
 template <class T>
-TSoftObjectPtr<T> MakeSoftObjectPtr(T* Object)
+[[nodiscard]] TSoftObjectPtr<T> MakeSoftObjectPtr(T* Object)
 {
 	static_assert(std::is_base_of_v<UObject, T>, "Type must derive from UObject");
 	return TSoftObjectPtr<T>(Object);
 }
 
 template <class T>
-TSoftObjectPtr<T> MakeSoftObjectPtr(TObjectPtr<T> Object)
+[[nodiscard]] TSoftObjectPtr<T> MakeSoftObjectPtr(TObjectPtr<T> Object)
 {
 	static_assert(std::is_base_of_v<UObject, T>, "Type must derive from UObject");
 	return TSoftObjectPtr<T>(ToRawPtr(Object));
@@ -683,9 +767,9 @@ class TSoftClassPtr
 public:
 	using ElementType = TClass;
 	
-	FORCEINLINE TSoftClassPtr() = default;
-	FORCEINLINE TSoftClassPtr(const TSoftClassPtr& Other) = default;
-	FORCEINLINE TSoftClassPtr(TSoftClassPtr&& Other) = default;
+	[[nodiscard]] FORCEINLINE TSoftClassPtr() = default;
+	[[nodiscard]] FORCEINLINE TSoftClassPtr(const TSoftClassPtr& Other) = default;
+	[[nodiscard]] FORCEINLINE TSoftClassPtr(TSoftClassPtr&& Other) = default;
 	FORCEINLINE ~TSoftClassPtr() = default;
 	FORCEINLINE TSoftClassPtr& operator=(const TSoftClassPtr& Other) = default;
 	FORCEINLINE TSoftClassPtr& operator=(TSoftClassPtr&& Other) = default;
@@ -695,19 +779,19 @@ public:
 		class TClassA
 		UE_REQUIRES(std::is_convertible_v<TClassA*, TClass*>)
 	>
-	FORCEINLINE TSoftClassPtr(const TSoftClassPtr<TClassA>& Other)
+	[[nodiscard]] FORCEINLINE TSoftClassPtr(const TSoftClassPtr<TClassA>& Other)
 		: SoftObjectPtr(Other.SoftObjectPtr)
 	{
 	}
 
 	/** Construct from a class already in memory */
-	FORCEINLINE TSoftClassPtr(const UClass* From)
+	[[nodiscard]] FORCEINLINE TSoftClassPtr(const UClass* From)
 		: SoftObjectPtr(From)
 	{
 	}
 
 	/** Construct from a soft object path */
-	explicit FORCEINLINE TSoftClassPtr(const FSoftObjectPath& ObjectPath)
+	[[nodiscard]] explicit FORCEINLINE TSoftClassPtr(const FSoftObjectPath& ObjectPath)
 		: SoftObjectPtr(ObjectPath)
 	{
 	}
@@ -764,7 +848,7 @@ public:
 	 *
 	 * @param Other soft pointer to compare to 
 	 */
-	FORCEINLINE bool operator==(const TSoftClassPtr& Rhs) const
+	[[nodiscard]] FORCEINLINE bool operator==(const TSoftClassPtr& Rhs) const
 	{
 		return SoftObjectPtr == Rhs.SoftObjectPtr;
 	}
@@ -775,7 +859,7 @@ public:
 	 *
 	 * @param Other soft pointer to compare to
 	 */
-	FORCEINLINE bool operator!=(const TSoftClassPtr& Rhs) const
+	[[nodiscard]] FORCEINLINE bool operator!=(const TSoftClassPtr& Rhs) const
 	{
 		return SoftObjectPtr != Rhs.SoftObjectPtr;
 	}
@@ -786,7 +870,7 @@ public:
 	 *
 	 * @return nullptr if this object is gone or the soft pointer was null, otherwise a valid UClass pointer
 	 */
-	FORCEINLINE UClass* Get() const
+	[[nodiscard]] FORCEINLINE UClass* Get() const
 	{
 		UClass* Class = dynamic_cast<UClass*>(SoftObjectPtr.Get());
 		if (!Class || !Class->IsChildOf(TClass::StaticClass()))
@@ -797,13 +881,13 @@ public:
 	}
 
 	/** Dereference the soft pointer */
-	FORCEINLINE UClass& operator*() const
+	[[nodiscard]] FORCEINLINE UClass& operator*() const
 	{
 		return *Get();
 	}
 
 	/** Dereference the soft pointer */
-	FORCEINLINE UClass* operator->() const
+	[[nodiscard]] FORCEINLINE UClass* operator->() const
 	{
 		return Get();
 	}
@@ -813,7 +897,7 @@ public:
 	 *
 	 * @return true if Get() would return a valid non-null pointer
 	 */
-	FORCEINLINE bool IsValid() const
+	[[nodiscard]] FORCEINLINE bool IsValid() const
 	{
 		// This also does the UClass type check
 		return Get() != nullptr;
@@ -824,7 +908,7 @@ public:
 	 *
 	 * @return true if this does not point to a real object, but could possibly
 	 */
-	FORCEINLINE bool IsPending() const
+	[[nodiscard]] FORCEINLINE bool IsPending() const
 	{
 		return SoftObjectPtr.IsPending();
 	}
@@ -834,55 +918,55 @@ public:
 	 *
 	 * @return true if this is explicitly pointing to no object
 	 */
-	FORCEINLINE bool IsNull() const
+	[[nodiscard]] FORCEINLINE bool IsNull() const
 	{
 		return SoftObjectPtr.IsNull();
 	}
 
 	/** Returns the StringObjectPath that is wrapped by this SoftObjectPtr */
-	FORCEINLINE const FSoftObjectPath& GetUniqueID() const
+	[[nodiscard]] FORCEINLINE const FSoftObjectPath& GetUniqueID() const
 	{
 		return SoftObjectPtr.GetUniqueID();
 	}
 
 	/** Returns the StringObjectPath that is wrapped by this SoftObjectPtr */
-	FORCEINLINE const FSoftObjectPath& ToSoftObjectPath() const
+	[[nodiscard]] FORCEINLINE const FSoftObjectPath& ToSoftObjectPath() const
 	{
 		return SoftObjectPtr.GetUniqueID();
 	}
 
 	/** Returns string representation of reference, in form /package/path.assetname  */
-	FORCEINLINE FString ToString() const
+	[[nodiscard]] FORCEINLINE FString ToString() const
 	{
 		return ToSoftObjectPath().ToString();
 	}
 
 	/** Returns /package/path string, leaving off the asset name */
-	FORCEINLINE FString GetLongPackageName() const
+	[[nodiscard]] FORCEINLINE FString GetLongPackageName() const
 	{
 		return ToSoftObjectPath().GetLongPackageName();
 	}
 	
 	/** Returns /package/path name, leaving off the asset name */
-	FORCEINLINE FName GetLongPackageFName() const
+	[[nodiscard]] FORCEINLINE FName GetLongPackageFName() const
 	{
 		return ToSoftObjectPath().GetLongPackageFName();
 	}
 
 	/** Returns assetname string, leaving off the /package/path part */
-	FORCEINLINE FString GetAssetName() const
+	[[nodiscard]] FORCEINLINE FString GetAssetName() const
 	{
 		return ToSoftObjectPath().GetAssetName();
 	}
 
 	/** Dereference soft pointer to see if it points somewhere valid */
-	FORCEINLINE explicit operator bool() const
+	[[nodiscard]] FORCEINLINE explicit operator bool() const
 	{
 		return IsValid();
 	}
 
 	/** Hash function */
-	FORCEINLINE uint32 GetPtrTypeHash() const
+	[[nodiscard]] FORCEINLINE uint32 GetPtrTypeHash() const
 	{
 		return GetTypeHash(static_cast<const TPersistentObjectPtr<FSoftObjectPath>&>(SoftObjectPtr));
 	}
@@ -897,6 +981,19 @@ public:
 			return nullptr;
 		}
 		return Class;
+	}
+
+	/**
+	 * Attempts to asynchronously load the object referenced by this soft pointer.
+	 * This is a wrapper around the LoadAsync function in SoftObjectPath, and the delegate is responsible for validating it loaded the correct type
+	 *
+	 * @param	InCompletionDelegate	Delegate to be invoked when the async load finishes, this will execute on the game thread as soon as the load succeeds or fails
+	 * @param	InOptionalParams		Optional parameters for async loading the asset
+	 * @return Unique ID associated with this load request (the same object or package can be associated with multiple IDs).
+	 */
+	int32 LoadAsync(FLoadSoftObjectPathAsyncDelegate InCompletionDelegate, FLoadAssetAsyncOptionalParams InOptionalParams = FLoadAssetAsyncOptionalParams()) const
+	{
+		return SoftObjectPtr.ToSoftObjectPath().LoadAsync(MoveTemp(InCompletionDelegate), MoveTemp(InOptionalParams));
 	}
 
 	inline void Serialize(FArchive& Ar)
@@ -919,14 +1016,14 @@ struct TCallTraits<TSoftClassPtr<T>> : public TCallTraitsBase<TSoftClassPtr<T>>
 
 /** Utility to create a TSoftObjectPtr without specifying the type */
 template <class T>
-TSoftClassPtr<std::remove_cv_t<T>> MakeSoftClassPtr(T* Object)
+[[nodiscard]] TSoftClassPtr<std::remove_cv_t<T>> MakeSoftClassPtr(T* Object)
 {
 	static_assert(std::is_base_of_v<UClass, T>, "Type must derive from UClass");
 	return TSoftClassPtr<std::remove_cv_t<T>>(Object);
 }
 
 template <class T>
-TSoftClassPtr<std::remove_cv_t<T>> MakeSoftClassPtr(TObjectPtr<T> Object)
+[[nodiscard]] TSoftClassPtr<std::remove_cv_t<T>> MakeSoftClassPtr(TObjectPtr<T> Object)
 {
 	static_assert(std::is_base_of_v<UClass, T>, "Type must derive from UClass");
 	return TSoftClassPtr<std::remove_cv_t<T>>(ToRawPtr(Object));
@@ -952,12 +1049,6 @@ struct FSoftObjectPtrLexicalLess : private FSoftObjectPathLexicalLess
 	}
 };
 
-template<class T=UObject>
-using TAssetPtr UE_DEPRECATED(5.0, "TAssetPtr was renamed to TSoftObjectPtr as it is not necessarily an asset") = TSoftObjectPtr<T>;
-
-template<class TClass = UObject>
-using TAssetSubclassOf UE_DEPRECATED(5.0, "TAssetSubclassOf was renamed to TSoftClassPtr") = TSoftClassPtr<TClass>;
-
 /** Not directly inlined on purpose so compiler have the option of not inlining it. (and it also works with extern template) */
 template<class T>
 T* TSoftObjectPtr<T>::Get() const
@@ -967,13 +1058,13 @@ T* TSoftObjectPtr<T>::Get() const
 
 #if !PLATFORM_COMPILER_HAS_GENERATED_COMPARISON_OPERATORS
 template<class TClass>
-FORCEINLINE bool operator==(const UClass* Lhs, const TSoftClassPtr<TClass>& Rhs)
+[[nodiscard]] FORCEINLINE bool operator==(const UClass* Lhs, const TSoftClassPtr<TClass>& Rhs)
 {
 	return Rhs == Lhs;
 }
 
 template<class TClass>
-FORCEINLINE bool operator!=(const UClass* Lhs, const TSoftClassPtr<TClass>& Rhs)
+[[nodiscard]] FORCEINLINE bool operator!=(const UClass* Lhs, const TSoftClassPtr<TClass>& Rhs)
 {
 	return Rhs != Lhs;
 }
@@ -981,7 +1072,7 @@ FORCEINLINE bool operator!=(const UClass* Lhs, const TSoftClassPtr<TClass>& Rhs)
 
 /** Hash function */
 template<class TClass>
-FORCEINLINE uint32 GetTypeHash(const TSoftClassPtr<TClass>& Ptr)
+[[nodiscard]] FORCEINLINE uint32 GetTypeHash(const TSoftClassPtr<TClass>& Ptr)
 {
 	return Ptr.GetPtrTypeHash();
 }
@@ -992,7 +1083,3 @@ FArchive& operator<<(FArchive& Ar, TSoftClassPtr<TClass>& Ptr)
 	Ptr.Serialize(Ar);
 	return Ar;
 }
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

@@ -11,8 +11,41 @@ namespace GLTF { struct FAccessor; }
 
 namespace GLTF
 {
-	struct GLTFCORE_API FNode
+	struct FNode
 	{
+		struct FLightInstanceIES
+		{
+			int32 Index = INDEX_NONE; // index into FAsset::LightsIES
+			
+			float IntensityMultipler = 1.f;
+			bool bHasIntensityMultiplier = false; //IES brightness scale
+			
+			FVector Color = FVector(1.f);
+			bool bHasColor = false;
+
+			FString GetHash() const
+			{
+				
+				if (!bHasIntensityMultiplier && !bHasColor)
+				{
+					return TEXT("");
+				}
+
+				FMD5 MD5;
+				
+				MD5.Update(reinterpret_cast<const uint8*>(&Index), sizeof(Index));
+				MD5.Update(reinterpret_cast<const uint8*>(&IntensityMultipler), sizeof(IntensityMultipler));
+				MD5.Update(reinterpret_cast<const uint8*>(&Color), sizeof(Color));
+
+				FMD5Hash Hash;
+				Hash.Set(MD5);
+
+				FString HashString = LexToString(Hash);
+
+				return HashString;
+			}
+		};
+
 		enum class EType
 		{
 			None,
@@ -36,9 +69,11 @@ namespace GLTF
 		int32 Skindex;      // index into FAsset::Skins
 		int32 CameraIndex;  // index into FAsset::Cameras
 		int32 LightIndex;   // index into FAsset::Lights
+		FLightInstanceIES LightIES;
 
 		int32 Index;		// index of FNode in GLTFAsset.Nodes array.
 		int32 ParentIndex;
+		int32 ParentJointIndex;
 		int32 RootJointIndex; //only valid if node is of Joint Type
 
 		TArray<float> MorphTargetWeights; //for the instantiated mesh with morph targets.
@@ -63,13 +98,14 @@ namespace GLTF
 		    , LightIndex(INDEX_NONE)
 			, Index(INDEX_NONE)
 			, ParentIndex(INDEX_NONE)
+			, ParentJointIndex(INDEX_NONE)
 			, RootJointIndex(INDEX_NONE)
 			, bHasLocalBindPose(false)
 		{
 		}
 	};
 
-	struct GLTFCORE_API FCamera
+	struct FCamera
 	{
 		struct FPerspective
 		{
@@ -103,6 +139,7 @@ namespace GLTF
 		FCamera(const FNode& Node)
 		    : Node(Node)
 		    , ZNear(0.f)
+			, ZFar(100.f)
 		    , bIsPerspective(true)
 		{
 			Perspective.Fov         = 0.f;
@@ -110,7 +147,24 @@ namespace GLTF
 		}
 	};
 
-	struct GLTFCORE_API FLight
+	struct FLightIES
+	{
+		int32 Index; //serves as idintifer as well.
+		
+		FString URI;
+		FString FilePath;
+		
+		int32 BufferViewIndex = INDEX_NONE;
+		uint32 DataByteLength;
+		const uint8* Data;
+		
+		FString MimeType;
+		
+		FString Name;
+		FString UniqueId; //will be generated in FAsset::GenerateNames
+	};
+
+	struct FLight
 	{
 		enum class EType
 		{
@@ -144,6 +198,7 @@ namespace GLTF
 
 		FLight(const FNode* Node)
 		    : Node(Node)
+			, Type(EType::Point)
 		    , Color(1.f)
 		    , Intensity(1.f)
 		    , Range(1e+20)
@@ -151,7 +206,7 @@ namespace GLTF
 		}
 	};
 
-	struct GLTFCORE_API FSkinInfo
+	struct FSkinInfo
 	{
 		const FAccessor& InverseBindMatrices;
 		FString          Name;

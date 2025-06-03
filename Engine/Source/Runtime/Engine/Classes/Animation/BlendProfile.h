@@ -9,6 +9,8 @@
 #include "AnimationRuntime.h"
 #include "BlendProfile.generated.h"
 
+#define UE_API ENGINE_API
+
 struct FAlphaBlend;
 struct FCompactPose;
 struct FBlendedCurve;
@@ -49,13 +51,84 @@ struct FBlendProfileBoneEntry
 	float BlendScale = 0.f;
 };
 
+class IBlendProfileInterface : public IInterpolationIndexProvider
+{
+public:
+	virtual ~IBlendProfileInterface() = default;
+
+	virtual float GetBoneBlendScale(int32 InBoneIdx) const = 0;
+
+	virtual int32 GetNumBlendEntries() const = 0;
+
+	virtual TObjectPtr<USkeleton> GetSkeleton() const = 0;
+
+	virtual EBlendProfileMode GetMode() const = 0;
+
+	void UpdateBoneWeights(FBlendSampleData& InOutCurrentData, const FAlphaBlend& BlendInfo, float BlendStartAlpha, float MainWeight, bool bInverse = false) const;
+};
+
+class UBlendProfile;
+
+UINTERFACE(MinimalAPI, Blueprintable)
+class UBlendProfileProviderInterface : public UInterface
+{
+	GENERATED_BODY()
+};
+
+/**
+ * Interface to be implemented by custom data structures that can create UBlendProfiles
+ */
+class IBlendProfileProviderInterface
+{
+	GENERATED_BODY()
+
+public:
+	// Convert the custom internal data struct into a regular blend profile
+	virtual void ConstructBlendProfile(const TObjectPtr<UBlendProfile> OutBlendProfile) const = 0;
+};
+
+/**
+ * Helper class for storing either USkeleton blend profiles and custom blend profile implementations.
+ * Has a custom details panel for switching between blend profile providers.
+ */
+USTRUCT()
+struct FBlendProfileInterfaceWrapper
+{
+	GENERATED_BODY()
+
+public:
+	UE_API void UpdateCachedBlendProfile();
+
+	const TObjectPtr<UBlendProfile> GetBlendProfile() const { return BlendProfile; }
+
+	TObjectPtr<UObject> GetCustomProviderObject() const { return BlendProfileProvider.GetObject(); }
+
+	UE_API void SetBlendProfileProvider(TObjectPtr<UObject> Provider, IBlendProfileProviderInterface* ProviderInterface, UObject* Outer);
+
+	UE_API void SetSkeletonBlendProfile(TObjectPtr<UBlendProfile> InBlendProfile);
+
+	bool UsesSkeletonBlendProfile() const { return BlendProfileProvider.GetObject() == nullptr; }
+
+private:
+	UPROPERTY()
+	bool bIsSkeletonBlendProfile = true;
+
+	// The object responsible for constructing the blend profile
+	UPROPERTY()
+	TScriptInterface<IBlendProfileProviderInterface> BlendProfileProvider;
+
+	// The actual blend profile to use
+	UPROPERTY()
+	TObjectPtr<UBlendProfile> BlendProfile;
+};
+
 //////////////////////////////////////////////////////////////////////////
 
 /** A blend profile is a set of per-bone scales that can be used in transitions and blend lists
  *  to tweak the weights of specific bones. The scales are applied to the normal weight for that bone
  */
-UCLASS(Within=Skeleton, MinimalAPI, BlueprintType)
-class UBlendProfile : public UObject, public IInterpolationIndexProvider
+UCLASS(MinimalAPI, BlueprintType)
+class UBlendProfile : public UObject, public IBlendProfileInterface
 {
 public:
 
@@ -98,6 +171,8 @@ public:
 	/** Removes entries with bone references to invalid bones */
 	ENGINE_API void CleanupBoneEntries();
 
+	TObjectPtr<USkeleton> GetSkeleton() const override { return OwningSkeleton; }
+
 	/**
 	 * Get the bone entry by entry index.
 	 * @param[in] InEntryIdx The index to the bone entry in range [0, GetNumBlendEntries()-1].
@@ -108,7 +183,7 @@ public:
 	/** Get the set blend scale for the specified bone, will return 1.0f if no entry was found (no scale)
 	 *  @param InBoneIdx Index of the bone to retrieve
 	 */
-	ENGINE_API float GetBoneBlendScale(int32 InBoneIdx) const;
+	ENGINE_API float GetBoneBlendScale(int32 InBoneIdx) const override;
 
 	/** Get the set blend scale for the specified bone, will return 1.0f if no entry was found (no scale). The term bone factor and entry or bone scale refer to the same thing.
 	 *  @param InBoneName Name of the bone to retrieve
@@ -192,10 +267,13 @@ public:
 
 	EBlendProfileMode GetMode() const { return Mode; }
 
-private:
 	/** Sets the skeleton this blend profile is used with */
 	ENGINE_API void SetSkeleton(USkeleton* InSkeleton);
 
+	// Empties the bone enties array
+	void ClearEntries();
+
+private:
 	/** Set the blend scale for a single bone (ignore children) */
 	ENGINE_API void SetSingleBoneBlendScale(int32 InBoneIdx, float InScale, bool bCreate = false);
 
@@ -212,3 +290,5 @@ public:
 	UPROPERTY()
 	EBlendProfileMode Mode;
 };
+
+#undef UE_API

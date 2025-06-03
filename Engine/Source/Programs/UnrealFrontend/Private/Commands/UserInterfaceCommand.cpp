@@ -20,6 +20,7 @@
 #include "OutputLogModule.h"
 #include "IDirectoryWatcher.h"
 #include "DirectoryWatcherModule.h"
+#include "Stats/StatsSystem.h"
 
 #define IDEAL_FRAMERATE 60;
 
@@ -62,9 +63,10 @@ void FUserInterfaceCommand::Run(  )
 #if STATS && UE_DEPRECATED_PROFILER_ENABLED
 	FModuleManager::Get().LoadModule("ProfilerClient");
 #endif
-	FModuleManager::Get().LoadModule("ProjectLauncher");
+	FModuleManager::Get().LoadModule("LegacyProjectLauncher");
 	FModuleManager::Get().LoadModule("SessionFrontend");
 	FModuleManager::Get().LoadModule("SettingsEditor");
+	IPluginManager::Get().LoadModulesForEnabledPlugins(ELoadingPhase::Default);
 
 	InitializeSlateApplication(UnrealFrontendLayoutIni);
 
@@ -119,7 +121,7 @@ void FUserInterfaceCommand::Run(  )
 		DeltaTime =  CurrentTime - LastTime;
 		LastTime = CurrentTime;
 
-		FStats::AdvanceFrame( false );
+		UE::Stats::FStats::AdvanceFrame( false );
 		FCoreDelegates::OnEndFrame.Broadcast();
 
 		GLog->FlushThreadedLogs();
@@ -153,7 +155,7 @@ void FUserInterfaceCommand::InitializeSlateApplication( const FString& LayoutIni
 	const float DPIScaleFactor = FPlatformApplicationMisc::GetDPIScaleFactorAtPoint(10.0f, 10.0f);
 
 	// restore application layout
-	TSharedRef<FTabManager::FLayout> NewLayout = FTabManager::NewLayout("SessionFrontendLayout_v1.2")
+	TSharedRef<FTabManager::FLayout> NewLayout = FTabManager::NewLayout("SessionFrontendLayout_v1.3")
 		->AddArea
 		(
 			FTabManager::NewArea(1280.f * DPIScaleFactor, 720.0f * DPIScaleFactor)
@@ -165,6 +167,7 @@ void FUserInterfaceCommand::InitializeSlateApplication( const FString& LayoutIni
 						->AddTab(FName("MessagingDebugger"), ETabState::ClosedTab)
 						->AddTab(FName("SessionFrontend"), ETabState::OpenedTab)
 						->AddTab(FName("ProjectLauncher"), ETabState::OpenedTab)
+						->AddTab(FName("LegacyProjectLauncher"), ETabState::OpenedTab)
 				)
 		)
 		->AddArea

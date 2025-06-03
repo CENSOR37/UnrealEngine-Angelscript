@@ -1,12 +1,17 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "PCGContext.h"
+#include "PCGCommon.h"
 #include "PCGComponent.h"
 #include "PCGGraph.h"
 #include "PCGParamData.h"
 #include "PCGPin.h"
 #include "PCGSubsystem.h"
 #include "Data/PCGSpatialData.h"
+#include "Data/PCGPointData.h"
+#include "Data/PCGPointArrayData.h"
+#include "Editor/IPCGEditorModule.h"
+#include "Graph/PCGGraphExecutor.h"
 #include "Helpers/PCGHelpers.h"
 #include "Metadata/PCGAttributePropertySelector.h"
 #include "Metadata/PCGMetadata.h"
@@ -23,20 +28,85 @@
 
 #define LOCTEXT_NAMESPACE "PCGContext"
 
+TAutoConsoleVariable<bool> CVarPCGEnablePointArrayData(
+	TEXT("pcg.EnablePointArrayData"),
+	true,
+	TEXT("Whether to use the new UPCGPointArrayData when calling FPCGContext::CreatePointData_AnyThread"));
+
 namespace PCGContextHelpers
 {
+	thread_local bool bIsInitializingSettings = false;
+
 	template <typename T>
 	bool GetOverrideParamValue(const IPCGAttributeAccessor& InAccessor, T& OutValue)
 	{
 		// Override were using the first entry (0) by default.
-		FPCGAttributeAccessorKeysEntries FirstEntry(PCGMetadataEntryKey(0));
+		FPCGAttributeAccessorKeysEntries FirstEntry(PCGFirstEntryKey);
 		return InAccessor.Get<T>(OutValue, FirstEntry, EPCGAttributeAccessorFlags::AllowBroadcastAndConstructible);
 	}
 }
 
+FPCGContext::~FPCGContext()
+{
+	// Release the collection data before removing from GC gathering list from the executor to make sure there's no gap in coverage here
+	InputData.Reset();
+	OutputData.Reset();
+
+	if (TSharedPtr<FPCGGraphExecutor> Executor = GraphExecutor.Pin())
+	{
+		Executor->RemoveReleasedContextForGC(this);
+	}
+
+	// This should not happen, might be a missing call to FPCGContext::Release
+	// Clear Handle context pointer so that we don't double delete the FPCGContext
+	ensureMsgf(!Handle, TEXT("FPCGContext deleted without first setting the Handle to nullptr, probably a delete that should be replaced by a FPCGContext::Release call"));
+	if (Handle)
+	{
+		Handle->Context = nullptr;
+	}
+}
+
+FPCGContextHandle::~FPCGContextHandle()
+{
+	if (Context)
+	{
+		delete Context;
+	}
+}
+
+void FPCGContext::InitFromParams(const FPCGInitializeElementParams& InParams)
+{
+	ExecutionSource = InParams.ExecutionSource;
+	InputData = *InParams.InputData;
+	Node = InParams.Node;
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	SourceComponent = Cast<UPCGComponent>(ExecutionSource.Get());
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+
+UPCGBasePointData* FPCGContext::NewPointData_AnyThread(FPCGContext* Context)
+{
+	if (CVarPCGEnablePointArrayData.GetValueOnAnyThread())
+	{
+		return NewObject_AnyThread<UPCGPointArrayData>(Context);
+	}
+	else
+	{
+		return NewObject_AnyThread<UPCGPointData>(Context);
+	}
+}
+
+TSubclassOf<UPCGBasePointData> FPCGContext::GetDefaultPointDataClass()
+{
+	return CVarPCGEnablePointArrayData.GetValueOnAnyThread() ? UPCGPointArrayData::StaticClass()
+		: UPCGPointData::StaticClass();
+}
+
 FPCGTaskId FPCGContext::GetGraphExecutionTaskId() const
 {
-	return ensure(Stack) ? Stack->GetGraphExecutionTaskId() : InvalidPCGTaskId;
+	const FPCGStack* StackPtr = GetStack();
+	return ensure(StackPtr) ? StackPtr->GetGraphExecutionTaskId() : InvalidPCGTaskId;
 }
 
 FString FPCGContext::GetTaskName() const
@@ -67,21 +137,26 @@ int FPCGContext::GetSeed() const
 {
 	if (const UPCGSettings* Settings = GetInputSettings<UPCGSettings>())
 	{
-		return Settings->GetSeed(SourceComponent.Get());
+		return Settings->GetSeed(ExecutionSource.Get());
 	}
-	else if (SourceComponent.IsValid())
+	else if (ExecutionSource.IsValid())
 	{
-		return SourceComponent->Seed;
+		return ExecutionSource->GetExecutionState().GetSeed();
 	}
 	else
 	{
-		return 42;
+		return PCGValueConstants::DefaultSeed;
 	}
 }
 
 FString FPCGContext::GetComponentName() const
 {
-	return SourceComponent.IsValid() && SourceComponent->GetOwner() ? SourceComponent->GetOwner()->GetFName().ToString() : TEXT("Non-PCG Component");
+	return GetExecutionSourceName();
+}
+
+FString FPCGContext::GetExecutionSourceName() const
+{
+	return PCGLog::GetExecutionSourceName(ExecutionSource.Get(), /*bUseLabel=*/false, /*InDefaultName=*/TEXT("Non-PCG Component"));
 }
 
 AActor* FPCGContext::GetTargetActor(const UPCGSpatialData* InSpatialData) const
@@ -90,9 +165,9 @@ AActor* FPCGContext::GetTargetActor(const UPCGSpatialData* InSpatialData) const
 	{
 		return InSpatialData->TargetActor.Get();
 	}
-	else if (SourceComponent.IsValid() && SourceComponent->GetOwner())
+	else if (UPCGComponent* PCGComponent = Cast<UPCGComponent>(ExecutionSource.Get()))
 	{
-		return SourceComponent->GetOwner();
+		return PCGComponent->GetOwner();
 	}
 	else
 	{
@@ -112,6 +187,11 @@ const UPCGSettingsInterface* FPCGContext::GetInputSettingsInterface() const
 	}
 }
 
+bool FPCGContext::IsInitializingSettings()
+{
+	return PCGContextHelpers::bIsInitializingSettings;
+}
+
 void FPCGContext::InitializeSettings(bool bSkipPostLoad)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGContext::InitializeSettings);
@@ -120,6 +200,13 @@ void FPCGContext::InitializeSettings(bool bSkipPostLoad)
 	{
 		return;
 	}
+
+	// Thread local
+	PCGContextHelpers::bIsInitializingSettings = true;
+	ON_SCOPE_EXIT
+	{
+		PCGContextHelpers::bIsInitializingSettings = false;
+	};
 
 	if (const UPCGSettings* NodeSettings = GetOriginalSettings<UPCGSettings>())
 	{
@@ -181,6 +268,11 @@ void FPCGContext::InitializeSettings(bool bSkipPostLoad)
 				FObjectDuplicationParameters DuplicateParams(const_cast<UPCGSettings*>(NodeSettings), GetTransientPackage());
 				DuplicateParams.bSkipPostLoad = bSkipPostLoad;
 				DuplicateParams.ApplyFlags = RF_Transient;
+				// Remove RF_WasLoaded and RF_LoadCompleted because those objects aren't loaded they are duplicated.
+				// When this happens outside of the GameThread the duplicated objects would end up with the Async flags + the Loaded flags which
+				// can trigger an ensure in VerifyObjectLoadFlagsWhenFinishedLoading (in !WITH_EDITOR dev/debug builds).
+				// We also remove the RF_Transactional flag as those duplicated objects are execution only objects and can't/should never be transacted.
+				DuplicateParams.FlagMask &= ~(RF_WasLoaded | RF_LoadCompleted | RF_Transactional);
 			
 				TMap<UObject*, UObject*> CreatedObjects;
 				DuplicateParams.CreatedObjects = &CreatedObjects;
@@ -206,13 +298,6 @@ void FPCGContext::InitializeSettings(bool bSkipPostLoad)
 							// We are not calling PostLoad so remove the NeedPostLoad flags here
 							KeyValuePair.Value->ClearFlags(EObjectFlags::RF_NeedPostLoad | EObjectFlags::RF_NeedPostLoadSubobjects);
 						}
-#if WITH_EDITOR
-						// @todo_pcg: find a way to avoid the call to SetupCallbacks() all together but for now unregister the callbacks after duplication
-						if (UPCGGraphInstance* GraphInstance = Cast<UPCGGraphInstance>(KeyValuePair.Value))
-						{
-							GraphInstance->TeardownCallbacks();
-						}
-#endif
 					}
 				}
 				
@@ -334,7 +419,7 @@ void FPCGContext::OverrideSettings()
 			using PropertyType = decltype(Dummy);
 
 			// Override were using the first entry (0) by default.
-			FPCGAttributeAccessorKeysEntries FirstEntry(PCGMetadataEntryKey(0));
+			FPCGAttributeAccessorKeysEntries FirstEntry(PCGFirstEntryKey);
 					
 			PropertyType Value{};
 			if (!PCGContextHelpers::GetOverrideParamValue(*AttributeAccessor, Value))
@@ -423,31 +508,23 @@ bool FPCGContext::IsValueOverriden(const FName PropertyName)
 #if WITH_EDITOR
 void FPCGContext::LogVisual(ELogVerbosity::Type InVerbosity, const FText& InMessage) const
 {
-	if (!SourceComponent.IsValid())
+	if (IPCGEditorModule* PCGEditorModule = IPCGEditorModule::Get())
 	{
-		return;
-	}
-
-	if (UPCGSubsystem* Subsystem = UPCGSubsystem::GetInstance(SourceComponent->GetWorld()))
-	{
-		FPCGStack StackWithNode = Stack ? FPCGStack(*Stack) : FPCGStack();
+		const FPCGStack* StackPtr = GetStack();
+		FPCGStack StackWithNode = StackPtr ? FPCGStack(*StackPtr) : FPCGStack();
 		StackWithNode.PushFrame(Node);
-		Subsystem->GetNodeVisualLogsMutable().Log(StackWithNode, InVerbosity, InMessage);
+		PCGEditorModule->GetNodeVisualLogsMutable().Log(StackWithNode, InVerbosity, InMessage);
 	}
 }
 
 bool FPCGContext::HasVisualLogs() const
 {
-	if (!SourceComponent.IsValid())
+	if (IPCGEditorModule* PCGEditorModule = IPCGEditorModule::Get())
 	{
-		return false;
-	}
-
-	if (const UPCGSubsystem* Subsystem = UPCGSubsystem::GetInstance(SourceComponent->GetWorld()))
-	{
-		FPCGStack StackWithNode = Stack ? FPCGStack(*Stack) : FPCGStack();
+		const FPCGStack* StackPtr = GetStack();
+		FPCGStack StackWithNode = StackPtr ? FPCGStack(*StackPtr) : FPCGStack();
 		StackWithNode.PushFrame(Node);
-		return Subsystem->GetNodeVisualLogs().HasLogs(StackWithNode);
+		return PCGEditorModule->GetNodeVisualLogs().HasLogs(StackWithNode);
 	}
 
 	return false;
@@ -471,6 +548,101 @@ void FPCGContext::AddStructReferencedObjects(FReferenceCollector& Collector)
 	}
 
 	AddExtraStructReferencedObjects(Collector);
+}
+
+void FPCGContext::Release(FPCGContext* InContext)
+{
+	if (!InContext)
+	{
+		return;
+	}
+
+	// Adds this to the tracked contexts so we ensure that the data isn't GC'ed too early for the context destructor to behave properly.
+	if(TSharedPtr<FPCGGraphExecutor> Executor = InContext->GraphExecutor.Pin())
+	{
+		Executor->AddReleasedContextForGC(InContext);
+	}
+
+	if (!InContext->Handle)
+	{
+		delete InContext;
+	}
+	else
+	{
+		// Release the Handle SharedPtr (at this point only captured and pinned Handles can keep the Context alive)
+		// The Context will get deleted when the handle gets released
+		InContext->Handle = nullptr;
+	}
+}
+
+FPCGTaskId FPCGContext::ScheduleGraph(const FPCGScheduleGraphParams& InParams)
+{
+	if (TSharedPtr<FPCGGraphExecutor> Executor = GraphExecutor.Pin(); Executor && InParams.ExecutionSource)
+	{
+		return Executor->ScheduleGraph(InParams);
+	}
+	else
+	{
+		return InvalidPCGTaskId;
+	}
+}
+
+FPCGTaskId FPCGContext::ScheduleGeneric(const FPCGScheduleGenericParams& InParams)
+{
+	if (TSharedPtr<FPCGGraphExecutor> Executor = GraphExecutor.Pin())
+	{
+		return Executor->ScheduleGeneric(InParams);
+	}
+	else
+	{
+		return InvalidPCGTaskId;
+	}
+}
+
+bool FPCGContext::GetOutputData(FPCGTaskId InTaskId, FPCGDataCollection& OutData)
+{
+	if (TSharedPtr<FPCGGraphExecutor> Executor = GraphExecutor.Pin())
+	{
+		return Executor->GetOutputData(InTaskId, OutData);
+	}
+	else
+	{
+		return false;
+	}
+}
+
+void FPCGContext::ClearOutputData(FPCGTaskId InTaskId)
+{
+	if (TSharedPtr<FPCGGraphExecutor> Executor = GraphExecutor.Pin())
+	{
+		Executor->ClearOutputData(InTaskId);
+	}
+}
+
+void FPCGContext::InitializeGraphExecutor(FPCGContext* InContext)
+{
+	check(InContext);
+	InContext->GraphExecutor = GraphExecutor;
+}
+
+void FPCGContext::StoreInCache(const FPCGStoreInCacheParams& Params, const FPCGDataCollection& InOutput)
+{
+	if (TSharedPtr<FPCGGraphExecutor> Executor = GraphExecutor.Pin())
+	{
+		Executor->GetCache().StoreInCache(Params, InOutput);
+	}
+}
+
+bool FPCGContext::GetFromCache(const FPCGGetFromCacheParams& Params, FPCGDataCollection& OutOutput) const
+{
+	if (TSharedPtr<FPCGGraphExecutor> Executor = GraphExecutor.Pin())
+	{
+		return Executor->GetCache().GetFromCache(Params, OutOutput);
+	}
+	else
+	{
+		return false;
+	}
 }
 
 #undef LOCTEXT_NAMESPACE

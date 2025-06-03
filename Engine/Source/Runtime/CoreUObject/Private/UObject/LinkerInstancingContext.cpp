@@ -8,13 +8,25 @@
 #include "Containers/UnrealString.h"
 #include "Templates/Tuple.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/ScopeRWLock.h"
+#include "Misc/TransactionallySafeRWLock.h"
 
 LLM_DEFINE_TAG(Loading_LinkerInstancingContext);
+
+#if PLATFORM_FORCE_UE_LOCK_USAGE && !UE_AUTORTFM
+	typedef UE::TUniqueLock<UE::FMutex> FLinkerInstancingContextReadLock;
+	typedef UE::TUniqueLock<UE::FMutex> FLinkerInstancingContextWriteLock;
+	typedef UE::FMutex FLinkerInstancingLock;
+#else
+	typedef UE::TReadScopeLock<FTransactionallySafeRWLock> FLinkerInstancingContextReadLock;
+	typedef UE::TWriteScopeLock<FTransactionallySafeRWLock> FLinkerInstancingContextWriteLock;
+	typedef FTransactionallySafeRWLock FLinkerInstancingLock;
+#endif
 
 class FLinkerInstancingContext::FSharedLinkerInstancingContextData
 {
 	/** The shared content needs to be protected as it could be modified by the caller as well as the loading thread */
-	mutable FRWLock Lock;
+	mutable FLinkerInstancingLock Lock;
 	/** Map of original package name to their instance counterpart. */
 	FLinkerInstancedPackageMap InstancedPackageMap;
 	/** Optional function to map original package name to their instance counterpart. The result of this function should be immutable, as it will be cached. */
@@ -49,33 +61,42 @@ public:
 		
 	void AddPackageMapping(FName Original, FName Instanced)
 	{
-		FWriteScopeLock ScopeLock(Lock);
+		FLinkerInstancingContextWriteLock ScopeLock(Lock);
 		LLM_SCOPE_BYTAG(Loading_LinkerInstancingContext);
 		InstancedPackageMap.AddPackageMapping(Original, Instanced);
 	}
 
 	bool FindPackageMapping(FName Original, FName& Instanced) const
 	{
-		FReadScopeLock ScopeLock(Lock);
+		FLinkerInstancingContextReadLock ScopeLock(Lock);
 		LLM_SCOPE_BYTAG(Loading_LinkerInstancingContext);
 		if (const FName* InstancedPtr = InstancedPackageMap.InstancedPackageMapping.Find(Original))
 		{
 			Instanced = *InstancedPtr;
 			return true;
 		}
+		if (InstancedPackageMapFunc)
+		{
+			const FName MappedResult = InstancedPackageMapFunc(Original);
+			if (MappedResult != Original)
+			{
+				Instanced = MappedResult;
+				return true;
+			}
+		}
 		return false;
 	}
 
 	void FixupSoftObjectPath(FSoftObjectPath& InOutSoftObjectPath) const
 	{
-		FReadScopeLock ScopeLock(Lock);
+		FLinkerInstancingContextReadLock ScopeLock(Lock);
 		LLM_SCOPE_BYTAG(Loading_LinkerInstancingContext);
 		InstancedPackageMap.FixupSoftObjectPath(InOutSoftObjectPath);
 	}
 
 	FSoftObjectPath RemapPath(const FSoftObjectPath& Path) const
 	{
-		FReadScopeLock ScopeLock(Lock);
+		FLinkerInstancingContextReadLock ScopeLock(Lock);
 		if (const FTopLevelAssetPath* Remapped = PathMapping.Find(Path.GetAssetPath()))
 		{
 			return FSoftObjectPath(*Remapped, Path.GetSubPathString());
@@ -85,40 +106,40 @@ public:
 
 	bool IsInstanced() const
 	{
-		FReadScopeLock ScopeLock(Lock);
+		FLinkerInstancingContextReadLock ScopeLock(Lock);
 		return InstancedPackageMap.IsInstanced() || InstancedPackageMapFunc || PathMapping.Num() > 0;
 	}
 
 	void EnableAutomationTest()
 	{
-		FWriteScopeLock ScopeLock(Lock);
+		FLinkerInstancingContextWriteLock ScopeLock(Lock);
 		InstancedPackageMap.EnableAutomationTest();
 	}
 
 	void BuildPackageMapping(FName Original, FName Instanced, bool bInSoftObjectPathRemappingEnabled)
 	{
-		FWriteScopeLock ScopeLock(Lock);
+		FLinkerInstancingContextWriteLock ScopeLock(Lock);
 		LLM_SCOPE_BYTAG(Loading_LinkerInstancingContext);
 		InstancedPackageMap.BuildPackageMapping(Original, Instanced, bInSoftObjectPathRemappingEnabled);
 	}
 
 	void AddTag(FName NewTag)
 	{
-		FWriteScopeLock ScopeLock(Lock);
+		FLinkerInstancingContextWriteLock ScopeLock(Lock);
 		LLM_SCOPE_BYTAG(Loading_LinkerInstancingContext);
 		Tags.Add(NewTag);
 	}
 
 	void AppendTags(const TSet<FName>& NewTags)
 	{
-		FWriteScopeLock ScopeLock(Lock);
+		FLinkerInstancingContextWriteLock ScopeLock(Lock);
 		LLM_SCOPE_BYTAG(Loading_LinkerInstancingContext);
 		Tags.Append(NewTags);
 	}
 
 	bool HasTag(FName Tag) const
 	{
-		FReadScopeLock ScopeLock(Lock);
+		FLinkerInstancingContextReadLock ScopeLock(Lock);
 		return Tags.Contains(Tag);
 	}
 
@@ -134,14 +155,14 @@ public:
 
 	void AddPathMapping(FSoftObjectPath Original, FSoftObjectPath Instanced)
 	{
-		FWriteScopeLock ScopeLock(Lock);
+		FLinkerInstancingContextWriteLock ScopeLock(Lock);
 		LLM_SCOPE_BYTAG(Loading_LinkerInstancingContext);
 		PathMapping.Emplace(Original.GetAssetPath(), Instanced.GetAssetPath());
 	}
 
 	void SetPackageMappingFunc(TFunction<FName(FName)> InInstancedPackageMapFunc)
 	{
-		FWriteScopeLock ScopeLock(Lock);
+		FLinkerInstancingContextWriteLock ScopeLock(Lock);
 		InstancedPackageMapFunc = MoveTemp(InInstancedPackageMapFunc);
 	}
 
@@ -151,23 +172,21 @@ public:
 
 		FName RemappedPackageName;
 		{
-			FReadScopeLock ScopeLock(Lock);
-			RemappedPackageName = InstancedPackageMap.RemapPackage(PackageName);
+			FLinkerInstancingContextReadLock ScopeLock(Lock);
+			
+			bool bWasFound;
+			RemappedPackageName = InstancedPackageMap.RemapPackage(PackageName, &bWasFound);
 
-			if ((RemappedPackageName == PackageName) && InstancedPackageMapFunc)
+			if (!bWasFound && InstancedPackageMapFunc)
 			{
 				RemappedPackageName = InstancedPackageMapFunc(PackageName);
-
-				if (RemappedPackageName != PackageName)
-				{
-					bAddPackageMapping = true; 
-				}
+				bAddPackageMapping = true; 
 			}
 		}
 
 		if (bAddPackageMapping)
 		{
-			FWriteScopeLock ScopeLock(Lock);
+			FLinkerInstancingContextWriteLock ScopeLock(Lock);
 			LLM_SCOPE_BYTAG(Loading_LinkerInstancingContext);
 			InstancedPackageMap.AddPackageMapping(PackageName, RemappedPackageName);
 		}
@@ -389,7 +408,7 @@ bool FLinkerInstancedPackageMap::FixupSoftObjectPath(FSoftObjectPath& InOutSoftO
 	{
 		if (FName LongPackageName = InOutSoftObjectPath.GetLongPackageFName(), RemappedPackage = RemapPackage(LongPackageName); RemappedPackage != LongPackageName)
 		{
-			InOutSoftObjectPath = FSoftObjectPath(RemappedPackage, InOutSoftObjectPath.GetAssetFName(), InOutSoftObjectPath.GetSubPathString());
+			InOutSoftObjectPath = FSoftObjectPath(FTopLevelAssetPath(RemappedPackage, InOutSoftObjectPath.GetAssetFName()), InOutSoftObjectPath.GetSubPathString());
 			return true;
 		}
 		else if (!GeneratedPackagesFolder.IsEmpty())
@@ -579,4 +598,3 @@ bool FLinkerInstancingContextTests::RunTest(const FString& Parameters)
 
 	return true;
 }
-

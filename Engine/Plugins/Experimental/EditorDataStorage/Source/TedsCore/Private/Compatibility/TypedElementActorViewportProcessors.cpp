@@ -24,7 +24,7 @@ namespace UE::Editor::DataStorage::Private
 
 				TRACE_CPUPROFILER_EVENT_SCOPE(TEDS.Debug.AddOverlayColorToSelectionCommand);
 
-				if (IEditorDataStorageProvider* DataStorage = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName))
+				if (ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName))
 				{
 					static QueryHandle OverlayQuery = InvalidQueryHandle;
 					if (OverlayQuery == InvalidQueryHandle)
@@ -59,10 +59,11 @@ namespace UE::Editor::DataStorage::Private
 
 					TArray<RowHandle> RowHandles;
 				
-					DataStorage->RunQuery(OverlayQuery, [ColorIndex, &RowHandles](const FQueryDescription&, IDirectQueryContext& Context)
+					DataStorage->RunQuery(OverlayQuery, CreateDirectQueryCallbackBinding(
+						[ColorIndex, &RowHandles](IDirectQueryContext& Context, const RowHandle*)
 					{
-						RowHandles = Context.GetRowHandles();
-					});
+						RowHandles.Append(Context.GetRowHandles());
+					}));
 
 					for (RowHandle Row : RowHandles)
 					{
@@ -82,7 +83,7 @@ namespace UE::Editor::DataStorage::Private
 
 				TRACE_CPUPROFILER_EVENT_SCOPE(TEDS.Debug.AddOverlayColorToSelectionCommand);
 
-				if (IEditorDataStorageProvider* DataStorage = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName))
+				if (ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName))
 				{
 					static QueryHandle OverlayQuery = InvalidQueryHandle;
 					if (OverlayQuery == InvalidQueryHandle)
@@ -107,14 +108,15 @@ namespace UE::Editor::DataStorage::Private
 				
 					// Parse the color
 					FColor Color = FColor::FromHex(Args[0]);
-					Color.A = FMath::Clamp(Color.A, 0, 128);
+					Color.A = FMath::Clamp<uint8>(Color.A, 0, 128);
 
 					TArray<RowHandle> RowHandles;
 				
-					DataStorage->RunQuery(OverlayQuery, [Color, &RowHandles](const FQueryDescription&, IDirectQueryContext& Context)
+					DataStorage->RunQuery(OverlayQuery, CreateDirectQueryCallbackBinding(
+						[Color, &RowHandles](IDirectQueryContext& Context, const RowHandle*)
 					{
-						RowHandles = Context.GetRowHandles();
-					});
+						RowHandles.Append(Context.GetRowHandles());
+					}));
 
 					for (RowHandle Row : RowHandles)
 					{
@@ -133,7 +135,7 @@ namespace UE::Editor::DataStorage::Private
 
 				TRACE_CPUPROFILER_EVENT_SCOPE(TEDS.Debug.AddOverlayColorToSelectionCommand);
 
-				if (IEditorDataStorageProvider* DataStorage = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName))
+				if (ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName))
 				{
 					static QueryHandle OverlayQuery = InvalidQueryHandle;
 					if (OverlayQuery == InvalidQueryHandle)
@@ -152,10 +154,11 @@ namespace UE::Editor::DataStorage::Private
 
 					TArray<RowHandle> RowHandles;
 				
-					DataStorage->RunQuery(OverlayQuery, [&RowHandles](const FQueryDescription&, IDirectQueryContext& Context)
+					DataStorage->RunQuery(OverlayQuery, CreateDirectQueryCallbackBinding(
+							[&RowHandles](IDirectQueryContext& Context, const RowHandle*)
 					{
-						RowHandles = Context.GetRowHandles();
-					});
+						RowHandles.Append(Context.GetRowHandles());
+					}));
 
 					for (RowHandle Row : RowHandles)
 					{
@@ -165,13 +168,13 @@ namespace UE::Editor::DataStorage::Private
 			}));
 } // namespace UE::Editor::DataStorage::Private
 
-void UActorViewportDataStorageFactory::RegisterQueries(IEditorDataStorageProvider& DataStorage)
+void UActorViewportDataStorageFactory::RegisterQueries(UE::Editor::DataStorage::ICoreProvider& DataStorage)
 {
 	RegisterOutlineColorColumnToActor(DataStorage);
 	RegisterOverlayColorColumnToActor(DataStorage);
 }
 
-void UActorViewportDataStorageFactory::RegisterOutlineColorColumnToActor(IEditorDataStorageProvider& DataStorage)
+void UActorViewportDataStorageFactory::RegisterOutlineColorColumnToActor(UE::Editor::DataStorage::ICoreProvider& DataStorage)
 {
 	using namespace UE::Editor::DataStorage::Queries;
 
@@ -196,7 +199,7 @@ void UActorViewportDataStorageFactory::RegisterOutlineColorColumnToActor(IEditor
 		.Compile());
 }
 
-void UActorViewportDataStorageFactory::RegisterOverlayColorColumnToActor(IEditorDataStorageProvider& DataStorage)
+void UActorViewportDataStorageFactory::RegisterOverlayColorColumnToActor(UE::Editor::DataStorage::ICoreProvider& DataStorage)
 {
 	using namespace UE::Editor::DataStorage::Queries;
 	

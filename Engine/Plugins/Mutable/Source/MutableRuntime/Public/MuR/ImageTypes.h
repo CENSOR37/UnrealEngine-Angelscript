@@ -7,6 +7,8 @@
 
 #include <initializer_list>
 
+#define UE_API MUTABLERUNTIME_API
+
 namespace mu
 {
 	//!
@@ -17,60 +19,60 @@ namespace mu
 	//! \ingroup runtime
 	enum class EImageFormat : uint8
 	{
-		IF_NONE,
-		IF_RGB_UBYTE,
-		IF_RGBA_UBYTE,
-		IF_L_UBYTE,
+		None,
+		RGB_UByte,
+		RGBA_UByte,
+		L_UByte,
 
         //! Deprecated formats
-        IF_PVRTC2_DEPRECATED,
-        IF_PVRTC4_DEPRECATED,
-        IF_ETC1_DEPRECATED,
-        IF_ETC2_DEPRECATED,
+        _DEPRECATED_1,
+        _DEPRECATED_2,
+        _DEPRECATED_3,
+        _DEPRECATED_4,
 
-		IF_L_UBYTE_RLE,
-		IF_RGB_UBYTE_RLE,
-		IF_RGBA_UBYTE_RLE,
-		IF_L_UBIT_RLE,
+		L_UByteRLE,
+		RGB_UByteRLE,
+		RGBA_UByteRLE,
+		L_UBitRLE,
 
         //! Common S3TC formats
-        IF_BC1,
-        IF_BC2,
-        IF_BC3,
-        IF_BC4,
-        IF_BC5,
+        BC1,
+        BC2,
+        BC3,
+        BC4,
+        BC5,
 
         //! Not really supported yet
-        IF_BC6,
-        IF_BC7,
+        BC6,
+        BC7,
 
         //! Swizzled versions, engineers be damned.
-        IF_BGRA_UBYTE,
+        BGRA_UByte,
 
         //! The new standard
-        IF_ASTC_4x4_RGB_LDR,
-        IF_ASTC_4x4_RGBA_LDR,
-        IF_ASTC_4x4_RG_LDR,
+        ASTC_4x4_RGB_LDR,
+        ASTC_4x4_RGBA_LDR,
+        ASTC_4x4_RG_LDR,
 
-		IF_ASTC_8x8_RGB_LDR,
-		IF_ASTC_8x8_RGBA_LDR,
-		IF_ASTC_8x8_RG_LDR,
-		IF_ASTC_12x12_RGB_LDR,
-		IF_ASTC_12x12_RGBA_LDR,
-		IF_ASTC_12x12_RG_LDR,
-		IF_ASTC_6x6_RGB_LDR,
-		IF_ASTC_6x6_RGBA_LDR,
-		IF_ASTC_6x6_RG_LDR,
-		IF_ASTC_10x10_RGB_LDR,
-		IF_ASTC_10x10_RGBA_LDR,
-		IF_ASTC_10x10_RG_LDR,
+		ASTC_8x8_RGB_LDR,
+		ASTC_8x8_RGBA_LDR,
+		ASTC_8x8_RG_LDR,
+		ASTC_12x12_RGB_LDR,
+		ASTC_12x12_RGBA_LDR,
+		ASTC_12x12_RG_LDR,
+		ASTC_6x6_RGB_LDR,
+		ASTC_6x6_RGBA_LDR,
+		ASTC_6x6_RG_LDR,
+		ASTC_10x10_RGB_LDR,
+		ASTC_10x10_RGBA_LDR,
+		ASTC_10x10_RG_LDR,
 
-        IF_COUNT
+        Count
 	};
 	MUTABLE_DEFINE_ENUM_SERIALISABLE(EImageFormat);
 
 
-	struct MUTABLERUNTIME_API FImageDesc
+	struct FImageDesc
 	{
 		FImageDesc()
 		{
@@ -81,26 +83,37 @@ namespace mu
 		{
 		}
 
-		//!
+		/** */
 		FImageSize m_size = FImageSize(0, 0);
 
-		//!
-		EImageFormat m_format = EImageFormat::IF_NONE;
+		/** */
+		EImageFormat m_format = EImageFormat::None;
 
-		//! Levels of detail (mipmaps)
+		/** Levels of detail (mipmaps) */
 		uint8 m_lods = 0;
 
-		//!
+		/** */
 		FORCEINLINE bool operator==(const FImageDesc& Other) const
 		{
-			return m_format == Other.m_format &&
-				   m_lods == Other.m_lods     &&
-				   m_size == Other.m_size;
+			return
+				m_size == Other.m_size && 
+				m_format == Other.m_format && 
+				m_lods == Other.m_lods;
 		}
 	};
 
+	/** An image descriptor with information about missing data LODs and which images are needed to load to generate the image */
+	struct FExtendedImageDesc : public FImageDesc
+	{
+		/** 
+		 * Number of LODs that cannot be generated because the data is not available.
+		 * It is assumed that non available LODs are consecutive starting from the mip with higher resolution.
+		 **/
+		uint8 FirstLODAvailable = 0;
+		TArray<int32> ConstantImagesNeededToGenerate;
+	};
 
-	//! List of supported modes in generic image layering operations.
+	/** List of supported modes in generic image layering operations. */
 	enum class EBlendType
 	{
 		BT_NONE = 0,
@@ -221,13 +234,14 @@ namespace mu
 
 	MUTABLERUNTIME_API const FImageFormatData& GetImageFormatData(EImageFormat format);
 
-	struct MUTABLERUNTIME_API FMipmapGenerationSettings
+	struct FMipmapGenerationSettings
 	{
 		EMipmapFilterType FilterType = EMipmapFilterType::SimpleAverage;
 		EAddressMode AddressMode = EAddressMode::None;
 
-		void Serialise(OutputArchive& Arch) const;
-		void Unserialise(InputArchive& Arch);
+		UE_API void Serialise(FOutputArchive& Arch) const;
+		UE_API void Unserialise(FInputArchive& Arch);
 	};
 }
 
+#undef UE_API

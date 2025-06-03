@@ -179,10 +179,10 @@ void USocialToolkit::InitializeToolkit(ULocalPlayer& InOwningLocalPlayer)
 
 	LocalPlayerOwner = &InOwningLocalPlayer;
 
-	SocialChatManager = USocialChatManager::CreateChatManager(*this);
-
 	// We want to allow reliable access to the SocialUser for the local player, but we can't initialize it until we actually log in
 	LocalUser = NewObject<USocialUser>(this, SocialUserClass);
+
+	SocialChatManager = USocialChatManager::CreateChatManager(*this);
 
 	check(!AllToolkitsByOwningPlayer.Contains(LocalPlayerOwner));
 	AllToolkitsByOwningPlayer.Add(LocalPlayerOwner, this);
@@ -1082,7 +1082,7 @@ void USocialToolkit::HandleAcceptFriendInviteComplete(int32 LocalUserNum, bool b
 
 const bool USocialToolkit::IsInviteAllowedFromUser(const USocialUser& User, const TSharedRef<const IOnlinePartyJoinInfo>& InvitePtr) const
 {
-  return User.IsFriend(ESocialSubsystem::Primary);
+  return User.IsFriend();
 }
 
 void USocialToolkit::HandlePartyInviteReceived(const FUniqueNetId& LocalUserId, const IOnlinePartyJoinInfo& Invite)

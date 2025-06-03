@@ -5,6 +5,7 @@
 #include "Containers/ContainersFwd.h"
 #include "Elements/Common/TypedElementCommonTypes.h"
 #include "Elements/Common/TypedElementHandles.h"
+#include "Elements/Common/TypedElementMapKey.h"
 #include "Elements/Common/TypedElementQueryTypes.h"
 #include "UObject/Class.h"
 #include "UObject/WeakObjectPtrTemplates.h"
@@ -21,7 +22,7 @@ namespace UE::Editor::DataStorage
 
 	using SubqueryCallback = TFunction<void(const FQueryDescription&, ISubqueryContext&)>;
 	using SubqueryCallbackRef = TFunctionRef<void(const FQueryDescription&, ISubqueryContext&)>;
-
+	
 	/**
 	 * Base interface for any contexts provided to query callbacks.
 	 */
@@ -40,16 +41,16 @@ namespace UE::Editor::DataStorage
 		/** Return the address of a immutable column matching the requested type or a nullptr if not found. */
 		virtual const void* GetColumn(const UScriptStruct* ColumnType) const = 0;
 		/** Return the address of a immutable column matching the requested type or a nullptr if not found. */
-		template<typename Column>
+		template<TDataColumnType Column>
 		const Column* GetColumn() const;
-		template<TDataColumnType TemplateType>
+		template<TDynamicColumnTemplate TemplateType>
 		const TemplateType* GetColumn(const FName& Identifier) const;
 		/** Return the address of a mutable column matching the requested type or a nullptr if not found. */
 		virtual void* GetMutableColumn(const UScriptStruct* ColumnType) = 0;
 		/** Return the address of a mutable column matching the requested type or a nullptr if not found. */
 		template<typename Column>
 		Column* GetMutableColumn();
-		template<TDataColumnType TemplateType>
+		template<TDynamicColumnTemplate TemplateType>
 		TemplateType* GetMutableColumn(const FName& Identifier);
 
 		/**
@@ -92,7 +93,7 @@ namespace UE::Editor::DataStorage
 		template<typename Column>
 		bool HasColumn(RowHandle Row) const;
 
-		template<TColumnType DynamicColumnTemplate>
+		template<TDynamicColumnTemplate DynamicColumnTemplate>
 		bool HasColumn(RowHandle Row, const FName& Identifier) const;
 
 		/**
@@ -100,8 +101,11 @@ namespace UE::Editor::DataStorage
 		 * @return The UScriptStruct for a previously created Dynamic Column.  If no column exists, then nullptr
 		 */
 		virtual const UScriptStruct* FindDynamicColumnType(const FDynamicColumnDescription& Description) const = 0;
-		template<TColumnType TemplateType>
+		template<TDynamicColumnTemplate TemplateType>
 		const UScriptStruct* FindDynamicColumnType(const FName& Identifier) const;
+
+		/** Returns the amount of time now and the last update in seconds. */
+		virtual float GetDeltaTimeSeconds() const = 0;
 	};
 
 	struct ICommonQueryWithEnvironmentContext : public ICommonQueryContext
@@ -305,6 +309,7 @@ namespace UE::Editor::DataStorage
 			void(*Destroy)(void*);
 			void* SourceObject;
 		};
+		// Required as the interface doesn't not have direct access to any temporary handling of memory in the backend.
 		virtual void* EmplaceObjectInScratch(const FEmplaceObjectParams& Params) = 0;
 	};
 
@@ -312,8 +317,14 @@ namespace UE::Editor::DataStorage
 	{
 		Default = 0, //< No settings, use the default behavior.
 		ParallelizeChunks = 1 << 0, //< If set, each chunk is processed on a separate thread.
-		IgnoreActivationCount = 1 << 1, //< If set, a direct call will not check activatable queries if they're set.
-		AllowBoundQueries = 1 << 2, //< Stops checking if queries are bound when set, otherwise bound queries will assert.
+		/*
+		 * Requires ParallelizeChunks to be set.
+		 * If set together with ParallelizeChunks, each chunk will be scheduled individually. This allows work to be better
+		 * distributed among threads, but comes at additional scheduling cost. Add this flag if the processing time per chunk varies.
+		 */
+		AutoBalanceParallelChunkProcessing = 1 << 1,
+		IgnoreActivationCount = 1 << 2, //< If set, a direct call will not check activatable queries if they're set.
+		AllowBoundQueries = 1 << 3, //< Stops checking if queries are bound when set, otherwise bound queries will assert.
 	};
 	ENUM_CLASS_FLAGS(EDirectQueryExecutionFlags);
 
@@ -352,8 +363,8 @@ namespace UE::Editor::DataStorage
 		virtual void GetDependencies(TArrayView<UObject*> RetrievedAddresses, TConstArrayView<TWeakObjectPtr<const UClass>> DependencyTypes,
 			TConstArrayView<EQueryAccessType> AccessTypes) = 0;
 
-		/** Retrieves the row for an indexed object. Returns an invalid row handle if the hash wasn't found. */
-		virtual RowHandle FindIndexedRow(IndexHash Index) const = 0;
+		/** Retrieves the row for a mapped object. Returns an invalid row handle if the key wasn't found. */
+		virtual RowHandle LookupMappedRow(const FMapKeyView& Index) const = 0;
 
 		/**
 		 * Runs a previously created query. This version takes an arbitrary query, but is limited to running queries that do not directly
@@ -378,6 +389,9 @@ namespace UE::Editor::DataStorage
 		 * are executed as part of their parent query and are not scheduled separately.
 		 */
 		virtual FQueryResult RunSubquery(int32 SubqueryIndex, RowHandle Row, SubqueryCallbackRef Callback) = 0;
+
+		UE_DEPRECATED(5.6, "Use 'LookUpMappedRow' instead and use the new FMapKey(View) instead of the explicit 'GenerateIndexHash'-functions.")
+		inline RowHandle FindIndexedRow(IndexHash Index) const;
 	};
 } // namespace UE::Editor::DataStorage
 
@@ -394,13 +408,13 @@ namespace UE::Editor::DataStorage
 	// ICommonQueryContext
 	//
 
-	template<typename Column>
+	template<TDataColumnType Column>
 	const Column* ICommonQueryContext::GetColumn() const
 	{
 		return reinterpret_cast<const Column*>(GetColumn(Column::StaticStruct()));
 	}
 
-	template <TDataColumnType TemplateType>
+	template <TDynamicColumnTemplate TemplateType>
 	const TemplateType* ICommonQueryContext::GetColumn(const FName& Identifier) const
 	{
 		const UScriptStruct* DynamicColumnType = FindDynamicColumnType<TemplateType>(Identifier);
@@ -413,7 +427,7 @@ namespace UE::Editor::DataStorage
 		return reinterpret_cast<Column*>(GetMutableColumn(Column::StaticStruct()));
 	}
 
-	template <TDataColumnType TemplateType>
+	template <TDynamicColumnTemplate TemplateType>
 	TemplateType* ICommonQueryContext::GetMutableColumn(const FName& Identifier)
 	{
 		const UScriptStruct* DynamicColumnType = FindDynamicColumnType<TemplateType>(Identifier);
@@ -432,7 +446,7 @@ namespace UE::Editor::DataStorage
 		return HasColumn(Row, Column::StaticStruct());
 	}
 
-	template <TColumnType DynamicColumnTemplate>
+	template <TDynamicColumnTemplate DynamicColumnTemplate>
 	bool ICommonQueryContext::HasColumn(RowHandle Row, const FName& Identifier) const
 	{
 		if (const UScriptStruct* DynamicColumnType = FindDynamicColumnType<DynamicColumnTemplate>(Identifier))
@@ -442,7 +456,7 @@ namespace UE::Editor::DataStorage
 		return false;
 	}
 
-	template <TColumnType TemplateType>
+	template <TDynamicColumnTemplate TemplateType>
 	const UScriptStruct* ICommonQueryContext::FindDynamicColumnType(const FName& Identifier) const
 	{
 		return FindDynamicColumnType(FDynamicColumnDescription
@@ -627,21 +641,25 @@ namespace UE::Editor::DataStorage
 	template <typename T>
 	void ICommonQueryWithEnvironmentContext::PushCommand(T CommandContext)
 	{
-		void (*CommandFunction)(void* /*Context*/);
-
-		// If a member operator() is defined
-		CommandFunction = [](void* InInstanceOfT)
+		if constexpr(std::is_empty_v<T>)
 		{
-			T* Instance = static_cast<T*>(InInstanceOfT);
-			Instance->operator()();
-		};
-			
-		if (std::is_empty_v<T>)
-		{
-			PushCommand(CommandFunction, nullptr);
+			// The command object doesn't hold any arguments so use a cheaper path that only stores the callback.
+			PushCommand(
+				[](void*)
+				{
+					T Instance;
+					Instance->operator()();
+				}, nullptr);
 		}
 		else
 		{
+			// Wrapper lambda to store the type and call operator().
+			auto CommandFunction = [](void* InInstanceOfT)
+				{
+					T* Instance = static_cast<T*>(InInstanceOfT);
+					Instance->operator()();
+				};
+
 			FEmplaceObjectParams Params;
 
 			Params.ObjectSize = sizeof(T);
@@ -668,6 +686,17 @@ namespace UE::Editor::DataStorage
 			void* EmplacedCommandContext = EmplaceObjectInScratch(Params);
 			PushCommand(CommandFunction, EmplacedCommandContext);
 		}
+	}
+
+
+
+	//
+	// IQueryContext
+	//
+
+	RowHandle IQueryContext::FindIndexedRow(IndexHash Index) const
+	{
+		return LookupMappedRow(FMapKeyView(Index));
 	}
 
 } // namespace UE::Editor::DataStorage

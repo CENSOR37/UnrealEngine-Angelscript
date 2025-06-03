@@ -312,7 +312,8 @@ void FChannelCurveModel<ChannelType, ChannelValue, KeyType>::SetKeyPositions(TAr
 			{
 				FFrameNumber NewTime = (InKeyPositions[Index].InputValue * TickResolution).RoundToFrame() - KeyOffset;
 
-				KeyIndex = ChannelData.MoveKey(KeyIndex, NewTime);
+				const bool bRemoveDuplicates = ChangeType == EPropertyChangeType::ValueSet;
+				KeyIndex = ChannelData.MoveKey(KeyIndex, NewTime, bRemoveDuplicates);
 				SetKeyValue(KeyIndex, InKeyPositions[Index].OutputValue);
 			}
 		}
@@ -523,7 +524,7 @@ void FChannelCurveModel<ChannelType, ChannelValue, KeyType>::AddKeys(TArrayView<
 }
 
 template <class ChannelType, class ChannelValue, class KeyType>
-void FChannelCurveModel<ChannelType, ChannelValue, KeyType>::RemoveKeys(TArrayView<const FKeyHandle> InKeys)
+void FChannelCurveModel<ChannelType, ChannelValue, KeyType>::RemoveKeys(TArrayView<const FKeyHandle> InKeys, double InCurrentTime)
 {
 	ChannelType* Channel = ChannelHandle.Get();
 	UMovieSceneSection* Section = WeakSection.Get();
@@ -533,11 +534,14 @@ void FChannelCurveModel<ChannelType, ChannelValue, KeyType>::RemoveKeys(TArrayVi
 		SignedOwner = WeakSection.Get();
 	}
 
+
 	if (Channel && Section && !IsReadOnly())
 	{
 		SignedOwner->Modify();
 
-		TMovieSceneChannelData<ChannelValue> ChannelData = Channel->GetData();
+		TMovieSceneChannelData<ChannelValue> ChannelData = Channel->GetData();		
+		double CurrentValue = 0.0;
+		Evaluate(InCurrentTime, CurrentValue);
 
 		for (FKeyHandle Handle : InKeys)
 		{
@@ -547,6 +551,13 @@ void FChannelCurveModel<ChannelType, ChannelValue, KeyType>::RemoveKeys(TArrayVi
 				ChannelData.RemoveKey(KeyIndex);
 			}
 		}
+		if (Channel->GetNumKeys() == 0)
+		{
+			using CurveValueType = typename ChannelType::CurveValueType;
+			CurveValueType ValueAsCurveValue = (CurveValueType)(CurrentValue); //needed for double to other type conversions
+			Channel->SetDefault(ValueAsCurveValue);
+		}
+
 		Channel->PostEditChange();
 		if (WeakSequencer.IsValid())
 		{

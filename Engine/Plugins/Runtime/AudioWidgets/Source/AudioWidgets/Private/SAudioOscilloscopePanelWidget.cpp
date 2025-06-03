@@ -49,10 +49,8 @@ namespace AudioOscilloscopePanelWidgetPrivate
 		default:
 		case EYAxisLabelsUnit::Linear:
 			return AudioOscilloscopePanelWidgetPrivate::YAxisValueGeneratorLinear;
-			break;
 		case EYAxisLabelsUnit::Db:
 			return AudioOscilloscopePanelWidgetPrivate::YAxisValueGeneratorDb;
-			break;
 		}
 	};
 
@@ -309,7 +307,9 @@ void SAudioOscilloscopePanelWidget::CreateLayout()
 
 void SAudioOscilloscopePanelWidget::CreateGridData(const FFixedSampleSequenceRulerStyle& RulerStyle)
 {
-	SequenceGridData = MakeShared<FFixedSampledSequenceGridData>(DataView.SampleData.Num() / DataView.NumDimensions, DataView.SampleRate, RulerStyle.TicksTextFont, RulerStyle.DesiredWidth);
+	// Calculate number of frames, ensuring to span at least two frames so that FFixedSampledSequenceGridData can successfully calculate its grid metrics:
+	const uint32 TotalFrames = FMath::Max(DataView.SampleData.Num() / DataView.NumDimensions, 2U);
+	SequenceGridData = MakeShared<FFixedSampledSequenceGridData>(TotalFrames, DataView.SampleRate, RulerStyle.TicksTextFont, RulerStyle.DesiredWidth);
 }
 
 void SAudioOscilloscopePanelWidget::CreateSequenceRuler(TSharedRef<FFixedSampledSequenceGridData> InGridData, const FFixedSampleSequenceRulerStyle& RulerStyle)

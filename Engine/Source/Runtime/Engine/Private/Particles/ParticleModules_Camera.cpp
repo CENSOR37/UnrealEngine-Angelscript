@@ -6,6 +6,7 @@
 =============================================================================*/
 
 #include "ParticleEmitterInstances.h"
+#include "ParticleEmitterInstanceOwner.h"
 #include "Particles/ParticleSystemComponent.h"
 #include "Distributions/DistributionFloatConstant.h"
 #include "Particles/Camera/ParticleModuleCameraBase.h"
@@ -69,24 +70,22 @@ bool UParticleModuleCameraOffset::CanTickInAnyThread()
 }
 
 
-void UParticleModuleCameraOffset::Spawn(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, FBaseParticle* ParticleBase)
+void UParticleModuleCameraOffset::Spawn(const FSpawnContext& Context)
 {
-	check(Owner && Owner->Component)
+	FParticleEmitterInstance* Owner = &Context.Owner;
+
 	float ScaleFactor = 1.0f;
 
 	UParticleLODLevel* LODLevel = Owner ? Owner->SpriteTemplate->GetCurrentLODLevel(Owner) : NULL;
 	if (LODLevel && LODLevel->RequiredModule->bUseLocalSpace == false)
 	{
-		if (Owner != NULL && Owner->Component != NULL)
-		{
-			ScaleFactor = Owner->Component->GetAsyncComponentToWorld().GetMaximumAxisScale();
-		}
+		ScaleFactor = Owner->Component.GetAsyncComponentToWorld().GetMaximumAxisScale();
 	}
 	SPAWN_INIT;
 	{
-		CurrentOffset = Owner ? ((Owner->CameraPayloadOffset != 0) ? Owner->CameraPayloadOffset : Offset) : Offset;
+		CurrentOffset = Owner ? ((Owner->CameraPayloadOffset != 0) ? Owner->CameraPayloadOffset : Context.Offset) : Context.Offset;
 		PARTICLE_ELEMENT(FCameraOffsetParticlePayload, CameraPayload);
-		float CameraOffsetValue = CameraOffset.GetValue(Particle.RelativeTime, Owner->Component) * ScaleFactor;
+		float CameraOffsetValue = CameraOffset.GetValue(Particle.RelativeTime, Context.GetDistributionData()) * ScaleFactor;
 		if (UpdateMethod == EPCOUM_DirectSet)
 		{
 			CameraPayload.BaseOffset = CameraOffsetValue;
@@ -103,15 +102,16 @@ void UParticleModuleCameraOffset::Spawn(FParticleEmitterInstance* Owner, int32 O
 	}
 }
 
-void UParticleModuleCameraOffset::Update(FParticleEmitterInstance* Owner, int32 Offset, float DeltaTime)
+void UParticleModuleCameraOffset::Update(const FUpdateContext& Context)
 {
 	if (bSpawnTimeOnly == false)
 	{
+		FParticleEmitterInstance* Owner = &Context.Owner;																	\
 		BEGIN_UPDATE_LOOP;
 		{
 			CurrentOffset = Owner ? ((Owner->CameraPayloadOffset != 0) ? Owner->CameraPayloadOffset : Offset) : Offset;
 			PARTICLE_ELEMENT(FCameraOffsetParticlePayload, CameraPayload);
-			float CameraOffsetValue = CameraOffset.GetValue(Particle.RelativeTime, Owner->Component);
+			float CameraOffsetValue = CameraOffset.GetValue(Particle.RelativeTime, Context.GetDistributionData());
 			if (UpdateMethod == EPCOUM_Additive)
 			{
 				CameraPayload.Offset += CameraOffsetValue;

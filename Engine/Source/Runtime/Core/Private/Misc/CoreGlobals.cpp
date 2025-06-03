@@ -15,6 +15,7 @@
 #include "Misc/CommandLine.h"
 #include "ProfilingDebugging/MiscTrace.h"
 #include "GenericPlatform/GenericPlatformCrashContext.h"
+#include "CoreGlobalsInternal.h"
 
 #ifndef FAST_PATH_UNIQUE_NAME_GENERATION
 #define FAST_PATH_UNIQUE_NAME_GENERATION (!WITH_EDITORONLY_DATA)
@@ -48,12 +49,13 @@ IMPLEMENT_MODULE( FCoreModule, Core );
 /*-----------------------------------------------------------------------------
 	Global variables.
 -----------------------------------------------------------------------------*/
-CORE_API FFeedbackContext*	GWarn						= nullptr;		/* User interaction and non critical warnings */
-FConfigCacheIni*			GConfig						= nullptr;		/* Configuration database cache */
-ITransaction*				GUndo						= nullptr;		/* Transaction tracker, non-NULL when a transaction is in progress */
-FOutputDeviceConsole*		GLogConsole					= nullptr;		/* Console log hook */
-CORE_API FMalloc*			GMalloc						= nullptr;		/* Memory allocator */
-CORE_API FMalloc**			GFixedMallocLocationPtr = nullptr;		/* Memory allocator pointer location when PLATFORM_USES_FIXED_GMalloc_CLASS is true */
+CORE_API FFeedbackContext*	GWarn					= nullptr;				/* User interaction and non critical warnings */
+FConfigCacheIni*			GConfig					= nullptr;				/* Configuration database cache */
+ITransaction*				GUndo					= nullptr;				/* Transaction tracker, non-NULL when a transaction is in progress */
+FOutputDeviceConsole*		GLogConsole				= nullptr;				/* Console log hook */
+CORE_API FMalloc**			GFixedMallocLocationPtr = nullptr;				/* Memory allocator pointer location when PLATFORM_USES_FIXED_GMalloc_CLASS is true */
+CORE_API FMalloc*			UE::Private::GMalloc	= nullptr;				/* Memory allocator */
+CORE_API FMalloc* const&	GMalloc	                = UE::Private::GMalloc;	/* Provides backwards compatibility for external users of un-namespaced GMalloc. */
 
 class FPropertyWindowManager*	GPropertyWindowManager	= nullptr;		/* Manages and tracks property editing windows */
 
@@ -176,6 +178,8 @@ bool GIsRunningUnattendedScript = false;
 #if WITH_EDITOR
 bool					PRIVATE_GIsRunningCookCommandlet	= false;				/** Whether this executable is running the cook commandlet */
 bool					PRIVATE_GIsRunningDLCCookCommandlet = false;				/** Whether this executable is running the cook commandlet on a DLC plugin */
+bool					PRIVATE_GIsRunningHybridCookedEditor= false;				/** Whether the editor is running in hybrid cooked editor mode */
+bool					PRIVATE_GHasInitializedHybridCookedEditor = false;			/** Whether PRIVATE_GIsRunningHybridCookedEditor has been initialized */
 namespace UE::Private
 {
 int32					GMultiprocessId = 0;
@@ -205,7 +209,7 @@ bool					GFirstFrameIntraFrameDebugging	= false;
 bool					GEdSelectionLock				= false;					/* Are selections locked? (you can't select/deselect additional actors) */
 bool					GIsClient						= false;					/* Whether engine was launched as a client */
 bool					GIsServer						= false;					/* Whether engine was launched as a server, true if GIsClient */
-bool					GIsCriticalError				= false;					/* An appError() has occured */
+TSAN_ATOMIC(bool)		GIsCriticalError				= false;					/* An appError() has occured */
 bool					GIsGuarded						= false;					/* Whether execution is happening within main()/WinMain()'s try/catch handler */
 TSAN_ATOMIC(bool)		GIsRunning(false);											/* Whether execution is happening within MainLoop() */
 FIsDuplicatingClassForReinstancing	GIsDuplicatingClassForReinstancing;					        /* Whether we are currently using SDO on a UClass or CDO for live reinstancing */
@@ -253,7 +257,7 @@ float				GNearClippingPlane_RenderThread		= 10.0f;				/* Near clipping plane (Re
 
 bool					GExitPurge						= false;
 
-FChunkedFixedUObjectArray* GCoreObjectArrayForDebugVisualizers = nullptr;
+CORE_API FChunkedFixedUObjectArray* GCoreObjectArrayForDebugVisualizers = nullptr;
 
 namespace UE::CoreUObject::Private
 {
@@ -263,7 +267,7 @@ namespace UE::CoreUObject::Private
 UE::CoreUObject::Private::FStoredObjectPathDebug* GCoreComplexObjectPathDebug = nullptr;
 UE::CoreUObject::Private::FObjectHandlePackageDebugData* GCoreObjectHandlePackageDebug = nullptr;
 #if PLATFORM_UNIX
-uint8** CORE_API GNameBlocksDebug = FNameDebugVisualizer::GetBlocks();
+uint8** CORE_API GNameBlocksDebug = FNameDebugVisualizer(FClangKeepDebugInfo{}).GetBlocks();
 FChunkedFixedUObjectArray*& CORE_API GObjectArrayForDebugVisualizers = GCoreObjectArrayForDebugVisualizers;
 UE::CoreUObject::Private::FStoredObjectPathDebug*& GComplexObjectPathDebug = GCoreComplexObjectPathDebug;
 UE::CoreUObject::Private::FObjectHandlePackageDebugData*& CORE_API GObjectHandlePackageDebug = GCoreObjectHandlePackageDebug;
@@ -443,7 +447,7 @@ bool					GEmitDrawEvents					= false;
 /** Determines what kind of trace should occur, NAME_None for none.											*/
 FLazyName				GCurrentTraceName;
 /** How to print the time in log output																		*/
-ELogTimes::Type	GPrintLogTimes			= ELogTimes::None;
+TSAN_ATOMIC(ELogTimes::Type) GPrintLogTimes             = ELogTimes::None;
 /** How to print the category in log output.																*/
 TSAN_ATOMIC(bool)		GPrintLogCategory				= true;
 /** How to print the verbosity in log output.																*/
@@ -971,6 +975,17 @@ bool IsRunningCookOnTheFly()
 #endif
 }
 
+CORE_API FString GetCommandletNameFromCmdline()
+{
+	FString CommandletName;
+
+#if WITH_ENGINE
+	FParse::Value(FCommandLine::Get(), TEXT("-run="), CommandletName);
+#endif
+
+	return CommandletName;
+}
+
 namespace UE
 {
 
@@ -1002,6 +1017,17 @@ bool IsUsingZenPakFileStreaming()
 	return GIsUsingZenPakFileStreaming == 1;
 }
 
+}
+
+bool IsThisNotNull(const void* This, const ANSICHAR* Function)
+{
+	if (This)
+	{
+		return true;
+	}
+
+	UE_LOG(LogCore, Warning, TEXT("'%hs' was called with a null 'this' pointer - this is no longer supported."), Function);
+	return false;
 }
 
 namespace UE::Private

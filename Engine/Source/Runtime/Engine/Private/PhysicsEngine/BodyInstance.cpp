@@ -11,7 +11,7 @@
 #include "Engine/CollisionProfile.h"
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "Collision.h"
 #include "Materials/MaterialInterface.h"
 #include "Physics/PhysicsFiltering.h"
@@ -25,6 +25,7 @@
 #include "PhysicsEngine/SphylElem.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "PhysicsEngine/BodyUtils.h"
+#include "PhysicsEngine/PhysicsBodyInstanceOwnerInterface.h"
 #include "Logging/MessageLog.h"
 
 #include "Chaos/Capsule.h"
@@ -42,6 +43,9 @@
 
 #define LOCTEXT_NAMESPACE "BodyInstance"
 
+#include "Chaos/ChaosEngineInterface.h"
+#include "Physics/Experimental/ChaosScopedSceneLock.h"
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(BodyInstance)
 
 DECLARE_CYCLE_STAT(TEXT("Init Body"), STAT_InitBody, STATGROUP_Physics);
@@ -53,7 +57,7 @@ DECLARE_CYCLE_STAT(TEXT("Init Body Post Add to Scene"), STAT_InitBodyPostAdd, ST
 DECLARE_CYCLE_STAT(TEXT("Term Body"), STAT_TermBody, STATGROUP_Physics);
 DECLARE_CYCLE_STAT(TEXT("Update Materials"), STAT_UpdatePhysMats, STATGROUP_Physics);
 DECLARE_CYCLE_STAT(TEXT("Update Materials Scene Interaction"), STAT_UpdatePhysMatsSceneInteraction, STATGROUP_Physics);
-DECLARE_CYCLE_STAT(TEXT("Filter Update"), STAT_UpdatePhysFilter, STATGROUP_Physics);
+DECLARE_CYCLE_STAT_WITH_FLAGS(TEXT("Filter Update"), STAT_UpdatePhysFilter, STATGROUP_Physics, EStatFlags::Verbose);
 DECLARE_CYCLE_STAT(TEXT("Filter Update (PhysX Code)"), STAT_UpdatePhysFilterPhysX, STATGROUP_Physics);
 DECLARE_CYCLE_STAT(TEXT("Init Bodies"), STAT_InitBodies, STATGROUP_Physics);
 DECLARE_CYCLE_STAT(TEXT("Bulk Body Scene Add"), STAT_BulkSceneAdd, STATGROUP_Physics);
@@ -62,7 +66,7 @@ DECLARE_CYCLE_STAT(TEXT("UpdateBodyScale"), STAT_BodyInstanceUpdateBodyScale, ST
 DECLARE_CYCLE_STAT(TEXT("CreatePhysicsShapesAndActors"), STAT_CreatePhysicsShapesAndActors, STATGROUP_Physics);
 DECLARE_CYCLE_STAT(TEXT("CreatePhysicsShapes"), STAT_CreatePhysicsShapes, STATGROUP_Physics);
 DECLARE_CYCLE_STAT(TEXT("CreatePhysicsActor"), STAT_CreatePhysicsActor, STATGROUP_Physics);
-DECLARE_CYCLE_STAT(TEXT("BodyInstance SetCollisionProfileName"), STAT_BodyInst_SetCollisionProfileName, STATGROUP_Physics);
+DECLARE_CYCLE_STAT_WITH_FLAGS(TEXT("BodyInstance SetCollisionProfileName"), STAT_BodyInst_SetCollisionProfileName, STATGROUP_Physics, EStatFlags::Verbose);
 DECLARE_CYCLE_STAT(TEXT("Phys SetBodyTransform"), STAT_SetBodyTransform, STATGROUP_Physics);
 
 // @HACK Guard to better encapsulate game related hacks introduced into UpdatePhysicsFilterData()
@@ -103,6 +107,12 @@ FAutoConsoleVariableRef CVarSensitiveSleepThresholdMultiplier(
 	TEXT("p.SensitiveSleepThresholdMultiplier"),
 	SensitiveSleepThresholdMultiplier,
 	TEXT("The sleep threshold multiplier to use for bodies using the Sensitive sleep family."));
+
+bool bClearPerShapeOverridesOnTerminate = true;
+FAutoConsoleVariableRef CVarClearPerShapeOverridesOnTerminate(
+	TEXT("p.ClearPerShapeOverridesOnTerminate"),
+	bClearPerShapeOverridesOnTerminate,
+	TEXT("Whether shape overrides are cleared in between recreations of a body instance"));
 
 using namespace PhysicsInterfaceTypes;
 
@@ -277,6 +287,9 @@ void FCollisionResponse::UpdateArrayFromResponseContainer()
 			}
 		}
 	}
+
+	// Shrink array as its slack memory might not be used and might be wasted over time.
+	ResponseArray.Shrink();
 }
 
 #endif // WITH_EDITOR
@@ -331,6 +344,12 @@ bool FCollisionResponse::operator==(const FCollisionResponse& Other) const
 	}
 
 	return bCollisionResponseEqual;
+}
+
+FBodyInstance::FAsyncTermBodyPayload::FAsyncTermBodyPayload()
+: ActorHandle(DefaultPhysicsActorHandle())
+, bNotifyRigidBodyCollision(false)
+{
 }
 ////////////////////////////////////////////////////////////////////////////
 
@@ -391,16 +410,12 @@ FBodyInstance::FBodyInstance()
 	, StabilizationThresholdMultiplier(1.f)
 	, PhysicsBlendWeight(0.f)
 	, ActorHandle(DefaultPhysicsActorHandle())
+	, BodyInstanceOwner(nullptr)
 {
 	MaxAngularVelocity = UPhysicsSettings::Get()->MaxAngularVelocity;
 }
 
 FBodyInstance::~FBodyInstance() = default;
-
-const FPhysicsActorHandle& FBodyInstance::GetActorReferenceWithWelding() const
-{
-	return WeldParent ? WeldParent->ActorHandle : ActorHandle;
-}
 
 FArchive& operator<<(FArchive& Ar,FBodyInstance& BodyInst)
 {
@@ -467,9 +482,9 @@ const TMap<FPhysicsShapeHandle, FBodyInstance::FWeldInfo>* FBodyInstance::GetCur
 
 int32 FBodyInstance::GetAllShapes_AssumesLocked(TArray<FPhysicsShapeHandle>& OutShapes) const
 {
-	if(ActorHandle)
+	if(GetPhysicsActor())
 	{
-		return FPhysicsInterface::GetAllShapes_AssumedLocked(ActorHandle, OutShapes);
+		return FPhysicsInterface::GetAllShapes_AssumedLocked(GetPhysicsActor(), OutShapes);
 	}
 
 	return 0;
@@ -479,7 +494,7 @@ void FBodyInstance::UpdateTriMeshVertices(const TArray<FVector> & NewPositions)
 {
 	if (BodySetup.IsValid())
 	{
-		FPhysicsCommand::ExecuteWrite(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+		FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [&](FPhysicsActorHandle Actor)
 		{
 			//after updating the vertices we must call setGeometry again to update any shapes referencing the mesh
 			TArray<FPhysicsShapeHandle> Shapes;
@@ -538,7 +553,7 @@ void FBodyInstance::UpdatePhysicalMaterials()
 	TArray<FPhysicalMaterialMaskParams> ComplexPhysMatMasks;
 	TArray<UPhysicalMaterial*> ComplexPhysMats = GetComplexPhysicalMaterials(ComplexPhysMatMasks);
 
-	FPhysicsCommand::ExecuteWrite(GetActorReferenceWithWelding(), [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteWrite(GetPhysicsActorWeldRoot(), [&](const FPhysicsActorHandle& Actor)
 	{
 		ApplyMaterialToInstanceShapes_AssumesLocked(SimplePhysMat, ComplexPhysMats, ComplexPhysMatMasks);
 	});
@@ -960,7 +975,7 @@ void FBodyInstance::SetMaskFilter(FMaskFilter InMaskFilter)
 		return;
 	}
 
-	FPhysicsCommand::ExecuteWrite(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 	{
 		TArray<FPhysicsShapeHandle> Shapes;
 		FPhysicsInterface::GetAllShapes_AssumedLocked(Actor, Shapes);
@@ -1005,10 +1020,10 @@ void FBodyInstance::UpdatePhysicsFilterData()
 		return;
 	}
 
-	FPhysicsCommand::ExecuteWrite(GetActorReferenceWithWelding(), [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteWrite(GetPhysicsActorWeldRoot(), [&](const FPhysicsActorHandle& Actor)
 	{
 		TArray<FPhysicsShapeHandle> AllShapes;
-		const int32 NumSyncShapes = FPhysicsInterface::GetAllShapes_AssumedLocked(ActorHandle, AllShapes);
+		const int32 NumSyncShapes = FPhysicsInterface::GetAllShapes_AssumedLocked(GetPhysicsActor(), AllShapes);
 		const int32 NumTotalShapes = AllShapes.Num();
 		// In skeletal case, collision enable/disable/movement should be overriden by mesh component
 		FBodyCollisionData BodyCollisionData;
@@ -1114,7 +1129,7 @@ void FBodyInstance::UpdatePhysicsFilterData()
 TAutoConsoleVariable<int32> CDisableQueryOnlyActors(TEXT("p.DisableQueryOnlyActors"), 0, TEXT("If QueryOnly is used, actors are marked as simulation disabled. This is NOT compatible with origin shifting at the moment."));
 
 #if USE_BODYINSTANCE_DEBUG_NAMES
-TSharedPtr<TArray<ANSICHAR>> GetDebugDebugName(const UPrimitiveComponent* PrimitiveComp, const UBodySetup* BodySetup, FString& DebugName)
+TSharedPtr<TArray<ANSICHAR>> GetDebugDebugName(const UPrimitiveComponent* PrimitiveComp, const UObject* SourceObject, const UBodySetup* BodySetup, FString& DebugName)
 {
 	// Setup names
 	// Make the debug name for this geometry...
@@ -1124,6 +1139,14 @@ TSharedPtr<TArray<ANSICHAR>> GetDebugDebugName(const UPrimitiveComponent* Primit
 	if (PrimitiveComp)
 	{
 		DebugName += FString::Printf(TEXT("%s %s "), *AActor::GetDebugName(PrimitiveComp->GetOwner()), *PrimitiveComp->GetPathName());
+	}
+	else if (SourceObject && SourceObject->GetOuter())
+	{
+		DebugName += FString::Printf(TEXT("%s %s "), *SourceObject->GetOuter()->GetName(), *SourceObject->GetName());
+	}
+	else if (SourceObject)
+	{
+		DebugName += FString::Printf(TEXT("%s "), *SourceObject->GetName());
 	}
 
 	if (BodySetup->BoneName != NAME_None)
@@ -1193,11 +1216,11 @@ namespace Chaos::Private
 template<bool bCompileStatic, typename InAllocatorType>
 FInitBodiesHelper<bCompileStatic, InAllocatorType>::FInitBodiesHelper(
 	TArray<FBodyInstance*, InAllocatorType>& InBodies, TArray<FTransform, InAllocatorType>& InTransforms, UBodySetup* InBodySetup,
-	UPrimitiveComponent* InPrimitiveComp, FPhysScene* InRBScene, 
-	const FInitBodySpawnParams& InSpawnParams, FPhysicsAggregateHandle InAggregate)
+	UPrimitiveComponent* InPrimitiveComp, FPhysScene* InRBScene,
+	const FInitBodySpawnParams& InSpawnParams, FPhysicsAggregateHandle InAggregate, IPhysicsBodyInstanceOwner* InBodyInstanceOwner)
 	: FInitBodiesHelper<bCompileStatic, InAllocatorType>(InBodies, InTransforms, InBodySetup, InPrimitiveComp,
-		InPrimitiveComp ? InPrimitiveComp->GetOwner() : nullptr, 
-		InRBScene, InSpawnParams, InAggregate)
+		InPrimitiveComp ? InPrimitiveComp->GetOwner() : InBodyInstanceOwner ? InBodyInstanceOwner->GetSourceObject() : nullptr,
+		InRBScene, InSpawnParams, InAggregate, InBodyInstanceOwner)
 {
 }
 
@@ -1212,11 +1235,12 @@ using FInitSingleBodyHelperDynamic = FInitBodiesHelper<false, BodyInstanceSingle
 template<typename InAllocatorType>
 TInitBodiesHelperBase<InAllocatorType>::TInitBodiesHelperBase(TArray<FBodyInstance*, InAllocatorType>& InBodies, TArray<FTransform, InAllocatorType>& InTransforms,
 	class UBodySetup* InBodySetup, UPrimitiveComponent* InComponent, UObject* InSourceObject, FPhysScene* InRBScene,
-	const FInitBodySpawnParams& InSpawnParams, FPhysicsAggregateHandle InAggregate)
+	const FInitBodySpawnParams& InSpawnParams, FPhysicsAggregateHandle InAggregate, IPhysicsBodyInstanceOwner* InBodyInstanceOwner)
 	: Bodies(InBodies)
 	, Transforms(InTransforms)
 	, BodySetup(InBodySetup)
 	, PrimitiveComp(InComponent)
+	, BodyInstanceOwner(InBodyInstanceOwner)
 	, SourceObject(InSourceObject)
 	, PhysScene(InRBScene)
 	, Aggregate(InAggregate)
@@ -1230,19 +1254,19 @@ TInitBodiesHelperBase<InAllocatorType>::TInitBodiesHelperBase(TArray<FBodyInstan
 	, DisableQueryOnlyActors(!!CDisableQueryOnlyActors.GetValueOnAnyThread())
 {
 #if USE_BODYINSTANCE_DEBUG_NAMES
-	PhysXName = GetDebugDebugName(PrimitiveComp, BodySetup, *DebugName);
+	PhysXName = GetDebugDebugName(PrimitiveComp, SourceObject, BodySetup, *DebugName);
 #endif
 }
 
 template<typename InAllocatorType>
 TInitBodiesHelperBase<InAllocatorType>::TInitBodiesHelperBase(TArray<FBodyInstance*, InAllocatorType>& InBodies, TArray<FTransform, InAllocatorType>& InTransforms,
 	class UBodySetup* InBodySetup, class UPrimitiveComponent* InPrimitiveComp, FPhysScene* InRBScene,
-	const FInitBodySpawnParams& InSpawnParams, FPhysicsAggregateHandle InAggregate)
+	const FInitBodySpawnParams& InSpawnParams, FPhysicsAggregateHandle InAggregate, IPhysicsBodyInstanceOwner* InBodyInstanceOwner)
 	// Forward to the other constructor
 	: TInitBodiesHelperBase<InAllocatorType>(InBodies, InTransforms, InBodySetup,
 		InPrimitiveComp,
-		InPrimitiveComp ? InPrimitiveComp->GetOwner() : nullptr,
-		InRBScene, InSpawnParams, InAggregate)
+		InPrimitiveComp ? InPrimitiveComp->GetOwner() : InBodyInstanceOwner ? InBodyInstanceOwner->GetSourceObject() : nullptr,
+		InRBScene, InSpawnParams, InAggregate, InBodyInstanceOwner)
 {
 }
 
@@ -1257,7 +1281,7 @@ template<typename InAllocatorType>
 void TInitBodiesHelperBase<InAllocatorType>::CreateActor_AssumesLocked(FBodyInstance* Instance, const FTransform& Transform) const
 {
 	SCOPE_CYCLE_COUNTER(STAT_CreatePhysicsActor);
-	checkSlow(!FPhysicsInterface::IsValid(Instance->ActorHandle));
+	checkSlow(!FPhysicsInterface::IsValid(Instance->GetPhysicsActor()));
 	const ECollisionEnabled::Type CollisionType = Instance->GetCollisionEnabled();
 
 	FActorCreationParams ActorParams;
@@ -1271,30 +1295,29 @@ void TInitBodiesHelperBase<InAllocatorType>::CreateActor_AssumesLocked(FBodyInst
 	ActorParams.bUpdateKinematicFromSimulation = Instance->bUpdateKinematicFromSimulation;
 	ActorParams.bQueryOnly = CollisionType == ECollisionEnabled::QueryOnly;
 	ActorParams.Scene = PhysScene;
+	ActorParams.bStatic = IsStatic();
 
-	if (IsStatic())
+	FPhysicsActorHandle ActorHandle = nullptr;
+	FPhysicsInterface::CreateActor(ActorParams, ActorHandle, PrimitiveComp);
+	Instance->SetPhysicsActor(ActorHandle);
+
+	if (!IsStatic())
 	{
-		ActorParams.bStatic = true;
+		FPhysicsInterface::SetCcdEnabled_AssumesLocked(ActorHandle, Instance->bUseCCD);
+		FPhysicsInterface::SetMACDEnabled_AssumesLocked(ActorHandle, Instance->IsUsingMACD());
+		FPhysicsInterface::SetIsKinematic_AssumesLocked(ActorHandle, !Instance->ShouldInstanceSimulatingPhysics());
 
-		FPhysicsInterface::CreateActor(ActorParams, Instance->ActorHandle);
-	}
-	else
-	{
-		FPhysicsInterface::CreateActor(ActorParams, Instance->ActorHandle);
-		FPhysicsInterface::SetCcdEnabled_AssumesLocked(Instance->ActorHandle, Instance->bUseCCD);
-		FPhysicsInterface::SetMACDEnabled_AssumesLocked(Instance->ActorHandle, Instance->IsUsingMACD());
-		FPhysicsInterface::SetIsKinematic_AssumesLocked(Instance->ActorHandle, !Instance->ShouldInstanceSimulatingPhysics());
-
-		FPhysicsInterface::SetMaxLinearVelocity_AssumesLocked(Instance->ActorHandle, TNumericLimits<float>::Max());
-		FPhysicsInterface::SetSmoothEdgeCollisionsEnabled_AssumesLocked(Instance->ActorHandle, Instance->bSmoothEdgeCollisions);
-		FPhysicsInterface::SetInertiaConditioningEnabled_AssumesLocked(Instance->ActorHandle, Instance->IsInertiaConditioningEnabled());
-
-		FPhysicsInterface::SetPositionSolverIterationCount_AssumesLocked(Instance->ActorHandle, Instance->PositionSolverIterationCount);
-		FPhysicsInterface::SetVelocitySolverIterationCount_AssumesLocked(Instance->ActorHandle, Instance->VelocitySolverIterationCount);
-		FPhysicsInterface::SetProjectionSolverIterationCount_AssumesLocked(Instance->ActorHandle, Instance->ProjectionSolverIterationCount);
+		FPhysicsInterface::SetMaxLinearVelocity_AssumesLocked(ActorHandle, TNumericLimits<float>::Max());
+		FPhysicsInterface::SetSmoothEdgeCollisionsEnabled_AssumesLocked(ActorHandle, Instance->bSmoothEdgeCollisions);
+		FPhysicsInterface::SetInertiaConditioningEnabled_AssumesLocked(ActorHandle, Instance->IsInertiaConditioningEnabled());
+		FPhysicsInterface::SetGyroscopicTorqueEnabled_AssumesLocked(ActorHandle, Instance->bGyroscopicTorqueEnabled);
+		FPhysicsInterface::SetPositionSolverIterationCount_AssumesLocked(ActorHandle, Instance->PositionSolverIterationCount);
+		FPhysicsInterface::SetVelocitySolverIterationCount_AssumesLocked(ActorHandle, Instance->VelocitySolverIterationCount);
+		FPhysicsInterface::SetProjectionSolverIterationCount_AssumesLocked(ActorHandle, Instance->ProjectionSolverIterationCount);
+		FPhysicsInterface::SetGravityGroupIndex_AssumesLocked(ActorHandle, Instance->GravityGroupIndex);
 
 		// Set sleep event notification
-		FPhysicsInterface::SetSendsSleepNotifies_AssumesLocked(Instance->ActorHandle, Instance->bGenerateWakeEvents);
+		FPhysicsInterface::SetSendsSleepNotifies_AssumesLocked(ActorHandle, Instance->bGenerateWakeEvents);
 	}
 }
 
@@ -1317,9 +1340,9 @@ bool TInitBodiesHelperBase<InAllocatorType>::CreateShapes_AssumesLocked(FBodyIns
 	// #PHYS2 Call interface AddGeometry
 	BodySetup->AddShapesToRigidActor_AssumesLocked(Instance, Instance->Scale3D, SimplePhysMat, ComplexPhysMats, ComplexPhysMatMasks, BodyCollisionData, FTransform::Identity);
 
-	FPhysicsInterface::SetIgnoreAnalyticCollisions_AssumesLocked(Instance->ActorHandle, CVarIgnoreAnalyticCollisionsOverride.GetValueOnAnyThread() ? true : Instance->bIgnoreAnalyticCollisions);
+	FPhysicsInterface::SetIgnoreAnalyticCollisions_AssumesLocked(Instance->GetPhysicsActor(), CVarIgnoreAnalyticCollisionsOverride.GetValueOnAnyThread() ? true : Instance->bIgnoreAnalyticCollisions);
 
-	const int32 NumShapes = FPhysicsInterface::GetNumShapes(Instance->ActorHandle);
+	const int32 NumShapes = FPhysicsInterface::GetNumShapes(Instance->GetPhysicsActor());
 	bInitFail |= NumShapes == 0;
 
 	return bInitFail;
@@ -1456,6 +1479,7 @@ bool TInitBodiesHelperBase<InAllocatorType>::CreateShapesAndActors()
 		}
 
 		Instance->OwnerComponent = PrimitiveComp;
+		Instance->BodyInstanceOwner = BodyInstanceOwner;
 		Instance->SourceObject = SourceObject;
 		Instance->BodySetup = BodySetup;
 		Instance->Scale3D = Transform.GetScale3D();
@@ -1488,9 +1512,10 @@ bool TInitBodiesHelperBase<InAllocatorType>::CreateShapesAndActors()
 
 		// Don't process if we've already got a body
 		// Just ask actorref
-		if (FPhysicsInterface::IsValid(Instance->GetPhysicsActorHandle()))
+		if (FPhysicsInterface::IsValid(Instance->GetPhysicsActor()))
 		{
 			Instance->OwnerComponent = nullptr;
+			Instance->BodyInstanceOwner = nullptr;
 			Instance->SourceObject = nullptr;
 			Instance->BodySetup = nullptr;
 			constexpr uint32 Count = 1;
@@ -1524,9 +1549,10 @@ bool TInitBodiesHelperBase<InAllocatorType>::CreateShapesAndActors()
 				UE_LOG(LogPhysics, Log, TEXT("Init Instance %d of Primitive Component %s failed. Does it have collision data available?"), BodyIdx, *PrimitiveComp->GetReadableName());
 			}
 
-			FPhysicsInterface::ReleaseActor(Instance->ActorHandle, PhysScene);
+			Instance->ReleasePhysicsActor();
 
 			Instance->OwnerComponent = nullptr;
+			Instance->BodyInstanceOwner = nullptr;
 			Instance->SourceObject = nullptr;
 			Instance->BodySetup = nullptr;
 			SetBodyInstanceExternalCollisionProfileBodySetup(Instance, nullptr);
@@ -1534,10 +1560,10 @@ bool TInitBodiesHelperBase<InAllocatorType>::CreateShapesAndActors()
 			continue;
 		}
 
-		FPhysicsInterface::SetActorUserData_AssumesLocked(Instance->ActorHandle, &Instance->PhysicsUserData);
+		FPhysicsInterface::SetActorUserData_AssumesLocked(Instance->GetPhysicsActor(), &Instance->PhysicsUserData);
 
 #if USE_BODYINSTANCE_DEBUG_NAMES
-		Instance->ActorHandle->GetParticle_LowLevel()->SetDebugName(DebugName);
+		Instance->GetPhysicsActor()->GetParticle_LowLevel()->SetDebugName(DebugName);
 #endif
 	}
 	return true;
@@ -1564,7 +1590,7 @@ void TInitBodiesHelperBase<InAllocatorType>::InitBodies()
 				SCOPE_CYCLE_COUNTER(STAT_InitBodyAggregate);
 				for (FBodyInstance* BI : Bodies)
 				{
-					const FPhysicsActorHandle& ActorHandle = BI->GetPhysicsActorHandle();
+					FPhysicsActorHandle ActorHandle = BI->GetPhysicsActor();
 					if (FPhysicsInterface::IsValid(ActorHandle))
 					{
 						FPhysicsInterface::AddActorToAggregate_AssumesLocked(Aggregate, ActorHandle);
@@ -1579,7 +1605,7 @@ void TInitBodiesHelperBase<InAllocatorType>::InitBodies()
 
 				for (FBodyInstance* BI : Bodies)
 				{
-					FPhysicsActorHandle& ActorHandle = BI->GetPhysicsActorHandle();
+					FPhysicsActorHandle ActorHandle = BI->GetPhysicsActor();
 					if (FPhysicsInterface::IsValid(ActorHandle))
 					{
 						ActorHandles.Add(ActorHandle);
@@ -1610,7 +1636,7 @@ void TInitBodiesHelperBase<InAllocatorType>::InitBodies()
 
 				for (FBodyInstance* BI : Bodies)
 				{
-					FPhysicsActorHandle& ActorHandle = BI->GetPhysicsActorHandle();
+					FPhysicsActorHandle ActorHandle = BI->GetPhysicsActor();
 					if (FPhysicsInterface::IsValid(ActorHandle))
 					{
 						PhysScene->AddToComponentMaps(BI->OwnerComponent.Get(), ActorHandle);
@@ -1648,9 +1674,7 @@ void TInitBodiesHelperBase<InAllocatorType>::InitBodies()
 
 FInitBodySpawnParams::FInitBodySpawnParams(const UPrimitiveComponent* PrimComp)
 {
-	bStaticPhysics = PrimComp == nullptr || (
-		PrimComp->Mobility != EComponentMobility::Movable &&
-		PrimComp->GetStaticWhenNotMoveable());
+	bStaticPhysics = PrimComp == nullptr || PrimComp->IsStaticPhysics();
 
 	if(const USkeletalMeshComponent* SKOwner = Cast<USkeletalMeshComponent>(PrimComp))
 	{
@@ -1678,12 +1702,12 @@ static TAutoConsoleVariable<int32> CVarAllowCreatePhysxBodies(
 	ECVF_ReadOnly);
 
 
-void FBodyInstance::InitBody(UBodySetup* Setup, const FTransform& Transform, UPrimitiveComponent* PrimComp, FPhysScene* InRBScene, const FInitBodySpawnParams& SpawnParams)
+void FBodyInstance::InitBody(UBodySetup* Setup, const FTransform& Transform, UPrimitiveComponent* PrimComp, FPhysScene* InRBScene, const FInitBodySpawnParams& SpawnParams, IPhysicsBodyInstanceOwner* InBodyInstanceOwner)
 {
-	InitBody(Setup, Transform, PrimComp, nullptr, InRBScene, SpawnParams);
+	InitBody(Setup, Transform, PrimComp, nullptr, InRBScene, SpawnParams, InBodyInstanceOwner);
 }
 
-void FBodyInstance::InitBody(class UBodySetup* Setup, const FTransform& Transform, UPrimitiveComponent* PrimComp, UObject* InSourceObject, FPhysScene* InRBScene, const FInitBodySpawnParams& SpawnParams)
+void FBodyInstance::InitBody(UBodySetup* Setup, const FTransform& Transform, UPrimitiveComponent* PrimComp, UObject* InSourceObject, FPhysScene* InRBScene, const FInitBodySpawnParams& SpawnParams, IPhysicsBodyInstanceOwner* InBodyInstanceOwner)
 {
 	if (CVarAllowCreatePhysxBodies.GetValueOnAnyThread() == 0)
 	{
@@ -1704,16 +1728,20 @@ void FBodyInstance::InitBody(class UBodySetup* Setup, const FTransform& Transfor
 	{
 		SourceObjectToUse = PrimComp->GetOwner();
 	}
+	if (!SourceObjectToUse && InBodyInstanceOwner)
+	{
+		SourceObjectToUse = InBodyInstanceOwner->GetSourceObject();
+	}
 
 	bool bIsStatic = SpawnParams.bStaticPhysics;
 	if(bIsStatic)
 	{
-		FInitSingleBodyHelperStatic InitBodyHelper(Bodies, Transforms, Setup, PrimComp, SourceObjectToUse, InRBScene, SpawnParams, SpawnParams.Aggregate);
+		FInitSingleBodyHelperStatic InitBodyHelper(Bodies, Transforms, Setup, PrimComp, SourceObjectToUse, InRBScene, SpawnParams, SpawnParams.Aggregate, InBodyInstanceOwner);
 		InitBodyHelper.InitBodies();
 	}
 	else
 	{
-		FInitSingleBodyHelperDynamic InitBodyHelper(Bodies, Transforms, Setup, PrimComp, SourceObjectToUse, InRBScene, SpawnParams, SpawnParams.Aggregate);
+		FInitSingleBodyHelperDynamic InitBodyHelper(Bodies, Transforms, Setup, PrimComp, SourceObjectToUse, InRBScene, SpawnParams, SpawnParams.Aggregate, InBodyInstanceOwner);
 		InitBodyHelper.InitBodies();
 	}
 
@@ -1752,6 +1780,61 @@ const FTransform& FBodyInstance::GetRelativeBodyTransform(const FPhysicsShapeHan
 	return Result ? Result->RelativeTM : FTransform::Identity;
 }
 
+FBodyInstance::FAsyncTermBodyPayload FBodyInstance::StartAsyncTermBody_GameThread()
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(FBodyInstance::StartAsyncTermBody_GameThread);
+	SCOPE_CYCLE_COUNTER(STAT_TermBody);
+
+	// Prepare payload for async task before resetting the ActorHandle/OwnerComponent
+	FAsyncTermBodyPayload Payload;
+	Payload.ActorHandle = GetPhysicsActor();
+	Payload.OwnerComponent = OwnerComponent;
+	Payload.bNotifyRigidBodyCollision = bNotifyRigidBodyCollision;
+	SetPhysicsActor(nullptr);
+	OwnerComponent = nullptr;
+	BodyInstanceOwner = nullptr;
+
+	CurrentSceneState = BodyInstanceSceneState::NotAdded;
+	BodySetup = NULL;
+	ExternalCollisionProfileBodySetup = nullptr;
+
+	if (DOFConstraint)
+	{
+		DOFConstraint->TermConstraint();
+		FConstraintInstance::Free(DOFConstraint);
+		DOFConstraint = NULL;
+	}
+	return Payload;
+}
+
+void FBodyInstance::AsyncTermBody(FAsyncTermBodyPayload& Payload)
+{
+	SCOPE_CYCLE_COUNTER(STAT_TermBody);
+
+	if (UPrimitiveComponent* PrimComp = Payload.OwnerComponent.Get())
+	{
+		if (FPhysScene_Chaos* PhysScene = PrimComp->GetWorld()->GetPhysicsScene())
+		{
+			if (FPhysicsInterface::IsValid(Payload.ActorHandle))
+			{
+				PhysScene->RemoveFromComponentMaps(Payload.ActorHandle);
+			}
+			if (Payload.bNotifyRigidBodyCollision)
+			{
+				PhysScene->UnRegisterForCollisionEvents(PrimComp);
+			}
+		}
+	}
+
+	if (FPhysicsInterface::IsValid(Payload.ActorHandle))
+	{
+		FPhysScene* PhysScene = static_cast<FPhysScene*>(FPhysicsInterface::GetCurrentScene(Payload.ActorHandle));
+		FPhysicsInterface::ReleaseActor(Payload.ActorHandle, PhysScene);
+	}
+
+	check(!FPhysicsInterface::IsValid(Payload.ActorHandle));
+}
+
 /**
  *	Clean up the physics engine info for this instance.
  */
@@ -1759,13 +1842,28 @@ void FBodyInstance::TermBody(bool bNeverDeferRelease)
 {
 	SCOPE_CYCLE_COUNTER(STAT_TermBody);
 
+	// It's bad if we're being terminated but there's still stuff welded to us
+	if (ShapeToBodiesMap != nullptr && !ShapeToBodiesMap->IsEmpty())
+	{
+		TStringBuilder<256> Builder;
+		int32 BodyIndex = 0;
+		for (TMap<FPhysicsShapeHandle, FWeldInfo>::TRangedForIterator It = ShapeToBodiesMap->begin(); It; ++It)
+		{
+			const FBodyInstance* ChildBody = It->Value.ChildBI;
+			const FString Name = ChildBody != nullptr ? ChildBody->GetBodyDebugName() : FString("null");
+			Builder.Appendf(TEXT("\tBody[%d]: \'%s'\n"), BodyIndex, *Name);
+			++BodyIndex;
+		}
+		ensureMsgf(false, TEXT("Body %s is being terminated but has %d welded bodies:\n%s"), *OwnerComponent->GetName(), ShapeToBodiesMap->Num(), Builder.ToString());
+	}
+
 	if (UPrimitiveComponent* PrimComp = OwnerComponent.Get())
 	{
 		if (FPhysScene_Chaos* PhysScene = PrimComp->GetWorld()->GetPhysicsScene())
 		{
-			if (FPhysicsInterface::IsValid(ActorHandle))
+			if (FPhysicsInterface::IsValid(GetPhysicsActor()))
 			{
-				PhysScene->RemoveFromComponentMaps(ActorHandle);
+				PhysScene->RemoveFromComponentMaps(GetPhysicsActor());
 			}
 			if (bNotifyRigidBodyCollision)
 			{
@@ -1776,9 +1874,8 @@ void FBodyInstance::TermBody(bool bNeverDeferRelease)
 
 	if (IsValidBodyInstance())
 	{
-		FPhysicsInterface::ReleaseActor(ActorHandle, GetPhysicsScene(), bNeverDeferRelease);
+		ReleasePhysicsActor();
 	}
-
 
 	// @TODO: Release spring body here
 
@@ -1787,13 +1884,21 @@ void FBodyInstance::TermBody(bool bNeverDeferRelease)
 	OwnerComponent = NULL;
 	ExternalCollisionProfileBodySetup = nullptr;
 
+	// Reset per-shape runtime overrides
+	if(bClearPerShapeOverridesOnTerminate)
+	{
+		bShapeCollisionEnabledIsSet = false;
+		bShapeCollisionResponsesIsSet = false;
+		ShapeCollisionEnabled.Reset();
+		ShapeCollisionResponses.Reset();
+	}
+
 	if (DOFConstraint)
 	{
 		DOFConstraint->TermConstraint();
 		FConstraintInstance::Free(DOFConstraint);
-			DOFConstraint = NULL;
+		DOFConstraint = NULL;
 	}
-	
 }
 
 bool FBodyInstance::Weld(FBodyInstance* TheirBody, const FTransform& TheirTM)
@@ -1817,7 +1922,7 @@ bool FBodyInstance::Weld(FBodyInstance* TheirBody, const FTransform& TheirTM)
 
 	FTransform RelativeTM = TheirTM.GetRelativeTransform(MyTM);
 
-	FPhysicsCommand::ExecuteWrite(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 	{
 		SCOPE_CYCLE_COUNTER(STAT_UpdatePhysMats);
 
@@ -1848,6 +1953,7 @@ bool FBodyInstance::Weld(FBodyInstance* TheirBody, const FTransform& TheirTM)
 
 			for (int32 ShapeIdx = 0; ShapeIdx < PNewShapes.Num(); ++ShapeIdx)
 			{
+				PNewShapes[ShapeIdx].Shape->SetProxy(ActorHandle);
 				ShapeToBodiesMap->Add(PNewShapes[ShapeIdx], FWeldInfo(TheirBody, RelativeTM));
 			}
 
@@ -1894,7 +2000,7 @@ void FBodyInstance::UnWeld(FBodyInstance* TheirBI)
 
 	bool bShapesChanged = false;
 
-	FPhysicsCommand::ExecuteWrite(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 				{
 		TArray<FPhysicsShapeHandle> Shapes;
 		const int32 NumSyncShapes = GetAllShapes_AssumesLocked(Shapes);
@@ -2088,7 +2194,7 @@ bool FBodyInstance::UpdateBodyScale(const FVector& InScale3D, bool bForceUpdate)
 	//Get all shapes
 	EScaleMode::Type ScaleMode = EScaleMode::Free;
 
-	FPhysicsCommand::ExecuteWrite(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 	{
 		TArray<FPhysicsShapeHandle> Shapes;
 		GetAllShapes_AssumesLocked(Shapes);
@@ -2170,7 +2276,7 @@ bool FBodyInstance::UpdateBodyScale(const FVector& InScale3D, bool bForceUpdate)
 
 					FReal Radius = FMath::Max<FReal>(SphereElem->Radius * AdjustedScale3DAbs.X, FCollisionShape::MinSphereRadius());
 					FVec3 Center = RelativeTM.TransformPosition(SphereElem->Center) * InScale3D;
-					Chaos::FImplicitObjectPtr NewSphere = MakeImplicitObjectPtr<TSphere<FReal, 3>>(Center, Radius);
+					Chaos::FImplicitObjectPtr NewSphere = MakeImplicitObjectPtr<Chaos::FSphere>(Center, Radius);
 
 					NewGeometry.Emplace(MoveTemp(NewSphere));
 					bSuccess = true;
@@ -2402,8 +2508,8 @@ bool FBodyInstance::UpdateBodyScale(const FVector& InScale3D, bool bForceUpdate)
 		// Only follow through with update if all shapes succeeded.
 		if (CHAOS_ENSURE(NewGeometry.Num() == Shapes.Num()))
 		{
-			ActorHandle->GetGameThreadAPI().SetGeometry(MakeImplicitObjectPtr<Chaos::FImplicitObjectUnion>(MoveTemp(NewGeometry)));
-			FPhysicsInterface::WakeUp_AssumesLocked(ActorHandle);
+			GetPhysicsActor()->GetGameThreadAPI().SetGeometry(MakeImplicitObjectPtr<Chaos::FImplicitObjectUnion>(MoveTemp(NewGeometry)));
+			FPhysicsInterface::WakeUp_AssumesLocked(GetPhysicsActor());
 		}
 		else
 		{
@@ -2417,7 +2523,7 @@ bool FBodyInstance::UpdateBodyScale(const FVector& InScale3D, bool bForceUpdate)
 
 		if (FPhysScene_Chaos* Scene = GetPhysicsScene())
 		{
-			Scene->UpdateActorInAccelerationStructure(ActorHandle);
+			Scene->UpdateActorInAccelerationStructure(GetPhysicsActor());
 		}
 
 		// update mass if required
@@ -2443,12 +2549,13 @@ void FBodyInstance::UpdateInstanceSimulatePhysics()
 	const bool bUseSimulate = IsInstanceSimulatingPhysics();
 	bool bInitialized = false;
 
-	FPhysicsCommand::ExecuteWrite(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 	{
 		bInitialized = true;
 		FPhysicsInterface::SetIsKinematic_AssumesLocked(Actor, !bUseSimulate);
 		FPhysicsInterface::SetCcdEnabled_AssumesLocked(Actor, bUseCCD);
 		FPhysicsInterface::SetMACDEnabled_AssumesLocked(Actor, bUseMACD);
+		FPhysicsInterface::SetOneWayInteraction_AssumesLocked(Actor, bOneWayInteraction);
 		FPhysicsInterface::SetPositionSolverIterationCount_AssumesLocked(Actor, PositionSolverIterationCount);
 		FPhysicsInterface::SetVelocitySolverIterationCount_AssumesLocked(Actor, VelocitySolverIterationCount);
 		FPhysicsInterface::SetProjectionSolverIterationCount_AssumesLocked(Actor, ProjectionSolverIterationCount);
@@ -2491,7 +2598,7 @@ bool FBodyInstance::IsNonKinematic() const
 
 bool FBodyInstance::IsDynamic() const
 {
-	return FPhysicsInterface::IsDynamic(ActorHandle);
+	return FPhysicsInterface::IsDynamic(GetPhysicsActor());
 }
 
 void FBodyInstance::ApplyWeldOnChildren()
@@ -2550,7 +2657,7 @@ void FBodyInstance::SetInstanceSimulatePhysics(bool bSimulate, bool bMaintainPhy
 				FMessageLog("PIE").Warning(FText::Format(LOCTEXT("SimPhysNoBody", "Trying to simulate physics on ''{0}'' but no physics body."),
 					FText::FromString(GetPathNameSafe(OwnerComponentInst))));
 			}
-			else if (FPhysicsInterface::IsStatic(ActorHandle))
+			else if (FPhysicsInterface::IsStatic(GetPhysicsActor()))
 			{
 				FMessageLog("PIE").Warning(FText::Format(LOCTEXT("SimPhysStatic", "Trying to simulate physics on ''{0}'' but it is static."),
 					FText::FromString(GetPathNameSafe(OwnerComponentInst))));
@@ -2582,7 +2689,7 @@ void FBodyInstance::SetInstanceSimulatePhysics(bool bSimulate, bool bMaintainPhy
 
 bool FBodyInstance::IsValidBodyInstance() const
 {
-	return FPhysicsInterface::IsValid(ActorHandle);
+	return FPhysicsInterface::IsValid(GetPhysicsActor());
 }
 
 FTransform GetUnrealWorldTransformImp_AssumesLocked(const FBodyInstance* BodyInstance, bool bWithProjection, bool bGlobalPose)
@@ -2591,7 +2698,7 @@ FTransform GetUnrealWorldTransformImp_AssumesLocked(const FBodyInstance* BodyIns
 
 	if(BodyInstance && BodyInstance->IsValidBodyInstance())
 	{
-		WorldTM = FPhysicsInterface::GetTransform_AssumesLocked(BodyInstance->ActorHandle, bGlobalPose);
+		WorldTM = FPhysicsInterface::GetTransform_AssumesLocked(BodyInstance->GetPhysicsActor(), bGlobalPose);
 
 		if(bWithProjection)
 		{
@@ -2606,7 +2713,7 @@ FTransform FBodyInstance::GetUnrealWorldTransform(bool bWithProjection /* = true
 {
 	FTransform OutTransform = FTransform::Identity;
 
-	FPhysicsCommand::ExecuteRead(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteRead(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 	{
 		OutTransform = GetUnrealWorldTransformImp_AssumesLocked(this, bWithProjection, bForceGlobalPose);
 	});
@@ -2639,7 +2746,7 @@ void FBodyInstance::SetBodyTransform(const FTransform& NewTransform, ETeleportTy
 		return;
 	}
 
-	if(FPhysicsInterface::IsValid(ActorHandle))
+	if(FPhysicsInterface::IsValid(GetPhysicsActor()))
 	{
 		if(!NewTransform.IsValid())
 		{
@@ -2657,9 +2764,9 @@ void FBodyInstance::SetBodyTransform(const FTransform& NewTransform, ETeleportTy
 
 		FPhysScene* Scene = GetPhysicsScene();
 
-		if(FPhysicsInterface::IsDynamic(ActorHandle) && !bEditorWorld && Scene)
+		if(FPhysicsInterface::IsDynamic(GetPhysicsActor()) && !bEditorWorld && Scene)
 		{
-			FPhysicsCommand::ExecuteWrite(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+			FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 			{
 				const bool bKinematic = FPhysicsInterface::IsKinematic_AssumesLocked(Actor);
 				const bool bSimulated = FPhysicsInterface::CanSimulate_AssumesLocked(Actor);
@@ -2683,7 +2790,7 @@ void FBodyInstance::SetBodyTransform(const FTransform& NewTransform, ETeleportTy
 		}
 		else if(Scene)
 		{
-			FPhysicsCommand::ExecuteWrite(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+			FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 			{
 				FPhysicsInterface::SetGlobalPose_AssumesLocked(Actor, NewTransform);
 			});
@@ -2705,7 +2812,7 @@ FVector FBodyInstance::GetUnrealWorldVelocity() const
 {
 	FVector OutVelocity = FVector::ZeroVector;
 
-	FPhysicsCommand::ExecuteRead(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteRead(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 	{
 		OutVelocity = GetUnrealWorldVelocity_AssumesLocked();
 	});
@@ -2716,9 +2823,9 @@ FVector FBodyInstance::GetUnrealWorldVelocity() const
 FTransform FBodyInstance::GetKinematicTarget_AssumesLocked() const
 {
 	FTransform TM;
-	if (FPhysicsInterface::IsValid(ActorHandle))
+	if (FPhysicsInterface::IsValid(GetPhysicsActor()))
 	{
-		TM = FPhysicsInterface::GetKinematicTarget_AssumesLocked(ActorHandle);
+		TM = FPhysicsInterface::GetKinematicTarget_AssumesLocked(GetPhysicsActor());
 	}
 	return TM;
 }
@@ -2726,7 +2833,7 @@ FTransform FBodyInstance::GetKinematicTarget_AssumesLocked() const
 FTransform FBodyInstance::GetKinematicTarget() const
 {
 	FTransform TM;
-	FPhysicsCommand::ExecuteRead(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteRead(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 		{
 			TM = FPhysicsInterface::GetKinematicTarget_AssumesLocked(Actor);
 		});
@@ -2737,9 +2844,9 @@ FTransform FBodyInstance::GetKinematicTarget() const
 FVector FBodyInstance::GetUnrealWorldVelocity_AssumesLocked() const
 {
 	FVector LinVel(EForceInit::ForceInitToZero);
-	if (FPhysicsInterface::IsValid(ActorHandle))
+	if (FPhysicsInterface::IsValid(GetPhysicsActor()))
 	{
-		LinVel = FPhysicsInterface::GetLinearVelocity_AssumesLocked(ActorHandle);
+		LinVel = FPhysicsInterface::GetLinearVelocity_AssumesLocked(GetPhysicsActor());
 	}
 
 	return LinVel;
@@ -2750,7 +2857,7 @@ FVector FBodyInstance::GetUnrealWorldAngularVelocityInRadians() const
 {
 	FVector OutVelocity = FVector::ZeroVector;
 
-	FPhysicsCommand::ExecuteRead(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteRead(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 	{
 		OutVelocity = FPhysicsInterface::GetAngularVelocity_AssumesLocked(Actor);
 	});
@@ -2761,13 +2868,13 @@ FVector FBodyInstance::GetUnrealWorldAngularVelocityInRadians() const
 /** Note: returns angular velocity in radians per second. */
 FVector FBodyInstance::GetUnrealWorldAngularVelocityInRadians_AssumesLocked() const
 {
-	return FPhysicsInterface::GetAngularVelocity_AssumesLocked(ActorHandle);
+	return FPhysicsInterface::GetAngularVelocity_AssumesLocked(GetPhysicsActor());
 }
 
 FVector FBodyInstance::GetUnrealWorldVelocityAtPoint(const FVector& Point) const
 {
 	FVector OutVelocity = FVector::ZeroVector;
-	FPhysicsCommand::ExecuteRead(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteRead(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 	{
 		OutVelocity = FPhysicsInterface::GetWorldVelocityAtPoint_AssumesLocked(Actor, Point);
 	});
@@ -2778,14 +2885,14 @@ FVector FBodyInstance::GetUnrealWorldVelocityAtPoint(const FVector& Point) const
 
 FVector FBodyInstance::GetUnrealWorldVelocityAtPoint_AssumesLocked(const FVector& Point) const
 {
-	return FPhysicsInterface::GetWorldVelocityAtPoint_AssumesLocked(ActorHandle, Point);
+	return FPhysicsInterface::GetWorldVelocityAtPoint_AssumesLocked(GetPhysicsActor(), Point);
 }
 
 FTransform FBodyInstance::GetMassSpaceToWorldSpace() const
 {
 	FTransform MassSpaceToWorldSpace = FTransform::Identity;
 
-	FPhysicsCommand::ExecuteRead(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteRead(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 		{
 		MassSpaceToWorldSpace = FPhysicsInterface::GetComTransform_AssumesLocked(Actor);
 	});
@@ -2797,7 +2904,7 @@ FTransform FBodyInstance::GetMassSpaceLocal() const
 {
 	FTransform MassSpaceLocal = FTransform::Identity;
 
-	FPhysicsCommand::ExecuteRead(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteRead(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 	{
 		MassSpaceLocal = FPhysicsInterface::GetComTransformLocal_AssumesLocked(Actor);
 	});
@@ -2808,7 +2915,7 @@ FTransform FBodyInstance::GetMassSpaceLocal() const
 void FBodyInstance::SetMassSpaceLocal(const FTransform& NewMassSpaceLocalTM)
 {
 	//TODO: UE doesn't store this so any changes to mass properties will not remember about this properly
-	FPhysicsCommand::ExecuteWrite(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 	{
 		FPhysicsInterface::SetComLocalPose_AssumesLocked(Actor, NewMassSpaceLocalTM);
 	});
@@ -2818,7 +2925,7 @@ float FBodyInstance::GetBodyMass() const
 {
 	float OutMass = 0.0f;
 
-	FPhysicsCommand::ExecuteRead(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteRead(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 	{
 		OutMass = FPhysicsInterface::GetMass_AssumesLocked(Actor);
 	});
@@ -2831,7 +2938,7 @@ FVector FBodyInstance::GetBodyInertiaTensor() const
 {
 	FVector OutTensor = FVector::ZeroVector;
 
-	FPhysicsCommand::ExecuteRead(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteRead(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 	{
 		OutTensor = FPhysicsInterface::GetLocalInertiaTensor_AssumesLocked(Actor);
 	});
@@ -2844,7 +2951,7 @@ void FBodyInstance::SetInertiaConditioningEnabled(bool bInEnabled)
 	if (bInEnabled != bInertiaConditioning)
 	{
 		bInertiaConditioning = bInEnabled;
-		FPhysicsCommand::ExecuteWrite(ActorHandle,
+		FPhysicsCommand::ExecuteWrite(GetPhysicsActor(),
 			[bInEnabled](const FPhysicsActorHandle& Actor)
 			{
 				if (FPhysicsInterface::IsRigidBody(Actor))
@@ -2859,7 +2966,7 @@ FBox FBodyInstance::GetBodyBounds() const
 {
 	FBox OutBox(EForceInit::ForceInitToZero);
 
-	FPhysicsCommand::ExecuteRead(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteRead(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 		{
 			OutBox = FPhysicsInterface::GetBounds_AssumesLocked(Actor);
 		});
@@ -2871,7 +2978,7 @@ FBox FBodyInstance::GetBodyBoundsLocal() const
 {
 	FBox OutBox(EForceInit::ForceInitToZero);
 
-	FPhysicsCommand::ExecuteRead(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteRead(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 		{
 			OutBox = FPhysicsInterface::GetBoundsLocal_AssumesLocked(Actor);
 		});
@@ -2894,8 +3001,8 @@ void FBodyInstance::CopyBodyInstancePropertiesFrom(const FBodyInstance* FromInst
 	check(FromInst);
 	check(FromInst->OwnerComponent.Get() == NULL);
 	check(FromInst->BodySetup.Get() == NULL);
-	check(!FPhysicsInterface::IsValid(FromInst->ActorHandle));
-	check(!FPhysicsInterface::IsValid(ActorHandle));
+	check(!FPhysicsInterface::IsValid(FromInst->GetPhysicsActor()));
+	check(!FPhysicsInterface::IsValid(GetPhysicsActor()));
 
 	*this = *FromInst;
 }
@@ -2919,12 +3026,12 @@ void FBodyInstance::CopyRuntimeBodyInstancePropertiesFrom(const FBodyInstance* F
 
 const FPhysScene* FBodyInstance::GetPhysicsScene() const
 {
-	return static_cast<const FPhysScene*>(FPhysicsInterface::GetCurrentScene(ActorHandle));
+	return static_cast<const FPhysScene*>(FPhysicsInterface::GetCurrentScene(GetPhysicsActor()));
 }
 
 FPhysScene* FBodyInstance::GetPhysicsScene()
 {
-	return static_cast<FPhysScene*>(FPhysicsInterface::GetCurrentScene(ActorHandle));
+	return static_cast<FPhysScene*>(FPhysicsInterface::GetCurrentScene(GetPhysicsActor()));
 }
 
 FPhysicsActorHandle& FBodyInstance::GetPhysicsActorHandle()
@@ -2936,6 +3043,36 @@ const FPhysicsActorHandle& FBodyInstance::GetPhysicsActorHandle() const
 {
 	return ActorHandle;
 }
+
+const FPhysicsActorHandle& FBodyInstance::GetActorReferenceWithWelding() const
+{
+	return WeldParent ? WeldParent->GetPhysicsActorHandle() : GetPhysicsActorHandle();
+}
+
+FPhysicsActorHandle FBodyInstance::GetPhysicsActor() const
+{
+	return ActorHandle;
+}
+
+FPhysicsActorHandle FBodyInstance::GetPhysicsActorWeldRoot() const
+{
+	return (WeldParent != nullptr) ? WeldParent->GetPhysicsActor() : GetPhysicsActor();
+}
+
+void FBodyInstance::SetPhysicsActor(FPhysicsActorHandle InHandle)
+{
+	ActorHandle = InHandle;
+}
+
+void FBodyInstance::ReleasePhysicsActor()
+{
+	if (ActorHandle != nullptr)
+	{
+		FPhysicsInterface::ReleaseActor(ActorHandle, GetPhysicsScene());
+		check(ActorHandle == nullptr);
+	}
+}
+
 
 const FWalkableSlopeOverride& FBodyInstance::GetWalkableSlopeOverride() const
 {
@@ -2980,10 +3117,10 @@ void FBodyInstance::SetPhysMaterialOverride( UPhysicalMaterial* NewPhysMaterial 
 
 UPhysicalMaterial* FBodyInstance::GetSimplePhysicalMaterial() const
 {
-	return GetSimplePhysicalMaterial(this, OwnerComponent, GetBodySetup());
+	return GetSimplePhysicalMaterial(this, OwnerComponent, GetBodySetup(), BodyInstanceOwner);
 }
 
-UPhysicalMaterial* FBodyInstance::GetSimplePhysicalMaterial(const FBodyInstance* BodyInstance, TWeakObjectPtr<UPrimitiveComponent> OwnerComp, TWeakObjectPtr<UBodySetup> BodySetupPtr)
+UPhysicalMaterial* FBodyInstance::GetSimplePhysicalMaterial(const FBodyInstance* BodyInstance, TWeakObjectPtr<UPrimitiveComponent> OwnerComp, TWeakObjectPtr<UBodySetup> BodySetupPtr, IPhysicsBodyInstanceOwner* BodyInstanceOwner)
 {
 	if(!GEngine || !GEngine->DefaultPhysMaterial)
 	{
@@ -3034,6 +3171,10 @@ UPhysicalMaterial* FBodyInstance::GetSimplePhysicalMaterial(const FBodyInstance*
 						PhysMatFromMaterial = Material->GetPhysicalMaterial();
 					}
 				}
+				else if (BodyInstanceOwner)
+				{
+					PhysMatFromMaterial = BodyInstanceOwner->GetPhysicalMaterial();
+				}
 
 				if (PhysMatFromMaterial != NULL)
 				{
@@ -3069,15 +3210,15 @@ TArray<UPhysicalMaterial*> FBodyInstance::GetComplexPhysicalMaterials(TArray<FPh
 
 void FBodyInstance::GetComplexPhysicalMaterials(TArray<UPhysicalMaterial*>& OutPhysMaterials) const
 {
-	GetComplexPhysicalMaterials(this, OwnerComponent, OutPhysMaterials);
+	GetComplexPhysicalMaterials(this, OwnerComponent, OutPhysMaterials, nullptr, BodyInstanceOwner);
 }
 
 void FBodyInstance::GetComplexPhysicalMaterials(TArray<UPhysicalMaterial*>& OutPhysMaterials, TArray<FPhysicalMaterialMaskParams>& OutPhysMaterialMasks) const
 {
-	GetComplexPhysicalMaterials(this, OwnerComponent, OutPhysMaterials, &OutPhysMaterialMasks);
+	GetComplexPhysicalMaterials(this, OwnerComponent, OutPhysMaterials, &OutPhysMaterialMasks, BodyInstanceOwner);
 }
 
-void FBodyInstance::GetComplexPhysicalMaterials(const FBodyInstance* BodyInstance, TWeakObjectPtr<UPrimitiveComponent> OwnerComp, TArray<UPhysicalMaterial*>& OutPhysMaterials, TArray<FPhysicalMaterialMaskParams>* OutPhysMaterialMasks)
+void FBodyInstance::GetComplexPhysicalMaterials(const FBodyInstance* BodyInstance, TWeakObjectPtr<UPrimitiveComponent> OwnerComp, TArray<UPhysicalMaterial*>& OutPhysMaterials, TArray<FPhysicalMaterialMaskParams>* OutPhysMaterialMasks, IPhysicsBodyInstanceOwner* InBodyInstanceOwner)
 {
 	if(!GEngine || !GEngine->DefaultPhysMaterial)
 	{
@@ -3099,18 +3240,17 @@ void FBodyInstance::GetComplexPhysicalMaterials(const FBodyInstance* BodyInstanc
 	else
 	{
 		// Component override
-		UPrimitiveComponent* OwnerPrimComponent = OwnerComp.Get();
-		if (OwnerPrimComponent && OwnerPrimComponent->BodyInstance.PhysMaterialOverride != nullptr)
+		if (UPrimitiveComponent* OwnerPrimComponent = OwnerComp.Get())
 		{
-			OutPhysMaterials.SetNum(1);
-			OutPhysMaterials[0] = OwnerComp->BodyInstance.PhysMaterialOverride;
-			check(!OutPhysMaterials[0] || OutPhysMaterials[0]->IsValidLowLevel());
-		}
-		else
-		{
-			// See if the Material has a PhysicalMaterial
-			if (OwnerPrimComponent)
+			if (OwnerPrimComponent->BodyInstance.PhysMaterialOverride != nullptr)
 			{
+				OutPhysMaterials.SetNum(1);
+				OutPhysMaterials[0] = OwnerComp->BodyInstance.PhysMaterialOverride;
+				check(!OutPhysMaterials[0] || OutPhysMaterials[0]->IsValidLowLevel());
+			}
+			else
+			{
+				// See if the Material has a PhysicalMaterial
 				const int32 NumMaterials = OwnerPrimComponent->GetNumMaterials();
 				OutPhysMaterials.SetNum(NumMaterials);
 
@@ -3148,7 +3288,11 @@ void FBodyInstance::GetComplexPhysicalMaterials(const FBodyInstance* BodyInstanc
 						(*OutPhysMaterialMasks)[MatIdx].PhysicalMaterialMap = PhysMatMap;
 					}
 				}
-			}			
+			}
+		}
+		else if (InBodyInstanceOwner)
+		{
+			InBodyInstanceOwner->GetComplexPhysicalMaterials(OutPhysMaterials, OutPhysMaterialMasks);
 		}
 	}
 }
@@ -3179,9 +3323,9 @@ void FBodyInstance::UpdateMassProperties()
 
 	UPhysicalMaterial* PhysMat = GetSimplePhysicalMaterial();
 
-	if (FPhysicsInterface::IsValid(ActorHandle) && FPhysicsInterface::IsRigidBody(ActorHandle))
+	if (FPhysicsInterface::IsValid(GetPhysicsActor()) && FPhysicsInterface::IsRigidBody(GetPhysicsActor()))
 	{
-		FPhysicsCommand::ExecuteWrite(ActorHandle, [&](FPhysicsActorHandle& Actor)
+		FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [&](FPhysicsActorHandle Actor)
 		{
 			check(FPhysicsInterface::IsValid(Actor));
 
@@ -3318,9 +3462,27 @@ void FBodyInstance::UpdateDebugRendering()
 #endif
 }
 
+void FBodyInstance::ApplySerializedState(Chaos::FSerializedDataBufferPtr&& InSerializedState, Chaos::ESerializedDataContext DataContext)
+{
+	const EPhysicsInterfaceScopedThreadContext LockContext = DataContext == Chaos::ESerializedDataContext::Internal ? EPhysicsInterfaceScopedThreadContext::Internal : EPhysicsInterfaceScopedThreadContext::External;
+	FPhysicsCommand::ExecuteWrite(ActorHandle, [&InSerializedState, DataContext](const FPhysicsActorHandle& Actor)
+	{
+		FChaosEngineInterface::ApplySerializedStateToParticle(Actor, MoveTemp(InSerializedState), DataContext);
+	}, LockContext, EPhysicsInterfaceScopedTransactionMode::Normal);
+}
+
+void FBodyInstance::SerializeState(Chaos::FSerializedDataBuffer& OutSerializedState, Chaos::ESerializedDataContext DataContext)
+{
+	const EPhysicsInterfaceScopedThreadContext LockContext = DataContext == Chaos::ESerializedDataContext::Internal ? EPhysicsInterfaceScopedThreadContext::Internal : EPhysicsInterfaceScopedThreadContext::External;
+	FPhysicsCommand::ExecuteRead(ActorHandle, [&OutSerializedState, DataContext](const FPhysicsActorHandle& Actor)
+	{
+		FChaosEngineInterface::SerializeParticleStateToBuffer(Actor, OutSerializedState, DataContext);
+	}, LockContext);
+}
+
 void FBodyInstance::UpdateDampingProperties()
 {
-	FPhysicsCommand::ExecuteWrite(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [&](FPhysicsActorHandle Actor)
 	{
 		if(FPhysicsInterface::IsDynamic(Actor))
 	{
@@ -3334,7 +3496,7 @@ bool FBodyInstance::IsInstanceAwake() const
 {
 	bool bIsAwake = false;
 
-	FPhysicsCommand::ExecuteRead(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteRead(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 	{
 		if(FPhysicsInterface::IsDynamic(Actor))
 	{
@@ -3347,7 +3509,7 @@ bool FBodyInstance::IsInstanceAwake() const
 
 void FBodyInstance::WakeInstance()
 {
-	FPhysicsCommand::ExecuteWrite(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [&](FPhysicsActorHandle Actor)
 	{
 		if(FPhysicsInterface::IsDynamic(Actor) && FPhysicsInterface::IsInScene(Actor) && !FPhysicsInterface::IsKinematic_AssumesLocked(Actor))
 		{
@@ -3358,7 +3520,7 @@ void FBodyInstance::WakeInstance()
 
 void FBodyInstance::PutInstanceToSleep()
 {
-	FPhysicsCommand::ExecuteWrite(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 	{
 		if(FPhysicsInterface::IsDynamic(Actor) && FPhysicsInterface::IsInScene(Actor) && !FPhysicsInterface::IsKinematic_AssumesLocked(Actor))
 		{
@@ -3384,7 +3546,7 @@ float FBodyInstance::GetSleepThresholdMultiplier() const
 void FBodyInstance::SetLinearVelocity(const FVector& NewVel, bool bAddToCurrent, bool bAutoWake)
 {
 
-	FPhysicsCommand::ExecuteWrite(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 	{
 		if(FPhysicsInterface::IsRigidBody(Actor))
 	{
@@ -3402,7 +3564,7 @@ void FBodyInstance::SetLinearVelocity(const FVector& NewVel, bool bAddToCurrent,
 
 void FBodyInstance::SetAngularVelocityInRadians(const FVector& NewAngVel, bool bAddToCurrent, bool bAutoWake)
 {
-	FPhysicsCommand::ExecuteWrite(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 	{
 		if(FPhysicsInterface::IsRigidBody(Actor))
 	{
@@ -3427,7 +3589,7 @@ void FBodyInstance::SetMaxAngularVelocityInRadians(float NewMaxAngVel, bool bAdd
 {
 	float NewMaxInDegrees = FMath::RadiansToDegrees(NewMaxAngVel);
 
-	FPhysicsCommand::ExecuteWrite(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 	{
 		if (bAddToCurrent)
 		{
@@ -3470,7 +3632,7 @@ void FBodyInstance::UpdateMaxDepenetrationVelocity()
 
 	// NOTE: FBodyInstance::MaxDepentrationVelocity now means initial depenetration velocity, 
 	// and not the general solver depentration velocity limit (which will probably be removed)
-	FPhysicsCommand::ExecuteWrite(ActorHandle, [this, UsedMaxDepenetrationVelocity](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [this, UsedMaxDepenetrationVelocity](const FPhysicsActorHandle& Actor)
 	{
 		FPhysicsInterface::SetMaxDepenetrationVelocity_AssumesLocked(Actor, UsedMaxDepenetrationVelocity);
 	});
@@ -3478,7 +3640,7 @@ void FBodyInstance::UpdateMaxDepenetrationVelocity()
 
 void FBodyInstance::AddCustomPhysics(FCalculateCustomPhysics& CalculateCustomPhysics)
 {
-	FPhysicsCommand::ExecuteWrite(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 	{
 		if(!IsRigidBodyKinematic_AssumesLocked(Actor))
 		{
@@ -3504,7 +3666,7 @@ void FBodyInstance::ApplyAsyncPhysicsCommand(FAsyncPhysicsTimestamp TimeStamp, c
 	}
 	else
 	{
-		FPhysicsCommand::ExecuteWrite(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+		FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 			{
 				Command();
 			});
@@ -3524,9 +3686,9 @@ void FBodyInstance::AddForce(const FVector& Force, bool bAllowSubstepping, bool 
 	const bool bIsInternal = TimeStamp.IsValid();
 	ApplyAsyncPhysicsCommand(TimeStamp, bIsInternal, PlayerController, [&, Force, bAllowSubstepping, bAccelChange, bIsInternal]()
 	{
-		if (FPhysicsInterface::IsInScene(ActorHandle) && IsBodyDynamic(ActorHandle, bIsInternal))
+		if (FPhysicsInterface::IsInScene(GetPhysicsActor()) && IsBodyDynamic(GetPhysicsActor(), bIsInternal))
 		{
-			FPhysicsInterface::AddForce_AssumesLocked(ActorHandle, Force, bAllowSubstepping, bAccelChange, bIsInternal);
+			FPhysicsInterface::AddForce_AssumesLocked(GetPhysicsActor(), Force, bAllowSubstepping, bAccelChange, bIsInternal);
 		}
 	});
 }
@@ -3536,16 +3698,16 @@ void FBodyInstance::AddForceAtPosition(const FVector& Force, const FVector& Posi
 	const bool bIsInternal = TimeStamp.IsValid();
 	ApplyAsyncPhysicsCommand(TimeStamp, bIsInternal, PlayerController, [&, Force, Position, bAllowSubstepping, bIsLocalForce, bIsInternal]()
 	{
-		if (FPhysicsInterface::IsInScene(ActorHandle) && IsBodyDynamic(ActorHandle, bIsInternal))
+		if (FPhysicsInterface::IsInScene(GetPhysicsActor()) && IsBodyDynamic(GetPhysicsActor(), bIsInternal))
 		{
-			FPhysicsInterface::AddForceAtPosition_AssumesLocked(ActorHandle, Force, Position, bAllowSubstepping, bIsLocalForce, bIsInternal);
+			FPhysicsInterface::AddForceAtPosition_AssumesLocked(GetPhysicsActor(), Force, Position, bAllowSubstepping, bIsLocalForce, bIsInternal);
 		}
 	});
 }
 
 void FBodyInstance::ClearForces(bool bAllowSubstepping)
 {
-	FPhysicsCommand::ExecuteWrite(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 	{
 		if(!IsRigidBodyKinematic_AssumesLocked(Actor))
 		{
@@ -3571,7 +3733,7 @@ void FBodyInstance::UpdateOneWayInteraction()
 {
 	const bool bCurrentOneWayInteraction = bOneWayInteraction;
 
-	FPhysicsCommand::ExecuteWrite(ActorHandle, [bCurrentOneWayInteraction](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [bCurrentOneWayInteraction](const FPhysicsActorHandle& Actor)
 	{
 		if (FPhysicsInterface::IsRigidBody(Actor) && !IsRigidBodyKinematic_AssumesLocked(Actor))
 		{
@@ -3585,16 +3747,16 @@ void FBodyInstance::AddTorqueInRadians(const FVector& Torque, bool bAllowSubstep
 	const bool bIsInternal = TimeStamp.IsValid();
 	ApplyAsyncPhysicsCommand(TimeStamp, bIsInternal, PlayerController, [&, Torque, bAllowSubstepping, bAccelChange, bIsInternal]()
 	{
-		if (FPhysicsInterface::IsInScene(ActorHandle) && IsBodyDynamic(ActorHandle, bIsInternal))
+		if (FPhysicsInterface::IsInScene(GetPhysicsActor()) && IsBodyDynamic(GetPhysicsActor(), bIsInternal))
 		{
-			FPhysicsInterface::AddTorque_AssumesLocked(ActorHandle, Torque, bAllowSubstepping, bAccelChange, bIsInternal);
+			FPhysicsInterface::AddTorque_AssumesLocked(GetPhysicsActor(), Torque, bAllowSubstepping, bAccelChange, bIsInternal);
 		}
 	});
 }
 
 void FBodyInstance::ClearTorques(bool bAllowSubstepping)
 {
-	FPhysicsCommand::ExecuteWrite(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 	{
 		if(!IsRigidBodyKinematic_AssumesLocked(Actor))
 		{
@@ -3611,15 +3773,15 @@ void FBodyInstance::AddAngularImpulseInRadians(const FVector& AngularImpulse, bo
 	const bool bIsInternal = TimeStamp.IsValid();
 	ApplyAsyncPhysicsCommand(TimeStamp, bIsInternal, PlayerController, [&, AngularImpulse, bVelChange, bIsInternal]()
 	{
-		if (FPhysicsInterface::IsInScene(ActorHandle) && IsBodyDynamic(ActorHandle, bIsInternal))
+		if (FPhysicsInterface::IsInScene(GetPhysicsActor()) && IsBodyDynamic(GetPhysicsActor(), bIsInternal))
 		{
 			if (bVelChange)
 			{
-				FPhysicsInterface::AddAngularVelocityInRadians_AssumesLocked(ActorHandle, AngularImpulse, bIsInternal);
+				FPhysicsInterface::AddAngularVelocityInRadians_AssumesLocked(GetPhysicsActor(), AngularImpulse, bIsInternal);
 			}
 			else
 			{
-				FPhysicsInterface::AddAngularImpulseInRadians_AssumesLocked(ActorHandle, AngularImpulse, bIsInternal);
+				FPhysicsInterface::AddAngularImpulseInRadians_AssumesLocked(GetPhysicsActor(), AngularImpulse, bIsInternal);
 			}
 		}
 	});
@@ -3630,15 +3792,15 @@ void FBodyInstance::AddImpulse(const FVector& Impulse, bool bVelChange, const FA
 	const bool bIsInternal = TimeStamp.IsValid();
 	ApplyAsyncPhysicsCommand(TimeStamp, bIsInternal, PlayerController, [&, Impulse, bVelChange, bIsInternal]()
 	{		
-		if (FPhysicsInterface::IsInScene(ActorHandle) && IsBodyDynamic(ActorHandle, bIsInternal))
+		if (FPhysicsInterface::IsInScene(GetPhysicsActor()) && IsBodyDynamic(GetPhysicsActor(), bIsInternal))
 		{
 			if (bVelChange)
 			{
-				FPhysicsInterface::AddVelocity_AssumesLocked(ActorHandle, Impulse, bIsInternal);
+				FPhysicsInterface::AddVelocity_AssumesLocked(GetPhysicsActor(), Impulse, bIsInternal);
 			}
 			else
 			{
-				FPhysicsInterface::AddImpulse_AssumesLocked(ActorHandle, Impulse, bIsInternal);
+				FPhysicsInterface::AddImpulse_AssumesLocked(GetPhysicsActor(), Impulse, bIsInternal);
 			}
 		}
 	});
@@ -3649,9 +3811,9 @@ void FBodyInstance::AddImpulseAtPosition(const FVector& Impulse, const FVector& 
 	const bool bIsInternal = TimeStamp.IsValid();
 	ApplyAsyncPhysicsCommand(TimeStamp, bIsInternal, PlayerController, [&, Impulse, Position, bIsInternal]()
 	{
-		if (FPhysicsInterface::IsInScene(ActorHandle) && IsBodyDynamic(ActorHandle, bIsInternal))
+		if (FPhysicsInterface::IsInScene(GetPhysicsActor()) && IsBodyDynamic(GetPhysicsActor(), bIsInternal))
 		{
-			FPhysicsInterface::AddImpulseAtLocation_AssumesLocked(ActorHandle, Impulse, Position, bIsInternal);
+			FPhysicsInterface::AddImpulseAtLocation_AssumesLocked(GetPhysicsActor(), Impulse, Position, bIsInternal);
 		}
 	});
 }
@@ -3661,9 +3823,9 @@ void FBodyInstance::AddVelocityChangeImpulseAtLocation(const FVector& Impulse, c
 	const bool bIsInternal = TimeStamp.IsValid();
 	ApplyAsyncPhysicsCommand(TimeStamp, bIsInternal, PlayerController, [&, Impulse, Position, bIsInternal]()
 	{
-		if (FPhysicsInterface::IsInScene(ActorHandle) && IsBodyDynamic(ActorHandle, bIsInternal))
+		if (FPhysicsInterface::IsInScene(GetPhysicsActor()) && IsBodyDynamic(GetPhysicsActor(), bIsInternal))
 		{
-			FPhysicsInterface::AddVelocityChangeImpulseAtLocation_AssumesLocked(ActorHandle, Impulse, Position, bIsInternal);
+			FPhysicsInterface::AddVelocityChangeImpulseAtLocation_AssumesLocked(GetPhysicsActor(), Impulse, Position, bIsInternal);
 		}
 	});
 }
@@ -3708,7 +3870,7 @@ void FBodyInstance::SetEnableGravity(bool bInGravityEnabled)
 		bEnableGravity = bInGravityEnabled;
 
 		{
-			FPhysicsCommand::ExecuteWrite(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+			FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 			{
 				if(FPhysicsInterface::IsRigidBody(Actor))
 				{
@@ -3731,7 +3893,7 @@ void FBodyInstance::SetGravityGroupIndex(int32 NewGravityGroupIndex)
 		GravityGroupIndex = NewGravityGroupIndex;
 
 		{
-			FPhysicsCommand::ExecuteWrite(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+			FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 				{
 					if (FPhysicsInterface::IsRigidBody(Actor))
 					{
@@ -3749,11 +3911,29 @@ void FBodyInstance::SetUpdateKinematicFromSimulation(bool bInUpdateKinematicFrom
 		bUpdateKinematicFromSimulation = bInUpdateKinematicFromSimulation;
 
 		{
-			FPhysicsCommand::ExecuteWrite(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+			FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 				{
 					if (FPhysicsInterface::IsRigidBody(Actor))
 					{
 						FPhysicsInterface::SetUpdateKinematicFromSimulation_AssumesLocked(Actor, bUpdateKinematicFromSimulation);
+					}
+				});
+		}
+	}
+}
+
+void FBodyInstance::SetGyroscopicTorqueEnabled(bool bInGyroscopicTorqueEnabled)
+{
+	if (bGyroscopicTorqueEnabled != bInGyroscopicTorqueEnabled)
+	{
+		bGyroscopicTorqueEnabled = bInGyroscopicTorqueEnabled;
+
+		{
+			FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
+				{
+					if (FPhysicsInterface::IsRigidBody(Actor))
+					{
+						FPhysicsInterface::SetGyroscopicTorqueEnabled_AssumesLocked(Actor, bGyroscopicTorqueEnabled);
 					}
 				});
 		}
@@ -3776,7 +3956,7 @@ void FBodyInstance::SetSmoothEdgeCollisionsEnabled(bool bNewSmoothEdgeCollisions
 	{
 		bSmoothEdgeCollisions = bNewSmoothEdgeCollisions;
 
-		FPhysicsCommand::ExecuteWrite(ActorHandle, 
+		FPhysicsCommand::ExecuteWrite(GetPhysicsActor(),
 			[bNewSmoothEdgeCollisions](const FPhysicsActorHandle& Actor)
 			{
 				if (FPhysicsInterface::IsRigidBody(Actor))
@@ -3793,7 +3973,7 @@ void FBodyInstance::SetUseCCD(bool bInUseCCD)
 	{
 		bUseCCD = bInUseCCD;
 		// Need to set body flag
-		FPhysicsCommand::ExecuteWrite(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+		FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 		{
 			if (FPhysicsInterface::IsValid(Actor) && FPhysicsInterface::IsRigidBody(Actor))
 			{
@@ -3811,7 +3991,7 @@ void FBodyInstance::SetUseMACD(bool bInUseMACD)
 	{
 		bUseMACD = bInUseMACD;
 
-		FPhysicsCommand::ExecuteWrite(ActorHandle, [this, bInUseMACD](const FPhysicsActorHandle& Actor)
+		FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [this, bInUseMACD](const FPhysicsActorHandle& Actor)
 			{
 				if (FPhysicsInterface::IsValid(Actor) && FPhysicsInterface::IsRigidBody(Actor))
 				{
@@ -3827,7 +4007,7 @@ void FBodyInstance::SetPositionSolverIterationCount(uint8 PositionSolverIteratio
 	{
 		PositionSolverIterationCount = PositionSolverIterationCountIn;
 
-		FPhysicsCommand::ExecuteWrite(ActorHandle, [this, PositionSolverIterationCountIn](const FPhysicsActorHandle& Actor)
+		FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [this, PositionSolverIterationCountIn](const FPhysicsActorHandle& Actor)
 			{
 				if (FPhysicsInterface::IsValid(Actor) && FPhysicsInterface::IsRigidBody(Actor))
 				{
@@ -3843,7 +4023,7 @@ void FBodyInstance::SetVelocitySolverIterationCount(uint8 VelocitySolverIteratio
 	{
 		VelocitySolverIterationCount = VelocitySolverIterationCountIn;
 
-		FPhysicsCommand::ExecuteWrite(ActorHandle, [this, VelocitySolverIterationCountIn](const FPhysicsActorHandle& Actor)
+		FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [this, VelocitySolverIterationCountIn](const FPhysicsActorHandle& Actor)
 			{
 				if (FPhysicsInterface::IsValid(Actor) && FPhysicsInterface::IsRigidBody(Actor))
 				{
@@ -3859,7 +4039,7 @@ void FBodyInstance::SetProjectionSolverIterationCount(uint8 ProjectionSolverIter
 	{
 		ProjectionSolverIterationCount = ProjectionSolverIterationCountIn;
 
-		FPhysicsCommand::ExecuteWrite(ActorHandle, [this, ProjectionSolverIterationCountIn](const FPhysicsActorHandle& Actor)
+		FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [this, ProjectionSolverIterationCountIn](const FPhysicsActorHandle& Actor)
 			{
 				if (FPhysicsInterface::IsValid(Actor) && FPhysicsInterface::IsRigidBody(Actor))
 				{
@@ -3871,7 +4051,7 @@ void FBodyInstance::SetProjectionSolverIterationCount(uint8 ProjectionSolverIter
 
 void FBodyInstance::SetPhysicsDisabled(bool bSetDisabled)
 {
-	FPhysicsCommand::ExecuteWrite(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 	{
 		if (FPhysicsInterface::IsValid(Actor) && FPhysicsInterface::IsRigidBody(Actor))
 		{
@@ -3883,7 +4063,7 @@ void FBodyInstance::SetPhysicsDisabled(bool bSetDisabled)
 bool FBodyInstance::IsPhysicsDisabled() const
 {
 	bool bIsDisabled = false;
-	FPhysicsCommand::ExecuteRead(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteRead(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 	{
 		bIsDisabled = FPhysicsInterface::IsDisabled(Actor);
 	});
@@ -3904,7 +4084,7 @@ EPhysicsReplicationMode FBodyInstance::GetPhysicsReplicationMode() const
 
 void FBodyInstance::AddRadialImpulseToBody(const FVector& Origin, float Radius, float Strength, uint8 Falloff, bool bVelChange)
 {
-	FPhysicsCommand::ExecuteWrite(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 	{
 		if(FPhysicsInterface::IsRigidBody(Actor) && FPhysicsInterface::IsInScene(Actor) && !IsRigidBodyKinematic_AssumesLocked(Actor))
 		{
@@ -3915,7 +4095,7 @@ void FBodyInstance::AddRadialImpulseToBody(const FVector& Origin, float Radius, 
 
 void FBodyInstance::AddRadialForceToBody(const FVector& Origin, float Radius, float Strength, uint8 Falloff, bool bAccelChange, bool bAllowSubstepping)
 {
-	FPhysicsCommand::ExecuteWrite(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteWrite(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 	{
 		if(FPhysicsInterface::IsRigidBody(Actor) && FPhysicsInterface::IsInScene(Actor) && !IsRigidBodyKinematic_AssumesLocked(Actor))
 		{
@@ -3983,7 +4163,7 @@ bool FBodyInstance::OverlapTestForBodiesImpl(const FVector& Pos, const FQuat& Ro
 {
 	bool bHaveOverlap = false;
 
-	FPhysicsCommand::ExecuteRead(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteRead(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 	{
 		// calculate the test global pose of the rigid body
 		FTransform PTestGlobalPose = FTransform(Rot, Pos);
@@ -4015,8 +4195,8 @@ bool FBodyInstance::OverlapTestForBodiesImpl(const FVector& Pos, const FQuat& Ro
 }
 
 // Explicit template instantiation for the above.
-template bool FBodyInstance::OverlapTestForBodiesImpl(const FVector& Pos, const FQuat& Rot, const TArray<FBodyInstance*>& Bodies, bool bTraceComplex) const;
-template bool FBodyInstance::OverlapTestForBodiesImpl(const FVector& Pos, const FQuat& Rot, const TArray<FBodyInstance*, TInlineAllocator<1>>& Bodies, bool bTraceComplex) const;
+template ENGINE_API bool FBodyInstance::OverlapTestForBodiesImpl(const FVector& Pos, const FQuat& Rot, const TArray<FBodyInstance*>& Bodies, bool bTraceComplex) const;
+template ENGINE_API bool FBodyInstance::OverlapTestForBodiesImpl(const FVector& Pos, const FQuat& Rot, const TArray<FBodyInstance*, TInlineAllocator<1>>& Bodies, bool bTraceComplex) const;
 
 
 bool FBodyInstance::OverlapTest(const FVector& Position, const FQuat& Rotation, const struct FCollisionShape& CollisionShape, FMTDResult* OutMTD, bool bTraceComplex) const
@@ -4026,7 +4206,7 @@ bool FBodyInstance::OverlapTest(const FVector& Position, const FQuat& Rotation, 
 
 	bool bHasOverlap = false;
 
-	FPhysicsCommand::ExecuteRead(ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteRead(GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 	{
 		FTransform GeomTransform(Rotation, Position);
 
@@ -4106,7 +4286,7 @@ bool FBodyInstance::OverlapMulti(TArray<struct FOverlapResult>& InOutOverlaps, c
 
 	const FBodyInstance* TargetInstance = WeldParent ? WeldParent : this;
 
-	FPhysicsCommand::ExecuteRead(TargetInstance->ActorHandle, [&](const FPhysicsActorHandle& Actor)
+	FPhysicsCommand::ExecuteRead(TargetInstance->GetPhysicsActor(), [&](const FPhysicsActorHandle& Actor)
 	{
 		if(FPhysicsInterface::IsValid(Actor))
 		{
@@ -4220,7 +4400,7 @@ void FBodyInstance::LoadProfileData(bool bVerifyProfile)
 
 void FBodyInstance::GetBodyInstanceResourceSizeEx(FResourceSizeEx& CumulativeResourceSize) const
 {
-	CumulativeResourceSize.AddDedicatedSystemMemoryBytes(FPhysicsInterface::GetResourceSizeEx(ActorHandle));
+	CumulativeResourceSize.AddDedicatedSystemMemoryBytes(FPhysicsInterface::GetResourceSizeEx(GetPhysicsActor()));
 }
 
 void FBodyInstance::FixupData(class UObject* Loader)
@@ -4345,7 +4525,7 @@ void FBodyInstance::InitDynamicProperties_AssumesLocked()
 		return;
 	}
 	
-	if(FPhysicsInterface::IsDynamic(ActorHandle))
+	if(FPhysicsInterface::IsDynamic(GetPhysicsActor()))
 	{
 		//A non simulated body may become simulated at runtime, so we need to compute its mass.
 		//However, this is not supported for complexAsSimple since a trimesh cannot itself be simulated, it can only be used for collision of other simple shapes.
@@ -4379,40 +4559,40 @@ void FBodyInstance::InitDynamicProperties_AssumesLocked()
 
 		if (ShouldInstanceSimulatingPhysics())
 		{
-			FPhysicsInterface::SetLinearVelocity_AssumesLocked(ActorHandle, InitialLinVel);
+			FPhysicsInterface::SetLinearVelocity_AssumesLocked(GetPhysicsActor(), InitialLinVel);
 		}
 
-		FPhysicsInterface::SetSleepThresholdMultiplier_AssumesLocked(ActorHandle, GetSleepThresholdMultiplier());
+		FPhysicsInterface::SetSleepThresholdMultiplier_AssumesLocked(GetPhysicsActor(), GetSleepThresholdMultiplier());
 
 		// @todo: implement sleep energy threshold
-		float SleepEnergyThresh = FPhysicsInterface::GetSleepEnergyThreshold_AssumesLocked(ActorHandle);
+		float SleepEnergyThresh = FPhysicsInterface::GetSleepEnergyThreshold_AssumesLocked(GetPhysicsActor());
 		SleepEnergyThresh *= GetSleepThresholdMultiplier();
-		FPhysicsInterface::SetSleepEnergyThreshold_AssumesLocked(ActorHandle, SleepEnergyThresh);
+		FPhysicsInterface::SetSleepEnergyThreshold_AssumesLocked(GetPhysicsActor(), SleepEnergyThresh);
 
 		// PhysX specific dynamic parameters, not generically exposed to physics interface
 
-		float StabilizationThreshold = FPhysicsInterface::GetStabilizationEnergyThreshold_AssumesLocked(ActorHandle);
+		float StabilizationThreshold = FPhysicsInterface::GetStabilizationEnergyThreshold_AssumesLocked(GetPhysicsActor());
 		StabilizationThreshold *= StabilizationThresholdMultiplier;
-		FPhysicsInterface::SetStabilizationEnergyThreshold_AssumesLocked(ActorHandle, StabilizationThreshold);
+		FPhysicsInterface::SetStabilizationEnergyThreshold_AssumesLocked(GetPhysicsActor(), StabilizationThreshold);
 
 		uint32 PositionIterCount = FMath::Clamp<uint8>(PositionSolverIterationCount, 1, 255);
 		uint32 VelocityIterCount = FMath::Clamp<uint8>(VelocitySolverIterationCount, 1, 255);
 		uint32 ProjectionIterCount = FMath::Clamp<uint8>(ProjectionSolverIterationCount, 1, 255);
-		FPhysicsInterface::SetSolverPositionIterationCount_AssumesLocked(ActorHandle, PositionIterCount);
-		FPhysicsInterface::SetSolverVelocityIterationCount_AssumesLocked(ActorHandle, VelocityIterCount);
-		FPhysicsInterface::SetSolverProjectionIterationCount_AssumesLocked(ActorHandle, ProjectionIterCount);
+		FPhysicsInterface::SetSolverPositionIterationCount_AssumesLocked(GetPhysicsActor(), PositionIterCount);
+		FPhysicsInterface::SetSolverVelocityIterationCount_AssumesLocked(GetPhysicsActor(), VelocityIterCount);
+		FPhysicsInterface::SetSolverProjectionIterationCount_AssumesLocked(GetPhysicsActor(), ProjectionIterCount);
 
 		CreateDOFLock();
-		if(FPhysicsInterface::IsInScene(ActorHandle) && !IsRigidBodyKinematic_AssumesLocked(ActorHandle))
+		if(FPhysicsInterface::IsInScene(GetPhysicsActor()) && !IsRigidBodyKinematic_AssumesLocked(GetPhysicsActor()))
 		{
 			if(!bStartAwake && !bComponentAwake)
 			{
-				FPhysicsInterface::SetWakeCounter_AssumesLocked(ActorHandle, 0.0f);
-				FPhysicsInterface::PutToSleep_AssumesLocked(ActorHandle);
+				FPhysicsInterface::SetWakeCounter_AssumesLocked(GetPhysicsActor(), 0.0f);
+				FPhysicsInterface::PutToSleep_AssumesLocked(GetPhysicsActor());
 			}
 		}
 
-		FPhysicsInterface::SetInitialized_AssumesLocked(ActorHandle, true);
+		FPhysicsInterface::SetInitialized_AssumesLocked(GetPhysicsActor(), true);
 	}
 }
 
@@ -4570,13 +4750,14 @@ void FBodyInstance::InitStaticBodies(const TArray<FBodyInstance*>& Bodies, const
 	TransformsStatic.Reset();
 }
 
-void FBodyInstance::InitStaticBodies(TArray<FBodyInstance*>&& Bodies, TArray<FTransform>&& Transforms, UBodySetup* BodySetup, UPrimitiveComponent* PrimitiveComp, FPhysScene* InRBScene)
+void FBodyInstance::InitStaticBodies(TArray<FBodyInstance*>&& Bodies, TArray<FTransform>&& Transforms, UBodySetup* BodySetup, UPrimitiveComponent* PrimitiveComp, FPhysScene* InRBScene, IPhysicsBodyInstanceOwner* InBodyInstanceOwner)
 {
 	SCOPE_CYCLE_COUNTER(STAT_StaticInitBodies);
 	check(BodySetup);
 	check(InRBScene);
 	check(Bodies.Num() > 0);
-	FInitBodiesHelperWithData<true> InitBodiesHelper(MoveTemp(Bodies), MoveTemp(Transforms), BodySetup, PrimitiveComp, InRBScene, FInitBodySpawnParams(PrimitiveComp), FPhysicsAggregateHandle());
+	check(!InBodyInstanceOwner || InBodyInstanceOwner->IsStaticPhysics());
+	FInitBodiesHelperWithData<true> InitBodiesHelper(MoveTemp(Bodies), MoveTemp(Transforms), BodySetup, PrimitiveComp, InRBScene, FInitBodySpawnParams(PrimitiveComp), FPhysicsAggregateHandle(), InBodyInstanceOwner);
 	InitBodiesHelper.InitBodies();
 }
 
@@ -4640,7 +4821,7 @@ void FBodyInstance::UpdateSolverAsyncDeltaTime()
 			return;
 		}
 
-		Chaos::FPhysicsSolverBase* Solver = ActorHandle->GetSolverBase();
+		Chaos::FPhysicsSolverBase* Solver = GetPhysicsActor()->GetSolverBase();
 
 		if (!Solver->IsUsingAsyncResults())
 		{

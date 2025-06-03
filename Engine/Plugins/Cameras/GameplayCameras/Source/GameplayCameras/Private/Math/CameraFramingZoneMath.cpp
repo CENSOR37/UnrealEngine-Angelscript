@@ -8,6 +8,61 @@
 namespace UE::Cameras
 {
 
+FFramingZone FFramingZone::FromScreenMargins(const FCameraFramingZone& Margins)
+{
+	FFramingZone NewZone;
+
+	NewZone.LeftBound = Margins.Left;
+	NewZone.TopBound = Margins.Top;
+	NewZone.RightBound = 1.0 - Margins.Right;
+	NewZone.BottomBound = 1.0 - Margins.Bottom;
+
+	NewZone.ClampBounds();
+
+	return NewZone;
+}
+
+FFramingZone FFramingZone::FromRelativeMargins(const FVector2d& ScreenLocation, const FCameraFramingZone& Margins)
+{
+	FFramingZone NewZone;
+
+	NewZone.LeftBound = ScreenLocation.X - Margins.Left;
+	NewZone.TopBound = ScreenLocation.Y - Margins.Top;
+	NewZone.RightBound = ScreenLocation.X + Margins.Right;
+	NewZone.BottomBound = ScreenLocation.Y + Margins.Bottom;
+
+	NewZone.ClampBounds();
+
+	return NewZone;
+}
+
+FFramingZone FFramingZone::FromPoints(TConstArrayView<FVector2d> ScreenPoints)
+{
+	FFramingZone NewZone;
+
+	if (!ensure(ScreenPoints.Num() > 0))
+	{
+		return NewZone;
+	}
+
+	const FVector2d& FirstPoint = ScreenPoints[0];
+	NewZone.LeftBound = FirstPoint.X;
+	NewZone.TopBound = FirstPoint.Y;
+	NewZone.RightBound = FirstPoint.X;
+	NewZone.BottomBound = FirstPoint.Y;
+
+	for (int32 Index = 1; Index < ScreenPoints.Num(); ++Index)
+	{
+		const FVector2d& Point(ScreenPoints[Index]);
+		NewZone.LeftBound = FMath::Min(NewZone.LeftBound, Point.X);
+		NewZone.TopBound = FMath::Min(NewZone.TopBound, Point.Y);
+		NewZone.RightBound = FMath::Max(NewZone.RightBound, Point.X);
+		NewZone.BottomBound = FMath::Max(NewZone.BottomBound, Point.Y);
+	}
+
+	return NewZone;
+}
+
 FFramingZone::FFramingZone()
 {
 	LeftBound = 0;
@@ -16,14 +71,14 @@ FFramingZone::FFramingZone()
 	BottomBound = 1;
 }
 
-FFramingZone::FFramingZone(const FFramingZoneMargins& FramingZoneMargins)
+bool FFramingZone::IsValid() const
 {
-	LeftBound = FramingZoneMargins.LeftMargin;
-	TopBound = FramingZoneMargins.TopMargin;
-	RightBound = 1.0 - FramingZoneMargins.RightMargin;
-	BottomBound = 1.0 - FramingZoneMargins.BottomMargin;
-
-	ClampBounds();
+	return LeftBound >= 0 && LeftBound <= 1 &&
+		TopBound >= 0 && TopBound <= 1 &&
+		RightBound >= 0 && RightBound <= 1 &&
+		BottomBound >= 0 && BottomBound <= 1 &&
+		LeftBound <= RightBound &&
+		TopBound <= BottomBound;
 }
 
 void FFramingZone::ClampBounds()
@@ -45,12 +100,28 @@ void FFramingZone::ClampBounds(const FVector2d& MustContain)
 	BottomBound = FMath::Clamp(BottomBound, MustContain.Y, 1.0);
 }
 
+void FFramingZone::ClampBounds(const FVector2d& MustContain, double Margin)
+{
+	LeftBound = FMath::Clamp(LeftBound, 0.0, MustContain.X - Margin);
+	TopBound = FMath::Clamp(TopBound, 0.0, MustContain.Y - Margin);
+	RightBound = FMath::Clamp(RightBound, MustContain.X + Margin, 1.0);
+	BottomBound = FMath::Clamp(BottomBound, MustContain.Y + Margin, 1.0);
+}
+
 void FFramingZone::ClampBounds(const FFramingZone& MustContain)
 {
 	LeftBound = FMath::Clamp(LeftBound, 0.0, MustContain.LeftBound);
 	TopBound = FMath::Clamp(TopBound, 0.0, MustContain.TopBound);
 	RightBound = FMath::Clamp(RightBound, MustContain.RightBound, 1.0);
 	BottomBound = FMath::Clamp(BottomBound, MustContain.BottomBound, 1.0);
+}
+
+void FFramingZone::Add(const FFramingZone& Other)
+{
+	LeftBound = FMath::Min(LeftBound, Other.LeftBound);
+	TopBound = FMath::Min(TopBound, Other.TopBound);
+	RightBound = FMath::Max(RightBound, Other.RightBound);
+	BottomBound = FMath::Max(BottomBound, Other.BottomBound);
 }
 
 bool FFramingZone::Contains(const FVector2d& Point) const

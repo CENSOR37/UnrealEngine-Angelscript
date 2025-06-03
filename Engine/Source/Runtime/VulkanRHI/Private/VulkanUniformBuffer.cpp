@@ -30,9 +30,9 @@ enum
 	Uniform buffer RHI object
 -----------------------------------------------------------------------------*/
 
-static void UpdateUniformBufferConstants(FVulkanDevice* Device, void* DestinationData, const void* SourceData, const FRHIUniformBufferLayout* Layout)
+static void UpdateUniformBufferConstants(FVulkanDevice& Device, void* DestinationData, const void* SourceData, const FRHIUniformBufferLayout* Layout)
 {
-	UE::RHICore::UpdateUniformBufferConstants(DestinationData, SourceData, *Layout, Device->SupportsBindless());
+	UE::RHICore::UpdateUniformBufferConstants(DestinationData, SourceData, *Layout, Device.SupportsBindless());
 }
 
 static bool UseTemporaryBuffer(EUniformBufferUsage Usage)
@@ -43,14 +43,14 @@ static bool UseTemporaryBuffer(EUniformBufferUsage Usage)
 
 static void UpdateUniformBufferHelper(FVulkanCommandListContext& Context, FVulkanUniformBuffer* VulkanUniformBuffer, const void* Data, bool bUpdateConstants = true)
 {
-	FVulkanCmdBuffer* CmdBuffer = Context.GetCommandBufferManager()->GetActiveCmdBufferDirect();
+	FVulkanCommandBuffer* CmdBuffer = Context.GetActiveCmdBuffer();
 
-	FVulkanDevice* Device = Context.GetDevice();
+	FVulkanDevice& Device = Context.Device;
 	const int32 DataSize = VulkanUniformBuffer->GetLayout().ConstantBufferSize;
-	const int32 DataAlignment = FMath::Max<uint32>(Device->GetLimits().minUniformBufferOffsetAlignment, 16u);
+	const int32 DataAlignment = FMath::Max<uint32>(Device.GetLimits().minUniformBufferOffsetAlignment, 16u);
 
 	VulkanRHI::FVulkanAllocation TempAllocation;
-	void* DestinationData = Context.GetTempBlockAllocator().Alloc(DataSize, DataAlignment, CmdBuffer, TempAllocation);
+	void* DestinationData = Device.GetTempBlockAllocator().Alloc(DataSize, DataAlignment, Context, TempAllocation);
 
 	if (bUpdateConstants)
 	{
@@ -95,7 +95,7 @@ void FVulkanUniformBuffer::SetupUniformBufferView()
 	if (UniformViewSRV && GetBufferHandle() == VK_NULL_HANDLE)
 	{
 		const FRHIViewDesc::FBufferSRV& SRVInfo = UniformViewSRV->GetDesc().Buffer.SRV;
-		FVulkanResourceMultiBuffer* Buffer = ResourceCast(UniformViewSRV->GetBuffer());
+		FVulkanBuffer* Buffer = ResourceCast(UniformViewSRV->GetBuffer());
 		Allocation.Reference(Buffer->GetCurrentAllocation());
 		check(Allocation.Size >= PLATFORM_MAX_UNIFORM_BUFFER_RANGE);
 		//Adjust Allocation.Size ???
@@ -176,11 +176,11 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				else
 				{
 					void* CmdListConstantBufferData = RHICmdList.Alloc(DataSize, 16);
-					UpdateUniformBufferConstants(Device, CmdListConstantBufferData, Contents, InLayout);
+					UpdateUniformBufferConstants(*Device, CmdListConstantBufferData, Contents, InLayout);
 
 					RHICmdList.EnqueueLambda([UniformBuffer, DataSize, CmdListConstantBufferData](FRHICommandList& CmdList)
 					{
-						FVulkanCommandListContext& Context = FVulkanCommandListContext::GetVulkanContext(CmdList.GetContext());
+						FVulkanCommandListContext& Context = FVulkanCommandListContext::Get(CmdList);
 						UpdateUniformBufferHelper(Context, UniformBuffer, CmdListConstantBufferData, false);
 					});
 
@@ -195,7 +195,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			ResourceMgr.AllocUniformBuffer(Allocation, InLayout->ConstantBufferSize);
 			if (Contents)
 			{
-				UpdateUniformBufferConstants(Device, Allocation.GetMappedPointer(Device), Contents, InLayout);
+				UpdateUniformBufferConstants(*Device, Allocation.GetMappedPointer(Device), Contents, InLayout);
 				Allocation.FlushMappedMemory(Device);
 			}
 		}
@@ -246,7 +246,7 @@ FRHIDescriptorHandle FVulkanUniformBuffer::GetBindlessHandle()
 		}
 
 		BindlessHandle = Device->GetBindlessDescriptorManager()->ReserveDescriptor(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-		Device->GetBindlessDescriptorManager()->UpdateBuffer(BindlessHandle, CurrentAddress, GetSize(), true);
+		Device->GetBindlessDescriptorManager()->UpdateBuffer(BindlessHandle, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, CurrentAddress, GetSize(), true);
 
 		CachedDeviceAddress = CurrentAddress;
 	}
@@ -293,7 +293,7 @@ inline void FVulkanDynamicRHI::UpdateUniformBuffer(FRHICommandListBase& RHICmdLi
 			Device->GetMemoryManager().AllocUniformBuffer(NewUBAlloc, ConstantBufferSize);
 			if (Contents)
 			{
-				UpdateUniformBufferConstants(Device, NewUBAlloc.GetMappedPointer(Device), Contents, &Layout);
+				UpdateUniformBufferConstants(*Device, NewUBAlloc.GetMappedPointer(Device), Contents, &Layout);
 				NewUBAlloc.FlushMappedMemory(Device);
 			}
 		}

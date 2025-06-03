@@ -20,14 +20,15 @@
 #include "HitProxies.h"
 #include "SceneTypes.h"
 #include "ConvexVolume.h"
+#include "PrimitiveDrawingUtils.h"
 #include "PrimitiveUniformShaderParameters.h"
 #include "RendererInterface.h"
 #include "BatchedElements.h"
 #include "MeshBatch.h"
+#include "MeshElementCollector.h"
 #include "SceneUtils.h"
 #include "LightmapUniformShaderParameters.h"
 #include "DynamicBufferAllocator.h"
-#include "Rendering/SkyAtmosphereCommonData.h"
 #include "Math/SHMath.h"
 #include "GlobalRenderResources.h"
 
@@ -39,7 +40,6 @@ class FLightMap;
 class FLightmapResourceCluster;
 class FLightSceneInfo;
 class FLightSceneProxy;
-class FPrimitiveSceneInfo;
 class FPrimitiveSceneProxy;
 class FScene;
 class FSceneViewState;
@@ -48,31 +48,27 @@ class FStaticLightingBuildContext;
 class FStaticMeshRenderData;
 class FTexture;
 class UDecalComponent;
-class ULightComponent;
 class ULightMapTexture2D;
 class UMaterialInstanceDynamic;
 class UMaterialInterface;
 class UShadowMapTexture2D;
-class USkyAtmosphereComponent;
-class FSkyAtmosphereRenderSceneInfo;
-class USkyLightComponent;
 class UTexture2D;
 class UTexture;
-class UTextureLightProfile;
 struct FDynamicMeshVertex;
 class ULightMapVirtualTexture2D;
 class FGPUScenePrimitiveCollector;
-class FVirtualShadowMapArrayCacheManager;
 class FRayTracingGeometry;
 struct FViewMatrices;
 struct FEngineShowFlags;
 class FViewport;
 class FLandscapeRayTracingStateList;
 struct FPrimitiveUniformShaderParametersBuilder;
+struct FSceneViewStateSystemMemoryMirror;
 
 namespace RayTracing
 {
-	using GeometryGroupHandle = int32;
+	using FGeometryGroupHandle = int32;
+	using GeometryGroupHandle UE_DEPRECATED(5.6, "Use FGeometryGroupHandle instead.") = FGeometryGroupHandle;
 }
 
 namespace UE { namespace Color { class FColorSpace; } }
@@ -191,6 +187,8 @@ public:
 
 	/* Return the active volumetric cloud texture, can be null. */
 	virtual FRDGTextureRef GetVolumetricCloudTexture(FRDGBuilder& GraphBuilder) = 0;
+	virtual FVector2f GetVolumetricCloudTextureUVScale() const = 0;
+	virtual FVector2f GetVolumetricCloudTextureUVMax() const = 0;
 
 	//
 	virtual uint32 GetCurrentTemporalAASampleIndex() const = 0;
@@ -267,6 +265,16 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	UE_DEPRECATED(5.3, "IsViewParent is deprecated")
 	bool IsViewParent() const { return false; }
 	
+	/**
+	* Scene view state mirroring to system memory, useful for offline high resolution tiled rendering (such as via Movie Render Queue).
+	* Very slow and memory intensive!  A single instance of FSceneViewStateSystemMemoryMirror should be shared for all tile scene view
+	* states, as it can internally share some of the memory cost.
+	*/
+	ENGINE_API static TPimplPtr<FSceneViewStateSystemMemoryMirror> SystemMemoryMirrorAllocate();
+
+	virtual void SystemMemoryMirrorBackup(FSceneViewStateSystemMemoryMirror* SystemMemoryMirror) = 0;
+	virtual void SystemMemoryMirrorRestore(FSceneViewStateSystemMemoryMirror* SystemMemoryMirror) = 0;
+
 protected:
 	// Don't allow direct deletion of the view state, Destroy should be called instead.
 	virtual ~FSceneViewStateInterface() {}
@@ -299,6 +307,7 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FWorkingColorSpaceShaderParameters, ENGINE_
 	SHADER_PARAMETER(FMatrix44f, ToAP1)
 	SHADER_PARAMETER(FMatrix44f, FromAP1)
 	SHADER_PARAMETER(FMatrix44f, ToAP0)
+	SHADER_PARAMETER(FMatrix44f, FromAP0)
 	SHADER_PARAMETER(uint32, bIsSRGB)
 END_SHADER_PARAMETER_STRUCT()
 
@@ -358,16 +367,16 @@ private:
 
 
 /** The number of coefficients that are stored for each light sample. */ 
-static const int32 NUM_STORED_LIGHTMAP_COEF = 4;
+inline constexpr int32 NUM_STORED_LIGHTMAP_COEF = 4;
 
 /** The number of directional coefficients which the lightmap stores for each light sample. */ 
-static const int32 NUM_HQ_LIGHTMAP_COEF = 2;
+inline constexpr int32 NUM_HQ_LIGHTMAP_COEF = 2;
 
 /** The number of simple coefficients which the lightmap stores for each light sample. */ 
-static const int32 NUM_LQ_LIGHTMAP_COEF = 2;
+inline constexpr int32 NUM_LQ_LIGHTMAP_COEF = 2;
 
 /** The index at which simple coefficients are stored in any array containing all NUM_STORED_LIGHTMAP_COEF coefficients. */ 
-static const int32 LQ_LIGHTMAP_COEF_INDEX = 2;
+inline constexpr int32 LQ_LIGHTMAP_COEF_INDEX = 2;
 
 /** Compile out low quality lightmaps to save memory */
 // @todo-mobile: Need to fix this!
@@ -1110,121 +1119,6 @@ public:
 
 ENGINE_API extern TGlobalResource<FDefaultMobileReflectionCaptureUniformBuffer> GDefaultMobileReflectionCaptureUniformBuffer;
 
-/** Represents a USkyLightComponent to the rendering thread. */
-class FSkyLightSceneProxy
-{
-public:
-
-	/** Initialization constructor. */
-	ENGINE_API FSkyLightSceneProxy(const class USkyLightComponent* InLightComponent);
-
-	ENGINE_API void Initialize(
-		float InBlendFraction, 
-		const FSHVectorRGB3* InIrradianceEnvironmentMap, 
-		const FSHVectorRGB3* BlendDestinationIrradianceEnvironmentMap,
-		const float* InAverageBrightness,
-		const float* BlendDestinationAverageBrightness,
-		const FLinearColor* InSpecifiedCubemapColorScale);
-
-	const USkyLightComponent* LightComponent;
-	FTexture* ProcessedTexture;
-	float BlendFraction;
-	float SkyDistanceThreshold;
-	FTexture* BlendDestinationProcessedTexture;
-	uint8 bCastShadows:1;
-	uint8 bWantsStaticShadowing:1;
-	uint8 bHasStaticLighting:1;
-	uint8 bCastVolumetricShadow:1;
-	TEnumAsByte<ECastRayTracedShadow::Type> CastRayTracedShadow;
-	uint8 bAffectReflection:1;
-	uint8 bAffectGlobalIllumination:1;
-	uint8 bTransmission:1;
-	TEnumAsByte<EOcclusionCombineMode> OcclusionCombineMode;
-	float AverageBrightness;
-	float IndirectLightingIntensity;
-	float VolumetricScatteringIntensity;
-	FSHVectorRGB3 IrradianceEnvironmentMap;
-	float OcclusionMaxDistance;
-	float Contrast;
-	float OcclusionExponent;
-	float MinOcclusion;
-	FLinearColor OcclusionTint;
-	bool bCloudAmbientOcclusion;
-	float CloudAmbientOcclusionExtent;
-	float CloudAmbientOcclusionStrength;
-	float CloudAmbientOcclusionMapResolutionScale;
-	float CloudAmbientOcclusionApertureScale;
-	int32 SamplesPerPixel;
-	bool bRealTimeCaptureEnabled;
-	FVector CapturePosition;
-	uint32 CaptureCubeMapResolution;
-	FLinearColor LowerHemisphereColor;
-	bool bLowerHemisphereIsSolidColor;
-	FLinearColor SpecifiedCubemapColorScale;
-
-	bool IsMovable() { return bMovable; }
-
-	void SetLightColor(const FLinearColor& InColor)
-	{
-		LightColor = InColor;
-	}
-	ENGINE_API FLinearColor GetEffectiveLightColor() const;
-
-#if WITH_EDITOR
-	float SecondsToNextIncompleteCapture;
-	bool bCubemapSkyLightWaitingForCubeMapTexture;
-	bool bCaptureSkyLightWaitingForShaders;
-	bool bCaptureSkyLightWaitingForMeshesOrTextures;
-#endif
-
-private:
-	FLinearColor LightColor;
-	const uint8 bMovable : 1;
-};
-
-/** Represents a USkyAtmosphereComponent to the rendering thread. */
-class FSkyAtmosphereSceneProxy
-{
-public:
-
-	// Initialization constructor.
-	ENGINE_API FSkyAtmosphereSceneProxy(const USkyAtmosphereComponent* InComponent);
-	ENGINE_API ~FSkyAtmosphereSceneProxy();
-
-	FLinearColor GetSkyLuminanceFactor() const { return SkyLuminanceFactor; }
-	float GetAerialPespectiveViewDistanceScale() const { return AerialPespectiveViewDistanceScale; }
-	float GetHeightFogContribution() const { return HeightFogContribution; }
-	float GetAerialPerspectiveStartDepthKm() const { return AerialPerspectiveStartDepthKm; }
-	float GetTraceSampleCountScale() const { return TraceSampleCountScale; }
-
-	const FAtmosphereSetup& GetAtmosphereSetup() const { return AtmosphereSetup; }
-
-	bool IsHoldout() const { return bHoldout; }
-	bool IsRenderedInMainPass() const { return bRenderInMainPass; }
-
-	void UpdateTransform(const FTransform& ComponentTransform, uint8 TranformMode) { AtmosphereSetup.UpdateTransform(ComponentTransform, TranformMode); }
-	void ApplyWorldOffset(const FVector3f& InOffset) { AtmosphereSetup.ApplyWorldOffset((FVector)InOffset); }
-
-	ENGINE_API FVector GetAtmosphereLightDirection(int32 AtmosphereLightIndex, const FVector& DefaultDirection) const;
-
-	bool bStaticLightingBuilt;
-	FSkyAtmosphereRenderSceneInfo* RenderSceneInfo;
-private:
-
-	FAtmosphereSetup AtmosphereSetup;
-
-	FLinearColor SkyLuminanceFactor;
-	float AerialPespectiveViewDistanceScale;
-	float HeightFogContribution;
-	float AerialPerspectiveStartDepthKm;
-	float TraceSampleCountScale;
-	bool bHoldout;
-	bool bRenderInMainPass;
-
-	bool OverrideAtmosphericLight[NUM_ATMOSPHERE_LIGHTS];
-	FVector OverrideAtmosphericLightDirection[NUM_ATMOSPHERE_LIGHTS];
-};
-
 /** Shader paraneter structure for rendering lights. */
 BEGIN_SHADER_PARAMETER_STRUCT(FLightShaderParameters, ENGINE_API)
 	// Position of the light in the translated world space.
@@ -1374,218 +1268,6 @@ struct FLightRenderParameters
 
 extern ENGINE_API void ComputeShadowCullingVolume(bool bReverseCulling, const FVector* CascadeFrustumVerts, const FVector& LightDirection, FConvexVolume& ConvexVolumeOut, FPlane& NearPlaneOut, FPlane& FarPlaneOut);
 
-
-/** Encapsulates the data which is used to render a decal parallel to the game thread. */
-class FDeferredDecalProxy
-{
-public:
-	/** constructor */
-	ENGINE_API FDeferredDecalProxy(const UDecalComponent* InComponent);
-	ENGINE_API FDeferredDecalProxy(const USceneComponent* InComponent, UMaterialInterface* InMaterial);
-
-	/**
-	 * Updates the decal proxy's cached transform and bounds.
-	 * @param InComponentToWorldIncludingDecalSize - The new component-to-world transform including the DecalSize
-	 * @param InBounds - The new world-space bounds including the DecalSize
-	 */
-	ENGINE_API void SetTransformIncludingDecalSize(const FTransform& InComponentToWorldIncludingDecalSize, const FBoxSphereBounds& InBounds);
-
-	ENGINE_API void InitializeFadingParameters(float AbsSpawnTime, float FadeDuration, float FadeStartDelay, float FadeInDuration, float FadeInStartDelay);
-
-	/** @return True if the decal is visible in the given view. */
-	ENGINE_API bool IsShown( const FSceneView* View ) const;
-
-	inline const FBoxSphereBounds& GetBounds() const { return Bounds; }
-
-	/** Pointer back to the game thread owner component. */
-	const USceneComponent* Component;
-
-	UMaterialInterface* DecalMaterial;
-
-	/** Used to compute the projection matrix on the render thread side, includes the DecalSize  */
-	FTransform ComponentTrans;
-
-private:
-	/** Whether or not the decal should be drawn in the game, or when the editor is in 'game mode'. */
-	bool DrawInGame;
-
-	/** Whether or not the decal should be drawn in the editor. */
-	bool DrawInEditor;
-
-	FBoxSphereBounds Bounds;
-
-public:
-
-	/** Larger values draw later (on top). */
-	int32 SortOrder;
-
-	float InvFadeDuration;
-
-	float InvFadeInDuration;
-
-	/**
-	* FadeT = saturate(1 - (AbsTime - FadeStartDelay - AbsSpawnTime) / FadeDuration)
-	*
-	*		refactored as muladd:
-	*		FadeT = saturate((AbsTime * -InvFadeDuration) + ((FadeStartDelay + AbsSpawnTime + FadeDuration) * InvFadeDuration))
-	*/
-	float FadeStartDelayNormalized;
-
-	float FadeInStartDelayNormalized;
-
-	float FadeScreenSize;
-
-	FLinearColor DecalColor = FLinearColor::White;
-};
-
-struct FDeferredDecalUpdateParams
-{
-	enum class EOperationType : int
-	{
-		AddToSceneAndUpdate,				// Adds the decal to the scene an updates the parameters
-		Update,								// Updates the decals parameters
-		RemoveFromSceneAndDelete,			// Remove the decal from the scene and deletes the proxy
-	};
-
-	EOperationType			OperationType = EOperationType::Update;
-	FDeferredDecalProxy*	DecalProxy = nullptr;
-	FTransform				Transform;
-	FBoxSphereBounds		Bounds;
-	float					AbsSpawnTime = 0.0f;
-	float					FadeDuration = 0.0f;
-	float					FadeStartDelay = 1.0f;
-	float					FadeInDuration = 0.0f;
-	float					FadeInStartDelay = 0.0f;
-	float					FadeScreenSize = 0.01f;
-	int32					SortOrder = 0;
-	FLinearColor			DecalColor = FLinearColor::White;
-};
-
-/** Reflection capture shapes. */
-namespace EReflectionCaptureShape
-{
-	enum Type
-	{
-		Sphere,
-		Box,
-		Plane,
-		Num
-	};
-}
-
-/** Represents a reflection capture to the renderer. */
-class FReflectionCaptureProxy
-{
-public:
-	const class UReflectionCaptureComponent* Component;
-
-	int32 PackedIndex;
-
-	/** Used with mobile renderer */
-	TUniformBufferRef<FMobileReflectionCaptureShaderParameters> MobileUniformBuffer;
-	FTexture* EncodedHDRCubemap;
-	float EncodedHDRAverageBrightness;
-
-	EReflectionCaptureShape::Type Shape;
-
-	// Properties shared among all shapes
-	FDFVector3 Position;
-	float InfluenceRadius;
-	float Brightness;
-	uint32 Guid;
-	FVector3f CaptureOffset;
-	int32 SortedCaptureIndex; // Index into ReflectionSceneData.SortedCaptures (and ReflectionCaptures uniform buffer).
-
-	// Box properties
-	FMatrix44f BoxTransform;
-	FVector3f BoxScales;
-	float BoxTransitionDistance;
-
-	// Plane properties
-	FPlane4f LocalReflectionPlane;
-	FVector4 ReflectionXAxisAndYScale;
-
-	bool bUsingPreviewCaptureData;
-
-	ENGINE_API FReflectionCaptureProxy(const class UReflectionCaptureComponent* InComponent);
-
-	ENGINE_API void SetTransform(const FMatrix& InTransform);
-	ENGINE_API void UpdateMobileUniformBuffer(FRHICommandListBase& RHICmdList);
-	
-	UE_DEPRECATED(5.3, "UpdateMobileUniformBuffer now takes a command list.")
-	ENGINE_API void UpdateMobileUniformBuffer();
-};
-
-/** Calculated wind data with support for accumulating other weighted wind data */
-class FWindData
-{
-public:
-	FWindData()
-		: Speed(0.0f)
-		, MinGustAmt(0.0f)
-		, MaxGustAmt(0.0f)
-		, Direction(1.0f, 0.0f, 0.0f)
-	{
-	}
-
-	ENGINE_API void PrepareForAccumulate();
-	ENGINE_API void AddWeighted(const FWindData& InWindData, float Weight);
-	ENGINE_API void NormalizeByTotalWeight(float TotalWeight);
-
-	float Speed;
-	float MinGustAmt;
-	float MaxGustAmt;
-	FVector Direction;
-};
-
-/** Represents a wind source component to the scene manager in the rendering thread. */
-class FWindSourceSceneProxy
-{
-public:	
-
-	/** Initialization constructor. */
-	FWindSourceSceneProxy(const FVector& InDirection, float InStrength, float InSpeed, float InMinGustAmt, float InMaxGustAmt) :
-	  Position(FVector::ZeroVector),
-		  Direction(InDirection),
-		  Strength(InStrength),
-		  Speed(InSpeed),
-		  MinGustAmt(InMinGustAmt),
-		  MaxGustAmt(InMaxGustAmt),
-		  Radius(0),
-		  bIsPointSource(false)
-	  {}
-
-	  /** Initialization constructor. */
-	FWindSourceSceneProxy(const FVector& InPosition, float InStrength, float InSpeed, float InMinGustAmt, float InMaxGustAmt, float InRadius) :
-	  Position(InPosition),
-		  Direction(FVector::ZeroVector),
-		  Strength(InStrength),
-		  Speed(InSpeed),
-		  MinGustAmt(InMinGustAmt),
-		  MaxGustAmt(InMaxGustAmt),
-		  Radius(InRadius),
-		  bIsPointSource(true)
-	  {}
-
-	  ENGINE_API bool GetWindParameters(const FVector& EvaluatePosition, FWindData& WindData, float& Weight) const;
-	  ENGINE_API bool GetDirectionalWindParameters(FWindData& WindData, float& Weight) const;
-	  ENGINE_API void ApplyWorldOffset(FVector InOffset);
-
-private:
-
-	FVector Position;
-	FVector	Direction;
-	float Strength;
-	float Speed;
-	float MinGustAmt;
-	float MaxGustAmt;
-	float Radius;
-	bool bIsPointSource;
-};
-
-
-
-
 /**
  * An interface implemented by dynamic resources which need to be initialized and cleaned up by the rendering thread.
  */
@@ -1597,84 +1279,6 @@ public:
 
 	virtual void InitPrimitiveResource(FRHICommandListBase& RHICmdList) = 0;
 	virtual void ReleasePrimitiveResource() = 0;
-};
-
-/**
- * The base interface used to query a primitive for its dynamic elements.
- */
-class FPrimitiveDrawInterface
-{
-public:
-
-	const FSceneView* View;
-
-	/** Initialization constructor. */
-	FPrimitiveDrawInterface(const FSceneView* InView):
-		View(InView)
-	{}
-
-	virtual ~FPrimitiveDrawInterface()
-	{
-	}
-
-	virtual bool IsHitTesting() = 0;
-	virtual void SetHitProxy(HHitProxy* HitProxy) = 0;
-
-	virtual void RegisterDynamicResource(FDynamicPrimitiveResource* DynamicResource) = 0;
-
-	virtual void AddReserveLines(uint8 DepthPriorityGroup, int32 NumLines, bool bDepthBiased = false, bool bThickLines = false) = 0;
-
-	virtual void DrawSprite(
-		const FVector& Position,
-		float SizeX,
-		float SizeY,
-		const FTexture* Sprite,
-		const FLinearColor& Color,
-		uint8 DepthPriorityGroup,
-		float U,
-		float UL,
-		float V,
-		float VL,
-		uint8 BlendMode = 1, /*SE_BLEND_Masked*/
-		float OpacityMaskRefVal = .5f
-		) = 0;
-
-	// Draw an opaque line. The alpha component of Color is ignored.
-	virtual void DrawLine(
-		const FVector& Start,
-		const FVector& End,
-		const FLinearColor& Color,
-		uint8 DepthPriorityGroup,
-		float Thickness = 0.0f,
-		float DepthBias = 0.0f,
-		bool bScreenSpace = false
-		) = 0;
-
-	// Draw a translucent line. The alpha component of Color determines the transparency.
-	virtual void DrawTranslucentLine(
-		const FVector& Start,
-		const FVector& End,
-		const FLinearColor& Color,
-		uint8 DepthPriorityGroup,
-		float Thickness = 0.0f,
-		float DepthBias = 0.0f,
-		bool bScreenSpace = false
-	) = 0;
-
-	virtual void DrawPoint(
-		const FVector& Position,
-		const FLinearColor& Color,
-		float PointSize,
-		uint8 DepthPriorityGroup
-		) = 0;
-
-	/**
-	 * Draw a mesh element.
-	 * This should only be called through the DrawMesh function.
-	 *
-	 * @return Number of passes rendered for the mesh
-	 */
-	virtual int32 DrawMesh(const FMeshBatch& Mesh) = 0;
 };
 
 /**
@@ -1887,232 +1491,6 @@ public:
 	bool GetRenderInMainPass() const { return bRenderInMainPass; }
 };
 
-/** 
- * Encapsulates the gathering of meshes from the various FPrimitiveSceneProxy classes. 
- */
-class FMeshElementCollector
-{
-public:
-
-	/** Accesses the PDI for drawing lines, sprites, etc. */
-	inline FPrimitiveDrawInterface* GetPDI(int32 ViewIndex)
-	{
-		return SimpleElementCollectors[ViewIndex];
-	}
-
-#if UE_ENABLE_DEBUG_DRAWING
-	inline FPrimitiveDrawInterface* GetDebugPDI(int32 ViewIndex)
-	{
-		return DebugSimpleElementCollectors[ViewIndex];
-	}
-#endif
-
-	/** 
-	 * Allocates an FMeshBatch that can be safely referenced by the collector (lifetime will be long enough).
-	 * Returns a reference that will not be invalidated due to further AllocateMesh() calls.
-	 */
-	inline FMeshBatch& AllocateMesh()
-	{
-		const int32 Index = MeshBatchStorage.Add(1);
-		return MeshBatchStorage[Index];
-	}
-
-	/** Return dynamic index buffer for this collector. */
-	FGlobalDynamicIndexBuffer& GetDynamicIndexBuffer()
-	{
-		check(DynamicIndexBuffer);
-		return *DynamicIndexBuffer;
-	}
-
-	/** Return dynamic vertex buffer for this collector. */
-	FGlobalDynamicVertexBuffer& GetDynamicVertexBuffer()
-	{
-		check(DynamicVertexBuffer);
-		return *DynamicVertexBuffer;
-	}
-
-	/** Return dynamic read buffer for this collector. */
-	FGlobalDynamicReadBuffer& GetDynamicReadBuffer()
-	{
-		check(DynamicReadBuffer);
-		return *DynamicReadBuffer;
-	}
-
-	/** Return the current RHI command list used to initialize resources. */
-	FRHICommandList& GetRHICommandList()
-	{
-		check(RHICmdList);
-		return *RHICmdList;
-	}
-
-	// @return number of MeshBatches collected (so far) for a given view
-	uint32 GetMeshBatchCount(uint32 ViewIndex) const
-	{
-		return MeshBatches[ViewIndex]->Num();
-	}
-
-	// @return Number of elemenets collected so far for a given view.
-	uint32 GetMeshElementCount(uint32 ViewIndex) const
-	{
-		return NumMeshBatchElementsPerView[ViewIndex];
-	}
-
-	/** 
-	 * Adds a mesh batch to the collector for the specified view so that it can be rendered.
-	 */
-	ENGINE_API void AddMesh(int32 ViewIndex, FMeshBatch& MeshBatch);
-
-	/** Add a material render proxy that will be cleaned up automatically */
-	void RegisterOneFrameMaterialProxy(FMaterialRenderProxy* Proxy)
-	{
-		check(Proxy);
-		MaterialProxiesToDelete.Add(Proxy);
-	}
-
-	/** Adds a request to force caching of uniform expressions for a material render proxy. */
-	ENGINE_API void CacheUniformExpressions(FMaterialRenderProxy* Proxy, bool bRecreateUniformBuffer);
-
-	/** Allocates a temporary resource that is safe to be referenced by an FMeshBatch added to the collector. */
-	template<typename T, typename... ARGS>
-	T& AllocateOneFrameResource(ARGS&&... Args)
-	{
-		return *OneFrameResources.Create<T>(Forward<ARGS>(Args)...);
-	}
-	
-	UE_DEPRECATED(5.3, "ShouldUseTasks has been deprecated.")
-	FORCEINLINE bool ShouldUseTasks() const
-	{
-		return false;
-	}
-	
-	UE_DEPRECATED(5.3, "AddTask has been deprecated.")
-	FORCEINLINE void AddTask(TFunction<void()>&& Task) {}
-
-	UE_DEPRECATED(5.3, "AddTask has been deprecated.")
-	FORCEINLINE void AddTask(const TFunction<void()>& Task) {}
-
-	UE_DEPRECATED(5.3, "ProcessTasks has been deprecated.")
-	void ProcessTasks() {}
-
-	FORCEINLINE ERHIFeatureLevel::Type GetFeatureLevel() const
-	{
-		return FeatureLevel;
-	}
-
-protected:
-	enum class ECommitFlags
-	{
-		None = 0,
-
-		// Defers material uniform expression updates until Commit or Finish is called.
-		DeferMaterials = 1 << 0,
-
-		// Defers GPU scene updates until Commit or Finish is called.
-		DeferGPUScene  = 1 << 1,
-
-		DeferAll = DeferMaterials | DeferGPUScene
-	};
-	FRIEND_ENUM_CLASS_FLAGS(ECommitFlags);
-
-	ENGINE_API FMeshElementCollector(ERHIFeatureLevel::Type InFeatureLevel, FSceneRenderingBulkObjectAllocator& InBulkAllocator, ECommitFlags CommitFlags = ECommitFlags::None);
-
-	ENGINE_API ~FMeshElementCollector();
-
-	ENGINE_API void SetPrimitive(const FPrimitiveSceneProxy* InPrimitiveSceneProxy, FHitProxyId DefaultHitProxyId);
-
-	ENGINE_API void Start(
-		FRHICommandList& RHICmdList,
-		FGlobalDynamicVertexBuffer& DynamicVertexBuffer,
-		FGlobalDynamicIndexBuffer& DynamicIndexBuffer,
-		FGlobalDynamicReadBuffer& DynamicReadBuffer);
-
-	ENGINE_API void AddViewMeshArrays(
-		const FSceneView* InView,
-		TArray<FMeshBatchAndRelevance, SceneRenderingAllocator>* ViewMeshes,
-		FSimpleElementCollector* ViewSimpleElementCollector,
-		FGPUScenePrimitiveCollector* DynamicPrimitiveCollector
-#if UE_ENABLE_DEBUG_DRAWING
-		, FSimpleElementCollector* DebugSimpleElementCollector = nullptr
-#endif
-		);
-
-	ENGINE_API void ClearViewMeshArrays();
-
-	ENGINE_API void Commit();
-
-	ENGINE_API void Finish();
-
-	/** 
-	 * Using TChunkedArray which will never realloc as new elements are added
-	 * @todo - use mem stack
-	 */
-	TChunkedArray<FMeshBatch, 16384, FConcurrentLinearArrayAllocator> MeshBatchStorage;
-
-	/** Meshes to render */
-	TArray<TArray<FMeshBatchAndRelevance, SceneRenderingAllocator>*, TInlineAllocator<2, SceneRenderingAllocator> > MeshBatches;
-
-	/** Number of elements in gathered meshes per view. */
-	TArray<int32, TInlineAllocator<2, SceneRenderingAllocator> > NumMeshBatchElementsPerView;
-
-	/** PDIs */
-	TArray<FSimpleElementCollector*, TInlineAllocator<2, SceneRenderingAllocator> > SimpleElementCollectors;
-
-#if UE_ENABLE_DEBUG_DRAWING
-	TArray<FSimpleElementCollector*, TInlineAllocator<2, SceneRenderingAllocator> > DebugSimpleElementCollectors;
-#endif
-
-	/** Views being collected for */
-	TArray<const FSceneView*, TInlineAllocator<2, SceneRenderingAllocator>> Views;
-
-	/** Current Mesh Id In Primitive per view */
-	TArray<uint16, TInlineAllocator<2, SceneRenderingAllocator>> MeshIdInPrimitivePerView;
-
-	/** Material proxies that will be deleted at the end of the frame. */
-	TArray<FMaterialRenderProxy*, SceneRenderingAllocator> MaterialProxiesToDelete;
-
-	/** Material proxies to force uniform expression evaluation. */
-	TArray<TPair<FMaterialRenderProxy*, bool>, SceneRenderingAllocator> MaterialProxiesToInvalidate;
-
-	/** Material proxies to force uniform expression evaluation. */
-	TArray<const FMaterialRenderProxy*, SceneRenderingAllocator> MaterialProxiesToUpdate;
-
-	/** List of mesh batches that require GPU scene updates. */
-	TArray<TPair<FGPUScenePrimitiveCollector*, FMeshBatch*>, SceneRenderingAllocator> MeshBatchesForGPUScene;
-
-	/** Resources that will be deleted at the end of the frame. */
-	FSceneRenderingBulkObjectAllocator& OneFrameResources;
-
-	/** Current primitive being gathered. */
-	const FPrimitiveSceneProxy* PrimitiveSceneProxy;
-
-	/** Dynamic buffer pools. */
-	FGlobalDynamicIndexBuffer* DynamicIndexBuffer = nullptr;
-	FGlobalDynamicVertexBuffer* DynamicVertexBuffer = nullptr;
-	FGlobalDynamicReadBuffer* DynamicReadBuffer = nullptr;
-
-	FRHICommandList* RHICmdList = nullptr;
-
-	const ERHIFeatureLevel::Type FeatureLevel;
-	const ECommitFlags CommitFlags;
-	const bool bUseGPUScene;
-
-	/** Tracks dynamic primitive data for upload to GPU Scene for every view, when enabled. */
-	TArray<FGPUScenePrimitiveCollector*, TInlineAllocator<2, SceneRenderingAllocator>> DynamicPrimitiveCollectorPerView;
-
-	friend class FVisibilityTaskData;
-	friend class FSceneRenderer;
-	friend class FDeferredShadingSceneRenderer;
-	friend class FProjectedShadowInfo;
-	friend class FCardPageRenderData;
-	friend class FViewFamilyInfo;
-	friend class FShadowMeshCollector;
-	friend class FDynamicMeshElementContext;
-	friend struct FRayTracingMaterialGatheringContext;
-	friend FSceneRenderingBulkObjectAllocator;
-};
-
-ENUM_CLASS_FLAGS(FMeshElementCollector::ECommitFlags);
-
 #if RHI_RAYTRACING
 /**
  * Collector used to gather resources for the material mesh batches.
@@ -2151,6 +1529,9 @@ struct FRayTracingDynamicGeometryUpdateParams
 
 	uint32 InstanceId = 0;
 	FMatrix44f WorldToInstance = FMatrix44f::Identity;
+
+	bool bAlphaMasked = false;
+	FBufferRHIRef IndexBuffer = nullptr;
 };
 
 struct UE_DEPRECATED(5.5, "Use FRayTracingInstanceCollector instead.") FRayTracingMaterialGatheringContext
@@ -2184,12 +1565,12 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	ENGINE_API void Reset();
 
-	ENGINE_API void AddReferencedGeometryGroup(RayTracing::GeometryGroupHandle GeometryGroup);
+	ENGINE_API void AddReferencedGeometryGroup(RayTracing::FGeometryGroupHandle GeometryGroup);
 
-	ENGINE_API const TSet<RayTracing::GeometryGroupHandle>& GetReferencedGeometryGroups() const;
+	ENGINE_API const TSet<RayTracing::FGeometryGroupHandle>& GetReferencedGeometryGroups() const;
 
 private:
-	TSet<RayTracing::GeometryGroupHandle> ReferencedGeometryGroups;
+	TSet<RayTracing::FGeometryGroupHandle> ReferencedGeometryGroups;
 
 	const bool bUsingReferenceBasedResidency;
 };
@@ -2210,13 +1591,20 @@ public:
 	inline FMeshBatch& AllocateMesh() = delete;
 	void RegisterOneFrameMaterialProxy(FMaterialRenderProxy* Proxy) = delete;
 
-	ENGINE_API const FSceneView* GetReferenceView() const { return ReferenceView; }
+	const FSceneView* GetReferenceView() const { return ReferenceView; }
 
 	ENGINE_API void AddRayTracingInstance(struct FRayTracingInstance Instance);
 
-	ENGINE_API void AddReferencedGeometryGroup(RayTracing::GeometryGroupHandle GeometryGroup);
+	ENGINE_API void AddReferencedGeometryGroup(RayTracing::FGeometryGroupHandle GeometryGroup);
+
+	ENGINE_API void AddReferencedGeometryGroupForDynamicUpdate(RayTracing::FGeometryGroupHandle GeometryGroup);
 
 	ENGINE_API void AddRayTracingGeometryUpdate(FRayTracingDynamicGeometryUpdateParams Params);
+
+	void AddRDGPooledBuffer(FRDGPooledBuffer* PooledBuffer)
+	{
+		RDGPooledBuffers.Add(PooledBuffer);
+	}
 
 private:
 
@@ -2229,7 +1617,9 @@ private:
 	const FSceneView* ReferenceView;
 	TArray<FRayTracingInstance> RayTracingInstances;
 	TArray<FRayTracingDynamicGeometryUpdateParams> RayTracingGeometriesToUpdate;
-	TSet<RayTracing::GeometryGroupHandle> ReferencedGeometryGroups;
+	TSet<FRDGPooledBuffer*> RDGPooledBuffers;
+	TSet<RayTracing::FGeometryGroupHandle> ReferencedGeometryGroups;
+	TSet<RayTracing::FGeometryGroupHandle> ReferencedGeometryGroupsForDynamicUpdate;
 
 	const bool bTrackReferencedGeometryGroups;
 
@@ -2344,425 +1734,6 @@ public:
 		bool bHasPrecomputedVolumetricLightmap,
 		bool bOutputVelocity);
 };
-
-//
-// Primitive drawing utility functions.
-//
-
-// Solid shape drawing utility functions. Not really designed for speed - more for debugging.
-// These utilities functions are implemented in PrimitiveDrawingUtils.cpp.
-
-// 10x10 tessellated plane at x=-1..1 y=-1...1 z=0
-extern ENGINE_API void DrawPlane10x10(class FPrimitiveDrawInterface* PDI,const FMatrix& ObjectToWorld,float Radii,FVector2D UVMin, FVector2D UVMax,const FMaterialRenderProxy* MaterialRenderProxy,uint8 DepthPriority);
-
-// draw simple triangle with material
-extern ENGINE_API void DrawTriangle(class FPrimitiveDrawInterface* PDI, const FVector& A, const FVector& B, const FVector& C, const FMaterialRenderProxy* MaterialRenderProxy, uint8 DepthPriorityGroup);
-extern ENGINE_API void DrawBox(class FPrimitiveDrawInterface* PDI,const FMatrix& BoxToWorld,const FVector& Radii,const FMaterialRenderProxy* MaterialRenderProxy,uint8 DepthPriority);
-extern ENGINE_API void DrawSphere(class FPrimitiveDrawInterface* PDI,const FVector& Center,const FRotator& Orientation,const FVector& Radii,int32 NumSides,int32 NumRings,const FMaterialRenderProxy* MaterialRenderProxy,uint8 DepthPriority,bool bDisableBackfaceCulling=false);
-extern ENGINE_API void DrawCone(class FPrimitiveDrawInterface* PDI,const FMatrix& ConeToWorld, float Angle1, float Angle2, uint32 NumSides, bool bDrawSideLines, const FLinearColor& SideLineColor, const FMaterialRenderProxy* MaterialRenderProxy, uint8 DepthPriority);
-
-extern ENGINE_API void DrawCylinder(class FPrimitiveDrawInterface* PDI,const FVector& Base, const FVector& XAxis, const FVector& YAxis, const FVector& ZAxis,
-	double Radius, double HalfHeight, uint32 Sides, const FMaterialRenderProxy* MaterialInstance, uint8 DepthPriority);
-
-extern ENGINE_API void DrawCylinder(class FPrimitiveDrawInterface* PDI, const FMatrix& CylToWorld, const FVector& Base, const FVector& XAxis, const FVector& YAxis, const FVector& ZAxis,
-	double Radius, double HalfHeight, uint32 Sides, const FMaterialRenderProxy* MaterialInstance, uint8 DepthPriority);
-
-//Draws a cylinder along the axis from Start to End
-extern ENGINE_API void DrawCylinder(class FPrimitiveDrawInterface* PDI, const FVector& Start, const FVector& End, double Radius, int32 Sides, const FMaterialRenderProxy* MaterialInstance, uint8 DepthPriority);
-
-
-extern ENGINE_API void GetBoxMesh(const FMatrix& BoxToWorld,const FVector& Radii,const FMaterialRenderProxy* MaterialRenderProxy,uint8 DepthPriority,int32 ViewIndex,FMeshElementCollector& Collector, HHitProxy* HitProxy = NULL);
-extern ENGINE_API void GetOrientedHalfSphereMesh(const FVector& Center, const FRotator& Orientation, const FVector& Radii, int32 NumSides, int32 NumRings, float StartAngle, float EndAngle, const FMaterialRenderProxy* MaterialRenderProxy, uint8 DepthPriority, bool bDisableBackfaceCulling,
-									int32 ViewIndex, FMeshElementCollector& Collector, bool bUseSelectionOutline = false, HHitProxy* HitProxy = NULL);
-extern ENGINE_API void GetHalfSphereMesh(const FVector& Center, const FVector& Radii, int32 NumSides, int32 NumRings, float StartAngle, float EndAngle, const FMaterialRenderProxy* MaterialRenderProxy, uint8 DepthPriority, bool bDisableBackfaceCulling,
-									int32 ViewIndex, FMeshElementCollector& Collector, bool bUseSelectionOutline=false, HHitProxy* HitProxy=NULL);
-extern ENGINE_API void GetSphereMesh(const FVector& Center, const FVector& Radii, int32 NumSides, int32 NumRings, const FMaterialRenderProxy* MaterialRenderProxy, uint8 DepthPriority,
-	bool bDisableBackfaceCulling, int32 ViewIndex, FMeshElementCollector& Collector);
-extern ENGINE_API void GetSphereMesh(const FVector& Center,const FVector& Radii,int32 NumSides,int32 NumRings,const FMaterialRenderProxy* MaterialRenderProxy,uint8 DepthPriority,
-									bool bDisableBackfaceCulling,int32 ViewIndex,FMeshElementCollector& Collector, bool bUseSelectionOutline, HHitProxy* HitProxy);
-extern ENGINE_API void GetCylinderMesh(const FVector& Base, const FVector& XAxis, const FVector& YAxis, const FVector& ZAxis,
-									double Radius, double HalfHeight, int32 Sides, const FMaterialRenderProxy* MaterialInstance, uint8 DepthPriority, int32 ViewIndex, FMeshElementCollector& Collector, HHitProxy* HitProxy = NULL);
-extern ENGINE_API void GetCylinderMesh(const FMatrix& CylToWorld, const FVector& Base, const FVector& XAxis, const FVector& YAxis, const FVector& ZAxis,
-									double Radius, double HalfHeight, uint32 Sides, const FMaterialRenderProxy* MaterialInstance, uint8 DepthPriority, int32 ViewIndex, FMeshElementCollector& Collector, HHitProxy* HitProxy = NULL);
-//Draws a cylinder along the axis from Start to End
-extern ENGINE_API void GetCylinderMesh(const FVector& Start, const FVector& End, double Radius, int32 Sides, const FMaterialRenderProxy* MaterialInstance, uint8 DepthPriority, int32 ViewIndex, FMeshElementCollector& Collector, HHitProxy* HitProxy = NULL);
-
-
-extern ENGINE_API void GetConeMesh(const FMatrix& LocalToWorld, float AngleWidth, float AngleHeight, uint32 NumSides,
-									const FMaterialRenderProxy* MaterialRenderProxy, uint8 DepthPriority, int32 ViewIndex, FMeshElementCollector& Collector, HHitProxy* HitProxy = NULL);
-extern ENGINE_API void GetCapsuleMesh(const FVector& Origin, const FVector& XAxis, const FVector& YAxis, const FVector& ZAxis, const FLinearColor& Color, double Radius, double HalfHeight, int32 NumSides,
-									const FMaterialRenderProxy* MaterialRenderProxy, uint8 DepthPriority, bool bDisableBackfaceCulling, int32 ViewIndex, FMeshElementCollector& Collector, HHitProxy* HitProxy = NULL);
-
-
-/**
- * Draws a torus using triangles.
- *
- * @param	PDI						Draw interface.
- * @param	Transform				Generic transform to apply (ex. a local-to-world transform).
- * @param	XAxis					Normalized X alignment axis.
- * @param	YAxis					Normalized Y alignment axis.
- * @param	Color					Color of the circle.
- * @param	OuterRadius				Radius of the torus center-line. Viewed from above, the outside of the torus has a radius 
- *                                  of OuterRadius + InnerRadius and the hole of the torus has a radius of OuterRadius - InnerRadius.
- * @param	InnerRadius				Radius of the torus's cylinder.
- * @param	OuterSegments			Numbers of segment divisions for outer circle.
- * @param	InnerSegments			Numbers of segment divisions for inner circle.
- * @param	MaterialRenderProxy		Material to use for render
- * @param	DepthPriority			Depth priority for the circle.
- * @param	bPartial				Whether full or partial torus should be rendered.
- * @param	Angle					If partial, angle in radians of the arc clockwise beginning at the XAxis.
- * @param	bEndCaps				If partial, whether the ends should be capped with triangles.
- */
-extern ENGINE_API void DrawTorus(FPrimitiveDrawInterface* PDI, const FMatrix& Transform, const FVector& XAxis, const FVector& YAxis, 
-								 double OuterRadius, double InnerRadius, int32 OuterSegments, int32 InnerSegments, const FMaterialRenderProxy* MaterialRenderProxy, uint8 DepthPriority, bool bPartial, float Angle, bool bEndCaps);
-
-/**
- * Draws a circle using triangles.
- *
- * @param	PDI						Draw interface.
- * @param	Base					Center of the circle.
- * @param	XAxis					X alignment axis to draw along.
- * @param	YAxis					Y alignment axis to draw along.
- * @param	Color					Color of the circle.
- * @param	Radius					Radius of the circle.
- * @param	NumSides				Numbers of sides that the circle has.
- * @param	MaterialRenderProxy		Material to use for render 
- * @param	DepthPriority			Depth priority for the circle.
- */
-extern ENGINE_API void DrawDisc(class FPrimitiveDrawInterface* PDI,const FVector& Base,const FVector& XAxis,const FVector& YAxis,FColor Color,double Radius,int32 NumSides, const FMaterialRenderProxy* MaterialRenderProxy, uint8 DepthPriority);
-
-/**
- * Draws a rectangle using triangles.
- *
- * @param	PDI						Draw interface.
- * @param	Center					Center of the rectangle.
- * @param	XAxis					Normalized X alignment axis.
- * @param	YAxis					Normalized Y alignment axis.
- * @param	Color					Color of the circle.
- * @param	Width					Width of rectangle along the X dimension.
- * @param	Height					Height of rectangle along the Y dimension.
- * @param	MaterialRenderProxy		Material to use for render
- * @param	DepthPriority			Depth priority for the rectangle.
- */
-extern ENGINE_API void DrawRectangleMesh(FPrimitiveDrawInterface* PDI, const FVector& Center, const FVector& XAxis, const FVector& YAxis, 
-										 FColor Color, float Width, float Height, const FMaterialRenderProxy* MaterialRenderProxy, uint8 DepthPriority);
-
-/**
- * Draws a flat arrow with an outline.
- *
- * @param	PDI						Draw interface.
- * @param	Base					Base of the arrow.
- * @param	XAxis					X alignment axis to draw along.
- * @param	YAxis					Y alignment axis to draw along.
- * @param	Color					Color of the circle.
- * @param	Length					Length of the arrow, from base to tip.
- * @param	Width					Width of the base of the arrow, head of the arrow will be 2x.
- * @param	MaterialRenderProxy		Material to use for render 
- * @param	DepthPriority			Depth priority for the circle.
- * @param	Thickness				Thickness of the lines comprising the arrow
- */
-
-/*
-x-axis is from point 0 to point 2
-y-axis is from point 0 to point 1
-		6
-		/\
-	   /  \
-	  /    \
-	 4_2  3_5
-	   |  |
-	   0__1
-*/
-extern ENGINE_API void DrawFlatArrow(class FPrimitiveDrawInterface* PDI,const FVector& Base,const FVector& XAxis,const FVector& YAxis,FColor Color,float Length,int32 Width, const FMaterialRenderProxy* MaterialRenderProxy, uint8 DepthPriority, float Thickness = 0.0f);
-
-// Line drawing utility functions.
-
-/**
- * Draws a wireframe box.
- *
- * @param	PDI				Draw interface.
- * @param	Box				The FBox to use for drawing.
- * @param	Color			Color of the box.
- * @param	DepthPriority	Depth priority for the circle.
- * @param	Thickness		Thickness of the lines comprising the box
- */
-extern ENGINE_API void DrawWireBox(class FPrimitiveDrawInterface* PDI, const FBox& Box, const FLinearColor& Color, uint8 DepthPriority, float Thickness = 0.0f, float DepthBias = 0.0f, bool bScreenSpace = false);
-extern ENGINE_API void DrawWireBox(class FPrimitiveDrawInterface* PDI, const FMatrix& Matrix, const FBox& Box, const FLinearColor& Color, uint8 DepthPriority, float Thickness = 0.0f, float DepthBias = 0.0f, bool bScreenSpace = false);
-
-/**
- * Draws a circle using lines.
- *
- * @param	PDI				Draw interface.
- * @param	Base			Center of the circle.
- * @param	X				X alignment axis to draw along.
- * @param	Y				Y alignment axis to draw along.
- * @param	Z				Z alignment axis to draw along.
- * @param	Color			Color of the circle.
- * @param	Radius			Radius of the circle.
- * @param	NumSides		Numbers of sides that the circle has.
- * @param	DepthPriority	Depth priority for the circle.
- * @param	Thickness		Thickness of the lines comprising the circle
- */
-extern ENGINE_API void DrawCircle(class FPrimitiveDrawInterface* PDI, const FVector& Base, const FVector& X, const FVector& Y, const FLinearColor& Color, double Radius, int32 NumSides, uint8 DepthPriority, float Thickness = 0.0f, float DepthBias = 0.0f, bool bScreenSpace = false);
-
-
-/**
- * Draws an arc using lines.
- *
- * @param	PDI				Draw interface.
- * @param	Base			Center of the circle.
- * @param	X				Normalized axis from one point to the center
- * @param	Y				Normalized axis from other point to the center
- * @param   MinAngle        The minimum angle
- * @param   MaxAngle        The maximum angle
- * @param   Radius          Radius of the arc
- * @param	Sections		Numbers of sides that the circle has.
- * @param	Color			Color of the circle.
- * @param	DepthPriority	Depth priority for the circle.
- */
-extern ENGINE_API void DrawArc(FPrimitiveDrawInterface* PDI, const FVector Base, const FVector X, const FVector Y, const float MinAngle, const float MaxAngle, const double Radius, const int32 Sections, const FLinearColor& Color, uint8 DepthPriority);
-
-/**
- * Draws a rectangle using lines.
- *
- * @param	PDI						Draw interface.
- * @param	Center					Center of the rectangle.
- * @param	XAxis					Normalized X alignment axis.
- * @param	YAxis					Normalized Y alignment axis.
- * @param	Color					Color of the circle.
- * @param	Width					Width of rectangle along the X dimension.
- * @param	Height					Height of rectangle along the Y dimension.
- * @param	MaterialRenderProxy		Material to use for render
- * @param	DepthPriority			Depth priority for the rectangle.
- * @param	Thickness				Thickness of the lines comprising the rectangle.
- */
-extern ENGINE_API void DrawRectangle(FPrimitiveDrawInterface* PDI, const FVector& Center, const FVector& XAxis, const FVector& YAxis, 
-									 FColor Color, float Width, float Height, uint8 DepthPriority, float Thickness = 0.0f, float DepthBias = 0.0f, bool bScreenSpace = false);
-
-/**
- * Draws a sphere using circles.
- *
- * @param	PDI				Draw interface.
- * @param	Base			Center of the sphere.
- * @param	Color			Color of the sphere.
- * @param	Radius			Radius of the sphere.
- * @param	NumSides		Numbers of sides that the circle has.
- * @param	DepthPriority	Depth priority for the circle.
- * @param	Thickness		Thickness of the lines comprising the sphere
- */
-extern ENGINE_API void DrawWireSphere(class FPrimitiveDrawInterface* PDI, const FVector& Base, const FLinearColor& Color, double Radius, int32 NumSides, uint8 DepthPriority, float Thickness = 0.0f, float DepthBias = 0.0f, bool bScreenSpace = false);
-extern ENGINE_API void DrawWireSphere(class FPrimitiveDrawInterface* PDI, const FTransform& Transform, const FLinearColor& Color, double Radius, int32 NumSides, uint8 DepthPriority, float Thickness = 0.0f, float DepthBias = 0.0f, bool bScreenSpace = false);
-
-/**
- * Draws a sphere using circles, automatically calculating a reasonable number of sides
- *
- * @param	PDI				Draw interface.
- * @param	Base			Center of the sphere.
- * @param	Color			Color of the sphere.
- * @param	Radius			Radius of the sphere.
- * @param	DepthPriority	Depth priority for the circle.
- * @param	Thickness		Thickness of the lines comprising the sphere
- */
-extern ENGINE_API void DrawWireSphereAutoSides(class FPrimitiveDrawInterface* PDI, const FVector& Base, const FLinearColor& Color, double Radius, uint8 DepthPriority, float Thickness = 0.0f, float DepthBias = 0.0f, bool bScreenSpace = false);
-extern ENGINE_API void DrawWireSphereAutoSides(class FPrimitiveDrawInterface* PDI, const FTransform& Transform, const FLinearColor& Color, double Radius, uint8 DepthPriority, float Thickness = 0.0f, float DepthBias = 0.0f, bool bScreenSpace = false);
-
-/**
- * Draws a wireframe cylinder.
- *
- * @param	PDI				Draw interface.
- * @param	Base			Center pointer of the base of the cylinder.
- * @param	X				X alignment axis to draw along.
- * @param	Y				Y alignment axis to draw along.
- * @param	Z				Z alignment axis to draw along.
- * @param	Color			Color of the cylinder.
- * @param	Radius			Radius of the cylinder.
- * @param	HalfHeight		Half of the height of the cylinder.
- * @param	NumSides		Numbers of sides that the cylinder has.
- * @param	DepthPriority	Depth priority for the cylinder.
- * @param	Thickness		Thickness of the lines comprising the cylinder
- */
-extern ENGINE_API void DrawWireCylinder(class FPrimitiveDrawInterface* PDI, const FVector& Base, const FVector& X, const FVector& Y, const FVector& Z, const FLinearColor& Color, double Radius, double HalfHeight, int32 NumSides, uint8 DepthPriority, float Thickness = 0.0f, float DepthBias = 0.0f, bool bScreenSpace = false);
-
-/**
- * Draws a wireframe capsule.
- *
- * @param	PDI				Draw interface.
- * @param	Base			Center pointer of the base of the cylinder.
- * @param	X				X alignment axis to draw along.
- * @param	Y				Y alignment axis to draw along.
- * @param	Z				Z alignment axis to draw along.
- * @param	Color			Color of the cylinder.
- * @param	Radius			Radius of the cylinder.
- * @param	HalfHeight		Half of the height of the cylinder.
- * @param	NumSides		Numbers of sides that the cylinder has.
- * @param	DepthPriority	Depth priority for the cylinder.
- * @param	Thickness		Thickness of the lines comprising the cylinder
- */
-extern ENGINE_API void DrawWireCapsule(class FPrimitiveDrawInterface* PDI, const FVector& Base, const FVector& X, const FVector& Y, const FVector& Z, const FLinearColor& Color, double Radius, double HalfHeight, int32 NumSides, uint8 DepthPriority, float Thickness = 0.0f, float DepthBias = 0.0f, bool bScreenSpace = false);
-
-/**
- * Draws a wireframe chopped cone (cylinder with independent top and bottom radius).
- *
- * @param	PDI				Draw interface.
- * @param	Base			Center pointer of the base of the cone.
- * @param	X				X alignment axis to draw along.
- * @param	Y				Y alignment axis to draw along.
- * @param	Z				Z alignment axis to draw along.
- * @param	Color			Color of the cone.
- * @param	Radius			Radius of the cone at the bottom.
- * @param	TopRadius		Radius of the cone at the top.
- * @param	HalfHeight		Half of the height of the cone.
- * @param	NumSides		Numbers of sides that the cone has.
- * @param	DepthPriority	Depth priority for the cone.
- */
-extern ENGINE_API void DrawWireChoppedCone(class FPrimitiveDrawInterface* PDI,const FVector& Base,const FVector& X,const FVector& Y,const FVector& Z,const FLinearColor& Color,double Radius,double TopRadius,double HalfHeight,int32 NumSides,uint8 DepthPriority);
-
-/**
- * Draws a wireframe cone
- *
- * @param	PDI				Draw interface.
- * @param	Transform		Generic transform to apply (ex. a local-to-world transform).
- * @param	ConeLength		Pre-transform distance from apex to the perimeter of the cone base.  The Radius of the base is ConeLength * sin(ConeAngle).
- * @param	ConeAngle		Angle of the cone in degrees. This is 1/2 the cone aperture.
- * @param	ConeSides		Numbers of sides that the cone has.
- * @param	Color			Color of the cone.
- * @param	DepthPriority	Depth priority for the cone.
- * @param	Verts			Out param, the positions of the verts at the cone base.
- * @param	Thickness		Thickness of the lines comprising the cone
- */
-extern ENGINE_API void DrawWireCone(class FPrimitiveDrawInterface* PDI, TArray<FVector>& Verts, const FMatrix& Transform, double ConeLength, double ConeAngle, int32 ConeSides, const FLinearColor& Color, uint8 DepthPriority, float Thickness = 0.0f, float DepthBias = 0.0f, bool bScreenSpace = false);
-extern ENGINE_API void DrawWireCone(class FPrimitiveDrawInterface* PDI, TArray<FVector>& Verts, const FTransform& Transform, double ConeLength, double ConeAngle, int32 ConeSides, const FLinearColor& Color, uint8 DepthPriority, float Thickness = 0.0f, float DepthBias = 0.0f, bool bScreenSpace = false);
-
-/**
- * Draws a wireframe cone with a arcs on the cap
- *
- * @param	PDI				Draw interface.
- * @param	Transform		Generic transform to apply (ex. a local-to-world transform).
- * @param	ConeLength		Pre-transform distance from apex to the perimeter of the cone base.  The Radius of the base is ConeLength * sin(ConeAngle).
- * @param	ConeAngle		Angle of the cone in degrees. This is 1/2 the cone aperture.
- * @param	ConeSides		Numbers of sides that the cone has.
- * @param   ArcFrequency    How frequently to draw an arc (1 means every vertex, 2 every 2nd etc.)
- * @param	CapSegments		How many lines to use to make the arc
- * @param	Color			Color of the cone.
- * @param	DepthPriority	Depth priority for the cone.
- */
-extern ENGINE_API void DrawWireSphereCappedCone(FPrimitiveDrawInterface* PDI, const FTransform& Transform, double ConeLength, double ConeAngle, int32 ConeSides, int32 ArcFrequency, int32 CapSegments, const FLinearColor& Color, uint8 DepthPriority);
-
-/**
- * Draws an oriented box.
- *
- * @param	PDI				Draw interface.
- * @param	Base			Center point of the box.
- * @param	X				X alignment axis to draw along.
- * @param	Y				Y alignment axis to draw along.
- * @param	Z				Z alignment axis to draw along.
- * @param	Color			Color of the box.
- * @param	Extent			Vector with the half-sizes of the box.
- * @param	DepthPriority	Depth priority for the cone.
- * @param	Thickness		Thickness of the lines comprising the box
- */
-extern ENGINE_API void DrawOrientedWireBox(class FPrimitiveDrawInterface* PDI, const FVector& Base, const FVector& X, const FVector& Y, const FVector& Z, FVector Extent, const FLinearColor& Color, uint8 DepthPriority, float Thickness = 0.0f, float DepthBias = 0.0f, bool bScreenSpace = false);
-
-/**
- * Draws a directional arrow (starting at ArrowToWorld.Origin and continuing for Length units in the X direction of ArrowToWorld).
- *
- * @param	PDI				Draw interface.
- * @param	ArrowToWorld	Transform matrix for the arrow.
- * @param	InColor			Color of the arrow.
- * @param	Length			Length of the arrow
- * @param	ArrowSize		Size of the arrow head.
- * @param	DepthPriority	Depth priority for the arrow.
- * @param	Thickness		Thickness of the lines comprising the arrow
- */
-extern ENGINE_API void DrawDirectionalArrow(class FPrimitiveDrawInterface* PDI, const FMatrix& ArrowToWorld, const FLinearColor& InColor, float Length, float ArrowSize, uint8 DepthPriority, float Thickness = 0.0f);
-
-/**
- * Draws a directional arrow with connected spokes.
- *
- * @param	PDI				Draw interface.
- * @param	ArrowToWorld	Transform matrix for the arrow.
- * @param	Color			Color of the arrow.
- * @param	ArrowHeight		Height of the the arrow head.
- * @param	ArrowWidth		Width of the arrow head.
- * @param	DepthPriority	Depth priority for the arrow.
- * @param	Thickness		Thickness of the lines used to draw the arrow.
- * @param	NumSpokes		Number of spokes used to make the arrow head.
- */
-extern ENGINE_API void DrawConnectedArrow(class FPrimitiveDrawInterface* PDI, const FMatrix& ArrowToWorld, const FLinearColor& Color, float ArrowHeight, float ArrowWidth, uint8 DepthPriority, float Thickness = 0.5f, int32 NumSpokes = 6);
-
-/**
- * Draws a axis-aligned 3 line star.
- *
- * @param	PDI				Draw interface.
- * @param	Position		Position of the star.
- * @param	Size			Size of the star
- * @param	InColor			Color of the arrow.
- * @param	DepthPriority	Depth priority for the star.
- */
-extern ENGINE_API void DrawWireStar(class FPrimitiveDrawInterface* PDI, const FVector& Position, float Size, const FLinearColor& Color, uint8 DepthPriority);
-
-/**
- * Draws a dashed line.
- *
- * @param	PDI				Draw interface.
- * @param	Start			Start position of the line.
- * @param	End				End position of the line.
- * @param	Color			Color of the arrow.
- * @param	DashSize		Size of each of the dashes that makes up the line.
- * @param	DepthPriority	Depth priority for the line.
- */
-extern ENGINE_API void DrawDashedLine(class FPrimitiveDrawInterface* PDI, const FVector& Start, const FVector& End, const FLinearColor& Color, double DashSize, uint8 DepthPriority, float DepthBias = 0.0f);
-
-/**
- * Draws a wireframe diamond.
- *
- * @param	PDI				Draw interface.
- * @param	DiamondMatrix	Transform Matrix for the diamond.
- * @param	Size			Size of the diamond.
- * @param	InColor			Color of the diamond.
- * @param	DepthPriority	Depth priority for the diamond.
- * @param	Thickness		How thick to draw diamond lines
- */
-extern ENGINE_API void DrawWireDiamond(class FPrimitiveDrawInterface* PDI, const FMatrix& DiamondMatrix, float Size, const FLinearColor& InColor, uint8 DepthPriority, float Thickness = 0.0f);
-
-/**
- * Draws a coordinate system (Red for X axis, Green for Y axis, Blue for Z axis).
- *
- * @param	PDI				Draw interface.
- * @param	AxisLoc			Location of the coordinate system.
- * @param	AxisRot			Location of the coordinate system.
- * @param	Scale			Scale for the axis lines.
- * @param	DepthPriority	Depth priority coordinate system.
- * @param	Thickness		How thick to draw the axis lines
- */
-extern ENGINE_API void DrawCoordinateSystem(FPrimitiveDrawInterface* PDI, FVector const& AxisLoc, FRotator const& AxisRot, float Scale, uint8 DepthPriority, float Thickness = 0.0f);
-
-/**
- * Draws a coordinate system with a fixed color.
- *
- * @param	PDI				Draw interface.
- * @param	AxisLoc			Location of the coordinate system.
- * @param	AxisRot			Location of the coordinate system.
- * @param	Scale			Scale for the axis lines.
- * @param	InColor			Color of the axis lines.
- * @param	DepthPriority	Depth priority coordinate system.
- * @param	Thickness		How thick to draw the axis lines
- */
-extern ENGINE_API void DrawCoordinateSystem(FPrimitiveDrawInterface* PDI, FVector const& AxisLoc, FRotator const& AxisRot, float Scale, const FLinearColor& InColor, uint8 DepthPriority, float Thickness = 0.0f);
-
-/**
- * Draws a wireframe of the bounds of a frustum as defined by a transform from clip-space into world-space.
- * @param PDI - The interface to draw the wireframe.
- * @param FrustumToWorld - A transform from clip-space to world-space that defines the frustum.
- * @param Color - The color to draw the wireframe with.
- * @param DepthPriority - The depth priority group to draw the wireframe with.
- */
-extern ENGINE_API void DrawFrustumWireframe(
-	FPrimitiveDrawInterface* PDI,
-	const FMatrix& WorldToFrustum,
-	FColor Color,
-	uint8 DepthPriority
-	);
 
 extern ENGINE_API FVector CalcConeVert(float Angle1, float Angle2, float AzimuthAngle);
 extern ENGINE_API void BuildConeVerts(float Angle1, float Angle2, float Scale, float XOffset, uint32 NumSides, TArray<FDynamicMeshVertex>& OutVerts, TArray<uint32>& OutIndices);
@@ -3021,4 +1992,10 @@ extern ENGINE_API void InitializeSharedSamplerStates();
 
 #if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_5
 #include "MeshPaintVisualize.h"
+#include "Rendering/SkyAtmosphereCommonData.h"
+#include "SceneProxies/SkyAtmosphereSceneProxy.h"
+#include "SceneProxies/SkyLightSceneProxy.h"
+#include "SceneProxies/WindSourceSceneProxy.h"
+#include "SceneProxies/DeferredDecalProxy.h"
+#include "SceneProxies/ReflectionCaptureProxy.h"
 #endif

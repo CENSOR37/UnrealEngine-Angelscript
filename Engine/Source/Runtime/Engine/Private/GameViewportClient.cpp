@@ -19,6 +19,8 @@
 #include "AI/NavigationSystemBase.h"
 #include "Engine/Canvas.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "StateStreamManager.h"
+#include "StateStreamDebugRenderer.h"
 #include "UObject/UObjectIterator.h"
 #include "UObject/Package.h"
 #include "Particles/ParticleSystemComponent.h"
@@ -47,6 +49,7 @@
 #include "Logging/MessageLog.h"
 #include "Blueprint/UserWidget.h"
 #include "GameFramework/GameUserSettings.h"
+#include "Engine/CoreSettings.h"
 #include "Engine/UserInterfaceSettings.h"
 #include "Slate/SceneViewport.h"
 #include "Slate/SGameLayerManager.h"
@@ -62,6 +65,7 @@
 #include "HDRHelper.h"
 #include "GlobalRenderResources.h"
 #include "ShaderCore.h"
+#include "StereoRenderUtils.h"
 
 #if WITH_EDITOR
 #include "Settings/LevelEditorPlaySettings.h"
@@ -116,6 +120,13 @@ static TAutoConsoleVariable<float> CVarSecondaryScreenPercentage( // TODO: make 
 	TEXT(" 1: override secondary screen percentage."),
 	ECVF_Default);
 
+static TAutoConsoleVariable<bool> CVarTransparentViewportClear(
+	TEXT("r.TransparentViewportClear"),
+	false,
+	TEXT("If true, then the viewport will clear to transparent instead of black.\n")
+	TEXT("This can be useful with r.PostProcessing.PropagateAlpha if the game view\n")
+	TEXT("does not cover the whole window."),
+	ECVF_Default);
 
 static TAutoConsoleVariable<bool> CVarRemapDeviceIdForOffsetPlayerGamepadIds(
 	TEXT("input.bRemapDeviceIdForOffsetPlayerGamepadIds"),
@@ -123,6 +134,38 @@ static TAutoConsoleVariable<bool> CVarRemapDeviceIdForOffsetPlayerGamepadIds(
 	TEXT("If true, then when bOffsetPlayerGamepadIds is true we will create a new Input Device Id\n")
 	TEXT("as needed for the next local player. This fixes the behavior in split screen.\n")
 	TEXT("Note: This CVar will be removed in a future release, this is a temporary wrapper for bug fix behavior."),
+	ECVF_Default);
+
+static FAutoConsoleCommandWithWorld SplitScreenSwapControllersCommand
+(
+	TEXT("SplitScreen.RotateControllerIds"),
+	TEXT("Rotates controller ids among gameplayers, useful for testing splitscreen with only one controller. Alias to 'SSSwapController'"),
+	FConsoleCommandWithWorldDelegate::CreateLambda([](const UWorld* InWorld)
+		{
+			UGameViewportClient* Client = InWorld->GetGameViewport();
+			if (!Client)
+			{
+				return;
+			}
+			Client->SSSwapControllers();
+		})
+);
+
+static TAutoConsoleVariable<int32> CVarScreenshotTextureArrayMode(
+	TEXT("r.Screenshot.TextureArrayMode"),
+	0,
+	TEXT("Choose how screenshots should be handled when the viewport is using a texture array. Collation is supported only for non-HDR, non-UI screenshots.")
+	TEXT(" 0: Include only a single array slice (default, controlled by r.Screenshot.TextureArrayIndex)\n")
+	TEXT(" 1: Collate all array slices horizontally (left-to-right)\n")
+	TEXT(" 2: Collate all array slices vertically (top-to-bottom)\n")
+	TEXT("When collating, the screenshot resolution is used for each individual array slice, so requesting a 400x400 screenshot from\n")
+	TEXT("a viewport with two slices and then collating horizontally will yield a final screenshot that's 800x400."),
+	ECVF_Default);
+
+static TAutoConsoleVariable<int32> CVarScreenshotTextureArrayIndex(
+	TEXT("r.Screenshot.TextureArrayIndex"),
+	0,
+	TEXT("Texture array slice to use for screenshots when r.Screenshot.TextureArrayMode = 0"),
 	ECVF_Default);
 
 #if CSV_PROFILER_STATS
@@ -523,7 +566,7 @@ void UGameViewportClient::Init(struct FWorldContext& WorldContext, UGameInstance
 	}
 
 	// Create the cursor Widgets
-	UUserInterfaceSettings* UISettings = GetMutableDefault<UUserInterfaceSettings>(UUserInterfaceSettings::StaticClass());
+	const UUserInterfaceSettings* UISettings = GetDefault<UUserInterfaceSettings>(UUserInterfaceSettings::StaticClass());
 
 	if (GEngine)
 	{
@@ -573,7 +616,7 @@ void UGameViewportClient::Init(struct FWorldContext& WorldContext, UGameInstance
 
 void UGameViewportClient::RebuildCursors()
 {
-	UUserInterfaceSettings* UISettings = GetMutableDefault<UUserInterfaceSettings>(UUserInterfaceSettings::StaticClass());
+	const UUserInterfaceSettings* UISettings = GetDefault<UUserInterfaceSettings>(UUserInterfaceSettings::StaticClass());
 	// Set all the software cursors.
 	for (auto& Entry : UISettings->SoftwareCursors)
 	{
@@ -724,7 +767,7 @@ bool UGameViewportClient::InputKey(const FInputKeyEventArgs& InEventArgs)
 		ULocalPlayer* const TargetPlayer = GEngine->GetLocalPlayerFromInputDevice(this, EventArgs.InputDevice);
 		if (TargetPlayer && TargetPlayer->PlayerController)
 		{
-			bResult = TargetPlayer->PlayerController->InputKey(FInputKeyParams(EventArgs.Key, EventArgs.Event, static_cast<double>(EventArgs.AmountDepressed), EventArgs.IsGamepad(), EventArgs.InputDevice));
+			bResult = TargetPlayer->PlayerController->InputKey(EventArgs);
 		}
 
 		// A gameviewport is always considered to have responded to a mouse buttons to avoid throttling
@@ -738,30 +781,21 @@ bool UGameViewportClient::InputKey(const FInputKeyEventArgs& InEventArgs)
 	return bResult;
 }
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-bool UGameViewportClient::InputAxis(FViewport* InViewport, int32 ControllerId, FKey Key, float Delta, float DeltaTime, int32 NumSamples, bool bGamepad)
-{
-	// Remap the old int32 ControllerId value to the new InputDeviceId
-	IPlatformInputDeviceMapper& DeviceMapper = IPlatformInputDeviceMapper::Get();
-	FPlatformUserId UserId = PLATFORMUSERID_NONE;
-	FInputDeviceId DeviceId = INPUTDEVICEID_NONE;
-	DeviceMapper.RemapControllerIdToPlatformUserAndDevice(ControllerId, UserId, DeviceId);
-	
-	return InputAxis(InViewport, DeviceId, Key, Delta, DeltaTime, NumSamples, bGamepad);
-}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
-bool UGameViewportClient::InputAxis(FViewport* InViewport, FInputDeviceId InputDevice, FKey Key, float Delta, float DeltaTime, int32 NumSamples, bool bGamepad)
+bool UGameViewportClient::InputAxis(const FInputKeyEventArgs& InArgs)
 {
 	if (IgnoreInput())
 	{
 		return false;
 	}
 
-	// Handle mapping controller id and key if needed
-	FInputKeyEventArgs EventArgs(InViewport, InputDevice, Key, IE_Axis);
+	// Handle mapping controller id and key if needed, which may need to mutate the args
+	FInputKeyEventArgs MutableEventArgs = InArgs;
 
-	RemapControllerInput(EventArgs);
+	FViewport* InViewport = MutableEventArgs.Viewport;
+	const bool bGamepad = MutableEventArgs.IsGamepad();
+	float Delta = MutableEventArgs.AmountDepressed;
+
+	RemapControllerInput(MutableEventArgs);
 
 #if WITH_EDITOR
 	if (bGamepad && InViewport)
@@ -779,7 +813,7 @@ bool UGameViewportClient::InputAxis(FViewport* InViewport, FInputDeviceId InputD
 			{
 				if (UGameViewportClient* NextViewport = GEngine->GetNextPIEViewport(this))
 				{
-					const bool bResult = NextViewport->InputAxis(InViewport, InputDevice, Key, Delta, DeltaTime, NumSamples, bGamepad);
+					const bool bResult = NextViewport->InputAxis(MutableEventArgs);
 					return false;
 				}
 			}
@@ -787,7 +821,7 @@ bool UGameViewportClient::InputAxis(FViewport* InViewport, FInputDeviceId InputD
 	}
 #endif
 	
-	OnInputAxisEvent.Broadcast(InViewport, EventArgs.ControllerId, EventArgs.Key, Delta, DeltaTime, NumSamples, EventArgs.IsGamepad());
+	OnInputAxisEvent.Broadcast(InViewport, MutableEventArgs.ControllerId, MutableEventArgs.Key, Delta, MutableEventArgs.DeltaTime, MutableEventArgs.NumSamples, MutableEventArgs.IsGamepad());
 	
 	bool bResult = false;
 
@@ -801,21 +835,21 @@ bool UGameViewportClient::InputAxis(FViewport* InViewport, FInputDeviceId InputD
 			// route to subsystems that care
 			if (ViewportConsole != nullptr)
 			{
-				bResult = ViewportConsole->InputAxis(EventArgs.InputDevice, EventArgs.Key, Delta, DeltaTime, NumSamples, EventArgs.IsGamepad());
+				bResult = ViewportConsole->InputAxis(MutableEventArgs.InputDevice, MutableEventArgs.Key, Delta, MutableEventArgs.DeltaTime, MutableEventArgs.NumSamples, MutableEventArgs.IsGamepad());
 			}
 		
 			// Try the override callback, this may modify event args
 			if (!bResult && OnOverrideInputAxisEvent.IsBound())
 			{
-				bResult = OnOverrideInputAxisEvent.Execute(EventArgs, Delta, DeltaTime, NumSamples);
+				bResult = OnOverrideInputAxisEvent.Execute(MutableEventArgs, Delta, MutableEventArgs.DeltaTime, MutableEventArgs.NumSamples);
 			}
 
 			if (!bResult)
 			{
-				ULocalPlayer* const TargetPlayer = GEngine->GetLocalPlayerFromInputDevice(this, EventArgs.InputDevice);
+				ULocalPlayer* const TargetPlayer = GEngine->GetLocalPlayerFromInputDevice(this, MutableEventArgs.InputDevice);
 				if (TargetPlayer && TargetPlayer->PlayerController)
 				{
-					bResult = TargetPlayer->PlayerController->InputKey(FInputKeyParams(EventArgs.Key, (double)Delta, DeltaTime, NumSamples, EventArgs.IsGamepad(), EventArgs.InputDevice));
+					bResult = TargetPlayer->PlayerController->InputKey(MutableEventArgs);
 				}
 			}
 
@@ -855,7 +889,15 @@ bool UGameViewportClient::InputChar(FViewport* InViewport, int32 ControllerId, T
 	return bResult;
 }
 
-bool UGameViewportClient::InputTouch(FViewport* InViewport, int32 ControllerId, uint32 Handle, ETouchType::Type Type, const FVector2D& TouchLocation, float Force, FDateTime DeviceTimestamp, uint32 TouchpadIndex)
+bool UGameViewportClient::InputTouch(
+	FViewport* InViewport,
+	const FInputDeviceId DeviceId,
+	uint32 Handle,
+	ETouchType::Type Type,
+	const FVector2D& TouchLocation,
+	float Force,
+	uint32 TouchpadIndex,
+	const uint64 Timestamp)
 {
 	if (IgnoreInput())
 	{
@@ -863,20 +905,20 @@ bool UGameViewportClient::InputTouch(FViewport* InViewport, int32 ControllerId, 
 	}
 
 	// route to subsystems that care
-	bool bResult = (ViewportConsole ? ViewportConsole->InputTouch(FInputDeviceId::CreateFromInternalId(ControllerId), Handle, Type, TouchLocation, Force, DeviceTimestamp, TouchpadIndex) : false);
+	bool bResult = (ViewportConsole ? ViewportConsole->InputTouch(DeviceId, Handle, Type, TouchLocation, Force, Timestamp, TouchpadIndex) : false);
 	if (!bResult)
 	{
-		ULocalPlayer* const TargetPlayer = GEngine->GetLocalPlayerFromControllerId(this, ControllerId);
+		ULocalPlayer* const TargetPlayer = GEngine->GetLocalPlayerFromInputDevice(this, DeviceId);
 		if (TargetPlayer && TargetPlayer->PlayerController)
 		{
-			bResult = TargetPlayer->PlayerController->InputTouch(Handle, Type, TouchLocation, Force, DeviceTimestamp, TouchpadIndex);
+			bResult = TargetPlayer->PlayerController->InputTouch(DeviceId, Handle, Type, TouchLocation, Force, TouchpadIndex, Timestamp);
 		}
 	}
 
 	return bResult;
 }
 
-bool UGameViewportClient::InputMotion(FViewport* InViewport, int32 ControllerId, const FVector& Tilt, const FVector& RotationRate, const FVector& Gravity, const FVector& Acceleration)
+bool UGameViewportClient::InputMotion(FViewport* InViewport, const FInputDeviceId DeviceId, const FVector& Tilt, const FVector& RotationRate, const FVector& Gravity, const FVector& Acceleration, const uint64 Timestamp)
 {
 	if (IgnoreInput() || !GetDefault<UInputSettings>()->bEnableMotionControls)
 	{
@@ -886,10 +928,10 @@ bool UGameViewportClient::InputMotion(FViewport* InViewport, int32 ControllerId,
 	// route to subsystems that care
 	bool bResult = false;
 
-	ULocalPlayer* const TargetPlayer = GEngine->GetLocalPlayerFromControllerId(this, ControllerId);
+	ULocalPlayer* const TargetPlayer = GEngine->GetLocalPlayerFromInputDevice(this, DeviceId);
 	if (TargetPlayer && TargetPlayer->PlayerController)
 	{
-		bResult = TargetPlayer->PlayerController->InputMotion(Tilt, RotationRate, Gravity, Acceleration);
+		bResult = TargetPlayer->PlayerController->InputMotion(DeviceId, Tilt, RotationRate, Gravity, Acceleration, Timestamp);
 	}
 
 	return bResult;
@@ -1191,7 +1233,7 @@ void UGameViewportClient::SetDropDetail(float DeltaSeconds)
 		float FrameTime = 0.0f;
 		if (FPlatformProperties::SupportsWindowedMode() == false)
 		{
-			FrameTime	= FPlatformTime::ToSeconds(FMath::Max3<uint32>( GRenderThreadTime, GGameThreadTime, GGPUFrameTime ));
+			FrameTime = FPlatformTime::ToSeconds(FMath::Max3<uint32>(GRenderThreadTime, GGameThreadTime, RHIGetGPUFrameCycles()));
 			// If DeltaSeconds is bigger than 34 ms we can take it into account as we're not VSYNCing in that case.
 			if( DeltaSeconds > 0.034 )
 			{
@@ -1414,9 +1456,8 @@ void UGameViewportClient::Draw(FViewport* InViewport, FCanvas* SceneCanvas)
 	bool bRequireMultiView = false;
 	if (GEngine->IsStereoscopic3D())
 	{
-		static const auto MobileMultiViewCVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("vr.MobileMultiView"));
-		const bool bUsingMobileRenderer = GetFeatureLevelShadingPath(MyWorld->Scene->GetFeatureLevel()) == EShadingPath::Mobile;
-		bRequireMultiView = (GSupportsMobileMultiView || GRHISupportsArrayIndexFromAnyShader) && bUsingMobileRenderer && (MobileMultiViewCVar && MobileMultiViewCVar->GetValueOnAnyThread() != 0);
+		const UE::StereoRenderUtils::FStereoShaderAspects Aspects(MyWorld->Scene->GetShaderPlatform());
+		bRequireMultiView = Aspects.IsMobileMultiViewEnabled();
 	}
 
 	FSceneViewFamilyContext ViewFamily(FSceneViewFamily::ConstructionValues(
@@ -1537,14 +1578,12 @@ void UGameViewportClient::Draw(FViewport* InViewport, FCanvas* SceneCanvas)
 			// game play experience on platforms that does not support it, but have it enabled by mistake.
 			if (DynamicResolutionStateInfos.Status == EDynamicResolutionStatus::Enabled)
 			{
-				GEngine->EmitDynamicResolutionEvent(EDynamicResolutionStateEvent::BeginDynamicResolutionRendering);
 				GEngine->GetDynamicResolutionState()->SetupMainViewFamily(ViewFamily);
 
 				bUsesDynamicResolution = ViewFamily.GetScreenPercentageInterface() != nullptr;
 			}
 			else if (DynamicResolutionStateInfos.Status == EDynamicResolutionStatus::DebugForceEnabled)
 			{
-				GEngine->EmitDynamicResolutionEvent(EDynamicResolutionStateEvent::BeginDynamicResolutionRendering);
 				ViewFamily.SetScreenPercentageInterface(new FLegacyScreenPercentageDriver(
 					ViewFamily,
 					DynamicResolutionStateInfos.ResolutionFractionApproximations[GDynamicPrimaryResolutionFraction],
@@ -1628,7 +1667,7 @@ void UGameViewportClient::Draw(FViewport* InViewport, FCanvas* SceneCanvas)
 						View->DiffuseOverrideParameter = FVector4f(0.f, 0.f, 0.f, 0.f);
 						View->SpecularOverrideParameter = FVector4f(1, 1, 1, 0.0f);
 						View->NormalOverrideParameter = FVector4f(0, 0, 1, 0.0f);
-						View->RoughnessOverrideParameter = FVector2D(0.0f, 0.0f);
+						View->RoughnessOverrideParameter = FVector2f(0.0f, 0.0f);
 					}
 
 					if (!View->Family->EngineShowFlags.Diffuse)
@@ -1639,6 +1678,16 @@ void UGameViewportClient::Draw(FViewport* InViewport, FCanvas* SceneCanvas)
 					if (!View->Family->EngineShowFlags.Specular)
 					{
 						View->SpecularOverrideParameter = FVector4f(0.f, 0.f, 0.f, 0.f);
+					}
+
+					if (!ViewFamily.EngineShowFlags.MaterialNormal)
+					{
+						View->NormalOverrideParameter = FVector4f(0.0f, 0.0f, 1.0f, 0.0f);
+					}
+
+					if (!ViewFamily.EngineShowFlags.MaterialAmbientOcclusion)
+					{
+						View->AmbientOcclusionOverrideParameter = FVector2f(1.0f, 0.0f);
 					}
 
 					View->CurrentBufferVisualizationMode = CurrentBufferVisualizationMode;
@@ -1717,7 +1766,7 @@ void UGameViewportClient::Draw(FViewport* InViewport, FCanvas* SceneCanvas)
 
 					// Add view information for resource streaming. Allow up to 5X boost for small FOV.
 					const float StreamingScale = 1.f / FMath::Clamp<float>(View->LODDistanceFactor, .2f, 1.f);
-					IStreamingManager::Get().AddViewInformation(View->ViewMatrices.GetViewOrigin(), View->UnscaledViewRect.Width(), View->UnscaledViewRect.Width() * View->ViewMatrices.GetProjectionMatrix().M[0][0], StreamingScale);
+					IStreamingManager::Get().AddViewInformation(View->ViewMatrices.GetViewOrigin(), View->UnscaledViewRect.Width(), View->UnscaledViewRect.Width() * View->ViewMatrices.GetProjectionMatrix().M[0][0], StreamingScale, false, 0, nullptr, World);
 					MyWorld->ViewLocationsRenderedLastFrame.Add(View->ViewMatrices.GetViewOrigin());
 					FWorldCachedViewInfo& WorldViewInfo = World->CachedViewInfoRenderedLastFrame.AddDefaulted_GetRef();
 					WorldViewInfo.ViewMatrix = View->ViewMatrices.GetViewMatrix();
@@ -1745,8 +1794,11 @@ void UGameViewportClient::Draw(FViewport* InViewport, FCanvas* SceneCanvas)
 
 	FinalizeViews(&ViewFamily, PlayerViewMap);
 
-	// Update level streaming.
-	MyWorld->UpdateLevelStreaming();
+	if (!GUseUnifiedTimeBudgetForStreaming)
+	{
+		// Update level streaming.
+		MyWorld->UpdateLevelStreaming();
+	}
 
 	// Find largest rectangle bounded by all rendered views.
 	uint32 MinX=InViewport->GetSizeXY().X, MinY=InViewport->GetSizeXY().Y, MaxX=0, MaxY=0;
@@ -1783,9 +1835,10 @@ void UGameViewportClient::Draw(FViewport* InViewport, FCanvas* SceneCanvas)
 	// If the views don't cover the entire bounding rectangle, clear the entire buffer.
 	bool bBufferCleared = false;
 	bool bStereoscopicPass = (ViewFamily.Views.Num() != 0 && IStereoRendering::IsStereoEyeView(*ViewFamily.Views[0]));
-	if (ViewFamily.Views.Num() == 0 || TotalArea != (MaxX-MinX)*(MaxY-MinY) || bDisableWorldRendering || bStereoscopicPass)
+	bool bTransparentViewportClear = CVarTransparentViewportClear.GetValueOnAnyThread();
+	if (ViewFamily.Views.Num() == 0 || TotalArea != (MaxX-MinX)*(MaxY-MinY) || bDisableWorldRendering || bStereoscopicPass || bTransparentViewportClear)
 	{
-		if (bDisableWorldRendering || !bStereoscopicPass) // TotalArea computation does not work correctly for stereoscopic views
+		if (bDisableWorldRendering || !bStereoscopicPass || bTransparentViewportClear) // TotalArea computation does not work correctly for stereoscopic views
 		{
 			SceneCanvas->Clear(FLinearColor::Transparent);
 		}
@@ -1854,9 +1907,6 @@ void UGameViewportClient::Draw(FViewport* InViewport, FCanvas* SceneCanvas)
 		GetRendererModule().PerFrameCleanupIfSkipRenderer();
 	}
 
-	// Beyond this point, only UI rendering independent from dynamc resolution.
-	GEngine->EmitDynamicResolutionEvent(EDynamicResolutionStateEvent::EndDynamicResolutionRendering);
-
 	// Clear areas of the rendertarget (backbuffer) that aren't drawn over by the views.
 	if (!bBufferCleared)
 	{
@@ -1883,21 +1933,37 @@ void UGameViewportClient::Draw(FViewport* InViewport, FCanvas* SceneCanvas)
 	}
 
 	// Remove temporary debug lines.
-	if (MyWorld->LineBatcher != nullptr)
-	{
-		MyWorld->LineBatcher->Flush();
-	}
-
-	if (MyWorld->ForegroundLineBatcher != nullptr)
-	{
-		MyWorld->ForegroundLineBatcher->Flush();
-	}
+	constexpr const UWorld::ELineBatcherType LineBatchersToFlush[] = { UWorld::ELineBatcherType::World, UWorld::ELineBatcherType::Foreground };
+	MyWorld->FlushLineBatchers(LineBatchersToFlush);
 
 	// Draw FX debug information.
 	if (MyWorld->FXSystem)
 	{
 		MyWorld->FXSystem->DrawDebug(SceneCanvas);
 	}
+
+#if WITH_STATE_STREAM
+	if (IStateStreamManager* Manager = MyWorld->GetStateStreamManager())
+	{
+		class FStateStreamDebugRenderer : public IStateStreamDebugRenderer
+		{
+		public:
+			FStateStreamDebugRenderer(FViewport* V, UCanvas* C) : Viewport(V), Canvas(C) {}
+
+			virtual void DrawText(const FStringView& Text) override
+			{
+				Canvas->SetDrawColor(FColor::Orange);
+				Canvas->DrawText(GEngine->GetSmallFont(), Text, 100, Y);
+				Y += 20;
+			}
+
+			uint32 Y = 200;
+			FViewport* Viewport;
+			UCanvas* Canvas;
+		} StateStreamDebugRenderer(InViewport, DebugCanvasObject);
+		Manager->Game_DebugRender(StateStreamDebugRenderer);
+	}
+#endif
 
 	// Render the UI.
 	if (FSlateApplication::Get().GetPlatformApplication()->IsAllowedToRender())
@@ -2104,13 +2170,14 @@ bool ProcessScreenshotData(TArray<FColorType>& Bitmap, FIntVector Size, TChannel
 			ScreenShotName += ToExtension;
 		}
 
-#if UE_SCREENSHOT_TRACE_ENABLED
 		bool bSuppressWritingToFile = false;
+#if UE_SCREENSHOT_TRACE_ENABLED
 		if (SHOULD_TRACE_SCREENSHOT())
 		{
 			bSuppressWritingToFile = FTraceScreenshot::ShouldSuppressWritingToFile();
 			FTraceScreenshot::TraceScreenshot(Size.X, Size.Y, Bitmap, ScreenShotName);
 		}
+#endif
 
 		// Save the contents of the array to a png file.
 		if (!bSuppressWritingToFile)
@@ -2118,7 +2185,6 @@ bool ProcessScreenshotData(TArray<FColorType>& Bitmap, FIntVector Size, TChannel
 			FImageView Image((const FColorType*)Bitmap.GetData(), Size.X, Size.Y);
 			bIsScreenshotSaved = FImageUtils::SaveImageByExtension(*ScreenShotName, Image);
 		}
-#endif
 	}
 
 	return bIsScreenshotSaved;
@@ -2168,10 +2234,96 @@ bool UGameViewportClient::ProcessScreenShots(FViewport* InViewport)
 			bScreenshotSuccessful = GetViewportScreenShotHDR(InViewport, BitmapHDR, FIntRect(0, 0, Size.X, Size.Y));
 			ConvertPixelDataToSCRGB(BitmapHDR, ViewportOutputFormat);
 		}
+		else if (InViewport->GetShaderResourceTexture() && InViewport->GetShaderResourceTexture()->GetDesc().Dimension == ETextureDimension::Texture2DArray)
+		{
+			// Handle Texture2DArray, we need to determine which array slices to include
+			FReadSurfaceDataFlags ReadSurfaceFlags = FReadSurfaceDataFlags();
+			const int32 ScreenshotTextureArrayMode = CVarScreenshotTextureArrayMode.GetValueOnAnyThread();
+			const int32 ArraySize = InViewport->GetShaderResourceTexture()->GetDesc().ArraySize;
+
+			ensureAlwaysMsgf(ScreenshotTextureArrayMode >= 0 && ScreenshotTextureArrayMode < 3, TEXT("r.Screenshot.TextureArrayMode %d is not a valid mode, defaulting to mode 0"), ScreenshotTextureArrayMode);
+
+			// Screenshot all slices, then collate horizontally or vertically
+			if (ScreenshotTextureArrayMode == 1 || ScreenshotTextureArrayMode == 2)
+			{
+				TArray<TArray<FColor>> BitmapArray;
+				BitmapArray.SetNum(ArraySize);
+
+				for (int CurrentArrayIndex = 0; CurrentArrayIndex < ArraySize; CurrentArrayIndex++)
+				{
+					ReadSurfaceFlags.SetArrayIndex(CurrentArrayIndex);
+					bScreenshotSuccessful = GetViewportScreenShot(InViewport, BitmapArray[CurrentArrayIndex], FIntRect(0, 0, Size.X, Size.Y), ReadSurfaceFlags);
+
+					if (!bScreenshotSuccessful)
+					{
+						break;
+					}
+				}
+
+				if (bScreenshotSuccessful)
+				{
+					const int32 NumPixelsPerSlice = Size.X * Size.Y;
+					const int32 NumPixelsTotal = NumPixelsPerSlice * ArraySize;
+
+					Bitmap.Reset();
+					Bitmap.SetNumUninitialized(NumPixelsTotal);
+
+					// Horizontal collation
+					if (ScreenshotTextureArrayMode == 1)
+					{
+						for (int CurrentPixel = 0; CurrentPixel < NumPixelsTotal; CurrentPixel++)
+						{
+							// Complex case, need to alternate between array entries for each horizontal line
+							const int32 CurrentRow = CurrentPixel / (ArraySize * Size.X);
+							const int32 CurrentColumn = CurrentPixel % Size.X;
+								 
+							const int32 ArrayIndex = (CurrentPixel / Size.X) % ArraySize;
+							const int32 PixelIndex = CurrentColumn + CurrentRow * Size.X;
+							Bitmap[CurrentPixel] = BitmapArray[ArrayIndex][PixelIndex];
+						}
+
+						Size.X *= ArraySize;
+						GScreenshotResolutionX = Size.X;
+					}
+
+					// Vertical collation
+					else
+					{
+						for (int CurrentPixel = 0; CurrentPixel < NumPixelsTotal; CurrentPixel++)
+						{
+							// Simple case, just concatenate all bitmaps
+							const int32 ArrayIndex = CurrentPixel / NumPixelsPerSlice;
+							const int32 PixelIndex = CurrentPixel % NumPixelsPerSlice;
+							Bitmap[CurrentPixel] = BitmapArray[ArrayIndex][PixelIndex];
+						}
+
+						Size.Y *= ArraySize;
+						GScreenshotResolutionY = Size.Y;
+					}
+				}
+			}
+
+			// Screenshot a specific array slice (ScreenshotTextureArrayMode == 0 or other invalid values)
+			else
+			{
+				int32 ArrayIndex = CVarScreenshotTextureArrayIndex.GetValueOnAnyThread();
+				const int32 ClampedArrayIndex = FMath::Clamp(ArrayIndex, 0, ArraySize - 1);
+
+				if (ArrayIndex != ClampedArrayIndex)
+				{
+					ensureAlwaysMsgf(false, TEXT("r.Screenshot.TextureArrayIndex %d is out of range for the current viewport, which has %d texture array slices, defaulting to slice %d"), ArrayIndex, ArraySize, ClampedArrayIndex);
+					ArrayIndex = ClampedArrayIndex;
+				}
+
+				ReadSurfaceFlags.SetArrayIndex(ArrayIndex);
+				bScreenshotSuccessful = GetViewportScreenShot(InViewport, Bitmap, FIntRect(0, 0, Size.X, Size.Y), ReadSurfaceFlags);
+			}
+		}
 		else
 		{
 			bScreenshotSuccessful = GetViewportScreenShot(InViewport, Bitmap, FIntRect(0, 0, Size.X, Size.Y));
 		}
+		
 
 		if (bScreenshotSuccessful)
 		{
@@ -2240,7 +2392,7 @@ void UGameViewportClient::Precache()
 
 TOptional<bool> UGameViewportClient::QueryShowFocus(const EFocusCause InFocusCause) const
 {
-	UUserInterfaceSettings* UISettings = GetMutableDefault<UUserInterfaceSettings>(UUserInterfaceSettings::StaticClass());
+	const UUserInterfaceSettings* UISettings = GetDefault<UUserInterfaceSettings>(UUserInterfaceSettings::StaticClass());
 
 	if ( UISettings->RenderFocusRule == ERenderFocusRule::Never ||
 		(UISettings->RenderFocusRule == ERenderFocusRule::NonPointer && InFocusCause == EFocusCause::Mouse) ||
@@ -3649,53 +3801,8 @@ bool UGameViewportClient::HandleViewModeCommand( const TCHAR* Cmd, FOutputDevice
 		Ar.Logf(TEXT("Available view modes: %s"), *ViewModes);
 	}
 
-	if (ViewModeIndex == VMI_StationaryLightOverlap)
-	{
-		Ar.Logf(TEXT("This view mode is currently not supported in game."));
-		ViewModeIndex = VMI_Lit;
-	}
-
-	if (FPlatformProperties::SupportsWindowedMode() == false)
-	{
-		if(ViewModeIndex == VMI_Unlit
-			|| ViewModeIndex == VMI_StationaryLightOverlap
-			|| ViewModeIndex == VMI_Lit_DetailLighting
-			|| ViewModeIndex == VMI_ReflectionOverride)
-		{
-			Ar.Logf(TEXT("This view mode is currently not supported on consoles."));
-			ViewModeIndex = VMI_Lit;
-		}
-	}
-
-#if UE_BUILD_TEST || UE_BUILD_SHIPPING
-	Ar.Logf(TEXT("Debug viewmodes not allowed in Test or Shipping builds."));
-	ViewModeIndex = VMI_Lit;
-#else
-
-	if ((ViewModeIndex != VMI_Lit && ViewModeIndex != VMI_ShaderComplexity) && !AllowDebugViewmodes())
-	{
-		Ar.Logf(TEXT("Debug viewmodes not allowed on consoles by default.  See AllowDebugViewmodes()."));
-		ViewModeIndex = VMI_Lit;
-	}
-
-	if (!GRHISupportsRayTracing || !GRHISupportsRayTracingShaders)
-	{
-		if (ViewModeIndex == VMI_PathTracing)
-		{
-			Ar.Logf(TEXT("Path Tracing view mode requires ray tracing support. It is not supported on this system."));
-			ViewModeIndex = VMI_Lit;
-		}
-
-		if (ViewModeIndex == VMI_RayTracingDebug)
-		{
-			Ar.Logf(TEXT("Ray tracing view mode requires ray tracing support. It is not supported on this system."));
-			ViewModeIndex = VMI_Lit;
-		}
-	}
-#endif
-
-	ApplyViewMode((EViewModeIndex)ViewModeIndex, true, EngineShowFlags);
-
+	SetViewMode((EViewModeIndex)ViewModeIndex);
+	
 	return true;
 }
 
@@ -3817,17 +3924,6 @@ bool UGameViewportClient::HandleToggleFullscreenCommand()
 	check(CVar);
 	auto FullScreenMode = CVar->GetValueOnGameThread() == 0 ? EWindowMode::Fullscreen : EWindowMode::WindowedFullscreen;
 	FullScreenMode = Viewport->IsFullscreen() ? EWindowMode::Windowed : FullScreenMode;
-
-	if (PLATFORM_WINDOWS && FullScreenMode == EWindowMode::Fullscreen)
-	{
-		// Handle fullscreen mode differently for D3D11/D3D12
-		static const bool bD3D12 = FParse::Param(FCommandLine::Get(), TEXT("d3d12")) || FParse::Param(FCommandLine::Get(), TEXT("dx12"));
-		if (bD3D12)
-		{
-			// Force D3D12 RHI to use windowed fullscreen mode
-			FullScreenMode = EWindowMode::WindowedFullscreen;
-		}
-	}
 
 	int32 ResolutionX = GSystemResolution.ResX;
 	int32 ResolutionY = GSystemResolution.ResY;
@@ -3959,7 +4055,7 @@ bool UGameViewportClient::HandleKillParticlesCommand( const TCHAR* Cmd, FOutputD
 	// Don't kill in the Editor to avoid potential content clobbering.
 	if( !GIsEditor )
 	{
-		extern bool GIsAllowingParticles;
+		extern ENGINE_API bool GIsAllowingParticles;
 		// Deactivate system and kill existing particles.
 		for( TObjectIterator<UParticleSystemComponent> It; It; ++It )
 		{
@@ -4327,6 +4423,77 @@ void UGameViewportClient::HandleWindowDPIScaleChanged(TSharedRef<SWindow> InWind
 		RequestUpdateDPIScale();
 	}
 #endif
+}
+
+void UGameViewportClient::SetViewMode(EViewModeIndex ViewMode, FOutputDevice* Output)
+{
+	ViewModeIndex = ViewMode;
+
+	if (ViewModeIndex == VMI_StationaryLightOverlap)
+	{
+		if (Output)
+		{
+			Output->Logf(TEXT("This view mode is currently not supported in game."));
+		}
+		
+		ViewModeIndex = VMI_Lit;
+	}
+
+	if (FPlatformProperties::SupportsWindowedMode() == false)
+	{
+		if(ViewModeIndex == VMI_Unlit
+			|| ViewModeIndex == VMI_StationaryLightOverlap
+			|| ViewModeIndex == VMI_Lit_DetailLighting
+			|| ViewModeIndex == VMI_ReflectionOverride)
+		{
+			if (Output)
+			{
+				Output->Logf(TEXT("This view mode is currently not supported on consoles."));
+			}
+			ViewModeIndex = VMI_Lit;
+		}
+	}
+
+#if UE_BUILD_TEST || UE_BUILD_SHIPPING
+	if (Output)
+	{
+		Output->Logf(TEXT("Debug viewmodes not allowed in Test or Shipping builds."));
+	}
+	ViewModeIndex = VMI_Lit;
+#else
+
+	if ((ViewModeIndex != VMI_Lit && ViewModeIndex != VMI_ShaderComplexity) && !AllowDebugViewmodes())
+	{
+		if (Output)
+		{
+			Output->Logf(TEXT("Debug viewmodes not allowed on consoles by default.  See AllowDebugViewmodes()."));
+		}
+		ViewModeIndex = VMI_Lit;
+	}
+
+	if (!GRHISupportsRayTracing || !GRHISupportsRayTracingShaders)
+	{
+		if (ViewModeIndex == VMI_PathTracing)
+		{
+			if (Output)
+			{
+				Output->Logf(TEXT("Path Tracing view mode requires ray tracing support. It is not supported on this system."));
+			}
+			ViewModeIndex = VMI_Lit;
+		}
+
+		if (ViewModeIndex == VMI_RayTracingDebug)
+		{
+			if (Output)
+			{
+				Output->Logf(TEXT("Ray tracing view mode requires ray tracing support. It is not supported on this system."));
+			}
+			ViewModeIndex = VMI_Lit;
+		}
+	}
+#endif
+
+	ApplyViewMode((EViewModeIndex)ViewModeIndex, true, EngineShowFlags);
 }
 
 bool UGameViewportClient::SetHardwareCursor(EMouseCursor::Type CursorShape, FName GameContentPath, FVector2D HotSpot)

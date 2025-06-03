@@ -3,9 +3,11 @@
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 #include "VerseVM/VVMHeap.h"
 #include "Async/UniqueLock.h"
+#include "HAL/PlatformMemory.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
 #include "HAL/Thread.h"
+#include "Misc/AssertionMacros.h"
 #include "Misc/CommandLine.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/Fork.h"
@@ -22,10 +24,14 @@
 #include "VerseVM/VVMLog.h"
 #include "VerseVM/VVMMarkStackVisitor.h"
 #include "VerseVM/VVMNeverDestroyed.h"
+#include "VerseVM/VVMSamplingProfiler.h"
 #include "VerseVM/VVMSubspace.h"
 #include "pas_scavenger_ue.h"
+#include "pas_utils_ue.h"
 #include "verse_heap_mark_bits_page_commit_controller_ue.h"
 #include "verse_heap_ue.h"
+
+#include <stdarg.h>
 
 namespace Verse
 {
@@ -71,10 +77,51 @@ bool FHeap::bIsInitialized;
 double FHeap::TotalTimeSpentCollecting;
 double FHeap::TimeOfPreMarking;
 
+static void HandlePASAssertionFailure(const char* Filename, int Line, const char* Function, const char* Expression, const uint64_t* MaybeExtra)
+{
+#if DO_CHECK || DO_GUARD_SLOW || DO_ENSURE
+	if (MaybeExtra)
+	{
+		FDebug::CheckVerifyFailedImpl2(Expression, Filename, Line, TEXT("libpas assert in %hs failed with extra detail %" PRIu64), Function, *MaybeExtra);
+	}
+	else
+	{
+		FDebug::CheckVerifyFailedImpl2(Expression, Filename, Line, TEXT("libpas assert in %hs failed"), Function);
+	}
+#else
+	if (MaybeExtra)
+	{
+		UE_LOG(LogVerseGC, Fatal, TEXT("Assertion failed: %hs [File:%hs] [Line: %i] \nlibpas assert in %hs failed with extra detail %" PRIu64 "\n"), Expression, Filename, Line, Function, *MaybeExtra);
+	}
+	else
+	{
+		UE_LOG(LogVerseGC, Fatal, TEXT("Assertion failed: %hs [File:%hs] [Line: %i] \nlibpas assert in %hs failed\n"), Expression, Filename, Line, Function);
+	}
+#endif
+}
+
+static void HandlePASPanic(const char* Format, va_list ArgList)
+{
+	TAnsiStringBuilder<256> Builder;
+	Builder.AppendV(Format, ArgList);
+	UE_LOG(LogVerseGC, Fatal, TEXT("libpas panic: %hs"), *Builder);
+}
+
+static void HandlePASOOM()
+{
+	// pas doesn't tell us the size/alignment that failed allocation, so just use some generic values.
+	FPlatformMemory::OnOutOfMemory(0, 0);
+}
+
 void FHeap::Initialize()
 {
 	if (!bIsInitialized)
 	{
+		// First, register our libpas panic/assertion failure handlers.
+		pas_set_assertion_failure_callback(HandlePASAssertionFailure);
+		pas_set_panic_callback(HandlePASPanic);
+		pas_set_oom_callback(HandlePASOOM);
+
 		FastSpace = FSubspace::Create();
 		AuxSpace = FSubspace::Create();
 		DestructorSpace = FSubspace::Create();
@@ -255,6 +302,15 @@ void FHeap::RunPreMarking(FIOContext Context)
 	TimeOfPreMarking = FPlatformTime::Seconds();
 	BeginCollection(Context);
 	MarkRoots(Context);
+	if (FSamplingProfiler* SamplingProfiler = GetSamplingProfiler())
+	{
+		if (SamplingProfiler->ProcessingMutex.TryLock())
+		{
+			TArray<FSampledFrame> Samples = MoveTemp(SamplingProfiler->Samples);
+			SamplingProfiler->ProcessSamples(Samples);
+			SamplingProfiler->ProcessingMutex.Unlock();
+		}
+	}
 }
 
 void FHeap::RunPostMarking(FIOContext Context)
@@ -338,9 +394,21 @@ void FHeap::MarkRoots(FIOContext Context)
 	V_DIE_IF(bIsTerminated);
 	FMarkStack MyMarkStack;
 	{
+		// Take a snapshot of the global heap roots so that we don't hold GlobalRootMutex while marking them.
+		// Holding the mutex while marking the roots would risk a deadlock if any marking visitor locks a mutex
+		// that might be held while locking GlobalRootMutex (e.g. to add a root).
+		// Taking a snapshot is sound under the assumption that no code does a CheckForHandshake between
+		// initializing a FGlobalHeapRoot object's outgoing references and adding it to the GlobalRoots array.
+		// Any FGlobalHeapRoot object added to the array during marking must then have initialized its outgoing
+		// references at a point where the write barrier was active.
+		TArray<FGlobalHeapRoot*> RootsSnapshot;
+		{
+			TUniqueLock Lock(GlobalRootMutex);
+			RootsSnapshot = *GlobalRoots;
+		}
+
 		FMarkStackVisitor Visitor(MyMarkStack);
-		TUniqueLock Lock(GlobalRootMutex);
-		for (FGlobalHeapRoot* Root : *GlobalRoots)
+		for (FGlobalHeapRoot* Root : RootsSnapshot)
 		{
 			Root->Visit(Visitor);
 		}
@@ -455,14 +523,26 @@ bool FHeap::AttemptToTerminate(FIOContext Context)
 		}
 		else
 		{
-			TargetContext.MarkReferencedCells();
+			TargetContext.MarkConservativeStack();
 		}
+
+		TargetContext.MarkReferencedCells();
 
 		// FIXME: Need a test for this in the UsesManualStackScanning() case (i.e. barrier execution).
 		TUniqueLock Lock(Mutex);
 		MarkStack->Append(MoveTemp(TargetContext.GetMarkStack()));
 		ConditionVariable.NotifyAll();
 	});
+
+	if (FSamplingProfiler* SamplingProfiler = GetSamplingProfiler())
+	{
+		FMarkStack TempMarkStack;
+		SamplingProfiler->MarkReferencedCells(TempMarkStack);
+		{
+			TUniqueLock Lock(Mutex);
+			MarkStack->Append(MoveTemp(TempMarkStack));
+		}
+	}
 
 	TUniqueLock Lock(Mutex);
 	if (MarkStack->IsEmpty() && WeakBarrierState == EWeakBarrierState::AttemptingToTerminate)

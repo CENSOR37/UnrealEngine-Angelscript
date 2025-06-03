@@ -4,11 +4,15 @@
 
 #include "PCGContext.h"
 #include "PCGParamData.h"
-#include "Data/PCGPointData.h"
+#include "Data/PCGBasePointData.h"
 #include "Elements/Metadata/PCGMetadataElementCommon.h"
 #include "Helpers/PCGAsync.h"
 #include "Metadata/Accessors/PCGAttributeAccessorHelpers.h"
 #include "Metadata/Accessors/PCGAttributeAccessorKeys.h"
+
+#if WITH_EDITOR
+#include "Helpers/PCGDynamicTrackingHelpers.h"
+#endif // WITH_EDITOR
 
 #include "Algo/Transform.h"
 #include "Engine/StaticMesh.h"
@@ -129,7 +133,7 @@ bool FPCGBoundsFromMeshElement::PrepareDataInternal(FPCGContext* InContext) cons
 			while (Context->CurrentPrepareIndex < Inputs.Num())
 			{
 				const FPCGTaggedData& Input = Inputs[Context->CurrentPrepareIndex];
-				const UPCGPointData* PointData = Cast<UPCGPointData>(Input.Data);
+				const UPCGBasePointData* PointData = Cast<UPCGBasePointData>(Input.Data);
 
 				if (!PointData)
 				{
@@ -220,6 +224,12 @@ bool FPCGBoundsFromMeshElement::ExecuteInternal(FPCGContext* InContext) const
 
 	if (!Context->bBoundsQueried)
 	{
+#if WITH_EDITOR
+		// Tracking is always dynamic in this case, since we are always pulling the mesh from an attribute.
+		FPCGDynamicTrackingHelper DynamicTracking;
+		DynamicTracking.EnableAndInitialize(Context, Context->MeshesToLoad.Num());
+#endif // WITH_EDITOR
+		
 		for (int MeshIndex = 0; MeshIndex < Context->MeshesToLoad.Num(); ++MeshIndex)
 		{
 			const FSoftObjectPath& MeshPath = Context->MeshesToLoad[MeshIndex];
@@ -228,7 +238,15 @@ bool FPCGBoundsFromMeshElement::ExecuteInternal(FPCGContext* InContext) const
 			if (Mesh.IsValid() && Mesh.Get())
 			{
 				Context->MeshToBoundsMap.Add(MeshIndex, Mesh->GetBoundingBox());
+
+#if WITH_EDITOR
+				DynamicTracking.AddToTracking(FPCGSelectionKey::CreateFromPath(MeshPath), /*bIsCulled=*/ false);
+#endif // WITH_EDITOR
 			}
+
+#if WITH_EDITOR
+			DynamicTracking.Finalize(Context);
+#endif // WITH_EDITOR
 		}
 
 		Context->bBoundsQueried = true;
@@ -240,7 +258,7 @@ bool FPCGBoundsFromMeshElement::ExecuteInternal(FPCGContext* InContext) const
 		FPCGTaggedData& Output = Outputs.Add_GetRef(Input);
 
 		// If input is not a point data -> passthrough
-		const UPCGPointData* PointData = Cast<UPCGPointData>(Input.Data);
+		const UPCGBasePointData* PointData = Cast<UPCGBasePointData>(Input.Data);
 
 		if (!PointData)
 		{
@@ -262,24 +280,45 @@ bool FPCGBoundsFromMeshElement::ExecuteInternal(FPCGContext* InContext) const
 
 			const FBox StaticMeshBounds = SingleMesh->GetBoundingBox();
 			
-			UPCGPointData* OutputData = FPCGContext::NewObject_AnyThread<UPCGPointData>(Context);
+			UPCGBasePointData* OutputData = FPCGContext::NewPointData_AnyThread(Context);
+
+			// Inherit from Input
 			OutputData->InitializeFromData(PointData);
+			OutputData->SetNumPoints(PointData->GetNumPoints(), /*bInitializeValues=*/false);
 
-			const TArray<FPCGPoint>& InputPoints = PointData->GetPoints();
-			TArray<FPCGPoint>& OutputPoints = OutputData->GetMutablePoints();
-			OutputPoints.SetNumUninitialized(InputPoints.Num());
-
-			auto CopyAndSetBounds = [&InputPoints, &OutputPoints, &StaticMeshBounds](const int32 ReadIndex, const int32 WriteIndex)
+			if (OutputData->HasSpatialDataParent())
 			{
-				const FPCGPoint& InputPoint = InputPoints[ReadIndex];
-				FPCGPoint& OutputPoint = OutputPoints[WriteIndex];
+				OutputData->SetBoundsMin(StaticMeshBounds.Min);
+				OutputData->SetBoundsMax(StaticMeshBounds.Max);
+			}
+			else
+			{
+				OutputData->AllocateProperties(PointData->GetAllocatedProperties() | EPCGPointNativeProperties::BoundsMin | EPCGPointNativeProperties::BoundsMax);
+				OutputData->CopyUnallocatedPropertiesFrom(PointData);
 
-				OutputPoint = InputPoint;
-				OutputPoint.BoundsMin = StaticMeshBounds.Min;
-				OutputPoint.BoundsMax = StaticMeshBounds.Max;
-			};
+				auto CopyAndSetBounds = [OutputData, PointData, &StaticMeshBounds](const int32 StartReadIndex, const int32 StartWriteIndex, const int32 Count)
+				{
+					int32 NumWritten = 0;
 
-			FPCGAsync::AsyncProcessingOneToOneEx(&Context->AsyncState, InputPoints.Num(), /*Initialize=*/[]() {}, CopyAndSetBounds, /*bEnableTimeSlicing=*/false);
+					const FConstPCGPointValueRanges InRanges(PointData);
+					FPCGPointValueRanges OutRanges(OutputData, /*bAllocate=*/false);
+
+					for (int32 ReadIndex = StartReadIndex; ReadIndex < StartReadIndex + Count; ++ReadIndex)
+					{
+						const int32 WriteIndex = StartWriteIndex + NumWritten;
+						OutRanges.SetFromValueRanges(WriteIndex, InRanges, ReadIndex);
+
+						OutRanges.BoundsMinRange[WriteIndex] = StaticMeshBounds.Min;
+						OutRanges.BoundsMaxRange[WriteIndex] = StaticMeshBounds.Max;
+						++NumWritten;
+					}
+
+					check(Count == NumWritten);
+					return Count;
+				};
+
+				FPCGAsync::AsyncProcessingOneToOneRangeEx(&Context->AsyncState, PointData->GetNumPoints(), /*Initialize=*/[]() {}, CopyAndSetBounds, /*bEnableTimeSlicing=*/false);
+			}
 
 			Output.Data = OutputData;
 		}
@@ -288,27 +327,47 @@ bool FPCGBoundsFromMeshElement::ExecuteInternal(FPCGContext* InContext) const
 			FPCGBoundsFromMeshContext::InputMeshesData* InputData = Context->PerInputData.FindByPredicate([Index = Context->CurrentExecuteIndex - 1](const FPCGBoundsFromMeshContext::InputMeshesData& InputData) { return InputData.InputIndex == Index; });
 			if (InputData)
 			{
-				UPCGPointData* OutputData = FPCGContext::NewObject_AnyThread<UPCGPointData>(Context);
+				UPCGBasePointData* OutputData = FPCGContext::NewPointData_AnyThread(Context);
 				OutputData->InitializeFromData(PointData);
+				OutputData->SetNumPoints(PointData->GetNumPoints(), /*bInitializeValues=*/false);
 
-				const TArray<FPCGPoint>& InputPoints = PointData->GetPoints();
-				TArray<FPCGPoint>& OutputPoints = OutputData->GetMutablePoints();
-				OutputPoints.SetNumUninitialized(InputPoints.Num());
-
-				auto CopyAndSetBounds = [&InputPoints, &OutputPoints, Context, InputData](const int32 ReadIndex, const int32 WriteIndex)
+				if (!OutputData->HasSpatialDataParent())
 				{
-					const FPCGPoint& InputPoint = InputPoints[ReadIndex];
-					FPCGPoint& OutputPoint = OutputPoints[WriteIndex];
+					OutputData->AllocateProperties(PointData->GetAllocatedProperties());
+				}
 
-					OutputPoint = InputPoint;
-					if (FBox* MatchingBounds = Context->MeshToBoundsMap.Find(InputData->MeshValueIndex[ReadIndex]))
+				OutputData->AllocateProperties(EPCGPointNativeProperties::BoundsMin | EPCGPointNativeProperties::BoundsMax);
+				OutputData->CopyUnallocatedPropertiesFrom(PointData);
+
+				auto CopyAndSetBounds = [OutputData, PointData, Context, InputData](const int32 StartReadIndex, const int32 StartWriteIndex, const int32 Count)
+				{
+					int32 NumWritten = 0;
+
+					const FConstPCGPointValueRanges InRanges(PointData);
+					FPCGPointValueRanges OutRanges(OutputData, /*bAllocate=*/false);
+
+					for (int32 ReadIndex = StartReadIndex; ReadIndex < StartReadIndex + Count; ++ReadIndex)
 					{
-						OutputPoint.BoundsMin = MatchingBounds->Min;
-						OutputPoint.BoundsMax = MatchingBounds->Max;
+						const int32 WriteIndex = StartWriteIndex + NumWritten;
+
+						if (!OutputData->HasSpatialDataParent())
+						{
+							OutRanges.SetFromValueRanges(WriteIndex, InRanges, ReadIndex);
+						}
+
+						if (FBox* MatchingBounds = Context->MeshToBoundsMap.Find(InputData->MeshValueIndex[ReadIndex]))
+						{
+							OutRanges.BoundsMinRange[WriteIndex] = MatchingBounds->Min;
+							OutRanges.BoundsMaxRange[WriteIndex] = MatchingBounds->Max;
+						}
+
+						++NumWritten;
 					}
+					check(NumWritten == Count);
+					return Count;
 				};
 
-				FPCGAsync::AsyncProcessingOneToOneEx(&Context->AsyncState, InputPoints.Num(), /*Initialize=*/[]() {}, CopyAndSetBounds, /*bEnableTimeSlicing=*/false);
+				FPCGAsync::AsyncProcessingOneToOneRangeEx(&Context->AsyncState, PointData->GetNumPoints(), /*Initialize=*/[]() {}, CopyAndSetBounds, /*bEnableTimeSlicing=*/false);
 
 				Output.Data = OutputData;
 			}

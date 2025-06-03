@@ -156,7 +156,8 @@ UAIAsyncTaskBlueprintProxy* UAIBlueprintHelperLibrary::CreateMoveToProxyObject(U
 			MoveReq.SetGoalLocation(Destination);
 		}
 		MoveReq.SetNavigationFilter(AIController->GetDefaultNavigationFilterClass());
-		
+		MoveReq.SetCanStrafe(AIController->bAllowStrafe);
+
 		FPathFollowingRequestResult ResultData = AIController->MoveTo(MoveReq);
 		switch (ResultData.Code)
 		{
@@ -199,14 +200,14 @@ APawn* UAIBlueprintHelperLibrary::SpawnAIFromClass(UObject* WorldContextObject, 
 
 		if (NewPawn != NULL)
 		{
-			if (NewPawn->Controller == NULL)
+			if (NewPawn->GetController() == NULL)
 			{	// NOTE: SpawnDefaultController ALSO calls Possess() to possess the pawn (if a controller is successfully spawned).
 				NewPawn->SpawnDefaultController();
 			}
 
 			if (BehaviorTree != NULL)
 			{
-				AAIController* AIController = Cast<AAIController>(NewPawn->Controller);
+				AAIController* AIController = Cast<AAIController>(NewPawn->GetController());
 
 				if (AIController != NULL)
 				{
@@ -260,7 +261,7 @@ void UAIBlueprintHelperLibrary::LockAIResourcesWithAnimation(UAnimInstance* Anim
 	APawn* PawnOwner = AnimInstance->TryGetPawnOwner();
 	if (PawnOwner)
 	{
-		AAIController* OwningAI = Cast<AAIController>(PawnOwner->Controller);
+		AAIController* OwningAI = Cast<AAIController>(PawnOwner->GetController());
 		if (OwningAI)
 		{
 			if (bLockMovement && OwningAI->GetPathFollowingComponent())
@@ -285,7 +286,7 @@ void UAIBlueprintHelperLibrary::UnlockAIResourcesWithAnimation(UAnimInstance* An
 	APawn* PawnOwner = AnimInstance->TryGetPawnOwner();
 	if (PawnOwner)
 	{
-		AAIController* OwningAI = Cast<AAIController>(PawnOwner->Controller);
+		AAIController* OwningAI = Cast<AAIController>(PawnOwner->GetController());
 		if (OwningAI)
 		{
 			if (bUnlockMovement && OwningAI->GetPathFollowingComponent())

@@ -1,9 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "DirtyNetObjectTracker.h"
-#include "HAL/PlatformAtomics.h"
 #include "Iris/IrisConstants.h"
-#include "Iris/Core/IrisLog.h"
 #include "Iris/Core/IrisProfiler.h"
 #include "Iris/ReplicationSystem/ReplicationSystem.h"
 #include "Iris/ReplicationSystem/ReplicationSystemInternal.h"
@@ -11,16 +9,7 @@
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "Traits/IntType.h"
 
-#include <atomic>
-
-// Don't compile verbose logs in Shipping builds
-#if (UE_BUILD_SHIPPING)
-#	define UE_NET_DIRTYOBJECTTRACKER_LOG_COMPIL_VERBOSITY Log
-#else
-#	define UE_NET_DIRTYOBJECTTRACKER_LOG_COMPIL_VERBOSITY All
-#endif 
-
-DEFINE_LOG_CATEGORY_STATIC(LogIrisDirtyTracker, Log, UE_NET_DIRTYOBJECTTRACKER_LOG_COMPIL_VERBOSITY)
+DEFINE_LOG_CATEGORY(LogIrisDirtyTracker)
 
 namespace UE::Net::Private
 {
@@ -43,7 +32,7 @@ void FDirtyNetObjectTracker::Init(const FDirtyNetObjectTrackerInitParams& Params
 	
 	NetObjectIdCount = Params.MaxInternalNetRefIndex;
 
-	GlobalDirtyTrackerPollHandle = FGlobalDirtyNetObjectTracker::CreatePoller();
+	GlobalDirtyTrackerPollHandle = FGlobalDirtyNetObjectTracker::CreatePoller(FGlobalDirtyNetObjectTracker::FPreResetDelegate::CreateRaw(this, &FDirtyNetObjectTracker::ApplyGlobalDirtyObjectList));
 
 	SetNetObjectListsSize(Params.MaxInternalNetRefIndex);
 
@@ -74,7 +63,7 @@ void FDirtyNetObjectTracker::OnMaxInternalNetRefIndexIncreased(FInternalNetRefIn
 	NetObjectIdCount = NewMaxInternalIndex;
 }
 
-void FDirtyNetObjectTracker::GrabAndApplyGlobalDirtyObjectList()
+void FDirtyNetObjectTracker::ApplyGlobalDirtyObjectList()
 {
 	{
 		const TSet<FNetHandle>& GlobalDirtyNetObjects = FGlobalDirtyNetObjectTracker::GetDirtyNetObjects(GlobalDirtyTrackerPollHandle);
@@ -87,6 +76,11 @@ void FDirtyNetObjectTracker::GrabAndApplyGlobalDirtyObjectList()
 			}
 		}
 	}
+}
+
+void FDirtyNetObjectTracker::ApplyAndTryResetGlobalDirtyObjectList()
+{
+	ApplyGlobalDirtyObjectList();
 
 	FGlobalDirtyNetObjectTracker::ResetDirtyNetObjectsIfSinglePoller(GlobalDirtyTrackerPollHandle);
 
@@ -104,7 +98,7 @@ void FDirtyNetObjectTracker::UpdateDirtyNetObjects()
 
 	LockExternalAccess();
 
-	GrabAndApplyGlobalDirtyObjectList();
+	ApplyAndTryResetGlobalDirtyObjectList();
 
 	//$IRIS TODO:  We could look if any objects where actually in the global list and skip the array iteration if not needed.
 
@@ -168,8 +162,7 @@ void FDirtyNetObjectTracker::MarkNetObjectDirty(FInternalNetRefIndex NetObjectIn
 
 	uint32* DirtyNetObjectsData = DirtyNetObjects.GetData();
 
-	// ideally we'd have c++20 std::atomic_ref for this
-	FPlatformAtomics::InterlockedOr((TSignedIntType<sizeof(StorageType)>::Type*)(&DirtyNetObjectsData[BitOffset/StorageTypeBitCount]), BitMask);
+	DirtyNetObjectsData[BitOffset/StorageTypeBitCount] |= BitMask;
 
 	UE_LOG(LogIrisDirtyTracker, Verbose, TEXT("FDirtyNetObjectTracker::MarkNetObjectDirty[%u]: %s"), ReplicationSystemId, *NetRefHandleManager->PrintObjectFromIndex(NetObjectIndex));
 }
@@ -230,8 +223,6 @@ void FDirtyNetObjectTracker::ReconcilePolledList(const FNetBitArrayView& Objects
 	DirtyNetObjects.ClearAllBits();
 
 	AllowExternalAccess();
-
-	std::atomic_thread_fence(std::memory_order_seq_cst);
 }
 
 #if UE_NET_IRIS_CSV_STATS

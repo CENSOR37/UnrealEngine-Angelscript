@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "AnimNode_RigidBodyWithControl.h"
+#include "Animation/AnimInstance.h"
 #include "PhysicsControlLog.h"
 #include "AnimationRuntime.h"
 #include "Animation/AnimInstanceProxy.h"
@@ -16,6 +17,7 @@
 #include "GameFramework/PawnMovementComponent.h"
 #include "Physics/PhysicsInterfaceCore.h"
 #include "Physics/ImmediatePhysics/ImmediatePhysicsActorHandle.h"
+#include "Physics/ImmediatePhysics/ImmediatePhysicsAdapters.h"
 #include "Physics/ImmediatePhysics/ImmediatePhysicsJointHandle.h"
 #include "Physics/ImmediatePhysics/ImmediatePhysicsSimulation.h"
 #include "Physics/ImmediatePhysics/ImmediatePhysicsStats.h"
@@ -28,6 +30,10 @@
 #include "PhysicsProxy/SingleParticlePhysicsProxy.h"
 
 #include "Chaos/PBDJointConstraintTypes.h"
+
+#if WITH_CHAOS_VISUAL_DEBUGGER
+#include "ChaosVDRuntimeModule.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(AnimNode_RigidBodyWithControl)
 
@@ -160,7 +166,7 @@ FAnimNode_RigidBodyWithControl::FAnimNode_RigidBodyWithControl()
 	, AnimPhysicsMinDeltaTime(0.0f)
 	, bSimulateAnimPhysicsAfterReset(false)
 	, SkelMeshCompWeakPtr()
-	, PhysicsSimulation(nullptr)
+	, Simulation(nullptr)
 	, SolverSettings()
 	, SolverIterations()
 	, SimulationTask()
@@ -178,17 +184,14 @@ FAnimNode_RigidBodyWithControl::FAnimNode_RigidBodyWithControl()
 	, QueryParams(NAME_None, FCollisionQueryParams::GetUnknownStatId())
 	, UnsafeWorld(nullptr)
 	, UnsafeOwner(nullptr)
+	, SkeletalMeshAtLastPhysicsInit(nullptr)
 	, CapturedBoneVelocityBoneContainer()
 	, CapturedBoneVelocityPose()
 	, CapturedFrozenPose()
 	, CapturedFrozenCurves()
 	, PreviousComponentLinearVelocity(0.0f)
-	, SimSpacePreviousComponentToWorld()
-	, SimSpacePreviousBoneToComponent()
-	, SimSpacePreviousComponentLinearVelocity(0.0f)
-	, SimSpacePreviousComponentAngularVelocity(0.0f)
-	, SimSpacePreviousBoneLinearVelocity(0.0f)
-	, SimSpacePreviousBoneAngularVelocity(0.0f)
+	, PreviousSimulationSpaceTransform()
+	, PreviousPreviousSimulationSpaceTransform()
 {
 }
 
@@ -330,109 +333,83 @@ void FAnimNode_RigidBodyWithControl::InitSimulationSpace(
 	const FTransform& ComponentToWorld,
 	const FTransform& BoneToComponent)
 {
-	SimSpacePreviousComponentToWorld = ComponentToWorld;
-	SimSpacePreviousBoneToComponent = BoneToComponent;
-	SimSpacePreviousComponentLinearVelocity = FVector::ZeroVector;
-	SimSpacePreviousComponentAngularVelocity = FVector::ZeroVector;
-	SimSpacePreviousBoneLinearVelocity = FVector::ZeroVector;
-	SimSpacePreviousBoneAngularVelocity = FVector::ZeroVector;
+	FTransform SimulationSpaceTransform = SpaceToWorldTransform(SimulationSpace, ComponentToWorld, BoneToComponent);
+	PreviousSimulationSpaceTransform = SimulationSpaceTransform;
+	PreviousPreviousSimulationSpaceTransform = SimulationSpaceTransform;
 }
 
-void FAnimNode_RigidBodyWithControl::CalculateSimulationSpace(
+void FAnimNode_RigidBodyWithControl::CalculateSimulationSpaceMotion(
 	ESimulationSpace         Space, 
+	const FTransform& SimulationSpaceTransform,
 	const FTransform&        ComponentToWorld, 
-	const FTransform&        BoneToComponent,
 	const float              Dt,
 	const FSimSpaceSettings& Settings,
-	FSimulationSpaceData&    OutSimulationSpaceData)
+	FVector& SpaceLinearVel, 
+	FVector& SpaceAngularVel, 
+	FVector& SpaceLinearAcc, 
+	FVector& SpaceAngularAcc)
 {
-	// World-space transform of the simulation space
-	OutSimulationSpaceData.Transform = SpaceToWorldTransform(Space, ComponentToWorld, BoneToComponent);
-	OutSimulationSpaceData.LinearVel = FVector::ZeroVector;
-	OutSimulationSpaceData.AngularVel = FVector::ZeroVector;
-	OutSimulationSpaceData.LinearAcc = FVector::ZeroVector;
-	OutSimulationSpaceData.AngularAcc = FVector::ZeroVector;
-
-	// The simulation scale does not change - we scale the inputs and outputs instead.
-	// This means we do not support phantom forces resulting from scale changes, but that's ok.
-	// NOTE: If we don't clear the scale, rapid scaling to zero can introduce large phantom forces
-	// leading to major instability in the simulation
-	OutSimulationSpaceData.Transform.SetScale3D(FVector::One());
+	SpaceLinearVel = FVector::ZeroVector;
+	SpaceAngularVel = FVector::ZeroVector;
+	SpaceLinearAcc = FVector::ZeroVector;
+	SpaceAngularAcc = FVector::ZeroVector;
 
 	// If the system is disabled, nothing else to do
-	if ((Settings.WorldAlpha == 0.0f) || (Dt < SMALL_NUMBER))
+	if ((Settings.WorldAlpha == 0.0f) || (Dt < UE_SMALL_NUMBER))
 	{
 		return;
 	}
 
+	// If the simulation is in world space, the simulation space is stationary
 	if (Space == ESimulationSpace::WorldSpace)
 	{
-		OutSimulationSpaceData.LinearVel = Settings.ExternalLinearVelocity;
-		OutSimulationSpaceData.AngularVel = Settings.ExternalAngularVelocity;
+		SpaceLinearVel = Settings.ExternalLinearVelocity;
+		SpaceAngularVel = Settings.ExternalAngularVelocity;
 		return;
 	}
 
-	// World-space component velocity and acceleration
-	FVector CompLinVel = Chaos::FVec3::CalculateVelocity(SimSpacePreviousComponentToWorld.GetTranslation(), ComponentToWorld.GetTranslation(), Dt);
-	FVector CompAngVel = Chaos::FRotation3::CalculateAngularVelocity(SimSpacePreviousComponentToWorld.GetRotation(), ComponentToWorld.GetRotation(), Dt);
-	FVector CompLinAcc = (CompLinVel - SimSpacePreviousComponentLinearVelocity) / Dt;
-	FVector CompAngAcc = (CompAngVel - SimSpacePreviousComponentAngularVelocity) / Dt;
-	SimSpacePreviousComponentToWorld = ComponentToWorld;
-	SimSpacePreviousComponentLinearVelocity = CompLinVel;
-	SimSpacePreviousComponentAngularVelocity = CompAngVel;
+	// World-space component linear velocity and acceleration
+	FVector PrevSpaceLinearVel = Chaos::FVec3::CalculateVelocity(PreviousPreviousSimulationSpaceTransform.GetTranslation(), PreviousSimulationSpaceTransform.GetTranslation(), Dt);
+	SpaceLinearVel = Chaos::FVec3::CalculateVelocity(PreviousSimulationSpaceTransform.GetTranslation(), SimulationSpaceTransform.GetTranslation(), Dt);
+	SpaceLinearAcc = (SpaceLinearVel - PrevSpaceLinearVel) / Dt;
 
-	if (Space == ESimulationSpace::ComponentSpace)
-	{
-		CompLinVel.Z *= Settings.VelocityScaleZ;
-		CompLinAcc.Z *= Settings.VelocityScaleZ;
+	// World-space component angular velocity and acceleration
+	FVector PrevSpaceAngularVel = Chaos::FRotation3::CalculateAngularVelocity(PreviousPreviousSimulationSpaceTransform.GetRotation(), PreviousSimulationSpaceTransform.GetRotation(), Dt);
+	SpaceAngularVel = Chaos::FRotation3::CalculateAngularVelocity(PreviousSimulationSpaceTransform.GetRotation(), SimulationSpaceTransform.GetRotation(), Dt);
+	SpaceAngularAcc = (SpaceAngularVel - PrevSpaceAngularVel) / Dt;
 
-		OutSimulationSpaceData.LinearVel = CompLinVel.GetClampedToMaxSize(Settings.MaxLinearVelocity) + Settings.ExternalLinearVelocity;
-		OutSimulationSpaceData.AngularVel = CompAngVel.GetClampedToMaxSize(Settings.MaxAngularVelocity) + Settings.ExternalAngularVelocity;
-		OutSimulationSpaceData.LinearAcc = CompLinAcc.GetClampedToMaxSize(Settings.MaxLinearAcceleration);
-		OutSimulationSpaceData.AngularAcc = CompAngAcc.GetClampedToMaxSize(Settings.MaxAngularAcceleration);
-		return;
-	}
+	// Apply Z scale
+	SpaceLinearVel.Z *= Settings.VelocityScaleZ;
+	SpaceLinearAcc.Z *= Settings.VelocityScaleZ;
 	
-	if (Space == ESimulationSpace::BaseBoneSpace)
-	{
-		// World-space component-relative bone velocity and acceleration
-		FVector BoneLinVel = Chaos::FVec3::CalculateVelocity(SimSpacePreviousBoneToComponent.GetTranslation(), BoneToComponent.GetTranslation(), Dt);
-		FVector BoneAngVel = Chaos::FRotation3::CalculateAngularVelocity(SimSpacePreviousBoneToComponent.GetRotation(), BoneToComponent.GetRotation(), Dt);
-		BoneLinVel = ComponentToWorld.TransformVector(BoneLinVel);
-		BoneAngVel = ComponentToWorld.TransformVector(BoneAngVel);
-		FVector BoneLinAcc = (BoneLinVel - SimSpacePreviousBoneLinearVelocity) / Dt;
-		FVector BoneAngAcc = (BoneAngVel - SimSpacePreviousBoneAngularVelocity) / Dt;
-		SimSpacePreviousBoneToComponent = BoneToComponent;
-		SimSpacePreviousBoneLinearVelocity = BoneLinVel;
-		SimSpacePreviousBoneAngularVelocity = BoneAngVel;
+	// Clamped world-space motion of the simulation space
+	SpaceLinearVel = SpaceLinearVel.GetClampedToMaxSize(Settings.MaxLinearVelocity) + Settings.ExternalLinearVelocity;
+	SpaceAngularVel = SpaceAngularVel.GetClampedToMaxSize(Settings.MaxAngularVelocity) + Settings.ExternalAngularVelocity;
+	SpaceLinearAcc = SpaceLinearAcc.GetClampedToMaxSize(Settings.MaxLinearAcceleration);
+	SpaceAngularAcc = SpaceAngularAcc.GetClampedToMaxSize(Settings.MaxAngularAcceleration);
 
-		// World-space bone velocity and acceleration
-		FVector NetAngVel = CompAngVel + BoneAngVel;
-		FVector NetAngAcc = CompAngAcc + BoneAngAcc;
+	// Transform world-space motion into simulation space
+	SpaceLinearVel = SimulationSpaceTransform.InverseTransformVector(SpaceLinearVel);
+	SpaceAngularVel = SimulationSpaceTransform.InverseTransformVectorNoScale(SpaceAngularVel);
+	SpaceLinearAcc = SimulationSpaceTransform.InverseTransformVector(SpaceLinearAcc);
+	SpaceAngularAcc = SimulationSpaceTransform.InverseTransformVectorNoScale(SpaceAngularAcc);
 
-		// If we limit the angular velocity, we also need to limit the component of linear velocity that comes from (angvel x offset)
-		float AngVelScale = 1.0f;
-		float NetAngVelLenSq = (float) NetAngVel.SizeSquared();
-		if (NetAngVelLenSq > FMath::Square(Settings.MaxAngularVelocity))
-		{
-			AngVelScale = Settings.MaxAngularVelocity * FMath::InvSqrt(NetAngVelLenSq);
-		}
+	// Apply WorldAlpha to simulation space motion (usually to reduce it)
+	SpaceLinearVel *= Settings.WorldAlpha;
+	SpaceLinearAcc *= Settings.WorldAlpha;
+	SpaceAngularVel *= Settings.WorldAlpha;
+	SpaceAngularAcc *= Settings.WorldAlpha;
 
-		// Add the linear velocity and acceleration that comes from rotation of the space about the component
-		// NOTE: Component angular velocity constribution is scaled
-		FVector SpaceCompOffset = ComponentToWorld.TransformVector(BoneToComponent.GetTranslation());
-		FVector NetLinVel = CompLinVel + BoneLinVel + FVector::CrossProduct(AngVelScale * CompAngVel, SpaceCompOffset);
-		FVector NetLinAcc = CompLinAcc + BoneLinAcc + FVector::CrossProduct(AngVelScale * CompAngAcc, SpaceCompOffset);
+	PreviousPreviousSimulationSpaceTransform = PreviousSimulationSpaceTransform;
+	PreviousSimulationSpaceTransform = SimulationSpaceTransform;
+}
 
-		NetLinVel.Z *= Settings.VelocityScaleZ;
-		NetLinAcc.Z *= Settings.VelocityScaleZ;
 
-		OutSimulationSpaceData.LinearVel = NetLinVel.GetClampedToMaxSize(Settings.MaxLinearVelocity) + Settings.ExternalLinearVelocity;
-		OutSimulationSpaceData.AngularVel = NetAngVel.GetClampedToMaxSize(Settings.MaxAngularVelocity) + Settings.ExternalAngularVelocity;
-		OutSimulationSpaceData.LinearAcc = NetLinAcc.GetClampedToMaxSize(Settings.MaxLinearAcceleration);
-		OutSimulationSpaceData.AngularAcc = NetAngAcc.GetClampedToMaxSize(Settings.MaxAngularAcceleration);
-		return;
-	}
+bool FAnimNode_RigidBodyWithControl::ShouldApplyPhysicsAssetConditioning() const
+{
+	return (PhysicsAssetConditioningConstraintPosition != MapConstraintsBehaviorType::None)
+		&& (PhysicsAssetConditioningConstraintOrientation != MapConstraintsBehaviorType::None)
+		&& (CVarEnableRigidBodyNodeWithControlMatchingConstraintsToSkeleton.GetValueOnAnyThread() > 0);
 }
 
 void FAnimNode_RigidBodyWithControl::RunPhysicsSimulation(float DeltaSeconds, const FVector& SimSpaceGravity)
@@ -445,7 +422,7 @@ void FAnimNode_RigidBodyWithControl::RunPhysicsSimulation(float DeltaSeconds, co
 	const int32 MaxSteps = RBANWithControl_MaxSubSteps;
 	const float MaxDeltaSeconds = 1.f / 30.f;
 
-	PhysicsSimulation->Simulate_AssumesLocked(DeltaSeconds, MaxDeltaSeconds, MaxSteps, SimSpaceGravity);
+	Simulation->Simulate_AssumesLocked(DeltaSeconds, MaxDeltaSeconds, MaxSteps, SimSpaceGravity);
 	bSimulationStarted = true;
 }
 
@@ -463,8 +440,8 @@ void FAnimNode_RigidBodyWithControl::DestroyPhysicsSimulation()
 {
 	ClothColliders.Reset();
 	FlushDeferredSimulationTask();
-	delete PhysicsSimulation;
-	PhysicsSimulation = nullptr;
+	delete Simulation;
+	Simulation = nullptr;
 	CurrentConstraintProfile = FName();
 }
 
@@ -511,7 +488,7 @@ void FAnimNode_RigidBodyWithControl::EvaluateSkeletalControl_AnyThread(FComponen
 	const float DeltaSeconds = AccumulatedDeltaTime;
 	AccumulatedDeltaTime = 0.f;
 
-	if (bEnabled && PhysicsSimulation)	
+	if (bEnabled && Simulation)	
 	{
 		FlushDeferredSimulationTask();
 
@@ -608,8 +585,7 @@ void FAnimNode_RigidBodyWithControl::EvaluateSkeletalControl_AnyThread(FComponen
 								BodyData.TransferedBoneLinearVelocity = ((NextSSTM.GetLocation() - PrevSSTM.GetLocation()) / DeltaSeconds);
 								
 								// Angular Velocity
-								FQuat DeltaRotation = (NextSSTM.GetRotation().Inverse() * PrevSSTM.GetRotation());
-								DeltaRotation.EnforceShortestArcWith(FQuat::Identity);
+								const FQuat DeltaRotation = (NextSSTM.GetRotation().Inverse() * PrevSSTM.GetRotation()).GetShortestArcWith(FQuat::Identity);
 								BodyData.TransferedBoneAngularVelocity = DeltaRotation.ToRotationVector() / DeltaSeconds;
 							}
 							else
@@ -724,13 +700,19 @@ void FAnimNode_RigidBodyWithControl::EvaluateSkeletalControl_AnyThread(FComponen
 					const FVector ComponentDeltaLocation = CurrentTransform.GetTranslation() - PreviousTransform.GetTranslation();
 					const FVector ComponentLinearVelocity = ComponentDeltaLocation / DeltaSeconds;
 					// Apply acceleration that opposed velocity (basically 'drag')
-					FVector ApplyLinearAcc = WorldVectorToSpaceNoScale(SimulationSpace, -ComponentLinearVelocity, CompWorldSpaceTM, BaseBoneTM) * ComponentLinearVelScale;
+					FVector LinearAccelToApply = WorldVectorToSpaceNoScale(SimulationSpace, -ComponentLinearVelocity, CompWorldSpaceTM, BaseBoneTM) * ComponentLinearVelScale;
 
 					// Calc linear acceleration
 					const FVector ComponentLinearAcceleration = (ComponentLinearVelocity - PreviousComponentLinearVelocity) / DeltaSeconds;
 					PreviousComponentLinearVelocity = ComponentLinearVelocity;
 					// Apply opposite acceleration to bodies
-					ApplyLinearAcc += WorldVectorToSpaceNoScale(SimulationSpace, -ComponentLinearAcceleration, CompWorldSpaceTM, BaseBoneTM) * ComponentLinearAccScale;
+					LinearAccelToApply += WorldVectorToSpaceNoScale(SimulationSpace, -ComponentLinearAcceleration, CompWorldSpaceTM, BaseBoneTM) * ComponentLinearAccScale;
+
+					// Clamp if desired
+					if (!ComponentAppliedLinearAccClamp.IsNearlyZero())
+					{
+						LinearAccelToApply = LinearAccelToApply.BoundToBox(-ComponentAppliedLinearAccClamp, ComponentAppliedLinearAccClamp);
+					}
 
 					// Iterate over bodies
 					for (const UE::PhysicsControl::FOutputBoneData& OutputData : OutputBoneData)
@@ -746,17 +728,8 @@ void FAnimNode_RigidBodyWithControl::EvaluateSkeletalControl_AnyThread(FComponen
 							const float BodyInvMass = (float) Body->GetInverseMass();
 							if (BodyInvMass > 0.f)
 							{
-								// Final desired acceleration to apply to body
-								FVector FinalBodyLinearAcc = ApplyLinearAcc;
-
-								// Clamp if desired
-								if (!ComponentAppliedLinearAccClamp.IsNearlyZero())
-								{
-									FinalBodyLinearAcc = FinalBodyLinearAcc.BoundToBox(-ComponentAppliedLinearAccClamp, ComponentAppliedLinearAccClamp);
-								}
-
 								// Apply to body
-								Body->AddForce(FinalBodyLinearAcc / BodyInvMass);
+								Body->AddForce(LinearAccelToApply / BodyInvMass);
 							}
 						}
 					}
@@ -813,22 +786,33 @@ void FAnimNode_RigidBodyWithControl::EvaluateSkeletalControl_AnyThread(FComponen
 				SimSpaceSettingsToUse = &RBANWithControl_SimSpaceOverride;
 			}
 
-			FSimulationSpaceData SimulationSpaceData;
-			CalculateSimulationSpace(
-				SimulationSpace, CompWorldSpaceTM, BaseBoneTM, DeltaSeconds, 
-				*SimSpaceSettingsToUse, SimulationSpaceData);
+			const FTransform SpaceTransform = SpaceToWorldTransform(SimulationSpace, CompWorldSpaceTM, BaseBoneTM);
+			FVector SimulationSpaceLinearVelocity;
+			FVector SimulationSpaceAngularVelocity;
+			FVector SimulationSpaceLinearAcceleration;
+			FVector SimulationSpaceAngularAcceleration;
+			CalculateSimulationSpaceMotion(
+				SimulationSpace,
+				SpaceTransform,
+				CompWorldSpaceTM,
+				DeltaSeconds,
+				*SimSpaceSettingsToUse,
+				SimulationSpaceLinearVelocity,
+				SimulationSpaceAngularVelocity,
+				SimulationSpaceLinearAcceleration,
+				SimulationSpaceAngularAcceleration);
 
-			UpdateWorldObjects(SimulationSpaceData, DeltaSeconds);
-			UpdateClothColliderObjects(SimulationSpaceData);
+			UpdateWorldObjects(SpaceTransform, SimulationSpaceLinearVelocity, SimulationSpaceAngularVelocity, DeltaSeconds);
+			UpdateClothColliderObjects(SpaceTransform);
 
-			PhysicsSimulation->UpdateSimulationSpace(
-				SimulationSpaceData.Transform, SimulationSpaceData.LinearVel, SimulationSpaceData.AngularVel,
-				SimulationSpaceData.LinearAcc, SimulationSpaceData.AngularAcc);
+			Simulation->UpdateSimulationSpace(
+				SpaceTransform, SimulationSpaceLinearVelocity, SimulationSpaceAngularVelocity,
+				SimulationSpaceLinearAcceleration, SimulationSpaceAngularAcceleration);
 
-			PhysicsSimulation->SetSimulationSpaceSettings(
-				SimSpaceSettingsToUse->WorldAlpha, SimSpaceSettingsToUse->ExternalLinearDragV);
+			Simulation->SetSimulationSpaceSettings(
+				(SimSpaceSettingsToUse->WorldAlpha > 0.0f), SimSpaceSettingsToUse->DampingAlpha, SimSpaceSettingsToUse->ExternalLinearDragV);
 
-			PhysicsSimulation->SetSolverSettings(
+			Simulation->SetSolverSettings(
 				SolverSettings.FixedTimeStep,
 				SolverSettings.CullDistance,
 				SolverSettings.MaxDepenetrationVelocity,
@@ -846,7 +830,7 @@ void FAnimNode_RigidBodyWithControl::EvaluateSkeletalControl_AnyThread(FComponen
 			// Draw here even if the simulation is deferred since we want the shapes drawn relative to the current transform
 			if (bRBANWithControl_DebugDraw)
 			{
-				PhysicsSimulation->DebugDraw();
+				Simulation->DebugDraw();
 			}
 		}
 		
@@ -976,6 +960,9 @@ void FAnimNode_RigidBodyWithControl::InitPhysics(const UAnimInstance* InAnimInst
 		return;
 	}
 
+	// Record the Skeletal Mesh used to initialize physics so that it can be re-initialized if necessary when the Skeletal Mesh changes.
+	SkeletalMeshAtLastPhysicsInit = SkeletalMeshAsset;
+
 	const FReferenceSkeleton& SkelMeshRefSkel = SkeletalMeshAsset->GetRefSkeleton();
 	PhysicsAssetToUse = GetPhysicsAssetToBeUsed(InAnimInstance);
 
@@ -1007,8 +994,14 @@ void FAnimNode_RigidBodyWithControl::InitPhysics(const UAnimInstance* InAnimInst
 	bEnabled = PhysicsAssetToUse && SkeletalMeshComp->GetAllowRigidBodyAnimNode() && CVarEnableRigidBodyNodeWithControl.GetValueOnAnyThread() != 0;
 	if(bEnabled)
 	{
-		PhysicsSimulation = new ImmediatePhysics::FSimulation();
-		PhysicsSimulation->SetRewindVelocities(true);
+		Simulation = new ImmediatePhysics::FSimulation();
+
+#if WITH_CHAOS_VISUAL_DEBUGGER
+		Simulation->GetChaosVDContextData().Id = FChaosVDRuntimeModule::Get().GenerateUniqueID();
+		Simulation->GetChaosVDContextData().Type = static_cast<int32>(EChaosVDContextType::Solver);
+#endif
+
+		Simulation->SetRewindVelocities(true);
 
 		const int32 NumBodies = PhysicsAssetToUse->SkeletalBodySetups.Num();
 		BodyNameToIndexMap.Reset();
@@ -1039,7 +1032,7 @@ void FAnimNode_RigidBodyWithControl::InitPhysics(const UAnimInstance* InAnimInst
 			FPhysicsAggregateHandle(),
 			bCreateBodiesInRefPose);
 
-		if (CVarEnableRigidBodyNodeWithControlMatchingConstraintsToSkeleton.GetValueOnAnyThread() > 0)
+		if (ShouldApplyPhysicsAssetConditioning())
 		{
 			TransformConstraintsToMatchSkeletalMesh(SkeletalMeshAsset, PhysicsAssetConditioningConstraintPosition, PhysicsAssetConditioningConstraintOrientation, HighLevelConstraintInstances);
 		}
@@ -1088,8 +1081,8 @@ void FAnimNode_RigidBodyWithControl::InitPhysics(const UAnimInstance* InAnimInst
 				// as kinematic prevents them being subsequently made dynamic.
 				bool bSimulated = (BodySetup->PhysicsType == EPhysicsType::PhysType_Simulated);
 				ImmediatePhysics::EActorType ActorType = ImmediatePhysics::EActorType::DynamicActor;
-				ImmediatePhysics::FActorHandle* ActorHandle = PhysicsSimulation->CreateActor(
-					ActorType, BodyInstance, BodyInstance->GetUnrealWorldTransform());
+				ImmediatePhysics::FActorHandle* ActorHandle = Simulation->CreateActor(
+					ImmediatePhysics::MakeActorSetup(ActorType, BodyInstance, BodyInstance->GetUnrealWorldTransform()));
 				if (ActorHandle)
 				{
 					ActorHandle->InitWorldTransform(BodyInstance->GetUnrealWorldTransform());
@@ -1103,7 +1096,7 @@ void FAnimNode_RigidBodyWithControl::InitPhysics(const UAnimInstance* InAnimInst
 						// before making it kinematic, otherwise we end up with particles that are
 						// disabled, but still simulate.
 						ActorHandle->SetEnabled(true);
-						PhysicsSimulation->SetIsKinematic(ActorHandle, true);
+						Simulation->SetIsKinematic(ActorHandle, true);
 					}
 
 					ActorHandle->SetName(BodySetup->BoneName);
@@ -1171,7 +1164,7 @@ void FAnimNode_RigidBodyWithControl::InitPhysics(const UAnimInstance* InAnimInst
 					if (bMakeKinematicConstraints || (Body1Handle->IsSimulated() || Body2Handle->IsSimulated()))
 					{
 						ImmediatePhysics::FJointHandle* JointHandle =
-							PhysicsSimulation->CreateJoint(CI, Body1Handle, Body2Handle);
+							Simulation->CreateJoint(ImmediatePhysics::MakeJointSetup(CI, Body1Handle, Body2Handle));
 
 						// Record the joint handle under the child bone (i.e. more leaf-ward bone),
 						// since each bone may have multiple children, but only one parent.
@@ -1251,13 +1244,13 @@ void FAnimNode_RigidBodyWithControl::InitPhysics(const UAnimInstance* InAnimInst
 			}
 		}
 
-		PhysicsSimulation->SetIgnoreCollisionPairTable(IgnorePairs);
-		PhysicsSimulation->SetIgnoreCollisionActors(IgnoreCollisionActors);
+		Simulation->SetIgnoreCollisionPairTable(IgnorePairs);
+		Simulation->SetIgnoreCollisionActors(IgnoreCollisionActors);
 
 		CollectClothColliderObjects(SkeletalMeshComp);
 
 		SolverSettings = PhysicsAssetToUse->SolverSettings;
-		PhysicsSimulation->SetSolverSettings(
+		Simulation->SetSolverSettings(
 			SolverSettings.FixedTimeStep,
 			SolverSettings.CullDistance,
 			SolverSettings.MaxDepenetrationVelocity,
@@ -1437,10 +1430,15 @@ void FAnimNode_RigidBodyWithControl::SetOverridePhysicsAsset(UPhysicsAsset* Phys
 
 void FAnimNode_RigidBodyWithControl::PreUpdate(const UAnimInstance* InAnimInstance)
 {
-	// Detect changes in the physics asset to be used. This can happen when using the override
-	// physics asset feature.
+	USkeletalMeshComponent* const SKC = InAnimInstance->GetSkelMeshComponent();
+
+	// Re-initialize physics if the physics asset to be used has changed (This can happen when 
+	// using the override physics asset feature) or if the Skeletal Mesh has changed and Physics
+	// Asset Conditioning is required.
 	UPhysicsAsset* PhysicsAssetToBeUsed = GetPhysicsAssetToBeUsed(InAnimInstance);
-	if (GetPhysicsAsset() != PhysicsAssetToBeUsed)
+	const USkeletalMesh* const SkeletalMeshAsset = (SKC) ? SKC->GetSkeletalMeshAsset() : nullptr;
+
+	if ((GetPhysicsAsset() != PhysicsAssetToBeUsed) || ((SkeletalMeshAsset != SkeletalMeshAtLastPhysicsInit) && ShouldApplyPhysicsAssetConditioning()))
 	{
 		InitPhysics(InAnimInstance);
 
@@ -1457,7 +1455,6 @@ void FAnimNode_RigidBodyWithControl::PreUpdate(const UAnimInstance* InAnimInstan
 
 	SCOPE_CYCLE_COUNTER(STAT_RigidBodyNodeWithControl_PreUpdate);
 
-	USkeletalMeshComponent* SKC = InAnimInstance->GetSkelMeshComponent();
 	APawn* PawnOwner = InAnimInstance->TryGetPawnOwner();
 	UPawnMovementComponent* MovementComp = PawnOwner ? PawnOwner->GetMovementComponent() : nullptr;
 
@@ -1479,7 +1476,7 @@ void FAnimNode_RigidBodyWithControl::PreUpdate(const UAnimInstance* InAnimInstan
 			// Store game time for use in parallel evaluation. This may be the totol time (inc pauses) or the time the game has been unpaused.
 			WorldTimeSeconds = (float) (SKC->PrimaryComponentTick.bTickEvenWhenPaused ? World->UnpausedTimeSeconds : World->TimeSeconds);
 
-			if (PhysicsSimulation && bEnableWorldGeometry)
+			if (Simulation && bEnableWorldGeometry)
 			{ 
 				// @todo: this logic can be simplified now. We used to run PurgeExpiredWorldObjects and CollectWorldObjects
 				// in UpdateAnimation, but we can't access the world actor's geometry there
@@ -1558,7 +1555,7 @@ void FAnimNode_RigidBodyWithControl::UpdateInternal(const FAnimationUpdateContex
 
 void FAnimNode_RigidBodyWithControl::CollectClothColliderObjects(const USkeletalMeshComponent* SkeletalMeshComp)
 {
-	if (bUseExternalClothCollision && bRBANWithControl_IncludeClothColliders && SkeletalMeshComp && PhysicsSimulation)
+	if (bUseExternalClothCollision && bRBANWithControl_IncludeClothColliders && SkeletalMeshComp && Simulation)
 	{
 		const TArray<FClothCollisionSource>& SkeletalMeshClothCollisionSources = SkeletalMeshComp->GetClothCollisionSources();
 		
@@ -1576,8 +1573,8 @@ void FAnimNode_RigidBodyWithControl::CollectClothColliderObjects(const USkeletal
 				{
 					FBodyInstance* const BodyInstance = BodyInstances[BodyInstanceIndex];
 
-					ImmediatePhysics::FActorHandle* const ActorHandle = PhysicsSimulation->CreateActor(ImmediatePhysics::EActorType::KinematicActor, BodyInstance, BodyInstance->GetUnrealWorldTransform());
-					PhysicsSimulation->AddToCollidingPairs(ActorHandle); // <-allow collision between this actor and all dynamic actors.
+					ImmediatePhysics::FActorHandle* const ActorHandle = Simulation->CreateActor(ImmediatePhysics::MakeKinematicActorSetup(BodyInstance, BodyInstance->GetUnrealWorldTransform()));
+					Simulation->AddToCollidingPairs(ActorHandle); // <-allow collision between this actor and all dynamic actors.
 					ClothColliders.Add(FClothCollider(ActorHandle, SourceComponent, BodyInstance->InstanceBoneIndex));
 
 					// Terminate the instance.
@@ -1600,13 +1597,13 @@ void FAnimNode_RigidBodyWithControl::RemoveClothColliderObjects()
 {
 	for (const FClothCollider& ClothCollider : ClothColliders)
 	{
-		PhysicsSimulation->DestroyActor(ClothCollider.ActorHandle);
+		Simulation->DestroyActor(ClothCollider.ActorHandle);
 	}
 	
 	ClothColliders.Reset();
 }
 
-void FAnimNode_RigidBodyWithControl::UpdateClothColliderObjects(const FSimulationSpaceData& SimulationSpaceData)
+void FAnimNode_RigidBodyWithControl::UpdateClothColliderObjects(const FTransform& SpaceTransform)
 {
 	for (FClothCollider& ClothCollider : ClothColliders)
 	{
@@ -1615,9 +1612,9 @@ void FAnimNode_RigidBodyWithControl::UpdateClothColliderObjects(const FSimulatio
 			// Calculate the sim-space transform of this object
 			const FTransform CompWorldTransform = ClothCollider.SkeletalMeshComponent->GetBoneTransform(ClothCollider.BoneIndex);
 			FTransform CompSpaceTransform;
-			CompSpaceTransform.SetTranslation(SimulationSpaceData.Transform.InverseTransformPosition(
+			CompSpaceTransform.SetTranslation(SpaceTransform.InverseTransformPosition(
 				CompWorldTransform.GetLocation()));
-			CompSpaceTransform.SetRotation(SimulationSpaceData.Transform.InverseTransformRotation(
+			CompSpaceTransform.SetRotation(SpaceTransform.InverseTransformRotation(
 				CompWorldTransform.GetRotation()));
 			CompSpaceTransform.SetScale3D(FVector::OneVector);	// TODO - sort out scale for world objects in local sim
 
@@ -1681,10 +1678,10 @@ void FAnimNode_RigidBodyWithControl::CollectWorldObjects()
 						FTransform TM = OverlapComp->GetComponentTransform();
 						// Create a kinematic actor. Not using Static as world-static objects may
 						// move in the simulation's frame of reference. Note that TM may be in the wrong space here
-						ImmediatePhysics::FActorHandle* ActorHandle = PhysicsSimulation->CreateActor(
-							ImmediatePhysics::EActorType::KinematicActor, &OverlapComp->BodyInstance, TM);
+						ImmediatePhysics::FActorHandle* ActorHandle = Simulation->CreateActor(
+							ImmediatePhysics::MakeKinematicActorSetup(&OverlapComp->BodyInstance, TM));
 						ActorHandle->SetName(FName(OverlapComp->GetName()));
-						PhysicsSimulation->AddToCollidingPairs(ActorHandle);
+						Simulation->AddToCollidingPairs(ActorHandle);
 						ComponentsInSim.Add(OverlapComp, FWorldObject(ActorHandle, ComponentsInSimTick));
 						// We need this: 
 						// OverlapComp->BodyInstance.bUpdateKinematicFromSimulation = true;
@@ -1728,7 +1725,7 @@ void FAnimNode_RigidBodyWithControl::PurgeExpiredWorldObjects()
 
 		if (WorldObject.bExpired)
 		{
-			PhysicsSimulation->DestroyActor(WorldObject.ActorHandle);
+			Simulation->DestroyActor(WorldObject.ActorHandle);
 			WorldObject.ActorHandle = nullptr;
 
 			PurgedEntries.Add(WorldEntry.Key);
@@ -1746,7 +1743,7 @@ void FAnimNode_RigidBodyWithControl::PurgeExpiredWorldObjects()
 // component-based simulation and need to update stationary objects into our space, or simply
 // because the objects are moving.
 void FAnimNode_RigidBodyWithControl::UpdateWorldObjects(
-	const FSimulationSpaceData& SimulationSpaceData, const float DeltaSeconds)
+	const FTransform& SpaceTransform, const FVector& LinearVel, const FVector& AngularVel, const float DeltaSeconds)
 {
 	SCOPE_CYCLE_COUNTER(STAT_RigidBodyNodeWithControl_UpdateWorldObjects);
 	LLM_SCOPE_BYNAME(TEXT("Animation/RigidBodyWithControl"));
@@ -1761,10 +1758,10 @@ void FAnimNode_RigidBodyWithControl::UpdateWorldObjects(
 		// We will want the "previous" simulation space to calculate velocities. Get it from the
 		// velocity, so we can take advantage of that being zero at initialisation/reset times etc.
 		const FVector PrevSimSpacePosition = 
-			SimulationSpaceData.Transform.GetLocation() - SimulationSpaceData.LinearVel * DeltaSeconds;
-		const FQuat SimSpaceDeltaOrientation = FQuat::MakeFromRotationVector(SimulationSpaceData.AngularVel * DeltaSeconds);
+			SpaceTransform.GetLocation() - LinearVel * DeltaSeconds;
+		const FQuat SimSpaceDeltaOrientation = FQuat::MakeFromRotationVector(AngularVel * DeltaSeconds);
 		const FQuat PrevSimSpaceOrientation = 
-			SimSpaceDeltaOrientation.Inverse() * SimulationSpaceData.Transform.GetRotation();
+			SimSpaceDeltaOrientation.Inverse() * SpaceTransform.GetRotation();
 		const FTransform PrevSimSpaceTransform(PrevSimSpaceOrientation, PrevSimSpacePosition, FVector::OneVector);
 
 		for (const auto& WorldEntry : ComponentsInSim)
@@ -1779,8 +1776,8 @@ void FAnimNode_RigidBodyWithControl::UpdateWorldObjects(
 				const FVector WorldPosition = CompWorldTransform.GetLocation();
 				const FQuat WorldOrientation = CompWorldTransform.GetRotation();
 
-				const FVector CompSpacePosition = SimulationSpaceData.Transform.InverseTransformPosition(WorldPosition);
-				const FQuat CompSpaceOrientation = SimulationSpaceData.Transform.InverseTransformRotation(WorldOrientation);
+				const FVector CompSpacePosition = SpaceTransform.InverseTransformPosition(WorldPosition);
+				const FQuat CompSpaceOrientation = SpaceTransform.InverseTransformRotation(WorldOrientation);
 
 				// TODO - sort out scale for world objects in local sim
 				const FTransform CompSpaceTransform(CompSpaceOrientation, CompSpacePosition, FVector::OneVector);
@@ -1826,8 +1823,8 @@ void FAnimNode_RigidBodyWithControl::UpdateWorldObjects(
 				const FVector WorldPosition = CompWorldTransform.GetLocation();
 				const FQuat WorldOrientation = CompWorldTransform.GetRotation();
 
-				const FVector CompSpacePosition = SimulationSpaceData.Transform.InverseTransformPosition(WorldPosition);
-				const FQuat CompSpaceOrientation = SimulationSpaceData.Transform.InverseTransformRotation(WorldOrientation);
+				const FVector CompSpacePosition = SpaceTransform.InverseTransformPosition(WorldPosition);
+				const FQuat CompSpaceOrientation = SpaceTransform.InverseTransformRotation(WorldOrientation);
 
 				// TODO - sort out scale for world objects in local sim
 				const FTransform CompSpaceTransform(CompSpaceOrientation, CompSpacePosition, FVector::OneVector);
@@ -1951,9 +1948,9 @@ void FAnimNode_RigidBodyWithControl::InitializeBoneReferences(const FBoneContain
 		// We'll have to initialize their transform.
 		bCheckForBodyTransformInit = true;
 
-		if (PhysicsSimulation)
+		if (Simulation)
 		{
-			PhysicsSimulation->SetNumActiveBodies(NumSimulatedBodies, SimulatedBodyIndices);
+			Simulation->SetNumActiveBodies(NumSimulatedBodies, SimulatedBodyIndices);
 		}
 
 		// We're switching to a new LOD, this invalidates our captured poses.

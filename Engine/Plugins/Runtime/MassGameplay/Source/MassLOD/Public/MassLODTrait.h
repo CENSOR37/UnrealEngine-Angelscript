@@ -4,33 +4,47 @@
 
 #include "MassEntityTraitBase.h"
 #include "MassSimulationLOD.h"
-
 #include "MassLODTrait.generated.h"
 
-UCLASS(meta = (DisplayName = "LODCollector"))
-class MASSLOD_API UMassLODCollectorTrait : public UMassEntityTraitBase
+#define UE_API MASSLOD_API
+
+UCLASS(MinimalAPI, meta = (DisplayName = "LODCollector"))
+class UMassLODCollectorTrait : public UMassEntityTraitBase
 {
 	GENERATED_BODY()
 
 public:
-	virtual void BuildTemplate(FMassEntityTemplateBuildContext& BuildContext, const UWorld& World) const override;
+	/** Whether we should verify that the LOD collector processor associated with this trait is enabled by default*/
+	UPROPERTY(Category="LOD", EditAnywhere, meta=(AdvancedDisplay), config)
+	bool bTestCollectorProcessor = true;
+
+protected:
+	UE_API virtual void BuildTemplate(FMassEntityTemplateBuildContext& BuildContext, const UWorld& World) const override;
+	UE_API virtual bool ValidateTemplate(const FMassEntityTemplateBuildContext& BuildContext, const UWorld& World, FAdditionalTraitRequirements& OutTraitRequirements) const override;
 };
 
 // Simplest version of UMassLODCollectorTrait that will ensure collection strictly based on Distance from Viewer
-UCLASS(meta = (DisplayName = "DistanceLODCollector"))
-class MASSLOD_API UMassDistanceLODCollectorTrait : public UMassEntityTraitBase
+UCLASS(MinimalAPI, meta = (DisplayName = "DistanceLODCollector"))
+class UMassDistanceLODCollectorTrait : public UMassEntityTraitBase
 {
 	GENERATED_BODY()
 
 public:
-	virtual void BuildTemplate(FMassEntityTemplateBuildContext& BuildContext, const UWorld& World) const override;
+	/** Whether we should verify that the LOD collector processor associated with this trait is enabled by default*/
+	UPROPERTY(Category="LOD", EditAnywhere, meta=(AdvancedDisplay), config)
+	bool bTestCollectorProcessor = true;
+
+protected:
+	UE_API virtual void BuildTemplate(FMassEntityTemplateBuildContext& BuildContext, const UWorld& World) const override;
+	UE_API virtual bool ValidateTemplate(const FMassEntityTemplateBuildContext& BuildContext, const UWorld& World, FAdditionalTraitRequirements& OutTraitRequirements) const override;
 };
 
-UCLASS(meta = (DisplayName = "SimulationLOD"))
-class MASSLOD_API UMassSimulationLODTrait : public UMassEntityTraitBase
+UCLASS(MinimalAPI, meta = (DisplayName = "SimulationLOD"))
+class UMassSimulationLODTrait : public UMassEntityTraitBase
 {
 	GENERATED_BODY()
 
+protected:
 	UPROPERTY(Category = "Config", EditAnywhere)
 	FMassSimulationLODParameters Params;
 
@@ -40,6 +54,7 @@ class MASSLOD_API UMassSimulationLODTrait : public UMassEntityTraitBase
 	UPROPERTY(Category = "Config", EditAnywhere, meta = (EditCondition = "bEnableVariableTicking", EditConditionHides))
 	FMassSimulationVariableTickParameters VariableTickParams;
 
-protected:
-	virtual void BuildTemplate(FMassEntityTemplateBuildContext& BuildContext, const UWorld& World) const override;
+	UE_API virtual void BuildTemplate(FMassEntityTemplateBuildContext& BuildContext, const UWorld& World) const override;
 };
+
+#undef UE_API

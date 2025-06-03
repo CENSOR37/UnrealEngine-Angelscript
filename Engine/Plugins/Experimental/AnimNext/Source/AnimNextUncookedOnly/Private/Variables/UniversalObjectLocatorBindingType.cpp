@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "UniversalObjectLocatorBindingType.h"
 
@@ -14,6 +14,7 @@
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/PropertyViewer/IFieldExpander.h"
 #include "Framework/PropertyViewer/IFieldIterator.h"
+#include "Kismet/BlueprintFunctionLibrary.h"
 #include "Module/RigUnit_AnimNextModuleEvents.h"
 #include "Modules/ModuleManager.h"
 #include "Param/ParamCompatibility.h"
@@ -173,20 +174,6 @@ protected:
 	TSharedPtr<IPropertyHandle> StructProperty;
 };
 
-FUniversalObjectLocatorBindingType::FUniversalObjectLocatorBindingType()
-{
-	OnObjectsReinstancedHandle = FCoreUObjectDelegates::OnObjectsReinstanced.AddLambda([this](const FCoreUObjectDelegates::FReplacementObjectMap& InMap)
-	{
-		// Empty the cached map on reinstancing
-		ClassMap.Empty();
-	});
-}
-
-FUniversalObjectLocatorBindingType::~FUniversalObjectLocatorBindingType()
-{
-	FCoreUObjectDelegates::OnObjectsReinstanced.Remove(OnObjectsReinstancedHandle);
-}
-
 TSharedRef<SWidget> FUniversalObjectLocatorBindingType::CreateEditWidget(const TSharedRef<IPropertyHandle>& InPropertyHandle, const FAnimNextParamType& InType) const
 {
 	class SEditWidget : public SCompoundWidget
@@ -196,23 +183,25 @@ TSharedRef<SWidget> FUniversalObjectLocatorBindingType::CreateEditWidget(const T
 
 		void Construct(const FArguments& InArgs, const TSharedRef<IPropertyHandle>& InPropertyHandle, const FAnimNextParamType& InType)
 		{
+			FilterType = InType;
 			StructProvider = MakeShared<FInstancedStructProvider>(InPropertyHandle);
 			InPropertyHandle->AddChildStructure(StructProvider.ToSharedRef());
 			FieldIterator = MakeUnique<FFieldIterator>(InType);
 			PropertyHandle = InPropertyHandle;
+			FilterType = InType;
 
 			LocatorHandle = InPropertyHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FAnimNextUniversalObjectLocatorBindingData, Locator));
 			check(LocatorHandle.IsValid());
 
-			LocatorHandle->SetOnPropertyValueChanged(FSimpleDelegate::CreateLambda([this]()
+			LocatorHandle->SetOnPropertyValueChanged(FSimpleDelegate::CreateLambda([this, InType]()
 			{
 				// Reset property/function/type when setting container
 				PropertyHandle->NotifyPreChange();
-				PropertyHandle->EnumerateRawData([](void* RawData, int32 Index, int32 Num)
+				PropertyHandle->EnumerateRawData([InType](void* RawData, int32 Index, int32 Num)
 				{
 					TInstancedStruct<FAnimNextUniversalObjectLocatorBindingData>* InstancedStruct = static_cast<TInstancedStruct<FAnimNextUniversalObjectLocatorBindingData>*>(RawData);
 					FAnimNextUniversalObjectLocatorBindingData& Data = InstancedStruct->GetMutable();
-					Data.Type = FAnimNextUniversalObjectLocatorBindingType::Property;
+					Data.Type = InType.IsObjectType() ? FAnimNextUniversalObjectLocatorBindingType::UOL : FAnimNextUniversalObjectLocatorBindingType::Property;
 					Data.Property.Reset();
 					Data.Function.Reset();
 					return true;
@@ -315,7 +304,7 @@ TSharedRef<SWidget> FUniversalObjectLocatorBindingType::CreateEditWidget(const T
 
 			if(const UScriptStruct* ScriptStruct = Cast<UScriptStruct>(Struct))
 			{
-				CachedContainers.Emplace_GetRef(ScriptStruct->GetDisplayNameText(), ScriptStruct->GetToolTipText(), ScriptStruct);
+				CachedContainers.Emplace(ScriptStruct->GetDisplayNameText(), ScriptStruct->GetToolTipText(), ScriptStruct);
 				UE::PropertyViewer::SPropertyViewer::FHandle Handle = PropertyViewer->AddContainer(ScriptStruct);
 				ContainerMap.Add(Handle, CachedContainers.Num() - 1);
 			}
@@ -323,20 +312,31 @@ TSharedRef<SWidget> FUniversalObjectLocatorBindingType::CreateEditWidget(const T
 			{
 				// Add this class
 				{
-					CachedContainers.Emplace_GetRef(Class->GetDisplayNameText(), Class->GetToolTipText(), Class);
+					CachedContainers.Emplace(Class->GetDisplayNameText(), Class->GetToolTipText(), Class);
 					UE::PropertyViewer::SPropertyViewer::FHandle Handle = PropertyViewer->AddContainer(Class);
 					ContainerMap.Add(Handle, CachedContainers.Num() - 1);
 				}
 
-				// Find any native UBlueprintFunctionLibrary classes to extend this class
+				// Find any UBlueprintFunctionLibrary classes to extend this class
 				TArray<UClass*> Classes;
 				GetDerivedClasses(UBlueprintFunctionLibrary::StaticClass(), Classes, true);
-				Classes.Add(const_cast<UClass*>(Class));
 				for (const UClass* LibraryClass : Classes)
 				{
-					if(LibraryClass->HasAnyClassFlags(CLASS_Abstract) || !LibraryClass->HasAnyClassFlags(CLASS_Native))
+					if(LibraryClass->HasAnyClassFlags(CLASS_Abstract))
 					{
 						continue;
+					}
+
+					if(LibraryClass->HasAnyClassFlags(CLASS_CompiledFromBlueprint))
+					{
+						// Make sure we skip any out-of-date or skeleton classes
+						// It appears that the only way to detect skeleton classes is via the SKEL_ prefix
+						if(LibraryClass->HasAnyClassFlags(CLASS_NewerVersionExists) ||
+							LibraryClass->GetName().Contains(TEXT("SKEL_")) ||
+							LibraryClass->GetName().Contains(TEXT("REINST_")))
+						{
+							continue;
+						}
 					}
 
 					auto PassesFilterChecks = [this](const FProperty* InProperty)
@@ -356,7 +356,7 @@ TSharedRef<SWidget> FUniversalObjectLocatorBindingType::CreateEditWidget(const T
 						{
 							if(PassesFilterChecks(FieldIt->GetReturnProperty()))
 							{
-								CachedContainers.Emplace_GetRef(LibraryClass->GetDisplayNameText(), LibraryClass->GetToolTipText(), LibraryClass);
+								CachedContainers.Emplace(LibraryClass->GetDisplayNameText(), LibraryClass->GetToolTipText(), LibraryClass);
 								UE::PropertyViewer::SPropertyViewer::FHandle Handle = PropertyViewer->AddContainer(LibraryClass);
 								ContainerMap.Add(Handle, CachedContainers.Num() - 1);
 								break;
@@ -370,9 +370,47 @@ TSharedRef<SWidget> FUniversalObjectLocatorBindingType::CreateEditWidget(const T
 		void HandleFieldPicked(UE::PropertyViewer::SPropertyViewer::FHandle InHandle, TArrayView<const FFieldVariant> InFields, ESelectInfo::Type InSelectionType)
 		{
 			FSlateApplication::Get().DismissAllMenus();
-			if(InFields.Num() == 1)
+			if (InFields.Num() == 0 && FilterType.IsObjectType())
 			{
-				if(const FProperty* Property = InFields[0].Get<FProperty>())
+				// Container picked, so set to 'UOL' if possible
+				if (int32* ContainerIndexPtr = ContainerMap.Find(InHandle))
+				{
+					FContainerInfo& ContainerInfo = CachedContainers[*ContainerIndexPtr];
+					if(ContainerInfo.Struct)
+					{
+						PropertyHandle->NotifyPreChange();
+						PropertyHandle->EnumerateRawData([](void* RawData, int32 Index, int32 Num)
+						{
+							TInstancedStruct<FAnimNextUniversalObjectLocatorBindingData>* InstancedStruct = static_cast<TInstancedStruct<FAnimNextUniversalObjectLocatorBindingData>*>(RawData);
+							FAnimNextUniversalObjectLocatorBindingData& Data = InstancedStruct->GetMutable();
+							Data.Type = FAnimNextUniversalObjectLocatorBindingType::UOL;
+							Data.Property.Reset();
+							Data.Function.Reset();
+							return true;
+						});
+						PropertyHandle->NotifyPostChange(EPropertyChangeType::ValueSet);
+						PropertyHandle->NotifyFinishedChangingProperties();
+					}
+				}
+			}
+			else if(InFields.Num() == 1)
+			{
+				if (const UClass* Class = InFields[0].Get<UClass>())
+				{
+					PropertyHandle->NotifyPreChange();
+					PropertyHandle->EnumerateRawData([Class](void* RawData, int32 Index, int32 Num)
+					{
+						TInstancedStruct<FAnimNextUniversalObjectLocatorBindingData>* InstancedStruct = static_cast<TInstancedStruct<FAnimNextUniversalObjectLocatorBindingData>*>(RawData);
+						FAnimNextUniversalObjectLocatorBindingData& Data = InstancedStruct->GetMutable();
+						Data.Type = FAnimNextUniversalObjectLocatorBindingType::UOL;
+						Data.Property.Reset();
+						Data.Function.Reset();
+						return true;
+					});
+					PropertyHandle->NotifyPostChange(EPropertyChangeType::ValueSet);
+					PropertyHandle->NotifyFinishedChangingProperties();
+				}
+				else if(const FProperty* Property = InFields[0].Get<FProperty>())
 				{
 					PropertyHandle->NotifyPreChange();
 					PropertyHandle->EnumerateRawData([Property](void* RawData, int32 Index, int32 Num)
@@ -455,7 +493,7 @@ TSharedRef<SWidget> FUniversalObjectLocatorBindingType::CreateEditWidget(const T
 				: FilterType(InFilterType)
 			{}
 		
-			virtual TArray<FFieldVariant> GetFields(const UStruct* InStruct) const
+			virtual TArray<FFieldVariant> GetFields(const UStruct* InStruct, const FName InFieldName, const UStruct* InContainerStruct) const
 			{
 				auto PassesFilterChecks = [this](const FProperty* InProperty)
 				{
@@ -469,7 +507,7 @@ TSharedRef<SWidget> FUniversalObjectLocatorBindingType::CreateEditWidget(const T
 				};
 
 				TArray<FFieldVariant> Result;
-				for (TFieldIterator<FProperty> PropertyIt(InStruct, EFieldIteratorFlags::IncludeSuper); PropertyIt; ++PropertyIt)
+				for (TFieldIterator<FProperty> PropertyIt(InStruct, EFieldIteratorFlags::IncludeSuper, EFieldIteratorFlags::ExcludeDeprecated, EFieldIteratorFlags::IncludeInterfaces); PropertyIt; ++PropertyIt)
 				{
 					FProperty* Property = *PropertyIt;
 					if (FParamUtils::CanUseProperty(Property))
@@ -480,7 +518,7 @@ TSharedRef<SWidget> FUniversalObjectLocatorBindingType::CreateEditWidget(const T
 						}
 					}
 				}
-				for (TFieldIterator<UFunction> FunctionIt(InStruct, EFieldIteratorFlags::IncludeSuper); FunctionIt; ++FunctionIt)
+				for (TFieldIterator<UFunction> FunctionIt(InStruct, EFieldIteratorFlags::IncludeSuper, EFieldIteratorFlags::ExcludeDeprecated, EFieldIteratorFlags::IncludeInterfaces); FunctionIt; ++FunctionIt)
 				{
 					UFunction* Function = *FunctionIt;
 					if (FParamUtils::CanUseFunction(Function, CastChecked<UClass>(CurrentStruct)))
@@ -571,14 +609,15 @@ FText FUniversalObjectLocatorBindingType::GetDisplayText(TConstStructView<FAnimN
 		return false;
 	});
 
-	if(StringBuilder.Len() > 0)
-	{
-		StringBuilder.Append(TEXT("."));
-	}
-
 	switch(LocatorBinding->Type)
 	{
+	case FAnimNextUniversalObjectLocatorBindingType::UOL:
+		break;
 	case FAnimNextUniversalObjectLocatorBindingType::Property:
+		if (StringBuilder.Len() > 0)
+		{
+			StringBuilder.Append(TEXT("."));
+		}
 		if(FProperty* Property = LocatorBinding->Property.Get())
 		{
 			Property->GetFName().AppendString(StringBuilder);
@@ -590,6 +629,10 @@ FText FUniversalObjectLocatorBindingType::GetDisplayText(TConstStructView<FAnimN
 		break;
 	case FAnimNextUniversalObjectLocatorBindingType::Function:
 	case FAnimNextUniversalObjectLocatorBindingType::HoistedFunction:
+		if (StringBuilder.Len() > 0)
+		{
+			StringBuilder.Append(TEXT("."));
+		}
 		if(UFunction* Function = LocatorBinding->Function.Get())
 		{
 			Function->GetFName().AppendString(StringBuilder);
@@ -681,7 +724,8 @@ FText FUniversalObjectLocatorBindingType::GetTooltipText(TConstStructView<FAnimN
 
 void FUniversalObjectLocatorBindingType::BuildBindingGraphFragment(const FRigVMCompileSettings& InSettings, const FBindingGraphFragmentArgs& InArgs, URigVMPin*& OutExecTail, FVector2D& OutLocation) const
 {
-	if(InArgs.Event != FRigUnit_AnimNextExecuteBindings::StaticStruct())
+	if( InArgs.Event != FRigUnit_AnimNextExecuteBindings_GT::StaticStruct() &&
+		InArgs.Event != FRigUnit_AnimNextExecuteBindings_WT::StaticStruct())
 	{
 		return;
 	}
@@ -699,13 +743,18 @@ void FUniversalObjectLocatorBindingType::BuildBindingGraphFragment(const FRigVMC
 	for(const FBindingGraphInput& Input : InArgs.Inputs)
 	{
 		const FAnimNextUniversalObjectLocatorBindingData& LocatorBinding = Input.BindingData.Get<FAnimNextUniversalObjectLocatorBindingData>();
-		FBindingData& BindingData = LocatorDataMap.FindOrAdd(LocatorBinding.Locator);
-		BindingData.Inputs.Add(&Input);
+
+		// Check if thread safety matches
+		if(LocatorBinding.IsThreadSafe() == InArgs.bThreadSafe)
+		{
+			FBindingData& BindingData = LocatorDataMap.FindOrAdd(LocatorBinding.Locator);
+			BindingData.Inputs.Add(&Input);
+		}
 	}
 
 	// Spawn object getter nodes for locators
 	float YOffset = 100.0f;
-	for(TPair<FUniversalObjectLocator, FBindingData> LocatorDataPair: LocatorDataMap)
+	for(const TPair<FUniversalObjectLocator, FBindingData>& LocatorDataPair : LocatorDataMap)
 	{
 		URigVMNode* ResolverNode = InArgs.Controller->AddUnitNode(FRigUnit_ResolveUniversalObjectLocator::StaticStruct(), FRigVMStruct::ExecuteName, FVector2D(0.0f, YOffset), TEXT(""), false);
 		if(ResolverNode == nullptr)
@@ -742,6 +791,8 @@ void FUniversalObjectLocatorBindingType::BuildBindingGraphFragment(const FRigVMC
 			URigVMTemplateNode* GetterNode = nullptr;
 			switch(LocatorBinding.Type)
 			{
+			case FAnimNextUniversalObjectLocatorBindingType::UOL:
+				break;
 			case FAnimNextUniversalObjectLocatorBindingType::Property:
 			{
 				GetterNode = InArgs.Controller->AddTemplateNode(FRigVMDispatch_GetObjectProperty().GetTemplateNotation(), FVector2D(200.0f, YOffset + AccumulatedYOffset), TEXT(""), false);
@@ -770,13 +821,31 @@ void FUniversalObjectLocatorBindingType::BuildBindingGraphFragment(const FRigVMC
 			}
 			case FAnimNextUniversalObjectLocatorBindingType::Function:
 			{
-				GetterNode = InArgs.Controller->AddTemplateNode(FRigVMDispatch_CallObjectAccessorFunction().GetTemplateNotation(), FVector2D(200.0f, YOffset + AccumulatedYOffset), TEXT(""), false);
+				UFunction* Function = LocatorBinding.Function.Get();
+				if(Function == nullptr)
+				{
+					InSettings.ReportErrorf(TEXT("Could not resolve function call %s"), *LocatorBinding.Function.ToString());
+					return;
+				}
+
+				// Determine the call specialization we need (native vs script)
+				FName Notation;
+				if(Function->HasAllFunctionFlags(FUNC_Native))
+				{
+					Notation = FRigVMDispatch_CallObjectAccessorFunctionNative().GetTemplateNotation();
+				}
+				else
+				{
+					Notation = FRigVMDispatch_CallObjectAccessorFunctionScript().GetTemplateNotation();
+				}
+
+				GetterNode = InArgs.Controller->AddTemplateNode(Notation, FVector2D(200.0f, YOffset + AccumulatedYOffset), TEXT(""), false);
 				if(GetterNode == nullptr)
 				{
 					InSettings.ReportError(TEXT("Could not spawn Call Object Accessor Function node"));
 					return;
 				}
-				URigVMPin* FunctionPin = GetterNode->FindPin(FRigVMDispatch_CallObjectAccessorFunction::FunctionName.ToString());
+				URigVMPin* FunctionPin = GetterNode->FindPin(FRigVMDispatch_CallObjectAccessorFunctionBase::FunctionName.ToString());
 				if(FunctionPin == nullptr)
 				{
 					InSettings.ReportError(TEXT("Could not find Function pin"));
@@ -796,13 +865,31 @@ void FUniversalObjectLocatorBindingType::BuildBindingGraphFragment(const FRigVMC
 			}
 			case FAnimNextUniversalObjectLocatorBindingType::HoistedFunction:
 			{
-				GetterNode = InArgs.Controller->AddTemplateNode(FRigVMDispatch_CallHoistedAccessorFunction().GetTemplateNotation(), FVector2D(200.0f, YOffset + AccumulatedYOffset), TEXT(""), false);
+				UFunction* Function = LocatorBinding.Function.Get();
+				if(Function == nullptr)
+				{
+					InSettings.ReportErrorf(TEXT("Could not resolve hoisted function call %s"), *LocatorBinding.Function.ToString());
+					return;
+				}
+
+				// Determine the call specialization we need (native vs script)
+				FName Notation;
+				if(Function->HasAllFunctionFlags(FUNC_Native))
+				{
+					Notation = FRigVMDispatch_CallHoistedAccessorFunctionNative().GetTemplateNotation();
+				}
+				else
+				{
+					Notation = FRigVMDispatch_CallHoistedAccessorFunctionScript().GetTemplateNotation();
+				}
+
+				GetterNode = InArgs.Controller->AddTemplateNode(Notation, FVector2D(200.0f, YOffset + AccumulatedYOffset), TEXT(""), false);
 				if(GetterNode == nullptr)
 				{
 					InSettings.ReportError(TEXT("Could not spawn Call Hoisted Accessor Function node"));
 					return;
 				}
-				URigVMPin* FunctionPin = GetterNode->FindPin(FRigVMDispatch_CallObjectAccessorFunction::FunctionName.ToString());
+				URigVMPin* FunctionPin = GetterNode->FindPin(FRigVMDispatch_CallObjectAccessorFunctionBase::FunctionName.ToString());
 				if(FunctionPin == nullptr)
 				{
 					InSettings.ReportError(TEXT("Could not find Function pin"));
@@ -825,25 +912,35 @@ void FUniversalObjectLocatorBindingType::BuildBindingGraphFragment(const FRigVMC
 				break;
 			}
 
-			check(GetterNode);
-			URigVMPin* ObjectPin = GetterNode->FindPin(FRigVMDispatch_GetObjectProperty::ObjectName.ToString());
-			if(ObjectPin == nullptr)
+			URigVMPin* OutputValuePin = nullptr;
+			if(LocatorBinding.Type != FAnimNextUniversalObjectLocatorBindingType::UOL)
 			{
-				InSettings.ReportError(TEXT("Could not find object input pin"));
-				return;
+				check(GetterNode);
+				URigVMPin* ObjectPin = GetterNode->FindPin(FRigVMDispatch_GetObjectProperty::ObjectName.ToString());
+				if(ObjectPin == nullptr)
+				{
+					InSettings.ReportError(TEXT("Could not find object input pin"));
+					return;
+				}
+				bool bObjectPinLinked = InArgs.Controller->AddLink(ResolvedObjectPin, ObjectPin, false);
+				if(!bObjectPinLinked)
+				{
+					InSettings.ReportError(TEXT("Could not link object pins"));
+					return;
+				}
+				OutputValuePin = GetterNode->FindPin(FRigVMDispatch_GetObjectProperty::ValueName.ToString());
+				if(OutputValuePin == nullptr)
+				{
+					InSettings.ReportError(TEXT("Could find output value pin"));
+					return;
+				}
 			}
-			bool bObjectPinLinked = InArgs.Controller->AddLink(ResolvedObjectPin, ObjectPin, false);
-			if(!bObjectPinLinked)
+			else
 			{
-				InSettings.ReportError(TEXT("Could not link object pins"));
-				return;
+				OutputValuePin = ResolvedObjectPin;
 			}
-			URigVMPin* OutputValuePin = GetterNode->FindPin(FRigVMDispatch_GetObjectProperty::ValueName.ToString());
-			if(OutputValuePin == nullptr)
-			{
-				InSettings.ReportError(TEXT("Could find output value pin"));
-				return;
-			}
+			check(OutputValuePin);
+
 			URigVMVariableNode* VariableSetNode = InArgs.Controller->AddVariableNode(Input->VariableName, Input->CPPType, Input->CPPTypeObject, false, TEXT(""), FVector2D(400.0f, YOffset + AccumulatedYOffset), TEXT(""), false);
 			if(VariableSetNode == nullptr)
 			{
@@ -869,7 +966,7 @@ void FUniversalObjectLocatorBindingType::BuildBindingGraphFragment(const FRigVMC
 				InSettings.ReportError(TEXT("Could not find Variable Set Value pin"));
 				return;
 			}
-			bool bValuePinLinked = InArgs.Controller->AddLink(OutputValuePin, VariableInputPin, false);
+			bool bValuePinLinked = InArgs.Controller->AddLink(OutputValuePin, VariableInputPin, false, ERigVMPinDirection::Invalid, /*bCreateCastNode*/true);
 			if(!bValuePinLinked)
 			{
 				InSettings.ReportError(TEXT("Could not link Variable Set Value pin"));
@@ -911,16 +1008,6 @@ const UClass* FUniversalObjectLocatorBindingType::GetClass(TConstStructView<FAni
 
 	UObject* Context = UAnimNextComponent::StaticClass()->GetDefaultObject();
 	return LocatorEditor->ResolveClass(*LocatorBinding->Locator.GetLastFragment(), Context);
-}
-
-TSharedRef<FClassProxy> FUniversalObjectLocatorBindingType::FindOrCreateClassProxy(const UClass* InClass) const 
-{
-	if(TSharedPtr<FClassProxy>* FoundProxy = ClassMap.Find(InClass))
-	{
-		return FoundProxy->ToSharedRef();
-	}
-
-	return ClassMap.Add(InClass, MakeShared<FClassProxy>(InClass)).ToSharedRef();
 }
 
 }

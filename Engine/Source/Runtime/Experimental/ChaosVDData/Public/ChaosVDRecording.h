@@ -7,6 +7,7 @@
 #include "DataWrappers/ChaosVDCollisionDataWrappers.h"
 #include "DataWrappers/ChaosVDParticleDataWrapper.h"
 #include "UObject/ObjectMacros.h"
+#include "UObject/StructOnScope.h"
 #include "Containers/UnrealString.h"
 #include "Chaos/ImplicitFwd.h"
 #include "Chaos/ImplicitObject.h"
@@ -19,12 +20,109 @@
 #include "DataWrappers/ChaosVDAccelerationStructureDataWrappers.h"
 #include "DataWrappers/ChaosVDDebugShapeDataWrapper.h"
 
+#include "ChaosVDRecording.generated.h"
+
 namespace Chaos::VisualDebugger
 {
 	class FChaosVDSerializableNameTable;
 }
 
 DECLARE_MULTICAST_DELEGATE_TwoParams(FChaosVDGeometryDataLoaded, const Chaos::FConstImplicitObjectPtr&, const uint32 GeometryID)
+
+/** Handle to user-defined data types in a CVD recorded frame.
+ * These handles share ownership of the data
+ */
+struct CHAOSVDDATA_API FChaosVDCustomUserDataHandle
+{
+	/** Creates a handle for the provided data instance. This handle will hold a reference to the data
+	 * @param DataPtr Shared ref pointer to the data we want to rpovide access to
+	 */
+	template <typename DataStructType>
+	static FChaosVDCustomUserDataHandle MakeHandle(const TSharedRef<DataStructType>& DataPtr);
+
+	/** Returns the FName of the UStruct type that this handle represents */
+	FName GetTypeName() const;
+
+	/** Returns a raw ptr to the data this handle provides access to.*/
+	template <typename DataStructType>
+	DataStructType* GetData() const;
+
+	/** Returns a shared ptr to the data this handle provides access to */
+	template <typename DataStructType>
+	TSharedPtr<DataStructType> GetDataAsShared() const;
+private:
+
+	/** Checks if this handle is of another type, using the UStruct data we parsed on creation */
+	template <typename DataStructType>
+	bool IsA_Internal(const TSharedPtr<FStructOnScope>& InStructOnScope) const;
+	
+	TSharedPtr<FStructOnScope> DataStruct;
+	TSharedPtr<void> DataSharedPtr;
+};
+
+template <typename DataStructType>
+TSharedPtr<DataStructType> FChaosVDCustomUserDataHandle::GetDataAsShared() const
+{
+	if (IsA_Internal<DataStructType>(DataStruct))
+	{
+		return StaticCastSharedPtr<DataStructType>(DataSharedPtr);
+	}
+	return nullptr;
+}
+
+template <typename DataStructType>
+FChaosVDCustomUserDataHandle FChaosVDCustomUserDataHandle::MakeHandle(const TSharedRef<DataStructType>& DataPtr)
+{
+	FChaosVDCustomUserDataHandle NewCustomDataHandle;
+	
+	NewCustomDataHandle.DataStruct = MakeShared<FStructOnScope>(DataStructType::StaticStruct(), reinterpret_cast<uint8*>(&DataPtr.Get()));
+	NewCustomDataHandle.DataSharedPtr = DataPtr;
+
+	return NewCustomDataHandle;
+}
+
+template <typename DataStructType>
+DataStructType* FChaosVDCustomUserDataHandle::GetData() const
+{
+	if (IsA_Internal<DataStructType>(DataStruct))
+	{
+		return reinterpret_cast<DataStructType*>(DataStruct->GetStructMemory());
+	}
+
+	return nullptr;
+}
+
+template <typename DataStructType>
+bool FChaosVDCustomUserDataHandle::IsA_Internal(const TSharedPtr<FStructOnScope>& InStructOnScope) const
+{
+	if (InStructOnScope)
+	{
+		const UStruct* HandleStruct = InStructOnScope->GetStruct();
+		return HandleStruct && (DataStructType::StaticStruct() == HandleStruct || HandleStruct->IsChildOf(DataStructType::StaticStruct()));
+	}
+
+	return false;
+}
+
+struct CHAOSVDDATA_API FChaosVDCustomFrameData
+{
+	void AddData(const FChaosVDCustomUserDataHandle& InData);
+
+	/** Returns the shared ptr to a custom data instance, if such data type was added to this frame.
+	 * If the data type was not loaded, the ptr will be null
+	 */
+	template<typename DataType>
+	TSharedPtr<DataType> GetData() const;
+
+	/** Returns the shared ptr to a custom data instance, if such data type was added to this frame.
+	 * If the data type was not loaded, a new instance will be created and automatically added to the frame's data.
+	 */
+	template<typename DataType>
+	TSharedPtr<DataType> GetOrAddDefaultData();
+
+private:
+	TMap<FName, FChaosVDCustomUserDataHandle> CustomDataHandlesByType;
+};
 
 /** Set of flags used to define characteristics of a loaded solver stage */
 enum class EChaosVDSolverStageFlags : uint8
@@ -38,7 +136,7 @@ enum class EChaosVDSolverStageFlags : uint8
 
 ENUM_CLASS_FLAGS(EChaosVDSolverStageFlags)
 
-struct FChaosVDStepData
+struct FChaosVDFrameStageData
 {
 	FString StepName;
 	TArray<TSharedPtr<FChaosVDParticleDataWrapper>> RecordedParticlesData;
@@ -49,8 +147,27 @@ struct FChaosVDStepData
 	TMap<int32, TArray<TSharedPtr<FChaosVDParticlePairMidPhase>>> RecordedMidPhasesByParticleID;
 	TSet<int32> ParticlesDestroyedIDs;
 
+	// Used for de-duplication during trace analysis
+	TMap<int32, int32> CurrentRecordedParticlesIndexes;
+
 	EChaosVDSolverStageFlags StageFlags = EChaosVDSolverStageFlags::None;
+
+	FChaosVDCustomFrameData& GetCustomDataHandler()
+	{
+		return CustomData;
+	}
+	
+	const FChaosVDCustomFrameData& GetCustomDataHandler() const
+	{
+		return CustomData;
+	}
+
+private:
+	FChaosVDCustomFrameData CustomData;
 };
+
+UE_DEPRECATED(5.6, "FChaosVDStepData is deprecated and will be removed. Please use FChaosVDFrameStageData instead.")
+typedef FChaosVDFrameStageData FChaosVDStepData;
 
 struct FChaosVDTrackedLocation
 {
@@ -75,12 +192,22 @@ enum class EChaosVDNetworkSyncDataRequirements
 
 ENUM_CLASS_FLAGS(EChaosVDNetworkSyncDataRequirements)
 
-typedef TArray<FChaosVDStepData, TInlineAllocator<16>> FChaosVDStepsContainer;
+UE_DEPRECATED(5.6, "This FChaosVDStepsContainer is deprecated and it will be removed in the future. Use FChaosVDStagesContainer instead.")
+typedef TArray<FChaosVDFrameStageData, TInlineAllocator<16>> FChaosVDStepsContainer;
+
+typedef TArray<FChaosVDFrameStageData, TInlineAllocator<16>> FChaosVDFrameStagesContainer;
+
+UENUM()
+enum class EChaosVDSolverFrameAttributes : uint16
+{
+	None = 0,
+	HasGTDataToReRoute = 1 << 0,
+};
+ENUM_CLASS_FLAGS(EChaosVDSolverFrameAttributes)
 
 struct CHAOSVDDATA_API FChaosVDSolverFrameData
 {
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	FChaosVDSolverFrameData() = default;
 	FChaosVDSolverFrameData(const FChaosVDSolverFrameData& Other) = default;
 	FChaosVDSolverFrameData(FChaosVDSolverFrameData&& Other) noexcept = default;
@@ -98,10 +225,11 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	Chaos::FRigidTransform3 SimulationTransform;
 	bool bIsKeyFrame = false;
 	bool bIsResimulated = false;
-	FChaosVDStepsContainer SolverSteps;
+	FChaosVDFrameStagesContainer SolverSteps;
 	TSet<int32> ParticlesDestroyedIDs;
 	double StartTime = -1.0;
 	double EndTime = -1.0;
+
 	TArray<TSharedPtr<FChaosVDCharacterGroundConstraint>> RecordedCharacterGroundConstraints;
 	
 	/** Calculates and returns the frame time for this recorded frame.
@@ -140,6 +268,36 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{
 		return NetworkTickOffset >= 0 ? NetworkTickOffset : 0;
 	}
+
+	FChaosVDCustomFrameData& GetCustomData()
+	{
+		return CustomData;
+	}
+	
+	const FChaosVDCustomFrameData& GetCustomData() const
+	{
+		return CustomData;
+	}
+	
+	EChaosVDSolverFrameAttributes GetAttributes() const
+	{
+		return FrameAttributes;	
+	}
+	
+	void AddAttributes(EChaosVDSolverFrameAttributes NewAttributes)
+	{
+		EnumAddFlags(FrameAttributes, NewAttributes);	
+	}
+
+	void RemoveAttributes(EChaosVDSolverFrameAttributes AttributesToRemove)
+	{
+		EnumRemoveFlags(FrameAttributes, AttributesToRemove);	
+	}
+
+private:
+	FChaosVDCustomFrameData CustomData;
+	
+	EChaosVDSolverFrameAttributes FrameAttributes = EChaosVDSolverFrameAttributes::None;
 };
 
 struct FChaosVDGameFrameData
@@ -171,28 +329,74 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		return EndTime - StartTime;
 	}
 
-	bool IsDirty() const { return bIsDirty; };
+	bool IsDirty() const
+	{
+		return bIsDirty;
+	}
 
-	void MarkDirty() { bIsDirty = true; }
+	void MarkDirty()
+	{
+		bIsDirty = true;
+	}
 
+	UE_DEPRECATED(5.6, "RecordedNonSolverLocationsByID is deprecated and will be removed in a future release.")
 	TMap<FName, FChaosVDTrackedLocation> RecordedNonSolverLocationsByID;
+	UE_DEPRECATED(5.6, "RecordedNonSolverTransformsByID is deprecated and will be removed in a future release.")
 	TMap<FName, FChaosVDTrackedTransform> RecordedNonSolverTransformsByID;
+
+	UE_DEPRECATED(5.6, "RecordedDebugDrawBoxesBySolverID is deprecated and will be removed in a future release, use GetCustomDataContainer instead.")
 	TMap<int32, TMap<int32, TSharedPtr<FChaosVDQueryDataWrapper>>> RecordedSceneQueriesBySolverID;
 
 	UE_DEPRECATED(5.5, "RecordedSceneQueries is deprecated and will be removed in a future release, use RecordedSceneQueriesByQueryID instead.")
 	TMap<int32, TSharedPtr<FChaosVDQueryDataWrapper>> RecordedSceneQueries;
 
+	UE_DEPRECATED(5.6, "RecordedDebugDrawBoxesBySolverID is deprecated and will be removed in a future release, use GetCustomDataContainer instead.")
 	TMap<int32, TSharedPtr<FChaosVDQueryDataWrapper>> RecordedSceneQueriesByQueryID;
+
+	UE_DEPRECATED(5.6, "RecordedAABBTreesBySolverID is deprecated and will be removed in a future release, use GetCustomDataContainer instead.")
 	TMap<int32, TArray<TSharedPtr<FChaosVDAABBTreeDataWrapper>>> RecordedAABBTreesBySolverID;
 
+	UE_DEPRECATED(5.6, "RecordedDebugDrawBoxesBySolverID is deprecated and will be removed in a future release, use GetCustomDataContainer instead.")
 	TMap<int32,TArray<TSharedPtr<FChaosVDDebugDrawBoxDataWrapper>>> RecordedDebugDrawBoxesBySolverID;
+	UE_DEPRECATED(5.6, "RecordedDebugDrawLinesBySolverID is deprecated and will be removed in a future release, use GetCustomDataContainer instead.")
 	TMap<int32,TArray<TSharedPtr<FChaosVDDebugDrawLineDataWrapper>>> RecordedDebugDrawLinesBySolverID;
+	UE_DEPRECATED(5.6, "RecordedDebugDrawSpheresBySolverID is deprecated and will be removed in a future release, use GetCustomDataContainer instead.")
 	TMap<int32,TArray<TSharedPtr<FChaosVDDebugDrawSphereDataWrapper>>> RecordedDebugDrawSpheresBySolverID;
+	UE_DEPRECATED(5.6, "RecordedDebugDrawImplicitObjectsBySolverID is deprecated and will be removed in a future release, use GetCustomDataContainer instead.")
 	TMap<int32,TArray<TSharedPtr<FChaosVDDebugDrawImplicitObjectDataWrapper>>> RecordedDebugDrawImplicitObjectsBySolverID;
 
+	FChaosVDCustomFrameData& GetCustomDataHandler()
+	{
+		return CustomData;
+	}
+	
+	const FChaosVDCustomFrameData& GetCustomDataHandler() const
+	{
+		return CustomData;
+	}
+
 private:
+	FChaosVDCustomFrameData CustomData;
 	bool bIsDirty = false;
 };
+
+USTRUCT()
+struct FChaosVDGameFrameDataWrapper
+{
+	GENERATED_BODY()
+
+	TSharedPtr<FChaosVDGameFrameData> FrameData;
+};
+
+enum class EChaosVDRecordingAttributes : uint8
+{
+	None = 0,
+	/** Set if this recording is being populated from a live session */
+	Live = 1 << 0,
+	/** Set if this recording contains data from multiple recordings */
+	Merged = 1 << 1,
+};
+ENUM_CLASS_FLAGS(EChaosVDRecordingAttributes)
 
 /**
  * Struct that represents a recorded Physics simulation.
@@ -207,17 +411,26 @@ struct CHAOSVDDATA_API FChaosVDRecording
 	static constexpr int32 CommonTrackCount = 16;
 
 	/** Returns the current available recorded solvers number */
-	int32 GetAvailableSolversNumber_AssumesLocked() const { return RecordedFramesDataPerSolver.Num(); }
+	int32 GetAvailableSolversNumber_AssumesLocked() const
+	{
+		return RecordedFramesDataPerSolver.Num();
+	}
 	
 	/** Returns the current available Game Frames */
 	int32 GetAvailableGameFramesNumber() const;
 	int32 GetAvailableGameFramesNumber_AssumesLocked() const;
 
 	/** Returns a reference to the array holding all the available game frames */
-	const TArray<FChaosVDGameFrameData>& GetAvailableGameFrames_AssumesLocked() const { return GameFrames; }
+	const TArray<FChaosVDGameFrameData>& GetAvailableGameFrames_AssumesLocked() const
+	{
+		return GameFrames;
+	}
 
 	/** Returns a reference to the map containing the available solver data */
-	const TMap<int32, TArray<FChaosVDSolverFrameData>>& GetAvailableSolvers_AssumesLocked() const { return RecordedFramesDataPerSolver; }
+	const TMap<int32, TArray<FChaosVDSolverFrameData>>& GetAvailableSolvers_AssumesLocked() const
+	{
+		return RecordedFramesDataPerSolver;
+	}
 
 	/**
 	 * Returns the number of available frame data for the specified solver ID
@@ -232,8 +445,11 @@ struct CHAOSVDDATA_API FChaosVDRecording
 	 */
 	FName GetSolverFName(int32 SolverID);
 
-	UE_DEPRECATED(5.5, "Please use the GetSolverFName instead")
-	FString GetSolverName(int32 SolverID) { return TEXT(""); }
+	UE_DEPRECATED(5.6, "Please use the GetSolverFName instead")
+	FString GetSolverName(int32 SolverID)
+	{
+		return TEXT("");
+	}
 
 	/**
 	 * Returns the name of the specified solver id. Must be called from within a ReadLock
@@ -244,8 +460,11 @@ struct CHAOSVDDATA_API FChaosVDRecording
 	bool IsServerSolver_AssumesLocked(int32 SolverID);
 	bool IsServerSolver(int32 SolverID);
 
-	UE_DEPRECATED(5.5, "Please use the GetSolverFName_AssumedLocked instead")
-	FString GetSolverName_AssumedLocked(int32 SolverID) { return TEXT(""); }
+	UE_DEPRECATED(5.6, "Please use the GetSolverFName_AssumedLocked instead")
+	FString GetSolverName_AssumedLocked(int32 SolverID)
+	{
+		return TEXT("");
+	}
 
 	/**
 	 * Return a ptr to the existing solver frame data from the specified ID and Frame number
@@ -309,7 +528,10 @@ struct CHAOSVDDATA_API FChaosVDRecording
 	void AddGameFrameData(const FChaosVDGameFrameData& InFrameData);
 
 	/** Called each time new geometry data becomes available in the recording - Mainly when a new frame is added from the Trace analysis */
-	FChaosVDGeometryDataLoaded& OnGeometryDataLoaded() { return GeometryDataLoaded; };
+	FChaosVDGeometryDataLoaded& OnGeometryDataLoaded()
+	{
+		return GeometryDataLoaded;
+	}
 
 	/**
 	 * Searches for a recorded Game frame at the specified cycle 
@@ -334,6 +556,7 @@ struct CHAOSVDDATA_API FChaosVDRecording
 	 * @return Found Game frame number. INDEX_NONE if no frame is found for the specified cycle
 	 */
 	int32 GetLowestGameFrameNumberAtCycle(uint64 Cycle);
+	int32 GetLowestGameFrameNumberAtCycle_AssumesLocked(uint64 Cycle);
 
 	/**
 	 * Searches and returns the lowest game frame number at the specified cycle
@@ -360,7 +583,10 @@ struct CHAOSVDDATA_API FChaosVDRecording
 	void CollapseSolverFramesRange_AssumesLocked(int32 SolverID, int32 StartFrame, int32 EndFrame, FChaosVDSolverFrameData& OutCollapsedFrameData);
 
 	/** Returns a reference to the GeometryID-ImplicitObject map of this recording */
-	const TMap<uint32, Chaos::FConstImplicitObjectPtr>& GetGeometryMap() const { return ImplicitObjects; };
+	const TMap<uint32, Chaos::FConstImplicitObjectPtr>& GetGeometryMap() const
+	{
+		return ImplicitObjects;
+	}
 
 	UE_DEPRECATED(5.4, "Please use GetGeometryMap instead")
 	const TMap<uint32, TSharedPtr<const Chaos::FImplicitObject>>& GetGeometryDataMap() const
@@ -368,7 +594,7 @@ struct CHAOSVDDATA_API FChaosVDRecording
 		check(false);
 		static TMap<uint32, TSharedPtr<const Chaos::FImplicitObject>> DummyMap;
 		return DummyMap;
-	};
+	}
 
 	/** Adds a shared Implicit Object to the recording */
 	void AddImplicitObject(const uint32 ID, const Chaos::FImplicitObjectPtr& InImplicitObject);
@@ -379,32 +605,82 @@ struct CHAOSVDDATA_API FChaosVDRecording
 	/** Session name of the trace session used to re-build this recording */
 	FString SessionName;
 
-	FRWLock& GetRecordingDataLock() { return RecordingDataLock; }
+	FRWLock& GetRecordingDataLock()
+	{
+		return RecordingDataLock;
+	}
 
 	/** Returns true if this recording is being populated from a live session */
-	bool IsLive() const { return bIsLive; }
+	bool IsLive() const
+	{
+		return EnumHasAnyFlags(RecordingAttributes, EChaosVDRecordingAttributes::Live);
+	}
 
 	/** Sets if this recording is being populated from a live session */
-	void SetIsLive(bool bNewIsLive) { bIsLive = bNewIsLive; }
+	void SetIsLive(bool bNewIsLive)
+	{
+		if (bNewIsLive)
+		{
+			EnumAddFlags(RecordingAttributes, EChaosVDRecordingAttributes::Live);
+		}
+		else
+		{
+			EnumRemoveFlags(RecordingAttributes, EChaosVDRecordingAttributes::Live);
+		}	
+	}
 
-	/** Returns the name table instances used to de-duplicate strings serialization */
-	TSharedPtr<Chaos::VisualDebugger::FChaosVDSerializableNameTable> GetNameTableInstance() const { return NameTable; }
+	void AddAttributes(EChaosVDRecordingAttributes Attributes)
+	{
+		FWriteScopeLock WriteLock(RecordingDataLock);
+		EnumAddFlags(RecordingAttributes, Attributes);
+	}
 
-	/** Returns the FArchive header used to read the serialized binary data */
-	const Chaos::VisualDebugger::FChaosVDArchiveHeader& GetHeaderData() const { return HeaderData; }
-	
-	/** Sets the FArchive header used to read the serialized binary data */
-	void SetHeaderData(const Chaos::VisualDebugger::FChaosVDArchiveHeader& InNewHeader) { HeaderData = InNewHeader; }
+	void RemoveAttributes(EChaosVDRecordingAttributes Attributes)
+	{
+		FWriteScopeLock WriteLock(RecordingDataLock);
+		EnumAddFlags(RecordingAttributes, Attributes);
+	}
+
+	EChaosVDRecordingAttributes GetAttributes() const
+	{
+		FReadScopeLock ReadLock(RecordingDataLock);
+		return GetAttributes_AssumesLocked();
+	}
+
+	EChaosVDRecordingAttributes GetAttributes_AssumesLocked() const
+	{
+		return RecordingAttributes;
+	}
 
 	/** Returns true if this recording does not have any usable data */
 	bool IsEmpty() const;
 
 	/** Returns the last Platform Cycle on which this recording was updated (A new frame was added) */
-	uint64 GetLastUpdatedTimeAsCycle() { return LastUpdatedTimeAsCycle; }
+	uint64 GetLastUpdatedTimeAsCycle()
+	{
+		return LastUpdatedTimeAsCycle;
+	}
 
-	TSharedPtr<FChaosVDCollisionChannelsInfoContainer> GetCollisionChannelsInfoContainer(){ return CollisionChannelsInfoContainer; }
+	TSharedPtr<FChaosVDCollisionChannelsInfoContainer> GetCollisionChannelsInfoContainer()
+	{
+		return CollisionChannelsInfoContainer;
+	}
 	
 	void SetCollisionChannelsInfoContainer(const TSharedPtr<FChaosVDCollisionChannelsInfoContainer>& InCollisionChannelsInfo);
+
+	bool HasSolverID(int32 SolverID);
+	bool HasSolverID_AssumesLocked(int32 SolverID);
+
+	void ReserveSolverID(int32 SolverID);
+	void ReserveSolverID_AssumesLocked(int32 SolverID);
+
+	void CommitSolverID(int32 SolverID);
+	void CommitSolverID_AssumesLocked(int32 SolverID);
+
+	int32 GetAvailableTrackIDForRemapping()
+	{
+		return AvailableTrackIDForRemapping++;
+	}
 
 protected:
 
@@ -430,12 +706,9 @@ protected:
 	/** Id to Ptr map of all shared geometry data required to visualize */
 	TMap<uint32, Chaos::FConstImplicitObjectPtr> ImplicitObjects;
 
-	TSharedPtr<Chaos::VisualDebugger::FChaosVDSerializableNameTable> NameTable;
-
 	mutable FRWLock RecordingDataLock;
 
-	/** True if this recording is being populated from a live session */
-	bool bIsLive = false;
+	EChaosVDRecordingAttributes RecordingAttributes = EChaosVDRecordingAttributes::None; 
 
 	/** Last Platform Cycle on which this recording was updated */
 	std::atomic<uint64> LastUpdatedTimeAsCycle;
@@ -443,13 +716,45 @@ protected:
 	/** Map that temporary holds generated particle data during the key frame generation process, keeping its memory allocation between generated frames*/
 	TMap<int32, TSharedPtr<FChaosVDParticleDataWrapper>> ParticlesOnCurrentGeneratedKeyframe;
 
-	Chaos::VisualDebugger::FChaosVDArchiveHeader HeaderData;
-
 	TSharedPtr<FChaosVDCollisionChannelsInfoContainer> CollisionChannelsInfoContainer;
+
+	TSet<int32> ReservedSolverIDs;
+	TSet<int32> SolverIDs;
+
+	std::atomic<int32> AvailableTrackIDForRemapping = 1;
 
 	friend class FChaosVDTraceProvider;
 	friend class FChaosVDTraceImplicitObjectProcessor;
 };
+
+template <typename DataType>
+TSharedPtr<DataType> FChaosVDCustomFrameData::GetData() const
+{
+	if (const FChaosVDCustomUserDataHandle* FoundDataHandle = CustomDataHandlesByType.Find(DataType::StaticStruct()->GetFName()))
+	{
+		return FoundDataHandle->GetDataAsShared<DataType>();
+	}
+
+	return nullptr;
+}
+
+template <typename DataType>
+TSharedPtr<DataType> FChaosVDCustomFrameData::GetOrAddDefaultData()
+{
+	TSharedPtr<DataType> DataSharedPtr = GetData<DataType>();
+	if (!DataSharedPtr)
+	{
+		TSharedPtr<DataType> CustomData = nullptr;
+
+		CustomData = MakeShared<DataType>();
+
+		AddData(FChaosVDCustomUserDataHandle::MakeHandle<DataType>(CustomData.ToSharedRef()));
+
+		return CustomData;
+	}
+
+	return DataSharedPtr;
+}
 
 template <typename TAllocator>
 void FChaosVDRecording::GetAvailableSolverIDsAtGameFrameNumber(int32 FrameNumber, TArray<int32, TAllocator>& OutSolversID)
@@ -498,6 +803,6 @@ void FChaosVDRecording::GetAvailableSolverIDsAtGameFrame_AssumesLocked(const FCh
 			{
 				OutSolversID.Add(SolverFramesWithIDPair.Key);
 			}
-		}	
+		}
 	}
 }

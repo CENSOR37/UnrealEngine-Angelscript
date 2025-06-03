@@ -49,16 +49,16 @@ namespace GraphNodeDocumentationDefs
 	static const FSlateRect HitTestBorderSize( 10, 10, 8, 14 );
 
 	/** Minimum size for node */
-	static const FVector2D MinNodeSize( 200.0f, 10.0f );
+	static const FVector2f MinNodeSize( 200.0f, 10.0f );
 
 	/** Maximum size for node */
-	static const FVector2D MaximumNodeSize( 4000.0f, 10.0f );
+	static const FVector2f MaximumNodeSize( 4000.0f, 10.0f );
 
 	/** Default documentation content size */
-	static const FVector2D DefaultContentSize( 600.0f, 400.0f );
+	static const FVector2f DefaultContentSize( 600.0f, 400.0f );
 
 	/** Placeholder documentation content size */
-	static const FVector2D PlaceholderContentSize( 380.0f, 45.0f );
+	static const FVector2f PlaceholderContentSize( 380.0f, 45.0f );
 
 	/** Default content border */
 	static const FMargin DefaultContentBorder( 4.0f, 2.0f, 4.0f, 10.0f );
@@ -80,8 +80,7 @@ void SGraphNodeDocumentation::Construct( const FArguments& InArgs, UEdGraphNode*
 		ZoomCurve = SpawnAnim.AddCurve( 0, 0.1f );
 		FadeCurve = SpawnAnim.AddCurve( 0.15f, 0.15f );
 	}
-	UserSize.X = InNode->NodeWidth;
-	UserSize.Y = InNode->NodeHeight;
+	UserSize = InNode->GetSize();
 	bUserIsDragging = false;
 	UpdateGraphNode();
 }
@@ -256,11 +255,10 @@ TSharedPtr<SWidget> SGraphNodeDocumentation::CreateDocumentationPage()
 			UserSize = GraphNodeDocumentationDefs::MaximumNodeSize;
 			ContentWidget->SlatePrepass();
 			DocumentationSize = ContentWidget->GetDesiredSize();
-			if( GraphNode->NodeWidth != 0.f && GraphNode->NodeHeight != 0.f )
+			if( GraphNode->NodeWidth != 0 && GraphNode->NodeHeight != 0 )
 			{
 				// restore node size
-				UserSize.X = GraphNode->NodeWidth;
-				UserSize.Y = GraphNode->NodeHeight;
+				UserSize = GraphNode->GetSize();
 			}
 			else
 			{
@@ -327,14 +325,14 @@ FVector2D SGraphNodeDocumentation::ComputeDesiredSize( float ) const
 	return FVector2D( UserSize.X, UserSize.Y + GetTitleBarHeight() );
 }
 
-FVector2D SGraphNodeDocumentation::GetNodeMinimumSize() const
+FVector2f SGraphNodeDocumentation::GetNodeMinimumSize2f() const
 {
 	return GraphNodeDocumentationDefs::MinNodeSize;
 }
 
-FVector2D SGraphNodeDocumentation::GetNodeMaximumSize() const
+FVector2f SGraphNodeDocumentation::GetNodeMaximumSize2f() const
 {
-	return FVector2D( DocumentationSize.X, ContentWidget->GetDesiredSize().Y );
+	return FVector2f( DocumentationSize.X, ContentWidget->GetDesiredSize().Y );
 }
 
 FReply SGraphNodeDocumentation::OnMouseWheel( const FGeometry& MyGeometry, const FPointerEvent& MouseEvent )
@@ -362,7 +360,7 @@ void SGraphNodeDocumentation::Tick( const FGeometry& AllottedGeometry, const dou
 	if( !bUserIsDragging )
 	{
 		ChildWidgetVisibility = EVisibility::HitTestInvisible;
-		FVector2D LocalMouseCoordinates = AllottedGeometry.AbsoluteToLocal( FSlateApplication::Get().GetCursorPos() );
+		FVector2f LocalMouseCoordinates = AllottedGeometry.AbsoluteToLocal( FSlateApplication::Get().GetCursorPos() );
 
 		EResizableWindowZone CurrMouseZone = FindMouseZone( LocalMouseCoordinates );
 		
@@ -371,12 +369,12 @@ void SGraphNodeDocumentation::Tick( const FGeometry& AllottedGeometry, const dou
 			ChildWidgetVisibility = EVisibility::Visible;
 		}
 	}
-	// Check Cached Links to determine if we need to update the documention link/excerpt
+	// Check Cached Links to determine if we need to update the documentation link/excerpt
 	if( CachedDocumentationLink != GraphNode->GetDocumentationLink() ||
 		CachedDocumentationExcerpt != GraphNode->GetDocumentationExcerptName())
 	{
-		GraphNode->NodeWidth = 0.f;
-		GraphNode->NodeHeight = 0.f;
+		GraphNode->NodeWidth = 0;
+		GraphNode->NodeHeight = 0;
 		UpdateGraphNode();
 	}
 }

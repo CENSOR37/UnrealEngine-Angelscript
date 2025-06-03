@@ -11,7 +11,6 @@
 #include "LumenMeshCards.h"
 #include "LumenRadianceCache.h"
 #include "DynamicMeshBuilder.h"
-#include "ShaderPrintParameters.h"
 #include "LumenScreenProbeGather.h"
 #include "DistanceFieldAtlas.h"
 #include "LumenSurfaceCacheFeedback.h"
@@ -48,7 +47,10 @@ FAutoConsoleVariableRef CVarLumenVisualize(
 	TEXT("18 - Indirect lighting updates\n")
 	TEXT("19 - Last used pages\n")
 	TEXT("20 - Last used high res pages\n")
-	TEXT("21 - Card tile shadow downsample factor"),
+	TEXT("21 - Card tile shadow downsample factor\n")
+	TEXT("22 - Card sharing ID\n")
+	TEXT("23 - ScreenProbeGather fast update mode amount\n")
+	TEXT("24 - ScreenProbeGather number of frames accumulated"),
 	ECVF_RenderThreadSafe
 );
 
@@ -59,6 +61,13 @@ static TAutoConsoleVariable<int> CVarLumenVisualizeCullingMode(
 	TEXT("0 - none\n")
 	TEXT("1 - cull back facing triangles\n")
 	TEXT("2 - cull front facing triangles"),
+	ECVF_RenderThreadSafe
+);
+
+static TAutoConsoleVariable<bool> CVarLumenVisualizeToneMap(
+	TEXT("r.Lumen.Visualize.ToneMap"),
+	true,
+	TEXT("Whether to apply tone mapping to Lumen visualization."),
 	ECVF_RenderThreadSafe
 );
 
@@ -104,9 +113,9 @@ FAutoConsoleVariableRef CVarVisualizeLumenSceneHiResSurface(
 
 static TAutoConsoleVariable<int32> CVarVisualizeLumenSceneSurfaceCacheFeedback(
 	TEXT("r.Lumen.Visualize.SurfaceCacheFeedback"),
-	1,
+	0,
 	TEXT("Whether visualization should write surface cache feedback requests into the feedback buffer."),
-	ECVF_Scalability | ECVF_RenderThreadSafe
+	ECVF_RenderThreadSafe
 );
 
 int32 GVisualizeLumenSceneTraceRadianceCache = 0;
@@ -303,11 +312,13 @@ class FVisualizeLumenSceneCS : public FGlobalShader
 	SHADER_USE_PARAMETER_STRUCT(FVisualizeLumenSceneCS, FGlobalShader)
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+		SHADER_PARAMETER_STRUCT_INCLUDE(FSceneTextureParameters, SceneTextureParameters)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FSceneTextureShaderParameters, SceneTextures)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FLumenCardTracingParameters, TracingParameters)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FLumenMeshSDFGridParameters, MeshSDFGridParameters)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FLumenVisualizeSceneSoftwareRayTracingParameters, VisualizeParameters)
 		SHADER_PARAMETER_STRUCT_INCLUDE(LumenRadianceCache::FRadianceCacheInterpolationParameters, RadianceCacheParameters)
+		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSubstrateGlobalUniformParameters, Substrate)
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D, RWSceneColor)
 	END_SHADER_PARAMETER_STRUCT()
 
@@ -383,7 +394,6 @@ class FVisualizeLumenSceneCursorDataCS : public FGlobalShader
 		SHADER_PARAMETER_STRUCT_INCLUDE(FLumenCardTracingParameters, TracingParameters)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FLumenVisualizeSceneSoftwareRayTracingParameters, VisualizeParameters)
 		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, DebugData)
-		SHADER_PARAMETER_STRUCT_INCLUDE(ShaderPrint::FShaderParameters, ShaderPrintUniformBuffer)
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D, RWSceneColor)
 	END_SHADER_PARAMETER_STRUCT()
 	using FPermutationDomain = TShaderPermutationDomain<>;
@@ -422,6 +432,34 @@ public:
 };
 
 IMPLEMENT_GLOBAL_SHADER(FVisualizeLumenSceneCursorDataCS, "/Engine/Private/Lumen/LumenVisualize.usf", "VisualizeCursorDataCS", SF_Compute);
+
+class FVisualizeBitFieldFloatTexturePS : public FGlobalShader
+{
+	DECLARE_GLOBAL_SHADER(FVisualizeBitFieldFloatTexturePS)
+	SHADER_USE_PARAMETER_STRUCT(FVisualizeBitFieldFloatTexturePS, FGlobalShader)
+
+	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
+		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, SceneColorTexture)
+		SHADER_PARAMETER_RDG_TEXTURE_SRV(Texture2D, InputTexture)
+		SHADER_PARAMETER(FVector2f, ToIntMulAdd)
+		SHADER_PARAMETER(FVector2f, PreOutputMulAdd)
+		SHADER_PARAMETER(FUintVector2, BitMaskShift)
+		RENDER_TARGET_BINDING_SLOTS()
+	END_SHADER_PARAMETER_STRUCT()
+
+	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+	{
+		return DoesPlatformSupportLumenGI(Parameters.Platform);
+	}
+
+	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
+	{
+		FGlobalShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
+	}
+};
+
+IMPLEMENT_GLOBAL_SHADER(FVisualizeBitFieldFloatTexturePS, "/Engine/Private/Lumen/LumenVisualize.usf", "VisualizeBitFieldFloatTexturePS", SF_Pixel);
 
 class FVisualizeTracesVS : public FGlobalShader
 {
@@ -532,11 +570,21 @@ namespace LumenVisualize
 {
 	FTonemappingParameters GetTonemappingParameters(
 		FRDGBuilder& GraphBuilder,
+		const FEngineShowFlags& ShowFlags,
 		FRDGTextureRef ColorGradingTexture,
 		FRDGBufferRef EyeAdaptationBuffer)
 	{
 		FTonemappingParameters TonemappingParameters;
-		TonemappingParameters.Tonemap = (EyeAdaptationBuffer != nullptr && ColorGradingTexture != nullptr) ? 1 : 0;
+
+		TonemappingParameters.Tonemap = 0;
+		if (EyeAdaptationBuffer != nullptr 
+			&& ColorGradingTexture != nullptr 
+			&& ShowFlags.Tonemapper != 0
+			&& CVarLumenVisualizeToneMap.GetValueOnRenderThread())
+		{
+			TonemappingParameters.Tonemap = 1;
+		}
+
 		TonemappingParameters.ColorGradingLUT = ColorGradingTexture;
 		TonemappingParameters.ColorGradingLUTSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
 		TonemappingParameters.EyeAdaptationBuffer = GraphBuilder.CreateSRV(EyeAdaptationBuffer);
@@ -581,7 +629,7 @@ void RenderVisualizeTraces(
 
 		FVisualizeTracesCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FVisualizeTracesCS::FParameters>();
 		PassParameters->View = View.ViewUniformBuffer;
-		PassParameters->TonemappingParameters = LumenVisualize::GetTonemappingParameters(GraphBuilder, ColorGradingTexture, EyeAdaptationBuffer);
+		PassParameters->TonemappingParameters = LumenVisualize::GetTonemappingParameters(GraphBuilder, View.Family->EngineShowFlags, ColorGradingTexture, EyeAdaptationBuffer);
 		PassParameters->VisualizeTracesData = GraphBuilder.CreateSRV(FRDGBufferSRVDesc(VisualizeTracesData, PF_A32B32G32R32F));
 		PassParameters->NumTracesToVisualize = NumTraces;
 		ShaderPrint::SetParameters(GraphBuilder, View.ShaderPrintData, PassParameters->ShaderPrintUniformBuffer);
@@ -714,16 +762,55 @@ void SetupVisualizeParameters(
 		MaxRefractionBounces = LumenReflections::GetMaxRefractionBounces(View);
 	}
 
+	FRDGBufferRef MeshCardsIndexToCardSharingIdBuffer = GSystemTextures.GetDefaultBuffer<uint32>(GraphBuilder);
+	if (VisualizeMode == VISUALIZE_MODE_CARD_SHARING_ID)
+	{
+		const FScene* Scene = (const FScene*)View.Family->Scene;
+		const FLumenSceneData& LumenSceneData = *Scene->GetLumenSceneData(*View.Family->Views[0]);
+		const uint32 NumMeshCards = LumenSceneData.MeshCards.Num();
+
+		if (NumMeshCards > 0u)
+		{
+			FRDGUploadData<uint32> UploadData(GraphBuilder, NumMeshCards);
+
+			for (uint32 Index = 0; Index < NumMeshCards; ++Index)
+			{
+				uint32 CardSharingId = UINT32_MAX;
+				if (LumenSceneData.MeshCards.IsAllocated(Index))
+				{
+					const int32 PrimitiveGroupIndex = LumenSceneData.MeshCards[Index].PrimitiveGroupIndex;
+					const FLumenPrimitiveGroup& PrimitiveGroup = LumenSceneData.PrimitiveGroups[PrimitiveGroupIndex];
+					CardSharingId = PrimitiveGroup.CustomId;
+				}
+				
+				UploadData[Index] = CardSharingId;
+			}
+
+			const uint32 NumBufferElements = FMath::RoundUpToPowerOfTwo(NumMeshCards);
+
+			MeshCardsIndexToCardSharingIdBuffer = CreateUploadBuffer(
+				GraphBuilder,
+				TEXT("Lumen.Visualize.MeshCardsIndexToCardSharingIdBuffer"),
+				sizeof(uint32),
+				NumBufferElements,
+				UploadData);
+		}
+	}
+
 	// FLumenVisualizeSceneParameters
 	{
 		LumenVisualize::FSceneParameters& CommonParameters = VisualizeParameters.CommonParameters;
 
-		CommonParameters.TonemappingParameters = LumenVisualize::GetTonemappingParameters(GraphBuilder, ColorGradingTexture, EyeAdaptationBuffer);
+		ShaderPrint::SetEnabled(true);
+		ShaderPrint::SetParameters(GraphBuilder, View.ShaderPrintData, CommonParameters.ShaderPrintUniformBuffer);
+
+		CommonParameters.TonemappingParameters = LumenVisualize::GetTonemappingParameters(GraphBuilder, View.Family->EngineShowFlags, ColorGradingTexture, EyeAdaptationBuffer);
 		CommonParameters.VisualizeHiResSurface = GVisualizeLumenSceneHiResSurface ? 1 : 0;
 		CommonParameters.VisualizeMode = VisualizeMode;
 		CommonParameters.VisualizeCullingMode = CVarLumenVisualizeCullingMode.GetValueOnRenderThread();
 		CommonParameters.MaxReflectionBounces = MaxReflectionBounces;
 		CommonParameters.MaxRefractionBounces = MaxRefractionBounces;
+		CommonParameters.MeshCardsIndexToCardSharingIdBuffer = GraphBuilder.CreateSRV(MeshCardsIndexToCardSharingIdBuffer, PF_R32_UINT);
 
 		LumenReflections::SetupCompositeParameters(View, CommonParameters.ReflectionsCompositeParameters);
 		CommonParameters.PreIntegratedGF = GSystemTextures.PreintegratedGF->GetRHI();
@@ -880,9 +967,11 @@ void VisualizeLumenScene(
 			FVisualizeLumenSceneCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FVisualizeLumenSceneCS::FParameters>();
 			PassParameters->RWSceneColor = SceneColorUAV;
 			PassParameters->SceneTextures = SceneTextures;
+			PassParameters->SceneTextureParameters = GetSceneTextureParameters(GraphBuilder, View);
 			PassParameters->MeshSDFGridParameters = MeshSDFGridParameters;
 			PassParameters->VisualizeParameters = VisualizeParameters;
 			LumenRadianceCache::GetInterpolationParameters(View, GraphBuilder, RadianceCacheState, RadianceCacheInputs, PassParameters->RadianceCacheParameters);
+			PassParameters->Substrate = Substrate::BindSubstrateGlobalUniformParameters(View);
 			PassParameters->TracingParameters = TracingParameters;
 
 			FVisualizeLumenSceneCS::FPermutationDomain PermutationVector;
@@ -908,15 +997,12 @@ void VisualizeLumenScene(
 
 	if (FrameTemporaries.DebugData != nullptr)
 	{
-		ShaderPrint::SetEnabled(true);
-
 		FVisualizeLumenSceneCursorDataCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FVisualizeLumenSceneCursorDataCS::FParameters>();
 		PassParameters->DebugData = FrameTemporaries.DebugData;
 		PassParameters->RWSceneColor = SceneColorUAV;
 		PassParameters->SceneTextures = SceneTextures;
 		PassParameters->VisualizeParameters = VisualizeParameters;
 		PassParameters->TracingParameters = TracingParameters;
-		ShaderPrint::SetParameters(GraphBuilder, View.ShaderPrintData, PassParameters->ShaderPrintUniformBuffer);
 
 		FVisualizeLumenSceneCursorDataCS::FPermutationDomain PermutationVector;
 		auto ComputeShader = View.ShaderMap->GetShader<FVisualizeLumenSceneCursorDataCS>(PermutationVector);
@@ -1081,6 +1167,37 @@ FScreenPassTexture AddVisualizeLumenScenePass(FRDGBuilder& GraphBuilder, const F
 						}
 					});
 			}
+			else if (VisualizeMode == VISUALIZE_MODE_SCREENPROBEGATHER_FAST_UPDATE_MODE_AMOUNT || VisualizeMode == VISUALIZE_MODE_SCREENPROBEGATHER_NUM_FRAMES_ACCUMULATED)
+			{
+				FRDGTextureRef InputTexture = FrameTemporaries.NewHistoryFastUpdateMode_NumFramesAccumulated.GetRenderTarget();
+				FIntRect InputViewRect = View.ViewRect;
+				if (!InputTexture)
+				{
+					InputTexture = GSystemTextures.GetBlackArrayDummy(GraphBuilder);
+					InputViewRect = FIntRect(0, 0, 1, 1);
+				}
+				FScreenPassTexture Input(InputTexture, InputViewRect);
+
+				FVisualizeBitFieldFloatTexturePS::FParameters* PassParameters = GraphBuilder.AllocParameters<FVisualizeBitFieldFloatTexturePS::FParameters>();
+				PassParameters->View = View.ViewUniformBuffer;
+				PassParameters->SceneColorTexture = Inputs.SceneColor.Texture;
+				PassParameters->InputTexture = GraphBuilder.CreateSRV(FRDGTextureSRVDesc::CreateForSlice(InputTexture, 0));
+				PassParameters->ToIntMulAdd = FVector2f(255.0f, 0.0f);
+				PassParameters->PreOutputMulAdd = FVector2f(1.0f / 15.0f, 0.0f);
+				PassParameters->BitMaskShift = VisualizeMode == VISUALIZE_MODE_SCREENPROBEGATHER_FAST_UPDATE_MODE_AMOUNT ? FUintVector2(0xf0, 4) : FUintVector2(0x0f, 0);
+				PassParameters->RenderTargets[0] = FRenderTargetBinding(Output.Texture, ERenderTargetLoadAction::ENoAction);
+
+				auto PixelShader = View.ShaderMap->GetShader<FVisualizeBitFieldFloatTexturePS>();
+
+				AddDrawScreenPass(
+					GraphBuilder,
+					RDG_EVENT_NAME("LumenVisualizeScreenProbeGather%s"),
+					FScreenPassViewInfo(),
+					FScreenPassTextureViewport(Output),
+					FScreenPassTextureViewport(Input),
+					PixelShader,
+					PassParameters);
+			}
 			else
 			{
 				VisualizeLumenScene(Scene, GraphBuilder, ViewFamily.EngineShowFlags, View, FrameTemporaries, Output, Inputs.ColorGradingTexture, Inputs.EyeAdaptationBuffer, Inputs.SceneTextures, VisualizeMode, /*VisualizeTileIndex*/ -1, DiffuseIndirectMethod);
@@ -1122,7 +1239,6 @@ FScreenPassTexture AddVisualizeLumenScenePass(FRDGBuilder& GraphBuilder, const F
 		PassParameters->SceneTextures = Inputs.SceneTextures;
 		PassParameters->VisualizeParameters = VisualizeParameters;
 		PassParameters->TracingParameters = TracingParameters;
-		ShaderPrint::SetParameters(GraphBuilder, View.ShaderPrintData, PassParameters->ShaderPrintUniformBuffer);
 
 		FVisualizeLumenSceneCursorDataCS::FPermutationDomain PermutationVector;
 		auto ComputeShader = View.ShaderMap->GetShader<FVisualizeLumenSceneCursorDataCS>(PermutationVector);
@@ -1272,21 +1388,24 @@ void VisualizeRayTracingGroups(const FViewInfo& View, const FLumenSceneData& Lum
 	
 	for (const FLumenPrimitiveGroup& PrimitiveGroup : LumenSceneData.PrimitiveGroups)
 	{
-		if ((GVisualizeLumenRayTracingGroups != 2 || !PrimitiveGroup.HasMergedInstances())
-			&& PrimitiveGroup.HasMergedPrimitives()
-			&& PrimitiveGroup.WorldSpaceBoundingBox.ComputeSquaredDistanceToPoint((FVector3f)View.ViewMatrices.GetViewOrigin()) < GVisualizeLumenCardPlacementDistance * GVisualizeLumenCardPlacementDistance
-			&& ViewFrustum.IntersectBox((FVector)PrimitiveGroup.WorldSpaceBoundingBox.GetCenter(), (FVector)PrimitiveGroup.WorldSpaceBoundingBox.GetExtent()))
+		if ((GVisualizeLumenRayTracingGroups != 2 || !PrimitiveGroup.HasMergedInstances()) && PrimitiveGroup.HasMergedPrimitives())
 		{
-			const uint32 GroupIdHash = GetTypeHash(PrimitiveGroup.RayTracingGroupMapElementId.GetIndex());
-			const uint8 DepthPriority = SDPG_World;
-			const uint8 Hue = GroupIdHash & 0xFF;
-			const uint8 Saturation = 0xFF;
-			const uint8 Value = 0xFF;
+			const FRenderBounds& WorldSpaceBoundingBox = LumenSceneData.GetPrimitiveGroupCullingInfo(PrimitiveGroup).WorldSpaceBoundingBox;
 
-			FLinearColor GroupColor = FLinearColor::MakeFromHSV8(Hue, Saturation, Value);
-			GroupColor.A = 1.0f;
+			if (WorldSpaceBoundingBox.ComputeSquaredDistanceToPoint((FVector3f)View.ViewMatrices.GetViewOrigin()) < GVisualizeLumenCardPlacementDistance * GVisualizeLumenCardPlacementDistance
+				&& ViewFrustum.IntersectBox((FVector)WorldSpaceBoundingBox.GetCenter(), (FVector)WorldSpaceBoundingBox.GetExtent()))
+			{
+				const uint32 GroupIdHash = GetTypeHash(PrimitiveGroup.RayTracingGroupMapElementId.GetIndex());
+				const uint8 DepthPriority = SDPG_World;
+				const uint8 Hue = GroupIdHash & 0xFF;
+				const uint8 Saturation = 0xFF;
+				const uint8 Value = 0xFF;
 
-			DrawPrimitiveBounds(PrimitiveGroup, GroupColor, ViewPDI);
+				FLinearColor GroupColor = FLinearColor::MakeFromHSV8(Hue, Saturation, Value);
+				GroupColor.A = 1.0f;
+
+				DrawPrimitiveBounds(PrimitiveGroup, GroupColor, ViewPDI);
+			}
 		}
 	}
 }
@@ -1324,9 +1443,15 @@ void VisualizeCardPlacement(FSceneRenderingBulkObjectAllocator& Allocator, const
 			break;
 		}
 
-		if (bVisible
-			&& PrimitiveGroup.WorldSpaceBoundingBox.ComputeSquaredDistanceToPoint((FVector3f)View.ViewMatrices.GetViewOrigin()) < GVisualizeLumenCardPlacementDistance * GVisualizeLumenCardPlacementDistance
-			&& ViewFrustum.IntersectBox((FVector)PrimitiveGroup.WorldSpaceBoundingBox.GetCenter(), (FVector)PrimitiveGroup.WorldSpaceBoundingBox.GetExtent()))
+		if (!bVisible)
+		{
+			continue;
+		}
+
+		const FRenderBounds& WorldSpaceBoundingBox = LumenSceneData.GetPrimitiveGroupCullingInfo(PrimitiveGroup).WorldSpaceBoundingBox;
+
+		if (WorldSpaceBoundingBox.ComputeSquaredDistanceToPoint((FVector3f)View.ViewMatrices.GetViewOrigin()) < GVisualizeLumenCardPlacementDistance * GVisualizeLumenCardPlacementDistance
+			&& ViewFrustum.IntersectBox((FVector)WorldSpaceBoundingBox.GetCenter(), (FVector)WorldSpaceBoundingBox.GetExtent()))
 		{
 			const FLumenMeshCards& MeshCardsEntry = LumenSceneData.MeshCards[PrimitiveGroup.MeshCardsIndex];
 
@@ -1412,8 +1537,10 @@ void VisualizeCardGeneration(FSceneRenderingBulkObjectAllocator& Allocator, cons
 
 	for (const FLumenPrimitiveGroup& PrimitiveGroup : LumenSceneData.PrimitiveGroups)
 	{
-		if (PrimitiveGroup.WorldSpaceBoundingBox.ComputeSquaredDistanceToPoint((FVector3f)View.ViewMatrices.GetViewOrigin()) < GVisualizeLumenCardPlacementDistance * GVisualizeLumenCardPlacementDistance
-			&& ViewFrustum.IntersectBox((FVector)PrimitiveGroup.WorldSpaceBoundingBox.GetCenter(), (FVector)PrimitiveGroup.WorldSpaceBoundingBox.GetExtent()))
+		const FRenderBounds& WorldSpaceBoundingBox = LumenSceneData.GetPrimitiveGroupCullingInfo(PrimitiveGroup).WorldSpaceBoundingBox;
+
+		if (WorldSpaceBoundingBox.ComputeSquaredDistanceToPoint((FVector3f)View.ViewMatrices.GetViewOrigin()) < GVisualizeLumenCardPlacementDistance * GVisualizeLumenCardPlacementDistance
+			&& ViewFrustum.IntersectBox((FVector)WorldSpaceBoundingBox.GetCenter(), (FVector)WorldSpaceBoundingBox.GetExtent()))
 		{
 			for (const FPrimitiveSceneInfo* PrimitiveSceneInfo : PrimitiveGroup.Primitives)
 			{

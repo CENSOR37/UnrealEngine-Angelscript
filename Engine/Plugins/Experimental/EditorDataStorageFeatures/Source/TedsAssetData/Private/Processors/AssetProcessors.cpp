@@ -14,15 +14,18 @@
 #include "Elements/Interfaces/TypedElementQueryStorageInterfaces.h"
 #include "Experimental/ContentBrowserExtensionUtils.h"
 #include "TedsAssetDataColumns.h"
-#include "Elements/Columns/TypedElementAlertColumns.h"
 #include "Elements/Columns/TypedElementMiscColumns.h"
-#include "Elements/Framework/TypedElementIndexHasher.h"
 #include "String/LexFromString.h"
+#include "TedsAlerts.h"
 
 #define LOCTEXT_NAMESPACE "UTedsAssetDataFactory"
 
 namespace UE::TedsAssetDataFactory::Private
 {
+	TAutoConsoleVariable<bool> CVarTedsAssetDataFactory(TEXT("TEDS.TedsAssetDataFactory"),
+		false,
+		TEXT("When true this will enable some experimental features that are not optimized to work at scale yet. Note: The value need to be set a boot time to see the effect of this cvar."));
+
 	// @return true if any of the texture dimensions are not a power of 2
 	bool IsTextureNonSquare(FStringView Dimensions)
 	{
@@ -30,7 +33,7 @@ namespace UE::TedsAssetDataFactory::Private
 
 		// Extract the X Dimension first (everything to the left of the first x)
 		int32 FirstXPos;
-		if(!Dimensions.FindChar('x', FirstXPos))
+		if (!Dimensions.FindChar('x', FirstXPos))
 		{
 			return false; // Failsafe, in case the dimension isn't in the correct format somehow.
 		}
@@ -42,7 +45,7 @@ namespace UE::TedsAssetDataFactory::Private
 		LexFromString(X, XDimension);
 
 		// If it isn't a power of 2, early out since we already know this is a non square without needing to check the rest
-		if(!FMath::IsPowerOfTwo(X))
+		if (!FMath::IsPowerOfTwo(X))
 		{
 			return true;
 		}
@@ -52,7 +55,7 @@ namespace UE::TedsAssetDataFactory::Private
 		int32 SecondXPos;
 
 		// If we find another x, this is a 3D texture
-		if(YDimension.FindChar('x', SecondXPos))
+		if (YDimension.FindChar('x', SecondXPos))
 		{
 			// Extract out the Z Dimension first, which is everything to the right of the second X. And then convert it to an int
 			FStringView ZDimension = YDimension.RightChop(SecondXPos + 1);
@@ -60,7 +63,7 @@ namespace UE::TedsAssetDataFactory::Private
 			LexFromString(Z, ZDimension);
 
 			// Early out if the Z Dimension is not a power of 2 so we don't need to check Y Dimension
-			if(!FMath::IsPowerOfTwo(Z))
+			if (!FMath::IsPowerOfTwo(Z))
 			{
 				return true;
 			}
@@ -73,7 +76,7 @@ namespace UE::TedsAssetDataFactory::Private
 		int32 Y;
 		LexFromString(Y, YDimension);
 
-		if(!FMath::IsPowerOfTwo(Y))
+		if (!FMath::IsPowerOfTwo(Y))
 		{
 			return true;
 		}
@@ -84,9 +87,16 @@ namespace UE::TedsAssetDataFactory::Private
 	}
 }
 
-void UTedsAssetDataFactory::RegisterQueries(IEditorDataStorageProvider& DataStorage)
+void UTedsAssetDataFactory::RegisterQueries(UE::Editor::DataStorage::ICoreProvider& DataStorage)
 {
+	using namespace UE::Editor::DataStorage;
+	using namespace UE::Editor::DataStorage::Columns;
 	using namespace UE::Editor::DataStorage::Queries;
+
+	if (!UE::TedsAssetDataFactory::Private::CVarTedsAssetDataFactory.GetValueOnGameThread())
+	{
+		return;
+	}
 
 	DataStorage.RegisterQuery(
 		Select(
@@ -110,6 +120,17 @@ void UTedsAssetDataFactory::RegisterQueries(IEditorDataStorageProvider& DataStor
 			.All<FFolderTag, FUpdatedPathTag, FVirtualPathColumn_Experimental>()
 		.Compile()
 		);
+	
+	struct FSetFolderColorCommand
+	{
+		void operator()()
+		{
+			
+			UE::Editor::ContentBrowser::ExtensionUtils::SetFolderColor(FolderPath, NewFolderColor);
+		}
+		FName FolderPath;
+		FLinearColor NewFolderColor;;
+	};
 
 	DataStorage.RegisterQuery(
 		Select(
@@ -122,7 +143,18 @@ void UTedsAssetDataFactory::RegisterQueries(IEditorDataStorageProvider& DataStor
 
 				for (int32 Index = 0; Index < NumOfRowToProcess; ++Index)
 				{
-					UE::Editor::ContentBrowser::ExtensionUtils::SetFolderColor(PathColumn[Index].Path, ColorColumn[Index].Color.GetSpecifiedColor());
+					FSlateColor FolderColor = ColorColumn[Index].Color.GetSpecifiedColor();
+
+					if (FolderColor.IsColorSpecified())
+					{
+						// Defer the add because it will fire a CB delegate that UTedsAssetDataFactory::OnSetFolderColor registers to and ends up
+						// accessing the data storage in the middle of a processor callback which is not allowed
+						Context.PushCommand(FSetFolderColorCommand
+						{
+							.FolderPath = PathColumn[Index].Path,
+							.NewFolderColor = ColorColumn[Index].Color.GetSpecifiedColor()
+						});
+					}
 				}
 			}
 		)
@@ -138,6 +170,7 @@ void UTedsAssetDataFactory::RegisterQueries(IEditorDataStorageProvider& DataStor
 			[](IQueryContext& Context, const RowHandle* Rows)
 			{
 				const int32 NumRows = Context.GetRowCount();
+				static const FName AlertName = "NonSquareTextureAlert";
 
 				TConstArrayView<FItemStringAttributeColumn_Experimental> ColumnView = MakeConstArrayView(
 								Context.GetColumn<FItemStringAttributeColumn_Experimental>("Dimensions"),
@@ -145,16 +178,15 @@ void UTedsAssetDataFactory::RegisterQueries(IEditorDataStorageProvider& DataStor
 				
 				for (int32 Index = 0; Index < NumRows; ++Index)
 				{
-					if(UE::TedsAssetDataFactory::Private::IsTextureNonSquare(ColumnView[Index].Value))
+					if (UE::TedsAssetDataFactory::Private::IsTextureNonSquare(ColumnView[Index].Value))
 					{
-						FTypedElementAlertColumn Alert;
-						Alert.AlertType = FTypedElementAlertColumnType::Error;
-						Alert.Message = LOCTEXT("NonSquareTextureAlert", "Texture has a non-square aspect ratio");
-						Context.AddColumn(Rows[Index], MoveTemp(Alert));
+						Alerts::AddAlert(Context, Rows[Index], AlertName,
+							LOCTEXT("NonSquareTextureAlert", "Texture has a non-square aspect ratio."),
+							FAlertColumnType::Error);
 					}
 					else
 					{
-						Context.RemoveColumns<FTypedElementAlertColumn>(Rows[Index]);
+						Alerts::RemoveAlert(Context, Rows[Index], AlertName);
 					}
 				}
 			}
@@ -166,15 +198,20 @@ void UTedsAssetDataFactory::RegisterQueries(IEditorDataStorageProvider& DataStor
 		);
 }
 
-void UTedsAssetDataFactory::PreRegister(IEditorDataStorageProvider& DataStorage)
+void UTedsAssetDataFactory::PreRegister(UE::Editor::DataStorage::ICoreProvider& DataStorage)
 {
+	if (!UE::TedsAssetDataFactory::Private::CVarTedsAssetDataFactory.GetValueOnGameThread())
+	{
+		return;
+	}
+
 	if (FContentBrowserModule* ContentBrowserModule = FModuleManager::Get().GetModulePtr<FContentBrowserModule>("ContentBrowser"))
 	{
 		ContentBrowserModule->GetOnSetFolderColor().AddUObject(this, &UTedsAssetDataFactory::OnSetFolderColor, &DataStorage);
 	}
 }
 
-void UTedsAssetDataFactory::PreShutdown(IEditorDataStorageProvider& DataStorage)
+void UTedsAssetDataFactory::PreShutdown(UE::Editor::DataStorage::ICoreProvider& DataStorage)
 {
 	if (FContentBrowserModule* ContentBrowserModule = FModuleManager::Get().GetModulePtr<FContentBrowserModule>("ContentBrowser"))
 	{
@@ -182,12 +219,12 @@ void UTedsAssetDataFactory::PreShutdown(IEditorDataStorageProvider& DataStorage)
 	}
 }
 
-void UTedsAssetDataFactory::OnSetFolderColor(const FString& Path, IEditorDataStorageProvider* DataStorage)
+void UTedsAssetDataFactory::OnSetFolderColor(const FString& Path, UE::Editor::DataStorage::ICoreProvider* DataStorage)
 {
-	const UE::Editor::DataStorage::IndexHash PathHash = UE::Editor::DataStorage::GenerateIndexHash(FName(Path));
-	const UE::Editor::DataStorage::RowHandle Row = DataStorage->FindIndexedRow(PathHash);
+	const UE::Editor::DataStorage::FMapKey PathKey = UE::Editor::DataStorage::FMapKey(FName(Path));
+	const UE::Editor::DataStorage::RowHandle Row = DataStorage->LookupMappedRow(PathKey);
 
-	if(DataStorage->IsRowAvailable(Row))
+	if (DataStorage->IsRowAvailable(Row))
 	{
 		DataStorage->AddColumn<FUpdatedPathTag>(Row);
 	}

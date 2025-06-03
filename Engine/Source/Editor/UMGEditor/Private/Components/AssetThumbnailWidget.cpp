@@ -17,7 +17,7 @@ FAssetThumbnailConfig FAssetThumbnailWidgetSettings::ToThumbnailConfig() const
 	Result.bForceGenericThumbnail				= bForceGenericThumbnail;
 	Result.bAllowHintText						= bAllowHintText;
 	Result.bAllowRealTimeOnHovered				= bAllowRealTimeOnHovered;
-	Result.bAllowAssetSpecificThumbnailOverlay	= bAllowAssetSpecificThumbnailOverlay;
+	Result.AllowAssetSpecificThumbnailOverlay	= bAllowAssetSpecificThumbnailOverlay;
 	Result.ThumbnailLabel						= static_cast<EThumbnailLabel::Type>(ThumbnailLabel);
 	Result.HighlightedText						= TAttribute<FText>::CreateLambda([Delegate = HighlightedTextDelegate]()
 	{
@@ -25,7 +25,9 @@ FAssetThumbnailConfig FAssetThumbnailWidgetSettings::ToThumbnailConfig() const
 	});
 	Result.HintColorAndOpacity					= HintColorAndOpacity;
 	Result.AssetTypeColorOverride				= bOverrideAssetTypeColor ? AssetTypeColorOverride : TOptional<FLinearColor>();
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	Result.Padding								= Padding;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	Result.GenericThumbnailSize					= GenericThumbnailSize;
 	Result.ColorStripOrientation				= static_cast<EThumbnailColorStripOrientation>(ColorStripOrientation);
 	return Result;

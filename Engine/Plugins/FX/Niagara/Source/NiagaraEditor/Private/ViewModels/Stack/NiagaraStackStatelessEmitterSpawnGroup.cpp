@@ -8,6 +8,7 @@
 #include "ScopedTransaction.h"
 #include "Stateless/NiagaraDistributionPropertyCustomization.h"
 #include "Stateless/NiagaraDistributionIntPropertyCustomization.h"
+#include "Stateless/NiagaraSpawnInfoPropertyCustomization.h"
 #include "Stateless/NiagaraStatelessEmitter.h"
 #include "Stateless/NiagaraStatelessModule.h"
 #include "Styling/AppStyle.h"
@@ -105,6 +106,9 @@ public:
 	virtual FText GetDisplayName() const override { return DisplayName; }
 	virtual FText GetDescription() const override { return FText(); }
 	virtual FText GetKeywords() const override { return FText(); }
+	virtual TOptional<FNiagaraFavoritesActionData> GetFavoritesData() const override { return TOptional<FNiagaraFavoritesActionData>(); }
+	virtual bool IsInLibrary() const override { return true; }
+	virtual FNiagaraActionSourceData GetSourceData() const override { return FNiagaraActionSourceData(); }
 
 private:
 	ENiagaraStatelessSpawnInfoType SpawnInfoType;
@@ -400,6 +404,8 @@ void UNiagaraStackStatelessEmitterSpawnItem::RefreshChildrenInternal(const TArra
 			SpawnInfoObject->SetOnFilterDetailNodes(
 				FNiagaraStackObjectShared::FOnFilterDetailNodes::CreateStatic(&UNiagaraStackStatelessEmitterSpawnItem::FilterDetailNodes),
 				UNiagaraStackObject::EDetailNodeFilterMode::FilterAllNodes);
+			SpawnInfoObject->RegisterInstancedCustomPropertyLayout(FNiagaraStatelessSpawnInfo::StaticStruct(), FOnGetDetailCustomizationInstance::CreateStatic(&FNiagaraSpawnInfoDetailCustomization::MakeInstance));
+
 			//SpawnInfoObject->RegisterInstancedCustomPropertyTypeLayout(FNiagaraDistributionFloat::StaticStruct()->GetFName(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FNiagaraDistributionPropertyCustomization::MakeFloatInstance, StatelessEmitterObject));
 			//SpawnInfoObject->RegisterInstancedCustomPropertyTypeLayout(FNiagaraDistributionVector2::StaticStruct()->GetFName(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FNiagaraDistributionPropertyCustomization::MakeVector2Instance));
 			//SpawnInfoObject->RegisterInstancedCustomPropertyTypeLayout(FNiagaraDistributionVector3::StaticStruct()->GetFName(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FNiagaraDistributionPropertyCustomization::MakeVector3Instance));

@@ -5,6 +5,7 @@
 #include "TedsTableViewerColumn.h"
 #include "Columns/SlateDelegateColumns.h"
 #include "Elements/Columns/TypedElementUIColumns.h"
+#include "Elements/Common/EditorDataStorageFeatures.h"
 #include "Elements/Framework/TypedElementAttributeBinding.h"
 #include "Elements/Framework/TypedElementDataStorageWidget.h"
 #include "Widgets/STedsTableViewerRow.h"
@@ -19,15 +20,43 @@ namespace UE::Editor::DataStorage
 	{
 		OnSelectionChanged = InArgs._OnSelectionChanged;
 		EmptyRowsMessage = InArgs._EmptyRowsMessage;
+		ItemHeight = InArgs._ItemHeight;
+		ItemPadding = InArgs._ItemPadding;
+
+		IUiProvider::FPurposeID CellWigetPurpose = InArgs._CellWidgetPurpose;
+
+		if (!CellWigetPurpose.IsSet())
+		{
+			IUiProvider* StorageUi = GetMutableDataStorageFeature<IUiProvider>(UiFeatureName);
+			CellWigetPurpose = StorageUi->GetGeneralWidgetPurposeID();
+		}
+
+		IUiProvider::FPurposeID HeaderWidgetPurpose = InArgs._HeaderWidgetPurpose;
+
+		if (!HeaderWidgetPurpose.IsSet())
+		{
+			HeaderWidgetPurpose = IUiProvider::FPurposeInfo("General", "Header", NAME_None).GeneratePurposeID();
+		}
 		
-		Model = MakeShared<FTedsTableViewerModel>(InArgs._QueryStack, InArgs._Columns, InArgs._CellWidgetPurposes,
+		Model = MakeShared<FTedsTableViewerModel>(InArgs._QueryStack, InArgs._Columns, CellWigetPurpose, HeaderWidgetPurpose,
 			FTedsTableViewerModel::FIsItemVisible::CreateSP(this, &STedsTableViewer::IsItemVisible));
 		
 		HeaderRowWidget = SNew( SHeaderRow )
 							.CanSelectGeneratedColumn(true);
+		
+		IUiProvider* StorageUi = Model->GetDataStorageUiProvider();
 
-		// Create the internal Teds Widget
-		CreateTedsWidget();
+		if (ensure(StorageUi))
+		{
+			TedsWidget = StorageUi->CreateContainerTedsWidget(InvalidRowHandle);
+			
+			ChildSlot
+			[
+				TedsWidget->AsWidget()
+			];
+		}
+		
+		AddWidgetColumns();
 
 		// Attribute binder to bind widget columns to attributes on the ListView
 		FAttributeBinder Binder(TedsWidget->GetRowHandle());
@@ -42,7 +71,7 @@ namespace UE::Editor::DataStorage
 			.OnItemScrolledIntoView(Binder.BindEvent(&FWidgetRowScrolledIntoView::OnItemScrolledIntoView))
 			.OnMouseButtonDoubleClick(Binder.BindEvent(&FWidgetDoubleClickedColumn::OnMouseButtonDoubleClick));
 
-		AssignChildSlot();
+		CreateInternalWidget();
 		
 		// Add each Teds column from the model to our header row widget
 		Model->ForEachColumn([this](const TSharedRef<FTedsTableViewerColumn>& Column)
@@ -54,15 +83,13 @@ namespace UE::Editor::DataStorage
 		Model->GetOnModelChanged().AddLambda([this]()
 		{
 			ListView->RequestListRefresh();
-			AssignChildSlot();
+			CreateInternalWidget();
 		});
 	}
 
-	void STedsTableViewer::CreateTedsWidget()
+	void STedsTableViewer::AddWidgetColumns()
 	{
-		TedsWidget = SNew(STedsWidget);
-
-		if(IEditorDataStorageProvider* DataStorage = Model->GetDataStorageInterface())
+		if(ICoreProvider* DataStorage = Model->GetDataStorageInterface())
 		{
 			const RowHandle WidgetRowHandle = TedsWidget->GetRowHandle();
 		
@@ -77,14 +104,9 @@ namespace UE::Editor::DataStorage
 				DataStorage->AddColumn(WidgetRowHandle, FWidgetDoubleClickedColumn::StaticStruct());
 			}
 		}
-
-		ChildSlot
-		[
-			TedsWidget.ToSharedRef()
-		];
 	}
 
-	void STedsTableViewer::AssignChildSlot()
+	void STedsTableViewer::CreateInternalWidget()
 	{
 		TSharedPtr<SWidget> ContentWidget;
 
@@ -127,7 +149,7 @@ namespace UE::Editor::DataStorage
 			HeaderRowWidget->AddColumn(Column->ConstructHeaderRowColumn());
 		});
 
-		AssignChildSlot();
+		CreateInternalWidget();
 	}
 
 	void STedsTableViewer::OnListSelectionChanged(TableViewerItemPtr Item, ESelectInfo::Type SelectInfo)
@@ -183,6 +205,22 @@ namespace UE::Editor::DataStorage
 		ListView->ClearSelection();
 	}
 
+	TSharedRef<SWidget> STedsTableViewer::AsWidget()
+	{
+		return AsShared();
+	}
+
+	bool STedsTableViewer::IsSelected(RowHandle InRow) const
+	{
+		FTedsRowHandle TedsRowHandle{ .RowHandle = InRow };
+		return ListView->IsItemSelected(TedsRowHandle);
+	}
+
+	bool STedsTableViewer::IsSelectedExclusively(RowHandle InRow) const
+	{
+		return IsSelected(InRow) && ListView->GetNumItemsSelected() == 1;
+	}
+
 	bool STedsTableViewer::IsItemVisible(TableViewerItemPtr InItem) const
 	{
 		return ListView->IsItemVisible(InItem);
@@ -191,6 +229,9 @@ namespace UE::Editor::DataStorage
 	TSharedRef<ITableRow> STedsTableViewer::MakeTableRowWidget(TableViewerItemPtr InItem, const TSharedRef<STableViewBase>& OwnerTable) const
 	{
 		return SNew(STedsTableViewerRow, OwnerTable, Model.ToSharedRef())
+				.ItemHeight(ItemHeight)
+				.Padding(ItemPadding)
+				.ParentWidgetRowHandle(GetWidgetRowHandle())
 				.Item(InItem);
 	}
 } // namespace UE::Editor::DataStorage

@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -66,7 +67,7 @@ namespace EpicGames.Horde.Tests.Storage
 				ChunkedData chunkedData = await InteriorChunkedDataNode.CreateTreeAsync(leafChunkedData, new InteriorChunkedDataNodeOptions(4, 4, 4), writer, CancellationToken.None);
 
 				DirectoryNode directory = new DirectoryNode();
-				directory.AddFile("test.foo", FileEntryFlags.None, 0, chunkedData);
+				directory.AddFile("test.foo", FileEntryFlags.None, chunkedData);
 
 				IHashedBlobRef handle = await writer.WriteBlobAsync(directory);
 				await store.AddRefAsync(RefName, handle);
@@ -188,7 +189,7 @@ namespace EpicGames.Horde.Tests.Storage
 				ChunkedData chunkedData = await chunkedWriter.FlushAsync(CancellationToken.None);
 
 				DirectoryNode directoryNode = new DirectoryNode();
-				directoryNode.AddFile("test", FileEntryFlags.None, data.Length, chunkedData);
+				directoryNode.AddFile("test", FileEntryFlags.None, chunkedData);
 				handle = await writer.WriteBlobAsync(directoryNode);
 			}
 
@@ -204,6 +205,26 @@ namespace EpicGames.Horde.Tests.Storage
 			{
 				tempDir.Delete(true);
 			}
+		}
+
+		[TestMethod]
+		public async Task HashAsync()
+		{
+			ChunkingOptions chunkingOptions = new ChunkingOptions();
+			chunkingOptions.LeafOptions = new LeafChunkedDataNodeOptions(64, 128, 92);
+
+			await using MemoryBlobWriter blobWriter = new MemoryBlobWriter(new BlobSerializerOptions());
+			byte[] data = RandomNumberGenerator.GetBytes(4096);
+
+			ChunkedData chunkedData;
+			using (ChunkedDataWriter writer = new ChunkedDataWriter(blobWriter, chunkingOptions))
+			{
+				await writer.AppendAsync(data, default);
+				chunkedData = await writer.FlushAsync();
+			}
+
+			IoHash hash = IoHash.Compute(data);
+			Assert.AreEqual(hash, chunkedData.StreamHash);
 		}
 
 		[TestMethod]
@@ -224,7 +245,7 @@ namespace EpicGames.Horde.Tests.Storage
 			ChunkedDataNodeRef root = await InteriorChunkedDataNode.CreateTreeAsync(leafNodeRefs, interiorOptions, blobWriter, CancellationToken.None);
 
 			List<IBlobRef> list = new List<IBlobRef>();
-			await GetReadOrderAsync(root.Handle, list);
+			await GetReadOrderAsync(root, list);
 
 			int prevIndex = Int32.MaxValue;
 			for (int idx = 0; idx < list.Count; idx++)

@@ -44,109 +44,31 @@ bool UWorldPartitionRuntimeVirtualTextureBuilder::RunInternal(UWorld* World, con
 {
 	IVirtualTexturingEditorModule& VTModule = FModuleManager::Get().LoadModuleChecked<IVirtualTexturingEditorModule>("VirtualTexturingEditor");
 	
-	UWorldPartition* WorldPartition = World->GetWorldPartition();
-	if (!WorldPartition)
-	{
-		UE_LOG(LogWorldPartitionRuntimeVirtualTextureBuilder, Error, TEXT("Failed to retrieve WorldPartition."));
-		return false;
-	}
-		
-	// Load required actors
 	FWorldPartitionHelpers::FForEachActorWithLoadingResult ForEachActorWithLoadingResult;
-	LoadRuntimeVirtualTextureActors(WorldPartition, ForEachActorWithLoadingResult);
+	if (UWorldPartition* WorldPartition = World->GetWorldPartition())
+	{
+		LoadRuntimeVirtualTextureActors(WorldPartition, ForEachActorWithLoadingResult);
+	}
 	
-	// Recreate render state after shader compilation complete
-	{
-		FGlobalComponentRecreateRenderStateContext Context;
-	}
-
-	// We will need to build VTs for both shading paths
-	const ERHIFeatureLevel::Type CurFeatureLevel = World->GetFeatureLevel();
-	const ERHIFeatureLevel::Type AltFeatureLevel = (CurFeatureLevel == ERHIFeatureLevel::ES3_1 ? GMaxRHIFeatureLevel : ERHIFeatureLevel::ES3_1);
-	const EShadingPath CurShadingPath = FSceneInterface::GetShadingPath(CurFeatureLevel);
-	const EShadingPath AltShadingPath = FSceneInterface::GetShadingPath(AltFeatureLevel);
-
-	TSet<UPackage*> ModifiedPackages;
-	TArray<URuntimeVirtualTextureComponent*> Components[2];
-	for (TObjectIterator<URuntimeVirtualTextureComponent> It(RF_ClassDefaultObject, false, EInternalObjectFlags::Garbage); It; ++It)
-	{
-		if (It->GetWorld() == World)
-		{
-			if (VTModule.HasStreamedMips(CurShadingPath, *It))
-			{
-				Components[0].Add(*It);
-			}
-
-			if (VTModule.HasStreamedMips(AltShadingPath, *It))
-			{
-				Components[1].Add(*It);
-			}
-		}
-	}
-
-	// Build for a current feature level first
-	if (Components[0].Num() != 0)
-	{
-		for (URuntimeVirtualTextureComponent* Component : Components[0])
-		{
-			if (VTModule.BuildStreamedMips(CurShadingPath, Component))
-			{
-				if (UVirtualTextureBuilder* VTBuilder = Component->GetStreamingTexture(); VTBuilder->GetPackage()->IsDirty())
-				{
-					ModifiedPackages.Add(VTBuilder->GetPackage());
-				}
-			}
-		}
-	}
-
-	// Build for others if any
-	if (Components[1].Num() != 0)
-	{
-		// Commandlets do not initialize shader resources for alternate feature levels, do it now
-		{
-			bool bUpdateProgressDialog = false;
-			bool bCacheAllRemainingShaders = true;
-			UMaterialInterface::SetGlobalRequiredFeatureLevel(AltFeatureLevel, true);
-			UMaterial::AllMaterialsCacheResourceShadersForRendering(bUpdateProgressDialog, bCacheAllRemainingShaders);
-			UMaterialInstance::AllMaterialsCacheResourceShadersForRendering(bUpdateProgressDialog, bCacheAllRemainingShaders);
-			CompileGlobalShaderMap(AltFeatureLevel);
-		}
-	
-		World->ChangeFeatureLevel(AltFeatureLevel);
-		
-		// Make sure all assets are finished compiling. Recreate render state after shader compilation complete
-		{
-			UMaterialInterface::SubmitRemainingJobsForWorld(World);
-			FAssetCompilingManager::Get().FinishAllCompilation();
-			FAssetCompilingManager::Get().ProcessAsyncTasks();
-			FGlobalComponentRecreateRenderStateContext Context;
-		}
-
-		// Flush all rendering commands issued by UpdateAllPrimitiveSceneInfos inside the FGlobalComponentRecreateRenderStateContext. 
-		// Some rendering commands may trigger some shader compilations that we need to be issued and wait for completion before rendering the RVT.
-		FlushRenderingCommands();
-
-		// FGlobalComponentRecreateRenderStateContext can create new shaderJobs, make sure to wait on them.
-		FAssetCompilingManager::Get().FinishAllCompilation();
-		FAssetCompilingManager::Get().ProcessAsyncTasks();
-				
-		for (URuntimeVirtualTextureComponent* Component : Components[1])
-		{
-			if (VTModule.BuildStreamedMips(AltShadingPath, Component))
-			{
-				if (UVirtualTextureBuilder* VTBuilder = Component->GetStreamingTexture(); VTBuilder->GetPackage()->IsDirty())
-				{
-					ModifiedPackages.Add(VTBuilder->GetPackage());
-				}
-			}
-		}
-	}
-
-	// Restore world feature level
-	World->ChangeFeatureLevel(CurFeatureLevel);
+	TArray<URuntimeVirtualTextureComponent*> Components = VTModule.GatherRuntimeVirtualTextureComponents(World);
+	FBuildAllStreamedMipsResult Result = VTModule.BuildAllStreamedMips({ .World = World, .Components = Components, .bRestoreFeatureLevelAfterBuilding = false });
 
 	// Wait for VT Textures to be ready before saving
 	FAssetCompilingManager::Get().FinishAllCompilation();
 
-	return SavePackages(ModifiedPackages.Array(), PackageHelper, false);
+	if (!Result.bSuccess)
+	{
+		return false;
+	}
+
+	if (!SavePackages(Result.ModifiedPackages.Array(), PackageHelper, false))
+	{
+		return false;
+	}
+
+	TArray<FString> FilesToSubmit;
+	FilesToSubmit.Append(SourceControlHelpers::PackageFilenames(Result.ModifiedPackages.Array()));
+
+	const FString ChangeDescription = FString::Printf(TEXT("Built RVT for world '%s'"), *World->GetName());
+	return OnFilesModified(FilesToSubmit, ChangeDescription);
 }

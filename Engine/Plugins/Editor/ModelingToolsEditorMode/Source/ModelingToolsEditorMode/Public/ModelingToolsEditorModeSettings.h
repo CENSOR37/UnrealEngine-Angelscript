@@ -146,20 +146,24 @@ public:
 	// Selection
 	//
 
-	// old preference for mesh selection system that will be disabled in 5.3
-	UPROPERTY(config, EditAnywhere, Category = "Modeling Mode|Selection", meta = (DisplayName="Enable Mesh Selection UI"))
-	bool bEnablePersistentSelections = false;
-
-	// new default-enabled preference for the mesh selection system that we will switch to in 5.3
-	/** Enable/Disable new Mesh Selection System (Experimental). */
+	//~old preference for mesh selection system, to be disabled when we switch to default-enabled mesh element selection
 	//UPROPERTY(config, EditAnywhere, Category = "Modeling Mode|Selection", meta = (DisplayName="Enable Mesh Selection UI"))
 	UPROPERTY()
+	bool bEnablePersistentSelections = false;
+
+	//~new default-enabled preference for the mesh selection system
+	/** Enable/Disable the Mesh Selection System. */
+	UPROPERTY(config, EditAnywhere, Category = "Modeling Mode|Selection", meta = (DisplayName="Enable Mesh Selection UI"))
 	bool bEnableMeshSelections = true;
 
 	virtual bool GetMeshSelectionsEnabled() const
 	{
-		return bEnablePersistentSelections;
-		//return bEnableMeshSelections;
+		return bEnableMeshSelections;
+	}
+	
+	virtual void SetMeshSelectionsEnabled(bool bEnabled)
+	{
+		bEnableMeshSelections = bEnabled;
 	}
 
 
@@ -355,19 +359,19 @@ public:
 	 * Custom color for when geometry is not a part of current selection when using Mesh Element Selection
 	 */
 	UPROPERTY(Config, EditAnywhere, Category = "Modeling Mode|Mesh Element Selection Mode")
-	FLinearColor UnselectedColor = FLinearColor(.068478f, 0.56478f, 0.708376f,.5f); // default red
+	FLinearColor UnselectedColor = FLinearColor(.068478f, 0.56478f, 0.708376f,.5f); // default light blue
 
 	/**
 	 * Custom color hovering over selected geometry in Mesh Element Selection
 	 */
 	UPROPERTY(Config, EditAnywhere, Category = "Modeling Mode|Mesh Element Selection Mode")
-	FLinearColor HoverOverSelectedColor = FLinearColor(1.0f, 0.943014f, 0.74f); // default pink
+	FLinearColor HoverOverSelectedColor = FLinearColor(1.0f, 0.943014f, 0.74f); // default white
 
 	/**
 	* Custom color hovering over unselected geometry in Mesh Element Selection
 	*/
 	UPROPERTY(Config, EditAnywhere, Category = "Modeling Mode|Mesh Element Selection Mode")
-	FLinearColor HoverOverUnselectedColor = FLinearColor(1.0f, 0.25f, 0.712328f, .5f); // default green
+	FLinearColor HoverOverUnselectedColor = FLinearColor(1.0f, 0.25f, 0.712328f, .5f); // default pink
 
 	/**
 	* Custom color for when geometry is a part of the current selection when using Mesh Element Selection
@@ -384,6 +388,9 @@ public:
 
 	UPROPERTY(config)
 	int32 LastMeshSelectionLocalFrameMode = 0;
+	
+	UPROPERTY(config)
+	bool bMeshSelectionHitBackFaces = true;
 
 public:
 
@@ -403,7 +410,3 @@ public:
 
 
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Engine/EngineTypes.h"
-#endif

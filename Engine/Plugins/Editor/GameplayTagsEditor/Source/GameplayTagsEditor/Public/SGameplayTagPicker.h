@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
 
@@ -317,13 +317,11 @@ private:
 	/** Callback for when a new tag is added */
 	void OnGameplayTagAdded(const FString& TagName, const FString& TagComment, const FName& TagSource);
 
-	/** Opens add tag modal dialog. */
-	void OpenAddTagDialog(const EGameplayTagAdd Mode, TSharedPtr<FGameplayTagNode> InTagNode = TSharedPtr<FGameplayTagNode>());
-
 	/** Initializes the inline add tag widget and makes in visible. */
 	void ShowInlineAddTagWidget(const EGameplayTagAdd Mode, TSharedPtr<FGameplayTagNode> InTagNode = TSharedPtr<FGameplayTagNode>());
 
-	FReply OnAddRootTagClicked();
+	/** Returns true if the passed in node is the root node, and there is only one node on the root level */
+	bool IsNodeSingleRoot(const TSharedPtr<FGameplayTagNode>& InNode) const;
 
 	FText GetHighlightText() const;
 	
@@ -351,6 +349,9 @@ private:
 
 	/** Searches for all references for the selected tag */
 	void OnSearchForReferences(TSharedPtr<FGameplayTagNode> InTagNode, TSharedPtr<SComboButton> OwnerCombo);
+
+	/** Searches for all references for the selected tag and its children */
+	void OnSearchForReferencesAsChildren(TSharedPtr<FGameplayTagNode> InTagNode, TSharedPtr<SComboButton> OwnerCombo);
 
 	/** Copies individual tag's name to clipboard. */
 	void OnCopyTagNameToClipboard(TSharedPtr<FGameplayTagNode> InTagNode, TSharedPtr<SComboButton> OwnerCombo);
@@ -466,5 +467,5 @@ struct FGameplayTagManagerWindowArgs
 namespace UE::GameplayTags::Editor
 {
 	GAMEPLAYTAGSEDITOR_API TWeakPtr<SGameplayTagPicker> OpenGameplayTagManager(const FGameplayTagManagerWindowArgs& Args);
-	GAMEPLAYTAGSEDITOR_API TSharedRef<SWidget> Create(const FGameplayTagManagerWindowArgs& Args);
+	GAMEPLAYTAGSEDITOR_API TSharedRef<SGameplayTagPicker> Create(const FGameplayTagManagerWindowArgs& Args);
 };

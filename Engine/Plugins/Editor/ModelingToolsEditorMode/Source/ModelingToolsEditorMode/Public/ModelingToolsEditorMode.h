@@ -4,9 +4,14 @@
 
 #include "Tools/LegacyEdModeWidgetHelpers.h"
 
+#include "ModelingModeToolExtensions.h" // FExtensionToolDescription
 
 #include "ModelingToolsEditorMode.generated.h"
 
+namespace UE
+{
+	class IInteractiveToolCommandsInterface;
+}
 class IToolsContextRenderAPI;
 enum class EModelingModeActionCommands;
 enum class EToolSide;
@@ -22,7 +27,7 @@ class UGeometrySelectionManager;
 class UInteractiveCommand;
 class UBlueprint;
 
-UCLASS(Transient)
+UCLASS(Transient, MinimalAPI)
 class UModelingToolsEditorMode : public UBaseLegacyWidgetEdMode, public ILegacyEdModeSelectInterface
 {
 	GENERATED_BODY()
@@ -168,13 +173,17 @@ protected:
 	// tracking of unlocked stuff
 	static FDelegateHandle GlobalModelingWorldTeardownEventHandle;
 private:
-	bool bIsToolActive = false;
-};
+	// add modeling-mode-specific portion of new viewport toolbar
+	static void PopulateModelingModeViewportToolbar(const FName InMenuName, const TSharedPtr<const FUICommandList>& InCommandList);
+	// remove modeling-mode-specific portion of new viewport toolbar
+	static void RemoveModelingModeViewportToolbarExtensions();
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "EdModeInteractiveToolsContext.h"
-#include "InputState.h"
-#include "InteractiveToolManager.h"
-#include "ModelingToolsActions.h"
-#endif
+	// Support extension tools having their own hotkey classes
+	TMap<FString, FExtensionToolDescription> ExtensionToolToInfo;
+	// Note: this will only work when the given tool is active, because we get the tool identifier
+	//  out of the manager using GetActiveToolName
+	bool TryGetExtensionToolCommandGetter(UInteractiveToolManager* Manager, UInteractiveTool* Tool, 
+		TFunction<const UE::IInteractiveToolCommandsInterface&()>& GetterOut) const;
+	// Used to unbind extension tool commands
+	TFunction<const UE::IInteractiveToolCommandsInterface& ()> ExtensionToolCommandsGetter;
+};

@@ -26,23 +26,35 @@ void FCameraNodeEvaluationResult::Reset()
 
 	bIsCameraCut = false;
 	bIsValid = false;
+
+#if WITH_EDITOR || UE_GAMEPLAY_CAMERAS_DEBUG
+	CameraPoseLocationTrail.Reset();
+#endif  // WITH_EDITOR || UE_GAMEPLAY_CAMERAS_DEBUG
 }
 
-void FCameraNodeEvaluationResult::OverrideAll(const FCameraNodeEvaluationResult& OtherResult)
+void FCameraNodeEvaluationResult::ResetFrameFlags()
+{
+	CameraPose.ClearAllChangedFlags();
+	VariableTable.ClearAllWrittenThisFrameFlags();
+	ContextDataTable.ClearAllWrittenThisFrameFlags();
+}
+
+void FCameraNodeEvaluationResult::OverrideAll(const FCameraNodeEvaluationResult& OtherResult, bool bIncludePrivateValues)
 {
 	CameraPose.OverrideAll(OtherResult.CameraPose);
-	VariableTable.OverrideAll(OtherResult.VariableTable);
+	VariableTable.OverrideAll(OtherResult.VariableTable, bIncludePrivateValues);
+	ContextDataTable.OverrideAll(OtherResult.ContextDataTable);
 	CameraRigJoints.OverrideAll(OtherResult.CameraRigJoints);
 	PostProcessSettings.OverrideAll(OtherResult.PostProcessSettings);
 	bIsCameraCut = OtherResult.bIsCameraCut;
 	bIsValid = OtherResult.bIsValid;
 }
 
-void FCameraNodeEvaluationResult::LerpAll(const FCameraNodeEvaluationResult& ToResult, float BlendFactor)
+void FCameraNodeEvaluationResult::LerpAll(const FCameraNodeEvaluationResult& ToResult, float BlendFactor, bool bIncludePrivateValues)
 {
 	// Blend all properties.
 	CameraPose.LerpAll(ToResult.CameraPose, BlendFactor);
-	VariableTable.LerpAll(ToResult.VariableTable, BlendFactor);
+	VariableTable.LerpAll(ToResult.VariableTable, BlendFactor, bIncludePrivateValues);
 
 	// Merge/blend the joints.
 	CameraRigJoints.LerpAll(ToResult.CameraRigJoints, BlendFactor);
@@ -70,6 +82,39 @@ void FCameraNodeEvaluationResult::Serialize(FArchive& Ar)
 	Ar << bIsCameraCut;
 	Ar << bIsValid;
 }
+
+void FCameraNodeEvaluationResult::AddReferencedObjects(FReferenceCollector& Collector)
+{
+	ContextDataTable.AddReferencedObjects(Collector);
+}
+
+#if WITH_EDITOR || UE_GAMEPLAY_CAMERAS_DEBUG
+
+void FCameraNodeEvaluationResult::AddCameraPoseTrailPointIfNeeded()
+{
+	AddCameraPoseTrailPointIfNeeded(CameraPose.GetLocation());
+}
+
+void FCameraNodeEvaluationResult::AddCameraPoseTrailPointIfNeeded(const FVector3d& Point)
+{
+	if (CameraPoseLocationTrail.IsEmpty() || !CameraPoseLocationTrail.Last().Equals(Point))
+	{
+		CameraPoseLocationTrail.Add(Point);
+	}
+}
+
+void FCameraNodeEvaluationResult::AppendCameraPoseLocationTrail(const FCameraNodeEvaluationResult& InResult)
+{
+	ensure(this != &InResult);
+	CameraPoseLocationTrail.Append(InResult.CameraPoseLocationTrail);
+}
+
+TConstArrayView<FVector3d> FCameraNodeEvaluationResult::GetCameraPoseLocationTrail() const
+{
+	return CameraPoseLocationTrail;
+}
+
+#endif  // WITH_EDITOR || UE_GAMEPLAY_CAMERAS_DEBUG
 
 FCameraNodeEvaluator* FCameraNodeEvaluatorBuildParams::BuildEvaluator(const UCameraNode* InNode) const
 {
@@ -156,6 +201,13 @@ void FCameraNodeEvaluator::Run(const FCameraNodeEvaluationParams& Params, FCamer
 	if (!PrivateCameraNode || PrivateCameraNode->bIsEnabled)
 	{
 		OnRun(Params, OutResult);
+
+#if WITH_EDITOR || UE_GAMEPLAY_CAMERAS_DEBUG
+		if (bAutoCameraPoseMovementTrail)
+		{
+			OutResult.AddCameraPoseTrailPointIfNeeded();
+		}
+#endif  // WITH_EDITOR
 	}
 }
 
@@ -171,6 +223,24 @@ void FCameraNodeEvaluator::Serialize(const FCameraNodeEvaluatorSerializeParams& 
 {
 	OnSerialize(Params, Ar);
 }
+
+#if WITH_EDITOR
+
+void FCameraNodeEvaluator::DrawEditorPreview(const FCameraEditorPreviewDrawParams& Params, FCameraDebugRenderer& Renderer)
+{
+	OnDrawEditorPreview(Params, Renderer);
+
+	FCameraNodeEvaluatorChildrenView ChildrenView(GetChildren());
+	for (FCameraNodeEvaluator* Child : ChildrenView)
+	{
+		if (Child)
+		{
+			Child->DrawEditorPreview(Params, Renderer);
+		}
+	}
+}
+
+#endif  // WITH_EDITOR
 
 #if UE_GAMEPLAY_CAMERAS_DEBUG
 

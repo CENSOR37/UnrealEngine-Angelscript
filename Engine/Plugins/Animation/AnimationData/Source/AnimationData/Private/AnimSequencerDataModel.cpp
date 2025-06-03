@@ -3,6 +3,7 @@
 #include "AnimSequencerDataModel.h"
 #include "AnimSequencerController.h"
 
+#include "Animation/AnimDataModelHasher.h"
 #include "Animation/AnimSequence.h"
 #include "AnimDataController.h"
 #include "Async/ParallelFor.h"
@@ -40,6 +41,23 @@ static FAutoConsoleVariableRef CVarDirectControlRigMode(
 	TEXT("a.AnimSequencer.DirectControlRigMode"),
 	UAnimationSequencerDataModel::UseDirectFKControlRigMode,
 	TEXT("1 = FKControl rig uses Direct method for setting Control transforms. 0 = FKControl rig uses Replace method (transform offsets) for setting Control transforms"));
+
+int32 UAnimationSequencerDataModel::LazyRigHierarchyInitializationMode = 0;
+static FAutoConsoleVariableRef CVarLazyRigHierarchyInitializationMode(
+	TEXT("a.AnimSequencer.LazyRigHierarchyInitMode"),
+	UAnimationSequencerDataModel::LazyRigHierarchyInitializationMode,
+	TEXT("0 = RigHierarchy is always initialized during PostLoad.\n1 = RigHierarchy is lazily initialized _while_ running CookCommandlet otherwise during PostLoad\n2 = RigHierarchy is always lazily initialized when required for pose evaluation or model modification _while not_ running CookCommandlet\n3 =RigHierarchy is always lazily initialized"),
+	ECVF_ReadOnly);
+
+static bool ShouldInitializeHierarchyDuringCook()
+{
+	return UAnimationSequencerDataModel::LazyRigHierarchyInitializationMode != 1 && UAnimationSequencerDataModel::LazyRigHierarchyInitializationMode != 3;
+}
+
+static bool ShouldInitializeHierarchyDuringPostLoad()
+{
+	return (ShouldInitializeHierarchyDuringCook() && IsRunningCookCommandlet()) || UAnimationSequencerDataModel::LazyRigHierarchyInitializationMode == 0;
+}
 
 void UAnimationSequencerDataModel::RemoveOutOfDateControls() const
 {
@@ -101,16 +119,12 @@ USkeleton* UAnimationSequencerDataModel::GetSkeleton() const
 	return Skeleton;
 }
 
-void UAnimationSequencerDataModel::InitializeFKControlRig(UFKControlRig* FKControlRig, USkeleton* Skeleton) const
+void UAnimationSequencerDataModel::InitializeRigHierarchy(UFKControlRig* FKControlRig, const USkeleton* Skeleton) const
 {
-	checkf(FKControlRig, TEXT("Invalid FKControlRig provided"));
-	if (Skeleton)
+	if (FKControlRig && Skeleton)
 	{
-		LockEvaluationAndModification();
-		
-		FKControlRig->SetObjectBinding(MakeShared<FControlRigObjectBinding>());
-		FKControlRig->GetObjectBinding()->BindToObject(Skeleton);
-
+		FScopeLock Lock(&EvaluationLock);
+	
 		UFKControlRig::FRigElementInitializationOptions InitOptions;
 		InitOptions.bImportCurves = false;	
 		if(UMovieSceneControlRigParameterSection* Section = GetFKControlRigSection())
@@ -133,9 +147,39 @@ void UAnimationSequencerDataModel::InitializeFKControlRig(UFKControlRig* FKContr
 		FKControlRig->SetApplyMode(UseDirectFKControlRigMode == 1 ? EControlRigFKRigExecuteMode::Direct : EControlRigFKRigExecuteMode::Replace);
 		FKControlRig->SetBoneInitialTransformsFromRefSkeleton(Skeleton->GetReferenceSkeleton());
 		FKControlRig->Evaluate_AnyThread();
+		bRigHierarchyInitialized = true;
+	}
+	else if (!FKControlRig)
+	{
+		IAnimationDataController::ReportObjectErrorf(this, LOCTEXT("FailedToInitHierarchyFKCR", "Unable to initialize RigHierarchy due to invalid FK ControlRig for ({0})"), FText::FromString(GetPathName()));
+	}
+	else if (!Skeleton)
+	{
+		IAnimationDataController::ReportObjectErrorf(this, LOCTEXT("FailedToInitHierarchySkeleton", "Unable to initialize RigHierarchy due to missing USkeleton for ({0})"), FText::FromString(GetPathName()));
+	}	
+}
+
+void UAnimationSequencerDataModel::InitializeFKControlRig(UFKControlRig* FKControlRig, USkeleton* Skeleton, bool bForceHierarchyInitialization /*=false*/) const
+{
+	checkf(FKControlRig, TEXT("Invalid FKControlRig provided"));
+	if (Skeleton)
+	{
+		LockEvaluationAndModification();
+		
+		FKControlRig->SetObjectBinding(MakeShared<FControlRigObjectBinding>());
+		FKControlRig->GetObjectBinding()->BindToObject(Skeleton);
+
+		if (bForceHierarchyInitialization)
+		{
+			InitializeRigHierarchy(FKControlRig, Skeleton);
+		}
 		
 		UnlockEvaluationAndModification();
 	}
+	else
+	{
+		IAnimationDataController::ReportObjectErrorf(this, LOCTEXT("InvalidFKControlRig", "Unable to initialize FKControlRig for AnimationSequencerDataModel for {0}, provided FKControlRig is invalid"), FText::FromString(*GetAnimationSequence()->GetPathName()));
+	}	
 }
 
 UControlRig* UAnimationSequencerDataModel::GetControlRig() const
@@ -174,7 +218,9 @@ void UAnimationSequencerDataModel::PostLoad()
 		{
 			if (UFKControlRig* ControlRig = Cast<UFKControlRig>(Section->GetControlRig()))
 			{
-				InitializeFKControlRig(ControlRig, GetSkeleton());
+				// Allocate RigHierarchy UObject on game-thread
+				ControlRig->PostInitInstanceIfRequired();
+				InitializeFKControlRig(ControlRig, GetSkeleton(), ShouldInitializeHierarchyDuringPostLoad());
 			}
 		}
 
@@ -217,6 +263,11 @@ void UAnimationSequencerDataModel::PreSave(FObjectPreSaveContext ObjectSaveConte
 void UAnimationSequencerDataModel::WillNeverCacheCookedPlatformDataAgain()
 {
 	Super::WillNeverCacheCookedPlatformDataAgain();
+	// Only allow clearing hierarchy data in case we are in lazy-initialize mode
+	if (!ShouldInitializeHierarchyDuringCook())
+    {    
+	    ClearControlRigData();
+    }
 }
 
 void UAnimationSequencerDataModel::PreEditUndo()
@@ -243,22 +294,32 @@ void UAnimationSequencerDataModel::PostEditUndo()
 double UAnimationSequencerDataModel::GetPlayLength() const
 {
 	ValidateSequencerData();
-	return MovieScene->GetDisplayRate().AsSeconds(GetNumberOfFrames());
+	if (MovieScene)
+	{
+		return MovieScene->GetDisplayRate().AsSeconds(GetNumberOfFrames());
+	}
+	
+	return 0.f;
 }
 
 int32 UAnimationSequencerDataModel::GetNumberOfFrames() const
 {	
 	ValidateSequencerData();
-	const TRange<FFrameNumber> FrameRange = MovieScene->GetPlaybackRange();	
-	const TRangeBound<FFrameNumber>& UpperRange = FrameRange.GetUpperBound();
-	const bool bInclusive = UpperRange.IsInclusive();
-	int32 Value = UpperRange.GetValue().Value;
-	if (!bInclusive)
-	{		
-		Value = FMath::Max(Value - 1, 1);
-	}
+	if (MovieScene)
+	{
+		const TRange<FFrameNumber> FrameRange = MovieScene->GetPlaybackRange();	
+		const TRangeBound<FFrameNumber>& UpperRange = FrameRange.GetUpperBound();
+		const bool bInclusive = UpperRange.IsInclusive();
+		int32 Value = UpperRange.GetValue().Value;
+		if (!bInclusive)
+		{		
+			Value = FMath::Max(Value - 1, 1);
+		}
 
-	return Value;
+		return Value;
+	}
+	
+	return 0;
 }
 
 int32 UAnimationSequencerDataModel::GetNumberOfKeys() const
@@ -269,7 +330,12 @@ int32 UAnimationSequencerDataModel::GetNumberOfKeys() const
 FFrameRate UAnimationSequencerDataModel::GetFrameRate() const
 {	
 	ValidateSequencerData();
-	return MovieScene->GetDisplayRate();
+	if (MovieScene)
+	{
+		return MovieScene->GetDisplayRate();
+	}
+
+	return UAnimationSettings::Get()->GetDefaultFrameRate();
 }
 
 const TArray<FBoneAnimationTrack>& UAnimationSequencerDataModel::GetBoneAnimationTracks() const
@@ -586,127 +652,99 @@ UAnimSequence* UAnimationSequencerDataModel::GetAnimationSequence() const
 	return Cast<UAnimSequence>(GetOuter());
 }
 
-FGuid UAnimationSequencerDataModel::GenerateGuid() const
-{	
-	FGuid ReturnGuid;
-	if (CachedRawDataGUID.IsValid())
+template <typename HasherType>
+void UAnimationSequencerDataModel::GenerateStateHash(HasherType& Hasher, const FGuidGenerationSettings& InSettings) const
+{
+	Hasher.UpdateString(GetClass()->GetName(), TEXT("C"));
+	if (InSettings.bIncludeTimingData)
 	{
-		ReturnGuid = CachedRawDataGUID;
+		Hasher.UpdateData(GetNumberOfFrames(), TEXT("FR"));
 	}
-	else
-	{
-		FSHA1 Sha;
-		const FString ClassName = GetClass()->GetName();
-		Sha.UpdateWithString(*ClassName, ClassName.Len());
-		
-		auto UpdateSHAWithArray = [&Sha](const auto& Array)
-		{
-			if (Array.Num())
-			{
-				Sha.Update(reinterpret_cast<const uint8*>(Array.GetData()), Array.Num() * Array.GetTypeSize());			
-			}
-		};
 
-		auto UpdateWithChannel = [UpdateSHAWithArray, &Sha](const auto& Channel)
+	auto UpdateWithChannel = [&Hasher](const auto& Channel, const TCHAR* Name)
 		{
-			UpdateSHAWithArray(Channel.GetData().GetTimes());
-			UpdateSHAWithArray(Channel.GetData().GetValues());
+			Hasher.BeginObject(Name);
+			Hasher.UpdateArray(Channel.GetData().GetTimes(), TEXT("T"));
+			Hasher.UpdateArray(Channel.GetData().GetValues(), TEXT("V"));
 			if (Channel.GetDefault().IsSet())
 			{
-				Sha.Update(reinterpret_cast<const uint8*>(&Channel.GetDefault().GetValue()), sizeof(Channel.GetDefault().GetValue()));
+				Hasher.UpdateData(Channel.GetDefault().GetValue(), TEXT("D"));
 			}
+			Hasher.EndObject();
 		};
 
-		if (const UMovieSceneControlRigParameterSection* RigSection = GetFKControlRigSection())
-		{
-			UpdateWithChannel(RigSection->Weight);
+	if (const UMovieSceneControlRigParameterSection* RigSection = GetFKControlRigSection())
+	{
+		Hasher.BeginObject(TEXT("RIG"));
+		UpdateWithChannel(RigSection->Weight, TEXT("W"));
 
+		if (InSettings.bIncludeBoneData)
+		{
+			Hasher.BeginObject(TEXT("T"));
 			for (const FTransformParameterNameAndCurves& TransformParameter : RigSection->GetTransformParameterNamesAndCurves())
 			{
-				const FString ParameterString = TransformParameter.ParameterName.ToString();
-				Sha.UpdateWithString(*ParameterString, ParameterString.Len());
+				Hasher.BeginObject();
+				Hasher.UpdateString(TransformParameter.ParameterName.ToString(), TEXT("N"));
 				for (int32 Index = 0; Index < 3; ++Index)
-				{							
-					UpdateWithChannel(TransformParameter.Translation[Index]);
-					UpdateWithChannel(TransformParameter.Rotation[Index]);
-					UpdateWithChannel(TransformParameter.Scale[Index]);
+				{
+					Hasher.BeginObject(TEXT("C"));
+					UpdateWithChannel(TransformParameter.Translation[Index], TEXT("T"));
+					UpdateWithChannel(TransformParameter.Rotation[Index], TEXT("R"));
+					UpdateWithChannel(TransformParameter.Scale[Index], TEXT("S"));
+					Hasher.EndObject();
 				}
+				Hasher.EndObject();
 			}
+			Hasher.EndObject();
+		}
 
+		if (InSettings.bIncludeCurveData)
+		{
+			Hasher.BeginObject(TEXT("S"));
 			for (const FScalarParameterNameAndCurve& ScalarCurve : RigSection->GetScalarParameterNamesAndCurves())
 			{
-				const FString ParameterString = ScalarCurve.ParameterName.ToString();
-				Sha.UpdateWithString(*ParameterString, ParameterString.Len());
-				UpdateWithChannel(ScalarCurve.ParameterCurve);
+				Hasher.BeginObject();
+				Hasher.UpdateString(ScalarCurve.ParameterName.ToString(), TEXT("N"));
+				UpdateWithChannel(ScalarCurve.ParameterCurve, TEXT("C"));
+				Hasher.EndObject();
 			}
+			Hasher.EndObject();
 		}
-		
-		auto UpdateWithData = [&Sha](const auto& Data)
-		{
-			Sha.Update(reinterpret_cast<const uint8*>(&Data), sizeof(Data));
-		};
-
-		for (const FAnimatedBoneAttribute& Attribute : AnimatedBoneAttributes)
-		{
-			UpdateSHAWithArray(Attribute.Identifier.GetName().ToString().GetCharArray());
-			UpdateSHAWithArray(Attribute.Identifier.GetBoneName().ToString().GetCharArray());
-			UpdateWithData(Attribute.Identifier.GetBoneIndex());
-			UpdateSHAWithArray(Attribute.Identifier.GetType()->GetFName().ToString().GetCharArray());
-			const UScriptStruct* TypeStruct = Attribute.Identifier.GetType();
-			const uint32 StructSize = TypeStruct->GetPropertiesSize();
-			const bool bHasTypeHash = TypeStruct->GetCppStructOps()->HasGetTypeHash();
-			for (const FAttributeKey& Key : Attribute.Curve.GetConstRefOfKeys())
-			{
-				UpdateWithData(Key.Time);
-				if (bHasTypeHash)
-				{
-					const uint32 KeyHash = TypeStruct->GetStructTypeHash(Key.GetValuePtr<uint8>());
-					UpdateWithData(KeyHash);
-				}
-				else
-				{
-					Sha.Update(Key.GetValuePtr<uint8>(), StructSize);
-				}
-			}
-		}
-
-		auto UpdateWithFloatCurve = [&UpdateWithData, &UpdateSHAWithArray](const FRichCurve& Curve)
-		{
-			UpdateWithData(Curve.DefaultValue);
-			UpdateSHAWithArray(Curve.GetConstRefOfKeys());
-			UpdateWithData(Curve.PreInfinityExtrap);
-			UpdateWithData(Curve.PostInfinityExtrap);
-		};
-
-		for (const FTransformCurve& Curve : GetTransformCurves())
-		{
-		   	const FString CurveName = Curve.GetName().ToString();
-    		UpdateSHAWithArray(CurveName.GetCharArray());
-
-			auto UpdateWithComponent = [&UpdateWithFloatCurve](const FVectorCurve& VectorCurve)
-			{
-				for (int32 ChannelIndex = 0; ChannelIndex < 3; ++ChannelIndex)
-				{
-					UpdateWithFloatCurve(VectorCurve.FloatCurves[ChannelIndex]);
-				}
-			};
-	
-			UpdateWithComponent(Curve.TranslationCurve);
-			UpdateWithComponent(Curve.RotationCurve);
-			UpdateWithComponent(Curve.ScaleCurve);
-		}
-
-		Sha.Final();
-
-		uint32 Hash[5];
-		Sha.GetHash(reinterpret_cast<uint8*>(Hash));
-		const FGuid Guid(Hash[0] ^ Hash[4], Hash[1], Hash[2], Hash[3]);
-		
-		ReturnGuid = Guid;
+		Hasher.EndObject();
 	}
 
-	return ReturnGuid;
+	if (InSettings.bIncludeAttributeData)
+	{
+		Hasher.UpdateAnimatedBoneAttributes(AnimatedBoneAttributes, TEXT("ABA"));
+	}
+
+	if (InSettings.bIncludeCurveData)
+	{
+		Hasher.UpdateTransformCurves(GetTransformCurves(), TEXT("TC"));
+	}
 }
+
+FGuid UAnimationSequencerDataModel::GenerateGuid(const FGuidGenerationSettings& InSettings) const
+{
+	if (CachedRawDataGUID.IsValid())
+	{
+		return CachedRawDataGUID;
+	}
+
+	UE::Anim::DataModel::FHasherSha Hasher;
+	GenerateStateHash(Hasher, InSettings);
+	return Hasher.FinalGuid();
+}
+
+#if WITH_EDITOR
+FString UAnimationSequencerDataModel::GenerateDebugStateString() const
+{
+	UE::Anim::DataModel::FHasherCopyToText Hasher;
+	GenerateStateHash(Hasher, FGuidGenerationSettings());
+	return Hasher.GetString();
+}
+#endif
+
 
 TScriptInterface<IAnimationDataController> UAnimationSequencerDataModel::GetController()
 {
@@ -741,6 +779,15 @@ void UAnimationSequencerDataModel::Evaluate(FAnimationPoseData& InOutPoseData, c
 	if (UMovieSceneControlRigParameterTrack* Track = GetControlRigTrack())
 	{
 		FScopeLock Lock(&EvaluationLock);
+
+		if(!bRigHierarchyInitialized)
+		{
+			if (UFKControlRig* FKControlRig = Cast<UFKControlRig>(GetControlRig()))
+			{
+				InitializeRigHierarchy(FKControlRig, GetSkeleton());
+			}
+		}
+		
 		// Evaluates and applies control curves from track to ControlRig
 		EvaluateTrack(Track, EvaluationContext);
 
@@ -841,7 +888,7 @@ void UAnimationSequencerDataModel::OnNotify(const EAnimDataModelNotifyType& Noti
 
 UMovieSceneControlRigParameterTrack* UAnimationSequencerDataModel::GetControlRigTrack() const
 {
-	return MovieScene->FindTrack<UMovieSceneControlRigParameterTrack>();
+	return MovieScene ? MovieScene->FindTrack<UMovieSceneControlRigParameterTrack>() : nullptr;
 }
 
 UMovieSceneControlRigParameterSection* UAnimationSequencerDataModel::GetFKControlRigSection() const
@@ -864,6 +911,27 @@ UMovieSceneControlRigParameterSection* UAnimationSequencerDataModel::GetFKContro
 				}
 			}
 		}
+	}
+
+	return nullptr;
+}
+
+URigHierarchy* UAnimationSequencerDataModel::GetControlRigHierarchy() const
+{	
+	if (const UMovieSceneControlRigParameterSection* Section = GetFKControlRigSection())
+	{
+		UControlRig* ControlRig = Section->GetControlRig();
+		if (UFKControlRig* FKRig = Cast<UFKControlRig>(ControlRig))
+		{
+			if (!bRigHierarchyInitialized)
+			{
+				InitializeRigHierarchy(FKRig, GetSkeleton());
+			}
+
+			return FKRig->GetHierarchy();
+		}
+
+		IAnimationDataController::ReportObjectErrorf(this, LOCTEXT("UnableToFindRigHierarchy", "Unable to retrieve RigHierarchy for ControlRig ({0})"), FText::FromString(ControlRig->GetPathName()));
 	}
 
 	return nullptr;
@@ -981,63 +1049,118 @@ void UAnimationSequencerDataModel::ValidateData() const
 
 void UAnimationSequencerDataModel::ValidateSequencerData() const
 {
-	checkf(MovieScene, TEXT("%s: No Movie Scene found for SequencerDataModel"), *GetPathName());
-
-	const int32 NumberOfTracks = MovieScene->GetTracks().Num();
-	checkf(NumberOfTracks == 1, TEXT("%s: Invalid number of Tracks in Movie Scene expected 1 but found %i"), *GetPathName(), NumberOfTracks);
-		
-	const UMovieSceneControlRigParameterTrack* Track = MovieScene->FindTrack<UMovieSceneControlRigParameterTrack>();
-	checkf(Track, TEXT("%s: Unable to find Control Rig Track"), *GetPathName());
-
-	const int32 NumberOfSections = Track->GetAllSections().Num();
-	checkf(NumberOfSections == 1, TEXT("%s: Invalid number of Sections found for Control Rig Track expected 1 but found %i"), *GetPathName(), NumberOfSections);
-
-	const UMovieSceneControlRigParameterSection* Section = GetFKControlRigSection();
-	checkf(Section, TEXT("%s: Unable to find Control Rig Section"), *GetPathName());
+	if (MovieScene)
+	{
+		const int32 NumberOfTracks = MovieScene->GetTracks().Num();
+		if (NumberOfTracks == 1)
+		{
+			if(const UMovieSceneControlRigParameterTrack* Track = MovieScene->FindTrack<UMovieSceneControlRigParameterTrack>())
+			{
+				const int32 NumberOfSections = Track->GetAllSections().Num();
+				if (NumberOfSections == 1)
+				{
+					if(const UMovieSceneControlRigParameterSection* Section = GetFKControlRigSection())
+					{
+						if (const UControlRig* ControlRig = Section->GetControlRig())
+						{
+							if (!ControlRig->IsA<UFKControlRig>())
+							{
+								IAnimationDataController::ReportMessage(this, FText::Format(LOCTEXT("InvalidControlRigClass", "Unexpected class {0} on ControlRig, expecting FKControlRig"), FText::FromString(ControlRig->GetClass()->GetPathName())), ELogVerbosity::Error);
+							}
+						}
+						else
+						{
+							IAnimationDataController::ReportMessage(this, LOCTEXT("MissingControlRig", "Unable to find Control Rig"), ELogVerbosity::Error);
+						}
+					}
+					else
+					{
+						IAnimationDataController::ReportMessage(this, LOCTEXT("MissingControlRigSection", "Unable to find Control Rig Section"), ELogVerbosity::Error);	
+					}
+				}
+				else
+				{
+					IAnimationDataController::ReportMessage(this, FText::Format(LOCTEXT("InvalidNumberOfSections", "Invalid number of Sections found for Control Rig Track expected 1 but found {0}"), FText::AsNumber(NumberOfSections)), ELogVerbosity::Error);
+				}
+			}
+			else
+			{
+				IAnimationDataController::ReportMessage(this, LOCTEXT("MissingControlRigTrack", "Unable to find Control Rig Track"), ELogVerbosity::Error);	
+			}
+		}
+		else
+		{
+			IAnimationDataController::ReportMessage(this, FText::Format(LOCTEXT("InvalidNumberOfTracks", "Invalid number of Tracks in Movie Scene expected 1 but found {0}"), FText::AsNumber(NumberOfTracks)), ELogVerbosity::Error);
+		}
+	}
+	else
+	{
+		IAnimationDataController::ReportMessage(this, LOCTEXT("MissingMovieScene", "No Movie Scene found for SequencerDataModel"), ELogVerbosity::Error);
+	}
 }
 
 void UAnimationSequencerDataModel::ValidateControlRigData() const
 {
-	const UMovieSceneControlRigParameterSection* Section = GetFKControlRigSection();
-	checkf(Section, TEXT("Unable to find Control Rig Section"));
-
-	UControlRig* ControlRig = Section->GetControlRig();
-	checkf(ControlRig, TEXT("Unable to find Control Rig instance for Section"));
-
-	checkf(ControlRig->IsA<UFKControlRig>(), TEXT("Invalid class for Control Rig expected UFKControlRig"));
-
-	const URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
-	if (Hierarchy && ValidationMode)
+	if(const UMovieSceneControlRigParameterSection* Section = GetFKControlRigSection())
 	{
-		// Validate Rig Hierarchy against the outer Animation Sequence its (reference) Skeleton		
-		if (const USkeleton* Skeleton = GetSkeleton())
+		if (UControlRig* ControlRig = Section->GetControlRig())
 		{
-			const FReferenceSkeleton& ReferenceSkeleton = Skeleton->GetReferenceSkeleton();
-			const int32 NumberOfBones = ReferenceSkeleton.GetNum();
-
-			// Validating the bone elements against the reference skeleton bones
-			for (int32 BoneIndex = 0; BoneIndex < NumberOfBones; ++BoneIndex)
+			if (ControlRig->IsA<UFKControlRig>())
 			{
-				const FName ExpectedBoneName = ReferenceSkeleton.GetBoneName(BoneIndex);
-				const bool bIsVirtualBone = ExpectedBoneName.ToString().StartsWith(VirtualBoneNameHelpers::VirtualBonePrefix);
-				if (!bIsVirtualBone)
+				if (bRigHierarchyInitialized)
 				{
-					const FRigElementKey BoneKey(ExpectedBoneName, ERigElementType::Bone);
-					const FRigBoneElement* BoneElement = Hierarchy->Find<FRigBoneElement>(BoneKey);
-					checkf(BoneElement, TEXT("Unable to find FRigBoneElement in RigHierarchy for Bone with name: %s"), *ExpectedBoneName.ToString());
-		
-					const int32 ParentBoneIndex = ReferenceSkeleton.GetParentIndex(BoneIndex);
-					if (BoneElement && ParentBoneIndex != INDEX_NONE)
+					const URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
+					if (Hierarchy && ValidationMode)
 					{
-						const FName ExpectedParentBoneName = ReferenceSkeleton.GetBoneName(ParentBoneIndex);
-						const FRigElementKey ParentBoneKey(ExpectedParentBoneName, ERigElementType::Bone);
-            
-						const FRigBoneElement* ParentBoneElement = Hierarchy->Find<FRigBoneElement>(ParentBoneKey);
-						checkf(BoneElement->ParentElement == ParentBoneElement, TEXT("Unexpected Parent Element for Bone %s. Expected %s but found %s"), *ExpectedBoneName.ToString(), *ExpectedParentBoneName.ToString(), *ParentBoneElement->GetDisplayName().ToString());
-					}	
+						// Validate Rig Hierarchy against the outer Animation Sequence its (reference) Skeleton		
+						if (const USkeleton* Skeleton = GetSkeleton())
+						{
+							const FReferenceSkeleton& ReferenceSkeleton = Skeleton->GetReferenceSkeleton();
+							const int32 NumberOfBones = ReferenceSkeleton.GetNum();
+
+							// Validating the bone elements against the reference skeleton bones
+							for (int32 BoneIndex = 0; BoneIndex < NumberOfBones; ++BoneIndex)
+							{
+								const FName ExpectedBoneName = ReferenceSkeleton.GetBoneName(BoneIndex);
+								const bool bIsVirtualBone = ExpectedBoneName.ToString().StartsWith(VirtualBoneNameHelpers::VirtualBonePrefix);
+								if (!bIsVirtualBone)
+								{
+									const FRigElementKey BoneKey(ExpectedBoneName, ERigElementType::Bone);
+									const FRigBoneElement* BoneElement = Hierarchy->Find<FRigBoneElement>(BoneKey);
+									checkf(BoneElement, TEXT("Unable to find FRigBoneElement in RigHierarchy for Bone with name: %s"), *ExpectedBoneName.ToString());
+
+									const int32 ParentBoneIndex = ReferenceSkeleton.GetParentIndex(BoneIndex);
+									if (BoneElement && ParentBoneIndex != INDEX_NONE)
+									{
+										const FName ExpectedParentBoneName = ReferenceSkeleton.GetBoneName(ParentBoneIndex);
+										const FRigElementKey ParentBoneKey(ExpectedParentBoneName, ERigElementType::Bone);
+
+										const FRigBoneElement* ParentBoneElement = Hierarchy->Find<FRigBoneElement>(ParentBoneKey);
+										checkf(BoneElement->ParentElement == ParentBoneElement, TEXT("Unexpected Parent Element for Bone %s. Expected %s but found %s"), *ExpectedBoneName.ToString(), *ExpectedParentBoneName.ToString(), *ParentBoneElement->GetDisplayName().ToString());
+									}	
+								}
+							}
+						}
+					}
+					else if (!Hierarchy)
+					{
+						IAnimationDataController::ReportMessage(this, LOCTEXT("MissingHierarchy", "Unable to retrieve Control Rig Hierarchy"), ELogVerbosity::Error);	
+					}
 				}
 			}
+			else
+			{
+				IAnimationDataController::ReportMessage(this, FText::Format(LOCTEXT("InvalidControlRigClass", "Unexpected class {0} on ControlRig, expecting FKControlRig"), FText::FromString(ControlRig->GetClass()->GetPathName())), ELogVerbosity::Error);	
+			}
 		}
+		else
+		{
+			IAnimationDataController::ReportMessage(this, LOCTEXT("MissingControlRig", "Unable to find Control Rig"), ELogVerbosity::Error);	
+		}
+	}
+	else
+	{
+		IAnimationDataController::ReportMessage(this, LOCTEXT("MissingControlRigSection", "Unable to find Control Rig Section"), ELogVerbosity::Error);	
 	}
 }
 
@@ -1109,56 +1232,55 @@ void UAnimationSequencerDataModel::IterateTransformControlCurve(const FName& Bon
 	ValidateSequencerData();
 	ValidateControlRigData();
 
-	const UMovieSceneControlRigParameterSection* Section = GetFKControlRigSection();
-	UControlRig* ControlRig = Section->GetControlRig();
-	const URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
-	
-	const FRigElementKey BoneControlKey(UFKControlRig::GetControlName(BoneName, ERigElementType::Bone), ERigElementType::Control);
-	if (const FTransformParameterNameAndCurves* ControlCurvePtr = Section->GetTransformParameterNamesAndCurves().FindByPredicate([CurveName = BoneControlKey.Name](const FTransformParameterNameAndCurves& TransformParameter)
+	if (const UMovieSceneControlRigParameterSection* Section = GetFKControlRigSection())
 	{
-		return TransformParameter.ParameterName == CurveName;
-	}))
-	{
-		const FTransformParameterNameAndCurves& ControlCurve = *ControlCurvePtr;
-
-		FVector3f Location(0.f);
-		FVector3f EulerAngles(0.f);
-		FVector3f Scale = FVector3f::OneVector;
-
-		// Check whether or not any data is contained
-		bool bContainsData = false;
-		bool bContainsKeys = false;
-		for (int32 ChannelIndex = 0; ChannelIndex < 3; ++ChannelIndex)
+		const FRigElementKey BoneControlKey(UFKControlRig::GetControlName(BoneName, ERigElementType::Bone), ERigElementType::Control);
+		if (const FTransformParameterNameAndCurves* ControlCurvePtr = Section->GetTransformParameterNamesAndCurves().FindByPredicate([CurveName = BoneControlKey.Name](const FTransformParameterNameAndCurves& TransformParameter)
 		{
-			bContainsData |= ControlCurve.Translation[ChannelIndex].HasAnyData();
-			bContainsKeys |= ControlCurve.Translation[ChannelIndex].GetNumKeys() != 0;
-			bContainsData |= ControlCurve.Rotation[ChannelIndex].HasAnyData();		
-			bContainsKeys |= ControlCurve.Rotation[ChannelIndex].GetNumKeys() != 0;		
-			bContainsData |= ControlCurve.Scale[ChannelIndex].HasAnyData();
-			bContainsKeys |= ControlCurve.Scale[ChannelIndex].GetNumKeys() != 0;
-		}
-
-		if (bContainsData)
+			return TransformParameter.ParameterName == CurveName;
+		}))
 		{
-			const int32 NumberOfKeysToIterate = InFrameNumbers != nullptr ? InFrameNumbers->Num() : GetNumberOfKeys();
-			for (int32 KeyIndex = 0; KeyIndex < NumberOfKeysToIterate; ++KeyIndex)
+			const FTransformParameterNameAndCurves& ControlCurve = *ControlCurvePtr;
+
+			FVector3f Location(0.f);
+			FVector3f EulerAngles(0.f);
+			FVector3f Scale = FVector3f::OneVector;
+
+			// Check whether or not any data is contained
+			bool bContainsData = false;
+			bool bContainsKeys = false;
+			for (int32 ChannelIndex = 0; ChannelIndex < 3; ++ChannelIndex)
 			{
-				const FFrameNumber Frame = InFrameNumbers != nullptr ? (*InFrameNumbers)[KeyIndex] : FFrameNumber(KeyIndex);
-				for (int32 ChannelIndex = 0; ChannelIndex < 3; ++ChannelIndex)
+				bContainsData |= ControlCurve.Translation[ChannelIndex].HasAnyData();
+				bContainsKeys |= ControlCurve.Translation[ChannelIndex].GetNumKeys() != 0;
+				bContainsData |= ControlCurve.Rotation[ChannelIndex].HasAnyData();		
+				bContainsKeys |= ControlCurve.Rotation[ChannelIndex].GetNumKeys() != 0;		
+				bContainsData |= ControlCurve.Scale[ChannelIndex].HasAnyData();
+				bContainsKeys |= ControlCurve.Scale[ChannelIndex].GetNumKeys() != 0;
+			}
+
+			if (bContainsData)
+			{
+				const int32 NumberOfKeysToIterate = InFrameNumbers != nullptr ? InFrameNumbers->Num() : GetNumberOfKeys();
+				for (int32 KeyIndex = 0; KeyIndex < NumberOfKeysToIterate; ++KeyIndex)
 				{
-					ControlCurve.Translation[ChannelIndex].Evaluate(Frame, Location[ChannelIndex]);
-					ControlCurve.Rotation[ChannelIndex].Evaluate(Frame, EulerAngles[ChannelIndex]);
-					ControlCurve.Scale[ChannelIndex].Evaluate(Frame, Scale[ChannelIndex]);
+					const FFrameNumber Frame = InFrameNumbers != nullptr ? (*InFrameNumbers)[KeyIndex] : FFrameNumber(KeyIndex);
+					for (int32 ChannelIndex = 0; ChannelIndex < 3; ++ChannelIndex)
+					{
+						ControlCurve.Translation[ChannelIndex].Evaluate(Frame, Location[ChannelIndex]);
+						ControlCurve.Rotation[ChannelIndex].Evaluate(Frame, EulerAngles[ChannelIndex]);
+						ControlCurve.Scale[ChannelIndex].Evaluate(Frame, Scale[ChannelIndex]);
+					}
+
+					FTransform Transform;
+					Transform.SetLocation(FVector(Location));
+					Transform.SetRotation(FQuat::MakeFromEuler(FVector(EulerAngles)));
+					Transform.SetScale3D(FVector(Scale));
+
+					Transform.NormalizeRotation();
+
+					IterationFunction(Transform, Frame);
 				}
-
-				FTransform Transform;
-				Transform.SetLocation(FVector(Location));
-				Transform.SetRotation(FQuat::MakeFromEuler(FVector(EulerAngles)));
-				Transform.SetScale3D(FVector(Scale));
-
-				Transform.NormalizeRotation();
-
-				IterationFunction(Transform, Frame);
 			}
 		}
 	}
@@ -1179,6 +1301,19 @@ void UAnimationSequencerDataModel::GenerateTransformKeysForControl(const FName& 
 	{
 		InOutTransforms.Add(Transform);
 	}, &FrameNumbers);
+}
+
+void UAnimationSequencerDataModel::ClearControlRigData()
+{
+	if (bRigHierarchyInitialized)
+	{
+		FScopeLock Lock(&EvaluationLock);
+		if (UFKControlRig* FKControlRig = Cast<UFKControlRig>(GetControlRig()))
+		{
+			FKControlRig->GetHierarchy()->Reset();
+			bRigHierarchyInitialized = false;
+		}
+	}	
 }
 
 UMovieScene* UAnimationSequencerDataModel::GetMovieScene() const
@@ -1218,7 +1353,9 @@ void UAnimationSequencerDataModel::GeneratePoseData(UControlRig* ControlRig, FAn
 			// Populate bone/curve elements to Pose/Curve indices
 			{
 				QUICK_SCOPE_CYCLE_COUNTER(STAT_GetMappings);
-				RigHierarchy->ForEach<FRigBoneElement>([&MeshRefSkeleton, &RequiredBones, &SkeletonRefSkeleton, &RigHierarchy, &RetargetingScope, &RigPose](const FRigBoneElement* BoneElement) -> bool
+
+				const bool bDifferentBoneContainerReferenceSkeleton = &InOutPoseData.GetPose().GetBoneContainer().GetReferenceSkeleton() != &GetSkeleton()->GetReferenceSkeleton();
+				RigHierarchy->ForEach<FRigBoneElement>([this, &MeshRefSkeleton, &RequiredBones, &SkeletonRefSkeleton, &RigHierarchy, &RetargetingScope, &RigPose, bDifferentBoneContainerReferenceSkeleton](const FRigBoneElement* BoneElement) -> bool
 				{
 					const FName& BoneName = BoneElement->GetFName();
 					const int32 BoneIndex = MeshRefSkeleton.FindBoneIndex(BoneName);
@@ -1230,9 +1367,26 @@ void UAnimationSequencerDataModel::GeneratePoseData(UControlRig* ControlRig, FAn
 							const FCompactPoseBoneIndex CompactPoseBoneIndex = RequiredBones.GetCompactPoseIndexFromSkeletonIndex(SkeletonBoneIndex);
 							if (CompactPoseBoneIndex != INDEX_NONE)
 							{
+								const FTransform CurrentTransform = RigHierarchy->GetLocalTransform(BoneElement->GetKey());
+								if (bDifferentBoneContainerReferenceSkeleton)
+								{
+									if (CurrentTransform.Equals(RigHierarchy->GetLocalTransform(BoneElement->GetKey(), true)))
+									{
+										// In case of mismatching ref-skeletons (and therefore ref-pose) only write out transforms for bones which do not match their ref transform
+										// comes at a perf cost due to transform comparison
+										return true;
+									}
+								}
+								
 								RetargetingScope.AddTrackedBone(CompactPoseBoneIndex, SkeletonBoneIndex);
 								// Retrieve evaluated bone transform from Hierarchy
-								RigPose[CompactPoseBoneIndex] = RigHierarchy->GetLocalTransform(BoneElement->GetKey());
+								RigPose[CompactPoseBoneIndex] = CurrentTransform;
+
+								if (RigPose[CompactPoseBoneIndex].ContainsNaN())
+								{
+									IAnimationDataController::ReportObjectWarningf(this, LOCTEXT("BoneTransformNaN", "Bone transform for {0} contains NaN value, resetting to reference bone pose"), FText::FromName(BoneName));
+									RigPose[CompactPoseBoneIndex] = RigHierarchy->GetLocalTransform(BoneElement->GetKey(), true);
+								}
 							}
 						}
 					}
@@ -1241,12 +1395,12 @@ void UAnimationSequencerDataModel::GeneratePoseData(UControlRig* ControlRig, FAn
 				});
 
 				RigHierarchy->ForEach<FRigCurveElement>([this, &RigHierarchy, &Curve](const FRigCurveElement* CurveElement) -> bool
-					{
-						const FName& CurveName = CurveElement->GetFName();
-					Curve.Add(CurveName, RigHierarchy->GetCurveValue(CurveElement->GetKey()));
-						return true;
-					});
-				}
+				{
+					const FName& CurveName = CurveElement->GetFName();
+				Curve.Add(CurveName, RigHierarchy->GetCurveValue(CurveElement->GetKey()));
+					return true;
+				});
+			}
 
 			{
 				QUICK_SCOPE_CYCLE_COUNTER(STAT_NormalizeRotations);
@@ -1270,13 +1424,21 @@ void UAnimationSequencerDataModel::GeneratePoseData(UControlRig* ControlRig, FAn
 					FTransform Value = TransformCurve.Evaluate(static_cast<float>(EvaluationContext.SampleFrameRate.AsSeconds(EvaluationContext.SampleTime)), 1.f);
 
 					const FSkeletonPoseBoneIndex SkeletonBoneIndex = FSkeletonPoseBoneIndex(SkeletonRefSkeleton.FindBoneIndex(CurveName));
-					const FCompactPoseBoneIndex BoneIndex(RequiredBones.GetCompactPoseIndexFromSkeletonPoseIndex(SkeletonBoneIndex));
-					if(BoneIndex != INDEX_NONE)
+					if (SkeletonBoneIndex != INDEX_NONE)
 					{
-						const FTransform LocalTransform = RigPose[BoneIndex];
-						RigPose[BoneIndex].SetRotation(LocalTransform.GetRotation() * Value.GetRotation());
-						RigPose[BoneIndex].SetTranslation(LocalTransform.TransformPosition(Value.GetTranslation()));
-						RigPose[BoneIndex].SetScale3D(LocalTransform.GetScale3D() * Value.GetScale3D());
+						const FCompactPoseBoneIndex BoneIndex(RequiredBones.GetCompactPoseIndexFromSkeletonPoseIndex(SkeletonBoneIndex));
+						if(BoneIndex != INDEX_NONE)
+						{
+							const FTransform LocalTransform = RigPose[BoneIndex];
+							RigPose[BoneIndex].SetRotation(LocalTransform.GetRotation() * Value.GetRotation());
+							RigPose[BoneIndex].SetTranslation(LocalTransform.TransformPosition(Value.GetTranslation()));
+							RigPose[BoneIndex].SetScale3D(LocalTransform.GetScale3D() * Value.GetScale3D());
+							if (RigPose[BoneIndex].ContainsNaN())
+							{
+								IAnimationDataController::ReportObjectWarningf(this, LOCTEXT("TransformCurveBoneNaN", "Applying transform curve {0} results in NaN value, reverting back to animated bone pose"), FText::FromName(CurveName));
+								RigPose[BoneIndex] = LocalTransform;
+							}
+						}
 					}
 					else
 					{
@@ -1300,7 +1462,18 @@ void UAnimationSequencerDataModel::GeneratePoseData(UControlRig* ControlRig, FAn
 					{
 						const FTransform Source = CSPose1.GetComponentSpaceTransform(VB.SourceIndex);
 						const FTransform Target = CSPose1.GetComponentSpaceTransform(VB.TargetIndex);
-						RigPose[VB.VBIndex] = Target.GetRelativeTransform(Source);
+						const FTransform RelativeTransform = Target.GetRelativeTransform(Source);
+
+						if (RelativeTransform.ContainsNaN())
+						{
+							const FSkeletonPoseBoneIndex SkeletonIndex = RequiredBones.GetSkeletonPoseIndexFromCompactPoseIndex(VB.VBIndex);
+							ensure(SkeletonIndex != INDEX_NONE);
+							const FName VBName = RequiredBones.GetReferenceSkeleton().GetBoneName(SkeletonIndex.GetInt());							
+							IAnimationDataController::ReportObjectWarningf(this, LOCTEXT("VirtualBoneTransformNaN", "Virtual Bone transform for {0} contains NaN value, ignoring calculated pose"), FText::FromName(VBName));
+							continue;
+						}
+
+						RigPose[VB.VBIndex] = RelativeTransform;
 					}
 				}
 			}
@@ -1336,7 +1509,11 @@ void UAnimationSequencerDataModel::EvaluateTrack(UMovieSceneControlRigParameterT
 	if (SectionsInRange.Num())
 	{
 		const UMovieSceneControlRigParameterSection* FKRigSection = CastChecked<UMovieSceneControlRigParameterSection>(SectionsInRange[0]);
-		checkf(FKRigSection->ControlRigClass->GetDefaultObject()->IsA<UFKControlRig>(), TEXT("Unexpected class %s on ControlRig, expecting FKControlRig"), *FKRigSection->ControlRigClass->GetPathName());
+		if (!FKRigSection->ControlRigClass->GetDefaultObject()->IsA<UFKControlRig>())
+		{
+			IAnimationDataController::ReportMessage(this, FText::Format(LOCTEXT("InvalidControlRigClass", "Unexpected class {0} on ControlRig, expecting FKControlRig"), FText::FromString(FKRigSection->ControlRigClass->GetPathName())), ELogVerbosity::Error);
+			return;
+		}
 		
 		bool bWasDoNotKey = false;
 		bWasDoNotKey = FKRigSection->GetDoNotKey();
@@ -1588,116 +1765,121 @@ void UAnimationSequencerDataModel::IterateBoneKeys(const FName& BoneName, TFunct
 	ValidateSequencerData();
 	ValidateControlRigData();
 
-	const UMovieSceneControlRigParameterSection* Section = GetFKControlRigSection();
-	UControlRig* ControlRig = Section->GetControlRig();
-	const URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
-	
-	const FRigElementKey BoneControlKey(UFKControlRig::GetControlName(BoneName, ERigElementType::Bone), ERigElementType::Control);
-	if (const FTransformParameterNameAndCurves* ControlCurvePtr = Section->GetTransformParameterNamesAndCurves().FindByPredicate([CurveName = BoneControlKey.Name](const FTransformParameterNameAndCurves& TransformParameter)
+	if (const UMovieSceneControlRigParameterSection* Section = GetFKControlRigSection())
 	{
-		return TransformParameter.ParameterName == CurveName;
-	}))
-	{
-		const FTransformParameterNameAndCurves& ControlCurve = *ControlCurvePtr;
+	    UControlRig* ControlRig = Section->GetControlRig();
+	    const URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
+	    
+	    const FRigElementKey BoneControlKey(UFKControlRig::GetControlName(BoneName, ERigElementType::Bone), ERigElementType::Control);
+	    if (const FTransformParameterNameAndCurves* ControlCurvePtr = Section->GetTransformParameterNamesAndCurves().FindByPredicate([CurveName = BoneControlKey.Name](const FTransformParameterNameAndCurves& TransformParameter)
+	    {
+		    return TransformParameter.ParameterName == CurveName;
+	    }))
+	    {
+		    const FTransformParameterNameAndCurves& ControlCurve = *ControlCurvePtr;
 
-		struct FChannelInfo
-		{
-			bool bConstant = true;
-			bool bUniform = true;
-		};			
-		FChannelInfo PosChannels[3];
-		FChannelInfo RotChannels[3];
-		FChannelInfo ScaleChannels[3];
+		    struct FChannelInfo
+		    {
+			    bool bConstant = true;
+			    bool bUniform = true;
+		    };			
+		    FChannelInfo PosChannels[3];
+		    FChannelInfo RotChannels[3];
+		    FChannelInfo ScaleChannels[3];
 
-		const int32 NumberOfKeys = GetNumberOfKeys();
+		    const int32 NumberOfKeys = GetNumberOfKeys();
 
-		int32 MaxNumberOfKeys = 1;
-		TSet<FFrameNumber> FrameNumbers;
-		for (int32 ChannelIndex = 0; ChannelIndex < 3; ++ChannelIndex)
-		{
-			auto ProcessChannel = [&MaxNumberOfKeys, NumberOfKeys](const FMovieSceneFloatChannel& Channel, FChannelInfo& Info)
-			{
-				if (Channel.HasAnyData())
-				{
-					if (Channel.GetNumKeys() == 0)
-					{
-						Info.bUniform = false;
-					}
-					else
-					{
-						Info.bConstant = false;
-						if (Channel.GetNumKeys() != NumberOfKeys)
-						{
-							Info.bUniform = false;
-						}
+		    int32 MaxNumberOfKeys = 1;
+		    TSet<FFrameNumber> FrameNumbers;
+		    for (int32 ChannelIndex = 0; ChannelIndex < 3; ++ChannelIndex)
+		    {
+			    auto ProcessChannel = [&MaxNumberOfKeys, NumberOfKeys](const FMovieSceneFloatChannel& Channel, FChannelInfo& Info)
+			    {
+				    if (Channel.HasAnyData())
+				    {
+					    if (Channel.GetNumKeys() == 0)
+					    {
+						    Info.bUniform = false;
+					    }
+					    else
+					    {
+						    Info.bConstant = false;
+						    if (Channel.GetNumKeys() != NumberOfKeys)
+						    {
+							    Info.bUniform = false;
+						    }
 
-						MaxNumberOfKeys = FMath::Max(MaxNumberOfKeys, Channel.GetNumKeys());
-					}
-				}
-			};
+						    MaxNumberOfKeys = FMath::Max(MaxNumberOfKeys, Channel.GetNumKeys());
+					    }
+				    }
+			    };
 
-			ProcessChannel(ControlCurve.Translation[ChannelIndex], PosChannels[ChannelIndex]);
-			ProcessChannel(ControlCurve.Rotation[ChannelIndex], RotChannels[ChannelIndex]);
-			ProcessChannel(ControlCurve.Scale[ChannelIndex], ScaleChannels[ChannelIndex]);
-		}
+			    ProcessChannel(ControlCurve.Translation[ChannelIndex], PosChannels[ChannelIndex]);
+			    ProcessChannel(ControlCurve.Rotation[ChannelIndex], RotChannels[ChannelIndex]);
+			    ProcessChannel(ControlCurve.Scale[ChannelIndex], ScaleChannels[ChannelIndex]);
+		    }
 
 
-		const int32 NumberOfKeysToIterate = MaxNumberOfKeys;
-		FVector3f PreviousPos = FVector3f::ZeroVector;
-		FVector3f PreviousScale = FVector3f::ZeroVector;
-		FVector3f PreviousRot = FVector3f::ZeroVector;
-		FQuat4f PreviousQuat;
+		    const int32 NumberOfKeysToIterate = MaxNumberOfKeys;
+		    const FRigControlElement* BoneControl = Hierarchy->Find<FRigControlElement>(BoneControlKey);
+		    const FTransform InitialTransform = BoneControl ? BoneControl->GetTransform().Initial.Local.Get() : FTransform::Identity;
 
-		for (int32 KeyIndex = 0; KeyIndex < NumberOfKeysToIterate; ++KeyIndex)
-		{
-			const FFrameNumber Frame = KeyIndex;
-			
-			for (int32 ChannelIndex = 0; ChannelIndex < 3; ++ChannelIndex)
-			{
-				if (PosChannels[ChannelIndex].bConstant)
-				{
-					if (KeyIndex == 0)
-					{
-						PreviousPos[ChannelIndex] = ControlCurve.Translation[ChannelIndex].GetDefault().GetValue();
-					}
-				}
-				else
-				{
-					ControlCurve.Translation[ChannelIndex].Evaluate(Frame, PreviousPos[ChannelIndex]);
-				}
-				
-				if (RotChannels[ChannelIndex].bConstant)
-				{
-					if (KeyIndex == 0)
-					{
-						PreviousRot[ChannelIndex] = ControlCurve.Rotation[ChannelIndex].GetDefault().GetValue();
-					}
-				}
-				else
-				{
-					ControlCurve.Rotation[ChannelIndex].Evaluate(Frame, PreviousRot[ChannelIndex]);
-				}
+		    // Initialize components with initial control values (in case there is no default value nor keys)
+		    FVector3f PreviousPos = FVector3f(InitialTransform.GetLocation());
+		    FVector3f PreviousScale = FVector3f(InitialTransform.GetScale3D());
+		    FVector3f PreviousRot = FVector3f(InitialTransform.GetRotation().Euler());
+		    FQuat4f PreviousQuat;
 
-				if (ScaleChannels[ChannelIndex].bConstant)
-				{
-					if (KeyIndex == 0)
-					{
-						PreviousScale[ChannelIndex] = ControlCurve.Scale[ChannelIndex].GetDefault().GetValue();
-					}
-				}
-				else
-				{
-					ControlCurve.Scale[ChannelIndex].Evaluate(Frame, PreviousScale[ChannelIndex]);
-				}
-				
-			}
+		    for (int32 KeyIndex = 0; KeyIndex < NumberOfKeysToIterate; ++KeyIndex)
+		    {
+			    const FFrameNumber Frame = KeyIndex;
+			    
+			    for (int32 ChannelIndex = 0; ChannelIndex < 3; ++ChannelIndex)
+			    {
+				    if (PosChannels[ChannelIndex].bConstant)
+				    {
+					    if (KeyIndex == 0)
+					    {
+						    PreviousPos[ChannelIndex] = ControlCurve.Translation[ChannelIndex].GetDefault().Get(PreviousPos[ChannelIndex]);
+					    }
+				    }
+				    else
+				    {
+					    ControlCurve.Translation[ChannelIndex].Evaluate(Frame, PreviousPos[ChannelIndex]);
+				    }
+				    
+				    if (RotChannels[ChannelIndex].bConstant)
+				    {
+					    if (KeyIndex == 0)
+					    {
+						    PreviousRot[ChannelIndex] = ControlCurve.Rotation[ChannelIndex].GetDefault().Get(PreviousRot[ChannelIndex]);
+					    }
+				    }
+				    else
+				    {
+					    ControlCurve.Rotation[ChannelIndex].Evaluate(Frame, PreviousRot[ChannelIndex]);
+				    }
 
-			PreviousQuat = FQuat4f::MakeFromEuler(PreviousRot);
-			if(!IterationFunction(PreviousPos, PreviousQuat, PreviousScale, Frame))
-			{
-				return;
-			}
-		}
+				    if (ScaleChannels[ChannelIndex].bConstant)
+				    {
+					    if (KeyIndex == 0)
+					    {
+						    PreviousScale[ChannelIndex] = ControlCurve.Scale[ChannelIndex].GetDefault().Get(PreviousScale[ChannelIndex]);
+					    }
+				    }
+				    else
+				    {
+					    ControlCurve.Scale[ChannelIndex].Evaluate(Frame, PreviousScale[ChannelIndex]);
+				    }
+			    }
+
+			    PreviousQuat = FQuat4f::MakeFromEuler(PreviousRot);
+			    if(!IterationFunction(PreviousPos, PreviousQuat, PreviousScale, Frame))
+			    {
+				    return;
+			    }
+		    }
+	    }
 	}
 }
 

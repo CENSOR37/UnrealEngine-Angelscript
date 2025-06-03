@@ -3,8 +3,11 @@
 #pragma once
 
 #include "IPixelStreaming2EditorModule.h"
-#include "IPixelStreaming2Module.h"
+#include "IPixelStreaming2RTCModule.h"
 #include "PixelStreaming2Servers.h"
+#include "Widgets/SWindow.h"
+
+#include <atomic>
 
 namespace UE::EditorPixelStreaming2
 {
@@ -20,8 +23,8 @@ namespace UE::EditorPixelStreaming2
 		virtual void StartStreaming(EPixelStreaming2EditorStreamTypes InStreamType) override;
 		virtual void StopStreaming() override;
 
-		virtual void												  StartSignalling() override;
-		virtual void												  StopSignalling() override;
+		virtual void											StartSignalling() override;
+		virtual void											StopSignalling() override;
 		virtual TSharedPtr<UE::PixelStreaming2Servers::IServer> GetSignallingServer() override;
 
 		virtual void	SetSignallingDomain(const FString& InSignallingDomain) override;
@@ -30,13 +33,24 @@ namespace UE::EditorPixelStreaming2
 		virtual int32	GetStreamerPort() override { return StreamerPort; };
 		virtual void	SetViewerPort(int32 InViewerPort) override;
 		virtual int32	GetViewerPort() override { return ViewerPort; };
+		virtual void	SetServeHttps(bool bServeHttps) override;
+		virtual bool	GetServeHttps() override { return bServeHttps; }
+		virtual void	SetSSLCertificatePath(const FString& Path) override;
+		virtual FString GetSSLCertificatePath() override { return SSLCertificatePath; }
+		virtual void	SetSSLPrivateKeyPath(const FString& Path) override;
+		virtual FString GetSSLPrivateKeyPath() override { return SSLPrivateKeyPath; }
 
 	private:
-		void InitEditorStreaming(IPixelStreaming2Module& Module);
+		void InitEditorStreaming(IPixelStreaming2RTCModule& Module);
 		bool ParseResolution(const TCHAR* InResolution, uint32& OutX, uint32& OutY);
 		void MaybeResizeEditor(TSharedPtr<SWindow> RootWindow);
 		void DisableCPUThrottlingSetting();
-		void RestoreCPUThrottlingSetting();
+		void RestoreCPUThrottlingSetting(bool bForce = false);
+
+#if WITH_EDITOR
+		void OnBeginPIE(bool bIsSimulating);
+		void OnEndPIE(bool bIsSimulating);
+#endif
 
 		TSharedPtr<FPixelStreaming2Toolbar> Toolbar;
 		// Signalling/webserver
@@ -53,9 +67,23 @@ namespace UE::EditorPixelStreaming2
 #else
 		int32 ViewerPort = 80;
 #endif
+		//
+		bool bServeHttps = false;
+		//
+		FString SSLCertificatePath;
+		//
+		FString SSLPrivateKeyPath;
+
 		// The streamer used by the PixelStreaming2Editor module
 		TSharedPtr<IPixelStreaming2Streamer> EditorStreamer;
 
+#if WITH_EDITOR
+		TSharedPtr<IPixelStreaming2Streamer> PIEStreamer;
+#endif
+
+		// The original throttling setting prior to first streamer disabling it
 		bool bOldCPUThrottlingSetting = false;
+		// Number of streamers that have requested the throttling be disabled
+		std::atomic<int> CpuThrottlingSetCount = 0;
 	};
 } // namespace UE::EditorPixelStreaming2

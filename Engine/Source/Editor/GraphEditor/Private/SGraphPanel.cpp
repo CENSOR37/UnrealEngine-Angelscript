@@ -99,11 +99,11 @@ void SGraphPanel::Construct( const SGraphPanel::FArguments& InArgs )
 	this->IsEditable = InArgs._IsEditable;
 	this->DisplayAsReadOnly = InArgs._DisplayAsReadOnly;
 	this->OnNodeDoubleClicked = InArgs._OnNodeDoubleClicked;
-	this->OnDropActor = InArgs._OnDropActor;
-	this->OnDropStreamingLevel = InArgs._OnDropStreamingLevel;
+	this->OnDropActors = InArgs._OnDropActors;
+	this->OnDropStreamingLevels = InArgs._OnDropStreamingLevels;
 	this->OnVerifyTextCommit = InArgs._OnVerifyTextCommit;
 	this->OnTextCommitted = InArgs._OnTextCommitted;
-	this->OnSpawnNodeByShortcut = InArgs._OnSpawnNodeByShortcut;
+	this->OnSpawnNodeByShortcutAtLocation = InArgs._OnSpawnNodeByShortcutAtLocation;
 	this->OnUpdateGraphPanel = InArgs._OnUpdateGraphPanel;
 	this->OnDisallowedPinConnection = InArgs._OnDisallowedPinConnection;
 	this->OnDoubleClicked = InArgs._OnDoubleClicked;
@@ -113,7 +113,7 @@ void SGraphPanel::Construct( const SGraphPanel::FArguments& InArgs )
 	this->bPreservePinPreviewConnection = false;
 	this->PinVisibility = SGraphEditor::Pin_Show;
 
-	CachedAllottedGeometryScaledSize = FVector2D(160, 120);
+	CachedAllottedGeometryScaledSize = FVector2f(160, 120);
 	if (InArgs._InitialZoomToFit)
 	{
 		ZoomToFit(/*bOnlySelection=*/ false);
@@ -131,8 +131,8 @@ void SGraphPanel::Construct( const SGraphPanel::FArguments& InArgs )
 	
 	ShowGraphStateOverlay = InArgs._ShowGraphStateOverlay;
 
-	SavedMousePosForOnPaintEventLocalSpace = FVector2D::ZeroVector;
-	PreviousFrameSavedMousePosForSplineOverlap = FVector2D::ZeroVector;
+	SavedMousePosForOnPaintEventLocalSpace = FVector2f::ZeroVector;
+	PreviousFrameSavedMousePosForSplineOverlap = FVector2f::ZeroVector;
 
 	TimeLeftToInvalidatePerTick = 0.0f;
 	
@@ -193,7 +193,7 @@ int32 SGraphPanel::OnPaint( const FPaintArgs& Args, const FGeometry& AllottedGeo
 
 	const FPaintArgs NewArgs = Args.WithNewParent(this);
 
-	const FVector2D NodeShadowSize = GetDefault<UGraphEditorSettings>()->GetShadowDeltaSize();
+	const FVector2f NodeShadowSize = UE::Slate::CastToVector2f(GetDefault<UGraphEditorSettings>()->GetShadowDeltaSize());
 	const UEdGraphSchema* Schema = GraphObj->GetSchema();
 
 	
@@ -408,7 +408,7 @@ int32 SGraphPanel::OnPaint( const FPaintArgs& Args, const FGeometry& AllottedGeo
 				// Draw the node's overlay, if it has one.
 				{
 					// Get its size
-					const FVector2D WidgetSize = CurWidget.Geometry.Size;
+					const FVector2f WidgetSize = CurWidget.Geometry.Size;
 
 					{
 						TArray<FOverlayBrushInfo> OverlayBrushes;
@@ -520,17 +520,17 @@ int32 SGraphPanel::OnPaint( const FPaintArgs& Args, const FGeometry& AllottedGeo
 				TArray< TSharedRef<SWidget> > NodePins;
 				ChildNode->GetPins(NodePins);
 
-				const FVector2D NodeLoc = ChildNode->GetPosition();
-				const FGeometry SynthesizedNodeGeometry(GraphCoordToPanelCoord(NodeLoc) * AllottedGeometry.Scale, FVector2D(AllottedGeometry.AbsolutePosition), FVector2D::ZeroVector, 1.f);
+				const FVector2f NodeLoc = ChildNode->GetPosition2f();
+				const FGeometry SynthesizedNodeGeometry(GraphCoordToPanelCoord(NodeLoc) * AllottedGeometry.Scale, AllottedGeometry.AbsolutePosition, FVector2f::ZeroVector, 1.f);
 
 				for (TArray< TSharedRef<SWidget> >::TConstIterator NodePinIterator(NodePins); NodePinIterator; ++NodePinIterator)
 				{
 					const SGraphPin& PinWidget = static_cast<const SGraphPin&>((*NodePinIterator).Get());
 					if (PinWidget.GetPinObj())
 					{
-						FVector2D PinLoc = NodeLoc + PinWidget.GetNodeOffset();
+						FVector2f PinLoc = NodeLoc + UE::Slate::CastToVector2f(PinWidget.GetNodeOffset());
 
-						const FGeometry SynthesizedPinGeometry(GraphCoordToPanelCoord(PinLoc) * AllottedGeometry.Scale, FVector2D(AllottedGeometry.AbsolutePosition), FVector2D::ZeroVector, 1.f);
+						const FGeometry SynthesizedPinGeometry(GraphCoordToPanelCoord(PinLoc) * AllottedGeometry.Scale, AllottedGeometry.AbsolutePosition, FVector2f::ZeroVector, 1.f);
 						PinGeometries.Add(*NodePinIterator, FArrangedWidget(*NodePinIterator, SynthesizedPinGeometry));
 					}
 				}
@@ -565,13 +565,13 @@ int32 SGraphPanel::OnPaint( const FPaintArgs& Args, const FGeometry& AllottedGeo
 
 				if (PinGeometry != nullptr)
 				{
-					FVector2D StartPoint;
-					FVector2D EndPoint;
+					FVector2f StartPoint;
+					FVector2f EndPoint;
 
 					if (CurrentStartPin->GetDirection() == EGPD_Input)
 					{
 						StartPoint = AllottedGeometry.LocalToAbsolute(PreviewConnectorEndpoint);
-						EndPoint = FGeometryHelper::VerticalMiddleLeftOf( PinGeometry->Geometry ) - FVector2D(ConnectionDrawingPolicy->ArrowRadius.X, 0);
+						EndPoint = FGeometryHelper::VerticalMiddleLeftOf( PinGeometry->Geometry ) - FVector2f(ConnectionDrawingPolicy->ArrowRadius.X, 0);
 					}
 					else
 					{
@@ -608,7 +608,7 @@ int32 SGraphPanel::OnPaint( const FPaintArgs& Args, const FGeometry& AllottedGeo
 				OverlapData.ComputeBestPin();
 
 				// Only allow spline overlaps when there is no node under the cursor (unless it is a comment box)
-				const FVector2D PaintAbsoluteSpaceMousePos = AllottedGeometry.LocalToAbsolute(SavedMousePosForOnPaintEventLocalSpace);
+				const FVector2f PaintAbsoluteSpaceMousePos = AllottedGeometry.LocalToAbsolute(SavedMousePosForOnPaintEventLocalSpace);
 				const int32 HoveredNodeIndex = SWidget::FindChildUnderPosition(ArrangedChildren, PaintAbsoluteSpaceMousePos);
 				if (HoveredNodeIndex != INDEX_NONE)
 				{
@@ -747,7 +747,7 @@ void SGraphPanel::OnArrangeChildren( const FGeometry& AllottedGeometry, FArrange
 		{
 			FOverlayWidgetInfo& OverlayInfo = OverlayWidgets[WidgetIndex];
 
-			MyArrangedChildren.AddWidget(AllottedGeometry.MakeChild( OverlayInfo.Widget.ToSharedRef(), FVector2D(CurWidget.Geometry.Position) + OverlayInfo.OverlayOffset, OverlayInfo.Widget->GetDesiredSize(), GetZoomAmount() ));
+			MyArrangedChildren.AddWidget(AllottedGeometry.MakeChild( OverlayInfo.Widget.ToSharedRef(), CurWidget.Geometry.Position + OverlayInfo.OverlayOffset, OverlayInfo.Widget->GetDesiredSize(), GetZoomAmount() ));
 		}
 	}
 
@@ -764,7 +764,7 @@ bool SGraphPanel::CustomPrepass(float LayoutScaleMultiplier)
 	return true; // still run prepass on everything
 }
 
-void SGraphPanel::UpdateSelectedNodesPositions(FVector2D PositionIncrement)
+void SGraphPanel::UpdateSelectedNodesPositions(const FVector2f& PositionIncrement)
 {
 	FScopedTransaction Transaction(NSLOCTEXT("GraphEditor", "NudgeNodeAction", "Nudge Node"));
 	for (auto& NodeIt : SelectionManager.SelectedNodes)
@@ -774,7 +774,7 @@ void SGraphPanel::UpdateSelectedNodesPositions(FVector2D PositionIncrement)
 		{
 			SNode& Widget = pWidget->Get();
 			SNode::FNodeSet NodeFilter;
-			Widget.MoveTo(Widget.GetPosition() + PositionIncrement, NodeFilter);
+			Widget.MoveTo(Widget.GetPosition2f() + PositionIncrement, NodeFilter);
 		}
 	}
 }
@@ -786,24 +786,25 @@ FReply SGraphPanel::OnKeyDown( const FGeometry& MyGeometry, const FKeyEvent& InK
 		const bool bIsModifierActive = InKeyEvent.IsCommandDown() || InKeyEvent.IsAltDown() || InKeyEvent.IsShiftDown() || InKeyEvent.IsControlDown();
 		if (!bIsModifierActive)
 		{
+			const float SnapGridSize = static_cast<float>(GetSnapGridSize());
 			if( InKeyEvent.GetKey() == EKeys::Up || InKeyEvent.GetKey() == EKeys::NumPadEight )
 			{
-				UpdateSelectedNodesPositions(FVector2D(0.0f,-1.0f * GetSnapGridSize()));
+				UpdateSelectedNodesPositions(FVector2f(0.0f,-1.0f * SnapGridSize));
 				return FReply::Handled();
 			}
 			if( InKeyEvent.GetKey() == EKeys::Down || InKeyEvent.GetKey() == EKeys::NumPadTwo )
 			{
-				UpdateSelectedNodesPositions(FVector2D(0.0f,GetSnapGridSize()));
+				UpdateSelectedNodesPositions(FVector2f(0.0f, SnapGridSize));
 				return FReply::Handled();
 			}
 			if( InKeyEvent.GetKey() == EKeys::Right || InKeyEvent.GetKey() == EKeys::NumPadSix )
 			{
-				UpdateSelectedNodesPositions(FVector2D(GetSnapGridSize(),0.0f));
+				UpdateSelectedNodesPositions(FVector2f(SnapGridSize,0.0f));
 				return FReply::Handled();
 			}
 			if( InKeyEvent.GetKey() == EKeys::Left || InKeyEvent.GetKey() == EKeys::NumPadFour )
 			{
-				UpdateSelectedNodesPositions(FVector2D(-1.0f * GetSnapGridSize(),0.0f));
+				UpdateSelectedNodesPositions(FVector2f(-1.0f * SnapGridSize,0.0f));
 				return FReply::Handled();
 			}
 		}
@@ -834,15 +835,15 @@ FReply SGraphPanel::OnKeyDown( const FGeometry& MyGeometry, const FKeyEvent& InK
 		// If you're dragging multiple connections then it's probably a Ctrl + Drag to move wires around, which
 		// wouldn't make as much sense to do node creation during
 		UEdGraphPin* PreviewConnectionPin = PreviewConnectorFromPins.Num() == 1 ? PreviewConnectorFromPins[0].GetPinObj(*this) : nullptr;
-		if (OnSpawnNodeByShortcut.IsBound() && PreviewConnectionPin)
+		if (OnSpawnNodeByShortcutAtLocation.IsBound() && PreviewConnectionPin)
 		{
 			// Note: We can't use SavedMousePosForOnPaintEventLocalSpace since it isn't updated while dragging,
 			// and so would just be the mouse position of the connection origin. So instead we'll just use the current cursor pos
-			FVector2D NewNodePosition = PanelCoordToGraphCoord(MyGeometry.AbsoluteToLocal(FSlateApplication::Get().GetCursorPos()));
+			FVector2f NewNodePosition = PanelCoordToGraphCoord(MyGeometry.AbsoluteToLocal(FSlateApplication::Get().GetCursorPos()));
 			FInputChord KeyChord = FInputChord(InKeyEvent.GetKey(), EModifierKey::FromBools(InKeyEvent.IsControlDown(), InKeyEvent.IsAltDown(), InKeyEvent.IsShiftDown(), InKeyEvent.IsCommandDown()));
 
 			int32 NodeCountBefore = GraphObj->Nodes.Num();
-			FReply SpawnNodeReply = OnSpawnNodeByShortcut.Execute(KeyChord, NewNodePosition);
+			FReply SpawnNodeReply = OnSpawnNodeByShortcutAtLocation.Execute(KeyChord, NewNodePosition);
 			int32 NodeCountAfter = GraphObj->Nodes.Num();
 
 			// If we spawned a node then we won't call down into super and instead do some extra handling
@@ -960,18 +961,40 @@ FReply SGraphPanel::OnKeyDown( const FGeometry& MyGeometry, const FKeyEvent& InK
 
 FReply SGraphPanel::OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
 {
-	if ((MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton) && (MouseEvent.IsAltDown() || MouseEvent.IsControlDown()))
+	const bool bIsControlDown = MouseEvent.IsControlDown();
+	const bool bIsAltDown = MouseEvent.IsAltDown();
+	if ((MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton) && (bIsAltDown || bIsControlDown))
 	{
 		// Intercept alt-left clicking on the hovered spline for targeted break link
 		UEdGraphPin* Pin1;
 		UEdGraphPin* Pin2;
-		if (MouseEvent.IsAltDown() && PreviousFrameSplineOverlap.GetPins(*this, Pin1, Pin2))
+		if (bIsAltDown && PreviousFrameSplineOverlap.GetPins(*this, Pin1, Pin2))
 		{
 			const UEdGraphSchema* Schema = GraphObj->GetSchema();
 			Schema->BreakSinglePinLink(Pin1, Pin2);
+			return FReply::Handled();
 		}
 		else if (SGraphPin* BestPinFromHoveredSpline = GetBestPinFromHoveredSpline())
 		{
+			if(bIsControlDown)
+			{
+				// try to disconnect just the wire (spline) that is hovered):
+				TSharedPtr<SGraphPin> BestPin = PreviousFrameSplineOverlap.GetPin1Handle().FindInGraphPanel(*this);
+				TSharedPtr<SGraphPin> OtherPin = PreviousFrameSplineOverlap.GetPin2Handle().FindInGraphPanel(*this);
+				if(BestPin && OtherPin)
+				{
+					if (BestPin.Get() != BestPinFromHoveredSpline)
+					{
+						std::swap(BestPin, OtherPin);
+					}
+					
+					return OnMouseDownDisconnectClosestPinFromWire(
+						BestPin.ToSharedRef(), 
+						OtherPin.ToSharedRef());
+				}
+			}
+
+			// fall back legacy behavior, just allow the spline to handle mouse down:
 			return BestPinFromHoveredSpline->OnPinMouseDown(MyGeometry, MouseEvent);
 		}
 	}
@@ -1045,7 +1068,7 @@ FReply SGraphPanel::OnMouseButtonDoubleClick(const FGeometry& MyGeometry, const 
 	if (PreviousFrameSplineOverlap.GetPins(*this, /*out*/ Pin1, /*out*/ Pin2))
 	{
 		// Give the schema a chance to do something interesting with a double click on a proper spline (both ends are attached to a pin, i.e., not a preview/drag one)
-		const FVector2D DoubleClickPositionInGraphSpace = PanelCoordToGraphCoord(MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition()));
+		const FVector2f DoubleClickPositionInGraphSpace = PanelCoordToGraphCoord(MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition()));
 
 		const UEdGraphSchema* Schema = GraphObj->GetSchema();
 		Schema->OnPinConnectionDoubleCicked(Pin1, Pin2, DoubleClickPositionInGraphSpace);
@@ -1103,7 +1126,7 @@ void SGraphPanel::ArrangeChildrenForContextMenuSummon(const FGeometry& AllottedG
 		const TSharedRef<SNode>& SomeChild = VisibleChildren[ChildIndex];
 		if (!SomeChild->RequiresSecondPassLayout())
 		{
-			ArrangedChildren.AddWidget(AllottedGeometry.MakeChild(SomeChild, SomeChild->GetPosition() - ViewOffset, SomeChild->GetDesiredSizeForMarquee(), GetZoomAmount()));
+			ArrangedChildren.AddWidget(AllottedGeometry.MakeChild(SomeChild, SomeChild->GetPosition2f() - ViewOffset, SomeChild->GetDesiredSizeForMarquee2f(), GetZoomAmount()));
 		}
 	}
 
@@ -1114,7 +1137,7 @@ void SGraphPanel::ArrangeChildrenForContextMenuSummon(const FGeometry& AllottedG
 		if (SomeChild->RequiresSecondPassLayout())
 		{
 			SomeChild->PerformSecondPassLayout(NodeToWidgetLookup);
-			ArrangedChildren.AddWidget(AllottedGeometry.MakeChild(SomeChild, SomeChild->GetPosition() - ViewOffset, SomeChild->GetDesiredSizeForMarquee(), GetZoomAmount()));
+			ArrangedChildren.AddWidget(AllottedGeometry.MakeChild(SomeChild, SomeChild->GetPosition2f() - ViewOffset, SomeChild->GetDesiredSizeForMarquee2f(), GetZoomAmount()));
 		}
 	}
 }
@@ -1126,7 +1149,7 @@ TSharedPtr<SWidget> SGraphPanel::OnSummonContextMenu(const FGeometry& MyGeometry
 	UEdGraphNode* EdNodeUnderMouse = NodeUnderMouse.IsValid() ? NodeUnderMouse->GetNodeObj() : nullptr;
 	TArray<UEdGraphPin*> NoSourcePins;
 
-	const FVector2D NodeAddPosition = PanelCoordToGraphCoord(MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition()));
+	const FVector2f NodeAddPosition = PanelCoordToGraphCoord(MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition()));
 	return SummonContextMenu(MouseEvent.GetScreenSpacePosition(), NodeAddPosition, EdNodeUnderMouse, PinUnderCursor, NoSourcePins);
 }
 
@@ -1191,7 +1214,7 @@ FReply SGraphPanel::OnMouseMove(const FGeometry& MyGeometry, const FPointerEvent
 	SavedMousePosForOnPaintEventLocalSpace = MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition());
 
 	// Invalidate the spline results if we moved very far
-	const FVector2D MouseDelta = SavedMousePosForOnPaintEventLocalSpace - PreviousFrameSavedMousePosForSplineOverlap;
+	const FVector2f MouseDelta = SavedMousePosForOnPaintEventLocalSpace - PreviousFrameSavedMousePosForSplineOverlap;
 	const float MouseDeltaLengthSquared = MouseDelta.SizeSquared();
 	const bool bCursorInDeadZone = MouseDeltaLengthSquared <= FMath::Square(FSlateApplication::Get().GetDragTriggerDistance());
 
@@ -1309,7 +1332,7 @@ FReply SGraphPanel::OnDragOver( const FGeometry& MyGeometry, const FDragDropEven
 
 FReply SGraphPanel::OnDrop( const FGeometry& MyGeometry, const FDragDropEvent& DragDropEvent )
 {
-	const FVector2D NodeAddPosition = PanelCoordToGraphCoord( MyGeometry.AbsoluteToLocal( DragDropEvent.GetScreenSpacePosition() ) );
+	const FVector2f NodeAddPosition = PanelCoordToGraphCoord( MyGeometry.AbsoluteToLocal( DragDropEvent.GetScreenSpacePosition() ) );
 
 	FSlateApplication::Get().SetKeyboardFocus(AsShared(), EFocusCause::SetDirectly);
 
@@ -1333,21 +1356,21 @@ FReply SGraphPanel::OnDrop( const FGeometry& MyGeometry, const FDragDropEvent& D
 	else if (Operation->IsOfType<FActorDragDropGraphEdOp>())
 	{
 		TSharedPtr<FActorDragDropGraphEdOp> ActorOp = StaticCastSharedPtr<FActorDragDropGraphEdOp>(Operation);
-		OnDropActor.ExecuteIfBound(ActorOp->Actors, GraphObj, NodeAddPosition);
+		OnDropActors.ExecuteIfBound(ActorOp->Actors, GraphObj, NodeAddPosition);
 		return FReply::Handled();
 	}
 
 	else if (Operation->IsOfType<FLevelDragDropOp>())
 	{
 		TSharedPtr<FLevelDragDropOp> LevelOp = StaticCastSharedPtr<FLevelDragDropOp>(Operation);
-		OnDropStreamingLevel.ExecuteIfBound(LevelOp->StreamingLevelsToDrop, GraphObj, NodeAddPosition);
+		OnDropStreamingLevels.ExecuteIfBound(LevelOp->StreamingLevelsToDrop, GraphObj, NodeAddPosition);
 		return FReply::Handled();
 	}
 
 	else if (Operation->IsOfType<FGraphNodeDragDropOp>())
 	{
 		TSharedPtr<FGraphNodeDragDropOp> NodeDropOp = StaticCastSharedPtr<FGraphNodeDragDropOp>(Operation);
-		NodeDropOp->OnPerformDropToGraph.ExecuteIfBound(NodeDropOp, GraphObj, NodeAddPosition, DragDropEvent.GetScreenSpacePosition());
+		NodeDropOp->OnPerformDropToGraphAtLocation.ExecuteIfBound(NodeDropOp, GraphObj, NodeAddPosition, DragDropEvent.GetScreenSpacePosition());
 		return FReply::Handled();
 	}
 	else
@@ -1436,7 +1459,7 @@ UEdGraphPin* SGraphPanel::GetPinUnderMouse(const FGeometry& MyGeometry, const FP
 	return PinUnderCursor;
 }
 
-void SGraphPanel::AdjustNewlySpawnedNodePositions(TArrayView<UEdGraphNode* const> SpawnedNodes, TArrayView<UEdGraphPin*> DraggedFromPins, FVector2D AnchorPosition)
+void SGraphPanel::AdjustNewlySpawnedNodePositions(TArrayView<UEdGraphNode* const> SpawnedNodes, TArrayView<UEdGraphPin*> DraggedFromPins, FVector2f AnchorPosition)
 {
 	static auto FindFirstLinkedAutoWiredPin = [](TArrayView<UEdGraphNode* const> SpawnedNodes, TArrayView<UEdGraphPin*> DraggedFromPins) -> UEdGraphPin*
 	{
@@ -1460,13 +1483,13 @@ void SGraphPanel::AdjustNewlySpawnedNodePositions(TArrayView<UEdGraphNode* const
 	}
 }
 
-void SGraphPanel::MoveNodesToAnchorPinAtGraphPosition(TArrayView<UEdGraphNode* const> NodesToMove, FGraphPinHandle PinToAnchor, FVector2D DesiredPinGraphPosition)
+void SGraphPanel::MoveNodesToAnchorPinAtGraphPosition(TArrayView<UEdGraphNode* const> NodesToMove, FGraphPinHandle PinToAnchor, FVector2f DesiredPinGraphPosition)
 {
 	struct FAnchorUtils
 	{
 		static int32 RoundToGrid(int32 Value, int32 GridSize)
 		{
-			return FMath::RoundToInt(static_cast<float>(Value) / GridSize) * GridSize;
+			return FMath::RoundToInt(static_cast<float>(Value) / static_cast<float>(GridSize)) * GridSize;
 		}
 
 		// The standard SnapToGrid() will floor values, but this will round them instead
@@ -1476,13 +1499,13 @@ void SGraphPanel::MoveNodesToAnchorPinAtGraphPosition(TArrayView<UEdGraphNode* c
 			Node->NodePosY = RoundToGrid(Node->NodePosY, GridSnapSize);
 		}
 
-		static EActiveTimerReturnType AlignPinToPositionDelayed(double, float, TSharedRef<SGraphPanel> Panel, FGraphPinHandle DragFromPinHandle, FVector2D DesiredPinImageCenterGraph, TArray<UEdGraphNode*> SpawnedNodes)
+		static EActiveTimerReturnType AlignPinToPositionDelayed(double, float, TSharedRef<SGraphPanel> Panel, FGraphPinHandle DragFromPinHandle, FVector2f DesiredPinImageCenterGraph, TArray<UEdGraphNode*> SpawnedNodes)
 		{
 			AlignPinToPosition(Panel, DragFromPinHandle, DesiredPinImageCenterGraph, SpawnedNodes);
 			return EActiveTimerReturnType::Stop;
 		}
 
-		static void AlignPinToPosition(TSharedRef<SGraphPanel> Panel, FGraphPinHandle DragFromPinHandle, FVector2D DesiredPinImageCenterGraph, TArrayView<UEdGraphNode* const> SpawnedNodes)
+		static void AlignPinToPosition(TSharedRef<SGraphPanel> Panel, FGraphPinHandle DragFromPinHandle, FVector2f DesiredPinImageCenterGraph, TArrayView<UEdGraphNode* const> SpawnedNodes)
 		{
 			TSharedPtr<SGraphPin> DragFromPinWidget = DragFromPinHandle.FindInGraphPanel(*Panel);
 			if (!DragFromPinWidget.IsValid())
@@ -1556,18 +1579,18 @@ void SGraphPanel::MoveNodesToAnchorPinAtGraphPosition(TArrayView<UEdGraphNode* c
 			}
 
 			// Default to a similar calculation to Paint(), though we don't have access to the drawing policy so can't add the arrow offset
-			FVector2D PinImageCenterAbsolute = DragFromPinWidget->GetDirection() == EGPD_Input ? FGeometryHelper::VerticalMiddleLeftOf(ArrangedDragFromPinWidget->Geometry) : FGeometryHelper::VerticalMiddleRightOf(ArrangedDragFromPinWidget->Geometry);
+			FVector2f PinImageCenterAbsolute = DragFromPinWidget->GetDirection() == EGPD_Input ? FGeometryHelper::VerticalMiddleLeftOf(ArrangedDragFromPinWidget->Geometry) : FGeometryHelper::VerticalMiddleRightOf(ArrangedDragFromPinWidget->Geometry);
 
 			// Though if we found the actual pin image widget, then we can use its exact center instead, which will probably be more accurate
 			// Either should be close enough given we'll be snapping to the grid afterwards anyway
 			if (ArrangedPinImageWidget)
 			{
-				PinImageCenterAbsolute = ArrangedPinImageWidget->Geometry.GetAbsolutePositionAtCoordinates(FVector2D(0.5f, 0.5f));
+				PinImageCenterAbsolute = ArrangedPinImageWidget->Geometry.GetAbsolutePositionAtCoordinates(FVector2f(0.5f, 0.5f));
 			}
 
-			FVector2D PinImageCenterPanel = Panel->GetTickSpaceGeometry().AbsoluteToLocal(PinImageCenterAbsolute);
-			FVector2D PinImageCenterGraph = Panel->PanelCoordToGraphCoord(PinImageCenterPanel);
-			FVector2D Delta = DesiredPinImageCenterGraph - PinImageCenterGraph;
+			FVector2f PinImageCenterPanel = Panel->GetTickSpaceGeometry().AbsoluteToLocal(PinImageCenterAbsolute);
+			FVector2f PinImageCenterGraph = Panel->PanelCoordToGraphCoord(PinImageCenterPanel);
+			FVector2f Delta = DesiredPinImageCenterGraph - PinImageCenterGraph;
 
 			// Offset all nodes that were spawned by this same delta so that their relative
 			// positioning is maintained (re-snapping them each individually though)
@@ -1576,8 +1599,7 @@ void SGraphPanel::MoveNodesToAnchorPinAtGraphPosition(TArrayView<UEdGraphNode* c
 				// Extra safety in case this was called from within a timer
 				if (IsValid(SpawnedNode))
 				{
-					SpawnedNode->NodePosX += Delta.X;
-					SpawnedNode->NodePosY += Delta.Y;
+					SpawnedNode->SetPosition(SpawnedNode->GetPosition() + Delta);
 
 					// Note: Not using the standard SnapToGrid() on purpose since we actually want to be as close
 					// to the user's dragged location as possible, and flooring ends up with noticeably more error
@@ -1607,6 +1629,17 @@ void SGraphPanel::MoveNodesToAnchorPinAtGraphPosition(TArrayView<UEdGraphNode* c
 		NodesToMoveCopy.Append(NodesToMove);
 		RegisterActiveTimer(0.f, FWidgetActiveTimerDelegate::CreateStatic(FAnchorUtils::AlignPinToPositionDelayed, SharedThis(this), PinToAnchor, DesiredPinGraphPosition, NodesToMoveCopy));
 	}
+}
+
+FReply SGraphPanel::OnMouseDownDisconnectClosestPinFromWire(TSharedRef<SGraphPin> ClosestPin, TSharedRef<SGraphPin> ConnectedPin)
+{
+	TArray<TSharedRef<SGraphPin>> PinArray;
+	PinArray.Add(ConnectedPin);
+	TSharedPtr<FDragDropOperation> DragEvent = ClosestPin->SpawnPinDragEvent(SharedThis(this), PinArray);
+	const UEdGraphSchema* Schema = GraphObj->GetSchema();
+	Schema->BreakSinglePinLink(ClosestPin->GetPinObj(), ConnectedPin->GetPinObj());
+	ClosestPin->bIsMovingLinks = true;
+	return FReply::Handled().BeginDragDrop(DragEvent.ToSharedRef());
 }
 
 void SGraphPanel::OnBeginMakingConnection(UEdGraphPin* InOriginatingPin)
@@ -1685,7 +1718,7 @@ void SGraphPanel::RemoveAllNodes()
 	SNodePanel::RemoveAllNodes();
 }
 
-TSharedPtr<SWidget> SGraphPanel::SummonContextMenu(const FVector2D& WhereToSummon, const FVector2D& WhereToAddNode, UEdGraphNode* ForNode, UEdGraphPin* ForPin, const TArray<UEdGraphPin*>& DragFromPins)
+TSharedPtr<SWidget> SGraphPanel::SummonContextMenu(const UE::Slate::FDeprecateVector2DParameter& WhereToSummon, const UE::Slate::FDeprecateVector2DParameter& WhereToAddNode, UEdGraphNode* ForNode, UEdGraphPin* ForPin, const TArray<UEdGraphPin*>& DragFromPins)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(SGraphPanel::SummonContextMenu);
 
@@ -1733,9 +1766,9 @@ TSharedPtr<SWidget> SGraphPanel::SummonContextMenu(const FVector2D& WhereToSummo
 
 void SGraphPanel::SummonCreateNodeMenuFromUICommand(uint32 NumNodesAdded)
 {
-	FVector2D WhereToSummonMenu = LastPointerEvent.GetScreenSpacePosition();
-	const float AdditionalOffset = 1.0f + (NumNodesAdded * GetDefault<UGraphEditorSettings>()->PaddingAutoCollateIncrement);
-	FVector2D WhereToAddNode = PastePosition + AdditionalOffset;
+	FVector2f WhereToSummonMenu = LastPointerEvent.GetScreenSpacePosition();
+	const float AdditionalOffset = 1.0f + (static_cast<float>(NumNodesAdded) * GetDefault<UGraphEditorSettings>()->PaddingAutoCollateIncrement);
+	FVector2f WhereToAddNode = PastePosition + AdditionalOffset;
 
 	TSharedPtr<SGraphNode> NodeUnderMouse = GetGraphNodeUnderMouse(LastPointerGeometry, LastPointerEvent);
 
@@ -1776,7 +1809,23 @@ void SGraphPanel::AttachGraphEvents(TSharedPtr<SGraphNode> CreatedSubNode)
 
 bool SGraphPanel::GetBoundsForNode(const UObject* InNode, FVector2D& MinCorner, FVector2D& MaxCorner, float Padding) const
 {
-	return SNodePanel::GetBoundsForNode(InNode, MinCorner, MaxCorner, Padding);
+	FVector2f TempMinCorner, TempMaxCorner;
+	bool bRetVal = SNodePanel::GetBoundsForNode(InNode, TempMinCorner, TempMaxCorner, Padding);
+	MinCorner = FVector2D(TempMinCorner);
+	MaxCorner = FVector2D(TempMaxCorner);
+
+	return bRetVal;
+}
+bool SGraphPanel::GetBoundsForNode(const UObject* InNode, FVector2f& MinCorner, FVector2f& MaxCorner, float Padding) const
+{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	FVector2D TempMinCorner, TempMaxCorner;
+	bool bRetVal = GetBoundsForNode(InNode, TempMinCorner, TempMaxCorner, Padding);
+	MinCorner = UE::Slate::CastToVector2f(TempMinCorner);
+	MaxCorner = UE::Slate::CastToVector2f(TempMaxCorner);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	return bRetVal;
 }
 
 class FConnectionAligner
@@ -1858,7 +1907,7 @@ private:
 			float AlignmentDelta = 0.f;
 			for (const FPinPair& Pins : NodeToPins.Value)
 			{
-				AlignmentDelta += (Node->NodePosY + Pins.SrcPin->GetNodeOffset().Y) - (NodeToPins.Key->NodePosY + Pins.DstPin->GetNodeOffset().Y);
+				AlignmentDelta += (Node->GetNodePosY() + Pins.SrcPin->GetNodeOffset().Y) - (NodeToPins.Key->GetNodePosY() + Pins.DstPin->GetNodeOffset().Y);
 			}
 
 			UEdGraph* GraphObj = NodeToPins.Key->GetGraph();
@@ -1867,8 +1916,8 @@ private:
 
 			const UEdGraphSchema* Schema = GraphObj->GetSchema();
 
-			float NewNodePosY = NodeToPins.Key->NodePosY + (AlignmentDelta / NodeToPins.Value.Num());
-			Schema->SetNodePosition(NodeToPins.Key, FVector2D(NodeToPins.Key->NodePosX, NewNodePosY));
+			float NewNodePosY = NodeToPins.Key->GetNodePosY() + (AlignmentDelta / static_cast<float>(NodeToPins.Value.Num()));
+			Schema->SetNodePosition(NodeToPins.Key, FVector2f(NodeToPins.Key->GetNodePosX(), NewNodePosY));
 	
 			VisitedNodes.Add(Node);
 			VisitedNodes.Add(NodeToPins.Key);
@@ -2329,8 +2378,8 @@ bool SGraphPanel::IsNodeTitleVisible(const class UEdGraphNode* Node, bool bReque
 		if(GraphNode.IsValid() && !HasMouseCapture())
 		{
 			FSlateRect TitleRect = GraphNode.Pin()->GetTitleRect();
-			const FVector2D TopLeft = FVector2D( TitleRect.Left, TitleRect.Top );
-			const FVector2D BottomRight = FVector2D( TitleRect.Right, TitleRect.Bottom );
+			const FVector2f TopLeft = FVector2f( TitleRect.Left, TitleRect.Top );
+			const FVector2f BottomRight = FVector2f( TitleRect.Right, TitleRect.Bottom );
 
 			if( IsRectVisible( TopLeft, BottomRight ))
 			{
@@ -2351,13 +2400,13 @@ bool SGraphPanel::IsNodeTitleVisible(const class UEdGraphNode* Node, bool bReque
 	return bTitleVisible;
 }
 
-bool SGraphPanel::IsRectVisible(const FVector2D &TopLeft, const FVector2D &BottomRight)
+bool SGraphPanel::IsRectVisible(const UE::Slate::FDeprecateVector2DParameter &TopLeft, const UE::Slate::FDeprecateVector2DParameter &BottomRight)
 {
-	return TopLeft.ComponentwiseAllGreaterOrEqual( PanelCoordToGraphCoord( FVector2D::ZeroVector )) && 
+	return TopLeft.ComponentwiseAllGreaterOrEqual( PanelCoordToGraphCoord( FVector2f::ZeroVector )) && 
 		BottomRight.ComponentwiseAllLessOrEqual( PanelCoordToGraphCoord( CachedAllottedGeometryScaledSize ) );
 }
 
-bool SGraphPanel::JumpToRect(const FVector2D &TopLeft, const FVector2D &BottomRight)
+bool SGraphPanel::JumpToRect(const UE::Slate::FDeprecateVector2DParameter &TopLeft, const UE::Slate::FDeprecateVector2DParameter &BottomRight)
 {
 	ZoomToTarget(TopLeft, BottomRight);
 

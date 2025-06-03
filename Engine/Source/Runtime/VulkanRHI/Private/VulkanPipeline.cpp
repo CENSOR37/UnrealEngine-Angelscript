@@ -1365,7 +1365,7 @@ bool FVulkanPipelineStateCacheManager::CreateGfxPipelineFromEntry(FVulkanRHIGrap
 
 	PipelineInfo.pDynamicState = &DynamicState;
 
-	const bool bUsingVariableRateShading = PSO->Desc.ShadingRate != EVRSShadingRate::VRSSR_1x1 || PSO->RenderPass->Layout.bHasFragmentDensityAttachment;
+	const bool bUsingVariableRateShading = PSO->Desc.ShadingRate != EVRSShadingRate::VRSSR_1x1 || (PSO->RenderPass->Layout.bHasFragmentDensityAttachment && PSO->Desc.Combiner != EVRSRateCombiner::VRSRB_Passthrough);
 
 	VkPipelineFragmentShadingRateStateCreateInfoKHR PipelineFragmentShadingRate;
 	if (GRHISupportsPipelineVariableRateShading && GRHIVariableRateShadingImageDataType == VRSImage_Palette && bUsingVariableRateShading)
@@ -1670,6 +1670,35 @@ VkResult FVulkanPipelineStateCacheManager::CreateVKPipeline(FVulkanRHIGraphicsPi
  	return Result;
 }
 
+VkResult FVulkanPipelineStateCacheManager::CreateRayTracingPipeline(const VkRayTracingPipelineCreateInfoKHR& CreateInfo, bool bIsPartial, VkPipeline& OutPipeline)
+{
+	if (bIsPartial)
+	{
+		FScopedPipelineCache PipelineCacheShared = CurrentPrecompilingPSOCache.Get(EPipelineCacheAccess::Shared);
+		if (PipelineCacheShared.Get() != VK_NULL_HANDLE)
+		{
+			return VulkanDynamicAPI::vkCreateRayTracingPipelinesKHR(
+				Device->GetInstanceHandle(),
+				VK_NULL_HANDLE, // Deferred Operation
+				PipelineCacheShared.Get(), // Pipeline Cache 
+				1,
+				&CreateInfo,
+				VULKAN_CPU_ALLOCATOR,
+				&OutPipeline);
+		}
+	}
+
+	FScopedPipelineCache PipelineCacheShared = GlobalPSOCache.Get(EPipelineCacheAccess::Shared);
+	return VulkanDynamicAPI::vkCreateRayTracingPipelinesKHR(
+		Device->GetInstanceHandle(),
+		VK_NULL_HANDLE, // Deferred Operation
+		PipelineCacheShared.Get(), // Pipeline Cache 
+		1,
+		&CreateInfo,
+		VULKAN_CPU_ALLOCATOR,
+		&OutPipeline);
+}
+
 void FVulkanPipelineStateCacheManager::DestroyCache()
 {
 	VkDevice DeviceHandle = Device->GetInstanceHandle();
@@ -1943,11 +1972,7 @@ void FVulkanPipelineStateCacheManager::CreateGfxEntry(const FGraphicsPipelineSta
 
 	// Shading rate:
 	OutGfxEntry->ShadingRate = PSOInitializer.bAllowVariableRateShading ? PSOInitializer.ShadingRate : EVRSShadingRate::VRSSR_1x1;
-	OutGfxEntry->Combiner = EVRSRateCombiner::VRSRB_Max;		// @todo: This needs to be specified twice; from pipeline-to-primitive, and from primitive-to-attachment. 
-																// We don't have per-primitive VRS so that should just be hard-coded to "passthrough" until this is supported; but we should expose 
-																// this setting in the material properies, especially since there's some materials that don't play nicely with 
-																// shading rates other than 1x1, in which case we'll want to use VRSRB_Min to override e.g. the attachment shading rate.
-																// For now, just locked to "max".
+	OutGfxEntry->Combiner = PSOInitializer.bAllowVariableRateShading ? EVRSRateCombiner::VRSRB_Max : EVRSRateCombiner::VRSRB_Passthrough; // Forces using the 1x1 rate over any fragment density attachment when VRS is disallowed in material settings
 }
 
 
@@ -2048,26 +2073,6 @@ void FVulkanPipelineStateCacheManager::NotifyDeletedGraphicsPSO(FRHIGraphicsPipe
 }
 
 
-struct FPSOOptionalLock
-{
-	FCriticalSection* CriticalSection;
-	FPSOOptionalLock(FCriticalSection* InSynchObject)
-	{
-		CriticalSection = InSynchObject;
-		if (CriticalSection)
-		{
-			CriticalSection->Lock();
-		}
-	}
-	~FPSOOptionalLock()
-	{
-		if (CriticalSection)
-		{
-			CriticalSection->Unlock();
-		}
-	}
-};
-
 static FCriticalSection CreateGraphicsPSOMutex;
 
 FGraphicsPipelineStateRHIRef FVulkanPipelineStateCacheManager::RHICreateGraphicsPipelineState(const FGraphicsPipelineStateInitializer& Initializer)
@@ -2084,7 +2089,7 @@ FGraphicsPipelineStateRHIRef FVulkanPipelineStateCacheManager::RHICreateGraphics
 		|| (ThreadingMode == ESingleThreadedPSOCreateMode::Precompile && bIsPrecache)
 		|| (ThreadingMode == ESingleThreadedPSOCreateMode::NonPrecompiled && !bIsPrecache);
 
-	FPSOOptionalLock PSOSingleThreadedLock(bShouldLock ? &CreateGraphicsPSOMutex : nullptr);
+	UE::TConditionalScopeLock PSOSingleThreadedLock(CreateGraphicsPSOMutex, bShouldLock);
 
 	FVulkanPSOKey Key;
 	FGfxPipelineDesc Desc;
@@ -2238,7 +2243,7 @@ FVulkanComputePipeline* FVulkanPipelineStateCacheManager::RHICreateComputePipeli
 	return Device->GetPipelineStateCache()->GetOrCreateComputePipeline(ComputeShader);
 }
 
-FComputePipelineStateRHIRef FVulkanDynamicRHI::RHICreateComputePipelineState(FRHIComputeShader* ComputeShader)
+FComputePipelineStateRHIRef FVulkanDynamicRHI::RHICreateComputePipelineState(const FComputePipelineStateInitializer& Initializer)
 {
 #if VULKAN_ENABLE_AGGRESSIVE_STATS
 	SCOPE_CYCLE_COUNTER(STAT_VulkanGetOrCreatePipeline);
@@ -2246,7 +2251,7 @@ FComputePipelineStateRHIRef FVulkanDynamicRHI::RHICreateComputePipelineState(FRH
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_Vulkan_RHICreateComputePipelineState);
 	LLM_SCOPE_VULKAN(ELLMTagVulkan::VulkanShaders);
 
-	return Device->PipelineStateCache->RHICreateComputePipelineState(ComputeShader);
+	return Device->PipelineStateCache->RHICreateComputePipelineState(Initializer.ComputeShader);
 }
 
 FVulkanComputePipeline* FVulkanPipelineStateCacheManager::GetOrCreateComputePipeline(FVulkanComputeShader* ComputeShader)
@@ -2485,11 +2490,13 @@ void FVulkanPipelineStateCacheManager::TickLRU()
 	const int MaxEvictsPerTick = 5;
 	for(int i = 0 ; i<MaxEvictsPerTick; i++)
 	{
-		uint32 tid = FPlatformTLS::GetCurrentThreadId();
 		FVulkanRHIGraphicsPipelineStateLRUNode* Node = LRU.GetTail();
-		check(Node != 0);
-		TRefCountPtr<FVulkanRHIGraphicsPipelineState> PSO = Node->GetValue();
+		if (!Node)
+		{
+			return;
+		}
 
+		TRefCountPtr<FVulkanRHIGraphicsPipelineState> PSO = Node->GetValue();
 		bool bTimeToDie = PSO->LRUFrame + GVulkanPSOLRUEvictAfterUnusedFrames < GFrameNumberRenderThread;
 		if (bTimeToDie)
 		{

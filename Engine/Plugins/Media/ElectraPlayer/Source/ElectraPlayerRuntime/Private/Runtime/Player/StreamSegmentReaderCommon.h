@@ -41,10 +41,10 @@ struct FSegmentInformationCommon
 {
 	struct FURL
 	{
-		FString URL;
+		FMediaURL Url;
 		FString Range;
-		FString CDN;
 		FString CustomHeader;
+		int64 SteeringID = 0;
 	};
 	struct FInbandEventStream
 	{
@@ -72,7 +72,6 @@ struct FSegmentInformationCommon
 	int64 MediaLocalLastAUTime = 0;				// Time at which the last AU to use in thie segment ends in media local time
 	int64 MediaLocalFirstPTS = 0;
 	uint32 Timescale = 0;						// Local media timescale
-	TMediaOptionalValue<bool> bAvailabilityTimeComplete;
 	bool bLowLatencyChunkedEncodingExpected = false;
 	bool bFrameAccuracyRequired = false;		// true if the segment was located for frame accurate seeking.
 	bool bIsSideload = false;					// true if this is a side-loaded resource to be fetched and cached.
@@ -90,8 +89,6 @@ struct FSegmentInformationCommon
 	EContainerType ContainerType = EContainerType::ISO14496_12;
 	int64 NumberOfBytes = 0;
 	int64 FirstByteOffset = 0;
-// NOT NEEDED, REMOVE!
-	FTimeValue PeriodLocalSegmentStartTime;
 
 	FTimeValue CalculateASAST(const FTimeValue& AST, const FTimeValue& PeriodStart, bool bIsStatic)
 	{
@@ -182,7 +179,9 @@ public:
 		// ".mkv" or ".webm" container
 		Matroska_WebM,
 		// ".mp3" or ".aac" raw file with an ID3 tag
-		ID3_Raw
+		ID3_Raw,
+		// ".vtt" Raw WebVTT
+		WebVTT_Raw
 	};
 
 	// Encryption
@@ -560,6 +559,7 @@ private:
 		EHandleResult HandleTSMedia(TSharedPtrTS<FStreamSegmentRequestCommon> InRequest);
 		EHandleResult HandleID3RawMedia(TSharedPtrTS<FStreamSegmentRequestCommon> InRequest, int32 InID3HeaderSize);
 		EHandleResult HandleSideloadedMedia(TSharedPtrTS<FStreamSegmentRequestCommon> InRequest);
+		EHandleResult HandleRawSubtitleMedia(TSharedPtrTS<FStreamSegmentRequestCommon> InRequest);
 		EHandleResult HandleFillerDataSetup(TSharedPtrTS<FStreamSegmentRequestCommon> InRequest);
 		void InsertFillerData(TSharedPtrTS<FActiveTrackData> InActiveTrackData, TSharedPtrTS<FStreamSegmentRequestCommon> InRequest);
 		void CheckForInbandDASHEvents(const TSharedPtrTS<FStreamSegmentRequestCommon>& InRequest);
@@ -568,7 +568,6 @@ private:
 
 		void SelectPrimaryTrackData(const TSharedPtrTS<FStreamSegmentRequestCommon>& InRequest);
 		EEmitResult EmitSamples(EEmitType InEmitType);
-		void UpdateAUDropState(FAccessUnit* InAU);
 
 		// Methods from IGenericDataReader
 		int64 ReadData(void* IntoBuffer, int64 NumBytesToRead, int64 InFromOffset) override;
@@ -577,6 +576,11 @@ private:
 		int64 GetCurrentOffset() const override;
 		int64 GetTotalSize() const override;
 
+		static bool IsWebVTTHeader(const uint8* InData, int32 InSize)
+		{
+			return (InSize >= 6 && (InData[0] == 0x57 && InData[1] == 0x45 && InData[2] == 0x42 && InData[3] == 0x56 && InData[4] == 0x54 && InData[5] == 0x54)) ||
+					(InSize >= 9 && (InData[0] == 0xef && InData[1] == 0xbb && InData[2] == 0xbf && InData[3] == 0x57 && InData[4] == 0x45 && InData[5] == 0x42 && InData[6] == 0x56 && InData[7] == 0x54 && InData[8] == 0x54));
+		}
 
 		IStreamReader::CreateParam Parameters;
 		TSharedPtrTS<FStreamSegmentRequestCommon> CurrentRequest;

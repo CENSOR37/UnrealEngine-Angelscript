@@ -160,6 +160,12 @@ namespace Metasound
 					if (InState.CurrentSampleIndex == InState.AttackSampleCount)
 					{
 						OutOnDecayFrames.Add(0);
+
+						// Decay stage is skipped
+						if (InState.DecaySampleCount == 0)
+						{
+							OutOnSustainFrames.Add(0);
+						}
 					}
 				}
 				// We are in decay
@@ -274,6 +280,12 @@ namespace Metasound
 					if (InState.CurrentSampleIndex == InState.AttackSampleCount)
 					{
 						OutOnDecayFrames.Add(EndAttackFrame);
+
+						// Decay Stage is Skipped
+						if (InState.DecaySampleCount == 0)
+						{
+							OutOnSustainFrames.Add(EndAttackFrame);
+						}
 					}
 				}
 
@@ -575,8 +587,8 @@ namespace Metasound
 			FOperatorArgs Args 
 			{
 				InParams,
-				InputData.GetOrConstructDataReadReference<FTrigger>(METASOUND_GET_PARAM_NAME(InputAttackTrigger), InParams.OperatorSettings),
-				InputData.GetOrConstructDataReadReference<FTrigger>(METASOUND_GET_PARAM_NAME(InputReleaseTrigger), InParams.OperatorSettings),
+				InputData.GetOrCreateDefaultDataReadReference<FTrigger>(METASOUND_GET_PARAM_NAME(InputAttackTrigger), InParams.OperatorSettings),
+				InputData.GetOrCreateDefaultDataReadReference<FTrigger>(METASOUND_GET_PARAM_NAME(InputReleaseTrigger), InParams.OperatorSettings),
 				InputData.GetOrCreateDefaultDataReadReference<FTime>(METASOUND_GET_PARAM_NAME(InputAttackTime), InParams.OperatorSettings),
 				InputData.GetOrCreateDefaultDataReadReference<FTime>(METASOUND_GET_PARAM_NAME(InputDecayTime), InParams.OperatorSettings),
 				InputData.GetOrCreateDefaultDataReadReference<float>(METASOUND_GET_PARAM_NAME(InputSustainLevel), InParams.OperatorSettings),
@@ -637,22 +649,6 @@ namespace Metasound
 			InOutVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(OutputOnReleaseTrigger), TriggerReleaseIn);
 			InOutVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(OutputOnDone), OnDone);
 			InOutVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(OutputEnvelopeValue), OutputEnvelope);
-		}
-
-		virtual FDataReferenceCollection GetInputs() const override
-		{
-			// This should never be called. Bind(...) is called instead. This method
-			// exists as a stop-gap until the API can be deprecated and removed.
-			checkNoEntry();
-			return {};
-		}
-
-		virtual FDataReferenceCollection GetOutputs() const override
-		{
-			// This should never be called. Bind(...) is called instead. This method
-			// exists as a stop-gap until the API can be deprecated and removed.
-			checkNoEntry();
-			return {};
 		}
 
 		void UpdateParams()
@@ -786,18 +782,7 @@ namespace Metasound
 	 *  Creates an Attack/Decay envelope node.
 	 */
 	template<typename EnvelopeClass, typename ValueType>
-	class METASOUNDSTANDARDNODES_API TADSREnvelopeNode : public FNodeFacade
-	{
-	public:
-		/**
-		 * Constructor used by the Metasound Frontend.
-		 */
-		TADSREnvelopeNode(const FNodeInitData& InInitData)
-			: FNodeFacade(InInitData.InstanceName, InInitData.InstanceID, TFacadeOperatorClass<TADSREnvelopeNodeOperator<EnvelopeClass, ValueType>>())
-		{}
-
-		virtual ~TADSREnvelopeNode() = default;
-	};
+	using TADSREnvelopeNode = TNodeFacade<TADSREnvelopeNodeOperator<EnvelopeClass, ValueType>>;
 
 	using FADSREnvelopeNodeFloat = TADSREnvelopeNode<ADSREnvelopeNodePrivate::FFloatADSREnvelope, float>;
 	METASOUND_REGISTER_NODE(FADSREnvelopeNodeFloat)

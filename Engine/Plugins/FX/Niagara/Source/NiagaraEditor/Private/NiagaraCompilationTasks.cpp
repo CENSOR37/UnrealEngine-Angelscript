@@ -13,14 +13,21 @@
 #include "NiagaraGraphDigest.h"
 #include "NiagaraCompilationBridge.h"
 #include "NiagaraScriptSource.h"
+#include "NiagaraSettings.h"
 #include "NiagaraShader.h"
 #include "NiagaraShaderParametersBuilder.h"
 #include "NiagaraSimulationStageBase.h"
 #include "NiagaraSystem.h"
 #include "NiagaraSystemCompilingManager.h"
 #include "ProfilingDebugging/CookStats.h"
+#include "Serialization/CompactBinary.h"
+#include "Serialization/CompactBinaryWriter.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "ShaderParameterMetadataBuilder.h"
+#include "ShaderSerialization.h"
+#include "VectorVM.h"
+#include "VectorVMBridge.h"
+#include "VectorVMOptimizer.h"
 
 // needed for AsType...pretty ugly
 #include "NiagaraNodeOutput.h"
@@ -55,9 +62,18 @@ namespace NiagaraSystemCookStats
 
 namespace NiagaraCompilationTasksImpl
 {
-	static const FGuid UE_NIAGARA_ASYNC_TASK_COMPILER_VER = FGuid(0x0E657251, 0xB787406B, 0x8DE09B90, 0x817ABFB9);
+	static const FGuid UE_NIAGARA_ASYNC_TASK_COMPILER_VER = FGuid(0x73F57E8B, 0xD0AC44E8, 0xBEE372D4, 0x1CD85A69);
 	
-	static UE::DerivedData::FCacheBucket NiagaraDDCBucket("NiagaraScript");
+	static const UE::DerivedData::FCacheBucket NiagaraDDCBucket("NiagaraScript");
+	static const UE::DerivedData::FValueId ScriptDataValue = UE::DerivedData::FValueId::FromName(TEXT("ScriptData"));
+
+	static bool GDebugParseCompileMetaDataOnGet = false;
+	static FAutoConsoleVariableRef CVarGDebugParseCompileMetaDataOnGet(
+		TEXT("fx.Niagara.ParseCompileMetaDataOnGet"),
+		GDebugParseCompileMetaDataOnGet,
+		TEXT("When true the compilation metadata from DDC will be parsed on get."),
+		ECVF_Default
+	);
 
 	void GetUsagesToDuplicate(ENiagaraScriptUsage TargetUsage, TArray<ENiagaraScriptUsage>& DuplicateUsages)
 	{
@@ -124,7 +140,7 @@ namespace NiagaraCompilationTasksImpl
 				{
 					DependentScripts.Add(EmitterData->GetGPUComputeScript());
 				}
-				else if (EmitterData->bInterpolatedSpawning)
+				else if (EmitterData->UsesInterpolatedSpawning())
 				{
 					DependentScripts.Add(EmitterData->SpawnScriptProps.Script);
 				}
@@ -345,6 +361,110 @@ namespace NiagaraCompilationTasksImpl
 		return InputVariables;
 	}
 
+	struct FScriptCompileMetaData
+	{
+		FScriptCompileMetaData(const FCbObject& MetaData)
+		{
+			Version = static_cast<EMetaDataVersion>(MetaData.Find(ANSITEXTVIEW("Version")).AsInt32());
+			if (Version == EMetaDataVersion::Latest)
+			{
+				BuildString = FString(MetaData.Find(ANSITEXTVIEW("Build")).AsString());
+				DateTime = MetaData.Find(ANSITEXTVIEW("Time")).AsDateTime();
+				CompileIdString = FString(MetaData.Find(ANSITEXTVIEW("CompileId")).AsString());
+				CompileTaskId = FGuid(FString(MetaData.Find(ANSITEXTVIEW("CompileTaskId")).AsString()));
+
+				const FCbArray RIParamArray = MetaData.Find(ANSITEXTVIEW("RIParam")).AsArray();
+				for (FCbFieldViewIterator It = RIParamArray.CreateViewIterator(); It; ++It)
+				{
+					TTuple<FName, FNiagaraVariant>& NamedVariant = BakedRapidIterationParameters.AddDefaulted_GetRef();
+
+					FCbObjectView RIParamView = It->AsObjectView();
+
+					NamedVariant.Key = *FString(RIParamView.FindView(ANSITEXTVIEW("VarName")).AsString());
+
+					FMemoryView VariantDataView = RIParamView.FindView(ANSITEXTVIEW("VarData")).AsBinaryView();
+
+					NamedVariant.Value = FNiagaraVariant(VariantDataView.GetData(), VariantDataView.GetSize());
+				}
+			}
+		}
+
+		FScriptCompileMetaData(const FNiagaraSystemCompilationTask* SystemCompileTask, const FNiagaraSystemCompilationTask::FCompileTaskInfo& CompileTask)
+		{
+			Version = EMetaDataVersion::Latest;
+			BuildString = FApp::GetBuildVersion();
+			DateTime = FDateTime::UtcNow();
+			CompileTask.CompileId.AppendKeyString(CompileIdString);
+			CompileTaskId = SystemCompileTask->GetCompilationTaskId();
+
+			BakedRapidIterationParameters.Reserve(CompileTask.BakedRapidIterationParameters.Num());
+			Algo::Transform(CompileTask.BakedRapidIterationParameters, BakedRapidIterationParameters, [](const FNiagaraVariable& InVar) -> TTuple<FName, FNiagaraVariant>
+			{
+				return MakeTuple(InVar.GetName(), FNiagaraVariant(InVar.GetData(), InVar.GetAllocatedSizeInBytes()));
+			});
+		}
+
+		FCbObject ToCompactBinary() const
+		{
+			FCbWriter Writer;
+			Writer.BeginObject();
+			{
+				Writer.AddInteger(ANSITEXTVIEW("Version"), static_cast<int32>(Version));
+				Writer.AddString(ANSITEXTVIEW("Build"), BuildString);
+				Writer.AddDateTime(ANSITEXTVIEW("Time"), DateTime);
+				Writer.AddString(ANSITEXTVIEW("CompileId"), CompileIdString);
+				Writer.AddString(ANSITEXTVIEW("CompileTaskId"), CompileTaskId.ToString());
+
+				Writer.BeginArray(ANSITEXTVIEW("RIParam"));
+				{
+					for (const TTuple<FName, FNiagaraVariant>& Var : BakedRapidIterationParameters)
+					{
+						Writer.BeginObject();
+						{
+							Writer.AddString(ANSITEXTVIEW("VarName"), *Var.Key.ToString());
+							Writer.AddBinary(ANSITEXTVIEW("VarData"), Var.Value.GetBytes(), Var.Value.GetNumBytes());
+						}
+
+						Writer.EndObject();
+					}
+				}
+				Writer.EndArray();
+			}
+			Writer.EndObject();
+
+			return Writer.Save().AsObject();
+		}
+
+		enum class EMetaDataVersion : int32
+		{
+			Invalid = 0,
+
+			// new entries
+			WithCompilationTaskId,
+
+			// 
+			Last,
+			Latest = Last - 1,
+		};
+
+		EMetaDataVersion Version = EMetaDataVersion::Invalid;
+		FString BuildString;
+		FDateTime DateTime;
+		FString CompileIdString;
+		FGuid CompileTaskId;
+		TArray<TTuple<FName, FNiagaraVariant>> BakedRapidIterationParameters;
+	};
+
+	static FCbObject GenerateScriptCompileMetaData(const FNiagaraSystemCompilationTask* SystemCompileTask, const FNiagaraSystemCompilationTask::FCompileTaskInfo& CompileTask)
+	{
+		return FScriptCompileMetaData(SystemCompileTask, CompileTask).ToCompactBinary();
+	}
+
+	static void ParseScriptCompileMetaData(const FCbObject& MetaData)
+	{
+		FScriptCompileMetaData Data(MetaData);
+	}
+
 	void AddRapidIterationParameter(
 		const FNiagaraParameterHandle& ParameterHandle,
 		const FNiagaraVariable& InputVariable,
@@ -495,11 +615,15 @@ namespace NiagaraCompilationTasksImpl
 	}
 } // NiagaraCompilationTasksImpl
 
-FNiagaraSystemCompilationTask::FNiagaraSystemCompilationTask(FNiagaraCompilationTaskHandle InTaskHandle, UNiagaraSystem* InSystem)
+FNiagaraSystemCompilationTask::FNiagaraSystemCompilationTask(FNiagaraCompilationTaskHandle InTaskHandle, UNiagaraSystem* InSystem, ENiagaraCompileRIParamMode InRIParamMode)
 	: TaskHandle(InTaskHandle)
+	, RIParamMode(InRIParamMode)
 	, DDCRequestOwner(UE::DerivedData::EPriority::Normal)
 	, System_GT(InSystem)
 {
+	bGenerateCompileMetaData = GetDefault<UNiagaraSettings>()->bGenerateMetaDataOnCompile;
+
+	CompilationTaskId = FGuid::NewGuid();
 }
 
 void FNiagaraSystemCompilationTask::Abort()
@@ -1057,16 +1181,6 @@ void FNiagaraSystemCompilationTask::FCompileTaskInfo::GenerateOptimizedVMByteCod
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(NiagaraAsyncTask_OptimizeVM);
 
-#if VECTORVM_SUPPORTS_LEGACY
-	const bool bExperimentalVMDisabled = CompileOptions.AdditionalDefines.Contains(FNiagaraCompileOptions::ExperimentalVMDisabled);
-
-	if (bExperimentalVMDisabled)
-	{
-		return;
-	}
-#endif
-
-#if VECTORVM_SUPPORTS_EXPERIMENTAL
 	if (const uint8* ByteCode = ExeData->ByteCode.GetDataPtr())
 	{
 		const double OptimizeStartTime = FPlatformTime::Seconds();
@@ -1082,21 +1196,23 @@ void FNiagaraSystemCompilationTask::FCompileTaskInfo::GenerateOptimizedVMByteCod
 			ExtFnTable[i].NumOutputs = ExeData->CalledVMExternalFunctions[i].GetNumOutputs();
 		}
 
-		FVectorVMOptimizeContext OptimizeContext = { };
-		uint64 AssetPathHash = CityHash64((char*)AssetPath.GetCharArray().GetData(), AssetPath.GetCharArray().Num());
-		OptimizeVectorVMScript(ByteCode, ExeData->ByteCode.GetLength(), ExtFnTable.GetData(), ExtFnTable.Num(), &OptimizeContext, AssetPathHash, VVMFlag_OptOmitStats | VVMFlag_OptSaveIntermediateState);
+		{
+			const uint64 AssetPathHash = CityHash64((char*)AssetPath.GetCharArray().GetData(), AssetPath.GetCharArray().Num());
 
-		// extract a human readable version of the script
-		GenerateHumanReadableVectorVMScript(OptimizeContext, ExeData->LastExperimentalAssemblyScript);
+			VectorVM::Optimizer::FVectorVMOptimizerContext* OptimizerContext = VectorVM::Optimizer::AllocOptimizerContext();
+			VectorVM::Optimizer::OptimizeVectorVMScript(ByteCode, ExeData->ByteCode.GetLength(), ExtFnTable.GetData(), ExtFnTable.Num(), OptimizerContext, AssetPathHash, VectorVM::VVMFlag_OptOmitStats | VectorVM::VVMFlag_OptSaveIntermediateState);
 
-		// freeze the OptimizeContext
-		FreezeVectorVMOptimizeContext(OptimizeContext, ExeData->ExperimentalContextData);
+			// extract a human readable version of the script
+			VectorVM::Optimizer::GenerateHumanReadableScript(*OptimizerContext, ExeData->LastExperimentalAssemblyScript);
 
-		FreeVectorVMOptimizeContext(&OptimizeContext);
+			// freeze the OptimizeContext
+			VectorVM::Bridge::FreezeOptimizerContext(*OptimizerContext, ExeData->ExperimentalContextData);
+
+			VectorVM::Optimizer::FreeOptimizerContext(OptimizerContext);
+		}
 
 		ByteCodeOptimizeTime = (float)(OptimizeStartTime - FPlatformTime::Seconds());
 	}
-#endif // VECTORVM_SUPPORTS_EXPERIMENTAL
 }
 
 void FNiagaraSystemCompilationTask::FCompileTaskInfo::ProcessCompilation(FNiagaraSystemCompilationTask* SystemCompileTask, const FCompileGroupInfo& GroupInfo)
@@ -1158,7 +1274,7 @@ void FNiagaraSystemCompilationTask::FDispatchAndProcessDataCacheGetRequests::Lau
 
 	using namespace UE::DerivedData;
 
-	TArray<FCacheGetValueRequest> GetRequests;
+	TArray<FCacheGetRequest> GetRequests;
 
 	const int32 CompileTaskCount = SystemCompileTask->CompileTasks.Num();
 	const int32 ShaderCompileTaskCount = SystemCompileTask->CompileComputeShaderTasks.Num();
@@ -1178,7 +1294,7 @@ void FNiagaraSystemCompilationTask::FDispatchAndProcessDataCacheGetRequests::Lau
 				Index.CompileTaskIndex = CompileTaskIt;
 				Index.bShaderCompileTask = false;
 
-				FCacheGetValueRequest& GetValueRequest = GetRequests.AddDefaulted_GetRef();
+				FCacheGetRequest& GetValueRequest = GetRequests.AddDefaulted_GetRef();
 				GetValueRequest.Name = CompileTask.AssetPath;
 				GetValueRequest.Key = CacheKey;
 				GetValueRequest.UserData = Index.UserData;
@@ -1202,7 +1318,7 @@ void FNiagaraSystemCompilationTask::FDispatchAndProcessDataCacheGetRequests::Lau
 				Index.CompileTaskIndex = ShaderCompileTaskIt;
 				Index.bShaderCompileTask = true;
 
-				FCacheGetValueRequest& ShaderGetValueRequest = GetRequests.AddDefaulted_GetRef();
+				FCacheGetRequest& ShaderGetValueRequest = GetRequests.AddDefaulted_GetRef();
 				ShaderGetValueRequest.Name = CompileTask.AssetPath;
 				ShaderGetValueRequest.Key = CacheKey;
 				ShaderGetValueRequest.UserData = Index.UserData;
@@ -1217,7 +1333,7 @@ void FNiagaraSystemCompilationTask::FDispatchAndProcessDataCacheGetRequests::Lau
 	if (PendingGetRequestCount > 0)
 	{
 		FRequestBarrier AsyncBarrier(SystemCompileTask->DDCRequestOwner);
-		GetCache().GetValue(GetRequests, SystemCompileTask->DDCRequestOwner, [this, SystemCompileTask](FCacheGetValueResponse&& Response)
+		GetCache().Get(GetRequests, SystemCompileTask->DDCRequestOwner, [this, SystemCompileTask = SystemCompileTask->AsShared()](FCacheGetResponse&& Response)
 		{
 			FDDCUserData Index;
 			Index.UserData = Response.UserData;
@@ -1240,7 +1356,16 @@ void FNiagaraSystemCompilationTask::FDispatchAndProcessDataCacheGetRequests::Lau
 
 			if (DDCTaskInfo && Response.Status == EStatus::Ok)
 			{
-				DDCTaskInfo->PendingDDCData = Response.Value.GetData().Decompress().MoveToUnique();
+				const FValueWithId& ValueWithId = Response.Record.GetValue(NiagaraCompilationTasksImpl::ScriptDataValue);
+				DDCTaskInfo->PendingDDCData = ValueWithId.GetData().Decompress().MoveToUnique();
+
+				if (NiagaraCompilationTasksImpl::GDebugParseCompileMetaDataOnGet)
+				{
+					if (!Index.bShaderCompileTask)
+					{
+						NiagaraCompilationTasksImpl::ParseScriptCompileMetaData(Response.Record.GetMeta());
+					}
+				}
 			}
 
 			if (PendingGetRequestCount.fetch_sub(1, std::memory_order_relaxed) == 1)
@@ -1305,7 +1430,9 @@ void FNiagaraSystemCompilationTask::FDispatchDataCachePutRequests::Launch(FNiaga
 {
 	using namespace UE::DerivedData;
 
-	TArray<FCachePutValueRequest> PutRequests;
+	const bool bIncludeMetaData = SystemCompileTask->GenerateCompileMetaData();
+
+	TArray<FCachePutRequest> PutRequests;
 
 	const int32 CompileTaskCount = SystemCompileTask->CompileTasks.Num();
 	const int32 ShaderCompileTaskCount = SystemCompileTask->CompileComputeShaderTasks.Num();
@@ -1321,10 +1448,17 @@ void FNiagaraSystemCompilationTask::FDispatchDataCachePutRequests::Launch(FNiaga
 				FValue PutValue = FValue::Compress(SharedBuffer);
 				for (const FCacheKey& CachePutKey : CompileTask.DDCTaskInfo.DataCachePutKeys)
 				{
-					FCachePutValueRequest& PutRequest = PutRequests.AddDefaulted_GetRef();
+					FCacheRecordBuilder RecordBuilder(CachePutKey);
+					RecordBuilder.AddValue(NiagaraCompilationTasksImpl::ScriptDataValue, PutValue);
+					if (bIncludeMetaData)
+					{
+						RecordBuilder.SetMeta(NiagaraCompilationTasksImpl::GenerateScriptCompileMetaData(SystemCompileTask, CompileTask));
+					}
+
+					FCachePutRequest& PutRequest = PutRequests.AddZeroed_GetRef();
 					PutRequest.Name = CompileTask.AssetPath;
-					PutRequest.Key = CachePutKey;
-					PutRequest.Value = PutValue;
+					PutRequest.Record = RecordBuilder.Build();
+					PutRequest.Policy = ECachePolicy::Default;
 				}
 			}
 		}
@@ -1341,10 +1475,13 @@ void FNiagaraSystemCompilationTask::FDispatchDataCachePutRequests::Launch(FNiaga
 				FValue PutValue = FValue::Compress(SharedBuffer);
 				for (const FCacheKey& CachePutKey : CompileTask.DDCTaskInfo.DataCachePutKeys)
 				{
-					FCachePutValueRequest& PutRequest = PutRequests.AddDefaulted_GetRef();
+					FCacheRecordBuilder RecordBuilder(CachePutKey);
+					RecordBuilder.AddValue(NiagaraCompilationTasksImpl::ScriptDataValue, PutValue);
+
+					FCachePutRequest& PutRequest = PutRequests.AddZeroed_GetRef();
 					PutRequest.Name = ParentCompileTask.AssetPath;
-					PutRequest.Key = CachePutKey;
-					PutRequest.Value = PutValue;
+					PutRequest.Record = RecordBuilder.Build();
+					PutRequest.Policy = ECachePolicy::Default;
 				}
 			}
 		}
@@ -1355,7 +1492,7 @@ void FNiagaraSystemCompilationTask::FDispatchDataCachePutRequests::Launch(FNiaga
 	if (!PutRequests.IsEmpty())
 	{
 		FRequestBarrier AsyncBarrier(SystemCompileTask->DDCRequestOwner);
-		GetCache().PutValue(PutRequests, SystemCompileTask->DDCRequestOwner, [this](FCachePutValueResponse&& Response)
+		GetCache().Put(PutRequests, SystemCompileTask->DDCRequestOwner, [this](FCachePutResponse&& Response)
 		{
 			if (PendingPutRequestCount.fetch_sub(1, std::memory_order_relaxed) == 1)
 			{
@@ -1375,6 +1512,12 @@ void FNiagaraSystemCompilationTask::DigestSystemInfo()
 
 	using namespace NiagaraCompilationTasksImpl;
 
+	if (RIParamMode == ENiagaraCompileRIParamMode::GameThread)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(NiagaraAsyncTask_PrepareRIParam);
+		System_GT->PrepareRapidIterationParametersForCompilation();
+	}
+
 	FNiagaraDigestDatabase& DigestDatabase = FNiagaraDigestDatabase::Get();
 	const UNiagaraScript* SystemSpawnScript = System_GT->GetSystemSpawnScript();
 	const UNiagaraScript* SystemUpdateScript = System_GT->GetSystemUpdateScript();
@@ -1392,7 +1535,13 @@ void FNiagaraSystemCompilationTask::DigestSystemInfo()
 	SystemInfo.ConstantResolver = FNiagaraFixedConstantResolver(FCompileConstantResolver(System_GT.Get(), ENiagaraScriptUsage::SystemSpawnScript));
 	SystemInfo.OwnedScriptKeys = { SystemSpawnScript, SystemUpdateScript };
 	SystemInfo.SystemSourceGraph = DigestDatabase.CreateGraphDigest(SystemGraph, ChangeIdBuilder);
-	
+
+	if (RIParamMode == ENiagaraCompileRIParamMode::GameThread)
+	{
+		TSharedPtr<FNiagaraGraphCachedDataBase, ESPMode::ThreadSafe> CachedTraversalSystemData = System_GT->GetCachedTraversalData();
+		SystemInfo.StaticVariableResults = static_cast<FNiagaraGraphCachedBuiltHistory*>(CachedTraversalSystemData.Get())->StaticVariables;
+	}
+	else
 	{
 		TArray<FNiagaraVariable> StaticVariablesFromEmitters;
 
@@ -1435,6 +1584,18 @@ void FNiagaraSystemCompilationTask::DigestSystemInfo()
 				EmitterInfo.SourceEmitterIndex = SourceEmitterIndex;
 				EmitterInfo.DigestedEmitterIndex = DigestedEmitterIndex;
 				EmitterInfo.SourceGraph = DigestDatabase.CreateGraphDigest(EmitterGraph, ChangeIdBuilder);
+
+				if (RIParamMode == ENiagaraCompileRIParamMode::GameThread)
+				{
+					EmitterInfo.StaticVariableResults = SystemInfo.StaticVariableResults;
+
+					TSharedPtr<FNiagaraGraphCachedDataBase, ESPMode::ThreadSafe> CachedTraversalEmitterData = Handle.GetInstance().Emitter->GetCachedTraversalData(Handle.GetInstance().Version);
+					EmitterInfo.StaticVariableResults.Append(static_cast<FNiagaraGraphCachedBuiltHistory*>(CachedTraversalEmitterData.Get())->StaticVariables);
+				}
+				else
+				{
+					EmitterData->GatherStaticVariables(EmitterInfo.InitialStaticVariables);
+				}
 
 				// be sure to incorporate our constant resolver into the top level SystemInfo.ConstantResolver
 				SystemInfo.ConstantResolver.AddChildResolver(EmitterInfo.EmitterHandleId, EmitterInfo.ConstantResolver);
@@ -1483,8 +1644,6 @@ void FNiagaraSystemCompilationTask::DigestSystemInfo()
 					}
 				}
 			}
-
-			EmitterData->GatherStaticVariables(EmitterInfo.InitialStaticVariables);
 		}
 	}
 
@@ -1745,7 +1904,7 @@ bool FNiagaraSystemCompilationTask::Poll(FNiagaraSystemAsyncCompileResults& Resu
 						for (const FNiagaraVariableWithOffset& ParamWithOffset : RapidIterationParameters)
 						{
 							FNiagaraVariable& Parameter = CompileData.RapidIterationParameters.Add_GetRef(ParamWithOffset);
-							Parameter.SetData(ScriptInfo->RapidIterationParameters.GetParameterData(ParamWithOffset.Offset));
+							Parameter.SetData(ScriptInfo->RapidIterationParameters.GetParameterData(ParamWithOffset));
 						}
 					}
 				}
@@ -1755,7 +1914,7 @@ bool FNiagaraSystemCompilationTask::Poll(FNiagaraSystemAsyncCompileResults& Resu
 			Results.ExposedVariables = SystemExposedVariables.Array();
 
 			return true;
-		} break;
+		}
 	}
 
 	return false;
@@ -1781,7 +1940,7 @@ void FNiagaraSystemCompilationTask::WaitTillCompileCompletion()
 		// compilation manager since there we may be waiting on it
 		if (!CompileCompletionEvent.Wait(WaitTimeout))
 		{
-			FAssetCompilingManager::Get().ProcessAsyncTasks();
+			FNiagaraSystemCompilingManager::Get().AdvanceAsyncTasks();
 		}
 	}
 }
@@ -1908,6 +2067,16 @@ void FNiagaraSystemCompilationTask::Precompile()
 void FNiagaraSystemCompilationTask::GetAvailableCollections(TArray<FNiagaraCompilationNPCHandle>& OutCollections) const
 {
 	DigestedParameterCollections.GenerateValueArray(OutCollections);
+}
+
+bool FNiagaraSystemCompilationTask::GenerateCompileMetaData() const
+{
+	return bGenerateCompileMetaData;
+}
+
+const FGuid& FNiagaraSystemCompilationTask::GetCompilationTaskId() const
+{
+	return CompilationTaskId;
 }
 
 bool FNiagaraSystemCompilationTask::GetStageName(int32 EmitterIndex, const FNiagaraCompilationNodeOutput* OutputNode, FName& OutStageName) const
@@ -2056,18 +2225,17 @@ struct FNiagaraSystemCompilationTask::FCollectStaticVariablesTaskBuilder
 
 	using FStaticVariableBuilderTaskHandle = TSharedPtr<FStaticVariableBuilderTask, ESPMode::ThreadSafe>;
 
-	UE::Tasks::FTask LaunchCollectedTasks()
+	static UE::Tasks::FTask LaunchCollectedTasks(FCollectStaticVariablesTaskBuilder&& Context)
 	{
 		using namespace UE::Tasks;
-
-		if (!StaticVariableTasksToProcess.IsEmpty())
+		if (!Context.StaticVariableTasksToProcess.IsEmpty())
 		{
 			// fire off the tasks related to collecting static variables
-			const int32 TaskCount = StaticVariableTasksToProcess.Num();
+			const int32 TaskCount = Context.StaticVariableTasksToProcess.Num();
 			TArray<FTask> PendingTasks;
 			PendingTasks.Reserve(TaskCount);
 
-			for (FStaticVariableBuilderTaskHandle& BuilderTask : StaticVariableTasksToProcess)
+			for (FStaticVariableBuilderTaskHandle& BuilderTask : Context.StaticVariableTasksToProcess)
 			{
 				PendingTasks.Add(Launch(UE_SOURCE_LOCATION, [BuilderTask]
 				{
@@ -2100,8 +2268,8 @@ struct FNiagaraSystemCompilationTask::FCollectStaticVariablesTaskBuilder
 				}));
 			}
 
-			TArray<FStaticVariableBuilderTaskHandle> MergeTaskInput = StaticVariableTasksToProcess;
-			TArray<FNiagaraVariable>& MergeTaskOutput = FoundStaticVariables;
+			TArray<FStaticVariableBuilderTaskHandle> MergeTaskInput = Context.StaticVariableTasksToProcess;
+			TArray<FNiagaraVariable>& MergeTaskOutput = Context.FoundStaticVariables;
 			return Launch(UE_SOURCE_LOCATION, [MergeTaskInput, &MergeTaskOutput]
 			{
 				if (MergeTaskInput.Num() == 1)
@@ -2350,8 +2518,7 @@ UE::Tasks::FTask FNiagaraSystemCompilationTask::BuildRapidIterationParametersAsy
 
 	TMap<int32 /*EmitterIndex*/, FTask> CollectStaticVariableTasks;
 	
-	FCollectStaticVariablesTaskBuilder SystemTaskBuilder(*this);
-	FTask SystemCollectStaticVariableTask = SystemTaskBuilder.LaunchCollectedTasks();
+	FTask SystemCollectStaticVariableTask = FCollectStaticVariablesTaskBuilder::LaunchCollectedTasks({*this});
 	CollectStaticVariableTasks.Add(INDEX_NONE, SystemCollectStaticVariableTask);
 
 	if (SystemCollectStaticVariableTask.IsValid())
@@ -2362,10 +2529,9 @@ UE::Tasks::FTask FNiagaraSystemCompilationTask::BuildRapidIterationParametersAsy
 			{
 				continue;
 			}
-			FTask EmitterCollectStaticVariableTask = Launch(UE_SOURCE_LOCATION, [this, &EmitterInfo]
+			FTask EmitterCollectStaticVariableTask = Launch(UE_SOURCE_LOCATION, [Self = AsShared(), &EmitterInfo]
 			{
-				FCollectStaticVariablesTaskBuilder EmitterTaskBuilder(*this, EmitterInfo);
-				AddNested(EmitterTaskBuilder.LaunchCollectedTasks());
+				AddNested(FCollectStaticVariablesTaskBuilder::LaunchCollectedTasks({*Self, EmitterInfo}));
 			}, SystemCollectStaticVariableTask);
 
 			CollectStaticVariableTasks.Add(EmitterInfo.DigestedEmitterIndex, EmitterCollectStaticVariableTask);
@@ -2378,9 +2544,9 @@ UE::Tasks::FTask FNiagaraSystemCompilationTask::BuildRapidIterationParametersAsy
 
 			const FEmitterInfo* EmitterInfo = SystemInfo.EmitterInfoBySourceEmitter(ScriptInfo.SourceEmitterIndex);
 
-			PendingTasks.Add(Launch(UE_SOURCE_LOCATION, [this, &ScriptInfo]
+			PendingTasks.Add(Launch(UE_SOURCE_LOCATION, [Self = AsShared(), &ScriptInfo]
 			{
-				FBuildRapidIterationTaskBuilder TaskBuilder(*this, ScriptInfo);
+				FBuildRapidIterationTaskBuilder TaskBuilder(*Self, ScriptInfo);
 				AddNested(TaskBuilder.LaunchCollectedTasks());
 			}, CollectStaticVariableTasks.FindRef(EmitterInfo ? EmitterInfo->DigestedEmitterIndex : INDEX_NONE)));
 		}
@@ -2388,7 +2554,7 @@ UE::Tasks::FTask FNiagaraSystemCompilationTask::BuildRapidIterationParametersAsy
 		// We need a single task to copy over parameters between dependent scripts and make sure that the static variable
 		// list is up to date
 		TMap<TObjectKey<UNiagaraScript>, FScriptInfo>* ScriptInfoMapPtr = &DigestedScriptInfo;
-		return Launch(UE_SOURCE_LOCATION, [ScriptInfoMapPtr, this]
+		return Launch(UE_SOURCE_LOCATION, [ScriptInfoMapPtr, Self = AsShared()]
 		{
 			for (TMap<TObjectKey<UNiagaraScript>, FScriptInfo>::ElementType& CurrentIt : *ScriptInfoMapPtr)
 			{
@@ -2405,13 +2571,13 @@ UE::Tasks::FTask FNiagaraSystemCompilationTask::BuildRapidIterationParametersAsy
 					if (ScriptRI.GetType().IsStatic())
 					{
 						FNiagaraVariable StaticVariable = FNiagaraVariable(ScriptRI);
-						StaticVariable.SetData(SrcScriptInfo.RapidIterationParameters.GetParameterData(ScriptRI.Offset));
+						StaticVariable.SetData(SrcScriptInfo.RapidIterationParameters.GetParameterData(ScriptRI));
 
 						if (SrcScriptInfo.SourceEmitterIndex == INDEX_NONE)
 						{
-							SystemInfo.StaticVariableResults.AddUnique(StaticVariable);
+							Self->SystemInfo.StaticVariableResults.AddUnique(StaticVariable);
 						}
-						else if (FEmitterInfo* EmitterInfo = SystemInfo.EmitterInfoBySourceEmitter(SrcScriptInfo.SourceEmitterIndex))
+						else if (FEmitterInfo* EmitterInfo = Self->SystemInfo.EmitterInfoBySourceEmitter(SrcScriptInfo.SourceEmitterIndex))
 						{
 							EmitterInfo->StaticVariableResults.AddUnique(StaticVariable);
 						}
@@ -2447,7 +2613,7 @@ void FNiagaraSystemCompilationTask::BuildAndApplyRapidIterationParameters()
 			for (const FNiagaraVariableWithOffset& ParamWithOffset : SrcRapidIterationParameters)
 			{
 				FNiagaraVariable& Parameter = DstRapidIterationParameters.Add_GetRef(ParamWithOffset);
-				Parameter.SetData(ScriptInfo.RapidIterationParameters.GetParameterData(ParamWithOffset.Offset));
+				Parameter.SetData(ScriptInfo.RapidIterationParameters.GetParameterData(ParamWithOffset));
 			}
 
 			Script->ApplyRapidIterationParameters(DstRapidIterationParameters, bAllowParameterRemoval);
@@ -2462,9 +2628,9 @@ void FNiagaraSystemCompilationTask::IssuePostResultsProcessedTasks()
 	PutRequestHelper = MakeUnique<FDispatchDataCachePutRequests>();
 	PutRequestHelper->Launch(this);
 
-	Launch(UE_SOURCE_LOCATION, [this]
+	Launch(UE_SOURCE_LOCATION, [Self = AsShared()]
 	{
-		CompilationState = EState::Completed;
+		Self->CompilationState = EState::Completed;
 	}, PutRequestHelper->CompletionEvent);
 }
 
@@ -2477,11 +2643,11 @@ void FNiagaraSystemCompilationTask::IssueCompilationTasks()
 
 	if (HasOutstandingCompileTasks())
 	{
-		FTask PrecompileTask = Launch(UE_SOURCE_LOCATION, [this]
+		FTask PrecompileTask = Launch(UE_SOURCE_LOCATION, [Self = AsShared()]
 		{
 			COOK_STAT(auto Timer = NiagaraSystemCookStats::UsageStats.TimeSyncWork(); Timer.TrackCyclesOnly(););
 
-			Precompile();
+			Self->Precompile();
 		});
 
 		// async compilation copy tasks
@@ -2489,11 +2655,11 @@ void FNiagaraSystemCompilationTask::IssueCompilationTasks()
 		{
 			if (GroupInfo.HasOutstandingCompileTasks(*this))
 			{
-				FTask InstantiateGraphTask = Launch(UE_SOURCE_LOCATION, [this, &GroupInfo]
+				FTask InstantiateGraphTask = Launch(UE_SOURCE_LOCATION, [Self = AsShared(), &GroupInfo]
 				{
 					COOK_STAT(auto Timer = NiagaraSystemCookStats::UsageStats.TimeSyncWork(); Timer.TrackCyclesOnly(););
 
-					GroupInfo.InstantiateCompileGraph(*this);
+					GroupInfo.InstantiateCompileGraph(*Self);
 				}, PrecompileTask);
 
 				for (int32 CompileTaskIndex : GroupInfo.CompileTaskIndices)
@@ -2504,45 +2670,47 @@ void FNiagaraSystemCompilationTask::IssueCompilationTasks()
 						CompileTask.CompileResultsReadyEvent = MakeUnique<FTaskEvent>(UE_SOURCE_LOCATION);
 						CompileTask.CompileResultsProcessedEvent = MakeUnique<FTaskEvent>(UE_SOURCE_LOCATION);
 
-						IssuedCompilationTasks.Add(Launch(UE_SOURCE_LOCATION, [this, &GroupInfo, &CompileTask]
+						IssuedCompilationTasks.Add(Launch(UE_SOURCE_LOCATION, [Self = AsShared(), &GroupInfo, &CompileTask]
 						{
 							COOK_STAT(auto Timer = NiagaraSystemCookStats::UsageStats.TimeSyncWork(); Timer.TrackCyclesOnly(););
 
-							CompileTask.CollectNamedDataInterfaces(this, GroupInfo);
+							FNiagaraSystemCompilationTask* TaskPtr = &Self.Get();
+
+							CompileTask.CollectNamedDataInterfaces(TaskPtr, GroupInfo);
 							switch (CompileTask.ScriptCompileType)
 							{
 								case EScriptCompileType::CompileForVm:
-									CompileTask.Translate(this, GroupInfo);
-									CompileTask.IssueCompileVm(this, GroupInfo);
+									CompileTask.Translate(TaskPtr, GroupInfo);
+									CompileTask.IssueCompileVm(TaskPtr, GroupInfo);
 								break;
 
 								case EScriptCompileType::CompileForGpu:
-									CompileTask.Translate(this, GroupInfo);
-									CompileTask.IssueCompileGpu(this, GroupInfo);
+									CompileTask.Translate(TaskPtr, GroupInfo);
+									CompileTask.IssueCompileGpu(TaskPtr, GroupInfo);
 								break;
 
 								// path for handling the translation of GPU scripts but we're not handling the compilation of
 								// the compute shaders ourselves, rather it's using the old path of the FNiagaraShaderScript getting
 								// cached by the UNiagaraScript post CPU translation/compilation
 								case EScriptCompileType::TranslateForGpu:
-									CompileTask.Translate(this, GroupInfo);
-									CompileTask.IssueTranslateGpu(this, GroupInfo);
+									CompileTask.Translate(TaskPtr, GroupInfo);
+									CompileTask.IssueTranslateGpu(TaskPtr, GroupInfo);
 								break;
 
 								// path for dealing with the CPU scripts (Particle spawn/update) when the emitter is GPU
 								// These scripts shouldn't need to be processed, but currently they are required for supplying
 								// RI parameters to the GPU execution context
 								case EScriptCompileType::DummyCompileForCpuStubs:
-									CompileTask.Translate(this, GroupInfo);
+									CompileTask.Translate(TaskPtr, GroupInfo);
 								break;
 							}
 						}, InstantiateGraphTask));
 
-						Launch(UE_SOURCE_LOCATION, [this, &GroupInfo, &CompileTask]
+						Launch(UE_SOURCE_LOCATION, [Self = AsShared(), &GroupInfo, &CompileTask]
 						{
 							COOK_STAT(auto Timer = NiagaraSystemCookStats::UsageStats.TimeSyncWork(); Timer.TrackCyclesOnly(););
 
-							CompileTask.ProcessCompilation(this, GroupInfo);
+							CompileTask.ProcessCompilation(&Self.Get(), GroupInfo);
 						}, *CompileTask.CompileResultsReadyEvent);
 
 						CompilationTasks.Add(*CompileTask.CompileResultsProcessedEvent);
@@ -2552,14 +2720,14 @@ void FNiagaraSystemCompilationTask::IssueCompilationTasks()
 		}
 	}
 
-	Launch(UE_SOURCE_LOCATION, [this]
+	Launch(UE_SOURCE_LOCATION, [Self = AsShared()]
 	{
-		CompilationState = EState::WaitingForProcessing;
+		Self->CompilationState = EState::WaitingForProcessing;
 	}, IssuedCompilationTasks);
 
-	Launch(UE_SOURCE_LOCATION, [this]
+	Launch(UE_SOURCE_LOCATION, [Self = AsShared()]
 	{
-		IssuePostResultsProcessedTasks();
+		Self->IssuePostResultsProcessedTasks();
 	}, CompilationTasks);
 }
 
@@ -2595,51 +2763,47 @@ UE::Tasks::FTask FNiagaraSystemCompilationTask::BeginTasks()
 	// that we can apply them to the script if something has changed.
 	if (SystemInfo.bUseRapidIterationParams)
 	{
-		// for now we need RI generation to be synchronous to match the behavior of the default
-		// compilation mode.  In the future we need to get RI preparation out of the compilation
-		// and instead we are provided with overridden RI values and don't need to feed back the
-		// entire list of RI parameters.
 		constexpr bool bSyncPrepareRapidIterationParameter = true;
 
-		if (bSyncPrepareRapidIterationParameter)
+		if (RIParamMode == ENiagaraCompileRIParamMode::WorkerThread_Synchronous)
 		{
 			BuildAndApplyRapidIterationParameters();
 		}
-		else
+		else if (RIParamMode == ENiagaraCompileRIParamMode::WorkerThread_Asynchronous)
 		{
 			SystemTaskPrerequisites.Add(BuildRapidIterationParametersAsync());
 		}
 	}
 
-	FTask SystemTask = Launch(UE_SOURCE_LOCATION, [this]
+	FTask SystemTask = Launch(UE_SOURCE_LOCATION, [Self = AsShared()]
 	{
 		COOK_STAT(auto Timer = NiagaraSystemCookStats::UsageStats.TimeSyncWork(); Timer.TrackCyclesOnly(););
 
-		if (HasOutstandingCompileTasks())
+		if (Self->HasOutstandingCompileTasks())
 		{
 			TArray<FTask> CompilationTaskPrerequisites;
 
-			if (!SystemInfo.bUseRapidIterationParams)
+			if (Self->RIParamMode != ENiagaraCompileRIParamMode::GameThread && !Self->SystemInfo.bUseRapidIterationParams)
 			{
-				FTask BuildRIParamTask = BuildRapidIterationParametersAsync();
-				PostRIParameterGetRequestHelper = MakeUnique<FDispatchAndProcessDataCacheGetRequests>();
+				FTask BuildRIParamTask = Self->BuildRapidIterationParametersAsync();
+				Self->PostRIParameterGetRequestHelper = MakeUnique<FDispatchAndProcessDataCacheGetRequests>();
 
-				Launch(UE_SOURCE_LOCATION, [this]
+				Launch(UE_SOURCE_LOCATION, [Self]
 				{
-					PostRIParameterGetRequestHelper->Launch(this);
+					Self->PostRIParameterGetRequestHelper->Launch(&Self.Get());
 				}, BuildRIParamTask);
 
-				CompilationTaskPrerequisites.Add(PostRIParameterGetRequestHelper->CompletionEvent);
+				CompilationTaskPrerequisites.Add(Self->PostRIParameterGetRequestHelper->CompletionEvent);
 			}
 
-			FTask InnerTask = Launch(UE_SOURCE_LOCATION, [this]
+			FTask InnerTask = Launch(UE_SOURCE_LOCATION, [Self]
 			{
-				IssueCompilationTasks();
+				Self->IssueCompilationTasks();
 			}, CompilationTaskPrerequisites);
 		}
 		else
 		{
-			IssuePostResultsProcessedTasks();
+			Self->IssuePostResultsProcessedTasks();
 		}
 	}, SystemTaskPrerequisites);
 

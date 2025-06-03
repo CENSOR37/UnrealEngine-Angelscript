@@ -5,6 +5,7 @@
 #include "Curl/CurlHttp.h"
 #include "Stats/Stats.h"
 #include "Misc/App.h"
+#include "HttpConstants.h"
 #include "HttpModule.h"
 #include "Http.h"
 #include "Misc/EngineVersion.h"
@@ -18,22 +19,6 @@
 #include "Ssl.h"
 #include <openssl/ssl.h>
 #endif
-
-extern TAutoConsoleVariable<bool> CVarHttpSetGeneralFailureReasonFromCommonCode;
-
-TAutoConsoleVariable<bool> CVarHttpCurlSetResponseCodeWhenMarkAsCompleted(
-	TEXT("http.CurlSetResponseCodeWhenMarkAsCompleted"),
-	true,
-	TEXT("Set response code in when mark as completed, instead of setting it in FinishRequest."),
-	ECVF_SaveForNextBoot
-);
-
-TAutoConsoleVariable<bool> CVarHttpCurlReadContentLengthWhenFinish(
-	TEXT("http.CurlReadContentLengthWhenFinish"),
-	false,
-	TEXT("Whether to read content length from curl handle when finish request"),
-	ECVF_SaveForNextBoot
-);
 
 TAutoConsoleVariable<bool> CVarHttpCurlAllowHTTP2(
 	TEXT("http.CurlAllowHTTP2"),
@@ -85,7 +70,6 @@ static CURLcode sslctx_function(CURL * curl, void * sslctx, void * parm)
 }
 #endif //#if WITH_SSL
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
 FCurlHttpRequest::FCurlHttpRequest()
 	: EasyHandle(nullptr)
 	, HeaderList(nullptr)
@@ -231,11 +215,6 @@ FCurlHttpRequest::~FCurlHttpRequest()
 	}
 }
 
-FString FCurlHttpRequest::GetURL() const
-{
-	return URL;
-}
-
 FString FCurlHttpRequest::GetHeader(const FString& HeaderName) const
 {
 	FString Result;
@@ -298,18 +277,6 @@ void FCurlHttpRequest::SetVerb(const FString& InVerb)
 
 	check(EasyHandle);
 	Verb = InVerb.ToUpper();
-}
-
-void FCurlHttpRequest::SetURL(const FString& InURL)
-{
-	if (CompletionStatus == EHttpRequestStatus::Processing)
-	{
-		UE_LOG(LogHttp, Warning, TEXT("FCurlHttpRequest::SetURL() - attempted to set url on a request that is inflight"));
-		return;
-	}
-
-	check(EasyHandle);
-	URL = InURL;
 }
 
 void FCurlHttpRequest::SetOption(const FName Option, const FString& OptionValue)
@@ -703,7 +670,7 @@ size_t FCurlHttpRequest::DebugCallback(CURL * Handle, curl_infotype DebugInfoTyp
 			break;
 
 		case CURLINFO_HEADER_IN:
-			UE_LOG(LogHttp, VeryVerbose, TEXT("%p: Received header (%d bytes)"), this, DebugInfoSize);
+			UE_LOG(LogHttp, VeryVerbose, TEXT("%p: Received header (%" SIZE_T_FMT " bytes)"), this, DebugInfoSize);
 			break;
 
 		case CURLINFO_HEADER_OUT:
@@ -758,23 +725,23 @@ size_t FCurlHttpRequest::DebugCallback(CURL * Handle, curl_infotype DebugInfoTyp
 			break;
 
 		case CURLINFO_DATA_IN:
-			UE_LOG(LogHttp, VeryVerbose, TEXT("%p: Received data (%d bytes)"), this, DebugInfoSize);
+			UE_LOG(LogHttp, VeryVerbose, TEXT("%p: Received data (%" SIZE_T_FMT " bytes)"), this, DebugInfoSize);
 			break;
 
 		case CURLINFO_DATA_OUT:
-			UE_LOG(LogHttp, VeryVerbose, TEXT("%p: Sent data (%d bytes)"), this, DebugInfoSize);
+			UE_LOG(LogHttp, VeryVerbose, TEXT("%p: Sent data (%" SIZE_T_FMT " bytes)"), this, DebugInfoSize);
 			break;
 
 		case CURLINFO_SSL_DATA_IN:
-			UE_LOG(LogHttp, VeryVerbose, TEXT("%p: Received SSL data (%d bytes)"), this, DebugInfoSize);
+			UE_LOG(LogHttp, VeryVerbose, TEXT("%p: Received SSL data (%" SIZE_T_FMT " bytes)"), this, DebugInfoSize);
 			break;
 
 		case CURLINFO_SSL_DATA_OUT:
-			UE_LOG(LogHttp, VeryVerbose, TEXT("%p: Sent SSL data (%d bytes)"), this, DebugInfoSize);
+			UE_LOG(LogHttp, VeryVerbose, TEXT("%p: Sent SSL data (%" SIZE_T_FMT " bytes)"), this, DebugInfoSize);
 			break;
 
 		default:
-			UE_LOG(LogHttp, VeryVerbose, TEXT("%p: DebugCallback: Unknown DebugInfoType=%d (DebugInfoSize: %d bytes)"), this, (int32)DebugInfoType, DebugInfoSize);
+			UE_LOG(LogHttp, VeryVerbose, TEXT("%p: DebugCallback: Unknown DebugInfoType=%d (DebugInfoSize: %" SIZE_T_FMT " bytes)"), this, (int32)DebugInfoType, DebugInfoSize);
 			break;
 	}
 #endif // CURL_ENABLE_DEBUG_CALLBACK
@@ -879,15 +846,10 @@ bool FCurlHttpRequest::SetupRequestHttpThread()
 	{
 		QUICK_SCOPE_CYCLE_COUNTER(STAT_FCurlHttpRequest_SetupRequest_EASY_SETOPT);
 
-		curl_easy_setopt(EasyHandle, CURLOPT_URL, TCHAR_TO_ANSI(*URL));
+		curl_easy_setopt(EasyHandle, CURLOPT_URL, TCHAR_TO_ANSI(*GetURL()));
 
-#if UE_HTTP_SUPPORT_UNIX_SOCKET
-		FString UnixSocketPath = GetOption(HttpRequestOptions::UnixSocketPath);
-		if (UnixSocketPath.Len() > 0)
-		{
-			curl_easy_setopt(EasyHandle, CURLOPT_UNIX_SOCKET_PATH, TCHAR_TO_ANSI(*UnixSocketPath));
-		}
-#endif //UE_HTTP_SUPPORT_UNIX_SOCKET
+		SetupOptionUnixSocketPath();
+		SetupOptionHttpVersion();
 
 		if (!FCurlHttpManager::CurlRequestOptions.LocalHostAddr.IsEmpty())
 		{
@@ -949,8 +911,7 @@ bool FCurlHttpRequest::SetupRequestHttpThread()
 		}
 		else
 		{
-			UE_LOG(LogHttp, Fatal, TEXT("Unsupported verb '%s', can be perhaps added with CURLOPT_CUSTOMREQUEST"), *Verb);
-			UE_DEBUG_BREAK();
+			curl_easy_setopt(EasyHandle, CURLOPT_CUSTOMREQUEST, TCHAR_TO_ANSI(*Verb));
 		}
 
 		if (bUseReadFunction)
@@ -974,7 +935,12 @@ bool FCurlHttpRequest::SetupRequestHttpThread()
 		// Empty string here tells Curl to list all supported encodings, allowing servers to send compressed content.
 		if (FCurlHttpManager::CurlRequestOptions.bAcceptCompressedContent)
 		{
+#if WITH_CURL_XCURL
+			// xCurl doesn't seem to support passing empty string to enable all supported built-in compressions
+			curl_easy_setopt(EasyHandle, CURLOPT_ACCEPT_ENCODING, "gzip");
+#else
 			curl_easy_setopt(EasyHandle, CURLOPT_ACCEPT_ENCODING, "");
+#endif
 		}
 
 		{
@@ -1040,9 +1006,40 @@ bool FCurlHttpRequest::SetupRequestHttpThread()
 	curl_easy_setopt(EasyHandle, CURLOPT_QUICK_EXIT, 1L);
 #endif
 
-	UE_LOG(LogHttp, Log, TEXT("%p: Starting %s request to URL='%s'"), this, *Verb, *URL);
+	UE_LOG(LogHttp, Log, TEXT("%p: Starting %s request to URL='%s'"), this, *Verb, *GetURL());
 
 	return true;
+}
+
+void FCurlHttpRequest::SetupOptionUnixSocketPath()
+{
+#if UE_HTTP_SUPPORT_UNIX_SOCKET
+		FString UnixSocketPath = GetOption(HttpRequestOptions::UnixSocketPath);
+		if (UnixSocketPath.Len() > 0)
+		{
+			curl_easy_setopt(EasyHandle, CURLOPT_UNIX_SOCKET_PATH, TCHAR_TO_ANSI(*UnixSocketPath));
+		}
+#endif //UE_HTTP_SUPPORT_UNIX_SOCKET
+}
+
+void FCurlHttpRequest::SetupOptionHttpVersion()
+{
+	const FString HttpVersion = GetOption(HttpRequestOptions::HttpVersion);
+	if (!HttpVersion.IsEmpty())
+	{
+		if (HttpVersion == FHttpConstants::VERSION_2TLS)
+		{
+			curl_easy_setopt(EasyHandle, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS);
+		}
+		else if (HttpVersion == FHttpConstants::VERSION_1_1)
+		{
+			curl_easy_setopt(EasyHandle, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+		}
+		else
+		{
+			UE_LOG(LogHttp, Warning, TEXT("Unsupported http version %s"), *HttpVersion);
+		}
+	}
 }
 
 void FCurlHttpRequest::CleanupRequestHttpThread()
@@ -1189,16 +1186,13 @@ void FCurlHttpRequest::MarkAsCompleted(CURLcode InCurlCompletionResult)
 	CurlCompletionResult = InCurlCompletionResult;
 	bCurlRequestCompleted = true;
 
-	if (CVarHttpCurlSetResponseCodeWhenMarkAsCompleted.GetValueOnAnyThread())
+	if (TSharedPtr<FCurlHttpResponse> Response = StaticCastSharedPtr<FCurlHttpResponse>(ResponseCommon))
 	{
-		if (TSharedPtr<FCurlHttpResponse> Response = StaticCastSharedPtr<FCurlHttpResponse>(ResponseCommon))
+		// get the information
+		long HttpCode = 0;
+		if (CURLE_OK == curl_easy_getinfo(EasyHandle, CURLINFO_RESPONSE_CODE, &HttpCode))
 		{
-			// get the information
-			long HttpCode = 0;
-			if (CURLE_OK == curl_easy_getinfo(EasyHandle, CURLINFO_RESPONSE_CODE, &HttpCode))
-			{
-				Response->SetResponseCode(HttpCode);
-			}
+			Response->SetResponseCode(HttpCode);
 		}
 	}
 
@@ -1222,34 +1216,13 @@ void FCurlHttpRequest::FinishRequest()
 		{
 			Response->bSucceeded = (CURLE_OK == CurlCompletionResult);
 
-			if (!CVarHttpCurlSetResponseCodeWhenMarkAsCompleted.GetValueOnAnyThread())
-			{
-				// get the information
-				long HttpCode = 0;
-				if (CURLE_OK == curl_easy_getinfo(EasyHandle, CURLINFO_RESPONSE_CODE, &HttpCode))
-				{
-					Response->SetResponseCode(HttpCode);
-				}
-			}
-
 			// If content length wasn't received through response header 
 			if (Response->ContentLength == 0)
 			{
-				double ContentLengthDownload = 0.0;
-				if (CVarHttpCurlReadContentLengthWhenFinish.GetValueOnAnyThread() && 
-					CURLE_OK == curl_easy_getinfo(EasyHandle, CURLINFO_CONTENT_LENGTH_DOWNLOAD, &ContentLengthDownload) && 
-					ContentLengthDownload > 0.0)
-				{
-					Response->ContentLength = static_cast< uint64 >(ContentLengthDownload);
-				}
-				else
-				{
-					// If curl did not know how much we downloaded, or we were missing a Content-Length header (Chunked request), set our ContentLength as the amount we downloaded
-					Response->ContentLength = TotalBytesRead;
-				}
+				Response->ContentLength = TotalBytesRead;
 			}
 
-			if (Response->GetResponseCode() <= 0 && URL.StartsWith(TEXT("Http"), ESearchCase::IgnoreCase))
+			if (Response->GetResponseCode() <= 0 && GetURL().StartsWith(TEXT("Http"), ESearchCase::IgnoreCase))
 			{
 				UE_LOG(LogHttp, Warning, TEXT("%p: invalid HTTP response code received. URL: %s, HTTP code: %d, content length: %llu, actual payload size: %llu"),
 					this, *GetURL(), Response->GetResponseCode(), Response->ContentLength, TotalBytesRead.load());
@@ -1270,11 +1243,8 @@ void FCurlHttpRequest::FinishRequest()
 		Response->bIsReady = true;
 	}
 
-	if (Response.IsValid() && Response->bSucceeded)
-	{
-		HandleRequestSucceed(Response);
-	}
-	else
+	bool bSucceeded = Response.IsValid() && Response->bSucceeded;
+	if (!bSucceeded)
 	{
 		if (CurlAddToMultiResult != CURLM_OK)
 		{
@@ -1298,79 +1268,28 @@ void FCurlHttpRequest::FinishRequest()
 			}
 		}
 
-		if (CVarHttpSetGeneralFailureReasonFromCommonCode.GetValueOnAnyThread())
+		if (bCurlRequestCompleted)
 		{
-			if (bCurlRequestCompleted)
+			switch (CurlCompletionResult)
 			{
-				switch (CurlCompletionResult)
-				{
-				case CURLE_COULDNT_CONNECT:
-				case CURLE_OPERATION_TIMEDOUT:
-				case CURLE_COULDNT_RESOLVE_PROXY:
-				case CURLE_COULDNT_RESOLVE_HOST:
-				case CURLE_SSL_CONNECT_ERROR:
+			case CURLE_COULDNT_CONNECT:
+			case CURLE_OPERATION_TIMEDOUT:
+			case CURLE_COULDNT_RESOLVE_PROXY:
+			case CURLE_COULDNT_RESOLVE_HOST:
+			case CURLE_SSL_CONNECT_ERROR:
 #if WITH_CURL_XCURL
-				case CURLE_SEND_ERROR:
+			case CURLE_SEND_ERROR:
 #endif
-					// report these as connection errors (safe to retry)
-					SetFailureReason(EHttpFailureReason::ConnectionError);
-					break;
-				default:
-					break;
-				}
-			}
-
-			HandleRequestFailed(Response);
-		}
-		else
-		{
-			SetStatus(EHttpRequestStatus::Failed);
-
-			// Mark last request attempt as completed but failed
-			if (bCanceled)
-			{
-				SetFailureReason(EHttpFailureReason::Cancelled);
-			}
-			else if (bTimedOut)
-			{
-				SetFailureReason(EHttpFailureReason::TimedOut);
-			}
-			else if (bActivityTimedOut)
-			{
+				// report these as connection errors (safe to retry)
 				SetFailureReason(EHttpFailureReason::ConnectionError);
+				break;
+			default:
+				break;
 			}
-			else if (bCurlRequestCompleted)
-			{
-				switch (CurlCompletionResult)
-				{
-				case CURLE_COULDNT_CONNECT:
-				case CURLE_OPERATION_TIMEDOUT:
-				case CURLE_COULDNT_RESOLVE_PROXY:
-				case CURLE_COULDNT_RESOLVE_HOST:
-				case CURLE_SSL_CONNECT_ERROR:
-	#if WITH_CURL_XCURL
-				case CURLE_SEND_ERROR:
-	#endif
-					// report these as connection errors (safe to retry)
-					SetFailureReason(EHttpFailureReason::ConnectionError);
-					break;
-				default:
-					SetFailureReason(EHttpFailureReason::Other);
-				}
-			}
-			else
-			{
-				SetFailureReason(EHttpFailureReason::Other);
-			}
-
-			// Call delegate with failure
-			OnProcessRequestComplete().ExecuteIfBound(SharedThis(this), Response, false);
-
-			//Delegate needs to know about the errors -- so clear out Response (since connection failed) afterwards...
-			ResponseCommon = nullptr;
-			TotalBytesRead = 0;
 		}
 	}
+
+	OnFinishRequest(bSucceeded);
 }
 
 void FCurlHttpRequest::CleanupRequest()
@@ -1464,6 +1383,5 @@ FString FCurlHttpResponse::GetContentAsString() const
 	return FString(TCHARData.Length(), TCHARData.Get());
 }
 
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 #endif //WITH_CURL

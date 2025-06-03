@@ -88,6 +88,10 @@ namespace UnrealBuildTool
 			/// <param name="File">The file to add.</param>
 			public void AddFile(FileItem File)
 			{
+				if (SplitLength != -1 && File.Length > SplitLength)
+				{
+					EndCurrentUnityFile();
+				}
 				CurrentCollection.AddFile(File);
 				if (SplitLength != -1 && CurrentCollection.VirtualLength > SplitLength)
 				{
@@ -102,6 +106,10 @@ namespace UnrealBuildTool
 			/// <param name="File">The file to add virtually.  Only the size of the file is tracked.</param>
 			public void AddVirtualFile(FileItem File)
 			{
+				if (SplitLength != -1 && File.Length > SplitLength)
+				{
+					EndCurrentUnityFile();
+				}
 				CurrentCollection.AddVirtualFile(File);
 				if (SplitLength != -1 && CurrentCollection.VirtualLength > SplitLength)
 				{
@@ -142,25 +150,25 @@ namespace UnrealBuildTool
 		}
 
 		/// <summary>
-		/// Given a set of C++ files, generates another set of C++ files that #include all the original
+		/// Given a set of source files, generates another set of source files that #include all the original
 		/// files, the goal being to compile the same code in fewer translation units.
 		/// The "unity" files are written to the IntermediateDirectory.
 		/// </summary>
 		/// <param name="Target">The target we're building</param>
-		/// <param name="CPPFiles">The C++ files to #include.</param>
-		/// <param name="HeaderFiles">The header files that might correspond to the C++ files.</param>
-		/// <param name="CompileEnvironment">The environment that is used to compile the C++ files.</param>
+		/// <param name="SourceFiles">The source files to #include.</param>
+		/// <param name="HeaderFiles">The header files that might correspond to the source files.</param>
+		/// <param name="CompileEnvironment">The environment that is used to compile the source files.</param>
 		/// <param name="WorkingSet">Interface to query files which belong to the working set</param>
 		/// <param name="BaseName">Base name to use for the Unity files</param>
-		/// <param name="IntermediateDirectory">Intermediate directory for unity cpp files</param>
+		/// <param name="IntermediateDirectory">Intermediate directory for unity source files</param>
 		/// <param name="Graph">The makefile being built</param>
 		/// <param name="SourceFileToUnityFile">Receives a mapping of source file to unity file</param>
 		/// <param name="NormalFiles">Receives the files to compile using the normal configuration.</param>
 		/// <param name="AdaptiveFiles">Receives the files to compile using the adaptive unity configuration.</param>
-		/// <param name="NumIncludedBytesPerUnityCPP">An approximate number of bytes of C++ code to target for inclusion in a single unified C++ file.</param>
-		public static void GenerateUnityCPPs(
+		/// <param name="NumIncludedBytesPerUnitySource">An approximate number of bytes of source code to target for inclusion in a single unified source file.</param>
+		public static void GenerateUnitySource(
 			ReadOnlyTargetRules Target,
-			List<FileItem> CPPFiles,
+			List<FileItem> SourceFiles,
 			List<FileItem> HeaderFiles,
 			CppCompileEnvironment CompileEnvironment,
 			ISourceFileWorkingSet WorkingSet,
@@ -170,21 +178,21 @@ namespace UnrealBuildTool
 			Dictionary<FileItem, FileItem> SourceFileToUnityFile,
 			out List<FileItem> NormalFiles,
 			out List<FileItem> AdaptiveFiles,
-			int NumIncludedBytesPerUnityCPP)
+			int NumIncludedBytesPerUnitySource)
 		{
-			List<FileItem> NewCPPFiles = new List<FileItem>();
+			List<FileItem> NewSourceFiles = new List<FileItem>();
 
 			// Figure out size of all input files combined. We use this to determine whether to use larger unity threshold or not.
-			long TotalBytesInCPPFiles = CPPFiles.Sum(F => F.Length);
+			long TotalBytesInSourceFiles = SourceFiles.Sum(F => F.Length);
 
 			// We have an increased threshold for unity file size if, and only if, all files fit into the same unity file. This
 			// is beneficial when dealing with PCH files. The default PCH creation limit is X unity files so if we generate < X 
 			// this could be fairly slow and we'd rather bump the limit a bit to group them all into the same unity file.
 			// Optimization only makes sense if PCH files are enabled.
-			bool bForceIntoSingleUnityFile = Target.bStressTestUnity || (TotalBytesInCPPFiles < NumIncludedBytesPerUnityCPP * 2 && Target.bUsePCHFiles);
+			bool bForceIntoSingleUnityFile = Target.bStressTestUnity || (TotalBytesInSourceFiles < NumIncludedBytesPerUnitySource * 2 && Target.bUsePCHFiles);
 
 			// Even if every single file in the module appears in the working set adaptive unity should still be used even if it's slower.
-			GetAdaptiveFiles(Target, CPPFiles, HeaderFiles, CompileEnvironment, WorkingSet, BaseName, IntermediateDirectory, Graph, out NormalFiles, out AdaptiveFiles);
+			GetAdaptiveFiles(Target, SourceFiles, HeaderFiles, CompileEnvironment, WorkingSet, BaseName, IntermediateDirectory, Graph, out NormalFiles, out AdaptiveFiles);
 
 			// Build the list of unity files.
 			List<FileCollection> AllUnityFiles;
@@ -193,8 +201,8 @@ namespace UnrealBuildTool
 				// Note that we're relying on this not only sorting files within each directory, but also the directories
 				// themselves, so the whole list of file paths is the same across computers.
 				// Case-insensitive file path compare, because you never know what is going on with local file systems.
-				List<FileItem> SortedCPPFiles = new List<FileItem>(CPPFiles);
-				SortedCPPFiles.Sort((A, B) =>
+				List<FileItem> SortedSourceFiles = [.. SourceFiles];
+				SortedSourceFiles.Sort((A, B) =>
 				{
 					// Generated files from UHT need to be first in the list because they implement templated functions that aren't
 					// declared in the header but are required to link. If they are placed later in the list, you will see
@@ -202,45 +210,51 @@ namespace UnrealBuildTool
 					// which results in 'error C2908: explicit specialization; '*****' has already been instantiated'
 					bool bAIsGenerated = A.AbsolutePath.EndsWith(".gen.cpp") || CompileEnvironment.FileMatchesExtraGeneratedCPPTypes(A.AbsolutePath);
 					bool bBIsGenerated = B.AbsolutePath.EndsWith(".gen.cpp") || CompileEnvironment.FileMatchesExtraGeneratedCPPTypes(B.AbsolutePath);
-					if (bAIsGenerated && !bBIsGenerated)
+					if (bAIsGenerated != bBIsGenerated)
 					{
-						return -1;
+						return bAIsGenerated && !bBIsGenerated ? -1 : 1;
 					}
 
-					if (!bAIsGenerated && bBIsGenerated)
+					// Sort oversized files to the end of the list so they will be placed into their own unity file
+					if (!bForceIntoSingleUnityFile)
 					{
-						return 1;
+						bool bAIsOversized = A.Length > NumIncludedBytesPerUnitySource;
+						bool bBIsOversized = B.Length > NumIncludedBytesPerUnitySource;
+						if (bAIsOversized != bBIsOversized)
+						{
+							return !bAIsOversized && bBIsOversized ? -1 : 1;
+						}
 					}
 
 					return String.Compare(A.AbsolutePath, B.AbsolutePath, StringComparison.OrdinalIgnoreCase);
 				});
 
-				HashSet<FileItem> AdaptiveFileSet = new HashSet<FileItem>(AdaptiveFiles);
-				UnityFileBuilder CPPUnityFileBuilder = new UnityFileBuilder(bForceIntoSingleUnityFile ? -1 : NumIncludedBytesPerUnityCPP);
-				foreach (FileItem CPPFile in SortedCPPFiles)
+				HashSet<FileItem> AdaptiveFileSet = [.. AdaptiveFiles];
+				UnityFileBuilder SourceUnityFileBuilder = new(bForceIntoSingleUnityFile ? -1 : NumIncludedBytesPerUnitySource);
+				foreach (FileItem SourceFile in SortedSourceFiles)
 				{
-					if (!bForceIntoSingleUnityFile && CPPFile.AbsolutePath.Contains(".GeneratedWrapper.", StringComparison.InvariantCultureIgnoreCase))
+					if (!bForceIntoSingleUnityFile && SourceFile.AbsolutePath.Contains(".GeneratedWrapper.", StringComparison.InvariantCultureIgnoreCase))
 					{
-						NewCPPFiles.Add(CPPFile);
+						NewSourceFiles.Add(SourceFile);
 					}
 
 					// When adaptive unity is enabled, go ahead and exclude any source files that we're actively working with
-					if (AdaptiveFileSet.Contains(CPPFile))
+					if (AdaptiveFileSet.Contains(SourceFile))
 					{
 						// Let the unity file builder know about the file, so that we can retain the existing size of the unity blobs.
 						// This won't actually make the source file part of the unity blob, but it will keep track of how big the
 						// file is so that other existing unity blobs from the same module won't be invalidated. This prevents much
 						// longer compile times the first time you build after your working file set changes.
-						CPPUnityFileBuilder.AddVirtualFile(CPPFile);
+						SourceUnityFileBuilder.AddVirtualFile(SourceFile);
 					}
 					else
 					{
 						// Compile this file as part of the unity blob
-						CPPUnityFileBuilder.AddFile(CPPFile);
+						SourceUnityFileBuilder.AddFile(SourceFile);
 					}
 				}
 
-				AllUnityFiles = CPPUnityFileBuilder.GetUnityFiles();
+				AllUnityFiles = SourceUnityFileBuilder.GetUnityFiles();
 			}
 
 			// Create a set of CPP files that combine smaller CPP files into larger compilation units, along with the corresponding 
@@ -250,67 +264,60 @@ namespace UnrealBuildTool
 			{
 				++CurrentUnityFileCount;
 
-				StringWriter OutputUnityCPPWriter = new StringWriter();
+				FileItem FirstFile = UnityFile.Files.FirstOrDefault() ?? UnityFile.VirtualFiles.First();
+				string UnityExt = FirstFile.Location.GetExtension().ToLowerInvariant();
+				StringWriter OutputUnitySourceWriter = new();
 
-				OutputUnityCPPWriter.WriteLine("// This file is automatically generated at compile-time to include some subset of the user-created cpp files.");
+				OutputUnitySourceWriter.WriteLine($"// This file is automatically generated at compile-time to include some subset of the user-created {UnityExt.Trim('.')} files.");
 
 				// Determine unity file path name
-				string UnityCPPFileName;
-				if (AllUnityFiles.Count > 1)
-				{
-					if (Target.bDetailedUnityFiles)
-					{
-						UnityCPPFileName = String.Format("{0}{1}.{2}_of_{3}.cpp", ModulePrefix, BaseName, CurrentUnityFileCount, AllUnityFiles.Count);
-					}
-					else
-					{
-						UnityCPPFileName = String.Format("{0}{1}.{2}.cpp", ModulePrefix, BaseName, CurrentUnityFileCount);
-					}
-				}
-				else
-				{
-					UnityCPPFileName = String.Format("{0}{1}.cpp", ModulePrefix, BaseName);
-				}
-				FileReference UnityCPPFilePath = FileReference.Combine(IntermediateDirectory, UnityCPPFileName);
+				string UnitySourceFileName = AllUnityFiles.Count > 1
+					? $"{ModulePrefix}{BaseName}.{CurrentUnityFileCount}{UnityExt}"
+					: $"{ModulePrefix}{BaseName}{UnityExt}";
+				FileReference UnitySourceFilePath = FileReference.Combine(IntermediateDirectory, UnitySourceFileName);
 
-				List<FileItem> InlinedGenCPPFilesInUnity = new();
+				List<FileItem> InlinedGenCPPFilesInUnity = [];
 
 				// Add source files to the unity file
-				foreach (FileItem CPPFile in UnityFile.Files)
+				foreach (FileItem SourceFile in UnityFile.Files)
 				{
-					string CPPFileString = CPPFile.AbsolutePath;
-					if (CPPFile.Location.IsUnderDirectory(Unreal.RootDirectory))
+					string SourceFileString = SourceFile.AbsolutePath;
+					if (CompileEnvironment.RootPaths.GetVfsOverlayPath(SourceFile.Location, out string? vfsPath))
 					{
-						CPPFileString = CPPFile.Location.MakeRelativeTo(Unreal.EngineSourceDirectory);
+						SourceFileString = vfsPath;
 					}
-					OutputUnityCPPWriter.WriteLine("#include \"{0}\"", CPPFileString.Replace('\\', '/'));
+					else if (SourceFile.Location.IsUnderDirectory(Unreal.RootDirectory))
+					{
+						SourceFileString = SourceFile.Location.MakeRelativeTo(Unreal.EngineSourceDirectory);
+					}
+					OutputUnitySourceWriter.WriteLine("#include \"{0}\"", SourceFileString.Replace('\\', '/'));
 
 					List<FileItem>? InlinedGenCPPFiles;
-					if (CompileEnvironment.FileInlineGenCPPMap.TryGetValue(CPPFile, out InlinedGenCPPFiles))
+					if (CompileEnvironment.FileInlineGenCPPMap.TryGetValue(SourceFile, out InlinedGenCPPFiles))
 					{
 						InlinedGenCPPFilesInUnity.AddRange(InlinedGenCPPFiles);
 					}
 				}
 
 				// Write the unity file to the intermediate folder.
-				FileItem UnityCPPFile = Graph.CreateIntermediateTextFile(UnityCPPFilePath, OutputUnityCPPWriter.ToString());
-				NewCPPFiles.Add(UnityCPPFile);
+				FileItem UnitySourceFile = Graph.CreateIntermediateTextFile(UnitySourceFilePath, OutputUnitySourceWriter.ToString());
+				NewSourceFiles.Add(UnitySourceFile);
 
 				// Store all the inlined gen.cpp files
-				CompileEnvironment.FileInlineGenCPPMap[UnityCPPFile] = InlinedGenCPPFilesInUnity;
+				CompileEnvironment.FileInlineGenCPPMap[UnitySourceFile] = InlinedGenCPPFilesInUnity;
 
 				// Store the mapping of source files to unity files in the makefile
 				foreach (FileItem SourceFile in UnityFile.Files)
 				{
-					SourceFileToUnityFile[SourceFile] = UnityCPPFile;
+					SourceFileToUnityFile[SourceFile] = UnitySourceFile;
 				}
 				foreach (FileItem SourceFile in UnityFile.VirtualFiles)
 				{
-					SourceFileToUnityFile[SourceFile] = UnityCPPFile;
+					SourceFileToUnityFile[SourceFile] = UnitySourceFile;
 				}
 			}
 
-			NormalFiles = NewCPPFiles;
+			NormalFiles = NewSourceFiles;
 		}
 
 		public static void GetAdaptiveFiles(
@@ -397,7 +404,7 @@ namespace UnrealBuildTool
 					OutputHeaderCPPWriter.WriteLine("// This file is automatically generated at compile-time to include a modified header file.");
 					OutputHeaderCPPWriter.WriteLine($"#include \"{HeaderFile.AbsolutePath.Replace('\\', '/')}\"");
 
-					string HeaderCPPFileName = $"{ModulePrefix}{BaseName}.Header.{Path.GetFileNameWithoutExtension(HeaderFile.AbsolutePath)}.cpp";
+					string HeaderCPPFileName = $"{HeaderFile.Location.GetFileNameWithoutExtension()}.h.cpp";
 					FileReference HeaderCPPFilePath = FileReference.Combine(IntermediateDirectory, HeaderCPPFileName);
 
 					AdaptiveFiles.Add(Graph.CreateIntermediateTextFile(HeaderCPPFilePath, OutputHeaderCPPWriter.ToString()));

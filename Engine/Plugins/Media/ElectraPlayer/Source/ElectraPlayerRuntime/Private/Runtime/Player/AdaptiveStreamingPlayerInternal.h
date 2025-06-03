@@ -24,6 +24,9 @@
 #include "Player/PlayerEntityCache.h"
 #include "Player/AdaptiveStreamingPlayerABR.h"
 #include "Player/AdaptivePlayerOptionKeynames.h"
+#include "Player/ContentSteeringHandler.h"
+
+#include "Templates/UniqueObj.h"
 
 #include "Utilities/UtilsMP4.h"
 
@@ -32,6 +35,13 @@
 #include "InfoLog.h"
 
 #include "Misc/TVariant.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+#include "Policies/CondensedJsonPrintPolicy.h"
+#include "Misc/Base64.h"
+
+
 
 #define INTERR_ALL_STREAMS_HAVE_FAILED			1
 #define INTERR_UNSUPPORTED_FORMAT				2
@@ -71,7 +81,7 @@ public:
 
 	virtual void AlwaysEmitSamplesWhenPaused(bool bEmitAlways) = 0;
 	virtual void SetPlaybackRate(double InCurrentPlaybackRate, double InIntendedPlaybackRate, bool bInCurrentlyPaused) = 0;
-	virtual void DisableHoldbackOfFirstRenderableVideoFrame(bool bDisableHoldback) = 0;
+	virtual void EnableHoldbackOfFirstRenderableVideoFrame(bool bEnableHoldback) = 0;
 
 	virtual FTimeRange GetSupportedRenderRateScale() = 0;
 	virtual void SetPlayRateScale(double InNewScale) = 0;
@@ -91,7 +101,7 @@ public:
 	{
 	}
 
-	virtual void SetCurrentTime(ERendererType ForRenderer, const FTimeValue& CurrentRenderTime) override
+	void SetCurrentTime(ERendererType ForRenderer, const FTimeValue& CurrentRenderTime) override
 	{
 		FClock* Clk = GetClock(ForRenderer);
 		if (Clk)
@@ -104,7 +114,7 @@ public:
 		}
 	}
 
-	virtual FTimeValue GetInterpolatedRenderTime(ERendererType FromRenderer) override
+	FTimeValue GetInterpolatedRenderTime(ERendererType FromRenderer) override
 	{
 		FClock* Clk = GetClock(FromRenderer);
 		if (Clk)
@@ -262,7 +272,6 @@ struct FPlaybackState
 	TArray<FTrackMetadata>					VideoTracks;
 	TArray<FTrackMetadata>					AudioTracks;
 	TArray<FTrackMetadata>					SubtitleTracks;
-	TArray<FTimespan>						SeekablePositions;
 	FTimeRange								CurrentSegmentDownloadTimeRange[4];	// 0=video, 1=audio, 2=subtitiles, 3=UNSUPPORTED
 
 
@@ -275,17 +284,6 @@ struct FPlaybackState
 	{
 		FScopeLock lock(&Lock);
 		OutRange = SeekableRange;
-	}
-
-	void SetSeekablePositions(const TArray<FTimespan>& InSeekablePositions)
-	{
-		FScopeLock lock(&Lock);
-		SeekablePositions = InSeekablePositions;
-	}
-	void GetSeekablePositions(TArray<FTimespan>& OutSeekablePositions) const
-	{
-		FScopeLock lock(&Lock);
-		OutSeekablePositions = SeekablePositions;
 	}
 
 	void SetTimelineRange(const FTimeRange& TimeRange)
@@ -535,7 +533,7 @@ struct FPlaybackState
 	{
 		FScopeLock lock(&Lock);
 		ActivePlaybackRange = InTimeRange ? *InTimeRange : NewPlaybackRange;
-		bPlayrangeHasChanged = InTimeRange ? bPlayrangeHasChanged : false;
+		bPlayrangeHasChanged = false;
 	}
 	FTimeRange GetActivePlayRange()
 	{
@@ -638,7 +636,7 @@ struct FMetricEvent
 	enum class EType
 	{
 		OpenSource,
-		ReceivedMasterPlaylist,
+		ReceivedMainPlaylist,
 		ReceivedPlaylists,
 		TracksChanged,
 		CleanStart,
@@ -737,10 +735,10 @@ struct FMetricEvent
 		Evt->Param.URL = URL;
 		return Evt;
 	}
-	static TSharedPtrTS<FMetricEvent> ReportReceivedMasterPlaylist(const FString& EffectiveURL)
+	static TSharedPtrTS<FMetricEvent> ReportReceivedMainPlaylist(const FString& EffectiveURL)
 	{
 		TSharedPtrTS<FMetricEvent> Evt = MakeSharedTS<FMetricEvent>();
-		Evt->Type = EType::ReceivedMasterPlaylist;
+		Evt->Type = EType::ReceivedMainPlaylist;
 		Evt->Param.URL = EffectiveURL;
 		return Evt;
 	}
@@ -997,6 +995,77 @@ private:
 
 
 
+class FAdaptiveStreamingPlayerPlaylistPropertyHandler
+{
+public:
+	FAdaptiveStreamingPlayerPlaylistPropertyHandler() = default;
+	~FAdaptiveStreamingPlayerPlaylistPropertyHandler() = default;
+	bool ConfigureFromJSON(const FString& InJSONConfig)
+	{
+		if (InJSONConfig.Len())
+		{
+			TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(InJSONConfig);
+			return FJsonSerializer::Deserialize(Reader, Config);
+		}
+		return true;
+	}
+	bool WantProperty(FName& OutAsName, const FString& InProtocol, const FString& InProperty)
+	{
+		static const FString AnyProtocol(TEXT("*"));
+		if (!Config.IsValid())
+		{
+			return false;
+		}
+		// Get the protocol section
+		TArray<TArray<TSharedPtr<FJsonValue>>> Protocols;
+		const TArray<TSharedPtr<FJsonValue>>* ProtocolObj = nullptr;
+		if (Config->TryGetArrayField(InProtocol, ProtocolObj) && ProtocolObj)
+		{
+			Protocols.Emplace(*ProtocolObj);
+		}
+		ProtocolObj = nullptr;
+		if (Config->TryGetArrayField(AnyProtocol, ProtocolObj) && ProtocolObj)
+		{
+			Protocols.Emplace(*ProtocolObj);
+		}
+		if (Protocols.IsEmpty())
+		{
+			return false;
+		}
+		for(auto& Protocol : Protocols)
+		{
+			for(auto& It : Protocol)
+			{
+				const TSharedPtr<FJsonObject>* Obj = nullptr;
+				if (!It.IsValid() || !It->TryGetObject(Obj))
+				{
+					continue;
+				}
+				check(Obj);
+				FString Key;
+				if (!(*Obj)->TryGetStringField(TEXT("k"), Key))
+				{
+					continue;
+				}
+				if (Key.Equals(InProperty, ESearchCase::IgnoreCase))
+				{
+					FString As;
+					if (!(*Obj)->TryGetStringField(TEXT("as"), As))
+					{
+						As = Key;
+					}
+					OutAsName = FName(*As);
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+private:
+	TSharedPtr<FJsonObject> Config;
+};
+
+
 class FAdaptiveStreamingPlayer : public IAdaptiveStreamingPlayer
 							   , public IPlayerSessionServices
 							   , public IStreamReader::StreamReaderEventListener
@@ -1055,9 +1124,9 @@ public:
 
 	void Initialize(const FParamDict& Options) override;
 	void ModifyOptions(const FParamDict& InOptionsToSetOrChange, const FParamDict& InOptionsToClear) override;
-	virtual FVariantValue GetMediaInfo(FName InKey) const override;
+	FVariantValue GetMediaInfo(FName InKey) const override;
 
-	void SetInitialStreamAttributes(EStreamType StreamType, const FStreamSelectionAttributes& InitialSelection) override;
+	void SetInitialStreamAttributes(EStreamType StreamType, FStreamSelectionAttributes InitialSelection) override;
 	void EnableFrameAccurateSeeking(bool bEnabled) override;
 	void LoadBlob(TSharedPtr<FHTTPResourceRequest, ESPMode::ThreadSafe> InBlobLoadRequest) override;
 	void LoadManifest(const FString& manifestURL) override;
@@ -1080,7 +1149,6 @@ public:
 	FTimeValue GetPlayPosition() const override;
 	void GetTimelineRange(FTimeRange& OutRange) const override;
 	void GetSeekableRange(FTimeRange& OutRange) const override;
-	void GetSeekablePositions(TArray<FTimespan>& OutPositions) const override;
 	bool HasEnded() const override;
 	bool IsSeeking() const override;
 	bool IsBuffering() const override;
@@ -1120,16 +1188,17 @@ private:
 	TSharedPtrTS<IAdaptiveStreamSelector> GetStreamSelector() override;
 	IPlayerStreamFilter* GetStreamFilter() override;
 	const FCodecSelectionPriorities& GetCodecSelectionPriorities(EStreamType ForStream) override;
-	virtual	TSharedPtrTS<IPlaylistReader> GetManifestReader() override;
+	TSharedPtrTS<IPlaylistReader> GetManifestReader() override;
+	TSharedPtrTS<FContentSteeringHandler> GetContentSteeringHandler() override;
 	TSharedPtrTS<IPlayerEntityCache> GetEntityCache() override;
 	TSharedPtrTS<IHTTPResponseCache> GetHTTPResponseCache() override;
 	IAdaptiveStreamingPlayerAEMSHandler* GetAEMSEventHandler() override;
 	FParamDictTS& GetMutableOptions() override;
 	bool HaveOptionValue(const FName& InOption) override;
 	const FVariantValue GetOptionValue(const FName& InOption) override;
-
 	TSharedPtrTS<FDRMManager> GetDRMManager() override;
 	void SetPlaybackEnd(const FTimeValue& InEndAtTime, IPlayerSessionServices::EPlayEndReason InEndingReason, TSharedPtrTS<IPlayerSessionServices::IPlayEndReason> InCustomManifestObject) override;
+	ECustomPropertyResult ValidateMainPlaylistCustomProperty(const FString& InProtocol, const FString& InPlaylistURL, const TArray<FElectraHTTPStreamHeader>& InPlaylistFetchResponseHeaders, const FPlaylistProperty& InProperty) override;
 
 	// Methods from IPlayerStreamFilter
 	bool CanDecodeStream(const FStreamCodecInformation& InStreamCodecInfo) const override;
@@ -1249,9 +1318,8 @@ private:
 		{
 			if (Renderer.IsValid())
 			{
-				FParamDict options;
-				options.Set(Electra::OptionKeyHoldCurrentFrame, FVariantValue(bHoldCurrentFrame));
-				Renderer->Flush(options);
+				FParamDict NoOptions;
+				Renderer->Flush(NoOptions);
 			}
 		}
 		TSharedPtr<IAdaptiveStreamingWrappedRenderer, ESPMode::ThreadSafe>	Renderer;
@@ -1497,7 +1565,6 @@ private:
 				Close,
 				ChangeBitrate,
 				LimitResolution,
-				InitialStreamAttributes,
 				SelectTrackByMetadata,
 				SelectTrackByAttributes,
 				DeselectTrack,
@@ -1679,14 +1746,6 @@ private:
 			FMessage Msg;
 			Msg.Type = FMessage::EType::LimitResolution;
 			Msg.Data.Emplace<FMessage::FResolution>(MoveTemp(reso));
-			TriggerSharedWorkerThread(MoveTemp(Msg));
-		}
-		void SendInitialStreamAttributeMessage(EStreamType InStreamType, const FStreamSelectionAttributes& InInitialSelection)
-		{
-			FMessage::FInitialStreamSelect iss { InStreamType, InInitialSelection };
-			FMessage Msg;
-			Msg.Type = FMessage::EType::InitialStreamAttributes;
-			Msg.Data.Emplace<FMessage::FInitialStreamSelect>(MoveTemp(iss));
 			TriggerSharedWorkerThread(MoveTemp(Msg));
 		}
 		void SendTrackSelectByMetadataMessage(EStreamType InStreamType, const FTrackMetadata& InTrackMetadata)
@@ -1882,8 +1941,7 @@ private:
 	{
 		void ClearWorkVars()
 		{
-			bForScrubbing = false;
-			bScrubPrerollDone = false;
+			bPrerollDone = false;
 		}
 
 		void Reset()
@@ -1894,8 +1952,7 @@ private:
 			//PendingRequest.Reset();
 			ActiveRequest.Reset();
 			PlayrangeOnRequest.Reset();
-			bForScrubbing = false;
-			bScrubPrerollDone = false;
+			bPrerollDone = false;
 		}
 
 		void SetFinished()
@@ -1903,8 +1960,7 @@ private:
 			ActiveRequest.Reset();
 		}
 
-		bool bForScrubbing = false;
-		bool bScrubPrerollDone = false;
+		bool bPrerollDone = false;
 		bool bIsPlayStart = true;
 
 		TOptional<FSeekParam> ActiveRequest;
@@ -2196,7 +2252,6 @@ private:
 
 	void DispatchEvent(TSharedPtrTS<FMetricEvent> Event);
 	void DispatchBufferingEvent(bool bBegin, EPlayerState Reason);
-	void DispatchSegmentDownloadedEvent(TSharedPtrTS<IStreamSegment> Request);
 	void DispatchBufferUtilizationEvent(EStreamType BufferType);
 
 	void UpdateDataAvailabilityState(Metrics::FDataAvailabilityChange& DataAvailabilityState, Metrics::FDataAvailabilityChange::EAvailability NewAvailability);
@@ -2240,6 +2295,7 @@ private:
 	TSharedPtrTS<IManifest>												Manifest;
 	TSharedPtrTS<IPlaylistReader>										ManifestReader;
 	TSharedPtrTS<FHTTPResourceRequest>									ManifestMimeTypeRequest;
+	FAdaptiveStreamingPlayerPlaylistPropertyHandler						PlaylistPropertyHandler;
 
 	IStreamReader*														StreamReaderHandler;
 	bool																bStreamingHasStarted;
@@ -2289,6 +2345,8 @@ private:
 	ERebufferCause														RebufferCause;
 	bool																bIsClosing;
 
+	TSharedPtrTS<FContentSteeringHandler>								ContentSteeringHandler;
+
 	TSharedPtrTS<IAdaptiveStreamSelector>								StreamSelector;
 	int32																BitrateCeiling;
 	int32																VideoResolutionLimitWidth;
@@ -2315,8 +2373,8 @@ private:
 	TSharedPtrTS<IManifest::IPlayPeriod>								CurrentPlayPeriodText;
 	TSharedPtrTS<FPendingStartRequest>									PendingStartRequest;
 	TSharedPtrTS<IStreamSegment>										PendingFirstSegmentRequest;
-	TQueue<FPendingSegmentRequest>										NextPendingSegmentRequests;
-	TQueue<TSharedPtrTS<IStreamSegment>>								ReadyWaitingSegmentRequests;
+	TUniqueObj<TQueue<FPendingSegmentRequest>>							NextPendingSegmentRequests;
+	TUniqueObj<TQueue<TSharedPtrTS<IStreamSegment>>>					ReadyWaitingSegmentRequests;
 	TMultiMap<EStreamType, TSharedPtrTS<IStreamSegment>>				CompletedSegmentRequests;
 	bool																bFirstSegmentRequestIsForLooping;
 

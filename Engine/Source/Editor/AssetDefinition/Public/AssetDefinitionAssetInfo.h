@@ -2,7 +2,6 @@
 
 #pragma once
 
-#if UE_CONTENTBROWSER_NEW_STYLE
 #include "Internationalization/Text.h"
 #include "Layout/Visibility.h"
 #include "Misc/Attribute.h"
@@ -74,9 +73,9 @@ struct FAssetDisplayInfo
 {
 public:
 	TAttribute<const FSlateBrush*> StatusIcon;
+	TAttribute<const FSlateBrush*> StatusIconOverlay;
 	TAttribute<FText> StatusTitle;
 	TAttribute<FText> StatusDescription;
 	TAttribute<EVisibility> IsVisible;
 	TAttribute<FAssetStatusPriority> Priority;
 };
-#endif

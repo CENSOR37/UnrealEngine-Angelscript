@@ -1,11 +1,12 @@
 ﻿// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "ZoneGraphAnnotationSubsystem.h"
-#include "Subsystems/Subsystem.h"
 #include "ZoneGraphAnnotationComponent.h"
 #include "ZoneGraphSubsystem.h"
 #include "ZoneGraphDelegates.h"
 #include "ZoneGraphSettings.h"
+#include "MassSubsystemBase.h"
+
 
 UZoneGraphAnnotationSubsystem::UZoneGraphAnnotationSubsystem()
 {
@@ -35,6 +36,10 @@ void UZoneGraphAnnotationSubsystem::Initialize(FSubsystemCollectionBase& Collect
 
 	OnPostZoneGraphDataAddedHandle = UE::ZoneGraphDelegates::OnPostZoneGraphDataAdded.AddUObject(this, &UZoneGraphAnnotationSubsystem::PostZoneGraphDataAdded);
 	OnPreZoneGraphDataRemovedHandle = UE::ZoneGraphDelegates::OnPreZoneGraphDataRemoved.AddUObject(this, &UZoneGraphAnnotationSubsystem::PreZoneGraphDataRemoved);
+
+	// Note that we're using GetClass() rather than StaticClass() to work as expected for child-classes as well.
+	// Child class can always override the traits registered this way.
+	UE::Mass::Subsystems::RegisterSubsystemType(Collection, GetClass(), UE::Mass::FSubsystemTypeTraits::Make<UZoneGraphAnnotationSubsystem>());
 }
 
 void UZoneGraphAnnotationSubsystem::RegisterAnnotationComponent(UZoneGraphAnnotationComponent& Component)
@@ -164,13 +169,19 @@ void UZoneGraphAnnotationSubsystem::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 
-	if (Events[CurrentEventStream].Num() > 0)
+	// note that it's safe to store the value of CurrentEventStream since the code below is the only place that changes it.
+	const int32 PrevEventStream = CurrentEventStream;
 	{
-		// Switch exposed current stream, so that event handling can add more events without disturbing the processing.
-		const int32 PrevEventStream = CurrentEventStream;
+		// do a thread-safe buffer switch first, then we can do whatever we want to the events
+		UE::TScopeLock ScopeLock(EventsLock);
+
+		// switch exposed current stream, so that event handling can add more events without disturbing the processing.
 		CurrentEventStream ^= 1;
-		FInstancedStructContainer& CurrentEvents = Events[PrevEventStream];
-		
+	}
+
+	FInstancedStructContainer& CurrentEvents = Events[PrevEventStream];
+	if (CurrentEvents.Num() > 0)
+	{
 		// Process requests
 		for (const FRegisteredZoneGraphAnnotation& Registered : RegisteredComponents)
 		{

@@ -15,9 +15,17 @@ function setDefault(map, key, def) {
     map.set(key, def);
     return def;
 }
+
 function renderGraph(src) {
-    const hpccWasm = window["@hpcc-js/wasm"];
-    return hpccWasm.graphviz.layout(src, "svg", "dot");
+    return Viz.instance().then(function (viz) {
+        try {
+            return viz.renderSVGElement(src);
+        }
+        catch (err) {
+            console.log(src)
+            throw err
+        }
+    })
 }
 
 function parseOptions(search) {

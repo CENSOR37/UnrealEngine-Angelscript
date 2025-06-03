@@ -5,6 +5,7 @@
 #include "CoreTypes.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/Parse.h"
+#include "Math/MathFwd.h" // IWYU pragma: export
 #include "Math/UnrealMathUtility.h"
 #include "Containers/UnrealString.h"
 #include "Serialization/StructuredArchive.h"
@@ -47,7 +48,7 @@ struct TIntPoint
 	static const TIntPoint NoneValue;
 
 	/** Default constructor (no initialization). */
-	TIntPoint() = default;
+	[[nodiscard]] TIntPoint() = default;
 
 	/**
 	 * Create and initialize a new instance with the specified coordinates.
@@ -55,7 +56,7 @@ struct TIntPoint
 	 * @param InX The x-coordinate.
 	 * @param InY The y-coordinate.
 	 */
-	TIntPoint(IntType InX, IntType InY)
+[[nodiscard]] TIntPoint(IntType InX, IntType InY)
 		: X(InX)
 		, Y(InY)
 	{
@@ -67,7 +68,7 @@ struct TIntPoint
 	 *
 	 * @param InXY The x and y-coordinate.
 	 */
-	TIntPoint(IntType InXY)
+	[[nodiscard]] TIntPoint(IntType InXY)
 		: X(InXY)
 		, Y(InXY)
 	{
@@ -78,7 +79,7 @@ struct TIntPoint
 	 *
 	 * @param EForceInit Force init enum
 	 */
-	explicit TIntPoint(EForceInit)
+	[[nodiscard]] explicit TIntPoint(EForceInit)
 		: X(0)
 		, Y(0)
 	{
@@ -88,7 +89,7 @@ struct TIntPoint
 	 * Converts to another int type. Checks that the cast will succeed.
 	 */
 	template <typename OtherIntType>
-	explicit TIntPoint(TIntPoint<OtherIntType> Other)
+	[[nodiscard]] explicit TIntPoint(TIntPoint<OtherIntType> Other)
 		: X(IntCastChecked<IntType>(Other.X))
 		, Y(IntCastChecked<IntType>(Other.Y))
 	{
@@ -108,7 +109,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param PointIndex Index of point component.
 	 * @return const reference to component.
 	 */
-	const IntType& operator()(int32 PointIndex) const
+	[[nodiscard]] const IntType& operator()(int32 PointIndex) const
 	{
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		return XY[PointIndex];
@@ -121,7 +122,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param PointIndex Index of point component
 	 * @return reference to component.
 	 */
-	IntType& operator()(int32 PointIndex)
+	[[nodiscard]] IntType& operator()(int32 PointIndex)
 	{
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		return XY[PointIndex];
@@ -134,7 +135,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param Other The other int point being compared.
 	 * @return true if the points are equal, false otherwise.
 	 */
-	bool operator==(const TIntPoint& Other) const
+	[[nodiscard]] bool operator==(const TIntPoint& Other) const
 	{
 		return X == Other.X && Y == Other.Y;
 	}
@@ -145,7 +146,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param Other The other int point being compared.
 	 * @return true if the points are not equal, false otherwise.
 	 */
-	bool operator!=(const TIntPoint& Other) const
+	[[nodiscard]] bool operator!=(const TIntPoint& Other) const
 	{
 		return (X != Other.X) || (Y != Other.Y);
 	}
@@ -240,7 +241,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param Scale What to multiply the point by.
 	 * @return A new scaled int point.
 	 */
-	TIntPoint operator*(IntType Scale) const
+	[[nodiscard]] TIntPoint operator*(IntType Scale) const
 	{
 		return TIntPoint(*this) *= Scale;
 	}
@@ -251,7 +252,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param Divisor What to divide the point by.
 	 * @return A new divided int point.
 	 */
-	TIntPoint operator/(IntType Divisor) const
+	[[nodiscard]] TIntPoint operator/(IntType Divisor) const
 	{
 		return TIntPoint(*this) /= Divisor;
 	}
@@ -262,7 +263,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param Other The other point to add to this.
 	 * @return A new combined int point.
 	 */
-	TIntPoint operator+(const TIntPoint& Other) const
+	[[nodiscard]] TIntPoint operator+(const TIntPoint& Other) const
 	{
 		return TIntPoint(*this) += Other;
 	}
@@ -273,7 +274,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param Other The other point to subtract from this.
 	 * @return A new subtracted int point.
 	 */
-	TIntPoint operator-(const TIntPoint& Other) const
+	[[nodiscard]] TIntPoint operator-(const TIntPoint& Other) const
 	{
 		return TIntPoint(*this) -= Other;
 	}
@@ -284,7 +285,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param Other The point to multiply with this point.
 	 * @return A new multiplied int point
 	 */
-	TIntPoint operator*(const TIntPoint& Other) const
+	[[nodiscard]] TIntPoint operator*(const TIntPoint& Other) const
 	{
 		return TIntPoint(*this) *= Other;
 	}
@@ -295,30 +296,30 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param Other The other point to subtract from this.
 	 * @return A new subtracted int point.
 	 */
-	TIntPoint operator/(const TIntPoint& Other) const
+	[[nodiscard]] TIntPoint operator/(const TIntPoint& Other) const
 	{
 		return TIntPoint(*this) /= Other;
 	}
 
 	/**
-	* Get specific component of the point.
-	*
-	* @param Index the index of point component
-	* @return reference to component.
-	*/
-	IntType& operator[](IntType Index)
+	 * Get specific component of the point.
+	 *
+	 * @param Index the index of point component
+	 * @return reference to component.
+	 */
+	[[nodiscard]] IntType& operator[](IntType Index)
 	{
 		check(Index >= 0 && Index < 2);
 		return ((Index == 0) ? X : Y);
 	}
 
 	/**
-	* Get specific component of the point.
-	*
-	* @param Index the index of point component
-	* @return copy of component value.
-	*/
-	IntType operator[](IntType Index) const
+	 * Get specific component of the point.
+	 *
+	 * @param Index the index of point component
+	 * @return copy of component value.
+	 */
+	[[nodiscard]] IntType operator[](IntType Index) const
 	{
 		check(Index >= 0 && Index < 2);
 		return ((Index == 0) ? X : Y);
@@ -329,7 +330,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 *
 	 * @see ComponentMax, GetMax
 	 */
-	TIntPoint ComponentMin(const TIntPoint& Other) const
+	[[nodiscard]] TIntPoint ComponentMin(const TIntPoint& Other) const
 	{
 		return TIntPoint(FMath::Min(X, Other.X), FMath::Min(Y, Other.Y));
 	}
@@ -339,7 +340,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 *
 	 * @see ComponentMin, GetMin
 	 */
-	TIntPoint ComponentMax(const TIntPoint& Other) const
+	[[nodiscard]] TIntPoint ComponentMax(const TIntPoint& Other) const
 	{
 		return TIntPoint(FMath::Max(X, Other.X), FMath::Max(Y, Other.Y));
 	}
@@ -350,7 +351,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @return The maximum component of the point.
 	 * @see GetMin, Size, SizeSquared
 	 */
-	IntType GetMax() const
+	[[nodiscard]] IntType GetMax() const
 	{
 		return FMath::Max(X, Y);
 	}
@@ -361,7 +362,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @return The minimum component of the point.
 	 * @see GetMax, Size, SizeSquared
 	 */
-	IntType GetMin() const
+	[[nodiscard]] IntType GetMin() const
 	{
 		return FMath::Min(X, Y);
 	}
@@ -372,7 +373,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @return The distance of this point from (0,0).
 	 * @see GetMax, GetMin, SizeSquared
 	 */
-	IntType Size() const
+	[[nodiscard]] IntType Size() const
 	{
 		int64 LocalX64 = (int64)X;
 		int64 LocalY64 = (int64)Y;
@@ -385,7 +386,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @return The squared distance of this point from (0,0).
 	 * @see GetMax, GetMin, Size
 	 */
-	IntType SizeSquared() const
+	[[nodiscard]] IntType SizeSquared() const
 	{
 		return X * X + Y * Y;
 	}
@@ -395,7 +396,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 *
 	 * @return A string describing the point.
 	 */
-	FString ToString() const
+	[[nodiscard]] FString ToString() const
 	{
 		return FString::Printf(TEXT("X=%s Y=%s"), *LexToString(X), *LexToString(Y));
 	}
@@ -425,12 +426,12 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @return A new divided int point.
 	 * @see DivideAndRoundDown
 	 */
-	static TIntPoint DivideAndRoundUp(TIntPoint lhs, IntType Divisor)
+	[[nodiscard]] static TIntPoint DivideAndRoundUp(TIntPoint lhs, IntType Divisor)
 	{
 		return TIntPoint(FMath::DivideAndRoundUp(lhs.X, Divisor), FMath::DivideAndRoundUp(lhs.Y, Divisor));
 	}
 
-	static TIntPoint DivideAndRoundUp(TIntPoint lhs, TIntPoint Divisor)
+	[[nodiscard]] static TIntPoint DivideAndRoundUp(TIntPoint lhs, TIntPoint Divisor)
 	{
 		return TIntPoint(FMath::DivideAndRoundUp(lhs.X, Divisor.X), FMath::DivideAndRoundUp(lhs.Y, Divisor.Y));
 	}
@@ -443,12 +444,12 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @return A new divided int point.
 	 * @see DivideAndRoundUp
 	 */
-	static TIntPoint DivideAndRoundDown(TIntPoint lhs, IntType Divisor)
+	[[nodiscard]] static TIntPoint DivideAndRoundDown(TIntPoint lhs, IntType Divisor)
 	{
 		return TIntPoint(FMath::DivideAndRoundDown(lhs.X, Divisor), FMath::DivideAndRoundDown(lhs.Y, Divisor));
 	}
 
-	static TIntPoint DivideAndRoundDown(TIntPoint lhs, TIntPoint Divisor)
+	[[nodiscard]] static TIntPoint DivideAndRoundDown(TIntPoint lhs, TIntPoint Divisor)
 	{
 		return TIntPoint(FMath::DivideAndRoundDown(lhs.X, Divisor.X), FMath::DivideAndRoundDown(lhs.Y, Divisor.Y));
 	}
@@ -458,7 +459,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 *
 	 * @return number of components point has.
 	 */
-	static int32 Num()
+	[[nodiscard]] static int32 Num()
 	{
 		return 2;
 	}
@@ -499,7 +500,30 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		return true;
 	}
 
-	bool SerializeFromMismatchedTag(FName StructTag, FArchive& Ar);
+	bool SerializeFromMismatchedTag(FName StructTag, FArchive& Ar)
+	{
+		if constexpr (std::is_same_v<IntType, int32>)
+		{
+			return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, IntPoint, Int32Point, Int64Point);
+		}
+		else if constexpr (std::is_same_v<IntType, int64>)
+		{
+			return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, IntPoint, Int64Point, Int32Point);
+		}
+		else if constexpr (std::is_same_v<IntType, uint32>)
+		{
+			return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, UintPoint, Uint32Point, Uint64Point);
+		}
+		else if constexpr (std::is_same_v<IntType, uint64>)
+		{
+			return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, UintPoint, Uint64Point, Uint32Point);
+		}
+		else
+		{
+			static_assert(sizeof(IntType) == 0, "Unimplemented");
+			return false;
+		}
+	}
 };
 
 template <typename IntType>
@@ -575,28 +599,3 @@ template <> struct TIsPODType<FUint64Point> { enum { Value = true }; };
 
 template<> struct TIsUECoreVariant<FInt64Point> { enum { Value = true }; };
 template<> struct TIsUECoreVariant<FUint64Point> { enum { Value = true }; };
-
-
-template<>
-inline bool FInt32Point::SerializeFromMismatchedTag(FName StructTag, FArchive& Ar)
-{
-	return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, IntPoint, Int32Point, Int64Point);
-}
-
-template<>
-inline bool FInt64Point::SerializeFromMismatchedTag(FName StructTag, FArchive& Ar)
-{
-	return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, IntPoint, Int64Point, Int32Point);
-}
-
-template<>
-inline bool FUint32Point::SerializeFromMismatchedTag(FName StructTag, FArchive& Ar)
-{
-	return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, UintPoint, Uint32Point, Uint64Point);
-}
-
-template<>
-inline bool FUint64Point::SerializeFromMismatchedTag(FName StructTag, FArchive& Ar)
-{
-	return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, UintPoint, Uint64Point, Uint32Point);
-}

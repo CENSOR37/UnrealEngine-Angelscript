@@ -2,6 +2,7 @@
 
 #include "USDPrimViewModel.h"
 
+#include "UnrealUSDWrapper.h"
 #include "USDConversionUtils.h"
 #include "USDIntegrationUtils.h"
 #include "USDMemory.h"
@@ -288,11 +289,6 @@ bool FUsdPrimViewModel::CanApplySchema(FName SchemaName) const
 		return false;
 	}
 
-	if (!PxrUsdPrim.IsA<pxr::UsdGeomXformable>())
-	{
-		return false;
-	}
-
 	return UsdUtils::CanApplySchema(UsdPrim, SchemaToken);
 #else
 	return false;
@@ -339,6 +335,61 @@ bool FUsdPrimViewModel::HasSpecsOnLocalLayer() const
 	return false;
 }
 
+bool FUsdPrimViewModel::HasReferencesOnLocalLayer() const
+{
+#if USE_USD_SDK
+	FScopedUsdAllocs UsdAllocs;
+
+	pxr::UsdPrim PxrUsdPrim{UsdPrim};
+	if (PxrUsdPrim)
+	{
+		if (pxr::UsdStageRefPtr PrimUsdStage = PxrUsdPrim.GetStage())
+		{
+			for (const pxr::SdfPrimSpecHandle& Spec : PxrUsdPrim.GetPrimStack())
+			{
+				if (Spec && Spec->HasReferences())
+				{
+					pxr::SdfLayerHandle SpecLayer = Spec->GetLayer();
+					if (PrimUsdStage->GetEditTarget().GetLayer() == SpecLayer && PrimUsdStage->HasLocalLayer(SpecLayer))
+					{
+						return true;
+					}
+				}
+			}
+		}
+	}
+#endif	  // #if USE_USD_SDK
+
+	return false;
+}
+bool FUsdPrimViewModel::HasPayloadsOnLocalLayer() const
+{
+#if USE_USD_SDK
+	FScopedUsdAllocs UsdAllocs;
+
+	pxr::UsdPrim PxrUsdPrim{UsdPrim};
+	if (PxrUsdPrim)
+	{
+		if (pxr::UsdStageRefPtr PrimUsdStage = PxrUsdPrim.GetStage())
+		{
+			for (const pxr::SdfPrimSpecHandle& Spec : PxrUsdPrim.GetPrimStack())
+			{
+				if (Spec && Spec->HasPayloads())
+				{
+					pxr::SdfLayerHandle SpecLayer = Spec->GetLayer();
+					if (PrimUsdStage->GetEditTarget().GetLayer() == SpecLayer && PrimUsdStage->HasLocalLayer(SpecLayer))
+					{
+						return true;
+					}
+				}
+			}
+		}
+	}
+#endif	  // #if USE_USD_SDK
+
+	return false;
+}
+
 void FUsdPrimViewModel::DefinePrim(const TCHAR* PrimName)
 {
 #if USE_USD_SDK
@@ -371,8 +422,16 @@ void FUsdPrimViewModel::ClearReferences()
 
 	FScopedUsdAllocs UsdAllocs;
 
-	pxr::UsdReferences References = pxr::UsdPrim(UsdPrim).GetReferences();
+	pxr::UsdPrim Prim{UsdPrim};
+
+	pxr::UsdReferences References = Prim.GetReferences();
 	References.ClearReferences();
+
+	// Set it back to Xform instead of fully typeless so that we at least get an actor / component in the USD Stage Editor
+	if (!Prim.HasAuthoredTypeName())
+	{
+		Prim.SetTypeName(UnrealIdentifiers::Xform);
+	}
 #endif	  // #if USE_USD_SDK
 }
 
@@ -386,8 +445,16 @@ void FUsdPrimViewModel::ClearPayloads()
 
 	FScopedUsdAllocs UsdAllocs;
 
-	pxr::UsdPayloads Payloads = pxr::UsdPrim(UsdPrim).GetPayloads();
+	pxr::UsdPrim Prim{UsdPrim};
+
+	pxr::UsdPayloads Payloads = Prim.GetPayloads();
 	Payloads.ClearPayloads();
+
+	// Set it back to Xform instead of fully typeless so that we at least get an actor / component in the USD Stage Editor
+	if (!Prim.HasAuthoredTypeName())
+	{
+		Prim.SetTypeName(UnrealIdentifiers::Xform);
+	}
 #endif	  // #if USE_USD_SDK
 }
 

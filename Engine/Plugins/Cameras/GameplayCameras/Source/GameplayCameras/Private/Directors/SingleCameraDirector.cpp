@@ -2,8 +2,8 @@
 
 #include "Directors/SingleCameraDirector.h"
 
+#include "Build/CameraBuildLog.h"
 #include "Core/CameraAsset.h"
-#include "Core/CameraBuildLog.h"
 #include "Logging/TokenizedMessage.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(SingleCameraDirector)
@@ -22,7 +22,7 @@ protected:
 		const USingleCameraDirector* SingleDirector = GetCameraDirectorAs<USingleCameraDirector>();
 		if (SingleDirector->CameraRig)
 		{
-			OutResult.Add(Params.OwnerContext, SingleDirector->CameraRig);
+			OutResult.Add(GetEvaluationContext(), SingleDirector->CameraRig);
 		}
 	}
 };
@@ -50,21 +50,13 @@ void USingleCameraDirector::OnBuildCameraDirector(UE::Cameras::FCameraBuildLog& 
 	}
 }
 
-#if WITH_EDITOR
-
-void USingleCameraDirector::OnFactoryCreateAsset(const FCameraDirectorFactoryCreateParams& InParams)
+void USingleCameraDirector::OnGatherRigUsageInfo(FCameraDirectorRigUsageInfo& UsageInfo) const
 {
-	// Automatically set ourselves to use the first camera rig available.
-	if (UCameraAsset* OuterCameraAsset = GetTypedOuter<UCameraAsset>())
+	if (CameraRig)
 	{
-		if (OuterCameraAsset->GetCameraRigs().Num() > 0)
-		{
-			CameraRig = OuterCameraAsset->GetCameraRigs()[0];
-		}
+		UsageInfo.CameraRigs.Add(CameraRig);
 	}
 }
-
-#endif
 
 #undef LOCTEXT_NAMESPACE
 

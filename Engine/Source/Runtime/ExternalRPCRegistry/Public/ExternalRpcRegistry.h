@@ -148,10 +148,10 @@ protected:
 	TMap<FName, FExternalRouteDesc> RegisteredRoutes;
 	TArray<FString> ActiveRpcCategories;
 	TArray<FRpcLedgerEntry> RequestLedger;
+
 public:
 	static EXTERNALRPCREGISTRY_API UExternalRpcRegistry * GetInstance();
 	static EXTERNALRPCREGISTRY_API bool IsEnabled();
-
 	EXTERNALRPCREGISTRY_API ~UExternalRpcRegistry();
 
 	int PortToUse = 11223;
@@ -213,5 +213,12 @@ public:
 	 * Always registered at /swagger.json GET by default
 	 */
 	EXTERNALRPCREGISTRY_API bool HttpListOASv3JSONRoutes(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete);
+
+
+	/**
+	 * Route Showing SwaggerUI using /swagger.json to describe the current REST API.
+	 * Always registered at /swagger/html.index GET by default
+	 */
+	EXTERNALRPCREGISTRY_API bool HttpSwaggerUI(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete);
 
 };

@@ -25,6 +25,7 @@
 #include "Misc/MemStack.h"
 #include "Misc/Timeout.h"
 #include "Templates/Atomic.h"
+#include "Templates/Models.h"
 #include "ProfilingDebugging/MetadataTrace.h"
 
 #include "Async/Fundamental/Task.h"
@@ -273,10 +274,7 @@ CORE_API TArray<TaskTrace::FId> GetTraceIds(const FGraphEventArray& Tasks);
 class FTaskGraphInterface
 {
 	friend class FBaseGraphTask;
-
-#if TASKGRAPH_NEW_FRONTEND
 	friend UE::Tasks::Private::FTaskBase;
-#endif
 
 	/**
 	 *	Internal function to queue a task
@@ -373,10 +371,44 @@ public:
 
 	/** 
 	 *	Requests that a named thread, which must be this thread, run until a list of tasks is complete.
+	 *	This function assumes that most of the tasks will be processed on a different thread, but will process if needed.
 	 *	@param	Tasks - tasks to wait for
 	 *	@param	CurrentThread - This thread, must be a named thread
 	**/
 	virtual void WaitUntilTasksComplete(const FGraphEventArray& Tasks, ENamedThreads::Type CurrentThreadIfKnown = ENamedThreads::AnyThread)=0;
+	
+
+	/** Used to define what ProcessUntilTasksComplete should do next */
+	enum class EProcessTasksOperation : int8
+	{
+		/** Default behavior with no update callback, try to process all other thread thread tasks in the queue before checking named thread tasks */
+		ProcessAllOtherTasks,
+
+		/** Try to process other thread tasks, but immediately process named thread tasks after completing one */
+		ProcessOneOtherTask,
+
+		/** Immediately try to process named thread tasks and call update again */
+		ProcessNamedThreadTasks,
+
+		/** Stop any idle processing and wait on this thread until all tasks are complete, update is not called again */
+		WaitUntilComplete,
+
+		/** Stop processing entirely and return, like if ProcessingTimeout has expired */
+		StopProcessing,
+	};
+
+	/** Function periodically called during task processing, with parameter set to number of tasks remaining */
+	typedef TFunction<EProcessTasksOperation(int32 /*NumTasksRemaining*/)> FProcessTasksUpdateCallback;
+
+	/**
+	 *	Requests that a named thread actively attempt to process a list of tasks and periodically call an update function when idle.
+	 *	This function assumes that many of the tasks can be completed on this thread.
+	 *	@param	Tasks - tasks to wait for
+	 *	@param	CurrentThread - This thread, must be a named thread
+	 *	@param	IdleWorkUpdate - If set, call this function after trying to process named thread work if any tasks are stalled
+	 *	@return true if all tasks were completed, return false if StopProcessing was returned or it failed to process all tasks
+	**/
+	virtual bool ProcessUntilTasksComplete(const FGraphEventArray& Tasks, ENamedThreads::Type CurrentThreadIfKnown, const FProcessTasksUpdateCallback& IdleWorkUpdate = {}) = 0;
 
 	/** 
 	 *	When a set of tasks complete, fire a scoped event
@@ -444,15 +476,11 @@ struct FTaskGraphBlockAllocationTag : FDefaultBlockAllocationTag
 	using Allocator = TBlockAllocationCache<BlockSize, FAlignedAllocator>;
 };
 
-#if TASKGRAPH_NEW_FRONTEND
-
-/** 
- *	Base class for all tasks. A replacement for `FBaseGraphTask` and `FGraphEvent` from the old API, based on `Tasks::Private::FTaskBase` functionality
- **/
-
+/** Base class for all graph tasks, used for both TGraphTask and simple graph events. This is a wrapper around the `Tasks::Private::FTaskBase` functionality */
 class FBaseGraphTask : public UE::Tasks::Private::FTaskBase
 {
 public:
+	// These functions handle integration with FTaskBase and the named thread executor and should not be called directly
 	explicit FBaseGraphTask(const FGraphEventArray* InPrerequisites)
 		: FTaskBase(/*InitRefCount=*/ 1, false /* bUnlockPrerequisites */)
 	{
@@ -469,11 +497,6 @@ public:
 		FTaskBase::Init(InDebugName, InPriority, InExtendedPriority, InTaskFlags);
 	}
 
-	void Unlock(ENamedThreads::Type CurrentThreadIfKnown = ENamedThreads::AnyThread)
-	{
-		TryLaunch(0);
-	}
-
 	FORCEINLINE void Execute(TArray<FBaseGraphTask*>& NewTasks, ENamedThreads::Type CurrentThread, bool bDeleteOnCompletion)
 	{	// only called for named thread tasks, normal tasks are executed using `FTaskBase` API directly (see `TGraphTask`)
 		checkSlow(NewTasks.Num() == 0);
@@ -483,11 +506,17 @@ public:
 		ReleaseInternalReference(); // named tasks are executed by named threads, outside of the scheduler
 	}
 
+
+	/** Returns a reference to this task that can be used as a prerequisite for new tasks or passed to DontCompleteUntil */
 	FGraphEventRef GetCompletionEvent()
 	{
 		return this;
 	}
 
+	/** 
+	 * Call on a currently active task to add a nested task, which will delay any subsequent tasks until the nested task completes.
+	 * AddPrerequisites should be used instead if the task has not yet been launched.
+	 */
 	void DontCompleteUntil(FGraphEventRef NestedTask)
 	{
 		if (!NestedTask)
@@ -495,8 +524,8 @@ public:
 			return;
 		}
 
-		if (GetExtendedPriority() == UE::Tasks::EExtendedTaskPriority::TaskEvent)
-		{	// TaskEvent can't have nested tasks, add it as a prerequisite instead
+		if (IsTaskEvent())
+		{	// TaskEvent can't have nested tasks, add it as a prerequisite instead to retain backward compatibility
 			AddPrerequisites(*NestedTask);
 		}
 		else
@@ -506,20 +535,43 @@ public:
 		}
 	}
 
+	/** Return true if this task has finished executing, this wrapper exists for backward compatibility */
 	bool IsComplete() const
 	{
-		return IsCompleted(); // the new API uses a slightly different name
+		return IsCompleted();
 	}
 
+	/** Create a simple task event that can be used as a prerequisite for other tasks, and then manually triggered with DispatchSubsequents */
 	static FGraphEventRef CreateGraphEvent();
 
-	void DispatchSubsequents(ENamedThreads::Type CurrentThreadIfKnown = ENamedThreads::AnyThread)
+	/** Returns true if this is a simple task event, which cannot execute code and must be manually dispatched */
+	bool IsTaskEvent() const
 	{
-		//check(CurrentThreadIfKnown == ENamedThreads::AnyThread); // the feature is not used
-		AddRef(); // scheduler's reference
+		return GetExtendedPriority() == UE::Tasks::EExtendedTaskPriority::TaskEvent;
+	}
+
+	/** 
+	 * Unlocks a task that was returned from ConstructAndHold or CreateGraphEvent, which may execute immediately if prerequisites are already completed.
+	 * This can only be safely called exactly once and the caller is responsible for tracking that.
+	 */
+	void Unlock(ENamedThreads::Type CurrentThreadIfKnown = ENamedThreads::AnyThread)
+	{
+		if (IsTaskEvent())
+		{
+			// An event is not "in the system" until it's triggered, and should be kept alive only by external references. Once it's triggered it's in the system 
+			// and can outlive external references, so we need to keep it alive by holding an internal reference. It will be released when the event is signaled
+			AddRef();
+		}
 		TryLaunch(0);
 	}
 
+	/** Backward compatibility wrapper for Unlock */
+	void DispatchSubsequents(ENamedThreads::Type CurrentThreadIfKnown = ENamedThreads::AnyThread)
+	{
+		Unlock(CurrentThreadIfKnown);
+	}
+
+	UE_DEPRECATED(5.6, "Call AddPrerequisites separately if you need to add new tasks before dispatch")
 	void DispatchSubsequents(TArray<FBaseGraphTask*>& NewTasks, ENamedThreads::Type CurrentThreadIfKnown = ENamedThreads::AnyThread)
 	{
 		check(NewTasks.Num() == 0); // the feature is not used
@@ -531,6 +583,7 @@ public:
 		// to the old API recently, is used only in a couple of places and will be fixed manually by switching to the new API
 	}
 
+	/** Blocks the current thread and waits for the completion of this task */
 	void Wait(ENamedThreads::Type CurrentThreadIfKnown = ENamedThreads::AnyThread)
 	{
 		// local queue have to be handled by the original TaskGraph implementation. Tasks System doesn't support local queues
@@ -542,13 +595,14 @@ public:
 		FTaskBase::WaitWithNamedThreadsSupport();
 	}
 
+	/** Returns the old-style named thread this task will be executed on */
 	ENamedThreads::Type GetThreadToExecuteOn() const
 	{
 		return UE::Tasks::Private::TranslatePriority(GetPriority(), GetExtendedPriority());
 	}
 };
 
-// the new task implementation integrated into the old task API
+/** Templated graph task that is created to execute a specific function */
 template<typename TTask>
 class TGraphTask final : public TConcurrentLinearObject<TGraphTask<TTask>, FTaskGraphBlockAllocationTag>, public FBaseGraphTask
 {
@@ -562,7 +616,10 @@ public:
 	public:
 		UE_NONCOPYABLE(FConstructor);
 
-		/** Passthrough internal task constructor and dispatch. Note! Generally speaking references will not pass through; use pointers */
+		/**
+		 * Constructs a task and immediately dispatches the task for possible execution if prerequisites have completed.
+		 * Note! Generally speaking references will not pass through; use pointers
+		 */
 		template<typename...T>
 		FORCEINLINE_DEBUGGABLE FGraphEventRef ConstructAndDispatchWhenReady(T&&... Args)
 		{
@@ -571,7 +628,10 @@ public:
 			return Ref;
 		}
 
-		/** Passthrough internal task constructor and hold. */
+		/**
+		 * Constructs a task and holds it for later dispatch by calling Unlock.
+		 * Note! Generally speaking references will not pass through; use pointers
+		 */
 		template<typename...T>
 		FORCEINLINE_DEBUGGABLE TGraphTask* ConstructAndHold(T&&... Args)
 		{
@@ -627,11 +687,28 @@ private:
 		FBaseGraphTask::Init(TEXT("GraphTask"), InPriority, InExtendedPriority);
 	}
 
+	struct CGetStatIdProvider
+	{
+		template <typename TaskType>
+		auto Requires(TaskType& Task) -> decltype(
+			Task.GetStatId()
+		);
+	};
+
 	virtual void ExecuteTask() override final
 	{
 		FGraphEventRef GraphEventRef{ this };
 		TTask* TaskObject = TaskStorage.GetTypedPtr();
-		TaskObject->DoTask(TaskObject->GetDesiredThread(), GraphEventRef);
+		// Only use this scope when GetStatId() is actually implemented on TaskObject for backward compat, sometimes it's not.
+		if constexpr (TModels_V<CGetStatIdProvider, TTask>)
+		{
+			FScopeCycleCounter Scope(TaskObject->GetStatId(), true);
+			TaskObject->DoTask(TaskObject->GetDesiredThread(), GraphEventRef);
+		}
+		else
+		{
+			TaskObject->DoTask(TaskObject->GetDesiredThread(), GraphEventRef);
+		}
 		DestructItem(TaskObject);
 	}
 
@@ -678,682 +755,6 @@ inline FGraphEventRef FBaseGraphTask::CreateGraphEvent()
 	FGraphEventImpl* GraphEvent = new FGraphEventImpl;
 	return FGraphEventRef{ GraphEvent, /*bAddRef = */ false };
 }
-
-#else // TASKGRAPH_NEW_FRONTEND
-
-struct FTaskBlockAllocationTag : FDefaultBlockAllocationTag
-{
-	static constexpr uint32 BlockSize = 64 * 1024;
-	static constexpr bool AllowOversizedBlocks = false;
-	static constexpr bool RequiresAccurateSize = false;
-	static constexpr bool InlineBlockAllocation = true;
-	static constexpr const char* TagName = "TaskLinearAllocator";
-
-	using Allocator = TBlockAllocationCache<BlockSize, FAlignedAllocator>;
-};
-
-/** 
- *	Base class for all tasks. 
- *	Tasks go through a very specific life stage progression, and this is verified.
- **/
-
-class FBaseGraphTask : private UE::FInheritedContextBase
-{
-protected:
-	/** 
-	 *	Constructor
-	 *	@param InNumberOfPrerequistitesOutstanding; the number of prerequisites outstanding. We actually add one to this to prevent the task from firing while we are setting up the task
-	 **/
-	FBaseGraphTask(int32 InNumberOfPrerequistitesOutstanding)
-		: ThreadToExecuteOn(ENamedThreads::AnyThread)
-		, NumberOfPrerequistitesOutstanding(InNumberOfPrerequistitesOutstanding + 1) // + 1 is not a prerequisite, it is a lock to prevent it from executing while it is getting prerequisites, one it is safe to execute, call PrerequisitesComplete
-	{
-		checkThreadGraph(LifeStage.Increment() == int32(LS_Contructed));
-		CaptureInheritedContext();
-	}
-	/** 
-	 *	Sets the desired execution thread. This is not part of the constructor because this information may not be known quite yet duiring construction.
-	 *	@param InThreadToExecuteOn; the desired thread to execute on.
-	 **/
-	void SetThreadToExecuteOn(ENamedThreads::Type InThreadToExecuteOn)
-	{
-		ThreadToExecuteOn = InThreadToExecuteOn;
-		checkThreadGraph(LifeStage.Increment() == int32(LS_ThreadSet));
-	}
-
-	/** 
-	 *	Indicates that the prerequisites are set up and that the task can be executed as soon as the prerequisites are finished.
-	 *	@param NumAlreadyFinishedPrequistes; the number of prerequisites that have not been set up because those tasks had already completed.
-	 *	@param bUnlock; if true, let the task execute if it can
-	 **/
-	void PrerequisitesComplete(ENamedThreads::Type CurrentThread, int32 NumAlreadyFinishedPrequistes, bool bUnlock = true)
-	{
-		checkThreadGraph(LifeStage.Increment() == int32(LS_PrequisitesSetup));
-		int32 NumToSub = NumAlreadyFinishedPrequistes + (bUnlock ? 1 : 0); // the +1 is for the "lock" we set up in the constructor
-		if (NumberOfPrerequistitesOutstanding.Subtract(NumToSub) == NumToSub) 
-		{
-			bool bWakeUpWorker = true;
-			QueueTask(CurrentThread, bWakeUpWorker);	
-		}
-	}
-	/** destructor, just checks the life stage **/
-	virtual ~FBaseGraphTask()
-	{
-#if DO_GUARD_SLOW
-		int32 Stage = LifeStage.Increment();
-		checkf(Stage == int32(LS_Deconstucted), TEXT("LifeStage was %d"), Stage);
-#endif
-	}
-
-#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
-	/** Logs a task name that may contain invalid subsequents. Debug only. */
-	static void CORE_API LogPossiblyInvalidSubsequentsTask(const TCHAR* TaskName);
-#endif
-
-	/** 
-	 *	An indication that a prerequisite has been completed. Reduces the number of prerequisites by one and if no prerequisites are outstanding, it queues the task for execution.
-	 *	@param CurrentThread; provides the index of the thread we are running on. This is handy for submitting new taks. Can be ENamedThreads::AnyThread if the current thread is unknown.
-	 **/
-	void ConditionalQueueTask(ENamedThreads::Type CurrentThread, bool& bWakeUpWorker)
-	{
-		if (NumberOfPrerequistitesOutstanding.Decrement()==0)
-		{
-			QueueTask(CurrentThread, bWakeUpWorker);
-			bWakeUpWorker = true;
-		}
-	}
-
-	TaskTrace::FId GetTraceId() const
-	{
-#if UE_TASK_TRACE_ENABLED
-		return TraceId.load(std::memory_order_relaxed);
-#else
-		return TaskTrace::InvalidId;
-#endif
-	}
-
-	void SetTraceId(TaskTrace::FId InTraceId)
-	{
-#if UE_TASK_TRACE_ENABLED
-		TraceId = InTraceId;
-#endif
-	}
-
-	LowLevelTasks::FTask& GetTaskHandle()
-	{
-		return TaskHandle;
-	}
-
-	ENamedThreads::Type GetThreadToExecuteOn() const
-	{
-		return ThreadToExecuteOn;
-	}
-
-private:
-	friend class FNamedTaskThread;
-	friend class FTaskThreadBase;
-	friend class FTaskThreadAnyThread;
-	friend class FGraphEvent;
-	friend class FTaskGraphImplementation;
-	friend class FTaskGraphCompatibilityImplementation;
-
-	LowLevelTasks::FTask TaskHandle;
-
-	// Subclass API
-
-	/** 
-	 *	Virtual call to actually execute the task. This will also call the destructor and free any memory in the old backend if bDeleteOnCompletion is set to true.
-	 *	@param CurrentThread; provides the index of the thread we are running on. This is handy for submitting new tasks.
-	 *  @param bDeleteOnCompletion; specifies if the task should delete itself after completion.
-	 **/
-	virtual void ExecuteTask(TArray<FBaseGraphTask*>& NewTasks, ENamedThreads::Type CurrentThread, bool bDeleteOnCompletion)=0;
-
-	/** 
-	*	Virtual call to actually delete the task any memory. This is used for the New Backend.
-	**/
-	virtual void DeleteTask() = 0;
-
-	// API called from other parts of the system
-
-	/** 
-	 *	Called by the system to execute this task after it has been removed from an internal queue.
-	 *	Just checks the life stage and passes off to the virtual ExecuteTask method.
-	 *	@param CurrentThread; provides the index of the thread we are running on. This is handy for submitting new tasks.
-	 *  @param bDeleteOnCompletion; specifies if the task should delete itself after completion.
-	 **/
-	FORCEINLINE void Execute(TArray<FBaseGraphTask*>& NewTasks, ENamedThreads::Type CurrentThread, bool bDeleteOnCompletion)
-	{
-		checkThreadGraph(LifeStage.Increment() == int32(LS_Executing));
-
-		UE::FInheritedContextScope InheritedContextScope = RestoreInheritedContext();
-		ExecuteTask(NewTasks, CurrentThread, bDeleteOnCompletion);
-	}
-
-	// Internal Use
-
-	/** 
-	 *	Queues the task for execution.
-	 *	@param CurrentThread; provides the index of the thread we are running on. This is handy for submitting new taks. Can be ENamedThreads::AnyThread if the current thread is unknown.
-	 **/
-	void QueueTask(ENamedThreads::Type CurrentThreadIfKnown, bool bWakeUpWorker)
-	{
-		checkThreadGraph(LifeStage.Increment() == int32(LS_Queued));
-		TaskTrace::Scheduled(GetTraceId());
-		FTaskGraphInterface::Get().QueueTask(this, bWakeUpWorker, ThreadToExecuteOn, CurrentThreadIfKnown);
-	}
-
-	/**	Thread to execute on, can be ENamedThreads::AnyThread to execute on any unnamed thread **/
-	ENamedThreads::Type			ThreadToExecuteOn;
-	/**	Number of prerequisites outstanding. When this drops to zero, the thread is queued for execution.  **/
-	FThreadSafeCounter			NumberOfPrerequistitesOutstanding; 
-
-
-#if DO_GUARD_SLOW || USING_CODE_ANALYSIS
-	// Life stage verification
-	// Tasks go through 8 steps, in order. In non-final builds, we track them with a thread safe counter and verify that the progression is correct.
-	enum ELifeStage
-	{
-		LS_BaseContructed = 0,
-		LS_Contructed,
-		LS_ThreadSet,
-		LS_PrequisitesSetup,
-		LS_Queued,
-		LS_Executing,
-		LS_Deconstucted,
-	};
-	FThreadSafeCounter			LifeStage;
-
-#endif
-
-#if UE_TASK_TRACE_ENABLED
-	std::atomic<TaskTrace::FId> TraceId { TaskTrace::InvalidId };
-#endif
-};
-
-/** 
- *	A FGraphEvent is a list of tasks waiting for something.
- *	These tasks are call the subsequents.
- *	A graph event is a prerequisite for each of its subsequents.
- *	Graph events have a lifetime managed by reference counting.
- **/
-class FGraphEvent 
-{
-public:
-	/**
-	 *	A factory method to create a graph event. 
-	 *	@return a reference counted pointer to the new graph event. Note this should be stored in a FGraphEventRef or it will be immediately destroyed!
-	**/
-	static CORE_API FGraphEventRef CreateGraphEvent();
-	
-	/**
-	 *	Attempts to a new subsequent task. If this event has already fired, false is returned and action must be taken to ensure that the task will still fire even though this event cannot be a prerequisite (because it is already finished).
-	 *	@return true if the task was successfully set up as a subsequent. false if the event has already fired.
-	**/
-	bool AddSubsequent(class FBaseGraphTask* Subsequent)
-	{
-		bool bSucceeded = SubsequentList.PushIfNotClosed(Subsequent);
-		if (bSucceeded)
-		{
-			TaskTrace::SubsequentAdded(GetTraceId(), Subsequent->GetTraceId());
-		}
-		return bSucceeded;
-	}
-
-	/**
-	 *	Verification function to ensure that nobody was tried to add WaitUntil's outside of the context of execution
-	**/
-	void CheckDontCompleteUntilIsEmpty()
-	{
-		checkThreadGraph(!EventsToWaitFor.Num());
-	}
-
-	/**
-	 *	Delay the firing of this event until the given event fires.
-	 *	CAUTION: This is only legal while executing the task associated with this event.
-	 *	@param EventToWaitFor event to wait for until we fire.
-	**/
-	void DontCompleteUntil(FGraphEventRef EventToWaitFor)
-	{
-		checkThreadGraph(!IsComplete()); // it is not legal to add a DontCompleteUntil after the event has been completed. Basically, this is only legal within a task function.
-		EventsToWaitFor.Emplace(EventToWaitFor);
-		TaskTrace::SubsequentAdded(EventToWaitFor->GetTraceId(), GetTraceId());
-	}
-
-	/**
-	 *	"Complete" the event. This grabs the list of subsequents and atomically closes it. Then for each subsequent it reduces the number of prerequisites outstanding and if that drops to zero, the task is queued.
-	 *	@param CurrentThreadIfKnown if the current thread is known, provide it here. Otherwise it will be determined via TLS if any task ends up being queued.
-	**/
-	CORE_API void DispatchSubsequents(ENamedThreads::Type CurrentThreadIfKnown = ENamedThreads::AnyThread);
-
-	/**
-	 *	"Complete" the event. This grabs the list of subsequents and atomically closes it. Then for each subsequent and for each item in "NewTasks" it reduces the number of prerequisites outstanding and if that drops to zero, the task is queued. 
-	 *	@param NewTasks subsequents to add
-	 *	@param	 CurrentThreadIfKnown if the current thread is known, provide it here. Otherwise it will be determined via TLS if any task ends up being queued.
-	 *	@param bInternal used to distinguish between "internal" graph events that have an accompanying task, and "standalone" graph events created explicitly by `FGraphEvent::CreateGraphEvent()`
-	**/
-	CORE_API void DispatchSubsequents(TArray<FBaseGraphTask*>& NewTasks, ENamedThreads::Type CurrentThreadIfKnown = ENamedThreads::AnyThread, bool bInternal = false);
-
-	/**
-	 *	Determine if the event has been completed. This can be used to poll for completion. 
-	 *	@return true if this event has completed. 
-	 *	CAUTION: If this returns false, the event could still end up completing before this function even returns. In other words, a false return does not mean that event is not yet completed!
-	**/
-	bool IsComplete() const
-	{
-		return SubsequentList.IsClosed();
-	}
-
-	/**
-	 * A convenient short version of `FTaskGraphInterface::WaitUntilTaskCompletes`
-	 */
-	void Wait(ENamedThreads::Type CurrentThreadIfKnown = ENamedThreads::AnyThread)
-	{
-		FTaskGraphInterface::Get().WaitUntilTaskCompletes(this, CurrentThreadIfKnown);
-	}
-
-	/**
-	 * Sets a name for the event for debugging purposes.
-	 */
-	void SetDebugName(const TCHAR* Name)
-	{
-#if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
-		DebugName = Name;
-#endif
-	}
-
-	TaskTrace::FId GetTraceId() const
-	{
-#if UE_TASK_TRACE_ENABLED
-		return TraceId.load(std::memory_order_relaxed);
-#else
-		return TaskTrace::InvalidId;
-#endif
-	}
-
-	// does nothing and is needed only for compatibility with the new frontend
-	FGraphEventRef CreateCompletionHandle()
-	{
-		// nothing to do here as this instance already serves as a completion handle
-		return this;
-	}
-
-private:
-	friend class TRefCountPtr<FGraphEvent>;
-	friend class TLockFreeClassAllocator_TLSCache<FGraphEvent, PLATFORM_CACHE_LINE_SIZE>;
-
-	/** 
-	 *	Internal function to call the destructor and recycle a graph event
-	 *	@param ToRecycle; graph event to recycle
-	**/
-	static CORE_API void Recycle(FGraphEvent* ToRecycle);
-
-	friend struct FGraphEventAndSmallTaskStorage;
-
-	/**
-	 *	Hidden Constructor
-	**/
-	FGraphEvent()
-		: ThreadToDoGatherOn(ENamedThreads::AnyHiPriThreadHiPriTask)
-	{
-	}
-
-	/**
-	 *	Destructor. Verifies we aren't destroying it prematurely. 
-	**/
-	~FGraphEvent();
-
-	// Interface for TRefCountPtr
-
-public:
-	/** 
-	 *	Increases the reference count 
-	 *	@return the new reference count
-	**/
-	uint32 AddRef()
-	{
-		int32 RefCount = ReferenceCount.Increment();
-		checkThreadGraph(RefCount > 0);
-		return RefCount;
-	}
-	/** 
-	 *	Decreases the reference count and destroys the graph event if it is zero.
-	 *	@return the new reference count
-	**/
-	uint32 Release()
-	{
-		int32 RefCount = ReferenceCount.Decrement();
-		checkThreadGraph(RefCount >= 0);
-		if (RefCount == 0)
-		{
-			Recycle(this);
-		}
-		return RefCount;
-	}
-
-	uint32 GetRefCount() const
-	{
-		return ReferenceCount.GetValue();
-	}
-
-private:
-
-	/** Threadsafe list of subsequents for the event **/
-	TClosableLockFreePointerListUnorderedSingleConsumer<FBaseGraphTask, 0>	SubsequentList;
-	/** List of events to wait for until firing. This is not thread safe as it is only legal to fill it in within the context of an executing task. **/
-	FGraphEventArray														EventsToWaitFor;
-	/** Number of outstanding references to this graph event **/
-	FThreadSafeCounter														ReferenceCount;
-	ENamedThreads::Type														ThreadToDoGatherOn;
-
-#if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
-	const TCHAR* DebugName = nullptr;
-#endif
-
-#if UE_TASK_TRACE_ENABLED
-	std::atomic<TaskTrace::FId> TraceId { TaskTrace::GenerateTaskId() };
-#endif
-};
-
-/** 
- The user defined task type can take arguments to a constructor. These arguments (unfortunately) must not be references.
- The API required of TTask:
-
-class FGenericTask
-{
-	TSomeType	SomeArgument;
-public:
-	FGenericTask(TSomeType InSomeArgument) // CAUTION!: Must not use references in the constructor args; use pointers instead if you need by reference
-		: SomeArgument(InSomeArgument)
-	{
-		// Usually the constructor doesn't do anything except save the arguments for use in DoWork or GetDesiredThread.
-	}
-	~FGenericTask()
-	{
-		// you will be destroyed immediately after you execute. Might as well do cleanup in DoWork, but you could also use a destructor.
-	}
-	FORCEINLINE TStatId GetStatId() const
-	{
-		RETURN_QUICK_DECLARE_CYCLE_STAT(FGenericTask, STATGROUP_TaskGraphTasks);
-	}
-
-	[static] ENamedThreads::Type GetDesiredThread()
-	{
-		return ENamedThreads::[named thread or AnyThread];
-	}
-	void DoTask(ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent)
-	{
-		// The arguments are useful for setting up other tasks. 
-		// Do work here, probably using SomeArgument.
-		MyCompletionGraphEvent->DontCompleteUntil(TGraphTask<FSomeChildTask>::CreateTask(NULL,CurrentThread).ConstructAndDispatchWhenReady());
-	}
-};
-**/
-
-
-/** 
- *	TGraphTask
- *	Embeds a user defined task, as exemplified above, for doing the work and provides the functionality for setting up and handling prerequisites and subsequents
- **/
-template<typename TTask>
-class TGraphTask final : public TConcurrentLinearObject<TGraphTask<TTask>, FTaskGraphBlockAllocationTag>, public FBaseGraphTask
-{
-public:
-	/** 
-	 *	This is a helper class returned from the factory. It constructs the embeded task with a set of arguments and sets the task up and makes it ready to execute.
-	 *	The task may complete before these routines even return.
-	 **/
-	class FConstructor
-	{
-	public:
-		/** Passthrough internal task constructor and dispatch. Note! Generally speaking references will not pass through; use pointers */
-		template<typename...T>
-		FGraphEventRef ConstructAndDispatchWhenReady(T&&... Args)
-		{
-			new ((void *)&Owner->TaskStorage) TTask(Forward<T>(Args)...);
-			return Owner->Setup(Prerequisites, CurrentThreadIfKnown);
-		}
-
-		/** Passthrough internal task constructor and hold. */
-		template<typename...T>
-		TGraphTask* ConstructAndHold(T&&... Args)
-		{
-			new ((void *)&Owner->TaskStorage) TTask(Forward<T>(Args)...);
-			return Owner->Hold(Prerequisites, CurrentThreadIfKnown);
-		}
-
-	private:
-		friend TGraphTask;
-
-		/** The task that created me to assist with embeded task construction and preparation. **/
-		TGraphTask*						Owner;
-		/** The list of prerequisites. **/
-		const FGraphEventArray*			Prerequisites;
-		/** If known, the current thread.  ENamedThreads::AnyThread is also fine, and if that is the value, we will determine the current thread, as needed, via TLS. **/
-		ENamedThreads::Type				CurrentThreadIfKnown;
-
-		/** Constructor, simply saves off the arguments for later use after we actually construct the embeded task. **/
-		FConstructor(TGraphTask* InOwner, const FGraphEventArray* InPrerequisites, ENamedThreads::Type InCurrentThreadIfKnown)
-			: Owner(InOwner)
-			, Prerequisites(InPrerequisites)
-			, CurrentThreadIfKnown(InCurrentThreadIfKnown)
-		{
-		}
-		/** Prohibited copy construction **/
-		FConstructor(const FConstructor& Other)
-		{
-			check(0);
-		}
-		/** Prohibited copy **/
-		void operator=(const FConstructor& Other)
-		{
-			check(0);
-		}
-	};
-
-	/** 
-	 *	Factory to create a task and return the helper object to construct the embedded task and set it up for execution.
-	 *	@param Prerequisites; the list of FGraphEvents that must be completed prior to this task executing.
-	 *	@param CurrentThreadIfKnown; provides the index of the thread we are running on. Can be ENamedThreads::AnyThread if the current thread is unknown.
-	 *	@return a temporary helper class which can be used to complete the process.
-	**/
-	static FConstructor CreateTask(const FGraphEventArray* Prerequisites = NULL, ENamedThreads::Type CurrentThreadIfKnown = ENamedThreads::AnyThread)
-	{
-		FGraphEventRef GraphEvent = TTask::GetSubsequentsMode() == ESubsequentsMode::FireAndForget ? NULL : FGraphEvent::CreateGraphEvent();
-
-		int32 NumPrereq = Prerequisites ? Prerequisites->Num() : 0;
-		return FConstructor(new TGraphTask(MoveTemp(GraphEvent), NumPrereq), Prerequisites, CurrentThreadIfKnown);
-	}
-
-	void Unlock(ENamedThreads::Type CurrentThreadIfKnown = ENamedThreads::AnyThread)
-	{
-		TaskTrace::Launched(GetTraceId(), nullptr, Subsequents.IsValid(), ((TTask*)&TaskStorage)->GetDesiredThread(), sizeof(*this));
-
-		bool bWakeUpWorker = true;
-		ConditionalQueueTask(CurrentThreadIfKnown, bWakeUpWorker);
-	}
-
-	FGraphEventRef GetCompletionEvent()
-	{
-		return Subsequents;
-	}
-
-private:
-	friend class FConstructor;
-	friend class FGraphEvent;
-
-	// API derived from FBaseGraphTask
-
-	/** 
-	 *	Virtual call to actually execute the task. 
-	 *	@param CurrentThread; provides the index of the thread we are running on. This is handy for submitting new taks.
-	 *  @param bDeleteOnCompletion; specifies if the task will will delete itself after execution (true) or if DeleteTask has to be called manually (false).
-	 *	Executes the embedded task. 
-	 *  Destroys the embedded task.
-	 *	Dispatches the subsequents.
-	 *	Destroys myself.
-	 **/
-	void ExecuteTask(TArray<FBaseGraphTask*>& NewTasks, ENamedThreads::Type CurrentThread, bool bDeleteOnCompletion) override
-	{
-		checkThreadGraph(TaskConstructed);
-
-		// Fire and forget mode must not have subsequents
-		// Track subsequents mode must have subsequents
-		checkThreadGraph((TTask::GetSubsequentsMode() == ESubsequentsMode::FireAndForget) != IsValidRef(Subsequents));
-
-		if (TTask::GetSubsequentsMode() == ESubsequentsMode::TrackSubsequents)
-		{
-			Subsequents->CheckDontCompleteUntilIsEmpty(); // we can only add wait for tasks while executing the task
-		}
-		
-		TTask& Task = *(TTask*)&TaskStorage;
-		{
-			TaskTrace::FTaskTimingEventScope TaskEventScope(GetTraceId());
-			FScopeCycleCounter Scope(Task.GetStatId(), true);
-			Task.DoTask(CurrentThread, Subsequents);
-			Task.~TTask();
-			checkThreadGraph(ENamedThreads::GetThreadIndex(CurrentThread) <= ENamedThreads::GetRenderThread() || FMemStack::Get().IsEmpty()); // you must mark and pop memstacks if you use them in tasks! Named threads are excepted.
-		}
-		
-		TaskConstructed = false;
-
-		if (TTask::GetSubsequentsMode() == ESubsequentsMode::TrackSubsequents)
-		{
-			FPlatformMisc::MemoryBarrier();
-			Subsequents->DispatchSubsequents(NewTasks, CurrentThread, true);
-		}
-		else
-		{
-			// "fire and forget" tasks don't have an accompanying FGraphEvent that traces completion and destruction
-			TaskTrace::Completed(GetTraceId());
-			TaskTrace::Destroyed(GetTraceId());
-		}
-
-		if (bDeleteOnCompletion)
-		{
-			DeleteTask();
-		}
-	}
-
-	void DeleteTask() final override
-	{
-		delete this;
-	}
-
-	// Internals 
-
-	/** 
-	 *	Private constructor, constructs the base class with the number of prerequisites.
-	 *	@param InSubsequents subsequents to associate with this task. This refernence is destroyed in the process!
-	 *	@param NumberOfPrerequistitesOutstanding the number of prerequisites this task will have when it is built.
-	**/
-	TGraphTask(FGraphEventRef InSubsequents, int32 NumberOfPrerequistitesOutstanding)
-		: FBaseGraphTask(NumberOfPrerequistitesOutstanding)
-		, TaskConstructed(false)
-	{
-		Subsequents.Swap(InSubsequents);
-		SetTraceId(Subsequents.IsValid() ? Subsequents->GetTraceId() : TaskTrace::GenerateTaskId());
-	}
-
-	/** 
-	 *	Private destructor, just checks that the task appears to be completed
-	**/
-	~TGraphTask() override
-	{
-		checkThreadGraph(!TaskConstructed);
-	}
-
-	/** 
-	 *	Call from FConstructor to complete the setup process
-	 *	@param Prerequisites; the list of FGraphEvents that must be completed prior to this task executing.
-	 *	@param CurrentThreadIfKnown; provides the index of the thread we are running on. Can be ENamedThreads::AnyThread if the current thread is unknown.
-	 *	@param bUnlock; if true, task can execute right now if possible
-	 * 
-	 *	Create the completed event
-	 *	Set the thread to execute on based on the embedded task
-	 *	Attempt to add myself as a subsequent to each prerequisite
-	 *	Tell the base task that I am ready to start as soon as my prerequisites are ready.
-	 **/
-	void SetupPrereqs(const FGraphEventArray* Prerequisites, ENamedThreads::Type CurrentThreadIfKnown, bool bUnlock)
-	{
-		checkThreadGraph(!TaskConstructed);
-		TaskConstructed = true;
-		TTask& Task = *(TTask*)&TaskStorage;
-		SetThreadToExecuteOn(Task.GetDesiredThread());
-		int32 AlreadyCompletedPrerequisites = 0;
-		if (Prerequisites)
-		{
-			for (int32 Index = 0; Index < Prerequisites->Num(); Index++)
-			{
-				FGraphEvent* Prerequisite = (*Prerequisites)[Index];
-				if (Prerequisite == nullptr || !Prerequisite->AddSubsequent(this))
-				{
-					AlreadyCompletedPrerequisites++;
-				}
-			}
-		}
-		PrerequisitesComplete(CurrentThreadIfKnown, AlreadyCompletedPrerequisites, bUnlock);
-	}
-
-	/** 
-	 *	Call from FConstructor to complete the setup process
-	 *	@param Prerequisites; the list of FGraphEvents that must be completed prior to this task executing.
-	 *	@param CurrentThreadIfKnown; provides the index of the thread we are running on. Can be ENamedThreads::AnyThread if the current thread is unknown.
-	 *	@return A new graph event which represents the completion of this task.
-	 * 
-	 *	Create the completed event
-	 *	Set the thread to execute on based on the embedded task
-	 *	Attempt to add myself as a subsequent to each prerequisite
-	 *	Tell the base task that I am ready to start as soon as my prerequisites are ready.
-	 **/
-	FGraphEventRef Setup(const FGraphEventArray* Prerequisites = NULL, ENamedThreads::Type CurrentThreadIfKnown = ENamedThreads::AnyThread)
-	{
-		TaskTrace::Launched(GetTraceId(), nullptr, Subsequents.IsValid(), ((TTask*)&TaskStorage)->GetDesiredThread(), sizeof(*this));
-
-		FGraphEventRef ReturnedEventRef = Subsequents; // very important so that this doesn't get destroyed before we return
-		SetupPrereqs(Prerequisites, CurrentThreadIfKnown, true);
-		return ReturnedEventRef;
-	}
-
-	/** 
-	 *	Call from FConstructor to complete the setup process, but doesn't allow the task to dispatch yet
-	 *	@param Prerequisites; the list of FGraphEvents that must be completed prior to this task executing.
-	 *	@param CurrentThreadIfKnown; provides the index of the thread we are running on. Can be ENamedThreads::AnyThread if the current thread is unknown.
-	 *	@return a pointer to the task
-	 * 
-	 *	Create the completed event
-	 *	Set the thread to execute on based on the embedded task
-	 *	Attempt to add myself as a subsequent to each prerequisite
-	 *	Tell the base task that I am ready to start as soon as my prerequisites are ready.
-	 **/
-	TGraphTask* Hold(const FGraphEventArray* Prerequisites = NULL, ENamedThreads::Type CurrentThreadIfKnown = ENamedThreads::AnyThread)
-	{
-		TaskTrace::Created(GetTraceId(), sizeof(*this));
-
-		SetupPrereqs(Prerequisites, CurrentThreadIfKnown, false);
-		return this;
-	}
-
-	/** 
-	 *	Factory to create a gather task which assumes the given subsequent list from some other tasks.
-	 *	This is used to support "WaitFor" during a task execution.
-	 *	@param SubsequentsToAssume; subsequents to "assume" from an existing task
-	 *	@param Prerequisites; the list of FGraphEvents that must be completed prior to dispatching my seubsequents.
-	 *	@param CurrentThreadIfKnown; provides the index of the thread we are running on. Can be ENamedThreads::AnyThread if the current thread is unknown.
-	**/
-	static FConstructor CreateTask(FGraphEventRef SubsequentsToAssume, const FGraphEventArray* Prerequisites = NULL, ENamedThreads::Type CurrentThreadIfKnown = ENamedThreads::AnyThread)
-	{
-		return FConstructor(new TGraphTask(SubsequentsToAssume, Prerequisites ? Prerequisites->Num() : 0), Prerequisites, CurrentThreadIfKnown);
-	}
-
-	/** An aligned bit of storage to hold the embedded task **/
-	TAlignedBytes<sizeof(TTask),alignof(TTask)> TaskStorage;
-	/** Used to sanity check the state of the object **/
-	bool						TaskConstructed;
-	/** A reference counted pointer to the completion event which lists the tasks that have me as a prerequisite. **/
-	FGraphEventRef				Subsequents;
-};
-
-#endif // TASKGRAPH_NEW_FRONTEND
 
 // Blocks the current thread until any of the given tasks is completed.
 // Is slightly more efficient than `AnyTaskCompleted()->Wait()` and supports timeout while `FGraphEvent::Wait()` doesn't.

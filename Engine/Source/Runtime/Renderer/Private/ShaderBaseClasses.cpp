@@ -10,9 +10,6 @@
 #include "RendererModule.h"
 #include "ScenePrivate.h"
 #include "ParameterCollection.h"
-#include "VT/VirtualTextureTest.h"
-#include "VT/VirtualTextureSpace.h"
-#include "VT/VirtualTextureSystem.h"
 
 IMPLEMENT_TYPE_LAYOUT(FMaterialShader);
 IMPLEMENT_TYPE_LAYOUT(FMeshMaterialShader);
@@ -226,6 +223,11 @@ void FMaterialShader::SetViewParameters(FRHIBatchedShaderParameters& BatchedPara
 		const auto& InstancedViewUniformBufferParameter = GetUniformBufferParameter<FInstancedViewUniformShaderParameters>();
 		SetUniformBufferParameter(BatchedParameters, InstancedViewUniformBufferParameter, View.GetInstancedViewUniformBuffer());
 	}
+}
+
+void FMaterialShader::SetParameters(FRHIBatchedShaderParameters& BatchedParameters, const FMaterialRenderProxy* MaterialRenderProxy, const FMaterial& Material, const FSceneView& View)
+{
+	SetParameters(BatchedParameters, MaterialRenderProxy, Material, View.Family->Scene);
 }
 
 static void DumpRegisteredMaterialParameterCollections(const FMaterial& Material, const FGuid& ParameterCollectionGuid)

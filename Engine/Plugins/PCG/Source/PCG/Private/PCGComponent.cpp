@@ -13,6 +13,8 @@
 #include "PCGSubsystem.h"
 #include "Data/PCGIntersectionData.h"
 #include "Data/PCGLandscapeData.h"
+#include "Data/PCGPointArrayData.h"
+#include "Data/PCGPointData.h"
 #include "Data/PCGSpatialData.h"
 #include "Data/PCGUnionData.h"
 #include "Graph/PCGStackContext.h"
@@ -29,6 +31,7 @@
 #include "CoreGlobals.h"
 #include "LandscapeProxy.h"
 #include "Algo/AnyOf.h"
+#include "Algo/IndexOf.h"
 #include "Algo/Transform.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/BlueprintGeneratedClass.h"
@@ -45,6 +48,11 @@
 #include "ScopedTransaction.h"
 #include "Editor/EditorEngine.h"
 #include "Editor/Transactor.h"
+#include "UObject/ObjectSaveContext.h"
+#include "WorldPartition/WorldPartition.h"
+#include "WorldPartition/WorldPartitionActorDescInstance.h"
+#include "WorldPartition/WorldPartitionHandle.h"
+#include "WorldPartition/WorldPartitionHelpers.h"
 #endif
 
 #define LOCTEXT_NAMESPACE "UPCGComponent"
@@ -59,11 +67,102 @@ namespace PCGComponent
 #endif // WITH_EDITOR
 		Delegate.Broadcast(PCGComponent);
 	}
+
+#if WITH_EDITOR
+	static TAutoConsoleVariable<bool> CVarLoadManagedActorsForCleanup(
+		TEXT("pcg.LoadManagedActorsForCleanup"),
+		true,
+		TEXT("When enabled unloaded actors will get loaded before clean up"));
+
+	/** Have a CVar for dynamic tracking for runtime until we have a better solution to also have "culling" for local components and dynamic tracking. */
+	static TAutoConsoleVariable<bool> CVarDisableDynamicTrackingForRuntimeGen(
+		TEXT("pcg.RuntimeGeneration.DisableDynamicTracking"),
+		false,
+		TEXT("In Editor and with runtime gen, a change with one tracked element will refresh all the local components. If it is too resource intensive, it can be disabled."));
+#endif
+	
+	static TAutoConsoleVariable<bool> CVarDisableStealingForFlattenInPostProcessGraph(
+		TEXT("pcg.Advanced.DisableStealingForFlattenInPostProcessGraph"),
+		false,
+		TEXT("At the end of execution, generated output data is flattened in place if it can be stolen, but it can be disabled if it has unwanted side effects."));
+
+	static TAutoConsoleVariable<float> CVarRuntimeGenerationRadiusMultiplier(
+		TEXT("pcg.RuntimeGeneration.GlobalRadiusMultiplier"),
+		1.0f,
+		TEXT("Global multiplier for generation radius of all runtime gen components."));
+
+	static TAutoConsoleVariable<bool> CVarConvertToPointDataInPostProcessGraph(
+		TEXT("pcg.Advanced.ConvertToPointDataInPostProcessGraph"),
+		false,
+		TEXT("At the end of execution, generated output data will be converted from UPCGPointArrayData to UPCGPointData."));
+
+	static TAutoConsoleVariable<bool> CVarDeletePreviewResourcesWhenUnloading(
+		TEXT("pcg.Advanced.DeletePreviewResourcesWhenUnloading"),
+		true,
+		TEXT("Delete generated preview resources (actors) when PCG Component gets unloaded."));
+
+	struct FPCGManagedActorLoadingScope
+	{
+		FPCGManagedActorLoadingScope()
+		{
+#if WITH_EDITOR
+			bShouldLoadActors = CVarLoadManagedActorsForCleanup.GetValueOnAnyThread();
+#endif
+		}
+
+		FPCGManagedActorLoadingScope(bool bInShouldLoadActors)
+		{
+#if WITH_EDITOR
+			bShouldLoadActors = bInShouldLoadActors;
+#endif
+		}
+
+		void AddResources(UPCGComponent* InComponent, const TArray<UPCGManagedResource*>& InManagedResources)
+		{
+#if WITH_EDITOR
+			if (!bShouldLoadActors)
+			{
+				return;
+			}
+
+			if (!InComponent || !InComponent->GetWorld() || InComponent->GetWorld()->IsGameWorld())
+			{
+				return;
+			}
+
+			UWorldPartition* WorldPartition = FWorldPartitionHelpers::GetWorldPartition(InComponent);
+			if (!WorldPartition)
+			{
+				return;
+			}
+
+			for (UPCGManagedResource* ManagedResource : InManagedResources)
+			{
+				if (UPCGManagedActors* ManagedActors = Cast<UPCGManagedActors>(ManagedResource))
+				{
+					for (const TSoftObjectPtr<AActor>& ManagedActor : ManagedActors->GetConstGeneratedActors())
+					{
+						if (const FWorldPartitionActorDescInstance* ActorDescInstance = WorldPartition->GetActorDescInstanceByPath(ManagedActor.ToSoftObjectPath()))
+						{
+							LoadedActors.Add(FWorldPartitionReference(WorldPartition, ActorDescInstance->GetGuid()));
+						}
+					}
+				}
+			}
+#endif // WITH_EDITOR 
+		}
+
+#if WITH_EDITOR
+		TSet<FWorldPartitionReference> LoadedActors;
+		bool bShouldLoadActors;
+#endif
+	};
 }
 
 UPCGComponent::UPCGComponent(const FObjectInitializer& InObjectInitializer)
 	: Super(InObjectInitializer)
 {
+	ExecutionState.Component = this;
 	GraphInstance = InObjectInitializer.CreateDefaultSubobject<UPCGGraphInstance>(this, TEXT("PCGGraphInstance"));
 	SchedulingPolicyClass = UPCGSchedulingPolicyDistanceAndDirection::StaticClass();
 
@@ -160,6 +259,7 @@ FPCGGridDescriptor UPCGComponent::GetGridDescriptorInternal(uint32 GridSize, boo
 	else
 	{
 		PCGGridDescriptor.SetDataLayerAssets(GetOwner()->GetDataLayerAssets());
+		PCGGridDescriptor.SetHLODLayer(GetOwner()->GetHLODLayer());
 	}
 #else
 	PCGGridDescriptor.SetRuntimeHash(RuntimeGridDescriptorHash);
@@ -203,7 +303,7 @@ void UPCGComponent::AddToManagedResources(UPCGManagedResource* InResource)
 			UPCGBlueprintHelpers::ThrowBlueprintException(LOCTEXT("ResourceNotOutered", "Managed resources need to be outered to their PCG component."));
 		}
 
-		FScopeLock ResourcesLock(&GeneratedResourcesLock);
+		UE::TScopeLock ResourcesLock(GeneratedResourcesLock);
 		check(!GeneratedResourcesInaccessible);
 		GeneratedResources.Add(InResource);
 	}
@@ -225,7 +325,7 @@ void UPCGComponent::AddComponentsToManagedResources(const TArray<UActorComponent
 		}
 	}
 
-	FScopeLock ResourcesLock(&GeneratedResourcesLock);
+	UE::TScopeLock ResourcesLock(GeneratedResourcesLock);
 	check(!GeneratedResourcesInaccessible);
 
 	UPCGManagedComponentDefaultList* DefaultList = nullptr;
@@ -257,7 +357,7 @@ void UPCGComponent::AddComponentsToManagedResources(const TArray<UActorComponent
 
 void UPCGComponent::AddActorsToManagedResources(const TArray<AActor*>& InActors)
 {
-	TSet<TSoftObjectPtr<AActor>> ValidActors;
+	TArray<TSoftObjectPtr<AActor>> ValidActors;
 
 	for (AActor* Actor : InActors)
 	{
@@ -269,7 +369,7 @@ void UPCGComponent::AddActorsToManagedResources(const TArray<AActor*>& InActors)
 				Actor->Tags.Add(PCGHelpers::DefaultPCGActorTag);
 			}
 
-			ValidActors.Add(Actor);
+			ValidActors.AddUnique(Actor);
 		}
 	}
 
@@ -279,22 +379,60 @@ void UPCGComponent::AddActorsToManagedResources(const TArray<AActor*>& InActors)
 	}
 
 	UPCGManagedActors* ManagedResource = NewObject<UPCGManagedActors>(this);
-	ManagedResource->GeneratedActors = ValidActors;
+	ManagedResource->GetMutableGeneratedActors() = std::move(ValidActors);
 
 	AddToManagedResources(ManagedResource);
 }
 
-void UPCGComponent::ForEachManagedResource(TFunctionRef<void(UPCGManagedResource*)> Func)
+void UPCGComponent::ForEachManagedResource(TFunctionRef<void(UPCGManagedResource*)> InFunction)
 {
-	FScopeLock ResourcesLock(&GeneratedResourcesLock);
+	UE::TScopeLock ResourcesLock(GeneratedResourcesLock);
 	check(!GeneratedResourcesInaccessible);
 	for (const TObjectPtr<UPCGManagedResource>& ManagedResource : GeneratedResources)
 	{
 		if (ManagedResource)
 		{
-			Func(ManagedResource);
+			InFunction(ManagedResource);
 		}
 	}
+}
+
+void UPCGComponent::ForEachConstManagedResource(TFunctionRef<void(const UPCGManagedResource*)> InFunction) const
+{
+	UE::TScopeLock ResourcesLock(GeneratedResourcesLock);
+	check(!GeneratedResourcesInaccessible);
+	for (const TObjectPtr<UPCGManagedResource>& ManagedResource : GeneratedResources)
+	{
+		if (ManagedResource)
+		{
+			InFunction(ManagedResource);
+		}
+	}
+}
+
+bool UPCGComponent::IsAnyObjectManagedByResource(const TArrayView<const UObject*> InObjects) const
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGComponent::IsAnyObjectManagedByResource);
+	
+	bool bIsManagedByResource = false;
+	ForEachConstManagedResource([&bIsManagedByResource, &InObjects](const UPCGManagedResource* ManagedResource)
+	{
+		if (bIsManagedByResource || !ManagedResource)
+		{
+			return;
+		}
+
+		for (const UObject* Object : InObjects)
+		{
+			if (ManagedResource->IsManaging(Object))
+			{
+				bIsManagedByResource = true;
+				break;
+			}
+		}
+	});
+	
+	return bIsManagedByResource;
 }
 
 bool UPCGComponent::ShouldGenerate(bool bForce, EPCGComponentGenerationTrigger RequestedGenerationTrigger) const
@@ -332,9 +470,12 @@ bool UPCGComponent::ShouldGenerate(bool bForce, EPCGComponentGenerationTrigger R
 
 	// A request is invalid only if it was requested "GenerateOnLoad", but it is "GenerateOnDemand"
 	// Meaning that all "GenerateOnDemand" requests are always valid, and "GenerateOnLoad" request is only valid if we want a "GenerateOnLoad" trigger.
-	bool bValidRequest = !(RequestedGenerationTrigger == EPCGComponentGenerationTrigger::GenerateOnLoad && GenerationTrigger == EPCGComponentGenerationTrigger::GenerateOnDemand);
+	const bool bValidRequest = !(RequestedGenerationTrigger == EPCGComponentGenerationTrigger::GenerateOnLoad && GenerationTrigger == EPCGComponentGenerationTrigger::GenerateOnDemand);
+	
+	// Consider the component Generated only if it is not currently cleaning up
+	const bool bConsiderGenerated = bGenerated && !IsCleaningUp();
 
-	return ((!bGenerated && bValidRequest) ||
+	return ((!bConsiderGenerated && bValidRequest) ||
 #if WITH_EDITOR
 			bDirtyGenerated || 
 #endif
@@ -386,11 +527,8 @@ void UPCGComponent::SetPropertiesFromOriginal(const UPCGComponent* Original)
 		GraphInstance->CopyParameterOverrides(Original->GraphInstance);
 	}
 
-	if (!SchedulingPolicy || SchedulingPolicyClass != Original->SchedulingPolicyClass)
-	{
-		SchedulingPolicyClass = Original->SchedulingPolicyClass;
-		RefreshSchedulingPolicy();
-	}
+	SchedulingPolicyClass = Original->SchedulingPolicyClass;
+	RefreshSchedulingPolicy();
 
 	if (SchedulingPolicy && ensure(Original->SchedulingPolicy) && !SchedulingPolicy->IsEquivalent(Original->SchedulingPolicy))
 	{
@@ -470,10 +608,9 @@ FPCGTaskId UPCGComponent::GenerateInternal(bool bForce, EPCGHiGenGrid Grid, EPCG
 #if WITH_EDITOR
 		// Notify Subsystem first
 		GetSubsystem()->OnPCGGraphStartGenerating(this);
-		
+#endif // WITH_EDITOR
 		// Notify Delegate next
 		OnPCGGraphStartGeneratingDelegate.Broadcast(this);
-#endif // WITH_EDITOR
 
 		PCGComponent::BroadcastDynamicDelegate(OnPCGGraphStartGeneratingExternal, this);
 	}
@@ -500,25 +637,17 @@ FPCGTaskId UPCGComponent::CreateGenerateTask(bool bForce, const TArray<FPCGTaskI
 	TArray<FPCGTaskId> AdditionalDependencies;
 	const TArray<FPCGTaskId>* AllDependencies = &Dependencies;
 
-#if WITH_EDITOR
-	// If PCG is currently paused, we don't want to do immediate cleanup here otherwise it looks wrong and can't be cancelled.
-	// In this case, we'll "pre-queue" a cleanup before so it behaves as-if we had done this exactly.
-	if (bGenerated && PCGSystemSwitches::CVarPausePCGExecution.GetValueOnAnyThread())
+	if (bGenerated)
 	{
-		CleanupInternal(/*bRemoveComponents=*/false, Dependencies);
+		CleanupLocal(/*bRemoveComponents=*/false, Dependencies);
 	}
-#endif
 
 	if (IsCleaningUp())
 	{
-		AdditionalDependencies = Dependencies;
+		AdditionalDependencies.Reserve(Dependencies.Num() + 1);
+		AdditionalDependencies.Append(Dependencies);
 		AdditionalDependencies.Add(CurrentCleanupTask);
 		AllDependencies = &AdditionalDependencies;
-	}
-	else if (bGenerated)
-	{
-		// Immediate pass to mark all resources unused (and remove the ones that cannot be re-used)
-		CleanupLocalImmediate(/*bRemoveComponents=*/false);
 	}
 
 	const FBox NewBounds = GetGridBounds();
@@ -547,7 +676,7 @@ void UPCGComponent::PostProcessGraph(const FBox& InNewBounds, bool bInGenerated,
 
 	CleanupUnusedManagedResources();
 
-	GeneratedGraphOutput.Reset();
+	ClearGraphGeneratedOutput();
 
 #if WITH_EDITOR
 	ResetIgnoredChangeOrigins(/*bLogIfAnyPresent=*/true);
@@ -570,16 +699,18 @@ void UPCGComponent::PostProcessGraph(const FBox& InNewBounds, bool bInGenerated,
 			// TODO: should we filter based on supported serialized types here?
 			for (const FPCGTaggedData& TaggedData : Context->InputData.TaggedData)
 			{
-				if (ensure(TaggedData.Data))
+				// Proxies should never get cached on the component output. These can hold onto large chunks of video memory and are not
+				// directly serializable.
+				if (ensure(TaggedData.Data && TaggedData.Data->CanBeSerialized()))
 				{
 					// Visit the generated data; if the outer is the transient package or this component for all data, then
 					// we don't need to duplicate the data and can change the outer & flatten the data without any additional copies.
 					// Caveat: since that data could be in the cache currently, we shouldn't reouter it to a component that's not in the persistent level, otherwise when the
 					// sublevel is unloaded, it could leak references.
+					// We also need to duplicate the data if the data is used multiple times.
+					bool bDataCanBeStolen = !TaggedData.bIsUsedMultipleTimes && !PCGComponent::CVarDisableStealingForFlattenInPostProcessGraph.GetValueOnAnyThread();
 #if WITH_EDITOR
-					bool bDataCanBeStolen = GetOwner() && GetOwner()->GetWorld() && (GetOwner()->GetLevel() == GetOwner()->GetWorld()->PersistentLevel);
-#else
-					bool bDataCanBeStolen = true;
+					bDataCanBeStolen &= (GetOwner() && GetOwner()->GetWorld() && (GetOwner()->GetLevel() == GetOwner()->GetWorld()->PersistentLevel));
 #endif
 
 					if (bDataCanBeStolen)
@@ -608,6 +739,19 @@ void UPCGComponent::PostProcessGraph(const FBox& InNewBounds, bool bInGenerated,
 							continue;
 						}
 					}
+					// TODO: instead of doing this (moving to transient then moving back), it might be better to flow down a 'bMarkDirty' in the Flatten call.
+					else if(IsInPreviewMode())
+					{
+						// As a safety procedure, we're going to move all the data back to the transient package prior to doing the flatten,
+						// since it will dirty the source package otherwise
+						OutputTaggedData.Data->VisitDataNetwork([this](const UPCGData* InData)
+						{
+							if (InData)
+							{
+								const_cast<UPCGData*>(InData)->Rename(nullptr, GetTransientPackage(), IsInPreviewMode() ? REN_DoNotDirty : REN_None);
+							}
+						});
+					}
 
 					// Flatten data
 					OutputTaggedData.Data->VisitDataNetwork([](const UPCGData* InData)
@@ -623,9 +767,24 @@ void UPCGComponent::PostProcessGraph(const FBox& InNewBounds, bool bInGenerated,
 					{
 						if (InData)
 						{
+							InData->MarkUsage(EPCGDataUsage::ComponentOutputData);
+
 							const_cast<UPCGData*>(InData)->Rename(nullptr, this, IsInPreviewMode() ? REN_DoNotDirty : REN_None);
 						}
 					});
+
+					if (PCGComponent::CVarConvertToPointDataInPostProcessGraph.GetValueOnAnyThread())
+					{
+						// To be backward compatible with licensee code that might rely on this output being strongly typed to UPCGPointData
+						// we convert UPCGPointArrayData back to UPCGPointData. This should be a temporary solution and licensees can convert their code to use UPCGBasePointData so
+						// that it is compatible with both point data classes and disable that CVar.
+						if (const UPCGPointArrayData* PointArrayData = Cast<UPCGPointArrayData>(OutputTaggedData.Data.Get()))
+						{
+							OutputTaggedData.Data = PointArrayData->ToPointData(Context);
+
+							UE_LOG(LogPCG, Warning, TEXT("UPCGPointArrayData was converted to UPCGPointData. Please update your code to support UPCGBasePointData if needed and set pcg.Advanced.ConvertToPointDataInPostProcessGraph to 0"));
+						}
+					}
 
 					// Finally add to the generated output collection
 					GeneratedGraphOutput.TaggedData.Add(OutputTaggedData);
@@ -647,20 +806,22 @@ void UPCGComponent::PostProcessGraph(const FBox& InNewBounds, bool bInGenerated,
 
 		// Notify Subsystem first
 		GetSubsystem()->OnPCGGraphGenerated(this);
+#endif
 
 		// Notify Delegate next
 		OnPCGGraphGeneratedDelegate.Broadcast(this);
-		
+
+#if WITH_EDITOR
 		UpdateDynamicTracking();
 #endif // WITH_EDITOR
 
-		if (IsValid(this) && Context)
+		if (IsValidChecked(this) && Context)
 		{
 			CallPostGenerateFunctions(Context);
 		}
 
 		// If Generate function made the component invalid for whatever reason, we re-check if this is valid.
-		if (IsValid(this))
+		if (IsValidChecked(this))
 		{
 			PCGComponent::BroadcastDynamicDelegate(OnPCGGraphGeneratedExternal, this);
 		}
@@ -670,7 +831,7 @@ void UPCGComponent::PostProcessGraph(const FBox& InNewBounds, bool bInGenerated,
 #if WITH_EDITOR
 	const bool bHasGeneratedOutputAfter = GeneratedGraphOutput.TaggedData.Num() > 0;
 
-	if (IsValid(this) && (bHasGeneratedOutputAfter || bHadGeneratedOutputBefore))
+	if (IsValidChecked(this) && (bHasGeneratedOutputAfter || bHadGeneratedOutputBefore))
 	{
 		FProperty* GeneratedOutputProperty = FindFProperty<FProperty>(UPCGComponent::StaticClass(), GET_MEMBER_NAME_CHECKED(UPCGComponent, GeneratedGraphOutput));
 		check(GeneratedOutputProperty);
@@ -681,7 +842,7 @@ void UPCGComponent::PostProcessGraph(const FBox& InNewBounds, bool bInGenerated,
 	StopGenerationInProgress();
 
 	UPCGSubsystem* Subsystem = GetSubsystem();
-	Subsystem->OnPCGComponentGenerationDone.Broadcast(Subsystem, IsValid(this) ? this : nullptr, EPCGGenerationStatus::Completed);
+	Subsystem->OnPCGComponentGenerationDone.Broadcast(Subsystem, IsValidChecked(this) ? this : nullptr, EPCGGenerationStatus::Completed);
 #endif
 }
 
@@ -738,23 +899,35 @@ void UPCGComponent::CallPostGenerateFunctions(FPCGContext* Context) const
 	}
 }
 
-void UPCGComponent::PostCleanupGraph()
+void UPCGComponent::PostCleanupGraph(bool bRemoveComponents)
 {
-	bGenerated = false;
 	CurrentCleanupTask = InvalidPCGTaskId;
+	
+	if (!bRemoveComponents)
+	{
+		// If we didn't remove components, it's a shallow cleanup before generating, so early out here.
+		return;
+	}
 
+	bGenerated = false;
 	const bool bHadGeneratedGraphOutput = GeneratedGraphOutput.TaggedData.Num() > 0;
-	GeneratedGraphOutput.Reset();
+
+	ClearGraphGeneratedOutput();
 
 #if WITH_EDITOR
+	DynamicallyTrackedKeysToSettings.Reset();
+
 	// Notify Subsystem first
 	if (UPCGSubsystem* Subsystem = GetSubsystem())
 	{
 		Subsystem->OnPCGGraphCleaned(this);
 	}
+#endif
 
 	// Notify Delegate next
 	OnPCGGraphCleanedDelegate.Broadcast(this);
+
+#if WITH_EDITOR
 	bDirtyGenerated = false;
 
 	if (bHadGeneratedGraphOutput)
@@ -799,10 +972,12 @@ void UPCGComponent::OnProcessGraphAborted(bool bQuiet, bool bCleanupUnusedResour
 	// Notify Subsystem first
 	UPCGSubsystem* Subsystem = GetSubsystem();
 	Subsystem->OnPCGGraphCancelled(this);
+#endif
 
 	// Notify Delegate next
 	OnPCGGraphCancelledDelegate.Broadcast(this);
 
+#if WITH_EDITOR
 	Subsystem->OnPCGComponentGenerationDone.Broadcast(Subsystem, this, EPCGGenerationStatus::Aborted);
 #endif
 
@@ -811,11 +986,6 @@ void UPCGComponent::OnProcessGraphAborted(bool bQuiet, bool bCleanupUnusedResour
 
 void UPCGComponent::Cleanup()
 {
-	if ((!bGenerated && !IsGenerating()) || !GetSubsystem() || IsCleaningUp())
-	{
-		return;
-	}
-
 	if (IsManagedByRuntimeGenSystem())
 	{
 		UE_LOG(LogPCG, Warning, TEXT("Cleanup request denied as this component is managed by the runtime generation scheduler."));
@@ -829,7 +999,7 @@ void UPCGComponent::Cleanup()
 	CleanupLocal(/*bRemoveComponents=*/true);
 }
 
-void UPCGComponent::Cleanup_Implementation(bool bRemoveComponents, bool bSave)
+void UPCGComponent::Cleanup_Implementation(bool bRemoveComponents)
 {
 	CleanupLocal(bRemoveComponents);
 }
@@ -876,7 +1046,7 @@ void UPCGComponent::PurgeUnlinkedResources(const AActor* InActor)
 			}
 			else if (UPCGManagedActors* ManagedActors = Cast<UPCGManagedActors>(ManagedResource))
 			{
-				for (const TSoftObjectPtr<AActor>& GeneratedActor : ManagedActors->GeneratedActors)
+				for (const TSoftObjectPtr<AActor>& GeneratedActor : ManagedActors->GetConstGeneratedActors())
 				{
 					ActorsToDelete.Remove(GeneratedActor);
 				}
@@ -937,29 +1107,30 @@ void UPCGComponent::CleanupLocalDeleteAllGeneratedObjects(const TArray<FPCGTaskI
 		Subsystem->ForAllRegisteredLocalComponents(this, SchedulePurge);
 	}
 
-	CleanupLocal(/*bRemoveComponents=*/true, /*bSave=*/true, TaskIds);
+	CleanupLocal(/*bRemoveComponents=*/true, TaskIds);
 }
 
-void UPCGComponent::CleanupLocal(bool bRemoveComponents, bool bSave)
+void UPCGComponent::CleanupLocal(bool bRemoveComponents)
 {
-	CleanupLocal(bRemoveComponents, bSave, {});
+	CleanupLocal(bRemoveComponents, TArray<FPCGTaskId>());
 }
 
-void UPCGComponent::CleanupLocal(bool bRemoveComponents, bool bSave, const TArray<FPCGTaskId>& Dependencies)
+FPCGTaskId UPCGComponent::CleanupLocal(bool bRemoveComponents, const TArray<FPCGTaskId>& Dependencies)
 {
-	CleanupInternal(bRemoveComponents, Dependencies);
-}
-
-FPCGTaskId UPCGComponent::CleanupInternal(bool bRemoveComponents, const TArray<FPCGTaskId>& Dependencies)
-{
-	if ((!bGenerated && !IsGenerating()) || !GetSubsystem() || IsCleaningUp())
+	if (!GetSubsystem() || IsCleaningUp())
 	{
 		return InvalidPCGTaskId;
 	}
 
-	PCGGeneratedResourcesLogging::LogCleanupInternal(this, bRemoveComponents);
+	const bool bNeedsLocalCleanup = bGenerated || IsGenerating() || !GeneratedResources.IsEmpty();
+	if (!bNeedsLocalCleanup && GetSubsystem()->GetPCGComponentPartitionActorMappings(this).IsEmpty())
+	{
+		return InvalidPCGTaskId;
+	}
 
-	Modify(!IsInPreviewMode());
+	PCGGeneratedResourcesLogging::LogCleanupLocal(this, bRemoveComponents);
+
+	Modify(!IsInPreviewMode() && bNeedsLocalCleanup);
 
 #if WITH_EDITOR
 	ExtraCapture.ResetCapturedMessages();
@@ -1011,12 +1182,14 @@ AActor* UPCGComponent::ClearPCGLink(UClass* TemplateActorClass)
 
 #if WITH_EDITOR
 	SpawnDefaultActorParams.DataLayerInstances = GetOwner()->GetDataLayerInstances();
+	SpawnDefaultActorParams.HLODLayer = GetOwner()->GetHLODLayer();
 #endif
 
 	// First create a new actor that will be the new owner of all the resources
 	AActor* NewActor = UPCGActorHelpers::SpawnDefaultActor(SpawnDefaultActorParams);
 #if WITH_EDITOR
-	FActorLabelUtilities::SetActorLabelUnique(NewActor, DefaultName);
+	FActorLabelUtilities::SetActorLabelUnique(NewActor, GetOwner()->GetActorLabel() + TEXT("_") + DefaultName);
+	NewActor->SetFolderPath(GetOwner()->GetFolderPath());
 #endif
 
 	// Then move all resources linked to this component to this actor
@@ -1038,7 +1211,7 @@ AActor* UPCGComponent::ClearPCGLink(UClass* TemplateActorClass)
 		{
 			Cleanup(true);
 		}
-		else if (NewActor)
+		else
 		{
 			NewActor->Destroy();
 			NewActor = nullptr;
@@ -1094,46 +1267,68 @@ EPCGHiGenGrid UPCGComponent::GetGenerationGrid() const
 
 void UPCGComponent::StoreOutputDataForPin(const FString& InResourceKey, const FPCGDataCollection& InData)
 {
-	FWriteScopeLock ScopedWriteLock(PerPinGeneratedOutputLock);
-	PerPinGeneratedOutput.FindOrAdd(InResourceKey) = InData;
+	UE::TWriteScopeLock ScopedWriteLock(PerPinGeneratedOutputLock);
+
+	InData.MarkUsage(EPCGDataUsage::ComponentPerPinOutputData);
+
+	FPCGDataCollection* FoundExistingData = PerPinGeneratedOutput.Find(InResourceKey);
+
+	// For all existing data items, clear their usage which may release transient resources if the data is not present in the new data collection.
+	if (FoundExistingData)
+	{
+		for (const FPCGTaggedData& ExistingData : FoundExistingData->TaggedData)
+		{
+			if (ExistingData.Data && !InData.TaggedData.FindByPredicate([&ExistingData](const FPCGTaggedData& NewData) { return ExistingData.Data == NewData.Data; }))
+			{
+				ExistingData.Data->ClearUsage(EPCGDataUsage::ComponentPerPinOutputData);
+			}
+		}
+
+		*FoundExistingData = InData;
+	}
+	else
+	{
+		PerPinGeneratedOutput.Add(InResourceKey, InData);
+	}
 }
 
 const FPCGDataCollection* UPCGComponent::RetrieveOutputDataForPin(const FString& InResourceKey)
 {
-	FReadScopeLock ScopedReadLock(PerPinGeneratedOutputLock);
+	UE::TReadScopeLock ScopedReadLock(PerPinGeneratedOutputLock);
 	return PerPinGeneratedOutput.Find(InResourceKey);
 }
 
 void UPCGComponent::ClearPerPinGeneratedOutput()
 {
-	FWriteScopeLock ScopedWriteLock(PerPinGeneratedOutputLock);
+	UE::TWriteScopeLock ScopedWriteLock(PerPinGeneratedOutputLock);
+
+	for (TPair<FString, FPCGDataCollection>& Entry : PerPinGeneratedOutput)
+	{
+		Entry.Value.ClearUsage(EPCGDataUsage::ComponentPerPinOutputData);
+	}
+
 	PerPinGeneratedOutput.Reset();
 }
 
 void UPCGComponent::SetSchedulingPolicyClass(TSubclassOf<UPCGSchedulingPolicyBase> InSchedulingPolicyClass) 
 {
-	if (!SchedulingPolicy || InSchedulingPolicyClass != SchedulingPolicyClass)
-	{
-		if (InSchedulingPolicyClass != SchedulingPolicyClass)
-		{
-			SchedulingPolicyClass = InSchedulingPolicyClass;
-		}
-		
-		RefreshSchedulingPolicy();
-	}
+	SchedulingPolicyClass = InSchedulingPolicyClass;
+	RefreshSchedulingPolicy();
 }
 
 double UPCGComponent::GetGenerationRadiusFromGrid(EPCGHiGenGrid Grid) const
 {
+	const double Multiplier = FMath::Max(PCGComponent::CVarRuntimeGenerationRadiusMultiplier.GetValueOnAnyThread(), 0.0f);
+
 	if (bOverrideGenerationRadii)
 	{
-		return GenerationRadii.GetGenerationRadiusFromGrid(Grid);
+		return Multiplier * GenerationRadii.GetGenerationRadiusFromGrid(Grid);
 	}
 
 	const UPCGGraph* Graph = GetGraph();
 	if (ensure(Graph))
 	{
-		return Graph->GetGridGenerationRadiusFromGrid(Grid);
+		return Multiplier * Graph->GetGridGenerationRadiusFromGrid(Grid);
 	}
 
 	return 0;
@@ -1141,15 +1336,17 @@ double UPCGComponent::GetGenerationRadiusFromGrid(EPCGHiGenGrid Grid) const
 
 double UPCGComponent::GetCleanupRadiusFromGrid(EPCGHiGenGrid Grid) const
 {
+	const double Multiplier = FMath::Max(PCGComponent::CVarRuntimeGenerationRadiusMultiplier.GetValueOnAnyThread(), 0.0f);
+
 	if (bOverrideGenerationRadii)
 	{
-		return GenerationRadii.GetCleanupRadiusFromGrid(Grid);
+		return Multiplier * GenerationRadii.GetCleanupRadiusFromGrid(Grid);
 	}
 
 	const UPCGGraph* Graph = GetGraph();
 	if (ensure(Graph))
 	{
-		return Graph->GetGridCleanupRadiusFromGrid(Grid);
+		return Multiplier * Graph->GetGridCleanupRadiusFromGrid(Grid);
 	}
 
 	return 0;
@@ -1171,11 +1368,16 @@ bool UPCGComponent::MoveResourcesToNewActor(AActor* InNewActor, bool bCreateChil
 	}
 
 	check(InNewActor);
-	AActor* NewActor = InNewActor;
-
+	AActor* ParentActor = InNewActor;
+	AActor* CreatedChildActor = nullptr;
+	
 	bool bHasMovedResources = false;
 
 	Modify(!IsInPreviewMode());
+
+#if WITH_EDITOR
+	FName FolderPath;
+#endif
 
 	if (bCreateChild)
 	{
@@ -1185,29 +1387,53 @@ bool UPCGComponent::MoveResourcesToNewActor(AActor* InNewActor, bool bCreateChil
 		ActorSpawnParams.NameMode = FActorSpawnParameters::ESpawnActorNameMode::Requested;
 		ActorSpawnParams.OverrideLevel = Owner->GetLevel();
 
-		UPCGActorHelpers::FSpawnDefaultActorParams SpawnDefaultActorParams(GetWorld(), NewActor->GetClass(), Owner->GetTransform(), ActorSpawnParams);
+		UPCGActorHelpers::FSpawnDefaultActorParams SpawnDefaultActorParams(GetWorld(), ParentActor->GetClass(), Owner->GetTransform(), ActorSpawnParams);
 
 #if WITH_EDITOR
 		SpawnDefaultActorParams.DataLayerInstances = Owner->GetDataLayerInstances();
+		SpawnDefaultActorParams.HLODLayer = Owner->GetHLODLayer();
 #endif
 
-		NewActor = UPCGActorHelpers::SpawnDefaultActor(SpawnDefaultActorParams);
+		CreatedChildActor = UPCGActorHelpers::SpawnDefaultActor(SpawnDefaultActorParams);
 #if WITH_EDITOR
-		FActorLabelUtilities::SetActorLabelUnique(NewActor, DefaultName);
+		FActorLabelUtilities::SetActorLabelUnique(CreatedChildActor, DefaultName);
+
+		if (InNewActor->GetFolderPath() != NAME_None)
+		{
+			FolderPath = FName(*(InNewActor->GetFolderPath().ToString() / InNewActor->GetActorLabel()));
+		}
+		else
+		{
+			FolderPath = FName(*InNewActor->GetActorLabel());
+		}
 #endif
-		NewActor->AttachToActor(InNewActor, FAttachmentTransformRules::KeepWorldTransform);
-		check(NewActor);
 	}
 
+#if WITH_EDITOR
 	// Trying to move all resources for now. Perhaps in the future we won't want that.
+	TSet<TSoftObjectPtr<AActor>> MovedActors;
+
+	// Do not rely on CVar to load actors when Clearing PCG Link
+	PCGComponent::FPCGManagedActorLoadingScope Scope(/*bInShouldLoadActors=*/true);
+#endif
 	{
-		FScopeLock ResourcesLock(&GeneratedResourcesLock);
+		UE::TScopeLock ResourcesLock(GeneratedResourcesLock);
 		check(!GeneratedResourcesInaccessible);
+#if WITH_EDITOR
+		Scope.AddResources(this, GeneratedResources);
+#endif
 		for (TObjectPtr<UPCGManagedResource>& GeneratedResource : GeneratedResources)
 		{
 			if (GeneratedResource)
 			{
-				GeneratedResource->MoveResourceToNewActor(NewActor, Owner);
+#if WITH_EDITOR
+				if (UPCGManagedActors* ManagedActors = Cast<UPCGManagedActors>(GeneratedResource))
+				{
+					MovedActors.Append(ManagedActors->GetConstGeneratedActors());
+				}
+#endif
+				AActor* MoveToActor = CreatedChildActor ? CreatedChildActor : ParentActor;
+				GeneratedResource->MoveResourceToNewActor(MoveToActor, Owner);
 				TSet<TSoftObjectPtr<AActor>> Dummy;
 				GeneratedResource->ReleaseIfUnused(Dummy);
 				bHasMovedResources = true;
@@ -1221,11 +1447,54 @@ bool UPCGComponent::MoveResourcesToNewActor(AActor* InNewActor, bool bCreateChil
 		GeneratedResources.Empty();
 	}
 
-	if (!bHasMovedResources && bCreateChild)
+	if (CreatedChildActor)
 	{
-		// There was no resource moved, delete the newly spawned actor.
-		GetWorld()->DestroyActor(NewActor);
-		return false;
+		// No resources moved destroy stamp actor
+		if (!bHasMovedResources)
+		{
+			GetWorld()->DestroyActor(CreatedChildActor);
+			return false;
+		}
+
+		USceneComponent* RootComponent = CreatedChildActor->GetRootComponent();
+		check(RootComponent);
+
+		TArray<AActor*> AttachedActors;
+		CreatedChildActor->GetAttachedActors(AttachedActors);
+
+		// Set Folder Path if actor is not going to be deleted or if we have moved actors
+		const bool bDestroyActor = RootComponent->GetNumChildrenComponents() == 0 && AttachedActors.IsEmpty();
+
+#if WITH_EDITOR
+		const bool bSetFolderPath = !MovedActors.IsEmpty() || !bDestroyActor;
+		if (bSetFolderPath)
+		{
+			CreatedChildActor->SetFolderPath(FolderPath);
+		}
+
+		// Move Generated Actors
+		if (!MovedActors.IsEmpty())
+		{
+			FString OutGeneratedFolderStr;
+			PCGHelpers::GetGeneratedActorsFolderPath(CreatedChildActor, OutGeneratedFolderStr);
+			FName GeneratedFolder(*OutGeneratedFolderStr);
+
+			for (const TSoftObjectPtr<AActor>& MovedActorPtr : MovedActors)
+			{
+				if (AActor* MovedActor = MovedActorPtr.Get())
+				{
+					MovedActor->SetFolderPath(GeneratedFolder);
+				}
+			}
+		}
+#endif
+
+		// No moved components destroy stamp actor
+		if (bDestroyActor)
+		{
+			GetWorld()->DestroyActor(CreatedChildActor);
+			return false;
+		}
 	}
 
 	return bHasMovedResources;
@@ -1250,52 +1519,45 @@ void UPCGComponent::CleanupLocalImmediate(bool bRemoveComponents, bool bCleanupL
 	// Cancels generation of this component if there is an ongoing generation in progress.
 	CancelGeneration();
 
-	TSet<TSoftObjectPtr<AActor>> ActorsToDelete;
-
-	if (!bRemoveComponents && UPCGManagedResource::DebugForcePurgeAllResourcesOnGenerate())
 	{
-		bRemoveComponents = true;
-	}
+		TSet<TSoftObjectPtr<AActor>> ActorsToDelete;
+		PCGComponent::FPCGManagedActorLoadingScope Scope;
 
-	{
-		FScopeLock ResourcesLock(&GeneratedResourcesLock);
-		check(!GeneratedResourcesInaccessible);
-		for (int32 ResourceIndex = GeneratedResources.Num() - 1; ResourceIndex >= 0; --ResourceIndex)
+		if (!bRemoveComponents && UPCGManagedResource::DebugForcePurgeAllResourcesOnGenerate())
 		{
-			// Note: resources can be null here in some loading + bp object cases
-			UPCGManagedResource* Resource = GeneratedResources[ResourceIndex];
+			bRemoveComponents = true;
+		}
 
-			PCGGeneratedResourcesLogging::LogCleanupLocalImmediateResource(this, Resource);
-
-			if (!Resource || Resource->Release(bRemoveComponents, ActorsToDelete))
+		{
+			UE::TScopeLock ResourcesLock(GeneratedResourcesLock);
+			check(!GeneratedResourcesInaccessible);
+			Scope.AddResources(this, GeneratedResources);
+			for (int32 ResourceIndex = GeneratedResources.Num() - 1; ResourceIndex >= 0; --ResourceIndex)
 			{
-				if (Resource)
+				// Note: resources can be null here in some loading + bp object cases
+				UPCGManagedResource* Resource = GeneratedResources[ResourceIndex];
+
+				PCGGeneratedResourcesLogging::LogCleanupLocalImmediateResource(this, Resource);
+
+				if (!Resource || Resource->Release(bRemoveComponents, ActorsToDelete))
 				{
 #if WITH_EDITOR
-					if (Resource->IsMarkedTransientOnLoad())
+					if (Resource && !Resource->IsMarkedTransientOnLoad())
 					{
-						LoadedPreviewResources.Add(Resource);
-					}
-					else
-					{
-						Resource->Rename(nullptr, nullptr, REN_DoNotDirty | REN_DontCreateRedirectors | REN_NonTransactional);
+						Resource->Rename(nullptr, GetTransientPackage(), REN_DoNotDirty | REN_DontCreateRedirectors | REN_NonTransactional);
 					}
 #endif
+
+					GeneratedResources.RemoveAt(ResourceIndex);
 				}
 
-				GeneratedResources.RemoveAtSwap(ResourceIndex);
 			}
 		}
+
+		UPCGActorHelpers::DeleteActors(GetWorld(), ActorsToDelete.Array());
 	}
 
-	UPCGActorHelpers::DeleteActors(GetWorld(), ActorsToDelete.Array());
-
-	// If bRemoveComponents is true, it means we are in a "real" cleanup, not a pre-cleanup before a generate.
-	// So call PostCleanup in this case.
-	if (bRemoveComponents)
-	{
-		PostCleanupGraph();
-	}
+	PostCleanupGraph(bRemoveComponents);
 
 	// If the component is partitioned, we will forward the calls to its local components.
 	if (Subsystem && bCleanupLocalComponents && IsPartitioned())
@@ -1326,21 +1588,36 @@ FPCGTaskId UPCGComponent::CreateCleanupTask(bool bRemoveComponents, const TArray
 
 	if (IsGenerating())
 	{
-		AdditionalDependencies = Dependencies;
+		AdditionalDependencies.Reserve(Dependencies.Num() + 1);
+		AdditionalDependencies.Append(Dependencies);
 		AdditionalDependencies.Add(CurrentGenerationTask);
 		AllDependencies = &AdditionalDependencies;
 	}
 
-	struct CleanupContext
+	struct FCleanupContext : public PCGComponent::FPCGManagedActorLoadingScope
 	{
 		bool bIsFirstIteration = true;
 		int32 ResourceIndex = -1;
 		TSet<TSoftObjectPtr<AActor>> ActorsToDelete;
 	};
 
-	TSharedPtr<CleanupContext> Context = MakeShared<CleanupContext>();
+	TSharedPtr<FCleanupContext> Context = MakeShared<FCleanupContext>();
 	TWeakObjectPtr<UPCGComponent> ThisComponentWeakPtr(this);
 	TWeakObjectPtr<UWorld> WorldPtr(GetWorld());
+
+	auto AbortCleanup = [Context, ThisComponentWeakPtr]()
+	{
+		UPCGComponent* ThisComponent = ThisComponentWeakPtr.Get();
+		// If the component is not valid anymore, just early out
+		if (!IsValid(ThisComponent))
+		{
+			return true;
+		}
+
+		UE::TScopeLock ResourcesLock(ThisComponent->GeneratedResourcesLock);
+		ThisComponent->GeneratedResourcesInaccessible = false;
+		return true;
+	};
 
 	auto CleanupTask = [Context, ThisComponentWeakPtr, WorldPtr, bRemoveComponents]()
 	{
@@ -1352,7 +1629,7 @@ FPCGTaskId UPCGComponent::CreateCleanupTask(bool bRemoveComponents, const TArray
 				return true;
 			}
 
-			FScopeLock ResourcesLock(&ThisComponent->GeneratedResourcesLock);
+			UE::TScopeLock ResourcesLock(ThisComponent->GeneratedResourcesLock);
 
 			// Safeguard to track illegal modifications of the generated resources array while doing cleanup
 			if (Context->bIsFirstIteration)
@@ -1361,6 +1638,7 @@ FPCGTaskId UPCGComponent::CreateCleanupTask(bool bRemoveComponents, const TArray
 				ThisComponent->GeneratedResourcesInaccessible = true;
 				Context->ResourceIndex = ThisComponent->GeneratedResources.Num() - 1;
 				Context->bIsFirstIteration = false;
+				Context->AddResources(ThisComponent, ThisComponent->GeneratedResources);
 			}
 
 			// Going backward
@@ -1377,19 +1655,12 @@ FPCGTaskId UPCGComponent::CreateCleanupTask(bool bRemoveComponents, const TArray
 
 				if (!Resource || Resource->Release(bRemoveComponents, Context->ActorsToDelete))
 				{
-					if (Resource)
-					{
 #if WITH_EDITOR
-						if (Resource->IsMarkedTransientOnLoad())
-						{
-							ThisComponent->LoadedPreviewResources.Add(Resource);
-						}
-						else
-						{
-							Resource->Rename(nullptr, nullptr, REN_DoNotDirty | REN_DontCreateRedirectors | REN_NonTransactional);
-						}
-#endif
+					if (Resource && !Resource->IsMarkedTransientOnLoad())
+					{
+						Resource->Rename(nullptr, GetTransientPackage(), REN_DoNotDirty | REN_DontCreateRedirectors | REN_NonTransactional);
 					}
+#endif
 
 					ThisComponent->GeneratedResources.RemoveAtSwap(Context->ResourceIndex);
 				}
@@ -1488,7 +1759,7 @@ FPCGTaskId UPCGComponent::CreateCleanupTask(bool bRemoveComponents, const TArray
 		return true;
 	};
 
-	return GetSubsystem()->ScheduleGeneric(CleanupTask, this, *AllDependencies);
+	return GetSubsystem()->ScheduleGeneric(CleanupTask, AbortCleanup, this, *AllDependencies);
 }
 
 void UPCGComponent::CleanupUnusedManagedResources()
@@ -1498,7 +1769,7 @@ void UPCGComponent::CleanupUnusedManagedResources()
 	TSet<TSoftObjectPtr<AActor>> ActorsToDelete;
 
 	{
-		FScopeLock ResourcesLock(&GeneratedResourcesLock);
+		UE::TScopeLock ResourcesLock(GeneratedResourcesLock);
 		check(!GeneratedResourcesInaccessible);
 		for (int32 ResourceIndex = GeneratedResources.Num() - 1; ResourceIndex >= 0; --ResourceIndex)
 		{
@@ -1513,20 +1784,12 @@ void UPCGComponent::CleanupUnusedManagedResources()
 
 			if (!Resource || Resource->ReleaseIfUnused(ActorsToDelete))
 			{
-				if (Resource)
-				{
 #if WITH_EDITOR
-					if (Resource->IsMarkedTransientOnLoad())
-					{
-						LoadedPreviewResources.Add(Resource);
-					}
-					else
-					{
-						Resource->Rename(nullptr, nullptr, REN_DoNotDirty | REN_DontCreateRedirectors | REN_NonTransactional);
-					}
-#endif
+				if (Resource && !Resource->IsMarkedTransientOnLoad())
+				{
+					Resource->Rename(nullptr, GetTransientPackage(), REN_DoNotDirty | REN_DontCreateRedirectors | REN_NonTransactional);
 				}
-
+#endif
 				GeneratedResources.RemoveAtSwap(ResourceIndex);
 			}
 		}
@@ -1535,6 +1798,21 @@ void UPCGComponent::CleanupUnusedManagedResources()
 	UPCGActorHelpers::DeleteActors(GetWorld(), ActorsToDelete.Array());
 
 	PCGGeneratedResourcesLogging::LogCleanupUnusedManagedResourcesFinished(this, GeneratedResources);
+}
+
+void UPCGComponent::ClearGraphGeneratedOutput()
+{
+	GeneratedGraphOutput.ClearUsage(EPCGDataUsage::ComponentOutputData);
+
+	for (FPCGTaggedData& GeneratedData : GeneratedGraphOutput.TaggedData)
+	{
+		if (GeneratedData.Data && GeneratedData.Data->GetOuter() == this)
+		{
+			const_cast<UPCGData*>(GeneratedData.Data.Get())->Rename(nullptr, GetTransientPackage(), REN_DoNotDirty | REN_DontCreateRedirectors | REN_NonTransactional);
+		}
+	}
+
+	GeneratedGraphOutput.Reset();
 }
 
 void UPCGComponent::BeginPlay()
@@ -1571,6 +1849,9 @@ void UPCGComponent::BeginPlay()
 
 void UPCGComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	// General comment: we shouldn't usually be cleaning up resources in the EndPlay call.
+	// There might be an exception currently with unregistering of Local components (UE-215065) which needs fixing.
+	
 	// Always try to unregister itself, if it doesn't exist, it will early out. 
 	// Just making sure that we don't left some resources registered while dead.
 	if (UPCGSubsystem* Subsystem = GetSubsystem())
@@ -1592,15 +1873,77 @@ void UPCGComponent::OnUnregister()
 			Subsystem->CancelGeneration(this);
 		}
 
-		Subsystem->OnPCGComponentUnregistered.Broadcast(IsValid(this) ? this : nullptr);
+		Subsystem->OnPCGComponentUnregistered.Broadcast(IsValidChecked(this) ? this : nullptr);
+	}
+
+	// We shouldn't cleanup resources in OnUnregister in most cases.
+	// This specific case is to handle World Partition unloading of actors where our actor might have a PCG Component which generated some Preview Resources.
+	// In this case we do want to release those resources and the actors they might hold on to. If we don't those actors become orphaned and we might end up with duplicates when reloading the component.
+	if (PCGComponent::CVarDeletePreviewResourcesWhenUnloading.GetValueOnAnyThread() &&
+		CurrentEditingMode == EPCGEditorDirtyMode::Preview && // We have preview resources
+		UE::GetIsEditorLoadingPackage() && // We are loading (we don't want to release resources if we are getting unregistered outside of a loading scope)
+		(!IsCreatedByConstructionScript() || !GIsReconstructingBlueprintInstances) && // But not inside a construction script
+		(GetWorld() && GetWorld()->IsPartitionedWorld())) // and in a Partitioned World because if not the preview resources will get unloaded with us (no partial unloading of levels)
+	{
+		TSet<TSoftObjectPtr<AActor>> ActorsToDelete;
+		for (UPCGManagedResource* ManagedResource : GeneratedResources)
+		{
+			// Make sure resource is indeed a transient/preview resource
+			if (ManagedResource &&
+				!ManagedResource->IsMarkedTransientOnLoad() &&
+				!LoadedPreviewResources.Contains(ManagedResource))
+			{
+				ManagedResource->Release(/*bHardRelease=*/true, ActorsToDelete);
+			}
+		}
+
+		if (!ActorsToDelete.IsEmpty())
+		{
+			// Dispatch delete of actors to next tick
+			::ExecuteOnGameThread(UE_SOURCE_LOCATION, [WeakWorld = TWeakObjectPtr<UWorld>(GetWorld()), InActorsToDelete = MoveTemp(ActorsToDelete)]()
+				{
+					if (UWorld* World = WeakWorld.Get())
+					{
+						UPCGActorHelpers::DeleteActors(World, InActorsToDelete.Array());
+					}
+				});
+		}
 	}
 #endif // WITH_EDITOR
 
 	Super::OnUnregister();
 }
 
+void UPCGComponent::MarkSubObjectsAsGarbage()
+{
+	// First move out the generated output
+	ClearGraphGeneratedOutput();
+
+	auto ModifyAndMarkForGarbage = [](UObject* SubObject)
+	{
+		if (!SubObject)
+		{
+			return;
+		}
+
+#if WITH_EDITOR
+		// Modify object for Undo/Redo support
+		if (GEditor)
+		{
+			// We don't have the info here to know if we should dirty or not but we can rely on the fact that this component will have been modified prior to its OnComponentDestroyed call
+			SubObject->Modify(/*bAlwaysMarkDirty=*/false);
+		}
+#endif
+		SubObject->MarkAsGarbage();
+	};
+
+	// Make sure all outered objects of this component are marked as garbage so that references from those objects to our owner actor do not get reported
+	ForEachObjectWithOuter(this, ModifyAndMarkForGarbage, true);
+}
+
 void UPCGComponent::OnComponentDestroyed(bool bDestroyingHierarchy)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGComponent::OnComponentDestroyed);
 #if WITH_EDITOR
 	// BeginDestroy is not called immediately when a component is destroyed. Therefore callbacks are not cleaned
 	// until GC is ran, and can stack up with BP reconstruction scripts. Force the removal of callbacks here. If the component
@@ -1620,6 +1963,14 @@ void UPCGComponent::OnComponentDestroyed(bool bDestroyingHierarchy)
 	}
 
 #if WITH_EDITOR
+	// Only do this in Editor as it hasn't proven to cause issues at runtime and the call can be costly:
+	// If Component is getting destroyed and it is not a BP constructed component or we are not currently reconstructing the BP
+	// We need to mark subobjects (GeneratedOutputData, ManagedResources) for Garbage so that they aren't found by reference checking code paths
+	if (!IsCreatedByConstructionScript() || !GIsReconstructingBlueprintInstances)
+	{
+		MarkSubObjectsAsGarbage();
+	}
+
 	// Don't do the unregister in OnUnregister, because we have flows where the component gets Unregistered/Registered without getting destroyed.
 	if (UPCGSubsystem* Subsystem = GetSubsystem())
 	{
@@ -1638,12 +1989,23 @@ void UPCGComponent::OnComponentDestroyed(bool bDestroyingHierarchy)
 	Super::OnComponentDestroyed(bDestroyingHierarchy);
 }
 
+#if WITH_EDITOR
+void UPCGComponent::AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector)
+{
+	UPCGComponent* This = CastChecked<UPCGComponent>(InThis);
+
+	This->ExecutionInspection.AddReferencedObjects(Collector);
+
+	Super::AddReferencedObjects(This, Collector);
+}
+#endif // WITH_EDITOR
+
 void UPCGComponent::Serialize(FArchive& Ar)
 {
 #if WITH_EDITOR
 	TArray<TObjectPtr<UPCGManagedResource>> GeneratedResourcesCopy;
 
-	if (Ar.IsSaving() && CurrentEditingMode == EPCGEditorDirtyMode::Preview)
+	if (!Ar.IsLoading() && CurrentEditingMode == EPCGEditorDirtyMode::Preview)
 	{
 		GeneratedResourcesCopy = GeneratedResources;
 		GeneratedResources = LoadedPreviewResources;
@@ -1683,7 +2045,7 @@ void UPCGComponent::Serialize(FArchive& Ar)
 
 
 #if WITH_EDITOR
-	if (Ar.IsSaving() && CurrentEditingMode == EPCGEditorDirtyMode::Preview)
+	if (!Ar.IsLoading() && CurrentEditingMode == EPCGEditorDirtyMode::Preview)
 	{
 		GeneratedResources = GeneratedResourcesCopy;
 	}
@@ -1695,6 +2057,9 @@ void UPCGComponent::PostLoad()
 	Super::PostLoad();
 
 #if WITH_EDITOR
+	// Debug resources are transient and will generate null entries on save, clean them up here
+	GeneratedResources.Remove(nullptr);
+
 	// Force dirty to be false on load. We should never refresh on load.
 	bDirtyGenerated = false;
 
@@ -1702,15 +2067,13 @@ void UPCGComponent::PostLoad()
 	if (!GetGraph())
 	{
 		bGenerated = false;
-	}
-
-	// If we have both default value (bIsComponentPartitioned = false and bIsPartitioned = true)
-	// we will follow the value of bIsPartitioned.
-	// bIsPartitioned will be set to false to new objects
-	if (!bIsComponentPartitioned && bIsPartitioned)
+	} // We can never be generated if we are a CDO
+	else if (IsTemplate())
 	{
-		bIsComponentPartitioned = bIsPartitioned;
-		bIsPartitioned = false;
+		// It is possible to create a Blueprint from an Actor containing a generated PCG Component.
+		// Eventually this shouldn't be possible but for data that has already been saved, we fix it up here.
+		bGenerated = false;
+		GeneratedGraphOutput.Reset();
 	}
 
 	// Components marked as partitioned in non-WP worlds from BEFORE partitioning was supported in non-WP worlds can leak resources. To fix this, we can just unset 'bIsComponentPartitioned'.
@@ -1745,7 +2108,7 @@ void UPCGComponent::PostLoad()
 		if (GeneratedActors_DEPRECATED.Num() > 0)
 		{
 			UPCGManagedActors* ManagedActors = NewObject<UPCGManagedActors>(this);
-			ManagedActors->GeneratedActors = GeneratedActors_DEPRECATED;
+			ManagedActors->GetMutableGeneratedActors() = GeneratedActors_DEPRECATED.Array();
 			GeneratedResources.Add(ManagedActors);
 			GeneratedActors_DEPRECATED.Reset();
 		}
@@ -1812,13 +2175,18 @@ void UPCGComponent::SetupCallbacksOnCreation()
 bool UPCGComponent::CanEditChange(const FProperty* InProperty) const
 {
 	// Can't change anything if the component is local
-	return !bIsComponentLocal;
+	return !bIsComponentLocal && Super::CanEditChange(InProperty);
 }
 #endif
 
 void UPCGComponent::BeginDestroy()
 {
+	GeneratedGraphOutput.Reset();
+	PerPinGeneratedOutput.Reset();
+
 #if WITH_EDITOR
+	// BeginDestroy will end up calling OnComponentDestroyed and in this specific case we don't want to rename our Outputs to transient package.
+	// Known case where GeneratedGraphOutput can be non empty here is the editor exit purge.
 	if (GraphInstance)
 	{
 		GraphInstance->OnGraphChangedDelegate.RemoveAll(this);
@@ -1846,14 +2214,6 @@ void UPCGComponent::PostInitProperties()
 	GraphInstance->OnGraphChangedDelegate.AddUObject(this, &UPCGComponent::OnGraphChanged);
 #endif // WITH_EDITOR
 
-#if WITH_EDITOR
-	// Force bIsPartitioned at false for new objects
-	if (PCGHelpers::IsNewObjectAndNotDefault(this, /*bCheckHierarchy=*/true))
-	{
-		bIsPartitioned = false;
-	}
-#endif // WITH_EDITOR
-
 	Super::PostInitProperties();
 }
 
@@ -1875,12 +2235,8 @@ void UPCGComponent::OnRegister()
 	{
 		if (UWorld* World = GetWorld())
 		{
-			// We won't be able to spawn any actors if we are currently running a construction script.
-			if (!World->bIsRunningConstructionScript)
-			{
-				ensure(!bGenerated || LastGeneratedBounds.IsValid);
-				GetSubsystem()->RegisterOrUpdatePCGComponent(this, bGenerated);
-			}
+			ensure(!bGenerated || LastGeneratedBounds.IsValid);
+			GetSubsystem()->RegisterOrUpdatePCGComponent(this, bGenerated);
 		}
 	}
 #endif //WITH_EDITOR
@@ -1904,7 +2260,9 @@ void UPCGComponent::RefreshAfterGraphChanged(UPCGGraphInterface* InGraph, EPCGCh
 		return;
 	}
 
-	if (ChangeType == EPCGChangeType::Cosmetic || ChangeType == EPCGChangeType::None)
+	if (ChangeType == EPCGChangeType::Cosmetic ||
+		ChangeType == EPCGChangeType::GraphCustomization ||
+		ChangeType == EPCGChangeType::None)
 	{
 		// If it is a cosmetic change (or no change), nothing to do
 		return;
@@ -1942,7 +2300,7 @@ void UPCGComponent::RefreshAfterGraphChanged(UPCGGraphInterface* InGraph, EPCGCh
 			CleanupLocal(/*bRemoveComponents=*/true);
 		}
 
-		ClearInspectionData();
+		ExecutionState.GetInspection().ClearInspectionData();
 
 		return;
 	}
@@ -2010,7 +2368,7 @@ void UPCGComponent::PreEditChange(FProperty* PropertyAboutToChange)
 
 void UPCGComponent::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
-	if (!PropertyChangedEvent.Property || !IsValid(this))
+	if (!PropertyChangedEvent.Property || !IsValidChecked(this))
 	{
 		Super::PostEditChangeProperty(PropertyChangedEvent);
 		return;
@@ -2037,7 +2395,7 @@ void UPCGComponent::PostEditChangeProperty(FPropertyChangedEvent& PropertyChange
 	Super::PostEditChangeProperty(PropertyChangedEvent);
 
 	// BP actors will early out here as construction script will have created a new component.
-	if (!IsValid(this))
+	if (!IsValidChecked(this))
 	{
 		return;
 	}
@@ -2120,12 +2478,12 @@ void UPCGComponent::PostEditChangeProperty(FPropertyChangedEvent& PropertyChange
 	} 
 	else if (PropName == GET_MEMBER_NAME_CHECKED(UPCGComponent, GenerationTrigger))
 	{
+		// Implementation detail - if we get rid of the scheduling policy here, we'll trigger an editor error, so just create the policy if needed
 		if (!SchedulingPolicy)
 		{
 			RefreshSchedulingPolicy();
 		}
-
-		if (SchedulingPolicy)
+		else
 		{
 			// We should only display scheduling policy parameters when in runtime generation mode.
 			SchedulingPolicy->SetShouldDisplayProperties(IsManagedByRuntimeGenSystem());
@@ -2361,226 +2719,89 @@ void UPCGComponent::ResetLastGeneratedBounds()
 	LastGeneratedBounds = FBox(EForceInit::ForceInit);
 }
 
+// UE_DEPRECATED(5.6)
 bool UPCGComponent::IsInspecting() const
 {
-	return InspectionCounter > 0;
+	return ExecutionInspection.IsInspecting();
 }
 
+// UE_DEPRECATED(5.6)
 void UPCGComponent::EnableInspection()
 {
-	if (!ensure(InspectionCounter >= 0))
-	{
-		InspectionCounter = 0;
-	}
-	
-	InspectionCounter++;
+	ExecutionInspection.EnableInspection();
 }
 
+// UE_DEPRECATED(5.6)
 void UPCGComponent::DisableInspection()
 {
-	if (ensure(InspectionCounter > 0))
-	{
-		InspectionCounter--;
-	}
-	
-	if (InspectionCounter == 0)
-	{
-		ClearInspectionData(/*bClearPerNodeExecutionData=*/false);
-	}
+	ExecutionInspection.DisableInspection();
 };
 
+// UE_DEPRECATED(5.6)
 void UPCGComponent::NotifyNodeExecuted(const UPCGNode* InNode, const FPCGStack* InStack, const PCGUtils::FCallTime* InTimer, bool bNodeUsedCache)
 {
-	if (!ensure(InStack && InNode))
-	{
-		return;
-	}
-
-	// Reset timer information if taken from cache to provide good info in the profiling window
-	PCGUtils::FCallTime Timer;
-	if (InTimer && !bNodeUsedCache)
-	{
-		Timer = *InTimer;
-	}
-
-	FWriteScopeLock Lock(NodeToStacksInWhichNodeExecutedLock);
-	NodeToStacksInWhichNodeExecuted.FindOrAdd(InNode).Add(UPCGComponent::NodeExecutedNotificationData(*InStack, MoveTemp(Timer)));
+	ExecutionInspection.NotifyNodeExecuted(InNode, InStack, InTimer, bNodeUsedCache);
 }
 
+// UE_DEPRECATED(5.6)
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 TMap<TObjectKey<const UPCGNode>, TSet<UPCGComponent::NodeExecutedNotificationData>> UPCGComponent::GetExecutedNodeStacks() const
 {
-	FReadScopeLock Lock(NodeToStacksInWhichNodeExecutedLock);
-	return NodeToStacksInWhichNodeExecuted;
-}
+	TMap<TObjectKey<const UPCGNode>, TSet<FPCGGraphExecutionInspection::FNodeExecutedNotificationData>> ExecutedNodeStacks = ExecutionInspection.GetExecutedNodeStacks();
+	TMap<TObjectKey<const UPCGNode>, TSet<UPCGComponent::NodeExecutedNotificationData>> DeprecatedExecutedNodeStacks;
+	for(auto& Pair : ExecutedNodeStacks)
+	{
+		TSet<UPCGComponent::NodeExecutedNotificationData>& DeprecatedNotifications = DeprecatedExecutedNodeStacks.Add(Pair.Key);
+		Algo::Transform(Pair.Value, DeprecatedNotifications, [](const FPCGGraphExecutionInspection::FNodeExecutedNotificationData& Notification)
+		{
+			return UPCGComponent::NodeExecutedNotificationData(Notification.Stack, Notification.Timer);
+		});
+	}
 
+	return DeprecatedExecutedNodeStacks;
+}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+// UE_DEPRECATED(5.6)
 uint64 UPCGComponent::GetNodeInactivePinMask(const UPCGNode* InNode, const FPCGStack& Stack) const
 {
-	FReadScopeLock Lock(NodeToStackToInactivePinMaskLock);
-
-	if (const TMap<const FPCGStack, uint64>* StackToMask = NodeToStackToInactivePinMask.Find(InNode))
-	{
-		if (const uint64* Mask = StackToMask->Find(Stack))
-		{
-			return *Mask;
-		}
-	}
-
-	return 0;
+	return ExecutionInspection.GetNodeInactivePinMask(InNode, Stack);
 }
 
+// UE_DEPRECATED(5.6)
 void UPCGComponent::NotifyNodeDynamicInactivePins(const UPCGNode* InNode, const FPCGStack* InStack, uint64 InactivePinBitmask) const
 {
-	if (!ensure(InStack && InNode))
-	{
-		return;
-	}
-
-	FWriteScopeLock Lock(NodeToStackToInactivePinMaskLock);
-	TMap<const FPCGStack, uint64>& StackToInactivePinMask = NodeToStackToInactivePinMask.FindOrAdd(InNode);
-	StackToInactivePinMask.FindOrAdd(*InStack) = InactivePinBitmask;
+	ExecutionInspection.NotifyNodeDynamicInactivePins(InNode, InStack, InactivePinBitmask);
 }
 
+// UE_DEPRECATED(5.6)
 bool UPCGComponent::WasNodeExecuted(const UPCGNode* InNode, const FPCGStack& Stack) const
 {
-	FReadScopeLock Lock(NodeToStacksInWhichNodeExecutedLock);
-	const TSet<UPCGComponent::NodeExecutedNotificationData>* FoundNotifications = NodeToStacksInWhichNodeExecuted.Find(InNode);
-
-	// Since the operator== & hash functions don't rely on the timer, we can just build a stub from the stack.
-	UPCGComponent::NodeExecutedNotificationData NotificationStub(Stack, PCGUtils::FCallTime());
-	return FoundNotifications && FoundNotifications->Contains(NotificationStub);
+	return ExecutionInspection.WasNodeExecuted(InNode, Stack);
 }
 
+// UE_DEPRECATED(5.6)
 void UPCGComponent::StoreInspectionData(const FPCGStack* InStack, const UPCGNode* InNode, const PCGUtils::FCallTime* InTimer, const FPCGDataCollection& InInputData, const FPCGDataCollection& InOutputData, bool bUsedCache)
 {
-	if (!InNode || !ensure(InStack))
-	{
-		return;
-	}
-
-	// Notify component that this task executed. Useful for editor visualization.
-	NotifyNodeExecuted(InNode, InStack, InTimer, bUsedCache);
-
-	if (!InOutputData.TaggedData.IsEmpty())
-	{
-		FWriteScopeLock Lock(NodeToStacksThatProducedDataLock);
-
-		NodeToStacksThatProducedData.FindOrAdd(InNode).Add(*InStack);
-	}
-	else
-	{
-		FWriteScopeLock Lock(NodeToStacksThatProducedDataLock);
-
-		if (TSet<FPCGStack>* Stacks = NodeToStacksThatProducedData.Find(InNode))
-		{
-			Stacks->Remove(*InStack);
-		}
-	}
-
-	if (IsInspecting())
-	{
-		auto StorePinInspectionDataFromNode = [](const FPCGStack* InStack, const TArray<TObjectPtr<UPCGPin>>& InPins, const FPCGDataCollection& InData, TMap<FPCGStack, FPCGDataCollection>& InOutInspectionCache)
-		{
-			for (const UPCGPin* Pin : InPins)
-			{
-				FPCGStack Stack = *InStack;
-
-				// Append the Node and Pin to the current Stack to uniquely identify each DataCollection
-				TArray<FPCGStackFrame>& StackFrames = Stack.GetStackFramesMutable();
-				StackFrames.Emplace(Pin);
-
-				FPCGDataCollection PinDataCollection;
-				InData.GetInputsAndCrcsByPin(Pin->Properties.Label, PinDataCollection.TaggedData, PinDataCollection.DataCrcs);
-
-				// Implementation note: since static subgraphs actually are visited twice and the second time the input doesn't match the input pins, we don't clear the data.
-				if (!PinDataCollection.TaggedData.IsEmpty())
-				{
-					if (FPCGDataCollection* CollectionInCache = InOutInspectionCache.Find(Stack))
-					{
-						CollectionInCache->TaggedData.Append(PinDataCollection.TaggedData);
-					}
-					else
-					{
-						InOutInspectionCache.Add(Stack, PinDataCollection);
-					}
-				}
-			}
-		};
-
-		auto StorePinInspectionData = [InStack, InNode, &StorePinInspectionDataFromNode](const TArray<TObjectPtr<UPCGPin>>& InPins, const FPCGDataCollection& InData, TMap<FPCGStack, FPCGDataCollection>& InOutInspectionCache)
-		{
-			FPCGStack Stack = *InStack;
-
-			// Append the Node (here) and Pin (in call) to the current Stack to uniquely identify each DataCollection
-			TArray<FPCGStackFrame>& StackFrames = Stack.GetStackFramesMutable();
-			StackFrames.Reserve(StackFrames.Num() + 2);
-			StackFrames.Emplace(InNode);
-
-			StorePinInspectionDataFromNode(&Stack, InPins, InData, InOutInspectionCache);
-		};
-
-		FWriteScopeLock Lock(InspectionCacheLock);
-
-		// Special case: if we have a static (embedded) subgraph, then the actual data inputs (not params) of the subgraph will be on the input node.
-		// Considering we don't allow inspection on input pins of the input node, then we can move that data up the chain.
-		if (InNode->GetSettings()->IsA<UPCGGraphInputOutputSettings>() && InStack->GetStackFrames().Num() > 2)
-		{
-			// We're expecting the last frame to be the graph
-			// Then, if the graph was statically dispatched, it will be the subgraph node.
-			// In the case of a dynamic subgraph or loop, it will be the loop index instead.
-			FPCGStack StackToSubgraphNode = *InStack;
-			TArray<FPCGStackFrame>& StackFrames = StackToSubgraphNode.GetStackFramesMutable();
-			StackFrames.Pop();
-
-			if (StackFrames.Last().Object.IsValid() && StackFrames.Last().Object->IsA<UPCGSubgraphNode>())
-			{
-				StorePinInspectionDataFromNode(&StackToSubgraphNode, Cast<const UPCGSubgraphNode>(StackFrames.Last().Object.Get())->GetInputPins(), InInputData, InspectionCache);
-			}
-		}
-
-		StorePinInspectionData(InNode->GetInputPins(), InInputData, InspectionCache);
-		StorePinInspectionData(InNode->GetOutputPins(), InOutputData, InspectionCache);
-	}
+	ExecutionInspection.StoreInspectionData(InStack, InNode, InTimer, InInputData, InOutputData, bUsedCache);
 }
 
+// UE_DEPRECATED(5.6)
 const FPCGDataCollection* UPCGComponent::GetInspectionData(const FPCGStack& InStack) const
 {
-	FReadScopeLock Lock(InspectionCacheLock);
-	return InspectionCache.Find(InStack);
+	return ExecutionInspection.GetInspectionData(InStack);
 }
 
+// UE_DEPRECATED(5.6)
 void UPCGComponent::ClearInspectionData(bool bClearPerNodeExecutionData)
 {
-	{
-		FWriteScopeLock Lock(InspectionCacheLock);
-		InspectionCache.Reset();
-	}
-
-	if (bClearPerNodeExecutionData)
-	{
-		{
-			FWriteScopeLock Lock(NodeToStacksThatProducedDataLock);
-			NodeToStacksThatProducedData.Reset();
-		}
-
-		{
-			FWriteScopeLock Lock(NodeToStacksInWhichNodeExecutedLock);
-			NodeToStacksInWhichNodeExecuted.Reset();
-		}
-
-		{
-			FWriteScopeLock Lock(NodeToStackToInactivePinMaskLock);
-			NodeToStackToInactivePinMask.Reset();
-		}
-	}
+	ExecutionInspection.ClearInspectionData(bClearPerNodeExecutionData);
 }
 
+// UE_DEPRECATED(5.6)
 bool UPCGComponent::HasNodeProducedData(const UPCGNode* InNode, const FPCGStack& Stack) const
 {
-	FReadScopeLock Lock(NodeToStacksThatProducedDataLock);
-
-	const TSet<FPCGStack>* StacksThatProducedData = NodeToStacksThatProducedData.Find(InNode);
-
-	return StacksThatProducedData && StacksThatProducedData->Contains(Stack);
+	return ExecutionInspection.HasNodeProducedData(InNode, Stack);
 }
 
 void UPCGComponent::Refresh(EPCGChangeType ChangeType, bool bCancelExistingRefresh)
@@ -2728,11 +2949,12 @@ bool UPCGComponent::IsObjectTracked(const UObject* InObject, bool& bOutIsCulled)
 		return true;
 	}
 
-	auto CheckMap = [this, &InObject, &bOutIsCulled](const FPCGSelectionKeyToSettingsMap& InMap) -> bool
+	FSoftObjectPath ObjectPath(InObject);
+	auto CheckMap = [this, &InObject, &ObjectPath, &bOutIsCulled](const FPCGSelectionKeyToSettingsMap& InMap) -> bool
 	{
 		for (const auto& It : InMap)
 		{
-			bool bFound = It.Key.IsMatching(InObject, this);
+			bool bFound = It.Key.IsMatching(InObject, ObjectPath, this);
 
 			if (bFound)
 			{
@@ -2948,15 +3170,31 @@ UPCGData* UPCGComponent::GetOriginalActorPCGData() const
 	return Data;
 }
 
-UPCGComponent* UPCGComponent::GetOriginalComponent()
+UPCGComponent* UPCGComponent::GetOriginalComponent() const
+{
+	if (!IsLocalComponent())
+	{
+		return const_cast<UPCGComponent*>(this);
+	}
+
+	const APCGPartitionActor* PartitionActor = Cast<APCGPartitionActor>(GetOwner());
+	return ensure(PartitionActor) ? PartitionActor->GetOriginalComponent(this) : const_cast<UPCGComponent*>(this);
+}
+
+const UPCGComponent* UPCGComponent::GetConstOriginalComponent() const
 {
 	if (!IsLocalComponent())
 	{
 		return this;
 	}
 
-	APCGPartitionActor* PartitionActor = Cast<APCGPartitionActor>(GetOwner());
+	const APCGPartitionActor* PartitionActor = Cast<APCGPartitionActor>(GetOwner());
 	return ensure(PartitionActor) ? PartitionActor->GetOriginalComponent(this) : this;
+}
+
+bool UPCGComponent::DoesGridDependOnWorldStreaming(uint32 InGridSize) const
+{
+	return SchedulingPolicy && SchedulingPolicy->DoesGridDependOnWorldStreaming(InGridSize);
 }
 
 UPCGData* UPCGComponent::CreateActorPCGData() const
@@ -3009,30 +3247,37 @@ FPCGDataCollection UPCGComponent::CreateActorPCGDataCollection(AActor* Actor, co
 
 void UPCGComponent::RefreshSchedulingPolicy()
 {
-	// Only delete it if we are the owner, it's for deprecation where local components had hard ref on original policy.
-	if (IsValid(SchedulingPolicy) && SchedulingPolicy->GetOuter() == this)
+	if (SchedulingPolicy && (!SchedulingPolicyClass || SchedulingPolicy->GetClass() != SchedulingPolicyClass || !IsManagedByRuntimeGenSystem()))
 	{
+		// Only delete it if we are the owner, it's for deprecation where local components had hard ref on original policy.
+		if (IsValid(SchedulingPolicy) && SchedulingPolicy->GetOuter() == this)
+		{
 #if WITH_EDITOR
-        // We are renaming to a new outer on an object that may still be loading. Since we are destroying this object
-        // pass REN_AllowPackageLinkerMismatch to allow the linker to remain on the object so we don't have to force a load 
-        // to complete before the rename 
-		SchedulingPolicy->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_AllowPackageLinkerMismatch);
+			// We are renaming to a new outer on an object that may still be loading. Since we are destroying this object
+			// pass REN_AllowPackageLinkerMismatch to allow the linker to remain on the object so we don't have to force a load 
+			// to complete before the rename 
+			SchedulingPolicy->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_AllowPackageLinkerMismatch);
 #endif
-		SchedulingPolicy->MarkAsGarbage();
+
+			SchedulingPolicy->MarkAsGarbage();
+		}
+
+		SchedulingPolicy = nullptr;
 	}
 
-	SchedulingPolicy = nullptr;
-
 	// We should never create the scheduling policy when not in runtime generation mode.
-	if (SchedulingPolicyClass && IsManagedByRuntimeGenSystem())
+	if (SchedulingPolicyClass && !SchedulingPolicy && IsManagedByRuntimeGenSystem())
 	{
 		const EObjectFlags Flags = GetMaskedFlags(RF_PropagateToSubObjects);
 		SchedulingPolicy = NewObject<UPCGSchedulingPolicyBase>(this, SchedulingPolicyClass, NAME_None, Flags);
+	}
 
 #if WITH_EDITOR
+	if (SchedulingPolicy)
+	{
 		SchedulingPolicy->SetShouldDisplayProperties(IsManagedByRuntimeGenSystem());
-#endif
 	}
+#endif
 }
 
 UPCGData* UPCGComponent::CreatePCGData() const
@@ -3275,7 +3520,7 @@ void UPCGComponent::RegisterDynamicTracking(const UPCGSettings* InSettings, cons
 		return;
 	}
 
-	FScopeLock Lock(&CurrentExecutionDynamicTrackingLock);
+	UE::TScopeLock Lock(CurrentExecutionDynamicTrackingLock);
 	CurrentExecutionDynamicTrackingSettings.Add(InSettings);
 
 	for (const TPair<FPCGSelectionKey, bool>& It : InDynamicKeysAndCulling)
@@ -3290,6 +3535,23 @@ void UPCGComponent::RegisterDynamicTracking(const UPCGSettings* InSettings, cons
 	}
 }
 
+void UPCGComponent::RegisterDynamicTracking(const FPCGSelectionKeyToSettingsMap& InKeysToSettings)
+{
+	if (InKeysToSettings.IsEmpty())
+	{
+		return;
+	}
+
+	UE::TScopeLock Lock(CurrentExecutionDynamicTrackingLock);
+
+	CurrentExecutionDynamicTracking.Append(InKeysToSettings);
+
+	for (const auto& It : InKeysToSettings)
+	{
+		Algo::Transform(It.Value, CurrentExecutionDynamicTrackingSettings, [](const FPCGSettingsAndCulling& SettingsAndCulling) { return SettingsAndCulling.Key.Get();});
+	}
+}
+
 void UPCGComponent::UpdateDynamicTracking()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGComponent::UpdateDynamicTracking);
@@ -3300,31 +3562,46 @@ void UPCGComponent::UpdateDynamicTracking()
 		return;
 	}
 
+	UPCGComponent* OriginalComponent = GetOriginalComponent();
+	if (!OriginalComponent)
+	{
+		return;
+	}
+
+	const bool bIsLocal = IsLocalComponent();
+	const bool bIsRuntime = IsManagedByRuntimeGenSystem();
+
+	if (bIsRuntime && PCGComponent::CVarDisableDynamicTrackingForRuntimeGen.GetValueOnAnyThread())
+	{
+		return;
+	}
+
+	auto PushToOriginal = [](FPCGSelectionKeyToSettingsMap& LocalDynamicTrackingMap, FPCGSelectionKeyToSettingsMap& OriginalDynamicTrackingMap)
+	{
+		for (auto& It : LocalDynamicTrackingMap)
+		{
+			TArray<FPCGSettingsAndCulling>& OriginalSettingsAndCulling = OriginalDynamicTrackingMap.FindOrAdd(It.Key);
+			for (FPCGSettingsAndCulling& SettingsAndCulling : It.Value)
+			{
+				OriginalSettingsAndCulling.AddUnique(std::move(SettingsAndCulling));
+			}
+		}
+	};
+	
 	// If the component is local, we defer the tracking to the original component.
 	// So move everything to the original (while making sure we are not duplicating keys/settings).
 	// Since it can happen in parallel, we need to lock.
-	if (IsLocalComponent())
+	if (bIsLocal && !bIsRuntime)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(UPCGComponent::UpdateDynamicTracking::LocalComponent);
+		UE::TScopeLock Lock(OriginalComponent->CurrentExecutionDynamicTrackingLock);
 
-		UPCGComponent* OriginalComponent = GetOriginalComponent();
-		if (ensure(OriginalComponent))
-		{
-			FScopeLock Lock(&OriginalComponent->CurrentExecutionDynamicTrackingLock);
-			for (auto& It : CurrentExecutionDynamicTracking)
-			{
-				TArray<FPCGSettingsAndCulling>& OriginalSettingsAndCulling = OriginalComponent->CurrentExecutionDynamicTracking.FindOrAdd(It.Key);
-				for (FPCGSettingsAndCulling& SettingsAndCulling : It.Value)
-				{
-					OriginalSettingsAndCulling.AddUnique(std::move(SettingsAndCulling));
-				}
-			}
-
-			OriginalComponent->CurrentExecutionDynamicTrackingSettings.Append(CurrentExecutionDynamicTrackingSettings);
-		}
+		PushToOriginal(CurrentExecutionDynamicTracking, OriginalComponent->CurrentExecutionDynamicTracking);
+		OriginalComponent->CurrentExecutionDynamicTrackingSettings.Append(CurrentExecutionDynamicTrackingSettings);
 
 		CurrentExecutionDynamicTracking.Empty();
 		CurrentExecutionDynamicTrackingSettings.Empty();
+
 		return;
 	}
 
@@ -3332,7 +3609,7 @@ void UPCGComponent::UpdateDynamicTracking()
 
 	// Locking to make sure we never hit this multiple times.
 	{
-		FScopeLock Lock(&CurrentExecutionDynamicTrackingLock);
+		UE::TScopeLock Lock(CurrentExecutionDynamicTrackingLock);
 
 		// Go over all dynamic keys gathered during this execution.
 		// If they are not already tracked, we need to register this key.
@@ -3394,60 +3671,106 @@ void UPCGComponent::UpdateDynamicTracking()
 
 	if (!ChangedKeys.IsEmpty())
 	{
-		Subsystem->UpdateComponentTracking(this, /*bShouldDirtyActors=*/false, &ChangedKeys);
-	}
-}
-
-void UPCGComponent::StartIgnoringChangeOriginDuringGeneration(UObject* InChangeOriginToIgnore)
-{
-	FWriteScopeLock Lock(IgnoredChangeOriginsLock);
-
-	if (int32* FoundCounter = IgnoredChangeOriginsToCounters.Find(InChangeOriginToIgnore))
-	{
-		int32& Counter = *FoundCounter; // Put in local variable to evade SA warnings.
-		ensure(Counter >= 0);
-
-		Counter = FMath::Max(0, Counter) + 1;
-	}
-	else
-	{
-
-		IgnoredChangeOriginsToCounters.Add(InChangeOriginToIgnore, 1);
-	}
-}
-
-void UPCGComponent::StopIgnoringChangeOriginDuringGeneration(UObject* InChangeOriginToIgnore)
-{
-	FWriteScopeLock Lock(IgnoredChangeOriginsLock);
-
-	int32* FoundCounter = IgnoredChangeOriginsToCounters.Find(InChangeOriginToIgnore);
-	if (ensure(FoundCounter))
-	{
-		int32& Counter = *FoundCounter; // Put in local variable to evade SA warnings.
-		ensure(Counter > 0);
-
-		if (--Counter <= 0)
+		if (bIsLocal)
 		{
-			IgnoredChangeOriginsToCounters.Remove(InChangeOriginToIgnore);
+			OriginalComponent->CurrentExecutionDynamicTrackingLock.Lock();
+
+			PushToOriginal(DynamicallyTrackedKeysToSettings, OriginalComponent->DynamicallyTrackedKeysToSettings);
+		}
+		
+		Subsystem->UpdateComponentTracking(OriginalComponent, /*bShouldDirtyActors=*/false, &ChangedKeys);
+
+		if (bIsLocal)
+		{
+			OriginalComponent->CurrentExecutionDynamicTrackingLock.Unlock();
 		}
 	}
 }
 
-bool UPCGComponent::IsIgnoringChangeOrigin(UObject* InChangeOrigin)
+void UPCGComponent::StartIgnoringChangeOriginDuringGeneration(const UObject* InChangeOriginToIgnore)
 {
-	if ((bIgnoreLandscapeTracking || (GetGraph() && GetGraph()->bIgnoreLandscapeTracking)) && Cast<ALandscapeProxy>(InChangeOrigin))
+	StartIgnoringChangeOriginsDuringGeneration(TArrayView<const UObject*>(&InChangeOriginToIgnore, 1));
+}
+
+void UPCGComponent::StartIgnoringChangeOriginsDuringGeneration(const TArrayView<const UObject*> InChangeOriginsToIgnore)
+{
+	UE::TWriteScopeLock Lock(IgnoredChangeOriginsLock);
+	for (const UObject* InChangeOriginToIgnore : InChangeOriginsToIgnore)
 	{
-		return true;
+		if (int32* FoundCounter = IgnoredChangeOriginsToCounters.Find(InChangeOriginToIgnore))
+		{
+			int32& Counter = *FoundCounter; // Put in local variable to evade SA warnings.
+			ensure(Counter >= 0);
+
+			Counter = FMath::Max(0, Counter) + 1;
+		}
+		else
+		{
+			IgnoredChangeOriginsToCounters.Add(InChangeOriginToIgnore, 1);
+		}
+	}
+}
+
+void UPCGComponent::StopIgnoringChangeOriginDuringGeneration(const UObject* InChangeOriginToIgnore)
+{
+	StopIgnoringChangeOriginsDuringGeneration(TArrayView<const UObject*>(&InChangeOriginToIgnore, 1));
+}
+
+void UPCGComponent::StopIgnoringChangeOriginsDuringGeneration(const TArrayView<const UObject*> InChangeOriginsToIgnore)
+{
+	UE::TWriteScopeLock Lock(IgnoredChangeOriginsLock);
+
+	for (const UObject* InChangeOriginToIgnore : InChangeOriginsToIgnore)
+	{
+		int32* FoundCounter = IgnoredChangeOriginsToCounters.Find(InChangeOriginToIgnore);
+		if (ensure(FoundCounter))
+		{
+			int32& Counter = *FoundCounter; // Put in local variable to evade SA warnings.
+			ensure(Counter > 0);
+
+			if (--Counter <= 0)
+			{
+				IgnoredChangeOriginsToCounters.Remove(InChangeOriginToIgnore);
+			}
+		}
+	}
+}
+
+bool UPCGComponent::IsIgnoringChangeOrigin(const UObject* InChangeOrigin) const 
+{
+	const UObject* Dummy = nullptr;
+	return IsIgnoringAnyChangeOrigins(TArrayView<const UObject*>(&InChangeOrigin, 1), Dummy);
+}
+
+bool UPCGComponent::IsIgnoringAnyChangeOrigins(const TArrayView<const UObject*> InChangeOrigins, const UObject*& OutFirstObjectFound) const
+{
+	if ((bIgnoreLandscapeTracking || (GetGraph() && GetGraph()->bIgnoreLandscapeTracking)))
+	{
+		const int32 Index = Algo::IndexOfByPredicate(InChangeOrigins, [](const UObject* ChangeOrigin) { return Cast<ALandscapeProxy>(ChangeOrigin); });
+		if (Index != INDEX_NONE)
+		{
+			OutFirstObjectFound = InChangeOrigins[Index];
+			return true;
+		}
 	}
 
-	FReadScopeLock Lock(IgnoredChangeOriginsLock);
-	const int32* Counter = IgnoredChangeOriginsToCounters.Find(InChangeOrigin);
-	return Counter && ensure(*Counter > 0);
+	UE::TReadScopeLock Lock(IgnoredChangeOriginsLock);
+	for (const UObject* ChangeOrigin : InChangeOrigins)
+	{
+		const int32* Counter = IgnoredChangeOriginsToCounters.Find(ChangeOrigin);
+		if (Counter && ensure(*Counter > 0))
+		{
+			OutFirstObjectFound = ChangeOrigin;
+			return true;
+		}
+	}
+	
+	return false;
 }
 
 void UPCGComponent::ResetIgnoredChangeOrigins(bool bLogIfAnyPresent)
 {
-	FWriteScopeLock Lock(IgnoredChangeOriginsLock);
+	UE::TWriteScopeLock Lock(IgnoredChangeOriginsLock);
 
 	if (bLogIfAnyPresent && !IgnoredChangeOriginsToCounters.IsEmpty())
 	{
@@ -3459,12 +3782,11 @@ void UPCGComponent::ResetIgnoredChangeOrigins(bool bLogIfAnyPresent)
 
 	IgnoredChangeOriginsToCounters.Reset();
 }
-
 #endif // WITH_EDITOR
 
 void UPCGComponent::SetManagedResources(const TArray<TObjectPtr<UPCGManagedResource>>& Resources)
 {
-	FScopeLock ResourcesLock(&GeneratedResourcesLock);
+	UE::TScopeLock ResourcesLock(GeneratedResourcesLock);
 
 	// We expect the GeneratedResources to be empty here, as otherwise they might not be taken care of properly - they
 	// will be lost down below, but this should not happen. However, if the GeneratedResources are marked as Visible,
@@ -3485,7 +3807,7 @@ void UPCGComponent::SetManagedResources(const TArray<TObjectPtr<UPCGManagedResou
 
 void UPCGComponent::GetManagedResources(TArray<TObjectPtr<UPCGManagedResource>>& Resources) const
 {
-	FScopeLock ResourcesLock(&GeneratedResourcesLock);
+	UE::TScopeLock ResourcesLock(GeneratedResourcesLock);
 	Resources = GeneratedResources;
 }
 
@@ -3504,10 +3826,16 @@ bool UPCGComponent::DeletePreviewResources()
 	// Make sure to release fully the resources that were loaded
 	for (TObjectPtr<UPCGManagedResource> ResourceToRelease : LoadedPreviewResources)
 	{
-		// Changing the transient state will clear the "marked transient on load" flag
-		ResourceToRelease->ChangeTransientState(EPCGEditorDirtyMode::Normal);
-		ResourceToRelease->Release(/*bHardRelease=*/true, ActorsToDelete);
-		bResourceWasReleased = true;
+		if (!GeneratedResources.Contains(ResourceToRelease))
+		{
+			// Changing the transient state will clear the "marked transient on load" flag
+			ResourceToRelease->ChangeTransientState(EPCGEditorDirtyMode::Normal);
+			ResourceToRelease->Release(/*bHardRelease=*/true, ActorsToDelete);
+			bResourceWasReleased = true;
+		}
+
+		// Either this resource was released in the previous code block or prior to calling DeletePreviewResources its transient state was changed back to normal
+		ensure(!ResourceToRelease->IsMarkedTransientOnLoad());
 	}
 
 	LoadedPreviewResources.Empty();
@@ -3529,6 +3857,8 @@ void UPCGComponent::MarkResourcesAsTransientOnLoad()
 			GeneratedResource->MarkTransientOnLoad();
 		}
 	}
+
+	LoadedPreviewResources = GeneratedResources;
 }
 
 void UPCGComponent::ChangeTransientState(EPCGEditorDirtyMode NewEditingMode)
@@ -3537,7 +3867,7 @@ void UPCGComponent::ChangeTransientState(EPCGEditorDirtyMode NewEditingMode)
 
 	// Affect all resources
 	{
-		FScopeLock ResourcesLock(&GeneratedResourcesLock);
+		UE::TScopeLock ResourcesLock(GeneratedResourcesLock);
 		check(!GeneratedResourcesInaccessible);
 
 		for (TObjectPtr<UPCGManagedResource>& GeneratedResource : GeneratedResources)
@@ -3642,7 +3972,7 @@ TArray<TSoftObjectPtr<AActor>> UPCGComponent::GetManagedActorPaths(AActor* InAct
 		{
 			if (UPCGManagedActors* ManagedActors = Cast<UPCGManagedActors>(ManagedResource))
 			{
-				ManagedActorPaths.Append(ManagedActors->GeneratedActors);
+				ManagedActorPaths.Append(ManagedActors->GetConstGeneratedActors());
 			}
 		}
 	});
@@ -3693,16 +4023,7 @@ void FPCGComponentInstanceData::ApplyToComponent(UActorComponent* Component, con
 		// This means that some properties need to be reapplied here manually unless we make them visible
 		if (SourceComponent)
 		{
-			// Critical: GeneratedGraphOutput
-			PCGComponent->GeneratedGraphOutput = SourceComponent->GeneratedGraphOutput;
-			// Re-outer any data moved here
-			for (FPCGTaggedData& TaggedData : PCGComponent->GeneratedGraphOutput.TaggedData)
-			{
-				if (TaggedData.Data)
-				{
-					const_cast<UPCGData*>(TaggedData.Data.Get())->Rename(nullptr, PCGComponent, REN_DoNotDirty | REN_DontCreateRedirectors | REN_NonTransactional);
-				}
-			}
+			// No need to copy PCGComponent->GeneratedGraphOutput anymore as it is now a visible property
 
 #if WITH_EDITOR
 			// While this is serialized, it is not properly copied because it is not visible. This is needed otherwise a refresh can retoggle from not generated to generated
@@ -3716,13 +4037,16 @@ void FPCGComponentInstanceData::ApplyToComponent(UActorComponent* Component, con
 			// Non-critical but should be done: transient data, tracked actors cache, landscape tracking
 			// TODO Validate usefulness + move accordingly
 		}
-		
+
 		if (ConstructionSourceComponent)
 		{
 			// Critical: LastGeneratedBounds
 			PCGComponent->LastGeneratedBounds = ConstructionSourceComponent->LastGeneratedBounds;
 
 			// Duplicate generated resources + retarget them
+#if WITH_EDITOR
+			TMap<TObjectPtr<UPCGManagedResource>, TObjectPtr<UPCGManagedResource>> GeneratedResourceMapping;
+#endif
 			TArray<TObjectPtr<UPCGManagedResource>> DuplicatedResources;
 			for (const TObjectPtr<UPCGManagedResource>& Resource : ConstructionSourceComponent->GeneratedResources)
 			{
@@ -3731,6 +4055,10 @@ void FPCGComponentInstanceData::ApplyToComponent(UActorComponent* Component, con
 					UPCGManagedResource* DuplicatedResource = CastChecked<UPCGManagedResource>(StaticDuplicateObject(Resource, PCGComponent, FName()));
 					DuplicatedResource->PostApplyToComponent();
 					DuplicatedResources.Add(DuplicatedResource);
+
+#if WITH_EDITOR
+					GeneratedResourceMapping.Add(Resource, DuplicatedResource);
+#endif
 				}
 			}
 
@@ -3748,8 +4076,16 @@ void FPCGComponentInstanceData::ApplyToComponent(UActorComponent* Component, con
 			{
 				if (Resource)
 				{
-					UPCGManagedResource* DuplicatedResource = CastChecked<UPCGManagedResource>(StaticDuplicateObject(Resource, PCGComponent, FName()));
-					DuplicatedResource->PostApplyToComponent();
+					UPCGManagedResource* DuplicatedResource = nullptr;
+					if (TObjectPtr<UPCGManagedResource>* FoundDuplicate = GeneratedResourceMapping.Find(Resource))
+					{
+						DuplicatedResource = *FoundDuplicate;
+					}
+					else
+					{
+						DuplicatedResource = CastChecked<UPCGManagedResource>(StaticDuplicateObject(Resource, PCGComponent, FName()));
+						DuplicatedResource->PostApplyToComponent();
+					}
 					DuplicateLoadedPreviewResources.Add(DuplicatedResource);
 				}
 			}
@@ -3759,23 +4095,9 @@ void FPCGComponentInstanceData::ApplyToComponent(UActorComponent* Component, con
 				PCGComponent->LoadedPreviewResources = DuplicateLoadedPreviewResources;
 			}
 
-			// Move over invocation lists for dynamic delegates
-			PCGComponent->OnPCGGraphStartGeneratingExternal = ConstructionSourceComponent->OnPCGGraphStartGeneratingExternal;
-			PCGComponent->OnPCGGraphCancelledExternal = ConstructionSourceComponent->OnPCGGraphCancelledExternal;
-			PCGComponent->OnPCGGraphGeneratedExternal = ConstructionSourceComponent->OnPCGGraphGeneratedExternal;
-			PCGComponent->OnPCGGraphCleanedExternal = ConstructionSourceComponent->OnPCGGraphCleanedExternal;
-
-			// But if the owner has changed and BP had dynamic delegates, we need to restore them.
-			if (AActor* Owner = PCGComponent->GetOwner())
-			{
-				if (Owner != ConstructionSourceComponent->GetOwner())
-				{
-					UBlueprintGeneratedClass::BindDynamicDelegates(Owner->GetClass(), Owner);
-				}
-			}
-
 			PCGComponent->bWasGeneratedThisSession = ConstructionSourceComponent->bWasGeneratedThisSession;
-			PCGComponent->InspectionCounter = ConstructionSourceComponent->InspectionCounter;
+
+			PCGComponent->ExecutionInspection.InspectionCounter = ConstructionSourceComponent->ExecutionInspection.InspectionCounter;
 #endif
 		}
 
@@ -3791,6 +4113,9 @@ void FPCGComponentInstanceData::ApplyToComponent(UActorComponent* Component, con
 
 		bool bDoActorMapping = PCGComponent->bGenerated || PCGHelpers::IsRuntimeOrPIE();
 
+		// If the generation mode or the policy class is changed, we won't receive a PostEditChange event, because this is a BP. Since it will not trigger a policy update, do it here.
+		PCGComponent->RefreshSchedulingPolicy();
+
 		// Also remap
 		UPCGSubsystem* Subsystem = PCGComponent->GetSubsystem();
 		if (Subsystem && ConstructionSourceComponent)
@@ -3800,9 +4125,15 @@ void FPCGComponentInstanceData::ApplyToComponent(UActorComponent* Component, con
 
 #if WITH_EDITOR
 		// Disconnect callbacks on source.
-		if (ConstructionSourceComponent && ConstructionSourceComponent->GraphInstance)
+		if (ConstructionSourceComponent)
 		{
-			ConstructionSourceComponent->GraphInstance->TeardownCallbacks();
+			if (ConstructionSourceComponent->GraphInstance)
+			{
+				ConstructionSourceComponent->GraphInstance->TeardownCallbacks();
+			}
+			// Make sure previous component destroys all its sub-objects to avoid leaving references to the new component
+			// This can happen in Copy/Paste code paths (ex: Level Instance creation)
+			const_cast<UPCGComponent*>(ConstructionSourceComponent)->MarkSubObjectsAsGarbage();
 		}
 
 		// Finally, start a delayed refresh task (if there is not one already), in editor only
@@ -3823,5 +4154,109 @@ void FPCGComponentInstanceData::AddReferencedObjects(FReferenceCollector& Collec
 
 	Collector.AddReferencedObject(SourceComponent);
 }
+
+UPCGData* FPCGComponentExecutionState::GetSelfData() const
+{
+	check(Component);
+	return Component->GetActorPCGData();
+}
+
+int32 FPCGComponentExecutionState::GetSeed() const
+{
+	check(Component);
+	return Component->Seed;
+}
+
+FString FPCGComponentExecutionState::GetDebugName() const
+{
+	check(Component && Component->GetOwner());
+	return Component->GetOwner()->GetName();
+}
+
+FTransform FPCGComponentExecutionState::GetTransform() const
+{
+	check(Component && Component->GetOwner());
+	return Component->GetOwner()->GetTransform();
+}
+
+UWorld* FPCGComponentExecutionState::GetWorld() const
+{
+	check(Component);
+	return Component->GetWorld();
+}
+
+bool FPCGComponentExecutionState::HasAuthority() const
+{
+	check(Component && Component->GetOwner());
+	return Component->GetOwner()->HasAuthority();
+}
+
+FBox FPCGComponentExecutionState::GetBounds() const
+{
+	check(Component);
+	return Component->GetGridBounds();
+}
+
+UPCGGraph* FPCGComponentExecutionState::GetGraph() const
+{
+	check(Component);
+	return Component->GetGraph();
+}
+
+UPCGGraphInstance* FPCGComponentExecutionState::GetGraphInstance() const
+{
+	check(Component);
+	return Component->GetGraphInstance();
+}
+
+void FPCGComponentExecutionState::OnGraphExecutionAborted(bool bQuiet, bool bCleanupUnusedResources)
+{
+	check(Component);
+	Component->OnProcessGraphAborted(bQuiet, bCleanupUnusedResources);
+}
+
+void FPCGComponentExecutionState::Cancel()
+{
+	check(Component);
+	Component->CancelGeneration();
+}
+
+#if WITH_EDITOR
+const PCGUtils::FExtraCapture& FPCGComponentExecutionState::GetExtraCapture() const
+{
+	check(Component);
+	return Component->ExtraCapture;
+}
+
+PCGUtils::FExtraCapture& FPCGComponentExecutionState::GetExtraCapture()
+{
+	check(Component);
+	return Component->ExtraCapture;
+}
+
+const FPCGGraphExecutionInspection& FPCGComponentExecutionState::GetInspection() const
+{
+	check(Component);
+	return Component->ExecutionInspection;
+}
+
+FPCGGraphExecutionInspection& FPCGComponentExecutionState::GetInspection()
+{
+	check(Component);
+	return Component->ExecutionInspection;
+}
+
+void FPCGComponentExecutionState::RegisterDynamicTracking(const UPCGSettings* InSettings, const TArrayView<TPair<FPCGSelectionKey, bool>>& InDynamicKeysAndCulling)
+{
+	check(Component);
+	Component->RegisterDynamicTracking(InSettings, InDynamicKeysAndCulling);
+}
+
+void FPCGComponentExecutionState::RegisterDynamicTracking(const FPCGSelectionKeyToSettingsMap& InKeysToSettings)
+{
+	check(Component);
+	Component->RegisterDynamicTracking(InKeysToSettings);
+}
+#endif // WITH_EDITOR
 
 #undef LOCTEXT_NAMESPACE

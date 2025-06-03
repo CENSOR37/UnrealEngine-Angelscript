@@ -18,9 +18,10 @@ class UTexture;
 class UTextureCollection;
 class USkeletalMesh;
 class USkinnedAsset;
-
 class IPrimitiveComponent;
 class IStaticMeshComponent;
+class UInstancedSkinnedMeshComponent;
+class UAnimBank;
 
 /**
  *  Class to abstract implementation details of the containers used inside the
@@ -74,6 +75,8 @@ public:
 	ENGINE_API TObjectCacheIterator<IStaticMeshComponent>  GetStaticMeshComponents();
 	ENGINE_API TObjectCacheIterator<USkinnedMeshComponent> GetSkinnedMeshComponents();
 	ENGINE_API TObjectCacheIterator<USkinnedMeshComponent> GetSkinnedMeshComponents(USkinnedAsset* InSkinnedAsset);
+	ENGINE_API TObjectCacheIterator<UInstancedSkinnedMeshComponent> GetInstancedSkinnedMeshComponents();
+	ENGINE_API TObjectCacheIterator<UInstancedSkinnedMeshComponent> GetInstancedSkinnedMeshComponents(UAnimBank* InAnimBank);
 	ENGINE_API TObjectCacheIterator<IStaticMeshComponent>  GetStaticMeshComponents(UStaticMesh* InStaticMesh);
 	ENGINE_API TObjectCacheIterator<UMaterialInterface>    GetMaterialsAffectedByTexture(UTexture* InTexture);
 	ENGINE_API TObjectCacheIterator<UMaterialInterface>    GetMaterialsAffectedByTextureCollection(UTextureCollection* InTextureCollection);
@@ -99,11 +102,27 @@ private:
 	TOptional<TMap<TObjectKey<UTexture>, TSet<UTexture*>>> TextureToTextures;
 #endif
 	TOptional<TMap<TObjectKey<UMaterialInterface>, TSet<IPrimitiveComponent*>>> MaterialToPrimitives;
-	TOptional<TMap<TObjectKey<UStaticMesh>, TSet<IStaticMeshComponent*>>> StaticMeshToComponents;
-	TOptional<TMap<TObjectKey<USkinnedAsset>, TSet<USkinnedMeshComponent*>>> SkinnedAssetToComponents;
-	TOptional<TArray<USkinnedMeshComponent*>> SkinnedMeshComponents;
-	TOptional<TArray<IStaticMeshComponent*>> StaticMeshComponents;
+
+	template <typename UComponentType, typename UAssetType>
+	struct TComponentTypeCache
+	{
+		TOptional<TArray<UComponentType*>> Components;
+		TOptional<TMap<TObjectKey<UAssetType>, TSet<UComponentType*>>> AssetToComponents;
+
+		template <typename ObjectIteratorType>
+		TObjectCacheIterator<UComponentType> Get();
+
+		template <typename ObjectIteratorType, typename GetNumFuncType, typename GetFuncType>
+		TObjectCacheIterator<UComponentType> Get(UAssetType* AssetType, GetNumFuncType GetNumFunc, GetFuncType GetFunc);
+
+		template <typename ObjectIteratorType, typename GetNumFuncType, typename GetFuncType>
+		const TSet<UComponentType* >& GetSet(UAssetType* AssetType, GetNumFuncType GetNumFunc, GetFuncType GetFunc);
+	};
+
+	TComponentTypeCache<USkinnedMeshComponent, USkinnedAsset> SkinnedMeshCache;
+	TComponentTypeCache<UInstancedSkinnedMeshComponent, UAnimBank> InstancedSkinnedMeshCache;
 	TOptional<TArray<IPrimitiveComponent*>> PrimitiveComponents;
+	TComponentTypeCache<IStaticMeshComponent, UStaticMesh> StaticMeshCache;
 };
 
 /**

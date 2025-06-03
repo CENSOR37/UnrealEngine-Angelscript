@@ -23,8 +23,9 @@
 
 #include "Misc/Crc.h"
 #include "Serialization/ArchiveObjectCrc32.h"
-#include "UObject/ObjectSaveContext.h"
 #include "UObject/FortniteMainBranchObjectVersion.h"
+#include "UObject/FortniteReleaseBranchCustomObjectVersion.h"
+#include "UObject/ObjectSaveContext.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PCGSettings)
 
@@ -47,11 +48,6 @@ namespace PCGSettings
 		TEXT("pcg.Graph.WarnPinNameCollisions"),
 		false,
 		TEXT("Enables warnings when there are name collision between pin names and overrides/user parameters."));
-
-	static TAutoConsoleVariable<bool> CVarWarnOnOverridePinUsage(
-		TEXT("pcg.Graph.GPU.WarnOnOverridePinUsage"),
-		true,
-		TEXT("Enables warnings when parameters are overidden on GPU nodes."));
 }
 
 /** Custom Crc computation that ignores properties that will not affect the computed result of a node. */
@@ -220,82 +216,6 @@ void UPCGSettingsInterface::SetEnabled(bool bInEnabled)
 	}
 }
 
-bool UPCGSettings::IsKernelValid(FPCGContext* InContext, bool bQuiet) const
-{
-	if (PCGSettings::CVarWarnOnOverridePinUsage.GetValueOnAnyThread() && !bQuiet)
-	{
-		for (const FPCGSettingsOverridableParam& Param : OverridableParams())
-		{
-			if (ensure(!Param.PropertiesNames.IsEmpty()))
-			{
-				const FName PropertyName = Param.PropertiesNames[0];
-
-				if (IsPropertyOverriddenByPin(PropertyName))
-				{
-					PCG_KERNEL_VALIDATION_WARN(InContext, this, bQuiet, FText::Format(
-						LOCTEXT("ParamOverrideGPU", "Tried to override pin '{0}', but overrides are not supported on GPU nodes."),
-						FText::FromName(PropertyName)));
-				}
-			}
-		}
-	}
-
-	// Validate types of incident edges to make sure we catch invalid cases like Spatial -> Point.
-	bool bAllEdgesValid = true;
-
-	if (const UPCGNode* Node = Cast<UPCGNode>(GetOuter()))
-	{
-		for (const UPCGPin* InputPin : Node->GetInputPins())
-		{
-			if (!InputPin)
-			{
-				continue;
-			}
-
-			for (const UPCGEdge* InputEdge : InputPin->Edges)
-			{
-				const UPCGPin* UpstreamPin = InputEdge ? InputEdge->GetOtherPin(InputPin) : nullptr;
-				if (UpstreamPin && InputPin->GetRequiredTypeConversion(UpstreamPin) != EPCGTypeConversion::NoConversionRequired)
-				{
-					PCG_KERNEL_VALIDATION_ERR(InContext, this, bQuiet, FText::Format(
-						LOCTEXT("InvalidInputPinEdge", "Unsupported connected upstream pin '{0}' on node '{1}' with type {2}. Recreate the edge to add required conversion nodes."),
-						FText::FromName(UpstreamPin->Properties.Label),
-						Node->GetNodeTitle(EPCGNodeTitleType::ListView),
-						StaticEnum<EPCGDataType>() ? StaticEnum<EPCGDataType>()->GetDisplayNameTextByValue(static_cast<int64>(UpstreamPin->Properties.AllowedTypes)) : FText::FromString(TEXT("MISSING"))));
-
-					bAllEdgesValid = false;
-				}
-			}
-		}
-	}
-
-	return bAllEdgesValid;
-}
-
-bool UPCGSettings::ComputeOutputPinDataDesc(const FName& OutputPinLabel, const UPCGDataBinding* InBinding, FPCGDataCollectionDesc& OutDesc) const
-{
-	const UPCGNode* Node = CastChecked<UPCGNode>(GetOuter());
-	return ComputeOutputPinDataDesc(Node->GetOutputPin(OutputPinLabel), InBinding, OutDesc);
-}
-
-bool UPCGSettings::ComputeOutputPinDataDesc(const UPCGPin* OutputPin, const UPCGDataBinding* InBinding, FPCGDataCollectionDesc& OutDesc) const
-{
-	check(OutputPin);
-	check(InBinding);
-
-	const bool bSuccess = InBinding->ComputeCPUOutputPinDataDesc(OutputPin, OutDesc);
-
-	if (!bSuccess)
-	{
-		ensureMsgf(false, TEXT("Gathering data from CPU output pin '%s' on node '%s' failed. Pin was not present in OutputCPUPinToInputGPUPinAlias map (%d entries)."),
-			*OutputPin->Properties.Label.ToString(),
-			OutputPin->Node ? *OutputPin->Node->GetNodeTitle(EPCGNodeTitleType::ListView).ToString() : TEXT("MISSING"),
-			InBinding->Graph->OutputCPUPinToInputGPUPinAlias.Num());
-	}
-
-	return bSuccess;
-}
-
 uint32 UPCGSettings::GetTypeNameHash() const
 {
 	return GetTypeHash(GetClass()->GetFName());
@@ -427,6 +347,7 @@ void UPCGSettings::Serialize(FArchive& Ar)
 
 	Ar.UsingCustomVersion(FPCGCustomVersion::GUID);
 	Ar.UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID);
+	Ar.UsingCustomVersion(FFortniteReleaseBranchCustomObjectVersion::GUID);
 
 #if WITH_EDITOR
 	if (Ar.IsLoading())
@@ -499,6 +420,19 @@ bool UPCGSettings::HasOverridableParam(FName InParamName) const
 	{
 		return !ParamToCheck.PropertiesNames.IsEmpty() && ParamToCheck.PropertiesNames.Last() == InParamName;
 	}) != nullptr;
+}
+
+void UPCGSettings::AddExecutionDependencyPin(TArray<FPCGPinProperties>& OutPins) const
+{
+	if (HasExecutionDependencyPin())
+	{
+		FPCGPinProperties& DepPin = OutPins.Emplace_GetRef(PCGPinConstants::DefaultExecutionDependencyLabel, EPCGDataType::Any, /*bInAllowMultipleConnections=*/true, /*bAllowMultipleData=*/true);
+#if WITH_EDITOR
+		DepPin.Tooltip = PCGPinConstants::Tooltips::ExecutionDependencyTooltip;
+#endif // WITH_EDITOR
+		DepPin.Usage = EPCGPinUsage::DependencyOnly;
+		DepPin.PinStatus = bExecutionDependencyRequired ? EPCGPinStatus::Required : EPCGPinStatus::Advanced;
+	}
 }
 
 void UPCGSettings::FillOverridableParamsPins(TArray<FPCGPinProperties>& OutPins) const
@@ -602,6 +536,7 @@ void UPCGSettings::FillOverridableParamsPins(TArray<FPCGPinProperties>& OutPins)
 TArray<FPCGPinProperties> UPCGSettings::AllInputPinProperties() const
 {
 	TArray<FPCGPinProperties> InputPins = InputPinProperties();
+	AddExecutionDependencyPin(InputPins);
 	FillOverridableParamsPins(InputPins);
 	return InputPins;
 }
@@ -614,12 +549,14 @@ EPCGDataType UPCGSettings::GetTypeUnionOfIncidentEdges(const FName& PinLabel) co
 	const UPCGPin* Pin = Node ? Node->GetInputPin(PinLabel) : nullptr;
 	if (Pin && Pin->EdgeCount() > 0)
 	{
+		PCGSettingsHelpers::FPinTypeScopeHelper PinTypeHelper;
+
 		for (const UPCGEdge* Edge : Pin->Edges)
 		{
 			const UPCGPin* OtherOutputPin = Edge ? Edge->GetOtherPin(Pin) : nullptr;
 			if (OtherOutputPin)
 			{
-				Result |= OtherOutputPin->GetCurrentTypes();
+				Result |= PinTypeHelper.GetCurrentPinType(OtherOutputPin);
 			}
 		}
 	}
@@ -669,9 +606,9 @@ UPCGNode* UPCGSettings::CreateNode() const
 	return NewObject<UPCGNode>();
 }
 
-int UPCGSettings::GetSeed(const UPCGComponent* InSourceComponent) const
+int UPCGSettings::GetSeed(const IPCGGraphExecutionSource* InExecutionSource) const
 {
-	return !UseSeed() ? 42 : (InSourceComponent ? PCGHelpers::ComputeSeed(Seed, InSourceComponent->Seed) : Seed);
+	return !UseSeed() ? PCGValueConstants::DefaultSeed : (InExecutionSource ? PCGHelpers::ComputeSeed(Seed, InExecutionSource->GetExecutionState().GetSeed()) : Seed);
 }
 
 #if WITH_EDITOR
@@ -715,7 +652,8 @@ EPCGChangeType UPCGSettings::GetChangeTypeForProperty(const FName& InPropertyNam
 {
 	EPCGChangeType ChangeType = EPCGChangeType::Settings;
 
-	if (InPropertyName == GET_MEMBER_NAME_CHECKED(UPCGSettings, bExecuteOnGPU))
+	if (InPropertyName == GET_MEMBER_NAME_CHECKED(UPCGSettings, bExecuteOnGPU) ||
+		InPropertyName == GET_MEMBER_NAME_CHECKED(UPCGSettings, bExecutionDependencyRequired))
 	{
 		ChangeType |= EPCGChangeType::Structural;
 	}
@@ -794,6 +732,11 @@ void UPCGSettings::PostPaste()
 	// Params are not properly built when importing from pasted text (because param
 	// Properties are transient/unserialized), so we should reinitialize in post
 	InitializeCachedOverridableParams(/*bReset=*/true);
+}
+
+bool UPCGSettings::CanUseExecutionDependencyPinForCulling() const
+{
+	return HasExecutionDependencyPin();
 }
 
 void UPCGSettings::ApplyDeprecationBeforeUpdatePins(UPCGNode* InOutNode, TArray<TObjectPtr<UPCGPin>>& InputPins, TArray<TObjectPtr<UPCGPin>>& OutputPins)
@@ -1140,9 +1083,32 @@ void UPCGSettings::FixingOverridableParamPropertyClass(FPCGSettingsOverridablePa
 	}
 }
 
+// deprecated
+const FPCGCrc& UPCGSettings::GetCachedCrc() const
+{
+	static FPCGCrc InvalidCrc;
+	return InvalidCrc;
+}
+
+FPCGCrc UPCGSettings::GetSettingsCrc() const
+{
+#if WITH_EDITOR
+	if (!CachedCrc.IsValid())
+	{
+		const_cast<UPCGSettings*>(this)->CacheCrc();
+	}
+	return CachedCrc;
+#else
+	// In non-editor builds we don't track changes to the UPCGSettings object so we always compute it
+	return FPCGSettingsObjectCrc::PCGCrc(this);
+#endif
+}
+
 void UPCGSettings::CacheCrc()
 {
+#if WITH_EDITOR
 	CachedCrc = FPCGSettingsObjectCrc::PCGCrc(this);
+#endif
 }
 
 TArray<FPCGPinProperties> UPCGSettings::DefaultPointInputPinProperties() const

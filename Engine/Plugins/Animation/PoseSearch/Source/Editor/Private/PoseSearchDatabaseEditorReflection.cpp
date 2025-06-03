@@ -33,12 +33,24 @@ void UPoseSearchDatabaseReflectionBase::PostEditChangeProperty(FPropertyChangedE
 	{
 		const bool bShouldRefreshView = (PropertyChangedEvent.Property == nullptr) || !PropertyChangedEvent.Property->IsA(FFloatProperty::StaticClass());
 		AssetTreeWidget->FinalizeTreeChanges(true, bShouldRefreshView);
+
+		if (const TSharedPtr<UE::PoseSearch::FDatabaseAssetTreeNode> AssetTreeNode = WeakAssetTreeNode.Pin())
+		{
+			if (const TSharedPtr<UE::PoseSearch::FDatabaseViewModel> ViewModel = AssetTreeNode->EditorViewModel.Pin())
+			{
+				UPoseSearchDatabase* Database = ViewModel->GetPoseSearchDatabase();
+				if (IsValid(Database))
+				{
+					Database->Modify();
+				}
+			}
+		}
 	}
 }
 
 bool UPoseSearchDatabaseSequenceReflection::ApplyChanges() 
 {
-	const float PlayLength = Sequence.GetPlayLength();
+	const float PlayLength = Sequence.GetPlayLength(FVector::ZeroVector);
 	const FFloatInterval ClampedSamplingRange(FMath::Clamp(Sequence.SamplingRange.Min, 0.0f, PlayLength), FMath::Clamp(Sequence.SamplingRange.Max, 0.0f, PlayLength));
 	if (ClampedSamplingRange != Sequence.SamplingRange)
 	{
@@ -57,7 +69,6 @@ bool UPoseSearchDatabaseSequenceReflection::ApplyChanges()
 					if (*DatabaseSequence != Sequence)
 					{
 						*DatabaseSequence = Sequence;
-						Database->MarkPackageDirty();
 						return true;
 					}
 				}
@@ -82,7 +93,6 @@ bool UPoseSearchDatabaseBlendSpaceReflection::ApplyChanges()
 					if (*DatabaseBlendSpace != BlendSpace)
 					{
 						*DatabaseBlendSpace = BlendSpace;
-						Database->MarkPackageDirty();
 						return true;
 					}
 				}
@@ -95,7 +105,7 @@ bool UPoseSearchDatabaseBlendSpaceReflection::ApplyChanges()
 
 bool UPoseSearchDatabaseAnimCompositeReflection::ApplyChanges()
 {
-	const float PlayLength = AnimComposite.GetPlayLength();
+	const float PlayLength = AnimComposite.GetPlayLength(FVector::ZeroVector);
 	const FFloatInterval ClampedSamplingRange(FMath::Clamp(AnimComposite.SamplingRange.Min, 0.0f, PlayLength), FMath::Clamp(AnimComposite.SamplingRange.Max, 0.0f, PlayLength));
 	if (ClampedSamplingRange != AnimComposite.SamplingRange)
 	{
@@ -114,7 +124,6 @@ bool UPoseSearchDatabaseAnimCompositeReflection::ApplyChanges()
 					if (*DatabaseAnimComposite != AnimComposite)
 					{
 						*DatabaseAnimComposite = AnimComposite;
-						Database->MarkPackageDirty();
 						return true;
 					}
 				}
@@ -127,7 +136,7 @@ bool UPoseSearchDatabaseAnimCompositeReflection::ApplyChanges()
 
 bool UPoseSearchDatabaseAnimMontageReflection::ApplyChanges()
 {
-	const float PlayLength = AnimMontage.GetPlayLength();
+	const float PlayLength = AnimMontage.GetPlayLength(FVector::ZeroVector);
 	const FFloatInterval ClampedSamplingRange(FMath::Clamp(AnimMontage.SamplingRange.Min, 0.0f, PlayLength), FMath::Clamp(AnimMontage.SamplingRange.Max, 0.0f, PlayLength));
 	if (ClampedSamplingRange != AnimMontage.SamplingRange)
 	{
@@ -146,7 +155,6 @@ bool UPoseSearchDatabaseAnimMontageReflection::ApplyChanges()
 					if (*DatabaseAnimMontage != AnimMontage)
 					{
 						*DatabaseAnimMontage = AnimMontage;
-						Database->MarkPackageDirty();
 						return true;
 					}
 				}
@@ -159,13 +167,6 @@ bool UPoseSearchDatabaseAnimMontageReflection::ApplyChanges()
 
 bool UPoseSearchDatabaseMultiAnimAssetReflection::ApplyChanges()
 {
-	const float PlayLength = MultiAnimAsset.GetPlayLength();
-	const FFloatInterval ClampedSamplingRange(FMath::Clamp(MultiAnimAsset.SamplingRange.Min, 0.0f, PlayLength), FMath::Clamp(MultiAnimAsset.SamplingRange.Max, 0.0f, PlayLength));
-	if (ClampedSamplingRange != MultiAnimAsset.SamplingRange)
-	{
-		MultiAnimAsset.SamplingRange = ClampedSamplingRange;
-	}
-
 	if (const TSharedPtr<UE::PoseSearch::FDatabaseAssetTreeNode> AssetTreeNode = WeakAssetTreeNode.Pin())
 	{
 		if (const TSharedPtr<UE::PoseSearch::FDatabaseViewModel> ViewModel = AssetTreeNode->EditorViewModel.Pin())
@@ -178,7 +179,6 @@ bool UPoseSearchDatabaseMultiAnimAssetReflection::ApplyChanges()
 					if (*DatabaseMultiAnimAsset != MultiAnimAsset)
 					{
 						*DatabaseMultiAnimAsset = MultiAnimAsset;
-						Database->MarkPackageDirty();
 						return true;
 					}
 				}
@@ -240,14 +240,15 @@ void UPoseSearchDatabaseStatistics::Initialize(const UPoseSearchDatabase* PoseSe
 		// Kinematic Information
 	
 		// using FText instead of meta = (ForceUnits = "cm/s") to keep properties consistent
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		AverageSpeed = FText::Format(LOCTEXT("StatsAverageSpeed", "{0} cm/s"), SearchIndex.Stats.AverageSpeed);
 		MaxSpeed = FText::Format(LOCTEXT("StatsMaxSpeed", "{0} cm/s"), SearchIndex.Stats.MaxSpeed);
 		AverageAcceleration = FText::Format(LOCTEXT("StatsAverageAcceleration", "{0} cm/s²"), SearchIndex.Stats.AverageAcceleration);
 		MaxAcceleration = FText::Format(LOCTEXT("StatsMaxAcceleration", "{0} cm/s²"), SearchIndex.Stats.MaxAcceleration);
-
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		// Principal Component Analysis
 			
-		ExplainedVariance = SearchIndex.PCAExplainedVariance * 100.f;
+		ExplainedVariance = SearchIndex.PCAExplainedVarianceEditorOnly * 100.f;
 			
 		// Memory Information
 			
@@ -278,8 +279,9 @@ void UPoseSearchDatabaseStatistics::Initialize(const UPoseSearchDatabase* PoseSe
 
 			const uint32 PoseMetadataBytesSize = SearchIndex.PoseMetadata.GetAllocatedSize();
 			const uint32 AssetsBytesSize = SearchIndex.Assets.GetAllocatedSize();
+			const uint32 EventDataBytesSize = SearchIndex.EventData.GetAllocatedSize();
 			const uint32 OtherBytesSize = SearchIndex.PCAProjectionMatrix.GetAllocatedSize() + SearchIndex.Mean.GetAllocatedSize() + SearchIndex.WeightsSqrt.GetAllocatedSize();
-			const uint32 EstimatedDatabaseBytesSize = ValuesBytesSize + PCAValuesBytesSize + KDTreeBytesSize + VPTreeBytesSize + ValuesVectorToPoseIndexesBytesSize + PCAValuesVectorToPoseIndexesBytesSize + PoseMetadataBytesSize + AssetsBytesSize + OtherBytesSize + SourceAnimAssetsSizeCookedEstimateInBytes;
+			const uint32 EstimatedDatabaseBytesSize = ValuesBytesSize + PCAValuesBytesSize + KDTreeBytesSize + VPTreeBytesSize + ValuesVectorToPoseIndexesBytesSize + PCAValuesVectorToPoseIndexesBytesSize + PoseMetadataBytesSize + AssetsBytesSize + EventDataBytesSize + OtherBytesSize + SourceAnimAssetsSizeCookedEstimateInBytes;
 				
 			ValuesSize = FText::AsMemory(ValuesBytesSize);
 			PCAValuesSize = FText::AsMemory(PCAValuesBytesSize);
@@ -287,6 +289,7 @@ void UPoseSearchDatabaseStatistics::Initialize(const UPoseSearchDatabase* PoseSe
 			VPTreeSize = FText::AsMemory(VPTreeBytesSize);
 			PoseMetadataSize = FText::AsMemory(PoseMetadataBytesSize);
 			AssetsSize = FText::AsMemory(AssetsBytesSize);
+			EventDataSize = FText::AsMemory(EventDataBytesSize);
 			EstimatedDatabaseSize = FText::AsMemory(EstimatedDatabaseBytesSize);
 			SourceAnimAssetsSizeCookedEstimate = FText::AsMemory(SourceAnimAssetsSizeCookedEstimateInBytes);
 		}

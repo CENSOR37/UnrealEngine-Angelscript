@@ -12,10 +12,12 @@
 #include "Engine/World.h"
 #include "Modules/ModuleManager.h"
 #include "Physics/Experimental/PhysScene_Chaos.h"
+#include "PhysicsEngine/EnvironmentalCollisions.h"
 #include "PhysicsProxy/SingleParticlePhysicsProxy.h"
 #include "AnimationRuntime.h"
 #include "ClothCollisionData.h"
 #include "ClothingSimulationInteractor.h"
+#include "ClothingSimulationTeleportHelpers.h"
 #include "Rendering/RenderCommandPipes.h"
 
 #include "Logging/MessageLog.h"
@@ -55,13 +57,11 @@ TAutoConsoleVariable<int32> CVarEnableClothPhysics(TEXT("p.ClothPhysics"), 1, TE
 
 static TAutoConsoleVariable<int32> CVarEnableClothPhysicsUseTaskThread(TEXT("p.ClothPhysics.UseTaskThread"), 1, TEXT("If 1, run cloth on the task thread. If 0, run on game thread."));
 static TAutoConsoleVariable<int32> CVarClothPhysicsTickWaitForParallelClothTask(TEXT("p.ClothPhysics.WaitForParallelClothTask"), 0, TEXT("If 1, always wait for cloth task completion in the Cloth Tick function. If 0, wait at end-of-frame updates instead if allowed by component settings"));
-
-static TAutoConsoleVariable<bool> CVarClothTeleportOverride(TEXT("p.Cloth.TeleportOverride"), false, TEXT("Force console variable teleport override values over skeletal mesh properties.\n Default: false."));
-static TAutoConsoleVariable<bool> CVarClothResetAfterTeleport(TEXT("p.Cloth.ResetAfterTeleport"), true, TEXT("Require p.Cloth.TeleportOverride. Reset the clothing after moving the clothing position (called teleport).\n Default: true."));
-static TAutoConsoleVariable<float> CVarClothTeleportDistanceThreshold(TEXT("p.Cloth.TeleportDistanceThreshold"), 300.f, TEXT("Require p.Cloth.TeleportOverride. Conduct teleportation if the character's movement is greater than this threshold in 1 frame.\n Zero or negative values will skip the check.\n Default: 300."));
-static TAutoConsoleVariable<float> CVarClothTeleportRotationThreshold(TEXT("p.Cloth.TeleportRotationThreshold"), 0.f, TEXT("Require p.Cloth.TeleportOverride. Rotation threshold in degrees, ranging from 0 to 180.\n Conduct teleportation if the character's rotation is greater than this threshold in 1 frame.\n Zero or negative values will skip the check.\n Default 0."));
+static TAutoConsoleVariable<int32> CVarClothPhysicsTickWithMontages(TEXT("p.ClothPhysics.TickWithMontages"), 0, TEXT("Set to 1 to keep legacy behavior and tick clothing with montage related VisibilityBasedAnimTickOption."));
 
 static TAutoConsoleVariable<int32> CVarEnableKinematicDeferralPrePhysicsCondition(TEXT("p.EnableKinematicDeferralPrePhysicsCondition"), 1, TEXT("If is 1, and deferral would've been disallowed due to EUpdateTransformFlags, allow if in PrePhysics tick. If 0, condition is unchanged."));
+
+static TAutoConsoleVariable<bool> CVarUpdateRigidBodyScaling(TEXT("p.UpdateRigidBodyScaling"), true, TEXT("Updates the rigid body scaling for simulation when the actor scaling is changed \n Default: true."));
 
 // Used as a default return value for invalid cloth data access
 static const TMap<int32, FClothSimulData> SEmptyClothSimulationData;
@@ -578,9 +578,9 @@ void USkeletalMeshComponent::InitCollisionRelationships()
 						{
 							if (auto* TargetBody = Bodies[TargetIndex])
 							{
-								if (FPhysicsActorHandle SourceHandle = SourceBody->GetPhysicsActorHandle())
+								if (FPhysicsActorHandle SourceHandle = SourceBody->GetPhysicsActor())
 								{
-									if (FPhysicsActorHandle TargetHandle = TargetBody->GetPhysicsActorHandle())
+									if (FPhysicsActorHandle TargetHandle = TargetBody->GetPhysicsActor())
 									{
 										if (!DisabledCollisions.Contains(SourceHandle))
 										{
@@ -619,7 +619,7 @@ void USkeletalMeshComponent::TermCollisionRelationships()
 			{
 				if (Body)
 				{
-					if (FPhysicsActorHandle Handle = Body->GetPhysicsActorHandle())
+					if (FPhysicsActorHandle Handle = Body->GetPhysicsActor())
 					{
 						CollisionRelationships.Add(Handle);
 					}
@@ -730,12 +730,12 @@ void USkeletalMeshComponent::InitArticulated(FPhysScene* PhysScene)
 	{
 		if (FBodyInstance* Body = Bodies[BodyIndex])
 		{
-			if (!Body->ActorHandle)
+			if (!Body->GetPhysicsActor())
 			{
 				continue;
 			}
 
-			Chaos::FPhysicsObject* PhysicsObject = Body->ActorHandle->GetPhysicsObject();
+			Chaos::FPhysicsObject* PhysicsObject = Body->GetPhysicsActor()->GetPhysicsObject();
 			if (UBodySetup* Setup = Body->GetBodySetup())
 			{
 				Chaos::FPhysicsObjectInterface::SetName(PhysicsObject, Setup->BoneName);
@@ -752,9 +752,11 @@ void USkeletalMeshComponent::InitArticulated(FPhysScene* PhysScene)
 	// Update Flag
 	PrevRootBoneMatrix = GetBoneMatrix(0); // save the root bone transform
 
+	PrevRootRigidBodyScale = FVector3f(GetRelativeScale3D()); //Update the root rigid body scale. 
+
 	// pre-compute cloth teleport thresholds for performance
-	ComputeTeleportDistanceThresholdInRadians();
-	ComputeTeleportRotationThresholdInRadians();
+	ClothTeleportDistThresholdSquared = UE::ClothingSimulation::TeleportHelpers::ComputeTeleportDistanceThresholdSquared(TeleportDistanceThreshold);
+	ClothTeleportCosineThresholdInRad = UE::ClothingSimulation::TeleportHelpers::ComputeTeleportCosineRotationThreshold(TeleportRotationThreshold);
 }
 
 TAutoConsoleVariable<int32> CVarEnableRagdollPhysics(TEXT("p.RagdollPhysics"), 1, TEXT("If 1, ragdoll physics will be used. Otherwise just root body is simulated"));
@@ -1595,6 +1597,12 @@ void USkeletalMeshComponent::OnUpdateTransform(EUpdateTransformFlags UpdateTrans
 
 	// Mark the cloth simulation transform update as pending (the actual update will happen in the cloth thread if the simulation is running)
 	UpdateClothTransform(Teleport);
+
+	if (CVarUpdateRigidBodyScaling.GetValueOnGameThread())
+	{
+		//Updates the scale of the rigid bodies for physics. 
+		UpdateRigidBodyScaling(Teleport);
+	}
 }
 
 bool USkeletalMeshComponent::UpdateOverlapsImpl(const TOverlapArrayView* PendingOverlaps, bool bDoNotifies, const TOverlapArrayView* OverlapsAtEndLocation)
@@ -1609,6 +1617,11 @@ bool USkeletalMeshComponent::ShouldCreatePhysicsState() const
 	bShouldCreatePhysicsState &= (LeaderPoseComponent.IsValid() == false);
 	
 	return bShouldCreatePhysicsState;
+}
+
+bool USkeletalMeshComponent::HasValidPhysicsState() const
+{
+	return !Bodies.IsEmpty();
 }
 
 void USkeletalMeshComponent::OnCreatePhysicsState()
@@ -1927,8 +1940,6 @@ int32 USkeletalMeshComponent::ForEachBodyBelow(FName BoneName, bool bIncludeSelf
 
 		return NumBodiesFound;
 	}
-
-	return 0;
 }
 
 void USkeletalMeshComponent::SetNotifyRigidBodyCollision(bool bNewNotifyRigidBodyCollision)
@@ -2979,6 +2990,10 @@ void USkeletalMeshComponent::ExtractCollisionsForCloth(
 						FClothCollisionPrim_SphereConnection Connection;
 						Connection.SphereIndices[0] = ClothCollisionSource.CachedSpheres.Num() - 2;
 						Connection.SphereIndices[1] = ClothCollisionSource.CachedSpheres.Num() - 1;
+						if (TaperedCapsuleElems.bOneSidedCollision)
+						{
+							Connection.OneSidedPlaneNormal = TaperedCapsuleElems.Rotation.RotateVector(FVector::ForwardVector);
+						}
 
 						ClothCollisionSource.CachedSphereConnections.Add(Connection);
 					}
@@ -3094,25 +3109,6 @@ void USkeletalMeshComponent::CopyChildrenClothCollisionsToParent()
 
 void USkeletalMeshComponent::ProcessClothCollisionWithEnvironment()
 {
-	// Read config on first call
-	struct FEnvironmentCollisionConfig
-	{
-		float Padding = 2.f;  // Extra padding added to the bounds so that the collision can still be detected after being resolved
-		float Thickness = 2.f;  // Extra thickness added to edgy collision shapes (cubes & convexes)
-		int32 MaxShapes = 32;  // Limit the number of extracted shapes per component as these collisions are very expensive
-
-		FEnvironmentCollisionConfig()
-		{
-			if (GConfig)
-			{
-				GConfig->GetFloat(TEXT("ClothSettings"), TEXT("EnvironmentCollisionPadding"), Padding, GEngineIni);
-				GConfig->GetFloat(TEXT("ClothSettings"), TEXT("EnvironmentCollisionThickness"), Thickness, GEngineIni);
-				GConfig->GetInt(TEXT("ClothSettings"), TEXT("EnvironmentCollisionMaxShapes"), MaxShapes, GEngineIni);
-			}
-		}
-	};
-	static FEnvironmentCollisionConfig EnvironmentCollisionConfig;
-
 	// don't handle collision detection if this component is in editor
 	if(!GetWorld()->IsGameWorld() || !ClothingSimulation)
 	{
@@ -3120,324 +3116,7 @@ void USkeletalMeshComponent::ProcessClothCollisionWithEnvironment()
 	}
 
 	FClothCollisionData NewCollisionData;
-
-	TArray<FOverlapResult> Overlaps;
-
-	FCollisionObjectQueryParams ObjectParams;
-
-	ObjectParams.AddObjectTypesToQuery(ECollisionChannel::ECC_WorldStatic);
-	// to collide with other clothing objects
-	ObjectParams.AddObjectTypesToQuery(ECollisionChannel::ECC_PhysicsBody);
-
-	FCollisionQueryParams Params(SCENE_QUERY_STAT(ClothOverlapComponents), false);
-	const FBoxSphereBounds PaddedBounds = Bounds.ExpandBy(EnvironmentCollisionConfig.Padding);
-
-	GetWorld()->OverlapMultiByObjectType(Overlaps, PaddedBounds.Origin, FQuat::Identity, ObjectParams, FCollisionShape::MakeBox(PaddedBounds.BoxExtent), Params);
-
-	for (int32 OverlapIdx=0; OverlapIdx<Overlaps.Num(); ++OverlapIdx)
-	{
-		const TWeakObjectPtr<UPrimitiveComponent>& Component = Overlaps[OverlapIdx].Component;
-		if (Component.IsValid())
-		{ 
-			ECollisionChannel Channel = Component->GetCollisionObjectType();
-
-			if(Channel == ECollisionChannel::ECC_WorldStatic)
-			{
-				// Static world geo
-				if(!Component->BodyInstance.IsValidBodyInstance())
-				{
-					// Move to next component, this one has no valid physics
-					continue;
-				}
-
-				bool bSuccessfulRead = false;
-
-				const FPhysicsActorHandle& ActorRef = Component->BodyInstance.GetActorReferenceWithWelding();
-				FPhysicsCommand::ExecuteRead(ActorRef, [&](const FPhysicsActorHandle& Actor)
-				{
-					TArray<FPhysicsShapeHandle> AllShapes;
-					const int32 NumSyncShapes = Component->BodyInstance.GetAllShapes_AssumesLocked(AllShapes);
-
-					if (NumSyncShapes == 0 || NumSyncShapes > EnvironmentCollisionConfig.MaxShapes)
-					{
-						// Either no shapes or too complicated to consider
-						return;
-					}
-
-					using namespace Chaos;
-
-					const FReal Thickness = (FReal)EnvironmentCollisionConfig.Thickness;
-
-					auto AddSphere = [&NewCollisionData](const FImplicitSphere3& ImplicitSphere, const FTransform& ComponentToClothTransform, const FVec3& Scale = FVec3::OneVector)
-					{
-						NewCollisionData.Spheres.Emplace(
-							ImplicitSphere.GetRadius() * Scale.X,  // Assumes uniform scale
-							ComponentToClothTransform.TransformPosition(ImplicitSphere.GetCenter()));
-					};
-
-					auto AddBox = [&NewCollisionData, Thickness](const FImplicitBox3& ImplicitBox, const FTransform& ComponentToClothTransform, const FVec3& Scale = FVec3::OneVector)
-						{
-							NewCollisionData.Boxes.Emplace(
-								ComponentToClothTransform.TransformPosition(ImplicitBox.GetCenter()),
-								ComponentToClothTransform.GetRotation(),
-								ImplicitBox.Extents() * Scale * (FReal)0.5 + Thickness);
-						};
-
-					auto AddCapsule = [&NewCollisionData](const FImplicitCapsule3& ImplicitCapsule, const FTransform& ComponentToClothTransform, const FVec3& Scale = FVec3::OneVector)
-						{
-							const int32 BaseSphereIndex = NewCollisionData.Spheres.Num();
-
-							const FReal Radius = ImplicitCapsule.GetRadius() * Scale.X;  // Assumes uniform scale
-							const FReal HalfHeight = ImplicitCapsule.GetHeight() * (FReal)0.5;
-							const FVector HalfSegment = ComponentToClothTransform.GetUnitAxis(EAxis::X) * HalfHeight * Scale.X;  // Assumes uniform scale
-							const FVector TransformedCenter = ComponentToClothTransform.TransformPosition(ImplicitCapsule.GetCenter());
-
-							NewCollisionData.Spheres.Emplace(Radius, TransformedCenter + HalfSegment);
-							NewCollisionData.Spheres.Emplace(Radius, TransformedCenter - HalfSegment);
-
-							NewCollisionData.SphereConnections.Emplace(BaseSphereIndex, BaseSphereIndex + 1);
-						};
-
-					auto AddConvex = [&NewCollisionData, Thickness](const FImplicitConvex3& ImplicitConvex, const FMatrix& ComponentToClothMatrix, const FVec3* const Scale = nullptr)
-						{
-							TArray<FClothCollisionPrim_ConvexFace> Faces;
-							const int32 NumPlanes = ImplicitConvex.NumPlanes();
-							Faces.SetNum(NumPlanes);
-
-							TArray<FVector> SurfacePoints;
-							const int32 NumSurfacePoints = ImplicitConvex.NumVertices();
-							SurfacePoints.SetNumUninitialized(NumSurfacePoints);
-
-							TArray<TArray<int32, TInlineAllocator<4>>, TInlineAllocator<16>> PointFaces;
-							PointFaces.SetNum(NumSurfacePoints);
-
-							for (int32 FaceIndex = 0; FaceIndex < NumPlanes; ++FaceIndex)
-							{
-								const TPlaneConcrete<FReal, 3>& Plane = ImplicitConvex.GetPlane(FaceIndex);
-								const FVec3& Normal = Plane.Normal();
-								const FVec3 Base = Plane.X() + Normal * (FReal)Thickness;
-
-								Faces[FaceIndex].Plane = FPlane(FVector(Base), FVector(Normal)).TransformBy(ComponentToClothMatrix);
-
-								const int32 NumFaceIndices = ImplicitConvex.NumPlaneVertices(FaceIndex);
-								Faces[FaceIndex].Indices.SetNumUninitialized(NumFaceIndices);
-
-								for (int32 Index = 0; Index < NumFaceIndices; ++Index)
-								{
-									const int32 PointIndex = ImplicitConvex.GetPlaneVertex(FaceIndex, Index);
-									Faces[FaceIndex].Indices[Index] = PointIndex;
-
-									PointFaces[PointIndex].Add(FaceIndex);
-								}
-							}
-
-							for (int32 PointIndex = 0; PointIndex < NumSurfacePoints; ++PointIndex)
-							{
-								check(PointFaces[PointIndex].Num() >= 3);
-								const int32 Index0 = PointFaces[PointIndex][0];
-								const int32 Index1 = PointFaces[PointIndex][1];
-								const int32 Index2 = PointFaces[PointIndex][2];
-
-								if (!FMath::IntersectPlanes3(SurfacePoints[PointIndex], Faces[Index0].Plane, Faces[Index1].Plane, Faces[Index2].Plane))
-								{
-									SurfacePoints[PointIndex] = ComponentToClothMatrix.TransformPosition(FVector(ImplicitConvex.GetVertex(PointIndex)));
-								}
-							}
-
-							NewCollisionData.Convexes.Emplace(MoveTemp(Faces), MoveTemp(SurfacePoints));
-						};
-
-					FTransform ClothComponentTransform = GetComponentTransform();
-					ClothComponentTransform.RemoveScaling();  // The environment collision shape doesn't need the scale of the cloth skeletal mesh applied to it (but it does need the source scale from its component transform)
-					const FTransform ComponentToClothBaseTransform = Component->GetComponentTransform() * ClothComponentTransform.Inverse();
-
-					bool bHasSimpleCollision = false;
-
-					for (FPhysicsShapeHandle& ShapeHandle : AllShapes)
-					{
-						FTransform ComponentToClothTransform = ComponentToClothBaseTransform;
-
-						const FImplicitObject* ImplicitObject = &ShapeHandle.GetGeometry();
-						EImplicitObjectType ImplicitType = ImplicitObject->GetType();
-
-						// Transformed implicits
-						if (ImplicitType == ImplicitObjectType::Transformed)
-						{
-							const TImplicitObjectTransformed<FReal, 3>& ImplicitTransformed = ImplicitObject->GetObjectChecked<TImplicitObjectTransformed<FReal, 3>>();
-							ImplicitObject = ImplicitTransformed.GetTransformedObject();
-							ImplicitType = ImplicitObject->GetType();
-
-							ComponentToClothTransform = ImplicitTransformed.GetTransform() * ComponentToClothTransform;
-							UE_LOG(LogSkeletalMesh, Verbose, TEXT("Found transformed environmental collision"));
-						}
-
-						switch (ImplicitType)
-						{
-						// Base implicits
-						case ImplicitObjectType::Sphere:
-							{
-								const FImplicitSphere3& ImplicitSphere = ImplicitObject->GetObjectChecked<FImplicitSphere3>();;
-								AddSphere(ImplicitSphere, ComponentToClothTransform);
-							}
-							UE_LOG(LogSkeletalMesh, Verbose, TEXT("Found Sphere cloth environmental collision in [%s]"), *Component->GetOwner()->GetFName().ToString());
-							bHasSimpleCollision = true;
-							break;
-						case ImplicitObjectType::Box:
-							{
-								const FImplicitBox3& ImplicitBox = ImplicitObject->GetObjectChecked<FImplicitBox3>();
-								AddBox(ImplicitBox, ComponentToClothTransform);
-							}
-							UE_LOG(LogSkeletalMesh, Verbose, TEXT("Found Box cloth environmental collision in [%s]"), *Component->GetOwner()->GetFName().ToString());
-							bHasSimpleCollision = true;
-							break;
-						case ImplicitObjectType::Capsule:
-							{
-								const FImplicitCapsule3& ImplicitCapsule = ImplicitObject->GetObjectChecked<FImplicitCapsule3>();
-								AddCapsule(ImplicitCapsule, ComponentToClothTransform);
-								UE_LOG(LogSkeletalMesh, Verbose, TEXT("Found Capsule cloth environmental collision in [%s]"), *Component->GetOwner()->GetFName().ToString());
-								bHasSimpleCollision = true;
-							}
-							break;
-						case ImplicitObjectType::Convex:
-							{
-								const FImplicitConvex3& ImplicitConvex = ImplicitObject->GetObjectChecked<FImplicitConvex3>();
-								AddConvex(ImplicitConvex, ComponentToClothTransform.ToMatrixNoScale());
-								UE_LOG(LogSkeletalMesh, Verbose, TEXT("Found Convex cloth environmental collision in [%s]"), *Component->GetOwner()->GetFName().ToString());
-								bHasSimpleCollision = true;
-							}
-							break;
-
-						// Instanced implicits
-						case ImplicitObjectType::IsInstanced | ImplicitObjectType::Sphere:
-							{
-								const TImplicitObjectInstanced<FImplicitSphere3>& ImplicitInstanced = ImplicitObject->GetObjectChecked<TImplicitObjectInstanced<FImplicitSphere3>>();
-								check(ImplicitInstanced.Object());
-								const FImplicitSphere3& ImplicitSphere = *ImplicitInstanced.GetInstancedObject();
-								AddSphere(ImplicitSphere, ComponentToClothTransform);
-								UE_LOG(LogSkeletalMesh, Verbose, TEXT("Found Instanced Sphere cloth environmental collision in [%s]"), *Component->GetOwner()->GetFName().ToString());
-								bHasSimpleCollision = true;
-							}
-							break;
-						case ImplicitObjectType::IsInstanced | ImplicitObjectType::Box:
-							{
-								const TImplicitObjectInstanced<FImplicitBox3>& ImplicitInstanced = ImplicitObject->GetObjectChecked<TImplicitObjectInstanced<FImplicitBox3>>();
-								check(ImplicitInstanced.Object());
-								const FImplicitBox3& ImplicitBox = *ImplicitInstanced.GetInstancedObject();
-								AddBox(ImplicitBox, ComponentToClothTransform);
-								UE_LOG(LogSkeletalMesh, Verbose, TEXT("Found Instanced Box cloth environmental collision in [%s]"), *Component->GetOwner()->GetFName().ToString());
-								bHasSimpleCollision = true;
-							}
-							break;
-						case ImplicitObjectType::IsInstanced | ImplicitObjectType::Capsule:
-							{
-								const TImplicitObjectInstanced<FImplicitCapsule3>& ImplicitInstanced = ImplicitObject->GetObjectChecked<TImplicitObjectInstanced<FImplicitCapsule3>>();
-								check(ImplicitInstanced.Object());
-								const FImplicitCapsule3& ImplicitCapsule = *ImplicitInstanced.GetInstancedObject();
-								AddCapsule(ImplicitCapsule, ComponentToClothTransform);
-								UE_LOG(LogSkeletalMesh, Verbose, TEXT("Found Instanced Capsule cloth environmental collision in [%s]"), *Component->GetOwner()->GetFName().ToString());
-								bHasSimpleCollision = true;
-							}
-							break;
-						case ImplicitObjectType::IsInstanced | ImplicitObjectType::Convex:
-							{
-								const TImplicitObjectInstanced<FImplicitConvex3>& ImplicitInstanced = ImplicitObject->GetObjectChecked<TImplicitObjectInstanced<FImplicitConvex3>>();
-								check(ImplicitInstanced.Object());
-								const FImplicitConvex3& ImplicitConvex = *ImplicitInstanced.GetInstancedObject();
-								AddConvex(ImplicitConvex, ComponentToClothTransform.ToMatrixNoScale());
-								UE_LOG(LogSkeletalMesh, Verbose, TEXT("Found Instanced Convex cloth environmental collision in [%s]"), *Component->GetOwner()->GetFName().ToString());
-								bHasSimpleCollision = true;
-							}
-							break;
-
-						// Scaled implicits
-						case ImplicitObjectType::IsScaled | ImplicitObjectType::Sphere:
-							{
-								const TImplicitObjectScaled<FImplicitSphere3>& ImplicitScaled = ImplicitObject->GetObjectChecked<TImplicitObjectScaled<FImplicitSphere3>>();
-								check(ImplicitScaled.Object());
-								const FImplicitSphere3& ImplicitSphere = *ImplicitScaled.GetUnscaledObject();
-								ensure(FVector::DistSquared(ComponentToClothTransform.GetScale3D(), FVector(ImplicitScaled.GetScale())) < UE_KINDA_SMALL_NUMBER);
-								AddSphere(ImplicitSphere, ComponentToClothTransform, ImplicitScaled.GetScale());
-								UE_LOG(LogSkeletalMesh, Verbose, TEXT("Found Scaled Sphere cloth environmental collision in [%s]"), *Component->GetOwner()->GetFName().ToString());
-								bHasSimpleCollision = true;
-							}
-							break;
-						case ImplicitObjectType::IsScaled | ImplicitObjectType::Box:
-							{
-								const TImplicitObjectScaled<FImplicitBox3>& ImplicitScaled = ImplicitObject->GetObjectChecked<TImplicitObjectScaled<FImplicitBox3>>();
-								check(ImplicitScaled.Object());
-								const FImplicitBox3& ImplicitBox = *ImplicitScaled.GetUnscaledObject();
-								ensure(FVector::DistSquared(ComponentToClothTransform.GetScale3D(), FVector(ImplicitScaled.GetScale())) < UE_KINDA_SMALL_NUMBER);
-								AddBox(ImplicitBox, ComponentToClothTransform, ImplicitScaled.GetScale());
-								UE_LOG(LogSkeletalMesh, Verbose, TEXT("Found Scaled Box cloth environmental collision in [%s]"), *Component->GetOwner()->GetFName().ToString());
-								bHasSimpleCollision = true;
-							}
-							break;
-						case ImplicitObjectType::IsScaled | ImplicitObjectType::Capsule:
-							{
-								const TImplicitObjectScaled<FImplicitCapsule3>& ImplicitScaled = ImplicitObject->GetObjectChecked<TImplicitObjectScaled<FImplicitCapsule3>>();
-								check(ImplicitScaled.Object());
-								const FImplicitCapsule3& ImplicitCapsule = *ImplicitScaled.GetUnscaledObject();
-								ensure(FVector::DistSquared(ComponentToClothTransform.GetScale3D(), FVector(ImplicitScaled.GetScale())) < UE_KINDA_SMALL_NUMBER);
-								AddCapsule(ImplicitCapsule, ComponentToClothTransform, ImplicitScaled.GetScale());
-								UE_LOG(LogSkeletalMesh, Verbose, TEXT("Found Scaled Capsule cloth environmental collision in [%s]"), *Component->GetOwner()->GetFName().ToString());
-								bHasSimpleCollision = true;
-							}
-							break;
-						case ImplicitObjectType::IsScaled | ImplicitObjectType::Convex:
-							{
-								const TImplicitObjectScaled<FImplicitConvex3>& ImplicitScaled = ImplicitObject->GetObjectChecked<TImplicitObjectScaled<FImplicitConvex3>>();
-								check(ImplicitScaled.Object());
-								const FImplicitConvex3& ImplicitConvex = *ImplicitScaled.GetUnscaledObject();
-								ensure(FVector::DistSquared(ComponentToClothTransform.GetScale3D(), FVector(ImplicitScaled.GetScale())) < UE_KINDA_SMALL_NUMBER);
-								AddConvex(ImplicitConvex, ComponentToClothTransform.ToMatrixWithScale());
-								UE_LOG(LogSkeletalMesh, Verbose, TEXT("Found Scaled Convex cloth environmental collision in [%s]"), *Component->GetOwner()->GetFName().ToString());
-								bHasSimpleCollision = true;
-							}
-							break;
-
-						// Triangle mesh
-						case ImplicitObjectType::TriangleMesh:
-						case ImplicitObjectType::IsInstanced | ImplicitObjectType::TriangleMesh:
-						case ImplicitObjectType::IsScaled | ImplicitObjectType::TriangleMesh:
-							// TODO: We could eventually want to collide cloth against triangle meshes,
-							//       however the concept of simple vs complex shape might need to be clarified
-							//       as it currently iterates over all shape to discard the triangle mesh ones.
-							UE_LOG(LogSkeletalMesh, Verbose, TEXT("Found unusable Triangle Mesh cloth environmental collision in [%s]"), !Component->GetOwner() ? TEXT("Unknown") : *Component->GetOwner()->GetFName().ToString());
-							break;
-
-						default: 
-							UE_LOG(LogSkeletalMesh, Verbose, TEXT("Found unsupported collision type during environmental collision with the cloth in [%s]"), !Component->GetOwner() ? TEXT("Unknown") : *Component->GetOwner()->GetFName().ToString());
-							break;
-						}
-					}
-					bSuccessfulRead = true;
-				});
-			}
-			else if(Channel == ECollisionChannel::ECC_PhysicsBody)
-			{
-				// Possibly a skeletal mesh, extract it's clothing collisions if necessary
-				USkeletalMeshComponent* SkelComp = Cast<USkeletalMeshComponent>(Component.Get());
-
-				if(SkelComp && SkelComp->GetSkeletalMeshAsset())
-				{
-					if(SkelComp == this)
-					{
-						// Same mesh, move to next component
-						continue;
-					}
-
-					if(SkelComp->ClothingSimulation)
-					{
-						// append skeletal component collisions
-						FClothCollisionData SkelCollisionData;
-						SkelComp->ClothingSimulation->GetCollisions(SkelCollisionData, false);
-						NewCollisionData.Append(SkelCollisionData);
-					}
-				}
-			}
-		}
-	}
-
+	FEnvironmentalCollisions::AppendCollisionDataFromEnvironment(this, NewCollisionData);
 	ClothingSimulation->AddExternalCollisions(NewCollisionData);
 }
 
@@ -3594,60 +3273,61 @@ void USkeletalMeshComponent::UpdateClothTransform(ETeleportType TeleportType)
 	PendingTeleportType = ((TeleportType > PendingTeleportType) ? TeleportType : PendingTeleportType); 
 }
 
+void USkeletalMeshComponent::UpdateRigidBodyScaling(ETeleportType TeleportType)
+{
+	if (bEnablePerPolyCollision == false)
+	{
+		FVector3f SceneRelativeScale = FVector3f(GetRelativeScale3D());
+
+		//Physics does not support nonuniform scaling of the bodies.
+		if (!SceneRelativeScale.IsUniform())
+		{
+			return;
+		}
+
+		if (!(PrevRootRigidBodyScale - SceneRelativeScale).IsNearlyZero())
+		{
+			const FVector RelativeScale3DLocal = FVector(SceneRelativeScale / PrevRootRigidBodyScale);
+
+			for (FBodyInstance* BI : Bodies)
+			{
+				if (BI->IsValidBodyInstance())
+				{
+					//TODO(Chaos): Using current scale to compute for desired scale may lead to drift when scales are continuously varied. 
+					// It may help if the scale can be pulled from somewhere else. 
+					if (BI->UpdateBodyScale(RelativeScale3DLocal * BI->Scale3D, true))
+					{
+						//Reset rotation as before. 
+						BI->SetBodyTransform(GetBoneTransform(BI->InstanceBoneIndex), TeleportType, true);
+					}
+				}
+			}
+
+			//Reset relative transform using the relative scale. 
+			for (int32 i = 0; i < Constraints.Num(); i++)
+			{
+				check(Constraints[i]);
+				if (Chaos::FJointConstraint* JointConstraint = static_cast<Chaos::FJointConstraint*>(Constraints[i]->ConstraintHandle.Constraint))
+				{
+					Chaos::FTransformPair JointTransforms = JointConstraint->GetJointTransforms();
+					JointTransforms[0].SetTranslation(JointTransforms[0].GetTranslation() * RelativeScale3DLocal);
+					JointTransforms[1].SetTranslation(JointTransforms[1].GetTranslation() * RelativeScale3DLocal);
+
+					JointConstraint->SetJointTransforms(JointTransforms);
+				}
+			}
+
+			PrevRootRigidBodyScale = FVector3f(GetRelativeScale3D());
+		}
+	}
+}
+
 void USkeletalMeshComponent::CheckClothTeleport()
 {
 	// Get the root bone transform
 	FMatrix CurRootBoneMat = GetBoneMatrix(0);
 
-	// CVar overrides
-	bool bResetAfterTeleportOverride;
-	float TeleportDistanceThresholdOverride;
-	float ClothTeleportDistThresholdSquaredOverride;
-	float TeleportRotationThresholdOverride;
-	float ClothTeleportCosineThresholdInRadOverride;
-	if (CVarClothTeleportOverride.GetValueOnGameThread())
-	{
-		bResetAfterTeleportOverride = CVarClothResetAfterTeleport.GetValueOnGameThread();
-		TeleportDistanceThresholdOverride = CVarClothTeleportDistanceThreshold.GetValueOnGameThread();
-		ClothTeleportDistThresholdSquaredOverride = FMath::Square(TeleportDistanceThresholdOverride);
-		TeleportRotationThresholdOverride = CVarClothTeleportRotationThreshold.GetValueOnGameThread();
-		ClothTeleportCosineThresholdInRadOverride = FMath::Cos(FMath::DegreesToRadians(TeleportRotationThresholdOverride));
-	}
-	else
-	{
-		bResetAfterTeleportOverride = bResetAfterTeleport;
-		TeleportDistanceThresholdOverride = TeleportDistanceThreshold;
-		ClothTeleportDistThresholdSquaredOverride = ClothTeleportDistThresholdSquared;
-		TeleportRotationThresholdOverride = TeleportRotationThreshold;
-		ClothTeleportCosineThresholdInRadOverride = ClothTeleportCosineThresholdInRad;
-	}
-
-	// distance check 
-	// TeleportDistanceThreshold is greater than Zero and not teleported yet
-	if(TeleportDistanceThresholdOverride > 0 && ClothTeleportMode == EClothingTeleportMode::None)
-	{
-		float DistSquared = FVector::DistSquared(PrevRootBoneMatrix.GetOrigin(), CurRootBoneMat.GetOrigin());
-		if ( DistSquared > ClothTeleportDistThresholdSquaredOverride ) // if it has traveled too far
-		{
-			ClothTeleportMode = bResetAfterTeleportOverride ? EClothingTeleportMode::TeleportAndReset : EClothingTeleportMode::Teleport;
-		}
-	}
-
-	// rotation check
-	// if TeleportRotationThreshold is greater than Zero and the user didn't do force teleport
-	if(TeleportRotationThresholdOverride > 0 && ClothTeleportMode == EClothingTeleportMode::None)
-	{
-		// Detect whether teleportation is needed or not
-		// Rotation matrix's transpose means an inverse but can't use a transpose because this matrix includes scales
-		FMatrix AInvB = CurRootBoneMat * PrevRootBoneMatrix.InverseFast();
-		float Trace = AInvB.M[0][0] + AInvB.M[1][1] + AInvB.M[2][2];
-		float CosineTheta = (Trace - 1.0f) / 2.0f; // trace = 1+2cos(theta) for a 3x3 matrix
-
-		if ( CosineTheta < ClothTeleportCosineThresholdInRadOverride ) // has the root bone rotated too much
-		{
-			ClothTeleportMode = bResetAfterTeleportOverride ? EClothingTeleportMode::TeleportAndReset : EClothingTeleportMode::Teleport;
-		}
-	}
+	ClothTeleportMode = UE::ClothingSimulation::TeleportHelpers::CalculateClothingTeleport(ClothTeleportMode, CurRootBoneMat, PrevRootBoneMatrix, bResetAfterTeleport, ClothTeleportDistThresholdSquared, ClothTeleportCosineThresholdInRad);
 
 	PrevRootBoneMatrix = CurRootBoneMat;
 }
@@ -3884,7 +3564,12 @@ void USkeletalMeshComponent::TickClothing(float DeltaTime, FTickFunction& ThisTi
 	}
 
 	// Use the component update flag to gate simulation to respect the always tick options
-	bool bShouldTick = ((VisibilityBasedAnimTickOption < EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered) || bRecentlyRendered);
+	static const bool bClothPhysicsTickWithMontages = (CVarClothPhysicsTickWithMontages.GetValueOnAnyThread() != 0);
+	const bool bShouldTick = bClothPhysicsTickWithMontages ? 
+		((VisibilityBasedAnimTickOption < EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered) || bRecentlyRendered) :  // Legacy ticking behavior that ticked with montages
+		(VisibilityBasedAnimTickOption == EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones ||
+		VisibilityBasedAnimTickOption == EVisibilityBasedAnimTickOption::AlwaysTickPose ||
+		bRecentlyRendered);
 
 	if (bShouldTick)
 	{
@@ -3919,7 +3604,7 @@ void USkeletalMeshComponent::GetUpdateClothSimulationData(TMap<int32, FClothSimu
 	}
 }
 
-void USkeletalMeshComponent::GetUpdateClothSimulationData_AnyThread(TMap<int32, FClothSimulData>& OutClothSimulData, FMatrix& OutLocalToWorld, float& OutClothBlendWeight)
+void USkeletalMeshComponent::GetUpdateClothSimulationData_AnyThread(TMap<int32, FClothSimulData>& OutClothSimulData, FMatrix& OutLocalToWorld, float& OutClothBlendWeight) const
 {
 	OutLocalToWorld = GetComponentToWorld().ToMatrixWithScale();
 
@@ -4107,22 +3792,22 @@ FTransform USkeletalMeshComponent::GetComponentTransformFromBodyInstance(FBodyIn
 
 Chaos::FPhysicsObject* USkeletalMeshComponent::GetPhysicsObjectById(Chaos::FPhysicsObjectId Id) const
 {
-	if (!Bodies.IsValidIndex(Id) || !Bodies[Id] || !Bodies[Id]->ActorHandle)
+	if (!Bodies.IsValidIndex(Id) || !Bodies[Id] || !Bodies[Id]->GetPhysicsActor())
 	{
 		return nullptr;
 	}
-	return Bodies[Id]->ActorHandle->GetPhysicsObject();
+	return Bodies[Id]->GetPhysicsActor()->GetPhysicsObject();
 }
 
 Chaos::FPhysicsObject* USkeletalMeshComponent::GetPhysicsObjectByName(const FName& Name) const
 {
 	FBodyInstance* Body = GetBodyInstance(Name);
-	if (!Body || !Body->ActorHandle)
+	if (!Body || !Body->GetPhysicsActor())
 	{
 		return nullptr;
 	}
 
-	return Body->ActorHandle->GetPhysicsObject();
+	return Body->GetPhysicsActor()->GetPhysicsObject();
 }
 
 TArray<Chaos::FPhysicsObject*> USkeletalMeshComponent::GetAllPhysicsObjects() const

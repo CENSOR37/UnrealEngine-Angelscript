@@ -6,6 +6,7 @@
 #include "Templates/UnrealTemplate.h"
 #include "HAL/PlatformAtomics.h"
 #include "HAL/PlatformMisc.h"
+#include <type_traits>
 
 // WARNING: This queue is planned for deprecation in favor of TSpscQueue or TMpscQueue
 
@@ -47,7 +48,7 @@ public:
 	using FElementType = T;
 
 	/** Default constructor. */
-	TQueue()
+	[[nodiscard]] TQueue()
 	{
 		Head = Tail = new TNode();
 	}
@@ -63,6 +64,8 @@ public:
 			delete Node;
 		}
 	}
+
+	UE_NONCOPYABLE(TQueue);
 
 	/**
 	 * Removes and returns the item from the tail of the queue.
@@ -128,7 +131,7 @@ public:
 
 		if constexpr (Mode == EQueueMode::Mpsc)
 		{
-            OldHead = (TNode*)FPlatformAtomics::InterlockedExchangePtr((void**)&Head, NewNode);
+			OldHead = (TNode*)FPlatformAtomics::InterlockedExchangePtr((void**)&Head, NewNode);
 			TSAN_BEFORE(&OldHead->NextNode);
 			FPlatformAtomics::InterlockedExchangePtr((void**)&OldHead->NextNode, NewNode);
 		}
@@ -143,7 +146,7 @@ public:
 				FPlatformMisc::MemoryBarrier();
 			}
 
-            OldHead->NextNode = NewNode;
+			OldHead->NextNode = NewNode;
 		}
 
 		return true;
@@ -170,9 +173,9 @@ public:
 
 		if constexpr (Mode == EQueueMode::Mpsc)
 		{
-            OldHead = (TNode*)FPlatformAtomics::InterlockedExchangePtr((void**)&Head, NewNode);
+			OldHead = (TNode*)FPlatformAtomics::InterlockedExchangePtr((void**)&Head, NewNode);
 			TSAN_BEFORE(&OldHead->NextNode);
-            FPlatformAtomics::InterlockedExchangePtr((void**)&OldHead->NextNode, NewNode);
+			FPlatformAtomics::InterlockedExchangePtr((void**)&OldHead->NextNode, NewNode);
 		}
 		else
 		{
@@ -198,7 +201,7 @@ public:
 	 * @note To be called only from consumer thread.
 	 * @see Dequeue, Empty, Peek, Pop
 	 */
-	bool IsEmpty() const
+	[[nodiscard]] bool IsEmpty() const
 	{
 		return (Tail->NextNode == nullptr);
 	}
@@ -231,7 +234,7 @@ public:
 	 *
 	 * @return Pointer to the item, or nullptr if queue is empty
 	 */
-	FElementType* Peek()
+	[[nodiscard]] FElementType* Peek()
 	{
 		if (Tail->NextNode == nullptr)
 		{
@@ -241,7 +244,7 @@ public:
 		return &Tail->NextNode->Item;
 	}
 
-	FORCEINLINE const FElementType* Peek() const
+	[[nodiscard]] FORCEINLINE const FElementType* Peek() const
 	{
 		return const_cast<TQueue*>(this)->Peek();
 	}
@@ -278,43 +281,36 @@ public:
 private:
 
 	/** Structure for the internal linked list. */
+	struct TNode;
+	using TNodeVolatilePtr = std::conditional_t<Mode == EQueueMode::SingleThreaded, TNode*, TNode* volatile>;
+
 	struct TNode
 	{
 		/** Holds a pointer to the next node in the list. */
-		TNode* volatile NextNode;
+		TNodeVolatilePtr NextNode = nullptr;
 
 		/** Holds the node's item. */
 		FElementType Item;
 
 		/** Default constructor. */
-		TNode()
-			: NextNode(nullptr)
-		{ }
+		[[nodiscard]] TNode() = default;
 
 		/** Creates and initializes a new node. */
-		explicit TNode(const FElementType& InItem)
-			: NextNode(nullptr)
-			, Item(InItem)
-		{ }
+		[[nodiscard]] explicit TNode(const FElementType& InItem)
+			: Item(InItem)
+		{
+		}
 
 		/** Creates and initializes a new node. */
-		explicit TNode(FElementType&& InItem)
-			: NextNode(nullptr)
-			, Item(MoveTemp(InItem))
-		{ }
+		[[nodiscard]] explicit TNode(FElementType&& InItem)
+			: Item(MoveTemp(InItem))
+		{
+		}
 	};
 
 	/** Holds a pointer to the head of the list. */
-	MS_ALIGN(16) TNode* volatile Head GCC_ALIGN(16);
+	MS_ALIGN(16) TNodeVolatilePtr Head GCC_ALIGN(16);
 
 	/** Holds a pointer to the tail of the list. */
 	TNode* Tail;
-	
-private:
-
-	/** Hidden copy constructor. */
-	TQueue(const TQueue&) = delete;
-
-	/** Hidden assignment operator. */
-	TQueue& operator=(const TQueue&) = delete;
 };

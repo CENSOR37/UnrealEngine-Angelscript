@@ -8,8 +8,9 @@
 #include "Materials/MaterialRenderProxy.h"
 #include "Engine/CollisionProfile.h"
 #include "SceneInterface.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "DynamicMeshBuilder.h"
+#include "SceneView.h"
 #include "UObject/UObjectIterator.h"
 #include "StaticMeshResources.h"
 

@@ -23,6 +23,7 @@ namespace UnrealBuildTool.Rules
 				"InputCore",
 				"LiveLinkAnimationCore", //Adding dependency to make sure this runtime module is pulled when packaging if LiveLink plugin is enabled. 
 				"Media",
+				"Messaging",
 				"Projects",
 				"SlateCore",
 				"Slate",
@@ -38,8 +39,6 @@ namespace UnrealBuildTool.Rules
 					"UnrealEd",
 				});
 			}
-
-			bDisableAutoRTFMInstrumentation = true;
 		}
 	}
 }

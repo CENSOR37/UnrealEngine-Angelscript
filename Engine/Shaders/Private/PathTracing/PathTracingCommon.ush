@@ -7,6 +7,8 @@
 #pragma once
 
 #include "Material/PathTracingMaterialCommon.ush"
+#include "Utilities/PathTracingRandomSequence.ush"
+#include "Utilities/PathTracingRIS.ush"
 #include "../RayTracing/RayTracingCommon.ush"
 #include "../OctahedralCommon.ush"
 #include "../DoubleFloat.ush"
@@ -30,8 +32,11 @@
 #define PATH_TRACING_PAYLOAD_INPUT_FLAG_RAY_TYPE_INDIRECT_DIFFUSE      2
 #define PATH_TRACING_PAYLOAD_INPUT_FLAG_RAY_TYPE_INDIRECT_SPECULAR     3
 #define PATH_TRACING_PAYLOAD_INPUT_FLAG_RAY_TYPE_INDIRECT_VOLUME       4
+#define PATH_TRACING_PAYLOAD_INPUT_FLAG_HAS_SCENE_DEPTH               (1 << 4) // Indicates the payload contains a scene depth value (exclusive with dbuffer usage)
+#define PATH_TRACING_PAYLOAD_INPUT_FLAG_IGNORE_TRANSLUCENT            (1 << 5) // Indicates this ray should not process any translucent geometry (so we can skip them in our opaque traces)
 
-#define PATH_TRACING_PAYLOAD_NORMAL_BITS  32
+#define PATH_TRACING_PAYLOAD_NORMAL_BITS  		32
+#define PATH_TRACING_PAYLOAD_TANGENT_ANGLE_BITS 16 						// Could be dropped to 12 or even 10 if we need more room in the future
 
 // shading model extensions beyond the default count
 #define SHADINGMODELID_MEDIUM  			(SHADINGMODELID_NUM + 1)
@@ -41,6 +46,46 @@ HLSL_STATIC_ASSERT(SHADINGMODELID_MEDIUM      <= SHADINGMODELID_MASK, "");
 HLSL_STATIC_ASSERT(SHADINGMODELID_SOLID_GLASS <= SHADINGMODELID_MASK, "");
 
 #define PATH_TRACING_ABSORPTION_SCALE  0.01        // inverse distance at which we hit the transmission color (Beer's law)
+
+
+// Given a ray with origin O in direction D, assuming we have found a valid hit at THit, compute a new TMin value that we can use to retrace
+// the same ray and find more hits. This is used for transparency, mesh decals and SSS tracing.
+float ComputeNewTMin(float3 O, float3 D, float THit)
+{
+#if NEED_TMIN_WORKAROUND
+	// Some hardware shifts the ray origin to TMin which can lead to erroneous hits against TMin when shifted back
+	// This code tries to find to smallest increment that causes the shifted origin to change
+	uint Inc = 1;
+	float TMin = asfloat(asuint(THit) + Inc);
+	while (all((mad(D, TMin, O) == mad(D, THit, O)))) {
+		Inc *= 2;
+		TMin = asfloat(asuint(THit) + Inc);
+	}
+	return TMin;
+#else
+	// On conformant hardware, the following is sufficient to avoid the previous hit
+	return asfloat(asuint(THit) + 1);
+#endif
+}
+
+
+// Utilities to help weight the contribution of the albedo/normal to the denoising buffers
+// We want cases like low roughness mirrors to "pass through" the signal
+static const float DenoiserMaxRoughness = 0.15f; // don't bother past this level
+static const float DenoiserMinRoughness = 0.10f; // capture anything below this level
+
+// Given the current path roughness, how much contribution should the current hit make to the denoiser AOVs?
+float DenoiserAOVWeight(float PathRoughness)
+{
+	return 1 - saturate((PathRoughness - DenoiserMinRoughness) / (DenoiserMaxRoughness - DenoiserMinRoughness));
+}
+// For a given surface of roughness R, how much should its own contribution be counted
+// This heuristic lets us skip the contribution a mirror's albedo would normally make because we will be seeing "through" it to the next hit
+float DenoiserRoughnessWeight(float Roughness, float PathRoughness)
+{
+	float MinRoughness = max(DenoiserMinRoughness, PathRoughness);
+	return saturate((Roughness - MinRoughness) / (DenoiserMaxRoughness - MinRoughness));
+}
 
 // This function is meant for the solid glass case so we can store the transmittance as a color in [0,1]
 float3 PathTracingGlassTransmittanceToExtinction(float3 TransmittanceColor)
@@ -68,6 +113,46 @@ float3 PayloadDecodeUnitVector(uint Encoded)
 	return OctahedronToUnitVector(2 * OctF - 1);
 }
 
+// Encode a tangent vector relative to a given Normal
+uint PayloadEncodeTangentAngle(float3 Normal, float3 Tangent)
+{
+	const uint Mask = (1u << (PATH_TRACING_PAYLOAD_TANGENT_ANGLE_BITS - 2)) - 1;
+	const uint SignShiftX = 31 - (PATH_TRACING_PAYLOAD_TANGENT_ANGLE_BITS - 2);
+	const uint SignShiftY = 31 - (PATH_TRACING_PAYLOAD_TANGENT_ANGLE_BITS - 1);
+	const uint SignMaskX = 0x80000000u >> SignShiftX;
+	const uint SignMaskY = 0x80000000u >> SignShiftY;
+	const float Scale = float(Mask);
+
+	float3x3 Basis = GetTangentBasis(Normal);
+	float X = dot(Basis[0], Tangent);
+	float Y = dot(Basis[1], Tangent);
+	// NOTE: We use 'Y' to define the angle so that if Tangent happens to be (0,0,0) it will be decoded back as the "x" axis in the reference basis
+	float PseudoAngle = abs(Y) / (abs(X) + abs(Y)); // Coarse ArcTan, returns value in [0,1]
+	uint QuantizedBits = uint(round(PseudoAngle * Scale));
+	// Merge with sign bits of X and Y
+	return QuantizedBits | ((asuint(X) >> SignShiftX) & SignMaskX) | ((asuint(Y) >> SignShiftY) & SignMaskY);
+}
+
+// Decode a tangent vector relative to a given Normal
+float3 PayloadDecodeTangentAngle(float3 Normal, uint Bits)
+{
+	const uint Mask = (1u << (PATH_TRACING_PAYLOAD_TANGENT_ANGLE_BITS - 2)) - 1;
+	const uint SignShiftX = 31 - (PATH_TRACING_PAYLOAD_TANGENT_ANGLE_BITS - 2);
+	const uint SignShiftY = 31 - (PATH_TRACING_PAYLOAD_TANGENT_ANGLE_BITS - 1);
+	const uint SignMaskX = 0x80000000u >> SignShiftX;
+	const uint SignMaskY = 0x80000000u >> SignShiftY;
+	const float Scale = float(Mask);
+
+	float3x3 Basis = GetTangentBasis(Normal);
+	float Y = float(Bits & Mask) / Scale;
+	float2 P = float2(1.0f - Y, Y);
+	// restore sign bits
+	P.x = asfloat(asuint(P.x) | ((Bits & SignMaskX) << SignShiftX));
+	P.y = asfloat(asuint(P.y) | ((Bits & SignMaskY) << SignShiftY));
+	P = normalize(P);
+	return Basis[0] * P.x + Basis[1] * P.y;
+}
+
 uint PayloadEncodeHDRColor(float3 rgb)
 {
 	return PackRGB998E6(rgb);
@@ -80,20 +165,12 @@ float3 PayloadDecodeHDRColor(uint rgb)
 
 uint PayloadEncodeLDRColor(float3 rgb)
 {
-	// NOTE: Could add a simple gamma2 here to improve precision of dark colors, but this does not seem necessary for now.
-	// unorm 11/11/10 encoding
-	uint r = uint(floor(saturate(rgb.r) * 2047.0 + 0.5));
-	uint g = uint(floor(saturate(rgb.g) * 2047.0 + 0.5));
-	uint b = uint(floor(saturate(rgb.b) * 1023.0 + 0.5));
-	return (r << 21) | (g << 10) | b;
+	return PackRGB111110(rgb);
 }
 
 float3 PayloadDecodeLDRColor(uint rgb)
 {
-	float r = float((rgb >> 21)       ) * (1.0 / 2047.0);
-	float g = float((rgb >> 10) & 2047) * (1.0 / 2047.0);
-	float b = float((rgb      ) & 1023) * (1.0 / 1023.0);
-	return float3(r, g, b);
+	return UnpackRGB111110(rgb);
 }
 
 uint PayloadEncodeRoughnessAniso(float3 RoughnessData, float Anisotropy)
@@ -112,6 +189,20 @@ float4 PayloadDecodeRoughnessAniso(uint rgba)
 	float b = float((rgba >>  8) & 255) * (1.0 / 255.0);
 	float a = float((rgba      ) & 255) * (1.0 / 127.0) - 1.0;
 	return float4(r, g, b, a);
+}
+
+uint PayloadEncodeFuzzAndBottomNormal(float FuzzAmount, float FuzzRoughness, uint BottomNormalOct16bits)
+{
+	uint r = uint(floor(saturate(FuzzAmount) * 255.0 + 0.5));
+	uint g = uint(floor(saturate(FuzzRoughness) * 255.0 + 0.5));
+	return (r << 24) | (g << 16) | (BottomNormalOct16bits & 0xFFFF);
+}
+
+void PayloadDecodeFuzzAndBottomNormal(uint rgba, inout float FuzzAmount, inout float FuzzRoughness, inout uint BottomNormalOct16bits)
+{
+	FuzzAmount = float((rgba >> 24)) * (1.0 / 255.0);
+	FuzzRoughness = float((rgba >> 16) & 255) * (1.0 / 255.0);
+	BottomNormalOct16bits = rgba & 0xFFFF;
 }
 
 float3 AdjustShadingNormal(float3 ShadingNormal, float3 GeoNormal, float3 RayDirection)
@@ -238,53 +329,47 @@ struct FPackedPathTracingPayload : FMinimalPayload
 
 	void PackWorldNormal(float3 N)   { PackedData[3] = PayloadEncodeUnitVector(N); }
 	void PackRadiance(float3 R)      { PackedData[4] = PayloadEncodeHDRColor(R); }
+
+	float3 UnpackWorldTangent()       { return PayloadDecodeTangentAngle(UnpackWorldNormal(), PackedData[5]); }
+	float UnpackIor()                 { return f16tof32(PackedData[5] >> 16); }
 	
 #if PATHTRACING_SUBSTRATE_PAYLOAD
 
-	float3 UnpackDiffuseColor()       { return PayloadDecodeLDRColor(PackedData[5]); }
-	float3 UnpackSpecularColor()      { return PayloadDecodeLDRColor(PackedData[6]); }
-	float3 UnpackSpecularEdgeColor()  { return PayloadDecodeLDRColor(PackedData[7]); }
-	float4 UnpackRoughnessAniso()     { return PayloadDecodeRoughnessAniso(PackedData[8]); }
-	float3 UnpackWorldTangent()       { return PayloadDecodeUnitVector(PackedData[9]); }
+	float3 UnpackDiffuseColor()       { return PayloadDecodeLDRColor(PackedData[6]); }
+	float3 UnpackSpecularColor()      { return PayloadDecodeLDRColor(PackedData[7]); }
+	float3 UnpackSpecularEdgeColor()  { return PayloadDecodeLDRColor(PackedData[8]); }
+	float4 UnpackRoughnessAniso()     { return PayloadDecodeRoughnessAniso(PackedData[9]); }
 	float3 UnpackTransparencyColor()  { return PayloadDecodeLDRColor(PackedData[10]); }
 	float3 UnpackMeanFreePath()       { return float3(f16tof32(PackedData[11]),
 	                                                  f16tof32(PackedData[11] >> 16),
 	                                                  f16tof32(PackedData[12])); }
 	float UnpackPhaseG()              { return f16tof32(PackedData[12] >> 16); }
 	float3 UnpackFuzzColor()          { return PayloadDecodeLDRColor(PackedData[13]); }
-	float3 UnpackFuzzData()           { return PayloadDecodeLDRColor(PackedData[14]); } // x: UNUSED, y: FuzzAmount, z: FuzzRoughness
 	float3 UnpackWeightV()            { return PayloadDecodeLDRColor(PackedData[15]); }
 	float3 UnpackTransmittanceN()     { return PayloadDecodeLDRColor(PackedData[16]); }
-	float UnpackIor()                 { return Unpack10F(PackedData[17]); }
-	float UnpackCoverageAboveAlongN() { return Unpack10F(PackedData[17] >> 10); }
-	float UnpackSpecularProfileId()   { return Unpack10F(PackedData[17] >> 20); }
 
-	void PackDiffuseColor(float3 C)   { PackedData[5] = PayloadEncodeLDRColor(C); }
-	void PackSpecularColor(float3 C)  { PackedData[6] = PayloadEncodeLDRColor(C); }
-	void PackRoughnessAniso(float4 D) { PackedData[8] = PayloadEncodeRoughnessAniso(D.xyz, D.w); }
+	float UnpackCoverageAboveAlongN() { return abs(f16tof32(PackedData[17] >> 16)); }
+	float UnpackSpecularProfileId()   { return f16tof32(PackedData[17]); }
+
+	void PackDiffuseColor(float3 C)   { PackedData[6] = PayloadEncodeLDRColor(C); }
+	void PackSpecularColor(float3 C)  { PackedData[7] = PayloadEncodeLDRColor(C); }
+	void PackRoughnessAniso(float4 D) { PackedData[9] = PayloadEncodeRoughnessAniso(D.xyz, D.w); }
 
 #else
-	float3 UnpackBaseColor()         { return PayloadDecodeLDRColor(PackedData[5]); }
-	float3 UnpackTransparencyColor() { return PayloadDecodeLDRColor(PackedData[6]); }
-	float UnpackMetallic()           { return f16tof32(PackedData[7]); }
-	float UnpackSpecular()           { return f16tof32(PackedData[7] >> 16); }
-	float UnpackRoughness()          { return f16tof32(PackedData[8]); }
-	float UnpackAnisotropy()         { return f16tof32(PackedData[8] >> 16); }
-	float3 UnpackWorldTangent()      { return PayloadDecodeUnitVector(PackedData[9]); }
-	float4 UnpackCustomData0()       { return float4(f16tof32(PackedData[10]),
-	                                                 f16tof32(PackedData[10] >> 16),
-	                                                 f16tof32(PackedData[11]),
-	                                                 f16tof32(PackedData[11] >> 16)); }
-	float4 UnpackCustomData1()       { return float4(f16tof32(PackedData[12]),
-	                                                 f16tof32(PackedData[12] >> 16),
-	                                                 f16tof32(PackedData[13]),
-	                                                 f16tof32(PackedData[13] >> 16)); }
-	float UnpackIor()                { return f16tof32(PackedData[14]); }
+	float3 UnpackBaseColor()         { return PayloadDecodeLDRColor(PackedData[6]); }
+	float3 UnpackTransparencyColor() { return PayloadDecodeLDRColor(PackedData[7]); }
+	float UnpackMetallic()           { return f16tof32(PackedData[8]); }
+	float UnpackSpecular()           { return f16tof32(PackedData[8] >> 16); }
+	float UnpackRoughness()          { return f16tof32(PackedData[9]); }
+	float UnpackAnisotropy()         { return f16tof32(PackedData[9] >> 16); }
+	float4 UnpackCustomData0()       { return float4(UnpackFloat2FromUInt(PackedData[10]),
+													 UnpackFloat2FromUInt(PackedData[11])); }
+	float4 UnpackCustomData1()       { return float4(UnpackFloat2FromUInt(PackedData[12]),
+													 UnpackFloat2FromUInt(PackedData[13])); }
 
-
-	void PackBaseColor(float3 C) { PackedData[5] = PayloadEncodeLDRColor(C); }
-	void PackMetallicSpecular(float M, float S) { PackedData[7] = f32tof16(M) | (f32tof16(S) << 16); }
-	void PackRoughnessAniso(float R, float A)   { PackedData[8] = f32tof16(R) | (f32tof16(A) << 16); }
+	void PackBaseColor(float3 C) { PackedData[6] = PayloadEncodeLDRColor(C); }
+	void PackMetallicSpecular(float M, float S) { PackedData[8] = PackFloat2ToUInt(float2(M, S)); }
+	void PackRoughnessAniso(float R, float A)   { PackedData[9] = PackFloat2ToUInt(float2(R, A)); }
 
 #endif
 	
@@ -308,55 +393,43 @@ struct FPackedPathTracingPayload : FMinimalPayload
 	float4 GetDBufferA()
 	{
 		return float4(
-			f16tof32(PackedData[8]),
-			f16tof32(PackedData[8] >> 16),
-			f16tof32(PackedData[9]),
-			f16tof32(PackedData[9] >> 16)
+			UnpackFloat2FromUInt(PackedData[8]),
+			UnpackFloat2FromUInt(PackedData[9])
 		);
 	}
 
 	void SetDBufferA(float4 DBufferA)
 	{
-		PackedData[8] = f32tof16(DBufferA.x);
-		PackedData[8] |= f32tof16(DBufferA.y) << 16;
-		PackedData[9] = f32tof16(DBufferA.z);
-		PackedData[9] |= f32tof16(DBufferA.w) << 16;
+		PackedData[8] = PackFloat2ToUInt(DBufferA.xy);
+		PackedData[9] = PackFloat2ToUInt(DBufferA.zw);
 	}
 
 	float4 GetDBufferB()
 	{
 		return float4(
-			f16tof32(PackedData[10]),
-			f16tof32(PackedData[10] >> 16),
-			f16tof32(PackedData[11]),
-			f16tof32(PackedData[11] >> 16)
+			UnpackFloat2FromUInt(PackedData[10]),
+			UnpackFloat2FromUInt(PackedData[11])
 		);
 	}
 
 	void SetDBufferB(float4 DBufferB)
 	{
-		PackedData[10] = f32tof16(DBufferB.x);
-		PackedData[10] |= f32tof16(DBufferB.y) << 16;
-		PackedData[11] = f32tof16(DBufferB.z);
-		PackedData[11] |= f32tof16(DBufferB.w) << 16;
+		PackedData[10] = PackFloat2ToUInt(DBufferB.xy);
+		PackedData[11] = PackFloat2ToUInt(DBufferB.zw);
 	}
 
 	float4 GetDBufferC()
 	{
 		return float4(
-			f16tof32(PackedData[12]),
-			f16tof32(PackedData[12] >> 16),
-			f16tof32(PackedData[13]),
-			f16tof32(PackedData[13] >> 16)
+			UnpackFloat2FromUInt(PackedData[12]),
+			UnpackFloat2FromUInt(PackedData[13])
 		);
 	}
 
 	void SetDBufferC(float4 DBufferC)
 	{
-		PackedData[12] = f32tof16(DBufferC.x);
-		PackedData[12] |= f32tof16(DBufferC.y) << 16;
-		PackedData[13] = f32tof16(DBufferC.z);
-		PackedData[13] |= f32tof16(DBufferC.w) << 16;
+		PackedData[12] = PackFloat2ToUInt(DBufferC.xy);
+		PackedData[13] = PackFloat2ToUInt(DBufferC.zw);
 	}
 	
 	void SetStochasticSlabRand(float SlabRand)
@@ -369,35 +442,203 @@ struct FPackedPathTracingPayload : FMinimalPayload
 		return asfloat(PackedData[14]);
 	}
 
+	float GetSceneDepth()
+	{
+		// NOTE: This is aliased with GetDBufferA, but this is ok as the two features may not be used together
+		return asfloat(PackedData[8]);
+	}
+
+	void SetSceneDepth(float SceneZ)
+	{
+		PackedData[8] = asuint(SceneZ);
+	}
+
+#if PATH_TRACER_USE_CLOUD_SHADER
 	// Volumetric callable shaders
-	void SetVolumetricCallableShaderInput(FDFVector3 AbsolutePosition, float CloudHeightKm)
+	void SetVolumetricCallableShaderInput(float3 Origin, float3 Direction, float TMin, float TMax, RandomSequence RandSeq, uint Flags, float3 Throughput, float CloudDensity)
 	{
-		PackedData[0] = asuint(AbsolutePosition.High.x);
-		PackedData[1] = asuint(AbsolutePosition.High.y);
-		PackedData[2] = asuint(AbsolutePosition.High.z);
-		PackedData[3] = asuint(AbsolutePosition.Low.x);
-		PackedData[4] = asuint(AbsolutePosition.Low.y);
-		PackedData[5] = asuint(AbsolutePosition.Low.z);
-		PackedData[6] = asuint(CloudHeightKm);
+		HitT = TMin;
+		PackedData[0]  = asuint(TMax);
+		PackedData[1]  = asuint(Origin.x);
+		PackedData[2]  = asuint(Origin.y);
+		PackedData[3]  = asuint(Origin.z);
+		PackedData[4]  = asuint(Direction.x);
+		PackedData[5]  = asuint(Direction.y);
+		PackedData[6]  = asuint(Direction.z);
+		PackedData[7]  = RandSeq.SampleIndex;
+		PackedData[8]  = RandSeq.SampleSeed;
+		PackedData[9]  = (Flags & 0xFFFF) | (f32tof16(CloudDensity) << 16);
+		PackedData[10] = asuint(Throughput.x);
+		PackedData[11] = asuint(Throughput.y);
+		PackedData[12] = asuint(Throughput.z);
 	}
-	FDFVector3 GetVolumetricCallableShaderInputAbsolutePosition()
+	
+	void SetVolumetricCallableShaderInputCloudFactor(float CloudFactor)
 	{
-		return MakeDFVector3(
-			float3(asfloat(PackedData[0]), asfloat(PackedData[1]), asfloat(PackedData[2])),
-			float3(asfloat(PackedData[3]), asfloat(PackedData[4]), asfloat(PackedData[5]))
-		);
-	}
-	float GetVolumetricCallableShaderInputCloudHeightKm() { return asfloat(PackedData[6]); }
-
-	void SetVolumetricCallableShaderOutput(uint4 Data)
-	{
-		PackedData[ 7] = Data.x;
-		PackedData[ 8] = Data.y;
-		PackedData[ 9] = Data.z;
-		PackedData[10] = Data.w;
+		PackedData[13] = asuint(CloudFactor);
 	}
 
-	uint4 GetVolumetricCallableShaderOutput() { return uint4(PackedData[7], PackedData[8], PackedData[9], PackedData[10]); }
+	void SetVolumetricCallableShaderRISContext(FRISContext SurfaceContext)
+	{
+		PackedData[13] = asuint(SurfaceContext.WeightSum);
+		PackedData[14] = asuint(SurfaceContext.RandSample);
+	}
+
+	FRayDesc GetVolumetricCallableShaderInputRay()
+	{
+		FRayDesc Ray;
+		Ray.Origin    = asfloat(uint3(PackedData[1], PackedData[2], PackedData[3]));
+		Ray.Direction = asfloat(uint3(PackedData[4], PackedData[5], PackedData[6]));
+		Ray.TMin      = HitT;
+		Ray.TMax      = asfloat(PackedData[0]);
+		return Ray;
+	}
+
+	RandomSequence GetVolumetricCallableShaderInputRandSequence()
+	{
+		RandomSequence RandSeq;
+		RandSeq.SampleIndex = PackedData[7];
+		RandSeq.SampleSeed  = PackedData[8];
+		return RandSeq;
+	}
+
+	uint GetVolumetricCallableShaderInputFlags()
+	{
+		return PackedData[9] & 0xFFFF;
+	}
+
+	float3 GetVolumetricCallableShaderInputThroughput()
+	{
+		return asfloat(uint3(PackedData[10], PackedData[11], PackedData[12]));
+	}
+
+	float GetVolumetricCallableShaderInputCloudFactor()
+	{
+		return asfloat(PackedData[13]);
+	}
+
+	float GetVolumetricCallableShaderInputCloudDensity()
+	{
+		return f16tof32(PackedData[9] >> 16);
+	}
+
+	FRISContext GetVolumetricCallableShaderRISContext()
+	{
+		FRISContext Context;
+		Context.WeightSum  = asfloat(PackedData[13]);
+		Context.RandSample = asfloat(PackedData[14]);
+		return Context;
+	}
+
+	void SetVolumetricCallableShaderOutput(RandomSequence RandSeq, float3 Throughput, float3 Albedo)
+	{
+		PackedData[0] = RandSeq.SampleIndex;
+		PackedData[1] = RandSeq.SampleSeed;
+		// sampling mode: need to pack transmittance and albedo together
+		PackedData[2] = PackFloat2ToUInt(Throughput.xy);
+		PackedData[3] = PackFloat2ToUInt(float2(Throughput.z, Albedo.x));
+		PackedData[4] = PackFloat2ToUInt(Albedo.yz);
+	}
+
+	void SetVolumetricCallableShaderOutput(RandomSequence RandSeq, float3 Throughput)
+	{
+		// Increased precision for Transmittance mode
+		PackedData[0] = RandSeq.SampleIndex;
+		PackedData[1] = RandSeq.SampleSeed;
+		PackedData[2] = asuint(Throughput.x);
+		PackedData[3] = asuint(Throughput.y);
+		PackedData[4] = asuint(Throughput.z);
+	}
+
+	void SetVolumetricCallableShaderOutputSample(float SampleT, float3 AlbedoRayleigh, float3 AlbedoHG1, float PhaseG, float3 AlbedoHG2, float3 DualPhaseData, float3 PayloadThroughput)
+	{
+		HitT = SampleT;
+		PackedData[5]  = PackFloat2ToUInt(PayloadThroughput.xy);
+		PackedData[6]  = PackFloat2ToUInt(float2(PayloadThroughput.z, PhaseG));
+		PackedData[7]  = PayloadEncodeLDRColor(AlbedoRayleigh);
+		PackedData[8]  = PayloadEncodeLDRColor(AlbedoHG1);
+		PackedData[9]  = PayloadEncodeLDRColor(AlbedoHG2);
+		PackedData[10] = PayloadEncodeLDRColor(DualPhaseData * float3(0.5, 0.5, 1.0) + float3(0.5, 0.5, 0.0));
+	}
+
+	void SetVolumetricCallableShaderOutputCloudDensityFactor(float Factor)
+	{
+		PackedData[12] &= 0xFFFFu; // clear upper bits
+		PackedData[12] |= f32tof16(Factor) << 16;
+	}
+
+	void SetVolumetricCallableShaderOutputRadiance(float3 Radiance, float Alpha)
+	{
+		PackedData[11] = PayloadEncodeHDRColor(Radiance);
+		PackedData[12] &= 0xFFFF0000u; // clear lower bits
+		PackedData[12] |= f32tof16(Alpha);
+	}
+
+	RandomSequence GetVolumetricCallableShaderOutputRandSeq()
+	{
+		RandomSequence RandSeq;
+		RandSeq.SampleIndex = PackedData[0];
+		RandSeq.SampleSeed  = PackedData[1];
+		return RandSeq;
+	}
+
+	float3 GetVolumetricCallableShaderOutputThroughput()
+	{
+		return float3(UnpackFloat2FromUInt(PackedData[2]), UnpackFloat2FromUInt(PackedData[3]).x);
+	}
+
+	float3 GetVolumetricCallableShaderOutputAlbedo()
+	{
+		return float3(UnpackFloat2FromUInt(PackedData[3]).y, UnpackFloat2FromUInt(PackedData[4]));
+	}
+
+	float3 GetVolumetricCallableShaderOutputTransmittanceThroughput()
+	{
+		// Increased precision for Transmittance mode
+		return asfloat(uint3(PackedData[2], PackedData[3], PackedData[4]));
+	}
+
+	float3 GetVolumetricCallableShaderOutputPayloadThroughput()
+	{
+		return float3(UnpackFloat2FromUInt(PackedData[5]), UnpackFloat2FromUInt(PackedData[6]).x);
+	}
+
+	float3 GetVolumetricCallableShaderOutputRayleighWeight()
+	{
+		return PayloadDecodeLDRColor(PackedData[7]);
+	}
+
+	float4 GetVolumetricCallableShaderOutputHG()
+	{
+		return float4(PayloadDecodeLDRColor(PackedData[8]), UnpackFloat2FromUInt(PackedData[6]).y);
+	}
+
+	float3 GetVolumetricCallableShaderOutputDualHGWeight()
+	{
+		return PayloadDecodeLDRColor(PackedData[9]);
+	}
+
+	float3 GetVolumetricCallableShaderOutputDualHGPhaseData()
+	{
+		return PayloadDecodeLDRColor(PackedData[10]) * float3(2, 2, 1) - float3(1, 1, 0);
+	}
+
+	float3 GetVolumetricCallableShaderOutputRadiance()
+	{
+		return PayloadDecodeHDRColor(PackedData[11]);
+	}
+
+	float GetVolumetricCallableShaderOutputAlpha()
+	{
+		return f16tof32(PackedData[12]);
+	}
+
+	float GetVolumetricCallableShaderOutputCloudDensityFactor()
+	{
+		return f16tof32(PackedData[12] >> 16);
+	}
+
+#endif // PATH_TRACER_USE_CLOUD_SHADER
 
 #endif // IS_PAYLOAD_ENABLED(RT_PAYLOAD_TYPE_GPULIGHTMASS)
 };
@@ -432,6 +673,7 @@ struct FPathTracingPayload : FMinimalPayload
 	float3 SpecularColor;
 	float3 SpecularEdgeColor;
 	float3 RoughnessData; // r0,r1,rblend
+	uint BottomNormalOct16bits;
 	float  Anisotropy;
 	float3 WorldTangent;
 	float3 MeanFreePath;
@@ -527,16 +769,18 @@ struct FPathTracingPayload : FMinimalPayload
 		SpecularEdgeColor = Weight;
 		RoughnessData = PhaseData;
 	}
+	float GetCloudFactor() { return Anisotropy; }
+	void SetCloudFactor(float Factor) { Anisotropy = Factor; }
 
 	// SHADINGMODELID_EYE
 	float GetEyeRoughness() { return RoughnessData.x; }
 	void SetEyeRoughness(float R) { RoughnessData.x = R; }
-	float3 GetEyeCausticNormal() { return 2.0 * FuzzColor - 1.0; } // SUBSTRATE_TODO: not optimal since packed as color
+	float3 GetEyeCausticNormal() { return normalize(2.0 * FuzzColor - 1.0); } // SUBSTRATE_TODO: not optimal since packed as color
 	void SetEyeCausticNormal(float3 CausticNormal) { FuzzColor = 0.5 * CausticNormal + 0.5; }
 	float GetEyeIrisMask() { return Anisotropy; }
 	void SetEyeIrisMask(float IrisMask) { Anisotropy = IrisMask; }
-	float3 GetEyeIrisNormal() { return WorldTangent; }
-	void SetEyeIrisNormal(float3 IrisNormal) { WorldTangent = IrisNormal; }
+	float3 GetEyeIrisNormal() { return normalize(2.0 * SpecularEdgeColor - 1.0); }  // SUBSTRATE_TODO: not optimal since packed as color
+	void SetEyeIrisNormal(float3 IrisNormal) { SpecularEdgeColor = IrisNormal * 0.5 + 0.5; }
 
 	// SHADINGMODELID_HAIR
 	float GetHairLongitudinalRoughness() { return RoughnessData.x; }
@@ -548,7 +792,7 @@ struct FPathTracingPayload : FMinimalPayload
 	float2 GetHairPrimitiveUV() { return SpecularEdgeColor.xy; }
 	void SetHairPrimitiveUV(float2 UV) { SpecularEdgeColor.xy = UV; }
 
-	float3 GetExtinction() { return rcp(max(MeanFreePath, 0.0001)); }
+	float3 GetExtinction() { return rcp(max(MeanFreePath, 1e-5)); }
 
 	// SHADINGMODELID_THIN_TRANSLUCENT
 	float3 GetTransmittanceColor() { return exp(-GetExtinction() * SUBSTRATE_SIMPLEVOLUME_THICKNESS_CM); }
@@ -594,12 +838,12 @@ struct FPathTracingPayload : FMinimalPayload
 	// SHADINGMODELID_EYE
 	float GetEyeRoughness() { return Roughness; }
 	void SetEyeRoughness(float R) { Roughness = R; }
-	float3 GetEyeCausticNormal() { return CustomData1.xyz; }
-	void SetEyeCausticNormal(float3 CausticNormal) { CustomData1.xyz = CausticNormal; }
+	float3 GetEyeCausticNormal() { return OctahedronToUnitVector(CustomData1.xy); }
+	void SetEyeCausticNormal(float3 CausticNormal) { CustomData1.xy = UnitVectorToOctahedron(CausticNormal); }
 	float GetEyeIrisMask() { return Anisotropy; }
 	void SetEyeIrisMask(float IrisMask) { Anisotropy = IrisMask; }
-	float3 GetEyeIrisNormal() { return WorldTangent; }
-	void SetEyeIrisNormal(float3 IrisNormal) { WorldTangent = IrisNormal; }
+	float3 GetEyeIrisNormal() { return OctahedronToUnitVector(CustomData1.zw); }
+	void SetEyeIrisNormal(float3 IrisNormal) { CustomData1.zw = UnitVectorToOctahedron(IrisNormal); }
 
 	// SHADINGMODELID_HAIR
 	float GetHairLongitudinalRoughness() { return Roughness; }
@@ -639,6 +883,8 @@ struct FPathTracingPayload : FMinimalPayload
 		Specular = PhaseData.y;
 		Roughness = PhaseData.z;
 	}
+	float GetCloudFactor() { return CustomData1.w; }
+	void SetCloudFactor(float Factor) { CustomData1.w = Factor; }
 #endif // PATHTRACING_SUBSTRATE_PAYLOAD
 
 	// Methods used by the integrator
@@ -650,20 +896,12 @@ struct FPathTracingPayload : FMinimalPayload
 
 	bool IsMaterialSolidGlass()
 	{
-#if PATHTRACING_SUBSTRATE_PAYLOAD
-		return ShadingModelID == SHADINGMODELID_SUBSTRATE && HasRefraction();
-#else
 		return ShadingModelID == SHADINGMODELID_SOLID_GLASS;
-#endif
 	}
 
 	bool IsMaterialThinGlass()
 	{
-#if PATHTRACING_SUBSTRATE_PAYLOAD
 		return ShadingModelID == SHADINGMODELID_THIN_TRANSLUCENT && HasRefraction();
-#else
-		return ShadingModelID == SHADINGMODELID_THIN_TRANSLUCENT && HasRefraction();
-#endif
 	}
 
 	bool IsMaterialTransmissive()
@@ -671,6 +909,7 @@ struct FPathTracingPayload : FMinimalPayload
 		return ShadingModelID == SHADINGMODELID_TWOSIDED_FOLIAGE ||
 			   ShadingModelID == SHADINGMODELID_HAIR ||
 			   ShadingModelID == SHADINGMODELID_MEDIUM ||
+			   ShadingModelID == SHADINGMODELID_UNLIT || // Volumetric Directional/Non-Directional
 			   IsMaterialSolidGlass() ||
 			   IsMaterialThinGlass();
 	}
@@ -747,62 +986,44 @@ FPackedPathTracingPayload PackPathTracingPayload(FPathTracingPayload Input)
 	Output.PackedData[2] = PayloadEncodeUnitVector(Input.WorldSmoothNormal);
 	Output.PackedData[3] = PayloadEncodeUnitVector(Input.WorldNormal);
 	Output.PackedData[4] = PayloadEncodeHDRColor(Input.Radiance);
-	// PackedData[4] is for Radiance (see PackRadiance call below)
+	Output.PackedData[5] = PayloadEncodeTangentAngle(Output.UnpackWorldNormal(), Input.WorldTangent);
+	Output.PackedData[5]|= f32tof16(Input.Ior) << 16;
 #if PATHTRACING_SUBSTRATE_PAYLOAD
-	Output.PackedData[5] = PayloadEncodeLDRColor(Input.DiffuseColor);
-	Output.PackedData[6] = PayloadEncodeLDRColor(Input.SpecularColor);
-	Output.PackedData[7] = PayloadEncodeLDRColor(Input.SpecularEdgeColor);
-	Output.PackedData[8] = PayloadEncodeRoughnessAniso(Input.RoughnessData, Input.Anisotropy);
-	Output.PackedData[9] = PayloadEncodeUnitVector(Input.WorldTangent);
+	Output.PackedData[6] = PayloadEncodeLDRColor(Input.DiffuseColor);
+	Output.PackedData[7] = PayloadEncodeLDRColor(Input.SpecularColor);
+	Output.PackedData[8] = PayloadEncodeLDRColor(Input.SpecularEdgeColor);
+	Output.PackedData[9] = PayloadEncodeRoughnessAniso(Input.RoughnessData, Input.Anisotropy);
 	Output.PackedData[10] = PayloadEncodeLDRColor(Input.TransparencyColor);
-	Output.PackedData[11] = f32tof16(Input.MeanFreePath.x);
-	Output.PackedData[11]|= f32tof16(Input.MeanFreePath.y) << 16;
-	Output.PackedData[12] = f32tof16(Input.MeanFreePath.z);
-	Output.PackedData[12]|= f32tof16(Input.PhaseG) << 16;
+	Output.PackedData[11] = PackFloat2ToUInt(float2(Input.MeanFreePath.xy));
+	Output.PackedData[12] = PackFloat2ToUInt(float2(Input.MeanFreePath.z, Input.PhaseG));
 	Output.PackedData[13] = PayloadEncodeLDRColor(Input.FuzzColor);
-    Output.PackedData[14] = PayloadEncodeLDRColor(float3(0, Input.FuzzAmount, Input.FuzzRoughness));
+	Output.PackedData[14] = PayloadEncodeFuzzAndBottomNormal(Input.FuzzAmount, Input.FuzzRoughness, Input.BottomNormalOct16bits);
 	Output.PackedData[15] = PayloadEncodeLDRColor(Input.WeightV);
 	Output.PackedData[16] = PayloadEncodeLDRColor(Input.TransmittanceN);
-	Output.PackedData[17] = Pack10F(Input.Ior);
-	Output.PackedData[17]|= Pack10F(Input.CoverageAboveAlongN) << 10;
-	Output.PackedData[17]|= Pack10F(Input.SpecularProfileId) << 20;
-	Output.PackedData[17]|= (Input.GlintValue > 0 ? 1u : 0u) << 30; // Bit flag for glint. 
+	Output.PackedData[17] = PackFloat2ToUInt(float2(Input.SpecularProfileId, abs(Input.CoverageAboveAlongN)));
 
 	// In order to not increase the data payload size, we alias SSS/Fuzz parameters when glint are enabled
-	if (Input.GlintValue > 0)
+	if (Input.GlintValue < 1)
 	{
 		const uint2 PackedGlintsData = PackGlints(Input.GlintValue, Input.GlintUV);
 		Output.PackedData[11] = PackedGlintsData.x;
 		Output.PackedData[12] = PackedGlintsData.y;
 		Output.PackedData[13] = PackFloat2ToUInt(Input.GlintUVdx);
 		Output.PackedData[14] = PackFloat2ToUInt(Input.GlintUVdx);
+		Output.PackedData[17] |= 0x80000000u; // Encode presence of glints in sign bit of CoverageAboveAlongN
 	}
 
 #else // PATHTRACING_SUBSTRATE_PAYLOAD
 
+	Output.PackedData[ 6] = PayloadEncodeLDRColor(Input.BaseColor);
+	Output.PackedData[ 7] = PayloadEncodeLDRColor(Input.TransparencyColor);
+	Output.PackedData[ 8] = PackFloat2ToUInt(float2(Input.Metallic , Input.Specular  ));
+	Output.PackedData[ 9] = PackFloat2ToUInt(float2(Input.Roughness, Input.Anisotropy));
+	Output.PackedData[10] = PackFloat2ToUInt(Input.CustomData0.xy);
+	Output.PackedData[11] = PackFloat2ToUInt(Input.CustomData0.zw);
+	Output.PackedData[12] = PackFloat2ToUInt(Input.CustomData1.xy);
+	Output.PackedData[13] = PackFloat2ToUInt(Input.CustomData1.zw);
 
-	Output.PackedData[5] = PayloadEncodeLDRColor(Input.BaseColor);
-	Output.PackedData[6] = PayloadEncodeLDRColor(Input.TransparencyColor);
-
-	Output.PackedData[7] = f32tof16(Input.Metallic);
-	Output.PackedData[7] |= f32tof16(Input.Specular) << 16;
-	Output.PackedData[8] = f32tof16(Input.Roughness);
-	Output.PackedData[8] |= f32tof16(Input.Anisotropy) << 16;
-
-	Output.PackedData[9] = PayloadEncodeUnitVector(Input.WorldTangent);
-
-	Output.PackedData[10] = f32tof16(Input.CustomData0.x);
-	Output.PackedData[10] |= f32tof16(Input.CustomData0.y) << 16;
-	Output.PackedData[11] = f32tof16(Input.CustomData0.z);
-	Output.PackedData[11] |= f32tof16(Input.CustomData0.w) << 16;
-
-	Output.PackedData[12] = f32tof16(Input.CustomData1.x);
-	Output.PackedData[12] |= f32tof16(Input.CustomData1.y) << 16;
-	Output.PackedData[13] = f32tof16(Input.CustomData1.z);
-	Output.PackedData[13] |= f32tof16(Input.CustomData1.w) << 16;
-
-	Output.PackedData[14] = f32tof16(Input.Ior);
-	// NOTE: 16 bits left in PackedData[14]
 #endif // PATHTRACING_SUBSTRATE_PAYLOAD
 
 #endif // IS_PAYLOAD_ENABLED(RT_PAYLOAD_TYPE_GPULIGHTMASS)
@@ -833,6 +1054,8 @@ FPathTracingPayload UnpackPathTracingPayload(FPackedPathTracingPayload Input, FR
 	Output.WorldSmoothNormal = Input.UnpackWorldSmoothNormal();
 	Output.WorldNormal       = Input.UnpackWorldNormal();
 	Output.Radiance          = Input.UnpackRadiance();
+	Output.WorldTangent      = Input.UnpackWorldTangent();
+	Output.Ior               = Input.UnpackIor();
 
 #if PATHTRACING_SUBSTRATE_PAYLOAD
 	Output.DiffuseColor        = Input.UnpackDiffuseColor();
@@ -841,23 +1064,19 @@ FPathTracingPayload UnpackPathTracingPayload(FPackedPathTracingPayload Input, FR
 	float4 RoughnessAniso      = Input.UnpackRoughnessAniso();
 	Output.RoughnessData       = RoughnessAniso.xyz;
 	Output.Anisotropy          = RoughnessAniso.w;
-	Output.WorldTangent        = Input.UnpackWorldTangent();
 	Output.TransparencyColor   = Input.UnpackTransparencyColor();
 	Output.MeanFreePath        = Input.UnpackMeanFreePath();
 	Output.PhaseG              = Input.UnpackPhaseG();
 	Output.FuzzColor           = Input.UnpackFuzzColor();
-	const float3 Data14        = Input.UnpackFuzzData();
-	Output.FuzzAmount          = Data14.y;
-	Output.FuzzRoughness       = Data14.z;
+	PayloadDecodeFuzzAndBottomNormal(Input.PackedData[14], Output.FuzzAmount, Output.FuzzRoughness, Output.BottomNormalOct16bits);
 	Output.WeightV             = Input.UnpackWeightV();
 	Output.TransmittanceN      = Input.UnpackTransmittanceN();
-	Output.Ior                 = Input.UnpackIor();
 	Output.CoverageAboveAlongN = Input.UnpackCoverageAboveAlongN();
 	Output.SpecularProfileId   = Input.UnpackSpecularProfileId();
 	
 	// TODO: figure out how to make glint unpacking closer to functions above
 	// In order to not increase the data payload size, we alias SSS/Fuzz parameters when glint are enabled
-	const bool bHasGlints = ((Input.PackedData[17] >> 30u) & 0x1u) > 0u;
+	const bool bHasGlints = Input.PackedData[17] >> 31u;
 	if (bHasGlints)
 	{
 		Output.MeanFreePath.x      = 0.f;
@@ -872,18 +1091,22 @@ FPathTracingPayload UnpackPathTracingPayload(FPackedPathTracingPayload Input, FR
 		Output.GlintUVdx = UnpackFloat2FromUInt(Input.PackedData[13]);
 		Output.GlintUVdy = UnpackFloat2FromUInt(Input.PackedData[14]);
 	}
+	else
+	{
+		// When glints are not used, default to full density so we get the regular specular highlight
+		Output.GlintValue = 1.0f;
+	}
 
-#else // PATHTRACING_SUBSTRATE_PAYLOAD
+#else
+	// !PATHTRACING_SUBSTRATE_PAYLOAD
 	Output.BaseColor         = Input.UnpackBaseColor();
 	Output.TransparencyColor = Input.UnpackTransparencyColor();
 	Output.Metallic          = Input.UnpackMetallic();
 	Output.Specular          = Input.UnpackSpecular();
 	Output.Roughness         = Input.UnpackRoughness();
 	Output.Anisotropy        = Input.UnpackAnisotropy();
-	Output.WorldTangent      = Input.UnpackWorldTangent();
 	Output.CustomData0       = Input.UnpackCustomData0();
 	Output.CustomData1       = Input.UnpackCustomData1();
-	Output.Ior               = Input.UnpackIor();
 
 	// 
 	Output.DiffuseColor  = Output.BaseColor - Output.BaseColor * Output.Metallic;

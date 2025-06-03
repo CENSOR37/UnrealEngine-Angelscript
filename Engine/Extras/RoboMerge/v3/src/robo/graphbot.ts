@@ -12,7 +12,6 @@ import { BotConfig, BranchDefs, BranchGraphDefinition } from './branchdefs';
 import { BranchGraph } from './branchgraph';
 import { PersistentConflict } from './conflict-interfaces';
 import { BotEventHandler, BotEventTriggers } from './events';
-import { GraphInterface } from './graph-interface';
 import { NodeBot } from './nodebot';
 import { bindBotNotifications, BotNotifications, NOTIFICATIONS_PERSISTENCE_KEY } from './notifications';
 import { postMessageToChannel, postToRobomergeAlerts, SlackMessages } from './notifications';
@@ -23,12 +22,13 @@ import { Status } from './status';
 import { GraphBotState } from "./status-types"
 import { TickJournal } from './tick-journal';
 import { GraphAPI } from '../new/graph';
+import * as p4util from '../common/p4util';
 
 // probably get the gist after 2000 characters
 const MAX_ERROR_LENGTH_TO_REPORT = 2000
 
 export type ReloadListeners = (graphBot: GraphBot, logger: ContextualLogger) => void
-export class GraphBot implements GraphInterface, BotEventHandler {
+export class GraphBot implements BotEventHandler {
 	static dataDirectory: string
 	branchGraph: BranchGraph
 	filename: string
@@ -54,7 +54,7 @@ export class GraphBot implements GraphInterface, BotEventHandler {
 		}
 
 		graphBot.botLogger = new ContextualLogger(botname.toUpperCase())
-		graphBot.p4 = new PerforceContext(graphBot.botLogger)
+		graphBot.p4 = PerforceContext.getServerContext(graphBot.botLogger)
 
 		graphBot.branchGraph = new BranchGraph(botname)
 		graphBot.filename = botname + '.branchmap.json'
@@ -64,10 +64,9 @@ export class GraphBot implements GraphInterface, BotEventHandler {
 		graphBot.botLogger.info(`Loading branch map from ${branchSettingsPath}`)
 		const fileText = require('fs').readFileSync(branchSettingsPath, 'utf8')
 
-		const validationErrors: string[] = []
-		const result = await BranchDefs.parseAndValidate(graphBot.p4, validationErrors, fileText)
+		const result = await BranchDefs.parseAndValidate(graphBot.botLogger, fileText)
 		if (!result.branchGraphDef) {
-			throw new Error(validationErrors.length === 0 ? 'Failed to parse' : validationErrors.join('\n'))
+			throw new Error(result.validationErrors.length === 0 ? 'Failed to parse' : result.validationErrors.join('\n'))
 		}
 
 		graphBot.branchGraph.config = result.config
@@ -85,7 +84,7 @@ export class GraphBot implements GraphInterface, BotEventHandler {
 		}
 
 		if (!result.branchGraphDef) {
-			error = validationErrors.length === 0 ? 'Failed to parse' : validationErrors.join('\n');
+			error = result.validationErrors.length === 0 ? 'Failed to parse' : result.validationErrors.join('\n');
 		}
 
 		// start empty bot on error - can be fixed up by branch definition check-in
@@ -179,12 +178,24 @@ export class GraphBot implements GraphInterface, BotEventHandler {
 		}
 
 		delete this.lastError
+		GraphBot.crashRequests.delete(this.branchGraph.botname)
 
 		const msg = `${who} restarted bot ${this.branchGraph.botname}`
 		this.botLogger.info(msg)
 		postToRobomergeAlerts(msg)
 
+		this.botLogger.info('Marking workspaces to be recleaned')
+		await p4util.clearCleanedWorkspaces(this.branchGraph.botname)
+
 		await this.startBotsAsync()
+	}
+
+	static checkCrashRequest(botname: string) {
+		// crashMe API support - simulate a bot crashing and stopping the GraphBot instance
+		const crashRequested = this.crashRequests.get(botname)
+		if (crashRequested) {
+			throw new Error(crashRequested)
+		}
 	}
 
 	// Don't call this unless you want to bring down the entire GraphBot in a crash!
@@ -192,7 +203,7 @@ export class GraphBot implements GraphInterface, BotEventHandler {
 		const msg = `${who} has requested a crash for bot ${this.branchGraph.botname}`
 		this.botLogger.warn(msg)
 		await postMessageToChannel(msg, this.branchGraph.config.slackChannel)
-		this.crashRequested = msg
+		GraphBot.crashRequests.set(this.branchGraph.botname, msg)
 	}
 
 	async handleRequestedIntegrationsForAllNodes(): Promise<[NodeBot, Error] | null> {
@@ -271,16 +282,19 @@ export class GraphBot implements GraphInterface, BotEventHandler {
 
 			const startTime = Date.now()
 
-			let tickBot = async function(bot: Bot, crashRequested: string|null): Promise<[Bot,boolean|Error]> {		
+			let tickBot = async function(bot: Bot): Promise<[Bot,boolean|Error]> {		
 				bot.isActive = true
 				let ticked = false
 				try {
-					// crashMe API support - simulate a bot crashing and stopping the GraphBot instance
-					if (crashRequested) {
-						throw new Error(crashRequested)
+					if (bot instanceof NodeBot) {
+						GraphBot.checkCrashRequest(bot.branchGraph.botname)
 					}
 
 					ticked = await bot.tick()
+
+					if (bot instanceof NodeBot) {
+						GraphBot.checkCrashRequest(bot.branchGraph.botname)
+					}
 				}
 				catch (err) {
 					return [bot,err]
@@ -299,7 +313,7 @@ export class GraphBot implements GraphInterface, BotEventHandler {
 
 			// The autoupdater needs to fully run before we parallelize the remaining bots
 			if (this.autoUpdater) {
-				const [_, autoUpdateResult] = await tickBot(this.autoUpdater, null)
+				const [_, autoUpdateResult] = await tickBot(this.autoUpdater)
 				if (typeof autoUpdateResult !== 'boolean') {
 					this.handleNodebotError(this.autoUpdater, autoUpdateResult)
 					return
@@ -313,9 +327,7 @@ export class GraphBot implements GraphInterface, BotEventHandler {
 				}
 			}
 
-			const tickResults = await Promise.all(this.botlist.map(async (bot, index) => tickBot(bot, index == 0 ? this.crashRequested : null)));
-
-			this.crashRequested = null
+			const tickResults = await Promise.all(this.botlist.map(async (bot) => tickBot(bot)));
 			
 			let botCrashed = false
 			for (const [bot, result] of tickResults)
@@ -497,8 +509,8 @@ export class GraphBot implements GraphInterface, BotEventHandler {
 
 	private _runningBots = false
 	private lastError?: {nodeBot: string, error: string}
-	private timeout: NodeJS.Timer | null = null
+	private timeout: ReturnType<typeof setTimeout> | null = null
 	private _shutdownCb: Function | null = null
 
-	private crashRequested: string | null = null
+	private static crashRequests: Map<string, string> = new Map()
 }

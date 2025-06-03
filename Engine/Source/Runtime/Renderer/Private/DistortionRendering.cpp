@@ -149,7 +149,7 @@ public:
 	using FPermutationDomain = TShaderPermutationDomain<FUseMSAADim, FUseRoughRefractionDim, FCompositedStandardTranslucentDim>;
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
-		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
+		SHADER_PARAMETER_STRUCT_INCLUDE(FViewShaderParameters, View)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2DMS<float4>, RefractionVarianceCoverageMSAATexture)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2DMS<float4>, RefractionClosestDepthMeterMSAATexture)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2DMS<float4>, DistortionMSAATexture)
@@ -249,7 +249,7 @@ public:
 
 		// Skip the material clip if depth test should not be done
 		OutEnvironment.SetDefine(TEXT("MATERIAL_SHOULD_DISABLE_DEPTH_TEST"), Parameters.MaterialParameters.bShouldDisableDepthTest ? 1 : 0);
-		OutEnvironment.SetDefine(TEXT("ADAPTIVE_VOLUMETRIC_SHADOW_MAP"), ShouldCompositeHeterogeneousVolumesWithTranslucency());
+		OutEnvironment.SetDefine(TEXT("ADAPTIVE_VOLUMETRIC_SHADOW_MAP"), !IsMobilePlatform(Parameters.Platform) && ShouldCompositeHeterogeneousVolumesWithTranslucency());
 	}
 };
 
@@ -270,7 +270,7 @@ bool FDeferredShadingSceneRenderer::ShouldRenderDistortion() const
 	{
 		const FViewInfo& View = Views[ViewIndex];
 
-		if (View.bHasDistortionPrimitives && View.ShouldRenderView() && View.ParallelMeshDrawCommandPasses[EMeshPass::Distortion].HasAnyDraw())
+		if (View.bHasDistortionPrimitives && View.ShouldRenderView() && HasAnyDraw(View.ParallelMeshDrawCommandPasses[EMeshPass::Distortion]))
 		{
 			return true;
 		}
@@ -762,35 +762,43 @@ void FDeferredShadingSceneRenderer::RenderDistortion(
 				continue;
 			}
 
-			RDG_GPU_MASK_SCOPE(GraphBuilder, View.GPUMask);
-			RDG_EVENT_SCOPE_CONDITIONAL(GraphBuilder, Views.Num() > 1, "View%d", ViewIndex);
-			View.BeginRenderView();
-
-			auto* PassParameters = GraphBuilder.AllocParameters<FDistortionPassParameters>();
-			PassParameters->View = View.GetShaderParameters();
-			PassParameters->Pass = CreateDistortionPassUniformBuffer(GraphBuilder, View);
-			PassParameters->RenderTargets[0] = FRenderTargetBinding(DistortionTexture, LoadAction);
-			if (bUseRoughRefraction)
+			if (auto* Pass = View.ParallelMeshDrawCommandPasses[EMeshPass::Distortion])
 			{
-				PassParameters->RenderTargets[1] = FRenderTargetBinding(RefractionVarianceCoverage, LoadAction);
-				PassParameters->RenderTargets[2] = FRenderTargetBinding(RefractionClosestDepthMeter, LoadAction);
+				RDG_GPU_MASK_SCOPE(GraphBuilder, View.GPUMask);
+				RDG_EVENT_SCOPE_CONDITIONAL(GraphBuilder, Views.Num() > 1, "View%d", ViewIndex);
+				View.BeginRenderView();
+
+				auto* PassParameters = GraphBuilder.AllocParameters<FDistortionPassParameters>();
+				PassParameters->View = View.GetShaderParameters();
+				PassParameters->Pass = CreateDistortionPassUniformBuffer(GraphBuilder, View);
+				PassParameters->RenderTargets[0] = FRenderTargetBinding(DistortionTexture, LoadAction);
+				if (bUseRoughRefraction)
+				{
+					PassParameters->RenderTargets[1] = FRenderTargetBinding(RefractionVarianceCoverage, LoadAction);
+					PassParameters->RenderTargets[2] = FRenderTargetBinding(RefractionClosestDepthMeter, LoadAction);
+				}
+				PassParameters->RenderTargets.DepthStencil = StencilWriteBinding;
+
+				Pass->BuildRenderingCommands(GraphBuilder, Scene->GPUScene, PassParameters->InstanceCullingDrawParams);
+
+				GraphBuilder.AddPass(
+					{},
+					PassParameters,
+					ERDGPassFlags::Raster,
+					[&View, Pass, PassParameters](FRDGAsyncTask, FRHICommandList& RHICmdList)
+				{
+					QUICK_SCOPE_CYCLE_COUNTER(STAT_FSceneRender_RenderDistortion_Accumulate_Meshes);
+					SetStereoViewport(RHICmdList, View);
+					Pass->Draw(RHICmdList, &PassParameters->InstanceCullingDrawParams);
+				});
+
+				LoadAction = ERenderTargetLoadAction::ELoad;
 			}
-			PassParameters->RenderTargets.DepthStencil = StencilWriteBinding;
+		}
 
-			View.ParallelMeshDrawCommandPasses[EMeshPass::Distortion].BuildRenderingCommands(GraphBuilder, Scene->GPUScene, PassParameters->InstanceCullingDrawParams);
-
-			GraphBuilder.AddPass(
-				{},
-				PassParameters,
-				ERDGPassFlags::Raster,
-				[&View, PassParameters](FRDGAsyncTask, FRHICommandList& RHICmdList)
-			{
-				QUICK_SCOPE_CYCLE_COUNTER(STAT_FSceneRender_RenderDistortion_Accumulate_Meshes);
-				SetStereoViewport(RHICmdList, View);
-				View.ParallelMeshDrawCommandPasses[EMeshPass::Distortion].Draw(RHICmdList, &PassParameters->InstanceCullingDrawParams);
-			});
-
-			LoadAction = ERenderTargetLoadAction::ELoad;
+		if (LoadAction == ERenderTargetLoadAction::EClear)
+		{
+			AddClearRenderTargetPass(GraphBuilder, DistortionTexture);
 		}
 	}
 
@@ -878,13 +886,13 @@ void FDeferredShadingSceneRenderer::RenderDistortion(
 				PassParameters->SceneDepthMeterTexture = ViewsSceneDepthMeterMipchain[ViewIndex];
 				PassParameters->RefractionMaxMipLevel = GetViewRefractionMaxMipLevel(View, PassParameters->StandardDevInPixelForMip0);
 			}
-			PassParameters->View = View.ViewUniformBuffer;
+			PassParameters->View = View.GetShaderParameters();
 			PassParameters->RenderTargets[0] = FRenderTargetBinding(DistortionSceneColorTexture, LoadAction);
 
 			Viewport.Rect = View.ViewRect;
 
 			ClearUnusedGraphResources(ApplyPixelShader, PassParameters);
-			AddDrawScreenPass(GraphBuilder, {}, View, Viewport, Viewport, PipelineState, PassParameters,
+			AddDrawScreenPass(GraphBuilder, {}, FScreenPassViewInfo(View, 1), Viewport, Viewport, PipelineState, PassParameters,
 				[ApplyPixelShader, PassParameters](FRHICommandList& RHICmdList)
 			{
 				SetShaderParameters(RHICmdList, ApplyPixelShader, ApplyPixelShader.GetPixelShader(), *PassParameters);
@@ -925,7 +933,7 @@ void FDeferredShadingSceneRenderer::RenderDistortion(
 
 			auto* PassParameters = GraphBuilder.AllocParameters<FDistortionScreenPS::FParameters>();
 			*PassParameters = CommonParameters;
-			PassParameters->View = View.ViewUniformBuffer;
+			PassParameters->View = View.GetShaderParameters();
 			PassParameters->RenderTargets[0] = FRenderTargetBinding(SceneColorTexture, ERenderTargetLoadAction::ELoad);
 
 			// Fetch the separated before dof translucent data if available for composition
@@ -937,7 +945,7 @@ void FDeferredShadingSceneRenderer::RenderDistortion(
 			Viewport.Rect = View.ViewRect;
 
 			ClearUnusedGraphResources(MergePixelShader, PassParameters);
-			AddDrawScreenPass(GraphBuilder, {}, View, Viewport, Viewport, PipelineState, PassParameters,
+			AddDrawScreenPass(GraphBuilder, {}, FScreenPassViewInfo(View, 1), Viewport, Viewport, PipelineState, PassParameters,
 				[MergePixelShader, PassParameters](FRHICommandList& RHICmdList)
 			{
 				SetShaderParameters(RHICmdList, MergePixelShader, MergePixelShader.GetPixelShader(), *PassParameters);

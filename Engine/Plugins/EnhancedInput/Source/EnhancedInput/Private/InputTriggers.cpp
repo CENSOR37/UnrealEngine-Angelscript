@@ -1,13 +1,11 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "InputTriggers.h"
+
 #include "EnhancedInputModule.h"
 #include "EnhancedPlayerInput.h"
 #include "HAL/IConsoleManager.h"
-
-#if WITH_EDITOR
 #include "Misc/DataValidation.h"
-#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(InputTriggers)
 
@@ -46,6 +44,18 @@ namespace UE::Input
 		Result.RemoveFromEnd(TEXT("|"));
 		return Result;
 	}
+
+	static FString LexToString(const ETriggerState State)
+	{
+		switch (State)
+		{
+		case ETriggerState::Triggered: return TEXT("Triggered");
+		case ETriggerState::Ongoing: return TEXT("Ongoing");
+		case ETriggerState::None: return TEXT("None");
+		}
+
+		return TEXT("Invalid");
+	}
 }
 
 
@@ -71,21 +81,16 @@ bool UInputTrigger::IsSupportedTriggerEvent(const ETriggerEventsSupported Suppor
 	{
 	case ETriggerEvent::Started:
 		return EnumHasAnyFlags(SupportedEvents, ETriggerEventsSupported::Uninterruptible | ETriggerEventsSupported::Ongoing);
-		break;
 	case ETriggerEvent::Ongoing:
 		return EnumHasAnyFlags(SupportedEvents, ETriggerEventsSupported::Uninterruptible | ETriggerEventsSupported::Ongoing);
-		break;
 	case ETriggerEvent::Canceled:
 		return EnumHasAnyFlags(SupportedEvents, ETriggerEventsSupported::Ongoing);
-		break;
 	// Triggered can happen from Instant, Overtime, or Cancelable trigger events.
 	case ETriggerEvent::Triggered:
 		return EnumHasAnyFlags(SupportedEvents, (ETriggerEventsSupported::Instant | ETriggerEventsSupported::Uninterruptible | ETriggerEventsSupported::Ongoing));
-		break;
 		// Completed is supported by every UInputTrigger
 	case ETriggerEvent::Completed:
 		return EnumHasAnyFlags(SupportedEvents, ETriggerEventsSupported::All);
-		break;
 	case ETriggerEvent::None:
 	default:
 		return false;
@@ -113,15 +118,12 @@ ETriggerState UInputTriggerTimedBase::UpdateState_Implementation(const UEnhanced
 
 float UInputTriggerTimedBase::CalculateHeldDuration(const UEnhancedPlayerInput* const PlayerInput, const float DeltaTime) const
 {
-	if (ensureMsgf(PlayerInput, TEXT("No Player Input was given to Calculate with! Returning 1.0")))
-	{
-		const float TimeDilation = PlayerInput->GetEffectiveTimeDilation();
+	// We may not have a PlayerInput object during automation tests, so default to 1.0f if we don't have one.
+	// This will mean that TimeDilation has no effect.
+	const float TimeDilation = PlayerInput ? PlayerInput->GetEffectiveTimeDilation() : 1.0f;
 	
-		// Calculates the new held duration, applying time dilation if desired
-		return HeldDuration + (!bAffectedByTimeDilation ? DeltaTime : DeltaTime * TimeDilation);
-	}
-
-	return 1.0f;
+	// Calculates the new held duration, applying time dilation if desired
+	return HeldDuration + (!bAffectedByTimeDilation ? DeltaTime : DeltaTime * TimeDilation);
 }
 
 
@@ -209,6 +211,81 @@ ETriggerState UInputTriggerTap::UpdateState_Implementation(const UEnhancedPlayer
 	}
 
 	return State;
+}
+
+ETriggerState UInputTriggerRepeatedTap::UpdateState_Implementation(const UEnhancedPlayerInput* PlayerInput, FInputActionValue ModifiedValue, float DeltaTime)
+{	
+	const float LastHeldDuration = HeldDuration;
+
+	// Updates the held duration.
+	// This will return "none" if the key is not currently actuated, and "ongoing" if the key is currently being held down.
+	ETriggerState State = Super::UpdateState_Implementation(PlayerInput, ModifiedValue, DeltaTime);
+	
+	const bool bHasSingleTap = 
+		IsActuated(LastValue) &&						// If the key was actuated last frame...
+		State == ETriggerState::None &&					// and it now is not...
+		LastHeldDuration < TapReleaseTimeThreshold;		// and the amount of time that they key was held down before it was released is within our "single tap" time threshold...	
+	
+	const double CurrentTime = FPlatformTime::Seconds();
+
+	// Is the amount of time which has passed within the acceptable time frame to be considered a "repeat" tap? 
+	const bool bIsWithinValidRepeatTimeRange = CurrentTime <= RepeatTime;
+
+	// If we have any previous taps that we are keeping track of, then consider our state to be ongoing 
+	// This will stop our state from swapping back to "None" upon the release of the previous tap, and then immediately going
+	// back to "ongoing" 
+	// Note: It is a known issue that this is currently not supported by Enhanced Input because, even if this trigger returns "Ongoing",
+	// if the bound FKey has a value of zero, it will still be treated as the "None" later on during processing. 
+	State = (NumberOfTapsSinceLastTrigger > 0 || (bHasSingleTap && IsActuated(LastValue))) ? ETriggerState::Ongoing : State;
+
+	// If too much time has passed to be within a valid repeat range, and we have had previous taps,
+	// then we need to cancel this trigger.
+	if (!bIsWithinValidRepeatTimeRange && NumberOfTapsSinceLastTrigger > 0)
+	{
+		State = ETriggerState::None;
+	}
+	// If the key is currently being held down for longer then is allowed for a single "tap", then we also need to cancel.
+	else if (HeldDuration >= TapReleaseTimeThreshold)
+	{
+		State = ETriggerState::None;
+	}
+	// Otherwise, if we have detected a single tap and are within the allowed time range for repeating a tap, increment
+	// our tap count and see if we should trigger.
+	else if (bHasSingleTap && bIsWithinValidRepeatTimeRange)
+	{
+		++NumberOfTapsSinceLastTrigger;
+		const bool bHasReachedRepeatThreshold = NumberOfTapsSinceLastTrigger >= (NumberOfTapsWhichTriggerRepeat - 1);
+
+		if (bHasReachedRepeatThreshold)
+		{
+			State = ETriggerState::Triggered;
+		}
+		else
+		{
+			State = ETriggerState::Ongoing;
+		}
+	}
+
+	// Keep track of the next time range which is acceptable for another repeat
+	if (bHasSingleTap)
+	{
+		RepeatTime = CurrentTime + RepeatDelay;
+	}
+
+	// If the trigger has been cancelled somehow, reset the number of taps we have
+	if (State == ETriggerState::None || State == ETriggerState::Triggered)
+	{
+		NumberOfTapsSinceLastTrigger = 0;
+	}
+	
+	UE_LOG(LogEnhancedInput, Verbose, TEXT("Repeated Tap InputState:  %d / %d taps :: %s"), NumberOfTapsSinceLastTrigger, NumberOfTapsWhichTriggerRepeat, *UE::Input::LexToString(State));
+	
+	return State;
+}
+
+FString UInputTriggerRepeatedTap::GetDebugState() const
+{
+	return FString::Printf(TEXT("Repeated Taps:%d/%d"), NumberOfTapsSinceLastTrigger, NumberOfTapsWhichTriggerRepeat);
 }
 
 ETriggerState UInputTriggerPulse::UpdateState_Implementation(const UEnhancedPlayerInput* PlayerInput, FInputActionValue ModifiedValue, float DeltaTime)
@@ -394,29 +471,5 @@ EDataValidationResult UInputTriggerCombo::IsDataValid(FDataValidationContext& Co
 	return Result;
 }
 #endif // WITH_EDITOR
-
-void UInputTriggerCombo::PostLoad()
-{
-	Super::PostLoad();
-	
-	// start fix up in case it's an old version that just has the cancel input action
-#if WITH_EDITORONLY_DATA
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-
-	if (!CancelActions.IsEmpty())
-	{
-		for (const TObjectPtr<const UInputAction>& InputAction : CancelActions)
-		{
-			// use default settings but set cancel action
-			FInputCancelAction InputCancelAction;
-			InputCancelAction.CancelAction = InputAction;
-			InputCancelActions.Add(InputCancelAction);
-		}
-		CancelActions.Empty();
-	}
-		
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-#endif // WITH_EDITORONLY_DATA
-}
 
 #undef LOCTEXT_NAMESPACE

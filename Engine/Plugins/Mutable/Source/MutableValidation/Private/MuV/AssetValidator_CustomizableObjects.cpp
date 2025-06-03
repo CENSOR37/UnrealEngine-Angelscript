@@ -4,6 +4,7 @@
 
 #include "DataValidationModule.h"
 #include "Editor.h"
+#include "ICustomizableObjectEditorModulePrivate.h"
 #include "MutableValidationSettings.h"
 #include "AssetRegistry/AssetData.h"
 #include "Delegates/DelegateSignatureImpl.inl"
@@ -15,7 +16,7 @@
 #include "MuCO/CustomizableObjectCompilerTypes.h"
 #include "MuCO/CustomizableObjectPrivate.h"
 #include "MuCO/ICustomizableObjectEditorModule.h"
-#include "MuCOE/GraphTraversal.h"
+#include "MuCOE/CompileRequest.h"
 #include "UObject/NameTypes.h"
 #include "UObject/Object.h"
 
@@ -98,9 +99,9 @@ EDataValidationResult UAssetValidator_CustomizableObjects::IsCustomizableObjectV
 	{
 		OnPostCOValidationHandle = FEditorDelegates::OnPostAssetValidation.AddStatic(OnPostCOsValidation);	
 	}
-	
+
 	// Find out which is the root for this CO (it may be itself but that is OK)
-	UCustomizableObject* RootObject = GraphTraversal::GetRootObject(InCustomizableObject);
+	UCustomizableObject* RootObject = ICustomizableObjectEditorModule::GetChecked().GetRootObject(InCustomizableObject);
 	check (RootObject);
 	
 	// Check that the object to be compiled has not already been compiled
@@ -146,13 +147,15 @@ EDataValidationResult UAssetValidator_CustomizableObjects::IsCustomizableObjectV
 	for	(const FCompilationOptions& Options : CompilationOptionsToTest)
 	{
 		// Run Sync compilation -> Warning : Potentially long operation -------------
-		TSharedRef<FCompilationRequest> CompileRequest = MakeShared<FCompilationRequest>(*RootObject, false);
-		ICustomizableObjectEditorModule::GetChecked().CompileCustomizableObject(CompileRequest);
+		TSharedRef<FCompilationRequest> CompileRequest = MakeShared<FCompilationRequest>(*RootObject);
+		CompileRequest->Options = Options;
+		CompileRequest->bAsync = false;
+		ICustomizableObjectEditorModulePrivate::GetChecked().EnqueueCompileRequest(CompileRequest);
 		// --------------------------------------------------------------------------
 		
 		// Get compilation errors and warnings
-		const TArray<FText>& CompilationErrors = CompileRequest->GetErrors();
-		const TArray<FText>& CompilationWarnings = CompileRequest->GetWarnings();
+		const TArray<FText>& CompilationErrors = CompileRequest->Errors;
+		const TArray<FText>& CompilationWarnings = CompileRequest->Warnings;
 		
 		// Cache the messages returned by the compiler
 		for (const FText& FoundError : CompilationErrors)

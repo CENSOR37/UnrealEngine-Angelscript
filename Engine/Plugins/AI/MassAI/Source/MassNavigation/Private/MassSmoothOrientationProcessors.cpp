@@ -11,8 +11,6 @@
 #include "MassSimulationLOD.h"
 #include "MassNavigationUtils.h"
 
-#define UNSAFE_FOR_MT 0
-#define MOVEMENT_DEBUGDRAW 0	// Set to 1 to see heading debugdraw
 
 //----------------------------------------------------------------------//
 //  UMassSmoothOrientationProcessor
@@ -25,10 +23,10 @@ UMassSmoothOrientationProcessor::UMassSmoothOrientationProcessor()
 	ExecutionOrder.ExecuteInGroup = UE::Mass::ProcessorGroupNames::Movement;
 }
 
-void UMassSmoothOrientationProcessor::ConfigureQueries()
+void UMassSmoothOrientationProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	HighResEntityQuery.AddRequirement<FMassMoveTargetFragment>(EMassFragmentAccess::ReadOnly);
-	HighResEntityQuery.AddRequirement<FMassVelocityFragment>(EMassFragmentAccess::ReadWrite);
+	HighResEntityQuery.AddRequirement<FMassDesiredMovementFragment>(EMassFragmentAccess::ReadWrite);
 	HighResEntityQuery.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadWrite);
 	HighResEntityQuery.AddTagRequirement<FMassOffLODTag>(EMassFragmentPresence::None);
 	HighResEntityQuery.AddConstSharedRequirement<FMassSmoothOrientationParameters>(EMassFragmentPresence::All);
@@ -49,19 +47,17 @@ void UMassSmoothOrientationProcessor::Execute(FMassEntityManager& EntityManager,
 	{
 		QUICK_SCOPE_CYCLE_COUNTER(HighRes);
 
-		HighResEntityQuery.ForEachEntityChunk(EntityManager, Context, [this, DeltaTime](FMassExecutionContext& Context)
+		HighResEntityQuery.ForEachEntityChunk(Context, [this, DeltaTime](FMassExecutionContext& Context)
 		{
-			const int32 NumEntities = Context.GetNumEntities();
-
 			const FMassSmoothOrientationParameters& OrientationParams = Context.GetConstSharedFragment<FMassSmoothOrientationParameters>();
 
 			const TConstArrayView<FMassMoveTargetFragment> MoveTargetList = Context.GetFragmentView<FMassMoveTargetFragment>();
 			const TArrayView<FTransformFragment> LocationList = Context.GetMutableFragmentView<FTransformFragment>();
-			const TArrayView<FMassVelocityFragment> VelocityList = Context.GetMutableFragmentView<FMassVelocityFragment>();
+			const TArrayView<FMassDesiredMovementFragment> DesiredMovementList = Context.GetMutableFragmentView<FMassDesiredMovementFragment>();
 
-			for (int32 EntityIndex = 0; EntityIndex < NumEntities; ++EntityIndex)
+			for (FMassExecutionContext::FEntityIterator EntityIt = Context.CreateEntityIterator(); EntityIt; ++EntityIt)
 			{
-				const FMassMoveTargetFragment& MoveTarget = MoveTargetList[EntityIndex];
+				const FMassMoveTargetFragment& MoveTarget = MoveTargetList[EntityIt];
 
 				// Do not touch transform at all when animating
 				if (MoveTarget.GetCurrentAction() == EMassMovementAction::Animate)
@@ -69,8 +65,8 @@ void UMassSmoothOrientationProcessor::Execute(FMassEntityManager& EntityManager,
 					continue;
 				}
 
-				const FMassVelocityFragment& CurrentVelocity = VelocityList[EntityIndex];
-				FTransform& CurrentTransform = LocationList[EntityIndex].GetMutableTransform();
+				FMassDesiredMovementFragment& DesiredMovement = DesiredMovementList[EntityIt];
+				FTransform& CurrentTransform = LocationList[EntityIt].GetMutableTransform();
 				const FVector CurrentForward = CurrentTransform.GetRotation().GetForwardVector();
 				const FVector::FReal CurrentHeading = UE::MassNavigation::GetYawFromDirection(CurrentForward);
 
@@ -101,11 +97,12 @@ void UMassSmoothOrientationProcessor::Execute(FMassEntityManager& EntityManager,
 					VelocityWeight = OrientationParams.Standing.VelocityWeight;
 				}
 				
-				const FVector::FReal VelocityHeading = UE::MassNavigation::GetYawFromDirection(CurrentVelocity.Value);
+				const FVector::FReal VelocityHeading = UE::MassNavigation::GetYawFromDirection(DesiredMovement.DesiredVelocity);
 				const FVector::FReal MovementHeading = UE::MassNavigation::GetYawFromDirection(MoveTarget.Forward);
 
 				const FVector::FReal Ratio = MoveTargetWeight / (MoveTargetWeight + VelocityWeight);
 				const FVector::FReal DesiredHeading = UE::MassNavigation::LerpAngle(VelocityHeading, MovementHeading,Ratio);
+				DesiredMovement.DesiredFacing = FQuat(FVector::UpVector, DesiredHeading);
 				
 				const FVector::FReal NewHeading = UE::MassNavigation::ExponentialSmoothingAngle(CurrentHeading, DesiredHeading, DeltaTime, OrientationParams.OrientationSmoothingTime);
 
@@ -118,17 +115,15 @@ void UMassSmoothOrientationProcessor::Execute(FMassEntityManager& EntityManager,
 	{
 		QUICK_SCOPE_CYCLE_COUNTER(LowRes);
 
-		LowResEntityQuery_Conditional.ForEachEntityChunk(EntityManager, Context, [this](FMassExecutionContext& Context)
+		LowResEntityQuery_Conditional.ForEachEntityChunk(Context, [this](FMassExecutionContext& Context)
 		{
-			const int32 NumEntities = Context.GetNumEntities();
-
 			const TArrayView<FTransformFragment> LocationList = Context.GetMutableFragmentView<FTransformFragment>();
 			const TConstArrayView<FMassMoveTargetFragment> MoveTargetList = Context.GetFragmentView<FMassMoveTargetFragment>();
 
-			for (int32 EntityIndex = 0; EntityIndex < NumEntities; ++EntityIndex)
+			for (FMassExecutionContext::FEntityIterator EntityIt = Context.CreateEntityIterator(); EntityIt; ++EntityIt)
 			{
-				FTransform& CurrentTransform = LocationList[EntityIndex].GetMutableTransform();
-				const FMassMoveTargetFragment& MoveTarget = MoveTargetList[EntityIndex];
+				FTransform& CurrentTransform = LocationList[EntityIt].GetMutableTransform();
+				const FMassMoveTargetFragment& MoveTarget = MoveTargetList[EntityIt];
 
 				// Snap position to move target directly
 				CurrentTransform.SetRotation(FQuat::FindBetweenNormals(FVector::ForwardVector, MoveTarget.Forward));
@@ -136,5 +131,3 @@ void UMassSmoothOrientationProcessor::Execute(FMassEntityManager& EntityManager,
 		});
 	}
 }
-
-#undef UNSAFE_FOR_MT

@@ -3,16 +3,38 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "UObject/Interface.h"
 #include "Chaos/ChaosArchive.h"
 #include "Dataflow/DataflowNode.h"
 #include "Dataflow/DataflowTerminalNode.h"
 #include "Serialization/Archive.h"
 
+#include "DataflowGraph.generated.h"
+
 struct FDataflowConnection;
 
 namespace UE::Dataflow
 {
+	class FGraph;
+}
 
+/** Interface for objects that owns a dataflow graph */
+UINTERFACE(MinimalAPI)
+class UDataflowGraphInterface : public UInterface
+{
+	GENERATED_BODY()
+};
+
+class IDataflowGraphInterface
+{
+	GENERATED_BODY()
+
+public:
+	virtual TSharedPtr<UE::Dataflow::FGraph> GetDataflowGraph() const = 0;
+};
+
+namespace UE::Dataflow
+{
 	struct FLink {
 		FGuid InputNode;
 		FGuid Input;
@@ -172,6 +194,19 @@ namespace UE::Dataflow
 		DATAFLOWCORE_API void ClearConnections(FDataflowInput* Input);
 		DATAFLOWCORE_API void ClearConnections(FDataflowOutput* Output);
 
+		enum class EConnectType : uint8
+		{
+			REJECTED = 0,
+			DIRECT, // both are already compatible
+			INPUT_PROMOTION, // input can be changed to adapt the output type
+			OUTPUT_PROMOTION, // output can be changed to adapt the input type
+		};
+
+		DATAFLOWCORE_API bool CanConnect(const FDataflowOutput& Output, const FDataflowInput& Input) const;
+		DATAFLOWCORE_API EConnectType GetConnectType(const FDataflowOutput& Output, const FDataflowInput& Input) const;
+		DATAFLOWCORE_API bool Connect(FDataflowOutput& Output, FDataflowInput& Input);
+
+		DATAFLOWCORE_API bool Connect(FDataflowConnection* ConnectionA, FDataflowConnection* ConnectionB);
 		DATAFLOWCORE_API void Connect(FDataflowOutput* OutputConnection, FDataflowInput* InputConnection);
 		DATAFLOWCORE_API void Disconnect(FDataflowOutput* OutputConnection, FDataflowInput* InputConnection);
 

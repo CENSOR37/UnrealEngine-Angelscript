@@ -25,8 +25,8 @@ namespace UE::Editor::DataStorage
 		Legacy::FCommandBuffer& GetDirectDeferredCommands();
 		const Legacy::FCommandBuffer& GetDirectDeferredCommands() const;
 
-		FIndexTable& GetIndexTable();
-		const FIndexTable& GetIndexTable() const;
+		FMappingTable& GetMappingTable();
+		const FMappingTable& GetMappingTable() const;
 
 		FScratchBuffer& GetScratchBuffer();
 		const FScratchBuffer& GetScratchBuffer() const;
@@ -54,6 +54,9 @@ namespace UE::Editor::DataStorage
 		
 		// Creates or Finds the column type associated with the value tag
 		const UScriptStruct* GenerateColumnType(const FValueTag& Tag);
+
+		// Executes the given callback for each known dynamic column that derives from the base template provided
+		void ForEachDynamicColumn(const UScriptStruct& Template, TFunctionRef<void(const UScriptStruct& Type)> Callback) const;
 		
 		// Creates an instance of a value tag
 		FConstSharedStruct GenerateValueTag(const FValueTag& Tag, const FName& Value);
@@ -76,11 +79,11 @@ namespace UE::Editor::DataStorage
 		
 		UEditorDataStorage& DataStorage;
 		Legacy::FCommandBuffer DirectDeferredCommands;
-		FIndexTable IndexTable;
+		FMappingTable MappingTable;
 		FScratchBuffer ScratchBuffer;
+		FDynamicColumnGenerator DynamicColumnGenerator;
 		FExtendedQueryStore Queries;
 		FMementoSystem MementoSystem;
-		FDynamicColumnGenerator DynamicColumnGenerator;
 		FValueTagManager ValueTagManager;
 
 		FMutex CommandQueueMutex;

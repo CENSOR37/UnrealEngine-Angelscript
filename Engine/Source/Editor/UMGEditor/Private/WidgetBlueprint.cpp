@@ -2,6 +2,7 @@
 
 #include "WidgetBlueprint.h"
 
+#include "Components/NamedSlot.h"
 #include "Components/Widget.h"
 #include "Blueprint/UserWidget.h"
 #include "MovieScene.h"
@@ -10,6 +11,8 @@
 #include "EdGraph/EdGraph.h"
 #include "Blueprint/WidgetTree.h"
 #include "Animation/WidgetAnimation.h"
+#include "Animation/WidgetAnimationHandle.h"
+#include "Animation/UMGSequencePlayer.h"
 
 #include "Kismet2/StructureEditorUtils.h"
 
@@ -38,6 +41,8 @@
 #include "K2Node_Composite.h"
 #include "K2Node_FunctionResult.h"
 #include "Blueprint/WidgetNavigation.h"
+#include "WidgetBlueprintEditorUtils.h"
+#include "WidgetBlueprintExtension.h"
 #include "WidgetEditingProjectSettings.h"
 
 #define LOCTEXT_NAMESPACE "UMG"
@@ -562,6 +567,8 @@ UWidgetBlueprint::UWidgetBlueprint(const FObjectInitializer& ObjectInitializer)
 	, bCanCallInitializedWithoutPlayerContext(false)
 	, TickFrequency(EWidgetTickFrequency::Auto)
 {
+	// Widget GUIDs must be cooked to support fixups at runtime, so enable by default
+	ShouldCookPropertyGuidsValue = EShouldCookBlueprintPropertyGuids::Yes;
 }
 
 void UWidgetBlueprint::ReplaceDeprecatedNodes()
@@ -694,20 +701,10 @@ void UWidgetBlueprint::ReplaceDeprecatedNodes()
 }
 
 #if WITH_EDITORONLY_DATA
-void UWidgetBlueprint::PreSave(const class ITargetPlatform* TargetPlatform)
-{
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-	Super::PreSave(TargetPlatform);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
-}
-
 void UWidgetBlueprint::PreSave(FObjectPreSaveContext ObjectSaveContext)
 {
 	Super::PreSave(ObjectSaveContext);
 }
-#endif // WITH_EDITORONLY_DATA
-
-#if WITH_EDITORONLY_DATA
 
 void UWidgetBlueprint::GetAssetRegistryTags(TArray<FAssetRegistryTag>& OutTags) const
 {
@@ -988,7 +985,41 @@ bool UWidgetBlueprint::FindDiffs(const UBlueprint* OtherBlueprint, FDiffResults&
 	return true;
 }
 
-#endif
+void UWidgetBlueprint::OnVariableAdded(const FName& VariableName)
+{
+	ensure(!WidgetVariableNameToGuidMap.Contains(VariableName));
+	Modify();
+	WidgetVariableNameToGuidMap.Emplace(VariableName, FGuid::NewGuid());
+}
+
+void UWidgetBlueprint::OnVariableRenamed(const FName& OldName, const FName& NewName)
+{
+	if (OldName == NewName)
+	{
+		return;
+	}
+
+	// We should never have an entry for the new name and always have an entry for the current name
+	ensure(!WidgetVariableNameToGuidMap.Contains(NewName));
+	
+	FGuid VariableGuid;
+	if (ensure(WidgetVariableNameToGuidMap.RemoveAndCopyValue(OldName, VariableGuid)))
+	{
+		Modify();
+		WidgetVariableNameToGuidMap.Emplace(NewName, VariableGuid);
+	}
+	else
+	{
+		OnVariableAdded(NewName);
+	}
+}
+
+void UWidgetBlueprint::OnVariableRemoved(const FName& VariableName)
+{
+	Modify();
+	WidgetVariableNameToGuidMap.Remove(VariableName);
+}
+#endif // WITH_EDITORONLY_DATA
 
 void UWidgetBlueprint::Serialize(FArchive& Ar)
 {
@@ -1032,6 +1063,71 @@ void UWidgetBlueprint::PostLoad()
 		for ( UEdGraph* Graph : Graphs )
 		{
 			Graph->Schema = UWidgetGraphSchema::StaticClass();
+		}
+	}
+
+	if ( GetLinkerCustomVersion(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::UpgradeWidgetBlueprintLegacySequencePlayer )
+	{
+		FixupLegacySequencePlayerCalls();
+	}
+}
+
+void UWidgetBlueprint::FixupLegacySequencePlayerCalls()
+{
+	TArray<UEdGraph*> Graphs;
+	GetAllGraphs(Graphs);
+	for (UEdGraph* Graph : Graphs)
+	{
+		TArray<UK2Node_CallFunction*> CallFunctionNodes;
+		Graph->GetNodesOfClass(CallFunctionNodes);
+		for (UK2Node_CallFunction* CallFunctionNode : CallFunctionNodes)
+		{
+			// Old calls to GetUserTag and SetUserTag were done on the UUMGSequencePlayer object returned by
+			// calls to PlayAnimation and its variants. These would be hooked up on the "self" pin.
+			//
+			// The new calls are done one the animation handle structure, via functions on 
+			// UWidgetAnimationHandleFunctionLibrary. In this case, since these functions are static, the
+			// "self" pin is hidden, and we want calls to be done on the "Target" pin which didn't exist
+			// before, and doesn't exist yet as we are being called in PostLoad.
+			// 
+			// Core redirectors can't handle this case so we fix them up here. We rename "self" to Target
+			// so that connections are preserved.
+			//
+			// TODO: this wouldn't fix calls done _outside_ of the widget, those will be broken.
+			//
+			const FName FunctionName = CallFunctionNode->GetFunctionName();
+			const bool bMatchesAnimationFunctionName = (
+					FunctionName == GET_FUNCTION_NAME_CHECKED(UUMGSequencePlayer, GetUserTag) ||
+					FunctionName == GET_FUNCTION_NAME_CHECKED(UUMGSequencePlayer, SetUserTag));
+			if (!bMatchesAnimationFunctionName)
+			{
+				continue;
+			}
+
+			UEdGraphPin* SelfPin = GetDefault<UEdGraphSchema_K2>()->FindSelfPin(*CallFunctionNode, EGPD_Input);
+			const bool bMatchesAnimationClass = (
+					SelfPin &&
+					SelfPin->PinType.PinCategory == UEdGraphSchema_K2::PC_Object &&
+					SelfPin->PinType.PinSubCategoryObject == UUMGSequencePlayer::StaticClass());
+			if (!bMatchesAnimationClass)
+			{
+				continue;
+			}
+
+			// Redirect from UUMGSequencePlayer::XxxUserTag to UWidgetAnimationHandleFunctionLibrary::XxxUserTag.
+			CallFunctionNode->FunctionReference.SetExternalMember(
+					FunctionName, UWidgetAnimationHandleFunctionLibrary::StaticClass());
+
+			// IMPORTANT: the name "Target" must match the parameter name in the GetUserTag and 
+			// SetUserTag methods!
+			UEdGraphPin* TargetPin = CallFunctionNode->FindPin(TEXT("Target"));
+			if (SelfPin && !SelfPin->LinkedTo.IsEmpty() && !TargetPin)
+			{
+				SelfPin->PinName = TEXT("Target");
+#if WITH_EDITORONLY_DATA
+				SelfPin->PinFriendlyName = FText();
+#endif
+			}
 		}
 	}
 }

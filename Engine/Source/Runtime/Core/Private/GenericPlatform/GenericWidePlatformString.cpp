@@ -16,11 +16,11 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogStandardPlatformString, Log, All);
 
-WIDECHAR* FGenericWidePlatformString::Strcpy(WIDECHAR* Dest, SIZE_T DestCount, const WIDECHAR* Src)
+WIDECHAR* FGenericWidePlatformString::Strcpy(WIDECHAR* Dest, const WIDECHAR* Src)
 {
 	TCHAR *BufPtr = Dest;
 	
-	while (*Src && --DestCount)
+	while (*Src)
 	{
 		*BufPtr++ = *Src++;
 	}
@@ -59,27 +59,35 @@ WIDECHAR* FGenericWidePlatformString::Strncpy(WIDECHAR* Dest, const WIDECHAR* Sr
 	return Dest;
 }
 
-WIDECHAR* FGenericWidePlatformString::Strcat(WIDECHAR* Dest, SIZE_T DestCount, const WIDECHAR* Src)
+WIDECHAR* FGenericWidePlatformString::Strcat(WIDECHAR* Dest, const WIDECHAR* Src)
 {
-	TCHAR *String = Dest;
-	
-	while (*String != 0 && DestCount > 1)
+	if (!*Src)
 	{
-		String++;
-		// remove how much we can copy in the lower loop
-		DestCount--;
+		return Dest;
 	}
-	
-	while (*Src != 0 && DestCount > 1)
+	TCHAR *NewDest = Dest + Strlen(Dest);
+	do
 	{
-		*String++ = *Src++;
-		DestCount--;
+		*NewDest++ = *Src++;
+	} while (*Src != 0);
+	*NewDest = 0;
+	return Dest;
+}
+
+WIDECHAR* FGenericWidePlatformString::Strncat(WIDECHAR* Dest, const WIDECHAR* Src, SIZE_T SrcLen)
+{
+	if (!SrcLen || !*Src)
+	{
+		return Dest;
 	}
-	
-//	// rewind 1 for trailing zero
-//	String--;
-	*String = 0;
-	
+	TCHAR* NewDest = Dest + Strlen(Dest);
+	SIZE_T AppendedCount = 0;
+	do
+	{
+		*NewDest++ = *Src++;
+		++AppendedCount;
+	} while (AppendedCount < SrcLen && *Src);
+	*NewDest = 0;
 	return Dest;
 }
 
@@ -590,7 +598,7 @@ int32 FGenericWidePlatformString::GetVarArgs( WIDECHAR* Dest, SIZE_T DestSize, c
 			{
 				if (Src[1] == 0)
 				{
-					printf("Unknown percent [%lc] in FGenericWidePlatformString::GetVarArgs() [%s]\n.", Src[0], TCHAR_TO_ANSI(Fmt));
+					printf("Unknown percent [%lc] in FGenericWidePlatformString::GetVarArgs() [%s]\n.", (wint_t)Src[0], TCHAR_TO_ANSI(Fmt));
 					Src++;  // skip it, I guess.
 					break;
 				}
@@ -667,7 +675,7 @@ int32 FGenericWidePlatformString::GetVarArgs( WIDECHAR* Dest, SIZE_T DestSize, c
 
 				if (RemainingSize < 2)
 				{
-					printf("Unknown percent [%lc] in FGenericWidePlatformString::GetVarArgs() [%s]\n.", Src[0], TCHAR_TO_ANSI(Fmt));
+					printf("Unknown percent [%lc] in FGenericWidePlatformString::GetVarArgs() [%s]\n.", (wint_t)Src[0], TCHAR_TO_ANSI(Fmt));
 					Src++;  // skip it, I guess.
 					break;
 				}
@@ -726,7 +734,7 @@ int32 FGenericWidePlatformString::GetVarArgs( WIDECHAR* Dest, SIZE_T DestSize, c
 				// At this point we expect RemainingSize >= 3, but we know it's at least 2.
 				if (RemainingSize < 3)
 				{
-					printf("Unknown percent [%lc%lc] in FGenericWidePlatformString::GetVarArgs() [%s]\n.", Src[0], Src[1], TCHAR_TO_ANSI(Fmt));
+					printf("Unknown percent [%lc%lc] in FGenericWidePlatformString::GetVarArgs() [%s]\n.", (wint_t)Src[0], (wint_t)Src[1], TCHAR_TO_ANSI(Fmt));
 					Src++;  // skip it, I guess.
 					break;
 				}
@@ -736,7 +744,7 @@ int32 FGenericWidePlatformString::GetVarArgs( WIDECHAR* Dest, SIZE_T DestSize, c
 				{
 					if (Src[1] != 'h' || !CharIsIntegerFormatSpecifier(Src[2]))
 					{
-						printf("Unknown percent [%lc%lc%lc] in FGenericWidePlatformString::GetVarArgs() [%s]\n.", Src[0], Src[1], Src[2], TCHAR_TO_ANSI(Fmt));
+						printf("Unknown percent [%lc%lc%lc] in FGenericWidePlatformString::GetVarArgs() [%s]\n.", (wint_t)Src[0], (wint_t)Src[1], (wint_t)Src[2], TCHAR_TO_ANSI(Fmt));
 						Src++;  // skip it, I guess.
 						break;
 					}
@@ -766,7 +774,7 @@ int32 FGenericWidePlatformString::GetVarArgs( WIDECHAR* Dest, SIZE_T DestSize, c
 				{
 					if (Src[1] != 'l' || !CharIsIntegerFormatSpecifier(Src[2]))
 					{
-						printf("Unknown percent [%lc%lc%lc] in FGenericWidePlatformString::GetVarArgs() [%s]\n.", Src[0], Src[1], Src[2], TCHAR_TO_ANSI(Fmt));
+						printf("Unknown percent [%lc%lc%lc] in FGenericWidePlatformString::GetVarArgs() [%s]\n.", (wint_t)Src[0], (wint_t)Src[1], (wint_t)Src[2], TCHAR_TO_ANSI(Fmt));
 						Src++;  // skip it, I guess.
 						break;
 					}
@@ -775,20 +783,20 @@ int32 FGenericWidePlatformString::GetVarArgs( WIDECHAR* Dest, SIZE_T DestSize, c
 				{
 					if (RemainingSize < 4)
 					{
-						printf("Unknown percent [%lc%lc%lc] in FGenericWidePlatformString::GetVarArgs() [%s]\n.", Src[0], Src[1], Src[2], TCHAR_TO_ANSI(Fmt));
+						printf("Unknown percent [%lc%lc%lc] in FGenericWidePlatformString::GetVarArgs() [%s]\n.", (wint_t)Src[0], (wint_t)Src[1], (wint_t)Src[2], TCHAR_TO_ANSI(Fmt));
 						Src++;  // skip it, I guess.
 						break;
 					}
 					else if (Src[1] != '6' || Src[2] != '4' || !CharIsIntegerFormatSpecifier(Src[3]))
 					{
-						printf("Unknown percent [%lc%lc%lc%lc] in FGenericWidePlatformString::GetVarArgs() [%s]\n.", Src[0], Src[1], Src[2], Src[3], TCHAR_TO_ANSI(Fmt));
+						printf("Unknown percent [%lc%lc%lc%lc] in FGenericWidePlatformString::GetVarArgs() [%s]\n.", (wint_t)Src[0], (wint_t)Src[1], (wint_t)Src[2], (wint_t)Src[3], TCHAR_TO_ANSI(Fmt));
 						Src++;  // skip it, I guess.
 						break;
 					}
 				}
 				else
 				{
-					printf("Unknown percent [%lc%lc%lc] in FGenericWidePlatformString::GetVarArgs() [%s]\n.", Src[0], Src[1], Src[2], TCHAR_TO_ANSI(Fmt));
+					printf("Unknown percent [%lc%lc%lc] in FGenericWidePlatformString::GetVarArgs() [%s]\n.", (wint_t)Src[0], (wint_t)Src[1], (wint_t)Src[2], TCHAR_TO_ANSI(Fmt));
 					Src++;  // skip it, I guess.
 					break;
 				}
@@ -863,7 +871,7 @@ int32 FGenericWidePlatformString::GetVarArgs( WIDECHAR* Dest, SIZE_T DestSize, c
 				{
 					// We should print what we have written into AnsiNum but ensure we null terminate before printing
 					AnsiNum[UE_ARRAY_COUNT(AnsiNum) - 1] = '\0';
-					checkf(0, TEXT("Attempting to read past the size our buffer. Buffer Size: %d Size to read: %d. Current contents: '%s'\n"), UE_ARRAY_COUNT(AnsiNum), RetCnt, UTF8_TO_TCHAR(AnsiNum));
+					checkf(0, TEXT("Attempting to read past the size our buffer. Buffer Size: %" SIZE_T_FMT " Size to read: %d. Current contents: '%s'\n"), UE_ARRAY_COUNT(AnsiNum), RetCnt, UTF8_TO_TCHAR(AnsiNum));
 				}
 				if (RetCnt < 0 || !DestIter.Write(AnsiNum, RetCnt))
 				{

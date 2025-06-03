@@ -39,16 +39,11 @@ DEFINE_LOG_CATEGORY_STATIC(LogWorldPartitionLandscapeSplineMeshBuilder, All, All
 
 static const FName CreatedFromBuilderTag(TEXT("CreatedFromWorldPartitionLandscapeSplineMeshBuilder"));
 
-UStaticMesh* UWorldPartitionLandscapeSplineMeshesBuilder::SplineEditorMesh = nullptr;
-
 UWorldPartitionLandscapeSplineMeshesBuilder::UWorldPartitionLandscapeSplineMeshesBuilder(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 	, NewGridSize(0)
 {
 	GetParamValue("NewGridSize=", NewGridSize);
-
-	static ConstructorHelpers::FObjectFinder<UStaticMesh> ConstructorStatics(TEXT("/Engine/EditorLandscapeResources/SplineEditorMesh"));
-	SplineEditorMesh = ConstructorStatics.Object;
 }
 
 FName UWorldPartitionLandscapeSplineMeshesBuilder::GetSplineCollisionProfileName(const UStaticMeshComponent* InMeshComponent)
@@ -312,29 +307,20 @@ ALandscapeSplineMeshesActor* UWorldPartitionLandscapeSplineMeshesBuilder::GetOrC
 
 void UWorldPartitionLandscapeSplineMeshesBuilder::FilterStaticMeshComponents(TArray<UStaticMeshComponent*>& InOutComponents)
 {
-	check(SplineEditorMesh);
-
-	// Remove invalid components from the list
-	InOutComponents.RemoveAll([](UStaticMeshComponent* Component)
+	// Remove unwanted components from the list
+	InOutComponents.RemoveAllSwap([](UStaticMeshComponent* Component)
 	{
-		if (!Component || !Component->GetStaticMesh())
+		// We only care about SplineMeshComponents & ControlPointMeshComponents
+		if (USplineMeshComponent* SplineMeshComponent = Cast<USplineMeshComponent>(Component))
 		{
-			return true;
+			return !SplineMeshComponent->IsRelevantForSplinePartitioning();
+		}
+		else if (UControlPointMeshComponent* ControlPointMeshComponent = Cast<UControlPointMeshComponent>(Component))
+		{
+			return !ControlPointMeshComponent->IsRelevantForSplinePartitioning();
 		}
 
-		// Remove editor splines
-		if (Component->GetStaticMesh() == SplineEditorMesh)
-		{
-			return true;
-		}
-
-		// We only care for SplineMeshComponents & ControlPointMeshComponents
-		if (!Component->IsA<USplineMeshComponent>() && !Component->IsA<UControlPointMeshComponent>())
-		{
-			return true;
-		}
-
-		return false;
+		return true;
 	});
 }
 
@@ -403,11 +389,22 @@ bool UWorldPartitionLandscapeSplineMeshesBuilder::RunInternal(UWorld* InWorld, c
 			continue;
 		}
 
+		// Reset flag to ensure spline actors/component IsEditorOnly() logic remains valid during the processing below.
+		// Otherwise they'll all be considered editor only, which will cause issues such as IsHLODRelevant() returning false.
+		bool bLandscapeHadSplineActors = Landscape->GetUseGeneratedLandscapeSplineMeshesActors();
 		bool bLandscapeHasSplineActors = false;
+		Landscape->SetUseGeneratedLandscapeSplineMeshesActors(false);
+
 		for (TScriptInterface<ILandscapeSplineInterface> SplineOwner : LandscapeInfo->GetSplineActors())
 		{
 			ALandscapeSplineActor* SplineActor = Cast<ALandscapeSplineActor>(SplineOwner.GetObject());
 			if (!SplineActor)
+			{
+				continue;
+			}
+
+			// Only partition splines if they are spatially loaded & not editor only
+			if (!SplineActor->ShouldPartitionSpline())
 			{
 				continue;
 			}
@@ -451,6 +448,11 @@ bool UWorldPartitionLandscapeSplineMeshesBuilder::RunInternal(UWorld* InWorld, c
 		if (bLandscapeHasSplineActors)
 		{
 			Landscape->SetUseGeneratedLandscapeSplineMeshesActors(true);
+		}
+
+		if (bLandscapeHasSplineActors != bLandscapeHadSplineActors)
+		{
+			Landscape->MarkPackageDirty();
 			AddObjectToSaveIfDirty(Landscape);
 		}
 	}

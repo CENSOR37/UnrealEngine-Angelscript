@@ -36,12 +36,26 @@
 /** Blends between FaceCamera and FaceCameraPosition.*/
 #define FACING_MODE_FACECAMERADISTANCEBLEND 4
 
+#undef GetInstanceIdFromVF
+#define GetInstanceIdFromVF(VFInput)				(VFInput.InstanceId)
+
 struct FVertexFactoryInput
 {
 	float2	TexCoord				: ATTRIBUTE0;
 	uint VertexId					: SV_VertexID;
 	uint InstanceId					: SV_InstanceID;
+	VF_MOBILE_MULTI_VIEW_DECLARE_INPUT_BLOCK()
 };
+
+uint GetCutoutNumVertices()
+{
+	return NiagaraSpriteVFLooseParameters.CutoutParameters & ~0x1;
+}
+
+bool GetCutoutUseSubImage()
+{
+	return (NiagaraSpriteVFLooseParameters.CutoutParameters & 0x1) != 0;
+}
 
 // RHI_RAYTRACING
 #if COMPUTESHADER || RAYHITGROUPSHADER
@@ -49,15 +63,14 @@ FVertexFactoryInput LoadVertexFactoryInputForHGS(uint TriangleIndex, int VertexI
 {
 	// Different numbers of cutout vertices correspond to different index buffers
 	// For 8 verts, use GSixTriangleParticleIndexBuffer
-	if (NiagaraSpriteVFLooseParameters.NumCutoutVerticesPerFrame == 8)
+	if (GetCutoutNumVertices() == 8)
 	{		
 		FVertexFactoryInput Input;
 		
 		// Hard coded GSixTriangleParticleIndexBuffer
 		uint IndexBuffer[18] = { 0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5, 0, 5, 6, 0, 6, 7 };
 		uint VertexId = IndexBuffer[(TriangleIndex * 3 + VertexIndex) % 18];
-		float2 TexCoords[4] = { float2(0.0f, 0.0f), float2(0.0f, 1.0f), float2(1.0f, 1.0f), float2(1.0f, 0.0f) };
-		Input.TexCoord = TexCoords[VertexId];
+		Input.TexCoord = NiagaraSpriteVFLooseParameters.CutoutGeometry[VertexId];
 		Input.VertexId = VertexId;
 		Input.InstanceId = TriangleIndex / 6;
 	
@@ -70,8 +83,15 @@ FVertexFactoryInput LoadVertexFactoryInputForHGS(uint TriangleIndex, int VertexI
 		
 		uint IndexBuffer[6] = { 0, 2, 3, 0, 1, 2 };
 		uint VertexId = IndexBuffer[(TriangleIndex * 3 + VertexIndex) % 6];
-		float2 TexCoords[4] = { float2(0.0f, 0.0f), float2(0.0f, 1.0f), float2(1.0f, 1.0f), float2(1.0f, 0.0f) };
-		Input.TexCoord = TexCoords[VertexId];
+		if (GetCutoutNumVertices() > 0)
+		{
+			Input.TexCoord = NiagaraSpriteVFLooseParameters.CutoutGeometry[VertexId];
+		}
+		else
+		{
+			float2 TexCoords[4] = { float2(0.0f, 0.0f), float2(0.0f, 1.0f), float2(1.0f, 1.0f), float2(1.0f, 0.0f) };
+			Input.TexCoord = TexCoords[VertexId];
+		}
 		Input.VertexId = VertexId;
 		Input.InstanceId = TriangleIndex / 2;
 	
@@ -85,7 +105,9 @@ FVertexFactoryInput LoadVertexFactoryInputForDynamicUpdate(uint TriangleIndex, i
 }
 uint GetNumRayTracingDynamicMeshVerticesIndirect()
 {
-	return 6 * NiagaraSpriteVFLooseParameters.IndirectArgsBuffer[NiagaraSpriteVFLooseParameters.IndirectArgsOffset + 1];
+	const uint NumVertices = NiagaraSpriteVFLooseParameters.IndirectArgsBuffer[NiagaraSpriteVFLooseParameters.IndirectArgsOffset + 0];
+	const uint NumInstances = NiagaraSpriteVFLooseParameters.IndirectArgsBuffer[NiagaraSpriteVFLooseParameters.IndirectArgsOffset + 1];
+	return NumVertices * NumInstances;
 }
 #endif
 
@@ -153,10 +175,6 @@ struct FVertexFactoryInterpolantsVSToPS
 
 #if USE_PARTICLE_RANDOM
 	nointerpolation float ParticleRandom : PARTICLE_RANDOM;
-#endif
-
-#if INSTANCED_STEREO
-	nointerpolation uint EyeIndex : PACKED_EYE_INDEX;
 #endif
 };
 
@@ -243,6 +261,26 @@ struct FVertexFactoryIntermediates
 FPrimitiveSceneData GetPrimitiveData(FVertexFactoryIntermediates Intermediates)
 {
 	return Intermediates.SceneData.Primitive;
+}
+
+float2 GetUV(FVertexFactoryIntermediates Intermediates, uint CoordIndex)
+{
+	switch (CoordIndex)
+	{
+	#if NUM_MATERIAL_TEXCOORDS_VERTEX >= 4
+		case 3:		return Intermediates.TexCoord_Unflipped.zw;
+	#endif
+	#if NUM_MATERIAL_TEXCOORDS_VERTEX >= 3
+		case 2:		return Intermediates.TexCoord_Unflipped.xy;
+	#endif
+	#if NUM_MATERIAL_TEXCOORDS_VERTEX >= 2
+		case 1:		return Intermediates.TexCoord.zw;
+	#endif
+	#if NUM_MATERIAL_TEXCOORDS_VERTEX >= 1
+		case 0:		return Intermediates.TexCoord.xy;
+	#endif
+		default:	return float2(0,0);
+	}
 }
 
 #if NUM_TEX_COORD_INTERPOLATORS
@@ -453,20 +491,18 @@ FMaterialVertexParameters GetMaterialVertexParameters(
 	Result.Particle.Random = 0.0f;
 #endif
 
-#if NUM_MATERIAL_TEXCOORDS_VERTEX
-	#if NUM_MATERIAL_TEXCOORDS_VERTEX >= 1
-		Result.TexCoords[0] = Intermediates.TexCoord.xy;
-	#if NUM_MATERIAL_TEXCOORDS_VERTEX >= 2
-		Result.TexCoords[1] = Intermediates.TexCoord.zw;
-	#if NUM_MATERIAL_TEXCOORDS_VERTEX >= 3
-		Result.TexCoords[2] = Intermediates.TexCoord_Unflipped.xy;
-	#if NUM_MATERIAL_TEXCOORDS_VERTEX >= 4
-		Result.TexCoords[3] = Intermediates.TexCoord_Unflipped.zw;
-	#endif	// >= 4
-	#endif	// >= 3
-	#endif	// >= 2
-	#endif	// >= 1
-#endif	//NUM_MATERIAL_TEXCOORDS_VERTEX
+#if NUM_MATERIAL_TEXCOORDS_VERTEX >= 1
+	Result.TexCoords[0] = GetUV(Intermediates, 0);
+#endif
+#if NUM_MATERIAL_TEXCOORDS_VERTEX >= 2
+	Result.TexCoords[1] = GetUV(Intermediates, 1);
+#endif
+#if NUM_MATERIAL_TEXCOORDS_VERTEX >= 3
+	Result.TexCoords[2] = GetUV(Intermediates, 2);
+#endif
+#if NUM_MATERIAL_TEXCOORDS_VERTEX >= 4
+	Result.TexCoords[3] = GetUV(Intermediates, 3);
+#endif
 
 #if USE_PARTICLE_SUBUVS
 	Result.Particle.SubUVCoords[0] = Intermediates.TexCoord.xy;
@@ -637,11 +673,13 @@ float3x3 CalcTangentBasis(FVertexFactoryIntermediates Intermediates)
 void ComputeBillboardUVs(FVertexFactoryInput Input, float2 ParticleSize, float SubImageIndex, float2 UVScale, out float2 UVForPosition, out float2 UVForTexturing, out float2 UVForTexturingUnflipped)
 {
 #if FEATURE_LEVEL >= FEATURE_LEVEL_SM4
+	const uint NumCutOutVertices = GetCutoutNumVertices();
+
 	BRANCH
-	if (NiagaraSpriteVFLooseParameters.NumCutoutVerticesPerFrame > 0)
+	if (NumCutOutVertices > 0)
 	{
 		// Avoid uint divide which is extremely slow on GCN
-		const uint VertexIndexMask = NiagaraSpriteVFLooseParameters.NumCutoutVerticesPerFrame == 8 ? 7 : 3; // BVC_FourVertices || BVC_EightVertices
+		const uint VertexIndexMask = NumCutOutVertices == 8 ? 7 : 3; // BVC_FourVertices || BVC_EightVertices
 		uint CutoutVertexIndex = Input.VertexId & VertexIndexMask;
 		const float NumFrames = NiagaraSpriteVF.SubImageSize.x * NiagaraSpriteVF.SubImageSize.y;
 		const uint SubImageIndexInt = (uint)fmod(SubImageIndex, NumFrames);
@@ -652,11 +690,11 @@ void ComputeBillboardUVs(FVertexFactoryInput Input, float2 ParticleSize, float S
 		FLATTEN
 		if (UVFlip.x * UVFlip.y < 0.0f)
 		{
-			CutoutVertexIndex = NiagaraSpriteVFLooseParameters.NumCutoutVerticesPerFrame - 1 - CutoutVertexIndex;
+			CutoutVertexIndex = NumCutOutVertices - 1 - CutoutVertexIndex;
 		}
 
 		// Fetch the billboard space positions from the appropriate frame of the preprocessed cutout geometry
-		UVForPosition = NiagaraSpriteVFLooseParameters.CutoutGeometry[SubImageIndexInt * NiagaraSpriteVFLooseParameters.NumCutoutVerticesPerFrame + CutoutVertexIndex];
+		UVForPosition = NiagaraSpriteVFLooseParameters.CutoutGeometry[SubImageIndexInt * NumCutOutVertices + CutoutVertexIndex];
 		UVForTexturingUnflipped = UVForPosition;
 		UVForTexturing = UVForPosition;
 		
@@ -871,7 +909,7 @@ float3 GetNiagaraPreviousParticleAlignmentVector(uint InstanceID)
 FVertexFactoryIntermediates GetVertexFactoryIntermediates(FVertexFactoryInput Input)
 {
 	FVertexFactoryIntermediates Intermediates = (FVertexFactoryIntermediates)0;
-	uint ParticleID = GetInstanceId(Input.InstanceId); // NOTE: Handles instanced stereo
+	uint ParticleID = GetInstanceId(GetInstanceIdFromVF(Input)); // NOTE: Handles instanced stereo
 
 	if(NiagaraSpriteVFLooseParameters.SortedIndicesOffset != 0xFFFFFFFF)
 	{
@@ -1046,7 +1084,7 @@ FVertexFactoryIntermediates GetVertexFactoryIntermediates(FVertexFactoryInput In
 #if USE_PARTICLE_LIGHTING_OFFSET && USE_PARTICLE_RANDOM
 	// Hash function based on the particle ID to generate a uniformly distributed 3d offset
 	float3 RandomParticleOffset = frac(Square(Intermediates.ParticleRandom * 47 + 10) * float3(1361.456345, 2333.578, 3623.983)) * 2 - 1;
-	Intermediates.LightingPositionOffset = .5f * View.TranslucencyLightingVolumeInvSize[0].w * RandomParticleOffset;
+	Intermediates.LightingPositionOffset = .5f * RandomParticleOffset;
 #endif
 
 #if USE_PARTICLE_SIZE
@@ -1090,7 +1128,7 @@ float3 VertexFactoryGetPositionForVertexLighting(FVertexFactoryInput Input, FVer
 {
 #if (TRANSLUCENCY_LIGHTING_VOLUMETRIC_PERVERTEX_DIRECTIONAL || TRANSLUCENCY_LIGHTING_VOLUMETRIC_PERVERTEX_NONDIRECTIONAL)
 	// Do per-vertex lighting with particle position instead of vertex position when we're using SubUV cutouts, since the vertex positions vary per-frame which would cause popping
-	return NiagaraSpriteVFLooseParameters.NumCutoutVerticesPerFrame > 0 ? Intermediates.TranslatedWorldPosition : TranslatedWorldPosition;
+	return GetCutoutUseSubImage() ? Intermediates.TranslatedWorldPosition : TranslatedWorldPosition;
 #else
 	return TranslatedWorldPosition;
 #endif
@@ -1175,10 +1213,6 @@ FVertexFactoryInterpolantsVSToPS VertexFactoryGetInterpolantsVSToPS(FVertexFacto
 
 #if USE_PARTICLE_RANDOM
 	Interpolants.ParticleRandom = Intermediates.ParticleRandom;
-#endif
-
-#if INSTANCED_STEREO
-	Interpolants.EyeIndex = 0;
 #endif
 
 	return Interpolants;
@@ -1321,5 +1355,49 @@ uint VertexFactoryGetPrimitiveId(FVertexFactoryInterpolantsVSToPS Interpolants)
 {
 	return 0;
 }
+
+#if WITH_NIAGARA_VERTEX_FACTORY_EXPORT
+FVertexFactoryInput NiagaraVertexFactoryExport_InitVertexFactoryInput(uint TriangleIndex, int VertexIndex, uint PrimitiveId, uint DrawInstanceId)
+{
+	const uint VertsPerInstance = GetCutoutNumVertices() == 0 ? 6 : ((GetCutoutNumVertices() - 2) * 3);
+	const uint TrisPerInstance = VertsPerInstance / 3;
+	TriangleIndex += TrisPerInstance * DrawInstanceId;
+	VertexIndex += VertsPerInstance * DrawInstanceId;
+	return LoadVertexFactoryInputForHGS(TriangleIndex, VertexIndex);
+}
+
+uint NiagaraVertexFactoryExport_GetIndirectVertexCount()
+{
+	const uint NumVertices = NiagaraSpriteVFLooseParameters.IndirectArgsBuffer[NiagaraSpriteVFLooseParameters.IndirectArgsOffset + 0];
+	const uint NumInstances = NiagaraSpriteVFLooseParameters.IndirectArgsBuffer[NiagaraSpriteVFLooseParameters.IndirectArgsOffset + 1];
+	return NumVertices * NumInstances;
+}
+
+float3 NiagaraVertexFactoryExport_GetPosition(FVertexFactoryInput Input, FVertexFactoryIntermediates Intermediates)
+{
+	//FLWCVector3 Origin = LWCGetOrigin(DFToTileOffset(GetPrimitiveDataFromUniformBuffer().LocalToWorld));
+	//return LWCToFloat(LWCSubtract(Intermediates.VertexWorldPosition, Origin));
+
+	return LWCToFloat(Intermediates.VertexWorldPosition);
+}
+
+float4 NiagaraVertexFactoryExport_GetColor(FVertexFactoryInput Input, FVertexFactoryIntermediates Intermediates)
+{
+#if NEEDS_PARTICLE_COLOR
+	return Intermediates.Color;
+#endif
+	return float4(1,1,1,1);
+}
+
+float3x3 NiagaraVertexFactoryExport_GetTangentBasis(FVertexFactoryInput Input, FVertexFactoryIntermediates Intermediates)
+{
+	return CalcTangentBasis(Intermediates);
+}
+
+float2 NiagaraVertexFactoryExport_GetTexCoord(FVertexFactoryInput Input, FVertexFactoryIntermediates Intermediates, uint CoordIndex)
+{
+	return GetUV(Intermediates, CoordIndex);
+}
+#endif //WITH_NIAGARA_VERTEX_FACTORY_EXPORT
 
 #include "/Engine/Private/VertexFactoryDefaultInterface.ush"

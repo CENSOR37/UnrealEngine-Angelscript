@@ -3,11 +3,13 @@
 #pragma once
 
 #include "Channels/MovieSceneChannelHandle.h"
+#include "MovieSceneSection.h"
 #include "MVVM/ViewModels/ViewModel.h"
 #include "MVVM/ViewModels/ViewModelHierarchy.h"
 #include "MVVM/Extensions/ILayerBarExtension.h"
 #include "MVVM/Extensions/ITrackLaneExtension.h"
 #include "MVVM/Extensions/IGeometryExtension.h"
+#include "MVVM/Extensions/IObjectModelExtension.h"
 #include "MVVM/Extensions/ISelectableExtension.h"
 #include "MVVM/Extensions/ISnappableExtension.h"
 #include "MVVM/Extensions/IDraggableTrackAreaExtension.h"
@@ -20,6 +22,7 @@
 
 class ISequencerSection;
 class UMovieSceneSection;
+struct FMovieSceneChannelProxy;
 
 namespace UE
 {
@@ -36,6 +39,7 @@ struct FOverlappingSections;
 class SEQUENCER_API FSectionModel
 	: public FViewModel
 	, public FLinkedOutlinerExtension
+	, public IObjectModelExtension
 	, public ILayerBarExtension
 	, public ITrackLaneExtension
 	, public ISelectableExtension
@@ -50,6 +54,7 @@ public:
 
 	UE_SEQUENCER_DECLARE_CASTABLE(FSectionModel, FViewModel
 		, FLinkedOutlinerExtension
+		, IObjectModelExtension
 		, ILayerBarExtension
 		, ITrackLaneExtension
 		, ISelectableExtension
@@ -64,8 +69,10 @@ public:
 	UE_DEPRECATED(5.5, "This member is no longer supported, please subscribe to UMovieSceneSignedObject::OnModifiedDirectly.")
 	FOnModelUpdated OnUpdated;
 
-	explicit FSectionModel(UMovieSceneSection* InSection, TSharedPtr<ISequencerSection> InSectionInterface);
+	FSectionModel();
 	~FSectionModel();
+
+	void InitializeSection(TSharedPtr<ISequencerSection> InSectionInterface);
 
 	/** Gets the time range of the section */
 	TRange<FFrameNumber> GetRange() const;
@@ -90,7 +97,29 @@ public:
 	int32 GetPreRollFrames() const;
 	int32 GetPostRollFrames() const;
 
+	/** Returns whether this section model needs to be rebuilt, ie. the channel proxy is no longer valid */
+	bool NeedsLayout() const
+	{
+		return !PreviousLayoutChannelProxy.Pin().IsValid() || (GetSection() && GetSection()->GetRowIndex() != PreviousLayoutRowIndex);
+	}
+
+	/** Set the channel proxy that was most recently used to layout this section model */
+	void SetLayoutChannelProxy(TWeakPtr<FMovieSceneChannelProxy> InPreviousLayoutChannelProxy)
+	{
+		PreviousLayoutChannelProxy = InPreviousLayoutChannelProxy;
+	}
+
+	/** Set the row index that was most recently used to layout this section model */
+	void SetLayoutRowIndex(int32 InRowIndex)
+	{
+		PreviousLayoutRowIndex = InRowIndex;
+	}
+
 public:
+
+	/*~ IObjectModelExtension Interface */
+	virtual void InitializeObject(TWeakObjectPtr<> InWeakObject) override;
+	virtual UObject* GetObject() const override;
 
 	/*~ ILayerBarExtension Interface */
 	TRange<FFrameNumber> GetLayerBarRange() const override;
@@ -139,6 +168,9 @@ private:
 	TWeakObjectPtr<UMovieSceneSection> WeakSection;
 	TRange<FFrameNumber> SectionRange;
 	TRange<FFrameNumber> LayerBarRange;
+
+	TWeakPtr<FMovieSceneChannelProxy> PreviousLayoutChannelProxy;
+	int32 PreviousLayoutRowIndex = -1;
 };
 
 struct FOverlappingSections

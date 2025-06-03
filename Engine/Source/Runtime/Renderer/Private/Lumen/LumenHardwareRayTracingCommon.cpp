@@ -8,10 +8,12 @@
 #include "ShaderParameterStruct.h"
 #include "ComponentRecreateRenderStateContext.h"
 #include "LumenReflections.h"
+#include "RayTracedTranslucency.h"
 #include "LumenScreenProbeGather.h"
 #include "LumenRadianceCache.h"
 #include "LumenVisualize.h"
 #include "RayTracing/RayTracing.h"
+#include "Nanite/NaniteRayTracing.h"
 
 static TAutoConsoleVariable<int32> CVarLumenUseHardwareRayTracing(
 	TEXT("r.Lumen.HardwareRayTracing"),
@@ -48,7 +50,7 @@ static TAutoConsoleVariable<int32> CVarLumenHardwareRayTracingHitLightingDirectL
 
 static TAutoConsoleVariable<int32> CVarLumenHardwareRayTracingHitLightingShadowMode(
 	TEXT("r.Lumen.HardwareRayTracing.HitLighting.ShadowMode"),
-	2,
+	RAY_TRACING_SHADOWS_TYPE_SOFT,
 	TEXT("Which shadow mode to use for calculating direct lighting in ray hits:\n")
 	TEXT("0 - Disabled shadows\n")
 	TEXT("1 - Hard shadows, but less noise\n")
@@ -70,6 +72,32 @@ static TAutoConsoleVariable<int32> CVarLumenHardwareRayTracingHitLightingReflect
 	TEXT("r.Lumen.HardwareRayTracing.HitLighting.ReflectionCaptures"),
 	0,
 	TEXT("Whether to apply Reflection Captures to ray hits when using Hit Lighting."),
+	ECVF_RenderThreadSafe | ECVF_Scalability
+);
+
+static TAutoConsoleVariable<bool> CVarLumenHardwareRayTracingHitLightingForceOpaque(
+	TEXT("r.Lumen.HardwareRayTracing.HitLighting.ForceOpaque"),
+	false,
+	TEXT("Allow forcing hit lighting rays to be marked as opaque so they do not execute the Any Hit Shader:\n")
+	TEXT("0 - Rays will execute the any hit shader, allowing masked materials to be seen correctly (default) \n")
+	TEXT("1 - Rays are forced to be marked opaque which improves performance but may incorrectly deal with masked materials."),
+	ECVF_RenderThreadSafe | ECVF_Scalability
+);
+
+static TAutoConsoleVariable<int32> CVarLumenHardwareRayTracingHitLightingShadowTranslucencyMode(
+	TEXT("r.Lumen.HardwareRayTracing.HitLighting.ShadowTranslucencyMode"),
+	RAY_TRACING_SHADOWS_TRANSLUCENCY_TYPE_MASKED,
+	TEXT("Controls how opacity is handled for shadow rays in hit lighting:\n")
+	TEXT("0 - Rays will treat all geometry as opaque (even masked geometry). Meshes with multiple segments with different shadow casting settings won't be supported.\n")
+	TEXT("1 - Rays will execute any-hit shaders on masked geometry and support shadow casting settings on mesh segments (default)\n")
+	TEXT("2 - Rays will execute any-hit shaders on masked and translucent geometry, supporting fractional visiblity"),
+	ECVF_RenderThreadSafe | ECVF_Scalability
+);
+
+static TAutoConsoleVariable<bool> CVarLumenHardwareRayTracingShaderExecutionReordering(
+	TEXT("r.Lumen.HardwareRayTracing.ShaderExecutionReordering"),
+	true,
+	TEXT("When true, use Shader Execution Reordering (SER) to improve coherence of material evaluation. This may improve performance for scenes with many materials. This has no effect if the hardware does not support SER."),
 	ECVF_RenderThreadSafe | ECVF_Scalability
 );
 
@@ -194,7 +222,8 @@ bool Lumen::IsUsingRayTracingLightingGrid(const FSceneViewFamily& ViewFamily, co
 		&& (LumenReflections::UseHitLighting(View, DiffuseIndirectMethod)
 			|| LumenVisualize::UseHitLighting(View, DiffuseIndirectMethod)
 			|| LumenScreenProbeGather::UseHitLighting(View, DiffuseIndirectMethod)
-			|| LumenRadianceCache::UseHitLighting(View, DiffuseIndirectMethod)))
+			|| LumenRadianceCache::UseHitLighting(View, DiffuseIndirectMethod)
+			|| RayTracedTranslucency::IsEnabled(View)))
 	{
 		return true;
 	}
@@ -207,6 +236,11 @@ void LumenHardwareRayTracing::SetRayTracingSceneOptions(const FViewInfo& View, E
 	if (ReflectionsMethod == EReflectionsMethod::Lumen
 		&& LumenReflections::UseHitLighting(View, DiffuseIndirectMethod) 
 		&& LumenReflections::UseTranslucentRayTracing(View))
+	{
+		SceneOptions.bTranslucentGeometry = true;
+	}
+
+	if (RayTracedTranslucency::IsEnabled(View))
 	{
 		SceneOptions.bTranslucentGeometry = true;
 	}
@@ -251,7 +285,17 @@ LumenHardwareRayTracing::EHitLightingMode LumenHardwareRayTracing::GetHitLightin
 
 uint32 LumenHardwareRayTracing::GetHitLightingShadowMode()
 {
-	return FMath::Clamp(CVarLumenHardwareRayTracingHitLightingShadowMode.GetValueOnRenderThread(), 0, 2);
+	return FMath::Clamp(CVarLumenHardwareRayTracingHitLightingShadowMode.GetValueOnRenderThread(), RAY_TRACING_SHADOWS_TYPE_OFF, RAY_TRACING_SHADOWS_TYPE_SOFT);
+}
+
+uint32 LumenHardwareRayTracing::GetHitLightingShadowTranslucencyMode()
+{
+	return FMath::Clamp(CVarLumenHardwareRayTracingHitLightingShadowTranslucencyMode.GetValueOnRenderThread(), RAY_TRACING_SHADOWS_TRANSLUCENCY_TYPE_OPAQUE, RAY_TRACING_SHADOWS_TRANSLUCENCY_TYPE_FRACTIONAL_VISIBILITY);
+}
+
+bool LumenHardwareRayTracing::UseHitLightingForceOpaque()
+{
+	return CVarLumenHardwareRayTracingHitLightingForceOpaque.GetValueOnRenderThread() != 0;
 }
 
 bool LumenHardwareRayTracing::UseHitLightingDirectLighting()
@@ -289,6 +333,12 @@ bool Lumen::UseHardwareInlineRayTracing(const FSceneViewFamily& ViewFamily)
 #endif
 
 	return false;
+}
+
+bool LumenHardwareRayTracing::UseShaderExecutionReordering()
+{
+	// If current hardware suports it and user asked for it to be enabled
+	return GRHIGlobals.SupportsShaderExecutionReordering && CVarLumenHardwareRayTracingShaderExecutionReordering.GetValueOnRenderThread();
 }
 
 float LumenHardwareRayTracing::GetFarFieldBias()
@@ -393,17 +443,21 @@ void SetLumenHardwareRayTracingSharedParameters(
 	//SharedParameters->ViewUniformBuffer = View.ViewUniformBuffer;
 	checkf(View.HasRayTracingScene(), TEXT("TLAS does not exist. Verify that the current pass is represented in Lumen::AnyLumenHardwareRayTracingPassEnabled()."));
 	SharedParameters->TLAS = View.GetRayTracingSceneLayerViewChecked(ERayTracingSceneLayer::Base);
+	SharedParameters->FarFieldTLAS = View.GetRayTracingSceneLayerViewChecked(ERayTracingSceneLayer::FarField);
 
 	// Lighting data
 	SharedParameters->LightGridParameters = View.RayTracingLightGridUniformBuffer;
 	SharedParameters->ReflectionCapture = View.ReflectionCaptureUniformBuffer;
-	SharedParameters->Forward = View.ForwardLightingResources.ForwardLightUniformBuffer;
+	SharedParameters->ForwardLightStruct = View.ForwardLightingResources.ForwardLightUniformBuffer;
 
 	// Inline
+	// TODO: Do we still need to use View.GetPrimaryView()? And if so should it also be done when initializing RayTracingSceneMetadata?
+	checkf(View.VisibleRayTracingShaderBindingsFinalizeTask.IsCompleted(), TEXT("VisibleRayTracingShaderBindingsFinalizeTask must be completed before accessing Lumen HWRT data."));
 	SharedParameters->HitGroupData = View.GetPrimaryView()->LumenHardwareRayTracingHitDataBuffer ? GraphBuilder.CreateSRV(View.GetPrimaryView()->LumenHardwareRayTracingHitDataBuffer) : nullptr;
 	SharedParameters->LumenHardwareRayTracingUniformBuffer = View.GetPrimaryView()->LumenHardwareRayTracingUniformBuffer;
-	checkf(View.RayTracingSceneInitTask.IsCompleted(), TEXT("RayTracingSceneInitTask must be completed before creating SRV for RayTracingSceneMetadata."));
-	SharedParameters->RayTracingSceneMetadata = View.LumenHardwareRayTracingSBT ? View.LumenHardwareRayTracingSBT->GetOrCreateInlineBufferSRV(GraphBuilder.RHICmdList) : nullptr;
+	SharedParameters->RayTracingSceneMetadata = View.InlineRayTracingBindingDataBuffer ? GraphBuilder.CreateSRV(View.InlineRayTracingBindingDataBuffer) : nullptr;
+	SharedParameters->RWInstanceHitCountBuffer = View.GetRayTracingInstanceHitCountUAV(GraphBuilder);
+	SharedParameters->NaniteRayTracing = Nanite::GRayTracingManager.GetUniformBuffer();
 	
 	// Lumen
 	SharedParameters->TracingParameters = TracingParameters;

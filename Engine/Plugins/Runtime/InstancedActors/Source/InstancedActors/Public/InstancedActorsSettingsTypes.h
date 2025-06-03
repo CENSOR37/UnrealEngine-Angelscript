@@ -6,7 +6,10 @@
 #include "GameFramework/Actor.h"
 #include "StructUtils/StructView.h"
 #include "StructUtils/InstancedStruct.h"
+#include "GameplayTagContainer.h"
 #include "InstancedActorsSettingsTypes.generated.h"
+
+#define UE_API INSTANCEDACTORS_API
 
 
 // Helper macro for FInstancedActorsSettings::OverrideIfDefault
@@ -61,7 +64,7 @@
  * @see UInstancedActorsProjectSettings for settings registry info.
  */
 USTRUCT(BlueprintType)
-struct INSTANCEDACTORS_API FInstancedActorsSettings : public FTableRowBase
+struct FInstancedActorsSettings : public FTableRowBase
 {
 	GENERATED_BODY()
 
@@ -123,7 +126,13 @@ struct INSTANCEDACTORS_API FInstancedActorsSettings : public FTableRowBase
 	uint8 bOverride_bIgnoreModifierVolumes : 1 = false;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Meta=(InlineEditConditionToggle), Category=InstancedActors)
+	uint8 bOverride_bModifierVolumeCheckFullyEnclosed : 1 = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Meta=(InlineEditConditionToggle), Category=InstancedActors)
 	uint8 bOverride_bControlPhysicsState : 1 = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Meta=(InlineEditConditionToggle), Category=InstancedActors)
+	uint8 bOverride_GameplayTags : 1 = false;
 
 	// Settings 
 
@@ -213,6 +222,14 @@ struct INSTANCEDACTORS_API FInstancedActorsSettings : public FTableRowBase
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Meta = (EditCondition = "bOverride_bIgnoreModifierVolumes"), Category=InstancedActors)
 	bool bIgnoreModifierVolumes = false;
 
+	/** By default, modifier volumes will do a bounds intersection test against instances. If this is true, modifiers will instead do a fully-enclosed bounds test */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Meta = (EditCondition = "bOverride_bModifierVolumeCheckFullyEnclosed"), Category=InstancedActors)
+	bool bModifierVolumeCheckFullyEnclosed = false;
+	
+	/** Gameplay Tags that can be used in Modifier queries */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Meta = (EditCondition = "bOverride_GameplayTags"), Category=InstancedActors)
+	FGameplayTagContainer GameplayTags;
+
 	// Note: Don't forget to implement overriding for new settings in ApplyOverrides and Stringification in ToString
 	UPROPERTY(VisibleAnywhere, Category = InstancedActors)
 	TArray<FName> AppliedSettingsOverrides;
@@ -225,15 +242,15 @@ struct INSTANCEDACTORS_API FInstancedActorsSettings : public FTableRowBase
 	virtual void PostSerialize(const FArchive& Ar) {}
 #endif
 
-	void ComputeLODDistanceData(double& OutMaxInstanceDistance, double& MaxDrawDistanceScale, float& OutLODDistanceScale) const;
+	UE_API void ComputeLODDistanceData(double& OutMaxInstanceDistance, double& MaxDrawDistanceScale, float& OutLODDistanceScale) const;
 
-	bool GetAffectDistanceFieldLighting() const;
+	UE_API bool GetAffectDistanceFieldLighting() const;
 
 	// Apply OverrideSettings to settings not already overridden
 	// Note: This is designed for applying settings in reverse order i.e: applying highest priority settings first.
-	virtual void OverrideIfDefault(FConstStructView OverrideSettings, const FName& OverrideSettingsName);
+	UE_API virtual void OverrideIfDefault(FConstStructView OverrideSettings, const FName& OverrideSettingsName);
 
-	virtual FString DebugToString(bool bOverridesOnly = true) const;
+	UE_API virtual FString DebugToString(bool bOverridesOnly = true) const;
 };
 
 #if WITH_EDITORONLY_DATA
@@ -280,7 +297,7 @@ struct TStructOpsTypeTraits<FInstancedActorsSettings> : public TStructOpsTypeTra
  * @see FInstancedActorsSettings
  */
 USTRUCT()
-struct INSTANCEDACTORS_API FInstancedActorsClassSettingsBase : public FTableRowBase
+struct FInstancedActorsClassSettingsBase : public FTableRowBase
 {
 	GENERATED_BODY()
 	
@@ -305,7 +322,7 @@ struct INSTANCEDACTORS_API FInstancedActorsClassSettingsBase : public FTableRowB
  * to provide a project-specific settings struct that inherits FInstancedActorsSettings.
  */
 USTRUCT()
-struct INSTANCEDACTORS_API FInstancedActorsClassSettings : public FInstancedActorsClassSettingsBase
+struct FInstancedActorsClassSettings : public FInstancedActorsClassSettingsBase
 {
 	GENERATED_BODY()
 
@@ -318,3 +335,5 @@ struct INSTANCEDACTORS_API FInstancedActorsClassSettings : public FInstancedActo
 
 	virtual FInstancedStruct MakeOverrideSettings() const { return FInstancedStruct::Make<FInstancedActorsSettings>(OverrideSettings); }
 };
+
+#undef UE_API

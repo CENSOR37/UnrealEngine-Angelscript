@@ -138,8 +138,10 @@
 #include "ContentBrowserModule.h"
 #include "ISourceCodeAccessor.h"
 #include "ISourceCodeAccessModule.h"
+#include "ISourceControlWindowsModule.h"
 
 #include "Settings/EditorSettings.h"
+#include "ProjectEditorRecords.h"
 
 #include "Interfaces/IMainFrameModule.h"
 #include "LevelEditor.h"
@@ -275,6 +277,7 @@
 
 #include "Engine/EngineCustomTimeStep.h"
 #include "Engine/TimecodeProvider.h"
+#include "TargetReceipt.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogEditor, Log, All);
 
@@ -575,6 +578,7 @@ UEditorEngine::UEditorEngine(const FObjectInitializer& ObjectInitializer)
 	CurrentPlayWorldDestination = -1;
 	bIsRebuildingAlteredBSP = false;
 	bDisableDeltaModification = false;
+	bAllowConstrainedAspectRatioInPreview = true;
 	bAllowMultiplePIEWorlds = true;
 	bIsEndingPlay = false;
 	DefaultWorldFeatureLevel = GMaxRHIFeatureLevel;
@@ -939,6 +943,9 @@ void UEditorEngine::InitEditor(IEngineLoop* InEngineLoop)
 	}
 	InitDerivedDataBuildWorkers();
 
+	// Startup UnrealEdMisc
+	FUnrealEdMisc::Get();
+
 	// Call base.
 	UEngine::Init(InEngineLoop);
 
@@ -1121,7 +1128,7 @@ void UEditorEngine::InitEditor(IEngineLoop* InEngineLoop)
 
 		static FAutoConsoleCommand ToolMenusEditMenusModeCVar = FAutoConsoleCommand(
 			TEXT("ToolMenus.Edit"),
-			TEXT("Experimental: Enable edit menus mode toggle in level editor's windows menu"),
+			TEXT("Show edit menu buttons"),
 			FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
 		{
 			IToolMenusEditorModule::Get().RegisterShowEditMenusModeCheckbox();
@@ -1323,8 +1330,6 @@ void UEditorEngine::Init(IEngineLoop* InEngineLoop)
 	}
 	UModel::SetGlobalBSPTexelScale(BSPTexelScale);
 
-	GLog->EnableBacklog( false );
-
 	// Load game user settings and apply
 	UGameUserSettings* MyGameUserSettings = GetGameUserSettings();
 	if (MyGameUserSettings)
@@ -1477,7 +1482,7 @@ void UEditorEngine::LoadDefaultEditorModules()
 			TEXT("DeviceManager"),
 			TEXT("ProfilerClient"),
 			TEXT("SessionFrontend"),
-			TEXT("ProjectLauncher"),
+			TEXT("LegacyProjectLauncher"),
 			TEXT("SettingsEditor"),
 			TEXT("EditorSettingsViewer"),
 			TEXT("ProjectSettingsViewer"),
@@ -1497,9 +1502,11 @@ void UEditorEngine::LoadDefaultEditorModules()
 			TEXT("TraceInsights"),
 			TEXT("StaticMeshEditor"),
 			TEXT("EditorFramework"),
+			TEXT("WorldBookmark"),
 			TEXT("WorldPartitionEditor"),
 			TEXT("EditorConfig"),
 			TEXT("DerivedDataEditor"),
+			TEXT("ZenEditor"),
 			TEXT("CSVtoSVG"),
 			TEXT("GeometryFramework"),
 			TEXT("VirtualizationEditor"),
@@ -1509,7 +1516,9 @@ void UEditorEngine::LoadDefaultEditorModules()
 			TEXT("UniversalObjectLocatorEditor"),
 			TEXT("StructUtilsEditor"),
 			TEXT("StructUtilsTestSuite"),
-			TEXT("MassEntityEditor")
+			TEXT("MassEntityEditor"),
+			TEXT("SVGDistanceField"),
+			TEXT("DataHierarchyEditor")
 		};
 
 	FScopedSlowTask ModuleSlowTask((float)UE_ARRAY_COUNT(ModuleNames));
@@ -1585,6 +1594,8 @@ void UEditorEngine::PreExit()
 
 		EditorSubsystemCollection.Deinitialize();
 	}
+
+	FProjectEditorRecord::TearDown();
 
 	Super::PreExit();
 }
@@ -1743,7 +1754,7 @@ void UEditorEngine::Tick( float DeltaSeconds, bool bIdleMode )
 	// Update the timer manager
 	TimerManager->Tick(DeltaSeconds);
 
-	// Update subsystems.
+	if (!GUseUnifiedTimeBudgetForStreaming)
 	{
 		// This assumes that UObject::StaticTick only calls ProcessAsyncLoading.
 		StaticTick(DeltaSeconds, !!GAsyncLoadingUseFullTimeLimit, GAsyncLoadingTimeLimit / 1000.f);
@@ -2114,7 +2125,7 @@ void UEditorEngine::Tick( float DeltaSeconds, bool bIdleMode )
 				UpdateTransitionType(PlayWorld);
 
 				// Update streaming for dedicated servers in PIE
-				if (PieContext.RunAsDedicated)
+				if (PieContext.RunAsDedicated && !GUseUnifiedTimeBudgetForStreaming)
 				{
 					SCOPE_CYCLE_COUNTER(STAT_UpdateLevelStreaming);
 					PlayWorld->UpdateLevelStreaming();
@@ -2353,6 +2364,11 @@ void UEditorEngine::Tick( float DeltaSeconds, bool bIdleMode )
 		}
 	}
 
+	if (GUseUnifiedTimeBudgetForStreaming)
+	{
+		HandleUnifiedStreaming(DeltaSeconds);
+	}
+
 	// Rendering resources are normally flushed when a 3D viewport is drawn. If no viewports are updated (because the editor is hidden, or no realtime viewports are visible),
 	// we need to force-flush resources here, since nothing else will. Note that this condition checks if any *level* viewports have been drawn in the block above; other
 	// editors can contain 3D viewports and refreshing them will also flush resources, but it's difficult to know when 3D rendering has happened in general. Instead, we
@@ -2577,7 +2593,7 @@ bool UEditorEngine::UpdateSingleViewportClient(FEditorViewportClient* InViewport
 	{
 		float XSize = static_cast<float>(InViewportClient->Viewport->GetSizeXY().X);
 
-		IStreamingManager::Get().AddViewInformation( InViewportClient->GetViewLocation(), XSize, XSize / FMath::Tan(FMath::DegreesToRadians(InViewportClient->ViewFOV * 0.5f)) );
+		IStreamingManager::Get().AddViewInformation( InViewportClient->GetViewLocation(), XSize, XSize / FMath::Tan(FMath::DegreesToRadians(InViewportClient->ViewFOV * 0.5f)), 1.0f, false, 0.0f, nullptr, InViewportClient->GetWorld());
 	}
 	
 	// Only allow viewports to be drawn if we are not throttling for slate UI responsiveness or if the viewport client requested a redraw
@@ -2600,8 +2616,11 @@ bool UEditorEngine::UpdateSingleViewportClient(FEditorViewportClient* InViewport
 			// this ourselves!
 			if( PlayWorld != NULL && bIsSimulatingInEditor && InViewportClient->IsSimulateInEditorViewport() )
 			{
-				// Update level streaming.
-				InViewportClient->GetWorld()->UpdateLevelStreaming();
+				if (!GUseUnifiedTimeBudgetForStreaming)
+				{
+					// Update level streaming.
+					InViewportClient->GetWorld()->UpdateLevelStreaming();
+				}
 
 				// Also make sure hit proxies are refreshed for SIE viewports, as the user may be trying to grab an object or widget manipulator that's moving!
 				if( InViewportClient->IsRealtime() && (GInvalidateHitProxiesEachSIEFrameCVar->GetInt() != 0))
@@ -2785,7 +2804,7 @@ void UEditorEngine::Cleanse( bool ClearSelection, bool Redraw, const FText& Tran
 					[](UObject* Object)
 					{
 						// Look for any standalone objects that are not a redirector or metadata, if found this is not a redirector-only package
-						return !Object->IsA<UMetaData>() && !Object->IsA<UObjectRedirector>() && Object->HasAnyFlags(RF_Standalone);
+						return !Object->IsA<UObjectRedirector>() && Object->HasAnyFlags(RF_Standalone);
 					})
 				)
 			{
@@ -3348,6 +3367,20 @@ void UEditorEngine::GetAssetsToSyncToContentBrowser(TArray<FAssetData>& Assets, 
 
 				return true;
 			});
+
+			// Only attempt to select the world if no elements are selected (a light might be selected, but it won't produce AssetData)
+			if (!SelectionSet->HasSelectedElements() && Assets.IsEmpty())
+			{
+				// If nothing is selected, sync to the current level (if it's not temp/untitled)
+				if (const UWorld* World = GEditor->GetEditorWorldContext().World())
+				{
+					if (const ULevel* Level = World->GetCurrentLevel();
+						Level && !FPackageName::IsTempPackage(Level->GetPackage()->GetName()))
+					{
+						Assets.Add(FAssetData(Level));
+					}
+				}
+			}
 		}
 	}
 }
@@ -4155,6 +4188,11 @@ bool UEditorEngine::IsPackageOKToSave(UPackage* InPackage, const FString& InFile
 	return true;
 }
 
+void UEditorEngine::AddDeferredMarkForAddFiles(TArrayView<const FString> Files)
+{
+	DeferredFilesToAddToSourceControl.Append(Files);
+}
+
 void UEditorEngine::RunDeferredMarkForAddFiles(bool)
 {
 	if (DeferredFilesToAddToSourceControl.IsEmpty())
@@ -4162,15 +4200,54 @@ void UEditorEngine::RunDeferredMarkForAddFiles(bool)
 		return;
 	}
 
+	bool bAddToUncontrolled = true;
+
 	if (ISourceControlModule::Get().IsEnabled())
 	{
 		ISourceControlProvider& SourceControlProvider = ISourceControlModule::Get().GetProvider();
 		if(SourceControlProvider.IsAvailable())
 		{
-			SourceControlProvider.Execute(ISourceControlOperation::Create<FMarkForAdd>(), SourceControlHelpers::PackageFilenames(DeferredFilesToAddToSourceControl));
+			ECommandResult::Type Result = SourceControlProvider.Execute(ISourceControlOperation::Create<FMarkForAdd>(), SourceControlHelpers::PackageFilenames(DeferredFilesToAddToSourceControl));
+
+			bAddToUncontrolled = (Result == ECommandResult::Failed);
+
+			if (Result == ECommandResult::Failed && !SourceControlFailureNotificationPtr.Pin().IsValid())
+			{
+				FTextBuilder InfoTextBuilder;
+				InfoTextBuilder.AppendLine(
+					FText::Format(LOCTEXT("Error_MarkForAddFailed", "{0} Mark for Add failed."),
+					FText::FromName(SourceControlProvider.GetName())));
+
+				if (FUncontrolledChangelistsModule::Get().IsEnabled())
+				{
+					InfoTextBuilder.AppendLine(); // Empty line
+					InfoTextBuilder.AppendLine(LOCTEXT("Error_MarkForAddFailed_Uncontrolled", "Adding files to the Uncontrolled changelist instead."));
+				}
+
+				FNotificationInfo Info(InfoTextBuilder.ToText());
+
+				Info.bFireAndForget = true;
+				Info.bUseSuccessFailIcons = true;
+				Info.Hyperlink = FSimpleDelegate::CreateLambda([]() { ISourceControlWindowsModule::Get().ShowChangelistsTab(); });
+				Info.HyperlinkText = LOCTEXT("ViewChangesHyperlink", "View Changes");
+
+				Info.ButtonDetails.Emplace(
+					LOCTEXT("Dismiss", "Dismiss"),
+					LOCTEXT("DismissTooltip", "Dismiss this notification"),
+					FSimpleDelegate::CreateUObject(this, &UEditorEngine::OnDismissSourceControlFailureNotification),
+					SNotificationItem::CS_Fail);
+
+				if (TSharedPtr<SNotificationItem> Notification = FSlateNotificationManager::Get().AddNotification(Info))
+				{
+					Notification->SetExpireDuration(30.f);
+					Notification->SetCompletionState(SNotificationItem::CS_Fail);
+					SourceControlFailureNotificationPtr = Notification;
+				}
+			}
 		}
 	}
-	else if (FUncontrolledChangelistsModule::Get().IsEnabled())
+
+	if (FUncontrolledChangelistsModule::Get().IsEnabled() && bAddToUncontrolled)
 	{
 		FUncontrolledChangelistsModule& UncontrolledChangelistsModule = FUncontrolledChangelistsModule::Get();
 		UncontrolledChangelistsModule.OnNewFilesAdded(DeferredFilesToAddToSourceControl);
@@ -4178,6 +4255,16 @@ void UEditorEngine::RunDeferredMarkForAddFiles(bool)
 
 	// Clear the list when this run whether source control is active or not, since we do not want to accumulate those if the user is running without source control
 	DeferredFilesToAddToSourceControl.Empty();
+}
+
+void UEditorEngine::OnDismissSourceControlFailureNotification()
+{
+	if (TSharedPtr<SNotificationItem> Notification = SourceControlFailureNotificationPtr.Pin())
+	{
+		Notification->SetExpireDuration(0.f);
+		Notification->ExpireAndFadeout();
+		SourceControlFailureNotificationPtr.Reset();
+	}
 }
 
 bool UEditorEngine::InitializePhysicsSceneForSaveIfNecessary(UWorld* World, bool &bOutForceInitialized)
@@ -4216,6 +4303,9 @@ bool UEditorEngine::InitializePhysicsSceneForSaveIfNecessary(UWorld* World, bool
 		}
 		else
 		{
+			// We allow multiple reinit for the world in this case, so we need to reset the cleanup flag to avoid tripping the checks in IsCleanedUp
+			World->ResetCleanedUpState();
+
 			// If we aren't already initialized, initialize now and create a physics scene. Don't create an FX system because it uses too much video memory for bulk operations
 			World->InitWorld(
 				GetEditorWorldInitializationValues()
@@ -4281,10 +4371,16 @@ void UEditorEngine::CleanupPhysicsSceneThatWasInitializedForSave(UWorld* World, 
 	}
 }
 
+UE_TRACE_EVENT_BEGIN(Cpu, EditorEngine_Save, NoSync)
+	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, PackageName)
+UE_TRACE_EVENT_END()
+
 FSavePackageResultStruct UEditorEngine::Save(UPackage* InOuter, UObject* InAsset, const TCHAR* Filename,
 	const FSavePackageArgs& InSaveArgs)
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(UEditorEngine::Save);
+	UE_TRACE_LOG_SCOPED_T(Cpu, EditorEngine_Save, CpuChannel)
+		<< EditorEngine_Save.PackageName(InOuter ? *(InOuter->GetName()) : TEXT("None"));
+
 	UE_TRACK_REFERENCING_PACKAGE_SCOPED(InOuter, PackageAccessTrackingOps::NAME_Save); // Needs to be here in addition to UPackage::Save so that InitializePhysicsSceneForSaveIfNecessary and OnPreSaveWorld have appropriate referencing package info
 
 	FSavePackageArgs SaveArgs(InSaveArgs);
@@ -4326,6 +4422,7 @@ FSavePackageResultStruct UEditorEngine::Save(UPackage* InOuter, UObject* InAsset
 	{
 		ObjectSaveContext.CookType = InSaveArgs.ArchiveCookData->CookContext.GetCookType();
 		ObjectSaveContext.CookingDLC = InSaveArgs.ArchiveCookData->CookContext.GetCookingDLC();
+		ObjectSaveContext.CookInfo = InSaveArgs.ArchiveCookData->CookContext.GetCookInfo();
 	}
 	UWorld *OriginalOwningWorld = nullptr;
 	if ( World )
@@ -4612,14 +4709,14 @@ void UEditorEngine::OnPostSaveWorld(UWorld* World, FObjectPostSaveContext Object
 APlayerStart* UEditorEngine::CheckForPlayerStart()
 {
 	UWorld* IteratorWorld = GWorld;
-	for( TActorIterator<APlayerStart> It(IteratorWorld); It; ++It )
+	if ( TActorIterator<APlayerStart> It(IteratorWorld); It)
 	{
 		// Return the found start.
 		return *It;
 	}
 
 	// No player start was found, return NULL.
-	return NULL;
+	return nullptr;
 }
 
 void UEditorEngine::CloseEntryPopupWindow()
@@ -5415,6 +5512,13 @@ void UEditorEngine::UpdateRecentlyLoadedProjectFiles()
 		}
 
 		GetMutableDefault<UEditorSettings>()->PostEditChange();
+		
+		FProjectEditorRecord::QueueUpdate(
+		[AbsoluteProjectPath](FProjectEditorRecord& InEditorRecords)
+		{
+			const TSharedPtr<FJsonObject>& Projects = InEditorRecords.FindOrAddProperty(FProjectEditorRecord::ProjectsProperty);
+			Projects->SetObjectField(AbsoluteProjectPath, FProjectEditorRecord::MakeDefaultProperties());
+		});
 	}
 }
 
@@ -5784,19 +5888,47 @@ void UEditorEngine::UpdateIsVanillaProduct()
 			DesktopPlatform->EnumerateLauncherEngineInstallations(Installations);
 			if (Installations.Contains(Identifier))
 			{
-				// Check if we have any marketplace plugins enabled
-				bool bHasMarketplacePlugin = false;
-				for (const TSharedRef<IPlugin>& Plugin : IPluginManager::Get().GetEnabledPlugins())
+				bool bHasThirdPartyPlugin = false;
+
+				FString TargetReceiptFilePath = FTargetReceipt::GetDefaultPath(*FPaths::EngineDir(), TEXT("UnrealEditor"),
+													FPlatformProcess::GetBinariesSubdirectory(),
+													FApp::GetBuildConfiguration(),
+													FPlatformProcess::GetArchitectureSuffix());
+				
+				FTargetReceipt Receipt;
+				if (Receipt.Read(*TargetReceiptFilePath))
 				{
-					if (Plugin->GetDescriptor().MarketplaceURL.Len() > 0)
-					{
-						bHasMarketplacePlugin = true;
-						break;
+					// Check if we have any plugins that weren't part of the build
+					for (const TSharedRef<IPlugin>& Plugin : IPluginManager::Get().GetEnabledPlugins())
+					{	
+						if (Plugin->GetDescriptor().SupportsTargetPlatform(FPlatformMisc::GetUBTPlatform()) && Plugin->GetDescriptor().Modules.Num() > 0)
+						{
+							if (!Receipt.BuildPlugins.Contains(Plugin->GetName()))
+							{
+								// Check if we have build products for that plugin. Mainly for plugins that aren't enabled by default but would have had their binaries built.
+								if (Algo::FindByPredicate(Receipt.BuildProducts, 
+									[&Plugin](const FBuildProduct& BuildProduct)
+									{
+										// Look for the plugin .modules file
+										return BuildProduct.Type == TEXT("RequiredResource") && FPaths::IsUnderDirectory(BuildProduct.Path, Plugin->GetBaseDir());
+									}) == nullptr)
+								{
+								
+									bHasThirdPartyPlugin = true;
+									break;
+								}
+							}
+						}
 					}
+				}
+				else
+				{
+					// Can't validate the set of plugins, assume that this isn't a vanilla build
+					bHasThirdPartyPlugin = true;
 				}
 
 				// If not, we're running Epic-only code.
-				if (!bHasMarketplacePlugin)
+				if (!bHasThirdPartyPlugin)
 				{
 					bResult = true;
 				}
@@ -6367,7 +6499,7 @@ void UEditorEngine::SetPreviewPlatform(const FPreviewPlatformInfo& NewPreviewPla
 		}
 	}
 
-	Scalability::ApplyCachedQualityLevelForShaderPlatform(GetActiveShaderPlatform());
+	Scalability::ApplyCachedQualityLevels();
 
 	PreviewPlatformChanged.Broadcast();
 
@@ -6423,7 +6555,7 @@ void UEditorEngine::ToggleFeatureLevelPreview()
 		}
 	}
 
-	Scalability::ApplyCachedQualityLevelForShaderPlatform(GetActiveShaderPlatform());
+	Scalability::ApplyCachedQualityLevels();
 	OnEffectivePreviewShaderPlatformChange();
 
 	PreviewPlatformChanged.Broadcast();

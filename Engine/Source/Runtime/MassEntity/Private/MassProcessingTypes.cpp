@@ -2,7 +2,6 @@
 
 #include "MassProcessingTypes.h"
 #include "MassProcessor.h"
-#include "Misc/OutputDevice.h"
 #include "MassEntityUtils.h"
 #include "VisualLogger/VisualLogger.h"
 #include "MassDebugger.h"
@@ -13,43 +12,27 @@
 DEFINE_LOG_CATEGORY(LogMass);
 
 //----------------------------------------------------------------------//
-//  FMassProcessingContext
-//----------------------------------------------------------------------//
-FMassProcessingContext::FMassProcessingContext(FMassEntityManager& InEntityManager, const float InDeltaSeconds)
-	: EntityManager(InEntityManager.AsShared()), DeltaSeconds(InDeltaSeconds)
-{
-
-}
-
-FMassProcessingContext::FMassProcessingContext(TSharedPtr<FMassEntityManager>& InEntityManager, const float InDeltaSeconds)
-	: EntityManager(InEntityManager), DeltaSeconds(InDeltaSeconds)
-{
-
-}
-
-FMassProcessingContext::~FMassProcessingContext()
-{
-	if (CommandBuffer && CommandBuffer.IsUnique() && CommandBuffer->HasPendingCommands())
-	{
-		UE_CLOG(!EntityManager, LogMass, Error, TEXT("Unable to auto-flush FMassProcessingContext\'s commands due to missing EntityManager"));
-		if (ensure(EntityManager))
-		{
-			UE_VLOG(EntityManager->GetOwner(), LogMass, Log, TEXT("Auto-flushing command buffer as part of FMassProcessingContext destruction"));
-			checkf(CommandBuffer->IsFlushing() == false, TEXT("A totally unexpected scenario."));
-			EntityManager->FlushCommands(CommandBuffer);
-		}
-	}
-}
-
-//----------------------------------------------------------------------//
 //  FMassRuntimePipeline
 //----------------------------------------------------------------------//
+FMassRuntimePipeline::FMassRuntimePipeline(TConstArrayView<TObjectPtr<UMassProcessor>> SeedProcessors, const EProcessorExecutionFlags WorldExecutionFlags)
+	: Processors(SeedProcessors)
+	, ExecutionFlags(WorldExecutionFlags)
+{
+	
+}
+
+FMassRuntimePipeline::FMassRuntimePipeline(TConstArrayView<UMassProcessor*> SeedProcessors, const EProcessorExecutionFlags WorldExecutionFlags)
+	: ExecutionFlags(WorldExecutionFlags)
+{
+	Processors = ObjectPtrWrap(SeedProcessors);
+}
+
 void FMassRuntimePipeline::Reset()
 {
 	Processors.Reset();
 }
 
-void FMassRuntimePipeline::Initialize(UObject& Owner)
+void FMassRuntimePipeline::Initialize(UObject& Owner, const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	// having nulls in Processors should be rare so we run the "remove all nulls" operation below only if we know 
 	// for sure that there are any nulls to be removed
@@ -62,8 +45,7 @@ void FMassRuntimePipeline::Initialize(UObject& Owner)
 			if (Proc->IsInitialized() == false)
 			{
 				REDIRECT_OBJECT_TO_VLOG(Proc, &Owner);
-				Proc->Initialize(Owner);
-				ensureMsgf(Proc->IsInitialized(), TEXT("Missing Super::Initialize call for %s"), *Proc->GetFullName());
+				Proc->CallInitialize(&Owner, EntityManager);
 			}
 		}
 		else
@@ -78,10 +60,16 @@ void FMassRuntimePipeline::Initialize(UObject& Owner)
 	}
 }
 
-void FMassRuntimePipeline::SetProcessors(TArray<UMassProcessor*>&& InProcessors)
+void FMassRuntimePipeline::SetProcessors(TArrayView<UMassProcessor*> InProcessors)
 {
 	Reset();
 	Processors = InProcessors;
+}
+
+void FMassRuntimePipeline::SetProcessors(TArray<TObjectPtr<UMassProcessor>>&& InProcessors)
+{
+	Reset();
+	Processors = MoveTemp(InProcessors);
 }
 
 void FMassRuntimePipeline::CreateFromArray(TConstArrayView<const UMassProcessor*> InProcessors, UObject& InOwner)
@@ -90,13 +78,13 @@ void FMassRuntimePipeline::CreateFromArray(TConstArrayView<const UMassProcessor*
 	AppendOrOverrideRuntimeProcessorCopies(InProcessors, InOwner);
 }
 
-void FMassRuntimePipeline::InitializeFromArray(TConstArrayView<const UMassProcessor*> InProcessors, UObject& InOwner)
+void FMassRuntimePipeline::InitializeFromArray(TConstArrayView<const UMassProcessor*> InProcessors, UObject& InOwner, const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	CreateFromArray(InProcessors, InOwner);
-	Initialize(InOwner);
+	Initialize(InOwner, EntityManager);
 }
 
-void FMassRuntimePipeline::InitializeFromClassArray(TConstArrayView<TSubclassOf<UMassProcessor>> InProcessorClasses, UObject& InOwner)
+void FMassRuntimePipeline::InitializeFromClassArray(TConstArrayView<TSubclassOf<UMassProcessor>> InProcessorClasses, UObject& InOwner, const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	Reset();
 
@@ -120,7 +108,7 @@ void FMassRuntimePipeline::InitializeFromClassArray(TConstArrayView<TSubclassOf<
 		}
 	}
 
-	Initialize(InOwner);
+	Initialize(InOwner, EntityManager);
 }
 
 bool FMassRuntimePipeline::HasProcessorOfExactClass(TSubclassOf<UMassProcessor> InClass) const
@@ -129,7 +117,7 @@ bool FMassRuntimePipeline::HasProcessorOfExactClass(TSubclassOf<UMassProcessor> 
 	return Processors.FindByPredicate([TestClass](const UMassProcessor* Proc){ return Proc != nullptr && Proc->GetClass() == TestClass; }) != nullptr;
 }
 
-void FMassRuntimePipeline::AppendUniqueRuntimeProcessorCopies(TConstArrayView<const UMassProcessor*> InProcessors, UObject& InOwner)
+void FMassRuntimePipeline::AppendUniqueRuntimeProcessorCopies(TConstArrayView<const UMassProcessor*> InProcessors, UObject& InOwner, const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	const UWorld* World = InOwner.GetWorld();
 	const EProcessorExecutionFlags WorldExecutionFlags = UE::Mass::Utils::DetermineProcessorExecutionFlags(World, ExecutionFlags);
@@ -138,7 +126,7 @@ void FMassRuntimePipeline::AppendUniqueRuntimeProcessorCopies(TConstArrayView<co
 	for (const UMassProcessor* Proc : InProcessors)
 	{
 		if (Proc && Proc->ShouldExecute(WorldExecutionFlags)
-			&& (Proc->ShouldAllowMultipleInstances() || (HasProcessorOfExactClass(Proc->GetClass()) == false)))
+			&& HasProcessorOfExactClass(Proc->GetClass()) == false)
 		{
 			// unfortunately the const cast is required since NewObject doesn't support const Template object
 			UMassProcessor* ProcCopy = NewObject<UMassProcessor>(&InOwner, Proc->GetClass(), FName(), RF_NoFlags, const_cast<UMassProcessor*>(Proc));
@@ -167,8 +155,7 @@ void FMassRuntimePipeline::AppendUniqueRuntimeProcessorCopies(TConstArrayView<co
 		if (Proc->IsInitialized() == false)
 		{
 			REDIRECT_OBJECT_TO_VLOG(Proc, &InOwner);
-			Proc->Initialize(InOwner);
-			ensureMsgf(Proc->IsInitialized(), TEXT("Missing Super::Initialize call for %s"), *Proc->GetFullName());
+ 			Proc->CallInitialize(&InOwner, EntityManager);
 		}
 	}
 }
@@ -215,9 +202,21 @@ void FMassRuntimePipeline::AppendOrOverrideRuntimeProcessorCopies(TConstArrayVie
 	}
 }
 
-void FMassRuntimePipeline::AppendProcessor(UMassProcessor& Processor)
+void FMassRuntimePipeline::AppendProcessor(UMassProcessor& InProcessor)
 {
-	Processors.Add(&Processor);
+	Processors.Add(&InProcessor);
+}
+
+void FMassRuntimePipeline::AppendProcessors(TArrayView<TObjectPtr<UMassProcessor>> InProcessors)
+{
+	Processors.Append(InProcessors);
+}
+
+bool FMassRuntimePipeline::AppendUniqueProcessor(UMassProcessor& Processor)
+{
+	const int32 PreviousCount = Processors.Num();
+	Processors.AddUnique(&Processor);
+	return PreviousCount != Processors.Num();
 }
 
 void FMassRuntimePipeline::AppendProcessor(TSubclassOf<UMassProcessor> ProcessorClass, UObject& InOwner)
@@ -227,9 +226,12 @@ void FMassRuntimePipeline::AppendProcessor(TSubclassOf<UMassProcessor> Processor
 	AppendProcessor(*ProcInstance);
 }
 
-void FMassRuntimePipeline::RemoveProcessor(UMassProcessor& InProcessor)
+bool FMassRuntimePipeline::RemoveProcessor(const UMassProcessor& InProcessor)
 {
-	Processors.Remove(&InProcessor);
+	return Processors.RemoveAll([Processor = &InProcessor](const TObjectPtr<UMassProcessor>& Element)
+		{
+			return Element == Processor;	
+		}) > 0;
 }
 
 UMassCompositeProcessor* FMassRuntimePipeline::FindTopLevelGroupByName(FName GroupName)
@@ -255,3 +257,46 @@ uint32 GetTypeHash(const FMassRuntimePipeline& Instance)
 	return Hash;
 }
 
+//-----------------------------------------------------------------------------
+// DEPRECATED
+//-----------------------------------------------------------------------------
+void FMassRuntimePipeline::Initialize(UObject& Owner)
+{
+	FMassEntityManager* EntityManager = UE::Mass::Utils::GetEntityManager(Owner.GetWorld());
+	if (ensureMsgf(EntityManager, TEXT("Unable to determine the current MassEntityManager")))
+	{
+		Initialize(Owner, EntityManager->AsShared());
+	}
+}
+
+void FMassRuntimePipeline::InitializeFromArray(TConstArrayView<const UMassProcessor*> InProcessors, UObject& InOwner)
+{
+	FMassEntityManager* EntityManager = UE::Mass::Utils::GetEntityManager(&InOwner);
+	if (ensureMsgf(EntityManager, TEXT("Unable to determine the current MassEntityManager")))
+	{
+		InitializeFromArray(InProcessors, InOwner, EntityManager->AsShared());
+	}
+}
+
+void FMassRuntimePipeline::InitializeFromClassArray(TConstArrayView<TSubclassOf<UMassProcessor>> InProcessorClasses, UObject& InOwner)
+{
+	FMassEntityManager* EntityManager = UE::Mass::Utils::GetEntityManager(&InOwner);
+	if (ensureMsgf(EntityManager, TEXT("Unable to determine the current MassEntityManager")))
+	{
+		InitializeFromClassArray(InProcessorClasses,  InOwner, EntityManager->AsShared());
+	}	
+}
+
+void FMassRuntimePipeline::AppendUniqueRuntimeProcessorCopies(TConstArrayView<const UMassProcessor*> InProcessors, UObject& InOwner)
+{
+	FMassEntityManager* EntityManager = UE::Mass::Utils::GetEntityManager(&InOwner);
+	if (ensureMsgf(EntityManager, TEXT("Unable to determine the current MassEntityManager")))
+	{
+		AppendUniqueRuntimeProcessorCopies(InProcessors, InOwner, EntityManager->AsShared());
+	}	
+}
+
+void FMassRuntimePipeline::SetProcessors(TArray<UMassProcessor*>&& InProcessors)
+{
+	SetProcessors(MakeArrayView(InProcessors.GetData(), InProcessors.Num()));
+}

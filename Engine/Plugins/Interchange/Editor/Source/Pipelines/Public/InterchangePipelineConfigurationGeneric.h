@@ -33,9 +33,14 @@ protected:
 		, TWeakObjectPtr<UInterchangeSourceData> SourceData
 		, TWeakObjectPtr <UInterchangeTranslatorBase> Translator
 		, TWeakObjectPtr<UInterchangeBaseNodeContainer> BaseNodeContainer
-		, TWeakObjectPtr <UObject> ReimportAsset) override;
+		, TWeakObjectPtr <UObject> ReimportAsset
+		, bool bSceneImport) override;
+	virtual EInterchangePipelineConfigurationDialogResult ShowTestPlanConfigurationDialog(TArray<FInterchangeStackInfo>& PipelineStacks
+		, TArray<UInterchangePipelineBase*>& OutPipelines
+		, TWeakObjectPtr<UInterchangeSourceData> SourceData
+		, TWeakObjectPtr <UInterchangeTranslatorBase> Translator
+		, TWeakObjectPtr<UInterchangeBaseNodeContainer> BaseNodeContainer
+		, TWeakObjectPtr <UObject> ReimportAsset
+		, bool bSceneImport
+		, bool bReimport) override;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

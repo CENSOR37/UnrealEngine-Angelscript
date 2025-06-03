@@ -47,18 +47,20 @@ public:
 #if WITH_EDITOR
 	/** 
 	* Adds an instance of ActorClass at InstanceTransform location by spawning or reusing a AInstancedActorsManager at InstanceTransform's grid cell location.
+	* @param AdditionalInstanceTags Gameplay tags that will get appended to class-based FInstancedActorsSettings::GameplayTags
 	* @see UInstancedActorsProjectSettings::GridSize
 	*/	
 	INSTANCEDACTORS_API FInstancedActorsInstanceHandle InstanceActor(TSubclassOf<AActor> ActorClass, FTransform InstanceTransform, ULevel* Level
-		, const FGameplayTagContainer& InstanceTags = FGameplayTagContainer());
+		, const FGameplayTagContainer& AdditionalInstanceTags = FGameplayTagContainer());
 
 	/** 
 	* Adds an instance of ActorClass at InstanceTransform location by spawning or reusing a AInstancedActorsManager at InstanceTransform's grid cell location.
+	* * @param AdditionalInstanceTags Gameplay tags that will get appended to class-based FInstancedActorsSettings::GameplayTags
 	* @see UInstancedActorsProjectSettings::GridSize
 	*/	
 	UFUNCTION(BlueprintCallable, Category = InstancedActors)
 	INSTANCEDACTORS_API FInstancedActorsInstanceHandle InstanceActor(TSubclassOf<AActor> ActorClass, FTransform InstanceTransform, ULevel* Level
-		, const FGameplayTagContainer& InstanceTags, TSubclassOf<AInstancedActorsManager> ManagerClass);
+		, const FGameplayTagContainer& AdditionalInstanceTags, TSubclassOf<AInstancedActorsManager> ManagerClass);
 
 	/**
 	 * Removes all instance data for InstanceHandle.	
@@ -172,6 +174,10 @@ public:
 	INSTANCEDACTORS_API void PopAllDirtyRepresentationInstances(TArray<FInstancedActorsInstanceHandle>& OutInstances);
 
 	INSTANCEDACTORS_API virtual FInstancedActorsVisualizationDesc CreateVisualDescriptionFromActor(const AActor& ExemplarActor) const;
+	/*
+	* Called when an additional/alternate VisualizationDesc is registered. Override to make custom modifications to the visual representation
+	*/
+	INSTANCEDACTORS_API virtual void ModifyVisualDescriptionForActor(const TNotNull<AActor*> ExemplarActor, FInstancedActorsVisualizationDesc& InOutVisualization) const {}
 
 	//~ Begin UTickableWorldSubsystem Overrides
 	INSTANCEDACTORS_API virtual void Tick(float DeltaTime) override;
@@ -277,13 +283,4 @@ protected:
 
 	UPROPERTY(Transient)
 	TObjectPtr<const UScriptStruct> SettingsType;
-};
-
-template<>
-struct TMassExternalSubsystemTraits<UInstancedActorsSubsystem> final
-{
-	enum
-	{
-		GameThreadOnly = true
-	};
 };

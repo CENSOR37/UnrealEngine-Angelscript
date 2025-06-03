@@ -14,6 +14,7 @@
 #include "SceneCullingDefinitions.h"
 #include "HierarchicalSpatialHashGrid.h"
 #include "InstanceDataSceneProxy.h"
+#include "SceneExtensions.h"
 
 class FScenePreUpdateChangeSet;
 class FScenePostUpdateChangeSet;
@@ -35,25 +36,27 @@ struct FCullingVolume
 
 class FSceneCullingBuilder;
 
-class FSceneCulling
+class FSceneCulling : public ISceneExtension
 {
+	DECLARE_SCENE_EXTENSION(RENDERER_API, FSceneCulling);
 public:
-	static constexpr uint32 InvalidCellFlag = 1U << 31;
-	static constexpr uint32 TempCellFlag = 1U << 30;
-
 	friend class FSceneCullingRenderer;
 
 	FSceneCulling(FScene& InScene);
 
-	/** 
+	/**
+	 * This is just an empty shell  mostly which allows the builder to outlive RDG. This allows flushing the scene updates _next_ frame in case no one wanted them.
+	 * Actual update tasks and suchlike use the RDG machinery and are thus not going to outlive the renderer / update, but we can't trigger an upload to GPU on delete.
 	 */
-	class FUpdater
+	class FUpdater : public ISceneExtensionUpdater
 	{
+		DECLARE_SCENE_EXTENSION_UPDATER(FUpdater, FSceneCulling);
 	public:
-		void OnPreSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePreUpdateChangeSet& ScenePreUpdateData);
 
-		void OnPostSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePostUpdateChangeSet& ScenePostUpdateData);
-		void FinalizeAndClear(FRDGBuilder& GraphBuilder, FSceneUniformBuffer& SceneUniformBuffer, bool bPublishStats);
+		FUpdater(FSceneCulling& InSceneCulling) : SceneCulling(InSceneCulling) {}
+
+		virtual void PreSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePreUpdateChangeSet& ChangeSet, FSceneUniformBuffer& SceneUniforms) override;
+		virtual void PostSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePostUpdateChangeSet& ChangeSet) override;
 
 		~FUpdater();
 
@@ -61,18 +64,20 @@ public:
 		friend class FSceneCulling;
 
 		UE::Tasks::FTask PreUpdateTaskHandle;
-		UE::Tasks::FTask PostUpdateTaskHandle;
 
 		FSceneCullingBuilder *Implementation = nullptr;
+		FSceneCulling& SceneCulling;
 
 #if DO_CHECK
 		std::atomic<int32> DebugTaskCounter = 0;
 #endif
 	};
-	/**
-	 * Set up update driver that can collect change sets and initiate async update. The updater (internals) has RDG scope.
-	 */
-	FUpdater &BeginUpdate(FRDGBuilder& GraphBuilder, FSceneUniformBuffer& SceneUniformBuffer, bool bAnySceneUpdatesExpected);
+	// ISceneExtension API
+	static bool ShouldCreateExtension(FScene& Scene);
+	virtual ISceneExtensionUpdater* CreateUpdater();
+	virtual ISceneExtensionRenderer* CreateRenderer(FSceneRendererBase& InSceneRenderer, const FEngineShowFlags& EngineShowFlags);
+
+	// end ISceneExtension
 
 	/**
 	 * Finalize update of hierarchy, should be done as late as possible, also performs update of RDG resources. 
@@ -86,11 +91,12 @@ public:
 
 	void PublishStats();
 
-	void TestConvexVolume(const FConvexVolume& ViewCullVolume, const FVector3d &WorldToVolumeTranslation, TArray<FCellDraw, SceneRenderingAllocator>& OutCellDraws, uint32 ViewGroupId, uint32 MaxNumViews, uint32& OutNumInstanceGroups);
-
-	void TestSphere(const FSphere& Sphere, TArray<FCellDraw, SceneRenderingAllocator>& OutCellDraws, uint32 ViewGroupId, uint32 MaxNumViews, uint32& OutNumInstanceGroups);
-
-	void Test(const FCullingVolume& CullingVolume, TArray<FCellDraw, SceneRenderingAllocator>& OutCellDraws, uint32 ViewGroupId, uint32 MaxNumViews, uint32& OutNumInstanceGroups);
+#if 0
+	// This implementation is not currently used (and the data structures have changed somewhat) but is kept for reference.
+	void TestConvexVolume(const FConvexVolume& ViewCullVolume, const FVector3d &WorldToVolumeTranslation, TArray<FCellDraw, SceneRenderingAllocator>& OutCellDraws, uint32 ViewGroupId, uint32& OutNumInstanceGroups) const;
+#endif
+	template <typename ResultConsumerType>
+	void TestSphere(const FSphere& Sphere, ResultConsumerType& ResultConsumer) const;
 
 	struct alignas(16) FBlockLocAligned
 	{
@@ -152,6 +158,16 @@ public:
 	using FFootprint32 = FSpatialHash::FFootprint32;
 	using FFootprint64 = FSpatialHash::FFootprint64;	
 private:
+
+	bool IsSmallCullingVolume(const FCullingVolume& CullingVolume) const;
+
+	void FinalizeUpdateAndClear(FRDGBuilder& GraphBuilder, FSceneUniformBuffer& SceneUniformBuffer, bool bPublishStats);
+
+	/**
+	 * Set up update driver that can collect change sets and initiate async update. The updater (internals) has RDG scope.
+	 */
+	bool BeginUpdate(FRDGBuilder& GraphBuilder, bool bAnySceneUpdatesExpected);
+
 	void ValidateAllInstanceAllocations();
 
 	void Empty();
@@ -245,7 +261,7 @@ private:
 		enum EState : uint32
 		{
 			Unknown,
-			SinglePrim,
+			SingleCell,
 			Precomputed,
 			UnCullable,
 			Dynamic,
@@ -259,7 +275,7 @@ private:
 		EState State : 3;
 		// The bDynamic flag is used to record whether a primitive has been seen to be updated. This can happen, for example for a stationary primitive, if this happens it is transitioned to Dynamic.
 		bool bDynamic : 1;
-		// For SinglePrim primitives the payload represents the cell index directly, whereas for instance
+		// For SingleCell primitives the payload represents the cell index directly, whereas for cached, it is the offset into the CellIndexCache
 		uint32 Payload :28;
 
 		const FString &ToString() const;
@@ -278,13 +294,13 @@ private:
 	friend class FSceneCullingBuilder;
 	friend class FSceneInstanceCullingQuery;
 
-	FScene& Scene;
 	bool bIsEnabled = false;
-	bool bUseExplictBounds = false;
+	bool bForceFullExplictBoundsBuild = false;
+
 	FSpatialHash SpatialHash;
 
-	// Kept in the class for now, since we only want one active at a time anyway.
-	FUpdater Updater;
+	// Kept in the class for now, since we only want one active at a time.
+	TPimplPtr<FSceneCullingBuilder> ActiveUpdaterImplementation;
 
 	// A cell stores references to a list of chunks, that, in turn, reference units of 64 instances. 
 	// This enables storing compressed chunks directly in the indirection, as well as simplifying allocation and movement of instance data lists.
@@ -295,6 +311,8 @@ private:
 	TArray<FPackedCellHeader> CellHeaders;
 	TBitArray<> CellOccupancyMask;
 	TBitArray<> BlockLevelOccupancyMask;
+	// Bit marking each chunk ID as in use or not, complements the CellChunkIdAllocator.
+	TBitArray<> UsedChunkIdMask;
 
 	TArray<FCellBlockData> CellBlockData;
 	TArray<FPersistentPrimitiveIndex> UnCullablePrimitives;
@@ -320,5 +338,11 @@ private:
 	TPersistentStructuredBuffer<uint32> ItemChunksBuffer;
 	TPersistentStructuredBuffer<uint32> InstanceIdsBuffer;
 	TPersistentStructuredBuffer<FCellBlockData> CellBlockDataBuffer;
-	TPersistentStructuredBuffer<FVector4f> ExplicitCellBoundsBuffer;
+	// explicit chunk bounds, packed and quantized
+	TPersistentStructuredBuffer<FPackedChunkAttributes> ExplicitChunkBoundsBuffer;
+	// parallel to the chunk bounds, stores ID of the cell they belong to.
+	TPersistentStructuredBuffer<uint32> ExplicitChunkCellIdsBuffer;
+	TRefCountPtr<FRDGPooledBuffer> UsedChunkIdMaskBuffer;
+
+	UE::Tasks::FTask PostUpdateTaskHandle;
 };

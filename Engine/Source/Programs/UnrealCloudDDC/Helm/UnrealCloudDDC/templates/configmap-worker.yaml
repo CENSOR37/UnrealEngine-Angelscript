@@ -27,7 +27,8 @@ UnrealCloudDDC:
   ReplicationLogWriterImplementation:  {{ default "Scylla" $config.ReplicationLogWriterImplementation }}
   ContentIdStoreImplementation :  {{ default "Scylla" $config.ContentIdStoreImplementation }}
   BlobIndexImplementation :  {{ default "Scylla" $config.BlobIndexImplementation }}
-
+  BuildStoreImplementation :  {{ default "Scylla" $config.BuildStoreImplementation }}
+  
   # Disable last access tracking in the worker by default 
   # Typically operations in the worker do not bump the last accessed field so this just adds overhead
   # And you would typically not want to extend the lifetime of refs based on them being accessed by scheduled tasks
@@ -82,6 +83,9 @@ FileSystem:
 {{- if $filesystem.TargetThresholdPercentage }}
   TargetThresholdPercentage: {{ $filesystem.TargetThresholdPercentage }}
 {{- end }}
+{{- if $filesystem.PerNamespaceGC }}
+  PerNamespaceGC: {{ $filesystem.PerNamespaceGC }}
+{{- end }}
 {{- end }}
 
 {{- if $config.Scylla }}
@@ -104,14 +108,14 @@ ConsistencyCheck:
 {{ $config.ConsistencyCheck | toYaml | nindent 2 }}
 {{- end }}
 
-{{- if $config.GC }}
-GC: 
-{{ $config.GC | toYaml | nindent 2 }}
-
 {{- if $config.CacheRef }}
 CacheRef:
 {{ $config.CacheRef | toYaml | nindent 2 }}
 {{- end }}
+
+{{- if $config.GC }}
+GC: 
+{{ $config.GC | toYaml | nindent 2 }}
 
 {{- if or ($worker.persistence.enabled) ($worker.persistence.volume) }}
   RunFilesystemCleanup: true
@@ -121,6 +125,11 @@ CacheRef:
 {{- if $config.Snapshot }}
 Snapshot: 
 {{ $config.Snapshot | toYaml | nindent 2 }}
+{{- end }}
+
+{{- if $config.PayloadBuffering }}
+PayloadBuffering: 
+{{ $config.PayloadBuffering | toYaml | nindent 2 }}
 {{- end }}
 
 {{- if and (.Values.global.cloudProvider) (eq .Values.global.cloudProvider "Azure") }}

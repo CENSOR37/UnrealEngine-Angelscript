@@ -14,6 +14,8 @@
 #include "MetasoundParamHelper.h"
 #include "MetasoundTrigger.h"
 
+#define UE_API METASOUNDFRONTEND_API
+
 #define LOCTEXT_NAMESPACE "MetasoundFrontend"
 
 namespace MetasoundArrayHashPrivate
@@ -63,7 +65,7 @@ namespace Metasound
 		METASOUND_PARAM(InputRandomArray, "In Array", "Input array to randomize.")
 		METASOUND_PARAM(InputWeights, "Weights", "Input array of weights to use for random selection. Will repeat if this array is shorter than the input array to select from.")
 		METASOUND_PARAM(InputSeed, "Seed", "Seed to use for the random stream. Set to -1 to use a random seed.")
-		METASOUND_PARAM(InputNoRepeatOrder, "No Repeats", "The number of elements to track to avoid repeating in a row.")
+		METASOUND_PARAM(InputNoRepeatOrder, "No Repeats", "The number of elements to track to avoid repeating in a row. This is clamped to be within half the array size. The output will end up repeating a clear pattern if set close to the array size. Set to -1 to automatically set to half the array size (which is the maximum no-repeats behavior)")
 		METASOUND_PARAM(InputEnableSharedState, "Enable Shared State", "Set to enabled to share state with other Random Get (Array) nodes. Does not apply when previewing in the MetaSound editor; use PIE or game.")
 		METASOUND_PARAM(InputSharedStateBehavior, "Shared State Behavior", "The behavior for how state is shared with other Random Get (Array) nodes. Only applied when Enable Shared State is true.")
 		METASOUND_PARAM(OutputTriggerOnNext, "On Next", "Triggers when the \"Next\" input is triggered.")
@@ -82,27 +84,27 @@ namespace Metasound
 	DECLARE_METASOUND_ENUM(ESharedStateBehaviorType, ESharedStateBehaviorType::SameNodeInComposition, METASOUNDFRONTEND_API,
 		FEnumSharedStateBehaviorType, FEnumSharedStateBehaviorTypeInfo, FEnumSharedStateBehaviorTypeReadRef, FSharedStateBehaviorTypeWriteRef);
 
-	class METASOUNDFRONTEND_API FArrayRandomGet
+	class FArrayRandomGet
 	{
 	public:
 		FArrayRandomGet() = default;
-		FArrayRandomGet(int32 InSeed, int32 InMaxIndex, const TArray<float>& InWeights, int32 InNoRepeatOrder);
+		UE_API FArrayRandomGet(int32 InSeed, int32 InMaxIndex, const TArray<float>& InWeights, int32 InNoRepeatOrder);
 		~FArrayRandomGet() = default;
 
 		UE_DEPRECATED(5.5, "Use UpdateState instead")
-		void Init(int32 InSeed, int32 InMaxIndex, const TArray<float>& InWeights, int32 InNoRepeatOrder);
-		void UpdateState(int32 InSeed, int32 InMaxIndex, const TArray<float>& InWeights, int32 InNoRepeatOrder);
-		void SetSeed(int32 InSeed);
-		void SetNoRepeatOrder(int32 InNoRepeatOrder);
-		void SetRandomWeights(const TArray<float>& InRandomWeights);
-		void ResetSeed();
-		int32 NextValue();
+		UE_API void Init(int32 InSeed, int32 InMaxIndex, const TArray<float>& InWeights, int32 InNoRepeatOrder);
+		UE_API void UpdateState(int32 InSeed, int32 InMaxIndex, const TArray<float>& InWeights, int32 InNoRepeatOrder);
+		UE_API void SetSeed(int32 InSeed);
+		UE_API void SetNoRepeatOrder(int32 InNoRepeatOrder);
+		UE_API void SetRandomWeights(const TArray<float>& InRandomWeights);
+		UE_API void ResetSeed();
+		UE_API int32 NextValue();
 
 		int32 GetNoRepeatOrder() const { return NoRepeatOrder; }
 		int32 GetMaxIndex() const { return MaxIndex; }
 
 	private:
-		float ComputeTotalWeight();
+		UE_API float ComputeTotalWeight();
 
 		// The current index into the array of indicies (wraps between 0 and ShuffleIndices.Num())
 		TArray<int32> PreviousIndices;
@@ -129,27 +131,27 @@ namespace Metasound
 		TArray<float> Weights;
 	};
 
-	class METASOUNDFRONTEND_API FSharedStateRandomGetManager
+	class FSharedStateRandomGetManager
 	{
 	public:
-		static FSharedStateRandomGetManager& Get();
+		static UE_API FSharedStateRandomGetManager& Get();
 
-		void InitSharedState(InitSharedStateArgs& InArgs);
+		UE_API void InitSharedState(InitSharedStateArgs& InArgs);
 		// Initialize or update state for a given shared state id. No lock, so call this function within one if needed
-		void InitOrUpdate(InitSharedStateArgs& InStateArgs);
+		UE_API void InitOrUpdate(InitSharedStateArgs& InStateArgs);
 
 		// Get the next array index 
 		// Init or update state with the given args, then return next value (within a single lock operation)
-		int32 NextValue(const FGuid& InSharedStateId, InitSharedStateArgs& InStateArgs);
-		int32 NextValue(const FGuid& InSharedStateId);
+		UE_API int32 NextValue(const FGuid& InSharedStateId, InitSharedStateArgs& InStateArgs);
+		UE_API int32 NextValue(const FGuid& InSharedStateId);
 
-		void SetSeed(const FGuid& InSharedStateId, int32 InSeed);
-		void SetNoRepeatOrder(const FGuid& InSharedStateId, int32 InNoRepeatOrder);
-		void SetRandomWeights(const FGuid& InSharedStateId, const TArray<float>& InRandomWeights);
+		UE_API void SetSeed(const FGuid& InSharedStateId, int32 InSeed);
+		UE_API void SetNoRepeatOrder(const FGuid& InSharedStateId, int32 InNoRepeatOrder);
+		UE_API void SetRandomWeights(const FGuid& InSharedStateId, const TArray<float>& InRandomWeights);
 
 		// Init or update state with the given args, then reset seed (within a single lock operation)
-		void ResetSeed(const FGuid& InSharedStateId, InitSharedStateArgs& InStateArgs);
-		void ResetSeed(const FGuid& InSharedStateId);
+		UE_API void ResetSeed(const FGuid& InSharedStateId, InitSharedStateArgs& InStateArgs);
+		UE_API void ResetSeed(const FGuid& InSharedStateId);
 
 
 	private:
@@ -559,15 +561,8 @@ namespace Metasound
 	};
 
 	template<typename ArrayType>
-	class TArrayRandomGetNode : public FNodeFacade
-	{
-	public:
-		TArrayRandomGetNode(const FNodeInitData& InInitData)
-			: FNodeFacade(InInitData.InstanceName, InInitData.InstanceID, TFacadeOperatorClass<TArrayRandomGetOperator<ArrayType>>())
-		{
-		}
-
-		virtual ~TArrayRandomGetNode() = default;
-	};
+	using TArrayRandomGetNode = TNodeFacade<TArrayRandomGetOperator<ArrayType>>;
 }
 #undef LOCTEXT_NAMESPACE
+
+#undef UE_API

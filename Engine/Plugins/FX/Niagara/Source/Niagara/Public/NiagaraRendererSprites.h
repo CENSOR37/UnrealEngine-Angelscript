@@ -10,6 +10,7 @@ NiagaraRendererSprites.h: Renderer for rendering Niagara particles as sprites.
 #include "NiagaraRenderer.h"
 #include "NiagaraSpriteRendererProperties.h"
 #include "NiagaraSpriteVertexFactory.h"
+#include "SceneManagement.h"
 
 struct FNiagaraDynamicDataSprites;
 
@@ -109,6 +110,9 @@ private:
 	uint32 bEnableDistanceCulling : 1;
 	uint32 bAccurateMotionVectors : 1;
 	uint32 bCastShadows : 1;
+#if WITH_EDITORONLY_DATA
+	uint32 bIncludeInHitProxy : 1 = true;
+#endif
 	uint32 bSetAnyBoundVars : 1;
 	uint32 bVisTagInParamStore : 1;
 

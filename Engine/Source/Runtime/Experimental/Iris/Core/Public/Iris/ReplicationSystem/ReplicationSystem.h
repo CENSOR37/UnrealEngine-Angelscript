@@ -16,6 +16,7 @@
 #include "ReplicationSystem.generated.h"
 
 class UDataStreamManager;
+class UDataStream;
 class UFunction;
 class UNetBlobHandler;
 class UNetDriver;
@@ -32,6 +33,7 @@ namespace UE::Net
 	class FNetCullDistanceOverrides;
 	class FNetObjectAttachment;	
 	class FNetObjectReference;
+	class FReplicationSystemDelegates;
 	class FReplicationSystemFactory;
 	class FNetTokenStore;
 	class FStringTokenStore;
@@ -144,27 +146,23 @@ public:
 	/** @return Is this system configured to replicate object properties. */
 	bool AllowObjectReplication() { return bAllowObjectReplication; }
 
-	struct FSendUpdateParams
-	{
-		// Type of SendPass we want to do @see EReplicationSystemSendPass
-		UE::Net::EReplicationSystemSendPass SendPass = UE::Net::EReplicationSystemSendPass::TickFlush;
-
-		// DeltaTime, only relevant for EReplicationSystemSendPass::TickFlush
-		float DeltaSeconds = 0.f;		
-	};
+	/**
+	 * Update all internal systems, such as filtering, dirty tracking, prioritization, etc.
+	 * Also copies all replicated data into the internal Iris protocols so they are ready to be sent to clients
+	 */
+	IRISCORE_API void NetUpdate(float DeltaSeconds);
 
 	/**
-	 * PreSendUpdate performs all the necessary work, such as filtering and prioritization of objects,
-	 * so that each connection will be properly updated with all the information needed in order to replicate.
-	 * @param Params, Parameters for the update pass, to @see FSendUpateParams 
+	 * Tick replication system after parsing all received data.
+	 * Used to check if immediate RPCs need to be sent before the rest of the engine is ticked
 	 */
-	IRISCORE_API void PreSendUpdate(const FSendUpdateParams& Params);	
+	IRISCORE_API void TickPostReceive();
 
-	/**
-	 * PreSendUpdate performs all the necessary work, such as filtering and prioritization of objects,
-	 * so that each connection will be properly updated with all the information needed in order to replicate.
-	 */
-	IRISCORE_API void PreSendUpdate(float DeltaSeconds);
+	/** Callback triggered before connections start processing their received data */
+	IRISCORE_API void PreReceiveUpdate();
+
+	/** Callback triggered after the connections processed all received data */
+	IRISCORE_API void PostReceiveUpdate();
 
 	/**
 	 * SendUpdate is currently more of a placeholder for a future where the ReplicationSystem itself is responsible for
@@ -273,6 +271,35 @@ public:
 	 * @see UNetObjectPrioritizerDefinitions
 	 */
 	IRISCORE_API UNetObjectPrioritizer* GetPrioritizer(const FName PrioritizerName) const;
+
+	/**
+	 * Get DataStream with the provided Name
+	 * @param Name The name of the DataStream. Names of valid DataStream are configured in UDataStreamDefinitions.
+	 * @return A pointer to the DataStream if it exists
+	 * @see UDataStreamDefinitions
+	 */
+	IRISCORE_API UDataStream* GetDataStream(uint32 ConnectionId, FName Name);
+
+	/** Const version of GetDataStream */
+	IRISCORE_API const UDataStream* GetDataStream(uint32 ConnectionId, FName Name) const;
+
+	/** Returns true if there exists a DataStreamDefinition for the provided Name */
+	IRISCORE_API bool IsKnownDataStreamDefinition(FName Name) const;
+
+	/**
+	 * Request DataStream to be created/opened for the given ConnectionId. NOTE: This only applies to DataStreams that are flagged with bDynamicCreate in the DataStreamDefinition
+	 * @param Name The name of the DataStream. Names of valid DataStream are configured in UDataStreamDefinitions.
+	 * @return A pointer to the DataStream if successfully opened or already existed.
+	 * @see UDataStreamDefinitions
+	 */
+	IRISCORE_API UDataStream* OpenDataStream(uint32 ConnectionId, FName Name);
+
+	/**
+	 * Initiate close of DataStream for the given ConnectionId. NOTE: This only applies to DataStreams that are flagged with bDynamicCreate in the DataStreamDefinition
+	 * @param Name The name of the DataStream. Names of valid DataStream are configured in UDataStreamDefinitions.
+	 * @see UDataStreamDefinitions
+	 */
+	IRISCORE_API void CloseDataStream(uint32 ConnectionId, FName Name);
 	
 	// NetBlob 
 
@@ -281,7 +308,7 @@ public:
 	 * for the lifetime of the ReplicationSystem. The handler class must have been configured in UNetBlobHandlerDefinitions in order
 	 * for the call to succeed. Only one instance per class is allowed to be registered.
 	 * @param Handler The UNetBlobHandler to register.
-	 * @return Whether the handler was succesfully registered or not.
+	 * @return Whether the handler was successfully registered or not.
 	 */
 	IRISCORE_API bool RegisterNetBlobHandler(UNetBlobHandler* Handler);
 
@@ -638,13 +665,6 @@ public:
 	IRISCORE_API void MarkDirty(FNetRefHandle Handle);
 
 	/**
-	 * Retrieve the NetCullDistanceOverrides instance which holds cull distances for objects that have explicitly overriden it.
-	 * @return The NetCullDistanceOverrides instance.
-	 * @see UE::Net::FNetCullDistanceOverrides
-	 */
-	IRISCORE_API const UE::Net::FNetCullDistanceOverrides& GetNetCullDistanceOverrides() const;
-
-	/**
 	 * Retrieve the WorldLocations instance which holds world locations for all objects that support it. 
 	 * @return The WorldLocations instance.
 	 * @see UE::Net::FWorldLocations
@@ -652,7 +672,7 @@ public:
 	IRISCORE_API const UE::Net::FWorldLocations& GetWorldLocations() const;
 
 	/* Init data streams for a connection. For internal use by UDataStreamChannel. */
-	IRISCORE_API void InitDataStreams(uint32 ConnectionId, UDataStreamManager* DataStreamManager);
+	IRISCORE_API void InitDataStreamManager(uint32 ConnectionId, UDataStreamManager* DataStreamManager);
 
 	/**
 	 * Associate data with a connection. Only a single piece of user data is supported per connection.
@@ -673,14 +693,14 @@ public:
 
 	int32 GetPIEInstanceID() const { return PIEInstanceID; }
 
-	/** Set the squared cull distance for an object. This can be used by prioritizers and filters like UNetObjectGridFilter for example. For Actors this will override, not overwrite, the NetCullDistanceSquared property. */
-	IRISCORE_API void SetCullDistanceSqrOverride(FNetRefHandle Handle, float DistSqr);
+	/** Set the cull distance for an object temporarily instead of the default cull distance value associated with the object (ex: @see AActor::NetCullDistanceSquared) */
+	IRISCORE_API void SetCullDistanceOverride(FNetRefHandle Handle, float Dist);
 
-	/** Clears any previously set squared cull distance for an object. For Actors this will cause affected code to respect the NetCullDistanceSquared property. */
-	IRISCORE_API void ClearCullDistanceSqrOverride(FNetRefHandle Handle);
+	/** Clears any previously set cull distance override for an object. This will cause the objects to revert to their internal cull distance property. */
+	IRISCORE_API void ClearCullDistanceOverride(FNetRefHandle Handle);
 
-	/** Returns the previously set squared cull distance for an object, or DefaultValue if it wasn't or the Handle isn't valid. */
-	IRISCORE_API float GetCullDistanceSqrOverride(FNetRefHandle Handle, float DefaultValue = -1.0f) const;
+	/** Returns the current cull distance for an object or DefaultValue if it doesn't have a cull distance or is not a replicated object. */
+	IRISCORE_API float GetCullDistance(FNetRefHandle Handle, float DefaultValue = -1.0f) const;
 
 	/** Returns elapsed time in seconds since ReplicatonSystem was created */
 	double GetElapsedTime() const { return ElapsedTime; }
@@ -691,8 +711,16 @@ public:
 	/** Called when a connection reports a critical error with a netrefhandle object */
 	IRISCORE_API void ReportErrorWithNetRefHandle(UE::Net::ENetRefHandleError ErrorType, uint64 NetRefHandleId, uint32 ConnectionId);
 
+	/** Called when a connection reports a critical error with a netrefhandle object and extra handles */
+	IRISCORE_API void ReportErrorWithNetRefHandle(UE::Net::ENetRefHandleError ErrorType, uint64 NetRefHandleId, uint32 ConnectionId, const TArray<uint64>& ExtraNetRefHandles);
+
 	/** Collect relevant metrics that could be sent to analytics */
 	IRISCORE_API void CollectNetMetrics(UE::Net::FNetMetrics& OutNetMetrics) const;
+
+	/** Reset cached accumulated metrics */
+	IRISCORE_API void ResetNetMetrics();
+
+	IRISCORE_API UE::Net::FReplicationSystemDelegates& GetDelegates();
 
 public:
 	// For internal use and not exported.

@@ -78,60 +78,39 @@ void FOpenGLRenderQuery::Unlink()
 	Prev = nullptr;
 }
 
-void FOpenGLRenderQuery::CheckContext()
-{
-	check(Resource);
-	if (bSharedContext)
-	{
-		check(FOpenGLDynamicRHI::GetCurrentContext() == CONTEXT_Shared);
-	}
-	else
-	{
-		check(FOpenGLDynamicRHI::GetCurrentContext() == CONTEXT_Rendering);
-	}
-}
-
 void FOpenGLRenderQuery::AcquireGlQuery()
 {
+	VERIFY_GL_SCOPE();
+
 	if (Resource != 0)
 	{
 		// Already acquired
 		return;
 	}
 
-	EOpenGLCurrentContext Context = FOpenGLDynamicRHI::GetCurrentContext();
-	if (Context == CONTEXT_Shared)
+	while (ActiveQueries.First && ActiveQueries.Count >= GRHIMaximumInFlightQueries)
 	{
-		// Don't do any pooling on the shared context.
-		bSharedContext = true;
-		FOpenGL::GenQueries(1, &Resource);
+		// We can't start another query until more become available, due to the query count limit.
+		// Block for results on the oldest in-flight queries.
+		ActiveQueries.First->CacheResult(true);
+	}
+
+	ActiveQueries.Count++;
+
+	if (PooledQueries[Type].Num())
+	{
+		Resource = PooledQueries[Type].Pop();
 	}
 	else
 	{
-		check(Context == CONTEXT_Rendering);
-
-		while (ActiveQueries.First && ActiveQueries.Count >= GRHIMaximumInFlightQueries)
-		{
-			// We can't start another query until more become available, due to the query count limit.
-			// Block for results on the oldest in-flight queries.
-			ActiveQueries.First->CacheResult(true);
-		}
-
-		ActiveQueries.Count++;
-
-		if (PooledQueries[Type].Num())
-		{
-			Resource = PooledQueries[Type].Pop();
-		}
-		else
-		{
-			FOpenGL::GenQueries(1, &Resource);
-		}
+		FOpenGL::GenQueries(1, &Resource);
 	}
 }
 
 void FOpenGLRenderQuery::ReleaseGlQuery()
 {
+	VERIFY_GL_SCOPE();
+
 	if (Resource == 0)
 	{
 		// Already released
@@ -139,22 +118,11 @@ void FOpenGLRenderQuery::ReleaseGlQuery()
 		return;
 	}
 
-	CheckContext();
+	check(ActiveQueries.Count > 0);
+	ActiveQueries.Count--;
 
-	if (bSharedContext)
-	{
-		// Don't do any pooling on the shared context.
-		FOpenGL::DeleteQueries(1, &Resource);
-		bSharedContext = false;
-	}
-	else
-	{
-		check(ActiveQueries.Count > 0);
-		ActiveQueries.Count--;
+	PooledQueries[Type].Add(Resource);
 
-		PooledQueries[Type].Add(Resource);
-	}
-	
 	Resource = 0;
 
 	Unlink();
@@ -164,15 +132,14 @@ void FOpenGLRenderQuery::Begin()
 {
 	VERIFY_GL_SCOPE();
 
-	check(Resource == 0);
+	check(!IsLinked());
 	AcquireGlQuery();
 
-	CheckContext();
+	check(Resource);
 
 	switch(Type)
 	{
 	default:
-	case EType::Timestamp:
 		checkNoEntry();
 		break;
 
@@ -185,18 +152,20 @@ void FOpenGLRenderQuery::Begin()
 		);
 		break;
 
+#if RHI_NEW_GPU_PROFILER == 0
 	case EType::Disjoint:
 		FOpenGL::BeginQuery(UGL_TIME_ELAPSED, Resource);
 		break;
+#endif
 	};
 }
 
-void FOpenGLRenderQuery::End()
+void FOpenGLRenderQuery::End(uint64* InTarget)
 {
 	VERIFY_GL_SCOPE();
 	AcquireGlQuery();
 	
-	CheckContext();
+	check(Resource);
 
 	switch (Type)
 	{
@@ -212,26 +181,41 @@ void FOpenGLRenderQuery::End()
 		FOpenGL::QueryTimestampCounter(Resource);
 		break;
 
+#if RHI_NEW_GPU_PROFILER
+	case EType::Profiler:
+		FOpenGL::QueryTimestampCounter(Resource);
+		break;
+#else
 	case EType::Disjoint:
 		FOpenGL::EndQuery(UGL_TIME_ELAPSED);
 		break;
+#endif
 	}
 
 	BOPCounter++;
 
+	Target = InTarget;
+
 	Link();
+}
+
+bool FOpenGLRenderQuery::IsCached()
+{
+	return BOPCounter == LastCachedBOPCounter.load(std::memory_order_relaxed);
 }
 
 bool FOpenGLRenderQuery::CacheResult(bool bWait)
 {
-	if (BOPCounter == LastCachedBOPCounter.load(std::memory_order_relaxed))
+	VERIFY_GL_SCOPE();
+
+	if (IsCached())
 	{
 		// Value has been cached and no newer query operation has started.
 		check(!IsLinked());
 		return true;
 	}
 
-	CheckContext();
+	check(Resource);
 
 	if (!bWait)
 	{
@@ -271,6 +255,39 @@ bool FOpenGLRenderQuery::CacheResult(bool bWait)
 		}
 		break;
 
+#if RHI_NEW_GPU_PROFILER
+	case EType::Profiler:
+		{
+			FOpenGLDynamicRHI& RHI = FOpenGLDynamicRHI::Get();
+
+			// TimerQueryDisjoint is a one-shot state in the driver, it is not pipelined.
+			// If it returns true, all timers we've submitted after this timer but haven't
+			// yet resolved should be discarded for having invalid data.
+			if (FOpenGL::TimerQueryDisjoint())
+			{
+				for (FOpenGLRenderQuery* Other = this; Other; Other = Other->Next)
+				{
+					if (Other->Type == EType::Profiler)
+					{
+						Other->SetResult(RHI.Profiler.ResolveQuery(0, Other->Target, true));
+
+						// Return the query to the pool
+						RHI.Profiler.QueryPool.Push(Other);
+					}
+				}
+			}
+			else
+			{
+				GLuint64 Value;
+				FOpenGL::GetQueryObject(Resource, FOpenGL::QM_Result, &Value);
+				SetResult(RHI.Profiler.ResolveQuery(Value, Target, false));
+
+				// Return the query to the pool
+				RHI.Profiler.QueryPool.Push(this);
+			}
+		}
+		break;
+#else
 	case EType::Disjoint:
 		{
 			// TimerQueryDisjoint is a one-shot state in the driver, it is not pipelined.
@@ -296,6 +313,7 @@ bool FOpenGLRenderQuery::CacheResult(bool bWait)
 			}
 		}
 		break;
+#endif
 	}
 
 	return true;
@@ -303,6 +321,12 @@ bool FOpenGLRenderQuery::CacheResult(bool bWait)
 
 void FOpenGLRenderQuery::SetResult(uint64 Value)
 {
+	if (Target)
+	{
+		*Target = Value;
+		Target = nullptr;
+	}
+
 	Result = Value;
 	ReleaseGlQuery();
 
@@ -335,45 +359,57 @@ bool FOpenGLRenderQuery_RHI::GetResult(bool bWait, uint64& OutResult)
 	// The query has not yet completed, and we want to wait for results.
 	// Append an RHI thread command that will force a readback of the GL query, then flush the RHI thread.
 	//	
-	RHICmdList.EnqueueLambda([Counter = TOPCounter, this](FRHICommandListImmediate&)
+	RHICmdList.EnqueueLambda([this](FRHICommandListImmediate&)
 	{
-		if (BOPCounter != Counter)
-		{
-			// Query result is not ready yet. Fetch it...
-			CacheResult(true);
-		}
+		// Fetch the query result if it hasn't arrived yet...
+		CacheResult(true);
 	});
 
 	// Wait for the above lambda to execute
 	RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThread);
 
-	checkf(TOPCounter == BOPCounter, TEXT("Attempting to get data from an RHI render query which was never issued."));
+	checkf(TOPCounter == LastCachedBOPCounter, TEXT("Attempting to get data from an RHI render query which was never issued."));
 	check(!IsLinked());
 
 	OutResult = FOpenGLRenderQuery::GetResult();
 	return true;
 }
 
-void OpenGL_PollAllFences();
-
-void FOpenGLRenderQuery::PollQueryResults()
+bool FOpenGLRenderQuery::PollQueryResults(FOpenGLRenderQuery* TargetQuery)
 {
+	if (!PlatformOpenGLThreadHasRenderingContext())
+	{
+		// Don't poll queries if this thread doesn't own the GL context.
+		return false;
+	}
+
+	if (TargetQuery && TargetQuery->IsCached())
+	{
+		return true;
+	}
+
 	if (ActiveQueries.First)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(PollQueryResults);
 
 		do
 		{
-			if (!ActiveQueries.First->CacheResult(/*bWait = */ false))
-				break;
+			FOpenGLRenderQuery* Current = ActiveQueries.First;
+			if (!Current->CacheResult(/*bWait = */ false))
+			{
+				// Not complete yet
+				return false;
+			}
+
+			if (Current == TargetQuery)
+			{
+				return true;
+			}
 		}
 		while (ActiveQueries.First);
 	}
-	EOpenGLCurrentContext Context = FOpenGLDynamicRHI::GetCurrentContext();
-	if (Context == CONTEXT_Rendering)
-	{
- 		OpenGL_PollAllFences();
-	}
+
+	return TargetQuery == nullptr;
 }
 
 void FOpenGLRenderQuery::Cleanup()
@@ -766,134 +802,122 @@ bool FOpenGLDisjointTimeStampQuery::GetResult(uint64* OutResult)
 
 #endif // (RHI_NEW_GPU_PROFILER == 0)
 
-// Fence implementation
-struct FOpenGLGPUFenceProxy
-{
-	FOpenGLGPUFenceProxy()
-		: Fence(0)
-		, bIsSignaled(false)
-	{
-	}
-
-	~FOpenGLGPUFenceProxy()
-	{
-		AllOpenGLGPUFences.RemoveSwap(this);
-
-		if (Fence != 0)
-		{
-			FOpenGL::DeleteSync(Fence);
-		}
-	}
-
-	void Write()
-	{
-		if (Fence != 0)
-		{
-			FOpenGL::DeleteSync(Fence);
-		}
-		else
-		{
-			AllOpenGLGPUFences.Add(this);
-		}
-
-		Fence = FOpenGL::FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-		bIsSignaled = false;
-	}
-	
-	void Poll()
-	{
-		if (Fence != 0 && !bIsSignaled)
-		{
-			FOpenGLBase::EFenceResult Result = (FOpenGL::ClientWaitSync(Fence, 0, 0));
-			bIsSignaled = (Result == FOpenGLBase::FR_AlreadySignaled || Result == FOpenGLBase::FR_ConditionSatisfied);
-		}
-	}
-
-	UGLsync Fence;
-	bool bIsSignaled;
-
-	//
-	static TArray<FOpenGLGPUFenceProxy*> AllOpenGLGPUFences;
-	
-	static void PollAllFences()
-	{
-		QUICK_SCOPE_CYCLE_COUNTER(STAT_FOpenGLGPUFence_PollAllFences);
-
-		for (int32 FenceIdx = 0; FenceIdx < AllOpenGLGPUFences.Num(); ++FenceIdx)
-		{
-			AllOpenGLGPUFences[FenceIdx]->Poll();
-		}
-	}
-};
-
-TArray<FOpenGLGPUFenceProxy*> FOpenGLGPUFenceProxy::AllOpenGLGPUFences;
-
-void OpenGL_PollAllFences()
-{
-	VERIFY_GL_SCOPE();
-	FOpenGLGPUFenceProxy::PollAllFences();
-}
-
-FGPUFenceRHIRef FOpenGLDynamicRHI::RHICreateGPUFence(const FName &Name)
-{
-	return new FOpenGLGPUFence(Name);
-}
+TQueue<FOpenGLGPUFence::FGLSync, EQueueMode::SingleThreaded> FOpenGLGPUFence::ActiveSyncs;
 
 FOpenGLGPUFence::FOpenGLGPUFence(FName InName)
 	: FRHIGPUFence(InName)
 {
-	Proxy = new FOpenGLGPUFenceProxy();
-}
-
-FOpenGLGPUFence::~FOpenGLGPUFence()
-{
-	VERIFY_GL_SCOPE();
-	delete Proxy;
 }
 
 void FOpenGLGPUFence::Clear()
 {
-	FRHICommandListImmediate& RHICmdList = FRHICommandListImmediate::Get();
-	RHICmdList.EnqueueLambda([Proxy = Proxy](FRHICommandListImmediate&)
-	{
-		VERIFY_GL_SCOPE();
-		delete Proxy;
-	});
-
-	Proxy = new FOpenGLGPUFenceProxy();
+	Event = nullptr;
 }
 
 bool FOpenGLGPUFence::Poll() const
 {
-	if (Proxy->bIsSignaled)
-	{
-		return true;
-	}
-
-	if (!(IsInRenderingThread() || IsInRHIThread()))
-	{
-		ENQUEUE_RENDER_COMMAND(FOpenGLGPUFence_Poll)(
-		[this](FRHICommandListImmediate& RHICmdList)
-		{
-			Poll();
-		});
-	}
-	else
-	{
-		FRHICommandListImmediate& RHICmdList = FRHICommandListImmediate::Get();
-		RHICmdList.EnqueueLambda([Proxy = Proxy](FRHICommandListImmediate&)
-		{
-			VERIFY_GL_SCOPE();
-			check(Proxy != nullptr);
-			Proxy->Poll();
-		});
-	}
-
-	return Proxy->bIsSignaled;
+	return Event && Event->IsComplete();
 }
 
-void FOpenGLGPUFence::WriteInternal()
+void FOpenGLGPUFence::Wait(FRHICommandListImmediate& RHICmdList, FRHIGPUMask GPUMask) const
 {
+	if (Event && !Event->IsComplete())
+	{
+		//
+		// The fence might get signalled by an earlier RHI command polling them, but we can't be sure that will happen.
+		// The GPU might finish work after the RHI thread has gone idle, and then we'll never see the fence complete.
+		//
+		// Enqueue a command here that will block and wait for the fence if it still hasn't signalled by the time
+		// the RHI thread is done with all prior commands.
+		//
+		RHICmdList.EnqueueLambda([Event = Event](FRHICommandListImmediate&)
+		{
+			if (!Event->IsComplete())
+			{
+				PollFencesUntil(Event);
+			}
+		});
+		RHICmdList.ImmediateFlush(EImmediateFlushType::DispatchToRHIThread);
+
+		Event->Wait();
+	}
+}
+
+void FOpenGLGPUFence::PollFencesUntil(FGraphEvent* Target)
+{
+	if (!PlatformOpenGLThreadHasRenderingContext() && !Target)
+	{
+		// Don't poll fences if this thread doesn't own the GL context.
+		return;
+	}
+
 	VERIFY_GL_SCOPE();
-	Proxy->Write();
+
+	while (FGLSync* Sync = ActiveSyncs.Peek())
+	{
+		bool const bTarget = Sync->Event == Target;
+
+		// Wait forever if this fence is the one we're looking for specifically, otherwise just poll.
+		uint64 const Timeout = bTarget ? 0xffffffff'ffffffff : 0;
+
+		switch (FOpenGL::ClientWaitSync(Sync->GLSync, 0, Timeout))
+		{
+		case FOpenGL::FR_AlreadySignaled:
+		case FOpenGL::FR_ConditionSatisfied:
+			break; // Fence completed
+
+		case FOpenGL::FR_TimeoutExpired:
+			return; // Fence is not done
+
+		default:
+			checkNoEntry();
+			[[fallthrough]];
+		case FOpenGL::FR_WaitFailed:
+			// Some error state
+			UE_LOG(LogOpenGL, Fatal, TEXT("Waiting on FGLSync fence 0x%p failed."), Sync);
+			return;
+		}
+
+		// The fence has completed. Signal the graph event and remove the node.
+		Sync->Event->DispatchSubsequents();
+		FOpenGL::DeleteSync(Sync->GLSync);
+
+		ActiveSyncs.Pop();
+
+		if (bTarget)
+		{
+			// We found the fence we wanted. Stop polling.
+			return;
+		}
+	}
+
+	checkf(!Target, TEXT("Attempt to poll for a specific fence, but it was not found in the queue."));
+}
+
+void FOpenGLGPUFence::WriteGPUFence_TopOfPipe(FRHICommandListBase& RHICmdList)
+{
+	Event = FGraphEvent::CreateGraphEvent();
+
+	RHICmdList.EnqueueLambda([Event = Event](FRHICommandListBase&) mutable
+	{
+		VERIFY_GL_SCOPE();
+
+		UGLsync Fence = FOpenGL::FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+		ActiveSyncs.Enqueue(FGLSync(MoveTemp(Event), Fence));
+	});
+}
+
+void FOpenGLDynamicRHI::RHIWriteGPUFence_TopOfPipe(FRHICommandListBase& RHICmdList, FRHIGPUFence* FenceRHI)
+{
+	ResourceCast(FenceRHI)->WriteGPUFence_TopOfPipe(RHICmdList);
+}
+
+void FOpenGLDynamicRHI::RHIWriteGPUFence(FRHIGPUFence* FenceRHI)
+{
+	checkNoEntry(); // Should never be called
+}
+
+FGPUFenceRHIRef FOpenGLDynamicRHI::RHICreateGPUFence(const FName& Name)
+{
+	return new FOpenGLGPUFence(Name);
 }

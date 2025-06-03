@@ -2,6 +2,7 @@
 
 #include "Traits/SequencePlayer.h"
 
+#include "Animation/AnimSequenceBase.h"
 #include "AnimationRuntime.h"
 #include "TraitCore/ExecutionContext.h"
 #include "EvaluationVM/Tasks/PushAnimSequenceKeyframe.h"
@@ -13,9 +14,12 @@ namespace UE::AnimNext
 	// Trait implementation boilerplate
 	#define TRAIT_INTERFACE_ENUMERATOR(GeneratorMacro) \
 		GeneratorMacro(IEvaluate) \
+		GeneratorMacro(IAttributeProvider) \
 		GeneratorMacro(ITimeline) \
+		GeneratorMacro(ITimelinePlayer) \
 		GeneratorMacro(IUpdate) \
 		GeneratorMacro(IGarbageCollection) \
+		GeneratorMacro(INotifySource) \
 
 	GENERATE_ANIM_TRAIT_IMPLEMENTATION(FSequencePlayerTrait, TRAIT_INTERFACE_ENUMERATOR, NULL_ANIM_TRAIT_INTERFACE_ENUMERATOR, NULL_ANIM_TRAIT_EVENT_ENUMERATOR)
 	#undef TRAIT_INTERFACE_ENUMERATOR
@@ -41,85 +45,102 @@ namespace UE::AnimNext
 		const FInstanceData* InstanceData = Binding.GetInstanceData<FInstanceData>();
 		const bool bInterpolate = true;
 
-		FAnimNextAnimSequenceKeyframeTask Task = FAnimNextAnimSequenceKeyframeTask::MakeFromSampleTime(InstanceData->AnimSequence, InstanceData->InternalTimeAccumulator, bInterpolate);
+		FAnimNextAnimSequenceKeyframeTask Task;
+		Task.AnimSequence = InstanceData->AnimSequence;
+		Task.SampleTime = InstanceData->InternalTimeAccumulator;
+		Task.bInterpolate = bInterpolate;
+		Task.DeltaTimeRecord = InstanceData->DeltaTimeRecord;
+		Task.bLooping = SharedData->GetbLoop(Binding);
 		Task.bExtractTrajectory = true;	/*Output.AnimInstanceProxy->ShouldExtractRootMotion()*/
 
 		Context.AppendTask(Task);
 	}
 
-	float FSequencePlayerTrait::GetPlayRate(FExecutionContext& Context, const TTraitBinding<ITimeline>& Binding) const
+	FOnExtractRootMotionAttribute FSequencePlayerTrait::GetOnExtractRootMotionAttribute(FExecutionContext& Context, const TTraitBinding<IAttributeProvider>& Binding) const
 	{
-		const FSharedData* SharedData = Binding.GetSharedData<FSharedData>();
-		return SharedData->GetPlayRate(Binding);
+		const FInstanceData* InstanceData = Binding.GetInstanceData<FInstanceData>();
+
+		if (InstanceData->AnimSequence)
+		{
+			auto ExtractRootMotionAttribute = [AnimSequence = InstanceData->AnimSequence](float StartTime, float DeltaTime, bool bAllowLooping)
+			{
+				// We do not check for lifetimes, assume the sequence is alive during pose list exectuion.
+				check(AnimSequence->IsValidLowLevel());
+				return AnimSequence->ExtractRootMotion(FAnimExtractContext(static_cast<double>(StartTime), true, FDeltaTimeRecord(DeltaTime), bAllowLooping && AnimSequence->bLoop));
+			};
+
+			return FOnExtractRootMotionAttribute::CreateLambda(ExtractRootMotionAttribute);
+		}
+
+		return FOnExtractRootMotionAttribute();
 	}
 
-	FTimelineProgress FSequencePlayerTrait::GetProgress(FExecutionContext& Context, const TTraitBinding<ITimeline>& Binding) const
+	void FSequencePlayerTrait::GetSyncMarkers(const FExecutionContext& Context, const TTraitBinding<ITimeline>& Binding, FTimelineSyncMarkerArray& OutSyncMarkers) const
 	{
 		const FInstanceData* InstanceData = Binding.GetInstanceData<FInstanceData>();
 		if (const UAnimSequence* AnimSeq = InstanceData->AnimSequence.Get())
 		{
-			return FTimelineProgress(InstanceData->InternalTimeAccumulator, AnimSeq->GetPlayLength());
-		}
+			OutSyncMarkers.Reserve(AnimSeq->AuthoredSyncMarkers.Num());
 
-		return FTimelineProgress();
+			for (const FAnimSyncMarker& SyncMarker : AnimSeq->AuthoredSyncMarkers)
+			{
+				OutSyncMarkers.Add(FTimelineSyncMarker(SyncMarker.MarkerName, SyncMarker.Time));
+			}
+		}
 	}
 
-	FTimelineProgress FSequencePlayerTrait::SimulateAdvanceBy(FExecutionContext& Context, const TTraitBinding<ITimeline>& Binding, float DeltaTime) const
+	FTimelineState FSequencePlayerTrait::GetState(const FExecutionContext& Context, const TTraitBinding<ITimeline>& Binding) const
 	{
 		const FInstanceData* InstanceData = Binding.GetInstanceData<FInstanceData>();
-
-		if (UAnimSequence* AnimSeq = InstanceData->AnimSequence.Get())
+		if (const UAnimSequence* AnimSeq = InstanceData->AnimSequence.Get())
 		{
 			const FSharedData* SharedData = Binding.GetSharedData<FSharedData>();
 
-			TTraitBinding<ITimeline> TimelineTrait;
-			Binding.GetStackInterface(TimelineTrait);
-
-			const float PlayRate = TimelineTrait.GetPlayRate(Context);
-			const bool bIsLooping = SharedData->GetbLoop(Binding);
-			const float SequenceLength = AnimSeq->GetPlayLength();
-
-			float Position = InstanceData->InternalTimeAccumulator;
-			FAnimationRuntime::AdvanceTime(bIsLooping, DeltaTime * PlayRate, Position, SequenceLength);
-
-			return FTimelineProgress(Position, SequenceLength);
+			return FTimelineState(
+				InstanceData->InternalTimeAccumulator,
+				AnimSeq->GetPlayLength(),
+				SharedData->GetPlayRate(Binding),
+				SharedData->GetbLoop(Binding)).WithDebugName(AnimSeq->GetFName());
 		}
 
-		return FTimelineProgress();
+		return FTimelineState();
 	}
 
-	FTimelineProgress FSequencePlayerTrait::AdvanceBy(FExecutionContext& Context, const TTraitBinding<ITimeline>& Binding, float DeltaTime) const
+	FTimelineDelta FSequencePlayerTrait::GetDelta(const FExecutionContext& Context, const TTraitBinding<ITimeline>& Binding) const
+	{
+		const FInstanceData* InstanceData = Binding.GetInstanceData<FInstanceData>();
+		if (const UAnimSequence* AnimSeq = InstanceData->AnimSequence.Get())
+		{
+			return FTimelineDelta(
+				InstanceData->DeltaTimeRecord.Delta,
+				InstanceData->LastAdvanceType);
+		}
+
+		return FTimelineDelta();
+	}
+
+	void FSequencePlayerTrait::AdvanceBy(FExecutionContext& Context, const TTraitBinding<ITimelinePlayer>& Binding, float DeltaTime, bool bDispatchEvents) const
 	{
 		FInstanceData* InstanceData = Binding.GetInstanceData<FInstanceData>();
 
-		if (UAnimSequence* AnimSeq = InstanceData->AnimSequence.Get())
+		// We only advance if we have a valid anim sequence
+		if (const UAnimSequence* AnimSeq = InstanceData->AnimSequence.Get())
 		{
-			const FSharedData* SharedData = Binding.GetSharedData<FSharedData>();
-
 			TTraitBinding<ITimeline> TimelineTrait;
 			Binding.GetStackInterface(TimelineTrait);
 
-			const float PlayRate = TimelineTrait.GetPlayRate(Context);
-			const bool bIsLooping = SharedData->GetbLoop(Binding);
-			const float SequenceLength = AnimSeq->GetPlayLength();
+			const FTimelineState State = TimelineTrait.GetState(Context);
 
-			FAnimationRuntime::AdvanceTime(bIsLooping, DeltaTime * PlayRate, InstanceData->InternalTimeAccumulator, SequenceLength);
+			const float PlayRate = State.GetPlayRate();
+			const bool bIsLooping = State.IsLooping();
+			const float SequenceLength = State.GetDuration();
 
-			return FTimelineProgress(InstanceData->InternalTimeAccumulator, SequenceLength);
-		}
+			const float PreviousTime = InstanceData->InternalTimeAccumulator;
+			const float MoveDelta = DeltaTime * PlayRate;
 
-		return FTimelineProgress();
-	}
+			InstanceData->DeltaTimeRecord.Set(PreviousTime, MoveDelta);
 
-	void FSequencePlayerTrait::AdvanceToRatio(FExecutionContext& Context, const TTraitBinding<ITimeline>& Binding, float ProgressRatio) const
-	{
-		FInstanceData* InstanceData = Binding.GetInstanceData<FInstanceData>();
-
-		if (UAnimSequence* AnimSeq = InstanceData->AnimSequence.Get())
-		{
-			const float SequenceLength = AnimSeq->GetPlayLength();
-
-			InstanceData->InternalTimeAccumulator = FMath::Clamp(ProgressRatio, 0.0f, 1.0f) * SequenceLength;
+			InstanceData->LastAdvanceType = FAnimationRuntime::AdvanceTime(bIsLooping, MoveDelta, InstanceData->InternalTimeAccumulator, SequenceLength);
 		}
 	}
 
@@ -145,10 +166,10 @@ namespace UE::AnimNext
 	void FSequencePlayerTrait::PreUpdate(FUpdateTraversalContext& Context, const TTraitBinding<IUpdate>& Binding, const FTraitUpdateState& TraitState) const
 	{
 		// We just advance the timeline
-		TTraitBinding<ITimeline> TimelineTrait;
-		Binding.GetStackInterface(TimelineTrait);
+		TTraitBinding<ITimelinePlayer> TimelinePlayerTrait;
+		Binding.GetStackInterface(TimelinePlayerTrait);
 
-		TimelineTrait.AdvanceBy(Context, TraitState.GetDeltaTime());
+		TimelinePlayerTrait.AdvanceBy(Context, TraitState.GetDeltaTime(), true);
 	}
 
 	void FSequencePlayerTrait::AddReferencedObjects(const FExecutionContext& Context, const TTraitBinding<IGarbageCollection>& Binding, FReferenceCollector& Collector) const
@@ -158,5 +179,19 @@ namespace UE::AnimNext
 		FInstanceData* InstanceData = Binding.GetInstanceData<FInstanceData>();
 
 		Collector.AddReferencedObject(InstanceData->AnimSequence);
+	}
+
+	void FSequencePlayerTrait::GetNotifies(FExecutionContext& Context, const TTraitBinding<INotifySource>& Binding, float StartPosition, float Duration, bool bLooping, TArray<FAnimNotifyEventReference>& OutNotifies) const
+	{
+		const FInstanceData* InstanceData = Binding.GetInstanceData<FInstanceData>();
+		if (const UAnimSequence* AnimSeq = InstanceData->AnimSequence.Get())
+		{
+			FAnimTickRecord TickRecord;
+			TickRecord.TimeAccumulator = &StartPosition;
+			TickRecord.bLooping = bLooping;
+			FAnimNotifyContext NotifyContext(TickRecord);
+			AnimSeq->GetAnimNotifies(StartPosition, Duration, NotifyContext);
+			OutNotifies = MoveTemp(NotifyContext.ActiveNotifies);
+		}
 	}
 }

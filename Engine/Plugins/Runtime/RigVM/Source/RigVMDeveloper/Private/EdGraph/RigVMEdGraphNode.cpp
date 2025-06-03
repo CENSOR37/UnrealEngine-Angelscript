@@ -10,12 +10,18 @@
 #include "KismetCompiler.h"
 #include "BlueprintNodeSpawner.h"
 #include "BlueprintActionDatabaseRegistrar.h"
+#if WITH_RIGVMLEGACYEDITOR
+#include "FindInBlueprintManager.h"
+#else
+#include "RigVMEditor/Private/Editor/Kismet/RigVMBlueprintCompilationManager.h"
+#include "RigVMEditor/Private/Editor/Kismet/RigVMFindInBlueprintManager.h"
+#endif
+#include "RigVMEditorModule.h"
 #include "Textures/SlateIcon.h"
 #include "RigVMBlueprint.h"
 #include "PropertyPathHelpers.h"
 #include "RigVMBlueprintUtils.h"
 #include "RigVMStringUtils.h"
-#include "../../../RigVMEditor/Public/RigVMEditorModule.h"
 #include "RigVMCore/RigVMExecuteContext.h"
 #include "RigVMFunctions/RigVMDispatch_CastEnum.h"
 #include "RigVMFunctions/RigVMDispatch_CastObject.h"
@@ -327,9 +333,18 @@ void URigVMEdGraphNode::RewireOldPinsToNewPins(TArray<UEdGraphPin*>& InOldPins, 
 
 	for(UEdGraphPin* OldPin : InOldPins)
 	{
+		const FString Name = OldPin->PinName.ToString();
+		FString Left, Right;
+		if (!URigVMPin::SplitPinPathAtStart(Name, Left, Right))
+		{
+			Left = Name;
+		}
+		const FString OrphanName = FString::Printf(TEXT("%s.%s%s"), *Left, URigVMPin::OrphanPinPrefix, *Right);
+
 		for(UEdGraphPin* NewPin : InNewPins)
 		{
-			if(OldPin->PinName == NewPin->PinName && OldPin->Direction == NewPin->Direction)
+			if((OldPin->PinName == NewPin->PinName || NewPin->PinName == OrphanName)
+				&& OldPin->Direction == NewPin->Direction)
 			{
 				if (OldPin->PinType == NewPin->PinType ||
 					OldPin->PinType.PinSubCategoryObject == RigVMTypeUtils::GetWildCardCPPTypeObject() ||
@@ -341,6 +356,10 @@ void URigVMEdGraphNode::RewireOldPinsToNewPins(TArray<UEdGraphPin*>& InOldPins, 
 					NewPin->MovePersistentDataFromOldPin(*OldPin);
 					break;
 				}
+			}
+			else
+			{
+				continue;
 			}
 		}
 	}
@@ -1583,7 +1602,7 @@ void URigVMEdGraphNode::UpdatePinLists()
 					if (ModelPin->IsStruct())
 					{
 						const UScriptStruct* ScriptStruct = ModelPin->GetScriptStruct();
-						if (ScriptStruct && ScriptStruct->IsChildOf(FRigVMExecuteContext::StaticStruct()))
+						if (ScriptStruct && ScriptStruct->IsChildOf(FRigVMExecutePin::StaticStruct()))
 						{
 							ExecutePins.Add(ModelPin);
 							continue;
@@ -1900,6 +1919,7 @@ void URigVMEdGraphNode::CopyPinDefaultsToModel(UEdGraphPin* Pin, bool bUndo, boo
 
 		if(DefaultValue.IsEmpty() && (
 			Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_Object ||
+			Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_Class ||
 			Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_SoftObject ||
 			Pin->PinType.PinCategory == UEdGraphSchema_K2::AllObjectTypes ||
 			Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_Interface
@@ -2148,19 +2168,82 @@ void URigVMEdGraphNode::BeginDestroy()
 }
 
 #if WITH_EDITOR
+#if WITH_RIGVMLEGACYEDITOR
 void URigVMEdGraphNode::AddPinSearchMetaDataInfo(const UEdGraphPin* Pin, TArray<FSearchTagDataPair>& OutTaggedMetaData) const
 {
 	Super::AddPinSearchMetaDataInfo(Pin, OutTaggedMetaData);
+	if(const URigVMPin* ModelPin = FindModelPinFromGraphPin(Pin))
+	{
+		OutTaggedMetaData.Emplace(FRigVMSearchTags::FiB_PinCategory, FText::FromName(Pin->PinType.PinCategory));
+		OutTaggedMetaData.Emplace(FRigVMSearchTags::FiB_PinSubCategory, FText::FromName(Pin->PinType.PinSubCategory));
+		if (Pin->PinType.PinSubCategoryObject.IsValid())
+		{
+			OutTaggedMetaData.Emplace(FRigVMSearchTags::FiB_ObjectClass, FText::FromString(Pin->PinType.PinSubCategoryObject->GetPathName()));
+		}
+		OutTaggedMetaData.Emplace(FRigVMSearchTags::FiB_IsArray, FText::Format(LOCTEXT("RigVMNodePinIsArray", "{0}"), Pin->PinType.IsArray() ? 1 : 0));
+		
+		if (ModelPin->IsBoundToVariable())
+		{
+			OutTaggedMetaData.Add(FSearchTagDataPair(FRigVMSearchTags::FiB_PinBinding, FText::FromString(ModelPin->GetBoundVariablePath())));
+		}
+	}
+}
+#else
+void URigVMEdGraphNode::AddRigVMSearchMetaDataInfo(TArray<struct UBlueprintExtension::FSearchTagDataPair>& OutTaggedMetaData) const
+{
+	// Copied from EdGraphNode::AddSearchMetaDataInfo
+	if (GetSchema() == nullptr)
+	{
+		ensure(false);
+		return;
+	}
+
+	// Searchable - Primary label for the item in the search results
+	// OutTaggedMetaData.Add(UBlueprintExtension::FSearchTagDataPair(FRigVMFindInBlueprintSearchTags::FiB_Name, GetNodeTitle(ENodeTitleType::ListView)));
+
+	// Searchable - As well as being searchable, this displays in the tooltip for the node
+	// OutTaggedMetaData.Add(UBlueprintExtension::FSearchTagDataPair(FRigVMFindInBlueprintSearchTags::FiB_ClassName, FText::FromString(GetClass()->GetName())));
+
+	// Non-searchable - Used to lookup the node when attempting to jump to it
+	// OutTaggedMetaData.Add(UBlueprintExtension::FSearchTagDataPair(FRigVMFindInBlueprintSearchTags::FiB_NodeGuid, FText::FromString(NodeGuid.ToString(EGuidFormats::Digits))));
+
+	// Non-searchable - Important for matching pin types with icons and colors, stored here so that each pin does not store it
+	// OutTaggedMetaData.Add(UBlueprintExtension::FSearchTagDataPair(FRigVMFindInBlueprintSearchTags::FiB_SchemaName, FText::FromString(GetSchema()->GetClass()->GetName())));
+
+	// Non-Searchable - Used to display the icon and color for this node for better visual identification.
+	FLinearColor GlyphColor = FLinearColor::White;
+	FSlateIcon Icon = GetIconAndTint(GlyphColor);
+	// OutTaggedMetaData.Add(UBlueprintExtension::FSearchTagDataPair(FRigVMFindInBlueprintSearchTags::FiB_Glyph, FText::FromName(Icon.GetStyleName())));
+	// OutTaggedMetaData.Add(UBlueprintExtension::FSearchTagDataPair(FRigVMFindInBlueprintSearchTags::FiB_GlyphStyleSet, FText::FromName(Icon.GetStyleSetName())));
+	// OutTaggedMetaData.Add(UBlueprintExtension::FSearchTagDataPair(FRigVMFindInBlueprintSearchTags::FiB_GlyphColor, FText::FromString(GlyphColor.ToString())));
+	// OutTaggedMetaData.Add(UBlueprintExtension::FSearchTagDataPair(FRigVMFindInBlueprintSearchTags::FiB_Comment, FText::FromString(NodeComment)));
+}
+
+void URigVMEdGraphNode::AddRigVMPinSearchMetaDataInfo(const UEdGraphPin* Pin, TArray<UBlueprintExtension::FSearchTagDataPair>& OutTaggedMetaData) const
+{
+	// Copied from EdGraphNode::AddPinSearchMetaDataInfo
+	{
+		//Super::AddPinSearchMetaDataInfo(Pin, OutTaggedMetaData);
+		// Searchable - Primary label for the item in the search results
+		// OutTaggedMetaData.Add(UBlueprintExtension::FSearchTagDataPair(FRigVMFindInBlueprintSearchTags::FiB_Name, Pin->GetSchema()->GetPinDisplayName(Pin)));
+
+		// Searchable - The pin's default value as a text string
+		// OutTaggedMetaData.Add(UBlueprintExtension::FSearchTagDataPair(FRigVMFindInBlueprintSearchTags::FiB_DefaultValue, Pin->GetDefaultAsText()));
+	}
+	
 	if(const URigVMPin* ModelPin = FindModelPinFromGraphPin(Pin))
 	{
 		OutTaggedMetaData.Emplace(FText::FromString(TEXT("Data Type")), FText::FromString(ModelPin->GetCPPType()));
 		
 		if (ModelPin->IsBoundToVariable())
 		{
-			OutTaggedMetaData.Add(FSearchTagDataPair(FText::FromString(TEXT("Binding")), FText::FromString(ModelPin->GetBoundVariablePath())));
+			OutTaggedMetaData.Add(UBlueprintExtension::FSearchTagDataPair(FText::FromString(TEXT("Binding")), FText::FromString(ModelPin->GetBoundVariablePath())));
 		}
 	}
 }
+
+#endif
+
 #endif
 
 FEdGraphPinType URigVMEdGraphNode::GetPinTypeForModelPin(const URigVMPin* InModelPin)
@@ -2243,6 +2326,25 @@ void URigVMEdGraphNode::UpdateProfilingSettings()
 	}
 }
 #endif
+
+FString URigVMEdGraphNode::GetPinMetaData(FName InPinName, FName InKey)
+{
+	URigVMNode* ModelNode = GetModelNode();
+	if(ModelNode == nullptr)
+	{
+		return FString();
+	}
+
+	FString Left, Right = InPinName.ToString();
+	URigVMPin::SplitPinPathAtStart(InPinName.ToString(), Left, Right);
+	URigVMPin* Pin = ModelNode->FindPin(Right);
+	if(Pin == nullptr)
+	{
+		return FString();
+	}
+
+	return Pin->GetMetaData(InKey);
+}
 
 #undef LOCTEXT_NAMESPACE
 

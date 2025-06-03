@@ -7,24 +7,15 @@
 #include "UObject/UObjectAllocator.h"
 #include "UObject/UObjectGlobals.h"
 
-DEFINE_LOG_CATEGORY_STATIC(LogUObjectAllocator, Log, All);
-
 /** Global UObjectBase allocator							*/
 COREUOBJECT_API FUObjectAllocator GUObjectAllocator;
 
+// We cannot use the persistent allocator with merged modular builds, because every object can be removed eventually.
+#if UE_MERGED_MODULES
+static bool GPersistentAllocatorIsDisabled = true;
+#else
 static bool GPersistentAllocatorIsDisabled = false;
-
-/**
- * Prints a debugf message to allow tuning
- */
-void FUObjectAllocator::BootMessage()
-{
-	const SIZE_T ExceedingSize = GetPersistentLinearAllocator().GetExceedingSize();
-	if (ExceedingSize > 0)
-	{
-		UE_LOG(LogUObjectAllocator, Warning, TEXT("Persistent memory pool exceeded by %u KB, please tune PersistentAllocatorReserveSizeMB setting in [MemoryPools] ini group."), ExceedingSize / 1024);
-	}
-}
+#endif // UE_MERGED_MODULES
 
 void FUObjectAllocator::DisablePersistentAllocator()
 {
@@ -37,24 +28,23 @@ void FUObjectAllocator::DisablePersistentAllocator()
  * @param Size size of uobject to allocate
  * @param Alignment alignment of uobject to allocate
  * @param bAllowPermanent if true, allow allocation in the permanent object pool, if it fits
- * @return newly allocated UObjectBase (not really a UObjectBase yet, no constructor like thing has been called).
+ * @return newly allocated UObjectBase (not really a UObjectBase yet, no constructor-like thing has been called).
  */
+UE_AUTORTFM_ALWAYS_OPEN
 UObjectBase* FUObjectAllocator::AllocateUObject(int32 Size, int32 Alignment, bool bAllowPermanent)
 {
 	void* Result = nullptr;
-	// we want to perform this allocation uninstrumented so the GC can clean this up if the transaction is aborted
-	UE_AUTORTFM_OPEN
+
+	// We want to perform this allocation uninstrumented, so the GC can clean this up if the transaction is aborted.
+	if (bAllowPermanent && !GPersistentAllocatorIsDisabled)
 	{
-		if (bAllowPermanent && !GPersistentAllocatorIsDisabled)
-		{
-			// this allocation might go over the reserved memory amount and default to FMemory::Malloc, so we are moving it into the ARTFM scope
-			Result = GetPersistentLinearAllocator().Allocate(Size, Alignment);
-		}
-		else
-		{
-			Result = FMemory::Malloc(Size, Alignment);
-		}
-	};
+		// This allocation might go over the reserved memory amount and default to FMemory::Malloc, so we are moving it into the AutoRTFM scope.
+		Result = GetPersistentLinearAllocator().Allocate(Size, Alignment);
+	}
+	else
+	{
+		Result = FMemory::Malloc(Size, Alignment);
+	}
 
 	return (UObjectBase*)Result;
 }

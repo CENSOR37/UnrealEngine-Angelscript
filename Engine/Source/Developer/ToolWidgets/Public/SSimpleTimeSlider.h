@@ -8,11 +8,13 @@
 #include "Widgets/DeclarativeSyntaxSupport.h"
 #include "Widgets/Layout/SScrollBar.h"
 
+#define UE_API TOOLWIDGETS_API
+
 class FPaintArgs;
 class FSlateWindowElementList;
 class FTimeSliderController;
 
-class TOOLWIDGETS_API SSimpleTimeSlider : public SCompoundWidget
+class SSimpleTimeSlider : public SCompoundWidget
 {
 public:
 	DECLARE_DELEGATE_OneParam( FOnRangeChanged, TRange<double> )
@@ -20,15 +22,15 @@ public:
 
 	SLATE_BEGIN_ARGS(SSimpleTimeSlider)
 		: _MirrorLabels( false )
-		, _ScrubPosition(0)
-		, _ViewRange(TRange<double>(0,10))
-		, _ClampRange(TRange<double>(0,10))
+		, _ScrubPosition(0.0)
+		, _ViewRange(TRange<double>(0.0,10.0))
+		, _ClampRange(TRange<double>(0.0,10.0))
 		, _AllowZoom (true)
 		, _AllowPan (true)
-		, _CursorSize(0)
+		, _CursorSize(0.f)
 		, _ClampRangeHighlightColor(FLinearColor(0.05f,0.05f,0.05f,1.0f))
-		, _ClampRangeHighlightSize(1.0)
-		, _DesiredSize(100,22)
+		, _ClampRangeHighlightSize(1.0f)
+		, _DesiredSize(FVector2f(100.f,22.f))
 	{}
 		/* If we should mirror the labels on the timeline */
 		SLATE_ATTRIBUTE( bool, MirrorLabels )
@@ -58,7 +60,7 @@ public:
 		SLATE_ATTRIBUTE(float, ClampRangeHighlightSize);
 
 		/* Widget desired size */
-		SLATE_ARGUMENT(FVector2d, DesiredSize);
+		SLATE_ARGUMENT(FVector2f, DesiredSize);
     
 	
 		/** Called when the scrub position changes */
@@ -81,42 +83,42 @@ public:
 	 * 
 	 * @param InArgs   A declaration from which to construct the widget
 	 */
-	void Construct( const FArguments& InArgs );
+	UE_API void Construct( const FArguments& InArgs );
 
 	TRange<double> GetTimeRange() { return ViewRange.Get(); }
-	void SetTimeRange(double MinValue, double MaxValue);
-	void SetClampRange(double MinValue, double MaxValue);
+	UE_API void SetTimeRange(double MinValue, double MaxValue);
+	UE_API void SetClampRange(double MinValue, double MaxValue);
 	bool IsPanning() { return bPanning; }
 
 	/** Utility struct for converting between scrub range space and local/absolute screen space */
 	struct FScrubRangeToScreen
 	{
-		FVector2D WidgetSize;
+		FVector2f WidgetSize;
 	
 		TRange<double> ViewInput;
 		double ViewInputRange;
 		float PixelsPerInput;
 	
-		FScrubRangeToScreen(TRange<double> InViewInput, const FVector2D& InWidgetSize )
+		FScrubRangeToScreen(TRange<double> InViewInput, const UE::Slate::FDeprecateVector2DParameter& InWidgetSize )
 		{
 			WidgetSize = InWidgetSize;
 	
 			ViewInput = InViewInput;
 			ViewInputRange = ViewInput.Size<double>();
-			PixelsPerInput = static_cast<float>(ViewInputRange > 0 ? (WidgetSize.X / ViewInputRange) : 0);
+			PixelsPerInput = ViewInputRange > 0.0 ? static_cast<float>(static_cast<double>(WidgetSize.X) / ViewInputRange) : 0.f;
 		}
 	
 		/** Local Widget Space -> Curve Input domain. */
-		float LocalXToInput(const float ScreenX) const
+		double LocalXToInput(const float ScreenX) const
 		{
 			const float LocalX = ScreenX;
-			return (LocalX/PixelsPerInput) + static_cast<float>(ViewInput.GetLowerBoundValue());
+			return static_cast<double>(LocalX/PixelsPerInput) + ViewInput.GetLowerBoundValue();
 		}
 	
 		/** Curve Input domain -> local Widget Space */
-		float InputToLocalX(const float Input) const
+		float InputToLocalX(const double Input) const
 		{
-			return (Input - static_cast<float>(ViewInput.GetLowerBoundValue())) * PixelsPerInput;
+			return static_cast<float>(Input - ViewInput.GetLowerBoundValue()) * PixelsPerInput;
 		}
 	};
 
@@ -145,14 +147,14 @@ protected:
     };
 
 	// SWidget interface
-	virtual FVector2D ComputeDesiredSize(float) const override;
-	virtual int32 OnPaint( const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled ) const override;
-	virtual FReply OnPreviewMouseButtonDown( const FGeometry& MyGeometry, const FPointerEvent& MouseEvent ) override;
-	virtual FReply OnMouseButtonUp( const FGeometry& MyGeometry, const FPointerEvent& MouseEvent ) override;
-	virtual FReply OnMouseMove( const FGeometry& MyGeometry, const FPointerEvent& MouseEvent ) override;
-	virtual FReply OnMouseWheel( const FGeometry& MyGeometry, const FPointerEvent& MouseEvent ) override;
+	UE_API virtual FVector2D ComputeDesiredSize(float) const override;
+	UE_API virtual int32 OnPaint( const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled ) const override;
+	UE_API virtual FReply OnPreviewMouseButtonDown( const FGeometry& MyGeometry, const FPointerEvent& MouseEvent ) override;
+	UE_API virtual FReply OnMouseButtonUp( const FGeometry& MyGeometry, const FPointerEvent& MouseEvent ) override;
+	UE_API virtual FReply OnMouseMove( const FGeometry& MyGeometry, const FPointerEvent& MouseEvent ) override;
+	UE_API virtual FReply OnMouseWheel( const FGeometry& MyGeometry, const FPointerEvent& MouseEvent ) override;
 	
-	int32 OnPaintTimeSlider( bool bMirrorLabels, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled ) const;
+	UE_API int32 OnPaintTimeSlider( bool bMirrorLabels, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled ) const;
 	
 	/**
 	 * Draws time tick marks
@@ -161,9 +163,9 @@ protected:
 	 * @param RangeToScreen		Time range to screen space converter
 	 * @param InArgs			Parameters for drawing the tick lines
 	 */
-	void DrawTicks( FSlateWindowElementList& OutDrawElements, const FScrubRangeToScreen& RangeToScreen, FDrawTickArgs& InArgs ) const;
+	UE_API void DrawTicks( FSlateWindowElementList& OutDrawElements, const FScrubRangeToScreen& RangeToScreen, FDrawTickArgs& InArgs ) const;
 
-	float GetTimeAtCursorPosition(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) const;
+	UE_API double GetTimeAtCursorPosition(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) const;
 	
 	/**
 	 * Call this method when the user's interaction has changed the scrub position
@@ -171,7 +173,7 @@ protected:
 	 * @param NewValue				Value resulting from the user's interaction
 	 * @param bIsScrubbing			True if done via scrubbing, false if just releasing scrubbing
 	 */
-	void CommitScrubPosition( float NewValue, bool bIsScrubbing );
+	UE_API void CommitScrubPosition( double NewValue, bool bIsScrubbing );
 
 	TAttribute<double> ScrubPosition;
 	TAttribute<TRange<double>> ViewRange;
@@ -201,9 +203,10 @@ protected:
 	bool bPanning;
 	/***/
 	TSharedPtr<SScrollBar> Scrollbar;
-	FVector2D SoftwareCursorPosition;
-	FVector2D DesiredSize;
+	FVector2f SoftwareCursorPosition;
+	FVector2f DesiredSize;
 
 	
 };
 
+#undef UE_API

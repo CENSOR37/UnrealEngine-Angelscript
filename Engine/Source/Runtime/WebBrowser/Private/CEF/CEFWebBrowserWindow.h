@@ -159,6 +159,9 @@ public:
 	virtual void SetIsDisabled(bool bValue) override;
 	virtual TSharedPtr<SWindow> GetParentWindow() const override;
 	virtual void SetParentWindow(TSharedPtr<SWindow> Window) override;
+	virtual void ShowFloatingCloseButton(bool bShow, bool bDraggable) override
+	{		
+	}
 
 	DECLARE_DERIVED_EVENT(FCEFWebBrowserWindow, IWebBrowserWindow::FOnDocumentStateChanged, FOnDocumentStateChanged);
 	virtual FOnDocumentStateChanged& OnDocumentStateChanged() override
@@ -208,6 +211,11 @@ public:
 	virtual FOnCloseWindow& OnCloseWindow() override
 	{
 		return CloseWindowDelegate;
+	}
+
+	virtual FOnFloatingCloseButtonPressed& OnFloatingCloseButtonPressed() override
+	{
+		return FloatingCloseButtonPressedDelegate;
 	}
 
 	virtual FCursorReply OnCursorQuery( const FGeometry& MyGeometry, const FPointerEvent& CursorEvent ) override
@@ -366,7 +374,12 @@ private:
 	 * @param DirtyRects List of image areas that have been changed.
 	 * @param SharedHandle the handle for a D3D11 Texture2D that can be accessed via ID3D11Device using the OpenSharedResource method
 	 */
-	void OnAcceleratedPaint(CefRenderHandler::PaintElementType type, const CefRenderHandler::RectList& DirtyRects, void* SharedHandle);
+	void OnAcceleratedPaint(CefRenderHandler::PaintElementType type, const CefRenderHandler::RectList& DirtyRects,
+#if CEF_VERSION_MAJOR < 128
+		void* SharedHandle);
+#else
+		const CefAcceleratedPaintInfo& Info);
+#endif
 
 	/**
 	 * Called when cursor would change due to web browser interaction.
@@ -426,7 +439,14 @@ private:
 	/**
 	 * Handle showing the file select / upload dialogs
 	 */
-	bool OnFileDialog(CefDialogHandler::FileDialogMode Mode, const CefString& DialogTitle, const CefString& DefaultFilePath, const std::vector<CefString>& AcceptFilters, int SelectedAcceptFilter, CefRefPtr<CefFileDialogCallback> Callback);
+	bool OnFileDialog(CefDialogHandler::FileDialogMode Mode, const CefString& DialogTitle, const CefString& DefaultFilePath, const std::vector<CefString>& AcceptFilters,
+#if CEF_VERSION_MAJOR < 128
+		int SelectedAcceptFilter,
+#else
+		const std::vector<CefString>& AcceptExtensions,
+		const std::vector<CefString>& AcceptDescriptions,
+#endif
+		CefRefPtr<CefFileDialogCallback> Callback);
 
 	/**
 	 * Handle showing unload confirmation dialogs
@@ -676,6 +696,9 @@ private:
 
 	/** Delegate for handling requests to close new windows that were created. */
 	FOnCloseWindow CloseWindowDelegate;
+
+	/** Delegate for handling requests to close from the webview floating close button. */
+	FOnFloatingCloseButtonPressed FloatingCloseButtonPressedDelegate;
 
 	/** Delegate for handling resource load requests */
 	FOnBeforeResourceLoadDelegate BeforeResourceLoadDelegate;

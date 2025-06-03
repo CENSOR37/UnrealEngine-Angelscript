@@ -13,16 +13,19 @@
 #include "Stateless/Modules/NiagaraStatelessModule_CalculateAccurateVelocity.h"
 #include "Stateless/Modules/NiagaraStatelessModule_CameraOffset.h"
 #include "Stateless/Modules/NiagaraStatelessModule_CurlNoiseForce.h"
+#include "Stateless/Modules/NiagaraStatelessModule_DecalAttributes.h"
 #include "Stateless/Modules/NiagaraStatelessModule_Drag.h"
 #include "Stateless/Modules/NiagaraStatelessModule_GravityForce.h"
 #include "Stateless/Modules/NiagaraStatelessModule_InitializeParticle.h"
 #include "Stateless/Modules/NiagaraStatelessModule_InitialMeshOrientation.h"
+#include "Stateless/Modules/NiagaraStatelessModule_LightAttributes.h"
 #include "Stateless/Modules/NiagaraStatelessModule_MeshIndex.h"
 #include "Stateless/Modules/NiagaraStatelessModule_MeshRotationRate.h"
 #include "Stateless/Modules/NiagaraStatelessModule_RotateAroundPoint.h"
 #include "Stateless/Modules/NiagaraStatelessModule_ScaleColor.h"
 #include "Stateless/Modules/NiagaraStatelessModule_ScaleMeshSize.h"
 #include "Stateless/Modules/NiagaraStatelessModule_ScaleMeshSizeBySpeed.h"
+#include "Stateless/Modules/NiagaraStatelessModule_ScaleRibbonWidth.h"
 #include "Stateless/Modules/NiagaraStatelessModule_ScaleSpriteSize.h"
 #include "Stateless/Modules/NiagaraStatelessModule_ScaleSpriteSizeBySpeed.h"
 #include "Stateless/Modules/NiagaraStatelessModule_ShapeLocation.h"
@@ -44,13 +47,17 @@ void UNiagaraStatelessEmitterTemplate::PostInitProperties()
 	Super::PostInitProperties();
 
 	// We can end up hitting PostInitProperties before the Niagara Module has initialized bindings this needs, mark this object for deferred init and early out.
-	if (FModuleManager::Get().IsModuleLoaded("Niagara") == false)
+	if (GetClass()->HasAnyClassFlags(CLASS_Abstract) == false)
 	{
-		NiagaraStatelessEmitterTemplateImpl::ObjectsToDeferredInit.Add(this);
-	}
-	else
-	{
-		InitModulesAndAttributes();
+		if (FModuleManager::Get().IsModuleLoaded("Niagara") == false)
+		{
+			NiagaraStatelessEmitterTemplateImpl::ObjectsToDeferredInit.Add(this);
+		}
+		else
+		{
+			InitModulesAndAttributes();
+			checkf(Modules.Num() != 0, TEXT("StatelessTemplate(%s) has no modules, this is likely a code error"), *GetNameSafe(this));
+		}
 	}
 }
 
@@ -61,15 +68,16 @@ void UNiagaraStatelessEmitterTemplate::InitCDOPropertiesAfterModuleStartup()
 		if (UNiagaraStatelessEmitterTemplate* EmitterObject = WeakObject.Get())
 		{
 			EmitterObject->InitModulesAndAttributes();
+			checkf(EmitterObject->Modules.Num() != 0, TEXT("StatelessTemplate(%s) has no modules, this is likely a code error"), *GetNameSafe(EmitterObject));
 		}
 	}
+	NiagaraStatelessEmitterTemplateImpl::ObjectsToDeferredInit.Empty();
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 void UNiagaraStatelessEmitterDefault::InitModulesAndAttributes()
 {
-#if WITH_EDITORONLY_DATA
 	Modules =
 	{
 		// Initializer Modules
@@ -85,10 +93,13 @@ void UNiagaraStatelessEmitterDefault::InitModulesAndAttributes()
 		UNiagaraStatelessModule_SolveVelocitiesAndForces::StaticClass(),
 		// Post Solve
 		UNiagaraStatelessModule_CameraOffset::StaticClass(),
+		UNiagaraStatelessModule_DecalAttributes::StaticClass(),
 		UNiagaraStatelessModule_DynamicMaterialParameters::StaticClass(),
+		UNiagaraStatelessModule_LightAttributes::StaticClass(),
 		UNiagaraStatelessModule_MeshIndex::StaticClass(),
 		UNiagaraStatelessModule_MeshRotationRate::StaticClass(),
 		UNiagaraStatelessModule_ScaleColor::StaticClass(),
+		UNiagaraStatelessModule_ScaleRibbonWidth::StaticClass(),
 		UNiagaraStatelessModule_ScaleSpriteSize::StaticClass(),
 		UNiagaraStatelessModule_ScaleSpriteSizeBySpeed::StaticClass(),
 		UNiagaraStatelessModule_ScaleMeshSize::StaticClass(),
@@ -98,10 +109,12 @@ void UNiagaraStatelessEmitterDefault::InitModulesAndAttributes()
 		UNiagaraStatelessModule_SubUVAnimation::StaticClass(),
 	};
 
+#if WITH_EDITORONLY_DATA
 	const FNiagaraStatelessGlobals& StatelessGlobals = FNiagaraStatelessGlobals::Get();
 	OutputComponents =
 	{
 		StatelessGlobals.UniqueIDVariable,
+		StatelessGlobals.MaterialRandomVariable,
 		StatelessGlobals.PositionVariable,
 		StatelessGlobals.CameraOffsetVariable,
 		StatelessGlobals.ColorVariable,
@@ -151,7 +164,8 @@ void UNiagaraStatelessEmitterDefault::SetShaderParameters(uint8* ShaderParameter
 	using namespace NiagaraStateless;
 	FSimulationShaderDefaultCS::FParameters* ShaderParameters	= reinterpret_cast<FSimulationShaderDefaultCS::FParameters*>(ShaderParametersBase);
 	int iComponent = 0;
-	ShaderParameters->Permutation_UniqueIDComponent					= ComponentOffsets[iComponent++];
+	ShaderParameters->Permutation_UniqueIndexComponent				= ComponentOffsets[iComponent++];
+	ShaderParameters->Permutation_MaterialRandomComponent			= ComponentOffsets[iComponent++];
 	ShaderParameters->Permutation_PositionComponent					= ComponentOffsets[iComponent++];
 	ShaderParameters->Permutation_CameraOffsetComponent				= ComponentOffsets[iComponent++];
 	ShaderParameters->Permutation_ColorComponent					= ComponentOffsets[iComponent++];
@@ -182,73 +196,3 @@ void UNiagaraStatelessEmitterDefault::SetShaderParameters(uint8* ShaderParameter
 }
 //-TODO: Add a way to set them directly, we should know that the final struct is a series of ints in the order of the provided variables
 
-//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-
-void UNiagaraStatelessEmitterExample1::InitModulesAndAttributes()
-{
-#if WITH_EDITORONLY_DATA
-	Modules =
-	{
-		UNiagaraStatelessModule_InitializeParticle::StaticClass(),
-		UNiagaraStatelessModule_ShapeLocation::StaticClass(),
-		UNiagaraStatelessModule_ScaleColor::StaticClass(),
-		UNiagaraStatelessModule_ScaleSpriteSize::StaticClass(),
-		UNiagaraStatelessModule_RotateAroundPoint::StaticClass(),
-		UNiagaraStatelessModule_CalculateAccurateVelocity::StaticClass(),
-	};
-
-	const FNiagaraStatelessGlobals& StatelessGlobals = FNiagaraStatelessGlobals::Get();
-	OutputComponents =
-	{
-		StatelessGlobals.UniqueIDVariable,
-		StatelessGlobals.PositionVariable,
-		StatelessGlobals.ColorVariable,
-		StatelessGlobals.RibbonWidthVariable,
-		StatelessGlobals.ScaleVariable,
-		StatelessGlobals.SpriteSizeVariable,
-		StatelessGlobals.SpriteRotationVariable,
-		StatelessGlobals.VelocityVariable,
-		StatelessGlobals.PreviousPositionVariable,
-		StatelessGlobals.PreviousRibbonWidthVariable,
-		StatelessGlobals.PreviousScaleVariable,
-		StatelessGlobals.PreviousSpriteSizeVariable,
-		StatelessGlobals.PreviousSpriteRotationVariable,
-		StatelessGlobals.PreviousVelocityVariable,
-	};
-#endif //WITH_EDITORONLY_DATA
-}
-
-const FShaderParametersMetadata* UNiagaraStatelessEmitterExample1::GetShaderParametersMetadata() const
-{
-	using namespace NiagaraStateless;
-	return FSimulationShaderExample1CS::FParameters::FTypeInfo::GetStructMetadata();
-}
-
-TShaderRef<NiagaraStateless::FSimulationShader> UNiagaraStatelessEmitterExample1::GetSimulationShader() const
-{
-	using namespace NiagaraStateless;
-	return TShaderMapRef<FSimulationShaderExample1CS>(GetGlobalShaderMap(GMaxRHIFeatureLevel));
-}
-
-//-TODO: Add a way to set them directly, we should know that the final struct is a series of ints in the order of the provided variables
-void UNiagaraStatelessEmitterExample1::SetShaderParameters(uint8* ShaderParametersBase, TConstArrayView<int32> ComponentOffsets) const
-{
-	using namespace NiagaraStateless;
-	FSimulationShaderExample1CS::FParameters* ShaderParameters		= reinterpret_cast<FSimulationShaderExample1CS::FParameters*>(ShaderParametersBase);
-	int iComponent = 0;
-	ShaderParameters->Permutation_UniqueIDComponent					= ComponentOffsets[iComponent++];
-	ShaderParameters->Permutation_PositionComponent					= ComponentOffsets[iComponent++];
-	ShaderParameters->Permutation_ColorComponent					= ComponentOffsets[iComponent++];
-	ShaderParameters->Permutation_RibbonWidthComponent				= ComponentOffsets[iComponent++];
-	ShaderParameters->Permutation_ScaleComponent					= ComponentOffsets[iComponent++];
-	ShaderParameters->Permutation_SpriteSizeComponent				= ComponentOffsets[iComponent++];
-	ShaderParameters->Permutation_SpriteRotationComponent			= ComponentOffsets[iComponent++];
-	ShaderParameters->Permutation_VelocityComponent					= ComponentOffsets[iComponent++];
-	ShaderParameters->Permutation_PreviousPositionComponent			= ComponentOffsets[iComponent++];
-	ShaderParameters->Permutation_PreviousRibbonWidthComponent		= ComponentOffsets[iComponent++];
-	ShaderParameters->Permutation_PreviousScaleComponent			= ComponentOffsets[iComponent++];
-	ShaderParameters->Permutation_PreviousSpriteSizeComponent		= ComponentOffsets[iComponent++];
-	ShaderParameters->Permutation_PreviousSpriteRotationComponent	= ComponentOffsets[iComponent++];
-	ShaderParameters->Permutation_PreviousVelocityComponent			= ComponentOffsets[iComponent++];
-}
-//-TODO: Add a way to set them directly, we should know that the final struct is a series of ints in the order of the provided variables

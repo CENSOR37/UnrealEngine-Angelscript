@@ -21,6 +21,8 @@
 #include "Widgets/Input/SMultiLineEditableTextBox.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/SInlineEditableTextBlock.h"
+#include "Dialog/SCustomDialog.h"
+#include "SSimpleButton.h"
 #include "EditorModeManager.h"
 #include "EditorModes.h"
 #include "LandscapeEditorModule.h"
@@ -33,11 +35,13 @@
 #include "DetailCategoryBuilder.h"
 #include "PropertyCustomizationHelpers.h"
 #include "Subsystems/AssetEditorSubsystem.h"
+#include "Algo/Count.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Materials/MaterialExpressionLandscapeVisibilityMask.h"
 
 #include "SLandscapeEditor.h"
 #include "Dialogs/DlgPickAssetPath.h"
+#include "Dialogs/DlgPickPath.h"
 #include "ObjectTools.h"
 #include "ScopedTransaction.h"
 #include "DesktopPlatformModule.h"
@@ -49,6 +53,135 @@
 
 #define LOCTEXT_NAMESPACE "LandscapeEditor.TargetLayers"
 
+TSharedRef<IPropertyTypeCustomization> FLandscapeEditorStructCustomization_FTargetLayerAssetPath::MakeInstance()
+{
+	return MakeShareable(new FLandscapeEditorStructCustomization_FTargetLayerAssetPath);
+}
+
+void FLandscapeEditorStructCustomization_FTargetLayerAssetPath::CustomizeHeader(TSharedRef<IPropertyHandle> StructPropertyHandle, FDetailWidgetRow& HeaderRow, IPropertyTypeCustomizationUtils& StructCustomizationUtils)
+{
+	const TSharedRef<IPropertyHandle> PropertyHandle_TargetLayerDirectoryPath = StructPropertyHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FLandscapeTargetLayerAssetFilePath, DirectoryPath)).ToSharedRef();
+
+	HeaderRow
+		.NameContent()
+		[
+			SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.Padding(5.0f, 0)
+				[
+					SNew(SCheckBox)
+						.IsChecked_Static(&FLandscapeEditorStructCustomization_FTargetLayerAssetPath::GetUseTargetLayerAssetPathCheckState)
+						.OnCheckStateChanged_Static(&FLandscapeEditorStructCustomization_FTargetLayerAssetPath::OnUseTargetLayerAssetPathCheckStateChanged)
+						.ToolTipText(LOCTEXT("TargetLayerAssetPathCheckbox_ToolTip", "Enable to override the default asset path"))
+				]
+				+ SHorizontalBox::Slot()
+				.FillWidth(1)
+				.HAlign(HAlign_Fill)
+				[
+					PropertyHandle_TargetLayerDirectoryPath->CreatePropertyNameWidget(LOCTEXT("TargetLayerAssetPath", "Default Layer Asset Path"), LOCTEXT("TargetLayerAssetPath_ToolTip", "Set the default Target Layer asset folder"))
+				]
+		]
+		.ValueContent()
+		.HAlign(HAlign_Fill)
+		.VAlign(VAlign_Center)
+		[
+			SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot()
+				.FillWidth(1)
+				.VAlign(VAlign_Center)
+				[
+					SNew(SEditableTextBox)
+						.Font(IDetailLayoutBuilder::GetDetailFont())
+						.Text_Static(&FLandscapeEditorStructCustomization_FTargetLayerAssetPath::GetTargetLayerAssetFilePath)
+						.HintText(LOCTEXT("TargetLayerAssetPath_Hint", "(Specify a default path)"))
+						.IsEnabled_Static(&FLandscapeEditorStructCustomization_FTargetLayerAssetPath::IsUseTargetLayerAssetPathEnabled)
+						.IsReadOnly(true)
+				]
+				+ SHorizontalBox::Slot()
+				.HAlign(HAlign_Right)
+				.VAlign(VAlign_Center)
+				.AutoWidth()
+				[
+					SNew(SSimpleButton)
+						.OnClicked_Static(&FLandscapeEditorStructCustomization_FTargetLayerAssetPath::OnSetTargetLayerAssetFilePath)
+						.IsEnabled_Static(&FLandscapeEditorStructCustomization_FTargetLayerAssetPath::IsUseTargetLayerAssetPathEnabled)
+						.Icon(FAppStyle::Get().GetBrush("Icons.FolderOpen"))
+				]
+		];
+}
+
+void FLandscapeEditorStructCustomization_FTargetLayerAssetPath::CustomizeChildren(TSharedRef<IPropertyHandle> StructPropertyHandle, class IDetailChildrenBuilder& ChildBuilder, IPropertyTypeCustomizationUtils& StructCustomizationUtils)
+{
+	// Hide struct fields since the UI is all handled in the Header
+	const TSharedRef<IPropertyHandle> PropertyHandle_TargetLayerFilePath = StructPropertyHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FLandscapeTargetLayerAssetFilePath, DirectoryPath)).ToSharedRef();
+	PropertyHandle_TargetLayerFilePath->MarkHiddenByCustomization();
+}
+
+FText FLandscapeEditorStructCustomization_FTargetLayerAssetPath::GetTargetLayerAssetFilePath() 
+{
+	const FEdModeLandscape* LandscapeEdMode = GetEditorMode();
+	if (LandscapeEdMode && LandscapeEdMode->UISettings)
+	{
+		return FText::FromString(LandscapeEdMode->GetTargetLayerAssetPackagePath(/* bIsEmptyPathValid */true));
+	}
+
+	return FText();
+}
+
+FReply FLandscapeEditorStructCustomization_FTargetLayerAssetPath::OnSetTargetLayerAssetFilePath()
+{
+	const FEdModeLandscape* LandscapeEdMode = GetEditorMode();
+	if ((LandscapeEdMode == nullptr) || (LandscapeEdMode->UISettings == nullptr))
+	{
+		return FReply::Unhandled();
+	}
+
+	FString DialogPath = LandscapeEdMode->GetTargetLayerAssetPackagePath(/*bIsEmptyPathValid = */false);
+
+	const TSharedRef<SDlgPickPath> NewPathDlg =
+		SNew(SDlgPickPath)
+		.Title(LOCTEXT("TargetLayerAssetFilePath_Dlg", "Set Target Layer Asset File Path"))
+		.DefaultPath(FText::FromString(DialogPath));
+
+	if (NewPathDlg->ShowModal() != EAppReturnType::Cancel)
+	{
+		LandscapeEdMode->UISettings->TargetLayerAssetFilePath.DirectoryPath.Path = NewPathDlg->GetPath().ToString();
+	}
+
+	return FReply::Handled();
+}
+
+bool FLandscapeEditorStructCustomization_FTargetLayerAssetPath::IsUseTargetLayerAssetPathEnabled()
+{
+	const FEdModeLandscape* LandscapeEdMode = GetEditorMode();
+	if (LandscapeEdMode && LandscapeEdMode->UISettings)
+	{
+		return LandscapeEdMode->UISettings->TargetLayerAssetFilePath.bUseAssetDirectoryPath;
+	}
+
+	return false;
+}
+
+ECheckBoxState FLandscapeEditorStructCustomization_FTargetLayerAssetPath::GetUseTargetLayerAssetPathCheckState()
+{
+	return IsUseTargetLayerAssetPathEnabled() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+}
+
+void FLandscapeEditorStructCustomization_FTargetLayerAssetPath::OnUseTargetLayerAssetPathCheckStateChanged(ECheckBoxState NewCheckedState)
+{
+	const FEdModeLandscape* LandscapeEdMode = GetEditorMode();
+	if (LandscapeEdMode && LandscapeEdMode->UISettings)
+	{
+		if (NewCheckedState != ECheckBoxState::Undetermined)
+		{
+			LandscapeEdMode->UISettings->TargetLayerAssetFilePath.bUseAssetDirectoryPath = (NewCheckedState == ECheckBoxState::Checked);
+		}
+	}
+}
+
+//////////////////////////////////////////////////////////////////////////
+
 TSharedRef<IDetailCustomization> FLandscapeEditorDetailCustomization_TargetLayers::MakeInstance()
 {
 	return MakeShareable(new FLandscapeEditorDetailCustomization_TargetLayers);
@@ -58,6 +191,7 @@ BEGIN_SLATE_FUNCTION_BUILD_OPTIMIZATION
 void FLandscapeEditorDetailCustomization_TargetLayers::CustomizeDetails(IDetailLayoutBuilder& DetailBuilder)
 {
 	TSharedRef<IPropertyHandle> PropertyHandle_PaintingRestriction = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(ULandscapeEditorObject, PaintingRestriction));
+	TSharedRef<IPropertyHandle> PropertyHandle_TargetLayerAssetFilePath = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(ULandscapeEditorObject, TargetLayerAssetFilePath));
 	TSharedRef<IPropertyHandle> PropertyHandle_TargetDisplayOrder = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(ULandscapeEditorObject, TargetDisplayOrder));
 	PropertyHandle_TargetDisplayOrder->MarkHiddenByCustomization();
 
@@ -67,7 +201,7 @@ void FLandscapeEditorDetailCustomization_TargetLayers::CustomizeDetails(IDetailL
 	if (!ShouldShowTargetLayers())
 	{
 		PropertyHandle_PaintingRestriction->MarkHiddenByCustomization();
-
+		PropertyHandle_TargetLayerAssetFilePath->MarkHiddenByCustomization();
 		return;
 	}
 
@@ -78,6 +212,8 @@ void FLandscapeEditorDetailCustomization_TargetLayers::CustomizeDetails(IDetailL
 	TargetsCategory.AddProperty(PropertyHandle_PaintingRestriction)
 		.Visibility(TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateStatic(&FLandscapeEditorDetailCustomization_TargetLayers::GetPaintingRestrictionVisibility)))
 		.IsEnabled(TAttribute<bool>::Create(TAttribute<bool>::FGetter::CreateLambda([LandscapeEdMode]() { return LandscapeEdMode->HasValidLandscapeEditLayerSelection(); })));
+
+	TargetsCategory.AddProperty(PropertyHandle_TargetLayerAssetFilePath);
 
 	TargetsCategory.AddCustomRow(FText())
 		.Visibility(TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateStatic(&FLandscapeEditorDetailCustomization_TargetLayers::GetVisibilityMaskTipVisibility)))
@@ -101,6 +237,17 @@ void FLandscapeEditorDetailCustomization_TargetLayers::CustomizeDetails(IDetailL
 				.Font(DetailBuilder.GetDetailFontBold())
 				.BackgroundColor(FAppStyle::GetColor("InfoReporting.BackgroundColor"))
 				.Text(LOCTEXT("PopulateTargetLayers_Tip", "There are currently no target layers assigned to this landscape. Use the buttons above to add new ones or populate them from the material(s) currently assigned to the landscape"))
+				.AutoWrapText(true)
+		];
+
+	TargetsCategory.AddCustomRow(FText())
+		.Visibility(TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateStatic(&FLandscapeEditorDetailCustomization_TargetLayers::GetTargetLayersInvalidInfoAssetTipVisibility)))
+		[
+			SNew(SMultiLineEditableTextBox)
+				.IsReadOnly(true)
+				.Font(DetailBuilder.GetDetailFontBold())
+				.BackgroundColor(FAppStyle::GetColor("ErrorReporting.WarningBackgroundColor"))
+				.Text(LOCTEXT("InvalidTargetLayers_Tip", "There are target layers with no layer info asset assigned. Create a new asset, select an existing, or use the Auto-Fill button above to quickly set assets for all layers"))
 				.AutoWrapText(true)
 		];
 
@@ -163,8 +310,7 @@ EVisibility FLandscapeEditorDetailCustomization_TargetLayers::GetPaintingRestric
 
 EVisibility FLandscapeEditorDetailCustomization_TargetLayers::GetVisibilityMaskTipVisibility()
 {
-	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
-	if (LandscapeEdMode && LandscapeEdMode->CurrentToolTarget.LandscapeInfo.IsValid())
+	if (FEdModeLandscape* LandscapeEdMode = GetEditorMode(); (LandscapeEdMode != nullptr) && LandscapeEdMode->CurrentToolTarget.LandscapeInfo.IsValid())
 	{
 		if (LandscapeEdMode->CurrentToolTarget.TargetType == ELandscapeToolTargetType::Visibility)
 		{
@@ -184,14 +330,47 @@ EVisibility FLandscapeEditorDetailCustomization_TargetLayers::GetVisibilityMaskT
 
 EVisibility FLandscapeEditorDetailCustomization_TargetLayers::GetPopulateTargetLayersInfoTipVisibility()
 {
-	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
-	if (LandscapeEdMode && LandscapeEdMode->CurrentToolTarget.LandscapeInfo.IsValid())
+	if (FEdModeLandscape* LandscapeEdMode = GetEditorMode(); (LandscapeEdMode != nullptr) && LandscapeEdMode->CurrentToolTarget.LandscapeInfo.IsValid())
 	{
 		if ((LandscapeEdMode->CurrentToolTarget.TargetType == ELandscapeToolTargetType::Weightmap)
 			|| (LandscapeEdMode->CurrentToolTarget.TargetType == ELandscapeToolTargetType::Invalid)) // ELandscapeToolTargetType::Invalid means "weightmap with no valid paint layer" 
 		{
 			ULandscapeInfo* LandscapeInfo = LandscapeEdMode->CurrentToolTarget.LandscapeInfo.Get();
-			return LandscapeInfo->Layers.IsEmpty() ? EVisibility::Visible : EVisibility::Collapsed;
+			// Visibility layer is added by default behind the scenes, tooltip should be shown until there is a valid weightmap layer in the list
+			const bool bIsVisibilityOnlyLayer = LandscapeInfo->Layers.Num() == 1 && LandscapeInfo->Layers[0].LayerInfoObj == ALandscapeProxy::VisibilityLayer;
+
+			return LandscapeInfo->Layers.IsEmpty() || bIsVisibilityOnlyLayer ? EVisibility::Visible : EVisibility::Collapsed;
+		}
+	}
+
+	return EVisibility::Collapsed;
+}
+
+EVisibility FLandscapeEditorDetailCustomization_TargetLayers::GetTargetLayersInvalidInfoAssetTipVisibility()
+{
+	if (FEdModeLandscape* LandscapeEdMode = GetEditorMode(); (LandscapeEdMode != nullptr) && LandscapeEdMode->CurrentToolTarget.LandscapeInfo.IsValid())
+	{
+		if ((LandscapeEdMode->CurrentToolTarget.TargetType == ELandscapeToolTargetType::Weightmap)
+			|| (LandscapeEdMode->CurrentToolTarget.TargetType == ELandscapeToolTargetType::Invalid)) // ELandscapeToolTargetType::Invalid means "weightmap with no valid paint layer" 
+		{
+			ULandscapeInfo* LandscapeInfo = LandscapeEdMode->CurrentToolTarget.LandscapeInfo.Get();
+			// Visibility layer is added by default behind the scenes, tooltip should be shown until there is a valid weightmap layer in the list
+			const bool bIsVisibilityOnlyLayer = LandscapeInfo->Layers.Num() == 1 && LandscapeInfo->Layers[0].LayerInfoObj == ALandscapeProxy::VisibilityLayer;
+
+			// If we have no layers we cannot have missing layer info assets
+			if (LandscapeInfo->Layers.IsEmpty() || bIsVisibilityOnlyLayer)
+			{
+				return EVisibility::Collapsed;
+			}
+
+			// Show the message if any layer is missing an asset
+			for (FLandscapeInfoLayerSettings& Layer : LandscapeInfo->Layers)
+			{
+				if (Layer.LayerInfoObj == nullptr)
+				{
+					return EVisibility::Visible;
+				}
+			}
 		}
 	}
 
@@ -200,8 +379,7 @@ EVisibility FLandscapeEditorDetailCustomization_TargetLayers::GetPopulateTargetL
 
 EVisibility FLandscapeEditorDetailCustomization_TargetLayers::GetFilteredTargetLayersListInfoTipVisibility()
 {
-	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
-	if (LandscapeEdMode && LandscapeEdMode->CurrentToolTarget.LandscapeInfo.IsValid())
+	if (FEdModeLandscape* LandscapeEdMode = GetEditorMode(); (LandscapeEdMode != nullptr) && LandscapeEdMode->CurrentToolTarget.LandscapeInfo.IsValid())
 	{
 		if ((LandscapeEdMode->CurrentToolTarget.TargetType == ELandscapeToolTargetType::Weightmap)
 			|| (LandscapeEdMode->CurrentToolTarget.TargetType == ELandscapeToolTargetType::Invalid)) // ELandscapeToolTargetType::Invalid means "weightmap with no valid paint layer" 
@@ -281,6 +459,7 @@ void FLandscapeEditorCustomNodeBuilder_TargetLayers::GenerateHeaderRowContent(FD
 				.HAlign(HAlign_Center)
 				.ToolTipText(LOCTEXT("TargetLayerSortButtonTooltip", "Define how we want to sort the displayed layers"))
 				.OnGetMenuContent(this, &FLandscapeEditorCustomNodeBuilder_TargetLayers::GetTargetLayerDisplayOrderButtonMenuContent)
+				.IsEnabled(this, &FLandscapeEditorCustomNodeBuilder_TargetLayers::HasWeightmapTargetLayers)
 				.ButtonContent()
 				[
 					SNew(SHorizontalBox)
@@ -316,6 +495,7 @@ void FLandscapeEditorCustomNodeBuilder_TargetLayers::GenerateHeaderRowContent(FD
 				.HAlign(HAlign_Center)
 				.ToolTipText(LOCTEXT("TargetLayerUnusedLayerButtonTooltip", "Define if we want to display unused layers"))
 				.OnGetMenuContent(this, &FLandscapeEditorCustomNodeBuilder_TargetLayers::GetTargetLayerShowUnusedButtonMenuContent)
+				.IsEnabled(this, &FLandscapeEditorCustomNodeBuilder_TargetLayers::HasWeightmapTargetLayers)
 				.ButtonContent()
 				[
 					SNew(SHorizontalBox)
@@ -349,11 +529,28 @@ void FLandscapeEditorCustomNodeBuilder_TargetLayers::GenerateHeaderRowContent(FD
 			[
 				SNew(SButton)
 				.ButtonStyle( FAppStyle::Get(), "SimpleButton" )
-				.ToolTipText(NSLOCTEXT("Landscape", "CreateLayersFromMaterials", "Create Layers From Assigned Materials"))
+				.ToolTipText_Lambda([this]() { return HasUnassignedTargetLayers() ? LOCTEXT("TargetLayerCreateFromMaterialsToolTip", "Create Layers From Assigned Materials") : LOCTEXT("TargetLayerCreateFromMaterialsDisabledToolTip", "All Material Layers Created"); })
 				.OnClicked(this, &FLandscapeEditorCustomNodeBuilder_TargetLayers::HandleCreateLayersFromMaterials)
+				.IsEnabled(this, &FLandscapeEditorCustomNodeBuilder_TargetLayers::HasUnassignedTargetLayers)
 				[
 					SNew(SImage)
 					.Image(FAppStyle::GetBrush("LandscapeEditor.Layer.Sync"))
+				]
+			]
+
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			.Padding(5.0f, 0.0f, 0.0f, 0.0f)
+			[
+				SNew(SButton)
+				.ButtonStyle(FAppStyle::Get(), "SimpleButton")
+				.ToolTipText(LOCTEXT("TargetLayerAutoFillLayers", "Auto-Fill Target Layer Assets"))
+				.OnClicked(this, &FLandscapeEditorCustomNodeBuilder_TargetLayers::ShowAutoFillTargetLayerDialog)
+				.IsEnabled(this, &FLandscapeEditorCustomNodeBuilder_TargetLayers::HasWeightmapTargetLayers)
+				[
+					SNew(SImage)
+						.Image(FAppStyle::GetBrush("LandscapeEditor.Layer.AutoFill"))
 				]
 			]
 		];
@@ -361,41 +558,177 @@ void FLandscapeEditorCustomNodeBuilder_TargetLayers::GenerateHeaderRowContent(FD
 	NodeRow.IsEnabled(TAttribute<bool>::Create(TAttribute<bool>::FGetter::CreateLambda([LandscapeEdMode]() { return LandscapeEdMode->HasValidLandscapeEditLayerSelection(); })));
 }
 
-
-
-FReply FLandscapeEditorCustomNodeBuilder_TargetLayers::HandleCreateLayersFromMaterials()
+const TArray<const TSharedRef<FLandscapeTargetListInfo>> FLandscapeEditorCustomNodeBuilder_TargetLayers::GetUnassignedTargetLayersFromMaterial() const
 {
-	FScopedTransaction Transaction(LOCTEXT("LandscapeTargetLayer_CreateFromMaterials", "Create Target Layers from Assigned materials"));
-	
-	FEdModeLandscape* LandscapeEdMode = GetEditorMode(); 
-	if (LandscapeEdMode == nullptr)
-	{
-		return FReply::Handled(); 
-	}
-	
-	ALandscape* LandscapeActor = LandscapeEdMode->CurrentToolTarget.LandscapeInfo->LandscapeActor.Get();
-	
-	TSet<FName> LayerNames;
-	LandscapeActor->GetLandscapeInfo()->ForEachLandscapeProxy([&LayerNames](ALandscapeProxy* Proxy)
-	{
-		LayerNames.Append(Proxy->RetrieveTargetLayerNamesFromMaterials());
-		return true;
-	});
+	TArray<const TSharedRef<FLandscapeTargetListInfo>> TargetLayerList;
 
-	UE::Landscape::FLayerInfoFinder LayerInfoFinder;
-	for (const FName& LayerName : LayerNames)
+	if (const FEdModeLandscape* LandscapeEdMode = GetEditorMode(); (LandscapeEdMode != nullptr) && LandscapeEdMode->CurrentToolTarget.LandscapeInfo.IsValid())
 	{
-		if (!LandscapeActor->GetTargetLayers().Find(LayerName))
+		TWeakObjectPtr<ALandscape> LandscapeActor = LandscapeEdMode->CurrentToolTarget.LandscapeInfo->LandscapeActor;
+
+		if (!LandscapeActor.Get())
 		{
-			ULandscapeLayerInfoObject* LandscapeLayerInfo = LayerInfoFinder.Find(LayerName);
-			LandscapeActor->AddTargetLayer(LayerName, FLandscapeTargetLayerSettings(LandscapeLayerInfo));
+			return TargetLayerList;
+		}
+
+		TSet<FName> LayerNames;
+		LandscapeActor->GetLandscapeInfo()->ForEachLandscapeProxy([&LayerNames](ALandscapeProxy* Proxy)
+			{
+				LayerNames.Append(Proxy->RetrieveTargetLayerNamesFromMaterials());
+				return true;
+			});
+
+		for (const FName& LayerName : LayerNames)
+		{
+			if (!LandscapeActor->GetTargetLayers().Find(LayerName))
+			{
+				const FLandscapeInfoLayerSettings LayerSettings = FLandscapeInfoLayerSettings(LayerName, LandscapeActor.Get());
+				const TSharedRef<FLandscapeTargetListInfo> Target = MakeShareable(new FLandscapeTargetListInfo(FText::FromName(LayerName), ELandscapeToolTargetType::Weightmap, LayerSettings, LandscapeEdMode->GetSelectedEditLayerIndex(), /* bIsLayerReferencedByMaterial=*/ true));
+
+				TargetLayerList.Add(Target);
+			}
 		}
 	}
 	
-	if (LandscapeEdMode)
+	return TargetLayerList;
+}
+
+bool FLandscapeEditorCustomNodeBuilder_TargetLayers::HasUnassignedTargetLayers() const
+{
+	return !GetUnassignedTargetLayersFromMaterial().IsEmpty();
+}
+
+FReply FLandscapeEditorCustomNodeBuilder_TargetLayers::HandleCreateLayersFromMaterials() const
+{
+	FScopedTransaction Transaction(LOCTEXT("LandscapeTargetLayer_CreateFromMaterials", "Create Target Layers from Assigned materials"));
+	
+	if (FEdModeLandscape* LandscapeEdMode = GetEditorMode(); (LandscapeEdMode != nullptr) && LandscapeEdMode->CurrentToolTarget.LandscapeInfo.IsValid())
 	{
-		LandscapeEdMode->GetLandscape()->GetLandscapeInfo()->UpdateLayerInfoMap();
-		LandscapeEdMode->UpdateTargetList();
+		TWeakObjectPtr<ALandscape> LandscapeActor = LandscapeEdMode->CurrentToolTarget.LandscapeInfo->LandscapeActor;
+
+		if (!LandscapeActor.Get())
+		{
+			return FReply::Handled();
+		}
+
+		const TArray<const TSharedRef<FLandscapeTargetListInfo>> TargetLayerList = GetUnassignedTargetLayersFromMaterial();
+
+		if (!TargetLayerList.IsEmpty())
+		{
+			for (const TSharedRef<FLandscapeTargetListInfo>& TargetLayer : TargetLayerList)
+			{
+				// The user may have created a new layer in the dialog, only add layers that are not yet assigned
+				if (!LandscapeActor->GetTargetLayers().Find(TargetLayer->GetLayerName()))
+				{
+					LandscapeActor->AddTargetLayer(TargetLayer->GetLayerName(), FLandscapeTargetLayerSettings(TargetLayer->LayerInfoObj.Get()));
+				}
+			}
+
+			LandscapeEdMode->GetLandscape()->GetLandscapeInfo()->UpdateLayerInfoMap();
+			LandscapeEdMode->UpdateTargetList();
+		}
+	}	 
+	
+	return FReply::Handled();
+}
+
+
+FReply FLandscapeEditorCustomNodeBuilder_TargetLayers::ShowAutoFillTargetLayerDialog() const
+{
+	const FEdModeLandscape* LandscapeEdMode = GetEditorMode();
+	check(LandscapeEdMode);
+	
+	bool bIsCreateNewTargetLayersChecked = false;
+
+	const TSharedPtr<SCustomDialog> DialogWindow = SNew(SCustomDialog)
+		.Title(LOCTEXT("TargetLayerAutoFillLayers", "Auto-Fill Target Layer Assets"))
+		.Buttons({
+			SCustomDialog::FButton(LOCTEXT("Unassigned Layers Only", "Unassigned Layers Only")).SetPrimary(true),
+			SCustomDialog::FButton(LOCTEXT("All Layers", "All Layers")),
+			SCustomDialog::FButton(LOCTEXT("Cancel", "Cancel"))
+			})
+		.ContentAreaPadding(10.0f)
+		.Content()
+		[
+			SNew(SVerticalBox)
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					SNew(STextBlock)
+						.WrapTextAt(512.0f)
+						.Text(FText::Format(LOCTEXT("TargetLayerAutoFillDialog", "This operation will assign the layer info assets found within the default asset folder {0} to the landscape's target layers."),
+							FText::FromString(LandscapeEdMode->GetTargetLayerAssetPackagePath())))
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(0, 10.0f, 0, 0)
+				[
+					SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						[
+							SNew(SCheckBox)
+							.IsChecked_Lambda([&bIsCreateNewTargetLayersChecked]() { return bIsCreateNewTargetLayersChecked ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
+							.OnCheckStateChanged_Lambda([&bIsCreateNewTargetLayersChecked](ECheckBoxState InState) { bIsCreateNewTargetLayersChecked = (InState == ECheckBoxState::Checked); })
+						]
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						[
+							SNew(STextBlock)
+								.Text(LOCTEXT("TargetLayerAutoFillDialog_CreateNew", "Create new assets in the default folder if none are found."))
+						]
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(0, 20.0f, 0, 0) // Create spacing between details and prompt
+				[
+					SNew(STextBlock)
+						.Text(LOCTEXT("TargetLayerAutoFillDialog_Prompt", "Please specify which target layers should be set."))
+				]
+		];
+
+	const int32 ButtonPressedIndex = DialogWindow->ShowModal();
+	
+	// -1 is cancel, 0 empty layers, 1 all layers
+	if (ButtonPressedIndex == 0 || ButtonPressedIndex == 1)
+	{
+		const bool bUpdateAllLayers = (ButtonPressedIndex == 1);
+		HandleAutoFillTargetLayers(bUpdateAllLayers, bIsCreateNewTargetLayersChecked);
+	}
+
+	return FReply::Handled();
+}
+
+FReply FLandscapeEditorCustomNodeBuilder_TargetLayers::HandleAutoFillTargetLayers(const bool bUpdateAllLayers, const bool bCreateNewTargetLayers) const
+{
+	FScopedTransaction Transaction(LOCTEXT("LandscapeTargetLayer_AutoFillTargetLayers", "Auto-Fill Target Layer Assets"));
+
+	const FEdModeLandscape* LandscapeEdMode = GetEditorMode();
+	if (LandscapeEdMode == nullptr)
+	{
+		return FReply::Handled();
+	}
+
+	for (const TSharedRef<FLandscapeTargetListInfo>& TargetInfo : PrepareTargetLayerList(/*bInSort = */true, /*bInFilter = */false))
+	{
+		// Auto fill unassigned weightmap target layers or all target layers when flag is true
+		if (TargetInfo->TargetType == ELandscapeToolTargetType::Weightmap && (!TargetInfo->LayerInfoObj.IsValid() || bUpdateAllLayers))
+		{
+			const FString TargetLayerAssetFilePath = LandscapeEdMode->GetTargetLayerAssetPackagePath();
+			const FAssetData* AssetData = LandscapeEditorUtils::FindLandscapeTargetLayerInfoAsset(TargetInfo->LayerName, TargetLayerAssetFilePath);
+			
+			if (AssetData != nullptr)
+			{
+				OnTargetLayerSetObject(*AssetData, TargetInfo);
+			}
+			else if (bCreateNewTargetLayers)
+			{
+				FName FileName;
+				const FString PackageName = UE::Landscape::GetLayerInfoObjectPackageName(TargetInfo->LayerName, TargetLayerAssetFilePath, FileName);
+
+				CreateTargetLayerInfoAsset(TargetInfo, TargetLayerAssetFilePath, FileName.ToString(), /* bNoWeightBlend */ true);
+			}
+		}
 	}
 
 	return FReply::Handled();
@@ -403,26 +736,37 @@ FReply FLandscapeEditorCustomNodeBuilder_TargetLayers::HandleCreateLayersFromMat
 
 void FLandscapeEditorCustomNodeBuilder_TargetLayers::HandleCreateLayer()
 {
-	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
-	if (LandscapeEdMode == nullptr)
+	if (FEdModeLandscape* LandscapeEdMode = GetEditorMode(); (LandscapeEdMode != nullptr) && LandscapeEdMode->CurrentToolTarget.LandscapeInfo.IsValid())
 	{
-		return; 
-	}
-	
-	TWeakObjectPtr<ALandscape> Landscape = LandscapeEdMode->CurrentToolTarget.LandscapeInfo->LandscapeActor;
+		TWeakObjectPtr<ALandscape> Landscape = LandscapeEdMode->CurrentToolTarget.LandscapeInfo->LandscapeActor;
 
-	if (!Landscape.Get())
-	{
-		return; 
-	}
+		if (!Landscape.Get())
+		{
+			return;
+		}
 
-	FScopedTransaction Transaction(LOCTEXT("LandscapeTargetLayer_Create", "Create a Target Layer"));
-	
-	Landscape->AddTargetLayer();
-	
-	LandscapeEdMode->CurrentToolTarget.LandscapeInfo->UpdateLayerInfoMap();
-	LandscapeEdMode->UpdateTargetList();
-	LandscapeEdMode->RefreshDetailPanel();
+		FScopedTransaction Transaction(LOCTEXT("LandscapeTargetLayer_Create", "Create a Target Layer"));
+		// TODO [jared.ritchie] - AddTargetLayer returns a FLandscapeTargetLayerSettings which does not give
+		// any context about the newly created LayerName, position, etc. Deprecate AddTargetLayer
+		// and use the return of new function to simplify setting the PendingRenameTargetLayerIndex
+		const FName& NewTargetLayerName = Landscape->GenerateUniqueTargetLayerName();
+		Landscape->AddTargetLayer(NewTargetLayerName, FLandscapeTargetLayerSettings());
+
+		LandscapeEdMode->CurrentToolTarget.LandscapeInfo->UpdateLayerInfoMap();
+		LandscapeEdMode->UpdateTargetList();
+
+		// Trigger a rename for the new layer, enters edit mode on next tick
+		const int32 NewTargetLayerIndex = LandscapeEdMode->GetTargetDisplayOrderList()->Find(NewTargetLayerName);
+		LandscapeEdMode->PendingRenameTargetLayerIndex = NewTargetLayerIndex - LandscapeEdMode->GetTargetLayerStartingIndex();
+
+		LandscapeEdMode->RefreshDetailPanel();
+
+		// Auto-select new target layer in details panel
+		if (LandscapeEdMode->GetTargetList().IsValidIndex(NewTargetLayerIndex))
+		{
+			OnTargetSelectionChanged(LandscapeEdMode->GetTargetList()[NewTargetLayerIndex]);
+		}
+	}
 }
 
 TSharedRef<SWidget> FLandscapeEditorCustomNodeBuilder_TargetLayers::GetTargetLayerDisplayOrderButtonMenuContent()
@@ -605,27 +949,33 @@ void FLandscapeEditorCustomNodeBuilder_TargetLayers::OnFilterTextCommitted(const
 	}
 }
 
-EVisibility FLandscapeEditorCustomNodeBuilder_TargetLayers::GetLayersFilterVisibility() const
+int32 FLandscapeEditorCustomNodeBuilder_TargetLayers::GetWeightmapTargetLayerCount() const
 {
-	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
-
-	if (LandscapeEdMode && LandscapeEdMode->CurrentToolMode)
+	if (const FEdModeLandscape* LandscapeEdMode = GetEditorMode(); (LandscapeEdMode != nullptr) && LandscapeEdMode->CurrentToolMode)
 	{
 		// ELandscapeToolTargetType::Invalid means "weightmap with no valid paint layer" so we still want to display that property if it has been marked to be displayed in Weightmap target type, to be consistent 
 		if ((LandscapeEdMode->CurrentToolTarget.TargetType == ELandscapeToolTargetType::Weightmap)
 			|| (LandscapeEdMode->CurrentToolTarget.TargetType == ELandscapeToolTargetType::Invalid))
 		{
-			const bool bContainsWeightmapLayers = LandscapeEdMode->GetTargetList().ContainsByPredicate([](TSharedRef<FLandscapeTargetListInfo> InInfo)
+			return Algo::CountIf(LandscapeEdMode->GetTargetList(), [](TSharedRef<FLandscapeTargetListInfo> InInfo)
 				{
 					FName LayerName = InInfo->GetLayerName();
 					return (LayerName != NAME_None) && (LayerName != UMaterialExpressionLandscapeVisibilityMask::ParameterName);
 				});
-
-			return bContainsWeightmapLayers ? EVisibility::Visible : EVisibility::Collapsed;
 		}
 	}
 
-	return EVisibility::Collapsed;
+	return 0;
+}
+
+bool FLandscapeEditorCustomNodeBuilder_TargetLayers::HasWeightmapTargetLayers() const
+{
+	return GetWeightmapTargetLayerCount() > 0;
+}
+
+EVisibility FLandscapeEditorCustomNodeBuilder_TargetLayers::GetLayersFilterVisibility() const
+{
+	return HasWeightmapTargetLayers() ? EVisibility::Visible : EVisibility::Collapsed;
 }
 
 FText FLandscapeEditorCustomNodeBuilder_TargetLayers::GetLayersFilterText() const
@@ -678,7 +1028,7 @@ void FLandscapeEditorCustomNodeBuilder_TargetLayers::GenerateChildContent(IDetai
 	if (LandscapeEdMode != nullptr)
 	{
 		TSharedPtr<SDragAndDropVerticalBox> TargetLayerList = SNew(SDragAndDropVerticalBox)
-			.OnCanAcceptDrop(this, &FLandscapeEditorCustomNodeBuilder_TargetLayers::HandleCanAcceptDrop)
+			.OnCanAcceptDropAdvanced(this, &FLandscapeEditorCustomNodeBuilder_TargetLayers::HandleCanAcceptDrop)
 			.OnAcceptDrop(this, &FLandscapeEditorCustomNodeBuilder_TargetLayers::HandleAcceptDrop)
 			.OnDragDetected(this, &FLandscapeEditorCustomNodeBuilder_TargetLayers::HandleDragDetected)
 			.IsEnabled(TAttribute<bool>::Create(TAttribute<bool>::FGetter::CreateLambda([LandscapeEdMode]() { return LandscapeEdMode->HasValidLandscapeEditLayerSelection(); })));
@@ -717,6 +1067,9 @@ void FLandscapeEditorCustomNodeBuilder_TargetLayers::GenerateChildContent(IDetai
 
 		// Generate a row for all target layers, including those that will be filtered and let the row's visibility lambda to compute their visibility dynamically. This allows 
 		//  filtering to work without refreshing the details panel (which causes the search box to lose focus) :
+		InlineTextBlocks.Empty();
+		InlineTextBlocks.Reserve(GetWeightmapTargetLayerCount());
+
 		for (const TSharedRef<FLandscapeTargetListInfo>& TargetInfo : PrepareTargetLayerList(/*bInSort = */true, /*bInFilter = */false))
 		{
 			TSharedPtr<SWidget> GeneratedRowWidget = GenerateRow(TargetInfo);
@@ -733,13 +1086,21 @@ void FLandscapeEditorCustomNodeBuilder_TargetLayers::GenerateChildContent(IDetai
 }
 END_SLATE_FUNCTION_BUILD_OPTIMIZATION
 
+void FLandscapeEditorCustomNodeBuilder_TargetLayers::Tick(float DeltaTime)
+{
+	if (FEdModeLandscape* LandscapeEdMode = GetEditorMode(); (LandscapeEdMode != nullptr) && LandscapeEdMode->PendingRenameTargetLayerIndex != INDEX_NONE)
+	{
+		OnRenameLayer(LandscapeEdMode->PendingRenameTargetLayerIndex);
+		LandscapeEdMode->PendingRenameTargetLayerIndex = INDEX_NONE;
+	}
+}
+
 BEGIN_SLATE_FUNCTION_BUILD_OPTIMIZATION
 TSharedPtr<SWidget> FLandscapeEditorCustomNodeBuilder_TargetLayers::GenerateRow(const TSharedRef<FLandscapeTargetListInfo> Target)
 {
 	TSharedPtr<SWidget> RowWidget;
 
-	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
-	if (LandscapeEdMode)
+	if (FEdModeLandscape* LandscapeEdMode = GetEditorMode())
 	{
 		if ((LandscapeEdMode->CurrentTool->GetSupportedTargetTypes() & LandscapeEdMode->CurrentToolMode->SupportedTargetTypes & ELandscapeToolTargetTypeMask::FromType(Target->TargetType)) == 0)
 		{
@@ -752,9 +1113,10 @@ TSharedPtr<SWidget> FLandscapeEditorCustomNodeBuilder_TargetLayers::GenerateRow(
 		RowWidget = SNew(SLandscapeEditorSelectableBorder)
 			.Padding(0.0f)
 			.VAlign(VAlign_Center)
-			.OnContextMenuOpening_Static(&FLandscapeEditorCustomNodeBuilder_TargetLayers::OnTargetLayerContextMenuOpening, Target)
+			.OnContextMenuOpening(this, &FLandscapeEditorCustomNodeBuilder_TargetLayers::OnTargetLayerContextMenuOpening, Target, static_cast<int32>(INDEX_NONE))
 			.OnSelected_Static(&FLandscapeEditorCustomNodeBuilder_TargetLayers::OnTargetSelectionChanged, Target)
 			.IsSelected_Static(&FLandscapeEditorCustomNodeBuilder_TargetLayers::GetTargetLayerIsSelected, Target)
+			.OnDoubleClick_Static(&FLandscapeEditorCustomNodeBuilder_TargetLayers::OnTargetLayerDoubleClicked, Target)
 			.Visibility(this, &FLandscapeEditorCustomNodeBuilder_TargetLayers::ShouldShowLayer, Target)
 			[
 				SNew(SHorizontalBox)
@@ -763,8 +1125,8 @@ TSharedPtr<SWidget> FLandscapeEditorCustomNodeBuilder_TargetLayers::GenerateRow(
 					.VAlign(VAlign_Center)
 					.Padding(FMargin(2))
 					[
-						SNew(SImage)
-							.Image(FAppStyle::GetBrush(Target->TargetType == ELandscapeToolTargetType::Heightmap ? TEXT("LandscapeEditor.Target_Heightmap") : TEXT("LandscapeEditor.Target_Visibility")))
+						SNew(SLandscapeAssetThumbnail, /*Asset = */ nullptr, ThumbnailPool, Target->TargetType == ELandscapeToolTargetType::Heightmap ? FName("LandscapeEditor.Target_Heightmap") : FName("LandscapeEditor.Target_Visibility"))
+						.ThumbnailSize(FIntPoint(48, 48))
 					]
 					+ SHorizontalBox::Slot()
 					.VAlign(VAlign_Center)
@@ -786,12 +1148,12 @@ TSharedPtr<SWidget> FLandscapeEditorCustomNodeBuilder_TargetLayers::GenerateRow(
 	}
 	else
 	{
-		static const FSlateColorBrush SolidWhiteBrush = FSlateColorBrush(FColorList::White);
+		InlineTextBlocks.Add(TSharedPtr<SInlineEditableTextBlock>());
 
 		RowWidget = SNew(SLandscapeEditorSelectableBorder)
 			.Padding(0.0f)
 			.VAlign(VAlign_Center)
-			.OnContextMenuOpening_Static(&FLandscapeEditorCustomNodeBuilder_TargetLayers::OnTargetLayerContextMenuOpening, Target)
+			.OnContextMenuOpening(this, &FLandscapeEditorCustomNodeBuilder_TargetLayers::OnTargetLayerContextMenuOpening, Target, InlineTextBlocks.Num() - 1)
 			.OnSelected_Static(&FLandscapeEditorCustomNodeBuilder_TargetLayers::OnTargetSelectionChanged, Target)
 			.IsSelected_Static(&FLandscapeEditorCustomNodeBuilder_TargetLayers::GetTargetLayerIsSelected, Target)
 			.Visibility(this, &FLandscapeEditorCustomNodeBuilder_TargetLayers::ShouldShowLayer, Target)
@@ -831,27 +1193,20 @@ TSharedPtr<SWidget> FLandscapeEditorCustomNodeBuilder_TargetLayers::GenerateRow(
 					.VAlign(VAlign_Center)
 					.Padding(FMargin(2))
 					[
-						(Target->bValid)
-							? (TSharedRef<SWidget>)(
-								SNew(SLandscapeAssetThumbnail, Target->ThumbnailMIC.Get(), ThumbnailPool)
-								.Visibility_Static(&FLandscapeEditorCustomNodeBuilder_TargetLayers::GetDebugModeLayerUsageVisibility_Invert, Target)
-								.ThumbnailSize(FIntPoint(48, 48))
-								// Open landscape layer info asset on double-click on the thumbnail : 
-								.OnAccessAsset_Lambda([Target](UObject* InObject)
-								{ 
-									// Note : the object being returned here is the landscape MIC so it's not what we use for opening the landscape layer info asset : 
-									if ((Target->TargetType == ELandscapeToolTargetType::Weightmap) && (Target->LayerInfoObj != nullptr))
-									{
-										UAssetEditorSubsystem* AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
-										return AssetEditorSubsystem->OpenEditorForAsset(Target->LayerInfoObj.Get());
-									}
-									return false;
-								}))
-							: (TSharedRef<SWidget>)(
-								SNew(SImage)
-								.Visibility_Static(&FLandscapeEditorCustomNodeBuilder_TargetLayers::GetDebugModeLayerUsageVisibility_Invert, Target)
-								.Image(FAppStyle::GetBrush(TEXT("LandscapeEditor.Target_Invalid")))
-								)
+						SNew(SLandscapeAssetThumbnail, Target->bIsLayerReferencedByMaterial ? Target->ThumbnailMIC.Get() : nullptr, ThumbnailPool, Target->bIsLayerReferencedByMaterial ? FName("LandscapeEditor.Target_Weightmap") : FName("LandscapeEditor.Target_Unknown"))
+						.Visibility_Static(&FLandscapeEditorCustomNodeBuilder_TargetLayers::GetDebugModeLayerUsageVisibility_Invert, Target)
+						.ThumbnailSize(FIntPoint(48, 48))
+						// Open landscape layer info asset on double-click on the thumbnail : 
+						.OnAccessAsset_Lambda([Target](UObject* InObject)
+						{ 
+							// Note : the object being returned here is the landscape MIC so it's not what we use for opening the landscape layer info asset : 
+							if ((Target->TargetType == ELandscapeToolTargetType::Weightmap) && (Target->LayerInfoObj != nullptr))
+							{
+								UAssetEditorSubsystem* AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+								return AssetEditorSubsystem->OpenEditorForAsset(Target->LayerInfoObj.Get());
+							}
+							return false;
+						})
 					]
 					+ SHorizontalBox::Slot()
 					.VAlign(VAlign_Center)
@@ -866,7 +1221,7 @@ TSharedPtr<SWidget> FLandscapeEditorCustomNodeBuilder_TargetLayers::GenerateRow(
 								SNew(SHorizontalBox)
 									+ SHorizontalBox::Slot()
 									[
-										SNew(SInlineEditableTextBlock)
+										SAssignNew(InlineTextBlocks.Last(), SInlineEditableTextBlock)
 											.Font(IDetailLayoutBuilder::GetDetailFontBold())
 											.Text(Target->TargetLayerDisplayName)
 											.ColorAndOpacity_Static(&FLandscapeEditorCustomNodeBuilder_TargetLayers::GetTargetTextColor, Target)
@@ -882,6 +1237,12 @@ TSharedPtr<SWidget> FLandscapeEditorCustomNodeBuilder_TargetLayers::GenerateRow(
 												if (NewName == UMaterialExpressionLandscapeVisibilityMask::ParameterName)
 												{
 													OutErrorMessage = LOCTEXT("LandscapeTargetLayer_RenameFailed_ReservedName", "This target layer name is reserved for internal usage");
+													return false;
+												}
+
+												if (NewName.IsNone())
+												{
+													OutErrorMessage = LOCTEXT("LandscapeTargetLayer_RenameFailed_EmptyName", "Target layer name cannot be empty");
 													return false;
 												}
 
@@ -942,13 +1303,11 @@ TSharedPtr<SWidget> FLandscapeEditorCustomNodeBuilder_TargetLayers::GenerateRow(
 									.VAlign(VAlign_Center)
 									[
 										SNew(SObjectPropertyEntryBox)
-											.IsEnabled((bool)Target->bValid)
 											.ObjectPath(Target->LayerInfoObj != nullptr ? Target->LayerInfoObj->GetPathName() : FString())
 											.AllowedClass(ULandscapeLayerInfoObject::StaticClass())
 											.OnObjectChanged_Static(&FLandscapeEditorCustomNodeBuilder_TargetLayers::OnTargetLayerSetObject, Target)
 											.OnShouldFilterAsset_Static(&FLandscapeEditorCustomNodeBuilder_TargetLayers::ShouldFilterLayerInfo, Target->LayerName)
 											.AllowCreate(false)
-											.AllowClear(false)
 									]
 									+ SHorizontalBox::Slot()
 									.AutoWidth()
@@ -967,23 +1326,6 @@ TSharedPtr<SWidget> FLandscapeEditorCustomNodeBuilder_TargetLayers::GenerateRow(
 											[
 												SNew(SImage)
 													.Image(FAppStyle::GetBrush("LandscapeEditor.Target_Create"))
-											]
-									]
-									+ SHorizontalBox::Slot()
-									.AutoWidth()
-									.VAlign(VAlign_Center)
-									[
-										SNew(SButton)
-											.ButtonStyle(FAppStyle::Get(), "HoverHintOnly")
-											.ContentPadding(4.0f)
-											.ForegroundColor(FSlateColor::UseForeground())
-											.IsFocusable(false)
-											.ToolTipText(LOCTEXT("Tooltip_MakePublic", "Make Layer Public (move layer info into asset file)"))
-											.Visibility_Static(&FLandscapeEditorCustomNodeBuilder_TargetLayers::GetTargetLayerMakePublicVisibility, Target)
-											.OnClicked_Static(&FLandscapeEditorCustomNodeBuilder_TargetLayers::OnTargetLayerMakePublicClicked, Target)
-											[
-												SNew(SImage)
-													.Image(FAppStyle::GetBrush("LandscapeEditor.Target_MakePublic"))
 											]
 									]
 									+ SHorizontalBox::Slot()
@@ -1108,7 +1450,7 @@ FReply FLandscapeEditorCustomNodeBuilder_TargetLayers::HandleDragDetected(const 
 	return FReply::Unhandled();
 }
 
-TOptional<SDragAndDropVerticalBox::EItemDropZone> FLandscapeEditorCustomNodeBuilder_TargetLayers::HandleCanAcceptDrop(const FDragDropEvent& DragDropEvent, SDragAndDropVerticalBox::EItemDropZone DropZone, SVerticalBox::FSlot* Slot)
+TOptional<SDragAndDropVerticalBox::EItemDropZone> FLandscapeEditorCustomNodeBuilder_TargetLayers::HandleCanAcceptDrop(const FDragDropEvent& DragDropEvent, SDragAndDropVerticalBox::EItemDropZone DropZone, int32 SlotIndex, SVerticalBox::FSlot* Slot)
 {
 	TSharedPtr<FTargetLayerDragDropOp> DragDropOperation = DragDropEvent.GetOperationAs<FTargetLayerDragDropOp>();
 
@@ -1186,53 +1528,85 @@ void FLandscapeEditorCustomNodeBuilder_TargetLayers::OnTargetSelectionChanged(co
 	}
 }
 
-TSharedPtr<SWidget> FLandscapeEditorCustomNodeBuilder_TargetLayers::OnTargetLayerContextMenuOpening(const TSharedRef<FLandscapeTargetListInfo> Target)
+void FLandscapeEditorCustomNodeBuilder_TargetLayers::OnTargetLayerDoubleClicked(const TSharedRef<FLandscapeTargetListInfo> Target)
 {
-	if (Target->TargetType == ELandscapeToolTargetType::Heightmap || Target->LayerInfoObj != nullptr)
+	if (FEdModeLandscape* LandscapeEdMode = GetEditorMode())
 	{
-		FMenuBuilder MenuBuilder(true, nullptr);
-		
-		MenuBuilder.BeginSection("LandscapeEditorLayerActions", LOCTEXT("LayerContextMenu.Heading", "Layer Actions"));
+		LandscapeEdMode->CurrentToolTarget.TargetType = Target->TargetType;
+		if ((Target->TargetType == ELandscapeToolTargetType::Weightmap) && Target->LayerInfoObj.IsValid())
 		{
-			FEdModeLandscape* LandscapeEdMode = GetEditorMode();
-			if (LandscapeEdMode)
+			GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(Target->LayerInfoObj.Get());
+		}
+	}
+}
+
+TSharedPtr<SWidget> FLandscapeEditorCustomNodeBuilder_TargetLayers::OnTargetLayerContextMenuOpening(const TSharedRef<FLandscapeTargetListInfo> Target, const int32 InLayerIndex)
+{
+	FMenuBuilder MenuBuilder(true, nullptr);
+
+	MenuBuilder.BeginSection("LandscapeEditorLayerActions", LOCTEXT("LayerContextMenu.Heading", "Layer Actions"));
+	{
+		if (FEdModeLandscape* LandscapeEdMode = GetEditorMode())
+		{
+			FUIAction LandscapeHeightmapChangeToolsAction = FUIAction(FExecuteAction::CreateStatic(&FLandscapeEditorCustomNodeBuilder_TargetLayers::OnHeightmapLayerContextMenu, Target));
+			MenuBuilder.AddMenuEntry(LOCTEXT("LayerContextMenu.Heightmap", "Import From/Export To File..."),
+				LOCTEXT("LayerContextMenu.HeightmapToolTip", "Opens the Landscape Import tool in order to import / export layers from / to external files."), FSlateIcon(), LandscapeHeightmapChangeToolsAction);
+
+			if (Target->TargetType == ELandscapeToolTargetType::Weightmap && InLayerIndex != INDEX_NONE)
 			{
-				FUIAction LandscapeHeightmapChangeToolsAction = FUIAction(FExecuteAction::CreateStatic(&FLandscapeEditorCustomNodeBuilder_TargetLayers::OnHeightmapLayerContextMenu, Target));
-				MenuBuilder.AddMenuEntry(LOCTEXT("LayerContextMenu.Heightmap", "Import From/Export To File..."),
-										LOCTEXT("LayerContextMenu.HeightmapToolTip", "Opens the Landscape Import tool in order to import / export heightmaps from / to external files."), FSlateIcon(), LandscapeHeightmapChangeToolsAction);
-			}
-
-			if (Target->TargetType == ELandscapeToolTargetType::Weightmap)
-			{
-				MenuBuilder.AddMenuSeparator();
-
-				// Fill
-				FUIAction FillAction = FUIAction(FExecuteAction::CreateStatic(&FLandscapeEditorCustomNodeBuilder_TargetLayers::OnFillLayer, Target));
-				MenuBuilder.AddMenuEntry(LOCTEXT("LayerContextMenu.Fill", "Fill Layer"), LOCTEXT("LayerContextMenu.Fill_Tooltip", "Fills this layer to 100% across the entire landscape. If this is a weight-blended (normal) layer, all other weight-blended layers will be cleared."), FSlateIcon(), FillAction);
-
-				// Clear
-				FUIAction ClearAction = FUIAction(FExecuteAction::CreateStatic(&FLandscapeEditorCustomNodeBuilder_TargetLayers::OnClearLayer, Target));
-				MenuBuilder.AddMenuEntry(LOCTEXT("LayerContextMenu.Clear", "Clear Layer"), LOCTEXT("LayerContextMenu.Clear_Tooltip", "Clears this layer to 0% across the entire landscape. If this is a weight-blended (normal) layer, other weight-blended layers will be adjusted to compensate."), FSlateIcon(), ClearAction);
-
 				// Rebuild material instances
 				FUIAction RebuildAction = FUIAction(FExecuteAction::CreateStatic(&FLandscapeEditorCustomNodeBuilder_TargetLayers::OnRebuildMICs, Target));
 				MenuBuilder.AddMenuEntry(LOCTEXT("LayerContextMenu.Rebuild", "Rebuild Materials"), LOCTEXT("LayerContextMenu.Rebuild_Tooltip", "Rebuild material instances used for this landscape."), FSlateIcon(), RebuildAction);
+
+				// Rename Layer
+				FUIAction RenameAction = FUIAction(FExecuteAction::CreateSP(this, &FLandscapeEditorCustomNodeBuilder_TargetLayers::OnRenameLayer, InLayerIndex));
+				MenuBuilder.AddMenuEntry(LOCTEXT("LayerContextMenu.Rename", "Rename Layer"), LOCTEXT("LayerContextMenu.Rename_Tooltip", "Rename this target layer."), FSlateIcon(), RenameAction);
+
+				// Separate Generic vs Content based actions
+				MenuBuilder.AddMenuSeparator();
+
+				// Fill
+				FUIAction FillAction = FUIAction(FExecuteAction::CreateStatic(&FLandscapeEditorCustomNodeBuilder_TargetLayers::OnFillLayer, Target),
+					FCanExecuteAction::CreateLambda([Target]()
+						{
+							return Target->LayerInfoObj != nullptr;
+						}));
+
+				MenuBuilder.AddMenuEntry(LOCTEXT("LayerContextMenu.Fill", "Fill Layer"),
+					LOCTEXT("LayerContextMenu.Fill_Tooltip", "Fills this layer to 100% across the entire landscape. If this is a weight-blended layer, all other weight-blended layers will be cleared."),
+					FSlateIcon(),
+					FillAction);
+
+				// Clear
+				FUIAction ClearAction = FUIAction(FExecuteAction::CreateStatic(&FLandscapeEditorCustomNodeBuilder_TargetLayers::OnClearLayer, Target),
+					FCanExecuteAction::CreateLambda([Target]()
+						{
+							return Target->LayerInfoObj != nullptr;
+						}));
+
+				MenuBuilder.AddMenuEntry(LOCTEXT("LayerContextMenu.Clear", "Clear Layer"),
+					LOCTEXT("LayerContextMenu.Clear_Tooltip", "Clears this layer to 0% across the entire landscape. If this is a weight-blended layer, other weight-blended layers will be adjusted to compensate."),
+					FSlateIcon(),
+					ClearAction);
 			}
 			else if (Target->TargetType == ELandscapeToolTargetType::Visibility)
 			{
 				MenuBuilder.AddMenuSeparator();
 
 				// Clear
-				FUIAction ClearAction = FUIAction(FExecuteAction::CreateStatic(&FLandscapeEditorCustomNodeBuilder_TargetLayers::OnClearLayer, Target));
-				MenuBuilder.AddMenuEntry(LOCTEXT("LayerContextMenu.ClearHoles", "Remove all Holes"), FText(), FSlateIcon(), ClearAction);
+				FUIAction ClearAction = FUIAction(FExecuteAction::CreateStatic(&FLandscapeEditorCustomNodeBuilder_TargetLayers::OnClearLayer, Target),
+					FCanExecuteAction::CreateLambda([Target]()
+						{
+							return Target->LayerInfoObj != nullptr;
+						}));
+
+				MenuBuilder.AddMenuEntry(LOCTEXT("LayerContextMenu.ClearHoles", "Remove All Holes"), FText(), FSlateIcon(), ClearAction);
 			}
 		}
-		MenuBuilder.EndSection();
-
-		return MenuBuilder.MakeWidget();
 	}
+	MenuBuilder.EndSection();
 
-	return nullptr;
+	return MenuBuilder.MakeWidget();
 }
 
 void FLandscapeEditorCustomNodeBuilder_TargetLayers::OnExportLayer(const TSharedRef<FLandscapeTargetListInfo> Target)
@@ -1373,6 +1747,15 @@ void FLandscapeEditorCustomNodeBuilder_TargetLayers::OnHeightmapLayerContextMenu
 	}
 }
 
+void FLandscapeEditorCustomNodeBuilder_TargetLayers::OnRenameLayer(const int32 InLayerIndex)
+{
+	// On Rename can be called from Tick or Quick Actions menu
+	if (FEdModeLandscape* LandscapeEdMode = GetEditorMode(); (LandscapeEdMode != nullptr) && InlineTextBlocks.IsValidIndex(InLayerIndex) && InlineTextBlocks[InLayerIndex].IsValid())
+	{
+		InlineTextBlocks[InLayerIndex]->EnterEditingMode();
+	}
+}
+
 void FLandscapeEditorCustomNodeBuilder_TargetLayers::OnFillLayer(const TSharedRef<FLandscapeTargetListInfo> Target)
 {
 	FScopedTransaction Transaction(LOCTEXT("Undo_FillLayer", "Filling Landscape Layer"));
@@ -1388,30 +1771,6 @@ void FLandscapeEditorCustomNodeBuilder_TargetLayers::OnFillLayer(const TSharedRe
 		}
 	}
 }
-
-void FLandscapeEditorCustomNodeBuilder_TargetLayers::FillEmptyLayers(ULandscapeInfo* LandscapeInfo, ULandscapeLayerInfoObject* LandscapeInfoObject)
-{
-	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
-	if (LandscapeEdMode)
-	{
-		FLandscapeEditDataInterface LandscapeEdit(LandscapeInfo);
-
-		if (LandscapeEdMode->CanHaveLandscapeLayersContent())
-		{
-			if (LandscapeEdMode->NeedToFillEmptyMaterialLayers())
-			{
-				FScopedSetLandscapeEditingLayer Scope(LandscapeEdMode->GetLandscape(), LandscapeEdMode->GetCurrentLayerGuid());
-				LandscapeEdit.FillEmptyLayers(LandscapeInfoObject);
-			}
-		}
-		else
-		{
-			LandscapeEdit.FillEmptyLayers(LandscapeInfoObject);
-		}
-	}
-
-}
-
 
 void FLandscapeEditorCustomNodeBuilder_TargetLayers::OnClearLayer(const TSharedRef<FLandscapeTargetListInfo> Target)
 {
@@ -1452,14 +1811,32 @@ bool FLandscapeEditorCustomNodeBuilder_TargetLayers::ShouldFilterLayerInfo(const
 
 void FLandscapeEditorCustomNodeBuilder_TargetLayers::OnTargetLayerSetObject(const FAssetData& AssetData, const TSharedRef<FLandscapeTargetListInfo> Target)
 {
-	// Can't assign null to a layer
+	FScopedTransaction Transaction(LOCTEXT("Undo_AssignTargetLayer", "Assigning Asset to Target Layer"));
+
 	UObject* Object = AssetData.GetAsset();
+
+	// Allow user to clear a layer. UI will display a warning message after to let them know a target layer is missing a layer info asset
 	if (Object == nullptr)
 	{
-		return;
-	}
+		ULandscapeInfo* LandscapeInfo = Target->LandscapeInfo.Get();
+		ALandscape* LandscapeActor = LandscapeInfo->LandscapeActor.Get();
 
-	FScopedTransaction Transaction(LOCTEXT("Undo_UseExisting", "Assigning Layer to Landscape"));
+		int32 Index = LandscapeInfo->GetLayerInfoIndex(Target->LayerName, Target->Owner.Get());
+		if (ensure(Index != INDEX_NONE))
+		{
+			FLandscapeInfoLayerSettings& LayerSettings = LandscapeInfo->Layers[Index];
+			LandscapeInfo->ReplaceLayer(LayerSettings.LayerInfoObj, nullptr);
+		}
+
+		if (FEdModeLandscape* LandscapeEdMode = GetEditorMode())
+		{
+			LandscapeEdMode->CurrentToolTarget.TargetType = Target->TargetType;
+			LandscapeEdMode->SetCurrentTargetLayer(Target->LayerName, nullptr);
+			LandscapeInfo->UpdateLayerInfoMap();
+			LandscapeEdMode->UpdateTargetList();
+			return;
+		}
+	}
 
 	ULandscapeLayerInfoObject* SelectedLayerInfo = const_cast<ULandscapeLayerInfoObject*>(CastChecked<ULandscapeLayerInfoObject>(Object));
 
@@ -1499,15 +1876,12 @@ void FLandscapeEditorCustomNodeBuilder_TargetLayers::OnTargetLayerSetObject(cons
 				}
 			}
 						
-			FEdModeLandscape* LandscapeEdMode = GetEditorMode();
-			if (LandscapeEdMode)
+			if (FEdModeLandscape* LandscapeEdMode = GetEditorMode())
 			{
 				LandscapeEdMode->CurrentToolTarget.TargetType = Target->TargetType;
 				LandscapeEdMode->SetCurrentTargetLayer(Target->LayerName, SelectedLayerInfo);
 				LandscapeEdMode->UpdateTargetList();
 			}
-
-			FillEmptyLayers(LandscapeInfo, SelectedLayerInfo);
 		}
 		else
 		{
@@ -1536,31 +1910,11 @@ bool FLandscapeEditorCustomNodeBuilder_TargetLayers::GetTargetLayerCreateEnabled
 	return false;
 }
 
-EVisibility FLandscapeEditorCustomNodeBuilder_TargetLayers::GetTargetLayerMakePublicVisibility(const TSharedRef<FLandscapeTargetListInfo> Target)
-{
-	if (Target->bValid && Target->LayerInfoObj.IsValid() && Target->LayerInfoObj->GetOutermost()->ContainsMap())
-	{
-		return EVisibility::Visible;
-	}
-
-	return EVisibility::Collapsed;
-}
-
-EVisibility FLandscapeEditorCustomNodeBuilder_TargetLayers::GetTargetLayerDeleteVisibility(const TSharedRef<FLandscapeTargetListInfo> Target)
-{
-	if (!Target->bValid)
-	{
-		return EVisibility::Visible;
-	}
-
-	return EVisibility::Collapsed;
-}
-
 TSharedRef<SWidget> FLandscapeEditorCustomNodeBuilder_TargetLayers::OnGetTargetLayerCreateMenu(const TSharedRef<FLandscapeTargetListInfo> Target)
 {
 	FMenuBuilder MenuBuilder(true, nullptr);
 
-	MenuBuilder.AddMenuEntry(LOCTEXT("Menu_Create_Blended", "Weight-Blended Layer (normal)"), FText(), FSlateIcon(),
+	MenuBuilder.AddMenuEntry(LOCTEXT("Menu_Create_Blended", "Weight-Blended Layer"), FText(), FSlateIcon(),
 		FUIAction(FExecuteAction::CreateStatic(&FLandscapeEditorCustomNodeBuilder_TargetLayers::OnTargetLayerCreateClicked, Target, false)));
 
 	MenuBuilder.AddMenuEntry(LOCTEXT("Menu_Create_NoWeightBlend", "Non Weight-Blended Layer"), FText(), FSlateIcon(),
@@ -1575,15 +1929,11 @@ void FLandscapeEditorCustomNodeBuilder_TargetLayers::OnTargetLayerCreateClicked(
 
 	FScopedTransaction Transaction(LOCTEXT("Undo_Create", "Creating New Landscape Layer"));
 
-	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
-	if (LandscapeEdMode)
+	if (FEdModeLandscape* LandscapeEdMode = GetEditorMode())
 	{
 		FName LayerName = Target->GetLayerName();
-		ULevel* Level = Target->Owner->GetLevel();
-
-		// Build default layer object name and package name
-		FName LayerObjectName;
-		FString PackageName = UE::Landscape::GetLayerInfoObjectPackageName(Level, LayerName, LayerObjectName);
+		FName FileName;
+		FString PackageName = UE::Landscape::GetLayerInfoObjectPackageName(LayerName, LandscapeEdMode->GetTargetLayerAssetPackagePath(), FileName);
 
 		TSharedRef<SDlgPickAssetPath> NewLayerDlg =
 			SNew(SDlgPickAssetPath)
@@ -1592,84 +1942,42 @@ void FLandscapeEditorCustomNodeBuilder_TargetLayers::OnTargetLayerCreateClicked(
 
 		if (NewLayerDlg->ShowModal() != EAppReturnType::Cancel)
 		{
-			PackageName = NewLayerDlg->GetFullAssetPath().ToString();
-			LayerObjectName = FName(*NewLayerDlg->GetAssetName().ToString());
+			PackageName = NewLayerDlg->GetAssetPath().ToString();
+			FileName = FName(*NewLayerDlg->GetAssetName().ToString());
 
-			UPackage* Package = CreatePackage( *PackageName);
-
-			// Do not pass RF_Transactional to NewObject, or the asset will mark itself as garbage on Undo (which is not a well-supported path, potentially causing crashes)
-			ULandscapeLayerInfoObject* LayerInfo = NewObject<ULandscapeLayerInfoObject>(Package, LayerObjectName, RF_Public | RF_Standalone);
-			LayerInfo->SetFlags(RF_Transactional);	// we add RF_Transactional after creation, so that future edits _are_ recorded in undo
-			LayerInfo->LayerName = LayerName;
-			LayerInfo->bNoWeightBlend = bNoWeightBlend;
-
-			ULandscapeInfo* LandscapeInfo = Target->LandscapeInfo.Get();
-			LandscapeInfo->Modify();
-			int32 Index = LandscapeInfo->GetLayerInfoIndex(LayerName, Target->Owner.Get());
-			if (Index == INDEX_NONE)
-			{
-				LandscapeInfo->Layers.Add(FLandscapeInfoLayerSettings(LayerInfo, Target->Owner.Get()));
-			}
-			else
-			{
-				LandscapeInfo->Layers[Index].LayerInfoObj = LayerInfo;
-			}
-
-			if (LandscapeEdMode->CurrentToolTarget.LayerName == Target->LayerName
-				&& LandscapeEdMode->CurrentToolTarget.LayerInfo == Target->LayerInfoObj)
-			{
-				LandscapeEdMode->SetCurrentTargetLayer(Target->LayerName, Target->LayerInfoObj);
-			}
-
-			Target->LayerInfoObj = LayerInfo;
-			Target->LandscapeInfo->CreateTargetLayerSettingsFor(LayerInfo);
-
-			// Notify the asset registry
-			FAssetRegistryModule::AssetCreated(LayerInfo);
-
-			// Mark the package dirty...
-			Package->MarkPackageDirty();
-
-			// Show in the content browser
-			TArray<UObject*> Objects;
-			Objects.Add(LayerInfo);
-			GEditor->SyncBrowserToObjects(Objects);
-
-			ALandscape* LandscapeActor = Target->LandscapeInfo->LandscapeActor.Get();
-			LandscapeActor->UpdateTargetLayer(FName(LayerName), FLandscapeTargetLayerSettings(LayerInfo));
-
-			FillEmptyLayers(LandscapeInfo, LayerInfo);
-
-			if (FEdModeLandscape* Mode = (FEdModeLandscape*)GLevelEditorModeTools().GetActiveMode(FBuiltinEditorModes::EM_Landscape))
-			{
-				Mode->UpdateTargetList();
-			}
+			CreateTargetLayerInfoAsset(Target, PackageName, FileName.ToString(), bNoWeightBlend);
 		}
 	}
 }
 
-FReply FLandscapeEditorCustomNodeBuilder_TargetLayers::OnTargetLayerMakePublicClicked(const TSharedRef<FLandscapeTargetListInfo> Target)
+void FLandscapeEditorCustomNodeBuilder_TargetLayers::CreateTargetLayerInfoAsset(const TSharedRef<FLandscapeTargetListInfo> Target, const FString& PackageName, const FString& FileName, const bool bNoWeightBlend)
 {
-	FScopedTransaction Transaction(LOCTEXT("Undo_MakePublic", "Make Layer Public"));
-	TArray<UObject*> Objects;
-	Objects.Add(Target->LayerInfoObj.Get());
-
-	FString Path = Target->Owner->GetOutermost()->GetName() + TEXT("_sharedassets");
-	bool bSucceed = ObjectTools::RenameObjects(Objects, false, TEXT(""), Path);
-	if (bSucceed)
+	if (FEdModeLandscape* LandscapeEdMode = GetEditorMode())
 	{
-		FEdModeLandscape* Mode = (FEdModeLandscape*)GLevelEditorModeTools().GetActiveMode(FBuiltinEditorModes::EM_Landscape);
-		if (Mode)
+		const FName LayerName = Target->GetLayerName();
+
+		ULandscapeLayerInfoObject* LayerInfo = UE::Landscape::CreateTargetLayerInfo(LayerName, PackageName, FileName);
+		LayerInfo->bNoWeightBlend = bNoWeightBlend;
+
+		if (LandscapeEdMode->CurrentToolTarget.LayerName == Target->LayerName
+			&& LandscapeEdMode->CurrentToolTarget.LayerInfo == Target->LayerInfoObj)
 		{
-			Mode->UpdateTargetList();
+			LandscapeEdMode->SetCurrentTargetLayer(Target->LayerName, Target->LayerInfoObj);
 		}
-	}
-	else
-	{
-		Transaction.Cancel();
-	}
 
-	return FReply::Handled();
+		Target->LayerInfoObj = LayerInfo;
+		Target->LandscapeInfo->CreateTargetLayerSettingsFor(LayerInfo);
+
+		// Show in the content browser
+		TArray<UObject*> Objects;
+		Objects.Add(LayerInfo);
+		GEditor->SyncBrowserToObjects(Objects);
+
+		ALandscape* LandscapeActor = Target->LandscapeInfo->LandscapeActor.Get();
+		LandscapeActor->UpdateTargetLayer(FName(LayerName), FLandscapeTargetLayerSettings(LayerInfo));
+
+		LandscapeEdMode->UpdateTargetList();
+	}
 }
 
 FReply FLandscapeEditorCustomNodeBuilder_TargetLayers::OnTargetLayerDeleteClicked(const TSharedRef<FLandscapeTargetListInfo> Target)
@@ -1726,9 +2034,13 @@ EVisibility FLandscapeEditorCustomNodeBuilder_TargetLayers::GetDebugModeLayerUsa
 EVisibility FLandscapeEditorCustomNodeBuilder_TargetLayers::GetLayersSubstractiveBlendVisibility(const TSharedRef<FLandscapeTargetListInfo> Target)
 {
 	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
-	if (LandscapeEdMode != nullptr && LandscapeEdMode->CanHaveLandscapeLayersContent() && Target->TargetType != ELandscapeToolTargetType::Heightmap && Target->LayerInfoObj.IsValid())
+	if (LandscapeEdMode != nullptr && Target->TargetType == ELandscapeToolTargetType::Weightmap && Target->LayerInfoObj.IsValid())
 	{
-		return EVisibility::Visible;
+		ULandscapeEditLayerBase* EditLayer = LandscapeEdMode->GetEditLayer(LandscapeEdMode->GetSelectedEditLayerIndex());
+		if (EditLayer && LandscapeEdMode->CanHaveLandscapeLayersContent())
+		{
+			return EVisibility::Visible;
+		}
 	}
 
 	return EVisibility::Collapsed;
@@ -1736,10 +2048,18 @@ EVisibility FLandscapeEditorCustomNodeBuilder_TargetLayers::GetLayersSubstractiv
 
 ECheckBoxState FLandscapeEditorCustomNodeBuilder_TargetLayers::IsLayersSubstractiveBlendChecked(const TSharedRef<FLandscapeTargetListInfo> Target)
 {
-	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
-	if (LandscapeEdMode)
+	if (const FEdModeLandscape* LandscapeEdMode = GetEditorMode())
 	{
-		return LandscapeEdMode->IsCurrentLayerBlendSubstractive(Target.Get().LayerInfoObj) ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+		ULandscapeEditLayerBase* EditLayer = LandscapeEdMode->GetEditLayer(LandscapeEdMode->GetSelectedEditLayerIndex());
+		if (EditLayer && Target->LayerInfoObj.IsValid())
+		{
+			const bool* AllocationBlend = EditLayer->GetWeightmapLayerAllocationBlend().Find(Target.Get().LayerInfoObj.Get());
+
+			if (AllocationBlend != nullptr)
+			{
+				return (*AllocationBlend) ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+			}
+		}
 	}
 
 	return ECheckBoxState::Unchecked;
@@ -1747,11 +2067,12 @@ ECheckBoxState FLandscapeEditorCustomNodeBuilder_TargetLayers::IsLayersSubstract
 
 void FLandscapeEditorCustomNodeBuilder_TargetLayers::OnLayersSubstractiveBlendChanged(ECheckBoxState NewCheckedState, const TSharedRef<FLandscapeTargetListInfo> Target)
 {
-	FEdModeLandscape* LandscapeEdMode = GetEditorMode();
-	if (LandscapeEdMode)
+	if (const FEdModeLandscape* LandscapeEdMode = GetEditorMode())
 	{
 		FScopedTransaction Transaction(LOCTEXT("Undo_SubtractiveBlend", "Set Subtractive Blend Layer"));
-		LandscapeEdMode->SetCurrentLayerSubstractiveBlendStatus(NewCheckedState == ECheckBoxState::Checked, Target.Get().LayerInfoObj);
+		ULandscapeEditLayerBase* EditLayer = LandscapeEdMode->GetEditLayer(LandscapeEdMode->GetSelectedEditLayerIndex());
+
+		EditLayer->AddOrUpdateWeightmapAllocationLayerBlend(Target.Get().LayerInfoObj.Get(), NewCheckedState == ECheckBoxState::Checked, /*bInModify =*/true);
 	}
 }
 
@@ -1857,6 +2178,22 @@ FReply SLandscapeEditorSelectableBorder::OnMouseButtonUp(const FGeometry& MyGeom
 					FSlateApplication::Get().PushMenu(SharedThis(this), WidgetPath, Content.ToSharedRef(), MouseEvent.GetScreenSpacePosition(), FPopupTransitionEffect(FPopupTransitionEffect::ContextMenu));
 				}
 			
+			return FReply::Handled().ReleaseMouseCapture();
+		}
+	}
+
+	return FReply::Unhandled();
+}
+
+FReply SLandscapeEditorSelectableBorder::OnMouseDoubleClick(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
+{
+	if (MyGeometry.IsUnderLocation(MouseEvent.GetScreenSpacePosition()))
+	{
+		if (MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton &&
+			OnDoubleClick.IsBound())
+		{
+			OnDoubleClick.Execute();
+
 			return FReply::Handled().ReleaseMouseCapture();
 		}
 	}

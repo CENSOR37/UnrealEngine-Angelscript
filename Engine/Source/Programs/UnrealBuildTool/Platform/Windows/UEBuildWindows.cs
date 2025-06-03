@@ -128,6 +128,16 @@ namespace UnrealBuildTool
 		ClangRTFM,
 
 		/// <summary>
+		/// Use the Clang variant for instrumentation.
+		/// </summary>
+		ClangInstrument,
+
+		/// <summary>
+		/// Use a custom version of Clang found using LLVM_CUSTOM_PATH environment variable.
+		/// </summary>
+		ClangCustom,
+
+		/// <summary>
 		/// Use the Intel oneAPI C++ compiler
 		/// </summary>
 		Intel,
@@ -168,7 +178,7 @@ namespace UnrealBuildTool
 		/// <returns>true if Clang based</returns>
 		public static bool IsClang(this WindowsCompiler Compiler)
 		{
-			return Compiler == WindowsCompiler.Clang || Compiler == WindowsCompiler.ClangRTFM || Compiler == WindowsCompiler.Intel;
+			return Compiler == WindowsCompiler.Clang || Compiler == WindowsCompiler.ClangRTFM || Compiler == WindowsCompiler.ClangInstrument || Compiler == WindowsCompiler.ClangCustom || Compiler == WindowsCompiler.Intel;
 		}
 
 		/// <summary>
@@ -263,13 +273,22 @@ namespace UnrealBuildTool
 		public int InlineFunctionExpansionLevel { get; set; } = 2;
 
 		/// <summary>
+		/// If specificed Visual Studio Dynamic Debugging support will be enabled, unless the compiler or linker is not MSVC or LTCG is enabled
+		/// </summary>
+		[RequiresUniqueBuildEnvironment]
+		[ConfigFile(ConfigHierarchyType.Engine, "/Script/WindowsTargetPlatform.WindowsTargetSettings", "bDynamicDebugging")]
+		[XmlConfigFile(Category = "WindowsPlatform")]
+		[CommandLine("-DynamicDebugging")]
+		public bool bDynamicDebugging { get; set; }
+
+		/// <summary>
 		/// Version of the compiler toolchain to use on Windows platform. A value of "default" will be changed to a specific version at UBT start up.
 		/// </summary>
 		[ConfigFile(ConfigHierarchyType.Engine, "/Script/WindowsTargetPlatform.WindowsTargetSettings", "Compiler")]
 		[XmlConfigFile(Category = "WindowsPlatform")]
 		[CommandLine("-2022", Value = nameof(WindowsCompiler.VisualStudio2022))]
 		[CommandLine("-Compiler=")]
-		public WindowsCompiler Compiler = WindowsCompiler.Default;
+		public WindowsCompiler Compiler { get; set; } = WindowsCompiler.Default;
 
 		/// <summary>
 		/// Version of the toolchain to use on Windows platform when a non-msvc Compiler is in use, to locate include paths etc.
@@ -277,12 +296,24 @@ namespace UnrealBuildTool
 		[ConfigFile(ConfigHierarchyType.Engine, "/Script/WindowsTargetPlatform.WindowsTargetSettings", "Toolchain")]
 		[XmlConfigFile(Category = "WindowsPlatform")]
 		[CommandLine("-VCToolchain=")]
-		public WindowsCompiler ToolChain
+		public WindowsCompiler ToolChain { get; set; } = WindowsCompiler.Default;
+
+		/// <summary>
+		/// Order of preference when Compiler is set to Default. If populated and none listed are available this will cause a warning.
+		/// </summary>
+		[XmlConfigFile(Category = "WindowsPlatform")]
+		public string[] PreferredCompilers
 		{
-			get => ToolChainPrivate ?? (Compiler.IsMSVC() ? Compiler : WindowsPlatform.GetDefaultCompiler(Target.ProjectFile, Architecture, Target.Logger, true));
-			set => ToolChainPrivate = value;
+			get => _preferredCompilersPrivate ?? DefaultPreferredCompilers;
+			set => _preferredCompilersPrivate = value;
 		}
-		private WindowsCompiler? ToolChainPrivate = null;
+		private string[]? _preferredCompilersPrivate = null;
+
+		/// <summary>
+		/// Default order of preference when Compiler is set to Default. If populated and none listed are available this will cause a warning.
+		/// </summary>
+		[XmlConfigFile(Category = "WindowsPlatform")]
+		private string[] DefaultPreferredCompilers = [];
 
 		/// <summary>
 		/// Architecture of Target.
@@ -361,6 +392,14 @@ namespace UnrealBuildTool
 		public bool bAllowClangLinker = true;
 
 		/// <summary>
+		/// True if we should use the Rad linker
+		/// </summary>
+		[ConfigFile(ConfigHierarchyType.Engine, "/Script/WindowsTargetPlatform.WindowsTargetSettings", "bAllowRadLinker")]
+		[XmlConfigFile(Category = "WindowsPlatform")]
+		[CommandLine("-RadLinker")]
+		public bool bAllowRadLinker = false;
+
+		/// <summary>
 		/// The specific Windows SDK version to use. This may be a specific version number (for example, "8.1", "10.0" or "10.0.10150.0"), or the string "Latest", to select the newest available version.
 		/// By default, and if it is available, we use the Windows SDK version indicated by WindowsPlatform.DefaultWindowsSdkVersion (otherwise, we use the latest version).
 		/// </summary>
@@ -414,6 +453,7 @@ namespace UnrealBuildTool
 		/// Enable building with the Win10 SDK instead of the older Win8.1 SDK 
 		/// </summary>
 		[ConfigFile(ConfigHierarchyType.Engine, "/Script/WindowsTargetPlatform.WindowsTargetSettings", "bUseWindowsSDK10")]
+		[Obsolete]
 		public bool bUseWindowsSDK10 = false;
 
 		/// <summary>
@@ -447,14 +487,28 @@ namespace UnrealBuildTool
 		public string? ProductName;
 
 		/// <summary>
-		/// Enables address sanitizer (ASan). Only supported for Visual Studio 2019 16.7.0 and up.
+		/// Enables address sanitizer (ASan)
 		/// </summary>
 		[XmlConfigFile(Category = "BuildConfiguration", Name = "bEnableAddressSanitizer")]
 		[CommandLine("-EnableASan")]
 		public bool bEnableAddressSanitizer = false;
 
 		/// <summary>
-		/// Enables LibFuzzer. Only supported for Visual Studio 2022 17.0.0 and up.
+		/// Enables undefined behavior sanitizer (UBSan)
+		/// </summary>
+		[XmlConfigFile(Category = "BuildConfiguration", Name = "bEnableUndefinedBehaviorSanitizer")]
+		[CommandLine("-EnableUBSan")]
+		public bool bEnableUndefinedBehaviorSanitizer = false;
+		
+		/// <summary>
+		/// Enables instrumentation.
+		/// </summary>
+		[XmlConfigFile(Category = "BuildConfiguration", Name = "bEnableInstrumentation")]
+		[CommandLine("-EnableInstrumentation")]
+		public bool bEnableInstrumentation = false;
+
+		/// <summary>
+		/// Enables LibFuzzer.
 		/// </summary>
 		[XmlConfigFile(Category = "BuildConfiguration", Name = "bEnableLibFuzzer")]
 		[CommandLine("-EnableLibFuzzer")]
@@ -557,6 +611,14 @@ namespace UnrealBuildTool
 		[XmlConfigFile(Category = "WindowsPlatform")]
 		[CommandLine("-DisableVolatileMetadata")]
 		public bool bDisableVolatileMetadata { get; set; } = false;
+
+		/// <summary>
+		/// Controls how the members of a structure are packed into memory and specifies the same packing for all structures in a module.
+		/// See https://learn.microsoft.com/en-us/cpp/build/reference/zp-struct-member-alignment
+		/// </summary>
+		[RequiresUniqueBuildEnvironment]
+		[XmlConfigFile(Category = "WindowsPlatform")]
+		public int? StructMemberAlignment { get; set; } = 8;
 
 		/// <summary>
 		/// Whether to request the linker create a stripped pdb file as part of the build.
@@ -714,6 +776,12 @@ namespace UnrealBuildTool
 		public bool bUseXCurl = false;
 
 		/// <summary>
+		/// Whether to enable the experimental remote debugging configuration.
+		/// </summary>
+		[XmlConfigFile(Category = "WindowsPlatform")]
+		public bool bEnableExperimentalRemoteDebugging = false;
+
+		/// <summary>
 		/// Settings for PVS studio
 		/// </summary>
 		public PVSTargetSettings PVS = new PVSTargetSettings();
@@ -732,7 +800,7 @@ namespace UnrealBuildTool
 			get
 			{
 				DirectoryReference? NetFxSdkDir;
-				if (RuntimePlatform.IsWindows && MicrosoftPlatformSDK.TryGetNetFxSdkInstallDir(out NetFxSdkDir))
+				if (OperatingSystem.IsWindows() && MicrosoftPlatformSDK.TryGetNetFxSdkInstallDir(out NetFxSdkDir))
 				{
 					return NetFxSdkDir.FullName;
 				}
@@ -788,6 +856,8 @@ namespace UnrealBuildTool
 			{
 				case WindowsCompiler.Clang:
 				case WindowsCompiler.ClangRTFM:
+				case WindowsCompiler.ClangInstrument:
+				case WindowsCompiler.ClangCustom:
 				case WindowsCompiler.Intel:
 				case WindowsCompiler.VisualStudio2022:
 					return "2015"; // VS2022 is backwards compatible with VS2015 compiler
@@ -866,6 +936,8 @@ namespace UnrealBuildTool
 
 		public int InlineFunctionExpansionLevel => Inner.InlineFunctionExpansionLevel;
 
+		public bool bDynamicDebugging => Inner.bDynamicDebugging;
+
 		public WindowsCompiler Compiler => Inner.Compiler;
 
 		public WindowsCompiler ToolChain => Inner.ToolChain;
@@ -886,8 +958,6 @@ namespace UnrealBuildTool
 
 		public bool bPixProfilingEnabled => Inner.bPixProfilingEnabled;
 
-		public bool bUseWindowsSDK10 => Inner.bUseWindowsSDK10;
-
 		public bool bUseCPPWinRT => Inner.bUseCPPWinRT;
 
 		public bool bVCFastFail => Inner.bVCFastFail;
@@ -898,6 +968,8 @@ namespace UnrealBuildTool
 
 		public bool bAllowClangLinker => Inner.bAllowClangLinker;
 
+		public bool bAllowRadLinker => Inner.bAllowRadLinker;
+
 		public bool bEnableRayTracing => Inner.bEnableRayTracing;
 
 		public string? CompanyName => Inner.CompanyName;
@@ -907,6 +979,10 @@ namespace UnrealBuildTool
 		public string? ProductName => Inner.ProductName;
 
 		public bool bEnableAddressSanitizer => Inner.bEnableAddressSanitizer;
+
+		public bool bEnableUndefinedBehaviorSanitizer => Inner.bEnableUndefinedBehaviorSanitizer;
+
+		public bool bEnableInstrumentation => Inner.bEnableInstrumentation;
 
 		public bool bEnableLibFuzzer => Inner.bEnableLibFuzzer;
 
@@ -919,7 +995,7 @@ namespace UnrealBuildTool
 		public string? ModuleDefinitionFile => Inner.ModuleDefinitionFile;
 
 		public string? ManifestFile => Inner.ManifestFile;
-
+		
 		public string? ApplicationIcon => Inner.ApplicationIcon;
 
 		public bool bNeedsLegacyStdioDefinitionsLib => Inner.bNeedsLegacyStdioDefinitionsLib;
@@ -937,6 +1013,8 @@ namespace UnrealBuildTool
 		public bool bStrictODRViolationConformance => Inner.bStrictODRViolationConformance;
 
 		public bool bDisableVolatileMetadata => Inner.bDisableVolatileMetadata;
+
+		public int? StructMemberAlignment => Inner.StructMemberAlignment;
 
 		public bool bStripPrivateSymbols => Inner.bStripPrivateSymbols;
 
@@ -981,6 +1059,8 @@ namespace UnrealBuildTool
 		public bool bUseBundledDbgHelp => Inner.bUseBundledDbgHelp;
 
 		public bool bUseXCurl => Inner.bUseXCurl;
+
+		public bool bEnableExperimentalRemoteDebugging => Inner.bEnableExperimentalRemoteDebugging;
 
 		public ReadOnlyPVSTargetSettings PVS
 		{
@@ -1134,7 +1214,7 @@ namespace UnrealBuildTool
 		[SupportedOSPlatform("windows")]
 		protected virtual VCEnvironment CreateVCEnvironment(TargetRules Target)
 		{
-			return VCEnvironment.Create(Target.WindowsPlatform.Compiler, Target.WindowsPlatform.ToolChain, Platform, Target.WindowsPlatform.Architecture, Target.WindowsPlatform.CompilerVersion, Target.WindowsPlatform.ToolchainVersion, Target.WindowsPlatform.WindowsSdkVersion, null, Target.WindowsPlatform.bUseCPPWinRT, Target.WindowsPlatform.bAllowClangLinker, Logger);
+			return VCEnvironment.Create(Target.WindowsPlatform.Compiler, Target.WindowsPlatform.ToolChain, Platform, Target.WindowsPlatform.Architecture, Target.WindowsPlatform.CompilerVersion, Target.WindowsPlatform.ToolchainVersion, Target.WindowsPlatform.WindowsSdkVersion, null, Target.WindowsPlatform.bUseCPPWinRT, Target.WindowsPlatform.bAllowClangLinker, Target.WindowsPlatform.bAllowRadLinker, Logger);
 		}
 
 		/// <summary>
@@ -1142,6 +1222,8 @@ namespace UnrealBuildTool
 		/// </summary>
 		public override void ValidateTarget(TargetRules Target)
 		{
+			base.ValidateTarget(Target);
+
 			if (Platform == UnrealTargetPlatform.Win64)
 			{
 				Target.WindowsPlatform.Architecture = Target.Architecture;// == UnrealArch.Default ? UnrealArch.X64 : Target.Architecture;
@@ -1150,17 +1232,19 @@ namespace UnrealBuildTool
 				bool bCompilingForArm = !Target.Architecture.bIsX64;
 				if (bCompilingForArm && Target.Name != "UnrealHeaderTool")
 				{
+					// TODO: Force unique build environment due to disabled plugins
+					Target.BuildEnvironment = TargetBuildEnvironment.Unique;
 					if (Target.WindowsPlatform.Architecture == UnrealArch.Arm64ec)
 					{
 						Target.DisablePlugins.AddRange(new string[]
 						{
-							"Reflex",
-							"VirtualCamera", // WebRTC currently does not link properly
+							"Reflex", // nvapi
+							"ACLPlugin", // __vectorcall calling convention is not currently supported
 						});
 						Target.GlobalDefinitions.Add("UE_EXTERNAL_PROFILING_ENABLED=0");
 					}
 
-					// disbling some plugins until we get arm64 libs
+					// disabling some plugins until we get arm64 libs
 					if (Target.WindowsPlatform.Architecture == UnrealArch.Arm64)
 					{
 						Target.DisablePlugins.AddRange(new string[]
@@ -1168,38 +1252,20 @@ namespace UnrealBuildTool
 							// steamapi
 							"OnlineSubsystemSteam",
 							"SteamSockets",
+							"SteamShared",
+							"SteamController",
+							"SocketSubsystemSteamIP",
 
-							// WebRTC / VPX
-							"VirtualCamera",
-
-							// Boost (some of these may not be needed, but it doesn't hurt to list)
-							"USDImporter",
-							"ChaosFlesh",
-							"Interchange",
-							"ChaosClothAssetEditor",
-							"GLTFExporter",
-							"InterchangeAudio",
-							"MetaHuman",
-							"DatasmithInterchange",
-							"InterchangeEditor",
-							"MeshPainting",
+							// nvapi
+							"Reflex",
 
 							// DVP
 							"MediaIOFramework",
 							"Composure",
 
-							// Flite
-							"TextToSpeech",
-
-							// EOSSDK
-							"OnlineSubsystemEOS",
-							"OnlineServicesEOS",
-
 							// sce lib
 							"WinDualShock",
 						});
-
-						Target.bCompileCEF3 = false;
 					}
 
 					Target.DisablePlugins.AddRange(new string[]
@@ -1218,36 +1284,25 @@ namespace UnrealBuildTool
 				Target.bCompileCEF3 = false;
 			}
 
-			// If clang is selected for static analysis, switch compiler to clang and proceed
-			// as normal.
-			if (Target.StaticAnalyzer == StaticAnalyzer.Clang)
+			if (Target.WindowsPlatform.bEnableInstrumentation) 
 			{
-				if (!Target.WindowsPlatform.Compiler.IsClang())
-				{
-					Target.WindowsPlatform.Compiler = WindowsCompiler.Clang;
-				}
-				Target.StaticAnalyzer = StaticAnalyzer.Default;
+				Target.WindowsPlatform.Compiler = WindowsCompiler.ClangInstrument;
 
-				// Clang static analysis requires non unity builds
-				Target.bUseUnityBuild = false;
-			}
-			else if (Target.StaticAnalyzer != StaticAnalyzer.None &&
-					 Target.StaticAnalyzerOutputType != StaticAnalyzerOutputType.Text)
-			{
-				Logger.LogInformation("Defaulting static analyzer output type to text");
+				// We always use clang linker with ClangInstrument.
+				Target.WindowsPlatform.bAllowClangLinker = true;
 			}
 
 			if (Target.bUseAutoRTFMCompiler)
 			{
-				// We check the static analyzer, and only allow using the AutoRTFM compiler if
+				// We check the static analyzer, and only allow using the Auto-RTFM compiler if
 				// we are not doing static analysis, or are explicitly wanting to use clang.
 				switch (Target.StaticAnalyzer)
 				{
-					default:
+					case StaticAnalyzer.PVSStudio:
 						break;
-					case StaticAnalyzer.None:
-					case StaticAnalyzer.Clang:
-					case StaticAnalyzer.Default:
+
+					// All other analysis cases should use the ClangRTFM compiler as requested
+					default:
 						Target.WindowsPlatform.Compiler = WindowsCompiler.ClangRTFM;
 
 						// We always use clang linker with AutoRTFM.
@@ -1256,10 +1311,61 @@ namespace UnrealBuildTool
 				}
 			}
 
+			if (Target.WindowsPlatform.bEnableUndefinedBehaviorSanitizer)
+			{
+				// UBSan currently requires a clang toolchain
+				if (!Target.WindowsPlatform.Compiler.IsClang())
+				{
+					Target.WindowsPlatform.Compiler = WindowsCompiler.Clang;
+				}
+			}
+
 			// Set the compiler version if necessary
 			if (Target.WindowsPlatform.Compiler == WindowsCompiler.Default)
 			{
-				Target.WindowsPlatform.Compiler = GetDefaultCompiler(Target.ProjectFile, Target.WindowsPlatform.Architecture, Logger, !Platform.IsInGroup(UnrealPlatformGroup.Microsoft));
+				Target.WindowsPlatform.Compiler = GetDefaultCompiler(Target, Target.WindowsPlatform.Architecture, Logger, !Platform.IsInGroup(UnrealPlatformGroup.Microsoft));
+			}
+
+			// Set the toolchain version if necessary
+			if (Target.WindowsPlatform.ToolChain == WindowsCompiler.Default)
+			{
+				Target.WindowsPlatform.ToolChain = GetDefaultToolchain(Target, Target.WindowsPlatform.Architecture, Logger, !Platform.IsInGroup(UnrealPlatformGroup.Microsoft));
+			}
+
+			if (Target.StaticAnalyzer == StaticAnalyzer.VisualCpp
+				|| (Target.StaticAnalyzer == StaticAnalyzer.Default && Target.WindowsPlatform.Compiler.IsMSVC()))
+			{
+				// VisualCpp static analysis requires MSVC
+				if (!Target.WindowsPlatform.Compiler.IsMSVC())
+				{
+					Target.WindowsPlatform.Compiler = WindowsCompiler.VisualStudio2022;
+				}
+				Target.StaticAnalyzer = StaticAnalyzer.Default;
+			}
+			else if (Target.StaticAnalyzer == StaticAnalyzer.Clang
+				|| (Target.StaticAnalyzer == StaticAnalyzer.Default && Target.WindowsPlatform.Compiler.IsClang()))
+			{
+				// Clang static analysis requires a clang toolchain
+				if (!Target.WindowsPlatform.Compiler.IsClang())
+				{
+					Target.WindowsPlatform.Compiler = WindowsCompiler.Clang;
+				}
+				Target.StaticAnalyzer = StaticAnalyzer.Default;
+
+				// Clang static analysis requires non unity builds
+				Target.bUseUnityBuild = false;
+				if (Target.bStaticAnalyzerIncludeGenerated)
+				{
+					Target.bAlwaysUseUnityForGeneratedFiles = false;
+				}
+			}
+			else if (Target.StaticAnalyzer == StaticAnalyzer.PVSStudio)
+			{
+				// Disable PCHs for PVS studio analyzer.
+				Target.bUsePCHFiles = false;
+
+				// PVSStudio static analysis requires MSVC
+				Target.WindowsPlatform.Compiler = WindowsCompiler.VisualStudio2022;
 			}
 
 			// Disable linking and ignore build outputs if we're using a static analyzer
@@ -1270,19 +1376,13 @@ namespace UnrealBuildTool
 
 				// Enable extended warnings when analyzing
 				Target.WindowsPlatform.bVCExtendedWarningInfo = true;
+
+				// Disable Dynamic Debugging when analyzing
+				Target.WindowsPlatform.bDynamicDebugging = false;
 			}
 
-			// Disable PCHs for PVS studio analyzer.
-			if (Target.StaticAnalyzer == StaticAnalyzer.PVSStudio)
-			{
-				Target.bUsePCHFiles = false;
-			}
-
-			// Disable chaining PCH files if not using clang
-			if (!Target.WindowsPlatform.Compiler.IsClang())
-			{
-				Target.bChainPCHs = false;
-			}
+			// Disable chaining PCH files
+			Target.bChainPCHs = false;
 
 			// E&C support.
 			if (Target.bSupportEditAndContinue || Target.bAdaptiveUnityEnablesEditAndContinue)
@@ -1308,6 +1408,24 @@ namespace UnrealBuildTool
 				Target.bDisableDebugInfoForGeneratedCode = false;
 			}
 
+			if (Target.WindowsPlatform.bDynamicDebugging)
+			{
+				// Monolithic targets always require increasing the pdb page size with Dynamic Debugging or linking may fail
+				if (Target.LinkType == TargetLinkType.Monolithic && (Target.WindowsPlatform.PdbPageSize ?? 0) < 16384)
+				{
+					Target.WindowsPlatform.PdbPageSize = 16384;
+				}
+
+				// '/DYNAMICDEOPT' combined with '/OPT:ICF' has a degraded debugging experience;
+				if (Target.WindowsPlatform.bMergeIdenticalCOMDATs)
+				{
+					if (Target.WindowsPlatform.bMergeIdenticalCOMDATs)
+					{
+						Target.WindowsPlatform.bMergeIdenticalCOMDATs = false;
+					}
+				}
+			}
+
 			Target.bCompileISPC = true;
 
 			if (OperatingSystem.IsWindows())
@@ -1323,6 +1441,15 @@ namespace UnrealBuildTool
 				Target.WindowsPlatform.WindowsSdkVersion = Target.WindowsPlatform.Environment.WindowsSdkVersion.ToString();
 
 				ValidateToolchainVersion(Target);
+			}
+
+			if (Target.StaticAllocator == StaticAllocatorType.None)
+			{
+				Target.StaticAllocator = StaticAllocatorType.Binned2;
+			}
+			if (Target.WindowsPlatform.bEnableAddressSanitizer)
+			{
+				Target.StaticAllocator = StaticAllocatorType.Ansi;
 			}
 		}
 
@@ -1377,8 +1504,61 @@ namespace UnrealBuildTool
 		/// Gets the default compiler which should be used, if it's not set explicitly by the target, command line, or config file.
 		/// </summary>
 		/// <returns>The default compiler version</returns>
-		internal static WindowsCompiler GetDefaultCompiler(FileReference? ProjectFile, UnrealArch Architecture, ILogger Logger, bool bSkipWarning = false)
+		private static IEnumerable<WindowsCompiler> GetPreferredCompilers(TargetRules? TargetRules)
 		{
+			if (TargetRules == null)
+			{
+				yield break;
+			}
+			foreach (string enumString in TargetRules.WindowsPlatform.PreferredCompilers)
+			{
+				if (Enum.TryParse(enumString, out WindowsCompiler result))
+				{
+					yield return result;
+				}
+			}
+		}
+
+		/// <summary>
+		/// Gets the default compiler which should be used, if it's not set explicitly by the target, command line, or config file.
+		/// </summary>
+		/// <returns>The default compiler version</returns>
+		internal static WindowsCompiler GetDefaultCompiler(TargetRules? TargetRules, UnrealArch Architecture, ILogger Logger, bool bSkipWarning = false)
+		{
+			IEnumerable<WindowsCompiler> PreferredCompilers = GetPreferredCompilers(TargetRules);
+			if (PreferredCompilers.Any())
+			{
+				WindowsCompiler? Compiler = PreferredCompilers.FirstOrDefault(x => MicrosoftPlatformSDK.HasValidCompiler(x, Architecture, Logger));
+				if (Compiler != null)
+				{
+					if (Compiler != PreferredCompilers.First())
+					{
+						Logger.Log(bSkipWarning || MicrosoftPlatformSDK.IgnoreToolchainErrors ? LogLevel.Debug : LogLevel.Warning, "{Target} preferred compiler {Preferred} not available, compiler set to {Compiler}", TargetRules?.Name ?? "Default", PreferredCompilers.First(), Compiler);
+					}
+					else
+					{
+						Logger.LogDebug("{Target} Compiler set to preferred compiler {Compiler}", TargetRules?.Name ?? "Default", Compiler);
+					}
+					return (WindowsCompiler)Compiler;
+				}
+				Logger.Log(bSkipWarning || MicrosoftPlatformSDK.IgnoreToolchainErrors ? LogLevel.Debug : LogLevel.Warning, "{Target} No preferred compilers available [{Preferred}]", TargetRules?.Name ?? "Default", String.Join(',', PreferredCompilers));
+			}
+
+			return GetDefaultToolchain(TargetRules, Architecture, Logger, bSkipWarning);
+		}
+
+		/// <summary>
+		/// Gets the default toolchain which should be used, if it's not set explicitly by the target, command line, or config file.
+		/// </summary>
+		/// <returns>The default toolchain version</returns>
+		internal static WindowsCompiler GetDefaultToolchain(TargetRules? TargetRules, UnrealArch Architecture, ILogger Logger, bool bSkipWarning = false)
+		{
+			// If the compiler is set to MSVC, it should also be used as the toolchain
+			if (TargetRules?.WindowsPlatform.Compiler.IsMSVC() == true)
+			{
+				return TargetRules.WindowsPlatform.Compiler;
+			}
+
 			// If there's no specific compiler set, try to pick the matching compiler for the selected IDE
 			if (ProjectFileGeneratorSettings.Format != null)
 			{
@@ -1404,7 +1584,7 @@ namespace UnrealBuildTool
 
 			// Check the editor settings too
 			ProjectFileFormat PreferredAccessor;
-			if (ProjectFileGenerator.GetPreferredSourceCodeAccessor(ProjectFile, out PreferredAccessor))
+			if (ProjectFileGenerator.GetPreferredSourceCodeAccessor(TargetRules?.ProjectFile, out PreferredAccessor))
 			{
 				if (PreferredAccessor == ProjectFileFormat.VisualStudio2022)
 				{
@@ -1418,7 +1598,7 @@ namespace UnrealBuildTool
 				return WindowsCompiler.VisualStudio2022;
 			}
 
-			if (!bSkipWarning)
+			if (!bSkipWarning && !MicrosoftPlatformSDK.IgnoreToolchainErrors)
 			{
 				UEBuildPlatformSDK? SDK = GetSDK(UnrealTargetPlatform.Win64);
 				VersionNumber? MinimumMsvcVersion = SDK?.GetVersionNumberFromConfig("MinimumVisualCppVersion");
@@ -1566,19 +1746,26 @@ namespace UnrealBuildTool
 		/// <returns>True if the string matches the name of a build product, false otherwise</returns>
 		public override bool IsBuildProduct(string FileName, string[] NamePrefixes, string[] NameSuffixes)
 		{
-			return IsBuildProductName(FileName, NamePrefixes, NameSuffixes, ".exe")
-				|| IsBuildProductName(FileName, NamePrefixes, NameSuffixes, ".dll")
-				|| IsBuildProductName(FileName, NamePrefixes, NameSuffixes, ".dll.response")
-				|| IsBuildProductName(FileName, NamePrefixes, NameSuffixes, ".dll.rsp")
-				|| IsBuildProductName(FileName, NamePrefixes, NameSuffixes, ".lib")
-				|| IsBuildProductName(FileName, NamePrefixes, NameSuffixes, ".pdb")
-				|| IsBuildProductName(FileName, NamePrefixes, NameSuffixes, ".full.pdb")
-				|| IsBuildProductName(FileName, NamePrefixes, NameSuffixes, ".exp")
-				|| IsBuildProductName(FileName, NamePrefixes, NameSuffixes, ".obj")
-				|| IsBuildProductName(FileName, NamePrefixes, NameSuffixes, ".map")
-				|| IsBuildProductName(FileName, NamePrefixes, NameSuffixes, ".objpaths")
-				|| IsBuildProductName(FileName, NamePrefixes, NameSuffixes, ".natvis")
-				|| IsBuildProductName(FileName, NamePrefixes, NameSuffixes, ".natstepfilter");
+			IEnumerable<string> extensions = [
+				".exe",
+				".dll",
+				".dll.response",
+				".dll.rsp",
+				".lib",
+				".pdb",
+				".full.pdb",
+				".exp",
+				".obj",
+				".map",
+				".objpaths",
+				".natvis",
+				".natstepfilter",
+				".natjmc"
+			];
+
+			return extensions.Any(x => IsBuildProductName(FileName, NamePrefixes, NameSuffixes, x))
+				|| extensions.Select(x => $".alt{x}").Any(x => IsBuildProductName(FileName, NamePrefixes, NameSuffixes, x));
+
 		}
 
 		/// <summary>
@@ -1682,6 +1869,12 @@ namespace UnrealBuildTool
 				{
 					bBuildShaderFormats = true;
 				}
+			}
+
+			// If instrumentation is active, we need to inject the instrumentation module in every other module
+			if (Target.WindowsPlatform.bEnableInstrumentation && ModuleName != "Instrumentation")
+			{
+				Rules.PrivateDependencyModuleNames.Add("Instrumentation");
 			}
 
 			// allow standalone tools to use target platform modules, without needing Engine
@@ -1853,6 +2046,29 @@ namespace UnrealBuildTool
 
 			CompileEnvironment.Definitions.Add("WINDOWS_MAX_NUM_TLS_SLOTS=" + Target.WindowsPlatform.MaxNumTlsSlots.ToString());
 			CompileEnvironment.Definitions.Add("WINDOWS_MAX_NUM_THREADS_WITH_TLS_SLOTS=" + Target.WindowsPlatform.MaxNumThreadsWithTlsSlots.ToString());
+
+			// Validate PGO data
+			if (CompileEnvironment.bPGOOptimize && CompileEnvironment.PGODirectory != null && Target.WindowsPlatform.Compiler.IsClang() && Target.WindowsPlatform.bIgnoreStalePGOData)
+			{
+				string CompilerVersionFilename = Path.Combine(CompileEnvironment.PGODirectory!, "PGOProfileCompilerInfo.txt");
+				if (File.Exists(CompilerVersionFilename) && Target.WindowsPlatform.Environment != null)
+				{
+					string[] ProfileCompilerVersionLines = File.ReadAllLines(CompilerVersionFilename);
+					if (ProfileCompilerVersionLines.Length >= 2 & Enum.TryParse(ProfileCompilerVersionLines[0].Trim(), false, out WindowsCompiler ProfileCompiler) && VersionNumber.TryParse(ProfileCompilerVersionLines[1].Trim(), out VersionNumber? ProfileVersion))
+					{
+						VersionNumber CompilerVersion = Target.WindowsPlatform.Compiler.IsIntel() ? MicrosoftPlatformSDK.GetClangVersionForIntelCompiler(Target.WindowsPlatform.Environment.CompilerPath) : Target.WindowsPlatform.Environment.CompilerVersion;
+						if (ProfileCompiler.IsClang() && ProfileVersion.Components[0] > CompilerVersion.Components[0])
+						{
+							Logger.LogWarning("PGO Profile major LLVM version is newer than PGO Optimize LLVM major version. Profile Guided Optimization will be disabled for {Config} until new PGO Profile data is generated.", Target.Configuration.ToString());
+							Logger.LogInformation("Profile: {ProfileCompiler} ({ProfileVersion}) Optimize: {OptimizeCompiler} ({OptimizeVersion})", ProfileCompiler, ProfileVersion, Target.WindowsPlatform.Compiler, CompilerVersion);
+							CompileEnvironment.bPGOOptimize = false;
+							LinkEnvironment.bPGOOptimize = false;
+							CompileEnvironment.bAllowLTCG = true;
+							LinkEnvironment.bAllowLTCG = true;
+						}
+					}
+				}
+			}
 		}
 
 		/// <summary>

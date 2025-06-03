@@ -671,8 +671,6 @@ public:
 
 		if (EnumHasAnyLightCardModeFlags(RenderPassData, EShaderParameterLightCardMode::LIGHTCARD_UNDER | EShaderParameterLightCardMode::LIGHTCARD_OVER))
 		{
-			RenderPassData.PSParameters.LightCardGamma = ICVFXParameters.LightCardGamma;
-
 			RenderPassData.PSParameters.LightCardUnderTexture = ICVFXParameters.LightCardUnder.Texture ? ICVFXParameters.LightCardUnder.Texture : ICVFXParameters.LightCardOver.Texture;
 			RenderPassData.PSParameters.LightCardOverTexture  = ICVFXParameters.LightCardOver.Texture  ? ICVFXParameters.LightCardOver.Texture  : ICVFXParameters.LightCardUnder.Texture;
 
@@ -724,8 +722,6 @@ public:
 
 		if (EnumHasAnyLightCardModeFlags(RenderPassData, EShaderParameterLightCardMode::UVLIGHTCARD_UNDER | EShaderParameterLightCardMode::UVLIGHTCARD_OVER))
 		{
-			RenderPassData.PSParameters.LightCardGamma = ICVFXParameters.LightCardGamma;
-
 			RenderPassData.PSParameters.UVLightCardUnderTexture = ICVFXParameters.UVLightCardUnder.Texture ? ICVFXParameters.UVLightCardUnder.Texture : ICVFXParameters.UVLightCardOver.Texture;
 			RenderPassData.PSParameters.UVLightCardOverTexture  = ICVFXParameters.UVLightCardOver.Texture  ? ICVFXParameters.UVLightCardOver.Texture  : ICVFXParameters.UVLightCardUnder.Texture;
 
@@ -768,7 +764,7 @@ public:
 	EDisplayClusterShaderParametersICVFX_ChromakeySource GetCameraOverlapParameters(FIcvfxRenderPassData& RenderPassData)
 	{
 		int32 OverlapCameraNum = 0;
-		EDisplayClusterShaderParametersICVFX_ChromakeySource OutChromakeySource = EDisplayClusterShaderParametersICVFX_ChromakeySource::Unknown;
+		EDisplayClusterShaderParametersICVFX_ChromakeySource OutChromakeySource = EDisplayClusterShaderParametersICVFX_ChromakeySource::Default;
 
 		if (EnumHasAnyFlags(RenderState, EIcvfxPassRenderState::EnableInnerFrustumChromakeyOverlap))
 		{
@@ -859,11 +855,30 @@ public:
 		}
 		
 		const FDisplayClusterShaderParameters_ICVFX::FCameraSettings& Camera = ICVFXParameters.Cameras[ActiveCameraIndex];
-		
-		switch (InChromakeySource == EDisplayClusterShaderParametersICVFX_ChromakeySource::Unknown ? Camera.ChromakeySource : InChromakeySource)
+
+		EDisplayClusterShaderParametersICVFX_ChromakeySource ChromakeySource = Camera.ChromakeySource;
+
+		// Override by overlap
+		if (InChromakeySource != EDisplayClusterShaderParametersICVFX_ChromakeySource::Default)
+		{
+			ChromakeySource = InChromakeySource;
+		};
+
+
+		switch (ChromakeySource)
 		{
 		case EDisplayClusterShaderParametersICVFX_ChromakeySource::ChromakeyLayers:
 		{
+			// Protection against invalid parameter combinations
+			if (RenderPassData.PSParameters.InnerCameraTexture == nullptr || Camera.Chromakey.Texture == nullptr)
+			{
+				// There is no InCamera texture and no frame colour, we have nothing to render.
+				// Disable this camera, wrong combination
+				RenderPassData.PSPermutationVector.Set<IcvfxShaderPermutation::FIcvfxShaderInnerCamera>(false);
+
+				return false;
+			}
+
 			RenderPassData.PSParameters.ChromakeyColor = Camera.ChromakeyColor;
 			RenderPassData.PSParameters.ChromakeyCameraTexture = Camera.Chromakey.Texture;
 			RenderPassData.PSParameters.ChromakeyCameraSampler = TStaticSamplerState<SF_Trilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
@@ -889,9 +904,20 @@ public:
 			return true;
 		}
 
+		case EDisplayClusterShaderParametersICVFX_ChromakeySource::Default:
+			// By default chromakey is disabled
 		case EDisplayClusterShaderParametersICVFX_ChromakeySource::Disabled:
 		default:
 			break;
+		}
+
+		// Protection against invalid parameter combinations
+		if (RenderPassData.PSParameters.InnerCameraTexture == nullptr)
+		{
+			// Disable this camera, wrong combination
+			RenderPassData.PSPermutationVector.Set<IcvfxShaderPermutation::FIcvfxShaderInnerCamera>(false);
+
+			return false;
 		}
 
 		return false;
@@ -961,6 +987,20 @@ public:
 
 			// Configure Lightcards:
 			{
+				// Both LightCards textures use linear gamma, so they have the same gamma correction at the end.
+				{
+					// The LightCard texture is in linear color space and should be converted to the target gamma.
+					// Math: GammaDst = Pow( LinearSrc, (1/Gamma) ).
+					if (ICVFXParameters.LightCardGamma > KINDA_SMALL_NUMBER)
+					{
+						RenderPassData.PSParameters.LightCardGamma = 1.0f / ICVFXParameters.LightCardGamma;
+					}
+					else
+					{
+						RenderPassData.PSParameters.LightCardGamma = 1.0f;
+					}
+				}
+
 				InitializeLightCardParameters(RenderPassData);
 				GetLightCardParameters(RenderPassData);
 				GetUVLightCardParameters(RenderPassData);
@@ -968,7 +1008,8 @@ public:
 
 			if (GetCameraParameters(RenderPassData))
 			{
-				const EDisplayClusterShaderParametersICVFX_ChromakeySource ChromakeySourceOverride = GetCameraOverlapParameters(RenderPassData);
+				// Overlap is first priority
+				EDisplayClusterShaderParametersICVFX_ChromakeySource ChromakeySourceOverride = GetCameraOverlapParameters(RenderPassData);
 
 				// Chromakey inside cam:
 				if (GetCameraChromakeyParameters(RenderPassData, ChromakeySourceOverride))

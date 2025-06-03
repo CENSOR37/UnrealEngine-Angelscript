@@ -37,7 +37,8 @@ FLandscapeFileInfo FLandscapeTiledImage::Load(const TCHAR* Filename)
 	FindFiles(Filename, FoundFiles);
 
 	FString Path = FPaths::GetPath(Filename);
-	FString RegexFilename(Filename);
+	FString FilenameNoPath = FPaths::GetCleanFilename(Filename);
+	FString RegexFilename(FilenameNoPath);
 	TMap<int32, FString> Groups;
 
 	for (const TPair<FString, FString>& It : Tokens)
@@ -59,7 +60,7 @@ FLandscapeFileInfo FLandscapeTiledImage::Load(const TCHAR* Filename)
 		}
 	}
 
-	const bool bExactFilename = RegexFilename == Filename;
+	const bool bExactFilename = RegexFilename == FilenameNoPath;
 
 	SizeInTiles = FIntPoint::NoneValue;
 	TileResolution = FIntPoint::NoneValue;
@@ -74,8 +75,8 @@ FLandscapeFileInfo FLandscapeTiledImage::Load(const TCHAR* Filename)
 		for (const FString& FoundFilname : FoundFiles)
 		{
 			FRegexPattern Pattern(RegexFilename);
-			FString FullPath = FPaths::Combine(Path, FoundFilname);
-			FRegexMatcher Matcher(Pattern, FullPath);
+			// Regex test the filename without the path so that conflicting symbols (e.g. brackets) in the path don't confuse it.
+			FRegexMatcher Matcher(Pattern, FoundFilname);
 
 			if (Matcher.FindNext())
 			{
@@ -106,6 +107,7 @@ FLandscapeFileInfo FLandscapeTiledImage::Load(const TCHAR* Filename)
 				if (X >= 0 && Y >= 0)
 				{
 					FIntPoint TileCoord(X, Y);
+					FString FullPath = FPaths::Combine(Path, FoundFilname);
 					TileFilenames.Add(TileCoord, FullPath);
 				}			
 			}
@@ -116,10 +118,15 @@ FLandscapeFileInfo FLandscapeTiledImage::Load(const TCHAR* Filename)
 	{
 		FLandscapeImageDataRef ImageData;
 		FLandscapeImageFileCache& LandscapeImageFileCache = FModuleManager::GetModuleChecked<ILandscapeEditorModule>("LandscapeEditor").GetImageFileCache();
-		Result = LandscapeImageFileCache.FindImage<T>(*Tile.Value, ImageData);
-		if (Result.ResultCode == ELandscapeImportResult::Error)
+		FLandscapeFileInfo TileResult = LandscapeImageFileCache.FindImage<T>(*Tile.Value, ImageData);
+		if (TileResult.ResultCode == ELandscapeImportResult::Error)
 		{
-			return Result;
+			return TileResult;
+		}
+		else if (TileResult.ResultCode == ELandscapeImportResult::Warning)
+		{
+			Result.ResultCode = TileResult.ResultCode;
+			Result.ErrorMessage = TileResult.ErrorMessage;
 		}
 
 		SizeInTiles.X = FMath::Max(SizeInTiles.X, Tile.Key.X + 1);

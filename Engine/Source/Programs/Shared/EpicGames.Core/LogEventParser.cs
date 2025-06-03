@@ -79,7 +79,7 @@ namespace EpicGames.Core
 		public LogEventMatch(LogEventPriority priority, LogEvent logEvent)
 		{
 			Priority = priority;
-			Events = new List<LogEvent> { logEvent };
+			Events = [logEvent];
 		}
 
 		/// <summary>
@@ -113,12 +113,12 @@ namespace EpicGames.Core
 		/// <summary>
 		/// List of event matchers for this parser
 		/// </summary>
-		public List<ILogEventMatcher> Matchers { get; } = new List<ILogEventMatcher>();
+		public List<ILogEventMatcher> Matchers { get; } = [];
 
 		/// <summary>
 		/// List of patterns to ignore
 		/// </summary>
-		public List<Regex> IgnorePatterns { get; } = new List<Regex>();
+		public List<Regex> IgnorePatterns { get; } = [];
 
 		/// <summary>
 		/// Buffer of input lines
@@ -143,7 +143,7 @@ namespace EpicGames.Core
 		/// <summary>
 		/// Log events sinks in addition to <see cref="_logger" />
 		/// </summary>
-		readonly List<ILogEventSink> _logEventSinks = new List<ILogEventSink>();
+		readonly List<ILogEventSink> _logEventSinks = [];
 
 		/// <summary>
 		/// Timer for the parser being active
@@ -229,12 +229,11 @@ namespace EpicGames.Core
 		{
 			Stopwatch timer = Stopwatch.StartNew();
 
-			List<DirectoryReference> baseDirs = new List<DirectoryReference>();
-			baseDirs.Add(rootDir);
+			List<DirectoryReference> baseDirs = [rootDir];
 			AddRestrictedDirs(baseDirs, "Restricted");
 			AddRestrictedDirs(baseDirs, "Platforms");
 
-			List<(FileReference, Task)> tasks = new List<(FileReference, Task)>();
+			List<(FileReference, Task)> tasks = [];
 			foreach (DirectoryReference baseDir in baseDirs)
 			{
 				FileReference ignorePatternFile = FileReference.Combine(baseDir, "Build", "Horde", "IgnorePatterns.txt");
@@ -269,7 +268,7 @@ namespace EpicGames.Core
 		{
 			string[] lines = await FileReference.ReadAllLinesAsync(ignorePatternFile);
 
-			List<Regex> patterns = new List<Regex>();
+			List<Regex> patterns = [];
 			foreach (string line in lines)
 			{
 				string trimLine = line.Trim();
@@ -304,6 +303,8 @@ namespace EpicGames.Core
 		/// <param name="line">The line to output</param>
 		public void WriteLine(string line)
 		{
+			bool invalidJson = false;
+
 			if (line.Length > 0 && line[0] == '{')
 			{
 				int length = line.Length;
@@ -322,6 +323,8 @@ namespace EpicGames.Core
 						_logger.Log(jsonEvent.Level, jsonEvent.EventId, jsonEvent, null, JsonLogEvent.Format);
 						return;
 					}
+
+					invalidJson = true;
 				}
 				catch (Exception ex)
 				{
@@ -330,7 +333,8 @@ namespace EpicGames.Core
 			}
 
 			_buffer.AddLine(StringUtils.ParseEscapeCodes(line));
-			ProcessData(false);
+
+			ProcessData(false, disableMatching: invalidJson);
 		}
 
 		/// <summary>
@@ -426,7 +430,8 @@ namespace EpicGames.Core
 		/// Process any data in the buffer
 		/// </summary>
 		/// <param name="bFlush">Whether we've reached the end of the stream</param>
-		void ProcessData(bool bFlush)
+		/// <param name="disableMatching">Whether to skip matching</param>
+		void ProcessData(bool bFlush, bool disableMatching = false)
 		{
 			_activeTimer.Start();
 			int startLineCount = _buffer.Length;
@@ -442,7 +447,7 @@ namespace EpicGames.Core
 				{
 					_matchingEnabled++;
 				}
-				else if (_matchingEnabled >= 0)
+				else if (_matchingEnabled >= 0 && disableMatching == false)
 				{
 					events = MatchEvent();
 				}

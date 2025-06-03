@@ -14,7 +14,7 @@
 #define MobileSceneTextures MobileBasePass.SceneTextures
 #define EyeAdaptationStruct MobileBasePass
 
-#define ForwardLightData MobileBasePass.Forward
+#define ForwardLightStruct MobileBasePass.Forward
 #define ReflectionStruct MobileBasePass.ReflectionsParameters
 #define SubstrateStruct MobileBasePass.Substrate
 
@@ -84,7 +84,8 @@
 #define NONMETAL (MATERIAL_NONMETAL || MOBILE_QL_FORCE_NONMETAL)
 #define FORCE_VERTEX_NORMAL (MOBILE_QL_DISABLE_MATERIAL_NORMAL)
 #define SUPPORT_SPOTLIGHTS_SHADOW (MATERIALBLENDING_SOLID || MATERIALBLENDING_MASKED) && PROJECT_MOBILE_ENABLE_MOVABLE_SPOTLIGHT_SHADOWS
-#define MOBILE_USE_GBUFFER (MOBILE_DEFERRED_SHADING && ((MATERIALBLENDING_SOLID || MATERIALBLENDING_MASKED) && !MATERIAL_SHADINGMODEL_SINGLELAYERWATER))
+// Sky does not write to depth and must not overwrite GBuffer
+#define MOBILE_USE_GBUFFER (MOBILE_DEFERRED_SHADING && ((MATERIALBLENDING_SOLID || MATERIALBLENDING_MASKED) && !MATERIAL_SHADINGMODEL_SINGLELAYERWATER && !MATERIAL_IS_SKY))
 
 #if MATERIAL_SHADINGMODEL_THIN_TRANSLUCENT || SUBSTRATE_BLENDING_TRANSLUCENT_COLOREDTRANSMITTANCE
 	#define MOBILE_TRANSLUCENT_COLOR_TRANSMITTANCE 1
@@ -100,7 +101,8 @@
 #endif
 
 // SceneDepthAux always enabled for IOS, on other platforms only enabled when in forward and MobileHDR=true
-#define HAS_SCENE_DEPTH_AUX_OUTPUT (USE_SCENE_DEPTH_AUX && (MATERIALBLENDING_SOLID || MATERIALBLENDING_MASKED) && !MATERIAL_SHADINGMODEL_SINGLELAYERWATER)
+// Sky does not write to depth
+#define HAS_SCENE_DEPTH_AUX_OUTPUT (USE_SCENE_DEPTH_AUX && (MATERIALBLENDING_SOLID || MATERIALBLENDING_MASKED) && !MATERIAL_SHADINGMODEL_SINGLELAYERWATER && !MATERIAL_IS_SKY)
 
 #if MOBILE_USE_GBUFFER && MOBILE_EXTENDED_GBUFFER
 	#define SV_TargetDepthAux SV_Target5	
@@ -128,7 +130,7 @@
 #endif
 
 // SUBSTRATE_TODO: Shared with BasePassPixelShader.usf
-#define MATERIAL_SUBSTRATE_OPAQUE_PRECOMPUTED_LIGHTING 0
+#define MATERIAL_SUBSTRATE_OPAQUE_PRECOMPUTED_LIGHTING (MATERIAL_IS_SUBSTRATE && SUBSTRATE_ENABLED && SUBSTRATE_OPAQUE_DEFERRED)
 
 #if SUBSTRATE_TRANSLUCENT_FORWARD || SUBSTRATE_FORWARD_SHADING || MATERIAL_SUBSTRATE_OPAQUE_PRECOMPUTED_LIGHTING || SUBSTRATE_MATERIAL_EXPORT_EXECUTED
 #include "/Engine/Private/Substrate/SubstrateEvaluation.ush"
@@ -136,7 +138,8 @@
 #if SUBSTRATE_TRANSLUCENT_FORWARD || SUBSTRATE_FORWARD_SHADING
 #include "/Engine/Private/Substrate/SubstrateMobileForwardLighting.ush"
 #endif
-#if MATERIAL_SUBSTRATE_OPAQUE_PRECOMPUTED_LIGHTING || SUBSTRATE_MATERIAL_EXPORT_EXECUTED
+
+#if MATERIAL_SUBSTRATE_OPAQUE_PRECOMPUTED_LIGHTING || SUBSTRATE_MATERIAL_EXPORT_EXECUTED || SUBTRATE_GBUFFER_FORMAT==0
 #include "/Engine/Private/Substrate/SubstrateExport.ush"
 #endif
 
@@ -175,7 +178,7 @@ half3 FrameBufferBlendOp(half4 Source)
 #if MOBILE_TRANSLUCENT_COLOR_TRANSMITTANCE_PROGRAMMABLE_BLENDING
 	#if VULKAN_PROFILE
 		#define FramebufferFetchColor0 VulkanSubpassFetch0
-	#elif METAL_PROFILE && !MAC
+	#elif METAL_ES3_1_PROFILE && !MAC
 		#define FramebufferFetchColor0 SubpassFetchRGBA_0
 	#elif COMPILER_GLSL_ES3_1
 		#define FramebufferFetchColor0 FramebufferFetchES2
@@ -299,6 +302,7 @@ PIXELSHADER_EARLYDEPTHSTENCIL
 void Main( 
 	FVertexFactoryInterpolantsVSToPS Interpolants
 	, FMobileBasePassInterpolantsVSToPS BasePassInterpolants
+	, FStereoPSInput StereoInput
 	, in float4 SvPosition : SV_Position
 	OPTIONAL_IsFrontFace
 #if MOBILE_USE_GBUFFER
@@ -346,11 +350,8 @@ void Main(
 	half4 OutColor1;
 #endif
 
-#if MOBILE_MULTI_VIEW
-	ResolvedView = ResolveView(BasePassInterpolants.MultiViewId);
-#else
-	ResolvedView = ResolveView();
-#endif
+	StereoSetupPS(StereoInput);
+	const uint EyeIndex = GetEyeIndex(StereoInput);
 
 #if USE_GLOBAL_CLIP_PLANE && !PLATFORM_SUPPORTS_CLIP_DISTANCE
 	clip(BasePassInterpolants.OutClipDistance);
@@ -365,7 +366,7 @@ void Main(
 	FPixelMaterialInputs PixelMaterialInputs;
 	{
 #if MOBILE_MULTI_VIEW
-		MaterialParameters.ViewId = BasePassInterpolants.MultiViewId;
+		MaterialParameters.ViewId = EyeIndex;
 #endif
 		float4 ScreenPosition = SvPositionToResolvedScreenPosition(SvPosition);
 		float3 WorldPosition = BasePassInterpolants.PixelPosition.xyz;
@@ -403,7 +404,7 @@ void Main(
 	
 #if !SUBSTRATE_ENABLED
 	// Store the results in local variables and reuse instead of calling the functions multiple times.
-	half3 BaseColor = GetMaterialBaseColor(PixelMaterialInputs);
+	half3 BaseColor = max(GetMaterialBaseColorRaw(PixelMaterialInputs), 0.0); // UE-226780 Instead of using GetMaterialBaseColor which does saturate, use max() to avoid driver issue on Adreno V@05xx
 	half Metallic = GetMaterialMetallic(PixelMaterialInputs);
 	half Specular = GetMaterialSpecular(PixelMaterialInputs);
 	// The smallest normalized value that can be represented in IEEE 754 (FP16) is 2^-24 = 5.96e-8.
@@ -473,38 +474,32 @@ void Main(
 	float SubsurfaceProfile = 0;
 #endif
 
-	float DBufferOpacity = 1.0f;
-#if USE_DBUFFER && MATERIALDECALRESPONSEMASK && !MATERIALBLENDING_ANY_TRANSLUCENT && !MATERIAL_SHADINGMODEL_SINGLELAYERWATER
-	// apply decals from the DBuffer
+#if USE_DBUFFER && !MATERIALBLENDING_ANY_TRANSLUCENT && !MATERIAL_SHADINGMODEL_SINGLELAYERWATER
 	BRANCH
 	if ((GetPrimitiveData(MaterialParameters).Flags & PRIMITIVE_SCENE_DATA_FLAG_DECAL_RECEIVER) != 0 && View.ShowDecalsMask > 0)
 	{
+	#if MATERIALDECALRESPONSEMASK
+		// Apply decals from the DBuffer.
 		uint ValidDBufferTargetMask = GetDBufferTargetMask(uint2(SvPosition.xy)) & MATERIALDECALRESPONSEMASK;
 
 		BRANCH
 		if (ValidDBufferTargetMask)
 		{
 			float2 BufferUV = SvPositionToBufferUV(SvPosition);
-		#if MOBILE_MULTI_VIEW
-			const uint EyeIndex = BasePassInterpolants.MultiViewId;
-		#else
-			const uint EyeIndex = 0;
-		#endif
 
 		#if SUBSTRATE_ENABLED 
 			#if SUBSTRATE_INLINE_SHADING && !SUBSTRATE_OPTIMIZED_UNLIT
-			const FSubstrateDBuffer SubstrateBufferData = GetDBufferData(BufferUV, ValidDBufferTargetMask, EyeIndex);
+			const FSubstrateDBuffer SubstrateBufferData = SubstrateGetDBufferData(BufferUV, ValidDBufferTargetMask, EyeIndex);
 			ApplyDBufferData(SubstrateBufferData, SubstratePixelHeader, SubstrateData);
-			DBufferOpacity = SubstrateBufferData.Coverage;
 			#endif
 		#else
 			FDBufferData DBufferData = GetDBufferData(BufferUV, ValidDBufferTargetMask, EyeIndex);
 			ApplyDBufferData(DBufferData, MaterialParameters.WorldNormal, SubsurfaceColor, Roughness, BaseColor, Metallic, Specular);
-			DBufferOpacity = (DBufferData.ColorOpacity + DBufferData.NormalOpacity + DBufferData.RoughnessOpacity) * (1.0f / 3.0f);
 		#endif // SUBSTRATE_ENABLED
 			
 			MaterialParameters.ReflectionVector = ReflectionAboutCustomWorldNormal(MaterialParameters, MaterialParameters.WorldNormal, false);
 		}
+	#endif
 	}
 #endif
 
@@ -523,6 +518,7 @@ void Main(
 	SetGBufferForShadingModel(
 		GBuffer,
 		MaterialParameters,
+		PixelMaterialInputs,
 		Opacity,
 		BaseColor,
 		Metallic,
@@ -549,9 +545,9 @@ void Main(
 	}
 #endif
 
-#if NONMETAL
+#if MOBILE_QL_FORCE_NONMETAL
 	GBuffer.DiffuseColor = GBuffer.BaseColor;
-	GBuffer.SpecularColor = 0.04;
+	GBuffer.SpecularColor = DielectricSpecularToF0(GBuffer.SpecularColor);
 #else
 	GBuffer.SpecularColor = ComputeF0(GBuffer.Specular, GBuffer.BaseColor, GBuffer.Metallic);
 	GBuffer.DiffuseColor = GBuffer.BaseColor - GBuffer.BaseColor * GBuffer.Metallic;
@@ -599,10 +595,7 @@ void Main(
 	#endif
 
 	const FShadingOcclusion ShadingOcclusion = ApplyBentNormal(MaterialParameters.CameraVector, InputBentNormal, GetWorldBentNormalZero(MaterialParameters), GBuffer.Roughness, GBuffer.GBufferAO);
-
-#if MOBILE_HIGH_QUALITY_BRDF
 	GBuffer.GBufferAO = AOMultiBounce(Luminance(GBuffer.SpecularColor), ShadingOcclusion.SpecOcclusion).g;
-#endif
 
 #endif // !SUBSTRATE_ENABLED || SUBSTRATE_INLINE_SINGLELAYERWATER
 
@@ -619,7 +612,7 @@ void Main(
 #if LIGHTMAP_VT_ENABLED
 	// This must occur after CalcMaterialParameters(), which is required to initialize the VT feedback mechanism
 	// Lightmap request is always the first VT sample in the shader
-	StoreVirtualTextureFeedback(MaterialParameters.VirtualTextureFeedback, 0, LightmapVTPageTableResult.PackedRequest);
+	StoreVirtualTextureFeedback(MaterialParameters.VirtualTextureFeedback, 0, LightmapVTPageTableResult.PackedRequest, LightmapVTPageTableResult.PendingMips);
 #endif
 
 #if SUBSTRATE_ENABLED && !SUBSTRATE_INLINE_SINGLELAYERWATER
@@ -686,7 +679,218 @@ void Main(
 	half3 CameraVector = -MaterialParameters.CameraVector;
 	float2 ScreenUV = ScreenPositionToBufferUV(MaterialParameters.ScreenPosition);
 
-#if (SUBSTRATE_TRANSLUCENT_FORWARD || SUBSTRATE_FORWARD_SHADING)
+
+#if MATERIAL_SUBSTRATE_OPAQUE_PRECOMPUTED_LIGHTING
+
+#if SUBSTRATE_INLINE_SINGLELAYERWATER==0
+	// Need to reset color to make sure Substrate material are only lit using Substrate lighting passes.
+	// Except for water doing some specialised and simplified lighting during the base pass
+	Color = 0;
+#endif
+
+	{
+		SubstratePixelHeader.IrradianceAO									= InitIrradianceAndOcclusion();
+		SubstratePixelHeader.IrradianceAO.MaterialAO						= MaterialAO;	// This is the material AO, it will be converted to multibounce AO using ShadingOcclusion.SpecOcclusion in the PackSubstrateOut function, also accounting for bent normal.
+		SubstratePixelHeader.IrradianceAO.IndirectIrradiance				= 0;			// SUBSTRATE_TODO
+		SubstratePixelHeader.IrradianceAO.DiffuseIndirectSampleOcclusion	= 0;			// SUBSTRATE_TODO GetDiffuseIndirectSampleOcclusion(SubstratePixelHeader.SharedLocalBases, MaterialParameters.CameraVector, SvPosition.xy, SubstratePixelHeader.IrradianceAO.MaterialAO);
+	}
+
+	// We only rely on this GBuffer structure for the write out to legacy render target such as velocity or precomputed shadow factors
+	FGBufferData GBuffer = (FGBufferData)0;
+	GBuffer.PrecomputedShadowFactors = GetPrimaryPrecomputedShadowMask(LightmapVTPageTableResult, Interpolants, MaterialParameters);
+
+#if OUTPUT_PIXEL_DEPTH_OFFSET && SUBSTRATE_INLINE_SINGLELAYERWATER==0 && 0	// We use the legacy GBuffer format for now, so this is disabled.
+	// When in deferred, opaque materials with pixel depth offset must execute a custom depth test in order to avoid conflicting UAV writes.
+	// This is however not done for single layer water as the depth will never match. Note: that can lead overlapping SLW polys to cause flicker on screen.
+	if (ManualDepthTestEqual(SvPosition, OutDepth))
+#endif
+	{
+		uint2 PixelPos = uint2(SvPosition.xy);
+		FSubstrateSubsurfaceData SSSData = (FSubstrateSubsurfaceData)0;
+		FSubstrateTopLayerData TopLayerData = (FSubstrateTopLayerData)0;
+		FSubstrateOpaqueRoughRefractionData OpaqueRoughRefractionData = (FSubstrateOpaqueRoughRefractionData)0;
+		FSubstrateIntegrationSettings Settings = InitSubstrateIntegrationSettings(FULLY_ROUGH, SubstrateStruct.bRoughDiffuse, SubstrateStruct.PeelLayersAboveDepth, SubstrateStruct.bRoughnessTracking);
+	#if SUBSTRATE_ADVANCED_DEBUG_ENABLED
+		Settings.SliceStoringDebugSubstrateTreeData = all(uint2(float2(View.CursorPosition) * View.ViewResolutionFraction) == PixelPos) ? SubstrateStruct.SliceStoringDebugSubstrateTreeDataWithoutMRT : Settings.SliceStoringDebugSubstrateTreeData;
+	#endif
+
+		const float3 SurfaceWorldNormal = MaterialParameters.TangentToWorld[2].xyz;
+		FExportResult Export = SubstrateMaterialExportOut(
+			Settings,
+			SubstratePixelHeader,
+			SubstrateData,
+			SurfaceWorldNormal,
+			MaterialParameters.WorldPosition_CamRelative,
+		#if SHADING_PATH_MOBILE && MATERIAL_SUBSURFACE_PROFILE_USE_CURVATURE
+			GetMaterialCustomData0(PixelMaterialInputs)
+		#else
+			0.0f
+		#endif
+			);
+
+		GBuffer.GBufferAO = MaterialAO;
+		GBuffer.Depth = MaterialParameters.ScreenPosition.w;
+
+		// Patch material parameter to not have to change the function for now
+		MaterialParameters.WorldNormal = Export.WorldNormal;
+		MaterialParameters.WorldTangent = Export.WorldTangent;
+	#if USE_WORLDVERTEXNORMAL_CENTER_INTERPOLATION
+		MaterialParameters.WorldVertexNormal_Center = Export.WorldNormal;	// SUBSTRATE_TODO: how to evluate it for center?
+	#endif
+		MaterialParameters.TangentToWorld[2].xyz = Export.WorldTangent;
+
+		SetGBufferForShadingModel(
+			GBuffer,
+			MaterialParameters,
+			PixelMaterialInputs,
+			Export.Coverage,		// Opacity
+			Export.BaseColor,
+			Export.Metallic,
+			Export.Specular,
+			Export.Roughness,
+			Export.Anisotropy,
+			Export.SubsurfaceColor,
+			Export.SubsurfaceProfileID,
+			0.0f,					// Dither
+			Export.ShadingModelID
+		);
+		// Set custom data from Substrate export after SetGBufferForShadingModel since it access MaterialParameters to set specific data not available with Substrate
+		GBuffer.CustomData = Export.CustomData;
+
+		GBuffer.StoredBaseColor = GBuffer.BaseColor;
+		GBuffer.StoredMetallic = GBuffer.Metallic;
+		GBuffer.StoredSpecular = GBuffer.Specular;
+
+	#if MATERIAL_SHADINGMODEL_EYE
+		if( GBuffer.ShadingModelID == SHADINGMODELID_EYE )
+		{
+			GBuffer.Metallic = 0.0;
+			#if IRIS_NORMAL
+			GBuffer.Specular = 0.25;
+			#endif
+		}
+	#endif
+
+	#if MOBILE_QL_FORCE_NONMETAL
+		GBuffer.DiffuseColor = GBuffer.BaseColor;
+		GBuffer.SpecularColor = DielectricSpecularToF0(GBuffer.SpecularColor);
+	#else
+		GBuffer.SpecularColor = ComputeF0(GBuffer.Specular, GBuffer.BaseColor, GBuffer.Metallic);
+		GBuffer.DiffuseColor = GBuffer.BaseColor - GBuffer.BaseColor * GBuffer.Metallic;
+	#endif
+
+	#if FULLY_ROUGH
+		EnvBRDFApproxFullyRough(GBuffer.DiffuseColor, GBuffer.SpecularColor);
+	#endif
+
+	#if MOBILE_EMULATION && !MOBILE_DEFERRED_LIGHTING
+		{
+			// this feature is only needed for development/editor - we can compile it out for a shipping build (see r.CompileShadersForDevelopment cvar help)
+			GBuffer.DiffuseColor = GBuffer.DiffuseColor * ResolvedView.DiffuseOverrideParameter.w + ResolvedView.DiffuseOverrideParameter.xyz;
+			GBuffer.SpecularColor = GBuffer.SpecularColor * ResolvedView.SpecularOverrideParameter.w + ResolvedView.SpecularOverrideParameter.xyz;
+		}
+	#endif
+
+	#if MATERIAL_NORMAL_CURVATURE_TO_ROUGHNESS
+		// Curvature-to-roughness uses derivatives of the WorldVertexNormal, which is incompatible with centroid interpolation because
+		// the samples are not uniformly distributed. Therefore we use WorldVertexNormal_Center which is guaranteed to be center interpolated.
+		#if USE_WORLDVERTEXNORMAL_CENTER_INTERPOLATION
+		float GeometricAARoughness = NormalCurvatureToRoughness(MaterialParameters.WorldVertexNormal_Center);
+		#else
+		float GeometricAARoughness = NormalCurvatureToRoughness(MaterialParameters.TangentToWorld[2].xyz);
+		#endif
+		GBuffer.Roughness = max(GBuffer.Roughness, GeometricAARoughness);
+
+		#if MATERIAL_SHADINGMODEL_CLEAR_COAT
+		if (GBuffer.ShadingModelID == SHADINGMODELID_CLEAR_COAT)
+		{
+			GBuffer.CustomData.y = max(GBuffer.CustomData.y, GeometricAARoughness);
+		}
+		#endif
+	#endif
+
+
+		half3 InputBentNormal = MaterialParameters.WorldNormal;
+		// Clear Coat Bottom Normal
+		#if MATERIAL_SHADINGMODEL_CLEAR_COAT
+		BRANCH if (GBuffer.ShadingModelID == SHADINGMODELID_CLEAR_COAT && CLEAR_COAT_BOTTOM_NORMAL)
+		{
+			const float2 oct1 = ((float2(GBuffer.CustomData.a, GBuffer.CustomData.z) * 4) - (512.0 / 255.0)) + UnitVectorToOctahedron(GBuffer.WorldNormal);
+			InputBentNormal = OctahedronToUnitVector(oct1);
+		}
+		#endif
+		const float3 WorldBentNormal0 = GetWorldBentNormalZero(MaterialParameters);
+		const FShadingOcclusion ShadingOcclusion = ApplyBentNormal(MaterialParameters.CameraVector, InputBentNormal, WorldBentNormal0, GBuffer.Roughness, GBuffer.GBufferAO);
+		GBuffer.GBufferAO = AOMultiBounce(Luminance(GBuffer.SpecularColor), ShadingOcclusion.SpecOcclusion).g;
+
+		half3 SubsurfaceColor = 0;// SUBSTRATE_TODO
+		half3 WaterDiffuseIndirectLuminance = 0;
+		half IndirectIrradiance = 0;
+		half3 DiffuseIndirectLighting = 0;
+		half3 SubsurfaceIndirectLighting = 0;
+
+		half3 DiffuseColorForIndirect = GBuffer.DiffuseColor;
+		half3 DiffuseDir = ShadingOcclusion.BentNormal;
+
+	#if MATERIAL_SHADINGMODEL_SUBSURFACE || MATERIAL_SHADINGMODEL_PREINTEGRATED_SKIN
+		if (GBuffer.ShadingModelID == SHADINGMODELID_SUBSURFACE || GBuffer.ShadingModelID == SHADINGMODELID_PREINTEGRATED_SKIN)
+		{
+			// Add subsurface energy to diffuse
+			//@todo - better subsurface handling for these shading models with skylight and precomputed GI
+			DiffuseColorForIndirect += SubsurfaceColor;
+		}
+	#endif
+
+	#if MATERIAL_SHADINGMODEL_CLOTH
+		if (GBuffer.ShadingModelID == SHADINGMODELID_CLOTH)
+		{
+			DiffuseColorForIndirect += SubsurfaceColor * saturate(GetMaterialCustomData0(PixelMaterialInputs));
+		}
+	#endif
+
+	#if MATERIAL_SHADINGMODEL_HAIR
+		if (GBuffer.ShadingModelID == SHADINGMODELID_HAIR)
+		{
+			const half3 N = MaterialParameters.WorldNormal;
+			const half3 V = MaterialParameters.CameraVector;
+			DiffuseColorForIndirect = EvaluateEnvHair(GBuffer, V, N, DiffuseDir);
+		}
+	#endif
+
+		//half NoL = max(0, dot(GBuffer.WorldNormal, MobileDirectionalLight.DirectionalLightDirectionAndShadowTransition.xyz));
+
+		const bool bEvaluateBackface = GetShadingModelRequiresBackfaceLighting(GBuffer.ShadingModelID);
+
+		GetPrecomputedIndirectLightingAndSkyLight(LightmapVTPageTableResult, Interpolants, bEvaluateBackface, DiffuseDir, ResolvedView.SkyLightColor.rgb, DiffuseIndirectLighting, SubsurfaceIndirectLighting, IndirectIrradiance, WaterDiffuseIndirectLuminance);
+
+		// Apply MaterialAO since we don't have the DiffuseIndirectComposite pass on mobile deferred.
+		IndirectIrradiance *= GBuffer.GBufferAO;
+
+		half3 DiffuseColor = (DiffuseIndirectLighting * DiffuseColorForIndirect + SubsurfaceIndirectLighting * SubsurfaceColor) * AOMultiBounce(GBuffer.BaseColor, ShadingOcclusion.DiffOcclusion);
+
+	#if MATERIAL_SHADINGMODEL_SINGLELAYERWATER
+		// Fade out diffuse as this will be handled by the single scattering lighting in water material.
+		// We do this after the just above GetPrecomputedIndirectLightingAndSkyLight to keep ambiant lighting avialable.
+		// We also keep the SpecularColor for sun/water interactions.
+		GBuffer.DiffuseColor *= BaseMaterialCoverageOverWater;
+		DiffuseColor *= BaseMaterialCoverageOverWater;
+		DiffuseColorForIndirect *= BaseMaterialCoverageOverWater;
+	#endif
+
+		// This is deferred, should od the same for Substrate GBuffer
+
+		FLightAccumulator DirectLighting = (FLightAccumulator)0;
+		LightAccumulator_AddSplit(DirectLighting, DiffuseColor, 0.0f, DiffuseColor, 1.0f, false);
+
+		GBuffer.IndirectIrradiance = IndirectIrradiance * Export.IndirectIrradianceScale;
+		MobileEncodeGBuffer(GBuffer, OutGBufferA, OutGBufferB, OutGBufferC, OutGBufferD);
+
+
+		Color = DirectLighting.TotalLight;
+	}
+#endif // MATERIAL_SUBSTRATE_OPAQUE_PRECOMPUTED_LIGHTING
+
+#if (SUBSTRATE_TRANSLUCENT_FORWARD || SUBSTRATE_FORWARD_SHADING) && !MATERIAL_SUBSTRATE_OPAQUE_PRECOMPUTED_LIGHTING
 	#define SUBSTRATE_DEBUG_ENABLE_LIGHTING 1
 	#if SUBSTRATE_DEBUG_ENABLE_LIGHTING
 	if (SubstratePixelHeader.ClosureCount > 0)
@@ -701,9 +905,7 @@ void Main(
 
 		// TODO: needed? Remove?
 		float3 VolumetricLightmapBrickTextureUVs = 0;
-
 		const float SceneDepth = MaterialParameters.ScreenPosition.w;;
-		const uint EyeIndex = 0;
 		Color = SubstrateMobileForwardLighting(
 			EyeIndex,
 			SvPosition,
@@ -826,7 +1028,7 @@ void Main(
 #if MATERIAL_SHADINGMODEL_CLOTH
 	if (GBuffer.ShadingModelID == SHADINGMODELID_CLOTH)
 	{
-		DiffuseColorForIndirect += SubsurfaceColor * saturate(GetMaterialCustomData0(MaterialParameters));
+		DiffuseColorForIndirect += SubsurfaceColor * saturate(GetMaterialCustomData0(PixelMaterialInputs));
 	}
 #endif
 
@@ -864,7 +1066,7 @@ void Main(
 
 	GBuffer.PrecomputedShadowFactors = GetPrimaryPrecomputedShadowMask(LightmapVTPageTableResult, Interpolants, MaterialParameters);
 
-#if MOBILE_USE_GBUFFER && !MATERIAL_SHADINGMODEL_UNLIT
+#if MOBILE_USE_GBUFFER
 	GBuffer.IndirectIrradiance = IndirectIrradiance;
 	MobileEncodeGBuffer(GBuffer, OutGBufferA, OutGBufferB, OutGBufferC, OutGBufferD);
 #else
@@ -876,16 +1078,11 @@ void Main(
 
 	// Directional light
 #if !MATERIAL_SHADINGMODEL_UNLIT
-#if MOBILE_MULTI_VIEW
-	const uint EyeIndex = BasePassInterpolants.MultiViewId;
-#else 
-	const uint EyeIndex = 0;
-#endif
 	AccumulateDirectionalLighting(GBuffer, MaterialParameters.WorldPosition_CamRelative, CameraVector, MaterialParameters.ScreenPosition, SvPosition, DynamicShadowFactors, DirectionalLightShadow, DirectLighting, EyeIndex);
 #endif
 
 	float2 LocalPosition = SvPosition.xy - ResolvedView.ViewRectMin.xy;
-	uint GridIndex = ComputeLightGridCellIndex(uint2(LocalPosition.x, LocalPosition.y), SvPosition.w);
+	uint GridIndex = ComputeLightGridCellIndex(uint2(LocalPosition.x, LocalPosition.y), SvPosition.w, EyeIndex);
 
 #if MATERIALBLENDING_MASKED || MATERIALBLENDING_SOLID || TRANSLUCENCY_LIGHTING_SURFACE_FORWARDSHADING || TRANSLUCENCY_LIGHTING_SURFACE_LIGHTINGVOLUME || MATERIAL_SHADINGMODEL_SINGLELAYERWATER
 	// Reflection IBL
@@ -927,13 +1124,7 @@ void Main(
 	}
 #elif  MERGED_LOCAL_LIGHTS_MOBILE == 2
 	{
-#if MOBILE_MULTI_VIEW
-		const uint EyeIndex = BasePassInterpolants.MultiViewId;
-#else
-		const uint EyeIndex = 0;
-#endif
-
-		const FCulledLightsGridHeader CulledLightGridHeader = GetCulledLightsGridHeader(GridIndex, EyeIndex);
+		const FCulledLightsGridHeader CulledLightGridHeader = GetCulledLightsGridHeader(GridIndex);
 
 		float3 MergedLightColor = uint3(0.f, 0.f , 0.f);
 		float3 MergedLightL = float3(0,0,0);
@@ -969,13 +1160,7 @@ void Main(
 	}
 #elif  (!MATERIAL_SHADINGMODEL_SINGLELAYERWATER && ENABLE_CLUSTERED_LIGHTS)
 	{
-#if MOBILE_MULTI_VIEW
-		const uint EyeIndex = BasePassInterpolants.MultiViewId;
-#else
-		const uint EyeIndex = 0;
-#endif
-
-		const FCulledLightsGridHeader CulledLightGridHeader = GetCulledLightsGridHeader(GridIndex, EyeIndex);
+		const FCulledLightsGridHeader CulledLightGridHeader = GetCulledLightsGridHeader(GridIndex);
 
 		half4 LocalLightDynamicShadowFactors = 1.0f;
 
@@ -1005,7 +1190,6 @@ void Main(
 		half3 V = MaterialParameters.CameraVector;
 		half NoV = saturate(abs(dot(N, V)) + 1e-5);
 		const float3 EnvBrdf = GetEnvBRDF(GBuffer.SpecularColor, GBuffer.Roughness, NoV);
-		const uint EyeIndex = 0;
 
 		const float4 NullDistortionParams = 1.0f;
 		WaterVolumeLightingOutput WaterLighting = EvaluateWaterVolumeLighting(
@@ -1125,7 +1309,13 @@ void Main(
 #endif
 
 #if !MATERIALBLENDING_MODULATE
-	OutColor.rgb *= ResolvedView.PreExposure;
+#if MATERIAL_IS_SKY
+	// Dynamic capture exposure is 1 as of today.
+	const float ViewPreExposure = View.RealTimeReflectionCapture > 0.0f ? View.RealTimeReflectionCapturePreExposure : View.PreExposure;
+#else
+	const float ViewPreExposure = View.PreExposure;
+#endif
+	OutColor.rgb *= ViewPreExposure;
 #endif
 
 #if MATERIAL_IS_SKY
@@ -1163,8 +1353,6 @@ void Main(
 	FinalizeVirtualTextureFeedback(
 		MaterialParameters.VirtualTextureFeedback,
 		MaterialParameters.SvPosition,
-		Opacity * DBufferOpacity,
-		View.FrameNumber,
 		View.VTFeedbackBuffer
 	);
 #endif

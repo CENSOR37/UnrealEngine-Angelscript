@@ -3,7 +3,10 @@
 #pragma once
 
 #include "UObject/Object.h"
+#include "HairStrandsDatas.h"
 #include "GroomCacheData.generated.h"
+
+#define UE_API HAIRSTRANDSCORE_API
 
 class FRDGPooledBuffer;
 
@@ -27,11 +30,11 @@ ENUM_CLASS_FLAGS(EGroomCacheAttributes)
 
 /** Relevant information about a groom animation */
 USTRUCT()
-struct HAIRSTRANDSCORE_API FGroomAnimationInfo
+struct FGroomAnimationInfo
 {
 	GENERATED_BODY()
 
-	FGroomAnimationInfo();
+	UE_API FGroomAnimationInfo();
 
 	UPROPERTY(VisibleAnywhere, Category = GroomCache)
 	uint32 NumFrames;
@@ -57,7 +60,7 @@ struct HAIRSTRANDSCORE_API FGroomAnimationInfo
 	UPROPERTY(VisibleAnywhere, Category = GroomCache)
 	EGroomCacheAttributes Attributes;
 
-	bool IsValid() const;
+	UE_API bool IsValid() const;
 };
 
 /**
@@ -156,11 +159,18 @@ struct FGroomCacheGroupData
 	void Serialize(FArchive& Ar, int32 Version, EGroomCacheAttributes InAttributes);
 };
 
+/** Built groom data input used for a groom cache animation frame */
+struct FGroomCacheInputData
+{
+	FHairStrandsDatas Strands;
+	FHairStrandsDatas Guides;
+};
+
 /** Groom animation data for a frame*/
 struct FGroomCacheAnimationData
 {
 	FGroomCacheAnimationData() = default;
-	FGroomCacheAnimationData(TArray<struct FHairDescriptionGroup>&& HairGroupData, int32 Version, EGroomCacheType Type, EGroomCacheAttributes Attributes);
+	FGroomCacheAnimationData(TArray<struct FGroomCacheInputData>&& HairGroupData, int32 Version, EGroomCacheType Type, EGroomCacheAttributes Attributes);
 
 	TArray<FGroomCacheGroupData> GroupsData;
 	EGroomCacheAttributes Attributes;
@@ -187,3 +197,5 @@ public:
 private:
 	FCriticalSection CriticalSection;
 };
+
+#undef UE_API

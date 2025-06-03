@@ -27,7 +27,7 @@ public:
 	// FEditorViewportClient interface
 	virtual void MouseMove(FViewport* Viewport,int32 x, int32 y) override;
 	virtual bool InputKey(const FInputKeyEventArgs& EventArgs) override;
-	virtual bool InputAxis(FViewport* Viewport, FInputDeviceId DeviceId, FKey Key, float Delta, float DeltaTime, int32 NumSamples=1, bool bGamepad=false) override;
+	virtual bool InputAxis(const FInputKeyEventArgs& Args) override;
 	virtual void ProcessClick(class FSceneView& View, class HHitProxy* HitProxy, FKey Key, EInputEvent Event, uint32 HitX, uint32 HitY) override;
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void Draw(const FSceneView* View,FPrimitiveDrawInterface* PDI) override;
@@ -173,10 +173,6 @@ protected:
 	// FEditorViewportClient interface
 	virtual void PerspectiveCameraMoved() override;
 
-	/** Call back for when the user changes preview scene settings in the UI */
-	void OnAssetViewerSettingsChanged(const FName& InPropertyName);
-	/** Used to (re)-set the viewport show flags related to post processing*/
-	void SetAdvancedShowFlagsForScene(const bool bAdvancedShowFlags);
 	/** Used to update the display of simple collision **/
 	void UpdateSimpleCollisionDisplay();
 	/** Used to update the display of complex collision **/

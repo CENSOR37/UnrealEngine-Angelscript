@@ -16,8 +16,8 @@
 #include "NiagaraPerfBaseline.h"
 
 class FNiagaraSystemViewModel;
-class FPreviewProfileController;
 class UNiagaraComponent;
+class FAssetEditorToolkit;
 class FNiagaraSystemEditorViewportClient;
 class FNiagaraSystemInstance;
 class UNiagaraEffectType;
@@ -35,6 +35,7 @@ public:
 		SLATE_EVENT(FOnThumbnailCaptured, OnThumbnailCaptured)
 		/** So we can retrieve different data from sequencer to display in the viewport */
 		SLATE_ARGUMENT(TWeakPtr<ISequencer>, Sequencer)
+		SLATE_ARGUMENT(TWeakPtr<FAssetEditorToolkit>, AssetEditorToolkit)
 	SLATE_END_ARGS()
 	
 	void Construct(const FArguments& InArgs, TSharedRef<FNiagaraSystemViewModel> InSystemViewModel);
@@ -79,6 +80,7 @@ public:
 	/** Draw flag types */
 	enum EDrawElements
 	{
+		OriginAxis				= 0x010,
 		Bounds					= 0x020,
 		InstructionCounts		= 0x040,
 		ParticleCounts			= 0x080,
@@ -111,6 +113,7 @@ protected:
 	virtual TSharedRef<FEditorViewportClient> MakeEditorViewportClient() override;
 	virtual TSharedPtr<SWidget> MakeViewportToolbar() override;
 	virtual TSharedPtr<SWidget> BuildViewportToolbar() override;
+	virtual TSharedPtr<IPreviewProfileController> CreatePreviewProfileController() override;
 	virtual EVisibility OnGetViewportContentVisibility() const override;
 	virtual void BindCommands() override;
 	virtual void OnFocusViewportToSelection() override;
@@ -125,6 +128,8 @@ private:
 	TWeakPtr<SDockTab> ParentTab;
 
 	TWeakPtr<ISequencer> Sequencer = nullptr;
+
+	TWeakPtr<FAssetEditorToolkit> AssetEditorToolkit = nullptr;
 
 	TWeakPtr<FNiagaraSystemViewModel> SystemViewModel;
 	
@@ -142,9 +147,6 @@ private:
 	
 	/** Level viewport client */
 	TSharedPtr<class FNiagaraSystemViewportClient> SystemViewportClient;
-
-	/** Access to Preview Profiles */
-	TSharedPtr<FPreviewProfileController> PreviewProfileController;
 
 	uint32 DrawFlags = 0;
 

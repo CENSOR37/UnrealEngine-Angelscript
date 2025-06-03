@@ -102,6 +102,14 @@ FAutoConsoleVariableRef CVarMinVolumeThreshold(
 	TEXT("Default is 0.0001 (-80 dB)"),
 	ECVF_Default);
 
+namespace AudioModulationPrivate
+{
+	static const FLazyName VolumeParameterName("Volume");
+	static const FLazyName PitchParameterName("Pitch");
+	static const FLazyName HighpassParameterName("HPFCutoffFrequency");
+	static const FLazyName LowpassParameterName("LPFCutoffFrequency");
+}
+
 bool IsAudioPluginEnabled(EAudioPlugin PluginType)
 {
 	switch (PluginType)
@@ -116,7 +124,6 @@ bool IsAudioPluginEnabled(EAudioPlugin PluginType)
 		return AudioPluginUtilities::GetDesiredModulationPlugin() != nullptr;
 	default:
 		return false;
-		break;
 	}
 }
 
@@ -155,7 +162,6 @@ UClass* GetAudioPluginCustomSettingsClass(EAudioPlugin PluginType)
 		{
 			return nullptr;
 		}
-		break;
 
 		case EAudioPlugin::SOURCEDATAOVERRIDE:
 		{
@@ -177,6 +183,188 @@ UClass* GetAudioPluginCustomSettingsClass(EAudioPlugin PluginType)
 bool IsSpatializationCVarEnabled()
 {
 	return AllowAudioSpatializationCVar != 0;
+}
+
+float FWaveInstance::GetEffectiveModulationValue(const EModulationDestination InDestination) const
+{
+	FSoundModulationDestinationSettings Settings;
+	float OutValue;
+	CalculateInheritedModulationSettingsAndValue(InDestination, Settings, OutValue);
+
+	return OutValue;
+}
+
+FSoundModulationDestinationSettings FWaveInstance::GetEffectiveModulationSettings(const EModulationDestination InDestination) const
+{
+	FSoundModulationDestinationSettings Settings;
+	float OutValue;
+	CalculateInheritedModulationSettingsAndValue(InDestination, Settings, OutValue);
+
+	return Settings;
+}
+
+Audio::FModulationParameter FWaveInstance::GetParameterBasedOnDestination(const EModulationDestination InDestination)
+{
+	switch (InDestination)
+	{
+	case EModulationDestination::Volume:
+		if (const Audio::FModulationParameter* Parameter = Audio::GetModulationParameterPtr(AudioModulationPrivate::VolumeParameterName))
+		{
+			return *Parameter;
+		}
+		break;
+	case EModulationDestination::Pitch:
+		if (const Audio::FModulationParameter* Parameter = Audio::GetModulationParameterPtr(AudioModulationPrivate::PitchParameterName))
+		{
+			return *Parameter;
+		}
+		break;
+	case EModulationDestination::Highpass:
+		if (const Audio::FModulationParameter* Parameter = Audio::GetModulationParameterPtr(AudioModulationPrivate::HighpassParameterName))
+		{
+			return *Parameter;
+		}
+		break;
+	case EModulationDestination::Lowpass:
+		if (const Audio::FModulationParameter* Parameter = Audio::GetModulationParameterPtr(AudioModulationPrivate::LowpassParameterName))
+		{
+			return *Parameter;
+		}
+		break;
+	default:
+		break;
+	}
+	return Audio::GetDefaultModulationParameter();
+}
+
+void FWaveInstance::CalculateInheritedModulationSettingsAndValue(const EModulationDestination InDestination, FSoundModulationDestinationSettings& InOutSettings, float& OutValue) const
+{
+	const Audio::FModulationParameter& InParam = GetParameterBasedOnDestination(InDestination);
+	
+	const FActiveSound& InActiveSound = *ActiveSound;
+	const FSoundModulationDestinationSettings& InWaveSettings = WaveData->ModulationSettings.GetSettingsForDestination(InDestination);
+	EModulationRouting InWaveRouting = WaveData->ModulationSettings.GetRoutingForDestination(InDestination);
+
+	const USoundClass* EffectiveSoundClass = InActiveSound.GetSoundClass();
+	if (SoundClass)
+	{
+		EffectiveSoundClass = SoundClass;
+	}
+	
+	auto MixInRoutedValue = [&InParam](float& InOutValueA, float InValueB)
+	{
+		if (InParam.bRequiresConversion)
+		{
+			InParam.NormalizedFunction(InOutValueA);
+			InParam.NormalizedFunction(InValueB);
+		}
+		InParam.MixFunction(InOutValueA, InValueB);
+		if (InParam.bRequiresConversion)
+		{
+			InParam.UnitFunction(InOutValueA);
+		}
+	};
+	
+	auto UnionSoundClassSettings = [&](FSoundModulationDestinationSettings& Settings)
+		{
+			if (EffectiveSoundClass)
+			{
+				const FSoundModulationDestinationSettings& ClassSettings = EffectiveSoundClass->Properties.ModulationSettings.GetSettingsForDestination(InDestination);
+				OutValue = Settings.Value;
+				MixInRoutedValue(OutValue, ClassSettings.Value);
+				Settings.Modulators = Settings.Modulators.Union(ClassSettings.Modulators);
+			}
+		};
+
+	switch (InActiveSound.ModulationRouting.GetRoutingForDestination(InDestination))
+	{
+	case EModulationRouting::Union:
+	{
+		FSoundModulationDestinationSettings UnionSettings = InActiveSound.ModulationRouting.GetSettingsForDestination(InDestination);
+		switch (InWaveRouting)
+		{
+		case EModulationRouting::Union:
+		{
+			OutValue = UnionSettings.Value;
+			MixInRoutedValue(OutValue, InWaveSettings.Value);
+			UnionSettings.Modulators = UnionSettings.Modulators.Union(InWaveSettings.Modulators);
+			UnionSoundClassSettings(UnionSettings);
+		}
+		break;
+
+		case EModulationRouting::Inherit:
+		{
+			UnionSoundClassSettings(UnionSettings);
+		}
+		break;
+
+		case EModulationRouting::Override:
+		{
+			OutValue = UnionSettings.Value;
+			MixInRoutedValue(OutValue, InWaveSettings.Value);
+			UnionSettings.Modulators = UnionSettings.Modulators.Union(InWaveSettings.Modulators);
+		}
+		break;
+
+		case EModulationRouting::Disable:
+		default:
+			break;
+		}
+
+		InOutSettings = UnionSettings;
+		OutValue = UnionSettings.Value;
+		return;
+	}
+
+	case EModulationRouting::Inherit:
+	{
+		switch (InWaveRouting)
+		{
+		case EModulationRouting::Union:
+		{
+			FSoundModulationDestinationSettings UnionSettings = InWaveSettings;
+			UnionSoundClassSettings(UnionSettings);
+			InOutSettings = UnionSettings;
+			OutValue = UnionSettings.Value;
+		}
+		break;
+
+		case EModulationRouting::Inherit:
+		{
+			if (EffectiveSoundClass)
+			{
+				FSoundModulationDestinationSettings InheritSettings = EffectiveSoundClass->Properties.ModulationSettings.GetSettingsForDestination(InDestination);
+				InOutSettings = InheritSettings;
+				OutValue = InheritSettings.Value;
+			}
+		}
+		break;
+
+		case EModulationRouting::Override:
+		{
+			InOutSettings = InWaveSettings;
+			OutValue = InWaveSettings.Value;
+		}
+
+		case EModulationRouting::Disable:
+		default:
+			break;
+		}
+	}
+	break;
+
+	case EModulationRouting::Override:
+	{
+		FSoundModulationDestinationSettings OverrideSettings = InActiveSound.ModulationRouting.GetSettingsForDestination(InDestination);
+		InOutSettings = OverrideSettings;
+		OutValue = OverrideSettings.Value;	
+	}
+	break;
+
+	case EModulationRouting::Disable:
+	default:
+		break;
+	}
 }
 
 /*-----------------------------------------------------------------------------
@@ -1017,12 +1205,29 @@ void FWaveInstance::AddReferencedObjects( FReferenceCollector& Collector )
 			Collector.AddReferencedObject(Info.SoundSubmix);
 		}	
 	};
-	
+
 	Algo::ForEach(SoundSubmixSends, AddSubmixSendRef);
 	Algo::ForEach(AttenuationSubmixSends, AddSubmixSendRef);
 	
 	Collector.AddReferencedObject( SoundClass );
 	NotifyBufferFinishedHooks.AddReferencedObjects( Collector );
+
+	auto AddBusSendRef = [&Collector](FSoundSourceBusSendInfo& Info)
+		{
+			if (Info.SoundSourceBus)
+			{
+				Collector.AddReferencedObject(Info.SoundSourceBus);
+			}
+			if (Info.AudioBus)
+			{
+				Collector.AddReferencedObject(Info.AudioBus);
+			}
+		};
+
+	for (int32 BusSendCount = 0; BusSendCount < (int32)EBusSendType::Count; ++BusSendCount)
+	{
+		Algo::ForEach(BusSends[BusSendCount], AddBusSendRef);
+	}
 }
 
 float FWaveInstance::GetActualVolume() const
@@ -1406,6 +1611,11 @@ const TArray<uint32>& FWaveModInfo::GetOptionalWaveChunkIds()
 	return OptionalChunkIds;
 }
 
+const uint32 FWaveModInfo::GetChunkId(const char ChunkID[4])
+{
+	return UE_mmioFOURCC(ChunkID[0], ChunkID[1], ChunkID[2], ChunkID[3]);
+}
+
 bool IsKnownChunkId(uint32 ChunkId)
 {
 	bool bIsKnown = FWaveModInfo::GetRequiredWaveChunkIds().Contains(ChunkId) ||
@@ -1670,7 +1880,7 @@ bool FWaveModInfo::ReadWaveInfo( const uint8* WaveData, int32 WaveDataSize, FStr
 	{
 		if ((uint8*)SampleDataEnd > (uint8*)WaveDataEnd)
 		{
-			UE_LOG(LogAudio, Warning, TEXT("Wave data chunk exceeds end of wave file by %d bytes, truncating"), (SampleDataEnd - WaveDataEnd));
+			UE_LOG(LogAudio, Warning, TEXT("Wave data chunk exceeds end of wave file by %" SIZE_T_FMT " bytes, truncating"), (SampleDataEnd - WaveDataEnd));
 
 			// Fix it up by clamping data chunk.
 			SampleDataEnd = (uint8*)WaveDataEnd;

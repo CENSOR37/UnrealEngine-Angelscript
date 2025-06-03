@@ -7,11 +7,13 @@
  *	use in multiple files where the enum can't be mapped to a specific file.
  */
 
+#include "Misc/EnumClassFlags.h"
 #include "UObject/ObjectMacros.h"
 #include "UObject/Object.h"
 #include "UObject/Class.h"
 #include "Templates/SubclassOf.h"
 #include "Engine/TimerHandle.h"
+#include "Engine/NaniteAssemblyData.h"
 #include "EngineTypes.generated.h"
 
 class AActor;
@@ -590,6 +592,49 @@ inline int32 GetFirstLightingChannelFromMask(uint8 Mask)
 {
 	return Mask ? FPlatformMath::CountTrailingZeros(Mask) : -1;
 }
+
+/** View / light masking support */
+USTRUCT(BlueprintType)
+struct FViewLightingChannels
+{
+	GENERATED_BODY()
+
+	FViewLightingChannels() :
+		bViewChannel0(true),
+		bViewChannel1(false),
+		bViewChannel2(false),
+		bViewChannel3(false),
+		bViewChannel4(false)
+	{}
+
+	/** View specific lighting channel 0 (enabled by default). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=Channels)
+	uint8 bViewChannel0:1;
+
+	/** View specific lighting channel 1. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=Channels)
+	uint8 bViewChannel1:1;
+
+	/** View specific lighting channel 2. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=Channels)
+	uint8 bViewChannel2:1;
+
+	/** View specific lighting channel 3. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=Channels)
+	uint8 bViewChannel3:1;
+
+	/** View specific lighting channel 4. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Channels)
+	uint8 bViewChannel4:1;
+
+	/** Converts view lighting channels into a bitfield for use in FLightSceneProxy */
+	inline uint8 GetMaskForStruct() const
+	{
+		return (uint8)((bViewChannel0 << 0) | (bViewChannel1 << 1) | (bViewChannel2 << 2) | (bViewChannel3 << 3) | (bViewChannel4 << 4));
+	}
+
+	static inline constexpr uint8 GetMaskDefault() { return 0x1; }
+};
 
 /** 
  * Enumerates available GBufferFormats. 
@@ -2885,6 +2930,15 @@ struct FSkeletalMeshBuildSettings
 };
 
 UENUM()
+enum class ENaniteGenerateFallback : uint8
+{
+	/** Use platform setting. */
+	PlatformDefault,
+	/** Generate Nanite fallback regardless of platform setting. */
+	Enabled,
+};
+
+UENUM()
 enum class ENaniteFallbackTarget : uint8
 {
 	/** Automatic heuristic based on project settings. */
@@ -2958,6 +3012,15 @@ struct FMeshNaniteSettings
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = NaniteSettings)
 	uint8 bLerpUVs : 1;
 
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = NaniteSettings)
+	uint8 bSeparable : 1;
+
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = NaniteSettings)
+	uint8 bVoxelNDF : 1;
+
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = NaniteSettings)
+	uint8 bVoxelOpacity : 1;
+
 	/** Position Precision. Step size is 2^(-PositionPrecision) cm. MIN_int32 is auto. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = NaniteSettings)
 	int32 PositionPrecision = MIN_int32;
@@ -2970,6 +3033,10 @@ struct FMeshNaniteSettings
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = NaniteSettings)
 	int32 TangentPrecision = -1;
 
+	/** Blend Weight Precision in bits. -1 is auto. 0 is rigid. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = NaniteSettings)
+	int32 BoneWeightPrecision = -1;
+
 	/** How much of the resource should always be resident (In KB). Approximate due to paging. 0: Minimum size (single page). MAX_uint32: Entire mesh.*/
 	UPROPERTY(EditAnywhere, Category = NaniteSettings)
 	uint32 TargetMinimumResidencyInKB = 0;
@@ -2981,6 +3048,10 @@ struct FMeshNaniteSettings
 	/** Reduce until at least this amount of error is reached relative to size of the mesh */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = NaniteSettings)
 	float TrimRelativeError = 0.0f;
+
+	/** Whether fallback mesh should be generated. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = NaniteSettings, meta = (DisplayName = "Generate Fallback Mesh"))
+	ENaniteGenerateFallback GenerateFallback = ENaniteGenerateFallback::PlatformDefault;
 
 	/** Which heuristic to use when generating the fallback mesh. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = NaniteSettings)
@@ -3000,6 +3071,16 @@ struct FMeshNaniteSettings
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = NaniteSettings)
 	float MaxEdgeLengthFactor = 0.0f;
 
+	/** Number of rays */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = NaniteSettings)
+	int32 NumRays = 1;
+
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = NaniteSettings)
+	int32 VoxelLevel = 0;
+
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = NaniteSettings)
+	float RayBackUp = 0.0f;
+
 	/** UV channel used to sample displacement maps  */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = NaniteSettings)
 	int32 DisplacementUVChannel = 0;
@@ -3007,11 +3088,18 @@ struct FMeshNaniteSettings
 	UPROPERTY(EditAnywhere, Category = NaniteSettings)
 	TArray<FMeshDisplacementMap> DisplacementMaps;
 
+	/** Nanite Assembly data set up by the import */
+	UPROPERTY(VisibleAnywhere, Category = NaniteSettings)
+	FNaniteAssemblyData NaniteAssemblyData;
+
 	FMeshNaniteSettings()
 	: bEnabled(false)
 	, bPreserveArea(false)
 	, bExplicitTangents(false) // TODO: Should this be the default?
 	, bLerpUVs(true)
+	, bSeparable(false)
+	, bVoxelNDF(true)
+	, bVoxelOpacity(false)
 	{}
 
 
@@ -3034,14 +3122,23 @@ struct FMeshNaniteSettings
 			&& PositionPrecision == Other.PositionPrecision
 			&& NormalPrecision == Other.NormalPrecision
 			&& TangentPrecision == Other.TangentPrecision
+			&& BoneWeightPrecision == Other.BoneWeightPrecision
 			&& TargetMinimumResidencyInKB == Other.TargetMinimumResidencyInKB
 			&& KeepPercentTriangles == Other.KeepPercentTriangles
 			&& TrimRelativeError == Other.TrimRelativeError
+			&& GenerateFallback == Other.GenerateFallback
 			&& FallbackTarget == Other.FallbackTarget
 			&& FallbackPercentTriangles == Other.FallbackPercentTriangles
 			&& FallbackRelativeError == Other.FallbackRelativeError
 			&& MaxEdgeLengthFactor == Other.MaxEdgeLengthFactor
-			&& DisplacementUVChannel == Other.DisplacementUVChannel;
+			&& DisplacementUVChannel == Other.DisplacementUVChannel
+			&& NumRays == Other.NumRays
+			&& VoxelLevel == Other.VoxelLevel
+			&& RayBackUp == Other.RayBackUp
+			&& bSeparable == Other.bSeparable
+			&& bVoxelNDF == Other.bVoxelNDF
+			&& bVoxelOpacity == Other.bVoxelOpacity
+			&& NaniteAssemblyData == Other.NaniteAssemblyData;
 	}
 
 	/** Inequality operator. */
@@ -3138,6 +3235,57 @@ public:
 	bool IsValid() const
 	{
 		return StartSizePixels > 0.0f && EndSizePixels > 0.0f;
+	}
+};
+
+USTRUCT(BlueprintType)
+struct FMeshRayTracingProxySettings
+{
+	GENERATED_USTRUCT_BODY()
+
+	/** If true, Ray Tracing Proxy data will be generated. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = RayTracing)
+	uint8 bEnabled : 1;
+
+	/** Which heuristic to use when generating the fallback mesh. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = RayTracing)
+	ENaniteFallbackTarget FallbackTarget = ENaniteFallbackTarget::Auto;
+	
+	/** Percentage of triangles to keep from source mesh for fallback. 1.0 = no reduction, 0.0 = no triangles. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = RayTracing)
+	float FallbackPercentTriangles = 1.0f;
+
+	/** Reduce until at least this amount of error is reached relative to size of the mesh */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = RayTracing)
+	float FallbackRelativeError = 2.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = RayTracing, meta = (NoSpinbox = true, ClampMin = "0.0", ClampMax = "1.0", UIMin = "0.0", UIMax = "1.0"))
+	float LOD1PercentTriangles = 0.15f;
+	
+	/** A bias to reduce foliage over occlusion in Lumen GI. 0: no adjustment, 1: full strength. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = RayTracing, meta = (NoSpinbox = true, ClampMin = "0.0", ClampMax = "1.0", UIMin = "0.0", UIMax = "1.0"))
+	float FoliageOverOcclusionBias = 0.0f;
+
+public:
+	FMeshRayTracingProxySettings()
+	: bEnabled(false)
+	{}
+
+	/** Equality operator. */
+	bool operator==(const FMeshRayTracingProxySettings& Other) const
+	{
+		return bEnabled == Other.bEnabled &&
+			Other.FallbackTarget == FallbackTarget &&
+			Other.FallbackPercentTriangles == FallbackPercentTriangles &&
+			Other.FallbackRelativeError == FallbackRelativeError &&
+			Other.LOD1PercentTriangles == LOD1PercentTriangles &&
+			Other.FoliageOverOcclusionBias == FoliageOverOcclusionBias;
+	}
+
+	/** Inequality operator. */
+	bool operator!=(const FMeshRayTracingProxySettings& Other) const
+	{
+		return !(*this == Other);
 	}
 };
 
@@ -3374,6 +3522,7 @@ public:
 				return 2.0f;
 			}
 
+			case WalkableSlope_Max:
 			default:
 			{
 				return InWalkableFloorZ;
@@ -4062,8 +4211,22 @@ enum class ELevelCollectionType : uint8
 	MAX
 };
 
+enum class EPackageAutoSaveType : uint8
+{
+	/** No auto-save is happening */
+	None = 0,
+	/** The auto-save is happening to a transient directory (eg, the Saved/Autosaves directory) and doesn't directly replace the persistent project content */
+	Transient = 1 << 0,
+	/** The auto-save is happening directly to the persistent project content, though a backup may still be made in a transient directory */
+	Persistent = 1 << 1,
+	/** The auto-save is happening for any reason */
+	Any = Transient | Persistent,
+};
+ENUM_CLASS_FLAGS(EPackageAutoSaveType);
+
 #if WITH_EDITOR
 
 ENGINE_API void SerializeNaniteSettingsForDDC(FArchive& Ar, FMeshNaniteSettings& NaniteSettings, bool bIsNaniteForceEnabled);
+ENGINE_API void SerializeRayTracingProxySettingsForDDC(FArchive& Ar, FMeshRayTracingProxySettings& Settings);
 
 #endif

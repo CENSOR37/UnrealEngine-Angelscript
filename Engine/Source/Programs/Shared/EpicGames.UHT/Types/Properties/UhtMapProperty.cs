@@ -60,12 +60,12 @@ namespace EpicGames.UHT.Types
 			PropertyFlags = ValueProperty.PropertyFlags;
 			ValueProperty.SourceName = SourceName;
 			ValueProperty.EngineName = EngineName;
-			ValueProperty.PropertyFlags &= EPropertyFlags.PropagateToMapValue;
+			ValueProperty.PropertyFlags &= EPropertyFlags.PropagateKeepInInner | EPropertyFlags.PropagateToMapValue;
 			ValueProperty.Outer = this;
 			ValueProperty.MetaData.Clear();
 			KeyProperty.SourceName = $"{SourceName}_Key";
 			KeyProperty.EngineName = $"{EngineName}_Key";
-			KeyProperty.PropertyFlags &= EPropertyFlags.PropagateToMapKey;
+			KeyProperty.PropertyFlags &= EPropertyFlags.PropagateKeepInInner | EPropertyFlags.PropagateToMapKey;
 			KeyProperty.Outer = this;
 			KeyProperty.MetaData.Clear();
 
@@ -90,7 +90,7 @@ namespace EpicGames.UHT.Types
 					KeyProperty.PropertyFlags |= newFlags;
 					MetaData.Add(ValueProperty.MetaData);
 					ValueProperty.MetaData.Clear();
-					ValueProperty.PropertyFlags = PropertyFlags & EPropertyFlags.PropagateToMapValue;
+					ValueProperty.PropertyFlags = (ValueProperty.PropertyFlags & EPropertyFlags.PropagateKeepInInner) | (PropertyFlags & EPropertyFlags.PropagateToMapValue);
 
 					UpdateCaps();
 					PropagateFlagsFromInnerAndHandlePersistentInstanceMetadata(this, null, KeyProperty);
@@ -146,23 +146,15 @@ namespace EpicGames.UHT.Types
 					break;
 
 				case UhtPropertyTextType.FunctionThunkParameterArgType:
-					builder.AppendFunctionThunkParameterArrayType(KeyProperty).Append(',').AppendFunctionThunkParameterArrayType(ValueProperty);
+					builder.AppendFunctionThunkParameterArrayType(KeyProperty, true).Append(',').AppendFunctionThunkParameterArrayType(ValueProperty, true);
+					break;
+
+				case UhtPropertyTextType.VerseMangledType:
+					builder.Append('[').AppendPropertyText(KeyProperty, textType, true).Append(']').AppendPropertyText(ValueProperty, textType, true);
 					break;
 
 				default:
-					builder.Append("TMap<").AppendPropertyText(KeyProperty, textType, true);
-					if (builder[^1] == '>')
-					{
-						// if our internal property type is a template class, add a space between the closing brackets b/c VS.NET cannot parse this correctly
-						builder.Append(' ');
-					}
-					builder.Append(',').AppendPropertyText(ValueProperty, textType, true);
-					if (builder[^1] == '>')
-					{
-						// if our internal property type is a template class, add a space between the closing brackets b/c VS.NET cannot parse this correctly
-						builder.Append(' ');
-					}
-					builder.Append('>');
+					builder.Append("TMap<").AppendPropertyText(KeyProperty, textType, true).Append(',').AppendPropertyText(ValueProperty, textType, true).Append('>');
 					break;
 			}
 			return builder;
@@ -283,17 +275,20 @@ namespace EpicGames.UHT.Types
 		#region Keyword
 		[UhtPropertyType(Keyword = "TMap")]
 		[SuppressMessage("CodeQuality", "IDE0051:Remove unused private members", Justification = "Attribute accessed method")]
-		private static UhtProperty? MapProperty(UhtPropertyResolvePhase resolvePhase, UhtPropertySettings propertySettings, IUhtTokenReader tokenReader, UhtToken matchedToken)
+		private static UhtProperty? MapProperty(UhtPropertyResolveArgs args)
 		{
+			UhtPropertySettings propertySettings = args.PropertySettings;
+			IUhtTokenReader tokenReader = args.TokenReader;
+
 			using UhtMessageContext tokenContext = new("TMap");
-			if (!tokenReader.SkipExpectedType(matchedToken.Value, propertySettings.PropertyCategory == UhtPropertyCategory.Member))
+			if (!args.SkipExpectedType())
 			{
 				return null;
 			}
 			tokenReader.Require('<');
 
 			// Parse the key type
-			UhtProperty? key = UhtPropertyParser.ParseTemplateParam(resolvePhase, propertySettings, "Key", tokenReader);
+			UhtProperty? key = args.ParseTemplateParam("Key");
 			if (key == null)
 			{
 				return null;
@@ -312,7 +307,7 @@ namespace EpicGames.UHT.Types
 			tokenReader.Require(',');
 
 			// Parse the value type
-			UhtProperty? value = UhtPropertyParser.ParseTemplateParam(resolvePhase, propertySettings, "Value", tokenReader);
+			UhtProperty? value = args.ParseTemplateParam("Value");
 			if (value == null)
 			{
 				return null;

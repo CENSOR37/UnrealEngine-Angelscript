@@ -93,7 +93,7 @@ namespace Metasound
 
 				const FInputVertexInterfaceData& InputData = InParams.InputData;
 
-				FTriggerReadRef Trigger = InputData.GetOrConstructDataReadReference<FTrigger>(METASOUND_GET_PARAM_NAME(InputTrigger), InParams.OperatorSettings);
+				FTriggerReadRef Trigger = InputData.GetOrCreateDefaultDataReadReference<FTrigger>(METASOUND_GET_PARAM_NAME(InputTrigger), InParams.OperatorSettings);
 
 				TDataReadReference<FString> Label = InputData.GetOrCreateDefaultDataReadReference<FString>(METASOUND_GET_PARAM_NAME(InputLabel), InParams.OperatorSettings);
 				TDataReadReference<PrintLogType> ValueToLog = InputData.GetOrCreateDefaultDataReadReference<PrintLogType>(METASOUND_GET_PARAM_NAME(InputValueToLog), InParams.OperatorSettings);
@@ -124,25 +124,11 @@ namespace Metasound
 			{
 			}
 
-			virtual FDataReferenceCollection GetInputs() const override
-			{
-				// This should never be called. Bind(...) is called instead. This method
-				// exists as a stop-gap until the API can be deprecated and removed.
-				checkNoEntry();
-				return {};
-			}
-
-			virtual FDataReferenceCollection GetOutputs() const override
-			{
-				// This should never be called. Bind(...) is called instead. This method
-				// exists as a stop-gap until the API can be deprecated and removed.
-				checkNoEntry();
-				return {};
-			}
-
 			void Reset(const IOperator::FResetParams& InParams)
 			{
 				GraphName = TEXT("");
+				InstanceID = INDEX_NONE;
+				
 				if (InParams.Environment.Contains<FString>(Frontend::SourceInterface::Environment::GraphName))
 				{
 					FString GraphNameFull = InParams.Environment.GetValue<FString>(Frontend::SourceInterface::Environment::GraphName);
@@ -153,13 +139,18 @@ namespace Metasound
 						GraphName = ParsedString.Last();
 					}
 				}
+				
+				if (InParams.Environment.Contains<uint64>(Frontend::SourceInterface::Environment::TransmitterID))
+				{
+					InstanceID = InParams.Environment.GetValue<uint64>(Frontend::SourceInterface::Environment::TransmitterID);
+				}
 			}
 
 			void Execute()
 			{
 				if (*Trigger)
 				{
-					UE_LOG(LogMetaSound, Display, TEXT("[%s]: %s %s"), *GraphName, *(*Label), *LexToString(*ValueToLog));
+					UE_LOG(LogMetaSound, Display, TEXT("[%s:%llu]: %s %s"), *GraphName, InstanceID, *(*Label), *LexToString(*ValueToLog));
 				}
 			}
 
@@ -170,6 +161,7 @@ namespace Metasound
 			TDataReadReference<PrintLogType> ValueToLog;
 
 			FString GraphName;
+			uint64 InstanceID = INDEX_NONE;
 	};
 
 	/** TPrintLogNode
@@ -177,18 +169,7 @@ namespace Metasound
 	 *  Records a value to the log when triggered
 	 */
 	template<typename PrintLogType>
-	class METASOUNDSTANDARDNODES_API TPrintLogNode : public FNodeFacade
-	{
-		public:
-			/**
-			 * Constructor used by the Metasound Frontend.
-			 */
-			TPrintLogNode(const FNodeInitData& InInitData)
-				: FNodeFacade(InInitData.InstanceName, InInitData.InstanceID, TFacadeOperatorClass<TPrintLogOperator<PrintLogType>>())
-			{}
-
-			virtual ~TPrintLogNode() = default;
-	};
+	using TPrintLogNode = TNodeFacade<TPrintLogOperator<PrintLogType>>;
 
 	using FPrintLogNodeInt32 = TPrintLogNode<int32>;
 	METASOUND_REGISTER_NODE(FPrintLogNodeInt32)

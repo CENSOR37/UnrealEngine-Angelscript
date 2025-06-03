@@ -135,8 +135,12 @@ void EnumerateTextureAccess(FRDGParameterStruct PassParameters, ERDGPassFlags Pa
 		case UBMT_RDG_TEXTURE_NON_PIXEL_SRV:
 			if (FRDGTextureSRVRef SRV = Parameter.GetAsTextureSRV())
 			{
-				const ERHIAccess SRVGraphicsNonPixel = Parameter.GetType() == UBMT_RDG_TEXTURE_NON_PIXEL_SRV ? ERHIAccess::SRVGraphicsNonPixel : ERHIAccess::None;
-				AccessFunction(SRV, SRV->GetParent(), SRVAccess | SRVGraphicsNonPixel, NoneFlags, SRV->GetSubresourceRange());
+				ERHIAccess CurrentSRVAccess = SRVAccess;
+				if (Parameter.GetType() == UBMT_RDG_TEXTURE_NON_PIXEL_SRV)
+				{
+					EnumRemoveFlags(CurrentSRVAccess, ERHIAccess::SRVGraphicsPixel);
+				}
+				AccessFunction(SRV, SRV->GetParent(), CurrentSRVAccess, NoneFlags, SRV->GetSubresourceRange());
 			}
 		break;
 		case UBMT_RDG_TEXTURE_UAV:
@@ -172,9 +176,8 @@ void EnumerateTextureAccess(FRDGParameterStruct PassParameters, ERDGPassFlags Pa
 
 				if (ResolveTexture && ResolveTexture != Texture)
 				{
-					// Resolve targets must use the RTV|ResolveDst flag combination when the resolve is performed through the render
-					// pass. The ResolveDst flag must be used alone only when the resolve is performed using RHICopyToResolveTarget.
-					AccessFunction(nullptr, ResolveTexture, ERHIAccess::RTV | ERHIAccess::ResolveDst, RenderTargetAccess, Range);
+					// RTV|ResolveDst is not a valid state for the platform RHI, use directly ERHIAccess::ResolveDst
+					AccessFunction(nullptr, ResolveTexture, ERHIAccess::ResolveDst, RenderTargetAccess, Range);
 				}
 			});
 
@@ -456,7 +459,7 @@ bool FRDGBuilder::IsImmediateMode()
 	return ::IsImmediateMode();
 }
 
-ERDGPassFlags FRDGBuilder::OverridePassFlags(const TCHAR* PassName, ERDGPassFlags PassFlags)
+ERDGPassFlags FRDGBuilder::OverridePassFlags(const TCHAR* PassName, ERDGPassFlags PassFlags) const
 {
 	const bool bDebugAllowedForPass =
 #if RDG_ENABLE_DEBUG
@@ -465,7 +468,7 @@ ERDGPassFlags FRDGBuilder::OverridePassFlags(const TCHAR* PassName, ERDGPassFlag
 		true;
 #endif
 
-	if (IsAsyncComputeSupported())
+	if (bSupportsAsyncCompute)
 	{
 		if (EnumHasAnyFlags(PassFlags, ERDGPassFlags::Compute) && GRDGAsyncCompute == RDG_ASYNC_COMPUTE_FORCE_ENABLED)
 		{
@@ -569,8 +572,8 @@ bool FRDGBuilder::IsTransientInternal(FRDGViewableResource* Resource, bool bFast
 	return true;
 }
 
-FRDGBuilder::FRDGBuilder(FRHICommandListImmediate& InRHICmdList, FRDGEventName InName, ERDGBuilderFlags InFlags)
-	: FRDGScopeState(InRHICmdList, IsImmediateMode(), ::IsParallelExecuteEnabled() && EnumHasAnyFlags(InFlags, ERDGBuilderFlags::ParallelExecute))
+FRDGBuilder::FRDGBuilder(FRHICommandListImmediate& InRHICmdList, FRDGEventName InName, ERDGBuilderFlags InFlags, EShaderPlatform ShaderPlatform)
+	: FRDGScopeState(InRHICmdList, IsImmediateMode(), ::IsParallelExecuteEnabled(ShaderPlatform) && EnumHasAnyFlags(InFlags, ERDGBuilderFlags::ParallelExecute))
 	, RootAllocatorScope(Allocators.Root)
 	, Blackboard(Allocators.Root)
 	, BuilderName(InName)
@@ -581,16 +584,13 @@ FRDGBuilder::FRDGBuilder(FRHICommandListImmediate& InRHICmdList, FRDGEventName I
 	, BarrierValidation(&Passes, BuilderName)
 #endif
 {
-	if (GSupportsEfficientAsyncCompute)
-	{
-		// Insert a manual fence from async compute to graphics to synchronize any all pipeline external access resources from the last run.
-		RHICmdList.Transition({}, ERHIPipeline::AsyncCompute, ERHIPipeline::Graphics);
-	}
-
 	ProloguePass = SetupEmptyPass(Passes.Allocate<FRDGSentinelPass>(Allocators.Root, RDG_EVENT_NAME("Graph Prologue (Graphics)")));
 
+	bSupportsAsyncCompute = IsAsyncComputeSupported(ShaderPlatform);
+	bSupportsRenderPassMerge = IsRenderPassMergeEnabled(ShaderPlatform);
+
 	const bool bParallelExecuteFlag = EnumHasAnyFlags(InFlags, ERDGBuilderFlags::ParallelExecute);
-	const bool bParallelExecuteAllowedAwait = ::IsParallelExecuteEnabled();
+	const bool bParallelExecuteAllowedAwait = ::IsParallelExecuteEnabled(ShaderPlatform);
 	const bool bParallelExecuteAllowedAsync = bParallelExecuteAllowedAwait && GRDGParallelExecute > 1;
 
 	if (bParallelExecuteFlag)
@@ -605,8 +605,13 @@ FRDGBuilder::FRDGBuilder(FRHICommandListImmediate& InRHICmdList, FRDGEventName I
 		}
 	}
 
-	ParallelSetup.bEnabled   = ::IsParallelSetupEnabled()   && EnumHasAnyFlags(InFlags, ERDGBuilderFlags::ParallelSetup);
-	bParallelCompileEnabled  = ::IsParallelSetupEnabled()   && EnumHasAnyFlags(InFlags, ERDGBuilderFlags::ParallelCompile);
+	const bool bParallelSetupEnabledForPlatform = ::IsParallelSetupEnabled(ShaderPlatform);
+	ParallelSetup.bEnabled   = bParallelSetupEnabledForPlatform && EnumHasAnyFlags(InFlags, ERDGBuilderFlags::ParallelSetup);
+#if RDG_ENABLE_PARALLEL_TASKS
+	ParallelSetup.TaskPriorityBias = GRDGParallelSetupTaskPriorityBias;
+#endif
+
+	bParallelCompileEnabled  = ::IsParallelSetupEnabled(ShaderPlatform) && EnumHasAnyFlags(InFlags, ERDGBuilderFlags::ParallelCompile);
 
 	if (TransientResourceAllocator)
 	{
@@ -635,7 +640,13 @@ FRDGBuilder::FAsyncDeleter::~FAsyncDeleter()
 	if (Function)
 	{
 		// Launch the task with a prerequisite on any previously launched RDG async delete task.
-		LastTask = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Function = MoveTemp(Function)]() mutable {}, MakeArrayView({ LastTask, Prerequisites }));
+		LastTask = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Function = MoveTemp(Function)] () mutable
+		{
+			// Call and release the contents of the function inside the task lamda.
+			Function();
+			Function = {};
+
+		}, MakeArrayView({ LastTask, Prerequisites }));
 	}
 }
 
@@ -873,7 +884,7 @@ END_SHADER_PARAMETER_STRUCT()
 
 void FRDGBuilder::UseExternalAccessMode(FRDGViewableResource* Resource, ERHIAccess ReadOnlyAccess, ERHIPipeline Pipelines)
 {
-	if (!IsAsyncComputeSupported())
+	if (!bSupportsAsyncCompute)
 	{
 		Pipelines = ERHIPipeline::Graphics;
 	}
@@ -1400,7 +1411,7 @@ void FRDGBuilder::Compile()
 	}
 
 	// Traverses passes on the graphics pipe and merges raster passes with the same render targets into a single RHI render pass.
-	if (IsRenderPassMergeEnabled() && RasterPassCount > 0)
+	if (bSupportsRenderPassMerge && RasterPassCount > 0)
 	{
 		SCOPED_NAMED_EVENT(MergeRenderPasses, FColor::Emerald);
 
@@ -1658,7 +1669,8 @@ void FRDGBuilder::LaunchAsyncSetupQueueTask()
 		AsyncSetupQueue.Pipe.Launch(UE_SOURCE_LOCATION, [this]() mutable
 		{
 			ProcessAsyncSetupQueue();
-		});
+
+		}, UE::Tasks::ETaskPriority::High);
 	}
 }
 
@@ -1695,7 +1707,7 @@ void FRDGBuilder::ProcessAsyncSetupQueue()
 				break;
 
 			case FAsyncSetupOp::EType::ReservedBufferCommit:
-				ensureMsgf(!Op.Buffer->AccessModeState.IsExternalAccess(), TEXT("Buffer %s has a pending reserved commit of %u bytes but is marked for external access! The commit will be ignored!"), Op.Buffer->Name, Op.Payload);
+				ensureMsgf(!Op.Buffer->AccessModeState.IsExternalAccess(), TEXT("Buffer %s has a pending reserved commit of %" UINT64_FMT " bytes but is marked for external access! The commit will be ignored!"), Op.Buffer->Name, Op.Payload);
 				Op.Buffer->PendingCommitSize = Op.Payload;
 				break;
 			}
@@ -1739,7 +1751,7 @@ void FRDGBuilder::WaitForParallelSetupTasks(ERDGSetupTaskWaitPoint WaitPoint)
 void FRDGBuilder::Execute()
 {
 	CSV_SCOPED_TIMING_STAT_EXCLUSIVE(RDG);
-	SCOPED_DRAW_EVENTF(RHICmdList, FRDGBuilder_Execute, TEXT("FRDGBuilder::Execute"));
+	RHI_BREADCRUMB_EVENT_F(RHICmdList, "RenderGraphExecute", "RenderGraphExecute - %s", BuilderName);
 
 #if WITH_RHI_BREADCRUMBS
 	check(LocalCurrentBreadcrumb == FRHIBreadcrumbNode::Sentinel);
@@ -1798,7 +1810,7 @@ void FRDGBuilder::Execute()
 			ActivePooledBuffers.Reserve(NumPooledBuffers);
 			EpilogueResourceAccesses.Reserve(NumTextures + NumBuffers);
 
-			ProloguePass->EpilogueBarriersToBeginForGraphics.Reserve(NumPooledBuffers + NumPooledTextures);
+			ProloguePass->NumTransitionsToReserve = NumPooledBuffers + NumPooledTextures;
 		}
 
 		const UE::Tasks::ETaskPriority TaskPriority = UE::Tasks::ETaskPriority::High;
@@ -1809,13 +1821,7 @@ void FRDGBuilder::Execute()
 
 		UE::Tasks::FTask BufferNumElementsCallbacksTask = AddSetupTask([this]
 		{
-			SCOPED_NAMED_EVENT_TEXT("FRDGBuilder::FinalizeDescs", FColor::Magenta);
-
-			for (FRDGBuffer* Buffer : NumElementsCallbackBuffers)
-			{
-				Buffer->FinalizeDesc();
-			}
-			NumElementsCallbackBuffers.Empty();
+			FinalizeDescs();
 
 		}, TaskPriority, bParallelCompileBuffers && !NumElementsCallbackBuffers.IsEmpty());
 
@@ -1877,7 +1883,8 @@ void FRDGBuilder::Execute()
 			AddSetupTask([this, QueryBatchData = RHICmdList.GetQueryBatchData(RQT_AbsoluteTime)]
 			{
 				SetupParallelExecute(QueryBatchData);
-			});
+
+			}, TaskPriority);
 		}
 
 		UE::Tasks::FTask AllocatePooledBuffersTask;
@@ -2016,7 +2023,7 @@ void FRDGBuilder::Execute()
 			{
 				ParallelExecute.TasksAwait->AddPrerequisites(UE::Tasks::Launch(UE_SOURCE_LOCATION, [this]
 				{
-					FOptionalTaskTagScope TagScope(ETaskTag::EParallelRenderingThread);
+					FTaskTagScope TagScope(ETaskTag::EParallelRenderingThread);
 					SetupDispatchPassExecute();
 
 				}, UE::Tasks::ETaskPriority::High));
@@ -2055,6 +2062,12 @@ void FRDGBuilder::Execute()
 				QueuedCmdLists.Reset();
 			}
 		};
+
+		if (bInitialAsyncComputeFence)
+		{
+			// Insert a manual fence from async compute to graphics to synchronize any all pipeline external access resources from the last run.
+			RHICmdList.Transition({}, ERHIPipeline::AsyncCompute, ERHIPipeline::Graphics);
+		}
 
 		for (FRDGPassHandle PassHandle = ProloguePassHandle; PassHandle <= EpiloguePassHandle; ++PassHandle)
 		{
@@ -2114,7 +2127,7 @@ void FRDGBuilder::Execute()
 					RHICmdList.ImmediateFlush(EImmediateFlushType::DispatchToRHIThread);
 				}
 
-				if (GRDGDebugFlushGPU && !GRDGAsyncCompute)
+				if (GRDGDebugFlushGPU && !bSupportsAsyncCompute)
 				{
 					RHICmdList.SubmitCommandsAndFlushGPU();
 					RHICmdList.BlockUntilGPUIdle();
@@ -2568,6 +2581,7 @@ void FRDGBuilder::SetupAuxiliaryPasses(FRDGPass* Pass)
 		FCollectResourceContext Context;
 		SubmitBufferUploads(RHICmdList);
 		CompilePassOps(Pass);
+		FinalizeDescs();
 		CollectAllocations(Context, Pass);
 		AllocatePooledTextures(RHICmdList, Context.PooledTextures);
 		AllocatePooledBuffers(RHICmdList, Context.PooledBuffers);
@@ -2588,17 +2602,10 @@ void FRDGBuilder::SetupAuxiliaryPasses(FRDGPass* Pass)
 
 FRDGPass* FRDGBuilder::SetupParameterPass(FRDGPass* Pass)
 {
-	IF_RDG_ENABLE_DEBUG(UserValidation.ValidateAddPass(Pass, AuxiliaryPasses.IsActive()));
+	IF_RDG_ENABLE_DEBUG(UserValidation.ValidateAddPass(Pass));
 	CSV_SCOPED_TIMING_STAT_EXCLUSIVE_CONDITIONAL(RDGBuilder_SetupPass, GRDGVerboseCSVStats != 0);
 
-#if RDG_EVENTS
-	TOptional<TRDGEventScopeGuard<FRDGScope_RHI>> PassNameScope;
-	if (ScopeState.ScopeMode == ERDGScopeMode::AllEventsAndPassNames)
-	{
-		FRDGEventName Name = Pass->GetEventName();
-		PassNameScope.Emplace(*this, ERDGScopeFlags::None, FRHIBreadcrumbData(__FILE__, __LINE__, TStatId(), NAME_None), MoveTemp(Name));
-	}
-#endif
+	RDG_EVENT_SCOPE_CONDITIONAL_NAME(*this, ScopeState.ScopeMode == ERDGScopeMode::AllEventsAndPassNames, Pass->GetEventName());
 
 	SetupPassInternals(Pass);
 
@@ -2618,7 +2625,7 @@ FRDGPass* FRDGBuilder::SetupParameterPass(FRDGPass* Pass)
 
 FRDGPass* FRDGBuilder::SetupEmptyPass(FRDGPass* Pass)
 {
-	IF_RDG_ENABLE_DEBUG(UserValidation.ValidateAddPass(Pass, AuxiliaryPasses.IsActive()));
+	IF_RDG_ENABLE_DEBUG(UserValidation.ValidateAddPass(Pass));
 	CSV_SCOPED_TIMING_STAT_EXCLUSIVE_CONDITIONAL(RDGBuilder_SetupPass, GRDGVerboseCSVStats != 0);
 
 	Pass->bEmptyParameters = true;
@@ -2653,6 +2660,7 @@ void FRDGBuilder::CompilePassOps(FRDGPass* Pass)
 void FRDGBuilder::SubmitBufferUploads(FRHICommandListBase& RHICmdListUpload, UE::Tasks::FTaskEvent* AllocateUploadBuffersTask)
 {
 	SCOPED_NAMED_EVENT_TEXT("FRDGBuilder::SubmitBufferUploads", FColor::Magenta);
+	FRHICommandListScopedFence ScopedFence(RHICmdListUpload);
 
 	{
 		SCOPED_NAMED_EVENT_TEXT("Allocate", FColor::Magenta);
@@ -2673,6 +2681,92 @@ void FRDGBuilder::SubmitBufferUploads(FRHICommandListBase& RHICmdListUpload, UE:
 		AllocateUploadBuffersTask->Trigger();
 	}
 
+	if ( (RHICmdListUpload.NeedsExtraTransitions()) && UploadedBuffers.Num() > 1)
+	{
+		SCOPED_NAMED_EVENT_TEXT("Upload_Multiple", FColor::Magenta);
+		
+		// This is here because we are explicitly batching a series of transition for all the buffers and we don't the individual extra transitions in Lock/Unlock
+		FRHICommandListScopedAllowExtraTransitions ScopedExtraTransitions(RHICmdListUpload, false);
+
+		TSet<FRHIBuffer*, DefaultKeyFuncs<void*>, FConcurrentLinearSetAllocator> BuffersSet;
+		TArray<FRHITransitionInfo, FConcurrentLinearArrayAllocator> CopyDestTransitionInfo;
+		TArray<FRHITransitionInfo, FConcurrentLinearArrayAllocator> RevertTransitionInfo;
+		
+		BuffersSet.Reserve(UploadedBuffers.Num());
+		CopyDestTransitionInfo.Reserve(UploadedBuffers.Num());
+		RevertTransitionInfo.Reserve(UploadedBuffers.Num());
+		const EResourceLockMode LockMode = RLM_WriteOnly;
+		
+		// Lock all buffers, copy the data and create the transitions info
+		for (FUploadedBuffer& UploadedBuffer : UploadedBuffers)
+		{
+			FRDGBuffer* Buffer = UploadedBuffer.Buffer;
+
+			if (UploadedBuffer.DataFillCallback)
+			{
+				FRHIBuffer* RHIBuffer = Buffer->GetRHIUnchecked();
+				const uint32 DataSize = Buffer->Desc.GetSize();
+				void* DestPtr = RHICmdListUpload.LockBuffer(RHIBuffer, 0, DataSize, LockMode);
+				static_assert((LockMode == RLM_WriteOnly), "Transitions optimized only for RLM_WriteOnly");
+
+				UploadedBuffer.DataFillCallback(DestPtr, DataSize);
+
+				if (BuffersSet.Contains(RHIBuffer) == false)
+				{
+					BuffersSet.Add(RHIBuffer);
+					CopyDestTransitionInfo.Push(FRHITransitionInfo(RHIBuffer, ERHIAccess::Unknown, ERHIAccess::CopyDest, EResourceTransitionFlags::IgnoreAfterState));
+					RevertTransitionInfo.Push(FRHITransitionInfo(RHIBuffer, ERHIAccess::CopyDest, ERHIAccess::Unknown, EResourceTransitionFlags::IgnoreAfterState));
+				}
+			}
+			else
+			{
+				if (UploadedBuffer.bUseDataCallbacks)
+				{
+					UploadedBuffer.Data = UploadedBuffer.DataCallback();
+					UploadedBuffer.DataSize = UploadedBuffer.DataSizeCallback();
+				}
+
+				if (UploadedBuffer.Data && UploadedBuffer.DataSize)
+				{
+					FRHIBuffer* RHIBuffer = Buffer->GetRHIUnchecked();
+					check(UploadedBuffer.DataSize <= Buffer->Desc.GetSize());
+					void* DestPtr = RHICmdListUpload.LockBuffer(RHIBuffer, 0, UploadedBuffer.DataSize, LockMode);
+					static_assert((LockMode == RLM_WriteOnly), "Transitions optimized only for RLM_WriteOnly");
+
+					FMemory::Memcpy(DestPtr, UploadedBuffer.Data, UploadedBuffer.DataSize);
+
+					if (BuffersSet.Contains(RHIBuffer) == false)
+					{
+						BuffersSet.Add(RHIBuffer);
+						CopyDestTransitionInfo.Push(FRHITransitionInfo(RHIBuffer, ERHIAccess::Unknown, ERHIAccess::CopyDest, EResourceTransitionFlags::IgnoreAfterState));
+						RevertTransitionInfo.Push(FRHITransitionInfo(RHIBuffer, ERHIAccess::CopyDest, ERHIAccess::Unknown, EResourceTransitionFlags::IgnoreAfterState));
+					}
+				}
+			}
+		}
+
+		// Issue all COPY_DEST buffer transitions together
+		RHICmdListUpload.TransitionInternal(CopyDestTransitionInfo, ERHITransitionCreateFlags::AllowDuringRenderPass);
+
+		// Unlock all buffers
+		for (FUploadedBuffer& UploadedBuffer : UploadedBuffers)
+		{
+			FRDGBuffer* Buffer = UploadedBuffer.Buffer;
+
+			if (UploadedBuffer.DataFillCallback || (UploadedBuffer.Data && UploadedBuffer.DataSize))
+			{
+				RHICmdListUpload.UnlockBuffer(Buffer->GetRHIUnchecked());
+			}
+		}
+		
+		// Issue all Revert buffer transitions together
+		RHICmdListUpload.TransitionInternal(RevertTransitionInfo, ERHITransitionCreateFlags::AllowDuringRenderPass);
+
+		BuffersSet.Reset();
+		CopyDestTransitionInfo.Reset();
+		RevertTransitionInfo.Reset();
+	}
+	else
 	{
 		SCOPED_NAMED_EVENT_TEXT("Upload", FColor::Magenta);
 
@@ -2890,7 +2984,7 @@ void FRDGBuilder::SetupParallelExecute(TStaticArray<void*, MAX_NUM_GPUS> const& 
 		{
 			SCOPED_NAMED_EVENT_TCHAR_CONDITIONAL(TEXT("ParallelExecute (Await)"), FColor::Emerald, !bTaskModeAsync);
 			SCOPED_NAMED_EVENT_TCHAR_CONDITIONAL(TEXT("ParallelExecute (Async)"), FColor::Emerald, bTaskModeAsync);
-			FOptionalTaskTagScope TagScope(ETaskTag::EParallelRenderingThread);
+			FTaskTagScope TagScope(ETaskTag::EParallelRenderingThread);
 
 #if WITH_RHI_BREADCRUMBS
 			// Push all the CPU breadcrumbs this RDG builder is executing under
@@ -3281,7 +3375,10 @@ void FRDGBuilder::ExecutePassPrologue(FRHIComputeCommandList& RHICmdListPass, FR
 		Pass->PrologueBarriersToBegin->Submit(RHICmdListPass, PassPipeline);
 	}
 
-	Pass->PrologueBarriersToEnd.Submit(RHICmdListPass, PassPipeline);
+	if (Pass->PrologueBarriersToEnd)
+	{
+		Pass->PrologueBarriersToEnd->Submit(RHICmdListPass, PassPipeline);
+	}
 
 	if (EnumHasAnyFlags(PassFlags, ERDGPassFlags::Raster))
 	{
@@ -3311,7 +3408,10 @@ void FRDGBuilder::ExecutePassEpilogue(FRHIComputeCommandList& RHICmdListPass, FR
 
 	FRDGTransitionQueue Transitions;
 
-	Pass->EpilogueBarriersToBeginForGraphics.Submit(RHICmdListPass, PassPipeline, Transitions);
+	if (Pass->EpilogueBarriersToBeginForGraphics)
+	{
+		Pass->EpilogueBarriersToBeginForGraphics->Submit(RHICmdListPass, PassPipeline, Transitions);
+	}
 
 	if (Pass->EpilogueBarriersToBeginForAsyncCompute)
 	{
@@ -3370,13 +3470,19 @@ void FRDGBuilder::ExecuteSerialPass(FRHIComputeCommandList& RHICmdListPass, FRDG
 		BarrierValidation.ValidateBarrierBatchBegin(Pass, *Pass->PrologueBarriersToBegin);
 	}
 
-	BarrierValidation.ValidateBarrierBatchEnd(Pass, Pass->PrologueBarriersToEnd);
+	if (Pass->PrologueBarriersToEnd)
+	{
+		BarrierValidation.ValidateBarrierBatchEnd(Pass, *Pass->PrologueBarriersToEnd);
+	}
 #endif
 
 	ExecutePass(RHICmdListPass, Pass);
 
 #if RDG_ENABLE_DEBUG
-	BarrierValidation.ValidateBarrierBatchBegin(Pass, Pass->EpilogueBarriersToBeginForGraphics);
+	if (Pass->EpilogueBarriersToBeginForGraphics)
+	{
+		BarrierValidation.ValidateBarrierBatchBegin(Pass, *Pass->EpilogueBarriersToBeginForGraphics);
+	}
 
 	if (Pass->EpilogueBarriersToBeginForAsyncCompute)
 	{
@@ -3403,6 +3509,16 @@ void FRDGBuilder::ExecuteSerialPass(FRHIComputeCommandList& RHICmdListPass, FRDG
 }
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
+
+void FRDGBuilder::FinalizeDescs()
+{
+	SCOPED_NAMED_EVENT_TEXT("FRDGBuilder::FinalizeDescs", FColor::Magenta);
+	for (FRDGBuffer* Buffer : NumElementsCallbackBuffers)
+	{
+		Buffer->FinalizeDesc();
+	}
+	NumElementsCallbackBuffers.Empty();
+}
 
 void FRDGBuilder::CollectAllocations(FCollectResourceContext& Context, FRDGPass* Pass)
 {
@@ -3614,6 +3730,11 @@ void FRDGBuilder::CompilePassBarriers()
 		if (Pass->bCulled)
 		{
 			continue;
+		}
+
+		if (!Pass->NumTransitionsToReserve)
+		{
+			Pass->NumTransitionsToReserve = Pass->TextureStates.Num() + Pass->BufferStates.Num();
 		}
 
 		const ERHIPipeline PassPipeline = Pass->Pipeline;
@@ -3839,6 +3960,10 @@ void FRDGBuilder::FinalizeResources()
 					AddLastBufferTransition(Buffer);
 				}
 			}
+			else if (Buffer->PendingCommitSize != 0)
+			{
+				AddCulledReservedCommitTransition(Buffer);
+			}
 
 			if (Buffer->Allocation)
 			{
@@ -3907,7 +4032,7 @@ void FRDGBuilder::AddLastTextureTransition(FRDGTexture* Texture)
 	if (Texture->AccessModeState.ActiveMode == FRDGViewableResource::EAccessMode::External)
 	{
 		// Assign the final state that was enqueued by the external access pass, which may include merged states.
-		EpilogueResourceAccesses.Emplace(Texture->GetRHI(), Texture->State[0]->Access);
+		EpilogueResourceAccesses.Emplace(Texture->GetRHI(), Texture->State[0]->Access, Texture->State[0]->GetPipelines());
 		return;
 	}
 
@@ -3920,15 +4045,44 @@ void FRDGBuilder::AddLastTextureTransition(FRDGTexture* Texture)
 	// Texture is using the RHI transient allocator. Transition it back to Discard in the final pass it is used.
 	if (Texture->DiscardPass.IsValid())
 	{
-		SubresourceStateAfter.SetPass(GetPassPipeline(Texture->DiscardPass), Texture->DiscardPass);
+		const ERHIPipeline DiscardPassPipeline = GetPassPipeline(Texture->DiscardPass);
+
+		SubresourceStateAfter.SetPass(DiscardPassPipeline, Texture->DiscardPass);
+		SubresourceStateAfter.BarrierLocation = ERDGBarrierLocation::Epilogue;
 		SubresourceStateAfter.Access = ERHIAccess::Discard;
+
+		if (GRHIGlobals.NeedsTransientDiscardStateTracking)
+		{
+			ERHIAccess EpilogueAccess = ERHIAccess::Unknown;
+
+			// Edge Case: Discarding Texture with RTV | DSV and multiple differing subresource states on async compute. Since we can't put multiple states
+			// inside of the TrackedAccess we have to do an intermediate transition instead on discard by ORing the intermediate state with Discard. This
+			// is going to be an incredibly rare case but needs to be handled correctly nonetheless.
+			if (DiscardPassPipeline == ERHIPipeline::AsyncCompute && EnumHasAnyFlags(Texture->Desc.Flags, ETextureCreateFlags::RenderTargetable | ETextureCreateFlags::DepthStencilTargetable))
+			{
+				EpilogueAccess = Texture->State[0]->Access;
+
+				for (uint32 SubresourceIndex = 1; SubresourceIndex < Texture->GetSubresourceCount(); ++SubresourceIndex)
+				{
+					FRDGSubresourceState* SubresourceState = Texture->State[SubresourceIndex];
+
+					if (!SubresourceState || SubresourceState->Access != EpilogueAccess)
+					{
+						EpilogueAccess = GRHIMultiSubresourceDiscardIntermediateAccess;
+						SubresourceStateAfter.Access |= GRHIMultiSubresourceDiscardIntermediateAccess;
+						break;
+					}
+				}
+			}
+
+			EpilogueResourceAccesses.Emplace(Texture->GetRHI(), ERHIAccess::Discard | EpilogueAccess, DiscardPassPipeline);
+		}
 	}
 	else
 	{
 		SubresourceStateAfter.Access = Texture->EpilogueAccess;
 
-		// Transient resources stay in the Discard state.
-		EpilogueResourceAccesses.Emplace(Texture->GetRHI(), SubresourceStateAfter.Access);
+		EpilogueResourceAccesses.Emplace(Texture->GetRHI(), SubresourceStateAfter.Access, ERHIPipeline::Graphics);
 	}
 
 	// Transition any unused (null) sub-resources to the epilogue state since we are assigning a monolithic state across all subresources.
@@ -3938,9 +4092,15 @@ void FRDGBuilder::AddLastTextureTransition(FRDGTexture* Texture)
 		{
 			if (!SubresourceStateBefore)
 			{
-				const FRDGPassHandle AcquirePass = Texture->AcquirePass.IsValid() ? Texture->FirstPass : GetProloguePassHandle();
-
 				SubresourceStateBefore = AllocSubresource();
+
+				FRDGPassHandle AcquirePass = GetProloguePassHandle();
+
+				if (Texture->AcquirePass.IsValid())
+				{
+					AcquirePass = Texture->FirstPass;
+				}
+
 				SubresourceStateBefore->SetPass(GetPassPipeline(AcquirePass), AcquirePass);
 			}
 
@@ -3998,7 +4158,7 @@ void FRDGBuilder::AddLastBufferTransition(FRDGBuffer* Buffer)
 	if (Buffer->AccessModeState.IsExternalAccess())
 	{
 		// Assign the final state that was enqueued by the external access pass, which may include merged states.
-		EpilogueResourceAccesses.Emplace(Buffer->GetRHI(), Buffer->State->Access);
+		EpilogueResourceAccesses.Emplace(Buffer->GetRHI(), Buffer->State->Access, Buffer->State->GetPipelines());
 		return;
 	}
 
@@ -4009,9 +4169,16 @@ void FRDGBuilder::AddLastBufferTransition(FRDGBuffer* Buffer)
 	// Texture is using the RHI transient allocator. Transition it back to Discard in the final pass it is used.
 	if (Buffer->DiscardPass.IsValid())
 	{
-		const FRDGPassHandle MaxDiscardPass(FMath::Min<uint32>(Buffer->TransientBuffer->GetDiscardPass(), GetEpiloguePassHandle().GetIndex()));
-		StateAfter->SetPass(GetPassPipeline(MaxDiscardPass), MaxDiscardPass);
+		const ERHIPipeline DiscardPassPipeline = GetPassPipeline(Buffer->DiscardPass);
+
+		StateAfter->SetPass(DiscardPassPipeline, Buffer->DiscardPass);
+		StateAfter->BarrierLocation = ERDGBarrierLocation::Epilogue;
 		StateAfter->Access = ERHIAccess::Discard;
+
+		if (GRHIGlobals.NeedsTransientDiscardStateTracking)
+		{
+			EpilogueResourceAccesses.Emplace(Buffer->GetRHI(), ERHIAccess::Discard, DiscardPassPipeline);
+		}
 	}
 	else
 	{
@@ -4019,10 +4186,32 @@ void FRDGBuilder::AddLastBufferTransition(FRDGBuffer* Buffer)
 		StateAfter->Access = Buffer->EpilogueAccess;
 		StateAfter->ReservedCommitHandle = AcquireReservedCommitHandle(Buffer);
 
-		EpilogueResourceAccesses.Emplace(Buffer->GetRHI(), StateAfter->Access);
+		EpilogueResourceAccesses.Emplace(Buffer->GetRHI(), StateAfter->Access, StateAfter->GetPipelines());
 	}
 
 	AddBufferTransition(Buffer, Buffer->State, StateAfter);
+}
+
+void FRDGBuilder::AddCulledReservedCommitTransition(FRDGBufferRef Buffer)
+{
+	check(Buffer->HasRHI() && Buffer->bExternal && Buffer->PendingCommitSize > 0);
+	check(Buffer->ReferenceCount == 0 || IsImmediateMode());
+
+	const FRDGPassHandle ProloguePassHandle = GetProloguePassHandle();
+	const FRDGPassHandle EpiloguePassHandle = GetEpiloguePassHandle();
+
+	FRDGSubresourceState* StateBefore = AllocSubresource();
+	StateBefore->SetPass(ERHIPipeline::Graphics, IsImmediateMode() ? EpiloguePassHandle : ProloguePassHandle);
+
+	FRDGSubresourceState* StateAfter = AllocSubresource();
+	StateAfter->SetPass(ERHIPipeline::Graphics, EpiloguePassHandle);
+	StateAfter->Access = Buffer->EpilogueAccess;
+	StateAfter->ReservedCommitHandle = AcquireReservedCommitHandle(Buffer);
+
+	EpilogueResourceAccesses.Emplace(Buffer->GetRHI(), StateAfter->Access, StateAfter->GetPipelines());
+	Buffer->Allocation = nullptr;
+
+	AddBufferTransition(Buffer, StateBefore, StateAfter);
 }
 
 template <typename FilterSubresourceLambdaType>
@@ -4122,11 +4311,6 @@ void FRDGBuilder::AddTextureTransition(FRDGTexture* Texture, FRDGTextureSubresou
 
 				EResourceTransitionFlags Flags = SubresourceStateAfter->Flags;
 
-				if (SubresourceStateBefore->Access == ERHIAccess::Discard)
-				{
-					Flags |= EResourceTransitionFlags::Discard;
-				}
-
 				FRDGTransitionInfo Info;
 				Info.AccessBefore            = (uint64)SubresourceStateBefore->Access;
 				Info.AccessAfter             = (uint64)SubresourceStateAfter->Access;
@@ -4205,32 +4389,43 @@ void FRDGBuilder::AddTransition(
 	const FRDGPassHandlesByPipeline& PassesBefore = StateBefore.LastPass;
 	const FRDGPassHandlesByPipeline& PassesAfter = StateAfter.FirstPass;
 
-	// 1-to-1 or 1-to-N pipe transition.
-	if (PipelinesBefore != ERHIPipeline::All)
+	// 1-to-1 same-pipe transition
+	if (PipelinesBefore == PipelinesAfter && PipelinesAfter != ERHIPipeline::All)
 	{
-		const FRDGPassHandle BeginPassHandle = StateBefore.GetLastPass();
-		const FRDGPassHandle FirstEndPassHandle = StateAfter.GetFirstPass();
+		const FRDGPassHandle BeginPassHandle = StateBefore.LastPass[PipelinesAfter];
+		const FRDGPassHandle EndPassHandle   = StateAfter.FirstPass[PipelinesAfter];
 
-		FRDGPass* BeginPass = nullptr;
-		FRDGBarrierBatchBegin* BarriersToBegin = nullptr;
-
-		// Issue the begin in the epilogue of the begin pass if the barrier is being split across multiple passes or the barrier end is in the epilogue.
-		if (BeginPassHandle < FirstEndPassHandle)
+		// Split the transition from the epilogue of the begin pass to the prologue of the end pass.
+		if (BeginPassHandle < EndPassHandle)
 		{
-			BeginPass = GetEpilogueBarrierPass(BeginPassHandle);
-			BarriersToBegin = &BeginPass->GetEpilogueBarriersToBeginFor(Allocators.Transition, TransitionCreateQueue, PipelinesAfter);
+			FRDGPass* BeginPass = GetEpilogueBarrierPass(BeginPassHandle);
+			FRDGBarrierBatchBegin* BarriersToBegin = &BeginPass->GetEpilogueBarriersToBeginFor(Allocators.Transition, TransitionCreateQueue, PipelinesAfter);
+			BarriersToBegin->AddTransition(Resource, TransitionInfo);
+			AddToPrologueBarriersToEnd(EndPassHandle, *BarriersToBegin);
 		}
-		// This is an immediate prologue transition in the same pass. Issue the begin in the prologue.
+		// This is an immediate transition in the same pass on the same pipe done in the epilogue of the pass.
+		else if (StateAfter.BarrierLocation == ERDGBarrierLocation::Epilogue)
+		{
+			FRDGPass* BeginPass = GetEpilogueBarrierPass(BeginPassHandle);
+			FRDGBarrierBatchBegin* BarriersToBegin = &BeginPass->GetEpilogueBarriersToBeginFor(Allocators.Transition, TransitionCreateQueue, PipelinesAfter);
+			BarriersToBegin->AddTransition(Resource, TransitionInfo);
+			AddToEpilogueBarriersToEnd(EndPassHandle, *BarriersToBegin);
+		}
+		// This is an immediate transition in the same pass on the same pipe done in the prologue of the pass.
 		else
 		{
-			checkf(PipelinesAfter == ERHIPipeline::Graphics,
-				TEXT("Attempted to queue an immediate async pipe transition for %s. Pipelines: %s. Async transitions must be split."),
-				Resource->Name, *GetRHIPipelineName(PipelinesAfter));
-
-			BeginPass = GetPrologueBarrierPass(BeginPassHandle);
-			BarriersToBegin = &BeginPass->GetPrologueBarriersToBegin(Allocators.Transition, TransitionCreateQueue);
+			FRDGPass* BeginPass = GetPrologueBarrierPass(BeginPassHandle);
+			FRDGBarrierBatchBegin* BarriersToBegin = &BeginPass->GetPrologueBarriersToBegin(Allocators.Transition, TransitionCreateQueue);
+			BarriersToBegin->AddTransition(Resource, TransitionInfo);
+			AddToPrologueBarriersToEnd(EndPassHandle, *BarriersToBegin);
 		}
-
+	}
+	// 1-to-1 or 1-to-N cross-pipe transition.
+	else if (PipelinesBefore != ERHIPipeline::All)
+	{
+		const FRDGPassHandle BeginPassHandle = StateBefore.LastPass[PipelinesBefore];
+		FRDGPass* BeginPass = GetEpilogueBarrierPass(BeginPassHandle);
+		FRDGBarrierBatchBegin* BarriersToBegin = &BeginPass->GetEpilogueBarriersToBeginFor(Allocators.Transition, TransitionCreateQueue, PipelinesAfter);
 		BarriersToBegin->AddTransition(Resource, TransitionInfo);
 
 		for (ERHIPipeline Pipeline : MakeFlagsRange(ERHIPipeline::All))
@@ -4261,13 +4456,9 @@ void FRDGBuilder::AddTransition(
 			}
 		}
 	}
-	// N-to-1 or N-to-N transition.
+	// N-to-1 or N-to-N
 	else
 	{
-		checkf(StateBefore.GetLastPass() != StateAfter.GetFirstPass(),
-			TEXT("Attempted to queue a transition for resource '%s' from '%s' to '%s', but previous and next passes are the same on one pipe."),
-			Resource->Name, *GetRHIPipelineName(PipelinesBefore), *GetRHIPipelineName(PipelinesAfter));
-
 		FRDGBarrierBatchBeginId Id;
 		Id.PipelinesAfter = PipelinesAfter;
 		for (ERHIPipeline Pipeline : MakeFlagsRange(ERHIPipeline::All))
@@ -4296,7 +4487,18 @@ void FRDGBuilder::AddTransition(
 
 		for (ERHIPipeline Pipeline : MakeFlagsRange(PipelinesAfter))
 		{
-			AddToPrologueBarriersToEnd(PassesAfter[Pipeline], *BarriersToBegin);
+			FRDGPassHandle PassAfter = PassesAfter[Pipeline];
+
+			// If the end pass is the same as the begin pass on one pipe, end it in the epilogue instead.
+			if (PassesBefore[Pipeline] == PassesAfter[Pipeline])
+			{
+				check(StateAfter.BarrierLocation == ERDGBarrierLocation::Epilogue);
+				AddToEpilogueBarriersToEnd(PassAfter, *BarriersToBegin);
+			}
+			else
+			{
+				AddToPrologueBarriersToEnd(PassAfter, *BarriersToBegin);
+			}
 		}
 	}
 }
@@ -4333,11 +4535,13 @@ void FRDGBuilder::AddAliasingTransition(FRDGPassHandle BeginPassHandle, FRDGPass
 
 FRHITransientAllocationFences FRDGBuilder::GetAllocateFences(FRDGViewableResource* Resource) const
 {
-	FRHITransientAllocationFences Fences;
-
 	FRDGPassHandle FirstPassHandle = Resource->FirstPass;
 
-	if (GetPassPipeline(FirstPassHandle) == ERHIPipeline::Graphics)
+	ERHIPipeline Pipeline = GetPassPipeline(FirstPassHandle);
+
+	FRHITransientAllocationFences Fences(Pipeline);
+
+	if (Pipeline == ERHIPipeline::Graphics)
 	{
 		Fences.SetGraphics(FirstPassHandle.GetIndex());
 	}
@@ -4361,8 +4565,12 @@ FRHITransientAllocationFences FRDGBuilder::GetDeallocateFences(FRDGViewableResou
 	FRDGPassHandle GraphicsForkPass;
 	FRDGPassHandle GraphicsJoinPass;
 
+	ERHIPipeline Pipelines = GraphicsPassHandle.IsValid() ? ERHIPipeline::Graphics : ERHIPipeline::None;
+
 	if (AsyncComputePassHandle.IsValid())
 	{
+		Pipelines |= ERHIPipeline::AsyncCompute;
+
 		const FRDGPass* Pass = Passes[AsyncComputePassHandle];
 		GraphicsForkPass = Pass->GraphicsForkPass;
 		GraphicsJoinPass = Pass->GraphicsJoinPass;
@@ -4382,7 +4590,7 @@ FRHITransientAllocationFences FRDGBuilder::GetDeallocateFences(FRDGViewableResou
 		}
 	}
 
-	FRHITransientAllocationFences Fences;
+	FRHITransientAllocationFences Fences(Pipelines);
 
 	if (GraphicsPassHandle.IsValid())
 	{
@@ -4437,7 +4645,6 @@ void FRDGBuilder::SetPooledTextureRHI(FRDGTexture* Texture, FRDGPooledTexture* P
 	check(!Texture->ResourceRHI);
 
 	Texture->SetRHI(PooledTexture->GetRHI());
-	Texture->PooledTexture = PooledTexture;
 	Texture->ViewCache = &PooledTexture->ViewCache;
 
 	FRDGTexture*& Owner = *PooledTextureOwnershipMap.FindOrAdd(PooledTexture, nullptr);
@@ -4448,6 +4655,10 @@ void FRDGBuilder::SetPooledTextureRHI(FRDGTexture* Texture, FRDGPooledTexture* P
 		Texture->PreviousOwner = Owner->Handle;
 		Owner->NextOwner = Texture->Handle;
 		Owner->bSkipLastTransition = true;
+	}
+	else
+	{
+		Texture->bSkipLastTransition = EnumHasAnyFlags(Texture->Desc.Flags, TexCreate_Memoryless);
 	}
 
 	Owner = Texture;

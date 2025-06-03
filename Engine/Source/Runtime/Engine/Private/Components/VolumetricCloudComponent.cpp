@@ -13,6 +13,13 @@
 #include "SceneInterface.h"
 #include "UObject/UE5MainStreamObjectVersion.h"
 
+#if WITH_EDITOR
+#include "MaterialShared.h"
+#include "Cooker/CookDependency.h"
+#include "Cooker/CookEvents.h"
+#include "Interfaces/ITargetPlatform.h"
+#endif
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(VolumetricCloudComponent)
 
 #if WITH_EDITOR
@@ -55,16 +62,17 @@ UVolumetricCloudComponent::UVolumetricCloudComponent(const FObjectInitializer& O
 	, AerialPespectiveMieScatteringFadeDistance(0.0f)
 	, bHoldout(false)
 	, bRenderInMainPass(true)
+	, bVisibleInRealTimeSkyCaptures(true)
 	, VolumetricCloudSceneProxy(nullptr)
+	, MaterialLifetimePtr(nullptr)
 {
-	static ConstructorHelpers::FObjectFinder<UMaterialInterface> VolumetricCloudDefaultMaterialRef(TEXT("/Engine/EngineSky/VolumetricClouds/m_SimpleVolumetricCloud_Inst.m_SimpleVolumetricCloud_Inst"));
-	Material = VolumetricCloudDefaultMaterialRef.Object;
+	// The default material as a soft object pointer, so that the relatively heavy default material with few 3D textures is not always loaded at first.
+	Material = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Engine/EngineSky/VolumetricClouds/m_SimpleVolumetricCloud_Inst.m_SimpleVolumetricCloud_Inst")));
 }
 
 UVolumetricCloudComponent::~UVolumetricCloudComponent()
 {
 }
-
 
 void UVolumetricCloudComponent::CreateRenderState_Concurrent(FRegisterComponentContext* Context)
 {
@@ -111,6 +119,18 @@ void UVolumetricCloudComponent::DestroyRenderState_Concurrent()
 
 #if WITH_EDITOR
 
+void UVolumetricCloudComponent::OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext)
+{
+	Super::OnCookEvent(CookEvent, CookContext);
+
+	if (CookEvent == UE::Cook::ECookEvent::PlatformCookDependencies && CookContext.IsCooking())
+	{
+		// Add a runtime dependency on the material asset.
+		const FString MaterialLongPackageName = Material.GetLongPackageName();
+		CookContext.AddRuntimeDependency(MaterialLongPackageName);
+	}
+}
+
 void UVolumetricCloudComponent::CheckForErrors()
 {
 	// Clouds with SkyAtmosphere?
@@ -143,6 +163,15 @@ void UVolumetricCloudComponent::Serialize(FArchive& Ar)
 	}
 }
 
+void UVolumetricCloudComponent::OnRegister()
+{
+	Super::OnRegister();
+
+	// Make sure the assigned TSoftObjectPtr material is loaded by that point so that we can create proxy render side.
+	// And it is assigned to a TObjectPtr to make sure it remains loaded and ignored by the GC.
+	MaterialLifetimePtr = Material.LoadSynchronous();
+}
+
 
 #define CLOUD_DECLARE_BLUEPRINT_SETFUNCTION(MemberType, MemberName) void UVolumetricCloudComponent::Set##MemberName(MemberType NewValue)\
 {\
@@ -166,7 +195,16 @@ CLOUD_DECLARE_BLUEPRINT_SETFUNCTION(float, ViewSampleCountScale);
 CLOUD_DECLARE_BLUEPRINT_SETFUNCTION(float, ShadowViewSampleCountScale);
 CLOUD_DECLARE_BLUEPRINT_SETFUNCTION(float, ShadowTracingDistance);
 CLOUD_DECLARE_BLUEPRINT_SETFUNCTION(float, StopTracingTransmittanceThreshold);
-CLOUD_DECLARE_BLUEPRINT_SETFUNCTION(UMaterialInterface*, Material);
+
+void UVolumetricCloudComponent::SetMaterial(UMaterialInterface* NewValue)
+{
+	if (AreDynamicDataChangesAllowed() && MaterialLifetimePtr.Get() != NewValue)
+	{
+		Material = NewValue;
+		MaterialLifetimePtr = Material.LoadSynchronous();
+		MarkRenderStateDirty();
+	}
+}
 
 void UVolumetricCloudComponent::SetHoldout(bool bNewHoldout)
 {
@@ -182,6 +220,15 @@ void UVolumetricCloudComponent::SetRenderInMainPass(bool bValue)
 	if (bRenderInMainPass != bValue)
 	{
 		bRenderInMainPass = bValue;
+		MarkRenderStateDirty();
+	}
+}
+
+void UVolumetricCloudComponent::SetVisibleInRealTimeSkyCaptures(bool bValue)
+{
+	if (bVisibleInRealTimeSkyCaptures != bValue)
+	{
+		bVisibleInRealTimeSkyCaptures = bValue;
 		MarkRenderStateDirty();
 	}
 }

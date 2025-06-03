@@ -56,7 +56,7 @@ public:
 
 	// Variables.
 	/** The archive that actually writes the data to disk. */
-	FArchive* Saver;
+	FArchive* Saver = nullptr;
 
 	FPackageIndex CurrentlySavingExport;
 	UObject* CurrentlySavingExportObject = nullptr;
@@ -64,6 +64,7 @@ public:
 
 	/** Index array - location of the resource for a UObject is stored in the ObjectIndices array using the UObject's Index */
 	TMap<TObjectPtr<UObject>, FPackageIndex> ObjectIndicesMap;
+	TMap<Verse::VCell*, FPackageIndex> CellIndicesMap;
 
 	/** List of Searchable Names, by object containing them. This gets turned into package indices later */
 	TMap<const UObject *, TArray<FName> > SearchableNamesObjectMap;
@@ -74,8 +75,8 @@ public:
 	/* Map from FSoftObjectPath to the index of the path in the soft object path array written into the package header. */
 	TMap<FSoftObjectPath, int32> SoftObjectPathIndices;
 
-	/** Flag that indicate if we are currently serializing the package header. Used to disable mapping while serializing the header itself. */
-	bool bIsWritingHeader = false;
+	/** Flag that indicate if we are currently serializing the package header soft object paths. Used to disable mapping while serializing the header itself. */
+	bool bIsWritingHeaderSoftObjectPaths = false;
 
 	/** Save context associated with this linker */
 	TRefCountPtr<FUObjectSerializeContext> SaveContext;
@@ -138,14 +139,46 @@ public:
 	TArray<TUniqueFunction<void(const FPackagePath& PackagePath, FObjectPostSaveContext ObjectSaveContext)>> PostSaveCallbacks;
 
 	/** A mapping of package name to generated script SHA keys */
+	UE_DEPRECATED(5.6, "No longer supported, contact Epic if you need this functionality.")
 	COREUOBJECT_API static TMap<FString, TArray<uint8> > PackagesToScriptSHAMap;
 
 	/** Constructor for file writer */
+	UE_DEPRECATED(5.6, "Use constructor that takes only Parent and then call AssignFileSaver.")
 	FLinkerSave(UPackage* InParent, const TCHAR* InFilename, bool bForceByteSwapping, bool bInSaveUnversioned = false );
 	/** Constructor for memory writer */
+	UE_DEPRECATED(5.6, "Use constructor that takes only Parent and then call AssignMemorySaver.")
 	FLinkerSave(UPackage* InParent, bool bForceByteSwapping, bool bInSaveUnversioned = false );
 	/** Constructor for custom savers. The linker assumes ownership of the custom saver. */
+	UE_DEPRECATED(5.6, "Use constructor that takes only Parent and then call AssignSaver.")
 	FLinkerSave(UPackage* InParent, FArchive *InSaver, bool bForceByteSwapping, bool bInSaveUnversioned = false);
+
+	/**
+	 * Partially construct the FLinkerSave. No FArchive functions may be called on *this until AssignSaver has been
+	 * called with a non-null FArchive.
+	 */
+	explicit FLinkerSave(UPackage* InParent);
+
+	/**
+	 * Assign the Saver that will receive the binary data for the package and write it to disk/memory/unspecified.
+	 * Must be called only once, after construction and before any calls to FArchive functions on this.
+	 * Takes ownership of the given archive, and deletes it in CloseAndDestroySaver or destructor.
+	 * 
+	 * @param bForceByteSwapping Passed to FArchive::IsByteSwapping
+	 * @param bInSaveUnversioned Passed to FPackageFileSummary::bUnversioned, which if true removes native versioning
+	 *        and custom versions from the saved package. Used for cooked packages, which exactly match native
+	 *        runtime version.
+	 */
+	void AssignSaver(FArchive* InSaver, bool bForceByteSwapping, bool bInSaveUnversioned = false);
+	/** Construct a FMemoryWriter archive and call AssignSaver with it. @see AssignSaver. */
+	void AssignMemorySaver(bool bForceByteSwapping, bool bInSaveUnversioned = false);
+	/**
+	 * Construct a file saver from IPlatformFile and call AssignSaver with it. @see AssignSaver.
+	 * If the file write fails, the Saver will be set to nullptr and it is a fatal error to call FArchive functions on
+	 * *this. Caller must handle returnvalue == false and if so destroy *this without calling FArchive functions.
+	 * 
+	 * @return Whether the creation of the Saver archive succeeded.
+	 */
+	bool TryAssignFileSaver(FStringView InFilename, bool bForceByteSwapping, bool bInSaveUnversioned = false);
 
 	/** Returns the appropriate name index for the source name, or INDEX_NONE if not found in NameIndices */
 	int32 MapName( FNameEntryId Name) const;
@@ -168,23 +201,20 @@ public:
 
 	// FArchive interface.
 	using FArchiveUObject::operator<<; // For visibility of the overloads we don't override
-	FArchive& operator<<( FName& InName );
-	FArchive& operator<<( UObject*& Obj );
-	FArchive& operator<<(FSoftObjectPath& SoftObjectPath);
-	FArchive& operator<<( FLazyObjectPtr& LazyObjectPtr );
+	virtual FArchive& operator<<(FName& InName) override;
+	virtual FArchive& operator<<(UObject*& Obj) override;
+	virtual FArchive& operator<<(FObjectPtr& Value) override;
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+	virtual FArchive& operator<<(Verse::VCell*& Cell) override;
+#endif
+	virtual FArchive& operator<<(FSoftObjectPath& SoftObjectPath) override;
+	virtual FArchive& operator<<(FLazyObjectPtr& LazyObjectPtr) override;
 	virtual bool ShouldSkipProperty(const FProperty* InProperty) const override;
 	UE_DEPRECATED(5.5, "GetSerializeContext is not supported. Use FUObjectThreadContext::Get().GetSerializeContext().")
 	FUObjectSerializeContext* GetSerializeContext() override;
 	virtual void UsingCustomVersion(const struct FGuid& Guid) override;
-	/**
-	 * Sets whether tagged property serialization should be replaced by faster unversioned serialization.
-	 * This sets it on itself, the summary, the actual Saver Archive if any and set the proper associated flag on the LinkerRoot
-	 */
 	virtual void SetUseUnversionedPropertySerialization(bool bInUseUnversioned) override;
-	/**
-	 * Sets whether we should be filtering editor only.
-	 * This sets it on itself, the summary, the actual Saver Archive if any and set the proper associated flag on the LinkerRoot
-	 */
+	virtual void SetDebugSerializationFlags(uint32 InCustomFlags) override;
 	virtual void SetFilterEditorOnly(bool bInFilterEditorOnly) override;
 
 	/** Sets the map of overrided properties for each export that should be treated as transient, and nulled out when serializing */
@@ -248,20 +278,24 @@ public:
 	/** Triggered after bulk data payloads has been serialized to disk/package writer.*/
 	void OnPostSaveBulkData();
 
+	virtual void SetSerializedProperty(FProperty* InProperty) override;
+	virtual void SetSerializedPropertyChain(const FArchiveSerializedPropertyChain* InSerializedPropertyChain,
+		class FProperty* InSerializedPropertyOverride = nullptr) override;
+	virtual void PushSerializedProperty(class FProperty* InProperty, const bool bIsEditorOnlyProperty) override;
+	virtual void PopSerializedProperty(class FProperty* InProperty, const bool bIsEditorOnlyProperty) override;
+#if WITH_EDITORONLY_DATA
+	virtual bool IsEditorOnlyPropertyOnTheStack() const override;
+#endif
+
 	// FLinker interface
 	virtual FString GetDebugName() const override;
 
-	// LinkerSave interface
+	// FLinkerSave interface
 	/**
 	 * Closes and deletes the Saver (file, memory or custom writer) which will close any associated file handle.
 	 * Returns false if the owned saver contains errors after closing it, true otherwise.
 	 */
 	bool CloseAndDestroySaver();
-
-	/**
-	 * Sets a flag indicating that this archive contains data required to be gathered for localization.
-	 */
-	void ThisRequiresLocalizationGather();
 
 	/** Get the filename being saved to */
 	const FString& GetFilename() const;
@@ -321,6 +355,10 @@ protected:
 
 	const TMap<FBulkDataCookedIndex, TUniquePtr<FFileRegionMemoryWriter>>& GetArchives(EBulkDataPayloadType Type) const;
 
+	void SerializeObjectPointer(const FObjectPtr& Value);
+
+	void AssignSaverInternal(FArchive* InSaver, bool bForceByteSwapping, bool bInSaveUnversioned);
+
 private:
 	/** Optional log output to bubble errors back up. */
 	FOutputDevice* LogOutput = nullptr;
@@ -341,6 +379,9 @@ private:
 	TMap<FBulkDataCookedIndex, TUniquePtr<FFileRegionMemoryWriter>> OptionalBulkDataAr;
 	/** Memory mapped bulk data archive. */
 	TMap<FBulkDataCookedIndex, TUniquePtr<FFileRegionMemoryWriter>> MemoryMappedBulkDataAr;
+
+	/** The name of the file for this package */
+	FString Filename;
 
 	const TMap<UObject*, TSet<FProperty*>>* TransientPropertyOverrides = nullptr;
 	/** Alignment for memory mapped data .*/ 

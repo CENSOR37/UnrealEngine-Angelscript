@@ -15,10 +15,13 @@
 #include "BodyInstanceCore.h"
 #include "BodyInstance.generated.h"
 
+#define UE_API ENGINE_API
+
 class UBodySetup;
 class UPhysicalMaterial;
 class UPhysicalMaterialMask;
 class UPrimitiveComponent;
+class IPhysicsBodyInstanceOwner;
 struct FBodyInstance;
 struct FCollisionNotifyInfo;
 struct FCollisionShape;
@@ -26,10 +29,10 @@ struct FConstraintInstance;
 struct FPropertyChangedEvent;
 struct FRigidBodyState;
 struct FShapeData;
-class UPrimitiveComponent;
 
 struct FShapeData;
 
+ENGINE_API FArchive& operator<<(FArchive& Ar, FBodyInstance& BodyInst);
 ENGINE_API int32 FillInlineShapeArray_AssumesLocked(PhysicsInterfaceTypes::FInlineShapeArray& Array, const FPhysicsActorHandle& Actor);
 
 UENUM(BlueprintType)
@@ -78,6 +81,11 @@ struct FInitBodySpawnParams
 	FPhysicsAggregateHandle Aggregate;
 };
 
+namespace Chaos
+{
+	struct FSerializedDataBuffer;
+}
+
 namespace Chaos::Private
 {
 	// Private base class necessary to keep friend access to FBodyInstance
@@ -94,12 +102,12 @@ struct TInitBodiesHelperBase : public Chaos::Private::FInitBodiesHelperBaseInter
 {
 public:
 	ENGINE_API TInitBodiesHelperBase(TArray<FBodyInstance*, InAllocatorType>& InBodies, TArray<FTransform, InAllocatorType>& InTransforms,
-		class UBodySetup* InBodySetup, class UPrimitiveComponent* InPrimitiveComp, FPhysScene* InRBScene, 
-		const FInitBodySpawnParams& InSpawnParams, FPhysicsAggregateHandle InAggregate);
+		class UBodySetup* InBodySetup, class UPrimitiveComponent* InPrimitiveComp, FPhysScene* InRBScene,
+		const FInitBodySpawnParams& InSpawnParams, FPhysicsAggregateHandle InAggregate, IPhysicsBodyInstanceOwner* InBodyInstanceOwner = nullptr);
 	
 	ENGINE_API TInitBodiesHelperBase(TArray<FBodyInstance*, InAllocatorType>& InBodies, TArray<FTransform, InAllocatorType>& InTransforms,
 		class UBodySetup* InBodySetup, class UPrimitiveComponent* InComponent, UObject* InSourceObject, FPhysScene* InRBScene,
-		const FInitBodySpawnParams& InSpawnParams, FPhysicsAggregateHandle InAggregate);
+		const FInitBodySpawnParams& InSpawnParams, FPhysicsAggregateHandle InAggregate, IPhysicsBodyInstanceOwner* InBodyInstanceOwner = nullptr);
 
 	TInitBodiesHelperBase(const TInitBodiesHelperBase& InHelper) = delete;
 	TInitBodiesHelperBase(TInitBodiesHelperBase&& InHelper) = delete;
@@ -114,6 +122,7 @@ public:
 
 	class UBodySetup* BodySetup;
 	class UPrimitiveComponent* PrimitiveComp;
+	IPhysicsBodyInstanceOwner* BodyInstanceOwner;
 	UObject* SourceObject;
 	FPhysScene* PhysScene;
 	FPhysicsAggregateHandle Aggregate;
@@ -155,12 +164,12 @@ struct FInitBodiesHelper : public TInitBodiesHelperBase<InAllocatorType>
 {
 	FInitBodiesHelper(TArray<FBodyInstance*, InAllocatorType>& InBodies, TArray<FTransform, InAllocatorType>& InTransforms, class UBodySetup* InBodySetup,
 		class UPrimitiveComponent* InPrimitiveComp, FPhysScene* InRBScene,
-		const FInitBodySpawnParams& InSpawnParams, FPhysicsAggregateHandle InAggregate);
+		const FInitBodySpawnParams& InSpawnParams, FPhysicsAggregateHandle InAggregate, IPhysicsBodyInstanceOwner* InBodyInstanceOwner = nullptr);
 
 	FInitBodiesHelper(TArray<FBodyInstance*, InAllocatorType>& InBodies, TArray<FTransform, InAllocatorType>& InTransforms, class UBodySetup* InBodySetup,
-		class UPrimitiveComponent* InComponent, class UObject* InOwnerObject, FPhysScene* InRBScene,
-		const FInitBodySpawnParams& InSpawnParams, FPhysicsAggregateHandle InAggregate)
-		: TInitBodiesHelperBase<InAllocatorType>(InBodies, InTransforms, InBodySetup, InComponent, InOwnerObject, InRBScene, InSpawnParams, InAggregate)
+		class UPrimitiveComponent* InComponent, class UObject* InSourceObject, FPhysScene* InRBScene,
+		const FInitBodySpawnParams& InSpawnParams, FPhysicsAggregateHandle InAggregate, IPhysicsBodyInstanceOwner* InBodyInstanceOwner = nullptr)
+		: TInitBodiesHelperBase<InAllocatorType>(InBodies, InTransforms, InBodySetup, InComponent, InSourceObject, InRBScene, InSpawnParams, InAggregate, InBodyInstanceOwner)
 	{
 		//Compute all the needed constants
 		this->bStatic = bCompileStatic || this->SpawnParams.bStaticPhysics;
@@ -176,8 +185,8 @@ template <bool bCompileStatic>
 struct FInitBodiesHelperWithData : public FInitBodiesHelperBase
 {
 	FInitBodiesHelperWithData() { check(false); }
-	FInitBodiesHelperWithData(TArray<FBodyInstance*>&& InBodies, TArray<FTransform>&& InTransforms, class UBodySetup* InBodySetup, class UPrimitiveComponent* InPrimitiveComp, FPhysScene* InRBScene, const FInitBodySpawnParams& InSpawnParams, FPhysicsAggregateHandle InAggregate)
-	: FInitBodiesHelperBase(OwnedBodies, OwnedTransforms, InBodySetup, InPrimitiveComp, InRBScene, InSpawnParams, InAggregate), OwnedBodies(MoveTemp(InBodies)), OwnedTransforms(MoveTemp(InTransforms)) //-V1050
+	FInitBodiesHelperWithData(TArray<FBodyInstance*>&& InBodies, TArray<FTransform>&& InTransforms, class UBodySetup* InBodySetup, class UPrimitiveComponent* InPrimitiveComp, FPhysScene* InRBScene, const FInitBodySpawnParams& InSpawnParams, FPhysicsAggregateHandle InAggregate, IPhysicsBodyInstanceOwner* InBodyInstanceOwner = nullptr)
+	: FInitBodiesHelperBase(OwnedBodies, OwnedTransforms, InBodySetup, InPrimitiveComp, InRBScene, InSpawnParams, InAggregate, InBodyInstanceOwner), OwnedBodies(MoveTemp(InBodies)), OwnedTransforms(MoveTemp(InTransforms)) //-V1050
 	{
 		//Compute all the needed constants
 		bStatic = bCompileStatic || SpawnParams.bStaticPhysics;
@@ -189,7 +198,7 @@ struct FInitBodiesHelperWithData : public FInitBodiesHelperBase
 	}
 
 	FInitBodiesHelperWithData(const FInitBodiesHelperWithData& InHelper)
-	: FInitBodiesHelperBase(OwnedBodies, OwnedTransforms, InHelper.BodySetup, InHelper.PrimitiveComp, InHelper.PhysScene, InHelper.SpawnParams, InHelper.Aggregate), OwnedBodies(InHelper.OwnedBodies), OwnedTransforms(InHelper.OwnedTransforms) //-V1050
+	: FInitBodiesHelperBase(OwnedBodies, OwnedTransforms, InHelper.BodySetup, InHelper.PrimitiveComp, InHelper.PhysScene, InHelper.SpawnParams, InHelper.Aggregate), OwnedBodies(InHelper.OwnedBodies), OwnedTransforms(InHelper.OwnedTransforms, InHelper.BodyInstanceOwner) //-V1050
 	{
 		ensure(false);
 	}
@@ -320,15 +329,15 @@ struct FBodyInstance : public FBodyInstanceCore
 	/** When we are a body within a SkeletalMeshComponent, we cache the index of the bone we represent, to speed up sync'ing physics to anim. */
 	int16 InstanceBoneIndex;
 
-	/** [PhysX Only] This physics body's solver iteration count for position. Increasing this will be more CPU intensive, but better stabilized.  */
+	/** This physics body's solver iteration count for position. Increasing this will be more CPU intensive, but better stabilized.  */
 	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadOnly, Category=Physics, meta = (ClampMin = "1", UIMin = "1"))
 	uint8 PositionSolverIterationCount;
 
-	/** [PhysX Only] This physics body's solver iteration count for velocity. Increasing this will be more CPU intensive, but better stabilized. */
+	/** This physics body's solver iteration count for velocity. Increasing this will be more CPU intensive, but better stabilized. */
 	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadOnly, Category = Physics, meta = (ClampMin = "1", UIMin = "1"))
 	uint8 VelocitySolverIterationCount;
 
-	/** [PhysX Only] This physics body's solver iteration count for projection. Increasing this will be more CPU intensive, but better stabilized. */
+	/** This physics body's solver iteration count for projection. Increasing this will be more CPU intensive, but better stabilized. */
 	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadOnly, Category = Physics, meta = (ClampMin = "1", UIMin = "1"))
 	uint8 ProjectionSolverIterationCount;
 
@@ -370,7 +379,7 @@ public:
 	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadWrite, Category = Physics)
 	ESleepFamily SleepFamily;
 
-	/** [Physx Only] Locks physical movement along specified axis.*/
+	/** Locks physical movement along specified axis.*/
 	UPROPERTY(EditAnywhere, Category = Physics, meta = (DisplayName = "Mode"))
 	TEnumAsByte<EDOFMode::Type> DOFMode;
 
@@ -409,35 +418,35 @@ public:
 	/////////
 	// SIM SETTINGS
 
-	/** [Physx Only] When a Locked Axis Mode is selected, will lock translation on the specified axis*/
+	/** When a Locked Axis Mode is selected, will lock translation on the specified axis*/
 	UPROPERTY(EditAnywhere, Category = Physics, meta=(DisplayName = "Lock Axis Translation"))
 	uint8 bLockTranslation : 1;
 	
-	/** [Physx Only] When a Locked Axis Mode is selected, will lock rotation to the specified axis*/
+	/** When a Locked Axis Mode is selected, will lock rotation to the specified axis*/
 	UPROPERTY(EditAnywhere, Category = Physics, meta=(DisplayName = "Lock Axis Rotation"))
 	uint8 bLockRotation : 1;
 
-	/** [Physx Only] Lock translation along the X-axis*/
+	/** Lock translation along the X-axis*/
 	UPROPERTY(EditAnywhere, Category = Physics, meta = (DisplayName = "X"))
 	uint8 bLockXTranslation : 1;
 
-	/** [Physx Only] Lock translation along the Y-axis*/
+	/** Lock translation along the Y-axis*/
 	UPROPERTY(EditAnywhere, Category = Physics, meta = (DisplayName = "Y"))
 	uint8 bLockYTranslation : 1;
 
-	/** [Physx Only] Lock translation along the Z-axis*/
+	/** Lock translation along the Z-axis*/
 	UPROPERTY(EditAnywhere, Category = Physics, meta = (DisplayName = "Z"))
 	uint8 bLockZTranslation : 1;
 
-	/** [Physx Only] Lock rotation about the X-axis*/
+	/** Lock rotation about the X-axis*/
 	UPROPERTY(EditAnywhere, Category = Physics, meta = (DisplayName = "X"))
 	uint8 bLockXRotation : 1;
 
-	/** [Physx Only] Lock rotation about the Y-axis*/
+	/** Lock rotation about the Y-axis*/
 	UPROPERTY(EditAnywhere, Category = Physics, meta = (DisplayName = "Y"))
 	uint8 bLockYRotation : 1;
 
-	/** [Physx Only] Lock rotation about the Z-axis*/
+	/** Lock rotation about the Z-axis*/
 	UPROPERTY(EditAnywhere, Category = Physics, meta = (DisplayName = "Z"))
 	uint8 bLockZRotation : 1;
 
@@ -609,16 +618,15 @@ public:
 
 	ENGINE_API void ClearExternalCollisionProfile();
 
-	/** [Physx Only] Locks physical movement along axis. */
+	/** Locks physical movement along axis. */
 	ENGINE_API void SetDOFLock(EDOFMode::Type NewDOFMode);
 
-	/** [Physx Only] */
 	ENGINE_API FVector GetLockedAxis() const;
 	ENGINE_API void CreateDOFLock();
 
 	static ENGINE_API EDOFMode::Type ResolveDOFMode(EDOFMode::Type DOFMode);
 
-	/** [Physx Only] Constraint used to allow for easy DOF setup per bodyinstance */
+	/** Constraint used to allow for easy DOF setup per bodyinstance */
 	FConstraintInstance* DOFConstraint;
 
 	/** The parent body that we are welded to*/
@@ -659,14 +667,23 @@ public:
 public:
 
 	ENGINE_API UBodySetup* GetBodySetup() const;
-	
+
+	ENGINE_API FPhysicsActorHandle GetPhysicsActor() const;
+	ENGINE_API FPhysicsActorHandle GetPhysicsActorWeldRoot() const;
+	ENGINE_API void SetPhysicsActor(FPhysicsActorHandle InHandle);
+	ENGINE_API void ReleasePhysicsActor();
+
+	// TODO_CHAOSAPI: Deprecate ActorHandle Ref API
 	ENGINE_API FPhysicsActorHandle& GetPhysicsActorHandle();
 	ENGINE_API const FPhysicsActorHandle& GetPhysicsActorHandle() const;
 	ENGINE_API const FPhysicsActorHandle& GetActorReferenceWithWelding() const;
+	inline void SetPhysicsActorHandle(FPhysicsActorHandle InHandle) { SetPhysicsActor(InHandle); }
 
+	// TODO_CHAOSAPI: Deprecate public ActorHandle
 	// Internal physics representation of our body instance
 	FPhysicsActorHandle ActorHandle;
 
+public:
 	FBodyInstanceAsyncPhysicsTickHandle GetBodyInstanceAsyncPhysicsTickHandle() const { return FBodyInstanceAsyncPhysicsTickHandle{ ActorHandle }; }
 
 #if USE_BODYINSTANCE_DEBUG_NAMES
@@ -675,6 +692,9 @@ public:
 
 	/** PrimitiveComponent containing this body, if relevant.   */
 	TWeakObjectPtr<class UPrimitiveComponent> OwnerComponent;
+
+	/** Owner containing this body (when not a UPrimitiveComponent). */
+	IPhysicsBodyInstanceOwner* BodyInstanceOwner;
 
 	/** Source object for this body. If OwnerComponent is not null, this will typically be the owning actor. */
 	TWeakObjectPtr<UObject> SourceObject;
@@ -704,9 +724,9 @@ public:
 	*	@param PrimComp The owning component
 	*	@param InRBScene The physics scene to place the body into
 	*	@param SpawnParams The parameters for determining certain spawn behavior
-	*	@param InAggregate An aggregate to place the body into
+	*	@param BodyInstanceOwner The owning object of the body instance (optional and only used if PrimComp is not set)
 	*/
-	ENGINE_API void InitBody(UBodySetup* Setup, const FTransform& Transform, UPrimitiveComponent* PrimComp, FPhysScene* InRBScene, const FInitBodySpawnParams& SpawnParams);
+	ENGINE_API void InitBody(UBodySetup* Setup, const FTransform& Transform, UPrimitiveComponent* PrimComp, FPhysScene* InRBScene, const FInitBodySpawnParams& SpawnParams, IPhysicsBodyInstanceOwner* BodyInstanceOwner = nullptr);
 
 	/**
 	 * Initialise a single rigid body (this FBodyInstance) for the given body setup
@@ -717,11 +737,12 @@ public:
 	 *   to the owning actor.
 	 *  @param InRBScene The physics scene to place the body into
 	 *  @param SpawnParams The parameters for determining certain spawn behavior
-	 *  @param InAggregate An aggregate to place the body into
+	 *	@param BodyInstanceOwner The owning object of the body instance (optional and only used if PrimComp is not set)
 	 */
 	ENGINE_API void InitBody(UBodySetup* Setup, const FTransform& Transform, 
 		UPrimitiveComponent* PrimComp, UObject* SourceObject, 
-		FPhysScene* InRBScene, const FInitBodySpawnParams& SpawnParams);
+		FPhysScene* InRBScene, const FInitBodySpawnParams& SpawnParams, 
+		IPhysicsBodyInstanceOwner* BodyInstanceOwner = nullptr);
 
 	/** Validate a body transform, outputting debug info
 	 *	@param Transform Transform to debug
@@ -747,9 +768,10 @@ public:
 	 *	@param BodySetup The BodySetup to use
 	 *	@param PrimitiveComp The associated primitive component
 	 *	@param InRBScene The associated physics scene
+	 *	@param BodyInstanceOwner The associated owning object of the body instance (optional and only used if PrimitiveComp is not set)
 	 */
-	static ENGINE_API void InitStaticBodies(TArray<FBodyInstance*>&& Bodies, TArray<FTransform>&& Transforms, UBodySetup* BodySetup, class UPrimitiveComponent* PrimitiveComp, FPhysScene* InRBScene);
-	
+	static ENGINE_API void InitStaticBodies(TArray<FBodyInstance*>&& Bodies, TArray<FTransform>&& Transforms, UBodySetup* BodySetup, class UPrimitiveComponent* PrimitiveComp, FPhysScene* InRBScene, IPhysicsBodyInstanceOwner* BodyInstanceOwner = nullptr);
+
 	/** Get the scene that owns this body. */
 	ENGINE_API FPhysScene* GetPhysicsScene();
 	ENGINE_API const FPhysScene* GetPhysicsScene() const;
@@ -776,6 +798,31 @@ public:
 	 * @param bNeverDeferRelease In some cases orphaned actors can have their internal release deferred. If this isn't desired this flag will override that behavior
 	 */
 	ENGINE_API void TermBody(bool bNeverDeferRelease = false);
+
+	// Contains the payload necessary for FBodyInstance::AsyncTermBody to release the body's resources asynchronously (outside of game thread).
+	struct FAsyncTermBodyPayload
+	{
+		UE_API FAsyncTermBodyPayload();
+		FPhysicsActorHandle GetPhysicsActor() const { return ActorHandle; }
+
+	private:
+		FPhysicsActorHandle ActorHandle;
+		TWeakObjectPtr<class UPrimitiveComponent> OwnerComponent;
+		bool bNotifyRigidBodyCollision;
+
+		friend struct FBodyInstance;
+	};
+
+	/**
+	 * Prepares the body to release its resources outside of the game thread. 
+	 * @return the payload used by AsyncTermBody to release the resources.
+	 */
+	ENGINE_API FAsyncTermBodyPayload StartAsyncTermBody_GameThread();
+
+	/** Releases body resources provided by Payload which was returned by StartAsyncTermBody_GameThread (can be called outside of game thread).
+	 * @param Payload body resources to release.
+	 */
+	static ENGINE_API void AsyncTermBody(FAsyncTermBodyPayload& Payload);
 
 	/** 
 	 * Takes two body instances and welds them together to create a single simulated rigid body. Returns true if success.
@@ -832,7 +879,7 @@ public:
 	ENGINE_API UPhysicalMaterial* GetSimplePhysicalMaterial() const;
 
 	/** Find the correct PhysicalMaterial for simple geometry on a given body and owner. This is really for internal use during serialization */
-	static ENGINE_API UPhysicalMaterial* GetSimplePhysicalMaterial(const FBodyInstance* BodyInstance, TWeakObjectPtr<UPrimitiveComponent> Owner, TWeakObjectPtr<UBodySetup> BodySetupPtr);
+	static ENGINE_API UPhysicalMaterial* GetSimplePhysicalMaterial(const FBodyInstance* BodyInstance, TWeakObjectPtr<UPrimitiveComponent> Owner, TWeakObjectPtr<UBodySetup> BodySetupPtr, IPhysicsBodyInstanceOwner* BodyInstanceOwner = nullptr);
 
 	/** Get the complex PhysicalMaterials array for this body */
 	ENGINE_API TArray<UPhysicalMaterial*> GetComplexPhysicalMaterials() const;
@@ -847,7 +894,7 @@ public:
 	ENGINE_API void GetComplexPhysicalMaterials(TArray<UPhysicalMaterial*> &OutPhysMaterials, TArray<FPhysicalMaterialMaskParams>& OutPhysMaterialMasks) const;
 
 	/** Find the correct PhysicalMaterial and PhysicalMaterialMasks for complex geometry on a given body and owner. This is really for internal use during serialization */
-	static ENGINE_API void GetComplexPhysicalMaterials(const FBodyInstance* BodyInstance, TWeakObjectPtr<UPrimitiveComponent> Owner, TArray<UPhysicalMaterial*>& OutPhysMaterials, TArray<FPhysicalMaterialMaskParams>* OutPhysMaterialMasks = nullptr);
+	static ENGINE_API void GetComplexPhysicalMaterials(const FBodyInstance* BodyInstance, TWeakObjectPtr<UPrimitiveComponent> Owner, TArray<UPhysicalMaterial*>& OutPhysMaterials, TArray<FPhysicalMaterialMaskParams>* OutPhysMaterialMasks = nullptr, IPhysicsBodyInstanceOwner* InBodyInstanceOwner = nullptr);
 
 	/** Returns the slope override struct for this instance. If we don't have our own custom setting, it will return the setting from the body setup. */
 	ENGINE_API const struct FWalkableSlopeOverride& GetWalkableSlopeOverride() const;
@@ -874,7 +921,7 @@ public:
 	ENGINE_API FVector GetBodyInertiaTensor() const;
 
 	/** Whether inertia conditioning is enabled. @see bInertiaConditioning */
-	bool IsInertiaConditioningEnabled() { return bInertiaConditioning; }
+	bool IsInertiaConditioningEnabled() const { return bInertiaConditioning; }
 
 	/** Enable or disable inertia conditionin.  @see bInertiaConditioning */
 	ENGINE_API void SetInertiaConditioningEnabled(bool bEnabled);
@@ -896,7 +943,7 @@ public:
 	/** Makes sure the current kinematic state matches the simulate flag */
 	ENGINE_API void UpdateInstanceSimulatePhysics();
 	/** Returns true if this body is simulating, false if it is fixed (kinematic) */
-	ENGINE_API bool IsInstanceSimulatingPhysics() const;
+	bool IsInstanceSimulatingPhysics() const;
 	/** Returns whether this body is awake */
 	ENGINE_API bool IsInstanceAwake() const;
 	/** Wake this body */
@@ -947,7 +994,7 @@ public:
 	ENGINE_API float GetMaxAngularVelocityInRadians() const;
 
 	/** Are we overriding the MaxDepenetrationVelocity. See SetMaxDepenetrationVelocity */
-	ENGINE_API bool GetOverrideMaxDepenetrationVelocity() const { return bOverrideMaxDepenetrationVelocity; }
+	bool GetOverrideMaxDepenetrationVelocity() const { return bOverrideMaxDepenetrationVelocity; }
 
 	/** Enable/Disable override of MaxDepenetrationVelocity */
 	ENGINE_API void SetOverrideMaxDepenetrationVelocity(bool bInEnabled);
@@ -961,7 +1008,7 @@ public:
 	ENGINE_API void SetMaxDepenetrationVelocity(float MaxVelocity);
 
 	/** The maximum velocity at which initally-overlapping bodies will separate. Does not affect normal contact resolution. */
-	ENGINE_API float GetMaxDepenetrationVelocity() const { return MaxDepenetrationVelocity; }
+	float GetMaxDepenetrationVelocity() const { return MaxDepenetrationVelocity; }
 
 	/** Set whether we should get a notification about physics collisions */
 	ENGINE_API void SetInstanceNotifyRBCollision(bool bNewNotifyCollision);
@@ -971,6 +1018,8 @@ public:
 	ENGINE_API void SetGravityGroupIndex(int32 NewGravityGroupIndex);
 	/** Enables/disables whether this body, when kinematic, is updated from the simulation rather than when setting the kinematic target. */
 	ENGINE_API void SetUpdateKinematicFromSimulation(bool bUpdateKinematicFromSimulation);
+	/** Enabled/disables whether this body is affected by gyroscopic torque, mainly useful for long/thin objects that spin */
+	ENGINE_API void SetGyroscopicTorqueEnabled(bool bInGyroscopicTorqueEnabled);
 	/** Enables/disables contact modification */
 	ENGINE_API void SetContactModification(bool bNewContactModification);
 	/** Enables/disabled smoothed edge collisions */
@@ -1105,6 +1154,9 @@ public:
 	/** Get current velocity of a point on this physics body, in world space. Point is specified in world space. */
 	ENGINE_API FVector GetUnrealWorldVelocityAtPoint_AssumesLocked(const FVector& Point) const;
 
+	/** Get physical material override for this body */
+	UPhysicalMaterial* GetPhysMaterialOverride() const { return PhysMaterialOverride; }
+
 	/** Set physical material override for this body */
 	ENGINE_API void SetPhysMaterialOverride(class UPhysicalMaterial* NewPhysMaterial);
 
@@ -1217,7 +1269,7 @@ public:
 	/** Update the instances collision filtering data */ 
 	ENGINE_API void UpdatePhysicsFilterData();
 
-	friend FArchive& operator<<(FArchive& Ar,FBodyInstance& BodyInst);
+	friend ENGINE_API FArchive& operator<<(FArchive& Ar,FBodyInstance& BodyInst);
 
 	/** Get the name for this body, for use in debugging */
 	ENGINE_API FString GetBodyDebugName() const;
@@ -1279,8 +1331,8 @@ public:
 	 *  @param  TraceComplex    Trace against complex or simple geometry (Defaults simple)
 	 *  @return true if any of the bodies passed in overlap with this
 	 */
-	ENGINE_API bool OverlapTestForBodies(const FVector& Position, const FQuat& Rotation, const TArray<FBodyInstance*>& Bodies, bool bTraceComplex = false) const;
-	ENGINE_API bool OverlapTestForBody(const FVector& Position, const FQuat& Rotation, FBodyInstance* Body, bool bTraceComplex = false) const;
+	bool OverlapTestForBodies(const FVector& Position, const FQuat& Rotation, const TArray<FBodyInstance*>& Bodies, bool bTraceComplex = false) const;
+	bool OverlapTestForBody(const FVector& Position, const FQuat& Rotation, FBodyInstance* Body, bool bTraceComplex = false) const;
 
 	/**
 	 *  Determines the set of components that this body instance would overlap with at the supplied location/rotation
@@ -1407,7 +1459,7 @@ private:
 	static ENGINE_API bool IsValidCollisionProfileName(FName InCollisionProfileName);
 
 	template<typename AllocatorType>
-	bool OverlapTestForBodiesImpl(const FVector& Position, const FQuat& Rotation, const TArray<FBodyInstance*, AllocatorType>& Bodies, bool bTraceComplex = false) const;
+	ENGINE_API bool OverlapTestForBodiesImpl(const FVector& Position, const FQuat& Rotation, const TArray<FBodyInstance*, AllocatorType>& Bodies, bool bTraceComplex = false) const;
 
 	friend class UPhysicsAsset;
 	friend class UCollisionProfile;
@@ -1418,6 +1470,14 @@ private:
 	friend struct Chaos::Private::FInitBodiesHelperBaseInternal;
 	friend class FBodyInstanceCustomizationHelper;
 	friend class FFoliageTypeCustomizationHelpers;
+
+public:
+
+	/** Serialized out the physics thread state of this body as an array of bytes */
+	UE_INTERNAL ENGINE_API void SerializeState(Chaos::FSerializedDataBuffer& OutSerializedState, Chaos::ESerializedDataContext DataContext);
+
+	/** Deserializes the provided array of bytes representing a saved physics thread state and applies it to this body */
+	UE_INTERNAL ENGINE_API void ApplySerializedState(Chaos::FSerializedDataBufferPtr&& InSerializedState, Chaos::ESerializedDataContext DataContext);
 
 private:
 
@@ -1480,5 +1540,4 @@ FORCEINLINE_DEBUGGABLE bool FBodyInstance::IsInstanceSimulatingPhysics() const
 	return ShouldInstanceSimulatingPhysics() && IsValidBodyInstance();
 }
 
-extern template ENGINE_API bool FBodyInstance::OverlapTestForBodiesImpl(const FVector& Position, const FQuat& Rotation, const TArray<FBodyInstance*>& Bodies, bool bTraceComplex) const;
-extern template ENGINE_API bool FBodyInstance::OverlapTestForBodiesImpl(const FVector& Position, const FQuat& Rotation, const TArray<FBodyInstance*, TInlineAllocator<1>>& Bodies, bool bTraceComplex) const;
+#undef UE_API

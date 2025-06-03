@@ -21,7 +21,7 @@ FColor FLogVisualizerColorPalette[] = {
 	FColor(0xff8fbc8f), // darkseagreen
 	FColor(0xff48d1cc), // mediumturquoise
 	FColor(0xffffa500), // orange
-	FColor(0xff6a5acd), // slateblue
+	FColor(0xff1e90ff), // dodgerblue
 	FColor(0xffffff00), // yellow
 	FColor(0xffdeb887), // burlywood
 	FColor(0xff00ff00), // lime
@@ -30,7 +30,6 @@ FColor FLogVisualizerColorPalette[] = {
 	FColor(0xff00bfff), // deepskyblue
 	FColor(0xffadff2f), // greenyellow
 	FColor(0xffff00ff), // fuchsia
-	FColor(0xff1e90ff), // dodgerblue
 	FColor(0xfff0e68c), // khaki
 	FColor(0xffdda0dd), // plum
 	FColor(0xff90ee90), // lightgreen
@@ -49,6 +48,7 @@ FColor FLogVisualizerColorPalette[] = {
 	FColor(0xffb03060), // maroon3
 	FColor(0xff8b4513), // saddlebrown
 	FColor(0xff228b22), // forestgreen
+	FColor(0xff6a5acd), // slateblue
 	FColor(0xff808000), // olive
 	FColor(0xff3cb371), // mediumseagreen
 	FColor(0xffb8860b), // darkgoldenrod
@@ -145,7 +145,7 @@ UWorld* FLogVisualizer::GetWorld(UObject* OptionalObject)
 void FLogVisualizer::UpdateCameraPosition(FName RowName, int32 ItemIndes)
 {
 	const FVisualLoggerDBRow& DBRow = FVisualLoggerDatabase::Get().GetRowByName(RowName);
-	auto &Entries = DBRow.GetItems();
+	const TArray<FVisualLogDevice::FVisualLogEntryItem>& Entries = DBRow.GetItems();
 	if (DBRow.GetCurrentItemIndex() == INDEX_NONE || Entries.IsValidIndex(DBRow.GetCurrentItemIndex()) == false)
 	{
 		return;
@@ -220,7 +220,7 @@ int32 FLogVisualizer::GetNextItem(FName RowName, int32 MoveDistance)
 	int32 NewItemIndex = DBRow.GetCurrentItemIndex();
 
 	int32 Index = 0;
-	auto &Entries = DBRow.GetItems();
+	const TArray<FVisualLogDevice::FVisualLogEntryItem>& Entries = DBRow.GetItems();
 	while (true)
 	{
 		NewItemIndex++;
@@ -247,7 +247,7 @@ int32 FLogVisualizer::GetPreviousItem(FName RowName, int32 MoveDistance)
 	int32 NewItemIndex = DBRow.GetCurrentItemIndex();
 
 	int32 Index = 0;
-	auto &Entries = DBRow.GetItems();
+	const TArray<FVisualLogDevice::FVisualLogEntryItem>& Entries = DBRow.GetItems();
 	while (true)
 	{
 		NewItemIndex--;
@@ -294,7 +294,7 @@ void FLogVisualizer::GotoFirstItem(FName RowName)
 	FVisualLoggerDBRow& DBRow = FVisualLoggerDatabase::Get().GetRowByName(RowName);
 	int32 NewItemIndex = DBRow.GetCurrentItemIndex();
 
-	auto &Entries = DBRow.GetItems();
+	const TArray<FVisualLogDevice::FVisualLogEntryItem>& Entries = DBRow.GetItems();
 	for (int32 Index = 0; Index <= DBRow.GetCurrentItemIndex(); Index++)
 	{
 		if (DBRow.IsItemVisible(Index))
@@ -316,7 +316,7 @@ void FLogVisualizer::GotoLastItem(FName RowName)
 	FVisualLoggerDBRow& DBRow = FVisualLoggerDatabase::Get().GetRowByName(RowName);
 	int32 NewItemIndex = DBRow.GetCurrentItemIndex();
 
-	auto &Entries = DBRow.GetItems();
+	const TArray<FVisualLogDevice::FVisualLogEntryItem>& Entries = DBRow.GetItems();
 	for (int32 Index = Entries.Num() - 1; Index >= DBRow.GetCurrentItemIndex(); Index--)
 	{
 		if (DBRow.IsItemVisible(Index))
@@ -326,11 +326,35 @@ void FLogVisualizer::GotoLastItem(FName RowName)
 		}
 	}
 
-
 	if (NewItemIndex != DBRow.GetCurrentItemIndex())
 	{
 		//DBRow.MoveTo(NewItemIndex);
 		TimeSliderController->CommitScrubPosition(Entries[NewItemIndex].Entry.TimeStamp, /*bIsScrubbing*/false);
+	}
+}
+
+void FLogVisualizer::GotoLastItemAnyRow()
+{
+	double LastItemTimeStamp = -1.0;
+	for (FVisualLoggerDatabase::FConstRowIterator Iter(FVisualLoggerDatabase::Get().GetConstRowIterator()); Iter; ++Iter)
+	{
+		const TArray<FVisualLogDevice::FVisualLogEntryItem>& Entries = Iter->GetItems();
+		for (int32 ItemIndex = Entries.Num() - 1; ItemIndex >= 0; ItemIndex--)
+		{
+			if (Iter->IsItemVisible(ItemIndex))
+			{
+				if (Entries[ItemIndex].Entry.TimeStamp > LastItemTimeStamp)
+				{
+					LastItemTimeStamp = Entries[ItemIndex].Entry.TimeStamp;
+					break;
+				}
+			}
+		}
+	}
+
+	if (LastItemTimeStamp > -1.0)
+	{
+		TimeSliderController->CommitScrubPosition(LastItemTimeStamp, /*bIsScrubbing*/false);
 	}
 }
 

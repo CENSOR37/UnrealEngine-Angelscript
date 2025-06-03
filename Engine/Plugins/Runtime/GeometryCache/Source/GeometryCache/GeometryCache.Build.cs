@@ -20,8 +20,17 @@ public class GeometryCache : ModuleRules
                 "NiagaraCore"
 			}
 		);
+		PrivateDependencyModuleNames.AddRange(
+			new string[] {
+				"GeometryCore",
+				"MeshConversion",
+				"MeshDescription",
+				"StaticMeshDescription",
+				"TraceLog",
+			}
+		);
 
-        PublicIncludePathModuleNames.Add("TargetPlatform");
+		PublicIncludePathModuleNames.Add("TargetPlatform");
 		PrivateIncludePathModuleNames.Add("Shaders");
 
 		if (Target.bBuildEditor)
@@ -32,6 +41,6 @@ public class GeometryCache : ModuleRules
             PrivateDependencyModuleNames.Add("UnrealEd");
         }
 
-		UnsafeTypeCastWarningLevel = WarningLevel.Error;
+		CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Error;
 	}
 }

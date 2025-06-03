@@ -15,39 +15,46 @@ namespace mu
 	struct FProgram;
 
 
-	//---------------------------------------------------------------------------------------------
-	//! Parameter operation.
-	//---------------------------------------------------------------------------------------------
+	/** Parameter operation. */
 	class ASTOpParameter final : public ASTOp
 	{
 	public:
 
 		//! Type of parameter
-		OP_TYPE type;
+		EOpType Type = EOpType::NONE;
 
 		//!
-		FParameterDesc parameter;
+		FParameterDesc Parameter;
+
+		/** Used by some parameter types (Mesh) to specify which subdata from the actual parameter value should be used in the operation. */
+		int32 LODIndex = 0;
+		int32 SectionIndex = 0;
+		uint32 MeshID = 0;
 
 		//** Ranges adding dimensions to this parameter. */
-		TArray<FRangeData> ranges;
+		TArray<FRangeData> Ranges;
 
-		/** Index of the parameter in the program parameter list. Generated ar link time. */
+		/** Index of the parameter in the final program parameter list. 
+		* This is generated at link time, because the parameters may be reordered. 
+		*/
 		int32 LinkedParameterIndex = -1;
 
 	public:
 
 		~ASTOpParameter() override;
 
-		OP_TYPE GetOpType() const override { return type; }
-		uint64 Hash() const override;
-		void ForEachChild(const TFunctionRef<void(ASTChild&)>) override;
-		bool IsEqual(const ASTOp& otherUntyped) const override;
-		Ptr<ASTOp> Clone(MapChildFuncRef mapChild) const override;
-		void Assert() override;
-		void Link(FProgram& program, FLinkerOptions*) override;
-		int EvaluateInt(ASTOpList& facts, bool& unknown) const override;
-		FBoolEvalResult EvaluateBool(ASTOpList& /*facts*/, FEvaluateBoolCache* = nullptr) const override;
-		FImageDesc GetImageDesc(bool, FGetImageDescContext*) const override;
+		// ASTOp interface.
+		virtual EOpType GetOpType() const override;
+		virtual uint64 Hash() const override;
+		virtual void ForEachChild(const TFunctionRef<void(ASTChild&)>) override;
+		virtual bool IsEqual(const ASTOp&) const override;
+		virtual Ptr<ASTOp> Clone(MapChildFuncRef ) const override;
+		virtual void Assert() override;
+		virtual void Link(FProgram&, FLinkerOptions*) override;
+		virtual int EvaluateInt(ASTOpList& Facts, bool& bOutUnknown) const override;
+		virtual FBoolEvalResult EvaluateBool(ASTOpList& Facts, FEvaluateBoolCache* = nullptr) const override;
+		virtual FImageDesc GetImageDesc(bool, FGetImageDescContext*) const override;
+		virtual bool IsColourConstant(FVector4f& OutColour) const override;
 
 	};
 

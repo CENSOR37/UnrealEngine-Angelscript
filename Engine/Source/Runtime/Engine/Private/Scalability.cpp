@@ -12,6 +12,8 @@
 #include "Interfaces/IProjectManager.h"
 
 #if WITH_EDITOR
+#include "DeviceProfiles/DeviceProfile.h"
+#include "DeviceProfiles/DeviceProfileManager.h"
 #endif
 
 Scalability::FOnScalabilitySettingsChanged Scalability::OnScalabilitySettingsChanged;
@@ -360,7 +362,8 @@ FString PlatformScalabilityIniFilename;
 TMap<IConsoleVariable*, FString> PlatformScalabilityCVarBackup;
 TSet<const IConsoleVariable*> PlatformScalabilityCVarAllowList;
 TSet<const IConsoleVariable*> PlatformScalabilityCVarDenyList;
-TMap<EShaderPlatform, Scalability::FQualityLevels> PreviewShaderPlatformToCachedQualityLevels;
+TMap<TTuple<EShaderPlatform, FName>, Scalability::FQualityLevels> PreviewShaderPlatformToCachedQualityLevels;
+TMap<TTuple<EShaderPlatform, FName>, Scalability::FQualityLevels> DefaultPreviewShaderPlatformToCachedQualityLevels;
 
 void UndoPlatformScalability()
 {
@@ -441,16 +444,49 @@ static void SetGroupQualityLevel(const TCHAR* InGroupName, int32 InQualityLevel,
 }
 
 #if WITH_EDITOR
-void ApplyCachedQualityLevelForShaderPlatform(const EShaderPlatform& ShaderPlatform)
+void ApplyCachedQualityLevels()
 {
-	if (ScalabilityShaderPlatform != EShaderPlatform::SP_NumPlatforms)
+	// We directly use UDeviceProfileManager::DeviceProfileManagerSingleton here so we don't unexpectedly initialize the device profile system during cooking.
+	if (ScalabilityShaderPlatform != EShaderPlatform::SP_NumPlatforms && UDeviceProfileManager::DeviceProfileManagerSingleton)
 	{
-		if (Scalability::FQualityLevels* CachedQualityLevel = PreviewShaderPlatformToCachedQualityLevels.Find(ScalabilityShaderPlatform))
+		const UDeviceProfile* PreviewDeviceProfile = UDeviceProfileManager::DeviceProfileManagerSingleton->GetPreviewDeviceProfile();
+		if (PreviewDeviceProfile)
 		{
-			Scalability::SetQualityLevels(*CachedQualityLevel);
-			Scalability::SaveState(GEditorSettingsIni);
+			TTuple<EShaderPlatform, FName> PreviewShaderPlatformKey = MakeTuple(ScalabilityShaderPlatform, PreviewDeviceProfile->GetFName());
+
+			DefaultPreviewShaderPlatformToCachedQualityLevels.FindOrAdd(PreviewShaderPlatformKey) = Scalability::GetQualityLevels();
+			if (Scalability::FQualityLevels* CachedQualityLevel = PreviewShaderPlatformToCachedQualityLevels.Find(PreviewShaderPlatformKey))
+			{
+				Scalability::SetQualityLevels(*CachedQualityLevel);
+				Scalability::SaveState(GEditorSettingsIni);
+			}
 		}
 	}
+}
+
+FQualityLevels GetDefaultQualityLevels()
+{
+	// We directly use UDeviceProfileManager::DeviceProfileManagerSingleton here so we don't unexpectedly initialize the device profile system during cooking.
+	if (ScalabilityShaderPlatform != EShaderPlatform::SP_NumPlatforms && UDeviceProfileManager::DeviceProfileManagerSingleton)
+	{
+		const UDeviceProfile* PreviewDeviceProfile = UDeviceProfileManager::DeviceProfileManagerSingleton->GetPreviewDeviceProfile();
+		if (PreviewDeviceProfile)
+		{
+			if (Scalability::FQualityLevels* DefaultQualityLevels = DefaultPreviewShaderPlatformToCachedQualityLevels.Find(MakeTuple(ScalabilityShaderPlatform, PreviewDeviceProfile->GetFName())))
+			{
+				return *DefaultQualityLevels;
+			}
+		}
+	}
+	
+	FQualityLevels QualityLevels;
+	QualityLevels.SetFromSingleQualityLevelRelativeToMax(1);
+	return QualityLevels;
+}
+
+void ResetQualityLevelsToDefault()
+{
+	SetQualityLevels(GetDefaultQualityLevels(), false);
 }
 #endif
 
@@ -494,6 +530,7 @@ static void SetResolutionQualityLevel(float InResolutionQualityLevel)
 	if (InResolutionQualityLevel == 0.0)
 	{
 		// NOP: just use the project's default screen percentage.
+		return;
 	}
 	else
 	{
@@ -913,9 +950,14 @@ void SetQualityLevels(const FQualityLevels& QualityLevels, bool bForce/* = false
 	}
 
 #if WITH_EDITOR
-	if (ScalabilityShaderPlatform != EShaderPlatform::SP_NumPlatforms)
+	// We directly use UDeviceProfileManager::DeviceProfileManagerSingleton here so we don't unexpectedly initialize the device profile system during cooking.
+	if (ScalabilityShaderPlatform != EShaderPlatform::SP_NumPlatforms && UDeviceProfileManager::DeviceProfileManagerSingleton)
 	{
-		PreviewShaderPlatformToCachedQualityLevels.FindOrAdd(ScalabilityShaderPlatform) = ClampedLevels;
+		const UDeviceProfile* PreviewDeviceProfile = UDeviceProfileManager::DeviceProfileManagerSingleton->GetPreviewDeviceProfile();
+		if (PreviewDeviceProfile)
+		{
+			PreviewShaderPlatformToCachedQualityLevels.FindOrAdd(MakeTuple(ScalabilityShaderPlatform, PreviewDeviceProfile->GetFName())) = ClampedLevels;
+		}
 	}
 	bScalabilityShaderPlatformHasBeenChanged = false;
 #endif
@@ -1123,8 +1165,13 @@ void FQualityLevels::SetLandscapeQuality(int32 Value)
 {
 	LandscapeQuality = FMath::Clamp(Value, 0, CVarLandscapeQuality_NumLevels->GetInt() - 1);
 }
-	
+
 void LoadState(const FString& IniName)
+{
+	LoadState(IniName, TEXT("ScalabilityGroups"));
+}
+	
+void LoadState(const FString& IniName, const TCHAR* Section)
 {
 	check(!IniName.IsEmpty());
 
@@ -1133,8 +1180,6 @@ void LoadState(const FString& IniName)
 
 	// Use existing quality levels - Defaults with device profile customization
 	FQualityLevels State = GetQualityLevels();
-
-	const TCHAR* Section = TEXT("ScalabilityGroups");
 
 	// looks like cvars but here we just use the name for the ini
 	GConfig->GetFloat(Section, TEXT("sg.ResolutionQuality"), State.ResolutionQuality, IniName);
@@ -1163,12 +1208,16 @@ void LoadState(const FString& IniName)
 
 void SaveState(const FString& IniName)
 {
+	// Saves to the previous default
+	SaveState(IniName, TEXT("ScalabilityGroups"));
+}
+
+void SaveState(const FString& IniName, const TCHAR* Section)
+{
 	check(!IniName.IsEmpty());
 
 	// Save the "real" settings if in a temporary state
 	FQualityLevels State = GScalabilityUsingTemporaryQualityLevels ? GScalabilityBackupQualityLevels : GetQualityLevels();
-
-	const TCHAR* Section = TEXT("ScalabilityGroups");
 
 	// looks like cvars but here we just use the name for the ini
 	GConfig->SetFloat(Section, TEXT("sg.ResolutionQuality"), State.ResolutionQuality, IniName);

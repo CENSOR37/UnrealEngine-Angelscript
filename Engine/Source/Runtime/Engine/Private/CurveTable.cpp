@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Engine/CurveTable.h"
+#include "Misc/TransactionallySafeCriticalSection.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/Csv/CsvParser.h"
 #include "HAL/IConsoleManager.h"
@@ -18,7 +19,7 @@ DECLARE_CYCLE_STAT(TEXT("CurveTableRowHandle Eval"),STAT_CurveTableRowHandleEval
 
 int32 UCurveTable::GlobalCachedCurveID = 1;
 
-// MaxZ where we will create per-connection dormancy lists within the spatialization grid. This prevents lists being created while flying over in battle bus/parachutes.
+// Enable/Disable optimizing curve tables by removing redundant keys from rows
 int32 CVar_CurveTable_RemoveRedundantKeys = 1;
 static FAutoConsoleVariableRef CVarCurveTableRemoveRedundantKeys(TEXT("CurveTable.RemoveRedundantKeys"), CVar_CurveTable_RemoveRedundantKeys, TEXT(""), ECVF_Default);
 
@@ -54,16 +55,16 @@ namespace
 		static TMap<UCurveTable*, int32> ScopeCount;
 
 	public:
-		static FCriticalSection CriticalSection;
+		static FTransactionallySafeCriticalSection CriticalSection;
 	};
 
 	TMap<UCurveTable*, int32> FScopedCurveTableChange::ScopeCount;
-	FCriticalSection FScopedCurveTableChange::CriticalSection;
+	FTransactionallySafeCriticalSection FScopedCurveTableChange::CriticalSection;
 
 #define CURVETABLE_CHANGE_SCOPE()	FScopedCurveTableChange ActiveScope(this);
 }
 
-FCriticalSection& UCurveTable::GetCurveTableChangeCriticalSection()
+FTransactionallySafeCriticalSection& UCurveTable::GetCurveTableChangeCriticalSection()
 {
 	return FScopedCurveTableChange::CriticalSection;
 }
@@ -534,19 +535,26 @@ void UCurveTable::EmptyTable()
 {
 	CURVETABLE_CHANGE_SCOPE();
 
-	for (const TPair<FName, FRealCurve*>& CurveRow : GetRowMap())
+	if (RowMap.Num() > 0)
 	{
-		delete CurveRow.Value;
+		for (const TPair<FName, FRealCurve*>& CurveRow : RowMap)
+		{
+			delete CurveRow.Value;
+		}
+
+		// Finally empty the map
+		RowMap.Empty();
+
+		if (HasAnyFlags(RF_LoadCompleted) || !HasAnyFlags(RF_WasLoaded))
+		{
+			// AttributeSets can cache pointers to curves in this table, so we'll need to make sure they've
+			// all been invalidated properly, since we just blew them away.
+			// Ignore this for objects that are still loading as nothing can reference them yet.
+			UCurveTable::InvalidateAllCachedCurves();
+		}
 	}
 
-	// Finally empty the map
-	RowMap.Empty();
-
 	CurveTableMode = ECurveTableMode::Empty;
-
-	// AttributeSets can cache pointers to curves in this table, so we'll need to make sure they've
-	// all been invalidated properly, since we just blew them away.
-	UCurveTable::InvalidateAllCachedCurves();
 }
 
 void UCurveTable::RemoveRow(FName RowName)
@@ -758,6 +766,18 @@ TArray<FString> UCurveTable::CreateTableFromCSVString(const FString& InString, E
 	return OutProblems;
 }
 
+template<class CurveType>
+void CopySharedInterpolationMode(const CurveType* SourceCurve, CurveType* TargetCurve) { }
+
+template<>
+void CopySharedInterpolationMode<FSimpleCurve>(const FSimpleCurve* SourceCurve, FSimpleCurve* TargetCurve)
+{
+	if (SourceCurve && TargetCurve)
+	{
+		TargetCurve->SetKeyInterpMode(SourceCurve->GetKeyInterpMode());
+	}
+}
+
 template<class CurveType, class CurveKeyType>
 void CopyRowsToTable(const TMap<FName, CurveType*>& SourceRows, TMap<FName, FRealCurve*>& RowMap, TArray<FString>& OutProblems)
 {
@@ -765,8 +785,11 @@ void CopyRowsToTable(const TMap<FName, CurveType*>& SourceRows, TMap<FName, FRea
 	{
 		CurveType* NewCurve = new CurveType();
 		CurveType* InCurve = CurveRow.Value;
-		TArray<CurveKeyType> CurveKeys = InCurve->GetCopyOfKeys();
+		const TArray<CurveKeyType>& CurveKeys = InCurve->GetConstRefOfKeys();
 		NewCurve->SetKeys(CurveKeys);
+		
+		// Simple curves need to setup their InterpMode
+		CopySharedInterpolationMode(InCurve, NewCurve);
 
 #if WITH_EDITOR
 		// check for duplicate key entries

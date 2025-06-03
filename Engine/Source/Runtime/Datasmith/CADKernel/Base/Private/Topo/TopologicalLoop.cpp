@@ -30,18 +30,18 @@ TSharedPtr<FTopologicalLoop> FTopologicalLoop::Make(const TArray<TSharedPtr<FTop
 		const FTopologicalEdge& Edge0 = *InEdges[0];
 		FTopologicalEdge& Edge1 = *InEdges[1];
 
-		const FPoint2D StartPoint = Edge0.Approximate2DPoint(Edge0.GetBoundary().GetMin());
-		const FPoint2D EndPoint = Edge0.Approximate2DPoint(Edge0.GetBoundary().GetMax());
-		if (FMath::IsNearlyEqual(FMath::Abs(StartPoint.V), DOUBLE_HALF_PI) && FMath::IsNearlyEqual(FMath::Abs(EndPoint.V), DOUBLE_HALF_PI))
+		const FVector2d StartPoint = Edge0.Approximate2DPoint(Edge0.GetBoundary().GetMin());
+		const FVector2d EndPoint = Edge0.Approximate2DPoint(Edge0.GetBoundary().GetMax());
+		if (FMath::IsNearlyEqual(FMath::Abs(StartPoint.Y), DOUBLE_HALF_PI) && FMath::IsNearlyEqual(FMath::Abs(EndPoint.Y), DOUBLE_HALF_PI))
 		{
 			const double TolU = Surface.GetIsoTolerance(EIso::IsoU);
 			const bool Edge0IsIso = Edge0.GetCurve()->IsIso(EIso::IsoU, TolU);
 			const bool Edge1IsIso = Edge1.GetCurve()->IsIso(EIso::IsoU, TolU);
-			const FPoint2D Edge1EndPoint = Edge1.Approximate2DPoint(InEdgeDirections[0]== InEdgeDirections[1] ? Edge1.GetBoundary().GetMax() : Edge1.GetBoundary().GetMin());
-			double Distance = Edge1EndPoint.SquareDistance(StartPoint);
+			const FVector2d Edge1EndPoint = Edge1.Approximate2DPoint(InEdgeDirections[0]== InEdgeDirections[1] ? Edge1.GetBoundary().GetMax() : Edge1.GetBoundary().GetMin());
+			double Distance = FVector2d::DistSquared(Edge1EndPoint, StartPoint);
 			if (Distance < FMath::Square(TolU))
 			{
-				const FPoint2D Offset(TWO_PI, 0.);
+				const FVector2d Offset(TWO_PI, 0.);
 				Edge1.Offset2D(Offset);
 			}
 		}
@@ -60,7 +60,7 @@ TSharedPtr<FTopologicalLoop> FTopologicalLoop::Make(const TArray<TSharedPtr<FTop
 		OrientedEdge.Entity->SetLoop(Loop);
 	}
 
-	TArray<FPoint2D> LoopSampling;
+	TArray<FVector2d> LoopSampling;
 	Loop.Get2DSampling(LoopSampling);
 	FAABB2D LoopBoundary;
 	LoopBoundary += LoopSampling;
@@ -146,7 +146,7 @@ EOrientation FTopologicalLoop::GetDirection(TSharedPtr<FTopologicalEdge>& InEdge
 }
 
 
-void FTopologicalLoop::Get2DSampling(TArray<FPoint2D>& LoopSampling) const
+void FTopologicalLoop::Get2DSampling(TArray<FVector2d>& LoopSampling) const
 {
 	if (Edges.IsEmpty())
 	{
@@ -169,7 +169,7 @@ void FTopologicalLoop::Get2DSampling(TArray<FPoint2D>& LoopSampling) const
 	LoopSampling.Emplace(LoopSampling[0]);
 }
 
-bool FTopologicalLoop::Get2DSamplingWithoutDegeneratedEdges(TArray<FPoint2D>& LoopSampling) const
+bool FTopologicalLoop::Get2DSamplingWithoutDegeneratedEdges(TArray<FVector2d>& LoopSampling) const
 {
 	if (Edges.IsEmpty())
 	{
@@ -259,7 +259,7 @@ bool FTopologicalLoop::Orient()
 
 	ensureCADKernel(Edges.Num() > 0);
 
-	TArray<FPoint2D> LoopSampling;
+	TArray<FVector2d> LoopSampling;
 
 	if (!Get2DSamplingWithoutDegeneratedEdges(LoopSampling))
 	{
@@ -301,25 +301,25 @@ bool FTopologicalLoop::Orient()
 
 		for (int32 Index = StartIndex; Index != EndIndex; Index += Increment)
 		{
-			if (LoopSampling[Index].U > UMax)
+			if (LoopSampling[Index].X > UMax)
 			{
-				UMax = LoopSampling[Index].U;
+				UMax = LoopSampling[Index].X;
 				IndexUMax = Index;
 			}
-			if (LoopSampling[Index].U < UMin)
+			if (LoopSampling[Index].X < UMin)
 			{
-				UMin = LoopSampling[Index].U;
+				UMin = LoopSampling[Index].X;
 				IndexUMin = Index;
 			}
 
-			if (LoopSampling[Index].V > VMax)
+			if (LoopSampling[Index].Y > VMax)
 			{
-				VMax = LoopSampling[Index].V;
+				VMax = LoopSampling[Index].Y;
 				IndexVMax = Index;
 			}
-			if (LoopSampling[Index].V < VMin)
+			if (LoopSampling[Index].Y < VMin)
 			{
-				VMin = LoopSampling[Index].V;
+				VMin = LoopSampling[Index].Y;
 				IndexVMin = Index;
 			}
 		}
@@ -352,8 +352,8 @@ bool FTopologicalLoop::Orient()
 
 		if(Slope > 7.9 || Slope < 0.1)
 		{
-			double SquareLengthBefore = LoopSampling[Index].SquareDistance(LoopSampling[PreviousIndex]);
-			double SquareLengthAfter = LoopSampling[Index].SquareDistance(LoopSampling[NextIndex]);
+			double SquareLengthBefore = FVector2d::DistSquared(LoopSampling[Index], LoopSampling[PreviousIndex]);
+			double SquareLengthAfter = FVector2d::DistSquared(LoopSampling[Index], LoopSampling[NextIndex]);
 			if(SquareLengthBefore < SquareLengthAfter)
 			{
 				Index = PreviousIndex;
@@ -399,19 +399,19 @@ bool FTopologicalLoop::Orient()
 		{
 			// Extrema case: the slop is compute between the next segment and the nearest BBox side 
 			double ReferenceSlope = 0;
-			if (FMath::IsNearlyEqual(LoopSampling[Index].U, UMin))
+			if (FMath::IsNearlyEqual(LoopSampling[Index].X, UMin))
 			{
 				ReferenceSlope = 6;
 			}
-			else if (FMath::IsNearlyEqual(LoopSampling[Index].U, UMax))
+			else if (FMath::IsNearlyEqual(LoopSampling[Index].X, UMax))
 			{
 				ReferenceSlope = 2;
 			}
-			else if (FMath::IsNearlyEqual(LoopSampling[Index].V, VMin))
+			else if (FMath::IsNearlyEqual(LoopSampling[Index].Y, VMin))
 			{
 				ReferenceSlope = 0;
 			}
-			else if (FMath::IsNearlyEqual(LoopSampling[Index].V, VMax))
+			else if (FMath::IsNearlyEqual(LoopSampling[Index].Y, VMax))
 			{
 				ReferenceSlope = 4;
 			}
@@ -706,21 +706,21 @@ void FTopologicalLoop::CheckEdgesOrientation()
 	{
 		int32 PIndex = 0;
 		int32 EIndex = 0;
-		double SmallDistance = PreviousExtremities[0].Point2D.Distance(EdgeExtremities[0].Point2D);
-		double Distance = PreviousExtremities[0].Point2D.Distance(EdgeExtremities[1].Point2D);
+		double SmallDistance = FVector2d::Distance(PreviousExtremities[0].Point2D, EdgeExtremities[0].Point2D);
+		double Distance = FVector2d::Distance(PreviousExtremities[0].Point2D, EdgeExtremities[1].Point2D);
 		if (Distance < SmallDistance)
 		{
 			SmallDistance = Distance;
 			EIndex = 1;
 		}
-		Distance = PreviousExtremities[1].Point2D.Distance(EdgeExtremities[0].Point2D);
+		Distance = FVector2d::Distance(PreviousExtremities[1].Point2D, EdgeExtremities[0].Point2D);
 		if (Distance < SmallDistance)
 		{
 			SmallDistance = Distance;
 			PIndex = 1;
 			EIndex = 0;
 		}
-		Distance = PreviousExtremities[1].Point2D.Distance(EdgeExtremities[1].Point2D);
+		Distance = FVector2d::Distance(PreviousExtremities[1].Point2D, EdgeExtremities[1].Point2D);
 		if (Distance < SmallDistance)
 		{
 			SmallDistance = Distance;
@@ -767,21 +767,21 @@ void FTopologicalLoop::CheckLoopWithTwoEdgesOrientation()
 
 	int32 IndexEdge0 = 0;
 	int32 IndexEdge1 = 0;
-	double SmallDistance = Edge0Extremities[0].Point2D.Distance(Edge1Extremities[0].Point2D);
-	double Distance = Edge0Extremities[0].Point2D.Distance(Edge1Extremities[1].Point2D);
+	double SmallDistance = FVector2d::Distance(Edge0Extremities[0].Point2D, Edge1Extremities[0].Point2D);
+	double Distance = FVector2d::Distance(Edge0Extremities[0].Point2D, Edge1Extremities[1].Point2D);
 	if (Distance < SmallDistance)
 	{
 		SmallDistance = Distance;
 		IndexEdge1 = 1;
 	}
-	Distance = Edge0Extremities[1].Point2D.Distance(Edge1Extremities[0].Point2D);
+	Distance = FVector2d::Distance(Edge0Extremities[1].Point2D, Edge1Extremities[0].Point2D);
 	if (Distance < SmallDistance)
 	{
 		SmallDistance = Distance;
 		IndexEdge0 = 1;
 		IndexEdge1 = 0;
 	}
-	Distance = Edge0Extremities[1].Point2D.Distance(Edge1Extremities[1].Point2D);
+	Distance = FVector2d::Distance(Edge0Extremities[1].Point2D, Edge1Extremities[1].Point2D);
 	if (Distance < SmallDistance)
 	{
 		SmallDistance = Distance;
@@ -827,16 +827,16 @@ void FTopologicalLoop::RemoveDegeneratedEdges()
 
 		TSharedRef<FTopologicalVertex> DegeneratedEdgeVertex = (bPrevious == (DegeneratedOrientedEdge.Direction == EOrientation::Front)) ? DegeneratedEdge->GetStartVertex() : DegeneratedEdge->GetEndVertex();
 		TSharedRef<FTopologicalVertex> OtherDegeneratedEdgeVertex = (bPrevious == (DegeneratedOrientedEdge.Direction == EOrientation::Front)) ? DegeneratedEdge->GetEndVertex() : DegeneratedEdge->GetStartVertex();
-		FPoint2D DegeneratedEdgeTangent = DegeneratedEdge->GetTangent2DAt(*DegeneratedEdgeVertex);
+		FVector2d DegeneratedEdgeTangent = DegeneratedEdge->GetTangent2DAt(*DegeneratedEdgeVertex);
 
 		TSharedRef<FTopologicalVertex> NearEdgeVertex = (bPrevious == (NearOrientedEdge.Direction == EOrientation::Front)) ? NearOrientedEdge.Entity->GetEndVertex() : NearOrientedEdge.Entity->GetStartVertex();
-		FPoint2D NearEdgeTangent = NearOrientedEdge.Entity->GetTangent2DAt(*NearEdgeVertex);
+		FVector2d NearEdgeTangent = NearOrientedEdge.Entity->GetTangent2DAt(*NearEdgeVertex);
 
-		FPoint2D& NearEdgeExtremity = (bPrevious == (NearOrientedEdge.Direction == EOrientation::Front)) ? NearEdgeExtremities[1].Point2D : NearEdgeExtremities[0].Point2D;
-		FPoint2D& DegeneratedEdgeExtremity = (bPrevious == (DegeneratedOrientedEdge.Direction == EOrientation::Front)) ? DegeneratedEdgeExtremities[0].Point2D : DegeneratedEdgeExtremities[1].Point2D;
-		FPoint2D& OtherDegeneratedEdgeExtremity = (bPrevious == (DegeneratedOrientedEdge.Direction == EOrientation::Front)) ? DegeneratedEdgeExtremities[1].Point2D : DegeneratedEdgeExtremities[0].Point2D;
+		FVector2d& NearEdgeExtremity = (bPrevious == (NearOrientedEdge.Direction == EOrientation::Front)) ? NearEdgeExtremities[1].Point2D : NearEdgeExtremities[0].Point2D;
+		FVector2d& DegeneratedEdgeExtremity = (bPrevious == (DegeneratedOrientedEdge.Direction == EOrientation::Front)) ? DegeneratedEdgeExtremities[0].Point2D : DegeneratedEdgeExtremities[1].Point2D;
+		FVector2d& OtherDegeneratedEdgeExtremity = (bPrevious == (DegeneratedOrientedEdge.Direction == EOrientation::Front)) ? DegeneratedEdgeExtremities[1].Point2D : DegeneratedEdgeExtremities[0].Point2D;
 
-		double Slope = ComputeUnorientedSlope(FPoint2D::ZeroPoint, DegeneratedEdgeTangent, NearEdgeTangent);
+		double Slope = ComputeUnorientedSlope(FVector2d::ZeroVector, DegeneratedEdgeTangent, NearEdgeTangent);
 		constexpr double FlatSlope = 3.9; // ~175 deg. 
 		// a degenerated edge has to be really tangent with its neighbor edge to be merge with it
 		// otherwise it could distort the neighbor edge.
@@ -904,21 +904,21 @@ void FTopologicalLoop::EnsureLogicalClosing(const double Tolerance3D)
 		OrientedEdge.Entity->GetExtremities(EdgeExtremities);
 
 		const int32 ExtremityIndex = OrientedEdge.Direction == EOrientation::Front ? 0 : 1;
-		const double SquareGap3D = EdgeExtremities[ExtremityIndex].Point.SquareDistance(PreviousExtremity.Point);
+		const double SquareGap3D = FVector::DistSquared(EdgeExtremities[ExtremityIndex].Point, PreviousExtremity.Point);
 
 		TSharedRef<FTopologicalVertex> PreviousEdgeEndVertex = PreviousEdge.Direction == EOrientation::Front ? PreviousEdge.Entity->GetEndVertex() : PreviousEdge.Entity->GetStartVertex();
 		TSharedRef<FTopologicalVertex> EdgeStartVertex = OrientedEdge.Direction == EOrientation::Front ? OrientedEdge.Entity->GetStartVertex() : OrientedEdge.Entity->GetEndVertex();
 
-		const FPoint2D Gap2D = EdgeExtremities[ExtremityIndex].Point2D - PreviousExtremity.Point2D;
+		const FVector2d Gap2D = EdgeExtremities[ExtremityIndex].Point2D - PreviousExtremity.Point2D;
 		if (SquareGap3D > SquareTolerance3D)
 		{
 			FMessage::Printf(Log, TEXT("Loop %d Gap 3D : %f\n"), Id, sqrt(SquareGap3D));
-			const FPoint PreviousTangent = PreviousEdge.Entity->GetTangentAt(*PreviousEdgeEndVertex);
-			const FPoint EdgeTangent = OrientedEdge.Entity->GetTangentAt(*EdgeStartVertex);
+			const FVector PreviousTangent = PreviousEdge.Entity->GetTangentAt(*PreviousEdgeEndVertex);
+			const FVector EdgeTangent = OrientedEdge.Entity->GetTangentAt(*EdgeStartVertex);
 
-			FPoint Gap = EdgeExtremities[ExtremityIndex].Point - PreviousExtremity.Point;
+			FVector Gap = EdgeExtremities[ExtremityIndex].Point - PreviousExtremity.Point;
 
-			double CosAngle = Gap.ComputeCosinus(EdgeTangent);
+			double CosAngle = FVectorUtil::ComputeCosinus(Gap, EdgeTangent);
 			constexpr double CosTangentLimit = 0.9; // ~25 deg : 25 deg is not big angle between the extremity curve tangent and the missing segment to close the gap.  
 			if (CosAngle > CosTangentLimit) 
 			{
@@ -926,7 +926,7 @@ void FTopologicalLoop::EnsureLogicalClosing(const double Tolerance3D)
 			}
 			else
 			{
-				CosAngle = Gap.ComputeCosinus(PreviousTangent);
+				CosAngle = FVectorUtil::ComputeCosinus(Gap, PreviousTangent);
 				if (CosAngle < -CosTangentLimit) // ~25 deg
 				{
 					PreviousEdge.Entity->ExtendTo(PreviousEdge.Direction == EOrientation::Back, EdgeExtremities[ExtremityIndex].Point2D, EdgeStartVertex);
@@ -949,10 +949,10 @@ void FTopologicalLoop::EnsureLogicalClosing(const double Tolerance3D)
 				}
 			}
 		}
-		else if (FMath::Abs(Gap2D.U) > LargeGapTolerance2D.U || FMath::Abs(Gap2D.V) > LargeGapTolerance2D.V)
+		else if (FMath::Abs(Gap2D.X) > LargeGapTolerance2D.X || FMath::Abs(Gap2D.Y) > LargeGapTolerance2D.Y)
 		{
 			// if the gap is not so large and the extremity of on edge is tangent to the gap segment then we extend the edge to close the gap
-			FMessage::Printf(Debug, TEXT("Loop %d Gap 2D : [%f, %f] vs Tol2D [%f, %f]\n"), Id, FMath::Abs(Gap2D.U), FMath::Abs(Gap2D.V), Tolerance2D.U, Tolerance2D.V);
+			FMessage::Printf(Debug, TEXT("Loop %d Gap 2D : [%f, %f] vs Tol2D [%f, %f]\n"), Id, FMath::Abs(Gap2D.X), FMath::Abs(Gap2D.Y), Tolerance2D.X, Tolerance2D.Y);
 
 			// If the gap in 2d is big e.g. side of a degenerated patch => build an edge
 			TSharedPtr<FTopologicalEdge> Edge = FTopologicalEdge::Make(Surface, PreviousExtremity.Point2D, PreviousEdgeEndVertex, EdgeExtremities[ExtremityIndex].Point2D, EdgeStartVertex);
@@ -965,15 +965,15 @@ void FTopologicalLoop::EnsureLogicalClosing(const double Tolerance3D)
 				++Index;
 			}
 		}
-		else if (FMath::Abs(Gap2D.U) > SmallGapTolerance2D.U || FMath::Abs(Gap2D.V) > SmallGapTolerance2D.V)
+		else if (FMath::Abs(Gap2D.X) > SmallGapTolerance2D.X || FMath::Abs(Gap2D.Y) > SmallGapTolerance2D.Y)
 		{
 			// if the gap is not so large and the extremity of on edge is tangent to the gap segment then we extend the edge to close the gap
-			FMessage::Printf(Log, TEXT("Loop %d Gap 2D : [%f, %f] vs Tol2D [%f, %f]\n"), Id, FMath::Abs(Gap2D.U), FMath::Abs(Gap2D.V), Tolerance2D.U, Tolerance2D.V);
+			FMessage::Printf(Log, TEXT("Loop %d Gap 2D : [%f, %f] vs Tol2D [%f, %f]\n"), Id, FMath::Abs(Gap2D.X), FMath::Abs(Gap2D.Y), Tolerance2D.X, Tolerance2D.Y);
 
-			const FPoint2D PreviousTangent = PreviousEdge.Entity->GetTangent2DAt(*PreviousEdgeEndVertex);
-			const FPoint2D EdgeTangent = OrientedEdge.Entity->GetTangent2DAt(*EdgeStartVertex);
+			const FVector2d PreviousTangent = PreviousEdge.Entity->GetTangent2DAt(*PreviousEdgeEndVertex);
+			const FVector2d EdgeTangent = OrientedEdge.Entity->GetTangent2DAt(*EdgeStartVertex);
 
-			double CosAngle = Gap2D.ComputeCosinus(EdgeTangent);
+			double CosAngle = FVectorUtil::ComputeCosinus(Gap2D, EdgeTangent);
 			constexpr double CosFlatTangent = 0.98;  // ~10 deg: In 2D, the distortion due to the parametric space, degenerated area and else imposes to be more careful before extending a curve.
 
 			//   ----------------------*         ------------**--------*
@@ -987,7 +987,7 @@ void FTopologicalLoop::EnsureLogicalClosing(const double Tolerance3D)
 			}
 			else
 			{
-				CosAngle = Gap2D.ComputeCosinus(PreviousTangent);
+				CosAngle = FVectorUtil::ComputeCosinus(Gap2D, PreviousTangent);
 				if (FMath::Abs(CosAngle) > CosFlatTangent)
 				{
 					PreviousEdge.Entity->ExtendTo(PreviousEdge.Direction == EOrientation::Back, EdgeExtremities[ExtremityIndex].Point2D, EdgeStartVertex);
@@ -1043,25 +1043,25 @@ void FTopologicalLoop::FindBreaks(TArray<TSharedPtr<FTopologicalVertex>>& OutBre
 	OutBreakValues.Empty(EdgeNum);
 	OutStartSideIndex.Empty(EdgeNum);
 
-	FPoint StartTangentEdge;
-	FPoint EndTangentPreviousEdge;
+	FVector StartTangentEdge;
+	FVector EndTangentPreviousEdge;
 	Edges[EdgeNum - 1].Entity->GetTangentsAtExtremities(StartTangentEdge, EndTangentPreviousEdge, Edges[EdgeNum - 1].Direction == EOrientation::Front);
 	bool bPreviousIsSurface = (Edges[EdgeNum - 1].Entity->GetTwinEntityCount() > 1);
 
 	for (int32 Index = 0; Index < EdgeNum; Index++)
 	{
-		FPoint EndTangentEdge;
+		FVector EndTangentEdge;
 		Edges[Index].Entity->GetTangentsAtExtremities(StartTangentEdge, EndTangentEdge, Edges[Index].Direction == EOrientation::Front);
 		bool bIsSurface = (Edges[Index].Entity->GetTwinEntityCount() > 1);
 
 		// if both edge are border, the rupture is not evaluate. 
 		if (bIsSurface || bPreviousIsSurface)
 		{
-			double CosAngle = StartTangentEdge.ComputeCosinus(EndTangentPreviousEdge);
+			double CosAngle = FVectorUtil::ComputeCosinus(StartTangentEdge, EndTangentPreviousEdge);
 
 #ifdef FIND_BREAKS
 			{
-				FPoint& Start = BoundaryEdges[Index]->GetStartVertex(BoundaryEdgeDirections[Index])->GetCoordinates();
+				FVector& Start = BoundaryEdges[Index]->GetStartVertex(BoundaryEdgeDirections[Index])->GetCoordinates();
 				Open3DDebugSession(TEXT("Cos Angle " + Utils::ToString(CosAngle));
 				DisplayPoint(Start, (CosAngle > MinCosAngleOfBreak) ? EVisuProperty::RedPoint : EVisuProperty::BluePoint);
 				DisplaySegment(Start, Start + StartTangentEdge);
@@ -1085,14 +1085,14 @@ void FTopologicalLoop::FindBreaks(TArray<TSharedPtr<FTopologicalVertex>>& OutBre
 
 namespace TopologicalLoopImpl
 {
-void FindLoopIntersectionsWithIso(const EIso Iso, const double IsoParameter, const TArray<FPoint2D>& Loop, TArray<double>& OutIntersections)
+void FindLoopIntersectionsWithIso(const EIso Iso, const double IsoParameter, const TArray<FVector2d>& Loop, TArray<double>& OutIntersections)
 {
 	OutIntersections.Empty(8);
 
 	int32 UIndex = Iso == EIso::IsoU ? 0 : 1;
 	int32 VIndex = Iso == EIso::IsoU ? 1 : 0;
 
-	TFunction<void(const FPoint2D&, const FPoint2D&)> ComputeIntersection = [&](const FPoint2D& Point1, const FPoint2D& Point2)
+	TFunction<void(const FVector2d&, const FVector2d&)> ComputeIntersection = [&](const FVector2d& Point1, const FVector2d& Point2)
 	{
 		if (IsoParameter > Point1[UIndex] && IsoParameter <= Point2[UIndex])
 		{
@@ -1101,8 +1101,8 @@ void FindLoopIntersectionsWithIso(const EIso Iso, const double IsoParameter, con
 		}
 	};
 
-	const FPoint2D* Point1 = &Loop.Last();
-	for (const FPoint2D& Point2 : Loop)
+	const FVector2d* Point1 = &Loop.Last();
+	for (const FVector2d& Point2 : Loop)
 	{
 		if (!FMath::IsNearlyEqual((*Point1)[UIndex], Point2[UIndex]))
 		{
@@ -1124,10 +1124,10 @@ void FindLoopIntersectionsWithIso(const EIso Iso, const double IsoParameter, con
 
 bool FTopologicalLoop::IsInside(const FTopologicalLoop& OtherLoop) const
 {
-	TArray<FPoint2D> Sampling2D;
+	TArray<FVector2d> Sampling2D;
 	Get2DSampling(Sampling2D);
 
-	TArray<FPoint2D> OtherSampling2D;
+	TArray<FVector2d> OtherSampling2D;
 	OtherLoop.Get2DSampling(OtherSampling2D);
 
 #ifdef DEBUG_IS_INSIDE
@@ -1149,7 +1149,7 @@ bool FTopologicalLoop::IsInside(const FTopologicalLoop& OtherLoop) const
 	int32 InsidePoint = 0;
 	int32 OutsidePoint = 0;
 
-	TFunction<void(const FPoint2D&, EIso)> CountLeftIntersection = [&](const FPoint2D& Point, EIso Iso)
+	TFunction<void(const FVector2d&, EIso)> CountLeftIntersection = [&](const FVector2d& Point, EIso Iso)
 	{
 		TArray<double> Intersections;
 		TopologicalLoopImpl::FindLoopIntersectionsWithIso(Iso, Point[Iso], Sampling2D, Intersections);
@@ -1184,7 +1184,7 @@ bool FTopologicalLoop::IsInside(const FTopologicalLoop& OtherLoop) const
 	const int32 Increment = FMath::Max(OtherSampling2DCount / Step, 1);
 	for (int32 Index = 0; Index < OtherSampling2DCount; Index += Increment)
 	{
-		const FPoint2D& TestPoint = OtherSampling2D[Index];
+		const FVector2d& TestPoint = OtherSampling2D[Index];
 		CountLeftIntersection(TestPoint, EIso::IsoU);
 		CountLeftIntersection(TestPoint, EIso::IsoV);
 	}

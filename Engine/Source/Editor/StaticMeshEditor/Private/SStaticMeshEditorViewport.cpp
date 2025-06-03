@@ -1,6 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "SStaticMeshEditorViewport.h"
+
+#include "AdvancedPreviewSceneMenus.h"
 #include "SStaticMeshEditorViewportToolBar.h"
 #include "StaticMeshViewportLODCommands.h"
 #include "Widgets/SBoxPanel.h"
@@ -14,6 +16,7 @@
 #include "Slate/SceneViewport.h"
 #include "ComponentReregisterContext.h"
 #include "AnalyticsEventAttribute.h"
+#include "AssetViewerSettings.h"
 #include "Interfaces/IAnalyticsProvider.h"
 #include "EngineAnalytics.h"
 #include "Widgets/Docking/SDockTab.h"
@@ -21,10 +24,12 @@
 #include "SEditorViewportToolBarMenu.h"
 #include "Editor.h"
 #include "PreviewProfileController.h"
+#include "StaticMeshEditor.h"
 #include "StaticMeshEditorViewportToolbarSections.h"
 #include "ToolMenus.h"
 #include "ViewportToolbar/UnrealEdViewportToolbar.h"
 #include "Widgets/Text/SRichTextBlock.h"
+#include "StaticMeshResources.h"
 
 #define HITPROXY_SOCKET	1
 
@@ -75,6 +80,8 @@ void SStaticMeshEditorViewport::Construct(const FArguments& InArgs)
 	SetPreviewMesh(StaticMesh);
 
 	FCoreUObjectDelegates::OnObjectPropertyChanged.AddRaw(this, &SStaticMeshEditorViewport::OnObjectPropertyChanged);
+	
+	UE::AdvancedPreviewScene::BindDefaultOnSettingsChangedHandler(PreviewScene, EditorViewportClient);
 }
 
 void SStaticMeshEditorViewport::PopulateViewportOverlays(TSharedRef<SOverlay> Overlay)
@@ -218,7 +225,13 @@ void SStaticMeshEditorViewport::ToggleShowNaniteFallback()
 	if (PreviewMeshComponent)
 	{
 		FComponentReregisterContext ReregisterContext(PreviewMeshComponent);
-		PreviewMeshComponent->bDisplayNaniteFallbackMesh = !PreviewMeshComponent->bDisplayNaniteFallbackMesh;
+		const bool bToggleOn = !PreviewMeshComponent->bDisplayNaniteFallbackMesh;
+		PreviewMeshComponent->bDisplayNaniteFallbackMesh = bToggleOn;
+
+		if (bToggleOn && IsShowRayTracingFallbackChecked())
+		{
+			ToggleShowRayTracingFallback();
+		}
 	}
 }
 
@@ -238,8 +251,14 @@ void SStaticMeshEditorViewport::ToggleShowDistanceField()
 {
 	if (EditorViewportClient)
 	{
-		EditorViewportClient->EngineShowFlags.SetVisualizeMeshDistanceFields(!EditorViewportClient->EngineShowFlags.VisualizeMeshDistanceFields);
+		const bool bToggleOn = !EditorViewportClient->EngineShowFlags.VisualizeMeshDistanceFields;
+		EditorViewportClient->EngineShowFlags.SetVisualizeMeshDistanceFields(bToggleOn);
 		SceneViewport->Invalidate();
+
+		if (bToggleOn && IsShowRayTracingFallbackChecked())
+		{
+			ToggleShowRayTracingFallback();
+		}
 	}
 }
 
@@ -253,11 +272,64 @@ bool SStaticMeshEditorViewport::IsShowDistanceFieldVisible() const
 	return true;
 }
 
+void SStaticMeshEditorViewport::ToggleShowRayTracingFallback()
+{
+	if (EditorViewportClient)
+	{
+		if (EditorViewportClient->EngineShowFlags.RayTracingDebug)
+		{
+			EditorViewportClient->EngineShowFlags.SetRayTracingDebug(false);
+			EditorViewportClient->CurrentRayTracingDebugVisualizationMode = NAME_None;
+			SetFloorAndEnvironmentVisibility(true);
+		}
+		else
+		{
+			EditorViewportClient->EngineShowFlags.SetRayTracingDebug(true);
+			EditorViewportClient->CurrentRayTracingDebugVisualizationMode = "Barycentrics";
+			SetFloorAndEnvironmentVisibility(false);
+
+			if (IsShowNaniteFallbackChecked())
+			{
+				ToggleShowNaniteFallback();
+			}
+
+			if (IsShowDistanceFieldChecked())
+			{
+				ToggleShowDistanceField();
+			}
+		}
+		SceneViewport->Invalidate();
+	}
+}
+
+bool SStaticMeshEditorViewport::IsShowRayTracingFallbackChecked() const
+{
+	return EditorViewportClient ? EditorViewportClient->EngineShowFlags.RayTracingDebug : false;
+}
+
+bool SStaticMeshEditorViewport::IsShowRayTracingFallbackVisible() const
+{
+	return true;
+}
+
+void SStaticMeshEditorViewport::SetFloorAndEnvironmentVisibility(bool bVisible)
+{
+	if (IsInViewModeVertexColorChecked() || IsShowRayTracingFallbackChecked())
+	{
+		bVisible = false;
+	}
+
+	if (EditorViewportClient)
+	{
+		EditorViewportClient->SetFloorAndEnvironmentVisibility(bVisible);
+	}
+}
+
 FMargin SStaticMeshEditorViewport::GetOverlayMargin() const
 {
-	return UE::UnrealEd::ShowNewViewportToolbars() && UE::UnrealEd::ShowOldViewportToolbars()
-			 ? FMargin(6.0f, 72.0f, 6.0f, 6.0f)
-			 : FMargin(6.0f, 36.0f, 6.0f, 6.0f);
+	return UE::UnrealEd::ShowOldViewportToolbars()
+			 ? FMargin(6.0f, 36.0f, 6.0f, 6.0f)
+			 : FMargin(6.0f);
 }
 
 void SStaticMeshEditorViewport::UpdatePreviewSocketMeshes()
@@ -453,7 +525,7 @@ void SStaticMeshEditorViewport::SetViewModeVertexColorSubImplementation(bool bVa
 	EditorViewportClient->EngineShowFlags.SetLighting(!bValue);
 	EditorViewportClient->EngineShowFlags.SetIndirectLightingCache(!bValue);
 	EditorViewportClient->EngineShowFlags.SetPostProcessing(!bValue);
-	EditorViewportClient->SetFloorAndEnvironmentVisibility(!bValue);
+	SetFloorAndEnvironmentVisibility(!bValue);
 	PreviewMeshComponent->bDisplayVertexColors = bValue;
 }
 
@@ -500,41 +572,124 @@ bool SStaticMeshEditorViewport::IsInViewModePhysicalMaterialMasksChecked() const
 
 void SStaticMeshEditorViewport::ForceLODLevel(int32 InForcedLOD)
 {
-	PreviewMeshComponent->ForcedLodModel = InForcedLOD;
 	LODSelection = InForcedLOD;
+
+	FStaticMeshRayTracingProxy* RayTracingProxy = nullptr;
+	if (PreviewMeshComponent->GetStaticMesh() && PreviewMeshComponent->GetStaticMesh()->GetRenderData())
+	{
+		RayTracingProxy = PreviewMeshComponent->GetStaticMesh()->GetRenderData()->RayTracingProxy;
+	}
+
+	if (IsShowRayTracingFallbackChecked())
+	{
+		PreviewMeshComponent->ForcedLodModel = 0;
+
+		if (RayTracingProxy)
+		{
+			RayTracingProxy->PreviewLODLevel = LODSelection - 1;
+		}
+	}
+	else
+	{
+		PreviewMeshComponent->ForcedLodModel = LODSelection;
+
+		if (RayTracingProxy)
+		{
+			RayTracingProxy->PreviewLODLevel = INDEX_NONE;
+		}
+	}
+	
 	{FComponentReregisterContext ReregisterContext(PreviewMeshComponent);}
 	SceneViewport->Invalidate();
 }
 
-int32 SStaticMeshEditorViewport::GetLODSelection() const
+int32 SStaticMeshEditorViewport::GetCurrentLOD() const
 {
 	if (PreviewMeshComponent)
 	{
-		return PreviewMeshComponent->ForcedLodModel;
+		if (IsShowRayTracingFallbackChecked())
+		{
+			if (PreviewMeshComponent->GetStaticMesh()
+				&& PreviewMeshComponent->GetStaticMesh()->GetRenderData()
+				&& PreviewMeshComponent->GetStaticMesh()->GetRenderData()->RayTracingProxy)
+			{
+				return PreviewMeshComponent->GetStaticMesh()->GetRenderData()->RayTracingProxy->PreviewLODLevel;
+			}
+		}
+		else
+		{
+			return PreviewMeshComponent->ForcedLodModel - 1;
+		}
 	}
-	return 0;
+	return INDEX_NONE;
 }
 
-bool SStaticMeshEditorViewport::IsLODModelSelected(int32 InLODSelection) const
+bool SStaticMeshEditorViewport::IsLODSelected(int32 InLODSelection) const
 {
 	if (PreviewMeshComponent)
 	{
-		return (PreviewMeshComponent->ForcedLodModel == InLODSelection) ? true : false;
+		if (IsShowRayTracingFallbackChecked())
+		{
+			if (PreviewMeshComponent->GetStaticMesh()
+				&& PreviewMeshComponent->GetStaticMesh()->GetRenderData()
+				&& PreviewMeshComponent->GetStaticMesh()->GetRenderData()->RayTracingProxy)
+			{
+				return InLODSelection == PreviewMeshComponent->GetStaticMesh()->GetRenderData()->RayTracingProxy->PreviewLODLevel;
+			}
+		}
+		else
+		{
+			return PreviewMeshComponent->ForcedLodModel - 1 == InLODSelection;
+		}
 	}
 	return false;
 }
 
-void SStaticMeshEditorViewport::OnSetLODModel(int32 InLODSelection)
+void SStaticMeshEditorViewport::SetLODLevel(int32 InLODSelection)
 {
 	if (PreviewMeshComponent)
 	{
-		PreviewMeshComponent->bOverrideMinLOD = (InLODSelection != 0);
 		LODSelection = InLODSelection;
-		PreviewMeshComponent->SetForcedLodModel(LODSelection);
+
+		FStaticMeshRayTracingProxy* RayTracingProxy = nullptr;
+		if (PreviewMeshComponent->GetStaticMesh() && PreviewMeshComponent->GetStaticMesh()->GetRenderData())
+		{
+			RayTracingProxy = PreviewMeshComponent->GetStaticMesh()->GetRenderData()->RayTracingProxy;
+		}
+
+		if (IsShowRayTracingFallbackChecked())
+		{
+			PreviewMeshComponent->bOverrideMinLOD = false;
+			PreviewMeshComponent->SetForcedLodModel(0);
+
+			if (RayTracingProxy)
+			{
+				RayTracingProxy->PreviewLODLevel = LODSelection;
+				PreviewMeshComponent->MarkRenderStateDirty();
+			}
+		}
+		else
+		{
+			PreviewMeshComponent->bOverrideMinLOD = (LODSelection >= 0);
+			PreviewMeshComponent->SetForcedLodModel(LODSelection + 1);
+
+			if (RayTracingProxy)
+			{
+				RayTracingProxy->PreviewLODLevel = INDEX_NONE;
+				PreviewMeshComponent->MarkRenderStateDirty();
+			}
+		}
+
 		//PopulateUVChoices();
 		StaticMeshEditorPtr.Pin()->BroadcastOnSelectedLODChanged();
 		RefreshViewport();
 	}
+}
+
+void SStaticMeshEditorViewport::FillLODCommands(TArray<TSharedPtr<FUICommandInfo>>& Commands)
+{
+	Commands.Add(FStaticMeshViewportLODCommands::Get().LODAuto);
+	Commands.Add(FStaticMeshViewportLODCommands::Get().LOD0);
 }
 
 void SStaticMeshEditorViewport::OnLODModelChanged()
@@ -545,11 +700,21 @@ void SStaticMeshEditorViewport::OnLODModelChanged()
 	}
 }
 
-int32 SStaticMeshEditorViewport::GetLODModelCount() const
+int32 SStaticMeshEditorViewport::GetLODCount() const
 {
 	if (PreviewMeshComponent && PreviewMeshComponent->GetStaticMesh())
 	{
-		return PreviewMeshComponent->GetStaticMesh()->GetNumLODs();
+		if (IsShowRayTracingFallbackChecked())
+		{
+			if (StaticMesh->GetRenderData() && StaticMesh->GetRenderData()->RayTracingProxy)
+			{
+				return StaticMesh->GetRenderData()->RayTracingProxy->LODs.Num();
+			}
+		}
+		else
+		{
+			return StaticMesh->GetNumLODs();
+		}
 	}
 	return 0;
 }
@@ -601,6 +766,11 @@ TSharedPtr<SWidget> SStaticMeshEditorViewport::MakeViewportToolbar()
 	// clang-format on
 }
 
+TSharedPtr<IPreviewProfileController> SStaticMeshEditorViewport::CreatePreviewProfileController()
+{
+	return MakeShared<FPreviewProfileController>();
+}
+
 EVisibility SStaticMeshEditorViewport::OnGetViewportContentVisibility() const
 {
 	return IsVisible() ? EVisibility::Visible : EVisibility::Collapsed;
@@ -629,6 +799,13 @@ void SStaticMeshEditorViewport::BindCommands()
 		FIsActionButtonVisible::CreateSP(this, &SStaticMeshEditorViewport::IsShowDistanceFieldVisible));
 
 	CommandList->MapAction(
+		Commands.SetShowRayTracingFallback,
+		FExecuteAction::CreateSP(this, &SStaticMeshEditorViewport::ToggleShowRayTracingFallback),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateSP(this, &SStaticMeshEditorViewport::IsShowRayTracingFallbackChecked),
+		FIsActionButtonVisible::CreateSP(this, &SStaticMeshEditorViewport::IsShowRayTracingFallbackVisible));
+
+	CommandList->MapAction(
 		Commands.SetShowWireframe,
 		FExecuteAction::CreateSP( this, &SStaticMeshEditorViewport::SetViewModeWireframe ),
 		FCanExecuteAction(),
@@ -654,9 +831,9 @@ void SStaticMeshEditorViewport::BindCommands()
 
 	CommandList->MapAction(
 		Commands.SetShowGrid,
-		FExecuteAction::CreateSP( EditorViewportClientRef, &FStaticMeshEditorViewportClient::SetShowGrid ),
+		FExecuteAction::CreateRaw( PreviewScene.Get(), &FAdvancedPreviewScene::HandleToggleGrid ),
 		FCanExecuteAction(),
-		FIsActionChecked::CreateSP( EditorViewportClientRef, &FStaticMeshEditorViewportClient::IsSetShowGridChecked ) );
+		FIsActionChecked::CreateRaw( PreviewScene.Get(), &FAdvancedPreviewScene::IsGridEnabled ) );
 
 	CommandList->MapAction(
 		Commands.SetShowBounds,
@@ -728,16 +905,16 @@ void SStaticMeshEditorViewport::BindCommands()
 	//LOD Auto
 	CommandList->MapAction(
 		ViewportLODMenuCommands.LODAuto,
-		FExecuteAction::CreateSP(this, &SStaticMeshEditorViewport::OnSetLODModel, 0),
+		FExecuteAction::CreateSP(this, &SStaticMeshEditorViewport::SetLODLevel, -1),
 		FCanExecuteAction(),
-		FIsActionChecked::CreateSP(this, &SStaticMeshEditorViewport::IsLODModelSelected, 0));
+		FIsActionChecked::CreateSP(this, &SStaticMeshEditorViewport::IsLODSelected, -1));
 
 	// LOD 0
 	CommandList->MapAction(
 		ViewportLODMenuCommands.LOD0,
-		FExecuteAction::CreateSP(this, &SStaticMeshEditorViewport::OnSetLODModel, 1),
+		FExecuteAction::CreateSP(this, &SStaticMeshEditorViewport::SetLODLevel, 0),
 		FCanExecuteAction(),
-		FIsActionChecked::CreateSP(this, &SStaticMeshEditorViewport::IsLODModelSelected, 1));
+		FIsActionChecked::CreateSP(this, &SStaticMeshEditorViewport::IsLODSelected, 0));
 	// all other LODs will be added dynamically
 
 }
@@ -745,16 +922,32 @@ void SStaticMeshEditorViewport::BindCommands()
 void SStaticMeshEditorViewport::OnFocusViewportToSelection()
 {
 	// If we have selected sockets, focus on them
-	UStaticMeshSocket* SelectedSocket = StaticMeshEditorPtr.Pin()->GetSelectedSocket();
-	if (SelectedSocket && PreviewMeshComponent)
+	const TArray<UStaticMeshSocket*> SelectedSockets = StaticMeshEditorPtr.Pin()->GetSelectedSockets();
+
+	if (SelectedSockets.Num() && PreviewMeshComponent)
 	{
 		FTransform SocketTransform;
-		SelectedSocket->GetSocketTransform(SocketTransform, PreviewMeshComponent);
-
-		const FVector Extent(30.0f);
+		SelectedSockets[0]->GetSocketTransform(SocketTransform, PreviewMeshComponent);
 
 		const FVector Origin = SocketTransform.GetLocation();
-		const FBox Box(Origin - Extent, Origin + Extent);
+
+		FBox Box(Origin, Origin);
+
+		for (const UStaticMeshSocket* Socket : SelectedSockets)
+		{
+			Socket->GetSocketTransform(SocketTransform, PreviewMeshComponent);
+
+			Box.Max.X = FMath::Max(SocketTransform.GetLocation().X, Box.Max.X);
+			Box.Max.Y = FMath::Max(SocketTransform.GetLocation().Y, Box.Max.Y);
+			Box.Max.Z = FMath::Max(SocketTransform.GetLocation().Z, Box.Max.Z);
+
+			Box.Min.X = FMath::Min(SocketTransform.GetLocation().X, Box.Min.X);
+			Box.Min.Y = FMath::Min(SocketTransform.GetLocation().Y, Box.Min.Y);
+			Box.Min.Z = FMath::Min(SocketTransform.GetLocation().Z, Box.Min.Z);
+		}
+
+		Box.Max += FVector(30.f);
+		Box.Min -= FVector(30.f);
 
 		EditorViewportClient->FocusViewportOnBox(Box);
 		return;
@@ -792,64 +985,18 @@ TSharedPtr<SWidget> SStaticMeshEditorViewport::BuildViewportToolbar()
 
 		// Add the left-aligned part of the viewport toolbar.
 		{
-			FToolMenuSection& LeftSection = ViewportToolbarMenu->FindOrAddSection("Left");
-
-			// Add the "Transforms" sub menu.
-			{
-				FToolMenuEntry TransformsSubmenu = UE::UnrealEd::CreateViewportToolbarTransformsSection();
-				TransformsSubmenu.InsertPosition.Position = EToolMenuInsertType::First;
-				LeftSection.AddEntry(TransformsSubmenu);
-			}
-
-			// Add the "Selection" sub menu.
-			{
-				FToolMenuEntry SelectionSubmenu = UE::UnrealEd::CreateViewportToolbarSelectSection();
-				SelectionSubmenu.InsertPosition.Position = EToolMenuInsertType::First;
-				LeftSection.AddEntry(SelectionSubmenu);
-			}
-
-			// Add the "Snapping" sub menu.
-			{
-				FToolMenuEntry SnappingSubmenu = UE::UnrealEd::CreateViewportToolbarSnappingSubmenu();
-				SnappingSubmenu.InsertPosition.Position = EToolMenuInsertType::First;
-				LeftSection.AddEntry(SnappingSubmenu);
-			}
+			FToolMenuSection& LeftSection = ViewportToolbarMenu->AddSection("Left");
+			LeftSection.AddEntry(UE::UnrealEd::CreateTransformsSubmenu());
+			LeftSection.AddEntry(UE::UnrealEd::CreateSnappingSubmenu());
 		}
 
 		// Add the right-aligned part of the viewport toolbar.
 		{
-			// Add the submenus of this section as EToolMenuInsertType::Last to sort them after any
-			// default-positioned submenus external code might add.
-			FToolMenuSection& RightSection = ViewportToolbarMenu->FindOrAddSection("Right");
+			FToolMenuSection& RightSection = ViewportToolbarMenu->AddSection("Right");
 			RightSection.Alignment = EToolMenuSectionAlign::Last;
 
 			// Add the "Camera" submenu.
-			{
-				const FName GrandParentSubmenuName = "UnrealEd.ViewportToolbar.Camera";
-				const FName ParentSubmenuName = "StaticMeshEditor.ViewportToolbar.Camera";
-				const FName SubmenuName = "StaticMeshEditor.ViewportToolbar.CameraOptions";
-
-				// Create our grandparent menu.
-				if (!UToolMenus::Get()->IsMenuRegistered(GrandParentSubmenuName))
-				{
-					UToolMenus::Get()->RegisterMenu(GrandParentSubmenuName);
-				}
-
-				// Create our parent menu.
-				if (!UToolMenus::Get()->IsMenuRegistered(ParentSubmenuName))
-				{
-					UToolMenus::Get()->RegisterMenu(ParentSubmenuName, GrandParentSubmenuName);
-				}
-
-				// Create our menu.
-				UToolMenus::Get()->RegisterMenu(SubmenuName, ParentSubmenuName);
-
-				UE::UnrealEd::ExtendCameraSubmenu(SubmenuName);
-
-				FToolMenuEntry CameraSubmenu = UE::UnrealEd::CreateViewportToolbarCameraSubmenu();
-				CameraSubmenu.InsertPosition.Position = EToolMenuInsertType::First;
-				RightSection.AddEntry(CameraSubmenu);
-			}
+			RightSection.AddEntry(UE::UnrealEd::CreateCameraSubmenu(UE::UnrealEd::FViewportCameraMenuOptions().ShowAll()));
 
 			// Add the "View Modes" sub menu.
 			{
@@ -866,45 +1013,26 @@ TSharedPtr<SWidget> SStaticMeshEditorViewport::BuildViewportToolbar()
 					UToolMenus::Get()->RegisterMenu("StaticMeshEditor.ViewportToolbar.ViewModes", ParentSubmenuName);
 				}
 
-				FToolMenuEntry ViewModesSubmenu = UE::UnrealEd::CreateViewportToolbarViewModesSubmenu();
-				ViewModesSubmenu.InsertPosition.Position = EToolMenuInsertType::Last;
-				RightSection.AddEntry(ViewModesSubmenu);
+				RightSection.AddEntry(UE::UnrealEd::CreateViewModesSubmenu());
 			}
 
-			// Add the "Show" sub menu
-			{
-				FToolMenuEntry ShowSubmenu = UE::StaticMeshEditor::CreateShowSubmenu();
-				ShowSubmenu.InsertPosition.Position = EToolMenuInsertType::Last;
-				RightSection.AddEntry(ShowSubmenu);
-			}
+			RightSection.AddEntry(UE::StaticMeshEditor::CreateShowSubmenu());
+			RightSection.AddEntry(UE::StaticMeshEditor::CreateLODSubmenu());
+			RightSection.AddEntry(UE::UnrealEd::CreatePerformanceAndScalabilitySubmenu());
 
-			// Add the "LOD" sub menu
+			// Add Preview Scene Submenu
 			{
-				FToolMenuEntry LODSubmenu = UE::StaticMeshEditor::CreateLODSubmenu();
-				LODSubmenu.InsertPosition.Position = EToolMenuInsertType::Last;
-				RightSection.AddEntry(LODSubmenu);
-			}
-
-			// Add the "Performance and Scalability" sub menu.
-			{
-				FToolMenuEntry PerformanceAndScalabilitySubmenu = UE::UnrealEd::CreatePerformanceAndScalabilitySubmenu();
-				PerformanceAndScalabilitySubmenu.InsertPosition.Position = EToolMenuInsertType::Last;
-				RightSection.AddEntry(PerformanceAndScalabilitySubmenu);
-			}
-
-			// Add the "Preview Profile" sub menu.
-			{
-				PreviewProfileController = MakeShared<FPreviewProfileController>();
-				FToolMenuEntry PreviewProfileSubmenu =
-					UE::UnrealEd::CreateViewportToolbarAssetViewerProfileSubmenu(PreviewProfileController);
-				PreviewProfileSubmenu.InsertPosition.Position = EToolMenuInsertType::Last;
-				RightSection.AddEntry(PreviewProfileSubmenu);
+				const FName PreviewSceneMenuName = "StaticMeshEditor.ViewportToolbar.AssetViewerProfile";
+				RightSection.AddEntry(UE::UnrealEd::CreateAssetViewerProfileSubmenu());
+				UE::AdvancedPreviewScene::Menus::ExtendAdvancedPreviewSceneSettings(PreviewSceneMenuName);
+				UE::UnrealEd::ExtendPreviewSceneSettingsWithTabEntry(PreviewSceneMenuName);
 			}
 		}
 	}
 
 	FToolMenuContext ViewportToolbarContext;
 	{
+		ViewportToolbarContext.AppendCommandList(PreviewScene->GetCommandList());
 		ViewportToolbarContext.AppendCommandList(GetCommandList());
 
 		// Add the UnrealEd viewport toolbar context.
@@ -912,24 +1040,16 @@ TSharedPtr<SWidget> SStaticMeshEditorViewport::BuildViewportToolbar()
 			UUnrealEdViewportToolbarContext* const ContextObject =
 				UE::UnrealEd::CreateViewportToolbarDefaultContext(SharedThis(this));
 
+			ContextObject->bShowCoordinateSystemControls = false;
+
+			ContextObject->AssetEditorToolkit = StaticMeshEditorPtr;
+			ContextObject->PreviewSettingsTabId = FStaticMeshEditor::PreviewSceneSettingsTabId;
+
 			ViewportToolbarContext.AddObject(ContextObject);
 		}
 	}
 
-	// clang-format off
-	const TSharedRef<SWidget> NewViewportToolbar = SNew(SBox)
-	.Visibility_Lambda(
-		[this]() -> EVisibility
-		{
-			return  UE::UnrealEd::ShowNewViewportToolbars() ? EVisibility::Visible: EVisibility::Collapsed;
-		}
-	)
-	[
-		UToolMenus::Get()->GenerateWidget(ViewportToolbarName, ViewportToolbarContext)
-	];
-	// clang-format on
-
-	return NewViewportToolbar;
+	return UToolMenus::Get()->GenerateWidget(ViewportToolbarName, ViewportToolbarContext);
 }
 
 #undef LOCTEXT_NAMESPACE

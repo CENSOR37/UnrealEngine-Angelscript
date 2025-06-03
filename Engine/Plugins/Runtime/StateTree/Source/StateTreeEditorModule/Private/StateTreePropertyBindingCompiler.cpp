@@ -2,7 +2,6 @@
 #include "StateTreePropertyBindingCompiler.h"
 #include "IPropertyAccessEditor.h"
 #include "PropertyPathHelpers.h"
-#include "StateTreeCompiler.h"
 #include "StateTreeCompilerLog.h"
 #include "StateTreeEditorPropertyBindings.h"
 #include "Misc/EnumerateRange.h"
@@ -10,6 +9,7 @@
 #include "StateTreePropertyRef.h"
 #include "StateTreePropertyRefHelpers.h"
 #include "StateTreePropertyHelpers.h"
+#include "StateTreeDelegate.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(StateTreePropertyBindingCompiler)
 
@@ -35,7 +35,7 @@ bool FStateTreePropertyBindingCompiler::CompileBatch(const FStateTreeBindableStr
 	struct FSortedBinding
 	{
 		FStateTreePropertyPathBinding Binding;
-		TArray<FStateTreePropertyPathIndirection> TargetIndirections;
+		TArray<FPropertyBindingPathIndirection> TargetIndirections;
 	};
 	TArray<FSortedBinding> NewBindings;
 
@@ -55,8 +55,8 @@ bool FStateTreePropertyBindingCompiler::CompileBatch(const FStateTreeBindableStr
 		}
 
 		FString Error;
-		TArray<FStateTreePropertyPathIndirection> SourceIndirections;
-		TArray<FStateTreePropertyPathIndirection> TargetIndirections;
+		TArray<FPropertyBindingPathIndirection> SourceIndirections;
+		TArray<FPropertyBindingPathIndirection> TargetIndirections;
 		
 		if (!Binding.GetSourcePath().ResolveIndirections(SourceStruct->Struct, SourceIndirections, &Error))
 		{
@@ -70,10 +70,10 @@ bool FStateTreePropertyBindingCompiler::CompileBatch(const FStateTreeBindableStr
 			return false;
 		}
 
-		FStateTreePropertyCopy DummyCopy;
-		FStateTreePropertyPathIndirection LastSourceIndirection = !SourceIndirections.IsEmpty() ? SourceIndirections.Last() : FStateTreePropertyPathIndirection(SourceStruct->Struct);
-		FStateTreePropertyPathIndirection LastTargetIndirection = !TargetIndirections.IsEmpty() ? TargetIndirections.Last() : FStateTreePropertyPathIndirection(TargetStruct.Struct);
-		if (!PropertyBindings->ResolveCopyType(LastSourceIndirection, LastTargetIndirection, DummyCopy))
+		FPropertyBindingCopyInfo DummyCopy;
+		FPropertyBindingPathIndirection LastSourceIndirection = !SourceIndirections.IsEmpty() ? SourceIndirections.Last() : FPropertyBindingPathIndirection(SourceStruct->Struct);
+		FPropertyBindingPathIndirection LastTargetIndirection = !TargetIndirections.IsEmpty() ? TargetIndirections.Last() : FPropertyBindingPathIndirection(TargetStruct.Struct);
+		if (!PropertyBindings->FPropertyBindingBindingCollection::ResolveCopyType(LastSourceIndirection, LastTargetIndirection, DummyCopy, FStateTreeStructRef::StaticStruct()))
 		{
 			Log->Reportf(EMessageSeverity::Error, TargetStruct,
 			TEXT("Cannot copy properties between %s and %s, properties are incompatible."),
@@ -84,7 +84,7 @@ bool FStateTreePropertyBindingCompiler::CompileBatch(const FStateTreeBindableStr
 
 		FSortedBinding& NewBinding = NewBindings.AddDefaulted_GetRef();
 		NewBinding.Binding = FStateTreePropertyPathBinding(SourceStruct->DataHandle, Binding.GetSourcePath(), Binding.GetTargetPath());
-		NewBinding.TargetIndirections = TargetIndirections;
+		NewBinding.TargetIndirections = MoveTemp(TargetIndirections);
 	}
 
 	if (!NewBindings.IsEmpty())
@@ -121,16 +121,169 @@ bool FStateTreePropertyBindingCompiler::CompileBatch(const FStateTreeBindableStr
 		}
 		const int32 BindingsEnd = PropertyBindings->PropertyPathBindings.Num();
 
-		FStateTreePropertyCopyBatch& Batch = PropertyBindings->CopyBatches.AddDefaulted_GetRef();
-		Batch.TargetStruct = TargetStruct;
-		Batch.BindingsBegin = FStateTreeIndex16(BindingsBegin);
-		Batch.BindingsEnd = FStateTreeIndex16(BindingsEnd);
+		FPropertyBindingCopyInfoBatch& Batch = PropertyBindings->AddCopyBatch();
+		Batch.TargetStruct = TInstancedStruct<FStateTreeBindableStructDesc>::Make(TargetStruct);
+		Batch.BindingsBegin = FPropertyBindingIndex16(BindingsBegin);
+		Batch.BindingsEnd = FPropertyBindingIndex16(BindingsEnd);
 		Batch.PropertyFunctionsBegin = PropertyFuncsBegin;
 		Batch.PropertyFunctionsEnd = PropertyFuncsEnd;
-		OutBatchIndex = PropertyBindings->CopyBatches.Num() - 1;
+		OutBatchIndex = PropertyBindings->GetNumCopyBatches() - 1;
 	}
 
 	return true;
+}
+
+bool FStateTreePropertyBindingCompiler::CompileDelegateDispatchers(
+	const FStateTreeBindableStructDesc& SourceStruct,
+	TConstArrayView<FStateTreeEditorDelegateDispatcherCompiledBinding> PreviousCompiledDistpatchers,
+	TConstArrayView<FStateTreePropertyPathBinding> DelegateDispatcherBindings,
+	FStateTreeDataView InstanceDataView)
+{
+	check(Log);
+	check(PropertyBindings);
+
+	StoreSourceStructs();
+
+	bool bSuccess = true;
+	for (const FStateTreePropertyPathBinding& Binding : DelegateDispatcherBindings)
+	{
+		if (Binding.GetSourcePath().GetStructID() != SourceStruct.ID)
+		{
+			continue;
+		}
+
+		// Source must be in the source array
+		const FStateTreeBindableStructDesc* DispatcherStruct = GetSourceStructDescByID(Binding.GetSourcePath().GetStructID());
+		if (!DispatcherStruct)
+		{
+			Log->Reportf(EMessageSeverity::Error, SourceStruct, TEXT("Could not find a binding source."));
+			bSuccess = false;
+			continue;
+		}
+
+		auto FindBySourcePathPredicate = [&Binding](const FStateTreeEditorDelegateDispatcherCompiledBinding& Other)
+			{
+				return Other.DispatcherPath == Binding.GetSourcePath();
+			};
+
+		if (!CompiledDelegateDispatchers.ContainsByPredicate(FindBySourcePathPredicate))
+		{
+			FString Error;
+			TArray<FPropertyBindingPathIndirection> DispatcherIndirections;
+			if (!Binding.GetSourcePath().ResolveIndirectionsWithValue(InstanceDataView, DispatcherIndirections, &Error))
+			{
+				Log->Reportf(EMessageSeverity::Error, SourceStruct, TEXT("Resolving path in %s: %s"), *DispatcherStruct->ToString(), *Error);
+				bSuccess = false;
+				continue;
+			}
+
+			const FPropertyBindingPathIndirection& DispatcherLeafIndirection = DispatcherIndirections.Last();
+			const FStructProperty* LeafAsStructProperty = CastField<FStructProperty>(DispatcherLeafIndirection.GetProperty());
+			if (LeafAsStructProperty == nullptr || LeafAsStructProperty->Struct != FStateTreeDelegateDispatcher::StaticStruct())
+			{
+				Log->Reportf(EMessageSeverity::Error, SourceStruct, TEXT("The source is not a valid delegate dispatcher."));
+				bSuccess = false;
+				continue;
+			}
+
+			if (DispatcherLeafIndirection.GetContainerAddress() == nullptr)
+			{
+				Log->Reportf(EMessageSeverity::Error, SourceStruct, TEXT("The dispatcher can't be initialized."));
+				bSuccess = false;
+				continue;
+			}
+
+			FStateTreeDelegateDispatcher* Dispatcher = reinterpret_cast<FStateTreeDelegateDispatcher*>(DispatcherLeafIndirection.GetMutablePropertyAddress());
+			if (Dispatcher == nullptr)
+			{
+				Log->Reportf(EMessageSeverity::Error, SourceStruct, TEXT("The dispatcher can't be initialized."));
+				bSuccess = false;
+				continue;
+			}
+
+			if (const FStateTreeEditorDelegateDispatcherCompiledBinding* PreviousCompiled = PreviousCompiledDistpatchers.FindByPredicate(FindBySourcePathPredicate))
+			{
+				// Reuse previous ID
+				*Dispatcher = PreviousCompiled->ID;
+			}
+			else
+			{
+				Dispatcher->ID = FGuid::NewGuid();
+			}
+
+			const bool bFoundID = CompiledDelegateDispatchers.ContainsByPredicate([ID = Dispatcher->ID](const FStateTreeEditorDelegateDispatcherCompiledBinding& Other)
+				{
+					return Other.ID.ID == ID;
+				});
+			ensureMsgf(!bFoundID, TEXT("The ID is already used by another delegate dispatcher."));
+			CompiledDelegateDispatchers.Add({ Binding.GetSourcePath(), *Dispatcher });
+		}
+	}
+
+	return bSuccess;
+}
+	
+bool FStateTreePropertyBindingCompiler::CompileDelegateListeners(
+	const FStateTreeBindableStructDesc& TargetStruct,
+	TConstArrayView<FStateTreePropertyPathBinding> DelegateSourceBindings,
+	FStateTreeDataView InstanceDataView)
+{
+	check(Log);
+	check(PropertyBindings);
+
+	StoreSourceStructs();
+
+	bool bSuccess = true;
+
+	for (const FStateTreePropertyPathBinding& Binding : DelegateSourceBindings)
+	{
+		if (Binding.GetTargetPath().GetStructID() != TargetStruct.ID)
+		{
+			continue;
+		}
+
+		// Source must be in the source array
+		const FStateTreeBindableStructDesc* DispatcherStruct = GetSourceStructDescByID(Binding.GetSourcePath().GetStructID());
+		if (!DispatcherStruct)
+		{
+			Log->Reportf(EMessageSeverity::Error, TargetStruct, TEXT("Could not find a binding source."));
+			bSuccess = false;
+			continue;
+		}
+
+		FString Error;
+		TArray<FPropertyBindingPathIndirection> ListenerIndirections;
+		if (!Binding.GetTargetPath().ResolveIndirectionsWithValue(InstanceDataView, ListenerIndirections, &Error))
+		{
+			Log->Reportf(EMessageSeverity::Error, TargetStruct, TEXT("Resolving path in %s: %s"), *TargetStruct.ToString(), *Error);
+			bSuccess = false;
+			continue;
+		}
+
+		const FStateTreeDelegateDispatcher Dispatcher = GetDispatcherFromPath(Binding.GetSourcePath());
+		if (!Dispatcher.IsValid())
+		{
+			Log->Reportf(EMessageSeverity::Error, TargetStruct, TEXT("Delegate Listener %s is bound to unknown dispatcher %s"), *TargetStruct.ToString(), *DispatcherStruct->ToString());
+			bSuccess = false;
+			continue;
+		}
+
+		FPropertyBindingPathIndirection& ListenerLeafIndirection = ListenerIndirections.Last();
+		const FStructProperty* LeafAsStructProperty = CastField<FStructProperty>(ListenerLeafIndirection.GetProperty());
+		check(LeafAsStructProperty && LeafAsStructProperty->Struct == FStateTreeDelegateListener::StaticStruct());
+		if (LeafAsStructProperty == nullptr || LeafAsStructProperty->Struct != FStateTreeDelegateListener::StaticStruct())
+		{
+			Log->Reportf(EMessageSeverity::Error, TargetStruct, TEXT("The target is not a valid delegate listener."));
+			bSuccess = false;
+			continue;
+		}
+
+		FStateTreeDelegateListener* Listener = reinterpret_cast<FStateTreeDelegateListener*>(ListenerLeafIndirection.GetMutablePropertyAddress());
+		Listener->Dispatcher = Dispatcher;
+		Listener->ID = ++ListenersNum;
+	}
+
+	return bSuccess;
 }
 
 bool FStateTreePropertyBindingCompiler::CompileReferences(const FStateTreeBindableStructDesc& TargetStruct, TConstArrayView<FStateTreePropertyPathBinding> PropertyReferenceBindings, FStateTreeDataView InstanceDataView, const TMap<FGuid, const FStateTreeDataView>& IDToStructValue)
@@ -142,7 +295,7 @@ bool FStateTreePropertyBindingCompiler::CompileReferences(const FStateTreeBindab
 			continue;
 		}
 
-		// Source must be in the source array/
+		// Source must be in the source array
 		const FStateTreeBindableStructDesc* SourceStruct = GetSourceStructDescByID(Binding.GetSourcePath().GetStructID());
 		if (!SourceStruct)
 		{
@@ -160,7 +313,7 @@ bool FStateTreePropertyBindingCompiler::CompileReferences(const FStateTreeBindab
 		}
 
 		FString Error;
-		TArray<FStateTreePropertyPathIndirection> SourceIndirections;
+		TArray<FPropertyBindingPathIndirection> SourceIndirections;
 		if (!Binding.GetSourcePath().ResolveIndirectionsWithValue(*SourceDataView, SourceIndirections, &Error))
 		{
 			Log->Reportf(EMessageSeverity::Error, TargetStruct, TEXT("Resolving path in %s: %s"), *SourceStruct->ToString(), *Error);
@@ -176,18 +329,18 @@ bool FStateTreePropertyBindingCompiler::CompileReferences(const FStateTreeBindab
 			return false;
 		}
 
-		TArray<FStateTreePropertyPathIndirection> TargetIndirections;
+		TArray<FPropertyBindingPathIndirection> TargetIndirections;
 		if (!Binding.GetTargetPath().ResolveIndirectionsWithValue(InstanceDataView, TargetIndirections, &Error))
 		{
 			Log->Reportf(EMessageSeverity::Error, TargetStruct, TEXT("Resolving path in %s: %s"), *TargetStruct.ToString(), *Error);
 			return false;
 		}
 
-		FStateTreePropertyPathIndirection& TargetLeafIndirection = TargetIndirections.Last();
-		FStateTreePropertyRef* PropertyRef = reinterpret_cast<FStateTreePropertyRef*>(const_cast<uint8*>(TargetLeafIndirection.GetPropertyAddress()));
+		FPropertyBindingPathIndirection& TargetLeafIndirection = TargetIndirections.Last();
+		FStateTreePropertyRef* PropertyRef = static_cast<FStateTreePropertyRef*>(const_cast<void*>(TargetLeafIndirection.GetPropertyAddress()));
 		check(PropertyRef);
 
-		FStateTreePropertyPathIndirection& SourceLeafIndirection = SourceIndirections.Last();
+		FPropertyBindingPathIndirection& SourceLeafIndirection = SourceIndirections.Last();
 		if (!UE::StateTree::PropertyRefHelpers::IsPropertyRefCompatibleWithProperty(*TargetLeafIndirection.GetProperty(), *SourceLeafIndirection.GetProperty(), PropertyRef, SourceLeafIndirection.GetPropertyAddress()))
 		{
 			Log->Reportf(EMessageSeverity::Error, TargetStruct,
@@ -215,8 +368,9 @@ bool FStateTreePropertyBindingCompiler::CompileReferences(const FStateTreeBindab
 		if (!ReferenceIndex.IsValid())
 		{
 			// If referencing another non global or subtree parameter PropertyRef, reuse it's index.
-			if (UE::StateTree::PropertyRefHelpers::IsPropertyRef(*SourceIndirections.Last().GetProperty()) 
-				&& SourceStruct->DataHandle.GetSource() != EStateTreeDataSourceType::GlobalParameterData 
+			if (UE::StateTree::PropertyRefHelpers::IsPropertyRef(*SourceIndirections.Last().GetProperty())
+				&& SourceStruct->DataHandle.GetSource() != EStateTreeDataSourceType::GlobalParameterData
+				&& SourceStruct->DataHandle.GetSource() != EStateTreeDataSourceType::ExternalGlobalParameterData
 				&& SourceStruct->DataHandle.GetSource() != EStateTreeDataSourceType::SubtreeParameterData)
 			{
 				const FCompiledReference* ReferencedReference = CompiledReferences.FindByPredicate([&Binding](const FCompiledReference& CompiledReference)
@@ -261,6 +415,9 @@ bool FStateTreePropertyBindingCompiler::CompileReferences(const FStateTreeBindab
 void FStateTreePropertyBindingCompiler::Finalize()
 {
 	StoreSourceStructs();
+
+	CompiledDelegateDispatchers.Reset();
+	CompiledReferences.Reset();
 }
 
 int32 FStateTreePropertyBindingCompiler::AddSourceStruct(const FStateTreeBindableStructDesc& SourceStruct)
@@ -278,212 +435,25 @@ int32 FStateTreePropertyBindingCompiler::AddSourceStruct(const FStateTreeBindabl
 	return SourceStructs.Num() - 1;
 }
 
-int32 FStateTreePropertyBindingCompiler::GetSourceStructIndexByID(const FGuid& ID) const
+FStateTreeDelegateDispatcher FStateTreePropertyBindingCompiler::GetDispatcherFromPath(const FPropertyBindingPath& PathToDispatcher) const
 {
-	return SourceStructs.IndexOfByPredicate([ID](const FStateTreeBindableStructDesc& Structs) { return (Structs.ID == ID); });
+	const FStateTreeEditorDelegateDispatcherCompiledBinding* FoundDispatcher = CompiledDelegateDispatchers.FindByPredicate(
+		[&PathToDispatcher](const FStateTreeEditorDelegateDispatcherCompiledBinding& Dispatcher)
+		{
+			return PathToDispatcher == Dispatcher.DispatcherPath;
+		});
+	if (FoundDispatcher)
+	{
+		return FoundDispatcher->ID;
+	}
+
+	return FStateTreeDelegateDispatcher();
 }
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-bool FStateTreePropertyBindingCompiler::ResolvePropertyPath(const FStateTreeBindableStructDesc& InStructDesc, const FStateTreeEditorPropertyPath& InPath,
-															TArray<FStateTreePropertySegment>& OutSegments, const FProperty*& OutLeafProperty, int32& OutLeafArrayIndex,
-															FStateTreeCompilerLog* InLog, const FStateTreeBindableStructDesc* InLogContextStruct)
+TArray<FStateTreeEditorDelegateDispatcherCompiledBinding> FStateTreePropertyBindingCompiler::GetCompiledDelegateDispatchers() const
 {
-	if (!InPath.IsValid())
-	{
-		if (InLog != nullptr && InLogContextStruct != nullptr)
-		{
-			InLog->Reportf(EMessageSeverity::Error, *InLogContextStruct,
-					TEXT("Invalid path '%s:%s'."),
-					*InStructDesc.Name.ToString(), *InPath.ToString());
-		}
-		return false;
-	}
-
-	// If the path is empty, we're pointing directly at the source struct.
-	if (InPath.Path.Num() == 0)
-	{
-		OutLeafProperty = nullptr;
-		OutLeafArrayIndex = INDEX_NONE;
-		return true;
-	}
-
-	const UStruct* CurrentStruct = InStructDesc.Struct;
-	const FProperty* LeafProperty = nullptr;
-	int32 LeafArrayIndex = INDEX_NONE;
-	bool bResult = true;
-
-	for (int32 SegmentIndex = 0; SegmentIndex < InPath.Path.Num(); SegmentIndex++)
-	{
-		const FString& SegmentString = InPath.Path[SegmentIndex];
-		const TCHAR* PropertyNamePtr = nullptr;
-		int32 PropertyNameLength = 0;
-		int32 ArrayIndex = INDEX_NONE;
-		PropertyPathHelpers::FindFieldNameAndArrayIndex(SegmentString.Len(), *SegmentString, PropertyNameLength, &PropertyNamePtr, ArrayIndex);
-		ensure(PropertyNamePtr != nullptr);
-		FString PropertyNameString(PropertyNameLength, PropertyNamePtr);
-		const FName PropertyName = FName(*PropertyNameString, FNAME_Find);
-
-		const bool bFinalSegment = SegmentIndex == (InPath.Path.Num() - 1);
-
-		if (CurrentStruct == nullptr)
-		{
-			if (InLog != nullptr && InLogContextStruct != nullptr)
-			{
-				InLog->Reportf(EMessageSeverity::Error, *InLogContextStruct,
-						TEXT("Malformed path '%s:%s'."),
-						*InStructDesc.Name.ToString(), *InPath.ToString(SegmentIndex, TEXT("<"), TEXT(">")));
-			}
-			bResult = false;
-			break;
-		}
-
-		const FProperty* Property = CurrentStruct->FindPropertyByName(PropertyName);
-		if (Property == nullptr)
-		{
-			// TODO: use core redirects to fix up the name.
-			if (InLog != nullptr && InLogContextStruct != nullptr)
-			{
-				InLog->Reportf(EMessageSeverity::Error, *InLogContextStruct,
-						TEXT("Malformed path '%s:%s', could not find property '%s%s.%s'."),
-						*InStructDesc.Name.ToString(), *InPath.ToString(SegmentIndex, TEXT("<"), TEXT(">")),
-						CurrentStruct->GetPrefixCPP(), *CurrentStruct->GetName(), *PropertyName.ToString());
-			}
-			bResult = false;
-			break;
-		}
-
-		if (const auto Validation = UE::StateTree::Compiler::IsValidIndex16(ArrayIndex); Validation.DidFail())
-		{
-			if (InLog != nullptr)
-			{
-				Validation.Log(*InLog, TEXT("ArrayIndex"), InStructDesc);
-			}
-			return false;
-		}
-
-		FStateTreePropertySegment& Segment = OutSegments.AddDefaulted_GetRef();
-		Segment.Name = PropertyName;
-		Segment.ArrayIndex = FStateTreeIndex16(ArrayIndex);
-
-		// Check to see if it is an array access first
-		const FArrayProperty* ArrayProperty = CastField<FArrayProperty>(Property);
-		if (ArrayProperty != nullptr && ArrayIndex != INDEX_NONE)
-		{
-			// It is an array, now check to see if this is an array of structures
-			if (const FStructProperty* ArrayOfStructsProperty = CastField<FStructProperty>(ArrayProperty->Inner))
-			{
-				Segment.Type = EStateTreePropertyAccessType::IndexArray;
-				CurrentStruct = ArrayOfStructsProperty->Struct;
-			}
-			// if it's not an array of structs, maybe it's an array of objects
-			else if (const FObjectPropertyBase* ArrayOfObjectsProperty = CastField<FObjectPropertyBase>(ArrayProperty->Inner))
-			{
-				Segment.Type = EStateTreePropertyAccessType::IndexArray;
-				CurrentStruct = ArrayOfObjectsProperty->PropertyClass;
-
-				if (!bFinalSegment)
-				{
-					// Object arrays need an object dereference adding if non-leaf
-					FStateTreePropertySegment& ExtraSegment = OutSegments.AddDefaulted_GetRef();
-					ExtraSegment.ArrayIndex = FStateTreeIndex16(0);
-					ExtraSegment.Type = EStateTreePropertyAccessType::Object;
-					const FProperty* InnerProperty = ArrayProperty->Inner;
-					if (const FObjectProperty* ObjectProperty = CastField<FObjectProperty>(InnerProperty))
-					{
-						ExtraSegment.Type = EStateTreePropertyAccessType::Object;
-					}
-					else if (const FWeakObjectProperty* WeakObjectProperty = CastField<FWeakObjectProperty>(InnerProperty))
-					{
-						ExtraSegment.Type = EStateTreePropertyAccessType::WeakObject;
-					}
-					else if (const FSoftObjectProperty* SoftObjectProperty = CastField<FSoftObjectProperty>(InnerProperty))
-					{
-						ExtraSegment.Type = EStateTreePropertyAccessType::SoftObject;
-					}
-				}
-			}
-			else
-			{
-				Segment.Type = EStateTreePropertyAccessType::IndexArray;
-				Segment.ArrayIndex = FStateTreeIndex16(ArrayIndex);
-				CurrentStruct = nullptr;
-			}
-		}
-		// Leaf segments all get treated the same, plain, array, struct or object. Copy type is figured out separately.
-		else if (bFinalSegment)
-		{
-			Segment.Type = EStateTreePropertyAccessType::Offset;
-			CurrentStruct = nullptr;
-		}
-		// Check to see if this is a simple structure (eg. not an array of structures)
-		else if (const FStructProperty* StructProperty = CastField<FStructProperty>(Property))
-		{
-			Segment.Type = EStateTreePropertyAccessType::Offset;
-			CurrentStruct = StructProperty->Struct;
-		}
-		// Check to see if this is a simple object (eg. not an array of objects)
-		else if (const FObjectProperty* ObjectProperty = CastField<FObjectProperty>(Property))
-		{
-			Segment.Type = EStateTreePropertyAccessType::Object;
-			CurrentStruct = ObjectProperty->PropertyClass;
-		}
-		// Check to see if this is a simple weak object property (eg. not an array of weak objects).
-		else if (const FWeakObjectProperty* WeakObjectProperty = CastField<FWeakObjectProperty>(Property))
-		{
-			Segment.Type = EStateTreePropertyAccessType::WeakObject;
-			CurrentStruct = WeakObjectProperty->PropertyClass;
-		}
-		// Check to see if this is a simple soft object property (eg. not an array of soft objects).
-		else if (const FSoftObjectProperty* SoftObjectProperty = CastField<FSoftObjectProperty>(Property))
-		{
-			Segment.Type = EStateTreePropertyAccessType::SoftObject;
-			CurrentStruct = SoftObjectProperty->PropertyClass;
-		}
-		else
-		{
-			if (InLog != nullptr && InLogContextStruct != nullptr)
-			{
-				InLog->Reportf(EMessageSeverity::Error, *InLogContextStruct,
-						TEXT("Unsupported segment %s in path '%s:%s'."),
-						*InStructDesc.Name.ToString(), *InPath.ToString(SegmentIndex, TEXT("<"), TEXT(">")),
-						*Property->GetCPPType(), *InStructDesc.Name.ToString(), *InPath.ToString(SegmentIndex, TEXT("<"), TEXT(">")));
-			}
-			bResult = false;
-			break;
-		}
-
-		if (bFinalSegment)
-		{
-			LeafProperty = Property;
-			LeafArrayIndex = ArrayIndex;
-		}
-	}
-
-	if (!bResult)
-	{
-		return false;
-	}
-
-	OutLeafProperty = LeafProperty;
-	OutLeafArrayIndex = LeafArrayIndex;
-
-	return true;
+	return CompiledDelegateDispatchers;
 }
-
-EPropertyAccessCompatibility FStateTreePropertyBindingCompiler::GetPropertyCompatibility(const FProperty* FromProperty, const FProperty* ToProperty)
-{
-	const EStateTreePropertyAccessCompatibility Result = FStateTreePropertyBindings::GetPropertyCompatibility(FromProperty, ToProperty);
-	if (Result == EStateTreePropertyAccessCompatibility::Compatible)
-	{
-		return EPropertyAccessCompatibility::Compatible;
-	}
-	if (Result == EStateTreePropertyAccessCompatibility::Promotable)
-	{
-		return EPropertyAccessCompatibility::Promotable;
-	}
-	return EPropertyAccessCompatibility::Incompatible;
-}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 void FStateTreePropertyBindingCompiler::StoreSourceStructs()
 {

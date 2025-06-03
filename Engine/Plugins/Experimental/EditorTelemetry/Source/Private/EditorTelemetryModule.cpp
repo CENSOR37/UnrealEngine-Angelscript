@@ -9,20 +9,16 @@ IMPLEMENT_MODULE(FEditorTelemetryModule, EditorTelemetry);
 
 void FEditorTelemetryModule::StartupModule()
 {
-	FStudioTelemetry::Get().GetOnStartSession().AddLambda([this]()
-		{
-			FEditorTelemetry::Get().StartSession();
-		}
-	);
-	
-	FStudioTelemetry::Get().GetOnEndSession().AddLambda([this]()
-		{
-			FEditorTelemetry::Get().EndSession();
-		}
-	);
+#if !UE_BUILD_SHIPPING
+	FStudioTelemetry::Get().StartSession();
+	FEditorTelemetry::Get().StartSession();
+#endif
 }
 
 void FEditorTelemetryModule::ShutdownModule()
 {
+#if !UE_BUILD_SHIPPING
 	FEditorTelemetry::Get().EndSession();
+	FStudioTelemetry::Get().EndSession();
+#endif
 }

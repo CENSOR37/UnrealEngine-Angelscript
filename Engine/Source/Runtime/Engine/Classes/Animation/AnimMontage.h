@@ -20,6 +20,7 @@
 
 class UAnimInstance;
 class UAnimMontage;
+class UAnimNotifyState;
 class UAnimSequence;
 class UBlendProfile;
 class USkeletalMeshComponent;
@@ -196,6 +197,13 @@ DECLARE_DELEGATE_TwoParams( FOnMontageBlendingOutStarted, class UAnimMontage*, b
 DECLARE_DELEGATE_OneParam(FOnMontageBlendedInEnded, class UAnimMontage*)
 
 /**
+ * Delegate for when Montage changes section.
+ *
+ * bLooped = true if a requested to change to the current section.
+ */
+DECLARE_DELEGATE_ThreeParams( FOnMontageSectionChanged, class UAnimMontage*, FName /*SectionName*/ , bool /*bInterrupted*/)
+
+/**
 	Helper struct to sub step through Montages when advancing time.
 	These require stopping at sections and branching points to potential jumps and loops.
 	And also stepping through TimeStretchMarkers to adjust play rate based on TimeStretchCurve.
@@ -337,7 +345,8 @@ struct FAnimMontageInstance
 	FOnMontageEnded OnMontageEnded;
 	FOnMontageBlendingOutStarted OnMontageBlendingOutStarted;
 	FOnMontageBlendedInEnded OnMontageBlendedInEnded;
-
+	FOnMontageSectionChanged OnMontageSectionChanged;
+	
 	UPROPERTY()
 	bool bPlaying;
 
@@ -729,10 +738,6 @@ class UAnimMontage : public UAnimCompositeBase
 public:
 	//~ Begin UObject Interface
 	virtual void PostLoad() override;
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS // Suppress compiler warning on override of deprecated function
-	UE_DEPRECATED(5.0, "Use version that takes FObjectPreSaveContext instead.")
-	virtual void PreSave(const class ITargetPlatform* TargetPlatform) override;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
 
 	virtual FFrameRate GetSamplingFrameRate() const override;
@@ -787,7 +792,7 @@ public:
 
 	/** Get FCompositeSection with InSectionName */
 	ENGINE_API FCompositeSection& GetAnimCompositeSection(int32 SectionIndex);
-	const FCompositeSection& GetAnimCompositeSection(int32 SectionIndex) const;
+	ENGINE_API const FCompositeSection& GetAnimCompositeSection(int32 SectionIndex) const;
 
 	// @todo document
 	ENGINE_API void GetSectionStartAndEndTime(int32 SectionIndex, float& OutStartTime, float& OutEndTime) const;
@@ -857,7 +862,10 @@ public:
 	 * It will break down the range into steps if needed to handle looping animations, or different animations.
 	 * These steps will be processed sequentially, and output the RootMotion transform in component space.
 	 */
-	ENGINE_API FTransform ExtractRootMotionFromTrackRange(float StartTrackPosition, float EndTrackPosition) const;
+	ENGINE_API FTransform ExtractRootMotionFromTrackRange(float StartTrackPosition, float EndTrackPosition, const FAnimExtractContext& Context) const;
+
+	UE_DEPRECATED(5.6, "Use ExtractRootMotionFromTrackRange with FAnimExtractContext")
+	FTransform ExtractRootMotionFromTrackRange(float StartTrackPosition, float EndTrackPosition) const { const FAnimExtractContext Context; return ExtractRootMotionFromTrackRange(StartTrackPosition, EndTrackPosition, Context); }
 
 	/** Get the Montage's Group Name. This is the group from the first slot.  */
 	UFUNCTION(BlueprintPure, Category = "Montage")
@@ -911,7 +919,7 @@ public:
 
 	/** Registers a delegate to be called after notification has changed*/
 	ENGINE_API void RegisterOnMontageChanged(const FOnMontageChanged& Delegate);
-	ENGINE_API void UnregisterOnMontageChanged(void* Unregister);
+	ENGINE_API void UnregisterOnMontageChanged(FDelegateUserObject Unregister);
 #endif	//WITH_EDITOR
 
 private:
@@ -961,6 +969,9 @@ public:
 	/** Utility function to create dynamic montage from AnimSequence with blend in settings */
 	UFUNCTION(BlueprintCallable, Category = "Animation")
 	static ENGINE_API UAnimMontage* CreateSlotAnimationAsDynamicMontage_WithBlendSettings(UAnimSequenceBase* Asset, FName SlotNodeName, const FMontageBlendSettings& BlendInSettings, const FMontageBlendSettings& BlendOutSettings, float InPlayRate = 1.f, int32 LoopCount = 1, float InBlendOutTriggerTime = -1.f);
+
+	/** Utility function to create dynamic montage from AnimSequence */
+	ENGINE_API static UAnimMontage* CreateSlotAnimationAsDynamicMontage_WithFractionalLoops(UAnimSequenceBase* Asset, FName SlotNodeName, float BlendInTime = 0.25f, float BlendOutTime = 0.25f, float LoopCount = 1.0f, float BlendOutTriggerTime = -1.f);
 
 	//~Begin Time Stretch Curve
 public:

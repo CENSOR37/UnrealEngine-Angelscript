@@ -5,8 +5,10 @@
 
 #include "Containers/UnrealString.h"
 #include "Containers/Queue.h"
+#include "Containers/SortedMap.h"
 #include "Misc/Guid.h"
 #include "Templates/SharedPointer.h"
+#include "Templates/Greater.h"
 #include "IAnalyticsProviderET.h"
 
 #include "IElectraPlayerInterface.h"
@@ -58,11 +60,6 @@ public:
 	void OnSubtitleDecoded(ISubtitleDecoderOutputPtr DecoderOutput);
 	void OnSubtitleFlush();
 
-	void OnVideoRenderingStarted();
-	void OnVideoRenderingStopped();
-	void OnAudioRenderingStarted();
-	void OnAudioRenderingStopped();
-
 	void SendAnalyticMetrics(const TSharedPtr<IAnalyticsProviderET>& AnalyticsProvider, const FGuid& InPlayerGuid);
 	void SendAnalyticMetricsPerMinute(const TSharedPtr<IAnalyticsProviderET>& AnalyticsProvider);
 	void SendPendingAnalyticMetrics(const TSharedPtr<IAnalyticsProviderET>& AnalyticsProvider);
@@ -74,12 +71,12 @@ public:
 	bool CanPresentVideoFrames(uint64 NumFrames);
 	bool CanPresentAudioFrames(uint64 NumFrames);
 
-	FString GetUrl() const
+	FString GetUrl() const override
 	{
 		return MediaUrl;
 	}
 
-	void SetGuid(const FGuid& Guid)
+	void SetGuid(const FGuid& Guid) override
 	{
 		PlayerGuid = Guid;
 	}
@@ -116,11 +113,8 @@ public:
 	float GetRate() const override;
 	bool SetRate(float Rate) override;
 
-	bool Seek(const FTimespan& Time) override;
 	bool Seek(const FTimespan& Time, const FSeekParam& Param) override;
 	void SetFrameAccurateSeekMode(bool bEnableFrameAccuracy) override;
-
-	void ModifyOptions(const FParamDict& InOptionsToSetOrChange, const FParamDict& InOptionsToClear) override;
 
 	bool GetAudioTrackFormat(int32 TrackIndex, int32 FormatIndex, FAudioTrackFormat& OutFormat) const override;
 	bool GetVideoTrackFormat(int32 TrackIndex, int32 FormatIndex, FVideoTrackFormat& OutFormat) const override;
@@ -137,10 +131,9 @@ public:
 	int32 GetNumVideoStreams(int32 TrackIndex) const override;
 	bool GetVideoStreamFormat(FVideoStreamFormat& OutFormat, int32 InTrackIndex, int32 InStreamIndex) const override;
 	bool GetActiveVideoStreamFormat(FVideoStreamFormat& OutFormat) const override;
-	virtual Electra::FVariantValue GetMediaInfo(FName InInfoName) const override;
+	Electra::FVariantValue GetMediaInfo(FName InInfoName) const override;
 	TSharedPtr<TMap<FString, TArray<TSharedPtr<Electra::IMediaStreamMetadata::IItem, ESPMode::ThreadSafe>>>, ESPMode::ThreadSafe> GetMediaMetadata() const override;
 
-	void NotifyOfOptionChange() override;
 	bool GetStreamBufferInformation(FStreamBufferInfo& OutBufferInformation, EPlayerTrackType InTrackType) const override;
 
 	void SuspendOrResumeDecoders(bool bSuspend, const Electra::FParamDict& InOptions) override;
@@ -173,7 +166,7 @@ private:
 		virtual void OnMediaPlayerSubtitleReceived(ISubtitleDecoderOutputPtr Subtitle) override
 		{ SubtitleReceivedDelegate.ExecuteIfBound(Subtitle); }
 		virtual void OnMediaPlayerFlushSubtitles() override
-		{ SubtitleFlushDelegate.ExecuteIfBound(); }		 
+		{ SubtitleFlushDelegate.ExecuteIfBound(); }
 		FOnMediaPlayerSubtitleReceivedDelegate SubtitleReceivedDelegate;
 		FOnMediaPlayerSubtitleFlushDelegate SubtitleFlushDelegate;
 	};
@@ -185,7 +178,7 @@ private:
 		enum class EType
 		{
 			OpenSource,
-			ReceivedMasterPlaylist,
+			ReceivedMainPlaylist,
 			ReceivedPlaylists,
 			TracksChanged,
 			PlaylistDownload,
@@ -224,9 +217,9 @@ private:
 		FPlayerMetricEvent_OpenSource(const FString& InURL) : FPlayerMetricEventBase(EType::OpenSource), URL(InURL) {}
 		FString URL;
 	};
-	struct FPlayerMetricEvent_ReceivedMasterPlaylist : public FPlayerMetricEventBase
+	struct FPlayerMetricEvent_ReceivedMainPlaylist : public FPlayerMetricEventBase
 	{
-		FPlayerMetricEvent_ReceivedMasterPlaylist(const FString& InEffectiveURL) : FPlayerMetricEventBase(EType::ReceivedMasterPlaylist), EffectiveURL(InEffectiveURL) {}
+		FPlayerMetricEvent_ReceivedMainPlaylist(const FString& InEffectiveURL) : FPlayerMetricEventBase(EType::ReceivedMainPlaylist), EffectiveURL(InEffectiveURL) {}
 		FString EffectiveURL;
 	};
 	struct FPlayerMetricEvent_PlaylistDownload : public FPlayerMetricEventBase
@@ -322,7 +315,6 @@ private:
 	bool PresentAudioFrame(const IAudioDecoderOutputPtr& DecoderOutput);
 	bool PresentSubtitle(const ISubtitleDecoderOutputPtr& DecoderOutput);
 
-	void PlatformNotifyOfOptionChange();
 	void PlatformSuspendOrResumeDecoders(bool bSuspend, const Electra::FParamDict& InOptions);
 
 	void OnMediaPlayerEventReceived(TSharedPtrTS<IAdaptiveStreamingPlayerAEMSEvent> InEvent, IAdaptiveStreamingPlayerAEMSReceiver::EDispatchMode InDispatchMode);
@@ -330,8 +322,8 @@ private:
 	// Methods from IAdaptiveStreamingPlayerMetrics
 	virtual void ReportOpenSource(const FString& URL) override
 	{ DeferredPlayerEvents.Enqueue(MakeSharedTS<FPlayerMetricEvent_OpenSource>(URL)); }
-	virtual void ReportReceivedMasterPlaylist(const FString& EffectiveURL) override
-	{ DeferredPlayerEvents.Enqueue(MakeSharedTS<FPlayerMetricEvent_ReceivedMasterPlaylist>(EffectiveURL)); }
+	virtual void ReportReceivedMainPlaylist(const FString& EffectiveURL) override
+	{ DeferredPlayerEvents.Enqueue(MakeSharedTS<FPlayerMetricEvent_ReceivedMainPlaylist>(EffectiveURL)); }
 	virtual void ReportReceivedPlaylists() override
 	{ DeferredPlayerEvents.Enqueue(MakeSharedTS<FPlayerMetricEventBase>(FPlayerMetricEventBase::EType::ReceivedPlaylists)); }
 	virtual void ReportTracksChanged() override
@@ -339,7 +331,7 @@ private:
 	virtual void ReportPlaylistDownload(const Metrics::FPlaylistDownloadStats& PlaylistDownloadStats) override
 	{ DeferredPlayerEvents.Enqueue(MakeSharedTS<FPlayerMetricEvent_PlaylistDownload>(PlaylistDownloadStats)); }
 	virtual void ReportCleanStart() override
-	{ /*DeferredPlayerEvents.Enqueue(MakeSharedTS<FPlayerMetricEventBase>(FPlayerMetricEventBase::EType::CleanStart));*/ 
+	{ /*DeferredPlayerEvents.Enqueue(MakeSharedTS<FPlayerMetricEventBase>(FPlayerMetricEventBase::EType::CleanStart));*/
 		bDiscardOutputUntilCleanStart = false;
 	}
 	virtual void ReportBufferingStart(Metrics::EBufferingReason BufferingReason) override
@@ -500,7 +492,7 @@ private:
 		TSharedPtr<FElectraRendererAudio, ESPMode::ThreadSafe>		RendererAudio;
 
 		/** */
-		static void DoCloseAsync(TSharedPtr<FInternalPlayerImpl, ESPMode::ThreadSafe> && Player, TSharedPtr<IAsyncResourceReleaseNotifyContainer, ESPMode::ThreadSafe> AsyncDestructNotification);
+		static void DoCloseAsync(TSharedPtr<FInternalPlayerImpl, ESPMode::ThreadSafe>&& Player, uint32 PlayerID, TSharedPtr<IAsyncResourceReleaseNotifyContainer, ESPMode::ThreadSafe> AsyncDestructNotification);
 	};
 
 	mutable FCriticalSection										PlayerLock;
@@ -604,45 +596,6 @@ private:
 		int32	MaxSamples;
 	};
 
-	struct FDroppedFrameStats
-	{
-		enum class EFrameType
-		{
-			Undefined,
-			VideoFrame,
-			AudioFrame
-		};
-		FDroppedFrameStats()
-		{
-			FrameType = EFrameType::Undefined;
-			Reset();
-		}
-		void SetFrameType(EFrameType InFrameType)
-		{
-			FrameType = InFrameType;
-		}
-		void Reset()
-		{
-			NumTotalDropped = 0;
-			WorstDeltaTime = FTimespan::Zero();
-			PlayerTimeAtLastReport = FTimespan::MinValue();
-			SystemTimeAtLastReport = 0.0;
-			LogWarningAfterSeconds = 10.0;
-		}
-		void SetLogWarningInterval(double InSecondsBetweenWarnings)
-		{
-			LogWarningAfterSeconds = InSecondsBetweenWarnings;
-		}
-		void AddNewDrop(const FTimespan& InFrameTime, const FTimespan& InPlayerTime, void* InPtrElectraPlayer, void* InPtrCurrentPlayer);
-
-		EFrameType	FrameType;
-		uint32		NumTotalDropped;
-		FTimespan	WorstDeltaTime;
-		FTimespan	PlayerTimeAtLastReport;
-		double		SystemTimeAtLastReport;
-		double		LogWarningAfterSeconds;
-	};
-
 	struct FStatistics
 	{
 		struct FBandwidth
@@ -681,8 +634,6 @@ private:
 		};
 		FStatistics()
 		{
-			DroppedVideoFrames.SetFrameType(FDroppedFrameStats::EFrameType::VideoFrame);
-			DroppedAudioFrames.SetFrameType(FDroppedFrameStats::EFrameType::AudioFrame);
 			Reset();
 		}
 		void Reset()
@@ -692,7 +643,7 @@ private:
 			LastError.Empty();
 			LastState = "Empty";
 			TimeAtOpen = -1.0;
-			TimeToLoadMasterPlaylist = -1.0;
+			TimeToLoadMainPlaylist = -1.0;
 			TimeToLoadStreamPlaylists = -1.0;
 			InitialBufferingDuration = -1.0;
 			InitialVideoStreamBitrate = 0;
@@ -720,27 +671,36 @@ private:
 			CurrentlyActiveResolutionWidth = 0;
 			CurrentlyActiveResolutionHeight = 0;
 			VideoSegmentBitratesStreamed.Empty();
+			AudioSegmentBitratesStreamed.Empty();
+			VideoQualityPercentages.Empty();
+			AudioQualityPercentages.Empty();
+			NumVideoSegmentsStreamed = 0;
+			NumAudioSegmentsStreamed = 0;
 			InitialBufferingBandwidth.Reset();
 			bIsInitiallyDownloading = false;
 			bDidPlaybackEnd = false;
-			SubtitlesURL.Empty();
-			SubtitlesResponseTime = 0.0;
-			SubtitlesLastError.Empty();
-			DroppedVideoFrames.Reset();
-			DroppedAudioFrames.Reset();
 			MediaTimelineAtStart.Reset();
 			MediaTimelineAtEnd.Reset();
 			MediaDuration = 0.0;
 			MessageHistoryBuffer.Empty();
+			NumErr404 = 0;
+			NumErr4xx = 0;
+			NumErr5xx = 0;
+			NumErrTimeouts = 0;
+			NumErrConnDrops = 0;
+			NumErrOther = 0;
 		}
 		void AddMessageToHistory(FString InMessage);
+
+		// n elements by descending bitrate holding a percentage of this bitrate being used
+		using FQualityPercentages = TSortedMap<int32, int32, FDefaultAllocator, TGreater<int32>>;
 
 		FString					InitialURL;
 		FString					CurrentlyActivePlaylistURL;
 		FString					LastError;
 		FString					LastState;		// "Empty", "Opening", "Preparing", "Buffering", "Idle", "Ready", "Playing", "Paused", "Seeking", "Rebuffering", "Ended"
 		double					TimeAtOpen;
-		double					TimeToLoadMasterPlaylist;
+		double					TimeToLoadMainPlaylist;
 		double					TimeToLoadStreamPlaylists;
 		double					InitialBufferingDuration;
 		int32					InitialVideoStreamBitrate;
@@ -768,18 +728,24 @@ private:
 		int32					CurrentlyActiveResolutionWidth;
 		int32					CurrentlyActiveResolutionHeight;
 		TMap<int32, uint32>		VideoSegmentBitratesStreamed;		// key=video stream bitrate, value=number of segments loaded at this rate
+		TMap<int32, uint32>		AudioSegmentBitratesStreamed;		// key=audio stream bitrate, value=number of segments loaded at this rate
+		FQualityPercentages		VideoQualityPercentages;
+		FQualityPercentages		AudioQualityPercentages;
+		uint32					NumVideoSegmentsStreamed;
+		uint32					NumAudioSegmentsStreamed;
 		FBandwidth				InitialBufferingBandwidth;
 		bool					bIsInitiallyDownloading;
 		bool					bDidPlaybackEnd;
-		FString					SubtitlesURL;
-		double					SubtitlesResponseTime;
-		FString					SubtitlesLastError;
-		FDroppedFrameStats		DroppedVideoFrames;
-		FDroppedFrameStats		DroppedAudioFrames;
 		FTimeRange				MediaTimelineAtStart;
 		FTimeRange				MediaTimelineAtEnd;
 		double					MediaDuration;
 		TArray<FHistoryEntry>	MessageHistoryBuffer;
+		uint32					NumErr404;
+		uint32					NumErr4xx;
+		uint32					NumErr5xx;
+		uint32					NumErrTimeouts;
+		uint32					NumErrConnDrops;
+		uint32					NumErrOther;
 	};
 
 	struct FAnalyticsEvent
@@ -811,11 +777,15 @@ private:
 	/** Custom analytics constants. **/
 	FString									AnalyticsCustomValues[8];
 
+
+	/** Unique instance ID */
+	uint32 InstanceID = 0;
+
 	void HandleBlobDownload();
 
 	void HandleDeferredPlayerEvents();
 	void HandlePlayerEventOpenSource(const FString& URL);
-	void HandlePlayerEventReceivedMasterPlaylist(const FString& EffectiveURL);
+	void HandlePlayerEventReceivedMainPlaylist(const FString& EffectiveURL);
 	void HandlePlayerEventReceivedPlaylists();
 	void HandlePlayerEventTracksChanged();
 	void HandlePlayerEventPlaylistDownload(const Metrics::FPlaylistDownloadStats& PlaylistDownloadStats);

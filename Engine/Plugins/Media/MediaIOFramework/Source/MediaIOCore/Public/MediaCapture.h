@@ -142,6 +142,7 @@ enum class EMediaCapturePhase : uint8
 	AfterMotionBlur,
 	AfterToneMap,
 	AfterFXAA,
+	PostRender,
 	EndFrame
 };
 
@@ -153,7 +154,9 @@ enum class EMediaCaptureResizeMethod : uint8
 	/** Resize the source that is being captured. This will resize the viewport when doing a viewport capture and will resize the render target when capturing a render target. Not valid for immediate capture of RHI resource */
 	ResizeSource,
 	/** Leaves the source as is, but will add a render pass where we resize the captured texture, leaving the source intact. This is useful when the output size is smaller than the captured source. */
-	ResizeInRenderPass
+	ResizeInRenderPass,
+	/**  Leaves the source as is, but expects the capture pass to fully re-render the source texture to the output texture. */
+	ResizeInCapturePass
 };
 
 
@@ -434,6 +437,9 @@ public:
 	virtual FString GetDesc() override;
 
 protected:
+	/** Implementations can return false when the output sdk is not ready. When this function returns false, the current output frame will be discarded. */
+	virtual bool IsReadyToOutput() const { return true; }
+
 	//~ UMediaCapture interface
 	virtual bool ValidateMediaOutput() const;
 
@@ -471,8 +477,8 @@ protected:
 	{
 		FTimecode SourceFrameTimecode;
 		FFrameRate SourceFrameTimecodeFramerate;
-		uint32 SourceFrameNumberRenderThread = 0;
-		uint32 SourceFrameNumber = 0;
+		uint64 SourceFrameNumberRenderThread = 0;
+		uint64 SourceFrameNumber = 0;
 	};
 
 	
@@ -593,6 +599,9 @@ protected:
         return TexCreate_Shared | TexCreate_RenderTargetable | TexCreate_UAV;
     }
 
+	/** When using GPUTextureTransfer, calling this will wait for a signal set by the underlying library. */
+	virtual void WaitForGPU(FRHITexture* InRHITexture) {};
+
 protected:
 	UTextureRenderTarget2D* GetTextureRenderTarget() const;
 	TSharedPtr<FSceneViewport> GetCapturingSceneViewport() const;
@@ -600,6 +609,12 @@ protected:
 	void SetState(EMediaCaptureState InNewState);
 	void RestartCapture();
 	EMediaCaptureConversionOperation GetConversionOperation() const { return ConversionOperation; }
+
+	/** 
+	 * Whether capture should be done using experimental scheduling.
+	 * Experimental scheduling means that readback is started on the render thread but we don't block on the game thread if it hasn't been completed by the next frame.
+	 */
+	bool UseExperimentalScheduling() const;
 
 private:
 	void InitializeOutputResources(int32 InNumberOfBuffers);
@@ -644,12 +659,6 @@ private:
 	/** Common path used by the different capture methods (Scene viewport, render target) to update the capture source. */
 	bool UpdateSource(TSharedPtr<UE::MediaCapture::Private::FCaptureSource> InCaptureSource);
 
-	/** 
-	 * Whether capture should be done using experimental scheduling.
-	 * Experimental scheduling means that readback is started on the render thread but we don't block on the game thread if it hasn't been completed by the next frame.
-	 */
-	bool UseExperimentalScheduling() const;
-
 	/**
 	 * When using anythread capture, the capture callback will be called directly after readback is complete, meaning there will be minimal delay.
 	 * When not using it, the capture callback will be called on the render thread which can introduce a delay.
@@ -677,9 +686,10 @@ protected:
 	/** Type of capture currently being done. i.e Viewport, RT, RHI Resource */
 	EMediaCaptureSourceType CaptureSourceType = EMediaCaptureSourceType::SCENE_VIEWPORT;
 
+	int32 NumberOfCaptureFrame = 2;
+
 private:	
 	TPimplPtr<UE::MediaCaptureData::FFrameManager> FrameManager;
-	int32 NumberOfCaptureFrame = 2;
 	int32 CaptureRequestCount = 0;
 	std::atomic<EMediaCaptureState> MediaState = EMediaCaptureState::Stopped;
 
@@ -697,9 +707,11 @@ private:
 	EMediaCaptureResourceType DesiredOutputResourceType = EMediaCaptureResourceType::Texture;
 	FString MediaOutputName = FString(TEXT("[undefined]"));
 	bool bUseRequestedTargetSize = false;
+	/** Used to avoid repeatedly logging while the underlying sdk is not ready to output. */
+	bool bLoggedOutputNotReady = false;
 
 	bool bViewportHasFixedViewportSize = false;
-	std::atomic<bool> bOutputResourcesInitialized;
+	std::atomic<bool> bPendingOutputResourcesInitialized;
 	std::atomic<bool> bSyncHandlersInitialized;
 	std::atomic<bool> bShouldCaptureRHIResource;
 	std::atomic<int32> WaitingForRenderCommandExecutionCounter;

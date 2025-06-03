@@ -22,6 +22,7 @@
 #include "Framework/MultiBox/SToolBarButtonBlock.h"
 #include "Framework/MultiBox/SMenuEntryBlock.h"
 #include "Framework/MultiBox/SMenuSeparatorBlock.h"
+#include "Framework/MultiBox/SMenuSpacerBlock.h"
 #include "Framework/MultiBox/MultiBoxCustomization.h"
 #include "Framework/MultiBox/SClippingHorizontalBox.h"
 #include "Framework/MultiBox/SWidgetBlock.h"
@@ -32,6 +33,7 @@
 #include "Framework/MultiBox/SUniformToolbarPanel.h"
 #include "Styling/ToolBarStyle.h"
 #include "Misc/CoreMiscDefines.h"
+#include "SPrioritizedWrapBox.h"
 
 #define LOCTEXT_NAMESPACE "MultiBox"
 
@@ -180,6 +182,11 @@ EMultiBlockLocation::Type SMultiBlockBaseWidget::GetMultiBlockLocation()
 	return Location;
 }
 
+EMultiBlockLocation::Type SMultiBlockBaseWidget::GetMultiBlockLocation() const
+{
+	return Location;
+}
+
 void SMultiBlockBaseWidget::OnDragEnter( const FGeometry& MyGeometry, const FDragDropEvent& DragDropEvent )
 {
 	if ( DragDropEvent.GetOperationAs<FUICommandDragDropOp>().IsValid() )
@@ -273,6 +280,16 @@ void FMultiBlock::SetVisibilityOverride(TAttribute<EVisibility> InVisibilityOver
 	VisibilityOverride = InVisibilityOverride;
 }
 
+const TAttribute<FMenuEntryResizeParams>& FMultiBlock::GetResizeParams() const
+{
+	return ResizeParams;
+}
+
+void FMultiBlock::SetResizeParams(const TAttribute<FMenuEntryResizeParams>& InResizeParams)
+{
+	ResizeParams = InResizeParams;
+}
+
 /**
  * Constructor
  *
@@ -291,7 +308,7 @@ FMultiBox::FMultiBox(const EMultiBoxType InType, FMultiBoxCustomization InCustom
 	, LastSelectedCommandIndex( INDEX_NONE )
 {
 
-	if ((InType == EMultiBoxType::SlimHorizontalToolBar ||  InType == EMultiBoxType::SlimHorizontalUniformToolBar) && FCoreStyle::IsStarshipStyle())
+	if (InType == EMultiBoxType::SlimHorizontalToolBar ||  InType == EMultiBoxType::SlimHorizontalUniformToolBar)
 	{
 		StyleName = "SlimToolBar";
 	}
@@ -706,12 +723,12 @@ EVisibility SMultiBoxWidget::GetCustomizationBorderDragVisibility(const FName In
 	return EVisibility::Collapsed;
 }
 
-void SMultiBoxWidget::AddBlockWidget(const FMultiBlock& Block, TSharedPtr<SHorizontalBox> HorizontalBox, TSharedPtr<SVerticalBox> VerticalBox, EMultiBlockLocation::Type InLocation, bool bSectionContainsIcons, TSharedPtr<const FToolBarComboButtonBlock> OptionsBlock)
+void SMultiBoxWidget::AddBlockWidget(const FMultiBlock& Block, TSharedPtr<SHorizontalBox> HorizontalBox, TSharedPtr<SVerticalBox> VerticalBox, TSharedPtr<SPanel> Panel, EMultiBlockLocation::Type InLocation, bool bSectionContainsIcons, TSharedPtr<const FToolBarComboButtonBlock> OptionsBlock)
 {
 	check( MultiBox.IsValid() );
 
 	// Skip Separators for Uniform Tool Bars
-	if ( Block.GetType() == EMultiBlockType::Separator  && (MultiBox->GetType() == EMultiBoxType::UniformToolBar || MultiBox->GetType() == EMultiBoxType::SlimHorizontalUniformToolBar))
+	if ( Block.IsSeparator()  && (MultiBox->GetType() == EMultiBoxType::UniformToolBar || MultiBox->GetType() == EMultiBoxType::SlimHorizontalUniformToolBar))
 	{
 		return;
 	}
@@ -776,8 +793,6 @@ void SMultiBoxWidget::AddBlockWidget(const FMultiBlock& Block, TSharedPtr<SHoriz
 
 	TSharedPtr<SWidget> FinalWidget;
 
-	const EMultiBlockType BlockType = Block.GetType();
-
 	if (MultiBox->ModifyBlockWidgetAfterMake.IsBound())
 	{
 		FinalWidget = MultiBox->ModifyBlockWidgetAfterMake.Execute(SharedThis(this), Block, BlockWidget);
@@ -829,14 +844,12 @@ void SMultiBoxWidget::AddBlockWidget(const FMultiBlock& Block, TSharedPtr<SHoriz
 					FinalWidgetWithHook
 				];
 
+				FinalMultiBoxWidgets.Add(FinalWidgetWithHook.ToSharedPtr(), BlockRef.ToSharedPtr());
+
+				NewSlot.AutoWidth();
+
 				if (bOverride)
 				{
-					if (StyleParams.SizeRule.IsSet()
-						&& StyleParams.SizeRule.GetValue() == FSizeParam::SizeRule_Auto)
-					{
-						NewSlot.AutoWidth();
-					}
-
 					NewSlot
 					.HAlign(StyleParams.HorizontalAlignment)
 					.VAlign(StyleParams.VerticalAlignment.Get(VAlign_Fill));
@@ -846,27 +859,106 @@ void SMultiBoxWidget::AddBlockWidget(const FMultiBlock& Block, TSharedPtr<SHoriz
 						FSizeParam::ESizeRule SizeRule = StyleParams.SizeRule.GetValue();
 						if (SizeRule == FSizeParam::SizeRule_Stretch)
 						{
-							NewSlot.FillWidth(1.0f);
+							NewSlot.FillWidth(StyleParams.FillSize.Get(1.0f));
 						}
 						else if (SizeRule == FSizeParam::SizeRule_StretchContent)
 						{
-							NewSlot.FillContentWidth(1.0f);
+							NewSlot.FillContentWidth(
+								StyleParams.FillSize.Get(1.0f),
+								StyleParams.FillSizeMin.Get(StyleParams.FillSize.Get(1.0f)));
 						}
 					}
 
-					if (StyleParams.MinSize.IsSet())
+					if (StyleParams.MinimumSize.IsSet() || StyleParams.MinimumSize.IsBound())
 					{
-						NewSlot.MinWidth(StyleParams.MinSize.GetValue());
+						NewSlot.MinWidth(StyleParams.MinimumSize);
 					}
 
-					if (StyleParams.MaxSize.IsSet())
+					if (StyleParams.MaximumSize.IsSet() || StyleParams.MaximumSize.IsBound())
 					{
-						NewSlot.MaxWidth(StyleParams.MaxSize.GetValue());
+						NewSlot.MaxWidth(StyleParams.MaximumSize);
 					}
 				}
-				else
+			}
+		}
+		break;
+	case EMultiBoxType::SlimWrappingToolBar:
+		{
+			FMenuEntryStyleParams StyleParams;
+			const bool bOverride = Block.GetAlignmentOverrides(StyleParams);
+
+			{
+				static const FName PrioritizedWrapBoxTypeName("SPrioritizedWrapBox");
+			
+				// SPrioritizedWrapBox isn't public, so is stored as an SPanel in the header. We need to check it before casting
+				if (Panel->GetType() != PrioritizedWrapBoxTypeName)
 				{
-					NewSlot.AutoWidth();
+					break;
+				}
+
+				TSharedPtr<SPrioritizedWrapBox> PrioritizedWrapBox = StaticCastSharedPtr<SPrioritizedWrapBox>(Panel);
+				if (!PrioritizedWrapBox.IsValid())
+				{
+					break;
+				}
+
+				const FMenuEntryResizeParams ResizeParams = Block.GetResizeParams().Get();
+
+				TAttribute<bool> AllowWrapping = ResizeParams.Wrapping.Allow;
+				if (!AllowWrapping.IsSet()
+					&& StyleSet->HasWidgetStyle<FToolBarStyle>(MultiBox->GetStyleName()))
+				{
+					const FToolBarStyle& Style = StyleSet->GetWidgetStyle<FToolBarStyle>(MultiBox->GetStyleName());
+					AllowWrapping = Style.bAllowWrappingDefault;
+				}
+
+				SPrioritizedWrapBox::FScopedWidgetSlotArguments NewSlot = PrioritizedWrapBox->AddSlot();
+				NewSlot.AllowWrapping(AllowWrapping);
+				NewSlot.WrapPriority(ResizeParams.Wrapping.Priority.IsSet() ? ResizeParams.Wrapping.Priority : FMenuEntryResizeParams::FWrappingParams::DefaultPriority);
+				NewSlot.WrapMode(ResizeParams.Wrapping.Mode.IsSet() ? ResizeParams.Wrapping.Mode : FMenuEntryResizeParams::FWrappingParams::DefaultMode);
+				NewSlot.VerticalOverflowBehavior(ResizeParams.Wrapping.VerticalOverflowBehavior.Get(FMenuEntryResizeParams::FWrappingParams::DefaultVerticalOverflowBehavior));
+				NewSlot.ForceNewLine(ResizeParams.Wrapping.ForceNewLine.Get(FMenuEntryResizeParams::FWrappingParams::DefaultForceNewLine));
+				NewSlot.ExcludeIfFirstOrLast(Block.IsSeparator());
+
+				NewSlot.Padding(0.f)
+				[
+					FinalWidgetWithHook
+				];
+
+				FinalMultiBoxWidgets.Add(FinalWidgetWithHook.ToSharedPtr(), BlockRef.ToSharedPtr());
+
+				NewSlot.SizeParam(FAuto());
+
+				if (bOverride)
+				{
+					NewSlot
+					.HAlign(StyleParams.HorizontalAlignment)
+					.VAlign(StyleParams.VerticalAlignment.Get(VAlign_Fill));
+
+					if (StyleParams.SizeRule.IsSet())
+					{
+						FSizeParam::ESizeRule SizeRule = StyleParams.SizeRule.GetValue();
+						if (SizeRule == FSizeParam::SizeRule_Stretch)
+						{
+							NewSlot.SizeParam(FStretch(StyleParams.FillSize.Get(1.0f)));
+						}
+						else if (SizeRule == FSizeParam::SizeRule_StretchContent)
+						{
+							NewSlot.SizeParam(FStretchContent(
+								StyleParams.FillSize.Get(1.0f),
+								StyleParams.FillSizeMin.Get(StyleParams.FillSize.Get(1.0f))));
+						}
+					}
+
+					if (StyleParams.MinimumSize.IsSet() || StyleParams.MinimumSize.IsBound())
+					{
+						NewSlot.MinSize(StyleParams.MinimumSize);
+					}
+
+					if (StyleParams.MaximumSize.IsSet() || StyleParams.MaximumSize.IsBound())
+					{
+						NewSlot.MaxSize(StyleParams.MaximumSize);
+					}
 				}
 			}
 		}
@@ -888,6 +980,8 @@ void SMultiBoxWidget::AddBlockWidget(const FMultiBlock& Block, TSharedPtr<SHoriz
 					FinalWidgetWithHook
 				];
 			}
+
+			FinalMultiBoxWidgets.Add(FinalWidgetWithHook.ToSharedPtr(), BlockRef.ToSharedPtr());
 		}
 		break;
 	case EMultiBoxType::UniformToolBar:
@@ -897,11 +991,15 @@ void SMultiBoxWidget::AddBlockWidget(const FMultiBlock& Block, TSharedPtr<SHoriz
 			[
 				FinalWidgetWithHook
 			];
+
+			FinalMultiBoxWidgets.Add(FinalWidgetWithHook.ToSharedPtr(), BlockRef.ToSharedPtr());
 		}
 		break;
 	case EMultiBoxType::ButtonRow:
 		{
 			TileViewWidgets.Add( FinalWidget.ToSharedRef() );
+
+			FinalMultiBoxWidgets.Add(FinalWidget, BlockRef.ToSharedPtr());
 		}
 		break;
 	case EMultiBoxType::Menu:
@@ -925,6 +1023,8 @@ void SMultiBoxWidget::AddBlockWidget(const FMultiBlock& Block, TSharedPtr<SHoriz
 					FinalWidget.ToSharedRef()
 				]
 			];
+
+			FinalMultiBoxWidgets.Add(FinalWidget, BlockRef.ToSharedPtr());
 		}
 		break;
 	}
@@ -958,13 +1058,7 @@ void SMultiBoxWidget::CreateSearchTextWidget()
 	TSharedRef<SBox> SearchBox =
 		SNew(SBox)
 			.Padding(FMargin(8, 0, 8, 0))
-			.Visibility_Lambda(
-				[this]() -> EVisibility
-				{
-					const bool bShow = !SearchText.IsEmpty() || ShouldShowMenuSearchField();
-					return bShow ? EVisibility::Visible : EVisibility::Collapsed;
-				}
-			)
+			.Visibility(this, &SMultiBoxWidget::GetSearchBoxVisibility)
 			[
 				SearchTextWidget.ToSharedRef()
 			];
@@ -976,6 +1070,12 @@ void SMultiBoxWidget::CreateSearchTextWidget()
 	NewWidgetBlock->SetSearchable(false);
 
 	MultiBox->AddMultiBlockToFront(NewWidgetBlock);
+}
+
+EVisibility SMultiBoxWidget::GetSearchBoxVisibility() const
+{
+	const bool bShow = !SearchText.IsEmpty() || ShouldShowMenuSearchField();
+	return bShow ? EVisibility::Visible : EVisibility::Collapsed;
 }
 
 /** Called when the SearchText changes */
@@ -1060,6 +1160,7 @@ void SMultiBoxWidget::BuildMultiBoxWidget()
 	TSharedPtr<SVerticalBox> VerticalBox;
 	TSharedPtr<SWidget> MainWidget;
 	TSharedPtr<SHorizontalBox> HorizontalBox;
+	TSharedPtr<SPanel> Panel;
 
 	/** The current row of buttons for if the multibox type is a button row */
 	TSharedPtr<SHorizontalBox> ButtonRow;
@@ -1074,13 +1175,39 @@ void SMultiBoxWidget::BuildMultiBoxWidget()
 	case EMultiBoxType::ToolBar:
 	case EMultiBoxType::SlimHorizontalToolBar:
 		{
-			MainWidget = HorizontalBox = ClippedHorizontalBox = SNew(SClippingHorizontalBox)
-				.OnWrapButtonClicked(FOnGetContent::CreateSP(this, &SMultiBoxWidget::OnWrapButtonClicked))
-				.IsFocusable(MultiBox->bIsFocusable)
-				.StyleSet(StyleSet)
-				.StyleName(StyleName);
+			MainWidget = HorizontalBox = ClippedHorizontalBox =
+				SNew(SClippingHorizontalBox)
+					.AllowWrapButton(MultiBox->bAllowWrapButton)
+					.OnWrapButtonClicked(FOnGetContent::CreateSP(this, &SMultiBoxWidget::OnWrapButtonClicked))
+					.OnGetWidgetResizeParams(FOnGetWidgetResizeParams::CreateLambda(
+						[this](const TSharedRef<SWidget>& InWidget) -> FMenuEntryResizeParams
+						{
+							for (const TPair<TSharedPtr<SWidget>, TSharedPtr<const FMultiBlock>>& Pair : FinalMultiBoxWidgets)
+							{
+								if (InWidget == Pair.Key)
+								{
+									return Pair.Value->GetResizeParams().Get();
+								}
+							}
+
+							return FMenuEntryResizeParams();
+						}
+					))
+					.IsFocusable(MultiBox->bIsFocusable)
+					.StyleSet(StyleSet)
+					.StyleName(StyleName);
 		}
 		break;
+	case EMultiBoxType::SlimWrappingToolBar:
+		{
+			const FToolBarStyle& Style = StyleSet->GetWidgetStyle<FToolBarStyle>(MultiBox->GetStyleName());
+			const float LineHeight = Style.IconSize.Y + Style.ButtonStyle.NormalPadding.Top + Style.ButtonStyle.NormalPadding.Bottom; 
+			MainWidget = Panel = SNew(SPrioritizedWrapBox)
+				.MinLineHeight(LineHeight)
+				.LinePadding(Style.BackgroundPadding.Bottom + Style.BackgroundPadding.Top)
+				.GroupedWrapping(true);
+			break;
+		}
 	case EMultiBoxType::VerticalToolBar:
 		{
 			MainWidget = VerticalBox = ClippedVerticalBox = SNew(SClippingVerticalBox)
@@ -1298,13 +1425,31 @@ void SMultiBoxWidget::BuildMultiBoxWidget()
 		{
 			// Add the drag preview before if we have it. This block shows where the custom block will be 
 			// added if the user drops it
-			AddBlockWidget(*DragPreview.PreviewBlock, HorizontalBox, VerticalBox, EMultiBlockLocation::None, bSectionContainsIcons, OptionsBlock);
+			AddBlockWidget(*DragPreview.PreviewBlock, HorizontalBox, VerticalBox, Panel, EMultiBlockLocation::None, bSectionContainsIcons, OptionsBlock);
 		}
 		
 		// Do not add a block if it is being dragged
 		if( !IsBlockBeingDragged( Blocks[Index] ) )
 		{
-			AddBlockWidget(Block, HorizontalBox, VerticalBox, Location, bSectionContainsIcons, OptionsBlock);
+			AddBlockWidget(Block, HorizontalBox, VerticalBox, Panel, Location, bSectionContainsIcons, OptionsBlock);
+		}
+
+		const bool bIsSearchWidgetBlock = Index == 0 && MultiBox->bHasSearchWidget;
+		if (bIsSearchWidgetBlock && NextBlock.IsValid())
+		{
+			const bool bNextBlockIsSeparatorLike = NextBlock->IsSeparator() || NextBlock->IsGroupStartBlock() || NextBlock->IsPartOfHeading();
+
+			// If the search widget is the first block and the next block isn't a separator or a group/section start, we should add padding below the search block
+			if (!bNextBlockIsSeparatorLike)
+			{
+				constexpr bool bIsPartOfHeading = true;
+				TSharedPtr<FMenuSpacerBlock> SpacerBlock = MakeShared<FMenuSpacerBlock>(Block.GetExtensionHook(), bIsPartOfHeading);
+
+				// Note that the search widget might be collapsed, so the visibility of this spacer needs to be dynamic (like the search box itself)
+				SpacerBlock->SetVisibilityOverride(TAttribute<EVisibility>(this, &SMultiBoxWidget::GetSearchBoxVisibility));
+
+				AddBlockWidget(*SpacerBlock, HorizontalBox, VerticalBox, Panel, EMultiBlockLocation::None, bSectionContainsIcons, OptionsBlock);
+			}
 		}
 	}
 
@@ -1315,7 +1460,7 @@ void SMultiBoxWidget::BuildMultiBoxWidget()
 		if (!IsBlockBeingDragged(Pair.Key))
 		{
 			TSharedPtr<const FToolBarComboButtonBlock> OptionsBlock;
-			AddBlockWidget(*Pair.Key, HorizontalBox, VerticalBox, EMultiBlockLocation::None, /*bSectionContainsIcons*/false, OptionsBlock);
+			AddBlockWidget(*Pair.Key, HorizontalBox, VerticalBox, Panel, EMultiBlockLocation::None, /*bSectionContainsIcons*/false, OptionsBlock);
 		}
 	}
 
@@ -1371,25 +1516,46 @@ void SMultiBoxWidget::BuildMultiBoxWidget()
 		RootBorder.ToSharedRef()
 	];
 
-	// Save pointers to horizontal/vertical box so that we can insert more blocks later if necessary (e.g. FlattenSubMenusRecursive)
+	// Save pointers to horizontal/vertical/panel box so that we can insert more blocks later if necessary (e.g. FlattenSubMenusRecursive)
 	MainHorizontalBox = HorizontalBox;
 	MainVerticalBox = VerticalBox;
+	MainPanelBox = Panel;
+}
+
+void SMultiBoxWidget::UpdateMultiBoxWidget(TSharedRef<FMultiBox> InMultiBox)
+{
+	SetMultiBox(InMultiBox);
+	BuildMultiBoxWidget();
 }
 
 TSharedRef<SWidget> SMultiBoxWidget::OnWrapButtonClicked()
 {
 	FMenuBuilder MenuBuilder(true, MultiBox->GetLastCommandList(), TSharedPtr<FExtender>(), false, GetStyleSet());
-	{
-		if (ClippedVerticalBox)
-		{
-			MenuBuilder.SetCheckBoxStyle("ClippingVerticalBox.Check");
-		}
-		const TArray< TSharedRef< const FMultiBlock > >& Blocks = MultiBox->GetBlocks();
 
-		int32 BlockIdx = ClippedHorizontalBox ? ClippedHorizontalBox->GetClippedIndex() : ClippedVerticalBox->GetClippedIndex();
-		for (; BlockIdx < Blocks.Num(); ++BlockIdx)
+	if (ClippedVerticalBox)
+	{
+		MenuBuilder.SetCheckBoxStyle("ClippingVerticalBox.Check");
+	}
+
+	const TArray<TWeakPtr<SWidget>> ClippedWidgets = ClippedHorizontalBox ? ClippedHorizontalBox->GetClippedWidgets()
+																		  : ClippedVerticalBox->GetClippedWidgets();
+
+	for (const TWeakPtr<SWidget>& WeakClippedWidget : ClippedWidgets)
+	{
+		const TSharedPtr<SWidget> ClippedWidget = WeakClippedWidget.Pin();
+		if (!ClippedWidget)
 		{
-			Blocks[BlockIdx]->CreateMenuEntry(MenuBuilder);
+			continue;
+		}
+
+		// Find the block of the clipped widget and add it to the menu.
+		for (const TPair<TSharedPtr<SWidget>, TSharedPtr<const FMultiBlock>>& Pair : FinalMultiBoxWidgets)
+		{
+			if (ClippedWidget == Pair.Key)
+			{
+				Pair.Value->CreateMenuEntry(MenuBuilder);
+				break;
+			}
 		}
 	}
 
@@ -1850,12 +2016,12 @@ void SMultiBoxWidget::FlattenSubMenusRecursive(uint32 MaxRecursionLevels)
 		if (!IsBlockBeingDragged(Pair.Key))
 		{
 			TSharedPtr<const FToolBarComboButtonBlock> OptionsBlock;
-			AddBlockWidget(*Pair.Key, MainHorizontalBox, MainVerticalBox, EMultiBlockLocation::None, /*bSectionContainsIcons*/false, OptionsBlock);
+			AddBlockWidget(*Pair.Key, MainHorizontalBox, MainVerticalBox, MainPanelBox, EMultiBlockLocation::None, /*bSectionContainsIcons*/false, OptionsBlock);
 		}
 	}
 }
 
-bool SMultiBoxWidget::ShouldShowMenuSearchField()
+bool SMultiBoxWidget::ShouldShowMenuSearchField() const
 {
 	const int SearchFieldTreshold = FMultiBoxSettings::MenuSearchFieldVisibilityThreshold.Get();
 

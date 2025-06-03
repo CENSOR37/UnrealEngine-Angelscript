@@ -8,6 +8,8 @@
 #include "MassSignalSubsystem.h"
 #include "MassSimulationSubsystem.h"
 #include "Components/CapsuleComponent.h"
+#include "Subsystems/SubsystemCollection.h"
+#include "Engine/World.h"
 
 namespace UE::MassComponentHit
 {
@@ -51,6 +53,8 @@ void UMassComponentHitSubsystem::Initialize(FSubsystemCollectionBase& Collection
 			UnregisterForComponentHit(AgentComponent.GetEntityHandle(), *CapsuleComponent);
 		}
 	});
+
+	OverrideSubsystemTraits<UMassComponentHitSubsystem>(Collection);
 }
 
 void UMassComponentHitSubsystem::Deinitialize()

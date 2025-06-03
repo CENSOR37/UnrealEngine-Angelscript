@@ -53,6 +53,8 @@ void FCameraEvaluationContextStack::PushContext(TSharedRef<FCameraEvaluationCont
 			FContextEntry EntryCopy(MoveTemp(Entries[ExistingIndex]));
 			Entries.RemoveAt(ExistingIndex);
 			Entries.Add(MoveTemp(EntryCopy));
+
+			OnStackChangedEvent.Broadcast();
 		}
 		return;
 	}
@@ -66,19 +68,43 @@ void FCameraEvaluationContextStack::PushContext(TSharedRef<FCameraEvaluationCont
 	
 	NewEntry.WeakContext = Context;
 	Entries.Push(MoveTemp(NewEntry));
+
+	OnStackChangedEvent.Broadcast();
 }
 
-bool FCameraEvaluationContextStack::AddChildContext(TSharedRef<FCameraEvaluationContext> Context)
+bool FCameraEvaluationContextStack::AddChildContext(TSharedRef<FCameraEvaluationContext> Context, TSharedPtr<FCameraEvaluationContext> ParentContext)
 {
-	TSharedPtr<FCameraEvaluationContext> ActiveContext = GetActiveContext();
-	if (ensureMsgf(ActiveContext.IsValid(), TEXT("Can't add child context to the stack, no active context was found!")))
+	if (ParentContext == nullptr && !Entries.IsEmpty())
 	{
-		FCameraDirectorEvaluator* DirectorEvaluator = ActiveContext->GetDirectorEvaluator();
-		if (ensureMsgf(DirectorEvaluator, TEXT("Can't add child context, active context has no camera director evaluator!")))
-		{
-			return DirectorEvaluator->AddChildEvaluationContext(Context);
-		}
+		ParentContext = GetActiveContext();
 	}
+
+	// No parent context provided, and no active context found in the stack.
+	if (!ParentContext.IsValid())
+	{
+		return false;
+	}
+
+	// The context is already in the stack. The caller should remove it first.
+	const int32 ExistingIndex = Entries.IndexOfByPredicate(
+			[Context](const FContextEntry& Entry) { return Entry.WeakContext == Context; });
+	if (ExistingIndex != INDEX_NONE)
+	{
+		return false;
+	}
+
+	// Check invalid situation.
+	if (!ensureMsgf(Context != ParentContext, TEXT("Can't add a context as a child of itself")))
+	{
+		return false;
+	}
+
+	FCameraDirectorEvaluator* DirectorEvaluator = ParentContext->GetDirectorEvaluator();
+	if (ensureMsgf(DirectorEvaluator, TEXT("Can't add child context, active context has no camera director evaluator!")))
+	{
+		return DirectorEvaluator->AddChildEvaluationContext(Context);
+	}
+
 	return false;
 }
 
@@ -93,15 +119,51 @@ bool FCameraEvaluationContextStack::RemoveContext(TSharedRef<FCameraEvaluationCo
 			Context->Deactivate(DeactivateParams);
 
 			It.RemoveCurrent();
+
+			OnStackChangedEvent.Broadcast();
 			return true;
 		}
 	}
 	return false;
 }
 
+bool FCameraEvaluationContextStack::RemoveContextsOwnedBy(UObject* ContextOwner, bool bAlsoRemoveInnerOwners)
+{
+	bool bRemovedAny = false;
+
+	for (auto It = Entries.CreateIterator(); It; ++It)
+	{
+		FContextEntry& Entry = (*It);
+		if (TSharedPtr<FCameraEvaluationContext> Context = Entry.WeakContext.Pin())
+		{
+			if (!Context->GetOwner())
+			{
+				continue;
+			}
+
+			if (Context->GetOwner() == ContextOwner || (bAlsoRemoveInnerOwners && Context->GetOwner()->IsIn(ContextOwner)))
+			{
+				FCameraEvaluationContextDeactivateParams DeactivateParams;
+				Context->Deactivate(DeactivateParams);
+
+				It.RemoveCurrent();
+				bRemovedAny = true;
+			}
+		}
+	}
+
+	if (bRemovedAny)
+	{
+		OnStackChangedEvent.Broadcast();
+	}
+
+	return bRemovedAny;
+}
+
 void FCameraEvaluationContextStack::PopContext()
 {
 	Entries.Pop();
+	OnStackChangedEvent.Broadcast();
 }
 
 void FCameraEvaluationContextStack::GetAllContexts(TArray<TSharedPtr<FCameraEvaluationContext>>& OutContexts) const
@@ -126,6 +188,7 @@ void FCameraEvaluationContextStack::Reset()
 		}
 	}
 	Entries.Reset();
+	OnStackChangedEvent.Broadcast();
 }
 
 void FCameraEvaluationContextStack::Initialize(FCameraSystemEvaluator& InEvaluator)
@@ -149,18 +212,24 @@ void FCameraEvaluationContextStack::OnEndCameraSystemUpdate()
 	// Reset all written-this-frame flags on evaluation contexts, so we properly get those flags set
 	// regardless of when, during next frame, they set their variables. This is because various 
 	// gameplay systems, Blueprint scripting, whatever, might set variables at any time.
+	bool bRemovedAny = false;
 	TArray<TSharedPtr<FCameraEvaluationContext>> ContextsToVisit;
-	for (const FContextEntry& Entry : Entries)
+	for (auto It = Entries.CreateIterator(); It; ++It)
 	{
-		if (TSharedPtr<FCameraEvaluationContext> Context = Entry.WeakContext.Pin())
+		if (TSharedPtr<FCameraEvaluationContext> Context = It->WeakContext.Pin())
 		{
 			ContextsToVisit.Add(Context);
+		}
+		else
+		{
+			It.RemoveCurrent();
+			bRemovedAny = true;
 		}
 	}
 	while (!ContextsToVisit.IsEmpty())
 	{
 		TSharedPtr<FCameraEvaluationContext> Context = ContextsToVisit.Pop();
-		Context->GetInitialResult().VariableTable.ClearAllWrittenThisFrameFlags();
+		Context->OnEndCameraSystemUpdate();
 
 		TArrayView<const TSharedPtr<FCameraEvaluationContext>> ChildrenContexts(Context->GetChildrenContexts());
 		for (TSharedPtr<FCameraEvaluationContext> ChildContext : ReverseIterate(ChildrenContexts))
@@ -170,6 +239,11 @@ void FCameraEvaluationContextStack::OnEndCameraSystemUpdate()
 				ContextsToVisit.Add(ChildContext);
 			}
 		}
+	}
+
+	if (bRemovedAny)
+	{
+		OnStackChangedEvent.Broadcast();
 	}
 }
 

@@ -24,12 +24,12 @@ namespace DisplayClusterMediaHelpers
 
 				case EMediaOwnerType::Viewport:
 					return InTilePos
-						? FString::Printf(TEXT("%s_%s_%s_tile_%d_%d_viewport_input"), *NodeId, *DCRAName, *OwnerName, InTilePos->X, InTilePos->Y)
+						? FString::Printf(TEXT("%s_%s_%s_viewport_tile_%d_%d_input"), *NodeId, *DCRAName, *OwnerName, InTilePos->X, InTilePos->Y)
 						: FString::Printf(TEXT("%s_%s_%s_viewport_input"), *NodeId, *DCRAName, *OwnerName);
 
 				case EMediaOwnerType::ICVFXCamera:
 					return InTilePos
-						? FString::Printf(TEXT("%s_%s_%s_tile_%d_%d_icvfx_input"), *NodeId, *DCRAName, *OwnerName, InTilePos->X, InTilePos->Y)
+						? FString::Printf(TEXT("%s_%s_%s_icvfx_tile_%d_%d_input"), *NodeId, *DCRAName, *OwnerName, InTilePos->X, InTilePos->Y)
 						: FString::Printf(TEXT("%s_%s_%s_icvfx_input"), *NodeId, *DCRAName, *OwnerName);
 
 				default:
@@ -41,16 +41,18 @@ namespace DisplayClusterMediaHelpers
 				switch (OwnerType)
 				{
 				case EMediaOwnerType::Backbuffer:
-					return FString::Printf(TEXT("%s_%s_backbuffer_capture_%u"), *NodeId, *DCRAName, Index);
+					return InTilePos
+						? FString::Printf(TEXT("%s_%s_backbuffer_tile_%d_%d_capture_%u"), *NodeId, *DCRAName, InTilePos->X, InTilePos->Y, Index)
+						: FString::Printf(TEXT("%s_%s_backbuffer_capture_%u"), *NodeId, *DCRAName, Index);
 
 				case EMediaOwnerType::Viewport:
 					return InTilePos
-						? FString::Printf(TEXT("%s_%s_%s_tile_%d_%d_viewport_capture_%u"), *NodeId, *DCRAName, *OwnerName, InTilePos->X, InTilePos->Y, Index)
+						? FString::Printf(TEXT("%s_%s_%s_viewport_tile_%d_%d_capture_%u"), *NodeId, *DCRAName, *OwnerName, InTilePos->X, InTilePos->Y, Index)
 						: FString::Printf(TEXT("%s_%s_%s_viewport_capture_%u"), *NodeId, *DCRAName, *OwnerName, Index);
 
 				case EMediaOwnerType::ICVFXCamera:
 					return InTilePos
-						? FString::Printf(TEXT("%s_%s_%s_tile_%d_%d_icvfx_capture_%u"), *NodeId, *DCRAName, *OwnerName, InTilePos->X, InTilePos->Y, Index)
+						? FString::Printf(TEXT("%s_%s_%s_icvfx_tile_%d_%d_capture_%u"), *NodeId, *DCRAName, *OwnerName, InTilePos->X, InTilePos->Y, Index)
 						: FString::Printf(TEXT("%s_%s_%s_icvfx_capture_%u"), *NodeId, *DCRAName, *OwnerName, Index);;
 
 				default:
@@ -73,6 +75,14 @@ namespace DisplayClusterMediaHelpers
 	FString GenerateTileViewportName(const FString& InViewportId, const FIntPoint& InTilePos)
 	{
 		return FString::Printf(TEXT("%s_tile_%d_%d"), *InViewportId, InTilePos.X, InTilePos.Y);
+	}
+
+	FString GenerateICVFXTileViewportName(const FString& ClusterNodeId, const FString& ICVFXCameraName, const FIntPoint& InTilePos)
+	{
+		const FString BaseCameraViewportId = GenerateICVFXViewportName(ClusterNodeId, ICVFXCameraName);
+		const FString CameraTileViewportId = GenerateTileViewportName(BaseCameraViewportId, InTilePos);
+
+		return CameraTileViewportId;
 	}
 
 	template<class TScreenPixelShader>
@@ -153,5 +163,26 @@ namespace DisplayClusterMediaHelpers
 		{
 			ResampleTextureImpl_RenderThread<FScreenPS>(RHICmdList, SrcTexture, DstTexture, SrcRect, DstRect);
 		}
+	}
+
+	bool IsValidLayout(const FIntPoint& TileLayout, const FIntPoint& MaxLayout)
+	{
+		const bool bValidX  = TileLayout.X > 0 && TileLayout.X <= MaxLayout.X;
+		const bool bValidY  = TileLayout.Y > 0 && TileLayout.Y <= MaxLayout.Y;
+		const bool bNot1by1 = TileLayout.X > 1 || TileLayout.Y > 1;
+
+		const bool bIsValid = bValidX && bValidY && bNot1by1;
+
+		return bIsValid;
+	}
+
+	bool IsValidTileCoordinate(const FIntPoint& TilePosition, const FIntPoint& TileLayout)
+	{
+		const bool bValidX = TilePosition.X >= 0 && TilePosition.X < TileLayout.X;
+		const bool bValidY = TilePosition.Y >= 0 && TilePosition.Y < TileLayout.Y;
+
+		const bool bIsValid = bValidX && bValidY;
+
+		return bIsValid;
 	}
 }

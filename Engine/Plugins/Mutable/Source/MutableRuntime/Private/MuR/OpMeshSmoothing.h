@@ -444,7 +444,7 @@ namespace mu
 		return MakeTuple(MoveTemp(VertexRingsOffsets), MoveTemp(VertexRings));
 	}
 
-	inline void SmoothMeshLaplacian(Mesh& DstMesh, const Mesh& SrcMesh, int32 Iterations = 1)
+	inline void SmoothMeshLaplacian(FMesh& DstMesh, const FMesh& SrcMesh, int32 Iterations = 1)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(MeshSmoothing_SmoothMeshLaplacian);
 
@@ -495,8 +495,8 @@ namespace mu
 				reinterpret_cast<const int32*>(MeshUniqueVertexMapBuffer->Value.GetBufferData(0)),
 				MeshUniqueVertexMapBuffer->Value.GetElementCount());
 
-		const UntypedMeshBufferIteratorConst SrcPositionBegin(SrcMesh.GetVertexBuffers(), MBS_POSITION);
-		const UntypedMeshBufferIterator      DstPositionBegin(DstMesh.GetVertexBuffers(), MBS_POSITION);
+		const UntypedMeshBufferIteratorConst SrcPositionBegin(SrcMesh.GetVertexBuffers(), EMeshBufferSemantic::Position);
+		const UntypedMeshBufferIterator      DstPositionBegin(DstMesh.GetVertexBuffers(), EMeshBufferSemantic::Position);
 
 		const int32 NumVertices = DstMesh.GetVertexCount();
  

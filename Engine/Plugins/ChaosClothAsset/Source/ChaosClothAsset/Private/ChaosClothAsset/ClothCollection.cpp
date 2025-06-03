@@ -90,16 +90,34 @@ namespace UE::Chaos::ClothAsset::Private
 
 	// Sim Vertices 3D Group
 	// NOTE: if you add anything here, you need to implement how to merge it 
-	// in CollectionClothSeamsFacade. Otherwise, the data in the lowest vertex index 
+	// in CollectionClothSeamFacade. Otherwise, the data in the lowest vertex index 
 	// will survive and the other data will be lost whenever seams are added.
 	static const TArray<FName> SimVertices3DGroupAttributes =
 	{
 		ClothCollectionAttribute::SimPosition3D,
+		ClothCollectionAttribute::PreResizedSimPosition3D,
 		ClothCollectionAttribute::SimNormal,
 		ClothCollectionAttribute::SimBoneIndices,
 		ClothCollectionAttribute::SimBoneWeights,
 		ClothCollectionAttribute::SimVertex2DLookup,
-		ClothCollectionAttribute::SeamStitchLookup
+		ClothCollectionAttribute::SeamStitchLookup,
+		ClothCollectionAttribute::SimCustomResizingBlend,
+	};
+
+	//~ Sim Morph Targets Group
+	static const TArray<FName> SimMorphTargetsGroupAttributes =
+	{
+		ClothCollectionAttribute::SimMorphTargetName,
+		ClothCollectionAttribute::SimMorphTargetVerticesStart,
+		ClothCollectionAttribute::SimMorphTargetVerticesEnd,
+	};
+
+	//~ Sim Morph Targets Vertices Group
+	static const TArray<FName> SimMorphTargetVerticesGroupAttributes =
+	{
+		ClothCollectionAttribute::SimMorphTargetPositionDelta,
+		ClothCollectionAttribute::SimMorphTargetTangentZDelta,
+		ClothCollectionAttribute::SimMorphTargetSimVertex3DIndex,
 	};
 
 	// Render Faces Group
@@ -124,7 +142,15 @@ namespace UE::Chaos::ClothAsset::Private
 		ClothCollectionAttribute::RenderDeformerTangentBaryCoordsAndDist,
 		ClothCollectionAttribute::RenderDeformerSimIndices3D,
 		ClothCollectionAttribute::RenderDeformerWeight,
-		ClothCollectionAttribute::RenderDeformerSkinningBlend
+		ClothCollectionAttribute::RenderDeformerSkinningBlend,
+		ClothCollectionAttribute::RenderCustomResizingBlend,
+	};
+
+	//~ Group Resizing Group
+	static const TArray<FName> GroupResizingGroupAttributes =
+	{
+		ClothCollectionAttribute::CustomResizingRegionSet,
+		ClothCollectionAttribute::CustomResizingRegionType
 	};
 
 	// All fixed attributes for this collection
@@ -138,16 +164,20 @@ namespace UE::Chaos::ClothAsset::Private
 		{ ClothCollectionGroup::SimFaces, SimFacesGroupAttributes },
 		{ ClothCollectionGroup::SimVertices2D, SimVertices2DGroupAttributes },
 		{ ClothCollectionGroup::SimVertices3D, SimVertices3DGroupAttributes },
+		{ ClothCollectionGroup::SimMorphTargets, SimMorphTargetsGroupAttributes },
+		{ ClothCollectionGroup::SimMorphTargetVertices, SimMorphTargetVerticesGroupAttributes },
 		{ ClothCollectionGroup::RenderFaces, RenderFacesGroupAttributes },
 		{ ClothCollectionGroup::RenderVertices, RenderVerticesGroupAttributes },
 		{ ClothCollectionGroup::Fabrics, SimFabricGroupAttributes },
 		{ ClothCollectionGroup::Solvers, SolverGroupAttributes },
+		{ ClothCollectionGroup::CustomResizingRegions, GroupResizingGroupAttributes },
 	};
 
 	// All paintable attributes for this collection
 	static const TMap<FName, TArray<FName>> UserAccessibleAttributeNamesMap =
 	{
-		{ ClothCollectionGroup::RenderVertices, { ClothCollectionAttribute::RenderDeformerSkinningBlend } },  // Can be painted if required
+		{ ClothCollectionGroup::SimVertices3D, { ClothCollectionAttribute::SimCustomResizingBlend } },  // Can be painted if required
+		{ ClothCollectionGroup::RenderVertices, { ClothCollectionAttribute::RenderDeformerSkinningBlend, ClothCollectionAttribute::RenderCustomResizingBlend } },  // Can be painted if required
 	};
 }  // End namespace UE::Chaos::ClothAsset::Private
 
@@ -202,7 +232,7 @@ namespace UE::Chaos::ClothAsset
 		FabricPressure = ManagedArrayCollection->FindAttribute<float>(ClothCollectionAttribute::FabricPressure, ClothCollectionGroup::Fabrics);
 		FabricLayer = ManagedArrayCollection->FindAttribute<int32>(ClothCollectionAttribute::FabricLayer, ClothCollectionGroup::Fabrics);
 		FabricCollisionThickness = ManagedArrayCollection->FindAttribute<float>(ClothCollectionAttribute::FabricCollisionThickness, ClothCollectionGroup::Fabrics);
-		
+
 		// Sim Faces Group
 		SimIndices2D = ManagedArrayCollection->FindAttribute<FIntVector3>(ClothCollectionAttribute::SimIndices2D, ClothCollectionGroup::SimFaces);
 		SimIndices3D = ManagedArrayCollection->FindAttribute<FIntVector3>(ClothCollectionAttribute::SimIndices3D, ClothCollectionGroup::SimFaces);
@@ -213,6 +243,7 @@ namespace UE::Chaos::ClothAsset
 
 		// Sim Vertices 3D Group
 		SimPosition3D = ManagedArrayCollection->FindAttribute<FVector3f>(ClothCollectionAttribute::SimPosition3D, ClothCollectionGroup::SimVertices3D);
+		PreResizedSimPosition3D = ManagedArrayCollection->FindAttribute<FVector3f>(ClothCollectionAttribute::PreResizedSimPosition3D, ClothCollectionGroup::SimVertices3D);
 		SimNormal = ManagedArrayCollection->FindAttribute<FVector3f>(ClothCollectionAttribute::SimNormal, ClothCollectionGroup::SimVertices3D);
 		SimBoneIndices = ManagedArrayCollection->FindAttribute<TArray<int32>>(ClothCollectionAttribute::SimBoneIndices, ClothCollectionGroup::SimVertices3D);
 		SimBoneWeights = ManagedArrayCollection->FindAttribute<TArray<float>>(ClothCollectionAttribute::SimBoneWeights, ClothCollectionGroup::SimVertices3D);
@@ -220,6 +251,17 @@ namespace UE::Chaos::ClothAsset
 		TetherReferenceLength = ManagedArrayCollection->FindAttribute<TArray<float>>(ClothCollectionAttribute::TetherReferenceLength, ClothCollectionGroup::SimVertices3D);
 		SimVertex2DLookup = ManagedArrayCollection->FindAttribute<TArray<int32>>(ClothCollectionAttribute::SimVertex2DLookup, ClothCollectionGroup::SimVertices3D);
 		SeamStitchLookup = ManagedArrayCollection->FindAttribute<TArray<int32>>(ClothCollectionAttribute::SeamStitchLookup, ClothCollectionGroup::SimVertices3D);
+		SimCustomResizingBlend = ManagedArrayCollection->FindAttribute<float>(ClothCollectionAttribute::SimCustomResizingBlend, ClothCollectionGroup::SimVertices3D);
+
+		// Sim Morph Targets Group
+		SimMorphTargetName = ManagedArrayCollection->FindAttribute<FString>(ClothCollectionAttribute::SimMorphTargetName, ClothCollectionGroup::SimMorphTargets);
+		SimMorphTargetVerticesStart = ManagedArrayCollection->FindAttribute<int32>(ClothCollectionAttribute::SimMorphTargetVerticesStart, ClothCollectionGroup::SimMorphTargets);
+		SimMorphTargetVerticesEnd = ManagedArrayCollection->FindAttribute<int32>(ClothCollectionAttribute::SimMorphTargetVerticesEnd, ClothCollectionGroup::SimMorphTargets);
+
+		// Sim Morph Targets Vertices Group
+		SimMorphTargetPositionDelta = ManagedArrayCollection->FindAttribute<FVector3f>(ClothCollectionAttribute::SimMorphTargetPositionDelta, ClothCollectionGroup::SimMorphTargetVertices);
+		SimMorphTargetTangentZDelta = ManagedArrayCollection->FindAttribute<FVector3f>(ClothCollectionAttribute::SimMorphTargetTangentZDelta, ClothCollectionGroup::SimMorphTargetVertices);
+		SimMorphTargetSimVertex3DIndex = ManagedArrayCollection->FindAttribute<int32>(ClothCollectionAttribute::SimMorphTargetSimVertex3DIndex, ClothCollectionGroup::SimMorphTargetVertices);
 
 		// Render Faces Group
 		RenderIndices = ManagedArrayCollection->FindAttribute<FIntVector3>(ClothCollectionAttribute::RenderIndices, ClothCollectionGroup::RenderFaces);
@@ -239,21 +281,43 @@ namespace UE::Chaos::ClothAsset
 		RenderDeformerSimIndices3D = ManagedArrayCollection->FindAttribute<TArray<FIntVector3>>(ClothCollectionAttribute::RenderDeformerSimIndices3D, ClothCollectionGroup::RenderVertices);
 		RenderDeformerWeight = ManagedArrayCollection->FindAttribute<TArray<float>>(ClothCollectionAttribute::RenderDeformerWeight, ClothCollectionGroup::RenderVertices);
 		RenderDeformerSkinningBlend = ManagedArrayCollection->FindAttribute<float>(ClothCollectionAttribute::RenderDeformerSkinningBlend, ClothCollectionGroup::RenderVertices);
+		RenderCustomResizingBlend = ManagedArrayCollection->FindAttribute<float>(ClothCollectionAttribute::RenderCustomResizingBlend, ClothCollectionGroup::RenderVertices);
+
+		// Group Resizing Group
+		CustomResizingRegionSet = ManagedArrayCollection->FindAttribute<FString>(ClothCollectionAttribute::CustomResizingRegionSet, ClothCollectionGroup::CustomResizingRegions);
+		CustomResizingRegionType = ManagedArrayCollection->FindAttribute<int32>(ClothCollectionAttribute::CustomResizingRegionType, ClothCollectionGroup::CustomResizingRegions);
 	}
 
-	bool FClothCollection::IsValid(EClothCollectionOptionalSchemas OptionalSchemas) const
+	bool FClothCollection::IsValid(EClothCollectionExtendedSchemas OptionalSchemas) const
 	{
+		if (EnumHasAnyFlags(OptionalSchemas, EClothCollectionExtendedSchemas::CookedOnly))
+		{
+			// Sim Morph Targets Group
+			return
+				SimMorphTargetName &&
+				SimMorphTargetVerticesStart &&
+				SimMorphTargetVerticesEnd &&
+
+				// Sim Morph Target Vertices Group
+				SimMorphTargetPositionDelta &&
+				SimMorphTargetTangentZDelta &&
+				SimMorphTargetSimVertex3DIndex &&
+
+				// Sim Vertices 3D Group
+				PreResizedSimPosition3D;
+		}
+
 		return
 			// LODs Group
 			PhysicsAssetPathName &&
 			SkeletalMeshPathName &&
 
 			// Solvers Group
-			(!EnumHasAnyFlags(OptionalSchemas, EClothCollectionOptionalSchemas::Solvers) ||
+			(!EnumHasAnyFlags(OptionalSchemas, EClothCollectionExtendedSchemas::Solvers) ||
 				(SolverGravity &&
-				 SolverAirDamping &&
-				 SolverSubSteps &&
-				 SolverTimeStep )) &&
+					SolverAirDamping &&
+					SolverSubSteps &&
+					SolverTimeStep)) &&
 
 			// Seam Group
 			SeamStitchStart &&
@@ -269,7 +333,7 @@ namespace UE::Chaos::ClothAsset
 			SimFacesStart &&
 			SimFacesEnd &&
 			SimPatternFabric &&
-		
+
 
 			// Render Patterns Group
 			RenderVerticesStart &&
@@ -277,7 +341,7 @@ namespace UE::Chaos::ClothAsset
 			RenderFacesStart &&
 			RenderFacesEnd &&
 			RenderMaterialPathName &&
-			(!EnumHasAnyFlags(OptionalSchemas, EClothCollectionOptionalSchemas::RenderDeformer) ||
+			(!EnumHasAnyFlags(OptionalSchemas, EClothCollectionExtendedSchemas::RenderDeformer) ||
 				RenderDeformerNumInfluences) &&
 
 			// Sim Faces Group
@@ -285,17 +349,17 @@ namespace UE::Chaos::ClothAsset
 			SimIndices3D &&
 
 			// Fabrics Group
-			(!EnumHasAnyFlags(OptionalSchemas, EClothCollectionOptionalSchemas::Fabrics) ||
+			(!EnumHasAnyFlags(OptionalSchemas, EClothCollectionExtendedSchemas::Fabrics) ||
 				(FabricBendingStiffness &&
-				FabricBucklingStiffness &&
-				FabricStretchStiffness &&
-				FabricBucklingRatio &&
-				FabricDensity &&
-				FabricFriction &&
-				FabricDamping &&
-				FabricPressure &&
-				FabricLayer &&
-				FabricCollisionThickness )) &&
+					FabricBucklingStiffness &&
+					FabricStretchStiffness &&
+					FabricBucklingRatio &&
+					FabricDensity &&
+					FabricFriction &&
+					FabricDamping &&
+					FabricPressure &&
+					FabricLayer &&
+					FabricCollisionThickness)) &&
 
 			// Sim Vertices 2D Group
 			SimPosition2D &&
@@ -310,6 +374,20 @@ namespace UE::Chaos::ClothAsset
 			TetherReferenceLength &&
 			SimVertex2DLookup &&
 			SeamStitchLookup &&
+			(!EnumHasAnyFlags(OptionalSchemas, EClothCollectionExtendedSchemas::Resizing) ||
+				(SimCustomResizingBlend && PreResizedSimPosition3D)) &&
+
+			// Sim Morph Targets Group
+			(!EnumHasAnyFlags(OptionalSchemas, EClothCollectionExtendedSchemas::SimMorphTargets) ||
+				(SimMorphTargetName &&
+					SimMorphTargetVerticesStart &&
+					SimMorphTargetVerticesEnd)) &&
+
+			// Sim Morph Target Vertices Group
+			(!EnumHasAnyFlags(OptionalSchemas, EClothCollectionExtendedSchemas::SimMorphTargets) ||
+				(SimMorphTargetPositionDelta &&
+					SimMorphTargetTangentZDelta &&
+					SimMorphTargetSimVertex3DIndex)) &&
 
 			// Render Faces Group
 			RenderIndices &&
@@ -323,16 +401,23 @@ namespace UE::Chaos::ClothAsset
 			RenderColor &&
 			RenderBoneIndices &&
 			RenderBoneWeights &&
-			(!EnumHasAnyFlags(OptionalSchemas, EClothCollectionOptionalSchemas::RenderDeformer) ||
+			(!EnumHasAnyFlags(OptionalSchemas, EClothCollectionExtendedSchemas::RenderDeformer) ||
 				(RenderDeformerPositionBaryCoordsAndDist &&
 				RenderDeformerNormalBaryCoordsAndDist &&
 				RenderDeformerTangentBaryCoordsAndDist &&
 				RenderDeformerSimIndices3D &&
 				RenderDeformerWeight &&
-				RenderDeformerSkinningBlend));
+				RenderDeformerSkinningBlend)) &&
+			(!EnumHasAnyFlags(OptionalSchemas, EClothCollectionExtendedSchemas::Resizing) ||
+				RenderCustomResizingBlend) &&
+				
+			// Group Resizing Group
+			(!EnumHasAnyFlags(OptionalSchemas, EClothCollectionExtendedSchemas::Resizing) ||
+				(CustomResizingRegionSet &&
+					CustomResizingRegionType));
 	}
 
-	void FClothCollection::DefineSchema(EClothCollectionOptionalSchemas OptionalSchemas)
+	void FClothCollection::DefineSchema(EClothCollectionExtendedSchemas OptionalSchemas)
 	{
 		using namespace UE::Chaos::ClothAsset::Private;
 
@@ -346,20 +431,41 @@ namespace UE::Chaos::ClothAsset
 		FManagedArrayCollection::FConstructionParameters SimFabricsDependency(ClothCollectionGroup::Fabrics, bSaved, bAllowCircularDependency);
 		FManagedArrayCollection::FConstructionParameters SimVertices2DDependency(ClothCollectionGroup::SimVertices2D, bSaved, bAllowCircularDependency);
 		FManagedArrayCollection::FConstructionParameters SimVertices3DDependency(ClothCollectionGroup::SimVertices3D, bSaved, bAllowCircularDependency);  // Any attribute with this dependency must handle welding and splitting in FCollectionClothSeamFacade
+		FManagedArrayCollection::FConstructionParameters SimMorphTargetVerticesDependency(ClothCollectionGroup::SimMorphTargetVertices, bSaved, bAllowCircularDependency);
+
+		if (EnumHasAnyFlags(OptionalSchemas, EClothCollectionExtendedSchemas::CookedOnly))
+		{
+			// Special case: only define cooked schema.
+
+			// Sim Morph Targets Group
+			SimMorphTargetName = &ManagedArrayCollection->AddAttribute<FString>(ClothCollectionAttribute::SimMorphTargetName, ClothCollectionGroup::SimMorphTargets);
+			SimMorphTargetVerticesStart = &ManagedArrayCollection->AddAttribute<int32>(ClothCollectionAttribute::SimMorphTargetVerticesStart, ClothCollectionGroup::SimMorphTargets);
+			SimMorphTargetVerticesEnd = &ManagedArrayCollection->AddAttribute<int32>(ClothCollectionAttribute::SimMorphTargetVerticesEnd, ClothCollectionGroup::SimMorphTargets);
+
+			// Sim Morph Target Vertices Group
+			SimMorphTargetPositionDelta = &ManagedArrayCollection->AddAttribute<FVector3f>(ClothCollectionAttribute::SimMorphTargetPositionDelta, ClothCollectionGroup::SimMorphTargetVertices);
+			SimMorphTargetTangentZDelta = &ManagedArrayCollection->AddAttribute<FVector3f>(ClothCollectionAttribute::SimMorphTargetTangentZDelta, ClothCollectionGroup::SimMorphTargetVertices);
+			SimMorphTargetSimVertex3DIndex = &ManagedArrayCollection->AddAttribute<int32>(ClothCollectionAttribute::SimMorphTargetSimVertex3DIndex, ClothCollectionGroup::SimMorphTargetVertices);
+			
+			// Sim Vertices 3D Group
+			PreResizedSimPosition3D = &ManagedArrayCollection->AddAttribute<FVector3f>(ClothCollectionAttribute::PreResizedSimPosition3D, ClothCollectionGroup::SimVertices3D);
+
+			return;
+		}
 
 		// LODs Group
 		PhysicsAssetPathName = &ManagedArrayCollection->AddAttribute<FString>(ClothCollectionAttribute::PhysicsAssetPathName, ClothCollectionGroup::Lods);
 		SkeletalMeshPathName = &ManagedArrayCollection->AddAttribute<FString>(ClothCollectionAttribute::SkeletalMeshPathName, ClothCollectionGroup::Lods);
 
 		// Solvers Group
-		if (EnumHasAnyFlags(OptionalSchemas, EClothCollectionOptionalSchemas::Solvers))
+		if (EnumHasAnyFlags(OptionalSchemas, EClothCollectionExtendedSchemas::Solvers))
 		{
 			SolverGravity = &ManagedArrayCollection->AddAttribute<FVector3f>(ClothCollectionAttribute::SolverGravity, ClothCollectionGroup::Solvers);
 			SolverAirDamping = &ManagedArrayCollection->AddAttribute<float>(ClothCollectionAttribute::SolverAirDamping, ClothCollectionGroup::Solvers);
 			SolverSubSteps = &ManagedArrayCollection->AddAttribute<int32>(ClothCollectionAttribute::SolverSubSteps, ClothCollectionGroup::Solvers);
 			SolverTimeStep = &ManagedArrayCollection->AddAttribute<float>(ClothCollectionAttribute::SolverTimeStep, ClothCollectionGroup::Solvers);
 		}
-		
+
 		// Seams Group
 		SeamStitchStart = &ManagedArrayCollection->AddAttribute<int32>(ClothCollectionAttribute::SeamStitchStart, ClothCollectionGroup::Seams, SeamStitchesDependency);
 		SeamStitchEnd = &ManagedArrayCollection->AddAttribute<int32>(ClothCollectionAttribute::SeamStitchEnd, ClothCollectionGroup::Seams, SeamStitchesDependency);
@@ -383,7 +489,7 @@ namespace UE::Chaos::ClothAsset
 		RenderMaterialPathName = &ManagedArrayCollection->AddAttribute<FString>(ClothCollectionAttribute::RenderMaterialPathName, ClothCollectionGroup::RenderPatterns);
 
 		//~ Fabric Group
-		if (EnumHasAnyFlags(OptionalSchemas, EClothCollectionOptionalSchemas::Fabrics))
+		if (EnumHasAnyFlags(OptionalSchemas, EClothCollectionExtendedSchemas::Fabrics))
 		{
 			FabricBendingStiffness = &ManagedArrayCollection->AddAttribute<FVector3f>(ClothCollectionAttribute::FabricBendingStiffness, ClothCollectionGroup::Fabrics);
 			FabricBucklingStiffness = &ManagedArrayCollection->AddAttribute<FVector3f>(ClothCollectionAttribute::FabricBucklingStiffness, ClothCollectionGroup::Fabrics);
@@ -396,7 +502,7 @@ namespace UE::Chaos::ClothAsset
 			FabricLayer = &ManagedArrayCollection->AddAttribute<int32>(ClothCollectionAttribute::FabricLayer, ClothCollectionGroup::Fabrics);
 			FabricCollisionThickness = &ManagedArrayCollection->AddAttribute<float>(ClothCollectionAttribute::FabricCollisionThickness, ClothCollectionGroup::Fabrics);
 		}
-		
+
 		// Sim Faces Group
 		SimIndices2D = &ManagedArrayCollection->AddAttribute<FIntVector3>(ClothCollectionAttribute::SimIndices2D, ClothCollectionGroup::SimFaces, SimVertices2DDependency);
 		SimIndices3D = &ManagedArrayCollection->AddAttribute<FIntVector3>(ClothCollectionAttribute::SimIndices3D, ClothCollectionGroup::SimFaces, SimVertices3DDependency);
@@ -415,6 +521,19 @@ namespace UE::Chaos::ClothAsset
 		SimVertex2DLookup = &ManagedArrayCollection->AddAttribute<TArray<int32>>(ClothCollectionAttribute::SimVertex2DLookup, ClothCollectionGroup::SimVertices3D, SimVertices2DDependency);
 		SeamStitchLookup = &ManagedArrayCollection->AddAttribute<TArray<int32>>(ClothCollectionAttribute::SeamStitchLookup, ClothCollectionGroup::SimVertices3D, SeamStitchesDependency);
 
+		if (EnumHasAnyFlags(OptionalSchemas, EClothCollectionExtendedSchemas::SimMorphTargets))
+		{
+			// Sim Morph Targets Group
+			SimMorphTargetName = &ManagedArrayCollection->AddAttribute<FString>(ClothCollectionAttribute::SimMorphTargetName, ClothCollectionGroup::SimMorphTargets);
+			SimMorphTargetVerticesStart = &ManagedArrayCollection->AddAttribute<int32>(ClothCollectionAttribute::SimMorphTargetVerticesStart, ClothCollectionGroup::SimMorphTargets, SimMorphTargetVerticesDependency);
+			SimMorphTargetVerticesEnd = &ManagedArrayCollection->AddAttribute<int32>(ClothCollectionAttribute::SimMorphTargetVerticesEnd, ClothCollectionGroup::SimMorphTargets, SimMorphTargetVerticesDependency);
+
+			// Sim Morph Target Vertices Group
+			SimMorphTargetPositionDelta = &ManagedArrayCollection->AddAttribute<FVector3f>(ClothCollectionAttribute::SimMorphTargetPositionDelta, ClothCollectionGroup::SimMorphTargetVertices);
+			SimMorphTargetTangentZDelta = &ManagedArrayCollection->AddAttribute<FVector3f>(ClothCollectionAttribute::SimMorphTargetTangentZDelta, ClothCollectionGroup::SimMorphTargetVertices);
+			SimMorphTargetSimVertex3DIndex = &ManagedArrayCollection->AddAttribute<int32>(ClothCollectionAttribute::SimMorphTargetSimVertex3DIndex, ClothCollectionGroup::SimMorphTargetVertices, SimVertices3DDependency);
+		}
+
 		// Render Faces Group
 		RenderIndices = &ManagedArrayCollection->AddAttribute<FIntVector3>(ClothCollectionAttribute::RenderIndices, ClothCollectionGroup::RenderFaces, RenderVerticesDependency);
 
@@ -428,7 +547,7 @@ namespace UE::Chaos::ClothAsset
 		RenderBoneIndices = &ManagedArrayCollection->AddAttribute<TArray<int32>>(ClothCollectionAttribute::RenderBoneIndices, ClothCollectionGroup::RenderVertices);
 		RenderBoneWeights = &ManagedArrayCollection->AddAttribute<TArray<float>>(ClothCollectionAttribute::RenderBoneWeights, ClothCollectionGroup::RenderVertices);
 
-		if (EnumHasAnyFlags(OptionalSchemas, EClothCollectionOptionalSchemas::RenderDeformer))
+		if (EnumHasAnyFlags(OptionalSchemas, EClothCollectionExtendedSchemas::RenderDeformer))
 		{
 			// Render Patterns Group
 			RenderDeformerNumInfluences = &ManagedArrayCollection->AddAttribute<int32>(ClothCollectionAttribute::RenderDeformerNumInfluences, ClothCollectionGroup::RenderPatterns);
@@ -440,6 +559,20 @@ namespace UE::Chaos::ClothAsset
 			RenderDeformerSimIndices3D = &ManagedArrayCollection->AddAttribute<TArray<FIntVector3>>(ClothCollectionAttribute::RenderDeformerSimIndices3D, ClothCollectionGroup::RenderVertices, SimVertices3DDependency);
 			RenderDeformerWeight = &ManagedArrayCollection->AddAttribute<TArray<float>>(ClothCollectionAttribute::RenderDeformerWeight, ClothCollectionGroup::RenderVertices);
 			RenderDeformerSkinningBlend = &ManagedArrayCollection->AddAttribute<float>(ClothCollectionAttribute::RenderDeformerSkinningBlend, ClothCollectionGroup::RenderVertices);
+		}
+		
+		if (EnumHasAnyFlags(OptionalSchemas, EClothCollectionExtendedSchemas::Resizing))
+		{
+			// Sim Vertices 3D Group
+			SimCustomResizingBlend = &ManagedArrayCollection->AddAttribute<float>(ClothCollectionAttribute::SimCustomResizingBlend, ClothCollectionGroup::SimVertices3D);
+			PreResizedSimPosition3D = &ManagedArrayCollection->AddAttribute<FVector3f>(ClothCollectionAttribute::PreResizedSimPosition3D, ClothCollectionGroup::SimVertices3D);
+
+			// Render Vertices Group
+			RenderCustomResizingBlend = &ManagedArrayCollection->AddAttribute<float>(ClothCollectionAttribute::RenderCustomResizingBlend, ClothCollectionGroup::RenderVertices);
+
+			// Group Resizing Group
+			CustomResizingRegionSet = &ManagedArrayCollection->AddAttribute<FString>(ClothCollectionAttribute::CustomResizingRegionSet, ClothCollectionGroup::CustomResizingRegions);
+			CustomResizingRegionType = &ManagedArrayCollection->AddAttribute<int32>(ClothCollectionAttribute::CustomResizingRegionType, ClothCollectionGroup::CustomResizingRegions);
 		}
 	}
 
@@ -466,7 +599,6 @@ namespace UE::Chaos::ClothAsset
 
 	void FClothCollection::SetNumElements(int32 InNumElements, const FName& GroupName)
 	{
-		check(IsValid());
 		check(InNumElements >= 0);
 		
 		const int32 NumElements = ManagedArrayCollection->NumElements(GroupName);
@@ -486,7 +618,6 @@ namespace UE::Chaos::ClothAsset
 
 	int32 FClothCollection::SetNumElements(int32 InNumElements, const FName& GroupName, TManagedArray<int32>* StartArray, TManagedArray<int32>* EndArray, int32 ArrayIndex)
 	{
-		check(IsValid());
 		check(InNumElements >= 0);
 
 		check(StartArray && StartArray->GetConstArray().IsValidIndex(ArrayIndex));
@@ -557,8 +688,6 @@ namespace UE::Chaos::ClothAsset
 		{
 			return;
 		}
-
-		check(IsValid());
 
 		check(StartArray && StartArray->GetConstArray().IsValidIndex(ArrayIndex));
 		check(EndArray && EndArray->GetConstArray().IsValidIndex(ArrayIndex));
@@ -701,17 +830,18 @@ namespace UE::Chaos::ClothAsset
 	template CHAOSCLOTHASSET_API TArray<FName> FClothCollection::GetUserDefinedAttributeNames<int32>(const FName& GroupName) const;
 	template CHAOSCLOTHASSET_API TArray<FName> FClothCollection::GetUserDefinedAttributeNames<float>(const FName& GroupName) const;
 	template CHAOSCLOTHASSET_API TArray<FName> FClothCollection::GetUserDefinedAttributeNames<FVector3f>(const FName& GroupName) const;
+	template CHAOSCLOTHASSET_API TArray<FName> FClothCollection::GetUserDefinedAttributeNames<TArray<int32>>(const FName& GroupName) const;
 
 	template<typename T UE_REQUIRES_DEFINITION(TIsUserAttributeType<T>::Value)>
-	TManagedArray<T>* FClothCollection::FindOrAddUserDefinedAttribute(const FName& Name, const FName& GroupName)
+	TManagedArray<T>* FClothCollection::FindOrAddUserDefinedAttribute(const FName& Name, const FName& GroupName, const FName& GroupDependency)
 	{
 		using namespace UE::Chaos::ClothAsset::Private;
 		if (const TArray<FName>* const FixedAttributeNames = FixedAttributeNamesMap.Find(GroupName))
 		{
-			// Only allow adding to know groups. Do not allow adding a name reserved as a fixed attribute.
+			// Only allow adding to known groups. Do not allow adding a name reserved as a fixed attribute.
 			if (!FixedAttributeNames->Contains(Name))
 			{
-				return ManagedArrayCollection->FindOrAddAttributeTyped<T>(Name, GroupName);
+				return ManagedArrayCollection->FindOrAddAttributeTyped<T>(Name, GroupName, FManagedArrayCollection::FConstructionParameters(GroupDependency));
 			}
 		}
 		if (const TArray<FName>* const UserAccessibleAttributeNames = UserAccessibleAttributeNamesMap.Find(GroupName))
@@ -724,10 +854,11 @@ namespace UE::Chaos::ClothAsset
 		}
 		return nullptr;
 	}
-	template CHAOSCLOTHASSET_API TManagedArray<bool>* FClothCollection::FindOrAddUserDefinedAttribute<bool>(const FName& Name, const FName& GroupName);
-	template CHAOSCLOTHASSET_API TManagedArray<int32>* FClothCollection::FindOrAddUserDefinedAttribute<int32>(const FName& Name, const FName& GroupName);
-	template CHAOSCLOTHASSET_API TManagedArray<float>* FClothCollection::FindOrAddUserDefinedAttribute<float>(const FName& Name, const FName& GroupName);
-	template CHAOSCLOTHASSET_API TManagedArray<FVector3f>* FClothCollection::FindOrAddUserDefinedAttribute<FVector3f>(const FName& Name, const FName& GroupName);
+	template CHAOSCLOTHASSET_API TManagedArray<bool>* FClothCollection::FindOrAddUserDefinedAttribute<bool>(const FName& Name, const FName& GroupName, const FName& GroupDependency);
+	template CHAOSCLOTHASSET_API TManagedArray<int32>* FClothCollection::FindOrAddUserDefinedAttribute<int32>(const FName& Name, const FName& GroupName, const FName& GroupDependency);
+	template CHAOSCLOTHASSET_API TManagedArray<float>* FClothCollection::FindOrAddUserDefinedAttribute<float>(const FName& Name, const FName& GroupName, const FName& GroupDependency);
+	template CHAOSCLOTHASSET_API TManagedArray<FVector3f>* FClothCollection::FindOrAddUserDefinedAttribute<FVector3f>(const FName& Name, const FName& GroupName, const FName& GroupDependency);
+	template CHAOSCLOTHASSET_API TManagedArray<TArray<int32>>* FClothCollection::FindOrAddUserDefinedAttribute<TArray<int32>>(const FName& Name, const FName& GroupName, const FName& GroupDependency);
 
 	void FClothCollection::RemoveUserDefinedAttribute(const FName& Name, const FName& GroupName)
 	{
@@ -768,6 +899,7 @@ namespace UE::Chaos::ClothAsset
 	template CHAOSCLOTHASSET_API bool FClothCollection::HasUserDefinedAttribute<int32>(const FName& Name, const FName& GroupName) const;
 	template CHAOSCLOTHASSET_API bool FClothCollection::HasUserDefinedAttribute<float>(const FName& Name, const FName& GroupName) const;
 	template CHAOSCLOTHASSET_API bool FClothCollection::HasUserDefinedAttribute<FVector3f>(const FName& Name, const FName& GroupName) const;
+	template CHAOSCLOTHASSET_API bool FClothCollection::HasUserDefinedAttribute<TArray<int32>>(const FName& Name, const FName& GroupName) const;
 
 	template<typename T UE_REQUIRES_DEFINITION(TIsUserAttributeType<T>::Value)>
 	const TManagedArray<T>* FClothCollection::GetUserDefinedAttribute(const FName& Name, const FName& GroupName) const
@@ -795,6 +927,7 @@ namespace UE::Chaos::ClothAsset
 	template CHAOSCLOTHASSET_API const TManagedArray<int32>* FClothCollection::GetUserDefinedAttribute<int32>(const FName& Name, const FName& GroupName) const;
 	template CHAOSCLOTHASSET_API const TManagedArray<float>* FClothCollection::GetUserDefinedAttribute<float>(const FName& Name, const FName& GroupName) const;
 	template CHAOSCLOTHASSET_API const TManagedArray<FVector3f>* FClothCollection::GetUserDefinedAttribute<FVector3f>(const FName& Name, const FName& GroupName) const;
+	template CHAOSCLOTHASSET_API const TManagedArray<TArray<int32>>* FClothCollection::GetUserDefinedAttribute<TArray<int32>>(const FName& Name, const FName& GroupName) const;
 
 	template<typename T UE_REQUIRES_DEFINITION(TIsUserAttributeType<T>::Value)>
 	TManagedArray<T>* FClothCollection::GetUserDefinedAttribute(const FName& Name, const FName& GroupName)
@@ -822,6 +955,7 @@ namespace UE::Chaos::ClothAsset
 	template CHAOSCLOTHASSET_API TManagedArray<int32>* FClothCollection::GetUserDefinedAttribute<int32>(const FName& Name, const FName& GroupName);
 	template CHAOSCLOTHASSET_API TManagedArray<float>* FClothCollection::GetUserDefinedAttribute<float>(const FName& Name, const FName& GroupName);
 	template CHAOSCLOTHASSET_API TManagedArray<FVector3f>* FClothCollection::GetUserDefinedAttribute<FVector3f>(const FName& Name, const FName& GroupName);
+	template CHAOSCLOTHASSET_API TManagedArray<TArray<int32>>* FClothCollection::GetUserDefinedAttribute<TArray<int32>>(const FName& Name, const FName& GroupName);
 
 	TArray<FName> FClothCollection::GetValidClothCollectionGroupName()
 	{

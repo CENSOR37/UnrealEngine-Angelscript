@@ -6,6 +6,8 @@
 #include "Graph/MovieGraphConfig.h"
 #include "Graph/Nodes/MovieGraphInputNode.h"
 #include "Graph/Nodes/MovieGraphOutputNode.h"
+#include "Graph/Nodes/MovieGraphRenderLayerNode.h"
+#include "Graph/Nodes/MovieGraphRerouteNode.h"
 #include "Graph/Nodes/MovieGraphSubgraphNode.h"
 #include "Graph/Nodes/MovieGraphVariableNode.h"
 #include "Graph/MovieGraphNode.h"
@@ -18,14 +20,17 @@
 #include "GraphEditor.h"
 #include "MovieEdGraphInputNode.h"
 #include "MovieEdGraphOutputNode.h"
+#include "MovieEdGraphRerouteNode.h"
 #include "MovieEdGraphVariableNode.h"
 #include "MoviePipelineEdGraphSubgraphNode.h"
+#include "MovieRenderPipelineCoreModule.h"
 
 TArray<UClass*> UMovieGraphSchema::MoviePipelineNodeClasses;
 
 #define LOCTEXT_NAMESPACE "MoviePipelineGraphSchema"
 
 const FName UMovieGraphSchema::PC_Branch(TEXT("branch"));	// The branch looks like an Exec pin, but isn't the same thing, so we don't use the BP Exec type
+const FName UMovieGraphSchema::PC_Wildcard(UEdGraphSchema_K2::PC_Wildcard);
 const FName UMovieGraphSchema::PC_Boolean(UEdGraphSchema_K2::PC_Boolean);
 const FName UMovieGraphSchema::PC_Byte(UEdGraphSchema_K2::PC_Byte);
 const FName UMovieGraphSchema::PC_Integer(UEdGraphSchema_K2::PC_Int);
@@ -50,10 +55,19 @@ namespace UE::MovieGraph::Private
 {
 	UMovieGraphNode* GetGraphNodeFromEdPin(const UEdGraphPin* InPin)
 	{
+		if (!InPin)
+		{
+			return nullptr;
+		}
+		
 		const UMoviePipelineEdGraphNodeBase* EdGraphNode = CastChecked<UMoviePipelineEdGraphNodeBase>(InPin->GetOwningNode());
 
 		UMovieGraphNode* RuntimeNode = EdGraphNode->GetRuntimeNode();
-		check(RuntimeNode);
+		if (!IsValid(RuntimeNode))
+		{
+			UE_LOG(LogMovieRenderPipeline, Warning, TEXT("Cannot find the runtime node associated with the editor node (the node may be from a plugin that's not currently loaded)."));
+			return nullptr;
+		}
 
 		return RuntimeNode;
 	}
@@ -61,6 +75,11 @@ namespace UE::MovieGraph::Private
 	UMovieGraphPin* GetGraphPinFromEdPin(const UEdGraphPin* InPin)
 	{
 		const UMovieGraphNode* GraphNode = GetGraphNodeFromEdPin(InPin);
+		if (!IsValid(GraphNode))
+		{
+			return nullptr;
+		}
+		
 		UMovieGraphPin* GraphPin = (InPin->Direction == EGPD_Input) ? GraphNode->GetInputPin(InPin->PinName) : GraphNode->GetOutputPin(InPin->PinName);
 		check(GraphPin);
 
@@ -70,6 +89,10 @@ namespace UE::MovieGraph::Private
 	UMovieGraphConfig* GetGraphFromEdPin(const UEdGraphPin* InPin)
 	{
 		const UMovieGraphNode* RuntimeNode = GetGraphNodeFromEdPin(InPin);
+		if (!IsValid(RuntimeNode))
+		{
+			return nullptr;
+		}
 
 		UMovieGraphConfig* RuntimeGraph = RuntimeNode->GetGraph();
 		check(RuntimeGraph);
@@ -159,7 +182,16 @@ UEdGraphPin* UMovieGraphSchema::DropPinOnNode(UEdGraphNode* InTargetNode, const 
 		FText NewMemberName;
 		if (InSourcePinName == NAME_None)
 		{
-			NewMemberName = (InSourcePinDirection == EGPD_Input) ? LOCTEXT("NewInputName", "NewInput") : LOCTEXT("NewOutputName", "NewOutput");
+			// If the source of the connection is a Render Layer node, then name the new member based on the layer name. Otherwise, give the new
+			// member a generic name.
+			if (const UMovieGraphRenderLayerNode* RenderLayerNode = Cast<UMovieGraphRenderLayerNode>(UE::MovieGraph::Private::GetGraphNodeFromEdPin(PinBeingDropped)))
+			{
+				NewMemberName = FText::FromString(RenderLayerNode->LayerName);
+			}
+			else
+			{
+				NewMemberName = (InSourcePinDirection == EGPD_Input) ? LOCTEXT("NewInputName", "NewInput") : LOCTEXT("NewOutputName", "NewOutput");
+			}
 		}
 		else
 		{
@@ -191,6 +223,70 @@ UEdGraphPin* UMovieGraphSchema::DropPinOnNode(UEdGraphNode* InTargetNode, const 
 	}
 
 	return NewEdPin; 
+}
+
+void UMovieGraphSchema::SetPinBeingDroppedOnNode(UEdGraphPin* InSourcePin) const
+{
+	PinBeingDropped = InSourcePin;
+}
+
+bool UMovieGraphSchema::SafeDeleteNodeFromGraph(UEdGraph* Graph, UEdGraphNode* Node) const
+{
+	if (!Graph || !Node)
+	{
+		return false;
+	}
+
+	const UMoviePipelineEdGraphNodeBase* EdGraphNode = CastChecked<UMoviePipelineEdGraphNodeBase>(Node);
+	UMovieGraphNode* RuntimeNode = EdGraphNode->GetRuntimeNode();
+	check(RuntimeNode);
+
+	UMovieGraphConfig* OwningGraph = RuntimeNode->GetGraph();
+	check(OwningGraph);
+
+	OwningGraph->RemoveNode(RuntimeNode);
+
+	return true;
+}
+
+void UMovieGraphSchema::OnPinConnectionDoubleCicked(UEdGraphPin* PinA, UEdGraphPin* PinB, const FVector2f& GraphPosition) const
+{
+	const FScopedTransaction Transaction(LOCTEXT("CreateRerouteNodeOnWire", "Create Reroute Node"));
+
+	// This is a temporary action for creating the reroute node, so the category, display name, tooltip, and keywords can just be empty.
+	constexpr int32 Grouping = 0;
+	const TSharedPtr<FMovieGraphSchemaAction> RerouteNodeAction =
+		MakeShared<FMovieGraphSchemaAction_NewNode>(FText::GetEmpty(), FText::GetEmpty(), FText::GetEmpty(), Grouping, FText::GetEmpty()); 
+	RerouteNodeAction->NodeClass = UMovieGraphRerouteNode::StaticClass();
+
+	// The node should be centered on where the mouse is clicked. The node's position is based on its top-left corner, so offset by
+	// half of its width/height to center it on the mouse. Note that the spacer size is duplicated from inside SGraphNodeKnot.
+	const FVector2f NodeSpacerSize(42.0f, 24.0f);
+	const FVector2f NodePosition = GraphPosition - (NodeSpacerSize * 0.5f);
+	
+	UEdGraph* OwningGraph = PinA->GetOwningNode()->GetGraph();
+	if (ensure(OwningGraph))
+	{
+		// Break the existing connection (ie, the connection that was clicked on).
+		PinA->BreakLinkTo(PinB);
+
+		// Create the reroute node. Use nullptr as the FromPin -- we'll manually perform connections via TryCreateConnection() so the
+		// pin type propagates properly and the runtime graph is informed of the change.
+		UEdGraphPin* FromPin = nullptr;
+		const UEdGraphNode* NewRerouteNode = RerouteNodeAction->PerformAction(OwningGraph, FromPin, NodePosition);
+
+		// Connect the reroute node's right (output) pin back to the previously-connected downstream node.
+		if (UEdGraphPin* OutputPin = NewRerouteNode->FindPin(NAME_None, EGPD_Output))
+		{
+			TryCreateConnection(OutputPin, PinB);
+		}
+
+		// Connect the reroute node's left (input) pin back to the previously-connected upstream node.
+		if (UEdGraphPin* InputPin = NewRerouteNode->FindPin(NAME_None, EGPD_Input))
+		{
+			TryCreateConnection(PinA, InputPin);
+		}
+	}
 }
 
 void UMovieGraphSchema::InitMoviePipelineNodeClasses()
@@ -312,8 +408,17 @@ void UMovieGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Context
 				{
 					// The branch restriction is "Any", so the node creation should be ok
 				}
-				
-				bCanAppearInMenu = bBranchRestrictionIsOk && (ContextMenuBuilder.FromPin->PinType.PinCategory == PC_Branch);
+
+				// Determine if the node can be shown in the menu. An exception to the above rules is the Reroute node -- this can always
+				// be created in any context.
+				if (PipelineNodeClass == UMovieGraphRerouteNode::StaticClass())
+				{
+					bCanAppearInMenu = true;
+				}
+				else
+				{
+					bCanAppearInMenu = bBranchRestrictionIsOk && (ContextMenuBuilder.FromPin->PinType.PinCategory == PC_Branch);
+				}
 			}
 		}
 		
@@ -368,32 +473,42 @@ const FPinConnectionResponse UMovieGraphSchema::CanCreateConnection(const UEdGra
 	const UMovieGraphPin* FromPin = UE::MovieGraph::Private::GetGraphPinFromEdPin(PinA);
 	const UMovieGraphPin* ToPin = UE::MovieGraph::Private::GetGraphPinFromEdPin(PinB);
 	
+	if (!IsValid(FromPin) || !IsValid(ToPin))
+	{
+		return FPinConnectionResponse(CONNECT_RESPONSE_DISALLOW, LOCTEXT("InvalidNodeError", "The to/from pin/node is invalid!"));
+	}
+	
 	return FromPin->CanCreateConnection_PinConnectionResponse(ToPin);
 }
 
 bool UMovieGraphSchema::TryCreateConnection(UEdGraphPin* InA, UEdGraphPin* InB) const
 {
-	// See if the native UEdGraph connection goes through
-	const bool bModified = Super::TryCreateConnection(InA, InB);
+	check(InA && InB);
+	const UEdGraphPin* A = (InA->Direction == EGPD_Output) ? InA : InB;
+	const UEdGraphPin* B = (InA->Direction == EGPD_Input) ? InA : InB;
 
-	// If it does, try to propagate the change to our runtime graph
+	const UMoviePipelineEdGraphNodeBase* EdGraphNodeA = CastChecked<UMoviePipelineEdGraphNodeBase>(A->GetOwningNode());
+	const UMoviePipelineEdGraphNodeBase* EdGraphNodeB = CastChecked<UMoviePipelineEdGraphNodeBase>(B->GetOwningNode());
+
+	UMovieGraphNode* RuntimeNodeA = EdGraphNodeA->GetRuntimeNode();
+	UMovieGraphNode* RuntimeNodeB = EdGraphNodeB->GetRuntimeNode();
+
+	// If the node associated with either of the pins is invalid, the node is probably from a plugin that isn't loaded. If this is the case, bail
+	// on creating the connection.
+	if (!IsValid(RuntimeNodeA) || !IsValid(RuntimeNodeB))
+	{
+		UE_LOG(LogMovieRenderPipeline, Warning, TEXT("Cannot create a connection to/from a node which is not currently valid (it may be from a plugin that's not currently loaded)."));
+		return false;
+	}
+
+	UMovieGraphConfig* RuntimeGraph = RuntimeNodeA->GetGraph();
+	check(RuntimeGraph);
+
+	// See if the native UEdGraph connection goes through.
+	// If the connection was made, try to propagate the change to our runtime graph.
+	const bool bModified = Super::TryCreateConnection(InA, InB);
 	if (bModified)
 	{
-		check(InA && InB);
-		const UEdGraphPin* A = (InA->Direction == EGPD_Output) ? InA : InB;
-		const UEdGraphPin* B = (InA->Direction == EGPD_Input) ? InA : InB;
-		check(A->Direction == EGPD_Output && B->Direction == EGPD_Input);
-
-		UMoviePipelineEdGraphNodeBase* EdGraphNodeA = CastChecked<UMoviePipelineEdGraphNodeBase>(A->GetOwningNode());
-		UMoviePipelineEdGraphNodeBase* EdGraphNodeB = CastChecked<UMoviePipelineEdGraphNodeBase>(B->GetOwningNode());
-
-		UMovieGraphNode* RuntimeNodeA = EdGraphNodeA->GetRuntimeNode();
-		UMovieGraphNode* RuntimeNodeB = EdGraphNodeB->GetRuntimeNode();
-		check(RuntimeNodeA && RuntimeNodeB);
-
-		UMovieGraphConfig* RuntimeGraph = RuntimeNodeA->GetGraph();
-		check(RuntimeGraph);
-
 		const bool bReconstructNodeB = RuntimeGraph->AddLabeledEdge(RuntimeNodeA, A->PinName, RuntimeNodeB, B->PinName);
 		//if (bReconstructNodeB)
 		//{
@@ -412,8 +527,14 @@ void UMovieGraphSchema::BreakPinLinks(UEdGraphPin& TargetPin, bool bSendsNodeNot
 	UEdGraphNode* GraphNode = TargetPin.GetOwningNode();
 	UMoviePipelineEdGraphNodeBase* MoviePipelineEdGraphNode = CastChecked<UMoviePipelineEdGraphNodeBase>(GraphNode);
 
+	// The node may be invalid if it's from a plugin that isn't currently loaded. Skip breaking the connection, although that's not ideal because the
+	// user is probably trying to get rid of the broken node.
 	UMovieGraphNode* RuntimeNode = MoviePipelineEdGraphNode->GetRuntimeNode();
-	check(RuntimeNode);
+	if (!IsValid(RuntimeNode))
+	{
+		UE_LOG(LogMovieRenderPipeline, Warning, TEXT("Cannot remove connection from node which is not currently valid (it may be from a plugin that's not currently loaded)."));
+		return;
+	}
 
 	UMovieGraphConfig* RuntimeGraph = RuntimeNode->GetGraph();
 	check(RuntimeGraph);
@@ -441,7 +562,12 @@ void UMovieGraphSchema::BreakSinglePinLink(UEdGraphPin* SourcePin, UEdGraphPin* 
 
 	UMovieGraphNode* SourceRuntimeNode = SourcePipelineGraphNode->GetRuntimeNode();
 	UMovieGraphNode* TargetRuntimeNode = TargetPipelineGraphNode->GetRuntimeNode();
-	check(SourceRuntimeNode && TargetRuntimeNode);
+
+	if (!IsValid(SourceRuntimeNode) || !IsValid(TargetRuntimeNode))
+	{
+		UE_LOG(LogMovieRenderPipeline, Warning, TEXT("Cannot remove connection from node which is not currently valid (it may be from a plugin that's not currently loaded)."));
+		return;
+	}
 
 	UMovieGraphConfig* RuntimeGraph = SourceRuntimeNode->GetGraph();
 	check(RuntimeGraph);
@@ -485,9 +611,11 @@ FLinearColor UMovieGraphSchema::GetTypeColor(const FName& InPinCategory, const F
 
 	if (InPinCategory == PC_Double)
 	{
-		return Settings->DoublePinTypeColor;
+		return Settings->FloatPinTypeColor;
 	}
 
+	// Use the same pin color for floats and doubles. These types can be used interchangeably within the graph, and it's confusing to have them
+	// be different colors (because it implies that they cannot be used together).
 	if (InPinCategory == PC_Real)
 	{
 		if (InPinSubCategory == PC_Float)
@@ -497,7 +625,7 @@ FLinearColor UMovieGraphSchema::GetTypeColor(const FName& InPinCategory, const F
 
 		if (InPinSubCategory == PC_Double)
 		{
-			return Settings->DoublePinTypeColor;
+			return Settings->FloatPinTypeColor;
 		}
 	}
 
@@ -611,7 +739,7 @@ FMovieGraphSchemaAction_NewNode::FMovieGraphSchemaAction_NewNode(FText InNodeCat
 	
 }
 
-UEdGraphNode* FMovieGraphSchemaAction_NewNode::PerformAction(UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2D Location, bool bSelectNewNode)
+UEdGraphNode* FMovieGraphSchemaAction_NewNode::PerformAction(UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2f& Location, bool bSelectNewNode)
 {
 	UMovieGraphConfig* RuntimeGraph = CastChecked<UMoviePipelineEdGraph>(ParentGraph)->GetPipelineGraph();
 	const FScopedTransaction Transaction(LOCTEXT("GraphEditor_NewNode", "Create Pipeline Graph Node."));
@@ -631,6 +759,10 @@ UEdGraphNode* FMovieGraphSchemaAction_NewNode::PerformAction(UEdGraph* ParentGra
 	if (RuntimeNode->IsA(UMovieGraphSubgraphNode::StaticClass()))
 	{
 		InvokableEdGraphNodeClass = UMoviePipelineEdGraphSubgraphNode::StaticClass();
+	}
+	else if (RuntimeNode->IsA(UMovieGraphRerouteNode::StaticClass()))
+	{
+		InvokableEdGraphNodeClass = UMoviePipelineEdGraphRerouteNode::StaticClass();
 	}
 	
 	UMoviePipelineEdGraphNode* GraphNode = NodeCreator.CreateUserInvokedNode(bSelectNewNode, InvokableEdGraphNodeClass);
@@ -656,7 +788,7 @@ FMovieGraphSchemaAction_NewVariableNode::FMovieGraphSchemaAction_NewVariableNode
 	
 }
 
-UEdGraphNode* FMovieGraphSchemaAction_NewVariableNode::PerformAction(UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2D Location, bool bSelectNewNode)
+UEdGraphNode* FMovieGraphSchemaAction_NewVariableNode::PerformAction(UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2f& Location, bool bSelectNewNode)
 {
 	UMovieGraphConfig* RuntimeGraph = CastChecked<UMoviePipelineEdGraph>(ParentGraph)->GetPipelineGraph();
 	const FScopedTransaction Transaction(LOCTEXT("GraphEditor_NewVariableNode", "Add New Variable Accessor Node"));
@@ -687,13 +819,13 @@ UEdGraphNode* FMovieGraphSchemaAction_NewVariableNode::PerformAction(UEdGraph* P
 	return GraphNode;
 }
 
-UEdGraphNode* FMovieGraphSchemaAction_NewComment::PerformAction(UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2D Location, bool bSelectNewNode)
+UEdGraphNode* FMovieGraphSchemaAction_NewComment::PerformAction(UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2f& Location, bool bSelectNewNode)
 {
 	UEdGraphNode_Comment* CommentTemplate = NewObject<UEdGraphNode_Comment>();
 
 	const TSharedPtr<SGraphEditor> GraphEditorPtr = SGraphEditor::FindGraphEditorForGraph(ParentGraph);
 
-	FVector2D SpawnLocation = Location;
+	FVector2f SpawnLocation = Location;
 	FSlateRect Bounds;
 	if (GraphEditorPtr && GraphEditorPtr->GetBoundsForSelectedNodes(Bounds, 50.0f))
 	{

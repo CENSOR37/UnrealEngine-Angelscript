@@ -6,7 +6,7 @@
 #include "PixelCaptureInputFrameRHI.h"
 #include "RenderingThread.h"
 #include "UnrealClient.h"
-#include "UtilsCommon.h"
+#include "UtilsAsync.h"
 
 namespace UE::PixelStreaming2
 {
@@ -47,15 +47,20 @@ namespace UE::PixelStreaming2
 			return;
 		}
 
+		TSharedPtr<FVideoProducerUserData> UserData = MakeShared<FVideoProducerUserData>();
+		UserData->ProducerName = TEXT("FVideoProducerPIEViewport");
+		UserData->ProductionBeginCycles = FPlatformTime::Cycles64();
+
 		ENQUEUE_RENDER_COMMAND(StreamViewportTextureCommand)
-		([&, FrameBuffer](FRHICommandList& RHICmdList) {
-			PushFrame(FPixelCaptureInputFrameRHI(FrameBuffer));
+		([&, FrameBuffer, UserData](FRHICommandList& RHICmdList) {
+			UserData->ProductionEndCycles = FPlatformTime::Cycles64();
+			PushFrame(FPixelCaptureInputFrameRHI(FrameBuffer, UserData));
 		});
 	}
 
 	FString FVideoProducerPIEViewport::ToString()
 	{
-		return TEXT("the PIE Viewport");
+		return VideoProducerIdentifiers::FVideoProducerPIEViewport;
 	}
 
 } // namespace UE::PixelStreaming2

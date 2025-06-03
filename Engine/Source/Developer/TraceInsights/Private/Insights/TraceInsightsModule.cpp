@@ -211,7 +211,7 @@ FString FTraceInsightsModule::GetDefaultStoreDir()
 	}
 
 	const FStoreClient::FStatus* Status = StoreClient->GetStatus();
-	if (!StoreClient)
+	if (!Status)
 	{
 		UE_LOG(TraceInsights, Error, TEXT("Failed to get the status of the store client."));
 		return FString("");
@@ -491,6 +491,13 @@ void FTraceInsightsModule::StartAnalysisForTraceFile(const TCHAR* InTraceFile, b
 		FInsightsManager::Get()->LoadTraceFile(FString(InTraceFile), InAutoQuit);
 	}
 	UpdateAppTitle();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uint16 FTraceInsightsModule::StartAnalysisWithDirectTrace()
+{
+	return FInsightsManager::Get()->ListenForDirectTrace();
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

@@ -5,14 +5,22 @@
 
 #include "LandscapePatchComponent.h"
 #include "LandscapeTextureBackedRenderTarget.h"
+#include "RHIAccess.h"
 
 #include "LandscapeTexturePatch.generated.h"
 
+class FTextureResource;
 class ULandscapeTexturePatch;
-
 class ULandscapeHeightTextureBackedRenderTarget;
 class UTexture;
 class UTexture2D;
+
+namespace UE::Landscape
+{
+	class FApplyLandscapeTextureHeightPatchPSParameters;
+	class FApplyLandscapeTextureWeightPatchPSParameters;
+	class FRDGBuilderRecorder;
+} // namespace UE::Landscape
 
 /**
  * Determines where the patch gets its information, which affects its memory usage in editor (not in runtime,
@@ -54,18 +62,18 @@ enum class ELandscapeTexturePatchBlendMode : uint8
 	// height using falloff/alpha. E.g. with no falloff and alpha 1, the landscape will
 	// be set directly to the height sampled from patch. With alpha 0.5, landscape height 
 	// will be averaged evenly with patch height.
-	AlphaBlend = static_cast<uint8>(UE::Landscape::FApplyLandscapeTextureHeightPatchPS::EBlendMode::AlphaBlend),
+	AlphaBlend,
 
 	// Interpreting the landscape mid value as 0, use the texture patch as an offset to
 	// apply to the landscape. Falloff/alpha will just affect the degree to which the offset
 	// is applied (e.g. alpha of 0.5 will apply just half the offset).
-	Additive = static_cast<uint8>(UE::Landscape::FApplyLandscapeTextureHeightPatchPS::EBlendMode::Additive),
+	Additive,
 
 	// Like Alpha Blend mode, but limited to only lowering the existing landscape values
-	Min = static_cast<uint8>(UE::Landscape::FApplyLandscapeTextureHeightPatchPS::EBlendMode::Min),
+	Min,
 
 	// Like Alpha Blend mode, but limited to only raising the existing landscape values
-	Max = static_cast<uint8>(UE::Landscape::FApplyLandscapeTextureHeightPatchPS::EBlendMode::Max)
+	Max
 };
 
 // Determines falloff method for the patch's influence.
@@ -121,7 +129,7 @@ enum class ELandscapeTextureHeightPatchZeroHeightMeaning : uint8
 
 //~ A struct in case we find that we need other encoding settings.
 USTRUCT(BlueprintType)
-struct LANDSCAPEPATCH_API FLandscapeTexturePatchEncodingSettings
+struct FLandscapeTexturePatchEncodingSettings
 {
 	GENERATED_BODY()
 public:
@@ -147,8 +155,8 @@ public:
  * Helper class for ULandscapeTexturePatch that stores information for a given weight layer.
  * Should not be used outside this class.
  */
-UCLASS(EditInlineNew, CollapseCategories)
-class LANDSCAPEPATCH_API ULandscapeWeightPatchTextureInfo : public UObject
+UCLASS(MinimalAPI, EditInlineNew, CollapseCategories)
+class ULandscapeWeightPatchTextureInfo : public UObject
 {
 	GENERATED_BODY()
 
@@ -212,8 +220,8 @@ protected:
 };
 
 
-UCLASS(Blueprintable, BlueprintType, ClassGroup = Landscape, meta = (BlueprintSpawnableComponent))
-class LANDSCAPEPATCH_API ULandscapeTexturePatch : public ULandscapePatchComponent
+UCLASS(MinimalAPI, Blueprintable, BlueprintType, ClassGroup = Landscape, meta = (BlueprintSpawnableComponent))
+class ULandscapeTexturePatch : public ULandscapePatchComponent
 {
 	GENERATED_BODY()
 
@@ -224,13 +232,16 @@ public:
 	using FEditLayerRenderItem = UE::Landscape::EditLayers::FEditLayerRenderItem;
 
 	// ILandscapeEditLayerRenderer, via ULandscapePatchComponent
-	virtual void GetRendererStateInfo(const ULandscapeInfo* InLandscapeInfo,
+	virtual void GetRendererStateInfo(const UE::Landscape::EditLayers::FMergeContext* InMergeContext,
 		FEditLayerTargetTypeState& OutSupportedTargetTypeState,
 		FEditLayerTargetTypeState& OutEnabledTargetTypeState,
-		TArray<TSet<FName>>& OutRenderGroups) const override;
+		TArray<TBitArray<>>& OutTargetLayerGroups) const override;
 	virtual FString GetEditLayerRendererDebugName() const override;
-	virtual TArray<FEditLayerRenderItem> GetRenderItems(const ULandscapeInfo* InLandscapeInfo) const override;
-	virtual void RenderLayer(FRenderParams& InRenderParams) override;
+	virtual TArray<FEditLayerRenderItem> GetRenderItems(const UE::Landscape::EditLayers::FMergeContext* InMergeContext) const override;
+	virtual UE::Landscape::EditLayers::ERenderFlags GetRenderFlags(const UE::Landscape::EditLayers::FMergeContext* InMergeContext) const override;
+	virtual bool CanGroupRenderLayerWith(TScriptInterface<ILandscapeEditLayerRenderer> InOtherRenderer) const override;
+	virtual bool RenderLayer(UE::Landscape::EditLayers::FRenderParams& RenderParams, UE::Landscape::FRDGBuilderRecorder& RDGBuilderRecorder) override;
+	virtual void BlendLayer(UE::Landscape::EditLayers::FRenderParams& RenderParams, UE::Landscape::FRDGBuilderRecorder& RDGBuilderRecorder) override;
 
 	// ULandscapePatchComponent
 	UTextureRenderTarget2D* RenderLayer_Native(const FLandscapeBrushParameters& InParameters, const FTransform& HeightmapToWorld) override;
@@ -242,10 +253,12 @@ public:
 
 	// UActorComponent
 	virtual TStructOnScope<FActorComponentInstanceData> GetComponentInstanceData() const override;
+	virtual void CheckForErrors() override;
 
 	// UObject
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 #endif
+	virtual void Serialize(FArchive& Ar) override;
 
 	/**
 	 * Gets the transform from patch to world. The transform is based off of the component
@@ -257,10 +270,9 @@ public:
 
 	/**
 	 * Gives size in unscaled world coordinates (ie before applying patch transform) of the patch as measured 
-	 * between the centers of the outermost pixels. Measuring the coverage this way means that a patch can 
-	 * affect the same region of the landscape regardless of patch resolution.
-	 * This is also the range across which bilinear interpolation always has correct values, so the area outside 
-	 * this center portion is usually set as a "dead" border that doesn't affect the landscape.
+	 * between the centers of the outermost pixels. This is the range across which bilinear interpolation
+	 * always has correct values, so the area outside this center portion in the texture does not affect
+	 * the landscape.
 	 */
 	UFUNCTION(BlueprintCallable, Category = LandscapePatch)
 	virtual FVector2D GetUnscaledCoverage() const { return FVector2D(UnscaledPatchCoverage); }
@@ -272,8 +284,10 @@ public:
 	virtual void SetUnscaledCoverage(FVector2D Coverage) { UnscaledPatchCoverage = Coverage; }
 
 	/**
-	 * Gives size in unscaled world coordinates of the patch in the world, based off of UnscaledCoverage and
-	 * texture resolution (i.e., adds a half-pixel around UnscaledCoverage).
+	 * When using an internal texture, gives size in unscaled world coordinates of the patch in the world,
+	 * based off of UnscaledCoverage and texture resolution (i.e., adds a half-pixel around UnscaledCoverage).
+	 * Does not reflect the resolution of any used texture assets (if the source mode is texture asset for
+	 * the height/weight patches).
 	 */
 	UFUNCTION(BlueprintCallable, Category = LandscapePatch)
 	virtual FVector2D GetFullUnscaledWorldSize() const;
@@ -337,7 +351,6 @@ public:
 			BlendMode = BlendModeIn;
 		}
 	}
-
 
 	// Height related functions:
 
@@ -456,7 +469,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category = LandscapePatch)
 	virtual void RemoveAllWeightPatches();
 
-	/** Sets the soure mode of all weight patches to "None". */
+	/** Sets the source mode of all weight patches to "None". */
 	UFUNCTION(BlueprintCallable, Category = LandscapePatch)
 	virtual void DisableAllWeightPatches();
 
@@ -465,6 +478,9 @@ public:
 	
 	UFUNCTION(BlueprintCallable, Category = LandscapePatch)
 	virtual ELandscapeTexturePatchSourceMode GetWeightPatchSourceMode(const FName& InWeightmapLayerName);
+
+	UFUNCTION(BlueprintCallable, Category = LandscapePatch)
+	virtual UTexture* GetWeightPatchTextureAsset(const FName& InWeightmapLayerName);
 
 	UFUNCTION(BlueprintCallable, Category = LandscapePatch)
 	virtual void SetWeightPatchSourceMode(const FName& InWeightmapLayerName, ELandscapeTexturePatchSourceMode NewMode);
@@ -541,7 +557,7 @@ protected:
 	/**
 	 * Texture used when source mode is set to a texture asset.
 	 */
-	UPROPERTY(EditAnywhere, Category = HeightPatch, meta = (EditConditionHides,
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = HeightPatch, meta = (EditConditionHides,
 		EditCondition = "HeightSourceMode == ELandscapeTexturePatchSourceMode::TextureAsset", 
 		DisallowedAssetDataTags = "VirtualTextureStreaming=True"))
 	TObjectPtr<UTexture> HeightTextureAsset = nullptr;
@@ -560,7 +576,7 @@ protected:
 	ELandscapeTextureHeightPatchEncoding HeightEncoding = ELandscapeTextureHeightPatchEncoding::WorldUnits;
 
 	/** Encoding settings. Not relevant when using native packed height as the encoding. */
-	UPROPERTY(EditAnywhere, Category = HeightPatch, meta = (UIMin = "0", UIMax = "1",
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = HeightPatch, meta = (UIMin = "0", UIMax = "1",
 		EditCondition = "HeightSourceMode != ELandscapeTexturePatchSourceMode::InternalTexture && HeightEncoding != ELandscapeTextureHeightPatchEncoding::NativePackedHeight"))
 	FLandscapeTexturePatchEncodingSettings HeightEncodingSettings;
 
@@ -624,18 +640,15 @@ protected:
 	 * resolution than the landscape (perhaps useful for slightly more accurate results while not aligned to landscape), and
 	 * a value less that 1.0 will use lower.
 	 */
-	UPROPERTY(EditAnywhere, Category = Initialization, meta = (
-		EditCondition = "bBaseResolutionOffLandscape"))
+	UPROPERTY(EditAnywhere, Category = Initialization, meta = (EditCondition = "bBaseResolutionOffLandscape"))
 	float ResolutionMultiplier = 1;
 
 	/** Texture width to use when reinitializing using Reinitialize Weights or ReinitializeHeight, if not basing resolution off landscape. */
-	UPROPERTY(EditAnywhere, Category = Initialization, meta = (EditCondition = "!bBaseResolutionOffLandscape", 
-		ClampMin = "1"))
+	UPROPERTY(EditAnywhere, Category = Initialization, meta = (EditCondition = "!bBaseResolutionOffLandscape", ClampMin = "1"))
 	int32 InitTextureSizeX = 33;
 
 	/** Texture height to use when reinitializing using Reinitialize Weights or ReinitializeHeight, if not basing resolution off landscape. */
-	UPROPERTY(EditAnywhere, Category = Initialization, meta = (EditCondition = "!bBaseResolutionOffLandscape", 
-		ClampMin = "1"))
+	UPROPERTY(EditAnywhere, Category = Initialization, meta = (EditCondition = "!bBaseResolutionOffLandscape", ClampMin = "1"))
 	int32 InitTextureSizeY = 33;
 
 private:
@@ -647,10 +660,13 @@ private:
 #if WITH_EDITOR
 	void TransitionHeightSourceModeInternal(ELandscapeTexturePatchSourceMode OldMode, ELandscapeTexturePatchSourceMode NewMode);
 	FLandscapeHeightPatchConvertToNativeParams GetHeightConvertToNativeParams() const;
-	UTextureRenderTarget2D* ApplyToHeightmap(UTextureRenderTarget2D* InCombinedResult, const FTransform& LandscapeHeightmapToWorld);
-	void ApplyToWeightmap(ULandscapeWeightPatchTextureInfo* PatchInfo,
-		TFunction<FRHITexture* ()> RenderThreadLandscapeTextureGetter, int32 LandscapeTextureSliceIndex,
-		const FIntPoint& LandscapeTextureResolution, const FTransform& LandscapeHeightmapToWorld);
+
+	UTextureRenderTarget2D* ApplyToHeightmap(bool bInPerformBlending, UE::Landscape::EditLayers::FRenderParams* RenderParams, UE::Landscape::FRDGBuilderRecorder& RDGBuilderRecorder, UTextureRenderTarget2D* InCombinedResult,
+		const FTransform& LandscapeHeightmapToWorld, bool& bHasRenderedSomething, ERHIAccess OutputAccess = ERHIAccess::None);
+
+	void ApplyToWeightmap(bool bInPerformBlending, UE::Landscape::EditLayers::FRenderParams* RenderParams, UE::Landscape::FRDGBuilderRecorder& RDGBuilderRecorder, ULandscapeWeightPatchTextureInfo* PatchInfo,
+		FTextureResource* InMergedLandscapeTextureResource, int32 LandscapeTextureSliceIndex, const FIntPoint& LandscapeTextureResolution, 
+		const FTransform& LandscapeHeightmapToWorld, bool& bHasRenderedSomething, ERHIAccess OutputAccess = ERHIAccess::None);
 
 	void GetCommonShaderParams(const FTransform& LandscapeHeightmapToWorldIn, 
 		const FIntPoint& SourceResolutionIn, const FIntPoint& DestinationResolutionIn,
@@ -658,10 +674,10 @@ private:
 		FIntRect& DestinationBoundsOut, FVector2f& EdgeUVDeadBorderOut, float& FalloffWorldMarginOut) const;
 	void GetHeightShaderParams(const FTransform& LandscapeHeightmapToWorldIn, 
 		const FIntPoint& SourceResolutionIn, const FIntPoint& DestinationResolutionIn,
-		UE::Landscape::FApplyLandscapeTextureHeightPatchPS::FParameters& ParamsOut, FIntRect& DestinationBoundsOut) const;
+		UE::Landscape::FApplyLandscapeTextureHeightPatchPSParameters& ParamsOut, FIntRect& DestinationBoundsOut) const;
 	void GetWeightShaderParams(const FTransform& LandscapeHeightmapToWorldIn, const FIntPoint& SourceResolutionIn, 
 		const FIntPoint& DestinationResolutionIn, const ULandscapeWeightPatchTextureInfo* WeightPatchInfo, 
-		UE::Landscape::FApplyLandscapeTextureWeightPatchPS::FParameters& ParamsOut, FIntRect& DestinationBoundsOut) const;
+		UE::Landscape::FApplyLandscapeTextureWeightPatchPSParameters& ParamsOut, FIntRect& DestinationBoundsOut) const;
 	FMatrix44f GetPatchToHeightmapUVs(const FTransform& LandscapeHeightmapToWorld, int32 PatchSizeX, int32 PatchSizeY, int32 HeightmapSizeX, int32 HeightmapSizeY) const;
 	void ReinitializeHeight(UTextureRenderTarget2D* InCombinedResult, const FTransform& LandscapeHeightmapToWorld);
 	/**
@@ -679,7 +695,3 @@ private:
 	UPROPERTY(EditDefaultsOnly, Category = Settings)
 	TEnumAsByte<ETextureRenderTargetFormat> HeightRenderTargetFormat = ETextureRenderTargetFormat::RTF_R32f;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

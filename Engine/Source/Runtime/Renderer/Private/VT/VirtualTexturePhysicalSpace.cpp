@@ -116,7 +116,7 @@ static EPixelFormat GetUnorderedAccessViewFormat(EPixelFormat InFormat)
 {
 	// Use alias formats for compressed textures on APIs where that is possible
 	// This allows us to compress runtime data directly to the physical texture
-	if (IsBlockCompressedFormat(InFormat))
+	if (IsAnyBlockCompressedPixelFormat(InFormat))
 	{
 		return GRHISupportsUAVFormatAliasing ? GetBlockCompressedFormatUAVAliasFormat(InFormat) : PF_Unknown;
 	}
@@ -175,13 +175,19 @@ void FVirtualTexturePhysicalSpace::InitRHI(FRHICommandListBase& RHICmdList)
 		FRHITexture* TextureRHI = PooledRenderTarget[Layer]->GetRHI();
 
 		// Create sRGB and non-sRGB shader resource views into the physical texture
-		FRHITextureSRVCreateInfo SRVCreateInfo;
-		SRVCreateInfo.Format = FormatSRV;
-		SRVCreateInfo.SRGBOverride = SRGBO_ForceDisable;
-		TextureSRV[Layer] = RHICmdList.CreateShaderResourceView(TextureRHI, SRVCreateInfo);
+		TextureSRV[Layer] = RHICmdList.CreateShaderResourceView(
+			TextureRHI,
+			FRHIViewDesc::CreateTextureSRV()
+				.SetDimensionFromTexture(TextureRHI)
+				.SetFormat(FormatSRV)
+				.SetDisableSRGB(true));
 
-		SRVCreateInfo.SRGBOverride = SRGBO_Default;
-		TextureSRV_SRGB[Layer] = RHICmdList.CreateShaderResourceView(TextureRHI, SRVCreateInfo);
+		TextureSRV_SRGB[Layer] = RHICmdList.CreateShaderResourceView(
+			TextureRHI,
+			FRHIViewDesc::CreateTextureSRV()
+				.SetDimensionFromTexture(TextureRHI)
+				.SetFormat(FormatSRV)
+				.SetDisableSRGB(false));
 	}
 
 	INC_MEMORY_STAT_BY(STAT_TotalPhysicalMemory, GetSizeInBytes());

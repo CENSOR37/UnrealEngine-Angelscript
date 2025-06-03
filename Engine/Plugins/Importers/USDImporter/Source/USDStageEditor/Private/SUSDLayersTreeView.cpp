@@ -6,9 +6,9 @@
 #include "SUSDStageEditorStyle.h"
 #include "USDClassesModule.h"
 #include "USDDragDropOp.h"
+#include "USDErrorUtils.h"
 #include "USDLayersViewModel.h"
 #include "USDLayerUtils.h"
-#include "USDLog.h"
 #include "USDMemory.h"
 #include "USDProjectSettings.h"
 #include "UsdWrappers/SdfChangeBlock.h"
@@ -45,7 +45,7 @@ namespace UE::USDLayersTreeViewImpl::Private
 		UE::FSdfLayer OutputLayer = UE::FSdfLayer::CreateNew(*TargetPath);
 		if (!OutputLayer)
 		{
-			UE_LOG(LogUsd, Warning, TEXT("Failed to export USD layer to path '%s'"), *TargetPath);
+			USD_LOG_WARNING(TEXT("Failed to export USD layer to path '%s'"), *TargetPath);
 			return;
 		}
 
@@ -583,11 +583,13 @@ FReply SUsdLayersTreeView::OnRowDragDetected(const FGeometry& Geometry, const FP
 	}
 
 	const FSlateBrush* Icon = FAppStyle::GetBrush(TEXT("Layer.Icon16x"));
-	FText DefaultHoverText = DraggedItems.Num() == 1 ? FText::Format(
-								 LOCTEXT("DefaultTextSingle", "USD layer '{0}'"),
-								 FText::FromString(StaticCastSharedRef<FUsdLayerViewModel>(*DraggedItems.CreateConstIterator())->LayerIdentifier)
-							 )
-													 : FText::Format(LOCTEXT("DefaultTextMultiple", "{0} USD layers"), DraggedItems.Num());
+	FText DefaultHoverText = DraggedItems.Num() == 1
+								 ? FText::Format(
+									   LOCTEXT("DefaultTextSingle", "USD layer '{0}'"),
+									   FText::FromString(StaticCastSharedRef<FUsdLayerViewModel>(*DraggedItems.CreateConstIterator())->LayerIdentifier
+									   )
+								   )
+								 : FText::Format(LOCTEXT("DefaultTextMultiple", "{0} USD layers"), DraggedItems.Num());
 
 	TSharedRef<FUsdDragDropOp> Op = MakeShared<FUsdDragDropOp>();
 	Op->OpType = EUsdDragDropOpType::Layers;
@@ -759,7 +761,6 @@ namespace UE::USDLayersTreeViewImpl::Private
 			default:
 			{
 				return false;
-				break;
 			}
 		}
 
@@ -1055,9 +1056,7 @@ FReply SUsdLayersTreeView::OnRowAcceptDrop(const FDragDropEvent& Event, EItemDro
 
 				if (!bInserted)
 				{
-					UE_LOG(
-						LogUsd,
-						Warning,
+					USD_LOG_WARNING(
 						TEXT("Failed to insert layer '%s' as a sublayer of '%s' at index '%d'"),
 						*LayerPin.GetIdentifier(),
 						*ParentLayer.GetIdentifier(),
@@ -1277,10 +1276,9 @@ TSharedPtr<SWidget> SUsdLayersTreeView::ConstructLayerContextMenu()
 						}
 					}
 
-					return bCanMute
-							   ? (bAnyIsMuted ? LOCTEXT("UnmuteLayerRightClick_ToolTip", "Unmute the selected muted layers")
-											  : LOCTEXT("MuteLayerRightClick_ToolTip", "Mute all selected layers"))
-							   : LOCTEXT("CantMuteLayerRightClick_ToolTip", "Cannot mute root layers or edit targets");
+					return bCanMute ? (bAnyIsMuted ? LOCTEXT("UnmuteLayerRightClick_ToolTip", "Unmute the selected muted layers")
+												   : LOCTEXT("MuteLayerRightClick_ToolTip", "Mute all selected layers"))
+									: LOCTEXT("CantMuteLayerRightClick_ToolTip", "Cannot mute root layers or edit targets");
 				}
 			)),
 			FSlateIcon(),
@@ -1401,15 +1399,11 @@ bool SUsdLayersTreeView::CanIsolateSelectedLayer() const
 		return false;
 	}
 
-	for (FUsdLayerViewModelRef SelectedItem : MySelectedItems)
-	{
-		const UE::FSdfLayerWeak& Layer = SelectedItem->GetLayer();
-		const bool bLayerIsStageRoot = Layer == UsdStage.GetRootLayer();
+	FUsdLayerViewModelRef SelectedItem = MySelectedItems[0];
+	const UE::FSdfLayerWeak& Layer = SelectedItem->GetLayer();
+	const bool bLayerIsStageRoot = Layer == UsdStage.GetRootLayer();
 
-		return SelectedItem->IsValid() && !bLayerIsStageRoot;
-	}
-
-	return false;
+	return SelectedItem->IsValid() && !bLayerIsStageRoot;
 }
 
 void SUsdLayersTreeView::OnIsolateSelectedLayer()
@@ -1425,6 +1419,8 @@ void SUsdLayersTreeView::OnIsolateSelectedLayer()
 	{
 		return;
 	}
+
+	FScopedTransaction Transaction(LOCTEXT("IsolateTransaction", "Changed layer isolation"));
 
 	for (FUsdLayerViewModelRef SelectedItem : MySelectedItems)
 	{
@@ -1847,11 +1843,10 @@ void SUsdLayersTreeView::OnAddSubLayer()
 	FScopedTransaction Transaction(LOCTEXT("AddExistingSublayerTransaction", "Add existing sublayer"));
 
 	TArray<FUsdLayerViewModelRef> MySelectedItems = GetSelectedItems();
-
-	for (FUsdLayerViewModelRef SelectedItem : MySelectedItems)
+	if (MySelectedItems.Num() > 0)
 	{
+		FUsdLayerViewModelRef SelectedItem = MySelectedItems[0];
 		SelectedItem->AddSubLayer(*SubLayerFile.GetValue());
-		break;
 	}
 
 	RequestTreeRefresh();
@@ -1869,10 +1864,10 @@ void SUsdLayersTreeView::OnNewSubLayer()
 	FScopedTransaction Transaction(LOCTEXT("AddNewSublayerTransaction", "Add new sublayer"));
 
 	TArray<FUsdLayerViewModelRef> MySelectedItems = GetSelectedItems();
-	for (FUsdLayerViewModelRef SelectedItem : MySelectedItems)
+	if (MySelectedItems.Num() > 0)
 	{
+		FUsdLayerViewModelRef SelectedItem = MySelectedItems[0];
 		SelectedItem->NewSubLayer(*SubLayerFile.GetValue());
-		break;
 	}
 
 	RequestTreeRefresh();

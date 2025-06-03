@@ -5,6 +5,7 @@
 #include "Serialization/AsyncLoadingThread.h"
 #include "Serialization/AsyncLoading2.h"
 #include "Serialization/EditorPackageLoader.h"
+#include "Serialization/TransactionallySafeAsyncLoading.h"
 #include "UObject/GCObject.h"
 #include "UObject/LinkerLoad.h"
 #include "IO/PackageId.h"
@@ -14,8 +15,9 @@
 #include "IO/IoDispatcher.h"
 #include "IO/IoDispatcherInternal.h"
 #include "HAL/IConsoleManager.h"
+#include "AutoRTFM.h"
 
-static bool GUseOldLoaderAsFallback = true;
+static bool GUseOldLoaderAsFallback = false;
 static FAutoConsoleVariableRef CVarGUseOldLoaderAsFallback(
 	TEXT("s.UseOldLoaderAsFallback"),
 	GUseOldLoaderAsFallback,
@@ -40,7 +42,7 @@ FThreadSafeCounter IAsyncPackageLoader::NextPackageRequestId;
 
 int32 IAsyncPackageLoader::GetNextRequestId()
 {
-	 return NextPackageRequestId.Increment();
+	return NextPackageRequestId.Increment();
 }
 
 class FEarlyRegistrationEventsRecorder
@@ -130,6 +132,7 @@ const FName PrestreamPackageClassNameLoad = FName("PrestreamPackage");
 FAsyncLoadingThreadSettings::FAsyncLoadingThreadSettings()
 	: bAsyncLoadingThreadEnabled(false)
 	, bAsyncPostLoadEnabled(false)
+	, bLooseFileLoadingEnabled(!!WITH_EDITOR)
 {
 #if THREADSAFE_UOBJECTS
 	check(GConfig);
@@ -144,6 +147,19 @@ FAsyncLoadingThreadSettings::FAsyncLoadingThreadSettings()
 	bool bCommandLineEnable = FParse::Param(FCommandLine::Get(), TEXT("AsyncLoadingThread"));
 	bAsyncLoadingThreadEnabled = bCommandLineEnable || (bConfigValue && FApp::ShouldUseThreadingForPerformance() && !bCommandLineDisable);
 
+#if WITH_EDITOR
+	if (bAsyncLoadingThreadEnabled)
+	{
+		const TCHAR* FlushStreamingOnGCStr = TEXT("gc.FlushStreamingOnGC");
+		IConsoleVariable* FlushStreamingOnGCVar = IConsoleManager::Get().FindConsoleVariable(FlushStreamingOnGCStr);
+		check(FlushStreamingOnGCVar);
+		const int CurrentFlushStreamingOnGCValue = FlushStreamingOnGCVar->GetInt();
+
+		UE_CLOG(CurrentFlushStreamingOnGCValue == 0, LogStreaming, Display, TEXT("Using AsyncLoadingThread in Editor; forcing %s=1"), FlushStreamingOnGCStr);
+		FlushStreamingOnGCVar->Set(1);
+	}
+#endif
+
 	// if we are on an uncooked platform the default value for async loading is disabled while it is enabled for cooked platform
 	bConfigValue = FPlatformProperties::RequiresCookedData() ? true : false;
 
@@ -151,6 +167,12 @@ FAsyncLoadingThreadSettings::FAsyncLoadingThreadSettings()
 	bCommandLineDisable = FParse::Param(FCommandLine::Get(), TEXT("NoAsyncPostLoad"));
 	bCommandLineEnable = FParse::Param(FCommandLine::Get(), TEXT("AsyncPostLoad"));
 	bAsyncPostLoadEnabled = bCommandLineEnable || (bConfigValue && FApp::ShouldUseThreadingForPerformance() && !bCommandLineDisable);
+
+	// By default the editor will look for uncooked files on disk and attempt to load them first
+	bConfigValue = !!WITH_EDITOR;
+	GConfig->GetBool(SectionName, TEXT("s.LooseFileLoadingEnabled"), bConfigValue, GEngineIni);
+	bCommandLineEnable = FParse::Param(FCommandLine::Get(), TEXT("loosefileloading"));
+	bLooseFileLoadingEnabled = bConfigValue || bCommandLineEnable;
 #endif
 }
 
@@ -214,6 +236,13 @@ void InitAsyncThread()
 #endif
 		FIoDispatcher& IoDispatcher = FIoDispatcher::Get();
 		const bool bHasScriptObjectsChunk = FIoDispatcherInternal::HasPackageData();
+
+		// If there is no IODispatcher data, enable the loose file loading path for zenloader so 
+		// the user can attempt to find content on disk, otherwise they will have no loading capabilities
+		if (!bHasScriptObjectsChunk)
+		{
+			FAsyncLoadingThreadSettings::Get().bLooseFileLoadingEnabled = true;
+		}
 		if (!bCommandLineDisabled && (bSettingsEnabled || bCommandLineEnabled))
 		{
 			GPackageLoader.Reset(MakeAsyncPackageLoader2(IoDispatcher));
@@ -247,6 +276,12 @@ void InitAsyncThread()
 			GPackageLoader.Reset(MakeAsyncPackageLoader2(FIoDispatcher::Get()));
 		}
 	}
+
+#if UE_AUTORTFM
+	// If we are using AutoRTFM we need to layer a transactionally safe package loader over
+	// whatever loader was to be used.
+	GPackageLoader.Reset(MakeTransactionallySafeAsyncPackageLoader(GPackageLoader.Release()));
+#endif
 
 	FPlatformAtomics::InterlockedIncrement(&GIsLoaderCreated);
 
@@ -702,7 +737,7 @@ void CancelAsyncLoading()
 	for (int32 ObjectIndex = 0; ObjectIndex < GUObjectArray.GetObjectArrayNum(); ++ObjectIndex)
 	{
 		FUObjectItem* ObjectItem = &GUObjectArray.GetObjectItemArrayUnsafe()[ObjectIndex];
-		if (UObject* Obj = static_cast<UObject*>(ObjectItem->Object))
+		if (UObject* Obj = static_cast<UObject*>(ObjectItem->GetObject()))
 		{
 			check(!Obj->HasAnyInternalFlags(AsyncFlags));
 		}
@@ -727,6 +762,12 @@ void NotifyRegistrationEvent(const TCHAR* PackageName, const TCHAR* Name, ENotif
 	{
 		GetEarlyRegistrationEventsRecorder().NotifyRegistrationEvent(PackageName, Name, NotifyRegistrationType, NotifyRegistrationPhase, InRegister, InbDynamic, FinishedObject);
 	}
+}
+
+void NotifyScriptVersePackage(Verse::VPackage* Package)
+{
+	check(GPackageLoader);
+	GPackageLoader->NotifyScriptVersePackage(Package);
 }
 
 void NotifyRegistrationComplete()

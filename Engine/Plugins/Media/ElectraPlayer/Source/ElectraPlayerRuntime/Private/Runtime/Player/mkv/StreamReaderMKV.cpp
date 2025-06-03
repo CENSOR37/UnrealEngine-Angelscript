@@ -235,13 +235,13 @@ void FStreamReaderMKV::HTTPUpdateStats(const FTimeValue& CurrentTime, const IEle
 	TSharedPtrTS<FStreamSegmentRequestMKV> SegmentRequest = CurrentRequest;
 	if (SegmentRequest.IsValid())
 	{
-		FMediaCriticalSection::ScopedLock lock(MetricUpdateLock);
+		FScopeLock lock(&MetricUpdateLock);
 		SegmentRequest->ConnectionInfo = Request->ConnectionInfo;
 		// Update the current download stats which we report periodically to the ABR.
 		Metrics::FSegmentDownloadStats& ds = SegmentRequest->DownloadStats;
 		if (Request->ConnectionInfo.EffectiveURL.Len())
 		{
-			ds.URL = Request->ConnectionInfo.EffectiveURL;
+			ds.URL.URL = Request->ConnectionInfo.EffectiveURL;
 		}
 		ds.HTTPStatusCode = Request->ConnectionInfo.StatusInfo.HTTPStatus;
 		ds.TimeToFirstByte = Request->ConnectionInfo.TimeUntilFirstByte;
@@ -274,7 +274,7 @@ void FStreamReaderMKV::HandleRequest()
 	{
 		EStreamType Type;
 		FString Kind;
-		FString Language;
+		BCP47::FLanguageTag LanguageTag;
 		FString PeriodID;
 		FString AdaptationSetID;
 		FString RepresentationID;
@@ -293,7 +293,7 @@ void FStreamReaderMKV::HandleRequest()
 			for(int32 nAdapt=0; nAdapt<NumAdapt; ++nAdapt)
 			{
 				TSharedPtrTS<IPlaybackAssetAdaptationSet> AdaptationSet = Request->MediaAsset->GetAdaptationSetByTypeAndIndex(TypesOfSupportedTracks[nStrType], nAdapt);
-				FString Language = AdaptationSet->GetLanguage();
+				const BCP47::FLanguageTag& LanguageTag = AdaptationSet->GetLanguageTag();
 				FString AdaptID = AdaptationSet->GetUniqueIdentifier();
 				int32 NumRepr = AdaptationSet->GetNumberOfRepresentations();
 				for(int32 nRepr=0; nRepr<NumRepr; ++nRepr)
@@ -305,7 +305,7 @@ void FStreamReaderMKV::HandleRequest()
 					LexFromString(TrackId, *ReprID);
 					FPlaylistTrackMetadata tmd;
 					tmd.Type = TypesOfSupportedTracks[nStrType];
-					tmd.Language = Language;
+					tmd.LanguageTag = LanguageTag;
 					tmd.Kind = nRepr == 0 ? TEXT("main") : TEXT("translation");	// perhaps this should come from querying the metadata instead of doing this over here...
 					tmd.PeriodID = Request->MediaAsset->GetUniqueIdentifier();
 					tmd.AdaptationSetID = AdaptID;
@@ -349,7 +349,7 @@ void FStreamReaderMKV::HandleRequest()
 	ds.ByteSize = -1;
 	ds.NumBytesDownloaded = 0;
 	ds.bInsertedFillerData = false;
-	ds.URL = TimelineAsset->GetMediaURL();
+	ds.URL.URL = TimelineAsset->GetMediaURL();
 	ds.bIsMissingSegment = false;
 	ds.bParseFailure = false;
 	ds.RetryNumber = Request->NumOverallRetries;
@@ -420,7 +420,7 @@ void FStreamReaderMKV::HandleRequest()
 					st.CSD->ParsedInfo.SetBitrate(st.Bitrate);
 				}
 				meta->Kind = SelectedTrackMetadata->Kind;
-				meta->Language = SelectedTrackMetadata->Language;
+				meta->LanguageTag = SelectedTrackMetadata->LanguageTag;
 				meta->Codec = st.CSD.IsValid() ? st.CSD->ParsedInfo.GetCodecName() : FString();
 				meta->PeriodID = SelectedTrackMetadata->PeriodID;
 				meta->PeriodAdaptationSetID = SelectedTrackMetadata->PeriodID + TEXT(".") + SelectedTrackMetadata->AdaptationSetID;
@@ -491,11 +491,6 @@ void FStreamReaderMKV::HandleRequest()
 					AccessUnit->LatestPTS = Request->LastPTS;
 
 					AccessUnit->AUCodecData = SelectedTrack.CSD;
-					AccessUnit->DropState = FAccessUnit::EDropState::None;
-					if (!SelectedTrack.bNeedToRecalculateDurations)
-					{
-						UpdateAUDropState(AccessUnit, Request);
-					}
 
 					// Set the sequence index member and update all timestamps with it as well.
 					AccessUnit->SequenceIndex = Request->TimestampSequenceIndex;
@@ -523,11 +518,26 @@ void FStreamReaderMKV::HandleRequest()
 
 						// Any additional data?
 						const TMap<uint64, TArray<uint8>>& BlockAdditionalData = Action->GetBlockAdditionalData();
-						// What type of additional data is there?
-						if (BlockAdditionalData.Contains(4))	// VP9 ITU T.35 metadata?
+						for(auto& badIt : BlockAdditionalData)
 						{
-							AccessUnit->DynamicSidebandData = MakeUnique<TMap<uint32, TArray<uint8>>>();
-							AccessUnit->DynamicSidebandData->Emplace(Utils::Make4CC('i','t','3','5'), BlockAdditionalData[4]);
+							auto AddDynamicBlockData = [&](const FName& InName, const TArray<uint8>& InData) -> void
+							{
+								if (!AccessUnit->DynamicSidebandData.IsValid())
+								{
+									AccessUnit->DynamicSidebandData = MakeUnique<TMap<FName, TArray<uint8>>>();
+								}
+								AccessUnit->DynamicSidebandData->Emplace(InName, InData);
+							};
+
+							// What type of additional data is there?
+							if (BlockAdditionalData.Contains(1))		// VP9 alpha channel?
+							{
+								AddDynamicBlockData(DynamicSidebandData::VPxAlpha, BlockAdditionalData[1]);
+							}
+							else if (BlockAdditionalData.Contains(4))	// VP9 ITU T.35 metadata?
+							{
+								AddDynamicBlockData(DynamicSidebandData::ITU_T_35, BlockAdditionalData[4]);
+							}
 						}
 					}
 					// VP8 codec?
@@ -695,7 +705,7 @@ void FStreamReaderMKV::HandleRequest()
 		ds.FailureReason = ClusterParser->GetLastError().GetMessage();
 	}
 	ds.bWasSuccessful = !bHasErrored;
-	ds.URL = Request->ConnectionInfo.EffectiveURL;
+	ds.URL.URL = Request->ConnectionInfo.EffectiveURL;
 	ds.HTTPStatusCode = Request->ConnectionInfo.StatusInfo.HTTPStatus;
 	ds.DurationDownloaded = DurationRead;
 	ds.DurationDelivered = DurationDelivered;
@@ -710,23 +720,6 @@ void FStreamReaderMKV::HandleRequest()
 	PlayerSessionServices->GetStreamSelector()->ReportDownloadEnd(ds);
 	Parameters.EventListener->OnFragmentClose(Request);
 }
-
-void FStreamReaderMKV::UpdateAUDropState(FAccessUnit* InAU, const TSharedPtrTS<FStreamSegmentRequestMKV>& InRequest)
-{
-	// If this is a continuation then we must not tag samples as being too early.
-	if (!InRequest->bIsContinuationSegment)
-	{
-		if (InAU->PTS + InAU->Duration < InRequest->FirstPTS)
-		{
-			InAU->DropState |= FAccessUnit::EDropState::TooEarly;
-		}
-	}
-	if (InAU->PTS >= InAU->LatestPTS)
-	{
-		InAU->DropState |= FAccessUnit::EDropState::TooLate;
-	}
-}
-
 
 FStreamReaderMKV::EEmitResult FStreamReaderMKV::EmitSamples(EEmitType InEmitType, const TSharedPtrTS<FStreamSegmentRequestMKV>& InRequest)
 {
@@ -765,7 +758,6 @@ FStreamReaderMKV::EEmitResult FStreamReaderMKV::EmitSamples(EEmitType InEmitType
 							if (i < td.SortedAccessUnitFIFO.Num()-1)
 							{
 								td.AccessUnitFIFO[0].AU->Duration = td.SortedAccessUnitFIFO[i+1].PTS - td.SortedAccessUnitFIFO[i].PTS;
-								UpdateAUDropState(td.AccessUnitFIFO[0].AU, InRequest);
 							}
 							else if (InEmitType == EEmitType::KnownDurationOnly)
 							{
@@ -944,7 +936,6 @@ int32 FStreamReaderMKV::FReadBuffer::ReadTo(void* IntoBuffer, int64 NumBytesToRe
 			}
 		}
 	}
-	return -1;
 }
 
 

@@ -304,11 +304,14 @@ void FNiagaraScriptInputCollectionViewModel::RefreshParameterViewModels()
 				ParameterViewModel = MakeShareable(new FNiagaraScriptParameterViewModel(GraphVariable, *InputNode, ObjectAsset, ParameterEditMode));
 			}
 
-			ParameterViewModel->OnNameChanged().AddSP(this, &FNiagaraScriptInputCollectionViewModel::OnParameterNameChanged, TWeakObjectPtr<UNiagaraNodeInput>(InputNode));
-			ParameterViewModel->OnTypeChanged().AddSP(this, &FNiagaraScriptInputCollectionViewModel::OnParameterTypeChanged, &GraphVariable);
-			ParameterViewModel->OnDefaultValueChanged().AddSP(this, &FNiagaraScriptInputCollectionViewModel::OnParameterValueChangedInternal, ParameterViewModel.ToSharedRef());
-			ParameterViewModels.Add(ParameterViewModel.ToSharedRef());
-			AddedInputNames.Add(InputNode->Input.GetName());
+			if (ParameterViewModel)
+			{
+				ParameterViewModel->OnNameChanged().AddSP(this, &FNiagaraScriptInputCollectionViewModel::OnParameterNameChanged, TWeakObjectPtr<UNiagaraNodeInput>(InputNode));
+				ParameterViewModel->OnTypeChanged().AddSP(this, &FNiagaraScriptInputCollectionViewModel::OnParameterTypeChanged, &GraphVariable);
+				ParameterViewModel->OnDefaultValueChanged().AddSP(this, &FNiagaraScriptInputCollectionViewModel::OnParameterValueChangedInternal, ParameterViewModel.ToSharedRef());
+				ParameterViewModels.Add(ParameterViewModel.ToSharedRef());
+				AddedInputNames.Add(InputNode->Input.GetName());
+			}
 		}
 	}
 
@@ -546,7 +549,7 @@ void FNiagaraScriptInputCollectionViewModel::OnParameterValueChangedInternal(TSh
 		}
 		else if (ChangedParameter->GetDefaultValueType() == INiagaraParameterViewModel::EDefaultValueType::ObjectAsset)
 		{
-			UObject* NewObject = ChangedParameter->GetDefaultValueObjectAsset();
+			TObjectPtr<UObject> NewObject = ChangedParameter->GetDefaultValueObjectAsset();
 
 			for (UNiagaraNodeInput* InputNodeToUpdate : InputNodesToUpdate)
 			{

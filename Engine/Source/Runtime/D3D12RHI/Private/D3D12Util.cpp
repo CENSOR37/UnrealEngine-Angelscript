@@ -9,6 +9,7 @@ D3D12Util.h: D3D RHI utility implementation.
 #include "EngineModule.h"
 #include "RendererInterface.h"
 #include "CoreGlobals.h"
+#include "Engine/GameEngine.h"
 #include "Misc/OutputDeviceRedirector.h"
 #include "HAL/ExceptionHandling.h"
 #if PLATFORM_WINDOWS
@@ -83,6 +84,28 @@ void SetName(FD3D12Resource* const Resource, const TCHAR* const Name)
 #else
 	UNREFERENCED_PARAMETER(Resource);
 	UNREFERENCED_PARAMETER(Name);
+#endif
+}
+
+FString GetD312ObjectName(ID3D12Object* const Object)
+{
+#if NAME_OBJECTS
+	if (Object == nullptr)
+		return FString("Unknown Resource");
+
+	#define MAX_OBJECT_NAME_LEN 512
+
+	TCHAR OutName[MAX_OBJECT_NAME_LEN];
+	UINT size = MAX_OBJECT_NAME_LEN;
+	HRESULT hr = Object->GetPrivateData(WKPDID_D3DDebugObjectNameW, &size, OutName);
+	check(size <= MAX_OBJECT_NAME_LEN);
+
+	if (hr != S_OK)
+		return FString("Unknown Resource");
+	
+	return FString(OutName);
+#else
+	return FString();
 #endif
 }
 
@@ -769,7 +792,8 @@ void FD3D12DynamicRHI::TerminateOnOutOfMemory(ID3D12Device* InDevice, HRESULT D3
 
 	// Also log Windows memory stats.
 	FPlatformMemory::DumpStats(*GLog);
-	
+	FPlatformMemory::bIsOOM = true;
+
 	UE_LOG(LogD3D12RHI, Fatal, TEXT("Out of video memory trying to allocate a rendering resource"));
 	if (!bGPUCrashOOM)
 	{
@@ -885,14 +909,22 @@ void FD3D12DynamicRHI::OutputGPUCrashReport(FTextBuilder& ErrorMessage)
 	}
 
 #if NV_AFTERMATH
-	UE::RHICore::Nvidia::Aftermath::FCrashResult AftermathResult = UE::RHICore::Nvidia::Aftermath::OnGPUCrash();
-	if (AftermathResult.GPUFaultAddress.IsSet())
+	TArray<UE::RHICore::Nvidia::Aftermath::FCrashResult> AftermathResults;
+	UE::RHICore::Nvidia::Aftermath::OnGPUCrash(AftermathResults);
+
+	for (const UE::RHICore::Nvidia::Aftermath::FCrashResult& AftermathResult : AftermathResults)
 	{
-		ForEachDevice(nullptr, [&](FD3D12Device* Device)
+		if (AftermathResult.GPUFaultAddress.IsSet())
 		{
-			D3D12RHI::LogPageFaultData(Device->GetParentAdapter(), Device, D3D12_GPU_VIRTUAL_ADDRESS(*AftermathResult.GPUFaultAddress));
-		});
+			ForEachDevice(nullptr, [&](FD3D12Device* Device)
+			{
+				D3D12RHI::LogPageFaultData(Device->GetParentAdapter(), Device, D3D12_GPU_VIRTUAL_ADDRESS(*AftermathResult.GPUFaultAddress));
+			});
+		}
 	}
+#endif
+#if INTEL_GPU_CRASH_DUMPS
+	UE::RHICore::Intel::GPUCrashDumps::OnGPUCrash();
 #endif
 
 #if PLATFORM_WINDOWS
@@ -921,11 +953,14 @@ void FD3D12DynamicRHI::OutputGPUCrashReport(FTextBuilder& ErrorMessage)
 	ErrorMessage.AppendLine(LOCTEXT("GPU Crashed", "GPU Crashed or D3D Device Removed.\n"));
 	ErrorMessage.AppendLine(LOCTEXT("GPU Crash Debugging enabled", "Check log for GPU state information."));
 #if NV_AFTERMATH
-	if (AftermathResult.DumpPath.IsSet())
+	for (const UE::RHICore::Nvidia::Aftermath::FCrashResult& AftermathResult : AftermathResults)
 	{
-		FFormatOrderedArguments Args;
-		Args.Add(FText::FromString(*AftermathResult.DumpPath));
-		ErrorMessage.AppendLineFormat(LOCTEXT("GPU CrashDump", "\nA GPU mini dump has been written to \"{0}\"."), Args);
+		if (AftermathResult.DumpPath.IsSet())
+		{
+			FFormatOrderedArguments Args;
+			Args.Add(FText::FromString(*AftermathResult.DumpPath));
+			ErrorMessage.AppendLineFormat(LOCTEXT("GPU CrashDump", "\nA GPU mini dump has been written to \"{0}\"."), Args);
+		}
 	}
 #endif
 }
@@ -934,6 +969,12 @@ void FD3D12DynamicRHI::TerminateOnGPUCrash()
 {
 	FTextBuilder ErrorMessage;
 	OutputGPUCrashReport(ErrorMessage);
+
+	UGameEngine* GameEngine = Cast<UGameEngine>(GEngine);
+	if (GameEngine)
+	{
+		GameEngine->OnGPUCrash();
+	}
 
 	// Show message box or trace information
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
@@ -961,49 +1002,106 @@ void FD3D12DynamicRHI::TerminateOnGPUCrash()
 	FPlatformMisc::RequestExit(true, TEXT("D3D12Util.TerminateOnGPUCrash"));
 }
 
+// It's possible for multiple threads to catch GPU crashes or other D3D errors at the same time. Make sure we only log the error once
+// by acquiring this critical section inside HandleFailedD3D12Result (and never releasing it, because those functions don't return).
+static FCriticalSection GD3DCallFailedCS;
+
+void FD3D12DynamicRHI::HandleFailedD3D12Result(HRESULT D3DResult, ID3D12Device* Device, bool bCreatingTextures, const TCHAR* Message)
+{
+	auto LogMessage = [Message](bool bFatal)
+	{
+		if (bFatal)
+		{
+			UE_LOG(LogD3D12RHI, Fatal, TEXT("%s"), Message);
+		}
+		else
+		{
+			UE_LOG(LogD3D12RHI, Error, TEXT("%s"), Message);
+		}
+	};
+
+	if (D3DResult == E_OUTOFMEMORY)
+	{
+		// Which ever thread wins the race gets to log the OOM error
+		GD3DCallFailedCS.Lock();
+		LogMessage(false);
+
+		// This function does not return.
+		TerminateOnOutOfMemory(Device, D3DResult, bCreatingTextures);
+	}
+	else if (D3DResult == DXGI_ERROR_DEVICE_REMOVED || D3DResult == DXGI_ERROR_DEVICE_HUNG || D3DResult == DXGI_ERROR_DEVICE_RESET)
+	{
+		if (IsInInterruptThread())
+		{
+			//
+			// We're already on the interrupt thread. We must not block on the lock, as the interrupt thread is responsible
+			// for reporting the GPU crash (we can only safely access the RHI breadcrumbs / active payloads from the interrupt thread).
+			//
+			// Attempt to take the crash lock to prevent other threads from log spamming, but don't give up if we fail to do so.
+			//
+			if (GD3DCallFailedCS.TryLock())
+			{
+				// We're the first thread to take the lock... log the error
+				LogMessage(false);
+			}
+
+			// This function does not return.
+			TerminateOnGPUCrash();
+		}
+		else
+		{
+			// Take the lock to ensure we report the error only once
+			GD3DCallFailedCS.Lock();
+			LogMessage(false);
+
+			// The interrupt thread must be the one to handle DXGI_ERROR_DEVICE_REMOVED etc.
+			// This function does not return.
+			ProcessInterruptQueueOnGPUCrash();
+		}
+	}
+	else
+	{
+		// For all other errors, take the lock to make sure we only report once
+		GD3DCallFailedCS.Lock();
+		LogMessage(false);
+	}
+
+	//
+	// We'll end up here for any D3D error not covered above, or if any of those functions happen to return (they shouldn't do).
+	//
+
+	// Make sure the log is flushed!
+	GLog->Panic();
+
+	// Make one final (fatal) log attempt
+	LogMessage(true);
+
+	// Force shutdown, we can't do anything useful anymore.
+	FPlatformMisc::RequestExit(true, TEXT("D3D12Util.HandleFailedD3D12Result"));
+}
+
 namespace D3D12RHI
 {
-	// It's possible for multiple threads to catch GPU crashes or other D3D errors at the same time. Make sure we only log the error once by acquiring
-	// this critical section inside VerifyD3D12Result and VerifyD3D12CreateTextureResult (and never releasing it, because those functions don't return).
-	static FCriticalSection GD3DCallFailedCS;
-
 	void VerifyD3D12Result(HRESULT D3DResult, const ANSICHAR* Code, const ANSICHAR* Filename, uint32 Line, ID3D12Device* Device, FString Message)
 	{
-		check(FAILED(D3DResult));
-		
-		GD3DCallFailedCS.Lock();
-
 		const FString& ErrorString = GetD3D12ErrorString(D3DResult, Device);
-		UE_LOG(LogD3D12RHI, Error, TEXT("%s failed \n at %s:%u \n with error %s\n%s"), ANSI_TO_TCHAR(Code), ANSI_TO_TCHAR(Filename), Line, *ErrorString, *Message);
-		
-		if (D3DResult == E_OUTOFMEMORY)
-		{
-			FD3D12DynamicRHI::GetD3DRHI()->TerminateOnOutOfMemory(Device, D3DResult, false);
-		}
-		else if (D3DResult == DXGI_ERROR_DEVICE_REMOVED || D3DResult == DXGI_ERROR_DEVICE_HUNG || D3DResult == DXGI_ERROR_DEVICE_RESET)
-		{
-			FD3D12DynamicRHI::GetD3DRHI()->ProcessInterruptQueueOnGPUCrash();
-		}
 
-		// Make sure the log is flushed!
-		GLog->Panic();
-
-		UE_LOG(LogD3D12RHI, Fatal, TEXT("%s failed \n at %s:%u \n with error %s\n%s"), ANSI_TO_TCHAR(Code), ANSI_TO_TCHAR(Filename), Line, *ErrorString, *Message);
-
-		// Force shutdown, we can't do anything useful anymore.
-		FPlatformMisc::RequestExit(true, TEXT("D3D12Util.VerifyD3D12Result"));
+		FD3D12DynamicRHI::GetD3DRHI()->HandleFailedD3D12Result(D3DResult, Device, false, *FString::Printf(
+			TEXT("%s failed \n at %s:%u \n with error %s\n%s"), 
+			ANSI_TO_TCHAR(Code),
+			ANSI_TO_TCHAR(Filename),
+			Line,
+			*ErrorString,
+			*Message
+		));
 	}
 
 	void VerifyD3D12CreateTextureResult(HRESULT D3DResult, const ANSICHAR* Code, const ANSICHAR* Filename, uint32 Line, const D3D12_RESOURCE_DESC& TextureDesc, ID3D12Device* Device)
 	{
-		check(FAILED(D3DResult));
-
-		GD3DCallFailedCS.Lock();
-
-		const FString ErrorString = GetD3D12ErrorString(D3DResult, nullptr);
+		const FString ErrorString = GetD3D12ErrorString(D3DResult, Device);
 		const TCHAR* D3DFormatString = UE::DXGIUtilities::GetFormatString(TextureDesc.Format);
 
-		UE_LOG(LogD3D12RHI, Error,
+		FD3D12DynamicRHI::GetD3DRHI()->HandleFailedD3D12Result(D3DResult, Device, true, *FString::Printf(
 			TEXT("%s failed \n at %s:%u \n with error %s, \n Size=%ix%ix%i Format=%s(0x%08X), NumMips=%i, Flags=%s"),
 			ANSI_TO_TCHAR(Code),
 			ANSI_TO_TCHAR(Filename),
@@ -1015,68 +1113,8 @@ namespace D3D12RHI
 			D3DFormatString,
 			TextureDesc.Format,
 			TextureDesc.MipLevels,
-			*GetD3D12TextureFlagString(TextureDesc.Flags));
-
-		// Terminate with device removed but we don't have any GPU crash dump information
-		if (D3DResult == DXGI_ERROR_DEVICE_REMOVED || D3DResult == DXGI_ERROR_DEVICE_HUNG || D3DResult == DXGI_ERROR_DEVICE_RESET)
-		{
-			FD3D12DynamicRHI::GetD3DRHI()->ProcessInterruptQueueOnGPUCrash();
-		}
-		else if (D3DResult == E_OUTOFMEMORY)
-		{
-			FD3D12DynamicRHI::GetD3DRHI()->TerminateOnOutOfMemory(Device, D3DResult, true);
-
-#if STATS
-			GetRendererModule().DebugLogOnCrash();
-#endif // STATS
-		}
-
-		// Make sure the log is flushed!
-		GLog->Panic();
-
-		UE_LOG(LogD3D12RHI, Fatal,
-			TEXT("%s failed \n at %s:%u \n with error %s, \n Size=%ix%ix%i Format=%s(0x%08X), NumMips=%i, Flags=%s"),
-			ANSI_TO_TCHAR(Code),
-			ANSI_TO_TCHAR(Filename),
-			Line,
-			*ErrorString,
-			TextureDesc.Width,
-			TextureDesc.Height,
-			TextureDesc.DepthOrArraySize,
-			D3DFormatString,
-			TextureDesc.Format,
-			TextureDesc.MipLevels,
-			*GetD3D12TextureFlagString(TextureDesc.Flags));
-
-		// Force shutdown, we can't do anything useful anymore.
-		FPlatformMisc::RequestExit(true, TEXT("D3D12Util.VerifyD3D12CreateTextureResult"));
-	}
-
-	void VerifyComRefCount(IUnknown* Object, int32 ExpectedRefs, const TCHAR* Code, const TCHAR* Filename, int32 Line)
-	{
-		int32 NumRefs;
-
-		if (Object)
-		{
-			Object->AddRef();
-			NumRefs = Object->Release();
-
-			checkSlow(NumRefs != ExpectedRefs);
-
-			if (NumRefs != ExpectedRefs)
-			{
-				UE_LOG(
-					LogD3D12RHI,
-					Error,
-					TEXT("%s:(%d): %s has %d refs, expected %d"),
-					Filename,
-					Line,
-					Code,
-					NumRefs,
-					ExpectedRefs
-					);
-			}
-		}
+			*GetD3D12TextureFlagString(TextureDesc.Flags)
+		));
 	}
 }
 
@@ -1340,8 +1378,46 @@ const FD3D12RootSignature* FD3D12Adapter::GetRootSignature(const FD3D12WorkGraph
 	FD3D12QuantizedBoundShaderState QBSS{};
 	QuantizeBoundShaderStateCommon(QBSS, WorkGraphShader, GetResourceBindingTier(), SV_All, true /*bAllowUAVs*/);
 
-	QBSS.RootSignatureType = WorkGraphShader->GetFrequency() == SF_WorkGraphRoot ? RS_WorkGraphGlobal : RS_WorkGraphLocal;
+	QBSS.RootSignatureType = WorkGraphShader->GetFrequency() == SF_WorkGraphRoot ? RS_WorkGraphGlobal : RS_WorkGraphLocalCompute;
 	check(QBSS.bAllowIAInputLayout == false); // No access to vertex buffers needed
+
+	return RootSignatureManager.GetRootSignature(QBSS);
+}
+
+const FD3D12RootSignature* FD3D12Adapter::GetGlobalWorkGraphRootSignature(const FRHIShaderBindingLayout& ShaderBindingLayout)
+{
+	FD3D12QuantizedBoundShaderState QBSS{};
+	FShaderRegisterCounts& QBSSRegisterCounts = QBSS.RegisterCounts[SV_All];
+
+	QBSS.ShaderBindingLayout = ShaderBindingLayout;
+	QBSS.RootSignatureType = RS_WorkGraphGlobal;
+	QBSS.bUseDiagnosticBuffer = true;
+
+#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
+	QBSS.bUseDirectlyIndexedResourceHeap = GetBindlessDescriptorAllocator().AreResourcesBindless();
+	QBSS.bUseDirectlyIndexedSamplerHeap = GetBindlessDescriptorAllocator().AreSamplersBindless();
+#endif
+
+	QBSSRegisterCounts.SamplerCount = MAX_SAMPLERS;
+	QBSSRegisterCounts.ShaderResourceCount = MAX_SRVS;
+	QBSSRegisterCounts.ConstantBufferCount = MAX_CBS;
+	QBSSRegisterCounts.UnorderedAccessCount = MAX_UAVS;
+
+	return RootSignatureManager.GetRootSignature(QBSS);
+}
+
+const FD3D12RootSignature* FD3D12Adapter::GetWorkGraphGraphicsRootSignature(const FBoundShaderStateInput& BSS)
+{
+	FD3D12QuantizedBoundShaderState QBSS{};
+
+	const D3D12_RESOURCE_BINDING_TIER ResourceBindingTier = GetResourceBindingTier();
+
+#if PLATFORM_SUPPORTS_MESH_SHADERS
+	QuantizeBoundShaderStateCommon(QBSS, FD3D12DynamicRHI::ResourceCast(BSS.GetWorkGraphShader()), ResourceBindingTier, SV_Mesh);
+#endif
+	QuantizeBoundShaderStateCommon(QBSS, FD3D12DynamicRHI::ResourceCast(BSS.GetPixelShader()), ResourceBindingTier, SV_Pixel, true /*bAllowUAVs*/);
+
+	QBSS.RootSignatureType = RS_WorkGraphLocalRaster;
 
 	return RootSignatureManager.GetRootSignature(QBSS);
 }
@@ -1513,13 +1589,14 @@ FString ConvertToResourceStateString(uint32 ResourceState)
 	return ResourceStateString;
 }
 
-void LogResourceBarriers(TConstArrayView<D3D12_RESOURCE_BARRIER> Barriers, ID3D12CommandList* const pCommandList)
+void LogResourceBarriers(TConstArrayView<D3D12_RESOURCE_BARRIER> Barriers, ID3D12CommandList* const pCommandList, ED3D12QueueType QueueType, const FString& ResourceName)
 {
 	// Configure what resource barriers are logged.
-	const bool bLogAll = false;
+	const bool bLogAll = true;
 	const bool bLogTransitionDepth = true;
 	const bool bLogTransitionRenderTarget = true;
 	const bool bLogTransitionUAV = true;
+	const bool bCheckResourceName = ResourceName.IsEmpty() ? false : true;
 
 	// Create the state bit mask to indicate what barriers should be logged.
 	uint32 ShouldLogMask = bLogAll ? static_cast<uint32>(-1) : 0;
@@ -1551,21 +1628,41 @@ void LogResourceBarriers(TConstArrayView<D3D12_RESOURCE_BARRIER> Barriers, ID3D1
 
 			if (bShouldLog)
 			{
-				UE_LOG(LogD3D12RHI, Log, TEXT("*** BARRIER (CmdList: %016llX) %u/%u: %016llX (Sub: %u), %s -> %s"), pCommandList, i + 1, Barriers.Num(),
-					currentBarrier.Transition.pResource,
-					currentBarrier.Transition.Subresource,
-					*StateBefore,
-					*StateAfter);
+				const FString BarrierResourceName = GetD312ObjectName(currentBarrier.Transition.pResource);
+
+				if ((bCheckResourceName == false) || (BarrierResourceName == ResourceName))
+				{
+					UE_LOG(LogD3D12RHI, Log, TEXT("*** BARRIER (CmdList: %016llX, Queue: %s) %u/%u: %s %016llX (Sub: %u), %s -> %s"), pCommandList, GetD3DCommandQueueTypeName(QueueType), i + 1, Barriers.Num(),
+						*BarrierResourceName,
+						currentBarrier.Transition.pResource,
+						currentBarrier.Transition.Subresource,
+						*StateBefore,
+						*StateAfter);
+				}
 			}
 			break;
 		}
 
 		case D3D12_RESOURCE_BARRIER_TYPE_UAV:
-			UE_LOG(LogD3D12RHI, Log, TEXT("*** BARRIER (CmdList: %016llX) %u/%u: UAV Barrier"), pCommandList, i + 1, Barriers.Num());
+			{
+				const FString BarrierResourceName = GetD312ObjectName(currentBarrier.UAV.pResource);
+				if ((bCheckResourceName == false) || (BarrierResourceName == ResourceName))
+				{
+					UE_LOG(LogD3D12RHI, Log, TEXT("*** BARRIER (CmdList: %016llX, Queue: %s) %u/%u: UAV Barrier %s"), pCommandList, GetD3DCommandQueueTypeName(QueueType), i + 1, Barriers.Num(), *BarrierResourceName);
+				}
+			}
 			break;
 
 		case D3D12_RESOURCE_BARRIER_TYPE_ALIASING:
-			UE_LOG(LogD3D12RHI, Log, TEXT("*** BARRIER (CmdList: %016llX) %u/%u: Aliasing Barrier, %016llX -> %016llX"), pCommandList, i + 1, Barriers.Num(), currentBarrier.Aliasing.pResourceBefore, currentBarrier.Aliasing.pResourceAfter);
+			{
+				const FString BarrierResourceNameBefore = GetD312ObjectName(currentBarrier.Aliasing.pResourceBefore);
+				const FString BarrierResourceNameAfter = GetD312ObjectName(currentBarrier.Aliasing.pResourceAfter);
+				
+				if ((bCheckResourceName == false) || (BarrierResourceNameBefore == ResourceName) || (BarrierResourceNameAfter == ResourceName))
+				{
+					UE_LOG(LogD3D12RHI, Log, TEXT("*** BARRIER (CmdList: %016llX, Queue: %s) %u/%u: Aliasing Barrier, %016llX %s -> %016llX %s"), pCommandList, GetD3DCommandQueueTypeName(QueueType), i + 1, Barriers.Num(), currentBarrier.Aliasing.pResourceBefore, *BarrierResourceNameBefore, currentBarrier.Aliasing.pResourceAfter, *BarrierResourceNameAfter);
+				}
+			}
 			break;
 
 		default:
@@ -1576,26 +1673,41 @@ void LogResourceBarriers(TConstArrayView<D3D12_RESOURCE_BARRIER> Barriers, ID3D1
 }
 
 
-D3D12_RESOURCE_STATES GetD3D12ResourceState(ERHIAccess InRHIAccess, ED3D12QueueType QueueType)
+D3D12_RESOURCE_STATES GetD3D12ResourceState(ERHIAccess InRHIAccess, ED3D12QueueType QueueType, FD3D12Texture* InRHID3D12Texture)
 {
 	// Add switch for common states (should cover all writeable states)
 	switch (InRHIAccess)
 	{
-	// all single write states
+		// all single write states
 	case ERHIAccess::RTV:					return D3D12_RESOURCE_STATE_RENDER_TARGET;
-	case ERHIAccess::UAVMask:		
-	case ERHIAccess::UAVCompute:	
+	case ERHIAccess::UAVMask:
+	case ERHIAccess::UAVCompute:
 	case ERHIAccess::UAVGraphics:			return D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 	case ERHIAccess::DSVWrite:				return D3D12_RESOURCE_STATE_DEPTH_WRITE;
 	case ERHIAccess::CopyDest:				return D3D12_RESOURCE_STATE_COPY_DEST;
 	case ERHIAccess::ResolveDst:			return D3D12_RESOURCE_STATE_RESOLVE_DEST;
 	case ERHIAccess::Present:				return D3D12_RESOURCE_STATE_PRESENT;
 
-	// Generic read for mask read states
-	case ERHIAccess::ReadOnlyMask:	
+		// Generic read for mask read states
+	case ERHIAccess::ReadOnlyMask:
 	case ERHIAccess::ReadOnlyExclusiveMask:	return D3D12_RESOURCE_STATE_GENERIC_READ;
 	default:
 	{
+		D3D12_RESOURCE_STATES ExtraReadState = D3D12_RESOURCE_STATES(0);
+
+		if (InRHID3D12Texture)
+		{
+// 			if (InRHID3D12Texture->GetResource()->IsDepthStencilResource())
+// 			{
+// 				ExtraReadState |= D3D12_RESOURCE_STATE_DEPTH_READ;
+// 			}
+			 
+			if (InRHID3D12Texture->SkipsFastClearFinalize())
+			{
+				ExtraReadState |= FD3D12CommandContext::SkipFastClearEliminateState;
+			}
+		}
+
 		// Special case for DSV read & write (Depth write allows depth read as well in D3D)
 		if (InRHIAccess == ERHIAccess(ERHIAccess::DSVRead | ERHIAccess::DSVWrite))
 		{
@@ -1612,11 +1724,11 @@ D3D12_RESOURCE_STATES GetD3D12ResourceState(ERHIAccess InRHIAccess, ED3D12QueueT
 			// Translate the requested after state to a D3D state
 			if (EnumHasAnyFlags(InRHIAccess, ERHIAccess::SRVGraphics) && QueueType == ED3D12QueueType::Direct)
 			{
-				State |= D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+				State |= D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | ExtraReadState;
 			}
 			if (EnumHasAnyFlags(InRHIAccess, ERHIAccess::SRVCompute))
 			{
-				State |= D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+				State |= D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | ExtraReadState;
 			}
 			if (EnumHasAnyFlags(InRHIAccess, ERHIAccess::VertexOrIndexBuffer))
 			{
@@ -1638,12 +1750,24 @@ D3D12_RESOURCE_STATES GetD3D12ResourceState(ERHIAccess InRHIAccess, ED3D12QueueT
 			{
 				State |= D3D12_RESOURCE_STATE_DEPTH_READ;
 			}
-#if PLATFORM_SUPPORTS_VARIABLE_RATE_SHADING
-			if (EnumHasAnyFlags(InRHIAccess, ERHIAccess::ShadingRateSource) && GRHISupportsAttachmentVariableRateShading)
+			if (EnumHasAnyFlags(InRHIAccess, ERHIAccess::ShadingRateSource))
 			{
-				State |= D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE;
-			}
+#if !UE_BUILD_SHIPPING
+				if (GRHISupportsAttachmentVariableRateShading == false)
+				{
+					static bool bLogOnce = true;
+					if (bLogOnce)
+					{
+						UE_LOG(LogD3D12RHI, Warning, TEXT("(%s) Resource state is D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE but RHI does not support VRS."), InRHID3D12Texture == nullptr ? TEXT("Unknown") : *InRHID3D12Texture->GetName().GetPlainNameString());
+					}
+					bLogOnce = false;
+				}
 #endif
+
+#if PLATFORM_SUPPORTS_VARIABLE_RATE_SHADING
+				State |= D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE;
+#endif
+			}
 
 			// Should have at least one valid state
 			check(State != D3D12_RESOURCE_STATE_COMMON);
@@ -1654,177 +1778,21 @@ D3D12_RESOURCE_STATES GetD3D12ResourceState(ERHIAccess InRHIAccess, ED3D12QueueT
 	}
 }
 
-//==================================================================================================================================
-// CResourceState
-// Tracking of per-resource or per-subresource state
-//==================================================================================================================================
-//----------------------------------------------------------------------------------------------------------------------------------
-void CResourceState::Initialize(uint32 SubresourceCount)
-{
-	check(0 == m_SubresourceState.Num());
-
-	// Allocate space for per-subresource tracking structures
-	check(SubresourceCount > 0);
-	m_SubresourceState.SetNumUninitialized(SubresourceCount);
-	check(m_SubresourceState.Num() == SubresourceCount);
-
-	// No internal transition yet
-	bHasInternalTransition = 0;
-
-	// All subresources start out in an unknown state
-	SetResourceState(D3D12_RESOURCE_STATE_TBD);
-
-	// Unknown hidden resource state
-	SetUAVHiddenResourceState(D3D12_RESOURCE_STATE_TBD);
-}
-
-//----------------------------------------------------------------------------------------------------------------------------------
-bool CResourceState::AreAllSubresourcesSame() const
-{
-	return m_AllSubresourcesSame && (m_ResourceState != D3D12_RESOURCE_STATE_TBD);
-}
-
-//----------------------------------------------------------------------------------------------------------------------------------
-bool CResourceState::CheckResourceState(D3D12_RESOURCE_STATES State) const
-{
-	if (m_AllSubresourcesSame)
-	{
-		return State == m_ResourceState;
-	}
-	else
-	{
-		// All subresources must be individually checked
-		const uint32 numSubresourceStates = m_SubresourceState.Num();
-		for (uint32 i = 0; i < numSubresourceStates; i++)
-		{
-			if (m_SubresourceState[i] != State)
-			{
-				return false;
-			}
-		}
-
-		return true;
-	}
-}
-
-//----------------------------------------------------------------------------------------------------------------------------------
-bool CResourceState::CheckResourceStateInitalized() const
-{
-	return m_SubresourceState.Num() > 0;
-}
-
-//----------------------------------------------------------------------------------------------------------------------------------
-D3D12_RESOURCE_STATES CResourceState::GetSubresourceState(uint32 SubresourceIndex) const
-{
-	if (m_AllSubresourcesSame)
-	{
-		return static_cast<D3D12_RESOURCE_STATES>(m_ResourceState);
-	}
-	else
-	{
-		check(SubresourceIndex < static_cast<uint32>(m_SubresourceState.Num()));
-		return m_SubresourceState[SubresourceIndex];
-	}
-}
-
-//----------------------------------------------------------------------------------------------------------------------------------
-
-bool CResourceState::CheckAllSubresourceSame()
-{
-	// already marked same?
-	if (m_AllSubresourcesSame)
-	{
-		return true;
-	}
-	else
-	{
-		D3D12_RESOURCE_STATES State = m_SubresourceState[0];
-
-		// All subresources must be individually checked
-		const uint32 numSubresourceStates = m_SubresourceState.Num();
-		for (uint32 i = 1; i < numSubresourceStates; i++)
-		{
-			if (m_SubresourceState[i] != State)
-			{
-				return false;
-			}
-		}
-
-		SetResourceState(State);
-
-		return true;
-	}
-}
-
-//----------------------------------------------------------------------------------------------------------------------------------
-void CResourceState::SetResourceState(D3D12_RESOURCE_STATES State)
-{
-	m_AllSubresourcesSame = 1;
-
-	// m_ResourceState is restricted to 31 bits.  Ensure State can be properly represented.
-	check((State & (1 << 31)) == 0);
-
-	m_ResourceState = *reinterpret_cast<uint32*>(&State);
-
-	// State is now tracked per-resource, so m_SubresourceState should not be read.
-#if UE_BUILD_DEBUG
-	const uint32 numSubresourceStates = m_SubresourceState.Num();
-	for (uint32 i = 0; i < numSubresourceStates; i++)
-	{
-		m_SubresourceState[i] = D3D12_RESOURCE_STATE_CORRUPT;
-	}
-#endif
-}
-
-//----------------------------------------------------------------------------------------------------------------------------------
-void CResourceState::SetSubresourceState(uint32 SubresourceIndex, D3D12_RESOURCE_STATES State)
-{
-	// If setting all subresources, or the resource only has a single subresource, set the per-resource state
-	if (SubresourceIndex == D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES ||
-		m_SubresourceState.Num() == 1)
-	{
-		SetResourceState(State);
-	}
-	else
-	{
-		check(SubresourceIndex < static_cast<uint32>(m_SubresourceState.Num()));
-
-		// If state was previously tracked on a per-resource level, then transition to per-subresource tracking
-		if (m_AllSubresourcesSame)
-		{
-			const uint32 numSubresourceStates = m_SubresourceState.Num();
-			for (uint32 i = 0; i < numSubresourceStates; i++)
-			{
-				m_SubresourceState[i] = static_cast<D3D12_RESOURCE_STATES>(m_ResourceState);
-			}
-
-			m_AllSubresourcesSame = 0;
-
-			// State is now tracked per-subresource, so m_ResourceState should not be read.
-#if UE_BUILD_DEBUG
-			m_ResourceState = D3D12_RESOURCE_STATE_CORRUPT;
-#endif
-		}
-
-		m_SubresourceState[SubresourceIndex] = State;
-	}
-}
-
 #if ASSERT_RESOURCE_STATES
 // Forward declarations are required for the template functions
-template bool AssertResourceState(ID3D12CommandList* pCommandList, FD3D12View* pView, const D3D12_RESOURCE_STATES& State);
-
-bool AssertResourceState(ID3D12CommandList* pCommandList, FD3D12View* pView, const D3D12_RESOURCE_STATES& State)
-{
-	// Check the view
-	if (!pView)
-	{
-		// No need to check null views
-		return true;
-	}
-
-	return AssertResourceState(pCommandList, pView->GetResource(), State, pView->GetViewSubresourceSubset());
-}
+// template bool AssertResourceState(ID3D12CommandList* pCommandList, FD3D12View* pView, const D3D12_RESOURCE_STATES& State);
+// 
+// bool AssertResourceState(ID3D12CommandList* pCommandList, FD3D12View* pView, const D3D12_RESOURCE_STATES& State)
+// {
+// 	// Check the view
+// 	if (!pView)
+// 	{
+// 		// No need to check null views
+// 		return true;
+// 	}
+// 
+// 	return AssertResourceState(pCommandList, pView->GetResource(), State, pView->GetViewSubresourceSubset());
+// }
 
 bool AssertResourceState(ID3D12CommandList* pCommandList, FD3D12Resource* pResource, const D3D12_RESOURCE_STATES& State, uint32 Subresource)
 {
@@ -1893,6 +1861,8 @@ DEFINE_STAT(STAT_D3D12NumCommandAllocators);
 DEFINE_STAT(STAT_D3D12NumCommandLists);
 DEFINE_STAT(STAT_D3D12NumQueryHeaps);
 DEFINE_STAT(STAT_D3D12NumPSOs);
+DEFINE_STAT(STAT_D3D12ExecutedCommandLists);
+DEFINE_STAT(STAT_D3D12ExecutedCommandListBatches);
 
 DEFINE_STAT(STAT_D3D12TexturesAllocated);
 DEFINE_STAT(STAT_D3D12TexturesReleased);

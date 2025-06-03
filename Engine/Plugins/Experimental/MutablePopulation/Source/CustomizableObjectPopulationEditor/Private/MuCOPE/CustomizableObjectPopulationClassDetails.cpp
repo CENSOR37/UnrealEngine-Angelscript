@@ -2,7 +2,6 @@
 
 #include "MuCOPE/CustomizableObjectPopulationClassDetails.h"
 
-#include "MuCOE/UnrealEditorPortabilityHelpers.h"
 #include "Curves/CurveLinearColor.h"
 #include "DetailLayoutBuilder.h"
 #include "Framework/Views/TableViewMetadata.h"
@@ -44,8 +43,8 @@ void FCustomizableObjectPopulationClassDetails::CustomizeDetails(IDetailLayoutBu
 	PopulationClass = nullptr;
 	DetailBuilderPtr = &DetailBuilder;
 
-	const IDetailsView* DetailsView = DetailBuilder.GetDetailsView();
-	if (DetailsView->GetSelectedObjects().Num())
+	TSharedPtr<const IDetailsView> DetailsView = DetailBuilder.GetDetailsViewSharedPtr();
+	if (DetailsView && DetailsView->GetSelectedObjects().Num())
 	{
 		PopulationClass = Cast<UCustomizableObjectPopulationClass>(DetailsView->GetSelectedObjects()[0].Get());
 	}
@@ -252,7 +251,7 @@ void SPopulationClassTagManager::BuildAllowlistWidget()
 			.ToolTipText(LOCTEXT("AddAllowlistTag", "Add Allow List Tag"))
 			[
 				SNew(SImage)
-				.Image(UE_MUTABLE_GET_BRUSH(TEXT("Plus")))
+				.Image(FAppStyle::GetBrush(TEXT("Plus")))
 			]
 		]
 	];
@@ -309,7 +308,7 @@ void SPopulationClassTagManager::BuildBlocklistWidget()
 			.ToolTipText(LOCTEXT("AddBlocklistTag", "Add Block List Tag"))
 			[
 				SNew(SImage)
-				.Image(UE_MUTABLE_GET_BRUSH(TEXT("Plus")))
+				.Image(FAppStyle::GetBrush(TEXT("Plus")))
 			]
 		]
 	];
@@ -437,7 +436,7 @@ void SPopulationClassTagList::Construct(const FArguments& InArgs)
 		.ToolTipText(LOCTEXT("RemoveTag", "Remove Tag"))
 		[
 			SNew(SImage)
-			.Image(UE_MUTABLE_GET_BRUSH(TEXT("Cross")))
+			.Image(FAppStyle::GetBrush(TEXT("Cross")))
 		]
 	];
 
@@ -609,7 +608,7 @@ void SPopulationClassCharacteristic::Construct(const FArguments& InArgs)
 				.ToolTipText(LOCTEXT("AddConstraint", "Add a New Constraint"))
 				[
 					SNew(SImage)
-					.Image(UE_MUTABLE_GET_BRUSH(TEXT("Plus")))
+					.Image(FAppStyle::GetBrush(TEXT("Plus")))
 				]
 			];
 		}
@@ -691,7 +690,7 @@ void SPopulationClassCharacteristic::Construct(const FArguments& InArgs)
 				.OnClicked(this, &SPopulationClassCharacteristic::OnRemoveCharacteristicButtonPressed)
 				[
 					SNew(SImage)
-					.Image(UE_MUTABLE_GET_BRUSH(TEXT("Cross")))
+					.Image(FAppStyle::GetBrush(TEXT("Cross")))
 				]
 			]
 
@@ -863,7 +862,7 @@ void SPopulationClassConstraint::Construct(const FArguments& InArgs)
 							.Visibility(multiConstraint ? EVisibility::Visible : EVisibility::Collapsed)
 							[
 								SNew(SImage)
-								.Image(UE_MUTABLE_GET_BRUSH(TEXT("Cross")))
+								.Image(FAppStyle::GetBrush(TEXT("Cross")))
 							]
 						]
 				]
@@ -935,22 +934,18 @@ void SPopulationClassConstraint::FillConstraintTypesOptions()
 
 TArray<EPopulationConstraintType> SPopulationClassConstraint::GetConstrinatTypes()
 {
-	switch (PopulationClass->CustomizableObject->GetParameterType(ParameterIndex))
+	switch (PopulationClass->CustomizableObject->GetPrivate()->GetParameterType(ParameterIndex))
 	{
 	case EMutableParameterType::None:
 		break;
 	case EMutableParameterType::Bool:
 		return { EPopulationConstraintType::BOOL, EPopulationConstraintType::TAG };
-		break;
 	case EMutableParameterType::Int:
 		return { EPopulationConstraintType::DISCRETE, EPopulationConstraintType::TAG };
-		break;
 	case EMutableParameterType::Float:
 		return { EPopulationConstraintType::DISCRETE_FLOAT, EPopulationConstraintType::RANGE, EPopulationConstraintType::CURVE};
-		break;
 	case EMutableParameterType::Color:
 		return { EPopulationConstraintType::CURVE_COLOR, EPopulationConstraintType::DISCRETE_COLOR };
-		break;
 	case EMutableParameterType::Projector:
 		// Not implemented
 	case EMutableParameterType::Texture:
@@ -1134,7 +1129,7 @@ void SPopulationClassConstraint::BuildDiscreteWidget()
 	//];
 	
 	// Filling combobox options
-	if (ParameterIndex > -1 && PopulationClass->CustomizableObject->GetIntParameterNumOptions(ParameterIndex) > 0)
+	if (ParameterIndex > -1 && PopulationClass->CustomizableObject->GetPrivate()->GetEnumParameterNumValues(ParameterIndex) > 0)
 	{
 		ParameterOptions.Empty();
 
@@ -1162,9 +1157,9 @@ void SPopulationClassConstraint::BuildDiscreteWidget()
 			]
 		];
 
-		for (int i = 0; i < PopulationClass->CustomizableObject->GetIntParameterNumOptions(ParameterIndex); ++i)
+		for (int i = 0; i < PopulationClass->CustomizableObject->GetPrivate()->GetEnumParameterNumValues(ParameterIndex); ++i)
 		{
-			FString ParameterOption = PopulationClass->CustomizableObject->GetIntParameterAvailableOption(ParameterIndex, i);
+			FString ParameterOption = PopulationClass->CustomizableObject->GetPrivate()->GetIntParameterAvailableOption(ParameterIndex, i);
 
 			ParameterOptions.Add(MakeShareable(new FString(ParameterOption)));
 			if (ParameterOption == PopulationClass->Characteristics[CharactericticIndex].Constraints[ConstraintIndex].DiscreteValue)
@@ -1661,7 +1656,7 @@ void SRangeWidget::Construct(const FArguments& InArgs)
 					.OnClicked(this, &SRangeWidget::OnRemoveRangeButtonPressed)
 					[
 						SNew(SImage)
-						.Image(UE_MUTABLE_GET_BRUSH(TEXT("Cross")))
+						.Image(FAppStyle::GetBrush(TEXT("Cross")))
 					]
 				]
 			]

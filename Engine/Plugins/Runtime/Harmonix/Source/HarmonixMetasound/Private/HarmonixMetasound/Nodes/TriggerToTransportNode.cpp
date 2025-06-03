@@ -12,12 +12,24 @@
 #include "HarmonixMetasound/DataTypes/MusicTransport.h"
 #include "HarmonixMetasound/DataTypes/MusicTimestamp.h"
 #include "HarmonixMetasound/DataTypes/MusicSeekRequest.h"
+#include "HarmonixMetasound/Nodes/TriggerToTransportNode.h"
 
 #define LOCTEXT_NAMESPACE "HarmonixMetaSound"
 
-namespace HarmonixMetasound
+namespace HarmonixMetasound::Nodes::TriggerToTransportNode
 {
 	using namespace Metasound;
+
+	const FNodeClassName& GetClassName()
+	{
+		static const FNodeClassName ClassName { HarmonixNodeNamespace, TEXT("TriggerToTransport"), TEXT("") };
+		return ClassName;
+	}
+
+	int32 GetCurrentMajorVersion()
+	{
+		return 0;
+	}
 
 	class FTriggerToTransportOperator : public TExecutableOperator<FTriggerToTransportOperator>
 	{
@@ -38,8 +50,6 @@ namespace HarmonixMetasound
 
 		virtual void BindInputs(FInputVertexInterfaceData& InVertexData) override;
 		virtual void BindOutputs(FOutputVertexInterfaceData& InVertexData) override;
-		virtual FDataReferenceCollection GetInputs() const override;
-		virtual FDataReferenceCollection GetOutputs() const override;
 
 		void Reset(const FResetParams& ResetParams);
 		
@@ -60,15 +70,7 @@ namespace HarmonixMetasound
 		FMusicTransportEventStreamWriteRef TransportOutPin;
 	};
 
-	class FTriggerToTransportNode : public FNodeFacade
-	{
-	public:
-		FTriggerToTransportNode(const FNodeInitData& InInitData)
-			: FNodeFacade(InInitData.InstanceName, InInitData.InstanceID, TFacadeOperatorClass<FTriggerToTransportOperator>())
-		{}
-		virtual ~FTriggerToTransportNode() override = default;
-	};
-
+	using FTriggerToTransportNode = Metasound::TNodeFacade<FTriggerToTransportOperator>;
 	METASOUND_REGISTER_NODE(FTriggerToTransportNode)
 
 	const FNodeClassMetadata& FTriggerToTransportOperator::GetNodeInfo()
@@ -76,8 +78,8 @@ namespace HarmonixMetasound
 		auto InitNodeInfo = []() -> FNodeClassMetadata
 		{
 			FNodeClassMetadata Info;
-			Info.ClassName        = { HarmonixNodeNamespace, TEXT("TriggerToTransport"), TEXT("") };
-			Info.MajorVersion     = 0;
+			Info.ClassName        = GetClassName();
+			Info.MajorVersion     = GetCurrentMajorVersion();
 			Info.MinorVersion     = 2;
 			Info.DisplayName      = METASOUND_LOCTEXT("TriggerToTransportNode_DisplayName", "Trigger To Music Transport");
 			Info.Description      = METASOUND_LOCTEXT("TriggerToTransportNode_Description", "Combines input triggers into meaningful music transport requests.");
@@ -93,10 +95,25 @@ namespace HarmonixMetasound
 		return Info;
 	}
 
+	namespace Inputs
+	{
+		DEFINE_METASOUND_PARAM_ALIAS(TransportPrepare, CommonPinNames::Inputs::TransportPrepare);
+		DEFINE_METASOUND_PARAM_ALIAS(TransportPlay, CommonPinNames::Inputs::TransportPlay);
+		DEFINE_METASOUND_PARAM_ALIAS(TransportPause, CommonPinNames::Inputs::TransportPause);
+		DEFINE_METASOUND_PARAM_ALIAS(TransportContinue, CommonPinNames::Inputs::TransportContinue);
+		DEFINE_METASOUND_PARAM_ALIAS(TransportStop, CommonPinNames::Inputs::TransportStop);
+		DEFINE_METASOUND_PARAM_ALIAS(TransportKill, CommonPinNames::Inputs::TransportKill);
+		DEFINE_METASOUND_PARAM_ALIAS(TriggerSeek, CommonPinNames::Inputs::TriggerSeek);
+		DEFINE_METASOUND_PARAM_ALIAS(SeekDestination, CommonPinNames::Inputs::SeekDestination);
+	}
+
+	namespace Outputs
+	{
+		DEFINE_METASOUND_PARAM_ALIAS(Transport, CommonPinNames::Outputs::Transport);
+	}
+
 	const FVertexInterface& FTriggerToTransportOperator::GetVertexInterface()
 	{
-		using namespace CommonPinNames;
-
 		static const FVertexInterface Interface(
 			FInputVertexInterface(
 				TInputDataVertex<FTrigger>(METASOUND_GET_PARAM_NAME_AND_METADATA(Inputs::TransportPrepare)),
@@ -118,17 +135,15 @@ namespace HarmonixMetasound
 
 	TUniquePtr<IOperator> FTriggerToTransportOperator::CreateOperator(const FBuildOperatorParams& InParams, FBuildResults& OutResults)
 	{
-		using namespace CommonPinNames;
-
 		const FInputVertexInterfaceData& InputData = InParams.InputData;
-		FTriggerReadRef InTriggerPrepare          = InputData.GetOrConstructDataReadReference<FTrigger>(METASOUND_GET_PARAM_NAME(Inputs::TransportPrepare), InParams.OperatorSettings);
-		FTriggerReadRef InTriggerPlay             = InputData.GetOrConstructDataReadReference<FTrigger>(METASOUND_GET_PARAM_NAME(Inputs::TransportPlay), InParams.OperatorSettings);
-		FTriggerReadRef InTriggerPause            = InputData.GetOrConstructDataReadReference<FTrigger>(METASOUND_GET_PARAM_NAME(Inputs::TransportPause), InParams.OperatorSettings);
-		FTriggerReadRef InTriggerContinue         = InputData.GetOrConstructDataReadReference<FTrigger>(METASOUND_GET_PARAM_NAME(Inputs::TransportContinue), InParams.OperatorSettings);
-		FTriggerReadRef InTriggerStop             = InputData.GetOrConstructDataReadReference<FTrigger>(METASOUND_GET_PARAM_NAME(Inputs::TransportStop), InParams.OperatorSettings);
-		FTriggerReadRef InTriggerKill             = InputData.GetOrConstructDataReadReference<FTrigger>(METASOUND_GET_PARAM_NAME(Inputs::TransportKill), InParams.OperatorSettings);
-		FTriggerReadRef InTriggerSeek             = InputData.GetOrConstructDataReadReference<FTrigger>(METASOUND_GET_PARAM_NAME(Inputs::TriggerSeek), InParams.OperatorSettings);
-		FMusicSeekTargetReadRef InSeekDestination = InputData.GetOrConstructDataReadReference<FMusicSeekTarget>(METASOUND_GET_PARAM_NAME(Inputs::SeekDestination));
+		FTriggerReadRef InTriggerPrepare          = InputData.GetOrCreateDefaultDataReadReference<FTrigger>(METASOUND_GET_PARAM_NAME(Inputs::TransportPrepare), InParams.OperatorSettings);
+		FTriggerReadRef InTriggerPlay             = InputData.GetOrCreateDefaultDataReadReference<FTrigger>(METASOUND_GET_PARAM_NAME(Inputs::TransportPlay), InParams.OperatorSettings);
+		FTriggerReadRef InTriggerPause            = InputData.GetOrCreateDefaultDataReadReference<FTrigger>(METASOUND_GET_PARAM_NAME(Inputs::TransportPause), InParams.OperatorSettings);
+		FTriggerReadRef InTriggerContinue         = InputData.GetOrCreateDefaultDataReadReference<FTrigger>(METASOUND_GET_PARAM_NAME(Inputs::TransportContinue), InParams.OperatorSettings);
+		FTriggerReadRef InTriggerStop             = InputData.GetOrCreateDefaultDataReadReference<FTrigger>(METASOUND_GET_PARAM_NAME(Inputs::TransportStop), InParams.OperatorSettings);
+		FTriggerReadRef InTriggerKill             = InputData.GetOrCreateDefaultDataReadReference<FTrigger>(METASOUND_GET_PARAM_NAME(Inputs::TransportKill), InParams.OperatorSettings);
+		FTriggerReadRef InTriggerSeek             = InputData.GetOrCreateDefaultDataReadReference<FTrigger>(METASOUND_GET_PARAM_NAME(Inputs::TriggerSeek), InParams.OperatorSettings);
+		FMusicSeekTargetReadRef InSeekDestination = InputData.GetOrCreateDefaultDataReadReference<FMusicSeekTarget>(METASOUND_GET_PARAM_NAME(Inputs::SeekDestination), InParams.OperatorSettings);
 		return MakeUnique<FTriggerToTransportOperator>(InParams,
 			InTriggerPrepare,
 			InTriggerPlay,
@@ -164,8 +179,6 @@ namespace HarmonixMetasound
 
 	void FTriggerToTransportOperator::BindInputs(FInputVertexInterfaceData& InVertexData)
 	{
-		using namespace CommonPinNames;
-
 		InVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(Inputs::TransportPrepare), PrepareInPin);
 		InVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(Inputs::TransportPlay), PlayInPin);
 		InVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(Inputs::TransportPause), PauseInPin);
@@ -178,25 +191,7 @@ namespace HarmonixMetasound
 
 	void FTriggerToTransportOperator::BindOutputs(FOutputVertexInterfaceData& InVertexData)
 	{
-		using namespace CommonPinNames;
-
 		InVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(Outputs::Transport), TransportOutPin);
-	}
-
-	FDataReferenceCollection FTriggerToTransportOperator::GetInputs() const
-	{
-		// This should never be called. Bind(...) is called instead. This method
-		// exists as a stop-gap until the API can be deprecated and removed.
-		checkNoEntry();
-		return {};
-	}
-
-	FDataReferenceCollection FTriggerToTransportOperator::GetOutputs() const
-	{
-		// This should never be called. Bind(...) is called instead. This method
-		// exists as a stop-gap until the API can be deprecated and removed.
-		checkNoEntry();
-		return {};
 	}
 
 	void FTriggerToTransportOperator::Reset(const FResetParams& ResetParams)

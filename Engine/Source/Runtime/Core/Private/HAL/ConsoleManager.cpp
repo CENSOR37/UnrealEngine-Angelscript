@@ -5,27 +5,19 @@ ConsoleManager.cpp: console command handling
 =============================================================================*/
 
 #include "HAL/ConsoleManager.h"
-#include "Containers/Array.h"
-#include "Containers/Map.h"
-#include "Containers/UnrealString.h"
-#include "CoreTypes.h"
-#include "HAL/CriticalSection.h"
-#include "Misc/ScopeLock.h"
-#include "Misc/ScopeRWLock.h"
-#include "Misc/Paths.h"
-#include "Stats/Stats.h"
+
+#include "HAL/FileManager.h"
+#include "HAL/PlatformProcess.h"
+#include "Logging/MessageLog.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/ConfigContext.h"
 #include "Misc/ConfigUtilities.h"
 #include "Misc/CoreDelegates.h"
-#include "Misc/OutputDeviceFile.h"
-#include "Misc/RemoteConfigIni.h"
-#include "Misc/TransactionallySafeScopeLock.h"
 #include "Modules/ModuleManager.h"
-#include "HAL/PlatformProcess.h"
 #include "ProfilingDebugging/CsvProfiler.h"
-#include "HAL/FileManager.h"
-#include "Logging/MessageLog.h"
+#include "Stats/Stats.h"
+#include "Trace/Trace.h"
+#include "Trace/Trace.inl"
 
 #include <clocale>
 
@@ -37,174 +29,14 @@ DEFINE_LOG_CATEGORY_STATIC(LogConsoleManager, Log, All);
 class FOutputDevice;
 class UWorld;
 
-class FConsoleManager :public IConsoleManager
-{
-public:
-	/** constructor */
-	FConsoleManager()
-		: bHistoryWasLoaded(false)
-		, ThreadPropagationCallback(0)
-		, bCallAllConsoleVariableSinks(true)
-	{
-	}
-
-	/** destructor */
-	~FConsoleManager()
-	{
-		for (TMap<FString, IConsoleObject*>::TConstIterator PairIt(ConsoleObjects); PairIt; ++PairIt)
-		{
-			IConsoleObject* Var = PairIt.Value();
-
-			delete Var;
-		}
-	}
-
-
-
-	// internally needed or ECVF_RenderThreadSafe
-	IConsoleThreadPropagation* GetThreadPropagationCallback();
-	// internally needed or ECVF_RenderThreadSafe
-	bool IsThreadPropagationThread();
-
-	/** @param InVar must not be 0 */
-	virtual FString FindConsoleObjectName(const IConsoleObject* Obj) const override;
-
-	/** Can be moved out into some automated testing system */
-	void Test();
-
-	void OnCVarChanged();
-
-	virtual FConsoleVariableMulticastDelegate& OnCVarUnregistered()override;
-	virtual FConsoleObjectWithNameMulticastDelegate& OnConsoleObjectUnregistered() override;
-
-	// interface IConsoleManager -----------------------------------
-
-	virtual IConsoleVariable* RegisterConsoleVariable(const TCHAR* Name, bool DefaultValue, const TCHAR* Help, uint32 Flags) override;
-	virtual IConsoleVariable* RegisterConsoleVariable(const TCHAR* Name, int32 DefaultValue, const TCHAR* Help, uint32 Flags) override;
-	virtual IConsoleVariable* RegisterConsoleVariable(const TCHAR* Name, float DefaultValue, const TCHAR* Help, uint32 Flags) override;
-	virtual IConsoleVariable* RegisterConsoleVariable(const TCHAR* Name, const TCHAR* DefaultValue, const TCHAR* Help, uint32 Flags) override;
-	virtual IConsoleVariable* RegisterConsoleVariable(const TCHAR* Name, const FString& DefaultValue, const TCHAR* Help, uint32 Flags) override;
-
-	virtual IConsoleVariable* RegisterConsoleVariableRef(const TCHAR* Name, bool& RefValue, const TCHAR* Help, uint32 Flags) override;
-	virtual IConsoleVariable* RegisterConsoleVariableRef(const TCHAR* Name, int32& RefValue, const TCHAR* Help, uint32 Flags) override;
-	virtual IConsoleVariable* RegisterConsoleVariableRef(const TCHAR* Name, float& RefValue, const TCHAR* Help, uint32 Flags) override;
-	virtual IConsoleVariable* RegisterConsoleVariableRef(const TCHAR* Name, FString& RefValue, const TCHAR* Help, uint32 Flags) override;
-	virtual IConsoleVariable* RegisterConsoleVariableBitRef(const TCHAR* CVarName, const TCHAR* FlagName, uint32 BitNumber, uint8* Force0MaskPtr, uint8* Force1MaskPtr, const TCHAR* Help, uint32 Flags) override;
-
-
-	virtual void CallAllConsoleVariableSinks() override;
-
-	virtual FConsoleVariableSinkHandle RegisterConsoleVariableSink_Handle(const FConsoleCommandDelegate& Command) override;
-	virtual void UnregisterConsoleVariableSink_Handle(FConsoleVariableSinkHandle Handle) override;
-
-	virtual IConsoleCommand* RegisterConsoleCommand(const TCHAR* Name, const TCHAR* Help, const FConsoleCommandDelegate& Command, uint32 Flags) override;
-	virtual IConsoleCommand* RegisterConsoleCommand(const TCHAR* Name, const TCHAR* Help, const FConsoleCommandWithArgsDelegate& Command, uint32 Flags) override;
-	virtual IConsoleCommand* RegisterConsoleCommand(const TCHAR* Name, const TCHAR* Help, const FConsoleCommandWithWorldDelegate& Command, uint32 Flags) override;
-	virtual IConsoleCommand* RegisterConsoleCommand(const TCHAR* Name, const TCHAR* Help, const FConsoleCommandWithWorldAndArgsDelegate& Command, uint32 Flags) override;
-	virtual IConsoleCommand* RegisterConsoleCommand(const TCHAR* Name, const TCHAR* Help, const FConsoleCommandWithArgsAndOutputDeviceDelegate& Command, uint32 Flags) override;
-	virtual IConsoleCommand* RegisterConsoleCommand(const TCHAR* Name, const TCHAR* Help, const FConsoleCommandWithWorldArgsAndOutputDeviceDelegate& Command, uint32 Flags) override;
-	virtual IConsoleCommand* RegisterConsoleCommand(const TCHAR* Name, const TCHAR* Help, const FConsoleCommandWithOutputDeviceDelegate& Command, uint32 Flags) override;
-	virtual IConsoleCommand* RegisterConsoleCommand(const TCHAR* Name, const TCHAR* Help, uint32 Flags) override;
-	virtual IConsoleObject* FindConsoleObject(const TCHAR* Name, bool bTrackFrequentCalls = true) const override;
-	virtual IConsoleVariable* FindConsoleVariable(const TCHAR* Name, bool bTrackFrequentCalls = true) const override;
-	virtual void ForEachConsoleObjectThatStartsWith(const FConsoleObjectVisitor& Visitor, const TCHAR* ThatStartsWith) const override;
-	virtual void ForEachConsoleObjectThatContains(const FConsoleObjectVisitor& Visitor, const TCHAR* ThatContains) const override;
-	virtual bool ProcessUserConsoleInput(const TCHAR* InInput, FOutputDevice& Ar, UWorld* InWorld) override;
-	virtual void AddConsoleHistoryEntry(const TCHAR* Key, const TCHAR* Input) override;
-	virtual void GetConsoleHistory(const TCHAR* Key, TArray<FString>& Out) override;
-	virtual bool IsNameRegistered(const TCHAR* Name) const override;
-	virtual void RegisterThreadPropagation(uint32 ThreadId, IConsoleThreadPropagation* InCallback) override;
-	virtual void UnregisterConsoleObject(IConsoleObject* Object, bool bKeepState) override;
-	virtual void UnsetAllConsoleVariablesWithTag(FName Tag, EConsoleVariableFlags Priority) override;
-#if ALLOW_OTHER_PLATFORM_CONFIG
-	virtual void LoadAllPlatformCVars(FName PlatformName, const FString& DeviceProfileName = FString()) override;
-	virtual void ClearAllPlatformCVars(FName PlatformName = NAME_None, const FString& DeviceProfileName = FString()) override;
-	virtual void PreviewPlatformCVars(FName PlatformName, const FString& DeviceProfileName, FName PreviewModeTag) override;
-#endif
-
-	// Internal functionality to this file -----------------------------------
-
-	/** Map of console variables and commands, indexed by the name of that command or variable */
-	// [name] = pointer (pointer must not be 0)
-	TMap<FString, IConsoleObject*> ConsoleObjects;
-
-	bool bHistoryWasLoaded;
-	TMap<FString, TArray<FString>>	HistoryEntriesMap;
-	TArray<FConsoleCommandDelegate>	ConsoleVariableChangeSinks;
-
-	FConsoleVariableMulticastDelegate ConsoleVariableUnregisteredDelegate;
-	FConsoleObjectWithNameMulticastDelegate ConsoleObjectUnregisteredDelegate;
-
-	IConsoleThreadPropagation* ThreadPropagationCallback;
-
-	FCriticalSection CachedPlatformsAndDeviceProfilesLock;
-	TSet<FName> CachedPlatformsAndDeviceProfiles;
-
-	// if true the next call to CallAllConsoleVariableSinks() we will call all registered sinks
-	bool bCallAllConsoleVariableSinks;
-
-	/**
-		* Used to prevent concurrent access to ConsoleObjects.
-		* We don't aim to solve all concurrency problems (for example registering and unregistering a cvar on different threads, or reading a cvar from one thread while writing it from a different thread).
-		* Rather we just ensure that operations on a cvar from one thread will not conflict with operations on another cvar from another thread.
-	**/
-	mutable FTransactionallySafeCriticalSection ConsoleObjectsSynchronizationObject;
-
-	/**
-	 * @param Name must not be 0, must not be empty
-	 * @param Obj must not be 0
-	 * @return 0 if the name was already in use
-	 */
-	IConsoleObject* AddConsoleObject(const TCHAR* Name, IConsoleObject* Obj);
-	
-	/**
-	 * Similar to AddConsoleObject, but it just adds it without any flag checking or preexisting var checking
-	 */
-	void AddShadowConsoleObject(const TCHAR* Name, IConsoleObject* Obj);
-
-	/**
-	 * @param Stream must not be 0
-	 * @param Pattern must not be 0
-	 */
-	static bool MatchPartialName(const TCHAR* Stream, const TCHAR* Pattern);
-
-	/** Returns true if Pattern is found in Stream, case insensitive. */
-	static bool MatchSubstring(const TCHAR* Stream, const TCHAR* Pattern);
-
-	/**
-	 * Get string till whitespace, jump over whitespace
-	 * inefficient but this code is not performance critical
-	 */
-	static FString GetTextSection(const TCHAR*& It);
-
-	/** same as FindConsoleObject() but ECVF_CreatedFromIni are not filtered out (for internal use) */
-	IConsoleObject* FindConsoleObjectUnfiltered(const TCHAR* Name) const;
-
-	/**
-	 * Unregisters a console variable or command, if that object was registered.  For console variables, this will
-	 * actually only "deactivate" the variable so if it becomes registered again the state may persist
-	 * (unless bKeepState is false).
-	 *
-	 * @param	Name	Name of the console object to remove (not case sensitive)
-	 * @param	bKeepState	if the current state is kept in memory until a cvar with the same name is registered
-	 */
-	void UnregisterConsoleObject(const TCHAR* Name, bool bKeepState);
-
-	// reads HistoryEntriesMap from the .ini file (if not already loaded)
-	void LoadHistoryIfNeeded();
-
-	// writes HistoryEntriesMap to the .ini file
-	void SaveHistory();
-};
-
 static FConsoleManager& GetManager()
 {
-	return (FConsoleManager&)IConsoleManager::Get();
+	return static_cast<FConsoleManager&>(IConsoleManager::Get());
 }
 
 namespace UE::ConsoleManager::Private
 {
-	// this tracks the cvars that were  added dynamically with a tag (via plugin or similar)
+	// this tracks the cvars that were added dynamically with a tag (via plugin or similar)
 	// we use this structure to unset the cvars and update the value when the plugin unloads
 	TMap<FName, TSet<IConsoleVariable*>*> TaggedCVars;
 
@@ -216,17 +48,46 @@ namespace UE::ConsoleManager::Private
 		// Set a custom locale within this object scope
 		FConsoleManagerLocaleScope()
 		{
-			if (const char* saved = std::setlocale(LC_NUMERIC, nullptr))
+			if (AutoRTFM::IsClosed())
 			{
-				SavedLocale = TArray<char>(saved, TCString<char>::Strlen(saved) + 1);
+				// We only support locale setting if the scope is on the stack. This
+				// is just a defensive block against any new usecase potentially doing
+				// a heap allocation wrongly!
+				ensure(AutoRTFM::IsOnCurrentTransactionStack(this));
+
+				// If we abort while `this` is currently alive, we need to run the
+				// destructor so that any locale we had temporarily disturbed would be
+				// restored correctly.
+				AutoRTFM::PushOnAbortHandler(this, [this]
+				{
+					this->~FConsoleManagerLocaleScope();
+				});
 			}
-			std::setlocale(LC_NUMERIC, "C");
+
+			AutoRTFM::Open([&]
+			{
+				if (const char* saved = std::setlocale(LC_NUMERIC, nullptr))
+				{
+					SavedLocale = TArray<char>(saved, TCString<char>::Strlen(saved) + 1);
+				}
+				std::setlocale(LC_NUMERIC, "C");
+			});
 		}
 
 		// restore the captured Locale
 		~FConsoleManagerLocaleScope()
 		{
-			std::setlocale(LC_NUMERIC, SavedLocale.GetData());
+			AutoRTFM::Open([&]
+			{
+				std::setlocale(LC_NUMERIC, SavedLocale.GetData());
+			});
+
+			if (AutoRTFM::IsClosed())
+			{
+				// We just restored the locale to the previous value above, so we pop here
+				// to ensure we don't try and do a double restore incorrectly.
+				AutoRTFM::PopOnAbortHandler(this);
+			}
 		}
 
 	private:
@@ -588,13 +449,13 @@ private: // -----------------------------------------
 template <class T>
 void OnCVarChange(T& Dst, const T& Src, EConsoleVariableFlags Flags, EConsoleVariableFlags SetBy)
 {
-    // for the SetOnly case, just copy over the source to the dest
-    if (SetBy & ECVF_Set_SetOnly_Unsafe)
-    {
-        Dst = Src;
-        return;
-    }
-    
+	// for the SetOnly case, just copy over the source to the dest
+	if (SetBy & ECVF_Set_SetOnly_Unsafe)
+	{
+		Dst = Src;
+		return;
+	}
+	
 	FConsoleManager& ConsoleManager = GetManager();
 
 #if WITH_RELOAD
@@ -732,8 +593,16 @@ bool IConsoleManager::VisitPlatformCVarsForEmulation(FName PlatformName, const F
 	};
 
 	TMap<FString, int32> CVarSetByMap;
-	auto VisitIfAllowed = [&CVarSetByMap, &Visit](const FString& Name, const FString& Value, EConsoleVariableFlags SetBy)
+	auto VisitIfAllowed = [&CVarSetByMap, &Visit](const FString& InName, const FString& Value, EConsoleVariableFlags SetBy)
 	{
+		FString Name = InName;
+		// get the name of the real variable for any shadows
+		IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(*Name, false /* bTrackFrequentCalls */);
+		if (CVar && CVar->IsShadowObject())
+		{
+			Name = IConsoleManager::Get().FindConsoleObjectName(CVar->GetShadowedObject());
+		}
+
 		int32 SetByInt = (int32)(SetBy & ECVF_SetByMask);
 		int32 WasSetBy = CVarSetByMap.FindOrAdd(Name);
 		if (SetByInt < WasSetBy)
@@ -873,6 +742,8 @@ constexpr bool IsArrayPriority(EConsoleVariableFlags Priority)
 		Priority == ECVF_SetByPluginLowPriority ||
 		Priority == ECVF_SetByPluginHighPriority ||
 		Priority == ECVF_SetByHotfix ||
+		Priority == ECVF_SetByDeviceProfile ||
+		Priority == ECVF_SetByScalability ||
 		Priority == ECVF_SetByPreview;
 }
 
@@ -886,36 +757,74 @@ public:
 	
 	bool bHasTaggedArrayData = false;
 	
-	void Track(const TCHAR* InValue, EConsoleVariableFlags SetBy, FName Tag)
+	/**
+	 * When we change a vlaue, we track the change at each priority level, so we can unset them later. 
+	 * @return false if this changed a value in place and it is not the final level (in array type priorities). 
+	 * This is used to not fire unnecessary callbacks in this case:
+	 *   PluginHighPriority -> Tag1=Foo, Tag2=Bar, and we are setting Tag1 to Baz
+	 * the value of the cvar cannot change, and when we update in place we are trying to minimize callbacks
+	 */
+	bool Track(const TCHAR* InValue, EConsoleVariableFlags Flags, FName Tag)
 	{
 		T LocalCopy;
 		UE::ConsoleManager::Private::GetValueFromString<T>(LocalCopy, UE::ConfigUtilities::ConvertValueFromHumanFriendlyValue(InValue));
 		
-		int Priority = (int)SetBy;
-		TArray<FTaggedHistoryData>& ValueArray = History.FindOrAdd(Priority);
-		if (!IsArrayPriority(SetBy))
+		EConsoleVariableFlags SetBy = (EConsoleVariableFlags)(Flags & ECVF_SetByMask);
+		TArray<FTaggedHistoryData>& ValueArray = History.FindOrAdd((int)SetBy);
+		
+		// if desired, set in place, looking for existing tag, and replacing it if it's there
+		// otherwise always add it to the end further down
+		if (Flags & ECVF_Set_ReplaceExistingTag)
 		{
-			if (ValueArray.Num() > 0)
+			for (int32 Index = 0; Index < ValueArray.Num(); Index++)
 			{
-				// don't do anything if we already are set
-				if (ValueArray[0].Key == Tag && ValueArray[0].Value.GetValueOnAnyThread() == LocalCopy)
+				FTaggedHistoryData& HistoryItem = ValueArray[Index];
+				if (HistoryItem.Key == Tag)
 				{
-					return;
+					HistoryItem.Value = LocalCopy;
+					// if we aren't the last entry, then we don't want to allow any callbacks to fire
+					// (the CanChange check later on just checks against SetBy level, not by array index)
+					return Index == ValueArray.Num() - 1;
 				}
-				//remove the entry but leave space
-				ValueArray.Empty(1);
 			}
 		}
-		// add the value to the array (even if it's a non-array type, we store the value in the array)
-		ValueArray.Emplace(Tag, LocalCopy);
+
+		if (!IsArrayPriority(SetBy) && ValueArray.Num() > 0)
+		{
+			// replace the value if it already exists here
+			ValueArray[0].Value = LocalCopy;
+		}
+		else
+		{
+			// untagged array types must only have one entry with no tag, but we push it to the end
+			if (Tag == NAME_None)
+			{
+				
+				for (int32 Index = 0; Index < ValueArray.Num(); Index++)
+				{
+					if (ValueArray[Index].Key == Tag)
+					{
+						ValueArray.RemoveAt(Index);
+						break;
+					}
+				}
+			}
+
+			// add the value to the array
+			ValueArray.Emplace(Tag, LocalCopy);
+		}
+
+		return true;
 	}
 	
 	/**
 	 * Unset the value at the SetBy, and optionally Tag.
 	 * Return true if it had been set, or false if nothing happened
 	 */
-	bool Unset(EConsoleVariableFlags SetBy, FName Tag)
+	bool Unset(EConsoleVariableFlags Flags, FName Tag)
 	{
+		EConsoleVariableFlags SetBy = (EConsoleVariableFlags)(Flags & ECVF_SetByMask);
+
 		if (!History.Contains(SetBy))
 		{
 			return false;
@@ -937,7 +846,6 @@ public:
 					{
 						bUnsetSomething = true;
 						It.RemoveCurrent();
-						break;
 					}
 				}
 
@@ -1083,7 +991,10 @@ protected:
 	virtual void SetOtherPlatformValue(const TCHAR* InValue, EConsoleVariableFlags SetBy, FName Tag) override
 	{
 		// always track it
-		TrackHistory(InValue, SetBy, Tag);
+		if (TrackHistory(InValue, SetBy, Tag) == false)
+		{
+			return;
+		}
 
 		// set it if we are equal to or higher than before
 		uint32 CurrentSetBy = GetFlags() & ECVF_SetByMask;
@@ -1107,7 +1018,7 @@ protected:
 	 * This is the key function that subclasses need to call in their Set() implementation. This will track the values of cvars at
 	 * different priorities, so priorities/plugins/etc can be unset later, and the CVar will updatae state correctly (in Unset())
 	 */
-	void TrackHistory(const TCHAR* InValue, EConsoleVariableFlags SetBy, FName Tag)
+	bool TrackHistory(const TCHAR* InValue, EConsoleVariableFlags SetBy, FName Tag)
 	{
 		// make a history if we want to
 		if (PriorityHistory == nullptr)
@@ -1115,7 +1026,11 @@ protected:
 			PriorityHistory = new FConsoleVariableHistory<T>();
 			PriorityHistory->Track(*GetString(), ECVF_SetByConstructor, NAME_None);
 		}
-		PriorityHistory->Track(InValue, SetBy, Tag);
+
+		if (PriorityHistory->Track(InValue, SetBy, Tag) == false)
+		{
+			return false;
+		}
 
 		// this cvar so we can remove ourself later
 		if (Tag != NAME_None)
@@ -1130,6 +1045,8 @@ protected:
 			// set a flag to remember we need to remove ourself from TaggedCVars in destructor
 			PriorityHistory->bHasTaggedArrayData = true;
 		}
+
+		return true;
 	}
 	
 	virtual SIZE_T GetHistorySize() override
@@ -1148,6 +1065,24 @@ protected:
 			PriorityHistory->Log(Ar);
 		}
 	}
+
+	bool PreprocessSet(const TCHAR* InValue, EConsoleVariableFlags SetBy, FName Tag)
+	{
+		// FILL IN THE NEW RENDERTHREAD STUFF HERE
+
+		if (TrackHistory(InValue, SetBy, Tag) == false)
+		{
+			return false;
+		}
+
+		if (CanChange(SetBy) == false)
+		{
+			return false;
+		}
+
+		return true;
+	}
+
 	
 	/**
 	 * Removes the value at the given SetBy (and potentially Tag for the Array type SetBy priorities). This will update the
@@ -1194,7 +1129,7 @@ protected:
 				NewSetBy = (EConsoleVariableFlags)(NewSetBy | ECVF_Set_SetOnly_Unsafe);
 			}
 			
-			UE_LOG(LogConsoleManager, Display, TEXT(" |-> Unsetting %s, now %s"), *IConsoleManager::Get().FindConsoleObjectName(this),
+			UE_LOG(LogConsoleManager, Verbose, TEXT(" |-> Unsetting %s, now %s"), *IConsoleManager::Get().FindConsoleObjectName(this),
 				*TTypeToString<T>::ToString(MaxValue.GetValueOnGameThread()));
 
 			// and force it to the new value and call any set callbacks
@@ -1322,7 +1257,11 @@ public:
 	
 	virtual void Set(const TCHAR* InValue, EConsoleVariableFlags SetBy, FName Tag)
 	{
-		this->TrackHistory(InValue, SetBy, Tag);
+		// if it was already set in the history (this returns false if nothing needs to be done), then skip the Set
+		if (this->TrackHistory(InValue, SetBy, Tag) == false)
+		{
+			return;
+		}
 
 		if (CanChange(SetBy))
 		{
@@ -1425,9 +1364,7 @@ template<> TConsoleVariableData<float>* FConsoleVariable<float>::AsVariableFloat
 
 template<> void FConsoleVariable<FString>::Set(const TCHAR* InValue, EConsoleVariableFlags SetBy, FName Tag)
 {
-	TrackHistory(InValue, SetBy, Tag);
-	
-	if(CanChange(SetBy))
+	if (PreprocessSet(InValue, SetBy, Tag))
 	{
 		Data.ShadowedValue[0] = InValue;
 		OnChanged(SetBy);
@@ -1465,6 +1402,9 @@ FConsoleVariable<T>* FindOrCreateTypedPlatformCVar(FConsoleVariableExtendedData<
 		
 		// cache it
 		CVar->PlatformValues.Add(PlatformKey, PlatformCVar);
+
+		// let the manager know, in case it had any cached platform values that were read in before the main cvar was created
+		GetManager().OnCreatedPlatformCVar(CVar, PlatformCVar, PlatformKey);
 	}
 
 	return static_cast<FConsoleVariable<T>*>(PlatformCVar.Get());
@@ -1503,17 +1443,36 @@ static FName MakePlatformKey(FName PlatformName, const FString& DeviceProfileNam
 	return *(PlatformName.ToString() + TEXT("/") + (DeviceProfileName.Len() ? DeviceProfileName : PlatformName.ToString()));
 }
 
-template<class T>
-bool FConsoleVariableExtendedData<T>::HasPlatformValueVariable(FName PlatformName, const FString& DeviceProfileName)
+static FString CheckForRemappedDP(FName PlatformName, const FString& DeviceProfileName)
 {
+	// check if we have an mapped override value (when cooking, usually) unless we passed in a DPName
+	if (DeviceProfileName == TEXT(""))
+	{
+		FName MappedOverride = ConsoleVariablePlatformMapping::GetPlatformToDeviceProfileMapping(PlatformName);
+		if (MappedOverride != NAME_None)
+		{
+			return MappedOverride.ToString();
+		}
+	}
+
+	return DeviceProfileName;
+}
+
+template<class T>
+bool FConsoleVariableExtendedData<T>::HasPlatformValueVariable(FName PlatformName, const FString& InDeviceProfileName)
+{
+	FString DeviceProfileName = CheckForRemappedDP(PlatformName, InDeviceProfileName);
+
 	// cheap lock here, contention is very rare
 	FRWScopeLock Lock(PlatformValuesLock, SLT_Write);
 	return PlatformValues.Contains(MakePlatformKey(PlatformName, DeviceProfileName));
 }
 
 template<class T>
-TSharedPtr<IConsoleVariable> FConsoleVariableExtendedData<T>::GetPlatformValueVariable(FName PlatformName, const FString& DeviceProfileName)
+TSharedPtr<IConsoleVariable> FConsoleVariableExtendedData<T>::GetPlatformValueVariable(FName PlatformName, const FString& InDeviceProfileName)
 {
+	FString DeviceProfileName = CheckForRemappedDP(PlatformName, InDeviceProfileName);
+
 	// if we have GSpecialDPNameForPremadePlatformKey passed in, we have already gone through the
 	// Load and we have a premade key in PlatformName
 	if (DeviceProfileName != GSpecialDPNameForPremadePlatformKey)
@@ -1582,7 +1541,10 @@ public:
 
 	virtual void Set(const TCHAR* InValue, EConsoleVariableFlags SetBy, FName Tag)
 	{
-		this->TrackHistory(InValue, SetBy, Tag);
+		if (this->TrackHistory(InValue, SetBy, Tag) == false)
+		{
+			return;
+		}
 		
 		if(CanChange(SetBy))
 		{
@@ -1667,9 +1629,7 @@ public:
 	}
 	virtual void Set(const TCHAR* InValue, EConsoleVariableFlags SetBy, FName Tag)
 	{
-		TrackHistory(InValue, SetBy, Tag);
-		
-		if (CanChange(SetBy))
+		if (PreprocessSet(InValue, SetBy, Tag))
 		{
 			MainValue = InValue;
 			OnChanged(SetBy);
@@ -1729,6 +1689,86 @@ private: // ----------------------------------------------------
 	}
 };
 
+// name version
+
+class FConsoleVariableNameRef : public FConsoleVariableExtendedData<FString>
+{
+public:
+	FConsoleVariableNameRef(FName& InRefValue, const TCHAR* Help, EConsoleVariableFlags Flags)
+	: FConsoleVariableExtendedData<FString>(FString(), Help, Flags)
+	, RefValue(InRefValue)
+	, MainValue(InRefValue)
+	{
+	}
+
+	// interface IConsoleVariable -----------------------------------
+
+	virtual void Release()
+	{
+		delete this;
+	}
+	virtual void Set(const TCHAR* InValue, EConsoleVariableFlags SetBy, FName Tag)
+	{
+		TrackHistory(InValue, SetBy, Tag);
+		
+		if (CanChange(SetBy))
+		{
+			MainValue = FName(InValue);
+			OnChanged(SetBy);
+		}
+	}
+	virtual bool GetBool() const
+	{
+		ensureMsgf(false, TEXT("Getting the bool value of a FName based CVar is not supported"));
+		return false;
+	}
+	virtual int32 GetInt() const
+	{
+		ensureMsgf(false, TEXT("Getting the integer value of a FName based CVar is not supported"));
+		return 0;
+	}
+	virtual float GetFloat() const
+	{
+		ensureMsgf(false, TEXT("Getting the float value of a FName based CVar is not supported"));
+		return 0.0f;
+	}
+	virtual FString GetString() const
+	{
+		return MainValue.ToString();
+	}
+	virtual bool IsVariableString() const override
+	{
+		return true;
+	}
+
+private: // ----------------------------------------------------
+
+	// reference the the value (should not be changed from outside), if ECVF_RenderThreadSafe this is the render thread version, otherwise same as MainValue
+	FName& RefValue;
+	// main thread version 
+	FName MainValue;
+
+	const FName& Value() const
+	{
+		uint32 Index = GetShadowIndex();
+		checkSlow(Index < 2);
+		return (Index == 0) ? MainValue : RefValue;
+	}
+
+	virtual void SetInternal(const FString& TypedValue, EConsoleVariableFlags SetBy) override
+	{
+		MainValue = FName(TypedValue);
+	}
+	
+	void OnChanged(EConsoleVariableFlags SetBy, bool bForce=false)
+	{
+		// propagate from main thread to render thread or to reference
+		OnCVarChange(RefValue, MainValue, Flags, SetBy);
+		FConsoleVariableBase::OnChanged(SetBy, bForce);
+	}
+};
+
+
 class FConsoleVariableBitRef : public FConsoleVariableExtendedData<int>
 {
 public:
@@ -1745,9 +1785,7 @@ public:
 	} 
 	virtual void Set(const TCHAR* InValue, EConsoleVariableFlags SetBy, FName Tag)
 	{
-		TrackHistory(InValue, SetBy, Tag);
-		
-		if(CanChange(SetBy))
+		if (PreprocessSet(InValue, SetBy, Tag))
 		{
 			int32 Value = FCString::Atoi(InValue);
 
@@ -1807,62 +1845,70 @@ IConsoleVariable* FConsoleManager::RegisterConsoleVariableBitRef(const TCHAR* CV
 	return AddConsoleObject(CVarName, new FConsoleVariableBitRef(FlagName, BitNumber, Force0MaskPtr, Force1MaskPtr, Help, (EConsoleVariableFlags)Flags))->AsVariable();
 }
 
-#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
-// part of the automated test for console variables
-static TAutoConsoleVariable<int32> CVarDebugEarlyDefault(
-	TEXT("con.DebugEarlyDefault"),
-	21,
-	TEXT("used internally to test the console variable system"),
-	ECVF_Default);
-// part of the automated test for console variables
-static TAutoConsoleVariable<int32> CVarDebugEarlyCheat(
-	TEXT("con.DebugEarlyCheat"),
-	22,
-	TEXT("used internally to test the console variable system"),
-	ECVF_Cheat);
-#endif
+
+template<typename T>
+class FRangedConsoleVariable : public FConsoleVariable<T>
+{
+	using Base = FConsoleVariable<T>;
+public:
+	IConsoleVariable* Min;
+	IConsoleVariable* Max;
+
+	FRangedConsoleVariable(const FString& Name, T DefaultValue, T MinValue, T MaxValue, const TCHAR* Help, EConsoleVariableFlags Flags, IConsoleVariable* Parent)
+		: FConsoleVariable<T>(DefaultValue, Help, Flags, Parent)
+	{
+		FConsoleManager& Manager = (FConsoleManager&)IConsoleManager::Get();
+		Min = Manager.RegisterConsoleVariable(*(Name + ".min"), MinValue, *FString::Printf(TEXT("The min value for CVar %s"), *Name), Flags);
+		Max = Manager.RegisterConsoleVariable(*(Name + ".max"), MaxValue, *FString::Printf(TEXT("The max value for CVar %s"), *Name), Flags);
+
+		// when min and max change, trigger an update of this cvar so any listeners can deal with _potential_ new value returned from Get
+		Min->SetOnChangedCallback(FConsoleVariableDelegate::CreateLambda([this](IConsoleVariable*) { this->OnChangedDelegate().Broadcast(this); }));
+		Max->SetOnChangedCallback(FConsoleVariableDelegate::CreateLambda([this](IConsoleVariable*) { this->OnChangedDelegate().Broadcast(this); }));
+	}
+
+	virtual bool GetBool() const override
+	{
+		unimplemented();
+		return false;
+	}
+	virtual int32 GetInt() const override
+	{
+		return FMath::Clamp(Base::GetInt(), Min->GetInt(), Max->GetInt());
+	}
+	virtual float GetFloat() const override
+	{
+		return FMath::Clamp(Base::GetInt(), Min->GetFloat(), Max->GetFloat());
+	}
+	virtual FString GetString() const override
+	{
+		T Value, MinValue, MaxValue;
+		this->GetValue(Value);
+		Min->GetValue(MinValue);
+		Max->GetValue(MaxValue);
+
+		return LexToString(FMath::Clamp(Value, MinValue, MaxValue));
+	}
+};
+
+template<>
+TAutoRangedConsoleVariable<int32>::TAutoRangedConsoleVariable(const TCHAR* Name, int32 DefaultValue, int32 MinValue, int32 MaxValue, const TCHAR* Help, uint32 Flags, IConsoleVariable* Parent)
+	: TAutoConsoleVariable(GetManager().AddConsoleObject(Name, new FRangedConsoleVariable(Name, DefaultValue, MinValue, MaxValue, Help, (EConsoleVariableFlags)Flags, Parent))->AsVariable())
+{
+}
+
+template<>
+TAutoRangedConsoleVariable<float>::TAutoRangedConsoleVariable(const TCHAR* Name, float DefaultValue, float MinValue, float MaxValue, const TCHAR* Help, uint32 Flags, IConsoleVariable* Parent)
+	: TAutoConsoleVariable(GetManager().AddConsoleObject(Name, new FRangedConsoleVariable(Name, DefaultValue, MinValue, MaxValue, Help, (EConsoleVariableFlags)Flags, Parent))->AsVariable())
+{
+}
 
 void FConsoleManager::CallAllConsoleVariableSinks()
 {
 	QUICK_SCOPE_CYCLE_COUNTER(ConsoleManager_CallAllConsoleVariableSinks);
 
-#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
-	check(IsInGameThread());
-
-	// part of the automated test for console variables
-	// test the console variable system behavior with the ECVF_Cheat flag
+	if (bCallAllConsoleVariableSinks)
 	{
-		static uint32 LocalCounter = 0;
-
-		// after a few calls we assume the ini files are loaded
-		if(LocalCounter == 10)
-		{
-			IConsoleVariable* VarC = IConsoleManager::Get().RegisterConsoleVariable(TEXT("con.DebugLateDefault"), 23, TEXT("used internally to test the console variable system"), ECVF_Default);
-			IConsoleVariable* VarD = IConsoleManager::Get().RegisterConsoleVariable(TEXT("con.DebugLateCheat"), 24, TEXT("used internally to test the console variable system"), ECVF_Cheat);
-
-			int32 ValA = CVarDebugEarlyDefault.GetValueOnGameThread();
-			int32 ValB = CVarDebugEarlyCheat.GetValueOnGameThread();
-			int32 ValC = VarC->GetInt();
-			int32 ValD = VarD->GetInt();
-				
-			// in BaseEngine.ini we set all 4 cvars to "True" but only the non cheat one should pick up the value
-			check(ValA == 1);
-			check(ValB == 22);
-			check(ValC == 1);
-			check(ValD == 24);
-		}
-
-		// count up to 100 and don't warp around
-		if(LocalCounter < 100)
-		{
-			++LocalCounter;
-		}
-	}
-#endif
-
-	if(bCallAllConsoleVariableSinks)
-	{
-		for(uint32 i = 0; i < (uint32)ConsoleVariableChangeSinks.Num(); ++i)
+		for (int32 i = 0; i < ConsoleVariableChangeSinks.Num(); ++i)
 		{
 			ConsoleVariableChangeSinks[i].ExecuteIfBound();
 		}
@@ -2110,6 +2156,22 @@ public:
 	}
 };
 
+
+FConsoleManager::FConsoleManager()
+	: bHistoryWasLoaded(false)
+	, ThreadPropagationCallback(0)
+	, bCallAllConsoleVariableSinks(true)
+{}
+
+FConsoleManager::~FConsoleManager()
+{
+	for (TMap<FString, IConsoleObject*>::TConstIterator PairIt(ConsoleObjects); PairIt; ++PairIt)
+	{
+		IConsoleObject* Var = PairIt.Value();
+		delete Var;
+	}
+}
+
 IConsoleVariable* FConsoleManager::RegisterConsoleVariable(const TCHAR* Name, bool DefaultValue, const TCHAR* Help, uint32 Flags)
 {
 	LLM_SCOPE_BYNAME(TEXT("EngineMisc/ConsoleCommands"));
@@ -2165,6 +2227,13 @@ IConsoleVariable* FConsoleManager::RegisterConsoleVariableRef(const TCHAR* Name,
 	LLM_SCOPE_BYNAME(TEXT("EngineMisc/ConsoleCommands"));
 	return AddConsoleObject(Name, new FConsoleVariableStringRef(RefValue, Help, (EConsoleVariableFlags)Flags))->AsVariable();
 }
+
+IConsoleVariable* FConsoleManager::RegisterConsoleVariableRef(const TCHAR* Name, FName& RefValue, const TCHAR* Help, uint32 Flags)
+{
+	LLM_SCOPE_BYNAME(TEXT("EngineMisc/ConsoleCommands"));
+	return AddConsoleObject(Name, new FConsoleVariableNameRef(RefValue, Help, (EConsoleVariableFlags)Flags))->AsVariable();
+}
+
 
 IConsoleCommand* FConsoleManager::RegisterConsoleCommand(const TCHAR* Name, const TCHAR* Help, const FConsoleCommandDelegate& Command, uint32 Flags)
 {
@@ -2284,7 +2353,7 @@ IConsoleObject* FConsoleManager::FindConsoleObject(const TCHAR* Name, bool bTrac
 
 IConsoleObject* FConsoleManager::FindConsoleObjectUnfiltered(const TCHAR* Name) const
 {
-	FTransactionallySafeScopeLock ScopeLock( &ConsoleObjectsSynchronizationObject );
+	UE::TScopeLock ScopeLock(ConsoleObjectsSynchronizationObject);
 	IConsoleObject* Var = ConsoleObjects.FindRef(Name);
 	return Var;
 }
@@ -2295,7 +2364,7 @@ void FConsoleManager::UnregisterConsoleObject(IConsoleObject* CVar, bool bKeepSt
 	{
 		return;
 	}
-	FTransactionallySafeScopeLock ScopeLock(&ConsoleObjectsSynchronizationObject);
+	UE::TScopeLock ScopeLock(ConsoleObjectsSynchronizationObject);
 
 	// Slow search for console object
 	const FString ObjName = FindConsoleObjectName( CVar );
@@ -2308,7 +2377,7 @@ void FConsoleManager::UnregisterConsoleObject(IConsoleObject* CVar, bool bKeepSt
 
 void FConsoleManager::UnregisterConsoleObject(const TCHAR* Name, bool bKeepState)
 {
-	FTransactionallySafeScopeLock ScopeLock(&ConsoleObjectsSynchronizationObject);
+	UE::TScopeLock ScopeLock(ConsoleObjectsSynchronizationObject);
 
 	IConsoleObject* Object = FindConsoleObject(Name);
 
@@ -2407,7 +2476,7 @@ void FConsoleManager::ForEachConsoleObjectThatStartsWith(const FConsoleObjectVis
 	check(ThatStartsWith);
 
 	//@caution, potential deadlock if the visitor tries to call back into the cvar system. Best not to do this, but we could capture and array of them, then release the lock, then dispatch the visitor.
-	FTransactionallySafeScopeLock ScopeLock( &ConsoleObjectsSynchronizationObject );
+	UE::TScopeLock ScopeLock(ConsoleObjectsSynchronizationObject);
 	for(TMap<FString, IConsoleObject*>::TConstIterator PairIt(ConsoleObjects); PairIt; ++PairIt)
 	{
 		const FString& Name = PairIt.Key();
@@ -2430,7 +2499,7 @@ void FConsoleManager::ForEachConsoleObjectThatContains(const FConsoleObjectVisit
 	int32 ContainsStringLength = FCString::Strlen(ThatContains);
 
 	//@caution, potential deadlock if the visitor tries to call back into the cvar system. Best not to do this, but we could capture and array of them, then release the lock, then dispatch the visitor.
-	FTransactionallySafeScopeLock ScopeLock( &ConsoleObjectsSynchronizationObject );
+	UE::TScopeLock ScopeLock(ConsoleObjectsSynchronizationObject);
 	for(TMap<FString, IConsoleObject*>::TConstIterator PairIt(ConsoleObjects); PairIt; ++PairIt)
 	{
 		const FString& Name = PairIt.Key();
@@ -2480,9 +2549,11 @@ static void MultiLogf(FOutputDevice* Device, FArchive* File, const FmtType& Fmt,
 	}
 }
 
-static void DumpObjects(const TMap<FString, IConsoleObject*>& ConsoleObjects, const TCHAR* Params, FOutputDevice& InAr, bool bDisplayCommands)
+void FConsoleManager::DumpObjects(const TCHAR* Params, FOutputDevice& InAr, bool bDisplayCommands) const
 {
 	bool bShowHelp = FParse::Param(Params, TEXT("showhelp"));
+	bool bShowDeprecated = FParse::Param(Params, TEXT("deprecated"));
+
 	FString CSVFilename;
 	bool bWriteToCSV = FParse::Value(Params, TEXT("-csv="), CSVFilename);
 	bWriteToCSV = bWriteToCSV || FParse::Param(Params, TEXT("csv"));
@@ -2538,6 +2609,19 @@ static void DumpObjects(const TMap<FString, IConsoleObject*>& ConsoleObjects, co
 			IConsoleVariable* CVar = Obj->AsVariable();
 			IConsoleCommand* CCmd = Obj->AsCommand();
 
+			bool bDisplay = true;
+			bDisplay &= bShowDeprecated == Obj->IsDeprecated();
+			bDisplay &= bDisplayCommands ? CCmd != nullptr : CVar != nullptr;
+			if (!bDisplay)
+			{
+				continue;
+			}
+
+			FString Annotation =
+				Obj->IsDeprecated() ? TEXT(" [DEPRECATED]") :
+				Obj->IsShadowObject() ? TEXT(" [SHADOW]") :
+				TEXT("");
+
 			// process optional help
 			FString Help;
 			if (bShowHelp)
@@ -2554,28 +2638,28 @@ static void DumpObjects(const TMap<FString, IConsoleObject*>& ConsoleObjects, co
 				}
 			}
 
-			if (bDisplayCommands && CCmd != nullptr)
+			if (CCmd != nullptr)
 			{
-				MultiLogf(Log, CSV, TEXT("%s%s"), *Key, *Help);
+				MultiLogf(Log, CSV, TEXT("%s%s%s"), *Key, *Annotation, *Help);
 			}
-			if (!bDisplayCommands && CVar != nullptr)
+			if (CVar != nullptr)
 			{
-				if (FilterSetBy.Len() > 0 && GetConsoleVariableSetByName(CVar->GetFlags()) != FilterSetBy)
+				const TCHAR* SetBy = GetConsoleVariableSetByName(CVar->GetFlags());
+				if (FilterSetBy.Len() > 0 && SetBy != FilterSetBy)
 				{
 					continue;
 				}
-				FString ShadowString;
-				if (Obj->IsShadowObject())
-				{
-					ShadowString = TEXT(" [SHADOW]");
-				}
+
+				// Don't read the value when deprecated. It will trip the UsageBehavior, which may assert.
+				FString Value = Obj->IsDeprecated() ? TEXT("") : CVar->GetString();
+
 				if (bWriteToCSV)
 				{
-					MultiLogf(Log, CSV, TEXT("%s%s,%s,%s%s"), *Key, *ShadowString, *CVar->GetString(), GetConsoleVariableSetByName(CVar->GetFlags()), *Help);
+					MultiLogf(Log, CSV, TEXT("%s%s,%s,%s%s"), *Key, *Annotation, *Value, SetBy, *Help);
 				}
 				else
 				{
-					MultiLogf(Log, CSV, TEXT("%s%s = \"%s\"      LastSetBy: %s%s"), *Key, *ShadowString, *CVar->GetString(), GetConsoleVariableSetByName(CVar->GetFlags()), *Help);
+					MultiLogf(Log, CSV, TEXT("%s%s = \"%s\"      LastSetBy: %s%s"), *Key, *Annotation, *Value, SetBy, *Help);
 				}
 			}
 		}
@@ -2583,6 +2667,36 @@ static void DumpObjects(const TMap<FString, IConsoleObject*>& ConsoleObjects, co
 
 	delete CSV;
 }
+
+
+#if ALLOW_OTHER_PLATFORM_CONFIG
+static inline FString MakeUnknownCVarKey(const FString& CVarName, FName PlatformKey)
+{
+	return FString::Printf(TEXT("%s@%s"), *CVarName, *PlatformKey.ToString());
+}
+
+void FConsoleManager::OnCreatedPlatformCVar(IConsoleVariable* MainVariable, TSharedPtr<IConsoleVariable> PlatformVariable, FName PlatformKey)
+{
+	FString UnknownCVarKey = MakeUnknownCVarKey(FindConsoleObjectName(MainVariable), PlatformKey);
+
+	FScopeLock Lock(&CachedPlatformsAndDeviceProfilesLock);
+
+	// look to see if there are any cached off values loaded from disk but created before the cvar was created
+	TArray<TTuple<FString, EConsoleVariableFlags>*> LoadedValues;
+	UnknownCVarCache.MultiFindPointer(UnknownCVarKey, LoadedValues, true);
+	if (LoadedValues.Num() > 0)
+	{
+		for (TTuple<FString, EConsoleVariableFlags>* Value : LoadedValues)
+		{
+			PlatformVariable->Set(*Value->Key, Value->Value);
+
+			UE_LOG(LogConsoleManager, Verbose, TEXT("Setting delayed platform cvar value, %s = %s, at priority %s"), *UnknownCVarKey, *Value->Key, GetConsoleVariableSetByName(Value->Value));
+		}
+
+		UnknownCVarCache.Remove(UnknownCVarKey);
+	}
+}
+#endif
 
 static void SetUnsetCVar(const TMap<FString, IConsoleObject*>& ConsoleObjects, const TCHAR* Params, FOutputDevice& Ar, bool bSet)
 {
@@ -2683,19 +2797,29 @@ void UnsetCVarTag(const TCHAR* Params, FOutputDevice& Ar)
 	IConsoleManager::Get().UnsetAllConsoleVariablesWithTag(*TagName);
 }
 
+UE_TRACE_EVENT_BEGIN(Cpu, ConsoleCmd, NoSync)
+	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, Cmd)
+UE_TRACE_EVENT_END()
+
 bool FConsoleManager::ProcessUserConsoleInput(const TCHAR* InInput, FOutputDevice& Ar, UWorld* InWorld)
 {
 	check(InInput);
+
+#if CPUPROFILERTRACE_ENABLED
+	UE_TRACE_LOG_SCOPED_T(Cpu, ConsoleCmd, CpuChannel)
+		<< ConsoleCmd.Cmd(InInput);
+#endif
+
 	CSV_EVENT_GLOBAL(TEXT("Cmd: %s"), InInput);
 
 	if (FParse::Command(&InInput, TEXT("dumpcvars")))
 	{
-		DumpObjects(ConsoleObjects, InInput, Ar, false);
+		DumpObjects(InInput, Ar, false);
 		return true;
 	}
 	if (FParse::Command(&InInput, TEXT("dumpccmds")))
 	{
-		DumpObjects(ConsoleObjects, InInput, Ar, true);
+		DumpObjects(InInput, Ar, true);
 		return true;
 	}
 	if (FParse::Command(&InInput, TEXT("setcvar")))
@@ -2899,7 +3023,7 @@ IConsoleObject* FConsoleManager::AddConsoleObject(const TCHAR* Name, IConsoleObj
 	check(Obj);
 	LLM_SCOPE_BYNAME(TEXT("EngineMisc/ConsoleCommands"));
 
-	FTransactionallySafeScopeLock ScopeLock( &ConsoleObjectsSynchronizationObject ); // we will lock on the entire add process
+	UE::TScopeLock ScopeLock(ConsoleObjectsSynchronizationObject); // we will lock on the entire add process
 	IConsoleObject* ExistingObj = ConsoleObjects.FindRef(Name);
 
 	if(Obj->GetFlags() & ECVF_Scalability)
@@ -3061,7 +3185,7 @@ FString FConsoleManager::FindConsoleObjectName(const IConsoleObject* InVar) cons
 {
 	check(InVar);
 
-	FTransactionallySafeScopeLock ScopeLock( &ConsoleObjectsSynchronizationObject );
+	UE::TScopeLock ScopeLock(ConsoleObjectsSynchronizationObject);
 	for(TMap<FString, IConsoleObject*>::TConstIterator PairIt(ConsoleObjects); PairIt; ++PairIt)
 	{
 		IConsoleObject* Var = PairIt.Value();
@@ -3172,7 +3296,7 @@ void FConsoleManager::GetConsoleHistory(const TCHAR* Key, TArray<FString>& Out)
 
 bool FConsoleManager::IsNameRegistered(const TCHAR* Name) const
 {
-	FTransactionallySafeScopeLock ScopeLock(&ConsoleObjectsSynchronizationObject);
+	UE::TScopeLock ScopeLock(ConsoleObjectsSynchronizationObject);
 	return ConsoleObjects.Contains(Name);
 }
 
@@ -3231,7 +3355,64 @@ void FConsoleManager::UnsetAllConsoleVariablesWithTag(FName Tag, EConsoleVariabl
 		Var->Unset(Priority, Tag);
 	}
 	
+	delete UE::ConsoleManager::Private::TaggedCVars.FindRef(Tag);
 	UE::ConsoleManager::Private::TaggedCVars.Remove(Tag);
+}
+
+void FConsoleManager::BatchUpdateTag(FName Tag, const TMap<FName, FString>& CVarsAndValues)
+{
+	// cache the tagged cvars 
+	TSet<IConsoleVariable*>* TaggedCVarsPtr = UE::ConsoleManager::Private::TaggedCVars.FindRef(Tag);
+	TSet<IConsoleVariable*> TaggedCVars;
+	if (TaggedCVarsPtr != nullptr)
+	{
+		TaggedCVars = *TaggedCVarsPtr;
+	}
+
+	for (auto& Pair : CVarsAndValues)
+	{
+		FString CVarNameString = Pair.Key.ToString();
+		IConsoleObject* CObj = ConsoleObjects.FindRef(CVarNameString);
+		// @todo handle when not found to make a dummy one?
+		if (CObj)
+		{
+			if (IConsoleVariable* CVar = CObj->AsVariable())
+			{
+				// remove this from the set of tracked cvars, so we don't unset it at the end
+				TaggedCVars.Remove(CVar);
+			}
+		}
+	}
+
+	// now unset aren't going to be set - this has to be done before we delete the global TaggedCVars below
+	// @todo - deal with different SetBys?
+	for (IConsoleVariable* CVar : TaggedCVars)
+	{
+		CVar->Unset(ECVF_SetByMask, Tag);
+	}
+
+	// remove it from the set, so we can add back cleanly
+	delete UE::ConsoleManager::Private::TaggedCVars.FindRef(Tag);
+	UE::ConsoleManager::Private::TaggedCVars.Remove(Tag);
+
+	// now set everything, without reordering the array types
+	for (auto& Pair : CVarsAndValues)
+	{
+		FString CVarNameString = Pair.Key.ToString();
+		IConsoleObject* CObj = ConsoleObjects.FindRef(CVarNameString);
+		// @todo handle when not found to make a dummy one?
+		if (CObj)
+		{
+			if (IConsoleVariable* CVar = CObj->AsVariable())
+			{
+				bool bIsScalabilityBucket = CVarNameString.StartsWith(TEXT("sg."));
+				uint32 CVarPriority = bIsScalabilityBucket ? ECVF_SetByScalability : ECVF_SetByDeviceProfile;
+				// since we are updating, replace with existing key
+				CVar->Set(*Pair.Value, (EConsoleVariableFlags)(CVarPriority | ECVF_Set_ReplaceExistingTag), Tag);
+			}
+		}
+	}
+
 }
 
 #if ALLOW_OTHER_PLATFORM_CONFIG
@@ -3250,12 +3431,19 @@ void FConsoleManager::LoadAllPlatformCVars(FName PlatformName, const FString& De
 	
 	// use the platform's base DeviceProfile for emulation
 	VisitPlatformCVarsForEmulation(PlatformName, DeviceProfileName.IsEmpty() ? PlatformName.ToString() : DeviceProfileName,
-		[PlatformName, PlatformKey](const FString& CVarName, const FString& CVarValue, EConsoleVariableFlags SetByAndPreview)
+		[PlatformName, PlatformKey, this](const FString& CVarName, const FString& CVarValue, EConsoleVariableFlags SetByAndPreview)
 	{
+		int32 SetBy = SetByAndPreview & ECVF_SetByMask;
+			
 		// make sure the named cvar exists
 		IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(*CVarName);
 		if (CVar == nullptr)
 		{
+			// store this unknown value in a map, so when the cvar gets created later, we can grab this platform's values into the platform variable
+			FString UnknownCVarKey = MakeUnknownCVarKey(CVarName, PlatformKey);
+			UnknownCVarCache.Add(UnknownCVarKey, { CVarValue, (EConsoleVariableFlags)SetBy });
+
+			UE_LOG(LogConsoleManager, Verbose, TEXT("Loaded %s@%s = %s, but the main CVar doesn't exist!"), *CVarName, *PlatformKey.ToString(), *CVarValue);
 			return;
 		}
 		
@@ -3263,7 +3451,6 @@ void FConsoleManager::LoadAllPlatformCVars(FName PlatformName, const FString& De
 		FConsoleVariableBase* PlatformCVar = FindOrCreatePlatformCVar(CVar, PlatformKey);
 
 		// now cache the passed in value
-		int32 SetBy = SetByAndPreview & ECVF_SetByMask;
 		PlatformCVar->SetOtherPlatformValue(*CVarValue, (EConsoleVariableFlags)SetBy, NAME_None);
 		
 		UE_LOG(LogConsoleManager, Verbose, TEXT("Loading %s@%s = %s [get = %s]"), *CVarName, *PlatformKey.ToString(),
@@ -3274,10 +3461,16 @@ void FConsoleManager::LoadAllPlatformCVars(FName PlatformName, const FString& De
 
 void FConsoleManager::PreviewPlatformCVars(FName PlatformName, const FString& DeviceProfileName, FName PreviewModeTag)
 {
-	UE_LOG(LogConsoleManager, Display, TEXT("Previewing Platform '%s', DeviceProfile '%s', ModeTag '%s'"), *PlatformName.ToString(), *DeviceProfileName, *PreviewModeTag.ToString());
-	
+	// we want Preview but not Cheat
+	StompPlatformCVars(PlatformName, DeviceProfileName, PreviewModeTag, ECVF_SetByPreview, ECVF_Preview, ECVF_Cheat);
+}
+
+void FConsoleManager::StompPlatformCVars(FName PlatformName, const FString& DeviceProfileName, FName Tag, EConsoleVariableFlags SetBy, EConsoleVariableFlags RequiredFlags, EConsoleVariableFlags DisallowedFlags)
+{
+	UE_LOG(LogConsoleManager, Display, TEXT("Previewing/Stomping CVars for Platform '%s', DeviceProfile '%s', ModeTag '%s'"), *PlatformName.ToString(), *DeviceProfileName, *Tag.ToString());
+
 	LoadAllPlatformCVars(PlatformName, DeviceProfileName.Len() ? DeviceProfileName : PlatformName.ToString());
-	
+
 	FName PlatformKey = MakePlatformKey(PlatformName, DeviceProfileName);
 
 	for (auto Pair : ConsoleObjects)
@@ -3288,22 +3481,22 @@ void FConsoleManager::PreviewPlatformCVars(FName PlatformName, const FString& De
 		}
 		if (IConsoleVariable* CVar = Pair.Value->AsVariable())
 		{
-			// we want Preview but not Cheat
-			if ((CVar->GetFlags() & (ECVF_Preview | ECVF_Cheat)) == ECVF_Preview)
+			// require some flags, but disallow others
+			if ((CVar->GetFlags() & (RequiredFlags | DisallowedFlags)) == RequiredFlags)
 			{
-				EConsoleVariableFlags Flags = ECVF_SetByPreview;
+				EConsoleVariableFlags Flags = SetBy;
 				if (CVar->GetFlags() & ECVF_ScalabilityGroup)
 				{
 					// we want to set SG cvars so they can be queried, but not send updates so that we don't use host platform's cvars
 					Flags = (EConsoleVariableFlags)(Flags | ECVF_Set_SetOnly_Unsafe);
 				}
-				
+
 				// if we have a value for the platform, then set it in the real CVar
 				if (CVar->HasPlatformValueVariable(PlatformKey, GSpecialDPNameForPremadePlatformKey))
 				{
 					TSharedPtr<IConsoleVariable> PlatformCVar = CVar->GetPlatformValueVariable(PlatformKey, GSpecialDPNameForPremadePlatformKey);
-					CVar->Set(*PlatformCVar->GetString(), Flags, PreviewModeTag);
-					
+					CVar->Set(*PlatformCVar->GetString(), Flags, Tag);
+
 					UE_LOG(LogConsoleManager, Display, TEXT("  |-> Setting %s = %s"), *Pair.Key, *PlatformCVar->GetString());
 				}
 			}
@@ -3340,200 +3533,6 @@ void FConsoleManager::ClearAllPlatformCVars(FName PlatformName, const FString& D
 }
 
 #endif
-
-#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
-uint32 GConsoleManagerSinkTestCounter = 0;
-void TestSinkCallback()
-{
-	++GConsoleManagerSinkTestCounter;
-}
-uint32 GConsoleVariableCallbackTestCounter = 0;
-void TestConsoleVariableCallback(IConsoleVariable* Var)
-{
-	check(Var);
-
-	float Value = Var->GetFloat();
-	check(FMath::IsNearlyEqual(Value, 3.1f, UE_KINDA_SMALL_NUMBER));
-
-	++GConsoleVariableCallbackTestCounter;
-}
-#endif // !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
-
-void FConsoleManager::Test()
-{
-#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
-	check(IsInGameThread());
-
-	// at this time we don't want to test with threading
-	check(GetThreadPropagationCallback() == 0);
-
-	// init ---------
-
-	GConsoleManagerSinkTestCounter = 0;
-	IConsoleManager::Get().CallAllConsoleVariableSinks();
-
-	// setup ---------
-
-	auto TestSinkCallbackHandle = RegisterConsoleVariableSink_Handle(FConsoleCommandDelegate::CreateStatic(&TestSinkCallback));
-
-	// start tests ---------
-
-	// no change should be triggered
-	IConsoleManager::Get().CallAllConsoleVariableSinks();
-	check(GConsoleManagerSinkTestCounter == 0);
-
-	for(uint32 Pass = 0; Pass < 2; ++Pass)
-	{
-		// we only test the main thread side of ECVF_RenderThreadSafe so we expect the same results
-		uint32 Flags = Pass ? ECVF_Default : ECVF_RenderThreadSafe;
-
-		int32 RefD = 2;
-		float RefE = 2.1f;
-
-		IConsoleVariable* VarA = IConsoleManager::Get().RegisterConsoleVariable(TEXT("TestNameA"), 1, TEXT("TestHelpA"), Flags);
-		IConsoleVariable* VarB = IConsoleManager::Get().RegisterConsoleVariable(TEXT("TestNameB"), 1.2f, TEXT("TestHelpB"), Flags);
-		IConsoleVariable* VarD = IConsoleManager::Get().RegisterConsoleVariableRef(TEXT("TestNameD"), RefD, TEXT("TestHelpD"), Flags);
-		IConsoleVariable* VarE = IConsoleManager::Get().RegisterConsoleVariableRef(TEXT("TestNameE"), RefE, TEXT("TestHelpE"), Flags);
-
-		// at the moment ECVF_SetByConstructor has to be 0 or we set ECVF_Default to ECVF_SetByConstructor
-		check((VarA->GetFlags() & ECVF_SetByMask) == ECVF_SetByConstructor);
-
-		GConsoleVariableCallbackTestCounter = 0;
-		VarB->SetOnChangedCallback(FConsoleVariableDelegate::CreateStatic(&TestConsoleVariableCallback));
-		check(GConsoleVariableCallbackTestCounter == 0);
-
-		// make sure the vars are there
-
-		check(VarA == IConsoleManager::Get().FindConsoleVariable(TEXT("TestNameA")));
-		check(VarB == IConsoleManager::Get().FindConsoleVariable(TEXT("TestNameB")));
-		check(VarD == IConsoleManager::Get().FindConsoleVariable(TEXT("TestNameD")));
-		check(VarE == IConsoleManager::Get().FindConsoleVariable(TEXT("TestNameE")));
-
-		// test Get()
-
-		check(VarA->GetInt() == 1);
-		check(VarA->GetFloat() == 1);
-		check(VarA->GetString() == FString(TEXT("1")));
-
-		check(VarB->GetInt() == 1);
-		check(FMath::IsNearlyEqual(VarB->GetFloat(), 1.2f, UE_KINDA_SMALL_NUMBER));
-		check(VarB->GetString() == FString(TEXT("1.2")));
-
-		check(RefD == 2);
-		check(VarD->GetInt() == 2);
-		check(VarD->GetFloat() == (float)2);
-		check(VarD->GetString() == FString(TEXT("2")));
-
-		check(FMath::IsNearlyEqual(RefE, 2.1f, UE_KINDA_SMALL_NUMBER));
-		check(VarE->GetInt() == (int32)RefE);
-		check(VarE->GetFloat() == RefE);
-		check(VarE->GetString() == FString(TEXT("2.1")));
-
-		// call Set(string)
-
-		VarA->Set(TEXT("3.1"), ECVF_SetByConsoleVariablesIni);
-		VarB->Set(TEXT("3.1"), ECVF_SetByConsoleVariablesIni);
-		VarD->Set(TEXT("3.1"), ECVF_SetByConsoleVariablesIni);
-		VarE->Set(TEXT("3.1"), ECVF_SetByConsoleVariablesIni);
-
-		check(GConsoleVariableCallbackTestCounter == 1);
-
-		// verify Set()
-
-		check(VarA->GetString() == FString(TEXT("3")));
-		check(VarB->GetString() == FString(TEXT("3.1")));
-		check(VarD->GetString() == FString(TEXT("3")));
-		check(VarE->GetString() == FString(TEXT("3.1")));
-		check(RefD == 3);
-		check(RefE == 3.1f);
-
-		VarB->Set(TEXT("3.1"), ECVF_SetByConsoleVariablesIni);
-		check(GConsoleVariableCallbackTestCounter == 2);
-
-		// unregister
-
-		IConsoleManager::Get().UnregisterConsoleObject(VarA);
-		IConsoleManager::Get().UnregisterConsoleObject(VarB, false);
-		UnregisterConsoleObject(TEXT("TestNameD"), false);
-		UnregisterConsoleObject(TEXT("TestNameE"), false);
-
-		check(!IConsoleManager::Get().FindConsoleVariable(TEXT("TestNameA")));
-		check(!IConsoleManager::Get().FindConsoleVariable(TEXT("TestNameB")));
-		check(!IConsoleManager::Get().FindConsoleVariable(TEXT("TestNameD")));
-		check(!IConsoleManager::Get().FindConsoleVariable(TEXT("TestNameE")));
-
-		// re-register but maintain state
-		IConsoleVariable* SecondVarA = IConsoleManager::Get().RegisterConsoleVariable(TEXT("TestNameA"), 1234, TEXT("TestHelpSecondA"), Flags);
-		check(SecondVarA == VarA);
-		check(SecondVarA->GetInt() == 3);
-		check(IConsoleManager::Get().FindConsoleVariable(TEXT("TestNameA")));
-
-		UnregisterConsoleObject(TEXT("TestNameA"), false);
-		check(!IConsoleManager::Get().FindConsoleVariable(TEXT("TestNameA")));
-
-		if((Flags & ECVF_RenderThreadSafe) == 0)
-		{
-			// string is not supported with the flag ECVF_RenderThreadSafe
-			IConsoleVariable* VarC = IConsoleManager::Get().RegisterConsoleVariable(TEXT("TestNameC"), TEXT("1.23"), TEXT("TestHelpC"), Flags);
-			check(VarC == IConsoleManager::Get().FindConsoleVariable(TEXT("TestNameC")));
-			check(VarC->GetInt() == 1);
-			// note: exact comparison fails in Win32 release
-			check(FMath::IsNearlyEqual(VarC->GetFloat(), 1.23f, UE_KINDA_SMALL_NUMBER));
-			check(VarC->GetString() == FString(TEXT("1.23")));
-			VarC->Set(TEXT("3.1"), ECVF_SetByConsole);
-			check(VarC->GetString() == FString(TEXT("3.1")));
-			UnregisterConsoleObject(TEXT("TestNameC"), false);
-			check(!IConsoleManager::Get().FindConsoleVariable(TEXT("TestNameC")));
-		}
-
-		// verify priority
-		{
-			IConsoleVariable* VarX = IConsoleManager::Get().RegisterConsoleVariable(TEXT("TestNameX"), 1, TEXT("TestHelpX"), Flags);
-			check(((uint32)VarX->GetFlags() & ECVF_SetByMask) == ECVF_SetByConstructor);
-
-			VarX->Set(TEXT("3.1"), ECVF_SetByConsoleVariablesIni);
-			check(((uint32)VarX->GetFlags() & ECVF_SetByMask) == ECVF_SetByConsoleVariablesIni);
-
-			// lower should fail
-			VarX->Set(TEXT("111"), ECVF_SetByScalability);
-			check(VarX->GetString() == FString(TEXT("3")));
-			check(((uint32)VarX->GetFlags() & ECVF_SetByMask) == ECVF_SetByConsoleVariablesIni);
-
-			// higher should work
-			VarX->Set(TEXT("222"), ECVF_SetByCommandline);
-			check(VarX->GetString() == FString(TEXT("222")));
-			check(((uint32)VarX->GetFlags() & ECVF_SetByMask) == ECVF_SetByCommandline);
-
-			// lower should fail
-			VarX->Set(TEXT("333"), ECVF_SetByConsoleVariablesIni);
-			check(VarX->GetString() == FString(TEXT("222")));
-			check(((uint32)VarX->GetFlags() & ECVF_SetByMask) == ECVF_SetByCommandline);
-
-			// higher should work
-			VarX->Set(TEXT("444"), ECVF_SetByConsole);
-			check(VarX->GetString() == FString(TEXT("444")));
-			check(((uint32)VarX->GetFlags() & ECVF_SetByMask) == ECVF_SetByConsole);
-
-			IConsoleManager::Get().UnregisterConsoleObject(VarX, false);
-		}
-	}
-
-	// this should trigger the callback
-	IConsoleManager::Get().CallAllConsoleVariableSinks();
-	check(GConsoleManagerSinkTestCounter == 1);
-
-	// this should not trigger the callback
-	IConsoleManager::Get().CallAllConsoleVariableSinks();
-	check(GConsoleManagerSinkTestCounter == 1);
-
-	// this should also trigger the callback
-	TestSinkCallback();
-	check(GConsoleManagerSinkTestCounter == 2);
-
-	UnregisterConsoleVariableSink_Handle(TestSinkCallbackHandle);
-
-#endif // !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
-}
 
 // These don't belong here, but they belong here more than they belong in launch engine loop.
 void CreateConsoleVariables()
@@ -3576,8 +3575,7 @@ void CreateConsoleVariables()
 		ECVF_Default);
 #endif
 
-#if	!UE_BUILD_SHIPPING
-	IConsoleManager::Get().RegisterConsoleCommand( TEXT( "DumpConsoleCommands" ), TEXT( "Dumps all console vaiables and commands and all exec that can be discovered to the log/console" ), ECVF_Default );
+#if !UE_BUILD_SHIPPING
 	IConsoleManager::Get().RegisterConsoleCommand( TEXT( "RedirectToFile" ),
 		TEXT( "Creates a file inside Project's Saved folder and outputs command result into it as well as into the log.\n" )
 		TEXT( "Usage: RedirectToFile <filepath/filename> <command> [command arguments]\n" )
@@ -3586,20 +3584,32 @@ void CreateConsoleVariables()
 		ECVF_Default );
 
 	IConsoleManager::Get().RegisterConsoleCommand(TEXT("DumpCVars"),
-		TEXT("Lists all CVars (or a subset) and their values. Can also show help, and can save to .csv.\nUsage: DumpCVars [Prefix] [-showhelp] [-csv=[path]]\nIf -csv does not have a file specified, it will create a file in the Project Logs directory"),
-		ECVF_Default);
-	IConsoleManager::Get().RegisterConsoleCommand(TEXT("DumpCCmds"),
-		TEXT("Lists all CVars (or a subset) and their values. Can also show help, and can save to .csv.\nUsage: DumpCCmds [Prefix] [-showhelp] [-csv=[path]]\nIf -csv does not have a file specified, it will create a file in the Project Logs directory"),
+		TEXT("List all console variables, their values, and how they were last modified.\n")
+		TEXT("Usage: DumpCVars [prefix] [-showhelp] [-deprecated] [-csv[=path]]\n")
+		TEXT("prefix      - Only list variables that start with this string\n")
+		TEXT("-showhelp   - Show help information for each variable\n")
+		TEXT("-deprecated - Only list deprecated variables. Values are not shown for deprecated variables.\n")
+		TEXT("-csv        - Save results to a csv file. If a file is not specified, it will be created in the Project Logs directory."),
 		ECVF_Default);
 
+	IConsoleManager::Get().RegisterConsoleCommand(TEXT("DumpCCmds"),
+		TEXT("List all registered console commands.\n")
+		TEXT("Not all commands are registered. Unregistered commands will not be listed by this command\n")
+		TEXT("Use DumpConsoleCommands if you need to list unregistered commands as well\n")
+		TEXT("Usage: DumpCCmds [prefix] [-showhelp] [-deprecated] [-csv[=path]]\n")
+		TEXT("prefix      - Only list commands that start with this string\n")
+		TEXT("-showhelp   - Show help information for each command\n")
+		TEXT("-deprecated - Only list deprecated commands\n")
+		TEXT("-csv        - Save results to a csv file. If a file is not specified, it will be created in the Project Logs directory."),
+		ECVF_Default);
+
+	IConsoleManager::Get().RegisterConsoleCommand(TEXT("DumpConsoleCommands"),
+		TEXT("List all console commands, both registered and unregistered\n")
+		TEXT("Usage: DumpConsoleCommands [prefix]\n")
+		TEXT("prefix      - Only list commands that start with this string\n"),
+		ECVF_Default);
 #endif // !UE_BUILD_SHIPPING
 
-	// testing code
-	{
-		FConsoleManager& ConsoleManager = GetManager();
-
-		ConsoleManager.Test();
-	}
 #endif
 }
 
@@ -4305,12 +4315,6 @@ static TAutoConsoleVariable<int32> CVarPreTileTextures(
 	TEXT("If set to 1, textures will be tiled during cook and are expected to be cooked at runtime"),
 	ECVF_RenderThreadSafe);
 
-static TAutoConsoleVariable<int32> CVarVirtualTextureReducedMemoryEnabled(
-	TEXT("r.VirtualTextureReducedMemory"),
-	0,
-	TEXT("If set to 1, the cost of virtual textures will be reduced by using a more packed layout."),
-	ECVF_RenderThreadSafe);
-
 static TAutoConsoleVariable<int32> CVarPrecomputedVisibilityWarning(
 	TEXT("r.PrecomputedVisibilityWarning"),
 	0,
@@ -4465,14 +4469,23 @@ class FConsoleObjectShadowData
 {
 protected:
 	
-	FConsoleObjectShadowData(const TCHAR* CVarToShadow, const TCHAR* InDeprecatedVersion, EShadowCVarBehavior InLookupBehavior, EShadowCVarBehavior InUsageBehavior)
+	FConsoleObjectShadowData(
+		const TCHAR* CVarToShadow,
+		EShadowCVarBehavior InLookupBehavior,
+		EShadowCVarBehavior InUsageBehavior,
+		bool bInIsDeprecated,
+		const TCHAR* InDeprecatedVersion,
+		const TCHAR* InDeprecationMessage = nullptr
+	)
 		: ShadowName(CVarToShadow)
 		, DeprecatedVersion(InDeprecatedVersion)
+		, DeprecationMessage(InDeprecationMessage)
 		, LookupBehavior(InLookupBehavior)
 		, UsageBehavior(InUsageBehavior)
 		, bHasLooked(false)
 		, bHasMessagedForUsage(false)
 		, bHasMessagedEditorForUsage(false)
+		, bIsDeprecated(bInIsDeprecated)
 	{
 	}
 
@@ -4528,13 +4541,20 @@ protected:
 					Arguments.Add(TEXT("ShadowName"), FText::FromString(ShadowName));
 
 					FText Message;
-					if (LookupBehavior == EShadowCVarBehavior::Assert)
+					if (DeprecationMessage.IsEmpty())
 					{
-						Message = FText::Format(LOCTEXT("FailedShadowCVarLookup_Assert", "Attempted to delay-load real CVar '{ThisName}' for shadowed CVar '{ShadowName}' failed."), Arguments);
+						if (LookupBehavior == EShadowCVarBehavior::Assert)
+						{
+							Message = FText::Format(LOCTEXT("FailedShadowCVarLookup_Assert", "Attempted to delay-load real CVar '{ThisName}' for shadowed CVar '{ShadowName}' failed."), Arguments);
+						}
+						else
+						{
+							Message = FText::Format(LOCTEXT("FailedShadowCVarLookup", "Attempted to delay-load real CVar '{ThisName}' for shadowed CVar '{ShadowName}' failed. Uses of '{ThisName}' will do nothing."), Arguments);
+						}
 					}
 					else
 					{
-						Message = FText::Format(LOCTEXT("FailedShadowCVarLookup", "Attempted to delay-load real CVar '{ThisName}' for shadowed CVar '{ShadowName}' failed. Uses of '{ThisName}' will do nothing."), Arguments);
+						Message = FText::FromString(DeprecationMessage);
 					}
 
 					switch (LookupBehavior)
@@ -4579,14 +4599,22 @@ protected:
 				Arguments.Add(TEXT("DeprecatedVersion"), FText::FromString(DeprecatedVersion));
 
 				FText Message;
-				if (DeprecatedVersion != TEXT(""))
+				if (DeprecationMessage.IsEmpty())
 				{
-					Message = FText::Format(LOCTEXT("ShadowCVarUsage_Deprecated", "Using a deprecated (as of UE {DeprecatedVersion}) CVar: '{ThisName}'. It will be removed in the future. Change all uses to '{ShadowName}' instead."), Arguments);
+					if (DeprecatedVersion != TEXT(""))
+					{
+						Message = FText::Format(LOCTEXT("ShadowCVarUsage_Deprecated", "Using a deprecated (as of UE {DeprecatedVersion}) CVar: '{ThisName}'. It will be removed in the future. Change all uses to '{ShadowName}' instead."), Arguments);
+					}
+					else
+					{
+						Message = FText::Format(LOCTEXT("ShadowCVarUsage", "Using a shadowed CVar '{ThisName}'. It is recommended to change all uses to '{ShadowName}' instead."), Arguments);
+					}
 				}
 				else
 				{
-					Message = FText::Format(LOCTEXT("ShadowCVarUsage", "Using a shadowed CVar '{ThisName}'. It is recommended to change all uses to '{ShadowName}' instead."), Arguments);
+					Message = FText::FromString(DeprecationMessage);
 				}
+
 				switch (UsageBehavior)
 				{
 				case EShadowCVarBehavior::Warn:
@@ -4612,22 +4640,30 @@ protected:
 
 	FString ShadowName;
 	FString DeprecatedVersion;
+	FString DeprecationMessage;
 	EShadowCVarBehavior LookupBehavior;
 	EShadowCVarBehavior UsageBehavior;
 	mutable uint8 bHasLooked : 1;
 	mutable uint8 bHasMessagedForUsage : 1;
 	mutable uint8 bHasMessagedEditorForUsage : 1;
+	uint8 bIsDeprecated : 1;
 };
 
 
 class FConsoleVariableShadow : public FConsoleObjectShadowData, public IConsoleVariable
 {
 public:
-	FConsoleVariableShadow(const TCHAR* CVarToShadow, const TCHAR* InDeprecatedVersion, EShadowCVarBehavior InLookupBehavior, EShadowCVarBehavior InUsageBehavior)
-		: FConsoleObjectShadowData(CVarToShadow, InDeprecatedVersion, InLookupBehavior, InUsageBehavior)
+	FConsoleVariableShadow(
+		const TCHAR* CVarToShadow,
+		EShadowCVarBehavior InLookupBehavior,
+		EShadowCVarBehavior InUsageBehavior,
+		bool bInIsDeprecated,
+		const TCHAR* InDeprecatedVersion,
+		const TCHAR* InDeprecationMessage
+	)
+		: FConsoleObjectShadowData(CVarToShadow, InLookupBehavior, InUsageBehavior, bInIsDeprecated, InDeprecatedVersion, InDeprecationMessage)
 		, RealVariable(nullptr)
 	{
-
 	}
 
 	virtual class IConsoleVariable* AsVariable() override
@@ -4639,6 +4675,19 @@ public:
 	{
 		return true;
 	}
+	virtual IConsoleObject* GetShadowedObject() const override
+	{
+		if (Bind())
+		{
+			return RealVariable;
+		}
+		return nullptr;
+	}
+	virtual bool IsDeprecated() const override
+	{
+		return bIsDeprecated;
+	}
+
 
 	virtual bool IsVariableBool() const override
 	{
@@ -4906,19 +4955,30 @@ private:
 	mutable IConsoleVariable* RealVariable;
 };
 
-struct FConsoleCommandShadow : public FConsoleObjectShadowData, public IConsoleCommand
+class FConsoleCommandShadow : public FConsoleObjectShadowData, public IConsoleCommand
 {
-
-	FConsoleCommandShadow(const TCHAR* CVarToShadow, const TCHAR* InDeprecatedVersion, EShadowCVarBehavior InLookupBehavior, EShadowCVarBehavior InUsageBehavior)
-		: FConsoleObjectShadowData(CVarToShadow, InDeprecatedVersion, InLookupBehavior, InUsageBehavior)
+public:
+	FConsoleCommandShadow(
+		const TCHAR* CVarToShadow,
+		EShadowCVarBehavior InLookupBehavior,
+		EShadowCVarBehavior InUsageBehavior,
+		bool bInIsDeprecated,
+		const TCHAR* InDeprecatedVersion,
+		const TCHAR* InDeprecationMessage
+	)
+		: FConsoleObjectShadowData(CVarToShadow, InLookupBehavior, InUsageBehavior, bInIsDeprecated, InDeprecatedVersion, InDeprecationMessage)
 		, RealCommand(nullptr)
 	{
-
 	}
 
 	virtual struct IConsoleCommand* AsCommand() override
 	{
 		return this;
+	}
+
+	virtual bool IsDeprecated() const override
+	{
+		return bIsDeprecated;
 	}
 
 	virtual const TCHAR* GetHelp() const override
@@ -4997,7 +5057,6 @@ protected:
 private:
 
 	mutable IConsoleCommand* RealCommand;
-
 };
 
 
@@ -5005,24 +5064,60 @@ private:
 FAutoConsoleVariableShadow::FAutoConsoleVariableShadow(const TCHAR* Name, const TCHAR* CVarToShadow, EShadowCVarBehavior LookupFailureBehavior)
 {
 #if !NO_CVARS
-	GetManager().AddShadowConsoleObject(Name, new FConsoleVariableShadow(CVarToShadow, nullptr, LookupFailureBehavior, EShadowCVarBehavior::NoMessaging));
+	GetManager().AddShadowConsoleObject(Name, new FConsoleVariableShadow(CVarToShadow, LookupFailureBehavior, EShadowCVarBehavior::NoMessaging, false, nullptr, TEXT("")));
 #endif
 }
 
-FAutoConsoleVariableDeprecated::FAutoConsoleVariableDeprecated(const TCHAR* Name, const TCHAR* CVarToShadow, const TCHAR* DeprecatedAtVersion, EShadowCVarBehavior UsageBehavior,  EShadowCVarBehavior LookupFailureBehavior)
+FAutoConsoleVariableDeprecated::FAutoConsoleVariableDeprecated(const TCHAR* Name, const TCHAR* CVarToShadow, const TCHAR* DeprecatedAtVersion, EShadowCVarBehavior UsageBehavior,  EShadowCVarBehavior LookupFailureBehavior, const TCHAR* DeprecationMessage)
 {
 #if !NO_CVARS
-	GetManager().AddShadowConsoleObject(Name, new FConsoleVariableShadow(CVarToShadow, DeprecatedAtVersion, LookupFailureBehavior, UsageBehavior));
+	GetManager().AddShadowConsoleObject(Name, new FConsoleVariableShadow(CVarToShadow, LookupFailureBehavior, UsageBehavior, true, DeprecatedAtVersion, DeprecationMessage));
 #endif
 }
 
-FAutoConsoleCommandDeprecated::FAutoConsoleCommandDeprecated(const TCHAR* Name, const TCHAR* CVarToShadow, const TCHAR* DeprecatedAtVersion, EShadowCVarBehavior UsageBehavior, EShadowCVarBehavior LookupFailureBehavior)
+FAutoConsoleCommandDeprecated::FAutoConsoleCommandDeprecated(const TCHAR* Name, const TCHAR* CVarToShadow, const TCHAR* DeprecatedAtVersion, EShadowCVarBehavior UsageBehavior, EShadowCVarBehavior LookupFailureBehavior, const TCHAR* DeprecationMessage)
 {
 #if !NO_CVARS
-	GetManager().AddShadowConsoleObject(Name, new FConsoleCommandShadow(CVarToShadow, DeprecatedAtVersion, LookupFailureBehavior, UsageBehavior));
+	GetManager().AddShadowConsoleObject(Name, new FConsoleCommandShadow(CVarToShadow, LookupFailureBehavior, UsageBehavior, true, DeprecatedAtVersion, DeprecationMessage));
 #endif
 }
 
+
+namespace ConsoleVariablePlatformMapping
+{
+	TMap<int, FName> ShaderPlatformToPlatformMap;
+	TMap<FName, FName> PlatformToDeviceProfileMap;
+
+	void RegisterShaderPlatformToPlatformMapping(int ShaderPlatform, FName PlatformName)
+	{
+		checkf(!ShaderPlatformToPlatformMap.Contains(ShaderPlatform) || ShaderPlatformToPlatformMap.FindRef(ShaderPlatform) == PlatformName, 
+			TEXT("There's already a platform (%s) targeting ShaderPlatform %d, when setting mapping to %s"), 
+			*ShaderPlatformToPlatformMap.FindRef(ShaderPlatform).ToString(), ShaderPlatform, *PlatformName.ToString());
+
+		ShaderPlatformToPlatformMap.Add(ShaderPlatform, PlatformName);
+	}
+
+	void RegisterPlatformToDeviceProfileMapping(FName PlatformName, FName DeviceProfileName)
+	{
+		checkf(!PlatformToDeviceProfileMap.Contains(PlatformName) || PlatformToDeviceProfileMap.FindRef(PlatformName) == DeviceProfileName,
+			TEXT("There's already a DP (%s) being used for platform %s, when setting mapping to %s"), 
+			*PlatformToDeviceProfileMap.FindRef(PlatformName).ToString(), *PlatformName.ToString(), *DeviceProfileName.ToString());
+
+		PlatformToDeviceProfileMap.Add(PlatformName, DeviceProfileName);
+	}
+
+	FName GetShaderPlatformToPlatformMapping(int ShaderPlatform)
+	{
+		// this will return NAME_None if it's not present
+		return ShaderPlatformToPlatformMap.FindRef(ShaderPlatform);
+	}
+
+	FName GetPlatformToDeviceProfileMapping(FName PlatformName)
+	{
+		// this will return NAME_None if it's not present
+		return PlatformToDeviceProfileMap.FindRef(PlatformName);
+	}
+}
 
 
 #undef LOCTEXT_NAMESPACE

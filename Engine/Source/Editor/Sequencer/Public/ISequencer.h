@@ -32,6 +32,7 @@
 #include "UObject/WeakObjectPtrTemplates.h"
 #include "Widgets/Input/NumericTypeInterface.h"
 #include "Widgets/SWidget.h"
+#include "ISequencerNumericTypeInterface.h"
 
 #if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_3
 #include "ITimeSlider.h"
@@ -68,8 +69,10 @@ struct FMovieSceneBinding;
 struct FMovieSceneChannelHandle;
 struct FMovieSceneMarkedFrame;
 struct FQualifiedFrameTime;
+struct FSequencerHostCapabilities;
 struct FSidebarDrawerConfig;
 template <typename NumericType> struct INumericTypeInterface;
+class IPropertyTypeCustomization;
 
 enum class EMapChangeType : uint8;
 enum class EPropertyKeyedStatus : uint8;
@@ -88,8 +91,10 @@ namespace Sequencer
 
 enum class ETimeDomain : uint8;
 class FSequencerEditorViewModel;
+class SOutlinerView;
 struct FCreateBindingParams;
 struct FTimeDomainOverride;
+struct FSequencerNumericTypeInterface;
 
 } // namespace Sequencer
 } // namespace UE
@@ -432,6 +437,9 @@ public:
 	/** Returns the Toolkit hosting the sequencer instance, if any */	
 	virtual TSharedPtr<IToolkitHost> GetToolkitHost() const = 0;
 
+	/** @return The capabilities of this sequencer host */
+	virtual const FSequencerHostCapabilities& GetHostCapabilities() const = 0;
+
 	/**
 	 * Gets the current time of the time slider relative to the currently focused movie scene
 	 */
@@ -649,6 +657,9 @@ protected:
 public:
 	virtual void NotifyMovieSceneDataChanged( EMovieSceneDataChangeType DataChangeType ) = 0;
 
+	/** Get the playback range. */
+	virtual TRange<FFrameNumber> GetPlaybackRange() const = 0;
+
 	virtual void UpdatePlaybackRange() = 0;
 
 	virtual void SetPlaybackSpeed(float InPlaybackSpeed) = 0;
@@ -667,6 +678,8 @@ public:
 	virtual FFrameNumber OnGetNearestKey(FFrameTime InTime, ENearestKeyOption NearestKeyOption) = 0;
 
 	virtual TArray<FMovieSceneMarkedFrame> GetMarkedFrames() const = 0;
+
+	virtual void InvalidateGlobalMarkedFramesCache() = 0;
 
 	/** Gets the currently selected tracks. */
 	virtual void GetSelectedTracks(TArray<UMovieSceneTrack*>& OutSelectedTracks) = 0;
@@ -766,8 +779,16 @@ public:
 	/** Gets a multicast delegate when the curve edtior associated with this sequencer has it's selection change. */
 	virtual FOnCurveDisplayChanged& GetCurveDisplayChanged() = 0;
 
-	/** @return a numeric type interface that will parse and display numbers as frames and times correctly */
-	virtual TSharedRef<INumericTypeInterface<double>> GetNumericTypeInterface() const = 0;
+	virtual void AddNumericTypeInterface(TSharedRef<UE::Sequencer::FSequencerNumericTypeInterface> InNumericTypeInterface) = 0;
+
+	virtual void RemoveNumericTypeInterface(TSharedRef<UE::Sequencer::FSequencerNumericTypeInterface> InNumericTypeInterface) = 0;
+
+	virtual TArrayView<const TSharedRef<UE::Sequencer::FSequencerNumericTypeInterface>> GetNumericTypeInterfaces() const = 0;
+
+	/** @return a numeric type interface that will parse and display numbers as frame / time / bar.beat positions correctly */
+	virtual TSharedPtr<INumericTypeInterface<double>> GetNumericTypeInterface(UE::Sequencer::ENumericIntent Intent = UE::Sequencer::ENumericIntent::Position) const = 0;
+
+	virtual TSharedRef<IPropertyTypeCustomization> MakeFrameNumberDetailsCustomization() = 0;
 
 	/** @return the command bindings for this sequencer */
 	virtual TSharedPtr<FUICommandList> GetCommandBindings(ESequencerCommandBindings Type = ESequencerCommandBindings::Sequencer) const = 0;
@@ -894,7 +915,6 @@ public:
 	 */
 	SEQUENCER_API FFrameRate GetFocusedDisplayRate() const;
 
-
 	/**
 	 * Create a new binding for the specified object, lightly deprecated and no longer virtual in favor of the overload with binding parameters
 	 */
@@ -973,6 +993,8 @@ public:
 	virtual bool UnregisterDrawerSection(const FName InDrawerId, const FName InSectionId) = 0;
 
 	virtual bool TrackSupportsConditions(const UMovieSceneTrack* Track) const = 0;
+
+	virtual TSharedPtr<UE::Sequencer::SOutlinerView> GetOutlinerViewWidget() const = 0;
 
 protected:
 	FOnInitializeDetailsPanel InitializeDetailsPanelEvent;

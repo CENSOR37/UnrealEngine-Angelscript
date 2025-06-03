@@ -191,6 +191,36 @@ export void NNERuntimeBasicCPUOperatorCopy(
 	}
 }
 
+export void NNERuntimeBasicCPUOperatorAddInplace(
+	uniform float Output[],
+	uniform const float Input[],
+	uniform const int BatchNum,
+	uniform const int Num,
+	uniform const int OutputStride,
+	uniform const int InputStride)
+{
+	foreach(BatchIdx = 0 ... BatchNum, Idx = 0 ... Num)
+	{
+		Output[BatchIdx * OutputStride + Idx] += Input[BatchIdx * InputStride + Idx];
+	}
+}
+
+export void NNERuntimeBasicCPUOperatorTile(
+	uniform float Output[],
+	uniform const float Input[],
+	uniform const int BatchNum,
+	uniform const int Num,
+	uniform const int Repeats,
+	uniform const int OutputStride,
+	uniform const int InputStride)
+{
+	foreach(BatchIdx = 0 ... BatchNum, Repeat = 0 ... Repeats, Idx = 0 ... Num)
+	{
+		Output[BatchIdx * OutputStride + Repeat * Num + Idx] = Input[BatchIdx * InputStride + Idx];
+	}
+}
+
+
 export void NNERuntimeBasicCPUOperatorReLU(
 	uniform float Output[],
 	uniform const float Input[],
@@ -593,5 +623,22 @@ export void NNERuntimeBasicCPUOperatorLayerNorm(
 		{
 			Output[BatchIdx * OutputStride + Idx] = ((Input[BatchIdx * InputStride + Idx] - Mean) / Std) * Scale[Idx] + Offset[Idx];
 		}
+	}
+}
+
+export void NNERuntimeBasicCPUOperatorLayerFiLM(
+	uniform float InputOutput[],
+	uniform const float Condition[],
+	uniform const int BatchNum,
+	uniform const int InputOutputNum,
+	uniform const int InputOutputStride,
+	uniform const int ConditionStride)
+{
+	foreach (BatchIdx = 0 ... BatchNum, Idx = 0 ... InputOutputNum)
+	{
+		InputOutput[BatchIdx * InputOutputStride + Idx] =
+			(InputOutput[BatchIdx * InputOutputStride + Idx] *
+				Condition[BatchIdx * ConditionStride + Idx]) +
+			Condition[BatchIdx * ConditionStride + InputOutputNum + Idx];
 	}
 }

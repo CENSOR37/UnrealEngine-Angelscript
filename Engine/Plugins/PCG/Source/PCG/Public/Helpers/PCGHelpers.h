@@ -5,9 +5,11 @@
 #include "PCGCommon.h"
 #include "PCGPoint.h"
 
+#include "EngineDefines.h" // For UE_ENABLE_DEBUG_DRAWING
 #include "Containers/Ticker.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
 #include "Math/Box.h"
+#include "Math/RandomStream.h"
 
 #include "PCGHelpers.generated.h"
 
@@ -15,9 +17,11 @@ class AActor;
 class APCGWorldActor;
 class ALandscape;
 class ALandscapeProxy;
+class IPCGGraphExecutionSource;
 class UPCGComponent;
 class UPCGGraph;
 class UPCGMetadata;
+class UPCGSettings;
 class UWorld;
 struct FPCGContext;
 struct FPCGPoint;
@@ -34,6 +38,8 @@ namespace PCGHelpers
 	PCG_API int ComputeSeed(int A, int B);
 	PCG_API int ComputeSeed(int A, int B, int C);
 	PCG_API int ComputeSeedFromPosition(const FVector& InPosition);
+	PCG_API FRandomStream GetRandomStreamFromSeed(int32 Seed, const UPCGSettings* OptionalSettings = nullptr, const IPCGGraphExecutionSource* OptionalExecutionSource = nullptr);
+	PCG_API FRandomStream GetRandomStreamFromTwoSeeds(int32 SeedA, int32 SeedB, const UPCGSettings* OptionalSettings = nullptr, const IPCGGraphExecutionSource* OptionalExecutionSource = nullptr);
 
 	PCG_API bool IsInsideBounds(const FBox& InBox, const FVector& InPosition);
 	PCG_API bool IsInsideBoundsXY(const FBox& InBox, const FVector& InPosition);
@@ -54,6 +60,7 @@ namespace PCGHelpers
 	PCG_API bool IsRuntimeOrPIE();
 
 	PCG_API APCGWorldActor* GetPCGWorldActor(UWorld* InWorld);
+	PCG_API APCGWorldActor* FindPCGWorldActor(UWorld* InWorld);
 
 	UE_DEPRECATED(5.5, "This function was incorrectly parsing by whitespace. Please use 'GetStringArrayFromCommaSeparatedList' instead.")
 	PCG_API TArray<FString> GetStringArrayFromCommaSeparatedString(const FString& InCommaSeparatedString, const FPCGContext* InOptionalContext = nullptr);
@@ -74,6 +81,9 @@ namespace PCGHelpers
 
 	/** If hierarchical generation is enabled, returns all relevant grid sizes for the graph, otherwise returns partition grid size from world actor. */
 	PCG_API bool GetGenerationGridSizes(const UPCGGraph* InGraph, const APCGWorldActor* InWorldActor, PCGHiGenGrid::FSizeArray& OutGridSizes, bool& bOutHasUnbounded);
+
+	PCG_API int32 GetGenerationGridSize(const IPCGGraphExecutionSource* InExecutionSource);
+	PCG_API bool IsRuntimeGeneration(const IPCGGraphExecutionSource* InExecutionSource);
 
 #if WITH_EDITOR
 	PCG_API void GetGeneratedActorsFolderPath(const AActor* InTargetActor, FString& OutFolderPath);
@@ -148,9 +158,14 @@ namespace PCGHelpers
 			TempArray[i] = std::move(Array[i - NumShifts]);
 		}
 
-		Array = std::move(TempArray);
+		// @todo: there is a better implementation where we need to allocate at most the shift so we can move things in place.
+		for (int32 i = 0; i < Count; ++i)
+		{
+			Array[i] = std::move(TempArray[i]);
+		}
 	}
 
+	/** Execute given functor on game thread. If called from game thread, executes immediately. */
 	template<typename FunctorType>
 	void ExecuteOnGameThread(const TCHAR* DebugName, FunctorType&& Functor)
 	{
@@ -163,6 +178,10 @@ namespace PCGHelpers
 			::ExecuteOnGameThread(DebugName, std::forward<FunctorType>(Functor));
 		}
 	}
+
+#if UE_ENABLE_DEBUG_DRAWING 
+	PCG_API void DebugDrawGenerationVolume(FPCGContext* InContext, const FColor* InOverrideColor = nullptr);
+#endif
 }
 
 /** Holds function prototypes used to match against actor function signatures. */

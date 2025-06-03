@@ -2,15 +2,19 @@
 
 #pragma once
 
+#include "Graph/AnimNextAnimationGraph.h"
+
 #include "TraitCore/Trait.h"
+#include "TraitInterfaces/IBlendStack.h"
 #include "TraitInterfaces/IDiscreteBlend.h"
 #include "TraitInterfaces/IGarbageCollection.h"
 #include "TraitInterfaces/IHierarchy.h"
 #include "TraitInterfaces/IUpdate.h"
-#include "Graph/AnimNextAnimationGraph.h"
-#include "Graph/AnimNextGraphInstancePtr.h"
-#include "TraitInterfaces/IBlendStack.h"
+#include "TraitInterfaces/IAttributeProvider.h"
+#include "TraitInterfaces/IInertializerBlend.h"
+#include "TraitInterfaces/ITimeline.h"
 #include "TraitInterfaces/ISmoothBlend.h"
+#include "TraitInterfaces/ISmoothBlendPerBone.h"
 
 #include "BlendStackTrait.generated.h"
 
@@ -23,13 +27,13 @@ struct FAnimNextBlendStackCoreTraitSharedData : public FAnimNextTraitSharedData
 };
 
 USTRUCT(meta = (DisplayName = "Blend Stack"))
-struct FAnimNextBlendStackTraitSharedData : public FAnimNextTraitSharedData
+struct FAnimNextBlendStackTraitSharedData : public FAnimNextBlendStackCoreTraitSharedData
 {
 	GENERATED_BODY()
 
 	/** Asset to use as a sub-graph */
 	UPROPERTY(EditAnywhere, Category = "Default")
-	TObjectPtr<const UAnimNextAnimationGraph> AnimationGraph;
+	TObjectPtr<const UObject> Object;
 
 	/** Blend time to use when sub-graph pin input changes */
 	UPROPERTY(EditAnywhere, Category = "Default")
@@ -41,7 +45,7 @@ struct FAnimNextBlendStackTraitSharedData : public FAnimNextTraitSharedData
 
 	// Latent pin support boilerplate
 	#define TRAIT_LATENT_PROPERTIES_ENUMERATOR(GeneratorMacro) \
-		GeneratorMacro(AnimationGraph) \
+		GeneratorMacro(Object) \
 		GeneratorMacro(BlendTime) \
 		GeneratorMacro(bForceBlend) \
 
@@ -56,7 +60,7 @@ struct FAnimNextBlendStackRequesterTraitSharedData : public FAnimNextTraitShared
 
 	/** Asset to use as a sub-graph */
 	UPROPERTY(EditAnywhere, Category = "Default")
-	TObjectPtr<const UAnimNextAnimationGraph> AnimationGraph;
+	TObjectPtr<const UObject> Object;
 
 	/** Blend time to use when sub-graph pin input changes */
 	UPROPERTY(EditAnywhere, Category = "Default")
@@ -68,7 +72,7 @@ struct FAnimNextBlendStackRequesterTraitSharedData : public FAnimNextTraitShared
 
 	// Latent pin support boilerplate
 	#define TRAIT_LATENT_PROPERTIES_ENUMERATOR(GeneratorMacro) \
-		GeneratorMacro(AnimationGraph) \
+		GeneratorMacro(Object) \
 		GeneratorMacro(BlendTime) \
 		GeneratorMacro(bForceBlend) \
 
@@ -83,9 +87,9 @@ namespace UE::AnimNext
 	 * 
 	 * Used as base trait in state machine-like setups where state machine is the additive trait that pushes graphs and blend settings to the blend stack.
 	 */
-	struct FBlendStackCoreTrait : FBaseTrait, IUpdateTraversal, IHierarchy, IDiscreteBlend, ISmoothBlend, IGarbageCollection, IBlendStack
+	struct FBlendStackCoreTrait : FBaseTrait, IUpdate, IUpdateTraversal, IHierarchy, IDiscreteBlend, ISmoothBlend, IInertializerBlend, IAttributeProvider, ITimeline, IGarbageCollection, IBlendStack, ISmoothBlendPerBone
 	{
-		DECLARE_ANIM_TRAIT(FBlendStackCoreTrait, 0xda7b7f8d, FBaseTrait)
+		DECLARE_ANIM_TRAIT(FBlendStackCoreTrait, FBaseTrait)
 
 		enum class EGraphState : uint8
 		{
@@ -99,19 +103,35 @@ namespace UE::AnimNext
 			IBlendStack::FGraphRequest Request;
 
 			// The graph instance
-			FAnimNextGraphInstancePtr Instance;
+			TSharedPtr<FAnimNextGraphInstance> Instance;
 
 			// Our child handle
 			// Weak handle to the graph instance's root
 			FTraitPtr ChildPtr;
+
+			// The length of time this subgraph has been alive
+			float Lifetime;
 
 			FBlendStackCoreTrait::EGraphState State;
 
 			// Whether or not this graph was previously relevant
 			bool bNewlyCreated = false;
 
-			void Initialize(const IBlendStack::FGraphRequest& GraphRequest);
+			void Initialize(IBlendStack::FGraphRequest&& GraphRequest);
 			void Terminate();
+
+			FWeakTraitPtr GetChildPtr() const
+			{
+				if (Request.Type == EGraphRequestType::Child)
+				{
+					return ChildPtr;
+				}
+				else if (Instance)
+				{
+					return Instance->GraphInstancePtr;
+				}
+				return FWeakTraitPtr();
+			}
 		};
 
 		struct FInstanceData : FTrait::FInstanceData
@@ -132,6 +152,9 @@ namespace UE::AnimNext
 		// Internal impl
 		static int32 FindFreeGraphIndexOrAdd(FInstanceData& InstanceData);
 
+		// IUpdate impl
+		virtual void PreUpdate(FUpdateTraversalContext& Context, const TTraitBinding<IUpdate>& Binding, const FTraitUpdateState& TraitState) const override;
+
 		// IUpdateTraversal impl
 		virtual void QueueChildrenForTraversal(FUpdateTraversalContext& Context, const TTraitBinding<IUpdateTraversal>& Binding, const FTraitUpdateState& TraitState, FUpdateTraversalQueue& TraversalQueue) const override;
 
@@ -140,23 +163,36 @@ namespace UE::AnimNext
 		virtual void GetChildren(const FExecutionContext& Context, const TTraitBinding<IHierarchy>& Binding, FChildrenArray& Children) const override;
 
 		// IDiscreteBlend impl
+		virtual float GetBlendWeight(FExecutionContext& Context, const TTraitBinding<IDiscreteBlend>& Binding, int32 ChildIndex) const override;
 		virtual int32 GetBlendDestinationChildIndex(FExecutionContext& Context, const TTraitBinding<IDiscreteBlend>& Binding) const override;
 		virtual void OnBlendTransition(FExecutionContext& Context, const TTraitBinding<IDiscreteBlend>& Binding, int32 OldChildIndex, int32 NewChildIndex) const override;
 		virtual void OnBlendInitiated(FExecutionContext& Context, const TTraitBinding<IDiscreteBlend>& Binding, int32 ChildIndex) const override;
 		virtual void OnBlendTerminated(FExecutionContext& Context, const TTraitBinding<IDiscreteBlend>& Binding, int32 ChildIndex) const override;
 
-		//@TODO: Add inertial blend.
+		// IInertializerBlend impl
+		virtual float GetBlendTime(FExecutionContext& Context, const TTraitBinding<IInertializerBlend>& Binding, int32 ChildIndex) const override;
+
 		// ISmoothBlend impl
 		virtual float GetBlendTime(FExecutionContext& Context, const TTraitBinding<ISmoothBlend>& Binding, int32 ChildIndex) const override;
 		virtual EAlphaBlendOption GetBlendType(FExecutionContext& Context, const TTraitBinding<ISmoothBlend>& Binding, int32 ChildIndex) const override;
 		virtual UCurveFloat* GetCustomBlendCurve(FExecutionContext& Context, const TTraitBinding<ISmoothBlend>& Binding, int32 ChildIndex) const override;
 
+		// IAttributeProvider impl
+		virtual FOnExtractRootMotionAttribute GetOnExtractRootMotionAttribute(FExecutionContext& Context, const TTraitBinding<IAttributeProvider>& Binding) const override;
+
+		// ITimeline impl
+		virtual FTimelineState GetState(const FExecutionContext& Context, const TTraitBinding<ITimeline>& Binding) const override;
+
 		// IGarbageCollection impl
 		virtual void AddReferencedObjects(const FExecutionContext& Context, const TTraitBinding<IGarbageCollection>& Binding, FReferenceCollector& Collector) const override;
 
 		// IBlendStack impl
-		virtual void PushGraph(FExecutionContext& Context, const TTraitBinding<IBlendStack>& Binding, const IBlendStack::FGraphRequest& GraphRequest, FAnimNextGraphInstancePtr& OutGraphInstance) const;
-		virtual void GetActiveGraphRequest(FExecutionContext& Context, const TTraitBinding<IBlendStack>& Binding, IBlendStack::FGraphRequest& OutRequest) const;
+		virtual int32 PushGraph(FExecutionContext& Context, const TTraitBinding<IBlendStack>& Binding, IBlendStack::FGraphRequest&& GraphRequest) const override;
+		virtual int32 GetActiveGraph(FExecutionContext& Context, const TTraitBinding<IBlendStack>& Binding, IBlendStack::FGraphRequestPtr& OutGraphRequest) const override;
+		virtual IBlendStack::FGraphRequestPtr GetGraph(FExecutionContext& Context, const TTraitBinding<IBlendStack>& Binding, int32 InChildIndex) const override;
+
+		// ISmoothBlendPerBone impl
+		virtual TSharedPtr<const IBlendProfileInterface> GetBlendProfile(FExecutionContext& Context, const TTraitBinding<ISmoothBlendPerBone>& Binding, int32 ChildIndex) const;
 
 #if WITH_EDITOR
 		virtual bool IsHidden() const override { return true; }
@@ -166,12 +202,12 @@ namespace UE::AnimNext
 	/**
 	 * FBlendStackTrait
 	 * 
-	 * Standalone blend stack that exposes desired graph and blend time as pins. 
-	 * A new graph will be pushed every time the newest graph does not match the pin (or bForceBlend is true).
+	 * Standalone blend stack that exposes desired object and blend time as pins.
+	 * A new graph will be pushed every time the newest object does not match the pin (or bForceBlend is true).
 	 */	
-	struct FBlendStackTrait : FBlendStackCoreTrait, IUpdate
+	struct FBlendStackTrait : FBlendStackCoreTrait
 	{
-		DECLARE_ANIM_TRAIT(FBlendStackTrait, 0x46678513, FBlendStackCoreTrait)
+		DECLARE_ANIM_TRAIT(FBlendStackTrait, FBlendStackCoreTrait)
 
 		using FSharedData = FAnimNextBlendStackTraitSharedData;
 
@@ -191,12 +227,11 @@ namespace UE::AnimNext
 	 */	
 	struct FBlendStackRequesterTrait : FAdditiveTrait, IUpdate
 	{
-		DECLARE_ANIM_TRAIT(FBlendStackRequesterTrait, 0x3076bf31, FAdditiveTrait)
+		DECLARE_ANIM_TRAIT(FBlendStackRequesterTrait, FAdditiveTrait)
 
 		using FSharedData = FAnimNextBlendStackRequesterTraitSharedData;
 
 		// IUpdate impl
 		virtual void PreUpdate(FUpdateTraversalContext& Context, const TTraitBinding<IUpdate>& Binding, const FTraitUpdateState& TraitState) const override;
-		virtual void OnBecomeRelevant(FUpdateTraversalContext& Context, const TTraitBinding<IUpdate>& Binding, const FTraitUpdateState& TraitState) const override;
 	};
 }

@@ -20,7 +20,7 @@
 #include "TextureResource.h"
 #include "StaticBoundShaderState.h"
 #include "SceneUtils.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "Components/SkyLightComponent.h"
 #include "Components/ReflectionCaptureComponent.h"
 #include "Engine/TextureCube.h"
@@ -30,6 +30,8 @@
 #include "SceneRendering.h"
 #include "SceneViewExtension.h"
 #include "ScenePrivate.h"
+#include "SceneProxies/ReflectionCaptureProxy.h"
+#include "SceneProxies/SkyLightSceneProxy.h"
 #include "PostProcess/SceneFilterRendering.h"
 #include "PostProcess/PostProcessing.h"
 #include "ScreenRendering.h"
@@ -49,6 +51,7 @@
 #include "PixelShaderUtils.h"
 #include "Materials/MaterialRenderProxy.h"
 #include "UnrealEngine.h"
+#include "SceneRenderBuilder.h"
 
 /** Near plane to use when capturing the scene. */
 float GReflectionCaptureNearPlane = 5;
@@ -423,6 +426,39 @@ FRDGTexture* FilterCubeMap(FRDGBuilder& GraphBuilder, FGlobalShaderMap* ShaderMa
 	return FilteredCubemapTexture;
 }
 
+void ConvolveCubeMap(FRDGBuilder& GraphBuilder, FGlobalShaderMap* ShaderMap, uint32 CubeMipStart, uint32 CubeMipEnd, uint32 FaceStart, uint32 FaceCount, FRDGTexture* RDGSrcRenderTarget, FRDGTexture* RDGDstRenderTarget)
+{
+	TShaderMapRef<FCubeFilterPS> PixelShader(ShaderMap);
+
+	const int32 NumMips = RDGSrcRenderTarget->Desc.NumMips;
+
+	for (uint32 MipIndex = CubeMipStart; MipIndex <= CubeMipEnd; MipIndex++)
+	{
+		const int32 MipSize = 1 << (NumMips - MipIndex - 1);
+		const FIntRect ViewRect(0, 0, MipSize, MipSize);
+
+		for (uint32 CubeFace = FaceStart; CubeFace < FaceStart+FaceCount; CubeFace++)
+		{
+			auto* PassParameters = GraphBuilder.AllocParameters<FCubeFilterPS::FParameters>();
+			PassParameters->SourceCubemapTexture = GraphBuilder.CreateSRV(FRDGTextureSRVDesc::Create(RDGSrcRenderTarget));
+			PassParameters->SourceCubemapSampler = TStaticSamplerState<SF_Trilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
+			PassParameters->CubeFace = CubeFace;
+			PassParameters->MipIndex = MipIndex;
+			PassParameters->NumMips = NumMips;
+			PassParameters->SvPositionToUVScale = FVector2f(1.0f / MipSize, 1.0f / MipSize);
+			PassParameters->RenderTargets[0] = FRenderTargetBinding(RDGDstRenderTarget, ERenderTargetLoadAction::ENoAction, MipIndex, CubeFace);
+
+			FPixelShaderUtils::AddFullscreenPass(
+				GraphBuilder,
+				ShaderMap,
+				RDG_EVENT_NAME("ConvolveCubeMap (Mip: %u, CubeFace: %u)", MipIndex, CubeFace),
+				PixelShader,
+				PassParameters,
+				ViewRect);
+		}
+	}
+}
+
 // Premultiply alpha in-place using alpha blending
 
 void PremultiplyCubeMipAlpha(FRDGBuilder& GraphBuilder, FGlobalShaderMap* ShaderMap, FRDGTexture* CubemapTexture, int32 MipIndex)
@@ -500,8 +536,9 @@ int32 FindOrAllocateCubemapIndex(FScene* Scene, const UReflectionCaptureComponen
 
 /** Captures the scene for a reflection capture by rendering the scene multiple times and copying into a cubemap texture. */
 void CaptureSceneToScratchCubemap(
-	FRHICommandListImmediate& RHICmdList,
+	FRDGBuilder& GraphBuilder,
 	FSceneRenderer* SceneRenderer,
+	FSceneRenderUpdateInputs* SceneUpdateInputs,
 	const FReflectionCubemapTexture& ReflectionCubemapTexture,
 	ECubeFace CubeFace,
 	int32 CubemapSize,
@@ -510,125 +547,112 @@ void CaptureSceneToScratchCubemap(
 	const FLinearColor& LowerHemisphereColor,
 	bool bCapturingForMobile)
 {
-	SceneRenderer->RenderThreadBegin(RHICmdList);
-
 	const ERHIFeatureLevel::Type FeatureLevel = SceneRenderer->FeatureLevel;
 
-	FUniformExpressionCacheAsyncUpdateScope AsyncUpdateScope;
+	UE_CLOG(FSceneCaptureLogUtils::bEnableSceneCaptureLogging, LogSceneCapture, Log, TEXT("Starting CaptureSceneToScratchCubemap Face: %d, Size: %d, bCapturingForSkylight: %d"), CubeFace, CubemapSize, (int32) bCapturingForSkyLight);
 
-	// update any resources that needed a deferred update
-	FDeferredUpdateResource::UpdateResources(RHICmdList);
+	// Render the scene normally for one face of the cubemap
+	SceneRenderer->Render(GraphBuilder, SceneUpdateInputs);
 
-	FRDGBuilder GraphBuilder(RHICmdList, RDG_EVENT_NAME("CubeMapCapture"), ERDGBuilderFlags::Parallel);
+	AddPass(GraphBuilder, RDG_EVENT_NAME("FlushGPU"), [](FRHICommandListImmediate& InRHICmdList)
+	{
+		QUICK_SCOPE_CYCLE_COUNTER(STAT_CaptureSceneToScratchCubemap_Flush);
+		InRHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThread);
+
+		// some platforms may not be able to keep enqueueing commands like crazy, this will
+		// allow them to restart their command buffers
+		InRHICmdList.SubmitCommandsAndFlushGPU();
+	});
+
+	const FViewInfo& View = SceneRenderer->Views[0];
+
+	FRDGTextureRef OutputTexture = ReflectionCubemapTexture.GetRDG(GraphBuilder);
+
+	auto* PassParameters = GraphBuilder.AllocParameters<FCopySceneColorToCubeFacePS::FParameters>();
+	PassParameters->RenderTargets[0] = FRenderTargetBinding(OutputTexture, ERenderTargetLoadAction::ENoAction, 0, CubeFace);
+	PassParameters->LowerHemisphereColor = LowerHemisphereColor;
 
 	{
-		RDG_EVENT_SCOPE(GraphBuilder, "CubeMapCapture");
+		FVector4f SkyLightParametersValue(ForceInitToZero);
+		FScene* Scene = SceneRenderer->Scene;
 
-		// Render the scene normally for one face of the cubemap
-		SceneRenderer->Render(GraphBuilder);
-
-		AddPass(GraphBuilder, RDG_EVENT_NAME("FlushGPU"), [](FRHICommandListImmediate& InRHICmdList)
+		if (bCapturingForSkyLight)
 		{
-			QUICK_SCOPE_CYCLE_COUNTER(STAT_CaptureSceneToScratchCubemap_Flush);
-			InRHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThread);
-
-			// some platforms may not be able to keep enqueueing commands like crazy, this will
-			// allow them to restart their command buffers
-			InRHICmdList.SubmitCommandsAndFlushGPU();
-		});
-
-		const FViewInfo& View = SceneRenderer->Views[0];
-
-		FRDGTextureRef OutputTexture = ReflectionCubemapTexture.GetRDG(GraphBuilder);
-
-		auto* PassParameters = GraphBuilder.AllocParameters<FCopySceneColorToCubeFacePS::FParameters>();
-		PassParameters->RenderTargets[0] = FRenderTargetBinding(OutputTexture, ERenderTargetLoadAction::ENoAction, 0, CubeFace);
-		PassParameters->LowerHemisphereColor = LowerHemisphereColor;
-
+			// When capturing reflection captures, support forcing all low hemisphere lighting to be black
+			SkyLightParametersValue = FVector4f(0, 0, bLowerHemisphereIsBlack ? 1.0f : 0.0f, 0);
+		}
+		else if (!bCapturingForMobile && Scene->SkyLight && !Scene->SkyLight->bHasStaticLighting)	
 		{
-			FVector4f SkyLightParametersValue(ForceInitToZero);
-			FScene* Scene = SceneRenderer->Scene;
-
-			if (bCapturingForSkyLight)
-			{
-				// When capturing reflection captures, support forcing all low hemisphere lighting to be black
-				SkyLightParametersValue = FVector4f(0, 0, bLowerHemisphereIsBlack ? 1.0f : 0.0f, 0);
-			}
-			else if (!bCapturingForMobile && Scene->SkyLight && !Scene->SkyLight->bHasStaticLighting)	
-			{
-				// Mobile renderer can't blend reflections with a sky at runtime, so we dont use this path when capturing for a mobile renderer
+			// Mobile renderer can't blend reflections with a sky at runtime, so we dont use this path when capturing for a mobile renderer
 				
-				// When capturing reflection captures and there's a stationary sky light, mask out any pixels whose depth classify it as part of the sky
-				// This will allow changing the stationary sky light at runtime
-				SkyLightParametersValue = FVector4f(1, Scene->SkyLight->SkyDistanceThreshold, 0, 0);
-			}
-			else
-			{
-				// When capturing reflection captures and there's no sky light, or only a static sky light, capture all depth ranges
-				SkyLightParametersValue = FVector4f(2, 0, 0, 0);
-			}
-
-			PassParameters->SkyLightCaptureParameters = SkyLightParametersValue;
+			// When capturing reflection captures and there's a stationary sky light, mask out any pixels whose depth classify it as part of the sky
+			// This will allow changing the stationary sky light at runtime
+			SkyLightParametersValue = FVector4f(1, Scene->SkyLight->SkyDistanceThreshold, 0, 0);
+		}
+		else
+		{
+			// When capturing reflection captures and there's no sky light, or only a static sky light, capture all depth ranges
+			SkyLightParametersValue = FVector4f(2, 0, 0, 0);
 		}
 
-		const FMinimalSceneTextures& SceneTextures = View.GetSceneTextures();
+		PassParameters->SkyLightCaptureParameters = SkyLightParametersValue;
 
-		PassParameters->View = View.ViewUniformBuffer;
-		PassParameters->SceneColorSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
-		PassParameters->SceneColorTexture = SceneTextures.Color.Resolve;
-        
-        if (!IsMobilePlatform(SceneRenderer->ShaderPlatform))
-        {
-            PassParameters->SceneDepthSampler = TStaticSamplerState<SF_Point, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
-            PassParameters->SceneDepthTexture = SceneTextures.Depth.Resolve;
-        }
-
-		const int32 EffectiveSize = CubemapSize;
-		const FIntPoint SceneTextureExtent = SceneTextures.Config.Extent;
-
-		GraphBuilder.AddPass(
-			RDG_EVENT_NAME("CopySceneToCubeFace"),
-			PassParameters,
-			ERDGPassFlags::Raster,
-			[EffectiveSize, SceneTextureExtent, FeatureLevel, PassParameters](FRDGAsyncTask, FRHICommandList& InRHICmdList)
-		{
-			const FIntRect ViewRect(0, 0, EffectiveSize, EffectiveSize);
-			InRHICmdList.SetViewport(0.0f, 0.0f, 0.0f, (float)EffectiveSize, (float)EffectiveSize, 1.0f);
-
-			FGraphicsPipelineStateInitializer GraphicsPSOInit;
-			InRHICmdList.ApplyCachedRenderTargets(GraphicsPSOInit);
-			GraphicsPSOInit.RasterizerState = TStaticRasterizerState<FM_Solid, CM_None>::GetRHI();
-			GraphicsPSOInit.DepthStencilState = TStaticDepthStencilState<false, CF_Always>::GetRHI();
-			GraphicsPSOInit.BlendState = TStaticBlendState<>::GetRHI();
-
-			TShaderMapRef<FCopyToCubeFaceVS> VertexShader(GetGlobalShaderMap(FeatureLevel));
-			TShaderMapRef<FCopySceneColorToCubeFacePS> PixelShader(GetGlobalShaderMap(FeatureLevel));
-
-			GraphicsPSOInit.BoundShaderState.VertexDeclarationRHI = GFilterVertexDeclaration.VertexDeclarationRHI;
-			GraphicsPSOInit.BoundShaderState.VertexShaderRHI = VertexShader.GetVertexShader();
-			GraphicsPSOInit.BoundShaderState.PixelShaderRHI = PixelShader.GetPixelShader();
-			GraphicsPSOInit.PrimitiveType = PT_TriangleList;
-
-			SetGraphicsPipelineState(InRHICmdList, GraphicsPSOInit, 0);
-			SetShaderParameters(InRHICmdList, PixelShader, PixelShader.GetPixelShader(), *PassParameters);
-
-			const int32 SupersampleCaptureFactor = FMath::Clamp(GSupersampleCaptureFactor, MinSupersampleCaptureFactor, MaxSupersampleCaptureFactor);
-
-			DrawRectangle( 
-				InRHICmdList,
-				ViewRect.Min.X, ViewRect.Min.Y, 
-				ViewRect.Width(), ViewRect.Height(),
-				ViewRect.Min.X, ViewRect.Min.Y, 
-				ViewRect.Width() * SupersampleCaptureFactor, ViewRect.Height() * SupersampleCaptureFactor,
-				FIntPoint(ViewRect.Width(), ViewRect.Height()),
-				SceneTextureExtent,
-				VertexShader);
-		});
+		UE_CLOG(FSceneCaptureLogUtils::bEnableSceneCaptureLogging, LogSceneCapture, Log, TEXT("Ending CaptureSceneToScratchCubemap Face: %d, Size: %d, bCapturingForSkylight: %d"), CubeFace, CubemapSize, (int32) bCapturingForSkyLight);
 	}
 
-	GraphBuilder.Execute();
+	const FMinimalSceneTextures& SceneTextures = View.GetSceneTextures();
 
-	SceneRenderer->RenderThreadEnd(RHICmdList);
+	PassParameters->View = View.ViewUniformBuffer;
+	PassParameters->SceneColorSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
+	PassParameters->SceneColorTexture = SceneTextures.Color.Resolve;
+        
+    if (!IsMobilePlatform(SceneRenderer->ShaderPlatform))
+    {
+        PassParameters->SceneDepthSampler = TStaticSamplerState<SF_Point, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
+        PassParameters->SceneDepthTexture = SceneTextures.Depth.Resolve;
+    }
+
+	const int32 EffectiveSize = CubemapSize;
+	const FIntPoint SceneTextureExtent = SceneTextures.Config.Extent;
+
+	GraphBuilder.AddPass(
+		RDG_EVENT_NAME("CopySceneToCubeFace"),
+		PassParameters,
+		ERDGPassFlags::Raster,
+		[EffectiveSize, SceneTextureExtent, FeatureLevel, PassParameters](FRDGAsyncTask, FRHICommandList& InRHICmdList)
+	{
+		const FIntRect ViewRect(0, 0, EffectiveSize, EffectiveSize);
+		InRHICmdList.SetViewport(0.0f, 0.0f, 0.0f, (float)EffectiveSize, (float)EffectiveSize, 1.0f);
+
+		FGraphicsPipelineStateInitializer GraphicsPSOInit;
+		InRHICmdList.ApplyCachedRenderTargets(GraphicsPSOInit);
+		GraphicsPSOInit.RasterizerState = TStaticRasterizerState<FM_Solid, CM_None>::GetRHI();
+		GraphicsPSOInit.DepthStencilState = TStaticDepthStencilState<false, CF_Always>::GetRHI();
+		GraphicsPSOInit.BlendState = TStaticBlendState<>::GetRHI();
+
+		TShaderMapRef<FCopyToCubeFaceVS> VertexShader(GetGlobalShaderMap(FeatureLevel));
+		TShaderMapRef<FCopySceneColorToCubeFacePS> PixelShader(GetGlobalShaderMap(FeatureLevel));
+
+		GraphicsPSOInit.BoundShaderState.VertexDeclarationRHI = GFilterVertexDeclaration.VertexDeclarationRHI;
+		GraphicsPSOInit.BoundShaderState.VertexShaderRHI = VertexShader.GetVertexShader();
+		GraphicsPSOInit.BoundShaderState.PixelShaderRHI = PixelShader.GetPixelShader();
+		GraphicsPSOInit.PrimitiveType = PT_TriangleList;
+
+		SetGraphicsPipelineState(InRHICmdList, GraphicsPSOInit, 0);
+		SetShaderParameters(InRHICmdList, PixelShader, PixelShader.GetPixelShader(), *PassParameters);
+
+		const int32 SupersampleCaptureFactor = FMath::Clamp(GSupersampleCaptureFactor, MinSupersampleCaptureFactor, MaxSupersampleCaptureFactor);
+
+		DrawRectangle( 
+			InRHICmdList,
+			ViewRect.Min.X, ViewRect.Min.Y, 
+			ViewRect.Width(), ViewRect.Height(),
+			ViewRect.Min.X, ViewRect.Min.Y, 
+			ViewRect.Width() * SupersampleCaptureFactor, ViewRect.Height() * SupersampleCaptureFactor,
+			FIntPoint(ViewRect.Width(), ViewRect.Height()),
+			SceneTextureExtent,
+			VertexShader);
+	});
 }
 
 
@@ -1257,19 +1281,33 @@ void CaptureSceneIntoScratchCubemap(
 
 	TRenderThreadStruct<FDummyRenderTarget> DummyRenderTarget;
 
-	for (int32 CubeFace = 0; CubeFace < CubeFace_MAX; CubeFace++)
+	if (!bCapturingForSkyLight && !bInsideTick)
 	{
-		if( !bCapturingForSkyLight && !bInsideTick )
+		ENQUEUE_RENDER_COMMAND(BeginCubemapCapture)([] (FRHICommandListImmediate&)
 		{
-			// Alert the RHI that we're rendering a new frame
-			// Not really a new frame, but it will allow pooling mechanisms to update, like the uniform buffer pool
-			ENQUEUE_RENDER_COMMAND(BeginFrame)(
-				[](FRHICommandListImmediate& RHICmdList)
+			GFrameNumberRenderThread++;
+		});
+	}
+
+	FSceneRenderBuilder SceneRenderBuilder(Scene);
+
+	ON_SCOPE_EXIT
+	{
+		SceneRenderBuilder.Execute();
+
+		if (!bCapturingForSkyLight && !bInsideTick)
+		{
+			ENQUEUE_RENDER_COMMAND(EndCubemapCapture)([] (FRHICommandListImmediate& RHICmdList)
 			{
-				GFrameNumberRenderThread++;
+				RHICmdList.EndFrame();
 			});
 		}
+	};
 
+	SCENE_RENDER_GROUP_SCOPE(SceneRenderBuilder, TEXT("CubemapCapture"), ESceneRenderGroupFlags::None);
+
+	for (int32 CubeFace = 0; CubeFace < CubeFace_MAX; CubeFace++)
+	{
 		DummyRenderTarget->SetSize(CubemapSize);
 
 		auto ViewFamilyInit = FSceneViewFamily::ConstructionValues(
@@ -1323,7 +1361,7 @@ void CaptureSceneIntoScratchCubemap(
 		FSceneView* View = new FSceneView(ViewInitOptions);
 
 		// Force all surfaces diffuse
-		View->RoughnessOverrideParameter = FVector2D( 1.0f, 0.0f );
+		View->RoughnessOverrideParameter = FVector2f(1.0f, 0.0f);
 
 		if (bCaptureEmissiveOnly)
 		{
@@ -1353,17 +1391,22 @@ void CaptureSceneIntoScratchCubemap(
 			Extension->SetupView(ViewFamily, *View);
 		}
 
-		FSceneRenderer* SceneRenderer = FSceneRenderer::CreateSceneRenderer(&ViewFamily, nullptr);
+		FSceneRenderer* SceneRenderer = SceneRenderBuilder.CreateSceneRenderer(&ViewFamily);
 
-		ENQUEUE_RENDER_COMMAND(CaptureCommand)(
-			[SceneRenderer, &ReflectionCubemapTexture, CubeFace, CubemapSize, bCapturingForSkyLight, bLowerHemisphereIsBlack, LowerHemisphereColor, bCapturingForMobile, bInsideTick](FRHICommandListImmediate& RHICmdList)
+		SceneRenderBuilder.AddRenderer(SceneRenderer,
+			[
+				  &ReflectionCubemapTexture
+				, CubeFace
+				, CubemapSize
+				, bCapturingForSkyLight
+				, bLowerHemisphereIsBlack
+				, LowerHemisphereColor
+				, bCapturingForMobile
+				, bInsideTick
+			] (FRDGBuilder& GraphBuilder, const FSceneRenderFunctionInputs& Inputs)
 		{
-			CaptureSceneToScratchCubemap(RHICmdList, SceneRenderer, ReflectionCubemapTexture, (ECubeFace)CubeFace, CubemapSize, bCapturingForSkyLight, bLowerHemisphereIsBlack, LowerHemisphereColor, bCapturingForMobile);
-
-			if (!bCapturingForSkyLight && !bInsideTick)
-			{
-				RHICmdList.EndFrame();
-			}
+			CaptureSceneToScratchCubemap(GraphBuilder, Inputs.Renderer, Inputs.SceneUpdateInputs, ReflectionCubemapTexture, (ECubeFace)CubeFace, CubemapSize, bCapturingForSkyLight, bLowerHemisphereIsBlack, LowerHemisphereColor, bCapturingForMobile);
+			return true;
 		});
 	}
 }

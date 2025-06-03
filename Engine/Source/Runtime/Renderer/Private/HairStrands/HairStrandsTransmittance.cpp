@@ -53,6 +53,12 @@ static FAutoConsoleVariableRef CVarHairStrandsShadowRandomTraversalType(TEXT("r.
 static int32 GHairStrandsShadow_ShadowMaskPassType = 1;
 static FAutoConsoleVariableRef CVarHairStrandsShadow_ShadowMaskPassType(TEXT("r.HairStrands.DeepShadow.ShadowMaskPassType"), GHairStrandsShadow_ShadowMaskPassType, TEXT("Change how shadow mask from hair onto opaque geometry is generated. 0: one pass per hair group, 1: one pass for all groups."), ECVF_Scalability | ECVF_RenderThreadSafe);
 
+static int32 GHairStrandsShadow_UseScreenTrace = 1;
+static FAutoConsoleVariableRef CVarHairStrandsShadow_HZBType(TEXT("r.HairStrands.DeepShadow.UseScreenTrace"), GHairStrandsShadow_UseScreenTrace, TEXT("Use screen trace for adding fine occlusion to hair transmission."), ECVF_Scalability | ECVF_RenderThreadSafe);
+
+static float GHairStrandsShadow_ScreenTraceLength = 10.f;
+static FAutoConsoleVariableRef CVarHairStrandsShadow_ScreenTraceLength(TEXT("r.HairStrands.DeepShadow.ScreenTraceLength"), GHairStrandsShadow_ScreenTraceLength, TEXT("Screen trace length for hair transmission."), ECVF_Scalability | ECVF_RenderThreadSafe);
+
 static float GetDeepShadowDensityScale() { return FMath::Max(0.0f, GDeepShadowDensityScale); }
 static float GetDeepShadowDepthBiasScale() { return FMath::Max(0.0f, GDeepShadowDepthBiasScale); }
 ///////////////////////////////////////////////////////////////////////////////////////////////////
@@ -200,7 +206,10 @@ class FHairStrandsVoxelTransmittanceMaskCS : public FGlobalShader
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FVirtualVoxelParameters, VirtualVoxel)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FVirtualShadowMapSamplingParameters, VirtualShadowMap)
 		SHADER_PARAMETER_STRUCT_REF(FBlueNoise, BlueNoise)
-
+		SHADER_PARAMETER_STRUCT_INCLUDE(FHZBParameters, HZBParameters)
+		SHADER_PARAMETER(float, ScreenTraceNoFallbackThicknessScale)
+		SHADER_PARAMETER(uint32, bUseScreenTrace)
+		SHADER_PARAMETER(float, ScreenTraceLength)
 		SHADER_PARAMETER(FVector4f, TranslatedLightPosition_LightDirection)
 		SHADER_PARAMETER(FVector4f, ShadowChannelMask)
 		SHADER_PARAMETER(uint32, LightChannelMask)
@@ -210,7 +219,7 @@ class FHairStrandsVoxelTransmittanceMaskCS : public FGlobalShader
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, RayMarchMaskTexture)
 		SHADER_PARAMETER_RDG_BUFFER_UAV(RWBuffer, OutTransmittanceMask)
 		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, ViewUniformBuffer)
-		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FForwardLightData, ForwardLightData)
+		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FForwardLightUniformParameters, ForwardLightStruct)
 
 		RDG_BUFFER_ACCESS(IndirectArgsBuffer, ERHIAccess::IndirectArgs)
 
@@ -260,7 +269,7 @@ static FRDGBufferRef AddHairStrandsVoxelTransmittanceMaskPass(
 	{
 		check(VirtualShadowMapArray != nullptr);
 		Parameters->VirtualShadowMap = VirtualShadowMapArray->GetSamplingParameters(GraphBuilder, ViewIndex);
-		Parameters->ForwardLightData = View.ForwardLightingResources.ForwardLightUniformBuffer;
+		Parameters->ForwardLightStruct = View.ForwardLightingResources.ForwardLightUniformBuffer;
 		Parameters->RayMarchMaskTexture = nullptr;
 		Parameters->ShadowMaskBitsTexture = ShadowMaskTexture ? ShadowMaskTexture : GSystemTextures.GetZeroUIntDummy(GraphBuilder);
 	}
@@ -286,6 +295,13 @@ static FRDGBufferRef AddHairStrandsVoxelTransmittanceMaskPass(
 
 	const bool bIsSuperSampled = GHairStrandsTransmittanceSuperSampling > 0;
 	const bool bIsMipTraversal = GHairStrandsTransmittanceMaskUseMipTraversal > 0;
+
+	// Screen trace
+	const float ScreenTraceNoFallbackThicknessScale = View.ViewMatrices.GetPerProjectionDepthThicknessScale();
+	Parameters->HZBParameters = GetHZBParameters(GraphBuilder, View, EHZBType::ClosestHZB, View.HairStrandsViewData.VisibilityData.HairOnlyDepthFurthestHZBTexture, View.HairStrandsViewData.VisibilityData.HairOnlyDepthClosestHZBTexture);
+	Parameters->ScreenTraceNoFallbackThicknessScale = ScreenTraceNoFallbackThicknessScale;
+	Parameters->bUseScreenTrace = GHairStrandsShadow_UseScreenTrace > 0? 1u : 0u;
+	Parameters->ScreenTraceLength = FMath::Max(GHairStrandsShadow_ScreenTraceLength, 0.f);
 
 	FHairStrandsVoxelTransmittanceMaskCS::FPermutationDomain PermutationVector;
 	PermutationVector.Set<FHairStrandsVoxelTransmittanceMaskCS::FTransmittanceGroupSize>(NodeGroupSize);
@@ -767,7 +783,7 @@ static FHairStrandsTransmittanceMaskData InternalRenderHairStrandsTransmittanceM
 	if (MacroGroupDatas.Num() == 0)
 		return Out;
 
-	if (!HasDeepShadowData(LightSceneInfo, MacroGroupDatas) && !IsHairStrandsVoxelizationEnable())
+	if (!HasDeepShadowData(LightSceneInfo, MacroGroupDatas) && !IsHairStrandsVoxelizationEnable(View.GetShaderPlatform()))
 		return Out;
 
 	DECLARE_GPU_STAT(HairStrandsTransmittanceMask);
@@ -778,7 +794,7 @@ static FHairStrandsTransmittanceMaskData InternalRenderHairStrandsTransmittanceM
 	FSceneTextureParameters SceneTextures = GetSceneTextureParameters(GraphBuilder, View);
 
 	bool bHasFoundLight = false;
-	if (!IsHairStrandsForVoxelTransmittanceAndShadowEnable())
+	if (!IsHairStrandsForVoxelTransmittanceAndShadowEnable(View.GetShaderPlatform()))
 	{
 		FHairStrandsDeepShadowTransmittanceLightParams Params;
 		Params.DeepShadow_DensityScale = GetDeepShadowDensityScale();
@@ -929,7 +945,7 @@ static void InternalRenderHairStrandsShadowMask(
 	if (InMacroGroupDatas.Num() == 0)
 		return;
 
-	if (!HasDeepShadowData(LightSceneInfo, InMacroGroupDatas) && !IsHairStrandsVoxelizationEnable())
+	if (!HasDeepShadowData(LightSceneInfo, InMacroGroupDatas) && !IsHairStrandsVoxelizationEnable(View.GetShaderPlatform()))
 		return;
 
 	DECLARE_GPU_STAT(HairStrandsOpaqueMask);
@@ -964,7 +980,7 @@ static void InternalRenderHairStrandsShadowMask(
 	AtlasSlotIndexData.Reserve(InMacroGroupDatas.Num());
 	float LayerDistribution = 0;
 	FIntPoint AtlasResolution = FIntPoint::ZeroValue;
-	if (!IsHairStrandsForVoxelTransmittanceAndShadowEnable())
+	if (!IsHairStrandsForVoxelTransmittanceAndShadowEnable(View.GetShaderPlatform()))
 	{
 		for (const FHairStrandsMacroGroupData& MacroGroupData : InMacroGroupDatas)
 		{

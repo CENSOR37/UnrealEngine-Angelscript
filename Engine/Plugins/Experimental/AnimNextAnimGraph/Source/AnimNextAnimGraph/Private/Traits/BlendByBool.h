@@ -28,6 +28,10 @@ struct FAnimNextBlendByBoolTraitSharedData : public FAnimNextTraitSharedData
 	UPROPERTY(EditAnywhere, Category = "Default")
 	bool bCondition = false;
 
+	/** Always update TrueChild, regardless of whether or not that child has weight. */
+	UPROPERTY(EditAnywhere, Category = "Default", meta = (Inline))
+	bool bAlwaysUpdateTrueChild = false;
+
 	// Latent pin support boilerplate
 	#define TRAIT_LATENT_PROPERTIES_ENUMERATOR(GeneratorMacro) \
 		GeneratorMacro(bCondition) \
@@ -45,7 +49,7 @@ namespace UE::AnimNext
 	 */
 	struct FBlendByBoolTrait : FBaseTrait, IUpdate, IUpdateTraversal, IHierarchy, IDiscreteBlend
 	{
-		DECLARE_ANIM_TRAIT(FBlendByBoolTrait, 0x452572ff, FBaseTrait)
+		DECLARE_ANIM_TRAIT(FBlendByBoolTrait, FBaseTrait)
 
 		using FSharedData = FAnimNextBlendByBoolTraitSharedData;
 

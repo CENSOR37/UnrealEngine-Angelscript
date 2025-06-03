@@ -80,11 +80,11 @@ void CExpressionBase::RefineResultType(const CTypeBase* RefinedResultType)
 //=======================================================================================
 
 //---------------------------------------------------------------------------------------
-bool CExprCompoundBase::CanFail() const
+bool CExprCompoundBase::CanFail(const CAstPackage* Package) const
 {
     for (CExpressionBase* SubExpr : _SubExprs)
     {
-        if (SubExpr->CanFail())
+        if (SubExpr->CanFail(Package))
         {
             return true;
         }
@@ -215,9 +215,9 @@ bool CExprDefinition::operator==(const CExpressionBase& Other) const
 }
 
 //---------------------------------------------------------------------------------------
-bool CExprDefinition::CanFail() const
+bool CExprDefinition::CanFail(const CAstPackage* Package) const
 {
-    return Value() && Value()->CanFail();
+    return Value() && Value()->CanFail(Package);
 }
 
 //---------------------------------------------------------------------------------------
@@ -489,7 +489,7 @@ const CExpressionBase* CExprInvocation::FindFirstAsyncSubExpr(const CSemanticPro
 }
 
 //---------------------------------------------------------------------------------------
-bool CExprInvocation::CanFail() const
+bool CExprInvocation::CanFail(const CAstPackage* Package) const
 {
     // The expression may fail if any of the receiver, the arguments, or the invocation itself may fail.
     if (_ResolvedCalleeType && GetResolvedCalleeType()->GetEffects()[EEffect::decides])
@@ -497,12 +497,12 @@ bool CExprInvocation::CanFail() const
         return true;
     }
 
-    if (_Callee.IsValid() && _Callee->CanFail())
+    if (_Callee.IsValid() && _Callee->CanFail(Package))
     {
         return true;
     }
 
-    if (_Argument.IsValid() && _Argument->CanFail())
+    if (_Argument.IsValid() && _Argument->CanFail(Package))
     {
         return true;
     }
@@ -568,6 +568,15 @@ bool CExprTupleElement::operator==(const CExpressionBase& Other) const
 
     return (_ElemIdx == OtherTupleElement._ElemIdx)
         && IsSubExprEqual(_TupleExpr, OtherTupleElement._TupleExpr);
+}
+
+bool CExprTupleElement::CanFail(const CAstPackage* Package) const
+{
+    if (!VerseFN::UploadedAtFNVersion::EnforceTupleElementExprFallibility(Package->_UploadedAtFNVersion))
+    {
+        return false;
+    }
+    return _TupleExpr->CanFail(Package) || (_ElemIdxExpr && _ElemIdxExpr->CanFail(Package));
 }
 
 
@@ -719,7 +728,7 @@ bool CExprTupleType::operator==(const CExpressionBase& Other) const
 //=======================================================================================
 
 //---------------------------------------------------------------------------------------
-bool CExprMakeMap::CanFail() const
+bool CExprMakeMap::CanFail(const CAstPackage* Package) const
 {
     // This can't just call CanFail on subexpressions, because the subexpressions will be
     // CExprFunctionLiteral, which doesn't propagate CanFail from its subexpressions.
@@ -727,7 +736,7 @@ bool CExprMakeMap::CanFail() const
     {
         ULANG_ASSERTF (SubExpr->GetNodeType() == EAstNodeType::Literal_Function, "Expected subexpressions to be function literals");
         const CExprFunctionLiteral* PairLiteral = static_cast<const CExprFunctionLiteral*>(SubExpr);
-        if (PairLiteral->Range()->CanFail() || PairLiteral->Domain()->CanFail())
+        if (PairLiteral->Range()->CanFail(Package) || PairLiteral->Domain()->CanFail(Package))
         {
             return true;
         }
@@ -985,10 +994,10 @@ const CExpressionBase* CExprIf::FindFirstAsyncSubExpr(const CSemanticProgram& Pr
 }
 
 //---------------------------------------------------------------------------------------
-bool CExprIf::CanFail() const
+bool CExprIf::CanFail(const CAstPackage* Package) const
 {
-    return (_ThenClause && _ThenClause->CanFail())
-        || (_ElseClause && _ElseClause->CanFail());
+    return (_ThenClause && _ThenClause->CanFail(Package))
+        || (_ElseClause && _ElseClause->CanFail(Package));
 }
 
 //---------------------------------------------------------------------------------------
@@ -1113,9 +1122,9 @@ const CExpressionBase* CIrMapAdd::FindFirstAsyncSubExpr(const CSemanticProgram& 
     return _Value->FindFirstAsyncSubExpr(Program);
 }
 
-bool CIrMapAdd::CanFail() const
+bool CIrMapAdd::CanFail(const CAstPackage* Package) const
 {
-    return _Key->CanFail() || _Value->CanFail();
+    return _Key->CanFail(Package) || _Value->CanFail(Package);
 }
 
 void CIrMapAdd::VisitChildren(SAstVisitor& Visitor) const
@@ -1457,7 +1466,7 @@ CExprInterfaceDefinition::CExprInterfaceDefinition(CInterface& Interface, TArray
         ULANG_ASSERTF(_Interface.GetAstNode() == nullptr, "Expected reciprocal pairing with AST node");
         _Interface.SetAstNode(this);
     }
-    SetResultType(&Interface.GetProgram().GetOrCreateTypeType(Interface._NegativeInterface, &Interface));
+    SetResultType(&Interface.GetProgram().GetOrCreateTypeType(Interface._NegativeInterface, &Interface, ERequiresCastable::No));
 }
 
 //---------------------------------------------------------------------------------------
@@ -1504,7 +1513,7 @@ CExprClassDefinition::CExprClassDefinition(CClass& Class, TArray<TSRef<CExpressi
         ULANG_ASSERTF(_Class._Definition->GetAstNode() == nullptr, "Expected reciprocal pairing with AST node");
         _Class._Definition->SetAstNode(this);
     }
-    SetResultType(&Class.GetProgram().GetOrCreateTypeType(Class._NegativeClass, &Class));
+    SetResultType(&Class.GetProgram().GetOrCreateTypeType(Class._NegativeClass, &Class, ERequiresCastable::No));
 }
 
 //---------------------------------------------------------------------------------------
@@ -1527,6 +1536,10 @@ void CExprClassDefinition::VisitImmediates(SAstVisitor& Visitor) const
 {
     CExpressionBase::VisitImmediates(Visitor);
     Visitor.VisitImmediate("Class", *_Class.Definition());
+    if (CClass* Super = _Class._Superclass)
+    {
+        Visitor.VisitImmediate("Superclass", *Super->Definition());
+    }
 }
 
 
@@ -1682,6 +1695,12 @@ CExprFunctionDefinition::~CExprFunctionDefinition()
 const CTypeBase* CExprFunctionDefinition::GetResultType(const CSemanticProgram& Program) const
 {
     return _Function->_Signature.GetFunctionType();
+}
+
+//---------------------------------------------------------------------------------------
+bool CExprFunctionDefinition::HasUserAddedPredictsEffect(const CSemanticProgram& Program) const
+{
+    return Element() && Element()->HasAttributeClass(Program._predictsClass, Program);
 }
 
 
@@ -1922,6 +1941,43 @@ int32_t CAstProject::GetNumPackages() const
         NumPackages += CompilationUnit->Packages().Num();
     }
     return NumPackages;
+}
+
+TOptional<SAssignmentLhsIdentifier> IdentifierOfAssignmentLhs(const CExprAssignment* Assignment)
+{
+    if (!Assignment)
+    {
+        return {};
+    }
+
+    auto SetExpr = AsNullable<CExprSet>(Assignment->Lhs());
+    if (!SetExpr) { return {}; }
+
+    auto PtrToRef = AsNullable<CExprPointerToReference>(SetExpr->Operand());
+    if (!PtrToRef) { return {}; }
+
+    auto IdentifierData = AsNullable<CExprIdentifierData>(PtrToRef->Operand());
+    if (!IdentifierData) { return {}; }
+
+    return {{PtrToRef, IdentifierData}};
+}
+
+bool HasImplicitClassSelf(const CExprIdentifierData* Expr)
+{
+    if (!Expr)
+    {
+        return false;
+    }
+
+    const CScope& Scope = Expr->_DataDefinition._EnclosingScope.GetLogicalScope();
+    return !Expr->Context()
+        && Scope.GetKind() == CScope::EKind::Class
+        && static_cast<const CClassDefinition&>(Scope)._StructOrClass == EStructOrClass::Class;
+}
+
+bool IsClassMemberAccess(const CExprIdentifierData* Expr)
+{
+    return Expr && (Expr->Context() || HasImplicitClassSelf(Expr));
 }
 
 }  // namespace uLang

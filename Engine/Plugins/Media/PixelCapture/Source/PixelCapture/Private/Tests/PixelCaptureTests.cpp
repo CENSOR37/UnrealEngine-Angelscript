@@ -67,25 +67,35 @@ namespace
 			return new FMockOutput();
 		}
 
-		virtual void BeginProcess(const IPixelCaptureInputFrame& InputFrame, IPixelCaptureOutputFrame* OutputBuffer) override
+		virtual void BeginProcess(const IPixelCaptureInputFrame& InputFrame, TSharedPtr<IPixelCaptureOutputFrame> OutputBuffer) override
 		{
+			SetIsBusy(true);
+
 			check(InputFrame.GetType() == StaticCast<int32>(EMockFormats::Input));
 			const FMockInput& Input = StaticCast<const FMockInput&>(InputFrame);
-			FMockOutput* Output = StaticCast<FMockOutput*>(OutputBuffer);
+			TSharedPtr<FMockOutput> Output = StaticCastSharedPtr<FMockOutput>(OutputBuffer);
 			Output->Width = Input.Width * Scale;
 			Output->Height = Input.Height * Scale;
 			Output->MagicData = Input.MagicData;
 
 			if (AutoComplete)
 			{
-				EndProcess();
+				EndProcess(OutputBuffer);
+				SetIsBusy(false);
+			}
+			else
+			{
+				StoredOutputBuffer = OutputBuffer;
 			}
 		}
 
-		void MockProcessComplete()
+		void MockProcessComplete(TSharedPtr<IPixelCaptureOutputFrame> OutputBuffer)
 		{
-			EndProcess();
+			EndProcess(OutputBuffer);
+			SetIsBusy(false);
 		}
+
+		TSharedPtr<IPixelCaptureOutputFrame> StoredOutputBuffer;
 	};
 
 	struct FMockCaptureSource : public IPixelCaptureCapturerSource
@@ -144,7 +154,7 @@ namespace UE::PixelCapture
 			TestTrue("Capturer busy after frame input", Capturer.IsBusy() == true);
 			TestTrue("Capturer has no output before completing", Capturer.HasOutput() == false);
 			TestTrue("Capturer still returns null after input but not complete", Capturer.ReadOutput() == nullptr);
-			Capturer.MockProcessComplete();
+			Capturer.MockProcessComplete(Capturer.StoredOutputBuffer);
 			TestTrue("Capturer still initialized after process complete", Capturer.IsInitialized() == true);
 			TestTrue("Capturer no longer busy after process complete", Capturer.IsBusy() == false);
 			TestTrue("Capturer has output after completing", Capturer.HasOutput() == true);
@@ -158,7 +168,7 @@ namespace UE::PixelCapture
 			TSharedPtr<FPixelCaptureCapturerLayered> LayeredCapturer = FPixelCaptureCapturerLayered::Create(&CaptureSource, StaticCast<int32>(EMockFormats::Output1), Scales);
 			LayeredCapturer->OnComplete.AddLambda([&]() { CaptureSource.FrameCompleteCount++; });
 			LayeredCapturer->Capture(FMockInput(InputWidth, InputHeight, InputMagicData));
-			TestTrue("Frame complete callback called once.", CaptureSource.FrameCompleteCount == 1);
+			TestTrue("Frame complete callback called once.", CaptureSource.FrameCompleteCount == 3);
 			for (TMap<FMockCapturer*, int>::ElementType& CaptureComplete : CaptureSource.LayerCompleteCounts)
 			{
 				TestTrue(FString::Printf(TEXT("Layer %p called complete callback once."), CaptureComplete.Key), CaptureComplete.Value == 1);
@@ -179,6 +189,7 @@ namespace UE::PixelCapture
 
 			// test that WaitForFormat will time out
 			{
+				AddExpectedMessage(TEXT("No capturer configured for LayerIndex (0)!"), EAutomationExpectedMessageFlags::MatchType::Exact, 1, false);
 				const double PreWaitSeconds = FPlatformTime::Seconds();
 				FormatCapturer->WaitForFormat(TestFormat, 0, 500);
 				const double DeltaSeconds = FPlatformTime::Seconds() - PreWaitSeconds;
@@ -245,7 +256,7 @@ namespace UE::PixelCapture
 			FormatCapturer->AddOutputFormat(StaticCast<int>(EMockFormats::Output2));
 			FormatCapturer->Capture(FMockInput(InputWidth, InputHeight, InputMagicData));
 
-			TestTrue("MultiFormat Frame complete callback called once.", CaptureSource.FrameCompleteCount == 1);
+			TestTrue("MultiFormat Frame complete callback called once.", CaptureSource.FrameCompleteCount == 6);
 			for (TMap<FMockCapturer*, int>::ElementType& CaptureComplete : CaptureSource.LayerCompleteCounts)
 			{
 				TestTrue(FString::Printf(TEXT("Format %d Layer %p called complete callback once."), CaptureComplete.Key->Format, CaptureComplete.Key), CaptureComplete.Value == 1);

@@ -109,6 +109,22 @@ UEdGraph* UMVVMBlueprintViewEvent::GetOrCreateWrapperGraph()
 	return CachedWrapperGraph;
 }
 
+void UMVVMBlueprintViewEvent::RecreateWrapperGraph()
+{
+	GraphName = FName();
+
+	RemoveWrapperGraph(LeaveConversionFunctionCurrentValues);
+
+	TStringBuilder<256> StringBuilder;
+	StringBuilder << TEXT("__");
+	StringBuilder << FGuid::NewGuid().ToString(EGuidFormats::DigitsWithHyphensLower);
+	GraphName = StringBuilder.ToString();
+
+	bNeedsToRegenerateChildren = true;
+
+	CreateWrapperGraphInternal();
+}
+
 void UMVVMBlueprintViewEvent::RemoveWrapperGraph(ERemoveWrapperGraphParam ActionForCurrentValues)
 {
 	if (CachedWrapperGraph)
@@ -289,7 +305,6 @@ UEdGraph* UMVVMBlueprintViewEvent::CreateWrapperGraphInternal()
 		UE::MVVM::ConversionFunctionHelper::SetMetaData(CreateSetterGraphResult.GetValue().NewGraph, NAME_Hidden, FStringView());
 
 		UMVVMK2Node_AreSourcesValidForEvent* BranchNode = Cast<UMVVMK2Node_AreSourcesValidForEvent>(UE::MVVM::ConversionFunctionHelper::InsertEarlyExitBranchNode(CreateSetterGraphResult.GetValue().NewGraph, UMVVMK2Node_AreSourcesValidForEvent::StaticClass()));
-		UE::MVVM::ConversionFunctionHelper::MarkNodeToKeepConnections(BranchNode);
 		SetCachedWrapperGraphInternal(CreateSetterGraphResult.GetValue().NewGraph, CreateSetterGraphResult.GetValue().WrappedNode, BranchNode);
 		LoadPinValuesInternal();
 	}

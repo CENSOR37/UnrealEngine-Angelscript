@@ -128,7 +128,9 @@ enum class EToolContextCoordinateSystem : uint8
 	/** World space coordinate system */
 	World = 0,
 	/** Local coordinate system */
-	Local = 1
+	Local = 1,
+	/** Screen space coordinate system */
+	Screen = 2
 };
 
 
@@ -183,8 +185,8 @@ struct FToolContextSnappingConfiguration
 * Users of the Tools Framework can use  UToolsContextCursorAPI to
 * access to setting and retrieving cursor overrides for tool activities.
 */
-UCLASS()
-class INTERACTIVETOOLSFRAMEWORK_API UToolsContextCursorAPI : public UObject
+UCLASS(MinimalAPI)
+class UToolsContextCursorAPI : public UObject
 {
 	GENERATED_BODY()
 

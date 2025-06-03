@@ -314,7 +314,7 @@ struct FComputeBufferDetail
 		static_assert(sizeof(FChunkStatePtr) == sizeof(long long), "Incorrect size of FChunkStatePtr; check union is declared correctly.");
 		static_assert(sizeof(FWriterStatePtr) == sizeof(long long), "Incorrect size of FWriterStatePtr; check union is declared correctly.");
 
-		FCStringAnsi::Strcpy(Name, FComputeBuffer::MaxNameLength, InName);
+		FCStringAnsi::Strncpy(Name, InName, FComputeBuffer::MaxNameLength);
 	}
 
 	~FComputeBufferDetail()
@@ -352,7 +352,7 @@ struct FComputeBufferDetail
 		snprintf(NameBuffer, FComputeBuffer::MaxNameLength, "%s_M", Name);
 
 		TUniquePtr<FComputeBufferDetail> Detail = MakeUnique<FComputeBufferDetail>(Name);
-		if (!Detail->MemoryMappedFile.Create(NameBuffer, Capacity))
+		if (!Detail->MemoryMappedFile.Create(Params.Anonymous ? nullptr : NameBuffer, Capacity))
 		{
 			checkf(false, TEXT("Failed to create memory mapped file %hs"), NameBuffer);
 			return nullptr;
@@ -368,7 +368,7 @@ struct FComputeBufferDetail
 		Detail->Header = new(Pointer) FHeader(Params.NumReaders, Params.NumChunks, Params.ChunkLength);
 
 		snprintf(NameBuffer, FComputeBuffer::MaxNameLength, "%s_W", Name);
-		if (!Detail->WriterEvent.Create(NameBuffer))
+		if (!Detail->WriterEvent.Create(Params.Anonymous ? nullptr : NameBuffer))
 		{
 			checkf(false, TEXT("Failed to create writer event %hs in memory mapping"), NameBuffer);
 			return nullptr;
@@ -377,7 +377,7 @@ struct FComputeBufferDetail
 		for (int ReaderIdx = 0; ReaderIdx < Detail->Header->NumReaders; ReaderIdx++)
 		{
 			snprintf(NameBuffer, FComputeBuffer::MaxNameLength, "%s_R%d", Name, ReaderIdx);
-			if (!Detail->ReaderEvents[ReaderIdx].Create(NameBuffer))
+			if (!Detail->ReaderEvents[ReaderIdx].Create(Params.Anonymous ? nullptr : NameBuffer))
 			{
 				checkf(false, TEXT("Failed to create reader event %hs in memory mapping"), NameBuffer);
 				return nullptr;
@@ -503,7 +503,8 @@ struct FComputeBufferDetail
 		for (; ; )
 		{
 			FWriterState WriterState = WriterStatePtr.Get();
-			check(WriterState.GetRefCount() == 0);
+			int WriterStateRefCount = WriterState.GetRefCount();
+			checkf(WriterStateRefCount == 0, TEXT("Attempting to CreateWriter with a non-zero WriterState refcount: %d"), WriterStateRefCount);
 
 			if (WriterStatePtr.TryUpdate(WriterState, FWriterState(WriterState.GetChunkIdx(), WriterState.GetReaderFlags(), 1, WriterState.HasWrapped())))
 			{
@@ -617,7 +618,7 @@ struct FComputeBufferDetail
 		}
 	}
 
-	const unsigned char* WaitToRead(int ReaderIdx, size_t MinSize, int TimeoutMs)
+	const unsigned char* WaitToRead(int ReaderIdx, size_t MinSize, int TimeoutMs, bool* bOutHasTimedOut)
 	{
 		for (; ; )
 		{
@@ -636,6 +637,10 @@ struct FComputeBufferDetail
 				// Wait until the current chunk is readable
 				if (!ReaderEvents[ReaderIdx].Wait(TimeoutMs))
 				{
+					if (bOutHasTimedOut)
+					{
+						*bOutHasTimedOut = true;
+					}
 					return nullptr;
 				}
 			}
@@ -649,6 +654,10 @@ struct FComputeBufferDetail
 				// Wait until there is more data in the chunk
 				if (!ReaderEvents[ReaderIdx].Wait(TimeoutMs))
 				{
+					if (bOutHasTimedOut)
+					{
+						*bOutHasTimedOut = true;
+					}
 					return nullptr;
 				}
 			}
@@ -1039,9 +1048,9 @@ size_t FComputeBufferReader::GetMaxReadSize() const
 	return Detail->GetMaxReadSize(ReaderIdx);
 }
 
-size_t FComputeBufferReader::Read(void* Buffer, size_t MaxSize, int TimeoutMs)
+size_t FComputeBufferReader::Read(void* Buffer, size_t MaxSize, int TimeoutMs, bool* bOutTimedOut)
 {
-	const unsigned char* RecvData = WaitToRead(1, TimeoutMs);
+	const unsigned char* RecvData = WaitToRead(1, TimeoutMs, bOutTimedOut);
 	if (RecvData == nullptr)
 	{
 		return 0;
@@ -1058,10 +1067,10 @@ size_t FComputeBufferReader::Read(void* Buffer, size_t MaxSize, int TimeoutMs)
 	return RecvSize;
 }
 
-const unsigned char* FComputeBufferReader::WaitToRead(size_t MinSize, int TimeoutMs)
+const unsigned char* FComputeBufferReader::WaitToRead(size_t MinSize, int TimeoutMs, bool* bOutTimedOut)
 {
 	check(Detail);
-	return Detail->WaitToRead(ReaderIdx, MinSize, TimeoutMs);
+	return Detail->WaitToRead(ReaderIdx, MinSize, TimeoutMs, bOutTimedOut);
 }
 
 FComputeBufferReader::FComputeBufferReader(FComputeBufferDetail* InDetail, int InReaderIdx)

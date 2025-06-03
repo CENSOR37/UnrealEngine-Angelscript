@@ -5,11 +5,11 @@
 #include "CoreTypes.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/IntrusiveUnsetOptionalState.h"
+#include "Misc/NotNull.h"
 #include "Misc/OptionalFwd.h"
 #include "Templates/Requires.h"
 #include "Templates/UnrealTypeTraits.h"
 
-#include <gsl/pointers>
 #include <type_traits>
 
 class FArchive;
@@ -49,14 +49,19 @@ public:
 		ensureMsgf(InObject, TEXT("Tried to initialize TNonNullPtr with a null pointer!"));
 	}
 
+#if UE_ENABLE_NOTNULL_WRAPPER
 	/**
-	 * Converts from gsl::not_null
+	 * Constructs a non-null pointer from a TNotNull wrapper.
 	 */
-	template <typename OtherType, typename = std::enable_if_t<std::is_convertible<OtherType, ObjectType*>::value>>
-	FORCEINLINE TNonNullPtr(const gsl::not_null<OtherType>& Other)
-		: Object(Other.get())
+	template <
+		typename OtherObjectType
+		UE_REQUIRES(std::is_convertible_v<OtherObjectType, ObjectType*>)
+	>
+	FORCEINLINE TNonNullPtr(TNotNull<OtherObjectType> InObject)
+		: Object(InObject)
 	{
 	}
+#endif
 
 	/**
 	 * Constructs a non-null pointer from another non-null pointer
@@ -90,6 +95,21 @@ public:
 		return *this;
 	}
 
+#if UE_ENABLE_NOTNULL_WRAPPER
+	/**
+	 * Assignment operator taking a TNotNull wrapper.
+	 */
+	template <
+		typename OtherObjectType
+		UE_REQUIRES(std::is_convertible_v<OtherObjectType, ObjectType*>)
+	>
+	FORCEINLINE TNonNullPtr& operator=(TNotNull<OtherObjectType> InObject)
+	{
+		Object = InObject;
+		return *this;
+	}
+#endif
+
 	/**
 	 * Assignment operator taking another TNonNullPtr
 	 */
@@ -98,17 +118,6 @@ public:
 		UE_REQUIRES(std::is_convertible_v<OtherObjectType*, ObjectType*>)
 	>
 	FORCEINLINE TNonNullPtr& operator=(const TNonNullPtr<OtherObjectType>& Other)
-	{
-		Object = Other.Get();
-		return *this;
-	}
-
-
-	/**
-	 * Assignment operator taking a gsl::not_null
-	 */
-	template <typename OtherType, typename = std::enable_if_t<std::is_convertible<OtherType, ObjectType*>::value>>
-	FORCEINLINE TNonNullPtr& operator=(const gsl::not_null<OtherType>& Other)
 	{
 		Object = Other.Get();
 		return *this;
@@ -174,15 +183,6 @@ public:
 		ensureMsgf(Object, TEXT("Tried to access null pointer!"));
 		return Object;
 	}
-	
-	/**
-	 * Converts to a gsl::not_null
-	 */
-	FORCEINLINE operator gsl::not_null<ObjectType*>() const
-	{
-		ensureMsgf(Object, TEXT("Tried to access null pointer!"));
-		return gsl::make_not_null<ObjectType*>(Object);
-	}
 
 	/**
 	 * Returns the internal pointer
@@ -244,6 +244,10 @@ public:
 	//////////////////////////////////////////////////
 
 private:
+	friend FORCEINLINE uint32 GetTypeHash(const TNonNullPtr& InPtr)
+	{
+		return PointerHash(InPtr.Object);
+	}
 
 	/** The object we're holding a reference to. */
 	ObjectType* Object;

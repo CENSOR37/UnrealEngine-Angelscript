@@ -3,13 +3,17 @@
 #pragma once
 
 #include "Math/Box.h"
+#include "PlanarCut.h"
+#include "Dataflow/DataflowSelection.h"
 
 #include "FractureEngineFracturing.generated.h"
 
+#define UE_API FRACTUREENGINE_API
+
 namespace UE { namespace Geometry { class FDynamicMesh3; } }
 
-struct FDataflowTransformSelection;
 struct FManagedArrayCollection;
+class FGeometryCollection;
 
 UENUM(BlueprintType)
 enum class EFractureBrickBondEnum : uint8
@@ -32,13 +36,59 @@ enum class EMeshCutterCutDistribution : uint8
 	Grid UMETA(DisplayName = "Grid"),
 };
 
-class FRACTUREENGINE_API FFractureEngineFracturing
+UENUM(BlueprintType)
+enum class EMeshCutterPerCutMeshSelection : uint8
+{
+	// Use all cut meshes for every cut
+	All,
+	// Choose which cut mesh to use from the mesh array randomly, per cut
+	Random,
+	// Choose which cut mesh to use from the mesh array sequentially, starting with the first mesh and cycling through, per cut
+	Sequential,
+};
+
+struct FUniformFractureSettings
+{
+	FTransform Transform;
+	int32 MinVoronoiSites;
+	int32 MaxVoronoiSites;
+	int32 InternalMaterialID;
+	int32 RandomSeed;
+	float ChanceToFracture;
+	bool GroupFracture;
+	bool SplitIslands;
+	float Grout;
+	FNoiseSettings NoiseSettings;
+	bool AddSamplesForCollision;
+	float CollisionSampleSpacing;
+};
+
+struct FUniformFractureProcSettings
+{
+	FBox BBox;
+	FTransform Transform;
+	int32 MinVoronoiSites;
+	int32 MaxVoronoiSites;
+	int32 InternalMaterialID;
+	int32 RandomSeed;
+	bool SplitIslands;
+	float Grout;
+	FNoiseSettings NoiseSettings;
+	bool AddSamplesForCollision;
+	float CollisionSampleSpacing;
+};
+
+class FFractureEngineFracturing
 {
 public:
+	static UE_API void GenerateExplodedViewAttribute(
+		FManagedArrayCollection& InOutCollection,
+		const FVector& InScale,
+		const float InUniformScale,
+		const int32 InViewFractureLevel = -1,
+		const int32 InMaxFractureLevel = -1);
 
-	static void GenerateExplodedViewAttribute(FManagedArrayCollection& InOutCollection, const FVector& InScale, float InUniformScale);
-
-	static int32 VoronoiFracture(FManagedArrayCollection& InOutCollection,
+	static UE_API int32 VoronoiFracture(FManagedArrayCollection& InOutCollection,
 		FDataflowTransformSelection InTransformSelection,
 		TArray<FVector> InSites,
 		const FTransform& InTransform,
@@ -55,7 +105,13 @@ public:
 		bool InAddSamplesForCollision,
 		float InCollisionSampleSpacing);
 
-	static int32 PlaneCutter(FManagedArrayCollection& InOutCollection,
+	static UE_API void GenerateSliceTransforms(
+		const FBox& InBoundingBox,
+		const int32 InRandomSeed,
+		const int32 InNumPlanes,
+		TArray<FTransform>& OutCuttingPlaneTransforms);
+	
+	static UE_API int32 PlaneCutter(FManagedArrayCollection& InOutCollection,
 		FDataflowTransformSelection InTransformSelection,
 		const FBox& InBoundingBox,
 		const FTransform& InTransform,
@@ -73,7 +129,7 @@ public:
 		bool InAddSamplesForCollision,
 		float InCollisionSampleSpacing);
 
-	static void GenerateSliceTransforms(TArray<FTransform>& InOutCuttingPlaneTransforms,
+	static UE_API void GenerateSliceTransforms(TArray<FTransform>& InOutCuttingPlaneTransforms,
 		const FBox& InBoundingBox,
 		int32 InSlicesX,
 		int32 InSlicesY,
@@ -82,7 +138,7 @@ public:
 		float InSliceAngleVariation,
 		float InSliceOffsetVariation);
 
-	static int32 SliceCutter(FManagedArrayCollection& InOutCollection,
+	static UE_API int32 SliceCutter(FManagedArrayCollection& InOutCollection,
 		FDataflowTransformSelection InTransformSelection,
 		const FBox& InBoundingBox,
 		int32 InSlicesX,
@@ -103,11 +159,11 @@ public:
 		bool InAddSamplesForCollision,
 		float InCollisionSampleSpacing);
 
-	static void AddBoxEdges(TArray<TTuple<FVector, FVector>>& InOutEdges, 
+	static UE_API void AddBoxEdges(TArray<TTuple<FVector, FVector>>& InOutEdges, 
 		const FVector& InMin, 
 		const FVector& InMax);
 
-	static void GenerateBrickTransforms(const FBox& InBounds,
+	static UE_API void GenerateBrickTransforms(const FBox& InBounds,
 		TArray<FTransform>& InOutBrickTransforms,
 		const EFractureBrickBondEnum InBond,
 		const float InBrickLength,
@@ -115,7 +171,7 @@ public:
 		const float InBrickDepth,
 		TArray<TTuple<FVector, FVector>>& InOutEdges);
 
-	static int32 BrickCutter(FManagedArrayCollection& InOutCollection,
+	static UE_API int32 BrickCutter(FManagedArrayCollection& InOutCollection,
 		FDataflowTransformSelection InTransformSelection,
 		const FBox& InBoundingBox, 
 		const FTransform& InTransform,
@@ -136,7 +192,7 @@ public:
 		bool InAddSamplesForCollision,
 		float InCollisionSampleSpacing);
 
-	static void GenerateMeshTransforms(TArray<FTransform>& MeshTransforms,
+	static UE_API void GenerateMeshTransforms(TArray<FTransform>& MeshTransforms,
 		const FBox& InBoundingBox,
 		const int32 InRandomSeed,
 		const EMeshCutterCutDistribution InCutDistribution,
@@ -152,21 +208,75 @@ public:
 		const float InPitchRange,
 		const float InYawRange);
 
-	static int32 MeshCutter(TArray<FTransform>& MeshTransforms,
+	static UE_API int32 MeshCutter(TArray<FTransform>& MeshTransforms,
 		FManagedArrayCollection& InOutCollection,
-		FDataflowTransformSelection InTransformSelection,
+		const FDataflowTransformSelection& InTransformSelection,
 		const UE::Geometry::FDynamicMesh3& InDynCuttingMesh,
-		const FTransform& InTransform,
 		const int32 InRandomSeed,
 		const float InChanceToFracture,
 		const bool InSplitIslands,
 		const float InCollisionSampleSpacing);
-};
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Algo/Count.h"
-#include "CoreMinimal.h"
-#include "Dataflow/DataflowSelection.h"
-#include "GeometryCollection/GeometryCollection.h"
-#include "GeometryCollection/ManagedArrayCollection.h"
-#endif
+	static UE_API int32 MeshArrayCutter(TArray<FTransform>& MeshTransforms,
+		FManagedArrayCollection& InOutCollection,
+		const FDataflowTransformSelection& InTransformSelection,
+		TArrayView<const UE::Geometry::FDynamicMesh3*> InDynCuttingMeshes,
+		const EMeshCutterPerCutMeshSelection PerCutMeshSelection,
+		const int32 InRandomSeed,
+		const float InChanceToFracture,
+		const bool InSplitIslands,
+		const float InCollisionSampleSpacing);
+
+	static UE_API int32 UniformFracture(
+		FManagedArrayCollection& InOutCollection,
+		FDataflowTransformSelection InTransformSelection,
+		const FUniformFractureSettings& InUniformFractureSettings);
+
+	static UE_API void InitColors(FManagedArrayCollection& InCollection);
+
+	static UE_API void TransferBoneColorToVertexColor(FManagedArrayCollection& InCollection);
+
+	static UE_API void SetBoneColorByParent(
+		FManagedArrayCollection& InCollection,
+		const FRandomStream& InRandomStream,
+		int32 InLevel,
+		const int32 InColorRangeMin = 40,
+		const int32 InColorRangeMax = 190);
+
+	static UE_API void SetBoneColorByLevel(
+		FManagedArrayCollection& InCollection, 
+		int32 InLevel);
+
+	static UE_API void SetBoneColorByCluster(
+		FManagedArrayCollection& InCollection,
+		const FRandomStream& InRandomStream,
+		int32 InLevel,
+		const int32 InColorRangeMin,
+		const int32 InColorRangeMax);
+
+	static UE_API void SetBoneColorByLeafLevel(
+		FManagedArrayCollection& InCollection, 
+		int32 InLevel);
+
+	static UE_API void SetBoneColorByLeaf(
+		FManagedArrayCollection& InCollection, 
+		const FRandomStream& InRandomStream,
+		int32 InLevel,
+		const int32 InColorRangeMin,
+		const int32 InColorRangeMax);
+
+	static UE_API void SetBoneColorByAttr(
+		FManagedArrayCollection& InCollection,
+		const FString InAttribute,
+		const float InMinAttrValue,
+		float InMaxAttrValue,
+		const FLinearColor InMinColor,
+		const FLinearColor InMaxColor);
+
+	static UE_API void SetBoneColorRandom(
+		FManagedArrayCollection& InCollection,
+		const FRandomStream& InRandomStream);
+};
+	
+
+#undef UE_API

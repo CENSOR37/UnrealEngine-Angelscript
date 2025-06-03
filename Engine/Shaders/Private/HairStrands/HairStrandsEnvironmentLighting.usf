@@ -155,7 +155,7 @@ float3 GatherRadiance(float3 RayDirection, float Roughness, uint2 PixelPosition,
 	FRadianceCacheCoverage Coverage = GetRadianceCacheCoverage(AbsoluteWorldPosition, RayDirection, .5f); // HAIR_LWC
 	if (Coverage.bValid)
 	{
-		return SampleRadianceCacheInterpolated(Coverage, AbsoluteWorldPosition, RayDirection, 0 /*ConeHalfAngle*/);
+		return SampleRadianceCacheInterpolated(Coverage, AbsoluteWorldPosition, RayDirection, /*ConeHalfAngle*/ 0, /*RandomScalarForStochasticInterpolation*/ 0.5f).Radiance;
 	}	
 	return 0;
 #else
@@ -165,7 +165,7 @@ float3 GatherRadiance(float3 RayDirection, float Roughness, uint2 PixelPosition,
 	const uint EyeIndex = 0;
 	const uint GridIndex = ComputeLightGridCellIndex(PixelPosition, PixelSceneDepth, EyeIndex);
 
-	FCulledReflectionCapturesGridHeader CulledReflectionCapturesGridHeader = GetCulledReflectionCapturesGridHeader(GridIndex, EyeIndex);
+	FCulledReflectionCapturesGridHeader CulledReflectionCapturesGridHeader = GetCulledReflectionCapturesGridHeader(GridIndex);
 
 	const bool bCompositeSkylight = true;
 	return CompositeReflectionCapturesAndSkylightTWS(
@@ -179,8 +179,7 @@ float3 GatherRadiance(float3 RayDirection, float Roughness, uint2 PixelPosition,
 		CulledReflectionCapturesGridHeader.NumReflectionCaptures,
 		CulledReflectionCapturesGridHeader.DataStartIndex,
 		SingleCaptureIndex,
-		bCompositeSkylight,
-		EyeIndex);
+		bCompositeSkylight);
 #endif // PERMUTATION_LUMEN
 }
 
@@ -276,12 +275,10 @@ FHairTraversalResult InternalComputeHairCountVoxel(
 #if PERMUTATION_INTEGRATION_TYPE == INTEGRATION_UNIFORM || PERMUTATION_INTEGRATION_TYPE == INTEGRATION_ADHOC || PERMUTATION_INTEGRATION_TYPE == INTEGRATION_SH
 
 #include "../SSRT/SSRTRayCast.ush"
+#include "../HZB.ush"
 uint bScreenTrace;
 float SlopeCompareToleranceScale;
 float MaxScreenTraceFraction;
-Texture2D FurthestHZBTexture;
-#define FurthestHZBTextureSampler GlobalPointClampedSampler
-float4 HZBUvFactorAndInvFactor;
 
 float GetRayVisibility(float3 TranslatedWorldPosition,	float SceneDepth, float3 RayDirection, uint2 PixelCoord, uint PixelRayIndex, uint NumPixelSamples)
 {

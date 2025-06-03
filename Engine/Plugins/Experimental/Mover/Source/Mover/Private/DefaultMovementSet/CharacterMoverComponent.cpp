@@ -11,8 +11,6 @@
 #include "MoveLibrary/MovementUtils.h"
 
 UCharacterMoverComponent::UCharacterMoverComponent()
-	: bHandleJump(true)
-	, bWantsToCrouch(false)
 {
 	// Default movement modes
 	MovementModes.Add(DefaultModeNames::Walking, CreateDefaultSubobject<UWalkingMode>(TEXT("DefaultWalkingMode")));
@@ -26,7 +24,35 @@ void UCharacterMoverComponent::BeginPlay()
 {
 	Super::BeginPlay();
 
-	OnPreSimulationTick.AddDynamic(this, &UCharacterMoverComponent::OnMoverPreSimulationTick);
+	OnHandlerSettingChanged();
+}
+
+bool UCharacterMoverComponent::GetHandleJump() const
+{
+	return bHandleJump;
+}
+
+void UCharacterMoverComponent::SetHandleJump(bool bInHandleJump)
+{
+	if (bHandleJump != bInHandleJump)
+	{
+		bHandleJump = bInHandleJump;
+		OnHandlerSettingChanged();
+	}
+}
+
+bool UCharacterMoverComponent::GetHandleStanceChanges() const
+{
+	return bHandleStanceChanges;
+}
+
+void UCharacterMoverComponent::SetHandleStanceChanges(bool bInHandleStanceChanges)
+{
+	if (bHandleStanceChanges != bInHandleStanceChanges)
+	{
+		bHandleStanceChanges = bInHandleStanceChanges;
+		OnHandlerSettingChanged();
+	}
 }
 
 bool UCharacterMoverComponent::IsCrouching() const
@@ -65,7 +91,7 @@ bool UCharacterMoverComponent::IsSlopeSliding() const
 	{
 		FFloorCheckResult HitResult;
 		const UMoverBlackboard* MoverBlackboard = GetSimBlackboard();
-		if (MoverBlackboard->TryGet(CommonBlackboard::LastFloorResult, HitResult))
+		if (MoverBlackboard && MoverBlackboard->TryGet(CommonBlackboard::LastFloorResult, HitResult))
 		{
 			return HitResult.bBlockingHit && !HitResult.bWalkableFloor;
 		}
@@ -123,46 +149,63 @@ void UCharacterMoverComponent::OnMoverPreSimulationTick(const FMoverTimeStep& Ti
 		}
 	}
 	
-	const FStanceModifier* StanceModifier = static_cast<const FStanceModifier*>(FindMovementModifier(StanceModifierHandle));
-	// This is a fail safe in case our handle was bad - try finding the modifier by type if we can
-	if (!StanceModifier)
+	if (bHandleStanceChanges)
 	{
-		StanceModifier = FindMovementModifierByType<FStanceModifier>();
-	}
-	
-	EStanceMode OldActiveStance = EStanceMode::Invalid;
-	if (StanceModifier)
-	{
-		OldActiveStance = StanceModifier->ActiveStance;
-	}
-	
-	const bool bIsCrouching = HasGameplayTag(Mover_IsCrouching, true);
-	if (bIsCrouching && (!bWantsToCrouch || !CanCrouch()))
-	{	
-		if (StanceModifier && StanceModifier->CanExpand(this))
+		const FStanceModifier* StanceModifier = static_cast<const FStanceModifier*>(FindMovementModifier(StanceModifierHandle));
+		// This is a fail safe in case our handle was bad - try finding the modifier by type if we can
+		if (!StanceModifier)
 		{
-			CancelModifierFromHandle(StanceModifier->GetHandle());
-			StanceModifierHandle.Invalidate();
+			StanceModifier = FindMovementModifierByType<FStanceModifier>();
+		}
+	
+		EStanceMode OldActiveStance = EStanceMode::Invalid;
+		if (StanceModifier)
+		{
+			OldActiveStance = StanceModifier->ActiveStance;
+		}
+	
+		const bool bIsCrouching = HasGameplayTag(Mover_IsCrouching, true);
+		if (bIsCrouching && (!bWantsToCrouch || !CanCrouch()))
+		{	
+			if (StanceModifier && StanceModifier->CanExpand(this))
+			{
+				CancelModifierFromHandle(StanceModifier->GetHandle());
+				StanceModifierHandle.Invalidate();
 
-			StanceModifier = nullptr;
+				StanceModifier = nullptr;
+			}
+		}
+		else if (!bIsCrouching && bWantsToCrouch && CanCrouch())
+		{
+			TSharedPtr<FStanceModifier> NewStanceModifier = MakeShared<FStanceModifier>();
+			StanceModifierHandle = QueueMovementModifier(NewStanceModifier);
+
+			StanceModifier = NewStanceModifier.Get();
+		}
+	
+		EStanceMode NewActiveStance = EStanceMode::Invalid;
+		if (StanceModifier)
+		{
+			NewActiveStance = StanceModifier->ActiveStance;
+		}
+
+		if (OldActiveStance != NewActiveStance)
+		{
+			OnStanceChanged.Broadcast(OldActiveStance, NewActiveStance);
 		}
 	}
-	else if (!bIsCrouching && bWantsToCrouch && CanCrouch())
-	{
-		TSharedPtr<FStanceModifier> NewStanceModifier = MakeShared<FStanceModifier>();
-		StanceModifierHandle = QueueMovementModifier(NewStanceModifier);
+}
 
-		StanceModifier = NewStanceModifier.Get();
-	}
-	
-	EStanceMode NewActiveStance = EStanceMode::Invalid;
-	if (StanceModifier)
-	{
-		NewActiveStance = StanceModifier->ActiveStance;
-	}
+void UCharacterMoverComponent::OnHandlerSettingChanged()
+{
+	const bool bIsHandlingAnySettings = bHandleJump || bHandleStanceChanges;
 
-	if (OldActiveStance != NewActiveStance)
+	if (bIsHandlingAnySettings)
 	{
-		OnStanceChanged.Broadcast(OldActiveStance, NewActiveStance);
+		OnPreSimulationTick.AddUniqueDynamic(this, &UCharacterMoverComponent::OnMoverPreSimulationTick);
+	}
+	else
+	{
+		OnPreSimulationTick.RemoveDynamic(this, &UCharacterMoverComponent::OnMoverPreSimulationTick);
 	}
 }

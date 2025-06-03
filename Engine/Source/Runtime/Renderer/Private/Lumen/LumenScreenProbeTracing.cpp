@@ -1,9 +1,5 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
-
-/*=============================================================================
-	LumenScreenProbeTracing.cpp
-=============================================================================*/
-
+	
 #include "LumenScreenProbeGather.h"
 #include "RendererPrivate.h"
 #include "ScenePrivate.h"
@@ -21,6 +17,13 @@ FAutoConsoleVariableRef GVarLumenScreenProbeGatherScreenTraces(
 	GLumenScreenProbeGatherScreenTraces,
 	TEXT("Whether to trace against the screen before falling back to other tracing methods."),
 	ECVF_Scalability | ECVF_RenderThreadSafe
+);
+
+static TAutoConsoleVariable<float> CVarLumenScreenProbeGatherScreenTracesHairBias(
+	TEXT("r.Lumen.ScreenProbeGather.ScreenTraces.HairBias"),
+	2.0f,
+	TEXT("Bias for screen space rays traced from hair pixels. Usually hair has pretty complex geometry and requires a special bias value."),
+	ECVF_RenderThreadSafe
 );
 
 int32 GLumenScreenProbeGatherHierarchicalScreenTraces = 1;
@@ -49,7 +52,7 @@ FAutoConsoleVariableRef GVarLumenScreenProbeGatherHierarchicalScreenTracesSkipFo
 
 static TAutoConsoleVariable<int32> GVarLumenScreenProbeGatherHierarchicalScreenTracesSkipHairHits(
 	TEXT("r.Lumen.ScreenProbeGather.ScreenTraces.HZBTraversal.SkipHairHits"),
-	1,
+	0,
 	TEXT("Whether to allow screen traces to hit hair shading models.  Can be used to work around aliasing from high frequency hair cards geometry."),
 	ECVF_Scalability | ECVF_RenderThreadSafe
 );
@@ -70,7 +73,7 @@ FAutoConsoleVariableRef GVarLumenScreenProbeGatherRelativeDepthThickness(
 	ECVF_Scalability | ECVF_RenderThreadSafe
 );
 
-float GLumenScreenProbeGatherHistoryDepthTestRelativeThickness = .01f;
+float GLumenScreenProbeGatherHistoryDepthTestRelativeThickness = 0.005f;
 FAutoConsoleVariableRef GVarLumenScreenProbeGatherHistoryDepthTestRelativeThickness(
 	TEXT("r.Lumen.ScreenProbeGather.ScreenTraces.HZBTraversal.HistoryDepthTestRelativeThickness"),
 	GLumenScreenProbeGatherHistoryDepthTestRelativeThickness,
@@ -153,28 +156,6 @@ class FClearTracesCS : public FGlobalShader
 
 IMPLEMENT_GLOBAL_SHADER(FClearTracesCS, "/Engine/Private/Lumen/LumenScreenProbeTracing.usf", "ClearTracesCS", SF_Compute);
 
-class FClearLightSampleTracesCS : public FGlobalShader
-{
-	DECLARE_GLOBAL_SHADER(FClearLightSampleTracesCS)
-	SHADER_USE_PARAMETER_STRUCT(FClearLightSampleTracesCS, FGlobalShader)
-
-	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
-		SHADER_PARAMETER_STRUCT_INCLUDE(FScreenProbeParameters, ScreenProbeParameters)
-	END_SHADER_PARAMETER_STRUCT()
-
-	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
-	{
-		return DoesPlatformSupportLumenGI(Parameters.Platform);
-	}
-
-	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
-	{
-		FGlobalShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
-	}
-};
-
-IMPLEMENT_GLOBAL_SHADER(FClearLightSampleTracesCS, "/Engine/Private/Lumen/LumenScreenProbeTracing.usf", "ClearLightSampleTracesCS", SF_Compute);
-
 class FScreenProbeTraceScreenTexturesCS : public FGlobalShader
 {
 	DECLARE_GLOBAL_SHADER(FScreenProbeTraceScreenTexturesCS)
@@ -185,12 +166,13 @@ class FScreenProbeTraceScreenTexturesCS : public FGlobalShader
 		SHADER_PARAMETER_STRUCT_INCLUDE(FLumenHZBScreenTraceParameters, HZBScreenTraceParameters)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FSceneTextureParameters, SceneTextures)
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSubstrateGlobalUniformParameters, Substrate)
-		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, FurthestHZBTexture)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D<uint>, LightingChannelsTexture)
+		SHADER_PARAMETER(uint32, ScreenProbeGatherStateFrameIndex)
 		SHADER_PARAMETER(float, MaxHierarchicalScreenTraceIterations)
 		SHADER_PARAMETER(float, RelativeDepthThickness)
 		SHADER_PARAMETER(float, HistoryDepthTestRelativeThickness)
 		SHADER_PARAMETER(float, NumThicknessStepsToDetermineCertainty)
+		SHADER_PARAMETER(float, BiasForTracesFromHairPixels)
 		SHADER_PARAMETER(uint32, MinimumTracingThreadOccupancy)
 		SHADER_PARAMETER(uint32, SkipFoliageHits)
 		SHADER_PARAMETER(uint32, SkipHairHits)
@@ -206,9 +188,9 @@ class FScreenProbeTraceScreenTexturesCS : public FGlobalShader
 	class FStructuredImportanceSampling : SHADER_PERMUTATION_BOOL("STRUCTURED_IMPORTANCE_SAMPLING");
 	class FHairStrands : SHADER_PERMUTATION_BOOL("USE_HAIRSTRANDS_SCREEN");
 	class FTerminateOnLowOccupancy : SHADER_PERMUTATION_BOOL("TERMINATE_ON_LOW_OCCUPANCY");
-	class FTraceLightSamples : SHADER_PERMUTATION_BOOL("TRACE_LIGHT_SAMPLES");
+	class FUseDistanceFieldRepresentationBit : SHADER_PERMUTATION_BOOL("USE_DISTANCE_FIELD_REPRESENTATION_BIT");
 
-	using FPermutationDomain = TShaderPermutationDomain<FStructuredImportanceSampling, FHierarchicalScreenTracing, FTraceFullResDepth, FRadianceCache, FHairStrands, FTerminateOnLowOccupancy, FTraceLightSamples>;
+	using FPermutationDomain = TShaderPermutationDomain<FStructuredImportanceSampling, FHierarchicalScreenTracing, FTraceFullResDepth, FRadianceCache, FHairStrands, FTerminateOnLowOccupancy, FUseDistanceFieldRepresentationBit>;
 
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
@@ -238,10 +220,7 @@ class FScreenProbeTraceScreenTexturesCS : public FGlobalShader
 			&& RHISupportsWaveOperations(Parameters.Platform);
 		const bool bHZBTraversal = GLumenScreenProbeGatherHierarchicalScreenTraces != 0;
 
-		// Force disabled for now because it's unused
-		const bool bTraceLightSamples = false;
-
-		if (PermutationVector.Get<FRadianceCache>() != (LumenScreenProbeGather::UseRadianceCache() && !bTraceLightSamples))
+		if (PermutationVector.Get<FRadianceCache>() != LumenScreenProbeGather::UseRadianceCache())
 		{
 			return EShaderPermutationPrecacheRequest::NotUsed;
 		}
@@ -250,10 +229,6 @@ class FScreenProbeTraceScreenTexturesCS : public FGlobalShader
 			return EShaderPermutationPrecacheRequest::NotUsed;
 		}
 		if (PermutationVector.Get<FTraceFullResDepth>() != (bHZBTraversal && GLumenScreenProbeGatherHierarchicalScreenTracesFullResDepth != 0))
-		{
-			return EShaderPermutationPrecacheRequest::NotUsed;
-		}
-		if (PermutationVector.Get<FTraceLightSamples>() != bTraceLightSamples)
 		{
 			return EShaderPermutationPrecacheRequest::NotUsed;
 		}
@@ -284,11 +259,12 @@ class FScreenProbeCompactTracesCS : public FGlobalShader
 	SHADER_USE_PARAMETER_STRUCT(FScreenProbeCompactTracesCS, FGlobalShader)
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, ViewUniformBuffer)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FScreenProbeParameters, ScreenProbeParameters)
 		SHADER_PARAMETER(uint32, CullByDistanceFromCamera)
 		SHADER_PARAMETER(float, CompactionTracingEndDistanceFromCamera)
 		SHADER_PARAMETER(float, CompactionMaxTraceDistance)
-		SHADER_PARAMETER(uint32, CompactForFarField)
+		SHADER_PARAMETER(uint32, CompactForSkyApply)
 		SHADER_PARAMETER_RDG_BUFFER_UAV(RWBuffer<uint>, RWCompactedTraceTexelAllocator)
 		SHADER_PARAMETER_RDG_BUFFER_UAV(RWBuffer<uint>, RWCompactedTraceTexelData)
 	END_SHADER_PARAMETER_STRUCT()
@@ -367,8 +343,7 @@ class FScreenProbeTraceMeshSDFsCS : public FGlobalShader
 	class FTraceMeshSDFs : SHADER_PERMUTATION_BOOL("SCENE_TRACE_MESH_SDFS");
 	class FTraceHeightfields : SHADER_PERMUTATION_BOOL("SCENE_TRACE_HEIGHTFIELDS");
 	class FOffsetDataStructure : SHADER_PERMUTATION_INT("OFFSET_DATA_STRUCT", 3);
-	class FTraceLightSamples : SHADER_PERMUTATION_BOOL("TRACE_LIGHT_SAMPLES");
-	using FPermutationDomain = TShaderPermutationDomain<FThreadGroupSize32, FStructuredImportanceSampling, FHairStrands, FTraceMeshSDFs, FTraceHeightfields, FOffsetDataStructure, FTraceLightSamples>;
+	using FPermutationDomain = TShaderPermutationDomain<FThreadGroupSize32, FStructuredImportanceSampling, FHairStrands, FTraceMeshSDFs, FTraceHeightfields, FOffsetDataStructure>;
 
 	static FPermutationDomain RemapPermutation(FPermutationDomain PermutationVector)
 	{
@@ -376,11 +351,6 @@ class FScreenProbeTraceMeshSDFsCS : public FGlobalShader
 		if (!PermutationVector.Get<FTraceMeshSDFs>())
 		{
 			PermutationVector.Set<FOffsetDataStructure>(0);
-		}
-
-		if (PermutationVector.Get<FTraceLightSamples>())
-		{
-			PermutationVector.Set<FStructuredImportanceSampling>(false);
 		}
 
 		return PermutationVector;
@@ -444,21 +414,15 @@ class FScreenProbeTraceVoxelsCS : public FGlobalShader
 
 	class FThreadGroupSize32 : SHADER_PERMUTATION_BOOL("THREADGROUP_SIZE_32");
 	class FRadianceCache : SHADER_PERMUTATION_BOOL("RADIANCE_CACHE");
+	class FScreenProbeExtraAO : SHADER_PERMUTATION_BOOL("SCREEN_PROBE_EXTRA_AO");
 	class FStructuredImportanceSampling : SHADER_PERMUTATION_BOOL("STRUCTURED_IMPORTANCE_SAMPLING");
 	class FHairStrands : SHADER_PERMUTATION_BOOL("USE_HAIRSTRANDS_VOXEL");
 	class FTraceVoxels : SHADER_PERMUTATION_BOOL("TRACE_VOXELS");
 	class FSimpleCoverageBasedExpand : SHADER_PERMUTATION_BOOL("GLOBALSDF_SIMPLE_COVERAGE_BASED_EXPAND");
-	class FTraceLightSamples : SHADER_PERMUTATION_BOOL("TRACE_LIGHT_SAMPLES");
-	using FPermutationDomain = TShaderPermutationDomain<FThreadGroupSize32, FRadianceCache, FStructuredImportanceSampling, FHairStrands, FTraceVoxels, FSimpleCoverageBasedExpand, FTraceLightSamples>;
+	using FPermutationDomain = TShaderPermutationDomain<FThreadGroupSize32, FRadianceCache, FScreenProbeExtraAO, FStructuredImportanceSampling, FHairStrands, FTraceVoxels, FSimpleCoverageBasedExpand>;
 
 	static FPermutationDomain RemapPermutation(FPermutationDomain PermutationVector)
 	{
-		if (PermutationVector.Get<FTraceLightSamples>())
-		{
-			PermutationVector.Set<FRadianceCache>(false);
-			PermutationVector.Set<FStructuredImportanceSampling>(false);
-		}
-
 		if (!PermutationVector.Get<FTraceVoxels>())
 		{
 			PermutationVector.Set<FSimpleCoverageBasedExpand>(false);
@@ -616,11 +580,10 @@ FCompactedTraceParameters LumenScreenProbeGather::CompactTraces(
 	bool bCullByDistanceFromCamera,
 	float CompactionTracingEndDistanceFromCamera,
 	float CompactionMaxTraceDistance,
-	bool bRenderDirectLighting,
-	bool bCompactForFarField,
+	bool bCompactForSkyApply,
 	ERDGPassFlags ComputePassFlags)
 {
-	FRDGBufferRef CompactedTraceTexelAllocator = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateBufferDesc(sizeof(uint32), 2), TEXT("Lumen.ScreenProbeGather.CompactedTraceTexelAllocator"));
+	FRDGBufferRef CompactedTraceTexelAllocator = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateBufferDesc(sizeof(uint32), 1), TEXT("Lumen.ScreenProbeGather.CompactedTraceTexelAllocator"));
 	FRDGBufferUAVRef CompactedTraceTexelAllocatorUAV = GraphBuilder.CreateUAV(CompactedTraceTexelAllocator, PF_R32_UINT, ERDGUnorderedAccessViewFlags::SkipBarrier);
 
 	AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(CompactedTraceTexelAllocator, PF_R32_UINT), 0, ComputePassFlags);
@@ -629,19 +592,16 @@ FCompactedTraceParameters LumenScreenProbeGather::CompactTraces(
 	const int32 NumCompactedTraceTexelDataElements = ScreenProbeTraceBufferSize.X * ScreenProbeTraceBufferSize.Y;
 	FRDGBufferRef CompactedTraceTexelData = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateBufferDesc(sizeof(uint32), NumCompactedTraceTexelDataElements), TEXT("Lumen.ScreenProbeGather.CompactedTraceTexelData"));
 
-	const FIntPoint ScreenProbeLightSampleBufferSize = ScreenProbeParameters.ScreenProbeAtlasBufferSize * ScreenProbeParameters.ScreenProbeLightSampleResolutionXY;
-	const int32 NumCompactedLightSampleTraceTexelDataElements = ScreenProbeLightSampleBufferSize.X * ScreenProbeLightSampleBufferSize.Y;
-	FRDGBufferRef CompactedLightSampleTraceTexelData = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), NumCompactedLightSampleTraceTexelDataElements), TEXT("Lumen.ScreenProbeGather.CompactedLightSampleTraceTexelData"));
-
 	{
 		FScreenProbeCompactTracesCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FScreenProbeCompactTracesCS::FParameters>();
+		PassParameters->ViewUniformBuffer = View.ViewUniformBuffer;
 		PassParameters->ScreenProbeParameters = ScreenProbeParameters;
 		PassParameters->RWCompactedTraceTexelAllocator = CompactedTraceTexelAllocatorUAV;
 		PassParameters->RWCompactedTraceTexelData = GraphBuilder.CreateUAV(CompactedTraceTexelData, PF_R32_UINT);
 		PassParameters->CullByDistanceFromCamera = bCullByDistanceFromCamera ? 1 : 0;
 		PassParameters->CompactionTracingEndDistanceFromCamera = CompactionTracingEndDistanceFromCamera;
 		PassParameters->CompactionMaxTraceDistance = CompactionMaxTraceDistance;
-		PassParameters->CompactForFarField = bCompactForFarField ? 1 : 0;
+		PassParameters->CompactForSkyApply = bCompactForSkyApply ? 1 : 0;
 
 		const bool bWaveOps = Lumen::UseWaveOps(View.GetShaderPlatform())
 			&& GRHIMinimumWaveSize <= 32
@@ -683,7 +643,6 @@ FCompactedTraceParameters LumenScreenProbeGather::CompactTraces(
 
 	CompactedTraceParameters.CompactedTraceTexelAllocator = GraphBuilder.CreateSRV(FRDGBufferSRVDesc(CompactedTraceTexelAllocator, PF_R32_UINT));
 	CompactedTraceParameters.CompactedTraceTexelData = GraphBuilder.CreateSRV(FRDGBufferSRVDesc(CompactedTraceTexelData, PF_R32_UINT));
-	CompactedTraceParameters.CompactedLightSampleTraceTexelData = GraphBuilder.CreateSRV(FRDGBufferSRVDesc(CompactedLightSampleTraceTexelData, PF_R32_UINT));
 
 	return CompactedTraceParameters;
 }
@@ -694,7 +653,6 @@ void TraceScreenProbes(
 	const FViewInfo& View, 
 	const FLumenSceneFrameTemporaries& FrameTemporaries,
 	bool bTraceMeshObjects,
-	bool bRenderDirectLighting,
 	const FSceneTextures& SceneTextures,
 	FRDGTextureRef LightingChannelsTexture,
 	const LumenRadianceCache::FRadianceCacheInterpolationParameters& RadianceCacheParameters,
@@ -720,23 +678,6 @@ void TraceScreenProbes(
 			(uint32)EScreenProbeIndirectArgs::ThreadPerTrace * sizeof(FRHIDispatchIndirectParameters));
 	}
 
-	if (bRenderDirectLighting)
-	{
-		FClearLightSampleTracesCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FClearLightSampleTracesCS::FParameters>();
-		PassParameters->ScreenProbeParameters = ScreenProbeParameters;
-
-		auto ComputeShader = View.ShaderMap->GetShader<FClearLightSampleTracesCS>(0);
-
-		FComputeShaderUtils::AddPass(
-			GraphBuilder,
-			RDG_EVENT_NAME("ClearLightSampleTraces %ux%u", ScreenProbeParameters.ScreenProbeLightSampleResolutionXY, ScreenProbeParameters.ScreenProbeLightSampleResolutionXY),
-			ComputePassFlags,
-			ComputeShader,
-			PassParameters,
-			ScreenProbeParameters.ProbeIndirectArgs,
-			(uint32)EScreenProbeIndirectArgs::ThreadPerLightSample * sizeof(FRHIDispatchIndirectParameters));
-	}
-
 	FLumenCardTracingParameters TracingParameters;
 	GetLumenCardTracingParameters(GraphBuilder, View, *Scene->GetLumenSceneData(View), FrameTemporaries, /*bSurfaceCacheFeedback*/ false, TracingParameters);
 
@@ -752,7 +693,7 @@ void TraceScreenProbes(
 
 	if (bTraceScreen)
 	{
-		auto TraceScreen = [&](bool bTraceLightSamples)
+		auto TraceScreen = [&]()
 		{
 			FScreenProbeTraceScreenTexturesCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FScreenProbeTraceScreenTexturesCS::FParameters>();
 
@@ -766,7 +707,6 @@ void TraceScreenProbes(
 			}
 
 			PassParameters->Substrate = Substrate::BindSubstrateGlobalUniformParameters(View);
-			PassParameters->FurthestHZBTexture = View.HZB;
 			PassParameters->LightingChannelsTexture = LightingChannelsTexture;
 			PassParameters->MaxHierarchicalScreenTraceIterations = GLumenScreenProbeGatherHierarchicalScreenTracesMaxIterations;
 			PassParameters->RelativeDepthThickness = GLumenScreenProbeGatherRelativeDepthThickness * View.ViewMatrices.GetPerProjectionDepthThicknessScale();
@@ -775,6 +715,8 @@ void TraceScreenProbes(
 			PassParameters->MinimumTracingThreadOccupancy = GLumenScreenProbeGatherScreenTracesMinimumOccupancy;
 			PassParameters->SkipFoliageHits = GLumenScreenProbeGatherHierarchicalScreenTracesSkipFoliageHits;
 			PassParameters->SkipHairHits = !SupportsHairScreenTraces();
+			PassParameters->BiasForTracesFromHairPixels = CVarLumenScreenProbeGatherScreenTracesHairBias.GetValueOnRenderThread();
+			PassParameters->ScreenProbeGatherStateFrameIndex = LumenScreenProbeGather::GetStateFrameIndex(View.ViewState);
 
 			PassParameters->ScreenProbeParameters = ScreenProbeParameters;
 			PassParameters->IndirectTracingParameters = IndirectTracingParameters;
@@ -795,27 +737,27 @@ void TraceScreenProbes(
 			const bool bHZBTraversal = GLumenScreenProbeGatherHierarchicalScreenTraces != 0;
 
 			FScreenProbeTraceScreenTexturesCS::FPermutationDomain PermutationVector;
-			PermutationVector.Set< FScreenProbeTraceScreenTexturesCS::FRadianceCache >(LumenScreenProbeGather::UseRadianceCache() && !bTraceLightSamples);
+			PermutationVector.Set< FScreenProbeTraceScreenTexturesCS::FRadianceCache >(LumenScreenProbeGather::UseRadianceCache());
 			PermutationVector.Set< FScreenProbeTraceScreenTexturesCS::FHierarchicalScreenTracing >(bHZBTraversal);
 			PermutationVector.Set< FScreenProbeTraceScreenTexturesCS::FTraceFullResDepth >(bHZBTraversal && GLumenScreenProbeGatherHierarchicalScreenTracesFullResDepth != 0);
 			PermutationVector.Set< FScreenProbeTraceScreenTexturesCS::FStructuredImportanceSampling >(LumenScreenProbeGather::UseImportanceSampling(View));
-			PermutationVector.Set< FScreenProbeTraceScreenTexturesCS::FHairStrands>(bHasHairStrands);
-			PermutationVector.Set< FScreenProbeTraceScreenTexturesCS::FTerminateOnLowOccupancy>(bTerminateOnLowOccupancy);
-			PermutationVector.Set< FScreenProbeTraceScreenTexturesCS::FTraceLightSamples>(bTraceLightSamples);
+			PermutationVector.Set<FScreenProbeTraceScreenTexturesCS::FHairStrands>(bHasHairStrands);
+			PermutationVector.Set<FScreenProbeTraceScreenTexturesCS::FTerminateOnLowOccupancy>(bTerminateOnLowOccupancy);
+			PermutationVector.Set<FScreenProbeTraceScreenTexturesCS::FUseDistanceFieldRepresentationBit>(Lumen::IsUsingDistanceFieldRepresentationBit(View));
 
 			auto ComputeShader = View.ShaderMap->GetShader<FScreenProbeTraceScreenTexturesCS>(PermutationVector);
 
 			FComputeShaderUtils::AddPass(
 				GraphBuilder,
-				RDG_EVENT_NAME("TraceScreen(%s)%s", bHasHairStrands ? TEXT("Scene, HairStrands") : TEXT("Scene"), bTraceLightSamples ? TEXT("(LightSamples)") : TEXT("")),
+				RDG_EVENT_NAME("TraceScreen(%s)", bHasHairStrands ? TEXT("Scene, HairStrands") : TEXT("Scene")),
 				ComputePassFlags,
 				ComputeShader,
 				PassParameters,
 				ScreenProbeParameters.ProbeIndirectArgs,
-				(uint32)(bTraceLightSamples ? EScreenProbeIndirectArgs::ThreadPerLightSample : EScreenProbeIndirectArgs::ThreadPerTrace) * sizeof(FRHIDispatchIndirectParameters));
+				(uint32)(EScreenProbeIndirectArgs::ThreadPerTrace) * sizeof(FRHIDispatchIndirectParameters));
 		};
 
-		TraceScreen(false);
+		TraceScreen();
 	}
 
 	bool bNeedTraceHairVoxel = HairStrands::HasViewHairStrandsVoxelData(View) && GLumenScreenProbeGatherHairStrands_VoxelTrace > 0;
@@ -832,7 +774,6 @@ void TraceScreenProbes(
 			TracingParameters,
 			IndirectTracingParameters,
 			RadianceCacheParameters,
-			bRenderDirectLighting,
 			ComputePassFlags);
 	}
 	else if (bTraceMeshObjects)
@@ -858,11 +799,10 @@ void TraceScreenProbes(
 				true,
 				IndirectTracingParameters.CardTraceEndDistanceFromCamera,
 				IndirectTracingParameters.MaxMeshSDFTraceDistance,
-				bRenderDirectLighting,
-				/*bCompactForFarField*/ false,
+				/*bCompactForSkyApply*/ false,
 				ComputePassFlags);
 
-			auto TraceMeshSDFs = [&](bool bTraceLightSamples)
+			auto TraceMeshSDFs = [&]()
 			{
 				FScreenProbeTraceMeshSDFsCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FScreenProbeTraceMeshSDFsCS::FParameters>();
 				PassParameters->TracingParameters = TracingParameters;
@@ -884,20 +824,14 @@ void TraceScreenProbes(
 				PermutationVector.Set< FScreenProbeTraceMeshSDFsCS::FTraceHeightfields >(bTraceHeightfields);
 				extern int32 GDistanceFieldOffsetDataStructure;
 				PermutationVector.Set< FScreenProbeTraceMeshSDFsCS::FOffsetDataStructure >(GDistanceFieldOffsetDataStructure);
-				PermutationVector.Set< FScreenProbeTraceMeshSDFsCS::FTraceLightSamples>(bTraceLightSamples);
 				PermutationVector = FScreenProbeTraceMeshSDFsCS::RemapPermutation(PermutationVector);
 				auto ComputeShader = View.ShaderMap->GetShader<FScreenProbeTraceMeshSDFsCS>(PermutationVector);
 
 				ECompactedTracingIndirectArgs IndirectArgsOffset = Lumen::UseThreadGroupSize32() ? ECompactedTracingIndirectArgs::NumTracesDiv32 : ECompactedTracingIndirectArgs::NumTracesDiv64;
 
-				if (bTraceLightSamples)
-				{
-					IndirectArgsOffset = Lumen::UseThreadGroupSize32() ? ECompactedTracingIndirectArgs::NumLightSampleTracesDiv32 : ECompactedTracingIndirectArgs::NumLightSampleTracesDiv64;
-				}
-
 				FComputeShaderUtils::AddPass(
 					GraphBuilder,
-					RDG_EVENT_NAME("TraceMeshSDFs(%s)%s", bNeedTraceHairVoxel ? TEXT("Scene, HairStrands") : TEXT("Scene"), bTraceLightSamples ? TEXT("(LightSamples)") : TEXT("")),
+					RDG_EVENT_NAME("TraceMeshSDFs(%s)", bNeedTraceHairVoxel ? TEXT("Scene, HairStrands") : TEXT("Scene")),
 					ComputePassFlags,
 					ComputeShader,
 					PassParameters,
@@ -905,12 +839,7 @@ void TraceScreenProbes(
 					(int32)IndirectArgsOffset);
 			};
 
-			if (bRenderDirectLighting)
-			{
-				TraceMeshSDFs(true);
-			}
-
-			TraceMeshSDFs(false);
+			TraceMeshSDFs();
 
 			bNeedTraceHairVoxel = false;
 		}
@@ -923,11 +852,10 @@ void TraceScreenProbes(
 		false,
 		0.0f,
 		FLT_MAX, // Make sure the shader runs on all misses to apply radiance cache + skylight
-		bRenderDirectLighting,
-		/*bCompactForFarField*/ false,
+		/*bCompactForSkyApply*/ true,
 		ComputePassFlags);
 
-	auto TraceVoxels = [&](bool bTraceLightSamples)
+	auto TraceVoxels = [&]()
 	{
 		const bool bRadianceCache = LumenScreenProbeGather::UseRadianceCache();
 
@@ -945,25 +873,20 @@ void TraceScreenProbes(
 
 		FScreenProbeTraceVoxelsCS::FPermutationDomain PermutationVector;
 		PermutationVector.Set< FScreenProbeTraceVoxelsCS::FThreadGroupSize32 >(Lumen::UseThreadGroupSize32());
-		PermutationVector.Set< FScreenProbeTraceVoxelsCS::FRadianceCache >(bRadianceCache && !bTraceLightSamples);
+		PermutationVector.Set< FScreenProbeTraceVoxelsCS::FRadianceCache >(bRadianceCache);
+		PermutationVector.Set< FScreenProbeTraceVoxelsCS::FScreenProbeExtraAO >(LumenScreenProbeGather::UseScreenProbeExtraAO());
 		PermutationVector.Set< FScreenProbeTraceVoxelsCS::FStructuredImportanceSampling >(LumenScreenProbeGather::UseImportanceSampling(View));
 		PermutationVector.Set< FScreenProbeTraceVoxelsCS::FHairStrands>(bNeedTraceHairVoxel);
 		PermutationVector.Set< FScreenProbeTraceVoxelsCS::FTraceVoxels>(!bUseHardwareRayTracing && Lumen::UseGlobalSDFTracing(View.Family->EngineShowFlags));
 		PermutationVector.Set< FScreenProbeTraceVoxelsCS::FSimpleCoverageBasedExpand>(PermutationVector.Get<FScreenProbeTraceVoxelsCS::FTraceVoxels>() && Lumen::UseGlobalSDFSimpleCoverageBasedExpand());
-		PermutationVector.Set< FScreenProbeTraceVoxelsCS::FTraceLightSamples>(bTraceLightSamples);
 		PermutationVector = FScreenProbeTraceVoxelsCS::RemapPermutation(PermutationVector);
 		auto ComputeShader = View.ShaderMap->GetShader<FScreenProbeTraceVoxelsCS>(PermutationVector);
 
 		ECompactedTracingIndirectArgs IndirectArgsOffset = Lumen::UseThreadGroupSize32() ? ECompactedTracingIndirectArgs::NumTracesDiv32 : ECompactedTracingIndirectArgs::NumTracesDiv64;
 
-		if (bTraceLightSamples)
-		{
-			IndirectArgsOffset = Lumen::UseThreadGroupSize32() ? ECompactedTracingIndirectArgs::NumLightSampleTracesDiv32 : ECompactedTracingIndirectArgs::NumLightSampleTracesDiv64;
-		}
-
 		FComputeShaderUtils::AddPass(
 			GraphBuilder,
-			RDG_EVENT_NAME("%s%s%s", bUseHardwareRayTracing ? TEXT("RadianceCacheInterpolate") : TEXT("TraceVoxels"), bNeedTraceHairVoxel ? TEXT(" and HairStrands") : TEXT(""), bTraceLightSamples ? TEXT("(LightSamples)") : TEXT("")),
+			RDG_EVENT_NAME("%s%s", bUseHardwareRayTracing ? TEXT("RadianceCacheInterpolate") : TEXT("TraceVoxels"), bNeedTraceHairVoxel ? TEXT(" and HairStrands") : TEXT("")),
 			ComputePassFlags,
 			ComputeShader,
 			PassParameters,
@@ -972,12 +895,7 @@ void TraceScreenProbes(
 		bNeedTraceHairVoxel = false;
 	};
 
-	if (bRenderDirectLighting && !bUseHardwareRayTracing)
-	{
-		TraceVoxels(true);
-	}
-
-	TraceVoxels(false);
+	TraceVoxels();
 
 	if (GLumenScreenProbeGatherVisualizeTraces)
 	{

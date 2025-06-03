@@ -33,7 +33,10 @@ public:
 
 	virtual void RegisterTransactionFilter(FName FilterName, FOnFilterTransactionDelegate FilterDelegate) override;
 	virtual void UnregisterTransactionFilter(FName FilterName) override;
-	
+
+	virtual void StartBridge() final;
+	virtual void StopBridge() final;
+
 private:
 	/** Called to handle a transaction state change */
 	void HandleTransactionStateChanged(const FTransactionContext& InTransactionContext, const ETransactionStateEventType InTransactionState);

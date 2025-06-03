@@ -72,7 +72,7 @@ void UProjectorParameter::SelectProjector(const FString& InParamName, const int3
 void UProjectorParameter::UnselectProjector()
 {
 	ParamName = "";
-	RangeIndex = -1;	
+	RangeIndex = -1;
 }
 
 
@@ -520,10 +520,7 @@ void FCustomizableObjectInstanceEditor::ExtendToolbar()
 
 FText FCustomizableObjectInstanceEditor::GetToolkitName() const
 {
-	FFormatNamedArguments Args;
-	Args.Add(TEXT("ObjectName"), FText::FromString(GetEditingObject()->GetName()));
-	Args.Add(TEXT("ToolkitName"), GetBaseToolkitName());
-	return FText::Format(LOCTEXT("AppLabelWithAssetName", "{ObjectName} - {ToolkitName}"), Args);
+	return FText::FromString(GetEditingObject()->GetName());
 }
 
 
@@ -607,6 +604,14 @@ bool FCustomizableObjectInstanceEditor::ShowProfileManagementOptions()
 }
 
 
+const UObject* FCustomizableObjectInstanceEditor::GetObjectBeingEdited()
+{
+	check(GetObjectsCurrentlyBeingEdited()->Num());
+
+	return (*GetObjectsCurrentlyBeingEdited())[0];
+}
+
+
 void FCustomizableObjectInstanceEditor::OnInstancePropertySelectionChanged(FProperty* InProperty)
 {
 	Viewport->GetViewportClient()->Invalidate();
@@ -615,23 +620,6 @@ void FCustomizableObjectInstanceEditor::OnInstancePropertySelectionChanged(FProp
 
 void FCustomizableObjectInstanceEditor::OnUpdatePreviewInstance(UCustomizableObjectInstance* Instance)
 {
-	if (!Actor)
-	{
-		return;
-	}
-
-	check(CustomizableObjectInstance)
-	
-	if (Instance->GetPrivate()->SkeletalMeshStatus != ESkeletalMeshStatus::Success)
-	{
-		Actor->GetRootComponent()->SetVisibility(false, true);
-	}
-
-	Actor->GetRootComponent()->UpdateBounds();
-	
-	// Sets which UV material to draw
-	Viewport->SetDrawDefaultUVMaterial();
-
 	if (TextureAnalyzer.IsValid())
 	{
 		TextureAnalyzer.Get()->RefreshTextureAnalyzerTable(CustomizableObjectInstance);
@@ -676,7 +664,10 @@ void FCustomizableObjectInstanceEditor::OnCustomizableObjectStatusChanged(FCusto
 	{
 		if (CurrentState == FCustomizableObjectStatusTypes::EState::ModelLoaded)
 		{
-			Viewport->CreatePreviewActor(CustomizableObjectInstance);
+			if (Viewport)
+			{
+				Viewport->CreatePreviewActor(CustomizableObjectInstance);
+			}
 			CustomizableObjectInstance->UpdateSkeletalMeshAsync(true, true);
 		}
 		else if (CurrentState == FCustomizableObjectStatusTypes::EState::NoModel)

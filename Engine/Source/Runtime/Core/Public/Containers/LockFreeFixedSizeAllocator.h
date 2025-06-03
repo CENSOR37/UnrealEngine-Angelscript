@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 #include "Misc/AssertionMacros.h"
 #include "HAL/UnrealMemory.h"
 #include "Misc/NoopCounter.h"
@@ -195,22 +195,20 @@ template<int32 SIZE, int TPaddingForCacheContention, typename TTrackingCounter =
 class TLockFreeFixedSizeAllocator
 {
 public:
+	TLockFreeFixedSizeAllocator()
+	{
+		checkf(!AutoRTFM::IsClosed() || !AutoRTFM::IsOnCurrentTransactionStack(this), TEXT("Not allowed to construct a stack local within a transaction."));
+	}
+
 	/** Destructor, returns all memory via FMemory::Free **/
 	~TLockFreeFixedSizeAllocator()
 	{
-		UE_AUTORTFM_OPEN
+		AutoRTFM::PopAllOnAbortHandlers(this);
+		UE_AUTORTFM_ONCOMMIT(this)
 		{
-			check(!NumUsed.GetValue());
+			check(GetNumUsed() == 0);
 			Trim();
 		};
-
-		// If we are in a transaction and this allocator exists on the transaction's stack, 
-		// running the ONABORT handler after destruction is dangerous and could stomp memory
-		// that belongs to someone else.
-		if (AutoRTFM::IsClosed() && AutoRTFM::IsOnCurrentTransactionStack(this))
-		{
-			AutoRTFM::PopAllOnAbortHandlers(this);
-		}
 	}
 
 	/**
@@ -219,34 +217,38 @@ public:
 	 * @return Pointer to the allocated memory.
 	 * @see Free
 	 */
-	void* Allocate()
+	void* Allocate(int32 Alignment = MIN_ALIGNMENT)
 	{
+		void* Memory = nullptr;
+
+		// We need the allocation to happen (so we get a valid `Memory`)
+		// pointer to use in the transaction. So we do the actual meat
+		// of the allocation in the open.
 		UE_AUTORTFM_OPEN
 		{
 			NumUsed.Increment();
+			if (Alignment <= 4096)
+			{
+				// Pop from a free list only if Alignment is not large than a memory page size
+				Memory = FreeList.Pop();
+				if (Memory)
+				{
+					NumFree.Decrement();
+				}
+			}
+			if (!Memory)
+			{
+				Memory = FMemory::Malloc(SIZE, Alignment);
+			}
 		};
-		AutoRTFM::PushOnAbortHandler(this, [this]() 
+
+		// But if we abort the transaction, we need to return the memory
+		// region to the allocator (otherwise we'll leak).
+		UE_AUTORTFM_ONABORT(this, Memory)
 		{
-			// TODO: investigate reusing the same OnAbort handler for multiple allocations/frees.
-			NumUsed.Decrement();
-		});
-		// When we are in an AutoRTFM transaction, it is simpler and faster to allocate a new block instead
-		// of reusing an existing one, since we don't need to track changes on newly allocated memory.
-		// If the transaction is aborted, AutoRTFM should clean it up for us automatically.
-		if (AutoRTFM::IsClosed())
-		{
-			return FMemory::Malloc(SIZE);
-		}
-		// Outside of a transaction, we prefer to reuse blocks from the FreeList.
-		void* Memory = FreeList.Pop();
-		if (Memory)
-		{
-			NumFree.Decrement();
-		}
-		else
-		{
-			Memory = FMemory::Malloc(SIZE);
-		}
+			this->Free(Memory);
+		};
+		
 		return Memory;
 	}
 
@@ -258,28 +260,15 @@ public:
 	 */
 	void Free(void* Item)
 	{
-		UE_AUTORTFM_OPEN
+		// We defer actually returning `Item` until on-commit time.
+		// If we didn't do this an aborting transaction would not
+		// be able to be undone.
+		UE_AUTORTFM_ONCOMMIT(this, Item)
 		{
 			NumUsed.Decrement();
-		};
-		AutoRTFM::PushOnAbortHandler(this, [this]()
-		{
-			// TODO: investigate reusing the same OnAbort handler for multiple allocations/frees.
-			NumUsed.Increment();
-		});
-		if (AutoRTFM::IsClosed())
-		{
-			// When we are in an AutoRTFM transaction, it is simpler to free blocks directly.
-			// Frees are deferred until the transaction is complete, and we don't need to
-			// worry about leaks occurring if transactions are aborted at inopportune times.
-			FMemory::Free(Item);
-		}
-		else
-		{
-			// Outside of a transaction, we push blocks onto the FreeList for reuse.
 			FreeList.Push(Item);
 			NumFree.Increment();
-		}
+		};
 	}
 
 	/**
@@ -287,7 +276,10 @@ public:
 	*/
 	void Trim()
 	{
-		UE_AUTORTFM_OPEN
+		// Similar to `Free`, we need to only do the destructive
+		// trim operation at commit time - otherwise we'll wouldn't
+		// be able to undo it.
+		UE_AUTORTFM_ONCOMMIT(this)
 		{
 			while (void* Mem = FreeList.Pop())
 			{
@@ -303,9 +295,9 @@ public:
 	 * @return Number of used memory blocks.
 	 * @see GetNumFree
 	 */
-	const TTrackingCounter& GetNumUsed() const
+	typename TTrackingCounter::IntegerType GetNumUsed() const
 	{
-		return NumUsed;
+		return AutoRTFM::Open([&] { return NumUsed.GetValue(); });
 	}
 
 	/**
@@ -314,12 +306,13 @@ public:
 	 * @return Number of unused memory blocks.
 	 * @see GetNumUsed
 	 */
-	const TTrackingCounter& GetNumFree() const
+	typename TTrackingCounter::IntegerType GetNumFree() const
 	{
-		return NumFree;
+		return AutoRTFM::Open([&] { return NumFree.GetValue(); });
 	}
 
 private:
+	UE_NONCOPYABLE(TLockFreeFixedSizeAllocator)
 
 	/** Lock free list of free memory blocks. */
 	TLockFreePointerListUnordered<void, TPaddingForCacheContention> FreeList;

@@ -9,6 +9,7 @@
 #include "Animation/BlendSpace.h"
 #include "AssetRegistry/ARFilter.h"
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "Chooser/Internal/Chooser.h"
 #include "DerivedDataCache.h"
 #include "DerivedDataRequestOwner.h"
 #include "StructUtils/InstancedStruct.h"
@@ -30,6 +31,7 @@
 #include "Serialization/BulkDataRegistry.h"
 #include "UObject/NoExportTypes.h"
 #include "UObject/PackageReload.h"
+#include "Interfaces/ITargetPlatformManagerModule.h"
 
 #define LOCTEXT_NAMESPACE "PoseSearchDerivedData"
 
@@ -87,16 +89,25 @@ enum EMotionMatchTestFlags
 	// test DDC key generation determinism
 	TestDDCKeyDeterminism = 1 << 14,
 };
-static TAutoConsoleVariable<int32> CVarMotionMatchTestFlags(TEXT("a.MotionMatch.TestFlags"), EMotionMatchTestFlags::None, TEXT("Test Motion Matching using EMotionMatchTestFlags"));
-static TAutoConsoleVariable<int32> CVarMotionMatchTestNumIterations(TEXT("a.MotionMatch.TestNumIterations"), 10, TEXT("Test Motion Matching Num Iterations"));
-static bool AnyTestFlags(int32 Flags) { return (CVarMotionMatchTestFlags.GetValueOnAnyThread() & Flags) != 0; }
+
+static int32 GVarMotionMatchTestFlags = EMotionMatchTestFlags::None;
+static FAutoConsoleVariableRef CVarMotionMatchTestFlags(TEXT("a.MotionMatch.TestFlags"), GVarMotionMatchTestFlags, TEXT("Test Motion Matching using EMotionMatchTestFlags"));
+
+static int32 GVarMotionMatchTestNumIterations = 10;
+static FAutoConsoleVariableRef CVarMotionMatchTestNumIterations(TEXT("a.MotionMatch.TestNumIterations"), GVarMotionMatchTestNumIterations, TEXT("Test Motion Matching Num Iterations"));
+static bool AnyTestFlags(int32 Flags) { return (GVarMotionMatchTestFlags & Flags) != 0; }
 #endif // ENABLE_ANIM_DEBUG
 
-static TAutoConsoleVariable<bool> CVarMotionMatchReindexCancelledDatabases(TEXT("a.MotionMatch.ReindexCancelledDatabases"), false, TEXT("Reindex Cancelled Databases"));
+static bool GVarMotionMatchReindexCancelledDatabases = false;
+static FAutoConsoleVariableRef CVarMotionMatchReindexCancelledDatabases(TEXT("a.MotionMatch.ReindexCancelledDatabases"), GVarMotionMatchReindexCancelledDatabases, TEXT("Reindex Cancelled Databases"));
+
 // Experimental, this feature might be removed without warning, not for production use
-static TAutoConsoleVariable<bool> CVarMotionMatchReindexAllReferencedDatabases(TEXT("a.MotionMatch.ReindexAllReferencedDatabases"), true, TEXT("Reindex All Referenced Databases"));
+static bool GVarMotionMatchReindexAllReferencedDatabases = true;
+static FAutoConsoleVariableRef CVarMotionMatchReindexAllReferencedDatabases(TEXT("a.MotionMatch.ReindexAllReferencedDatabases"), GVarMotionMatchReindexAllReferencedDatabases, TEXT("Reindex All Referenced Databases"));
+
 // Experimental, this feature might be removed without warning, not for production use
-static TAutoConsoleVariable<int32> CVarMotionMatchPartialKeyHashesMode(TEXT("a.MotionMatch.PartialKeyHashesMode"), 0, TEXT("0: use partial key hashes, 1: do not use partial key hashes, 2: do not use and validate partial key hashes"));
+static int32 GVarMotionMatchPartialKeyHashesMode = 0;
+static FAutoConsoleVariableRef CVarMotionMatchPartialKeyHashesMode(TEXT("a.MotionMatch.PartialKeyHashesMode"), GVarMotionMatchPartialKeyHashesMode, TEXT("0: use partial key hashes, 1: do not use partial key hashes, 2: do not use and validate partial key hashes"));
 
 static const UE::DerivedData::FValueId Id(UE::DerivedData::FValueId::FromName("Data"));
 static const UE::DerivedData::FCacheBucket Bucket("PoseSearchDatabase");
@@ -138,11 +149,11 @@ private:
 	struct FEntry
 	{
 		int32 SchemaIndex = INDEX_NONE; // index of the Channel associated Schemas / SearchIndexBases index
-		const UPoseSearchFeatureChannel* Channel;
+		const UPoseSearchFeatureChannel* Channel = nullptr;
 	};
 
-	typedef TArray<FEntry> FEntries;		// array of FEntry with channels that can be normalized together (for example it contains all the phases of the left foot from different schemas)
-	typedef TArray<FEntries> FEntriesGroup;	// array of FEntries incompatible between each other
+	typedef TArray<FEntry, TInlineAllocator<16>> FEntries;		// array of FEntry with channels that can be normalized together (for example it contains all the phases of the left foot from different schemas)
+	typedef TArray<FEntries, TInlineAllocator<16>> FEntriesGroup;	// array of FEntries incompatible between each other
 
 	static void Add(const UPoseSearchFeatureChannel* Channel, int32 SchemaIndex, FEntriesGroup& EntriesGroup)
 	{
@@ -308,42 +319,16 @@ public:
 	}
 };
 
-static void FindValidBlendSpaceIntervals(const FPoseSearchDatabaseBlendSpace* DatabaseBlendSpace, const TArray<FBlendSampleData>& BlendSamples, const FFloatInterval& ExcludeFromDatabaseParameters, TArray<FFloatRange>& ValidRanges)
-{
-	check(DatabaseBlendSpace);
+typedef TArray<FFloatRange, TInlineAllocator<32>> FValidRanges;
 
-	const float PlayLength = DatabaseBlendSpace->BlendSpace->GetAnimationLengthFromSampleData(BlendSamples);
-
-	const bool bIsLooping = DatabaseBlendSpace->IsLooping();
-
-	// scaling blend space SamplingRange from the space [0, 1] to [0, PlayLength] with PlayLength calculated from the BlendSamples
-	FFloatInterval ScaledSamplingRange = DatabaseBlendSpace->GetSamplingRange();
-	ScaledSamplingRange.Min *= PlayLength;
-	ScaledSamplingRange.Max *= PlayLength;
-
-	const FFloatInterval EffectiveSamplingInterval = FPoseSearchDatabaseAnimationAssetBase::GetEffectiveSamplingRange(PlayLength, ScaledSamplingRange);
-	FFloatRange EffectiveSamplingRange = FFloatRange::Inclusive(EffectiveSamplingInterval.Min, EffectiveSamplingInterval.Max);
-	if (!bIsLooping)
-	{
-		const FFloatRange ExcludeFromDatabaseRange(ExcludeFromDatabaseParameters.Min, PlayLength + ExcludeFromDatabaseParameters.Max);
-		EffectiveSamplingRange = FFloatRange::Intersection(EffectiveSamplingRange, ExcludeFromDatabaseRange);
-	}
-
-	// start from a single interval defined by the database sequence sampling range
-	ValidRanges.Reset();
-	ValidRanges.Add(EffectiveSamplingRange);
-
-	// @todo: evaluate eventual UAnimNotifyState_PoseSearchExcludeFromDatabase(s) like in FindValidSequenceIntervals if necessary
-}
-
-static void FindValidSequenceIntervals(const FPoseSearchDatabaseAnimationAssetBase* DatabaseAsset, const FFloatInterval& ExcludeFromDatabaseParameters, TArray<FFloatRange>& ValidRanges)
+static void FindValidRanges(const FPoseSearchDatabaseAnimationAssetBase* DatabaseAsset, const FVector& BlendParameters, const FFloatInterval& ExcludeFromDatabaseParameters, FValidRanges& ValidRanges)
 {
 	check(DatabaseAsset);
 
 	const bool bIsLooping = DatabaseAsset->IsLooping();
-	const float PlayLength = DatabaseAsset->GetPlayLength();
+	const float PlayLength = DatabaseAsset->GetPlayLength(BlendParameters);
 
-	const FFloatInterval EffectiveSamplingInterval = DatabaseAsset->GetEffectiveSamplingRange();
+	const FFloatInterval EffectiveSamplingInterval = DatabaseAsset->GetEffectiveSamplingRange(BlendParameters);
 	FFloatRange EffectiveSamplingRange = FFloatRange::Inclusive(EffectiveSamplingInterval.Min, EffectiveSamplingInterval.Max);
 	if (!bIsLooping)
 	{
@@ -375,10 +360,10 @@ static void FindValidSequenceIntervals(const FPoseSearchDatabaseAnimationAssetBa
 						// number of ranges in ValidRanges, the algorithm iterates from end to start.
 						for (int32 RangeIdx = ValidRanges.Num() - 1; RangeIdx >= 0; --RangeIdx)
 						{
-							FFloatRange EvaluatedRange = ValidRanges[RangeIdx];
+							const FFloatRange EvaluatedRange = ValidRanges[RangeIdx];
 							ValidRanges.RemoveAt(RangeIdx);
 
-							TArray<FFloatRange> Diff = FFloatRange::Difference(EvaluatedRange, ExclusionRange);
+							const TArray<FFloatRange> Diff = FFloatRange::Difference(EvaluatedRange, ExclusionRange);
 							ValidRanges.Append(Diff);
 						}
 					}
@@ -396,8 +381,7 @@ static bool InitSearchIndexAssets(FSearchIndexBase& SearchIndex, const UPoseSear
 	check(Schema);
 
 	SearchIndex.Assets.Reset();
-	TArray<FFloatRange> ValidRanges;
-	TArray<FBlendSampleData> BlendSamples;
+	FValidRanges ValidRanges;
 
 	bool bAnyErrors = false;
 
@@ -411,11 +395,19 @@ static bool InitSearchIndexAssets(FSearchIndexBase& SearchIndex, const UPoseSear
 				continue;
 			}
 
-			if (DatabaseAsset->GetNumRoles() != Schema->GetRoledSkeletons().Num())
+			// checking for duplicated roles in DatabaseAsset
+			TSet<FRole, DefaultKeyFuncs<FRole>, TInlineSetAllocator<PreallocatedRolesNum>> DatabaseAssetRoles;
+			const int32 NumRoles = DatabaseAsset->GetNumRoles();
+			for (int32 RoleIndex = 0; RoleIndex < NumRoles; ++RoleIndex)
 			{
-				UE_LOG(LogPoseSearch, Error, TEXT("DatabaseAsset '%s' Roles don't match Schema '%s' Skeletons Roles"), *DatabaseAsset->GetAnimationAsset()->GetName(), *Schema->GetName());
-				bAnyErrors = true;
-				continue;
+				bool bIsAlreadyInSet = false;
+				const FRole Role = DatabaseAsset->GetRole(RoleIndex);
+				DatabaseAssetRoles.Add(Role, &bIsAlreadyInSet);
+				if (bIsAlreadyInSet)
+				{
+					UE_LOG(LogPoseSearch, Error, TEXT("DatabaseAsset '%s' contains duplicate Role '%s'"), *DatabaseAsset->GetAnimationAsset()->GetName(), *Role.ToString());
+					bAnyErrors = true;
+				}
 			}
 
 			// checking for valid roles in DatabaseMultiAnimAsset against the Schema
@@ -438,92 +430,61 @@ static bool InitSearchIndexAssets(FSearchIndexBase& SearchIndex, const UPoseSear
 			const bool bAddMirrored = DatabaseAsset->GetMirrorOption() == EPoseSearchMirrorOption::MirroredOnly || DatabaseAsset->GetMirrorOption() == EPoseSearchMirrorOption::UnmirroredAndMirrored;
 			const bool bIsLooping = DatabaseAsset->IsLooping();
 			const bool bDisableReselection = DatabaseAsset->IsDisableReselection();
-
-			if (const FPoseSearchDatabaseBlendSpace* DatabaseBlendSpace = DatabaseToLookForAssets->GetDatabaseAnimationAsset<FPoseSearchDatabaseBlendSpace>(AnimationAssetIndex))
+			
+			// @todo: add better support for IMultiAnimAsset: currently we fix blend space parameters for only one role, 
+			//        that implies having homogeneous blendspaces for ALL the roles, and having either ONLY blend spaces or only NOT blendspaces..
+			bool bIsBlendSpace = false;
+			if (UAnimationAsset* DefaultRoleAnimationAsset = DatabaseAsset->GetAnimationAssetForRole(DatabaseToLookForAssets->Schema->GetDefaultRole()))
 			{
-				int32 HorizontalBlendNum, VerticalBlendNum;
-				DatabaseBlendSpace->GetBlendSpaceParameterSampleRanges(HorizontalBlendNum, VerticalBlendNum);
+				bIsBlendSpace = DefaultRoleAnimationAsset->IsA<UBlendSpace>();
+			}
 
-				const bool bWrapInputOnHorizontalAxis = DatabaseBlendSpace->BlendSpace->GetBlendParameter(0).bWrapInput;
-				const bool bWrapInputOnVerticalAxis = DatabaseBlendSpace->BlendSpace->GetBlendParameter(1).bWrapInput;
-				for (int32 HorizontalIndex = 0; HorizontalIndex < HorizontalBlendNum; HorizontalIndex++)
+			DatabaseAsset->IterateOverSamplingParameter(
+				[DatabaseAsset, ExcludeFromDatabaseParameters, &ValidRanges, Schema, bAddUnmirrored, bAddMirrored, bIsLooping, bIsBlendSpace, bDisableReselection, AnimationAssetIndex, &TotalPoses, &SearchIndex]
+				(const FVector& BlendParameters)
 				{
-					for (int32 VerticalIndex = 0; VerticalIndex < VerticalBlendNum; VerticalIndex++)
+					FindValidRanges(DatabaseAsset, BlendParameters, ExcludeFromDatabaseParameters, ValidRanges);
+
+					for (const FFloatRange& Range : ValidRanges)
 					{
-						const FVector BlendParameters = DatabaseBlendSpace->BlendParameterForSampleRanges(HorizontalIndex, VerticalIndex);
-
-						int32 TriangulationIndex = 0;
-						DatabaseBlendSpace->BlendSpace->GetSamplesFromBlendInput(BlendParameters, BlendSamples, TriangulationIndex, true);
-
-						FindValidBlendSpaceIntervals(DatabaseBlendSpace, BlendSamples, ExcludeFromDatabaseParameters, ValidRanges);
-
-						for (const FFloatRange& Range : ValidRanges)
+						for (int32 PermutationIdx = 0; PermutationIdx < Schema->NumberOfPermutations; ++PermutationIdx)
 						{
-							for (int32 PermutationIdx = 0; PermutationIdx < Schema->NumberOfPermutations; ++PermutationIdx)
+							const FFloatInterval RangeInterval(Range.GetLowerBoundValue(), Range.GetUpperBoundValue());
+
+							float ToRealTimeFactor = 1.f;
+							if (bIsBlendSpace)
 							{
-								const FFloatInterval RangeInterval(Range.GetLowerBoundValue(), Range.GetUpperBoundValue());
-
-								if (bAddUnmirrored)
+								const float PlayLength = DatabaseAsset->GetPlayLength(BlendParameters);
+								if (PlayLength > UE_KINDA_SMALL_NUMBER)
 								{
-									const FSearchIndexAsset PoseSearchIndexAsset(AnimationAssetIndex, TotalPoses, false, bIsLooping,
-										bDisableReselection, RangeInterval, Schema->SampleRate, PermutationIdx, BlendParameters);
-									if (PoseSearchIndexAsset.GetNumPoses() > 0)
-									{
-										SearchIndex.Assets.Add(PoseSearchIndexAsset);
-										TotalPoses += PoseSearchIndexAsset.GetNumPoses();
-									}
+									ToRealTimeFactor = PlayLength;
 								}
+							}
 
-								if (bAddMirrored)
+							if (bAddUnmirrored)
+							{
+								const FSearchIndexAsset PoseSearchIndexAsset(AnimationAssetIndex, TotalPoses, false, bIsLooping,
+									bDisableReselection, RangeInterval, Schema->SampleRate, PermutationIdx, BlendParameters, ToRealTimeFactor);
+								if (PoseSearchIndexAsset.GetNumPoses() > 0)
 								{
-									const FSearchIndexAsset PoseSearchIndexAsset(AnimationAssetIndex, TotalPoses, true, bIsLooping,
-										bDisableReselection, RangeInterval, Schema->SampleRate, PermutationIdx, BlendParameters);
-									if (PoseSearchIndexAsset.GetNumPoses() > 0)
-									{
-										SearchIndex.Assets.Add(PoseSearchIndexAsset);
-										TotalPoses += PoseSearchIndexAsset.GetNumPoses();
-									}
+									SearchIndex.Assets.Add(PoseSearchIndexAsset);
+									TotalPoses += PoseSearchIndexAsset.GetNumPoses();
+								}
+							}
+
+							if (bAddMirrored)
+							{
+								const FSearchIndexAsset PoseSearchIndexAsset(AnimationAssetIndex, TotalPoses, true, bIsLooping,
+									bDisableReselection, RangeInterval, Schema->SampleRate, PermutationIdx, BlendParameters, ToRealTimeFactor);
+								if (PoseSearchIndexAsset.GetNumPoses() > 0)
+								{
+									SearchIndex.Assets.Add(PoseSearchIndexAsset);
+									TotalPoses += PoseSearchIndexAsset.GetNumPoses();
 								}
 							}
 						}
 					}
-				}
-			}
-			// support for FPoseSearchDatabaseSequence, FPoseSearchDatabaseAnimComposite, FPoseSearchDatabaseAnimMontage, FPoseSearchDatabaseMultiAnimAsset
-			else
-			{
-				FindValidSequenceIntervals(DatabaseAsset, ExcludeFromDatabaseParameters, ValidRanges);
-
-				for (const FFloatRange& Range : ValidRanges)
-				{
-					for (int32 PermutationIdx = 0; PermutationIdx < Schema->NumberOfPermutations; ++PermutationIdx)
-					{
-						const FFloatInterval RangeInterval(Range.GetLowerBoundValue(), Range.GetUpperBoundValue());
-
-						if (bAddUnmirrored)
-						{
-							const FSearchIndexAsset PoseSearchIndexAsset(AnimationAssetIndex, TotalPoses, false, bIsLooping,
-								bDisableReselection, RangeInterval, Schema->SampleRate, PermutationIdx);
-							if (PoseSearchIndexAsset.GetNumPoses() > 0)
-							{
-								SearchIndex.Assets.Add(PoseSearchIndexAsset);
-								TotalPoses += PoseSearchIndexAsset.GetNumPoses();
-							}
-						}
-
-						if (bAddMirrored)
-						{
-							const FSearchIndexAsset PoseSearchIndexAsset(AnimationAssetIndex, TotalPoses, true, bIsLooping,
-								bDisableReselection, RangeInterval, Schema->SampleRate, PermutationIdx);
-							if (PoseSearchIndexAsset.GetNumPoses() > 0)
-							{
-								SearchIndex.Assets.Add(PoseSearchIndexAsset);
-								TotalPoses += PoseSearchIndexAsset.GetNumPoses();
-							}
-						}
-					}
-				}
-			}
+				});
 		}
 	}
 
@@ -532,6 +493,11 @@ static bool InitSearchIndexAssets(FSearchIndexBase& SearchIndex, const UPoseSear
 
 static void PreprocessSearchIndexWeights(FSearchIndex& SearchIndex, const UPoseSearchSchema* Schema, TConstArrayView<float> Deviation)
 {
+#if WITH_EDITORONLY_DATA
+	// Copy deviation into search index for weights display in editor
+	SearchIndex.DeviationEditorOnly = Deviation;
+#endif // WITH_EDITORONLY_DATA
+
 	const int32 NumDimensions = Schema->SchemaCardinality;
 	SearchIndex.WeightsSqrt.Init(1.f, NumDimensions);
 
@@ -596,7 +562,12 @@ static Eigen::ComputationInfo PreprocessSearchIndexPCAData(FSearchIndex& SearchI
 	// binding SearchIndex.Values and SearchIndex.PCAValues Eigen row major matrix maps
 	const int32 NumPoses = SearchIndex.GetNumPoses();
 
+#if WITH_EDITORONLY_DATA
+	SearchIndex.PCAExplainedVarianceEditorOnly = 0.f;
+#endif
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	SearchIndex.PCAExplainedVariance = 0.f;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	SearchIndex.PCAValues.Reset();
 	SearchIndex.Mean.Reset();
@@ -678,10 +649,17 @@ static Eigen::ComputationInfo PreprocessSearchIndexPCAData(FSearchIndex& SearchI
 				AccumulatedVariance += EigenValues[Indexer[PCAComponentIndex]];
 			}
 
+			PRAGMA_DISABLE_DEPRECATION_WARNINGS
+			// @todo: move this code under WITH_EDITORONLY_DATA once SearchIndex.PCAExplainedVariance has been removed
 			// calculating the total variance knowing that eigen values measure variance along the principal components:
 			const float TotalVariance = EigenValues.sum();
 			// and explained variance as ratio between AccumulatedVariance and TotalVariance: https://ro-che.info/articles/2017-12-11-pca-explained-variance
 			SearchIndex.PCAExplainedVariance = TotalVariance > UE_KINDA_SMALL_NUMBER ? AccumulatedVariance / TotalVariance : 0.f;
+
+#if WITH_EDITORONLY_DATA
+			SearchIndex.PCAExplainedVarianceEditorOnly = SearchIndex.PCAExplainedVariance;
+#endif // WITH_EDITORONLY_DATA
+			PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 			MapPCAValues = CenteredValues * PCAProjectionMatrix;
 
@@ -737,11 +715,12 @@ static void PreprocessSearchIndexKDTree(FSearchIndex& SearchIndex, const UPoseSe
 		// testing kdtree Construct determinism
 		if (AnyTestFlags(EMotionMatchTestFlags::TestKDTreeConstructDeterminism))
 		{
-			const int32 NumIterations = CVarMotionMatchTestNumIterations.GetValueOnAnyThread();
+			const int32 NumIterations = GVarMotionMatchTestNumIterations;
+			TAlignedArray<float> PCAValuesTest;
 			for (int32 Iteration = 0; Iteration < NumIterations; ++Iteration)
 			{
 				// copy PCAValues in a different container to ensure input data has different memory addresses
-				TAlignedArray<float> PCAValuesTest = SearchIndex.PCAValues;
+				PCAValuesTest = SearchIndex.PCAValues;
 
 				FKDTree KDTreeTest;
 				KDTreeTest.Construct(NumPCAValuesVectors, NumberOfPrincipalComponents, PCAValuesTest.GetData(), KDTreeMaxLeafSize);
@@ -758,26 +737,23 @@ static void PreprocessSearchIndexKDTree(FSearchIndex& SearchIndex, const UPoseSe
 			// testing the KDTree is returning the proper searches for all the points in pca space
 			const int32 KDTreeQueryNumNeighbors = Database->KDTreeQueryNumNeighbors;
 
-			TArray<int32> ResultIndexes;
-			TArray<float> ResultDistanceSqr;
-			ResultIndexes.SetNum(KDTreeQueryNumNeighbors + 1);
-			ResultDistanceSqr.SetNum(KDTreeQueryNumNeighbors + 1);
-
+			TArray<FKDTree::FKNNMaxHeapResultSet::FResult, TInlineAllocator<256>> Results;
+			Results.SetNumUninitialized(KDTreeQueryNumNeighbors);
 			int32 MaxNumNeighborToFindAPoint = 0;
 			for (int32 PointIndex = 0; PointIndex < NumPCAValuesVectors; ++PointIndex)
 			{
 				// searching the kdtree for PointIndex
-				FKDTree::FRadiusResultSet ResultSet(UE_SMALL_NUMBER, KDTreeQueryNumNeighbors, ResultIndexes, ResultDistanceSqr);
-				SearchIndex.KDTree.FindNeighbors(ResultSet, MakeArrayView(&SearchIndex.PCAValues[PointIndex * NumberOfPrincipalComponents], NumberOfPrincipalComponents));
+				FKDTree::FRadiusMaxHeapResultSet ResultSet(Results, UE_SMALL_NUMBER);
+				const int32 NumResults = SearchIndex.KDTree.FindNeighbors(ResultSet, MakeArrayView(&SearchIndex.PCAValues[PointIndex * NumberOfPrincipalComponents], NumberOfPrincipalComponents));
 
 				bool bFound = false;
-				for (int32 ResultIndex = 0; ResultIndex < ResultSet.Num(); ++ResultIndex)
+				for (int32 ResultIndex = 0; ResultIndex < NumResults; ++ResultIndex)
 				{
-					if (PointIndex == ResultIndexes[ResultIndex])
+					if (PointIndex == Results[ResultIndex].Index)
 					{
 						// PointIndex is the ResultIndex-th candidates out of the kdtree. if ResultIndex-th is greater than KDTreeQueryNumNeighbors,
 						// we wouldn't have found it in a runtime search, so we log the errot (later on only once, with the worst case scenario)
-						check(ResultDistanceSqr[ResultIndex] < UE_KINDA_SMALL_NUMBER);
+						check(Results[ResultIndex].Distance < UE_KINDA_SMALL_NUMBER);
 						MaxNumNeighborToFindAPoint = FMath::Max(MaxNumNeighborToFindAPoint, ResultIndex);
 						bFound = true;
 						break;
@@ -803,22 +779,22 @@ static void PreprocessSearchIndexKDTree(FSearchIndex& SearchIndex, const UPoseSe
 				TArrayView<float> ProjectedValues((float*)FMemory_Alloca(NumberOfPrincipalComponents * sizeof(float)), NumberOfPrincipalComponents);
 				for (int32 PointIndex = 0; PointIndex < NumPCAValuesVectors; ++PointIndex)
 				{
-					FKDTree::FKNNResultSet ResultSet(KDTreeQueryNumNeighbors, ResultIndexes, ResultDistanceSqr);
-					SearchIndex.KDTree.FindNeighbors(ResultSet, SearchIndex.PCAProject(SearchIndex.GetPoseValuesBase(PointIndex, NumDimensions), ProjectedValues));
+					FKDTree::FKNNMaxHeapResultSet ResultSet(Results);
+					const int32 NumResults = SearchIndex.KDTree.FindNeighbors(ResultSet, SearchIndex.PCAProject(SearchIndex.GetPoseValuesBase(PointIndex, NumDimensions), ProjectedValues));
 
 					int32 ResultIndex = 0;
-					for (; ResultIndex < ResultSet.Num(); ++ResultIndex)
+					for (; ResultIndex < NumResults; ++ResultIndex)
 					{
-						if (PointIndex == ResultIndexes[ResultIndex])
+						if (PointIndex == Results[ResultIndex].Index)
 						{
-							if (ResultDistanceSqr[ResultIndex] > UE_KINDA_SMALL_NUMBER)
+							if (Results[ResultIndex].Distance > UE_KINDA_SMALL_NUMBER)
 							{
 								UE_LOG(LogPoseSearch, Error, TEXT("PreprocessSearchIndexKDTree - kdtree for %s is not properly constructed! Couldn't find the Point %d in it within UE_KINDA_SMALL_NUMBER tolerance, after PCA projection"), *Database->GetName(), PointIndex);
 							}
 							break;
 						}
 					}
-					if (ResultIndex == ResultSet.Num())
+					if (ResultIndex == NumResults)
 					{
 						UE_LOG(LogPoseSearch, Error, TEXT("PreprocessSearchIndexKDTree - kdtree for %s is not properly constructed! Couldn't find the Point %d in it, after PCA projection"), *Database->GetName(), PointIndex);
 					}
@@ -852,7 +828,7 @@ static void PreprocessSearchIndexVPTree(FSearchIndex& SearchIndex, const UPoseSe
 				UE_LOG(LogPoseSearch, Error, TEXT("PreprocessSearchIndexVPTree - FVPTree construction failed"));
 			}
 
-			const int32 NumIterations = CVarMotionMatchTestNumIterations.GetValueOnAnyThread();
+			const int32 NumIterations = GVarMotionMatchTestNumIterations;
 			for (int32 Iteration = 0; Iteration < NumIterations; ++Iteration)
 			{
 				FVPTree VPTreeTest;
@@ -937,6 +913,86 @@ struct FSamplerMapKey
 	FVector BlendParameters = FVector::ZeroVector;
 };
 
+static void InitRoledBoneContainers(TMap<FRole, FBoneContainer>& RoledBoneContainers, const UPoseSearchDatabase* DatabaseToLookForAssets, const UPoseSearchSchema* Schema)
+{
+	auto AddBoneIndex = [](int32 BoneIndex, TArray<uint16>& BoneIndicesWithParents, const UMirrorDataTable* MirrorDataTable)
+	{
+		BoneIndicesWithParents.AddUnique(BoneIndex);
+
+		// adding mirrored BoneIndex if there's a valid MirrorDataTable
+		if (MirrorDataTable)
+		{
+			if (MirrorDataTable->BoneToMirrorBoneIndex.IsValidIndex(BoneIndex))
+			{
+				const FSkeletonPoseBoneIndex MirroredBoneIndex = MirrorDataTable->BoneToMirrorBoneIndex[BoneIndex];
+				if (MirroredBoneIndex.IsValid())
+				{
+					BoneIndicesWithParents.AddUnique(MirroredBoneIndex.GetInt());
+				}
+			}
+			else
+			{
+				UE_LOG(LogPoseSearch, Warning, TEXT("InitBoneContainersFromRoledSkeleton: MirrorDataTable %s doesn't contain bone with index %d."), *MirrorDataTable->GetName(), BoneIndex);
+			}
+		}
+	};
+
+	RoledBoneContainers.Reset();
+	RoledBoneContainers.Reserve(Schema->GetRoledSkeletons().Num());
+
+	// filling up BoneIndicesWithParents with all the bone indexes from the bones in the 
+	// schema roled skeletons and from UAnimNotifyState_PoseSearchSamplingAttribute
+	TArray<uint16> BoneIndicesWithParents;
+	BoneIndicesWithParents.Reserve(128);
+
+	for (const FPoseSearchRoledSkeleton& RoledSkeleton : Schema->GetRoledSkeletons())
+	{
+		BoneIndicesWithParents.Reset();
+
+		FBoneContainer& RoledBoneContainer = RoledBoneContainers.Add(RoledSkeleton.Role);
+		// Add a curve filter to our bone container to only eval curves actually used by the schema.
+		const UE::Anim::FCurveFilterSettings CurveFilterSettings(UE::Anim::ECurveFilterMode::AllowOnlyFiltered, &RoledSkeleton.RequiredCurves);
+
+		// Initialize references to obtain bone indices and fill out bone index array
+		for (const FBoneReference& BoneRef : RoledSkeleton.BoneReferences)
+		{
+			check(BoneRef.HasValidSetup());
+			AddBoneIndex(BoneRef.BoneIndex, BoneIndicesWithParents, RoledSkeleton.MirrorDataTable);
+		}
+
+		for (int32 AnimationAssetIndex = 0; AnimationAssetIndex < DatabaseToLookForAssets->GetNumAnimationAssets(); ++AnimationAssetIndex)
+		{
+			if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAsset = DatabaseToLookForAssets->GetDatabaseAnimationAsset<FPoseSearchDatabaseAnimationAssetBase>(AnimationAssetIndex))
+			{
+				if (!DatabaseAsset->IsEnabled() || !DatabaseAsset->GetAnimationAsset())
+				{
+					continue;
+				}
+
+				const FAnimationAssetSampler Sampler(DatabaseAsset->GetAnimationAssetForRole(RoledSkeleton.Role), FTransform::Identity, FVector::ZeroVector, FAnimationAssetSampler::DefaultRootTransformSamplingRate, false, true);
+				for (const FAnimNotifyEvent& AnimNotifyEvent : Sampler.GetAllAnimNotifyEvents())
+				{
+					if (const UAnimNotifyState_PoseSearchSamplingAttribute* SamplingAttribute = Cast<UAnimNotifyState_PoseSearchSamplingAttribute>(AnimNotifyEvent.NotifyStateClass))
+					{
+						FBoneReference TempBoneReference = SamplingAttribute->Bone;
+						TempBoneReference.Initialize(RoledSkeleton.Skeleton);
+						if (TempBoneReference.HasValidSetup())
+						{
+							AddBoneIndex(TempBoneReference.BoneIndex, BoneIndicesWithParents, RoledSkeleton.MirrorDataTable);
+						}
+					}
+				}
+			}
+		}
+
+		// Sort bone indexes and add eventual missing parent bone indexes
+		BoneIndicesWithParents.Sort();
+		FAnimationRuntime::EnsureParentsPresent(BoneIndicesWithParents, RoledSkeleton.Skeleton->GetReferenceSkeleton());
+
+		RoledBoneContainer.InitializeTo(BoneIndicesWithParents, CurveFilterSettings, *RoledSkeleton.Skeleton);
+	}
+}
+
 static bool IndexDatabase(FSearchIndexBase& SearchIndexBase, const UPoseSearchDatabase* DatabaseToLookForAssets, const UPoseSearchSchema* Schema, const FAssetSamplingContext& SamplingContext, const FFloatInterval& AdditionalExtrapolationTime, UE::DerivedData::FRequestOwner& Owner)
 {
 	if (!ensure(Schema))
@@ -951,50 +1007,26 @@ static bool IndexDatabase(FSearchIndexBase& SearchIndexBase, const UPoseSearchDa
 	TMap<FSamplerMapKey, int32> SamplerMap;
 	SamplerMap.Reserve(256);
 
-	for (int32 AnimationAssetIndex = 0; AnimationAssetIndex < DatabaseToLookForAssets->GetNumAnimationAssets(); ++AnimationAssetIndex)
+	for (int32 AssetIdx = 0; AssetIdx != SearchIndexBase.Assets.Num(); ++AssetIdx)
 	{
-		if (const FPoseSearchDatabaseBlendSpace* DatabaseBlendSpace = DatabaseToLookForAssets->GetDatabaseAnimationAsset<FPoseSearchDatabaseBlendSpace>(AnimationAssetIndex))
-		{
-			if (DatabaseBlendSpace->BlendSpace)
-			{
-				int32 HorizontalBlendNum, VerticalBlendNum;
-				DatabaseBlendSpace->GetBlendSpaceParameterSampleRanges(HorizontalBlendNum, VerticalBlendNum);
+		FSearchIndexAsset& SearchIndexAsset = SearchIndexBase.Assets[AssetIdx];
 
-				for (int32 HorizontalIndex = 0; HorizontalIndex < HorizontalBlendNum; HorizontalIndex++)
-				{
-					for (int32 VerticalIndex = 0; VerticalIndex < VerticalBlendNum; VerticalIndex++)
-					{
-						const FVector BlendParameters = DatabaseBlendSpace->BlendParameterForSampleRanges(HorizontalIndex, VerticalIndex);
+		const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAssetBase = DatabaseToLookForAssets->GetDatabaseAnimationAsset<FPoseSearchDatabaseAnimationAssetBase>(SearchIndexAsset.GetSourceAssetIdx());
+		check(DatabaseAnimationAssetBase);
 
-						check(DatabaseBlendSpace->GetNumRoles() == 1);
-						const FTransform RootTransformOrigin = DatabaseBlendSpace->GetRootTransformOriginForRole(DatabaseBlendSpace->GetRole(0));
-						const FSamplerMapKey SamplerMapKey(DatabaseBlendSpace->BlendSpace, RootTransformOrigin, BlendParameters);
-						if (!SamplerMap.Contains(SamplerMapKey))
-						{
-							SamplerMap.Add(SamplerMapKey, Samplers.Num());
-							Samplers.Emplace(DatabaseBlendSpace->BlendSpace, RootTransformOrigin, BlendParameters, FAnimationAssetSampler::DefaultRootTransformSamplingRate, false);
-						}
-					}
-				}
-			}
-		}
-		if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAnimationAssetBase = DatabaseToLookForAssets->GetDatabaseAnimationAsset<FPoseSearchDatabaseAnimationAssetBase>(AnimationAssetIndex))
+		const int32 NumRoles = DatabaseAnimationAssetBase->GetNumRoles();
+		for (int32 RoleIndex = 0; RoleIndex < NumRoles; ++RoleIndex)
 		{
-			if (const UObject* AnimationAssetObject = DatabaseAnimationAssetBase->GetAnimationAsset())
+			const FRole& Role = DatabaseAnimationAssetBase->GetRole(RoleIndex);
+			UAnimationAsset* AnimationAsset = DatabaseAnimationAssetBase->GetAnimationAssetForRole(Role);
+			const FTransform RootTransformOrigin = DatabaseAnimationAssetBase->GetRootTransformOriginForRole(Role);
+			const FVector BlendParameters = SearchIndexAsset.GetBlendParameters();
+
+			const FSamplerMapKey SamplerMapKey(AnimationAsset, RootTransformOrigin, BlendParameters);
+			if (!SamplerMap.Contains(SamplerMapKey))
 			{
-				const int32 NumRoles = DatabaseAnimationAssetBase->GetNumRoles();
-				for (int32 RoleIndex = 0; RoleIndex < NumRoles; ++RoleIndex)
-				{
-					const FRole& Role = DatabaseAnimationAssetBase->GetRole(RoleIndex);
-					const UAnimationAsset* AnimationAsset = DatabaseAnimationAssetBase->GetAnimationAssetForRole(Role);
-					const FTransform RootTransformOrigin = DatabaseAnimationAssetBase->GetRootTransformOriginForRole(Role);
-					const FSamplerMapKey SamplerMapKey(AnimationAsset, RootTransformOrigin);
-					if (!SamplerMap.Contains(SamplerMapKey))
-					{
-						SamplerMap.Add(SamplerMapKey, Samplers.Num());
-						Samplers.Emplace(AnimationAsset, RootTransformOrigin, FVector::ZeroVector, FAnimationAssetSampler::DefaultRootTransformSamplingRate, false);
-					}
-				}
+				SamplerMap.Add(SamplerMapKey, Samplers.Num());
+				Samplers.Emplace(AnimationAsset, RootTransformOrigin, BlendParameters, FAnimationAssetSampler::DefaultRootTransformSamplingRate, false);
 			}
 		}
 	}
@@ -1010,7 +1042,7 @@ static bool IndexDatabase(FSearchIndexBase& SearchIndexBase, const UPoseSearchDa
 	Indexers.Reserve(SearchIndexBase.Assets.Num());
 
 	TMap<FRole, FBoneContainer> RoledBoneContainers;
-	Schema->InitBoneContainersFromRoledSkeleton(RoledBoneContainers);
+	InitRoledBoneContainers(RoledBoneContainers, DatabaseToLookForAssets, Schema);
 
 	TMap<FRole, FMirrorDataCache> RoledMirrorDataCaches;
 	RoledMirrorDataCaches.Reserve(RoledBoneContainers.Num());
@@ -1046,16 +1078,15 @@ static bool IndexDatabase(FSearchIndexBase& SearchIndexBase, const UPoseSearchDa
 				UAnimationAsset* AnimationAsset = DatabaseAnimationAssetBase->GetAnimationAssetForRole(Role);
 				const FTransform RootTransformOrigin = DatabaseAnimationAssetBase->GetRootTransformOriginForRole(Role);
 				const FVector BlendParameters = SearchIndexAsset.GetBlendParameters();
-				const int32 SamplerIndex = SamplerMap[{ AnimationAsset, RootTransformOrigin, BlendParameters }];
-				TempAssetSamplers.AnimationAssetSamplers.Emplace(&Samplers[SamplerIndex]);
+
+				const FSamplerMapKey SamplerMapKey(AnimationAsset, RootTransformOrigin, BlendParameters);
+				const int32* SamplerIndex = SamplerMap.Find(SamplerMapKey);
+				check(SamplerIndex && Samplers.IsValidIndex(*SamplerIndex));
+
+				TempAssetSamplers.AnimationAssetSamplers.Emplace(&Samplers[*SamplerIndex]);
 				TempAssetSamplers.MirrorDataCaches.Emplace(MirrorDataCache);
 				TempBoneContainers.Emplace(RoledBoneContainers[Role]);
 				TempRoleToIndex.Add(Role) = RoleIndex;
-			}
-			else
-			{
-				UE_LOG(LogPoseSearch, Warning, TEXT("Role '%s' from asset '%s' cannot be found in Skeletons of Schema '%s'"), *Role.ToString(), *DatabaseAnimationAssetBase->GetName(), *Schema->GetName());
-				return false;
 			}
 		}
 
@@ -1096,6 +1127,15 @@ static bool IndexDatabase(FSearchIndexBase& SearchIndexBase, const UPoseSearchDa
 		return false;
 	}
 
+	// Joining EventData
+	FEventDataCollector EventDataCollector;
+	for (int32 AssetIdx = 0; AssetIdx != SearchIndexBase.Assets.Num(); ++AssetIdx)
+	{
+		EventDataCollector.MergeWith(Indexers[AssetIdx].GetEventDataCollector());
+	}
+	// sorting EventData to make it deterministic across multiple indexing
+	SearchIndexBase.EventData.Initialize(EventDataCollector);
+
 	// Joining Metadata.Flags into OverallFlags
 	SearchIndexBase.bAnyBlockTransition = false;
 	for (const FPoseMetadata& Metadata : SearchIndexBase.PoseMetadata)
@@ -1108,6 +1148,7 @@ static bool IndexDatabase(FSearchIndexBase& SearchIndexBase, const UPoseSearchDa
 	}
 
 	// Joining Stats
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	int32 NumAccumulatedSamples = 0;
 	SearchIndexBase.Stats = FSearchStats();
 	for (int32 AssetIdx = 0; AssetIdx != SearchIndexBase.Assets.Num(); ++AssetIdx)
@@ -1127,6 +1168,7 @@ static bool IndexDatabase(FSearchIndexBase& SearchIndexBase, const UPoseSearchDa
 		SearchIndexBase.Stats.AverageSpeed *= Denom;
 		SearchIndexBase.Stats.AverageAcceleration *= Denom;
 	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	// Calculate Min Cost Addend
 	SearchIndexBase.MinCostAddend = 0.f;
@@ -1148,6 +1190,102 @@ static bool IndexDatabase(FSearchIndexBase& SearchIndexBase, const UPoseSearchDa
 	}
 
 	return true;
+}
+
+// validating the SearchIndex against the Database to catch any data corruption, that can be caused by not updating or having conflicts over DDC key
+static bool ValidateSearchInfoAgainstDatabase(const FSearchIndex& SearchIndex, const UPoseSearchDatabase* Database, const UE::DerivedData::FCacheKey& FullIndexKey)
+{
+	check(Database && Database->Schema);
+
+	if (SearchIndex.GetNumDimensions() != Database->Schema->SchemaCardinality)
+	{
+		UE_LOG(LogPoseSearch, Warning, TEXT("%s - %s BuildIndex From Cache Corrupted! SchemaCardinality mismatch %d vs %d"), *LexToString(FullIndexKey.Hash), *Database->GetName(), SearchIndex.GetNumDimensions(), Database->Schema->SchemaCardinality);
+		return false;
+	}
+
+	TArray<bool> SourceAssetIdxs;
+	SourceAssetIdxs.SetNum(Database->GetNumAnimationAssets());
+
+	for (const FSearchIndexAsset& SearchIndexAsset : SearchIndex.Assets)
+	{
+		if (!SourceAssetIdxs.IsValidIndex(SearchIndexAsset.GetSourceAssetIdx()))
+		{
+			UE_LOG(LogPoseSearch, Warning, TEXT("%s - %s BuildIndex From Cache Corrupted! SearchIndex.Assets referencing missing asset with index %d"), *LexToString(FullIndexKey.Hash), *Database->GetName(), SearchIndexAsset.GetSourceAssetIdx());
+			return false;
+		}
+
+		SourceAssetIdxs[SearchIndexAsset.GetSourceAssetIdx()] = true;
+	}
+
+	for (int32 AnimationAssetIndex = 0; AnimationAssetIndex < Database->GetNumAnimationAssets(); ++AnimationAssetIndex)
+	{
+		if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAsset = Database->GetDatabaseAnimationAsset<FPoseSearchDatabaseAnimationAssetBase>(AnimationAssetIndex))
+		{
+			if (const UObject* AnimationAsset = DatabaseAsset->GetAnimationAsset())
+			{
+				if (DatabaseAsset->IsEnabled() && !SourceAssetIdxs[AnimationAssetIndex])
+				{
+					UE_LOG(LogPoseSearch, Warning, TEXT("%s - %s BuildIndex From Cache Corrupted! Couldn't find references to enabled asset %s in the SearchIndex"), *LexToString(FullIndexKey.Hash), *Database->GetName(), *AnimationAsset->GetName());
+					return false;
+				}
+				else if (!DatabaseAsset->IsEnabled() && SourceAssetIdxs[AnimationAssetIndex])
+				{
+					UE_LOG(LogPoseSearch, Warning, TEXT("%s - %s BuildIndex From Cache Corrupted! Found references to disabled asset %s in the SearchIndex"), *LexToString(FullIndexKey.Hash), *Database->GetName(), *AnimationAsset->GetName());
+					return false;
+				}
+			}
+			else
+			{
+				if (SourceAssetIdxs[AnimationAssetIndex])
+				{
+					UE_LOG(LogPoseSearch, Warning, TEXT("%s - %s BuildIndex From Cache Corrupted! Found references to null asset at index %d in the SearchIndex"), *LexToString(FullIndexKey.Hash), *Database->GetName(), AnimationAssetIndex);
+					return false;
+				}
+			}
+		}
+		else
+		{
+			UE_LOG(LogPoseSearch, Warning, TEXT("%s - %s BuildIndex From Cache Corrupted! null FPoseSearchDatabaseAnimationAssetBase asset at index %d!?"), *LexToString(FullIndexKey.Hash), *Database->GetName(), AnimationAssetIndex);
+			return false;
+		}
+	}
+
+	return true;
+}
+
+static void SynchronizeDatabaseChooser(UObject* Object)
+{
+	if (UPoseSearchDatabase* Database = Cast<UPoseSearchDatabase>(Object))
+	{
+		Database->SynchronizeChooser();
+	}
+	else if (const UChooserTable* ChooserTable = Cast<UChooserTable>(Object))
+	{
+		const UChooserTable* RootChooser = ChooserTable->GetRootChooser();
+
+		IAssetRegistry& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
+		TArray<FAssetIdentifier> Referencers;
+		AssetRegistry.GetReferencers(RootChooser->GetPackage()->GetFName(), Referencers);
+
+		TArray<FAssetData> Assets;
+		Assets.Reserve(256);
+		for (const FAssetIdentifier& Referencer : Referencers)
+		{
+			Assets.Reset();
+			AssetRegistry.GetAssetsByPackageName(Referencer.PackageName, Assets);
+
+			for (const FAssetData& Asset : Assets)
+			{
+				if (Asset.IsInstanceOf(UPoseSearchDatabase::StaticClass()))
+				{
+					if (UPoseSearchDatabase* ReferencedDatabase = CastChecked<UPoseSearchDatabase>(Asset.FastGetAsset(true)))
+					{
+						ReferencedDatabase->SynchronizeChooser();
+					}
+				}
+			}
+		}
+	}
 }
 
 #if ENABLE_ANIM_DEBUG
@@ -1236,10 +1374,12 @@ static void CompareSearchIndexBase(const FSearchIndexBase& A, const FSearchIndex
 		StringBuilder.Append(TEXT("MinCostAddend mismatch\n"));
 	}
 
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	if (A.Stats != B.Stats)
 	{
 		StringBuilder.Append(TEXT("Stats mismatch\n"));
 	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 static void CompareSearchIndex(const FSearchIndex& A, const FSearchIndex& B, const UPoseSearchSchema* Schema, FStringBuilderBase& StringBuilder)
@@ -1271,11 +1411,6 @@ static void CompareSearchIndex(const FSearchIndex& A, const FSearchIndex& B, con
 		StringBuilder.Append(TEXT("Mean mismatch\n"));
 	}
 
-	if (A.PCAExplainedVariance != B.PCAExplainedVariance)
-	{
-		StringBuilder.Append(TEXT("PCAExplainedVariance mismatch\n"));
-	}
-
 	if (A.KDTree != B.KDTree)
 	{
 		StringBuilder.Append(TEXT("KDTree mismatch\n"));
@@ -1285,6 +1420,25 @@ static void CompareSearchIndex(const FSearchIndex& A, const FSearchIndex& B, con
 	{
 		StringBuilder.Append(TEXT("VPTree mismatch\n"));
 	}
+
+#if WITH_EDITORONLY_DATA
+	if (A.DeviationEditorOnly != B.DeviationEditorOnly)
+	{
+		StringBuilder.Append(TEXT("DeviationEditorOnly mismatch\n"));
+	}
+
+	if (A.PCAExplainedVarianceEditorOnly != B.PCAExplainedVarianceEditorOnly)
+	{
+		StringBuilder.Append(TEXT("PCAExplainedVarianceEditorOnly mismatch\n"));
+	}
+#endif // WITH_EDITORONLY_DATA
+
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	if (A.PCAExplainedVariance != B.PCAExplainedVariance)
+	{
+		StringBuilder.Append(TEXT("PCAExplainedVariance mismatch\n"));
+	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 #endif // ENABLE_ANIM_DEBUG
@@ -1304,6 +1458,7 @@ struct FPoseSearchDatabaseAsyncCacheTask
 	};
 
 	FPoseSearchDatabaseAsyncCacheTask(UPoseSearchDatabase* InDatabase, bool bPerformConditionalPostLoadIfRequired, FPartialKeyHashes& PartialKeyHashes);
+	void ClearAnimSequenceResidency();
 	void StartNewRequestIfNeeded(bool bPerformConditionalPostLoadIfRequired, FPartialKeyHashes& PartialKeyHashes);
 	void Update(FCriticalSection& OuterMutex, FPartialKeyHashes& PartialKeyHashes);
 	void Wait(FCriticalSection& OuterMutex);
@@ -1345,9 +1500,10 @@ private:
 		
 	FThreadSafeCounter ThreadSafeState = int32(EState::Notstarted);
 	bool bBroadcastOnDerivedDataRebuild = false;
+	bool bResidencyCleared = true;
 };
 
-class FPoseSearchDatabaseAsyncCacheTasks : public TArray<TUniquePtr<FPoseSearchDatabaseAsyncCacheTask>> {};
+class FPoseSearchDatabaseAsyncCacheTasks : public TArray<TUniquePtr<FPoseSearchDatabaseAsyncCacheTask>, TInlineAllocator<64>> {};
 
 FPoseSearchDatabaseAsyncCacheTask::FPoseSearchDatabaseAsyncCacheTask(UPoseSearchDatabase* InDatabase, bool bPerformConditionalPostLoadIfRequired, FPartialKeyHashes& PartialKeyHashes)
 	: Database(InDatabase)
@@ -1363,6 +1519,32 @@ FPoseSearchDatabaseAsyncCacheTask::FPoseSearchDatabaseAsyncCacheTask(UPoseSearch
 	{
 		UE_LOG(LogPoseSearch, Log, TEXT("Delaying DDC until on the game thread    - %s"), *Database->GetName());
 	}
+}
+
+void FPoseSearchDatabaseAsyncCacheTask::ClearAnimSequenceResidency()
+{
+	if (bResidencyCleared)
+	{
+		return;
+	}
+	
+	const ITargetPlatform* TargetPlatform = GetTargetPlatformManager()->GetRunningTargetPlatform();
+	const uint32 DatabaseHash = GetTypeHash(Database.Get());
+	for (TWeakObjectPtr<const UObject>& Dependency : DatabaseDependencies)
+	{
+		if (Dependency.IsValid())
+		{
+			if (UAnimSequence* AnimSequence = Cast<UAnimSequence>(const_cast<UObject*>(Dependency.Get())))
+			{
+				if (AnimSequence->HasResidency(DatabaseHash))
+				{
+					AnimSequence->ReleaseResidency(TargetPlatform, DatabaseHash);
+				}
+			}
+		}
+	}
+
+	bResidencyCleared = true;
 }
 
 FPoseSearchDatabaseAsyncCacheTask::~FPoseSearchDatabaseAsyncCacheTask()
@@ -1407,7 +1589,7 @@ void FPoseSearchDatabaseAsyncCacheTask::StartNewRequestIfNeeded(bool bPerformCon
 	Owner.Cancel();
 
 	FKeyBuilder::EDebugPartialKeyHashesMode DebugPartialKeyHashesMode;
-	switch (CVarMotionMatchPartialKeyHashesMode.GetValueOnAnyThread())
+	switch (GVarMotionMatchPartialKeyHashesMode)
 	{
 	case 0:
 		DebugPartialKeyHashesMode = FKeyBuilder::EDebugPartialKeyHashesMode::Use;
@@ -1422,12 +1604,12 @@ void FPoseSearchDatabaseAsyncCacheTask::StartNewRequestIfNeeded(bool bPerformCon
 
 	// composing the key
 	const FKeyBuilder KeyBuilder(Database.Get(), true, bPerformConditionalPostLoadIfRequired, &PartialKeyHashes, DebugPartialKeyHashesMode);
-	if (KeyBuilder.AnyAssetNotReady())
+	if (KeyBuilder.AnyAssetNotFullyLoaded())
 	{
 		DerivedDataKey = FIoHash::Zero;
 		SetState(EState::Notstarted);
 	
-		UE_LOG(LogPoseSearch, Log, TEXT("Delaying DDC until dependents post load  - %s"), *Database->GetName());
+		UE_LOG(LogPoseSearch, Log, TEXT("Delaying DDC until dependents are fully loaded - %s"), *Database->GetName());
 	}
 	else
 	{
@@ -1435,28 +1617,38 @@ void FPoseSearchDatabaseAsyncCacheTask::StartNewRequestIfNeeded(bool bPerformCon
 		const bool bHasKeyChanged = NewDerivedDataKey != DerivedDataKey;
 		if (bHasKeyChanged)
 		{
-			DerivedDataKey = NewDerivedDataKey;
-
-			DatabaseDependencies.Reset();
-			DatabaseDependencies.Reserve(KeyBuilder.GetDependencies().Num());
-			for (const UObject* Dependency : KeyBuilder.GetDependencies())
+			if (!KeyBuilder.AnyAssetNotReady())
 			{
-				DatabaseDependencies.Add(Dependency);
-			}
+				DerivedDataKey = NewDerivedDataKey;
 
-			SetState(EState::Prestarted);
-
-			UE_LOG(LogPoseSearch, Log, TEXT("%s - %s BeginCache"), *LexToString(DerivedDataKey), *Database->GetName());
-
-			TArray<FCacheGetRequest> CacheRequests;
-			const FCacheKey CacheKey{ Bucket, DerivedDataKey };
-			CacheRequests.Add({ { Database->GetPathName() }, CacheKey, ECachePolicy::Default });
-
-			Owner = FRequestOwner(EPriority::Normal);
-			GetCache().Get(CacheRequests, Owner, [this](FCacheGetResponse&& Response)
+				DatabaseDependencies.Reset();
+				DatabaseDependencies.Reserve(KeyBuilder.GetDependencies().Num());
+				for (const UObject* Dependency : KeyBuilder.GetDependencies())
 				{
-					OnGetComplete(MoveTemp(Response));
-				});
+					DatabaseDependencies.Add(Dependency);
+				}
+
+				SetState(EState::Prestarted);
+				
+				UE_LOG(LogPoseSearch, Log, TEXT("%s - %s BeginCache"), *LexToString(DerivedDataKey), *Database->GetName());
+
+				const FCacheKey CacheKey{ Bucket, DerivedDataKey };
+				const FCacheGetRequest CacheRequest = { { Database->GetPathName() }, CacheKey, ECachePolicy::Default };
+
+				Owner = FRequestOwner(EPriority::Normal);
+				GetCache().Get(MakeArrayView(&CacheRequest, 1), Owner, [this](FCacheGetResponse&& Response)
+					{
+						OnGetComplete(MoveTemp(Response));
+					});
+			}
+			else
+			{
+				DerivedDataKey = FIoHash::Zero;
+				SetState(EState::Notstarted);
+				UE_LOG(LogPoseSearch, Log, TEXT("Delaying DDC until dependents are ready - %s"), *Database->GetName());
+			}
+			
+			bResidencyCleared = false;
 		}
 	}
 }
@@ -1498,6 +1690,7 @@ void FPoseSearchDatabaseAsyncCacheTask::Cancel()
 
 	DerivedDataKey = FIoHash::Zero;
 	SetState(EState::Cancelled);
+	ClearAnimSequenceResidency();
 }
 
 void FPoseSearchDatabaseAsyncCacheTask::Update(FCriticalSection& OuterMutex, FPartialKeyHashes& PartialKeyHashes)
@@ -1543,11 +1736,13 @@ void FPoseSearchDatabaseAsyncCacheTask::Wait(FCriticalSection& OuterMutex)
 		check(Database->Schema && !SearchIndex.IsEmpty() && SearchIndex.GetNumDimensions() == Database->Schema->SchemaCardinality);
 
 		SetState(EState::Ended);
+		ClearAnimSequenceResidency();
 		bBroadcastOnDerivedDataRebuild = true;
 	}
 	else
 	{
 		check(!bBroadcastOnDerivedDataRebuild);
+		ClearAnimSequenceResidency();
 		SetState(EState::Failed);
 	}
 	ResetSearchIndex();
@@ -1590,13 +1785,12 @@ void FPoseSearchDatabaseAsyncCacheTask::OnGetComplete(UE::DerivedData::FCacheGet
 		// cache can be corrupted in case the version of the derived data cache has not being updated while 
 		// developing channels that changes their cardinality without impacting any asset properties
 		// so to account for this, we just reindex the database and update the associated DDC 
-		if (SearchIndex.GetNumDimensions() == Database->Schema->SchemaCardinality)
+		if (ValidateSearchInfoAgainstDatabase(SearchIndex, Database.Get(), FullIndexKey))
 		{
 			UE_LOG(LogPoseSearch, Log, TEXT("%s - %s BuildIndex From Cache"), *LexToString(FullIndexKey.Hash), *Database->GetName());
 		}
 		else
 		{
-			UE_LOG(LogPoseSearch, Warning, TEXT("%s - %s BuildIndex From Cache Corrupted!"), *LexToString(FullIndexKey.Hash), *Database->GetName());
 			bCacheCorrupted = true;
 		}
 
@@ -1635,6 +1829,7 @@ void FPoseSearchDatabaseAsyncCacheTask::OnGetComplete(UE::DerivedData::FCacheGet
 				// collecting all the databases that need to be built to gather their FSearchIndexBase
 				// the first one is always the main database (the one we're calculating the index on)
 				TArray<const UPoseSearchDatabase*> IndexBaseDatabases;
+				IndexBaseDatabases.Reserve(64);
 				IndexBaseDatabases.Add(MainDatabase);
 				if (!MainDatabase)
 				{
@@ -1695,7 +1890,25 @@ void FPoseSearchDatabaseAsyncCacheTask::OnGetComplete(UE::DerivedData::FCacheGet
 					}
 
 					// validating that the missing MirrorDataTable(s) are not necessary 
-					if (!DependentDatabaseSchema->AllRoledSkeletonHaveMirrorDataTable())
+					bool bAllRoledSkeletonHaveMirrorDataTable = true;
+					for (const FPoseSearchRoledSkeleton& RoledSkeleton : DependentDatabaseSchema->GetRoledSkeletons())
+					{
+						if (RoledSkeleton.MirrorDataTable)
+						{
+							if (!RoledSkeleton.MirrorDataTable->Skeleton)
+							{
+								UE_LOG(LogPoseSearch, Error, TEXT("%s - %s BuildIndex Failed because '%s' schema MirrorDataTable Skeleton is not set for Role '%s' "), *LexToString(FullIndexKey.Hash), *MainDatabaseName, *DependentDatabaseName, *RoledSkeleton.Role.ToString());
+								ResetSearchIndex();
+								return;
+							}
+						}
+						else
+						{
+							bAllRoledSkeletonHaveMirrorDataTable = false;
+						}
+					}
+
+					if (!bAllRoledSkeletonHaveMirrorDataTable)
 					{
 						for (int32 AnimationAssetIndex = 0; AnimationAssetIndex < DependentDatabase->GetNumAnimationAssets(); ++AnimationAssetIndex)
 						{
@@ -1704,14 +1917,72 @@ void FPoseSearchDatabaseAsyncCacheTask::OnGetComplete(UE::DerivedData::FCacheGet
 								if (DatabaseAsset->GetMirrorOption() == EPoseSearchMirrorOption::MirroredOnly || DatabaseAsset->GetMirrorOption() == EPoseSearchMirrorOption::UnmirroredAndMirrored)
 								{
 									// want to sample a mirrored asset
-									UE_LOG(LogPoseSearch, Error, TEXT("%s - %s BuildIndex Failed because '%s' requires MirrorDataTable(s) to sample mirrored animation assets"), *LexToString(FullIndexKey.Hash), *MainDatabaseName, *DependentDatabaseName);
+									UE_LOG(LogPoseSearch, Error, TEXT("%s - %s BuildIndex Failed because '%s' schema requires MirrorDataTable(s) to sample mirrored animation assets"), *LexToString(FullIndexKey.Hash), *MainDatabaseName, *DependentDatabaseName);
 									ResetSearchIndex();
 									return;
 								}
 							}
 						}
 					}
-
+					
+					for (int32 AnimationAssetIndex = 0; AnimationAssetIndex < DependentDatabase->GetNumAnimationAssets(); ++AnimationAssetIndex)
+					{
+						if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAsset = DependentDatabase->GetDatabaseAnimationAsset<FPoseSearchDatabaseAnimationAssetBase>(AnimationAssetIndex))
+						{
+							if (DatabaseAsset->GetAnimationAsset() == nullptr)
+							{
+								UE_LOG(LogPoseSearch, Warning, TEXT("OnGetComplete - - No asset has been selected."));
+							}
+							// @todo: Find a way to prevent accessing UObjects while GC since this func is ran async. Commenting out for now to prevent crashes.
+							/*else if (!DatabaseAsset->IsSkeletonCompatible(Database->Schema))
+							{
+								UE_LOG(LogPoseSearch, Warning, TEXT("OnGetComplete - %s's skeleton is not compatible with the schema's skeleton(s)."), *DatabaseAsset->GetName());
+							}*/
+							else if (const UBlendSpace* BlendSpace = Cast<UBlendSpace>(DatabaseAsset->GetAnimationAsset()))
+							{
+								if (!BlendSpace->bShouldMatchSyncPhases)
+								{
+									UE_LOG(LogPoseSearch, Warning, TEXT("OnGetComplete - %s's bShouldMatchSyncPhases flag is not enabled. This is required for properly pose matching blendspaces."), *DatabaseAsset->GetName());
+								}
+								else
+								{
+									const TArray<FBlendSample>& BlendSamples = BlendSpace->GetBlendSamples();
+									for (int i = 0; i < BlendSamples.Num() - 1; ++i)
+									{
+										const FBlendSample& CurrSample = BlendSamples[i];
+										const FBlendSample& NextSample = BlendSamples[i + 1];
+										
+										if (CurrSample.Animation && NextSample.Animation)
+										{
+											bool bWarning = false;
+											
+											if (CurrSample.Animation->AuthoredSyncMarkers.Num() == NextSample.Animation->AuthoredSyncMarkers.Num())
+											{
+												for (int j = 0; j < CurrSample.Animation->AuthoredSyncMarkers.Num(); ++j)
+												{
+													if (CurrSample.Animation->AuthoredSyncMarkers[j].MarkerName != NextSample.Animation->AuthoredSyncMarkers[j].MarkerName)
+													{
+														bWarning = true;
+														break;
+													}
+												}
+											}
+											else
+											{
+												bWarning = true;
+											}
+											
+											if (bWarning)
+											{
+												UE_LOG(LogPoseSearch, Warning, TEXT("OnGetComplete - %s's samples don't share the same layout of sync markers. This is required for properly pose matching blendspaces."), *DatabaseAsset->GetName());
+											}
+										}
+									}
+								}
+							}
+						}
+					}
+					
 					if (Owner.IsCanceled())
 					{
 						UE_LOG(LogPoseSearch, Log, TEXT("%s - %s BuildIndex Cancelled"), *LexToString(FullIndexKey.Hash), *MainDatabaseName);
@@ -1744,7 +2015,7 @@ void FPoseSearchDatabaseAsyncCacheTask::OnGetComplete(UE::DerivedData::FCacheGet
 #if ENABLE_ANIM_DEBUG
 					if (AnyTestFlags(EMotionMatchTestFlags::TestIndexDatabaseDeterminism))
 					{
-						const int32 NumIterations = CVarMotionMatchTestNumIterations.GetValueOnAnyThread();
+						const int32 NumIterations = GVarMotionMatchTestNumIterations;
 						for (int32 Iteration = 0; Iteration < NumIterations; ++Iteration)
 						{
 							FSearchIndexBase TestSearchIndexBase = SearchIndexBase;
@@ -1768,7 +2039,7 @@ void FPoseSearchDatabaseAsyncCacheTask::OnGetComplete(UE::DerivedData::FCacheGet
 				// testing PruneDuplicateValues determinism
 				if (AnyTestFlags(EMotionMatchTestFlags::TestPruneDuplicateValuesDeterminism))
 				{
-					const int32 NumIterations = CVarMotionMatchTestNumIterations.GetValueOnAnyThread();
+					const int32 NumIterations = GVarMotionMatchTestNumIterations;
 
 					FSearchIndex TestSearchIndexA = SearchIndex;
 					TestSearchIndexA.PruneDuplicateValues(MainDatabase->PosePruningSimilarityThreshold, MainDatabaseSchema->SchemaCardinality, false);
@@ -1794,7 +2065,7 @@ void FPoseSearchDatabaseAsyncCacheTask::OnGetComplete(UE::DerivedData::FCacheGet
 				const bool bDoNotGenerateValuesVectorToPoseIndexes = MainDatabase->PoseSearchMode != EPoseSearchMode::VPTree;
 				SearchIndex.PruneDuplicateValues(MainDatabase->PosePruningSimilarityThreshold, MainDatabaseSchema->SchemaCardinality, bDoNotGenerateValuesVectorToPoseIndexes);
 
-				TArray<float> Deviation = FMeanDeviationCalculator::Calculate(SearchIndexBases, Schemas);
+				const TArray<float> Deviation = FMeanDeviationCalculator::Calculate(SearchIndexBases, Schemas);
 
 				// Building FSearchIndex
 				PreprocessSearchIndexWeights(SearchIndex, MainDatabaseSchema, Deviation);
@@ -1833,7 +2104,7 @@ void FPoseSearchDatabaseAsyncCacheTask::OnGetComplete(UE::DerivedData::FCacheGet
 				// testing PruneDuplicatePCAValues determinism
 				if (AnyTestFlags(EMotionMatchTestFlags::TestPruneDuplicatePCAValuesDeterminism))
 				{
-					const int32 NumIterations = CVarMotionMatchTestNumIterations.GetValueOnAnyThread();
+					const int32 NumIterations = GVarMotionMatchTestNumIterations;
 
 					FSearchIndex TestSearchIndexA = SearchIndex;
 					TestSearchIndexA.PruneDuplicatePCAValues(MainDatabase->PCAValuesPruningSimilarityThreshold, MainDatabase->GetNumberOfPrincipalComponents());
@@ -1901,6 +2172,8 @@ void FPoseSearchDatabaseAsyncCacheTask::OnGetComplete(UE::DerivedData::FCacheGet
 
 				// putting SearchIndex to DDC
 				TArray<uint8> RawBytes;
+				// reserving 20k as initial buffer to serialize the SearchIndex to avoid multiple reallocations
+				RawBytes.Reserve(20 * 1024);
 				FMemoryWriter Writer(RawBytes);
 				Writer << SearchIndex;
 				FSharedBuffer RawData = MakeSharedBufferFromArray(MoveTemp(RawBytes));
@@ -1925,10 +2198,9 @@ void FPoseSearchDatabaseAsyncCacheTask::OnGetComplete(UE::DerivedData::FCacheGet
 #if ENABLE_ANIM_DEBUG
 							if (AnyTestFlags(EMotionMatchTestFlags::ValidateDDC))
 							{
-								TArray<FCacheGetRequest> CacheRequests;
 								const FCacheKey CacheKey{ Bucket, DerivedDataKey };
-								CacheRequests.Add({ { Database->GetPathName() }, CacheKey, ECachePolicy::Default });
-								GetCache().Get(CacheRequests, Owner, [this, MainDatabaseSchema, MainDatabaseName](FCacheGetResponse&& Response)
+								const FCacheGetRequest CacheRequest = { { Database->GetPathName() }, CacheKey, ECachePolicy::Default };
+								GetCache().Get(MakeArrayView(&CacheRequest, 1), Owner, [this, MainDatabaseSchema, MainDatabaseName](FCacheGetResponse&& Response)
 									{
 										const FCacheKey& FullIndexKey = Response.Record.GetKey();
 										check(FullIndexKey.Hash == DerivedDataKey);
@@ -1964,12 +2236,18 @@ void FPoseSearchDatabaseAsyncCacheTask::AddReferencedObjects(FReferenceCollector
 	const EState State = GetState();
 	if (State != EState::Ended && State != EState::Failed)
 	{
-		// keeping around the assets for starting or in progress tasks
-		Collector.AddReferencedObject(Database);
+		if (Database.IsValid())
+		{
+			// keeping around the assets for starting or in progress tasks
+			Collector.AddReferencedObject(Database);
+		}
 
 		for (TWeakObjectPtr<const UObject>& Dependency : DatabaseDependencies)
 		{
-			Collector.AddReferencedObject(Dependency);
+			if (Dependency.IsValid())
+			{
+				Collector.AddReferencedObject(Dependency);
+			}
 		}
 	}
 }
@@ -2050,11 +2328,12 @@ void FAsyncPoseSearchDatabasesManagement::SynchronizeDatabases()
 		const TDatabasesToSynchronize DatabasesToSynchronizeCopy = DatabasesToSynchronize;
 		DatabasesToSynchronize.Reset();
 
+		TArray<UAnimSequenceBase*, TInlineAllocator<256>> SequencesBase;
 		for (const TDatabasesToSynchronizePair& Pair : DatabasesToSynchronizeCopy)
 		{
 			if (Pair.Key.IsValid())
 			{
-				TArray<UAnimSequenceBase*> SequencesBase;
+				SequencesBase.Reset();
 				for (const TWeakObjectPtr<UAnimSequenceBase>& SequenceBase : Pair.Value)
 				{
 					if (SequenceBase.IsValid())
@@ -2115,6 +2394,8 @@ void FAsyncPoseSearchDatabasesManagement::PostModified(UObject* Object)
 	CollectDatabasesToSynchronize(Object);
 
 	SynchronizeDatabases();
+
+	SynchronizeDatabaseChooser(Object);
 
 	ClearPreCancelled();
 }
@@ -2191,7 +2472,7 @@ void FAsyncPoseSearchDatabasesManagement::Tick(float DeltaTime)
 	const bool bTestAssetSamplerDeterminismFromPreviousExecution = AnyTestFlags(EMotionMatchTestFlags::TestAssetSamplerDeterminismFromPreviousExecution);
 	if (bTestAssetSamplerDeterminism || bTestAssetSamplerDeterminismFromPreviousExecution)
 	{
-		const int32 NumIterations = CVarMotionMatchTestNumIterations.GetValueOnAnyThread();
+		const int32 NumIterations = GVarMotionMatchTestNumIterations;
 
 		struct FTestSample
 		{
@@ -2199,8 +2480,10 @@ void FAsyncPoseSearchDatabasesManagement::Tick(float DeltaTime)
 			const UPoseSearchDatabase* Database = nullptr;
 			int32 AnimationAssetIndex = INDEX_NONE;
 			const UAnimationAsset* AnimationAsset = nullptr;
+			FTransform RootTransformOrigin = FTransform::Identity;
+			FVector BlendParameters = FVector::ZeroVector;
 			int32 SampleIndex = INDEX_NONE;
-			float SampleTime = 0.f;
+			float SampleNormalizedTime = 0.f;
 
 			TAlignedArray<uint8> SerializedData;
 
@@ -2211,6 +2494,7 @@ void FAsyncPoseSearchDatabasesManagement::Tick(float DeltaTime)
 		};
 
 		TArray<FTestSample> TestSamples;
+		TestSamples.Reserve(256);
 		for (const TUniquePtr<FPoseSearchDatabaseAsyncCacheTask>& TaskPtr : Tasks)
 		{
 			if (const UPoseSearchDatabase* Database = TaskPtr->GetDatabase())
@@ -2218,35 +2502,42 @@ void FAsyncPoseSearchDatabasesManagement::Tick(float DeltaTime)
 				if (Database->Schema)
 				{
 					TMap<FRole, FBoneContainer> RoledBoneContainers;
-					Database->Schema->InitBoneContainersFromRoledSkeleton(RoledBoneContainers);
+					InitRoledBoneContainers(RoledBoneContainers, Database, Database->Schema);
 
 					for (int32 AnimationAssetIndex = 0; AnimationAssetIndex < Database->GetNumAnimationAssets(); ++AnimationAssetIndex)
 					{
 						if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAsset = Database->GetDatabaseAnimationAsset<FPoseSearchDatabaseAnimationAssetBase>(AnimationAssetIndex))
 						{
-							for (int32 RoleIndex = 0; RoleIndex < DatabaseAsset->GetNumRoles(); ++RoleIndex)
+							if (DatabaseAsset->IsEnabled())
 							{
-								const FRole Role = DatabaseAsset->GetRole(RoleIndex);
-								if (const UAnimationAsset* AnimationAsset = DatabaseAsset->GetAnimationAssetForRole(Role))
-								{
-									if (const FBoneContainer* BoneContainer = RoledBoneContainers.Find(Role))
+								DatabaseAsset->IterateOverSamplingParameter([Database, DatabaseAsset, AnimationAssetIndex, &TestSamples, &RoledBoneContainers](const FVector& BlendParameters)
 									{
-										static float SAMPLING_TIME = 1 / 30.f;
-										const float PlayLength = AnimationAsset->GetPlayLength();
-										const int32 NumSamples = FMath::FloorToInt(PlayLength / SAMPLING_TIME);
-
-										for (int32 SampleIndex = 0; SampleIndex < NumSamples; ++SampleIndex)
+										const int32 NumRoles = DatabaseAsset->GetNumRoles();
+										for (int32 RoleIndex = 0; RoleIndex < NumRoles; ++RoleIndex)
 										{
-											FTestSample& TestSample = TestSamples.AddDefaulted_GetRef();
-											TestSample.BoneContainer = *BoneContainer;
-											TestSample.Database = Database;
-											TestSample.AnimationAssetIndex = AnimationAssetIndex;
-											TestSample.AnimationAsset = AnimationAsset;
-											TestSample.SampleIndex = SampleIndex;
-											TestSample.SampleTime = SampleIndex * SAMPLING_TIME;
+											const FRole& Role = DatabaseAsset->GetRole(RoleIndex);
+											if (const FBoneContainer* BoneContainer = RoledBoneContainers.Find(Role))
+											{
+												const UAnimationAsset* AnimationAsset = DatabaseAsset->GetAnimationAssetForRole(Role);
+												const FTransform RootTransformOrigin = DatabaseAsset->GetRootTransformOriginForRole(Role);
+
+												static int32 NUM_TESTING_SAMPLES_PER_DATABASE_ASSET = 100; // make sure it's greater than 1
+
+												for (int32 SampleIndex = 0; SampleIndex < NUM_TESTING_SAMPLES_PER_DATABASE_ASSET; SampleIndex++)
+												{
+													FTestSample& TestSample = TestSamples.AddDefaulted_GetRef();
+													TestSample.BoneContainer = *BoneContainer;
+													TestSample.Database = Database;
+													TestSample.AnimationAssetIndex = AnimationAssetIndex;
+													TestSample.AnimationAsset = AnimationAsset;
+													TestSample.RootTransformOrigin = RootTransformOrigin;
+													TestSample.BlendParameters = BlendParameters;
+													TestSample.SampleIndex = SampleIndex;
+													TestSample.SampleNormalizedTime = SampleIndex / (NUM_TESTING_SAMPLES_PER_DATABASE_ASSET - 1);
+												}
+											}
 										}
-									}
-								}
+									});
 							}
 						}
 					}
@@ -2260,11 +2551,12 @@ void FAsyncPoseSearchDatabasesManagement::Tick(float DeltaTime)
 
 				FTestSample& TestSample = TestSamples[TestSampleIndex];
 				const FAnimationAssetSampler AssetSampler(TestSample.AnimationAsset);
+				const float SampleTime = AssetSampler.GetPlayLength() * TestSample.SampleNormalizedTime;
 
 				FCompactPose Pose;
 				Pose.SetBoneContainer(&TestSample.BoneContainer);
-				AssetSampler.ExtractPose(TestSample.SampleTime, Pose);
-				const FTransform RootTransform = AssetSampler.ExtractRootTransform(TestSample.SampleTime);
+				AssetSampler.ExtractPose(SampleTime, Pose);
+				const FTransform RootTransform = AssetSampler.ExtractRootTransform(SampleTime);
 
 				const TConstArrayView<FTransform> Bones = Pose.GetBones();
 
@@ -2274,8 +2566,8 @@ void FAsyncPoseSearchDatabasesManagement::Tick(float DeltaTime)
 					{
 						FCompactPose TestPose;
 						TestPose.SetBoneContainer(&TestSample.BoneContainer);
-						AssetSampler.ExtractPose(TestSample.SampleTime, TestPose);
-						const FTransform TestRootTransform = AssetSampler.ExtractRootTransform(TestSample.SampleTime);
+						AssetSampler.ExtractPose(SampleTime, TestPose);
+						const FTransform TestRootTransform = AssetSampler.ExtractRootTransform(SampleTime);
 
 						if (FMemory::Memcmp(&RootTransform, &TestRootTransform, sizeof(FTransform)) != 0)
 						{
@@ -2396,7 +2688,7 @@ void FAsyncPoseSearchDatabasesManagement::Tick(float DeltaTime)
 
 #endif // ENABLE_ANIM_DEBUG
 	
-	const bool bReindexCancelledDatabases = CVarMotionMatchReindexCancelledDatabases.GetValueOnAnyThread();
+	const bool bReindexCancelledDatabases = GVarMotionMatchReindexCancelledDatabases;
 
 	// iterating backwards because of the possible RemoveAtSwap 
 	for (int32 TaskIndex = Tasks.Num() - 1; TaskIndex >= 0; --TaskIndex)
@@ -2426,7 +2718,7 @@ void FAsyncPoseSearchDatabasesManagement::Tick(float DeltaTime)
 #if ENABLE_ANIM_DEBUG
 	if (AnyTestFlags(EMotionMatchTestFlags::TestDDCKeyDeterminism))
 	{
-		const int32 NumIterations = CVarMotionMatchTestNumIterations.GetValueOnAnyThread();
+		const int32 NumIterations = GVarMotionMatchTestNumIterations;
 		for (int32 TaskIndex = 0; TaskIndex < Tasks.Num(); ++TaskIndex)
 		{
 			if (const UPoseSearchDatabase* Database = Tasks[TaskIndex]->GetDatabase())
@@ -2480,6 +2772,12 @@ EAsyncBuildIndexResult FAsyncPoseSearchDatabasesManagement::RequestAsyncBuildInd
 	if (!IsValid(Database))
 	{
 		return EAsyncBuildIndexResult::Failed;
+	}
+
+	if (Database->GetPackage()->bIsCookedForEditor)
+	{
+		// Don't cache for cooked packages
+		return EAsyncBuildIndexResult::Success;
 	}
 
 	FScopeLock Lock(&Mutex);
@@ -2540,7 +2838,7 @@ EAsyncBuildIndexResult FAsyncPoseSearchDatabasesManagement::RequestAsyncBuildInd
 
 EAsyncBuildIndexResult FAsyncPoseSearchDatabasesManagement::RequestAsyncBuildIndex(const UPoseSearchDatabase* Database, ERequestAsyncBuildFlag Flag)
 {
-	if (CVarMotionMatchReindexAllReferencedDatabases.GetValueOnAnyThread())
+	if (GVarMotionMatchReindexAllReferencedDatabases)
 	{
 		FDatabaseSet DatabaseSet;
 		RecursivePopulateDependentDatabases(Database, DatabaseSet);

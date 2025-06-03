@@ -7,17 +7,19 @@
 #include "Engine/World.h"
 #include "GameStateComponent.generated.h"
 
+#define UE_API MODULARGAMEPLAY_API
+
 /**
  * GameStateComponent is an actor component made for AGameStateBase and receives GameState events.
  */
-UCLASS()
-class MODULARGAMEPLAY_API UGameStateComponent : public UGameFrameworkComponent
+UCLASS(MinimalAPI)
+class UGameStateComponent : public UGameFrameworkComponent
 {
 	GENERATED_BODY()
 
 public:
 	
-	UGameStateComponent(const FObjectInitializer& ObjectInitializer);
+	UE_API UGameStateComponent(const FObjectInitializer& ObjectInitializer);
 
 	/** Gets the game state that owns the component, this will always be valid during gameplay but can return null in the editor */
 	template <class T>
@@ -61,7 +63,4 @@ public:
 	virtual void HandleMatchHasEnded() {}
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "GameFramework/GameMode.h"
-#include "GameFramework/GameState.h"
-#endif
+#undef UE_API

@@ -3,6 +3,7 @@
 #include "Data/PCGIntersectionData.h"
 
 #include "PCGContext.h"
+#include "Data/PCGPointArrayData.h"
 #include "Data/PCGPointData.h"
 #include "Data/PCGSpatialData.h"
 #include "Data/PCGSpatialDataTpl.h"
@@ -42,19 +43,6 @@ void UPCGIntersectionData::Initialize(const UPCGSpatialData* InA, const UPCGSpat
 
 	CachedBounds = PCGHelpers::OverlapBounds(GetA()->GetBounds(), GetB()->GetBounds());
 	CachedStrictBounds = PCGHelpers::OverlapBounds(GetA()->GetStrictBounds(), GetB()->GetStrictBounds());
-
-	check(Metadata);
-	// Note: this should behave the same way as the ToPointData
-	if (GetA()->GetDimension() <= GetB()->GetDimension())
-	{
-		Metadata->Initialize(GetA()->Metadata);
-		Metadata->AddAttributes(GetB()->Metadata);
-	}
-	else
-	{
-		Metadata->Initialize(GetB()->Metadata);
-		Metadata->AddAttributes(GetA()->Metadata);
-	}
 }
 
 #if WITH_EDITOR
@@ -78,22 +66,15 @@ FPCGCrc UPCGIntersectionData::ComputeCrc(bool bFullDataCrc) const
 {
 	FArchiveCrc32 Ar;
 
-	if (PropagateCrcThroughBooleanData())
-	{
-		AddToCrc(Ar, bFullDataCrc);
+	AddToCrc(Ar, bFullDataCrc);
 
-		// Chain together CRCs of operands
-		check(GetA() && GetB());
-		uint32 CrcA = GetA()->GetOrComputeCrc(bFullDataCrc).GetValue();
-		uint32 CrcB = GetB()->GetOrComputeCrc(bFullDataCrc).GetValue();
-		Ar << CrcA;
-		Ar << CrcB;
-	}
-	else
-	{
-		AddUIDToCrc(Ar);
-	}
-
+	// Chain together CRCs of operands
+	check(GetA() && GetB());
+	uint32 CrcA = GetA()->GetOrComputeCrc(bFullDataCrc).GetValue();
+	uint32 CrcB = GetB()->GetOrComputeCrc(bFullDataCrc).GetValue();
+	Ar << CrcA;
+	Ar << CrcB;
+	
 	return FPCGCrc(Ar.GetCrc());
 }
 
@@ -102,9 +83,10 @@ void UPCGIntersectionData::AddToCrc(FArchiveCrc32& Ar, bool bFullDataCrc) const
 	Super::AddToCrc(Ar, bFullDataCrc);
 
 	// Implementation note: no metadata in composite data at this point.
+	// @todo_pcg: need metadata serialization now
 
-	uint32 UniqueTypeID = StaticClass()->GetDefaultObject()->GetUniqueID();
-	Ar << UniqueTypeID;
+	FString ClassName = StaticClass()->GetPathName();
+	Ar << ClassName;
 
 	uint32 DensityFunctionValue = static_cast<uint32>(DensityFunction);
 	Ar << DensityFunctionValue;
@@ -191,56 +173,78 @@ const UPCGSpatialData* UPCGIntersectionData::FindFirstConcreteShapeFromNetwork()
 
 const UPCGPointData* UPCGIntersectionData::CreatePointData(FPCGContext* Context) const
 {
-	check(GetA() && GetB());
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGIntersectionData::CreatePointData);
+	return CastChecked<UPCGPointData>(CreateBasePointData(Context, UPCGPointData::StaticClass()), ECastCheckedType::NullAllowed);
+}
+
+const UPCGPointArrayData* UPCGIntersectionData::CreatePointArrayData(FPCGContext* Context, const FBox& InBounds) const
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGIntersectionData::CreatePointArrayData);
+	return CastChecked<UPCGPointArrayData>(CreateBasePointData(Context, UPCGPointArrayData::StaticClass()), ECastCheckedType::NullAllowed);
+}
+
+UPCGBasePointData* UPCGIntersectionData::CreateBasePointData(FPCGContext* Context, TSubclassOf<UPCGBasePointData> PointDataClass) const
+{
+	const UPCGSpatialData* DataA = GetA();
+	const UPCGSpatialData* DataB = GetB();
+	check(DataA && DataB);
 	// TODO: this is a placeholder;
 	// Here we will get the point data from the lower-dimensionality data
 	// and then cull out any of the points that are outside the bounds of the other
-	if (GetA()->GetDimension() <= GetB()->GetDimension())
+	if (DataA->GetDimension() <= DataB->GetDimension())
 	{
-		return CreateAndFilterPointData(Context, GetA(), GetB());
+		return CreateAndFilterPointData(Context, DataA, DataB, PointDataClass);
 	}
 	else
 	{
-		return CreateAndFilterPointData(Context, GetB(), GetA());
+		return CreateAndFilterPointData(Context, DataB, DataA, PointDataClass);
 	}
 }
 
-UPCGPointData* UPCGIntersectionData::CreateAndFilterPointData(FPCGContext* Context, const UPCGSpatialData* X, const UPCGSpatialData* Y) const
+UPCGBasePointData* UPCGIntersectionData::CreateAndFilterPointData(FPCGContext* Context, const UPCGSpatialData* X, const UPCGSpatialData* Y, TSubclassOf<UPCGBasePointData> PointDataClass) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGIntersectionData::CreateAndFilterPointData);
 	check(X && Y);
 	check(X->GetDimension() <= Y->GetDimension());
 
-	const UPCGPointData* SourcePointData = X->ToPointData(Context, CachedBounds);
+	const UPCGBasePointData* SourcePointData = X->ToBasePointData(Context, CachedBounds);
 
 	if (!SourcePointData)
 	{
 		UE_LOG(LogPCG, Error, TEXT("Intersection unable to get source points"));
 		return nullptr;
 	}
+	
+	const UPCGMetadata* SourceMetadata = SourcePointData->ConstMetadata();
+	const UPCGMetadata* ThisMetadata = ConstMetadata();
 
-	const TArray<FPCGPoint>& SourcePoints = SourcePointData->GetPoints();
-	const UPCGMetadata* SourceMetadata = SourcePointData->Metadata;
+	UPCGBasePointData* OutputData = FPCGContext::NewObject_AnyThread<UPCGBasePointData>(Context, GetTransientPackage(), PointDataClass);
+	UPCGMetadata* OutputMetadata = OutputData->MutableMetadata();
 
-	UPCGPointData* Data = FPCGContext::NewObject_AnyThread<UPCGPointData>(Context);
-	Data->InitializeFromData(this, SourceMetadata);
-	Data->Metadata->AddAttributes(Y->Metadata);
+	FPCGInitializeFromDataParams InitializeFromDataParams(this);
+	InitializeFromDataParams.bInheritSpatialData = false;
+	// Since we have collapsed the source data, we need to inherit from this one.
+	InitializeFromDataParams.SourceOverride = SourcePointData;
+	OutputData->InitializeFromDataWithParams(InitializeFromDataParams);
 
 	UPCGMetadata* TempYMetadata = nullptr;
-	if (Y->Metadata)
+	if (Y && Y->ConstMetadata())
 	{
-		TempYMetadata = Y->Metadata ? FPCGContext::NewObject_AnyThread<UPCGMetadata>(Context) : nullptr;
-		TempYMetadata->Initialize(Y->Metadata);
+		TempYMetadata = FPCGContext::NewObject_AnyThread<UPCGMetadata>(Context);
+		Y->InitializeTargetMetadata(FPCGInitializeFromDataParams{Y}, TempYMetadata);
 	}
 
-	const bool bPointDataHasCommonAttributes = (SourceMetadata && Y->Metadata && SourceMetadata->HasCommonAttributes(Y->Metadata));
-
-	TArray<FPCGPoint>& TargetPoints = Data->GetMutablePoints();
+	const bool bPointDataHasCommonAttributes = (SourceMetadata && TempYMetadata && SourceMetadata->HasCommonAttributes(TempYMetadata));
 
 	constexpr int ChunkSize = FPCGSpatialDataProcessing::DefaultSamplePointsChunkSize;
 
-	auto ChunkSamplePoints = [this, Data, SourceMetadata, Y, TempYMetadata, bPointDataHasCommonAttributes](const TArrayView<TPair<FTransform, FBox>>& Samples, const TArrayView<const FPCGPoint>& SourcePoints, TArray<FPCGPoint, TInlineAllocator<ChunkSize>>& OutPoints)
+	auto ChunkSamplePoints = [this, SourceMetadata, Y, TempYMetadata, bPointDataHasCommonAttributes](const TArrayView<TPair<FTransform, FBox>>& Samples, const UPCGBasePointData* SourcePointData, int32 SourceReadIndex, UPCGBasePointData* TargetPointData, int32 TargetWriteIndex)
 	{
+		int32 NumWritten = 0;
+
+		const FConstPCGPointValueRanges SourceRanges(SourcePointData);
+		FPCGPointValueRanges TargetRanges(TargetPointData, /*bAllocate=*/false);
+				
 		const int NumPoints = Samples.Num();
 
 		TArray<FPCGPoint, TInlineAllocator<ChunkSize>> PointsFromY;
@@ -248,44 +252,77 @@ UPCGPointData* UPCGIntersectionData::CreateAndFilterPointData(FPCGContext* Conte
 
 		Y->SamplePoints(Samples, PointsFromY, TempYMetadata);
 
-		TArray<FPCGPoint, TInlineAllocator<ChunkSize>> KeptPoints;
-		TArray<FPCGPoint, TInlineAllocator<ChunkSize>> RejectedPoints;
+		TArray<int32, TInlineAllocator<ChunkSize>> KeptPoints;
+		TArray<int32, TInlineAllocator<ChunkSize>> RejectedPoints;
 
 		// Filter points based on output density
 		for (int PointIndex = 0; PointIndex < NumPoints; ++PointIndex)
 		{
-			const FPCGPoint& Point = SourcePoints[PointIndex];
+			const int32 SourceIndex = SourceReadIndex + PointIndex;
+
 			FPCGPoint& PointFromY = PointsFromY[PointIndex];
 
 			if (PointFromY.Density > 0)
 			{
-				FPCGPoint& KeptPoint = KeptPoints.Add_GetRef(Point); // note: not the sampled point
-				KeptPoint.Density = PCGIntersectionDataMaths::ComputeDensity(Point.Density, PointFromY.Density, DensityFunction);
-				KeptPoint.Color = Point.Color * PointFromY.Color;
-
-				// TODO: create an array-based MergePointsAttributeSubset..
-				// If either the point from Y has metadata or the merge would be a non-trivial value, then perform the full merge
-				if (Data->Metadata && (bPointDataHasCommonAttributes || PointFromY.MetadataEntry != PCGInvalidEntryKey))
-				{
-					Data->Metadata->MergePointAttributesSubset(Point, SourceMetadata, SourceMetadata, PointFromY, TempYMetadata, TempYMetadata, KeptPoint, EPCGMetadataOp::Min);
-				}
+				KeptPoints.Add(PointIndex); // note: not the sampled point
 			}
 			else if (bKeepZeroDensityPoints)
 			{
-				FPCGPoint& RejectedPoint = RejectedPoints.Add_GetRef(Point); // note: not the sampled point
-				RejectedPoint.Density = 0;
+				RejectedPoints.Add(PointIndex); // note: not the sampled point
 			}
 		}
 
-		OutPoints.Append(KeptPoints);
-		OutPoints.Append(RejectedPoints);
+		if (KeptPoints.Num() > 0)
+		{
+			for (int32 KeptIndex : KeptPoints)
+			{
+				const int32 WriteIndex = TargetWriteIndex + NumWritten;
+				const int32 ReadIndex = SourceReadIndex + KeptIndex;
+
+				FPCGPoint& PointFromY = PointsFromY[KeptIndex];
+
+				TargetRanges.SetFromValueRanges(WriteIndex, SourceRanges, ReadIndex);
+
+				TargetRanges.DensityRange[WriteIndex] = PCGIntersectionDataMaths::ComputeDensity(SourceRanges.DensityRange[ReadIndex], PointFromY.Density, DensityFunction);
+				TargetRanges.ColorRange[WriteIndex] = SourceRanges.ColorRange[ReadIndex] * PointFromY.Color;
+				
+				// TODO: create an array-based MergePointsAttributeSubset..
+				// If either the point from Y has metadata or the merge would be a non-trivial value, then perform the full merge
+				UPCGMetadata* TargetMetadata = TargetPointData->MutableMetadata();
+				if (TargetMetadata && (bPointDataHasCommonAttributes || PointFromY.MetadataEntry != PCGInvalidEntryKey))
+				{
+					TargetMetadata->MergeAttributesSubset(SourceRanges.MetadataEntryRange[ReadIndex], SourceMetadata, SourceMetadata, PointFromY.MetadataEntry, TempYMetadata, TempYMetadata, TargetRanges.MetadataEntryRange[WriteIndex], EPCGMetadataOp::Min);
+				}
+
+				++NumWritten;
+			}
+		}
+
+		if (RejectedPoints.Num() > 0)
+		{
+			for (int32 RejectedIndex : RejectedPoints)
+			{
+				const int32 WriteIndex = TargetWriteIndex + NumWritten;
+				const int32 ReadIndex = SourceReadIndex + RejectedIndex;
+
+				TargetRanges.SetFromValueRanges(WriteIndex, SourceRanges, ReadIndex);
+				
+				TargetRanges.DensityRange[WriteIndex] = 0.f;
+				
+				++NumWritten;
+			}
+		}
+
+		return NumWritten;
 	};
 
-	FPCGSpatialDataProcessing::SampleBasedRangeProcessing<ChunkSize>(Context ? &Context->AsyncState : nullptr, ChunkSamplePoints, SourcePoints, TargetPoints);
+	const EPCGPointNativeProperties PropertiesToAllocate = SourcePointData->GetAllocatedProperties() | EPCGPointNativeProperties::Density | EPCGPointNativeProperties::Color | EPCGPointNativeProperties::MetadataEntry;
 
-	UE_LOG(LogPCG, Verbose, TEXT("Intersection generated %d points from %d source points"), TargetPoints.Num(), SourcePoints.Num());
+	FPCGSpatialDataProcessing::SampleBasedRangeProcessing<ChunkSize>(Context ? &Context->AsyncState : nullptr, ChunkSamplePoints, SourcePointData, OutputData, PropertiesToAllocate);
 
-	return Data;
+	UE_LOG(LogPCG, Verbose, TEXT("Intersection generated %d points from %d source points"), OutputData->GetNumPoints(), SourcePointData->GetNumPoints());
+
+	return OutputData;
 }
 
 UPCGSpatialData* UPCGIntersectionData::CopyInternal(FPCGContext* Context) const
@@ -304,4 +341,36 @@ UPCGSpatialData* UPCGIntersectionData::CopyInternal(FPCGContext* Context) const
 #endif
 
 	return NewIntersectionData;
+}
+
+void UPCGIntersectionData::InitializeTargetMetadata(const FPCGInitializeFromDataParams& InParams, UPCGMetadata* MetadataToInitialize) const
+{
+	check(InParams.bInheritMetadata);
+	check(MetadataToInitialize);
+
+	// Duplicate data case, call the spatial base method
+	if (InParams.bIsDuplicatingData)
+	{
+		UPCGSpatialData::InitializeTargetMetadata(InParams, MetadataToInitialize);
+		return;
+	}
+
+	check(GetA());
+	check(GetB());
+
+	// In the case of the intersection, we initialize the data from either A or B, depending on the dimension, not the intersection itself. The intersection will add its own
+	// attributes afterward.
+	FPCGInitializeFromDataParams ParamsCopy = InParams;
+	ParamsCopy.SourceOverride = nullptr;
+
+	const UPCGSpatialData* SourceData = (GetA()->GetDimension() <= GetB()->GetDimension()) ? GetA() : GetB();
+	const UPCGSpatialData* OtherData = SourceData == GetA() ? GetB() : GetA();
+
+	ParamsCopy.Source = InParams.SourceOverride ? InParams.SourceOverride.Get() : SourceData;
+	ParamsCopy.Source->InitializeTargetMetadata(ParamsCopy, MetadataToInitialize);
+
+	ParamsCopy.Source = OtherData;
+	ParamsCopy.Source->InitializeTargetMetadata(ParamsCopy, MetadataToInitialize);
+
+	MetadataToInitialize->AddAttributes(Metadata);
 }

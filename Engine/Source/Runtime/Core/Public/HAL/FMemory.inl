@@ -5,11 +5,11 @@
 #endif
 
 #if !defined(FMEMORY_INLINE_GMalloc)
-	#define FMEMORY_INLINE_GMalloc GMalloc
+	#define FMEMORY_INLINE_GMalloc UE::Private::GMalloc
 #endif
 
 #include "HAL/LowLevelMemTracker.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 
 struct FMemory;
 struct FScopedMallocTimer;

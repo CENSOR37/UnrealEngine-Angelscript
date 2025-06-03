@@ -30,6 +30,7 @@
 #include "PostProcess/SceneRenderTargets.h"
 #include "ShaderCompiler.h"
 #include "GBufferInfo.h"
+#include "LocalFogVolumeRendering.h"
 
 #include "BasePassRendering.inl"
 
@@ -554,15 +555,15 @@ void SetupBasePassState(FExclusiveDepthStencil::Type BasePassDepthStencilAccess,
 }
 
 template <ELightMapPolicyType Policy, EGBufferLayout GBufferLayout>
-void AddUniformBasePassPixelShader(bool bEnableSkyLight, bool bUse128bitRT, FMaterialShaderTypes& OutShaderTypes, bool bIsForOITPass = false)
+void AddUniformBasePassPixelShader(bool bEnableSkyLight, bool bUse128bitRT, bool bIsDebug, FMaterialShaderTypes& OutShaderTypes, bool bIsForOITPass = false)
 {
 	int32 PermutationId = 0;
-
-	if (bIsForOITPass)
+	if (bIsDebug || bIsForOITPass)
 	{
 		using FMyShader = TBasePassPS<TUniformLightMapPolicy<Policy>, true, GBufferLayout>;
 		typename FMyShader::FPermutationDomain PermutationVector;
-		PermutationVector.template Set<typename FMyShader::FSupportOITDim>(true);
+		PermutationVector.template Set<typename FMyShader::FVisualizeDim>(bIsDebug);
+		PermutationVector.template Set<typename FMyShader::FSupportOITDim>(bIsForOITPass);
 		PermutationId = PermutationVector.ToDimensionValueId();
 	}
 
@@ -594,6 +595,7 @@ bool GetUniformBasePassShaders(
 	ERHIFeatureLevel::Type FeatureLevel,
 	bool bEnableSkyLight,
 	bool bUse128bitRT,
+	bool bIsDebug,
 	EGBufferLayout GBufferLayout,
 	TShaderRef<TBasePassVertexShaderPolicyParamType<FUniformLightMapPolicy>>* VertexShader,
 	TShaderRef<TBasePassPixelShaderPolicyParamType<FUniformLightMapPolicy>>* PixelShader,
@@ -611,10 +613,10 @@ bool GetUniformBasePassShaders(
 		switch (GBufferLayout)
 		{
 		case GBL_Default:
-			AddUniformBasePassPixelShader<Policy, GBL_Default>(bEnableSkyLight, bUse128bitRT, ShaderTypes, bIsForOITPass);
+			AddUniformBasePassPixelShader<Policy, GBL_Default>(bEnableSkyLight, bUse128bitRT, bIsDebug, ShaderTypes, bIsForOITPass);
 			break;
 		case GBL_ForceVelocity:
-			AddUniformBasePassPixelShader<Policy, GBL_ForceVelocity>(bEnableSkyLight, bUse128bitRT, ShaderTypes, bIsForOITPass);
+			AddUniformBasePassPixelShader<Policy, GBL_ForceVelocity>(bEnableSkyLight, bUse128bitRT, bIsDebug, ShaderTypes, bIsForOITPass);
 			break;
 		default:
 			check(false);
@@ -641,6 +643,7 @@ bool GetBasePassShaders<FUniformLightMapPolicy>(
 	ERHIFeatureLevel::Type FeatureLevel,
 	bool bEnableSkyLight,
     bool bUse128bitRT,
+	bool bIsDebug,
 	EGBufferLayout GBufferLayout,
 	TShaderRef<TBasePassVertexShaderPolicyParamType<FUniformLightMapPolicy>>* VertexShader,
 	TShaderRef<TBasePassPixelShaderPolicyParamType<FUniformLightMapPolicy>>* PixelShader,
@@ -650,19 +653,19 @@ bool GetBasePassShaders<FUniformLightMapPolicy>(
 	switch (LightMapPolicy.GetIndirectPolicy())
 	{
 	case LMP_PRECOMPUTED_IRRADIANCE_VOLUME_INDIRECT_LIGHTING:
-		return GetUniformBasePassShaders<LMP_PRECOMPUTED_IRRADIANCE_VOLUME_INDIRECT_LIGHTING>(Material, VertexFactoryType, FeatureLevel, bEnableSkyLight, bUse128bitRT, GBufferLayout, VertexShader, PixelShader, bIsForOITPass);
+		return GetUniformBasePassShaders<LMP_PRECOMPUTED_IRRADIANCE_VOLUME_INDIRECT_LIGHTING>(Material, VertexFactoryType, FeatureLevel, bEnableSkyLight, bUse128bitRT, bIsDebug, GBufferLayout, VertexShader, PixelShader, bIsForOITPass);
 	case LMP_CACHED_VOLUME_INDIRECT_LIGHTING:
-		return GetUniformBasePassShaders<LMP_CACHED_VOLUME_INDIRECT_LIGHTING>(Material, VertexFactoryType, FeatureLevel, bEnableSkyLight, bUse128bitRT, GBufferLayout, VertexShader, PixelShader, bIsForOITPass);
+		return GetUniformBasePassShaders<LMP_CACHED_VOLUME_INDIRECT_LIGHTING>(Material, VertexFactoryType, FeatureLevel, bEnableSkyLight, bUse128bitRT, bIsDebug, GBufferLayout, VertexShader, PixelShader, bIsForOITPass);
 	case LMP_CACHED_POINT_INDIRECT_LIGHTING:
-		return GetUniformBasePassShaders<LMP_CACHED_POINT_INDIRECT_LIGHTING>(Material, VertexFactoryType, FeatureLevel, bEnableSkyLight, bUse128bitRT, GBufferLayout, VertexShader, PixelShader, bIsForOITPass);
+		return GetUniformBasePassShaders<LMP_CACHED_POINT_INDIRECT_LIGHTING>(Material, VertexFactoryType, FeatureLevel, bEnableSkyLight, bUse128bitRT, bIsDebug, GBufferLayout, VertexShader, PixelShader, bIsForOITPass);
 	case LMP_LQ_LIGHTMAP:
-		return GetUniformBasePassShaders<LMP_LQ_LIGHTMAP>(Material, VertexFactoryType, FeatureLevel, bEnableSkyLight, bUse128bitRT, GBufferLayout, VertexShader, PixelShader, bIsForOITPass);
+		return GetUniformBasePassShaders<LMP_LQ_LIGHTMAP>(Material, VertexFactoryType, FeatureLevel, bEnableSkyLight, bUse128bitRT, bIsDebug, GBufferLayout, VertexShader, PixelShader, bIsForOITPass);
 	case LMP_HQ_LIGHTMAP:
-		return GetUniformBasePassShaders<LMP_HQ_LIGHTMAP>(Material, VertexFactoryType, FeatureLevel, bEnableSkyLight, bUse128bitRT, GBufferLayout, VertexShader, PixelShader, bIsForOITPass);
+		return GetUniformBasePassShaders<LMP_HQ_LIGHTMAP>(Material, VertexFactoryType, FeatureLevel, bEnableSkyLight, bUse128bitRT, bIsDebug, GBufferLayout, VertexShader, PixelShader, bIsForOITPass);
 	case LMP_DISTANCE_FIELD_SHADOWS_AND_HQ_LIGHTMAP:
-		return GetUniformBasePassShaders<LMP_DISTANCE_FIELD_SHADOWS_AND_HQ_LIGHTMAP>(Material, VertexFactoryType, FeatureLevel, bEnableSkyLight, bUse128bitRT, GBufferLayout, VertexShader, PixelShader, bIsForOITPass);
+		return GetUniformBasePassShaders<LMP_DISTANCE_FIELD_SHADOWS_AND_HQ_LIGHTMAP>(Material, VertexFactoryType, FeatureLevel, bEnableSkyLight, bUse128bitRT, bIsDebug, GBufferLayout, VertexShader, PixelShader, bIsForOITPass);
 	case LMP_NO_LIGHTMAP:
-		return GetUniformBasePassShaders<LMP_NO_LIGHTMAP>(Material, VertexFactoryType, FeatureLevel, bEnableSkyLight, bUse128bitRT, GBufferLayout, VertexShader, PixelShader, bIsForOITPass);
+		return GetUniformBasePassShaders<LMP_NO_LIGHTMAP>(Material, VertexFactoryType, FeatureLevel, bEnableSkyLight, bUse128bitRT, bIsDebug, GBufferLayout, VertexShader, PixelShader, bIsForOITPass);
 	default:
 		check(false);
 		return false;
@@ -670,28 +673,37 @@ bool GetBasePassShaders<FUniformLightMapPolicy>(
 }
 
 template <ELightMapPolicyType Policy>
-void AddUniformBasePassComputeShader(bool bEnableSkyLight, EShaderFrequency ShaderFrequency, FMaterialShaderTypes& OutShaderTypes)
+void AddUniformBasePassComputeShader(bool bEnableSkyLight, bool bIsDebug, EShaderFrequency ShaderFrequency, FMaterialShaderTypes& OutShaderTypes)
 {
+	int32 PermutationId = 0;
+	if (bIsDebug)
+	{
+		using FMyShader = TBasePassCS<TUniformLightMapPolicy<Policy>, true, SF_Compute>;
+		typename FMyShader::FPermutationDomain PermutationVector;
+		PermutationVector.template Set<typename FMyShader::FVisualizeDim>(bIsDebug);
+		PermutationId = PermutationVector.ToDimensionValueId();
+	}
+
 	if (ShaderFrequency == SF_Compute)
 	{
 		if (bEnableSkyLight)
 		{
-			OutShaderTypes.AddShaderType<TBasePassCS<TUniformLightMapPolicy<Policy>, true, SF_Compute>>();
+			OutShaderTypes.AddShaderType<TBasePassCS<TUniformLightMapPolicy<Policy>, true, SF_Compute>>(PermutationId);
 		}
 		else
 		{
-			OutShaderTypes.AddShaderType<TBasePassCS<TUniformLightMapPolicy<Policy>, false, SF_Compute>>();
+			OutShaderTypes.AddShaderType<TBasePassCS<TUniformLightMapPolicy<Policy>, false, SF_Compute>>(PermutationId);
 		}
 	}
 	else if (ShaderFrequency == SF_WorkGraphComputeNode)
 	{
 		if (bEnableSkyLight)
 		{
-			OutShaderTypes.AddShaderType<TBasePassCS<TUniformLightMapPolicy<Policy>, true, SF_WorkGraphComputeNode>>();
+			OutShaderTypes.AddShaderType<TBasePassCS<TUniformLightMapPolicy<Policy>, true, SF_WorkGraphComputeNode>>(PermutationId);
 		}
 		else
 		{
-			OutShaderTypes.AddShaderType<TBasePassCS<TUniformLightMapPolicy<Policy>, false, SF_WorkGraphComputeNode>>();
+			OutShaderTypes.AddShaderType<TBasePassCS<TUniformLightMapPolicy<Policy>, false, SF_WorkGraphComputeNode>>(PermutationId);
 		}
 	}
 }
@@ -702,6 +714,7 @@ bool GetUniformBasePassShader(
 	const FVertexFactoryType* VertexFactoryType,
 	ERHIFeatureLevel::Type FeatureLevel,
 	bool bEnableSkyLight,
+	bool bIsDebug,
 	EShaderFrequency ShaderFrequency,
 	TShaderRef<TBasePassComputeShaderPolicyParamType<FUniformLightMapPolicy>>* ComputeShader
 )
@@ -710,7 +723,7 @@ bool GetUniformBasePassShader(
 
 	if (ComputeShader)
 	{
-		AddUniformBasePassComputeShader<Policy>(bEnableSkyLight, ShaderFrequency, ShaderTypes);
+		AddUniformBasePassComputeShader<Policy>(bEnableSkyLight, bIsDebug, ShaderFrequency, ShaderTypes);
 	}
 
 	FMaterialShaders Shaders;
@@ -730,6 +743,7 @@ bool GetBasePassShader<FUniformLightMapPolicy>(
 	FUniformLightMapPolicy LightMapPolicy,
 	ERHIFeatureLevel::Type FeatureLevel,
 	bool bEnableSkyLight,
+	bool bIsDebug,
 	EShaderFrequency ShaderFrequency,
 	TShaderRef<TBasePassComputeShaderPolicyParamType<FUniformLightMapPolicy>>* ComputeShader
 	)
@@ -737,65 +751,68 @@ bool GetBasePassShader<FUniformLightMapPolicy>(
 	switch (LightMapPolicy.GetIndirectPolicy())
 	{
 	case LMP_PRECOMPUTED_IRRADIANCE_VOLUME_INDIRECT_LIGHTING:
-		return GetUniformBasePassShader<LMP_PRECOMPUTED_IRRADIANCE_VOLUME_INDIRECT_LIGHTING>(Material, VertexFactoryType, FeatureLevel, bEnableSkyLight, ShaderFrequency, ComputeShader);
+		return GetUniformBasePassShader<LMP_PRECOMPUTED_IRRADIANCE_VOLUME_INDIRECT_LIGHTING>(Material, VertexFactoryType, FeatureLevel, bEnableSkyLight, bIsDebug, ShaderFrequency, ComputeShader);
 	case LMP_CACHED_VOLUME_INDIRECT_LIGHTING:
-		return GetUniformBasePassShader<LMP_CACHED_VOLUME_INDIRECT_LIGHTING>(Material, VertexFactoryType, FeatureLevel, bEnableSkyLight, ShaderFrequency, ComputeShader);
+		return GetUniformBasePassShader<LMP_CACHED_VOLUME_INDIRECT_LIGHTING>(Material, VertexFactoryType, FeatureLevel, bEnableSkyLight, bIsDebug, ShaderFrequency, ComputeShader);
 	case LMP_CACHED_POINT_INDIRECT_LIGHTING:
-		return GetUniformBasePassShader<LMP_CACHED_POINT_INDIRECT_LIGHTING>(Material, VertexFactoryType, FeatureLevel, bEnableSkyLight, ShaderFrequency, ComputeShader);
+		return GetUniformBasePassShader<LMP_CACHED_POINT_INDIRECT_LIGHTING>(Material, VertexFactoryType, FeatureLevel, bEnableSkyLight, bIsDebug, ShaderFrequency, ComputeShader);
 	case LMP_LQ_LIGHTMAP:
-		return GetUniformBasePassShader<LMP_LQ_LIGHTMAP>(Material, VertexFactoryType, FeatureLevel, bEnableSkyLight, ShaderFrequency, ComputeShader);
+		return GetUniformBasePassShader<LMP_LQ_LIGHTMAP>(Material, VertexFactoryType, FeatureLevel, bEnableSkyLight, bIsDebug, ShaderFrequency, ComputeShader);
 	case LMP_HQ_LIGHTMAP:
-		return GetUniformBasePassShader<LMP_HQ_LIGHTMAP>(Material, VertexFactoryType, FeatureLevel, bEnableSkyLight, ShaderFrequency, ComputeShader);
+		return GetUniformBasePassShader<LMP_HQ_LIGHTMAP>(Material, VertexFactoryType, FeatureLevel, bEnableSkyLight, bIsDebug, ShaderFrequency, ComputeShader);
 	case LMP_DISTANCE_FIELD_SHADOWS_AND_HQ_LIGHTMAP:
-		return GetUniformBasePassShader<LMP_DISTANCE_FIELD_SHADOWS_AND_HQ_LIGHTMAP>(Material, VertexFactoryType, FeatureLevel, bEnableSkyLight, ShaderFrequency, ComputeShader);
+		return GetUniformBasePassShader<LMP_DISTANCE_FIELD_SHADOWS_AND_HQ_LIGHTMAP>(Material, VertexFactoryType, FeatureLevel, bEnableSkyLight, bIsDebug, ShaderFrequency, ComputeShader);
 	case LMP_NO_LIGHTMAP:
-		return GetUniformBasePassShader<LMP_NO_LIGHTMAP>(Material, VertexFactoryType, FeatureLevel, bEnableSkyLight, ShaderFrequency, ComputeShader);
+		return GetUniformBasePassShader<LMP_NO_LIGHTMAP>(Material, VertexFactoryType, FeatureLevel, bEnableSkyLight, bIsDebug, ShaderFrequency, ComputeShader);
 	default:
 		check(false);
 		return false;
 	}
 }
 
-extern void SetupDummyForwardLightUniformParameters(FRDGBuilder& GraphBuilder, FForwardLightData& ForwardLightData, EShaderPlatform ShaderPlatform);
+extern void SetupDummyForwardLightUniformParameters(FRDGBuilder& GraphBuilder, FForwardLightUniformParameters& ForwardLightUniformParameters, EShaderPlatform ShaderPlatform);
 
 void SetupSharedBasePassParameters(
 	FRDGBuilder& GraphBuilder,
 	const FViewInfo& View,
 	const int32 ViewIndex,
 	bool bLumenGIEnabled,
-	FSharedBasePassUniformParameters& SharedParameters)
+	FSharedBasePassUniformParameters& SharedParameters,
+	bool bForRealtimeSkyCapture)
 {
-	if (View.ForwardLightingResources.ForwardLightData)
+	if (View.ForwardLightingResources.ForwardLightUniformParameters)
 	{
-		SharedParameters.Forward = *View.ForwardLightingResources.ForwardLightData;
+		SharedParameters.Forward = *View.ForwardLightingResources.ForwardLightUniformParameters;
 	}
 	else
 	{
 		SetupDummyForwardLightUniformParameters(GraphBuilder, SharedParameters.Forward, View.GetShaderPlatform());
 	}
 
-	SetupFogUniformParameters(GraphBuilder, View, SharedParameters.Fog);
+	SetupFogUniformParameters(GraphBuilder, View, SharedParameters.Fog, bForRealtimeSkyCapture);
 
 	if (View.IsInstancedStereoPass())
 	{
 		const FViewInfo& InstancedView = *View.GetInstancedView();
-		SharedParameters.ForwardISR = *InstancedView.ForwardLightingResources.ForwardLightData;
-		SetupFogUniformParameters(GraphBuilder, (FViewInfo&)InstancedView, SharedParameters.FogISR);
+		SetupFogUniformParameters(GraphBuilder, (FViewInfo&)InstancedView, SharedParameters.FogISR, bForRealtimeSkyCapture);
 	}
 	else
 	{
-		if (View.ForwardLightingResources.ForwardLightData)
-		{
-			SharedParameters.ForwardISR = *View.ForwardLightingResources.ForwardLightData;
-		}
-		else
-		{
-			SharedParameters.ForwardISR = SharedParameters.Forward;
-		}
 		SharedParameters.FogISR = SharedParameters.Fog;
 	}
 
-	SharedParameters.LFV = View.LocalFogVolumeViewData.UniformParametersStruct;
+	if (bForRealtimeSkyCapture)
+	{
+		// LFV are not allowed in real time capture since they are local effects.
+		// Furthermore, this avoid having the sky capture pass on async compute being dependent on LFV culling pass resources,
+		// because those resources are in the View UB so they most be ready to read.
+		// So we bind dummy parameters and resources for real time capture.
+		SetDummyLocalFogVolumeUniformParametersStruct(GraphBuilder, SharedParameters.LFV);
+	}
+	else
+	{
+		SharedParameters.LFV = View.LocalFogVolumeViewData.UniformParametersStruct;
+	}
 
 	SharedParameters.LightFunctionAtlas = *LightFunctionAtlas::GetGlobalParametersStruct(GraphBuilder, View);
 
@@ -816,10 +833,11 @@ TRDGUniformBufferRef<FOpaqueBasePassUniformParameters> CreateOpaqueBasePassUnifo
 	const int32 ViewIndex,
 	const FForwardBasePassTextures& ForwardBasePassTextures,
 	const FDBufferTextures& DBufferTextures,
-	bool bLumenGIEnabled)
+	bool bLumenGIEnabled,
+	bool bForRealtimeSkyCapture)
 {
 	FOpaqueBasePassUniformParameters& BasePassParameters = *GraphBuilder.AllocParameters<FOpaqueBasePassUniformParameters>();
-	SetupSharedBasePassParameters(GraphBuilder, View, ViewIndex, bLumenGIEnabled, BasePassParameters.Shared);
+	SetupSharedBasePassParameters(GraphBuilder, View, ViewIndex, bLumenGIEnabled, BasePassParameters.Shared, bForRealtimeSkyCapture);
 
 	const FRDGSystemTextures& SystemTextures = FRDGSystemTextures::Get(GraphBuilder);
 
@@ -947,13 +965,14 @@ bool IsGBufferLayoutSupportedForMaterial(EGBufferLayout Layout, const FMeshMater
 		return true;
 
 	case GBL_ForceVelocity:
-		// Only Nanite materials with WPO support this GBuffer layout
+		// Only Nanite materials with WPO and SingleLayerWater materials support this GBuffer layout
 		// NOTE: FMaterialShaderParameters::bHasVertexPositionOffsetConnected means that the material *could* have WPO.
 		// It's still possible for the material to disable WPO after translation.
-		return !IsUsingBasePassVelocity(Parameters.Platform) && 
+		return (!IsUsingBasePassVelocity(Parameters.Platform) && 
 			Parameters.VertexFactoryType->SupportsNaniteRendering() &&
 			Parameters.MaterialParameters.bIsUsedWithNanite &&
-			Parameters.MaterialParameters.bHasVertexPositionOffsetConnected;
+			Parameters.MaterialParameters.bHasVertexPositionOffsetConnected)
+			|| Parameters.MaterialParameters.ShadingModels.HasShadingModel(MSM_SingleLayerWater);
 
 	default:
 		checkf(false, TEXT("Unhandled GBuffer Layout!"));
@@ -1073,7 +1092,6 @@ void FDeferredShadingSceneRenderer::RenderBasePass(
 	const bool bDoParallelBasePass = bEnableParallelBasePasses && !bDebugViewMode && !bRenderLightmapDensity; // DebugView and LightmapDensity are non-parallel substitutions inside BasePass
 	const bool bNeedsBeginRender = AllowDebugViewmodes() &&
 		(ViewFamily.EngineShowFlags.RequiredTextureResolution ||
-			ViewFamily.EngineShowFlags.VirtualTexturePendingMips ||
 			ViewFamily.EngineShowFlags.MaterialTextureScaleAccuracy ||
 			ViewFamily.EngineShowFlags.MeshUVDensityAccuracy ||
 			ViewFamily.EngineShowFlags.PrimitiveDistanceAccuracy ||
@@ -1248,8 +1266,8 @@ void FDeferredShadingSceneRenderer::RenderBasePass(
 		ClearGBufferAtMaxZ(GraphBuilder, InViews, BasePassRenderTargets, SceneColorClearValue);
 	}
 
-	// The anisotropy GBuffer is used for lighting, and not needed when running a scene capture with ERendererOutput::BasePass (BaseColor or Normal output), which doesn't run lighting.
-	if (ShouldRenderAnisotropyPass(InViews) && Renderer.GetRendererOutput() == ERendererOutput::FinalSceneColor)
+	// The anisotropy GBuffer is used for lighting
+	if (ShouldRenderAnisotropyPass(InViews) && ViewFamily.EngineShowFlags.Lighting)
 	{
 		RenderAnisotropyPass(GraphBuilder, InViews, SceneTextures, ViewFamily.Scene->GetRenderScene(), bEnableParallelBasePasses);
 	}
@@ -1556,17 +1574,18 @@ void FDeferredShadingSceneRenderer::RenderBasePassInternal(
 				PassParameters->RenderTargets.ShadingRateTexture = GVRSImageManager.GetVariableRateShadingImage(GraphBuilder, View, FVariableRateShadingImageManager::EVRSPassType::BasePass);
 
 				const bool bShouldRenderView = View.ShouldRenderView();
-				if (bShouldRenderView)
+
+				if (auto* Pass = View.ParallelMeshDrawCommandPasses[EMeshPass::BasePass]; Pass && bShouldRenderView)
 				{
-					View.ParallelMeshDrawCommandPasses[EMeshPass::BasePass].BuildRenderingCommands(GraphBuilder, Scene->GPUScene, PassParameters->InstanceCullingDrawParams);
+					Pass->BuildRenderingCommands(GraphBuilder, Scene->GPUScene, PassParameters->InstanceCullingDrawParams);
 
 					GraphBuilder.AddDispatchPass(
 						RDG_EVENT_NAME("BasePassParallel"),
 						PassParameters,
 						ERDGPassFlags::Raster,
-						[&View, PassParameters](FRDGDispatchPassBuilder& DispatchPassBuilder)
+						[Pass, PassParameters](FRDGDispatchPassBuilder& DispatchPassBuilder)
 					{
-						View.ParallelMeshDrawCommandPasses[EMeshPass::BasePass].Dispatch(DispatchPassBuilder, &PassParameters->InstanceCullingDrawParams);
+						Pass->Dispatch(DispatchPassBuilder, &PassParameters->InstanceCullingDrawParams);
 					});
 				}
 
@@ -1583,7 +1602,7 @@ void FDeferredShadingSceneRenderer::RenderBasePassInternal(
 
 				RenderEditorPrimitives(GraphBuilder, PassParameters, View, DrawRenderState, InstanceCullingManager);
 
-				if (bShouldRenderView && View.Family->EngineShowFlags.Atmosphere)
+				if (auto* Pass = View.ParallelMeshDrawCommandPasses[EMeshPass::SkyPass]; Pass && bShouldRenderView && View.Family->EngineShowFlags.Atmosphere)
 				{
 					FOpaqueBasePassParameters* SkyPassPassParameters = GraphBuilder.AllocParameters<FOpaqueBasePassParameters>();
 					SkyPassPassParameters->BasePass = PassParameters->BasePass;
@@ -1597,15 +1616,15 @@ void FDeferredShadingSceneRenderer::RenderBasePassInternal(
 						SkyPassPassParameters->RenderTargets[i] = FRenderTargetBinding();
 					}
 
-					View.ParallelMeshDrawCommandPasses[EMeshPass::SkyPass].BuildRenderingCommands(GraphBuilder, Scene->GPUScene, SkyPassPassParameters->InstanceCullingDrawParams);
+					Pass->BuildRenderingCommands(GraphBuilder, Scene->GPUScene, SkyPassPassParameters->InstanceCullingDrawParams);
 
 					GraphBuilder.AddDispatchPass(
 						RDG_EVENT_NAME("SkyPassParallel"),
 						SkyPassPassParameters,
 						ERDGPassFlags::Raster,
-						[&View, SkyPassPassParameters](FRDGDispatchPassBuilder& DispatchPassBuilder)
+						[Pass, SkyPassPassParameters](FRDGDispatchPassBuilder& DispatchPassBuilder)
 					{
-						View.ParallelMeshDrawCommandPasses[EMeshPass::SkyPass].Dispatch(DispatchPassBuilder, &SkyPassPassParameters->InstanceCullingDrawParams);
+						Pass->Dispatch(DispatchPassBuilder, &SkyPassPassParameters->InstanceCullingDrawParams);
 					});
 				}
 			}
@@ -1632,20 +1651,24 @@ void FDeferredShadingSceneRenderer::RenderBasePassInternal(
 				PassParameters->RenderTargets.ShadingRateTexture = GVRSImageManager.GetVariableRateShadingImage(GraphBuilder, View, FVariableRateShadingImageManager::EVRSPassType::BasePass);
 
 				const bool bShouldRenderView = View.ShouldRenderView();
-				if (bShouldRenderView)
+
+				if (auto* Pass = View.ParallelMeshDrawCommandPasses[EMeshPass::BasePass]; Pass && bShouldRenderView)
 				{
-					View.ParallelMeshDrawCommandPasses[EMeshPass::BasePass].BuildRenderingCommands(GraphBuilder, Scene->GPUScene, PassParameters->InstanceCullingDrawParams);
+					Pass->BuildRenderingCommands(GraphBuilder, Scene->GPUScene, PassParameters->InstanceCullingDrawParams);
 
 					GraphBuilder.AddPass(
 						RDG_EVENT_NAME("BasePass"),
 						PassParameters,
 						ERDGPassFlags::Raster,
-						[&View, PassParameters](FRDGAsyncTask, FRHICommandList& RHICmdList)
-						{
-							SetStereoViewport(RHICmdList, View, 1.0f);
-							View.ParallelMeshDrawCommandPasses[EMeshPass::BasePass].Draw(RHICmdList, &PassParameters->InstanceCullingDrawParams);
-						}
-					);
+						[&View, Pass, PassParameters](FRDGAsyncTask, FRHICommandList& RHICmdList)
+					{
+						SetStereoViewport(RHICmdList, View, 1.0f);
+						Pass->Draw(RHICmdList, &PassParameters->InstanceCullingDrawParams);
+					});
+				}
+				else
+				{
+					InstanceCullingManager.SetDummyCullingParams(GraphBuilder, PassParameters->InstanceCullingDrawParams);
 				}
 
 				const bool bShouldRenderViewForNanite = bNaniteEnabled && (!bDrawSceneViewsInOneNanitePass || ViewIndex == 0); // when bDrawSceneViewsInOneNanitePass, the first view should cover all the other atlased ones
@@ -1659,7 +1682,7 @@ void FDeferredShadingSceneRenderer::RenderBasePassInternal(
 
 				RenderEditorPrimitives(GraphBuilder, PassParameters, View, DrawRenderState, InstanceCullingManager);
 
-				if (bShouldRenderView && View.Family->EngineShowFlags.Atmosphere)
+				if (auto* Pass = View.ParallelMeshDrawCommandPasses[EMeshPass::SkyPass]; Pass && bShouldRenderView && View.Family->EngineShowFlags.Atmosphere)
 				{
 					FOpaqueBasePassParameters* SkyPassParameters = GraphBuilder.AllocParameters<FOpaqueBasePassParameters>();
 					SkyPassParameters->BasePass = PassParameters->BasePass;
@@ -1673,16 +1696,16 @@ void FDeferredShadingSceneRenderer::RenderBasePassInternal(
 						SkyPassParameters->RenderTargets[i] = FRenderTargetBinding();
 					}
 
-					View.ParallelMeshDrawCommandPasses[EMeshPass::SkyPass].BuildRenderingCommands(GraphBuilder, Scene->GPUScene, SkyPassParameters->InstanceCullingDrawParams);
+					Pass->BuildRenderingCommands(GraphBuilder, Scene->GPUScene, SkyPassParameters->InstanceCullingDrawParams);
 
 					GraphBuilder.AddPass(
 						RDG_EVENT_NAME("SkyPass"),
 						SkyPassParameters,
 						ERDGPassFlags::Raster,
-						[&View, SkyPassParameters](FRDGAsyncTask, FRHICommandList& RHICmdList)
+						[&View, Pass, SkyPassParameters](FRDGAsyncTask, FRHICommandList& RHICmdList)
 						{
 							SetStereoViewport(RHICmdList, View, 1.0f);
-							View.ParallelMeshDrawCommandPasses[EMeshPass::SkyPass].Draw(RHICmdList, &SkyPassParameters->InstanceCullingDrawParams);
+							Pass->Draw(RHICmdList, &SkyPassParameters->InstanceCullingDrawParams);
 						}
 					);
 				}
@@ -1717,6 +1740,7 @@ void FBasePassMeshProcessor::CollectPSOInitializersForLMPolicy(
 		FeatureLevel,
 		bRenderSkylight,
 		Get128BitRequirement(),
+		bIsDebug,
 		GBL_Default, // Currently only Nanite supports non-default layout)
 		&BasePassShaders.VertexShader,
 		&BasePassShaders.PixelShader,
@@ -1868,6 +1892,7 @@ bool FBasePassMeshProcessor::Process(
 		FeatureLevel,
 		bRenderSkylight,
 		Get128BitRequirement(),
+		bIsDebug,
 		GBL_Default, // Currently only Nanite uses non-default layout
 		&BasePassShaders.VertexShader,
 		&BasePassShaders.PixelShader,
@@ -2531,6 +2556,7 @@ FBasePassMeshProcessor::FBasePassMeshProcessor(
 	ETranslucencyPass::Type InTranslucencyPassType)
 	: FMeshPassProcessor(InMeshPassType, Scene, InFeatureLevel, InViewIfDynamicMeshCommand, InDrawListContext)
 	, PassDrawRenderState(InDrawRenderState)
+	, bIsDebug(Scene ? Scene->RequiresDebugMaterials() : false)
 	, TranslucencyPassType(InTranslucencyPassType)
 	, bTranslucentBasePass(InTranslucencyPassType != ETranslucencyPass::TPT_MAX)
 	, bOITBasePass(InTranslucencyPassType != ETranslucencyPass::TPT_MAX && OIT::IsSortedPixelsEnabled(GetFeatureLevelShaderPlatform(InFeatureLevel)))

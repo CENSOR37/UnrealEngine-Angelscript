@@ -15,7 +15,7 @@ class UMaterialInterface;
 class FNiagaraEmitterInstance;
 class SWidget;
 
-UCLASS(editinlinenew, MinimalAPI, meta = (DisplayName = "Decal Renderer"))
+UCLASS(editinlinenew, MinimalAPI, meta = (DisplayName = "Decal Renderer", SupportsStateless))
 class UNiagaraDecalRendererProperties : public UNiagaraRendererProperties
 {
 public:
@@ -41,7 +41,6 @@ public:
 	virtual bool IsSimTargetSupported(ENiagaraSimTarget InSimTarget) const override { return InSimTarget == ENiagaraSimTarget::CPUSim; };
 #if WITH_EDITORONLY_DATA
 	virtual const TArray<FNiagaraVariable>& GetOptionalAttributes() override;
-	virtual void GetRendererWidgets(const FNiagaraEmitterInstance* InEmitter, TArray<TSharedPtr<SWidget>>& OutWidgets, TSharedPtr<FAssetThumbnailPool> InThumbnailPool) const override;
 	virtual const FSlateBrush* GetStackIcon() const override;
 	virtual void GetRendererTooltipWidgets(const FNiagaraEmitterInstance* InEmitter, TArray<TSharedPtr<SWidget>>& OutWidgets, TSharedPtr<FAssetThumbnailPool> InThumbnailPool) const override;
 	virtual void GetRendererFeedback(const FVersionedNiagaraEmitter& InEmitter, TArray<FNiagaraRendererFeedback>& OutErrors, TArray<FNiagaraRendererFeedback>& OutWarnings, TArray<FNiagaraRendererFeedback>& OutInfo) const override;
@@ -54,6 +53,9 @@ public:
 	virtual ENiagaraRendererSourceDataMode GetCurrentSourceMode() const override { return SourceMode; }
 	virtual bool PopulateRequiredBindings(FNiagaraParameterStore& InParameterStore) override;
 	virtual bool NeedsMIDsForMaterials() const override { return MaterialParameters.HasAnyBindings(); }
+#if WITH_NIAGARA_RENDERER_DEBUGDRAW
+	virtual bool SupportsDebugDraw() const { return true; }
+#endif
 	//UNiagaraRendererProperties Interface END
 
 	void UpdateMICs();
@@ -65,6 +67,11 @@ public:
 	static const float GetDefaultDecalFade() { return 1.0f; }
 	static const int32 GetDefaultDecalSortOrder() { return 0; }
 	static const FNiagaraBool GetDefaultDecalVisible() { return FNiagaraBool(true); }
+
+	static FNiagaraVariable GetDecalOrientationVariable();
+	static FNiagaraVariable GetDecalSizeVariable();
+	static FNiagaraVariable GetDecalFadeVariable();
+	static FNiagaraVariable GetDecalVisibleVariable();
 
 	/** What material to use for the decal. */
 	UPROPERTY(EditAnywhere, Category = "Decal Rendering")

@@ -29,6 +29,14 @@ namespace uba
 		template<typename CharType>
 		inline void WriteUtf8String(const CharType* str, u64 len);
 
+		void WriteLongString(const StringView& str, u32 threshold = 10000);
+
+		inline void WriteFileTime(u64 fileTime) { WriteU64(fileTime); }
+		inline void WriteFileAttributes(u32 attributes) { Write7BitEncoded(attributes); }
+		inline void WriteVolumeSerial(u32 volumeSerial) { Write7BitEncoded(volumeSerial); }
+		inline void WriteFileIndex(u64 fileIndex) { WriteU64(fileIndex); }
+		inline void WriteFileSize(u64 fileSize) { Write7BitEncoded(fileSize); }
+
 		inline u8* AllocWrite(u64 bytes);
 		inline u64 GetPosition() const { return u64(m_pos - m_begin); }
 		inline u64 GetCapacityLeft() const { return u64(m_end - m_pos); }
@@ -39,7 +47,7 @@ namespace uba
 		void Flush(bool waitOnResponse = true);
 		BinaryWriter();
 
-	private:
+	protected:
 		u8* m_begin;
 		u8* m_pos;
 		u8* m_end;
@@ -49,6 +57,7 @@ namespace uba
 	struct StackBinaryWriter : BinaryWriter
 	{
 		StackBinaryWriter() : BinaryWriter(buffer, 0, Capacity) {}
+		StackBinaryWriter& Reset() { m_pos = m_begin; m_end = buffer + Capacity; return *this; }
 		u8 buffer[Capacity];
 	};
 
@@ -69,6 +78,16 @@ namespace uba
 		inline bool ReadBool() { return ReadByte() != 0; }
 		inline u64 Read7BitEncoded();
 		template<typename CharType> inline CharType ReadUtf8Char();
+		TString ReadLongString();
+
+		inline u64 ReadFileTime() { return ReadU64(); }
+		inline u32 ReadFileAttributes() { return u32(Read7BitEncoded()); }
+		inline u32 ReadVolumeSerial() { return u32(Read7BitEncoded()); }
+		inline u64 ReadFileIndex() { return ReadU64(); }
+		inline u64 ReadFileSize() { return Read7BitEncoded(); }
+
+		inline bool TryRead7BitEncoded(u64& outValue);
+		inline bool TryReadString(StringBufferBase& out);
 		inline u32 PeekU32();
 		inline u64 PeekU64();
 		inline void Skip(u64 size) { m_pos += size; }
@@ -78,6 +97,7 @@ namespace uba
 		inline void SetSize(u64 size) { m_end = m_begin + size; }
 		inline const u8* GetPositionData() { return m_pos; }
 		inline BinaryReader(const u8* data, u64 offset = 0, u64 size = InvalidValue) { m_begin = data; m_pos = data + offset; m_end = data + size; }
+		inline BinaryReader(const Vector<u8>& data, u64 offset = 0) { m_begin = data.data(); m_pos = m_begin + offset; m_end = m_begin + data.size(); }
 
 		BinaryReader();
 
@@ -278,7 +298,7 @@ namespace uba
 		} while (value > 0);
 	}
 
-	inline u8* BinaryWriter::AllocWrite(u64 bytes)
+	u8* BinaryWriter::AllocWrite(u64 bytes)
 	{
 		UBA_ASSERT_WRITE(bytes);
 		u8* data = m_pos;
@@ -335,25 +355,26 @@ namespace uba
 	{
 		#if PLATFORM_WINDOWS
 		tchar* it = str;
+		const u8* pos = m_pos;
 		u64 left = charLen;
 		while (left--)
 		{
 			UBA_ASSERT_READ(1);
-			u8 a = *m_pos++;
+			u8 a = *pos++;
 			if (a <= 127)
 			{
 				*it++ = a;
 				continue;
 			}
 			UBA_ASSERT_READ(1);
-			u8 b = *m_pos++;
+			u8 b = *pos++;
 			if (a >= 192 && a <= 223)
 			{
 				*it++ = (a-192)*64 + (b-128);
 				continue;
 			}
 			UBA_ASSERT_READ(1);
-			u8 c = *m_pos++;
+			u8 c = *pos++;
 			if (a >= 224 && a <= 239)
 			{
 				*it++ = (a-224)*4096 + (b-128)*64 + (c-128);
@@ -369,6 +390,7 @@ namespace uba
 			*it++ = tchar(~0);
 		}
 		*it = 0;
+		m_pos = pos;
 		return u64(it - str);
 		#else
 		ReadBytes(str, charLen);
@@ -430,18 +452,92 @@ namespace uba
 
 	u64 BinaryReader::Read7BitEncoded()
 	{
+		const u8* pos = m_pos;
 		u64 result = 0;
 		u64 byteIndex = 0;
 		bool hasMoreBytes;
 		do
 		{
 			UBA_ASSERT_READ(1);
-			u8 value = *m_pos++;
+			u8 value = *pos++;
 			hasMoreBytes = value & 0x80;
 			result |= u64(value & 0x7f) << (byteIndex * 7);
 			++byteIndex;
 		} while (hasMoreBytes);
+		m_pos = pos;
 		return result;
+	}
+
+	bool BinaryReader::TryRead7BitEncoded(u64& outValue)
+	{
+		const u8* pos = m_pos;
+		u64 result = 0;
+		u64 byteIndex = 0;
+		bool hasMoreBytes;
+		do
+		{
+			if (m_pos >= m_end)
+				return false;
+			u8 value = *pos++;
+			hasMoreBytes = value & 0x80;
+			result |= u64(value & 0x7f) << (byteIndex * 7);
+			++byteIndex;
+		} while (hasMoreBytes);
+		outValue = result;
+		m_pos = pos;
+		return true;
+	}
+
+	bool BinaryReader::TryReadString(StringBufferBase& out)
+	{
+		#if PLATFORM_WINDOWS
+		u64 charLen;
+		if (!TryRead7BitEncoded(charLen))
+			return false;
+		tchar* it = out.data + out.count;
+		u64 left = charLen;
+		while (left--)
+		{
+			if (m_pos >= m_end)
+				return false;
+			u8 a = *m_pos++;
+			if (a <= 127)
+			{
+				*it++ = a;
+				continue;
+			}
+			if (m_pos >= m_end)
+				return false;
+			u8 b = *m_pos++;
+			if (a >= 192 && a <= 223)
+			{
+				*it++ = (a-192)*64 + (b-128);
+				continue;
+			}
+			if (m_pos >= m_end)
+				return false;
+			u8 c = *m_pos++;
+			if (a >= 224 && a <= 239)
+			{
+				*it++ = (a-224)*4096 + (b-128)*64 + (c-128);
+				continue;
+			}
+			return false;
+		}
+		*it = 0;
+		out.count = u32(it - out.data);
+		#else
+		u64 charLen;
+		if (!TryRead7BitEncoded(charLen))
+			return false;
+		u32 strCapacity = out.capacity - out.count;
+		if (charLen >= strCapacity)
+			return false;
+		ReadBytes(out.data + out.count, charLen);
+		out.count += charLen;
+		out.data[out.count] = 0;
+		#endif
+		return true;
 	}
 
 	template<typename CharType>

@@ -204,9 +204,6 @@ private:
 	/** The widget that controls how new gameplay tags are added to the config files */
 	TSharedPtr<class SAddNewGameplayTagWidget> AddNewTagWidget;
 
-	/** The widget that controls how new restricted gameplay tags are added to the config files */
-	TSharedPtr<class SAddNewRestrictedGameplayTagWidget> AddNewRestrictedTagWidget;
-
 	/** The widget that controls how new gameplay tag source files are added */
 	TSharedPtr<class SAddNewGameplayTagSourceWidget> AddNewTagSourceWidget;
 
@@ -354,9 +351,6 @@ private:
 	/** Helper function to determine the visibility of the Add New Tag widget */
 	EVisibility DetermineAddNewTagWidgetVisibility() const;
 
-	/** Helper function to determine the visibility of the Add New Tag widget */
-	EVisibility DetermineAddNewRestrictedTagWidgetVisibility() const;
-
 	/** Helper function to determine the visibility of the Add New Tag Source widget */
 	EVisibility DetermineAddNewSourceWidgetVisibility() const;
 
@@ -428,12 +422,3 @@ private:
 	/** Populate tag items from the gameplay tags manager. */
 	void GetFilteredGameplayRootTags(const FString& InFilterString, TArray<TSharedPtr<FGameplayTagNode>>& OutNodes) const;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "GameplayTagsManager.h"
-#include "SlateFwd.h"
-#include "Widgets/Views/STableRow.h"
-#include "Widgets/Views/STableViewBase.h"
-#include "Widgets/Views/STreeView.h"
-#endif

@@ -49,7 +49,7 @@ float ComputeFocalLengthFromFov(const FSceneView& View)
 FVector4f DiaphragmDOF::CircleDofHalfCoc(const FViewInfo& View)
 {
 	static const auto CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.DepthOfFieldQuality"));
-	bool bDepthOfField = View.Family->EngineShowFlags.DepthOfField && CVar->GetValueOnRenderThread() > 0 && View.FinalPostProcessSettings.DepthOfFieldFstop > 0 && View.FinalPostProcessSettings.DepthOfFieldFocalDistance > 0;
+	bool bDepthOfField = View.Family->EngineShowFlags.DepthOfField && CVar->GetValueOnRenderThread() > 0 && View.FinalPostProcessSettings.DepthOfFieldFocalDistance > 0;
 
 	FVector4f Ret(0, 1, 0, 0);
 
@@ -108,8 +108,18 @@ void DiaphragmDOF::FPhysicalCocModel::Compile(const FViewInfo& View)
 		FocusDistance = View.FinalPostProcessSettings.DepthOfFieldFocalDistance;
 		FStops = View.FinalPostProcessSettings.DepthOfFieldFstop;
 		Squeeze = FMath::Clamp(View.FinalPostProcessSettings.DepthOfFieldSqueezeFactor, 0.1f, 10.0f);
+		Petzval = View.FinalPostProcessSettings.DepthOfFieldPetzvalBokeh;
+		PetzvalFalloffPower = FMath::Clamp(View.FinalPostProcessSettings.DepthOfFieldPetzvalBokehFalloff, 0, 100.0);
+		PetzvalExclusionBoxExtents = View.FinalPostProcessSettings.DepthOfFieldPetzvalExclusionBoxExtents;
+		PetzvalExclusionBoxRadius = View.FinalPostProcessSettings.DepthOfFieldPetzvalExclusionBoxRadius;
+		
+		static_assert(MaxMatteBoxFlags == UE_ARRAY_COUNT(View.FinalPostProcessSettings.DepthOfFieldMatteBoxFlags));
+		for (int Index = 0; Index < MaxMatteBoxFlags; ++Index)
+		{
+			MatteBoxFlags[Index] = View.FinalPostProcessSettings.DepthOfFieldMatteBoxFlags[Index];
+		}
 
-		RenderingAspectRatio = float(View.UnscaledViewRect.Width()) / float(View.UnscaledViewRect.Height());
+		RenderingAspectRatio = float(View.UnscaledViewRect.Width()) / float(View.UnscaledViewRect.Height()) * View.FinalPostProcessSettings.DepthOfFieldAspectRatioScalar;
 		const float HorizontalHalfFOV = FMath::Atan(1.0f / View.ViewMatrices.GetProjectionMatrix().M[0][0]);
 		const float VerticalHalfFOV = FMath::Atan(1.0f / View.ViewMatrices.GetProjectionMatrix().M[1][1]);
 
@@ -118,6 +128,10 @@ void DiaphragmDOF::FPhysicalCocModel::Compile(const FViewInfo& View)
 		SensorWidth  = View.FinalPostProcessSettings.DepthOfFieldSensorWidth * MMToUU;
 		SensorHeight = SensorWidth / SensorAspectRatio;
 		VerticalFocalLength = 0.5f * SensorHeight * (1.0f / FMath::Tan(VerticalHalfFOV));
+
+		float Aperture = VerticalFocalLength / FStops;
+		BarrelRadius = FMath::Max(View.FinalPostProcessSettings.DepthOfFieldBarrelRadius, (Aperture / 2) + 0.5f);
+		BarrelLength = View.FinalPostProcessSettings.DepthOfFieldBarrelLength;
 	}
 
 	// Fetch the max bluring radius
@@ -224,7 +238,7 @@ float DiaphragmDOF::FPhysicalCocModel::GetCocOffset(float CocRadius) const
 	return DynamicOffset;
 }
 
-void DiaphragmDOF::FBokehModel::Compile(const FViewInfo& View)
+void DiaphragmDOF::FBokehModel::Compile(const FViewInfo& View, const FPhysicalCocModel& CocModel)
 {
 	{
 		DiaphragmBladeCount = FMath::Clamp(View.FinalPostProcessSettings.DepthOfFieldBladeCount, 4, 16);
@@ -237,6 +251,8 @@ void DiaphragmDOF::FBokehModel::Compile(const FViewInfo& View)
 
 	// Target a constant bokeh area to be eenergy preservative.
 	const float TargetedBokehArea = PI * (CircumscribedRadius * CircumscribedRadius);
+
+	Squeeze = CocModel.Squeeze;
 
 	// Always uses circle if max aparture is smaller or equal to aperture. 
 	if (Fstop <= MinFstop)

@@ -10,7 +10,7 @@ class UMaterialExpressionNamedRerouteDeclaration;
 UCLASS(abstract, MinimalAPI)
 class UMaterialExpressionNamedRerouteBase : public UMaterialExpressionRerouteBase
 {
-	GENERATED_UCLASS_BODY()
+	GENERATED_BODY()
 
 protected:
 	/**
@@ -75,7 +75,6 @@ public:
 	ENGINE_API virtual void SetEditableName(const FString& NewName) override;
 
 	ENGINE_API virtual void PostCopyNode(const TArray<UMaterialExpression*>& CopiedExpressions) override;
-	ENGINE_API virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
 #endif // WITH_EDITOR
 	//~ End UMaterialExpression Interface
 
@@ -96,7 +95,7 @@ private:
 UCLASS(collapsecategories, hidecategories=Object, DisplayName = "Named Reroute Usage", MinimalAPI)
 class UMaterialExpressionNamedRerouteUsage : public UMaterialExpressionNamedRerouteBase
 {
-	GENERATED_UCLASS_BODY()
+	GENERATED_BODY()
 
 public:
 	// The declaration this node is linked to
@@ -113,12 +112,11 @@ public:
 	ENGINE_API virtual int32 CompilePreview(FMaterialCompiler* Compiler, int32 OutputIndex) override;
 
 	ENGINE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-	ENGINE_API virtual uint32 GetOutputType(int32 OutputIndex) override;
+	ENGINE_API virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
 	
 	ENGINE_API virtual bool MatchesSearchQuery(const TCHAR* SearchQuery) override;
 	
 	ENGINE_API virtual void PostCopyNode(const TArray<UMaterialExpression*>& CopiedExpressions) override;
-	ENGINE_API virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
 #endif // WITH_EDITOR
 	//~ End UMaterialExpression Interface
 

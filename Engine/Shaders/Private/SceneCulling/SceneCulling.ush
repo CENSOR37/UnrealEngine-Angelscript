@@ -5,7 +5,10 @@
 #include "../Common.ush"
 
 #include "/Engine/Shared/SceneCullingDefinitions.h"
+#include "../BitPacking.ush"
 
+
+#define SCENE_CULL_EXPLICIT_BOUNDS_BITS_PER_ELEMENT (8u) // 2x3 components a K bits each
 
 /**
  * Unpacked cell data.
@@ -16,6 +19,7 @@ struct FSceneHiearchyCellData
 	float3 LocalBoundsCenter; // Bounds center is local to the cell block
 	float3 LocalBoundsExtent;
 	uint BlockId;
+	float MaxInstanceRadius;
 
 	FCellBlockData BlockData;
 };
@@ -37,6 +41,25 @@ FCellBlockData GetCellBlockData(uint BlockId)
 
 StructuredBuffer<FPackedCellHeader> InstanceHierarchyCellHeaders;
 
+FCellHeader UnpackCellHeader(FPackedCellHeader Packed)
+{
+	uint4 Bits = uint4(Packed.Packed0, Packed.Packed1, 0u, 0u);
+	FCellHeader Result;
+	uint Offset = 0u;
+	Result.NumDynamicChunks = ReadBits(Bits, Offset, INSTANCE_HIERARCHY_CELL_HEADER_COUNT_BITS); 
+	Result.NumStaticChunks  = ReadBits(Bits, Offset, INSTANCE_HIERARCHY_CELL_HEADER_COUNT_BITS);
+	Result.ItemChunksOffset = ReadBits(Bits, Offset, INSTANCE_HIERARCHY_CELL_HEADER_OFFSET_BITS);
+	
+	Result.bIsValid = Result.NumDynamicChunks != 0u;
+	if (Result.bIsValid)
+	{
+		Result.NumDynamicChunks -= 1u;
+	}	
+	Result.NumItemChunks = Result.NumDynamicChunks + Result.NumStaticChunks;
+
+	return Result;
+}
+
 FCellHeader GetCellHeader(uint CellId)
 {
 	return UnpackCellHeader(InstanceHierarchyCellHeaders[CellId]);
@@ -48,10 +71,53 @@ inline uint CellIndexToBlockId(uint CellIndex)
 	return CellIndex >> NumCellsPerBlockLog2;
 }
 
-uint bUseExplicitCellBounds;
-StructuredBuffer<float4> ExplicitCellBounds;
 
-FSceneHiearchyCellData GetSceneHiearchyCellData(uint CellId, bool bAllowExplicitBounds = true)
+StructuredBuffer<uint> UsedChunkIdMask;
+
+uint IsChunkUsed(uint ChunkId)
+{
+	return (UsedChunkIdMask[ChunkId / 32u] & (1u << (ChunkId % 32u))) != 0u;
+}
+
+uint bCullChunkViewDistance;
+StructuredBuffer<FPackedChunkAttributes> ExplicitChunkBounds;
+StructuredBuffer<uint> ExplicitChunkCellIds;
+
+struct FAabb
+{
+	float3 Min;
+	float3 Max;
+};
+
+FAabb UnpackAabb(uint2 Packed, uint BitsPerElement, float SizeScale = 1.0f)
+{
+	FAabb Aabb;
+	Aabb.Min = UnpackToFloat3(Packed.x, BitsPerElement) * SizeScale;
+	Aabb.Max = UnpackToFloat3(Packed.y, BitsPerElement) * SizeScale;
+	return Aabb;
+}
+
+#define PCAF_ANY_CAST_SHADOW	(1u << 0u)
+
+struct FInstanceChunkAttributes
+{
+	FAabb Aabb;
+	float2 InstanceDrawDistanceMinMaxSquared;
+
+	uint AnyFlags; // Flags that are true if _any_ of the instances/primitive meet the criteria
+};
+
+FInstanceChunkAttributes UnpackInstanceChunkAttributes(FPackedChunkAttributes Packed, float AabbSizeScale = 1.0f, float RadiusScale = 1.0f)
+{
+	FInstanceChunkAttributes Result;
+	Result.Aabb = UnpackAabb(Packed.Aabb, SCENE_CULL_EXPLICIT_BOUNDS_BITS_PER_ELEMENT, AabbSizeScale);	
+	Result.InstanceDrawDistanceMinMaxSquared = Packed.InstanceDrawDistanceMinMaxSquared;
+	// The top 8 bits are flags
+	Result.AnyFlags = Packed.Aabb.x >> 24u;
+	return Result;
+}
+
+FSceneHiearchyCellData GetSceneHiearchyCellData(uint CellId)
 {
 	FSceneHiearchyCellData CellData;
 	CellData.BlockId = CellIndexToBlockId(CellId);
@@ -64,18 +130,11 @@ FSceneHiearchyCellData GetSceneHiearchyCellData(uint CellId, bool bAllowExplicit
 	CellData.BlockData = GetCellBlockData(CellData.BlockId);
 	const float LevelCellSize = CellData.BlockData.LevelCellSize;
 
+	CellData.MaxInstanceRadius = LevelCellSize * 0.5f;
 	// TODO: roll half-offset into the block world position?
 	CellData.LocalBoundsCenter = float3(CellData.LocalCellCoord) * LevelCellSize + (LevelCellSize * 0.5f).xxx;
-	if (bUseExplicitCellBounds && bAllowExplicitBounds)
-	{
-		CellData.LocalBoundsCenter += ExplicitCellBounds[CellId * 2 + 0].xyz;
-		CellData.LocalBoundsExtent = ExplicitCellBounds[CellId * 2 + 1].xyz;
-	}
-	else
-	{
-		// Note: extent is _not_ half the cell size as we have loose bounds.
-		CellData.LocalBoundsExtent = LevelCellSize;
-	}
+	// Note: extent is _not_ half the cell size as we have loose bounds.
+	CellData.LocalBoundsExtent = LevelCellSize;
 	return CellData;
 }
 

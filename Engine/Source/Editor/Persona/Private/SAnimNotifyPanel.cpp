@@ -68,7 +68,7 @@ DECLARE_DELEGATE_OneParam( FOnDeleteNotify, struct FAnimNotifyEvent*)
 DECLARE_DELEGATE_RetVal_FourParams( FReply, FOnNotifyNodeDragStarted, TSharedRef<SAnimNotifyNode>, const FPointerEvent&, const FVector2D&, const bool)
 DECLARE_DELEGATE_RetVal_FiveParams(FReply, FOnNotifyNodesDragStarted, TArray<TSharedPtr<SAnimNotifyNode>>, TSharedRef<SWidget>, const FVector2D&, const FVector2D&, const bool)
 DECLARE_DELEGATE_RetVal( float, FOnGetDraggedNodePos )
-DECLARE_DELEGATE_TwoParams( FPanTrackRequest, int32, FVector2D)
+DECLARE_DELEGATE_TwoParams( FPanTrackRequest, int32, FVector2f)
 DECLARE_DELEGATE(FCopyNodes)
 DECLARE_DELEGATE_FourParams(FPasteNodes, SAnimNotifyTrack*, float, ENotifyPasteMode::Type, ENotifyPasteMultipleMode::Type)
 DECLARE_DELEGATE_RetVal_OneParam(EVisibility, FOnGetTimingNodeVisibilityForNode, TSharedPtr<SAnimNotifyNode>)
@@ -348,7 +348,14 @@ struct FSyncMarkerNodeInterface : public INodeObjectInterface
 	virtual bool IsBranchingPoint() override { return false; }
 	virtual TOptional<FLinearColor> GetEditorColor() override
 	{
-		return FLinearColor::Green;
+		// Choose a random color based on the marker name
+		// We don't use FLinearColor::MakeRandomSeededColor because it uses random RGB
+		// which makes dull colors
+		// Note: the 157 multiplier ensures similar hashes have different colors (see FLinearColor::MakeRandomColor)
+		const uint8 Saturation = 255;
+		const uint8 Luminosity = 255;
+		const uint8 Hue = (uint8)GetTypeHash(SyncMarker->MarkerName.ToString()) * 157;
+		return FLinearColor::MakeFromHSV8(Hue, Saturation, Luminosity);
 	}
 
 	virtual FText GetNodeTooltip(const UAnimSequenceBase* Sequence) override
@@ -587,7 +594,7 @@ private:
 
 	TAttribute<float>			ViewInputMin;
 	TAttribute<float>			ViewInputMax;
-	FVector2D					CachedAllotedGeometrySize;
+	FVector2f					CachedAllotedGeometrySize;
 	FVector2D					ScreenPosition;
 	float						LastSnappedTime;
 
@@ -1320,7 +1327,7 @@ public:
 
 		SelectionBeginPosition.X += SnapMovement;
 
-		CurrentDragXPosition = static_cast<float>(TrackGeom.AbsoluteToLocal(FVector2D(SelectionBeginPosition.X,0.0f)).X);
+		CurrentDragXPosition = static_cast<float>(TrackGeom.AbsoluteToLocal(FVector2f(SelectionBeginPosition.X,0.0f)).X);
 
 		CursorDecoratorWindow->MoveWindowTo(TrackGeom.LocalToAbsolute(TrackGeom.AbsoluteToLocal(SelectionBeginPosition) - SelectedNodes[0]->GetNotifyPositionOffset()));
 		NodeGroupPosition = SelectionBeginPosition;
@@ -1332,12 +1339,12 @@ public:
 		if(LocalMouseXPos < LocalViewportMin && LocalViewportMin > LocalTrackMin - 10.0f)
 		{
 			const float ScreenDelta = FMath::Max(LocalMouseXPos - LocalViewportMin, -10.0f);
-			RequestTrackPan.Execute(static_cast<int32>(ScreenDelta), FVector2D(LocalTrackWidth, 1.f));
+			RequestTrackPan.Execute(static_cast<int32>(ScreenDelta), FVector2f(LocalTrackWidth, 1.f));
 		}
 		else if(LocalMouseXPos > LocalViewportMax && LocalViewportMax < LocalTrackMax + 10.0f)
 		{
 			const float ScreenDelta =  FMath::Max(LocalMouseXPos - LocalViewportMax, 10.0f);
-			RequestTrackPan.Execute(static_cast<int32>(ScreenDelta), FVector2D(LocalTrackWidth, 1.f));
+			RequestTrackPan.Execute(static_cast<int32>(ScreenDelta), FVector2f(LocalTrackWidth, 1.f));
 		}
 
 		OnNodesBeingDragged.ExecuteIfBound(SelectedNodes, DragDropEvent, CurrentDragXPosition, TrackScaleInfo.LocalXToInput(CurrentDragXPosition));
@@ -3103,6 +3110,9 @@ UToolMenu* SAnimNotifyTrack::CreateContextMenuContent(FName BaseMenuName)
 				// allow it to delete
 				EditSection.AddMenuEntry(FAnimNotifyPanelCommands::Get().DeleteNotify);
 
+				// allow it to cut notifies
+				EditSection.AddMenuEntry(FAnimNotifyPanelCommands::Get().CutNotifies);
+				
 				if (MenuContext->NotifyEvent)
 				{
 					// For the "Replace With..." menu, make sure the current AnimNotify selection is valid for replacement
@@ -3961,6 +3971,7 @@ void FAnimNotifyPanelCommands::RegisterCommands()
 {
 	UI_COMMAND(DeleteNotify, "Delete", "Deletes the selected notifies.", EUserInterfaceActionType::Button, FInputChord(EKeys::Platform_Delete));
 	UI_COMMAND(CopyNotifies, "Copy", "Copy animation notify events.", EUserInterfaceActionType::Button, FInputChord(EModifierKey::Control, EKeys::C));
+	UI_COMMAND(CutNotifies, "Cut", "Cut animation notify events.", EUserInterfaceActionType::Button, FInputChord(EModifierKey::Control, EKeys::X));
 	UI_COMMAND(PasteNotifies, "Paste", "Paste animation notify event here.", EUserInterfaceActionType::Button, FInputChord(EModifierKey::Control, EKeys::V));
 }
 
@@ -4348,6 +4359,12 @@ float SAnimNotifyPanel::GetSequenceLength() const
 	return Sequence->GetPlayLength();
 }
 
+void SAnimNotifyPanel::CutSelectedNodesToClipboard()
+{
+	CopySelectedNodesToClipboard();
+	DeleteSelectedNodeObjects();
+}
+
 void SAnimNotifyPanel::PostUndo( bool bSuccess )
 {
 	if(Sequence != NULL)
@@ -4576,8 +4593,10 @@ void SAnimNotifyPanel::OnReplaceSelectedWithNotify(FString NewNotifyName, UClass
 	const FScopedTransaction Transaction(LOCTEXT("ReplaceAnimNotify", "Replace Anim Notify"));
 	Sequence->Modify(true);
 
-	for (INodeObjectInterface* NodeObject : SelectedNodes)
+	// Reverse through the array, replacing nodes.
+	for(int32 index=SelectedNodes.Num()-1; index>=0; index--)
 	{
+		INodeObjectInterface* NodeObject = SelectedNodes[index];
 		FAnimNotifyEvent* OldEvent = NodeObject->GetNotifyEvent();
 		if (OldEvent)
 		{
@@ -4823,6 +4842,10 @@ void SAnimNotifyPanel::BindCommands()
 		Commands.DeleteNotify,
 		FExecuteAction::CreateSP(this, &SAnimNotifyPanel::OnDeletePressed));
 
+	CommandList->MapAction(
+		Commands.CutNotifies,
+		FExecuteAction::CreateSP(this, &SAnimNotifyPanel::CutSelectedNodesToClipboard));
+	
 	CommandList->MapAction(
 		Commands.CopyNotifies,
 		FExecuteAction::CreateSP(this, &SAnimNotifyPanel::CopySelectedNodesToClipboard));

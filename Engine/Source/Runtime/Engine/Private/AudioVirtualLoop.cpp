@@ -51,12 +51,6 @@ UE_TRACE_EVENT_BEGIN(Audio, VirtualLoopVirtualize)
 	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, Name)
 UE_TRACE_EVENT_END()
 
-UE_TRACE_EVENT_BEGIN(Audio, VirtualLoopRealize)
-	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
-	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
-	UE_TRACE_EVENT_FIELD(uint32, PlayOrder)
-UE_TRACE_EVENT_END()
-
 UE_TRACE_EVENT_BEGIN(Audio, VirtualLoopUpdate)
 	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
 	UE_TRACE_EVENT_FIELD(double, Timestamp)
@@ -74,6 +68,10 @@ UE_TRACE_EVENT_BEGIN(Audio, VirtualLoopUpdate)
 UE_TRACE_EVENT_END()
 #endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
+namespace AudioVirtualLoopPrivate
+{
+	static const FLazyName VolumeModulationParameterName("Volume");
+}
 
 FAudioVirtualLoop::FAudioVirtualLoop()
 	: TimeSinceLastUpdate(0.0f)
@@ -96,7 +94,7 @@ bool FAudioVirtualLoop::Virtualize(const FActiveSound& InActiveSound, FAudioDevi
 	USoundBase* Sound = InActiveSound.GetSound();
 	check(Sound);
 
-	if (Sound->VirtualizationMode == EVirtualizationMode::Disabled)
+	if (InActiveSound.GetVirtualizationMode() == EVirtualizationMode::Disabled)
 	{
 		return false;
 	}
@@ -124,6 +122,18 @@ bool FAudioVirtualLoop::Virtualize(const FActiveSound& InActiveSound, FAudioDevi
 	FActiveSound* ActiveSound = FActiveSound::CreateVirtualCopy(InActiveSound, InAudioDevice);
 	OutVirtualLoop.ActiveSound = ActiveSound;
 	OutVirtualLoop.CalculateUpdateInterval();
+
+	// Once virtualized, Modulation stops getting updated at the Mixer Source level. Because of this, we need to grab
+	// Modulation data now so that Volume modulation can be used to determine if a sound is loud enough to realize.
+	// It's possible that the ActiveSound contains multiple WaveInstances.
+	// Because of this, we need to store one Modulation Destination for each WaveInstance.
+	TArray<TSet<TObjectPtr<USoundModulatorBase>>> ModulatorSets = ActiveSound->GetEffectiveVolumeModulators();
+	for (int32 DestinationIndex = 0; DestinationIndex < ModulatorSets.Num(); ++DestinationIndex)
+	{
+		OutVirtualLoop.VolumeConcurrencyDestinations.Add(Audio::FModulationDestination());
+		OutVirtualLoop.VolumeConcurrencyDestinations[DestinationIndex].Init(InAudioDevice.DeviceID, AudioVirtualLoopPrivate::VolumeModulationParameterName, false /* bInIsBuffered */, true /* bInValueNormalized */);
+		OutVirtualLoop.VolumeConcurrencyDestinations[DestinationIndex].UpdateModulators(ModulatorSets[DestinationIndex]);
+	}
 
 #if UE_AUDIO_PROFILERTRACE_ENABLED
 	const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioChannel);
@@ -267,6 +277,22 @@ bool FAudioVirtualLoop::Update(float DeltaTime, bool bForceUpdate)
 		TimeSinceLastUpdate = 0.0f;
 	}
 
+	if (!VolumeConcurrencyDestinations.IsEmpty())
+	{
+		float MaxModulationVolume = 0.0f;
+		for (Audio::FModulationDestination& Destination : VolumeConcurrencyDestinations)
+		{
+			// ProcessControl() only takes values in unit space (dB)
+			Destination.ProcessControl(0.0f);
+			const float DestVolume = Destination.GetValue();
+			if (DestVolume > MaxModulationVolume)
+			{
+				MaxModulationVolume = DestVolume;
+			}
+		}
+		ActiveSound->MaxSourceModulationValue = MaxModulationVolume;
+	}
+
 #if ENABLE_AUDIO_DEBUG
 	Audio::FAudioDebugger::DrawDebugInfo(*this);
 #endif // ENABLE_AUDIO_DEBUG
@@ -308,22 +334,32 @@ bool FAudioVirtualLoop::Update(float DeltaTime, bool bForceUpdate)
 		return false;
 	}
 
-
-
-#if UE_AUDIO_PROFILERTRACE_ENABLED
-	if (bChannelEnabled)
-	{
-		if (const FAudioDevice* AudioDevice = ActiveSound->AudioDevice)
-		{
-			UE_TRACE_LOG(Audio, VirtualLoopRealize, AudioChannel)
-				<< VirtualLoopRealize.DeviceId(static_cast<uint32>(AudioDevice->DeviceID))
-				<< VirtualLoopRealize.Timestamp(FPlatformTime::Cycles64())
-				<< VirtualLoopRealize.PlayOrder(ActiveSound->GetPlayOrder());
-		}
-	}
-#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 	return true;
 }
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+void FAudioVirtualLoop::OnTraceStarted()
+{
+	// Make sure we send virtual loop data to Audio Insights if it's opened in the middle of a PIE session
+	const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioChannel);
+	if (bChannelEnabled && ActiveSound)
+	{
+		check(ActiveSound);
+		const USoundBase* Sound = ActiveSound->GetSound();
+		check(Sound);
+
+		if (const FAudioDevice* AudioDevice = ActiveSound->AudioDevice)
+		{
+			UE_TRACE_LOG(Audio, VirtualLoopVirtualize, AudioChannel)
+				<< VirtualLoopVirtualize.DeviceId(static_cast<uint32>(AudioDevice->DeviceID))
+				<< VirtualLoopVirtualize.Timestamp(FPlatformTime::Cycles64())
+				<< VirtualLoopVirtualize.PlayOrder(ActiveSound->GetPlayOrder())
+				<< VirtualLoopVirtualize.ComponentId(ActiveSound->GetAudioComponentID())
+				<< VirtualLoopVirtualize.Name(Sound ? *Sound->GetPathName() : TEXT("N/A"));
+		}
+	}
+}
+#endif
 
 bool FAudioVirtualLoop::ShouldListenerMoveForceUpdate(const FTransform& LastTransform, const FTransform& CurrentTransform)
 {

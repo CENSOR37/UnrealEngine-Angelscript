@@ -74,6 +74,7 @@ UVolumeTexture* UVolumeTexture::CreateTransient(int32 InSizeX, int32 InSizeY, in
 		NewTexture->GetPlatformData()->SizeY = InSizeY;
 		NewTexture->GetPlatformData()->SetNumSlices(InSizeZ);
 		NewTexture->GetPlatformData()->PixelFormat = InFormat;
+		NewTexture->bNotOfflineProcessed = true;
 
 		// Allocate first mipmap.
 		int32 NumBlocksX = InSizeX / GPixelFormats[InFormat].BlockSizeX;
@@ -360,22 +361,22 @@ void UVolumeTexture::GetAssetRegistryTags(FAssetRegistryTagsContext Context) con
 	Super::GetAssetRegistryTags(Context);
 }
 
-void UVolumeTexture::UpdateResource()
+void UVolumeTexture::UpdateResourceWithParams(EUpdateResourceFlags InFlags)
 {
 #if WITH_EDITOR
+	bool bAsyncFlags = false;
 	// Recache platform data if the source has changed.
-	if (FTextureCompilingManager::Get().IsAsyncCompilationAllowed(this))
+	if (!EnumHasAnyFlags(InFlags, EUpdateResourceFlags::Synchronous) &&
+		FTextureCompilingManager::Get().IsAsyncCompilationAllowed(this))
 	{
-		BeginCachePlatformData();
+		bAsyncFlags = true;
 	}
-	else
-	{
-		CachePlatformData();
-	}
+
+	CachePlatformData(bAsyncFlags, bAsyncFlags, bAsyncFlags, nullptr, EnumHasAnyFlags(InFlags, EUpdateResourceFlags::ForceRebuild));
 #endif // #if WITH_EDITOR
 
 	// Route to super.
-	Super::UpdateResource();
+	Super::UpdateResourceWithParams(InFlags);
 }
 
 FString UVolumeTexture::GetDesc()
@@ -583,8 +584,8 @@ void UVolumeTexture::SetDefaultSource2DTileSize()
 		if (SourceSizeX > 0 && SourceSizeY > 0)
 		{
 			const int32 NumPixels = SourceSizeX * SourceSizeY;
-			const int32 TileSize = FMath::RoundToInt(FMath::Pow((float)NumPixels, 1.f / 3.f));
-			const int32 NumTilesBySide = FMath::RoundToInt(FMath::Sqrt((float)(SourceSizeX / TileSize) * (SourceSizeY / TileSize)));
+			const int32 TileSize = FMath::Max(1, FMath::RoundToInt(FMath::Pow((float)NumPixels, 1.f / 3.f)));
+			const int32 NumTilesBySide = FMath::Max(1, FMath::RoundToInt(FMath::Sqrt((float)(SourceSizeX / TileSize) * (SourceSizeY / TileSize))));
 			Source2DTileSizeX = SourceSizeX / NumTilesBySide;
 			Source2DTileSizeY = SourceSizeY / NumTilesBySide;
 		}

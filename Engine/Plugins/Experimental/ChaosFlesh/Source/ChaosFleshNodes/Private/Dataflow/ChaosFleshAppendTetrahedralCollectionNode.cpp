@@ -67,3 +67,29 @@ void FAppendTetrahedralCollectionDataflowNode::Evaluate(UE::Dataflow::FContext& 
 		SetValue(Context, MoveTemp(GeometryGroupGuidsLocal2), &GeometryGroupGuidsOut2);
 	}
 }
+
+void FDeleteFleshVerticesDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
+{
+	if (Out->IsA<FManagedArrayCollection>(&Collection))
+	{
+		TUniquePtr<FFleshCollection> InCollection(GetValue<FManagedArrayCollection>(Context, &Collection).NewCopy<FFleshCollection>());
+		if (IsConnected(&Collection) && IsConnected(&VertexSelection))
+		{
+			const FDataflowVertexSelection& InDataflowVertexSelection = GetValue<FDataflowVertexSelection>(Context, &VertexSelection);
+			if (InDataflowVertexSelection.Num() == InCollection->NumElements(FGeometryCollection::VerticesGroup))
+			{
+				TArray<int32> VertexSelected = InDataflowVertexSelection.AsArray();
+				InCollection->RemoveVertices(VertexSelected);
+			}
+			else
+			{
+				Context.Warning(FString::Printf(
+					TEXT("DeleteFleshVertices Node: VertexSelection has different size (%d) than the number of vertices (%d) in the Collection."),
+					InDataflowVertexSelection.Num(),
+					InCollection->NumElements(FGeometryCollection::VerticesGroup)),
+					this, Out);
+			}
+		}
+		SetValue<const FManagedArrayCollection&>(Context, MoveTemp(*InCollection), &Collection);
+	}
+}

@@ -7,7 +7,6 @@
 
 #include "RowReferenceWidget.generated.h"
 
-class IEditorDataStorageProvider;
 class SWidget;
 
 /*
@@ -21,10 +20,8 @@ class URowReferenceWidgetFactory : public UEditorDataStorageFactory
 public:
 	~URowReferenceWidgetFactory() override;
 
-	void RegisterWidgetConstructors(IEditorDataStorageProvider& DataStorage,
-		IEditorDataStorageUiProvider& DataStorageUi) const override;
-	
-	void RegisterQueries(IEditorDataStorageProvider& DataStorage) override;
+	void RegisterWidgetConstructors(UE::Editor::DataStorage::ICoreProvider& DataStorage,
+		UE::Editor::DataStorage::IUiProvider& DataStorageUi) const override;
 };
 
 USTRUCT()
@@ -36,8 +33,10 @@ public:
 	FRowReferenceWidgetConstructor();
 	~FRowReferenceWidgetConstructor() override = default;
 
-protected:
-	TSharedPtr<SWidget> CreateWidget(const UE::Editor::DataStorage::FMetaDataView& Arguments) override;
-	bool FinalizeWidget(IEditorDataStorageProvider* DataStorage, IEditorDataStorageUiProvider* DataStorageUi,
-		UE::Editor::DataStorage::RowHandle Row, const TSharedPtr<SWidget>& Widget) override;
+	virtual TSharedPtr<SWidget> CreateWidget(
+		UE::Editor::DataStorage::ICoreProvider* DataStorage,
+		UE::Editor::DataStorage::IUiProvider* DataStorageUi,
+		UE::Editor::DataStorage::RowHandle TargetRow,
+		UE::Editor::DataStorage::RowHandle WidgetRow,
+		const UE::Editor::DataStorage::FMetaDataView& Arguments) override;
 };

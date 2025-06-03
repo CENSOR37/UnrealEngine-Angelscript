@@ -2,238 +2,118 @@
 
 #include "Text3DComponent.h"
 
-#include "Algo/Count.h"
-#include "Async/Async.h"
-#include "Components/StaticMeshComponent.h"
+#include "Containers/Ticker.h"
 #include "Engine/Engine.h"
 #include "Engine/Font.h"
 #include "Engine/StaticMesh.h"
+#include "Extensions/Text3DDefaultCharacterExtension.h"
+#include "Extensions/Text3DDefaultGeometryExtension.h"
+#include "Extensions/Text3DDefaultLayoutExtension.h"
+#include "Extensions/Text3DDefaultMaterialExtension.h"
+#include "Extensions/Text3DDefaultRenderingExtension.h"
+#include "Extensions/Text3DLayoutEffectBase.h"
 #include "Fonts/CompositeFont.h"
-#include "Fonts/SlateTextShaper.h"
-#include "Framework/Text/PlainTextLayoutMarshaller.h"
-#include "Glyph.h"
 #include "Internationalization/Regex.h"
+#include "Logs/Text3DLogs.h"
 #include "Materials/Material.h"
-#include "MeshCreator.h"
+#include "Misc/EnumerateRange.h"
 #include "Misc/ScopeExit.h"
 #include "Misc/TransactionObjectEvent.h"
+#include "Renderers/Text3DRendererBase.h"
+#include "Renderers/StaticMeshes/Text3DStaticMeshesRenderer.h"
+#include "Settings/Text3DProjectSettings.h"
 #include "Styling/StyleDefaults.h"
-#include "Text3DEngineSubsystem.h"
-#include "Text3DPrivate.h"
-#include "TextShaper.h"
+#include "Subsystems/Text3DEngineSubsystem.h"
+#include "Text3DModule.h"
+#include "Text3DComponentVersion.h"
+#include "Text3DModule.h"
 #include "UObject/ConstructorHelpers.h"
+#include "UObject/UObjectGlobals.h"
+#include "Utilities/Text3DUtilities.h"
 
 #define LOCTEXT_NAMESPACE "Text3D"
 
-struct FText3DShapedText
-{
-	FText3DShapedText()
-	{
-		Reset();
-	}
+#if WITH_EDITOR
+UText3DComponent::FOnResolveFontByName UText3DComponent::OnResolveFontByNameDelegate;
+#endif
 
-	void Reset()
-	{
-		LineHeight = 0.0f;
-		FontAscender = 0.0f;
-		FontDescender = 0.0f;
-		Kerning = 0.0f;
-		WordSpacing = 0.0f;
-		bWrap = false;
-		Lines.Reset();
-	}
-
-	void CalculateWidth()
-	{
-		TArray<FShapedGlyphLine> NewLines;
-		NewLines.Reserve(Lines.Num());
-		
-		for (const FShapedGlyphLine& GlyphLine : Lines)
-		{
-			FShapedGlyphLine* CurrentLine = &NewLines.AddDefaulted_GetRef();
-			TArray<FShapedGlyphEntry> CurrentWord;
-
-			float LineWidth = 0.0f;
-			const int32 GlyphCount = GlyphLine.GlyphsToRender.Num();
-			float CurrentWordLength = 0.0f;
-			
-			for (int32 GlyphIdx = 0; GlyphIdx < GlyphCount; ++GlyphIdx)
-			{
-				const FShapedGlyphEntry& CurrentGlyph = GlyphLine.GlyphsToRender[GlyphIdx];
-
-				// Trim for proper positioning
-				if (!CurrentGlyph.bIsVisible && GlyphIdx == 0)
-				{
-					continue;
-				}
-
-				const bool bWordBreak = !CurrentGlyph.bIsVisible || GlyphIdx == GlyphLine.GlyphsToRender.Num() - 1;
-				const float GlyphAdv = GlyphLine.GetAdvance(GlyphIdx, Kerning, WordSpacing);
-
-				// If we're at the end the line or at whitespace
-				if (bWrap                               // when we're wrapping
-					&& bWordBreak                       // and at a word break
-					&& LineWidth > MaxWidth             // and the current line is longer than the max
-					&& CurrentWordLength != LineWidth)  // and the line is not just a single word that we can't break
-				{
-					CurrentLine->Width = LineWidth - CurrentWordLength;
-					CurrentLine = &NewLines.AddDefaulted_GetRef();
-					LineWidth = CurrentWordLength;
-				}
-
-				CurrentWord.Add(CurrentGlyph);
-				LineWidth += GlyphAdv;
-				CurrentWordLength += GlyphAdv;
-
-				if (bWordBreak)
-				{
-					CurrentLine->GlyphsToRender.Append(CurrentWord);
-					CurrentWordLength = 0.0f;
-					CurrentWord.Empty();
-				}
-			}
-
-			CurrentLine->Width = LineWidth;
-		}
-		
-		for (FShapedGlyphLine& NewLine : NewLines)
-		{
-			if (NewLine.GlyphsToRender.IsEmpty())
-			{
-				continue;
-			}
-
-			const FShapedGlyphEntry& FirstGlyph = NewLine.GlyphsToRender[0];
-			if (!FirstGlyph.bIsVisible)
-			{
-				NewLine.Width -= NewLine.GetAdvance(0, Kerning, WordSpacing);
-				NewLine.GlyphsToRender.RemoveAt(0);
-			}
-
-			const int32 LastIndex = NewLine.GlyphsToRender.Num() - 1;
-			const FShapedGlyphEntry& LastGlyph = NewLine.GlyphsToRender[LastIndex];
-			if (!LastGlyph.bIsVisible)
-			{
-				NewLine.Width -= NewLine.GetAdvance(LastIndex, Kerning, WordSpacing);
-				NewLine.GlyphsToRender.RemoveAt(LastIndex);
-			}
-		}
-		
-		Lines = NewLines;
-	}
-
-	float LineHeight;
-	float FontAscender;
-	float FontDescender;
-	float Kerning;
-	float WordSpacing;
-	float MaxWidth;
-	bool bWrap;
-	TArray<struct FShapedGlyphLine> Lines;
-};
-
-using TTextMeshDynamicData = TArray<TUniquePtr<FText3DDynamicData>, TFixedAllocator<static_cast<int32>(EText3DGroupType::TypeCount)>>;
+FCustomVersionRegistration GRegisterText3DComponentVersion(FText3DComponentVersion::GUID, static_cast<int32>(FText3DComponentVersion::LatestVersion), TEXT("Text3DComponentVersion"));
 
 UText3DComponent::UText3DComponent()
-	: bIsBuilding(false)
-	, ShapedText(new FText3DShapedText())
+	: bIsUpdatingText(false)
 {
-	TextRoot = CreateDefaultSubobject<USceneComponent>(TEXT("TextRoot"));
-	TextRoot->SetupAttachment(this);
+	const UText3DProjectSettings* Settings = UText3DProjectSettings::Get();
 
-	if (!IsRunningDedicatedServer())
-	{
-		struct FConstructorStatics
-		{
-			ConstructorHelpers::FObjectFinder<UFont> Font;
-			ConstructorHelpers::FObjectFinder<UMaterial> Material;
-			FConstructorStatics()
-				: Font(TEXT("/Engine/EngineFonts/Roboto"))
-				, Material(TEXT("/Engine/BasicShapes/BasicShapeMaterial"))
-			{
-			}
-		};
-		static FConstructorStatics ConstructorStatics;
-
-		Font = ConstructorStatics.Font.Object;
-		UMaterial* DefaultMaterial = ConstructorStatics.Material.Object;
-		FrontMaterial = DefaultMaterial;
-		BevelMaterial = DefaultMaterial;
-		ExtrudeMaterial = DefaultMaterial;
-		BackMaterial = DefaultMaterial;
-	}
+	Font = Settings->GetFallbackFont();
+	RefreshTypeface();
 
 	Text = LOCTEXT("DefaultText", "Text");
-	bOutline = false;
-	OutlineExpand = 0.5f;
-	Extrude = 5.0f;
-	Bevel = 0.0f;
-	BevelType = EText3DBevelType::Convex;
-	BevelSegments = 8;
 
-	HorizontalAlignment = EText3DHorizontalTextAlignment::Left;
-	VerticalAlignment = EText3DVerticalTextAlignment::FirstLine;
-	Kerning = 0.0f;
-	LineSpacing = 0.0f;
-	WordSpacing = 0.0f;
+	// Legacy renderer
+	TextRendererClass = UText3DStaticMeshesRenderer::StaticClass();
 
-	bHasMaxWidth = false;
-	MaxWidth = 500.f;
-	bHasMaxHeight = false;
-	MaxHeight = 500.0f;
-	bScaleProportionally = true;
+	// Extensions
+	MaterialExtension = CreateDefaultSubobject<UText3DMaterialExtensionBase, UText3DDefaultMaterialExtension>(TEXT("MaterialExtension"));
+	GeometryExtension = CreateDefaultSubobject<UText3DGeometryExtensionBase, UText3DDefaultGeometryExtension>(TEXT("GeometryExtension"));
+	LayoutExtension = CreateDefaultSubobject<UText3DLayoutExtensionBase, UText3DDefaultLayoutExtension>(TEXT("LayoutExtension"));
+	RenderingExtension = CreateDefaultSubobject<UText3DRenderingExtensionBase, UText3DDefaultRenderingExtension>(TEXT("RenderingExtension"));
+	CharacterExtension = CreateDefaultSubobject<UText3DCharacterExtensionBase, UText3DDefaultCharacterExtension>(TEXT("CharacterExtension"));
+}
 
-	bFreezeBuild = false;
-	ModifyFlags = EText3DModifyFlags::All;
+void UText3DComponent::OnComponentCreated()
+{
+	Super::OnComponentCreated();
 
-	TextScale = FVector::ZeroVector;
+	OnTextRendererClassChanged();
+}
 
-	RefreshTypeface();
+void UText3DComponent::OnComponentDestroyed(bool bInDestroyingHierarchy)
+{
+	Super::OnComponentDestroyed(bInDestroyingHierarchy);
+
+	if (TextRenderer)
+	{
+		TextRenderer->Destroy();
+	}
 }
 
 void UText3DComponent::PostLoad()
 {
-	// Reset so it's rebuilt (needed if re-using the component!)
-	ModifyFlags = EText3DModifyFlags::All;
-
 	Super::PostLoad();
+
+	OnTextRendererClassChanged();
 }
 
-void UText3DComponent::BeginDestroy()
+EText3DRendererFlags UText3DComponent::GetUpdateFlags() const
 {
-	ClearTextMesh();
-
-	Super::BeginDestroy();
+	return UpdateFlags;
 }
 
-bool UText3DComponent::NeedsMeshRebuild() const
+void UText3DComponent::RequestUpdate(EText3DRendererFlags InFlags, bool bInImmediate)
 {
-	return EnumHasAnyFlags(ModifyFlags,EText3DModifyFlags::Geometry);
-}
+	EnumAddFlags(UpdateFlags, InFlags);
 
-bool UText3DComponent::NeedsLayoutUpdate() const
-{
-	return EnumHasAnyFlags(ModifyFlags, EText3DModifyFlags::Layout);
-}
-
-void UText3DComponent::MarkForGeometryUpdate()
-{
-	ModifyFlags |= EText3DModifyFlags::Geometry;
-}
-
-void UText3DComponent::MarkForLayoutUpdate()
-{
-	ModifyFlags |= EText3DModifyFlags::Layout;
+	if (UpdateFlags != EText3DRendererFlags::None)
+	{
+		if (bInImmediate)
+		{
+			RebuildInternal();
+		}
+		else
+		{
+			ScheduleTextUpdateNextTick();
+		}
+	}
 }
 
 void UText3DComponent::ClearUpdateFlags()
 {
-	ModifyFlags = EText3DModifyFlags::None;
+	UpdateFlags = EText3DRendererFlags::None;
 }
 
 uint32 UText3DComponent::GetTypeFaceIndex() const
 {
-	uint32 TypefaceIndex = 0;
+	uint32 TypefaceIndex = INDEX_NONE;
 
 	if (Font)
 	{
@@ -250,6 +130,24 @@ uint32 UText3DComponent::GetTypeFaceIndex() const
 	}
 
 	return TypefaceIndex;
+}
+
+const FTypefaceEntry* UText3DComponent::GetTypeFaceEntry() const
+{
+	if (Font)
+	{
+		TArray<FTypefaceEntry>& TypefaceEntries = Font->CompositeFont.DefaultTypeface.Fonts;
+
+		for (uint32 Index = 0; Index < static_cast<uint32>(TypefaceEntries.Num()); Index++)
+		{
+			if (Typeface == TypefaceEntries[Index].Name)
+			{
+				return &TypefaceEntries[Index];
+			}
+		}
+	}
+
+	return nullptr;
 }
 
 bool UText3DComponent::IsTypefaceAvailable(FName InTypeface) const
@@ -304,7 +202,7 @@ void UText3DComponent::UpdateStatistics()
 {
 	Statistics = FText3DStatistics();
 
-	const FString WordString = Text.ToString();
+	const FString WordString = GetFormattedText().ToString();
 
 	const FRegexPattern WordPattern(TEXT("\\S+"));
 	FRegexMatcher Matcher(WordPattern, WordString);
@@ -337,22 +235,100 @@ void UText3DComponent::OnRegister()
 {
 	Super::OnRegister();
 
-	if (!TextRoot->IsAttachedTo(this))
+	if (TextRenderer)
 	{
-		TextRoot->AttachToComponent(this, FAttachmentTransformRules::KeepRelativeTransform);
+		TextRenderer->Create();
 	}
-
-	RebuildInternal(/** AutoUpdate */true, /** CleanCache */true);
+	
+	RequestUpdate(EText3DRendererFlags::None);
 }
 
 void UText3DComponent::OnUnregister()
 {
+	Super::OnUnregister();
+
 	if (IsBeingDestroyed())
 	{
-		ClearTextMesh();
+		if (TextRenderer)
+		{
+			TextRenderer->Destroy();
+		}
 	}
+}
 
-	Super::OnUnregister();
+void UText3DComponent::Serialize(FArchive& InArchive)
+{
+	InArchive.UsingCustomVersion(FText3DComponentVersion::GUID);
+
+	Super::Serialize(InArchive);
+
+	const int32 Version = InArchive.CustomVer(FText3DComponentVersion::GUID);
+
+	if (Version < FText3DComponentVersion::LatestVersion)
+	{
+		UE_LOG(LogText3D, Log, TEXT("Text3D : Migrating from %i to %i version"), Version, FText3DComponentVersion::LatestVersion)
+
+		if (Version < FText3DComponentVersion::Extensions)
+		{
+#if WITH_EDITORONLY_DATA
+			PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
+			if (MaterialExtension)
+			{
+				MaterialExtension->SetMaterial(EText3DGroupType::Front, FrontMaterial_DEPRECATED);
+				MaterialExtension->SetMaterial(EText3DGroupType::Back, BackMaterial_DEPRECATED);
+				MaterialExtension->SetMaterial(EText3DGroupType::Extrude, ExtrudeMaterial_DEPRECATED);
+				MaterialExtension->SetMaterial(EText3DGroupType::Bevel, BevelMaterial_DEPRECATED);
+			}
+
+			if (UText3DDefaultGeometryExtension* DefaultGeometryExtension = GetCastedGeometryExtension<UText3DDefaultGeometryExtension>())
+			{
+				DefaultGeometryExtension->SetExtrude(Extrude_DEPRECATED);
+				DefaultGeometryExtension->SetBevel(Bevel_DEPRECATED);
+				DefaultGeometryExtension->SetBevelType(BevelType_DEPRECATED);
+				DefaultGeometryExtension->SetBevelSegments(BevelSegments_DEPRECATED);
+				DefaultGeometryExtension->SetUseOutline(bOutline_DEPRECATED);
+				DefaultGeometryExtension->SetOutline(OutlineExpand_DEPRECATED);
+			}
+
+			if (UText3DDefaultLayoutExtension* DefaultLayoutExtension = GetCastedLayoutExtension<UText3DDefaultLayoutExtension>())
+			{
+				DefaultLayoutExtension->SetHorizontalAlignment(HorizontalAlignment_DEPRECATED);
+				DefaultLayoutExtension->SetVerticalAlignment(VerticalAlignment_DEPRECATED);
+				DefaultLayoutExtension->SetTracking(Kerning_DEPRECATED);
+				DefaultLayoutExtension->SetLineSpacing(LineSpacing_DEPRECATED);
+				DefaultLayoutExtension->SetWordSpacing(WordSpacing_DEPRECATED);
+				DefaultLayoutExtension->SetUseMaxWidth(bHasMaxWidth_DEPRECATED);
+				DefaultLayoutExtension->SetMaxWidth(MaxWidth_DEPRECATED);
+				DefaultLayoutExtension->SetMaxWidthBehavior(MaxWidthHandling_DEPRECATED);
+				DefaultLayoutExtension->SetUseMaxHeight(bHasMaxHeight_DEPRECATED);
+				DefaultLayoutExtension->SetMaxHeight(MaxHeight_DEPRECATED);
+				DefaultLayoutExtension->SetScaleProportionally(bScaleProportionally_DEPRECATED);
+			}
+			
+			if (UText3DDefaultRenderingExtension* DefaultRenderingExtension = GetCastedRenderingExtension<UText3DDefaultRenderingExtension>())
+			{
+				DefaultRenderingExtension->SetCastShadow(bCastShadow_DEPRECATED);
+			}
+
+			PRAGMA_ENABLE_DEPRECATION_WARNINGS
+#endif
+		}
+	}
+}
+
+void UText3DComponent::PostEditImport()
+{
+	Super::PostEditImport();
+
+	RequestUpdate(EText3DRendererFlags::All);
+}
+
+void UText3DComponent::PostDuplicate(EDuplicateMode::Type InDuplicateMode)
+{
+	Super::PostDuplicate(InDuplicateMode);
+
+	RequestUpdate(EText3DRendererFlags::All);
 }
 
 #if WITH_EDITOR
@@ -360,87 +336,38 @@ void UText3DComponent::PostEditChangeProperty(FPropertyChangedEvent& PropertyCha
 {
 	Super::PostEditChangeProperty(PropertyChangedEvent);
 
-	const FName Name = PropertyChangedEvent.GetPropertyName();
+	const FName MemberPropertyName = PropertyChangedEvent.GetMemberPropertyName();
 
-	static FName BevelTypePropertyName = GET_MEMBER_NAME_CHECKED(UText3DComponent, BevelType);
-	static FName BevelSegmentsPropertyName = GET_MEMBER_NAME_CHECKED(UText3DComponent, BevelSegments);
-	if (Name == BevelTypePropertyName)
+	static const TSet<FName> FontPropertyNames
 	{
-		switch (BevelType)
-		{
-		case EText3DBevelType::Linear:
-		case EText3DBevelType::OneStep:
-		case EText3DBevelType::TwoSteps:
-		case EText3DBevelType::Engraved:
-		{
-			BevelSegments = 1;
-			break;
-		}
-		case EText3DBevelType::Convex:
-		case EText3DBevelType::Concave:
-		{
-			BevelSegments = 8;
-			break;
-		}
-		case EText3DBevelType::HalfCircle:
-		{
-			BevelSegments = 16;
-			break;
-		}
-		}
+		GET_MEMBER_NAME_CHECKED(UText3DComponent, Font),
+		GET_MEMBER_NAME_CHECKED(UText3DComponent, Typeface)
+	};
 
-		MarkForGeometryUpdate();
-	}
-	else if (Name == BevelSegmentsPropertyName)
+	static const TSet<FName> TextPropertyNames
 	{
-		// Force minimum bevel segments based on the BevelType
-		SetBevelSegments(BevelSegments);
-	}
-	else if (Name == GET_MEMBER_NAME_CHECKED(UText3DComponent, Font))
-	{
-		MarkForGeometryUpdate();
-		RefreshTypeface();
-	}
-	else if (Name == GET_MEMBER_NAME_CHECKED(UText3DComponent, Typeface) ||
-			 Name == GET_MEMBER_NAME_CHECKED(UText3DComponent, Text) ||
-			 Name == GET_MEMBER_NAME_CHECKED(UText3DComponent, OutlineExpand) ||
-			 Name == GET_MEMBER_NAME_CHECKED(UText3DComponent, bOutline) ||
-			 Name == GET_MEMBER_NAME_CHECKED(UText3DComponent, Extrude) ||
-			 Name == GET_MEMBER_NAME_CHECKED(UText3DComponent, Bevel))
-	{
-		MarkForGeometryUpdate();
-	}
-	else if (Name == GET_MEMBER_NAME_CHECKED(UText3DComponent, HorizontalAlignment) ||
-			 Name == GET_MEMBER_NAME_CHECKED(UText3DComponent, VerticalAlignment) ||
-			 Name == GET_MEMBER_NAME_CHECKED(UText3DComponent, Kerning) ||
-			 Name == GET_MEMBER_NAME_CHECKED(UText3DComponent, LineSpacing) ||
-			 Name == GET_MEMBER_NAME_CHECKED(UText3DComponent, WordSpacing) ||
-			 Name == GET_MEMBER_NAME_CHECKED(UText3DComponent, bHasMaxWidth) ||
-			 Name == GET_MEMBER_NAME_CHECKED(UText3DComponent, MaxWidth) ||
-			 Name == GET_MEMBER_NAME_CHECKED(UText3DComponent, MaxWidthHandling) ||
-			 Name == GET_MEMBER_NAME_CHECKED(UText3DComponent, bHasMaxHeight) ||
-			 Name == GET_MEMBER_NAME_CHECKED(UText3DComponent, MaxHeight) ||
-			 Name == GET_MEMBER_NAME_CHECKED(UText3DComponent, bScaleProportionally))
-	{
-		if (MaxWidthHandling == EText3DMaxWidthHandling::WrapAndScale ||
- 		   Name == GET_MEMBER_NAME_CHECKED(UText3DComponent, MaxWidthHandling))
-		{
-			MarkForGeometryUpdate();
-		}
-		else
-		{
-			MarkForLayoutUpdate();
-		}
-	}
-	else if (Name == GET_MEMBER_NAME_CHECKED(UText3DComponent, FrontMaterial)
-		|| Name == GET_MEMBER_NAME_CHECKED(UText3DComponent, BevelMaterial)
-		|| Name == GET_MEMBER_NAME_CHECKED(UText3DComponent, ExtrudeMaterial)
-		|| Name == GET_MEMBER_NAME_CHECKED(UText3DComponent, BackMaterial))
-	{
-		OnMaterialChanged();
-	}
+		GET_MEMBER_NAME_CHECKED(UText3DComponent, Text),
+		GET_MEMBER_NAME_CHECKED(UText3DComponent, bEnforceUpperCase)
+	};
 
-	RebuildInternal();
+	if (MemberPropertyName == GET_MEMBER_NAME_CHECKED(UText3DComponent, TextRendererClass))
+	{
+		OnTextRendererClassChanged();
+	}
+	if (TextPropertyNames.Contains(MemberPropertyName))
+	{
+		OnTextChanged();
+	}
+	else if (FontPropertyNames.Contains(MemberPropertyName))
+	{
+		OnFontPropertiesChanged();
+	}
+	else if (MemberPropertyName == GET_MEMBER_NAME_CHECKED(UText3DComponent, LayoutEffects))
+	{
+		EText3DRendererFlags Flags = EText3DRendererFlags::Layout;
+		EnumAddFlags(Flags, EText3DRendererFlags::Material);
+		RequestUpdate(Flags);
+	}
 }
 
 void UText3DComponent::PostTransacted(const FTransactionObjectEvent& TransactionEvent)
@@ -449,571 +376,479 @@ void UText3DComponent::PostTransacted(const FTransactionObjectEvent& Transaction
 
 	if (TransactionEvent.GetEventType() == ETransactionObjectEventType::UndoRedo)
 	{
-		ModifyFlags |= EText3DModifyFlags::All;
-		RebuildInternal();
+		RequestUpdate(EText3DRendererFlags::All);
+	}
+}
+
+void UText3DComponent::SetFontByName(const FString& InFontName)
+{
+	if (OnResolveFontByNameDelegate.IsBound())
+	{
+		if (UFont* ResolvedFont = OnResolveFontByNameDelegate.Execute(InFontName))
+		{
+			SetFont(ResolvedFont);
+		}
 	}
 }
 #endif
 
-bool UText3DComponent::RefreshesOnChange() const
+const FText& UText3DComponent::GetFormattedText() const
 {
-	return bRefreshOnChange;
-}
-
-void UText3DComponent::SetRefreshOnChange(const bool Value)
-{
-	if (bRefreshOnChange != Value)
-	{
-		bRefreshOnChange = Value;
-	}
-}
-
-const FText& UText3DComponent::GetText() const
-{
-	return Text;
+	return FormattedText.Get(Text);
 }
 
 void UText3DComponent::SetText(const FText& Value)
 {
-	if (!Text.EqualTo(Value))
+	if (Text.EqualTo(Value))
 	{
-		Text = Value;
-		MarkForGeometryUpdate();
-		RebuildInternal();
+		return;
 	}
+
+	Text = Value;
+	OnTextChanged();
 }
 
-const UFont* UText3DComponent::GetFont() const
+void UText3DComponent::SetEnforceUpperCase(bool bInEnforceUpperCase)
 {
-	return Font;
+	if (bEnforceUpperCase == bInEnforceUpperCase)
+	{
+		return;
+	}
+
+	bEnforceUpperCase = bInEnforceUpperCase;
+	OnTextChanged();
 }
 
 void UText3DComponent::SetFont(UFont* InFont)
 {
-	if (Font != InFont)
+	if (!InFont || Font == InFont)
 	{
-		Font = InFont;
-		RefreshTypeface();
-		MarkForGeometryUpdate();
-		RebuildInternal();
+		return;
 	}
-}
-
-bool UText3DComponent::HasOutline() const
-{
-	return bOutline;
+	
+	Font = InFont;
+	OnFontPropertiesChanged();
 }
 
 void UText3DComponent::SetHasOutline(const bool bValue)
 {
-	if (bOutline != bValue)
+	if (UText3DDefaultGeometryExtension* DefaultGeometryExtension = GetCastedGeometryExtension<UText3DDefaultGeometryExtension>())
 	{
-		bOutline = bValue;
-		MarkForGeometryUpdate();
-		RebuildInternal();
+		DefaultGeometryExtension->SetUseOutline(bValue);
 	}
-}
-
-float UText3DComponent::GetOutlineExpand() const
-{
-	return OutlineExpand;
 }
 
 void UText3DComponent::SetOutlineExpand(const float Value)
 {
-	const float NewValue = Value;
-	if (!FMath::IsNearlyEqual(OutlineExpand, NewValue))
+	if (UText3DDefaultGeometryExtension* DefaultGeometryExtension = GetCastedGeometryExtension<UText3DDefaultGeometryExtension>())
 	{
-		OutlineExpand = NewValue;
-		MarkForGeometryUpdate();
-		RebuildInternal();
+		DefaultGeometryExtension->SetOutline(Value);
 	}
-}
-
-float UText3DComponent::GetExtrude() const
-{
-	return Extrude;
 }
 
 void UText3DComponent::SetExtrude(const float Value)
 {
-	const float NewValue = FMath::Max(0.0f, Value);
-	if (!FMath::IsNearlyEqual(Extrude, NewValue))
+	if (UText3DDefaultGeometryExtension* DefaultGeometryExtension = GetCastedGeometryExtension<UText3DDefaultGeometryExtension>())
 	{
-		Extrude = NewValue;
-		MarkForGeometryUpdate();
-		CheckBevel();
-		RebuildInternal();
+		DefaultGeometryExtension->SetExtrude(Value);
 	}
-}
-
-float UText3DComponent::GetBevel() const
-{
-	return Bevel;
 }
 
 void UText3DComponent::SetBevel(const float Value)
 {
-	const float NewValue = FMath::Clamp(Value, 0.f, MaxBevel());
-	if (!FMath::IsNearlyEqual(Bevel, NewValue))
+	if (UText3DDefaultGeometryExtension* DefaultGeometryExtension = GetCastedGeometryExtension<UText3DDefaultGeometryExtension>())
 	{
-		Bevel = NewValue;
-		MarkForGeometryUpdate();
-		RebuildInternal();
+		DefaultGeometryExtension->SetBevel(Value);
 	}
-}
-
-EText3DBevelType UText3DComponent::GetBevelType() const
-{
-	return BevelType;
 }
 
 void UText3DComponent::SetBevelType(const EText3DBevelType Value)
 {
-	if (BevelType != Value)
+	if (UText3DDefaultGeometryExtension* DefaultGeometryExtension = GetCastedGeometryExtension<UText3DDefaultGeometryExtension>())
 	{
-		BevelType = Value;
-		MarkForGeometryUpdate();
-		RebuildInternal();
+		DefaultGeometryExtension->SetBevelType(Value);
 	}
-}
-
-int32 UText3DComponent::GetBevelSegments() const
-{
-	return BevelSegments;
 }
 
 void UText3DComponent::SetBevelSegments(const int32 Value)
 {
-	int32 MinBevelSegments = 1;
-	if (BevelType == EText3DBevelType::HalfCircle)
+	if (UText3DDefaultGeometryExtension* DefaultGeometryExtension = GetCastedGeometryExtension<UText3DDefaultGeometryExtension>())
 	{
-		MinBevelSegments = 2;
+		DefaultGeometryExtension->SetBevelSegments(Value);
 	}
-
-	const int32 NewValue = FMath::Clamp(Value, MinBevelSegments, 15);
-	if (BevelSegments != NewValue)
-	{
-		BevelSegments = NewValue;
-		MarkForGeometryUpdate();
-		RebuildInternal();
-	}
-}
-
-UMaterialInterface* UText3DComponent::GetFrontMaterial() const
-{
-	return FrontMaterial;
-}
-
-void UText3DComponent::SetFrontMaterial(UMaterialInterface* Value)
-{
-	SetMaterial(EText3DGroupType::Front, Value);
-}
-
-UMaterialInterface* UText3DComponent::GetBevelMaterial() const
-{
-	return BevelMaterial;
-}
-
-void UText3DComponent::SetBevelMaterial(UMaterialInterface* Value)
-{
-	SetMaterial(EText3DGroupType::Bevel, Value);
-}
-
-UMaterialInterface* UText3DComponent::GetExtrudeMaterial() const
-{
-	return ExtrudeMaterial;
-}
-
-void UText3DComponent::SetExtrudeMaterial(UMaterialInterface* Value)
-{
-	SetMaterial(EText3DGroupType::Extrude, Value);
 }
 
 UMaterialInterface* UText3DComponent::GetBackMaterial() const
 {
-	return BackMaterial;
+	if (MaterialExtension)
+	{
+		return MaterialExtension->GetMaterial(EText3DGroupType::Back);
+	}
+
+	return nullptr;
+}
+
+UMaterialInterface* UText3DComponent::GetExtrudeMaterial() const
+{
+	if (MaterialExtension)
+	{
+		return MaterialExtension->GetMaterial(EText3DGroupType::Extrude);
+	}
+
+	return nullptr;
+}
+
+UMaterialInterface* UText3DComponent::GetBevelMaterial() const
+{
+	if (MaterialExtension)
+	{
+		return MaterialExtension->GetMaterial(EText3DGroupType::Bevel);
+	}
+
+	return nullptr;
+}
+
+UMaterialInterface* UText3DComponent::GetFrontMaterial() const
+{
+	if (MaterialExtension)
+	{
+		return MaterialExtension->GetMaterial(EText3DGroupType::Front);
+	}
+
+	return nullptr;
+}
+
+void UText3DComponent::SetFrontMaterial(UMaterialInterface* Value)
+{
+	if (MaterialExtension)
+	{
+		return MaterialExtension->SetMaterial(EText3DGroupType::Front, Value);
+	}
+}
+
+void UText3DComponent::SetBevelMaterial(UMaterialInterface* Value)
+{
+	if (MaterialExtension)
+	{
+		return MaterialExtension->SetMaterial(EText3DGroupType::Bevel, Value);
+	}
+}
+
+void UText3DComponent::SetExtrudeMaterial(UMaterialInterface* Value)
+{
+	if (MaterialExtension)
+	{
+		return MaterialExtension->SetMaterial(EText3DGroupType::Extrude, Value);
+	}
 }
 
 void UText3DComponent::SetBackMaterial(UMaterialInterface* Value)
 {
-	SetMaterial(EText3DGroupType::Back, Value);
-}
-
-bool UText3DComponent::AllocateGlyphs(int32 Num)
-{
-	int32 DeltaNum = Num - CharacterMeshes.Num();
-	if (DeltaNum == 0)
+	if (MaterialExtension)
 	{
-		return false;
-	}
-	// Add characters
-	if (FMath::Sign(DeltaNum) > 0)
-	{
-		int32 GlyphId = CharacterMeshes.Num() - 1;
-		for(int32 CharacterIndex = 0; CharacterIndex < DeltaNum; ++CharacterIndex)
-		{
-			GlyphId++;
-
-			const FName CharacterKerningComponentName = MakeUniqueObjectName(this, USceneComponent::StaticClass(), FName(*FString::Printf(TEXT("CharacterKerning%d"), GlyphId)));
-			USceneComponent* CharacterKerningComponent = NewObject<USceneComponent>(this, CharacterKerningComponentName, RF_Transient);
-
-			CharacterKerningComponent->AttachToComponent(TextRoot, FAttachmentTransformRules::KeepRelativeTransform);
-			CharacterKerningComponent->RegisterComponent();
-			CharacterKernings.Add(CharacterKerningComponent);
-
-			const FName StaticMeshComponentName = MakeUniqueObjectName(this, UStaticMeshComponent::StaticClass(), FName(*FString::Printf(TEXT("StaticMeshComponent%d"), GlyphId)));
-			UStaticMeshComponent* StaticMeshComponent = NewObject<UStaticMeshComponent>(this, StaticMeshComponentName, RF_Transient);
-			StaticMeshComponent->RegisterComponent();
-			StaticMeshComponent->SetVisibility(GetVisibleFlag());
-			StaticMeshComponent->SetHiddenInGame(bHiddenInGame);
-			StaticMeshComponent->SetCastShadow(bCastShadow);
-			CharacterMeshes.Add(StaticMeshComponent);
-
-			StaticMeshComponent->AttachToComponent(CharacterKerningComponent, FAttachmentTransformRules::KeepRelativeTransform);
-		}
-	}
-	// Remove characters
-	else
-	{
-		AActor* OwnerActor = GetOwner();
-		DeltaNum = FMath::Abs(DeltaNum);
-		for(int32 CharacterIndex = CharacterKernings.Num() - 1 - DeltaNum; CharacterIndex < CharacterKernings.Num(); ++CharacterIndex)
-		{
-			USceneComponent* CharacterKerningComponent = CharacterKernings[CharacterIndex];
-			// If called in quick succession, may already be pending destruction
-			if (IsValid(CharacterKerningComponent))
-			{
-				CharacterKerningComponent->DetachFromComponent(FDetachmentTransformRules::KeepRelativeTransform);
-				CharacterKerningComponent->UnregisterComponent();
-				CharacterKerningComponent->DestroyComponent();
-			}
-
-			UStaticMeshComponent* StaticMeshComponent = CharacterMeshes[CharacterIndex];
-			if (IsValid(StaticMeshComponent))
-			{
-				StaticMeshComponent->DetachFromComponent(FDetachmentTransformRules::KeepRelativeTransform);
-				StaticMeshComponent->UnregisterComponent();
-				StaticMeshComponent->DestroyComponent();
-			}
-		}
-
-		CharacterKernings.RemoveAt(CharacterKernings.Num() - 1 - DeltaNum, DeltaNum);
-		CharacterMeshes.RemoveAt(CharacterMeshes.Num() - 1 - DeltaNum, DeltaNum);
-	}
-
-	return true;
-}
-
-UMaterialInterface* UText3DComponent::GetMaterial(const EText3DGroupType Type) const
-{
-	switch (Type)
-	{
-	case EText3DGroupType::Front:
-	{
-		return FrontMaterial;
-	}
-
-	case EText3DGroupType::Bevel:
-	{
-		return BevelMaterial;
-	}
-
-	case EText3DGroupType::Extrude:
-	{
-		return ExtrudeMaterial;
-	}
-
-	case EText3DGroupType::Back:
-	{
-		return BackMaterial;
-	}
-
-	default:
-	{
-		return nullptr;
-	}
-	}
-}
-
-void UText3DComponent::SetMaterial(const EText3DGroupType Type, UMaterialInterface* Value)
-{
-	UMaterialInterface* OldMaterial = GetMaterial(Type);
-	if (Value != OldMaterial)
-	{
-		switch (Type)
-		{
-		case EText3DGroupType::Front:
-		{
-			FrontMaterial = Value;
-			break;
-		}
-
-		case EText3DGroupType::Back:
-		{
-			BackMaterial = Value;
-			break;
-		}
-
-		case EText3DGroupType::Extrude:
-		{
-			ExtrudeMaterial = Value;
-			break;
-		}
-
-		case EText3DGroupType::Bevel:
-		{
-			BevelMaterial = Value;
-			break;
-		}
-
-		default:
-		{
-			return;
-		}
-		}
-
-		OnMaterialChanged();
+		return MaterialExtension->SetMaterial(EText3DGroupType::Back, Value);
 	}
 }
 
 float UText3DComponent::GetKerning() const
 {
-	return Kerning;
+	if (const UText3DDefaultLayoutExtension* DefaultLayoutExtension = GetCastedLayoutExtension<UText3DDefaultLayoutExtension>())
+	{
+		return DefaultLayoutExtension->GetTracking();
+	}
+
+	return 0.f;
+}
+
+UText3DRendererBase* UText3DComponent::GetTextRenderer() const
+{
+	return TextRenderer;
+}
+
+UText3DLayoutExtensionBase* UText3DComponent::GetLayoutExtension(TSubclassOf<UText3DLayoutExtensionBase> InExtensionClass)
+{
+	if (!LayoutExtension || !InExtensionClass.Get())
+	{
+		return nullptr;
+	}
+	
+	return LayoutExtension->IsA(InExtensionClass.Get()) ? LayoutExtension : nullptr;
+}
+
+UText3DMaterialExtensionBase* UText3DComponent::GetMaterialExtension(TSubclassOf<UText3DMaterialExtensionBase> InExtensionClass)
+{
+	if (!MaterialExtension || !InExtensionClass.Get())
+	{
+		return nullptr;
+	}
+	
+	return MaterialExtension->IsA(InExtensionClass.Get()) ? MaterialExtension : nullptr;
+}
+
+UText3DGeometryExtensionBase* UText3DComponent::GetGeometryExtension(TSubclassOf<UText3DGeometryExtensionBase> InExtensionClass)
+{
+	if (!GeometryExtension || !InExtensionClass.Get())
+	{
+		return nullptr;
+	}
+	
+	return GeometryExtension->IsA(InExtensionClass.Get()) ? GeometryExtension : nullptr;
+}
+
+UText3DRenderingExtensionBase* UText3DComponent::GetRenderingExtension(TSubclassOf<UText3DRenderingExtensionBase> InExtensionClass)
+{
+	if (!RenderingExtension || !InExtensionClass.Get())
+	{
+		return nullptr;
+	}
+	
+	return RenderingExtension->IsA(InExtensionClass.Get()) ? RenderingExtension : nullptr;
+}
+
+TArray<UText3DLayoutEffectBase*> UText3DComponent::GetLayoutEffects(TSubclassOf<UText3DLayoutEffectBase> InEffectClass)
+{
+	TArray<UText3DLayoutEffectBase*> Effects;
+
+	if (!InEffectClass.Get())
+	{
+		return Effects;
+	}
+
+	Effects.Reserve(LayoutEffects.Num());
+	for (UText3DLayoutEffectBase* LayoutEffect : LayoutEffects)
+	{
+		if (LayoutEffect && LayoutEffect->IsA(InEffectClass))
+		{
+			Effects.Add(LayoutEffect);
+		}
+	}
+
+	return Effects;
+}
+
+uint16 UText3DComponent::GetCharacterCount() const
+{
+	return CharacterExtension->GetCharacterCount();
+}
+
+UText3DCharacterBase* UText3DComponent::GetCharacter(uint16 InCharacterIndex) const
+{
+	return CharacterExtension->GetCharacter(InCharacterIndex);
+}
+
+void UText3DComponent::ForEachCharacter(const TFunctionRef<void(UText3DCharacterBase*, uint16, uint16)>& InFunctor) const
+{
+	const uint16 TotalCount = GetCharacterCount();
+	for (TConstEnumerateRef<UText3DCharacterBase*> CharacterRef : EnumerateRange(CharacterExtension->GetCharacters()))
+	{
+		InFunctor(*CharacterRef, CharacterRef.GetIndex(), TotalCount);
+	}
 }
 
 void UText3DComponent::SetKerning(const float Value)
 {
-	if (!FMath::IsNearlyEqual(Kerning, Value))
+	if (UText3DDefaultLayoutExtension* DefaultLayoutExtension = GetCastedLayoutExtension<UText3DDefaultLayoutExtension>())
 	{
-		Kerning = Value;
-		UpdateTransforms();
+		DefaultLayoutExtension->SetTracking(Value);
 	}
 }
 
 float UText3DComponent::GetLineSpacing() const
 {
-	return LineSpacing;
+	if (const UText3DDefaultLayoutExtension* DefaultLayoutExtension = GetCastedLayoutExtension<UText3DDefaultLayoutExtension>())
+	{
+		return DefaultLayoutExtension->GetLineSpacing();
+	}
+
+	return 0.f;
 }
 
 void UText3DComponent::SetLineSpacing(const float Value)
 {
-	if (!FMath::IsNearlyEqual(LineSpacing, Value))
+	if (UText3DDefaultLayoutExtension* DefaultLayoutExtension = GetCastedLayoutExtension<UText3DDefaultLayoutExtension>())
 	{
-		LineSpacing = Value;
-		UpdateTransforms();
+		DefaultLayoutExtension->SetLineSpacing(Value);
 	}
 }
 
 float UText3DComponent::GetWordSpacing() const
 {
-	return WordSpacing;
+	if (const UText3DDefaultLayoutExtension* DefaultLayoutExtension = GetCastedLayoutExtension<UText3DDefaultLayoutExtension>())
+	{
+		return DefaultLayoutExtension->GetWordSpacing();
+	}
+
+	return 0.f;
 }
 
 void UText3DComponent::SetWordSpacing(const float Value)
 {
-	if (!FMath::IsNearlyEqual(WordSpacing, Value))
+	if (UText3DDefaultLayoutExtension* DefaultLayoutExtension = GetCastedLayoutExtension<UText3DDefaultLayoutExtension>())
 	{
-		WordSpacing = Value;
-		UpdateTransforms();
+		DefaultLayoutExtension->SetWordSpacing(Value);
 	}
 }
 
 EText3DHorizontalTextAlignment UText3DComponent::GetHorizontalAlignment() const
 {
-	return HorizontalAlignment;
+	if (const UText3DDefaultLayoutExtension* DefaultLayoutExtension = GetCastedLayoutExtension<UText3DDefaultLayoutExtension>())
+	{
+		return DefaultLayoutExtension->GetHorizontalAlignment();
+	}
+
+	return EText3DHorizontalTextAlignment::Left;
 }
 
 void UText3DComponent::SetHorizontalAlignment(const EText3DHorizontalTextAlignment Value)
 {
-	if (HorizontalAlignment != Value)
+	if (UText3DDefaultLayoutExtension* DefaultLayoutExtension = GetCastedLayoutExtension<UText3DDefaultLayoutExtension>())
 	{
-		HorizontalAlignment = Value;
-		UpdateTransforms();
+		DefaultLayoutExtension->SetHorizontalAlignment(Value);
 	}
 }
 
 EText3DVerticalTextAlignment UText3DComponent::GetVerticalAlignment() const
 {
-	return VerticalAlignment;
+	if (const UText3DDefaultLayoutExtension* DefaultLayoutExtension = GetCastedLayoutExtension<UText3DDefaultLayoutExtension>())
+	{
+		return DefaultLayoutExtension->GetVerticalAlignment();
+	}
+
+	return EText3DVerticalTextAlignment::FirstLine;
 }
 
 void UText3DComponent::SetVerticalAlignment(const EText3DVerticalTextAlignment Value)
 {
-	if (VerticalAlignment != Value)
+	if (UText3DDefaultLayoutExtension* DefaultLayoutExtension = GetCastedLayoutExtension<UText3DDefaultLayoutExtension>())
 	{
-		VerticalAlignment = Value;
-		UpdateTransforms();
+		DefaultLayoutExtension->SetVerticalAlignment(Value);
 	}
 }
 
 bool UText3DComponent::HasMaxWidth() const
 {
-	return bHasMaxWidth;
+	if (const UText3DDefaultLayoutExtension* DefaultLayoutExtension = GetCastedLayoutExtension<UText3DDefaultLayoutExtension>())
+	{
+		return DefaultLayoutExtension->GetUseMaxWidth();
+	}
+
+	return false;
 }
 
 void UText3DComponent::SetHasMaxWidth(const bool Value)
 {
-	if (bHasMaxWidth != Value)
+	if (UText3DDefaultLayoutExtension* DefaultLayoutExtension = GetCastedLayoutExtension<UText3DDefaultLayoutExtension>())
 	{
-		bHasMaxWidth = Value;
-		UpdateTransforms();
+		DefaultLayoutExtension->SetUseMaxWidth(Value);
 	}
 }
 
 float UText3DComponent::GetMaxWidth() const
 {
-	return MaxWidth;
+	if (const UText3DDefaultLayoutExtension* DefaultLayoutExtension = GetCastedLayoutExtension<UText3DDefaultLayoutExtension>())
+	{
+		return DefaultLayoutExtension->GetMaxWidth();
+	}
+
+	return 0.f;
 }
 
 void UText3DComponent::SetMaxWidth(const float Value)
 {
-	const float NewValue = FMath::Max(1.0f, Value);
-	if (!FMath::IsNearlyEqual(MaxWidth, NewValue))
+	if (UText3DDefaultLayoutExtension* DefaultLayoutExtension = GetCastedLayoutExtension<UText3DDefaultLayoutExtension>())
 	{
-		MaxWidth = NewValue;
-		UpdateTransforms();
+		DefaultLayoutExtension->SetMaxWidth(Value);
 	}
 }
 
 EText3DMaxWidthHandling UText3DComponent::GetMaxWidthHandling() const
 {
-	return MaxWidthHandling;
+	if (const UText3DDefaultLayoutExtension* DefaultLayoutExtension = GetCastedLayoutExtension<UText3DDefaultLayoutExtension>())
+	{
+		return DefaultLayoutExtension->GetMaxWidthBehavior();
+	}
+
+	return EText3DMaxWidthHandling::Scale;
 }
 
 void UText3DComponent::SetMaxWidthHandling(const EText3DMaxWidthHandling Value)
 {
-	if (MaxWidthHandling == Value)
+	if (UText3DDefaultLayoutExtension* DefaultLayoutExtension = GetCastedLayoutExtension<UText3DDefaultLayoutExtension>())
 	{
-		return;
-	}
-
-	MaxWidthHandling = Value;
-
-	if (MaxWidthHandling == EText3DMaxWidthHandling::WrapAndScale)
-	{
-		MarkForGeometryUpdate();
-	}
-	else
-	{
-		MarkForLayoutUpdate();
+		DefaultLayoutExtension->SetMaxWidthBehavior(Value);
 	}
 }
 
 bool UText3DComponent::HasMaxHeight() const
 {
-	return bHasMaxHeight;
+	if (const UText3DDefaultLayoutExtension* DefaultLayoutExtension = GetCastedLayoutExtension<UText3DDefaultLayoutExtension>())
+	{
+		return DefaultLayoutExtension->GetUseMaxHeight();
+	}
+
+	return false;
 }
 
 void UText3DComponent::SetHasMaxHeight(const bool Value)
 {
-	if (bHasMaxHeight != Value)
+	if (UText3DDefaultLayoutExtension* DefaultLayoutExtension = GetCastedLayoutExtension<UText3DDefaultLayoutExtension>())
 	{
-		bHasMaxHeight = Value;
-		UpdateTransforms();
+		DefaultLayoutExtension->SetUseMaxHeight(Value);
 	}
 }
 
 float UText3DComponent::GetMaxHeight() const
 {
-	return MaxHeight;
+	if (const UText3DDefaultLayoutExtension* DefaultLayoutExtension = GetCastedLayoutExtension<UText3DDefaultLayoutExtension>())
+	{
+		return DefaultLayoutExtension->GetMaxHeight();
+	}
+
+	return 0.f;
 }
 
 void UText3DComponent::SetMaxHeight(const float Value)
 {
-	const float NewValue = FMath::Max(1.0f, Value);
-	if (!FMath::IsNearlyEqual(MaxHeight, NewValue))
+	if (UText3DDefaultLayoutExtension* DefaultLayoutExtension = GetCastedLayoutExtension<UText3DDefaultLayoutExtension>())
 	{
-		MaxHeight = NewValue;
-		UpdateTransforms();
+		DefaultLayoutExtension->SetMaxHeight(Value);
 	}
 }
 
 bool UText3DComponent::ScalesProportionally() const
 {
-	return bScaleProportionally;
+	if (const UText3DDefaultLayoutExtension* DefaultLayoutExtension = GetCastedLayoutExtension<UText3DDefaultLayoutExtension>())
+	{
+		return DefaultLayoutExtension->GetScalesProportionally();
+	}
+
+	return false;
 }
 
 void UText3DComponent::SetScaleProportionally(const bool Value)
 {
-	if (bScaleProportionally != Value)
+	if (UText3DDefaultLayoutExtension* DefaultLayoutExtension = GetCastedLayoutExtension<UText3DDefaultLayoutExtension>())
 	{
-		bScaleProportionally = Value;
-		UpdateTransforms();
-	}
-}
-
-bool UText3DComponent::IsFrozen() const
-{
-	return bFreezeBuild;
-}
-
-void UText3DComponent::SetFreeze(const bool bFreeze)
-{
-	bFreezeBuild = bFreeze;
-	if (bFreeze)
-	{
-		ModifyFlags |= EText3DModifyFlags::Unfreeze;
-	}
-	else if (EnumHasAnyFlags(ModifyFlags,EText3DModifyFlags::Unfreeze))
-	{
-		RebuildInternal();
+		DefaultLayoutExtension->SetScaleProportionally(Value);
 	}
 }
 
 bool UText3DComponent::CastsShadow() const
 {
-	return bCastShadow;
+	if (RenderingExtension)
+	{
+		return RenderingExtension->GetTextCastShadow();
+	}
+
+	return false;
 }
 
 void UText3DComponent::SetCastShadow(bool NewCastShadow)
 {
-	if (NewCastShadow != bCastShadow)
+	if (UText3DDefaultRenderingExtension* DefaultRenderingExtension = GetCastedRenderingExtension<UText3DDefaultRenderingExtension>())
 	{
-		bCastShadow = NewCastShadow;
-
-		for (UStaticMeshComponent* MeshComponent : CharacterMeshes)
-		{
-			MeshComponent->SetCastShadow(bCastShadow);
-		}
-
-		MarkRenderStateDirty();
+		DefaultRenderingExtension->SetCastShadow(NewCastShadow);
 	}
-}
-
-int32 UText3DComponent::GetGlyphCount()
-{
-	return TextRoot->GetNumChildrenComponents();
-}
-
-USceneComponent* UText3DComponent::GetGlyphKerningComponent(int32 Index)
-{
-	if (!CharacterKernings.IsValidIndex(Index))
-	{
-		return nullptr;
-	}
-
-	return CharacterKernings[Index];
-}
-
-const TArray<USceneComponent*>& UText3DComponent::GetGlyphKerningComponents()
-{
-	return CharacterKernings;
-}
-
-UStaticMeshComponent* UText3DComponent::GetGlyphMeshComponent(int32 Index)
-{
-	if (!CharacterKernings.IsValidIndex(Index))
-	{
-		return nullptr;
-	}
-
-	return CharacterMeshes[Index];
-}
-
-const TArray<UStaticMeshComponent*>& UText3DComponent::GetGlyphMeshComponents()
-{
-	return CharacterMeshes;
 }
 
 void UText3DComponent::SetTypeface(const FName InTypeface)
@@ -1024,475 +859,191 @@ void UText3DComponent::SetTypeface(const FName InTypeface)
 	}
 
 	Typeface = InTypeface;
-
-	MarkForGeometryUpdate();
-	RebuildInternal();
+	OnFontPropertiesChanged();
 }
 
-void UText3DComponent::Rebuild()
+void UText3DComponent::SetTextRendererClass(const TSubclassOf<UText3DRendererBase>& InClass)
 {
-	// Rebuild, ignoring RefreshOnChange
-	RebuildInternal(false);
-}
-
-void UText3DComponent::RebuildInternal(const bool& bIsAutoUpdate, const bool& bCleanCache)
-{
-	// If this is an auto update, but the flag is off, ignore this rebuild request
-	if (bIsAutoUpdate && bRefreshOnChange == false)
+	if (!TextRendererClass.Get()
+		|| TextRendererClass == InClass)
 	{
 		return;
 	}
 
-	if (NeedsMeshRebuild() && !bFreezeBuild)
-	{
-		BuildTextMesh(bCleanCache);
-	}
-	else if (NeedsLayoutUpdate())
-	{
-		UpdateTransforms();
-	}
+	TextRendererClass = InClass;
+	OnTextRendererClassChanged();
 }
 
-float UText3DComponent::GetTextHeight() const
+void UText3DComponent::RebuildInternal(bool bCleanCache)
 {
-	return ShapedText->Lines.Num() * ShapedText->LineHeight + (ShapedText->Lines.Num() - 1) * LineSpacing;
-}
-
-void UText3DComponent::CalculateTextScale()
-{
-	FVector Scale(1.0f, 1.0f, 1.0f);
-
-	float TextMaxWidth = 0.0f;
-	for (const FShapedGlyphLine& ShapedLine : ShapedText->Lines)
-	{
-		TextMaxWidth = FMath::Max(TextMaxWidth, ShapedLine.Width);
-	}
-
-	if (bHasMaxWidth && TextMaxWidth > MaxWidth && TextMaxWidth > 0.0f)
-	{
-		Scale.Y *= MaxWidth / TextMaxWidth;
-		if (bScaleProportionally)
-		{
-			Scale.Z = Scale.Y;
-		}
-	}
-
-	const float TotalHeight = GetTextHeight();
-	if (bHasMaxHeight && TotalHeight > MaxHeight && TotalHeight > 0.0f)
-	{
-		Scale.Z *= MaxHeight / TotalHeight;
-		if (bScaleProportionally)
-		{
-			Scale.Y = Scale.Z;
-		}
-	}
-
-	if (bScaleProportionally)
-	{
-		Scale.X = Scale.Y;
-	}
-
-	TextScale = Scale;
-}
-
-FVector UText3DComponent::GetTextScale()
-{
-	if (TextScale == FVector::ZeroVector)
-	{
-		CalculateTextScale();
-	}
-
-	return TextScale;
-}
-
-FVector UText3DComponent::GetLineLocation(int32 LineIndex)
-{
-	float HorizontalOffset = 0.0f, VerticalOffset = 0.0f;
-	if (LineIndex < 0 || LineIndex >= ShapedText->Lines.Num())
-	{
-		return FVector();
-	}
-
-	const FShapedGlyphLine& ShapedLine = ShapedText->Lines[LineIndex];
-
-	if (HorizontalAlignment == EText3DHorizontalTextAlignment::Center)
-	{
-		HorizontalOffset = -ShapedLine.Width * 0.5f;
-	}
-	else if (HorizontalAlignment == EText3DHorizontalTextAlignment::Right)
-	{
-		HorizontalOffset = -ShapedLine.Width;
-	}
-
-	const float TotalHeight = GetTextHeight();
-	if (VerticalAlignment != EText3DVerticalTextAlignment::FirstLine)
-	{
-		// First align it to Top
-		VerticalOffset -= ShapedText->FontAscender;
-
-		if (VerticalAlignment == EText3DVerticalTextAlignment::Center)
-		{
-			VerticalOffset += TotalHeight * 0.5f;
-		}
-		else if (VerticalAlignment == EText3DVerticalTextAlignment::Bottom)
-		{
-			VerticalOffset += TotalHeight + ShapedText->FontDescender;
-		}
-	}
-
-	VerticalOffset -= LineIndex * (ShapedText->LineHeight + LineSpacing);
-
-	return FVector(0.0f, HorizontalOffset, VerticalOffset);
-}
-
-void UText3DComponent::UpdateTransforms()
-{
-	ShapedText->Kerning = Kerning;
-	ShapedText->WordSpacing = WordSpacing;
-	ShapedText->MaxWidth = MaxWidth;
-	ShapedText->bWrap = bHasMaxWidth && MaxWidthHandling == EText3DMaxWidthHandling::WrapAndScale;
-
-	ShapedText->CalculateWidth();
-	CalculateTextScale();
-	const FVector Scale = GetTextScale();
-	TextRoot->SetRelativeScale3D(Scale);
-
-	int32 GlyphIndex = 0;
-	for (int32 LineIndex = 0; LineIndex < ShapedText->Lines.Num(); LineIndex++)
-	{
-		FShapedGlyphLine& Line = ShapedText->Lines[LineIndex];
-		FVector Location = GetLineLocation(LineIndex);
-
-		for (int32 LineGlyph = 0; LineGlyph < Line.GlyphsToRender.Num(); LineGlyph++)
-		{
-			const FVector CharLocation = Location;
-			Location.Y += Line.GetAdvance(LineGlyph, Kerning, WordSpacing);
-			if (!Line.GlyphsToRender[LineGlyph].bIsVisible)
-			{
-				continue;
-			}
-
-			USceneComponent* GlyphKerningComponent = GetGlyphKerningComponent(GlyphIndex);
-			if (GlyphKerningComponent)
-			{
-				GlyphKerningComponent->SetRelativeLocation(CharLocation);
-			}
-
-			GlyphIndex++;
-		}
-	}
-
-	ModifyFlags &= ~EText3DModifyFlags::Layout;
-}
-
-void UText3DComponent::ClearTextMesh()
-{
-	CachedCounterReferences.Reset();
-
-	for (UStaticMeshComponent* MeshComponent : CharacterMeshes)
-	{
-		if (MeshComponent)
-		{
-			MeshComponent->DetachFromComponent(FDetachmentTransformRules::KeepRelativeTransform);
-			MeshComponent->SetStaticMesh(nullptr);
-			MeshComponent->DestroyComponent();
-		}
-	}
-	CharacterMeshes.Reset();
-
-	for (USceneComponent* KerningComponent : CharacterKernings)
-	{
-		if (KerningComponent)
-		{
-			KerningComponent->DetachFromComponent(FDetachmentTransformRules::KeepRelativeTransform);
-			KerningComponent->DestroyComponent();
-		}
-	}
-	CharacterKernings.Reset();
-
-	if (TextRoot)
-	{
-		TArray<USceneComponent*> ChildComponents;
-		constexpr bool bIncludeChildDescendants = true;
-		TextRoot->GetChildrenComponents(bIncludeChildDescendants, ChildComponents);
-
-		for (USceneComponent* ChildComponent : ChildComponents)
-		{
-			if (IsValid(ChildComponent))
-			{
-				ChildComponent->DetachFromComponent(FDetachmentTransformRules::KeepRelativeTransform);
-				ChildComponent->DestroyComponent();
-			}
-		}
-	}
-}
-
-void UText3DComponent::TriggerInternalRebuild(const EText3DModifyFlags InModifyFlags)
-{
-	if (EnumHasAnyFlags(InModifyFlags, EText3DModifyFlags::Geometry))
-	{
-		MarkForGeometryUpdate();
-	}
-
-	if (EnumHasAnyFlags(InModifyFlags, EText3DModifyFlags::Layout))
-	{
-		MarkForLayoutUpdate();
-	}
-
-	RebuildInternal();
-}
-
-void UText3DComponent::BuildTextMesh(const bool& bCleanCache)
-{
-	// If we're already building, or have a build pending, don't do anything.
-	if (bIsBuilding)
+	if (IsTemplate(RF_ClassDefaultObject))
 	{
 		return;
 	}
-
-	bIsBuilding = true;
-
-	TWeakObjectPtr<UText3DComponent> WeakThis(this);
-
-	// Execution guarded by the above flag
-	AsyncTask(ENamedThreads::GameThread, [WeakThis, bCleanCache]()
-	{
-		if (UText3DComponent* StrongThis = WeakThis.Get())
-		{
-			if (!UE::IsSavingPackage(StrongThis))
-			{
-				StrongThis->BuildTextMeshInternal(bCleanCache);
-			}
-		}
-	});
-}
-
-void UText3DComponent::BuildTextMeshInternal(const bool& bCleanCache)
-{
-	TRACE_CPUPROFILER_EVENT_SCOPE(UText3DComponent::Rebuild);
-
-	ON_SCOPE_EXIT { bIsBuilding = false; };
 
 	if (!IsRegistered())
 	{
 		return;
 	}
 
-	CheckBevel();
+	if (UE::IsSavingPackage(this))
+	{
+		return;
+	}
 
-	ClearTextMesh();
+	if (!TextRenderer)
+	{
+		UE_LOG(LogText3D, Error, TEXT("Text3D renderer is not valid, cannot proceed"));
+		return;
+	}
+
 	if (!Font)
 	{
+		if (const UText3DProjectSettings* Text3DSettings = UText3DProjectSettings::Get())
+		{
+			Font = Text3DSettings->GetFallbackFont();
+		}
+
+		if (!Font)
+		{
+			UE_LOG(LogText3D, Error, TEXT("Font object is not valid, Fallback font is not defined in project settings, cannot proceed"));
+			return;
+		}
+	}
+	
+	if (bIsUpdatingText)
+	{
 		return;
 	}
 
-	UText3DEngineSubsystem* Subsystem = GEngine->GetEngineSubsystem<UText3DEngineSubsystem>();
+	bIsUpdatingText = true;
+	ON_SCOPE_EXIT { bIsUpdatingText = false; };
 
-	const uint32 TypefaceIndex = GetTypeFaceIndex();
-	FCachedFontData& CachedFontData = Subsystem->GetCachedFontData(Font, TypefaceIndex);
-	const FT_Face Face = CachedFontData.GetFreeTypeFace(TypefaceIndex);
-	if (!Face)
+	TextPreUpdateDelegate.Broadcast(this, UpdateFlags);
+
+	TRACE_CPUPROFILER_EVENT_SCOPE(UText3DComponent::RebuildInternal);
+
+	bool bBroadcastEvent = false;
+
+	if (EnumHasAnyFlags(UpdateFlags,EText3DRendererFlags::Geometry))
 	{
-		UE_LOG(LogText3D, Error, TEXT("Failed to load font data '%s'"), *CachedFontData.GetFontName());
-		return;
+		FormattedText = Text;
+		FormatText(FormattedText.GetValue());
+
+		TextRenderer->Clear();
+
+		bBroadcastEvent = true;
 	}
 
-	FGlyphMeshParameters GlyphMeshParameters{Extrude, Bevel, BevelType, BevelSegments, bOutline, OutlineExpand, TypefaceIndex};
-	CachedCounterReferences.Add(CachedFontData.GetCacheCounter(TypefaceIndex));
-	CachedCounterReferences.Add(CachedFontData.GetMeshesCacheCounter(GlyphMeshParameters));
+	TextRenderer->Update(UpdateFlags);
 
-	ShapedText->Reset();
-	ShapedText->LineHeight = Face->size->metrics.height * FontInverseScale;
-	ShapedText->FontAscender = Face->size->metrics.ascender * FontInverseScale;
-	ShapedText->FontDescender = Face->size->metrics.descender * FontInverseScale;
-	ShapedText->Kerning = Kerning;
-	ShapedText->WordSpacing = WordSpacing;
-	ShapedText->MaxWidth = MaxWidth;
-	ShapedText->bWrap = bHasMaxWidth && MaxWidthHandling == EText3DMaxWidthHandling::WrapAndScale;
-
-	constexpr int32 AdjustedFontSize = 48; // Magic number that makes font scale consistent with previous implementation
-	FSlateFontInfo FontInfo(Font, AdjustedFontSize);
-	FontInfo.CompositeFont = FStyleDefaults::GetFontInfo().CompositeFont;
-	FontInfo.TypefaceFontName = Typeface;
-
-	FTextBlockStyle Style;
-	Style.SetFont(FontInfo);
-
-	if (!TextLayout.IsValid())
+	if (bBroadcastEvent)
 	{
-		TextLayout = MakeShared<FText3DLayout>(Style);
+		UpdateStatistics();
+
+		TextGeneratedNativeDelegate.Broadcast();
+		TextGeneratedDelegate.Broadcast();
 	}
 
-	if (!TextLayoutMarshaller.IsValid())
+	if (EnumHasAnyFlags(UpdateFlags,EText3DRendererFlags::Visibility))
 	{
-		TextLayoutMarshaller = FPlainTextLayoutMarshaller::Create();
+		MarkRenderStateDirty();
 	}
-
-	FText FormattedText = Text;
-	FormatText(FormattedText);
-	FTextShaper::Get()->ShapeBidirectionalText(Style, FormattedText.ToString(), TextLayout, TextLayoutMarshaller, ShapedText->Lines);
-
-	const int32 ApproximateGlyphNum = Algo::TransformAccumulate(ShapedText->Lines,
-		[](const FShapedGlyphLine& InLine)
-		{
-			return InLine.GlyphsToRender.Num();
-		},
-		0);
-
-	TMap<uint32, const FFreeTypeFace*> GlyphIndexToFontFace;
-	GlyphIndexToFontFace.Reserve(ApproximateGlyphNum);
-
-	for (int32 LineIndex = 0; LineIndex < ShapedText->Lines.Num(); ++LineIndex)
-	{
-		for (const FShapedGlyphEntry& GlyphEntry : ShapedText->Lines[LineIndex].GlyphsToRender)
-		{
-			if (!GlyphEntry.FontFaceData.IsValid())
-			{
-				// Add as nullptr if not already in map
-				if (!GlyphIndexToFontFace.Contains(GlyphEntry.GlyphIndex))
-				{
-					GlyphIndexToFontFace.Add(GlyphEntry.GlyphIndex, nullptr);
-				}
-
-				continue;
-			}
-
-			if (const TSharedPtr<FFreeTypeFace> FontFacePtr = GlyphEntry.FontFaceData->FontFace.Pin();
-				FontFacePtr.IsValid())
-			{
-				GlyphIndexToFontFace.FindOrAdd(GlyphEntry.GlyphIndex, FontFacePtr.Get());
-			}
-		}
-	}
-
-	ShapedText->CalculateWidth();
-	CalculateTextScale();
-	TextRoot->SetRelativeScale3D(GetTextScale());
-
-	// Pre-allocate, avoid new'ing!
-	AllocateGlyphs(Algo::TransformAccumulate(ShapedText->Lines, [&](const FShapedGlyphLine& ShapedLine)
-	{
-		return Algo::CountIf(ShapedLine.GlyphsToRender, [&](const FShapedGlyphEntry& ShapedGlyph)
-		{
-			return ShapedGlyph.bIsVisible;
-		});
-	},
-	0));
-
-	int32 GlyphIndex = 0;
-	for (int32 LineIndex = 0; LineIndex < ShapedText->Lines.Num(); LineIndex++)
-	{
-		const FShapedGlyphLine& ShapedLine = ShapedText->Lines[LineIndex];
-		FVector LineLocation = GetLineLocation(LineIndex);
-
-		for (int32 LineGlyph = 0; LineGlyph < ShapedLine.GlyphsToRender.Num(); LineGlyph++)
-		{
-			FVector GlyphLocation = LineLocation;
-			LineLocation.Y += ShapedLine.GetAdvance(LineGlyph, Kerning, WordSpacing);
-
-			const FShapedGlyphEntry& ShapedGlyph = ShapedLine.GlyphsToRender[LineGlyph];
-			if (!ShapedGlyph.bIsVisible)
-			{
-				continue;
-			}
-
-			// Count even when mesh is nullptr (allocation still creates components to avoid mesh building in allocation step)
-			const int32 GlyphId = GlyphIndex++;
-
-			const FFreeTypeFace* FontFace = GlyphIndexToFontFace[ShapedGlyph.GlyphIndex];
-			UStaticMesh* CachedMesh = CachedFontData.GetGlyphMesh(ShapedGlyph.GlyphIndex, GlyphMeshParameters, FontFace);
-			if (!CachedMesh || FMath::IsNearlyZero(CachedMesh->GetBounds().SphereRadius))
-			{
-				continue;
-			}
-
-			if (CharacterMeshes.IsValidIndex(GlyphId))
-			{
-				UStaticMeshComponent* StaticMeshComponent = CharacterMeshes[GlyphId];
-				StaticMeshComponent->SetStaticMesh(CachedMesh);
-				StaticMeshComponent->SetVisibility(GetVisibleFlag());
-				StaticMeshComponent->SetHiddenInGame(bHiddenInGame);
-				StaticMeshComponent->SetCastShadow(bCastShadow);
-			}
-			else
-			{
-				// @note: This shouldn't occur, but it does under unknown circumstances (UE-164789) so it should be handled
-				UE_LOG(LogText3D, Error, TEXT("CharacterMesh not found at index %d"), GlyphId);
-			}
-
-			if (CharacterKernings.IsValidIndex(GlyphId))
-			{
-				FTransform Transform;
-				Transform.SetLocation(GlyphLocation);
-				USceneComponent* CharacterKerningComponent = CharacterKernings[GlyphId];
-				CharacterKerningComponent->SetRelativeTransform(Transform);
-			}
-			else
-			{
-				// @note: This shouldn't occur, but it does under unknown circumstances (UE-164789) so it should be handled
-				UE_LOG(LogText3D, Error, TEXT("CharacterKerning not found at index %d"), GlyphId);
-			}
-		}
-	}
-
-	OnMaterialChanged();
-	UpdateStatistics();
-
-	TextGeneratedNativeDelegate.Broadcast();
-	TextGeneratedDelegate.Broadcast();
-
-	ClearUpdateFlags();
 
 	if (bCleanCache)
 	{
-		Subsystem->Cleanup();
-	}
-}
-
-void UText3DComponent::CheckBevel()
-{
-	if (Bevel > MaxBevel())
-	{
-		Bevel = MaxBevel();
-	}
-}
-
-float UText3DComponent::MaxBevel() const
-{
-	return Extrude / 2.0f;
-}
-
-void UText3DComponent::OnMaterialChanged()
-{
-	using namespace UE::Text3D::Materials;
-
-	for (UStaticMeshComponent* StaticMeshComponent : CharacterMeshes)
-	{
-		for (int32 GroupIndex = 0; GroupIndex < static_cast<int32>(EText3DGroupType::TypeCount); GroupIndex++)
+		if (UText3DEngineSubsystem* Subsystem = UText3DEngineSubsystem::Get())
 		{
-			const int32 MaterialIndex = StaticMeshComponent->GetMaterialIndex(SlotNames[GroupIndex]);
-
-			if (MaterialIndex == INDEX_NONE)
-			{
-				continue;
-			}
-
-			UMaterialInterface* Material = GetMaterial(static_cast<EText3DGroupType>(GroupIndex));
-
-			if (Material != StaticMeshComponent->GetMaterial(MaterialIndex))
-			{
-				StaticMeshComponent->SetMaterial(MaterialIndex, Material);
-			}
+			Subsystem->Cleanup();
 		}
 	}
+
+	TextPostUpdateDelegate.Broadcast(this, UpdateFlags);
+
+	ClearUpdateFlags();
 }
 
-FText UText3DComponent::GetFormattedText() const
+void UText3DComponent::OnTextRendererClassChanged()
 {
-	FText FormattedText = Text;
-	FormatText(FormattedText);
+	const UText3DRendererBase* RendererCDO = TextRendererClass.Get() ? TextRendererClass->GetDefaultObject<UText3DRendererBase>() : nullptr;
 
-	return FormattedText;
+	if (!RendererCDO)
+	{
+		if (TextRenderer)
+		{
+			TextRendererClass = TextRenderer->GetClass();
+		}
+
+		return;
+	}
+
+	FName OldRendererName = NAME_None;
+
+	if (TextRenderer)
+	{
+		if (TextRendererClass == TextRenderer->GetClass())
+		{
+			return;
+		}
+
+		OldRendererName = TextRenderer->GetName();
+
+		TextRenderer->Clear();
+		TextRenderer->Destroy();
+		TextRenderer->MarkAsGarbage();
+		TextRenderer = nullptr;
+	}
+
+	TextRenderer = NewObject<UText3DRendererBase>(this, TextRendererClass.Get(), RendererCDO->GetName(), RF_Transient);
+
+	const AActor* ContextActor = GetOwner();
+	UE_LOG(LogText3D, Log, TEXT("%s : Text3D renderer changed : old %s - new %s"), !!ContextActor ? *ContextActor->GetActorNameOrLabel() : TEXT("Invalid owner"), *OldRendererName.ToString(), *TextRenderer->GetName().ToString());
+
+	if (IsRegistered())
+	{
+		TextRenderer->Create();
+		RequestUpdate(EText3DRendererFlags::All);
+	}
+}
+
+void UText3DComponent::OnTextChanged()
+{
+	constexpr bool bImmediate = true;
+	RequestUpdate(EText3DRendererFlags::All, bImmediate);
+}
+
+void UText3DComponent::OnFontPropertiesChanged()
+{
+	RefreshTypeface();
+
+	RequestUpdate(EText3DRendererFlags::All);
+}
+
+void UText3DComponent::ScheduleTextUpdateNextTick()
+{
+	if (!TextUpdateHandle.IsValid())
+	{
+		TextUpdateHandle = FTSTicker::GetCoreTicker().AddTicker(
+			FTickerDelegate::CreateWeakLambda(
+				this,
+				[this](float)->bool
+				{
+					if (UE::IsSavingPackage(this))
+					{
+						// Postpone to next tick
+						return true;
+					}
+
+					RebuildInternal();
+
+					TextUpdateHandle.Reset();
+
+					// Executes only once
+					return false;
+				}
+			)
+		);
+	}
 }
 
 TArray<FName> UText3DComponent::GetTypefaceNames() const
@@ -1513,32 +1064,45 @@ TArray<FName> UText3DComponent::GetTypefaceNames() const
 void UText3DComponent::OnVisibilityChanged()
 {
 	Super::OnVisibilityChanged();
-	const bool Visibility = GetVisibleFlag();
-	for (UStaticMeshComponent* StaticMeshComponent : CharacterMeshes)
-	{
-		StaticMeshComponent->SetVisibility(Visibility);
-	}
+
+	RequestUpdate(EText3DRendererFlags::Visibility);
 }
 
 void UText3DComponent::OnHiddenInGameChanged()
 {
 	Super::OnHiddenInGameChanged();
-	for (UStaticMeshComponent* StaticMeshComponent : CharacterMeshes)
+
+	RequestUpdate(EText3DRendererFlags::Visibility);
+}
+
+void UText3DComponent::FormatText(FText& InOutText) const
+{
+	if (bEnforceUpperCase)
 	{
-		StaticMeshComponent->SetHiddenInGame(bHiddenInGame);
+		InOutText = InOutText.ToUpper();
 	}
 }
 
-void UText3DComponent::GetBounds(FVector& Origin, FVector& BoxExtent)
+void UText3DComponent::GetBounds(FVector& Origin, FVector& BoxExtent) const
 {
 	FBox Box(ForceInit);
 
-	for (const UStaticMeshComponent* StaticMeshComponent : CharacterMeshes)
+	if (TextRenderer)
 	{
-		Box += StaticMeshComponent->Bounds.GetBox();
+		Box = TextRenderer->GetBounds();
 	}
 
 	Box.GetCenterAndExtents(Origin, BoxExtent);
+}
+
+FBox UText3DComponent::GetBounds() const
+{
+	if (TextRenderer)
+	{
+		return TextRenderer->GetBounds();
+	}
+
+	return FBox(ForceInit);
 }
 
 #undef LOCTEXT_NAMESPACE

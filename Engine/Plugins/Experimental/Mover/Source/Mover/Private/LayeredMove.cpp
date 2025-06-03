@@ -4,6 +4,7 @@
 #include "MoverLog.h"
 #include "MoverComponent.h"
 #include "MoverSimulationTypes.h"
+#include "MoverModule.h"
 
 const float LayeredMove_InvalidTime = -UE_BIG_NUMBER;
 
@@ -44,6 +45,18 @@ void FLayeredMoveBase::StartMove(const UMoverComponent* MoverComp, UMoverBlackbo
 	OnStart(MoverComp, SimBlackboard);
 }
 
+void FLayeredMoveBase::StartMove_Async(UMoverBlackboard* SimBlackboard, float CurrentSimTimeMs)
+{
+	StartSimTimeMs = CurrentSimTimeMs;
+	OnStart_Async(SimBlackboard);
+}
+
+bool FLayeredMoveBase::GenerateMove_Async(const FMoverTickStartData& StartState, const FMoverTimeStep& TimeStep, UMoverBlackboard* SimBlackboard, FProposedMove& OutProposedMove)
+{
+	ensureMsgf(false, TEXT("GenerateMove_Async is not implemented"));
+	return false;
+}
+
 bool FLayeredMoveBase::IsFinished(float CurrentSimTimeMs) const
 {
 	const bool bHasStarted = (StartSimTimeMs >= 0.f);
@@ -56,6 +69,11 @@ bool FLayeredMoveBase::IsFinished(float CurrentSimTimeMs) const
 void FLayeredMoveBase::EndMove(const UMoverComponent* MoverComp, UMoverBlackboard* SimBlackboard, float CurrentSimTimeMs)
 {
 	OnEnd(MoverComp, SimBlackboard, CurrentSimTimeMs);
+}
+
+void FLayeredMoveBase::EndMove_Async(UMoverBlackboard* SimBlackboard, float CurrentSimTimeMs)
+{
+	OnEnd_Async(SimBlackboard, CurrentSimTimeMs);
 }
 
 FLayeredMoveBase* FLayeredMoveBase::Clone() const
@@ -99,9 +117,9 @@ FString FLayeredMoveBase::ToSimpleString() const
 
 
 FLayeredMoveGroup::FLayeredMoveGroup()
-	: bApplyResidualVelocity(false)
-	, ResidualVelocity(FVector::Zero())
+	: ResidualVelocity(FVector::Zero())
 	, ResidualClamping(-1.f)
+	, bApplyResidualVelocity(false)
 {
 }
 
@@ -120,7 +138,17 @@ TArray<TSharedPtr<FLayeredMoveBase>> FLayeredMoveGroup::GenerateActiveMoves(cons
 	const float SimStartTimeMs		= TimeStep.BaseSimTimeMs;
 	const float SimTimeAfterTickMs	= SimStartTimeMs + TimeStep.StepMs;
 
-	FlushMoveArrays(MoverComp, SimBlackboard, SimStartTimeMs);
+	FlushMoveArrays(MoverComp, SimBlackboard, SimStartTimeMs, /*bIsAsync =*/ false);
+
+	return ActiveLayeredMoves;
+}
+
+TArray<TSharedPtr<FLayeredMoveBase>> FLayeredMoveGroup::GenerateActiveMoves_Async(const FMoverTimeStep& TimeStep, UMoverBlackboard* SimBlackboard)
+{
+	const float SimStartTimeMs		= TimeStep.BaseSimTimeMs;
+	const float SimTimeAfterTickMs	= SimStartTimeMs + TimeStep.StepMs;
+
+	FlushMoveArrays(nullptr, SimBlackboard, SimStartTimeMs, /*bIsAsync =*/ true);
 
 	return ActiveLayeredMoves;
 }
@@ -135,40 +163,66 @@ void FLayeredMoveGroup::NetSerialize(FArchive& Ar, uint8 MaxNumMovesToSerialize/
 }
 
 
+static void CopyLayeredMoveArray(TArray<TSharedPtr<FLayeredMoveBase>>& Dest, const TArray<TSharedPtr<FLayeredMoveBase>>& Src)
+{
+	bool bCanCopyInPlace = (UE::Mover::DisableDataCopyInPlace == 0 && Dest.Num() == Src.Num());
+	if (bCanCopyInPlace)
+	{
+		// If copy in place is enabled and the arrays are the same size, copy by index
+		for (int32 i = 0; i < Dest.Num(); ++i)
+		{
+			if (FLayeredMoveBase* SrcData = Src[i].Get())
+			{
+				FLayeredMoveBase* DestData = Dest[i].Get();
+				UScriptStruct* SourceStruct = SrcData->GetScriptStruct();
+
+				if (DestData && SourceStruct == DestData->GetScriptStruct())
+				{
+					// Same type so copy in place
+					SourceStruct->CopyScriptStruct(DestData, SrcData, 1);
+				}
+				else
+				{
+					// Different type so replace the shared ptr with a clone
+					Dest[i] = TSharedPtr<FLayeredMoveBase>(SrcData->Clone());
+				}
+			}
+			else
+			{
+				// Found invalid source, fall back to full copy
+				bCanCopyInPlace = false;
+				break;
+			}
+		}
+	}
+	
+	if (!bCanCopyInPlace)
+	{
+		// Deep copy active moves
+		Dest.Empty(Src.Num());
+		for (int i = 0; i < Src.Num(); ++i)
+		{
+			if (Src[i].IsValid())
+			{
+				FLayeredMoveBase* CopyOfSourcePtr = Src[i]->Clone();
+				Dest.Add(TSharedPtr<FLayeredMoveBase>(CopyOfSourcePtr));
+			}
+			else
+			{
+				UE_LOG(LogMover, Warning, TEXT("CopyLayeredMoveArray trying to copy invalid Other Layered Move"));
+			}
+		}
+	}
+}
+
+
 FLayeredMoveGroup& FLayeredMoveGroup::operator=(const FLayeredMoveGroup& Other)
 {
 	// Perform deep copy of this Group
 	if (this != &Other)
 	{
-		// Deep copy active moves
-		ActiveLayeredMoves.Empty(Other.ActiveLayeredMoves.Num());
-		for (int i = 0; i < Other.ActiveLayeredMoves.Num(); ++i)
-		{
-			if (Other.ActiveLayeredMoves[i].IsValid())
-			{
-				FLayeredMoveBase* CopyOfSourcePtr = Other.ActiveLayeredMoves[i]->Clone();
-				ActiveLayeredMoves.Add(TSharedPtr<FLayeredMoveBase>(CopyOfSourcePtr));
-			}
-			else
-			{
-				UE_LOG(LogMover, Warning, TEXT("FLayeredMoveGroup::operator= trying to copy invalid Other Layered Move"));
-			}
-		}
-
-		// Deep copy queued moves
-		QueuedLayeredMoves.Empty(Other.QueuedLayeredMoves.Num());
-		for (int i = 0; i < Other.QueuedLayeredMoves.Num(); ++i)
-		{
-			if (Other.QueuedLayeredMoves[i].IsValid())
-			{
-				FLayeredMoveBase* CopyOfSourcePtr = Other.QueuedLayeredMoves[i]->Clone();
-				QueuedLayeredMoves.Add(TSharedPtr<FLayeredMoveBase>(CopyOfSourcePtr));
-			}
-			else
-			{
-				UE_LOG(LogMover, Warning, TEXT("FLayeredMoveGroup::operator= trying to copy invalid Other Layered Move"));
-			}
-		}
+		CopyLayeredMoveArray(ActiveLayeredMoves, Other.ActiveLayeredMoves);
+		CopyLayeredMoveArray(QueuedLayeredMoves, Other.QueuedLayeredMoves);
 	}
 
 	return *this;
@@ -255,22 +309,42 @@ FString FLayeredMoveGroup::ToSimpleString() const
 	return FString::Printf(TEXT("FLayeredMoveGroup. Active: %i Queued: %i"), ActiveLayeredMoves.Num(), QueuedLayeredMoves.Num());
 }
 
-TArray<TSharedPtr<FLayeredMoveBase>>::TConstIterator FLayeredMoveGroup::GetActiveMovesIterator() const
+const FLayeredMoveBase* FLayeredMoveGroup::FindActiveMove(const UScriptStruct* LayeredMoveStructType) const
 {
-	return ActiveLayeredMoves.CreateConstIterator();
+	for (const TSharedPtr<FLayeredMoveBase>& ActiveMove : ActiveLayeredMoves)
+	{
+		if (ActiveMove && ActiveMove->GetScriptStruct()->IsChildOf(LayeredMoveStructType))
+		{
+			return ActiveMove.Get();
+		}
+	}
+	return nullptr;
 }
 
-TArray<TSharedPtr<FLayeredMoveBase>>::TConstIterator FLayeredMoveGroup::GetQueuedMovesIterator() const
+const FLayeredMoveBase* FLayeredMoveGroup::FindQueuedMove(const UScriptStruct* LayeredMoveStructType) const
 {
-	return QueuedLayeredMoves.CreateConstIterator();
+	for (const TSharedPtr<FLayeredMoveBase>& QueuedMove : QueuedLayeredMoves)
+	{
+		if (QueuedMove && QueuedMove->GetScriptStruct()->IsChildOf(LayeredMoveStructType))
+		{
+			return QueuedMove.Get();
+		}
+	}
+	return nullptr;
 }
 
-void FLayeredMoveGroup::FlushMoveArrays(const UMoverComponent* MoverComp, UMoverBlackboard* SimBlackboard, float CurrentSimTimeMs)
+void FLayeredMoveGroup::FlushMoveArrays(const UMoverComponent* MoverComp, UMoverBlackboard* SimBlackboard, float CurrentSimTimeMs, bool bIsAsync)
 {
+	if (bIsAsync)
+	{
+		ensureMsgf(MoverComp == nullptr, TEXT("In async mode, no mover Component should be passed in as argument in FLayeredMoveGroup::FlushMoveArrays"));
+		MoverComp = nullptr;
+	}
+
 	bool bResidualVelocityOverridden = false;
 	bool bClampVelocityOverridden = false;
 	// Remove any finished moves
-	ActiveLayeredMoves.RemoveAll([MoverComp, SimBlackboard, CurrentSimTimeMs, &bResidualVelocityOverridden, &bClampVelocityOverridden, this]
+	ActiveLayeredMoves.RemoveAll([MoverComp, SimBlackboard, CurrentSimTimeMs, &bResidualVelocityOverridden, &bClampVelocityOverridden, bIsAsync, this]
 		(const TSharedPtr<FLayeredMoveBase>& Move)
 		{
 			if (Move.IsValid())
@@ -278,7 +352,14 @@ void FLayeredMoveGroup::FlushMoveArrays(const UMoverComponent* MoverComp, UMover
 				if (Move->IsFinished(CurrentSimTimeMs))
 				{
 					GatherResidualVelocitySettings(Move, bResidualVelocityOverridden, bClampVelocityOverridden);
-					Move->EndMove(MoverComp, SimBlackboard, CurrentSimTimeMs);
+					if (bIsAsync)
+					{
+						Move->EndMove_Async(SimBlackboard, CurrentSimTimeMs);
+					}
+					else
+					{
+						Move->EndMove(MoverComp, SimBlackboard, CurrentSimTimeMs);
+					}
 					return true;
 				}
 			}
@@ -294,7 +375,14 @@ void FLayeredMoveGroup::FlushMoveArrays(const UMoverComponent* MoverComp, UMover
 	for (TSharedPtr<FLayeredMoveBase>& QueuedMove : QueuedLayeredMoves)
 	{
 		ActiveLayeredMoves.Add(QueuedMove);
-		QueuedMove->StartMove(MoverComp, SimBlackboard, CurrentSimTimeMs);
+		if (bIsAsync)
+		{
+			QueuedMove->StartMove_Async(SimBlackboard, CurrentSimTimeMs);
+		}
+		else
+		{
+			QueuedMove->StartMove(MoverComp, SimBlackboard, CurrentSimTimeMs);
+		}
 	}
 
 	QueuedLayeredMoves.Empty();
@@ -475,5 +563,12 @@ void FLayeredMoveGroup::ResetResidualVelocity()
 	bApplyResidualVelocity = false;
 	ResidualVelocity = FVector::ZeroVector;
 	ResidualClamping = -1.f;
+}
+
+void FLayeredMoveGroup::Reset()
+{
+	ResetResidualVelocity();
+	QueuedLayeredMoves.Empty();
+	ActiveLayeredMoves.Empty();
 }
 

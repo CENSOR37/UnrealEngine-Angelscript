@@ -38,7 +38,7 @@ public:
 	FText AudioSourceName;
 
 	/** Name of the recorded audio track */
-	UPROPERTY(config, EditAnywhere, BlueprintReadWrite, Category = "Source")
+	UPROPERTY(config, EditAnywhere, BlueprintReadWrite, Category = "Source", meta = (NamingTokens))
 	FText AudioTrackName;
 
 	/** The name of the audio asset.
@@ -52,7 +52,7 @@ public:
 	 * {take} - The take number.
 	 * {slate} - The slate string.
 	 */
-	UPROPERTY(config, EditAnywhere, BlueprintReadWrite, Category = "Source")
+	UPROPERTY(config, EditAnywhere, BlueprintReadWrite, Category = "Source", meta = (NamingTokens))
 	FString AudioAssetName;
 
 	/** The name of the subdirectory audio will be placed in. Leave this empty to place into the same directory as the sequence base path 
@@ -66,12 +66,12 @@ public:
 	 * {take} - The take number.
 	 * {slate} - The slate string.
 	 */
-	UPROPERTY(config, EditAnywhere, BlueprintReadWrite, Category = "Source")
+	UPROPERTY(config, EditAnywhere, BlueprintReadWrite, Category = "Source", meta = (NamingTokens))
 	FString AudioSubDirectory;
 };
 
 /** A recording source that records microphone audio */
-UCLASS(Category="Audio", config=EditorSettings, meta = (TakeRecorderDisplayName = "Microphone Audio"))
+UCLASS(Category="Audio", config=EditorSettings)
 class TAKERECORDERSOURCES_API UTakeRecorderMicrophoneAudioSource : public UTakeRecorderMicrophoneAudioSourceSettings
 {
 public:
@@ -112,6 +112,8 @@ public:
 	virtual TArray<UTakeRecorderSource*> PostRecording(ULevelSequence* InSequence, class ULevelSequence* InRootSequence, const bool bCancelled) override;
 	virtual void FinalizeRecording() override;
 	virtual FText GetDisplayTextImpl() const override;
+	virtual FText GetAddSourceDisplayTextImpl() const override;
+
 	virtual void AddContentsToFolder(class UMovieSceneFolder* InFolder) override;
 	virtual bool CanAddSource(UTakeRecorderSources* InSources) const override;
 	// ~UTakeRecorderSource
@@ -134,9 +136,6 @@ private:
 	/** Parses recorded timecode values */
 	void ProcessRecordedTimes(ULevelSequence* InSequence);
 
-	/** Calls ReplaceSourceTokens and ReplaceBaseTokens in an effort to expand all embedded tokens in the given string */
-	FString ReplaceStringTokens(const FString& InString) const;
-
 	/** Returns an array of booleans indicating which channel indexes are currently in use */
 	TUniquePtr<TArray<bool>> GetChannelsInUse(const int32 InDeviceChannelCount);
 	/** Fetches the USoundWave for this source after a Take has been recorded */
@@ -153,6 +152,9 @@ private:
 	/** Static, parameterized helper function for buidling unique asset names */	
 	static FString CreateUniqueAudioAssetName(ULevelSequence* InSequence, UTakeRecorderSources* InSources, const FString& InAssetName, const int32 InChannelNumber);
 
+	/** Evaluate our tokens and automatically create an appropriate context. */
+	bool TryEvaluateTokenString(const FString& InString, const ULevelSequence* InSequence, FString& OutString) const;
+	
 private:
 
 	// Holds the Sequencer audio track for this source

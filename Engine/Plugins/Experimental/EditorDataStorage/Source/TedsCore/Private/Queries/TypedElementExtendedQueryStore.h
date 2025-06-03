@@ -6,7 +6,6 @@
 #include "MassEntityQuery.h"
 #include "MassRequirements.h"
 #include "TypedElementHandleStore.h"
-#include "UObject/StrongObjectPtr.h"
 
 struct FMassEntityManager;
 struct FMassProcessingPhaseManager;
@@ -16,14 +15,31 @@ class FOutputDevice;
 namespace UE::Editor::DataStorage
 {
 	class FEnvironment;
+	
+	class FDynamicColumnGenerator;
+	struct FDynamicColumnGeneratorInfo;
 
 	struct FExtendedQuery
 	{
 		FMassEntityQuery NativeQuery; // Used if there's no processor bound.
-		IEditorDataStorageProvider::FQueryDescription Description;
+		FQueryDescription Description;
 		TStrongObjectPtr<UMassProcessor> Processor;
+		FMassEntityQuery* QueryReference;
+		
+		FMassEntityQuery* GetQuery()
+		{
+			if (Processor)
+			{
+				return QueryReference;
+			}
+			else
+			{
+				return &NativeQuery;
+			}
+		}
+		
 	};
-
+	
 	/**
 	 * Storage and utilities for Typed Element queries after they've been processed by the Data Storage implementation.
 	 */
@@ -35,6 +51,8 @@ namespace UE::Editor::DataStorage
 		using Handle = QueryStore::Handle;
 		using ListAliveEntriesConstCallback = QueryStore::ListAliveEntriesConstCallback;
 
+		explicit FExtendedQueryStore(FDynamicColumnGenerator& InDynamicColumnGenerator);
+
 		/**
 		 * @section Registration
 		 * @description A set of functions to manage the registration of queries.
@@ -42,7 +60,7 @@ namespace UE::Editor::DataStorage
 
 		 /** Adds a new query to the store and initializes the query with the provided arguments. */
 		Handle RegisterQuery(
-			IEditorDataStorageProvider::FQueryDescription Query,
+			FQueryDescription Query,
 			FEnvironment& Environment,
 			FMassEntityManager& EntityManager,
 			FMassProcessingPhaseManager& PhaseManager);
@@ -53,10 +71,10 @@ namespace UE::Editor::DataStorage
 		void Clear(FMassEntityManager& EntityManager, FMassProcessingPhaseManager& PhaseManager);
 
 		/** Register the defaults for a tick group. These will be applied on top of any settings provided with a query registration. */
-		void RegisterTickGroup(FName GroupName, IEditorDataStorageProvider::EQueryTickPhase Phase,
+		void RegisterTickGroup(FName GroupName, EQueryTickPhase Phase,
 			FName BeforeGroup, FName AfterGroup, EExecutionMode ExecutionMode);
 		/** Removes a previously registered set of tick group defaults. */
-		void UnregisterTickGroup(FName GroupName, IEditorDataStorageProvider::EQueryTickPhase Phase);
+		void UnregisterTickGroup(FName GroupName, EQueryTickPhase Phase);
 
 		/**
 		 * @section Retrieval
@@ -78,7 +96,7 @@ namespace UE::Editor::DataStorage
 		const FExtendedQuery& GetChecked(Handle Entry) const;
 
 		/** Gets the original description used to create an extended query or an empty default if the provided query isn't alive. */
-		const IEditorDataStorageProvider::FQueryDescription& GetQueryDescription(Handle Query) const;
+		const FQueryDescription& GetQueryDescription(Handle Query) const;
 
 		/** Checks to see if a query is still available or has been removed. */
 		bool IsAlive(Handle Entry) const;
@@ -119,29 +137,31 @@ namespace UE::Editor::DataStorage
 			FEnvironment& Environment,
 			FMassExecutionContext& ParentContext,
 			Handle Query,
-			DataStorage::RowHandle Row,
+			RowHandle Row,
 			SubqueryCallbackRef Callback);
 		void RunPhasePreambleQueries(
 			FMassEntityManager& EntityManager,
 			FEnvironment& Environment,
-			IEditorDataStorageProvider::EQueryTickPhase Phase,
+			EQueryTickPhase Phase,
 			float DeltaTime);
 		void RunPhasePostambleQueries(
 			FMassEntityManager& EntityManager,
 			FEnvironment& Environment,
-			IEditorDataStorageProvider::EQueryTickPhase Phase,
+			EQueryTickPhase Phase,
 			float DeltaTime);
+
+		void NotifyNewDynamicColumn(const FDynamicColumnGeneratorInfo& GeneratedColumnInfo);
 
 		void DebugPrintQueryCallbacks(FOutputDevice& Output) const;
 
 	private:
-		using QueryTickPhaseType = std::underlying_type_t<IEditorDataStorageProvider::EQueryTickPhase>;
-		static constexpr QueryTickPhaseType MaxTickPhase = static_cast<QueryTickPhaseType>(IEditorDataStorageProvider::EQueryTickPhase::Max);
+		using QueryTickPhaseType = std::underlying_type_t<EQueryTickPhase>;
+		static constexpr QueryTickPhaseType MaxTickPhase = static_cast<QueryTickPhaseType>(EQueryTickPhase::Max);
 
 		struct FTickGroupId
 		{
 			FName Name;
-			IEditorDataStorageProvider::EQueryTickPhase Phase;
+			EQueryTickPhase Phase;
 
 			friend inline uint32 GetTypeHash(const FTickGroupId& Id) { return HashCombine(GetTypeHash(Id.Name), GetTypeHash(Id.Phase)); }
 			friend inline bool operator==(const FTickGroupId& Lhs, const FTickGroupId& Rhs) { return Lhs.Phase == Rhs.Phase && Lhs.Name == Rhs.Name; }
@@ -164,30 +184,31 @@ namespace UE::Editor::DataStorage
 		EDirectQueryExecutionFlags ExecutionFlags,
 			CallbackReference Callback);
 
-		FMassEntityQuery& SetupNativeQuery(IEditorDataStorageProvider::FQueryDescription& Query, FExtendedQuery& StoredQuery);
-		bool SetupDynamicColumns(IEditorDataStorageProvider::FQueryDescription& Query, FEnvironment& Environment);
-		bool SetupSelectedColumns(IEditorDataStorageProvider::FQueryDescription& Query, FMassEntityQuery& NativeQuery);
-		bool SetupConditions(IEditorDataStorageProvider::FQueryDescription& Query, FMassEntityQuery& NativeQuery);
-		bool SetupChunkFilters(Handle QueryHandle, IEditorDataStorageProvider::FQueryDescription& Query, FEnvironment& Environment, FMassEntityQuery& NativeQuery);
-		bool SetupDependencies(IEditorDataStorageProvider::FQueryDescription& Query, FMassEntityQuery& NativeQuery);
-		bool SetupTickGroupDefaults(IEditorDataStorageProvider::FQueryDescription& Query);
+		FMassEntityQuery& SetupNativeQuery(FQueryDescription& Query, FExtendedQuery& StoredQuery, FEnvironment& Environment);
+		bool SetupDynamicColumns(FQueryDescription& Query, FEnvironment& Environment);
+		bool SetupSelectedColumns(FQueryDescription& Query, FMassEntityQuery& NativeQuery);
+		bool SetupConditions(FQueryDescription& Query, FEnvironment& Environment, FMassEntityQuery& NativeQuery);
+		bool SetupChunkFilters(Handle QueryHandle, FQueryDescription& Query, FEnvironment& Environment, FMassEntityQuery& NativeQuery);
+		bool SetupDependencies(FQueryDescription& Query, FMassEntityQuery& NativeQuery);
+		bool SetupTickGroupDefaults(FQueryDescription& Query);
 		bool SetupProcessors(Handle QueryHandle, FExtendedQuery& StoredQuery, FEnvironment& Environment,
 			FMassEntityManager& EntityManager, FMassProcessingPhaseManager& PhaseManager);
-		bool SetupActivatable(Handle QueryHandle, IEditorDataStorageProvider::FQueryDescription& Query);
+		bool SetupActivatable(Handle QueryHandle, FQueryDescription& Query);
 
-		EMassFragmentAccess ConvertToNativeAccessType(IEditorDataStorageProvider::EQueryAccessType AccessType);
-		EMassFragmentPresence ConvertToNativePresenceType(IEditorDataStorageProvider::EQueryAccessType AccessType);
+		EMassFragmentAccess ConvertToNativeAccessType(EQueryAccessType AccessType);
+		EMassFragmentPresence ConvertToNativePresenceType(EQueryAccessType AccessType);
+		EMassFragmentPresence ConvertToNativePresenceType(FQueryDescription::EOperatorType OperatorType);
 
-		void RegisterPreambleQuery(IEditorDataStorageProvider::EQueryTickPhase Phase, Handle Query);
-		void RegisterPostambleQuery(IEditorDataStorageProvider::EQueryTickPhase Phase, Handle Query);
-		void UnregisterPreambleQuery(IEditorDataStorageProvider::EQueryTickPhase Phase, Handle Query);
-		void UnregisterPostambleQuery(IEditorDataStorageProvider::EQueryTickPhase Phase, Handle Query);
+		void RegisterPreambleQuery(EQueryTickPhase Phase, Handle Query);
+		void RegisterPostambleQuery(EQueryTickPhase Phase, Handle Query);
+		void UnregisterPreambleQuery(EQueryTickPhase Phase, Handle Query);
+		void UnregisterPostambleQuery(EQueryTickPhase Phase, Handle Query);
 		void RunPhasePreOrPostAmbleQueries(FMassEntityManager& EntityManager, FEnvironment& Environment,
-			IEditorDataStorageProvider::EQueryTickPhase Phase, float DeltaTime, TArray<Handle>& QueryHandles);
+			EQueryTickPhase Phase, float DeltaTime, TArray<Handle>& QueryHandles);
 
 		void UnregisterQueryData(Handle Query, FExtendedQuery& QueryData, FMassEntityManager& EntityManager, FMassProcessingPhaseManager& PhaseManager);
 
-		static const IEditorDataStorageProvider::FQueryDescription EmptyDescription;
+		static const FQueryDescription EmptyDescription;
 
 		QueryStore Queries;
 		TMultiMap<FName, Handle> ActivatableMapping;
@@ -196,5 +217,6 @@ namespace UE::Editor::DataStorage
 		TArray<Handle> PhaseFinalizationQueries[MaxTickPhase];
 		TArray<Handle> PendingActivatables;
 		TArray<Handle> ActiveActivatables;
+		FDynamicColumnGenerator* DynamicColumnGenerator;
 	};
 } // namepsace UE::Editor::DataStorage

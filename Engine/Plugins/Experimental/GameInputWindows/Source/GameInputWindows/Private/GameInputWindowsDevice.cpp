@@ -13,12 +13,22 @@
 FGameInputWindowsInputDevice::FGameInputWindowsInputDevice(const TSharedRef<FGenericApplicationMessageHandler>& InMessageHandler, IGameInput* InGameInput)
 	: IGameInputDeviceInterface(InMessageHandler, InGameInput)
 {
-	
+#if WITH_EDITOR
+	SetupEditorSettingListener();
+#endif
 }
 
 FGameInputWindowsInputDevice::~FGameInputWindowsInputDevice()
 {
-	
+#if WITH_EDITOR
+	CleanupEditorSettingListener();
+#endif
+}
+
+void FGameInputWindowsInputDevice::SetGameInputAndReinitialize(IGameInput* InGameInput)
+{
+	GameInput = InGameInput;
+	Initialize();
 }
 
 GameInputKind FGameInputWindowsInputDevice::GetCurrentGameInputKindSupport() const
@@ -70,11 +80,14 @@ void FGameInputWindowsInputDevice::HandleDeviceDisconnected(IGameInputDevice* De
 			const FPlatformUserId NewUserToAssign = IPlatformInputDeviceMapper::Get().GetUserForUnpairedInputDevices();
 			const FInputDeviceId DeviceId = Data->GetDeviceId();
 
-			const bool bSuccess = IPlatformInputDeviceMapper::Get().Internal_MapInputDeviceToUser(DeviceId, NewUserToAssign, EInputDeviceConnectionState::Disconnected);
-			if (bSuccess)
+			if (DeviceId.IsValid())
 			{
-				Data->SetPlatformUserId(NewUserToAssign);
-			}
+				const bool bSuccess = IPlatformInputDeviceMapper::Get().Internal_MapInputDeviceToUser(DeviceId, NewUserToAssign, EInputDeviceConnectionState::Disconnected);
+				if (bSuccess)
+				{
+					Data->SetPlatformUserId(NewUserToAssign);
+				}
+			}			
 		}
 		else
 		{
@@ -100,20 +113,33 @@ void FGameInputWindowsInputDevice::HandleDeviceConnected(IGameInputDevice* Devic
 
 	// Map this input device to its user	
 	const FInputDeviceId DeviceId = Data->GetDeviceId();
-
-	// TODO: This will map every game input device to the "primary" user. This is NOT what we want in the long term.
-	// Long term, we want you to be able to configure how input devices are mapped to local players in UE with some kind of
-	// schema or config variable. We should add this as a setting in the Developer Settings object here.
-	const FPlatformUserId UserToAssign = IPlatformInputDeviceMapper::Get().GetPrimaryPlatformUser();
 	
-	const bool bSuccess = IPlatformInputDeviceMapper::Get().Internal_MapInputDeviceToUser(DeviceId, UserToAssign, EInputDeviceConnectionState::Connected);
-	if (ensure(bSuccess))
+	// We only want to map this input device to a user if it has a valid Input Device Id.
+	// Everything has an input device id, so if we got one that is invalid
+	// then that means this device has no processors in it because they were explicitly disabled.
+	if (DeviceId.IsValid())
 	{
-		Data->SetPlatformUserId(UserToAssign);
+		IPlatformInputDeviceMapper& DeviceMapper = IPlatformInputDeviceMapper::Get();
+		
+		const FPlatformUserId UserToAssign = DeviceMapper.GetPlatformUserForNewlyConnectedDevice();
+	
+		const bool bSuccess = DeviceMapper.Internal_MapInputDeviceToUser(DeviceId, UserToAssign, EInputDeviceConnectionState::Connected);
+		if (ensure(bSuccess))
+		{
+			Data->SetPlatformUserId(UserToAssign);
+		}
+
+		UE_LOG(LogGameInput, Log, TEXT("Using PlatformUserId %d and InputDeviceId %d for device %s"),
+			UserToAssign.GetInternalId(),
+			DeviceId.GetId(),
+			*UE::GameInput::LexToString(Device));
 	}
-
-	UE_LOG(LogGameInput, Log, TEXT("Using PlatformUserId %d and InputDeviceId %d for device %s"), UserToAssign.GetInternalId(), DeviceId.GetId(), *UE::GameInput::LexToString(Device));
-
+	else
+	{
+		UE_LOG(LogGameInput, Log, TEXT("Game Input Device %s had no processors, so it will not be assiged to a platform user. You may need to configure it in the project settings."),
+			*UE::GameInput::LexToString(Device));
+	}
+	
 	EnumerateCurrentlyConnectedDeviceTypes();
 }
 
@@ -122,13 +148,69 @@ FGameInputDeviceContainer* FGameInputWindowsInputDevice::CreateDeviceData(IGameI
 	TSharedPtr<FGameInputDeviceContainer> Container = MakeShared<FGameInputDeviceContainer>(MessageHandler, InDevice, GetCurrentGameInputKindSupport());
 	Container->InitalizeDeviceProcessors();
 
+	// If this device has any processors assigned to it (meaning that it can send input events) then we want to assign it a new 
+	// input device id. If there are no processors assigned to it, then it can't possibly send input events, so don't bother
+	// mapping it to an input device ID. This can happen if the device is explicitly disallowed for the application 
+	// via the project settings. In this case, we don't really want the rest of the engine to care about it at all
+	const FInputDeviceId AssignedInputDeviceId = 
+		Container->GetNumberOfProcessors() > 0 ?
+		IPlatformInputDeviceMapper::Get().AllocateNewInputDeviceId() :
+		INPUTDEVICEID_NONE;
+	
 	// This is a new device, we need to assign a new input device ID from the platform user
-	const FInputDeviceId AssignedInputDeviceId = IPlatformInputDeviceMapper::Get().AllocateNewInputDeviceId();
 	Container->SetInputDeviceId(AssignedInputDeviceId);
 
 	DeviceData.Emplace(Container);
 
 	return Container.Get();
 }
+
+#if WITH_EDITOR
+
+void FGameInputWindowsInputDevice::SetupEditorSettingListener()
+{
+	UGameInputDeveloperSettings* Settings = GetMutableDefault<UGameInputDeveloperSettings>();
+	if (!Settings)
+	{
+		return;
+	}
+
+	EditorSettingChangedDelegate = Settings->OnInputSettingChanged.AddRaw(this, &FGameInputWindowsInputDevice::HandleEditorSettingChanged);	
+}
+
+void FGameInputWindowsInputDevice::CleanupEditorSettingListener()
+{
+	if (!EditorSettingChangedDelegate.IsValid())
+	{
+		return;
+	}
+
+	UGameInputDeveloperSettings* Settings = GetMutableDefault<UGameInputDeveloperSettings>();
+	if (!Settings)
+	{
+		return;
+	}
+	
+	Settings->OnInputSettingChanged.Remove(EditorSettingChangedDelegate);
+}
+
+void FGameInputWindowsInputDevice::HandleEditorSettingChanged()
+{
+	for (TSharedPtr<FGameInputDeviceContainer> Device : DeviceData)
+	{
+		// Recreate the device processors for every device
+		Device->RecreateDeviceProcessors(GetCurrentGameInputKindSupport());
+
+		// If this device previously had an invalid DeviceId because it had no processors, but now it does,
+		// then we need to assign a FInputDeviceId because it can now process input
+		// We will never change a device id to be invalid though, because that could cause weirdness where Slate
+		// is expecting input events from a device which no longer exists.
+		if (!Device->GetDeviceId().IsValid() && Device->GetNumberOfProcessors() > 0)
+		{
+			Device->SetInputDeviceId(IPlatformInputDeviceMapper::Get().AllocateNewInputDeviceId());
+		}
+	}
+}
+#endif	// WITH_EDITOR
 
 #endif	//#if GAME_INPUT_SUPPORT

@@ -41,6 +41,7 @@
 #include "AssetRegistry/IAssetRegistry.h"
 
 #include "CollectionManagerTypes.h"
+#include "ICollectionContainer.h"
 #include "ICollectionManager.h"
 #include "CollectionManagerModule.h"
 #include "PackageHelperFunctions.h"
@@ -50,6 +51,7 @@
 #include "Animation/AnimationSettings.h"
 
 #include "EngineUtils.h"
+#include "Animation/IAnimationSequenceCompiler.h"
 #include "Materials/Material.h"
 #include "Serialization/ArchiveStackTrace.h"
 #include "Misc/OutputDeviceHelper.h"
@@ -300,53 +302,36 @@ bool SavePackageHelper(UPackage* Package, FString Filename, EObjectFlags KeepObj
 class FCollectionPolicy
 {
 public:
-	static bool CreateAssetSet(FName InSetName, ECollectionShareType::Type InSetType)
+	static bool CreateAssetSet(ICollectionContainer& CollectionContainer, FName InSetName, ECollectionShareType::Type InSetType)
 	{
-		FCollectionManagerModule& CollectionManagerModule = FCollectionManagerModule::GetModule();
-		return CollectionManagerModule.Get().CreateCollection(InSetName, InSetType, ECollectionStorageMode::Static);
+		return CollectionContainer.CreateCollection(InSetName, InSetType, ECollectionStorageMode::Static);
 	}
 
-	static bool DestroyAssetSet(FName InSetName, ECollectionShareType::Type InSetType )
+	static bool DestroyAssetSet(ICollectionContainer& CollectionContainer, FName InSetName, ECollectionShareType::Type InSetType )
 	{
-		FCollectionManagerModule& CollectionManagerModule = FCollectionManagerModule::GetModule();
-		return CollectionManagerModule.Get().DestroyCollection(InSetName, InSetType);
+		return CollectionContainer.DestroyCollection(InSetName, InSetType);
 	}
 
-	static bool RemoveAssetsFromSet(FName InSetName, ECollectionShareType::Type InSetType, const TArray<FSoftObjectPath>& InAssetPathNames )
+	static bool RemoveAssetsFromSet(ICollectionContainer& CollectionContainer, FName InSetName, ECollectionShareType::Type InSetType, const TArray<FSoftObjectPath>& InAssetPathNames )
 	{
-		FCollectionManagerModule& CollectionManagerModule = FCollectionManagerModule::GetModule();
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		return CollectionManagerModule.Get().RemoveFromCollection(InSetName, InSetType, UE::SoftObjectPath::Private::ConvertSoftObjectPaths(InAssetPathNames));
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		return CollectionContainer.RemoveFromCollection(InSetName, InSetType, InAssetPathNames);
 	}
 
-	static bool AddAssetsToSet(FName InSetName, ECollectionShareType::Type InSetType, const TArray<FSoftObjectPath>& InAssetPathNames )
+	static bool AddAssetsToSet(ICollectionContainer& CollectionContainer, FName InSetName, ECollectionShareType::Type InSetType, const TArray<FSoftObjectPath>& InAssetPathNames )
 	{
-		FCollectionManagerModule& CollectionManagerModule = FCollectionManagerModule::GetModule();
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		return CollectionManagerModule.Get().AddToCollection(InSetName, InSetType, UE::SoftObjectPath::Private::ConvertSoftObjectPaths(InAssetPathNames));
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		return CollectionContainer.AddToCollection(InSetName, InSetType, InAssetPathNames);
 	}
 
-	static bool QueryAssetsInSet(FName InSetName, ECollectionShareType::Type InSetType, TArray<FSoftObjectPath>& OutAssetPathNames )
+	static bool QueryAssetsInSet(ICollectionContainer& CollectionContainer, FName InSetName, ECollectionShareType::Type InSetType, TArray<FSoftObjectPath>& OutAssetPathNames )
 	{
-		FCollectionManagerModule& CollectionManagerModule = FCollectionManagerModule::GetModule();
-		TArray<FName> Temp;
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		if (CollectionManagerModule.Get().GetAssetsInCollection(InSetName, InSetType, Temp))
-		{
-			OutAssetPathNames.Append(UE::SoftObjectPath::Private::ConvertObjectPathNames(Temp));
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-			return true;
-		}		
-		return false;
+		return CollectionContainer.GetAssetsInCollection(InSetName, InSetType, OutAssetPathNames);
 	}
 };
 
 template <class AssetSetPolicy>	
 bool FContentHelper::CreateAssetSet(FName InSetName, ECollectionShareType::Type InSetType )
 {
-	return AssetSetPolicy::CreateAssetSet(InSetName, InSetType);
+	return AssetSetPolicy::CreateAssetSet(*CollectionContainer, InSetName, InSetType);
 }
 
 /** Clears the content of a Tag or Collection */
@@ -359,7 +344,7 @@ bool FContentHelper::ClearAssetSet(FName InSetName, ECollectionShareType::Type I
 		return false;
 	}
 
-	if ( AssetSetPolicy::DestroyAssetSet( InSetName, InSetType ) == false)
+	if ( AssetSetPolicy::DestroyAssetSet( *CollectionContainer, InSetName, InSetType ) == false)
 	{
 		UE_LOG(LogPackageUtilities, Warning, TEXT("Collection Helper failed to destroy collection %s."), *InSetName.ToString());
 		return false;
@@ -385,7 +370,7 @@ bool FContentHelper::AssignSetContent(FName InSetName, ECollectionShareType::Typ
 	// Even when there is nothing to add, it will indicate the operation was a success. 
 	// For example, if a commandlet is run and a collection isn't generated, it would
 	// not be clear whether the commandlet actually completed successfully.
-	if (AssetSetPolicy::CreateAssetSet(InSetName, InType) == true)
+	if (AssetSetPolicy::CreateAssetSet(*CollectionContainer, InSetName, InType) == true)
 	{
 		// If there is nothing to update, we are done.
 		if (InAssetList.Num() >= 0)
@@ -393,7 +378,7 @@ bool FContentHelper::AssignSetContent(FName InSetName, ECollectionShareType::Typ
 			bool bAddCompleteInAssetList = true;
 
 			TArray<FSoftObjectPath> AssetsInCollection;
-			AssetSetPolicy::QueryAssetsInSet(InSetName, InType, AssetsInCollection);
+			AssetSetPolicy::QueryAssetsInSet(*CollectionContainer, InSetName, InType, AssetsInCollection);
 			int32 CurrentAssetCount = AssetsInCollection.Num();
 			if (CurrentAssetCount != 0)
 			{
@@ -421,7 +406,7 @@ bool FContentHelper::AssignSetContent(FName InSetName, ECollectionShareType::Typ
 					bAddCompleteInAssetList = false;
 					if (TrueRemoveList.Num() > 0)
 					{
-						if (AssetSetPolicy::RemoveAssetsFromSet(InSetName, InType, TrueRemoveList) == false)
+						if (AssetSetPolicy::RemoveAssetsFromSet(*CollectionContainer, InSetName, InType, TrueRemoveList) == false)
 						{
 							UE_LOG(LogPackageUtilities, Warning, TEXT("Collection Helper failed to remove assets from collection %s."), *InSetName.ToString());
 							bResult = false;
@@ -429,7 +414,7 @@ bool FContentHelper::AssignSetContent(FName InSetName, ECollectionShareType::Typ
 					}
 					if (TrueAddList.Num() > 0)
 					{
-						if (AssetSetPolicy::AddAssetsToSet(InSetName, InType, TrueAddList) == false)
+						if (AssetSetPolicy::AddAssetsToSet(*CollectionContainer, InSetName, InType, TrueAddList) == false)
 						{
 							UE_LOG(LogPackageUtilities, Warning, TEXT("Collection Helper failed to add assets to collection %s."), *InSetName.ToString());
 							bResult = false;
@@ -452,7 +437,7 @@ bool FContentHelper::AssignSetContent(FName InSetName, ECollectionShareType::Typ
 			if (bAddCompleteInAssetList == true)
 			{
 				// Just add 'em all...
-				if (AssetSetPolicy::AddAssetsToSet(InSetName, InType, InAssetList) == false)
+				if (AssetSetPolicy::AddAssetsToSet(*CollectionContainer, InSetName, InType, InAssetList) == false)
 				{
 					UE_LOG(LogPackageUtilities, Warning, TEXT("Collection Helper failed to add assets to collection %s."), *InSetName.ToString());
 					bResult = false;
@@ -485,13 +470,13 @@ bool FContentHelper::UpdateSetContent(FName InSetName, ECollectionShareType::Typ
 	// Even when there is nothing to add, it will indicate the operation was a success. 
 	// For example, if a commandlet is run and a collection isn't generated, it would
 	// not be clear whether the commandlet actually completed successfully.
-	if (AssetSetPolicy::CreateAssetSet(InSetName, InType) == true)
+	if (AssetSetPolicy::CreateAssetSet(*CollectionContainer, InSetName, InType) == true)
 	{
 		// If there is nothing to update, we are done.
 		if ((InAddList.Num() >= 0) || (InRemoveList.Num() >= 0))
 		{
 			TArray<FSoftObjectPath> AssetsInCollection;
-			AssetSetPolicy::QueryAssetsInSet(InSetName, InType, AssetsInCollection);
+			AssetSetPolicy::QueryAssetsInSet(*CollectionContainer, InSetName, InType, AssetsInCollection);
 			if (AssetsInCollection.Num() != 0)
 			{
 				// Clean up the lists
@@ -509,7 +494,7 @@ bool FContentHelper::UpdateSetContent(FName InSetName, ECollectionShareType::Typ
 
 				if (TrueRemoveList.Num() > 0)
 				{
-					if (AssetSetPolicy::RemoveAssetsFromSet(InSetName, InType, TrueRemoveList) == false)
+					if (AssetSetPolicy::RemoveAssetsFromSet(*CollectionContainer, InSetName, InType, TrueRemoveList) == false)
 					{
 						UE_LOG(LogPackageUtilities, Warning, TEXT("Collection Helper failed to remove assets from collection %s."), *InSetName.ToString());
 						bResult = false;
@@ -527,7 +512,7 @@ bool FContentHelper::UpdateSetContent(FName InSetName, ECollectionShareType::Typ
 
 				if (TrueAddList.Num() > 0)
 				{
-					if (AssetSetPolicy::AddAssetsToSet(InSetName, InType, TrueAddList) == false)
+					if (AssetSetPolicy::AddAssetsToSet(*CollectionContainer, InSetName, InType, TrueAddList) == false)
 					{
 						UE_LOG(LogPackageUtilities, Warning, TEXT("Collection Helper failed to add assets to collection %s."), *InSetName.ToString());
 						bResult = false;
@@ -537,7 +522,7 @@ bool FContentHelper::UpdateSetContent(FName InSetName, ECollectionShareType::Typ
 			else
 			{
 				// Just add 'em all...
-				if (AssetSetPolicy::AddAssetsToSet(InSetName, InType, InAddList) == false)
+				if (AssetSetPolicy::AddAssetsToSet(*CollectionContainer, InSetName, InType, InAddList) == false)
 				{
 					UE_LOG(LogPackageUtilities, Warning, TEXT("Collection Helper failed to add assets to collection %s."), *InSetName.ToString());
 					bResult = false;
@@ -564,9 +549,19 @@ bool FContentHelper::QuerySetContent(FName InSetName, ECollectionShareType::Type
 		return false;
 	}
 
-	return AssetSetPolicy::QueryAssetsInSet(InSetName, InType, OutAssetPathNames);
+	return AssetSetPolicy::QueryAssetsInSet(*CollectionContainer, InSetName, InType, OutAssetPathNames);
 }
 
+FContentHelper::FContentHelper()
+	: FContentHelper(FCollectionManagerModule::GetModule().Get().GetProjectCollectionContainer())
+{
+}
+
+FContentHelper::FContentHelper(const TSharedRef<ICollectionContainer>& InCollectionContainer)
+	: bInitialized(false)
+	, CollectionContainer(InCollectionContainer)
+{
+}
 
 /**
  *	Initialize the Collection helper
@@ -648,20 +643,6 @@ bool FContentHelper::UpdateCollection(FName InCollectionName, ECollectionShareTy
 bool FContentHelper::QueryAssetsInCollection(FName InCollectionName, ECollectionShareType::Type InType, TArray<FSoftObjectPath>& OutAssetPaths)
 {
 	return this->QuerySetContent<FCollectionPolicy>(InCollectionName, InType, OutAssetPaths);
-}
-
-bool FContentHelper::QueryAssetsInCollection(FName InCollectionName, ECollectionShareType::Type InType, TArray<FName>& OutAssetPathNames)
-{
-	TArray<FSoftObjectPath> AssetPaths;
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	if (this->QuerySetContent<FCollectionPolicy>(InCollectionName, InType, AssetPaths))
-	{
-		OutAssetPathNames.Append(UE::SoftObjectPath::Private::ConvertSoftObjectPaths(AssetPaths));
-		return true;
-	}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
-	return false;
 }
 
 /*-----------------------------------------------------------------------------
@@ -1691,7 +1672,7 @@ int32 UPkgInfoCommandlet::Main( const FString& Params )
 
 		{
 			// Turn off log categories etc as it makes diffing hard
-			TGuardValue<ELogTimes::Type> GuardPrintLogTimes(GPrintLogTimes, ELogTimes::None);
+			TGuardValue GuardPrintLogTimes(GPrintLogTimes, ELogTimes::None);
 			TGuardValue GuardPrintLogCategory(GPrintLogCategory, false);
 			TGuardValue GuardPrintLogVerbosity(GPrintLogVerbosity, false);
 
@@ -1988,8 +1969,10 @@ struct CompressAnimationsFunctor
 				*PackageFileName);
 
 			UE_LOG(LogPackageUtilities, Warning, TEXT("%s (%s) Resetting with to default compression settings."), *AnimSeq->GetName(), *AnimSeq->GetFullName());
-			AnimSeq->BoneCompressionSettings = nullptr;
-			AnimSeq->CurveCompressionSettings = nullptr;
+
+			UE::Anim::IAnimSequenceCompilingManager::FinishCompilation({ AnimSeq });
+
+			AnimSeq->ResetCompressionSettings();
 			AnimSeq->CacheDerivedDataForCurrentPlatform();
 
 			// Automatic compression should have picked a suitable compressor
@@ -1998,7 +1981,7 @@ struct CompressAnimationsFunctor
 				// Update CompressCommandletVersion in that case, and create a proper DDC entry
 				// (with actual compressor)
 				AnimSeq->CompressCommandletVersion = CompressCommandletVersion;
-				AnimSeq->BeginCacheDerivedDataForCurrentPlatform();
+				AnimSeq->CacheDerivedDataForCurrentPlatform();
 				bDirtyPackage = true;
 			}
 

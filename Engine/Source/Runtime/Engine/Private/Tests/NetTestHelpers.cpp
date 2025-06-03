@@ -10,7 +10,6 @@
 #include "Engine/GameViewportClient.h"
 #include "Engine/PackageMapClient.h"
 #include "EngineUtils.h"
-#include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformMath.h"
@@ -34,23 +33,39 @@
 namespace UE::Net
 {
 
-FTestWorldInstance FTestWorldInstance::CreateServer(const TCHAR* InURL)
+FTestWorldInstance FTestWorldInstance::CreateServer(const TCHAR* InURL, const EReplicationSystem ReplicationSystem)
 {
+	const bool bPrevShouldUseIrisReplication = ShouldUseIrisReplication();
+	if (ReplicationSystem == EReplicationSystem::Iris)
+	{
+		SetUseIrisReplication(true);
+	}
+	else if (ReplicationSystem == EReplicationSystem::Generic)
+	{
+		SetUseIrisReplication(false);
+	}
+
 	FGameInstancePIEParameters ServerParams;
 	ServerParams.bSimulateInEditor = false;
 	ServerParams.bAnyBlueprintErrors = false;
 	ServerParams.bStartInSpectatorMode = false;
 	ServerParams.bRunAsDedicated = true;
 	ServerParams.bIsPrimaryPIEClient = false;
-	ServerParams.WorldFeatureLevel = ERHIFeatureLevel::SM5;
+	ServerParams.WorldFeatureLevel = ERHIFeatureLevel::Num;
 	ServerParams.EditorPlaySettings = nullptr;
 	ServerParams.NetMode = PIE_ListenServer;
+	ServerParams.OverrideMapURL = TEXT("/Engine/Maps/Entry"); // always start from an empty map. Otherwise it will clone the current editor map to start the server in.
 
 	FTestWorldInstance NewInstance(ServerParams);
 
 	FURL LocalURL(nullptr, InURL, TRAVEL_Absolute);
 	FString BrowseError;
 	GEngine->Browse(*NewInstance.GameInstance->GetWorldContext(), LocalURL, BrowseError);
+
+	if (ReplicationSystem != EReplicationSystem::Default)
+	{
+		SetUseIrisReplication(bPrevShouldUseIrisReplication);
+	}
 
 	return NewInstance;
 }
@@ -63,7 +78,7 @@ FTestWorldInstance FTestWorldInstance::CreateClient(int32 ServerPort)
 	ClientParams.bStartInSpectatorMode = false;
 	ClientParams.bRunAsDedicated = false;
 	ClientParams.bIsPrimaryPIEClient = false;
-	ClientParams.WorldFeatureLevel = ERHIFeatureLevel::SM5;
+	ClientParams.WorldFeatureLevel = ERHIFeatureLevel::Num;
 	ClientParams.EditorPlaySettings = nullptr;
 	ClientParams.NetMode = PIE_Client;
 
@@ -84,6 +99,28 @@ FTestWorldInstance FTestWorldInstance::CreateClient(int32 ServerPort)
 	FURL ClientURL(nullptr, *ClientURLString, TRAVEL_Absolute);
 	FString ClientBrowseError;
 	GEngine->Browse(*ClientWorldContext, ClientURL, ClientBrowseError);
+
+	return NewInstance;
+}
+
+FTestWorldInstance FTestWorldInstance::CreateProxy()
+{
+	FGameInstancePIEParameters ServerParams;
+	ServerParams.bSimulateInEditor = false;
+	ServerParams.bAnyBlueprintErrors = false;
+	ServerParams.bStartInSpectatorMode = false;
+	ServerParams.bRunAsDedicated = true;
+	ServerParams.bIsPrimaryPIEClient = false;
+	ServerParams.WorldFeatureLevel = ERHIFeatureLevel::Num;
+	ServerParams.EditorPlaySettings = nullptr;
+	ServerParams.NetMode = PIE_ListenServer;
+	ServerParams.OverrideMapURL = TEXT("/Engine/Maps/Entry"); // always start from an empty map. Otherwise it will clone the current editor map to start the server in.
+		
+	FTestWorldInstance NewInstance(ServerParams);
+
+	FURL LocalURL(nullptr, TEXT("/Engine/Maps/Entry?listen?NetDriverDef=ProxyNetDriver"), TRAVEL_Absolute);
+	FString BrowseError;
+	GEngine->Browse(*NewInstance.GameInstance->GetWorldContext(), LocalURL, BrowseError);
 
 	return NewInstance;
 }
@@ -128,10 +165,7 @@ void FTestWorldInstance::Shutdown()
 
 	if (World)
 	{
-		for (FActorIterator ActorIt(World); ActorIt; ++ActorIt)
-		{
-			ActorIt->RouteEndPlay(EEndPlayReason::EndPlayInEditor);
-		}
+		World->EndPlay(EEndPlayReason::EndPlayInEditor);
 	}
 
 	if (GameInstance)
@@ -142,10 +176,10 @@ void FTestWorldInstance::Shutdown()
 	
 	if (World)
 	{
-		World->BeginTearingDown();
 		GEngine->ShutdownWorldNetDriver(World);
+		constexpr bool bInformEngineOfDestroyedWorld = true;
+		World->DestroyWorld(bInformEngineOfDestroyedWorld);
 		GEngine->DestroyWorldContext(World);
-		World->CleanupWorld();
 	}
 }
 
@@ -176,8 +210,10 @@ FTestWorldInstance::FContext FTestWorldInstance::GetTestContext() const
 	{ 
 		.World = GetWorld(),
 		.NetDriver = GetNetDriver(),
+#if UE_WITH_IRIS
 		.IrisRepSystem = RepSystem,
 		.IrisRepBridge = RepBridge,
+#endif
 	};
 }
 
@@ -244,18 +280,45 @@ void FTestWorldInstance::UnloadStreamingLevel(FName LevelName)
 // FTestWorlds
 //============================================================================
 
-FTestWorlds::FTestWorlds(const TCHAR* ServerURL, float DeltaSeconds)
+FTestWorlds::FTestWorlds(const EReplicationSystem ReplicationSystem)
 	: Server(true)
-	, TickDeltaSeconds(DeltaSeconds)
 {
-	NetDriverCreatedHandle = FWorldDelegates::OnNetDriverCreated.AddRaw(this, &FTestWorlds::OnNetDriverCreated);
+	InitDelegates();
 
-	Server = FTestWorldInstance::CreateServer(ServerURL);
+	Server = FTestWorldInstance::CreateServer(TEXT("/Engine/Maps/Entry?listen?Game=/Script/Engine.GameMode"), ReplicationSystem);
+}
+
+FTestWorlds::FTestWorlds(const FString& MapName, const FString& GameModeName, const EReplicationSystem ReplicationSystem)
+	: Server(true)
+{
+	InitDelegates();
+
+	FString URL = FString::Printf(TEXT("%s?listen?Game=%s"), *MapName, *GameModeName);
+
+	Server = FTestWorldInstance::CreateServer(*URL, ReplicationSystem);
+}
+
+FTestWorlds::FTestWorlds(const TCHAR* ServerURL, const EReplicationSystem ReplicationSystem)
+	: Server(true)
+{
+	InitDelegates();
+
+	Server = FTestWorldInstance::CreateServer(ServerURL, ReplicationSystem);
 }
 
 FTestWorlds::~FTestWorlds()
 {
 	FWorldDelegates::OnNetDriverCreated.Remove(NetDriverCreatedHandle);
+}
+
+void FTestWorlds::SetTickInSeconds(float TickInSeconds)
+{
+	TickDeltaSeconds = TickInSeconds;
+}
+
+void FTestWorlds::InitDelegates()
+{
+	NetDriverCreatedHandle = FWorldDelegates::OnNetDriverCreated.AddRaw(this, &FTestWorlds::OnNetDriverCreated);
 }
 
 void FTestWorlds::OnNetDriverCreated(UWorld* InWorld, UNetDriver* InNetDriver)
@@ -273,7 +336,7 @@ bool FTestWorlds::CreateAndConnectClient()
 
 bool FTestWorlds::WaitForClientConnect(FTestWorldInstance& Client)
 {
-	return TickAllUntil([&Client]()
+	bool bConnected = TickAllUntil([&Client]()
 	{
 		if (UWorld* World = Client.GetWorld())
 		{
@@ -282,10 +345,19 @@ bool FTestWorlds::WaitForClientConnect(FTestWorldInstance& Client)
 		}
 		return false;
 	});
+
+	if (bConnected)
+	{
+		OnClientConnected.Broadcast(Client);
+	}
+
+	return bConnected;
 }
 
 void FTestWorlds::TickAll(int32 NumTicks)
 {
+	PreTickAllDelegate.Broadcast();
+
 	for (int32 i = 0; i < NumTicks; ++i)
 	{
 		TickServer();
@@ -423,7 +495,7 @@ UObject* FTestWorlds::FindReplicatedObjectOnClient(UObject* ServerObject, uint32
 		return nullptr;
 	}
 
-	if (ServerObject->GetWorld() != Server.GetWorld())
+	if (ServerObject->GetWorld() != Server.GetWorld() && ServerObject->GetOuter() != GetTransientPackage())
 	{
 		ensureMsgf(false, TEXT("FTestWorlds::FindReplicatedObjectOnClient received object %s not part of the Server world"), *GetFullNameSafe(ServerObject));
 		return nullptr;
@@ -435,7 +507,7 @@ UObject* FTestWorlds::FindReplicatedObjectOnClient(UObject* ServerObject, uint32
 	if (ServerContext.NetDriver->IsUsingIrisReplication())
 	{
 #if UE_WITH_IRIS
-	const FNetRefHandle NetHandle = ServerContext.IrisRepBridge->GetReplicatedRefHandle(ServerObject);
+		const FNetRefHandle NetHandle = ServerContext.IrisRepBridge->GetReplicatedRefHandle(ServerObject);
 
 		if (!NetHandle.IsValid())
 		{
@@ -445,18 +517,54 @@ UObject* FTestWorlds::FindReplicatedObjectOnClient(UObject* ServerObject, uint32
 
 		return ClientContext.IrisRepBridge->GetReplicatedObject(NetHandle);
 
-#endif // UE_WITH_IRIS
+#else
+		return nullptr;
+#endif
 	}
 	else
 	{
-		const FNetworkGUID NetGUID = ServerContext.NetDriver->GuidCache->GetNetGUID(ServerObject);
+		const FNetworkGUID NetGUID = ServerContext.NetDriver->GetNetGuidCache()->GetNetGUID(ServerObject);
 
 		if (!NetGUID.IsValid())
 		{
 			ensureMsgf(false, TEXT("FTestWorlds::FindReplicatedObjectOnClient ServerObject: %s is not replicated."), *GetFullNameSafe(ServerObject));
+			return nullptr;
 		}
 
-		return ClientContext.NetDriver->GuidCache->GetObjectFromNetGUID(NetGUID, false);
+		return ClientContext.NetDriver->GetNetGuidCache()->GetObjectFromNetGUID(NetGUID, false);
+	}
+}
+
+bool FTestWorlds::DoesReplicatedObjectExistOnClient(UObject* ServerObject, uint32 ClientIndex) const
+{
+	return IsValid(FindReplicatedObjectOnClient(ServerObject, ClientIndex));
+}
+
+bool FTestWorlds::IsServerObjectReplicated(const UObject* ServerObject) const
+{
+	using namespace UE::Net;
+
+	if (ServerObject->GetWorld() != Server.GetWorld() && ServerObject->GetOuter() != GetTransientPackage())
+	{
+		ensureMsgf(false, TEXT("FTestWorlds::FindReplicatedObjectOnClient received object %s not part of the Server world"), *GetFullNameSafe(ServerObject));
+		return false;
+	}
+
+	const FTestWorldInstance::FContext ServerContext = Server.GetTestContext();
+	
+	if (ServerContext.NetDriver->IsUsingIrisReplication())
+	{
+#if UE_WITH_IRIS
+		const FNetRefHandle NetHandle = ServerContext.IrisRepBridge->GetReplicatedRefHandle(ServerObject);
+		return NetHandle.IsValid();
+#else
+		return false;
+#endif
+	}
+	else
+	{
+		const FNetworkGUID NetGUID = ServerContext.NetDriver->GetNetGuidCache()->GetNetGUID(ServerObject);
+		return NetGUID.IsValid();
 	}
 }
 
@@ -468,7 +576,7 @@ FScopedCVarOverrideInt::FScopedCVarOverrideInt(const TCHAR* VariableName, int32 
 	if (Variable)
 	{
 		SavedValue = Variable->GetInt();
-		Variable->Set(Value);
+		Variable->Set(Value, ECVF_SetByConsole /* Use highest priority so we override even console setters */);
 	}
 }
 
@@ -476,9 +584,30 @@ FScopedCVarOverrideInt::~FScopedCVarOverrideInt()
 {
 	if (Variable)
 	{
-		Variable->Set(SavedValue);
+		Variable->Set(SavedValue, ECVF_SetByConsole);
 	}
 }
+
+//------------------------------------------------------------------------
+
+FScopedCVarOverrideFloat::FScopedCVarOverrideFloat(const TCHAR* VariableName, float Value)
+: Variable(IConsoleManager::Get().FindConsoleVariable(VariableName))
+{
+	if (Variable)
+	{
+		SavedValue = Variable->GetFloat();
+		Variable->Set(Value, ECVF_SetByConsole /* Use highest priority so we override even console setters */);
+	}
+}
+
+FScopedCVarOverrideFloat::~FScopedCVarOverrideFloat()
+{
+	if (Variable)
+	{
+		Variable->Set(SavedValue, ECVF_SetByConsole);
+	}
+}
+
 
 //------------------------------------------------------------------------
 

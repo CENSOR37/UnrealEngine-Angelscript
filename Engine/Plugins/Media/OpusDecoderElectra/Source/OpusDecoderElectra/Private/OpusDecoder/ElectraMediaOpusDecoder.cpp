@@ -14,6 +14,7 @@
 #include "IElectraDecoderOutputAudio.h"
 #include "IElectraDecoderResourceDelegate.h"
 #include "ElectraDecodersUtils.h"
+#include "Utils/ElectraBitstreamProcessorDefault.h"
 #include "Utils/MPEG/ElectraUtilsMP4.h"		// for parsing the 'dOps' box
 
 #include "opus_multistream.h"
@@ -151,6 +152,9 @@ public:
 	EOutputStatus HaveOutput() override;
 	TSharedPtr<IElectraDecoderOutput, ESPMode::ThreadSafe> GetOutput() override;
 
+	TSharedPtr<IElectraDecoderBitstreamProcessor, ESPMode::ThreadSafe> CreateBitstreamProcessor() override
+	{ return FElectraDecoderBitstreamProcessorDefault::Create(); }
+
 	void Suspend() override
 	{ }
 	void Resume() override
@@ -239,7 +243,7 @@ private:
 	// Input configuration
 	FDOpsConfig DOpsConfig;
 	bool bHaveParseddOps = false;
-	
+
 	// Output
 	TArray<IElectraDecoderAudioOutput::EChannelPosition> OutputChannelMap;
 };
@@ -260,13 +264,14 @@ public:
 		OutCodecFactories.Add(AsShared());
 	}
 
-	int32 SupportsFormat(const FString& InCodecFormat, bool bInEncoder, const TMap<FString, FVariant>& InOptions) const override
+	int32 SupportsFormat(TMap<FString, FVariant>& OutFormatInfo, const FString& InCodecFormat, bool bInEncoder, const TMap<FString, FVariant>& InOptions) const override
 	{
 		// Quick check if this is an ask for an encoder or for a 4CC we do not support.
 		if (bInEncoder || !Permitted4CCs.Contains(InCodecFormat))
 		{
 			return 0;
 		}
+		OutFormatInfo.Emplace(IElectraDecoderFormatInfo::HumanReadableFormatName, FVariant(FString(TEXT("Opus"))));
 		return 5;
 	}
 

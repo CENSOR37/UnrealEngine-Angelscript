@@ -4,8 +4,10 @@
 
 #include "Algo/Sort.h"
 #include "AssetRegistry/AssetDataTagMapSerializationDetails.h"
+#include "AutoRTFM.h"
 #include "Misc/PackageName.h"
 #include "Misc/Optional.h"
+#include "Misc/TransactionallySafeCriticalSection.h"
 #include "Misc/ScopeLock.h"
 #include "Serialization/ArrayWriter.h"
 #include "Serialization/MemoryReader.h"
@@ -165,11 +167,15 @@ static FString LocalizeIfComplexString(const FString& Value)
 
 namespace FixedTagPrivate
 {
+	FMarshalledText::FMarshalledText(const FUtf8String& InComplexString)
+		: String(InComplexString)
+	{
+	}
 	FMarshalledText::FMarshalledText(const FString& InComplexString)
 		: String(InComplexString)
 	{
 	}
-	FMarshalledText::FMarshalledText(FString&& InComplexString)
+	FMarshalledText::FMarshalledText(FUtf8String&& InComplexString)
 		: String(MoveTemp(InComplexString))
 	{
 	}
@@ -182,14 +188,14 @@ namespace FixedTagPrivate
 	{
 	}
 
-	const FString& FMarshalledText::GetAsComplexString() const
+	const FUtf8String& FMarshalledText::GetAsComplexString() const
 	{
 		return String;
 	}
 
 	FText FMarshalledText::GetAsText() const
 	{
-		return FTextStringHelper::CreateFromBuffer(*String);
+		return FTextStringHelper::CreateFromBuffer(StringCast<TCHAR>(*String).Get());
 	}
 
 	int64 FMarshalledText::GetResourceSize() const
@@ -210,6 +216,11 @@ namespace FixedTagPrivate
 	uint32 HashCaseSensitive(const TCHAR* Str, int32 Len)		
 	{
 		return CityHash32(reinterpret_cast<const char*>(Str), sizeof(TCHAR) * Len);
+	}
+
+	uint32 HashCaseSensitive(const UTF8CHAR* Str, int32 Len)
+	{
+		return CityHash32(reinterpret_cast<const char*>(Str), sizeof(UTF8CHAR) * Len);
 	}
 
 	uint32 HashCombineQuick(uint32 A, uint32 B)
@@ -362,7 +373,6 @@ namespace FixedTagPrivate
 
 	//////////////////////////////////////////////////////////////////////////
 
-
 	class FStoreManager
 	{
 	public:
@@ -376,7 +386,7 @@ namespace FixedTagPrivate
 
 		FStore* CreateAndRegister()
 		{
-			FScopeLock Lock(&Mutex);
+			UE::TScopeLock Lock(Mutex);
 
 			static constexpr uint32 Mask = Capacity - 1; 
 			for (uint32 RawIndex = ProbeIndex, RawEnd = ProbeIndex + Capacity; RawIndex < RawEnd + Capacity; ++RawIndex)
@@ -398,7 +408,7 @@ namespace FixedTagPrivate
 
 		void Unregister(FStore& Store)
 		{
-			FScopeLock Lock(&Mutex);
+			UE::TScopeLock Lock(Mutex);
 
 			check(Store.Index < Capacity);
 			check(Data[Store.Index] == &Store);
@@ -407,7 +417,7 @@ namespace FixedTagPrivate
 		}
 
 	private:		
-		FCriticalSection Mutex;
+		FTransactionallySafeCriticalSection Mutex;
 		FStore* Data[Capacity] = {};
 		uint32 ProbeIndex = 0;
 	}
@@ -430,7 +440,7 @@ namespace FixedTagPrivate
 		case EValueType::NumberlessExportPath:	return Store.NumberlessExportPaths[Index].ToString();
 		case EValueType::ExportPath:			return Store.ExportPaths[Index].ToString();
 		case EValueType::LocalizedText:
-			return bForStorage ? Store.Texts[Index].GetAsComplexString()
+			return bForStorage ? StringCast<TCHAR>(*Store.Texts[Index].GetAsComplexString()).Get()
 				: Store.Texts[Index].GetAsText().ToString();
 		}
 
@@ -968,11 +978,14 @@ namespace FixedTagPrivate
 
 	void FStore::Release() const
 	{
-		if (RefCount.Decrement() == 0)
+		UE_AUTORTFM_ONCOMMIT(this)
 		{
-			delete this;
-		}
-	} 
+			if (RefCount.Decrement() == 0)
+			{
+				delete this;
+			}
+		};
+	}
 
 	FStore::~FStore()
 	{
@@ -1041,7 +1054,7 @@ namespace FixedTagPrivate
 
 		template<> FAssetRegistryExportPath LoadItem()
 		{
-			if (Version >= FAssetRegistryVersion::ClassPaths)
+			if constexpr (Version >= FAssetRegistryVersion::ClassPaths)
 			{
 				FAssetRegistryExportPath ExportPath;
 				Ar << ExportPath;
@@ -1077,7 +1090,7 @@ namespace FixedTagPrivate
 		template<> FNumberlessPair LoadItem<>()
 		{
 			// Note: Don't change to constructor - only braced initialization evaluation order is guaranteed until C++17
-			return { LoadItem<decltype(FNumberlessPair::Key)>(), LoadItem<decltype(FNumberlessPair::Value)>() };
+			return { LoadItem<FDisplayNameEntryId>(), LoadItem<FValueId>() };
 		}
 
 		void SaveItem(FNumberedPair Pair)
@@ -1089,19 +1102,28 @@ namespace FixedTagPrivate
 		template<> FNumberedPair LoadItem<>()
 		{
 			// Note: Don't change to constructor - only braced initialization evaluation order is defined until C++17
-			return { LoadItem<decltype(FNumberedPair::Key)>(), LoadItem<decltype(FNumberedPair::Value)>() };
+			return { LoadItem<FName>(), LoadItem<FValueId>() };
 		}
 		
 		void SaveItem(const FMarshalledText& Text)
 		{
-			Ar << const_cast<FString&>(Text.GetAsComplexString());
+			Ar << const_cast<FUtf8String&>(Text.GetAsComplexString());
 		}
 
 		template<> FMarshalledText LoadItem()
 		{
-			FString ComplexString;
-			Ar << ComplexString;
-			return FMarshalledText(MoveTemp(ComplexString));
+			if constexpr (Version >= FAssetRegistryVersion::MarshalledTextAsUTF8String)
+			{
+				FUtf8String ComplexString;
+				Ar << ComplexString;
+				return FMarshalledText(MoveTemp(ComplexString));
+			}
+			else
+			{
+				FString ComplexString;
+				Ar << ComplexString;
+				return FMarshalledText(ComplexString);
+			}
 		}
 		
 		template<typename T>
@@ -1288,6 +1310,7 @@ namespace FixedTagPrivate
 
 	void SaveStore(const FStoreData& Store, FArchive& Ar)
 	{
+		// Saving always uses the latest FAssetRegistryVersion
 		TSerializer<FAssetRegistryVersion::LatestVersion>(Ar).Save(Store);
 	}
 
@@ -1304,14 +1327,18 @@ namespace FixedTagPrivate
 		// serialized with FAssetRegistryVersion::ClassPaths - 1 = FAssetRegistryVersion::AddedChunkHashes.
 		// The main purpose of hardcoding version value and passing it as template argument is to eliminate
 		// branches in performance critical serialization code.
-		// Note that we branch in this function only because it's the only fucntion used to load legacy 
+		// Note that we branch in this function only because it's the only function used to load legacy 
 		// asset registries in DiffAssetRegistries commandlet hence it's editor only code too
 		if (Version < FAssetRegistryVersion::ClassPaths)
 		{
 			TSerializer<FAssetRegistryVersion::AddedChunkHashes>(Ar).Load(*Store);
 		}
+		else if (Version <= FAssetRegistryVersion::AssetPackageDataHasPackageLocation)
+		{
+			TSerializer<FAssetRegistryVersion::AssetPackageDataHasPackageLocation>(Ar).Load(*Store);
+		}
 		else // Add more branches should serialization format change
-		{			
+		{
 			TSerializer<FAssetRegistryVersion::LatestVersion>(Ar).Load(*Store);
 		}
 		
@@ -1322,8 +1349,10 @@ namespace FixedTagPrivate
 		: Store(GStores.CreateAndRegister())
 	{}
 
-	TFuture<void> FAsyncStoreLoader::ReadInitialDataAndKickLoad(FArchive& Ar, uint32 MaxWorkerTasks)
+	TFuture<void> FAsyncStoreLoader::ReadInitialDataAndKickLoad(FArchive& Ar, uint32 MaxWorkerTasks, FAssetRegistryVersion::Type HeaderVersion)
 	{
+		// should only load latest version of data
+		check(HeaderVersion == FAssetRegistryVersion::LatestVersion);
 		Order = TSerializer<FAssetRegistryVersion::LatestVersion>(Ar).LoadHeader(*Store);
 
 		if (Order == ELoadOrder::TextFirst)
@@ -1343,10 +1372,12 @@ namespace FixedTagPrivate
 		return TFuture<void>();
 	}
 
-	TRefCountPtr<const FStore> FAsyncStoreLoader::LoadFinalData(FArchive& Ar)
+	TRefCountPtr<const FStore> FAsyncStoreLoader::LoadFinalData(FArchive& Ar, FAssetRegistryVersion::Type HeaderVersion)
 	{
 		if (Order.IsSet())
 		{
+			// should only load latest version of data
+			check(HeaderVersion == FAssetRegistryVersion::LatestVersion);
 			TSerializer<FAssetRegistryVersion::LatestVersion>(Ar).LoadFinalData(/* Out */ *Store, Order.GetValue());
 
 			return TRefCountPtr<const FStore>(Store);
@@ -1443,11 +1474,29 @@ FAssetDataTagMapSharedView::FAssetDataTagMapSharedView(const FAssetDataTagMapSha
 {
 	if (IsFixed())
 	{
-		FixedTagPrivate::GStores[Fixed.StoreIndex].AddRef();
+		FixedTagPrivate::FStore* Store = &FixedTagPrivate::GStores[Fixed.StoreIndex];
+		UE_AUTORTFM_OPEN
+		{
+			Store->AddRef();
+		};
+		UE_AUTORTFM_ONABORT(Store)
+		{
+			Store->Release();
+		};
 	}
 	else if (IsLoose())
 	{
-		Loose->RefCount.Increment(); //-V614
+		UE_AUTORTFM_OPEN
+		{
+			Loose->RefCount.Increment(); //-V614
+		};
+		UE_AUTORTFM_ONABORT(Loose = this->Loose)
+		{
+			if (Loose->RefCount.Decrement() == 0)
+			{
+				delete Loose;
+			}
+		};
 	}
 }
 
@@ -1460,7 +1509,15 @@ FAssetDataTagMapSharedView::FAssetDataTagMapSharedView(FAssetDataTagMapSharedVie
 FAssetDataTagMapSharedView::FAssetDataTagMapSharedView(FixedTagPrivate::FMapHandle InFixed)
 	: Fixed(InFixed)
 {
-	FixedTagPrivate::GStores[Fixed.StoreIndex].AddRef();
+	FixedTagPrivate::FStore* Store = &FixedTagPrivate::GStores[Fixed.StoreIndex];
+	UE_AUTORTFM_OPEN
+	{
+		Store->AddRef();
+	};
+	UE_AUTORTFM_ONABORT(Store)
+	{
+		Store->Release();
+	};
 }
 
 FAssetDataTagMapSharedView::FAssetDataTagMapSharedView(FAssetDataTagMap&& InLoose)
@@ -1468,7 +1525,10 @@ FAssetDataTagMapSharedView::FAssetDataTagMapSharedView(FAssetDataTagMap&& InLoos
 	if (InLoose.Num())
 	{
 		Loose = new FAssetDataTagMap(MoveTemp(InLoose));
-		Loose->RefCount.Set(1);
+		UE_AUTORTFM_OPEN
+		{
+			Loose->RefCount.Increment();
+		};
 	}
 }
 
@@ -1490,14 +1550,21 @@ FAssetDataTagMapSharedView::~FAssetDataTagMapSharedView()
 {
 	if (IsFixed())
 	{
-		FixedTagPrivate::GStores[Fixed.StoreIndex].Release();
+		FixedTagPrivate::FStore* Store = &FixedTagPrivate::GStores[Fixed.StoreIndex];
+		UE_AUTORTFM_ONCOMMIT(Store)
+		{
+			Store->Release();
+		};
 	}
 	else if (IsLoose())
 	{
-		if (Loose->RefCount.Decrement() == 0)
+		UE_AUTORTFM_ONCOMMIT(Loose = this->Loose)
 		{
-			delete Loose;
-		}
+			if (Loose->RefCount.Decrement() == 0)
+			{
+				delete Loose;
+			}
+		};
 	}
 }
 
@@ -1629,6 +1696,17 @@ SIZE_T FAssetDataTagMapSharedView::FMemoryCounter::GetFixedSize() const
 	}
 
 	return Out;
+}
+
+void FAssetDataTagMapSharedView::FMemoryCounter::ReportFixedStoreBreakdown() const
+{
+	for (uint32 StoreIndex : FixedStoreIndices)
+	{
+		uint32 Idx = 0;
+		VisitViews(FixedTagPrivate::GStores[StoreIndex], [StoreIndex, &Idx] (auto& View) {
+			UE_LOG(LogAssetDataTags, Log, TEXT("Store[%d]:View[%d]: Num=%d Size=%" SIZE_T_FMT "k"), StoreIndex, Idx++, View.Num(), View.Num() * View.GetTypeSize() / 1024);
+		});
+	}
 }
 
 ////////////////////////////////////////////////////////////////////////////

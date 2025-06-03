@@ -5,216 +5,180 @@
 #include "BlueprintActionDatabaseRegistrar.h"
 #include "BlueprintNodeSpawner.h"
 #include "Core/CameraRigAsset.h"
-#include "Core/CameraVariableAssets.h"
 #include "EdGraphSchema_K2.h"
-#include "EditorCategoryUtils.h"
-#include "GameFramework/BlueprintCameraVariableTable.h"
 #include "GameFramework/CameraRigParameterInterop.h"
 #include "K2Node_CallFunction.h"
-#include "KismetCompiler.h"
+#include "Kismet/BlueprintInstancedStructLibrary.h"
 #include "Kismet2/BlueprintEditorUtils.h"
+#include "KismetCompiler.h"
 
 #define LOCTEXT_NAMESPACE "K2Node_SetCameraRigParameters"
-
-const FName UK2Node_SetCameraRigParameters::CameraRigPinName(TEXT("CameraRig"));
-const FName UK2Node_SetCameraRigParameters::CameraVariableTablePinName(TEXT("CameraVariableTable"));
 
 UK2Node_SetCameraRigParameters::UK2Node_SetCameraRigParameters(const FObjectInitializer& ObjectInit)
 	: Super(ObjectInit)
 {
 }
 
+void UK2Node_SetCameraRigParameters::Initialize(const FAssetData& UnloadedCameraRig)
+{
+	CameraRig = Cast<UCameraRigAsset>(UnloadedCameraRig.GetAsset());
+}
+
 void UK2Node_SetCameraRigParameters::AllocateDefaultPins()
 {
-	using namespace UE::Cameras;
-
-	// Add execution pins.
-	CreatePin(EGPD_Input, UEdGraphSchema_K2::PC_Exec, UEdGraphSchema_K2::PN_Execute);
-	CreatePin(EGPD_Output, UEdGraphSchema_K2::PC_Exec, UEdGraphSchema_K2::PN_Then);
-
-	// Add evalation result pin.
-	CreatePin(EGPD_Input, UEdGraphSchema_K2::PC_Struct, FBlueprintCameraVariableTable::StaticStruct(), CameraVariableTablePinName);
-
-	// Add camera rig pin.
-	CreatePin(EGPD_Input, UEdGraphSchema_K2::PC_Object, UCameraRigAsset::StaticClass(), CameraRigPinName);
-	
 	Super::AllocateDefaultPins();
+
+	CreateParameterPins();
 }
 
 void UK2Node_SetCameraRigParameters::ReallocatePinsDuringReconstruction(TArray<UEdGraphPin*>& OldPins) 
 {
-	AllocateDefaultPins();
-
-	TArrayView<UEdGraphPin* const> PinsToSearch = OldPins;
-	if (UCameraRigAsset* CameraRig = GetCameraRig(&PinsToSearch))
-	{
-		// The camera rig might not be loaded yet.
-		PreloadObject(CameraRig);
-		for (UCameraRigInterfaceParameter* InterfaceParameter : CameraRig->Interface.InterfaceParameters)
-		{
-			PreloadObject(InterfaceParameter);
-			if (InterfaceParameter)
+	// Remove old camera rig pin name. Do this before calling AllocateDefaultPins() because
+	// we need our CameraRig property set to (re)create our parameter pins.
+	const FName OldCameraRigPinName = TEXT("CameraRig");
+	UEdGraphPin** OldCameraRigPin = OldPins.FindByPredicate([&OldCameraRigPinName](UEdGraphPin* OldPin)
 			{
-				PreloadObject(InterfaceParameter->PrivateVariable);
+				return OldPin->PinName == OldCameraRigPinName;
+			});
+	if (OldCameraRigPin)
+	{
+		CameraRig = Cast<UCameraRigAsset>((*OldCameraRigPin)->DefaultObject);
+		(*OldCameraRigPin)->DefaultObject = nullptr;
+		(*OldCameraRigPin)->DefaultValue.Reset();
+	}
+
+	// The camera rig might not be loaded yet when we are rebuilt on startup.
+	if (CameraRig)
+	{
+		PreloadObject(CameraRig);
+		for (UCameraObjectInterfaceBlendableParameter* BlendableParameter : CameraRig->Interface.BlendableParameters)
+		{
+			PreloadObject(BlendableParameter);
+			if (BlendableParameter)
+			{
+				PreloadObject(const_cast<UScriptStruct*>(BlendableParameter->BlendableStructType.Get()));
 			}
 		}
+		for (UCameraObjectInterfaceDataParameter* DataParameter : CameraRig->Interface.DataParameters)
+		{
+			PreloadObject(DataParameter);
+			if (DataParameter)
+			{
+				PreloadObject(const_cast<UObject*>(DataParameter->DataTypeObject.Get()));
+			}
+		}
+	}
 
-		CreatePinsForCameraRig(CameraRig);
+	// Create all default pins, including the parameter pins.
+	AllocateDefaultPins();
+
+	// Upgrade old result pin name to new pin name.
+	const FName OldResultPinName = TEXT("CameraEvaluationResult");
+	UEdGraphPin** OldResultPin = OldPins.FindByPredicate([&OldResultPinName](UEdGraphPin* OldPin)
+			{
+				return OldPin->PinName == OldResultPinName;
+			});
+	if (OldResultPin)
+	{
+		UEdGraphPin* NewResultPin = FindPin(CameraNodeEvaluationResultPinName);
+		check(NewResultPin);
+		NewResultPin->MovePersistentDataFromOldPin(**OldResultPin);
 	}
 
 	RestoreSplitPins(OldPins);
 }
 
-void UK2Node_SetCameraRigParameters::PostPlacedNewNode()
+FText UK2Node_SetCameraRigParameters::GetNodeTitle(ENodeTitleType::Type TitleType) const
 {
-	Super::PostPlacedNewNode();
-
-	if (UCameraRigAsset* CameraRig = GetCameraRig())
-	{
-		CreatePinsForCameraRig(CameraRig);
-	}
-}
-
-void UK2Node_SetCameraRigParameters::PinConnectionListChanged(UEdGraphPin* Pin)
-{
-	Super::PinConnectionListChanged(Pin);
-
-	if (Pin && (Pin->PinName == CameraRigPinName))
-	{
-		OnCameraRigChanged();
-	}
-}
-
-void UK2Node_SetCameraRigParameters::PinDefaultValueChanged(UEdGraphPin* ChangedPin) 
-{
-	if (ChangedPin && (ChangedPin->PinName == CameraRigPinName))
-	{
-		OnCameraRigChanged();
-	}
+	return FText::Format(
+			LOCTEXT("BaseNodeTitle", "SET on {0}"),
+			FText::FromString(GetNameSafe(CameraRig)));
 }
 
 FText UK2Node_SetCameraRigParameters::GetTooltipText() const
 {
-	return LOCTEXT("NodeTooltip", "Sets values for the exposed parameters on the given camera rig.");
+	return FText::Format(
+			LOCTEXT("NodeTooltip", "Sets the values of all camera rig parameters on {0} on the given evaluation data."),
+			FText::FromString(GetNameSafe(CameraRig)));
 }
 
-FText UK2Node_SetCameraRigParameters::GetNodeTitle(ENodeTitleType::Type TitleType) const
+void UK2Node_SetCameraRigParameters::GetMenuActions(FBlueprintActionDatabaseRegistrar& ActionRegistrar, const FAssetData& CameraRigAssetData) const
 {
-	return LOCTEXT("BaseNodeTitle", "Set Camera Rig Parameters");
+	const FText BaseCategoryString = GetMenuCategory();
+
+	UBlueprintNodeSpawner* NodeSpawner = UBlueprintNodeSpawner::Create(GetClass());
+	NodeSpawner->DefaultMenuSignature.Category = BaseCategoryString;
+	NodeSpawner->DefaultMenuSignature.MenuName = FText::Format(
+			LOCTEXT("SetCameraRigParameterActionMenuName", "Set all parameters on {0}"),
+			FText::FromName(CameraRigAssetData.AssetName));
+	NodeSpawner->CustomizeNodeDelegate = UBlueprintNodeSpawner::FCustomizeNodeDelegate::CreateLambda(
+			[CameraRigAssetData](UEdGraphNode* NewNode, bool bIsTemplateNode)
+			{
+				UK2Node_SetCameraRigParameters* NewSetter = CastChecked<UK2Node_SetCameraRigParameters>(NewNode);
+				NewSetter->Initialize(CameraRigAssetData);
+			});
+
+	ActionRegistrar.AddBlueprintAction(CameraRigAssetData, NodeSpawner);
 }
 
-void UK2Node_SetCameraRigParameters::GetMenuActions(FBlueprintActionDatabaseRegistrar& ActionRegistrar) const
-{
-	UClass* ActionKey = GetClass();
-	if (ActionRegistrar.IsOpenForRegistration(ActionKey))
-	{
-		UBlueprintNodeSpawner* NodeSpawner = UBlueprintNodeSpawner::Create(GetClass());
-		check(NodeSpawner != nullptr);
-
-		ActionRegistrar.AddBlueprintAction(ActionKey, NodeSpawner);
-	}
-}
-
-FText UK2Node_SetCameraRigParameters::GetMenuCategory() const
-{
-	return FEditorCategoryUtils::GetCommonCategory(FCommonEditorCategory::Gameplay);
-}
-
-void UK2Node_SetCameraRigParameters::ExpandNode(class FKismetCompilerContext& CompilerContext, UEdGraph* SourceGraph)
+void UK2Node_SetCameraRigParameters::ExpandNode(FKismetCompilerContext& CompilerContext, UEdGraph* SourceGraph)
 {
 	Super::ExpandNode(CompilerContext, SourceGraph);
 
-	UCameraRigAsset* CameraRig = GetCameraRig();
-
-	if (!CameraRig)
+	if (!ValidateCameraRigBeforeExpandNode(CompilerContext))
 	{
-		CompilerContext.MessageLog.Error(*LOCTEXT("ErrorMissingCameraRig", "SetCameraRigParameters node @@ doesn't have a camera rig set.").ToString(), this);
 		BreakAllNodeLinks();
 		return;
 	}
 
-	// Get all the pins that correspond to parameters we want to override.
-	TArray<UEdGraphPin*> RigParameterPins;
-	GetCameraRigParameterPins(RigParameterPins);
-
-	UEdGraphPin* const CameraRigPin = FindPinChecked(CameraRigPinName);
-	UEdGraphPin* const CameraVariableTablePin = FindPinChecked(CameraVariableTablePinName);
+	UEdGraphPin* const CameraNodeEvaluationResultPin = GetCameraNodeEvaluationResultPin();
 
 	UEdGraphPin* OriginalThenPin = GetThenPin();
 	UEdGraphPin* PreviousThenPin = nullptr;
+	
+	// For each blendable and data parameter, we figure out the type of SetXxxParameter function to call on the UCameraRigParameterInterop
+	// function library. We then make a K2Node_CallFunction node for it, and connect all its inputs, including connecting the parameter
+	// value to whatever our node's corresponding parameter value pin was connected to. As we go, we chain the exec/then pins, basically
+	// transforming our SetCameraRigParameters node into a chain of individual setter function calls.
 
-	for (UEdGraphPin* RigParameterPin : RigParameterPins)
+	TArray<UEdGraphPin*> BlendableParameterPins;
+	FindBlendableParameterPins(BlendableParameterPins);
+	for (UEdGraphPin* RigParameterPin : BlendableParameterPins)
 	{
-		UCameraRigInterfaceParameter* InterfaceParameter = CameraRig->Interface.FindInterfaceParameterByName(RigParameterPin->GetName());
-		if (!InterfaceParameter)
+		const UCameraObjectInterfaceBlendableParameter* BlendableParameter = CameraRig->Interface.FindBlendableParameterByName(RigParameterPin->GetName());
+		if (!BlendableParameter)
 		{
 			CompilerContext.MessageLog.Error(*LOCTEXT("ErrorMissingParameter", "SetCameraRigParameters node @@ is trying to set parameter @@ but camera rig @@ has no such parameter.").ToString(), this, *RigParameterPin->GetName(), CameraRig);
 			continue;
 		}
 
-		if (!InterfaceParameter->PrivateVariable)
+		if (!BlendableParameter->PrivateVariableID)
 		{
 			CompilerContext.MessageLog.Error(*LOCTEXT("ErrorMissingParameterVariable", "SetCameraRigParameters node @@ needs camera rig @@ to be built.").ToString(), this, CameraRig);
 			continue;
 		}
 
-		// Figure out the sort of SetXxxParameter function we want to call for this parameter.
-		FName CallSetParameterFuncName;
-		switch (InterfaceParameter->PrivateVariable->GetVariableType())
-		{
-			case ECameraVariableType::Boolean:
-				CallSetParameterFuncName = GET_FUNCTION_NAME_CHECKED(UCameraRigParameterInterop, SetBooleanParameter);
-				break;
-			case ECameraVariableType::Integer32:
-				CallSetParameterFuncName = GET_FUNCTION_NAME_CHECKED(UCameraRigParameterInterop, SetIntegerParameter);
-				break;
-			case ECameraVariableType::Float:
-				CallSetParameterFuncName = GET_FUNCTION_NAME_CHECKED(UCameraRigParameterInterop, SetFloatParameter);
-				break;
-			case ECameraVariableType::Double:
-				CallSetParameterFuncName = GET_FUNCTION_NAME_CHECKED(UCameraRigParameterInterop, SetDoubleParameter);
-				break;
-			case ECameraVariableType::Vector2d:
-				CallSetParameterFuncName = GET_FUNCTION_NAME_CHECKED(UCameraRigParameterInterop, SetVector2Parameter);
-				break;
-			case ECameraVariableType::Vector3d:
-				CallSetParameterFuncName = GET_FUNCTION_NAME_CHECKED(UCameraRigParameterInterop, SetVector3Parameter);
-				break;
-			case ECameraVariableType::Vector4d:
-				CallSetParameterFuncName = GET_FUNCTION_NAME_CHECKED(UCameraRigParameterInterop, SetVector4Parameter);
-				break;
-			case ECameraVariableType::Rotator3d:
-				CallSetParameterFuncName = GET_FUNCTION_NAME_CHECKED(UCameraRigParameterInterop, SetRotatorParameter);
-				break;
-			case ECameraVariableType::Transform3d:
-				CallSetParameterFuncName = GET_FUNCTION_NAME_CHECKED(UCameraRigParameterInterop, SetTransformParameter);
-				break;
-		}
-		if (CallSetParameterFuncName.IsNone())
-		{
-			CompilerContext.MessageLog.Error(*LOCTEXT("ErrorUnsupportedParameterType", "SetCameraRigParameters node @@ is trying to set parameter @@ but it has an unsupported type.").ToString(), this, *RigParameterPin->GetName());
-			continue;
-		}
-
 		// Make the SetXxxParameter function call node.
 		UK2Node_CallFunction* CallSetParameter = CompilerContext.SpawnIntermediateNode<UK2Node_CallFunction>(this, SourceGraph);
-		CallSetParameter->FunctionReference.SetExternalMember(CallSetParameterFuncName, UCameraRigParameterInterop::StaticClass());
+		CallSetParameter->FunctionReference.SetExternalMember(TEXT("SetCameraParameter"), UCameraRigParameterInterop::StaticClass());
 		CallSetParameter->AllocateDefaultPins();
+		CompilerContext.MessageLog.NotifyIntermediateObjectCreation(CallSetParameter, SourceGraph);
 
-		// Connect the variable table pin that specifies where the parameter should be overriden.
-		UEdGraphPin* CallSetParameterVariableTablePin = CallSetParameter->FindPinChecked(TEXT("VariableTable"));
-		CompilerContext.CopyPinLinksToIntermediate(*CameraVariableTablePin, *CallSetParameterVariableTablePin);
+		// Connect the camera evaluation result argument.
+		UEdGraphPin* CallSetParameterResultPin = CallSetParameter->FindPinChecked(TEXT("CameraData"));
+		CompilerContext.CopyPinLinksToIntermediate(*CameraNodeEvaluationResultPin, *CallSetParameterResultPin);
 
-		// Connect the camera rig argument.
+		// Set the camera rig argument.
 		UEdGraphPin* CallSetParameterCameraRigPin = CallSetParameter->FindPinChecked(TEXT("CameraRig"));
-		CompilerContext.CopyPinLinksToIntermediate(*CameraRigPin, *CallSetParameterCameraRigPin);
+		CallSetParameterCameraRigPin->DefaultObject = CameraRig;
 
 		// Set the parameter name argument.
 		UEdGraphPin* CallSetParameterNamePin = CallSetParameter->FindPinChecked(TEXT("ParameterName"));
-		CallSetParameterNamePin->DefaultValue = InterfaceParameter->InterfaceParameterName;
+		CallSetParameterNamePin->DefaultValue = BlendableParameter->InterfaceParameterName;
 
 		// Set or connect the parameter value argument.
-		UEdGraphPin* CallSetParameterValuePin = CallSetParameter->FindPinChecked(TEXT("ParameterValue"));
+		UEdGraphPin* CallSetParameterValuePin = CallSetParameter->FindPinChecked(TEXT("NewValue"));
+		CallSetParameterValuePin->PinType = RigParameterPin->PinType;
 		CallSetParameterValuePin->DefaultValue = RigParameterPin->DefaultValue;
 		CallSetParameterValuePin->DefaultTextValue = RigParameterPin->DefaultTextValue;
 		CallSetParameterValuePin->AutogeneratedDefaultValue = RigParameterPin->AutogeneratedDefaultValue;
@@ -224,8 +188,7 @@ void UK2Node_SetCameraRigParameters::ExpandNode(class FKismetCompilerContext& Co
 			CompilerContext.MovePinLinksToIntermediate(*RigParameterPin, *CallSetParameterValuePin);
 		}
 
-		// Connect the SetXxxParameter node to the chain of other similar nodes. The SetCameraRigParameters node
-		// effectively transforms into a chain of individual setter function calls.
+		// Chain the execution.
 		UEdGraphPin* CallSetParameterExecPin = CallSetParameter->GetExecPin();
 		if (PreviousThenPin)
 		{
@@ -240,6 +203,69 @@ void UK2Node_SetCameraRigParameters::ExpandNode(class FKismetCompilerContext& Co
 		PreviousThenPin = CallSetParameter->GetThenPin();
 	}
 
+	TArray<UEdGraphPin*> DataParameterPins;
+	FindDataParameterPins(DataParameterPins);
+	for (UEdGraphPin* RigParameterPin : DataParameterPins)
+	{
+		const UCameraObjectInterfaceDataParameter* DataParameter = CameraRig->Interface.FindDataParameterByName(RigParameterPin->GetName());
+		if (!DataParameter)
+		{
+			CompilerContext.MessageLog.Error(*LOCTEXT("ErrorMissingParameter", "SetCameraRigParameters node @@ is trying to set parameter @@ but camera rig @@ has no such parameter.").ToString(), this, *RigParameterPin->GetName(), CameraRig);
+			continue;
+		}
+
+		if (!DataParameter->PrivateDataID.IsValid())
+		{
+			CompilerContext.MessageLog.Error(*LOCTEXT("ErrorMissingParameterVariable", "SetCameraRigParameters node @@ needs camera rig @@ to be built.").ToString(), this, CameraRig);
+			continue;
+		}
+
+		// Make the SetXxxData function call node.
+		UK2Node_CallFunction* CallSetParameter = CompilerContext.SpawnIntermediateNode<UK2Node_CallFunction>(this, SourceGraph);
+		CallSetParameter->FunctionReference.SetExternalMember(TEXT("SetCameraParameter"), UCameraRigParameterInterop::StaticClass());
+		CallSetParameter->AllocateDefaultPins();
+		CompilerContext.MessageLog.NotifyIntermediateObjectCreation(CallSetParameter, SourceGraph);
+
+		UEdGraphPin* CurExecPin = CallSetParameter->GetExecPin();
+
+		// Connect the camera evaluation result argument.
+		UEdGraphPin* CallSetParameterResultPin = CallSetParameter->FindPinChecked(TEXT("CameraData"));
+		CompilerContext.CopyPinLinksToIntermediate(*CameraNodeEvaluationResultPin, *CallSetParameterResultPin);
+
+		// Set the camera rig argument.
+		UEdGraphPin* CallSetParameterCameraRigPin = CallSetParameter->FindPinChecked(TEXT("CameraRig"));
+		CallSetParameterCameraRigPin->DefaultObject = CameraRig;
+
+		// Set the parameter name argument.
+		UEdGraphPin* CallSetParameterNamePin = CallSetParameter->FindPinChecked(TEXT("ParameterName"));
+		CallSetParameterNamePin->DefaultValue = DataParameter->InterfaceParameterName;
+
+		// Set or connect the parameter value argument.
+		UEdGraphPin* CallSetParameterValuePin = CallSetParameter->FindPinChecked(TEXT("NewValue"));
+		CallSetParameterValuePin->PinType = RigParameterPin->PinType;
+		CallSetParameterValuePin->DefaultValue = RigParameterPin->DefaultValue;
+		CallSetParameterValuePin->DefaultTextValue = RigParameterPin->DefaultTextValue;
+		CallSetParameterValuePin->AutogeneratedDefaultValue = RigParameterPin->AutogeneratedDefaultValue;
+		CallSetParameterValuePin->DefaultObject = RigParameterPin->DefaultObject;
+		if (RigParameterPin->LinkedTo.Num() > 0)
+		{
+			CompilerContext.MovePinLinksToIntermediate(*RigParameterPin, *CallSetParameterValuePin);
+		}
+
+		// Chain the execution.
+		if (PreviousThenPin)
+		{
+			PreviousThenPin->MakeLinkTo(CurExecPin);
+		}
+		else
+		{
+			UEdGraphPin* ThisExecPin = GetExecPin();
+			CompilerContext.MovePinLinksToIntermediate(*ThisExecPin, *CurExecPin);
+		}
+
+		PreviousThenPin = CallSetParameter->GetThenPin();
+	}
+
 	// Connect the last node if necessary.
 	if (OriginalThenPin && PreviousThenPin && OriginalThenPin->LinkedTo.Num() > 0)
 	{
@@ -249,186 +275,87 @@ void UK2Node_SetCameraRigParameters::ExpandNode(class FKismetCompilerContext& Co
 	BreakAllNodeLinks();
 }
 
-UEdGraphPin* UK2Node_SetCameraRigParameters::GetCameraRigPin(TArrayView<UEdGraphPin* const>* InPinsToSearch) const
+void UK2Node_SetCameraRigParameters::CreateParameterPins()
 {
-	TArrayView<UEdGraphPin* const> PinsToSearch = MakeArrayView(Pins);
-	if (InPinsToSearch)
+	BlendableParameterPinNames.Reset();
+	DataParameterPinNames.Reset();
+
+	if (!CameraRig)
 	{
-		PinsToSearch = *InPinsToSearch;
+		return;
 	}
 
-	UEdGraphPin* CameraRigPin = nullptr;
-	for (UEdGraphPin* Pin : PinsToSearch)
+	for (const UCameraObjectInterfaceBlendableParameter* BlendableParameter : CameraRig->Interface.BlendableParameters)
 	{
-		if (Pin && Pin->PinName == CameraRigPinName)
-		{
-			CameraRigPin = Pin;
-			break;
-		}
-	}
-	check(CameraRigPin == nullptr || CameraRigPin->Direction == EGPD_Input);
-	return CameraRigPin;
-}
-
-UEdGraphPin* UK2Node_SetCameraRigParameters::GetCameraEvaluationResultPin() const
-{
-	UEdGraphPin* ResultPin = nullptr;
-	for (UEdGraphPin* Pin : Pins)
-	{
-		if (Pin && Pin->PinName == CameraRigPinName)
-		{
-			ResultPin = Pin;
-			break;
-		}
-	}
-	check(ResultPin == nullptr || ResultPin->Direction == EGPD_Input);
-	return ResultPin;
-}
-
-void UK2Node_SetCameraRigParameters::GetCameraRigParameterPins(TArray<UEdGraphPin*>& OutParameterPins) const
-{
-	for (UEdGraphPin* Pin : Pins)
-	{
-		if (IsCameraRigParameterPin(Pin))
-		{
-			OutParameterPins.Add(Pin);
-		}
-	}
-}
-
-bool UK2Node_SetCameraRigParameters::IsCameraRigParameterPin(UEdGraphPin* Pin) const
-{
-	return Pin->PinName != UEdGraphSchema_K2::PN_Execute &&
-		Pin->PinName != UEdGraphSchema_K2::PN_Then &&
-		Pin->PinName != UEdGraphSchema_K2::PN_ReturnValue &&
-		Pin->PinName != CameraRigPinName &&
-		Pin->PinName != CameraVariableTablePinName;
-}
-
-void UK2Node_SetCameraRigParameters::CreatePinsForCameraRig(UCameraRigAsset* CameraRig, TArray<UEdGraphPin*>* CreatedPins)
-{
-	check(CameraRig);
-
-	const UEdGraphSchema_K2* K2Schema = GetDefault<UEdGraphSchema_K2>();
-
-	for (UCameraRigInterfaceParameter* InterfaceParameter : CameraRig->Interface.InterfaceParameters)
-	{
-		if (!ensure(InterfaceParameter))
+		if (!ensure(BlendableParameter))
 		{
 			continue;
 		}
 
-		if (!InterfaceParameter->PrivateVariable)
+		if (!BlendableParameter->PrivateVariableID)
 		{
 			// Camera rig isn't fully built.
 			continue;
 		}
-
-		FName NewPinCategory;
-		FName NewPinSubCategory;
-		UObject* NewPinSubCategoryObject = nullptr;
-		switch (InterfaceParameter->PrivateVariable->GetVariableType())
-		{
-			case ECameraVariableType::Boolean:
-				NewPinCategory = UEdGraphSchema_K2::PC_Boolean;
-				break;
-			case ECameraVariableType::Integer32:
-				NewPinCategory = UEdGraphSchema_K2::PC_Int;
-				break;
-			case ECameraVariableType::Float:
-				// We'll cast down to float.
-				NewPinCategory = UEdGraphSchema_K2::PC_Real;
-				NewPinSubCategory = UEdGraphSchema_K2::PC_Float;
-				break;
-			case ECameraVariableType::Double:
-				NewPinCategory = UEdGraphSchema_K2::PC_Real;
-				NewPinSubCategory = UEdGraphSchema_K2::PC_Double;
-				break;
-			case ECameraVariableType::Vector2d:
-				NewPinCategory = UEdGraphSchema_K2::PC_Struct;
-				NewPinSubCategoryObject = TBaseStructure<FVector2D>::Get();
-				break;
-			case ECameraVariableType::Vector3d:
-				NewPinCategory = UEdGraphSchema_K2::PC_Struct;
-				NewPinSubCategoryObject = TBaseStructure<FVector>::Get();
-				break;
-			case ECameraVariableType::Vector4d:
-				NewPinCategory = UEdGraphSchema_K2::PC_Struct;
-				NewPinSubCategoryObject = TBaseStructure<FVector4>::Get();
-				break;
-			case ECameraVariableType::Rotator3d:
-				NewPinCategory = UEdGraphSchema_K2::PC_Struct;
-				NewPinSubCategoryObject = TBaseStructure<FRotator>::Get();
-				break;
-			case ECameraVariableType::Transform3d:
-				NewPinCategory = UEdGraphSchema_K2::PC_Struct;
-				NewPinSubCategoryObject = TBaseStructure<FTransform>::Get();
-				break;
-		}
-		if (NewPinCategory.IsNone())
+		
+		FEdGraphPinType PinType = MakeBlendableParameterPinType(BlendableParameter);
+		if (PinType.PinCategory.IsNone())
 		{
 			// Unsupported type for Blueprints.
 			continue;
 		}
 
-		UEdGraphPin* NewPin = CreatePin(
-				EGPD_Input, 
-				NewPinCategory, NewPinSubCategory, NewPinSubCategoryObject, 
-				FName(InterfaceParameter->InterfaceParameterName));
-		if (CreatedPins)
+		UEdGraphPin* NewPin = CreatePin(EGPD_Input, PinType, FName(BlendableParameter->InterfaceParameterName));
+		BlendableParameterPinNames.Add(NewPin->PinName);
+	}
+
+	for (const UCameraObjectInterfaceDataParameter* DataParameter : CameraRig->Interface.DataParameters)
+	{
+		if (!ensure(DataParameter))
 		{
-			CreatedPins->Add(NewPin);
+			continue;
+		}
+		
+		if (!DataParameter->PrivateDataID.IsValid())
+		{
+			// Camera rig isn't fully built.
+			continue;
+		}
+
+		FEdGraphPinType PinType = MakeDataParameterPinType(DataParameter);
+		if (PinType.PinCategory.IsNone())
+		{
+			// Unsupported type for Blueprints.
+			continue;
+		}
+
+		UEdGraphPin* NewPin = CreatePin(EGPD_Input, PinType, FName(DataParameter->InterfaceParameterName));
+		DataParameterPinNames.Add(NewPin->PinName);
+	}
+}
+
+void UK2Node_SetCameraRigParameters::FindBlendableParameterPins(TArray<UEdGraphPin*>& OutPins) const
+{
+	for (const FName& PinName : BlendableParameterPinNames)
+	{
+		UEdGraphPin* Pin = FindPin(PinName);
+		if (ensure(Pin))
+		{
+			OutPins.Add(Pin);
 		}
 	}
 }
 
-UCameraRigAsset* UK2Node_SetCameraRigParameters::GetCameraRig(TArrayView<UEdGraphPin* const>* InPinsToSearch) const
+void UK2Node_SetCameraRigParameters::FindDataParameterPins(TArray<UEdGraphPin*>& OutPins) const
 {
-	TArrayView<UEdGraphPin* const> PinsToSearch(Pins);
-	if (InPinsToSearch)
+	for (const FName& PinName : DataParameterPinNames)
 	{
-		PinsToSearch = *InPinsToSearch;
-	}
-
-	UEdGraphPin* CameraRigPin = GetCameraRigPin(&PinsToSearch);
-	if (CameraRigPin && CameraRigPin->DefaultObject && CameraRigPin->LinkedTo.Num() == 0)
-	{
-		return CastChecked<UCameraRigAsset>(CameraRigPin->DefaultObject);
-	}
-	else if (CameraRigPin && CameraRigPin->LinkedTo.Num() > 0)
-	{
-		if (UEdGraphPin* CameraRigSource = CameraRigPin->LinkedTo[0])
+		UEdGraphPin* Pin = FindPin(PinName);
+		if (ensure(Pin))
 		{
-			return Cast<UCameraRigAsset>(CameraRigSource->PinType.PinSubCategoryObject.Get());
+			OutPins.Add(Pin);
 		}
 	}
-	return nullptr;
-}
-
-void UK2Node_SetCameraRigParameters::OnCameraRigChanged()
-{
-	TArray<UEdGraphPin*> OldPins = Pins;
-	TArray<UEdGraphPin*> OldCameraRigPins;
-
-	for (UEdGraphPin* OldPin : OldPins)
-	{
-		if (IsCameraRigParameterPin(OldPin))
-		{
-			Pins.Remove(OldPin);
-			OldCameraRigPins.Add(OldPin);
-		}
-	}
-
-	TArray<UEdGraphPin*> NewPins;
-	if (UCameraRigAsset* CameraRig = GetCameraRig())
-	{
-		CreatePinsForCameraRig(CameraRig, &NewPins);
-	}
-
-	RewireOldPinsToNewPins(OldCameraRigPins, Pins, nullptr);
-
-	GetGraph()->NotifyGraphChanged();
-	FBlueprintEditorUtils::MarkBlueprintAsModified(GetBlueprint());
 }
 
 #undef LOCTEXT_NAMESPACE

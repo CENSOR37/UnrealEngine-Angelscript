@@ -12,6 +12,7 @@ public class ModelViewViewModelEditor : ModuleRules
 			new string[]
 			{
 				"Engine",
+				"EnhancedInput",
 				"BlueprintGraph",
 				"Core",
 				"CoreUObject",
@@ -27,6 +28,7 @@ public class ModelViewViewModelEditor : ModuleRules
 			new string[]
 			{
 				"AdvancedWidgets",
+				"ApplicationCore",
 				"AssetTools",
 				"EditorWidgets",
 				"GraphEditor",

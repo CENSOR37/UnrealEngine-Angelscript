@@ -11,10 +11,42 @@
 #include "MetasoundLiteral.h"
 #include "Misc/Guid.h"
 
+#define UE_API METASOUNDGRAPHCORE_API
+
+// This define helps in migrating code which has not yet implemented the purevirtual
+// INode::SetDefaultInput(...) which was introduced in UE 5.6. In later releases
+// the method will become pure virtual and this macro will no longer exist. 
+#ifndef UE_METASOUND_PURE_VIRTUAL_SET_DEFAULT_INPUT
+#define UE_METASOUND_PURE_VIRTUAL_SET_DEFAULT_INPUT 0
+#endif
+
+// This define helps in migrating code which has not yet implemented the purevirtual
+// INode::GetOperatorData(...) which was introduced in UE 5.6. In later releases
+// the method will become pure virtual and this macro will no longer exist. 
+#ifndef UE_METASOUND_PURE_VIRTUAL_GET_OPERATOR_DATA
+#define UE_METASOUND_PURE_VIRTUAL_GET_OPERATOR_DATA 0
+#endif
+
 namespace Metasound
 {
+	// Forward declare
+	class IOperatorData;
+
 	extern const FString METASOUNDGRAPHCORE_API PluginAuthor;
 	extern const FText METASOUNDGRAPHCORE_API PluginNodeMissingPrompt;
+
+	/** Data used to construct a Node. */
+	struct FNodeData
+	{
+		FNodeData() = default;
+		UE_API FNodeData(const FName& InName, const FGuid& InID, FVertexInterface InInterface);
+		UE_API FNodeData(const FName& InName, const FGuid& InID, FVertexInterface InInterface, TSharedPtr<const IOperatorData> InOperatorData);
+
+		FName Name;
+		FGuid ID;
+		FVertexInterface Interface;
+		TSharedPtr<const IOperatorData> OperatorData;
+	};
 
 	/**
 	 * Node style data
@@ -47,44 +79,36 @@ namespace Metasound
 	 * to be interoperable. They can be used to define nodes that perform the same
 	 * function, but have differing vertex types.
 	 */
-	class METASOUNDGRAPHCORE_API FNodeClassName
+	class FNodeClassName
 	{
 	public:
-		FNodeClassName();
+		UE_API FNodeClassName();
 
-		FNodeClassName(const FName& InNamespace, const FName& InName, const FName& InVariant);
+		UE_API FNodeClassName(const FName& InNamespace, const FName& InName, const FName& InVariant);
 
 		/** Namespace of node class. */
-		const FName& GetNamespace() const;
+		UE_API const FName& GetNamespace() const;
 
 		/** Name of node class. */
-		const FName& GetName() const;
+		UE_API const FName& GetName() const;
 
 		/** Variant of node class. */
-		const FName& GetVariant() const;
+		UE_API const FName& GetVariant() const;
 
 		/** The full name of the Node formatted Namespace.Name and optionally appended with .Variant if valid */
-		const FString ToString() const;
-
-		/** Namespace and name of the node class. */
-		UE_DEPRECATED(5.4, "Use FormatScopedName functions to generate")
-		const FName GetScopedName() const;
-
-		/** Namespace, name and variant of the node class. */
-		UE_DEPRECATED(5.4, "Use FormatFullName functions to generate")
-		const FName GetFullName() const;
+		UE_API const FString ToString() const;
 
 		/** Whether or not this instance of a node class name is a valid name.*/
-		bool IsValid() const;
+		UE_API bool IsValid() const;
 
-		static FName FormatFullName(const FName& InNamespace, const FName& InName, const FName& InVariant);
-		static FName FormatScopedName(const FName& InNamespace, const FName& InName);
+		static UE_API FName FormatFullName(const FName& InNamespace, const FName& InName, const FName& InVariant);
+		static UE_API FName FormatScopedName(const FName& InNamespace, const FName& InName);
 
-		static void FormatFullName(FNameBuilder& InBuilder, const FName& InNamespace, const FName& InName, const FName& InVariant);
-		static void FormatScopedName(FNameBuilder& InBuilder, const FName& InNamespace, const FName& InName);
+		static UE_API void FormatFullName(FNameBuilder& InBuilder, const FName& InNamespace, const FName& InName, const FName& InVariant);
+		static UE_API void FormatScopedName(FNameBuilder& InBuilder, const FName& InNamespace, const FName& InName);
 
 		/** Invalid form of node class name (i.e. empty namespace, name, and variant)*/
-		static const FNodeClassName InvalidNodeClassName;
+		static UE_API const FNodeClassName InvalidNodeClassName;
 
 		friend FORCEINLINE bool operator==(const FNodeClassName& InLHS, const FNodeClassName& InRHS)
 		{
@@ -162,13 +186,31 @@ namespace Metasound
 			/** Return the current vertex interface. */
 			virtual const FVertexInterface& GetVertexInterface() const = 0;
 
+			/** Set the default input literal for a vertex. This literal will be 
+			 * used if nothing is connected to the node's input vertex. */
+#if UE_METASOUND_PURE_VIRTUAL_SET_DEFAULT_INPUT
+			virtual void SetDefaultInput(const FVertexName& InVertexName, const FLiteral& InLiteral) = 0;
+#else 
+			virtual METASOUNDGRAPHCORE_API void SetDefaultInput(const FVertexName& InVertexName, const FLiteral& InLiteral);
+#endif
+
+			/** Returns the configuration for the node. */
+#if UE_METASOUND_PURE_VIRTUAL_GET_OPERATOR_DATA
+			UE_EXPERIMENTAL(5.6, "Node operator data is still under development")
+			virtual TSharedPtr<const IOperatorData> GetOperatorData() const = 0;
+#else 
+			UE_EXPERIMENTAL(5.6, "Node operator data is still under development")
+			virtual METASOUNDGRAPHCORE_API TSharedPtr<const IOperatorData> GetOperatorData() const;
+#endif
+
 			/** Set the vertex interface. If the vertex was successfully changed, returns true. 
 			 *
 			 * @param InInterface - New interface for node. 
 			 *
 			 * @return True on success, false otherwise.
 			 */
-			virtual bool SetVertexInterface(const FVertexInterface& InInterface) = 0;
+			UE_DEPRECATED(5.6, "INodeBase will not expose dynamic FVertexInterface operations")
+			virtual bool SetVertexInterface(const FVertexInterface& InInterface) { return false; }
 
 			/** Expresses whether a specific vertex interface is supported.
 			 *
@@ -176,7 +218,8 @@ namespace Metasound
 			 *
 			 * @return True if the interface is supported, false otherwise. 
 			 */
-			virtual bool IsVertexInterfaceSupported(const FVertexInterface& InInterface) const = 0;
+			UE_DEPRECATED(5.6, "INodeBase will not expose dynamic FVertexInterface operations")
+			virtual bool IsVertexInterfaceSupported(const FVertexInterface& InInterface) const { return false; }
 	};
 
 	// Forward declare
@@ -192,7 +235,6 @@ namespace Metasound
 		return MakeShared<FactoryType, ESPMode::ThreadSafe>(Forward<ArgTypes>(Args)...);
 	}
 
-
 	/** INode 
 	 * 
 	 * Interface for all nodes that can create operators. 
@@ -204,12 +246,6 @@ namespace Metasound
 
 			/** Return a reference to the default operator factory. */
 			virtual FOperatorFactorySharedRef GetDefaultOperatorFactory() const = 0;
-
-			/* Future implementations may support additional factory types and interfaces
-				virtual bool DoesSupportOperatorFactory(const FString& InFractoryName) const = 0;
-				virtual IOperatorFactory* GetOperatorFactory(const FString& InFactoryName) = 0;
-				virtual ISpecialFactory* GetSpecialFactory() { return nullptr; }
-			*/
 	};
 
 	/** FOutputDataSource describes the source of data which is produced within
@@ -333,4 +369,7 @@ namespace Metasound
 			/** Get vertices which contain output parameters. */
 			virtual const FOutputDataSourceCollection& GetOutputDataSources() const = 0;
 	};
+
 }
+
+#undef UE_API

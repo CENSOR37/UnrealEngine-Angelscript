@@ -82,15 +82,16 @@ FNiagaraStackFunctionInputOverrideMergeAdapter::FNiagaraStackFunctionInputOverri
 		if (OverridePin->LinkedTo[0]->GetOwningNode()->IsA<UNiagaraNodeParameterMapGet>())
 		{
 			LinkedValueData = FNiagaraStackLinkedValueData();
-			LinkedValueData->LinkedValueHandle = FNiagaraParameterHandle(OverridePin->LinkedTo[0]->PinName);
-			if (LinkedValueData->LinkedValueHandle.IsOutputHandle() ||
-				LinkedValueData->LinkedValueHandle.IsStackContextHandle() ||
-				LinkedValueData->LinkedValueHandle.IsEmitterHandle() ||
-				LinkedValueData->LinkedValueHandle.IsParticleAttributeHandle())
+			LinkedValueData->LinkedParameterValue = NiagaraSchema->PinToNiagaraVariable(OverridePin->LinkedTo[0]);
+			FNiagaraParameterHandle LinkedValueHandle = FNiagaraParameterHandle(LinkedValueData->LinkedParameterValue.GetName());
+			if (LinkedValueHandle.IsOutputHandle() ||
+				LinkedValueHandle.IsStackContextHandle() ||
+				LinkedValueHandle.IsEmitterHandle() ||
+				LinkedValueHandle.IsParticleAttributeHandle())
 			{
 				// If the linked handle is a module output or module data set attribute, record the node id so that we can check for renamed nodes
 				// when applying the diff.
-				TArray<FName> HandleParts = LinkedValueData->LinkedValueHandle.GetHandleParts();
+				TArray<FName> HandleParts = LinkedValueHandle.GetHandleParts();
 				if (HandleParts.Num() > 2)
 				{
 					FString FunctionName = HandleParts[1].ToString();
@@ -271,7 +272,7 @@ FNiagaraStackFunctionMergeAdapter::FNiagaraStackFunctionMergeAdapter(const FVers
 		TArray<FName> FunctionInputVariableNames;
 
 		{
-			FCompileConstantResolver Resolver(InOwningEmitter, ENiagaraScriptUsage::Function);
+			FCompileConstantResolver Resolver(InOwningEmitter, InOwningScript.GetUsage());
 			TArray<FNiagaraVariable> AllFunctionInputVariables;
 			GetStackFunctionInputs(*FunctionCallNode, AllFunctionInputVariables, Resolver, FNiagaraStackGraphUtilities::ENiagaraGetStackFunctionInputPinsOptions::ModuleInputsOnly, false);
 
@@ -1095,7 +1096,10 @@ void FNiagaraEmitterMergeAdapter::GatherFunctionCallNodes(TArray<UNiagaraNodeFun
 	ParticleUpdateStack->GatherFunctionCallNodes(OutFunctionCallNodes);
 	for (TSharedRef<FNiagaraEventHandlerMergeAdapter> EventHandler : EventHandlers)
 	{
-		EventHandler->GetEventStack()->GatherFunctionCallNodes(OutFunctionCallNodes);
+		if (TSharedPtr<FNiagaraScriptStackMergeAdapter> EventStack = EventHandler->GetEventStack())
+		{
+			EventStack->GatherFunctionCallNodes(OutFunctionCallNodes);
+		}
 	}
 	for (TSharedRef<FNiagaraSimulationStageMergeAdapter> SimulationStage : SimulationStages)
 	{
@@ -1972,7 +1976,7 @@ bool FNiagaraScriptMergeManager::IsModuleInputDifferentFromBase(const FVersioned
 		ScriptStackDiffResults.ModifiedOtherInputOverrides.FindByPredicate(FindInputOverrideByInputName) != nullptr;
 }
 
-bool FNiagaraScriptMergeManager::DoesSummaryItemExistInBase(const FVersionedNiagaraEmitter& Emitter, FNiagaraHierarchyIdentity Identity)
+bool FNiagaraScriptMergeManager::DoesSummaryItemExistInBase(const FVersionedNiagaraEmitter& Emitter, FHierarchyElementIdentity Identity)
 {
 	SCOPE_CYCLE_COUNTER(STAT_NiagaraEditor_ScriptMergeManager_DoesSummaryItemExistInBase);
 
@@ -2479,33 +2483,33 @@ void FNiagaraScriptMergeManager::DiffEmitterSummary(const UNiagaraEmitterEditorD
 
 	DiffResults.NewShouldShowSummaryViewValue = OtherEditorData->ShouldShowSummaryView();
 	
-	TArray<UNiagaraHierarchyItemBase*> AddedItemsInOther;
-	TArray<UNiagaraHierarchyItemBase*> RemovedItemsInBase;
-	TArray<UNiagaraHierarchySection*> AddedSections;
+	TArray<UHierarchyElement*> AddedItemsInOther;
+	TArray<UHierarchyElement*> RemovedItemsInBase;
+	TArray<UHierarchySection*> AddedSections;
 	
-	UNiagaraHierarchyRoot* BaseRoot = BaseEditorData->GetSummaryRoot();
-	UNiagaraHierarchyRoot* OtherRoot = OtherEditorData->GetSummaryRoot();	
+	UHierarchyRoot* BaseRoot = BaseEditorData->GetSummaryRoot();
+	UHierarchyRoot* OtherRoot = OtherEditorData->GetSummaryRoot();	
 
-	TArray<UNiagaraHierarchyItemBase*> BaseItems;
+	TArray<UHierarchyElement*> BaseItems;
 	BaseRoot->GetChildrenOfType(BaseItems, true);
 
-	TArray<UNiagaraHierarchyItemBase*> OtherItems;
+	TArray<UHierarchyElement*> OtherItems;
 	OtherRoot->GetChildrenOfType(OtherItems, true);
 	
-	FListDiffResults<UNiagaraHierarchyItemBase*> SummaryItemDiff = DiffLists<UNiagaraHierarchyItemBase*, FNiagaraHierarchyIdentity>(
+	FListDiffResults<UHierarchyElement*> SummaryItemDiff = DiffLists<UHierarchyElement*, FHierarchyElementIdentity>(
 		BaseItems,
 		OtherItems,
-		[](UNiagaraHierarchyItemBase* HierarchyItem) { return HierarchyItem->GetPersistentIdentity(); });
+		[](UHierarchyElement* HierarchyItem) { return HierarchyItem->GetPersistentIdentity(); });
 	
 	DiffResults.AddedSummaryEntriesInOther.Append(SummaryItemDiff.AddedOtherValues);
 	
-	TArray<UNiagaraHierarchySection*> BaseSections = BaseRoot->GetSectionData();
-	TArray<UNiagaraHierarchySection*> OtherSections = OtherRoot->GetSectionData();
+	TArray<UHierarchySection*> BaseSections = BaseRoot->GetSectionData();
+	TArray<UHierarchySection*> OtherSections = OtherRoot->GetSectionData();
 
-	for (UNiagaraHierarchySection* OtherSection : OtherSections)
+	for (UHierarchySection* OtherSection : OtherSections)
 	{
-		FNiagaraHierarchyIdentity OtherSectionIdentity = OtherSection->GetPersistentIdentity();
-		if(!BaseSections.ContainsByPredicate([OtherSectionIdentity](UNiagaraHierarchySection* BaseSection)
+		FHierarchyElementIdentity OtherSectionIdentity = OtherSection->GetPersistentIdentity();
+		if(!BaseSections.ContainsByPredicate([OtherSectionIdentity](UHierarchySection* BaseSection)
 		{
 			return BaseSection->GetPersistentIdentity() == OtherSectionIdentity;
 		}))
@@ -3039,10 +3043,10 @@ FNiagaraScriptMergeManager::FApplyDiffResults FNiagaraScriptMergeManager::AddInp
 			else if (OverrideToAdd->GetLinkedValueData().IsSet())
 			{
 				check(OverrideToAdd->GetOverrideNode() && OverrideToAdd->GetOverrideNode()->GetNiagaraGraph());
-				FNiagaraParameterHandle OldLinkedValueHandle = OverrideToAdd->GetLinkedValueData()->LinkedValueHandle;
+				FNiagaraVariableBase OldLinkedParameter = OverrideToAdd->GetLinkedValueData()->LinkedParameterValue;
+				FNiagaraParameterHandle OldLinkedParameterHandle = FNiagaraParameterHandle(OldLinkedParameter.GetName());
 				FGuid LinkedFunctionCallNodeId = OverrideToAdd->GetLinkedValueData()->LinkedFunctionNodeId;
-				FNiagaraVariable OldLinkedValueVariable = FNiagaraVariable(InputType, OldLinkedValueHandle.GetParameterHandleString());
-				UNiagaraScriptVariable* ScriptVar = OverrideToAdd->GetOverrideNode()->GetNiagaraGraph()->GetScriptVariable(OldLinkedValueVariable);
+				UNiagaraScriptVariable* ScriptVar = OverrideToAdd->GetOverrideNode()->GetNiagaraGraph()->GetScriptVariable(OldLinkedParameter);
 				ENiagaraDefaultMode DesiredMode = ENiagaraDefaultMode::Value;
 				if (ScriptVar)
 					DesiredMode = ScriptVar->DefaultMode;
@@ -3051,22 +3055,24 @@ FNiagaraScriptMergeManager::FApplyDiffResults FNiagaraScriptMergeManager::AddInp
 
 				// If the linked value handle has a valid function call node id, then we need to check to see if that function call node has been
 				// renamed due to the merge, and if so we need to update the handle.
-				FNiagaraParameterHandle NewLinkedValueHandle;
+				FNiagaraVariableBase NewLinkedParameter;
 				if (LinkedFunctionCallNodeId.IsValid() &&
-					(OldLinkedValueHandle.IsOutputHandle() || OldLinkedValueHandle.IsStackContextHandle() ||
-						OldLinkedValueHandle.IsEmitterHandle() || OldLinkedValueHandle.IsParticleAttributeHandle()) &&
-					OldLinkedValueHandle.GetHandleParts().Num() > 2)
+					OldLinkedParameterHandle.GetHandleParts().Num() >= 3 && (
+						OldLinkedParameterHandle.IsOutputHandle() ||
+						OldLinkedParameterHandle.IsStackContextHandle() ||
+						OldLinkedParameterHandle.IsEmitterHandle() ||
+						OldLinkedParameterHandle.IsParticleAttributeHandle()))
 				{
 					TObjectPtr<UEdGraphNode>* ReferencedFunctionCallNodePtr = TargetFunctionCall.GetGraph()->Nodes.FindByPredicate(
 						[&LinkedFunctionCallNodeId](UEdGraphNode* Node) { return Node->IsA<UNiagaraNodeFunctionCall>() && Node->NodeGuid == LinkedFunctionCallNodeId; });
 					if (ReferencedFunctionCallNodePtr != nullptr)
 					{
 						UNiagaraNodeFunctionCall* ReferencedFunctionCallNode = CastChecked<UNiagaraNodeFunctionCall>(*ReferencedFunctionCallNodePtr);
-						FString FunctionName = OldLinkedValueHandle.GetHandleParts()[1].ToString();
+						FString FunctionName = OldLinkedParameterHandle.GetHandleParts()[1].ToString();
 						if (ReferencedFunctionCallNode->GetFunctionName() != FunctionName)
 						{
 							// The function node has been renamed so we need to update the handle.  The handle is in the format [Namespace].[Function Call Name].[NameParts]
-							TArray<FName> OldHandleParts = OldLinkedValueHandle.GetHandleParts();
+							TArray<FName> OldHandleParts = OldLinkedParameterHandle.GetHandleParts();
 							TArray<FString> NewHandleNameParts;
 							NewHandleNameParts.Add(OldHandleParts[0].ToString());
 							NewHandleNameParts.Add(ReferencedFunctionCallNode->GetFunctionName());
@@ -3074,23 +3080,21 @@ FNiagaraScriptMergeManager::FApplyDiffResults FNiagaraScriptMergeManager::AddInp
 							{
 								NewHandleNameParts.Add(OldHandleParts[i].ToString());
 							}
-							NewLinkedValueHandle = FNiagaraParameterHandle(*FString::Join(NewHandleNameParts, TEXT(".")));
+							NewLinkedParameter = FNiagaraVariableBase(OldLinkedParameter.GetType(), *FString::Join(NewHandleNameParts, TEXT(".")));
 						}
 					}
 				}
-				if (NewLinkedValueHandle.IsValid() == false)
+				if (NewLinkedParameter.IsValid() == false)
 				{
-					NewLinkedValueHandle = OldLinkedValueHandle;
+					NewLinkedParameter = OldLinkedParameter;
 				}
 
-				FNiagaraVariable NewLinkedValueVariable = FNiagaraVariable(OverrideToAdd->GetType(), NewLinkedValueHandle.GetParameterHandleString());
-				TSet KnownParameters = { NewLinkedValueVariable };
-				FNiagaraStackGraphUtilities::SetLinkedValueHandleForFunctionInput(InputOverridePin, NewLinkedValueHandle, KnownParameters, DesiredMode, OverrideToAdd->GetOverrideNodeId());
-				FGuid LinkedOutputId = FNiagaraStackGraphUtilities::GetScriptVariableIdForLinkedModuleParameterHandle(
-					OldLinkedValueHandle, OverrideToAdd->GetType(), *TargetFunctionCall.GetNiagaraGraph());
+				TSet KnownParameters = { NewLinkedParameter };
+				FNiagaraStackGraphUtilities::SetLinkedParameterValueForFunctionInput(InputOverridePin, NewLinkedParameter, KnownParameters, DesiredMode, OverrideToAdd->GetOverrideNodeId());
+				FGuid LinkedOutputId = FNiagaraStackGraphUtilities::GetScriptVariableIdForLinkedModuleParameter(NewLinkedParameter, *TargetFunctionCall.GetNiagaraGraph());
 				if (LinkedOutputId.IsValid())
 				{
-					TargetFunctionCall.UpdateInputNameBinding(LinkedOutputId, NewLinkedValueHandle.GetParameterHandleString());
+					TargetFunctionCall.UpdateInputNameBinding(LinkedOutputId, NewLinkedParameter.GetName());
 				}
 				Results.bSucceeded = true;
 			}
@@ -3733,23 +3737,23 @@ FNiagaraScriptMergeManager::FApplyDiffResults FNiagaraScriptMergeManager::ApplyE
 	
 	EditorData->Modify();
 
-	UNiagaraHierarchyRoot* BaseRoot = EditorData->GetSummaryRoot();
+	UHierarchyRoot* BaseRoot = EditorData->GetSummaryRoot();
 
 	// this will copy over the section without any child elements
-	for (const UNiagaraHierarchySection* AddedOtherSection : DiffResults.AddedSummarySectionsInOther)
+	for (const UHierarchySection* AddedOtherSection : DiffResults.AddedSummarySectionsInOther)
 	{
 		BaseRoot->DuplicateSectionFromOtherRoot(*AddedOtherSection);
 	}
 
-	for (UNiagaraHierarchyItemBase* AddedInput : DiffResults.AddedSummaryEntriesInOther)
+	for (UHierarchyElement* AddedInput : DiffResults.AddedSummaryEntriesInOther)
 	{
-		if (UNiagaraHierarchyItemBase* SummaryItemParent = AddedInput->GetTypedOuter<UNiagaraHierarchyItemBase>())
+		if (UHierarchyElement* SummaryItemParent = AddedInput->GetTypedOuter<UHierarchyElement>())
 		{
-			FNiagaraHierarchyIdentity ParentIdentity = SummaryItemParent->GetPersistentIdentity();
+			FHierarchyElementIdentity ParentIdentity = SummaryItemParent->GetPersistentIdentity();
 	
 			if(ParentIdentity.IsValid())
 			{
-				const bool bParentIsRoot = SummaryItemParent->IsA<UNiagaraHierarchyRoot>();
+				const bool bParentIsRoot = SummaryItemParent->IsA<UHierarchyRoot>();
 				// if the parent is the root, we can't use the parent identity to copy over the child as the two roots are supposed to be different, so we add it directly
 				if(bParentIsRoot)
 				{
@@ -3760,10 +3764,10 @@ FNiagaraScriptMergeManager::FApplyDiffResults FNiagaraScriptMergeManager::ApplyE
 					*/
 					if(BaseRoot->FindChildWithIdentity(AddedInput->GetPersistentIdentity(), false) == nullptr)
 					{
-						UNiagaraHierarchyItemBase* NewChild = BaseRoot->CopyAndAddItemAsChild(*AddedInput);
+						UHierarchyElement* NewChild = BaseRoot->CopyAndAddItemAsChild(*AddedInput);
 						NewChild->GetChildrenMutable().Empty();
 						// for root level category, we have to fixup the section objects they point to as after duplicating them they will still point to the original section
-						if(UNiagaraHierarchyCategory* AsCategory = Cast<UNiagaraHierarchyCategory>(NewChild))
+						if(UHierarchyCategory* AsCategory = Cast<UHierarchyCategory>(NewChild))
 						{
 							AsCategory->FixupSectionLinkage();
 						}
@@ -3776,7 +3780,7 @@ FNiagaraScriptMergeManager::FApplyDiffResults FNiagaraScriptMergeManager::ApplyE
 					// we only want to add that child if it hasn't been added already
 					if(BaseRoot->FindChildWithIdentity(AddedInput->GetPersistentIdentity(), true) == nullptr)
 					{
-						UNiagaraHierarchyItemBase* NewChild = BaseRoot->CopyAndAddItemUnderParentIdentity(*AddedInput, ParentIdentity);
+						UHierarchyElement* NewChild = BaseRoot->CopyAndAddItemUnderParentIdentity(*AddedInput, ParentIdentity);
 						
 						//if(!ensure(NewChild != nullptr))
 						if(NewChild == nullptr)

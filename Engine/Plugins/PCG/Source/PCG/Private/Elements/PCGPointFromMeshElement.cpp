@@ -7,6 +7,10 @@
 #include "Data/PCGPointData.h"
 #include "Data/PCGSpatialData.h"
 
+#if WITH_EDITOR
+#include "Helpers/PCGDynamicTrackingHelpers.h"
+#endif // WITH_EDITOR
+
 #include "Engine/StaticMesh.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PCGPointFromMeshElement)
@@ -22,6 +26,18 @@ FText UPCGPointFromMeshSettings::GetDefaultNodeTitle() const
 FText UPCGPointFromMeshSettings::GetNodeTooltipText() const
 {
 	return LOCTEXT("PointFromMeshNodeTooltip", "Creates a single point at the origin with an attribute named MeshPathAttributeName containing a SoftObjectPath to the StaticMesh.");
+}
+
+void UPCGPointFromMeshSettings::GetStaticTrackedKeys(FPCGSelectionKeyToSettingsMap& OutKeysToSettings, TArray<TObjectPtr<const UPCGGraph>>& OutVisitedGraphs) const
+{
+	if (StaticMesh.IsNull() || IsPropertyOverriddenByPin(GET_MEMBER_NAME_CHECKED(UPCGPointFromMeshSettings, StaticMesh)))
+	{
+		return;
+	}
+
+	FPCGSelectionKey Key = FPCGSelectionKey::CreateFromPath(StaticMesh.ToSoftObjectPath());
+
+	OutKeysToSettings.FindOrAdd(MoveTemp(Key)).Emplace(this, /*bCulling=*/false);
 }
 #endif
 
@@ -74,17 +90,24 @@ bool FPCGPointFromMeshElement::ExecuteInternal(FPCGContext* Context) const
 		return true;
 	}
 
+#if WITH_EDITOR
+	if (Context->IsValueOverriden(GET_MEMBER_NAME_CHECKED(UPCGPointFromMeshSettings, StaticMesh)))
+	{
+		FPCGDynamicTrackingHelper::AddSingleDynamicTrackingKey(Context, FPCGSelectionKey::CreateFromPath(Settings->StaticMesh.ToSoftObjectPath()), /*bIsCulled=*/false);
+	}
+#endif // WITH_EDITOR
+
 	TArray<FPCGTaggedData>& Outputs = Context->OutputData.TaggedData;
-	UPCGPointData* OutPointData = FPCGContext::NewObject_AnyThread<UPCGPointData>(Context);
+	UPCGBasePointData* OutPointData = FPCGContext::NewPointData_AnyThread(Context);
 	Outputs.Emplace_GetRef().Data = OutPointData;
 	
-	TArray<FPCGPoint>& Points = OutPointData->GetMutablePoints();
-	FPCGPoint& Point = Points.Emplace_GetRef();
+	OutPointData->SetNumPoints(1);
 
 	// Capture StaticMesh bounds
 	const FBox StaticMeshBounds = Settings->StaticMesh->GetBoundingBox();
-	Point.BoundsMin = StaticMeshBounds.Min;
-	Point.BoundsMax = StaticMeshBounds.Max;
+
+	OutPointData->SetBoundsMin(StaticMeshBounds.Min);
+	OutPointData->SetBoundsMax(StaticMeshBounds.Max);
 
 	// Write StaticMesh path to MeshPathAttribute
 	check(OutPointData->Metadata);

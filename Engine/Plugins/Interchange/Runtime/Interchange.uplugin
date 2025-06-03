@@ -88,7 +88,11 @@
 	],
 	"Plugins": [
 		{
-			"Name": "USDCore",
+			"Name": "GeometryCache",
+			"Enabled": true
+		},
+		{
+			"Name": "GeometryProcessing",
 			"Enabled": true
 		},
 		{

@@ -185,6 +185,11 @@ void FGLTFComponentConverter::ConvertComponentSpecialization(const USceneCompone
 				Node->Children.Add(InstanceNode);
 			}
 		}
+
+		if (Builder.ExportOptions->bExportLightmaps)
+		{
+			Node->LightMap = Builder.AddUniqueLightMap(InstancedMeshComp);
+		}
 	}
 	else if (const USplineMeshComponent* SplineMeshComponent = Cast<USplineMeshComponent>(SceneComponent))
 	{
@@ -215,8 +220,12 @@ void FGLTFComponentConverter::ConvertComponentSpecialization(const USceneCompone
 	else if (const ULevelInstanceComponent* LevelInstanceComponent = Cast<ULevelInstanceComponent>(SceneComponent))
 	{
 		const ALevelInstance* LevelInstance = Cast<ALevelInstance>(Owner);
-		
-		TArray<TObjectPtr<AActor>> Actors = LevelInstance->GetLoadedLevel()->Actors;
+
+		TArray<TObjectPtr<AActor>> Actors;
+		if (const ULevel* LoadedLevel = LevelInstance->GetLoadedLevel())
+		{
+			Actors = LoadedLevel->Actors;
+		}
 
 		for (const AActor* LevelActor : Actors)
 		{
@@ -247,6 +256,11 @@ void FGLTFComponentConverter::ConvertComponentSpecialization(const USceneCompone
 	else if (const UStaticMeshComponent* StaticMeshComponent = Cast<UStaticMeshComponent>(SceneComponent))
 	{
 		Node->Mesh = Builder.AddUniqueMesh(StaticMeshComponent);
+
+		if (Builder.ExportOptions->bExportLightmaps)
+		{
+			Node->LightMap = Builder.AddUniqueLightMap(StaticMeshComponent);
+		}
 	}
 	else if (const USkeletalMeshComponent* SkeletalMeshComponent = Cast<USkeletalMeshComponent>(SceneComponent))
 	{
@@ -282,9 +296,16 @@ void FGLTFComponentConverter::ConvertComponentSpecialization(const USceneCompone
 		{
 			// TODO: conversion of light direction should be done in separate converter
 			FGLTFJsonNode* LightNode = Builder.AddNode();
-			LightNode->Name = FGLTFNameUtilities::GetName(LightComponent);
+			LightNode->Name = TEXT("LightNode_") + FGLTFNameUtilities::GetName(LightComponent);
 			LightNode->Rotation = FGLTFCoreUtilities::GetLocalLightRotation();
+
 			LightNode->Light = Builder.AddUniqueLight(LightComponent);
+
+			if (LightComponent->IESTexture)
+			{
+				LightNode->LightIESInstance = Builder.AddUniqueLightIESInstance(LightComponent);
+			}
+
 			Node->Children.Add(LightNode);
 		}
 	}

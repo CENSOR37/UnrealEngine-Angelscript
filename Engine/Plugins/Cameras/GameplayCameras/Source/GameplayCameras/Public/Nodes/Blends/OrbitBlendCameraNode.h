@@ -17,6 +17,12 @@ class UOrbitBlendCameraNode : public UBlendCameraNode
 
 public:
 
+	UOrbitBlendCameraNode(const FObjectInitializer& ObjInit);
+
+	void SetDrivingBlend(USimpleBlendCameraNode* DrivingBlendIn) { DrivingBlend = DrivingBlendIn; }
+
+public:
+
 	UPROPERTY()
 	TObjectPtr<USimpleBlendCameraNode> DrivingBlend;
 

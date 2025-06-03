@@ -56,7 +56,7 @@ namespace UE::NNERuntimeORT::Private
 			Config.IntraOpNumThreads = ThreadingOptions.IntraOpNumThreads;
 			Config.InterOpNumThreads = ThreadingOptions.InterOpNumThreads;
 
-			Environment.CreateOrtEnv(Config);
+			Environment.Configure(Config);
 		}
 	} // EnvironmentHelper
 } // namespace UE::NNERuntimeRDG::Private
@@ -103,7 +103,7 @@ void FNNERuntimeORTModule::StartupModule()
 	EnvironmentHelper::CreateOrtEnvFromSettings(GetDefault<UNNERuntimeORTSettings>(), *Environment);
 
 	// NNE runtime ORT Dml startup
-	NNERuntimeORTDml = NewObject<UNNERuntimeORTDml>();
+	NNERuntimeORTDml = MakeRuntimeDml(bDirectMLDllLoaded);
 	if (NNERuntimeORTDml.IsValid())
 	{
 		TWeakInterfacePtr<INNERuntime> RuntimeDmlInterface(NNERuntimeORTDml.Get());

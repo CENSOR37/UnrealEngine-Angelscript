@@ -50,8 +50,10 @@ void DecompressPose(FCompactPose& OutPose,
 	const FBoneContainer& RequiredBones = OutPose.GetBoneContainer();
 	const int32 NumTracks = CompressedData.CompressedTrackToSkeletonMapTable.Num();
 
+	const USkeleton* SourceSkeleton = DecompressionContext.GetSourceSkeleton();
 	const USkeleton* TargetSkeleton = RequiredBones.GetSkeletonAsset();
-	const FSkeletonRemapping& SkeletonRemapping = UE::Anim::FSkeletonRemappingRegistry::Get().GetRemapping(DecompressionContext.GetSourceSkeleton(), TargetSkeleton);
+	const FSkeletonRemapping& SkeletonRemapping = UE::Anim::FSkeletonRemappingRegistry::Get().GetRemapping(SourceSkeleton, TargetSkeleton);
+	const bool bIsSkeletonRemappingValid = SkeletonRemapping.IsValid();
 
 	FGetBonePoseScratchArea& ScratchArea = FGetBonePoseScratchArea::Get();
 	BoneTrackArray& RotationScalePairs = ScratchArea.RotationScalePairs;
@@ -66,6 +68,9 @@ void DecompressPose(FCompactPose& OutPose,
 	AnimScaleRetargetingPairs.Reset();
 	AnimRelativeRetargetingPairs.Reset();
 	OrientAndScaleRetargetingPairs.Reset();
+
+	const bool bUseSourceRetargetModes = TargetSkeleton->GetUseRetargetModesFromCompatibleSkeleton();
+	const bool bDisableRetargeting = RequiredBones.GetDisableRetargeting();
 
 	const bool bIsMeshSpaceAdditive = DecompressionContext.GetAdditiveType() == AAT_RotationOffsetMeshSpace;
 	TBitArray<>& AnimatedCompactRotations = ScratchArea.AnimatedCompactRotations;
@@ -86,11 +91,12 @@ void DecompressPose(FCompactPose& OutPose,
 		for (int32 TrackIndex = (bFirstTrackIsRootBone ? 1 : 0); TrackIndex < NumTracks; TrackIndex++)
 		{
 			const int32 SourceSkeletonBoneIndex = CompressedData.GetSkeletonIndexFromTrackIndex(TrackIndex);
-			const int32 TargetSkeletonBoneIndex = SkeletonRemapping.IsValid() ? SkeletonRemapping.GetTargetSkeletonBoneIndex(SourceSkeletonBoneIndex) : SourceSkeletonBoneIndex;
+			const int32 TargetSkeletonBoneIndex = bIsSkeletonRemappingValid ? SkeletonRemapping.GetTargetSkeletonBoneIndex(SourceSkeletonBoneIndex) : SourceSkeletonBoneIndex;
 
 			if (TargetSkeletonBoneIndex != INDEX_NONE)
 			{
-				const FCompactPoseBoneIndex BoneIndex = RequiredBones.GetCompactPoseIndexFromSkeletonIndex(TargetSkeletonBoneIndex);
+				const FSkeletonPoseBoneIndex SkeletonPoseBoneIndex(TargetSkeletonBoneIndex);
+				const FCompactPoseBoneIndex BoneIndex = RequiredBones.GetCompactPoseIndexFromSkeletonPoseIndex(SkeletonPoseBoneIndex);
 				//Nasty, we break our type safety, code in the lower levels should be adjusted for this
 				const int32 CompactPoseBoneIndex = BoneIndex.GetInt();
 				if (CompactPoseBoneIndex != INDEX_NONE)
@@ -102,8 +108,17 @@ void DecompressPose(FCompactPose& OutPose,
 						AnimatedCompactRotations[CompactPoseBoneIndex] = true;
 					}
 
+					// Check what retarget mode to use for the translational retargeting for this specific bone.
+					const EBoneTranslationRetargetingMode::Type RetargetMode = FAnimationRuntime::GetBoneTranslationRetargetingMode(
+						bUseSourceRetargetModes,
+						SourceSkeletonBoneIndex,
+						TargetSkeletonBoneIndex,
+						SourceSkeleton,
+						TargetSkeleton,
+						bDisableRetargeting);
+
 					// Skip extracting translation component for EBoneTranslationRetargetingMode::Skeleton.
-					switch (TargetSkeleton->GetBoneTranslationRetargetingMode(TargetSkeletonBoneIndex, RequiredBones.GetDisableRetargeting()))
+					switch (RetargetMode)
 					{
 					case EBoneTranslationRetargetingMode::Animation:
 						TranslationPairs.Add(BoneTrackPair(CompactPoseBoneIndex, TrackIndex));
@@ -159,12 +174,21 @@ void DecompressPose(FCompactPose& OutPose,
 				// Root bone does not require fix-up for additive animations as there is no parent delta rotation to account for
 				if (!DecompressionContext.IsAdditiveAnimation())
 				{
-					const int32 TargetSkeletonBoneIndex = 0;
+					constexpr int32 SkeletonBoneIndex = 0;
 
-					RootAtom.SetRotation(SkeletonRemapping.RetargetBoneRotationToTargetSkeleton(TargetSkeletonBoneIndex, RootAtom.GetRotation()));
-					if (TargetSkeleton->GetBoneTranslationRetargetingMode(TargetSkeletonBoneIndex, RequiredBones.GetDisableRetargeting()) != EBoneTranslationRetargetingMode::Skeleton)
+					// Check what retarget mode to use for the translational retargeting for this specific bone.
+					const EBoneTranslationRetargetingMode::Type RetargetMode = FAnimationRuntime::GetBoneTranslationRetargetingMode(
+						bUseSourceRetargetModes,
+						SkeletonBoneIndex,
+						SkeletonBoneIndex,
+						SourceSkeleton,
+						TargetSkeleton,
+						bDisableRetargeting);
+
+					RootAtom.SetRotation(SkeletonRemapping.RetargetBoneRotationToTargetSkeleton(SkeletonBoneIndex, RootAtom.GetRotation()));
+					if (RetargetMode != EBoneTranslationRetargetingMode::Skeleton)
 					{
-						RootAtom.SetTranslation(SkeletonRemapping.RetargetBoneTranslationToTargetSkeleton(TargetSkeletonBoneIndex, RootAtom.GetTranslation()));
+						RootAtom.SetTranslation(SkeletonRemapping.RetargetBoneTranslationToTargetSkeleton(SkeletonBoneIndex, RootAtom.GetTranslation()));
 					}
 				}
 			}
@@ -188,17 +212,31 @@ void DecompressPose(FCompactPose& OutPose,
 		{
 			for (FCompactPoseBoneIndex BoneIndex(bFirstTrackIsRootBone ? 1 : 0); BoneIndex < NumCompactBones; ++BoneIndex)
 			{
-				const int32 TargetSkeletonBoneIndex = RequiredBones.GetSkeletonIndex(BoneIndex);
+				const FSkeletonPoseBoneIndex TargetSkeletonBoneIndex = RequiredBones.GetSkeletonPoseIndexFromCompactPoseIndex(BoneIndex);
+				if(!TargetSkeletonBoneIndex.IsValid())
+				{
+					continue;
+				}
 
 				// Mesh space additives do not require fix-up
 				if (DecompressionContext.GetAdditiveType() == AAT_LocalSpaceBase)
 				{
-					OutPose[BoneIndex].SetRotation(SkeletonRemapping.RetargetAdditiveRotationToTargetSkeleton(TargetSkeletonBoneIndex, OutPose[BoneIndex].GetRotation()));
+					OutPose[BoneIndex].SetRotation(SkeletonRemapping.RetargetAdditiveRotationToTargetSkeleton(TargetSkeletonBoneIndex.GetInt(), OutPose[BoneIndex].GetRotation()));
 				}
+			
+				// Check what retarget mode to use for the translational retargeting for this specific bone.
+				const int32 SourceSkeletonBoneIndex = SkeletonRemapping.GetSourceSkeletonBoneIndex(TargetSkeletonBoneIndex.GetInt());
+				const EBoneTranslationRetargetingMode::Type RetargetMode = FAnimationRuntime::GetBoneTranslationRetargetingMode(
+					bUseSourceRetargetModes,
+					SourceSkeletonBoneIndex,
+					TargetSkeletonBoneIndex.GetInt(),
+					SourceSkeleton,
+					TargetSkeleton,
+					bDisableRetargeting);
 
-				if (TargetSkeleton->GetBoneTranslationRetargetingMode(TargetSkeletonBoneIndex, RequiredBones.GetDisableRetargeting()) != EBoneTranslationRetargetingMode::Skeleton)
+				if (RetargetMode != EBoneTranslationRetargetingMode::Skeleton)
 				{
-					OutPose[BoneIndex].SetTranslation(SkeletonRemapping.RetargetAdditiveTranslationToTargetSkeleton(TargetSkeletonBoneIndex, OutPose[BoneIndex].GetTranslation()));
+					OutPose[BoneIndex].SetTranslation(SkeletonRemapping.RetargetAdditiveTranslationToTargetSkeleton(TargetSkeletonBoneIndex.GetInt(), OutPose[BoneIndex].GetTranslation()));
 				}
 			}
 		}
@@ -206,11 +244,27 @@ void DecompressPose(FCompactPose& OutPose,
 		{
 			for (FCompactPoseBoneIndex BoneIndex(bFirstTrackIsRootBone ? 1 : 0); BoneIndex < NumCompactBones; ++BoneIndex)
 			{
-				const int32 TargetSkeletonBoneIndex = RequiredBones.GetSkeletonIndex(BoneIndex);
-				OutPose[BoneIndex].SetRotation(SkeletonRemapping.RetargetBoneRotationToTargetSkeleton(TargetSkeletonBoneIndex, OutPose[BoneIndex].GetRotation()));
-				if (TargetSkeleton->GetBoneTranslationRetargetingMode(TargetSkeletonBoneIndex, RequiredBones.GetDisableRetargeting()) != EBoneTranslationRetargetingMode::Skeleton)
+				const FSkeletonPoseBoneIndex TargetSkeletonBoneIndex = RequiredBones.GetSkeletonPoseIndexFromCompactPoseIndex(BoneIndex);
+				if(!TargetSkeletonBoneIndex.IsValid())
 				{
-					OutPose[BoneIndex].SetTranslation(SkeletonRemapping.RetargetBoneTranslationToTargetSkeleton(TargetSkeletonBoneIndex, OutPose[BoneIndex].GetTranslation()));
+					continue;
+				}
+
+				OutPose[BoneIndex].SetRotation(SkeletonRemapping.RetargetBoneRotationToTargetSkeleton(TargetSkeletonBoneIndex.GetInt(), OutPose[BoneIndex].GetRotation()));
+
+				// Check what retarget mode to use for the translational retargeting for this specific bone.
+				const int32 SourceSkeletonBoneIndex = SkeletonRemapping.GetSourceSkeletonBoneIndex(TargetSkeletonBoneIndex.GetInt());
+				const EBoneTranslationRetargetingMode::Type RetargetMode = FAnimationRuntime::GetBoneTranslationRetargetingMode(
+					bUseSourceRetargetModes,
+					SourceSkeletonBoneIndex,
+					TargetSkeletonBoneIndex.GetInt(),
+					SourceSkeleton,
+					TargetSkeleton,
+					bDisableRetargeting);
+
+				if (RetargetMode != EBoneTranslationRetargetingMode::Skeleton)
+				{
+					OutPose[BoneIndex].SetTranslation(SkeletonRemapping.RetargetBoneTranslationToTargetSkeleton(TargetSkeletonBoneIndex.GetInt(), OutPose[BoneIndex].GetTranslation()));
 				}
 			}
 		}
@@ -232,6 +286,10 @@ void DecompressPose(FCompactPose& OutPose,
 		{
 			const FCompactPoseBoneIndex BoneIndex(BonePair.AtomIndex); //Nasty, we break our type safety, code in the lower levels should be adjusted for this
 			const int32 SourceSkeletonBoneIndex = BonePair.TrackIndex;
+			if (!AuthoredOnRefSkeleton.IsValidIndex(SourceSkeletonBoneIndex))
+			{
+				continue;
+			}
 
 			// @todo - precache that in FBoneContainer when we have SkeletonIndex->TrackIndex mapping. So we can just apply scale right away.
 			float const SourceTranslationLength = AuthoredOnRefSkeleton[SourceSkeletonBoneIndex].GetTranslation().Size();
@@ -253,6 +311,10 @@ void DecompressPose(FCompactPose& OutPose,
 		{
 			const FCompactPoseBoneIndex BoneIndex(BonePair.AtomIndex); //Nasty, we break our type safety, code in the lower levels should be adjusted for this
 			const int32 SourceSkeletonBoneIndex = BonePair.TrackIndex;
+			if (!AuthoredOnRefSkeleton.IsValidIndex(SourceSkeletonBoneIndex))
+			{
+				continue;
+			}
 
 			const FTransform& RefPoseTransform = RequiredBones.GetRefPoseTransform(BoneIndex);
 

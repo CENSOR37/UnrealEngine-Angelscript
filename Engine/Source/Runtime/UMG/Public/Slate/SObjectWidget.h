@@ -34,10 +34,11 @@ class SObjectWidget : public SCompoundWidget, public FGCObject
 		_Visibility = EVisibility::SelfHitTestInvisible;
 	}
 
-		SLATE_DEFAULT_SLOT(FArguments, Content)
+	SLATE_DEFAULT_SLOT(FArguments, Content)
 	SLATE_END_ARGS()
 
-	UMG_API virtual ~SObjectWidget(void);
+	UMG_API SObjectWidget();
+	UMG_API virtual ~SObjectWidget();
 
 	UMG_API void Construct(const FArguments& InArgs, UUserWidget* InWidgetObject);
 
@@ -95,6 +96,7 @@ class SObjectWidget : public SCompoundWidget, public FGCObject
 	UMG_API virtual FReply OnTouchEnded(const FGeometry& MyGeometry, const FPointerEvent& InTouchEvent) override;
 	UMG_API virtual FReply OnMotionDetected(const FGeometry& MyGeometry, const FMotionEvent& InMotionEvent) override;
 	UMG_API virtual FReply OnTouchForceChanged(const FGeometry& MyGeometry, const FPointerEvent& InTouchEvent) override;
+	UMG_API virtual FReply OnTouchFirstMove(const FGeometry& MyGeometry, const FPointerEvent& InTouchEvent) override;
 	UMG_API virtual void OnFinishedPointerInput() override;
 
 	UMG_API virtual FNavigationReply OnNavigation(const FGeometry& MyGeometry, const FNavigationEvent& InNavigationEvent) override;

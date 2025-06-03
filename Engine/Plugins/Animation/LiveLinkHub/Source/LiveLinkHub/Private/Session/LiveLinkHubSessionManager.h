@@ -10,9 +10,12 @@
 #include "Engine/Engine.h"
 #include "HAL/CriticalSection.h"
 #include "IDesktopPlatform.h"
+#include "ILiveLinkRecordingSessionInfo.h"
 #include "LiveLinkHubClient.h"
 #include "LiveLinkHubLog.h"
+#include "LiveLinkHubSessionExtraData.h"
 #include "LiveLinkSourceSettings.h"
+#include "Recording/LiveLinkHubRecordingController.h"
 #include "Settings/LiveLinkHubSettings.h"
 
 #define LOCTEXT_NAMESPACE "LiveLinkHub.SessionManager"
@@ -42,8 +45,8 @@ public:
 	/** Prompt the user to save the current session in a given directory. */
 	virtual void SaveSessionAs() = 0;
 
-	/** Prompt the user to pick a session file to restore. */
-	virtual void RestoreSession() = 0;
+	/** Restore a session from file. If not provided, will prompt the user to browse for the file. */
+	virtual void RestoreSession(FStringView InSessionPath = {}) = 0;
 
 	/** Save the current session. If not path is specified, the last save path will be used. */
 	virtual void SaveCurrentSession(const FString& SavePath = TEXT("")) = 0;
@@ -56,15 +59,21 @@ public:
 };
 
 class FLiveLinkHubSessionManager : public ILiveLinkHubSessionManager
+	, public ILiveLinkRecordingSessionInfo
 {
 public:
 	FLiveLinkHubSessionManager()
 	{
+		IModularFeatures::Get().RegisterModularFeature(ILiveLinkRecordingSessionInfo::GetModularFeatureName(), this);
+
 		FScopeLock Lock(&CurrentSessionCS);
 		CurrentSession = MakeShared<FLiveLinkHubSession>(OnClientAddedToSessionDelegate, OnClientRemovedFromSessionDelegate);
 	}
 
-	virtual ~FLiveLinkHubSessionManager() override = default;
+	virtual ~FLiveLinkHubSessionManager() override
+	{
+		IModularFeatures::Get().UnregisterModularFeature(ILiveLinkRecordingSessionInfo::GetModularFeatureName(), this);
+	}
 
 	//~ Begin LiveLinkHubSessionManager
 	virtual FOnClientAddedToSession& OnClientAddedToSession() override
@@ -132,9 +141,11 @@ public:
 			return;
 		}
 
+		IModularFeatures& ModularFeatures = IModularFeatures::Get();
+
 		FLiveLinkHubModule& LiveLinkHubModule = FModuleManager::Get().GetModuleChecked<FLiveLinkHubModule>("LiveLinkHub");
 		TSharedPtr<FLiveLinkHubProvider> LiveLinkProvider = LiveLinkHubModule.GetLiveLinkProvider();
-		FLiveLinkHubClient* LiveLinkHubClient = static_cast<FLiveLinkHubClient*>(&IModularFeatures::Get().GetModularFeature<ILiveLinkClient>(ILiveLinkClient::ModularFeatureName));
+		FLiveLinkHubClient* LiveLinkHubClient = static_cast<FLiveLinkHubClient*>(&ModularFeatures.GetModularFeature<ILiveLinkClient>(ILiveLinkClient::ModularFeatureName));
 
 		check(LiveLinkProvider);
 		check(LiveLinkHubClient);
@@ -147,65 +158,96 @@ public:
 
 		ULiveLinkHubSessionData* LiveLinkHubSessionData = CastChecked<ULiveLinkHubSessionData>(StaticCastSharedPtr<FLiveLinkHubSession>(CurrentSessionPtr)->SessionData.Get());
 
+		// Write sources
 		LiveLinkHubSessionData->Sources.Empty();
-		LiveLinkHubSessionData->Subjects.Empty();
-		
 		TArray<FGuid> SourceGuids = LiveLinkHubClient->GetSources();
 		for (const FGuid& SourceGuid : SourceGuids)
 		{
 			LiveLinkHubSessionData->Sources.Add(LiveLinkHubClient->GetSourcePreset(SourceGuid, nullptr));
 		}
 
+		// Write subjects
+		LiveLinkHubSessionData->Subjects.Empty();
 		TArray<FLiveLinkSubjectKey> Subjects = LiveLinkHubClient->GetSubjects(true, true);
 		for (const FLiveLinkSubjectKey& Subject : Subjects)
 		{
 			LiveLinkHubSessionData->Subjects.Add(LiveLinkHubClient->GetSubjectPreset(Subject, nullptr));
 		}
 
+		// Write clients
+		// FIXME?: We don't clear this one first like the others?
 		const TMap<FLiveLinkHubClientId, FLiveLinkHubUEClientInfo>& ClientMap = LiveLinkProvider->GetClientsMap();
-
 		for (const TTuple<FLiveLinkHubClientId, FLiveLinkHubUEClientInfo>& ClientKeyVal : ClientMap)
 		{
 			LiveLinkHubSessionData->Clients.Add(ClientKeyVal.Value);
 		}
 
+		// Write extra data
+		LiveLinkHubSessionData->ExtraDatas.Empty();
+		TArray<ILiveLinkHubSessionExtraDataHandler*> ExtraDataHandlers =
+			ILiveLinkHubSessionExtraDataHandler::GetRegisteredHandlers();
+		for (ILiveLinkHubSessionExtraDataHandler* Handler : ExtraDataHandlers)
+		{
+			TSubclassOf<ULiveLinkHubSessionExtraData> ExtraDataClass = Handler->GetExtraDataClass();
+			ULiveLinkHubSessionExtraData* ExtraData = LiveLinkHubSessionData->GetOrCreateExtraData(ExtraDataClass);
+			Handler->OnExtraDataSessionSaving(ExtraData);
+		}
+
 		if (!SavePath.IsEmpty())
 		{
 			LastConfigPath = SavePath;
+			GetMutableDefault<ULiveLinkHubUserSettings>()->LastConfigDirectory = FPaths::GetPath(LastConfigPath);
+			GetMutableDefault<ULiveLinkHubUserSettings>()->SaveConfig();
 		}
-		FEditorDirectories::Get().SetLastDirectory(ELastDirectory::GENERIC_SAVE, FPaths::GetPath(LastConfigPath));
 
 		UE::LiveLinkHub::FileUtilities::Private::SaveConfig(LiveLinkHubSessionData, LastConfigPath);
 	}
 
-	virtual void RestoreSession() override
+	virtual void RestoreSession(FStringView InSessionPath /* = {} */) override
 	{
-		const FString FileDescription = UE::LiveLinkHub::FileUtilities::Private::ConfigDescription;
-		const FString Extensions = UE::LiveLinkHub::FileUtilities::Private::ConfigExtension;
-		const FString FileTypes = FString::Printf(TEXT("%s (*.%s)|*.%s"), *FileDescription, *Extensions, *Extensions);
-
-		const FString DefaultFile = UE::LiveLinkHub::FileUtilities::Private::ConfigDefaultFileName;
-
+		// If no path was provided, prompt the user to browse for a session file.
 		TArray<FString> OpenFileNames;
+		if (InSessionPath.IsEmpty())
+		{
+			const FString FileDescription = UE::LiveLinkHub::FileUtilities::Private::ConfigDescription;
+			const FString Extensions = UE::LiveLinkHub::FileUtilities::Private::ConfigExtension;
+			const FString FileTypes = FString::Printf(TEXT("%s (*.%s)|*.%s"), *FileDescription, *Extensions, *Extensions);
 
-		IDesktopPlatform* DesktopPlatform = FDesktopPlatformModule::Get();
-		const void* ParentWindowWindowHandle = FSlateApplication::Get().FindBestParentWindowHandleForDialogs(nullptr);
-		const bool bFileSelected = DesktopPlatform->OpenFileDialog(
-			ParentWindowWindowHandle,
-			LOCTEXT("LiveLinkHubOpenTitle", "Open").ToString(),
-			FEditorDirectories::Get().GetLastDirectory(ELastDirectory::GENERIC_OPEN),
-			DefaultFile,
-			FileTypes,
-			EFileDialogFlags::None,
-			OpenFileNames);
+			const FString DefaultFile = UE::LiveLinkHub::FileUtilities::Private::ConfigDefaultFileName;
 
-		if (bFileSelected && OpenFileNames.Num() > 0)
+			FString DefaultOpenPath = FEditorDirectories::Get().GetLastDirectory(ELastDirectory::GENERIC_OPEN);
+			if (!GetDefault<ULiveLinkHubUserSettings>()->LastConfigDirectory.IsEmpty())
+			{
+				DefaultOpenPath = GetDefault<ULiveLinkHubUserSettings>()->LastConfigDirectory;
+			}
+
+			IDesktopPlatform* DesktopPlatform = FDesktopPlatformModule::Get();
+			const void* ParentWindowWindowHandle = FSlateApplication::Get().FindBestParentWindowHandleForDialogs(nullptr);
+			OpenSessionTimestampsSeconds = FPlatformTime::Seconds();
+			const bool bFileSelected = DesktopPlatform->OpenFileDialog(
+				ParentWindowWindowHandle,
+				LOCTEXT("LiveLinkHubOpenTitle", "Open").ToString(),
+				DefaultOpenPath,
+				DefaultFile,
+				FileTypes,
+				EFileDialogFlags::None,
+				OpenFileNames);
+
+			if (bFileSelected && OpenFileNames.Num() > 0)
+			{
+				InSessionPath = OpenFileNames[0];
+				GetMutableDefault<ULiveLinkHubUserSettings>()->LastConfigDirectory = FPaths::GetPath(OpenFileNames[0]);
+				GetMutableDefault<ULiveLinkHubUserSettings>()->SaveConfig();
+			}
+		}
+
+		if (!InSessionPath.IsEmpty())
 		{
 			// Certain sources may take time to clean up. If they don't complete in time then the new config being loaded may not create
 			// duplicate sources correctly. There should be errors in the logs of the sources that failed to remove or were unable to be added.
 			constexpr bool bWaitForSourceRemoval = true;
 			ClearSession(bWaitForSourceRemoval);
-			RestoreSession(OpenFileNames[0]);
+			InternalRestoreSession(InSessionPath);
 		}
 	}
 
@@ -217,20 +259,131 @@ public:
 	virtual const FString& GetLastConfigPath() const override
 	{
 		return LastConfigPath;
-	}
-	
+	}	
 	//~ End LiveLinkHubSessionManager
+
+	//~ Begin ILiveLinkRecordingSessionInfo interface
+	virtual FString GetSessionName() const override
+	{
+		FScopeLock Lock(&CurrentSessionCS);
+		if (ensure(CurrentSession))
+		{
+			return CurrentSession->SessionData->RecordingSessionName;
+		}
+
+		return FString();
+	}
+
+	virtual FString GetSlateName() const override
+	{
+		FScopeLock Lock(&CurrentSessionCS);
+		if (ensure(CurrentSession))
+		{
+			return CurrentSession->SessionData->RecordingSlateName;
+		}
+
+		return FString();
+	}
+
+	virtual int32 GetTakeNumber() const override
+	{
+		FScopeLock Lock(&CurrentSessionCS);
+		if (ensure(CurrentSession))
+		{
+			return CurrentSession->SessionData->RecordingTakeNumber;
+		}
+
+		return -1;
+	}
+
+	virtual bool SetSessionName(FStringView InSessionName) override
+	{
+		FScopeLock Lock(&CurrentSessionCS);
+		if (ensure(CurrentSession))
+		{
+			CurrentSession->SessionData->RecordingSessionName = InSessionName;
+			OnSessionNameChangedDelegate.Broadcast(InSessionName);
+			return true;
+		}
+
+		return false;
+	}
+
+	virtual bool SetSlateName(FStringView InSlateName) override
+	{
+		FScopeLock Lock(&CurrentSessionCS);
+		if (ensure(CurrentSession))
+		{
+			CurrentSession->SessionData->RecordingSlateName = InSlateName;
+			OnSlateNameChangedDelegate.Broadcast(InSlateName);
+			return true;
+		}
+
+		return false;
+	}
+
+	virtual bool SetTakeNumber(int32 InTakeNumber) override
+	{
+		FScopeLock Lock(&CurrentSessionCS);
+		if (ensure(CurrentSession))
+		{
+			CurrentSession->SessionData->RecordingTakeNumber = InTakeNumber;
+			OnTakeNumberChangedDelegate.Broadcast(InTakeNumber);
+			return true;
+		}
+
+		return false;
+	}
+
+	virtual FOnSessionStringChanged& OnSessionNameChanged() override
+	{
+		return OnSessionNameChangedDelegate;
+	}
+
+	virtual FOnSessionStringChanged& OnSlateNameChanged() override
+	{
+		return OnSlateNameChangedDelegate;
+	}
+
+	virtual FOnSessionIntChanged& OnTakeNumberChanged() override
+	{
+		return OnTakeNumberChangedDelegate;
+	}
+
+	virtual bool IsRecording() const override
+	{
+		const FLiveLinkHubModule& LiveLinkHubModule =
+			FModuleManager::Get().GetModuleChecked<FLiveLinkHubModule>("LiveLinkHub");
+
+		if (TSharedPtr<FLiveLinkHubRecordingController> RecordingController = LiveLinkHubModule.GetRecordingController())
+		{
+			return RecordingController->IsRecording();
+		}
+
+		return false;
+	}
+
+	virtual FSimpleMulticastDelegate& OnRecordingStarted() override
+	{
+		return OnRecordingStartedDelegate;
+	}
+
+	virtual FSimpleMulticastDelegate& OnRecordingStopped() override
+	{
+		return OnRecordingStoppedDelegate;
+	}
+	//~ End ILiveLinkRecordingSessionInfo interface
 
 private:
 	/** Load a session from disk and restore its content. */
-	void RestoreSession(const FString& Path)
+	void InternalRestoreSession(FStringView Path)
 	{
 		LastConfigPath = Path;
-		FEditorDirectories::Get().SetLastDirectory(ELastDirectory::GENERIC_OPEN, FPaths::GetPath(LastConfigPath));
 
 		if (ULiveLinkHubSessionData* SessionData = UE::LiveLinkHub::FileUtilities::Private::LoadConfig(LastConfigPath))
 		{
-			FLiveLinkHubClient* LiveLinkHubClient = static_cast<FLiveLinkHubClient*>(&IModularFeatures::Get().GetModularFeature<ILiveLinkClient>(ILiveLinkClient::ModularFeatureName));
+			IModularFeatures& ModularFeatures = IModularFeatures::Get();
+			FLiveLinkHubClient* LiveLinkHubClient = static_cast<FLiveLinkHubClient*>(&ModularFeatures.GetModularFeature<ILiveLinkClient>(ILiveLinkClient::ModularFeatureName));
 
 			const FLiveLinkHubModule& LiveLinkHubModule = FModuleManager::Get().GetModuleChecked<FLiveLinkHubModule>("LiveLinkHub");
 			const TSharedPtr<FLiveLinkHubProvider> LiveLinkProvider = LiveLinkHubModule.GetLiveLinkProvider();
@@ -264,9 +417,6 @@ private:
 				}
 			}
 
-			SessionData->TimecodeSettings.AssignTimecodeSettingsAsProviderToEngine();
-			LiveLinkProvider->UpdateTimecodeSettings(SessionData->TimecodeSettings);
-
 			TSharedPtr<FLiveLinkHubSession> CurrentSessionPtr;
 			{
 				FScopeLock Lock(&CurrentSessionCS);
@@ -277,7 +427,34 @@ private:
 			{
 				CurrentSessionPtr->AddRestoredClient(Client);
 			}
+
+			// Restore extra data
+			TArray<ILiveLinkHubSessionExtraDataHandler*> ExtraDataHandlers =
+				ILiveLinkHubSessionExtraDataHandler::GetRegisteredHandlers();
+			for (ILiveLinkHubSessionExtraDataHandler* Handler : ExtraDataHandlers)
+			{
+				TSubclassOf<ULiveLinkHubSessionExtraData> ExtraDataClass = Handler->GetExtraDataClass();
+				ULiveLinkHubSessionExtraData* ExtraData = SessionData->GetExtraData(ExtraDataClass);
+				// Might be null.
+				Handler->OnExtraDataSessionLoaded(ExtraData);
+			}
+
 			OnActiveSessionChangedDelegate.Broadcast(CurrentSessionPtr.ToSharedRef());
+
+			LiveLinkProvider->UpdateTimecodeSettings(GetDefault<ULiveLinkHubTimeAndSyncSettings>()->TimecodeSettings);
+			LiveLinkProvider->UpdateCustomTimeStepSettings(GetDefault<ULiveLinkHubTimeAndSyncSettings>()->CustomTimeStepSettings);
+
+			if (GetDefault<ULiveLinkHubSettings>()->bRemoveInvalidSubjectsAfterLoadingSession)
+			{
+				constexpr double ActualWaitTime = 1.5;
+
+				// This is odd, but since we're blocking the game thread for a while to choose a session file, the internal time of the TimerManager hasn't been updated yet.
+				// In order for our timer to have the correct start time, we need to offset our time correctly so that it matches the internal time, else our timer would execute immediately.
+				double AdjustedWaitTime = FPlatformTime::Seconds() - OpenSessionTimestampsSeconds + ActualWaitTime;
+
+				FTimerHandle Handle;
+				GEditor->GetTimerManager()->SetTimer(Handle, FTimerDelegate::CreateRaw(this, &FLiveLinkHubSessionManager::CullUnresponsiveSubjects), AdjustedWaitTime, false);
+			}
 		}
 	}
 
@@ -301,20 +478,72 @@ private:
 			CurrentSessionPtr = CurrentSession = MakeShared<FLiveLinkHubSession>(OnClientAddedToSessionDelegate, OnClientRemovedFromSessionDelegate);
 		}
 
+		// Issue nullptr extra data load events as a convenience; handlers probably still want to be aware of the session load event.
+		TArray<ILiveLinkHubSessionExtraDataHandler*> ExtraDataHandlers =
+			ILiveLinkHubSessionExtraDataHandler::GetRegisteredHandlers();
+		for (ILiveLinkHubSessionExtraDataHandler* Handler : ExtraDataHandlers)
+		{
+			Handler->OnExtraDataSessionLoaded(nullptr);
+		}
+
 		OnActiveSessionChangedDelegate.Broadcast(CurrentSessionPtr.ToSharedRef());
+	}
+
+	/** Remove subjects that haven't received data in a while. */
+	void CullUnresponsiveSubjects()
+	{
+		FLiveLinkHubClient* LiveLinkHubClient = static_cast<FLiveLinkHubClient*>(&IModularFeatures::Get().GetModularFeature<ILiveLinkClient>(ILiveLinkClient::ModularFeatureName));
+		if (LiveLinkHubClient)
+		{
+			// We probably don't want to remove subjects that were explicitly marked as disabled.
+			constexpr bool bDisabledSubjects = false;
+			constexpr bool bVirtualSubjects = false;
+
+			TArray<FLiveLinkSubjectKey> Subjects = LiveLinkHubClient->GetSubjects(bDisabledSubjects, bVirtualSubjects);
+			for (const FLiveLinkSubjectKey& SubjectKey : Subjects)
+			{
+				if (LiveLinkHubClient->GetSubjectState(SubjectKey.SubjectName) == ELiveLinkSubjectState::Unresponsive)
+				{
+					LiveLinkHubClient->RemoveSubject_AnyThread(SubjectKey);
+				}
+			}
+		}
 	}
 
 private:
 	/** Session that holds the current configuration of the hub (Clients, sources, subjects). */
 	TSharedPtr<FLiveLinkHubSession> CurrentSession;
+
 	/** Last path where we saved a session config file. */
 	FString LastConfigPath;
+
 	/** Delegate triggered when a client is added to the current session. */
 	FOnClientAddedToSession OnClientAddedToSessionDelegate;
+
 	/** Delegate triggered when a client is removed from the current session. */
 	FOnClientRemovedFromSession OnClientRemovedFromSessionDelegate;
+
 	/** Delegate triggered when the current session is changed. */
 	FOnActiveSessionChanged OnActiveSessionChangedDelegate;
+
+	/** Delegate triggered when the recording session name is changed. */
+	FOnSessionStringChanged OnSessionNameChangedDelegate;
+
+	/** Delegate triggered when the recording slate name is changed. */
+	FOnSessionStringChanged OnSlateNameChangedDelegate;
+
+	/** Delegate triggered when the recording take number is changed. */
+	FOnSessionIntChanged OnTakeNumberChangedDelegate;
+
+	/** Delegate triggered when recording begins. */
+	FSimpleMulticastDelegate OnRecordingStartedDelegate;
+
+	/** Delegate triggered when recording ends. */
+	FSimpleMulticastDelegate OnRecordingStoppedDelegate;
+
+	/** Timestamp of when the open session button was clicked. */
+	double OpenSessionTimestampsSeconds = 0.0;
+
 	/** Critical section used to synchronize access to the current session. */
 	mutable FCriticalSection CurrentSessionCS;
 };

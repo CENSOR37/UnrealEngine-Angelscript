@@ -4,6 +4,8 @@
 
 #include "Templates/SharedPointer.h"
 #include "Modules/ModuleManager.h"
+#include "ExtensionsSystem/ChaosVDExtension.h"
+#include "Features/IModularFeatures.h"
 #include "Misc/Guid.h"
 
 class SWidget;
@@ -15,8 +17,7 @@ class FSpawnTabArgs;
 struct FGuid;
 
 /** Main module class for the Chaos Visual Debugger editor */
-/** Main module class for the Chaos Visual Debugger editor */
-DECLARE_LOG_CATEGORY_EXTERN(LogChaosVDEditor, Log, Log);
+DECLARE_LOG_CATEGORY_EXTERN(LogChaosVDEditor, Log, VeryVerbose);
 class FChaosVDModule : public IModuleInterface
 {
 public:
@@ -30,12 +31,15 @@ public:
 	virtual void ShutdownModule() override;
 
 	/** Returns the Trace manager instance used by CVD */
-	TSharedPtr<FChaosVDTraceManager>& GetTraceManager() { return ChaosVDTraceManager; };
+	TSharedPtr<FChaosVDTraceManager>& GetTraceManager() { return ChaosVDTraceManager; }
 
 	/** Spawns a new instance of CVD */
 	void SpawnCVDTab();
 
 	static bool IsStandaloneChaosVisualDebugger();
+
+	/** Re-instantiates CVD's widgets without restarting the underlying CVD engine instance */
+	void ReloadInstanceUI(FGuid InstanceGUID);
 
 private:
 
@@ -55,11 +59,11 @@ private:
 
 	TMap<FGuid, TWeakPtr<SDockTab>> ActiveCVDTabs;
 
-	TArray<FName> CreatedExtraTabSpawnersIDs;
-
 	TSharedPtr<FChaosVDTraceManager> ChaosVDTraceManager;
 
 	static FString ChaosVisualDebuggerProgramName;
 
 	bool bIsShuttingDown = false;
 };
+
+

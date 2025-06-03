@@ -6,6 +6,7 @@
 #include "CoreMinimal.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 #include "RigVMModel/RigVMGraph.h"
+#include "Blueprint/BlueprintExtension.h"
 #include "RigVMEdGraphNode.generated.h"
 
 class FBlueprintActionDatabaseRegistrar;
@@ -26,7 +27,7 @@ class RIGVMDEVELOPER_API URigVMEdGraphNode : public UEdGraphNode
 	friend class URigVMBlueprint;
 	friend class FRigVMEdGraphTraverser;
 	friend class FRigVMEdGraphPanelPinFactory;
-	friend class FRigVMEditor;
+	friend class FRigVMEditorBase;
 	friend struct FRigVMBlueprintUtils;
 	friend class SRigVMEdGraphPinCurveFloat;
 
@@ -125,8 +126,14 @@ public:
 	virtual bool ShouldDrawNodeAsControlPointOnly(int32& OutInputPinIndex, int32& OutOutputPinIndex) const override;
 	virtual void BeginDestroy() override;
 #if WITH_EDITOR
+#if WITH_RIGVMLEGACYEDITOR
 	virtual void AddPinSearchMetaDataInfo(const UEdGraphPin* Pin, TArray<FSearchTagDataPair>& OutTaggedMetaData) const override;
+#else
+	void AddRigVMSearchMetaDataInfo(TArray<struct UBlueprintExtension::FSearchTagDataPair>& OutTaggedMetaData) const;
+	void AddRigVMPinSearchMetaDataInfo(const UEdGraphPin* Pin, TArray<UBlueprintExtension::FSearchTagDataPair>& OutTaggedMetaData) const;
 #endif
+#endif
+	virtual FString GetPinMetaData(FName InPinName, FName InKey) override;
 
 	virtual bool IsDeprecated() const override;
 	bool IsOutDated() const;
@@ -222,6 +229,8 @@ public:
 
 	/** Sets the node's content from an external client, used for preview nodes without a graph */
 	void SetModelNode(URigVMNode* InModelNode);
+
+	const TArray<URigVMPin*>& GetInputPins() const { return InputPins; }
 
 protected:
 

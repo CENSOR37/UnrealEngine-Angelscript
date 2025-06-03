@@ -36,6 +36,9 @@ public:
 	TSharedPtr<FUICommandInfo> ToggleInputSnapping;
 	TSharedPtr<FUICommandInfo> ToggleOutputSnapping;
 
+	TSharedPtr<FUICommandInfo> FlipCurveHorizontal;
+	TSharedPtr<FUICommandInfo> FlipCurveVertical;
+
 	TSharedPtr<FUICommandInfo> ToggleExpandCollapseNodes;
 	TSharedPtr<FUICommandInfo> ToggleExpandCollapseNodesAndDescendants;
 
@@ -51,6 +54,11 @@ public:
 	TSharedPtr<FUICommandInfo> FlattenTangents;
 	TSharedPtr<FUICommandInfo> StraightenTangents;
 
+	TSharedPtr<FUICommandInfo> SmartSnapKeys;
+
+	TSharedPtr< FUICommandInfo > MatchLastTangentToFirst;
+	TSharedPtr< FUICommandInfo > MatchFirstTangentToLast;
+	
 	TSharedPtr<FUICommandInfo> BakeCurve;
 	TSharedPtr<FUICommandInfo> ReduceCurve;
 
@@ -75,13 +83,15 @@ public:
 	TSharedPtr<FUICommandInfo> ToggleShowBufferedCurves;
 	TSharedPtr<FUICommandInfo> ToggleShowCurveEditorCurveToolTips;
 	TSharedPtr<FUICommandInfo> ToggleShowBars;
+	TSharedPtr<FUICommandInfo> ToggleShowValueIndicatorLines;
 
 	TSharedPtr<FUICommandInfo> SetRandomCurveColorsForSelected;
 	TSharedPtr<FUICommandInfo> SetCurveColorsForSelected;
 
 	TSharedPtr<FUICommandInfo> AddKeyHovered;
 	TSharedPtr<FUICommandInfo> PasteKeysHovered;
-	TSharedPtr<FUICommandInfo> PasteOverwriteRange;
+	TSharedPtr<FUICommandInfo> PasteAndMerge;
+	TSharedPtr<FUICommandInfo> PasteRelative;
 
 	TSharedPtr<FUICommandInfo> AddKeyToAllCurves;
 

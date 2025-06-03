@@ -40,13 +40,14 @@ public:
 	FString GetMemberName() const { return Name; }
 
 	/** Sets the name of this member. Returns true if the rename was successful, else false. */
-	UFUNCTION(BlueprintCallable, Category ="Movie Graph")
+	UFUNCTION(BlueprintCallable, Category = "Movie Graph")
 	virtual bool SetMemberName(const FString& InNewName);
 
 	/**
 	 * Determines if this member can be renamed to the specified name. If the rename is not possible, returns false
 	 * and OutError is populated with the reason, else returns true.
 	 */
+	UFUNCTION(BlueprintPure, Category = "Movie Graph")
 	virtual bool CanRename(const FText& InNewName, FText& OutError) const;
 
 	/** Gets the GUID that uniquely identifies this member. */
@@ -57,9 +58,11 @@ public:
 	void SetGuid(const FGuid& InGuid) { Guid = InGuid; }
 
 	/** Determines if this member can be deleted. */
+	UFUNCTION(BlueprintPure, Category = "Movie Graph")
 	virtual bool IsDeletable() const { return true; }
 
 	/** Gets whether this member is editable via the UI. */
+	UFUNCTION(BlueprintPure, Category = "Movie Graph")
 	virtual bool IsEditable() const { return bIsEditable; }
 	
 protected:
@@ -81,7 +84,7 @@ protected:
 
 public:
 	/** The optional description of this member, which is user-facing. */
-	UPROPERTY(EditAnywhere, Category = "General", meta=(EditCondition="bIsEditable", HideEditConditionToggle))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "General", meta=(EditCondition="bIsEditable", HideEditConditionToggle))
 	FString Description;
 
 protected:
@@ -117,15 +120,18 @@ public:
 	UMovieGraphVariable() = default;
 
 	/** Returns true if this variable is a global variable. */
+	UFUNCTION(BlueprintPure, Category = "Movie Graph")
 	bool IsGlobal() const;
 
 	/** Gets the category (if any) assigned to this variable. */
+	UFUNCTION(BlueprintPure, Category = "Movie Graph")
 	const FString& GetCategory() const;
 
 	/**
 	 * Sets the variable to the provided category. Be aware that the category provided here may not be the final category set on the
 	 * variable (InNewCategory will be put through FName::NameToDisplayString().
 	 */
+	UFUNCTION(BlueprintCallable, Category = "Movie Graph")
 	void SetCategory(const FString& InNewCategory);
 
 	//~ Begin UMovieGraphMember interface
@@ -490,9 +496,9 @@ public:
 			}
 		}
 
-		// If they didn't return above, then either they specified an invalid branch (for which the ensure tripped)
+		// If we didn't found results above, then either they specified an invalid branch (for which the ensure tripped)
 		// or the config simply didn't override that setting class, at which point we might try to return a default
-		if (bIncludeCDOs)
+		if (bIncludeCDOs && ResultNodes.Num() == 0)
 		{
 			ResultNodes.Add(Cast<UMovieGraphSettingNode>(InClass->GetDefaultObject()));
 		}
@@ -562,7 +568,7 @@ class UMovieGraphTraversableObject : public UInterface
  * Provides a way for objects, which would otherwise not be mergeable during a traversal, to merge in a well-defined way.
  * Also allows objects to expose which properties have been affected by the merge.
  */
-class IMovieGraphTraversableObject
+class MOVIERENDERPIPELINECORE_API IMovieGraphTraversableObject
 {
 	GENERATED_BODY()
 
@@ -584,7 +590,7 @@ public:
 * typed graph network that is read by the MoviePipeline. There is an editor-only representation of
 * this graph (UMoviePipelineEdGraph).
 */
-UCLASS()
+UCLASS(BlueprintType)
 class MOVIERENDERPIPELINECORE_API UMovieGraphConfig : public UObject
 {
 	GENERATED_BODY()
@@ -618,26 +624,26 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Movie Graph")
 	bool RemoveLabeledEdge(UMovieGraphNode* FromNode, const FName& FromPinName, UMovieGraphNode* ToNode, const FName& ToPinName);
 	
-	
 	/**
-	* Convinence function which removes all Inbound (pins on the left side of a node) edges for the given node.
+	* Convenience function which removes all Inbound (pins on the left side of a node) edges for the given node.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "Movie Graph")
 	bool RemoveAllInboundEdges(UMovieGraphNode* InNode);
+	
 	/**
-	* Convinence function which removes all Outbound (pins on the right side of a node) edges for the given node.
+	* Convenience function which removes all Outbound (pins on the right side of a node) edges for the given node.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "Movie Graph")
 	bool RemoveAllOutboundEdges(UMovieGraphNode* InNode);
 
 	/**
-	* Convinence function which removes all Inbound (pins on the left side of a node) edges connected to the given inbound pin by name, for the given node.
+	* Convenience function which removes all Inbound (pins on the left side of a node) edges connected to the given inbound pin by name, for the given node.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "Movie Graph")
 	bool RemoveInboundEdges(UMovieGraphNode* InNode, const FName& InPinName);
 	
 	/**
-	* Convinence function which removes all Outobund (pins on the right side of a node) edges connected to the given outbound pin by name, for the given node.
+	* Convenience function which removes all Outbound (pins on the right side of a node) edges connected to the given outbound pin by name, for the given node.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "Movie Graph")
 	bool RemoveOutboundEdges(UMovieGraphNode* InNode, const FName& InPinName);
@@ -651,12 +657,11 @@ public:
 	*/
 	void AddNode(UMovieGraphNode* InNode);
 
-	/** 
-	* Removes the specified node from the graph, disconnecting connected edges as it goes. */
+	/** Removes the specified node from the graph, disconnecting connected edges as it goes. */
 	UFUNCTION(BlueprintCallable, Category = "Movie Graph")
 	bool RemoveNode(UMovieGraphNode* InNode);
 
-	/** Like RemoveNode but takes an entire array at once for convinence. */
+	/** Like RemoveNode but takes an entire array at once for convenience. */
 	UFUNCTION(BlueprintCallable, Category = "Movie Graph")
 	bool RemoveNodes(TArray<UMovieGraphNode*> InNodes);
 
@@ -669,6 +674,82 @@ public:
 	UMovieGraphNode* GetOutputNode() const { return OutputNode; }
 
 	const TArray<TObjectPtr<UMovieGraphNode>>& GetNodes() const { return AllNodes; }
+
+	/** Returns an array of the branch names for the OutputNode on this Graph. */
+	UFUNCTION(BlueprintCallable, Category = "Movie Graph")
+	TArray<FName> GetBranchNames() const;
+
+	/**
+	* Finds a node (by type) for the given branch name (see GetBranchNames()). Returns the first result
+	* of that type found, even if there are multiple, following traversal order (ie: right to left).
+	* To prevent accidentally editing unrelated assets, does not dive into sub-graphs (but can continue
+	* traversal beyond them), so returned results should only exist in current asset.
+	* Does not contain the Input or Output nodes, see GetInputNode() and GetOutputNode().
+	*
+	* @param InClass - The node class type to search for. Use UMovieGraphSettingNode to only include nodes that show up in the final evaluated graph (excludes nodes like the Branch node).
+	* @param InBranchName - The branch to search for these nodes on.
+	* @param bExactMatch - Defaults false. If true, will not consider inherited classes of InClass.
+	* 					   (ie: If requesting a base class and only child classes exist, they will not count when using exact matching).
+	* @return First node found (if any) which are of the specified InClass type on the given branch.
+	*/
+	UFUNCTION(BlueprintCallable, meta = (DeterminesOutputType = "InClass"), Category = "Movie Graph")
+	UMovieGraphNode* GetNodeForBranch(UClass* InClass, const FName& InBranchName, bool bExactMatch = false) const;
+
+	/**
+	* Finds all nodes (by type) for the given branch name (see GetBranchNames()). Returns all results of that type
+	* following traversal order (ie: right to left).
+	* To prevent accidentally editing unrelated assets, does not dive into sub-graphs (but can continue
+	* traversal beyond them), so returned results should only exist in current asset.
+	* Does not contain the Input or Output nodes, see GetInputNode() and GetOutputNode().
+	*
+	* @param InClass - The node class type to search for. Use UMovieGraphSettingNode to only include nodes that show up in the final evaluated graph (excludes nodes like the Branch node).
+	* @param InBranchName - The branch to search for these nodes on.
+	* @param bExactMatch - Defaults false. If true, will not consider inherited classes of InClass.
+	* 					   (ie: If requesting a base class and only child classes exist, they will not count when using exact matching).
+	* @return All nodes found (if any) which are of the specified InClass type on the given branch.
+	*/
+	UFUNCTION(BlueprintCallable, meta = (DeterminesOutputType = "InClass"), Category = "Movie Graph")
+	TArray<UMovieGraphNode*> GetNodesForBranch(UClass* InClass, const FName& InBranchName, bool bExactMatch = false) const;
+
+	/**
+	* Finds a node by ScriptTag field. THIS SEARCH IS CASE SENSITIVE. Returns the first result
+	* of that tag found, even if there are multiple, following traversal order (ie: right to left).
+	* If OptionalClassFilter is specified, only matches against nodes that have the right class type and
+	* contain the correct tag.
+	* To prevent accidentally editing unrelated assets, does not dive into sub-graphs (but can continue
+	* traversal beyond them), so returned results should only exist in current asset.
+	* Does not contain the Input or Output nodes, see GetInputNode() and GetOutputNode().
+	*
+	* @param ScriptTag - Case sensitive name into the "Script Tags" property on Nodes
+	* @param OptionalClassFilter - Defaults None. If specified, will only return a node of this class that matches the tag. Use UMovieGraphSettingNode to only include nodes
+	*							   that show up in the final evaluated graph (excludes nodes like the Branch node).
+	* @param OptionalBranchFilter - Defaults None. If specified, will only search the specified branch, otherwise searches all branches.
+	* @param bExactMatch - Defaults false. If true, will not consider inherited classes to pass the OptionalClassFilter.
+	* 					   (ie: If requesting a base class and only child classes exist, they will not count when using exact matching).
+	* @return The first node found (if any) which contains the case-sensitive tag and is of the correct class type (if using OptionalClassFilter)
+	*/
+	UFUNCTION(BlueprintCallable, meta = (DeterminesOutputType = "OptionalClassFilter"), Category = "Movie Graph")
+	UMovieGraphNode* GetNodeForTag(const FString& ScriptTag, UClass* OptionalClassFilter = nullptr, const FName OptionalBranchFilter = NAME_None, bool bExactMatch = false) const;
+
+	/**
+	* Finds nodes by ScriptTag field. THIS SEARCH IS CASE SENSITIVE. Returns all results
+	* of that tag found, following traversal order (ie: right to left).
+	* If OptionalClassFilter is specified, only matches against nodes that have the right class type and
+	* contain the correct tag.
+	* To prevent accidentally editing unrelated assets, does not dive into sub-graphs (but can continue
+	* traversal beyond them), so returned results should only exist in current asset.
+	* Does not contain the Input or Output nodes, see GetInputNode(), GetOutputNode())
+	*
+	* @param ScriptTag - Case sensitive name into the "Script Tags" property on Nodes
+	* @param OptionalClassFilter - Defaults None. If specified, will only return a node of this class that matches the tag. Use UMovieGraphSettingNode to only include nodes
+	*							   that show up in the final evaluated graph (excludes nodes like the Branch node).
+	* @param OptionalBranchFilter - Defaults None. If specified, will only search the specified branch, otherwise searches all branches.
+	* @param bExactMatch - Defaults false. If true, will not consider inherited classes to pass the OptionalClassFilter.
+	* 					   (ie: If requesting a base class and only child classes exist, they will not count when using exact matching).
+	* @return All nodes found (if any) which contain the case-sensitive tag and are of the correct class type (if using OptionalClassFilter)
+	*/
+	UFUNCTION(BlueprintCallable, meta = (DeterminesOutputType = "OptionalClassFilter"), Category = "Movie Graph")
+	TArray<UMovieGraphNode*> GetNodesForTag(const FString& ScriptTag, UClass* OptionalClassFilter = nullptr, const FName OptionalBranchFilter = NAME_None, bool bExactMatch = false) const;
 
 	/**
 	 * Adds a new variable member with default values to the graph. The new variable will have a base name of
@@ -696,7 +777,12 @@ public:
 	UMovieGraphOutput* AddOutput(const FText& InBaseName = FText::GetEmpty());
 
 	/** Gets the variable in the graph with the specified GUID, else nullptr if one could not be found. */
+	UFUNCTION(BlueprintCallable, Category="Movie Graph")
 	UMovieGraphVariable* GetVariableByGuid(const FGuid& InGuid) const;
+	
+	/** Gets the variable in the graph with the specified name (including global variables), else nullptr if one could not be found. */
+	UFUNCTION(BlueprintCallable, Category="Movie Graph")
+	UMovieGraphVariable* GetVariableByName(const FString& InVariableName) const;
 
 	/**
 	 * Gets all variables that are available to be used in the graph. Global variables can optionally be included if
@@ -722,6 +808,7 @@ public:
 	bool DeleteMember(UMovieGraphMember* MemberToDelete);
 
 	/** Duplicates the provided variable. Returns the new variable on success, else nullptr. */
+	UFUNCTION(BlueprintCallable, Category="Movie Graph")
 	UMovieGraphVariable* DuplicateVariable(UMovieGraphVariable* InVariableToDuplicate);
 
 #if WITH_EDITOR
@@ -758,27 +845,32 @@ public:
 	 * Determines the name(s) of the branches downstream from FromNode, starting at FromPin. Optionally, subgraph nodes can halt graph traversal
 	 * if bStopAtSubgraph is set to true.
 	 */
+	UFUNCTION(BlueprintCallable, Category="Movie Graph")
 	TArray<FString> GetDownstreamBranchNames(UMovieGraphNode* FromNode, const UMovieGraphPin* FromPin, const bool bStopAtSubgraph = false) const;
 
 	/**
 	 * Determines the name(s) of the branches upstream from FromNode, starting at FromPin. Optionally, subgraph nodes can halt graph traversal
 	 * if bStopAtSubgraph is set to true.
 	 */
+	UFUNCTION(BlueprintCallable, Category="Movie Graph")
 	TArray<FString> GetUpstreamBranchNames(UMovieGraphNode* FromNode, const UMovieGraphPin* FromPin, const bool bStopAtSubgraph = false) const;
 
 	/** Get all subgraphs that this graph contains, recursively (ie, subgraphs of subgraphs are included, etc). */
+	UFUNCTION(BlueprintCallable, Category="Movie Graph")
 	void GetAllContainedSubgraphs(TSet<UMovieGraphConfig*>& OutSubgraphs) const;
 
 	/**
 	 * Walks the graph backward recursively from the output node searching for a UMovieGraphOutputSettings node. Traverses subgraphs as well.
 	 * If a node is not found with an override set, value is taken from the CDO of UMovieGraphOutputSettings.
 	 */
+	UFUNCTION(BlueprintCallable, Category="Movie Graph")
 	void GetOutputDirectory(FString& OutOutputDirectory) const;
 
 	/**
 	 * Moves one variable (InTargetVariable) before another variable (InBeforeVariable). Takes care of ensuring the variable's category is
 	 * set properly after the move.
 	 */
+	UFUNCTION(BlueprintCallable, Category="Movie Graph")
 	void MoveVariableBefore(UMovieGraphVariable* InTargetVariable, UMovieGraphVariable* InBeforeVariable);
 
 	/**
@@ -787,9 +879,11 @@ public:
 	 * Note that MoveVariableBefore() should be used in almost all cases unless there is very specific use case. This method will not take care of setting
 	 * the category for you after the move unlike MoveVariableBefore().
 	 */
+	UFUNCTION(BlueprintCallable, Category="Movie Graph")
 	void MoveVariableToIndex(UMovieGraphVariable* InTargetVariable, int32 NewIndex);
 
 	/** Moves one category (InCategoryToMove) and its variables before another category (InCategoryBefore). */
+	UFUNCTION(BlueprintCallable, Category="Movie Graph")
 	void MoveCategoryBefore(const FString& InCategoryToMove, const FString& InCategoryBefore);
 
 protected:

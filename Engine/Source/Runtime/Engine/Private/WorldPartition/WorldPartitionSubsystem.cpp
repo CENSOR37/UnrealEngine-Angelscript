@@ -85,6 +85,14 @@ static FAutoConsoleCommand CVarDrawWorldPartitionIndex(
 		}
 	}));
 
+static float GDrawRuntimeHash2DScaleFactor = 1;
+static FAutoConsoleVariableRef CVarDrawRuntimeHash2DScaleFactor(
+	TEXT("wp.Runtime.DrawRuntimeHash2DScaleFactor"),
+	GDrawRuntimeHash2DScaleFactor,
+	TEXT("Allows to reduce the size on screen of the 2D debug display of world partition runtime hash (value must be between 0.1 and 1)"),
+	ECVF_Default
+);
+
 static int32 GDrawRuntimeHash3D = 0;
 static FAutoConsoleCommand CVarDrawRuntimeHash3D(
 	TEXT("wp.Runtime.ToggleDrawRuntimeHash3D"),
@@ -1332,17 +1340,27 @@ void UWorldPartitionSubsystem::UpdateStreamingStateInternal(const UWorld* InWorl
 			Algo::Sort(PendingToActivateCells, [](const UWorldPartitionRuntimeCell* CellA, const UWorldPartitionRuntimeCell* CellB) { return CellA->SortCompare(CellB) < 0; });
 		}
 
-		const ULevel* CurrentPendingVisibility = World->GetCurrentLevelPendingVisibility();
-		const UWorldPartitionRuntimeCell* CurrentPendingVisibilityCell = CurrentPendingVisibility ? Cast<const UWorldPartitionRuntimeCell>(CurrentPendingVisibility->GetWorldPartitionRuntimeCell()) : nullptr;
-		auto SetCellsStreamingPriority = [CurrentPendingVisibilityCell](const TArray<const UWorldPartitionRuntimeCell*>& InCells, int32 InPriorityBias = 0)
+		auto SetCellsStreamingPriority = [World](const TArray<const UWorldPartitionRuntimeCell*>& InCells, int32 InPriorityBias = 0)
 		{
 			const int32 MaxPrio = InCells.Num() + InPriorityBias;
-			int32 Prio = MaxPrio;
-			for (const UWorldPartitionRuntimeCell* Cell : InCells)
+			int32 SortedPriority = MaxPrio;
+			if (World->HasAnyLevelMakingVisible())
 			{
-				// Make sure that the current pending visibility level is the most important so that level streaming update will process it right away
-				const int32 SortedPriority = (Cell == CurrentPendingVisibilityCell) ? MaxPrio + 1 : Prio--;
-				Cell->SetStreamingPriority(SortedPriority);
+				// Skip cells referencing current pending visible levels as their priority is already handled by UWorld::UpdateStreamingLevel
+				for (const UWorldPartitionRuntimeCell* Cell : InCells)
+				{
+					if (const ULevel* Level = Cell->GetLevel(); Level && (Level->GetPendingVisibilityState() != ELevelPendingVisibilityState::MakingVisible))
+					{
+						Cell->SetStreamingPriority(SortedPriority--);
+					}
+				}
+			}
+			else
+			{
+				for (const UWorldPartitionRuntimeCell* Cell : InCells)
+				{
+					Cell->SetStreamingPriority(SortedPriority--);
+				}
 			}
 		};
 
@@ -1393,12 +1411,16 @@ void UWorldPartitionSubsystem::Draw(UCanvas* Canvas, class APlayerController* PC
 		return;
 	}
 
+#if !WITH_STATE_STREAM // TODO: This needs to be fixed
+
 	// Filter out views that don't match our world
 	if (!GetWorld()->IsNetMode(NM_DedicatedServer) && !UWorldPartition::IsSimulating(false) &&
 		(Canvas->SceneView->ViewActor == nullptr || Canvas->SceneView->ViewActor->GetWorld() != GetWorld()))
 	{
 		return;
 	}
+
+#endif
 
 	// When GDrawWorldPartitionIndex < 0, draw all world partitions
 	const int32 WPDrawCount = (GDrawWorldPartitionIndex < 0) ? RegisteredWorldPartitions.Num() : 1;
@@ -1413,7 +1435,8 @@ void UWorldPartitionSubsystem::Draw(UCanvas* Canvas, class APlayerController* PC
 		const FVector2D CanvasBottomRightPadding(10.f, 10.f);
 		const FVector2D CanvasMinimumSize(100.f, 100.f);
 		const FVector2D CanvasMaxScreenSize = FVector2D::Max(MaxScreenRatio*FVector2D(Canvas->ClipX, Canvas->ClipY) - CanvasBottomRightPadding - CurrentOffset, CanvasMinimumSize);
-		const FVector2D PartitionCanvasSize = FVector2D(CanvasMaxScreenSize.X, CanvasMaxScreenSize.Y);
+		const float DrawRuntimeHash2DScaleFactor = FMath::Clamp<float>(GDrawRuntimeHash2DScaleFactor, 0.1, 1);
+		const FVector2D PartitionCanvasSize = FVector2D(CanvasMaxScreenSize.X, CanvasMaxScreenSize.Y) * DrawRuntimeHash2DScaleFactor;
 
 		FBox2D WorldRegion(ForceInit);
 		WorldPartitionsDraw2DContext.SetNum(RegisteredWorldPartitions.Num(), EAllowShrinking::No);

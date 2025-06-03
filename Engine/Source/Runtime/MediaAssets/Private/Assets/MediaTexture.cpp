@@ -77,7 +77,9 @@ UMediaTexture::UMediaTexture(const FObjectInitializer& ObjectInitializer)
 	, AutoClear(false)
 	, ClearColor(FLinearColor::Black)
 	, EnableGenMips(false)
-	, NumMips(1)
+#if WITH_EDITORONLY_DATA
+	, NumMips_DEPRECATED(1)
+#endif
 	, NewStyleOutput(false)
 	, CurrentAspectRatio(0.0f)
 	, CurrentOrientation(MTORI_Original)
@@ -133,10 +135,14 @@ int32 UMediaTexture::GetTextureNumMips() const
 
 void UMediaTexture::SetMediaPlayer(UMediaPlayer* NewMediaPlayer)
 {
-	CurrentPlayer = NewMediaPlayer;
-	UpdatePlayerAndQueue();
+	SetMediaPlayer(NewMediaPlayer, /*SampleQueue*/ nullptr);
 }
 
+void UMediaTexture::SetMediaPlayer(UMediaPlayer* NewMediaPlayer, TSharedPtr<FMediaTextureSampleQueue> InSampleQueue)
+{
+	CurrentPlayer = NewMediaPlayer;
+	UpdatePlayerAndQueue(MoveTemp(InSampleQueue));
+}
 
 void UMediaTexture::CacheNextAvailableSampleTime(FTimespan InNextSampleTime)
 {
@@ -175,7 +181,8 @@ FTextureResource* UMediaTexture::CreateResource()
 		Filter = (TextureNumMips > 1) ? TF_Trilinear : TF_Bilinear;
 	}
 
-	return new FMediaTextureResource(*this, Dimensions, Size, ClearColor, CurrentGuid.IsValid() ? CurrentGuid : DefaultGuid, EnableGenMips, NumMips, ColorspaceOverride);
+	const uint8 MaxNumMips = static_cast<uint8>(GMaxTextureMipCount);
+	return new FMediaTextureResource(*this, Dimensions, Size, ClearColor, CurrentGuid.IsValid() ? CurrentGuid : DefaultGuid, EnableGenMips, MaxNumMips, ColorspaceOverride);
 }
 
 
@@ -352,6 +359,8 @@ void UMediaTexture::PostEditChangeProperty(FPropertyChangedEvent& PropertyChange
 
 void UMediaTexture::TickResource(FTimespan Timecode)
 {
+	using namespace UE::MediaTexture::Private;
+
 	if (GetResource() == nullptr)
 	{
 		return;
@@ -411,7 +420,7 @@ void UMediaTexture::TickResource(FTimespan Timecode)
 				SRGB = Sample->IsOutputSrgb();
 				LastSrgb = SRGB;
 
-				TextureNumMips = (Sample->GetNumMips() > 1) ? Sample->GetNumMips() : NumMips;
+				TextureNumMips = static_cast<int32>(CalcTextureNumMips(*Sample, EnableGenMips));
 				bIsSampleValid = true;
 			}
 			else
@@ -431,7 +440,7 @@ void UMediaTexture::TickResource(FTimespan Timecode)
 						SRGB = Sample->IsOutputSrgb();
 						LastSrgb = SRGB;
 
-						TextureNumMips = (Sample->GetNumMips() > 1) ? Sample->GetNumMips() : NumMips;
+						TextureNumMips = static_cast<int32>(CalcTextureNumMips(*Sample, EnableGenMips));
 						bIsSampleValid = true;
 					}
 
@@ -479,8 +488,7 @@ void UMediaTexture::TickResource(FTimespan Timecode)
 	RenderParams.ClearColor = ClearColor;
 	RenderParams.PreviousGuid = PreviousGuid;
 	RenderParams.CurrentGuid = CurrentGuid;
-	RenderParams.NumMips = NumMips;
-	
+
 	// redraw texture resource on render thread
 	FMediaTextureResource* ResourceParam = (FMediaTextureResource*)GetResource();
 
@@ -535,7 +543,7 @@ void UMediaTexture::UpdateSampleInfo(const TSharedPtr<IMediaTextureSample, ESPMo
 	}
 }
 
-void UMediaTexture::UpdatePlayerAndQueue()
+void UMediaTexture::UpdatePlayerAndQueue(TSharedPtr<FMediaTextureSampleQueue> InSampleQueue)
 {
 	if (UMediaPlayer* CurrentPlayerPtr = CurrentPlayer.Get())
 	{
@@ -549,7 +557,7 @@ void UMediaTexture::UpdatePlayerAndQueue()
 				MediaResource->FlushPendingData();
 			}
 
-			SampleQueue = MakeShared<FMediaTextureSampleQueue, ESPMode::ThreadSafe>();
+			SampleQueue = InSampleQueue ? MoveTemp(InSampleQueue) : MakeShared<FMediaTextureSampleQueue, ESPMode::ThreadSafe>();
 			CurrentPlayerPtr->GetPlayerFacade()->AddVideoSampleSink(SampleQueue.ToSharedRef());
 			CurrentGuid = PlayerGuid;
 		}

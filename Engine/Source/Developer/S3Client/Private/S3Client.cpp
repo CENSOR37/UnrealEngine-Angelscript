@@ -43,6 +43,25 @@ namespace S3Client
 {
 
 ////////////////////////////////////////////////////////////////////////////////
+static FAnsiStringBuilderBase& AppendUrl(
+	FAnsiStringBuilderBase& Url,
+	const FString& Host,
+	const FString& BucketName,
+	const FString& Key)
+{
+	check(!Host.IsEmpty() && !Key.IsEmpty());
+
+	Url << StringCast<ANSICHAR>(*Host);
+	if (!BucketName.IsEmpty())
+	{
+		Url << "/" << StringCast<ANSICHAR>(*BucketName);
+	}
+	Url << "/" << StringCast<ANSICHAR>(*Key);
+
+	return Url;
+}
+
+////////////////////////////////////////////////////////////////////////////////
 struct FSHA256
 {
 	using ByteArray = uint8[32];
@@ -275,9 +294,9 @@ bool FS3ClientCredentials::IsValid() const
 ////////////////////////////////////////////////////////////////////////////////
 FS3ClientCredentials FS3CredentialsProfileStore::GetDefault() const
 {
-	for (const auto& KV : Credentials)
+	if (auto It = Credentials.CreateConstIterator(); It)
 	{
-		return KV.Value;
+		return It.Value();
 	}
 
 	return FS3ClientCredentials();
@@ -386,7 +405,9 @@ FSharedBuffer FS3Response::GetBody() const
 
 FString FS3Response::ToString() const
 {
-	return FString(reinterpret_cast<const ANSICHAR*>(Body.GetData()));
+	return Body.GetSize() > 0
+		? FString::ConstructFromPtrSize(reinterpret_cast<const ANSICHAR*>(Body.GetData()), static_cast<int32>(Body.GetSize()))
+		: FString();
 }
 
 void FS3Response::GetErrorResponse(FStringBuilderBase& OutErrorMsg) const
@@ -541,6 +562,7 @@ public:
 		Get,
 		Put,
 		Delete,
+		Head
 	};
 
 	FS3Request(FS3Client& S3Client);
@@ -584,7 +606,7 @@ FS3Response FS3Client::FS3Request::Perform(EMethod Method, const ANSICHAR* Url, 
 
 	RequestBody = Body;
 	const uint64 ContentLength = Body.GetSize();
-	check((Method == EMethod::Get || Method == EMethod::Delete) || ContentLength > 0);
+	check((Method == EMethod::Get || Method == EMethod::Head || Method == EMethod::Delete) || ContentLength > 0);
 
 	// Find the host from the URL
 	const ANSICHAR* ProtocolEnd = FCStringAnsi::Strchr(Url, ':');
@@ -644,13 +666,16 @@ FS3Response FS3Client::FS3Request::Perform(EMethod Method, const ANSICHAR* Url, 
 	// Setup the request
 	curl_easy_reset(Curl);
 	
-	if (Method == EMethod::Get)
+	if (Method == EMethod::Get || Method == EMethod::Head)
 	{
 		curl_easy_setopt(Curl, CURLOPT_HTTPGET, 1L);
+		if (Method == EMethod::Head)
+		{
+			curl_easy_setopt(Curl, CURLOPT_NOBODY, 1L);
+		}
 	}
 	else if (Method == EMethod::Put)
 	{
-		curl_easy_setopt(Curl, CURLOPT_PUT, 1L);
 		curl_easy_setopt(Curl, CURLOPT_UPLOAD, 1L);
 		curl_easy_setopt(Curl, CURLOPT_INFILESIZE, ContentLength);
 		curl_easy_setopt(Curl, CURLOPT_READDATA, this);
@@ -853,6 +878,8 @@ const ANSICHAR* FS3Client::FS3Request::LexToString(EMethod Method)
 		return "PUT";
 	case EMethod::Delete:
 		return "DELETE";
+	case EMethod::Head:
+		return "HEAD";
 	default:
 		check(false);
 		return nullptr;
@@ -889,16 +916,25 @@ void FS3Client::Teardown(FS3Request& Request)
 FS3GetObjectResponse FS3Client::GetObject(const FS3GetObjectRequest& GetRequest)
 {
 	TAnsiStringBuilder<256> Url;
-	Url << StringCast<ANSICHAR>(*Config.ServiceUrl) << "/" << StringCast<ANSICHAR>(*GetRequest.BucketName) << "/" << StringCast<ANSICHAR>(*GetRequest.Key);
+	S3Client::AppendUrl(Url, Config.ServiceUrl, GetRequest.BucketName, GetRequest.Key);
 
 	FS3Request Request(*this);
 	return Request.Perform(FS3Request::EMethod::Get, Url.ToString(), FSharedBuffer());
 }
 
+FS3HeadObjectResponse FS3Client::HeadObject(const FS3HeadObjectRequest& GetRequest)
+{
+	TAnsiStringBuilder<256> Url;
+	S3Client::AppendUrl(Url, Config.ServiceUrl, GetRequest.BucketName, GetRequest.Key);
+
+	FS3Request Request(*this);
+	return Request.Perform(FS3Request::EMethod::Head, Url.ToString(), FSharedBuffer());
+}
+
 FS3PutObjectResponse FS3Client::PutObject(const FS3PutObjectRequest& PutRequest)
 {
 	TAnsiStringBuilder<256> Url;
-	Url << StringCast<ANSICHAR>(*Config.ServiceUrl) << "/" << StringCast<ANSICHAR>(*PutRequest.BucketName) << "/" << StringCast<ANSICHAR>(*PutRequest.Key);
+	S3Client::AppendUrl(Url, Config.ServiceUrl, PutRequest.BucketName, PutRequest.Key);
 
 	FS3Request Request(*this);
 	return Request.Perform(FS3Request::EMethod::Put, Url.ToString(), FSharedBuffer::MakeView(PutRequest.ObjectData));
@@ -925,22 +961,32 @@ FS3ListObjectResponse FS3Client::ListObjects(const FS3ListObjectsRequest& ListRe
 	TAnsiStringBuilder<256> Url;
 	Url << StringCast<ANSICHAR>(*Config.ServiceUrl) << "/" << StringCast<ANSICHAR>(*ListRequest.BucketName); 
 
-	if (!ListRequest.Prefix.IsEmpty() || ListRequest.Delimiter != 0)
+	char QueryParamDelim = '?';
+	auto AppendQueryDelim = [&](FAnsiStringBuilderBase& Sb) -> FAnsiStringBuilderBase&
 	{
-		Url << "?";
-		if (ListRequest.Delimiter != 0)
-		{
-			Url << "delimiter=" << char(ListRequest.Delimiter);
-			if (!ListRequest.Prefix.IsEmpty())
-			{
-				Url << "&";
-			}
-		}
+		Sb << QueryParamDelim;
+		QueryParamDelim = '&';
+		return Sb;
+	};
 
-		if (!ListRequest.Prefix.IsEmpty())
-		{
-			Url << "prefix=" << StringCast<ANSICHAR>(*ListRequest.Prefix);
-		}
+	if (ListRequest.Delimiter != 0)
+	{
+		AppendQueryDelim(Url) << "delimiter=" << char(ListRequest.Delimiter);
+	}
+
+	if (ListRequest.Marker.IsEmpty() == false)
+	{
+		AppendQueryDelim(Url) << "marker=" << ListRequest.Marker; 
+	}
+
+	if (ListRequest.MaxKeys > 0)
+	{
+		AppendQueryDelim(Url) << "max-keys=" << ListRequest.MaxKeys; 
+	}
+
+	if (!ListRequest.Prefix.IsEmpty())
+	{
+		AppendQueryDelim(Url) << "prefix=" << StringCast<ANSICHAR>(*ListRequest.Prefix);
 	}
 
 	FS3Request Request(*this);
@@ -948,6 +994,11 @@ FS3ListObjectResponse FS3Client::ListObjects(const FS3ListObjectsRequest& ListRe
 	if (!Response.IsOk())
 	{
 		return FS3ListObjectResponse(MoveTemp(Response));
+	}
+
+	if (Response.GetBody().GetSize() == 0)
+	{
+		return FS3ListObjectResponse{MoveTemp(Response), FString(), TArray<FS3Object>()};
 	}
 
 	FString Body(Response.ToString());
@@ -967,6 +1018,8 @@ FS3ListObjectResponse FS3Client::ListObjects(const FS3ListObjectsRequest& ListRe
 	}
 
 	FString BucketName;
+	FString NextMarker;
+	bool bIsTruncated = false;
 	TArray<FS3Object> Objects;
 
 	const TArray<FXmlNode*>& Children = Root->GetChildrenNodes();
@@ -975,6 +1028,14 @@ FS3ListObjectResponse FS3Client::ListObjects(const FS3ListObjectsRequest& ListRe
 		if (Child->GetTag() == TEXT("Name"))
 		{
 			BucketName = Child->GetContent();
+		}
+		else if (Child->GetTag() == TEXT("IsTruncated"))
+		{
+			bIsTruncated = Child->GetContent().Contains(TEXT("True"), ESearchCase::IgnoreCase);
+		}
+		else if (Child->GetTag() == TEXT("NextMarker"))
+		{
+			NextMarker = Child->GetContent();
 		}
 		else if (Child->GetTag() == TEXT("Contents"))
 		{
@@ -993,19 +1054,25 @@ FS3ListObjectResponse FS3Client::ListObjects(const FS3ListObjectsRequest& ListRe
 				}
 				else if (InfoNode->GetTag() == TEXT("LastModified"))
 				{
-					S3Object.LastModified = InfoNode->GetContent();
+					S3Object.LastModifiedText = InfoNode->GetContent();
+					FDateTime::ParseIso8601(*S3Object.LastModifiedText, S3Object.LastModified);
 				}
 			}
 		}
 	}
 
-	return FS3ListObjectResponse{{200, 0, FSharedBuffer()}, MoveTemp(BucketName), MoveTemp(Objects)};
+	return FS3ListObjectResponse{
+		{200, 0, FSharedBuffer()},
+		MoveTemp(BucketName),
+		MoveTemp(Objects),
+		MoveTemp(NextMarker),
+		bIsTruncated};
 }
 
 FS3DeleteObjectResponse FS3Client::DeleteObject(const FS3DeleteObjectRequest& DeleteRequest)
 {
 	TAnsiStringBuilder<256> Url;
-	Url << StringCast<ANSICHAR>(*Config.ServiceUrl) << "/" << StringCast<ANSICHAR>(*DeleteRequest.BucketName) << "/" << StringCast<ANSICHAR>(*DeleteRequest.Key);
+	S3Client::AppendUrl(Url, Config.ServiceUrl, DeleteRequest.BucketName, DeleteRequest.Key);
 
 	FS3Request Request(*this);
 	return Request.Perform(FS3Request::EMethod::Delete, Url.ToString(), FSharedBuffer());

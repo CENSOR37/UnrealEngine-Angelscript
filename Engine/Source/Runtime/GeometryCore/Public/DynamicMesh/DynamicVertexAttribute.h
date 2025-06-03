@@ -35,7 +35,7 @@ public:
 
 	inline virtual void SaveInitialVertex(const TDynamicAttributeBase<ParentType>* Attribute, int VertexID) override;
 
-	inline virtual void StoreAllFinalVertices(const TDynamicAttributeBase<ParentType>* Attribute, const TArray<int>& VertexIDs) override;
+	inline virtual void StoreAllFinalVertices(const TDynamicAttributeBase<ParentType>* Attribute, const TSet<int>& VertexIDs) override;
 
 	inline virtual bool Apply(TDynamicAttributeBase<ParentType>* Attribute, bool bRevert) const override;
 };
@@ -185,6 +185,33 @@ public:
 		}
 		return true;
 	}
+
+	virtual bool Append(const TDynamicAttributeBase<ParentType>& Source, const UE::Geometry::FDynamicMesh3::FAppendInfo& Info) override
+	{
+		AttribValueType BufferData[AttribDimension];
+		int BufferSize = sizeof(BufferData);
+
+		int32 NewMaxID = Info.NumVertex + Info.VertexOffset;
+		if (NewMaxID * AttribDimension > AttribValues.Num())
+		{
+			AttribValues.SetNum(NewMaxID * AttribDimension);
+		}
+		for (int32 Idx = 0; Idx < Info.NumVertex; ++Idx)
+		{
+			if (!ensure(Source.CopyOut(Idx, BufferData, BufferSize)))
+			{
+				return false;
+			}
+			SetValue(Idx + Info.VertexOffset, BufferData);
+		}
+		return true;
+	}
+
+	virtual void AppendDefaulted(const UE::Geometry::FDynamicMesh3::FAppendInfo& Info) override
+	{
+		AttribValues.SetMinimumSize((Info.NumVertex + Info.VertexOffset) * AttribDimension, GetDefaultAttributeValue());
+	}
+
 	virtual bool CopyOut(int RawID, void* Buffer, int BufferSize) const override
 	{
 		if (sizeof(AttribValueType)*AttribDimension != BufferSize)
@@ -224,7 +251,7 @@ public:
 		}
 	}
 
-	/** Get the element at a given index */
+	/** Get the element at a given index. For scalar access, use GetValue<T*const>(&Value) for a Value of type T. */
 	template<typename AsType>
 	void GetValue(int VertexID, AsType& Data) const
 	{
@@ -254,6 +281,16 @@ public:
 		for (int i = 0; i < AttribDimension; ++i)
 		{
 			AttribValues[k + i] = Data[i];
+		}
+	}
+
+	/** Set the element at a given index with a scalar value (the same value for each dimension) */
+	inline void SetScalarValue(int32 VertexID, const AttribValueType& SingleValue)
+	{
+		int k = VertexID * AttribDimension;
+		for (int i = 0; i < AttribDimension; ++i)
+		{
+			AttribValues[k + i] = SingleValue;
 		}
 	}
 
@@ -313,6 +350,7 @@ public:
 	virtual void OnNewVertex(int VertexID, bool bInserted) override
 	{
 		ResizeAttribStoreIfNeeded(VertexID);
+		SetScalarValue(VertexID, GetDefaultAttributeValue());
 	}
 
 	/** Update the overlay to reflect a face poke in the parent */
@@ -507,6 +545,11 @@ public:
 		}
 	}
 
+	virtual SIZE_T GetByteCount() const override
+	{
+		return AttribValues.GetByteCount();
+	}
+
 
 protected:
 
@@ -556,7 +599,7 @@ void TDynamicVertexAttributeChange<AttribValueType, AttribDimension, ParentType>
 }
 
 template<typename AttribValueType, int AttribDimension, typename ParentType>
-void TDynamicVertexAttributeChange<AttribValueType, AttribDimension, ParentType>::StoreAllFinalVertices(const TDynamicAttributeBase<ParentType>* Attribute, const TArray<int>& VertexIDs)
+void TDynamicVertexAttributeChange<AttribValueType, AttribDimension, ParentType>::StoreAllFinalVertices(const TDynamicAttributeBase<ParentType>* Attribute, const TSet<int>& VertexIDs)
 {
 	NewVertexAttributes.Reserve(NewVertexAttributes.Num() + VertexIDs.Num());
 	const TDynamicVertexAttribute<AttribValueType, AttribDimension, ParentType>* AttribCast = static_cast<const TDynamicVertexAttribute<AttribValueType, AttribDimension, ParentType>*>(Attribute);

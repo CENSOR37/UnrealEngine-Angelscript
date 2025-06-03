@@ -5,7 +5,7 @@ using System.IO;
 
 public class LibVpx : ModuleRules
 {
-	protected virtual string LibVpxVersion { get { return "libvpx-1.13.1"; } }
+	protected virtual string LibVpxVersion { get { return "libvpx-1.14.1"; } }
 	protected virtual string RootDirectory { get { return Target.UEThirdPartySourceDirectory; } }
 
 	protected virtual string LibvpxIncludePath { get { return Path.Combine(RootDirectory, "libvpx", LibVpxVersion, "include"); } }
@@ -20,7 +20,10 @@ public class LibVpx : ModuleRules
 
 		if ((Target.Platform == UnrealTargetPlatform.Win64))
 		{
-			PublicAdditionalLibraries.Add(Path.Combine(LibvpxLibraryPath, "Win64", Config, "libvpx.lib"));
+			// TODO (william.belcher): Do we really need to ship debug binaries?
+			Config = "Release";
+			string PlatformSubdir = Target.Architecture == UnrealArch.Arm64 ? "WinArm64" : "Win64";
+			PublicAdditionalLibraries.Add(Path.Combine(LibvpxLibraryPath, PlatformSubdir, Config, "libvpx.lib"));
 		} 
 		else if (Target.IsInPlatformGroup(UnrealPlatformGroup.Unix))
 		{

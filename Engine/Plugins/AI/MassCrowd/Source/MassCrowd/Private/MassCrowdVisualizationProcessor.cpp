@@ -34,9 +34,9 @@ UMassCrowdVisualizationProcessor::UMassCrowdVisualizationProcessor()
 	bRequiresGameThreadExecution = true;
 }
 
-void UMassCrowdVisualizationProcessor::ConfigureQueries()
+void UMassCrowdVisualizationProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
-	Super::ConfigureQueries();
+	Super::ConfigureQueries(EntityManager);
 	EntityQuery.AddTagRequirement<FMassCrowdTag>(EMassFragmentPresence::All);
 }
 
@@ -54,7 +54,7 @@ UMassDebugCrowdVisualizationProcessor::UMassDebugCrowdVisualizationProcessor()
 	bRequiresGameThreadExecution = true;
 }
 
-void UMassDebugCrowdVisualizationProcessor::ConfigureQueries()
+void UMassDebugCrowdVisualizationProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	EntityQuery.AddTagRequirement<FMassCrowdTag>(EMassFragmentPresence::All);
 
@@ -64,9 +64,9 @@ void UMassDebugCrowdVisualizationProcessor::ConfigureQueries()
 	EntityQuery.RequireMutatingWorldAccess(); // due to UWorld mutable access
 }
 
-void UMassDebugCrowdVisualizationProcessor::Initialize(UObject& Owner)
+void UMassDebugCrowdVisualizationProcessor::InitializeInternal(UObject& Owner, const TSharedRef<FMassEntityManager>& EntityManager)
 {
-	Super::Initialize(Owner);
+	Super::InitializeInternal(Owner, EntityManager);
 
 	World = Owner.GetWorld();
 	check(World);
@@ -80,18 +80,17 @@ void UMassDebugCrowdVisualizationProcessor::Execute(FMassEntityManager& EntityMa
 
 		TRACE_CPUPROFILER_EVENT_SCOPE(DebugDisplayVisualType)
 
-		EntityQuery.ForEachEntityChunk(EntityManager, Context, [this](const FMassExecutionContext& Context)
+		EntityQuery.ForEachEntityChunk(Context, [this](FMassExecutionContext& Context)
 		{
 			const TConstArrayView<FMassRepresentationFragment> VisualizationList = Context.GetFragmentView<FMassRepresentationFragment>();
 			const TConstArrayView<FMassActorFragment> ActorList = Context.GetFragmentView<FMassActorFragment>();
 			const TConstArrayView<FTransformFragment> EntityLocationList = Context.GetFragmentView<FTransformFragment>();
 
-			const int32 NumEntities = Context.GetNumEntities();
-			for (int EntityIdx = 0; EntityIdx < NumEntities; EntityIdx++)
+			for (FMassExecutionContext::FEntityIterator EntityIt = Context.CreateEntityIterator(); EntityIt; ++EntityIt)
 			{
-				const FTransformFragment& EntityLocation = EntityLocationList[EntityIdx];
-				const FMassRepresentationFragment& Visualization = VisualizationList[EntityIdx];
-				const FMassActorFragment& ActorInfo = ActorList[EntityIdx];
+				const FTransformFragment& EntityLocation = EntityLocationList[EntityIt];
+				const FMassRepresentationFragment& Visualization = VisualizationList[EntityIt];
+				const FMassActorFragment& ActorInfo = ActorList[EntityIt];
 				const int32 RepresentationTypeIdx = (int32)Visualization.CurrentRepresentation;
 				// Show replicated actors
 				if (ActorInfo.IsValid() && !ActorInfo.IsOwnedByMass())

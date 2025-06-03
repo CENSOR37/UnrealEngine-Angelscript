@@ -11,6 +11,7 @@
 #include "Utilities/TimeUtilities.h"
 #include "HAL/LowLevelMemTracker.h"
 #include "Utilities/UtilsMP4.h"
+#include "Utilities/BCP47-Helpers.h"
 #include "ElectraPlayerPrivate.h"
 #include "Player/AdaptiveStreamingPlayerResourceRequest.h"
 #include "Player/AdaptivePlayerOptionKeynames.h"
@@ -27,7 +28,6 @@
 
 
 DECLARE_CYCLE_STAT(TEXT("FPlayPeriodMP4::FindSegment"), STAT_ElectraPlayer_MP4_FindSegment, STATGROUP_ElectraPlayer);
-DECLARE_CYCLE_STAT(TEXT("FPlayPeriodMP4::GetSegmentInformation"), STAT_ElectraPlayer_MP4_GetSegmentInformation, STATGROUP_ElectraPlayer);
 
 namespace Electra
 {
@@ -454,19 +454,24 @@ TSharedPtrTS<FTrackMetadata> FManifestMP4Internal::FPlayPeriodMP4::SelectMetadat
 		}
 		if (Metadata.Num())
 		{
-			// We do not look at the 'kind' here, only the language.
+			// We do not look at the 'kind' or 'codec' here, only the language.
 			// Set the first track as default in case we do not find the one we're looking for.
-			if (InAttributes.Language_ISO639.IsSet())
+			if (InAttributes.Language_RFC4647.IsSet())
 			{
+				TArray<int32> CandidateIndices;
+				TArray<BCP47::FLanguageTag> CandList;
 				for(auto &Meta : Metadata)
 				{
-					if (Meta.Language.Equals(InAttributes.Language_ISO639.GetValue()))
-					{
-						return MakeSharedTS<FTrackMetadata>(Meta);
-					}
+					CandList.Emplace(Meta.LanguageTagRFC5646);
 				}
+				CandidateIndices = BCP47::FindExtendedFilteringMatch(CandList, InAttributes.Language_RFC4647.GetValue());
+				return MakeSharedTS<FTrackMetadata>(CandidateIndices.Num() ? Metadata[CandidateIndices[0]] : Metadata[0]);
 			}
-			return MakeSharedTS<FTrackMetadata>(Metadata[0]);
+			// Subtitle tracks are not selected by default. If there is no explicit selection asked for we ignore them.
+			if (StreamType != EStreamType::Subtitle)
+			{
+				return MakeSharedTS<FTrackMetadata>(Metadata[0]);
+			}
 		}
 	}
 	return nullptr;
@@ -478,7 +483,7 @@ void FManifestMP4Internal::FPlayPeriodMP4::MakeBufferSourceInfoFromMetadata(EStr
 	{
 		OutBufferSourceInfo = MakeSharedTS<FBufferSourceInfo>();
 		OutBufferSourceInfo->Kind = InMetadata->Kind;
-		OutBufferSourceInfo->Language = InMetadata->Language;
+		OutBufferSourceInfo->LanguageTag = InMetadata->LanguageTagRFC5646;
 		OutBufferSourceInfo->Codec = InMetadata->HighestBandwidthCodec.GetCodecName();
 		TSharedPtrTS<FTimelineAssetMP4> Asset = MediaAsset.Pin();
 		OutBufferSourceInfo->PeriodID = Asset->GetUniqueIdentifier();
@@ -632,21 +637,14 @@ IManifest::FResult FManifestMP4Internal::FPlayPeriodMP4::GetRetrySegment(TShared
 
 //-----------------------------------------------------------------------------
 /**
- * Returns segment information for the next n segments.
- *
- * @param OutSegmentInformation
- * @param OutAverageSegmentDuration
- * @param CurrentSegment
- * @param LookAheadTime
- * @param AdaptationSet
- * @param Representation
+ * Returns the average segment duration.
  */
-void FManifestMP4Internal::FPlayPeriodMP4::GetSegmentInformation(TArray<FSegmentInformation>& OutSegmentInformation, FTimeValue& OutAverageSegmentDuration, TSharedPtrTS<const IStreamSegment> CurrentSegment, const FTimeValue& LookAheadTime, const FString& AdaptationSetID, const FString& RepresentationID)
+void FManifestMP4Internal::FPlayPeriodMP4::GetAverageSegmentDuration(FTimeValue& OutAverageSegmentDuration, const FString& AdaptationSetID, const FString& RepresentationID)
 {
 	TSharedPtrTS<FTimelineAssetMP4> ma = MediaAsset.Pin();
 	if (ma.IsValid())
 	{
-		ma->GetSegmentInformation(OutSegmentInformation, OutAverageSegmentDuration, CurrentSegment, LookAheadTime, AdaptationSetID, RepresentationID);
+		ma->GetAverageSegmentDuration(OutAverageSegmentDuration, AdaptationSetID, RepresentationID);
 	}
 }
 
@@ -751,16 +749,24 @@ FErrorDetail FManifestMP4Internal::FTimelineAssetMP4::Build(IPlayerSessionServic
 					switch(Track->GetCodecInformation().GetStreamType())
 					{
 						case EStreamType::Video:
+						{
 							VideoAdaptationSets.Add(AdaptationSet);
 							break;
+						}
 						case EStreamType::Audio:
+						{
 							AudioAdaptationSets.Add(AdaptationSet);
 							break;
+						}
 						case EStreamType::Subtitle:
+						{
 							SubtitleAdaptationSets.Add(AdaptationSet);
 							break;
+						}
 						default:
+						{
 							break;
+						}
 					}
 					FTimeValue TrkDur;
 					TrkDur.SetFromTimeFraction(Track->GetDuration());
@@ -848,9 +854,10 @@ void FManifestMP4Internal::FTimelineAssetMP4::LogMessage(IInfoLog::ELevel Level,
 
 void FManifestMP4Internal::FTimelineAssetMP4::LimitSegmentDownloadSize(TSharedPtrTS<IStreamSegment>& InOutSegment)
 {
-	// Limit the segment size by content duration.
+	// Limit the segment size by content duration and/or size.
 	// This helps with downloads that might otherwise take too long or keep the connection open for too long (when downloading a large mp4 from start to finish).
 	const int64 MaxSegmentDurationMSec = 3000;
+	const int64 MaxSegmentByteCount = 1024 * 1024 * 64;
 	if (InOutSegment.IsValid())
 	{
 		FStreamSegmentRequestMP4* Request = static_cast<FStreamSegmentRequestMP4*>(InOutSegment.Get());
@@ -890,7 +897,8 @@ void FManifestMP4Internal::FTimelineAssetMP4::LimitSegmentDownloadSize(TSharedPt
 				}
 				int64 CurrentTrackOffset = LastTrackOffset;
 				bool bDurationLimitReached = TrackDurationLimit > 0 && TrackDur > TrackDurationLimit;
-				if (CurrentTrackOffset >= EndOffset || bDurationLimitReached)
+				bool bSizeLimitReached = (MaxSegmentByteCount > 0) && (CurrentTrackOffset - StartOffset >= MaxSegmentByteCount);
+				if (CurrentTrackOffset >= EndOffset || bDurationLimitReached || bSizeLimitReached)
 				{
 					// Limit reached.
 					Request->FileEndOffset = CurrentTrackOffset - 1;
@@ -938,17 +946,15 @@ void FManifestMP4Internal::FTimelineAssetMP4::UpdatePlayRangeEndInfo(const FTime
 							bFirst = false;
 							TrackLocalTime = PlayRangeEndInfo.Time.GetAsTimebase(TrkIt->GetTimescale());
 						}
-						// Look at the DTS, not the PTS since a frame with a larger PTS may still be referenced
-						// by earlier frames (In case of video: B frame reordering).
-						if (TrkIt->GetDTS() >= TrackLocalTime)
+						if (TrkIt->GetDTS() >= TrackLocalTime && TrkIt->GetPTS() >= TrackLocalTime)
 						{
-							TrackEndBytePos = TrkIt->GetSampleFileOffset() + TrkIt->GetSampleSize();
-							if (TrackEndBytePos > PlayRangeEndInfo.TotalFileEndOffset)
-							{
-								PlayRangeEndInfo.TotalFileEndOffset = TrackEndBytePos;
-							}
 							break;
 						}
+					}
+					TrackEndBytePos = TrkIt->GetSampleFileOffset() + TrkIt->GetSampleSize();
+					if (TrackEndBytePos > PlayRangeEndInfo.TotalFileEndOffset)
+					{
+						PlayRangeEndInfo.TotalFileEndOffset = TrackEndBytePos;
 					}
 				}
 				PlayRangeEndInfo.FileOffsetsPerTrackID.Emplace(TrackEndBytePos);
@@ -1006,9 +1012,9 @@ IManifest::FResult FManifestMP4Internal::FTimelineAssetMP4::GetStartingSegment(T
 					// Get the track duration. If the start time is outside the track this could be a deliberate seek past the end of the video track
 					// into a longer audio track. We do not want to snap to the last video IDR frame then.
 					FTimeFraction TrackDuration = Track->GetDuration();
+					firstTimestamp.SetFromTimeFraction(TrackDuration);
 					if (TrackDuration.IsValid() && FTimeValue().SetFromTimeFraction(TrackDuration) <= StartPosition.Time && (SearchType == ESearchType::After || SearchType == ESearchType::StrictlyAfter || SearchType == ESearchType::Closest))
 					{
-						firstTimestamp.SetFromTimeFraction(TrackDuration);
 						err = UEMEDIA_ERROR_END_OF_STREAM;
 					}
 					else
@@ -1042,21 +1048,21 @@ IManifest::FResult FManifestMP4Internal::FTimelineAssetMP4::GetStartingSegment(T
 					// Time found. Set up the fragment request.
 					TSharedPtrTS<FStreamSegmentRequestMP4> req(new FStreamSegmentRequestMP4);
 					OutSegment = req;
-
-					req->MediaAsset 			= SharedThis(this);
-					req->PrimaryTrackIterator   = TrackIt;
-					req->FirstPTS   			= firstTimestamp;
-					req->PrimaryStreamType  	= EStreamType::Video;
-					req->FileStartOffset		= firstByteOffset;
-					req->FileEndOffset  		= -1;
-					req->Bitrate				= Repr->GetBitrate();
-					req->bStartingOnMOOF		= false;
-					req->bIsContinuationSegment = false;
-					req->bIsFirstSegment		= true;
-					req->bIsLastSegment			= true;
-					req->SegmentDuration		= GetDuration() - req->FirstPTS;
+					req->MediaAsset = SharedThis(this);
+					req->PrimaryTrackIterator = TrackIt;
+					check(firstTimestamp.IsValid());
+					req->FirstPTS = firstTimestamp;
+					req->PrimaryStreamType = EStreamType::Video;
+					req->FileStartOffset = firstByteOffset;
+					req->FileEndOffset = -1;
+					req->Bitrate = Repr->GetBitrate();
+					req->bStartingOnMOOF = false;
+					req->bIsFirstSegment = true;
+					req->bIsLastSegment = true;
+					req->SegmentDuration = GetDuration() - req->FirstPTS;
 					// Set the PTS range for which to present samples.
 					req->EarliestPTS = bFrameAccurateSearch ? StartPosition.Time : firstTimestamp;
+					check(PlayRangeEnd.IsValid());
 					req->LastPTS = PlayRangeEnd;
 					req->TimestampSequenceIndex = InSequenceState.GetSequenceIndex();
 
@@ -1089,15 +1095,14 @@ IManifest::FResult FManifestMP4Internal::FTimelineAssetMP4::GetStartingSegment(T
 					{
 						TSharedPtrTS<FStreamSegmentRequestMP4> req(new FStreamSegmentRequestMP4);
 						OutSegment = req;
-						req->MediaAsset 			= SharedThis(this);
-						req->FirstPTS   			= firstTimestamp;
-						req->PrimaryStreamType  	= EStreamType::Video;
-						req->Bitrate				= Repr->GetBitrate();
-						req->bStartingOnMOOF		= false;
-						req->bIsContinuationSegment = false;
-						req->bIsFirstSegment		= false;
-						req->bIsLastSegment			= true;
-						req->bAllTracksAtEOS		= true;
+						req->MediaAsset = SharedThis(this);
+						req->FirstPTS = firstTimestamp;
+						req->PrimaryStreamType = EStreamType::Video;
+						req->Bitrate = Repr->GetBitrate();
+						req->bStartingOnMOOF = false;
+						req->bIsFirstSegment = false;
+						req->bIsLastSegment = true;
+						req->bAllTracksAtEOS = true;
 						// Set the PTS range for which to present samples.
 						req->EarliestPTS = bFrameAccurateSearch ? StartPosition.Time : firstTimestamp;
 						req->LastPTS = PlayRangeEnd;
@@ -1150,9 +1155,9 @@ IManifest::FResult FManifestMP4Internal::FTimelineAssetMP4::GetStartingSegment(T
 					// Get the track duration. If the start time is outside the track this could be a deliberate seek past the end of the audio track
 					// for which we return EOS.
 					FTimeFraction TrackDuration = Track->GetDuration();
+					firstTimestamp.SetFromTimeFraction(TrackDuration);
 					if (TrackDuration.IsValid() && FTimeValue().SetFromTimeFraction(TrackDuration) <= StartPosition.Time && (SearchType == ESearchType::After || SearchType == ESearchType::StrictlyAfter || SearchType == ESearchType::Closest))
 					{
-						firstTimestamp.SetFromTimeFraction(TrackDuration);
 						err = UEMEDIA_ERROR_END_OF_STREAM;
 					}
 					else
@@ -1186,21 +1191,21 @@ IManifest::FResult FManifestMP4Internal::FTimelineAssetMP4::GetStartingSegment(T
 					// Time found. Set up the fragment request.
 					TSharedPtrTS<FStreamSegmentRequestMP4> req(new FStreamSegmentRequestMP4);
 					OutSegment = req;
-
-					req->MediaAsset 			= SharedThis(this);
-					req->PrimaryTrackIterator   = TrackIt;
-					req->FirstPTS   			= firstTimestamp;
-					req->PrimaryStreamType  	= EStreamType::Audio;
-					req->FileStartOffset		= firstByteOffset;
-					req->FileEndOffset  		= -1;
-					req->Bitrate				= Repr->GetBitrate();
-					req->bStartingOnMOOF		= false;
-					req->bIsContinuationSegment = false;
-					req->bIsFirstSegment		= true;
-					req->bIsLastSegment			= true;
-					req->SegmentDuration		= GetDuration() - req->FirstPTS;
+					req->MediaAsset = SharedThis(this);
+					req->PrimaryTrackIterator = TrackIt;
+					check(firstTimestamp.IsValid());
+					req->FirstPTS = firstTimestamp;
+					req->PrimaryStreamType = EStreamType::Audio;
+					req->FileStartOffset = firstByteOffset;
+					req->FileEndOffset = -1;
+					req->Bitrate = Repr->GetBitrate();
+					req->bStartingOnMOOF = false;
+					req->bIsFirstSegment = true;
+					req->bIsLastSegment = true;
+					req->SegmentDuration = GetDuration() - req->FirstPTS;
 					// Set the PTS range for which to present samples.
 					req->EarliestPTS = bFrameAccurateSearch ? StartPosition.Time : firstTimestamp;
+					check(PlayRangeEnd.IsValid());
 					req->LastPTS = PlayRangeEnd;
 					req->TimestampSequenceIndex = InSequenceState.GetSequenceIndex();
 
@@ -1232,15 +1237,14 @@ IManifest::FResult FManifestMP4Internal::FTimelineAssetMP4::GetStartingSegment(T
 					// Regardless of there being a video stream or not we return an EOS request.
 					TSharedPtrTS<FStreamSegmentRequestMP4> req(new FStreamSegmentRequestMP4);
 					OutSegment = req;
-					req->MediaAsset 			= SharedThis(this);
-					req->FirstPTS   			= firstTimestamp;
-					req->PrimaryStreamType  	= EStreamType::Audio;
-					req->Bitrate				= Repr->GetBitrate();
-					req->bStartingOnMOOF		= false;
-					req->bIsContinuationSegment = false;
-					req->bIsFirstSegment		= false;
-					req->bIsLastSegment			= true;
-					req->bAllTracksAtEOS		= true;
+					req->MediaAsset = SharedThis(this);
+					req->FirstPTS = firstTimestamp;
+					req->PrimaryStreamType = EStreamType::Audio;
+					req->Bitrate = Repr->GetBitrate();
+					req->bStartingOnMOOF = false;
+					req->bIsFirstSegment = false;
+					req->bIsLastSegment = true;
+					req->bAllTracksAtEOS = true;
 					// Set the PTS range for which to present samples.
 					req->EarliestPTS = bFrameAccurateSearch ? StartPosition.Time : firstTimestamp;
 					req->LastPTS = PlayRangeEnd;
@@ -1291,10 +1295,9 @@ IManifest::FResult FManifestMP4Internal::FTimelineAssetMP4::GetNextSegment(TShar
 			if (res.GetType() == IManifest::FResult::EType::Found)
 			{
 				FStreamSegmentRequestMP4* NextRequest = static_cast<FStreamSegmentRequestMP4*>(OutSegment.Get());
-				NextRequest->bIsContinuationSegment = true;
-				NextRequest->bIsFirstSegment		= false;
-				NextRequest->EarliestPTS			= Request->EarliestPTS;
-				NextRequest->LastPTS				= Request->LastPTS;
+				NextRequest->bIsFirstSegment = false;
+				NextRequest->EarliestPTS = Request->EarliestPTS;
+				NextRequest->LastPTS = Request->LastPTS;
 				if (NextRequest->SegmentInternalSize > 0)
 				{
 					return res;
@@ -1318,10 +1321,9 @@ IManifest::FResult FManifestMP4Internal::FTimelineAssetMP4::GetRetrySegment(TSha
 		if (res.GetType() == IManifest::FResult::EType::Found)
 		{
 			FStreamSegmentRequestMP4* RetryRequest = static_cast<FStreamSegmentRequestMP4*>(OutSegment.Get());
-			RetryRequest->bIsContinuationSegment = true;
-			RetryRequest->NumOverallRetries 	 = Request->NumOverallRetries + 1;
-			RetryRequest->EarliestPTS			 = Request->EarliestPTS;
-			RetryRequest->LastPTS				 = Request->LastPTS;
+			RetryRequest->NumOverallRetries = Request->NumOverallRetries + 1;
+			RetryRequest->EarliestPTS = Request->EarliestPTS;
+			RetryRequest->LastPTS = Request->LastPTS;
 			return res;
 		}
 	}
@@ -1335,17 +1337,10 @@ IManifest::FResult FManifestMP4Internal::FTimelineAssetMP4::GetLoopingSegment(TS
 }
 
 
-void FManifestMP4Internal::FTimelineAssetMP4::GetSegmentInformation(TArray<IManifest::IPlayPeriod::FSegmentInformation>& OutSegmentInformation, FTimeValue& OutAverageSegmentDuration, TSharedPtrTS<const IStreamSegment> CurrentSegment, const FTimeValue& LookAheadTime, const FString& AdaptationSetID, const FString& RepresentationID)
+void FManifestMP4Internal::FTimelineAssetMP4::GetAverageSegmentDuration(FTimeValue& OutAverageSegmentDuration, const FString& AdaptationSetID, const FString& RepresentationID)
 {
-	SCOPE_CYCLE_COUNTER(STAT_ElectraPlayer_MP4_GetSegmentInformation);
-	CSV_SCOPED_TIMING_STAT(ElectraPlayer, MP4_GetSegmentInformation);
-
 	// This is not expected to be called. And if it does we return a dummy entry.
-	OutAverageSegmentDuration.SetFromSeconds(60.0);
-	OutSegmentInformation.Empty();
-	IManifest::IPlayPeriod::FSegmentInformation& si = OutSegmentInformation.AddDefaulted_GetRef();
-	si.ByteSize = 1024 * 1024 * 1024;
-	si.Duration.SetFromSeconds(60.0);
+	OutAverageSegmentDuration.SetFromSeconds(5.0);
 }
 
 TSharedPtrTS<IParserISO14496_12> FManifestMP4Internal::FTimelineAssetMP4::GetMoovBoxParser()
@@ -1364,7 +1359,7 @@ FErrorDetail FManifestMP4Internal::FAdaptationSetMP4::CreateFrom(const IParserIS
 	{
 		CodecRFC6381	 = Representation->GetCodecInformation().GetCodecSpecifierRFC6381();
 		UniqueIdentifier = Representation->GetUniqueIdentifier();
-		Language		 = InTrack->GetLanguage();
+		LanguageTag		 = InTrack->GetLanguageTag();
 	}
 	return err;
 }

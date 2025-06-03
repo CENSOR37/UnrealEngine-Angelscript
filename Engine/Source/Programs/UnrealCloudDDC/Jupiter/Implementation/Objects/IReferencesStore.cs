@@ -27,7 +27,7 @@ namespace Jupiter.Implementation
 			BypassCache = 1
 		}
 
-		Task PutAsync(NamespaceId ns, BucketId bucket, RefId key, BlobId blobHash, byte[] blob, bool isFinalized, CancellationToken cancellationToken = default);
+		Task PutAsync(NamespaceId ns, BucketId bucket, RefId key, BlobId blobHash, byte[] blob, bool isFinalized, bool allowOverwrite = false, CancellationToken cancellationToken = default);
 		Task FinalizeAsync(NamespaceId ns, BucketId bucket, RefId key, BlobId blobIdentifier, CancellationToken cancellationToken = default);
 
 		Task<DateTime?> GetLastAccessTimeAsync(NamespaceId ns, BucketId bucket, RefId key, CancellationToken cancellationToken = default);
@@ -43,6 +43,7 @@ namespace Jupiter.Implementation
 		Task<bool> DeleteAsync(NamespaceId ns, BucketId bucket, RefId key, CancellationToken cancellationToken = default);
 		Task<long> DropNamespaceAsync(NamespaceId ns, CancellationToken cancellationToken = default);
 		Task<long> DeleteBucketAsync(NamespaceId ns, BucketId bucket, CancellationToken cancellationToken = default);
+		Task UpdateTTL(NamespaceId ns, BucketId bucket, RefId refId, uint ttl, CancellationToken cancellationToken = default);
 	}
 
 	public class RefRecord
@@ -75,6 +76,23 @@ namespace Jupiter.Implementation
 			Bucket = bucket;
 			Key = key;
 		}
+
+		public NamespaceId Namespace { get; }
+		public BucketId Bucket { get; }
+		public RefId Key { get; }
+	}
+
+	public class RefAlreadyExistsException : Exception
+	{
+		public RefAlreadyExistsException(NamespaceId ns, BucketId bucket, RefId key, RefRecord oldObject) : base($"Object already found {key} in bucket {bucket} namespace {ns}")
+		{
+			Namespace = ns;
+			Bucket = bucket;
+			Key = key;
+			OldObject = oldObject;
+		}
+
+		public RefRecord OldObject { get; set; }
 
 		public NamespaceId Namespace { get; }
 		public BucketId Bucket { get; }

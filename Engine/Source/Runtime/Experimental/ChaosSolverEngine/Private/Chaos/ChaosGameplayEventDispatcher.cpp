@@ -321,6 +321,11 @@ void UChaosGameplayEventDispatcher::FillPhysicsProxy(FPhysScene_Chaos& Scene, TA
 
 TArray<UObject*> UChaosGameplayEventDispatcher::GetInterestedProxyOwnersForCollisionEvents()
 {
+	if ((GetWorld() == nullptr) || (GetWorld()->GetPhysicsScene() == nullptr))
+	{
+		return {};
+	}
+
 	TArray<UObject*> Result;
 	FPhysScene_Chaos& Scene = *(GetWorld()->GetPhysicsScene());
 		
@@ -335,7 +340,13 @@ TArray<UObject*> UChaosGameplayEventDispatcher::GetInterestedProxyOwnersForColli
 
 TArray<UObject*> UChaosGameplayEventDispatcher::GetInterestedProxyOwnersForBreakingEvents()
 {
+	if ((GetWorld() == nullptr) || (GetWorld()->GetPhysicsScene() == nullptr))
+	{
+		return {};
+	}
+
 	TArray<UObject*> Result;
+
 	FPhysScene_Chaos& Scene = *(GetWorld()->GetPhysicsScene());
 
 	// look through all the components that someone is interested in and get all the proxies
@@ -349,6 +360,11 @@ TArray<UObject*> UChaosGameplayEventDispatcher::GetInterestedProxyOwnersForBreak
 
 TArray<UObject*> UChaosGameplayEventDispatcher::GetInterestedProxyOwnersForRemovalEvents()
 {
+	if ((GetWorld() == nullptr) || (GetWorld()->GetPhysicsScene() == nullptr))
+	{
+		return {};
+	}
+
 	TArray<UObject*> Result;
 	FPhysScene_Chaos& Scene = *(GetWorld()->GetPhysicsScene());
 
@@ -363,6 +379,11 @@ TArray<UObject*> UChaosGameplayEventDispatcher::GetInterestedProxyOwnersForRemov
 
 TArray<UObject*> UChaosGameplayEventDispatcher::GetInterestedProxyOwnersForCrumblingEvents()
 {
+	if ((GetWorld() == nullptr) || (GetWorld()->GetPhysicsScene() == nullptr))
+	{
+		return {};
+	}
+
 	TArray<UObject*> Result;
 	FPhysScene_Chaos& Scene = *(GetWorld()->GetPhysicsScene());
 
@@ -379,6 +400,11 @@ void UChaosGameplayEventDispatcher::HandleCollisionEvents(const Chaos::FCollisio
 {
 	// todo(chaos) : this code is very similar to FPhysScene_Chaos::HandleCollisionEvents, we should propably consolidate if possible or share as much code as possible 
 	SCOPE_CYCLE_COUNTER(STAT_DispatchCollisionEvents);
+
+	if ((GetWorld() == nullptr) || (GetWorld()->GetPhysicsScene() == nullptr))
+	{
+		return;
+	}
 
 	FPhysScene_Chaos& Scene = *(GetWorld()->GetPhysicsScene());
 
@@ -399,7 +425,7 @@ void UChaosGameplayEventDispatcher::HandleCollisionEvents(const Chaos::FCollisio
 			{
 				const FChaosHandlerSet& HandlerSet = It.Value();
 
-				UPrimitiveComponent* const Comp0 = Cast<UPrimitiveComponent>(It.Key());
+				UPrimitiveComponent* Comp0 = Cast<UPrimitiveComponent>(It.Key());
 				const TArray<IPhysicsProxyBase*>* PhysicsProxyArray = Scene.GetOwnedPhysicsProxies(Comp0);
 
 				if (PhysicsProxyArray)
@@ -425,7 +451,13 @@ void UChaosGameplayEventDispatcher::HandleCollisionEvents(const Chaos::FCollisio
 
 								Chaos::FCollidingData const& CollisionDataItem = CollisionData[CollisionIdx];
 
-								IPhysicsProxyBase* const PhysicsProxy1 = CollisionDataItem.Proxy2 ? CollisionDataItem.Proxy2: PhysicsProxy0;
+								IPhysicsProxyBase* PhysicsProxy1 = CollisionDataItem.Proxy2 ? CollisionDataItem.Proxy2: PhysicsProxy0;
+
+								if (bSwapOrder)
+								{
+									PhysicsProxy1 = CollisionDataItem.Proxy1;
+									PhysicsProxy0 = CollisionDataItem.Proxy2;
+								}
 
 								// Are the proxies pending destruction? If they are no longer tracked by the PhysScene, the proxy is deleted or pending deletion.
 								if (Scene.GetOwningComponent<UPrimitiveComponent>(PhysicsProxy0) == nullptr || Scene.GetOwningComponent<UPrimitiveComponent>(PhysicsProxy1) == nullptr)
@@ -446,6 +478,10 @@ void UChaosGameplayEventDispatcher::HandleCollisionEvents(const Chaos::FCollisio
 									if (bNewEntry)
 									{
 										UPrimitiveComponent* const Comp1 = Scene.GetOwningComponent<UPrimitiveComponent>(PhysicsProxy1);
+										if (bSwapOrder)
+										{
+											Comp0 = Scene.GetOwningComponent<UPrimitiveComponent>(PhysicsProxy0);
+										}
 
 										// fill in legacy contact data
 										NotifyInfo.bCallEvent0 = true;
@@ -479,6 +515,10 @@ void UChaosGameplayEventDispatcher::HandleCollisionEvents(const Chaos::FCollisio
 									if (bNewEntry)
 									{
 										UPrimitiveComponent* const Comp1 = Scene.GetOwningComponent<UPrimitiveComponent>(PhysicsProxy1);
+										if (bSwapOrder)
+										{
+											Comp0 = Scene.GetOwningComponent<UPrimitiveComponent>(PhysicsProxy0);
+										}
 
 										// fill in Chaos contact data
 										ChaosNotifyInfo.CollisionInfo.Component = Comp0;

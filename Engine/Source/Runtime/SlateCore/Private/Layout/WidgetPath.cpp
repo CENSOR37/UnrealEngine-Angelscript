@@ -58,11 +58,14 @@ FWidgetPath FWidgetPath::GetPathDownTo( TSharedRef<const SWidget> MarkerWidget )
 
 bool FWidgetPath::ContainsWidget( const SWidget* WidgetToFind ) const
 {
-	for(int32 WidgetIndex = 0; WidgetIndex < Widgets.Num(); ++WidgetIndex)
+	if (WidgetToFind)
 	{
-		if ( &Widgets[WidgetIndex].Widget.Get() == WidgetToFind )
+		for (int32 WidgetIndex = 0; WidgetIndex < Widgets.Num(); ++WidgetIndex)
 		{
-			return true;
+			if (&Widgets[WidgetIndex].Widget.Get() == WidgetToFind)
+			{
+				return true;
+			}
 		}
 	}
 		
@@ -169,7 +172,7 @@ bool FWidgetPath::MoveFocus(int32 PathLevel, EUINavigation NavigationType, bool 
 		if (NavigationType == EUINavigation::Next)
 		{
 			// EFocusMoveDirection::Next implies descend, so try to find a focusable descendant.
-			return ExtendPathTo( FFocusableWidgetMatcher() );
+			return ExtendPathTo( FFocusableWidgetMatcher(), EVisibility::Visible, EWidgetPathSearchPurpose::FocusHandling );
 		}
 		else
 		{
@@ -416,11 +419,14 @@ FWeakWidgetPath::EPathResolutionResult::Result FWeakWidgetPath::ToWidgetPath( FW
 
 bool FWeakWidgetPath::ContainsWidget(const SWidget* SomeWidget) const
 {
-	for (int32 WidgetIndex = 0; WidgetIndex < Widgets.Num(); ++WidgetIndex)
+	if (SomeWidget)
 	{
-		if (Widgets[WidgetIndex].Pin().Get() == SomeWidget)
+		for (int32 WidgetIndex = 0; WidgetIndex < Widgets.Num(); ++WidgetIndex)
 		{
-			return true;
+			if (Widgets[WidgetIndex].Pin().Get() == SomeWidget)
+			{
+				return true;
+			}
 		}
 	}
 

@@ -8,6 +8,7 @@
 #include "MuT/ASTOpConditional.h"
 #include "MuT/ASTOpSwitch.h"
 #include "MuT/ASTOpMeshAddTags.h"
+#include "MuT/ASTOpMeshProject.h"
 #include "MuR/ModelPrivate.h"
 #include "MuR/RefCounted.h"
 #include "MuR/Types.h"
@@ -81,7 +82,7 @@ namespace mu
 	//-------------------------------------------------------------------------------------------------
 	uint64 ASTOpImageRasterMesh::Hash() const
 	{
-		uint64 res = std::hash<OP_TYPE>()(GetOpType());
+		uint64 res = std::hash<EOpType>()(GetOpType());
 		hash_combine(res, mesh.child().get());
 		hash_combine(res, image.child().get());
 		hash_combine(res, angleFadeProperties.child().get());
@@ -136,34 +137,34 @@ namespace mu
 		// Already linked?
 		if (!linkedAddress)
 		{
-			OP::ImageRasterMeshArgs args;
-			FMemory::Memzero(&args, sizeof(args));
+			OP::ImageRasterMeshArgs Args;
+			FMemory::Memzero(Args);
 
-			args.BlockId = BlockId;
-			args.LayoutIndex = LayoutIndex;
-			args.sizeX = SizeX;
-			args.sizeY = SizeY;
-			args.SourceSizeX = SourceSizeX;
-			args.SourceSizeY = SourceSizeY;
-			args.CropMinX = CropMinX;
-			args.CropMinY = CropMinY;
-			args.UncroppedSizeX = UncroppedSizeX;
-			args.UncroppedSizeY = UncroppedSizeY;
-			args.bIsRGBFadingEnabled = bIsRGBFadingEnabled;
-			args.bIsAlphaFadingEnabled = bIsAlphaFadingEnabled;
-			args.SamplingMethod = static_cast<uint8>(SamplingMethod);
-			args.MinFilterMethod = static_cast<uint8>(MinFilterMethod);
+			Args.BlockId = BlockId;
+			Args.LayoutIndex = LayoutIndex;
+			Args.sizeX = SizeX;
+			Args.sizeY = SizeY;
+			Args.SourceSizeX = SourceSizeX;
+			Args.SourceSizeY = SourceSizeY;
+			Args.CropMinX = CropMinX;
+			Args.CropMinY = CropMinY;
+			Args.UncroppedSizeX = UncroppedSizeX;
+			Args.UncroppedSizeY = UncroppedSizeY;
+			Args.bIsRGBFadingEnabled = bIsRGBFadingEnabled;
+			Args.bIsAlphaFadingEnabled = bIsAlphaFadingEnabled;
+			Args.SamplingMethod = static_cast<uint8>(SamplingMethod);
+			Args.MinFilterMethod = static_cast<uint8>(MinFilterMethod);
 
-			if (mesh) args.mesh = mesh->linkedAddress;
-			if (image) args.image = image->linkedAddress;
-			if (angleFadeProperties) args.angleFadeProperties = angleFadeProperties->linkedAddress;
-			if (mask) args.mask = mask->linkedAddress;
-			if (projector) args.projector = projector->linkedAddress;
+			if (mesh) Args.mesh = mesh->linkedAddress;
+			if (image) Args.image = image->linkedAddress;
+			if (angleFadeProperties) Args.angleFadeProperties = angleFadeProperties->linkedAddress;
+			if (mask) Args.mask = mask->linkedAddress;
+			if (projector) Args.projector = projector->linkedAddress;
 
-			linkedAddress = (OP::ADDRESS)program.m_opAddress.Num();
-			program.m_opAddress.Add((uint32)program.m_byteCode.Num());
-			AppendCode(program.m_byteCode, GetOpType());
-			AppendCode(program.m_byteCode, args);
+			linkedAddress = (OP::ADDRESS)program.OpAddress.Num();
+			program.OpAddress.Add((uint32)program.ByteCode.Num());
+			AppendCode(program.ByteCode, GetOpType());
+			AppendCode(program.ByteCode, Args);
 		}
 	}
 
@@ -239,11 +240,11 @@ namespace mu
 		Ptr<ASTOp> sourceAt = mesh.child();
 		Ptr<ASTOp> imageAt = image.child();
 
-		OP_TYPE sourceType = sourceAt->GetOpType();
+		EOpType sourceType = sourceAt->GetOpType();
 		switch (sourceType)
 		{
 
-		case OP_TYPE::ME_PROJECT:
+		case EOpType::ME_PROJECT:
 		{
 			// If we are rastering just the UV layout (to create a mask) we don't care about
 			// mesh project operations, which modify only the positions.
@@ -252,25 +253,15 @@ namespace mu
 			if (!imageAt)
 			{
 				// We remove the project from the raster children
-				const ASTOpFixed* MeshProjectOp = static_cast<const ASTOpFixed*>(sourceAt.get());
-				Ptr<ASTOpImageRasterMesh> nop = mu::Clone<ASTOpImageRasterMesh>(this);
-				nop->mesh = MeshProjectOp->children[MeshProjectOp->op.args.MeshProject.mesh].child();
-				at = nop;
+				const ASTOpMeshProject* MeshProjectOp = static_cast<const ASTOpMeshProject*>(sourceAt.get());
+				Ptr<ASTOpImageRasterMesh> NewOp = mu::Clone<ASTOpImageRasterMesh>(this);
+				NewOp->mesh = MeshProjectOp->Mesh.child();
+				at = NewOp;
 			}
 			break;
 		}
 
-		case OP_TYPE::ME_INTERPOLATE:
-		{
-			// TODO: should be sink only if no imageAt?
-			auto typedSource = static_cast<const ASTOpFixed*>(sourceAt.get());
-			Ptr<ASTOpImageRasterMesh> rasterOp = mu::Clone<ASTOpImageRasterMesh>(this);
-			rasterOp->mesh = typedSource->children[typedSource->op.args.MeshInterpolate.base].child();
-			at = rasterOp;
-			break;
-		}
-
-		case OP_TYPE::ME_MORPH:
+		case EOpType::ME_MORPH:
 		{
 			// TODO: should be sink only if no imageAt?
 			const ASTOpMeshMorph* typedSource = static_cast<const ASTOpMeshMorph*>(sourceAt.get());
@@ -280,7 +271,7 @@ namespace mu
 			break;
 		}
 
-		case OP_TYPE::ME_ADDTAGS:
+		case EOpType::ME_ADDTAGS:
 		{
 			// Ignore tags
 			const ASTOpMeshAddTags* typedSource = static_cast<const ASTOpMeshAddTags*>(sourceAt.get());
@@ -290,10 +281,10 @@ namespace mu
 			break;
 		}
 
-		case OP_TYPE::ME_CONDITIONAL:
+		case EOpType::ME_CONDITIONAL:
 		{
 			auto nop = mu::Clone<ASTOpConditional>(sourceAt.get());
-			nop->type = OP_TYPE::IM_CONDITIONAL;
+			nop->type = EOpType::IM_CONDITIONAL;
 
 			Ptr<ASTOpImageRasterMesh> aOp = mu::Clone<ASTOpImageRasterMesh>(this);
 			aOp->mesh = nop->yes.child();
@@ -307,27 +298,27 @@ namespace mu
 			break;
 		}
 
-		case OP_TYPE::ME_SWITCH:
+		case EOpType::ME_SWITCH:
 		{
 			// Make an image for every path
 			auto nop = mu::Clone<ASTOpSwitch>(sourceAt.get());
-			nop->type = OP_TYPE::IM_SWITCH;
+			nop->Type = EOpType::IM_SWITCH;
 
-			if (nop->def)
+			if (nop->Default)
 			{
 				Ptr<ASTOpImageRasterMesh> defOp = mu::Clone<ASTOpImageRasterMesh>(this);
-				defOp->mesh = nop->def.child();
-				nop->def = defOp;
+				defOp->mesh = nop->Default.child();
+				nop->Default = defOp;
 			}
 
 			// We need to copy the options because we change them
-			for (size_t o = 0; o < nop->cases.Num(); ++o)
+			for (size_t o = 0; o < nop->Cases.Num(); ++o)
 			{
-				if (nop->cases[o].branch)
+				if (nop->Cases[o].Branch)
 				{
 					Ptr<ASTOpImageRasterMesh> bOp = mu::Clone<ASTOpImageRasterMesh>(this);
-					bOp->mesh = nop->cases[o].branch.child();
-					nop->cases[o].branch = bOp;
+					bOp->mesh = nop->Cases[o].Branch.child();
+					nop->Cases[o].Branch = bOp;
 				}
 			}
 
@@ -342,50 +333,50 @@ namespace mu
 		// If we didn't optimize the mesh child, try to optimize the image child.
 		if (OriginalAt == at && imageAt)
 		{
-			OP_TYPE imageType = imageAt->GetOpType();
+			EOpType imageType = imageAt->GetOpType();
 			switch (imageType)
 			{
 
 				// TODO: Implement for image conditionals.
-				//case OP_TYPE::ME_CONDITIONAL:
+				//case EOpType::ME_CONDITIONAL:
 				//{
 				//	auto nop = mu::Clone<ASTOpConditional>(sourceAt.get());
-				//	nop->type = OP_TYPE::IM_CONDITIONAL;
+				//	nop->type = EOpType::IM_CONDITIONAL;
 
 				//	Ptr<ASTOpFixed> aOp = mu::Clone<ASTOpFixed>(this);
-				//	aOp->SetChild(aOp->op.args.ImageRasterMesh.mesh, nop->yes);
+				//	aOp->SetChild(aOp->op.Args.ImageRasterMesh.mesh, nop->yes);
 				//	nop->yes = aOp;
 
 				//	Ptr<ASTOpFixed> bOp = mu::Clone<ASTOpFixed>(this);
-				//	bOp->SetChild(bOp->op.args.ImageRasterMesh.mesh, nop->no);
+				//	bOp->SetChild(bOp->op.Args.ImageRasterMesh.mesh, nop->no);
 				//	nop->no = bOp;
 
 				//	at = nop;
 				//	break;
 				//}
 
-			case OP_TYPE::IM_SWITCH:
+			case EOpType::IM_SWITCH:
 			{
 				// TODO: Do this only if the projector is constant?
 
 				// Make a project for every path
 				auto nop = mu::Clone<ASTOpSwitch>(imageAt.get());
 
-				if (nop->def)
+				if (nop->Default)
 				{
 					Ptr<ASTOpImageRasterMesh> defOp = mu::Clone<ASTOpImageRasterMesh>(this);
-					defOp->image = nop->def.child();
-					nop->def = defOp;
+					defOp->image = nop->Default.child();
+					nop->Default = defOp;
 				}
 
 				// We need to copy the options because we change them
-				for (size_t o = 0; o < nop->cases.Num(); ++o)
+				for (size_t o = 0; o < nop->Cases.Num(); ++o)
 				{
-					if (nop->cases[o].branch)
+					if (nop->Cases[o].Branch)
 					{
 						Ptr<ASTOpImageRasterMesh> bOp = mu::Clone<ASTOpImageRasterMesh>(this);
-						bOp->image = nop->cases[o].branch.child();
-						nop->cases[o].branch = bOp;
+						bOp->image = nop->Cases[o].Branch.child();
+						nop->Cases[o].Branch = bOp;
 					}
 				}
 

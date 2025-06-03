@@ -1,5 +1,267 @@
 # Release Notes
 
+## 2025-04-10
+
+* Run tests for experimental plugin in Dockerfile builds (41526895)
+* Add agent property for opting out from server-initiated updates of agent software
+  In the case of agent running on workstation, this ability allows for more control and avoids the agent process restarting itself. (41526788)
+* Do not run matchers on partial json log line entries.
+  This prevents us from trying to match unreliable log lines which were only partially written out e.g. due to the process crashing mid output. (41526045)
+* Fixed warnings in LocalizationIssueHandler.cs (41525967)
+* Improved Horde's LocalizationIssueHandler to get ready for many C++ localization warnings to change to structured logs (UE_LOGFMT) (41519652)
+* Change GlobalConfig.PostLoad and IPluginConfig.PostLoad methods to async
+  This is to allow, in the future, config's to use async APIs for example to fetch secrets.
+  Some tests had setup in constructors changed these to use the TestInitialize attribute. (41483040)
+* Make update session call more robust
+  * Catch HttpRequestException in addition to RpcException
+  * Implement exponential backoff starting at 1s (max 20s)
+  * Increase max retries from 3 to 8
+  * Improve logging slightly to explain attempt count and delay (41414189)
+* Add topological sort of plugins by their dependencies to call the PostLoad Method in the correct order (41410626)
+* Add admin claim resolution for Horde auth mode
+  Admin claims are now properly resolved when users sign in using Horde auth mode, matching the existing behavior in OIDC/Okta auth handlers. (41410594)
+* Replace display field with unit field for Horde Analytics, and add Bytes, BytesPerSecond, Seconds, and Percentage options (41366205)
+* Display the year when not current to reduce confusion when looking at historical jobs (41362940)
+* Improve data fetching error and surface network connection as likely cause on job page (41362331)
+* Fix step ETA times sometimes being in the past (41355458)
+* Add better indicator for inidividual data points in Horde Analytics (41352087)
+* Oidc Token - Added ability to read encrypted oidc configuration from a url. Similar to the horde url but encrypted and not exactly the same configuration layout. Is intended to be able to replace the horde url as a more generic option. --AuthConfigUrl for OidcToken.exe
+  This should also hopefully cover most of the cases for submitting a oidc-configuration.json into source control.
+  Also added --ConfigPath as a way to explicitly set the path to oidc-configuration.json if redistributing this outside of the ue engine sync.
+  Lastly I added source code generators for json serialization and configuration builder to enable AOT compilation of OidcToken (which is not used yet). This also fixes most trimming warnings. (41351365)
+* Fix issue with artifacts not properly loading between step navigation (41327584)
+* Set minimum value for the Package and Content charts in Horde Analytics to zero (41316971)
+
+## 2025-04-03
+
+* Horde Analytics: Fix issue with sum values updating without matching on group (41278970)
+* Improve tracing spans in job scheduler (41276718)
+* Dashboard and Metrics tweak. Used the wrong metrics for the Package Dashboard. (41273073)
+* Add Commit Viewer link to Slack message (41240323)
+* Add Show Telemetry option to view on Conforms (41238287)
+* Added the ability to specify/override the HordeTelemetryApi when using a HordeAnalyticscProvider in StudioTelemetry from either the commandline or the environment variables.
+  Use -HordeTelemetryApi='api/v1/telemetry/xxxx' on the commandline or set UE_HORDE_TELEMETRY_API='api/v1/telemetry/xxxx' in the build environment.
+  Moved some reporting aroudn in Horde Analytics to accomodate the changes:
+  Moved IoStoreChunks and VirtualAsset telemetry for Fortnite to the product specfic API in Horde Analytics.
+  Moved the Fortnite specifc metrics for Packages from Engine to the Fortnite specifc metrics file and dashboard.
+  Removed traces of product names from Engine metrics and dashboard. (41228862)
+* Add Wine override setting to JobDriver
+  Applies to all jobs executed by this driver process, and overrides the value set by JobOption (which is better used for per-job settings). (41198833)
+* Aded Creative pack chunk metrics to Horde analytics (41196875)
+* Use agent's self-reported tool ID for tool selection during upgrades
+  Agents now send this information to provide correct hinting for what tool to use. For example multi-platform, self-contained, or even custom tools for workstation-based agents. (41193761)
+* Added Horde_TemplateName as a variable in the Horde Analytics dashboard (41193329)
+* Added package metrics for product names
+  Added Per Product sizes to Horde Analytics dashboard (41149815)
+* Add an agent mode distinguishing between dedicated and workstation agents (41139404)
+* Added Package view to Horde Analytics Dashboard. 
+  This view will display sizes per package and total package sizes per install type ( Installed, Optional, IAS, IAD ).
+  Added InstalType variable
+  Added a space to Hardware Platfrom variable name (41136887)
+* Added Package Metrics to Horde Analytics (41119806)
+* Added IoStore Telemetry to Horde Analytics
+  Changed the Target attribute name to Platform so it aligns with other use cases in the analytics backend
+  Bumped the IoStoreChunk event schema to 8 (41114074)
+* Revert updateFilterItems optimisations (41106999)
+
+## 2025-03-27
+
+* Remove log warnings in agent happening during a normal, clean shutdown (41102934)
+* Use status color user preferences for error and warning issue colors and controls (41076656)
+* Use short template query param to avoid URL char limit in job search (41075171)
+* Improve empty shelf error message on preflights (41070379)
+* Report agent's tool ID as a property (41065929)
+* Add support for filtering by status and showing cancelled builds in job search (41028739)
+* Run agent's management server on dedicated thread (41027669)
+* Use a shared ticker update for assigning Jira build health issues (41021755)
+* Added support for WITH_TESTS (41021713)
+* Reference scheduled downtime from config homepage (41019958)
+* Add documentation for Scheduled Downtime (41018403)
+* Fix issue with device health report bombing (40989153)
+* Rate limit jira to horde issue sync for slack and other considerations (40985841)
+* Improve performance of updateFilterItems (40933175)
+* Fix param name in XML comment (40907450)
+* Fixed badly formed XML warning (40906936)
+* Add shortened alias for templates query param on api/v1/jobs endpoint (40905858)
+
+## 2025-03-13
+
+* Add retry policy for blob writes when getting an upload redirect (40683860)
+* Add issue summary badges to job label overview, capped at 20 (40652838)
+* Perforce server page visual fixes & linking from status page (40650335)
+* Dashboard side of device cleaning suipport (40650241)
+* Updated supportsPartitionedWorkspace doc (40580744)
+* Constrain jupiterdownloads to UGS (40577651)
+* Improve description of OIDC client secret config value to clarify public vs confidential client requirements (40575283)
+* Add tooltips to issue navigation buttons (40572897)
+* Lower log level for socket send buffer teardown from warning to info. This reduces log "pollution" until a better communication channel for Horde-specific diagnostics can be implemented. (40543971)
+* Make parameter boolean checks case insensitive on new build dialog (40540848)
+
+## 2025-03-06
+
+* Update approved licenses (HTML changes) (40539666)
+* Properly encode zen backend into uartifact files (40510907)
+* Add parent/child job relationships, dashboard side (40508326)
+* Adding zen backend to artifacts controller uartifact generation via metadata (40502152)
+* Add device cleaning information to devices endpoint (40463300)
+* Remove incorrect return type metadata for PUT /api/v2/devices/{deviceId} (40461854)
+* Added ability to specify backends in uartifact files and added a prototype of how it could be used in the create cloud artifact task to generate a uartifact file that UGS could sync. (40451830)
+* Update notes on Epic's deployment (40349855)
+
+## 2025-02-20
+
+* Explain GitHub image registry auth better in docs (40164690)
+* Add -snapshot parameter to BuildCookRun, which will retrieve the most recent snapshot published to Jupiter and cook incrementally on top of the fetched data. (40156692)
+* Auto assign Horde issues to Jira owner when possible (40147283)
+* Add support for automated device cleaning on CI and shared kits, server side changes (40143179)
+* Extend compute socket test timeouts to eliminate flakiness Tests were intermittently failing when CI resources were under load. (40137698)
+* Allow service accounts to modify devices (40134987)
+* Added verification that interfaces have matching native interface base classes (40091963)
+* Warn when OIDC is configured with confidential client as this will prevent command-line auth (40060901)
+* Cloud DDC - Fixed exception when a object id is encountered as we convert it to json (39986461)
+
+## 2025-02-13
+
+* Return explicit 500 status for VCS operation failures in create job REST endpoint (39941708)
+* Downgrade Slack message failure from error to warning log level (39940773)
+* Handle gRPC client disconnects more gracefully for log tail streams (39940732)
+* AutomationHub, use ref time instead of CL time in summaries when available (39912687)
+* Automation summaries, use latest test data fime for a CL (39911090)
+* Fix incorrect IMDSv2 detection in agent (39903273)
+
+## 2025-02-06
+
+* Do not forward cancellation token to cleanup job driver as this will interrupt it (39755347)
+* Fix Linux runs. (39727551)
+* Add specialized status message support and render as Markdown (39721461)
+* Add breadcrumbs to templates main menu, to indicate all or partial selection in submenus (39633740)
+* Refactor job handler lease exceptions to run batch cleanup code (39633282)
+* Add UX to log view to skip to next block of issue lines (39633254)
+* make C# code compilation not require a .csproj in the project being tested.
+  - UAT will now also recurse in Builds directories of plugins (if they happen to have them). (39601473)
+
+## 2025-01-30
+
+* Validate ServerUrl for auth modes and load balancers in settings
+  - Add ServerUrl validation check for non-anonymous auth modes to prevent redirect issues
+  - Add middleware to detect reverse proxy/load balancer deployments
+  - Log warning when ServerUrl is not configured in proxy environments
+  - Forgetting to set this has been a source of issues when deploying Horde (39586905)
+* Fixed build warning in CbField json serialization (39586077)
+* Fixed incorrect json serialization of cb fields that had fields without names (mostly encountered when serializing an array). (39585891)
+* Add triage issue severity workflow setting to enable warning/error only workflows (39563253)
+* Return non-200 status code when health check fails in agent
+  Also improve logging when failing to bind agent HTTP server to all interfaces. (39550702)
+* Improve where optional attributes can appear in enum, class, and struct definitions. (39548575)
+* Re-enable and fix tests for agent's HTTP server (39546007)
+* Add small HTTP server in agent for administration and health checks
+  In this initial version, the health check endpoint returns a basic status whether it is connected to the Horde server or not. (39518264)
+* OidcToken - Added missing copyright to tests and fixed other analyze errors in oidc token (39513944)
+* Adding artifact type expiry information to dashboard config query (39513838)
+* OidcToken - Refactored token manager to allow for tests and added some functional tests (39512897)
+* Cloud Artifacts - Support uploading files larger then 2GB - implemented support for compressed buffer serialization in C# to read from a stream thus supporting compressing buffers larger then 2GB, still allocating this all in memory so will use a lot of memory for large buffers. (39512887)
+* Run job executor cleanup when the job batch process fails or hangs (39494168)
+* EpicGames.Perforce: Handle ... syntax with file extension in view mappings (four dots) (39478199)
+* PR #11833: Add throw if Refresh token was not returned in response. (39477147)
+* Display N/A Start and Stop Times for User Notices (39438421)
+* Add Select All to small Templates submenus (39438351)
+* Show partial elements selected on Templates context menu (39438288)
+* [EpicGames.UBA] Fixed so uba logger log scope logic works (39429420)
+* Add database schema migration tool for MongoDB (39407820)
+* Fixed ToolTips not working on List type parameters in stream configs (39407062)
+* Prevent exception swallowing during job batch execution (39371897)
+* Reverse job audit logs to be top down (39356984)
+* Add job audit view to dashboard (39356298)
+* Add job audit logging for tracing of the state machine (39354365,39346324)
+* EpicGames.Core: Fix unsafe type cast in LoggerScopeCollection.Scope constructor (39343576)
+* Improve logging for job step log writer errors (39323447)
+
+## 2025-01-14
+
+* Set the "background": true flag when creating new indexes, and replace the deletion of unused indexes with a warning message. We don't want old pods to delete indexes created by new pods. (39182560)
+* AutomationHub now loads all streams by default when none are selected (39089285)
+* Improve preflight autosubmit messaging (39088492)
+* Horde Log search improvements (39061326)
+* [UE-192322] Job dialog: improve navigation of long dropdown lists
+* Add a "Copy Artifact ID" to artifact button (39054641)
+* Few small changes to handling of chunked data nodes.
+  - ChunkedDataNodeRef now implements IHashedNodeRef, and extension methods now allow extracting chunked data to streams or files.
+  - Adding a FileEntry no longer requires an explicit length parameter (this is already contained in the payload data).
+  - Rename FileEntry.StreamHash to FileEntry.Hash (39004911)
+* Add telemetry spans to IssueService (38934459)
+* Include OidcToken app in Horde's .sln file (38920316)
+* Include lease ID in returned properties for allocated compute tasks (38917576)
+* Expose lease ID as an env var for jobs (38906012)
+* Send final capabilities update before agent session termination (38886583)
+
+## 2024-12-17
+
+* Pass through OIDC scopes for API authorization.  Allows requesting custom delegated scopes for tools using OidcToken, like UGS interacting with Horde.
+* EpicGames.Core: Add extension method for redacting sensitive values in request URIs (38781177)
+* Added a flag to allow agents to auto restart on failure.  When installing the agent via HordeAgent service install, you can specify -AutoRestartService=true/false, defaults to true. It will set the three failure recovery options to Restart the Service (38780557)
+* Use consts for LogicalCores and PhysicalCores values (38779497)
+* Collect system telemetry on Linux (CPU/mem/disk usage) (38779426)
+* Support multiple templates in job redirector queries (38755881)
+* Make job redirector default to latest step regardless of state, with a complete query param option (38754699)
+* Add job/step information to device issue audit logging (38754008)
+* Cloud DDC - Added missing documentation on HttpContent extensions (38751527)
+* Cloud DDC - Fixed issue were put blob responses did not correctly support being converted to compact binary. This involves avoiding anon types so that we can flag the fields for cb serialization. Also moved the tooling to read compact binary from a http client from Jupiter into EpicGames.Serialization for easier access. (38748909)
+* Lower timeout for ComputeSocket send buffer detach (38748804)
+* Analytics documentation update to consider new plugins setup. (38731447)
+* Cleanup ResolveWarning API to remove buildconfiguration delegate, and instead apply target defaults in new API. (38674255)
+
+## 2024-12-09
+
+* Disable low cardinality indexes for Storage.Blobs collection (38662017)
+* Moved Clear Selection and All Templates to a single checkbox, and added a Select All/None for each category with at least 3 options. (38577053)
+* Add queryable Horde analytics meta data for better performance and to limit data set for top/bottom metrics (38571863)
+* Cloud DDC - Fixed build warning from change 38567473 (38567875)
+* Cloud DDC - Fixed an issue serializing a CbObject that was a part of a poco type. The collection of CbFields was picked up the serializer meaning the object was written as an array with fields (which is not valid json). (38567473)
+* Add support for enumerating analytics metrics and providing multi-group filters (38551348)
+* Improvements to analytics top/bottom N capture (38547327)
+* Improve agent telemetry display (38545837)
+* Make Preferences, user icon, and Tools middle-clickable. (38542886)
+* Add a bit more information when can't resolve preflight stream (38541374)
+* Cloud DDC - Fixed an issue were the json converted value of a object id was a base64 blob instead of a hex encoded string as we normally do. (38540397)
+* Cloud DDC - Fixed some issues when converting from a json object to a compact binary object in the builds api (38534145)
+* Make OIDC scopes and mappings overridable
+  - Due to .NET config only merging array entries when combining config sources, hardcoded OIDC defaults (scopes and claim mappings) cannot be overridden.
+  - Added OidcAddDefaultScopesAndMappings flag to control whether defaults are applied (38440554)
+* Added Content Metrics to Horde Analytics
+  Added Content vizualization to Horde Analytics
+  Records the total sizes and virtualiszation level of all source content (38440278)
+* EpicGames.Slack: Fix compiler warnings (38439811)
+* CpuCount and CpuMultiplier in AgentSettings used in LogicalCores property
+  - Limit the number of logical processors to CpuCount or number of logical processors reported by the OS, whichever is the smallest
+  - Scale the number of logical processors by CpuMultiplier
+  - Change CpuCount to a nullable value type to know when it is to be used
+  - Find the number of logical processors on Windows
+  - Set UE_HORDE_CPU_COUNT to CpuCount when CpuCount is set (38438211)
+* Fix crash in UHT by adding a default include path in case none were found (38374613)
+* Fix regex in mongo log/config check to be more inclusive (38335134)
+* Cloud DDC - Fixed build warnings with the newly added CbObjectId type (38332782)
+* Cloud DDC - Added initial version of a build api, this is intended to be used by cooked output snapshots and unsync builds. Its practically very similar to how snapshots already work but with a added index of which blocks exists so that it can be queried from the server rather then rely on input of a previous build which should help make better choices that increases dedup. 
+  This api also provides simple searching which is better then what we had for the DDC api (which just had enumeration under special circumstances) which is needed to identify which snapshot to use.
+  Lastly I added support for ObjectId in C# as this isn't something we have needed before but is used within objects for this API (is a 12 byte identifier that is valid within a object but not globally unique, it is similar to a uuid type 4).
+  The build store currently only supports Scylla and Memory implementations (e.g. no base cassandra or mongo) as we have concerns about those dbs ability to perform for this workload. (38329536)
+* Fixed Localisation warnings to correctly add a filepath which can be used for identifying suspected CL's which caused the issue. (38329203)
+* Fix issue with failed batches not being able to retry steps (38299359)
+* Merging Horde changes up to CL 38271598. (38274254)
+* Merging NuGet package upgrades to 5.5.
+  Source changes:
+  - 36793185 (Update Blake3)
+  - 36994680 (EpicGames.Core: Pin System.Text.Json to 8.0.5)
+  - 37007077 (Update Logging nuget packages)
+  - 37007445 (Missed a file from the logger nuget update)
+  - 37011466 (Update more nuget packages)
+  - 37033668 (Update more nuget packages (all system or ms that don't depend on System.Drawing.Common))
+  - 37097577 (Update nuget packages)
+  - 37753709 (Update nuget packages)
+* Fix missing IClock for dependency injection This missing dependency caused agent startup failure when EC2 mode was enabled. (38259940)
+* Add support for IMDSv2 for AWS EC2 in agent.  Used for detecting spot interruptions and auto-scaling changes on a running agent. (38251784)
+* PR #12533: Fix Horde configPath for globals.json with perforce:// uri not working (38221010)
+* Add additional full download size info to the current BuildDiff report (38220701)
+
 ## 2024-11-19
 
 * Rename default GetSparseClassData accessor to GetMutableSparseClassData to make mutability more obvious and to encourage use of more explicit accessor with EGetSparseClassDataMethod parameter - deprecating old version (38208446)

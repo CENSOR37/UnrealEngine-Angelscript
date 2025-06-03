@@ -280,6 +280,11 @@ void ASVGActor::PostLoad()
 	{
 		Generate();
 	}
+
+	if (RenderMode == ESVGRenderMode::DynamicMesh3D)
+	{
+		RefreshAllShapesMaterials();
+	}
 }
 
 void ASVGActor::PostDuplicate(bool bDuplicateForPIE)
@@ -365,9 +370,9 @@ void ASVGActor::AddStrokeComponent(const TArray<FVector>& InPoints, float InThic
 
 		USVGStrokeComponent* DynStrokeComponent = NewObject<USVGStrokeComponent>(this, StrokeShapeUniqueName, RF_Transactional);
 		AddInstanceComponent(DynStrokeComponent);
-		DynStrokeComponent->OnComponentCreated();
-		DynStrokeComponent->SetupAttachment(StrokeShapesRoot);
 		DynStrokeComponent->RegisterComponent();
+		DynStrokeComponent->AttachToComponent(StrokeShapesRoot, FAttachmentTransformRules::KeepRelativeTransform);
+		
 		ShapeComponents.Add(DynStrokeComponent);
 
 		DynStrokeComponent->SetExtrudeType(ExtrudeType);
@@ -408,9 +413,9 @@ void ASVGActor::AddFillComponent(const TArray<FSVGPathPolygon>& InShapesToDraw, 
 
 		USVGFillComponent* DynFillComponent = NewObject<USVGFillComponent>(this, FillShapeUniqueName, RF_Transactional);
 		AddInstanceComponent(DynFillComponent);
-		DynFillComponent->OnComponentCreated();
-		DynFillComponent->SetupAttachment(FillShapesRoot);
 		DynFillComponent->RegisterComponent();
+		DynFillComponent->AttachToComponent(FillShapesRoot, FAttachmentTransformRules::KeepRelativeTransform);
+		
 		ShapeComponents.Add(DynFillComponent);
 
 		DynFillComponent->SetExtrudeType(ExtrudeType);
@@ -466,7 +471,6 @@ void ASVGActor::CreateMeshesFromShape(const FSVGShape& InShape)
 {
 	if (!SVGData)
 	{
-		bIsGeneratingMeshes = false;
 #if WITH_EDITOR
 		DisplayMissingSVGDataError(TEXT("Cannot generate SVG geometry."));
 #endif
@@ -740,10 +744,7 @@ void ASVGActor::ScheduleShapesGeneration()
 		CurrExtrudeForDepth = 0.0f;
 		GeneratedShapesCount = 0;
 
-		bIsGeneratingMeshes = true;
 		GenMeshDelegateHandle = FCoreDelegates::OnEndFrame.AddUObject(this, &ASVGActor::GenerateShapesOnEndFrame);
-
-		bMeshesShouldBeGenerated = false;
 		OnShapesGenerationEnd_Delegate.AddUObject(this, &ASVGActor::OnShapesGenerationEnd);
 	}
 }
@@ -847,7 +848,6 @@ void ASVGActor::GenerateNextMesh()
 {
 	if (!SVGData)
 	{
-		bIsGeneratingMeshes = false;
 		FCoreDelegates::OnEndFrame.Remove(GenMeshDelegateHandle);
 
 #if WITH_EDITOR
@@ -947,11 +947,29 @@ void ASVGActor::ApplyScaleAndCenter()
 	CenterMeshes();
 }
 
+void ASVGActor::OnVisibilityChanged()
+{
+	if (bVisible)
+	{
+		ShowShapes();
+	}
+	else
+	{
+		HideShapes();
+	}
+}
+
 void ASVGActor::GenerateShapesOnEndFrame()
 {
+	if (bIsGeneratingMeshes || !bMeshesShouldBeGenerated)
+	{
+		return;
+	}
+
+	TGuardValue<bool> GeneratingGuard(bIsGeneratingMeshes, true);
+
 	if (!SVGData)
 	{
-		bIsGeneratingMeshes = false;
 		FCoreDelegates::OnEndFrame.Remove(GenMeshDelegateHandle);
 
 #if WITH_EDITOR
@@ -977,6 +995,7 @@ void ASVGActor::GenerateShapesOnEndFrame()
 			if (!SVGData->Shapes.IsValidIndex(GeneratedShapesCount))
 			{
 				bHasFinished = true;
+				bMeshesShouldBeGenerated = false;
 				FCoreDelegates::OnEndFrame.Remove(GenMeshDelegateHandle);
 
 				ScheduleFillExtrudeUpdate();
@@ -984,9 +1003,6 @@ void ASVGActor::GenerateShapesOnEndFrame()
 
 				// notify details panel, so that newly added components are shown right away
 				TriggerActorDetailsRefresh();
-
-				bMeshesShouldBeGenerated = false;
-				bIsGeneratingMeshes = false;
 
 				bSVGHasFills = !GetFillComponents().IsEmpty();
 				bSVGHasStrokes = !GetStrokeComponents().IsEmpty();
@@ -1012,7 +1028,7 @@ void ASVGActor::ShowShapes() const
 {
 	if (RootComponent)
 	{
-		RootComponent->SetVisibility(true, true);
+		RootComponent->SetVisibility(bVisible, true);
 	}
 }
 
@@ -1038,6 +1054,11 @@ void ASVGActor::OnShapesGenerationEnd()
 	RefreshFillShapesExtrude(EPropertyChangeType::ValueSet);
 	RefreshStrokeShapesExtrude(EPropertyChangeType::ValueSet);
 	ApplyOffset();
+
+	if (RenderMode == ESVGRenderMode::DynamicMesh3D)
+	{
+		RefreshAllShapesMaterials();
+	}
 }
 
 void ASVGActor::OnShapesExtrudeEnd()
@@ -1237,6 +1258,17 @@ void ASVGActor::SetStrokesWidth(float InStrokesWidth)
 	}
 }
 
+void ASVGActor::SetVisible(bool bInVisible)
+{
+	if (bVisible == bInVisible)
+	{
+		return;
+	}
+
+	bVisible = bInVisible;
+	OnVisibilityChanged();
+}
+
 void ASVGActor::RefreshFillShapesExtrude(const EPropertyChangeType::Type ChangeType)
 {
 	const float NewExtrudeValue = ExtrudeType == ESVGExtrudeType::None ? 0.0f : FillsExtrude;
@@ -1285,11 +1317,13 @@ void ASVGActor::RefreshAllShapes()
 
 void ASVGActor::RefreshAllShapesMaterials()
 {
+	int32 SortPriority = 0;
 	for (USVGDynamicMeshComponent* ShapeComponent : ShapeComponents)
 	{
 		if (ShapeComponent)
 		{
 			ShapeComponent->SetIsUnlit(bSVGIsUnlit);
+			ShapeComponent->SetTranslucentSortPriority(SortPriority++);
 		}
 	}
 }
@@ -1476,6 +1510,7 @@ void ASVGActor::PostEditChangeProperty(FPropertyChangedEvent& InPropertyChangedE
 	static const FName SVGIsUnlitName = GET_MEMBER_NAME_CHECKED(ASVGActor, bSVGIsUnlit);
 	static const FName SVGCastsShadowName = GET_MEMBER_NAME_CHECKED(ASVGActor, bSVGCastsShadow);
 	static const FName ScaleName = GET_MEMBER_NAME_CHECKED(ASVGActor, Scale);
+	static const FName VisibleName = GET_MEMBER_NAME_CHECKED(ASVGActor, bVisible);
 
 	if (MemberName == FillsExtrudeName)
 	{
@@ -1574,6 +1609,10 @@ void ASVGActor::PostEditChangeProperty(FPropertyChangedEvent& InPropertyChangedE
 		{
 			RefreshSVGPlaneCastShadow();
 		}
+	}
+	else if (MemberName == VisibleName)
+	{
+		OnVisibilityChanged();
 	}
 }
 

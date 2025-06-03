@@ -179,7 +179,6 @@ void FOpenColorIOColorSpaceCustomization::ProcessColorSpaceForMenuGeneration(FMe
 	}
 	else
 	{
-
 		AddMenuEntry(InMenuBuilder, InColorSpace);
 	}
 }
@@ -199,9 +198,9 @@ void FOpenColorIOColorSpaceCustomization::PopulateSubMenu(FMenuBuilder& InMenuBu
 		for (int32 i = 0; i < ConfigWrapper->GetNumColorSpaces(); ++i)
 		{
 			FOpenColorIOColorSpace ColorSpace;
-			ColorSpace.ColorSpaceIndex = i;
 			ColorSpace.ColorSpaceName = ConfigWrapper->GetColorSpaceName(i);
 			ColorSpace.FamilyName = ConfigWrapper->GetColorSpaceFamilyName(*ColorSpace.ColorSpaceName);
+			ColorSpace.Description	= ConfigWrapper->GetColorSpaceDescription(*ColorSpace.ColorSpaceName);
 
 			//Filter out color spaces that don't belong to this hierarchy
 			if (InPreviousFamilyHierarchy.IsEmpty() || ColorSpace.FamilyName.Contains(InPreviousFamilyHierarchy))
@@ -217,7 +216,7 @@ void FOpenColorIOColorSpaceCustomization::AddMenuEntry(FMenuBuilder& InMenuBuild
 {
 	InMenuBuilder.AddMenuEntry(
 		FText::FromString(InColorSpace.ToString()),
-		FText::FromString(InColorSpace.ToString()),
+		FText::FromString(InColorSpace.Description),
 		FSlateIcon(),
 		FUIAction(
 			FExecuteAction::CreateLambda([this, InColorSpace]
@@ -265,9 +264,9 @@ TSharedRef<SWidget> FOpenColorIOColorSpaceCustomization::HandleSourceComboButton
 			for (int32 i = 0; i < ColorSpaceCount; ++i)
 			{
 				FOpenColorIOColorSpace ColorSpace;
-				ColorSpace.ColorSpaceIndex = i;
 				ColorSpace.ColorSpaceName = ConfigWrapper->GetColorSpaceName(i);
 				ColorSpace.FamilyName = ConfigWrapper->GetColorSpaceFamilyName(*ColorSpace.ColorSpaceName);
+				ColorSpace.Description = ConfigWrapper->GetColorSpaceDescription(*ColorSpace.ColorSpaceName);
 
 				//Top level menus have no preceding hierarchy.
 				const int32 CurrentMenuDepth = 0;
@@ -299,6 +298,7 @@ void FOpenColorIODisplayViewCustomization::PopulateViewSubMenu(FMenuBuilder& InM
 		for (int32 i = 0; i < ConfigWrapper->GetNumViews(*InDisplayView.Display); ++i)
 		{
 			InDisplayView.View = ConfigWrapper->GetViewName(*InDisplayView.Display, i);
+			InDisplayView.Description = ConfigWrapper->GetDisplayViewTransformDescription(*InDisplayView.Display, *InDisplayView.View);
 
 			AddMenuEntry(InMenuBuilder, InDisplayView);
 		}
@@ -309,7 +309,7 @@ void FOpenColorIODisplayViewCustomization::AddMenuEntry(FMenuBuilder& InMenuBuil
 {
 	InMenuBuilder.AddMenuEntry(
 		FText::FromString(InDisplayView.View),
-		FText::FromString(InDisplayView.ToString()),
+		FText::FromString(InDisplayView.Description),
 		FSlateIcon(),
 		FUIAction(
 			FExecuteAction::CreateLambda([this, InDisplayView]

@@ -9,7 +9,7 @@
 #include "IMeshPaintComponentAdapter.h"
 #include "MeshPaintModeSettings.h"
 #include "InteractiveToolManager.h"
-#include "EdModeInteractiveToolsContext.h"
+#include "Tools/EdModeInteractiveToolsContext.h"
 #include "Engine/SkeletalMesh.h"
 #include "ComponentReregisterContext.h"
 #include "Dialogs/Dialogs.h"
@@ -50,6 +50,18 @@ FString UMeshPaintMode::TextureAssetPaintToolName = TEXT("TextureBrushTool");
 UMeshPaintMode* UMeshPaintMode::GetMeshPaintMode()
 {
 	return Cast<UMeshPaintMode>(GLevelEditorModeTools().GetActiveScriptableMode("MeshPaintMode"));
+}
+
+FName UMeshPaintMode::GetValidPaletteName(const FName InName)
+{
+	if (InName == UMeshPaintMode::MeshPaintMode_VertexColor ||
+		InName == UMeshPaintMode::MeshPaintMode_VertexWeights ||
+		InName == UMeshPaintMode::MeshPaintMode_TextureColor ||
+		InName == UMeshPaintMode::MeshPaintMode_TextureAsset)
+	{
+		return InName;
+	}
+	return UMeshPaintMode::MeshPaintMode_VertexColor;
 }
 
 template<typename T>
@@ -160,7 +172,7 @@ void UMeshPaintMode::Enter()
 
 	// disable tool change tracking to activate default tool
 	GetToolManager()->ConfigureChangeTrackingMode(EToolChangeTrackingMode::NoChangeTracking);
-	Toolkit->SetCurrentPalette(MeshPaintMode_VertexColor);
+	Toolkit->SetCurrentPalette(GetValidPaletteName(ModeSettings->DefaultPalette));
 	// switch back to full undo / redo tracking mode here if that is behavior we want
 	//GetToolManager()->ConfigureChangeTrackingMode(EToolChangeTrackingMode::FullUndoRedo);
 
@@ -173,6 +185,8 @@ void UMeshPaintMode::Enter()
 
 void UMeshPaintMode::Exit()
 {
+	ModeSettings->DefaultPalette = Toolkit->GetCurrentPalette();
+
 	Toolkit->OnPaletteChanged().Remove(PaletteChangedHandle);
 	FCoreUObjectDelegates::OnObjectsReplaced.RemoveAll(this);
 	GEditor->OnEditorClose().RemoveAll(this);
@@ -228,41 +242,52 @@ void UMeshPaintMode::Tick(FEditorViewportClient* ViewportClient, float DeltaTime
 
 	FName ActiveTab = Toolkit->GetCurrentPalette();
 	FName TargetTab = ActiveTab;
-	EMeshPaintActiveMode CurrentActiveMode = EMeshPaintActiveMode::VertexColor;
 	
 	if (ActiveToolName == VertexColorPaintToolName)
 	{
 		TargetTab = MeshPaintMode_VertexColor;
-		CurrentActiveMode = EMeshPaintActiveMode::VertexColor;
 	}
 	else if (ActiveToolName == VertexWeightPaintToolName)
 	{
 		TargetTab = MeshPaintMode_VertexWeights;
-		CurrentActiveMode = EMeshPaintActiveMode::VertexWeights;
 	}
 	else if (ActiveToolName == TextureColorPaintToolName || ActiveToolName == TextureColorSelectToolName)
 	{
 		TargetTab = MeshPaintMode_TextureColor;
-		CurrentActiveMode = EMeshPaintActiveMode::TextureColor;
 	}
 	else if (ActiveToolName == TextureAssetPaintToolName || ActiveToolName == TextureAssetSelectToolName)
 	{
 		TargetTab = MeshPaintMode_TextureAsset;
-		CurrentActiveMode = EMeshPaintActiveMode::Texture;
 	}
-	else if (ActiveTool == nullptr)
+
+	EMeshPaintActiveMode CurrentActiveMode = EMeshPaintActiveMode::VertexColor;
+
+	if (TargetTab == MeshPaintMode_VertexColor)
 	{
-		TargetTab = MeshPaintMode_VertexColor;
 		CurrentActiveMode = EMeshPaintActiveMode::VertexColor;
 	}
-	if (TargetTab != ActiveTab)
+	else if (TargetTab == MeshPaintMode_VertexWeights)
+	{
+		CurrentActiveMode = EMeshPaintActiveMode::VertexWeights;
+	}
+	else if (TargetTab == MeshPaintMode_TextureColor)
+	{
+		CurrentActiveMode = EMeshPaintActiveMode::TextureColor;
+	}
+	else if (TargetTab == MeshPaintMode_TextureAsset)
+	{
+		CurrentActiveMode = EMeshPaintActiveMode::Texture;
+	}
+
+	if (TargetTab != ActiveTab || ActiveTool == nullptr)
 	{
 		Toolkit->SetCurrentPalette(TargetTab);
 	}
+
 	if (ViewportClient->IsPerspective())
 	{
 		// Make sure perspective viewports are still set to real-time
-		GEditor->GetEditorSubsystem<UMeshPaintModeSubsystem>()->SetRealtimeViewport(true);
+		GEditor->GetEditorSubsystem<UMeshPaintModeSubsystem>()->SetRealtimeViewport(ViewportClient, true);
 
 		// Set viewport show flags
 		GEditor->GetEditorSubsystem<UMeshPaintModeSubsystem>()->SetViewportColorMode(CurrentActiveMode, ModeSettings->ColorViewMode, ViewportClient, ActiveTool);
@@ -367,6 +392,36 @@ void UMeshPaintMode::BindCommands()
 	CommandList->MapAction(Commands.NextTexture, FUIAction(
 		FExecuteAction::CreateUObject(this, &UMeshPaintMode::CycleTextures, 1),
 		FCanExecuteAction::CreateUObject(this, &UMeshPaintMode::CanCycleTextures)));
+
+	CommandList->MapAction(Commands.IncreaseBrushRadius, FUIAction(
+		FExecuteAction::CreateUObject(this, &UMeshPaintMode::ChangeBrushRadius, 1),
+		FCanExecuteAction::CreateUObject(this, &UMeshPaintMode::CanChangeBrush),
+		EUIActionRepeatMode::RepeatEnabled));
+	
+	CommandList->MapAction(Commands.DecreaseBrushRadius, FUIAction(
+		FExecuteAction::CreateUObject(this, &UMeshPaintMode::ChangeBrushRadius, -1),
+		FCanExecuteAction::CreateUObject(this, &UMeshPaintMode::CanChangeBrush),
+		EUIActionRepeatMode::RepeatEnabled));
+
+	CommandList->MapAction(Commands.IncreaseBrushStrength, FUIAction(
+		FExecuteAction::CreateUObject(this, &UMeshPaintMode::ChangeBrushStrength, 1),
+		FCanExecuteAction::CreateUObject(this, &UMeshPaintMode::CanChangeBrush),
+		EUIActionRepeatMode::RepeatEnabled));
+	
+	CommandList->MapAction(Commands.DecreaseBrushStrength, FUIAction(
+		FExecuteAction::CreateUObject(this, &UMeshPaintMode::ChangeBrushStrength, -1),
+		FCanExecuteAction::CreateUObject(this, &UMeshPaintMode::CanChangeBrush),
+		EUIActionRepeatMode::RepeatEnabled));
+
+	CommandList->MapAction(Commands.IncreaseBrushFalloff, FUIAction(
+		FExecuteAction::CreateUObject(this, &UMeshPaintMode::ChangeBrushFalloff, 1),
+		FCanExecuteAction::CreateUObject(this, &UMeshPaintMode::CanChangeBrush),
+		EUIActionRepeatMode::RepeatEnabled));
+
+	CommandList->MapAction(Commands.DecreaseBrushFalloff, FUIAction(
+		FExecuteAction::CreateUObject(this, &UMeshPaintMode::ChangeBrushFalloff, -1),
+		FCanExecuteAction::CreateUObject(this, &UMeshPaintMode::CanChangeBrush),
+		EUIActionRepeatMode::RepeatEnabled));
 }
 
 void UMeshPaintMode::OnToolStarted(UInteractiveToolManager* Manager, UInteractiveTool* Tool)
@@ -422,6 +477,11 @@ void UMeshPaintMode::OnToolEnded(UInteractiveToolManager* Manager, UInteractiveT
 }
 
 void UMeshPaintMode::ActorSelectionChangeNotify()
+{
+	UpdateSelectedMeshes();
+}
+
+void UMeshPaintMode::ElementSelectionChangeNotify()
 {
 	UpdateSelectedMeshes();
 }
@@ -920,6 +980,60 @@ bool UMeshPaintMode::CanCycleTextures() const
 	return TexturePaintingTool != nullptr;
 }
 
+void UMeshPaintMode::ChangeBrushRadius(int32 Direction)
+{
+	if (UBaseBrushTool* Tool = Cast<UBaseBrushTool>(GetToolManager()->GetActiveTool(EToolSide::Left)))
+	{
+		FScopedTransaction Transaction(LOCTEXT("LevelMeshPainter_ChangeBrushRadius", "Changed Brush Radius"));
+		if (Direction > 0)
+		{
+			Tool->IncreaseBrushSizeAction();
+		}
+		else
+		{
+			Tool->DecreaseBrushSizeAction();
+		}
+	}
+}
+
+void UMeshPaintMode::ChangeBrushStrength(int32 Direction)
+{
+	if (UBaseBrushTool* Tool = Cast<UBaseBrushTool>(GetToolManager()->GetActiveTool(EToolSide::Left)))
+	{
+		FScopedTransaction Transaction(LOCTEXT("LevelMeshPainter_ChangeBrushStrength", "Changed Brush Strength"));
+		if (Direction > 0)
+		{
+			Tool->IncreaseBrushStrengthAction();
+		}
+		else
+		{
+			Tool->DecreaseBrushStrengthAction();
+		}
+	}
+}
+
+void UMeshPaintMode::ChangeBrushFalloff(int32 Direction)
+{
+	if (UBaseBrushTool* Tool = Cast<UBaseBrushTool>(GetToolManager()->GetActiveTool(EToolSide::Left)))
+	{
+		FScopedTransaction Transaction(LOCTEXT("LevelMeshPainter_ChangeBrushFalloff", "Changed Brush Falloff"));
+		if (Direction > 0)
+		{
+			Tool->IncreaseBrushFalloffAction();
+		}
+		else
+		{
+			Tool->DecreaseBrushFalloffAction();
+		}
+	}
+}
+
+bool UMeshPaintMode::CanChangeBrush() const
+{
+	UBaseBrushTool* Tool = Cast<UBaseBrushTool>(GetToolManager()->GetActiveTool(EToolSide::Left));
+	return Tool != nullptr;
+}
+
 void UMeshPaintMode::ActivateDefaultTool()
 {
 	FName PaletteName = Toolkit->GetCurrentPalette();
@@ -990,7 +1104,7 @@ void UMeshPaintMode::FillTexture()
 
 void UMeshPaintMode::OnResetViewMode()
 {
-	// Reset viewport color mode for all active viewports
+	// Reset viewport color mode and realtime override for all active viewports
 	for (FEditorViewportClient* ViewportClient : GEditor->GetAllViewportClients())
 	{
 		if (!ViewportClient || ViewportClient->GetModeTools() != GetModeManager())
@@ -999,6 +1113,7 @@ void UMeshPaintMode::OnResetViewMode()
 		}
 
 		GEditor->GetEditorSubsystem<UMeshPaintModeSubsystem>()->SetViewportColorMode(EMeshPaintActiveMode::VertexColor, EMeshPaintDataColorViewMode::Normal, ViewportClient, nullptr);
+		GEditor->GetEditorSubsystem<UMeshPaintModeSubsystem>()->SetRealtimeViewport(ViewportClient, false);
 	}
 }
 

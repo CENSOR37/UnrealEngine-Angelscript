@@ -601,8 +601,18 @@ namespace HordeServer.Notifications.Sinks
 		#region Job step complete
 
 		/// <inheritdoc/>
-		public async Task NotifyJobStepCompleteAsync(IEnumerable<IUser> usersToNotify, IJob job, IJobStepBatch batch, IJobStep step, INode node, List<ILogEventData> jobStepEventData, CancellationToken cancellationToken)
+		public Task NotifyJobStepAbortedAsync(IEnumerable<IUser>? usersToNotify, IJob job, IJobStepBatch batch, IJobStep step, INode node, List<ILogEventData> jobStepEventData, CancellationToken cancellationToken)
+			=> Task.CompletedTask;
+
+		/// <inheritdoc/>
+		public async Task NotifyJobStepCompleteAsync(IEnumerable<IUser>? usersToNotify, IJob job, IJobStepBatch batch, IJobStep step, INode node, List<ILogEventData> jobStepEventData, CancellationToken cancellationToken)
 		{
+			// The Slack notification requires the list of user's to notify to be non-null
+			if (usersToNotify is null)
+			{
+				return;
+			}
+
 			if (step.Error == JobStepError.TimedOut)
 			{
 				if (_settings.JobNotificationChannel != null)
@@ -855,8 +865,12 @@ namespace HordeServer.Notifications.Sinks
 					StreamConfig? streamConfig;
 					if (buildConfig.TryGetStream(span.StreamId, out streamConfig) && streamConfig.TryGetWorkflow(workflowId.Value, out workflow) && !String.IsNullOrEmpty(workflow.TriageChannel))
 					{
-						await CreateOrUpdateWorkflowThreadAsync(workflow.TriageChannel, issue, span, details.Spans, workflow, cancellationToken);
-						notifyOwner = notifySuspects = false;
+						bool skip = (issue.Severity == IssueSeverity.Warning && !workflow.TriageWarnings) || (issue.Severity == IssueSeverity.Error && !workflow.TriageErrors);
+						if (!skip)
+						{
+							await CreateOrUpdateWorkflowThreadAsync(workflow.TriageChannel, issue, span, details.Spans, workflow, cancellationToken);
+							notifyOwner = notifySuspects = false;
+						}
 					}
 				}
 			}
@@ -1268,6 +1282,12 @@ namespace HordeServer.Notifications.Sinks
 								suspectMessage += $"<{swarmLink}|View changes in Swarm>";
 							}
 
+							Uri? commitsViewerLink = GetCommitsViewerLinkForSpan(span);
+							if (commitsViewerLink != null)
+							{
+								suspectMessage += $" (<{commitsViewerLink}|View changes in Commits Viewer>)";
+							}
+
 							Uri? robomergeTrackChangesLink = GetRobomergeTrackChangesUrlForSpan(span);
 							if (robomergeTrackChangesLink != null)
 							{
@@ -1332,12 +1352,22 @@ namespace HordeServer.Notifications.Sinks
 					else
 					{
 						string fixFailedEventId = $"issue_{issue.Id}_fixfailed_{issue.FixCommitId}";
+
+						IIssueStream? fixStream = issue.Streams.FirstOrDefault(x => x.ContainsFix ?? false);
+
 						string fixFailedMessage = $"Issue not fixed by {FormatChange(issue.FixCommitId)}; see {FormatJobStep(fixFailedSpan.LastFailure, fixFailedSpan.NodeName)} at CL {fixFailedSpan.LastFailure.CommitId} in {fixFailedSpan.StreamName}.";
+
+						if (fixStream != null && fixStream.StreamId != fixFailedSpan.StreamId)
+						{
+							string fixStreamName = spans.FirstOrDefault(x => x.StreamId == fixStream.StreamId)?.StreamName ?? fixStream.StreamId.ToString();
+							fixFailedMessage = $"Issue possibly not fixed by {FormatChange(issue.FixCommitId)}.  The fix CL may be in the process of automatically or manually merging from {fixStreamName} to {fixFailedSpan.StreamName}; see {FormatJobStep(fixFailedSpan.LastFailure, fixFailedSpan.NodeName)} at CL {fixFailedSpan.LastFailure.CommitId} in {fixFailedSpan.StreamName}.";
+						}
+						
 						if (issue.OwnerId.HasValue)
 						{
 							string mention = await FormatMentionAsync(issue.OwnerId.Value, workflow.AllowMentions, cancellationToken);
 							fixFailedMessage += $" ({mention})";
-						}
+						}						
 						await PostSingleMessageToThreadAsync(triageChannel, fixFailedEventId, threadId, fixFailedMessage, cancellationToken);
 					}
 
@@ -1484,6 +1514,30 @@ namespace HordeServer.Notifications.Sinks
 			}
 		}
 
+		Uri? GetCommitsViewerLinkForSpan(IIssueSpan span)
+		{
+			if (_settings.CommitsViewerUrl == null || span.LastSuccess == null)
+			{
+				return null;
+			}
+			else
+			{
+				string depot_stream = span.StreamName.TrimStart('/');
+				string[] depot_stream_split = depot_stream.Split(new[] { '/' }, 2);
+
+				// If for some reason the stream is not split correctly for CV, return null
+				if (depot_stream_split.Length != 2)
+				{
+					return null;
+				}
+
+				string query_string = $"?depot={depot_stream_split[0]}&stream={depot_stream_split[1]}" +
+					$"&query_range[CL][start_cl]={span.LastSuccess.CommitId.GetPerforceChange() + 1}&query_range[CL][end_cl]={span.FirstFailure.CommitId}";
+
+				return new Uri(_settings.CommitsViewerUrl, query_string);
+			}
+		}
+
 		async Task PostSingleMessageToThreadAsync(string recipient, string eventId, SlackMessageId threadId, string message, CancellationToken cancellationToken)
 		{
 			(MessageStateDocument state, bool isNew) = await AddOrUpdateMessageStateAsync(recipient, eventId, null, "", null, cancellationToken);
@@ -1544,10 +1598,14 @@ namespace HordeServer.Notifications.Sinks
 				StreamConfig? streamConfig;
 				if (buildConfig.TryGetStream(span.StreamId, out streamConfig) && streamConfig.TryGetWorkflow(workflowId.Value, out WorkflowConfig? workflow) && !String.IsNullOrEmpty(workflow.TriageChannel) && workflow.AllowMentions)
 				{
-					MessageStateDocument? state = await GetMessageStateAsync(workflow.TriageChannel, GetTriageThreadEventId(issue.Id), cancellationToken);
-					if (state != null)
-					{
-						summaryBuilder.Append($" See *<{state.Permalink}|discussion thread>*.");
+					bool skip = (issue.Severity == IssueSeverity.Warning && !workflow.TriageWarnings) || (issue.Severity == IssueSeverity.Error && !workflow.TriageErrors);
+					if (!skip)
+					{ 
+						MessageStateDocument? state = await GetMessageStateAsync(workflow.TriageChannel, GetTriageThreadEventId(issue.Id), cancellationToken);
+						if (state != null)
+						{
+							summaryBuilder.Append($" See *<{state.Permalink}|discussion thread>*.");
+						}
 					}
 				}
 			}
@@ -2800,7 +2858,15 @@ namespace HordeServer.Notifications.Sinks
 					}
 					catch (SlackException ex)
 					{
-						_logger.LogError(ex, "Slack exception while escalating issue {IssueId}; cancelling.", issueId);
+						if (ex.Message.Equals("channel_not_found", StringComparison.Ordinal))
+						{
+							_logger.LogWarning(ex, "Slack channel not found while escalating issue {IssueId}; cancelling.", issueId);
+						}
+						else
+						{
+							_logger.LogError(ex, "Slack exception while escalating issue {IssueId}; cancelling.", issueId);
+						}
+							
 						await _redisService.GetDatabase().SortedSetRemoveAsync(s_escalateIssues, issueId);
 					}
 				}
@@ -2843,7 +2909,7 @@ namespace HordeServer.Notifications.Sinks
 			{
 				return null;
 			}
-			if (String.IsNullOrEmpty(workflow.TriageChannel) || workflow.EscalateAlias == null || workflow.EscalateTimes.Count == 0)
+			if (String.IsNullOrEmpty(workflow.TriageChannel) || workflow.EscalateAlias == null || workflow.EscalateTimes.Count == 0 || (!workflow.TriageWarnings && issue.Severity == IssueSeverity.Warning) || (!workflow.TriageErrors && issue.Severity == IssueSeverity.Error))
 			{
 				return null;
 			}

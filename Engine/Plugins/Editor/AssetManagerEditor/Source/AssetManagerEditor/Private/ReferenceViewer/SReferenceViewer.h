@@ -8,6 +8,8 @@
 #include "CollectionManagerTypes.h"
 #include "ReferenceViewer/ReferenceViewerSettings.h"
 
+class ICollectionContainer;
+class IPlugin;
 class FUICommandList;
 class SComboButton;
 class SReferenceViewerFilterBar;
@@ -56,6 +58,9 @@ public:
 	virtual FReply OnKeyDown( const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent ) override;
 	virtual void Tick( const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime ) override;
 
+	bool CanMakeCollectionWithReferencersOrDependencies(TSharedPtr<ICollectionContainer> CollectionContainer, ECollectionShareType::Type ShareType) const;
+	void MakeCollectionWithReferencersOrDependencies(TSharedPtr<ICollectionContainer> CollectionContainer, ECollectionShareType::Type ShareType, bool bReferencers);
+
 	FOnReferenceViewerSelectionChanged& OnReferenceViewerSelectionChanged() { return OnReferenceViewerSelectionChangedDelegate; }
 
 private:
@@ -64,7 +69,7 @@ private:
 	void RebuildGraph();
 
 	/** Called to create context menu when right-clicking on graph */
-	FActionMenuContent OnCreateGraphActionMenu(UEdGraph* InGraph, const FVector2D& InNodePosition, const TArray<UEdGraphPin*>& InDraggedPins, bool bAutoExpand, SGraphEditor::FActionMenuClosed InOnMenuClosed);
+	FActionMenuContent OnCreateGraphActionMenu(UEdGraph* InGraph, const FVector2f& InNodePosition, const TArray<UEdGraphPin*>& InDraggedPins, bool bAutoExpand, SGraphEditor::FActionMenuClosed InOnMenuClosed);
 
 	/** Called when a node is double clicked */
 	void OnNodeDoubleClicked(class UEdGraphNode* Node);
@@ -99,6 +104,12 @@ private:
 	/** Gets the text to be displayed in the address bar */
 	FText GetAddressBarText() const;
 
+	/** Gets the summary text to be displayed for multiple FAssetIdentifiers */
+	FText GetIdentifierSummaryText(const TArray<FAssetIdentifier>& Identifiers) const;
+
+	/** Gets the text to be displayed for a FAssetIdentifier */
+	FText GetIdentifierText(const FAssetIdentifier& Identifier) const;
+
 	/** Gets the text to be displayed for warning/status updates */
 	FText GetStatusText() const;
 	
@@ -131,13 +142,13 @@ private:
 
 	void OnEnableCollectionFilterChanged(ECheckBoxState NewState);
 	ECheckBoxState IsEnableCollectionFilterChecked() const;
-	void CollectionFilterAddMenuEntry(FMenuBuilder& MenuBuilder, const FName& CollectionName);
+	void CollectionFilterAddMenuEntry(FMenuBuilder& MenuBuilder, const TSharedPtr<ICollectionContainer>& CollectionContainer,  const FName& CollectionName);
 	TSharedRef<SWidget> BuildCollectionFilterMenu();
 	FText GetCollectionComboButtonText() const;
 
 	void OnEnablePluginFilterChanged(ECheckBoxState NewState);
 	ECheckBoxState IsEnablePluginFilterChecked() const;
-	void PluginFilterAddMenuEntry(FMenuBuilder& MenuBuilder, const FName& PluginName);
+	void PluginFilterAddMenuEntry(FMenuBuilder& MenuBuilder, const FName& PluginName, const FText& Label, const FText& ToolTip);
 	TSharedRef<SWidget> BuildPluginFilterMenu();
 	FText GetPluginComboButtonText() const;
 
@@ -184,6 +195,7 @@ private:
 	void CopyReferencingObjects();
 	void ShowReferencedObjects();
 	void ShowReferencingObjects();
+	bool CanMakeCollectionWithReferencersOrDependencies(ECollectionShareType::Type ShareType) const;
 	void MakeCollectionWithReferencersOrDependencies(ECollectionShareType::Type ShareType, bool bReferencers);
 	void ShowReferenceTree();
 	void ViewSizeMap();
@@ -195,7 +207,6 @@ private:
 	bool CanResolveReferencingProperties() const;
 
 	/** Find Path */
-	void OnFindPathAssetSelected();
 	TSharedRef<SWidget> GenerateFindPathAssetPickerMenu();
 	void OnFindPathAssetSelected( const FAssetData& AssetData );
 	void OnFindPathAssetEnterPressed( const TArray<FAssetData>& AssetData );
@@ -208,8 +219,13 @@ private:
 
 	void ReCenterGraphOnNodes(const TSet<UObject*>& Nodes);
 
-	FString GetReferencedObjectsList() const;
-	FString GetReferencingObjectsList() const;
+	enum class EObjectsListType
+	{
+		Referenced,
+		Referencing,
+	};
+
+	FString GetObjectsList(EObjectsListType ObjectsListType) const;
 
 	UObject* GetObjectFromSingleSelectedNode() const;
 	void GetPackageNamesFromSelectedNodes(TSet<FName>& OutNames) const;
@@ -220,6 +236,8 @@ private:
 
 	void OnAssetRegistryChanged(const FAssetData& AssetData);
 	void OnInitialAssetRegistrySearchComplete();
+	void OnPluginEdited(IPlugin& InPlugin);
+
 	EActiveTimerReturnType TriggerZoomToFit(double InCurrentTime, float InDeltaTime);
 private:
 
@@ -280,6 +298,9 @@ private:
 	bool bDirtyResults;
 	/** Whether to visually show to the user the option of "Compact Mode" */
 	bool bShowCompactMode;
+
+	/** Whether to show Verse paths */
+	bool bShowingContentVersePath;
 
 	/** A recursion check so as to avoid the rebuild of the graph if we are currently rebuilding the filters */
 	bool bRebuildingFilters;

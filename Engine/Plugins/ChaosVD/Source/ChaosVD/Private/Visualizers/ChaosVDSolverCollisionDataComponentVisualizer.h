@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
-#include "ChaosVDComponentVisualizerBase.h"
+#include "Visualizers/ChaosVDComponentVisualizerBase.h"
 #include "ChaosVDSolverDataSelection.h"
 #include "ComponentVisualizer.h"
 #include "HitProxies.h"
@@ -33,7 +33,7 @@ public:
 
 	virtual void RegisterVisualizerMenus() override;
 
-	virtual bool ShowWhenSelected() override;
+	virtual bool ShouldShowForSelectedSubcomponents(const UActorComponent* Component) override;
 	virtual void DrawVisualization(const UActorComponent* Component, const FSceneView* View, FPrimitiveDrawInterface* PDI) override;
 
 	virtual bool CanHandleClick(const HChaosVDComponentVisProxy& VisProxy) override;

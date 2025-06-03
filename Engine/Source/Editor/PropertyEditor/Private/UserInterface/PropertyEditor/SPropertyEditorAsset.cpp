@@ -6,6 +6,7 @@
 #include "Engine/Texture.h"
 #include "Engine/SkeletalMesh.h"
 #include "Components/StaticMeshComponent.h"
+#include "Containers/VersePath.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/LevelScriptActor.h"
 #include "Editor.h"
@@ -45,7 +46,6 @@
 #include "Misc/EditorPathHelper.h"
 
 #define LOCTEXT_NAMESPACE "PropertyEditor"
-
 
 // Helper to retrieve the correct property that has the applicable metadata.
 static const FProperty* GetActualMetadataProperty(const FProperty* Property)
@@ -117,12 +117,11 @@ static bool GetEditorPathOwnerFromPropertyHandle(const TSharedPtr<IPropertyHandl
 	return true;
 }
 
-static FString GetActorEditorPathLabel(const AActor* InActor)
+static FString GetActorEditorPathTooltip(const AActor* InActor)
 {
 	check(InActor);
 	
 	TArray<FString> EditorPathOwners;
-	EditorPathOwners.Add(InActor->GetActorLabel());
 	const UObject* Context = InActor;
 
 	while (UObject* EditorPathOwner = FEditorPathHelper::GetEditorPathOwner(Context))
@@ -138,14 +137,20 @@ static FString GetActorEditorPathLabel(const AActor* InActor)
 		Context = EditorPathOwner;
 	}
 
-	TStringBuilder<256> LabelBuilder;
-	LabelBuilder.Append(EditorPathOwners[EditorPathOwners.Num()-1]);
-	for (int32 i = EditorPathOwners.Num() - 2; i >= 0; --i)
+	// If there are no owners, we don't want the tooltip, as the actor label is already visible in the field
+	if (EditorPathOwners.IsEmpty())
 	{
-		LabelBuilder.Append(TEXT("."));
-		LabelBuilder.Append(EditorPathOwners[i]);
+		return FString();
 	}
 
+	TStringBuilder<256> LabelBuilder;
+	for (int32 i = EditorPathOwners.Num() - 1; i >= 0; --i)
+	{
+		LabelBuilder.Append(EditorPathOwners[i]);
+		LabelBuilder.Append(TEXT(" \u2192 "));
+	}
+
+	LabelBuilder.Append(InActor->GetActorLabel());
 	return LabelBuilder.ToString();
 }
 
@@ -440,10 +445,41 @@ void SPropertyEditorAsset::Construct(const FArguments& InArgs, const TSharedPtr<
 			}
 			for (UObject* Object : ObjectList)
 			{
-				const UFunction* GetAssetFilterFunction = Object ? Object->FindFunction(*GetAssetFilterFunctionName) : nullptr;
-				if (GetAssetFilterFunction)
+				if (!Object)
 				{
-					AppendOnShouldFilterAssetCallback(FOnShouldFilterAsset::CreateUFunction(Object, GetAssetFilterFunction->GetFName()));
+					continue;
+				}
+				const UFunction* GetAssetFilterFunction = Object->FindFunction(*GetAssetFilterFunctionName);
+				if (ensureMsgf(GetAssetFilterFunction, TEXT("Could not find UFunction %s on %s"), *GetAssetFilterFunctionName, *GetNameSafe(Object)))
+				{
+					if (UActorComponent* ActorComponent = Cast<UActorComponent>(Object) )
+					{
+						// Create a soft reference on the component
+						TSoftObjectPtr<UActorComponent> ComponentSoftPtr(ActorComponent);
+						FSoftComponentReference ComponentReference;
+						ComponentReference.OtherActor = ActorComponent->GetOwner();
+						ComponentReference.PathToComponent = ActorComponent->GetPathName(ActorComponent->GetOwner());
+						AppendOnShouldFilterAssetCallback(FOnShouldFilterAsset::CreateLambda([ComponentSoftPtr, ComponentReference, FunctionName =  GetAssetFilterFunction->GetFName()](const FAssetData& AssetData) mutable {
+							if (!ComponentSoftPtr.IsValid())
+							{
+								ComponentSoftPtr = ComponentReference.GetComponent(nullptr);
+							}
+							if (UActorComponent* Component = ComponentSoftPtr.Get())
+							{
+								FOnShouldFilterAsset UFunctionDelegate = FOnShouldFilterAsset::CreateUFunction(Component, FunctionName);
+								if (UFunctionDelegate.IsBound())
+								{
+									return UFunctionDelegate.Execute(AssetData);
+								}
+							}
+							return false;
+						}));
+						
+					}
+					else
+					{
+						AppendOnShouldFilterAssetCallback(FOnShouldFilterAsset::CreateUFunction(Object, GetAssetFilterFunction->GetFName()));
+					}
 				}
 			}
 		}
@@ -589,25 +625,41 @@ void SPropertyEditorAsset::Construct(const FArguments& InArgs, const TSharedPtr<
 
 		AssetThumbnail = MakeShareable( new FAssetThumbnail( Value.AssetData, InArgs._ThumbnailSize.X, InArgs._ThumbnailSize.Y, InArgs._ThumbnailPool ) );
 
+		float ThumbnailPadding = 1.f;
 		FAssetThumbnailConfig AssetThumbnailConfig;
-		TSharedPtr<IAssetTypeActions> AssetTypeActions;
-		if (ObjectClass != nullptr)
+		if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
 		{
-			const UClass* EffectiveClass = ObjectClass;
-			if (EffectiveClass->GetPathName() != Value.AssetData.AssetClassPath.ToString())
+			ThumbnailPadding = 0.f;
+			AssetThumbnailConfig.BorderPadding = FMargin(1.f);
+			AssetThumbnailConfig.AssetBorderImageOverride = TAttribute<const FSlateBrush*>::CreateSP(this, &SPropertyEditorAsset::GetThumbnailBorder);
+		}
+		else
+		{
+			TSharedPtr<IAssetTypeActions> AssetTypeActions;
+			if (ObjectClass != nullptr)
 			{
-				if (UClass* AssetDataClass = FindObject<UClass>(Value.AssetData.AssetClassPath); AssetDataClass && AssetDataClass->IsChildOf(EffectiveClass))
+				const UClass* EffectiveClass = ObjectClass;
+				if (EffectiveClass->GetPathName() != Value.AssetData.AssetClassPath.ToString())
 				{
-					EffectiveClass = AssetDataClass;
+					if (UClass* AssetDataClass = FindObject<UClass>(Value.AssetData.AssetClassPath); AssetDataClass && AssetDataClass->IsChildOf(EffectiveClass))
+					{
+						EffectiveClass = AssetDataClass;
+					}
+				}
+				FAssetToolsModule& AssetToolsModule = FModuleManager::LoadModuleChecked<FAssetToolsModule>(TEXT("AssetTools"));
+				AssetTypeActions = AssetToolsModule.Get().GetAssetTypeActionsForClass(EffectiveClass).Pin();
+
+				if (AssetTypeActions.IsValid())
+				{
+					AssetThumbnailConfig.AssetTypeColorOverride = AssetTypeActions->GetTypeColor();
 				}
 			}
-			FAssetToolsModule& AssetToolsModule = FModuleManager::LoadModuleChecked<FAssetToolsModule>(TEXT("AssetTools"));
-			AssetTypeActions = AssetToolsModule.Get().GetAssetTypeActionsForClass(EffectiveClass).Pin();
+		}
 
-			if (AssetTypeActions.IsValid())
-			{
-				AssetThumbnailConfig.AssetTypeColorOverride = AssetTypeActions->GetTypeColor();
-			}
+		TSharedRef<SWidget> ThumbnailWidget = AssetThumbnail->MakeThumbnailWidget(AssetThumbnailConfig);
+		if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+		{
+			ThumbnailWidget->SetToolTip(TSharedPtr<IToolTip>());
 		}
 
 		ValueContentBox->AddSlot()
@@ -622,7 +674,7 @@ void SPropertyEditorAsset::Construct(const FArguments& InArgs, const TSharedPtr<
 			[
 				SNew(SOverlay)
 				+SOverlay::Slot()
-				.Padding(1.0f)
+				.Padding(ThumbnailPadding)
 				[
 					SAssignNew(ThumbnailBorder, SBorder)
 					.Padding(0)
@@ -634,7 +686,7 @@ void SPropertyEditorAsset::Construct(const FArguments& InArgs, const TSharedPtr<
 						.WidthOverride(static_cast<float>(InArgs._ThumbnailSize.X))
 						.HeightOverride(static_cast<float>(InArgs._ThumbnailSize.Y))
 						[
-							AssetThumbnail->MakeThumbnailWidget(AssetThumbnailConfig)
+							ThumbnailWidget
 						]
 					]
 				]
@@ -642,7 +694,7 @@ void SPropertyEditorAsset::Construct(const FArguments& InArgs, const TSharedPtr<
 				[
 					SNew(SImage)
 					.Image(this, &SPropertyEditorAsset::GetThumbnailBorder)
-					.Visibility(EVisibility::SelfHitTestInvisible)
+					.Visibility(UE::Editor::ContentBrowser::IsNewStyleEnabled() ? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible)
 				]
 			]
 		];
@@ -733,6 +785,10 @@ void SPropertyEditorAsset::Construct(const FArguments& InArgs, const TSharedPtr<
 	{
 		FSimpleDelegate OnBrowseDelegate = InArgs._OnBrowseOverride.IsBound() ? InArgs._OnBrowseOverride : FSimpleDelegate::CreateSP(this, &SPropertyEditorAsset::OnBrowse);
 
+		// Only the default SPropertyEditorAsset::OnBrowse delegate supports alt+click to directly open the asset, so we only modify the icon if there is no browse override
+		TAttribute<const FSlateBrush*> IconDelegate = !InArgs._OnBrowseOverride.IsBound() ?
+			TAttribute<const FSlateBrush*>::CreateSP(this, &SPropertyEditorAsset::GetOnBrowseIcon) : TAttribute<const FSlateBrush*>();
+
 		ButtonBox->AddSlot()
 		.Padding( 2.0f, 0.0f )
 		.AutoWidth()
@@ -742,7 +798,8 @@ void SPropertyEditorAsset::Construct(const FArguments& InArgs, const TSharedPtr<
 				OnBrowseDelegate,
 				TAttribute<FText>( this, &SPropertyEditorAsset::GetOnBrowseToolTip ),
 				true,
-				bIsActor
+				bIsActor,
+				IconDelegate
 				)
 		];
 	}
@@ -787,6 +844,10 @@ void SPropertyEditorAsset::Construct(const FArguments& InArgs, const TSharedPtr<
 	{
 		ButtonBoxWrapper->SetVisibility(NumButtons > 0 ? EVisibility::Visible : EVisibility::Collapsed);
 	}
+
+	// Create a default empty tooltip to prevent SPropertyValueWidget::Construct from setting our tooltip to the default FPropertyEditor::GetValueAsText.
+	// We do this because we create a user friendly tooltip in SPropertyEditorAsset::OnGetToolTip, but only want it to appear on certain child widgets to avoid it covering up any buttons.
+	SetToolTipText(TAttribute<FText>::CreateLambda([]() { return FText::GetEmpty(); }));
 }
 
 void SPropertyEditorAsset::GetDesiredWidth( float& OutMinDesiredWidth, float &OutMaxDesiredWidth )
@@ -895,6 +956,11 @@ bool SPropertyEditorAsset::Supports(const TSharedRef<FPropertyEditor >& InProper
 		return false;
 	}
 
+	if (PropertyNode->HasNodeFlags(EPropertyNodeFlags::SupportsDynamicInstancing) && PropertyNode->HasNodeFlags(EPropertyNodeFlags::DynamicInstance))
+	{
+		return false;
+	}
+
 	return Supports(PropertyNode->GetProperty());
 }
 
@@ -910,6 +976,70 @@ bool SPropertyEditorAsset::Supports(const FProperty* NodeProperty)
 		return true;
 	}
 	
+	return false;
+}
+
+bool SPropertyEditorAsset::ParseAssetText(const FString& InText, FAssetData& OutAssetData)
+{
+	OutAssetData = {};
+
+	FString PossibleObjectPath = FPackageName::ExportTextPathToObjectPath(InText);
+
+	if (PossibleObjectPath.IsEmpty())
+	{
+		return false;
+	}
+
+	if (PossibleObjectPath == TEXT("None"))
+	{
+		return true;
+	}
+	
+	// All supported paths start with a /
+	if (PossibleObjectPath[0] == TEXT('/'))
+	{
+		constexpr bool bIncludeOnlyOnDiskAssets = false;
+		constexpr bool bSkipARFilteredAssets = true;
+
+		const bool bTextIsExportTextPath = PossibleObjectPath != InText;
+
+		// Check if we just have a package name.
+		int32 ObjectNameDelimiterIndex;
+		if (!bTextIsExportTextPath && !PossibleObjectPath.FindChar(TEXT('.'), ObjectNameDelimiterIndex))
+		{
+			// Assume that the object we're trying to load is the main asset inside of the package 
+			// which usually has the same name as the short package name.
+			PossibleObjectPath = PossibleObjectPath + TEXT('.') + FPackageName::GetShortName(PossibleObjectPath);
+		}
+
+		if (PossibleObjectPath.Len() < NAME_SIZE)
+		{
+			OutAssetData = IAssetRegistry::GetChecked().GetAssetByObjectPath(FSoftObjectPath(PossibleObjectPath), bIncludeOnlyOnDiskAssets, bSkipARFilteredAssets);
+			if (OutAssetData.IsValid())
+			{
+				return true;
+			}
+		}
+
+		// If it wasn't an export text, object or package path, it might be a Verse path.
+		if (!bTextIsExportTextPath)
+		{
+			FAssetToolsModule& AssetToolsModule = FAssetToolsModule::GetModule();
+			if (AssetToolsModule.Get().ShowingContentVersePath())
+			{
+				UE::Core::FVersePath VersePath;
+				if (UE::Core::FVersePath::TryMake(VersePath, InText))
+				{
+					OutAssetData = AssetToolsModule.Get().FindAssetByVersePath(VersePath, bIncludeOnlyOnDiskAssets, bSkipARFilteredAssets);
+					if (OutAssetData.IsValid())
+					{
+						return true;
+					}
+				}
+			}
+		}
+	}
+
 	return false;
 }
 
@@ -998,7 +1128,7 @@ FText SPropertyEditorAsset::OnGetAssetName() const
 
 				if (Actor)
 				{
-					Name = FText::AsCultureInvariant(GetActorEditorPathLabel(Actor));
+					Name = FText::AsCultureInvariant(Actor->GetActorLabel());
 				}
 				else
 				{
@@ -1075,16 +1205,62 @@ FText SPropertyEditorAsset::OnGetToolTip() const
 			else
 			{
 				ToolTipText = FText::Format(LOCTEXT("GoodActorReference", "Reference to Actor ID '{Actor}'"), Args);
+
+				if (const AActor* Actor = Cast<AActor>(Value.Object))
+				{
+					FString Path = GetActorEditorPathTooltip(Actor);
+					if (!Path.IsEmpty())
+					{
+						FText OwnerPath = FText::Format(
+							LOCTEXT("ReferenceOwnerPath", "Actor path: {0}"),
+							FText::AsCultureInvariant(MoveTemp(Path))
+						);
+
+						ToolTipText = FText::Format(
+							INVTEXT("{0}\n\n{1}"),
+							MoveTemp(OwnerPath),
+							MoveTemp(ToolTipText)
+						);
+					}
+				}
 			}
 		}
 		else if( Value.Object != nullptr )
 		{
-			// Display the package name which is a valid path to the object without redundant information
-			ToolTipText = FText::AsCultureInvariant(Value.Object->GetOutermost()->GetName());
+			UE::Core::FVersePath VersePath;
+
+			if (FAssetToolsModule::GetModule().Get().ShowingContentVersePath())
+			{
+				VersePath = Value.Object->GetVersePath();
+			}
+
+			if (VersePath.IsValid())
+			{
+				ToolTipText = FText::AsCultureInvariant(MoveTemp(VersePath).ToString());
+			}
+			else
+			{
+				// Display the package name which is a valid path to the object without redundant information
+				ToolTipText = FText::AsCultureInvariant(Value.Object->GetOutermost()->GetName());
+			}
 		}
 		else if( Value.AssetData.IsValid() )
 		{
-			ToolTipText = FText::AsCultureInvariant(Value.AssetData.PackageName.ToString());
+			UE::Core::FVersePath VersePath;
+
+			if (FAssetToolsModule::GetModule().Get().ShowingContentVersePath())
+			{
+				VersePath = Value.AssetData.GetVersePath();
+			}
+
+			if (VersePath.IsValid())
+			{
+				ToolTipText = FText::AsCultureInvariant(MoveTemp(VersePath).ToString());
+			}
+			else
+			{
+				ToolTipText = FText::AsCultureInvariant(Value.AssetData.PackageName.ToString());
+			}
 		}
 	}
 	else if( Result == FPropertyAccess::MultipleValues )
@@ -1094,7 +1270,30 @@ FText SPropertyEditorAsset::OnGetToolTip() const
 
 	if( ToolTipText.IsEmpty() )
 	{
-		ToolTipText = FText::AsCultureInvariant(ObjectPath.Get());
+		UE::Core::FVersePath VersePath;
+
+		if (FAssetToolsModule::GetModule().Get().ShowingContentVersePath())
+		{
+			FSoftObjectPath SoftObjectPath(ObjectPath.Get());
+			if (SoftObjectPath.IsValid())
+			{
+				const FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
+				FAssetData AssetData;
+				if (AssetRegistryModule.Get().TryGetAssetByObjectPath(SoftObjectPath, AssetData) == UE::AssetRegistry::EExists::Exists)
+				{
+					VersePath = AssetData.GetVersePath();
+				}
+			}
+		}
+
+		if (VersePath.IsValid())
+		{
+			ToolTipText = FText::AsCultureInvariant(MoveTemp(VersePath).ToString());
+		}
+		else
+		{
+			ToolTipText = FText::AsCultureInvariant(ObjectPath.Get());
+		}
 	}
 
 	return ToolTipText;
@@ -1418,9 +1617,17 @@ void SPropertyEditorAsset::OnBrowse()
 	}
 	else
 	{
-		TArray<FAssetData> AssetDataList;
-		AssetDataList.Add( Value.AssetData );
-		GEditor->SyncBrowserToObjects( AssetDataList );
+		const FModifierKeysState KeyState = FSlateApplication::Get().GetModifierKeys();
+		if (KeyState.IsAltDown( ))
+		{
+			GEditor->EditObject( Value.AssetData.GetAsset(  ) );
+		}
+		else
+		{
+			TArray<FAssetData> AssetDataList;
+			AssetDataList.Add( Value.AssetData );
+			GEditor->SyncBrowserToObjects( AssetDataList );
+		}
 	}
 }
 
@@ -1428,29 +1635,42 @@ FText SPropertyEditorAsset::GetOnBrowseToolTip() const
 {
 	FObjectOrAssetData Value;
 	GetValue( Value, FObjectOrAssetData::EAssetDataOptions::SkipAssetRegistryTagsGathering );
+	
+	FFormatNamedArguments Args;
+	Args.Add(TEXT("AltOpen"), LOCTEXT( "HoldAltToOpenText", "(hold Alt to Open instead)"));
 
 	if (Value.Object)
 	{
-		FFormatNamedArguments Args;
 		Args.Add(TEXT("Asset"), FText::AsCultureInvariant(Value.Object->GetName()));
 		if (bIsActor)
 		{
-			return FText::Format(LOCTEXT( "SelectSpecificActorInViewport", "Select '{Asset}' in the viewport"), Args);
+			return FText::Format(LOCTEXT( "SelectSpecificActorInViewport", "Select '{Asset}' in the viewport {AltOpen}"), Args);
 		}
 		else
 		{
-			return FText::Format(LOCTEXT( "BrowseToSpecificAssetInContentBrowser", "Browse to '{Asset}' in Content Browser"), Args);
+			return FText::Format(LOCTEXT( "BrowseToSpecificAssetInContentBrowser", "Browse to '{Asset}' in Content Browser {AltOpen}"), Args);
 		}
 	}
 	
 	if (bIsActor)
 	{
-		return LOCTEXT("SelectActorInViewport", "Select Actor in the viewport");
+		return FText::Format(LOCTEXT("SelectActorInViewport", "Select Actor in the viewport {AltOpen}"), Args);
 	}
 	else
 	{
-		return LOCTEXT("BrowseToAssetInContentBrowser", "Browse to Asset in Content Browser");
+		return FText::Format(LOCTEXT("BrowseToAssetInContentBrowser", "Browse to Asset in Content Browser {AltOpen}"), Args);
 	}
+}
+
+const FSlateBrush* SPropertyEditorAsset::GetOnBrowseIcon() const
+{
+	// If the widget is hovered and alt is held down, show the edit icon
+	if (IsHovered() && FSlateApplication::Get().GetModifierKeys().IsAltDown())
+	{
+		return FAppStyle::Get().GetBrush("Icons.Edit");
+	}
+	
+	return bIsActor ? FAppStyle::Get().GetBrush("Icons.SelectInViewport") : FAppStyle::Get().GetBrush("Icons.BrowseContent");
 }
 
 void SPropertyEditorAsset::OnUse()
@@ -1569,7 +1789,7 @@ void SPropertyEditorAsset::OnPaste()
 	FString DestPath;
 	FPlatformApplicationMisc::ClipboardPaste(DestPath);
 	
-	PasteFromText(TEXT(""), DestPath);
+	OnPasteFromText(TEXT(""), DestPath, {});
 }
 
 void SPropertyEditorAsset::OnPasteFromText(
@@ -1577,30 +1797,31 @@ void SPropertyEditorAsset::OnPasteFromText(
 	const FString& InText,
 	const TOptional<FGuid>& InOperationId)
 {
-	if (CanPasteFromText(InTag, InText))
+	FAssetData AssetData;
+	if (CanPasteFromText(InTag, InText, AssetData))
 	{
-		PasteFromText(InTag, InText);
+		PasteFromText(InTag, AssetData);
 	}
 }
 
 void SPropertyEditorAsset::PasteFromText(
 	const FString& InTag,
-	const FString& InText)
+	const FAssetData& InAssetData)
 {
-	if(InText == TEXT("None"))
+	if (!InAssetData.IsValid())
 	{
 		SetValue(nullptr);
 	}
 	else
 	{
-		UObject* Object = LoadObject<UObject>(nullptr, *InText);
+		UObject* Object = InAssetData.GetAsset();
 		if(Object && Object->IsA(ObjectClass))
 		{
 			// Check against custom asset filter
 			if (!OnShouldFilterAsset.IsBound()
-				|| !OnShouldFilterAsset.Execute(FAssetData(Object)))
+				|| !OnShouldFilterAsset.Execute(InAssetData))
 			{
-				SetValue(Object);
+				SetValue(InAssetData);
 			}
 		}
 	}
@@ -1611,36 +1832,26 @@ bool SPropertyEditorAsset::CanPaste()
 	FString ClipboardText;
 	FPlatformApplicationMisc::ClipboardPaste(ClipboardText);
 
-	return CanPasteFromText(TEXT(""), ClipboardText);
+	FAssetData AssetData;
+	return CanPasteFromText(TEXT(""), ClipboardText, AssetData);
 }
 
 bool SPropertyEditorAsset::CanPasteFromText(
 	const FString& InTag,
-	const FString& InText) const
+	const FString& InText,
+	FAssetData& OutAssetData) const
 {
 	if (!UE::PropertyEditor::TagMatchesProperty(InTag, PropertyHandle))
 	{
 		return false;
 	}
 
-	const FString PossibleObjectPath = FPackageName::ExportTextPathToObjectPath(InText);
-
-	bool bCanPaste = false;
-
-	if( CanEdit() )
+	if (!CanEdit())
 	{
-		if( PossibleObjectPath == TEXT("None") )
-		{
-			bCanPaste = true;
-		}
-		else
-		{
-			FAssetRegistryModule& AssetRegistryModule = FModuleManager::Get().LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
-			bCanPaste = PossibleObjectPath.Len() < NAME_SIZE && AssetRegistryModule.Get().GetAssetByObjectPath( FSoftObjectPath(PossibleObjectPath) ).IsValid();
-		}
+		return false;
 	}
 
-	return bCanPaste;
+	return ParseAssetText(InText, OutAssetData);
 }
 
 FReply SPropertyEditorAsset::OnAssetThumbnailDoubleClick( const FGeometry& InMyGeometry, const FPointerEvent& InMouseEvent )

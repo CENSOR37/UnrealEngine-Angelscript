@@ -11,6 +11,8 @@
 #include "DerivedDataCache.h"
 #include "ProfilingDebugging/CookStats.h"
 
+#include <atomic>
+
 LLM_DECLARE_TAG(ShaderCompiler);
 
 class FGlobalShaderMap;
@@ -42,14 +44,13 @@ namespace GlobalShaderCookStats
 
 namespace ShaderCompilerCookStats
 {
-	extern double AsyncCompileTimeSec;
+	extern std::atomic<double> AsyncCompileTimeSec;
 }
 
 /** Helper functions for logging more debug info */
 namespace ShaderCompiler
 {
 	FString GetTargetPlatformName(const ITargetPlatform* TargetPlatform);
-	bool IsJobCacheEnabled();
 	bool IsJobCacheDebugValidateEnabled();
 	bool IsRemoteCompilingAllowed();
 	bool IsDumpShaderDebugInfoAlwaysEnabled();

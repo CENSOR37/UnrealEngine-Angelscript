@@ -10,8 +10,6 @@ class IPCGElement;
 class UPCGComputeGraph;
 class UPCGGraph;
 
-typedef TSharedPtr<IPCGElement, ESPMode::ThreadSafe> FPCGElementPtr;
-
 /** Holds compilation results from FPCGGraphCompiler. */
 struct FPCGGraphCompilerCache
 {
@@ -94,7 +92,7 @@ public:
 	FPCGElementPtr GetSharedGatherElement();
 
 	/** Culls tasks based on a given lambda. Never culls the first (input) task in the array. */
-	static void CullTasks(TArray<FPCGGraphTask>& InOutCompiledTasks, bool bAddPassthroughWires, TFunctionRef<bool(const FPCGGraphTask&)> CullTask);
+	static void CullTasks(TArray<FPCGGraphTask>& InOutCompiledTasks, bool bAddPassthroughWires, TFunctionRef<bool(const FPCGGraphTask&)> CullTask, TArray<FPCGTaskId>* OutOptionalOldIdToNewIdMap = nullptr);
 
 	void AddReferencedObjects(FReferenceCollector& Collector);
 

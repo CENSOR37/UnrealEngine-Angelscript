@@ -152,7 +152,7 @@ struct FInputActionUnifiedDelegate
 	}
 
 	/** Returns if either the native or dynamic delegate is bound to an object */
-	inline bool IsBoundToObject(void const* Object) const
+	inline bool IsBoundToObject(FDelegateUserObjectConst Object) const
 	{
 		switch (BoundDelegateType)
 		{
@@ -801,7 +801,7 @@ public:
 	 *
 	 * @return true if any bindings are set, false otherwise.
 	 */
-	ENGINE_API bool HasBindings() const;
+	ENGINE_API virtual bool HasBindings() const;
 
 
 	/**
@@ -962,6 +962,13 @@ public:
 		AxisKeyBindings.Emplace(MoveTemp(AB));
 		return AxisKeyBindings.Last();
 	}
+
+	/**
+	 * Removes the axis key binding with the specified key.
+	 * 
+	 * @param AxisKey the key of the axis to remove.
+	 */
+	ENGINE_API void RemoveAxisKeyBinding( const FKey AxisKey);
 
 	/**
 	 * Binds a delegate function to a vector axis key (e.g. Tilt)

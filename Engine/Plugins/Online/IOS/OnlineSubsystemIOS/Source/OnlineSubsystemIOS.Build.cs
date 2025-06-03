@@ -9,7 +9,7 @@ public class OnlineSubsystemIOS : ModuleRules
 		PCHUsage = ModuleRules.PCHUsageMode.UseExplicitOrSharedPCHs;
 		PrivateIncludePaths.AddRange( 
             new string[] {
-                "Private",             
+                "Private",
                 });
 
         PublicIncludePaths.AddRange(
@@ -24,17 +24,20 @@ public class OnlineSubsystemIOS : ModuleRules
                 "Core", 
                 "CoreUObject", 
                 "Engine", 
-                "Sockets",
-				"OnlineSubsystem", 
                 "HTTP",
                 "IOSPlatformFeatures",
+				"OnlineSubsystem", 
+                "Sockets",
             }
             );
 
 		PublicWeakFrameworks.Add("Cloudkit");
+		SwiftInteropHeader = System.IO.Path.Combine(ModuleDirectory, "Private/StoreKitSwiftInterop.h");
+		
 		if (Target.Platform == UnrealTargetPlatform.IOS)
 		{
 			PublicWeakFrameworks.Add("MultipeerConnectivity");
+			PrivateDependencyModuleNames.Add("MarketplaceKit");
 		}
 	}
 }

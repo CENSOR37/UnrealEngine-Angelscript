@@ -3,7 +3,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Security.Cryptography.X509Certificates;
 using System.Text.Json.Serialization;
 using EpicGames.Core;
 using EpicGames.UHT.Utils;
@@ -56,9 +55,12 @@ namespace EpicGames.UHT.Types
 			get
 			{
 				yield return ScriptPackage;
-				foreach (KeyValuePair<string, UhtPackage> kvp in _packages)
+				lock (_packages)
 				{
-					yield return kvp.Value;
+					foreach (KeyValuePair<string, UhtPackage> kvp in _packages)
+					{
+						yield return kvp.Value;
+					}
 				}
 			}
 		}
@@ -197,13 +199,16 @@ namespace EpicGames.UHT.Types
 			{
 				return ScriptPackage;
 			}
-			if (_packages.TryGetValue(packageName, out UhtPackage? package))
+			lock (_packages)
 			{
+				if (_packages.TryGetValue(packageName, out UhtPackage? package))
+				{
+					return package;
+				}
+				package = new(this, packageName, packageFlags);
+				_packages.Add(packageName, package);
 				return package;
 			}
-			package = new(this, packageName, packageFlags);
-			_packages.Add(packageName, package);
-			return package;
 		}
 
 		/// <summary>

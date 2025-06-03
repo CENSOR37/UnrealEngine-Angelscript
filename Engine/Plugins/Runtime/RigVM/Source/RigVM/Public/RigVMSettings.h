@@ -17,8 +17,8 @@ class UStaticMesh;
 /**
  * Customize RigVM Rig Editor.
  */
-UCLASS(config = EditorPerProjectUserSettings, meta=(DisplayName="RigVM Editor"))
-class RIGVM_API URigVMEditorSettings : public UDeveloperSettings
+UCLASS(config = EditorPerProjectUserSettings, meta=(DisplayName="RigVM Editor"), MinimalAPI)
+class URigVMEditorSettings : public UDeveloperSettings
 {
 	GENERATED_UCLASS_BODY()
 
@@ -33,21 +33,24 @@ public:
 	UPROPERTY(EditAnywhere, config, Category = Interaction)
 	bool bAutoLinkMutableNodes;
 
+	/** When the Blueprint graph context menu is invoked (e.g. by right-clicking in the graph or dragging off a pin), do not block the UI while populating the available actions list. */
+	UPROPERTY(EditAnywhere, config, Category = Workflow, meta = (DisplayName = "Enable Non-Blocking Context Menu"))
+	bool bEnableContextMenuTimeSlicing;
 #endif
 };
 
 
-UCLASS(config = Editor, meta=(DisplayName="RigVM Project Settings"))
-class RIGVM_API URigVMProjectSettings : public UDeveloperSettings
+UCLASS(config = Editor, meta=(DisplayName="RigVM Project Settings"), MinimalAPI)
+class URigVMProjectSettings : public UDeveloperSettings
 {
 	GENERATED_UCLASS_BODY()
 
 public:
 
-	UPROPERTY(EditAnywhere, config, Category = Experimental)
+	UPROPERTY(EditAnywhere, config, Category = Variants)
 	TArray<FRigVMTag> VariantTags;
 
 	UFUNCTION(BlueprintPure, Category= Variants)
-	FRigVMTag GetTag(FName InTagName) const;
-	const FRigVMTag* FindTag(FName InTagName) const;
+	RIGVM_API FRigVMTag GetTag(FName InTagName) const;
+	RIGVM_API const FRigVMTag* FindTag(FName InTagName) const;
 };

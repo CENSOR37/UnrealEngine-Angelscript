@@ -5,7 +5,7 @@
 #include "EOSShared.h"
 #include "IEOSSDKManager.h"
 #include "Online/AuthEOSGS.h"
-#include "Online/OnlineErrorEOSGS.h"
+#include "Online/OnlineErrorEpicCommon.h"
 #include "Online/OnlineIdEOSGS.h"
 #include "Online/OnlineServicesEOSGS.h"
 
@@ -14,7 +14,7 @@
 
 namespace UE::Online {
 
-FTitleFileEOSGS::FTitleFileEOSGS(FOnlineServicesEOSGS& InServices)
+FTitleFileEOSGS::FTitleFileEOSGS(FOnlineServicesEpicCommon& InServices)
 	: Super(InServices)
 {
 }
@@ -23,7 +23,7 @@ void FTitleFileEOSGS::Initialize()
 {
 	Super::Initialize();
 
-	TitleStorageHandle = EOS_Platform_GetTitleStorageInterface(*static_cast<FOnlineServicesEOSGS&>(GetServices()).GetEOSPlatformHandle());
+	TitleStorageHandle = EOS_Platform_GetTitleStorageInterface(*GetServices<FOnlineServicesEpicCommon>().GetEOSPlatformHandle());
 	check(TitleStorageHandle);
 }
 
@@ -182,8 +182,8 @@ TOnlineAsyncOpHandle<FTitleFileReadFile> FTitleFileEOSGS::ReadFile(FTitleFileRea
 			const FTCHARToUTF8 Utf8Filename(*Params.Filename);
 
 			EOS_TitleStorage_ReadFileOptions Options = {};
-			Options.ApiVersion = 1;
-			UE_EOS_CHECK_API_MISMATCH(EOS_TITLESTORAGE_READFILEOPTIONS_API_LATEST, 1);
+			Options.ApiVersion = 2;
+			UE_EOS_CHECK_API_MISMATCH(EOS_TITLESTORAGE_READFILEOPTIONS_API_LATEST, 2);
 			Options.LocalUserId = GetProductUserIdChecked(Params.LocalAccountId);
 			Options.Filename = Utf8Filename.Get();
 			Options.ReadChunkLengthBytes = Config.ReadChunkLengthBytes;

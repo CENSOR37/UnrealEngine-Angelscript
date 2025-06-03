@@ -5,6 +5,8 @@
 #include "LiveLinkFramePreProcessor.h"
 #include "LiveLinkAxisSwitchPreProcessor.generated.h"
 
+#define UE_API LIVELINK_API
+
 
 // DO NOT modify the order or values of these enums - the code relies on the order and values and will fail if it's changed
 UENUM()
@@ -23,8 +25,8 @@ enum class ELiveLinkAxis : uint8
  * @note For example the Z-Axis of an incoming transform can be set to the (optionally negated) Y-Axis of the transform in UE.
  * @note This implies that translation, rotation and scale will be affected by switching an axis.
  */
-UCLASS(meta = (DisplayName = "Transform Axis Switch"))
-class LIVELINK_API ULiveLinkTransformAxisSwitchPreProcessor : public ULiveLinkFramePreProcessor
+UCLASS(MinimalAPI, meta = (DisplayName = "Transform Axis Switch"))
+class ULiveLinkTransformAxisSwitchPreProcessor : public ULiveLinkFramePreProcessor
 {
 	GENERATED_BODY()
 
@@ -80,14 +82,14 @@ protected:
 	FRotator OffsetOrientation = FRotator::ZeroRotator;
 
 public:
-	virtual TSubclassOf<ULiveLinkRole> GetRole() const override;
-	virtual ULiveLinkFramePreProcessor::FWorkerSharedPtr FetchWorker() override;
+	UE_API virtual TSubclassOf<ULiveLinkRole> GetRole() const override;
+	UE_API virtual ULiveLinkFramePreProcessor::FWorkerSharedPtr FetchWorker() override;
 
 public:
 	//~ UObject interface
-	virtual void Serialize(FArchive& Ar) override;
+	UE_API virtual void Serialize(FArchive& Ar) override;
 #if WITH_EDITOR
-	virtual void PostEditChangeChainProperty(struct FPropertyChangedChainEvent& PropertyChangedEvent) override;
+	UE_API virtual void PostEditChangeChainProperty(struct FPropertyChangedChainEvent& PropertyChangedEvent) override;
 #endif //WITH_EDITOR
 	//~ End UObject interface
 
@@ -100,8 +102,8 @@ protected:
  * @note For example the Z-Axis of an incoming transform can be set to the (optionally negated) Y-Axis of the transform in UE.
  * @note This implies that translation, rotation and scale will be affected by switching an axis.
  */
-UCLASS(meta = (DisplayName = "Animation Axis Switch"))
-class LIVELINK_API ULiveLinkAnimationAxisSwitchPreProcessor : public ULiveLinkTransformAxisSwitchPreProcessor
+UCLASS(MinimalAPI, meta = (DisplayName = "Animation Axis Switch"))
+class ULiveLinkAnimationAxisSwitchPreProcessor : public ULiveLinkTransformAxisSwitchPreProcessor
 {
 	GENERATED_BODY()
 
@@ -114,6 +116,31 @@ public:
 	};
 
 public:
-	virtual TSubclassOf<ULiveLinkRole> GetRole() const override;
-	virtual ULiveLinkFramePreProcessor::FWorkerSharedPtr FetchWorker() override;
+	UE_API virtual TSubclassOf<ULiveLinkRole> GetRole() const override;
+	UE_API virtual ULiveLinkFramePreProcessor::FWorkerSharedPtr FetchWorker() override;
 };
+
+/**
+ * Allows to switch any axis of an incoming locator subject with another axis.
+ * @note For example the Z-Axis of an incoming transform can be set to the (optionally negated) Y-Axis of the transform in UE.
+ * @note This implies that translation, rotation and scale will be affected by switching an axis.
+ */
+UCLASS(MinimalAPI, meta = (DisplayName = "Locator Axis Switch"))
+class ULiveLinkLocatorAxisSwitchPreProcessor : public ULiveLinkTransformAxisSwitchPreProcessor
+{
+	GENERATED_BODY()
+
+public:
+	class FLiveLinkLocatorAxisSwitchPreProcessorWorker : public ULiveLinkTransformAxisSwitchPreProcessor::FLiveLinkTransformAxisSwitchPreProcessorWorker
+	{
+	public:
+		virtual TSubclassOf<ULiveLinkRole> GetRole() const override;
+		virtual bool PreProcessFrame(FLiveLinkFrameDataStruct& InOutFrame) const override;
+	};
+
+	public:
+	UE_API virtual TSubclassOf<ULiveLinkRole> GetRole() const override;
+	UE_API virtual ULiveLinkFramePreProcessor::FWorkerSharedPtr FetchWorker() override;
+};
+
+#undef UE_API

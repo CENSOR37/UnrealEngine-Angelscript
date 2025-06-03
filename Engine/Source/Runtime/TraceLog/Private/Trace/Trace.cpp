@@ -15,22 +15,37 @@ namespace Private
 {
 
 ////////////////////////////////////////////////////////////////////////////////
-void	Message_SetCallback(OnMessageFunc Callback);
+void	Message_SetCallback(OnMessageFunc* Callback);
+void	Writer_SetUpdateCallback(OnUpdateFunc* Callback);
 void	Writer_MemorySetHooks(AllocFunc, FreeFunc);
 void	Writer_Initialize(const FInitializeDesc&);
 void	Writer_WorkerCreate();
+void	Writer_UnsetBlockPoolLimit();
 void	Writer_Shutdown();
 void	Writer_Update();
 bool	Writer_SendTo(const ANSICHAR*, uint32, uint32);
 bool	Writer_WriteTo(const ANSICHAR*, uint32);
+bool	Writer_RelayTo(UPTRINT, IoWriteFunc, IoCloseFunc, uint16);
 bool	Writer_WriteSnapshotTo(const ANSICHAR*);
-bool	Writer_SendSnapshotTo(const ANSICHAR*, uint32);	
+bool	Writer_SendSnapshotTo(const ANSICHAR*, uint32);
 bool	Writer_IsTracing();
 bool	Writer_IsTracingTo(uint32 (&OutSessionGuid)[4], uint32 (&OutTraceGuid)[4]);
 bool	Writer_Stop();
 uint32	Writer_GetThreadId();
 
 extern FStatistics GTraceStatistics;
+
+UE_TRACE_MINIMAL_EVENT_BEGIN($Trace, TraceStall)
+	UE_TRACE_MINIMAL_EVENT_FIELD(uint64, StartCycle)
+	UE_TRACE_MINIMAL_EVENT_FIELD(uint64, EndCycle)
+UE_TRACE_MINIMAL_EVENT_END()
+
+void LogStall(uint64 Start, uint64 End)
+{
+	UE_TRACE_LOG($Trace, TraceStall, true)
+		<< TraceStall.StartCycle(Start)
+		<< TraceStall.EndCycle(End);
+}
 
 } // namespace Private
 
@@ -60,9 +75,15 @@ void SetMemoryHooks(AllocFunc Alloc, FreeFunc Free)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-void SetMessageCallback(OnMessageFunc MessageFunc)
+void SetMessageCallback(OnMessageFunc* MessageFunc)
 {
 	Private::Message_SetCallback(MessageFunc);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+void SetUpdateCallback(OnUpdateFunc* UpdateFunc)
+{
+	Private::Writer_SetUpdateCallback(UpdateFunc);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -70,6 +91,12 @@ void Initialize(const FInitializeDesc& Desc)
 {
 	Private::Writer_Initialize(Desc);
 	FChannel::Initialize();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+void Exit()
+{
+	Private::Writer_UnsetBlockPoolLimit();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -93,7 +120,16 @@ void Update()
 ////////////////////////////////////////////////////////////////////////////////
 void GetStatistics(FStatistics& Out)
 {
-	Out = Private::GTraceStatistics;
+	Out.BytesSent = Private::AtomicLoadRelaxed(&Private::GTraceStatistics.BytesSent);
+	Out.BytesTraced = Private::AtomicLoadRelaxed(&Private::GTraceStatistics.BytesTraced);
+	Out.BytesEmitted = Private::AtomicLoadRelaxed(&Private::GTraceStatistics.BytesEmitted);
+	Out.MemoryUsed = Private::AtomicLoadRelaxed(&Private::GTraceStatistics.MemoryUsed);
+	Out.BlockPoolAllocated = Private::AtomicLoadRelaxed(&Private::GTraceStatistics.BlockPoolAllocated);
+	Out.SharedBufferAllocated = Private::AtomicLoadRelaxed(&Private::GTraceStatistics.SharedBufferAllocated);
+	Out.FixedBufferAllocated = Private::AtomicLoadRelaxed(&Private::GTraceStatistics.FixedBufferAllocated);
+	Out.CacheAllocated = Private::AtomicLoadRelaxed(&Private::GTraceStatistics.CacheAllocated);
+	Out.CacheUsed = Private::AtomicLoadRelaxed(&Private::GTraceStatistics.CacheUsed);
+	Out.CacheWaste = Private::AtomicLoadRelaxed(&Private::GTraceStatistics.CacheWaste);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -110,6 +146,12 @@ bool WriteTo(const TCHAR* InPath, uint16 Flags)
 	char Path[512];
 	ToAnsiCheap(Path, InPath);
 	return Private::Writer_WriteTo(Path, Flags);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+bool RelayTo(UPTRINT InHandle, IoWriteFunc WriteFunc, IoCloseFunc CloseFunc, uint16 Flags)
+{
+	return Private::Writer_RelayTo(InHandle, WriteFunc, CloseFunc, Flags);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -139,7 +181,7 @@ bool IsTracingTo(uint32 (&OutSessionGuid)[4], uint32 (&OutTraceGuid)[4])
 {
 	return Private::Writer_IsTracingTo(OutSessionGuid, OutTraceGuid);
 }
-	
+
 ////////////////////////////////////////////////////////////////////////////////
 bool Stop()
 {
@@ -194,7 +236,7 @@ void StartWorkerThread()
 {
 	Private::Writer_WorkerCreate();
 }
-	
+
 ////////////////////////////////////////////////////////////////////////////////
 FChannel* FindChannel(const TCHAR* ChannelName)
 {
@@ -202,7 +244,7 @@ FChannel* FindChannel(const TCHAR* ChannelName)
 	ToAnsiCheap(ChannelNameA, ChannelName);
 	return FChannel::FindChannel(ChannelNameA);
 }
-	
+
 ////////////////////////////////////////////////////////////////////////////////
 FChannel* FindChannel(FChannelId ChannelId)
 {
@@ -227,7 +269,7 @@ UE_TRACE_MINIMAL_EVENT_END()
 UE_TRACE_MINIMAL_EVENT_BEGIN($Trace, ThreadGroupEnd, NoSync|Important)
 UE_TRACE_MINIMAL_EVENT_END()
 
-	
+
 ////////////////////////////////////////////////////////////////////////////////
 void ThreadRegister(const TCHAR* Name, uint32 SystemId, int32 SortHint)
 {

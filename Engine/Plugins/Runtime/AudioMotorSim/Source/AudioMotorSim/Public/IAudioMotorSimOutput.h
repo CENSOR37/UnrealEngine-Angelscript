@@ -7,13 +7,13 @@
 struct FAudioMotorSimInputContext;
 struct FAudioMotorSimRuntimeContext;
 
-UINTERFACE()
+UINTERFACE(MinimalAPI)
 class UAudioMotorSimOutput : public UInterface
 {
 	GENERATED_UINTERFACE_BODY()
 };
 
-class AUDIOMOTORSIM_API IAudioMotorSimOutput
+class IAudioMotorSimOutput
 {
 	GENERATED_IINTERFACE_BODY()
 	
@@ -23,7 +23,3 @@ public:
 	virtual void StartOutput() = 0;
 	virtual void StopOutput() = 0;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "AudioMotorSimTypes.h"
-#endif

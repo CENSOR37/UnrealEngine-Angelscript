@@ -1,5 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+// Do not use shared samplers as it requires the View uniform buffer, which is not bound for this shader.
+#define USE_HZB_SHARED_SAMPLERS 0
+
 #include "../Common.ush"
 #include "../SceneData.ush"
 #include "VirtualShadowMapPageCacheCommon.ush"
@@ -46,5 +49,5 @@ void InvalidateInstancePagesLoadBalancerCS(
 	FInstanceInvalidationPayload Payload = DecodeInstanceInvalidationPayload(WorkSetup.Item.Payload);
 	bool bForceStatic = (Payload.Flags & VSM_INVALIDATION_PAYLOAD_FLAG_FORCE_STATIC) != 0;
 
-	InvalidateInstancePages(Payload.VirtualShadowMapId, InstanceId, bForceStatic);
+	InvalidateInstancePages(Payload.VirtualShadowMapId, InstanceId, bForceStatic ? VSM_EXTENDED_FLAG_INVALIDATE_STATIC : 0u);
 }

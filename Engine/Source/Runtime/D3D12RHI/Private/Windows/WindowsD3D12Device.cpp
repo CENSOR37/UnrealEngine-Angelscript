@@ -225,43 +225,50 @@ static INTCExtensionAppInfo1 GetIntelApplicationInfo()
 	return AppInfo;
 }
 
-INTCExtensionContext* CreateIntelExtensionsContext(ID3D12Device* Device, INTCExtensionInfo& INTCExtensionInfo)
+INTCExtensionContext* CreateIntelExtensionsContext(ID3D12Device* Device, INTCExtensionInfo& INTCExtensionInfo, uint32 DeviceId)
 {
-	const INTCExtensionVersion AtomicsRequiredVersion = { 4, 8, 0 };
-
-	if (FAILED(INTC_LoadExtensionsLibrary(false)))
+	if (FAILED(INTC_LoadExtensionsLibrary(false, (uint32)EGpuVendorId::Intel, DeviceId)))
 	{
-		UE_LOG(LogD3D12RHI, Log, TEXT("Failed to load Intel Extensions Library"));
+		UE_LOG(LogD3D12RHI, Log, TEXT("Failed to load Intel Extensions Library!"));
+		return nullptr;
 	}
 
 	INTCExtensionVersion* SupportedExtensionsVersions = nullptr;
 	uint32_t SupportedExtensionsVersionCount = 0;
-	if (SUCCEEDED(INTC_D3D12_GetSupportedVersions(Device, nullptr, &SupportedExtensionsVersionCount)))
+	if( SUCCEEDED( INTC_D3D12_GetSupportedVersions( Device, nullptr, &SupportedExtensionsVersionCount ) ) )
 	{
-		SupportedExtensionsVersions = new INTCExtensionVersion[SupportedExtensionsVersionCount]{};
-	}
+		SupportedExtensionsVersions = new INTCExtensionVersion[ SupportedExtensionsVersionCount ]{};
 
-	if (SUCCEEDED(INTC_D3D12_GetSupportedVersions(Device, SupportedExtensionsVersions, &SupportedExtensionsVersionCount)) && SupportedExtensionsVersions != nullptr)
-	{
-		for (uint32_t i = 0; i < SupportedExtensionsVersionCount; i++)
+		if( SUCCEEDED( INTC_D3D12_GetSupportedVersions( Device, SupportedExtensionsVersions, &SupportedExtensionsVersionCount ) ) && SupportedExtensionsVersions != nullptr )
 		{
-			CA_SUPPRESS(6385);
-			if ((SupportedExtensionsVersions[i].HWFeatureLevel >= AtomicsRequiredVersion.HWFeatureLevel) &&
-				(SupportedExtensionsVersions[i].APIVersion >= AtomicsRequiredVersion.APIVersion) &&
-				(SupportedExtensionsVersions[i].Revision >= AtomicsRequiredVersion.Revision))
+			// We have the list of supported versions, now find the lowest common version that supports the required features	
+			for( uint32_t i = 0; i < SupportedExtensionsVersionCount; i++ )
 			{
-				UE_LOG(LogD3D12RHI, Log, TEXT("Intel Extensions loaded requested version: %u.%u.%u"),
-					SupportedExtensionsVersions[i].HWFeatureLevel,
-					SupportedExtensionsVersions[i].APIVersion,
-					SupportedExtensionsVersions[i].Revision);
-
-				INTCExtensionInfo.RequestedExtensionVersion = SupportedExtensionsVersions[i];
-				break;
+				CA_SUPPRESS( 6385 );
+				if( MatchIntelExtensionVersion( SupportedExtensionsVersions[ i ] ) )
+				{
+					INTCExtensionInfo.RequestedExtensionVersion = SupportedExtensionsVersions[ i ];
+				}
 			}
 		}
 	}
 
+	// No need for this table anymore
+	if (SupportedExtensionsVersions != nullptr)
+	{
+		delete[] SupportedExtensionsVersions;
+	}
+
+	// No version matched means we cannot use the Intel Extensions
+	if (INTCExtensionInfo.RequestedExtensionVersion.HWFeatureLevel == 0 &&
+		INTCExtensionInfo.RequestedExtensionVersion.APIVersion == 0 )
+	{
+		UE_LOG(LogD3D12RHI, Log, TEXT("Intel Extensions Framework not supported by driver. Please check if a driver update is available."));
+		return nullptr;
+	}
+
 	INTCExtensionContext* IntelExtensionContext = nullptr;
+	
 	// Fill in registration information for this workload (App name and Engine name)
 	INTCExtensionAppInfo1 AppInfo = GetIntelApplicationInfo();
 
@@ -269,7 +276,10 @@ INTCExtensionContext* CreateIntelExtensionsContext(ID3D12Device* Device, INTCExt
 
 	if (SUCCEEDED(hr))
 	{
-		UE_LOG(LogD3D12RHI, Log, TEXT("Intel Extensions Framework enabled."));
+		UE_LOG( LogD3D12RHI, Log, TEXT( "Intel Extensions Framework enabled (version: %u.%u.%u)." ),
+			INTCExtensionInfo.RequestedExtensionVersion.HWFeatureLevel,
+			INTCExtensionInfo.RequestedExtensionVersion.APIVersion,
+			INTCExtensionInfo.RequestedExtensionVersion.Revision );
 	}
 	else
 	{
@@ -293,10 +303,6 @@ INTCExtensionContext* CreateIntelExtensionsContext(ID3D12Device* Device, INTCExt
 		}
 	}
 
-	if (SupportedExtensionsVersions != nullptr)
-	{
-		delete[] SupportedExtensionsVersions;
-	}
 
 	return IntelExtensionContext;
 }
@@ -383,7 +389,7 @@ static bool CheckDeviceForEmulatedAtomic64Support(IDXGIAdapter* Adapter, ID3D12D
 	if ((RHIConvertToGpuVendorId(AdapterDesc.VendorId) == EGpuVendorId::Intel) && UE::RHICore::AllowVendorDevice())
 	{
 		INTCExtensionInfo INTCExtensionInfo{};
-		if (INTCExtensionContext* IntelExtensionContext = CreateIntelExtensionsContext(Device, INTCExtensionInfo))
+		if (INTCExtensionContext* IntelExtensionContext = CreateIntelExtensionsContext(Device, INTCExtensionInfo, AdapterDesc.DeviceId))
 		{
 			INTC_D3D12_FEATURE_DATA_D3D12_OPTIONS1 INTCFeatureSupportData;;
 			const HRESULT hr = INTC_D3D12_CheckFeatureSupport(IntelExtensionContext, INTC_D3D12_FEATURE_D3D12_OPTIONS1, &INTCFeatureSupportData, sizeof(INTCFeatureSupportData));
@@ -472,6 +478,16 @@ inline bool GetSupportsAtomic64(IDXGIAdapter* Adapter, ID3D12Device* Device)
 	return (D3D12Caps9.AtomicInt64OnTypedResourceSupported || CheckDeviceForEmulatedAtomic64Support(Adapter, Device));
 }
 
+inline bool IsDeviceUMA(ID3D12Device* device)
+{
+	D3D12_FEATURE_DATA_ARCHITECTURE data = { 0 };
+	if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE, &data, sizeof(D3D12_FEATURE_DATA_ARCHITECTURE))))
+	{
+		return (bool)(data.UMA);
+	}
+	return false;
+}
+
 /**
  * Attempts to create a D3D12 device for the adapter using at minimum MinFeatureLevel.
  * If creation is successful, true is returned and the max supported feature level is set in OutMaxFeatureLevel.
@@ -493,6 +509,8 @@ static bool SafeTestD3D12CreateDevice(IDXGIAdapter* Adapter, D3D_FEATURE_LEVEL M
 			OutInfo.bSupportsAtomic64 = GetSupportsAtomic64(Adapter, Device);
 
 			OutInfo.MaxRHIFeatureLevel = FindMaxRHIFeatureLevel(OutInfo.MaxFeatureLevel, OutInfo.MaxShaderModel, OutInfo.ResourceBindingTier, OutInfo.bSupportsWaveOps, OutInfo.bSupportsAtomic64);
+
+			OutInfo.bUMA = IsDeviceUMA(Device);
 
 			Device->Release();
 			return true;
@@ -769,23 +787,6 @@ static uint32 CountAdapterOutputs(TRefCountPtr<IDXGIAdapter>& Adapter)
 	return OutputCount;
 }
 
-inline bool IsAdapterIntegrated(IDXGIAdapter* InAdapter)
-{
-	TRefCountPtr<IDXGIAdapter3> Adapter3;
-	InAdapter->QueryInterface(IID_PPV_ARGS(Adapter3.GetInitReference()));
-
-	// Simple heuristic but without profiling it's hard to do better
-	DXGI_QUERY_VIDEO_MEMORY_INFO NonLocalVideoMemoryInfo{};
-	if (Adapter3 && SUCCEEDED(Adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &NonLocalVideoMemoryInfo)))
-	{
-		return NonLocalVideoMemoryInfo.Budget == 0;
-	}
-
-	// TODO: Using GPUDetect for Intel GPUs to check for integrated vs discrete status, pending GPUDetect update
-
-	return true;
-}
-
 void FD3D12DynamicRHIModule::FindAdapter()
 {
 	// Once we've chosen one we don't need to do it again.
@@ -901,11 +902,12 @@ void FD3D12DynamicRHIModule::FindAdapter()
 				);
 
 				UE_LOG(LogD3D12RHI, Log,
-					TEXT("  Adapter has %uMB of dedicated video memory, %uMB of dedicated system memory, and %uMB of shared system memory, %d output[s]"),
+					TEXT("  Adapter has %uMB of dedicated video memory, %uMB of dedicated system memory, and %uMB of shared system memory, %d output[s], UMA:%s"),
 					(uint32)(AdapterDesc.DedicatedVideoMemory / (1024 * 1024)),
 					(uint32)(AdapterDesc.DedicatedSystemMemory / (1024 * 1024)),
 					(uint32)(AdapterDesc.SharedSystemMemory / (1024 * 1024)),
-					OutputCount
+					OutputCount,
+					DeviceInfo.bUMA ? TEXT("true") : TEXT("false")
 				);
 
 				const bool bIsWARP = (RHIConvertToGpuVendorId(AdapterDesc.VendorId) == EGpuVendorId::Microsoft);
@@ -921,7 +923,6 @@ void FD3D12DynamicRHIModule::FindAdapter()
 
 				CurrentAdapter.NumDeviceNodes = DeviceInfo.NumDeviceNodes;
 				CurrentAdapter.GpuPreference = GpuPreference;
-				CurrentAdapter.bIsIntegrated = IsAdapterIntegrated(TempAdapter);
 
 				// If requested WARP, then reject all other adapters. If WARP not requested, then reject the WARP device if software rendering support is disallowed
 				const bool bSkipWARP = (bRequestedWARP && !bIsWARP) || (!bRequestedWARP && bIsWARP && !bAllowSoftwareRendering);
@@ -940,6 +941,8 @@ void FD3D12DynamicRHIModule::FindAdapter()
 
 				const bool bSkipAdapter = bSkipWARP || bSkipPerfHUDAdapter || bSkipHmdGraphicsAdapter || bSkipExplicitAdapter || FParse::Param(FCommandLine::Get(), TEXT("ForceZeroAdapters"));
 
+				const bool bIsIntegrated = DeviceInfo.bUMA;
+
 				if (!bSkipAdapter && CurrentAdapter.IsValid())
 				{
 					if (PreferredVendor != EGpuVendorId::Unknown && PreferredVendor == RHIConvertToGpuVendorId(AdapterDesc.VendorId) && !PreferredAdapter.IsValid())
@@ -947,7 +950,7 @@ void FD3D12DynamicRHIModule::FindAdapter()
 						PreferredAdapter = CurrentAdapter;
 					}
 					
-					if (!bIsWARP && !CurrentAdapter.bIsIntegrated)
+					if (!bIsWARP && !bIsIntegrated)
 					{
 						if (!FirstDiscreteAdapter.IsValid())
 						{
@@ -1079,8 +1082,10 @@ FDynamicRHI* FD3D12DynamicRHIModule::CreateRHI(ERHIFeatureLevel::Type RequestedF
 	
 	if (ChosenAdapters.Num() > 0 && ChosenAdapters[0].IsValid())
 	{
-		FGenericCrashContext::SetEngineData(TEXT("RHI.IntegratedGPU"), ChosenAdapters[0].Get()->GetDesc().bIsIntegrated ? TEXT("true") : TEXT("false"));
-		GRHIDeviceIsIntegrated = ChosenAdapters[0].Get()->GetDesc().bIsIntegrated;
+		const bool bIsIntegrated = ChosenAdapters[0].Get()->GetDesc().bUMA;
+		FGenericCrashContext::SetEngineData(TEXT("RHI.IntegratedGPU"), bIsIntegrated ? TEXT("true") : TEXT("false"));
+		GRHIDeviceIsIntegrated = bIsIntegrated;
+		UE_LOG(LogD3D12RHI, Log, TEXT("Integrated GPU (iGPU): %s"), GRHIDeviceIsIntegrated ? TEXT("true") : TEXT("false"));
 	}
 
 	const FString FeatureLevelString = LexToString(GMaxRHIFeatureLevel);
@@ -1272,6 +1277,8 @@ static void DisableRayTracingSupport()
 	GRHISupportsRayTracingAMDHitToken = false;
 	GRHISupportsInlineRayTracing = false;
 	GRHISupportsRayTracingShaders = false;
+
+	GRHIGlobals.RayTracing.SupportsAsyncRayTraceDispatch = false;
 }
 
 static void ClearPSODriverCache()
@@ -1295,12 +1302,10 @@ static void ClearPSODriverCache()
 		{
 			// NVIDIA used to have a global cache, but now also has a per-driver cache in a different folder in LocalLow.
 			FString GlobalPSOPath = FPaths::Combine(*LocalAppDataFolder, TEXT("NVIDIA"), TEXT("DXCache"));
-			ClearFolder(GlobalPSOPath, TEXT(".bin"));
-			ClearFolder(GlobalPSOPath, TEXT(".toc"));
+			ClearFolder(GlobalPSOPath, nullptr);
 
 			FString PerDriverPSOPath = FPaths::Combine(*LocalAppDataFolder, TEXT(".."), TEXT("LocalLow"), TEXT("NVIDIA"), TEXT("PerDriverVersion"), TEXT("DXCache"));
-			ClearFolder(PerDriverPSOPath, TEXT(".bin"));
-			ClearFolder(PerDriverPSOPath, TEXT(".toc"));
+			ClearFolder(PerDriverPSOPath, nullptr);
 		}
 		else if (IsRHIDeviceAMD())
 		{
@@ -1475,6 +1480,31 @@ void FD3D12DynamicRHI::Init()
 			{
 				UE_LOG(LogD3D12RHI, Warning, TEXT("Failed to query support for 64 bit atomics"));
 			}
+
+			NvAPI_Status NvStatusSER = NvAPI_D3D12_IsNvShaderExtnOpCodeSupported(GetAdapter().GetD3DDevice(), NV_EXTN_OP_HIT_OBJECT_REORDER_THREAD, &GRHIGlobals.SupportsShaderExecutionReordering);
+			if (NvStatusSER == NVAPI_OK && GRHIGlobals.SupportsShaderExecutionReordering)
+			{
+				NVAPI_D3D12_RAYTRACING_THREAD_REORDERING_CAPS ReorderCaps = NVAPI_D3D12_RAYTRACING_THREAD_REORDERING_CAP_NONE;
+				NvStatusSER = NvAPI_D3D12_GetRaytracingCaps(
+					GetAdapter().GetD3DDevice(),
+					NVAPI_D3D12_RAYTRACING_CAPS_TYPE_THREAD_REORDERING,
+					&ReorderCaps,
+					sizeof(ReorderCaps));
+
+				if (NvStatusSER != NVAPI_OK || ReorderCaps == NVAPI_D3D12_RAYTRACING_THREAD_REORDERING_CAP_NONE)
+				{
+					GRHIGlobals.SupportsShaderExecutionReordering = false;
+				}
+			}
+
+			if (GRHIGlobals.SupportsShaderExecutionReordering)
+			{
+				UE_LOG(LogD3D12RHI, Log, TEXT("NVIDIA Shader Execution Reordering interface supported!"));
+			}
+			else
+			{
+				UE_LOG(LogD3D12RHI, Log, TEXT("NVIDIA Shader Execution Reordering NOT supported!"));
+			}
 		}
 		else
 		{
@@ -1521,6 +1551,36 @@ void FD3D12DynamicRHI::Init()
 	} // if NVIDIA
 #endif // NVAPI
 
+	if (IsRHIDeviceNVIDIA())
+	{
+		//
+		// See Jira UE-233616
+		//
+		// The NVIDIA driver drops barriers at the beginning of command lists on the async queue because
+		// it assumes each list is executed within its own ECL scope and therefore the GPU is idle'd between
+		// each. That's not the case if we execute more than one list at a time, so break it up into individual
+		// executions to make it true.
+		//
+		// @TODO - Add driver version check and message text once a fix is released. Also raise message priority to warning.
+		//
+
+		static constexpr auto D3D12SubmissionExecuteBatchSizeAsyncCVarName = TEXT("r.D3D12.Submission.MaxExecuteBatchSize.Async");
+		const auto CVarD3D12SubmissionAsyncMaxExecuteBatchSize = IConsoleManager::Get().FindConsoleVariable(D3D12SubmissionExecuteBatchSizeAsyncCVarName);
+		if (CVarD3D12SubmissionAsyncMaxExecuteBatchSize)
+		{
+			CVarD3D12SubmissionAsyncMaxExecuteBatchSize->Set(1);
+			UE_LOG(LogD3D12RHI, Display,
+				TEXT("Batched command list execution is disabled for async queues due to known bugs in the current driver."));
+		}
+		else
+		{
+			// If we're here, someone moved our cheese and this work-around logic needs to be updated
+			UE_LOG(LogD3D12RHI, Error,
+				TEXT("Couldn't find CVar %s to work around a known bug in the current driver."), D3D12SubmissionExecuteBatchSizeAsyncCVarName);
+			checkNoEntry();
+		}
+	} // if NVIDIA
+
 #if WITH_AMD_AGS
 	if (GRHISupportsRayTracing
 		&& IsRHIDeviceAMD()
@@ -1549,14 +1609,14 @@ void FD3D12DynamicRHI::Init()
 #if INTEL_EXTENSIONS
 	if (IsRHIDeviceIntel() && UE::RHICore::AllowVendorDevice())
 	{
-		// Create a new context to support extension methods INTC_*
-		if (GDX12INTCAtomicUInt64Emulation)
+		if( GDX12INTCAtomicUInt64Emulation )
 		{
 			bHasVendorSupportForAtomic64 = GDX12INTCAtomicUInt64Emulation;
-
-			INTCExtensionInfo INTCExtensionInfo{};
-			IntelExtensionContext = CreateIntelExtensionsContext(GetAdapter().GetD3DDevice(), INTCExtensionInfo);
 		}
+		
+		// Create a new Intel Extensions Device Extension Context to support DX12 extension calls
+		INTCExtensionInfo INTCExtensionInfo{};
+		IntelExtensionContext = CreateIntelExtensionsContext(GetAdapter().GetD3DDevice(), INTCExtensionInfo);
 
 		if (GRHISupportsMeshShadersTier0 || GRHISupportsMeshShadersTier1)
 		{
@@ -1693,11 +1753,19 @@ void FD3D12DynamicRHI::Init()
 
 	GRHISupportsTextureStreaming = true;
 	GRHISupportsFirstInstance = true;
-
 	GRHISupportsShaderRootConstants = true;
-	GRHISupportsShaderBundleDispatch = false; // Shader Bundles only implemented with Work Graphs
-	GRHISupportsShaderBundleWorkGraphDispatch = GRHISupportsShaderWorkGraphsTier1;
-	GRHISupportsShaderBundleParallel = false; // TODO: FD3D12ExplicitDescriptorHeap::UpdateSyncPoint() is not safe for parallel translate due to frame fencing
+
+	GRHIGlobals.ShaderBundles.SupportsDispatch = false; // Shader Bundles only implemented with Work Graphs
+	GRHIGlobals.ShaderBundles.SupportsWorkGraphDispatch = GRHIGlobals.SupportsShaderWorkGraphsTier1;
+	GRHIGlobals.ShaderBundles.SupportsWorkGraphGraphicsDispatch = GRHIGlobals.SupportsShaderWorkGraphsTier1_1;
+	GRHIGlobals.ShaderBundles.SupportsParallel = false; // TODO: FD3D12ExplicitDescriptorHeap::UpdateSyncPoint() is not safe for parallel translate due to frame fencing
+
+	// PC D3D12 support async dispatch rays calls
+	if (GRHIGlobals.RayTracing.Supported)
+	{
+		GRHIGlobals.RayTracing.SupportsAsyncRayTraceDispatch = true;
+		GRHIGlobals.RayTracing.SupportsPersistentSBTs = true;
+	}
 
 	// Indicate that the RHI needs to use the engine's deferred deletion queue.
 	GRHINeedsExtraDeletionLatency = true;
@@ -1781,6 +1849,11 @@ void FD3D12DynamicRHI::DisableQuadBufferStereo()
 void FD3D12Device::CreateSamplerInternal(const D3D12_SAMPLER_DESC& Desc, D3D12_CPU_DESCRIPTOR_HANDLE Descriptor)
 {
 	GetDevice()->CreateSampler(&Desc, Descriptor);
+}
+
+void FD3D12Device::CopyDescriptors(ID3D12Device* D3DDevice, D3D12_CPU_DESCRIPTOR_HANDLE Destination, const D3D12_CPU_DESCRIPTOR_HANDLE* Source, uint32 NumSourceDescriptors, D3D12_DESCRIPTOR_HEAP_TYPE Type)
+{
+	D3DDevice->CopyDescriptors(1, &Destination, &NumSourceDescriptors, NumSourceDescriptors, Source, nullptr, Type);
 }
 
 #if D3D12_RHI_RAYTRACING
@@ -2138,6 +2211,8 @@ void FD3D12Queue::ExecuteCommandLists(TArrayView<ID3D12CommandList*> D3DCommandL
 #endif
 )
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(FD3D12Queue::ExecuteCommandLists);
+
 #if ENABLE_RESIDENCY_MANAGEMENT
 	check(D3DCommandLists.Num() == ResidencySets.Num());
 

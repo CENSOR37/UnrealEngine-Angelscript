@@ -17,6 +17,8 @@
 #include "GameFramework/CheatManager.h"
 #include "GameFramework/GameStateBase.h"
 
+#include "AutoRTFM/AutoRTFM.h"
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(Player)
 
 //////////////////////////////////////////////////////////////////////////
@@ -27,6 +29,7 @@ UPlayer::UPlayer(const FObjectInitializer& ObjectInitializer)
 {
 }
 
+UE_AUTORTFM_ALWAYS_OPEN
 FString UPlayer::ConsoleCommand(const FString& Cmd, bool bWriteToLog)
 {
 	UNetConnection* NetConn = Cast<UNetConnection>(this);
@@ -42,7 +45,7 @@ FString UPlayer::ConsoleCommand(const FString& Cmd, bool bWriteToLog)
 
 	const TCHAR* Command = CommandBuffer;
 	// copy the command into a modifiable buffer
-	FCString::Strcpy(CommandBuffer, (CmdLen + 1), *Cmd.Left(CmdLen));
+	FCString::Strncpy(CommandBuffer, *Cmd.Left(CmdLen), (CmdLen + 1));
 
 	// iterate over the line, breaking up on |'s
 	while (FParse::Line(&Command, Line, CmdLen + 1))	// The FParse::Line function expects the full array size, including the NULL character.

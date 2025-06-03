@@ -12,7 +12,10 @@
 
 #include "NaniteDataDecode.ush"
 #include "NaniteAttributeDecode.ush"
-#include "NaniteSceneCommon.ush"
+#include "NaniteVertexFetch.ush"
+
+MAX_OCCUPANCY
+DISABLE_TARGET_OCCUPANCY_WARNING
 
 // .x = platform config
 // .y = tiles wide
@@ -119,7 +122,7 @@ void DepthExport(uint2 GroupId : SV_GroupID, uint ThreadIndex : SV_GroupIndex)
 			if (NanitePixelVisible)
 			{
 				FVisibleCluster VisibleCluster = GetVisibleCluster(VisibleClusterIndex);
-				checkSlow(VisibleCluster.InstanceId < PageConstants.x);
+				checkSlow(VisibleCluster.InstanceId < GetSceneData().MaxAllocatedInstanceId);
 
 			#if VELOCITY_EXPORT
 			#if INSTANCED_STEREO
@@ -133,7 +136,7 @@ void DepthExport(uint2 GroupId : SV_GroupID, uint ThreadIndex : SV_GroupIndex)
 			#endif
 			#endif
 
-				const FInstanceSceneData InstanceData = GetInstanceSceneData(VisibleCluster, false);
+				const FInstanceSceneData InstanceData = GetInstanceSceneDataUnchecked(VisibleCluster);
 				const FPrimitiveSceneData PrimitiveData = GetPrimitiveData(InstanceData.PrimitiveId);
 				const FCluster Cluster = GetCluster(VisibleCluster.PageIndex, VisibleCluster.ClusterIndex);
 
@@ -170,11 +173,12 @@ void DepthExport(uint2 GroupId : SV_GroupID, uint ThreadIndex : SV_GroupIndex)
 				{
 					// The cluster may have WPO enabled, but we want to know if WPO is enabled by the material to decide to output velocity
 					const uint RasterBinIndex = GetMaterialRasterBin(Cluster, InstanceData.PrimitiveId, MeshPassIndex, TriIndex, RegularMaterialRasterBinCount, bFallbackRasterBin);
-					const FNaniteMaterialFlags MaterialFlags = UnpackNaniteMaterialFlags(RasterBinMeta[RasterBinIndex].MaterialFlags);
+					const FNaniteMaterialFlags MaterialFlags = UnpackNaniteMaterialFlags(RasterBinMeta[RasterBinIndex].MaterialFlags_DepthBlock & 0xFFFFu);
 					bWPOEnabled &= MaterialFlags.bWorldPositionOffset;
 				}
 
-				Velocity[PixelPos.xy] = CalculateNaniteVelocity(NaniteView, InstanceData, Cluster, float4(PixelPos, asfloat(DepthInt), 1.0f), TriIndex, PrimitiveData.Flags, bWPOEnabled);
+				Velocity[PixelPos.xy] = CalculateNaniteVelocity(NaniteView, InstanceData, Cluster, VisibleCluster, float4(PixelPos, asfloat(DepthInt), 1.0f), TriIndex, PrimitiveData.Flags, bWPOEnabled);
+
 			#endif
 
 			#if SHADING_MASK_EXPORT

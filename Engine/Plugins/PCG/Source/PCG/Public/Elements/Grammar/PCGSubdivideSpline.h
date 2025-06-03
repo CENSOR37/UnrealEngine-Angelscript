@@ -8,6 +8,11 @@
 
 #include "PCGSubdivideSpline.generated.h"
 
+namespace PCGSubdivideSplineConstants
+{
+	constexpr double MinimumBisectionTolerance = 1.0e-6;
+}
+
 UCLASS(MinimalAPI, BlueprintType, ClassGroup = (Procedural))
 class UPCGSubdivideSplineSettings : public UPCGSubdivisionBaseSettings
 {
@@ -28,7 +33,7 @@ protected:
 
 public:
 	/** If the subdivision with a given grammar doesn't fill the entire spline, setting it to true makes it a valid case. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings)
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta = (PCG_Overridable))
 	bool bAcceptIncompleteSubdivision = false;
 
 	/** Select the module height from an attribute. */
@@ -61,6 +66,10 @@ public:
 	/** Name of the attribute labeling the final output point from the final module. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Settings|Extra Output Attributes", meta = (PCG_Overridable, EditCondition = "bOutputExtremityAttributes", EditConditionHides))
 	FName IsFinalAttributeName = TEXT("IsFinal");
+
+	/** Maximum acceptable distance tolerance between placed modules (overlap or gap) - a smaller number is more precise. Affects performance if the number is very small. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, AdvancedDisplay, meta = (PCG_Overridable, ClampMin="0.000001"))
+	double ModulePlacementTolerance = 0.01; 
 };
 
 class FPCGSubdivideSplineElement : public FPCGSubdivisionBaseElement

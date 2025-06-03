@@ -30,6 +30,7 @@
 #include "WorldSettingsCustomVersion.h"
 #include "Materials/Material.h"
 #include "ComponentRecreateRenderStateContext.h"
+#include "Algo/Transform.h"
 
 #if WITH_EDITOR
 #include "Editor.h"
@@ -50,6 +51,7 @@ ENGINE_API float GNewWorldToMetersScale = 0.0f;
 #if WITH_EDITOR
 AWorldSettings::FOnBookmarkClassChanged AWorldSettings::OnBookmarkClassChanged;
 AWorldSettings::FOnNumberOfBookmarksChanged AWorldSettings::OnNumberOfBoomarksChanged;
+AWorldSettings::FOnDefaultBookmarkChanged AWorldSettings::OnDefaultBookmarkChanged;
 
 namespace WorldSettingsUtils
 {
@@ -120,6 +122,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	TimeDilation = 1.0f;
 	CinematicTimeDilation = 1.0f;
 	DemoPlayTimeDilation = 1.0f;
+	bAllowTimeDilation = true;
 	PackedLightAndShadowMapTextureSize = 1024;
 	SetHidden(false);
 
@@ -169,6 +172,16 @@ void AWorldSettings::PostInitProperties()
 	if (MaxGlobalTimeDilation < 0)
 	{
 		MaxGlobalTimeDilation = 0;
+	}
+
+	if (MinCinematicTimeDilation < 0)
+	{
+		MinCinematicTimeDilation = 0;
+	}
+
+	if (MaxCinematicTimeDilation < 0)
+	{
+		MaxCinematicTimeDilation = 0;
 	}
 
 	if (MinUndilatedFrameTime < 0)
@@ -323,6 +336,18 @@ float AWorldSettings::SetTimeDilation(float NewTimeDilation)
 	return TimeDilation;
 }
 
+float AWorldSettings::SetCinematicTimeDilation(float NewCinematicTimeDilation)
+{
+	CinematicTimeDilation = FMath::Clamp(NewCinematicTimeDilation, MinCinematicTimeDilation, MaxCinematicTimeDilation);
+	return CinematicTimeDilation;
+}
+
+
+void AWorldSettings::SetAllowTimeDilation(bool NewAllowTimeDilation) 
+{ 
+	bAllowTimeDilation = NewAllowTimeDilation; 
+}
+
 void AWorldSettings::NotifyBeginPlay()
 {
 	UWorld* World = GetWorld();
@@ -434,20 +459,17 @@ void AWorldSettings::AddAssetUserData(UAssetUserData* InUserData)
 {
 	if (InUserData != NULL)
 	{
-		UAssetUserData* ExistingData = GetAssetUserDataOfClass(InUserData->GetClass());
-		if (ExistingData != NULL)
-		{
-			AssetUserData.Remove(ExistingData);
-		}
+		RemoveUserDataOfClass(InUserData->GetClass());
 		AssetUserData.Add(InUserData);
 	}
 }
 
 UAssetUserData* AWorldSettings::GetAssetUserDataOfClass(TSubclassOf<UAssetUserData> InUserDataClass)
 {
-	for (int32 DataIdx = 0; DataIdx < AssetUserData.Num(); DataIdx++)
+	const TArray<UAssetUserData*>* ArrayPtr = GetAssetUserDataArray();
+	for (int32 DataIdx = 0; DataIdx < ArrayPtr->Num(); DataIdx++)
 	{
-		UAssetUserData* Datum = AssetUserData[DataIdx];
+		UAssetUserData* Datum = (*ArrayPtr)[DataIdx];
 		if (Datum != NULL && Datum->IsA(InUserDataClass))
 		{
 			return Datum;
@@ -458,7 +480,22 @@ UAssetUserData* AWorldSettings::GetAssetUserDataOfClass(TSubclassOf<UAssetUserDa
 
 const TArray<UAssetUserData*>* AWorldSettings::GetAssetUserDataArray() const
 {
+#if WITH_EDITOR
+	if (IsRunningCookCommandlet())
+	{
+		return &ToRawPtrTArrayUnsafe(AssetUserData);
+	}
+	else
+	{
+		static thread_local TArray<TObjectPtr<UAssetUserData>> CachedAssetUserData;
+		CachedAssetUserData.Reset();
+		CachedAssetUserData.Append(AssetUserData);
+		CachedAssetUserData.Append(AssetUserDataEditorOnly);
+		return &ToRawPtrTArrayUnsafe(CachedAssetUserData);
+	}
+#else
 	return &ToRawPtrTArrayUnsafe(AssetUserData);
+#endif
 }
 
 #if WITH_EDITOR
@@ -551,7 +588,13 @@ void AWorldSettings::SaveDefaultWorldPartitionSettings()
 
 		if (const UDataLayerManager* DataLayerManager = UDataLayerManager::GetDataLayerManager(GetWorld()))
 		{
-			DataLayerManager->GetUserLoadedInEditorStates(DefaultWorldPartitionSettings.LoadedDataLayers, DefaultWorldPartitionSettings.NotLoadedDataLayers);
+			TArray<const UDataLayerInstance*> LoadedDataLayersPtrArray;
+			TArray<const UDataLayerInstance*> NotLoadedDataLayersPtrArray;
+			DataLayerManager->GetUserLoadedInEditorStates(LoadedDataLayersPtrArray, NotLoadedDataLayersPtrArray);
+			DefaultWorldPartitionSettings.LoadedDataLayers.Reset(LoadedDataLayersPtrArray.Num());
+			DefaultWorldPartitionSettings.NotLoadedDataLayers.Reset(NotLoadedDataLayersPtrArray.Num());
+			Algo::Transform(LoadedDataLayersPtrArray, DefaultWorldPartitionSettings.LoadedDataLayers, [](const UDataLayerInstance* DataLayerInstance) { return DataLayerInstance->GetAsset(); });
+			Algo::Transform(NotLoadedDataLayersPtrArray, DefaultWorldPartitionSettings.NotLoadedDataLayers, [](const UDataLayerInstance* DataLayerInstance) { return DataLayerInstance->GetAsset(); });
 		}
 	}
 }
@@ -584,6 +627,17 @@ void AWorldSettings::RemoveUserDataOfClass(TSubclassOf<UAssetUserData> InUserDat
 			return;
 		}
 	}
+#if WITH_EDITOR
+	for (int32 DataIdx = 0; DataIdx < AssetUserDataEditorOnly.Num(); DataIdx++)
+	{
+		UAssetUserData* Datum = AssetUserDataEditorOnly[DataIdx];
+		if (Datum != NULL && Datum->IsA(InUserDataClass))
+		{
+			AssetUserDataEditorOnly.RemoveAt(DataIdx);
+			return;
+		}
+	}
+#endif
 }
 
 void AWorldSettings::PostLoad()
@@ -814,7 +868,15 @@ void AWorldSettings::PostEditChangeProperty(FPropertyChangedEvent& PropertyChang
 	{
 		if (Datum != nullptr)
 		{
-			Datum->PostEditChangeOwner();
+			Datum->PostEditChangeOwner(PropertyChangedEvent);
+		}
+	}
+
+	for (UAssetUserData* Datum : AssetUserDataEditorOnly)
+	{
+		if (Datum != nullptr)
+		{
+			Datum->PostEditChangeOwner(PropertyChangedEvent);
 		}
 	}
 
@@ -893,6 +955,10 @@ void AWorldSettings::InternalPostPropertyChanged(FName PropertyName)
 	else if (PropertyName == GET_MEMBER_NAME_CHECKED(AWorldSettings, DefaultBookmarkClass))
 	{
 		UpdateBookmarkClass();
+	}
+	else if (PropertyName == GET_MEMBER_NAME_CHECKED(AWorldSettings, DefaultBookmark))
+	{
+		OnDefaultBookmarkChanged.Broadcast(this);
 	}
 
 	if (GetWorld() != nullptr && GetWorld()->PersistentLevel && GetWorld()->PersistentLevel->GetWorldSettings() == this)
@@ -1031,6 +1097,20 @@ void AWorldSettings::ClearAllBookmarks()
 		}
 	}
 }
+
+#if WITH_EDITOR
+
+UBookmarkBase* AWorldSettings::GetDefaultBookmark() const
+{
+	return DefaultBookmark;
+}
+
+void AWorldSettings::SetDefaultBookmark(UBookmarkBase* InDefaultBookmark)
+{
+	DefaultBookmark = InDefaultBookmark;
+}
+
+#endif
 
 void AWorldSettings::AdjustNumberOfBookmarks()
 {

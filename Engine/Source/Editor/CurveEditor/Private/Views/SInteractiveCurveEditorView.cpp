@@ -2,6 +2,8 @@
 
 #include "Views/SInteractiveCurveEditorView.h"
 
+#include "Algo/AnyOf.h"
+#include "Algo/MaxElement.h"
 #include "Algo/Sort.h"
 #include "AnimatedRange.h"
 #include "Containers/ArrayView.h"
@@ -14,12 +16,14 @@
 #include "CurveEditorAxis.h"
 #include "CurveEditorCommands.h"
 #include "CurveEditorContextMenu.h"
+#include "CurveEditorCurveDrawParamsCache.h"
 #include "CurveEditorHelpers.h"
 #include "CurveEditorScreenSpace.h"
 #include "CurveEditorSelection.h"
 #include "CurveEditorSettings.h"
 #include "CurveEditorSnapMetrics.h"
 #include "CurveEditorTypes.h"
+#include "CurveEditorZoomScaleConfig.h"
 #include "CurveModel.h"
 #include "Curves/KeyHandle.h"
 #include "Curves/RichCurve.h"
@@ -59,6 +63,7 @@
 #include "SCurveEditorPanel.h"
 #include "ScopedTransaction.h"
 #include "SlotBase.h"
+#include "Modification/Utils/ScopedSelectionTransaction.h"
 #include "Styling/AppStyle.h"
 #include "Styling/CoreStyle.h"
 #include "Styling/ISlateStyle.h"
@@ -116,9 +121,15 @@ void SInteractiveCurveEditorView::Construct(const FArguments& InArgs, TWeakPtr<F
 	bAutoSize = InArgs._AutoSize;
 
 	WeakCurveEditor = InCurveEditor;
-	CachedValues.CachedTangentVisibility = InCurveEditor.Pin()->GetSettings()->GetTangentVisibility();
+	{
+		TSharedPtr<FCurveEditor> CurveEditorPin = InCurveEditor.Pin();
+		check(CurveEditorPin);
 
-	InCurveEditor.Pin()->OnActiveToolChangedDelegate.AddSP(this, &SInteractiveCurveEditorView::OnCurveEditorToolChanged);
+		CurveDrawParamsCache->Invalidate(SharedThis(this));
+		
+		CurveEditorPin->OnActiveToolChangedDelegate.AddSP(this, &SInteractiveCurveEditorView::OnCurveEditorToolChanged);
+		CurveEditorPin->GetSettings()->OnShowValueIndicatorsChanged().AddSP(this, &SInteractiveCurveEditorView::OnShowValueIndicatorsChanged);
+	}
 
 	TSharedRef<SDynamicToolTip> ToolTipWidget =
 		SNew(SDynamicToolTip)
@@ -245,7 +256,6 @@ void SInteractiveCurveEditorView::Tick(const FGeometry& AllottedGeometry, const 
 	if (bNeedsRefresh)
 	{
 		bNeedsRefresh = false;
-
 		RefreshRetainer();
 	}
 
@@ -266,11 +276,13 @@ void SInteractiveCurveEditorView::PaintView(const FPaintArgs& Args, const FGeome
 	if (CurveEditor)
 	{
 		const ESlateDrawEffect DrawEffects = ShouldBeEnabled(bParentEnabled) ? ESlateDrawEffect::None : ESlateDrawEffect::DisabledEffect;
-
+		const TSharedRef<FCurveEditor> CurveEditorRef = CurveEditor.ToSharedRef();
+		
 		DrawBackground(AllottedGeometry, OutDrawElements, BaseLayerId, DrawEffects);
-		DrawGridLines(CurveEditor.ToSharedRef(), AllottedGeometry, OutDrawElements, BaseLayerId, DrawEffects);
-		DrawBufferedCurves(CurveEditor.ToSharedRef(), AllottedGeometry, MyCullingRect, OutDrawElements, BaseLayerId, InWidgetStyle, DrawEffects);
-		DrawCurves(CurveEditor.ToSharedRef(), AllottedGeometry, MyCullingRect, OutDrawElements, BaseLayerId, InWidgetStyle, DrawEffects);
+		DrawGridLines(CurveEditorRef, AllottedGeometry, OutDrawElements, BaseLayerId, DrawEffects);
+		DrawBufferedCurves(CurveEditorRef, AllottedGeometry, MyCullingRect, OutDrawElements, BaseLayerId, InWidgetStyle, DrawEffects);
+		DrawCurves(CurveEditorRef, AllottedGeometry, MyCullingRect, OutDrawElements, BaseLayerId, InWidgetStyle, DrawEffects);
+		DrawValueIndicatorLines(CurveEditorRef, AllottedGeometry, OutDrawElements, BaseLayerId);
 	}
 }
 
@@ -789,22 +801,26 @@ void SInteractiveCurveEditorView::DrawCurves(TSharedRef<FCurveEditor> CurveEdito
 	const bool bDrawLines = CVarDrawCurveLines.GetValueOnGameThread();
 	const bool bDrawKeys = CVarDrawCurveKeys.GetValueOnGameThread();
 
+	const TArray<FCurveDrawParams>& DrawParamsArray = CurveDrawParamsCache->GetCurveDrawParams();
+
 	TOptional<FCurveModelID> HoveredCurve = GetHoveredCurve();
-	for (const FCurveDrawParams& Params : CachedDrawParams)
+	for (const FCurveDrawParams& DrawParams : DrawParamsArray)
 	{
-		const bool bIsCurveHovered = HoveredCurve.IsSet() && HoveredCurve.GetValue() == Params.GetID();
-		const float Thickness = bIsCurveHovered ? Params.Thickness+HoverThicknessOffset : Params.Thickness;
+		const FCurveModelID& ModelID = DrawParams.GetID();
+
+		const bool bIsCurveHovered = HoveredCurve.IsSet() && HoveredCurve.GetValue() == ModelID;
+		const float Thickness = bIsCurveHovered ? DrawParams.Thickness+HoverThicknessOffset : DrawParams.Thickness;
 		const int32 CurveLayerId = bIsCurveHovered ? BaseLayerId + CurveViewConstants::ELayerOffset::Curves : BaseLayerId + CurveViewConstants::ELayerOffset::HoveredCurves;
 
-		if (bDrawLines)
+		if (bDrawLines && DrawParams.bDrawInterpolatingPoints)
 		{
-			if (Params.DashLengthPx > 0.f)
+			if (DrawParams.DashLengthPx > 0.f)
 			{
 				float DashOffset = static_cast<float>(GetViewSpace().PixelsPerInput() * GetViewSpace().GetInputMin());
 
 				TArray<FVector2f> NewVector;
-				NewVector.Reserve(Params.InterpolatingPoints.Num());
-				for (FVector2d Vect : Params.InterpolatingPoints)
+				NewVector.Reserve(DrawParams.InterpolatingPoints.Num());
+				for (const FVector2d& Vect : DrawParams.InterpolatingPoints)
 				{
 					NewVector.Add(UE::Slate::CastToVector2f(Vect));
 				}
@@ -815,9 +831,9 @@ void SInteractiveCurveEditorView::DrawCurves(TSharedRef<FCurveEditor> CurveEdito
 					PaintGeometry,
 					MoveTemp(NewVector),
 					DrawEffects,
-					Params.Color,
+					DrawParams.Color,
 					Thickness,
-					Params.DashLengthPx,
+					DrawParams.DashLengthPx,
 					DashOffset
 				);
 			}
@@ -827,9 +843,9 @@ void SInteractiveCurveEditorView::DrawCurves(TSharedRef<FCurveEditor> CurveEdito
 					OutDrawElements,
 					CurveLayerId,
 					PaintGeometry,
-					Params.InterpolatingPoints,
+					DrawParams.InterpolatingPoints,
 					DrawEffects,
-					Params.Color,
+					DrawParams.Color,
 					bAntiAliasCurves,
 					Thickness
 				);
@@ -840,14 +856,19 @@ void SInteractiveCurveEditorView::DrawCurves(TSharedRef<FCurveEditor> CurveEdito
 		LinePoints.SetNum(2);
 
 		// Draw tangents
-		if (bDrawKeys && Params.bKeyDrawEnabled)
+		if (bDrawKeys && DrawParams.bKeyDrawEnabled)
 		{
-			for (int32 PointIndex = 0; PointIndex < Params.Points.Num(); PointIndex++)
+			for (int32 PointIndex = 0; PointIndex < DrawParams.Points.Num(); PointIndex++)
 			{
-				const FCurvePointInfo& Point = Params.Points[PointIndex];
-				const FKeyDrawInfo& PointDrawInfo = Params.GetKeyDrawInfo(Point.Type, PointIndex);
-				const bool          bSelected = CurveEditor->GetSelection().IsSelected(FCurvePointHandle(Params.GetID(), Point.Type, Point.KeyHandle));
-				FLinearColor  PointTint = PointDrawInfo.Tint.IsSet() ? PointDrawInfo.Tint.GetValue() : Params.Color;
+				const FCurvePointInfo& Point = DrawParams.Points[PointIndex];
+				if (!Point.bDraw)
+				{
+					continue;
+				}
+
+				const FKeyDrawInfo& PointDrawInfo = DrawParams.GetKeyDrawInfo(Point.Type, PointIndex);
+				const bool          bSelected = CurveEditor->GetSelection().IsSelected(FCurvePointHandle(DrawParams.GetID(), Point.Type, Point.KeyHandle));
+				FLinearColor  PointTint = PointDrawInfo.Tint.IsSet() ? PointDrawInfo.Tint.GetValue() : DrawParams.Color;
 
 				if (bSelected)
 				{
@@ -933,6 +954,138 @@ void SInteractiveCurveEditorView::DrawBufferedCurves(TSharedRef<FCurveEditor> Cu
 	}
 }
 
+void SInteractiveCurveEditorView::DrawValueIndicatorLines(
+	TSharedRef<FCurveEditor> InCurveEditor, const FGeometry& InAllottedGeometry, FSlateWindowElementList& OutDrawElements, const int32 InBaseLayerId
+	) const
+{
+	UpdatedKeysWithValueIndicatorLines(*InCurveEditor);
+	
+	const FCurveEditorScreenSpace ViewSpace = GetViewSpace();
+	const FCurveModel* CurveModel = ValueIndicatorLineDrawData ? InCurveEditor->FindCurve(ValueIndicatorLineDrawData->HighlightedCurve) : nullptr;
+	if (!CurveModel)
+	{
+		return;
+	}
+
+	const auto DrawLine = [&](const FKeyHandle& Handle)
+	{
+		FKeyPosition Position;
+		CurveModel->GetKeyPositions({ Handle }, TArrayView<FKeyPosition>(&Position, 1));
+			
+		const float PosY = ViewSpace.ValueToScreen(Position.OutputValue);
+		FSlateDrawElement::MakeDashedLines(
+			OutDrawElements,
+			InBaseLayerId + CurveViewConstants::ELayerOffset::GridOverlays,
+			InAllottedGeometry.ToPaintGeometry(),
+			{ FVector2f{ 0, PosY }, FVector2f{ InAllottedGeometry.GetLocalSize().X, PosY } },
+			ESlateDrawEffect::None,
+			FLinearColor::White * 0.6f
+			);
+	};
+
+	checkf(ValueIndicatorLineDrawData->MinKey, TEXT("ValueIndicatorLineDrawData should be unset."));
+	DrawLine(ValueIndicatorLineDrawData->MinKey);
+
+	// If only 1 key selected, max is unset.
+	if (ValueIndicatorLineDrawData->MaxKey)
+	{
+		DrawLine(ValueIndicatorLineDrawData->MaxKey);
+	}
+}
+
+void SInteractiveCurveEditorView::UpdatedKeysWithValueIndicatorLines(const FCurveEditor& InCurveEditor) const
+{
+	if (!InCurveEditor.GetSettings()->GetShowValueIndicators())
+	{
+		ValueIndicatorLineDrawData.Reset();
+		return;
+	}
+	
+	const TMap<FCurveModelID, FKeyHandleSet>& Selection = InCurveEditor.Selection.GetAll();
+	const FCurveModel* Line_CurveModel = ValueIndicatorLineDrawData
+		? InCurveEditor.FindCurve(ValueIndicatorLineDrawData->HighlightedCurve) : nullptr;
+	const FKeyHandleSet* Line_CurveSelectedKeys = ValueIndicatorLineDrawData
+		? Selection.Find(ValueIndicatorLineDrawData->HighlightedCurve) : nullptr;
+	
+	// Clear cached data if it references a curve that is no longer selected or was removed, or the selection contains more than 1 curve.
+	const bool bClearData = !Line_CurveModel || !Line_CurveSelectedKeys || Selection.Num() > 1;
+	if (ValueIndicatorLineDrawData && bClearData)
+	{
+		ValueIndicatorLineDrawData.Reset();
+	}
+
+	if (ValueIndicatorLineDrawData && !bClearData)
+	{
+		// Update existing data: Min and Max may have changed
+		const bool bIsValid = PickPointsToPlaceValueIndicatorLinesOn(
+			*Line_CurveModel, *Line_CurveSelectedKeys, ValueIndicatorLineDrawData->MinKey, ValueIndicatorLineDrawData->MaxKey
+			);
+		if (!bIsValid)
+		{
+			ValueIndicatorLineDrawData.Reset();
+		}
+	}
+	// Only show indicators when exactly 1 curve is selected
+	else if (Selection.Num() == 1)
+	{
+		// Pick the first applicable curve
+		for (const TPair<FCurveModelID, FKeyHandleSet>& Pair : Selection)
+		{
+			const FCurveModelID& CurveId = Pair.Key;
+			const FCurveModel* CurveModel = InCurveEditor.FindCurve(CurveId);
+			if (!CurveModel)
+			{
+				continue;
+			}
+			
+			FKeyHandle Min, Max = FKeyHandle::Invalid();
+			if (PickPointsToPlaceValueIndicatorLinesOn(*CurveModel, Pair.Value, Min, Max))
+			{
+				ValueIndicatorLineDrawData.Emplace(CurveId, Min, Max);
+				return;
+			}
+		}
+	}
+}
+
+bool SInteractiveCurveEditorView::PickPointsToPlaceValueIndicatorLinesOn(
+	const FCurveModel& InCurveModel,
+	const FKeyHandleSet& InUserSelectedKeys,
+	FKeyHandle& OutMinKey,
+	FKeyHandle& OutMaxKey
+	) const
+{
+	const TConstArrayView<FKeyHandle> Handles = InUserSelectedKeys.AsArray();
+	const bool bContainsNonKeys = Algo::AnyOf(Handles, [&InUserSelectedKeys](const FKeyHandle& Handle)
+	{
+		return InUserSelectedKeys.PointType(Handle) != ECurvePointType::Key;
+	});
+	// No lines if tangents are selected (or Handles is empty, which should not happen).
+	if (bContainsNonKeys || Handles.Num() == 0)
+	{
+		return false;
+	}
+
+	if (Handles.Num() == 1)
+	{
+		OutMinKey = Handles[0];
+		OutMaxKey = FKeyHandle::Invalid();
+		return true;
+	}
+	
+	const auto GetKeyValue = [&InCurveModel](const FKeyHandle& Handle)
+	{
+		FKeyPosition Position;
+		InCurveModel.GetKeyPositions({ Handle }, TArrayView<FKeyPosition>(&Position, 1));
+		return Position.OutputValue;
+	};
+	const FKeyHandle* MinPoint = Algo::MinElementBy(Handles, GetKeyValue);
+	const FKeyHandle* MaxPoint = Algo::MaxElementBy(Handles, GetKeyValue);
+	OutMinKey = *MinPoint;
+	OutMaxKey = OutMinKey == *MaxPoint ? FKeyHandle::Invalid() : *MaxPoint;
+	return true;
+}
+
 bool SInteractiveCurveEditorView::GetPointsWithinWidgetRange(const FSlateRect& WidgetRectangle, TArray<FCurvePointHandle>* OutPoints) const
 {
 	TSharedPtr<FCurveEditor> CurveEditor = WeakCurveEditor.Pin();
@@ -945,17 +1098,22 @@ bool SInteractiveCurveEditorView::GetPointsWithinWidgetRange(const FSlateRect& W
 	FVector Start, End, StartToEnd;
 	FBox WidgetRectangleBox(FVector(WidgetRectangle.Left, WidgetRectangle.Top, 0), FVector(WidgetRectangle.Right, WidgetRectangle.Bottom, 0));
 
+	const float PointOverlapSensitivity = CurveEditor->GetSettings()->GetMarqueePointSensitivity();
+
+	const TArray<FCurveDrawParams>& DrawParamsArray = CurveDrawParamsCache->GetCurveDrawParams();
+
 	// Iterate through all of our points and see which points the marquee overlaps. Both of these coordinate systems
 	// are in screen space pixels.  Also check tangent lines
 	bool bFound = false;
-	for (const FCurveDrawParams& DrawParams : CachedDrawParams)
+	for (const FCurveDrawParams& DrawParams : DrawParamsArray)
 	{
 		for (int32 PointIndex = 0; PointIndex < DrawParams.Points.Num(); PointIndex++)
 		{
 			const FCurvePointInfo& Point = DrawParams.Points[PointIndex];
 
 			const FKeyDrawInfo& DrawInfo = DrawParams.GetKeyDrawInfo(Point.Type, PointIndex);
-			FSlateRect PointRect = FSlateRect::FromPointAndExtent(Point.ScreenPosition - DrawInfo.ScreenSize/2, DrawInfo.ScreenSize);
+			const FVector2d CollisionScreenSize = DrawInfo.ScreenSize * PointOverlapSensitivity;
+			const FSlateRect PointRect = FSlateRect::FromPointAndExtent(Point.ScreenPosition - CollisionScreenSize/2, CollisionScreenSize);
 
 			if (FSlateRect::DoRectanglesIntersect(PointRect, WidgetRectangle))
 			{
@@ -993,10 +1151,12 @@ bool SInteractiveCurveEditorView::GetCurveWithinWidgetRange(const FSlateRect& Wi
 
 	FBox WidgetRectangleBox(FVector(WidgetRectangle.Left, WidgetRectangle.Top, 0), FVector(WidgetRectangle.Right, WidgetRectangle.Bottom, 0));
 
+	const TArray<FCurveDrawParams>& DrawParamsArray = CurveDrawParamsCache->GetCurveDrawParams();
+
 	// Iterate through all of our interpolating points and terminates if one overlaps the marquee. Both of these coordinate systems
 	// are in screen space pixels.
 	TSet<FCurveModelID> CurveIDs;
-	for (const FCurveDrawParams& DrawParams : CachedDrawParams)
+	for (const FCurveDrawParams& DrawParams : DrawParamsArray)
 	{
 		for (int32 InterpolatingPointIndex = 1; InterpolatingPointIndex < DrawParams.InterpolatingPoints.Num(); InterpolatingPointIndex++)
 		{
@@ -1114,7 +1274,7 @@ void SInteractiveCurveEditorView::UpdateCurveProximities(FVector2D MousePixel)
 
 	if (PreviouslyHovered != NewHovered)
 	{
-		RefreshRetainer();
+		bNeedsRefresh = true;
 	}
 }
 
@@ -1161,12 +1321,8 @@ FReply SInteractiveCurveEditorView::OnMouseMove(const FGeometry& MyGeometry, con
 		return FReply::Unhandled();
 	}
 
-	// Update our Curve Proximities for hover states and context actions. This also updates our cached hovered curve.
-	FVector2D MousePixel = MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition());
-	UpdateCurveProximities(MousePixel);
-
 	// Cache the mouse position so that commands such as add key can work from command bindings 
-	CachedMousePosition = MousePixel;
+	CachedMousePosition = MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition());
 
 	if (DragOperation.IsSet())
 	{
@@ -1174,18 +1330,32 @@ FReply SInteractiveCurveEditorView::OnMouseMove(const FGeometry& MyGeometry, con
 
 		if (!DragOperation->IsDragging() && DragOperation->AttemptDragStart(MouseEvent))
 		{
-			DragOperation->DragImpl->BeginDrag(InitialPosition, MousePixel, MouseEvent);
+			DragOperation->DragImpl->BeginDrag(InitialPosition, CachedMousePosition, MouseEvent);
 			return FReply::Handled().CaptureMouse(AsShared());
 		}
 		else if (DragOperation->IsDragging())
 		{
-			DragOperation->DragImpl->Drag(InitialPosition, MousePixel, MouseEvent);
+			bHadMouseMovesThisTick = true;
+			DragOperation->DragImpl->Drag(InitialPosition, CachedMousePosition, MouseEvent);
 		}
 		return FReply::Handled();
 	}
 
 	// We don't absorb this event as we're just updating hover states anyways.
 	return FReply::Unhandled();
+}
+
+void SInteractiveCurveEditorView::OnFinishedPointerInput()
+{
+	// Update our Curve Proximities for hover states and context actions. This also updates our cached hovered curve.
+	UpdateCurveProximities(CachedMousePosition);
+
+	// Some operations defer processing Drag calls for performance reasons. Give them a chance to process the accumulated input.
+	if (bHadMouseMovesThisTick && DragOperation && DragOperation->IsDragging())
+	{
+		DragOperation->DragImpl->FinishedPointerInput();
+	}
+	bHadMouseMovesThisTick = false;
 }
 
 FReply SInteractiveCurveEditorView::OnMouseWheel(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
@@ -1227,7 +1397,8 @@ FReply SInteractiveCurveEditorView::OnMouseWheel(const FGeometry& MyGeometry, co
 		}
 	}
 
-	float ZoomDelta = 1.f - FMath::Clamp(0.1f * MouseEvent.GetWheelDelta(), -0.9f, 0.9f);
+	const double WheelMultiplier = CurveEditor->GetZoomScaleConfig().GetMouseWheelZoomMultiplierClamped();
+	const double ZoomDelta = 1.0 - FMath::Clamp(0.1 * WheelMultiplier * MouseEvent.GetWheelDelta(), -0.9, 0.9);
 	ZoomAround(FVector2D(ZoomDelta, ZoomDelta), CurrentTime, CurrentValue);
 
 	return FReply::Handled();
@@ -1299,6 +1470,7 @@ double SInteractiveCurveEditorView::GetTangentValue(const double InTime, const d
 
 void SInteractiveCurveEditorView::HandleDirectKeySelectionByMouse(TSharedPtr<FCurveEditor> CurveEditor, const FPointerEvent& MouseEvent, TOptional<FCurvePointHandle> MouseDownPoint)
 {
+	const UE::CurveEditor::FScopedSelectionTransaction Transaction(WeakCurveEditor, LOCTEXT("ClickKey", "Click Key"));
 	if(!MouseDownPoint.IsSet())
 	{
 		CurveEditor->GetSelection().Clear();
@@ -1456,10 +1628,13 @@ FReply SInteractiveCurveEditorView::OnMouseButtonDown(const FGeometry& MyGeometr
 				// Don't allow adding keys when shift is held down with selected keys since that is for dragging keys in a constrained axis
 				const bool bDraggingKeys = MouseEvent.IsShiftDown() && !CurveEditor->GetSelection().GetAll().IsEmpty();
 
+				// Don't create a new key if there is already a key or transform handle in place
+				const bool bKeyAlreadyExists = HitPoint(MousePixel).IsSet();
+
 				FCurveModel* CurveToAddTo = CurveEditor->FindCurve(HoveredCurve.GetValue());
-				if (CurveToAddTo && !CurveToAddTo->IsReadOnly() && !bDraggingKeys)
+				if (CurveToAddTo && !CurveToAddTo->IsReadOnly() && !bDraggingKeys && !bKeyAlreadyExists)
 				{
-					FScopedTransaction Transaction(LOCTEXT("InsertKey", "Insert Key"));
+					UE::CurveEditor::FScopedSelectionTransaction Transaction(CurveEditor, LOCTEXT("InsertKey", "Insert Key"));
 
 					FCurveEditorScreenSpace CurveSpace = GetCurveSpace(HoveredCurve.GetValue());
 					double MouseTime = CurveSpace.ScreenToSeconds(MousePixel.X);
@@ -1627,6 +1802,7 @@ FReply SInteractiveCurveEditorView::OnMouseButtonUp(const FGeometry& MyGeometry,
 		TOptional<FCurveModelID> HitCurve = GetHoveredCurve();
 		if (!HitPoint(MousePosition).IsSet() && HitCurve.IsSet())
 		{
+			const UE::CurveEditor::FScopedSelectionTransaction Transaction(WeakCurveEditor, LOCTEXT("ClickCurve", "Click Curve"));
 			FCurveModel* CurveModel = CurveEditor->FindCurve(HitCurve.GetValue());
 
 			TArray<FKeyHandle> KeyHandles;
@@ -1732,24 +1908,35 @@ void SInteractiveCurveEditorView::BuildContextMenu(FMenuBuilder& MenuBuilder, TO
 
 TOptional<FCurvePointHandle> SInteractiveCurveEditorView::HitPoint(FVector2D MousePixel) const
 {
+	if (!WeakCurveEditor.IsValid())
+	{
+		return TOptional<FCurvePointHandle>();
+	}
+	const TSharedRef<FCurveEditor> CurveEditor = WeakCurveEditor.Pin().ToSharedRef();
+
+
 	TOptional<FCurvePointHandle> HitPoint;
 	TOptional<float> ClosestDistance;
 
 	TOptional<FCurveModelID> HoveredCurve = GetHoveredCurve();
 
+	const TArray<FCurveDrawParams>& DrawParamsArray = CurveDrawParamsCache->GetCurveDrawParams();
+
 	// Find all keys within the current hit test time
-	for (const FCurveDrawParams& Params : CachedDrawParams)
+	for (const FCurveDrawParams& DrawParams : DrawParamsArray)
 	{
+		const FCurveModelID& ModelID = DrawParams.GetID();
+
 		// If we have a hovered curve, only hit a point within that curve
-		if (HoveredCurve.IsSet() && Params.GetID() != HoveredCurve.GetValue())
+		if (HoveredCurve.IsSet() && ModelID != HoveredCurve.GetValue())
 		{
 			continue;
 		}
 	
-		for (int32 PointIndex = 0; PointIndex < Params.Points.Num(); PointIndex++)
+		for (int32 PointIndex = 0; PointIndex < DrawParams.Points.Num(); PointIndex++)
 		{
-			const FCurvePointInfo& Point = Params.Points[PointIndex];
-			const FKeyDrawInfo& PointDrawInfo = Params.GetKeyDrawInfo(Point.Type, PointIndex);
+			const FCurvePointInfo& Point = DrawParams.Points[PointIndex];
+			const FKeyDrawInfo& PointDrawInfo = DrawParams.GetKeyDrawInfo(Point.Type, PointIndex);
 
 			// We artificially inflate the hit testing region for keys by a few pixels to make them easier to hit. The PointDrawInfo.ScreenSize specifies their drawn size,
 			// so we need to inflate here when doing the actual hit testing. We subtract by half the extent to center it on the drawing.
@@ -1763,7 +1950,7 @@ TOptional<FCurvePointHandle> SInteractiveCurveEditorView::HitPoint(FVector2D Mou
 				if (DistanceSquared <= ClosestDistance.Get(DistanceSquared))
 				{
 					ClosestDistance = DistanceSquared;
-					HitPoint = FCurvePointHandle(Params.GetID(), Point.Type, Point.KeyHandle);
+					HitPoint = FCurvePointHandle(DrawParams.GetID(), Point.Type, Point.KeyHandle);
 				}
 			}
 		}
@@ -1816,6 +2003,12 @@ void SInteractiveCurveEditorView::BufferCurves()
 	if (CurveEditor.IsValid())
 	{
 		CurveEditor->AddBufferedCurves(CurveEditor->GetSelectionFromTreeAndKeys());
+
+		// If the user had previously buffered the curve, moved it, and now re-buffers it again, we need to trigger a re-draw.
+		if (CurveEditor->GetSettings()->GetShowBufferedCurves())
+		{
+			RefreshRetainer(); 
+		}
 	}
 }
 
@@ -1919,7 +2112,7 @@ void SInteractiveCurveEditorView::AddKeyAtTime(const TSet<FCurveModelID>& ToCurv
 		return;
 	}
 
-	FScopedTransaction Transaction(LOCTEXT("AddKeyAtTime", "Add Key"));
+	UE::CurveEditor::FScopedSelectionTransaction Transaction(WeakCurveEditor, LOCTEXT("AddKeyAtTime", "Add Key"));
 	bool bAddedKey = false;
 
 	// Clear the selection set as we will be selecting all the new keys created.
@@ -2018,7 +2211,7 @@ void SInteractiveCurveEditorView::PasteKeys(TSet<FCurveModelID> ToCurves)
 		return;
 	}
 
-	CurveEditor->PasteKeys(ToCurves);
+	CurveEditor->PasteKeys(UE::CurveEditor::FKeyPasteArgs{ ToCurves });
 }
 
 void SInteractiveCurveEditorView::OnCurveEditorToolChanged(FCurveEditorToolID InToolId)
@@ -2032,6 +2225,12 @@ void SInteractiveCurveEditorView::OnCurveEditorToolChanged(FCurveEditorToolID In
 		DragOperation->DragImpl->CancelDrag();
 		DragOperation.Reset();
 	}
+}
+
+void SInteractiveCurveEditorView::OnShowValueIndicatorsChanged()
+{
+	// Setting bNeedsRefresh = true is not enough because we may not get ticked.
+	RefreshRetainer();
 }
 
 #undef LOCTEXT_NAMESPACE // "SInteractiveCurveEditorView"

@@ -42,7 +42,7 @@ struct FBinkMediaPlayerEditorViewport : public ISlateViewport
 		{
 			const FIntPoint dim = MediaPlayer->GetDimensions();
 			EPixelFormat format = bink_force_pixel_format != PF_Unknown ? bink_force_pixel_format : bink_gpu_api_hdr ? PF_A2B10G10R10 : PF_B8G8R8A8;
-			SlateTexture = new FSlateTexture2DRHIRef(dim.X, dim.Y, format, nullptr, TexCreate_Dynamic | TexCreate_RenderTargetable, true);
+			SlateTexture = new FSlateTexture2DRHIRef(dim.X, dim.Y, format, nullptr, TexCreate_RenderTargetable, true);
 			EditorTexture = new FBinkMediaPlayerEditorTexture(SlateTexture, MediaPlayer);
 		}
 	}
@@ -167,7 +167,7 @@ void SBinkMediaPlayerEditorViewer::Construct( const FArguments& InArgs, UBinkMed
 					[
 						// playback state
 						SNew(STextBlock)
-							.Font(FSlateFontInfo(FPaths::EngineContentDir() / TEXT("Slate/Fonts/Roboto-Regular.ttf"), 20))
+							.Font(FSlateFontInfo(FCoreStyle::GetDefaultFont(), 20, "Regular"))
 							.ShadowOffset(FVector2D(1.f, 1.f))
 							.Text(this, &SBinkMediaPlayerEditorViewer::HandleOverlayStateText)
 					]

@@ -17,6 +17,11 @@ FString UDaySequenceConditionTag::GetConditionName() const
 	return ConditionName.IsEmpty() ? GetClass()->GetName() : ConditionName;
 }
 
+EDaySequenceConditionTagInitializationPhase UDaySequenceConditionTag::GetInitializationPhase() const
+{
+	return InitializationPhase;
+}
+
 UWorld* UDaySequenceConditionTag::GetWorld() const
 {
 	if (IsTemplate())
@@ -31,7 +36,7 @@ void UDaySequenceConditionTag::SetupOnConditionValueChanged_Implementation() con
 {
 }
 
-void UDaySequenceConditionTag::BroadcastOnConditionValueChanged()
+void UDaySequenceConditionTag::BroadcastOnConditionValueChanged() const
 {
 	const bool bResult = Evaluate();
 	if (!bCachedEvalResult.IsSet() || bCachedEvalResult.GetValue() != bResult)

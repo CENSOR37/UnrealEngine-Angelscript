@@ -66,7 +66,7 @@ public:
 	virtual const IRigVMGraphFunctionHost* GetRigVMGraphFunctionHost() const = 0;
 
 	// Returns the editor object corresponding with the supplied RigVM graph
-	virtual UObject* GetEditorObjectForRigVMGraph(URigVMGraph* InVMGraph) const = 0;
+	virtual UObject* GetEditorObjectForRigVMGraph(const URigVMGraph* InVMGraph) const = 0;
 
 	// Returns the RigVM graph corresponding with the supplied editor object
 	virtual URigVMGraph* GetRigVMGraphForEditorObject(UObject* InObject) const = 0;
@@ -261,7 +261,7 @@ public:
 	URigVMFunctionLibrary* GetFunctionLibrary() const { return FunctionLibrary; }
 	URigVMFunctionLibrary* GetOrCreateFunctionLibrary(bool bSetupUndoRedo, const FObjectInitializer* ObjectInitializer = nullptr, bool bCreateController = true);
 	URigVMFunctionLibrary* GetOrCreateFunctionLibrary(TSubclassOf<URigVMSchema> InSchemaClass, bool bSetupUndoRedo, const FObjectInitializer* ObjectInitializer = nullptr, bool bCreateController = true);
-	TArray<FName> GetEntryNames() const;
+	TArray<FName> GetEntryNames(UScriptStruct* InUnitScriptStructFilter = nullptr) const;
 	UE_DEPRECATED(5.5, "Please use GetDefaultExecuteContextStruct or get an execute context from a graph/controller schema.")
 	UScriptStruct* GetExecuteContextStruct() const { return GetDefaultExecuteContextStruct(); }
 	UScriptStruct* GetDefaultExecuteContextStruct() const;

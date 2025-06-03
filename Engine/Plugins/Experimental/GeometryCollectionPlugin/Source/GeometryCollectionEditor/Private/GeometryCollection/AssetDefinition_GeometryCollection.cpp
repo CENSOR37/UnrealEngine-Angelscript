@@ -72,11 +72,20 @@ EAssetCommandResult UAssetDefinition_GeometryCollection::OpenAssets(const FAsset
 		// Validate the asset
 		if (UGeometryCollection* const GeometryCollection = Cast<UGeometryCollection>(GeometryCollectionObjects[0]))
 		{
+			if (!FDataflowEditorToolkit::HasDataflowAsset(GeometryCollection))
+			{
+				if (UDataflow* const NewDataflowAsset = Cast<UDataflow>(UE::DataflowAssetDefinitionHelpers::NewOrOpenDataflowAsset(GeometryCollection)))
+				{
+					GeometryCollection->DataflowInstance.SetDataflowAsset(NewDataflowAsset);
+				}
+			}
+
 			if (FDataflowEditorToolkit::HasDataflowAsset(GeometryCollection))
 			{
 				UAssetEditorSubsystem* const AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
 				
 				UDataflowEditor* const AssetEditor = NewObject<UDataflowEditor>(AssetEditorSubsystem, NAME_None, RF_Transient);
+				AssetEditor->RegisterToolCategories({"General"});
 				const TSubclassOf<AActor> ActorClass = StaticLoadClass(AActor::StaticClass(), nullptr,
 					TEXT("/GeometryCollectionPlugin/BP_GeometryCollectionPreview.BP_GeometryCollectionPreview_C"), nullptr, LOAD_None, nullptr);
 				AssetEditor->Initialize({ GeometryCollection }, ActorClass);
@@ -90,6 +99,5 @@ EAssetCommandResult UAssetDefinition_GeometryCollection::OpenAssets(const FAsset
 	}
 	return EAssetCommandResult::Unhandled;
 }
-
 
 #undef LOCTEXT_NAMESPACE

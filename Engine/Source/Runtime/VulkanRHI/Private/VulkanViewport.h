@@ -25,8 +25,6 @@ public:
 	FVulkanBackBuffer(FVulkanDevice& Device, FVulkanViewport* InViewport, EPixelFormat Format, uint32 SizeX, uint32 SizeY, ETextureCreateFlags UEFlags);
 	virtual ~FVulkanBackBuffer();
 	
-	void OnLayoutTransition(FVulkanCommandListContext& Context, VkImageLayout NewLayout) override final;
-
 	void OnGetBackBufferImage(FRHICommandListImmediate& RHICmdList);
 	void OnAdvanceBackBufferFrame(FRHICommandListImmediate& RHICmdList);
 
@@ -73,7 +71,7 @@ public:
 
 	virtual void Tick(float DeltaTime) override final;
 	
-	bool Present(FVulkanCommandListContext* Context, FVulkanCmdBuffer* CmdBuffer, FVulkanQueue* Queue, FVulkanQueue* PresentQueue, bool bLockToVsync);
+	bool Present(FVulkanCommandListContext& Context, FVulkanQueue* PresentQueue, bool bLockToVsync);
 
 	inline uint32 GetPresentCount() const
 	{
@@ -108,6 +106,10 @@ public:
 	}
 
 	VkFormat GetSwapchainImageFormat() const;
+	inline void* GetWindowHandle() { return WindowHandle; }
+
+	void DestroySwapchain(struct FVulkanSwapChainRecreateInfo* RecreateInfo);
+	void RecreateSwapchain(FVulkanCommandListContext& Context, FVulkanPlatformWindowContext& WindowContext);
 
 protected:
 	// NUM_BUFFERS don't have to match exactly as the driver can require a minimum number larger than NUM_BUFFERS. Provide some slack
@@ -139,21 +141,23 @@ protected:
 
 	FCustomPresentRHIRef CustomPresent;
 
-	FVulkanCmdBuffer* LastFrameCommandBuffer = nullptr;
-	uint64 LastFrameFenceCounter = 0;
+	FVulkanSyncPointRef LastFrameSyncPoint;
 
 	EDeviceScreenOrientation CachedOrientation = EDeviceScreenOrientation::Unknown;
 	void OnSystemResolutionChanged(uint32 ResX, uint32 ResY);
 
-	void CreateSwapchain(struct FVulkanSwapChainRecreateInfo* RecreateInfo);
-	void DestroySwapchain(struct FVulkanSwapChainRecreateInfo* RecreateInfo);
+	void CreateSwapchain(FVulkanCommandListContext& Context, struct FVulkanSwapChainRecreateInfo* RecreateInfo, FVulkanPlatformWindowContext& WindowContext);
 	bool TryAcquireImageIndex();
+	void InitImages(FVulkanContextCommon& Context, TConstArrayView<VkImage> Images);
 
-	void RecreateSwapchain(void* NewNativeWindow);
-	void RecreateSwapchainFromRT(EPixelFormat PreferredPixelFormat);
-	void Resize(uint32 InSizeX, uint32 InSizeY, bool bIsFullscreen, EPixelFormat PreferredPixelFormat);
+	void RecreateSwapchainFromRT(FRHICommandListImmediate& RHICmdList, EPixelFormat PreferredPixelFormat, FVulkanPlatformWindowContext& WindowContext);
+	void RecreateSwapchainFromRT(FRHICommandListImmediate& RHICmdList, FVulkanPlatformWindowContext& WindowContext)
+	{
+		RecreateSwapchainFromRT(RHICmdList, PixelFormat, WindowContext);
+	}
+	void Resize(FRHICommandListImmediate& RHICmdList, uint32 InSizeX, uint32 InSizeY, bool bIsFullscreen, EPixelFormat PreferredPixelFormat, FVulkanPlatformWindowContext& WindowContext);
 
-	bool DoCheckedSwapChainJob(TFunction<int32(FVulkanViewport*)> SwapChainJob);
+	bool DoCheckedSwapChainJob(FVulkanCommandListContext& Context, TFunction<int32(FVulkanViewport*)> SwapChainJob);
 	bool SupportsStandardSwapchain();
 	bool RequiresRenderingBackBuffer();
 	EPixelFormat GetPixelFormatForNonDefaultSwapchain();

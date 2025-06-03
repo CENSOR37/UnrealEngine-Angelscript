@@ -100,6 +100,7 @@ BEGIN_SLATE_FUNCTION_BUILD_OPTIMIZATION
 void SNewClassDialog::Construct( const FArguments& InArgs )
 {
 	ClassDomain = InArgs._ClassDomain;
+	bSyncContentBrowserToNewClass = InArgs._SyncContentBrowserToNewClass;
 
 	{
 		TArray<FModuleContextInfo> CurrentModules = GameProjectUtils::GetCurrentProjectModules();
@@ -153,7 +154,7 @@ void SNewClassDialog::Construct( const FArguments& InArgs )
 		const FString ProjectName = FApp::GetProjectName();
 
 		// Find initially selected module based on simple fallback in this order..
-		// Previously selected module, main project module, a  runtime module
+		// Previously selected module, main project module, the first runtime module
 		TSharedPtr<FModuleContextInfo> ProjectModule;
 		TSharedPtr<FModuleContextInfo> RuntimeModule;
 
@@ -170,8 +171,9 @@ void SNewClassDialog::Construct( const FArguments& InArgs )
 			{
 				ProjectModule = AvailableModule;
 			}
-
-			if (AvailableModule->ModuleType == EHostType::Runtime)
+			
+			//Check if this is a runtime module and if we haven't already found one
+			if (AvailableModule->ModuleType == EHostType::Runtime && RuntimeModule == nullptr)
 			{
 				RuntimeModule = AvailableModule;
 			}
@@ -267,7 +269,7 @@ void SNewClassDialog::Construct( const FArguments& InArgs )
 	{
 		BlueprintPathConfig.DefaultPath = NewClassPath;
 		BlueprintPathConfig.bFocusSearchBoxWhenOpened = false;
-		BlueprintPathConfig.bAllowContextMenu = false;
+		BlueprintPathConfig.bAllowContextMenu = true;
 		BlueprintPathConfig.bAllowClassesFolder = false;
 		BlueprintPathConfig.bAllowReadOnlyFolders = false;
 		BlueprintPathConfig.OnPathSelected = FOnPathSelected::CreateSP(this, &SNewClassDialog::OnBlueprintPathSelected);
@@ -1153,8 +1155,8 @@ void SNewClassDialog::FinishClicked()
 				UBlueprint* NewBP = FKismetEditorUtilities::CreateBlueprint(const_cast<UClass*>(ParentClassInfo.BaseClass), Package, FName(*NewClassName), BPTYPE_Normal);
 				if (NewBP)
 				{
-					// Set the default "IsExternallyReferenceable" state
-					Package->SetIsExternallyReferenceable(IAssetTools::Get().ShouldCreateAssetsAsExternallyReferenceableForPath(PackagePath));
+					// Set the default "AssetAccessSpecifier" state
+					Package->SetAssetAccessSpecifier(IAssetTools::Get().ShouldCreateAssetsAsExternallyReferenceableForPath(PackagePath) ? EAssetAccessSpecifier::Public : EAssetAccessSpecifier::Private);
 
 					// Notify the asset registry
 					FAssetRegistryModule::AssetCreated(NewBP);
@@ -1164,8 +1166,11 @@ void SNewClassDialog::FinishClicked()
 
 					OnAddedToProject.ExecuteIfBound( NewClassName, PackagePath, FString() );
 
-					// Sync the content browser to the new asset
-					GEditor->SyncBrowserToObject(NewBP);
+					if (bSyncContentBrowserToNewClass)
+					{
+						// Sync the content browser to the new asset
+						GEditor->SyncBrowserToObject(NewBP);
+					}
 
 					// Open the editor for the new asset
 					GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(NewBP);

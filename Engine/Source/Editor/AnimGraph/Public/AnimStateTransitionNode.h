@@ -49,8 +49,13 @@ class UAnimStateTransitionNode : public UAnimStateNodeBase
 	TObjectPtr<UCurveFloat> CustomBlendCurve;
 
 	// The blend profile to use to evaluate this transition per-bone
+	UE_DEPRECATED(5.6, "Use the interfaced blend profile instead")
+	UPROPERTY()
+	TObjectPtr<UBlendProfile> BlendProfile_DEPRECATED;
+
+	// The blend profile to use to evaluate this transition per-bone
 	UPROPERTY(EditAnywhere, Category=Transition, meta=(UseAsBlendProfile=true))
-	TObjectPtr<UBlendProfile> BlendProfile;
+	FBlendProfileInterfaceWrapper BlendProfileWrapper;
 
 	// Try setting the rule automatically based on most relevant asset player node's remaining time and the Automatic Rule Trigger Time of the transition, ignoring the internal time
 	UPROPERTY(EditAnywhere, Category=Transition)
@@ -82,6 +87,10 @@ class UAnimStateTransitionNode : public UAnimStateNodeBase
 	/** This transition can go both directions */
 	UPROPERTY(EditAnywhere, Category=Transition)
 	bool Bidirectional;
+
+	/** Whether or not to disable this transition from being enterable */
+	UPROPERTY(EditAnywhere, Category=Transition)
+	bool bDisabled;
 
 	/** The rules for this transition may be shared with other transition nodes */
 	UPROPERTY()

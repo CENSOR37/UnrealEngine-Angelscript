@@ -63,9 +63,9 @@ namespace mu
 	//-------------------------------------------------------------------------------------------------
 	uint64 ASTOpConditional::Hash() const
 	{
-		uint64 res = std::hash<void*>()(condition.m_child.get());
-		hash_combine(res, yes.m_child.get());
-		hash_combine(res, no.m_child.get());
+		uint64 res = std::hash<void*>()(condition.Child.get());
+		hash_combine(res, yes.Child.get());
+		hash_combine(res, no.Child.get());
 		return res;
 	}
 
@@ -75,14 +75,14 @@ namespace mu
 	{
 		switch (type)
 		{
-		case OP_TYPE::NU_CONDITIONAL:
-		case OP_TYPE::SC_CONDITIONAL:
-		case OP_TYPE::CO_CONDITIONAL:
-		case OP_TYPE::IM_CONDITIONAL:
-		case OP_TYPE::ME_CONDITIONAL:
-		case OP_TYPE::LA_CONDITIONAL:
-		case OP_TYPE::IN_CONDITIONAL:
-		case OP_TYPE::ED_CONDITIONAL:
+		case EOpType::NU_CONDITIONAL:
+		case EOpType::SC_CONDITIONAL:
+		case EOpType::CO_CONDITIONAL:
+		case EOpType::IM_CONDITIONAL:
+		case EOpType::ME_CONDITIONAL:
+		case EOpType::LA_CONDITIONAL:
+		case EOpType::IN_CONDITIONAL:
+		case EOpType::ED_CONDITIONAL:
 			break;
 		default:
 			// Unexpected type
@@ -109,18 +109,18 @@ namespace mu
 		// Already linked?
 		if (!linkedAddress)
 		{
-			OP::ConditionalArgs args;
-			memset(&args, 0, sizeof(args));
+			OP::ConditionalArgs Args;
+			FMemory::Memzero(Args);
 
-			if (condition) args.condition = condition->linkedAddress;
-			if (yes) args.yes = yes->linkedAddress;
-			if (no) args.no = no->linkedAddress;
+			if (condition) Args.condition = condition->linkedAddress;
+			if (yes) Args.yes = yes->linkedAddress;
+			if (no) Args.no = no->linkedAddress;
 
-			linkedAddress = (OP::ADDRESS)program.m_opAddress.Num();
+			linkedAddress = (OP::ADDRESS)program.OpAddress.Num();
 			//program.m_code.push_back(op);
-			program.m_opAddress.Add((uint32_t)program.m_byteCode.Num());
-			AppendCode(program.m_byteCode, type);
-			AppendCode(program.m_byteCode, args);
+			program.OpAddress.Add((uint32_t)program.ByteCode.Num());
+			AppendCode(program.ByteCode, type);
+			AppendCode(program.ByteCode, Args);
 
 		}
 	}
@@ -147,7 +147,7 @@ namespace mu
 			}
 		}
 
-		if (type == OP_TYPE::IM_CONDITIONAL)
+		if (type == EOpType::IM_CONDITIONAL)
 		{
 			// In a conditional we cannot guarantee the size and format.
 			// We check both options, and if they are the same we return that.
@@ -172,7 +172,7 @@ namespace mu
 			}
 			else
 			{
-				res.m_format = (yesDesc.m_format == noDesc.m_format) ? yesDesc.m_format : EImageFormat::IF_NONE;
+				res.m_format = (yesDesc.m_format == noDesc.m_format) ? yesDesc.m_format : EImageFormat::None;
 				res.m_lods = (yesDesc.m_lods == noDesc.m_lods) ? yesDesc.m_lods : 0;
 				res.m_size = (yesDesc.m_size == noDesc.m_size) ? yesDesc.m_size : FImageSize(0, 0);
 			}
@@ -196,7 +196,7 @@ namespace mu
 	//-------------------------------------------------------------------------------------------------
 	void ASTOpConditional::GetLayoutBlockSize(int32* pBlockX, int32* pBlockY)
 	{
-		if (type == OP_TYPE::IM_CONDITIONAL)
+		if (type == EOpType::IM_CONDITIONAL)
 		{
 			yes->GetLayoutBlockSize(pBlockX, pBlockY);
 
@@ -215,7 +215,7 @@ namespace mu
 	//-------------------------------------------------------------------------------------------------
 	void ASTOpConditional::GetBlockLayoutSize(uint64 BlockId, int32* pBlockX, int32* pBlockY, FBlockLayoutSizeCache* cache)
 	{
-		if (type == OP_TYPE::LA_CONDITIONAL)
+		if (type == EOpType::LA_CONDITIONAL)
 		{
 			yes->GetBlockLayoutSizeCached(BlockId, pBlockX, pBlockY, cache);
 
@@ -234,7 +234,7 @@ namespace mu
 	//-------------------------------------------------------------------------------------------------
 	bool ASTOpConditional::GetNonBlackRect(FImageRect& maskUsage) const
 	{
-		if (type == OP_TYPE::IM_CONDITIONAL)
+		if (type == EOpType::IM_CONDITIONAL)
 		{
 			FImageRect local;
 			bool localValid = false;
@@ -296,10 +296,10 @@ namespace mu
 		}
 
 		// Constant condition?
-		if (condition->GetOpType() == OP_TYPE::BO_CONSTANT)
+		if (condition->GetOpType() == EOpType::BO_CONSTANT)
 		{
-			const ASTOpConstantBool* typedCondition = static_cast<const ASTOpConstantBool*>(condition.child().get());
-			if (typedCondition->value)
+			const ASTOpConstantBool* TypedCondition = static_cast<const ASTOpConstantBool*>(condition.child().get());
+			if (TypedCondition->bValue)
 			{
 				return yes.child();
 			}

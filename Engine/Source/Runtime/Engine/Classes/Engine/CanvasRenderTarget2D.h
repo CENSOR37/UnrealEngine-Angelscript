@@ -30,6 +30,7 @@ class UCanvasRenderTarget2D
 	GENERATED_UCLASS_BODY()
 
 public:
+	ENGINE_API virtual void UpdateResourceWithParams(EUpdateResourceFlags InFlags) override;
 
 	/**
 	 * Updates the the canvas render target texture's resource. This is where the render target will create or 
@@ -40,7 +41,7 @@ public:
 	 * texture to make it available for rendering.
 	 */
 	UFUNCTION(BlueprintCallable, Category="Canvas Render Target 2D")
-	ENGINE_API virtual void UpdateResource() override;
+	void UpdateResource() { UpdateResourceWithParams(EUpdateResourceFlags::None); }
 
 	/**
 	 * Creates a new canvas render target and initializes it to the specified dimensions
@@ -98,8 +99,8 @@ public:
 	ENGINE_API void SetSampleCount(ETextureRenderTargetSampleCount InSampleCount);
 
 #if WITH_EDITOR
-	virtual bool CanEditChange(const FProperty* InProperty) const override;
-	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	ENGINE_API virtual bool CanEditChange(const FProperty* InProperty) const override;
+	ENGINE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 #endif // WITH_EDITOR
 
 protected:

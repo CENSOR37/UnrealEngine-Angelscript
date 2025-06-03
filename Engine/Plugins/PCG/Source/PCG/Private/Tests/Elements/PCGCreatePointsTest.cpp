@@ -15,14 +15,23 @@ bool FPCGCreatePointsTest_Basic::RunTest(const FString& Parameters)
 	PCGTestsCommon::GenerateSettings<UPCGCreatePointsSettings>(TestData);
 	UPCGCreatePointsSettings* Settings = CastChecked<UPCGCreatePointsSettings>(TestData.Settings);
 	
-	TObjectPtr<UPCGPointData> PointData = PCGTestsCommon::CreateRandomPointData(100, 42, false);
+	TObjectPtr<UPCGBasePointData> PointData = PCGTestsCommon::CreateRandomBasePointData(100, 42, false);
 
 	// Setting the seed explicitly, first point will have a seed of 0, which mean it going to be changed and computed depending on the point position
 	// All the others should stay the same.
-	TArray<FPCGPoint>& Points = PointData->GetMutablePoints();
-	for (int32 i = 0; i < Points.Num(); ++i)
+	TPCGValueRange<int32> SeedRange = PointData->GetSeedValueRange();
+	for (int32 i = 0; i < PointData->GetNumPoints(); ++i)
 	{
-		Points[i].Seed = i;
+		SeedRange[i] = i;
+	}
+
+	const FConstPCGPointValueRanges ValueRange(PointData);
+	TArray<FPCGPoint> Points;
+	Points.Reserve(PointData->GetNumPoints());
+
+	for (int32 i = 0; i < PointData->GetNumPoints(); ++i)
+	{
+		Points.Add(ValueRange.GetPoint(i));
 	}
 
 	Settings->PointsToCreate = Points;
@@ -37,21 +46,21 @@ bool FPCGCreatePointsTest_Basic::RunTest(const FString& Parameters)
 
 	UTEST_EQUAL("Output count", Outputs.Num(), 1);
 
-	const UPCGPointData* OutPointData = Cast<UPCGPointData>(Outputs[0].Data);
+	const UPCGBasePointData* OutPointData = Cast<UPCGBasePointData>(Outputs[0].Data);
 
 	UTEST_NOT_NULL("Output point data", OutPointData);
 
-	const TArray<FPCGPoint>& OutPoints = OutPointData->GetPoints();
+	FConstPCGPointValueRanges OutRanges(OutPointData);
 
-	UTEST_EQUAL("Output point count", OutPoints.Num(), 100);
+	UTEST_EQUAL("Output point count", OutPointData->GetNumPoints(), 100);
 
-	for (int i = 0; i < OutPoints.Num(); ++i)
+	for (int i = 0; i < OutPointData->GetNumPoints(); ++i)
 	{
 		// Seed at 0 will compute a seed depending on the point position
 		static constexpr int32 SeedAtZero = 907633527;
-		UTEST_EQUAL(FString::Format(TEXT("InArray[{0}].Seed is equal to OutArray[{0}].Seed"), { i }), OutPoints[i].Seed, i == 0 ? SeedAtZero : Settings->PointsToCreate[i].Seed);
-		UTEST_EQUAL(FString::Format(TEXT("InArray[{0}].Density is equal to OutArray[{0}].Density"), { i }), OutPoints[i].Density, Settings->PointsToCreate[i].Density);
-		UTEST_EQUAL(FString::Format(TEXT("InArray[{0}].Transform is equal to OutArray[{0}].Transform"), { i }), OutPoints[i].Transform, Settings->PointsToCreate[i].Transform);
+		UTEST_EQUAL(FString::Format(TEXT("InArray[{0}].Seed is equal to OutArray[{0}].Seed"), { i }), OutRanges.SeedRange[i], i == 0 ? SeedAtZero : Settings->PointsToCreate[i].Seed);
+		UTEST_EQUAL(FString::Format(TEXT("InArray[{0}].Density is equal to OutArray[{0}].Density"), { i }), OutRanges.DensityRange[i], Settings->PointsToCreate[i].Density);
+		UTEST_EQUAL(FString::Format(TEXT("InArray[{0}].Transform is equal to OutArray[{0}].Transform"), { i }), OutRanges.TransformRange[i], Settings->PointsToCreate[i].Transform);
 	}
 
 	return true;

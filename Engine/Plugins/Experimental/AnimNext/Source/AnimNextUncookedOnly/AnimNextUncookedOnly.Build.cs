@@ -11,8 +11,6 @@ namespace UnrealBuildTool.Rules
 				{
 					"RigVM",
 					"RigVMDeveloper",
-					"ControlRig",
-					"ControlRigDeveloper",
 					"AnimNext",
 				}
 			);
@@ -45,9 +43,17 @@ namespace UnrealBuildTool.Rules
 					new string[]
 					{
 						"UnrealEd",
+						"SourceControl",
 					}
 				);
 
+				PublicDependencyModuleNames.AddRange(
+					new string[]
+					{
+						"WorkspaceEditor",
+					}
+				);
+				
 				PrivateIncludePathModuleNames.AddRange(
 					new string[]
 					{

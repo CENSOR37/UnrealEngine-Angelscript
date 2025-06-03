@@ -18,7 +18,9 @@
 #include "Toolkits/GlobalEditorCommonCommands.h"
 #include "Styling/SlateIconFinder.h"
 #include "CollectionManagerTypes.h"
+#include "ICollectionContainer.h"
 #include "ICollectionManager.h"
+#include "ICollectionSource.h"
 #include "CollectionManagerModule.h"
 #include "Widgets/SToolTip.h"
 #include "IDocumentation.h"
@@ -37,6 +39,7 @@
 #include "Framework/Commands/GenericCommands.h"
 #include "Interfaces/Interface_AsyncCompilation.h"
 #include "Widgets/Images/SImage.h"
+#include "StatusBarSubsystem.h"
 
 #define LOCTEXT_NAMESPACE "AssetEditorToolkit"
 
@@ -58,6 +61,12 @@ FAssetEditorToolkit::FAssetEditorToolkit()
 	, OpenMethod(EAssetOpenMethod::Edit)
 {
 	WorkspaceMenuCategory = FWorkspaceItem::NewGroup(LOCTEXT("WorkspaceMenu_BaseAssetEditor", "Asset Editor"));
+
+	if (!FAssetEditorCommonCommands::IsRegistered())
+	{
+		// Ensure the asset editor common commands are registered in case UnrealEdMisc isn't used, and therefore not initializing the commands.
+		FAssetEditorCommonCommands::Register();
+	}
 }
 
 void FAssetEditorToolkit::InitAssetEditor( const EToolkitMode::Type Mode, const TSharedPtr< class IToolkitHost >& InitToolkitHost, const FName AppIdentifier, const TSharedRef<FTabManager::FLayout>& StandaloneDefaultLayout, const bool bCreateDefaultStandaloneMenu, const bool bCreateDefaultToolbar, UObject* ObjectToEdit, const bool bInIsToolbarFocusable, const bool bInUseSmallToolbarIcons, const TOptional<EAssetOpenMethod>& InOpenMethod )
@@ -136,6 +145,7 @@ void FAssetEditorToolkit::InitAssetEditor( const EToolkitMode::Type Mode, const 
 			.ToolTip(IDocumentation::Get()->CreateToolTip(ToolTipText, nullptr, DocLink, GetToolkitFName().ToString()))
 			.IconColor(this, &FAssetEditorToolkit::GetDefaultTabColor)
 			.Label(Label)
+			.LabelOverflowPolicy(FGlobalTabmanager::Get()->GetShouldUseMiddleEllipsisForDockTabLabel() ? ETextOverflowPolicy::MiddleEllipsis : ETextOverflowPolicy::Ellipsis)
 			.LabelSuffix(LabelSuffix);
 		const TAttribute<const FSlateBrush*> TabIcon = TAttribute<const FSlateBrush*>::CreateSP(this, &FAssetEditorToolkit::GetDefaultTabIcon);
 		NewMajorTab->SetTabIcon(TabIcon);
@@ -253,53 +263,7 @@ void FAssetEditorToolkit::InitAssetEditor( const EToolkitMode::Type Mode, const 
 	check( ToolkitHost.IsValid() );
 	ToolkitManager.RegisterNewToolkit( SharedThis( this ) );
 
-	ToolkitCommands->MapAction(
-		FAssetEditorCommonCommands::Get().SaveAsset,
-		FExecuteAction::CreateSP( this, &FAssetEditorToolkit::SaveAsset_Execute ),
-		FCanExecuteAction::CreateSP( this, &FAssetEditorToolkit::CanSaveAsset_Internal ),
-		FIsActionChecked(),
-		FIsActionButtonVisible::CreateSP( this, &FAssetEditorToolkit::IsSaveAssetVisible ));
-
-	ToolkitCommands->MapAction(
-		FAssetEditorCommonCommands::Get().SaveAssetAs,
-		FExecuteAction::CreateSP( this, &FAssetEditorToolkit::SaveAssetAs_Execute ),
-		FCanExecuteAction::CreateSP( this, &FAssetEditorToolkit::CanSaveAssetAs_Internal ),
-		FIsActionChecked(),
-		FIsActionButtonVisible::CreateSP( this, &FAssetEditorToolkit::IsSaveAssetAsVisible ));
-
-	ToolkitCommands->MapAction(
-		FGlobalEditorCommonCommands::Get().FindInContentBrowser,
-		FExecuteAction::CreateSP( this, &FAssetEditorToolkit::FindInContentBrowser_Execute ),
-		FCanExecuteAction::CreateSP( this, &FAssetEditorToolkit::CanFindInContentBrowser ),
-		FIsActionChecked(),
-		FIsActionButtonVisible::CreateSP(this, &FAssetEditorToolkit::IsFindInContentBrowserButtonVisible));
-		
-	ToolkitCommands->MapAction(
-		FGlobalEditorCommonCommands::Get().OpenDocumentation,
-		FExecuteAction::CreateSP(this, &FAssetEditorToolkit::BrowseDocumentation_Execute));
-
-	ToolkitCommands->MapAction(
-		FAssetEditorCommonCommands::Get().ReimportAsset,
-		FExecuteAction::CreateSP( this, &FAssetEditorToolkit::Reimport_Execute ),
-		FCanExecuteAction::CreateSP(this, &FAssetEditorToolkit::CanReimport_Internal));
-
-	FGlobalEditorCommonCommands::MapActions(ToolkitCommands);
-
-	if( IsWorldCentricAssetEditor() )
-	{
-		ToolkitCommands->MapAction(
-			FAssetEditorCommonCommands::Get().SwitchToStandaloneEditor,
-			FExecuteAction::CreateStatic( &FAssetEditorToolkit::SwitchToStandaloneEditor_Execute, TWeakPtr< FAssetEditorToolkit >( AsShared() ) ) );
-	}
-	else
-	{
-		if( GetPreviousWorldCentricToolkitHost().IsValid() )
-		{
-			ToolkitCommands->MapAction(
-				FAssetEditorCommonCommands::Get().SwitchToWorldCentricEditor,
-				FExecuteAction::CreateStatic( &FAssetEditorToolkit::SwitchToWorldCentricEditor_Execute, TWeakPtr< FAssetEditorToolkit >( AsShared() ) ) );
-		}
-	}
+	MapToolkitCommands();
 
 	InitializeReadOnlyMenuProfiles();
 
@@ -311,7 +275,7 @@ void FAssetEditorToolkit::InitAssetEditor( const EToolkitMode::Type Mode, const 
 	{
 		AddMenuExtender(GetSharedMenuExtensibilityManager()->GetAllExtenders(ToolkitCommands, ObjectPtrDecay(EditingObjects)));
 
-		TSharedRef<FTabManager::FLayout> LayoutToUse = FLayoutSaveRestore::LoadFromConfig(GEditorLayoutIni, StandaloneDefaultLayout);
+		TSharedRef<FTabManager::FLayout> LayoutToUse = FLayoutSaveRestore::LoadFromConfig(LayoutIni, StandaloneDefaultLayout);
 
 		// Actually create the widget content
 		if (NewStandaloneHost)
@@ -471,14 +435,20 @@ FText FAssetEditorToolkit::GetToolTipTextForObject(const UObject* InObject)
 
 		FCollectionManagerModule& CollectionManagerModule = FCollectionManagerModule::GetModule();
 
-		const FString CollectionNames = CollectionManagerModule.Get().GetCollectionsStringForObject(FSoftObjectPath(InObject), ECollectionShareType::CST_All);
-		if (!CollectionNames.IsEmpty())
-		{
-			ToolTipString += TEXT("\n");
+		TArray<TSharedPtr<ICollectionContainer>> CollectionContainers;
+		CollectionManagerModule.Get().GetVisibleCollectionContainers(CollectionContainers);
 
-			ToolTipString += LOCTEXT("ToolTipCollectionsLabel", "Collections").ToString();
-			ToolTipString += TEXT(": ");
-			ToolTipString += CollectionNames;
+		for (const TSharedPtr<ICollectionContainer>& CollectionContainer : CollectionContainers)
+		{
+			const FString CollectionNames = CollectionContainer->GetCollectionsStringForObject(FSoftObjectPath(InObject), ECollectionShareType::CST_All);
+			if (!CollectionNames.IsEmpty())
+			{
+				ToolTipString += TEXT("\n");
+
+				ToolTipString += CollectionContainer->GetCollectionSource()->GetTitle().ToString();
+				ToolTipString += TEXT(": ");
+				ToolTipString += CollectionNames;
+			}
 		}
 	}
 
@@ -848,6 +818,82 @@ FLinearColor FAssetEditorToolkit::GetDefaultTabColor() const
 void FAssetEditorToolkit::CreateEditorModeManager()
 {
 	EditorModeManager = MakeShared<FEditorModeTools>();
+}
+
+void FAssetEditorToolkit::MapToolkitCommands()
+{
+	ToolkitCommands->MapAction(
+		FAssetEditorCommonCommands::Get().SaveAsset,
+		FExecuteAction::CreateSP(this, &FAssetEditorToolkit::SaveAsset_Execute),
+		FCanExecuteAction::CreateSP(this, &FAssetEditorToolkit::CanSaveAsset_Internal),
+		FIsActionChecked(),
+		FIsActionButtonVisible::CreateSP(this, &FAssetEditorToolkit::IsSaveAssetVisible));
+
+	ToolkitCommands->MapAction(
+		FAssetEditorCommonCommands::Get().SaveAssetAs,
+		FExecuteAction::CreateSP(this, &FAssetEditorToolkit::SaveAssetAs_Execute),
+		FCanExecuteAction::CreateSP(this, &FAssetEditorToolkit::CanSaveAssetAs_Internal),
+		FIsActionChecked(),
+		FIsActionButtonVisible::CreateSP(this, &FAssetEditorToolkit::IsSaveAssetAsVisible));
+
+	ToolkitCommands->MapAction(
+		FGlobalEditorCommonCommands::Get().FindInContentBrowser,
+		FExecuteAction::CreateSP(this, &FAssetEditorToolkit::FindInContentBrowser_Execute),
+		FCanExecuteAction::CreateSP(this, &FAssetEditorToolkit::CanFindInContentBrowser),
+		FIsActionChecked(),
+		FIsActionButtonVisible::CreateSP(this, &FAssetEditorToolkit::IsFindInContentBrowserButtonVisible));
+
+	ToolkitCommands->MapAction(
+		FGlobalEditorCommonCommands::Get().OpenDocumentation,
+		FExecuteAction::CreateSP(this, &FAssetEditorToolkit::BrowseDocumentation_Execute));
+
+	ToolkitCommands->MapAction(
+		FAssetEditorCommonCommands::Get().ReimportAsset,
+		FExecuteAction::CreateSP(this, &FAssetEditorToolkit::Reimport_Execute),
+		FCanExecuteAction::CreateSP(this, &FAssetEditorToolkit::CanReimport_Internal));
+
+	FGlobalEditorCommonCommands::MapActions(ToolkitCommands);
+
+	if (IsWorldCentricAssetEditor())
+	{
+		ToolkitCommands->MapAction(
+			FAssetEditorCommonCommands::Get().SwitchToStandaloneEditor,
+			FExecuteAction::CreateStatic(&FAssetEditorToolkit::SwitchToStandaloneEditor_Execute, TWeakPtr< FAssetEditorToolkit >(AsShared())));
+	}
+	else
+	{
+		if (GetPreviousWorldCentricToolkitHost().IsValid())
+		{
+			ToolkitCommands->MapAction(
+				FAssetEditorCommonCommands::Get().SwitchToWorldCentricEditor,
+				FExecuteAction::CreateStatic(&FAssetEditorToolkit::SwitchToWorldCentricEditor_Execute, TWeakPtr< FAssetEditorToolkit >(AsShared())));
+		}
+	}
+}
+
+void FAssetEditorToolkit::RestoreFromLayout(const TSharedRef<FTabManager::FLayout>& NewLayout, bool bLoadUserLayout)
+{
+	TSharedPtr< class SStandaloneAssetEditorToolkitHost > HostWidget = StandaloneHost.Pin();
+	if (HostWidget.IsValid())
+	{
+		// Save the old layout
+		FLayoutSaveRestore::SaveToConfig(LayoutIni, TabManager->PersistLayout());
+
+		TSharedRef<FTabManager::FLayout> UserConfiguredNewLayout = NewLayout;
+		if (bLoadUserLayout)
+		{
+			// Load the potentially previously saved new layout
+			UserConfiguredNewLayout = FLayoutSaveRestore::LoadFromConfig(LayoutIni, NewLayout);
+		}
+
+		for (TSharedPtr<FLayoutExtender> LayoutExtender : LayoutExtenders)
+		{
+			NewLayout->ProcessExtensions(*LayoutExtender);
+		}
+
+		// Apply the new layout
+		HostWidget->RestoreFromLayout(UserConfiguredNewLayout);
+	}
 }
 
 FAssetEditorModeManager* FAssetEditorToolkit::GetAssetEditorModeManager() const
@@ -1456,7 +1502,7 @@ void FAssetEditorToolkit::GenerateToolbar()
 			SNew(SBorder)
 			.VAlign(VAlign_Center)
 			.BorderImage(FAppStyle::Get().GetBrush("AssetEditorToolbar.Background"))
-			.Padding(FMargin(0.0f))
+			.Padding(MiscWidgets == SNullWidget::NullWidget ? FMargin(0.0f) : FMargin(4.f, 0.f, 0.f, 0.f))
 			[
 				MiscWidgets
 			]
@@ -1501,9 +1547,11 @@ void FAssetEditorToolkit::RegenerateMenusAndToolbars()
 
 	PostRegenerateMenusAndToolbars();
 
-	HostWidget->SetToolbar(Toolbar);
+	if (HostWidget)
+	{
+		HostWidget->SetToolbar(Toolbar);
+	}
 }
-
 
 void FAssetEditorToolkit::RegisterDrawer(FWidgetDrawerConfig&& Drawer, int32 SlotIndex)
 {
@@ -1516,23 +1564,8 @@ void FAssetEditorToolkit::RegisterDrawer(FWidgetDrawerConfig&& Drawer, int32 Slo
 
 void FAssetEditorToolkit::RestoreFromLayout(const TSharedRef<FTabManager::FLayout>& NewLayout)
 {
-	TSharedPtr< class SStandaloneAssetEditorToolkitHost > HostWidget = StandaloneHost.Pin();
-	if (HostWidget.IsValid())
-	{
-		// Save the old layout
-		FLayoutSaveRestore::SaveToConfig(GEditorLayoutIni, TabManager->PersistLayout());
-
-		// Load the potentially previously saved new layout
-		TSharedRef<FTabManager::FLayout> UserConfiguredNewLayout = FLayoutSaveRestore::LoadFromConfig(GEditorLayoutIni, NewLayout);
-
-		for (TSharedPtr<FLayoutExtender> LayoutExtender : LayoutExtenders)
-		{
-			NewLayout->ProcessExtensions(*LayoutExtender);
-		}
-
-		// Apply the new layout
-		HostWidget->RestoreFromLayout(UserConfiguredNewLayout);
-	}
+	constexpr bool bLoadUserLayout = true;
+	RestoreFromLayout(NewLayout, bLoadUserLayout);
 }
 
 bool FAssetEditorToolkit::IsActuallyAnAsset() const
@@ -1545,6 +1578,11 @@ bool FAssetEditorToolkit::IsActuallyAnAsset() const
 		bIsActuallyAnAsset |= ObjectBeingEdited != NULL && ObjectBeingEdited->IsAsset();
 	}
 	return bIsActuallyAnAsset;
+}
+
+UE::Editor::Toolbars::ECreateStatusBarOptions FAssetEditorToolkit::GetStatusBarCreationOptions() const
+{
+	return UE::Editor::Toolbars::ECreateStatusBarOptions::Default;
 }
 
 void FAssetEditorToolkit::AddMenuExtender(TSharedPtr<FExtender> Extender)

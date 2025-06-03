@@ -8,13 +8,12 @@
 #include "OptimusEditorStyle.h"
 
 #include "IOptimusNodeAdderPinProvider.h"
-#include "OptimusActionStack.h"
 #include "OptimusNode.h"
 #include "OptimusNodeGraph.h"
 #include "OptimusNodePin.h"
 
-#include "Editor.h"
 #include "GraphEditorSettings.h"
+#include "IDocumentation.h"
 #include "OptimusComponentSource.h"
 #include "SGraphPin.h"
 #include "Widgets/Images/SImage.h"
@@ -333,7 +332,7 @@ public:
 	void Construct(
 		const FArguments& InArgs,
 		TSharedRef<SGraphPin> InPinWidget,
-		bool bIsValue,
+		bool bShowValueWidget,
 		TSharedPtr<ITableRow> InOptionalOwnerRow)
 	{
 		const UEdGraphPin* InGraphPin = InPinWidget->GetPinObj();
@@ -354,7 +353,7 @@ public:
 		TSharedRef<SWidget> LabelContent = LabelWidget;
 		const TSharedRef<SWidget> PinContent = InPinWidget;
 		
-		if (bIsLeaf && bIsInput && bIsValue)
+		if (bIsLeaf && bIsInput && bShowValueWidget)
 		{
 			TSharedPtr<SWidget> InputValueWidget = InPinWidget->GetValueWidget();
 
@@ -683,42 +682,7 @@ void SOptimusEditorGraphNode::EndUserInteraction() const
 	UOptimusEditorGraph* Graph = Cast<UOptimusEditorGraph>(GraphNode->GetGraph());
 	if (ensure(Graph))
 	{
-#if WITH_EDITOR
-		// Cancel the current transaction created by SNodePanel::OnMouseMove so that the
-		// only transaction recorded is the one we place on the action stack.
-		if (GEditor)
-		{
-			GEditor->CancelTransaction(0);
-		}
-#endif
-
-		const TSet<UOptimusEditorGraphNode*> &SelectedNodes = Graph->GetSelectedNodes();
-
-		if (SelectedNodes.Num() == 0)
-		{
-			return;
-		}
-
-		FString ActionTitle;
-		if (SelectedNodes.Num() == 1)
-		{
-			ActionTitle = TEXT("Move Node");
-		}
-		else
-		{
-			ActionTitle = FString::Printf(TEXT("Move %d Nodes"), SelectedNodes.Num());
-		}
-
-		FOptimusActionScope Scope(*Graph->GetModelGraph()->GetActionStack(), ActionTitle);
-		for (UOptimusEditorGraphNode* SelectedNode : SelectedNodes)
-		{
-			FVector2D Position(SelectedNode->NodePosX, SelectedNode->NodePosY);
-			// It is possible that the model node is deleted during drag
-			if (SelectedNode->ModelNode)
-			{
-				SelectedNode->ModelNode->SetGraphPosition(Position);
-			}
-		}
+		Graph->HandleGraphNodeMoved();
 	}
 }
 
@@ -884,6 +848,20 @@ void SOptimusEditorGraphNode::Tick(
 	}
 }
 
+void SOptimusEditorGraphNode::UpdateGraphNode()
+{
+	if (GraphNode)
+	{
+		// Assign a tool tip before SGraphNode::UpdateGraphNode because
+		// by default SGraphNode adds the raw name of the graph node to
+		// the tool tip if the EdGraph is transient, which we don't want
+		FText ToolTipText = GraphNode->GetTooltipText();
+		TSharedRef<SToolTip> ToolTip = IDocumentation::Get()->CreateToolTip( ToolTipText, NULL, GraphNode->GetDocumentationLink(), GraphNode->GetDocumentationExcerptName() );
+		SetToolTip(ToolTip);
+	}
+	SGraphNode::UpdateGraphNode();
+}
+
 
 UOptimusEditorGraphNode* SOptimusEditorGraphNode::GetEditorGraphNode() const
 {
@@ -994,7 +972,10 @@ TSharedRef<ITableRow> SOptimusEditorGraphNode::MakeTableRowWidget(
 	const TSharedRef<STableViewBase>& OwnerTable
 	)
 {
-	const bool bIsValue = (InModelPin->GetDataDomain().IsSingleton() && InModelPin->GetPropertyFromPin() != nullptr);
+	const bool bShowValueWidget =
+		InModelPin->GetDataDomain().IsSingleton() &&
+		InModelPin->GetPropertyFromPin() != nullptr &&
+		!InModelPin->GetDataType()->IsArrayType();
 	
 	const UOptimusEditorGraphNode* EditorGraphNode = GetEditorGraphNode();
 	TSharedPtr<SGraphPin> PinWidget;
@@ -1022,7 +1003,7 @@ TSharedRef<ITableRow> SOptimusEditorGraphNode::MakeTableRowWidget(
 	}
 
 	RowWidget->SetContent(
-		SNew(SOptimusEditorGraphPinWidget, PinWidget.ToSharedRef(), bIsValue, RowWidget)
+		SNew(SOptimusEditorGraphPinWidget, PinWidget.ToSharedRef(), bShowValueWidget, RowWidget)
 		.PinLabel(this, &SOptimusEditorGraphNode::GetPinLabel, WeakPin)
 	);
 	

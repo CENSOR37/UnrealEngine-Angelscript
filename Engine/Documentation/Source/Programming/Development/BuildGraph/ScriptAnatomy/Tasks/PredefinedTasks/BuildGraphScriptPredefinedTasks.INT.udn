@@ -2,7 +2,7 @@ Availability: NoPublish
 Title: BuildGraph Predefined Tasks
 Crumbs: %ROOT%, Programming, Programming/Development, Programming/Development/BuildGraph, Programming/Development/BuildGraph/BuildGraphScriptTasks
 Description: This is a procedurally generated markdown page.
-version: 5.5
+version: 5.6
 parent:Programming/Development/BuildGraph/BuildGraphScriptTasks
 
 ### AgeStore
@@ -137,6 +137,7 @@ Copies files from one directory to another.
 | Files           | FileSpec  | Optional | Optional filter to be applied to the list of input files.                         |
 | From            | FileSpec  | Required | The pattern(s) to copy from (for example, Engine/*.txt).                          |
 | To              | FileSpec  | Required | The directory to copy to.                                                         |
+| Exclude         | FileSpec  | Optional | Optional pattern(s) to exclude from the copy for example, Engine/NoCopy*.txt)     |
 | Overwrite       | Boolean   | Optional | Whether or not to overwrite existing files.                                       |
 | Tag             | TagList   | Optional | Tag to be applied to build products of this task.                                 |
 | ErrorIfNotFound | Boolean   | Optional | Whether or not to throw an error if no files were found to copy                   |
@@ -158,7 +159,39 @@ Uploads an artifact to Horde
 | Keys        | String    | Optional | Queryable keys for this artifact, separated by semicolons.                                                                     |
 | Metadata    | String    | Optional | Other metadata for the artifact, separated by semicolons.                                                                      |
 | Symbols     | Boolean   | Optional | Whether to add aliases for symbol files                                                                                        |
+| Dedupe      | Boolean   | Optional | Whether to reuse blobs from the previous artifact                                                                              |
 | If          | Condition | Optional | Whether to execute this task. It is ignored if this condition evaluates to false.                                              |
+
+### CreateCloudArtifact
+
+Uploads an artifact to Cloud DDC
+
+|                          |               |          |                                                                                                                                                                                                                          |
+| ------------------------ | ------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Name                     | String        | Required | Name of the artifact                                                                                                                                                                                                     |
+| HordeArtifactName        | String        | Optional | Optional override of the name of the artifact as presented in Horde, defaults to name if not set                                                                                                                         |
+| Type                     | String        | Required | The artifact type. Determines the permissions and expiration policy for the artifact.                                                                                                                                    |
+| Description              | String        | Optional | Description for the artifact. Will be shown through the Horde dashboard.                                                                                                                                                 |
+| Platform                 | String        | Required | The platform the artifact is created for                                                                                                                                                                                 |
+| Project                  | FileReference | Optional | The uproject this artifact is created for                                                                                                                                                                                |
+| ProjectNameOverride      | String        | Optional | Override the project name, defaults to the filename of the uproject                                                                                                                                                      |
+| Host                     | String        | Optional | The platform the artifact is created for                                                                                                                                                                                 |
+| Namespace                | String        | Optional | The platform the artifact is created for                                                                                                                                                                                 |
+| AccessToken              | String        | Optional | The access token to use                                                                                                                                                                                                  |
+| BaseDir                  | String        | Optional | Base path for the uploaded files. All the tagged files must be under this directory. Defaults to the workspace root directory.                                                                                           |
+| StreamId                 | String        | Optional | Stream containing the artifact.                                                                                                                                                                                          |
+| Commit                   | String        | Optional | Commit for the uploaded artifact.                                                                                                                                                                                        |
+| Files                    | FileSpec      | Required | Files to include in the artifact.                                                                                                                                                                                        |
+| Metadata                 | String        | Optional | Other metadata for the artifact, separated by semicolons. Use key=value for each field.                                                                                                                                  |
+| Force                    | Boolean       | Optional | Force the blobs to be uploaded no matter if they exist or not                                                                                                                                                            |
+| BaselineBranch           | String        | Optional | The streamid used for your mainline, used to build content as patches on top of this branch if no other baselines exist.                                                                                                 |
+| MaxBlobUploadParallelism | Integer       | Optional | Set to upload more blobs in parallel, defaults to number of cores. Set to -1 to go as wide as possible.                                                                                                                  |
+| AllowMultipart           | Boolean       | Optional | Enable to use multipart endpoints if valuable                                                                                                                                                                            |
+| HttpVersion              | String        | Optional | Set the explicit http version to use. None to use http handshaking.                                                                                                                                                      |
+| Verify                   | Boolean       | Optional | Verify the contents after upload, essentially downloads the entire build to make sure all data was uploaded correctly. Takes a bit of time and is generally not needed but can be useful to detect issues in the upload. |
+| Verbose                  | Boolean       | Optional | Verbose logging output, can be useful to find out more information when an issue has occured.                                                                                                                            |
+| BoostWorkers             | Boolean       | Optional | Increase the number of worker threads used by zen, may cause machine to be less responsive but will generally improve upload times                                                                                       |
+| If                       | Condition     | Optional | Whether to execute this task. It is ignored if this condition evaluates to false.                                                                                                                                        |
 
 ### CsCompile
 
@@ -506,6 +539,7 @@ Creates files containing random data in the specified output directory. Used for
 
 |           |           |          |                                                                                   |
 | --------- | --------- | -------- | --------------------------------------------------------------------------------- |
+| Seed      | Integer   | Optional | Seed for the data generation                                                      |
 | Size      | Integer   | Optional | The size of each file.                                                            |
 | Count     | Integer   | Optional | Number of files to write.                                                         |
 | Different | Boolean   | Optional | Whether to generate different data for each output file.                          |
@@ -542,6 +576,46 @@ Renames a file, or group of files.
 | To    | String    | Required | The new name for the file(s). Should not include any path separators.                                    |
 | Tag   | TagList   | Optional | Tag to be applied to the renamed files.                                                                  |
 | If    | Condition | Optional | Whether to execute this task. It is ignored if this condition evaluates to false.                        |
+
+### RetrieveArtifact
+
+Retrieves an artifact from Horde
+
+|              |           |          |                                                                                       |
+| ------------ | --------- | -------- | ------------------------------------------------------------------------------------- |
+| Stream       | String    | Optional | Stream containing the artifact                                                        |
+| Commit       | String    | Optional | Change number for the artifact                                                        |
+| MaxCommit    | String    | Optional | Maximum commit for the artifact                                                       |
+| Name         | String    | Optional | Name of the artifact                                                                  |
+| Type         | String    | Required | The artifact type. Determines the permissions and expiration policy for the artifact. |
+| Keys         | String    | Optional | Keys for the artifact                                                                 |
+| OutputDir    | String    | Required | Output directory for                                                                  |
+| ScopeToJobId | Boolean   | Optional | Append the environment variable UE_HORDE_JOBID to the artifact query                  |
+| If           | Condition | Optional | Whether to execute this task. It is ignored if this condition evaluates to false.     |
+
+### RetrieveCloudArtifact
+
+Retrieves an artifact from Cloud DDC
+
+|                      |               |          |                                                                                                                                      |
+| -------------------- | ------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| StreamId             | String        | Optional | Stream containing the artifact                                                                                                       |
+| Commit               | String        | Optional | Change number for the artifact                                                                                                       |
+| MaxCommit            | String        | Optional | Maximum commit for the artifact                                                                                                      |
+| Name                 | String        | Optional | Name of the artifact                                                                                                                 |
+| Type                 | String        | Required | The artifact type. Determines the permissions and expiration policy for the artifact.                                                |
+| Keys                 | String        | Optional | Keys for the artifact                                                                                                                |
+| OutputDir            | String        | Required | Output directory for                                                                                                                 |
+| Platform             | String        | Required | The platform the artifact is created for                                                                                             |
+| Project              | FileReference | Required | The path to the uproject this artifact is created for                                                                                |
+| Host                 | String        | Optional | The platform the artifact is created for                                                                                             |
+| Namespace            | String        | Optional | The platform the artifact is created for                                                                                             |
+| AccessToken          | String        | Optional | The access token to use                                                                                                              |
+| AllowMultipleMatches | Boolean       | Optional | Set this to use the latest match if multiple artifacts are possible matches                                                          |
+| AllowMultipart       | Boolean       | Optional | Enable to use multipart endpoints if valuable                                                                                        |
+| HttpVersion          | String        | Optional | Set the explicit http version to use. None to use http handshaking.                                                                  |
+| BoostWorkers         | Boolean       | Optional | Increase the number of worker threads used by zen, may cause machine to be less responsive but will generally improve download times |
+| If                   | Condition     | Optional | Whether to execute this task. It is ignored if this condition evaluates to false.                                                    |
 
 ### SanitizeReceipt
 
@@ -715,25 +789,6 @@ Extract files from a zip archive.
 | Tag            | TagList            | Optional | Tag to be applied to the extracted files.                                         |
 | If             | Condition          | Optional | Whether to execute this task. It is ignored if this condition evaluates to false. |
 
-### Upload
-
-Uploads a set of files to Jupiter for future retrival
-
-|                    |                    |          |                                                                                                                                                                                       |
-| ------------------ | ------------------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| FromDir            | DirectoryReference | Required | The directory to read compressed files from.                                                                                                                                          |
-| Files              | FileSpec           | Optional | List of file specifications separated by semicolons (for example, *.cpp;Engine/.../*.bat), or the name of a tag set. Relative paths are taken from FromDir.                           |
-| JupiterNamespace   | String             | Required | The jupiter namespace used to upload the build. Used to control who has access to the build.                                                                                          |
-| JupiterKey         | String             | Required | The key of the build as will be used to download the build again. This has to be globally unique for this particular upload.                                                          |
-| ArchiveType        | String             | Required | The type of archive these files are from, will be added to the metadata                                                                                                               |
-| ProjectName        | String             | Required | The name of the project this set of files are associated with, will be added to the metadata                                                                                          |
-| Branch             | String             | Required | The source control branch these files were generated from, will be added to the metadata                                                                                              |
-| Changelist         | String             | Required | The source control revision these files were generated from, will be added to the metadata                                                                                            |
-| JupiterUrl         | String             | Required | Specify the url to the Jupiter instance to upload to                                                                                                                                  |
-| AdditionalMetadata | String             | Optional | Semi-colon separated list of '=' separated key value mappings to add to the metadata. E.g. Foo=bar;spam=eggs                                                                          |
-| LimitMemoryUsage   | Boolean            | Optional | If enabled file content is not kept in memory, results in lower memory usage but increased io as file contents needs to be read multiple times (for hashing as well as during upload) |
-| If                 | Condition          | Optional | Whether to execute this task. It is ignored if this condition evaluates to false.                                                                                                     |
-
 ### Wait
 
 Waits a defined number of seconds.
@@ -775,6 +830,7 @@ Exports an snapshot from Zen to a specified destination.
 | ---------------------------------- | ------------------ | -------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | Project                            | FileReference      | Optional | The project from which to export the snapshot                                                                                |
 | Platform                           | String             | Optional | The target platform(s) to export the snapshot for                                                                            |
+| Metadata                           | String             | Optional | The metadata to associate with the snapshot                                                                                  |
 | SnapshotBaseDescriptorFile         | FileReference      | Optional | A file to read with information about the snapshot that should be used as a base when exporting this new snapshot            |
 | SnapshotDescriptorFile             | FileReference      | Optional | A file to create with information about the snapshot that was exported                                                       |
 | DestinationStorageType             | String             | Required | The type of destination to export the snapshot to (cloud, ...)                                                               |
@@ -814,6 +870,23 @@ Imports an oplog from Zen to a specified destination.
 | Bucket      | String        | Optional | what bucket to use when importing from cloud                                                       |
 | Key         | String        | Optional | What key to use when importing from cloud                                                          |
 | If          | Condition     | Optional | Whether to execute this task. It is ignored if this condition evaluates to false.                  |
+
+### ZenImportSnapshot
+
+Imports a snapshot from a specified destination to Zen.
+
+|                           |               |          |                                                                                                                                    |
+| ------------------------- | ------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Project                   | FileReference | Required | The project into which snapshots should be imported                                                                                |
+| SnapshotDescriptorFile    | FileReference | Optional | A file to read with information about the snapshots to be imported                                                                 |
+| SnapshotDescriptorJSON    | String        | Optional | A JSON blob with information about the snapshots to be imported                                                                    |
+| OverridePlatformCookedDir | String        | Optional | Optional. Where to look for the ue.projectstore file. The pattern {Platform} can be used for importing multiple platforms at once. |
+| ForceImport               | Boolean       | Optional | Optional. If true, force import of the oplog (corresponds to --force on the Zen command line).                                     |
+| AsyncImport               | Boolean       | Optional | Optional. If true, import oplogs asynchronously (corresponds to --async on the Zen command line).                                  |
+| RemoteZenHost             | String        | Optional | Optional. Remote zenserver host to import snapshots into.                                                                          |
+| RemoteZenPort             | Integer       | Optional | Optional. Port on remote host which zenserver is listening on.                                                                     |
+| DestinationProjectId      | String        | Optional | Optional. Destination project ID to import snapshots into.                                                                         |
+| If                        | Condition     | Optional | Whether to execute this task. It is ignored if this condition evaluates to false.                                                  |
 
 ### ZenLaunch
 

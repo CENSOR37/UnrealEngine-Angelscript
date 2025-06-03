@@ -4,6 +4,7 @@
 #include "Subsystems/UnrealEditorSubsystem.h"
 #include "Animation/Skeleton.h"
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Editor.h"
 #include "EditorFramework/AssetImportData.h"
 #include "Engine/EngineTypes.h"
@@ -13,6 +14,7 @@
 #include "Engine/SkinnedAssetCommon.h"
 #include "FbxMeshUtils.h"
 #include "LODUtilities.h"
+#include "Misc/ScopedSlowTask.h"
 #include "ObjectTools.h"
 #include "PhysicsAssetUtils.h"
 #include "PhysicsEngine/PhysicsAsset.h"
@@ -463,6 +465,95 @@ bool USkeletalMeshEditorSubsystem::SetSectionVisibleInRayTracing(USkeletalMesh* 
 	return true;
 }
 
+UMaterialInterface* USkeletalMeshEditorSubsystem::GetMaterialSlotOverlayMaterial(const USkeletalMesh* SkeletalMesh, const int32 SlotIndex)
+{
+	TGuardValue<bool> UnattendedScriptGuard(GIsRunningUnattendedScript, true);
+
+	if (!EditorScriptingHelpers::CheckIfInEditorAndPIE())
+	{
+		return nullptr;
+	}
+
+	if (SkeletalMesh == nullptr)
+	{
+		UE_LOG(LogSkeletalMeshEditorSubsystem, Error, TEXT("GetMaterialSlotOverlayMaterial: The SkeletalMesh is null."));
+		return nullptr;
+	}
+
+	const TArray<FSkeletalMaterial>& SkeletalMaterials = SkeletalMesh->GetMaterials();
+	if (!SkeletalMaterials.IsValidIndex(SlotIndex))
+	{
+		UE_LOG(LogSkeletalMeshEditorSubsystem, Error, TEXT("GetMaterialSlotOverlayMaterial: Invalid skeletal mesh material slot index."));
+		return nullptr;
+	}
+	return SkeletalMaterials[SlotIndex].OverlayMaterialInterface;
+}
+
+bool USkeletalMeshEditorSubsystem::SetMaterialSlotOverlayMaterial(USkeletalMesh* SkeletalMesh, const int32 SlotIndex, UMaterialInterface* NewSectionOverlayMaterial)
+{
+	TGuardValue<bool> UnattendedScriptGuard(GIsRunningUnattendedScript, true);
+
+	if (!EditorScriptingHelpers::CheckIfInEditorAndPIE())
+	{
+		return false;
+	}
+
+	if (SkeletalMesh == nullptr)
+	{
+		UE_LOG(LogSkeletalMeshEditorSubsystem, Error, TEXT("GetMaterialSlotOverlayMaterial: The SkeletalMesh is null."));
+		return false;
+	}
+
+	TArray<FSkeletalMaterial>& SkeletalMaterials = SkeletalMesh->GetMaterials();
+	if (!SkeletalMaterials.IsValidIndex(SlotIndex))
+	{
+		UE_LOG(LogSkeletalMeshEditorSubsystem, Error, TEXT("GetMaterialSlotOverlayMaterial: Invalid skeletal mesh material slot index."));
+		return false;
+	}
+
+	//Make the change as a transaction and make sure the render data is rebuilt properly
+	{
+		FScopedTransaction Transaction(LOCTEXT("SetSectionOverlayMaterialTransactionName", "Set skeletal mesh section overlay material"));
+		SkeletalMesh->Modify();
+		SkeletalMaterials[SlotIndex] = NewSectionOverlayMaterial;
+	}
+
+	SkeletalMesh->PostEditChange();
+	//This will make the sk build synchronous
+	UMaterialInterface* MaterialValue = GetMaterialSlotOverlayMaterial(SkeletalMesh, SlotIndex);
+	ensure(MaterialValue == NewSectionOverlayMaterial);
+	return true;
+}
+
+UMaterialInterface* USkeletalMeshEditorSubsystem::GetSkeletalMeshOverlayMaterial(const USkeletalMesh* SkeletalMesh)
+{
+	if (!SkeletalMesh)
+	{
+		return nullptr;
+	}
+	return SkeletalMesh->GetOverlayMaterial();
+}
+
+bool USkeletalMeshEditorSubsystem::SetSkeletalMeshOverlayMaterial(USkeletalMesh* SkeletalMesh, UMaterialInterface* NewOverlayMaterial)
+{
+	if (!SkeletalMesh)
+	{
+		return false;
+	}
+
+	//Transaction scope
+	{
+		FScopedTransaction Transaction(LOCTEXT("SetSkeletalMeshOverlayMaterialTransactionName", "Set skeletal mesh overlay material"));
+		SkeletalMesh->Modify();
+		SkeletalMesh->SetOverlayMaterial(NewOverlayMaterial);
+	}
+	SkeletalMesh->PostEditChange();
+
+	UMaterialInterface* MaterialValue = GetSkeletalMeshOverlayMaterial(SkeletalMesh);
+	ensure(MaterialValue == NewOverlayMaterial);
+	return true;
+}
+
 int32 USkeletalMeshEditorSubsystem::GetLODMaterialSlot( USkeletalMesh* SkeletalMesh, int32 LODIndex, int32 SectionIndex )
 {
 	TGuardValue<bool> UnattendedScriptGuard( GIsRunningUnattendedScript, true );
@@ -525,12 +616,6 @@ bool USkeletalMeshEditorSubsystem::RenameSocket(USkeletalMesh* SkeletalMesh, FNa
 		return false;
 	}
 
-	if (OldName == NAME_None)
-	{
-		UE_LOG(LogSkeletalMeshEditorSubsystem, Error, TEXT("RenameSocket: The OldName is None."));
-		return false;
-	}
-
 	if (NewName == NAME_None)
 	{
 		UE_LOG(LogSkeletalMeshEditorSubsystem, Error, TEXT("RenameSocket: The NewName is None."));
@@ -550,10 +635,11 @@ bool USkeletalMeshEditorSubsystem::RenameSocket(USkeletalMesh* SkeletalMesh, FNa
 	}
 
 	USkeletalMeshSocket* SkeletonSocket = SkeletalMesh->GetSkeleton()->FindSocket(OldName);
-	if (SkeletonSocket == nullptr)
+	// If they're one and the same socket, it's because the USkeletalMesh::FindSocket falls back on searching the skeleton if it can't find the
+	// socket on the mesh itself. 
+	if (SkeletonSocket == MeshSocket)
 	{
-		UE_LOG(LogSkeletalMeshEditorSubsystem, Error, TEXT("RenameSocket: The socket named '%s' does not exist on the Skeleton."), *OldName.ToString());
-		return false;
+		SkeletonSocket = nullptr;
 	}
 
 	FScopedTransaction Transaction(LOCTEXT("RenameSocket", "Rename Socket"));
@@ -561,9 +647,12 @@ bool USkeletalMeshEditorSubsystem::RenameSocket(USkeletalMesh* SkeletalMesh, FNa
 	MeshSocket->Modify();
 	MeshSocket->SocketName = NewName;
 
-	SkeletonSocket->SetFlags(RF_Transactional);
-	SkeletonSocket->Modify();
-	SkeletonSocket->SocketName = NewName;
+	if (SkeletonSocket)
+	{
+		SkeletonSocket->SetFlags(RF_Transactional);
+		SkeletonSocket->Modify();
+		SkeletonSocket->SocketName = NewName;
+	}
 
 	FPreviewAssetAttachContainer& PreviewAssetAttachContainer = SkeletalMesh->GetPreviewAttachedAssetContainer();
 	bool bMeshModified = false;
@@ -680,6 +769,47 @@ int32 USkeletalMeshEditorSubsystem::ImportLOD(USkeletalMesh* BaseMesh, const int
 	GEditor->GetEditorSubsystem<UImportSubsystem>()->BroadcastAssetPostLODImport(BaseMesh, LODIndex);
 
 	return LODIndex;
+}
+
+bool USkeletalMeshEditorSubsystem::RemoveLODs(USkeletalMesh* BaseMesh, const TArray<int32> ToRemoveLODs)
+{
+	FSkeletalMeshUpdateContext UpdateContext;
+	UpdateContext.SkeletalMesh = BaseMesh;
+	int32 OriginalLODNumber = BaseMesh->GetLODNum();
+
+	// Close the mesh editor to be sure the editor is showing the correct data after the LODs are removed.
+	bool bMeshIsEdited = false;
+	UAssetEditorSubsystem* AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+	if (AssetEditorSubsystem->FindEditorForAsset(BaseMesh, false))
+	{
+		AssetEditorSubsystem->CloseAllEditorsForAsset(BaseMesh);
+		bMeshIsEdited = true;
+	}
+
+	// Now iterate over all skeletal mesh components to add them to the UpdateContext
+	for (TObjectIterator<USkeletalMeshComponent> It; It; ++It)
+	{
+		USkeletalMeshComponent* SkelComp = *It;
+		if (SkelComp->GetSkeletalMeshAsset() == BaseMesh)
+		{
+			UpdateContext.AssociatedComponents.Add(SkelComp);
+		}
+	}
+
+	FLODUtilities::RemoveLODs(UpdateContext, ToRemoveLODs);
+
+	if (bMeshIsEdited)
+	{
+		AssetEditorSubsystem->OpenEditorForAsset(BaseMesh);
+	}
+
+	int32 FinalLODNumber = BaseMesh->GetLODNum();
+	return (OriginalLODNumber - FinalLODNumber == ToRemoveLODs.Num());
+}
+
+bool USkeletalMeshEditorSubsystem::StripLODGeometry(USkeletalMesh* SkeletalMesh, const int32 LODIndex, UTexture2D* TextureMask, const float Threshold)
+{
+	return FLODUtilities::StripLODGeometry(SkeletalMesh, LODIndex, TextureMask, Threshold);
 }
 
 bool USkeletalMeshEditorSubsystem::ReimportAllCustomLODs(USkeletalMesh* SkeletalMesh)
@@ -938,6 +1068,145 @@ bool USkeletalMeshEditorSubsystem::AssignPhysicsAsset(USkeletalMesh* TargetMesh,
 	RefreshSkelMeshOnPhysicsAssetChange(TargetMesh);
 
 	return true;
+}
+
+bool USkeletalMeshEditorSubsystem::SetMorphTargetsToGeneratedByEngine(USkeletalMesh* SkeletalMesh, const TArray<FString>& OptionalNames)
+{
+	TArray<FString> MorphTargetNames = SkeletalMesh->K2_GetAllMorphTargetNames();
+	TArray<FString> ToSetGeneratedByEngineMorphTargetNames;
+	if (OptionalNames.IsEmpty())
+	{
+		ToSetGeneratedByEngineMorphTargetNames = MorphTargetNames;
+	}
+	else
+	{
+		for (const FString& OptionalMorphTargetName : OptionalNames)
+		{
+			if (MorphTargetNames.Contains(OptionalMorphTargetName))
+			{
+				ToSetGeneratedByEngineMorphTargetNames.Add(OptionalMorphTargetName);
+			}
+		}
+
+	}
+	if (ToSetGeneratedByEngineMorphTargetNames.IsEmpty())
+	{
+		return false;
+	}
+	bool bPreEditChangeCalled = false;
+	auto DoPreEditChange = [&SkeletalMesh, &bPreEditChangeCalled]()
+		{
+			if (!bPreEditChangeCalled)
+			{
+				bPreEditChangeCalled = true;
+				SkeletalMesh->PreEditChange(nullptr);
+			}
+		};
+	const int32 LodCount = SkeletalMesh->GetLODNum();
+	for (int32 LodIndex = 0; LodIndex < LodCount; ++LodIndex)
+	{
+		FSkeletalMeshLODInfo* LodInfo = SkeletalMesh->GetLODInfo(LodIndex);
+		if (LodInfo)
+		{
+			for (const FString& MorphTargetNameStr : ToSetGeneratedByEngineMorphTargetNames)
+			{
+				constexpr bool bGeneratedByEngineTrue = true;
+				if (LodInfo->ImportedMorphTargetSourceFilename.Contains(MorphTargetNameStr))
+				{
+					FMorphTargetImportedSourceFileInfo& MorphTargetImportedSourceFileInfo = LodInfo->ImportedMorphTargetSourceFilename.FindChecked(MorphTargetNameStr);
+					if(!MorphTargetImportedSourceFileInfo.IsGeneratedByEngine())
+					{
+						DoPreEditChange();
+						MorphTargetImportedSourceFileInfo.SetGeneratedByEngine(bGeneratedByEngineTrue);
+					}
+				}
+				else
+				{
+					DoPreEditChange();
+					LodInfo->ImportedMorphTargetSourceFilename.FindOrAdd(MorphTargetNameStr).SetGeneratedByEngine(bGeneratedByEngineTrue);
+				}
+			}
+		}
+	}
+	if (bPreEditChangeCalled)
+	{
+		SkeletalMesh->PostEditChange();
+	}
+	return bPreEditChangeCalled;
+}
+
+void USkeletalMeshEditorSubsystem::SetMorphTargetsToGeneratedByEngineForAllSkeletalMesh(const TArray<FString>& OptionalNames, const TArray<FName>& OptionalPaths)
+{
+	FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry");
+	TArray<FAssetData> AssetDatas;
+	FARFilter Filter;
+	
+	Filter.ClassPaths.Add(USkeletalMesh::StaticClass()->GetClassPathName());
+	Filter.bRecursiveClasses = false;
+	if (!OptionalPaths.IsEmpty())
+	{
+		Filter.bRecursivePaths = true;
+		Filter.PackagePaths = OptionalPaths;
+		Filter.bIncludeOnlyOnDiskAssets = false;
+	}
+	AssetRegistryModule.Get().GetAssets(Filter, AssetDatas);
+
+	const int32 AssetCount = AssetDatas.Num();
+	FText ProgressText = FText::Format(LOCTEXT("SetMorphTargetsToGeneratedByEngineForAllSkeletalMesh_SlowTask", "Iterating {0} skeletalmeshes..."), FText::AsNumber(AssetCount));
+	FScopedSlowTask Progress(AssetCount, ProgressText);
+	Progress.MakeDialog(true);
+	int32 ModifiedSkeletalMeshCount = 0;
+	for (const FAssetData& SkeletalMeshAsset : AssetDatas)
+	{
+		//Break if user ask to cancel the operation
+		if (Progress.ShouldCancel())
+		{
+			break;
+		}
+		//SkeletalMeshAsset.FindTag()
+		USkeletalMesh* SkeletalMesh = Cast<USkeletalMesh>(SkeletalMeshAsset.GetAsset());
+		if (SetMorphTargetsToGeneratedByEngine(SkeletalMesh, OptionalNames))
+		{
+			ModifiedSkeletalMeshCount++;
+			ProgressText = FText::Format(LOCTEXT("SetMorphTargetsToGeneratedByEngineForAllSkeletalMesh_SlowTask_modified", "Iterating {0} skeletalmeshes... modified count {1}"), FText::AsNumber(AssetCount), FText::AsNumber(ModifiedSkeletalMeshCount));
+		}
+		Progress.EnterProgressFrame(1, ProgressText);
+	}
+}
+
+void USkeletalMeshEditorSubsystem::GetSkeletonCurveMetaDataNames(const USkeleton* TargetSkeleton, TArray<FName>& OutNames, ESkelSubSysQueryCurvesMetatdataNamesFilter Filter)
+{
+	if (!TargetSkeleton)
+	{
+		return;
+	}
+	TargetSkeleton->ForEachCurveMetaData([&OutNames, &Filter](FName CurveName, const FCurveMetaData& CurveMetaData)
+	{
+		switch(Filter)
+		{
+			case ESkelSubSysQueryCurvesMetatdataNamesFilter::All:
+			{
+				OutNames.Add(CurveName);
+				break;
+			}
+			case ESkelSubSysQueryCurvesMetatdataNamesFilter::MorphTargetOnly:
+			{
+				if (CurveMetaData.Type.bMorphtarget)
+				{
+					OutNames.Add(CurveName);
+				}
+				break;
+			}
+			case ESkelSubSysQueryCurvesMetatdataNamesFilter::MaterialOnly:
+			{
+				if (CurveMetaData.Type.bMaterial)
+				{
+					OutNames.Add(CurveName);
+				}
+				break;
+			}
+		}
+	});
 }
 
 #undef LOCTEXT_NAMESPACE

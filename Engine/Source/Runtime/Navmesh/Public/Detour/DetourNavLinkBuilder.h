@@ -29,7 +29,7 @@ struct dtLinkBuilderConfig
 struct rcHeightfield;
 struct rcCompactHeightfield;
 
-struct NAVMESH_API dtLinkBuilderData
+struct dtLinkBuilderData
 {
 	bool generatingLinks = false;
 };
@@ -113,7 +113,7 @@ private:
 	};
 	
 public:
-	struct NAVMESH_API EdgeSampler
+	struct EdgeSampler
 	{
 		Trajectory2D trajectory;
 	
@@ -152,6 +152,9 @@ private:
 
 	friend NAVMESH_API void duDebugDrawNavLinkBuilder(struct duDebugDraw* dd, const dtNavLinkBuilder& linkBuilder, unsigned int drawFlags, const EdgeSampler* es);
 	
+	friend NAVMESH_API void duDebugDrawTrajectorySamples(struct duDebugDraw* dd, const dtNavLinkBuilder& linkBuilder, const dtReal* pa, const dtReal* pb,
+														 const dtNavLinkBuilder::Trajectory2D* trajectory, const dtReal* trajectoryDir);
+	
 public:
 	// Loops through contours to store edge points in world coordinates.
 	NAVMESH_API bool findEdges(rcContext& ctx, const rcConfig& cfg, const dtLinkBuilderConfig& builderConfig,
@@ -164,7 +167,7 @@ public:
 	NAVMESH_API void debugBuildEdge(const dtLinkBuilderConfig& acfg, dtNavLinkAction action, int edgeIndex, EdgeSampler& sampler);
 	
 private:
-	void initTrajectorySamples(Trajectory2D* trajectory) const;
+	void initTrajectorySamples(const float groundRange, Trajectory2D* trajectory) const;
 	bool isTrajectoryClear(const dtReal* pa, const dtReal* pb, const Trajectory2D* trajectory, const dtReal* trajectoryDir) const;
 	
 	int findPotentialJumpOverEdges(const dtReal* sp, const dtReal* sq,

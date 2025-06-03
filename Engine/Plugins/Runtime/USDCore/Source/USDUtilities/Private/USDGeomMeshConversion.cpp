@@ -9,8 +9,8 @@
 #include "USDClassesModule.h"
 #include "USDConversionUtils.h"
 #include "USDDrawModeComponent.h"
+#include "USDErrorUtils.h"
 #include "USDLayerUtils.h"
-#include "USDLog.h"
 #include "USDMemory.h"
 #include "USDObjectUtils.h"
 #include "USDPrimConversion.h"
@@ -29,6 +29,7 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
 #include "GeometryCache.h"
+#include "GeometryCacheHelpers.h"
 #include "GeometryCacheMeshData.h"
 #include "GeometryCacheTrack.h"
 #include "Materials/MaterialInstanceConstant.h"
@@ -36,6 +37,7 @@
 #include "MeshDescription.h"
 #include "Misc/Paths.h"
 #include "Rendering/SkeletalMeshRenderData.h"
+#include "SkeletalMeshAttributes.h"
 #include "SkeletalRenderPublic.h"
 #include "StaticMeshAttributes.h"
 #include "StaticMeshOperations.h"
@@ -75,6 +77,10 @@
 #include "pxr/usd/usdShade/tokens.h"
 #include "pxr/usd/usdSkel/bindingAPI.h"
 #include "pxr/usd/usdSkel/root.h"
+#include "pxr/usd/usdSkel/skeletonQuery.h"
+#include "pxr/usd/usdSkel/skinningQuery.h"
+#include "pxr/usd/usdSkel/utils.h"
+#include "pxr/usd/usdVol/volume.h"
 #include "pxr/usdImaging/usdImaging/implicitSurfaceMeshUtils.h"
 #include "USDIncludesEnd.h"
 
@@ -126,8 +132,6 @@ static FAutoConsoleVariableRef CVarSkipMeshTangentComputation(
 	GSkipMeshTangentComputation,
 	TEXT("Skip computing tangents for meshes. With meshes with a huge numer of vertices, it can take a very long time to compute them.")
 );
-
-const FName MeshAttribute::VertexInstance::Velocity("Velocity");
 
 namespace UE::UsdGeomMeshConversion::Private
 {
@@ -281,7 +285,7 @@ namespace UE::UsdGeomMeshConversion::Private
 
 				for (pxr::GfVec3f& Point : Points)
 				{
-					Point = ZToXAxis.Transform(Point);
+					Point = pxr::GfVec3f(ZToXAxis.Transform(Point));
 				}
 
 				return Points;
@@ -299,7 +303,7 @@ namespace UE::UsdGeomMeshConversion::Private
 
 				for (pxr::GfVec3f& Point : Points)
 				{
-					Point = ZToYAxis.Transform(Point);
+					Point = pxr::GfVec3f(ZToYAxis.Transform(Point));
 				}
 
 				return Points;
@@ -327,7 +331,7 @@ namespace UE::UsdGeomMeshConversion::Private
 
 				for (pxr::GfVec3f& Point : Points)
 				{
-					Point = ZToXAxis.Transform(Point);
+					Point = pxr::GfVec3f(ZToXAxis.Transform(Point));
 				}
 
 				return Points;
@@ -345,7 +349,7 @@ namespace UE::UsdGeomMeshConversion::Private
 
 				for (pxr::GfVec3f& Point : Points)
 				{
-					Point = ZToYAxis.Transform(Point);
+					Point = pxr::GfVec3f(ZToYAxis.Transform(Point));
 				}
 
 				return Points;
@@ -902,7 +906,8 @@ namespace UE::UsdGeomMeshConversion::Private
 		FMeshDescription& OutMeshDescription,
 		UsdUtils::FUsdPrimMaterialAssignmentInfo& OutMaterialAssignments,
 		UsdToUnreal::FUsdMeshConversionOptions& Options,
-		bool bIsFirstPrim,
+		bool bSkipTransform,
+		bool bSkipVisibility,
 		bool bIsInsideSkelRoot
 	)
 	{
@@ -912,9 +917,7 @@ namespace UE::UsdGeomMeshConversion::Private
 			return true;
 		}
 
-		FTransform ChildTransform = Options.AdditionalTransform;
-
-		if (!bIsFirstPrim)
+		if (!bSkipVisibility)
 		{
 			// Ignore invisible child meshes.
 			//
@@ -946,7 +949,11 @@ namespace UE::UsdGeomMeshConversion::Private
 					}
 				}
 			}
+		}
 
+		FTransform ChildTransform = Options.AdditionalTransform;
+		if (!bSkipTransform)
+		{
 			if (pxr::UsdGeomXformable Xformable = pxr::UsdGeomXformable(Prim))
 			{
 				FTransform LocalChildTransform;
@@ -976,7 +983,8 @@ namespace UE::UsdGeomMeshConversion::Private
 		}
 		// Check for primitive types directly (don't just check for Gprim here because if we get something else like a UsdVolVolume or
 		// UsdGeomBasisCurves ConvertGeomPrimitive will return false and we will dump our MeshDescription)
-		else if (Prim.IsA<pxr::UsdGeomCapsule>() || Prim.IsA<pxr::UsdGeomCone>() || Prim.IsA<pxr::UsdGeomCube>() || Prim.IsA<pxr::UsdGeomCylinder>() || Prim.IsA<pxr::UsdGeomPlane>() || Prim.IsA<pxr::UsdGeomSphere>())
+		else if (Prim.IsA<pxr::UsdGeomCapsule>() || Prim.IsA<pxr::UsdGeomCone>() || Prim.IsA<pxr::UsdGeomCube>() || Prim.IsA<pxr::UsdGeomCylinder>()
+				 || Prim.IsA<pxr::UsdGeomPlane>() || Prim.IsA<pxr::UsdGeomSphere>())
 		{
 			bSuccess = UsdToUnreal::ConvertGeomPrimitive(Prim, OutMeshDescription, OutMaterialAssignments, Options);
 		}
@@ -997,14 +1005,15 @@ namespace UE::UsdGeomMeshConversion::Private
 					break;
 				}
 
-				const bool bChildIsFirstPrim = false;
+				const bool bSkipTransformOrVisibility = false;
 
 				bSuccess &= RecursivelyCollapseChildMeshes(
 					ChildPrim,
 					OutMeshDescription,
 					OutMaterialAssignments,
 					Options,
-					bChildIsFirstPrim,
+					bSkipTransformOrVisibility,
+					bSkipTransformOrVisibility,
 					bIsInsideSkelRoot || ChildPrim.IsA<pxr::UsdSkelRoot>()
 				);
 			}
@@ -1118,6 +1127,13 @@ namespace UE::UsdGeomMeshConversion::Private
 		return UsdUtils::CombinePrimvarsIntoUVSets(AllPrimvars, PreferredPrimvars);
 	}
 
+	struct FUsdRawBoneInfluence	   // just weight, vertex, and Bone, sorted in CopySkinWeightsToAttribute
+	{
+		float Weight;
+		int32 VertexIndex;
+		int32 BoneIndex;
+	};
+
 	// Unconverted, raw USD mesh data to convert into a MeshDescription
 	struct FUsdMeshData
 	{
@@ -1136,6 +1152,24 @@ namespace UE::UsdGeomMeshConversion::Private
 		pxr::VtArray<pxr::GfVec3f> DisplayColors;
 		pxr::VtArray<float> DisplayOpacities;
 		TArray<pxr::VtArray<pxr::GfVec2f>> UVSets;
+
+		// Custom attributes, that may come from primvars (used essentially for baking textures in Interchange)
+		struct FPrimvar
+		{
+			using FPrimvarType = TVariant<
+				pxr::VtArray<bool>,
+				pxr::VtArray<int32>,
+				pxr::VtArray<float>,
+				pxr::VtArray<pxr::GfVec2f>,
+				pxr::VtArray<pxr::GfVec3f>,
+				pxr::VtArray<pxr::GfVec4f>>;
+
+			FPrimvarType Data;
+			pxr::VtArray<int> Indices;
+			pxr::TfToken Interpolation;
+		};
+
+		TMap<FString, FPrimvar> Primvars;
 
 		pxr::TfToken PointInterpolation;
 		pxr::TfToken NormalInterpolation;
@@ -1169,13 +1203,184 @@ namespace UE::UsdGeomMeshConversion::Private
 
 		TOptional<int32> ProvidedNumUVSets;
 		int32 MaterialIndexOffset = 0;
+
+		// Attributes for SkeletalMesh:
+		TArray<FUsdRawBoneInfluence> Influences;
 	};
+
+	// https://en.cppreference.com/w/cpp/utility/variant/visit2
+	// Helper type for the visitor
+	template<class... Ts>
+	struct TOverloaded : Ts...
+	{
+		using Ts::operator()...;
+	};
+	// Explicit deduction guide (not needed as of C++20
+	template<class... Ts>
+	TOverloaded(Ts...) -> TOverloaded<Ts...>;
+
+	namespace USDSkeletalDataConversion
+	{
+		bool HasMultipleRootBones(const pxr::UsdSkelSkeletonQuery& SkeletonQuery)
+		{
+			const pxr::UsdSkelTopology& SkelTopology = SkeletonQuery.GetTopology();
+			const pxr::VtArray<int>& JointParentIndices = SkelTopology.GetParentIndices();
+			bool bFoundRoot = false;
+			for (int ParentIndex : JointParentIndices)
+			{
+				if (ParentIndex == INDEX_NONE)
+				{
+					if (bFoundRoot)
+					{
+						return true;
+					}
+					bFoundRoot = true;
+				}
+			}
+
+			return false;
+		}
+
+		// Based on SkeletalMeshLODImporterData.cpp 's CopySkinWeightsToAttribute.
+		void CopySkinWeightsToAttribute(
+			const TArray<FUsdRawBoneInfluence>& InInfluences,
+			const TArray<FVertexID>& InVertexIDMap,
+			FSkinWeightsVertexAttributesRef OutSkinWeightsAttribute
+		)
+		{
+			using namespace UE::AnimationCore;
+
+			// The weights are stored with links back to the vertices, rather than being compact.
+			// Make a copy of the weights, sort them by vertex id and go by equal vertex-id strides.
+			// We could do an indirection but the traversal + setup cost is probably not worth it.
+			TArray<FUsdRawBoneInfluence> SortedInfluences(InInfluences);
+			SortedInfluences.Sort(
+				[](const FUsdRawBoneInfluence& A, const FUsdRawBoneInfluence& B)
+				{
+					return A.VertexIndex < B.VertexIndex;
+				}
+			);
+
+			// Do the base skin weights first. We do the alternate skin weights later, since they may require geometric remapping.
+			TArray<FBoneWeight> BoneWeights;
+			for (int32 StartStride = 0, EndStride = 0; EndStride != SortedInfluences.Num(); StartStride = EndStride)
+			{
+				const int32 VertexIndex = SortedInfluences[StartStride].VertexIndex;
+
+				// There exist meshes where the influence map got auto-filled with 100% weight on root in by using the wedge count of the raw mesh,
+				// due to missing weights (e.g. static mesh imported as a skeletal mesh), and so may refer to vertices that don't exist.
+				// We just stop when we get to the broken set and ignore the rest.
+				if (VertexIndex >= InVertexIDMap.Num())
+				{
+					break;
+				}
+
+				EndStride = StartStride + 1;
+				while (EndStride < SortedInfluences.Num() && VertexIndex == SortedInfluences[EndStride].VertexIndex)
+				{
+					EndStride++;
+				}
+
+				BoneWeights.Reset(0);
+				for (int32 Idx = StartStride; Idx < EndStride; Idx++)
+				{
+					const FUsdRawBoneInfluence& RawInfluence = SortedInfluences[Idx];
+					int32 BoneIndex = RawInfluence.BoneIndex;
+
+					FBoneWeight BoneWeight(static_cast<FBoneIndexType>(BoneIndex), RawInfluence.Weight);
+					BoneWeights.Add(BoneWeight);
+				}
+
+				if (BoneWeights.IsEmpty())
+				{
+					const FBoneWeight RootBoneWeight(0, 1.0f);
+					BoneWeights.Add(RootBoneWeight);
+				}
+
+				OutSkinWeightsAttribute.Set(InVertexIDMap[VertexIndex], BoneWeights);
+			}
+		}
+	}	 // namespace USDSkeletalDataConversion
+
+	void CollectPrimvarData(const pxr::UsdPrim& Prim, const UsdToUnreal::FUsdMeshConversionOptions& Options, FUsdMeshData& InOutMeshData)
+	{
+		using namespace UsdToUnreal;
+		const pxr::TfToken DefaultInterpolation = pxr::UsdGeomTokens->varying;
+
+		pxr::UsdGeomPrimvarsAPI PrimvarAPI{Prim};
+		std::vector<pxr::UsdGeomPrimvar> Primvars = PrimvarAPI.GetPrimvarsWithAuthoredValues();
+		for (const pxr::UsdGeomPrimvar& Primvar : Primvars)
+		{
+			std::string PrimvarName = Primvar.GetPrimvarName().GetString();
+			if (PrimvarName == "displayColor" || PrimvarName == "displayOpacity" || PrimvarName == "st"
+				|| (Options.ImportPrimvars == FUsdMeshConversionOptions::EImportPrimvar::Bake
+					&& !Options.PrimvarNames.Contains(UTF8_TO_TCHAR(PrimvarName.c_str()))))
+			{
+				continue;
+			}
+
+			std::string PrimvarType = Primvar.GetTypeName().GetAsToken().GetString();
+			FUsdMeshData::FPrimvar CustomPrimvar;
+
+			if (pxr::VtArray<float> PrimvarFloat; PrimvarType == pxr::SdfValueTypeNames->FloatArray && Primvar.Get(&(PrimvarFloat), Options.TimeCode))
+			{
+				CustomPrimvar.Data.Set<pxr::VtArray<float>>(PrimvarFloat);
+			}
+			else if (pxr::VtArray<int32> PrimvarInt; PrimvarType == pxr::SdfValueTypeNames->IntArray && Primvar.Get(&(PrimvarInt), Options.TimeCode))
+			{
+				CustomPrimvar.Data.Set<pxr::VtArray<int32>>(PrimvarInt);
+			}
+			else if (pxr::VtArray<bool> PrimvarBool;
+					 PrimvarType == pxr::SdfValueTypeNames->BoolArray && Primvar.Get(&(PrimvarBool), Options.TimeCode))
+			{
+				CustomPrimvar.Data.Set<pxr::VtArray<bool>>(PrimvarBool);
+			}
+			else if (pxr::VtArray<pxr::GfVec2f> PrimvarFloat2;
+					 PrimvarType == pxr::SdfValueTypeNames->Float2Array && Primvar.Get(&(PrimvarFloat2), Options.TimeCode))
+			{
+				CustomPrimvar.Data.Set<pxr::VtArray<pxr::GfVec2f>>(PrimvarFloat2);
+			}
+			else if (pxr::VtArray<pxr::GfVec3f> PrimvarFloat3;
+					 PrimvarType == pxr::SdfValueTypeNames->Float3Array && Primvar.Get(&(PrimvarFloat3), Options.TimeCode))
+			{
+				CustomPrimvar.Data.Set<pxr::VtArray<pxr::GfVec3f>>(PrimvarFloat3);
+			}
+			else if (pxr::VtArray<pxr::GfVec4f> PrimvarFloat4;
+					 PrimvarType == pxr::SdfValueTypeNames->Float4Array && Primvar.Get(&(PrimvarFloat4), Options.TimeCode))
+			{
+				CustomPrimvar.Data.Set<pxr::VtArray<pxr::GfVec4f>>(PrimvarFloat4);
+			}
+			else
+			{
+				USD_LOG_WARNING(TEXT("Storage of primvar type '%s' not yet supported."), *UsdToUnreal::ConvertString(PrimvarType));
+			}
+
+			bool bDataCollected = false;
+			Visit(
+				[&bDataCollected](auto&& Value)
+				{
+					bDataCollected = !Value.empty();
+				},
+				CustomPrimvar.Data
+			);
+
+			// only add if we collected the data
+			if (bDataCollected)
+			{
+				CustomPrimvar.Interpolation = GetAttrInterpolation(Primvar, DefaultInterpolation);
+				Primvar.GetIndices(&CustomPrimvar.Indices, Options.TimeCode);
+				InOutMeshData.Primvars.FindOrAdd(PrimvarName.c_str(), MoveTemp(CustomPrimvar));
+			}
+		}
+	}
 
 	bool CollectMeshData(
 		const pxr::UsdPrim& Prim,
 		const UsdToUnreal::FUsdMeshConversionOptions& Options,
 		FUsdMeshData& InOutMeshData,
-		UsdUtils::FUsdPrimMaterialAssignmentInfo& InOutCombinedMaterialAssignments
+		UsdUtils::FUsdPrimMaterialAssignmentInfo& InOutCombinedMaterialAssignments,
+		const pxr::UsdSkelSkinningQuery* SkinningQuery = nullptr,
+		const pxr::UsdSkelSkeletonQuery* SkeletonQuery = nullptr
 	)
 	{
 		FScopedUsdAllocs Allocs;
@@ -1184,6 +1389,62 @@ namespace UE::UsdGeomMeshConversion::Private
 		if (!Gprim)
 		{
 			return false;
+		}
+
+		const bool bProcessSkeletalAttributes = SkeletonQuery && SkeletonQuery->IsValid() && SkinningQuery && SkinningQuery->IsValid();
+
+		auto GetOrEarliest = [&Prim](const auto& AttributeOrPrimvar, auto& OutputArray, pxr::UsdTimeCode TimeCode)
+		{
+			const bool bResult = AttributeOrPrimvar.Get(&OutputArray, TimeCode);
+
+			// Some DCCs seem to output all their mesh data in a single time sample sometimes, as opposed to on the default time code.
+			// When importing, by default we'll exclusively sample the Default timecode, which means we won't find anything in that
+			// case, and so Get() and the mesh parsing as a whole will likely fail.
+			// Here we use a fallback to also check the earliest time code in that case.
+			if (!bResult && TimeCode.IsDefault() && AttributeOrPrimvar.HasAuthoredValue())
+			{
+				if (AttributeOrPrimvar.Get(&OutputArray, pxr::UsdTimeCode::EarliestTime()))
+				{
+					USD_LOG_WARNING(
+						TEXT(
+							"Mesh data attribute or primvar '%s' of prim '%s' exclusively has time samples but was sampled at the default time code, which failed. The importer will fallback to sampling the earliest time code instead."
+						),
+						*UsdToUnreal::ConvertToken(AttributeOrPrimvar.GetName()),
+						*UsdToUnreal::ConvertPath(Prim.GetPrimPath())
+					);
+				}
+			}
+		};
+		auto GetIndicesOrEarliest = [&Prim](const auto& AttributeOrPrimvar, auto& OutputArray, pxr::UsdTimeCode TimeCode)
+		{
+			const bool bResult = AttributeOrPrimvar.GetIndices(&OutputArray, TimeCode);
+			if (!bResult && TimeCode.IsDefault() && AttributeOrPrimvar.HasAuthoredValue())
+			{
+				AttributeOrPrimvar.GetIndices(&OutputArray, pxr::UsdTimeCode::EarliestTime());
+			}
+		};
+
+		// Collect GeomBindTransform if we have one
+		bool bApplyGeomBindTransform = false;
+		pxr::GfMatrix4d GeomBindTransform{1.0};
+		pxr::GfMatrix4d InvTransposeGeomBindTransform{1.0};
+		if (bProcessSkeletalAttributes && SkinningQuery)
+		{
+			GeomBindTransform = SkinningQuery->GetGeomBindTransform(Options.TimeCode);
+			if (GeomBindTransform != pxr::GfMatrix4d(1.0))	  // This is USD's identity
+			{
+				if (GeomBindTransform.GetDeterminant() == 0.0)
+				{
+					// Can't invert, just use as-is
+					USD_LOG_WARNING(TEXT("Failed to invert geomBindTransform for prim '%s'"), *UsdToUnreal::ConvertPath(Prim.GetPrimPath()));
+					InvTransposeGeomBindTransform = GeomBindTransform;
+				}
+				else
+				{
+					InvTransposeGeomBindTransform = GeomBindTransform.GetInverse().GetTranspose();
+				}
+				bApplyGeomBindTransform = true;
+			}
 		}
 
 		// All pointsBased/Gprim attributes we'll retrieve happen to have default varying interpolation
@@ -1196,31 +1457,31 @@ namespace UE::UsdGeomMeshConversion::Private
 		// DisplayColors
 		if (pxr::UsdGeomPrimvar DisplayColorsPrimvar = Gprim.GetDisplayColorPrimvar())
 		{
-			DisplayColorsPrimvar.Get(&InOutMeshData.DisplayColors, Options.TimeCode);
+			GetOrEarliest(DisplayColorsPrimvar, InOutMeshData.DisplayColors, Options.TimeCode);
+			GetIndicesOrEarliest(DisplayColorsPrimvar, InOutMeshData.DisplayColorIndices, Options.TimeCode);
 			InOutMeshData.DisplayColorInterpolation = GetAttrInterpolation(DisplayColorsPrimvar, DefaultInterpolation);
-			DisplayColorsPrimvar.GetIndices(&InOutMeshData.DisplayColorIndices, Options.TimeCode);
 		}
 
 		// DisplayOpacities
 		if (pxr::UsdGeomPrimvar DisplayOpacitiesPrimvar = Gprim.GetDisplayOpacityPrimvar())
 		{
-			DisplayOpacitiesPrimvar.Get(&InOutMeshData.DisplayOpacities, Options.TimeCode);
+			GetOrEarliest(DisplayOpacitiesPrimvar, InOutMeshData.DisplayOpacities, Options.TimeCode);
+			GetIndicesOrEarliest(DisplayOpacitiesPrimvar, InOutMeshData.DisplayOpacityIndices, Options.TimeCode);
 			InOutMeshData.DisplayOpacityInterpolation = GetAttrInterpolation(DisplayOpacitiesPrimvar, DefaultInterpolation);
-			DisplayOpacitiesPrimvar.GetIndices(&InOutMeshData.DisplayOpacityIndices, Options.TimeCode);
 		}
 
 		if (pxr::UsdGeomMesh UsdMesh{Prim})
 		{
 			// Faces
-			if (pxr::UsdAttribute FaceVertexCountsAttr = UsdMesh.GetFaceVertexCountsAttr())
+			if (pxr::UsdAttribute FaceVertexCountsAttr = UsdMesh.GetFaceVertexCountsAttr())  
 			{
-				FaceVertexCountsAttr.Get(&InOutMeshData.FaceVertexCounts, Options.TimeCode);
+				GetOrEarliest(FaceVertexCountsAttr, InOutMeshData.FaceVertexCounts, Options.TimeCode);
 			}
 
 			// Vertex indices
 			if (pxr::UsdAttribute FaceVertexIndicesAttr = UsdMesh.GetFaceVertexIndicesAttr())
 			{
-				FaceVertexIndicesAttr.Get(&InOutMeshData.FaceVertexIndices, Options.TimeCode);
+				GetOrEarliest(FaceVertexIndicesAttr, InOutMeshData.FaceVertexIndices, Options.TimeCode);
 			}
 
 			// Points
@@ -1228,34 +1489,54 @@ namespace UE::UsdGeomMeshConversion::Private
 			{
 				// Should points always have "vertex" interpolation? Having "varying" forces it to just tessellate instead,
 				// and all OpenSubdiv tutorials use the vertex interpolation type for it
-				PointsPrimvar.Get(&InOutMeshData.Points, Options.TimeCode);
+				GetOrEarliest(PointsPrimvar, InOutMeshData.Points, Options.TimeCode);
+				GetIndicesOrEarliest(PointsPrimvar, InOutMeshData.PointIndices, Options.TimeCode);
 				InOutMeshData.PointInterpolation = GetAttrInterpolation(PointsPrimvar, pxr::UsdGeomTokens->vertex);
-				PointsPrimvar.GetIndices(&InOutMeshData.PointIndices, Options.TimeCode);
 			}
 			else if (pxr::UsdAttribute PointsAttr = UsdMesh.GetPointsAttr())
 			{
-				PointsAttr.Get(&InOutMeshData.Points, Options.TimeCode);
+				GetOrEarliest(PointsAttr, InOutMeshData.Points, Options.TimeCode);
 				InOutMeshData.PointInterpolation = GetAttrInterpolation(PointsAttr, pxr::UsdGeomTokens->vertex);
+			}
+			if (bApplyGeomBindTransform)
+			{
+				for (pxr::GfVec3f& Point : InOutMeshData.Points)
+				{
+					Point = static_cast<pxr::GfVec3f>(GeomBindTransform.Transform(Point));
+				}
 			}
 
 			// Normals
 			if (pxr::UsdGeomPrimvar NormalsPrimvar = pxr::UsdGeomPrimvar(Prim.GetAttribute(UnrealIdentifiers::PrimvarsNormals)))
 			{
-				NormalsPrimvar.Get(&InOutMeshData.Normals, Options.TimeCode);
+				GetOrEarliest(NormalsPrimvar, InOutMeshData.Normals, Options.TimeCode);
+				GetIndicesOrEarliest(NormalsPrimvar, InOutMeshData.NormalIndices, Options.TimeCode);
 				InOutMeshData.NormalInterpolation = GetAttrInterpolation(NormalsPrimvar, DefaultInterpolation);
-				NormalsPrimvar.GetIndices(&InOutMeshData.NormalIndices, Options.TimeCode);
 			}
 			else if (pxr::UsdAttribute NormalsAttr = UsdMesh.GetNormalsAttr())
 			{
-				NormalsAttr.Get(&InOutMeshData.Normals, Options.TimeCode);
+				GetOrEarliest(NormalsAttr, InOutMeshData.Normals, Options.TimeCode);
 				InOutMeshData.NormalInterpolation = GetAttrInterpolation(NormalsAttr, DefaultInterpolation);
+			}
+			if (bApplyGeomBindTransform)
+			{
+				for (pxr::GfVec3f& Normal : InOutMeshData.Normals)
+				{
+					Normal = static_cast<pxr::GfVec3f>(InvTransposeGeomBindTransform.TransformDir(Normal));
+				}
 			}
 
 			// Velocities
 			if (pxr::UsdAttribute VelocitiesAttr = UsdMesh.GetVelocitiesAttr())
 			{
-				VelocitiesAttr.Get(&InOutMeshData.Velocities, Options.TimeCode);
+				GetOrEarliest(VelocitiesAttr, InOutMeshData.Velocities, Options.TimeCode);
 				InOutMeshData.VelocityInterpolation = GetAttrInterpolation(VelocitiesAttr, DefaultInterpolation);
+			}
+
+			// Custom primvars
+			if (Options.ImportPrimvars != UsdToUnreal::FUsdMeshConversionOptions::EImportPrimvar::Standard)
+			{
+				CollectPrimvarData(Prim, Options, InOutMeshData);
 			}
 
 			// Collect the subdivision attributes only if we plan on subdividing
@@ -1263,54 +1544,54 @@ namespace UE::UsdGeomMeshConversion::Private
 			{
 				if (pxr::UsdAttribute SubdivSchemeAttr = UsdMesh.GetSubdivisionSchemeAttr())
 				{
-					SubdivSchemeAttr.Get(&InOutMeshData.SubdivScheme, Options.TimeCode);
+					GetOrEarliest(SubdivSchemeAttr, InOutMeshData.SubdivScheme, Options.TimeCode);
 				}
 
 				if (InOutMeshData.SubdivScheme != pxr::UsdGeomTokens->none)
 				{
 					if (pxr::UsdAttribute InterpolateBoundaryAttr = UsdMesh.GetInterpolateBoundaryAttr())
 					{
-						InterpolateBoundaryAttr.Get(&InOutMeshData.InterpolateBoundary, Options.TimeCode);
+						GetOrEarliest(InterpolateBoundaryAttr, InOutMeshData.InterpolateBoundary, Options.TimeCode);
 					}
 
 					if (pxr::UsdAttribute FaceVaryingInterpolationAttr = UsdMesh.GetFaceVaryingLinearInterpolationAttr())
 					{
-						FaceVaryingInterpolationAttr.Get(&InOutMeshData.FaceVaryingInterpolation, Options.TimeCode);
+						GetOrEarliest(FaceVaryingInterpolationAttr, InOutMeshData.FaceVaryingInterpolation, Options.TimeCode);
 					}
 
 					if (pxr::UsdAttribute TriangleSubdivisionAttr = UsdMesh.GetTriangleSubdivisionRuleAttr())
 					{
-						TriangleSubdivisionAttr.Get(&InOutMeshData.TriangleSubdivision, Options.TimeCode);
+						GetOrEarliest(TriangleSubdivisionAttr, InOutMeshData.TriangleSubdivision, Options.TimeCode);
 					}
 
 					if (pxr::UsdAttribute CornerIndicesAttr = UsdMesh.GetCornerIndicesAttr())
 					{
-						CornerIndicesAttr.Get(&InOutMeshData.CornerIndices, Options.TimeCode);
+						GetOrEarliest(CornerIndicesAttr, InOutMeshData.CornerIndices, Options.TimeCode);
 					}
 
 					if (pxr::UsdAttribute CornerSharpnessesAttr = UsdMesh.GetCornerSharpnessesAttr())
 					{
-						CornerSharpnessesAttr.Get(&InOutMeshData.CornerSharpnesses, Options.TimeCode);
+						GetOrEarliest(CornerSharpnessesAttr, InOutMeshData.CornerSharpnesses, Options.TimeCode);
 					}
 
 					if (pxr::UsdAttribute CreaseIndicesAttr = UsdMesh.GetCreaseIndicesAttr())
 					{
-						CreaseIndicesAttr.Get(&InOutMeshData.CreaseIndices, Options.TimeCode);
+						GetOrEarliest(CreaseIndicesAttr, InOutMeshData.CreaseIndices, Options.TimeCode);
 					}
 
 					if (pxr::UsdAttribute CreaseLengthsAttr = UsdMesh.GetCreaseLengthsAttr())
 					{
-						CreaseLengthsAttr.Get(&InOutMeshData.CreaseLengths, Options.TimeCode);
+						GetOrEarliest(CreaseLengthsAttr, InOutMeshData.CreaseLengths, Options.TimeCode);
 					}
 
 					if (pxr::UsdAttribute CreaseSharpnessesAttr = UsdMesh.GetCreaseSharpnessesAttr())
 					{
-						CreaseSharpnessesAttr.Get(&InOutMeshData.CreaseSharpnesses, Options.TimeCode);
+						GetOrEarliest(CreaseSharpnessesAttr, InOutMeshData.CreaseSharpnesses, Options.TimeCode);
 					}
 
 					if (pxr::UsdAttribute HoleIndicesAttr = UsdMesh.GetHoleIndicesAttr())
 					{
-						HoleIndicesAttr.Get(&InOutMeshData.HoleIndices, Options.TimeCode);
+						GetOrEarliest(HoleIndicesAttr, InOutMeshData.HoleIndices, Options.TimeCode);
 					}
 
 					// For some reason this is not part of the USD schema so just pick the first valid token.
@@ -1363,9 +1644,106 @@ namespace UE::UsdGeomMeshConversion::Private
 				// ordering between the cubes
 				if (pxr::UsdGeomPrimvar Primvar = PrimvarPtr.Get())
 				{
-					ensure(Primvar.Get(&UVs, Options.TimeCode));
-					ensure(Primvar.GetIndices(&Indices, Options.TimeCode) || !Primvar.IsIndexed());
+					GetOrEarliest(Primvar, UVs, Options.TimeCode);
+					GetIndicesOrEarliest(Primvar, Indices, Options.TimeCode);
 					Interpolation = GetAttrInterpolation(Primvar, DefaultInterpolation);
+				}
+			}
+		}
+
+		// Joint Indices/Weights
+		if (bProcessSkeletalAttributes)
+		{
+			const pxr::UsdPrim& SkinningPrim = SkinningQuery->GetPrim();
+			pxr::UsdSkelBindingAPI SkelBindingAPI(SkinningPrim);
+			if (SkelBindingAPI)
+			{
+				// ComputeJointInfluences returns the influences per bone that applies to all the points of the mesh
+				// ComputeVaryingJointInfluences returns the joint influences for each points, expanding the influences to all points if the mesh is
+				// rigidly deformed
+				pxr::VtArray<int> JointIndices;
+				pxr::VtArray<float> JointWeights;
+				size_t NumPoints = InOutMeshData.Points.size();
+				SkinningQuery->ComputeVaryingJointInfluences(NumPoints, &JointIndices, &JointWeights);
+
+				// Keep track of whether we added an additional "true" root bone in the cases the bound skeleton has
+				// multiple root bones
+				// We'll only ever set NumAdditionalBones to 1 or 0 (as we'll only either need a "true root bone" or
+				// not), but naming it this way allows us to use it like an offset, which should make it easier to
+				// understand whenever it is used
+				uint32 NumAdditionalBones = USDSkeletalDataConversion::HasMultipleRootBones(*SkeletonQuery) ? 1 : 0;
+				uint32 NumInfluencesPerComponent = SkinningQuery->GetNumInfluencesPerComponent();
+
+				// We keep track of which influences we added because we combine many Mesh prim (each with potentially a different
+				// explicit joint order) into the same skeletal mesh asset
+				if (JointWeights.size() > (NumPoints - 1) * (NumInfluencesPerComponent - 1))
+				{
+					uint32 JointIndex = 0;
+					InOutMeshData.Influences.Reserve(NumPoints);
+					for (uint32 PointIndex = 0; PointIndex < NumPoints; ++PointIndex)
+					{
+						// The JointIndices/JointWeights contain the influences data for NumPoints * NumInfluencesPerComponent
+						for (uint32 InfluenceIndex = 0; InfluenceIndex < NumInfluencesPerComponent; ++InfluenceIndex, ++JointIndex)
+						{
+							// BoneWeight could be 0 if the actual number of influences were less than NumInfluencesPerComponent for a given point so
+							// just ignore it
+							float BoneWeight = JointWeights[JointIndex];
+							if (BoneWeight != 0.f)
+							{
+								InOutMeshData.Influences.AddUninitialized();
+								InOutMeshData.Influences.Last().BoneIndex = NumAdditionalBones + JointIndices[JointIndex];
+								InOutMeshData.Influences.Last().Weight = BoneWeight;
+								InOutMeshData.Influences.Last().VertexIndex = PointIndex;
+							}
+						}
+					}
+				}
+				const int32 NumInfluences = InOutMeshData.Influences.Num();
+
+				// If we have a joint mapper this Mesh has an explicit joint ordering, so we need to map joint indices to the skeleton's bone indices
+				if (pxr::UsdSkelAnimMapperRefPtr AnimMapper = SkinningQuery->GetJointMapper())
+				{
+					pxr::VtArray<int> SkeletonBoneIndices;
+					if (pxr::UsdSkelSkeleton BoundSkeleton = SkelBindingAPI.GetInheritedSkeleton())
+					{
+						if (pxr::UsdAttribute SkeletonJointsAttr = BoundSkeleton.GetJointsAttr())
+						{
+							pxr::VtArray<pxr::TfToken> SkeletonJoints;
+							GetOrEarliest(SkeletonJointsAttr, SkeletonJoints, Options.TimeCode);
+
+							if (SkeletonJoints.size() > 0)
+							{
+								// If the skeleton has N bones, this will just contain { 0, 1, 2, ..., N-1 }
+								int NumUsdSkeletonBones = static_cast<int>(SkeletonJoints.size());
+								for (int SkeletonBoneIndex = 0; SkeletonBoneIndex < NumUsdSkeletonBones; ++SkeletonBoneIndex)
+								{
+									SkeletonBoneIndices.push_back(SkeletonBoneIndex);
+								}
+
+								// Use the AnimMapper to produce the indices of the Mesh's joints within the Skeleton's list of joints.
+								// Example: Imagine skeleton had { "Root", "Root/Hip", "Root/Hip/Shoulder", "Root/Hip/Shoulder/Arm",
+								// "Root/Hip/Shoulder/Arm/Elbow"
+								// }, and so BoneIndexRemapping was { 0, 1, 2, 3, 4 }. Consider a Mesh that specifies the explicit joints {
+								// "Root/Hip/Shoulder", "Root/Hip/Shoulder/Arm" }, and so uses the indices 0 and 1 to refer to Shoulder and Arm. After
+								// the Remap call SkeletonBoneIndices will hold { 2, 3 }, as those are the indices of Shoulder and Arm within the
+								// skeleton's bones
+								pxr::VtArray<int> BoneIndexRemapping;
+								if (AnimMapper->Remap(SkeletonBoneIndices, &BoneIndexRemapping))
+								{
+									for (int32 AddedInfluenceIndex = 0; AddedInfluenceIndex < NumInfluences; ++AddedInfluenceIndex)
+									{
+										FUsdRawBoneInfluence& Influence = InOutMeshData.Influences[AddedInfluenceIndex];
+
+										// We have to remove our "NumAdditionalBones" offset from the influence's bone index because that's a UE
+										// concept that the BoneIndexRemapping array doesn't really know about. After that, we have a bone index that
+										// matches the USD Skeleton joint order, then we can remap with BoneIndexRemapping and add our
+										// NumAdditionalBones back in so that it matches our USkeleton
+										Influence.BoneIndex = NumAdditionalBones + BoneIndexRemapping[Influence.BoneIndex - NumAdditionalBones];
+									}
+								}
+							}
+						}
+					}
 				}
 			}
 		}
@@ -1505,7 +1883,7 @@ namespace UE::UsdGeomMeshConversion::Private
 
 		if (bInvalidIndices)
 		{
-			UE_LOG(LogUsd, Warning, TEXT("Invalid primvar indices encountered in ComputeFlattened"));
+			USD_LOG_WARNING(TEXT("Invalid primvar indices encountered in ComputeFlattened"));
 		}
 
 		return Result;
@@ -1555,28 +1933,26 @@ namespace UE::UsdGeomMeshConversion::Private
 		int32 TargetSubdivLevel = FMath::Max(0, FMath::Min(GMaxSubdivLevel, Options.SubdivisionLevel));
 		if (TargetSubdivLevel < Options.SubdivisionLevel)
 		{
-			UE_LOG(
-				LogUsd,
-				Warning,
-				TEXT("Max subdivision level was clamped to %d (controlled by the cvar '%s')"),
+			USD_LOG_USERWARNING(FText::Format(
+				LOCTEXT("ClampedSubdiv", "Max subdivision level was clamped to {0} (controlled by the cvar '{1}')"),
 				GMaxSubdivLevel,
-				*MaxUsdSubdivLevelCvarName
-			);
+				FText::FromString(MaxUsdSubdivLevelCvarName)
+			));
 		}
 		if (TargetSubdivLevel < 1)
 		{
-			UE_LOG(
-				LogUsd,
-				Log,
-				TEXT("Cancelling out of subdividing mesh '%s' due to target subdivision level being %d after clamping (it needs to be at least 1 for "
-					 "a round of subdivision)"),
-				*InOutMeshData.SourcePrimPath,
+			USD_LOG_USERWARNING(FText::Format(
+				LOCTEXT(
+					"CancellingSubdiv",
+					"Cancelling out of subdividing mesh '{0}' due to target subdivision level being {1} after clamping (it needs to be at least 1 for a round of subdivision)"
+				),
+				FText::FromString(InOutMeshData.SourcePrimPath),
 				TargetSubdivLevel
-			);
+			));
 			return false;
 		}
 
-		UE_LOG(LogUsd, Log, TEXT("Subdividing mesh '%s' to subdivision level %d"), *InOutMeshData.SourcePrimPath, TargetSubdivLevel);
+		USD_LOG_INFO(TEXT("Subdividing mesh '%s' to subdivision level %d"), *InOutMeshData.SourcePrimPath, TargetSubdivLevel);
 
 		// We need to track our faceVarying attributes when subdividing, so we'll give each one an unique
 		// index into that FaceVaryingTopologies array down below. We'll use this to track how many entries that array
@@ -1769,7 +2145,8 @@ namespace UE::UsdGeomMeshConversion::Private
 			InOutMeshData.CreaseLengths,
 			InOutMeshData.CreaseSharpnesses,
 			InOutMeshData.CornerIndices,
-			InOutMeshData.CornerSharpnesses};
+			InOutMeshData.CornerSharpnesses
+		};
 
 		pxr::PxOsdMeshTopology Topology{
 			InOutMeshData.SubdivScheme,
@@ -1777,7 +2154,8 @@ namespace UE::UsdGeomMeshConversion::Private
 			InOutMeshData.FaceVertexCounts,
 			InOutMeshData.FaceVertexIndices,
 			InOutMeshData.HoleIndices,
-			SubdivTags};
+			SubdivTags
+		};
 
 		std::vector<pxr::VtArray<int>> FaceVaryingTopologies;
 		FaceVaryingTopologies.resize(FaceVaryingChannelCounter);
@@ -2154,6 +2532,87 @@ namespace UE::UsdGeomMeshConversion::Private
 			UVs = ComputeFlattened(UVs, UVIndices);
 			UVIndices = {};
 		}
+
+		for (TPair<FString, FUsdMeshData::FPrimvar>& Pair : InOutMeshData.Primvars)
+		{
+			FUsdMeshData::FPrimvar& Primvar = Pair.Value;
+
+			Visit(
+				TOverloaded{
+					[&Primvar](pxr::VtArray<bool>& Data)
+					{
+						Data = ComputeFlattened(Data, Primvar.Indices);
+					},
+					[&Primvar](pxr::VtArray<int32>& Data)
+					{
+						Data = ComputeFlattened(Data, Primvar.Indices);
+					},
+					[&Primvar](pxr::VtArray<float>& Data)
+					{
+						Data = ComputeFlattened(Data, Primvar.Indices);
+					},
+					[&Primvar](pxr::VtArray<pxr::GfVec2f>& Data)
+					{
+						Data = ComputeFlattened(Data, Primvar.Indices);
+					},
+					[&Primvar](pxr::VtArray<pxr::GfVec3f>& Data)
+					{
+						Data = ComputeFlattened(Data, Primvar.Indices);
+					},
+					[&Primvar](pxr::VtArray<pxr::GfVec4f>& Data)
+					{
+						Data = ComputeFlattened(Data, Primvar.Indices);
+					}
+				},
+				Primvar.Data
+			);
+
+			Primvar.Indices = {};
+		}
+	}
+
+	void RegisterPrimvarAttributes(const TMap<FString, FUsdMeshData::FPrimvar>& InCustomPrimvars, FMeshDescription& OutMeshDescription)
+	{
+		// Register Primvars attribute
+		for (const TPair<FString, FUsdMeshData::FPrimvar>& Pair : InCustomPrimvars)
+		{
+			const FString& PrimvarName = Pair.Key;
+			const FUsdMeshData::FPrimvar& CustomPrimvar = Pair.Value;
+
+			// Register the primvar if it doesn't exist
+			if (!OutMeshDescription.VertexInstanceAttributes().HasAttribute(*PrimvarName))
+			{
+				Visit(
+					TOverloaded{
+						[&PrimvarName, &OutMeshDescription](const pxr::VtArray<bool>&)
+						{
+							OutMeshDescription.VertexInstanceAttributes().RegisterAttribute<bool>(*PrimvarName);
+						},
+						[&PrimvarName, &OutMeshDescription](const pxr::VtArray<int32>&)
+						{
+							OutMeshDescription.VertexInstanceAttributes().RegisterAttribute<int32>(*PrimvarName);
+						},
+						[&PrimvarName, &OutMeshDescription](const pxr::VtArray<float>&)
+						{
+							OutMeshDescription.VertexInstanceAttributes().RegisterAttribute<float>(*PrimvarName);
+						},
+						[&PrimvarName, &OutMeshDescription](const pxr::VtArray<pxr::GfVec2f>&)
+						{
+							OutMeshDescription.VertexInstanceAttributes().RegisterAttribute<FVector2f>(*PrimvarName);
+						},
+						[&PrimvarName, &OutMeshDescription](const pxr::VtArray<pxr::GfVec3f>&)
+						{
+							OutMeshDescription.VertexInstanceAttributes().RegisterAttribute<FVector3f>(*PrimvarName);
+						},
+						[&PrimvarName, &OutMeshDescription](const pxr::VtArray<pxr::GfVec4f>&)
+						{
+							OutMeshDescription.VertexInstanceAttributes().RegisterAttribute<FVector4f>(*PrimvarName);
+						}
+					},
+					CustomPrimvar.Data
+				);
+			}
+		}
 	}
 
 	bool ConvertMeshData(
@@ -2176,6 +2635,10 @@ namespace UE::UsdGeomMeshConversion::Private
 		for (int32 UVSetIndex = 0; UVSetIndex < InMeshData.UVSets.Num(); ++UVSetIndex)
 		{
 			ensure(InMeshData.UVSetIndices[UVSetIndex].empty());
+		}
+		for (const TPair<FString, FUsdMeshData::FPrimvar>& Pair : InMeshData.Primvars)
+		{
+			ensure(Pair.Value.Indices.empty());
 		}
 
 		// Material assignments
@@ -2260,6 +2723,7 @@ namespace UE::UsdGeomMeshConversion::Private
 
 		// Vertex positions
 		TVertexAttributesRef<FVector3f> MeshDescriptionVertexPositions = StaticMeshAttributes.GetVertexPositions();
+		TArray<FVertexID> VertexIDMap;
 		{
 			if (InMeshData.Points.size() < 3)
 			{
@@ -2267,6 +2731,7 @@ namespace UE::UsdGeomMeshConversion::Private
 			}
 
 			OutMeshDescription.ReserveNewVertices(InMeshData.Points.size());
+			VertexIDMap.Reserve(InMeshData.Points.size());
 
 			for (size_t LocalPointIndex = 0; LocalPointIndex < InMeshData.Points.size(); ++LocalPointIndex)
 			{
@@ -2275,6 +2740,7 @@ namespace UE::UsdGeomMeshConversion::Private
 				FVector Position = InOptions.AdditionalTransform.TransformPosition(UsdToUnreal::ConvertVector(InStageInfo, Point));
 
 				FVertexID AddedVertexId = OutMeshDescription.CreateVertex();
+				VertexIDMap.Add(AddedVertexId);
 				MeshDescriptionVertexPositions[AddedVertexId] = (FVector3f)Position;
 			}
 		}
@@ -2292,37 +2758,53 @@ namespace UE::UsdGeomMeshConversion::Private
 
 		// Polygons
 		{
-			TMap<int32, FPolygonGroupID> PolygonGroupMapping;
 			TArray<FVertexInstanceID> CornerInstanceIDs;
 			TArray<FVertexID> CornerVerticesIDs;
 			int32 CurrentVertexInstanceIndex = 0;
 			TPolygonGroupAttributesRef<FName> MaterialSlotNames = StaticMeshAttributes.GetPolygonGroupMaterialSlotNames();
 
-			// If we're going to share existing material slots, we'll need to share existing PolygonGroups in the mesh description,
-			// so we need to traverse it and prefill PolygonGroupMapping
-			if (InOptions.bMergeIdenticalMaterialSlots)
+			// Prepare our polygon group mapping acknowledging whatever is already in the mesh description
+			TMap<int32, FPolygonGroupID> PolygonGroupMapping;
+			for (FPolygonGroupID PolygonGroupID : OutMeshDescription.PolygonGroups().GetElementIDs())
 			{
-				for (FPolygonGroupID PolygonGroupID : OutMeshDescription.PolygonGroups().GetElementIDs())
-				{
-					// We always create our polygon groups in order with our combined material slots, so its easy to reconstruct this mapping here
-					PolygonGroupMapping.Add(PolygonGroupID.GetValue(), PolygonGroupID);
-				}
+				PolygonGroupMapping.Add(PolygonGroupID.GetValue(), PolygonGroupID);
 			}
 
-			// Material slots
-			// Note that we always create these in the order they show up in LocalInfo: If we created these on-demand when parsing polygons (like
-			// before) we could run into polygons in a different order than the material slots and end up with different material assignments. We
-			// could use the StaticMesh's SectionInfoMap to unswitch things, but that's not available at runtime so we better do this here
-			for (int32 LocalMaterialIndex = 0; LocalMaterialIndex < InMeshData.LocalMaterialInfo.Slots.Num(); ++LocalMaterialIndex)
+			auto EnsurePolygonGroupForIndex = [&PolygonGroupMapping, &OutMeshDescription, &MaterialSlotNames](int32 Index)
 			{
-				const int32 CombinedMaterialIndex = LocalToCombinedMaterialSlotIndices[LocalMaterialIndex];
-				if (!PolygonGroupMapping.Contains(CombinedMaterialIndex))
+				if (!PolygonGroupMapping.Contains(Index))
 				{
 					FPolygonGroupID NewPolygonGroup = OutMeshDescription.CreatePolygonGroup();
-					PolygonGroupMapping.Add(CombinedMaterialIndex, NewPolygonGroup);
+					PolygonGroupMapping.Add(Index, NewPolygonGroup);
 
 					// This is important for runtime, where the material slots are matched to LOD sections based on their material slot name
 					MaterialSlotNames[NewPolygonGroup] = *LexToString(NewPolygonGroup.GetValue());
+				}
+			};
+
+			// Material slots
+			int32 LastHandledIndex = 0;
+			for (int32 LocalMaterialIndex = 0; LocalMaterialIndex < InMeshData.LocalMaterialInfo.Slots.Num(); ++LocalMaterialIndex)
+			{
+				const int32 CombinedMaterialIndex = LocalToCombinedMaterialSlotIndices[LocalMaterialIndex];
+
+				if (InOptions.bMergeIdenticalMaterialSlots)
+				{
+					// Ensure we have polygon groups for every combined material slot index up until the one we'll use.
+					// Doing this keeps a 1-to-1 mapping between polygon group IDs and combined material slot IDs.
+					// This is particularly relevant when merging slots in the context of LODs, when we won't share the MeshDescriptions between
+					// calls to this function, but we will share the combined material assignments. There will be nothing to prefill our
+					// PolygonGroupMapping in that case, but since it's a 1-to-1 mapping it's easy to set it up here
+					for (; LastHandledIndex <= CombinedMaterialIndex; ++LastHandledIndex)
+					{
+						EnsurePolygonGroupForIndex(LastHandledIndex);
+					}
+				}
+				else
+				{
+					// If we're not merging slots we should always make brand new polygon groups for every material slot
+					// we get here
+					EnsurePolygonGroupForIndex(CombinedMaterialIndex);
 				}
 			}
 
@@ -2339,6 +2821,9 @@ namespace UE::UsdGeomMeshConversion::Private
 					);
 				}
 			}
+
+			// Register Primvars attribute
+			RegisterPrimvarAttributes(InMeshData.Primvars, OutMeshDescription);
 
 			// UVs
 			TVertexInstanceAttributesRef<FVector2f> MeshDescriptionUVs = StaticMeshAttributes.GetVertexInstanceUVs();
@@ -2410,6 +2895,90 @@ namespace UE::UsdGeomMeshConversion::Private
 																					.GetAttributesRef<FVector3f>(
 																						MeshAttribute::VertexInstance::Velocity
 																					);
+
+			using FPrimvarVertexInstanceType = TVariant<
+				TVertexInstanceAttributesRef<bool>,
+				TVertexInstanceAttributesRef<int32>,
+				TVertexInstanceAttributesRef<float>,
+				TVertexInstanceAttributesRef<FVector2f>,
+				TVertexInstanceAttributesRef<FVector3f>,
+				TVertexInstanceAttributesRef<FVector4f>>;
+
+			TMap<FString, FPrimvarVertexInstanceType> MeshDescriptionPrimvar;
+
+			for (const TPair<FString, FUsdMeshData::FPrimvar>& Pair : InMeshData.Primvars)
+			{
+				Visit(
+					TOverloaded{
+						[&MeshDescriptionPrimvar, &Pair, &OutMeshDescription](const pxr::VtArray<bool>&)
+						{
+							MeshDescriptionPrimvar.Emplace(
+								Pair.Key,
+								FPrimvarVertexInstanceType{
+									TInPlaceType<TVertexInstanceAttributesRef<bool>>{},
+									OutMeshDescription.VertexInstanceAttributes().GetAttributesRef<bool>(*(Pair.Key))
+								}
+							);
+						},
+
+						[&MeshDescriptionPrimvar, &Pair, &OutMeshDescription](const pxr::VtArray<int32>&)
+						{
+							MeshDescriptionPrimvar.Emplace(
+								Pair.Key,
+								FPrimvarVertexInstanceType{
+									TInPlaceType<TVertexInstanceAttributesRef<int32>>{},
+									OutMeshDescription.VertexInstanceAttributes().GetAttributesRef<int32>(*(Pair.Key))
+								}
+							);
+						},
+
+						[&MeshDescriptionPrimvar, &Pair, &OutMeshDescription](const pxr::VtArray<float>&)
+						{
+							MeshDescriptionPrimvar.Emplace(
+								Pair.Key,
+								FPrimvarVertexInstanceType{
+									TInPlaceType<TVertexInstanceAttributesRef<float>>{},
+									OutMeshDescription.VertexInstanceAttributes().GetAttributesRef<float>(*(Pair.Key))
+								}
+							);
+						},
+
+						[&MeshDescriptionPrimvar, &Pair, &OutMeshDescription](const pxr::VtArray<pxr::GfVec2f>&)
+						{
+							MeshDescriptionPrimvar.Emplace(
+								Pair.Key,
+								FPrimvarVertexInstanceType{
+									TInPlaceType<TVertexInstanceAttributesRef<FVector2f>>{},
+									OutMeshDescription.VertexInstanceAttributes().GetAttributesRef<FVector2f>(*(Pair.Key))
+								}
+							);
+						},
+
+						[&MeshDescriptionPrimvar, &Pair, &OutMeshDescription](const pxr::VtArray<pxr::GfVec3f>&)
+						{
+							MeshDescriptionPrimvar.Emplace(
+								Pair.Key,
+								FPrimvarVertexInstanceType{
+									TInPlaceType<TVertexInstanceAttributesRef<FVector3f>>{},
+									OutMeshDescription.VertexInstanceAttributes().GetAttributesRef<FVector3f>(*(Pair.Key))
+								}
+							);
+						},
+
+						[&MeshDescriptionPrimvar, &Pair, &OutMeshDescription](const pxr::VtArray<pxr::GfVec4f>&)
+						{
+							MeshDescriptionPrimvar.Emplace(
+								Pair.Key,
+								FPrimvarVertexInstanceType{
+									TInPlaceType<TVertexInstanceAttributesRef<FVector4f>>{},
+									OutMeshDescription.VertexInstanceAttributes().GetAttributesRef<FVector4f>(*(Pair.Key))
+								}
+							);
+						}
+					},
+					Pair.Value.Data
+				);
+			}
 
 			OutMeshDescription.ReserveNewVertexInstances(InMeshData.FaceVertexCounts.size() * 3);
 			OutMeshDescription.ReserveNewPolygons(InMeshData.FaceVertexCounts.size());
@@ -2501,16 +3070,16 @@ namespace UE::UsdGeomMeshConversion::Private
 						}
 						else
 						{
-							UE_LOG(
-								LogUsd,
-								Warning,
-								TEXT("Trying to read UV at index %u from prim '%s' but the UV set %d only has %u values! Using zeros "
-									 "instead."),
-								ValueIndex,
-								*InMeshData.SourcePrimPath,
+							USD_LOG_USERWARNING(FText::Format(
+								LOCTEXT(
+									"WrongUVIndex",
+									"Trying to read UV at index {0} from prim '{1}' but the UV set {2} only has {3} values! Using zeros instead."
+								),
+								static_cast<uint64>(ValueIndex),
+								FText::FromString(InMeshData.SourcePrimPath),
 								UVSetIndex,
-								UVSet.UVs.size()
-							);
+								static_cast<uint64>(UVSet.UVs.size())
+							));
 						}
 
 						// Flip V for Unreal uv's which match directx
@@ -2537,15 +3106,15 @@ namespace UE::UsdGeomMeshConversion::Private
 							}
 							else
 							{
-								UE_LOG(
-									LogUsd,
-									Warning,
-									TEXT("Trying to read displayColor at index %u from prim '%s' but the prim only has %u values! Using "
-										 "zeros instead."),
-									ValueIndex,
-									*InMeshData.SourcePrimPath,
-									InMeshData.DisplayColors.size()
-								);
+								USD_LOG_USERWARNING(FText::Format(
+									LOCTEXT(
+										"WrongDisplayColorIndex",
+										"Trying to read displayColor at index {0} from prim '{1}' but the prim only has {2} values! Using zeros instead."
+									),
+									static_cast<uint64>(ValueIndex),
+									FText::FromString(InMeshData.SourcePrimPath),
+									static_cast<uint64>(InMeshData.DisplayColors.size())
+								));
 							}
 						}
 
@@ -2569,17 +3138,92 @@ namespace UE::UsdGeomMeshConversion::Private
 							}
 							else
 							{
-								UE_LOG(
-									LogUsd,
-									Warning,
-									TEXT("Trying to read displayOpacity at index %u from prim '%s' but the prim only has %u values! Using "
-										 "zeros instead."),
-									ValueIndex,
-									*InMeshData.SourcePrimPath,
-									InMeshData.DisplayColors.size()
-								);
+								USD_LOG_USERWARNING(FText::Format(
+									LOCTEXT(
+										"WrongDisplayOpacityIndex",
+										"Trying to read displayOpacity at index {0} from prim '{1}' but the prim only has {2} values! Using zeros instead."
+									),
+									static_cast<uint64>(ValueIndex),
+									FText::FromString(InMeshData.SourcePrimPath),
+									static_cast<uint64>(InMeshData.DisplayColors.size())
+								));
 							}
 						}
+					}
+
+					// Primvars
+					for (const TPair<FString, FUsdMeshData::FPrimvar>& Pair : InMeshData.Primvars)
+					{
+						const FString& PrimvarName = Pair.Key;
+						const FUsdMeshData::FPrimvar& CustomPrimvar = Pair.Value;
+						const size_t
+							ValueIndex = GetPrimValueIndex(CustomPrimvar.Interpolation, ControlPointIndex, CurrentVertexInstanceIndex, PolygonIndex);
+
+						// We visit InMeshData.Primvar.Data for each type and make sure to fill the correct TVertexInstanceAttributesRef with the
+						// right type of the primvar
+						Visit(
+							[ValueIndex, AddedVertexInstanceId, &PrimvarName, &MeshDescriptionPrimvar, &InMeshData](auto&& Value)
+							{
+								if (!Value.empty())
+								{
+									if (Value.size() > ValueIndex)
+									{
+										// underlying type of the pxr::VtArray that the primvar holds
+										using FPrimvarType = std::decay_t<decltype(Value)>::ElementType;
+
+										FPrimvarVertexInstanceType& PrimvarVertexInstance = MeshDescriptionPrimvar.FindChecked(PrimvarName);
+
+										if constexpr (std::is_same_v<FPrimvarType, pxr::GfVec2f>)
+										{
+											TVertexInstanceAttributesRef<FVector2f>&
+												VertexInstance = PrimvarVertexInstance.Get<TVertexInstanceAttributesRef<FVector2f>>();
+											VertexInstance[AddedVertexInstanceId] = FVector2f{Value[ValueIndex][0], Value[ValueIndex][1]};
+										}
+										else if constexpr (std::is_same_v<FPrimvarType, pxr::GfVec3f>)
+										{
+											TVertexInstanceAttributesRef<FVector3f>&
+												VertexInstance = PrimvarVertexInstance.Get<TVertexInstanceAttributesRef<FVector3f>>();
+											VertexInstance[AddedVertexInstanceId] = FVector3f{
+												Value[ValueIndex][0],
+												Value[ValueIndex][1],
+												Value[ValueIndex][2]
+											};
+										}
+										else if constexpr (std::is_same_v<FPrimvarType, pxr::GfVec4f>)
+										{
+											TVertexInstanceAttributesRef<FVector4f>&
+												VertexInstance = PrimvarVertexInstance.Get<TVertexInstanceAttributesRef<FVector4f>>();
+											VertexInstance[AddedVertexInstanceId] = FVector4f{
+												Value[ValueIndex][0],
+												Value[ValueIndex][1],
+												Value[ValueIndex][2],
+												Value[ValueIndex][3]
+											};
+										}
+										else if constexpr (std::is_arithmetic_v<FPrimvarType>)
+										{
+											TVertexInstanceAttributesRef<FPrimvarType>&
+												VertexInstance = PrimvarVertexInstance.Get<TVertexInstanceAttributesRef<FPrimvarType>>();
+											VertexInstance[AddedVertexInstanceId] = Value[ValueIndex];
+										}
+									}
+									else
+									{
+										USD_LOG_USERWARNING(FText::Format(
+											LOCTEXT(
+												"WrongPrimvarIndex",
+												"Trying to read Primvar '{0}' at index {1} from prim '{2}' but the prim only has {3} values! Using zeros instead."
+											),
+											FText::FromString(PrimvarName),
+											static_cast<uint64>(ValueIndex),
+											FText::FromString(InMeshData.SourcePrimPath),
+											static_cast<uint64>(InMeshData.DisplayColors.size())
+										));
+									}
+								}
+							},
+							CustomPrimvar.Data
+						);
 					}
 				}
 
@@ -2619,11 +3263,17 @@ namespace UE::UsdGeomMeshConversion::Private
 			}
 		}
 
+		if (InMeshData.Influences.Num())
+		{
+			FSkeletalMeshAttributes MeshAttributes(OutMeshDescription);
+			MeshAttributes.Register(bKeepExistingAttribute);
+			FSkinWeightsVertexAttributesRef VertexSkinWeights = MeshAttributes.GetVertexSkinWeights();
+			USDSkeletalDataConversion::CopySkinWeightsToAttribute(InMeshData.Influences, VertexIDMap, VertexSkinWeights);
+		}
+
 		if (NumPolygons > 0 && NumSkippedPolygons > 0)
 		{
-			UE_LOG(
-				LogUsd,
-				Warning,
+			USD_LOG_WARNING(
 				TEXT("Skipped %d out of %d faces when parsing the mesh for prim '%s', as those faces contained too many repeated vertex indices"),
 				NumSkippedPolygons,
 				NumPolygons,
@@ -2656,7 +3306,9 @@ bool UsdToUnreal::ConvertGeomMesh(
 	const pxr::UsdGeomMesh& UsdMesh,
 	FMeshDescription& OutMeshDescription,
 	UsdUtils::FUsdPrimMaterialAssignmentInfo& OutMaterialAssignments,
-	const FUsdMeshConversionOptions& Options
+	const FUsdMeshConversionOptions& Options,
+	const pxr::UsdSkelSkinningQuery* SkinningQuery,
+	const pxr::UsdSkelSkeletonQuery* SkeletonQuery
 )
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UsdToUnreal::ConvertGeomMesh);
@@ -2672,7 +3324,7 @@ bool UsdToUnreal::ConvertGeomMesh(
 
 	UsdGeomMeshImpl::FUsdMeshData MeshData;
 
-	UsdGeomMeshImpl::CollectMeshData(UsdPrim, Options, MeshData, OutMaterialAssignments);
+	UsdGeomMeshImpl::CollectMeshData(UsdPrim, Options, MeshData, OutMaterialAssignments, SkinningQuery, SkeletonQuery);
 
 	if (Options.SubdivisionLevel > 0 && MeshData.SubdivScheme != pxr::UsdGeomTokens->none)
 	{
@@ -2695,7 +3347,9 @@ bool UsdToUnreal::ConvertGeomMesh(
 	const pxr::UsdPrim& MeshPrim,
 	FMeshDescription& InOutMeshDescription,
 	UsdUtils::FUsdPrimMaterialAssignmentInfo& InOutMaterialAssignments,
-	const FUsdMeshConversionOptions& CommonOptions
+	const FUsdMeshConversionOptions& CommonOptions,
+	const pxr::UsdSkelSkinningQuery* SkinningQuery,
+	const pxr::UsdSkelSkeletonQuery* SkeletonQuery
 )
 {
 	pxr::UsdGeomMesh GeomMesh{MeshPrim};
@@ -2704,7 +3358,7 @@ bool UsdToUnreal::ConvertGeomMesh(
 		return false;
 	}
 
-	return ConvertGeomMesh(GeomMesh, InOutMeshDescription, InOutMaterialAssignments, CommonOptions);
+	return ConvertGeomMesh(GeomMesh, InOutMeshDescription, InOutMaterialAssignments, CommonOptions, SkinningQuery, SkeletonQuery);
 }
 
 bool UsdToUnreal::ConvertPointInstancerToMesh(
@@ -2778,9 +3432,7 @@ bool UsdToUnreal::ConvertPointInstancerToMesh(
 			UE::FUsdPrim PrototypeUsdPrim = Stage.GetPrimAtPath(PrototypePath);
 			if (!PrototypeUsdPrim)
 			{
-				UE_LOG(
-					LogUsd,
-					Warning,
+				USD_LOG_WARNING(
 					TEXT("Failed to find prototype '%s' for PointInstancer '%s' within ConvertPointInstancerToMesh"),
 					*UsdToUnreal::ConvertPath(PrototypePath),
 					*UsdToUnreal::ConvertPath(PointInstancer.GetPrim().GetPrimPath())
@@ -2789,11 +3441,12 @@ bool UsdToUnreal::ConvertPointInstancerToMesh(
 			}
 
 			const bool bSkipRootPrimTransformAndVisibility = false;
-			ConvertGeomMeshHierarchy(
+			ConvertGeomMeshSubtree(
 				PrototypeUsdPrim,
 				PrototypeMeshDescriptions[PrototypeIndex],
 				PrototypeMaterialAssignments[PrototypeIndex],
 				OptionsCopy,
+				bSkipRootPrimTransformAndVisibility,
 				bSkipRootPrimTransformAndVisibility
 			);
 		}
@@ -2879,9 +3532,7 @@ bool UsdToUnreal::ConvertPointInstancerToMesh(
 		bool bSuccess = UsdUtils::GetPointInstancerTransforms(StageInfo, PointInstancer, PrototypeIndex, Options.TimeCode, InstanceTransforms);
 		if (!bSuccess)
 		{
-			UE_LOG(
-				LogUsd,
-				Error,
+			USD_LOG_ERROR(
 				TEXT("Failed to retrieve point instancer transforms for prototype index '%u' of point instancer '%s'"),
 				PrototypeIndex,
 				*UsdToUnreal::ConvertPath(PointInstancer.GetPrim().GetPrimPath())
@@ -2918,15 +3569,36 @@ bool UsdToUnreal::ConvertPointInstancerToMesh(
 	return true;
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 bool UsdToUnreal::ConvertGeomMeshHierarchy(
+	const pxr::UsdPrim& Prim,
+	FMeshDescription& InOutMeshDescription,
+	UsdUtils::FUsdPrimMaterialAssignmentInfo& InOutMaterialAssignments,
+	const FUsdMeshConversionOptions& CommonOptions,
+	bool bSkipRootPrimTransformAndVisibility
+)
+{
+	return ConvertGeomMeshSubtree(
+		Prim,
+		InOutMeshDescription,
+		InOutMaterialAssignments,
+		CommonOptions,
+		bSkipRootPrimTransformAndVisibility,
+		bSkipRootPrimTransformAndVisibility
+	);
+}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+bool UsdToUnreal::ConvertGeomMeshSubtree(
 	const pxr::UsdPrim& Prim,
 	FMeshDescription& OutMeshDescription,
 	UsdUtils::FUsdPrimMaterialAssignmentInfo& OutMaterialAssignments,
 	const FUsdMeshConversionOptions& Options,
-	bool bSkipRootPrimTransformAndVisibility
+	bool bSkipRootPrimTransform,
+	bool bSkipRootPrimVisibility
 )
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(UsdToUnreal::ConvertGeomMeshHierarchy);
+	TRACE_CPUPROFILER_EVENT_SCOPE(UsdToUnreal::ConvertGeomMeshSubtree);
 
 	if (!Prim)
 	{
@@ -2947,7 +3619,7 @@ bool UsdToUnreal::ConvertGeomMeshHierarchy(
 	// Prepass to figure out the best primvars to use for the entire collapsed mesh UV sets
 	if (OutMaterialAssignments.PrimvarToUVIndex.Num() == 0)
 	{
-		OutMaterialAssignments.PrimvarToUVIndex = UsdGeomMeshImpl::CollectSubtreePrimvars(Prim, Options, bSkipRootPrimTransformAndVisibility);
+		OutMaterialAssignments.PrimvarToUVIndex = UsdGeomMeshImpl::CollectSubtreePrimvars(Prim, Options, bSkipRootPrimVisibility);
 	}
 
 	const bool bIsInSkelRoot = static_cast<bool>(UsdUtils::GetClosestParentSkelRoot(Prim));
@@ -2956,7 +3628,8 @@ bool UsdToUnreal::ConvertGeomMeshHierarchy(
 		OutMeshDescription,
 		OutMaterialAssignments,
 		OptionsCopy,
-		bSkipRootPrimTransformAndVisibility,
+		bSkipRootPrimTransform,
+		bSkipRootPrimVisibility,
 		bIsInSkelRoot
 	);
 }
@@ -3110,9 +3783,7 @@ bool UsdToUnreal::ConvertGeomPrimitiveTransform(const pxr::UsdPrim& InPrim, cons
 			Axis = UsdUtils::GetUsdValue<pxr::TfToken>(Attr, pxr::UsdTimeCode::Default());
 			if (Attr.ValueMightBeTimeVarying())
 			{
-				UE_LOG(
-					LogUsd,
-					Warning,
+				USD_LOG_WARNING(
 					TEXT("Animation of the 'axis' attribute for prim '%s' is not supported!"),
 					*UsdToUnreal::ConvertPath(InPrim.GetPrimPath())
 				);
@@ -3145,9 +3816,7 @@ bool UsdToUnreal::ConvertGeomPrimitiveTransform(const pxr::UsdPrim& InPrim, cons
 			Axis = UsdUtils::GetUsdValue<pxr::TfToken>(Attr, pxr::UsdTimeCode::Default());
 			if (Attr.ValueMightBeTimeVarying())
 			{
-				UE_LOG(
-					LogUsd,
-					Warning,
+				USD_LOG_WARNING(
 					TEXT("Animation of the 'axis' attribute for prim '%s' is not supported!"),
 					*UsdToUnreal::ConvertPath(InPrim.GetPrimPath())
 				);
@@ -3179,9 +3848,7 @@ bool UsdToUnreal::ConvertGeomPrimitiveTransform(const pxr::UsdPrim& InPrim, cons
 			Axis = UsdUtils::GetUsdValue<pxr::TfToken>(Attr, pxr::UsdTimeCode::Default());
 			if (Attr.ValueMightBeTimeVarying())
 			{
-				UE_LOG(
-					LogUsd,
-					Warning,
+				USD_LOG_WARNING(
 					TEXT("Animation of the 'axis' attribute for prim '%s' is not supported!"),
 					*UsdToUnreal::ConvertPath(InPrim.GetPrimPath())
 				);
@@ -3205,9 +3872,7 @@ bool UsdToUnreal::ConvertGeomPrimitiveTransform(const pxr::UsdPrim& InPrim, cons
 			Axis = UsdUtils::GetUsdValue<pxr::TfToken>(Attr, pxr::UsdTimeCode::Default());
 			if (Attr.ValueMightBeTimeVarying())
 			{
-				UE_LOG(
-					LogUsd,
-					Warning,
+				USD_LOG_WARNING(
 					TEXT("Animation of the 'axis' attribute for prim '%s' is not supported!"),
 					*UsdToUnreal::ConvertPath(InPrim.GetPrimPath())
 				);
@@ -3372,7 +4037,8 @@ UsdUtils::FUsdPrimMaterialAssignmentInfo UsdUtils::GetPrimMaterialAssignments(
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UsdUtils::GetPrimMaterialAssignments);
 
-	if (!UsdPrim)
+	// We handle sections when calling this on the parent Mesh prims, not when calling on the sections themselves
+	if (!UsdPrim || UsdPrim.IsA<pxr::UsdGeomSubset>())
 	{
 		return {};
 	}
@@ -3402,14 +4068,14 @@ UsdUtils::FUsdPrimMaterialAssignmentInfo UsdUtils::GetPrimMaterialAssignments(
 				return ValidPackagePath;
 			}
 
-			UE_LOG(
-				LogUsd,
-				Warning,
-				TEXT("Could not find a valid material at path '%s', targetted by prim '%s's unrealMaterial attribute. Material assignment will "
-					 "fallback to USD materials and display color data."),
-				*ValidPackagePath,
-				*UsdToUnreal::ConvertPath(UsdPrim.GetPath())
-			);
+			USD_LOG_USERWARNING(FText::Format(
+				LOCTEXT(
+					"UnrealMaterialNotFound",
+					"Could not find a valid material at path '{0}', targetted by prim '{1}'s unrealMaterial attribute. Material assignment will fallback to USD materials and display color data."
+				),
+				FText::FromString(ValidPackagePath),
+				FText::FromString(UsdToUnreal::ConvertPath(UsdPrim.GetPath()))
+			));
 		}
 
 		return {};
@@ -3450,10 +4116,6 @@ UsdUtils::FUsdPrimMaterialAssignmentInfo UsdUtils::GetPrimMaterialAssignments(
 	{
 		pxr::VtArray<int> FaceVertexCounts = UsdGeomMeshImpl::GetFaceVertexCounts(UsdPrim, TimeCode);
 		NumFaces = FaceVertexCounts.size();
-		if (NumFaces < 1)
-		{
-			return Result;
-		}
 
 		if (bProvideMaterialIndices)
 		{
@@ -3475,7 +4137,7 @@ UsdUtils::FUsdPrimMaterialAssignmentInfo UsdUtils::GetPrimMaterialAssignments(
 		}
 	}
 
-	FString MeshPrimPath = UsdToUnreal::ConvertPath(UsdPrim.GetPath());
+	FString PrimPath = UsdToUnreal::ConvertPath(UsdPrim.GetPath());
 
 	bool bNeedsMainAssignment = true;
 
@@ -3593,7 +4255,7 @@ UsdUtils::FUsdPrimMaterialAssignmentInfo UsdUtils::GetPrimMaterialAssignments(
 			const bool bHasUnassignedIndices = SubsetIndexTotal != NumFaces;
 			if (bHasUnassignedIndices)
 			{
-				UE_LOG(LogUsd, Warning, TEXT("Found an invalid GeomSubsets partition in prim '%s'"), *UsdToUnreal::ConvertPath(UsdPrim.GetPath()));
+				USD_LOG_WARNING(TEXT("Found an invalid GeomSubsets partition in prim '%s'"), *UsdToUnreal::ConvertPath(UsdPrim.GetPath()));
 
 				// Assign these leftover indices to the *next* material slot we'll create (doesn't exist yet),
 				// which will be the "main" material assignment slot
@@ -3635,7 +4297,7 @@ UsdUtils::FUsdPrimMaterialAssignmentInfo UsdUtils::GetPrimMaterialAssignments(
 					Slot.MaterialSource = UnrealMaterial.GetValue();
 					Slot.AssignmentType = UsdUtils::EPrimAssignmentType::UnrealMaterial;
 					Slot.bMeshIsDoubleSided = bIsDoubleSided;
-					Slot.PrimPaths.Add(MeshPrimPath);
+					Slot.PrimPaths.Add(PrimPath);
 
 					bHasMainAssignment = true;
 				}
@@ -3650,7 +4312,7 @@ UsdUtils::FUsdPrimMaterialAssignmentInfo UsdUtils::GetPrimMaterialAssignments(
 					Slot.MaterialSource = UnrealMaterial.GetValue();
 					Slot.AssignmentType = UsdUtils::EPrimAssignmentType::UnrealMaterial;
 					Slot.bMeshIsDoubleSided = bIsDoubleSided;
-					Slot.PrimPaths.Add(MeshPrimPath);
+					Slot.PrimPaths.Add(PrimPath);
 
 					bHasMainAssignment = true;
 				}
@@ -3666,7 +4328,7 @@ UsdUtils::FUsdPrimMaterialAssignmentInfo UsdUtils::GetPrimMaterialAssignments(
 				Slot.MaterialSource = BoundMaterial.GetValue();
 				Slot.AssignmentType = UsdUtils::EPrimAssignmentType::MaterialPrim;
 				Slot.bMeshIsDoubleSided = bIsDoubleSided;
-				Slot.PrimPaths.Add(MeshPrimPath);
+				Slot.PrimPaths.Add(PrimPath);
 
 				bHasMainAssignment = true;
 			}
@@ -3684,7 +4346,7 @@ UsdUtils::FUsdPrimMaterialAssignmentInfo UsdUtils::GetPrimMaterialAssignments(
 				Slot.MaterialSource = DisplayColor.GetValue().ToString();
 				Slot.AssignmentType = UsdUtils::EPrimAssignmentType::DisplayColor;
 				Slot.bMeshIsDoubleSided = bIsDoubleSided;
-				Slot.PrimPaths.Add(MeshPrimPath);
+				Slot.PrimPaths.Add(PrimPath);
 
 				bHasMainAssignment = true;
 			}
@@ -3735,6 +4397,7 @@ UsdUtils::FUsdPrimMaterialAssignmentInfo UsdUtils::GetPrimMaterialAssignments(
 	{
 		Result.Slots.Emplace();
 	}
+
 	return Result;
 }
 
@@ -3833,9 +4496,7 @@ bool UnrealToUsd::ConvertStaticMesh(
 	pxr::UsdVariantSet VariantSet = VariantSets.GetVariantSet(UnrealIdentifiers::LOD);
 	if (NumLODs > 1 && VariantSets.HasVariantSet(UnrealIdentifiers::LOD))
 	{
-		UE_LOG(
-			LogUsd,
-			Error,
+		USD_LOG_ERROR(
 			TEXT("Failed to export higher LODs for mesh '%s', as the target prim already has a variant set named '%s'!"),
 			*StaticMesh->GetName(),
 			*UsdToUnreal::ConvertToken(UnrealIdentifiers::LOD)
@@ -4003,7 +4664,7 @@ bool UnrealToUsd::ConvertStaticMesh(
 			const FStaticMeshLODResources* RenderMesh = &StaticMesh->GetLODForExport(LODIndex);
 			if (!RenderMesh || RenderMesh->VertexBuffers.StaticMeshVertexBuffer.GetNumVertices() == 0 || RenderMesh->Sections.Num() == 0)
 			{
-				UE_LOG(LogUsd, Warning, TEXT("Found invalid render data for LOD '%d' of '%s'!"), LODIndex, *StaticMesh->GetPathName());
+				USD_LOG_WARNING(TEXT("Found invalid render data for LOD '%d' of '%s'!"), LODIndex, *StaticMesh->GetPathName());
 				continue;
 			}
 
@@ -4013,9 +4674,7 @@ bool UnrealToUsd::ConvertStaticMesh(
 
 		if (!bExported)
 		{
-			UE_LOG(
-				LogUsd,
-				Warning,
+			USD_LOG_WARNING(
 				TEXT("Failed to export LOD '%d' of mesh '%s' onto prim '%s'!"),
 				LODIndex,
 				*StaticMesh->GetPathName(),
@@ -4060,9 +4719,7 @@ bool UnrealToUsd::ConvertMeshDescriptions(
 	pxr::UsdVariantSets VariantSets = UsdPrim.GetVariantSets();
 	if (NumLODs > 1 && VariantSets.HasVariantSet(UnrealIdentifiers::LOD))
 	{
-		UE_LOG(
-			LogUsd,
-			Error,
+		USD_LOG_ERROR(
 			TEXT("Failed to convert higher mesh description LODs for prim '%s', as the target prim already has a variant set named '%s'!"),
 			*UsdToUnreal::ConvertPath(UsdPrim.GetPath()),
 			*UsdToUnreal::ConvertToken(UnrealIdentifiers::LOD)
@@ -4199,8 +4856,8 @@ namespace UE::UsdGeometryCacheConversion::Private
 			: SlotNames(GeometryCache.MaterialSlotNames)
 		{
 			// The GeometryCache's EndFrame is exclusive since it's there to allow frame interpolation past the real last frame
-			InclusiveEndFrame = FMath::Max(GeometryCache.GetEndFrame() - 1, GeometryCache.GetStartFrame() + 1);
-			FrameRate = (InclusiveEndFrame - GeometryCache.GetStartFrame()) / GeometryCache.CalculateDuration();
+			InclusiveEndFrame = FMath::Max(GeometryCache.GetEndFrame(), GeometryCache.GetStartFrame() + 1);
+			FrameRate = FMath::RoundToFloat((GeometryCache.GetEndFrame() - GeometryCache.GetStartFrame()) / GeometryCache.CalculateDuration());
 		}
 
 		FGeometryCacheExportContext(const TArray<FName>& InSlotNames)
@@ -5249,31 +5906,8 @@ void UsdUtils::RepairNormalsAndTangents(const FString& PrimPath, FMeshDescriptio
 	if (InvalidNormalFraction >= GMeshNormalRepairThreshold)
 	{
 		Options |= EComputeNTBsFlags::Normals;
-		UE_LOG(
-			LogUsd,
-			Verbose,
-			TEXT("%f%% of the normals from Mesh prim '%s' are invalid or unusable. This is at or above the threshold of '%f%%' (configurable via "
-				 "the cvar '%s'), so normals will be discarded and fully recomputed. Note that when the cvar "
-				 "'USD.Subdiv.IgnoreNormalsWhenSubdividing' is true it is expected for subdivision meshes to have their normals discarded."),
-			InvalidNormalFraction * 100.0f,
-			*PrimPath,
-			GMeshNormalRepairThreshold * 100.0f,
-			*MeshNormalRepairThresholdText
-		);
 	}
-	else if (InvalidNormalFraction > 0)
-	{
-		UE_LOG(
-			LogUsd,
-			Verbose,
-			TEXT("%f%% of the normals from Mesh prim '%s' are invalid or unusable. This is below the threshold of '%f%%' (configurable via the "
-				 "cvar '%s'), so the invalid normals will be repaired."),
-			InvalidNormalFraction * 100.0f,
-			*PrimPath,
-			GMeshNormalRepairThreshold * 100.0f,
-			*MeshNormalRepairThresholdText
-		);
-	}
+
 	FStaticMeshOperations::ComputeTangentsAndNormals(MeshDescription, Options);
 }
 
@@ -5358,7 +5992,6 @@ bool UsdUtils::DoesPrimContainMeshLODs(const pxr::UsdPrim& Prim)
 			if (pxr::UsdGeomMesh ChildMesh{Child})
 			{
 				return true;
-				break;
 			}
 		}
 	}
@@ -5387,6 +6020,21 @@ bool UsdUtils::IsGeomMeshALOD(const pxr::UsdPrim& UsdMeshPrim)
 	return UE::UsdGeomMeshConversion::Private::DoesPrimContainMeshLODsInternal(UsdMeshPrim.GetParent());
 }
 
+bool UsdUtils::IsCollisionEnabledForPrim(const pxr::UsdPrim& UsdPrim)
+{
+	if (pxr::UsdPhysicsCollisionAPI CollisionAPI{UsdPrim})
+	{
+		bool bIsCollisionEnabled = false;
+		pxr::UsdAttribute CollisionAttr = CollisionAPI.GetCollisionEnabledAttr();
+		if (CollisionAttr && CollisionAttr.Get(&bIsCollisionEnabled) && bIsCollisionEnabled)
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
 bool UsdUtils::IsCollisionMesh(const pxr::UsdPrim& UsdPrim)
 {
 	// https://openusd.org/release/api/usd_physics_page_front.html#usdPhysics_collision_shapes
@@ -5401,20 +6049,7 @@ bool UsdUtils::IsCollisionMesh(const pxr::UsdPrim& UsdPrim)
 		return false;
 	}
 
-	bool bIsCollisionEnabled = false;
-	if (pxr::UsdPhysicsCollisionAPI CollisionAPI{UsdPrim})
-	{
-		if (pxr::UsdAttribute CollisionAttr = CollisionAPI.GetCollisionEnabledAttr())
-		{
-			CollisionAttr.Get(&bIsCollisionEnabled);
-		}
-
-		if (!bIsCollisionEnabled)
-		{
-			return false;
-		}
-	}
-	else
+	if (!IsCollisionEnabledForPrim(UsdPrim))
 	{
 		return false;
 	}
@@ -5448,6 +6083,77 @@ bool UsdUtils::IsCollisionMesh(const pxr::UsdPrim& UsdPrim)
 	}
 
 	return true;
+}
+
+EUsdCollisionType UsdUtils::GetCollisionApproximationType(const pxr::UsdPrim& UsdPrim)
+{
+	EUsdCollisionType Approximation(EUsdCollisionType::None);
+	if (pxr::UsdGeomMesh UsdMesh{UsdPrim})
+	{
+		// Get the collision approximation type (only meshes should have UsdPhysicsMeshCollisionAPI)
+		if (pxr::UsdPhysicsMeshCollisionAPI MeshCollisionAPI{UsdMesh})
+		{
+			pxr::TfToken ApproximationValue{pxr::UsdPhysicsTokens->none};
+			pxr::UsdAttribute Attr = MeshCollisionAPI.GetApproximationAttr();
+			if (Attr && Attr.Get(&ApproximationValue))
+			{
+				if (ApproximationValue == pxr::UsdPhysicsTokens->convexDecomposition)
+				{
+#if WITH_EDITOR
+					return EUsdCollisionType::ConvexDecomposition;
+#else
+					return EUsdCollisionType::ConvexHull;
+#endif
+				}
+				else if (ApproximationValue == pxr::UsdPhysicsTokens->convexHull)
+				{
+					return EUsdCollisionType::ConvexHull;
+				}
+				else if (ApproximationValue == pxr::UsdPhysicsTokens->boundingSphere)
+				{
+					return EUsdCollisionType::Sphere;
+				}
+				else if (ApproximationValue == pxr::UsdPhysicsTokens->boundingCube)
+				{
+					return EUsdCollisionType::Cube;
+				}
+				else if (ApproximationValue == pxr::UsdPhysicsTokens->meshSimplification)
+				{
+					return EUsdCollisionType::MeshSimplification;
+				}
+			}
+		}
+	}
+	else
+	{
+		// Collision for primitives are converted to their closest approximation
+		if (UsdPrim.IsA(pxr::UsdGeomTokens->Capsule))
+		{
+			return EUsdCollisionType::Capsule;
+		}
+		else if (UsdPrim.IsA(pxr::UsdGeomTokens->Cone))
+		{
+			return EUsdCollisionType::CustomMesh;
+		}
+		else if (UsdPrim.IsA(pxr::UsdGeomTokens->Cube))
+		{
+			return EUsdCollisionType::Cube;
+		}
+		else if (UsdPrim.IsA(pxr::UsdGeomTokens->Cylinder))
+		{
+			return EUsdCollisionType::CustomMesh;
+		}
+		else if (UsdPrim.IsA(pxr::UsdGeomTokens->Sphere))
+		{
+			return EUsdCollisionType::Sphere;
+		}
+		else if (UsdPrim.IsA(pxr::UsdGeomTokens->Plane))
+		{
+			return EUsdCollisionType::CustomMesh;
+		}
+	}
+
+	return EUsdCollisionType::None;
 }
 
 int32 UsdUtils::GetNumberOfLODVariants(const pxr::UsdPrim& Prim)
@@ -5518,14 +6224,14 @@ bool UsdUtils::IterateLODMeshes(const pxr::UsdPrim& ParentPrim, TFunction<bool(c
 				}
 				else
 				{
-					UE_LOG(
-						LogUsd,
-						Warning,
-						TEXT("Unexpected prim '%s' inside LOD variant '%s'. For automatic parsing of LODs, each LOD variant should contain only a "
-							 "single Mesh prim named the same as the variant!"),
-						*UsdToUnreal::ConvertPath(Child.GetPath()),
-						*UsdToUnreal::ConvertString(LODVariantName)
-					);
+					USD_LOG_USERWARNING(FText::Format(
+						LOCTEXT(
+							"UnexpectedLODPrim",
+							"Unexpected prim '{0}' inside LOD variant '{1}'. For automatic parsing of LODs, each LOD variant should contain only a single Mesh prim named the same as the variant!"
+						),
+						FText::FromString(UsdToUnreal::ConvertPath(Child.GetPath())),
+						FText::FromString(UsdToUnreal::ConvertString(LODVariantName))
+					));
 				}
 			}
 		}
@@ -5811,7 +6517,10 @@ void UsdUtils::ReplaceUnrealMaterialsWithBaked(
 						}
 
 						UE::FUsdPrim UEMatPrim{MatPrim};
-						UsdUtils::AddReference(UEMatPrim, *BakedFilename);
+
+						const UE::FSdfPath TargetPrimPath;
+						const EReferencerTypeHandling Handling = EReferencerTypeHandling::ClearReferencerType;
+						UsdUtils::AddReference(UEMatPrim, *BakedFilename, Handling, TargetPrimPath);
 					}
 				}
 				// Need a MatScopePrim authored somewhere within this layer
@@ -5859,8 +6568,7 @@ void UsdUtils::ReplaceUnrealMaterialsWithBaked(
 						MatPrimScopePtr->UsedPrimNames.Add(MatPrimName);
 
 						MatPrim = StageToTraverse->DefinePrim(
-							MatPrimScopePtr->Prim.GetPath().AppendChild(UnrealToUsd::ConvertToken(*MatPrimName).Get()),
-							UnrealToUsd::ConvertToken(TEXT("Material")).Get()
+							MatPrimScopePtr->Prim.GetPath().AppendChild(UnrealToUsd::ConvertToken(*MatPrimName).Get())
 						);
 
 						// We should only keep track and reuse the material proxy prims that we create within the MatPrimScope, not
@@ -6176,8 +6884,16 @@ UsdUtils::EMeshTopologyVariance UsdUtils::GetMeshTopologyVariance(const pxr::Usd
 	{
 		return EMeshTopologyVariance::Heterogenous;
 	}
+}
 
-	return EMeshTopologyVariance::Constant;
+UsdUtils::EMeshTopologyVariance UsdUtils::GetMeshTopologyVariance(const UE::FUsdPrim& UsdPrim)
+{
+	pxr::UsdGeomMesh MeshPrim(UsdPrim);
+	if (!MeshPrim)
+	{
+		return EMeshTopologyVariance::Constant;
+	}
+	return GetMeshTopologyVariance(MeshPrim);
 }
 
 uint64 UsdUtils::GetGprimVertexCount(const pxr::UsdGeomGprim& Gprim, double TimeCode)
@@ -6299,6 +7015,51 @@ void UsdUtils::AuthorIdentityTransformGprimAttributes(const pxr::UsdPrim& UsdPri
 	{
 		SetAttrValue(Plane.CreateWidthAttr(), 1.0);
 		SetAttrValue(Plane.CreateLengthAttr(), 1.0);
+	}
+}
+
+void UsdUtils::GetAnimatedMeshTimeCodes(const UE::FUsdStage& Stage, const FString& PrimPath, int32& OutStartFrame, int32& OutEndFrame)
+{
+	if (!Stage || PrimPath.IsEmpty())
+	{
+		return;
+	}
+
+	FScopedUsdAllocs Allocs;
+
+	pxr::UsdPrim UsdPrim = pxr::UsdPrim(Stage.GetPrimAtPath(UE::FSdfPath(*PrimPath)));
+	if (!UsdPrim)
+	{
+		return;
+	}
+
+	constexpr bool bIncludeInherited = false;
+	pxr::TfTokenVector GeomMeshAttributeNames = pxr::UsdGeomMesh::GetSchemaAttributeNames(bIncludeInherited);
+	pxr::TfTokenVector GeomPointBasedAttributeNames = pxr::UsdGeomPointBased::GetSchemaAttributeNames(bIncludeInherited);
+
+	GeomMeshAttributeNames.reserve(GeomMeshAttributeNames.size() + GeomPointBasedAttributeNames.size());
+	GeomMeshAttributeNames.insert(GeomMeshAttributeNames.end(), GeomPointBasedAttributeNames.begin(), GeomPointBasedAttributeNames.end());
+
+	TOptional<double> MinStartTimeCode;
+	TOptional<double> MaxEndTimeCode;
+
+	for (const pxr::TfToken& AttributeName : GeomMeshAttributeNames)
+	{
+		if (const pxr::UsdAttribute& Attribute = UsdPrim.GetAttribute(AttributeName))
+		{
+			std::vector<double> TimeSamples;
+			if (Attribute.GetTimeSamples(&TimeSamples) && TimeSamples.size() > 0)
+			{
+				MinStartTimeCode = FMath::Min(MinStartTimeCode.Get(TNumericLimits<double>::Max()), TimeSamples[0]);
+				MaxEndTimeCode = FMath::Max(MaxEndTimeCode.Get(TNumericLimits<double>::Lowest()), TimeSamples[TimeSamples.size() - 1]);
+			}
+		}
+	}
+
+	if (MinStartTimeCode.IsSet() && MaxEndTimeCode.IsSet())
+	{
+		OutStartFrame = FMath::FloorToInt(MinStartTimeCode.GetValue());
+		OutEndFrame = FMath::CeilToInt(MaxEndTimeCode.GetValue());
 	}
 }
 

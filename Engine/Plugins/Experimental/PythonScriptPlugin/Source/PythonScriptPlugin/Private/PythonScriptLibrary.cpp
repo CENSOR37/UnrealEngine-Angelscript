@@ -7,6 +7,8 @@
 #include "PyGenUtil.h"
 #include "PyConversion.h"
 #include "PyWrapperTypeRegistry.h"
+#include "UObject/Script.h"
+#include "UObject/Stack.h"
 #include "UObject/Package.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PythonScriptLibrary)
@@ -14,6 +16,35 @@
 bool UPythonScriptLibrary::IsPythonAvailable()
 {
 	return IPythonScriptPlugin::Get()->IsPythonAvailable();
+}
+
+bool UPythonScriptLibrary::IsPythonConfigured()
+{
+	return IPythonScriptPlugin::Get()->IsPythonConfigured();
+}
+
+bool UPythonScriptLibrary::IsPythonInitialized()
+{
+	return IPythonScriptPlugin::Get()->IsPythonInitialized();
+}
+
+bool UPythonScriptLibrary::ForceEnablePythonAtRuntime()
+{
+	FString Location;
+#if DO_BLUEPRINT_GUARD
+	if (TConstArrayView<const FFrame*> ScriptStack = FBlueprintContextTracker::Get().GetCurrentScriptStack();
+		ScriptStack.Num() > 0)
+	{
+		TStringBuilder<256> StackDescription;
+		ScriptStack.Last()->GetStackDescription(StackDescription);
+		Location = StackDescription;
+	}
+	else
+#endif	// DO_BLUEPRINT_GUARD
+	{
+		Location = TEXT("<Unknown Blueprint>");
+	}
+	return FPythonScriptPlugin::Get()->ForceEnablePythonAtRuntime(Location);
 }
 
 bool UPythonScriptLibrary::ExecutePythonCommand(const FString& PythonCommand)
@@ -70,7 +101,18 @@ DEFINE_FUNCTION(UPythonScriptLibrary::execExecutePythonScript)
 				// Note: Medium term the Blueprint interpreter will change to provide us with a list of properties and 
 				// instance pointers, rather than forcing us to jump in and out of its interpreter loop (via StepCompiledIn)
 				Stack.StepCompiledIn<FProperty>(nullptr);
-				check(Stack.MostRecentProperty && Stack.MostRecentPropertyAddress);
+				if(!Stack.MostRecentProperty)
+				{
+#if WITH_PYTHON
+					// an exception was generated when evaluating the input, provide the user script with None:
+					PyDict_SetItemString(PyTempLocalDict, TCHAR_TO_UTF8(*PythonInput), Py_None);
+#endif	// WITH_PYTHON
+					continue;
+				}
+				else
+				{
+					check(Stack.MostRecentPropertyAddress);
+				}
 
 #if WITH_PYTHON
 				FPyObjectPtr PyInput;
@@ -119,7 +161,7 @@ DEFINE_FUNCTION(UPythonScriptLibrary::execExecutePythonScript)
 		}
 
 		// Execute the Python command
-		FPyObjectPtr PyResult = FPyObjectPtr::StealReference(FPythonScriptPlugin::Get()->EvalString(*PythonScript, TEXT("<string>"), Py_file_input, PyTempGlobalDict, PyTempGlobalDict));
+		FPyObjectPtr PyResult = FPyObjectPtr::StealReference(FPythonScriptPlugin::Get()->EvalString(*PythonScript, TEXT("<string>"), Py_file_input, PyTempGlobalDict, PyTempLocalDict));
 
 		// Read the output values from the Python context
 		if (PyResult)

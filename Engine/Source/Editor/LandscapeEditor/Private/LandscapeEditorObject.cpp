@@ -13,10 +13,13 @@
 #include "LandscapeImportHelper.h"
 #include "LandscapeTiledImage.h"
 #include "LandscapeMaterialInstanceConstant.h"
+#include "LandscapeUtils.h"
+#include "LandscapeEditorUtils.h"
 #include "Misc/ConfigCacheIni.h"
 #include "EngineUtils.h"
 #include "RenderUtils.h"
 #include "Misc/MessageDialog.h"
+#include "AssetRegistry/AssetRegistryModule.h"
 
 static TAutoConsoleVariable<bool> CVarLandscapeSimulateAlphaBrushTextureLoadFailure(
 	TEXT("landscape.SimulateAlphaBrushTextureLoadFailure"),
@@ -106,6 +109,8 @@ ULandscapeEditorObject::ULandscapeEditorObject(const FObjectInitializer& ObjectI
 	, BrushFalloff(0.5f)
 	, PaintBrushFalloff(0.5f)
 	, bUseClayBrush(false)
+	, bApplyWithoutMovingSculpt(true)
+	, bApplyWithoutMovingPaint(false)
 
 	, AlphaBrushScale(0.5f)
 	, bAlphaBrushAutoRotate(true)
@@ -122,7 +127,6 @@ ULandscapeEditorObject::ULandscapeEditorObject(const FObjectInitializer& ObjectI
 	, BrushComponentSize(1)
 	, TargetDisplayOrder(ELandscapeLayerDisplayMode::Default)
 	, ShowUnusedLayers(true)
-	, CurrentLayerIndex(INDEX_NONE)
 {
 	// Structure to hold one-time initialization
 	struct FConstructorStatics
@@ -214,6 +218,8 @@ void ULandscapeEditorObject::Load()
 	GConfig->GetInt(TEXT("LandscapeEdit"), TEXT("BrushComponentSize"), BrushComponentSize, GEditorPerProjectIni);
 	GConfig->GetFloat(TEXT("LandscapeEdit"), TEXT("BrushFalloff"), BrushFalloff, GEditorPerProjectIni);
 	GConfig->GetFloat(TEXT("LandscapeEdit"), TEXT("PaintBrushFalloff"), PaintBrushFalloff, GEditorPerProjectIni);
+	GConfig->GetString(TEXT("LandscapeEdit"), TEXT("TargetLayerAssetFilePath"), TargetLayerAssetFilePath.DirectoryPath.Path, GEditorPerProjectIni);
+	GConfig->GetBool(TEXT("LandscapeEdit"), TEXT("bUseTargetLayerAssetFilePath"), TargetLayerAssetFilePath.bUseAssetDirectoryPath, GEditorPerProjectIni);
 	bool InbUseClayBrush = bUseClayBrush;
 	GConfig->GetBool(TEXT("LandscapeEdit"), TEXT("bUseClayBrush"), InbUseClayBrush, GEditorPerProjectIni);
 	bUseClayBrush = InbUseClayBrush;
@@ -267,6 +273,8 @@ void ULandscapeEditorObject::Load()
 	GConfig->GetFloat(TEXT("LandscapeEdit"), TEXT("RampSideFalloff"), RampSideFalloff, GEditorPerProjectIni);
 
 	GConfig->GetBool(TEXT("LandscapeEdit"), TEXT("bCombinedLayersOperation"), bCombinedLayersOperation, GEditorPerProjectIni);
+	GConfig->GetBool(TEXT("LandscapeEdit"), TEXT("bApplyWithoutMovingSculpt"), bApplyWithoutMovingSculpt, GEditorPerProjectIni);
+	GConfig->GetBool(TEXT("LandscapeEdit"), TEXT("bApplyWithoutMovingPaint"), bApplyWithoutMovingPaint, GEditorPerProjectIni);
 
 	GConfig->GetInt(TEXT("LandscapeEdit"), TEXT("ErodeThresh"), ErodeThresh, GEditorPerProjectIni);
 	GConfig->GetInt(TEXT("LandscapeEdit"), TEXT("ErodeIterationNum"), ErodeIterationNum, GEditorPerProjectIni);
@@ -394,6 +402,8 @@ void ULandscapeEditorObject::Save()
 	GConfig->SetInt(TEXT("LandscapeEdit"), TEXT("BrushComponentSize"), BrushComponentSize, GEditorPerProjectIni);
 	GConfig->SetFloat(TEXT("LandscapeEdit"), TEXT("BrushFalloff"), BrushFalloff, GEditorPerProjectIni);
 	GConfig->SetFloat(TEXT("LandscapeEdit"), TEXT("PaintBrushFalloff"), PaintBrushFalloff, GEditorPerProjectIni);
+	GConfig->SetString(TEXT("LandscapeEdit"), TEXT("TargetLayerAssetFilePath"), *TargetLayerAssetFilePath.DirectoryPath.Path, GEditorPerProjectIni);
+	GConfig->SetBool(TEXT("LandscapeEdit"), TEXT("bUseTargetLayerAssetFilePath"), TargetLayerAssetFilePath.bUseAssetDirectoryPath, GEditorPerProjectIni);
 	GConfig->SetBool(TEXT("LandscapeEdit"), TEXT("bUseClayBrush"), bUseClayBrush, GEditorPerProjectIni);
 	GConfig->SetFloat(TEXT("LandscapeEdit"), TEXT("AlphaBrushScale"), AlphaBrushScale, GEditorPerProjectIni);
 	GConfig->SetBool(TEXT("LandscapeEdit"), TEXT("AlphaBrushAutoRotate"), bAlphaBrushAutoRotate, GEditorPerProjectIni);
@@ -420,7 +430,9 @@ void ULandscapeEditorObject::Save()
 	GConfig->SetFloat(TEXT("LandscapeEdit"), TEXT("RampSideFalloff"), RampSideFalloff, GEditorPerProjectIni);
 
 	GConfig->SetBool(TEXT("LandscapeEdit"), TEXT("bCombinedLayersOperation"), bCombinedLayersOperation, GEditorPerProjectIni);
-
+	GConfig->SetBool(TEXT("LandscapeEdit"), TEXT("bApplyWithoutMovingSculpt"), bApplyWithoutMovingSculpt, GEditorPerProjectIni);
+	GConfig->SetBool(TEXT("LandscapeEdit"), TEXT("bApplyWithoutMovingPaint"), bApplyWithoutMovingPaint, GEditorPerProjectIni);
+	
 	GConfig->SetInt(TEXT("LandscapeEdit"), TEXT("ErodeThresh"), ErodeThresh, GEditorPerProjectIni);
 	GConfig->SetInt(TEXT("LandscapeEdit"), TEXT("ErodeIterationNum"), ErodeIterationNum, GEditorPerProjectIni);
 	GConfig->SetInt(TEXT("LandscapeEdit"), TEXT("ErodeSurfaceThickness"), ErodeSurfaceThickness, GEditorPerProjectIni);
@@ -504,10 +516,9 @@ void ULandscapeEditorObject::SetGizmoSnapMode(ELandscapeGizmoSnapType InSnapMode
 
 	if (SnapMode != ELandscapeGizmoSnapType::None)
 	{
-		if (ParentMode->CurrentGizmoActor.IsValid())
+		// Ignore gizmo updates if landscape info is invalid (Ex. landscape is deleted after using Copy Tool)
+		if (ParentMode->CurrentGizmoActor.IsValid() && ParentMode->CurrentGizmoActor->TargetLandscapeInfo)
 		{
-			check(ParentMode->CurrentGizmoActor->TargetLandscapeInfo);
-
 			const FVector WidgetLocation = ParentMode->CurrentGizmoActor->GetActorLocation();
 			const FRotator WidgetRotation = ParentMode->CurrentGizmoActor->GetActorRotation();
 
@@ -770,10 +781,10 @@ ELandscapeImportResult ULandscapeEditorObject::CreateImportLayersInfo(TArray<FLa
 		return ELandscapeImportResult::Error;
 	}
 
-	OutImportLayerInfos.Reserve(ImportLandscape_Layers.Num());
+	OutImportLayerInfos.Reserve(NewLandscape_Layers.Num());
 
 	// Fill in LayerInfos array and allocate data
-	for (FLandscapeImportLayer& UIImportLayer : ImportLandscape_Layers)
+	for (FLandscapeImportLayer& UIImportLayer : NewLandscape_Layers)
 	{
 		OutImportLayerInfos.Add((const FLandscapeImportLayer&)UIImportLayer); //slicing is fine here
 		FLandscapeImportLayerInfo& ImportLayer = OutImportLayerInfos.Last();
@@ -804,10 +815,10 @@ ELandscapeImportResult ULandscapeEditorObject::CreateNewLayersInfo(TArray<FLands
 	const int32 SizeX = NewLandscape_ComponentCount.X * QuadsPerComponent + 1;
 	const int32 SizeY = NewLandscape_ComponentCount.Y * QuadsPerComponent + 1;
 
-	OutNewLayerInfos.Reset(ImportLandscape_Layers.Num());
+	OutNewLayerInfos.Reset(NewLandscape_Layers.Num());
 
 	// Fill in LayerInfos array and allocate data
-	for (const FLandscapeImportLayer& UIImportLayer : ImportLandscape_Layers)
+	for (const FLandscapeImportLayer& UIImportLayer : NewLandscape_Layers)
 	{
 		FLandscapeImportLayerInfo ImportLayer = FLandscapeImportLayerInfo(UIImportLayer.LayerName);
 		ImportLayer.LayerInfo = UIImportLayer.LayerInfo;
@@ -876,11 +887,8 @@ void ULandscapeEditorObject::ExpandImportData(TArray<uint16>& OutHeightData, TAr
 	}
 }
 
-void ULandscapeEditorObject::RefreshImportLayersList(bool bRefreshFromTarget)
+void ULandscapeEditorObject::RefreshImportLayersList(bool bRefreshFromTarget, bool bRegenerateThumbnails)
 {
-	UTexture2D* ThumbnailWeightmap = nullptr;
-	UTexture2D* ThumbnailHeightmap = nullptr;
-		
 	TArray<FName> LayerNames;
 	TArray<ULandscapeLayerInfoObject*> LayerInfoObjs;
 	UMaterialInterface* Material = nullptr;
@@ -906,9 +914,12 @@ void ULandscapeEditorObject::RefreshImportLayersList(bool bRefreshFromTarget)
 		LayerNames = ALandscapeProxy::GetLayersFromMaterial(Material);
 	}
 
-	const TArray<FLandscapeImportLayer> OldLayersList = MoveTemp(ImportLandscape_Layers);
-	ImportLandscape_Layers.Reset(LayerNames.Num());
+	TArray<FLandscapeImportLayer>& LandscapeLayers = bRefreshFromTarget ? ImportLandscape_Layers : NewLandscape_Layers;
+	const TArray<FLandscapeImportLayer> OldLayersList = MoveTemp(LandscapeLayers);
+	LandscapeLayers.Reset(LayerNames.Num());
 
+	// Don't recreate the render state of everything, only update the materials context
+	FMaterialUpdateContext MaterialUpdateContext(FMaterialUpdateContext::EOptions::Default & ~FMaterialUpdateContext::EOptions::RecreateRenderStates);
 	for (int32 i = 0; i < LayerNames.Num(); i++)
 	{
 		const FName& LayerName = LayerNames[i];
@@ -930,29 +941,18 @@ void ULandscapeEditorObject::RefreshImportLayersList(bool bRefreshFromTarget)
 				}
 			}
 
-			if (bFound)
+			if (bFound && !bRegenerateThumbnails)
 			{
-				if (NewImportLayer.ThumbnailMIC->Parent != Material)
+				if ((NewImportLayer.ThumbnailMIC != nullptr) && (NewImportLayer.ThumbnailMIC->Parent != Material))
 				{
-					FMaterialUpdateContext Context;
 					NewImportLayer.ThumbnailMIC->SetParentEditorOnly(Material);
-					Context.AddMaterialInterface(NewImportLayer.ThumbnailMIC);
+					MaterialUpdateContext.AddMaterialInterface(NewImportLayer.ThumbnailMIC);
 				}
 			}
 			else
 			{
-				if (!ThumbnailWeightmap)
-				{
-					ThumbnailWeightmap = LoadObject<UTexture2D>(nullptr, TEXT("/Engine/EditorLandscapeResources/LandscapeThumbnailWeightmap.LandscapeThumbnailWeightmap"), nullptr, LOAD_None, nullptr);
-				}
-
-				if (!ThumbnailHeightmap)
-				{
-					ThumbnailHeightmap = LoadObject<UTexture2D>(nullptr, TEXT("/Engine/EditorLandscapeResources/LandscapeThumbnailHeightmap.LandscapeThumbnailHeightmap"), nullptr, LOAD_None, nullptr);
-				}
-
 				NewImportLayer.LayerName = LayerName;
-				NewImportLayer.ThumbnailMIC = ALandscapeProxy::GetLayerThumbnailMIC(Material, LayerName, ThumbnailWeightmap, ThumbnailHeightmap, nullptr);
+				NewImportLayer.ThumbnailMIC = UE::Landscape::CreateLandscapeLayerThumbnailMIC(MaterialUpdateContext, Material, LayerName);
 			}
 
 			if (bRefreshFromTarget)
@@ -962,7 +962,31 @@ void ULandscapeEditorObject::RefreshImportLayersList(bool bRefreshFromTarget)
 
 			RefreshLayerImport(NewImportLayer);
 
-			ImportLandscape_Layers.Add(MoveTemp(NewImportLayer));
+			LandscapeLayers.Add(MoveTemp(NewImportLayer));
+		}
+	}
+}
+
+void ULandscapeEditorObject::AutoFillTargetLayers(const FString& DefaultTargetLayerAssetPath, const bool bCreateAssetForEmptyLayers)
+{
+	for (FLandscapeImportLayer& NewLayer : NewLandscape_Layers)
+	{
+		if (const FAssetData* AssetData = LandscapeEditorUtils::FindLandscapeTargetLayerInfoAsset(NewLayer.LayerName, DefaultTargetLayerAssetPath))
+		{
+			NewLayer.LayerInfo = CastChecked<ULandscapeLayerInfoObject>(AssetData->GetAsset());
+		}
+		else if (bCreateAssetForEmptyLayers)
+		{
+			// Creates a new layer info object, using the default if available, or a new empty one
+			ULandscapeLayerInfoObject* LayerInfo = UE::Landscape::CreateTargetLayerInfo(NewLayer.LayerName, DefaultTargetLayerAssetPath);
+			LayerInfo->bNoWeightBlend = true;
+
+			NewLayer.LayerInfo = LayerInfo;
+
+			// Show in the content browser
+			TArray<UObject*> Objects;
+			Objects.Add(LayerInfo);
+			GEditor->SyncBrowserToObjects(Objects);
 		}
 	}
 }

@@ -34,7 +34,6 @@ namespace UE::EventLoop
 		}
 
 		static constexpr bool bStorageAccessThreadChecksEnabled = true;
-		static constexpr EQueueMode QueueMode = EQueueMode::Mpsc;
 		using InternalHandleArryAllocatorType = TInlineAllocator<32>;
 		using FExternalHandle = TResourceHandle<FMockManagedStorageHandleTraits>;
 
@@ -601,13 +600,14 @@ namespace UE::EventLoop
 			}
 
 			FManagedData(FManagedData&& Other)
-				: IntValue(Other.IntValue)
+				: IntValue(MoveTemp(Other.IntValue))
 			{
 			}
 
 			FManagedData& operator=(FManagedData&& Other)
 			{
-				IntValue = Other.IntValue;
+				IntValue = MoveTemp(Other.IntValue);
+				return *this;
 			}
 
 			int32 IntValue;

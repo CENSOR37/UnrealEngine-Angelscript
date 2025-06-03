@@ -67,6 +67,18 @@ public:
 	}
 };
 
+FAutoConsoleVariable CVarRigVMWarnAboutDeprecatedNodes(
+	TEXT("RigVM.Compiler.WarnAboutDeprecatedNodes"),
+	false,
+	TEXT("Enable output of warnings when compiling nodes that are deprecated.")
+);
+
+FAutoConsoleVariable CVarRigVMWarnAboutDuplicateEvents(
+	TEXT("RigVM.Compiler.WarnAboutDuplicateEvents"),
+	false,
+	TEXT("Enable output of warnings when compiling event nodes that are duplicated.")
+);
+
 FRigVMCompileSettings::FRigVMCompileSettings()
 	: SurpressInfoMessages(true)
 	, SurpressWarnings(false)
@@ -76,6 +88,8 @@ FRigVMCompileSettings::FRigVMCompileSettings()
 	, ASTSettings(FRigVMParserASTSettings::Optimized())
 	, SetupNodeInstructionIndex(true)
 	, ASTErrorsAsNotifications(false)
+	, bWarnAboutDeprecatedNodes(false)
+	, bWarnAboutDuplicateEvents(false)
 {
 }
 
@@ -641,6 +655,7 @@ bool URigVMCompiler::Compile(const FRigVMCompileSettings& InSettings, TArray<URi
 
 	const FRigVMRegistry& Registry = FRigVMRegistry::Get();
 
+	TSet<FName> FoundEvents;
 	for(int32 GraphIndex=0; GraphIndex<VisitedGraphs.Num(); GraphIndex++)
 	{
 		URigVMGraph* VisitedGraph = VisitedGraphs[GraphIndex];
@@ -670,6 +685,17 @@ bool URigVMCompiler::Compile(const FRigVMCompileSettings& InSettings, TArray<URi
 					Settings.ASTSettings.Report(EMessageSeverity::Error, Pin, InvalidPinEncountered);
 					return false;
 				}
+			}
+
+			if((Settings.bWarnAboutDuplicateEvents || CVarRigVMWarnAboutDuplicateEvents->GetBool()) && ModelNode->IsEvent())
+			{
+				if (FoundEvents.Contains(ModelNode->GetEventName()))
+				{
+					static const FString LinkedMessage = TEXT("Duplicate event node @@ found.");
+					Settings.ASTSettings.Report(EMessageSeverity::Warning, ModelNode, LinkedMessage);
+				}
+
+				FoundEvents.Add(ModelNode->GetEventName());
 			}
 
 			if(ModelNode->IsA<UDEPRECATED_RigVMBranchNode>())
@@ -760,7 +786,7 @@ bool URigVMCompiler::Compile(const FRigVMCompileSettings& InSettings, TArray<URi
 					{
 						if(ExecutePin->GetLinks().Num() == 0)
 						{
-							static const FString UnlinkedExecuteMessage = TEXT("Node @@ has an unconnected Execute pin.\nThe function might cause unexpected behavior.");
+							static const FString UnlinkedExecuteMessage = TEXT("Node @@ has an unconnected Execute pin. The function might cause unexpected behavior.");
 							Settings.ASTSettings.Report(EMessageSeverity::Error, ModelNode, UnlinkedExecuteMessage);
 							bEncounteredGraphError = true;
 						}
@@ -779,7 +805,7 @@ bool URigVMCompiler::Compile(const FRigVMCompileSettings& InSettings, TArray<URi
 			// for variable let's validate ill formed variable nodes
 			if(URigVMVariableNode* VariableNode = Cast<URigVMVariableNode>(ModelNode))
 			{
-				static const FString IllFormedVariableNodeMessage = TEXT("Variable Node @@ is ill-formed (pin type doesn't match the variable type).\nConsider to recreate the node.");
+				static const FString IllFormedVariableNodeMessage = TEXT("Variable Node @@ is ill-formed (pin type doesn't match the variable type). Consider recreating the node.");
 
 				const FRigVMGraphVariableDescription VariableDescription = VariableNode->GetVariableDescription();
 				const TArray<FRigVMGraphVariableDescription> LocalVariables = VisitedGraph->GetLocalVariables(true);
@@ -819,6 +845,13 @@ bool URigVMCompiler::Compile(const FRigVMCompileSettings& InSettings, TArray<URi
 							}
 						}
 					}
+				}
+
+				if(!bFoundVariable)
+				{
+					static const FString MissingVariableNodeMessage = TEXT("Variable Node @@ is using a missing variable. Consider recreating the node.");
+					Settings.ASTSettings.Report(EMessageSeverity::Error, ModelNode, MissingVariableNodeMessage);
+					bEncounteredGraphError = true;
 				}
 
 				if(VariableDescription.CPPTypeObject && !RigVMCore::SupportsUObjects())
@@ -886,6 +919,12 @@ bool URigVMCompiler::Compile(const FRigVMCompileSettings& InSettings, TArray<URi
 						}
 					}
 				}
+
+				if((Settings.bWarnAboutDeprecatedNodes || CVarRigVMWarnAboutDeprecatedNodes->GetBool()) && UnitNode->IsOutDated())
+				{
+					static const FString LinkedMessage = TEXT("Node @@ is outdated.");
+					Settings.ASTSettings.Report(EMessageSeverity::Warning, ModelNode, LinkedMessage);
+				}
 			}
 
 			auto ReportIncompatibleExecuteContextString = [&] (const FString InExecuteContextName)
@@ -945,7 +984,7 @@ bool URigVMCompiler::Compile(const FRigVMCompileSettings& InSettings, TArray<URi
 							
 							if(const FStructProperty* StructProperty = CastField<FStructProperty>(Property))
 							{
-								if(StructProperty->Struct->IsChildOf(FRigVMExecuteContext::StaticStruct()))
+								if(StructProperty->Struct->IsChildOf(FRigVMExecutePin::StaticStruct()))
 								{
 									if(!ValidExecuteContextStructs.Contains(StructProperty->Struct))
 									{
@@ -1316,7 +1355,7 @@ bool URigVMCompiler::Compile(const FRigVMCompileSettings& InSettings, TArray<URi
 	// traverse all other blocks - this has to be an index based loop
 	if(!WorkData.LazyBlocksToProcess.IsEmpty())
 	{
-		const uint64 JumpToEndOfBlocksExternByte = WorkData.VM->GetByteCode().AddJumpOp(ERigVMOpCode::JumpForward, INDEX_NONE);
+		const int32 JumpToEndOfBlocksExternByte = WorkData.VM->GetByteCode().AddJumpOp(ERigVMOpCode::JumpForward, INDEX_NONE);
 		const int32 JumpToEndOfBlocksExternInstruction = WorkData.VM->GetByteCode().GetNumInstructions() - 1;
 
 		FRigVMByteCode& ByteCode = WorkData.VM->GetByteCode();
@@ -1350,7 +1389,7 @@ bool URigVMCompiler::Compile(const FRigVMCompileSettings& InSettings, TArray<URi
 				WorkData.LazyBlocks.FindChecked(WorkData.LazyBlocksToProcess[LazyBlockHashIndex]);
 
 			// update all run instructions ops in the bytecode
-			for(uint64 RunInstructionsByteCode : BlockInfo->RunInstructionsToUpdate)
+			for(int32 RunInstructionsByteCode : BlockInfo->RunInstructionsToUpdate)
 			{
 				FRigVMRunInstructionsOp& RunInstructionsOp = ByteCode.GetOpAt<FRigVMRunInstructionsOp>(RunInstructionsByteCode);
 				RunInstructionsOp.StartInstruction = BlockInfo->StartInstruction;
@@ -1514,10 +1553,9 @@ bool URigVMCompiler::Compile(const FRigVMCompileSettings& InSettings, TArray<URi
 	if (!CurrentCompilationFunction)
 	{
 		CompileTimer.Stop();
-		WorkData.ReportInfof(TEXT("Total Compilation time %f\n"), CompilationTime*1000);
 
 		WorkData.VM->SetVMHash(WorkData.VM->ComputeVMHash());
-		WorkData.VM->GetByteCode().SetPublicContextPathName((WorkData.Context&& WorkData.Context->GetContextPublicDataStruct() != nullptr) ? WorkData.Context->GetContextPublicDataStruct()->GetPathName() : FString());
+		WorkData.VM->GetByteCode().SetPublicContextAssetPath(FTopLevelAssetPath(WorkData.Context ? WorkData.Context->GetContextPublicDataStruct() : nullptr));
 	}
 
 	return true;
@@ -2026,7 +2064,7 @@ bool URigVMCompiler::TraverseCallExtern(const FRigVMCallExternExprAST* InExpr, F
 
 	auto CheckExecuteStruct = [this, &WorkData](URigVMNode* Subject, const UScriptStruct* ExecuteStruct) -> bool
 	{
-		if(ExecuteStruct->IsChildOf(FRigVMExecuteContext::StaticStruct()))
+		if(ExecuteStruct->IsChildOf(FRigVMExecutePin::StaticStruct()))
 		{
 			// top level expected execute struct is provided by the graph
 			const UScriptStruct* SpecializedExecuteStruct = WorkData.ExecuteContextStruct;
@@ -2279,7 +2317,7 @@ bool URigVMCompiler::TraverseCallExtern(const FRigVMCallExternExprAST* InExpr, F
 		if(!LazyChildExprs.IsEmpty())
 		{
 			// set up an operator to skip the lazy branches 
-			const uint64 JumpToCallExternByte = WorkData.VM->GetByteCode().AddJumpOp(ERigVMOpCode::JumpForward, INDEX_NONE);
+			const int32 JumpToCallExternByte = WorkData.VM->GetByteCode().AddJumpOp(ERigVMOpCode::JumpForward, INDEX_NONE);
 			const int32 JumpToCallExternInstruction = WorkData.VM->GetByteCode().GetNumInstructions() - 1;
 
 			// traverse the lazy children 
@@ -2603,7 +2641,7 @@ bool URigVMCompiler::TraverseInlineFunction(const FRigVMInlineFunctionExprAST* I
 					{
 						if (const UScriptStruct* ScriptStruct = Cast<UScriptStruct>(Argument.CPPTypeObject.Get()))
 						{
-							if (ScriptStruct->IsChildOf(FRigVMExecuteContext::StaticStruct()))
+							if (ScriptStruct->IsChildOf(FRigVMExecutePin::StaticStruct()))
 							{
 								continue;
 							}
@@ -2623,16 +2661,37 @@ bool URigVMCompiler::TraverseInlineFunction(const FRigVMInlineFunctionExprAST* I
 			}
 
 			auto FindOrAddProperty = [&WorkData, MemoryType, LiteralValueToSetupTraitArg]
-			(const FRigVMFunctionCompilationPropertyDescription& InProperty, const FString& InNewName, const bool bIsExecuteState) -> FRigVMOperand
+			(const FRigVMFunctionCompilationPropertyDescription& InProperty, const FString& InNewName, const bool bMakeUniqueProperty) -> FRigVMOperand
 			{
 				// Sharing / reusing memory / operands happens as per following contract:
 				// 1. properties are only shared if their CPP type matches
 				// 2. Literal / constant memory is only shared if the constant values match (and it is not a trait list)
 				// 3. Work state is only shared if it is not internal work state private to the instruction referring to it
-				// 4. Work state of type FRigVMInstructionSetExecuteState (bIsExecuteState) is never shared either since it is work state private to a lazy branch.
+				// 4. Work state of type FRigVMInstructionSetExecuteState (bMakeUniqueProperty) is never shared either since it is work state private to a lazy branch.
 
 				FString NewName = InNewName;
 				int32 Suffix = 0;
+
+				// always share literals
+				if(MemoryType == ERigVMMemoryType::Literal && !bMakeUniqueProperty && WorkData.PropertyDescriptions.Contains(MemoryType))
+				{
+					const TArray<FRigVMPropertyDescription>& LiteralDescriptions = WorkData.PropertyDescriptions[MemoryType]; 
+					for(int32 Index = 0; Index < LiteralDescriptions.Num(); Index++)
+					{
+						if(!LiteralValueToSetupTraitArg.Contains(Index))
+						{
+							const FRigVMPropertyDescription& ExistingProperty = LiteralDescriptions[Index];
+							if(ExistingProperty.CPPType.Equals(InProperty.CPPType, ESearchCase::CaseSensitive))
+							{
+								// if the value is the same and this is not a trait setup list
+								if(ExistingProperty.DefaultValue.Equals(InProperty.DefaultValue, ESearchCase::CaseSensitive))
+								{
+									return FRigVMOperand(MemoryType, Index);
+								}
+							}
+						}
+					}
+				}
 
 				FRigVMOperand Operand = WorkData.FindProperty(MemoryType, *NewName);
 
@@ -2640,7 +2699,7 @@ bool URigVMCompiler::TraverseInlineFunction(const FRigVMInlineFunctionExprAST* I
 				while(Operand.IsValid())
 				{
 					const FRigVMPropertyDescription& ExistingProperty = WorkData.PropertyDescriptions[MemoryType][Operand.GetRegisterIndex()];
-					if(!bIsExecuteState &&
+					if(!bMakeUniqueProperty &&
 						ExistingProperty.CPPType.Equals(InProperty.CPPType, ESearchCase::CaseSensitive))
 					{
 						if(MemoryType == ERigVMMemoryType::Literal)
@@ -2698,7 +2757,7 @@ bool URigVMCompiler::TraverseInlineFunction(const FRigVMInlineFunctionExprAST* I
 					FRigVMPropertyDescription::SanitizeName(NewName);
 				}
 
-				const FRigVMOperand Operand = FindOrAddProperty(Description, NewName, bIsExecuteState);
+				const FRigVMOperand Operand = FindOrAddProperty(Description, NewName, bIsExecuteState || bIsTrait);
 				FRigVMCompilerWorkData::FFunctionRegisterData Data = {FunctionReferenceNode, MemoryType, PropertyIndex};
 				WorkData.FunctionRegisterToOperand.Add(Data, Operand);
 
@@ -2802,8 +2861,8 @@ bool URigVMCompiler::TraverseInlineFunction(const FRigVMInlineFunctionExprAST* I
 				BranchIndexStart = BranchInfoIndex;
 			}
 			ByteCode.BranchInfos[BranchInfoIndex].InstructionIndex += InstructionIndexStart;
-			ByteCode.BranchInfos[BranchInfoIndex].FirstInstruction += (uint16)InstructionIndexStart;
-			ByteCode.BranchInfos[BranchInfoIndex].LastInstruction += (uint16)InstructionIndexStart;
+			ByteCode.BranchInfos[BranchInfoIndex].FirstInstruction += InstructionIndexStart;
+			ByteCode.BranchInfos[BranchInfoIndex].LastInstruction += InstructionIndexStart;
 		}
 
 		TMap<FRigVMOperand, FRigVMOperand> FunctionOperandToNewOperand;
@@ -2819,7 +2878,7 @@ bool URigVMCompiler::TraverseInlineFunction(const FRigVMInlineFunctionExprAST* I
 			}
 			const FRigVMInstruction& Instruction = Instructions[i];
 			const FRigVMOperandArray OperandArray = ByteCode.GetOperandsForOp(Instruction);
-			uint64 OperandsIndex = ByteCode.GetFirstOperandByteIndex(Instruction);
+			int32 OperandsIndex = ByteCode.GetFirstOperandByteIndex(Instruction);
 			for (int32 j=0; j<OperandArray.Num(); ++j)
 			{
 				FRigVMOperand* Operand = (FRigVMOperand*)(ByteCode.ByteCode.GetData() + OperandsIndex + j*sizeof(FRigVMOperand));
@@ -2847,7 +2906,7 @@ bool URigVMCompiler::TraverseInlineFunction(const FRigVMInlineFunctionExprAST* I
 				{
 					const FRigVMOperand& InterfaceOperand = InterfaceOperands[FunctionInterfaceParameterIndex];
 					Operand->MemoryType = InterfaceOperand.GetMemoryType();
-					Operand->RegisterIndex = InterfaceOperand.GetRegisterIndex();
+					Operand->RegisterIndex = static_cast<uint16>(InterfaceOperand.GetRegisterIndex());
 				}
 				else
 				{
@@ -2886,7 +2945,7 @@ bool URigVMCompiler::TraverseInlineFunction(const FRigVMInlineFunctionExprAST* I
 							break;
 						}
 					}
-					Operand->RegisterOffset = WorkData.FindOrAddPropertyPath(*Operand, Description.HeadCPPType, Description.SegmentPath);
+					Operand->RegisterOffset = IntCastChecked<uint16>(WorkData.FindOrAddPropertyPath(*Operand, Description.HeadCPPType, Description.SegmentPath));
 				}
 
 				// Store correspondence between Function operand and New operands
@@ -2911,7 +2970,7 @@ bool URigVMCompiler::TraverseInlineFunction(const FRigVMInlineFunctionExprAST* I
 			{
 				FRigVMExecuteOp& Op = ByteCode.GetOpAt<FRigVMExecuteOp>(Instruction);
 				const int32 FunctionIndex = WorkData.VM->AddRigVMFunction(FunctionCompilationData->FunctionNames[Op.FunctionIndex].ToString());
-				Op.FunctionIndex = FunctionIndex;
+				Op.FunctionIndex = IntCastChecked<uint16>(FunctionIndex);
 			}
 			else if (Instruction.OpCode == ERigVMOpCode::JumpToBranch)
 			{
@@ -3106,87 +3165,97 @@ bool URigVMCompiler::TraverseAssign(const FRigVMAssignExprAST* InExpr, FRigVMCom
 
 	FRigVMOperand Source = WorkData.ExprToOperand.FindChecked(GetSourceVarExpr(SourceExpr));
 
+	const FRigVMVarExprAST* TargetExpr = InExpr->GetFirstParentOfType(FRigVMVarExprAST::EType::Var)->To<FRigVMVarExprAST>();
+	TargetExpr = GetSourceVarExpr(TargetExpr);
+
+	// We cannot wait for the target var expr to be created, we need it now to setup the register offset
+	const FRigVMVarExprAST* VarExpr = GetSourceVarExpr(TargetExpr);
+	if (WorkData.bSetupMemory)
+	{
+		if (!WorkData.ExprToOperand.Contains(VarExpr))
+		{
+			FindOrAddRegister(VarExpr, WorkData);
+		}
+	}
+	
+	FRigVMOperand Target = WorkData.ExprToOperand.FindChecked(VarExpr);
+	if(Target == Source)
+	{
+		return true;
+	}
+	
+	// if this is a copy - we should check if operands need offsets
+	if (InExpr->GetType() == FRigVMExprAST::EType::Copy)
+	{
+		struct Local
+		{
+			static void SetupRegisterOffset(URigVM* VM, const FRigVMASTLinkDescription& InLink, URigVMPin* Pin,
+				FRigVMOperand& Operand, const FRigVMVarExprAST* VarExpr, bool bSource, FRigVMCompilerWorkData& WorkData)
+			{
+				const bool bHasTargetSegmentPath = !bSource && !InLink.SegmentPath.IsEmpty();
+				
+				URigVMPin* RootPin = Pin->GetRootPin();
+				if (Pin == RootPin && !bHasTargetSegmentPath)
+				{
+					return;
+				}
+
+				if(Pin->IsProgrammaticPin())
+				{
+					return;
+				}
+
+				FString SegmentPath = Pin->GetSegmentPath(false);
+				if(bHasTargetSegmentPath)
+				{
+					if(SegmentPath.IsEmpty())
+					{
+						SegmentPath = InLink.SegmentPath;
+					}
+					else
+					{
+						SegmentPath = URigVMPin::JoinPinPath(SegmentPath, InLink.SegmentPath);
+					}
+				}
+
+				// for fixed array pins we create a register for each array element
+				// thus we do not need to setup a registeroffset for the array element.
+				if (RootPin->IsFixedSizeArray())
+				{
+					if (Pin->GetParentPin() == RootPin)
+					{
+						return;
+					}
+
+					// if the pin is a sub pin of a case of a fixed array
+					// we'll need to re-adjust the root pin to the case pin (for example: Values.0)
+					TArray<FString> SegmentPathPaths;
+					if(ensure(URigVMPin::SplitPinPath(SegmentPath, SegmentPathPaths)))
+					{
+						RootPin = RootPin->FindSubPin(SegmentPathPaths[0]);
+
+						SegmentPathPaths.RemoveAt(0);
+						ensure(SegmentPathPaths.Num() > 0);
+						SegmentPath = URigVMPin::JoinPinPath(SegmentPathPaths);
+					}
+					else
+					{
+						return;
+					}
+				}
+
+				const int32 PropertyPathIndex = WorkData.FindOrAddPropertyPath(Operand, RootPin->GetCPPType(), SegmentPath);
+				Operand = FRigVMOperand(Operand.GetMemoryType(), Operand.GetRegisterIndex(), PropertyPathIndex);
+			}
+		};
+
+		const FRigVMASTLinkDescription& Link = InExpr->GetLink();
+		Local::SetupRegisterOffset(WorkData.VM, Link, InExpr->GetSourcePin(), Source, SourceExpr, true, WorkData);
+		Local::SetupRegisterOffset(WorkData.VM, Link, InExpr->GetTargetPin(), Target, TargetExpr, false, WorkData);
+	}
+	
 	if (!WorkData.bSetupMemory)
 	{
-		const FRigVMVarExprAST* TargetExpr = InExpr->GetFirstParentOfType(FRigVMVarExprAST::EType::Var)->To<FRigVMVarExprAST>();
-		TargetExpr = GetSourceVarExpr(TargetExpr);
-		
-		FRigVMOperand Target = WorkData.ExprToOperand.FindChecked(GetSourceVarExpr(TargetExpr));
-		if(Target == Source)
-		{
-			return true;
-		}
-		
-		// if this is a copy - we should check if operands need offsets
-		if (InExpr->GetType() == FRigVMExprAST::EType::Copy)
-		{
-			struct Local
-			{
-				static void SetupRegisterOffset(URigVM* VM, const FRigVMASTLinkDescription& InLink, URigVMPin* Pin,
-					FRigVMOperand& Operand, const FRigVMVarExprAST* VarExpr, bool bSource, FRigVMCompilerWorkData& WorkData)
-				{
-					const bool bHasTargetSegmentPath = !bSource && !InLink.SegmentPath.IsEmpty();
-					
-					URigVMPin* RootPin = Pin->GetRootPin();
-					if (Pin == RootPin && !bHasTargetSegmentPath)
-					{
-						return;
-					}
-
-					if(Pin->IsProgrammaticPin())
-					{
-						return;
-					}
-
-					FString SegmentPath = Pin->GetSegmentPath(false);
-					if(bHasTargetSegmentPath)
-					{
-						if(SegmentPath.IsEmpty())
-						{
-							SegmentPath = InLink.SegmentPath;
-						}
-						else
-						{
-							SegmentPath = URigVMPin::JoinPinPath(SegmentPath, InLink.SegmentPath);
-						}
-					}
-
-					// for fixed array pins we create a register for each array element
-					// thus we do not need to setup a registeroffset for the array element.
-					if (RootPin->IsFixedSizeArray())
-					{
-						if (Pin->GetParentPin() == RootPin)
-						{
-							return;
-						}
-
-						// if the pin is a sub pin of a case of a fixed array
-						// we'll need to re-adjust the root pin to the case pin (for example: Values.0)
-						TArray<FString> SegmentPathPaths;
-						if(ensure(URigVMPin::SplitPinPath(SegmentPath, SegmentPathPaths)))
-						{
-							RootPin = RootPin->FindSubPin(SegmentPathPaths[0]);
-
-							SegmentPathPaths.RemoveAt(0);
-							ensure(SegmentPathPaths.Num() > 0);
-							SegmentPath = URigVMPin::JoinPinPath(SegmentPathPaths);
-						}
-						else
-						{
-							return;
-						}
-					}
-
-					const int32 PropertyPathIndex = WorkData.FindOrAddPropertyPath(Operand, RootPin->GetCPPType(), SegmentPath);
-					Operand = FRigVMOperand(Operand.GetMemoryType(), Operand.GetRegisterIndex(), PropertyPathIndex);
-				}
-			};
-
-			const FRigVMASTLinkDescription& Link = InExpr->GetLink();
-			Local::SetupRegisterOffset(WorkData.VM, Link, InExpr->GetSourcePin(), Source, SourceExpr, true, WorkData);
-			Local::SetupRegisterOffset(WorkData.VM, Link, InExpr->GetTargetPin(), Target, TargetExpr, false, WorkData);
-		}
-
 		FRigVMCopyOp CopyOp = WorkData.VM->GetCopyOpForOperands(Source, Target);
 		if(CopyOp.IsValid())
 		{
@@ -3831,7 +3900,7 @@ TArray<URigVMPin*> URigVMCompiler::GetLinkedPins(URigVMPin* InPin, bool bInputs,
 	return LinkedPins;
 }
 
-uint16 URigVMCompiler::GetElementSizeFromCPPType(const FString& InCPPType, UScriptStruct* InScriptStruct)
+int32 URigVMCompiler::GetElementSizeFromCPPType(const FString& InCPPType, UScriptStruct* InScriptStruct)
 {
 	if (InScriptStruct == nullptr)
 	{
@@ -3845,7 +3914,7 @@ uint16 URigVMCompiler::GetElementSizeFromCPPType(const FString& InCPPType, UScri
 	{
 		return sizeof(bool);
 	}
-	else if (InCPPType == TEXT("int32"))
+	if (InCPPType == TEXT("int32"))
 	{
 		return sizeof(int32);
 	}

@@ -160,6 +160,9 @@ public:
 	 */
 	TSharedPtr< FUICommandInfo > ToggleRestoreOriginalViewportOnCameraCutUnlock;
 
+	/** Toggle whether to preview camera cuts while in SIE, or after ejecting from the player controller in PIE. */
+	TSharedPtr< FUICommandInfo > TogglePreviewCameraCutsInSimulate;
+
 	/** Expand/collapse nodes */
 	TSharedPtr< FUICommandInfo > ToggleExpandCollapseNodes;
 
@@ -340,17 +343,11 @@ public:
 	/** Turns snapping on and off. */
 	TSharedPtr< FUICommandInfo > ToggleIsSnapEnabled;
 
-	/** Toggles whether or not keys should snap to the selected interval. */
-	TSharedPtr< FUICommandInfo > ToggleSnapKeyTimesToInterval;
+	/** Toggles whether or not keys should snap to other elements. */
+	TSharedPtr< FUICommandInfo > ToggleSnapKeyTimesToElements;
 
-	/** Toggles whether or not keys should snap to other keys in the section. */
-	TSharedPtr< FUICommandInfo > ToggleSnapKeyTimesToKeys;
-
-	/** Toggles whether or not sections should snap to the selected interval. */
-	TSharedPtr< FUICommandInfo > ToggleSnapSectionTimesToInterval;
-
-	/** Toggles whether or not sections should snap to other sections. */
-	TSharedPtr< FUICommandInfo > ToggleSnapSectionTimesToSections;
+	/** Toggles whether or not sections should snap to other elements. */
+	TSharedPtr< FUICommandInfo > ToggleSnapSectionTimesToElements;
 
 	/** Toggle constraining keys and sections in the play range */
 	TSharedPtr< FUICommandInfo > ToggleSnapKeysAndSectionsToPlayRange;
@@ -364,9 +361,6 @@ public:
 	/** Toggles whether or not snap to markers while scrubbing. */
 	TSharedPtr< FUICommandInfo > ToggleSnapPlayTimeToMarkers;
 
-	/** Toggles whether or not the play time should snap to the selected interval. */
-	TSharedPtr< FUICommandInfo > ToggleSnapPlayTimeToInterval;
-
 	/** Toggles whether or not the play time should snap to the pressed key. */
 	TSharedPtr< FUICommandInfo > ToggleSnapPlayTimeToPressedKey;
 
@@ -376,8 +370,14 @@ public:
 	/** Toggles whether or not to snap curve values to the interval. */
 	TSharedPtr< FUICommandInfo > ToggleSnapCurveValueToInterval;
 
+	/** Toggles whether or not to snap keys/sections/playhead to the interval which forces whole frames. */
+	TSharedPtr< FUICommandInfo > ToggleForceWholeFrames;
+
 	/** Finds the viewed sequence asset in the content browser. */
 	TSharedPtr< FUICommandInfo > FindInContentBrowser;
+
+	/** Browse to the selected objects. */
+	TSharedPtr< FUICommandInfo > BrowseToObject;
 
 	/** Toggles whether to show layer bars to edit keyframes in bulk. */
 	TSharedPtr< FUICommandInfo > ToggleLayerBars;
@@ -399,6 +399,9 @@ public:
 
 	/** Toggles whether or not the curve editor time range should be linked to the sequencer. */
 	TSharedPtr< FUICommandInfo > ToggleLinkCurveEditorTimeRange;
+
+	/** Toggles whether or not the curve editor time tree view should be linked with the sequencer filters. */
+	TSharedPtr< FUICommandInfo > ToggleLinkFiltersWithCurveEditor;
 
 	/** Toggles visualization of pre and post roll */
 	TSharedPtr< FUICommandInfo > ToggleShowPreAndPostRoll;
@@ -460,9 +463,6 @@ public:
 	/** Snap selected keys to frame */
 	TSharedPtr< FUICommandInfo > SnapToFrame;
 
-	/** Deletes the selected keys */
-	TSharedPtr< FUICommandInfo > DeleteKeys;
-
 	/** Toggle piloting the last camera or the camera cut camera */
 	TSharedPtr< FUICommandInfo > TogglePilotCamera;
 
@@ -480,6 +480,24 @@ public:
 
 	/** Toggles the docked state of the current sidebar drawer. Undocks the docked sidebar drawer if docked or docks the sidebar drawer if there is one open and no currently docked drawer. */
 	TSharedPtr< FUICommandInfo > ToggleSidebarDrawerDock;
+
+	/** Aligns layer bars, sections, or key selections to the current playhead location */
+	TSharedPtr< FUICommandInfo > AlignSelectionToPlayhead;
+
+	/** Toggle the pinned state of Sequencer track selection */
+	TSharedPtr< FUICommandInfo > ToggleTrackSelectionPin;
+
+	/** Toggle the locked state of Sequencer track selection */
+	TSharedPtr< FUICommandInfo > ToggleTrackSelectionLock;
+
+	/** Toggle the deactived state of Sequencer track selection */
+    TSharedPtr< FUICommandInfo > ToggleTrackSelectionDeactive;
+
+	/** Toggle the muted state of Sequencer track selection */
+	TSharedPtr< FUICommandInfo > ToggleTrackSelectionMute;
+
+	/** Toggle the soloed state of Sequencer track selection */
+	TSharedPtr< FUICommandInfo > ToggleTrackSelectionSolo;
 
 	/**
 	 * Initialize commands

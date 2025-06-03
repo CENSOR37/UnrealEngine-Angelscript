@@ -45,15 +45,7 @@ namespace HarmonixMetasound
 		FMidiStreamWriteRef MidiStreamOutPin;
 	};
 
-	class FMidiStreamMergeNode : public FNodeFacade
-	{
-	public:
-		FMidiStreamMergeNode(const FNodeInitData& InInitData)
-			: FNodeFacade(InInitData.InstanceName, InInitData.InstanceID, TFacadeOperatorClass<FMidiStreamMergeOperator>())
-		{}
-		virtual ~FMidiStreamMergeNode() = default;
-	};
-
+	using FMidiStreamMergeNode = Metasound::TNodeFacade<FMidiStreamMergeOperator>;
 	METASOUND_REGISTER_NODE(FMidiStreamMergeNode)
 		
 	const FNodeClassMetadata& FMidiStreamMergeOperator::GetNodeInfo()
@@ -109,8 +101,8 @@ namespace HarmonixMetasound
 		const FMidiStreamMergeNode& LoggerNode = static_cast<const FMidiStreamMergeNode&>(InParams.Node);
 
 		const FInputVertexInterfaceData& InputData = InParams.InputData;
-		FMidiStreamReadRef InMidiStreamA = InputData.GetOrConstructDataReadReference<FMidiStream>(METASOUND_GET_PARAM_NAME(InputMidiStreamA));
-		FMidiStreamReadRef InMidiStreamB = InputData.GetOrConstructDataReadReference<FMidiStream>(METASOUND_GET_PARAM_NAME(InputMidiStreamB));
+		FMidiStreamReadRef InMidiStreamA = InputData.GetOrCreateDefaultDataReadReference<FMidiStream>(METASOUND_GET_PARAM_NAME(InputMidiStreamA), InParams.OperatorSettings);
+		FMidiStreamReadRef InMidiStreamB = InputData.GetOrCreateDefaultDataReadReference<FMidiStream>(METASOUND_GET_PARAM_NAME(InputMidiStreamB), InParams.OperatorSettings);
 
 		return MakeUnique<FMidiStreamMergeOperator>(InParams, InMidiStreamA, InMidiStreamB);
 	}

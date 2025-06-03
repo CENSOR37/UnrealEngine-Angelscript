@@ -37,7 +37,6 @@ using ContentId = Jupiter.Implementation.ContentId;
 
 namespace Jupiter.Controllers
 {
-	using BlobNotFoundException = Jupiter.Implementation.BlobNotFoundException;
 	using IDiagnosticContext = Serilog.IDiagnosticContext;
 
 	[ApiController]
@@ -52,6 +51,7 @@ namespace Jupiter.Controllers
 		private readonly BufferedPayloadFactory _bufferedPayloadFactory;
 		private readonly IReferenceResolver _referenceResolver;
 		private readonly NginxRedirectHelper _nginxRedirectHelper;
+		private readonly INamespacePolicyResolver _namespacePolicyResolver;
 		private readonly IRequestHelper _requestHelper;
 		private readonly Tracer _tracer;
 
@@ -62,7 +62,7 @@ namespace Jupiter.Controllers
 		private readonly IBlobIndex _blobIndex;
 		private readonly IPeerStatusService _peerStatusService;
 
-		public ReferencesController(IRefService refService, IBlobService blobStore, IBlobIndex blobIndex, IPeerStatusService peerStatusService, IDiagnosticContext diagnosticContext, FormatResolver formatResolver, BufferedPayloadFactory bufferedPayloadFactory, IReferenceResolver referenceResolver, NginxRedirectHelper nginxRedirectHelper, IRequestHelper requestHelper, Tracer tracer, ILogger<ReferencesController> logger, IOptionsMonitor<UnrealCloudDDCSettings> settings)
+		public ReferencesController(IRefService refService, IBlobService blobStore, IBlobIndex blobIndex, IPeerStatusService peerStatusService, IDiagnosticContext diagnosticContext, FormatResolver formatResolver, BufferedPayloadFactory bufferedPayloadFactory, IReferenceResolver referenceResolver, NginxRedirectHelper nginxRedirectHelper, INamespacePolicyResolver namespacePolicyResolver, IRequestHelper requestHelper, Tracer tracer, ILogger<ReferencesController> logger, IOptionsMonitor<UnrealCloudDDCSettings> settings)
 		{
 			_refService = refService;
 			_blobStore = blobStore;
@@ -73,6 +73,7 @@ namespace Jupiter.Controllers
 			_bufferedPayloadFactory = bufferedPayloadFactory;
 			_referenceResolver = referenceResolver;
 			_nginxRedirectHelper = nginxRedirectHelper;
+			_namespacePolicyResolver = namespacePolicyResolver;
 			_requestHelper = requestHelper;
 			_tracer = tracer;
 			_logger = logger;
@@ -99,6 +100,11 @@ namespace Jupiter.Controllers
 				{
 					namespacesWithAccess.Add(ns);
 				}
+			}
+
+			if (!namespacesWithAccess.Any())
+			{
+				return new ForbidResult();
 			}
 
 			return Ok(new GetNamespacesResponse(namespacesWithAccess.ToArray()));
@@ -156,12 +162,14 @@ namespace Jupiter.Controllers
 				Tracer.CurrentSpan.SetAttribute("bucket", bucket.ToString());
 				Tracer.CurrentSpan.SetAttribute("namespace", ns.ToString());
 
-				(RefRecord objectRecord, BlobContents? blob) = await _refService.GetAsync(ns, bucket, key, Array.Empty<string>());
+				(RefRecord objectRecord, BlobContents? maybeBlob) = await _refService.GetAsync(ns, bucket, key, Array.Empty<string>());
 
-				if (blob == null)
+				if (maybeBlob == null)
 				{
 					throw new InvalidOperationException($"Blob was null when attempting to fetch {ns} {bucket} {key}");
 				}
+
+				await using BlobContents blob = maybeBlob;
 
 				if (!objectRecord.IsFinalized)
 				{
@@ -205,6 +213,11 @@ namespace Jupiter.Controllers
 				{
 					case CustomMediaTypeNames.UnrealCompactBinary:
 						{
+							if (_nginxRedirectHelper.CanRedirect(Request, blob))
+							{
+								return _nginxRedirectHelper.CreateActionResult(blob, responseType);
+							}
+
 							// for compact binary we can just serialize our internal object
 							await WriteBody(blob, CustomMediaTypeNames.UnrealCompactBinary);
 
@@ -219,7 +232,7 @@ namespace Jupiter.Controllers
 							{
 								int count = 0;
 								CbField? foundField = null;
-								cb.IterateAttachments(field =>
+								o.IterateAttachments(field =>
 								{
 									++count;
 									if (field.IsBinaryAttachment())
@@ -304,7 +317,7 @@ namespace Jupiter.Controllers
 									{
 
 										ContentId contentId = contentIdAttachment.Identifier;
-										(attachmentContents, string mime) = await _blobStore.GetCompressedObjectAsync(ns, contentId, HttpContext.RequestServices, cancellationToken: HttpContext.RequestAborted);
+										(attachmentContents, string mime, BlobId? _) = await _blobStore.GetCompressedObjectAsync(ns, contentId, HttpContext.RequestServices, cancellationToken: HttpContext.RequestAborted);
 										if (mime == CustomMediaTypeNames.UnrealCompressedBuffer)
 										{
 											flags |= CbPackageAttachmentFlags.IsCompressed;
@@ -786,7 +799,8 @@ namespace Jupiter.Controllers
 		public async Task<IActionResult> PutObjectAsync(
 			[FromRoute][Required] NamespaceId ns,
 			[FromRoute][Required] BucketId bucket,
-			[FromRoute][Required] RefId key)
+			[FromRoute][Required] RefId key,
+			[FromHeader(Name = CommonHeaders.AllowOverwrite)] bool allowOverwrite = false)
 		{
 			ActionResult? accessResult = await _requestHelper.HasAccessToNamespaceAsync(User, Request, ns, new[] { JupiterAclAction.WriteObject });
 			if (accessResult != null)
@@ -804,7 +818,7 @@ namespace Jupiter.Controllers
 
 			try
 			{
-				using IBufferedPayload payload = await _bufferedPayloadFactory.CreateFromRequestAsync(Request, HttpContext.RequestAborted);
+				using IBufferedPayload payload = await _bufferedPayloadFactory.CreateFromRequestAsync(Request, "put-blob-ref", HttpContext.RequestAborted);
 
 				BlobId headerHash;
 				if (Request.Headers.TryGetValue(CommonHeaders.HashHeaderName, out StringValues headers))
@@ -837,7 +851,7 @@ namespace Jupiter.Controllers
 						{
 							// TODO: define a scheme for how a json object specifies references
 
-							blobHeader = await _blobStore.PutObjectAsync(ns, payload, headerHash, bucketHint: bucket, HttpContext.RequestAborted);
+							blobHeader = await _blobStore.PutObjectAsync(ns, payload, headerHash, bucketHint: bucket, cancellationToken: HttpContext.RequestAborted);
 
 							// TODO: convert the json object into a compact binary instead
 							CbWriter writer = new CbWriter();
@@ -860,7 +874,7 @@ namespace Jupiter.Controllers
 						}
 					case MediaTypeNames.Application.Octet:
 						{
-							blobHeader = await _blobStore.PutObjectAsync(ns, payload, headerHash, bucketHint: bucket, HttpContext.RequestAborted);
+							blobHeader = await _blobStore.PutObjectAsync(ns, payload, headerHash, bucketHint: bucket, cancellationToken: HttpContext.RequestAborted);
 
 							CbWriter writer = new CbWriter();
 							writer.BeginObject();
@@ -889,16 +903,44 @@ namespace Jupiter.Controllers
 				return Problem(e.Message, null, (int)HttpStatusCode.RequestTimeout);
 			}
 
-			(ContentId[] missingReferences, BlobId[] missingBlobs) = await _refService.PutAsync(ns, bucket, key, blobHeader, payloadObject, HttpContext.RequestAborted);
-
+			try
 			{
-				using TelemetrySpan scope = _tracer.StartActiveSpan("ref.put").SetAttribute("operation.name", "ref.put");
+				{
+					using TelemetrySpan scope = _tracer.StartActiveSpan("ref.put").SetAttribute("operation.name", "ref.put");
 
-				List<ContentHash> missingHashes = new List<ContentHash>(missingReferences);
-				missingHashes.AddRange(missingBlobs);
-				ContentHash[] missingArray = missingHashes.ToArray();
-				scope.SetAttribute("NeedsCount", missingArray.Length);
-				return Ok(new PutObjectResponse(missingArray));
+					(ContentId[] missingReferences, BlobId[] missingBlobs) = await _refService.PutAsync(ns, bucket, key, blobHeader, payloadObject, allowOverwrite: allowOverwrite, cancellationToken: HttpContext.RequestAborted);
+
+					List<ContentHash> missingHashes = new List<ContentHash>(missingReferences);
+					missingHashes.AddRange(missingBlobs);
+					ContentHash[] missingArray = missingHashes.ToArray();
+					scope.SetAttribute("NeedsCount", missingArray.Length);
+					return Ok(new PutObjectResponse(missingArray));
+				}
+			}
+			catch (RefAlreadyExistsException e)
+			{
+				byte[]? payload = e.OldObject.InlinePayload;
+				if (payload == null || payload.Length == 0)
+				{
+					using TelemetrySpan scope = _tracer.StartActiveSpan("blob.get").SetAttribute("operation.name", "blob.get");
+
+					try
+					{
+						await using BlobContents blobContents = await _blobStore.GetObjectAsync(ns, e.OldObject.BlobIdentifier, cancellationToken: HttpContext.RequestAborted); 
+						payload = await blobContents.Stream.ToByteArrayAsync(HttpContext.RequestAborted);
+					}
+					catch (BlobNotFoundException)
+					{
+						(CbObject errorObject, _) = ToErrorResult("Failed to find old ref during overwrite");
+						payload = errorObject.GetView().ToArray();
+					}
+				}
+				
+				// if a ref exists we send back the existing ref, always as a compact binary as that is how it is stored
+				Response.ContentType = CustomMediaTypeNames.UnrealCompactBinary;
+				Response.StatusCode = (int)HttpStatusCode.Conflict;
+				await Response.Body.WriteAsync(payload);
+				return new EmptyResult();
 			}
 		}
 
@@ -943,7 +985,7 @@ namespace Jupiter.Controllers
 					}
 					else
 					{
-						await _blobStore.PutObjectAsync(ns, blob, BlobId.FromIoHash(entry.AttachmentHash), bucketHint: bucket, HttpContext.RequestAborted);
+						await _blobStore.PutObjectAsync(ns, blob, BlobId.FromIoHash(entry.AttachmentHash), bucketHint: bucket, cancellationToken: HttpContext.RequestAborted);
 					}
 				}
 			}
@@ -958,7 +1000,7 @@ namespace Jupiter.Controllers
 			CbObject rootObject = packageReader.RootObject;
 			BlobId rootObjectHash = BlobId.FromIoHash(packageReader.RootHash);
 
-			(ContentId[] missingReferences, BlobId[] missingBlobs) = await _refService.PutAsync(ns, bucket, key, rootObjectHash, rootObject, HttpContext.RequestAborted);
+			(ContentId[] missingReferences, BlobId[] missingBlobs) = await _refService.PutAsync(ns, bucket, key, rootObjectHash, rootObject, cancellationToken: HttpContext.RequestAborted);
 
 			List<ContentHash> missingHashes = new List<ContentHash>(missingReferences);
 			missingHashes.AddRange(missingBlobs);
@@ -983,7 +1025,7 @@ namespace Jupiter.Controllers
 				Tracer.CurrentSpan.SetAttribute("bucket", bucket.ToString());
 				Tracer.CurrentSpan.SetAttribute("namespace", ns.ToString());
 
-				(ContentId[] missingReferences, BlobId[] missingBlobs) = await _refService.FinalizeAsync(ns, bucket, key, hash, HttpContext.RequestAborted);
+				(ContentId[] missingReferences, BlobId[] missingBlobs) = await _refService.FinalizeAsync(ns, bucket, key, hash, cancellationToken: HttpContext.RequestAborted);
 				List<ContentHash> missingHashes = new List<ContentHash>(missingReferences);
 				missingHashes.AddRange(missingBlobs);
 
@@ -1010,7 +1052,8 @@ namespace Jupiter.Controllers
 			[FromRoute][Required] BucketId bucket,
 			[FromRoute][Required] RefId key,
 #pragma warning restore IDE0060
-			[Required] ContentId id)
+			[Required] ContentId id,
+			[FromQuery] bool supportsRedirect = false)
 		{
 			ActionResult? result = await _requestHelper.HasAccessToNamespaceAsync(User, Request, ns, new[] { JupiterAclAction.ReadObject });
 			if (result != null)
@@ -1020,12 +1063,18 @@ namespace Jupiter.Controllers
 
 			try
 			{
-				(BlobContents blobContents, string mediaType) = await _blobStore.GetCompressedObjectAsync(ns, id, HttpContext.RequestServices, supportsRedirectUri: true);
+				(BlobContents blobContents, string mediaType, BlobId? contentHash) = await _blobStore.GetCompressedObjectAsync(ns, id, HttpContext.RequestServices, supportsRedirectUri: supportsRedirect);
 
 				StringValues acceptHeader = Request.Headers["Accept"];
 				if (!acceptHeader.Contains("*/*") && acceptHeader.Count != 0 && !acceptHeader.Contains(mediaType))
 				{
 					return new UnsupportedMediaTypeResult();
+				}
+
+				if (contentHash != null && Request.Headers.Range.Count == 0)
+				{
+					// send the hash of the object is we are fetching the full blob
+					Response.Headers[CommonHeaders.HashHeaderName] = contentHash.ToString();
 				}
 
 				if (blobContents.RedirectUri != null)
@@ -1072,30 +1121,27 @@ namespace Jupiter.Controllers
 
 			try
 			{
-
+				bool? bypassCache = _namespacePolicyResolver.GetPoliciesForNs(ns).BypassCacheOnWrite;
 				if (Request.ContentType == CustomMediaTypeNames.UnrealCompressedBuffer)
 				{
 					ContentId cid = ContentId.FromBlobIdentifier(id);
-					using IBufferedPayload payload = await _bufferedPayloadFactory.CreateFromRequestAsync(Request, HttpContext.RequestAborted);
+					using IBufferedPayload payload = await _bufferedPayloadFactory.CreateFromRequestAsync(Request, "put-blob-ref-cb", HttpContext.RequestAborted);
 
-					ContentId identifier = await _blobStore.PutCompressedObjectAsync(ns, payload, cid, HttpContext.RequestServices, HttpContext.RequestAborted, bucketHint: bucket);
+					ContentId identifier = await _blobStore.PutCompressedObjectAsync(ns, payload, cid, HttpContext.RequestServices, bucketHint: bucket, bypassCache: bypassCache, cancellationToken: HttpContext.RequestAborted);
 
-					return Ok(new { Identifier = identifier.ToString() });
+					return Ok(new  BlobUploadResponse(identifier.AsBlobIdentifier()));
 				}
 				else if (Request.ContentType == MediaTypeNames.Application.Octet)
 				{
-					Uri? uri = await _blobStore.MaybePutObjectWithRedirectAsync(ns, id, bucketHint: bucket, HttpContext.RequestAborted);
+					Uri? uri = await _blobStore.MaybePutObjectWithRedirectAsync(ns, id, bucketHint: bucket, cancellationToken: HttpContext.RequestAborted);
 					if (uri != null)
 					{
-						return Ok(new BlobUploadResponse(id.ToString(), uri));
+						return Ok(new BlobUploadUriResponse(id, uri));
 					}
-					using IBufferedPayload payload = await _bufferedPayloadFactory.CreateFromRequestAsync(Request, HttpContext.RequestAborted);
+					using IBufferedPayload payload = await _bufferedPayloadFactory.CreateFromRequestAsync(Request, "put-blob-ref-raw", HttpContext.RequestAborted);
 
-					BlobId identifier = await _blobStore.PutObjectAsync(ns, payload, id, bucketHint: bucket, HttpContext.RequestAborted);
-					return Ok(new
-					{
-						Identifier = identifier.ToString()
-					});
+					BlobId identifier = await _blobStore.PutObjectAsync(ns, payload, id, bucketHint: bucket, bypassCache: bypassCache, cancellationToken: HttpContext.RequestAborted);
+					return Ok(new  BlobUploadResponse(identifier));
 				}
 				else
 				{
@@ -1150,6 +1196,8 @@ namespace Jupiter.Controllers
 			{
 				return accessResult;
 			}
+
+			Tracer.CurrentSpan.SetAttribute("CountOfOps", ops.Ops.Length);
 
 			HashSet<uint> usedOpIds = new HashSet<uint>();
 			foreach (BatchOps.BatchOp batchOp in ops.Ops)
@@ -1260,7 +1308,7 @@ namespace Jupiter.Controllers
 						throw new HashMismatchException(headerHash, objectHash);
 					}
 
-					(ContentId[] missingReferences, BlobId[] missingBlobs) = await _refService.PutAsync(ns, op.Bucket, op.Key, objectHash, op.Payload, HttpContext.RequestAborted);
+					(ContentId[] missingReferences, BlobId[] missingBlobs) = await _refService.PutAsync(ns, op.Bucket, op.Key, objectHash, op.Payload, cancellationToken: HttpContext.RequestAborted);
 					List<ContentHash> missingHashes = new List<ContentHash>(missingReferences);
 
 					return (CbSerializer.Serialize(new PutObjectResponse(missingHashes.ToArray())), HttpStatusCode.OK);
@@ -1697,15 +1745,14 @@ namespace Jupiter.Controllers
 		public NamespaceId[] Namespaces { get; set; }
 	}
 
-	public class HashMismatchException : Exception
+	public class GetBucketsResponse
 	{
-		public ContentHash SuppliedHash { get; }
-		public ContentHash ContentHash { get; }
-
-		public HashMismatchException(ContentHash suppliedHash, ContentHash contentHash) : base($"ID was not a hash of the content uploaded. Supplied hash was: {suppliedHash} but hash of content was {contentHash}")
+		[JsonConstructor]
+		public GetBucketsResponse(BucketId[] buckets)
 		{
-			SuppliedHash = suppliedHash;
-			ContentHash = contentHash;
+			Buckets = buckets;
 		}
+
+		public BucketId[] Buckets { get; set; }
 	}
 }

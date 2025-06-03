@@ -15,6 +15,9 @@ class FScenePostUpdateChangeSet;
 class FSceneExtensionRegistry;
 class ISceneExtensionUpdater;
 class ISceneExtensionRenderer;
+struct FEngineShowFlags;
+class FRendererViewDataManager;
+struct FLightSceneChangeSet;
 
 /** Abstract interface for an extension to the persistent data of a scene */
 class ISceneExtension
@@ -23,11 +26,18 @@ public:
 	// default fallback static method that can be overridden in child classes to predicate the creation of the extension
 	static bool ShouldCreateExtension(FScene& Scene) { return true; }
 
+	explicit ISceneExtension(FScene& InScene) : Scene(InScene) {}
 	virtual ~ISceneExtension() {}
 
-	virtual void InitExtension(FScene& InScene) = 0;
+	/**
+	 * InitExtension is called after _all_ scene extensions have been created, and an extension can therefore query for other extensions here.
+	 */
+	virtual void InitExtension(FScene& InScene) { };
 	virtual ISceneExtensionUpdater* CreateUpdater() { return nullptr; }
-	virtual ISceneExtensionRenderer* CreateRenderer() { return nullptr; }
+	virtual ISceneExtensionRenderer* CreateRenderer(FSceneRendererBase& InSceneRenderer, const FEngineShowFlags& EngineShowFlags) { return nullptr; }
+
+protected:
+	FScene& Scene;
 };
 
 /** Abstract interface to receive change sets to perform updates based on scene primitive data. */
@@ -38,6 +48,12 @@ public:
 
 	virtual void Begin(FScene& InScene) {}
 	virtual void End() {}
+
+	/**
+	 * Callbacks that happen before & after lights are updated in the Scene
+	 */
+	virtual void PostLightsUpdate(FRDGBuilder& GraphBuilder, const FLightSceneChangeSet& LightSceneChangeSet) {};
+	virtual void PreLightsUpdate(FRDGBuilder& GraphBuilder, const FLightSceneChangeSet& LightSceneChangeSet) {};
 
 	// Some care and caution is needed when using the SceneUniforms passed in here.
 	// These passes run outside of the context of the renderer so certain changes may not persist.
@@ -52,16 +68,41 @@ public:
 class ISceneExtensionRenderer
 {
 public:
+	explicit ISceneExtensionRenderer(FSceneRendererBase& InSceneRenderer) : SceneRendererInternal(InSceneRenderer) { }
 	virtual ~ISceneExtensionRenderer() {}
 
-	virtual void Begin(FSceneRendererBase& InRenderer) {}
+	virtual void Begin(FSceneRendererBase* InRenderer) { }
 	virtual void End() {}
+
+	/**
+	 * Called before BeginInitViews to allow creating tasks work that have dependencies in InitViews.
+	 */
+	virtual void PreInitViews(FRDGBuilder& GraphBuilder) {}
+
+	/**
+	 * Perform any view dependent LOD calculations or similar to e.g., update instance state. 
+	 * Called before UpdateSceneUniformBuffer.
+	 */
+	virtual void UpdateViewData(FRDGBuilder& GraphBuilder, const FRendererViewDataManager& ViewDataManager) {}
 
 	// See the note in ISceneExtensionUpdater about the SceneUniforms.
 	virtual void UpdateSceneUniformBuffer(FRDGBuilder& GraphBuilder, FSceneUniformBuffer& SceneUniforms) {}
 
+	/**
+	 * Called at the start of actual scene rendering, after scene update and view visibility.
+	 */
 	virtual void PreRender(FRDGBuilder& GraphBuilder) {}
+
+	/**
+	 * Called after all rendering has concluded
+	 */
 	virtual void PostRender(FRDGBuilder& GraphBuilder) {}
+
+protected:
+	FSceneRendererBase& GetSceneRenderer() { return SceneRendererInternal;}
+
+private:
+	FSceneRendererBase& SceneRendererInternal;
 };
 
 /** Abstract interface for creating an instance of a scene extension */
@@ -83,7 +124,7 @@ private:
 class FSceneExtensionRegistry
 {
 public:
-	RENDERER_API static FSceneExtensionRegistry& Get()
+	static FSceneExtensionRegistry& Get()
 	{
 		InitRegistry();
 		return *GlobalRegistry;
@@ -113,7 +154,7 @@ public:
 	void Init(FScene& Scene);
 	void Reset();
 	void CreateUpdaters(FUpdaterList& OutUpdaters);
-	void CreateRenderers(FRendererList& OutRenderers);
+	void CreateRenderers(FSceneRendererBase& InSceneRenderer, const FEngineShowFlags& EngineShowFlags, FRendererList& OutRenderers);
 
 	template<typename TDerivedExtension>
 	TDerivedExtension* GetExtensionPtr()
@@ -191,6 +232,17 @@ public:
 	template<typename TUpdater>
 	const TUpdater& GetUpdater() const { return const_cast<FSceneExtensionsUpdaters*>(this)->GetUpdater<TUpdater>(); }
 
+
+	void PreLightsUpdate(FRDGBuilder& GraphBuilder, const FLightSceneChangeSet& LightSceneChangeSet)
+	{
+		for (auto Updater : Updaters) { Updater->PreLightsUpdate(GraphBuilder, LightSceneChangeSet); }
+	}
+
+	void PostLightsUpdate(FRDGBuilder& GraphBuilder, const FLightSceneChangeSet& LightSceneChangeSet)
+	{
+		for (auto Updater : Updaters) { Updater->PostLightsUpdate(GraphBuilder, LightSceneChangeSet); }
+	}
+
 	void PreSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePreUpdateChangeSet& ChangeSet, FSceneUniformBuffer& SceneUniforms)
 	{
 		for (auto Updater : Updaters) { Updater->PreSceneUpdate(GraphBuilder, ChangeSet, SceneUniforms); }
@@ -218,10 +270,9 @@ class FSceneExtensionsRenderers
 
 public:
 	FSceneExtensionsRenderers() {}
-	FSceneExtensionsRenderers(FSceneRendererBase& InSceneRenderer) { Begin(InSceneRenderer); }
 	~FSceneExtensionsRenderers() { End(); }
 	
-	void Begin(FSceneRendererBase& InSceneRenderer);
+	void Begin(FSceneRendererBase& InSceneRenderer, const FEngineShowFlags& EngineShowFlags, bool bInValidateCallbacks);
 	void End();
 	bool IsRendering() const { return SceneRenderer != nullptr; }
 
@@ -242,23 +293,67 @@ public:
 	}
 	template<typename TRenderer>
 	const TRenderer& GetRenderer() const { return const_cast<FSceneExtensionsRenderers*>(this)->GetRenderer<TRenderer>(); }
+	
+	/**
+	 * Called before BeginInitViews to allow creating tasks work that have dependencies in InitViews.
+	 */
+	void PreInitViews(FRDGBuilder& GraphBuilder)
+	{
+		ValidateAdvanceCallbackStage(ECallbackStage::PreInitViews);
+		for (auto Renderer : Renderers) { Renderer->PreInitViews(GraphBuilder); }
+	}	
+
+	void UpdateViewData(FRDGBuilder& GraphBuilder, const FRendererViewDataManager& ViewDataManager)
+	{
+		ValidateAdvanceCallbackStage(ECallbackStage::UpdateViewData);
+		for (auto Renderer : Renderers) 
+		{ 
+			Renderer->UpdateViewData(GraphBuilder, ViewDataManager); 
+		}
+	}
 
 	void UpdateSceneUniformBuffer(FRDGBuilder& GraphBuilder, FSceneUniformBuffer& SceneUniforms)
 	{
+		ValidateAdvanceCallbackStage(ECallbackStage::UpdateSceneUniformBuffer);
 		for (auto Renderer : Renderers) { Renderer->UpdateSceneUniformBuffer(GraphBuilder, SceneUniforms); }
 	}
 	
 	void PreRender(FRDGBuilder& GraphBuilder)
 	{
+		ValidateAdvanceCallbackStage(ECallbackStage::PreRender);
 		for (auto Renderer : Renderers) { Renderer->PreRender(GraphBuilder); }
 	}
 	
 	void PostRender(FRDGBuilder& GraphBuilder)
 	{
+		ValidateAdvanceCallbackStage(ECallbackStage::PostRender);
 		for (auto Renderer : Renderers) { Renderer->PostRender(GraphBuilder); }
 	}
 
 private:
+
+	// true if the callback order should be validated.
+	bool bValidateCallbacks = false;
+	// Just used to validate that the stages happen in the expected order and none are skipped.
+	enum class ECallbackStage : int32
+	{
+		Begin,
+		PreInitViews,
+		UpdateViewData,
+		UpdateSceneUniformBuffer,
+		PreRender,
+		PostRender,
+		End
+	};
+	ECallbackStage CurrentCallbackStage = ECallbackStage::Begin;
+
+	void ValidateAdvanceCallbackStage(ECallbackStage InCallbackStage)
+	{
+		check(!bValidateCallbacks || InCallbackStage == CurrentCallbackStage);
+		// Reset using the provided (called) stage as the subsequent stages might be ok.
+		CurrentCallbackStage = static_cast<ECallbackStage>(static_cast<int32>(InCallbackStage) + 1);
+	}
+
 	FSceneRendererBase* SceneRenderer = nullptr;
 	FSceneExtensions::FRendererList Renderers;
 };
@@ -281,7 +376,7 @@ public:
 		{
 			return nullptr;
 		}
-		return new TDerivedExtension();
+		return new TDerivedExtension(Scene);
 	}
 };
 

@@ -26,8 +26,6 @@ public:
 
 private:
 
-	void CommonConstruct(const UObject* InSettingsObject, ISettingsEditorModelPtr InModel, TSharedPtr<IDetailsView> InDetailsView);
-
 	FText GetSettingsBoxTitleText() const;
 	FText GetSettingsBoxDescriptionText() const;
 
@@ -95,7 +93,9 @@ private:
 
 	EVisibility GetButtonRowVisibility() const;
 
-	EVisibility GetCategoryDescriptionVisibility() const;
+	EVisibility GetContentVisibility() const;
+
+	float GetDescriptionRowMinHeight() const;
 
 	void OnSettingsSelectionChanged();
 private:

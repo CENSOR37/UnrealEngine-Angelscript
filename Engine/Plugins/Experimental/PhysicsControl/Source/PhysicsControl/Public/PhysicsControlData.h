@@ -6,7 +6,10 @@
 #include "Components/ActorComponent.h"
 #include "Components/MeshComponent.h"
 #include "EngineDefines.h"
+#include "Physics/ImmediatePhysics/ImmediatePhysicsDeclares.h"
 #include "PhysicsControlData.generated.h"
+
+#define UE_API PHYSICSCONTROL_API
 
 /**
  * Note that this file defines structures that mostly are, or could be, shared between the PhysicsControlComponent
@@ -78,7 +81,7 @@ inline FName GetPhysicsControlTypeName(const EPhysicsControlType ControlType)
  * Update an existing set, or add to it
  */
 USTRUCT(BlueprintType)
-struct PHYSICSCONTROL_API FPhysicsControlSetUpdate
+struct FPhysicsControlSetUpdate
 {
 	GENERATED_BODY();
 
@@ -96,11 +99,11 @@ struct PHYSICSCONTROL_API FPhysicsControlSetUpdate
  * Combines updates for control and modifier sets
  */
 USTRUCT(BlueprintType)
-struct PHYSICSCONTROL_API FPhysicsControlSetUpdates
+struct FPhysicsControlSetUpdates
 {
 	GENERATED_BODY();
 
-	FPhysicsControlSetUpdates& operator+=(const FPhysicsControlSetUpdates& Other);
+	UE_API FPhysicsControlSetUpdates& operator+=(const FPhysicsControlSetUpdates& Other);
 
 	bool operator==(const FPhysicsControlSetUpdates& other) const = default;
 
@@ -116,7 +119,7 @@ struct PHYSICSCONTROL_API FPhysicsControlSetUpdates
  * whether each element should get used.
  */
 USTRUCT(BlueprintType)
-struct PHYSICSCONTROL_API FPhysicsControlModifierSparseData
+struct FPhysicsControlModifierSparseData
 {
 	GENERATED_BODY();
 
@@ -207,7 +210,7 @@ struct PHYSICSCONTROL_API FPhysicsControlModifierSparseData
  * Analogous to the ControlData, this indicates how an individual controlled body should move
  */
 USTRUCT(BlueprintType)
-struct PHYSICSCONTROL_API FPhysicsControlModifierData
+struct FPhysicsControlModifierData
 {
 	GENERATED_BODY();
 
@@ -229,7 +232,18 @@ struct PHYSICSCONTROL_API FPhysicsControlModifierData
 
 	bool operator==(const FPhysicsControlModifierData& other) const = default;
 
-	void UpdateFromSparseData(const FPhysicsControlModifierSparseData& SparseData);
+	friend FArchive& operator <<(FArchive& Ar, FPhysicsControlModifierData& Data)
+	{
+		Ar << Data.MovementType;
+		Ar << Data.CollisionType;
+		Ar << Data.GravityMultiplier;
+		Ar << Data.PhysicsBlendWeight;
+		Ar << Data.bUseSkeletalAnimation;
+		Ar << Data.bUpdateKinematicFromSimulation;
+		return Ar;
+	}
+
+	UE_API void UpdateFromSparseData(const FPhysicsControlModifierSparseData& SparseData);
 
 	/**
 	 * How the body should move.
@@ -263,7 +277,7 @@ struct PHYSICSCONTROL_API FPhysicsControlModifierData
 	 * NOTE This is currently only used in the PhysicsControlComponent implementation
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = PhysicsControl)
-	uint8 bUseSkeletalAnimation : 1;
+	bool bUseSkeletalAnimation;
 
 	/**
 	 * If true then the associated actor's transform will be updated from the simulation when it is
@@ -272,7 +286,7 @@ struct PHYSICSCONTROL_API FPhysicsControlModifierData
 	 * NOTE This is currently only used in the PhysicsControlComponent implementation (is it needed in RBWC?)
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = PhysicsControl)
-	uint8 bUpdateKinematicFromSimulation : 1;
+	bool bUpdateKinematicFromSimulation;
 };
 
 
@@ -280,7 +294,7 @@ struct PHYSICSCONTROL_API FPhysicsControlModifierData
  * Represents a single/individual body modifier, with the modifier data
  */
 USTRUCT(BlueprintType)
-struct PHYSICSCONTROL_API FPhysicsBodyModifier
+struct FPhysicsBodyModifier
 {
 	GENERATED_BODY();
 
@@ -302,7 +316,7 @@ struct PHYSICSCONTROL_API FPhysicsBodyModifier
  * Used on creation, to allow requesting the modifier to be in certain sets
  */
 USTRUCT(BlueprintType)
-struct PHYSICSCONTROL_API FPhysicsBodyModifierCreationData
+struct FPhysicsBodyModifierCreationData
 {
 	GENERATED_BODY();
 
@@ -320,7 +334,7 @@ struct PHYSICSCONTROL_API FPhysicsBodyModifierCreationData
  * whether each element should get used.
  */
 USTRUCT(BlueprintType)
-struct PHYSICSCONTROL_API FPhysicsControlSparseData
+struct FPhysicsControlSparseData
 {
 	GENERATED_BODY();
 
@@ -532,7 +546,7 @@ struct PHYSICSCONTROL_API FPhysicsControlSparseData
  * The underlying control is done through damped springs, so the parameters here relate to that.
  */
 USTRUCT(BlueprintType)
-struct PHYSICSCONTROL_API FPhysicsControlData
+struct FPhysicsControlData
 {
 	GENERATED_BODY()
 
@@ -559,8 +573,30 @@ struct PHYSICSCONTROL_API FPhysicsControlData
 
 	bool operator==(const FPhysicsControlData& other) const = default;
 
+	friend FArchive& operator<<(FArchive& Ar, FPhysicsControlData& Data)
+	{
+		Ar << Data.LinearStrength;
+		Ar << Data.LinearDampingRatio;
+		Ar << Data.LinearExtraDamping;
+		Ar << Data.MaxForce;
+		Ar << Data.AngularStrength;
+		Ar << Data.AngularDampingRatio;
+		Ar << Data.AngularExtraDamping;
+		Ar << Data.MaxTorque;
+		Ar << Data.LinearTargetVelocityMultiplier;
+		Ar << Data.AngularTargetVelocityMultiplier;
+		Ar << Data.SkeletalAnimationVelocityMultiplier;
+		Ar << Data.CustomControlPoint;
+		Ar << Data.bEnabled;
+		Ar << Data.bUseCustomControlPoint;
+		Ar << Data.bUseSkeletalAnimation;
+		Ar << Data.bDisableCollision;
+		Ar << Data.bOnlyControlChildObject;
+		return Ar;
+	}
+
 	/** Applies the values that have been flagged as enabled from the sparse data */
-	void UpdateFromSparseData(const FPhysicsControlSparseData& SparseData);
+	UE_API void UpdateFromSparseData(const FPhysicsControlSparseData& SparseData);
 
 	/** The strength used to drive linear motion */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = PhysicsControl, meta = (ClampMin = "0.0"))
@@ -639,26 +675,29 @@ struct PHYSICSCONTROL_API FPhysicsControlData
 
 	/** Whether this control should be enabled */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = PhysicsControl)
-	uint8 bEnabled : 1;
+	bool bEnabled;
 
 	/** Whether or not to use the custom control point position */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = PhysicsControl)
-	uint8 bUseCustomControlPoint : 1;
+	bool bUseCustomControlPoint;
 
 	/** If true then the target will be applied on top of the skeletal animation (if there is any) */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = PhysicsControl)
-	uint8 bUseSkeletalAnimation : 1;
+	bool bUseSkeletalAnimation;
 
 	/**
 	 * Whether or not this control should disable collision between the parent and child bodies (only
 	 * has an effect if there is a parent body)
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = PhysicsControl)
-	uint8 bDisableCollision : 1;
+	bool bDisableCollision;
 
 	/** If true then the control will only affect the child object, not the parent */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = PhysicsControl)
-	uint8 bOnlyControlChildObject : 1;
+	bool bOnlyControlChildObject;
+
+	/** Returns the control point, which may be custom or automatic (centre of mass) */
+	UE_API FVector GetControlPoint(const ImmediatePhysics::FActorHandle* ChildActorHandle) const;
 };
 
 /**
@@ -670,7 +709,7 @@ struct PHYSICSCONTROL_API FPhysicsControlData
  *    tick (typically between 0 and 1, though that is up to the user).
  */
 USTRUCT(BlueprintType)
-struct PHYSICSCONTROL_API FPhysicsControlSparseMultiplier
+struct FPhysicsControlSparseMultiplier
 {
 	GENERATED_BODY()
 
@@ -767,7 +806,7 @@ struct PHYSICSCONTROL_API FPhysicsControlSparseMultiplier
  *    tick (typically between 0 and 1, though that is up to the user).
  */
 USTRUCT(BlueprintType)
-struct PHYSICSCONTROL_API FPhysicsControlMultiplier
+struct FPhysicsControlMultiplier
 {
 	GENERATED_BODY()
 
@@ -783,10 +822,23 @@ struct PHYSICSCONTROL_API FPhysicsControlMultiplier
 	{
 	}
 
+	friend FArchive& operator<<(FArchive& Ar, FPhysicsControlMultiplier& Data)
+	{
+		Ar << Data.LinearStrengthMultiplier;
+		Ar << Data.LinearDampingRatioMultiplier;
+		Ar << Data.LinearExtraDampingMultiplier;
+		Ar << Data.MaxForceMultiplier;
+		Ar << Data.AngularStrengthMultiplier;
+		Ar << Data.AngularDampingRatioMultiplier;
+		Ar << Data.AngularExtraDampingMultiplier;
+		Ar << Data.MaxTorqueMultiplier;
+		return Ar;
+	}
+
 	bool operator==(const FPhysicsControlMultiplier& other) const = default;
 
 	/** Applies the values that have been flagged as enabled from the sparse data */
-	void UpdateFromSparseData(const FPhysicsControlSparseMultiplier& SparseData);
+	UE_API void UpdateFromSparseData(const FPhysicsControlSparseMultiplier& SparseData);
 
 	// Per-direction multiplier on the linear strength.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = PhysicsControl, meta = (ClampMin = "0.0"))
@@ -829,7 +881,7 @@ struct PHYSICSCONTROL_API FPhysicsControlMultiplier
  * in FPhysicsControlData
  */
 USTRUCT(BlueprintType)
-struct PHYSICSCONTROL_API FPhysicsControlTarget
+struct FPhysicsControlTarget
 {
 	GENERATED_BODY()
 
@@ -840,6 +892,16 @@ struct PHYSICSCONTROL_API FPhysicsControlTarget
 		, TargetAngularVelocity(ForceInitToZero)
 		, bApplyControlPointToTarget(false)
 	{
+	}
+
+	friend FArchive& operator<<(FArchive& Ar, FPhysicsControlTarget& Data)
+	{
+		Ar << Data.TargetPosition;
+		Ar << Data.TargetVelocity;
+		Ar << Data.TargetOrientation;
+		Ar << Data.TargetAngularVelocity;
+		Ar << Data.bApplyControlPointToTarget;
+		return Ar;
 	}
 
 	/** The target position of the child body, relative to the parent body */
@@ -874,7 +936,7 @@ struct PHYSICSCONTROL_API FPhysicsControlTarget
  * a child body relative to a parent body. These bodies will be associated with either a static or skeletal mesh.
  */
 USTRUCT(BlueprintType)
-struct PHYSICSCONTROL_API FPhysicsControl
+struct FPhysicsControl
 {
 	GENERATED_BODY()
 
@@ -924,7 +986,7 @@ struct PHYSICSCONTROL_API FPhysicsControl
  * Used on creation, to allow requesting the control to be in certain sets
  */
 USTRUCT(BlueprintType)
-struct PHYSICSCONTROL_API FPhysicsControlCreationData
+struct FPhysicsControlCreationData
 {
 	GENERATED_BODY();
 
@@ -941,7 +1003,7 @@ struct PHYSICSCONTROL_API FPhysicsControlCreationData
  * Data that can be used to parameterize (modify/update) a control 
  */
 USTRUCT(BlueprintType)
-struct PHYSICSCONTROL_API FPhysicsControlNamedControlParameters
+struct FPhysicsControlNamedControlParameters
 {
 	GENERATED_BODY();
 
@@ -964,7 +1026,7 @@ struct PHYSICSCONTROL_API FPhysicsControlNamedControlParameters
  * Data that can be used to parameterize (modify/update) a control multiplier
  */
 USTRUCT(BlueprintType)
-struct PHYSICSCONTROL_API FPhysicsControlNamedControlMultiplierParameters
+struct FPhysicsControlNamedControlMultiplierParameters
 {
 	GENERATED_BODY();
 
@@ -988,7 +1050,7 @@ struct PHYSICSCONTROL_API FPhysicsControlNamedControlMultiplierParameters
  * Data that can be used to parameterize(modify / update) a modifier
  */
 USTRUCT(BlueprintType)
-struct PHYSICSCONTROL_API FPhysicsControlNamedModifierParameters
+struct FPhysicsControlNamedModifierParameters
 {
 	GENERATED_BODY();
 
@@ -1011,7 +1073,7 @@ struct PHYSICSCONTROL_API FPhysicsControlNamedModifierParameters
  * These apply temporary/ephemeral changes to the controls that only persist for one tick.
  */
 USTRUCT(BlueprintType)
-struct PHYSICSCONTROL_API FPhysicsControlControlAndModifierParameters
+struct FPhysicsControlControlAndModifierParameters
 {
 	GENERATED_BODY();
 
@@ -1048,7 +1110,7 @@ struct PHYSICSCONTROL_API FPhysicsControlControlAndModifierParameters
  * (apart from the actual bodies that are being controlled/affected)
  */
 USTRUCT(BlueprintType)
-struct PHYSICSCONTROL_API FPhysicsControlControlAndModifierUpdates
+struct FPhysicsControlControlAndModifierUpdates
 {
 	GENERATED_BODY();
 
@@ -1071,13 +1133,13 @@ struct PHYSICSCONTROL_API FPhysicsControlControlAndModifierUpdates
  * Collection of controls and body modifiers, used for creation
  */
 USTRUCT(BlueprintType)
-struct PHYSICSCONTROL_API FPhysicsControlAndBodyModifierCreationDatas
+struct FPhysicsControlAndBodyModifierCreationDatas
 {
 	GENERATED_BODY();
 
-	FPhysicsControlAndBodyModifierCreationDatas& operator+=(const FPhysicsControlAndBodyModifierCreationDatas& other);
+	UE_API FPhysicsControlAndBodyModifierCreationDatas& operator+=(const FPhysicsControlAndBodyModifierCreationDatas& other);
 
-	bool operator==(const FPhysicsControlAndBodyModifierCreationDatas& other) const;
+	UE_API bool operator==(const FPhysicsControlAndBodyModifierCreationDatas& other) const;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = PhysicsControl)
 	TMap<FName, FPhysicsControlCreationData> Controls;
@@ -1100,3 +1162,4 @@ PHYSICSCONTROL_API FPhysicsControlModifierSparseData Interpolate(
 
 
 
+#undef UE_API

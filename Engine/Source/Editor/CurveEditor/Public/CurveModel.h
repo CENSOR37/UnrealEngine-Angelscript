@@ -34,10 +34,17 @@ struct FCurveModelID;
 struct FKeyAttributes;
 struct FKeyDrawInfo;
 struct FKeyHandle;
+struct FKeyHandleSet;
 struct FKeyPosition;
 
 enum class ECurveEditorAxisOrientation : uint8;
 enum class ECurvePointType : uint8;
+
+namespace UE::CurveEditor 
+{ 
+	class ICurveEditorCurveCachePool;
+	struct FCurveDrawParamsHandle;
+}
 
 /**
  * Class that models an underlying curve data structure through a generic abstraction that the curve editor understands.
@@ -74,6 +81,23 @@ public:
 	 */
 	virtual void DrawCurve(const FCurveEditor& CurveEditor, const FCurveEditorScreenSpace& ScreenSpace, TArray<TTuple<double, double>>& InterpolatingPoints) const = 0;
 
+	/**
+	 * Draws curve draw params to a cache pool. Curves can implement this to improve performance over DrawCurve by caching their data.
+	 *
+	 * @param WeakCurveEditor			Weak reference to the curve editor that is drawing the curve. 
+	 * @param CurveDrawParamsHandle		A handle to the actual curve draw params.
+	 * @param ScreenSpace				The screenspace of this curve
+	 * 
+	 * @return							Returns the cache pool or nullptr if the curve model does not implement a cache pool.
+	 */
+	virtual UE::CurveEditor::ICurveEditorCurveCachePool* DrawCurveToCachePool(
+		const TSharedRef<FCurveEditor>& CurveEditor,
+		const UE::CurveEditor::FCurveDrawParamsHandle& CurveDrawParamsHandle,
+		const FCurveEditorScreenSpace& ScreenSpace) 
+	{ 
+		return nullptr; 
+	}
+
 	UE_DEPRECATED(5.5, "Implement the version that doesn't take the Curve Editor parameter.")
 	virtual void GetKeys(const FCurveEditor& CurveEditor, double MinTime, double MaxTime, double MinValue, double MaxValue, TArray<FKeyHandle>& OutKeyHandles) const
 	{
@@ -100,12 +124,18 @@ public:
 	 */
 	virtual void AddKeys(TArrayView<const FKeyPosition> InPositions, TArrayView<const FKeyAttributes> InAttributes, TArrayView<TOptional<FKeyHandle>>* OutKeyHandles = nullptr) = 0;
 
+	UE_DEPRECATED(5.6, "Implement the version that uses the current time.")
+	virtual void RemoveKeys(TArrayView<const FKeyHandle> InKeys)
+	{
+		RemoveKeys(InKeys, 0.0);
+	}
 	/**
 	 * Remove all the keys with the specified key handles from this curve
 	 *
-	 * @param InKeys                  Array of key handles to be removed from this curve
+	 * @param InKeys				Array of key handles to be removed from this curve
+	 * @param InCurrentTime			Current time slider position, may be used to set any default value to the current value at that time if no keys exist
 	 */
-	virtual void RemoveKeys(TArrayView<const FKeyHandle> InKeys) = 0;
+	virtual void RemoveKeys(TArrayView<const FKeyHandle> InKeys, double InCurrentTime) = 0;
 
 	/**
 	 * Retrieve all key positions that pertain to the specified input key handles
@@ -169,6 +199,19 @@ public:
 	virtual void GetNeighboringKeys(const FKeyHandle InKeyHandle, TOptional<FKeyHandle>& OutPreviousKeyHandle, TOptional<FKeyHandle>& OutNextKeyHandle) const = 0;
 
 	/**
+	 * Finds the key before and after InTime.
+	 * 
+	 * If there is a key at InTime, then OutPreviousKeyHandle and OutNextKeyHandle are set to the same value. If there are multiple keys at InTime
+	 * (stacked), the implementation can return an arbitrary one as long as it is consistent (e.g. always the "first one") provided the internal state
+	 * has not changed.
+	 *
+	 * @param InTime The time near which to search for keys
+	 * @param OutPreviousKeyHandle The key with time <= InTime that is closest to InTime. Unset if there is no such key.
+	 * @param OutNextKeyHandle The key with time >= InTime that is closest to InTime. Unset if there is no such key.
+	 */
+	virtual void GetClosestKeysTo(double InTime, TOptional<FKeyHandle>& OutPreviousKeyHandle, TOptional<FKeyHandle>& OutNextKeyHandle) const;
+
+	/**
 	 * Get the interpolation mode to use at a specified time
 	 *
 	 * @param InTime						The time we are looking for an interpolation mode
@@ -192,12 +235,48 @@ public:
 public:
 
 	/**
-	 * Retrieve all key attributes that pertain to the specified input key handles
+	 * Retrieve ALL key attributes that pertain to the specified input key handles.
+	 *
+	 * This function is legacy. Prefer use of GetKeyAttributesIncludingAutoComputed or GetKeyAttributesExcludingAutoComputed.
+	 * @see GetKeyAttributesIncludingAutoComputed (introduced 5.6).
 	 *
 	 * @param InKeys                Array of key handles to get attributes for
 	 * @param OutAttributes         Array to receive key attributes, one per index of InKeys
 	 */
 	virtual void GetKeyAttributes(TArrayView<const FKeyHandle> InKeys, TArrayView<FKeyAttributes> OutAttributes) const
+	{}
+
+	/**
+	 * Gets the value of ALL attributes including those that are auto-computed.
+	 * Use this version if you want to know values e.g. the tangents or weights. Useful for UI code that visualizes tangents.
+	 * The result is not intended to be passed to SetKeyAttributes; calling SetKeyAttributes would correct the passed in attributes to reflect the user settings.
+	 *
+	 * Typically, attributes reflect the settings that the user has manually configured for the keys, so certain attributes may remain unset.
+	 * For instance, when TangentMode == RCTM_Auto, tangents and weights are automatically computed, meaning attributes like ArriveTangent are not explicitly set.
+	 * Setting ArriveTangent would imply a user-defined value, which is incompatible with TangentMode == RCTM_Auto.
+	 *
+	 * In some situations, you don't want to know the values the user has set but the values as they would be used for evaluation, e.g. tangents,
+	 * weights, etc. For these cases, you can use GetKeyAttributesIncludingAutoComputed.
+	 */
+	virtual void GetKeyAttributesIncludingAutoComputed(TArrayView<const FKeyHandle> InKeys, TArrayView<FKeyAttributes> OutAttributes) const
+	{
+		GetKeyAttributes(InKeys, OutAttributes);
+	}
+
+	/**
+	 * Gets the attributes set by the user. This specifically excludes auto-computed values.
+	 * Use this version if you want the "true" state of the keys. You can pass the result of this to SetKeyAttributes. Useful e.g. for copy-pasting keys.
+	 * 
+	 * Typically, attributes reflect the settings that the user has manually configured for the keys, so certain attributes may remain unset.
+	 * For instance, when TangentMode == RCTM_Auto, tangents and weights are automatically computed, meaning attributes like ArriveTangent are not explicitly set.
+	 * Setting ArriveTangent would imply a user-defined value, which is incompatible with TangentMode == RCTM_Auto.
+	 *
+	 * This function returns only user-set values.
+	 *  
+	 * @param InKeys                Array of key handles to get attributes for
+	 * @param OutAttributes         Array to receive key attributes, one per index of InKeys
+	 */
+	virtual void GetKeyAttributesExcludingAutoComputed(TArrayView<const FKeyHandle> InKeys, TArrayView<FKeyAttributes> OutAttributes) const
 	{}
 
 	/**
@@ -505,6 +584,28 @@ public:
 		return SupportedViews;
 	}
 
+	/** Inits this curve with an optionally specified ID. */
+	void InitCurveId(FCurveModelID InCurveModelID = FCurveModelID::Unique())
+	{
+		if (ensureAlways(!CurveId))
+		{
+			CurveId = InCurveModelID;
+		}
+	}
+
+	/** @return A valid curve ID */
+	const FCurveModelID& GetOrInitId()
+	{
+		if (!CurveId)
+		{
+			InitCurveId();
+		}
+		return *CurveId;
+	}
+	
+	/** @return The curve ID - can be unset. */
+	const TOptional<FCurveModelID>& GetId() const { return CurveId; }
+
 protected:
 
 	/** This curve's short display name. Used in situations where other mechanisms provide enough context about what the curve is (such as "X") */
@@ -544,4 +645,13 @@ protected:
 
 	/** Multicast delegate broadcast on curve modification */
 	FSimpleMulticastDelegate CurveModifiedDelegate;
+
+private:
+
+	/**
+	 * This curve's unique ID.
+	 * You can set the ID when you construct the curve. If left unspecified, this is initialized by FCurveEditor when you add the curve.
+	 * The ID can only be set once during the lifetime of the FCurveModel to inconsistencies, e.g. TMap<FCurveModelId, TUniquePtr<FCurveModel>>.
+	 */
+	TOptional<FCurveModelID> CurveId;
 };

@@ -3,11 +3,13 @@
 #include "CpuProfilerTraceAnalysis.h"
 
 #include "AnalysisServicePrivate.h"
+#include "CborReader.h"
 #include "CborWriter.h"
 #include "Common/Utils.h"
 #include "HAL/LowLevelMemTracker.h"
 #include "Model/ThreadsPrivate.h"
 #include "Model/MonotonicTimeline.h"
+#include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "TraceServices/Model/TimingProfiler.h"
 #include "TraceServices/Utils.h"
@@ -47,9 +49,12 @@ void FCpuProfilerAnalyzer::OnAnalysisBegin(const FOnAnalysisContext& Context)
 
 	Builder.RouteEvent(RouteId_EventSpec, "CpuProfiler", "EventSpec");
 	Builder.RouteEvent(RouteId_EndThread, "CpuProfiler", "EndThread");
-	Builder.RouteEvent(RouteId_EventBatchV2, "CpuProfiler", "EventBatchV2"); // added in UE 5.1
+	Builder.RouteEvent(RouteId_EventBatchV3, "CpuProfiler", "EventBatchV3"); // added in UE 5.6
+	Builder.RouteEvent(RouteId_EventBatchV2, "CpuProfiler", "EventBatchV2"); // backward compatibility, added in UE 5.1, removed in 5.6
 	Builder.RouteEvent(RouteId_EventBatch, "CpuProfiler", "EventBatch"); // backward compatibility; removed in UE 5.1
 	Builder.RouteEvent(RouteId_EndCapture, "CpuProfiler", "EndCapture"); // backward compatibility; removed in UE 5.1
+	Builder.RouteEvent(RouteId_MetadataSpec, "CpuProfiler", "MetadataSpec");
+	Builder.RouteEvent(RouteId_Metadata, "CpuProfiler", "Metadata");
 	Builder.RouteLoggerEvents(RouteId_CpuScope, "Cpu", true);
 }
 
@@ -89,7 +94,8 @@ void FCpuProfilerAnalyzer::OnAnalysisEnd()
 		UE_LOG(LogTraceServices, Warning, TEXT("[CpuProfiler] Possible incorrect use of FCpuProfilerTrace::OutputEventType()!"));
 	}
 
-	UE_LOG(LogTraceServices, Log, TEXT("[CpuProfiler] Analysis completed (%d timers, %d spec ids, %llu scopes, %llu bytes, %.1f bytes/scope)."),
+	UE_LOG(LogTraceServices, Log, TEXT("[CpuProfiler] Analysis completed (%d threads, %d timers, %d spec ids, %llu scopes, %llu bytes, %.1f bytes/scope)."),
+		ThreadStatesMap.Num(),
 		ScopeNameToTimerIdMap.Num(),
 		SpecIdToTimerIdMap.Num(),
 		TotalScopeCount,
@@ -166,7 +172,7 @@ bool FCpuProfilerAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEventC
 			Line = EventData.GetValue<uint32>("Line");
 		}
 
-		DefineTimer(SpecId, Session.StoreString(TimerName), FileName, Line);
+		DefineTimer(SpecId, Session.StoreString(TimerName), FileName, Line, true);
 		break;
 	}
 
@@ -199,7 +205,8 @@ bool FCpuProfilerAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEventC
 		break;
 	}
 
-	case RouteId_EventBatchV2:
+	case RouteId_EventBatchV3:
+	case RouteId_EventBatchV2: // backward compatibility
 	{
 		const uint32 ThreadId = Context.ThreadInfo.GetId();
 		FThreadState& ThreadState = GetThreadState(ThreadId);
@@ -214,7 +221,7 @@ bool FCpuProfilerAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEventC
 		const uint32 BufferSize = DataView.Num();
 		const uint8* BufferPtr = DataView.GetData();
 
-		ProcessBufferV2(Context.EventTime, ThreadState, BufferPtr, BufferSize);
+		ProcessBufferV2(Context.EventTime, ThreadState, BufferPtr, BufferSize, RouteId == RouteId_EventBatchV3 ? 3 : 2);
 		if (ThreadState.LastCycle != 0)
 		{
 			double Timestamp = Context.EventTime.AsSeconds(ThreadState.LastCycle);
@@ -277,6 +284,135 @@ bool FCpuProfilerAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEventC
 			OnCpuScopeLeave(Context);
 		}
 		break;
+
+	case RouteId_MetadataSpec:
+	{
+		uint32 SpecId = Context.EventData.GetValue<uint32>("Id");
+
+		FString Name, NameFormat;
+		Context.EventData.GetString("Name", Name);
+		Context.EventData.GetString("NameFormat", NameFormat);
+		TArrayView<const uint8> FieldNames = EventData.GetArrayView<uint8>("FieldNames");
+
+		if (Name.Compare(NameFormat) == 0)
+		{
+			Name.Empty();
+		}
+
+		int Index = 0;
+		while (Index < NameFormat.Len() && Index < Name.Len())
+		{
+			if (Name[Index] != NameFormat[Index])
+			{
+				break;
+			}
+
+			++Index;
+		}
+
+		if (Index > 1)
+		{
+			NameFormat.MidInline(Index);
+		}
+
+		if (Name.IsEmpty())
+		{
+			const FString Separators = TEXT("% (=");
+			Index = 0;
+			bool bIsInFormatSpecifier = false;
+			while (Index < NameFormat.Len())
+			{
+				int32 SpecIndex = -1;
+				if (Separators.FindChar(NameFormat[Index], SpecIndex))
+				{
+					Name = NameFormat.Left(Index);
+					NameFormat.MidInline(Index);
+					break;
+				}
+
+				++Index;
+			}
+
+			if (Name.IsEmpty())
+			{
+				if (!NameFormat.IsEmpty())
+				{
+					Name = NameFormat;
+					NameFormat.Empty();
+				}
+				else
+				{
+					Name = Session.StoreString(TEXT("Unknown"));
+				}
+			}
+		}
+
+		FMetadataSpec Spec;
+		if (!NameFormat.IsEmpty())
+		{
+			Spec.Format = Session.StoreString(NameFormat);
+		}
+
+		if (FieldNames.Num() > 0)
+		{
+			FMemoryReaderView MemoryReader(FieldNames);
+			FCborReader CborReader(&MemoryReader, ECborEndianness::StandardCompliant);
+			FCborContext CborContext;
+
+			while (CborReader.ReadNext(CborContext))
+			{
+				if (CborContext.MajorType() == ECborCode::TextString)
+				{
+					FString Field = CborContext.AsString();
+					Spec.FieldNames.Add(Session.StoreString(Field));
+				}
+			}
+		}
+
+		uint32 TimerId = 0;
+		uint32* FoundTimerIdPtr = SpecIdToTimerIdMap.Find(SpecId);
+		if (FoundTimerIdPtr == nullptr)
+		{
+			TimerId = DefineTimer(SpecId, Session.StoreString(*Name), nullptr, 0, false);
+		}
+		else
+		{
+			TimerId = *FoundTimerIdPtr;
+			EditableTimingProfilerProvider.SetTimerName(TimerId, Name);
+		}
+
+		if (Spec.FieldNames.Num() > 0 || Spec.Format != nullptr)
+		{
+			uint32 MetadataSpecId = EditableTimingProfilerProvider.AddMetadataSpec(MoveTemp(Spec));
+			EditableTimingProfilerProvider.SetMetadataSpec(TimerId, MetadataSpecId);
+		}
+
+		break;
+	}
+	case RouteId_Metadata:
+	{
+		uint32 MetadataId = Context.EventData.GetValue<uint32>("Id");
+		uint32 SpecId = Context.EventData.GetValue<uint32>("SpecId");
+		TArray<uint8> Metadata(EventData.GetArrayView<uint8>("Metadata"));
+
+		// We don't know if the Metadata or the BeginMetadataEvent events arrive first so handle both cases.
+		uint32* TimerIdPtr = MetadataIdToTimerIdMap.Find(MetadataId);
+		if (TimerIdPtr == nullptr)
+		{
+			uint32 TimerId = GetTimerId(SpecId);
+			TimerId = EditableTimingProfilerProvider.AddMetadata(TimerId, MoveTemp(Metadata));
+			MetadataIdToTimerIdMap.Add(MetadataId, TimerId);
+		}
+		else
+		{
+			uint32 MetadataTimerId = *TimerIdPtr;
+			uint32 TimerId = GetTimerId(SpecId);
+			// Replace the placeholder metadata added if we received an event with this metadata first.
+			EditableTimingProfilerProvider.SetMetadata(MetadataTimerId, MoveTemp(Metadata), TimerId);
+		}
+
+		break;
+	}
 	}
 
 	return true;
@@ -371,7 +507,7 @@ void FCpuProfilerAnalyzer::ProcessBuffer(const FEventTime& EventTime, FThreadSta
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-void FCpuProfilerAnalyzer::ProcessBufferV2(const FEventTime& EventTime, FThreadState& ThreadState, const uint8* BufferPtr, uint32 BufferSize)
+void FCpuProfilerAnalyzer::ProcessBufferV2(const FEventTime& EventTime, FThreadState& ThreadState, const uint8* BufferPtr, uint32 BufferSize, int32 Version)
 {
 	uint64 LastCycle = ThreadState.LastCycle;
 
@@ -497,9 +633,12 @@ void FCpuProfilerAnalyzer::ProcessBufferV2(const FEventTime& EventTime, FThreadS
 					if (ThreadState.ScopeStack.Num() > 0)
 					{
 						uint32 MetadataTimerId = ThreadState.ScopeStack.Top().EventTypeId;
-						TArrayView<const uint8> Metadata = EditableTimingProfilerProvider.GetMetadata(MetadataTimerId);
-						// Change the last byte in metadata to "true".
-						const_cast<uint8*>(Metadata.GetData())[Metadata.Num() - 1] = (uint8)(ECborCode::Prim | ECborCode::True);
+						TArrayView<uint8> Metadata = EditableTimingProfilerProvider.GetEditableMetadata(MetadataTimerId);
+						if (ensure(Metadata.Num() > 0))
+						{
+							// Change the last byte in metadata to "true".
+							Metadata.GetData()[Metadata.Num() - 1] = (uint8)(ECborCode::Prim | ECborCode::True);
+						}
 					}
 				}
 
@@ -522,7 +661,43 @@ void FCpuProfilerAnalyzer::ProcessBufferV2(const FEventTime& EventTime, FThreadS
 			if (DecodedCycle & 1ull)
 			{
 				uint32 SpecId = IntCastChecked<uint32>(FTraceAnalyzerUtils::Decode7bit(BufferPtr));
-				uint32 TimerId = GetTimerId(SpecId);
+
+				uint32 TimerId = 0;
+				if (Version == 3)
+				{
+					if (SpecId & 1u) // The last bit is set if this is a metadata id.
+					{
+						// Get the actual Metadata Id.
+						uint32 MetadataId = SpecId >> 1;
+						uint32* TimerIdPtr = MetadataIdToTimerIdMap.Find(MetadataId);
+						if (TimerIdPtr == nullptr)
+						{
+							constexpr uint32 MetadataUnknownSpecId = (1u << 31u) - 3u;
+							if (MetadataUnknownTimerId == ~0u)
+							{
+								MetadataUnknownTimerId = DefineNewTimerChecked(MetadataUnknownSpecId, TEXT("<unknown>"));
+							}
+
+							// Add an empty placeholder metadata so we obtain a MetadataId to use as the TimerId. Will be replaced with the actual metadata if the metadata event arrives later.
+							TimerId = EditableTimingProfilerProvider.AddMetadata(MetadataUnknownTimerId, TArray<uint8>());
+							MetadataIdToTimerIdMap.Add(MetadataId, TimerId);
+						}
+						else
+						{
+							TimerId = *TimerIdPtr;
+						}
+					}
+					else
+					{
+						// Get the actual Spec Id.
+						SpecId = SpecId >> 1;
+						TimerId = GetTimerId(SpecId);
+					}
+				}
+				else
+				{
+					TimerId = GetTimerId(SpecId);
+				}
 
 				FEventScopeState& ScopeState = ThreadState.ScopeStack.AddDefaulted_GetRef();
 				ScopeState.StartCycle = ActualCycle;
@@ -696,7 +871,7 @@ void FCpuProfilerAnalyzer::OnCpuScopeEnter(const FOnEventContext& Context)
 	{
 		FString ScopeName;
 		ScopeName += Context.EventData.GetTypeInfo().GetName();
-		TimerId = DefineTimer(SpecId, Session.StoreString(*ScopeName), nullptr, 0);
+		TimerId = DefineTimer(SpecId, Session.StoreString(*ScopeName), nullptr, 0, false);
 	}
 
 	TArray<uint8> CborData;
@@ -705,6 +880,11 @@ void FCpuProfilerAnalyzer::OnCpuScopeEnter(const FOnEventContext& Context)
 
 	uint64 Cycle = Context.EventTime.AsCycle64();
 	double Time = Context.EventTime.AsSeconds();
+
+	check(ThreadState.LastCycle <= Cycle);
+	check(ThreadState.LastPendingEventTime <= Time);
+	ThreadState.LastPendingEventTime = Time;
+
 	ThreadState.PendingEvents.Add({ Cycle, Time, TimerId });
 }
 
@@ -727,17 +907,22 @@ void FCpuProfilerAnalyzer::OnCpuScopeLeave(const FOnEventContext& Context)
 
 	uint64 Cycle = Context.EventTime.AsCycle64();
 	double Time = Context.EventTime.AsSeconds();
+
+	check(ThreadState.LastCycle <= Cycle);
+	check(ThreadState.LastPendingEventTime <= Time);
+	ThreadState.LastPendingEventTime = Time;
+
 	ThreadState.PendingEvents.Add({ ~Cycle, Time, 0 });
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-uint32 FCpuProfilerAnalyzer::DefineTimer(uint32 SpecId, const TCHAR* Name, const TCHAR* File, uint32 Line)
+uint32 FCpuProfilerAnalyzer::DefineTimer(uint32 SpecId, const TCHAR* Name, const TCHAR* File, uint32 Line, bool bMergeByName)
 {
 	// Expected: Name is already a pointer in a string store.
 
-	// The CPU scoped events (timers) will be merged by name.
-	// Ex.: If there are multiple timers defined in code with same name,
+	// The CPU scoped events (timers) can be merged by name.
+	// Ex.: If bMergeByName == true and there are multiple timers defined in code with same name,
 	//      those will appear in Insights as a single timer.
 
 	// Check if a timer with same name was already defined.
@@ -752,7 +937,7 @@ uint32 FCpuProfilerAnalyzer::DefineTimer(uint32 SpecId, const TCHAR* Name, const
 
 		// Check if SpecId is already mapped to timer.
 		const uint32* FindTimerId = SpecIdToTimerIdMap.Find(SpecId);
-		if (FindTimerId)
+		if (FindTimerId && bMergeByName)
 		{
 			// Yes, SpecId was already mapped to a timer (ex. as an <unknown> timer).
 			TimerId = *FindTimerId;
@@ -766,8 +951,16 @@ uint32 FCpuProfilerAnalyzer::DefineTimer(uint32 SpecId, const TCHAR* Name, const
 		}
 		else
 		{
-			// Use the previously defined timer with same name.
-			TimerId = FindTimerIdByName->Id;
+			if (bMergeByName)
+			{
+				// Use the previously defined timer with same name.
+				TimerId = FindTimerIdByName->Id;
+			}
+			else
+			{
+				// Define a new CPU timer.
+				TimerId = EditableTimingProfilerProvider.AddCpuTimer(Name, File, Line);
+			}
 
 			// Map this SpecId to the previously defined timer with same name.
 			SpecIdToTimerIdMap.Add(SpecId, TimerId);

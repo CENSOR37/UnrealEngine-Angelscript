@@ -7,10 +7,6 @@
 #include "CoreMinimal.h"
 #include "Engine/EngineTypes.h"
 #include "OpenColorIOColorSpace.h"
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "RHIDefinitions.h"
-#endif
-
 #include "OpenColorIOConfiguration.generated.h"
 
 
@@ -38,20 +34,28 @@ public:
 
 public:
 
+	/** Check if the transform resources (shader & optionally lookup textures) are ready for use. */
 	bool IsTransformReady(const FOpenColorIOColorConversionSettings& InSettings);
-	
-	UE_DEPRECATED(5.4, "This method is deprecated.")
-	bool GetRenderResources(ERHIFeatureLevel::Type InFeatureLevel, const FOpenColorIOColorConversionSettings& InSettings, FOpenColorIOTransformResource*& OutShaderResource, TSortedMap<int32, FTextureResource*>& OutTextureResources)
-	{
-		return false;
-	}
 
+	/** Get the shader and optionally lookup texture resources to be used by the color transform render pass specified by the settings parameter. */
+	bool GetRenderResources(ERHIFeatureLevel::Type InFeatureLevel, const FOpenColorIOColorConversionSettings& InSettings, FOpenColorIOTransformResource*& OutShaderResource, TArray<TWeakObjectPtr<UTexture>>& OutTextureResources);
+
+	UE_DEPRECATED(5.6, "This method is deprecated, please use the one with an array of textures instead.")
 	bool GetRenderResources(ERHIFeatureLevel::Type InFeatureLevel, const FOpenColorIOColorConversionSettings& InSettings, FOpenColorIOTransformResource*& OutShaderResource, TSortedMap<int32, TWeakObjectPtr<UTexture>>& OutTextureResources);
 	
+	/** Check if this configuration contains a transform from the specified source & destination color spaces. */
 	bool HasTransform(const FString& InSourceColorSpace, const FString& InDestinationColorSpace);
+	
+	/** Check if this configuration contains a transform from the specified source color space & view destination. */
 	bool HasTransform(const FString& InSourceColorSpace, const FString& InDisplay, const FString& InView, EOpenColorIOViewTransformDirection InDirection);
+
+	/** Check if this configuration contains a color space. */
 	bool HasDesiredColorSpace(const FOpenColorIOColorSpace& ColorSpace) const;
+
+	/** Check if this configuration contains a display-view. */
 	bool HasDesiredDisplayView(const FOpenColorIODisplayView& DisplayView) const;
+
+	/** Check if this configuration is valid. (TODO: Rename to avoid confusion with config validation calls provided by the library.) */
 	bool Validate() const;
 
 	/** Apply the color transform in-place to the specified image. */
@@ -106,8 +110,6 @@ public:
 	virtual void PostInitProperties() override;
 	virtual void PostLoad() override;
 	virtual void GetAssetRegistryTags(FAssetRegistryTagsContext RegistryTagsContext) const override;
-	UE_DEPRECATED(5.4, "Implement the version that takes FAssetRegistryTagsContext instead.")
-	virtual void GetAssetRegistryTags(TArray<FAssetRegistryTag>& OutTags) const override;
 #if WITH_EDITORONLY_DATA
 	static void DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass);
 #endif

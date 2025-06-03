@@ -5,8 +5,11 @@
 #include "TraitCore/ExecutionContext.h"
 #include "TraitInterfaces/IHierarchy.h"
 #include "AnimNextAnimGraphStats.h"
-
-DEFINE_STAT(STAT_AnimNext_EvaluateGraph);
+#include "EvaluationVM/EvaluationFlags.h"
+#include "EvaluationVM/EvaluationVM.h"
+#include "Graph/AnimNextGraphInstance.h"
+#include "Graph/AnimNext_LODPose.h"
+#include "Graph/TraceAnimNextGraphInstances.h"
 
 namespace UE::AnimNext
 {
@@ -88,14 +91,14 @@ namespace UE::AnimNext
 		}
 	};
 
-	FEvaluationProgram EvaluateGraph(const FAnimNextGraphInstancePtr& GraphInstance)
+	FEvaluationProgram EvaluateGraph(const FEvaluateGraphContext& EvaluateGraphContext)
 	{
-		return EvaluateGraph(GraphInstance.GetGraphRootPtr());
+		return EvaluateGraph(EvaluateGraphContext, EvaluateGraphContext.GetGraphInstance().GetGraphRootPtr());
 	}
 
-	FEvaluationProgram EvaluateGraph(const FWeakTraitPtr& GraphRootPtr)
+	FEvaluationProgram EvaluateGraph(const FEvaluateGraphContext& EvaluateGraphContext, const FWeakTraitPtr& GraphRootPtr)
 	{
-		SCOPE_CYCLE_COUNTER(STAT_AnimNext_EvaluateGraph);
+		SCOPED_NAMED_EVENT(AnimNext_EvaluateGraph, FColor::Orange);
 		
 		FEvaluationProgram EvaluationProgram;
 
@@ -108,9 +111,9 @@ namespace UE::AnimNext
 		FMemMark Mark(MemStack);
 
 		FChildrenArray Children;
-		Children.Reserve(16);
 
 		FEvaluateTraversalContext TraversalContext(EvaluationProgram);
+		TraversalContext.SetBindingObject(EvaluateGraphContext.GetBindingObject());
 		TraversalContext.BindTo(GraphRootPtr);
 
 		// Add the graph root to kick start the evaluation process
@@ -217,5 +220,42 @@ namespace UE::AnimNext
 		}
 
 		return EvaluationProgram;
+	}
+
+	void EvaluateGraph(const FEvaluateGraphContext& EvaluateGraphContext, FAnimNextGraphLODPose& OutputPose)
+	{
+		FAnimNextGraphInstance& GraphInstance = EvaluateGraphContext.GetGraphInstance();
+		const FReferencePose& RefPose = EvaluateGraphContext.GetRefPose();
+		const int32 GraphLODLevel = EvaluateGraphContext.GetGraphLODLevel();
+
+		const FEvaluationProgram EvaluationProgram = EvaluateGraph(EvaluateGraphContext);
+
+		TRACE_ANIMNEXT_EVALUATIONPROGRAM(EvaluationProgram, GraphInstance);
+
+		FEvaluationVM EvaluationVM(EEvaluationFlags::All, RefPose, GraphLODLevel);
+		bool bHasValidOutput = false;
+
+		if (!EvaluationProgram.IsEmpty())
+		{
+			EvaluationProgram.Execute(EvaluationVM);
+
+			TUniquePtr<FKeyframeState> EvaluatedKeyframe;
+			if (EvaluationVM.PopValue(KEYFRAME_STACK_NAME, EvaluatedKeyframe))
+			{
+				OutputPose.LODPose.CopyFrom(EvaluatedKeyframe->Pose);
+				OutputPose.Curves.CopyFrom(EvaluatedKeyframe->Curves);
+				OutputPose.Attributes.CopyFrom(EvaluatedKeyframe->Attributes);
+				bHasValidOutput = true;
+			}
+		}
+
+		if (!bHasValidOutput)
+		{
+			// We need to output a valid pose, generate one
+			FKeyframeState ReferenceKeyframe = EvaluationVM.MakeReferenceKeyframe(false);
+			OutputPose.LODPose.CopyFrom(ReferenceKeyframe.Pose);
+			OutputPose.Curves.CopyFrom(ReferenceKeyframe.Curves);
+			OutputPose.Attributes.CopyFrom(ReferenceKeyframe.Attributes);
+		}
 	}
 }

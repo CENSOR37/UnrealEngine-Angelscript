@@ -28,6 +28,9 @@ namespace Gauntlet
 		/// If this is true, we know the target is capable of sending messages to us and we no longer need to manually poll those processes for messages.
 		/// </summary>
 		public bool HasSentMessage = false;
+		public bool IsDeferStart = false;
+		protected bool bIsInvalidated = false;
+
 
 		public RpcTarget(string InIpAddress, int InPort, string InName, UnrealTargetRole InType = UnrealTargetRole.Client)
 		{
@@ -68,10 +71,25 @@ namespace Gauntlet
 			{
 				using (HttpResponseMessage RpcResponse = RpcExecutor.ExecutorClient.Send(ListRpcRequest))
 				{
-					StreamReader ResponseReader = new StreamReader(RpcResponse.Content.ReadAsStream());
-					string ResponseString = ResponseReader.ReadToEnd();
+					string ResponseString = "";
+					using (StreamReader ResponseReader = new StreamReader(RpcResponse.Content.ReadAsStream()))
+					{
+						ResponseString = ResponseReader.ReadToEnd();
+						ResponseReader.Close();
+					}
+					if(ResponseString.Contains("errorCode") || ResponseString.Contains("errorMessage"))
+					{
+						if(ResponseString.Contains("route_handler_not_found"))
+						{
+							Log.Error($"Failed to call {StatusUrl} - The RPC was not identified by the target \"{TargetName}\".");
+						}
+						else
+						{
+							Log.Error($"Failed to call {StatusUrl} (\"{TargetName}\") - Reason unknown. Please check the following Response String and update the error handler: {ResponseString}");
+						}
+						return false;
+					}
 					AvailableRPCs = JsonConvert.DeserializeObject<List<RpcDefinition>>(ResponseString);
-					ResponseReader.Close();
 				}
 				
 				Log.Verbose($"{TargetName} received new list of {AvailableRPCs.Count} available RPCs.");
@@ -133,9 +151,18 @@ namespace Gauntlet
 			return string.Format(Format, Args);
 		}
 
+		public void SetIsInvalidated(bool InIsInvalidated = true)
+		{
+			bIsInvalidated = InIsInvalidated;
+		}
+
+		public bool IsInvalidated()
+		{
+			return bIsInvalidated;
+		}
 	}
 
-	public class RpcTargetRegistry
+	public class RpcTargetRegistry : IDisposable
 	{
 		#region RPC Target Accessors
 		/// <summary>
@@ -161,7 +188,6 @@ namespace Gauntlet
 		private int CurrentClientRpcTargetIndex = 0;
 		private int CurrentServerRpcTargetIndex = 0;
 		private int CurrentEditorRpcTargetIndex = 0;
-
 		#endregion
 
 		#region RPC Target Configuration Base Values
@@ -219,7 +245,7 @@ namespace Gauntlet
 
 		~RpcTargetRegistry()
 		{
-			RpcExecutor.Instance.ShutdownListenThread();
+			ReleaseUnmanagedResources();
 		}
 
 		public void AddNewTarget(string InName, string IpAddress = "localhost", int Port = 12321, UnrealTargetRole InType = UnrealTargetRole.Client)
@@ -295,7 +321,8 @@ namespace Gauntlet
 				CallResponse.ResponseBody = "UpdateTargetIp: Request requires both newip and target values in body";
 				return;
 			}
-			else if (IPAddress.Parse(IncomingMessage["newip"]) == null)
+			
+			if (!IPAddress.TryParse(IncomingMessage["newip"], out IPAddress NewIp))
 			{
 				CallResponse.ResponseCode = (int)HttpStatusCode.BadRequest;
 				CallResponse.ResponseBody = "UpdateTargetIp: newip is invalid";
@@ -310,7 +337,9 @@ namespace Gauntlet
 				return;
 			}
 
-			DesiredTarget.IpAddress = IncomingMessage["newip"];
+			// Some platform subsocket systems return an IPv6 address that is mapped to an IPv4.
+			// The http client requires special formatting of the uri's to handle these, so instead just convert them to a plain IPv4 address
+			DesiredTarget.IpAddress = NewIp.MapToIPv4().ToString();
 			CallResponse.ResponseBody = String.Format("UpdateTargetIp: Target {0} IP updated to {1}", DesiredTarget.TargetName, DesiredTarget.IpAddress);
 			Console.WriteLine(CallResponse.ResponseBody);
 			Console.ForegroundColor = PrevForegroundColor;
@@ -445,6 +474,11 @@ namespace Gauntlet
 					NewRpcTarget.IpAddress = UriOverride;
 				}
 
+				if (TestRole.DeferredLaunch)
+				{
+					NewRpcTarget.IsDeferStart = true;
+				}
+
 				// defines the port the role's process should listen on and adds to command line
 				TestRole.CommandLineParams.AddRawCommandline(string.Format("-rpcport={0}", NewRpcTarget.Port));
 				// Override HTTPServer.Listeners .ini settings
@@ -542,5 +576,29 @@ namespace Gauntlet
 			return ProcessUri;
 		}
 		#endregion //Target Config Helpers
+
+		private void ReleaseUnmanagedResources()
+		{
+			if (RpcExecutor.Instance != null)
+			{
+				Log.Verbose("Cleaning RPC executor instance");
+				RpcExecutor.Instance.ShutdownListenThread();
+				RpcExecutor.Instance.ClearIncomingMessageQueue();
+				RpcExecutor.Instance.ClearMessageDelegates();
+			}
+			RpcTargets.Clear();
+			
+			EditorTarget = null;
+			CurrentEditorRpcTargetIndex = 0;
+			ServerTarget = null;
+			CurrentServerRpcTargetIndex = 0;
+			ClientTarget = null;
+			CurrentClientRpcTargetIndex = 0;
+		}
+
+		public void Dispose()
+		{
+			ReleaseUnmanagedResources();
+		}
 	}
 }

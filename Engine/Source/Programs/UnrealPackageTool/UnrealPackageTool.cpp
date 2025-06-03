@@ -38,6 +38,10 @@ THIRD_PARTY_INCLUDES_END
 
 DEFINE_LOG_CATEGORY_STATIC(LogUnrealPackageTool, Log, All);
 
+// These macros are not properly defined by UBT in the case of an engine program with bTreatAsEngineModule=true
+// So define them here as a workaround
+#define IMPLEMENT_ENCRYPTION_KEY_REGISTRATION()
+#define IMPLEMENT_SIGNING_KEY_REGISTRATION()
 IMPLEMENT_APPLICATION(UnrealPackageTool, "UnrealPackageTool");
 
 namespace UE::PackageTool
@@ -603,6 +607,10 @@ public:
 	{
 		GetValueBuffer() << (Value ? UTF8TEXTVIEW("true") : UTF8TEXTVIEW("false"));
 	}
+	virtual void Serialize(UTF32CHAR& Value) override
+	{
+		GetValueBuffer() << Value;
+	}
 	virtual void Serialize(FString& Value) override
 	{
 		if (LooksLikeBinary(FStringView(Value)))
@@ -993,7 +1001,7 @@ struct FSubcommand_PackageInfo
 					if (bSimple)
 					{
 						R << SA_VALUE(TEXT("PathName"), ImportPathName);
-						FSoftObjectPath ClassPath{ Import.ClassPackage, Import.ClassName, FString{}};
+						FSoftObjectPath ClassPath{ FTopLevelAssetPath(Import.ClassPackage, Import.ClassName) };
 						R << SA_VALUE(TEXT("ClassPath"), ClassPath);
 					}
 					else
@@ -1003,7 +1011,7 @@ struct FSubcommand_PackageInfo
 						R << SA_VALUE(TEXT("OuterIndex"), Import.OuterIndex);
 						FSoftObjectPath OuterPathName = Tables.GetImportPathName(Import.OuterIndex);
 						R << SA_VALUE(TEXT("Outer"), OuterPathName);
-						FSoftObjectPath ClassPath{ Import.ClassPackage, Import.ClassName, FString{}};
+						FSoftObjectPath ClassPath{ FTopLevelAssetPath(Import.ClassPackage, Import.ClassName) };
 						R << SA_VALUE(TEXT("ClassPath"), ClassPath);
 						R << SA_VALUE(TEXT("Optional"), Import.bImportOptional);
 					}

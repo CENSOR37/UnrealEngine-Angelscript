@@ -7,7 +7,9 @@
 #include "ShadowRendering.h"
 #include "VirtualShadowMaps/VirtualShadowMapCacheManager.h"
 #include "VirtualShadowMaps/VirtualShadowMapProjection.h"
+#include "VirtualShadowMaps/VirtualShadowMapClipmap.h"
 #include "SceneCulling/SceneCulling.h"
+#include "SceneCulling/SceneCullingRenderer.h"
 #include "Rendering/NaniteStreamingManager.h"
 
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
@@ -16,7 +18,8 @@
 
 CSV_DECLARE_CATEGORY_EXTERN(VSM);
 
-extern int32 GForceInvalidateDirectionalVSM;
+extern TAutoConsoleVariable<int32> CVarNaniteShadowsUpdateStreaming;
+extern TAutoConsoleVariable<int32> CVarVsmUseFarShadowRules;
 
 TAutoConsoleVariable<int32> CVarVSMMaterialVisibility(
 	TEXT("r.Shadow.Virtual.Nanite.MaterialVisibility"),
@@ -86,7 +89,36 @@ static TAutoConsoleVariable<float> CVarResolutionLodBiasLocalMoving(
 	ECVF_Scalability | ECVF_RenderThreadSafe
 );
 
+static TAutoConsoleVariable<int32> CVarVirtualShadowMapFirstPersonClipmapFirstLevel(
+	TEXT( "r.FirstPerson.Shadow.Virtual.Clipmap.FirstLevel" ),
+	8,
+	TEXT( "First level of the virtual clipmap. Lower values allow higher resolution shadows closer to the camera, but may increase page count." ),
+	ECVF_Scalability | ECVF_RenderThreadSafe
+);
+
+static TAutoConsoleVariable<int32> CVarVirtualShadowMapFirstPersonClipmapLastLevel(
+	TEXT( "r.FirstPerson.Shadow.Virtual.Clipmap.LastLevel" ),
+	18,
+	TEXT( "Last level of the virtual clipmap. Indirectly determines radius the clipmap can cover. Each extra level doubles the maximum range, but may increase page count." ),
+	ECVF_Scalability | ECVF_RenderThreadSafe
+);
+
+static TAutoConsoleVariable<int32> CVarVirtualShadowMapNaniteAllowMultipassViews(
+	TEXT( "r.Shadow.Virtual.Nanite.AllowMultipassViews" ),
+	1,
+	TEXT( "When enabled, allows multiple Nanite passes if the view count might exceed Nanite limits.\n" )
+	TEXT( "This has some performance overhead and is generally not required since views are aggressively culled on the GPU, but can maintain correct rendering in some extreme cases." ),
+	ECVF_RenderThreadSafe
+);
+
+static TAutoConsoleVariable<int32>  CVarForceInvalidateLocalVSM(
+	TEXT("r.Shadow.Virtual.Cache.ForceInvalidateLocal"),
+	0,
+	TEXT("Forces local light VSMs (including distant lights) to always invalidate every frame. Generally only used for debugging."),
+	ECVF_RenderThreadSafe);
+
 extern TAutoConsoleVariable<int32> CVarMarkPixelPagesMipModeLocal;
+extern float GMinScreenRadiusForShadowCaster;
 
 bool IsVSMOnePassProjectionEnabled(const FEngineShowFlags& ShowFlags)
 {
@@ -108,10 +140,11 @@ DECLARE_DWORD_COUNTER_STAT(TEXT("VSM Light Projections (Directional)"), STAT_VSM
 DECLARE_DWORD_COUNTER_STAT(TEXT("VSM Light Projections (Local Full)"), STAT_VSMLocalProjectionFull, STATGROUP_ShadowRendering);
 DECLARE_DWORD_COUNTER_STAT(TEXT("VSM Light Projections (Local One Pass Copy)"), STAT_VSMLocalProjectionOnePassCopy, STATGROUP_ShadowRendering);
 
-FShadowSceneRenderer::FShadowSceneRenderer(FDeferredShadingSceneRenderer& InSceneRenderer)
-	: SceneRenderer(InSceneRenderer)
-	, Scene(*InSceneRenderer.Scene)
-	, ShadowScene(*Scene.ShadowScene)
+FShadowSceneRenderer::FShadowSceneRenderer(FDeferredShadingSceneRenderer& InSceneRenderer, FShadowScene& InShadowScene)
+	: ISceneExtensionRenderer(InSceneRenderer)
+	, SceneRenderer(InSceneRenderer)
+	, Scene(InShadowScene.Scene)
+	, ShadowScene(InShadowScene)
 	, VirtualShadowMapArray(InSceneRenderer.VirtualShadowMapArray)
 	, bUseConservativeDistantLightThreshold(CVarUseConservativeDistantLightThreshold.GetValueOnAnyThread())
 	, DistantLightMode(CVarDistantLightMode.GetValueOnAnyThread())
@@ -137,9 +170,38 @@ struct FHeapPair
 
 }
 
-void FShadowSceneRenderer::BeginRender(FRDGBuilder& GraphBuilder)
+void FShadowSceneRenderer::PreInitViews(FRDGBuilder& GraphBuilder)
 {
-	bNeedVSMProjection = false;
+	// Clear the frame setups to indicate that nothing is allocated for this frame
+	CommonSetups.SetNumZeroed(ShadowScene.LightsCommonData.GetMaxIndex());
+
+	// Allocate space for each directional light in the scene, one for each view.
+	bool bIsStereo = SceneRenderer.IsRenderingStereo();
+	const int32 ShadowNumViews = bIsStereo ? 1 : SceneRenderer.Views.Num();
+
+	DirectionalLights.Reserve(ShadowScene.DirectionalLights.Num() * ShadowNumViews);
+	// pre-allocate indexes and setups for each directional light, strided by the view count.
+	for (const auto& DirectionalLight : ShadowScene.DirectionalLights)
+	{
+		FLightCommonFrameSetup& CommonSetup = CommonSetups[DirectionalLight.LightId];
+		CommonSetup.bIsDirectional = true;
+		CommonSetup.SetupIndex = DirectionalLights.Num();
+		if (bIsStereo)
+		{
+			// only set up one for both
+			DirectionalLights.Emplace(DirectionalLight.LightId, 3u);
+			check(SceneRenderer.Views.Num() == 2)
+		}
+		else
+		{
+			for (int32 ViewIndex = 0; ViewIndex < ShadowNumViews; ++ViewIndex)
+			{
+				DirectionalLights.Emplace(DirectionalLight.LightId, 1u << ViewIndex);
+			}
+		}
+	}
+
+	bNeedVSMOnePassProjection = false;
 	bNeedMegaLightsProjection = false;
 
 	ViewDatas.Reserve(SceneRenderer.Views.Num());
@@ -227,40 +289,37 @@ static float GetResolutionLODBiasLocal(float LightMobilityFactor, float LightLOD
 		LightMobilityFactor) + LightLODBias;
 }
 
-FVirtualShadowMapProjectionShaderData FShadowSceneRenderer::GetLocalLightProjectionShaderData(
-	float ResolutionLODBiasLocal,
+void FShadowSceneRenderer::UpdateLocalLightProjectionShaderDataMatrices(
 	const FProjectedShadowInfo* ProjectedShadowInfo,
-	int32 MapIndex) const
+	int32 MapIndex,
+	FVirtualShadowMapProjectionShaderData* OutProjectionShaderData) const
 {
-	TSharedPtr<FVirtualShadowMapPerLightCacheEntry> CacheEntry = ProjectedShadowInfo->VirtualShadowMapPerLightCacheEntry;
-	check(CacheEntry.IsValid());
-
-	int32 VirtualShadowMapId = ProjectedShadowInfo->VirtualShadowMapId + MapIndex;
-	bool bIsSinglePageSM = FVirtualShadowMapArray::IsSinglePage(VirtualShadowMapId);
-	check(VirtualShadowMapId != INDEX_NONE && CacheEntry->bIsDistantLight == bIsSinglePageSM);
-
-	uint32 Flags = CacheEntry->IsUncached() ? VSM_PROJ_FLAG_UNCACHED : 0U;
-
 	const FViewMatrices ViewMatrices = ProjectedShadowInfo->GetShadowDepthRenderingViewMatrices(MapIndex, true);
 	const FDFVector3 PreViewTranslation(ProjectedShadowInfo->PreShadowTranslation);
 
-	FVirtualShadowMapProjectionShaderData Data; 
-	Data.ShadowViewToClipMatrix					= FMatrix44f(ViewMatrices.GetProjectionMatrix());
-	Data.TranslatedWorldToShadowUVMatrix		= FMatrix44f(CalcTranslatedWorldToShadowUVMatrix( ViewMatrices.GetTranslatedViewMatrix(), ViewMatrices.GetProjectionMatrix() ));
-	Data.TranslatedWorldToShadowUVNormalMatrix	= FMatrix44f(CalcTranslatedWorldToShadowUVNormalMatrix( ViewMatrices.GetTranslatedViewMatrix(), ViewMatrices.GetProjectionMatrix() ));
-	Data.PreViewTranslationHigh					= PreViewTranslation.High;
-	Data.PreViewTranslationLow					= PreViewTranslation.Low;
-	Data.LightType								= ProjectedShadowInfo->GetLightSceneInfo().Proxy->GetLightType();
-	Data.LightSourceRadius						= ProjectedShadowInfo->GetLightSceneInfo().Proxy->GetSourceRadius();
-	Data.ResolutionLodBias						= ResolutionLODBiasLocal;
-	Data.LightRadius							= ProjectedShadowInfo->GetLightSceneInfo().Proxy->GetRadius();
-	Data.LightDirection                         = FVector3f(0, 0, 0);	// Unused for local lights
-	Data.Flags									= Flags;
-	Data.TexelDitherScale						= ProjectedShadowInfo->GetLightSceneInfo().Proxy->GetVSMTexelDitherScale();
+	OutProjectionShaderData->ShadowViewToClipMatrix						= FMatrix44f(ViewMatrices.GetProjectionMatrix());
+	OutProjectionShaderData->TranslatedWorldToShadowUVMatrix			= FMatrix44f(CalcTranslatedWorldToShadowUVMatrix( ViewMatrices.GetTranslatedViewMatrix(), ViewMatrices.GetProjectionMatrix() ));
+	OutProjectionShaderData->TranslatedWorldToShadowUVNormalMatrix		= FMatrix44f(CalcTranslatedWorldToShadowUVNormalMatrix( ViewMatrices.GetTranslatedViewMatrix(), ViewMatrices.GetProjectionMatrix() ));
+	OutProjectionShaderData->PreViewTranslationHigh						= PreViewTranslation.High;
+	OutProjectionShaderData->PreViewTranslationLow						= PreViewTranslation.Low;
 
-	return Data;
+	OutProjectionShaderData->LightDirection								= FVector3f(0, 0, 0);	// Unused for local lights
+	OutProjectionShaderData->ClipmapLevel_ClipmapLevelCountRemaining	= -1;					// Not a clipmap
 }
 
+FShadowSceneRenderer::FDirectionalLightShadowFrameSetup* FShadowSceneRenderer::FindDirectional(const FLightSceneInfo::FPersistentId LightId, int32 ViewIndex)
+{
+	// may alternatively be indexed through CommonSetups[LightId].SetupIndex but it is probably more efficient to do a linear search.
+	for (FDirectionalLightShadowFrameSetup& Setup : DirectionalLights)
+	{
+		if (LightId == Setup.LightId && (Setup.ViewMask & (1u << ViewIndex)) != 0u)
+		{
+			return &Setup;
+		}
+	}
+	check(false);
+	return nullptr;
+}
 
 /**
  * Calculate the radius in world-space units of a single pixel at a given depth.
@@ -276,7 +335,7 @@ static float GetWorldSpacePixelFootprint(float ViewSpaceDepth, float ClipToViewS
 static uint32 GetConservativeMipLevelLocal(const FViewInfo& View, float ClipToViewSizeScale, float ClipToViewSizeBias, const FVector& LightOrigin, float LightRadius, float WorldToShadowFootprintScale, float ResolutionLodBias, float GlobalResolutionLodBias, uint32 MipModeLocal)
 {
 	// Note: not just a rotation, full world-space DP.
-	FVector ViewSpaceOrigin = View.ShadowViewMatrices.GetViewMatrix().TransformPosition(LightOrigin);
+	FVector ViewSpaceOrigin = View.GetShadowViewMatrices().GetViewMatrix().TransformPosition(LightOrigin);
 
 	// Remove radius to arrive at minimum possible z-distance in view space, from primary view.
 	float RadiusWorld = GetWorldSpacePixelFootprint(FMath::Max(0.0f, float(ViewSpaceOrigin.Z) - LightRadius), ClipToViewSizeScale, ClipToViewSizeBias);
@@ -290,28 +349,47 @@ static uint32 GetConservativeMipLevelLocal(const FViewInfo& View, float ClipToVi
 TSharedPtr<FVirtualShadowMapPerLightCacheEntry> FShadowSceneRenderer::AddLocalLightShadow(const FWholeSceneProjectedShadowInitializer& ProjectedShadowInitializer, FProjectedShadowInfo* ProjectedShadowInfo, FLightSceneInfo* LightSceneInfo, float MaxScreenRadius)
 {
 	FVirtualShadowMapArrayCacheManager* CacheManager = VirtualShadowMapArray.CacheManager;
+	FLightSceneInfo::FPersistentId LightId = LightSceneInfo->Id;
 
-	const int32 LocalLightShadowIndex = LocalLights.Num();
-	FLocalLightShadowFrameSetup& LocalLightShadowFrameSetup = LocalLights.AddDefaulted_GetRef();
-	LocalLightShadowFrameSetup.ProjectedShadowInfo = ProjectedShadowInfo;
-	LocalLightShadowFrameSetup.LightSceneInfo = LightSceneInfo;
+	FLightCommonFrameSetup& CommonSetup = CommonSetups[LightId];
+	// prevent double allocation
+	check(!CommonSetup.bHasVirtualShadowMap);
+	CommonSetup.bHasVirtualShadowMap = true;
+	// link from ID to the allocated local shadow slot
+	CommonSetup.SetupIndex = uint32(LocalLights.Num());
+
+	FLocalLightShadowFrameSetup& LocalLightSetup = LocalLights.AddDefaulted_GetRef();
+
+	LocalLightSetup.ProjectedShadowInfo = ProjectedShadowInfo;
+	LocalLightSetup.LightSceneInfo = LightSceneInfo;
 
 	const FLightSceneProxy* LightSceneProxy = ProjectedShadowInfo->GetLightSceneInfo().Proxy;
-	const float ResolutionLODBiasLocal = GetResolutionLODBiasLocal(ShadowScene.GetLightMobilityFactor(LightSceneInfo->Id), LightSceneProxy->GetVSMResolutionLodBias());
+	const float ResolutionLODBiasLocal = GetResolutionLODBiasLocal(ShadowScene.GetLightMobilityFactor(LightId), LightSceneProxy->GetVSMResolutionLodBias());
 
 	// Compute conservative mip level estimate based on radius of the bounding sphere.
 	// TODO: can probably do better by finding  closest point on cone for certain scenarios? Not as important as it might seem as the worst case is for a narrow cone, but then the narrow FOV limits the required resolution.
 
 	const FVector2f ShadowViewSize = FVector2f(FVirtualShadowMap::VirtualMaxResolutionXY, FVirtualShadowMap::VirtualMaxResolutionXY);
-	const FMatrix &ShadowViewToClip = ProjectedShadowInfo->bOnePassPointLightShadow ? ProjectedShadowInfo->OnePassShadowFaceProjectionMatrix : ProjectedShadowInfo->ViewToClipOuter;
+	const FMatrix& ShadowViewToClip = ProjectedShadowInfo->bOnePassPointLightShadow ? ProjectedShadowInfo->OnePassShadowFaceProjectionMatrix : ProjectedShadowInfo->ViewToClipOuter;
 	float ShadowProjScale = ShadowViewToClip.M[0][0]; // always symmetrical
 	const float WorldToShadowFootprintScale = ShadowProjScale * ShadowViewSize.X;
 
+	// TODO: this (min distance calc) is duplicated in more places, consolidate.
+	int32 ClosestCullingViewIndex = 0;
+
 	uint32 MinMipLevel = FVirtualShadowMap::MaxMipLevels;
+	double MinDistanceSq = DBL_MAX;
 	for (int32 ViewIndex = 0; ViewIndex < SceneRenderer.Views.Num(); ++ViewIndex)
 	{
 		const FViewInfo& View = SceneRenderer.Views[ViewIndex];
 		const FViewData& ViewData = ViewDatas[ViewIndex];
+		FVector TestOrigin = View.GetShadowViewMatrices().GetViewOrigin();
+		double TestDistanceSq = (TestOrigin + ProjectedShadowInfo->PreShadowTranslation).SquaredLength();
+		if (TestDistanceSq < MinDistanceSq)
+		{
+			ClosestCullingViewIndex = ViewIndex;
+			MinDistanceSq = TestDistanceSq;
+		}
 
 		MinMipLevel = FMath::Min(MinMipLevel, GetConservativeMipLevelLocal(
 			View, 
@@ -351,43 +429,71 @@ TSharedPtr<FVirtualShadowMapPerLightCacheEntry> FShadowSceneRenderer::AddLocalLi
 
 
 	const int32 NumMaps = ProjectedShadowInitializer.bOnePassPointLightShadow ? 6 : 1;
-	TSharedPtr<FVirtualShadowMapPerLightCacheEntry> PerLightCacheEntry = CacheManager->FindCreateLightCacheEntry(LightSceneInfo->Id, 0, NumMaps);
-			
-	LocalLightShadowFrameSetup.PerLightCacheEntry = PerLightCacheEntry;
-	bool bIsCached = PerLightCacheEntry->UpdateLocal(
+	TSharedPtr<FVirtualShadowMapPerLightCacheEntry> PerLightCacheEntry = CacheManager->FindCreateLightCacheEntry(LightId, 0, NumMaps);
+	LocalLightSetup.PerLightCacheEntry = PerLightCacheEntry;
+
+	PerLightCacheEntry->UpdateLocal(
 		ProjectedShadowInitializer,
 		LightSceneProxy->GetOrigin(),
 		LightSceneProxy->GetRadius(),
 		bIsDistantLight,
-		CacheManager->IsCacheEnabled(),
-		!bShouldForceTimeSliceDistantUpdate);
+		!CacheManager->IsCacheEnabled() || (CVarForceInvalidateLocalVSM.GetValueOnRenderThread() != 0),
+		!bShouldForceTimeSliceDistantUpdate,
+		IsVirtualShadowMapLocalReceiverMaskEnabled());
 
-	if (bIsCached && bIsDistantLight && PerLightCacheEntry->Prev.ScheduledFrameNumber == Scene.GetFrameNumber())
+	if (bIsDistantLight && PerLightCacheEntry->Prev.ScheduledFrameNumber == Scene.GetFrameNumber())
 	{
 		PerLightCacheEntry->Invalidate();
 	}
 
 	// Update info on the ProjectionShadowInfo; eventually this should all move into local data structures here
 	const int32 VirtualShadowMapId = VirtualShadowMapArray.Allocate(bIsDistantLight, NumMaps);
+	LocalLightSetup.VirtualShadowMapId = VirtualShadowMapId;
 	ProjectedShadowInfo->VirtualShadowMapId = VirtualShadowMapId;
 	ProjectedShadowInfo->VirtualShadowMapPerLightCacheEntry = PerLightCacheEntry;
 	ProjectedShadowInfo->bShouldRenderVSM = !PerLightCacheEntry->IsFullyCached();
 
-	for (int32 Index = 0; Index < NumMaps; ++Index)
 	{
-		const int32 FaceVirtualShadowMapId = VirtualShadowMapId + Index;
-		FVirtualShadowMapCacheEntry& VirtualSmCacheEntry = PerLightCacheEntry->ShadowMapEntries[Index];
-		VirtualSmCacheEntry.Update(VirtualShadowMapArray, *PerLightCacheEntry, FaceVirtualShadowMapId);
-		// Update projection data
-		VirtualSmCacheEntry.ProjectionData = GetLocalLightProjectionShaderData(ResolutionLODBiasLocal, ProjectedShadowInfo, Index);
-		VirtualSmCacheEntry.ProjectionData.MinMipLevel = MinMipLevel;
+		uint32 PackedCullingViewId = FVirtualShadowMapProjectionShaderData::PackCullingViewId(SceneRenderer.Views[ClosestCullingViewIndex].SceneRendererPrimaryViewId, SceneRenderer.Views[ClosestCullingViewIndex].PersistentViewId);
+		uint32 Flags = PerLightCacheEntry->IsUncached() ? VSM_PROJ_FLAG_UNCACHED : 0U;
+		Flags |= PerLightCacheEntry->ShouldUseReceiverMask() ? VSM_PROJ_FLAG_USE_RECEIVER_MASK : 0U;
+		const FLightSceneProxy* Proxy = ProjectedShadowInfo->GetLightSceneInfo().Proxy;
+
+		// For now just tie this to whether anything has invalidated the light (including movement)
+		// This is slightly over-conservative but catches the important cases
+		const bool bUpdateMatrices = PerLightCacheEntry->IsInvalidated();
+
+		for (int32 Index = 0; Index < NumMaps; ++Index)
+		{
+			const int32 FaceVirtualShadowMapId = VirtualShadowMapId + Index;
+			FVirtualShadowMapCacheEntry& VirtualSmCacheEntry = PerLightCacheEntry->ShadowMapEntries[Index];
+			VirtualSmCacheEntry.Update(VirtualShadowMapArray, *PerLightCacheEntry, FaceVirtualShadowMapId);
+
+			FVirtualShadowMapProjectionShaderData& ProjectionData = VirtualSmCacheEntry.ProjectionData;
+
+			if (bUpdateMatrices)
+			{
+				UpdateLocalLightProjectionShaderDataMatrices(ProjectedShadowInfo, Index, &ProjectionData);
+			}
+
+			// TODO: All of this is per-light data; splitting this out to a separate structure could help
+			ProjectionData.LightType			= Proxy->GetLightType();
+			ProjectionData.LightSourceRadius	= Proxy->GetSourceRadius();	
+			ProjectionData.LightRadius			= Proxy->GetRadius();
+			ProjectionData.TexelDitherScale		= Proxy->GetVSMTexelDitherScale();
+			ProjectionData.ResolutionLodBias	= ResolutionLODBiasLocal;
+			ProjectionData.Flags				= Flags;
+			ProjectionData.MinMipLevel			= MinMipLevel;
+			ProjectionData.PackedCullingViewId	= PackedCullingViewId;
+		}
 	}
 
+	// TODO: This is remarkably slow and shouldn't really need to be evaluated multiple times
 	FLightOcclusionType OcclusionType = GetLightOcclusionType(*LightSceneInfo->Proxy, SceneRenderer.ViewFamily);
 	// Depending on which type of projection we're going to use, mark that we need to associated path for later
 	if (OcclusionType == FLightOcclusionType::Shadowmap)
 	{
-		bNeedVSMProjection = true;
+		bNeedVSMOnePassProjection = true;
 	}
 	else if (OcclusionType == FLightOcclusionType::MegaLightsVSM)
 	{
@@ -402,10 +508,106 @@ TSharedPtr<FVirtualShadowMapPerLightCacheEntry> FShadowSceneRenderer::AddLocalLi
 	return PerLightCacheEntry;
 }
 
-void FShadowSceneRenderer::AddDirectionalLightShadow(FProjectedShadowInfo* ProjectedShadowInfo)
+void FShadowSceneRenderer::AddDirectionalLightShadow(FLightSceneInfo& LightSceneInfo, FViewInfo& View, float MaxNonFarCascadeDistance, TArray<FProjectedShadowInfo*, SceneRenderingAllocator>& OutShadowInfosThatNeedCulling)
 {
-	FDirectionalLightShadowFrameSetup& DirectionalLightShadowFrameSetup = DirectionalLights.AddDefaulted_GetRef();
-	DirectionalLightShadowFrameSetup.ProjectedShadowInfo = ProjectedShadowInfo;
+	const int32 ViewIndex = View.SceneRendererPrimaryViewId;
+	FLightSceneInfo::FPersistentId LightId = LightSceneInfo.Id;
+	FVisibleLightInfo& VisibleLightInfo = SceneRenderer.VisibleLightInfos[LightId];
+
+	FLightCommonFrameSetup& CommonSetup = CommonSetups[LightId];
+	check(CommonSetup.bIsDirectional);
+	CommonSetup.bHasVirtualShadowMap = true;
+
+	// Helper function to create a projected shadow info. This is needed to:
+	//  * Get the matrices included in the shadow rendering pass setup, driving nanite VSM rendering (which VisibleLightInfo.AllProjectedShadows is appended to)
+	auto AddLegacySetup = [&](const TSharedPtr<FVirtualShadowMapClipmap>& Clipmap, bool bQueueforNonNaniteCulling)
+	{
+		FProjectedShadowInfo* ProjectedShadowInfo = SceneRenderer.Allocator.Create<FProjectedShadowInfo>();
+		ProjectedShadowInfo->SetupClipmapProjection(&LightSceneInfo, &View, Clipmap, CVarVsmUseFarShadowRules.GetValueOnRenderThread() != 0 ? MaxNonFarCascadeDistance : -1.0f);
+	
+		// This is needed to get it into the line for ending up in the SortedShadowsForShadowDepthPass.VirtualShadowMapShadows which is what drives the shadow rendering.
+		VisibleLightInfo.AllProjectedShadows.Add(ProjectedShadowInfo);
+		
+		ProjectedShadowInfo->VirtualShadowMapPerLightCacheEntry = Clipmap->GetCacheEntry();
+
+		if (bQueueforNonNaniteCulling)
+		{
+			OutShadowInfosThatNeedCulling.Emplace(ProjectedShadowInfo);
+		}
+
+		return ProjectedShadowInfo;
+	};
+
+	// a secondary view should not allocate shadow for itself!
+	check(View.GetPrimaryView() == &View);
+	FDirectionalLightShadowFrameSetup& Setup = DirectionalLights[CommonSetup.SetupIndex + ViewIndex];
+	check(Setup.LightId == LightId);
+	check(Setup.ViewMask & (1u << ViewIndex));
+
+	// Set up regular clipmap
+	FDirectionalLightShadowFrameSetup::FClipmapInfo& RegularInfo = Setup.ClipmapInfos[EVirtualShadowTypeId::Regular];
+	{
+		FVirtualShadowMapClipmapConfig Config = FVirtualShadowMapClipmapConfig::GetGlobal();
+
+		TSharedPtr<FVirtualShadowMapClipmap> VirtualShadowMapClipmap = TSharedPtr<FVirtualShadowMapClipmap>(new FVirtualShadowMapClipmap(
+			VirtualShadowMapArray,
+			LightSceneInfo,
+			View.ViewMatrices,
+			View.ViewRect.Size(),
+			&View,
+			ShadowScene.GetLightMobilityFactor(LightSceneInfo.Id),
+			Config));
+
+		// NOTE: only contains "regular" clipmaps, the alternate types are internal to the system and needs to be queried for.
+		VisibleLightInfo.VirtualShadowMapClipmaps.Add(VirtualShadowMapClipmap);
+		// NOTE: If there are multiple camera views this will simply be associated with "one of them"
+		VisibleLightInfo.VirtualShadowMapId = VirtualShadowMapClipmap->GetVirtualShadowMapId();
+
+		RegularInfo.ProjectedShadowInfo = AddLegacySetup(VirtualShadowMapClipmap, true);
+		RegularInfo.Clipmap = VirtualShadowMapClipmap;
+	}
+
+	if (!ShadowScene.FirstPersonWorldSpacePrimitives.IsEmpty())
+	{
+		FDirectionalLightShadowFrameSetup::FClipmapInfo& FPInfo = Setup.ClipmapInfos[EVirtualShadowTypeId::FirstPerson];
+
+		// Clone the setup from the regular VSM clipmap
+		FVirtualShadowMapClipmapConfig Config = FVirtualShadowMapClipmapConfig::GetGlobal();
+		Config.ShadowTypeId = EVirtualShadowTypeId::FirstPerson;
+		Config.bForceInvalidate = true;
+		Config.FirstCoarseLevel = -1;
+		Config.LastCoarseLevel = -1;
+		Config.FirstLevel = CVarVirtualShadowMapFirstPersonClipmapFirstLevel.GetValueOnRenderThread();
+		Config.LastLevel = CVarVirtualShadowMapFirstPersonClipmapLastLevel.GetValueOnRenderThread();
+		Config.bIsFirstPersonShadow = true;
+
+		FPInfo.Clipmap = TSharedPtr<FVirtualShadowMapClipmap>(new FVirtualShadowMapClipmap(
+			VirtualShadowMapArray,
+			LightSceneInfo,
+			View.ViewMatrices,
+			View.ViewRect.Size(),
+			&View,
+			1.0f,// mobility factor as if moving - this VSM has no persistence, though perhaps it should for HZB?
+			Config
+		));
+
+		FPInfo.ProjectedShadowInfo = AddLegacySetup(FPInfo.Clipmap, false);
+
+		for (FPrimitiveSceneInfo* PrimitiveSceneInfo : ShadowScene.FirstPersonWorldSpacePrimitives)
+		{
+			// _invert_ the shadow relevance because we want to render the thing despite being owner no see, and NOT anyting that is the opposite (owned by other views).
+			FPInfo.ProjectedShadowInfo->AddSubjectPrimitive(PrimitiveSceneInfo, SceneRenderer.Views, false, true);
+		}
+	}
+
+	FLightOcclusionType OcclusionType = GetLightOcclusionType(*LightSceneInfo.Proxy, SceneRenderer.ViewFamily);
+	// Mark that we need MegaLights projection pass if this light uses it
+	// We don't need to explicitly mark VSM projection here since directional lights don't go through one pass projection,
+	// and thus will naturally go down the path that will render into the screen shadow mask.
+	if (OcclusionType == FLightOcclusionType::MegaLightsVSM)
+	{
+		bNeedMegaLightsProjection = true;
+	}
 }
 
 void FShadowSceneRenderer::PostInitDynamicShadowsSetup()
@@ -419,10 +621,10 @@ void FShadowSceneRenderer::PostInitDynamicShadowsSetup()
 		
 		for (const FDirectionalLightShadowFrameSetup& DirectionalLightShadowFrameSetup : DirectionalLights)
 		{
-			FProjectedShadowInfo* ProjectedShadowInfo = DirectionalLightShadowFrameSetup.ProjectedShadowInfo;
-			if (!bUnboundedClipmap && ProjectedShadowInfo->bShouldRenderVSM)
+			FProjectedShadowInfo* ProjectedShadowInfo = DirectionalLightShadowFrameSetup.ClipmapInfos[EVirtualShadowTypeId::Regular].ProjectedShadowInfo;
+			if (!bUnboundedClipmap && ProjectedShadowInfo && ProjectedShadowInfo->bShouldRenderVSM)
 			{
-				const bool bIsCached = VirtualShadowMapArray.CacheManager->IsCacheEnabled() && GForceInvalidateDirectionalVSM == 0;
+				const bool bIsCached = !ProjectedShadowInfo->VirtualShadowMapPerLightCacheEntry->IsUncached();
 
 				// We can only do this culling if the light is both uncached & it is using the accurate bounds (i.e., r.Shadow.Virtual.Clipmap.UseConservativeCulling is turned off).
 				if (!bIsCached && !ProjectedShadowInfo->CascadeSettings.ShadowBoundsAccurate.Planes.IsEmpty())
@@ -497,46 +699,43 @@ void FShadowSceneRenderer::RenderVirtualShadowMaps(FRDGBuilder& GraphBuilder, bo
 #endif
 	}
 
-	const TArray<FProjectedShadowInfo*, SceneRenderingAllocator>& VirtualShadowMapShadows = SceneRenderer.SortedShadowsForShadowDepthPass.VirtualShadowMapShadows;
-	TArray<TSharedPtr<FVirtualShadowMapClipmap>, SceneRenderingAllocator>& VirtualShadowMapClipmaps = SceneRenderer.SortedShadowsForShadowDepthPass.VirtualShadowMapClipmaps;
-
-	if (VirtualShadowMapShadows.Num() == 0 && VirtualShadowMapClipmaps.Num() == 0)
+	if (VirtualShadowMapArray.GetNumShadowMaps() == 0)
 	{
 		return;
 	}
 
-	if (bNaniteEnabled)
+	if (bNaniteEnabled && NaniteRenderPasses.Num() > 0)
 	{
-		VirtualShadowMapArray.RenderVirtualShadowMapsNanite(GraphBuilder, SceneRenderer, bUpdateNaniteStreaming, NaniteVisibilityQuery, VirtualShadowMapViews, SceneInstanceCullingQuery);
+		VirtualShadowMapArray.RenderVirtualShadowMapsNanite(
+			GraphBuilder,
+			SceneRenderer,
+			bUpdateNaniteStreaming,
+			NaniteVisibilityQuery,
+			NaniteRenderPasses);
 	}
 
 	if (UseNonNaniteVirtualShadowMaps(SceneRenderer.ShaderPlatform, SceneRenderer.FeatureLevel))
 	{
+		const TArray<FProjectedShadowInfo*, SceneRenderingAllocator>& VirtualShadowMapShadows = SceneRenderer.SortedShadowsForShadowDepthPass.VirtualShadowMapShadows;
 		VirtualShadowMapArray.RenderVirtualShadowMapsNonNanite(GraphBuilder, SceneRenderer.GetSceneUniforms(), VirtualShadowMapShadows, SceneRenderer.Views);
 	}
 
-	// If separate static/dynamic caching is enabled, we may need to merge some pages after rendering
-	VirtualShadowMapArray.MergeStaticPhysicalPages(GraphBuilder);
+	VirtualShadowMapArray.PostRender(GraphBuilder);
 }
 
 void FShadowSceneRenderer::DispatchVirtualShadowMapViewAndCullingSetup(FRDGBuilder& GraphBuilder, TConstArrayView<FProjectedShadowInfo*> VirtualShadowMapShadows)
 {
-	// Don't want to run this more than once in a given frame.
-	check(SceneInstanceCullingQuery == nullptr);
-
 	// Unconditionally update GPU physical pages (on all GPUs) with new VSM IDs/addresses
 	VirtualShadowMapArray.UpdatePhysicalPageAddresses(GraphBuilder);
 
-	if (!VirtualShadowMapShadows.IsEmpty())
+	if (!VirtualShadowMapShadows.IsEmpty() && UseNanite(SceneRenderer.ShaderPlatform))
 	{
-		// Set up view array and collect culling work at the same time.
-		SceneInstanceCullingQuery = SceneRenderer.SceneCullingRenderer.CreateInstanceQuery(GraphBuilder);
-		VirtualShadowMapViews = VirtualShadowMapArray.CreateVirtualShadowMapNaniteViews(GraphBuilder, SceneRenderer.Views, VirtualShadowMapShadows, ComputeNaniteShadowsLODScaleFactor(), SceneInstanceCullingQuery);
+		CreateNaniteRenderPasses(GraphBuilder, SceneRenderer.Views, VirtualShadowMapShadows);
 
-		// Dispatch collected query 
-		if (SceneInstanceCullingQuery)
+		// Dispatch collected queries
+		for (FNaniteVirtualShadowMapRenderPass& RenderPass : NaniteRenderPasses)
 		{
-			SceneInstanceCullingQuery->Dispatch(GraphBuilder);
+			RenderPass.SceneInstanceCullingQuery->Dispatch(GraphBuilder);
 		}
 	}
 }
@@ -591,6 +790,32 @@ void FShadowSceneRenderer::PostSetupDebugRender()
 #endif
 }
 
+void FShadowSceneRenderer::RenderVirtualShadowMaps(
+	FRDGBuilder& GraphBuilder, 
+	bool bNaniteEnabled, 
+	const FSingleLayerWaterPrePassResult* SingleLayerWaterPrePassResult,
+	const FFrontLayerTranslucencyData& FrontLayerTranslucencyData,
+	const Froxel::FRenderer& FroxelRenderer)
+{
+	if (!VirtualShadowMapArray.IsEnabled())
+	{
+		return;
+	}
+
+	VirtualShadowMapArray.BuildPageAllocations(GraphBuilder,
+		SceneRenderer.GetActiveSceneTextures(),
+		SceneRenderer.Views,
+		SceneRenderer,
+		SceneRenderer.VisibleLightInfos,
+		SingleLayerWaterPrePassResult,
+		FrontLayerTranslucencyData,
+		FroxelRenderer,
+		AreAnyLocalLightsPreset()
+	);
+
+	RenderVirtualShadowMaps(GraphBuilder, bNaniteEnabled, CVarNaniteShadowsUpdateStreaming.GetValueOnRenderThread() != 0);
+}
+
 void FShadowSceneRenderer::RenderVirtualShadowMapProjectionMaskBits(
 	FRDGBuilder& GraphBuilder,
 	FMinimalSceneTextures& SceneTextures)
@@ -598,7 +823,7 @@ void FShadowSceneRenderer::RenderVirtualShadowMapProjectionMaskBits(
 	bShouldUseVirtualShadowMapOnePassProjection =
 		VirtualShadowMapArray.IsAllocated() &&
 		IsVSMOnePassProjectionEnabled(SceneRenderer.ViewFamily.EngineShowFlags) &&
-		bNeedVSMProjection;
+		bNeedVSMOnePassProjection;
 
 	if (bShouldUseVirtualShadowMapOnePassProjection)
 	{
@@ -645,32 +870,96 @@ void FShadowSceneRenderer::RenderVirtualShadowMapProjectionMaskBits(
 	}
 }
 
+void FShadowSceneRenderer::RenderVirtualShadowMapProjection(
+	FRDGBuilder& GraphBuilder,
+	const FMinimalSceneTextures& SceneTextures,
+	FLightSceneInfo::FPersistentId LightId,
+	const FViewInfo& View, int32 ViewIndex,
+	const FIntRect ScissorRect,
+	EVirtualShadowMapProjectionInputType InputType,
+	bool bModulateRGB,
+	FTiledVSMProjection* TiledVSMProjection,
+	FRDGTextureRef OutputShadowMaskTexture)
+{
+	FShadowSceneRenderer::FDirectionalLightShadowFrameSetup* DirSetup = FindDirectional(LightId, ViewIndex);
+	if (DirSetup != nullptr)
+	{
+		::RenderVirtualShadowMapProjection(
+			GraphBuilder,
+			SceneTextures,
+			View, ViewIndex,
+			VirtualShadowMapArray,
+			ScissorRect,
+			EVirtualShadowMapProjectionInputType::GBuffer,
+			DirSetup->ClipmapInfos[EVirtualShadowTypeId::Regular].Clipmap,
+			true, // bModulateRGB
+			TiledVSMProjection,
+			OutputShadowMaskTexture,
+			DirSetup->ClipmapInfos[EVirtualShadowTypeId::FirstPerson].Clipmap);
+	}
+}
+
+TArray<int32, SceneRenderingAllocator> FShadowSceneRenderer::GatherClipmapIds(int32 ViewIndex) const
+{
+	TArray<int32, SceneRenderingAllocator> Result;
+	Result.Reserve(DirectionalLights.Num() * EVirtualShadowTypeId::Max );
+
+	for (const FDirectionalLightShadowFrameSetup& DirSetup : DirectionalLights)
+	{
+		if (DirSetup.ViewMask & (1u << ViewIndex))
+		{
+			for (const auto& Info: DirSetup.ClipmapInfos)
+			{
+				if (Info.Clipmap)
+				{
+					Result.Emplace(Info.Clipmap->GetVirtualShadowMapId());
+				}
+			}
+		}
+	}
+	return Result;
+}
+
 void FShadowSceneRenderer::ApplyVirtualShadowMapProjectionForLight(
 	FRDGBuilder& GraphBuilder,
 	const FMinimalSceneTextures& SceneTextures,
 	const FLightSceneInfo* LightSceneInfo,
-	FRDGTextureRef OutputScreenShadowMaskTexture,
-	FRDGTextureRef OutputScreenShadowMaskSubPixelTexture)
+	const EVirtualShadowMapProjectionInputType InputType,
+	FRDGTextureRef OutputScreenShadowMaskTexture)
 {
 	if (!VirtualShadowMapArray.HasAnyShadowData())
 	{
 		return;
 	}
 
-	const FVisibleLightInfo& VisibleLightInfo = SceneRenderer.VisibleLightInfos[LightSceneInfo->Id];
+	FLightSceneInfo::FPersistentId LightId = LightSceneInfo->Id;
+
+	const FLightCommonFrameSetup& CommonSetup = CommonSetups[LightId];
+
+	// No VSM set up this frame
+	if (!CommonSetup.bHasVirtualShadowMap)
+	{
+		return;
+	}
+	const FVisibleLightInfo& VisibleLightInfo = SceneRenderer.VisibleLightInfos[LightId];
 
 	if (!VisibleLightInfo.HasVirtualShadowMap())
 	{
 		return;
 	}
 
-	FSceneTextureParameters SceneTextureParameters = GetSceneTextureParameters(GraphBuilder, SceneTextures.UniformBuffer);
+	// Some lights can elide the screen shadow mask entirely, in which case they will be sampled directly in the lighting shader
+	if (!OutputScreenShadowMaskTexture)
+	{
+		return;
+	}
 
-	for (int32 ViewIndex = 0; ViewIndex < SceneRenderer.Views.Num(); ViewIndex++)
+	for (int32 ViewIndex = 0; ViewIndex < SceneRenderer.Views.Num(); ++ViewIndex)
 	{
 		RDG_EVENT_SCOPE_CONDITIONAL(GraphBuilder, SceneRenderer.Views.Num() > 1, "View%d", ViewIndex);
 
 		FViewInfo& View = SceneRenderer.Views[ViewIndex];
+
 		FIntRect ScissorRect;
 		if (!LightSceneInfo->Proxy->GetScissorRect(ScissorRect, View, View.ViewRect))
 		{
@@ -679,31 +968,40 @@ void FShadowSceneRenderer::ApplyVirtualShadowMapProjectionForLight(
 
 		if (ScissorRect.Area() > 0)
 		{
-			int32 VirtualShadowMapId = VisibleLightInfo.GetVirtualShadowMapId(&View);
-			
-			// Some lights can elide the screen shadow mask entirely, in which case they will be sampled directly in the lighting shader
-			if (OutputScreenShadowMaskTexture)
+			if (InputType == EVirtualShadowMapProjectionInputType::HairStrands && !HairStrands::HasViewHairStrandsData(View))
 			{
-				if (VisibleLightInfo.VirtualShadowMapClipmaps.Num() > 0)
-				{
-					INC_DWORD_STAT(STAT_VSMDirectionalProjectionFull);
+				continue;
+			}
 
-					// Project directional light virtual shadow map
-					RenderVirtualShadowMapProjection(
-						GraphBuilder,
-						SceneTextures,
-						View, ViewIndex,
-						VirtualShadowMapArray,
-						ScissorRect,
-						EVirtualShadowMapProjectionInputType::GBuffer,
-						VisibleLightInfo.FindShadowClipmapForView(&View),
-						false, // bModulateRGB
-						nullptr, // TiledVSMProjection
-						OutputScreenShadowMaskTexture);
-				}
-				else if (bShouldUseVirtualShadowMapOnePassProjection)
+			if (CommonSetup.bIsDirectional)
+			{
+				// remap to use the primary view index for stereo rendering.
+				int32 ShadowViewIndex = View.GetPrimaryView()->SceneRendererPrimaryViewId;
+				const FDirectionalLightShadowFrameSetup& DirSetup = DirectionalLights[CommonSetup.SetupIndex + ShadowViewIndex];
+
+				INC_DWORD_STAT(STAT_VSMDirectionalProjectionFull);
+
+				// Project directional light virtual shadow map
+				::RenderVirtualShadowMapProjection(
+					GraphBuilder,
+					SceneTextures,
+					View, ViewIndex,
+					VirtualShadowMapArray,
+					ScissorRect,
+					InputType,
+					DirSetup.ClipmapInfos[EVirtualShadowTypeId::Regular].Clipmap,
+					false, // bModulateRGB
+					nullptr, // TiledVSMProjection
+					OutputScreenShadowMaskTexture,
+					DirSetup.ClipmapInfos[EVirtualShadowTypeId::FirstPerson].Clipmap);
+			}
+			else 
+			{
+				const FLocalLightShadowFrameSetup& LocalLightSetup = LocalLights[CommonSetup.SetupIndex];
+				if (bShouldUseVirtualShadowMapOnePassProjection)
 				{
 					INC_DWORD_STAT(STAT_VSMLocalProjectionOnePassCopy);
+
 
 					// Copy local light from one pass projection output
 					CompositeVirtualShadowMapFromMaskBits(
@@ -712,9 +1010,9 @@ void FShadowSceneRenderer::ApplyVirtualShadowMapProjectionForLight(
 						View, ViewIndex,
 						ScissorRect,
 						VirtualShadowMapArray,
-						EVirtualShadowMapProjectionInputType::GBuffer,
-						VirtualShadowMapId,
-						VirtualShadowMapMaskBits,
+						InputType,
+						LocalLightSetup.VirtualShadowMapId,
+						InputType == EVirtualShadowMapProjectionInputType::HairStrands ? VirtualShadowMapMaskBitsHairStrands : VirtualShadowMapMaskBits,
 						OutputScreenShadowMaskTexture);
 				}
 				else
@@ -722,64 +1020,168 @@ void FShadowSceneRenderer::ApplyVirtualShadowMapProjectionForLight(
 					INC_DWORD_STAT(STAT_VSMLocalProjectionFull);
 
 					// Project local light virtual shadow map
-					RenderVirtualShadowMapProjection(
+					::RenderVirtualShadowMapProjection(
 						GraphBuilder,
 						SceneTextures,
 						View, ViewIndex,
 						VirtualShadowMapArray,
 						ScissorRect,
-						EVirtualShadowMapProjectionInputType::GBuffer,
+						InputType,
 						*LightSceneInfo,
-						VirtualShadowMapId,
+						LocalLightSetup.VirtualShadowMapId,
 						OutputScreenShadowMaskTexture);
 				}
+			}			
+		}
+	}
+}
+
+struct FVSMRenderViewInfo
+{
+	FCullingVolume CullingVolume;
+	uint32 NumPrimaryViews = 0u;
+	uint32 MaxCullingViews = 0u;
+};
+
+static FVSMRenderViewInfo GetRenderViewInfo(const FProjectedShadowInfo* ProjectedShadowInfo)
+{
+	FVSMRenderViewInfo Info;
+
+	Info.CullingVolume.WorldToVolumeTranslation = ProjectedShadowInfo->PreShadowTranslation;
+
+	uint32 NumPrimaryViews = 0;
+	if (ProjectedShadowInfo->VirtualShadowMapClipmap)
+	{
+		Info.NumPrimaryViews = ProjectedShadowInfo->VirtualShadowMapClipmap->GetLevelCount();
+		Info.MaxCullingViews = Info.NumPrimaryViews;
+
+		const bool bIsCached = ProjectedShadowInfo->VirtualShadowMapClipmap->GetCacheEntry() && !ProjectedShadowInfo->VirtualShadowMapClipmap->GetCacheEntry()->IsUncached();
+
+		// We can only do this culling if the light is both uncached & it is using the accurate bounds (i.e., r.Shadow.Virtual.Clipmap.UseConservativeCulling is turned off).
+		if (!bIsCached && !ProjectedShadowInfo->CascadeSettings.ShadowBoundsAccurate.Planes.IsEmpty())
+		{
+			Info.CullingVolume.ConvexVolume = ProjectedShadowInfo->CascadeSettings.ShadowBoundsAccurate;
+			// ShadowBoundsAccurate is in world-space
+			Info.CullingVolume.WorldToVolumeTranslation = FVector3d::ZeroVector;
+		}
+		else
+		{
+			Info.CullingVolume.Sphere = ProjectedShadowInfo->VirtualShadowMapClipmap->GetBoundingSphere();
+			Info.CullingVolume.ConvexVolume = ProjectedShadowInfo->VirtualShadowMapClipmap->GetViewFrustumBounds();
+		}
+	}
+	else
+	{
+		Info.NumPrimaryViews = ProjectedShadowInfo->bOnePassPointLightShadow ? 6u : 1u;
+
+		Info.CullingVolume.Sphere = ProjectedShadowInfo->GetLightSceneInfo().Proxy->GetBoundingSphere();
+		Info.CullingVolume.ConvexVolume = ProjectedShadowInfo->CasterOuterFrustum;
+
+		uint32 MinMipLevel = ProjectedShadowInfo->VirtualShadowMapPerLightCacheEntry->ShadowMapEntries[0].ProjectionData.MinMipLevel;
+		Info.MaxCullingViews = Info.NumPrimaryViews * (FVirtualShadowMap::MaxMipLevels - MinMipLevel);
+	}
+
+	return Info;
+}
+
+void FShadowSceneRenderer::CreateNaniteViewsForPass(
+	FRDGBuilder& GraphBuilder,
+	const FVirtualShadowMapArray& VirtualShadowMapArray,
+	TConstArrayView<FViewInfo> Views,
+	float ShadowsLODScaleFactor,
+	FNaniteVirtualShadowMapRenderPass& InOutRenderPass)
+{
+	InOutRenderPass.VirtualShadowMapViews = Nanite::FPackedViewArray::CreateWithSetupTask(
+		GraphBuilder,
+		InOutRenderPass.TotalPrimaryViews,
+		[VirtualShadowMapArray, Views, InOutRenderPass, ShadowsLODScaleFactor] (Nanite::FPackedViewArray::ArrayType& VirtualShadowViews)
+		{
+			TRACE_CPUPROFILER_EVENT_SCOPE(AddNaniteRenderViews);
+
+			const bool bUseHzbOcclusion = VirtualShadowMapArray.UseHzbOcclusion();
+			for (FProjectedShadowInfo* Shadow : InOutRenderPass.Shadows)
+			{
+				check(Shadow->bShouldRenderVSM);
+				
+				VirtualShadowMapArray.AddRenderViews(
+					Shadow,
+					Views,
+					ShadowsLODScaleFactor,
+					bUseHzbOcclusion,
+					bUseHzbOcclusion,
+					VirtualShadowViews);
+			}
+		});
+}
+
+void FShadowSceneRenderer::CreateNaniteRenderPasses(
+	FRDGBuilder& GraphBuilder,
+	TConstArrayView<FViewInfo> Views,
+	TConstArrayView<FProjectedShadowInfo*> Shadows)
+{
+	// NOTE: We need to assume the worst case in terms of max mip views because of the way we pack the array
+	// In practice almost all view sets will have the max # of mips unless there are no local lights anyways
+	static constexpr uint32 MaxViews = NANITE_MAX_VIEWS_PER_CULL_RASTERIZE_PASS;
+	static constexpr uint32 MaxPrimaryViews = MaxViews / FVirtualShadowMap::MaxMipLevels;
+
+	// Don't want to run this more than once in a given frame.
+	check(NaniteRenderPasses.IsEmpty());
+
+	FSceneCullingRenderer* SceneCullingRenderer = SceneRenderer.GetSceneExtensionsRenderers().GetRendererPtr<FSceneCullingRenderer>();
+	if (ensure(SceneCullingRenderer))
+	{
+		const bool bAllowMultipass = CVarVirtualShadowMapNaniteAllowMultipassViews.GetValueOnRenderThread() != 0;		
+		FNaniteVirtualShadowMapRenderPass RenderPass;
+		auto Flush = [this](FNaniteVirtualShadowMapRenderPass& NaniteRenderPass)
+		{
+			if (NaniteRenderPass.MaxCullingViews > 0)
+			{
+				// Flush any previous render pass
+				check(NaniteRenderPass.TotalPrimaryViews > 0);
+				check(NaniteRenderPass.SceneInstanceCullingQuery);
+				NaniteRenderPasses.Add(NaniteRenderPass);
+				NaniteRenderPass = FNaniteVirtualShadowMapRenderPass();
+			}
+		};
+
+		for (FProjectedShadowInfo* ProjectedShadowInfo : Shadows)
+		{
+			// First person VSM clipmaps currently do not support Nanite primitives because Nanite does not yet support filtering for such primitives
+			// so that they'll end up in the correct clipmap. Without this check, all Nanite primitives will end being rendered into the first person clipmap,
+			// when we actually only want primitives tagged as FirstPersonWorldSpaceRepresentation to be rendered into it.
+			if (ProjectedShadowInfo->VirtualShadowMapClipmap && ProjectedShadowInfo->VirtualShadowMapClipmap->IsFirstPersonShadow())
+			{
+				continue;
 			}
 
-			// Sub-pixel shadow (no denoising for hair)
-			if (HairStrands::HasViewHairStrandsData(View) && OutputScreenShadowMaskSubPixelTexture)
+			if (ProjectedShadowInfo->bShouldRenderVSM)
 			{
-				if (VisibleLightInfo.VirtualShadowMapClipmaps.Num() > 0)
+				FVSMRenderViewInfo Info = GetRenderViewInfo(ProjectedShadowInfo);
+
+				// Space for the new views in the current pass?
+				if (bAllowMultipass && (RenderPass.MaxCullingViews + Info.MaxCullingViews) > MaxViews)
 				{
-					RenderVirtualShadowMapProjection(
-						GraphBuilder,
-						SceneTextures,
-						View, ViewIndex,
-						VirtualShadowMapArray,
-						ScissorRect,
-						EVirtualShadowMapProjectionInputType::HairStrands,
-						VisibleLightInfo.FindShadowClipmapForView(&View),
-						false, // bModulateRGB
-						nullptr, // TiledVSMProjection
-						OutputScreenShadowMaskSubPixelTexture);
+					Flush(RenderPass);
 				}
-				else if (bShouldUseVirtualShadowMapOnePassProjection)
+				RenderPass.Shadows.Add(ProjectedShadowInfo);
+
+				// Add a shadow thingo to be culled, need to know the primary view ranges.
+				if (!RenderPass.SceneInstanceCullingQuery)
 				{
-					// Copy local light from one pass projection output
-					CompositeVirtualShadowMapFromMaskBits(
-						GraphBuilder,
-						SceneTextures,
-						View, ViewIndex,
-						ScissorRect,
-						VirtualShadowMapArray,
-						EVirtualShadowMapProjectionInputType::HairStrands,
-						VirtualShadowMapId,
-						VirtualShadowMapMaskBitsHairStrands,
-						OutputScreenShadowMaskSubPixelTexture);
+					RenderPass.SceneInstanceCullingQuery = SceneCullingRenderer->CreateInstanceQuery(GraphBuilder);
 				}
-				else
-				{
-					RenderVirtualShadowMapProjection(
-						GraphBuilder,
-						SceneTextures,
-						View, ViewIndex,
-						VirtualShadowMapArray,
-						ScissorRect,
-						EVirtualShadowMapProjectionInputType::HairStrands,
-						*LightSceneInfo,
-						VirtualShadowMapId,
-						OutputScreenShadowMaskSubPixelTexture);
-				}
+				RenderPass.SceneInstanceCullingQuery->Add(RenderPass.TotalPrimaryViews, Info.NumPrimaryViews, Info.MaxCullingViews, Info.CullingVolume);
+
+				RenderPass.MaxCullingViews += Info.MaxCullingViews;
+				RenderPass.TotalPrimaryViews += Info.NumPrimaryViews;
 			}
 		}
+		Flush(RenderPass);
+	}
+
+	const float ShadowsLODScaleFactor = ComputeNaniteShadowsLODScaleFactor();
+	for (FNaniteVirtualShadowMapRenderPass& RenderPass : NaniteRenderPasses)
+	{
+		CreateNaniteViewsForPass(GraphBuilder, VirtualShadowMapArray, Views, ShadowsLODScaleFactor, RenderPass);
 	}
 }

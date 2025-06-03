@@ -2,6 +2,10 @@
 
 #pragma once
 
+#include "PropertyBindingBindableStructDescriptor.h"
+#include "PropertyBindingPath.h"
+#include "PropertyBindingBinding.h"
+#include "PropertyBindingBindingCollection.h"
 #include "StateTreeNodeBase.h"
 #include "StateTreeTypes.h"
 #include "StateTreePropertyRefHelpers.h"
@@ -9,12 +13,13 @@
 #include "StateTreeIndexTypes.h"
 #include "StateTreePropertyBindings.generated.h"
 
+#define UE_API STATETREEMODULE_API
+
 class FProperty;
-struct FStateTreePropertyPath;
 struct FStateTreePropertyBindingCompiler;
 struct FStateTreePropertyRef;
 class UStateTree;
-enum EStateTreeNodeFormatting : uint8;
+enum class EStateTreeNodeFormatting : uint8;
 
 UENUM()
 enum class EStateTreeBindableStructSource : uint8
@@ -41,29 +46,21 @@ enum class EStateTreeBindableStructSource : uint8
 	StateEvent,
 	/** Source is Property Function */
 	PropertyFunction,
+	/** Source is Transition */
+	Transition,
 };
 
-
-/**
- * The type of access a property path describes.
- */
-UENUM()
-enum class EStateTreePropertyAccessType : uint8
+namespace UE::StateTree
 {
-	Offset,			// Access node is a simple basePtr + offset
-	Object,			// Access node needs to dereference an object at its current address
-	WeakObject,		// Access is a weak object
-	SoftObject,		// Access is a soft object
-	ObjectInstance,	// Access node needs to dereference an object of specific type at its current address
-	StructInstance,	// Access node needs to dereference an instanced struct of specific type at its current address
-	IndexArray,		// Access node indexes a dynamic array
-};
+	/** Can that binding type accept a task instance data for a source. */
+	[[nodiscard]] UE_API bool AcceptTaskInstanceData(EStateTreeBindableStructSource Target);
+}
+
 
 /**
  * Describes how the copy should be performed.
  */
-UENUM()
-enum class EStateTreePropertyCopyType : uint8
+enum class UE_DEPRECATED(5.6, "Use EPropertyCopyType instead")  EStateTreePropertyCopyType : uint8
 {
 	None,						// No copying
 	
@@ -116,7 +113,7 @@ enum class EStateTreePropertyCopyType : uint8
 };
 
 /** Enum describing property compatibility */
-enum class EStateTreePropertyAccessCompatibility
+enum class UE_DEPRECATED(5.6, "Use UE::PropertyBinding::EPropertyCompatibility instead") EStateTreePropertyAccessCompatibility : uint8
 {
 	/** Properties are incompatible */
 	Incompatible,
@@ -131,7 +128,7 @@ enum class EStateTreePropertyAccessCompatibility
  * Each struct has unique identifier, which is used to distinguish them, and name that is mostly for debugging and UI.
  */
 USTRUCT()
-struct STATETREEMODULE_API FStateTreeBindableStructDesc
+struct FStateTreeBindableStructDesc : public FPropertyBindingBindableStructDescriptor
 {
 	GENERATED_BODY()
 
@@ -139,51 +136,28 @@ struct STATETREEMODULE_API FStateTreeBindableStructDesc
 
 #if WITH_EDITORONLY_DATA
 	FStateTreeBindableStructDesc(const FString& InStatePath, const FName InName, const UStruct* InStruct, const FStateTreeDataHandle InDataHandle, const EStateTreeBindableStructSource InDataSource, const FGuid InGuid)
-		: Struct(InStruct)
-		, Name(InName)
+		: FPropertyBindingBindableStructDescriptor(InName, InStruct, InGuid)
 		, DataHandle(InDataHandle)
 		, DataSource(InDataSource)
-		, ID(InGuid)
 		, StatePath(InStatePath)
 	{
 	}
 
 	UE_DEPRECATED(5.5, "Use constructor with StatePath instead.")
 	FStateTreeBindableStructDesc(const FName InName, const UStruct* InStruct, const FStateTreeDataHandle InDataHandle, const EStateTreeBindableStructSource InDataSource, const FGuid InGuid)
-		: Struct(InStruct)
-		, Name(InName)
+		: FPropertyBindingBindableStructDescriptor(InName, InStruct, InGuid)
 		, DataHandle(InDataHandle)
 		, DataSource(InDataSource)
-		, ID(InGuid)
 	{
 	}
 
-	UE_DEPRECATED(5.4, "Use constructor with DataHandle instead.")
-	FStateTreeBindableStructDesc(const FName InName, const UStruct* InStruct, const EStateTreeBindableStructSource InDataSource, const FGuid InGuid)
-		: Struct(InStruct)
-		, Name(InName)
-		, DataSource(InDataSource)
-		, ID(InGuid)
+	virtual FString GetSection() const override
 	{
+		return StatePath;
 	}
+#endif // WITH_EDITORONLY_DATA
 
-	bool operator==(const FStateTreeBindableStructDesc& RHS) const
-	{
-		return ID == RHS.ID && Struct == RHS.Struct; // Not checking name, it's cosmetic.
-	}
-#endif
-
-	bool IsValid() const { return Struct != nullptr; }
-
-	FString ToString() const;
-	
-	/** The type of the struct or class. */
-	UPROPERTY()
-	TObjectPtr<const UStruct> Struct = nullptr;
-
-	/** Name of the container (cosmetic). */
-	UPROPERTY()
-	FName Name;
+	UE_API virtual FString ToString() const override;
 
 	/** Runtime data the struct represents. */
 	UPROPERTY()
@@ -194,343 +168,37 @@ struct STATETREEMODULE_API FStateTreeBindableStructDesc
 	EStateTreeBindableStructSource DataSource = EStateTreeBindableStructSource::Context;
 
 #if WITH_EDITORONLY_DATA
-	/** Unique identifier of the struct. */
-	UPROPERTY()
-	FGuid ID;
-
-	/** In Editor path to State containting the data. */
+	/** In Editor path to State containing the data. */
 	UPROPERTY(Transient)
 	FString StatePath;
-
-	/** Category of the bindable struct. Can be used to display the category in a menu. */
-	UPROPERTY()
-	FString Category;
 #endif
 };
 
-/** Struct describing a path segment in FStateTreePropertyPath. */
-USTRUCT()
-struct STATETREEMODULE_API FStateTreePropertyPathSegment
+struct UE_DEPRECATED(5.6, "Use FPropertyBindingPathIndirection instead") FStateTreePropertyPathIndirection : FPropertyBindingPathIndirection
 {
-	GENERATED_BODY()
-
-	FStateTreePropertyPathSegment() = default;
-
-	explicit FStateTreePropertyPathSegment(const FName InName, const int32 InArrayIndex = INDEX_NONE, const UStruct* InInstanceStruct = nullptr)
-		: Name(InName)
-		, ArrayIndex(InArrayIndex)
-		, InstanceStruct(InInstanceStruct)
-	{
-	}
-
-	bool operator==(const FStateTreePropertyPathSegment& RHS) const
-	{
-		return Name == RHS.Name && InstanceStruct == RHS.InstanceStruct && ArrayIndex == RHS.ArrayIndex;
-	}
-
-	bool operator!=(const FStateTreePropertyPathSegment& RHS) const
-	{
-		return !(*this == RHS);
-	}
-
-	void SetName(const FName InName)
-	{
-		Name = InName;
-	}
-
-	FName GetName() const
-	{
-		return Name;
-	}
-
-	void SetArrayIndex(const int32 InArrayIndex)
-	{
-		ArrayIndex = InArrayIndex;
-	}
-
-	int32 GetArrayIndex() const
-	{
-		return ArrayIndex;
-	}
-
-	void SetInstanceStruct(const UStruct* InInstanceStruct)
-	{
-		InstanceStruct = InInstanceStruct;
-	}
-
-	const UStruct* GetInstanceStruct() const
-	{
-		return InstanceStruct;
-	}
-
-#if WITH_EDITORONLY_DATA
-	FGuid GetPropertyGuid() const
-	{
-		return PropertyGuid;
-	}
-
-	void SetPropertyGuid(const FGuid NewGuid)
-	{
-		PropertyGuid = NewGuid;
-	}
-#endif
-	
-private:
-	/** Name of the property */
-	UPROPERTY()
-	FName Name;
-
-#if WITH_EDITORONLY_DATA
-	/** Guid of the property for Blueprint classes or User Defined Structs. */
-	FGuid PropertyGuid;
-#endif
-
-	/** Array index if the property is dynamic or static array. */
-	UPROPERTY()
-	int32 ArrayIndex = INDEX_NONE;
-
-	/** Type of the instanced struct or object reference by the property at the segment. This allows the path to be resolved when it points to a specific instance. */
-	UPROPERTY()
-	TObjectPtr<const UStruct> InstanceStruct = nullptr;
 };
-
-/**
- * Struct describing an indirection at specific segment at path.
- * Returned by FStateTreePropertyPath::ResolveIndirections() and FStateTreePropertyPath::ResolveIndirectionsWithValue().
- * Generally there's one indirection per FProperty. Containers have one path segment but two indirection (container + inner type).
- */
-struct FStateTreePropertyPathIndirection
-{
-	FStateTreePropertyPathIndirection() = default;
-	explicit FStateTreePropertyPathIndirection(const UStruct* InContainerStruct)
-		: ContainerStruct(InContainerStruct)
-	{
-	}
-
-	const FProperty* GetProperty() const { return Property; }
-	const uint8* GetContainerAddress() const { return ContainerAddress; }
-	const UStruct* GetInstanceStruct() const { return InstanceStruct; }
-	const UStruct* GetContainerStruct() const { return ContainerStruct; }
-	int32 GetArrayIndex() const { return ArrayIndex; }
-	int32 GetPropertyOffset() const { return PropertyOffset; }
-	int32 GetPathSegmentIndex() const { return PathSegmentIndex; }
-	EStateTreePropertyAccessType GetAccessType() const { return AccessType; }
-	const uint8* GetPropertyAddress() const { return ContainerAddress + PropertyOffset; }
-
-#if WITH_EDITORONLY_DATA
-	FName GetRedirectedName() const { return RedirectedName; }
-	FGuid GetPropertyGuid() const { return PropertyGuid; }
-#endif
-	
-private:
-	/** Property at the indirection. */
-	const FProperty* Property = nullptr;
-	
-	/** Address of the container class/struct where the property belongs to. Only valid if created with ResolveIndirectionsWithValue() */
-	const uint8* ContainerAddress = nullptr;
-	
-	/** Type of the container class/struct. */
-	const UStruct* ContainerStruct = nullptr;
-	
-	/** Type of the instance class/struct of when AccessType is ObjectInstance or StructInstance. */
-	const UStruct* InstanceStruct = nullptr;
-
-#if WITH_EDITORONLY_DATA
-	/** Redirected name, if the give property name was not found but was reconciled using core redirect or property Guid. Requires ResolveIndirections/WithValue() to be called with bHandleRedirects = true. */
-	FName RedirectedName;
-
-	/** Guid of the property for Blueprint classes or User Defined Structs. Requires ResolveIndirections/WithValue() to be called with bHandleRedirects = true. */
-	FGuid PropertyGuid;
-#endif
-	
-	/** Array index for static and dynamic arrays. Note: static array indexing is baked in the PropertyOffset. */
-	int32 ArrayIndex = 0;
-	
-	/** Offset of the property relative to ContainerAddress. Includes static array indexing. */
-	int32 PropertyOffset = 0;
-	
-	/** Index of the path segment where indirection originated from. */
-	int32 PathSegmentIndex = 0;
-	
-	/** How to access the data through the indirection. */
-	EStateTreePropertyAccessType AccessType = EStateTreePropertyAccessType::Offset;
-
-	friend FStateTreePropertyPath;
-};
-	
 
 /**
  * Representation of a property path used for property binding in StateTree.
  */
-USTRUCT()
-struct STATETREEMODULE_API FStateTreePropertyPath
+struct UE_DEPRECATED(5.6, "Use FPropertyBindingPath instead") STATETREEMODULE_API FStateTreePropertyPath final : FPropertyBindingPath
 {
-	GENERATED_BODY()
+	using FPropertyBindingPath::FPropertyBindingPath;
 
-	FStateTreePropertyPath() = default;
-
-#if WITH_EDITORONLY_DATA
-	explicit FStateTreePropertyPath(const FGuid InStructID)
-		: StructID(InStructID)
+	//~ Intentionally not explicit to facilitate introduction of base class FPropertyBindingPath
+	FStateTreePropertyPath(const FPropertyBindingPath& Other)
+		: FPropertyBindingPath(Other)
 	{
 	}
-
-	explicit FStateTreePropertyPath(const FGuid InStructID, const FName PropertyName)
-		: StructID(InStructID)
-	{
-		Segments.Emplace(PropertyName);
-	}
-	
-	explicit FStateTreePropertyPath(const FGuid InStructID, TConstArrayView<FStateTreePropertyPathSegment> InSegments)
-		: StructID(InStructID)
-		, Segments(InSegments)
-	{
-	}
-#endif // WITH_EDITORONLY_DATA
-	
-	/**
-	 * Parses path from string. The path should be in format: Foo.Bar[1].Baz
-	 * @param InPath Path string to parse
-	 * @return true if path was parsed successfully.
-	 */
-	bool FromString(const FString& InPath);
-
-	/**
-	 * Returns the property path as a one string. Highlight allows to decorate a specific segment.
-	 * @param HighlightedSegment Index of the highlighted path segment
-	 * @param HighlightPrefix String to append before highlighted segment
-	 * @param HighlightPostfix String to append after highlighted segment
-	 * @param bOutputInstances if true, the instance struct types will be output. 
-	 * @param FirstSegment Index of the first path segment to be stringified.
-	 */
-	FString ToString(const int32 HighlightedSegment = INDEX_NONE, const TCHAR* HighlightPrefix = nullptr, const TCHAR* HighlightPostfix = nullptr, const bool bOutputInstances = false, const int32 FirstSegment = 0) const;
-
-	/**
-	 * Resolves the property path against base struct type. The path is assumed to be relative to the BaseStruct.
-	 * @param BaseStruct Base struct/class type the path is relative to.
-	 * @param OutIndirections Indirections describing how the properties were accessed. 
-	 * @param OutError Optional, pointer to string where error will be logged if update fails.
-	 * @param bHandleRedirects If true, the method will try to resolve missing properties using core redirects, and properties on Blueprint and User Defined Structs by ID. Available only in editor builds!
-	 * @return true of path could be resolved against the base value, and instance types were updated.
-	 */
-	bool ResolveIndirections(const UStruct* BaseStruct, TArray<FStateTreePropertyPathIndirection>& OutIndirections, FString* OutError = nullptr, bool bHandleRedirects = false) const;
-	
-	/**
-	 * Resolves the property path against base value. The path is assumed to be relative to the BaseValueView.
-	 * @param BaseValueView Base value the path is relative to.
-	 * @param OutIndirections Indirections describing how the properties were accessed. 
-	 * @param OutError Optional, pointer to string where error will be logged if update fails.
-	 * @param bHandleRedirects If true, the method will try to resolve missing properties using core redirects, and properties on Blueprint and User Defined Structs by ID. Available only in editor builds!
-	 * @return true of path could be resolved against the base value, and instance types were updated.
-	 */
-	bool ResolveIndirectionsWithValue(const FStateTreeDataView BaseValueView, TArray<FStateTreePropertyPathIndirection>& OutIndirections, FString* OutError = nullptr, bool bHandleRedirects = false) const;
-
-	/**
-	 * Updates property segments from base struct type. The path is expected to be relative to the BaseStruct.
-	 * The method handles renamed properties (core redirect, Blueprint and User Defined Structs by ID).
-	 * @param BaseValueView Base value the path is relative to.
-	 * @param OutError Optional, pointer to string where error will be logged if update fails.
-	 * @return true of path could be resolved against the base value, and instance types were updated.
-	 */
-	bool UpdateSegments(const UStruct* BaseStruct, FString* OutError = nullptr);
-
-	/**
-	 * Updates property segments from base value. The path is expected to be relative to the base value.
-	 * The method updates instance types, and handles renamed properties (core redirect, Blueprint and User Defined Structs by ID).
-	 * By storing the instance types on the path, we can resolve the path without the base value later.
-	 * @param BaseValueView Base value the path is relative to.
-	 * @param OutError Optional, pointer to string where error will be logged if update fails.
-	 * @return true of path could be resolved against the base value, and instance types were updated.
-	 */
-	bool UpdateSegmentsFromValue(const FStateTreeDataView BaseValueView, FString* OutError = nullptr);
-
-	UE_DEPRECATED(5.3, "Use UpdateSegmentsFromValue instead")
-	bool UpdateInstanceStructsFromValue(const FStateTreeDataView BaseValueView, FString* OutError = nullptr)
-	{
-		return UpdateSegmentsFromValue(BaseValueView, OutError);
-	}
-	
-	/** @return true if the path is empty. In that case the path points to the struct. */
-	bool IsPathEmpty() const { return Segments.IsEmpty(); }
-
-	/** @return true if any of the path segments is and indirection via instanced struct or object. */
-	bool HasAnyInstancedIndirection() const
-	{
-		return Segments.ContainsByPredicate([](const FStateTreePropertyPathSegment& Segment)
-		{
-			return Segment.GetInstanceStruct() != nullptr;
-		});
-	}
-
-	/** Reset the path to empty. */
-	void Reset()
-	{
-#if WITH_EDITORONLY_DATA
-		StructID = FGuid();
-#endif
-		Segments.Reset();
-	}
-
-#if WITH_EDITORONLY_DATA
-	const FGuid& GetStructID() const { return StructID; }
-	void SetStructID(const FGuid NewStructID) { StructID = NewStructID; }
-#endif // WITH_EDITORONLY_DATA
-
-	TConstArrayView<FStateTreePropertyPathSegment> GetSegments() const { return Segments; }
-	TArrayView<FStateTreePropertyPathSegment> GetMutableSegments() { return Segments; }
-	int32 NumSegments() const { return Segments.Num(); }
-	const FStateTreePropertyPathSegment& GetSegment(const int32 Index) const { return Segments[Index]; }
-
-	/** Adds a path segment to the path. */
-	void AddPathSegment(const FName InName, const int32 InArrayIndex = INDEX_NONE, const UStruct* InInstanceType = nullptr)
-	{
-		Segments.Emplace(InName, InArrayIndex, InInstanceType);
-	}
-
-	/** Adds a path segment to the path. */
-	void AddPathSegment(const FStateTreePropertyPathSegment& PathSegment)
-	{
-		Segments.Add(PathSegment);
-	}
-
-	/**
-	 * Test if this paths includes the provided path.
-	 * A path includes another one when they are == but this path can be longer.
-	 */
-	bool Includes(const FStateTreePropertyPath& Other) const;
-
-	/** Test if paths are equal. */
-	bool operator==(const FStateTreePropertyPath& RHS) const;
-
-private:
-#if WITH_EDITORONLY_DATA
-	/** ID of the struct this property path is relative to. */
-	UPROPERTY()
-	FGuid StructID;
-#endif // WITH_EDITORONLY_DATA
-
-	/** Path segments pointing to a specific property on the path. */
-	UPROPERTY()
-	TArray<FStateTreePropertyPathSegment> Segments;
 };
 
 
 USTRUCT()
-struct UE_DEPRECATED(5.3, "Use FStateTreePropertyPath instead.") STATETREEMODULE_API FStateTreeEditorPropertyPath
+struct UE_DEPRECATED(all, "Use FPropertyBindingPath instead.") STATETREEMODULE_API FStateTreeEditorPropertyPath
 {
 	GENERATED_BODY()
 
-	FStateTreeEditorPropertyPath() = default;
-	FStateTreeEditorPropertyPath(const FGuid& InStructID, const TCHAR* PropertyName) : StructID(InStructID) { Path.Add(PropertyName); }
-	
-	/**
-	 * Returns the property path as a one string. Highlight allows to decorate a specific segment.
-	 * @param HighlightedSegment Index of the highlighted path segment
-	 * @param HighlightPrefix String to append before highlighted segment
-	 * @param HighlightPostfix String to append after highlighted segment
-	 */
-	FString ToString(const int32 HighlightedSegment = INDEX_NONE, const TCHAR* HighlightPrefix = nullptr, const TCHAR* HighlightPostfix = nullptr) const;
-
+#if WITH_EDITORONLY_DATA
 	/** Handle of the struct this property path is relative to. */
 	UPROPERTY()
 	FGuid StructID;
@@ -539,96 +207,70 @@ struct UE_DEPRECATED(5.3, "Use FStateTreePropertyPath instead.") STATETREEMODULE
 	UPROPERTY()
 	TArray<FString> Path;
 
-	bool IsValid() const { return StructID.IsValid(); }
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	bool operator==(const FStateTreeEditorPropertyPath& RHS) const;
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	bool IsValid() const
+	{
+		return StructID.IsValid();
+	}
+#endif // WITH_EDITORONLY_DATA
 };
 
 /**
  * Representation of a property binding in StateTree
  */
 USTRUCT()
-struct STATETREEMODULE_API FStateTreePropertyPathBinding
+struct FStateTreePropertyPathBinding : public FPropertyBindingBinding
 {
 	GENERATED_BODY()
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS	
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	FStateTreePropertyPathBinding() = default;
-	
-	FStateTreePropertyPathBinding(const FStateTreePropertyPath& InSourcePath, const FStateTreePropertyPath& InTargetPath)
-		: SourcePropertyPath(InSourcePath)
-		, TargetPropertyPath(InTargetPath)
+
+	FStateTreePropertyPathBinding(const FPropertyBindingPath& InSourcePath, const FPropertyBindingPath& InTargetPath)
+		: FPropertyBindingBinding(InSourcePath, InTargetPath)
 	{
 	}
 
-	FStateTreePropertyPathBinding(const FStateTreeDataHandle InSourceDataHandle, const FStateTreePropertyPath& InSourcePath, const FStateTreePropertyPath& InTargetPath)
-		: SourcePropertyPath(InSourcePath)
-		, TargetPropertyPath(InTargetPath)
+	FStateTreePropertyPathBinding(const FStateTreeDataHandle InSourceDataHandle, const FPropertyBindingPath& InSourcePath, const FPropertyBindingPath& InTargetPath)
+		: FPropertyBindingBinding(InSourcePath, InTargetPath)
 		, SourceDataHandle(InSourceDataHandle)
 	{
 	}
 
 #if WITH_EDITOR
-FStateTreePropertyPathBinding(FConstStructView InFunctionNodeStruct, const FStateTreePropertyPath& InSourcePath, const FStateTreePropertyPath& InTargetPath)
-		: SourcePropertyPath(InSourcePath)
-		, TargetPropertyPath(InTargetPath)
-		, PropertyFunctionNode(InFunctionNodeStruct)
+	FStateTreePropertyPathBinding(FConstStructView InFunctionNodeStruct, const FPropertyBindingPath& InSourcePath, const FPropertyBindingPath& InTargetPath)
+		: FPropertyBindingBinding(InFunctionNodeStruct, InSourcePath, InTargetPath)
 	{
 	}
-#endif
+#endif // WITH_EDITOR
 
-	UE_DEPRECATED(5.4, "Use constructor with DataHandle instead.")
-	FStateTreePropertyPathBinding(const FStateTreeIndex16 InCompiledSourceStructIndex, const FStateTreePropertyPath& InSourcePath, const FStateTreePropertyPath& InTargetPath)
-		: SourcePropertyPath(InSourcePath)
-		, TargetPropertyPath(InTargetPath)
-	{
-	}
+UE_API PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
-	UE_DEPRECATED(5.3, "Use constructor with FStateTreePropertyPath instead.")
-	FStateTreePropertyPathBinding(const FStateTreeEditorPropertyPath& InSourcePath, const FStateTreeEditorPropertyPath& InTargetPath)
-	{
-	}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
+#if WITH_EDITORONLY_DATA
 	void PostSerialize(const FArchive& Ar);
+#endif // WITH_EDITORONLY_DATA
 
-	const FStateTreePropertyPath& GetSourcePath() const { return SourcePropertyPath; }
-	const FStateTreePropertyPath& GetTargetPath() const { return TargetPropertyPath; }
+	void SetSourceDataHandle(const FStateTreeDataHandle NewSourceDataHandle)
+	{
+		SourceDataHandle = NewSourceDataHandle;
+	}
 
-	FStateTreePropertyPath& GetMutableSourcePath() { return SourcePropertyPath; }
-	FStateTreePropertyPath& GetMutableTargetPath() { return TargetPropertyPath; }
+	FStateTreeDataHandle GetSourceDataHandle() const
+	{
+		return SourceDataHandle;
+	}
 
-	UE_DEPRECATED(5.4, "Use GetSourceDataHandle instead.")
-	FStateTreeIndex16 GetCompiledSourceStructIndex() const { return {}; }
-
-	void SetSourceDataHandle(const FStateTreeDataHandle NewSourceDataHandle) { SourceDataHandle = NewSourceDataHandle; }
-	FStateTreeDataHandle GetSourceDataHandle() const { return SourceDataHandle; }
-
-#if WITH_EDITOR
-	FConstStructView GetPropertyFunctionNode() const { return FConstStructView(PropertyFunctionNode); }
-	FStructView GetMutablePropertyFunctionNode() { return FStructView(PropertyFunctionNode); }
-#endif
+protected:
+	virtual FConstStructView GetSourceDataHandleStruct() const override
+	{
+		return FConstStructView::Make(SourceDataHandle);
+	}
 
 private:
-	/** Source property path of the binding */
-	UPROPERTY()
-	FStateTreePropertyPath SourcePropertyPath;
-
-	/** Target property path of the binding */
-	UPROPERTY()
-	FStateTreePropertyPath TargetPropertyPath;
-
 	/** Describes how to get the source data pointer for the binding. */
 	UPROPERTY()
 	FStateTreeDataHandle SourceDataHandle = FStateTreeDataHandle::Invalid;
 
 #if WITH_EDITORONLY_DATA
-	/**	Instance of bound PropertyFunction. */
-	UPROPERTY()
-	FInstancedStruct PropertyFunctionNode;
-
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	UPROPERTY()
 	FStateTreeEditorPropertyPath SourcePath_DEPRECATED;
@@ -639,6 +281,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 #endif // WITH_EDITORONLY_DATA
 };
 
+#if WITH_EDITORONLY_DATA
 template<>
 struct TStructOpsTypeTraits<FStateTreePropertyPathBinding> : public TStructOpsTypeTraitsBase2<FStateTreePropertyPathBinding>
 {
@@ -647,28 +290,27 @@ struct TStructOpsTypeTraits<FStateTreePropertyPathBinding> : public TStructOpsTy
 		WithPostSerialize = true,
 	};
 };
-
-using FStateTreeEditorPropertyBinding UE_DEPRECATED(5.3, "Deprecated struct. Please use FStateTreePropertyPathBinding instead.") = FStateTreePropertyPathBinding;
+#endif // WITH_EDITORONLY_DATA
 
 /**
  * Representation of a property reference binding in StateTree.
  */
 USTRUCT()
-struct STATETREEMODULE_API FStateTreePropertyRefPath
+struct FStateTreePropertyRefPath
 {
 	GENERATED_BODY()
 
 	FStateTreePropertyRefPath() = default;
 
-	FStateTreePropertyRefPath(FStateTreeDataHandle InSourceDataHandle, const FStateTreePropertyPath& InSourcePath)
+	FStateTreePropertyRefPath(FStateTreeDataHandle InSourceDataHandle, const FPropertyBindingPath& InSourcePath)
 		: SourcePropertyPath(InSourcePath)
 		, SourceDataHandle(InSourceDataHandle)
 	{
 	}
 
-	const FStateTreePropertyPath& GetSourcePath() const { return SourcePropertyPath; }
+	const FPropertyBindingPath& GetSourcePath() const { return SourcePropertyPath; }
 
-	FStateTreePropertyPath& GetMutableSourcePath() { return SourcePropertyPath; }
+	FPropertyBindingPath& GetMutableSourcePath() { return SourcePropertyPath; }
 
 	void SetSourceDataHandle(const FStateTreeDataHandle NewSourceDataHandle) { SourceDataHandle = NewSourceDataHandle; }
 	FStateTreeDataHandle GetSourceDataHandle() const { return SourceDataHandle; }
@@ -676,99 +318,33 @@ struct STATETREEMODULE_API FStateTreePropertyRefPath
 private:
 	/** Source property path of the reference */
 	UPROPERTY()
-	FStateTreePropertyPath SourcePropertyPath;
+	FPropertyBindingPath SourcePropertyPath;
 
 	/** Describes how to get the source data pointer */
 	UPROPERTY()
 	FStateTreeDataHandle SourceDataHandle = FStateTreeDataHandle::Invalid;
 };
 
-/**
- * Deprecated. Describes a segment of a property path. Used for storage only.
- */
-USTRUCT()
-struct UE_DEPRECATED(5.3, "Use FStateTreePropertyPath instead.") STATETREEMODULE_API FStateTreePropertySegment
-{
-	GENERATED_BODY()
-
-	/** @return true if the segment is empty. */
-	bool IsEmpty() const { return Name.IsNone(); }
-	
-	/** Property name. */
-	UPROPERTY()
-	FName Name;
-
-	/** Index in the array the property points at. */
-	UPROPERTY()
-	FStateTreeIndex16 ArrayIndex = FStateTreeIndex16::Invalid;
-
-	/** Index to next segment. */
-	UPROPERTY()
-	FStateTreeIndex16 NextIndex = FStateTreeIndex16::Invalid;
-
-	/** Type of access/indirection. */
-	UPROPERTY()
-	EStateTreePropertyAccessType Type = EStateTreePropertyAccessType::Offset;
-};
-
-
-/**
- * Deprecated. Describes property binding, the property from source path is copied into the property at the target path.
- */
-USTRUCT()
-struct UE_DEPRECATED(5.3, "Use FStateTreePropertyPath instead.") STATETREEMODULE_API FStateTreePropertyBinding
-{
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
-
-	GENERATED_BODY()
-
-	/** Source property path. */
-	UPROPERTY()
-	FStateTreePropertySegment SourcePath;
-
-	/** Target property path. */
-	UPROPERTY()
-	FStateTreePropertySegment TargetPath;
-	
-	/** Index to the source struct the source path refers to, sources are stored in FStateTreePropertyBindings. */
-	UPROPERTY()
-	FStateTreeIndex16 SourceStructIndex = FStateTreeIndex16::Invalid;
-	
-	/** The type of copy to use between the properties. */
-	UPROPERTY()
-	EStateTreePropertyCopyType CopyType = EStateTreePropertyCopyType::None;
-
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-};
-
-
 /**
  * Used internally.
  * Property indirection is a resolved property path segment, used for accessing properties in structs.
  */
-USTRUCT()
-struct STATETREEMODULE_API FStateTreePropertyIndirection
+struct UE_DEPRECATED(5.6, "Use FPropertyBindingPropertyIndirection instead") STATETREEMODULE_API FStateTreePropertyIndirection
 {
-	GENERATED_BODY()
-
 	/** Index in the array the property points at. */
-	UPROPERTY()
 	FStateTreeIndex16 ArrayIndex = FStateTreeIndex16::Invalid;
 
 	/** Cached offset of the property */
-	UPROPERTY()
 	uint16 Offset = 0;
 
 	/** Cached offset of the property */
-	UPROPERTY()
 	FStateTreeIndex16 NextIndex = FStateTreeIndex16::Invalid;
 
 	/** Type of access/indirection. */
-	UPROPERTY()
-	EStateTreePropertyAccessType Type = EStateTreePropertyAccessType::Offset;
+	EPropertyBindingPropertyAccessType Type = EPropertyBindingPropertyAccessType::Offset;
 
 	/** Type of the struct or object instance in case the segment is pointing into an instanced data. */
-	UPROPERTY()
 	TObjectPtr<const UStruct> InstanceStruct = nullptr;
 
 	/** Cached array property. */
@@ -781,25 +357,12 @@ struct STATETREEMODULE_API FStateTreePropertyIndirection
  * Describes property copy, the property from source is copied into the property at the target.
  * Copy target struct is described in the property copy batch.
  */
-USTRUCT()
-struct STATETREEMODULE_API FStateTreePropertyCopy
+struct UE_DEPRECATED(5.6, "Use FPropertyBindingCopyInfo instead") STATETREEMODULE_API FStateTreePropertyCopy
 {
-	GENERATED_BODY()
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	FStateTreePropertyCopy() = default;
-	FStateTreePropertyCopy(const FStateTreePropertyCopy&) = default;
-	FStateTreePropertyCopy(FStateTreePropertyCopy&&) = default;
-	FStateTreePropertyCopy& operator=(const FStateTreePropertyCopy&) = default;
-	FStateTreePropertyCopy& operator=(FStateTreePropertyCopy&&) = default;
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
 	/** Source property access. */
-	UPROPERTY()
 	FStateTreePropertyIndirection SourceIndirection;
 
 	/** Target property access. */
-	UPROPERTY()
 	FStateTreePropertyIndirection TargetIndirection;
 
 	/** Cached pointer to the leaf property of the access. */
@@ -809,72 +372,53 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	const FProperty* TargetLeafProperty = nullptr;
 
 	/** Type of the source data, used for validation. */
-	UPROPERTY(Transient)
 	TObjectPtr<const UStruct> SourceStructType = nullptr;
 
 	/** Cached property element size * dim. */
-	UPROPERTY()
 	int32 CopySize = 0;
 
 	/** Describes how to get the source data pointer for the copy. */
-	UPROPERTY()
 	FStateTreeDataHandle SourceDataHandle = FStateTreeDataHandle::Invalid;
 
 	/** Type of the copy */
-	UPROPERTY()
 	EStateTreePropertyCopyType Type = EStateTreePropertyCopyType::None;
-
-	UE_DEPRECATED(5.4, "Use SourceDataHandle instead")
-	UPROPERTY()
-	FStateTreeIndex16 SourceStructIndex_DEPRECATED = FStateTreeIndex16::Invalid;
 };
-
-using FStateTreePropCopy UE_DEPRECATED(5.3, "Deprecated struct. Please use FStateTreePropertyCopy instead.") = FStateTreePropertyCopy;
 
 
 /**
  * Describes a batch of property copies from many sources to one target struct.
  * Note: The batch is used to reference both bindings and copies (a binding turns into copy when resolved).
  */
-USTRUCT()
-struct STATETREEMODULE_API FStateTreePropertyCopyBatch
+struct UE_DEPRECATED(5.6, "Use FPropertyBindingCopyInfoBatch instead") STATETREEMODULE_API FStateTreePropertyCopyBatch
 {
-	GENERATED_BODY()
-
 	/** Expected target struct */
-	UPROPERTY()
 	FStateTreeBindableStructDesc TargetStruct;
 
 	/** Index to first binding/copy. */
-	UPROPERTY()
 	FStateTreeIndex16 BindingsBegin;
 
 	/** Index to one past the last binding/copy. */
-	UPROPERTY()
 	FStateTreeIndex16 BindingsEnd;
 
 	/** Index to first property function. */
-	UPROPERTY()
 	FStateTreeIndex16 PropertyFunctionsBegin;
 
 	/** Index to one past the last property function. */
-	UPROPERTY()
 	FStateTreeIndex16 PropertyFunctionsEnd;
 };
-
-using FStateTreePropCopyBatch UE_DEPRECATED(5.3, "Deprecated struct. Please use FStateTreePropertyCopy instead.") = FStateTreePropertyCopyBatch;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 /**
  * Describes access to referenced property.
  */
 USTRUCT()
-struct STATETREEMODULE_API FStateTreePropertyAccess
+struct FStateTreePropertyAccess
 {
 	GENERATED_BODY()
 
 	/** Source property access. */
 	UPROPERTY()
-	FStateTreePropertyIndirection SourceIndirection;
+	FPropertyBindingPropertyIndirection SourceIndirection;
 
 	/** Cached pointer to the leaf property of the access. */
 	const FProperty* SourceLeafProperty = nullptr;
@@ -892,30 +436,23 @@ struct STATETREEMODULE_API FStateTreePropertyAccess
  * Runtime storage and execution of property bindings.
  */
 USTRUCT()
-struct STATETREEMODULE_API FStateTreePropertyBindings
+struct FStateTreePropertyBindings : public FPropertyBindingBindingCollection
 {
 	GENERATED_BODY()
+
+	UE_API FStateTreePropertyBindings();
 
 	/**
 	 * Clears all bindings.
 	 */
-	void Reset();
+	UE_API virtual void OnReset() override;
 
-	/**
-	 * Resolves paths to indirections.
-	 * @return True if resolve succeeded.
-	 */
-	[[nodiscard]] bool ResolvePaths();
-
-	/**
-	 * @return True if bindings have been resolved.
-	 */
-	bool IsValid() const { return bBindingsResolved; }
-
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	/**
 	 * @return Number of source structs the copy expects.
 	 */
-	int32 GetSourceStructNum() const { return SourceStructs.Num(); }
+	UE_DEPRECATED(5.6, "Use GetNumBindableStructDescriptors instead")
+	UE_API int32 GetSourceStructNum() const;
 
 	/**
 	 * Copies a property from Source to Target based on the provided Copy.
@@ -924,31 +461,21 @@ struct STATETREEMODULE_API FStateTreePropertyBindings
 	 * @param TargetStructView Pointer and type for the target containing the property to be copied.
 	 * @return true if the property was copied successfully.
 	 */
-	bool CopyProperty(const FStateTreePropertyCopy& Copy, FStateTreeDataView SourceStructView, FStateTreeDataView TargetStructView) const;
+	UE_DEPRECATED(5.6, "Use the overload taking FPropertyBindingCopyInfo instead")
+	UE_API bool CopyProperty(const FStateTreePropertyCopy& Copy, FStateTreeDataView SourceStructView, FStateTreeDataView TargetStructView) const;
 
 	/** @return copy batch at specified index. */
-	const FStateTreePropertyCopyBatch& GetBatch(const FStateTreeIndex16 TargetBatchIndex) const
-	{
-		check(TargetBatchIndex.IsValid());
-		return CopyBatches[TargetBatchIndex.Get()];
-	}
+	UE_DEPRECATED(5.6, "Use the overload taking FPropertyBindingCopyInfo instead")
+	UE_API const FStateTreePropertyCopyBatch& GetBatch(const FStateTreeIndex16 TargetBatchIndex) const;
 
 	/** @return All the property copies for a specific batch. */
-	TConstArrayView<FStateTreePropertyCopy> GetBatchCopies(const FStateTreeIndex16 TargetBatchIndex) const
-	{
-		return GetBatchCopies(GetBatch(TargetBatchIndex));
-	}
+	UE_DEPRECATED(5.6, "Use the overload return FPropertyBindingCopyInfo and taking FPropertyBindingIndex16 instead")
+	UE_API TConstArrayView<FStateTreePropertyCopy> GetBatchCopies(const FStateTreeIndex16 TargetBatchIndex) const;
 
 	/** @return All the property copies for a specific batch. */
-	TConstArrayView<FStateTreePropertyCopy> GetBatchCopies(const FStateTreePropertyCopyBatch& Batch) const
-	{
-		const int32 Count = Batch.BindingsEnd.Get() - Batch.BindingsBegin.Get();
-		if (Count == 0)
-		{
-			return {};
-		}
-		return MakeArrayView(&PropertyCopies[Batch.BindingsBegin.Get()], Count);
-	}
+	UE_DEPRECATED(5.6, "Use the overload taking FPropertyBindingCopyInfoBatch instead")
+	UE_API TConstArrayView<FStateTreePropertyCopy> GetBatchCopies(const FStateTreePropertyCopyBatch& Batch) const;
+UE_API PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/**
 	 * @return Referenced property access for provided PropertyRef.
@@ -962,33 +489,38 @@ struct STATETREEMODULE_API FStateTreePropertyBindings
 	 * @return Pointer to referenced property if it's type match, nullptr otherwise.
 	 */
 	template<class T>
-	T* GetMutablePropertyPtr(FStateTreeDataView SourceView, const FStateTreePropertyAccess& PropertyAccess) const
-	{
-		check(SourceView.GetStruct() == PropertyAccess.SourceStructType);
+	T* GetMutablePropertyPtr(FStateTreeDataView SourceView, const FStateTreePropertyAccess& PropertyAccess) const;
 
-		if (!UE::StateTree::PropertyRefHelpers::Validator<T>::IsValid(*PropertyAccess.SourceLeafProperty))
-		{
-			return nullptr;
-		}
+	//~ Begin FPropertyBindingBindingCollection overrides
+	UE_API virtual int32 GetNumBindableStructDescriptors() const override;
+	UE_API virtual const FPropertyBindingBindableStructDescriptor* GetBindableStructDescriptorFromHandle(FConstStructView InSourceHandleView) const override;
+	UE_API virtual void VisitSourceStructDescriptorInternal(TFunctionRef<EVisitResult(const FPropertyBindingBindableStructDescriptor& Descriptor)> InFunction) const override;
+	//~ End FPropertyBindingBindingCollection overrides
+protected:
 
-		return reinterpret_cast<T*>(GetAddress(SourceView, PropertyAccess.SourceIndirection, PropertyAccess.SourceLeafProperty));
-	}
+	UE_API const FPropertyBindingBindableStructDescriptor* GetBindableStructDescriptorFromHandle(FStateTreeDataHandle InSourceHandle) const;
 
-	/**
-	 * Resets copied properties in TargetStructView. Can be used e.g. to erase UObject references.
-	 * @param TargetBatchIndex Batch index to copy (see FStateTreePropertyBindingCompiler).
-	 * @param TargetStructView View to struct where properties are copied to.
-	 * @return true if all resets succeeded (a reset can fail e.g. if source or destination struct view is invalid).
-	 */
-	bool ResetObjects(const FStateTreeIndex16 TargetBatchIndex, FStateTreeDataView TargetStructView) const;
+	//~ Begin FPropertyBindingBindingCollection overrides
+	[[nodiscard]] UE_API virtual bool OnResolvingPaths() override;
 
-	/**
-	 * @return true if any of the elements in the property bindings contains any of the structs in the set.
-	 */
-	bool ContainsAnyStruct(const TSet<const UStruct*>& Structs);
+	UE_API virtual int32 GetNumBindings() const override;
+	UE_API virtual void ForEachBinding(TFunctionRef<void(const FPropertyBindingBinding& Binding)> InFunction) const override;
+	UE_API virtual void ForEachBinding(const FPropertyBindingIndex16 InBegin, const FPropertyBindingIndex16 InEnd, const TFunctionRef<void(const FPropertyBindingBinding& Binding, const int32 BindingIndex)> InFunction) const override;
+	UE_API virtual void ForEachMutableBinding(TFunctionRef<void(FPropertyBindingBinding& Binding)> InFunction) override;
+	UE_API virtual void VisitBindings(TFunctionRef<EVisitResult(const FPropertyBindingBinding& Binding)> InFunction) const override;
+	UE_API virtual void VisitMutableBindings(TFunctionRef<EVisitResult(FPropertyBindingBinding& Binding)> InFunction) override;
 
-	/** @return how properties are compatible for copying. */
-	static EStateTreePropertyAccessCompatibility GetPropertyCompatibility(const FProperty* FromProperty, const FProperty* ToProperty);
+#if WITH_EDITOR
+	UE_API virtual FPropertyBindingBinding* AddBindingInternal(const FPropertyBindingPath& InSourcePath, const FPropertyBindingPath& InTargetPath) override;
+	UE_API virtual void RemoveBindingsInternal(TFunctionRef<bool(FPropertyBindingBinding&)> InPredicate) override;
+	UE_API virtual bool HasBindingInternal(TFunctionRef<bool(const FPropertyBindingBinding&)> InPredicate) const override;
+	UE_API virtual const FPropertyBindingBinding* FindBindingInternal(TFunctionRef<bool(const FPropertyBindingBinding&)> InPredicate) const override;
+#endif // WITH_EDITOR
+	//~ End FPropertyBindingBindingCollection overrides
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	UE_DEPRECATED(5.6, "Use the overload taking FPropertyBindingIndex16 and FPropertyBindingDataView instead")
+	UE_API bool ResetObjects(const FStateTreeIndex16 TargetBatchIndex, FStateTreeDataView TargetStructView) const;
 
 	/**
 	 * Resolves what kind of copy type to use between specified property indirections.
@@ -997,50 +529,42 @@ struct STATETREEMODULE_API FStateTreePropertyBindings
 	 * @param OutCopy Resulting copy type.
 	 * @return true if copy was resolved, or false if no copy could be resolved between paths.
 	 */
-	[[nodiscard]] static bool ResolveCopyType(const FStateTreePropertyPathIndirection& SourceIndirection, const FStateTreePropertyPathIndirection& TargetIndirection, FStateTreePropertyCopy& OutCopy);
+	UE_DEPRECATED(5.6, "Use the overload taking FPropertyBindingCopyInfo instead")
+	[[nodiscard]] static UE_API bool ResolveCopyType(const FPropertyBindingPathIndirection& SourceIndirection, const FPropertyBindingPathIndirection& TargetIndirection, FStateTreePropertyCopy& OutCopy);
 
-	UE_DEPRECATED(5.3, "Should not be used, will be removed in a future version.")
-	TArrayView<FStateTreeBindableStructDesc> GetSourceStructs() { return  SourceStructs; };
+	UE_DEPRECATED(5.6, "Use UE::PropertyBinding::GetPropertyCompatibility instead")
+	static UE_API EStateTreePropertyAccessCompatibility GetPropertyCompatibility(const FProperty* FromProperty, const FProperty* ToProperty);
 
-	UE_DEPRECATED(5.3, "Use GetBatch() instead.")
-	TArrayView<FStateTreePropertyCopyBatch> GetCopyBatches() { return CopyBatches; };
+	UE_DEPRECATED(5.6, "Use the overload taking FPropertyBindingPathIndirection instead")
+	[[nodiscard]] static UE_API bool ResolveCopyType(const FStateTreePropertyPathIndirection& SourceIndirection, const FStateTreePropertyPathIndirection& TargetIndirection, FStateTreePropertyCopy& OutCopy);
 
-	UE_DEPRECATED(5.4, "Use GetBatchCopies() and Copy() instead.")
-	bool CopyTo(TConstArrayView<FStateTreeDataView> SourceStructViews, const FStateTreeIndex16 TargetBatchIndex, FStateTreeDataView TargetStructView) const
-	{
-		return false;
-	}
-
-	UE_DEPRECATED(5.5, "DebugPrintInternalLayout is deprecated. Use GetDebugInfo instead.")
-	void DebugPrintInternalLayout(FString& OutString) const;
-
-#if WITH_EDITOR || WITH_STATETREE_DEBUG
-	[[nodiscard]] FString DebugInternalLayoutAsString() const;
-#endif
+	UE_DEPRECATED(5.5, "DebugPrintInternalLayout is deprecated. Use DebugAsString instead.")
+	UE_API void DebugPrintInternalLayout(FString& OutString) const;
 
 private:
-	[[nodiscard]] bool ResolvePath(const UStruct* Struct, const FStateTreePropertyPath& Path, FStateTreePropertyIndirection& OutFirstIndirection, FStateTreePropertyPathIndirection& OutLeafIndirection);
-	const FStateTreeBindableStructDesc* GetSourceDescByHandle(const FStateTreeDataHandle SourceDataHandle);
+	UE_DEPRECATED(5.6, "Use the version taking FPropertyBindingPropertyIndirection instead.")
+	[[nodiscard]] UE_API bool ResolvePath(const UStruct* Struct, const FPropertyBindingPath& Path, FStateTreePropertyIndirection& OutFirstIndirection, FPropertyBindingPathIndirection& OutLeafIndirection);
 
-	void PerformCopy(const FStateTreePropertyCopy& Copy, uint8* SourceAddress, uint8* TargetAddress) const;
-	void PerformResetObjects(const FStateTreePropertyCopy& Copy, uint8* TargetAddress) const;
-	uint8* GetAddress(FStateTreeDataView InStructView, const FStateTreePropertyIndirection& FirstIndirection, const FProperty* LeafProperty) const;
+	UE_DEPRECATED(5.6, "Use GetBindableStructDescriptorFromHandle instead.")
+	UE_API const FStateTreeBindableStructDesc* GetSourceDescByHandle(const FStateTreeDataHandle SourceDataHandle);
+
+	UE_DEPRECATED(5.6, "Use the version taking FPropertyBindingCopyInfo instead.")
+	UE_API void PerformCopy(const FStateTreePropertyCopy& Copy, uint8* SourceAddress, uint8* TargetAddress) const;
+
+	UE_DEPRECATED(5.6, "Use the version taking FPropertyBindingCopyInfo instead.")
+	UE_API void PerformResetObjects(const FStateTreePropertyCopy& Copy, uint8* TargetAddress) const;
+
+	UE_DEPRECATED(5.6, "Use the version taking FPropertyBinding types instead.")
+	UE_API uint8* GetAddress(FStateTreeDataView InStructView, const FStateTreePropertyIndirection& FirstIndirection, const FProperty* LeafProperty) const;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/** Array of expected source structs. */
 	UPROPERTY()
 	TArray<FStateTreeBindableStructDesc> SourceStructs;
 
-	/** Array of copy batches. */
-	UPROPERTY()
-	TArray<FStateTreePropertyCopyBatch> CopyBatches;
-
 	/** Array of property bindings, resolved into arrays of copies before use. */
 	UPROPERTY()
 	TArray<FStateTreePropertyPathBinding> PropertyPathBindings;
-
-	/** Array of property copies */
-	UPROPERTY(Transient)
-	TArray<FStateTreePropertyCopy> PropertyCopies;
 
 	/** Array of referenced property paths */
 	UPROPERTY()
@@ -1050,59 +574,67 @@ private:
 	UPROPERTY()
 	TArray<FStateTreePropertyAccess> PropertyAccesses;
 
-	/** Array of property indirections, indexed by accesses*/
-	UPROPERTY(Transient)
-	TArray<FStateTreePropertyIndirection> PropertyIndirections;
-
-	/** Flag indicating if the properties has been resolved successfully . */
-	bool bBindingsResolved = false;
-
-#if WITH_EDITORONLY_DATA
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	
-	UE_DEPRECATED_FORGAME(5.3, "Use PropertyPathBindings instead.")
-	UPROPERTY()
-	TArray<FStateTreePropertyBinding> PropertyBindings_DEPRECATED;
-
-	UE_DEPRECATED_FORGAME(5.3, "Use PropertyPathBindings instead.")
-	UPROPERTY()
-	TArray<FStateTreePropertySegment> PropertySegments_DEPRECATED;
-	
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-#endif // WITH_EDITORONLY_DATA
-
 	friend FStateTreePropertyBindingCompiler;
 	friend UStateTree;
 };
 
+template <class T>
+T* FStateTreePropertyBindings::GetMutablePropertyPtr(FStateTreeDataView SourceView, const FStateTreePropertyAccess& PropertyAccess) const
+{
+	check(SourceView.GetStruct() == PropertyAccess.SourceStructType);
+
+	if (!UE::StateTree::PropertyRefHelpers::Validator<std::remove_cv_t<T>>::IsValid(*PropertyAccess.SourceLeafProperty))
+	{
+		return nullptr;
+	}
+
+	return reinterpret_cast<T*>(Super::GetAddress(SourceView, PropertyAccess.SourceIndirection, PropertyAccess.SourceLeafProperty));
+}
+
 /**
  * Helper interface to reason about bound properties. The implementation is in the editor plugin.
  */
-struct STATETREEMODULE_API IStateTreeBindingLookup
+struct IStateTreeBindingLookup
 {
 	virtual ~IStateTreeBindingLookup() {} 
-	
+
 	/** @return Source path for given target path, or null if binding does not exists. */
-	virtual const FStateTreePropertyPath* GetPropertyBindingSource(const FStateTreePropertyPath& InTargetPath) const PURE_VIRTUAL(IStateTreeBindingLookup::GetPropertyBindingSource, return nullptr; );
+	virtual const FPropertyBindingPath* GetPropertyBindingSource(const FPropertyBindingPath& InTargetPath) const = 0;
 
 	/** @return Display name given property path. */
-	virtual FText GetPropertyPathDisplayName(const FStateTreePropertyPath& InPath, EStateTreeNodeFormatting Formatting = EStateTreeNodeFormatting::Text) const PURE_VIRTUAL(IStateTreeBindingLookup::GetPropertyPathDisplayName, return FText::GetEmpty(); );
-
-	/** @return Display name of binding source, or empty if binding does not exists. */
-	virtual FText GetBindingSourceDisplayName(const FStateTreePropertyPath& InTargetPath, EStateTreeNodeFormatting Formatting = EStateTreeNodeFormatting::Text) const PURE_VIRTUAL(IStateTreeBindingLookup::GetPropertyPathDisplayName, return FText::GetEmpty(); );
+	virtual FText GetPropertyPathDisplayName(const FPropertyBindingPath& InPath, EStateTreeNodeFormatting Formatting = EStateTreeNodeFormatting::Text) const = 0;
 
 	/** @return Leaf property based on property path. */
-	virtual const FProperty* GetPropertyPathLeafProperty(const FStateTreePropertyPath& InPath) const PURE_VIRTUAL(IStateTreeBindingLookup::GetPropertyPathLeafProperty, return nullptr; );
+	virtual const FProperty* GetPropertyPathLeafProperty(const FPropertyBindingPath& InPath) const = 0;
+
+	/** @return Display name of binding source, or empty if binding does not exists. */
+	virtual FText GetBindingSourceDisplayName(const FPropertyBindingPath& InTargetPath, EStateTreeNodeFormatting Formatting = EStateTreeNodeFormatting::Text) const = 0;
 
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	UE_DEPRECATED(5.3, "Use version with FStateTreePropertyPath instead.")
-	virtual const FStateTreeEditorPropertyPath* GetPropertyBindingSource(const FStateTreeEditorPropertyPath& InTargetPath) const final { return nullptr; }
-	
-	UE_DEPRECATED(5.3, "Use version with FStateTreePropertyPath instead.")
-	virtual FText GetPropertyPathDisplayName(const FStateTreeEditorPropertyPath& InPath) const final { return FText::GetEmpty(); }
-	
-	UE_DEPRECATED(5.3, "Use version with FStateTreePropertyPath instead.")
-	virtual const FProperty* GetPropertyPathLeafProperty(const FStateTreeEditorPropertyPath& InPath) const final { return nullptr; }
+
+	UE_DEPRECATED(5.6, "Use the version taking FPropertyBindingPath instead")
+	virtual const FStateTreePropertyPath* GetPropertyBindingSource(const FStateTreePropertyPath& InTargetPath) const final
+	{
+		return nullptr;
+	}
+
+	UE_DEPRECATED(5.6, "Use the version taking FPropertyBindingPath instead")
+	virtual FText GetPropertyPathDisplayName(const FStateTreePropertyPath& InPath, EStateTreeNodeFormatting Formatting = EStateTreeNodeFormatting::Text) const final
+	{
+		return FText::GetEmpty();
+	}
+
+	UE_DEPRECATED(5.6, "Use the version taking FPropertyBindingPath instead")
+	virtual FText GetBindingSourceDisplayName(const FStateTreePropertyPath& InTargetPath, EStateTreeNodeFormatting Formatting = EStateTreeNodeFormatting::Text) const final
+	{
+		return FText::GetEmpty();
+	}
+
+	UE_DEPRECATED(5.6, "Use the version taking FPropertyBindingPath instead")
+	virtual const FProperty* GetPropertyPathLeafProperty(const FStateTreePropertyPath& InPath) const final
+	{
+		return nullptr;
+	}
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 };
 
@@ -1110,7 +642,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 namespace UE::StateTree
 {
 	/** @return desc and path as a display string. */
-	extern STATETREEMODULE_API FString GetDescAndPathAsString(const FStateTreeBindableStructDesc& Desc, const FStateTreePropertyPath& Path);
+	extern STATETREEMODULE_API FString GetDescAndPathAsString(const FStateTreeBindableStructDesc& Desc, const FPropertyBindingPath& Path);
 
 #if WITH_EDITOR
 	/**
@@ -1125,19 +657,4 @@ namespace UE::StateTree
 #endif
 } // UE::StateTree
 
-namespace UE::StateTree::Private
-{
-#if WITH_EDITORONLY_DATA
-// Helper functions to convert between property path types.
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	UE_DEPRECATED(5.3, "Will be removed when FStateTreeEditorPropertyPath is removed.")
-	extern STATETREEMODULE_API FStateTreePropertyPath ConvertEditorPath(const FStateTreeEditorPropertyPath& InEditorPath);
-	UE_DEPRECATED(5.3, "Will be removed when FStateTreeEditorPropertyPath is removed.")
-	extern STATETREEMODULE_API FStateTreeEditorPropertyPath ConvertEditorPath(const FStateTreePropertyPath& InPath);
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-#endif // WITH_EDITORONLY_DATA
-} // UE::StateTree::Private 
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif
+#undef UE_API

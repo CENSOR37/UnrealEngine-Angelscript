@@ -1235,19 +1235,21 @@ void FSlateApplication::DrawWindowAndChildren( const TSharedRef<SWindow>& Window
 
 static bool DoAnyWindowDescendantsNeedPrepass(TSharedRef<SWindow> WindowToPrepass)
 {
-	for (const TSharedRef<SWindow>& ChildWindow : WindowToPrepass->GetChildWindows())
+	TArray<TSharedRef<SWindow>>& ChildWindows = WindowToPrepass->GetChildWindows();
+	if (ChildWindows.IsEmpty())
 	{
-		if (ChildWindow->IsVisible() && !ChildWindow->IsWindowMinimized())
-		{
-			return true;
-		}
-		else
-		{
-			return DoAnyWindowDescendantsNeedPrepass(ChildWindow);
-		}
+		return false;
 	}
 
-	return false;
+	const TSharedRef<SWindow>& ChildWindow = ChildWindows[0];
+	if (ChildWindow->IsVisible() && !ChildWindow->IsWindowMinimized())
+	{
+		return true;
+	}
+	else
+	{
+		return DoAnyWindowDescendantsNeedPrepass(ChildWindow);
+	}
 }
 
 static void PrepassWindowAndChildren(TSharedRef<SWindow> WindowToPrepass, const TSharedPtr<SWindow>& DebuggingWindow, TWeakPtr<SWidget>& CurrentContext)
@@ -2220,28 +2222,30 @@ TSharedRef<SWindow> FSlateApplication::AddWindowAsNativeChild( TSharedRef<SWindo
 	return InSlateWindow;
 }
 
-TSharedPtr<IMenu> FSlateApplication::PushMenu(const TSharedRef<SWidget>& InParentWidget, const FWidgetPath& InOwnerPath, const TSharedRef<SWidget>& InContent, const UE::Slate::FDeprecateVector2DParameter& SummonLocation, const FPopupTransitionEffect& TransitionEffect, const bool bFocusImmediately, const UE::Slate::FDeprecateVector2DParameter& SummonLocationSize, TOptional<EPopupMethod> Method, const bool bIsCollapsedByParent)
+TSharedPtr<IMenu> FSlateApplication::PushMenu(const TSharedRef<SWidget>& InParentWidget, const FWidgetPath& InOwnerPath, const TSharedRef<SWidget>& InContent, const UE::Slate::FDeprecateVector2DParameter& SummonLocation, const FPopupTransitionEffect& TransitionEffect, const bool bFocusImmediately, const UE::Slate::FDeprecateVector2DParameter& SummonLocationSize, TOptional<EPopupMethod> Method, const bool bIsCollapsedByParent, const int32 FocusUserIndex)
 {
+	constexpr bool bEnablePerPixelTransparency = false;
 	// Caller supplied a valid path? Pass it to the menu stack.
 	if (InOwnerPath.IsValid())
 	{
-		return MenuStack.Push(InOwnerPath, InContent, SummonLocation, TransitionEffect, bFocusImmediately, SummonLocationSize, Method, bIsCollapsedByParent);
+		return MenuStack.Push(InOwnerPath, InContent, SummonLocation, TransitionEffect, bFocusImmediately, SummonLocationSize, Method, bIsCollapsedByParent, bEnablePerPixelTransparency, FocusUserIndex);
 	}
 
 	// If the caller doesn't specify a valid event path we'll generate one from InParentWidget
 	FWidgetPath WidgetPath;
 	if (GeneratePathToWidgetUnchecked(InParentWidget, WidgetPath))
 	{
-		return MenuStack.Push(WidgetPath, InContent, SummonLocation, TransitionEffect, bFocusImmediately, SummonLocationSize, Method, bIsCollapsedByParent);
+		return MenuStack.Push(WidgetPath, InContent, SummonLocation, TransitionEffect, bFocusImmediately, SummonLocationSize, Method, bIsCollapsedByParent, bEnablePerPixelTransparency, FocusUserIndex);
 	}
 
 	UE_LOG(LogSlate, Warning, TEXT("Menu could not be pushed.  A path to the parent widget(%s) could not be found"), *InParentWidget->ToString());
 	return TSharedPtr<IMenu>();
 }
 
-TSharedPtr<IMenu> FSlateApplication::PushMenu(const TSharedPtr<IMenu>& InParentMenu, const TSharedRef<SWidget>& InContent, const UE::Slate::FDeprecateVector2DParameter& SummonLocation, const FPopupTransitionEffect& TransitionEffect, const bool bFocusImmediately, const UE::Slate::FDeprecateVector2DParameter& SummonLocationSize, const bool bIsCollapsedByParent)
+TSharedPtr<IMenu> FSlateApplication::PushMenu(const TSharedPtr<IMenu>& InParentMenu, const TSharedRef<SWidget>& InContent, const UE::Slate::FDeprecateVector2DParameter& SummonLocation, const FPopupTransitionEffect& TransitionEffect, const bool bFocusImmediately, const UE::Slate::FDeprecateVector2DParameter& SummonLocationSize, const bool bIsCollapsedByParent, const int32 FocusUserIndex)
 {
-	return MenuStack.Push(InParentMenu, InContent, SummonLocation, TransitionEffect, bFocusImmediately, SummonLocationSize, bIsCollapsedByParent);
+	constexpr bool bEnablePerPixelTransparency = false;
+	return MenuStack.Push(InParentMenu, InContent, SummonLocation, TransitionEffect, bFocusImmediately, SummonLocationSize, bIsCollapsedByParent, bEnablePerPixelTransparency, FocusUserIndex);
 }
 
 TSharedPtr<IMenu> FSlateApplication::PushHostedMenu(const TSharedRef<SWidget>& InParentWidget, const FWidgetPath& InOwnerPath, const TSharedRef<IMenuHost>& InMenuHost, const TSharedRef<SWidget>& InContent, TSharedPtr<SWidget>& OutWrappedContent, const FPopupTransitionEffect& TransitionEffect, EShouldThrottle ShouldThrottle, const bool bIsCollapsedByParent)
@@ -2847,6 +2851,23 @@ bool FSlateApplication::SetUserFocus(const uint32 InUserIndex, const FWidgetPath
 {
 	TSharedPtr<FSlateUser> User = GetUser(InUserIndex);
 	return User && SetUserFocus(*User, InFocusPath, InCause);
+}
+
+bool FSlateApplication::SetUserFocusAllowingDescendantFocus(const uint32 InUserIndex, const FWidgetPath& InFocusPath, const EFocusCause InCause)
+{
+	if (TSharedPtr<FSlateUser> User = GetUser(InUserIndex))
+	{
+		const TSharedRef<SWidget>& FocusWidget = InFocusPath.Widgets.Last().Widget;
+		if (User->GetWeakFocusPath().ContainsWidget(&FocusWidget.Get()))
+		{
+			// A descendant is already focused
+			return true;
+		}
+
+		return SetUserFocus(*User, InFocusPath, InCause);
+	}
+
+	return false;
 }
 
 bool FSlateApplication::SetUserFocus(FSlateUser& User, const FWidgetPath& InFocusPath, const EFocusCause InCause)
@@ -3933,13 +3954,13 @@ bool FSlateApplication::GetAllowTooltips() const
 	return bEnableTooltips;
 }
 
-UE::Slate::FDeprecateVector2DResult FSlateApplication::CalculateTooltipWindowPosition( const FSlateRect& InAnchorRect, const UE::Slate::FDeprecateVector2DParameter& InSize, bool bAutoAdjustForDPIScale) const
+UE::Slate::FDeprecateVector2DResult FSlateApplication::CalculateTooltipWindowPosition( const FSlateRect& InAnchorRect, const UE::Slate::FDeprecateVector2DParameter& InSize, bool bAutoAdjustForDPIScale, EPopupCursorOverlapMode CursorOverlapMode) const
 {
 	// first use the CalculatePopupWindowPosition and if cursor is not inside it, proceed with it to avoid behavior change.
-	FVector2f PopupPosition = CalculatePopupWindowPosition(InAnchorRect, InSize, bAutoAdjustForDPIScale);
+	FVector2f PopupPosition = CalculatePopupWindowPosition(InAnchorRect, InSize, bAutoAdjustForDPIScale, UE::Math::TVector2<float>::ZeroVector, Orient_Vertical, EPopupLayoutMode::ToolTip);
 	FVector2f Cursor = GetCursorPos();
-	if (PopupPosition.X > Cursor.X || PopupPosition.X + InSize.X < Cursor.X ||
-		PopupPosition.Y > Cursor.Y || PopupPosition.Y + InSize.Y < Cursor.Y)
+	if (CursorOverlapMode == EPopupCursorOverlapMode::AllowOverlap || (PopupPosition.X > Cursor.X || PopupPosition.X + InSize.X < Cursor.X ||
+		PopupPosition.Y > Cursor.Y || PopupPosition.Y + InSize.Y < Cursor.Y))
 	{
 		return PopupPosition;
 	}
@@ -3983,7 +4004,7 @@ UE::Slate::FDeprecateVector2DResult FSlateApplication::CalculateTooltipWindowPos
 	return ToolTipLocation;
 }
 
-UE::Slate::FDeprecateVector2DResult FSlateApplication::CalculatePopupWindowPosition(const FSlateRect& InAnchor, const UE::Slate::FDeprecateVector2DParameter& InSize, bool bAutoAdjustForDPIScale, const UE::Slate::FDeprecateVector2DParameter& InProposedPlacement, const EOrientation Orientation) const
+UE::Slate::FDeprecateVector2DResult FSlateApplication::CalculatePopupWindowPosition(const FSlateRect& InAnchor, const UE::Slate::FDeprecateVector2DParameter& InSize, bool bAutoAdjustForDPIScale, const UE::Slate::FDeprecateVector2DParameter& InProposedPlacement, const EOrientation Orientation, const EPopupLayoutMode LayoutMode) const
 {
 	FVector2D CalculatedPopUpWindowPosition(0.f, 0.f);
 
@@ -4039,7 +4060,7 @@ UE::Slate::FDeprecateVector2DResult FSlateApplication::CalculatePopupWindowPosit
 				Orientation == Orient_Horizontal ? AnchorRect.Top : AnchorRect.Bottom);
 		}
 
-		return ComputePopupFitInRect(InAnchor, FSlateRect(ProposedPlacement, ProposedPlacement + AdjustedSize), Orientation, WorkAreaRect) / DPIScale;
+		return ComputePopupFitInRect(InAnchor, FSlateRect(ProposedPlacement, ProposedPlacement + AdjustedSize), Orientation, WorkAreaRect, /*bAllowFlip*/LayoutMode == EPopupLayoutMode::Menu) / DPIScale;
 	}
 }
 
@@ -6038,7 +6059,12 @@ FReply FSlateApplication::RouteMouseWheelOrGestureEvent(const FWidgetPath& Widge
 
 bool FSlateApplication::OnMouseMove()
 {
-	// If the left button is pressed we fake 
+	if (!PlatformApplication->Cursor.IsValid())
+    {
+    	return false;
+    }
+
+    // If the left button is pressed we fake 
 	if (IsFakingTouchEvents() && (GetPressedMouseButtons().Num() == 0 || GetPressedMouseButtons().Contains(EKeys::LeftMouseButton)))
 	{
 		// convert to touch event if we are faking it
@@ -6052,38 +6078,36 @@ bool FSlateApplication::OnMouseMove()
 	}
 
 	bool Result = true;
-	const FVector2f CurrentCursorPosition = GetCursorPos();
-	const FVector2f LastCursorPosition = GetLastCursorPos();
-	
-	// Force the cursor user index to use the platform cursor since we've been notified that the platform 
-	// cursor position has changed. This is done intentionally after getting the positions in order to avoid
-	// false positives.
-
-	// NOTE: When we swap out the real OS cursor for the faux slate cursor ie. UsePlatformCursorForCursorUser(false)
-	// we reset this event count to 0.  This occurs typically when a gamepad is being used and you don't want to manipulate the real
-	// OS cursor, instead move around a fake cursor so that you can still do development stuff outside the game window.  Anyway,
-	// when this occurs, in the future the OS will send you a long delayed mouse movement.  I'm not exactly sure what's triggering it,
-	// it's not a movement from the application, I think it's something more subtle, like swapping true cursor visibility for using
-	// a None cursor, it could also be some combination.
-	// 
-	// In any event, we track the number of events, and if we get more than 3, then we start trying to swap back to the OS cursor.
-	// the 3 should give us any buffer needed for either a last frame mouse movement, or a weird condition like noted above.
-	PlatformMouseMovementEvents++;
-
-	if (PlatformMouseMovementEvents > 3)
+	const FVector2f CurrentCursorPosition = UE::Slate::CastToVector2f(PlatformApplication->Cursor->GetPosition());
+	if (LastPlatformCursorPosition != CurrentCursorPosition)
 	{
-		UsePlatformCursorForCursorUser(true);
-	}
-	
-	if ( LastCursorPosition != CurrentCursorPosition )
-	{
+		// Force the cursor user index to use the platform cursor since we've been notified that the platform 
+		// cursor position has changed. This is done intentionally after getting the positions in order to avoid
+		// false positives.
+
+		// NOTE: When we swap out the real OS cursor for the faux slate cursor ie. UsePlatformCursorForCursorUser(false)
+		// we reset this event count to 0.  This occurs typically when a gamepad is being used and you don't want to manipulate the real
+		// OS cursor, instead move around a fake cursor so that you can still do development stuff outside the game window.  Anyway,
+		// when this occurs, in the future the OS will send you a long delayed mouse movement.  I'm not exactly sure what's triggering it,
+		// it's not a movement from the application, I think it's something more subtle, like swapping true cursor visibility for using
+		// a None cursor, it could also be some combination.
+		// 
+		// In any event, we track the number of events, and if we get more than 3, then we start trying to swap back to the OS cursor.
+		// the 3 should give us any buffer needed for either a last frame mouse movement, or a weird condition like noted above.
+		PlatformMouseMovementEvents++;
+
+		if (PlatformMouseMovementEvents > 3)
+		{
+			UsePlatformCursorForCursorUser(true);
+		}
+
 		LastMouseMoveTime = GetCurrentTime();
 
 		FPointerEvent MouseEvent(
 			GetUserIndexForMouse(),
 			CursorPointerIndex,
 			CurrentCursorPosition,
-			LastCursorPosition,
+			LastPlatformCursorPosition,
 			PressedMouseButtons,
 			EKeys::Invalid,
 			0,
@@ -6091,6 +6115,7 @@ bool FSlateApplication::OnMouseMove()
 			);
 
 		Result = ProcessMouseMoveEvent( MouseEvent );
+		LastPlatformCursorPosition = CurrentCursorPosition;
 	}
 
 	return Result;
@@ -6200,6 +6225,44 @@ void FSlateApplication::NavigateToWidget(const uint32 UserIndex, const TSharedPt
 			ExecuteNavigation(NavigationSourceWP, NavigationDestination, UserIndex, bAlwaysHandleNavigationAttempt);
 		}
 	}
+}
+
+EUINavigation FSlateApplication::NavigateFromWidget(const uint32 InUserIndex, TSharedPtr<SWidget> InNavigationSource, const TArray<EUINavigation>& InNavigationTypes)
+{
+	FWidgetPath NavigationSourcePath;
+	if (InNavigationSource.IsValid())
+	{
+		FindPathToWidget(InNavigationSource.ToSharedRef(), NavigationSourcePath, EVisibility::All);
+	}
+	else
+	{
+		NavigationSourcePath = Users[InUserIndex]->GetFocusPath().Get();
+	}
+
+	if (!NavigationSourcePath.IsValid())
+	{
+		UE_LOG(LogSlate, Log, TEXT("Failed to navigate from widget %s. No widget currently in Focus"), *(InNavigationSource->ToString()));
+		return EUINavigation::Invalid;
+	}
+
+	// Traverse up the widget tree and attempt to navigate to next available widget by searching neighbor space
+	for (int32 WidgetIndex = NavigationSourcePath.Widgets.Num() - 1; WidgetIndex >= 0; --WidgetIndex)
+	{
+		const FArrangedWidget& BoundaryWidget = NavigationSourcePath.Widgets[WidgetIndex];
+
+		for (EUINavigation Direction : InNavigationTypes)
+		{
+			// Try to advance to next widget
+			const FNavigationEvent NavigationEventNext(PlatformApplication->GetModifierKeys(), InUserIndex, Direction, ENavigationGenesis::User);
+			if (AttemptNavigation(NavigationSourcePath, NavigationEventNext, FNavigationReply::Escape(), BoundaryWidget))
+			{
+				return Direction;
+			}
+		}
+	}
+
+	UE_LOG(LogSlate, Log, TEXT("Failed to navigate from widget %s. No neighboring widgets could be reached."), *(InNavigationSource->ToString()));
+	return EUINavigation::Invalid;
 }
 
 bool FSlateApplication::AttemptNavigation(const FWidgetPath& NavigationSource, const FNavigationEvent& NavigationEvent, const FNavigationReply& NavigationReply, const FArrangedWidget& BoundaryWidget)
@@ -7279,6 +7342,13 @@ bool FSlateApplication::OnWindowAction( const TSharedRef< FGenericWindow >& Plat
 
 	if (InActionType == EWindowAction::ClickedNonClientArea)
 	{
+#if WITH_SLATE_DEBUGGING
+		if (!CVarSlateDismissMenuStacksOnFocusLost->GetBool())
+		{
+			return bResult;
+		}
+#endif
+
 		DismissAllMenus();
 	}
 
@@ -7296,7 +7366,10 @@ void FSlateApplication::OnVirtualDesktopSizeChanged(const FDisplayMetrics& NewDi
 		VirtualDisplayRect.Right,
 		VirtualDisplayRect.Bottom);
 
-	Renderer->OnVirtualDesktopSizeChanged(NewDisplayMetric);
+	if (Renderer.IsValid())
+	{
+		Renderer->OnVirtualDesktopSizeChanged(NewDisplayMetric);
+	}
 }
 
 
@@ -7330,18 +7403,13 @@ TSharedRef<FSlateApplication> FSlateApplication::InitializeAsStandaloneApplicati
 
 void FSlateApplication::InitializeCoreStyle()
 {
-	if (FCoreStyle::IsStarshipStyle() && !FStarshipCoreStyle::IsInitialized())
+	if (!FStarshipCoreStyle::IsInitialized())
 	{
 #if ALLOW_THEMES
 		USlateThemeManager::Get().LoadThemes();
 #endif
 		FStarshipCoreStyle::ResetToDefault();
 		FAppStyle::SetAppStyleSet(FStarshipCoreStyle::GetCoreStyle());
-	}
-	else if(!FCoreStyle::IsStarshipStyle() && !FCoreStyle::IsInitialized())
-	{
-		FCoreStyle::ResetToDefault();
-		FAppStyle::SetAppStyleSet(FCoreStyle::GetCoreStyle());
 	}
 
 	FUMGCoreStyle::ResetToDefault();

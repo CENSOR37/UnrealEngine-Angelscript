@@ -36,11 +36,12 @@ class FSplineMeshSceneExtension : public ISceneExtension
 	DECLARE_SCENE_EXTENSION(RENDERER_API, FSplineMeshSceneExtension);
 
 public:
+	using ISceneExtension::ISceneExtension;
+
 	static bool ShouldCreateExtension(FScene& InScene);
 	
-	virtual void InitExtension(FScene& InScene) override { Scene = &InScene; }
 	virtual ISceneExtensionUpdater* CreateUpdater() override;
-	virtual ISceneExtensionRenderer* CreateRenderer() override;
+	virtual ISceneExtensionRenderer* CreateRenderer(FSceneRendererBase& InSceneRenderer, const FEngineShowFlags& EngineShowFlags) override;
 
 	uint32 NumRegisteredPrimitives() const { return RegisteredPrimitives.Num(); }
 
@@ -64,7 +65,6 @@ private:
 	void ClearAllCache();
 
 private:
-	FScene* Scene = nullptr;
 	FPrimitiveSlotMap RegisteredPrimitives;
 	TArray<uint32> RegisteredInstanceIds;
 	FSpanAllocator SlotAllocator;
@@ -109,7 +109,7 @@ class FSplineMeshSceneRenderer : public ISceneExtensionRenderer
 	DECLARE_SCENE_EXTENSION_RENDERER(FSplineMeshSceneRenderer, FSplineMeshSceneExtension);
 
 public:
-	FSplineMeshSceneRenderer(FSplineMeshSceneExtension& InSceneData) : SceneData(&InSceneData) {}
+	FSplineMeshSceneRenderer(FSceneRendererBase& InSceneRenderer, FSplineMeshSceneExtension& InSceneData) : ISceneExtensionRenderer(InSceneRenderer), SceneData(&InSceneData) {}
 	virtual void UpdateSceneUniformBuffer(FRDGBuilder& GraphBuilder, FSceneUniformBuffer& SceneUniforms) override;
 
 private:

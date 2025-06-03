@@ -22,6 +22,9 @@
 #ifndef UE_GAME
 	#define UE_GAME						0
 #endif
+#ifndef UE_CLIENT
+	#define UE_CLIENT					0
+#endif
 #ifndef UE_EDITOR
 	#define UE_EDITOR					0
 #endif
@@ -166,6 +169,13 @@
 #ifndef WITH_TEXT_ARCHIVE_SUPPORT
 	#define WITH_TEXT_ARCHIVE_SUPPORT WITH_EDITORONLY_DATA
 #endif
+
+// Statestream is WIP and is the system that is going to enable full decoupling of game and render updates
+// Set in .target.cs to enable
+#ifndef WITH_STATE_STREAM
+	#define WITH_STATE_STREAM 0
+#endif
+
 
 /*----------------------------------------------------------------------------
 	Optional bridge options coming from UBT, do not modify directly!
@@ -419,7 +429,7 @@
 #ifndef ALLOW_HANG_DETECTION
 	#define ALLOW_HANG_DETECTION 1
 #endif
-#define USE_HANG_DETECTION (ALLOW_HANG_DETECTION && !WITH_EDITORONLY_DATA && !IS_PROGRAM && !UE_BUILD_DEBUG && !ENABLE_PGO_PROFILE)
+#define USE_HANG_DETECTION (ALLOW_HANG_DETECTION && !WITH_EDITORONLY_DATA && !IS_PROGRAM && !UE_BUILD_DEBUG && !ENABLE_PGO_PROFILE && !USING_THREAD_SANITISER && !USING_INSTRUMENTATION)
 
 // Controls the creation of a thread for detecting hitches (FGameThreadHitchHeartBeat). This is subject to other criteria, USE_HITCH_DETECTION
 #ifndef ALLOW_HITCH_DETECTION
@@ -436,7 +446,9 @@
 	#define USE_PER_MODULE_UOBJECT_BOOTSTRAP 0
 #endif
 
-#define USE_HITCH_DETECTION (ALLOW_HITCH_DETECTION && !WITH_EDITORONLY_DATA && !IS_PROGRAM && !UE_BUILD_DEBUG)
+#ifndef USE_HITCH_DETECTION
+	#define USE_HITCH_DETECTION (ALLOW_HITCH_DETECTION && !WITH_EDITORONLY_DATA && !IS_PROGRAM && !UE_BUILD_DEBUG && !USING_THREAD_SANITISER && !USING_INSTRUMENTATION)
+#endif
 
 // Controls whether shipping builds create backups of the most recent log file.
 // All other configurations always create backups.
@@ -462,10 +474,10 @@
 #ifndef UE_IS_COOKED_EDITOR
 #define UE_IS_COOKED_EDITOR 0
 #endif
-// Controls whether to enable loading cooked packages from I/O store in editor builds. Defaults to UE_IS_COOKED_EDITOR
-// but can be defined separately if needed
+// Controls whether to enable loading cooked packages from I/O store in editor builds. Defaults to WITH_EDITOR as we can now
+// load from IoStore without needing to stage an entire cooked build
 #ifndef WITH_IOSTORE_IN_EDITOR
-#define WITH_IOSTORE_IN_EDITOR UE_IS_COOKED_EDITOR
+#define WITH_IOSTORE_IN_EDITOR WITH_EDITOR
 #endif
 
 // Controls if iostore will be forced on
@@ -514,3 +526,8 @@
 	#define UE_DEPRECATED_PROFILER_ENABLED 0
 #endif
 
+// A compile time flag used to enable support for disabling actor ticking and calls to user callbacks.
+// This functionality is not intended for general use and should be used with care.
+#ifndef UE_SUPPORT_FOR_ACTOR_TICK_DISABLE
+	#define UE_SUPPORT_FOR_ACTOR_TICK_DISABLE 0
+#endif

@@ -12,6 +12,8 @@
 #error  IS_BXDF_ENERGY_TYPE_ACHROMATIC needs to be defined
 #endif
 
+#include "ShadingCommon.ush"
+
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 // Energy terms
 
@@ -21,6 +23,15 @@ BXDF_ENERGY_TYPE BXDF_ENERGY_SUFFIX(GetF0F90)(float3 InF0)
 	return max3(InF0.x, InF0.y, InF0.z);
 #else
 	return InF0;
+#endif
+}
+
+float GetEnergyLuminance(BXDF_ENERGY_TYPE InE)
+{
+#if IS_BXDF_ENERGY_TYPE_ACHROMATIC
+	return InE;
+#else
+	return Luminance(InE);
 #endif
 }
 
@@ -70,7 +81,7 @@ BXDF_ENERGY_SUFFIX(FBxDFEnergyTerms) BXDF_ENERGY_SUFFIX(ComputeGGXSpecEnergyTerm
 
 BXDF_ENERGY_SUFFIX(FBxDFEnergyTerms) BXDF_ENERGY_SUFFIX(ComputeGGXSpecEnergyTerms)(float Roughness, float NoV, float3 F0)
 {
-	const float F90 = saturate(50.0 * F0.g); // See F_Schlick implementation
+	const float F90 = F0RGBToMicroOcclusion(F0);
 	return BXDF_ENERGY_SUFFIX(ComputeGGXSpecEnergyTerms)(Roughness, NoV, F0, F90);
 }
 
@@ -116,9 +127,9 @@ float ComputeEnergyPreservation(BXDF_ENERGY_SUFFIX(FBxDFEnergyTerms) EnergyTerms
 {
 #if USE_ENERGY_CONSERVATION > 0
 #if USE_DEVELOPMENT_SHADERS
-	return View.bShadingEnergyPreservation ? (1 - Luminance(EnergyTerms.E)) : 1.0f;
+	return View.bShadingEnergyPreservation ? (1 - GetEnergyLuminance(EnergyTerms.E)) : 1.0f;
 #else
-	return 1 - Luminance(EnergyTerms.E);
+	return 1 - GetEnergyLuminance(EnergyTerms.E);
 #endif
 #else
 	return 1.0f;

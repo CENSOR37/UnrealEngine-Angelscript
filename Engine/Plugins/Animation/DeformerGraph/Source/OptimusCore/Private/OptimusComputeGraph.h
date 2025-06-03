@@ -28,11 +28,12 @@ public:
 
 	EMeshDeformerOutputBuffer GetOutputBuffers() const;
 protected:
-	// Lookup into Graphs array from the UComputeGraph kernel index. 
+	// Lookup into Graphs array from the UComputeGraph kernel index.
 	UPROPERTY()
-	TArray<TWeakObjectPtr<const UOptimusNode>> KernelToNode;
+	TArray<TSoftObjectPtr<const UOptimusNode>> KernelToNode;
 
 	UOptimusGraphDataInterface* GetGraphDataInterfaceForPostLoadFixUp();
+	bool HasHalfEdgeDataInterface() const;
 	
 	friend class UOptimusDeformer;
 };

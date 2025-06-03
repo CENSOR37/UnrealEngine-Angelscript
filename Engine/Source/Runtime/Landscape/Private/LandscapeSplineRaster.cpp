@@ -276,25 +276,30 @@ void RasterizeHeight(int32& MinX, int32& MinY, int32& MaxX, int32& MaxY, FLandsc
 
 	if (ValidMinX > ValidMaxX || ValidMinY > ValidMaxY)
 	{
-		// The bounds don't intersect any data, so skip it
+		// The bounds don't intersect any data, so skip it.  Return the invalid bounds.
 		MinX = ValidMinX;
 		MinY = ValidMinY;
 		MaxX = ValidMaxX;
 		MaxY = ValidMaxY;
-
+			
 		return;
 	}
 
+	// shrink our data to the valid range returned by GetHeightData
 	FLandscapeEditDataInterface::ShrinkData(HeightData, MinX, MinY, MaxX, MaxY, ValidMinX, ValidMinY, ValidMaxX, ValidMaxY);
 
 	const ALandscape* Landscape = LandscapeEdit.GetTargetLandscape();
 	check(Landscape != nullptr);
 
-	const FLandscapeLayer* EditingLayer = Landscape->GetLayerConst(Landscape->GetEditingLayer());
-	check((EditingLayer == nullptr) || (EditingLayer->EditLayer != nullptr));
-	const FLandscapeLayer* SplinesLayer = Landscape->FindLayerOfType(ULandscapeEditLayerSplines::StaticClass());
-	bool bIsEditingLayerReservedForSplines = (EditingLayer != nullptr) && (SplinesLayer == EditingLayer);
-	check(!bIsEditingLayerReservedForSplines || (SplinesLayer->BlendMode == LSBM_AlphaBlend));
+	bool bIsEditingLayerReservedForSplines = false;
+	if (Landscape->CanHaveLayersContent())
+	{
+		const ULandscapeEditLayerBase* EditingLayer = Landscape->GetEditLayerConst(Landscape->GetEditingLayer());
+		check(EditingLayer != nullptr);
+		const ULandscapeEditLayerBase* SplinesLayer = Landscape->FindEditLayerOfTypeConst(ULandscapeEditLayerSplines::StaticClass());
+		bIsEditingLayerReservedForSplines = (SplinesLayer == EditingLayer);
+		check(!bIsEditingLayerReservedForSplines || (SplinesLayer->GetBlendMode() == LSBM_AlphaBlend));
+	}
 
 	TArray<uint16> HeightAlphaBlendData;
 	TArray<uint8> HeightFlagsData;
@@ -302,6 +307,8 @@ void RasterizeHeight(int32& MinX, int32& MinY, int32& MaxX, int32& MaxY, FLandsc
 	TArray<uint8>* HeightFlagsDataPtr = nullptr;
 
 	bool bCalculateNormals = true;
+
+	// when using spline edit layer there is additional alpha blending data
 	if (bIsEditingLayerReservedForSplines)
 	{
 		bCalculateNormals = false;
@@ -394,7 +401,7 @@ void RasterizeControlPointAlpha(int32& MinX, int32& MinY, int32& MaxX, int32& Ma
 
 	if (ValidMinX > ValidMaxX || ValidMinY > ValidMaxY)
 	{
-		// The control point's bounds don't intersect any data, so skip it
+		// The control point's bounds don't intersect any data, so skip it.  Return the invalid bounds.
 		MinX = ValidMinX;
 		MinY = ValidMinY;
 		MaxX = ValidMaxX;
@@ -403,6 +410,7 @@ void RasterizeControlPointAlpha(int32& MinX, int32& MinY, int32& MaxX, int32& Ma
 		return;
 	}
 
+	// shrink our data to the valid range returned by GetWeightData
 	FLandscapeEditDataInterface::ShrinkData(Data, MinX, MinY, MaxX, MaxY, ValidMinX, ValidMinY, ValidMaxX, ValidMaxY);
 
 	MinX = ValidMinX;
@@ -510,7 +518,7 @@ void RasterizeSegmentAlpha(int32& MinX, int32& MinY, int32& MaxX, int32& MaxY, F
 
 	if (ValidMinX > ValidMaxX || ValidMinY > ValidMaxY)
 	{
-		// The segment's bounds don't intersect any data, so skip it
+		// The segment's bounds don't intersect any data, so skip it.  Return the invalid bounds.
 		MinX = ValidMinX;
 		MinY = ValidMinY;
 		MaxX = ValidMaxX;
@@ -519,6 +527,7 @@ void RasterizeSegmentAlpha(int32& MinX, int32& MinY, int32& MaxX, int32& MaxY, F
 		return;
 	}
 
+	// shrink our data to the valid range returned by GetWeightData
 	FLandscapeEditDataInterface::ShrinkData(Data, MinX, MinY, MaxX, MaxY, ValidMinX, ValidMinY, ValidMaxX, ValidMaxY);
 
 	MinX = ValidMinX;
@@ -574,8 +583,9 @@ bool ULandscapeInfo::ApplySplines(bool bOnlySelected, TSet<TObjectPtr<ULandscape
 	bool bResult = false;
 
 	ALandscape* Landscape = LandscapeActor.Get();
-	const FLandscapeLayer* Layer = Landscape ? Landscape->FindLayerOfType(ULandscapeEditLayerSplines::StaticClass()) : nullptr;
-	FGuid SplinesTargetLayerGuid = Layer ? Layer->Guid : Landscape ? Landscape->GetEditingLayer() : FGuid();
+
+	const ULandscapeEditLayerBase* Layer = Landscape ? Landscape->FindEditLayerOfTypeConst(ULandscapeEditLayerSplines::StaticClass()) : nullptr;
+	FGuid SplinesTargetLayerGuid = Layer ? Layer->GetGuid() : Landscape ? Landscape->GetEditingLayer() : FGuid();
 	FScopedSetLandscapeEditingLayer Scope(Landscape, SplinesTargetLayerGuid, [=] { Landscape->RequestLayersContentUpdate(ELandscapeLayerUpdateMode::Update_All); });
 
 	TMap<ULandscapeLayerInfoObject*, TSharedPtr<FModulateAlpha>> ModulatePerLayerInfo;
@@ -610,7 +620,7 @@ bool ULandscapeInfo::ApplySplinesInternal(bool bOnlySelected, TScriptInterface<I
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(LandscapeInfo_ApplySplinesInternal);
 
-	if (!SplineOwner)
+	if (!SplineOwner || !SplineOwner->IsSplineOwnerValid())
 	{
 		return false;
 	}
@@ -765,8 +775,9 @@ bool ULandscapeInfo::ApplySplinesInternal(bool bOnlySelected, TScriptInterface<I
 
 			if (MinX > MaxX || MinY > MaxY)
 			{
-				// The segment's bounds don't intersect any data, so we skip it entirely
-				// it wouldn't intersect any weightmap data either so we don't even bother trying
+				// The segment's bounds don't intersect any height data.
+				// This means it wouldn't intersect any weightmap data either so we can skip the alpha rasterize below
+				continue;
 			}
 		}
 

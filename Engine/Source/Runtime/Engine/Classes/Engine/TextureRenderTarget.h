@@ -84,7 +84,7 @@ class UTextureRenderTarget : public UTexture
 
 	// UTextureRenderTarget default display gamma if none is set
 	//	returns hard-coded 2.2
-	static float GetDefaultDisplayGamma();
+	ENGINE_API static float GetDefaultDisplayGamma();
 
 	// get the variant of ReadPixels call that should be used
 	//	either BGRA8,RGBA32F,or RGBA16F
@@ -103,7 +103,8 @@ class UTextureRenderTarget : public UTexture
 	 * @return true if conversion from render to texture was successful
 	 */
 	using FOnTextureChangingDelegate = TFunctionRef<void(UTexture* /*InTexture*/)>;
-	ENGINE_API bool UpdateTexture(UTexture* InTexture, EConstructTextureFlags InFlags = CTF_Default, const TArray<uint8>* InAlphaOverride = nullptr, FOnTextureChangingDelegate InOnTextureChangingDelegate = [](UTexture*){}, FText* OutErrorMessage = nullptr);
+	constexpr static auto OnTextureChangingDefault = [](UTexture*){};
+	ENGINE_API bool UpdateTexture(UTexture* InTexture, EConstructTextureFlags InFlags = CTF_Default, const TArray<uint8>* InAlphaOverride = nullptr, FOnTextureChangingDelegate InOnTextureChangingDelegate = OnTextureChangingDefault, FText* OutErrorMessage = nullptr);
 
 	/**
 	 * Utility for creating a new UTexture from a UTextureRenderTarget. The method can fail if conversion is impossible

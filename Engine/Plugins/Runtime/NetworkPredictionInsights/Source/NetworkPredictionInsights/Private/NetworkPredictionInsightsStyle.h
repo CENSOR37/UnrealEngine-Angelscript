@@ -4,14 +4,11 @@
 
 // HEADER_UNIT_SKIP - TODO
 
+/*
+
 #include "Styling/SlateStyle.h"
 #include "Styling/SlateStyleRegistry.h"
-
-#define IMAGE_BRUSH(RelativePath, ...) FSlateImageBrush(RootToContentDir(RelativePath, TEXT(".png")), __VA_ARGS__)
-#define BOX_BRUSH(RelativePath, ...) FSlateBoxBrush(RootToContentDir(RelativePath, TEXT(".png")), __VA_ARGS__)
-#define BORDER_BRUSH(RelativePath, ...) FSlateBorderBrush(RootToContentDir(RelativePath, TEXT(".png")), __VA_ARGS__)
-#define TTF_FONT(RelativePath, ...) FSlateFontInfo(RootToContentDir(RelativePath, TEXT(".ttf")), __VA_ARGS__)
-#define OTF_FONT(RelativePath, ...) FSlateFontInfo(RootToContentDir(RelativePath, TEXT(".otf")), __VA_ARGS__)
+#include "Styling/SlateStyleMacros.h"
 
 class FNetworkPredictionInsightsStyle
 	: public FSlateStyleSet
@@ -80,14 +77,10 @@ public:
 	const TSharedRef<FLinearColor> SimFrameColor_Corrected_Ref;
 	const TSharedRef<FLinearColor> SimFrameColor_Predicted_Ref;
 	const FSlateColor SimFrameColor_Confirmed;
-	const FSlateColor SimFrameColor_Confirmed;
-	const FSlateColor SimFrameColor_Confirmed;
+	const FSlateColor SimFrameColor_Corrected;
+	const FSlateColor SimFrameColor_Predicted;
 
-	0.53333  0.67059  0.53333
+	//0.53333  0.67059  0.53333
 };
 
-#undef IMAGE_BRUSH
-#undef BOX_BRUSH
-#undef BORDER_BRUSH
-#undef TTF_FONT
-#undef OTF_FONT
+*/

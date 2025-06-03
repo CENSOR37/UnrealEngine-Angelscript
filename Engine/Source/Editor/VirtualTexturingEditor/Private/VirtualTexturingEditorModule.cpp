@@ -2,6 +2,7 @@
 
 #include "VirtualTexturingEditorModule.h"
 
+#include "Components/RuntimeVirtualTextureComponent.h"
 #include "IPlacementModeModule.h"
 #include "MeshPaintVirtualTextureThumbnailRenderer.h"
 #include "PropertyEditorModule.h"
@@ -11,6 +12,7 @@
 #include "RuntimeVirtualTextureThumbnailRenderer.h"
 #include "SConvertToVirtualTexture.h"
 #include "ThumbnailRendering/ThumbnailManager.h"
+#include "UObject/UObjectIterator.h"
 #include "VirtualTextureBuilderAssetTypeActions.h"
 #include "VirtualTextureBuilderThumbnailRenderer.h"
 #include "VT/MeshPaintVirtualTexture.h"
@@ -32,12 +34,16 @@ public:
 	//~ End IModuleInterface Interface.
 
 	//~ Begin IVirtualTexturingEditorModule Interface.
+	UE_DEPRECATED(5.6, "Use the version that takes a EShadingPath (previously was : EShadingPath::Deferred)")
 	virtual bool HasStreamedMips(URuntimeVirtualTextureComponent* InComponent) const override;
-	virtual bool BuildStreamedMips(URuntimeVirtualTextureComponent* InComponent) const override;
 	virtual bool HasStreamedMips(EShadingPath ShadingPath, URuntimeVirtualTextureComponent* InComponent) const override;
+	UE_DEPRECATED(5.6, "Use the version that takes a EShadingPath (previously was : EShadingPath::Deferred)")
+	virtual bool BuildStreamedMips(URuntimeVirtualTextureComponent* InComponent) const override;
 	virtual bool BuildStreamedMips(EShadingPath ShadingPath, URuntimeVirtualTextureComponent* InComponent) const override;
+	virtual FBuildAllStreamedMipsResult BuildAllStreamedMips(const FBuildAllStreamedMipsParams& InParams) const override;
 	virtual void ConvertVirtualTextures(const TArray<UTexture2D *>& Textures, bool bConvertBackToNonVirtual, const TArray<UMaterial *>* RelatedMaterials /* = nullptr */) const override;
 	virtual void ConvertVirtualTexturesWithDialog(const TArray<UTexture2D *>& Textures, bool bConvertBackToNonVirtual) const override;
+	virtual TArray<URuntimeVirtualTextureComponent*> GatherRuntimeVirtualTextureComponents(UWorld* InWorld) const override;
 	//~ End IVirtualTexturingEditorModule Interface.
 
 private:
@@ -87,14 +93,10 @@ void FVirtualTexturingEditorModule::OnPlacementModeRefresh(FName CategoryName)
 	}
 }
 
+// Deprecated
 bool FVirtualTexturingEditorModule::HasStreamedMips(URuntimeVirtualTextureComponent* InComponent) const
 {
 	return RuntimeVirtualTexture::HasStreamedMips(EShadingPath::Deferred, InComponent);
-}
-
-bool FVirtualTexturingEditorModule::BuildStreamedMips(URuntimeVirtualTextureComponent* InComponent) const
-{
-	return RuntimeVirtualTexture::BuildStreamedMips(EShadingPath::Deferred, InComponent, FLinearColor::Transparent);
 }
 
 bool FVirtualTexturingEditorModule::HasStreamedMips(EShadingPath ShadingPath, URuntimeVirtualTextureComponent* InComponent) const
@@ -102,17 +104,29 @@ bool FVirtualTexturingEditorModule::HasStreamedMips(EShadingPath ShadingPath, UR
 	return RuntimeVirtualTexture::HasStreamedMips(ShadingPath, InComponent);
 }
 
+// Deprecated
+bool FVirtualTexturingEditorModule::BuildStreamedMips(URuntimeVirtualTextureComponent* InComponent) const
+{
+	return RuntimeVirtualTexture::BuildStreamedMips(EShadingPath::Deferred, InComponent);
+}
+
 bool FVirtualTexturingEditorModule::BuildStreamedMips(EShadingPath ShadingPath, URuntimeVirtualTextureComponent* InComponent) const
 {
-	return RuntimeVirtualTexture::BuildStreamedMips(ShadingPath, InComponent, FLinearColor::Transparent);
+	return RuntimeVirtualTexture::BuildStreamedMips(ShadingPath, InComponent);
+}
+
+FBuildAllStreamedMipsResult FVirtualTexturingEditorModule::BuildAllStreamedMips(const FBuildAllStreamedMipsParams& InParams) const
+{
+	return RuntimeVirtualTexture::BuildAllStreamedMips(InParams);
 }
 
 void FVirtualTexturingEditorModule::ConvertVirtualTextures(const TArray<UTexture2D *>& Textures, bool bConvertBackToNonVirtual, const TArray<UMaterial *>* RelatedMaterials /* = nullptr */) const
 {
 	FVirtualTextureConversionWorker VirtualTextureConversionWorker(bConvertBackToNonVirtual);
 	VirtualTextureConversionWorker.UserTextures = ObjectPtrWrap(Textures);
-	//We want all given texture to be added, so we put a minimum texture size of 0
-	VirtualTextureConversionWorker.FilterList(0);
+	// FilterList takes a threshold that is either greater or less than according to which direction we are converting in.
+	const int32 FilterListSizeThreshold = bConvertBackToNonVirtual ? MAX_int32 : 0;
+	VirtualTextureConversionWorker.FilterList(FilterListSizeThreshold);
 	if (RelatedMaterials)
 	{
 		VirtualTextureConversionWorker.Materials.Append(*RelatedMaterials);
@@ -124,6 +138,19 @@ void FVirtualTexturingEditorModule::ConvertVirtualTextures(const TArray<UTexture
 void FVirtualTexturingEditorModule::ConvertVirtualTexturesWithDialog(const TArray<UTexture2D*>& Textures, bool bConvertBackToNonVirtual) const
 {
 	SConvertToVirtualTexture::ConvertVTTexture(Textures, bConvertBackToNonVirtual);
+}
+
+TArray<URuntimeVirtualTextureComponent*> FVirtualTexturingEditorModule::GatherRuntimeVirtualTextureComponents(UWorld* InWorld) const
+{
+	TArray<URuntimeVirtualTextureComponent*> Components;
+	for (TObjectIterator<URuntimeVirtualTextureComponent> It(RF_ClassDefaultObject, false, EInternalObjectFlags::Garbage); It; ++It)
+	{
+		if (It->IsRegistered() && (It->GetWorld() == InWorld))
+		{
+			Components.Add(*It);
+		}
+	}
+	return Components;
 }
 
 #undef LOCTEXT_NAMESPACE

@@ -215,7 +215,7 @@ bool FImgMediaPlayer::Open(const FString& Url, const IMediaOptions* Options, con
 
 	// determine image sequence proxy, if any
 	FString Proxy;
-	
+
 	if (Options != nullptr)
 	{
 		Proxy = Options->GetMediaOption(ImgMedia::ProxyOverrideOption, FString());
@@ -236,13 +236,32 @@ bool FImgMediaPlayer::Open(const FString& Url, const IMediaOptions* Options, con
 		const FVariant* Var = InPlayerOptions ? InPlayerOptions->InternalCustomOptions.Find(InOptionName) : nullptr;
 		return Var && Var->GetType() == EVariantTypes::Float ? (double)Var->GetValue<float>() : Var && Var->GetType() == EVariantTypes::Double ? Var->GetValue<double>() : InDefaultValue;
 	};
+	auto GetStringOption = [](const FMediaPlayerOptions* InPlayerOptions, const FName& InOptionName) -> FString
+	{
+		const FVariant* Var = InPlayerOptions ? InPlayerOptions->InternalCustomOptions.Find(InOptionName) : nullptr;
+		return Var && Var->GetType() == EVariantTypes::String ? Var->GetValue<FString>() : FString();
+	};
+	auto GetNameOption = [](const FMediaPlayerOptions* InPlayerOptions, const FName& InOptionName) -> FName
+		{
+			const FVariant* Var = InPlayerOptions ? InPlayerOptions->InternalCustomOptions.Find(InOptionName) : nullptr;
+			return Var && Var->GetType() == EVariantTypes::Name ? Var->GetValue<FName>() : FName();
+		};
 
 	// get frame rate override, if any
 	FFrameRate FrameRateOverride(0, 0);
 	TSharedPtr<FImgMediaMipMapInfo, ESPMode::ThreadSafe> MipMapInfo;
+	TSharedPtr<FNativeMediaSourceColorSettings, ESPMode::ThreadSafe> SourceColorSettings;
 	bool bFillGapsInSequence = true;
 	bool bIsSmartCacheEnabled = GetBoolOption(PlayerOptions, MediaPlayerOptionValues::ImgMediaSmartCacheEnabled(), false);
+	bool bIsSequencerEnvironment = GetNameOption(PlayerOptions, MediaPlayerOptionValues::Environment()).IsEqual(MediaPlayerOptionValues::Environment_Sequencer());
 	double SmartCacheTimeToLookAhead = GetDoubleOption(PlayerOptions, MediaPlayerOptionValues::ImgMediaSmartCacheTimeToLookAhead(), 0.0);
+
+	UMediaTexture* ViewTexture = nullptr;
+	{
+		FSoftObjectPath ViewTexturePath = GetStringOption(PlayerOptions, MediaPlayerOptionValues::ViewMediaTexture());
+		ViewTexture =  Cast<UMediaTexture>(ViewTexturePath.ResolveObject());
+	}
+	
 	if (Options != nullptr)
 	{
 		FrameRateOverride.Denominator = Options->GetMediaOption(ImgMedia::FrameRateOverrideDenonimatorOption, 0LL);
@@ -255,24 +274,31 @@ bool FImgMediaPlayer::Open(const FString& Url, const IMediaOptions* Options, con
 			MipMapInfo = StaticCastSharedPtr<FImgMediaMipMapInfo, IMediaOptions::FDataContainer, ESPMode::ThreadSafe>(DataContainer);
 			if (MipMapInfo.IsValid())
 			{
-				// Look through all the media textures we know about to find the one tied to this player
-				for (TWeakObjectPtr<UMediaTexture> TexturePtr : FMediaTextureTracker::Get().GetTextures())
+				if (ViewTexture)
 				{
-					UMediaTexture* Texture = TexturePtr.Get();
-					if (Texture != nullptr)
+					MediaTextureWeakPtr = ViewTexture;
+					MipMapInfo->AddObjectsUsingThisMediaTexture(MediaTextureWeakPtr.Get());
+				}
+				else
+				{
+					// Look through all the media textures we know about to find the one tied to this player
+					for (TWeakObjectPtr<UMediaTexture> TexturePtr : FMediaTextureTracker::Get().GetTextures())
 					{
-						// Does this match the player?
-						UMediaPlayer* MediaPlayer = Texture->GetMediaPlayer();
-						if (MediaPlayer != nullptr)
+						UMediaTexture* Texture = TexturePtr.Get();
+						if (Texture != nullptr)
 						{
-							TSharedPtr<IMediaPlayer, ESPMode::ThreadSafe> Player = MediaPlayer->GetPlayerFacade()->GetPlayer();
-							if (Player.IsValid())
+							// Does this match the player?
+							UMediaPlayer* MediaPlayer = Texture->GetMediaPlayer();
+							if (MediaPlayer != nullptr)
 							{
-								if (Player.Get() == this)
+								TSharedPtr<IMediaPlayer, ESPMode::ThreadSafe> Player = MediaPlayer->GetPlayerFacade()->GetPlayer();
+								if (Player.IsValid())
 								{
-									MediaTextureWeakPtr = TexturePtr;
-
-									MipMapInfo->AddObjectsUsingThisMediaTexture(MediaTextureWeakPtr.Get());
+									if (Player.Get() == this)
+									{
+										MediaTextureWeakPtr = TexturePtr;
+										MipMapInfo->AddObjectsUsingThisMediaTexture(MediaTextureWeakPtr.Get());
+									}
 								}
 							}
 						}
@@ -280,17 +306,23 @@ bool FImgMediaPlayer::Open(const FString& Url, const IMediaOptions* Options, con
 				}
 			}
 		}
+
+		DataContainer  = Options->GetMediaOption(ImgMedia::SourceColorSettingsOption, DefaultValue);
+		if (DataContainer.IsValid())
+		{
+			SourceColorSettings = StaticCastSharedPtr<FNativeMediaSourceColorSettings, IMediaOptions::FDataContainer, ESPMode::ThreadSafe>(DataContainer);
+		}
 	}
 
 	// initialize image loader on a separate thread
 	FImgMediaLoaderSmartCacheSettings SmartCacheSettings(bIsSmartCacheEnabled, (float)SmartCacheTimeToLookAhead);
 	Loader = MakeShared<FImgMediaLoader, ESPMode::ThreadSafe>(Scheduler.ToSharedRef(),
-		GlobalCache.ToSharedRef(), MipMapInfo, bFillGapsInSequence, SmartCacheSettings);
+		GlobalCache.ToSharedRef(), MipMapInfo, SourceColorSettings, bFillGapsInSequence, SmartCacheSettings);
 	Scheduler->RegisterLoader(Loader.ToSharedRef());
 
 	const FString SequencePath = Url.RightChop(6);
 
-	Async(EAsyncExecution::ThreadPool, [FrameRateOverride, LoaderPtr = TWeakPtr<FImgMediaLoader, ESPMode::ThreadSafe>(Loader), Proxy, SequencePath, Loop = ShouldLoop]()
+	Async(EAsyncExecution::ThreadPool, [FrameRateOverride, LoaderPtr = TWeakPtr<FImgMediaLoader, ESPMode::ThreadSafe>(Loader), Proxy, SequencePath, Loop = ShouldLoop, bIsSequencerEnvironment]()
 	{
 		TSharedPtr<FImgMediaLoader, ESPMode::ThreadSafe> PinnedLoader = LoaderPtr.Pin();
 
@@ -303,7 +335,7 @@ bool FImgMediaPlayer::Open(const FString& Url, const IMediaOptions* Options, con
 				ProxyPath = SequencePath; // fall back to root folder
 			}
 
-			PinnedLoader->Initialize(ProxyPath, FrameRateOverride, Loop);
+			PinnedLoader->Initialize(ProxyPath, FrameRateOverride, Loop, bIsSequencerEnvironment);
 		}
 	});
 
@@ -359,10 +391,6 @@ bool FImgMediaPlayer::FlushOnSeekCompleted() const
 	return false;
 }
 
-void FImgMediaPlayer::ProcessVideoSamples()
-{
-}
-
 //-----------------------------------------------------------------------------
 /**
 	Get special feature flags states
@@ -377,7 +405,7 @@ bool FImgMediaPlayer::GetPlayerFeatureFlag(EFeatureFlag flag) const
 	default:
 		break;
 	}
-	
+
 	return IMediaPlayer::GetPlayerFeatureFlag(flag);
 }
 
@@ -508,7 +536,7 @@ bool FImgMediaPlayer::IsLooping() const
 }
 
 
-bool FImgMediaPlayer::Seek(const FTimespan& Time)
+bool FImgMediaPlayer::Seek(const FTimespan& Time, const FMediaSeekParams& InAdditionalParams)
 {
 	// validate seek
 	if (!IsInitialized())
@@ -535,10 +563,10 @@ bool FImgMediaPlayer::Seek(const FTimespan& Time)
 	}
 
 	CurrentTime = Time;
-	CurrentSeekIndex += (CurrentRate >= 0.0f) ? 1 : -1;
+	CurrentSeekIndex = InAdditionalParams.NewSequenceIndex.Get(0);
 	if (Loader.IsValid())
 	{
-		Loader->Seek(FMediaTimeStamp(CurrentTime, FMediaTimeStamp::MakeSequenceIndex(CurrentSeekIndex, 0)), LastNonZeroRate < 0.0f);
+		Loader->Seek(FMediaTimeStamp(CurrentTime, CurrentSeekIndex, 0), LastNonZeroRate < 0.0f);
 	}
 
 	if (CurrentState == EMediaState::Paused)
@@ -661,6 +689,10 @@ bool FImgMediaPlayer::DiscardVideoSamples(const TRange<FMediaTimeStamp>& TimeRan
 		return Loader->DiscardVideoSamples(TimeRange, ShouldLoop, CurrentRate);
 	}
 	return false;
+}
+
+void FImgMediaPlayer::SetMinExpectedNextSequenceIndex(TOptional<int32> InNextSequenceIndex)
+{
 }
 
 

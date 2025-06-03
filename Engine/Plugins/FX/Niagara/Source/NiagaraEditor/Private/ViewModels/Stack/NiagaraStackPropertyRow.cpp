@@ -8,7 +8,9 @@
 #include "PropertyHandle.h"
 #include "IDetailPropertyRow.h"
 #include "ScopedTransaction.h"
-#include "ViewModels/HierarchyEditor/NiagaraHierarchyViewModelBase.h"
+#include "DataHierarchyViewModelBase.h"
+#include "NiagaraStackEditorData.h"
+#include "Customizations/NiagaraStackObjectPropertyCustomization.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraStackPropertyRow)
 
@@ -52,6 +54,8 @@ void UNiagaraStackPropertyRow::Initialize(
 		}
 	}
 	bIsHiddenCategory = false;
+	
+	AddChildFilter(FOnFilterChild::CreateUObject(this, &UNiagaraStackPropertyRow::FilterOnlyModified));
 }
 
 TSharedRef<IDetailTreeNode> UNiagaraStackPropertyRow::GetDetailTreeNode() const
@@ -66,6 +70,11 @@ bool UNiagaraStackPropertyRow::GetIsEnabled() const
 	return OwningNiagaraNode == nullptr || OwningNiagaraNode->GetDesiredEnabledState() == ENodeEnabledState::Enabled;
 }
 
+void UNiagaraStackPropertyRow::SetPropertyCustomization(TSharedPtr<const FNiagaraStackObjectPropertyCustomization> Customization)
+{
+	PropertyCustomization = Customization;
+}
+
 UNiagaraStackEntry::EStackRowStyle UNiagaraStackPropertyRow::GetStackRowStyle() const
 {
 	return RowStyle;
@@ -73,7 +82,26 @@ UNiagaraStackEntry::EStackRowStyle UNiagaraStackPropertyRow::GetStackRowStyle() 
 
 bool UNiagaraStackPropertyRow::GetShouldShowInStack() const
 {
-	return bIsHiddenCategory == false;
+	if (DetailTreeNode == nullptr)
+	{
+		return bIsHiddenCategory == false;
+	}
+
+	if(DetailTreeNode->GetNodeType() == EDetailNodeType::Category)
+	{
+		if(bIsHiddenCategory)
+		{
+			return false;
+		}
+		
+		TArray<UNiagaraStackEntry*> CurrentFilteredChildren;
+		GetFilteredChildren(CurrentFilteredChildren);
+		int32 EmptyCount = CategorySpacer == nullptr ? 0 : 1;
+
+		return CurrentFilteredChildren.Num() > EmptyCount;
+	}
+	
+	return true;
 }
 
 bool UNiagaraStackPropertyRow::HasOverridenContent() const
@@ -183,6 +211,8 @@ void UNiagaraStackPropertyRow::FinalizeInternal()
 
 void UNiagaraStackPropertyRow::RefreshChildrenInternal(const TArray<UNiagaraStackEntry*>& CurrentChildren, TArray<UNiagaraStackEntry*>& NewChildren, TArray<FStackIssue>& NewIssues)
 {
+	RefreshCustomization();
+	
 	TArray<TSharedRef<IDetailTreeNode>> AllNodeChildren;
 	DetailTreeNode->GetChildren(AllNodeChildren);
 
@@ -213,6 +243,10 @@ void UNiagaraStackPropertyRow::RefreshChildrenInternal(const TArray<UNiagaraStac
 			ChildRow = NewObject<UNiagaraStackPropertyRow>(this);
 			ChildRow->Initialize(CreateDefaultChildRequiredData(), NodeChild, bChildIsTopLevelProperty, bHideTopLevelCategories, GetOwnerStackItemEditorDataKey(), GetStackEditorDataKey(), OwningNiagaraNode);
 			ChildRow->SetOwnerGuid(OwnerGuid);
+			if(PropertyCustomization.IsValid())
+			{
+				ChildRow->SetPropertyCustomization(PropertyCustomization);
+			}
 		}
 
 		NewChildren.Add(ChildRow);
@@ -228,6 +262,14 @@ void UNiagaraStackPropertyRow::RefreshChildrenInternal(const TArray<UNiagaraStac
 			CategorySpacer->Initialize(CreateDefaultChildRequiredData(), 6, ShouldShowSpacerInStack, GetStackEditorDataKey());
 		}
 		NewChildren.Add(CategorySpacer);
+	}
+}
+
+void UNiagaraStackPropertyRow::RefreshCustomization()
+{
+	if(PropertyCustomization.IsValid())
+	{
+		//PropertyCustomization->GenerateNameWidget(DetailTreeNode.ToSharedRef());
 	}
 }
 
@@ -342,12 +384,39 @@ bool UNiagaraStackPropertyRow::SupportsSummaryView() const
 	return OwnerGuid.IsSet() && OwnerGuid->IsValid() && DetailTreeNode->GetNodeType() == EDetailNodeType::Item;
 }
 
-FNiagaraHierarchyIdentity UNiagaraStackPropertyRow::DetermineSummaryIdentity() const
+FHierarchyElementIdentity UNiagaraStackPropertyRow::DetermineSummaryIdentity() const
 {
-	FNiagaraHierarchyIdentity Identity;
+	FHierarchyElementIdentity Identity;
 	Identity.Guids.Add(OwnerGuid.GetValue());
 	Identity.Names.Add(DetailTreeNode->GetNodeName());
 	return Identity;
+}
+
+bool UNiagaraStackPropertyRow::FilterOnlyModified(const UNiagaraStackEntry& Child) const
+{
+	if(GetStackEditorData().GetShowOnlyModified() == false)
+	{
+		return true;
+	}
+	
+	const UNiagaraStackPropertyRow* PropertyRow = Cast<UNiagaraStackPropertyRow>(&Child);
+	if (PropertyRow == nullptr)
+	{
+		return true;
+	}
+
+	TSharedPtr<IPropertyHandle> PropertyHandle = PropertyRow->GetDetailTreeNode()->CreatePropertyHandle();
+	if(PropertyHandle == nullptr)
+	{
+		return true;
+	}
+	
+	if(PropertyHandle->CanResetToDefault())
+	{
+		return true;
+	}
+
+	return false;
 }
 
 #undef LOCTEXT_NAMESPACE

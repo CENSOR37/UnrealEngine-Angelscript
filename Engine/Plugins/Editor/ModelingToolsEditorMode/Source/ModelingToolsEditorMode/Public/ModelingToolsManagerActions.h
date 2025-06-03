@@ -66,6 +66,7 @@ public:
 	TSharedPtr<FUICommandInfo> BeginRevolveSplineTool;
 	TSharedPtr<FUICommandInfo> BeginShapeSprayTool;
 	TSharedPtr<FUICommandInfo> BeginDrawSplineTool;
+	TSharedPtr<FUICommandInfo> BeginExtractSplineTool;
 	TSharedPtr<FUICommandInfo> BeginTriangulateSplinesTool;
 
 	TSharedPtr<FUICommandInfo> BeginSculptMeshTool;
@@ -193,6 +194,15 @@ public:
 	TSharedPtr<FUICommandInfo> BeginSelectionAction_Extrude;
 	TSharedPtr<FUICommandInfo> BeginSelectionAction_Offset;
 
+	TSharedPtr<FUICommandInfo> SelectionDragMode_None;
+	TSharedPtr<FUICommandInfo> SelectionDragMode_Path;
+	TSharedPtr<FUICommandInfo> SelectionLocalFrameMode_Geometry;
+	TSharedPtr<FUICommandInfo> SelectionLocalFrameMode_Object;
+	TSharedPtr<FUICommandInfo> SelectionMeshTypes_Volumes;
+	TSharedPtr<FUICommandInfo> SelectionMeshTypes_StaticMeshes;
+	TSharedPtr<FUICommandInfo> SelectionLocking;
+	TSharedPtr<FUICommandInfo> SelectionHitBackFaces;
+
 	TSharedPtr<FUICommandInfo> AddToFavorites;
 	TSharedPtr<FUICommandInfo> RemoveFromFavorites;
 	TSharedPtr<FUICommandInfo> LoadFavoritesTools;
@@ -248,8 +258,3 @@ private:
 	// Gets index into RegisteredTools for a given command.
 	TMap<FUICommandInfo*, int32> CommandToRegisteredToolsIndex;
 };
-
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

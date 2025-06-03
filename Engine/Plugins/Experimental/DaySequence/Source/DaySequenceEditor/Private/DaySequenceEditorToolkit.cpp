@@ -167,7 +167,7 @@ FDaySequenceEditorToolkit::~FDaySequenceEditorToolkit()
 		// the preview toolkit. We run the regeneration of the root sequence on tick to avoid this
 		// case.
 		RootActor->bForceDisableDayInterpCurve = false;
-		RootActor->UpdateRootSequenceOnTick();
+		RootActor->UpdateRootSequenceOnTick(ADaySequenceActor::EUpdateRootSequenceMode::Reinitialize);
 	}
 
 	OnDestroyed().Broadcast(*this);
@@ -301,17 +301,24 @@ void FDaySequenceEditorToolkit::InitializeInternal(
 	Sequencer = FModuleManager::LoadModuleChecked<ISequencerModule>("Sequencer").CreateSequencer(SequencerInitParams);
 	SpawnRegister->SetSequencer(Sequencer);
 	Sequencer->OnActorAddedToSequencer().AddSP(this, &FDaySequenceEditorToolkit::HandleActorAddedToSequencer);
+
+	// Set appropriate default playback speed based on the ratio of the root sequence duration to time per cycle.
+	if (const ADaySequenceActor* DayActor = RootActor ? RootActor : PreviewActor)
+	{
+		const UMovieScene* MovieScene = SequencerInitParams.RootSequence->GetMovieScene();
+		const float SequenceDurationHours = MovieScene->GetTickResolution().AsSeconds(MovieScene->GetPlaybackRange().GetUpperBoundValue()) / 3600.f;
+		const float DesiredDurationHours = DayActor->GetTimeOfDay();
+		Sequencer->SetPlaybackSpeed(SequenceDurationHours / DesiredDurationHours);
+	}
 	
 	const bool bIsSequenceEditor = !IsActorPreview();
 
-	if (bIsSequenceEditor)
-	{
-		Sequencer->OnGlobalTimeChanged().AddSP(this, &FDaySequenceEditorToolkit::OnGlobalTimeChanged);
-	}
+	Sequencer->OnGlobalTimeChanged().AddSP(this, &FDaySequenceEditorToolkit::OnGlobalTimeChanged);
 	
 	FLevelEditorSequencerIntegrationOptions Options;
 	Options.bRequiresLevelEvents = true;
 	Options.bRequiresActorEvents = true;
+	Options.bForceRefreshDetails = bIsSequenceEditor;
 	Options.bAttachOutlinerColumns = bIsSequenceEditor;
 	Options.bActivateSequencerEdMode = bIsSequenceEditor;
 	Options.bSyncBindingsToActorLabels = bIsSequenceEditor;
@@ -414,7 +421,7 @@ void FDaySequenceEditorToolkit::ExtendSequencerToolbar(FName InToolMenuName)
 	const FToolMenuInsert SectionInsertLocation("BaseCommands", EToolMenuInsertType::Before);
 
 	{
-		ToolMenu->AddDynamicSection("LevelSequenceEditorDynamic", FNewToolMenuDelegate::CreateLambda([](UToolMenu* InMenu)
+		ToolMenu->AddDynamicSection("DaySequenceEditorDynamic", FNewToolMenuDelegate::CreateLambda([](UToolMenu* InMenu)
 		{	
 			UDaySequenceEditorMenuContext* DaySequenceEditorMenuContext = InMenu->FindContext<UDaySequenceEditorMenuContext>();
 			if (DaySequenceEditorMenuContext && DaySequenceEditorMenuContext->Toolkit.IsValid())
@@ -774,12 +781,19 @@ bool FDaySequenceEditorToolkit::CanFindInContentBrowser() const
 void FDaySequenceEditorToolkit::OnGlobalTimeChanged()
 {
 	// If the sequence we are editing has a DSA outer (i.e. we are editing the root sequence), propagate sequencer time to actor.
-	if (RootActor)
+	// If the sequence we are viewing is the PreviewActor, also propagate sequencer time to actor.
+	if (ADaySequenceActor* DayActor = RootActor ? RootActor : PreviewActor)
 	{
-		// Given sequencer time (SequencerTimeHours), convert to equivalent game time (GameTimeHours).
-		const float SequencerTimeHours = Sequencer->GetGlobalTime().AsSeconds() / 3600.f;
-		const float GameTimeHours = SequencerTimeHours / RootActor->GetTimePerCycle() * RootActor->GetDayLength();
-		RootActor->ConditionalSetTimeOfDayPreview(GameTimeHours);
+		// Convert sequencer time to equivalent game time.
+		
+		const FFrameNumber LowerBound = Sequencer->GetRootMovieSceneSequence()->GetMovieScene()->GetPlaybackRange().GetLowerBoundValue();
+		const FFrameNumber UpperBound = Sequencer->GetRootMovieSceneSequence()->GetMovieScene()->GetPlaybackRange().GetUpperBoundValue();
+		const int32 Range = UpperBound.Value - LowerBound.Value;
+		const int32 CurrentTimeOffset = Sequencer->GetGlobalTime().Time.FrameNumber.Value - LowerBound.Value;
+		const float NormalizedTime = static_cast<float>(CurrentTimeOffset) / Range;
+		
+		const float GameTimeHours = NormalizedTime * DayActor->GetDayLength();
+		DayActor->ConditionalSetTimeOfDayPreview(GameTimeHours);
 	}
 }
 

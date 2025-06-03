@@ -294,7 +294,7 @@ TEST_CASE_METHOD(FObjectPtrTestBase, "CoreUObject::TObjectPtr::Hash Consistency"
 		ObjectRefMetrics.TestNumResolves(TEXT("Unexpected resolve count after hashing an FObjectPtr"), 0);
 		ObjectRefMetrics.TestNumFailedResolves(TEXT("Unexpected resolve failure after hashing an FObjectPtr"), 0);
 
-		TestPublicWrappedObjectPtr.Get();
+		(void)TestPublicWrappedObjectPtr.Get();
 
 		ObjectRefMetrics.TestNumResolves(TEXT("Unexpected resolve count after resolving an FObjectPtr"), 1);
 		ObjectRefMetrics.TestNumFailedResolves(TEXT("Unexpected resolve failure after resolving an FObjectPtr"), 0);
@@ -579,7 +579,7 @@ TEST_CASE("CoreUObject::TObjectPtr::PackageRename")
 
 	UObject* Class = Obj1->GetClass();
 
-	Class->GetOutermost()->GetMetaData()->SetValue(Class, TEXT("LoadBehavior"), TEXT("LazyOnDemand"));
+	Class->GetPackage()->GetMetaData().SetValue(Class, TEXT("LoadBehavior"), TEXT("LazyOnDemand"));
 
 	FObjectPtr ObjPtr(MakeUnresolvedHandle(Obj1));
 	FObjectPtr InnerPtr(MakeUnresolvedHandle(Inner1));

@@ -2,7 +2,7 @@
 
 #include "Misc/AutomationTest.h"
 #include "Misc/App.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 #include "Chaos/RefCountedObject.h"
 #include "Templates/UniquePtr.h"
 
@@ -106,5 +106,7 @@ bool FAutoRTFMChaosRefCountedObject::RunTest(const FString& Parameters)
 
 	return true;
 }
+
+#undef CHECK_EQ
 
 #endif  // WITH_DEV_AUTOMATION_TESTS

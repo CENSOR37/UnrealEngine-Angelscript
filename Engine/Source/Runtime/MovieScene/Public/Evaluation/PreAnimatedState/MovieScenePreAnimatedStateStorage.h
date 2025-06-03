@@ -467,7 +467,7 @@ public:
 		FPreAnimatedStorageGroupHandle GroupHandle;
 		if constexpr (StorageTraits::SupportsGrouping)
 		{
-			GroupHandle = this->Traits.FindGroup(InKeyArgs...);
+			GroupHandle = this->Traits.FindGroup(this->Traits.ResolveComponent(InKeyArgs)...);
 		}
 
 		FPreAnimatedStorageIndex StorageIndex = this->FindStorageIndex(Key);
@@ -488,12 +488,17 @@ public:
 		FPreAnimatedStorageGroupHandle GroupHandle;
 		if constexpr(StorageTraits::SupportsGrouping)
 		{
-			GroupHandle = this->Traits.MakeGroup(InKeyArgs...);
+			GroupHandle = this->Traits.MakeGroup(this->Traits.ResolveComponent(InKeyArgs)...);
 		}
 
 		FPreAnimatedStorageIndex StorageIndex = this->GetOrCreateStorageIndex(Key);
 
 		return FPreAnimatedStateEntry{ GroupHandle, FPreAnimatedStateCachedValueHandle{ this->StorageID, StorageIndex } };
+	}
+
+	bool IsCapturingGlobalState() const
+	{
+		return this->ParentExtension->IsCapturingGlobalState();
 	}
 
 	/**
@@ -667,7 +672,7 @@ public:
 				EPreAnimatedStorageRequirement StorageRequirement = this->ParentExtension->GetStorageRequirement(Entry);
 				if (!this->IsStorageRequirementSatisfied(Entry.ValueHandle.StorageIndex, StorageRequirement))
 				{
-					StorageType NewValue = this->Traits.CachePreAnimatedValue(Values[Index]...);
+					StorageType NewValue = this->Traits.CachePreAnimatedValue(this->Traits.ResolveComponent(Values[Index])...);
 					this->AssignPreAnimatedValue(Entry.ValueHandle.StorageIndex, StorageRequirement, MoveTemp(NewValue));
 				}
 			}
@@ -702,14 +707,11 @@ public:
 
 			TrackCaptureSource(Entry, TrackingMode);
 
-			EPreAnimatedStorageRequirement Requirement = ParentExtension->HasActiveCaptureSource()
-				? EPreAnimatedStorageRequirement::Transient
-				: EPreAnimatedStorageRequirement::Persistent;
-
-			if (!IsStorageRequirementSatisfied(Entry.ValueHandle.StorageIndex, Requirement))
+			EPreAnimatedStorageRequirement StorageRequirement = this->ParentExtension->GetStorageRequirement(Entry);
+			if (!IsStorageRequirementSatisfied(Entry.ValueHandle.StorageIndex, StorageRequirement))
 			{
-				StorageType NewValue = this->Traits.CachePreAnimatedValue(Values...);
-				this->AssignPreAnimatedValue(Entry.ValueHandle.StorageIndex, Requirement, MoveTemp(NewValue));
+				StorageType NewValue = this->Traits.CachePreAnimatedValue(this->Traits.ResolveComponent(Values)...);
+				this->AssignPreAnimatedValue(Entry.ValueHandle.StorageIndex, StorageRequirement, MoveTemp(NewValue));
 			}
 		}
 	}
@@ -743,14 +745,11 @@ public:
 		FPreAnimatedStateEntry Entry{ GroupHandle, FPreAnimatedStateCachedValueHandle{ this->StorageID, StorageIndex } };
 		TrackCaptureSource(Entry, TrackingMode);
 
-		EPreAnimatedStorageRequirement Requirement = ParentExtension->HasActiveCaptureSource()
-			? EPreAnimatedStorageRequirement::Transient
-			: EPreAnimatedStorageRequirement::Persistent;
-
-		if (!IsStorageRequirementSatisfied(Entry.ValueHandle.StorageIndex, Requirement))
+		EPreAnimatedStorageRequirement StorageRequirement = this->ParentExtension->GetStorageRequirement(Entry);
+		if (!IsStorageRequirementSatisfied(Entry.ValueHandle.StorageIndex, StorageRequirement))
 		{
 			StorageType NewValue = CacheCallback(InKey);
-			AssignPreAnimatedValue(StorageIndex, Requirement, MoveTemp(NewValue));
+			AssignPreAnimatedValue(StorageIndex, StorageRequirement, MoveTemp(NewValue));
 		}
 	}
 
@@ -791,7 +790,7 @@ public:
 				EPreAnimatedStorageRequirement StorageRequirement = this->ParentExtension->GetStorageRequirement(Entry);
 				if (!this->IsStorageRequirementSatisfied(Entry.ValueHandle.StorageIndex, StorageRequirement))
 				{
-					StorageType NewValue = this->Traits.CachePreAnimatedValue(Inputs[Index]...);
+					StorageType NewValue = this->Traits.CachePreAnimatedValue(this->Traits.ResolveComponent(Inputs[Index])...);
 					this->AssignPreAnimatedValue(Entry.ValueHandle.StorageIndex, StorageRequirement, MoveTemp(NewValue));
 				}
 			}
@@ -941,6 +940,8 @@ protected:
 
 	/** Our storage ID */
 	FPreAnimatedStorageID StorageID;
+
+public:
 
 	/** Traits instance - normally not required but some traits require state */
 	StorageTraits Traits;

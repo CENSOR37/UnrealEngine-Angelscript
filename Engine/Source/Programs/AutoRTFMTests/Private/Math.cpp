@@ -1,7 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+#include "AutoRTFM.h"
 #include "Catch2Includes.h"
-#include <AutoRTFM/AutoRTFM.h>
+
 #include <math.h>
 #include <utility>
 
@@ -270,12 +271,21 @@ TEST_CASE("Math.modf")
 			return std::make_pair(A, B); 
 		});
 	}
-	SECTION("double")
+	SECTION("long double")
 	{
 		Check([]
 		{
 			long double A = 0;
 			long double B = modf(4.2, &A);
+			return std::make_pair(A, B); 
+		});
+	}
+	SECTION("double")
+	{
+		Check([]
+		{
+			double A = 0;
+			double B = modf(4.2, &A);
 			return std::make_pair(A, B); 
 		});
 	}

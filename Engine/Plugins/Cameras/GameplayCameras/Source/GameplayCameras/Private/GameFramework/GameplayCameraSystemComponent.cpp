@@ -3,14 +3,16 @@
 #include "GameFramework/GameplayCameraSystemComponent.h"
 
 #include "Components/BillboardComponent.h"
+#include "Core/CameraEvaluationContext.h"
 #include "Core/CameraSystemEvaluator.h"
-#include "Debug/DebugDrawService.h"
+#include "Core/PersistentBlendStackCameraNode.h"
+#include "Core/RootCameraNode.h"
 #include "Engine/Canvas.h"
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "GameFramework/Controller.h"
-#include "GameFramework/GameplayCameraSystemHost.h"
 #include "Kismet/GameplayStatics.h"
+#include "Services/CameraModifierService.h"
 #include "UObject/ConstructorHelpers.h"
 #include "UObject/ICookInfo.h"
 
@@ -23,35 +25,23 @@ UGameplayCameraSystemComponent::UGameplayCameraSystemComponent(const FObjectInit
 {
 }
 
-TSharedPtr<UE::Cameras::FCameraSystemEvaluator> UGameplayCameraSystemComponent::GetCameraSystemEvaluator(bool bEnsureIfNull)
-{
-	UGameplayCameraSystemHost* HostPtr = CameraSystemHost.Get();
-	ensureMsgf(HostPtr || !bEnsureIfNull, TEXT("Accessing camera system evaluator when we haven't found or created a host for one."));
-	if (HostPtr)
-	{
-		return HostPtr->GetCameraSystemEvaluator();
-	}
-	return nullptr;
-}
-
 void UGameplayCameraSystemComponent::GetCameraView(float DeltaTime, FMinimalViewInfo& DesiredView)
 {
 	using namespace UE::Cameras;
 
-	TSharedPtr<FCameraSystemEvaluator> Evaluator = GetCameraSystemEvaluator();
-	if (Evaluator.IsValid())
+	if (CameraSystemEvaluator.IsValid())
 	{
 		FCameraSystemEvaluationParams UpdateParams;
 		UpdateParams.DeltaTime = DeltaTime;
-		Evaluator->Update(UpdateParams);
+		CameraSystemEvaluator->Update(UpdateParams);
 
-		Evaluator->GetEvaluatedCameraView(DesiredView);
+		CameraSystemEvaluator->GetEvaluatedCameraView(DesiredView);
 
 		if (bSetPlayerControllerRotation)
 		{
 			if (APlayerController* PlayerController = WeakPlayerController.Get())
 			{
-				PlayerController->SetControlRotation(Evaluator->GetEvaluatedResult().CameraPose.GetRotation());
+				PlayerController->SetControlRotation(CameraSystemEvaluator->GetEvaluatedResult().CameraPose.GetRotation());
 			}
 		}
 	}
@@ -66,21 +56,6 @@ void UGameplayCameraSystemComponent::OnRegister()
 #if WITH_EDITOR
 	CreateCameraSystemSpriteComponent();
 #endif  // WITH_EDITOR
-
-	AActor* OwnerActor = GetOwner();
-	if (!OwnerActor || OwnerActor->HasAnyFlags(RF_ClassDefaultObject))
-	{
-		return;
-	}
-
-#if UE_GAMEPLAY_CAMERAS_DEBUG
-	UWorld* World = GetWorld();
-	if (World && World->IsGameWorld())
-	{
-		DebugDrawDelegateHandle = UDebugDrawService::Register(
-				TEXT("Game"), FDebugDrawDelegate::CreateUObject(this, &UGameplayCameraSystemComponent::DebugDraw));
-	}
-#endif  // UE_GAMEPLAY_CAMERAS_DEBUG
 }
 
 #if WITH_EDITOR
@@ -128,6 +103,8 @@ void UGameplayCameraSystemComponent::ActivateCameraSystemForPlayerIndex(int32 Pl
 
 void UGameplayCameraSystemComponent::ActivateCameraSystemForPlayerController(APlayerController* PlayerController)
 {
+	using namespace UE::Cameras;
+
 	if (!PlayerController)
 	{
 		FFrame::KismetExecutionMessage(
@@ -144,6 +121,8 @@ void UGameplayCameraSystemComponent::ActivateCameraSystemForPlayerController(APl
 		}
 	}
 
+	EnsureCameraSystemInitialized();
+
 	AActor* OwningActor = GetOwner();
 	if (!OwningActor)
 	{
@@ -151,16 +130,6 @@ void UGameplayCameraSystemComponent::ActivateCameraSystemForPlayerController(APl
 				TEXT("Can't activate gameplay camera system: no owning actor found!"),
 				ELogVerbosity::Error);
 		return;
-	}
-
-	if (!CameraSystemHost)
-	{
-		CameraSystemHost = UGameplayCameraSystemHost::FindOrCreateHost(PlayerController);
-		if (!CameraSystemHost)
-		{
-			FFrame::KismetExecutionMessage(TEXT("can't create camera system host!"), ELogVerbosity::Error);
-			return;
-		}
 	}
 
 	PlayerController->SetViewTarget(OwningActor);
@@ -184,7 +153,7 @@ bool UGameplayCameraSystemComponent::IsCameraSystemActiveForPlayController(APlay
 		return false;
 	}
 	
-	if (!CameraSystemHost)
+	if (!HasCameraSystem())
 	{
 		return false;
 	}
@@ -227,42 +196,42 @@ void UGameplayCameraSystemComponent::EndPlay(const EEndPlayReason::Type EndPlayR
 	Super::EndPlay(EndPlayReason);
 }
 
-void UGameplayCameraSystemComponent::OnComponentDestroyed(bool bDestroyingHierarchy)
-{
-	Super::OnComponentDestroyed(bDestroyingHierarchy);
-
-#if UE_GAMEPLAY_CAMERAS_DEBUG
-	if (DebugDrawDelegateHandle.IsValid())
-	{
-		UDebugDrawService::Unregister(DebugDrawDelegateHandle);
-		DebugDrawDelegateHandle.Reset();
-	}
-#endif  // UE_GAMEPLAY_CAMERAS_DEBUG
-}
-
-void UGameplayCameraSystemComponent::OnBecomeViewTarget()
-{
-}
-
-void UGameplayCameraSystemComponent::OnEndViewTarget()
-{
-}
-
-#if UE_GAMEPLAY_CAMERAS_DEBUG
-
-void UGameplayCameraSystemComponent::DebugDraw(UCanvas* Canvas, APlayerController* PlayController)
+FCameraRigInstanceID UGameplayCameraSystemComponent::StartGlobalCameraModifierRig(const UCameraRigAsset* CameraRig, int32 OrderKey)
 {
 	using namespace UE::Cameras;
 
-	TSharedPtr<FCameraSystemEvaluator> Evaluator = GetCameraSystemEvaluator(false);
-	if (Evaluator.IsValid())
+	if (CameraSystemEvaluator)
 	{
-		FCameraSystemDebugUpdateParams DebugUpdateParams;
-		DebugUpdateParams.CanvasObject = Canvas;
-		Evaluator->DebugUpdate(DebugUpdateParams);
+		TSharedPtr<FCameraModifierService> CameraModifierService = CameraSystemEvaluator->FindEvaluationService<FCameraModifierService>();
+		return CameraModifierService->StartCameraModifierRig(CameraRig, ECameraRigLayer::Global, OrderKey);
+	}
+
+	return FCameraRigInstanceID();
+}
+
+FCameraRigInstanceID UGameplayCameraSystemComponent::StartVisualCameraModifierRig(const UCameraRigAsset* CameraRig, int32 OrderKey)
+{
+	using namespace UE::Cameras;
+
+	if (CameraSystemEvaluator)
+	{
+		TSharedPtr<FCameraModifierService> CameraModifierService = CameraSystemEvaluator->FindEvaluationService<FCameraModifierService>();
+		return CameraModifierService->StartCameraModifierRig(CameraRig, ECameraRigLayer::Visual);
+	}
+
+	return FCameraRigInstanceID();
+}
+
+void UGameplayCameraSystemComponent::StopCameraModifierRig(FCameraRigInstanceID InstanceID, bool bImmediately)
+{
+	using namespace UE::Cameras;
+
+	if (CameraSystemEvaluator)
+	{
+		TSharedPtr<FCameraModifierService> CameraModifierService = CameraSystemEvaluator->FindEvaluationService<FCameraModifierService>();
+		CameraModifierService->StopCameraModifierRig(InstanceID, bImmediately);
 	}
 }
-#endif  // UE_GAMEPLAY_CAMERAS_DEBUG
 
 #undef LOCTEXT_NAMESPACE
 

@@ -55,12 +55,6 @@ namespace UnrealBuildTool
 		public static readonly DirectoryReference EngineSourceDirectory = Unreal.EngineSourceDirectory;
 
 		/// <summary>
-		/// Cached copy of the source root directory that was used to compile the installed engine
-		/// Used to remap source code paths when debugging.
-		/// </summary>
-		static DirectoryReference? CachedOriginalCompilationRootDirectory;
-
-		/// <summary>
 		/// Writable engine directory. Uses the user's settings folder for installed builds.
 		/// </summary>
 		[Obsolete("Replace with Unreal.WritableEngineDirectory")]
@@ -76,55 +70,8 @@ namespace UnrealBuildTool
 		/// The original root directory that was used to compile the installed engine
 		/// Used to remap source code paths when debugging.
 		/// </summary>
-		public static DirectoryReference OriginalCompilationRootDirectory
-		{
-			get
-			{
-				if (CachedOriginalCompilationRootDirectory == null)
-				{
-					if (Unreal.IsEngineInstalled())
-					{
-						// Load Engine\Intermediate\Build\BuildRules\*RulesManifest.json
-						DirectoryReference BuildRules = DirectoryReference.Combine(Unreal.EngineDirectory, "Intermediate", "Build", "BuildRules");
-						FileReference? RulesManifest = DirectoryReference.EnumerateFiles(BuildRules, "*RulesManifest.json").FirstOrDefault();
-						if (RulesManifest != null)
-						{
-							JsonObject Manifest = JsonObject.Read(RulesManifest);
-							if (Manifest.TryGetStringArrayField("SourceFiles", out string[]? SourceFiles))
-							{
-								FileReference? SourceFile = FileReference.FromString(SourceFiles.FirstOrDefault());
-								if (SourceFile != null && !SourceFile.IsUnderDirectory(Unreal.EngineDirectory))
-								{
-									// Walk up parent directory until Engine is found
-									DirectoryReference? Directory = SourceFile.Directory;
-									while (Directory != null && !Directory.IsRootDirectory())
-									{
-										if (Directory.GetDirectoryName() == "Engine" && Directory.ParentDirectory != null)
-										{
-											CachedOriginalCompilationRootDirectory = Directory.ParentDirectory;
-											break;
-										}
-
-										Directory = Directory.ParentDirectory;
-									}
-								}
-							}
-						}
-					}
-
-					if (CachedOriginalCompilationRootDirectory == null)
-					{
-						CachedOriginalCompilationRootDirectory = Unreal.RootDirectory;
-					}
-				}
-				return CachedOriginalCompilationRootDirectory;
-			}
-		}
-
-		/// <summary>
-		/// The Remote Ini directory.  This should always be valid when compiling using a remote server.
-		/// </summary>
-		static string? RemoteIniPath = null;
+		[Obsolete("Deprecated in UE5.6 - use Unreal.OriginalCompilationRootDirectory")]
+		public static DirectoryReference OriginalCompilationRootDirectory => Unreal.OriginalCompilationRootDirectory;
 
 		/// <summary>
 		/// Returns true if UnrealBuildTool is running using an installed project (ie. a mod kit)
@@ -152,22 +99,25 @@ namespace UnrealBuildTool
 		/// Gets the absolute path to the UBT assembly.
 		/// </summary>
 		/// <returns>A string containing the path to the UBT assembly.</returns>
-		[Obsolete("Deprecated in UE5.1 - use UnrealBuildTool.DotnetPath Unreal.UnrealBuildToolDllPath")]
+		[Obsolete("Deprecated in UE5.1 - use Unreal.DotnetPath and Unreal.UnrealBuildToolDllPath")]
 		public static FileReference GetUBTPath() => Unreal.UnrealBuildToolPath;
 
 		/// <summary>
 		/// The Unreal remote tool ini directory.  This should be valid if compiling using a remote server
 		/// </summary>
 		/// <returns>The directory path</returns>
-		public static string? GetRemoteIniPath()
-		{
-			return RemoteIniPath;
-		}
+		public static string? GetRemoteIniPath() => _RemoteIniPath;
 
-		public static void SetRemoteIniPath(string Path)
-		{
-			RemoteIniPath = Path;
-		}
+		/// <summary>
+		/// Set the Unreal remote tool ini directory.
+		/// </summary>
+		/// <param name="Path"> remote path</param>
+		public static void SetRemoteIniPath(string Path) => _RemoteIniPath = Path;
+
+		/// <summary>
+		/// The Remote Ini directory.  This should always be valid when compiling using a remote server.
+		/// </summary>
+		private static string? _RemoteIniPath = null;
 
 		/// <summary>
 		/// Global options for UBT (any modes)
@@ -281,6 +231,13 @@ namespace UnrealBuildTool
 			/// </summary>
 			[XmlConfigFile(Category = "Log")]
 			public int LogFileBackupCount = Log.LogFileBackupCount;
+
+			/// <summary>
+			/// If set and tool execution was successful, then display an unreal build tool script execution timeline summary.
+			/// If unset or the tool execution failed, print the same information silently to the log.
+			/// </summary>
+			[XmlConfigFile(Category = "BuildConfiguration")]
+			public bool bShowTimeline = Unreal.IsBuildMachine();
 
 			/// <summary>
 			/// If set TMP\TEMP will be overidden to this directory, each process will create a unique subdirectory in this folder.
@@ -437,9 +394,10 @@ namespace UnrealBuildTool
         /// <returns>Zero on success, non-zero on error</returns>
         private static int Main(string[] ArgumentsArray)
 		{
+			ToolModeOptions ModeOptions = ToolModeOptions.None;
 			FileReference? RunFile = null;
 			DirectoryReference? TempDirectory = null;
-			SingleInstanceMutex? Mutex = null;
+			GlobalSingleInstanceMutex? Mutex = null;
 			JsonTracer? Tracer = null;
 
 			ILogger Logger = Log.Logger;
@@ -452,10 +410,12 @@ namespace UnrealBuildTool
                 Console.CancelKeyPress += CancelKeyPressAsync;
             }
 
+			bool bShowTimeline = false;
 			try
 			{
 				// Start capturing performance info
 				Timeline.Start();
+				using ITimelineEvent MainScope = Timeline.ScopeEvent("Main");
 				Tracer = JsonTracer.TryRegisterAsGlobalTracer();
 				ArgumentsArray = ArgumentsArray.Concat(GetExtraArgsFromEnvVar()).ToArray();
 
@@ -531,7 +491,7 @@ namespace UnrealBuildTool
 				BuildMode = ModeType.Name;
 
 				// Get the options for which systems have to be initialized for this mode
-				ToolModeOptions ModeOptions = ModeType.GetCustomAttribute<ToolModeAttribute>()!.Options;
+				ModeOptions = ModeType.GetCustomAttribute<ToolModeAttribute>()!.Options;
 
 				// if we don't care about the trace listener, toss it now
 				if ((ModeOptions & ToolModeOptions.UseStartupTraceListener) == 0)
@@ -551,13 +511,16 @@ namespace UnrealBuildTool
 				// Read the XML configuration files
 				if ((ModeOptions & ToolModeOptions.XmlConfig) != 0)
 				{
+					using (Timeline.ScopeEvent("Apply XmlConfig"))
 					using (GlobalTracer.Instance.BuildSpan("XmlConfig.ReadConfigFiles()").StartActive())
 					{
-						string XmlConfigMutexName = SingleInstanceMutex.GetUniqueMutexForPath("UnrealBuildTool_Mutex_XmlConfig", Assembly.GetExecutingAssembly().Location);
-						using (SingleInstanceMutex XmlConfigMutex = new SingleInstanceMutex(XmlConfigMutexName, true))
+						string XmlConfigMutexName = GlobalSingleInstanceMutex.GetUniqueMutexForPath("UnrealBuildTool_Mutex_XmlConfig", FileReference.FromString(Assembly.GetExecutingAssembly().Location));
+						using (GlobalSingleInstanceMutex XmlConfigMutex = new GlobalSingleInstanceMutex(XmlConfigMutexName, true))
 						{
 							FileReference? XmlConfigCache = Arguments.GetFileReferenceOrDefault("-XmlConfigCache=", null);
-							XmlConfig.ReadConfigFiles(XmlConfigCache, null, Logger);
+							FileReference? ProjectFile;
+							Utils.TryParseProjectFileArgument(Arguments, Logger, out ProjectFile, false);
+							XmlConfig.ReadConfigFiles(XmlConfigCache, ProjectFile?.Directory, Logger);
 						}
 					}
 
@@ -566,6 +529,7 @@ namespace UnrealBuildTool
 
 				Log.BackupLogFiles = Options.bBackupLogFiles;
 				Log.LogFileBackupCount = Options.LogFileBackupCount;
+				bShowTimeline = Options.bShowTimeline;
 
 				// Add the log writer if requested. When building a target, we'll create the writer for the default log file later.
 				if (Options.LogFileName != null)
@@ -649,31 +613,34 @@ namespace UnrealBuildTool
 				{
 					using (GlobalTracer.Instance.BuildSpan("SingleInstanceMutex.Acquire()").StartActive())
 					{
-						string MutexName = SingleInstanceMutex.GetUniqueMutexForPath("UnrealBuildTool_Mutex", Assembly.GetExecutingAssembly().Location);
-						Mutex = new SingleInstanceMutex(MutexName, Options.bWaitMutex);
+						string MutexName = GlobalSingleInstanceMutex.GetUniqueMutexForPath("UnrealBuildTool_Mutex", FileReference.FromString(Assembly.GetExecutingAssembly().Location));
+						Mutex = new GlobalSingleInstanceMutex(MutexName, Options.bWaitMutex);
 					}
 				}
 
-				// Register all the build platforms
-				if ((ModeOptions & ToolModeOptions.BuildPlatforms) != 0)
+				using (Timeline.ScopeEvent("RegisterPlatforms"))
 				{
-					using (GlobalTracer.Instance.BuildSpan("UEBuildPlatform.RegisterPlatforms()").StartActive())
+					// Register all the build platforms
+					if ((ModeOptions & ToolModeOptions.BuildPlatforms) != 0)
 					{
-						UEBuildPlatform.RegisterPlatforms(false, false, ModeType, ArgumentsArray, Logger);
+						using (GlobalTracer.Instance.BuildSpan("UEBuildPlatform.RegisterPlatforms()").StartActive())
+						{
+							UEBuildPlatform.RegisterPlatforms(false, false, ModeType, ArgumentsArray, Logger);
+						}
 					}
-				}
-				if ((ModeOptions & ToolModeOptions.BuildPlatformsHostOnly) != 0)
-				{
-					using (GlobalTracer.Instance.BuildSpan("UEBuildPlatform.RegisterPlatforms()").StartActive())
+					if ((ModeOptions & ToolModeOptions.BuildPlatformsHostOnly) != 0)
 					{
-						UEBuildPlatform.RegisterPlatforms(false, true, ModeType, ArgumentsArray, Logger);
+						using (GlobalTracer.Instance.BuildSpan("UEBuildPlatform.RegisterPlatforms()").StartActive())
+						{
+							UEBuildPlatform.RegisterPlatforms(false, true, ModeType, ArgumentsArray, Logger);
+						}
 					}
-				}
-				if ((ModeOptions & ToolModeOptions.BuildPlatformsForValidation) != 0)
-				{
-					using (GlobalTracer.Instance.BuildSpan("UEBuildPlatform.RegisterPlatforms()").StartActive())
+					if ((ModeOptions & ToolModeOptions.BuildPlatformsForValidation) != 0)
 					{
-						UEBuildPlatform.RegisterPlatforms(true, false, ModeType, ArgumentsArray, Logger);
+						using (GlobalTracer.Instance.BuildSpan("UEBuildPlatform.RegisterPlatforms()").StartActive())
+						{
+							UEBuildPlatform.RegisterPlatforms(true, false, ModeType, ArgumentsArray, Logger);
+						}
 					}
 				}
 
@@ -681,19 +648,9 @@ namespace UnrealBuildTool
 				ToolMode Mode = (ToolMode)Activator.CreateInstance(ModeType)!;
 
 				// Execute the mode
-				int Result;
-				try
-				{
-					Result = Mode.ExecuteAsync(Arguments, Logger).GetAwaiter().GetResult();
-				}
-				finally
-				{
-					if ((ModeOptions & ToolModeOptions.ShowExecutionTime) != 0)
-					{
-						Logger.LogInformation("Total execution time: {Time:0.00} seconds", Timeline.Elapsed.TotalSeconds);
-					}
-				}
-
+				MainScope.Finish();
+				using ITimelineEvent ExecuteScope = Timeline.ScopeEvent(ModeType.Name);
+				int Result = Mode.ExecuteAsync(Arguments, Logger).GetAwaiter().GetResult();
 				ApplicationResult = (CompilationResult)Result;
 				return Result;
 			}
@@ -722,18 +679,34 @@ namespace UnrealBuildTool
 				// Useful when investigating why UBT takes time.
 				//DirectoryItem.WriteDebugFileWithAllEnumeratedFiles(@"c:\temp\AllFiles.txt");
 
-				if (!IsRecursive)
+				using (Timeline.ScopeEvent("TelemetryService.FlushEvents"))
 				{
-					TelemetryService.Get().RecordEvent(new TelemetryCompletedEvent(ArgumentsArray, StartTimeUtc, ApplicationResult, DateTime.UtcNow));
+					if (!IsRecursive)
+					{
+						TelemetryService.Get().RecordEvent(new TelemetryCompletedEvent(ArgumentsArray, StartTimeUtc, ApplicationResult, DateTime.UtcNow));
+					}
+					// Flush any remaining telemetry events
+					TelemetryService.Get().FlushEvents();
 				}
-
-				// Flush any remaining telemetry events
-				TelemetryService.Get().FlushEvents();
 
 				Utils.LogWriteFileIfChangedActivity(Logger);
 
 				// Print out all the performance info
-				Timeline.Print(TimeSpan.FromMilliseconds(20.0), LogLevel.Debug, Logger);
+				Timeline.Stop();
+				bool bShowExecutionTime = ModeOptions.HasFlag(ToolModeOptions.ShowExecutionTime);
+				LogLevel ExecutionLogLevel = bShowExecutionTime ? LogLevel.Information : LogLevel.Debug;
+				LogLevel TimelineLogLevel = bShowExecutionTime && bShowTimeline && ApplicationResult == CompilationResult.Succeeded ?  LogLevel.Information : LogLevel.Debug;
+				Timeline.Print(TimeSpan.FromMilliseconds(100.0), TimeSpan.FromMilliseconds(200.0), TimelineLogLevel, Logger);
+				Logger.Log(ExecutionLogLevel, "");
+				if (ApplicationResult == CompilationResult.Succeeded)
+				{
+					Logger.Log(ExecutionLogLevel, "Result: {ApplicationResult}", ApplicationResult);
+				}
+				else
+				{
+					Logger.Log(ExecutionLogLevel, "Result: Failed ({ApplicationResult})", ApplicationResult);
+				}
+				Logger.Log(ExecutionLogLevel, "Total execution time: {Time:0.00} seconds", Timeline.Elapsed.TotalSeconds);
 
 				// Make sure we flush the logs however we exit
 				Trace.Close();

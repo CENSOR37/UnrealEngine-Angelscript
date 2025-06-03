@@ -28,7 +28,7 @@ namespace UE::Anim
 #if ENABLE_COOK_STATS
 	namespace AnimSequenceCookStats
 	{
-		extern FDerivedDataUsageStats UsageStats;
+		extern FCookStats::FDDCResourceUsageStats UsageStats;
 	}
 #endif
 
@@ -89,7 +89,7 @@ namespace UE::Anim
 		void EndCache(DerivedData::FCacheGetValueResponse&& Response);
 		bool BuildData() const;
 		void LaunchCompressionTask(const FSharedString& Name, const DerivedData::FCacheKey& Key);
-		int64 GetRequiredMemoryEstimate() const;
+		void CalculateRequiredMemoryEstimate();
 
 	private:
 		friend class FAnimationSequenceAsyncBuildWorker;
@@ -102,7 +102,7 @@ namespace UE::Anim
 		FCompressibleAnimPtr CompressibleAnimPtr;
 		const ITargetPlatform* TargetPlatform;
 		double CompressionStartTime;
-		
+		int64 RequiredMemory;
 	};
 #endif
 }

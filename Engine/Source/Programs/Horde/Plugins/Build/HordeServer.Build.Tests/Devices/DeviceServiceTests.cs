@@ -154,7 +154,7 @@ namespace HordeServer.Tests.Devices
 				devices.Platforms.Add(platform);
 			}
 
-			UpdateConfig(x => x.Plugins.GetBuildConfig().Devices = devices);
+			await UpdateConfigAsync(x => x.Plugins.GetBuildConfig().Devices = devices);
 
 			for (int i = 1; i < 4; i++)
 			{
@@ -608,8 +608,14 @@ namespace HordeServer.Tests.Devices
 			Assert.AreEqual(telemetry.Count, 1);
 			// check that problem was recorded
 			Assert.IsNotNull(telemetry[0].Telemetry[0].ProblemTimeUtc);
-			// make sure the reswrvation time was finished for the problem device
+			// make sure the reservation time was finished for the problem device
 			Assert.IsNotNull(telemetry[0].Telemetry[0].ReservationFinishUtc);
+
+			// report a problem with message
+			DeviceErrorRequest requestWithMessage = new();
+			requestWithMessage.Message = "Unit Test message";
+			problem = (await DeviceController!.PutDeviceErrorAsync(reservation.DeviceNames[0], requestWithMessage)) as OkResult;
+			Assert.IsNotNull(problem);
 		}
 
 		[TestMethod]

@@ -18,6 +18,7 @@
 #include "HAL/IConsoleManager.h"
 #include "UObject/DestructionObjectVersion.h"
 #include "UObject/ReleaseObjectVersion.h"
+#include "Chaos/MLLevelset.h" 
 
 namespace Chaos
 {
@@ -310,7 +311,7 @@ namespace Chaos
 				Ar << ObjectType;
 				switch((EImplicitObjectType)ObjectType)
 				{
-				case ImplicitObjectType::Sphere: { Value = TUniquePtr<TSphere<FReal, 3>>(new TSphere<FReal, 3>()); break; }
+				case ImplicitObjectType::Sphere: { Value = TUniquePtr<FSphere>(new FSphere()); break; }
 				case ImplicitObjectType::Box: { Value = TUniquePtr<TBox<FReal, 3>>(new TBox<FReal, 3>()); break; }
 				case ImplicitObjectType::Plane: { Value = TUniquePtr<TPlane<FReal, 3>>(new TPlane<FReal, 3>()); break; }
 				case ImplicitObjectType::LevelSet: { Value = TUniquePtr<FLevelSet>(new FLevelSet()); break; }
@@ -373,6 +374,7 @@ namespace Chaos
 		static const FName TransformedName = TEXT("Transformed");
 		static const FName UnionName = TEXT("Union");
 		static const FName LevelSetName = TEXT("LevelSet");
+		static const FName MLLevelSetName = TEXT("MLLevelSet");
 		static const FName UnknownName = TEXT("Unknown");
 		static const FName ConvexName = TEXT("Convex");
 		static const FName TaperedCylinderName = TEXT("TaperedCylinder");
@@ -391,6 +393,7 @@ namespace Chaos
 		case ImplicitObjectType::Transformed: return TransformedName;
 		case ImplicitObjectType::Union: return UnionName;
 		case ImplicitObjectType::LevelSet: return LevelSetName;
+		case ImplicitObjectType::MLLevelSet: return MLLevelSetName;
 		case ImplicitObjectType::Unknown: return UnknownName;
 		case ImplicitObjectType::Convex: return ConvexName;
 		case ImplicitObjectType::TaperedCylinder: return TaperedCylinderName;
@@ -440,7 +443,7 @@ namespace Chaos
 
 		switch((EImplicitObjectType)ObjectType)
 		{
-		case ImplicitObjectType::Sphere: if(Ar.IsLoading()) { return new TSphere<FReal, 3>(); } break;
+		case ImplicitObjectType::Sphere: if(Ar.IsLoading()) { return new FSphere(); } break;
 		case ImplicitObjectType::Box: if(Ar.IsLoading()) { return new TBox<FReal, 3>(); } break;
 		case ImplicitObjectType::Plane: if(Ar.IsLoading()) { return new TPlane<FReal, 3>(); } break;
 		case ImplicitObjectType::Capsule: if(Ar.IsLoading()) { return new FCapsule(); } break;

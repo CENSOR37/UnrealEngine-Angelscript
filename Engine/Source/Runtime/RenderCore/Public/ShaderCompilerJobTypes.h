@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <atomic>
 #include "HAL/PlatformTime.h"
 #include "Hash/Blake3.h"
 #include "Shader.h"
@@ -72,6 +73,70 @@ struct FShaderJobCacheRef
 	}
 };
 
+enum class EShaderCompileJobStatus : uint8
+{
+	Unset,
+	Ready,
+	Skipped,
+	Cancelled,
+	PendingDDC,
+	Queued,
+	PendingDistributedExecution,
+	PendingLocalExecution,
+	CompleteDistributedExecution,
+	CompleteFoundInCache,
+	CompleteFoundInDDC,
+	CompleteLocalExecution,
+};
+RENDERCORE_API const TCHAR* LexToString(EShaderCompileJobStatus Status);
+
+class FShaderCompileJobStatus
+{
+public:
+	void Reset()
+	{
+		// Unset status before the input hash since GetInputHash() uses it as a substitute for lock guards
+		Status.store(EShaderCompileJobStatus::Unset);
+		InputHash = nullptr;
+		IsDuplicate.store(false);
+	}
+
+	void SetStatus(EShaderCompileJobStatus NewStatus)
+	{
+		Status.store(NewStatus);
+	}
+
+	EShaderCompileJobStatus GetStatus()
+	{
+		return Status.load();
+	}
+
+	void SetIsDuplicate(bool bDuplicate = true)
+	{
+		IsDuplicate.store(bDuplicate);
+	}
+
+	bool GetIsDuplicate() const
+	{
+		return IsDuplicate.load();
+	}
+
+	void SetInputHash(const FShaderCompilerInputHash* InInputHash)
+	{
+		InputHash = InInputHash;
+	}
+
+	const FShaderCompilerInputHash& GetInputHash()
+	{
+		return InputHash ? *InputHash : FShaderCompilerInputHash::Zero;
+	}
+
+private:
+	const FShaderCompilerInputHash* InputHash = nullptr; // set when input hash is computed during submission
+	std::atomic<EShaderCompileJobStatus> Status{ EShaderCompileJobStatus::Unset };
+	std::atomic<bool> IsDuplicate{ false };
+};
+
 /** Stores all of the common information used to compile a shader or pipeline. */
 class FShaderCommonCompileJob
 {
@@ -113,6 +178,8 @@ public:
 	uint8 bIsDefaultMaterial : 1;
 	/** Whether or not we are a global shader. */
 	uint8 bIsGlobalShader : 1;
+	/** Whether or not to bypass the job/ddc caches when executing this job */
+	uint8 bBypassCache : 1;
 	/** Hash of all the job inputs */
 	FShaderCompilerInputHash InputHash;
 
@@ -128,6 +195,20 @@ public:
 
 	FShaderJobCacheRef JobCacheRef;
 
+	TSharedPtr<FShaderCompileJobStatus> JobStatusPtr;
+
+	void UpdateInputHash()
+	{
+		(void)GetInputHash();
+		check(bInputHashSet);
+		JobStatusPtr->SetInputHash(&InputHash);
+	}
+
+	void UpdateStatus(EShaderCompileJobStatus NewStatus)
+	{
+		JobStatusPtr->SetStatus(NewStatus);
+	}
+	
 	uint32 AddRef() const
 	{
 		return uint32(NumRefs.Increment());
@@ -156,6 +237,9 @@ public:
 	/** Serializes (and deserializes) the output for caching purposes. */
 	virtual void SerializeOutput(FShaderCacheSerializeContext& Ctx) {}
 
+	/** Generates a diagnostics string for this compile job suitable for the output log. */
+	virtual void AppendDiagnostics(FString& OutDiagnostics, int32 InJobIndex, int32 InNumJobs, const TCHAR* Indentation = nullptr) const = 0;
+
 	FShaderCompileJob* GetSingleShaderJob();
 	const FShaderCompileJob* GetSingleShaderJob() const;
 	FShaderPipelineCompileJob* GetShaderPipelineJob();
@@ -165,7 +249,7 @@ public:
 	virtual void OnComplete() = 0;
 
 	virtual void AppendDebugName(FStringBuilderBase& OutName) const = 0;
-	
+
 	bool Equals(const FShaderCommonCompileJob& Rhs) const;
 
 	/** Calls the specified predicate for each single compile job, i.e. FShaderCompileJob and each stage of FShaderPipelineCompileJob. */
@@ -194,10 +278,12 @@ protected:
 		bReleased(false),
 		bInputHashSet(false),
 		bIsDefaultMaterial(false),
-		bIsGlobalShader(false)
-
+		bIsGlobalShader(false),
+		bBypassCache(false)
 	{
 		check(InPriority != EShaderCompileJobPriority::None);
+
+		JobStatusPtr = MakeShared<FShaderCompileJobStatus>();
 	}
 
 	virtual ~FShaderCommonCompileJob() {}
@@ -259,7 +345,7 @@ public:
 	virtual RENDERCORE_API FShaderCompilerInputHash GetInputHash() override;
 
 	UE_DEPRECATED(5.5, "Use overload accepting an FShaderCacheSerializeContext")
-	virtual RENDERCORE_API void SerializeOutput(FArchive& Ar) override
+	virtual void SerializeOutput(FArchive& Ar) override
 	{
 	}
 
@@ -279,14 +365,12 @@ public:
 	// Serializes only the subset of data written by ShaderCompiler and read from SCW when using worker processes.
 	RENDERCORE_API void SerializeWorkerInput(FArchive& Ar);
 
-	UE_DEPRECATED(5.4, "GetFinalSource is deprecated, GetFinalSourceView returns an FStringView instead.")
-	inline const FString& GetFinalSource() const
-	{
-		static FString Empty;
-		return Empty;
-	}
+	// Serializes the compile job for a cook artifact for later analysis in a commandlet.
+	RENDERCORE_API void SerializeArtifact(FArchive& Ar);
 
 	RENDERCORE_API FStringView GetFinalSourceView() const;
+
+	virtual RENDERCORE_API void AppendDiagnostics(FString& OutDiagnostics, int32 InJobIndex, int32 InNumJobs, const TCHAR* Indentation = nullptr) const override final;
 
 	FShaderCompileJob() : FShaderCommonCompileJob(Type, 0u, 0u, EShaderCompileJobPriority::Num)
 	{}
@@ -295,6 +379,10 @@ public:
 		FShaderCommonCompileJob(Type, InHash, InId, InPriroity),
 		Key(InKey)
 	{}
+
+private:
+	void SerializeWorkerOutputInner(FArchive& Ar, bool bSerializeForArtifact = false);
+
 };
 
 struct FShaderPipelineCompileJobKey
@@ -330,7 +418,7 @@ public:
 	virtual RENDERCORE_API FShaderCompilerInputHash GetInputHash() override;
 
 	UE_DEPRECATED(5.5, "Use overload accepting an FShaderCommonCompileJob::FSerializationContext")
-	virtual RENDERCORE_API void SerializeOutput(FArchive& Ar) override
+	virtual void SerializeOutput(FArchive& Ar) override
 	{
 	}
 
@@ -338,6 +426,7 @@ public:
 
 	virtual RENDERCORE_API void OnComplete() override;
 	virtual RENDERCORE_API void AppendDebugName(FStringBuilderBase& OutName) const override;
+	virtual RENDERCORE_API void AppendDiagnostics(FString& OutDiagnostics, int32 InJobIndex, int32 InNumJobs, const TCHAR* Indentation = nullptr) const override final;
 
 	RENDERCORE_API FShaderPipelineCompileJob(int32 NumStages);
 	RENDERCORE_API FShaderPipelineCompileJob(uint32 InHash, uint32 InId, EShaderCompileJobPriority InPriroity, const FShaderPipelineCompileJobKey& InKey);

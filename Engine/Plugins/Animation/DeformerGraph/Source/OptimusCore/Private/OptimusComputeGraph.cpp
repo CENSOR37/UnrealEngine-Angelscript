@@ -17,6 +17,7 @@
 #include "OptimusObjectVersion.h"
 #include "Animation/MeshDeformerInstance.h"
 #include "DataInterfaces/OptimusDataInterfaceGraph.h"
+#include "DataInterfaces/OptimusDataInterfaceHalfEdge.h"
 #include "Misc/UObjectToken.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(OptimusComputeGraph)
@@ -116,7 +117,7 @@ void UOptimusComputeGraph::OnKernelCompilationComplete(int32 InKernelIndex, FCom
 		UOptimusDeformer* Owner = Cast<UOptimusDeformer>(GetOuter());
 		
 		// Make sure the node hasn't been GC'd.
-		if (UOptimusNode* Node = const_cast<UOptimusNode*>(KernelToNode[InKernelIndex].Get()))
+		if (UOptimusNode* Node = const_cast<UOptimusNode*>(KernelToNode[InKernelIndex].LoadSynchronous()))
 		{
 			FString FriendlyName = Owner->GetName() / GetFName().GetPlainNameString() / Node->GetDisplayName().ToString();
 			EOptimusDiagnosticLevel DiagnosticLevel = EOptimusDiagnosticLevel::None;
@@ -165,6 +166,19 @@ UOptimusGraphDataInterface* UOptimusComputeGraph::GetGraphDataInterfaceForPostLo
 		}
 	}
 	return nullptr;
+}
+
+bool UOptimusComputeGraph::HasHalfEdgeDataInterface() const
+{
+	for (UComputeDataInterface* DataInterface : DataInterfaces)
+	{
+		if (DataInterface->IsA<UOptimusHalfEdgeDataInterface>())
+		{
+			return true;
+		}
+	}
+	
+	return false;
 }
 
 #undef LOCTEXT_NAMESPACE

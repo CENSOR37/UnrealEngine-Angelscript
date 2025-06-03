@@ -64,8 +64,6 @@ namespace Metasound
 
 		virtual void BindInputs(FInputVertexInterfaceData& InOutVertexData) override;
 		virtual void BindOutputs(FOutputVertexInterfaceData& InOutVertexData) override;
-		virtual FDataReferenceCollection GetInputs() const override;
-		virtual FDataReferenceCollection GetOutputs() const override;
 		void Reset(const IOperator::FResetParams& InParams);
 		void Execute();
 
@@ -166,7 +164,7 @@ namespace Metasound
 		// inputs
 		FFloatReadRef MidiNoteIn = InputData.GetOrCreateDefaultDataReadReference<float>(METASOUND_GET_PARAM_NAME(ParamNoteIn), InParams.OperatorSettings);
 		FFloatReadRef RootNoteIn = InputData.GetOrCreateDefaultDataReadReference<float>(METASOUND_GET_PARAM_NAME(ParamRootNote), InParams.OperatorSettings);
-		FArrayScaleDegreeReadRef InScaleArray = InputData.GetOrConstructDataReadReference<ScaleDegreeArrayType>(METASOUND_GET_PARAM_NAME(ParamScaleDegrees));
+		FArrayScaleDegreeReadRef InScaleArray = InputData.GetOrCreateDefaultDataReadReference<ScaleDegreeArrayType>(METASOUND_GET_PARAM_NAME(ParamScaleDegrees), InParams.OperatorSettings);
 		FFloatReadRef ScaleRangeIn = InputData.GetOrCreateDefaultDataReadReference<float>(METASOUND_GET_PARAM_NAME(ParamScaleRange), InParams.OperatorSettings);
 
 		return MakeUnique <FMidiNoteQuantizerOperator>(
@@ -189,22 +187,6 @@ namespace Metasound
 	void FMidiNoteQuantizerOperator::BindOutputs(FOutputVertexInterfaceData& InOutVertexData)
 	{
 		InOutVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(ParamNoteOutput), MidiNoteOut);
-	}
-
-	FDataReferenceCollection FMidiNoteQuantizerOperator::GetInputs() const
-	{
-		// This should never be called. Bind(...) is called instead. This method
-		// exists as a stop-gap until the API can be deprecated and removed.
-		checkNoEntry();
-		return {};
-	}
-
-	FDataReferenceCollection FMidiNoteQuantizerOperator::GetOutputs() const
-	{
-		// This should never be called. Bind(...) is called instead. This method
-		// exists as a stop-gap until the API can be deprecated and removed.
-		checkNoEntry();
-		return {};
 	}
 
 	void FMidiNoteQuantizerOperator::Reset(const IOperator::FResetParams& InParams)
@@ -262,21 +244,7 @@ namespace Metasound
 
 
 #pragma region Node Declaration
-	class METASOUNDSTANDARDNODES_API FMidiNoteQuantizerNode: public FNodeFacade
-	{
-	public:
-		// public node api needs to define two conversion constructors:
-		// (1: from FString)
-		FMidiNoteQuantizerNode(const FVertexName& InInstanceName, const FGuid & InInstanceID)
-			: FNodeFacade(InInstanceName, InInstanceID, TFacadeOperatorClass <FMidiNoteQuantizerOperator>())
-		{ }
-
-		// (2: From an NodeInitData struct)
-		FMidiNoteQuantizerNode(const FNodeInitData & InInitData)
-			: FMidiNoteQuantizerNode(InInitData.InstanceName, InInitData.InstanceID)
-		{ }
-
-	};
+	using FMidiNoteQuantizerNode = TNodeFacade<FMidiNoteQuantizerOperator>;
 #pragma endregion // Node Declaration
 
 

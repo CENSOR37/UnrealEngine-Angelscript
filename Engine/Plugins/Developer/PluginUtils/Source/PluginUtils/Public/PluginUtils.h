@@ -20,6 +20,12 @@ public:
 	 */
 	static FString GetPluginFolder(const FString& PluginLocation, const FString& PluginName, bool bFullPath = false);
 
+	/**
+	 * Returns the plugin folder from its uplugin file path.
+	 * @param PluginFilePath Plugin descriptor file path
+	 */
+	static FString GetPluginFolder(const FString& PluginFilePath, bool bFullPath = false);
+
 	/** 
 	 * Returns the uplugin file path.
 	 * @param PluginLocation directory that contains the plugin folder
@@ -27,6 +33,12 @@ public:
 	 * @param bFullPath ensures a full path is returned
 	 */
 	static FString GetPluginFilePath(const FString& PluginLocation, const FString& PluginName, bool bFullPath = false);
+
+	/**
+	 * Returns the plugin name from its uplugin file path.
+	 * @param PluginFilePath Plugin descriptor file path
+	 */
+	static FString GetPluginName(const FString& PluginFilePath);
 
 	/**
 	 * Returns the plugin Content folder.
@@ -37,12 +49,24 @@ public:
 	static FString GetPluginContentFolder(const FString& PluginLocation, const FString& PluginName, bool bFullPath = false);
 
 	/**
+	 * Returns the plugin Content folder from its uplugin file path.
+	 * @param PluginFilePath Plugin descriptor file path
+	 */
+	static FString GetPluginContentFolder(const FString& PluginFilePath, bool bFullPath = false);
+
+	/**
 	 * Returns the plugin Resources folder.
 	 * @param PluginLocation directory that contains the plugin folder
 	 * @param PluginName name of the plugin
 	 * @param bFullPath ensures a full path is returned
 	 */
 	static FString GetPluginResourcesFolder(const FString& PluginLocation, const FString& PluginName, bool bFullPath = false);
+
+	/**
+	 * Returns the plugin Resources folder from its uplugin file path.
+	 * @param PluginFilePath Plugin descriptor file path
+	 */
+	static FString GetPluginResourcesFolder(const FString& PluginFilePath, bool bFullPath = false);
 
 	/**
 	 * Parameters for creating a new plugin.
@@ -95,11 +119,14 @@ public:
 			If no value is specified, the latest stable version is used. */
 		TOptional<uint32> VerseVersion;
 
+		/** Whether this plugin has SceneGraph enabled, which impacts the generated Verse Asset Digest. */
+		bool bEnableSceneGraph = false;
+
 		/** If to generate Verse source code definitions from assets contained in this plugin */
 		bool bEnableVerseAssetReflection = false;
 
 		/** enable iad for this plugin */
-		bool bEnableIAD;
+		bool bEnableIAD = false;
 
 		/** Whether this plugin should be enabled/disabled by default for any project. */
 		EPluginEnabledByDefault EnabledByDefault = EPluginEnabledByDefault::Unspecified;
@@ -124,9 +151,15 @@ public:
 
 		/**
 		 * Folders containing template files to copy into the plugin folder (Required if Descriptor.Modules is not empty).
-		 * Occurrences of the string PLUGIN_NAME in the filename or file content will be replaced by the plugin name.
+		 * Occurrences of the string PLUGIN_NAME in the filename or file content will be replaced by NameToReplace.
 		 */
 		TArray<FString> TemplateFolders;
+
+		/**
+		 * String used to replace PLUGIN_NAME in templates.
+		 * If empty, the plugin name will be used.
+		 */
+		FString NameToReplace;
 	};
 
 	/**
@@ -210,8 +243,33 @@ public:
 	 * @note MountParams.OutFailReason outputs the reason the plugin creation or loading failed (if applicable)
 	 * @note Will fail if the plugin already exists
 	 */
+	UE_DEPRECATED(5.6, "Please set NameToReplace in the FNewPluginParamsWithDescriptor and call the CreateAndLoadNewPlugin overload without the NameToReplace parameter.")
 	static TSharedPtr<IPlugin> CreateAndLoadNewPlugin(const FString& PluginName, const FString& NameToReplace, const FString& PluginLocation, const FNewPluginParamsWithDescriptor& CreationParams, FLoadPluginParams& LoadParams);
 	
+	/**
+	 * Helper to create and load a new plugin
+	 * @param PluginFilePath Plugin descriptor file path
+	 * @param CreationParams Plugin creation parameters
+	 * @param MountParams Plugin loading parameters
+	 * @return The newly created plugin. If something goes wrong during the creation process, the plugin folder gets deleted and null is returned.
+	 * @note MountParams.OutFailReason outputs the reason the plugin creation or loading failed (if applicable)
+	 * @note Will fail if the plugin already exists
+	 * @note This function can circumvent the standard plugin directory structure, in which case the newly created plugin may also need to be loaded by full path
+	 */
+	static TSharedPtr<IPlugin> CreateAndLoadNewPlugin(const FString& PluginFilePath, const FNewPluginParams& CreationParams, FLoadPluginParams& LoadParams);
+
+	/**
+	 * Helper to create and load a new plugin
+	 * @param PluginFilePath Plugin descriptor file path
+	 * @param CreationParams Plugin creation parameters
+	 * @param LoadParams Plugin loading parameters
+	 * @return The newly created plugin. If something goes wrong during the creation process, the plugin folder gets deleted and null is returned.
+	 * @note MountParams.OutFailReason outputs the reason the plugin creation or loading failed (if applicable)
+	 * @note Will fail if the plugin already exists
+	 * @note This function can circumvent the standard plugin directory structure, in which case the newly created plugin may also need to be loaded by full path
+	 */
+	static TSharedPtr<IPlugin> CreateAndLoadNewPlugin(const FString& PluginFilePath, const FNewPluginParamsWithDescriptor& CreationParams, FLoadPluginParams& LoadParams);
+
 	/**
 	 * Helper to create and mount a new plugin.
 	 * @param PluginName Plugin name
@@ -265,21 +323,21 @@ public:
 
 	/**
 	 * Load/mount the specified plugin
-	 * @param PluginFileName Plugin descriptor file path
+	 * @param PluginFilePath Plugin descriptor file path
 	 * @param LoadParams Plugin loading parameters
 	 * @return The loaded plugin or null on failure
 	 */
-	static TSharedPtr<IPlugin> LoadPlugin(const FString& PluginFileName, FLoadPluginParams& LoadParams);
+	static TSharedPtr<IPlugin> LoadPlugin(const FString& PluginFilePath, FLoadPluginParams& LoadParams);
 
 	/**
 	 * Load/mount the specified plugin
-	 * @param PluginFileName Plugin descriptor file path
+	 * @param PluginFilePath Plugin descriptor file path
 	 * @return The loaded plugin or null on failure
 	 */
-	static TSharedPtr<IPlugin> LoadPlugin(const FString& PluginFileName)
+	static TSharedPtr<IPlugin> LoadPlugin(const FString& PluginFilePath)
 	{
 		FLoadPluginParams Params;
-		return LoadPlugin(PluginFileName, Params);
+		return LoadPlugin(PluginFilePath, Params);
 	}
 
 	/**
@@ -415,6 +473,15 @@ public:
 	static bool ValidateNewPluginNameAndLocation(const FString& PluginName, const FString& PluginLocation = FString(), FText* FailReason = nullptr);
 
 	/**
+	 * Validate that the plugin name is valid, that the name isn't already used by a registered plugin
+	 * and optionally that there isn't an unregistered plugin with that name that exists at the plugin folder
+	 * @param PluginFilePath Plugin descriptor file path
+	 * @param FailReason Optional output text describing why the validation failed
+	 * @return
+	 */
+	static bool ValidateNewPluginFilePath(const FString& PluginFilePath, FText* FailReason = nullptr);
+
+	/**
 	 * Returns whether the specified plugin name is valid, regardless of whether it's already used
 	 * @param PluginName Plugin name
 	 * @param FailReason Optional output text specifying what is wrong with the plugin name
@@ -424,7 +491,3 @@ public:
 };
 
 #endif //if WITH_EDITOR
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

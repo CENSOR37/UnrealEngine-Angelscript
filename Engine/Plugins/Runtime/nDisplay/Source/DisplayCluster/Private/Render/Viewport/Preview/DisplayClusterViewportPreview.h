@@ -76,7 +76,7 @@ public:
 
 public:
 	/** Update preview resources for this viewport. */
-	void Update();
+	void Update(TSet<const UMeshComponent*>& MeshComponentsVisited);
 
 	/** Release preview resources and materials for this viewport. */
 	void Release();
@@ -93,15 +93,6 @@ public:
 	* @return - an instance of FSceneView or nullptr in case of failure.
 	*/
 	FSceneView* CalcSceneView(class FSceneViewFamilyContext& InOutViewFamily, uint32 ContextNum);
-
-	/**
-	* Calculate viewport math
-	*
-	* @param ContextNum - context index for rendering
-	*
-	* @return - true if viewport can be rendered
-	*/
-	bool CalculateViewportContext(uint32 ContextNum);
 
 	/** Returns true once if this type of log message can be displayed for the first time.*/
 	bool CanShowLogMsgOnce(const EDisplayClusterViewportPreviewShowLogMsgOnce& InLogState)
@@ -130,7 +121,12 @@ protected:
 	TSharedPtr<FDisplayClusterViewportResource, ESPMode::ThreadSafe> GetOutputPreviewTargetableResources() const;
 
 	/** Calculating stereoviewer offset for preview. */
-	bool CalculateStereoViewOffset(FDisplayClusterViewport& InViewport, const uint32 InContextNum, FRotator& ViewRotation, FVector& ViewLocation);
+	bool CalculateStereoViewOffset(
+		FDisplayClusterViewport& InViewport,
+		const uint32 InContextNum,
+		FRotator& ViewRotation,
+		FVector& ViewLocation,
+		FVector& StereoViewLocation);
 
 	/** Get viewport context projection matrix. */
 	FMatrix GetStereoProjectionMatrix(FDisplayClusterViewport& InViewport, const uint32 InContextNum);

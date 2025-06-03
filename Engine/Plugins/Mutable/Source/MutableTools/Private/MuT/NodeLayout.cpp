@@ -19,7 +19,7 @@ namespace mu
 	FNodeType NodeLayout::StaticType = FNodeType(Node::EType::Layout, Node::GetStaticType() );
 
 
-	void NodeLayout::GenerateLayoutBlocks(const Ptr<Mesh>& Mesh, int32 LayoutIndex )
+	void NodeLayout::GenerateLayoutBlocks(const TSharedPtr<FMesh>& Mesh, int32 LayoutIndex )
 	{
 		if (!(Mesh && LayoutIndex >= 0 && Size.X > 0 && Size.Y > 0))
 		{
@@ -33,8 +33,8 @@ namespace mu
 		{
 			UVs.SetNumUninitialized(IndexCount * 2);
 
-			UntypedMeshBufferIteratorConst IndexIt(Mesh->GetIndexBuffers(), MBS_VERTEXINDEX, 0);
-			UntypedMeshBufferIteratorConst TexIt(Mesh->GetVertexBuffers(), MBS_TEXCOORDS, LayoutIndex);
+			UntypedMeshBufferIteratorConst IndexIt(Mesh->GetIndexBuffers(), EMeshBufferSemantic::VertexIndex, 0);
+			UntypedMeshBufferIteratorConst TexIt(Mesh->GetVertexBuffers(), EMeshBufferSemantic::TexCoords, LayoutIndex);
 
 			int32 TriangleCount = IndexCount / 3;
 			for (int32 TriangleIndex = 0; TriangleIndex < TriangleCount; ++TriangleIndex)
@@ -225,7 +225,7 @@ namespace mu
 	}
 
 
-	void NodeLayout::GenerateLayoutBlocksFromUVIslands(const Ptr<Mesh>& Mesh, int32 LayoutIndex, bool bMergeChildBlocks)
+	void NodeLayout::GenerateLayoutBlocksFromUVIslands(const TSharedPtr<FMesh>& Mesh, int32 LayoutIndex, bool bMergeChildBlocks)
 	{
 		if (!(Mesh && LayoutIndex >= 0 && Size.X > 0 && Size.Y > 0))
 		{
@@ -247,9 +247,9 @@ namespace mu
 		VertexToFaceMap.Reserve(NumVertices*4);
 
 		// Find Unique Vertices
-		MeshCreateCollapsedVertexMap(Mesh.get(), CollapsedVertices);
+		MeshCreateCollapsedVertexMap(Mesh.Get(), CollapsedVertices);
 
-		UntypedMeshBufferIteratorConst ItIndices(Mesh->GetIndexBuffers(), MBS_VERTEXINDEX);
+		UntypedMeshBufferIteratorConst ItIndices(Mesh->GetIndexBuffers(), EMeshBufferSemantic::VertexIndex);
 		for (int32 TriangleIndex = 0; TriangleIndex < NumTriangles; ++TriangleIndex)
 		{
 			uint32 Index0 = ItIndices.GetAsUINT32();
@@ -283,12 +283,12 @@ namespace mu
 		{
 			int32 TexCoordsBufferIndex = -1;
 			int32 TexCoordsChannelIndex = -1;
-			Mesh->GetVertexBuffers().FindChannel(MBS_TEXCOORDS, LayoutIndex, &TexCoordsBufferIndex, &TexCoordsChannelIndex);
+			Mesh->GetVertexBuffers().FindChannel(EMeshBufferSemantic::TexCoords, LayoutIndex, &TexCoordsBufferIndex, &TexCoordsChannelIndex);
 			check(TexCoordsBufferIndex >= 0);
 			check(TexCoordsChannelIndex >= 0);
 
 			const FMeshBufferChannel& TexCoordsChannel = Mesh->VertexBuffers.Buffers[TexCoordsBufferIndex].Channels[TexCoordsChannelIndex];
-			check(TexCoordsChannel.Semantic == MBS_TEXCOORDS);
+			check(TexCoordsChannel.Semantic == EMeshBufferSemantic::TexCoords);
 
 			uint8* TexCoordData = Mesh->GetVertexBuffers().GetBufferData(TexCoordsBufferIndex);
 			int32 ElemSize = Mesh->GetVertexBuffers().GetElementSize(TexCoordsBufferIndex);
@@ -299,11 +299,11 @@ namespace mu
 			for (int32 VertexIndex = 0; VertexIndex < NumVertices; ++VertexIndex)
 			{
 				FVector2f& UV = TexCoords[VertexIndex];
-				if (TexCoordsChannel.Format == MBF_FLOAT32)
+				if (TexCoordsChannel.Format == EMeshBufferFormat::Float32)
 				{
 					UV = *((FVector2f*)pVertices);
 				}
-				else if (TexCoordsChannel.Format == MBF_FLOAT16)
+				else if (TexCoordsChannel.Format == EMeshBufferFormat::Float16)
 				{
 					const FFloat16* pUV = reinterpret_cast<const FFloat16*>(pVertices);
 					UV = FVector2f(float(pUV[0]), float(pUV[1]));
@@ -487,7 +487,7 @@ namespace mu
 			// TODO: Size?
 			int32 SizeX = 1024;
 			int32 SizeY = 1024;
-			Ptr<Image> Mask = new Image(SizeX, SizeY, 1, EImageFormat::IF_L_UBYTE, EInitializationType::Black);
+			TSharedPtr<FImage> Mask = MakeShared<FImage>(SizeX, SizeY, 1, EImageFormat::L_UByte, EInitializationType::Black);
 			const TArrayView<uint8> ImageData = Mask->DataStorage.GetLOD(0);
 
 			for (int32 TriangleIndex = 0; TriangleIndex < NumTriangles; ++TriangleIndex)
@@ -525,8 +525,8 @@ namespace mu
 			}
 
 			// TODO: Clamp UV islands always?
-			ImageGrow(Mask.get());
-			ImageGrow(Mask.get());
+			ImageGrow(Mask.Get());
+			ImageGrow(Mask.Get());
 
 			Block.Mask = Mask;
 		}

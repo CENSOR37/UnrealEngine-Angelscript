@@ -397,7 +397,6 @@ TArray<INiagaraMergeManager::FMergeEmitterResults> UNiagaraEmitter::MergeChanges
 
 			// Update the last merged source and clear it's stand alone and public flags since it's not an asset.
 			VersionedParentAtLastMerge.Emitter = VersionedParent.Emitter->DuplicateWithoutMerging(this);
-			VersionedParentAtLastMerge.Emitter->ClearFlags(RF_Standalone | RF_Public);
 			VersionedParentAtLastMerge.Emitter->DisableVersioning(VersionedParent.Version);
 			VersionedParentAtLastMerge.Version = VersionedParent.Version;
 		}
@@ -469,7 +468,12 @@ UNiagaraEmitter* UNiagaraEmitter::DuplicateWithoutMerging(UObject* InOuter)
 	UNiagaraEmitter* Duplicate;
 	{
 		TParentGuard ParentGuard(VersionData);
-		Duplicate = Cast<UNiagaraEmitter>(StaticDuplicateObject(this, InOuter));
+
+		// Reset the linker to the last version to make sure PostLoad on the duplicated object is not doing any data conversion, squashing new properties with not properly initialized _DEPRECATED members.
+		ResetLoaders(InOuter->GetPackage());
+		FObjectDuplicationParameters DuplicationParameters(this, InOuter);
+		DuplicationParameters.FlagMask = GetFlags() & ~(RF_Standalone | RF_Public);
+		Duplicate = Cast<UNiagaraEmitter>(StaticDuplicateObjectEx(DuplicationParameters));
 	}
 	return Duplicate;
 }
@@ -672,7 +676,7 @@ void UNiagaraEmitter::PostLoad()
 		{
 			if ( Data.SimTarget == ENiagaraSimTarget::GPUComputeSim )
 			{
-				Data.bGpuAlwaysRunParticleUpdateScript = Data.bInterpolatedSpawning ? false : true;
+				Data.bGpuAlwaysRunParticleUpdateScript = Data.UsesInterpolatedSpawning();
 			}
 			else
 			{
@@ -716,6 +720,11 @@ void FVersionedNiagaraEmitterData::PostLoad(UNiagaraEmitter& Emitter, int32 Niag
 		{
 			EventScript.UpdateAttributeInitialValues = false;
 		}
+	}
+
+	if (NiagaraVer < FNiagaraCustomVersion::AddedNewInterpolatedSpawnMode && bInterpolatedSpawning_DEPRECATED)
+	{
+		InterpolatedSpawnMode = ENiagaraInterpolatedSpawnMode::Interpolation;
 	}
 #endif
 
@@ -852,9 +861,9 @@ void FVersionedNiagaraEmitterData::PostLoad(UNiagaraEmitter& Emitter, int32 Niag
 	if (SpawnScriptProps.Script)
 	{
 		bool bActualInterpolatedSpawning = SpawnScriptProps.Script->IsInterpolatedParticleSpawnScript();
-		if (bInterpolatedSpawning != bActualInterpolatedSpawning)
+		if (UsesInterpolatedSpawning() != bActualInterpolatedSpawning)
 		{
-			bInterpolatedSpawning = false;
+			InterpolatedSpawnMode = ENiagaraInterpolatedSpawnMode::NoInterpolation;
 			if (bActualInterpolatedSpawning)
 			{
 #if WITH_EDITORONLY_DATA
@@ -1209,14 +1218,15 @@ void UNiagaraEmitter::PostEditChangeVersionedProperty(FPropertyChangedEvent& Pro
 
 	bool bNeedsRecompile = false;
 	bool bRecomputeExecutionOrder = false;
-	if (PropertyName == GET_MEMBER_NAME_CHECKED(FVersionedNiagaraEmitterData, bInterpolatedSpawning))
+	if (PropertyName == GET_MEMBER_NAME_CHECKED(FVersionedNiagaraEmitterData, InterpolatedSpawnMode))
 	{
-		bool bActualInterpolatedSpawning = EmitterData->SpawnScriptProps.Script->IsInterpolatedParticleSpawnScript();
-		if (EmitterData->bInterpolatedSpawning != bActualInterpolatedSpawning)
+		ENiagaraInterpolatedSpawnMode ScriptInterpolationMode = EmitterData->SpawnScriptProps.Script->GetComputedVMCompilationId().InterpolatedSpawnMode;
+		ENiagaraInterpolatedSpawnMode EmitterInterpolationMode = EmitterData->InterpolatedSpawnMode;
+		if (EmitterInterpolationMode != ScriptInterpolationMode)
 		{
 			//Recompile spawn script if we've altered the interpolated spawn property.
-			EmitterData->SpawnScriptProps.Script->SetUsage(EmitterData->bInterpolatedSpawning ? ENiagaraScriptUsage::ParticleSpawnScriptInterpolated : ENiagaraScriptUsage::ParticleSpawnScript);
-			UE_LOG(LogNiagara, Log, TEXT("Updating script usage: Script->IsInterpolatdSpawn %d Emitter->bInterpolatedSpawning %d"), (int32)EmitterData->SpawnScriptProps.Script->IsInterpolatedParticleSpawnScript(), EmitterData->bInterpolatedSpawning);
+			EmitterData->SpawnScriptProps.Script->SetUsage(EmitterData->UsesInterpolatedSpawning() ? ENiagaraScriptUsage::ParticleSpawnScriptInterpolated : ENiagaraScriptUsage::ParticleSpawnScript);
+			UE_LOG(LogNiagara, Log, TEXT("Updating script usage: Script->IsInterpolatdSpawn %d Emitter->bInterpolatedSpawning %d"), (int32)EmitterData->SpawnScriptProps.Script->IsInterpolatedParticleSpawnScript(), EmitterData->UsesInterpolatedSpawning());
 			if (EmitterData->GraphSource != nullptr)
 			{
 				EmitterData->GraphSource->MarkNotSynchronized(TEXT("Emitter interpolated spawn changed"));
@@ -1433,6 +1443,16 @@ const TSharedPtr<FNiagaraGraphCachedDataBase, ESPMode::ThreadSafe>& UNiagaraEmit
 	EmitterData->CachedTraversalData = NiagaraModule.CacheGraphTraversal(this, EmitterVersion);
 	return EmitterData->CachedTraversalData;
 }
+
+void UNiagaraEmitter::InvalidateCachedTraversalData(const FGuid& EmitterVersion)
+{
+	const FVersionedNiagaraEmitterData* EmitterData = GetEmitterData(EmitterVersion);
+	if (EmitterData->CachedTraversalData.IsValid() && EmitterData->CachedTraversalData->IsValidForEmitter(EmitterData))
+	{
+		EmitterData->CachedTraversalData.Reset();
+	}
+}
+
 #endif // WITH_EDITORONLY_DATA
 
 bool UNiagaraEmitter::IsEnabledOnPlatform(const FString& PlatformName)const
@@ -1601,7 +1621,7 @@ void FVersionedNiagaraEmitterData::GetScripts(TArray<UNiagaraScript*>& OutScript
 	}
 }
 
-UNiagaraScript* FVersionedNiagaraEmitterData::GetScript(ENiagaraScriptUsage Usage, FGuid UsageId)
+UNiagaraScript* FVersionedNiagaraEmitterData::GetScript(ENiagaraScriptUsage Usage, FGuid UsageId) const
 {
 	TArray<UNiagaraScript*> Scripts;
 	GetScripts(Scripts, false);
@@ -1695,10 +1715,11 @@ void FVersionedNiagaraEmitterData::CacheFromCompiledData(const FNiagaraDataSetCo
 		}
 
 		// See how many particles we can fit in a GPU buffer. This number can be quite small on some platforms.
-		const uint64 MaxBufferElements = (GNiagaraEmitterMaxGPUBufferElements > 0) ? uint64(GNiagaraEmitterMaxGPUBufferElements) : GetMaxBufferDimension();
-
+		const uint64 MaxViewDimensionForTypedBuffer = GRHIGlobals.MaxViewDimensionForTypedBuffer;
+		const uint64 MaxBufferElements = (GNiagaraEmitterMaxGPUBufferElements > 0) ? uint64(GNiagaraEmitterMaxGPUBufferElements) : MaxViewDimensionForTypedBuffer;
+		const uint64 ClampedMaxBufferElements = (int32)FMath::Min<int64>(MaxBufferElements, TNumericLimits<int32>::Max());
 		// Don't just cast the result of the division to 32-bit, since that will produce garbage if MaxNumInstances is larger than UINT_MAX. Saturate instead.
-		MaxAllocationCount = (uint32)FMath::Min(MaxBufferElements / MaxGPUBufferComponents, (uint64)UINT_MAX);
+		MaxAllocationCount = (uint32)FMath::Min(ClampedMaxBufferElements / MaxGPUBufferComponents, (uint64)UINT_MAX);
 		MaxInstanceCount = MaxAllocationCount;
 
 		if (SimTarget == ENiagaraSimTarget::GPUComputeSim)
@@ -1710,7 +1731,7 @@ void FVersionedNiagaraEmitterData::CacheFromCompiledData(const FNiagaraDataSetCo
 			if (MaxAllocationCount < NiagaraComputeMaxThreadGroupSize)
 			{
 				MaxAllocationCount = NiagaraComputeMaxThreadGroupSize;
-				check(MaxAllocationCount * MaxGPUBufferComponents <= GetMaxBufferDimension());
+				check(MaxAllocationCount * MaxGPUBufferComponents <= MaxViewDimensionForTypedBuffer);
 			}
 
 			// -1 because we need a scratch instance on the GPU
@@ -1983,6 +2004,11 @@ void FVersionedNiagaraEmitterData::CacheFromShaderCompiled()
 			}
 		}
 	}
+}
+
+bool FVersionedNiagaraEmitterData::UsesInterpolatedSpawning() const
+{
+	return InterpolatedSpawnMode != ENiagaraInterpolatedSpawnMode::NoInterpolation;
 }
 
 void UNiagaraEmitter::UpdateEmitterAfterLoad()
@@ -2856,13 +2882,15 @@ void UNiagaraEmitter::CheckVersionDataAvailable()
 	Data.RendererProperties = RendererProperties_DEPRECATED;
 	Data.ScalabilityOverrides = ScalabilityOverrides_DEPRECATED;
 	Data.AttributesToPreserve = AttributesToPreserve_DEPRECATED;
-	Data.bInterpolatedSpawning = bInterpolatedSpawning_DEPRECATED;
 	Data.bRequiresPersistentIDs = bRequiresPersistentIDs_DEPRECATED;
 	Data.EventHandlerScriptProps = EventHandlerScriptProps_DEPRECATED;
 	Data.SharedEventGeneratorIds = SharedEventGeneratorIds_DEPRECATED;
 	Data.EmitterSpawnScriptProps = EmitterSpawnScriptProps_DEPRECATED;
 	Data.EmitterUpdateScriptProps = EmitterUpdateScriptProps_DEPRECATED;
 	Data.MaxGPUParticlesSpawnPerFrame = MaxGPUParticlesSpawnPerFrame_DEPRECATED;
+	
+	Data.bInterpolatedSpawning_DEPRECATED = bInterpolatedSpawning_DEPRECATED;
+	Data.InterpolatedSpawnMode = bInterpolatedSpawning_DEPRECATED ? ENiagaraInterpolatedSpawnMode::Interpolation : ENiagaraInterpolatedSpawnMode::NoInterpolation;
 
 	if (bFixedBounds_DEPRECATED)
 	{
@@ -2904,12 +2932,14 @@ void UNiagaraEmitter::CheckVersionDataAvailable()
 #endif
 
 FVersionedNiagaraEmitterData::FVersionedNiagaraEmitterData()
-	: bInterpolatedSpawning(false)
+	: InterpolatedSpawnMode(ENiagaraInterpolatedSpawnMode::NoInterpolation)
 #if WITH_EDITORONLY_DATA
+	, bInterpolatedSpawning_DEPRECATED(false)
 	, bGpuAlwaysRunParticleUpdateScript(false)
 #endif
 	, bRequiresPersistentIDs(false)
 	, MaxGPUParticlesSpawnPerFrame(0)
+	, bIsAllowedToExecute(true)
 	, bRequiresViewUniformBuffer(false)
 	, bNeedsPartialDepthTexture(false)
 #if WITH_EDITORONLY_DATA
@@ -3660,7 +3690,6 @@ void UNiagaraEmitter::SetParent(const FVersionedNiagaraEmitter& InParent)
 		FVersionedNiagaraEmitterData& EmitterData = VersionData[0];
 		EmitterData.VersionedParent = InParent;
 		EmitterData.VersionedParentAtLastMerge.Emitter = InParent.Emitter->DuplicateWithoutMerging(this);
-		EmitterData.VersionedParentAtLastMerge.Emitter->ClearFlags(RF_Standalone | RF_Public);
 		EmitterData.VersionedParentAtLastMerge.Emitter->DisableVersioning(InParent.Version);
 		EmitterData.VersionedParentAtLastMerge.Version = InParent.Version;
 
@@ -3720,6 +3749,12 @@ void UNiagaraEmitter::ResolveScalabilitySettings()
 					EmitterData.CurrentScalabilitySettings.SpawnCountScale = Override.SpawnCountScale;
 				}
 			}
+		}
+
+		// Clear out any allocation estimates as changing scalability could change the max spawn count
+		if (EmitterData.RuntimeEstimation.AllocationEstimate > 0)
+		{
+			EmitterData.ClearRuntimeAllocationEstimate(INDEX_NONE);
 		}
 	}
 }

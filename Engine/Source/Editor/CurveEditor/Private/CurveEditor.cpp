@@ -10,6 +10,7 @@
 #include "CurveEditorSettings.h"
 #include "CurveEditorSnapMetrics.h"
 #include "CurveEditorAxis.h"
+#include "CurveEditorZoomScaleConfig.h"
 #include "CurveModel.h"
 #include "Curves/KeyHandle.h"
 #include "Curves/RichCurve.h"
@@ -22,6 +23,7 @@
 #include "Framework/Commands/UICommandList.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "Framework/SlateDelegates.h"
+#include "HAL/IConsoleManager.h"
 #include "HAL/PlatformApplicationMisc.h"
 #include "ICurveEditorExtension.h"
 #include "ICurveEditorModule.h"
@@ -37,6 +39,7 @@
 #include "Math/UnrealMathUtility.h"
 #include "Misc/FrameNumber.h"
 #include "Misc/FrameTime.h"
+#include "Misc/KeyPasteArgs.h"
 #include "Modules/ModuleManager.h"
 #include "SCurveEditor.h" // for access to LogCurveEditor
 #include "SCurveEditorPanel.h"
@@ -55,6 +58,8 @@
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UnrealNames.h"
 #include "UnrealExporter.h"
+#include "Misc/SmartSnap.h"
+#include "Modification/Utils/ScopedSelectionTransaction.h"
 #include "Widgets/Colors/SColorPicker.h"
 #include "Widgets/Notifications/SNotificationList.h"
 
@@ -103,11 +108,13 @@ void FCurveEditor::InitCurveEditor(const FCurveEditorInitParams& InInitParams)
 	ICurveEditorModule& CurveEditorModule = FModuleManager::LoadModuleChecked<ICurveEditorModule>("CurveEditor");
 
 	Selection = FCurveEditorSelection(SharedThis(this));
+	ZoomScalingAttr = InInitParams.ZoomScalingAttr;
 
 	// Editor Extensions can be registered in the Curve Editor module. To allow users to derive from FCurveEditor
 	// we have to manually reach out to the module and get a list of extensions to create an instance of them.
 	// If none of your extensions are showing up, it's because you forgot to call this function after construction
 	// We're not allowed to use SharedThis(...) in a Constructor so it must exist as a separate function call.
+	EditorExtensions.Append(InInitParams.AdditionalEditorExtensions);
 	TArrayView<const FOnCreateCurveEditorExtension> Extensions = CurveEditorModule.GetEditorExtensions();
 	for (int32 DelegateIndex = 0; DelegateIndex < Extensions.Num(); ++DelegateIndex)
 	{
@@ -118,6 +125,7 @@ void FCurveEditor::InitCurveEditor(const FCurveEditorInitParams& InInitParams)
 		EditorExtensions.Add(NewExtension);
 	}
 
+
 	TArrayView<const FOnCreateCurveEditorToolExtension> Tools = CurveEditorModule.GetToolExtensions();
 	for (int32 DelegateIndex = 0; DelegateIndex < Tools.Num(); ++DelegateIndex)
 	{
@@ -126,9 +134,11 @@ void FCurveEditor::InitCurveEditor(const FCurveEditorInitParams& InInitParams)
 		// We call a delegate and have the delegate create the instance to cover cross-module
 		AddTool(Tools[DelegateIndex].Execute(SharedThis(this)));
 	}
+	
 	SuspendBroadcastCount = 0;
 	// Listen to global undo so we can fix up our selection state for keys that no longer exist.
 	GEditor->RegisterForUndo(this);
+	TransactionManager = MakeUnique<UE::CurveEditor::FTransactionManager>(SharedThis(this));
 }
 
 int32 FCurveEditor::GetSupportedTangentTypes()
@@ -204,17 +214,29 @@ void FCurveEditor::ClearAxes()
 
 FCurveModelID FCurveEditor::AddCurve(TUniquePtr<FCurveModel>&& InCurve)
 {
-	FCurveModelID NewID = FCurveModelID::Unique();
+	check(InCurve);
+	
+	// The curve ID is relevant e.g. for undo / redo.
+	// You can undo / redo selecting keys: if undo past a transaction that called FCurveEditor::AddCurve, redoing that transaction needs to add back
+	// the same curve ID so redoing the key selection also works.
+	// If InCurve has no ID set, GetOrInitId will set it here. If the caller actually specifies an ID and that ID is added already, they have a
+	// mistake in their business logic.
+	const FCurveModelID& CurveId = InCurve->GetOrInitId();
+	if (!ensureMsgf(!CurveData.Contains(CurveId), TEXT("Investigate what caused the double-addition and fix it!")))
+	{
+		return FCurveModelID();
+	}
+	
 	FCurveModel *Curve = InCurve.Get();
 
-	CurveData.Add(NewID, MoveTemp(InCurve));
+	CurveData.Add(CurveId, MoveTemp(InCurve));
 
 	// Add child curves
 	TArray<TUniquePtr<FCurveModel>> ChildCurvesArray;
 	Curve->MakeChildCurves(ChildCurvesArray);
 	for (TUniquePtr<FCurveModel>& Child : ChildCurvesArray)
 	{
-		ChildCurves.Add(NewID, AddCurve(MoveTemp(Child)));
+		ChildCurves.Add(CurveId, AddCurve(MoveTemp(Child)));
 	}
 
 	++ActiveCurvesSerialNumber;
@@ -222,7 +244,7 @@ FCurveModelID FCurveEditor::AddCurve(TUniquePtr<FCurveModel>&& InCurve)
 	{
 		OnCurveArrayChanged.Broadcast(Curve, true, this);
 	}
-	return NewID;
+	return CurveId;
 }
 
 void FCurveEditor::BroadcastCurveChanged(FCurveModel* InCurve)
@@ -424,6 +446,7 @@ bool FCurveEditor::ShouldAutoFrame() const
 
 void FCurveEditor::BindCommands()
 {
+	using namespace UE::CurveEditor;
 	UCurveEditorSettings* CurveSettings = Settings;
 		
 	CommandList->MapAction(FGenericCommands::Get().Undo,   FExecuteAction::CreateLambda([]{ GEditor->UndoTransaction(); }));
@@ -432,8 +455,15 @@ void FCurveEditor::BindCommands()
 
 	CommandList->MapAction(FGenericCommands::Get().Cut, FExecuteAction::CreateSP(this, &FCurveEditor::CutSelection));
 	CommandList->MapAction(FGenericCommands::Get().Copy, FExecuteAction::CreateSP(this, &FCurveEditor::CopySelection));
-	CommandList->MapAction(FGenericCommands::Get().Paste, FExecuteAction::CreateSP(this, &FCurveEditor::PasteKeys, TSet<FCurveModelID>(), false));
-	CommandList->MapAction(FCurveEditorCommands::Get().PasteOverwriteRange, FExecuteAction::CreateSP(this, &FCurveEditor::PasteKeys, TSet<FCurveModelID>(), true));
+	CommandList->MapAction(FGenericCommands::Get().Paste, FExecuteAction::CreateSP(this, &FCurveEditor::PasteKeys,
+		FKeyPasteArgs{ .Mode = ECurveEditorPasteMode::OverwriteRange,	.Flags = ECurveEditorPasteFlags::Default }
+		));
+	CommandList->MapAction(FCurveEditorCommands::Get().PasteAndMerge, FExecuteAction::CreateSP(this, &FCurveEditor::PasteKeys,
+		FKeyPasteArgs{ .Mode = ECurveEditorPasteMode::Merge,			.Flags = ECurveEditorPasteFlags::Default }
+		));
+	CommandList->MapAction(FCurveEditorCommands::Get().PasteRelative, FExecuteAction::CreateSP(this, &FCurveEditor::PasteKeys,
+		FKeyPasteArgs{ .Mode = ECurveEditorPasteMode::OverwriteRange,	.Flags = ECurveEditorPasteFlags::Default | ECurveEditorPasteFlags::Relative }
+		));
 
 	CommandList->MapAction(FCurveEditorCommands::Get().ZoomToFit, FExecuteAction::CreateSP(this, &FCurveEditor::ZoomToFit, EAxisList::All));
 	CommandList->MapAction(FCurveEditorCommands::Get().ZoomToFitHorizontal, FExecuteAction::CreateSP(this, &FCurveEditor::ZoomToFit, EAxisList::X));
@@ -463,6 +493,9 @@ void FCurveEditor::BindCommands()
 	CommandList->MapAction(FCurveEditorCommands::Get().SelectNone, FExecuteAction::CreateSP(this, &FCurveEditor::SelectNone));
 	CommandList->MapAction(FCurveEditorCommands::Get().InvertSelection, FExecuteAction::CreateSP(this, &FCurveEditor::InvertSelection));
 
+	CommandList->MapAction(FCurveEditorCommands::Get().MatchLastTangentToFirst, FExecuteAction::CreateSP(this, &FCurveEditor::MatchLastTangentToFirst,true));
+	CommandList->MapAction(FCurveEditorCommands::Get().MatchFirstTangentToLast, FExecuteAction::CreateSP(this, &FCurveEditor::MatchLastTangentToFirst,false));
+
 	{
 		FExecuteAction   ToggleInputSnapping     = FExecuteAction::CreateSP(this,   &FCurveEditor::ToggleInputSnapping);
 		FIsActionChecked IsInputSnappingEnabled  = FIsActionChecked::CreateSP(this, &FCurveEditor::IsInputSnappingEnabled);
@@ -473,11 +506,17 @@ void FCurveEditor::BindCommands()
 		CommandList->MapAction(FCurveEditorCommands::Get().ToggleOutputSnapping, ToggleOutputSnapping, FCanExecuteAction(), IsOutputSnappingEnabled);
 	}
 
+	// Flip Curve
+	CommandList->MapAction(FCurveEditorCommands::Get().FlipCurveHorizontal, FExecuteAction::CreateSP(this, &FCurveEditor::FlipCurve, ECurveFlipDirection::Horizontal));
+	CommandList->MapAction(FCurveEditorCommands::Get().FlipCurveVertical, FExecuteAction::CreateSP(this, &FCurveEditor::FlipCurve, ECurveFlipDirection::Vertical));
+
 	// Flatten and Straighten Tangents
 	{
 		CommandList->MapAction(FCurveEditorCommands::Get().FlattenTangents, FExecuteAction::CreateSP(this, &FCurveEditor::FlattenSelection), FCanExecuteAction::CreateSP(this, &FCurveEditor::CanFlattenOrStraightenSelection) );
 		CommandList->MapAction(FCurveEditorCommands::Get().StraightenTangents, FExecuteAction::CreateSP(this, &FCurveEditor::StraightenSelection), FCanExecuteAction::CreateSP(this, &FCurveEditor::CanFlattenOrStraightenSelection) );
 	}
+
+	CommandList->MapAction(FCurveEditorCommands::Get().SmartSnapKeys, FExecuteAction::CreateSP(this, &FCurveEditor::SmartSnapSelection), FCanExecuteAction::CreateSP(this, &FCurveEditor::CanSmartSnapSelection));
 
 	// Curve Colors
 	{
@@ -521,12 +560,19 @@ void FCurveEditor::BindCommands()
 	CommandList->MapAction(FCurveEditorCommands::Get().ToggleShowBufferedCurves,
 		FExecuteAction::CreateLambda( [CurveSettings]{ CurveSettings->SetShowBufferedCurves( !CurveSettings->GetShowBufferedCurves() ); } ),
 		FCanExecuteAction(),
-		FIsActionChecked::CreateLambda( [CurveSettings]{ return CurveSettings->GetShowBufferedCurves(); } ) );
+		FIsActionChecked::CreateLambda( [CurveSettings]{ return CurveSettings->GetShowBufferedCurves(); } )
+		);
 
 	CommandList->MapAction(FCurveEditorCommands::Get().ToggleShowCurveEditorCurveToolTips,
 		FExecuteAction::CreateLambda( [CurveSettings]{ CurveSettings->SetShowCurveEditorCurveToolTips( !CurveSettings->GetShowCurveEditorCurveToolTips() ); } ),
 		FCanExecuteAction(),
-		FIsActionChecked::CreateLambda( [CurveSettings]{ return CurveSettings->GetShowCurveEditorCurveToolTips(); } ) );
+		FIsActionChecked::CreateLambda( [CurveSettings]{ return CurveSettings->GetShowCurveEditorCurveToolTips(); } )
+		);
+	CommandList->MapAction(FCurveEditorCommands::Get().ToggleShowValueIndicatorLines,
+		FExecuteAction::CreateLambda( [CurveSettings]{ CurveSettings->SetShowValueIndicators( !CurveSettings->GetShowValueIndicators() ); } ),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateLambda( [CurveSettings]{ return CurveSettings->GetShowValueIndicators(); } )
+	);
 
 	// Deactivate Current Tool
 	CommandList->MapAction(FCurveEditorCommands::Get().DeactivateCurrentTool,
@@ -545,6 +591,15 @@ void FCurveEditor::BindCommands()
 	{
 		Pair.Value->BindCommands(CommandList.ToSharedRef());
 	}
+}
+
+TSharedPtr<UE::CurveEditor::FPromotedFilterContainer> FCurveEditor::GetToolbarPromotedFilters() const
+{
+	TSharedPtr<UE::CurveEditor::FPromotedFilterContainer> Result = ICurveEditorModule::Get().GetGlobalToolbarPromotedFilters();
+	checkf(Result, TEXT("Should be valid for the lifetime of the module"));
+
+	// In the future, we could extend FCurveEditor to have its own override for the globally promoted filters.
+	return Result;
 }
 
 FCurveSnapMetrics FCurveEditor::GetCurveSnapMetrics(FCurveModelID CurveModel) const
@@ -612,6 +667,15 @@ void FCurveEditor::ZoomToFitCurves(TArrayView<const FCurveModelID> CurveModelIDs
 void FCurveEditor::ZoomToFitSelection(EAxisList::Type Axes)
 {
 	ZoomToFitInternal(Axes, Selection.GetAll());
+}
+
+const FCurveEditorZoomScaleConfig& FCurveEditor::GetZoomScaleConfig() const
+{
+	const bool bCanCallGet = ZoomScalingAttr.IsBound() || ZoomScalingAttr.IsSet();
+	const FCurveEditorZoomScaleConfig* OverrideConfig = bCanCallGet ? ZoomScalingAttr.Get() : nullptr;
+	
+	static FCurveEditorZoomScaleConfig Default;
+	return OverrideConfig ? *OverrideConfig : Default;
 }
 
 void FCurveEditor::ZoomToFitInternal(EAxisList::Type Axes, const TMap<FCurveModelID, FKeyHandleSet>& CurveKeySet)
@@ -1171,6 +1235,7 @@ void FCurveEditor::ClearSelectionRange()
 
 void FCurveEditor::SelectAllKeys()
 {
+	const UE::CurveEditor::FScopedSelectionTransaction Transaction(SharedThis(this), LOCTEXT("SelectAllKeys", "Select all keys"));
 	for (FCurveModelID ID : GetEditedCurves())
 	{
 		if (FCurveModel* Curve = FindCurve(ID))
@@ -1184,6 +1249,7 @@ void FCurveEditor::SelectAllKeys()
 
 void FCurveEditor::SelectForward()
 {
+	const UE::CurveEditor::FScopedSelectionTransaction Transaction(SharedThis(this), LOCTEXT("SelectForward", "Select forward"));
 	Selection.Clear();
 
 	TSharedPtr<ITimeSliderController> TimeSliderController = WeakTimeSliderController.Pin();
@@ -1209,6 +1275,7 @@ void FCurveEditor::SelectForward()
 
 void FCurveEditor::SelectBackward()
 {
+	const UE::CurveEditor::FScopedSelectionTransaction Transaction(SharedThis(this), LOCTEXT("SelectBackward", "Select backward"));
 	Selection.Clear();
 
 	TSharedPtr<ITimeSliderController> TimeSliderController = WeakTimeSliderController.Pin();
@@ -1234,11 +1301,13 @@ void FCurveEditor::SelectBackward()
 
 void FCurveEditor::SelectNone()
 {
+	const UE::CurveEditor::FScopedSelectionTransaction Transaction(SharedThis(this));
 	Selection.Clear();
 }
 
 void FCurveEditor::InvertSelection()
 {
+	const UE::CurveEditor::FScopedSelectionTransaction Transaction(SharedThis(this), LOCTEXT("InvertSelection", "Invert selection"));
 	for (const TTuple<FCurveModelID, FKeyHandleSet>& Pair : Selection.GetAll())
 	{
 		FCurveModelID CurveModelID = Pair.Key;
@@ -1298,6 +1367,160 @@ void FCurveEditor::ToggleOutputSnapping()
 	else
 	{
 		OnOutputSnapEnabledChanged.ExecuteIfBound(NewValue);
+	}
+}
+void FCurveEditor::FlipCurveHorizontal(TArray<FKeyPosition>& AllKeyPositions, TArray<FKeyAttributes>& AllKeyAttributes, ECurveFlipRangeType RangeType,
+											  float InRangeMin, float InRangeMax, double CurveMinTime, double CurveMaxTime)
+{
+	float RangeMin = FLT_MAX;
+	float RangeMax = -FLT_MAX;
+
+	if (RangeType == ECurveFlipRangeType::CurveRange)
+	{
+		RangeMin = FMath::Min(CurveMinTime, RangeMin);
+		RangeMax = FMath::Max(CurveMaxTime, RangeMax);
+	}
+	else
+	{
+		RangeMin = InRangeMin;
+		RangeMax = InRangeMax;
+	}
+
+	// Loop through all keys to adjust positions and tangents
+	for (int32 Index = AllKeyPositions.Num() - 1; Index >= 0; --Index)
+	{
+		FKeyPosition& Position = AllKeyPositions[Index];
+		FKeyAttributes& Attributes = AllKeyAttributes[Index];
+
+		// Mirror x value
+		Position.InputValue = RangeMax - Position.InputValue + RangeMin;
+
+		// Mirror tangent 
+		if (Attributes.HasArriveTangent() && Attributes.HasLeaveTangent())
+		{
+			float ArriveTemp = Attributes.GetArriveTangent();
+			float LeaveTemp = Attributes.GetLeaveTangent();
+			Attributes.SetArriveTangent(-LeaveTemp);
+			Attributes.SetLeaveTangent(-ArriveTemp);
+		}
+
+		if (Attributes.HasTangentMode())
+		{
+			// Mirror tangent weight
+			if (Attributes.HasArriveTangentWeight() && Attributes.HasLeaveTangentWeight())
+			{
+				float ArriveWeightTemp = Attributes.GetArriveTangentWeight();
+				float LeaveWeightTemp = Attributes.GetLeaveTangentWeight();
+				Attributes.SetArriveTangentWeight(LeaveWeightTemp);
+				Attributes.SetLeaveTangentWeight(ArriveWeightTemp);
+			}
+			ERichCurveTangentMode TangentMode = Attributes.GetTangentMode();
+			Attributes.SetTangentMode(TangentMode);
+		}
+	}
+}
+
+void FCurveEditor::FlipCurveVertical(TArray<FKeyPosition>& AllKeyPositions, TArray<FKeyAttributes>& AllKeyAttributes, ECurveFlipRangeType RangeType,
+											float InRangeMin, float InRangeMax, double CurveMinVal, double CurveMaxVal)
+{
+	float RangeMin = FLT_MAX;
+	float RangeMax = -FLT_MAX;
+
+	if (RangeType == ECurveFlipRangeType::CurveRange)
+	{
+		RangeMin = FMath::Min(CurveMinVal, RangeMin);
+		RangeMax = FMath::Max(CurveMaxVal, RangeMax);
+	}
+	else if (RangeType == ECurveFlipRangeType::KeyRange)
+	{
+		for (int32 Index = AllKeyPositions.Num() - 1; Index >= 0; --Index)
+		{
+			FKeyPosition& Position = AllKeyPositions[Index];
+
+			RangeMin = FMath::Min(Position.OutputValue, RangeMin);
+			RangeMax = FMath::Max(Position.OutputValue, RangeMax);
+		}
+	}
+	else
+	{
+		RangeMin = InRangeMin;
+		RangeMax = InRangeMax;
+	}
+
+	// Loop through all keys to adjust positions and tangents
+	for (int32 Index = AllKeyPositions.Num() - 1; Index >= 0; --Index)
+	{
+		FKeyPosition& Position = AllKeyPositions[Index];
+		FKeyAttributes& Attributes = AllKeyAttributes[Index];
+
+		// Mirror y value
+		Position.OutputValue = RangeMax - Position.OutputValue + RangeMin;
+
+		// Mirror tangent
+		if (Attributes.HasArriveTangent())
+		{
+			float ArriveTemp = Attributes.GetArriveTangent();
+			Attributes.SetArriveTangent(-ArriveTemp);
+		}
+		if (Attributes.HasLeaveTangent())
+		{
+			float LeaveTemp = Attributes.GetLeaveTangent();
+			Attributes.SetLeaveTangent(-LeaveTemp);
+		}
+		if (Attributes.HasTangentMode())
+		{
+			ERichCurveTangentMode TangentMode = Attributes.GetTangentMode();
+			Attributes.SetTangentMode(TangentMode);
+		}
+	}
+}
+
+void FCurveEditor::FlipCurve(ECurveFlipDirection Direction)
+{
+	FScopedTransaction Transaction(LOCTEXT("FlipCurve", "Flip Curve"));
+	for (FCurveModelID ID : GetEditedCurves())
+	{
+		if (FCurveModel* Curve = FindCurve(ID))
+		{
+			// Init key handles
+			TArray<FKeyHandle> KeyHandles;
+			Curve->GetKeys(TNumericLimits<double>::Lowest(), TNumericLimits<double>::Max(), TNumericLimits<double>::Lowest(), TNumericLimits<double>::Max(), KeyHandles);
+
+			// Init key positions
+			TArray<FKeyPosition> AllKeyPositions;
+			AllKeyPositions.SetNum(KeyHandles.Num());
+			Curve->GetKeyPositions(KeyHandles, AllKeyPositions);
+
+			// Init key attributes
+			TArray<FKeyAttributes> AllKeyAttributes;
+			AllKeyAttributes.SetNum(KeyHandles.Num());
+			Curve->GetKeyAttributes(KeyHandles, AllKeyAttributes);
+
+			// If flipping horizontally
+			if (Direction == ECurveFlipDirection::Horizontal)
+			{
+				double MinTime, MaxTime;
+				Curve->GetTimeRange(MinTime, MaxTime);
+				FlipCurveHorizontal(AllKeyPositions, AllKeyAttributes, HorizontalCurveFlipRangeSettings.RangeType,
+										   HorizontalCurveFlipRangeSettings.MinRange, HorizontalCurveFlipRangeSettings.MaxRange, MinTime, MaxTime);
+			}
+
+			// If flipping vertically
+			if (Direction == ECurveFlipDirection::Vertical)
+			{
+				double MinVal, MaxVal;
+				Curve->GetValueRange(MinVal, MaxVal);
+				FlipCurveVertical(AllKeyPositions, AllKeyAttributes, VerticalCurveFlipRangeSettings.RangeType,
+										 VerticalCurveFlipRangeSettings.MinRange, VerticalCurveFlipRangeSettings.MaxRange, MinVal, MaxVal);
+			}
+
+			if (AllKeyPositions.Num() > 0)
+			{
+				Curve->Modify();
+				Curve->SetKeyPositions(KeyHandles, AllKeyPositions);
+				Curve->SetKeyAttributes(KeyHandles, AllKeyAttributes);
+			}
+		}
 	}
 }
 
@@ -1400,7 +1623,8 @@ void FCurveEditor::CopySelection() const
 					TArrayView<const FKeyHandle> KeyHandles = Pair.Value.AsArray();
 
 					Curve->GetKeyPositions(KeyHandles, CopyableCurveKeys->KeyPositions);
-					Curve->GetKeyAttributes(KeyHandles, CopyableCurveKeys->KeyAttributes);
+					// We need to get the attributes as they were specified by the user: so call the version that skips auto-computed values.
+					Curve->GetKeyAttributesExcludingAutoComputed(KeyHandles, CopyableCurveKeys->KeyAttributes);
 
 					for (int KeyIndex = 0; KeyIndex < CopyableCurveKeys->KeyPositions.Num(); ++KeyIndex)
 					{
@@ -1509,6 +1733,51 @@ public:
 	TArray<UCurveEditorCopyBuffer*> NewCopyBuffers;
 };
 
+void FCurveEditor::MatchLastTangentToFirst(bool bMatchLastToFirst)
+{
+	FScopedTransaction Transaction(LOCTEXT("MatchTangents", "Match Tangents"));
+	bool bFoundAnyTangents = false;
+
+	TArray<FKeyHandle> KeyHandles;
+	KeyHandles.SetNum(2);
+	TArray<FKeyAttributes> KeyAttributes;
+	KeyAttributes.SetNum(2);
+	TArray<FKeyHandle> AllKeyHandles;
+
+	for (const TTuple<FCurveModelID, TUniquePtr<FCurveModel>>& Pair : CurveData)
+	{
+		FCurveModel* CurveModel = Pair.Value.Get();
+
+		if (CurveModel)
+		{
+			// Get all of the key handles from this curve.
+			CurveModel->GetKeys(TNumericLimits<double>::Lowest(), TNumericLimits<double>::Max(), TNumericLimits<double>::Lowest(), TNumericLimits<double>::Max(), AllKeyHandles);
+			//need 2
+			if (AllKeyHandles.Num() < 2)
+			{
+				continue;
+			}
+			bFoundAnyTangents = true;
+			KeyHandles[0] = AllKeyHandles[0];
+			KeyHandles[1] = AllKeyHandles[AllKeyHandles.Num() - 1];
+			
+			CurveModel->GetKeyAttributes(KeyHandles, KeyAttributes);
+			if (bMatchLastToFirst)
+			{
+				KeyAttributes[1] = KeyAttributes[0];
+			}
+			else
+			{
+				KeyAttributes[0] = KeyAttributes[1];
+			}
+			CurveModel->SetKeyAttributes(KeyHandles, KeyAttributes);
+		}
+	}
+	if (!bFoundAnyTangents)
+	{
+		Transaction.Cancel();
+	}
+}
 
 bool FCurveEditor::CanPaste(const FString& TextToImport) const
 {
@@ -1570,44 +1839,105 @@ TSet<FCurveModelID> FCurveEditor::GetTargetCurvesForPaste() const
 
 bool FCurveEditor::CopyBufferCurveToCurveID(const UCurveEditorCopyableCurveKeys* InSourceCurve, const FCurveModelID InTargetCurve, TOptional<double> InTimeOffset, const bool bInAddToSelection, const bool bInOverwriteRange)
 {
-	FCurveModel* TargetCurve = FindCurve(InTargetCurve);
-	if (!InSourceCurve || !TargetCurve)
+	using namespace UE::CurveEditor;
+	return CopyBufferCurveToCurveID(InSourceCurve, InTargetCurve, InTimeOffset,
+		bInOverwriteRange ? ECurveEditorPasteMode::OverwriteRange : ECurveEditorPasteMode::Merge,
+		bInAddToSelection ? ECurveEditorPasteFlags::Default | ECurveEditorPasteFlags::SetSelection : ECurveEditorPasteFlags::Default
+		);
+}
+
+namespace UE::CurveEditor::PasteDetail
+{
+static void RemovePastedKeysInRange(
+	const UCurveEditorCopyableCurveKeys* InSourceCurve, FCurveModel* InTargetCurveModel, const TOptional<double>& InTimeOffset,
+	double InCurrentTime
+	)
+{
+	TArray<FKeyHandle> KeysToRemove;
+	double MinKeyTime = TNumericLimits<double>::Max();
+	double MaxKeyTime = TNumericLimits<double>::Lowest(); 
+	for (int32 Index = 0; Index < InSourceCurve->KeyPositions.Num(); ++Index)
+	{
+		FKeyPosition KeyPosition = InSourceCurve->KeyPositions[Index];
+		if (InTimeOffset.IsSet())
+		{
+			KeyPosition.InputValue += InTimeOffset.GetValue();
+		}
+		if (KeyPosition.InputValue < MinKeyTime)
+		{
+			MinKeyTime = KeyPosition.InputValue;
+		}
+		if (KeyPosition.InputValue > MaxKeyTime)
+		{
+			MaxKeyTime = KeyPosition.InputValue;
+		}
+	}
+
+	// Just double checking we actually set a Min/Max time so we don't wipe out every key to infinity.
+	if (InSourceCurve->KeyPositions.Num() > 0)
+	{
+		InTargetCurveModel->GetKeys(MinKeyTime, MaxKeyTime, TNumericLimits<double>::Lowest(), TNumericLimits<double>::Max(), KeysToRemove);
+	}
+
+	InTargetCurveModel->RemoveKeys(KeysToRemove, InCurrentTime);
+}
+/** @return Height to add to each pasted key to make the range relative to the closest key to the left of the pasted range. */
+static double FindRelativeKeyPasteInset(const UCurveEditorCopyableCurveKeys* InSourceCurve, FCurveModel* InTargetCurveModel, double InCurrentTime)
+{
+	const FKeyPosition* MinElement = Algo::MinElementBy(InSourceCurve->KeyPositions, [](const FKeyPosition& Position)
+	{
+		return Position.InputValue;
+	});
+	if (!MinElement) 
+	{
+		// Nothing to paste
+		return 0.0;
+	}
+
+	TOptional<FKeyHandle> ClosestPrevious, ClosestNext;
+	InTargetCurveModel->GetClosestKeysTo(InCurrentTime, ClosestPrevious, ClosestNext);
+	if (!ClosestPrevious)
+	{
+		// No previous key -> no inset to apply
+		return 0.0;
+	}
+
+	FKeyPosition Position{};
+	InTargetCurveModel->GetKeyPositions(TConstArrayView<FKeyHandle>(&ClosestPrevious.GetValue(), 1), TArrayView<FKeyPosition>(&Position, 1));
+	return Position.OutputValue - MinElement->OutputValue; // Bring all values down to the closest value to the left.
+}
+}
+
+bool FCurveEditor::CopyBufferCurveToCurveID(
+	const UCurveEditorCopyableCurveKeys* InSourceCurve, const FCurveModelID InTargetCurve,
+	TOptional<double> InTimeOffset, UE::CurveEditor::ECurveEditorPasteMode InMode, UE::CurveEditor::ECurveEditorPasteFlags InFlags
+	)
+{
+	using namespace UE::CurveEditor;
+	
+	FCurveModel* TargetCurveModel = FindCurve(InTargetCurve);
+	if (!InSourceCurve || !TargetCurveModel)
 	{
 		return false;
+	}
+	
+	double CurrentTime = 0.0;
+	if (TSharedPtr<ITimeSliderController> TimeSliderController = WeakTimeSliderController.Pin())
+	{
+		FFrameRate TickResolution = TimeSliderController->GetTickResolution();
+		CurrentTime = TickResolution.AsSeconds(TimeSliderController->GetScrubPosition());
 	}
 
 	// Sometimes when you paste you want to delete any keys that already exist in the timerange you'll be replacing
 	// because mixing the pasted results with the original results wouldn't make any sense.
-	if (bInOverwriteRange)
+	if (InMode == ECurveEditorPasteMode::OverwriteRange)
 	{
-		TArray<FKeyHandle> KeysToRemove;
-		double MinKeyTime = TNumericLimits<double>::Max();
-		double MaxKeyTime = TNumericLimits<double>::Lowest(); 
-		for (int32 Index = 0; Index < InSourceCurve->KeyPositions.Num(); ++Index)
-		{
-			FKeyPosition KeyPosition = InSourceCurve->KeyPositions[Index];
-			if (InTimeOffset.IsSet())
-			{
-				KeyPosition.InputValue += InTimeOffset.GetValue();
-			}
-			if (KeyPosition.InputValue < MinKeyTime)
-			{
-				MinKeyTime = KeyPosition.InputValue;
-			}
-			if (KeyPosition.InputValue > MaxKeyTime)
-			{
-				MaxKeyTime = KeyPosition.InputValue;
-			}
-		}
-
-		// Just double checking we actually set a Min/Max time so we don't wipe out every key to infinity.
-		if (InSourceCurve->KeyPositions.Num() > 0)
-		{
-			TargetCurve->GetKeys(MinKeyTime, MaxKeyTime, TNumericLimits<double>::Lowest(), TNumericLimits<double>::Max(), KeysToRemove);
-		}
-
-		TargetCurve->RemoveKeys(KeysToRemove);
+		PasteDetail::RemovePastedKeysInRange(InSourceCurve, TargetCurveModel, InTimeOffset, CurrentTime);
 	}
+
+	// If pasting relative, bring all pasted values down to the first key to the left of the scrubber.
+	const double ValueInset = EnumHasAnyFlags(InFlags, ECurveEditorPasteFlags::Relative)
+		? PasteDetail::FindRelativeKeyPasteInset(InSourceCurve, TargetCurveModel, CurrentTime) : 0.0;
 
 	for (int32 Index = 0; Index < InSourceCurve->KeyPositions.Num(); ++Index)
 	{
@@ -1617,8 +1947,10 @@ bool FCurveEditor::CopyBufferCurveToCurveID(const UCurveEditorCopyableCurveKeys*
 			KeyPosition.InputValue += InTimeOffset.GetValue();
 		}
 
-		TOptional<FKeyHandle> KeyHandle = TargetCurve->AddKey(KeyPosition, InSourceCurve->KeyAttributes[Index]);
-		if (KeyHandle.IsSet() && bInAddToSelection)
+		KeyPosition.OutputValue += ValueInset;
+
+		TOptional<FKeyHandle> KeyHandle = TargetCurveModel->AddKey(KeyPosition, InSourceCurve->KeyAttributes[Index]);
+		if (KeyHandle.IsSet() && EnumHasAnyFlags(InFlags, ECurveEditorPasteFlags::SetSelection))
 		{
 			Selection.Add(FCurvePointHandle(InTargetCurve, ECurvePointType::Key, KeyHandle.GetValue()));
 		}
@@ -1628,6 +1960,16 @@ bool FCurveEditor::CopyBufferCurveToCurveID(const UCurveEditorCopyableCurveKeys*
 }
 
 void FCurveEditor::PasteKeys(TSet<FCurveModelID> CurveModelIDs, const bool bInOverwriteRange)
+{
+	using namespace UE::CurveEditor;
+
+	FKeyPasteArgs Args;
+	Args.CurveModelIds = CurveModelIDs;
+	Args.Mode = bInOverwriteRange ? ECurveEditorPasteMode::OverwriteRange : ECurveEditorPasteMode::Merge;
+	PasteKeys(Args);
+}
+
+void FCurveEditor::PasteKeys(UE::CurveEditor::FKeyPasteArgs InArgs)
 {
 	// Grab the text to paste from the clipboard
 	FString TextToImport;
@@ -1666,7 +2008,7 @@ void FCurveEditor::PasteKeys(TSet<FCurveModelID> CurveModelIDs, const bool bInOv
 
 	// Figure out which CurveModelIDs we're trying to paste to. If they're not already specified, we try to find hovered curves,
 	// and failing that we try to find all curves.
-	TSet<FCurveModelID> TargetCurves = CurveModelIDs.Num() > 0 ? CurveModelIDs : GetTargetCurvesForPaste();
+	TSet<FCurveModelID> TargetCurves = InArgs.CurveModelIds.Num() > 0 ? InArgs.CurveModelIds : GetTargetCurvesForPaste();
 	
 	if (TargetCurves.Num() == 0)
 	{
@@ -1692,7 +2034,7 @@ void FCurveEditor::PasteKeys(TSet<FCurveModelID> CurveModelIDs, const bool bInOv
 		}
 	}
 
-	FScopedTransaction Transaction(LOCTEXT("PasteKeys", "Paste Keys"));
+	const UE::CurveEditor::FScopedSelectionTransaction KeyChange(SharedThis(this), LOCTEXT("PasteKeys", "Paste Keys"));
 	Selection.Clear();
 
 
@@ -1811,8 +2153,7 @@ void FCurveEditor::PasteKeys(TSet<FCurveModelID> CurveModelIDs, const bool bInOv
 	// Now that we've calculated the source curve for each destination curve, copy them over.
 	for (const TPair<UCurveEditorCopyableCurveKeys*, FCurveModelID>& Pair : CopyPairs)
 	{
-		const bool bAddToSelection = true;
-		CopyBufferCurveToCurveID(Pair.Key, Pair.Value, TimeOffset, bAddToSelection, bInOverwriteRange);
+		CopyBufferCurveToCurveID(Pair.Key, Pair.Value, TimeOffset, InArgs.Mode, InArgs.Flags);
 	}
 
 	if (ShouldAutoFrame())
@@ -1823,14 +2164,21 @@ void FCurveEditor::PasteKeys(TSet<FCurveModelID> CurveModelIDs, const bool bInOv
 
 void FCurveEditor::DeleteSelection()
 {
-	FScopedTransaction Transaction(LOCTEXT("DeleteKeys", "Delete Keys"));
+	const UE::CurveEditor::FScopedSelectionTransaction Transaction(SharedThis(this), LOCTEXT("DeleteKeys", "Delete Keys"));
+
+	double CurrentTime = 0.0;
+	if (TSharedPtr<ITimeSliderController> TimeSliderController = WeakTimeSliderController.Pin())
+	{
+		FFrameRate TickResolution = TimeSliderController->GetTickResolution();
+		CurrentTime = TickResolution.AsSeconds(TimeSliderController->GetScrubPosition());
+	}
 
 	for (const TTuple<FCurveModelID, FKeyHandleSet>& Pair : Selection.GetAll())
 	{
 		if (FCurveModel* Curve = FindCurve(Pair.Key))
 		{
 			Curve->Modify();
-			Curve->RemoveKeys(Pair.Value.AsArray());
+			Curve->RemoveKeys(Pair.Value.AsArray(), CurrentTime);
 		}
 	}
 
@@ -1979,6 +2327,35 @@ void FCurveEditor::StraightenSelection()
 bool FCurveEditor::CanFlattenOrStraightenSelection() const
 {
 	return Selection.Count() > 0;
+}
+
+void FCurveEditor::SmartSnapSelection()
+{
+	const UE::CurveEditor::FScopedSelectionTransaction Transaction(SharedThis(this), LOCTEXT("SmartSnapKeys", "Smart Snap"));
+	
+	TMap<FCurveModelID, FKeyHandleSet> OutKeysToSelect;
+	UE::CurveEditor::EnumerateSmartSnappableKeys(*this, Selection.GetAll(), OutKeysToSelect,
+		[](const FCurveModelID&, FCurveModel& CurveModel, const UE::CurveEditor::FSmartSnapResult& SnapResult)
+		{
+			CurveModel.Modify();
+			ApplySmartSnap(CurveModel, SnapResult);
+		});
+
+	// Some keys might have been removed. Clean up the selection.
+	Selection.Clear();
+	for (const TTuple<FCurveModelID, FKeyHandleSet>& OutSet : OutKeysToSelect)
+	{
+		Selection.Add(OutSet.Key, ECurvePointType::Key, OutSet.Value.AsArray());
+	}
+}
+
+bool FCurveEditor::CanSmartSnapSelection() const
+{
+	return UE::CurveEditor::CanSmartSnapSelection(Selection);
+}
+
+void FCurveEditor::UpdateGeometry(const FGeometry& CurrentGeometry)
+{
 }
 
 void FCurveEditor::SetRandomCurveColorsForSelected()
@@ -2148,8 +2525,14 @@ void FCurveEditor::ApplyBufferedCurveToTarget(const IBufferedCurveModel* Buffere
 	TArray<FKeyHandle> TargetKeyHandles;
 	TargetCurve->GetKeys(TNumericLimits<double>::Lowest(), TNumericLimits<double>::Max(), TNumericLimits<double>::Lowest(), TNumericLimits<double>::Max(), TargetKeyHandles);
 
+	double CurrentTime = 0.0;
+	if (TSharedPtr<ITimeSliderController> TimeSliderController = WeakTimeSliderController.Pin())
+	{
+		FFrameRate TickResolution = TimeSliderController->GetTickResolution();
+		CurrentTime = TickResolution.AsSeconds(TimeSliderController->GetScrubPosition());
+	}
 	// Clear our current keys from the target curve
-	TargetCurve->RemoveKeys(TargetKeyHandles);
+	TargetCurve->RemoveKeys(TargetKeyHandles, CurrentTime);
 
 	// Now put our buffered keys into the target curve
 	TargetCurve->AddKeys(KeyPositions, KeyAttributes);
@@ -2387,11 +2770,24 @@ bool FCurveEditor::IsActiveBufferedCurve(const TUniquePtr<IBufferedCurveModel>& 
 	return false;
 }
 
+static TAutoConsoleVariable<bool> CVarDisableKeyCleansing(
+	TEXT("CurveEditor.EnableCurveCleansing"), false, TEXT("After undo operations, whether to remove invalid keys from the key selection.")
+	);
+
 void FCurveEditor::PostUndo(bool bSuccess)
 {
 	if (WeakPanel.IsValid())
 	{
 		WeakPanel.Pin()->PostUndo();
+	}
+
+	// Temporary hack while we're testing the new undo / redo system for key selection.
+	// Disabled by default - if animators notice problems, they can enable this CVar. We don't expect issues with this off by default.
+	// If no issues are found in 2 weeks, we'll just remove the entirety of the below code.
+	// 19th of Feb 2025. 
+	if (!CVarDisableKeyCleansing.GetValueOnGameThread())
+	{
+		return;
 	}
 
 	// If you create keys and then undo them the selection set still thinks there's keys selected.

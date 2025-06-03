@@ -45,6 +45,7 @@ public:
 	virtual FName GetRuntimeGrid() const { return ActorDesc->GetRuntimeGrid(); }
 	virtual bool GetIsSpatiallyLoaded() const { return !GetForceNonSpatiallyLoaded() && ActorDesc->GetIsSpatiallyLoaded(); }
 	virtual bool GetActorIsEditorOnly() const { return ActorDesc->GetActorIsEditorOnly(); }
+	virtual bool GetActorIsEditorOnlyLoadedInPIE() const { return ActorDesc->GetActorIsEditorOnlyLoadedInPIE(); }
 	virtual bool GetActorIsRuntimeOnly() const { return ActorDesc->GetActorIsRuntimeOnly(); }
 	ENGINE_API virtual bool IsRuntimeRelevant() const;
 	ENGINE_API virtual bool IsEditorRelevant() const;
@@ -66,6 +67,8 @@ public:
 
 	ENGINE_API virtual FBox GetEditorBounds() const;
 	ENGINE_API virtual FBox GetRuntimeBounds() const;
+
+	int32 GetAsyncLoadID() const { return AsyncLoadID; }
 
 	virtual bool GetProperty(FName PropertyName, FName* PropertyValue) const { return ActorDesc->GetProperty(PropertyName, PropertyValue); }
 	virtual bool HasProperty(FName PropertyName) const { return ActorDesc->HasProperty(PropertyName); }
@@ -123,7 +126,7 @@ public:
 	ENGINE_API const FString& GetDisplayClassNameString() const;
 		
 protected:
-	ENGINE_API virtual FBox GetLocalEditorBounds() const { return ActorDesc->GetEditorBounds(); }
+	virtual FBox GetLocalEditorBounds() const { return ActorDesc->GetEditorBounds(); }
 
 	ENGINE_API bool StartAsyncLoad();
 	ENGINE_API void FlushAsyncLoad() const;

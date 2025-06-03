@@ -57,6 +57,17 @@ DEFINE_STAT(STAT_AudioMixerSubmixSoundfieldChildren);
 DEFINE_STAT(STAT_AudioMixerSubmixSoundfieldSources);
 DEFINE_STAT(STAT_AudioMixerSubmixSoundfieldProcessors);
 
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+
+UE_TRACE_EVENT_BEGIN(Audio, SoundSubmixHasActivity)
+	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
+	UE_TRACE_EVENT_FIELD(uint32, SubmixId)
+	UE_TRACE_EVENT_FIELD(double, Timestamp)
+	UE_TRACE_EVENT_FIELD(bool, HasActivity)
+UE_TRACE_EVENT_END()
+
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
 namespace Audio
 {
 	namespace MixerSubmixIntrinsics
@@ -68,35 +79,27 @@ namespace Audio
 			{
 				case EFFTSize::DefaultSize:
 					return FSpectrumAnalyzerSettings::EFFTSize::Default;
-					break;
 
 				case EFFTSize::Min:
 					return FSpectrumAnalyzerSettings::EFFTSize::Min_64;
-					break;
 
 				case EFFTSize::Small:
 					return FSpectrumAnalyzerSettings::EFFTSize::Small_256;
-					break;
 
 				case EFFTSize::Medium:
 					return FSpectrumAnalyzerSettings::EFFTSize::Medium_512;
-					break;
 
 				case EFFTSize::Large:
 					return FSpectrumAnalyzerSettings::EFFTSize::Large_1024;
-					break;
 
 				case EFFTSize::VeryLarge:
 					return FSpectrumAnalyzerSettings::EFFTSize::VeryLarge_2048;
-					break;
 
 				case EFFTSize::Max:
 					return FSpectrumAnalyzerSettings::EFFTSize::TestLarge_4096;
-					break;
 
 				default:
 					return FSpectrumAnalyzerSettings::EFFTSize::Default;
-					break;
 			}
 		}
 
@@ -106,23 +109,18 @@ namespace Audio
 			{
 				case EFFTWindowType::None:
 					return EWindowType::None;
-					break;
 
 				case EFFTWindowType::Hamming:
 					return EWindowType::Hamming;
-					break;
 
 				case EFFTWindowType::Hann:
 					return EWindowType::Hann;
-					break;
 
 				case EFFTWindowType::Blackman:
 					return EWindowType::Blackman;
-					break;
 
 				default:
 					return EWindowType::None;
-					break;
 			}
 		}
 
@@ -134,16 +132,13 @@ namespace Audio
 			{
 				case EAudioSpectrumType::MagnitudeSpectrum:
 					return EMetric::Magnitude;
-					break;
 
 				case EAudioSpectrumType::PowerSpectrum:
 					return EMetric::Power;
-					break;
 
 				case EAudioSpectrumType::Decibel:
 				default:
 					return EMetric::Decibel;
-					break;
 			}
 		}
 
@@ -155,20 +150,16 @@ namespace Audio
 			{
 				case EFFTPeakInterpolationMethod::NearestNeighbor:
 					return EBandType::NearestNeighbor;
-					break;
 
 				case EFFTPeakInterpolationMethod::Linear:
 					return EBandType::Lerp;
-					break;
 
 				case EFFTPeakInterpolationMethod::Quadratic:
 					return EBandType::Quadratic;
-					break;
 
 				case EFFTPeakInterpolationMethod::ConstantQ:
 				default:
 					return EBandType::ConstantQ;
-					break;
 			}
 		}
 	}
@@ -510,6 +501,9 @@ namespace Audio
 			{
 				AudioBuses.Emplace(InAudioBusKey, InPatchInput);
 			}
+
+			// If we are sending to any audio buses, set up this buffer for potential downmixing
+			AudioBusSendBuffer.SetNumUninitialized(NumSamples * static_cast<int32>(EAudioBusChannels::MaxChannelCount));
 		});
 	}
 
@@ -1614,6 +1608,17 @@ namespace Audio
 				bIsSilent = false;
 				SilenceTimeStartSeconds = -1.0;
 			}
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+			if (OwningSubmixObject.IsValid())
+			{
+				UE_TRACE_LOG(Audio, SoundSubmixHasActivity, AudioChannel)
+					<< SoundSubmixHasActivity.DeviceId(MixerDevice->DeviceID)
+					<< SoundSubmixHasActivity.SubmixId(GetTypeHash(OwningSubmixObject->GetPathName()))
+					<< SoundSubmixHasActivity.Timestamp(FPlatformTime::Cycles64())
+					<< SoundSubmixHasActivity.HasActivity(!bIsNowSilent);
+			}
+#endif
 		}
 
 	}
@@ -1647,9 +1652,22 @@ namespace Audio
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FMixerSubmix::SendAudioToRegisteredAudioBuses);
 
-		for (auto& [AudioBusKey, PatchInput] : AudioBuses)
+		if (FMixerSourceManager* AudioMixerSourceManager = MixerDevice->GetSourceManager())
 		{
-			PatchInput.PushAudio(OutAudioBuffer.GetData(), OutAudioBuffer.Num());
+			int32 NumFrames = OutAudioBuffer.Num() / NumChannels;
+
+			for (auto& [AudioBusKey, PatchInput] : AudioBuses)
+			{
+				// Submix and Audio Bus do not necessarily have the same channel configuration, so we must downmix first
+				int32 BusChannelCount = AudioMixerSourceManager->GetAudioBusNumChannels(AudioBusKey);
+				// It's possible for the buses referenced by this submix to be GC'd/destroyed, and in those cases the channel count will return 0.
+				// Todo: remove buses from the list of registered buses when they are destroyed.
+				if (BusChannelCount > 0)
+				{
+					DownmixBuffer(NumChannels, OutAudioBuffer, BusChannelCount, AudioBusSendBuffer);
+					PatchInput.PushAudio(AudioBusSendBuffer.GetData(), NumFrames * BusChannelCount);
+				}
+			}
 		}
 	}
 

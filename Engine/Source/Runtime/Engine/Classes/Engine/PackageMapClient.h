@@ -43,16 +43,30 @@ enum class EChannelGetAdditionalRequiredBunchesFlags : uint32;
 class FNetFieldExport
 {
 public:
-	FNetFieldExport() : Handle( 0 ), CompatibleChecksum( 0 ), bExported( false ), bDirtyForReplay( true ), bIncompatible( false )
+	FNetFieldExport() : Blob ( {} ), Handle( 0 ), CompatibleChecksum( 0 ), bExported( false ),  bDirtyForReplay( true ), bExportBlob( false ), bIncompatible( false )
 	{
 	}
 
 	FNetFieldExport( const uint32 InHandle, const uint32 InCompatibleChecksum, const FName& InName ) :
+		Blob ( {} ),
 		Handle( InHandle ),
 		CompatibleChecksum( InCompatibleChecksum ),
 		ExportName( InName ),
 		bExported( false ),
 		bDirtyForReplay( true ),
+		bExportBlob( false ),
+		bIncompatible( false )
+	{
+	}
+
+	FNetFieldExport( const uint32 InHandle, const uint32 InCompatibleChecksum, const FName& InName, const TArray<uint8>& InBlob ) :
+		Blob ( InBlob ),
+		Handle( InHandle ),
+		CompatibleChecksum( InCompatibleChecksum ),
+		ExportName( InName ),
+		bExported( false ),
+		bDirtyForReplay( true ),
+		bExportBlob( true ),
 		bIncompatible( false )
 	{
 	}
@@ -60,12 +74,15 @@ public:
 	friend FArchive& operator<<(FArchive& Ar, FNetFieldExport& C);
 
 	ENGINE_API void CountBytes(FArchive& Ar) const;
-
+	
+	TArray<uint8>	Blob;
 	uint32			Handle;
 	uint32			CompatibleChecksum;
 	FName			ExportName;
 	bool			bExported;
 	bool			bDirtyForReplay;
+	bool			bExportBlob;
+	
 
 	// Transient properties
 	mutable bool	bIncompatible;		// If true, we've already determined that this property isn't compatible. We use this to curb warning spam.
@@ -257,7 +274,7 @@ public:
 	ENGINE_API void ResetReplayDirtyTracking();
 
 	ENGINE_API const TArray<FNetworkGUID>* FindUnmappedStablyNamedGuidsWithOuter(FNetworkGUID OuterGUID) const;
-	ENGINE_API const void RemoveUnmappedStablyNamedGuidsWithOuter(FNetworkGUID OuterGUID) { UnmappedStablyNamedGuids_OuterToInner.Remove(OuterGUID); }
+	const void RemoveUnmappedStablyNamedGuidsWithOuter(FNetworkGUID OuterGUID) { UnmappedStablyNamedGuids_OuterToInner.Remove(OuterGUID); }
 
 	TMap< FNetworkGUID, FNetGuidCacheObject >		ObjectLookup;
 	TMap< TWeakObjectPtr< UObject >, FNetworkGUID >	NetGUIDLookup;
@@ -456,6 +473,7 @@ public:
 	ENGINE_API virtual bool SerializeNewActor( FArchive& Ar, class UActorChannel *Channel, class AActor*& Actor) override;
 	
 	ENGINE_API virtual bool WriteObject( FArchive& Ar, UObject* InOuter, FNetworkGUID NetGUID, FString ObjName ) override;
+	ENGINE_API virtual bool IsUsingRemoteObjectReferences() const override;
 
 	// UPackageMapClient Connection specific methods
 
@@ -465,7 +483,7 @@ public:
 	ENGINE_API virtual void ReceivedAck( const int32 AckPacketId ) override;
 	ENGINE_API virtual void NotifyBunchCommit( const int32 OutPacketId, const FOutBunch* OutBunch ) override;
 	ENGINE_API virtual void GetNetGUIDStats(int32 &AckCount, int32 &UnAckCount, int32 &PendingCount) override;
-	ENGINE_API virtual const UE::Net::FNetTokenResolveContext* GetNetTokenResolveContext() const override { return &NetTokenResolveContext; }
+	virtual const UE::Net::FNetTokenResolveContext* GetNetTokenResolveContext() const override { return &NetTokenResolveContext; }
 
 	ENGINE_API void ReceiveNetGUIDBunch( FInBunch &InBunch );
 

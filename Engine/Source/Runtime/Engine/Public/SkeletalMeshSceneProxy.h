@@ -11,6 +11,8 @@ FSkeletalMeshSceneProxy
 
 class FSkeletalMeshObject;
 
+struct FSkinnedMeshSceneProxyDesc;
+
 /**
  * A skeletal mesh component scene proxy.
  */
@@ -24,12 +26,17 @@ public:
 	 * @param	Component - skeletal mesh primitive being added
 	 */
 	ENGINE_API FSkeletalMeshSceneProxy(const USkinnedMeshComponent* Component, FSkeletalMeshRenderData* InSkelMeshRenderData);
+	ENGINE_API FSkeletalMeshSceneProxy(const FSkinnedMeshSceneProxyDesc& InMeshDesc, FSkeletalMeshRenderData* InSkelMeshRenderData);
+
+	ENGINE_API virtual ~FSkeletalMeshSceneProxy();
 
 #if WITH_EDITOR
 	ENGINE_API virtual HHitProxy* CreateHitProxies(UPrimitiveComponent* Component, TArray<TRefCountPtr<HHitProxy> >& OutHitProxies) override;
 #endif
 	ENGINE_API virtual void DrawStaticElements(FStaticPrimitiveDrawInterface* PDI) override;
 	ENGINE_API virtual void GetDynamicMeshElements(const TArray<const FSceneView*>& Views, const FSceneViewFamily& ViewFamily, uint32 VisibilityMap, FMeshElementCollector& Collector) const override;
+
+	ENGINE_API virtual const FCardRepresentationData* GetMeshCardRepresentation() const override;
 
 	ENGINE_API virtual void CreateRenderThreadResources(FRHICommandListBase& RHICmdList) override;
 
@@ -43,7 +50,7 @@ public:
 		return bRenderStatic;
 	}
 
-	ENGINE_API virtual RayTracing::GeometryGroupHandle GetRayTracingGeometryGroupHandle() const override;
+	ENGINE_API virtual RayTracing::FGeometryGroupHandle GetRayTracingGeometryGroupHandle() const override;
 
 	ENGINE_API virtual TArray<FRayTracingGeometry*> GetStaticRayTracingGeometries() const override;
 
@@ -118,7 +125,10 @@ public:
 
 	ENGINE_API virtual FDesiredLODLevel GetDesiredLODLevel_RenderThread(const FSceneView* View) const final override;
 
-	ENGINE_API bool GetCachedGeometry(struct FCachedGeometry& OutCachedGeometry) const;
+	ENGINE_API bool GetCachedGeometry(FRDGBuilder& GraphBuilder, struct FCachedGeometry& OutCachedGeometry) const;
+
+	UE_DEPRECATED(5.6, "GetCachedGeometry now requires a GraphBuilder.")
+	bool GetCachedGeometry(struct FCachedGeometry& OutCachedGeometry) const { return false; }
 
 	const FSkeletalMeshObject* GetMeshObject() const { return MeshObject; }
 
@@ -133,6 +143,8 @@ protected:
 	
 	UMaterialInterface* OverlayMaterial;
 	float OverlayMaterialMaxDrawDistance;
+	TArray<TObjectPtr<UMaterialInterface>> MaterialSlotsOverlayMaterial;
+
 public:
 #if RHI_RAYTRACING
 	bool bAnySegmentUsesWorldPositionOffset : 1;
@@ -158,13 +170,14 @@ protected:
 	/** info for section element in an LOD */
 	struct FSectionElementInfo
 	{
-		FSectionElementInfo(UMaterialInterface* InMaterial, bool bInEnableShadowCasting, int32 InUseMaterialIndex)
+		FSectionElementInfo(UMaterialInterface* InMaterial, bool bInEnableShadowCasting, int32 InUseMaterialIndex, UMaterialInterface* InPerSectionOverlayMaterial)
 		: Material( InMaterial )
 		, bEnableShadowCasting( bInEnableShadowCasting )
 		, UseMaterialIndex( InUseMaterialIndex )
 #if WITH_EDITOR
 		, HitProxy(NULL)
 #endif
+		, PerSectionOverlayMaterial(InPerSectionOverlayMaterial)
 		{}
 		
 		UMaterialInterface* Material;
@@ -179,6 +192,8 @@ protected:
 		/** The editor needs to be able to individual sub-mesh hit detection, so we store a hit proxy on each mesh. */
 		HHitProxy* HitProxy;
 #endif
+
+		UMaterialInterface* PerSectionOverlayMaterial;
 	};
 
 	/** Section elements for a particular LOD */
@@ -203,8 +218,11 @@ protected:
 	/** The primitive's pre-skinned local space bounds. */
 	FBoxSphereBounds PreSkinnedLocalBounds;
 
+	/** Lumen cards data */
+	class FCardRepresentationData* CardRepresentationData = nullptr;
+
 #if RHI_RAYTRACING
-	RayTracing::GeometryGroupHandle RayTracingGeometryGroupHandle = INDEX_NONE;
+	RayTracing::FGeometryGroupHandle RayTracingGeometryGroupHandle = INDEX_NONE;
 #endif
 
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
@@ -225,6 +243,9 @@ protected:
 
 	/** Only call on render thread timeline */
 	ENGINE_API uint8 GetCurrentFirstLODIdx_Internal() const;
+
+	ENGINE_API void UpdateLumenCardsFromBounds();
+
 private:
 	ENGINE_API void CreateBaseMeshBatch(const FSceneView* View, const FSkeletalMeshLODRenderData& LODData, const int32 LODIndex, const int32 SectionIndex, const FSectionElementInfo& SectionElementInfo, FMeshBatch& Mesh, ESkinVertexFactoryMode VFMode = ESkinVertexFactoryMode::Default) const;
 

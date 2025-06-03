@@ -105,9 +105,10 @@ CQTest comes with an additonal CQTestEnhancedInput plugin that provides addition
 
 To run tests provided by the plugins within the Unreal Editor
 - Launch the editor
+- Make sure the plugin "Code Quality Tests Unreal Test Plugin" is enabled
 - Find the Tools drop down and select Session Frontend
 - Navigate to the Automation tab
-- By default, the tests should be listed first under "Product.Plugins.CQTest"
+- By default, the tests should be listed first under "TestFramework.CQTest"
 - Select the tests you would like to run and press 'Start Tests'
 
 # Examples
@@ -180,12 +181,33 @@ For setup and teardown, or common state between multiple tests, or to group rela
 	};
 ```
 
-In addition to `TEST` and `TEST_CLASS` are 5 additional macros:
+Tests can be tagged using reserved tag macro definitions and they are specified in the format `[TagA][TagB][TagC]`.
+Test classes specify common tags that apply to all enclosed methods. In addition, each test method can specify their own tags.
+```cpp
+    #include "CQTest.h"
+	TEST_CLASS_WITH_TAGS(MyTaggedTest, "Game.MyGame.WithTags", "[FeatureA][SpecialTagA]") 
+	{
+		TEST_METHOD_WITH_TAGS(MyTestMethod, "[MethodSpecificTag]")
+		{
+			// This method can be filtered by tags FeatureA, SpecialTagA (common as defined by test class) and MethodSpecificTag (method specific tag).
+		}
+	}
+```
+
+In addition to `TEST` and `TEST_CLASS` are 13 additional macros:
+ - `TEST_METHOD_WITH_TAGS` - Extends `TEST_METHOD` with an additional argument for test tags.
+ - `TEST_WITH_TAGS` - Extends `TEST` with an additional argument for test tags.
+ - `TEST_CLASS_WITH_TAGS` - Extends `TEST_CLASS` with an additional argument for test tags.
  - `TEST_CLASS_WITH_ASSERTS` - Macro which allows this test object to use a custom asserter.  More information about how to use this macro can be found [in the section below regarding assertions](#assertions)
+ - `TEST_CLASS_WITH_ASSERTS_AND_TAGS` - Extends `TEST_CLASS_WITH_ASSERTS` with an additional argument for test tags.
  - `TEST_CLASS_WITH_BASE` - Macro which allows this test object to inherit from a different test object.  More information about how to use this macro can be found [in the section below regarding custom test classes](#base-test-class)
+ - `TEST_CLASS_WITH_BASE_AND_TAGS` - Extends `TEST_CLASS_WITH_BASE` with an additional argument for test tags.
  - `TEST_CLASS_WITH_FLAGS` - Macro which allows the use of different automation test flags to be specified.  Useful for when tests can only run under a certain context or grouped under a specific filter.  The default flags for `TEST` and `TEST_CLASS` are `EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter`.  Additional information regarding the available flags can be found [in the online documentation](https://dev.epicgames.com/documentation/en-us/unreal-engine/API/Runtime/Core/Misc/EAutomationTestFlags/Type)
+ - `TEST_CLASS_WITH_FLAGS_AND_TAGS` - Extends - `TEST_CLASS_WITH_FLAGS` with an additional argument for test tags.
  - `TEST_CLASS_WITH_BASE_AND_FLAGS` - Macro which allows for this test object to inherit from a different test object and allows for custom automation test flags to be specified.
- - `TEST_CLASS_IMPL` - Base macro which is used by the above macros to specify a custom asserter, a test object to inherit from a different test object, and allows for custom automation test flags to be specified.
+ - `TEST_CLASS_WITH_BASE_AND_FLAGS_AND_TAGS` - Extends - `TEST_CLASS_WITH_BASE_AND_FLAGS` with an additional argument for test tags.
+ - `_TEST_CLASS_IMPL_EXT` - Base macro which is used by the above macros to specify a custom asserter, a test object to inherit from a different test object, and allows for custom automation test flags to be specified as well as test tags.
+ - `_TEST_CLASS_IMPL` - Expands `_TEST_CLASS_IMPL_EXT` with default tags.
 
 Test Directory determines where in the Automation tab the tests appear.  In the example above, we specify "Game.MyGame", but you may also have an auto-generated test directory based on the folder structure.
 ```cpp
@@ -242,10 +264,11 @@ Latent actions are supported with the `TEST_CLASS` macro.  Each step will comple
 
 **CQTest** provides the following additional latent actions:
  - `FExecute` - Action that executes only once.
- - `FWaitUntil` - Action that executes over multiple ticks until either completion or the duration exceeds the timeout.  Action will fail if the condition cannot be satisifed before timing out.
+ - `FWaitUntil` - Action that executes over multiple ticks until either completion or the duration exceeds the timeout.  Action will fail if the condition cannot be satisfied before timing out.
  - `FWaitDelay` - Action that waits a specified duration.
    - **CAUTION:** Using a timed-wait can introduce flakiness due to variable runtimes and the above `FWaitUntil` should be used instead.
  - `FRunSequence` - Action which ensures that a collection of latent actions occur in order, and only after all previous actions have finished.
+ - `TAsyncExecute` - Action that executes some asynchronous code, which produces a `TAsyncResult`, and waits for its completion without blocking the Game thread. The action will fail if the result of the asynchronous call is not ready within the specified timeout. The result can be processed in the nested `FExecute` or `FWaitUntil` action.
 
 Also available for commands is a fluent command builder
 ```cpp
@@ -257,11 +280,42 @@ Also available for commands is a fluent command builder
 			.Until([&]() { return StepThreeComplete(); })
 			.Then([&]() { ASSERT_THAT(IsTrue(SomethingImportant)); });
 	}
+	
+	TEST_METHOD(AsyncFuncTest) 
+	{
+		/**
+		 * Assuming the following declarations of async functions:
+		 *
+		 *	TAsyncResult<void> AsyncStepOne();
+		 *	TAsyncResult<void> AsyncStepTwo();
+		 *	TAsyncResult<bool> AsyncStepThree();
+		 *	TAsyncResult<SomeResultType> AsyncStepFour();
+		 */
+
+		TestCommandBuilder
+			.DoAsync<void>([&]() { return AsyncStepOne(); })
+			.ThenAsync<void>([&]() { return AsyncStepTwo(); })
+			.ThenAsync<bool>(
+				// This lambda is called to start an async action
+				[&]() { return AsyncStepThree(); },
+				// This lambda is called to process the result, once it's ready
+				[&](bool bResult) { ASSERT_THAT(IsTrue(bResult)); }
+			)
+			.UntilAsync<SomeResultType>(
+				// This lambda is called to start an async action
+				[&]() { return AsyncStepFour(); },
+				// Once the result is ready, this lambda is called multiple times until the condition is satisfied or the duration exceeds the timeout
+				[&](const SomeResultType& Result) { return Result.StepFourComplete(); }
+			)
+			.Then([&]() { ASSERT_THAT(IsTrue(SomethingImportant)); });
+	}
 ```
 
 The command builder provides commands which wrap around the above mentioned latent actions.  The following commands are made available:
  - `Do`/`Then` - Commands which adds the `FExecute` latent action with the provided lambda to be executed.
  - `StartWhen`/`Until` - Commands which adds the `FWaitUntil` latent action with the provided lambda to be evaluated.
+ - `DoAsync`/`ThenAsync` - Commands which add the `TAsyncExecute` latent action with two provided lambdas: the first one to execute an async function, and the second one (optional) to process the result of the async function in the `FExecute` latent action.
+ - `UntilAsync` - Command which adds the `TAsyncExecute` latent action with two provided lambdas: the first one to execute an async function, and the second one to process the result of the async function in the `FWaitUntil` latent action.
  - `WaitDelay` - Command which waits a specified duration before continuing.  
    - **CAUTION:** Using a timed-wait can introduce flakiness due to variable runtimes and the above `StartWhen`/`Until` commands should be used instead.
  - `OnTearDown`/`CleanUpWith` - Commands which adds the `FExecute` latent action with the provided lambda to be executed after the test.  Can be called multiple times to add multiple clean up latent actions.
@@ -276,6 +330,16 @@ Instead, it is better to add the actions as a series of self-contained steps.
 # Extending the framework
 
 The framework has been designed to allow for extensions in a couple areas.  In-code examples can be found within the CQTest plugin used to test the framework. See _/Engine/Plugins/Tests/CQTest/Source/CQTestTests/Private/ExtensionTests.cpp_ for in-code examples.
+
+## Test Settings
+
+The framework also comes with settings that can be applied per project.  The settings are saved to the project's Engine configuration file located in _Config/DefaultEngine.ini_ under the section `[/Script/CQTest.CQTestSettings]`. Some of the available settings are:
+- `TestFramework.CQTest.CommandTimeout` - Timeout value, in seconds, that is applied to commands that wait on an action to be evaluated to true and no user defined timeout is specified.
+- `TestFramework.CQTest.CommandTimeout.Network` - Timeout value, in seconds, that is applied to commands that wait on a PIENetworkComponent action to be evaluated to true and no user defined timeout is specified.
+- `TestFramework.CQTest.CommandTimeout.MapTest` - Timeout value, in seconds, that is applied to the `FMapTestSpawner::AddWaitUntilLoadedCommand` method for loading a map and starting a PIE session.
+
+The above mentioned settings are stored as Console Variables and can also be adjusted within the Editor or Game build targets through the console.
+**NOTE:** Adjusting the variables through the console will only have the value applied through the duration of the application run and will reset to the defaults if no prior saved settings exist upon exit.  Changes must be modified through the Editor by going into the **Project Settings** and then finding **CQ Test Settings** under the **Engine** category.
 
 ## Test Components
 
@@ -292,6 +356,9 @@ This testing framework embraces composition over inheritence.  Creating new comp
 
 ### Notable Changes
 
+#### 5.6
+- Default timeout durations are able to be configured per project via the **Project Settings** within the Editor or through CVars.
+   
 #### 5.5
 - **CQTest** - The core **CQTest** framework has been extracted out from the plugin and is now an Engine Module. While the plugin still exists and is used to test that the core functionality works; it is deprecated and not necessary to be included as part of the project. No action needs to be taken for existing projects to have the core **CQTest** framework available.
 - **CQTestEnhancedInput** - **BREAKING CHANGE** Due to the move of **CQTest** being a module, the components that used the **EnhancedInput** plugin had to be extracted out into a separate plugin. **EnhancedInput** is currently an Engine plugin, similar to what **CQTest** used to be. Because both were considered Engine plugins, they were able to reference each other. With the move of **CQTest** being in the Engine and cannot reference an Engine plugin, there is a need to add `CQTestEnhancedInput` to the project's Build.cs file, similar to how `CQTest` was added. This will only impact the project if the `InputTestAction` component was being used, but does not have an impact on the core **CQTest** framework.

@@ -8,6 +8,8 @@
 
 #include "UIFSlotBase.generated.h"
 
+#define UE_API UIFRAMEWORK_API
+
 enum EHorizontalAlignment : int;
 enum EVerticalAlignment : int;
 
@@ -18,7 +20,7 @@ class UWidget;
  *
  */
 USTRUCT(BlueprintType)
-struct UIFRAMEWORK_API FUIFrameworkSlotBase : public FFastArraySerializerItem
+struct FUIFrameworkSlotBase : public FFastArraySerializerItem
 {
 	GENERATED_BODY()
 
@@ -29,7 +31,7 @@ struct UIFRAMEWORK_API FUIFrameworkSlotBase : public FFastArraySerializerItem
 		return Widget;
 	}
 
-	void AuthoritySetWidget(UUIFrameworkWidget* Widget);
+	UE_API void AuthoritySetWidget(UUIFrameworkWidget* Widget);
 
 	FUIFrameworkWidgetId GetWidgetId() const
 	{
@@ -82,6 +84,4 @@ struct FUIFrameworkSimpleSlot : public FUIFrameworkSlotBase
 	TEnumAsByte<EVerticalAlignment> VerticalAlignment = EVerticalAlignment::VAlign_Fill;
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Engine/EngineTypes.h"
-#endif
+#undef UE_API

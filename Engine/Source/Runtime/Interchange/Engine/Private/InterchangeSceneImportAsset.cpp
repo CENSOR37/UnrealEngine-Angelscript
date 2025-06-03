@@ -4,6 +4,8 @@
 
 #include "InterchangeAssetImportData.h"
 #include "InterchangeFactoryBase.h"
+#include "InterchangeImportCommon.h"
+#include "InterchangeManager.h"
 
 #include "Engine/AssetUserData.h"
 #include "Engine/Blueprint.h"
@@ -108,7 +110,7 @@ void UInterchangeSceneImportAsset::OnPostWorldRename(UWorld* World)
 		if(ensure(FactoryNode))
 		{
 			const FString DisplayName = FactoryNode->GetDisplayLabel();
-			const FSoftObjectPath ObjectPath{ FName(NewWorldPath), FName(NewWorldName), NewPrefix + DisplayName };
+			const FSoftObjectPath ObjectPath{ FTopLevelAssetPath(FName(NewWorldPath), FName(NewWorldName)), NewPrefix + DisplayName };
 
 			FactoryNode->SetCustomReferenceObject(ObjectPath);
 			SceneObjects.Add(ObjectPath, UniqueID);
@@ -179,23 +181,6 @@ const TArray<UAssetUserData*>* UInterchangeSceneImportAsset::GetAssetUserDataArr
 #endif // #if WITH_EDITORONLY_DATA
 }
 
-ULevel* UInterchangeSceneImportAsset::GetOriginalLevel() const
-{
-	TArray<FSoftObjectPath> SceneSoftObjectPaths;
-	GetSceneSoftObjectPaths(SceneSoftObjectPaths);
-	for (const FSoftObjectPath& SoftObjectPath : SceneSoftObjectPaths)
-	{
-		if (AActor* Actor = Cast<AActor>(SoftObjectPath.TryLoad()))
-		{
-			if (!Actor->IsA<ALevelInstance>())
-			{
-				return Actor->GetLevel();
-			}
-		}
-	}
-	return nullptr;
-}
-
 void UInterchangeSceneImportAsset::UpdateSceneObjects()
 {
 #if WITH_EDITORONLY_DATA
@@ -222,7 +207,7 @@ void UInterchangeSceneImportAsset::UpdateSceneObjects()
 UObject* UInterchangeSceneImportAsset::GetSceneObject(const FString& PackageName, const FString& AssetName, const FString& SubPathString) const
 {
 #if WITH_EDITORONLY_DATA
-	const FSoftObjectPath ObjectPath(FName(PackageName), FName(AssetName), SubPathString);
+	const FSoftObjectPath ObjectPath( FTopLevelAssetPath(FName(PackageName), FName(AssetName)), SubPathString);
 	const FName ObjectSubPathBaseName = FActorSpawnUtils::GetBaseName(*SubPathString);
 
 	UObject* SceneObject = nullptr;
@@ -234,7 +219,7 @@ UObject* UInterchangeSceneImportAsset::GetSceneObject(const FString& PackageName
 			&& SceneObjectPath.GetAssetFName() == ObjectPath.GetAssetFName())
 		{
 			//World partition actor have a guid that we need to remove before comparison
-			FString SceneObjectSubPathString = SceneObjectPath.GetSubPathString();
+			const FString SceneObjectSubPathString = SceneObjectPath.GetSubPathString();
 			if (SceneObjectSubPathString.Contains(SubPathString)
 				&& FActorSpawnUtils::GetBaseName(*SceneObjectSubPathString) == ObjectSubPathBaseName)
 			{
@@ -248,7 +233,8 @@ UObject* UInterchangeSceneImportAsset::GetSceneObject(const FString& PackageName
 	{
 		if (IsValid(SceneObject))
 		{
-			if (SceneObject->IsA<AActor>())
+			// No AssetImportData on AActors nor UWorlds nor ULevels. Return found SceneObject
+			if (SceneObject->IsA<AActor>() || SceneObject->IsA<UWorld>() || SceneObject->IsA<ULevel>())
 			{
 				return SceneObject;
 			}
@@ -280,23 +266,35 @@ UObject* UInterchangeSceneImportAsset::GetSceneObject(const FString& PackageName
 const UInterchangeFactoryBaseNode* UInterchangeSceneImportAsset::GetFactoryNode(const FString& PackageName, const FString& AssetName, const FString& SubPathString) const
 {
 #if WITH_EDITORONLY_DATA
+	const FSoftObjectPath ObjectPath(FTopLevelAssetPath(FName(PackageName), FName(AssetName)), SubPathString);
+	return GetFactoryNode(ObjectPath);
+#else
+	return nullptr;
+#endif
+}
+
+const UInterchangeFactoryBaseNode* UInterchangeSceneImportAsset::GetFactoryNode(const FSoftObjectPath& SoftObjectPath) const
+{
+#if WITH_EDITORONLY_DATA
 	if (!ensure(AssetImportData))
 	{
 		return nullptr;
 	}
 
-	const FSoftObjectPath ObjectPath(FName(PackageName), FName(AssetName), SubPathString);
+	const FName ObjectSubPathBaseName = FActorSpawnUtils::GetBaseName(*SoftObjectPath.GetSubPathString());
+	const FString SoftObjectPathSubPathString = SoftObjectPath.GetSubPathString();
 
 	UObject* SceneObject = nullptr;
 	for (const TPair<FSoftObjectPath, FString>& SceneObjectPair : SceneObjects)
 	{
 		const FSoftObjectPath& SceneObjectPath = SceneObjectPair.Key;
-		if (SceneObjectPath.GetLongPackageFName() == ObjectPath.GetLongPackageFName()
-			&& SceneObjectPath.GetAssetFName() == ObjectPath.GetAssetFName())
+		if (SceneObjectPath.GetLongPackageFName() == SoftObjectPath.GetLongPackageFName()
+			&& SceneObjectPath.GetAssetFName() == SoftObjectPath.GetAssetFName())
 		{
 			//World partition actor have a guid that we need to remove before comparison
-			FName SceneObjectSubPathFName = FActorSpawnUtils::GetBaseName(*SceneObjectPath.GetSubPathString());
-			if (SceneObjectSubPathFName == *ObjectPath.GetSubPathString())
+			const FString SceneObjectSubPathString = SceneObjectPath.GetSubPathString();
+			if (SceneObjectSubPathString.Contains(SoftObjectPathSubPathString)
+				&& FActorSpawnUtils::GetBaseName(*SceneObjectSubPathString) == ObjectSubPathBaseName)
 			{
 				return Cast<UInterchangeFactoryBaseNode>(AssetImportData->GetStoredNode(SceneObjectPair.Value));
 			}
@@ -316,5 +314,14 @@ void UInterchangeSceneImportAsset::GetSceneSoftObjectPaths(TArray<FSoftObjectPat
 	{
 		SoftObjectPaths.Add(Entry.Key);
 	}
+#endif
+}
+
+bool UInterchangeSceneImportAsset::ContainsObject(const FSoftObjectPath& SoftObjectPath) const
+{
+#if WITH_EDITORONLY_DATA
+	return SceneObjects.Contains(SoftObjectPath);
+#else
+	return false;
 #endif
 }

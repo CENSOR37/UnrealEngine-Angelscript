@@ -6,6 +6,7 @@
 =============================================================================*/
 
 #include "ParticleEmitterInstances.h"
+#include "ParticleEmitterInstanceOwner.h"
 #include "Particles/ParticleSystemComponent.h"
 #include "Distributions/DistributionFloatUniform.h"
 #include "Distributions/DistributionVectorConstant.h"
@@ -22,7 +23,7 @@
 #include "Particles/Velocity/ParticleModuleVelocity_Seeded.h"
 #include "Particles/ParticleLODLevel.h"
 #include "Particles/ParticleModuleRequired.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 
 UParticleModuleVelocityBase::UParticleModuleVelocityBase(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -73,22 +74,24 @@ void UParticleModuleVelocity::PostEditChangeProperty(FPropertyChangedEvent& Prop
 }
 #endif // WITH_EDITOR
 
-void UParticleModuleVelocity::Spawn(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, FBaseParticle* ParticleBase)
+void UParticleModuleVelocity::Spawn(const FSpawnContext& Context)
 {
-	SpawnEx(Owner, Offset, SpawnTime, &GetRandomStream(Owner), ParticleBase);
+	SpawnEx(Context, &GetRandomStream(Context));
 }
 
-void UParticleModuleVelocity::SpawnEx(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, struct FRandomStream* InRandomStream, FBaseParticle* ParticleBase)
+void UParticleModuleVelocity::SpawnEx(const FSpawnContext& Context, struct FRandomStream* InRandomStream)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
+
 	SPAWN_INIT;
 	{
-		FVector Vel = StartVelocity.GetValue(Owner->EmitterTime, Owner->Component, 0, InRandomStream);
+		FVector Vel = StartVelocity.GetValue(Owner->EmitterTime, Context.GetDistributionData(), 0, InRandomStream);
 		FVector FromOrigin = (Particle.Location - Owner->EmitterToSimulation.GetOrigin()).GetSafeNormal();
 
 		FVector OwnerScale(1.0f);
-		if ((bApplyOwnerScale == true) && Owner->Component)
+		if (bApplyOwnerScale == true)
 		{
-			OwnerScale = Owner->Component->GetComponentTransform().GetScale3D();
+			OwnerScale = Context.GetTransform().GetScale3D();
 		}
 
 		UParticleLODLevel* LODLevel	= Owner->SpriteTemplate->GetCurrentLODLevel(Owner);
@@ -109,7 +112,7 @@ void UParticleModuleVelocity::SpawnEx(FParticleEmitterInstance* Owner, int32 Off
 			Vel = Owner->EmitterToSimulation.TransformVector(Vel);
 		}
 		Vel *= OwnerScale;
-		Vel += FromOrigin * StartVelocityRadial.GetValue(Owner->EmitterTime, Owner->Component, InRandomStream) * OwnerScale;
+		Vel += FromOrigin * StartVelocityRadial.GetValue(Owner->EmitterTime, Context.GetDistributionData(), InRandomStream) * OwnerScale;
 		Particle.Velocity		+= (FVector3f)Vel;
 		Particle.BaseVelocity	+= (FVector3f)Vel;
 	}
@@ -171,8 +174,10 @@ void UParticleModuleVelocityInheritParent::PostEditChangeProperty(FPropertyChang
 }
 #endif // WITH_EDITOR
 
-void UParticleModuleVelocityInheritParent::Spawn(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, FBaseParticle* ParticleBase)
+void UParticleModuleVelocityInheritParent::Spawn(const FSpawnContext& Context)
 {
+	FParticleEmitterInstance* Owner = &Context.Owner;
+
 	SPAWN_INIT;
 
 	FVector Vel(0.0f);
@@ -181,14 +186,14 @@ void UParticleModuleVelocityInheritParent::Spawn(FParticleEmitterInstance* Owner
 	check(LODLevel);
 	if (LODLevel->RequiredModule->bUseLocalSpace)
 	{
-		Vel = Owner->Component->GetComponentTransform().InverseTransformVector(Owner->Component->PartSysVelocity);
+		Vel = Context.GetTransform().InverseTransformVector(Owner->Component.GetPartSysVelocity());
 	}
 	else
 	{
-		Vel = Owner->Component->PartSysVelocity;
+		Vel = Owner->Component.GetPartSysVelocity();
 	}
 
-	FVector vScale = Scale.GetValue(Owner->EmitterTime, Owner->Component);
+	FVector vScale = Scale.GetValue(Owner->EmitterTime, Context.GetDistributionData());
 
 	Vel *= vScale;
 
@@ -233,29 +238,29 @@ void UParticleModuleVelocityOverLifetime::PostEditChangeProperty(FPropertyChange
 }
 #endif // WITH_EDITOR
 
-void UParticleModuleVelocityOverLifetime::Spawn(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, FBaseParticle* ParticleBase)
+void UParticleModuleVelocityOverLifetime::Spawn(const FSpawnContext& Context)
 {
 	if (Absolute)
 	{
 		SPAWN_INIT;
 		FVector OwnerScale(1.0f);
-		if ((bApplyOwnerScale == true) && Owner && Owner->Component)
+		if (bApplyOwnerScale == true)
 		{
-			OwnerScale = Owner->Component->GetComponentTransform().GetScale3D();
+			OwnerScale = Context.GetTransform().GetScale3D();
 		}
-		FVector Vel = VelOverLife.GetValue(Particle.RelativeTime, Owner->Component) * OwnerScale;
+		FVector Vel = VelOverLife.GetValue(Particle.RelativeTime, Context.GetDistributionData()) * OwnerScale;
 		Particle.Velocity		= (FVector3f)Vel;
 		Particle.BaseVelocity	= (FVector3f)Vel;
 	}
 }
 
-void UParticleModuleVelocityOverLifetime::Update(FParticleEmitterInstance* Owner, int32 Offset, float DeltaTime)
+void UParticleModuleVelocityOverLifetime::Update(const FUpdateContext& Context)
 {
-	check(Owner && Owner->Component);
+	FParticleEmitterInstance* Owner = &Context.Owner;
 	UParticleLODLevel* LODLevel	= Owner->SpriteTemplate->GetCurrentLODLevel(Owner);
 	check(LODLevel);
 	FVector OwnerScale(1.0f);
-	const FTransform& OwnerTM = Owner->Component->GetAsyncComponentToWorld();
+	const FTransform& OwnerTM = Owner->Component.GetAsyncComponentToWorld();
 	if (bApplyOwnerScale == true)
 	{
 		OwnerScale = OwnerTM.GetScale3D();
@@ -270,7 +275,7 @@ void UParticleModuleVelocityOverLifetime::Update(FParticleEmitterInstance* Owner
 				const FMatrix LocalToWorld = OwnerTM.ToMatrixNoScale();
 				BEGIN_UPDATE_LOOP;
 				{
-					Vel = VelOverLife.GetValue(Particle.RelativeTime, Owner->Component);
+					Vel = VelOverLife.GetValue(Particle.RelativeTime, Context.GetDistributionData());
 					Particle.Velocity = FVector4f(LocalToWorld.TransformVector(Vel) * OwnerScale);
 				}
 				END_UPDATE_LOOP;
@@ -279,7 +284,7 @@ void UParticleModuleVelocityOverLifetime::Update(FParticleEmitterInstance* Owner
 			{
 				BEGIN_UPDATE_LOOP;
 				{
-					Particle.Velocity = FVector3f(VelOverLife.GetValue(Particle.RelativeTime, Owner->Component) * OwnerScale);
+					Particle.Velocity = FVector3f(VelOverLife.GetValue(Particle.RelativeTime, Context.GetDistributionData()) * OwnerScale);
 				}
 				END_UPDATE_LOOP;
 			}
@@ -290,7 +295,7 @@ void UParticleModuleVelocityOverLifetime::Update(FParticleEmitterInstance* Owner
 			{
 				BEGIN_UPDATE_LOOP;
 				{
-					Particle.Velocity = FVector3f(VelOverLife.GetValue(Particle.RelativeTime, Owner->Component) * OwnerScale);
+					Particle.Velocity = FVector3f(VelOverLife.GetValue(Particle.RelativeTime, Context.GetDistributionData()) * OwnerScale);
 				}
 				END_UPDATE_LOOP;
 			}
@@ -301,7 +306,7 @@ void UParticleModuleVelocityOverLifetime::Update(FParticleEmitterInstance* Owner
 				const FMatrix InvMat = LocalToWorld.InverseFast();
 				BEGIN_UPDATE_LOOP;
 				{
-					Vel = VelOverLife.GetValue(Particle.RelativeTime, Owner->Component);
+					Vel = VelOverLife.GetValue(Particle.RelativeTime, Context.GetDistributionData());
 					Particle.Velocity = FVector4f(InvMat.TransformVector(Vel) * OwnerScale);
 				}
 				END_UPDATE_LOOP;
@@ -318,7 +323,7 @@ void UParticleModuleVelocityOverLifetime::Update(FParticleEmitterInstance* Owner
 				const FMatrix LocalToWorld = OwnerTM.ToMatrixNoScale();
 				BEGIN_UPDATE_LOOP;
 				{
-					Vel = VelOverLife.GetValue(Particle.RelativeTime, Owner->Component);
+					Vel = VelOverLife.GetValue(Particle.RelativeTime, Context.GetDistributionData());
 					Particle.Velocity *= FVector4f(LocalToWorld.TransformVector(Vel) * OwnerScale);
 				}
 				END_UPDATE_LOOP;
@@ -327,7 +332,7 @@ void UParticleModuleVelocityOverLifetime::Update(FParticleEmitterInstance* Owner
 			{
 				BEGIN_UPDATE_LOOP;
 				{
-					Particle.Velocity *= FVector3f(VelOverLife.GetValue(Particle.RelativeTime, Owner->Component) * OwnerScale);
+					Particle.Velocity *= FVector3f(VelOverLife.GetValue(Particle.RelativeTime, Context.GetDistributionData()) * OwnerScale);
 				}
 				END_UPDATE_LOOP;
 			}
@@ -338,7 +343,7 @@ void UParticleModuleVelocityOverLifetime::Update(FParticleEmitterInstance* Owner
 			{
 				BEGIN_UPDATE_LOOP;
 				{
-					Particle.Velocity *= FVector3f(VelOverLife.GetValue(Particle.RelativeTime, Owner->Component) * OwnerScale);
+					Particle.Velocity *= FVector3f(VelOverLife.GetValue(Particle.RelativeTime, Context.GetDistributionData()) * OwnerScale);
 				}
 				END_UPDATE_LOOP;
 			}
@@ -349,7 +354,7 @@ void UParticleModuleVelocityOverLifetime::Update(FParticleEmitterInstance* Owner
 				const FMatrix InvMat = LocalToWorld.InverseFast();
 				BEGIN_UPDATE_LOOP;
 				{
-					Vel = VelOverLife.GetValue(Particle.RelativeTime, Owner->Component);
+					Vel = VelOverLife.GetValue(Particle.RelativeTime, Context.GetDistributionData());
 					Particle.Velocity *= FVector4f(InvMat.TransformVector(Vel) * OwnerScale);
 				}
 				END_UPDATE_LOOP;
@@ -399,33 +404,35 @@ void UParticleModuleVelocityCone::PostEditChangeProperty(FPropertyChangedEvent& 
 }
 #endif // WITH_EDITOR
 
-void UParticleModuleVelocityCone::Spawn(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, FBaseParticle* ParticleBase)
+void UParticleModuleVelocityCone::Spawn(const FSpawnContext& Context)
 {
-	SpawnEx(Owner, Offset, SpawnTime, &GetRandomStream(Owner), ParticleBase);
+	SpawnEx(Context, &GetRandomStream(Context));
 }
 
-void UParticleModuleVelocityCone::SpawnEx(FParticleEmitterInstance* Owner, int32 Offset, float SpawnTime, struct FRandomStream* InRandomStream, FBaseParticle* ParticleBase)
+void UParticleModuleVelocityCone::SpawnEx(const FSpawnContext& Context, struct FRandomStream* InRandomStream)
 {
 	static const float TwoPI = 2.0f * UE_PI;
 	static const float ToRads = UE_PI / 180.0f;
 	static const int32 UUPerRad = 10430;
 	static const FVector DefaultDirection(0.0f, 0.0f, 1.0f);
-	
+
+	FParticleEmitterInstance* Owner = &Context.Owner;
+
 	// Calculate the owning actor's scale
 	UParticleLODLevel* LODLevel	= Owner->SpriteTemplate->GetCurrentLODLevel(Owner);
 	check(LODLevel);
 	FVector OwnerScale(1.0f);
-	if ((bApplyOwnerScale == true) && Owner->Component)
+	if (bApplyOwnerScale == true)
 	{
-		OwnerScale = Owner->Component->GetComponentTransform().GetScale3D();
+		OwnerScale = Context.GetTransform().GetScale3D();
 	}
 	
 	// Spawn particles
 	SPAWN_INIT
 	{
 		// Calculate the default position (prior to the Direction vector being factored in)
-		const float SpawnAngle = Angle.GetValue(Owner->EmitterTime, Owner->Component, InRandomStream);
-		const float SpawnVelocity = Velocity.GetValue(Owner->EmitterTime, Owner->Component, InRandomStream);
+		const float SpawnAngle = Angle.GetValue(Owner->EmitterTime, Context.GetDistributionData(), InRandomStream);
+		const float SpawnVelocity = Velocity.GetValue(Owner->EmitterTime, Context.GetDistributionData(), InRandomStream);
 		const float LatheAngle = InRandomStream->FRand() * TwoPI;
 		const FRotator DefaultDirectionRotater((int32)(SpawnAngle * ToRads * UUPerRad), (int32)(LatheAngle * UUPerRad), 0);
 		const FRotationMatrix DefaultDirectionRotation(DefaultDirectionRotater);
@@ -461,11 +468,11 @@ void UParticleModuleVelocityCone::SpawnEx(FParticleEmitterInstance* Owner, int32
 		// Transform according to world and local space flags 
 		if (!LODLevel->RequiredModule->bUseLocalSpace && !bInWorldSpace)
 		{
-			SpawnDirection = Owner->Component->GetComponentTransform().TransformVector(SpawnDirection);
+			SpawnDirection = Context.GetTransform().TransformVector(SpawnDirection);
 		}
 		else if (LODLevel->RequiredModule->bUseLocalSpace && bInWorldSpace)
 		{
-			SpawnDirection = Owner->Component->GetComponentTransform().InverseTransformVector(SpawnDirection);
+			SpawnDirection = Context.GetTransform().InverseTransformVector(SpawnDirection);
 		}
 
 		// Set final velocity vector
@@ -475,7 +482,7 @@ void UParticleModuleVelocityCone::SpawnEx(FParticleEmitterInstance* Owner, int32
 	}
 }
 
-void UParticleModuleVelocityCone::Render3DPreview(FParticleEmitterInstance* Owner, const FSceneView* View,FPrimitiveDrawInterface* PDI)
+void UParticleModuleVelocityCone::Render3DPreview(const FPreviewContext& Context)
 {
 #if WITH_EDITOR
 	float ConeMaxAngle = 0.0f;
@@ -487,6 +494,7 @@ void UParticleModuleVelocityCone::Render3DPreview(FParticleEmitterInstance* Owne
 	Velocity.GetOutRange(ConeMinVelocity, ConeMaxVelocity);
 
 	float MaxLifetime = 0.0f;
+	FParticleEmitterInstance* Owner = &Context.Owner;
 	TArray<TObjectPtr<UParticleModule>>& Modules = Owner->SpriteTemplate->GetCurrentLODLevel(Owner)->Modules;
 	for (int32 ModuleIndex = 0; ModuleIndex < Modules.Num(); ModuleIndex++)
 	{
@@ -531,20 +539,19 @@ void UParticleModuleVelocityCone::Render3DPreview(FParticleEmitterInstance* Owne
 	FMatrix OwnerRotation(FMatrix::Identity);
 	FVector LocalToWorldOrigin(0.0f);
 	FMatrix LocalToWorld(FMatrix::Identity);
-	if (Owner->Component)
+	if (UParticleSystemComponent* Component = Owner->Component.AsComponent())
 	{
-		AActor* Actor = Owner->Component->GetOwner();
-		if (Actor)
+		if (AActor* Actor = Component->GetOwner())
 		{
 			if (bApplyOwnerScale == true)
 			{
-				OwnerScale = Owner->Component->GetComponentTransform().GetScale3D();
+				OwnerScale = Context.GetTransform().GetScale3D();
 			}
 
 			OwnerRotation = FQuatRotationMatrix(Actor->GetActorQuat());
 		}
-	  LocalToWorldOrigin = Owner->Component->GetComponentTransform().GetLocation();
-	  LocalToWorld = Owner->Component->GetComponentTransform().ToMatrixWithScale().RemoveTranslation();
+	  LocalToWorldOrigin = Context.GetTransform().GetLocation();
+	  LocalToWorld = Context.GetTransform().ToMatrixWithScale().RemoveTranslation();
 	  LocalToWorld.RemoveScaling();
 	}
 	FMatrix Transform;
@@ -582,6 +589,8 @@ void UParticleModuleVelocityCone::Render3DPreview(FParticleEmitterInstance* Owne
 
 	TArray<FVector> OuterVerts;
 	TArray<FVector> InnerVerts;
+
+	FPrimitiveDrawInterface* PDI = Context.PDI;
 
 	// Draw inner and outer cones
 	DrawWireCone(PDI, InnerVerts, Transform, ConeRadius, ConeMinAngle, ConeSides, ModuleEditorColor, SDPG_World);

@@ -45,7 +45,7 @@ namespace HordeServer.Analytics.Tests.Telemetry
 
 			GlobalConfig globalConfig = new GlobalConfig();
 			globalConfig.Plugins.AddAnalyticsTestConfig(analyticsConfig);
-			SetConfig(globalConfig);
+			await SetConfigAsync(globalConfig);
 
 			MetricTelemetrySink sink = ServiceProvider.GetRequiredService<MetricTelemetrySink>();
 			IMetricCollection collection = ServiceProvider.GetRequiredService<IMetricCollection>();
@@ -86,7 +86,7 @@ namespace HordeServer.Analytics.Tests.Telemetry
 
 			GlobalConfig globalConfig = new GlobalConfig();
 			globalConfig.Plugins.AddAnalyticsTestConfig(analyticsConfig);
-			SetConfig(globalConfig);
+			await SetConfigAsync(globalConfig);
 
 			MetricTelemetrySink sink = ServiceProvider.GetRequiredService<MetricTelemetrySink>();
 			IMetricCollection collection = ServiceProvider.GetRequiredService<IMetricCollection>();
@@ -167,7 +167,7 @@ namespace HordeServer.Analytics.Tests.Telemetry
 
 			GlobalConfig globalConfig = new GlobalConfig();
 			globalConfig.Plugins.AddAnalyticsTestConfig(analyticsConfig);
-			SetConfig(globalConfig);
+			await SetConfigAsync(globalConfig);
 
 			MetricTelemetrySink sink = ServiceProvider.GetRequiredService<MetricTelemetrySink>();
 			IMetricCollection collection = ServiceProvider.GetRequiredService<IMetricCollection>();
@@ -234,7 +234,7 @@ namespace HordeServer.Analytics.Tests.Telemetry
 
 			GlobalConfig globalConfig = new GlobalConfig();
 			globalConfig.Plugins.AddAnalyticsTestConfig(analyticsConfig);
-			SetConfig(globalConfig);
+			await SetConfigAsync(globalConfig);
 
 			MetricTelemetrySink sink = ServiceProvider.GetRequiredService<MetricTelemetrySink>();
 			IMetricCollection collection = ServiceProvider.GetRequiredService<IMetricCollection>();
@@ -274,7 +274,7 @@ namespace HordeServer.Analytics.Tests.Telemetry
 
 			GlobalConfig globalConfig = new GlobalConfig();
 			globalConfig.Plugins.AddAnalyticsTestConfig(analyticsConfig);
-			SetConfig(globalConfig);
+			await SetConfigAsync(globalConfig);
 
 			MetricTelemetrySink sink = ServiceProvider.GetRequiredService<MetricTelemetrySink>();
 			IMetricCollection collection = ServiceProvider.GetRequiredService<IMetricCollection>();
@@ -325,7 +325,7 @@ namespace HordeServer.Analytics.Tests.Telemetry
 
 			GlobalConfig globalConfig = new GlobalConfig();
 			globalConfig.Plugins.AddAnalyticsTestConfig(analyticsConfig);
-			SetConfig(globalConfig);
+			await SetConfigAsync(globalConfig);
 
 			MetricTelemetrySink sink = ServiceProvider.GetRequiredService<MetricTelemetrySink>();
 			IMetricCollection collection = ServiceProvider.GetRequiredService<IMetricCollection>();
@@ -386,7 +386,7 @@ namespace HordeServer.Analytics.Tests.Telemetry
 
 			GlobalConfig globalConfig = new GlobalConfig();
 			globalConfig.Plugins.AddAnalyticsTestConfig(analyticsConfig);
-			SetConfig(globalConfig);
+			await SetConfigAsync(globalConfig);
 
 			MetricTelemetrySink sink = ServiceProvider.GetRequiredService<MetricTelemetrySink>();
 			IMetricCollection collection = ServiceProvider.GetRequiredService<IMetricCollection>();
@@ -446,7 +446,7 @@ namespace HordeServer.Analytics.Tests.Telemetry
 		/*
 		[TestMethod]
 		public async Task TopAndBottomAsync()
-		{
+		{   
 			// TopN
 			{
 				Clock.UtcNow = new DateTime(2023, 6, 8, 4, 30, 0, DateTimeKind.Utc);
@@ -489,7 +489,11 @@ namespace HordeServer.Analytics.Tests.Telemetry
 				await sink.FlushAsync(CancellationToken.None);
 				await collection.FlushAsync(CancellationToken.None);
 
-				List<IMetric> metrics = await collection.FindAsync(telemetryStoreConfig.Id, [metricConfig.Id]);
+				List<IMetricMeta> metricMeta = await collection.FindMetaAsync(telemetryStoreConfig.Id, [metricConfig.Id]);
+
+				Assert.AreEqual(1, metricMeta.Count);
+
+				List<IMetric> metrics = await collection.FindAsync(telemetryStoreConfig.Id, [metricConfig.Id], null, null, metricMeta[0].Groups.ToArray());
 				metrics = metrics.OrderBy(x => x.Group).ToList();
 				Assert.AreEqual(3, metrics.Count);
 
@@ -508,7 +512,7 @@ namespace HordeServer.Analytics.Tests.Telemetry
 
 			// BottomN
 			{
-				Clock.UtcNow = new DateTime(2023, 6, 8, 4, 30, 0, DateTimeKind.Utc);
+				Clock.UtcNow = new DateTime(2024, 6, 8, 4, 30, 0, DateTimeKind.Utc);
 
 				MetricConfig metricConfig = new MetricConfig();
 				metricConfig.Id = new MetricId("test-metric-1");
@@ -551,7 +555,11 @@ namespace HordeServer.Analytics.Tests.Telemetry
 				await sink.FlushAsync(CancellationToken.None);
 				await collection.FlushAsync(CancellationToken.None);
 
-				List<IMetric> metrics = await collection.FindAsync(telemetryStoreConfig.Id, [metricConfig.Id]);
+				List<IMetricMeta> metricMeta = await collection.FindMetaAsync(telemetryStoreConfig.Id, [metricConfig.Id], new DateTime(2024, 1, 1, 1, 1, 1, DateTimeKind.Utc));
+
+				Assert.AreEqual(1, metricMeta.Count);
+
+				List<IMetric> metrics = await collection.FindAsync(telemetryStoreConfig.Id, [metricConfig.Id], new DateTime(2024, 1, 1, 1, 1, 1, DateTimeKind.Utc), null, metricMeta[0].Groups.ToArray());
 				metrics = metrics.OrderBy(x => x.Group).ToList();
 				Assert.AreEqual(3, metrics.Count);
 
@@ -566,7 +574,7 @@ namespace HordeServer.Analytics.Tests.Telemetry
 				Assert.AreEqual("third", metrics[2].Group);
 				Assert.AreEqual(1, metrics[2].Count);
 				Assert.AreEqual(5, metrics[2].Value);
-			}
+			}			
 		}
 		*/
 	}

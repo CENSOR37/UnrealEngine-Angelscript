@@ -9,6 +9,7 @@
 #include "Containers/UnrealString.h"
 #include "Memory/MemoryView.h"
 #include "Memory/SharedBuffer.h"
+#include "Misc/DateTime.h"
 #include "Misc/StringBuilder.h"
 
 #define UE_API S3CLIENT_API
@@ -91,10 +92,20 @@ struct FS3Object
 {
 	/** The object identifider. */
 	FString Key;
+	/** Date and time when this object was last modified in text format. */
+	FString LastModifiedText;
 	/** Date and time when this object was last modified. */
-	FString LastModified;
+	FDateTime LastModified;
 	/** The size of the object. */
 	uint64 Size = 0;
+
+	bool operator==(const FS3Object& RHS) const { return Key == RHS.Key; }
+	bool operator!=(const FS3Object& RHS) const { return !operator==(RHS); }
+
+	friend inline uint32 GetTypeHash(const FS3Object& Object)
+	{
+		return GetTypeHash(Object.Key);
+	}
 };
 
 /** Basic response parameters. */
@@ -164,6 +175,18 @@ struct FS3GetObjectRequest
 /** Response parameters when retrieving objects. */
 using FS3GetObjectResponse = FS3Response;
 
+/** Request parameters for retrieving object meta data. */
+struct FS3HeadObjectRequest
+{
+	/** The bucket name. */
+	FString BucketName;
+	/** The object key. */
+	FString Key;
+};
+
+/** Response parameters when retrieving object meta data. */
+using FS3HeadObjectResponse = FS3Response;
+
 /** Request parameters for uploading objects. */
 struct FS3PutObjectRequest
 {
@@ -187,26 +210,38 @@ struct FS3ListObjectsRequest
 	FString Prefix;
 	/** The path delimiter, i.e. '/'. */
 	TCHAR Delimiter;
+	/* Max key(s). */
+	int32 MaxKeys = INDEX_NONE;
+	/** Marker from where to list objects. */
+	FString Marker;
 };
 
 /** Response parameters when listing objects. */
 struct FS3ListObjectResponse
 	: public FS3Response
 {
+	FS3ListObjectResponse() = default;
+
 	FS3ListObjectResponse(FS3Response&& Other)
 		: FS3Response(MoveTemp(Other))
 	{}
 
-	FS3ListObjectResponse(FS3Response&& Other, FString&& InBucketName, TArray<FS3Object>&& InObjects)
+	FS3ListObjectResponse(FS3Response&& Other, FString&& InBucketName, TArray<FS3Object>&& InObjects, FString InNextMarker = FString(), bool bInIsTruncated = false)
 		: FS3Response(MoveTemp(Other))
 		, BucketName(MoveTemp(InBucketName))
 		, Objects(MoveTemp(InObjects))
+		, NextMarker(MoveTemp(InNextMarker))
+		, bIsTruncated(bInIsTruncated)
 	{}
 
 	/** The bucket name. */
 	FString BucketName;
 	/** The list of object(s). */
 	TArray<FS3Object> Objects;
+	/** Marker to use for paginated requests. */
+	FString NextMarker;
+	/** Whether the response is truncated. */
+	bool bIsTruncated = false;
 };
 
 /** Request parameters for deleting objects. */
@@ -247,6 +282,8 @@ public:
 
 	/** Download an object associated with the specified request parameters. */
 	FS3GetObjectResponse GetObject(const FS3GetObjectRequest& Request);
+	/** Download object meta data. */
+	FS3HeadObjectResponse HeadObject(const FS3HeadObjectRequest& Request);
 	/** List all objects described by the specified request parameters. */
 	FS3ListObjectResponse ListObjects(const FS3ListObjectsRequest& Request);
 	/** Upload an object described by the specified request parameters. */

@@ -21,6 +21,8 @@ class FMaterialsSceneExtension : public ISceneExtension
 	DECLARE_SCENE_EXTENSION(RENDERER_API, FMaterialsSceneExtension);
 
 public:
+	using ISceneExtension::ISceneExtension;
+	
 	class FUpdater : public ISceneExtensionUpdater
 	{
 		DECLARE_SCENE_EXTENSION_UPDATER(FUpdater, FMaterialsSceneExtension);
@@ -51,7 +53,7 @@ public:
 		DECLARE_SCENE_EXTENSION_RENDERER(FRenderer, FMaterialsSceneExtension);
 	
 	public:
-		FRenderer(FMaterialsSceneExtension& InSceneData) : SceneData(&InSceneData) {}
+		FRenderer(FSceneRendererBase& InSceneRenderer, FMaterialsSceneExtension& InSceneData) : ISceneExtensionRenderer(InSceneRenderer), SceneData(&InSceneData) {}
 		virtual void UpdateSceneUniformBuffer(FRDGBuilder& GraphBuilder, FSceneUniformBuffer& Buffer) override;
 
 	private:
@@ -64,7 +66,7 @@ public:
 
 	virtual void InitExtension(FScene& InScene) override;
 	virtual ISceneExtensionUpdater* CreateUpdater() override;
-	virtual ISceneExtensionRenderer* CreateRenderer() override;
+	virtual ISceneExtensionRenderer* CreateRenderer(FSceneRendererBase& InSceneRenderer, const FEngineShowFlags& EngineShowFlags) override;
 
 #if WITH_EDITOR
 	FRDGBufferRef CreateHitProxyIDBuffer(FRDGBuilder& GraphBuilder) const;
@@ -164,7 +166,6 @@ private:
 	);
 	bool ProcessBufferDefragmentation();
 
-	FScene* Scene = nullptr;
 	FSpanAllocator MaterialBufferAllocator;
 	TSparseArray<FPrimitiveData> PrimitiveData;
 	TUniquePtr<FMaterialBuffers> MaterialBuffers;

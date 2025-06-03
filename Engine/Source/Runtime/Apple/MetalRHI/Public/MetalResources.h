@@ -9,6 +9,7 @@
 #include "MetalRHIPrivate.h"
 #include "BoundShaderStateCache.h"
 #include "MetalShaderResources.h"
+#include "MetalSubmission.h"
 #include "ShaderCodeArchive.h"
 #include "Templates/TypeHash.h"
 
@@ -144,7 +145,7 @@ public:
 		return LinkedViews != nullptr;
 	}
 
-	void UpdateLinkedViews();
+	void UpdateLinkedViews(FMetalRHICommandContext* Context);
 
 private:
 	friend FMetalShaderResourceView;
@@ -173,7 +174,7 @@ public:
 	virtual ~FMetalSurface();
 
 	/** @returns A newly allocated buffer object large enough for the surface within the texture specified. */
-	MTL::Buffer* AllocSurface(uint32 MipIndex, uint32 ArrayIndex, EResourceLockMode LockMode, uint32& DestStride, bool SingleLayer = false);
+	MTL::Buffer* AllocSurface(const FRHILockTextureArgs& Arguments, uint32 MipBytes, uint32 DestStride);
 
 	/** Apply the data in Buffer to the surface specified.
 	 * Will also handle destroying SourceBuffer appropriately.
@@ -185,25 +186,20 @@ public:
 	 * @param ArrayIndex Index of the texture array/face in the form Index*6+Face
 	 * @return A pointer to the specified texture data.
 	 */
-	void* Lock(uint32 MipIndex, uint32 ArrayIndex, EResourceLockMode LockMode, uint32& DestStride, bool SingleLayer = false, uint64* OutLockedByteCount = nullptr);
+	FRHILockTextureResult Lock(const FRHILockTextureArgs& Arguments, bool bSingleLayer);
 	
 	/** Unlocks a previously locked mip-map.
 	 * @param ArrayIndex Index of the texture array/face in the form Index*6+Face
 	 */
-	void Unlock(uint32 MipIndex, uint32 ArrayIndex, bool bTryAsync);
+	void Unlock(const FRHILockTextureArgs& Arguments);
 	
 	/**
 	 * Locks one of the texture's mip-maps.
 	 * @param ArrayIndex Index of the texture array/face in the form Index*6+Face
 	 * @return A pointer to the specified texture data.
 	 */
-	void* AsyncLock(class FRHICommandListImmediate& RHICmdList, uint32 MipIndex, uint32 ArrayIndex, EResourceLockMode LockMode, uint32& DestStride, bool bNeedsDefaultRHIFlush, uint64* OutLockedByteCount = nullptr);
+	FRHILockTextureResult AsyncLock(FRHICommandListBase& RHICmdList, const FRHILockTextureArgs& Arguments);
 	
-	/** Unlocks a previously locked mip-map.
-	 * @param ArrayIndex Index of the texture array/face in the form Index*6+Face
-	 */
-	void AsyncUnlock(MTL::Buffer* SourceData, uint32 MipIndex, uint32 ArrayIndex);
-
 	/**
 	 * Returns how much memory a single mip uses, and optionally returns the stride
 	 */
@@ -219,6 +215,8 @@ public:
 	
 	/** Gets the drawable texture if this is a back-buffer surface. */
 	MTLTexturePtr GetDrawableTexture();
+	void 		  ReleaseDrawableTexture();
+	
     MTLTexturePtr GetCurrentTexture();
 
     MTLTexturePtr Reallocate(MTLTexturePtr Texture, MTL::TextureUsage UsageModifier);
@@ -261,10 +259,11 @@ public:
 	}
 	
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
-    FRHIDescriptorHandle BindlessHandle;
-
     virtual FRHIDescriptorHandle GetDefaultBindlessHandle() const override final
     {
+#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
+		check(!IsMetalBindlessEnabled() || BindlessHandle.IsValid());
+#endif
         return BindlessHandle;
     }
 #endif // PLATFORM_SUPPORTS_BINDLESS_RENDERING
@@ -280,6 +279,11 @@ private:
 
 	// Count of outstanding async. texture uploads
 	static volatile int64 ActiveUploads;
+	
+#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
+	FRHIDescriptorHandle 	BindlessHandle;
+#endif
+	FCriticalSection 		DrawableMutex;
 };
 
 class FMetalBufferData
@@ -295,44 +299,38 @@ public:
 class FMetalRHIBuffer final : public FRHIBuffer, public FMetalViewableResource
 {
 public:
-	// Matches other RHIs
-	static constexpr const uint32 MetalMaxNumBufferedFrames = 4;
-	
-	FMetalRHIBuffer(FRHICommandListBase& RHICmdList, FMetalDevice& MetalDevice, FRHIBufferDesc const& InBufferDesc, FRHIResourceCreateInfo& CreateInfo);
+	FMetalRHIBuffer(FRHICommandListBase& RHICmdList, FMetalDevice& MetalDevice, const FRHIBufferCreateDesc& CreateDesc, FResourceArrayUploadInterface* InResourceArray);
 	virtual ~FMetalRHIBuffer();
 	
 	bool RequiresTransferBuffer();
 	
-	void AllocateBuffers();
-	void ReleaseBuffers();
+	void AllocateBuffer();
+	void ReleaseBuffer();
+	void SwitchBuffer(FRHICommandListBase& RHICmdList);
 	
 	/**
 	 * Prepare a CPU accessible buffer for uploading to GPU memory
 	 */
-	void* Lock(bool bIsOnRHIThread, EResourceLockMode LockMode, uint32 Offset, uint32 Size=0, FMetalBufferPtr InTransferBuffer = nullptr);
+	void* Lock(FRHICommandListBase& RHICmdList, EResourceLockMode LockMode, uint32 Offset, uint32 Size=0, FMetalBufferPtr InTransferBuffer = nullptr);
 	
 	/**
 	 * Prepare a CPU accessible buffer for uploading to GPU memory
 	 */
 	void Unlock(FRHICommandListBase& RHICmdList);
 	
+	// We need to allocate here because buffer backed textures can be created without an Allocated buffer
 	FMetalBufferPtr GetCurrentBuffer()
 	{
-		return BufferPool[CurrentIndex];
-	}
-	
-	FMetalBufferPtr GetCurrentBufferOrNil()
-	{
-		if (NumberOfBuffers > 0)
+		if(!CurrentBuffer)
 		{
-			return GetCurrentBuffer();
+			AllocateBuffer();
 		}
-		return nullptr;
+		return CurrentBuffer;
 	}
 	
-	void AdvanceBackingIndex()
+	FMetalBufferPtr GetCurrentBufferOrNull()
 	{
-		CurrentIndex = (CurrentIndex + 1) % NumberOfBuffers;
+		return CurrentBuffer;
 	}
 	
 #if METAL_RHI_RAYTRACING
@@ -356,15 +354,11 @@ public:
 	// A temporary shared/CPU accessible buffer for upload/download
 	FMetalBufferPtr TransferBuffer = nullptr;
 	
-	TArray<FMetalBufferPtr> BufferPool;
+	FMetalBufferPtr CurrentBuffer;
 	
 	/** Buffer for small buffers < 4Kb to avoid heap fragmentation. */
 	FMetalBufferData* Data = nullptr;
 	
-	// The active buffer.
-	uint8 CurrentIndex = 0;
-	// How many buffers are actually allocated
-	uint8 NumberOfBuffers = 0;
 	// Current lock mode. RLM_Num indicates this buffer is not locked.
 	uint16 CurrentLockMode = RLM_Num;
 	
@@ -373,6 +367,8 @@ public:
 	
 	// Sizeof outstanding lock.
 	uint32 LockSize = 0;
+	
+	bool bIsFirstLock = true;
 	
 	// Initial buffer size.
 	uint32 Size;
@@ -389,8 +385,11 @@ public:
 	}
 
 	static_assert((1 << 16) > RLM_Num, "Lock mode does not fit in bitfield");
-	static_assert((1 << 8) > MetalMaxNumBufferedFrames, "Buffer count does not fit in bitfield");
 	
+#if ENABLE_LOW_LEVEL_MEM_TRACKER || UE_MEMORY_TRACE_ENABLED
+	void UpdateAllocationTags(); 
+#endif
+
 private:
 	// Allocate the CPU accessible buffer for data transfer.
 	void AllocTransferBuffer(bool bOnRHIThread, uint32 InSize, EResourceLockMode LockMode);
@@ -493,7 +492,7 @@ public:
 	// TODO: This is kinda awkward; should probably be refactored at some point.
 	TArray<TTuple<MTL::Resource*, MTL::ResourceUsage>> ReferencedResources;
 
-	virtual void UpdateView() = 0;
+	virtual void UpdateView(FMetalRHICommandContext* Context, const bool bConstructing) = 0;
 
 protected:
 	void InitAsTextureView(MTLTexturePtr);
@@ -517,7 +516,7 @@ public:
 	~FMetalShaderResourceView();
 	FMetalViewableResource* GetBaseResource() const;
 
-	virtual void UpdateView() override;
+	virtual void UpdateView(FMetalRHICommandContext* Context, const bool bConstructing) override;
 
 #if PLATFORM_SUPPORTS_BINDLESS_RENDERING
 public:
@@ -540,7 +539,7 @@ public:
 	~FMetalUnorderedAccessView();
 	FMetalViewableResource* GetBaseResource() const;
 
-	virtual void UpdateView() override;
+	virtual void UpdateView(FMetalRHICommandContext* Context, const bool bConstructing) override;
 
 	void ClearUAV(TRHICommandList_RecursiveHazardous<FMetalRHICommandContext>& RHICmdList, const void* ClearValue, bool bFloat);
 #if UE_METAL_RHI_SUPPORT_CLEAR_UAV_WITH_BLIT_ENCODER
@@ -559,39 +558,19 @@ public:
 #endif // PLATFORM_SUPPORTS_BINDLESS_RENDERING
 };
 
-class FMetalCommandBufferFence
-{
-public:
-    bool Wait(uint32_t TimeInterval) const;
-    void Insert(MTLCommandBufferPtr CmdBuffer);
-    
-private:
-    void Signal(const MTL::CommandBuffer* CmdBuffer);
-    
-    FEventRef Condition { EEventMode::ManualReset };
-    MTLCommandBufferPtr CmdBuffer;
-};
-
 class FMetalGPUFence final : public FRHIGPUFence
 {
 public:
-	FMetalGPUFence(FName InName)
-		: FRHIGPUFence(InName)
-	{}
+	FMetalGPUFence(FName InName);
 
-	~FMetalGPUFence()
-	{}
-
-	virtual void Clear() override final;
-
-	void WriteInternal(FMetalCommandBuffer* CmdBuffer);
-
-	virtual bool Poll() const override final;
-	
-	void WaitCPU() const;
+	virtual void Clear() override;
+	virtual bool Poll() const override;
+	virtual void Wait(FRHICommandListImmediate& RHICmdList, FRHIGPUMask GPUMask) const override;
 
 private:
-    TSharedPtr<FMetalCommandBufferFence, ESPMode::ThreadSafe> Fence = nullptr;
+	FMetalSyncPointRef SyncPoint;
+	
+	friend class FMetalDynamicRHI;
 };
 
 class FMetalShaderLibrary;

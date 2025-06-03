@@ -19,6 +19,7 @@
 #include "RigVMModel/Nodes/RigVMInvokeEntryNode.h"
 #include "RigVMModel/RigVMBuildData.h"
 #include "RigVMCore/RigVMUserWorkflow.h"
+#include "RigVMCore/RigVMObjectArchive.h"
 #include "UObject/Interface.h"
 #include "Algo/Sort.h"
 #include "RigVMController.generated.h"
@@ -372,6 +373,7 @@ public:
 	// UnitNode represent a RIGVM_METHOD declaration on a USTRUCT.
 	// This causes a NodeAdded modified event.
 	URigVMUnitNode* AddUnitNodeWithDefaults(UScriptStruct* InScriptStruct, const FRigStructScope& InDefaults, const FName& InMethodName = TEXT("Execute"), const FVector2D& InPosition = FVector2D::ZeroVector, const FString& InNodeName = TEXT(""), bool bSetupUndoRedo = true, bool bPrintPythonCommand = false);
+	URigVMUnitNode* AddUnitNodeWithDefaults(UScriptStruct* InScriptStruct, TSubclassOf<URigVMUnitNode> InUnitNodeClass, const FRigStructScope& InDefaults, const FName& InMethodName = TEXT("Execute"), const FVector2D& InPosition = FVector2D::ZeroVector, const FString& InNodeName = TEXT(""), bool bSetupUndoRedo = true, bool bPrintPythonCommand = false);
 
 	// Adds a Function / Struct Node to the edited Graph.
 	// UnitNode represent a RIGVM_METHOD declaration on a USTRUCT.
@@ -617,6 +619,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = RigVMController)
 	FString ExportNodesToText(const TArray<FName>& InNodeNames, bool bIncludeExteriorLinks = false);
 
+	// Exports the given node as text
+	UFUNCTION(BlueprintCallable, Category = RigVMController)
+	FString ExportNodeToText(const URigVMNode* InNode, bool bIncludeExteriorLinks = false);
+
 	// Exports the selected nodes as text
 	UFUNCTION(BlueprintCallable, Category = RigVMController)
 	FString ExportSelectedNodesToText(bool bIncludeExteriorLinks = false);
@@ -628,6 +634,12 @@ public:
 	// Exports the given nodes as text
 	UFUNCTION(BlueprintCallable, Category = RigVMController)
 	TArray<FName> ImportNodesFromText(const FString& InText, bool bSetupUndoRedo = true, bool bPrintPythonCommands = false);
+
+	// Exports the given function to a binary archive
+	bool ExportFunctionToArchive(const FName& InFunctionName, FRigVMObjectArchive& OutArchive);
+
+	// Imports a function from a binary archive
+	URigVMLibraryNode* ImportFunctionFromArchive(const FRigVMObjectArchive& InArchive, const FName& InFunctionName = FName(NAME_None));
 
 	// Copies a function declaration into this graph's local function library
 	UFUNCTION(BlueprintCallable, Category = RigVMController)
@@ -731,6 +743,16 @@ public:
 	// This causes a NodeSizeChanged modified event.
 	UFUNCTION(BlueprintCallable, Category = RigVMController)
 	bool SetNodeSizeByName(const FName& InNodeName, const FVector2D& InSize, bool bSetupUndoRedo = true, bool bMergeUndoAction = false, bool bPrintPythonCommand = false);
+
+	// Sets the raw node title of a node in the graph.
+	// Some nodes generate customs node titles that override this setting.
+	UFUNCTION(BlueprintCallable, Category = RigVMController)
+	bool SetNodeTitle(URigVMNode* InNode, const FString InNodeTitle, bool bSetupUndoRedo = true, bool bMergeUndoAction = false, bool bPrintPythonCommand = false);
+
+	// Sets the raw node title of a node in the graph.
+	// Some nodes generate customs node titles that override this setting.
+	UFUNCTION(BlueprintCallable, Category = RigVMController)
+	bool SetNodeTitleByName(const FName& InNodeName, const FString InNodeTitle, bool bSetupUndoRedo = true, bool bMergeUndoAction = false);
 
 	// Sets the color of a node in the graph.
 	// This causes a NodeColorChanged modified event.
@@ -875,6 +897,50 @@ public:
 	UFUNCTION(BlueprintCallable, Category = RigVMController)
 	bool ResetPinDefaultValue(const FString& InPinPath, bool bSetupUndoRedo = true, bool bPrintPythonCommand = false);
 
+	// Resets the default value of a list of pin given the pinpaths.
+	UFUNCTION(BlueprintCallable, Category = RigVMController)
+	bool ResetDefaultValueForPins(const TArray<FString>& InPinPaths, bool bSetupUndo = true, bool bPrintPythonCommand = false);
+
+	// Resets the default value of all pins of a given node
+	UFUNCTION(BlueprintCallable, Category = RigVMController)
+	bool ResetDefaultValueForAllPinsOnNode(const FName& InNodeName, bool bSetupUndo = true, bool bPrintPythonCommand = false);
+
+	// Resets the default value of all pins of a list of nodes
+	UFUNCTION(BlueprintCallable, Category = RigVMController)
+	bool ResetDefaultValueForAllPinsOnNodes(const TArray<FName>& InNodeNames, bool bSetupUndo = true, bool bPrintPythonCommand = false);
+
+	// Adds an override to the given pin path
+	UFUNCTION(BlueprintCallable, Category = RigVMController)
+	bool AddOverrideToPin(const FString& InPinPath, bool bSetupUndo = true, bool bPrintPythonCommand = false);
+
+	// Adds an override to a given list of pin paths
+	UFUNCTION(BlueprintCallable, Category = RigVMController)
+	bool AddOverrideToPins(const TArray<FString>& InPinPaths, bool bSetupUndo = true, bool bPrintPythonCommand = false);
+
+	// Adds an override to all pins on a node
+	UFUNCTION(BlueprintCallable, Category = RigVMController)
+	bool AddOverrideToAllPinsOnNode(const FName& InNodeName, bool bSetupUndo = true, bool bPrintPythonCommand = false);
+
+	// Adds an override to all pins on a list of nodes
+	UFUNCTION(BlueprintCallable, Category = RigVMController)
+	bool AddOverrideToAllPinsOnNodes(const TArray<FName>& InNodeNames, bool bSetupUndo = true, bool bPrintPythonCommand = false);
+
+	// Clears an override on a given pin path
+	UFUNCTION(BlueprintCallable, Category = RigVMController)
+	bool ClearOverrideOnPin(const FString& InPinPath, bool bSetupUndo = true, bool bPrintPythonCommand = false);
+
+	// Clears the overrides on a given list of pin paths
+	UFUNCTION(BlueprintCallable, Category = RigVMController)
+	bool ClearOverrideOnPins(const TArray<FString>& InPinPaths, bool bSetupUndo = true, bool bPrintPythonCommand = false);
+
+	// Clears the overrides for all pins on a node
+	UFUNCTION(BlueprintCallable, Category = RigVMController)
+	bool ClearOverrideOnAllPinsOnNode(const FName& InNodeName, bool bSetupUndo = true, bool bPrintPythonCommand = false);
+
+	// Clears the overrides for all pins of a list of nodes
+	UFUNCTION(BlueprintCallable, Category = RigVMController)
+	bool ClearOverrideOnAllPinsOnNodes(const TArray<FName>& InNodeNames, bool bSetupUndo = true, bool bPrintPythonCommand = false);
+
 	UFUNCTION(BlueprintCallable, Category = RigVMController)
 	FString AddAggregatePin(const FString& InNodeName, const FString& InPinName, const FString& InDefaultValue = TEXT(""), bool bSetupUndoRedo = true, bool bPrintPythonCommand = false);
 
@@ -1011,11 +1077,11 @@ public:
 
 	// Removes a function from a function library graph
 	UFUNCTION(BlueprintCallable, Category = RigVMController)
-	bool RemoveFunctionFromLibrary(const FName& InFunctionName, bool bSetupUndoRedo = true);
+	bool RemoveFunctionFromLibrary(const FName& InFunctionName, bool bSetupUndoRedo = true, bool bPrintPythonCommand = false);
 
 	// Renames a function in the function library
 	UFUNCTION(BlueprintCallable, Category = RigVMController)
-	bool RenameFunction(const FName& InOldFunctionName, const FName& InNewFunctionName, bool bSetupUndoRedo = true);
+	bool RenameFunction(const FName& InOldFunctionName, const FName& InNewFunctionName, bool bSetupUndoRedo = true, bool bPrintPythonCommand = false);
 
 	// Mark a function as public/private in the function library
 	UFUNCTION(BlueprintCallable, Category = RigVMController)
@@ -1193,38 +1259,38 @@ public:
 	void ReportPinTypeChange(URigVMPin* InPin, const FString& InNewCPPType);
 	void SendUserFacingNotification(const FString& InMessage, float InDuration = 0.f, const UObject* InSubject = nullptr, const FName& InBrushName = TEXT("MessageLog.Warning")) const;
 
-	template <typename FmtType, typename... Types>
-	void ReportInfof(const FmtType& Fmt, Types... Args) const
+	template <typename... Types>
+	void ReportInfof(UE::Core::TCheckedFormatString<FString::FmtCharType, Types...> Fmt, Types... Args) const
 	{
 		ReportInfo(FString::Printf(Fmt, Args...));
 	}
 
-	template <typename FmtType, typename... Types>
-	void ReportWarningf(const FmtType& Fmt, Types... Args) const
+	template <typename... Types>
+	void ReportWarningf(UE::Core::TCheckedFormatString<FString::FmtCharType, Types...> Fmt, Types... Args) const
 	{
 		ReportWarning(FString::Printf(Fmt, Args...));
 	}
 
-	template <typename FmtType, typename... Types>
-	void ReportErrorf(const FmtType& Fmt, Types... Args) const
+	template <typename... Types>
+	void ReportErrorf(UE::Core::TCheckedFormatString<FString::FmtCharType, Types...> Fmt, Types... Args) const
 	{
 		ReportError(FString::Printf(Fmt, Args...));
 	}
 
-	template <typename FmtType, typename... Types>
-	void ReportAndNotifyInfof(const FmtType& Fmt, Types... Args) const
+	template <typename... Types>
+	void ReportAndNotifyInfof(UE::Core::TCheckedFormatString<FString::FmtCharType, Types...> Fmt, Types... Args) const
 	{
 		ReportAndNotifyInfo(FString::Printf(Fmt, Args...));
 	}
 
-	template <typename FmtType, typename... Types>
-	void ReportAndNotifyWarningf(const FmtType& Fmt, Types... Args) const
+	template <typename... Types>
+	void ReportAndNotifyWarningf(UE::Core::TCheckedFormatString<FString::FmtCharType, Types...> Fmt, Types... Args) const
 	{
 		ReportAndNotifyWarning(FString::Printf(Fmt, Args...));
 	}
 
-	template <typename FmtType, typename... Types>
-	void ReportAndNotifyErrorf(const FmtType& Fmt, Types... Args) const
+	template <typename... Types>
+	void ReportAndNotifyErrorf(UE::Core::TCheckedFormatString<FString::FmtCharType, Types...> Fmt, Types... Args) const
 	{
 		ReportAndNotifyError(FString::Printf(Fmt, Args...));
 	}
@@ -1273,11 +1339,13 @@ protected:
 	bool IsValidSchema() const;
 	bool IsGraphEditable() const;
 
+
+	virtual const UClass* GetNodeClassForTemplate(FRigVMTemplate* InTemplate) const;
+
+public:
 #if WITH_EDITOR
 	URigVMUnitNode* AddUnitNode(UScriptStruct* InScriptStruct, TSubclassOf<URigVMUnitNode> InUnitNodeClass, const FName& InMethodName, const FVector2D& InPosition, const FString& InNodeName, bool bSetupUndoRedo, bool bPrintPythonCommand);
 #endif
-
-public:
 
 	// try to reconnect source and target pins after a node deletion
 	void RelinkSourceAndTargetPins(URigVMNode* RigNode, bool bSetupUndoRedo = true);
@@ -1368,7 +1436,7 @@ private:
 
 	// recreate the CPP type strings for variables that reference a type object
 	// they can get out of sync when the variable references a user defined struct
-	void EnsureLocalVariableValidity();
+	bool EnsureLocalVariableValidity();
 	
 	FRigVMExternalVariable GetVariableByName(const FName& InExternalVariableName, const bool bIncludeInputArguments = false) const;
 	TArray<FRigVMExternalVariable> GetAllVariables(const bool bIncludeInputArguments = false) const;
@@ -1400,6 +1468,7 @@ public:
 		TSoftObjectPtr<URigVMGraph> GraphPtr;
 		FString SourcePinPath;
 		FString TargetPinPath;
+		FString OriginalPinPathRepresentation;
 		bool bSourceNodeIsInjected;
 		bool bTargetNodeIsInjected;
 	};
@@ -1474,6 +1543,8 @@ protected:
 	FRigVMClientPatchResult PatchExecutePins();
 	FRigVMClientPatchResult PatchLazyPins();
 	FRigVMClientPatchResult PatchPinDefaultValues();
+	FRigVMClientPatchResult PatchUserDefinedStructPinNames();
+	FRigVMClientPatchResult PatchLocalVariableTypes();
 
 	ERigVMPinDefaultValueType GetDefaultValueType(const URigVMPin* InPin, const FString& InDefaultValue) const;
 
@@ -1694,7 +1765,7 @@ struct FRigVMController_CommonTypePerTemplate
  * Default settings for the RigVM Controller
  */
 UCLASS(config = EditorSettings)
-class  URigVMControllerSettings : public UObject
+class RIGVMDEVELOPER_API URigVMControllerSettings : public UObject
 {
 public:
 	URigVMControllerSettings(const FObjectInitializer& Initializer);

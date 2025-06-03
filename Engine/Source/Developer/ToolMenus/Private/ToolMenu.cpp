@@ -9,6 +9,7 @@
 #include "Framework/MultiBox/MultiBox.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Internationalization/Internationalization.h"
+#include "Styling/SlateStyleRegistry.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ToolMenu)
 
@@ -23,8 +24,7 @@ UToolMenu::UToolMenu() :
 	, bRegistered(false)
 	, bIsRegistering(false)
 	, bExtendersEnabled(true)
-	, StyleSet(&FCoreStyle::Get())
-	, MaxHeight(1000.f)
+	, MaxHeight(1000)
 {
 }
 
@@ -60,14 +60,22 @@ FReply UToolMenu::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyE
 
 const ISlateStyle* UToolMenu::GetStyleSet() const
 {
-	return StyleSet;
+	if (!StyleSetName.IsNone())
+	{
+		const ISlateStyle* FoundSlateStyleSet = FSlateStyleRegistry::FindSlateStyle(StyleSetName);
+		ensureMsgf(FoundSlateStyleSet, TEXT("Slate Style Set not found: '%s' for menu: '%s'."), *StyleSetName.ToString(), *GetMenuName().ToString());
+		return FoundSlateStyleSet;
+	}
+
+	return &FCoreStyle::Get();
 }
 
 void UToolMenu::SetStyleSet(const ISlateStyle* InStyleSet)
 {
-	if (InStyleSet && InStyleSet != StyleSet)
+	const FName NewStyleSetName = InStyleSet ? InStyleSet->GetStyleSetName() : NAME_None;
+	if (NewStyleSetName != StyleName)
 	{
-		StyleSet = InStyleSet;
+		StyleSetName = NewStyleSetName;
 	}
 }
 
@@ -80,10 +88,11 @@ void UToolMenu::InitGeneratedCopy(const UToolMenu* Source, const FName InMenuNam
 	StyleName = Source->StyleName;
 	TutorialHighlightName = Source->TutorialHighlightName;
 	MenuType = Source->MenuType;
-	StyleSet = Source->StyleSet;
+	StyleSetName = Source->StyleSetName;
 	bShouldCloseWindowAfterMenuSelection = Source->bShouldCloseWindowAfterMenuSelection;
 	bCloseSelfOnly = Source->bCloseSelfOnly;
 	bSearchable = Source->bSearchable;
+	bSeparateSections = Source->bSeparateSections;
 	bToolBarIsFocusable = Source->bToolBarIsFocusable;
 	bToolBarForceSmallIcons = Source->bToolBarForceSmallIcons;
 	MenuOwner = Source->MenuOwner;
@@ -266,7 +275,13 @@ FToolMenuSection& UToolMenu::AddSection(const FName SectionName, const TAttribut
 	return NewSection;
 }
 
-void UToolMenu::AddSectionScript(const FName SectionName, const FText& InLabel, const FName InsertName, const EToolMenuInsertType InsertType)
+void UToolMenu::AddSectionScript(
+	const FName SectionName,
+	const FText& InLabel,
+	const FName InsertName,
+	const EToolMenuInsertType InsertType,
+	EToolMenuSectionAlign Alignment
+)
 {
 	FToolMenuSection& Section = FindOrAddSection(SectionName);
 
@@ -279,6 +294,8 @@ void UToolMenu::AddSectionScript(const FName SectionName, const FText& InLabel, 
 	{
 		Section.InsertPosition = FToolMenuInsert(InsertName, InsertType);
 	}
+
+	Section.Alignment = Alignment;
 }
 
 void UToolMenu::AddDynamicSectionScript(const FName SectionName, UToolMenuSectionDynamic* InObject)
@@ -290,6 +307,19 @@ void UToolMenu::AddDynamicSectionScript(const FName SectionName, UToolMenuSectio
 void UToolMenu::AddMenuEntryObject(UToolMenuEntryScript* InObject)
 {
 	FindOrAddSection(InObject->Data.Section).AddEntryObject(InObject);
+
+	if (MenuType == EMultiBoxType::MenuBar || MenuType == EMultiBoxType::ToolBar)
+	{
+		UToolMenus::Get()->RefreshAllWidgets();
+	}
+}
+
+void UToolMenu::RemoveMenuEntryObject(UToolMenuEntryScript* InObject)
+{
+	if (FToolMenuSection* Section = FindSection(InObject->Data.Section))
+	{
+		Section->RemoveEntryObject(InObject);
+	}
 
 	if (MenuType == EMultiBoxType::MenuBar || MenuType == EMultiBoxType::ToolBar)
 	{

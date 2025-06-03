@@ -1,62 +1,59 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #pragma once
 
-#include "RayTracingInstance.h"
+#include "CoreMinimal.h"
+#include "RHIDefinitions.h"
 
 #if RHI_RAYTRACING
 
+// Forward declarations used in this header
 struct FMeshBatch;
 class FPrimitiveSceneProxy;
 class FSceneViewFamily;
+struct FRayTracingInstance;
+class FRayTracingMeshCommand;
+class FMaterial;
+enum EBlendMode : int;
 
-enum class ERayTracingInstanceMaskType : uint8
+struct FRayTracingMaskAndFlags
 {
-	// General mask type
-	Opaque,
-	Translucent,
-	OpaqueShadow,
-	TranslucentShadow,
-	ThinShadow,
-	FarField,
-	HairStrands,
+	/** Instance mask that can be used to exclude the instance from specific effects (eg. ray traced shadows). */
+	uint8 Mask = 0xFF;
 
-	// path tracing specific mask type
-	VisibleInPrimaryRay,
-	VisibleInIndirectRay
+	/** Whether the instance is forced opaque, i.e. anyhit shaders are disabled on this instance. */
+	uint8 bForceOpaque : 1 = false;
+
+	/** Whether ray hits should be registered for front and back faces. */
+	uint8 bDoubleSided : 1 = false;
+	
+	/** Whether front and back facings should be reversed. */
+	uint8 bReverseCulling : 1 = false;
+
+	/** Whether any or all of the segments in the instance are decals. */
+	uint8 bAnySegmentsDecal : 1 = false;
+	uint8 bAllSegmentsDecal : 1 = false;
+
+	/** Whether all of the segments in the instance are translucent. */
+	uint8 bAllSegmentsTranslucent : 1 = false;
 };
 
-/** MeshCommands mode shares the same status for ray tracing view mask mode*/
-enum class ERayTracingViewMaskMode : uint8
+
+/** Describes what type of ray tracing we are doing. This is used to know which set of ray flags
+ * to use, and is also stored in the mesh command so we know when to invalidate them. */
+enum class ERayTracingType : uint8
 {
 	RayTracing,
 	PathTracing,
 	LightMapTracing,
 };
 
-uint8 ComputeRayTracingInstanceMask(ERayTracingInstanceMaskType MaskType, ERayTracingViewMaskMode MaskMode);
-
 /** Compute the mask based on blend mode for different ray tracing mode*/
-RENDERER_API uint8 BlendModeToRayTracingInstanceMask(const EBlendMode BlendMode, bool bCastShadow, ERayTracingViewMaskMode MaskMode);
-
-
-/** Util struct and function to derive mask related info from scene proxy*/
-struct FSceneProxyRayTracingMaskInfo
-{
-	bool bAffectsIndirectLightingOnly = false;
-	bool bCastHiddenShadow = false;
-	bool bAffectsDynamicIndirectLighting = true;
-	ERayTracingViewMaskMode MaskMode = ERayTracingViewMaskMode::RayTracing;
-};
-
-FSceneProxyRayTracingMaskInfo GetSceneProxyRayTracingMaskInfo(const FPrimitiveSceneProxy& PrimitiveSceneProxy);
+RENDERER_API uint8 BlendModeToRayTracingInstanceMask(const EBlendMode BlendMode, bool bIsDitherMasked, bool bCastShadow, ERayTracingType RayTracingType);
 
 
 //-------------------------------------------------------
 //	Build Instance mask and flags (if needed)
 //-------------------------------------------------------
-
-FRayTracingMaskAndFlags BuildRayTracingInstanceMaskAndFlags(TArrayView<const FMeshBatch> MeshBatches, ERHIFeatureLevel::Type FeatureLevel,
-	const FSceneProxyRayTracingMaskInfo& SceneProxyRayTracingMaskInfo, ERayTracingInstanceLayer InstanceLayer, uint8 ExtraMask = 0);
 
 // Build mask and flags without modification of RayTracingInstance
 FRayTracingMaskAndFlags BuildRayTracingInstanceMaskAndFlags(const FRayTracingInstance& Instance, const FPrimitiveSceneProxy& PrimitiveSceneProxy);
@@ -64,11 +61,7 @@ FRayTracingMaskAndFlags BuildRayTracingInstanceMaskAndFlags(const FRayTracingIns
 //-------------------------------------------------------
 //	FRayTracingMeshCommand related mask setup and update
 //-------------------------------------------------------
-class FRayTracingMeshCommand;
-enum class ERayTracingPrimitiveFlags : uint8;
-class FMaterial;
-
 void SetupRayTracingMeshCommandMaskAndStatus(FRayTracingMeshCommand& MeshCommand, const FMeshBatch& MeshBatch, const FPrimitiveSceneProxy* PrimitiveSceneProxy,
-	const FMaterial& MaterialResource, ERayTracingViewMaskMode MaskMode);
+	const FMaterial& MaterialResource, ERayTracingType RayTracingType);
 
 #endif

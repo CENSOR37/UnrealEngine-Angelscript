@@ -14,6 +14,9 @@
 		<setBoolFromPropertyContains result="bPackageForOculusQuest2" ini="Engine" section="/Script/AndroidRuntimeSettings.AndroidRuntimeSettings" property="PackageForOculusMobile" contains="Quest2"/>
 		<setBoolOr result="bPackageForMetaQuest" arg1="$B(bPackageForMetaQuest)" arg2="$B(bPackageForOculusQuest)"/>
 		<setBoolOr result="bPackageForMetaQuest" arg1="$B(bPackageForMetaQuest)" arg2="$B(bPackageForOculusQuest2)"/>
+
+		<setBoolIsEqual result="bXR" arg1="$S(CookFlavor)" arg2="_XR"/>
+		<setBoolOr result="bPackageForMetaQuest" arg1="$B(bPackageForMetaQuest)" arg2="$B(bXR)"/>
 		<setBoolFromProperty result="bShowLaunchImage" ini="Engine" section="/Script/AndroidRuntimeSettings.AndroidRuntimeSettings" property="bShowLaunchImage" default="false"/>
 
 		<if condition="bCpuArchSupported">
@@ -68,9 +71,8 @@
 							<setElement result="vrIntent" value="category"/>
 							<addAttribute tag="$vrIntent" name="android:name" value="com.oculus.intent.category.VR"/>
 							<addAttribute tag="$vrIntent" name="__ExcludeFromAFS" value="true" />
-							<addElement tag="intent-filter" name="vrIntent"/>
-
-							<addFeature android:name="android.hardware.usb.host" __ExcludeFromAFS="true"/>
+							<!-- only add to first intent-filter which should be the activity -->
+							<addElement tag="intent-filter" name="vrIntent" once="true"/>
 
 							<setElement result="focusAware" value="meta-data" />
 							<addAttribute tag="$focusAware" name="android:name" value="com.oculus.vr.focusaware" />
@@ -180,26 +182,4 @@
 		</if>
 	</gameActivityReadMetadataAdditions>
 
-
-	<!-- optional files or directories to copy to Intermediate/Android/APK -->
-	<resourceCopies>
-		<if condition="bCpuArchSupported">
-			<true>
-				<log text="Copying libopenxr_loader.so"/>
-				<copyFile src="$S(EngineDir)/Source/ThirdParty/Oculus/OculusOpenXRLoader/OculusOpenXRLoader/Lib/arm64-v8a/libopenxr_loader.so"
-							dst="$S(BuildDir)/libs/arm64-v8a/libopenxr_loader.so" />
-			</true>
-		</if>
-	</resourceCopies>
-
-
-	<!-- optional libraries to load in GameActivity.java before libUnreal.so -->
-	<soLoadLibrary>
-		<!-- need this if plugin enabled and supported architecture, even if not packaged for LibOVRPlatform -->
-		<if condition="bCpuArchSupported">
-			<true>
-				<loadLibrary name="openxr_loader" failmsg="openxr_loader library not loaded and may be required for Oculus VR." />
-			</true>
-		</if>
-	</soLoadLibrary>
 </root>

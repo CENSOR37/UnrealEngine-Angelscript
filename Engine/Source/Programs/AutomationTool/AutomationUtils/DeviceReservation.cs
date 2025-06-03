@@ -6,10 +6,11 @@ using System.Linq;
 using System.Threading;
 using System.Net;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using UnrealBuildBase;
+using Microsoft.Extensions.Logging;
+using EpicGames.Core;
 
 #pragma warning disable SYSLIB0014
 
@@ -67,15 +68,7 @@ namespace AutomationTool.DeviceReservation
 			// This blocks until the reservation is successful.
 			ActiveReservation = Reservation.Create(ReservationBaseUri, InDeviceTypes, ReserveTime, RetryMax, PoolID);
 
-			// Resolve the device IPs
-			ReservedDevices = new List<Device>();
-			foreach (var DeviceName in ActiveReservation.DeviceNames)
-			{
-				ReservedDevices.Add(Device.Get(ReservationBaseUri, DeviceName));
-			}
-
-			RenewThread = new Thread(DoAutoRenew);
-			RenewThread.Start();
+			StartRenewThread();
 		}
 
 		/// <summary>
@@ -88,7 +81,11 @@ namespace AutomationTool.DeviceReservation
 		{
 			ReservationBaseUri = new Uri(InReservationBaseUri);
 			ActiveReservation = Reservation;
+			StartRenewThread();
+		}
 
+		private void StartRenewThread()
+		{
 			// Resolve the device IPs
 			ReservedDevices = new List<Device>();
 			foreach (string DeviceName in ActiveReservation.DeviceNames)
@@ -122,7 +119,7 @@ namespace AutomationTool.DeviceReservation
 					// There was an exception, warn if we've exceeded retry
 					if (RetryCurrent == RenewRetryMax)
 					{
-						Utils.Log(string.Format("Warning: Reservation renewal returned bad status: {0}", Ex.Message));
+						Utils.Logger.LogWarning("Reservation renewal returned bad status: {Exception}", Ex.Message);
 					}
 
 					// try again
@@ -138,7 +135,7 @@ namespace AutomationTool.DeviceReservation
 			}
 			catch (Exception Ex)
 			{
-				Utils.Log(string.Format("Warning: Reservation delete returned bad status: {0}", Ex.Message));
+				Utils.Logger.LogWarning("Reservation delete returned bad status: {Exception}", Ex.Message);
 			}
 
 		}
@@ -168,29 +165,7 @@ namespace AutomationTool.DeviceReservation
 	public static class Utils
 	{
 
-		static public string SanitizeErrorMessage(string Message)
-		{
-			string[] TriggersSrc = { "Warning:", "Error:", "Exception:" };
-			string[] TriggersDst = { "Warn1ng:", "Err0r:", "Except10n:" };
-
-			for (int Index = 0; Index < TriggersSrc.Length; ++Index)
-			{
-				if (Message.IndexOf(TriggersSrc[Index], StringComparison.OrdinalIgnoreCase) != -1)
-				{
-					Message = Regex.Replace(Message, TriggersSrc[Index], TriggersDst[Index], RegexOptions.IgnoreCase);
-				}
-			}
-
-			return Message;
-		}
-
-		static public void Log(string Message)
-		{
-			Console.WriteLine("<-- Suspend Log Parsing -->");
-			Console.WriteLine(SanitizeErrorMessage(Message));
-			Console.WriteLine("<-- Resume Log Parsing -->");
-
-		}
+		static public ILogger Logger = EpicGames.Core.Log.Logger;
 
 		public static Uri AppendPath(this Uri BaseUri, string NewPath)
 		{
@@ -274,6 +249,8 @@ namespace AutomationTool.DeviceReservation
 		public static string ReservationDetails = "";
 		public bool? InstallRequired { get; set; } = null;
 
+		static readonly Utf8String DeviceIdAnnotation = new Utf8String("DeviceId");
+
 		private sealed class CreateReservationData
 		{
 			public string[] DeviceTypes { get; set; }
@@ -284,6 +261,11 @@ namespace AutomationTool.DeviceReservation
 			public string JobId { get; set; }
 			public string StepId { get; set; }
 			public string DeviceName { get; set; }
+		}
+
+		public sealed class DeviceErrorRequest
+		{
+			public string Message { get; set; }
 		}
 
 		public static Reservation Create(Uri BaseUri, string[] DeviceTypes, TimeSpan Duration, int RetryMax = 5, string PoolID = "", string DeviceName = "")
@@ -301,7 +283,7 @@ namespace AutomationTool.DeviceReservation
 
 				bFirst = false;
 
-				Console.WriteLine("Requesting device reservation...");
+				Utils.Logger.LogInformation("Requesting device reservation...");
 
 				Exception UnknownException;
 
@@ -324,8 +306,9 @@ namespace AutomationTool.DeviceReservation
 
 					if (RetryCount == RetryMax)
 					{
-						Console.WriteLine("Device reservation unsuccessful");
-						string FinalMessage = "Device reservation unsuccessful";
+						Utils.Logger.LogWarning("Device reservation unsuccessful");
+						string PoolName = string.IsNullOrEmpty(PoolID) ? "default" : PoolID;
+						string FinalMessage = $"Device reservation for {string.Join(", ", DeviceTypes)} from {PoolName} pool unsuccessful";
 						string MaxRetryWebExMessage = GetReservationErrorMessage(WebEx);
 						if (!string.IsNullOrEmpty(MaxRetryWebExMessage))
 						{
@@ -348,14 +331,14 @@ namespace AutomationTool.DeviceReservation
 						Message = WebExMessage;
 					}
 
-					Console.WriteLine(Message);
+					Utils.Logger.LogWarning(Message);
 					RetryCount++;
 					UnknownException = WebEx;
 				}
 				catch (Exception Ex)
 				{
 					UnknownException = Ex;
-					Utils.Log(string.Format("Device reservation unsuccessful: {0}", UnknownException.Message));
+					Utils.Logger.LogWarning("Device reservation unsuccessful: {Exception}", UnknownException.Message);
 				}
 			}
 		}
@@ -394,7 +377,7 @@ namespace AutomationTool.DeviceReservation
 		public void Delete(Uri BaseUri)
 		{
 			Utils.InvokeAPI(BaseUri.AppendPath("api/v1/reservations/" + Guid.ToString()), "DELETE");
-			Console.WriteLine("Successfully deleted device reservation \"{0}\".", Guid);
+			Utils.Logger.LogInformation("Successfully deleted device reservation \"{GUID}\".", Guid);
 		}
 
 		static public void ReportDeviceError(string InBaseUri, string DeviceName, string Error)
@@ -404,15 +387,17 @@ namespace AutomationTool.DeviceReservation
 				return;
 			}
 
+			LogValue DeviceId = new LogValue(DeviceIdAnnotation, DeviceName);
+
 			try
 			{
 				Uri BaseUri = new Uri(InBaseUri);
-				Utils.InvokeAPI(BaseUri.AppendPath("api/v1/deviceerror/" + DeviceName), "PUT");
-				Utils.Log(string.Format("Reported device problem: {0} : {1}", DeviceName, Error));
+				Utils.InvokeAPI(BaseUri.AppendPath("api/v1/deviceerror/" + DeviceName), "PUT", new DeviceErrorRequest() { Message = Error });
+				Utils.Logger.LogInformation("Reported device problem {DeviceName}: {Error}", DeviceId, Error);
 			}
 			catch (Exception Ex)
 			{
-				Utils.Log(string.Format("Failed to report device: {0} : {1}", DeviceName, Ex.Message));
+				Utils.Logger.LogWarning("Failed to report device {DeviceName}: {Exception}", DeviceId, Ex.Message);
 			}
 		}
 

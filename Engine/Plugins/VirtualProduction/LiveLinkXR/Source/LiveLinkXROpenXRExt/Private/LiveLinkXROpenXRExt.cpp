@@ -4,10 +4,10 @@
 #include "LiveLinkXROpenXRExtModule.h"
 
 #include "Engine/Engine.h"
+#include "IOpenXRHMD.h"
 #include "IOpenXRHMDModule.h"
 #include "IXRTrackingSystem.h"
 #include "OpenXRCore.h"
-#include "OpenXRHMD.h"
 
 #if PLATFORM_WINDOWS
 	#include "Microsoft/MinimalWindowsApi.h"
@@ -59,16 +59,22 @@ void FLiveLinkXROpenXRExtension::GetSubjectPoses(TMap<FName, FTransform>& OutPos
 	}
 
 	TArray<int32> Devices;
-	FOpenXRHMD* OpenXRHMD = (FOpenXRHMD*)GEngine->XRSystem.Get();
-	if (OpenXRHMD->EnumerateTrackedDevices(Devices))
+
+	if (GEngine && GEngine->XRSystem.IsValid())
 	{
-		for (int32 DeviceId : Devices)
+		IXRTrackingSystem* XRTrackingSystem = GEngine->XRSystem.Get();
+		IOpenXRHMD* OpenXRHMD = XRTrackingSystem->GetIOpenXRHMD();
+
+		if (XRTrackingSystem->EnumerateTrackedDevices(Devices))
 		{
-			FName Path;
-			FTransform Location;
-			if (LocateSpace(OpenXRHMD->GetTrackedDeviceSpace(DeviceId), RefSpace, PoseTime, Location))
+			for (int32 DeviceId : Devices)
 			{
-				OutPoseMap.Emplace(FOpenXRPath(OpenXRHMD->GetTrackedDevicePath(DeviceId)), Location);
+				FName Path;
+				FTransform Location;
+				if (LocateSpace(OpenXRHMD->GetTrackedDeviceSpace(DeviceId), RefSpace, PoseTime, Location))
+				{
+					OutPoseMap.Emplace(FOpenXRPath(OpenXRHMD->GetTrackedDevicePath(DeviceId)), Location);
+				}
 			}
 		}
 	}
@@ -110,12 +116,12 @@ void FLiveLinkXROpenXRExtension::PostCreateInstance(XrInstance InInstance)
 		UE_LOG(LogLiveLinkXROpenXRExt, Error, TEXT("Couldn't resolve xrConvertWin32PerformanceCounterToTimeKHR"));
 		return;
 	}
+
+	bIsSupported = true;
 #else
 	UE_LOG(LogLiveLinkXROpenXRExt, Error, TEXT("Support not implemented for this platform"));
 	return;
 #endif
-
-	bIsSupported = true;
 }
 
 

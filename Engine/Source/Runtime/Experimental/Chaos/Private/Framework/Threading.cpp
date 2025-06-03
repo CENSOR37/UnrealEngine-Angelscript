@@ -3,6 +3,10 @@
 #include "Framework/Threading.h"
 #include "ChaosCheck.h"
 
+#if PHYSICS_THREAD_CONTEXT
+UE_DEFINE_THREAD_SINGLETON_TLS(Chaos::FPhysicsThreadContext)
+#endif
+
 namespace Chaos
 {
 	// uint32 pair for tracking reads and writes per thread.
@@ -111,4 +115,8 @@ namespace Chaos
 		}
 
 	}
+
+#if UE_AUTORTFM && UE_WITH_REMOTE_OBJECT_HANDLE
+	FPhysSceneLockCallbacks GPhysSceneLockRemoteObjectCallbacks;
+#endif
 }

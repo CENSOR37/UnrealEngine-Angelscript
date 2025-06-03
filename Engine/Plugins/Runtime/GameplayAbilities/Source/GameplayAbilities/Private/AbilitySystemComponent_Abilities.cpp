@@ -53,6 +53,7 @@ static TAutoConsoleVariable<bool> CVarGasFixClientSideMontageBlendOutTime(TEXT("
 static TAutoConsoleVariable<bool> CVarUpdateMontageSectionIdToPlay(TEXT("AbilitySystem.UpdateMontageSectionIdToPlay"), true, TEXT("During tick, update the section ID that replicated montages should use"));
 static TAutoConsoleVariable<bool> CVarReplicateMontageNextSectionId(TEXT("AbilitySystem.ReplicateMontageNextSectionId"), true, TEXT("Apply the replicated next section Id to montages when skipping position replication"));
 static TAutoConsoleVariable<bool> CVarEnsureAbilitiesEndGracefully(TEXT("AbilitySystem.EnsureAbilitiesEndGracefully"), true, TEXT("When shutting down (during ClearAllAbilities) we should check if all GameplayAbilities gracefully ended. This should be disabled if you have NonInstanced abilities that are designed for multiple concurrent executions."));
+static TAutoConsoleVariable<bool> CVarReplicateCancelDuringOnRemove(TEXT("AbilitySystem.ReplicateCancelOnRemove"), false, TEXT("When an ability is removed and not yet ended, assume it's cancelled and replicate to ensure the other side receives that before instance destruction. If false, you may miss EndAbility if the Actor is destroyed."));
 
 void UAbilitySystemComponent::InitializeComponent()
 {
@@ -241,7 +242,10 @@ void UAbilitySystemComponent::ClearActorInfo()
 
 void UAbilitySystemComponent::OnRep_OwningActor()
 {
-	check(AbilityActorInfo.IsValid());
+	if (!ensure(AbilityActorInfo.IsValid()))
+	{
+		return;
+	}
 
 	AActor* LocalOwnerActor = GetOwnerActor();
 	AActor* LocalAvatarActor = GetAvatarActor_Direct();
@@ -631,6 +635,11 @@ void UAbilitySystemComponent::OnRemoveAbility(FGameplayAbilitySpec& Spec)
 				// End the ability but don't replicate it, OnRemoveAbility gets replicated
 				bool bReplicateEndAbility = false;
 				bool bWasCancelled = false;
+				if (CVarReplicateCancelDuringOnRemove.GetValueOnGameThread())
+				{
+					bReplicateEndAbility = true;
+					bWasCancelled = true;
+				}
 				Instance->EndAbility(Instance->CurrentSpecHandle, Instance->CurrentActorInfo, Instance->CurrentActivationInfo, bReplicateEndAbility, bWasCancelled);
 			}
 			else
@@ -774,10 +783,9 @@ void UAbilitySystemComponent::CheckForClearedAbilities()
 	for (int32 i = 0; i < ReplicatedAbilities.Num(); i++)
 	{
 		UGameplayAbility* Ability = ReplicatedAbilities[i];
-
 		if (!IsValid(Ability))
 		{
-			if (IsUsingRegisteredSubObjectList())
+			if (Ability && IsUsingRegisteredSubObjectList())
 			{
 				RemoveReplicatedSubObject(Ability);
 			}
@@ -2349,6 +2357,13 @@ void UAbilitySystemComponent::ClientActivateAbilitySucceedWithEventData_Implemen
 
 	check(AbilityToActivate);
 	ensure(AbilityActorInfo.IsValid());
+	
+	if (!AbilityActorInfo->OwnerActor.IsValid())
+	{
+		// When the owner is explicitly switched and then gets destroyed, the OwnerActor could become invalid
+		UE_LOG(LogAbilitySystem, Verbose, TEXT("%s: server confirmed [%s] %s (Prediction key %s), but failed with invalid OwnerActor"), *GetNameSafe(GetOwner()), *Handle.ToString(), *GetNameSafe(AbilityToActivate), *PredictionKey.ToString());
+		return;
+	}
 
 	UE_LOG(LogAbilitySystem, Verbose, TEXT("%s: Server Confirmed [%s] %s. PredictionKey: %s"), *GetNameSafe(GetOwner()), *Handle.ToString(), *GetNameSafe(AbilityToActivate), *PredictionKey.ToString());
 	UE_VLOG(GetOwner(), VLogAbilitySystem, Verbose, TEXT("Server Confirmed [%s] %s. PredictionKey: %s"), *Handle.ToString(), *GetNameSafe(AbilityToActivate), *PredictionKey.ToString());
@@ -2990,6 +3005,11 @@ void UAbilitySystemComponent::ClearDebugInstantEffects()
 
 float UAbilitySystemComponent::PlayMontage(UGameplayAbility* InAnimatingAbility, FGameplayAbilityActivationInfo ActivationInfo, UAnimMontage* NewAnimMontage, float InPlayRate, FName StartSectionName, float StartTimeSeconds)
 {
+	return PlayMontageInternal(InAnimatingAbility, ActivationInfo, NewAnimMontage, InPlayRate, StartSectionName, StartTimeSeconds, [](FGameplayAbilityRepAnimMontage&){});
+}
+
+float UAbilitySystemComponent::PlayMontageInternal(UGameplayAbility* InAnimatingAbility, FGameplayAbilityActivationInfo ActivationInfo, UAnimMontage* NewAnimMontage, float InPlayRate, FName StartSectionName, float StartTimeSeconds, TFunctionRef<void(FGameplayAbilityRepAnimMontage&)> MutateRepAnimMontageFunction)
+{
 	float Duration = -1.f;
 
 	UAnimInstance* AnimInstance = AbilityActorInfo.IsValid() ? AbilityActorInfo->GetAnimInstance() : nullptr;
@@ -3058,6 +3078,9 @@ float UAbilitySystemComponent::PlayMontage(UGameplayAbility* InAnimatingAbility,
 					MutableRepAnimMontageInfo.SlotName = NewAnimMontage->SlotAnimTracks[0].SlotName;
 					MutableRepAnimMontageInfo.BlendOutTime = NewAnimMontage->GetDefaultBlendInTime();
 				}
+
+				// Give the caller the opportunity to modify the rep info for this montage, used by "slot animation as dynamic montage" to replicate play count parameter
+				MutateRepAnimMontageFunction(MutableRepAnimMontageInfo);
 
 				// Update parameters that change during Montage life time.
 				AnimMontage_UpdateReplicatedData();
@@ -3282,12 +3305,26 @@ void UAbilitySystemComponent::OnRep_ReplicatedAnimMontage()
 				}
 				else
 				{
-					PlaySlotAnimationAsDynamicMontageSimulated(
-						ConstRepAnimMontageInfo.Animation,
-						ConstRepAnimMontageInfo.SlotName,
-						ConstRepAnimMontageInfo.BlendTime,
-						ConstRepAnimMontageInfo.BlendOutTime,
-						ConstRepAnimMontageInfo.PlayRate);
+					if (ConstRepAnimMontageInfo.PlayCount == 1.0f)
+					{
+						PlaySlotAnimationAsDynamicMontageSimulated(
+							ConstRepAnimMontageInfo.Animation,
+							ConstRepAnimMontageInfo.SlotName,
+							ConstRepAnimMontageInfo.BlendTime,
+							ConstRepAnimMontageInfo.BlendOutTime,
+							ConstRepAnimMontageInfo.PlayRate);
+					}
+					else
+					{
+						PlaySlotAnimationAsDynamicMontage_WithFractionalLoopsSimulated(
+							ConstRepAnimMontageInfo.Animation,
+							ConstRepAnimMontageInfo.SlotName,
+							ConstRepAnimMontageInfo.BlendTime,
+							ConstRepAnimMontageInfo.BlendOutTime,
+							ConstRepAnimMontageInfo.PlayRate,
+							ConstRepAnimMontageInfo.PlayCount
+						);
+					}
 				}
 			}
 
@@ -3654,6 +3691,23 @@ UAnimMontage* UAbilitySystemComponent::PlaySlotAnimationAsDynamicMontageSimulate
 	return DynamicMontage;
 }
 
+UAnimMontage* UAbilitySystemComponent::PlaySlotAnimationAsDynamicMontage_WithFractionalLoopsSimulated(UAnimSequenceBase* AnimAsset, FName SlotName, float BlendInTime, float BlendOutTime, float InPlayRate, float PlayCount)
+{
+	UAnimMontage* DynamicMontage = UAnimMontage::CreateSlotAnimationAsDynamicMontage_WithFractionalLoops(AnimAsset, SlotName, BlendInTime, BlendOutTime, PlayCount);
+	PlayMontageSimulated(DynamicMontage, InPlayRate, NAME_None);
+	return DynamicMontage;
+}
+
+UAnimMontage* UAbilitySystemComponent::PlaySlotAnimationAsDynamicMontage_WithFractionalLoops(UGameplayAbility* AnimatingAbility, FGameplayAbilityActivationInfo ActivationInfo, UAnimSequenceBase* AnimAsset, FName SlotName, float BlendInTime, float BlendOutTime, float InPlayRate, float StartTimeSeconds, float PlayCount)
+{
+	UAnimMontage* DynamicMontage = UAnimMontage::CreateSlotAnimationAsDynamicMontage_WithFractionalLoops(AnimAsset, SlotName, BlendInTime, BlendOutTime, PlayCount);
+	PlayMontageInternal(AnimatingAbility, ActivationInfo, DynamicMontage, InPlayRate, NAME_None, StartTimeSeconds, [PlayCount](FGameplayAbilityRepAnimMontage& MutableRepAnimMontageInfo)
+		{
+			MutableRepAnimMontageInfo.PlayCount = PlayCount;
+		});
+	return DynamicMontage;
+}
+
 UAnimMontage* UAbilitySystemComponent::GetCurrentMontage() const
 {
 	UAnimInstance* AnimInstance = AbilityActorInfo.IsValid() ? AbilityActorInfo->GetAnimInstance() : nullptr;
@@ -3748,7 +3802,7 @@ bool UAbilitySystemComponent::IsAnimatingAbility(UGameplayAbility* InAbility) co
 	return (LocalAnimMontageInfo.AnimatingAbility.Get() == InAbility);
 }
 
-UGameplayAbility* UAbilitySystemComponent::GetAnimatingAbility()
+UGameplayAbility* UAbilitySystemComponent::GetAnimatingAbility() const
 {
 	return LocalAnimMontageInfo.AnimatingAbility.Get();
 }

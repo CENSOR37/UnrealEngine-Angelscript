@@ -3,7 +3,10 @@
 #pragma once
 
 #include "GeometryCollection/ManagedArray.h"
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "ChaosClothAsset/ClothCollectionOptionalSchemas.h"
+#endif
+#include "ChaosClothAsset/ClothCollectionExtendedSchemas.h"
 #include "ChaosClothAsset/IsUserAttributeType.h"
 
 struct FManagedArrayCollection;
@@ -28,10 +31,10 @@ namespace UE::Chaos::ClothAsset
 		FClothCollection& operator=(FClothCollection&&) = delete;
 
 		/** Return whether the underlying collection is a valid cloth collection. */
-		bool IsValid(EClothCollectionOptionalSchemas OptionalSchemas = EClothCollectionOptionalSchemas::None) const;
+		bool IsValid(EClothCollectionExtendedSchemas OptionalSchemas = EClothCollectionExtendedSchemas::None) const;
 
 		/** Make the underlying collection a cloth collection. */
-		void DefineSchema(EClothCollectionOptionalSchemas OptionalSchemas = EClothCollectionOptionalSchemas::None);
+		void DefineSchema(EClothCollectionExtendedSchemas OptionalSchemas = EClothCollectionExtendedSchemas::None);
 
 		/** Get the number of elements of a group. */
 		int32 GetNumElements(const FName& GroupName) const;
@@ -132,12 +135,12 @@ namespace UE::Chaos::ClothAsset
 		TArray<FName> GetUserDefinedAttributeNames(const FName& GroupName) const;
 
 		template<typename T UE_REQUIRES(TIsUserAttributeType<T>::Value)>
-		TManagedArray<T>* FindOrAddUserDefinedAttribute(const FName& Name, const FName& GroupName);
+		TManagedArray<T>* FindOrAddUserDefinedAttribute(const FName& Name, const FName& GroupName, const FName& GroupDependency = NAME_None);
 
 		template<typename T UE_REQUIRES(TIsUserAttributeType<T>::Value)>
-		void AddUserDefinedAttribute(const FName& Name, const FName& GroupName)
+		void AddUserDefinedAttribute(const FName& Name, const FName& GroupName, const FName& GroupDependency = NAME_None)
 		{
-			FindOrAddUserDefinedAttribute<T>(Name, GroupName);
+			FindOrAddUserDefinedAttribute<T>(Name, GroupName, GroupDependency);
 		}
 
 		void RemoveUserDefinedAttribute(const FName& Name, const FName& GroupName);
@@ -210,6 +213,7 @@ namespace UE::Chaos::ClothAsset
 
 		//~ Sim Vertices 3D Group
 		const TManagedArray<FVector3f>* GetSimPosition3D() const { return SimPosition3D; }
+		const TManagedArray<FVector3f>* GetPreResizedSimPosition3D() const { return PreResizedSimPosition3D; }
 		const TManagedArray<FVector3f>* GetSimNormal() const { return SimNormal; }
 		const TManagedArray<TArray<int32>>* GetSimBoneIndices() const { return SimBoneIndices; }
 		const TManagedArray<TArray<float>>* GetSimBoneWeights() const { return SimBoneWeights; }
@@ -217,6 +221,17 @@ namespace UE::Chaos::ClothAsset
 		const TManagedArray<TArray<float>>* GetTetherReferenceLength() const { return TetherReferenceLength; }
 		const TManagedArray<TArray<int32>>* GetSimVertex2DLookup() const { return SimVertex2DLookup; }
 		const TManagedArray<TArray<int32>>* GetSeamStitchLookup() const { return SeamStitchLookup; }
+		const TManagedArray<float>* GetSimCustomResizingBlend() const { return SimCustomResizingBlend; }
+
+		//~ Sim Morph Targets Group
+		const TManagedArray<FString>* GetSimMorphTargetName() const { return SimMorphTargetName; }
+		const TManagedArray<int32>* GetSimMorphTargetVerticesStart() const { return SimMorphTargetVerticesStart; }
+		const TManagedArray<int32>* GetSimMorphTargetVerticesEnd() const { return SimMorphTargetVerticesEnd; }
+
+		//~ Sim Morph Targets Vertices Group
+		const TManagedArray<FVector3f>* GetSimMorphTargetPositionDelta() const { return SimMorphTargetPositionDelta; }
+		const TManagedArray<FVector3f>* GetSimMorphTargetTangentZDelta() const { return SimMorphTargetTangentZDelta; }
+		const TManagedArray<int32>* GetSimMorphTargetSimVertex3DIndex() const { return SimMorphTargetSimVertex3DIndex; }
 
 		//~ Render Faces Group
 		const TManagedArray<FIntVector3>* GetRenderIndices() const { return RenderIndices; }
@@ -236,6 +251,11 @@ namespace UE::Chaos::ClothAsset
 		const TManagedArray<TArray<FIntVector3>>* GetRenderDeformerSimIndices3D() const { return RenderDeformerSimIndices3D; }
 		const TManagedArray<TArray<float>>* GetRenderDeformerWeight() const { return RenderDeformerWeight; }
 		const TManagedArray<float>* GetRenderDeformerSkinningBlend() const { return RenderDeformerSkinningBlend; }
+		const TManagedArray<float>* GetRenderCustomResizingBlend() const { return RenderCustomResizingBlend; }
+
+		//~ Custom Resizing Regions Group
+		const TManagedArray<FString>* GetCustomResizingRegionSet() const { return CustomResizingRegionSet; }
+		const TManagedArray<int32>* GetCustomResizingRegionType() const { return CustomResizingRegionType; }
 
 		//~ LODs Group (There should be only one LOD per ClothCollection)
 		TManagedArray<FString>* GetPhysicsAssetPathName(){ return PhysicsAssetPathName; }
@@ -292,6 +312,7 @@ namespace UE::Chaos::ClothAsset
 
 		//~ Sim Vertices 3D Group
 		TManagedArray<FVector3f>* GetSimPosition3D() { return SimPosition3D; }
+		TManagedArray<FVector3f>* GetPreResizedSimPosition3D() { return PreResizedSimPosition3D; }
 		TManagedArray<FVector3f>* GetSimNormal() { return SimNormal; }
 		TManagedArray<TArray<int32>>* GetSimBoneIndices() { return SimBoneIndices; }
 		TManagedArray<TArray<float>>* GetSimBoneWeights() { return SimBoneWeights; }
@@ -299,6 +320,17 @@ namespace UE::Chaos::ClothAsset
 		TManagedArray<TArray<float>>* GetTetherReferenceLength() { return TetherReferenceLength; }
 		TManagedArray<TArray<int32>>* GetSimVertex2DLookup() { return SimVertex2DLookup; }
 		TManagedArray<TArray<int32>>* GetSeamStitchLookup() { return SeamStitchLookup; }
+		TManagedArray<float>* GetSimCustomResizingBlend() { return SimCustomResizingBlend; }
+
+		//~ Sim Morph Targets Group
+		TManagedArray<FString>* GetSimMorphTargetName() { return SimMorphTargetName; }
+		TManagedArray<int32>* GetSimMorphTargetVerticesStart() { return SimMorphTargetVerticesStart; }
+		TManagedArray<int32>* GetSimMorphTargetVerticesEnd() { return SimMorphTargetVerticesEnd; }
+
+		//~ Sim Morph Targets Vertices Group
+		TManagedArray<FVector3f>* GetSimMorphTargetPositionDelta() { return SimMorphTargetPositionDelta; }
+		TManagedArray<FVector3f>* GetSimMorphTargetTangentZDelta() { return SimMorphTargetTangentZDelta; }
+		TManagedArray<int32>* GetSimMorphTargetSimVertex3DIndex() { return SimMorphTargetSimVertex3DIndex; }
 
 		//~ Render Faces Group
 		TManagedArray<FIntVector3>* GetRenderIndices() { return RenderIndices; }
@@ -318,6 +350,11 @@ namespace UE::Chaos::ClothAsset
 		TManagedArray<TArray<FIntVector3>>* GetRenderDeformerSimIndices3D() { return RenderDeformerSimIndices3D; }
 		TManagedArray<TArray<float>>* GetRenderDeformerWeight() { return RenderDeformerWeight; }
 		TManagedArray<float>* GetRenderDeformerSkinningBlend() { return RenderDeformerSkinningBlend; }
+		TManagedArray<float>* GetRenderCustomResizingBlend() { return RenderCustomResizingBlend; }
+
+		//~ Group Resizing Group
+		TManagedArray<FString>* GetCustomResizingRegionSet() { return CustomResizingRegionSet; }
+		TManagedArray<int32>* GetCustomResizingRegionType() { return CustomResizingRegionType; }
 
 	private:
 		//~ Cloth collection
@@ -385,6 +422,18 @@ namespace UE::Chaos::ClothAsset
 		TManagedArray<TArray<float>>* TetherReferenceLength;
 		TManagedArray<TArray<int32>>* SimVertex2DLookup; // Lookup into corresponding 2D vertices
 		TManagedArray<TArray<int32>>* SeamStitchLookup; // Lookup into any seam stitches which weld this vertex
+		TManagedArray<float>* SimCustomResizingBlend; // Resizing weight map. How much to use group resizing result (1) vs rbf interpolation result (0) when doing sim mesh resizing
+		TManagedArray<FVector3f>* PreResizedSimPosition3D;
+
+		//~ Sim Morph Targets Group
+		TManagedArray<FString>* SimMorphTargetName;
+		TManagedArray<int32>* SimMorphTargetVerticesStart;
+		TManagedArray<int32>* SimMorphTargetVerticesEnd;
+
+		//~ Sim Morph Target Vertices Group
+		TManagedArray<FVector3f>* SimMorphTargetPositionDelta;
+		TManagedArray<FVector3f>* SimMorphTargetTangentZDelta;
+		TManagedArray<int32>* SimMorphTargetSimVertex3DIndex;
 
 		//~ Render Faces Group
 		TManagedArray<FIntVector3>* RenderIndices;
@@ -404,6 +453,11 @@ namespace UE::Chaos::ClothAsset
 		TManagedArray<TArray<FIntVector3>>* RenderDeformerSimIndices3D;  // The source mesh triangle
 		TManagedArray<TArray<float>>* RenderDeformerWeight;  // For weighted averaging of multiple triangle influences
 		TManagedArray<float>* RenderDeformerSkinningBlend;  // Render weight map. How much the vertex actually contributes, value between 0 (fully deformed) and 1 (fully skinned)
+		TManagedArray<float>* RenderCustomResizingBlend; // Resizing weight map. How much to use group resizing result (1) vs rbf interpolation result (0) when doing render mesh resizing
+
+		//~ Group Resizing Group
+		TManagedArray<FString>* CustomResizingRegionSet; // Name of the set associated with this binding type
+		TManagedArray<int32>* CustomResizingRegionType; // Actually an Enum for binding type
 	};
 
 	template<typename T>

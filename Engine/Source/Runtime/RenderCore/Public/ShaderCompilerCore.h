@@ -19,9 +19,6 @@
 #include "Misc/CoreStats.h"
 #include "ShaderCore.h"
 #include "ShaderParameterMetadata.h"
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_4
-#include "ShaderParameterParser.h"
-#endif
 
 class Error;
 class IShaderFormat;
@@ -33,7 +30,7 @@ typedef TSharedPtr<TArray<ANSICHAR>, ESPMode::ThreadSafe> FShaderSharedAnsiStrin
 // this is for the protocol, not the data, bump if FShaderCompilerInput/FShaderPreprocessOutput serialization, SerializeWorkerInput or ProcessInputFromArchive changes.
 inline const int32 ShaderCompileWorkerInputVersion = 29;
 // this is for the protocol, not the data, bump if FShaderCompilerOutput or WriteToOutputArchive changes.
-inline const int32 ShaderCompileWorkerOutputVersion = 25;
+inline const int32 ShaderCompileWorkerOutputVersion = 28;
 // this is for the protocol, not the data.
 inline const int32 ShaderCompileWorkerSingleJobHeader = 'S';
 // this is for the protocol, not the data.
@@ -41,13 +38,19 @@ inline const int32 ShaderCompileWorkerPipelineJobHeader = 'P';
 
 // Modify this to invalidate _just_ the cache/DDC entries for individual shaders (will not cause shadermaps to rebuild if they are not otherwise out-of-date).
 // This should be bumped for changes to the FShaderCompilerOutput data structure (in addition to ShaderCompileWorkerOutputVersion)
-inline static const FGuid UE_SHADER_CACHE_VERSION = FGuid("5E33C861-2B87-4B58-A4B4-741C3E064881");
+inline static const FGuid UE_SHADER_CACHE_VERSION = FGuid("B04528D6-1A2C-44C8-A742-E7D497D3562C");
 
 namespace UE::ShaderCompiler
 {
 	RENDERCORE_API ERHIBindlessConfiguration GetBindlessResourcesConfiguration(FName ShaderFormat);
 	RENDERCORE_API ERHIBindlessConfiguration GetBindlessSamplersConfiguration(FName ShaderFormat);
 }
+
+/** Returns the path where shader compilation related artifacts should be stored when running on a build machine */
+extern RENDERCORE_API const FString& GetBuildMachineArtifactBasePath();
+
+/** Returns the base path where any shader debug information should be written to */
+extern RENDERCORE_API const FString& GetShaderDebugInfoPath();
 
 /** Returns true if shader symbols should be kept for a given platform. */
 extern RENDERCORE_API bool ShouldGenerateShaderSymbols(FName ShaderFormat);
@@ -64,8 +67,15 @@ extern RENDERCORE_API bool GetShaderSymbolPathOverride(FString& OutPathOverride,
 /** Returns true if (external) shader symbols should be specific to each shader rather than be de-duplicated. */
 extern RENDERCORE_API bool ShouldAllowUniqueShaderSymbols(FName ShaderFormat);
 
+enum class EWriteShaderSymbols : uint8
+{
+	Disable		= 0,
+	UnCompress	= 1,
+	Compress	= 2
+};
+
 /** Returns true if shaders should be combined into a single zip file instead of individual files. */
-extern RENDERCORE_API bool ShouldWriteShaderSymbolsAsZip(FName ShaderFormat);
+extern RENDERCORE_API EWriteShaderSymbols GetWriteShaderSymbolsOptions(FName ShaderFormat);
 
 /** Returns true if the user wants more runtime shader data (names, extra info) */
 extern RENDERCORE_API bool ShouldEnableExtraShaderData(FName ShaderFormat);
@@ -81,93 +91,16 @@ extern RENDERCORE_API bool AllowGlobalShaderLoad();
 
 enum ECompilerFlags
 {
-	CFLAG_PreferFlowControl = 0,
-	CFLAG_Debug,
-	CFLAG_AvoidFlowControl,
-	// Disable shader validation
-	CFLAG_SkipValidation,
-	// Only allows standard optimizations, not the longest compile times.
-	CFLAG_StandardOptimization,
-	// Always optimize, even when CFLAG_Debug is set. Required for some complex shaders and features.
-	CFLAG_ForceOptimization,
-	// Shader should generate symbols for debugging.
-	CFLAG_GenerateSymbols,
-	// Shader should insert debug/name info at the risk of generating non-deterministic libraries
-	CFLAG_ExtraShaderData,
-	// Allows the (external) symbols to be specific to each shader rather than trying to deduplicate.
-	CFLAG_AllowUniqueSymbols,
-	CFLAG_NoFastMath,
-	// Explicitly enforce zero initialization on shader platforms that may omit it.
-	CFLAG_ZeroInitialise,
-	// Explicitly enforce bounds checking on shader platforms that may omit it.
-	CFLAG_BoundsChecking,
-	// Force removing unused interpolators for platforms that can opt out
-	CFLAG_ForceRemoveUnusedInterpolators,
-	// Hint that it is a vertex to geometry shader
-	CFLAG_VertexToGeometryShader,
-	// Hint that it is a vertex to primitive shader
-	CFLAG_VertexToPrimitiveShader,
-	// Hint that a vertex shader should use automatic culling on certain platforms.
-	CFLAG_VertexUseAutoCulling,
-	// Prepare the shader for archiving in the native binary shader cache format
-	CFLAG_Archive,
-	// Shaders uses external texture so may need special runtime handling
-	CFLAG_UsesExternalTexture,
-	// Use emulated uniform buffers on supported platforms
-	CFLAG_UseEmulatedUB,
-	// Enable wave operation intrinsics (requires DX12 and DXC/DXIL on PC).
-	// Check GRHISupportsWaveOperations before using shaders compiled with this flag at runtime.
-	// https://github.com/Microsoft/DirectXShaderCompiler/wiki/Wave-Intrinsics
-	CFLAG_WaveOperations,
-	// Use DirectX Shader Compiler (DXC) to compile all shaders, intended for compatibility testing.
-	CFLAG_ForceDXC,
-	CFLAG_SkipOptimizations,
-	// Temporarily disable optimizations with DXC compiler only, intended to workaround shader compiler bugs until they can be resolved with 1st party
-	CFLAG_SkipOptimizationsDXC,
-	// Typed UAV loads are disallowed by default, as Windows 7 D3D 11.0 does not support them; this flag allows a shader to use them.
-	CFLAG_AllowTypedUAVLoads,
-	// Prefer shader execution in wave32 mode if possible.
-	CFLAG_Wave32,
-	// Enable support of inline raytracing in compute shader.
-	CFLAG_InlineRayTracing,
-	// Enable support of C-style data types for platforms that can. Check for PLATFORM_SUPPORTS_REAL_TYPES and FDataDrivenShaderPlatformInfo::GetSupportsRealTypes()
-	CFLAG_AllowRealTypes,
-	// Precompile HLSL to optimized HLSL, then forward to FXC. Speeds up some shaders that take longer with FXC and works around crashes in FXC.
-	CFLAG_PrecompileWithDXC,
-	// Enable HLSL 2021 version. Enables templates, operator overloaing, C++ style function overloading. Contains breaking change with short-circuiting evaluation.
-	CFLAG_HLSL2021,
-	// Allow warnings to be treated as errors
-	CFLAG_WarningsAsErrors,
-	// Enabled if bindless resources are enabled for the platform
-	CFLAG_BindlessResources,
-	// Enabled if bindless samplers are enabled for the platform
-	CFLAG_BindlessSamplers,
-	// Force disable bindless resources and samplers on a shader
-	CFLAG_ForceBindful,
-	// EXPERIMENTAL: Run the shader re-writer that removes any unused functions/resources/types from source code before compilation.
-	CFLAG_RemoveDeadCode,
-	// Enable CullBeforeFetch optimization on supported platforms
-	CFLAG_CullBeforeFetch,
-	// Enable WarpCulling optimization on supported platforms
-	CFLAG_WarpCulling,
-	// Shader should generate minimal symbols info
-	CFLAG_GenerateSymbolsInfo,
-	// Enabled root constants optimization on supported platforms
-	CFLAG_RootConstants,
-	// Specifies that a shader provides derivatives, and the compiler should look in the compiled ISA for any instructions requiring
-	// auto derivatives. If none are found, the shader will be marked with EShaderResourceUsageFlags::NoDerivativeOps, meaning that
-	// calling code can safely assume only provided derivatives are used.
-	CFLAG_CheckForDerivativeOps,
-	// Shader is used with indirect draws. This flag is currently used to fix a platform specific problem with certain (rare) indirect draw setups, but it is intended to be set for all indirect draw shaders in the future.
-	// Must not be used on shaders that are used with direct draws. Doing so might cause crashes or visual corruption on certain platforms.
-	CFLAG_IndirectDraw,
-	// Shader is used with shader bundles.
-	CFLAG_ShaderBundle,
-	// Shader code should not be stripped of comments/whitespace/line directives at the end of preprocessing
-	CFLAG_DisableSourceStripping,
-	CFLAG_Max,
+	#define SHADER_COMPILER_FLAGS_ENTRY(Name) CFLAG_##Name,
+	#define SHADER_COMPILER_FLAGS_ENTRY_DEPRECATED(Name, Version, Message) CFLAG_##Name UE_DEPRECATED(Version, Message),
+	#include "ShaderCompilerFlags.inl"
+	CFLAG_Max
 };
+static_assert(CFLAG_PreferFlowControl == 0, "First entry in ECompilerFlags must be 'CFLAG_PreferFlowControl' and assigned to 0");
 static_assert(CFLAG_Max < 64, "Out of bitfield space! Modify FShaderCompilerFlags");
+
+extern RENDERCORE_API void LexFromString(ECompilerFlags& OutValue, const TCHAR* InString);
+extern RENDERCORE_API const TCHAR* LexToString(ECompilerFlags InValue);
 
 struct FShaderCompilerResourceTable
 {
@@ -266,16 +199,8 @@ struct FShaderCompilerInput
 
 	uint32 SupportedHardwareMask = 0;
 
-	// Skips the preprocessor and instead loads the usf file directly
-	UE_DEPRECATED(5.4, "bSkipPreprocessedCache member is deprecated; set EShaderDebugInfoFlags::CompileFromDebugUSF on DebugInfoFlags instead.")
-	bool bSkipPreprocessedCache = false;
-
 	// Indicates which additional debug outputs should be written for this compile job.
 	EShaderDebugInfoFlags DebugInfoFlags = EShaderDebugInfoFlags::Default;
-
-	UE_DEPRECATED(5.4, "bIndependentPreprocessed member no longer used now that all backends have been migrated to the new IShaderFormat API")
-	// True if the backend for this job implements the independent preprocessing API.
-	bool bIndependentPreprocessed = true;
 
 	UE_DEPRECATED(5.5, "bCachePreprocessed member no longer used; preprocessed job cache is now the only path for in-memory caching of shader jobs")
 	// True if the cache key for this job should be based on preprocessed source. If so,
@@ -328,9 +253,8 @@ struct FShaderCompilerInput
 	FOodleDataCompression::ECompressionLevel OodleLevel;
 
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	// Explicitly-defaulted ctors & assignment operators are needed temporarily due to 
-	// deprecation of bSkipPreprocessedCache/bIndependentPreprocessed fields. These can be removed once 
-	// the deprecation window for said fields ends.
+	// Explicitly-defaulted ctors & assignment operators are needed temporarily due to deprecation
+	// of bCachePreprocessed field. Can be removed once the deprecation window for said field ends.
 	FShaderCompilerInput() = default;
 	FShaderCompilerInput(FShaderCompilerInput&&) = default;
 	FShaderCompilerInput(const FShaderCompilerInput&) = default;
@@ -473,6 +397,9 @@ struct FShaderCompilerInput
 
 		return RootParametersStructure != nullptr;
 	}
+
+	/** Returns the shader debug info path for this shader compiler input and create the directory if it doesn't exist yet. */
+	RENDERCORE_API FString GetOrCreateShaderDebugInfoPath() const;
 };
 
 /** A shader compiler error or warning. */
@@ -544,7 +471,7 @@ struct FShaderCompilerError
 	static void RENDERCORE_API ExtractSourceLocations(TArray<FShaderCompilerError>& InOutErrors);
 
 	/** Returns the path of the underlying source file relative to the process base dir. */
-	FString RENDERCORE_API GetShaderSourceFilePath() const;
+	FString RENDERCORE_API GetShaderSourceFilePath(TArray<FShaderCompilerError>* InOutErrors = nullptr) const;
 
 	friend FArchive& operator<<(FArchive& Ar,FShaderCompilerError& Error)
 	{
@@ -565,7 +492,6 @@ struct FShaderCompilerOutput
 	,	PreprocessTime(0.0)
 	,	bSucceeded(false)
 	,	bSupportsQueryingUsedAttributes(false)
-	,	bSerializeModifiedSource(false)
 	,	bSerializingForCache(false)
 	{
 	}
@@ -584,14 +510,14 @@ struct FShaderCompilerOutput
 	double PreprocessTime;
 	bool bSucceeded;
 	bool bSupportsQueryingUsedAttributes;
+	UE_DEPRECATED(5.6, "bSerializeModifiedSource is no longer used")
 	bool bSerializeModifiedSource;
 	bool bSerializingForCache;
 	TArray<FString> UsedAttributes;
 
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	// Explicitly-defaulted copy/move ctors & assignment operators are needed temporarily due to 
-	// deprecation of OptionalFinalShaderSource and PragmaDirectives fields. These can be removed 
-	// once the deprecation window for said fields ends.
+	// Explicitly-defaulted copy/move ctors & assignment operators are needed temporarily due to deprecation
+	// of PragmaDirectives and bSerializeModifiedSource fields. These can be removed once the deprecation window for said fields ends.
 	FShaderCompilerOutput(FShaderCompilerOutput&&) = default;
 	FShaderCompilerOutput(const FShaderCompilerOutput&) = default;
 	FShaderCompilerOutput& operator=(FShaderCompilerOutput&&) = default;
@@ -605,9 +531,6 @@ struct FShaderCompilerOutput
 
 	TArray<FShaderDiagnosticData> ShaderDiagnosticDatas;
 
-	UE_DEPRECATED(5.4, "OptionalFinalShaderSource is no longer used; set ModifiedShaderSource instead if the shader backend makes additional source code manipulations.")
-	FString OptionalFinalShaderSource;
-
 	/** Use this field to store the shader source code if it's modified as part of the shader format's compilation process. This should only be set when 
 	 * additional manipulation of source code  is required that is not part of the implementation of PreprocessShader. This version of the source, if set, 
 	 * will be what is written as part of the debug dumps of preprocessed source, as well as used for upstream code which explicitly requests the final
@@ -620,6 +543,7 @@ struct FShaderCompilerOutput
 	 * a different entry point than was set on the FShaderCompilerInput struct. */
 	FString ModifiedEntryPointName;
 
+	UE_DEPRECATED(5.6, "Use symbols accessors (GetSymbolWriteAccess, GetSymbolReadView) on FShaderCode object instead (ShaderCode member)")
 	TArray<uint8> PlatformDebugData;
 
 	TArray<FGenericShaderStat> ShaderStatistics;
@@ -637,12 +561,13 @@ struct FShaderCompilerOutput
 	RENDERCORE_API void SerializeShaderDiagnosticData();
 
 	template<typename TValue>
-	void AddStatistic(const TCHAR* Name, TValue Value, FGenericShaderStat::EFlags Flags = FGenericShaderStat::EFlags::None)
+	void AddStatistic(const TCHAR* Name, TValue Value, FGenericShaderStat::EFlags Flags = FGenericShaderStat::EFlags::None, FName TagName = NAME_None)
 	{
 		FGenericShaderStat& Stat = ShaderStatistics.AddZeroed_GetRef();
 		Stat.StatName = FName(Name);
 		Stat.Value = FShaderStatVariant(TInPlaceType<TValue>(), Value);
 		Stat.Flags = Flags;
+		Stat.TagName = TagName;
 	}
 
 	const FShaderCodeResource& GetFinalizedCodeResource() const
@@ -674,13 +599,8 @@ struct FShaderCompilerOutput
 		Ar << Output.NumInstructions;
 		Ar << Output.NumTextureSamplers;
 		Ar << Output.bSucceeded;
-		Ar << Output.bSerializeModifiedSource;
-		if (Output.bSerializeModifiedSource)
-		{
-			Ar << Output.ModifiedShaderSource;
-			Ar << Output.ModifiedEntryPointName;
-		}
-		Ar << Output.PlatformDebugData;
+		Ar << Output.ModifiedShaderSource;
+		Ar << Output.ModifiedEntryPointName;
 		Ar << Output.ShaderStatistics;
 
 		// note: intentionally never serializing the following fields:
@@ -732,6 +652,31 @@ struct FSCWErrorCode
 	static RENDERCORE_API bool IsSet();
 };
 
+/** Serializable structure of diagnostic output from a SCW process. Include error code and timing statistics for the duration of a job batch. */
+struct FShaderCompileWorkerDiagnostics
+{
+	/** Error code return from a ShaderCompileWorker process that terminated abnormally (not for shader syntax/semantic errors). See FSCWErrorCode::ECode for valid values. */
+	int32 ErrorCode = 0;
+
+	/** Timestamp when the ShaderCompileWorker entered the main entry point. */
+	double EntryPointTimestamp = 0.0;
+
+	/** Time in seconds before this batch was being processed. This either starts from when the process launched or since the last batch was finished. */
+	double BatchPreparationTime = 0.0;
+
+	/** Time in seconds it took the ShaderCompileWorker to process the entire job batch. */
+	double BatchProcessTime = 0.0;
+
+	/** Index of the batch that was processed by the same worker process. Helps diagnose how many batches a worker has processed. */
+	int32 BatchIndex = 0;
+
+	friend FArchive& operator<<(FArchive& Ar, FShaderCompileWorkerDiagnostics& Output)
+	{
+		Ar << Output.ErrorCode << Output.EntryPointTimestamp << Output.BatchPreparationTime << Output.BatchProcessTime << Output.BatchIndex;
+		return Ar;
+	}
+};
+
 #if PLATFORM_WINDOWS
 extern RENDERCORE_API int HandleShaderCompileException(Windows::LPEXCEPTION_POINTERS Info, FString& OutExMsg, FString& OutCallStack);
 #endif
@@ -747,7 +692,7 @@ extern RENDERCORE_API void CompileShaderPipeline(const TArray<const IShaderForma
 /**
  * Validates the format of a virtual shader file path.
  * Meant to be use as such: check(CheckVirtualShaderFilePath(VirtualFilePath));
- * CompileErrors output array is optional.
+ * CompileErrors output array is optional. If this is non-null, all validation errors are returned to this array instead of logging them to LogShaders.
  */
 extern RENDERCORE_API bool CheckVirtualShaderFilePath(FStringView VirtualPath, TArray<FShaderCompilerError>* CompileErrors = nullptr);
 
@@ -858,31 +803,6 @@ enum class EShaderCompileJobType : uint8
 	Pipeline,
 	Num,
 };
-static const int32 NumShaderCompileJobTypes = (int32)EShaderCompileJobType::Num;
-
-enum class EShaderCompileJobPriority : uint8
-{
-	None = 0xff,
-
-	Low = 0u,
-	Normal,
-	High,
-	ForceLocal, // Force shader to skip XGE and compile on local machine
-	Num,
-};
-static const int32 NumShaderCompileJobPriorities = (int32)EShaderCompileJobPriority::Num;
-
-inline const TCHAR* ShaderCompileJobPriorityToString(EShaderCompileJobPriority v)
-{
-	switch (v)
-	{
-	case EShaderCompileJobPriority::None: return TEXT("None");
-	case EShaderCompileJobPriority::Low: return TEXT("Low");
-	case EShaderCompileJobPriority::Normal: return TEXT("Normal");
-	case EShaderCompileJobPriority::High: return TEXT("High");
-	case EShaderCompileJobPriority::ForceLocal: return TEXT("ForceLocal");
-	default: checkNoEntry(); return TEXT("");
-	}
-}
+inline constexpr int32 NumShaderCompileJobTypes = (int32)EShaderCompileJobType::Num;
 
 

@@ -5,6 +5,7 @@
 #include "Audio/AudioDebug.h"
 #include "AudioAnalytics.h"
 #include "AudioMixerDevice.h"
+#include "CoreGlobals.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Features/IModularFeatures.h"
@@ -171,6 +172,8 @@ static FAutoConsoleCommand GCleanUpAudioDeviceLeaksCommand(
 /*-----------------------------------------------------------------------------
 FAudioDeviceManager implementation.
 -----------------------------------------------------------------------------*/
+
+bool FAudioDeviceManager::bEnableAggregateDeviceSupport = false;
 
 FAudioDeviceManager::FAudioDeviceManager()
 	: AudioDeviceModule(nullptr)
@@ -353,12 +356,21 @@ void FAudioDeviceManager::RegisterAudioInfoFactories()
 {
 	// Load any Engine.ini defined modules necessary for registering format factories.
 	TArray<FString> AudioInfoModules;
-	if (GConfig->GetArray(TEXT("Audio"), TEXT("AudioInfoModules"), AudioInfoModules, GEngineIni))
+	if (!GConfig->GetArray(TEXT("Audio"), TEXT("AudioInfoModules"), AudioInfoModules, GEngineIni))
 	{
-		for (const FString& i : AudioInfoModules)
-		{
-			FModuleManager::Get().LoadModuleChecked(*i);
-		}
+		// If this is simply not defined, default to sensible list of internal formats.
+		static const TCHAR* DefaultInfoModuleNames[] = {
+			TEXT("OpusAudioDecoder"), TEXT("VorbisAudioDecoder"), TEXT("AdpcmAudioDecoder"), TEXT("BinkAudioDecoder"), TEXT("RadAudioDecoder")
+		};
+		AudioInfoModules.Append(DefaultInfoModuleNames);
+		UE_LOG(LogAudio, Warning, TEXT("Audio:AudioInfoModules is not defined, defaulting to built in formats. (%s)"),
+			*FString::JoinBy(AudioInfoModules, TEXT(", "), [](const FString& i) { return i; }));
+	}
+
+	// Load any necessary audio modules.
+	for (const FString& i : AudioInfoModules)
+	{
+		FModuleManager::Get().LoadModuleChecked(*i);
 	}
 		
 	// Sanity check we have all the Factories we need to run now by 
@@ -464,9 +476,18 @@ bool FAudioDeviceManager::LoadDefaultAudioDeviceModule()
 	check(!AudioDeviceModule);
 
 	bool bForceNonRealtimeRenderer = FParse::Param(FCommandLine::Get(), TEXT("DeterministicAudio"));
+	bool bFoundModuleName = false;
+	
+#if WITH_EDITOR
+	// Check to see if the editor pref has been set. If not, fall back to engine setting.
+	bFoundModuleName = GConfig->GetString(TEXT("/Script/AudioEditor.AudioEditorSettings"), TEXT("AudioMixerModuleName"), AudioMixerModuleName, GEditorSettingsIni);
+#endif //WITH_EDITOR
 
-	// If not using command line switch to use audio mixer, check the game platform engine ini file (e.g. WindowsEngine.ini) which enables it for player
-	GConfig->GetString(TEXT("Audio"), TEXT("AudioMixerModuleName"), AudioMixerModuleName, GEngineIni);
+	if (!bFoundModuleName || AudioMixerModuleName.IsEmpty())
+	{
+		// If not using command line switch to use audio mixer, check the game platform engine ini file (e.g. WindowsEngine.ini) which enables it for player
+		GConfig->GetString(TEXT("Audio"), TEXT("AudioMixerModuleName"), AudioMixerModuleName, GEngineIni);
+	}
 
 	if (bForceNonRealtimeRenderer)
 	{
@@ -732,6 +753,8 @@ FAudioDeviceManager* FAudioDeviceManager::GetOrCreate()
 			static bool bDoOnce = false;
 			if (!bDoOnce)
 			{
+				UE_LOG(LogAudio, Display, TEXT("Audio Device Manager not initializing due to all audio being disabled. If this is not intentional, please check command line arguments for \"-nosound\"."));
+
 				Audio::Analytics::RecordEvent_Usage(TEXT("AllAudioDisabled"));
 				bDoOnce = true;
 			}
@@ -822,6 +845,23 @@ void FAudioDeviceManager::IterateOverAllDevices(TUniqueFunction<void(Audio::FDev
 
 void FAudioDeviceManager::AddReferencedObjects(FReferenceCollector& Collector)
 {
+#if !WITH_EDITORONLY_DATA
+	// Audio object references are updated while the audio thread is running and so
+	// we need to make sure that the audio thread is not running while we collect
+	// object references. The AudioThread generally only exists in packaged games
+	// and it has mechanisms for pausing/resuming. It is triggered by the start 
+	// and stop of GarbageCollection and so for most scenarios we are safe here. 
+	//
+	// One exception to the rule is StandaloneGame which launches the AudioThread 
+	// but is not packaged. There are several BP fixup and redirector calls that
+	// occur on level load which hit this callstack even though they are not part
+	// of GarbageCollection. This inherent race condition has existed for at least
+	// 10 years and has not caused known issues. It remains as tech-debt. 
+	
+	//checkf(!IsAudioThreadRunning(), TEXT("The audio thread must be disabled or suspended while collecting object references"));
+	// This check should be renabled with the resolution of UE-253226
+#endif
+
 	IterateOverAllDevices(
 		[&Collector](Audio::FDeviceId, FAudioDevice* InDevice)
 		{
@@ -1280,6 +1320,16 @@ void FAudioDeviceManager::SetDynamicSoundVolume(ESoundType SoundType, const FNam
 
 	TTuple<ESoundType, FName> Key(SoundType, SoundName);
 	DynamicSoundVolumes.FindOrAdd(Key) = FMath::Clamp(Volume, 0.0f, MAX_VOLUME);;
+}
+
+void FAudioDeviceManager::EnableAggregateDeviceSupport(bool bInEnableAggregateDevice)
+{
+	bEnableAggregateDeviceSupport = bInEnableAggregateDevice;
+}
+
+bool FAudioDeviceManager::IsAggregateDeviceSupportEnabled()
+{
+	return bEnableAggregateDeviceSupport;
 }
 
 #if ENABLE_AUDIO_DEBUG

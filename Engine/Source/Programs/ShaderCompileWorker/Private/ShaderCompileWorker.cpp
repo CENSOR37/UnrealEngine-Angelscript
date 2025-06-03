@@ -24,11 +24,13 @@
 
 #if PLATFORM_MAC
 #include <mach-o/dyld.h>
+#elif PLATFORM_LINUX
+#include <link.h>
 #endif
 
 #define DEBUG_USING_CONSOLE	0
 
-static double LastCompileTime = 0.0;
+static double GLastCompileTime = 0.0;
 static int32 GNumProcessedJobs = 0;
 
 enum class EXGEMode
@@ -45,7 +47,7 @@ inline bool IsUsingXGE()
 	return GXGEMode != EXGEMode::None;
 }
 
-static FSCWErrorCode::ECode GFailedErrorCode = FSCWErrorCode::Success;
+static FShaderCompileWorkerDiagnostics GWorkerDiagnostics;
 
 static void OnXGEJobCompleted(const TCHAR* WorkingDirectory)
 {
@@ -67,20 +69,24 @@ HMODULE GetUbaModule()
 
 inline bool IsUsingUBA()
 {
-#if PLATFORM_WINDOWS // Currently only implemented for windows
-	return GetUbaModule() != nullptr;
-#elif PLATFORM_MAC
-	for (int i = 0, e = _dyld_image_count(); i != e; i++)
+	static bool UbaLoaded;
+	if (UbaLoaded)
 	{
-		if (strstr(_dyld_get_image_name(i), "UbaDetours.dylib"))
-		{
-			return true;
-		}
+		return true;
 	}
-	return false;
-#else
-	return false;
-#endif	
+
+#if PLATFORM_WINDOWS // Currently only implemented for windows
+	UbaLoaded = GetUbaModule() != nullptr;
+#elif PLATFORM_MAC
+	for (int i = 0, e = _dyld_image_count() && !UbaLoaded; i != e; i++)
+	{
+		UbaLoaded = strstr(_dyld_get_image_name(i), "UbaDetours.dylib") != nullptr;
+	}
+#elif PLATFORM_LINUX
+	dl_iterate_phdr([](struct dl_phdr_info *info, size_t size, void *data) { UbaLoaded = UbaLoaded || (info->dlpi_name && strstr(info->dlpi_name, "UbaDetours.so") != nullptr); return 0; }, nullptr);
+#endif
+
+return UbaLoaded;
 }
 
 #if USING_CODE_ANALYSIS
@@ -89,7 +95,7 @@ inline bool IsUsingUBA()
 
 static inline void ExitWithoutCrash(FSCWErrorCode::ECode ErrorCode, const FString& Message)
 {
-	GFailedErrorCode = ErrorCode;
+	GWorkerDiagnostics.ErrorCode = ErrorCode;
 	FCString::Snprintf(GErrorExceptionDescription, sizeof(GErrorExceptionDescription), TEXT("%s"), *Message);
 	UE_LOG(LogShaders, Fatal, TEXT("%s"), *Message);
 }
@@ -147,7 +153,7 @@ static const TCHAR* GetLocalHostname(int32* OutHostnameLength = nullptr)
 	return *Hostname;
 }
 
-static int64 WriteOutputFileHeader(FArchive& OutputFile, int32 ErrorCode, int32 CallstackLength, const TCHAR* Callstack,
+static int64 WriteOutputFileHeader(FArchive& OutputFile, int32 CallstackLength, const TCHAR* Callstack,
 	int32 ExceptionInfoLength, const TCHAR* ExceptionInfo)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(WriteOutputFileHeader);
@@ -161,7 +167,7 @@ static int64 WriteOutputFileHeader(FArchive& OutputFile, int32 ErrorCode, int32 
 	FileSizePosition = OutputFile.Tell();
 	OutputFile << FileSize;
 
-	OutputFile << ErrorCode;
+	OutputFile << GWorkerDiagnostics;
 
 	OutputFile << GNumProcessedJobs;
 
@@ -174,7 +180,7 @@ static int64 WriteOutputFileHeader(FArchive& OutputFile, int32 ErrorCode, int32 
 	const TCHAR* Hostname = GetLocalHostname(&HostnameLength);
 	OutputFile << HostnameLength;
 
-	if (ErrorCode != FSCWErrorCode::Success)
+	if (GWorkerDiagnostics.ErrorCode != FSCWErrorCode::Success)
 	{
 		if (CallstackLength > 0)
 		{
@@ -192,7 +198,7 @@ static int64 WriteOutputFileHeader(FArchive& OutputFile, int32 ErrorCode, int32 
 		}
 
 		// Store available and used physical memory of host machine on OOM error
-		if (ErrorCode == FSCWErrorCode::OutOfMemory)
+		if (GWorkerDiagnostics.ErrorCode == FSCWErrorCode::OutOfMemory)
 		{
 			FPlatformMemoryStats MemoryStats = FPlatformMemory::GetStats();
 
@@ -263,7 +269,7 @@ public:
 
 		int32 NumberProcessed = 0;
 
-		while(true)
+		while (true)
 		{
 			TArray<FShaderCompileJob> SingleJobs;
 			TArray<FShaderPipelineCompileJob> PipelineJobs;
@@ -273,20 +279,23 @@ public:
 			{
 				TRACE_CPUPROFILER_EVENT_SCOPE(ReadInput);
 
-				FArchive* InputFilePtr = OpenInputFile();
-				if(!InputFilePtr)
+				TUniquePtr<FArchive> InputFilePtr = TUniquePtr<FArchive>(OpenInputFile());
+				if (!InputFilePtr)
 				{
 					break;
 				}
 
+				// Record time since SCW entered the entry point
+				const double BatchProcessStartTime = FPlatformTime::Seconds();
+				GWorkerDiagnostics.BatchPreparationTime = BatchProcessStartTime - (NumberProcessed > 0 ? GLastCompileTime : GWorkerDiagnostics.EntryPointTimestamp);
+				GWorkerDiagnostics.BatchIndex = NumberProcessed;
+
 				UE_LOG(LogShaders, Log, TEXT("Processing shader"));
 
-				ProcessInputFromArchive(InputFilePtr, SingleJobs, PipelineJobs, PipelineJobNames);
+				ProcessInputFromArchive(InputFilePtr.Get(), SingleJobs, PipelineJobs, PipelineJobNames);
 
-				LastCompileTime = FPlatformTime::Seconds();
-
-				// Close the input file.
-				delete InputFilePtr;
+				GLastCompileTime = FPlatformTime::Seconds();
+				GWorkerDiagnostics.BatchProcessTime = GLastCompileTime - BatchProcessStartTime;
 			}
 
 			// Prepare for output
@@ -295,15 +304,16 @@ public:
 				// write to in-memory bytestream instead for debugging purposes
 				TArray<uint8> MemBlock;
 				FMemoryWriter MemWriter(MemBlock);
-				WriteToOutputArchive(&MemWriter, SingleJobs, PipelineJobs, PipelineJobNames);
+				WriteToOutputArchive(MemWriter, SingleJobs, PipelineJobs, PipelineJobNames);
 			}
 			else
 			{
-				FArchive* OutputFilePtr = CreateOutputArchive();
-				check(OutputFilePtr);
-				WriteToOutputArchive(OutputFilePtr, SingleJobs, PipelineJobs, PipelineJobNames);
-				// Close the output file.
-				delete OutputFilePtr;
+				// Write worker output file
+				{
+					TUniquePtr<FArchive> OutputFilePtr = TUniquePtr<FArchive>(CreateOutputArchive());
+					check(OutputFilePtr);
+					WriteToOutputArchive(*OutputFilePtr, SingleJobs, PipelineJobs, PipelineJobNames);
+				}
 
 				// Change the output file name to requested one
 				IFileManager::Get().Move(*OutputFilePath, *TempFilePath);
@@ -337,6 +347,11 @@ public:
 					}
 #elif PLATFORM_MAC
 					if (void* UbaDetoursHandle = dlopen("libUbaDetours.dylib", RTLD_LAZY))
+					{
+						RequestNextProcess = (UbaRequestNextProcessFunc*)(void*)dlsym(UbaDetoursHandle, "UbaRequestNextProcess");
+					}
+#elif PLATFORM_LINUX
+					if (void* UbaDetoursHandle = dlopen("libUbaDetours.so", RTLD_LAZY))
 					{
 						RequestNextProcess = (UbaRequestNextProcessFunc*)(void*)dlsym(UbaDetoursHandle, "UbaRequestNextProcess");
 					}
@@ -546,7 +561,7 @@ private:
 				TArray<ANSICHAR> AnsiString;
 				AnsiString.SetNumZeroed(Name.Len() + 1);
 				ANSICHAR* Dest = &AnsiString[0];
-				FCStringAnsi::Strcpy(Dest, Name.Len() + 1, TCHAR_TO_ANSI(*Name));
+				FCStringAnsi::Strncpy(Dest, TCHAR_TO_ANSI(*Name), Name.Len() + 1);
 
 				AllocatedAnsiStrings.Add(MakeUnique<TArray<ANSICHAR>>(AnsiString));
 				CharName = &(*AllocatedAnsiStrings.Last())[0];
@@ -775,7 +790,7 @@ private:
 		{
 			FGuid Guid;
 			FPlatformMisc::CreateGuid(Guid);
-			TempFilePath = WorkingDirectory + Guid.ToString();
+			TempFilePath = WorkingDirectory + Guid.ToString() + TEXT(".tmp");
 		} while (IFileManager::Get().FileSize(*TempFilePath) != INDEX_NONE);
 
 		const double StartTime2 = FPlatformTime::Seconds();
@@ -795,14 +810,21 @@ private:
 		return OutputFilePtr;
 	}
 
-	void WriteToOutputArchive(FArchive* OutputFilePtr, TArray<FShaderCompileJob>& SingleJobs, TArray<FShaderPipelineCompileJob>& PipelineJobs, TArray<FString>& PipelineNames)
+	void WriteToOutputArchive(FArchive& OutputFile, TArray<FShaderCompileJob>& SingleJobs, TArray<FShaderPipelineCompileJob>& PipelineJobs, TArray<FString>& PipelineNames)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(WriteToOutputArchive);
 
-		FArchive& OutputFile = *OutputFilePtr;
-		const int64 FileSizePosition = FSCWErrorCode::IsSet()
-			? WriteOutputFileHeader(OutputFile, FSCWErrorCode::Get(), 0, nullptr, FSCWErrorCode::GetInfo().Len(), *FSCWErrorCode::GetInfo())
-			: WriteOutputFileHeader(OutputFile, FSCWErrorCode::Success, 0, nullptr, 0, nullptr);
+		int64 FileSizePosition = 0;
+		if (FSCWErrorCode::IsSet())
+		{
+			GWorkerDiagnostics.ErrorCode = FSCWErrorCode::Get();
+			FileSizePosition = WriteOutputFileHeader(OutputFile, 0, nullptr, FSCWErrorCode::GetInfo().Len(), *FSCWErrorCode::GetInfo());
+		}
+		else
+		{
+			GWorkerDiagnostics.ErrorCode = FSCWErrorCode::Success;
+			FileSizePosition = WriteOutputFileHeader(OutputFile, 0, nullptr, 0, nullptr);
+		}
 
 		{
 			int32 SingleJobHeader = ShaderCompileWorkerSingleJobHeader;
@@ -847,8 +869,7 @@ private:
 	{
 		if (!InputFilename.Contains(TEXT("Only")))
 		{
-			UE_LOG(LogShaders, Log, TEXT("InputFilename did not contain 'Only', exiting after one job."));
-			FPlatformMisc::RequestExit(false);
+			FPlatformMisc::RequestExit(false, TEXT("ShaderCompileWorker - InputFilename did not contain 'Only', exiting after one job."));
 		}
 
 #if PLATFORM_MAC || PLATFORM_LINUX
@@ -859,16 +880,15 @@ private:
 			{
 				FString FilePath = FString(WorkingDirectory) + InputFilename;
 				checkf(IFileManager::Get().FileSize(*FilePath) == INDEX_NONE, TEXT("Exiting due to the parent process no longer running! FilePath=%s"), *FilePath);
-				UE_LOG(LogShaders, Log, TEXT("Parent process no longer running, exiting"));
-				FPlatformMisc::RequestExit(false);
+				FPlatformMisc::RequestExit(false, TEXT("ShaderCompileWorker - Parent process no longer running, exiting"));
 			}
 		}
 
 		const double CurrentTime = FPlatformTime::Seconds();
-		if (CurrentTime - LastCompileTime > TimeToLive)
+		if (CurrentTime - GLastCompileTime > TimeToLive)
 		{
-			UE_LOG(LogShaders, Log, TEXT("No jobs found for %f seconds, exiting"), (float)(CurrentTime - LastCompileTime));
-			FPlatformMisc::RequestExit(false);
+			UE_LOG(LogShaders, Log, TEXT("No jobs found for %f seconds, exiting"), (float)(CurrentTime - GLastCompileTime));
+			FPlatformMisc::RequestExit(false, TEXT("ShaderCompileWorker - No jobs found for seconds, exiting"));
 		}
 #else
 		// Don't do these if the debugger is present
@@ -885,8 +905,7 @@ private:
 				if (ParentProcessHandle == nullptr)
 				{
 					checkf(IFileManager::Get().FileSize(*FilePath) == INDEX_NONE, TEXT("Exiting due to OpenProcess(ParentProcessId) failing! FilePath=%s"), *FilePath);
-					UE_LOG(LogShaders, Log, TEXT("Couldn't OpenProcess, Parent process no longer running, exiting"));
-					FPlatformMisc::RequestExit(false);
+					FPlatformMisc::RequestExit(false, TEXT("ShaderCompileWorker - Couldn't OpenProcess, Parent process no longer running, exiting"));
 				}
 				else
 				{
@@ -897,8 +916,7 @@ private:
 					if (WaitResult != WAIT_TIMEOUT)
 					{
 						checkf(IFileManager::Get().FileSize(*FilePath) == INDEX_NONE, TEXT("Exiting due to WaitForSingleObject(ParentProcessHandle) signaling! FilePath=%s"), *FilePath);
-						UE_LOG(LogShaders, Log, TEXT("WaitForSingleObject signaled, Parent process no longer running, exiting"));
-						FPlatformMisc::RequestExit(false);
+						FPlatformMisc::RequestExit(false, TEXT("ShaderCompileWorker - WaitForSingleObject signaled, Parent process no longer running, exiting"));
 					}
 					CloseHandle(ParentProcessHandle);
 				}
@@ -906,10 +924,10 @@ private:
 
 			const double CurrentTime = FPlatformTime::Seconds();
 			// If we have been idle for 20 seconds then exit
-			if (CurrentTime - LastCompileTime > TimeToLive)
+			if (CurrentTime - GLastCompileTime > TimeToLive)
 			{
-				UE_LOG(LogShaders, Log, TEXT("No jobs found for %f seconds, exiting"), (float)(CurrentTime - LastCompileTime));
-				FPlatformMisc::RequestExit(false);
+				UE_LOG(LogShaders, Log, TEXT("No jobs found for %f seconds, exiting"), (float)(CurrentTime - GLastCompileTime));
+				FPlatformMisc::RequestExit(false, TEXT("ShaderCompileWorker - No jobs found for %f seconds, exiting"));
 			}
 		}
 #endif
@@ -1191,7 +1209,7 @@ static int32 GuardedMain(int32 argc, TCHAR* argv[], FString& CrashOutputFile, bo
 		}
 	}
 
-	LastCompileTime = FPlatformTime::Seconds();
+	GLastCompileTime = FPlatformTime::Seconds();
 
 	if (bDirectMode)
 	{
@@ -1257,33 +1275,30 @@ static int32 GuardedMainWrapper(int32 ArgC, TCHAR* ArgV[], FString& CrashOutputF
 			// Put app into critical error mode to allow dumping logs from memory to disk
 			GIsCriticalError = true;
 
-			FArchive& OutputFile = *IFileManager::Get().CreateFileWriter(*CrashOutputFile, FILEWRITE_EvenIfReadOnly);
-
-			if (GFailedErrorCode == FSCWErrorCode::Success)
+			if (TUniquePtr<FArchive> OutputFile = TUniquePtr<FArchive>(IFileManager::Get().CreateFileWriter(*CrashOutputFile, FILEWRITE_EvenIfReadOnly)))
 			{
-				if (FSCWErrorCode::IsSet())
+				if (GWorkerDiagnostics.ErrorCode == FSCWErrorCode::Success)
 				{
-					// Use the value set inside the shader format
-					GFailedErrorCode = FSCWErrorCode::Get();
+					if (FSCWErrorCode::IsSet())
+					{
+						// Use the value set inside the shader format
+						GWorkerDiagnostics.ErrorCode = FSCWErrorCode::Get();
+					}
+					else
+					{
+						// Something else failed before we could set the error code, so mark it as a General Crash
+						GWorkerDiagnostics.ErrorCode = FSCWErrorCode::GeneralCrash;
+					}
 				}
-				else
-				{
-					// Something else failed before we could set the error code, so mark it as a General Crash
-					GFailedErrorCode = FSCWErrorCode::GeneralCrash;
-				}
+
+				int64 FileSizePosition = WriteOutputFileHeader(*OutputFile, ExceptionCallStack.Len(), *ExceptionCallStack, ExceptionMsg.Len(), *ExceptionMsg);
+
+				int32 NumBatches = 0;
+				*OutputFile << NumBatches;
+				*OutputFile << NumBatches;
+
+				UpdateFileSize(*OutputFile, FileSizePosition);
 			}
-
-			int64 FileSizePosition = WriteOutputFileHeader(OutputFile, GFailedErrorCode, ExceptionCallStack.Len(), *ExceptionCallStack,
-				ExceptionMsg.Len(), *ExceptionMsg);
-
-			int32 NumBatches = 0;
-			OutputFile << NumBatches;
-			OutputFile << NumBatches;
-
-			UpdateFileSize(OutputFile, FileSizePosition);
-
-			// Close the output file.
-			delete &OutputFile;
 
 			if (IsUsingXGE())
 			{
@@ -1292,7 +1307,7 @@ static int32 GuardedMainWrapper(int32 ArgC, TCHAR* ArgV[], FString& CrashOutputF
 			}
 			else if (GetUbaModule())
 			{
-				ReturnCode = GFailedErrorCode;
+				ReturnCode = GWorkerDiagnostics.ErrorCode;
 			}
 		}
 	}
@@ -1317,6 +1332,9 @@ IMPLEMENT_APPLICATION(ShaderCompileWorker, "ShaderCompileWorker")
 
 INT32_MAIN_INT32_ARGC_TCHAR_ARGV()
 {
+	// Record timestamp when entry point is entered
+	GWorkerDiagnostics.EntryPointTimestamp = FPlatformTime::Seconds();
+
 	// Redirect for special XGE utilities...
 	extern bool XGEMain(int ArgC, TCHAR* ArgV[], int32& ReturnCode);
 	{

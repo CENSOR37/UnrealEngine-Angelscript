@@ -2,6 +2,8 @@
 
 #include "ModelingWidgets/SToolInputAssetComboPanel.h"
 
+#include "CollectionManagerModule.h"
+#include "ICollectionManager.h"
 #include "Widgets/SOverlay.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
@@ -31,6 +33,25 @@ void SToolInputAssetComboPanel::Construct(const FArguments& InArgs)
 	this->CollectionSets = InArgs._CollectionSets;
 	this->OnSelectionChanged = InArgs._OnSelectionChanged;
 	RecentAssetsProvider = InArgs._RecentAssetsProvider;
+	this->ThumbnailDisplayMode = InArgs._ThumbnailDisplayMode;
+
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	for (FNamedCollectionList& CollectionSet : CollectionSets)
+	{
+		// For backwards compatibility with older versions of FNamedCollectionList that have the CollectionNames member filled out.
+		if (CollectionSet.Collections.IsEmpty() && !CollectionSet.CollectionNames.IsEmpty())
+		{
+			CollectionSet.Collections.Reserve(CollectionSet.CollectionNames.Num());
+			for (const FCollectionNameType& CollectionName : CollectionSet.CollectionNames)
+			{
+				CollectionSet.Collections.Emplace(
+					FCollectionManagerModule::GetModule().Get().GetProjectCollectionContainer(),
+					CollectionName);
+			}
+			CollectionSet.CollectionNames.Empty();
+		}
+	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	// validate arguments
 	if ( InArgs._AssetClassType == nullptr )
@@ -51,12 +72,49 @@ void SToolInputAssetComboPanel::Construct(const FArguments& InArgs)
 	ThumbnailConfig.bAllowRealTimeOnHovered = false;
 	this->AssetThumbnail = MakeShared<FAssetThumbnail>(FAssetData(), ComboButtonTileSize.X, ComboButtonTileSize.Y, ThumbnailPool);
 
-	TSharedRef<SBox> IconBox = SNew(SBox)
+	TSharedPtr<SWidget> AssetDisplay = nullptr;
+	
+	if (ThumbnailDisplayMode == EThumbnailDisplayMode::AssetThumbnail)
+	{
+		AssetDisplay = SNew(SBox)
 		.WidthOverride(ComboButtonTileSize.X)
 		.HeightOverride(ComboButtonTileSize.Y)
 		[
-			AssetThumbnail->MakeThumbnailWidget(ThumbnailConfig)
+			SAssignNew(ThumbnailBorder, SBorder)
+			.Padding(0)
+			.BorderImage(FStyleDefaults::GetNoBrush())
+			.HAlign(HAlign_Center)
+			.VAlign(VAlign_Center)
+			.OnMouseDoubleClick(this, &SToolInputAssetComboPanel::OnAssetThumbnailDoubleClick)
+			[
+				SNew(SBox)
+				.WidthOverride(ComboButtonTileSize.X)
+				.HeightOverride(ComboButtonTileSize.Y)
+				[
+					AssetThumbnail->MakeThumbnailWidget(ThumbnailConfig)
+				]
+			]
 		];
+	}
+	else if (ThumbnailDisplayMode == EThumbnailDisplayMode::AssetName)
+	{
+		AssetDisplay = SNew(SBox)
+		[
+			SAssignNew(ThumbnailBorder, SBorder)
+			.Padding(0)
+			.BorderImage(FStyleDefaults::GetNoBrush())
+			.HAlign(HAlign_Center)
+			.VAlign(VAlign_Center)
+			.OnMouseDoubleClick(this, &SToolInputAssetComboPanel::OnAssetThumbnailDoubleClick)
+			[
+				SNew(STextBlock)
+					.Text_Lambda([this]()
+					{
+						return FText::FromName(AssetThumbnail->GetAssetData().AssetName);
+					})
+			]
+		];
+	}
 
 	ComboButton = SNew(SComboButton)
 		.ToolTipText(UseTooltipText)
@@ -86,35 +144,24 @@ void SToolInputAssetComboPanel::Construct(const FArguments& InArgs)
 						+SOverlay::Slot()
 						//.Padding(1)
 						[
-							SNew(SVerticalBox)
-							// Thumbnail
-							+ SVerticalBox::Slot()
-							.AutoHeight()
-							.HAlign(HAlign_Center)
-							.VAlign(VAlign_Center)
+							SNew(SBox)
+							.WidthOverride(75.f)
 							[
-								SNew(SBox)
-								.WidthOverride(ComboButtonTileSize.X)
-								.HeightOverride(ComboButtonTileSize.Y)
+								SNew(SVerticalBox)
+								// Thumbnail or Label
+								+ SVerticalBox::Slot()
+								.AutoHeight()
+								.HAlign(HAlign_Center)
+								.VAlign(VAlign_Center)
 								[
-									SAssignNew(ThumbnailBorder, SBorder)
-									.Padding(0)
-									.BorderImage(FStyleDefaults::GetNoBrush())
-									.HAlign(HAlign_Center)
-									.VAlign(VAlign_Center)
-									.OnMouseDoubleClick(this, &SToolInputAssetComboPanel::OnAssetThumbnailDoubleClick)
-									[
-										IconBox
-									]
+									AssetDisplay.ToSharedRef()
 								]
 							]
 						]
 
 					]
-
 			]
 		];
-
 
 	EThumbnailLabel::Type TileThumbnailLabel = InArgs._AssetThumbnailLabel;
 	bool bForceShowEngineContent = InArgs._bForceShowEngineContent;
@@ -245,20 +292,22 @@ void SToolInputAssetComboPanel::RefreshThumbnailFromProperty()
 	}
 }
 
+void SToolInputAssetComboPanel::RefreshThumbnail(const FAssetData& InAssetData) const
+{
+	if (InAssetData.IsValid())
+	{
+		AssetThumbnail->SetAsset(InAssetData);
+	}
+}
 
 TSharedRef<SWidget> SToolInputAssetComboPanel::MakeCollectionSetsButtonPanel(TSharedRef<SToolInputAssetPicker> AssetPickerView)
 {
-	TArray<FNamedCollectionList> ShowCollectionSets = CollectionSets;
-	ShowCollectionSets.Insert(FNamedCollectionList{ FString(), TArray<FCollectionNameType>() }, 0);
-
 	ActiveCollectionSetIndex = 0;
 
 	TSharedRef<SHorizontalBox> HorizontalBox = SNew(SHorizontalBox);
 		
-	for ( int32 Index = 0; Index < ShowCollectionSets.Num(); ++Index)
+	for ( int32 Index = 0; Index <= CollectionSets.Num(); ++Index)
 	{
-		const FNamedCollectionList& Collection = ShowCollectionSets[Index];
-
 		HorizontalBox->AddSlot()
 		.AutoWidth()
 		.Padding(4,0)
@@ -270,8 +319,14 @@ TSharedRef<SWidget> SToolInputAssetComboPanel::MakeCollectionSetsButtonPanel(TSh
 				{
 					if ( NewState == ECheckBoxState::Checked )
 					{
-						AssetPickerView->UpdateAssetSourceCollections( (Index == 0) ? 
-							TArray<FCollectionNameType>() : this->CollectionSets[Index-1].CollectionNames );
+						if (Index == 0)
+						{
+							AssetPickerView->UpdateAssetSourceCollections(TArray<FCollectionRef>());
+						}
+						else
+						{
+							AssetPickerView->UpdateAssetSourceCollections(this->CollectionSets[Index - 1].Collections);
+						}
 						ActiveCollectionSetIndex = Index;
 					}
 				})

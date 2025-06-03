@@ -4,6 +4,7 @@
 
 #include "Channels/MovieSceneChannelEditorData.h"
 #include "Channels/MovieSceneCurveChannelCommon.h"
+#include "Channels/MovieScenePiecewiseCurve.h"
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
 #include "Containers/EnumAsByte.h"
@@ -34,9 +35,14 @@ struct FPropertyTag;
 template<typename> struct TMovieSceneCurveChannelImpl;
 template <typename T> struct TIsPODType;
 
-namespace UE::MovieScene::Interpolation
+namespace UE::MovieScene
 {
-	struct FCachedInterpolation;
+	MOVIESCENE_API void OnRemapChannelKeyTime(const FMovieSceneChannel* Channel, const IRetimingInterface& Retimer, FFrameNumber PreviousTime, FFrameNumber CurrentTime, FMovieSceneFloatValue& InOutValue);
+
+	namespace Interpolation
+	{
+		struct FCachedInterpolation;
+	}
 }
 
 USTRUCT()
@@ -53,8 +59,8 @@ struct FMovieSceneFloatValue
 	{}
 
 	bool Serialize(FArchive& Ar);
-	bool operator==(const FMovieSceneFloatValue& Other) const;
-	bool operator!=(const FMovieSceneFloatValue& Other) const;
+	MOVIESCENE_API bool operator==(const FMovieSceneFloatValue& Other) const;
+	MOVIESCENE_API bool operator!=(const FMovieSceneFloatValue& Other) const;
 	friend FArchive& operator<<(FArchive& Ar, FMovieSceneFloatValue& P)
 	{
 		P.Serialize(Ar);
@@ -119,15 +125,11 @@ struct FMovieSceneFloatChannel : public FMovieSceneChannel
 	typedef float CurveValueType;
 	typedef FMovieSceneFloatValue ChannelValueType;
 
-	FMovieSceneFloatChannel() 
-		: PreInfinityExtrap(RCCE_Constant)
-		, PostInfinityExtrap(RCCE_Constant)
-		, DefaultValue(0.f)
-		, bHasDefaultValue(false)
-#if WITH_EDITORONLY_DATA
-		, bShowCurve(false)
-#endif
-	{}
+	MOVIESCENE_API FMovieSceneFloatChannel();
+
+	MOVIESCENE_API virtual ~FMovieSceneFloatChannel();
+
+	MOVIESCENE_API UE::MovieScene::FPiecewiseCurve AsPiecewiseCurve(bool bWithPreAndPostInfinityExtrap = true) const;
 
 	/**
 	 * Access a mutable interface for this channel's data
@@ -198,7 +200,7 @@ public:
 	MOVIESCENE_API virtual void DuplicateKeys(TArrayView<const FKeyHandle> InHandles, TArrayView<FKeyHandle> OutNewHandles) override;
 	MOVIESCENE_API virtual void DeleteKeys(TArrayView<const FKeyHandle> InHandles) override;
 	MOVIESCENE_API virtual void DeleteKeysFrom(FFrameNumber InTime, bool bDeleteKeysBefore) override;
-	MOVIESCENE_API virtual void ChangeFrameResolution(FFrameRate SourceRate, FFrameRate DestinationRate) override;
+	MOVIESCENE_API virtual void RemapTimes(const UE::MovieScene::IRetimingInterface& Retimer) override;
 	MOVIESCENE_API virtual TRange<FFrameNumber> ComputeEffectiveRange() const override;
 	MOVIESCENE_API virtual int32 GetNumKeys() const override;
 	MOVIESCENE_API virtual void Reset() override;
@@ -295,6 +297,8 @@ public:
 	* @param InValues Values to add
 	*/
 	MOVIESCENE_API void AddKeys(const TArray<FFrameNumber>& InTimes, const TArray<FMovieSceneFloatValue>& InValues);
+
+	MOVIESCENE_API void UpdateOrAddKeys(const TArrayView<const FFrameNumber> InTimes, const TArrayView<FMovieSceneFloatValue> InValues);
 
 #if WITH_EDITORONLY_DATA
 	/* Get whether to show this curve in the UI */

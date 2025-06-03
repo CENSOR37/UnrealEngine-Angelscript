@@ -40,6 +40,7 @@ enum class EStateTreeTraceEventType : uint8
 	ForcedSuccess			UMETA(DisplayName = "Forced Success"),
 	ForcedFailure			UMETA(DisplayName = "Forced Failure"),
 	InternalForcedFailure	UMETA(DisplayName = "Internal Forced Failure"),
+	OnRequesting			UMETA(DisplayName = "Requesting"),
 	OnEvaluating			UMETA(DisplayName = "Evaluating"),
 	OnTransition			UMETA(DisplayName = "Transition"),
 	OnTreeStarted			UMETA(DisplayName = "Tree Started"),
@@ -56,8 +57,20 @@ struct FStateTreeTraceBaseEvent
 	{
 	}
 
-	static FString GetDataTypePath() { return TEXT(""); }
-	static FString GetDataAsText() { return TEXT(""); }
+	static FString GetDataTypePath()
+	{
+		return TEXT("");
+	}
+
+	static FString GetDataAsText()
+	{
+		return TEXT("");
+	}
+
+	static FString GetDebugText()
+	{
+		return TEXT("");
+	}
 
 	double RecordingWorldTime = 0;
 	EStateTreeTraceEventType EventType;
@@ -82,7 +95,7 @@ struct FStateTreeTracePhaseEvent : FStateTreeTraceBaseEvent
 
 struct FStateTreeTraceLogEvent : FStateTreeTraceBaseEvent
 {
-	explicit FStateTreeTraceLogEvent(const double RecordingWorldTime, ELogVerbosity::Type Verbosity, const FString& Message)
+	explicit FStateTreeTraceLogEvent(const double RecordingWorldTime, const ELogVerbosity::Type Verbosity, const FString& Message)
 		: FStateTreeTraceBaseEvent(RecordingWorldTime, EStateTreeTraceEventType::Unset)
 		, Verbosity(Verbosity)
 		, Message(Message)
@@ -101,6 +114,11 @@ struct FStateTreeTracePropertyEvent : FStateTreeTraceLogEvent
 {
 	explicit FStateTreeTracePropertyEvent(const double RecordingWorldTime, const FString& Message)
 		: FStateTreeTraceLogEvent(RecordingWorldTime, ELogVerbosity::Verbose, Message)
+	{
+	}
+
+	explicit FStateTreeTracePropertyEvent(const double RecordingWorldTime, const ELogVerbosity::Type Verbosity, const FString& Message)
+		: FStateTreeTraceLogEvent(RecordingWorldTime, Verbosity, Message)
 	{
 	}
 
@@ -154,10 +172,17 @@ struct FStateTreeTraceStateEvent : FStateTreeTraceNodeEvent
 
 struct FStateTreeTraceTaskEvent : FStateTreeTraceNodeEvent
 {
-	explicit FStateTreeTraceTaskEvent(const double RecordingWorldTime, const FStateTreeIndex16 Index, const EStateTreeTraceEventType EventType, const EStateTreeRunStatus Status, const FString& TypePath, const FString& InstanceDataAsText)
+	explicit FStateTreeTraceTaskEvent(const double RecordingWorldTime
+									, const FStateTreeIndex16 Index
+									, const EStateTreeTraceEventType EventType
+									, const EStateTreeRunStatus Status
+									, const FString& TypePath
+									, const FString& InstanceDataAsText
+									, const FString& DebugText)
 		: FStateTreeTraceNodeEvent(RecordingWorldTime, Index, EventType)
 		, TypePath(TypePath)
 		, InstanceDataAsText(InstanceDataAsText)
+		, DebugText(DebugText)
 		, Status(Status)
 	{
 	}
@@ -166,20 +191,39 @@ struct FStateTreeTraceTaskEvent : FStateTreeTraceNodeEvent
 	STATETREEMODULE_API FString GetValueString(const UStateTree& StateTree) const;
 	STATETREEMODULE_API FString GetTypeString(const UStateTree& StateTree) const;
 
-	FString GetDataTypePath() const { return TypePath; }
-	FString GetDataAsText() const { return InstanceDataAsText; }
+	FString GetDataTypePath() const
+	{
+		return TypePath;
+	}
+
+	FString GetDataAsText() const
+	{
+		return InstanceDataAsText;
+	}
+
+	FString GetDebugText() const
+	{
+		return DebugText;
+	}
 
 	FString TypePath;
 	FString InstanceDataAsText;
+	FString DebugText;
 	EStateTreeRunStatus Status;
 };
 
 struct FStateTreeTraceEvaluatorEvent : FStateTreeTraceNodeEvent
 {
-	explicit FStateTreeTraceEvaluatorEvent(const double RecordingWorldTime, const FStateTreeIndex16 Index, const EStateTreeTraceEventType EventType, const FString& TypePath, const FString& InstanceDataAsText)
+	explicit FStateTreeTraceEvaluatorEvent(const double RecordingWorldTime
+										, const FStateTreeIndex16 Index
+										, const EStateTreeTraceEventType EventType
+										, const FString& TypePath
+										, const FString& InstanceDataAsText
+										, const FString& DebugText)
 		: FStateTreeTraceNodeEvent(RecordingWorldTime, Index, EventType)
 		, TypePath(TypePath)
 		, InstanceDataAsText(InstanceDataAsText)
+		, DebugText(DebugText)
 	{
 	}
 
@@ -187,19 +231,38 @@ struct FStateTreeTraceEvaluatorEvent : FStateTreeTraceNodeEvent
 	STATETREEMODULE_API FString GetValueString(const UStateTree& StateTree) const;
 	STATETREEMODULE_API FString GetTypeString(const UStateTree& StateTree) const;
 
-	FString GetDataTypePath() const { return TypePath; }
-	FString GetDataAsText() const { return InstanceDataAsText; }
+	FString GetDataTypePath() const
+	{
+		return TypePath;
+	}
+
+	FString GetDataAsText() const
+	{
+		return InstanceDataAsText;
+	}
+
+	FString GetDebugText() const
+	{
+		return DebugText;
+	}
 
 	FString TypePath;
 	FString InstanceDataAsText;
+	FString DebugText;
 };
 
 struct FStateTreeTraceConditionEvent : FStateTreeTraceNodeEvent
 {
-	explicit FStateTreeTraceConditionEvent(const double RecordingWorldTime, const FStateTreeIndex16 Index, const EStateTreeTraceEventType EventType, const FString& TypePath, const FString& InstanceDataAsText)
+	explicit FStateTreeTraceConditionEvent(const double RecordingWorldTime
+										, const FStateTreeIndex16 Index
+										, const EStateTreeTraceEventType EventType
+										, const FString& TypePath
+										, const FString& InstanceDataAsText
+										, const FString& DebugText)
 		: FStateTreeTraceNodeEvent(RecordingWorldTime, Index, EventType)
 		, TypePath(TypePath)
 		, InstanceDataAsText(InstanceDataAsText)
+		, DebugText(DebugText)
 	{
 	}
 
@@ -207,11 +270,24 @@ struct FStateTreeTraceConditionEvent : FStateTreeTraceNodeEvent
 	STATETREEMODULE_API FString GetValueString(const UStateTree& StateTree) const;
 	STATETREEMODULE_API FString GetTypeString(const UStateTree& StateTree) const;
 
-	FString GetDataTypePath() const { return TypePath; }
-	FString GetDataAsText() const { return InstanceDataAsText; }
+	FString GetDataTypePath() const
+	{
+		return TypePath;
+	}
+
+	FString GetDataAsText() const
+	{
+		return InstanceDataAsText;
+	}
+
+	FString GetDebugText() const
+	{
+		return DebugText;
+	}
 
 	FString TypePath;
 	FString InstanceDataAsText;
+	FString DebugText;
 };
 
 struct FStateTreeTraceActiveStates

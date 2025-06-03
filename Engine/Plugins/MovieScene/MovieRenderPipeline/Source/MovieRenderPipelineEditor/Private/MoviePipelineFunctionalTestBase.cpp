@@ -24,8 +24,9 @@
 
 AMoviePipelineFunctionalTestBase::AMoviePipelineFunctionalTestBase()
 {
-	
+	ImageToleranceLevel = EImageTolerancePreset::IgnoreLess;
 }
+
 
 void AMoviePipelineFunctionalTestBase::PrepareTest() 
 {
@@ -63,6 +64,9 @@ void AMoviePipelineFunctionalTestBase::StartTest()
 	ActiveQueue = NewObject<UMoviePipelineQueue>(GetWorld());
 	ActiveQueue->CopyFrom(QueuePreset);
 
+	// Ensure we've initialized any transient settings (ie: the game overrides setting that is automatically added),
+	// otherwise it won't get called.
+	ActiveQueue->GetJobs()[0]->GetConfiguration()->InitializeTransientSettings();
 	ActiveMoviePipeline->Initialize(ActiveQueue->GetJobs()[0]); // Prepare Test will ensure we have one job
 }
 
@@ -156,7 +160,20 @@ void AMoviePipelineFunctionalTestBase::CompareRenderOutputToGroundTruth(FMoviePi
 	FAutomationScreenshotData Data = UAutomationBlueprintFunctionLibrary::BuildScreenshotData(GetWorld(), TestLabel, OutputSetting->OutputResolution.X, OutputSetting->OutputResolution.Y);
 
 	// Convert the Screenshot Data into Metadata
+	const FImageTolerance ImageTolerance = GetImageToleranceForPreset(ImageToleranceLevel, CustomImageTolerance);
+
 	FAutomationScreenshotMetadata MetaData(Data);
+	MetaData.bHasComparisonRules = true;
+	MetaData.ToleranceRed = ImageTolerance.Red;
+	MetaData.ToleranceGreen = ImageTolerance.Green;
+	MetaData.ToleranceBlue = ImageTolerance.Blue;
+	MetaData.ToleranceAlpha = ImageTolerance.Alpha;
+	MetaData.ToleranceMinBrightness = ImageTolerance.MinBrightness;
+	MetaData.ToleranceMaxBrightness = ImageTolerance.MaxBrightness;
+	MetaData.bIgnoreAntiAliasing = ImageTolerance.IgnoreAntiAliasing;
+	MetaData.bIgnoreColors = ImageTolerance.IgnoreColors;
+	MetaData.MaximumLocalError = ImageTolerance.MaximumLocalError;
+	MetaData.MaximumGlobalError = ImageTolerance.MaximumGlobalError;
 
 	IScreenShotToolsModule& ScreenShotModule = FModuleManager::LoadModuleChecked<IScreenShotToolsModule>("ScreenShotComparisonTools");
 	IScreenShotManagerPtr ScreenshotManager = ScreenShotModule.GetScreenShotManager();

@@ -2,7 +2,6 @@
 
 #pragma once
 
-#include "CoreMinimal.h"
 #include "Online/UserInfoCommon.h"
 
 #if defined(EOS_PLATFORM_BASE_FILE_NAME)
@@ -12,22 +11,22 @@
 
 namespace UE::Online {
 
-class FOnlineServicesEOS;
+class FOnlineServicesEpicCommon;
 	
 class FUserInfoEOS : public FUserInfoCommon
 {
 public:
 	using Super = FUserInfoCommon;
 
-	FUserInfoEOS(FOnlineServicesEOS& InServices);
+	ONLINESERVICESEOS_API FUserInfoEOS(FOnlineServicesEpicCommon& InServices);
 	virtual ~FUserInfoEOS() = default;
 
 	// IOnlineComponent
-	virtual void Initialize() override;
+	ONLINESERVICESEOS_API virtual void Initialize() override;
 
 	// IUserInfo
-	virtual TOnlineAsyncOpHandle<FQueryUserInfo> QueryUserInfo(FQueryUserInfo::Params&& Params) override;
-	virtual TOnlineResult<FGetUserInfo> GetUserInfo(FGetUserInfo::Params&& Params) override;
+	ONLINESERVICESEOS_API virtual TOnlineAsyncOpHandle<FQueryUserInfo> QueryUserInfo(FQueryUserInfo::Params&& Params) override;
+	ONLINESERVICESEOS_API virtual TOnlineResult<FGetUserInfo> GetUserInfo(FGetUserInfo::Params&& Params) override;
 
 protected:
 	EOS_HUserInfo UserInfoHandle = nullptr;

@@ -14,7 +14,7 @@
 // FMotionWarpingTarget
 ///////////////////////////////////////////////////////////////
 
-FMotionWarpingTarget::FMotionWarpingTarget(const FName& InName, const USceneComponent* InComp, FName InBoneName, bool bInFollowComponent, const FVector& InLocOffset, const FRotator& InRotOffset)
+FMotionWarpingTarget::FMotionWarpingTarget(const FName& InName, const USceneComponent* InComp, FName InBoneName, bool bInFollowComponent, EWarpTargetLocationOffsetDirection InLocationOffsetDirection, const AActor* InAvatarActor, const FVector& InLocOffset, const FRotator& InRotOffset)
 {
 	if (ensure(InComp))
 	{
@@ -24,6 +24,8 @@ FMotionWarpingTarget::FMotionWarpingTarget(const FName& InName, const USceneComp
 		bFollowComponent = bInFollowComponent;
 		LocationOffset = InLocOffset;
 		RotationOffset = InRotOffset;
+		AvatarActor = InAvatarActor;
+		LocationOffsetDirection = InLocationOffsetDirection;
 
 		FTransform Transform = FTransform::Identity;
 		if (BoneName != NAME_None)
@@ -35,11 +37,17 @@ FMotionWarpingTarget::FMotionWarpingTarget(const FName& InName, const USceneComp
 			Transform = InComp->GetComponentTransform();
 		}
 
-		Transform = FTransform(RotationOffset, LocationOffset) * Transform;
+		CacheOffset(Transform);
+		RecalculateOffset(Transform);
 
 		Location = Transform.GetLocation();
 		Rotation = Transform.Rotator();
 	}
+}
+
+FMotionWarpingTarget::FMotionWarpingTarget(const FName& InName, const USceneComponent* InComp, FName InBoneName, bool bInFollowComponent, const FVector& InLocOffset, const FRotator& InRotOffset)
+	: FMotionWarpingTarget(InName, InComp, InBoneName, bInFollowComponent, EWarpTargetLocationOffsetDirection::TargetsForwardVector, nullptr, InLocOffset, InRotOffset)
+{
 }
 
 FTransform FMotionWarpingTarget::GetTargetTransformFromComponent(const USceneComponent* Comp, const FName& BoneName)
@@ -75,10 +83,77 @@ FTransform FMotionWarpingTarget::GetTargetTrasform() const
 			Transform = Component->GetComponentTransform();
 		}
 
-		return FTransform(RotationOffset, LocationOffset) * Transform;
+		RecalculateOffset(Transform);
+		return Transform;
 	}
 
 	return FTransform(Rotation, Location);
+}
+
+/*	Because vector from target to owner changes during warping, offset needs to be cached. */
+void FMotionWarpingTarget::CacheOffset(const FTransform& InTransform)
+{
+	// Forward offset doesn't need to be cached if it's the only one used. Otherwise, cache it too.
+	bCacheForwardOffset =
+		LocationOffsetDirection == EWarpTargetLocationOffsetDirection::VectorFromTargetToOwner &&
+			LocationOffset.X > SMALL_NUMBER &&
+				(LocationOffset.Y > SMALL_NUMBER || LocationOffset.Z > SMALL_NUMBER);
+	
+	if (LocationOffsetDirection == EWarpTargetLocationOffsetDirection::VectorFromTargetToOwner)
+	{
+		const FVector ContextVector = (AvatarActor->GetActorLocation() - InTransform.GetLocation()).GetSafeNormal();
+		const FVector RightVector = -FVector::CrossProduct(ContextVector, FVector::UpVector);
+
+		if (bCacheForwardOffset)
+		{
+			CachedForwardOffset = (ContextVector * LocationOffset.X);
+		}
+		
+		CachedRightOffset = RightVector * LocationOffset.Y;
+		CachedUpOffset = -FVector::CrossProduct(RightVector, ContextVector) * LocationOffset.Z;
+	}
+}
+
+void FMotionWarpingTarget::RecalculateOffset(FTransform& InTransform) const
+{
+	FVector Offset = FVector::ZeroVector;
+	
+	switch (LocationOffsetDirection)
+	{
+		case EWarpTargetLocationOffsetDirection::TargetsForwardVector:
+			Offset = LocationOffset;
+			break;
+			
+		case EWarpTargetLocationOffsetDirection::VectorFromTargetToOwner:
+			if (AvatarActor.IsValid())
+			{
+				if (bCacheForwardOffset)
+				{
+					Offset = Component->GetComponentTransform().Inverse().TransformVector(CachedForwardOffset + CachedUpOffset + CachedRightOffset);
+				}
+				else
+				{
+					const FVector ContextVector = (AvatarActor->GetActorLocation() - InTransform.GetLocation()).GetSafeNormal();
+					const FVector ForwardOffset = (ContextVector * LocationOffset.X);
+					
+					Offset = Component->GetComponentTransform().Inverse().TransformVector(ForwardOffset + CachedUpOffset + CachedRightOffset);
+				}
+			}
+			else
+			{
+				UE_LOG(LogMotionWarping, Warning, TEXT("Motion warping offset is set to VectorFromOwnerToTarget but avator actor is invalid"))
+			}
+			break;
+			
+		case EWarpTargetLocationOffsetDirection::WorldSpace:
+			Offset = Component->GetComponentTransform().Inverse().TransformVector(LocationOffset);
+			break;
+			
+		default:
+			checkNoEntry();
+	}
+	
+	InTransform = FTransform(RotationOffset, Offset) * InTransform;
 }
 
 // URootMotionModifier
@@ -138,6 +213,7 @@ void URootMotionModifier::Update(const FMotionWarpingUpdateContext& Context)
 	PreviousPosition = Context.PreviousPosition;
 	CurrentPosition = Context.CurrentPosition;
 	Weight = Context.Weight;
+	PlayRate = Context.PlayRate;
 
 	// Mark for removal if the animation already passed the warping window
 	if (PreviousPosition >= EndTime)
@@ -249,6 +325,9 @@ void URootMotionModifier_Warp::Update(const FMotionWarpingUpdateContext& Context
 			return;
 		}
 
+		bRootMotionPaused = WarpTargetPtr->bRootMotionPaused;
+		bWarpingPaused = WarpTargetPtr->bWarpingPaused;
+		
 		// Get the warp point sent by the game
 		FTransform WarpPointTransformGame = WarpTargetPtr->GetTargetTrasform();
 
@@ -277,7 +356,9 @@ void URootMotionModifier_Warp::Update(const FMotionWarpingUpdateContext& Context
 			// Update Target Transform based on the offset between the root and the warp point in the animation
 			TargetTransform = CachedOffsetFromWarpPoint.GetValue() * WarpPointTransformGame;
 		}
-
+		
+		CachedTargetTransform *= RootMotionRemainingAfterNotify.Inverse();
+		
 		if (!CachedTargetTransform.Equals(TargetTransform))
 		{
 			CachedTargetTransform = TargetTransform;
@@ -299,20 +380,37 @@ void URootMotionModifier_Warp::OnTargetTransformChanged()
 	}
 }
 
+void URootMotionModifier_Warp::OnStateChanged(ERootMotionModifierState LastState)
+{
+	Super::OnStateChanged(LastState);
+
+	if (bSubtractRemainingRootMotion)
+	{
+		RootMotionRemainingAfterNotify = UMotionWarpingUtilities::ExtractRootMotionFromAnimation(Animation.Get(), EndTime, Animation.Get()->GetPlayLength());
+	}
+}
+
 FQuat URootMotionModifier_Warp::GetTargetRotation() const
 {
-	if (RotationType == EMotionWarpRotationType::Default)
+	switch (RotationType)
 	{
-		return CachedTargetTransform.GetRotation();
-	}
-	else if (RotationType == EMotionWarpRotationType::Facing)
-	{
-		if (const AActor* ActorOwner = GetActorOwner())
-		{
-			const FTransform& ActorTransform = ActorOwner->GetActorTransform();
-			const FVector ToSyncPoint = (CachedTargetTransform.GetLocation() - ActorTransform.GetLocation()).GetSafeNormal2D();
-			return FRotationMatrix::MakeFromXZ(ToSyncPoint, FVector::UpVector).ToQuat();
-		}
+		case EMotionWarpRotationType::Default:
+			return CachedTargetTransform.GetRotation();
+		
+		case EMotionWarpRotationType::Facing:
+			if (const AActor* ActorOwner = GetActorOwner())
+			{
+				const FTransform& ActorTransform = ActorOwner->GetActorTransform();
+				const FVector ToSyncPoint = (CachedTargetTransform.GetLocation() - ActorTransform.GetLocation()).GetSafeNormal2D();
+				return FRotationMatrix::MakeFromXZ(ToSyncPoint, FVector::UpVector).ToQuat();
+			}
+			break;
+		
+		case EMotionWarpRotationType::OppositeDefault:
+			return FRotationMatrix::MakeFromXZ(CachedTargetTransform.GetRotation().GetForwardVector() * -1, CachedTargetTransform.GetRotation().GetUpVector()).ToQuat();
+		
+		default:
+			checkNoEntry();
 	}
 
 	return FQuat::Identity;
@@ -320,13 +418,23 @@ FQuat URootMotionModifier_Warp::GetTargetRotation() const
 
 FQuat URootMotionModifier_Warp::WarpRotation(const FTransform& RootMotionDelta, const FTransform& RootMotionTotal, float DeltaSeconds)
 {
+	if (bRootMotionPaused)
+	{
+		return FQuat::Identity;
+	}
+
+	if (bWarpingPaused)
+	{
+		return RootMotionDelta.GetRotation();
+	}
+	
 	FQuat CurrentRotation;
 	FQuat TargetRotation;
 
 	if (const UMotionWarpingBaseAdapter* WarpingAdapter = GetOwnerAdapter())
 	{
 		CurrentRotation = WarpingAdapter->GetActor()->GetActorQuat() * WarpingAdapter->GetBaseVisualRotationOffset();
-		TargetRotation = CurrentRotation.Inverse() * (GetTargetRotation() * WarpingAdapter->GetBaseVisualRotationOffset());
+		TargetRotation = CurrentRotation.Inverse() * (GetTargetRotation() * WarpingAdapter->GetBaseVisualRotationOffset() * RootMotionRemainingAfterNotify.GetRotation().Inverse());
 	}
 	else
 	{
@@ -335,14 +443,33 @@ FQuat URootMotionModifier_Warp::WarpRotation(const FTransform& RootMotionDelta, 
 	}
 
 	const FQuat TotalRootMotionRotation = RootMotionTotal.GetRotation();
+
+	if (RotationMethod == EMotionWarpRotationMethod::Scale)
+	{
+		FRotator TotalRotator(TotalRootMotionRotation);
+		FRotator TargetRotator(TargetRotation);
+		const double YawDiff = FMath::FindDeltaAngleDegrees(TotalRotator.Yaw, TargetRotator.Yaw);
+		const double PitchDiff = FMath::FindDeltaAngleDegrees(TotalRotator.Pitch, TargetRotator.Pitch);
+		// To properly compute scale factor target rotation needs to be relative to total rotation.
+		// To avoid cases like 170 & -170 resulting in -1 scale factor rather than 1.11.
+		const double YawScale = FMath::IsNearlyZero(TotalRotator.Yaw) ? 0.0 : (TotalRotator.Yaw + YawDiff) / TotalRotator.Yaw;
+		const double PitchScale = FMath::IsNearlyZero(TotalRotator.Pitch) ? 0.0 : (TotalRotator.Pitch + PitchDiff) / TotalRotator.Pitch;
+		const float MaxRotation = WarpMaxRotationRate * DeltaSeconds;
+		FRotator ScaledDeltaRotation(RootMotionDelta.GetRotation());
+		ScaledDeltaRotation.Yaw = FMath::Clamp(ScaledDeltaRotation.Yaw * YawScale, -MaxRotation, MaxRotation);
+		ScaledDeltaRotation.Pitch = FMath::Clamp(ScaledDeltaRotation.Pitch * PitchScale, -MaxRotation, MaxRotation);
+		return ScaledDeltaRotation.Quaternion();
+	}
+
 	const float TimeRemaining = (EndTime - PreviousPosition) * WarpRotationTimeMultiplier;
-	const float Alpha = FMath::Clamp(DeltaSeconds / TimeRemaining, 0.f, 1.f);
+	const float PlayRateAdjustedDeltaSeconds = DeltaSeconds * PlayRate;
+	const float Alpha = FMath::Clamp(PlayRateAdjustedDeltaSeconds / TimeRemaining, 0.f, 1.f);
 	FQuat TargetRotThisFrame = FQuat::Slerp(TotalRootMotionRotation, TargetRotation, Alpha);
 
 	if (RotationMethod != EMotionWarpRotationMethod::Slerp)
 	{
 		const float AngleDeltaThisFrame = TotalRootMotionRotation.AngularDistance(TargetRotThisFrame);
-		const float MaxAngleDelta = FMath::Abs(FMath::DegreesToRadians(DeltaSeconds * WarpMaxRotationRate));
+		const float MaxAngleDelta = FMath::Abs(FMath::DegreesToRadians(PlayRateAdjustedDeltaSeconds * WarpMaxRotationRate));
 		const float TotalAngleDelta = TotalRootMotionRotation.AngularDistance(TargetRotation);
 		if (RotationMethod == EMotionWarpRotationMethod::ConstantRate && (TotalAngleDelta <= MaxAngleDelta))
 		{

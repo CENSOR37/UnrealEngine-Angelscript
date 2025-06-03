@@ -62,6 +62,7 @@ public:
 
 	//~ FMovieSceneTrackEditor interface
 
+	virtual FText GetDisplayName() const override;
 	virtual UMovieSceneTrack* AddTrack(UMovieScene* FocusedMovieScene, const FGuid& ObjectHandle, TSubclassOf<class UMovieSceneTrack> TrackClass, FName UniqueTypeName) override;
 	virtual void BuildAddTrackMenu(FMenuBuilder& MenuBuilder) override;
 	virtual TSharedPtr<SWidget> BuildOutlinerEditWidget(const FGuid& ObjectBinding, UMovieSceneTrack* Track, const FBuildEditWidgetParams& Params) override;
@@ -101,7 +102,10 @@ private:
 	 */
 	void UpdateMediaTrackBinding(UMovieSceneMediaTrack* MediaTrack, const FMovieSceneBinding& Binding);
 
+	void OnMediaPlateStateChanged(const TArray<FString>& InActorsPathNames, uint8 InEnumState, bool bInRemoteBroadcast);
+
 private:
 
 	TSharedPtr<FTrackEditorThumbnailPool> ThumbnailPool;
+	FDelegateHandle OnMediaPlateStateChangedHandle;
 };

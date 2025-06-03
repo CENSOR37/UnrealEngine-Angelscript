@@ -101,7 +101,9 @@ public:
 	{
 		Success,
 		Canceled,
-		Error
+		NothingToCook,
+		Error,
+		NotCommitted,
 	};
 	struct FCommitPackageInfo
 	{
@@ -262,21 +264,24 @@ public:
 
 	struct FCookCapabilities
 	{
-		/** Whether this writer implements -diffonly and -linkerdiff. */
+		/** Whether this writer implements -diffonly or other difftypes. */
 		bool bDiffModeSupported = false;
 
 		/** If true, the cooker will assume no packages are written and will skip writing non-package data. */
 		bool bReadOnly = false;
 
 		/**
-		 * If true, the PackageWriter can override which packages are iteratively skipped in
+		 * If true, the PackageWriter can override which packages are incrementally skipped in
 		 * UpdatePackageModificationStatus, and the cooker will therefore avoid assumptions about what is
-		 * iteratively skipped
+		 * incrementally skipped
 		 */
 		bool bOverridesPackageModificationStatus = false;
 
 		/** If true, this writer can save and load extra data for each package across cooks. */
 		bool bOplogAttachments = false;
+
+		/** If true, this writer can ignore the path length limits of the host platform and handle paths of arbitrary length in BeginPackage */
+		bool bIgnorePathLengthLimits = false;
 
 		/** What header format is produced as output by this writer. */
 		EPackageHeaderFormat HeaderFormat = EPackageHeaderFormat::PackageFileSummary;
@@ -310,7 +315,9 @@ public:
 
 		ECookMode CookMode = CookByTheBookMode;
 		bool bFullBuild = true;
+		UE_DEPRECATED(5.6, "Use bLegacyIterativeSharedBuild")
 		bool bIterateSharedBuild = false;
+		bool bLegacyIterativeSharedBuild = false;
 		bool bWorkerOnSharedSandbox = false;
 	};
 
@@ -343,6 +350,20 @@ public:
 	virtual FCbObject GetOplogAttachment(FName PackageName, FUtf8StringView AttachmentKey) = 0;
 
 	/**
+	 * Callback is called for every cross product pair of PackageNames X AttachmentKeys. The Attachment object
+	 * passed to the callback is empty if not found.
+	 */
+	virtual void GetOplogAttachments(TArrayView<FName> PackageNames,
+		TArrayView<FUtf8StringView> AttachmentKeys,
+		TUniqueFunction<void(FName PackageName, FUtf8StringView AttachmentKey, FCbObject&& Attachment)>&& Callback) = 0;
+
+	/**
+	 * Report commit status for the given package. If cooking incrementally, this reports the status
+	 * from a previous cook if it has not yet been committed in the current cook.
+	 */
+	virtual ECommitStatus GetCommitStatus(FName PackageName) = 0;
+
+	/**
 	 * Remove the given cooked package(s) from storage; they have been modified since the last cook.
 	 */
 	virtual void RemoveCookedPackages(TArrayView<const FName> PackageNamesToRemove) = 0;
@@ -355,11 +376,11 @@ public:
 	UE_DEPRECATED(5.4, "No longer called; override UpdatePackageModificationStatus instead")
 	virtual void MarkPackagesUpToDate(TArrayView<const FName> UpToDatePackages) {}
 	/**
-	 * During iterative cooking, signal the cooked package has been checked for changes,
-	 * and decide whether it should be iteratively skipped.
+	 * During incremental cooking, signal the cooked package has been checked for changes,
+	 * and decide whether it should be incrementally skipped.
 	 */
-	virtual void UpdatePackageModificationStatus(FName PackageName, bool bIterativelyUnmodified,
-		bool& bInOutShouldIterativelySkip) = 0;
+	virtual void UpdatePackageModificationStatus(FName PackageName, bool bIncrementallyUnmodified,
+		bool& bInOutShouldIncrementallySkip) = 0;
 
 	struct FDeleteByFree
 	{
@@ -454,6 +475,8 @@ static inline const ANSICHAR* LexToString(IPackageWriter::FBulkDataInfo::EType V
 		return "Mmap";
 	case IPackageWriter::FBulkDataInfo::Optional:
 		return "Optional";
+	case IPackageWriter::FBulkDataInfo::NumTypes:
+		return "NumTypes";
 	default:
 		checkNoEntry();
 		return "Unknown";

@@ -2,6 +2,8 @@
 
 #include "UObject/CoreRedirects.h"
 
+#include "UObject/CoreRedirects/CoreRedirectsContext.h"
+#include "UObject/CoreRedirects/RedirectionSummary.h"
 #include "UObject/Linker.h"
 #include "UObject/Package.h"
 #include "UObject/PropertyHelper.h"
@@ -13,16 +15,13 @@
 #include "Hash/Blake3.h"
 #include "Logging/StructuredLog.h"
 #include "Misc/AutomationTest.h"
-#include "Misc/CommandLine.h"
 #include "Misc/ConfigCacheIni.h"
-#include "Misc/CoreDelegates.h"
 #include "Misc/PackageName.h"
 #include "Misc/ScopeRWLock.h"
-#include "RedirectionSummary.h"
 #include "Serialization/DeferredMessageLog.h"
 #include "Templates/Casts.h"
 
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 
 #if WITH_EDITOR
 #include "Misc/RedirectCollector.h"
@@ -36,23 +35,23 @@ DEFINE_LOG_CATEGORY(LogCoreRedirects);
 
 #define COREREDIRECT_STATS 0
 #if COREREDIRECT_STATS
-static int sSubstringLookups = 0;
-static int sSubstringPredictHit = 0;
-static int sSubstringPredictMiss = 0;
-FAutoConsoleCommand StaticLoadTrackerDump(TEXT("CoreRedirects.SubstringPrediction.StatsDump"), TEXT(""), FConsoleCommandDelegate::CreateLambda([]()
+static int sWildcardLookups = 0;
+static int sWildcardPredictHit = 0;
+static int sWildcardPredictMiss = 0;
+FAutoConsoleCommand StaticLoadTrackerDump(TEXT("CoreRedirects.WildcardPrediction.StatsDump"), TEXT(""), FConsoleCommandDelegate::CreateLambda([]()
 	{
-		UE_LOG(LogCoreRedirects, Log, TEXT(
+		UE_LOG(LogCoreRedirects, Log, TEXT("\n\n"
 			"==========================================\n"
-			"Dumping Substring Stats\n\n"
+			"Dumping Wildcard Stats\n\n"
 			"Lookups:\t\t\t\t%d\n"
-			"Prediction Hit:\t\t%d\n"
+			"Prediction Hit:\t\t\t%d\n"
 			"Prediction Miss:\t\t%d\n"
 			"=========================================="
-		), sSubstringLookups, sSubstringPredictHit, sSubstringPredictMiss);
+		),  sWildcardLookups, sWildcardPredictHit, sWildcardPredictMiss)
 	}));
 
-#define COREREDIRECT_STATS_UPDATE_PREDICTION_LOOKUP() do{ sSubstringLookups++; }while(false)
-#define COREREDIRECT_STATS_UPDATE_PREDICTION_RESULT(bFound) do{ if(bFound){ sSubstringPredictHit++; } else { sSubstringPredictMiss++; }}while(false)
+#define COREREDIRECT_STATS_UPDATE_PREDICTION_LOOKUP() do{ sWildcardLookups++; }while(false)
+#define COREREDIRECT_STATS_UPDATE_PREDICTION_RESULT(bFound) do{ if(bFound){ sWildcardPredictHit++; } else { sWildcardPredictMiss++; }}while(false)
 #else
 #define COREREDIRECT_STATS_UPDATE_PREDICTION_LOOKUP()
 #define COREREDIRECT_STATS_UPDATE_PREDICTION_RESULT(bFound)
@@ -63,8 +62,8 @@ FAutoConsoleCommand StaticLoadTrackerDump(TEXT("CoreRedirects.SubstringPredictio
 * without relying on internal details of FName. Due to the sheer volume of CoreRedirects, it's 
 * significant to avoid the copies where possible. We maintain UTF8 encoding for FNames when dealing with Wildcard
 * redirects since UTF8 overlays ASCII allowing pure ASCII strings to be compact, greatly improving PredictMatch efficiency.
-* We also need a common encoding for how we store substring redirects and how we query them to ensure we do not generate
-* false negatives in our fuzzy searchs using PredictMatch; UTF8 will allow us to still predict non-ASCII substrings.
+* We also need a common encoding for how we store wildcard redirects and how we query them to ensure we do not generate
+* false negatives in our fuzzy searchs using PredictMatch; UTF8 will allow us to still predict non-ASCII wildcards.
 */
 namespace UE::CoreRedirects::Private
 {
@@ -149,15 +148,15 @@ namespace UE::CoreRedirects::Private
 		FNameUtf8String PackageName;
 	};
 
-	struct SubstringMatcher
+	struct FSubstringMatcher
 	{
-		static bool Matches(const FName LHS, const FNameUtf8String& RHSString, bool bPartialLHS, bool bPartialRHS)
+		static bool Matches(const FName LHS, const FNameUtf8String& RHSString, bool bPartialRHS)
 		{
 			const bool bLHSIsNone = LHS.IsNone();
 			const bool bRHSIsNone = RHSString.IsNone();
 			if (bLHSIsNone || bRHSIsNone)
 			{
-				return bLHSIsNone == bRHSIsNone || ((!bLHSIsNone || bPartialLHS) && (!bRHSIsNone || bPartialRHS));
+				return bLHSIsNone == bRHSIsNone || (!bRHSIsNone || bPartialRHS);
 			}
 
 			FNameUtf8String LHSString(LHS);
@@ -165,15 +164,15 @@ namespace UE::CoreRedirects::Private
 		}
 	};
 
-	struct PrefixMatcher
+	struct FPrefixMatcher
 	{
-		static bool Matches(const FName LHS, const FNameUtf8String& RHSString, bool bPartialLHS, bool bPartialRHS)
+		static bool Matches(const FName LHS, const FNameUtf8String& RHSString, bool bPartialRHS)
 		{
 			const bool bLHSIsNone = LHS.IsNone();
 			const bool bRHSIsNone = RHSString.IsNone();
 			if (bLHSIsNone || bRHSIsNone)
 			{
-				return bLHSIsNone == bRHSIsNone || ((!bLHSIsNone || bPartialLHS) && (!bRHSIsNone || bPartialRHS));
+				return bLHSIsNone == bRHSIsNone || (!bRHSIsNone || bPartialRHS);
 			}
 
 			FNameUtf8String LHSString(LHS);
@@ -181,15 +180,15 @@ namespace UE::CoreRedirects::Private
 		}
 	};
 
-	struct SuffixMatcher
+	struct FSuffixMatcher
 	{
-		static bool Matches(const FName LHS, const FNameUtf8String& RHSString, bool bPartialLHS, bool bPartialRHS)
+		static bool Matches(const FName LHS, const FNameUtf8String& RHSString, bool bPartialRHS)
 		{
 			const bool bLHSIsNone = LHS.IsNone();
 			const bool bRHSIsNone = RHSString.IsNone();
 			if (bLHSIsNone || bRHSIsNone)
 			{
-				return bLHSIsNone == bRHSIsNone || ((!bLHSIsNone || bPartialLHS) && (!bRHSIsNone || bPartialRHS));
+				return bLHSIsNone == bRHSIsNone || (!bRHSIsNone || bPartialRHS);
 			}
 
 			FNameUtf8String LHSString(LHS);
@@ -199,39 +198,36 @@ namespace UE::CoreRedirects::Private
 
 	template <typename Matcher>
 	static bool MatchWildcardRedirect(const FCoreRedirectObjectName& InRedirect, 
-		const FCoreRedirectObjectUtf8Name& InUtf8Name, bool bPartialLHS, bool bPartialRHS)
+		const FCoreRedirectObjectUtf8Name& InUtf8Name, bool bPartialRHS)
 	{
-		if (!Matcher::Matches(InRedirect.ObjectName, InUtf8Name.ObjectName, bPartialLHS, bPartialRHS))
+		if (!Matcher::Matches(InRedirect.ObjectName, InUtf8Name.ObjectName, bPartialRHS))
 		{
 			return false;
 		}
-		if (!Matcher::Matches(InRedirect.OuterName, InUtf8Name.OuterName, bPartialLHS, bPartialRHS))
+		if (!Matcher::Matches(InRedirect.OuterName, InUtf8Name.OuterName, bPartialRHS))
 		{
 			return false;
 		}
-		if (!Matcher::Matches(InRedirect.PackageName, InUtf8Name.PackageName, bPartialLHS, bPartialRHS))
+		if (!Matcher::Matches(InRedirect.PackageName, InUtf8Name.PackageName, bPartialRHS))
 		{
 			return false;
 		}
 		return true;
 	}
 
-	static bool MatchSubstring(const FCoreRedirectObjectName& InSubstringRedirect, const FCoreRedirectObjectUtf8Name& InUtf8Name,
-		bool bPartialLHS, bool bPartialRHS)
+	static bool MatchSubstring(const FCoreRedirectObjectName& InSubstringRedirect, const FCoreRedirectObjectUtf8Name& InUtf8Name, bool bPartialRHS)
 	{
-		return MatchWildcardRedirect<SubstringMatcher>(InSubstringRedirect, InUtf8Name, bPartialLHS, bPartialRHS);
+		return MatchWildcardRedirect<FSubstringMatcher>(InSubstringRedirect, InUtf8Name, bPartialRHS);
 	}
 
-	static bool MatchPrefix(const FCoreRedirectObjectName& InPrefixRedirect, const FCoreRedirectObjectUtf8Name& InUtf8Name,
-		bool bPartialLHS, bool bPartialRHS)
+	static bool MatchPrefix(const FCoreRedirectObjectName& InPrefixRedirect, const FCoreRedirectObjectUtf8Name& InUtf8Name, bool bPartialRHS)
 	{
-		return MatchWildcardRedirect<PrefixMatcher>(InPrefixRedirect, InUtf8Name, bPartialLHS, bPartialRHS);
+		return MatchWildcardRedirect<FPrefixMatcher>(InPrefixRedirect, InUtf8Name, bPartialRHS);
 	}
 
-	static bool MatchSuffix(const FCoreRedirectObjectName& InSuffixRedirect, const FCoreRedirectObjectUtf8Name& InUtf8Name,
-		bool bPartialLHS, bool bPartialRHS)
+	static bool MatchSuffix(const FCoreRedirectObjectName& InSuffixRedirect, const FCoreRedirectObjectUtf8Name& InUtf8Name, bool bPartialRHS)
 	{
-		return MatchWildcardRedirect<SuffixMatcher>(InSuffixRedirect, InUtf8Name, bPartialLHS, bPartialRHS);
+		return MatchWildcardRedirect<FSuffixMatcher>(InSuffixRedirect, InUtf8Name, bPartialRHS);
 	}
 
 
@@ -373,13 +369,13 @@ namespace UE::CoreRedirects::Private
 #if WITH_EDITOR
 		// ensure that it's safe to add any redirector in GRedirectCollector
 		{
-			TDynamicUniqueLock<FCriticalSection> ScopeLock(GRedirectCollector.AcquireLock());
-			const TMap<FSoftObjectPath, FSoftObjectPath>& RedirectMap = GRedirectCollector.GetObjectPathRedirectionMapUnderLock(ScopeLock);
 			TArray<const FCoreRedirect> RedirectList;
-			for (const TPair<FSoftObjectPath, FSoftObjectPath>& Redirect : RedirectMap)
-			{
-				RedirectList.Emplace(ECoreRedirectFlags::Type_Asset, Redirect.Key.ToString(), Redirect.Value.ToString());
-			}
+			GRedirectCollector.EnumerateRedirectsUnderLock([&RedirectList](FRedirectCollector::FRedirectionData& Data)
+				{
+					RedirectList.Emplace(ECoreRedirectFlags::Type_Asset,
+						Data.GetSource().ToString(),
+						Data.GetFirstTarget().ToString());
+				});
 
 			FCoreRedirects::AddRedirectList(RedirectList, TEXT("GRedirectCollector"));
 			if (!FCoreRedirects::ValidateAssetRedirects())
@@ -429,10 +425,6 @@ namespace UE::CoreRedirects::Private
 		return bSuccess;
 	}
 }
-
-#if WITH_EDITOR
-FRedirectionSummary GRedirectionSummary;
-#endif
 
 FCoreRedirectObjectName::FCoreRedirectObjectName(const FTopLevelAssetPath& TopLevelAssetPath)
 	: FCoreRedirectObjectName(TopLevelAssetPath.GetAssetName(), NAME_None, TopLevelAssetPath.GetPackageName())
@@ -517,7 +509,6 @@ void FCoreRedirects::FWildcardData::Add(const FCoreRedirect& Redirect)
 	if (Redirect.IsSubstringMatch())
 	{
 		Substrings.Add(Redirect);
-		AddPredictionWords(Redirect);
 	}
 	else if (Redirect.IsPrefixMatch())
 	{
@@ -528,6 +519,7 @@ void FCoreRedirects::FWildcardData::Add(const FCoreRedirect& Redirect)
 		check(Redirect.IsSuffixMatch());
 		Suffixes.Add(Redirect);
 	}
+	AddPredictionWords(Redirect);
 }
 
 void FCoreRedirects::FWildcardData::AddPredictionWords(const FCoreRedirect& Redirect)
@@ -546,7 +538,7 @@ void FCoreRedirects::FWildcardData::AddPredictionWords(const FCoreRedirect& Redi
 
 		// Since we only predict based on a small window of characters (8), 
 		// try to use characters that will be more unique by removing common prefixes.
-		// Note, this does not affect the actual substring matching, only
+		// Note, this does not affect the actual wildcard matching, only
 		// our prediction and more specifically our false positive rate.
 		FUtf8StringView CommonPrefixes[] = 
 		{ "/", "Script/", "Temp/", "Extra/", "Memory/", "Config/", "Game/", "Engine/", "Transient/", "Niagara/"};
@@ -593,6 +585,16 @@ void FCoreRedirects::FWildcardData::Rebuild()
 {
 	PredictMatch.Reset();
 
+	for (const FCoreRedirect& Redirect : Prefixes)
+	{
+		AddPredictionWords(Redirect);
+	}
+
+	for (const FCoreRedirect& Redirect : Suffixes)
+	{
+		AddPredictionWords(Redirect);
+	}
+
 	for (const FCoreRedirect& Redirect : Substrings)
 	{
 		AddPredictionWords(Redirect);
@@ -621,49 +623,51 @@ bool FCoreRedirects::FWildcardData::Matches(ECoreRedirectFlags InFlags, const FC
 	}
 
 	const FCoreRedirectObjectUtf8Name ObjectUtf8Name(InName);
-	if (bPrefixMatch)
-	{
-		for (const FCoreRedirect& CheckRedirect : Prefixes)
-		{
-			if (MatchPrefix(CheckRedirect.OldName, ObjectUtf8Name, true /*bPartialLHS*/, bPartialRHS))
-			{
-				bFound = true;
-				OutFoundRedirects.Add(&CheckRedirect);
-			}
-		}
-	}
-
-	if (bSuffixMatch)
-	{
-		for (const FCoreRedirect& CheckRedirect : Suffixes)
-		{
-			if (MatchSuffix(CheckRedirect.OldName, ObjectUtf8Name, true /*bPartialLHS*/, bPartialRHS))
-			{
-				bFound = true;
-				OutFoundRedirects.Add(&CheckRedirect);
-			}
-		}
-	}
 	
-	if (bSubstringMatch && !Substrings.IsEmpty())
+	COREREDIRECT_STATS_UPDATE_PREDICTION_LOOKUP();
+	// Perform a fuzzy match against all known wildcard (prefix, suffix and substrings since they all overlap). 
+	// We may have false positives so we must still perform a stronger check on a fuzzy match. 
+	// However we can eliminate the common failure case quickly with a fast fuzzy match.
+	if (MatchSubstringApproximate(ObjectUtf8Name))
 	{
-		COREREDIRECT_STATS_UPDATE_PREDICTION_LOOKUP();
-		// Perform a fuzzy match against all known substrings. We may have false positives
-		// so we must still perform a stronger check on a fuzzy match. However we can eliminate
-		// the common failure case quickly with a fast fuzzy match.
-		if (MatchSubstringApproximate(ObjectUtf8Name))
+		// We found a possible wildcard match, so now do a slow match to find if we really match
+		if (bPrefixMatch)
 		{
-			// We found a possible substring match, so now do a slow match to find if we really match
-			for (const FCoreRedirect& CheckRedirect : Substrings)
+			for (const FCoreRedirect& CheckRedirect : Prefixes)
 			{
-				if (MatchSubstring(CheckRedirect.OldName, ObjectUtf8Name, true /*bPartialLHS*/, bPartialRHS))
+				if (MatchPrefix(CheckRedirect.OldName, ObjectUtf8Name, bPartialRHS))
 				{
 					bFound = true;
 					OutFoundRedirects.Add(&CheckRedirect);
 				}
 			}
-			COREREDIRECT_STATS_UPDATE_PREDICTION_RESULT(bFound);
 		}
+
+		if (bSuffixMatch)
+		{
+			for (const FCoreRedirect& CheckRedirect : Suffixes)
+			{
+				if (MatchSuffix(CheckRedirect.OldName, ObjectUtf8Name, bPartialRHS))
+				{
+					bFound = true;
+					OutFoundRedirects.Add(&CheckRedirect);
+				}
+			}
+		}
+
+		if (bSubstringMatch )
+		{
+			for (const FCoreRedirect& CheckRedirect : Substrings)
+			{
+				if (MatchSubstring(CheckRedirect.OldName, ObjectUtf8Name, bPartialRHS))
+				{
+					bFound = true;
+					OutFoundRedirects.Add(&CheckRedirect);
+				}
+			}
+		}
+			
+		COREREDIRECT_STATS_UPDATE_PREDICTION_RESULT(bFound);
 	}
 
 	return bFound;
@@ -682,15 +686,15 @@ bool FCoreRedirectObjectName::Matches(const FCoreRedirectObjectName& Other, EMat
 	// Substring implies prefix and suffix so we must check it first
 	if (bSubstring)
 	{
-		return MatchSubstring(*this, Other, bPartialLHS, bPartialRHS);
+		return MatchSubstring(*this, Other, bPartialRHS);
 	}
 	else if(bPrefix)
 	{
-		return MatchPrefix(*this, Other, bPartialLHS, bPartialRHS);
+		return MatchPrefix(*this, Other, bPartialRHS);
 	}
 	else if (bSuffix)
 	{
-		return MatchSuffix(*this, Other, bPartialLHS, bPartialRHS);
+		return MatchSuffix(*this, Other, bPartialRHS);
 	}
 
 	auto FieldMatches = [bPartialLHS, bPartialRHS, bSubstring, bPrefix, bSuffix](FName LHS, FName RHS)
@@ -723,15 +727,32 @@ bool FCoreRedirectObjectName::Matches(const FCoreRedirectObjectName& Other, EMat
 	return true;
 }
 
-int32 FCoreRedirectObjectName::MatchScore(const FCoreRedirectObjectName& Other) const
+template<typename Matcher>
+static int32 WildcardMatchScore(const FCoreRedirectObjectName Redirect, const FCoreRedirectObjectName& Other, bool bPartialRHS)
 {
-	int32 MatchScore = 1;
+	using namespace UE::CoreRedirects::Private;
 
-	if (ObjectName != NAME_None)
+	// Note, WildcardMatches default lower (1 vs 2) than direct matches intentionally to give priority to direct matches
+	int32 MatchScore = 1;
+	if (Redirect.ObjectName != NAME_None)
 	{
-		if (ObjectName == Other.ObjectName)
+		FNameUtf8String OtherName(Other.ObjectName);
+		if (Matcher::Matches(Redirect.ObjectName, OtherName, bPartialRHS))
 		{
 			// Object name most important
+			MatchScore += 16;
+		}
+		else
+		{
+			return 0;
+		}
+	}
+
+	if (Redirect.OuterName != NAME_None)
+	{
+		FNameUtf8String OtherName(Other.OuterName);
+		if (Matcher::Matches(Redirect.OuterName, OtherName, bPartialRHS))
+		{
 			MatchScore += 8;
 		}
 		else
@@ -740,9 +761,10 @@ int32 FCoreRedirectObjectName::MatchScore(const FCoreRedirectObjectName& Other) 
 		}
 	}
 
-	if (OuterName != NAME_None)
+	if (Redirect.PackageName != NAME_None)
 	{
-		if (OuterName == Other.OuterName)
+		FNameUtf8String OtherName(Other.PackageName);
+		if (Matcher::Matches(Redirect.PackageName, OtherName, bPartialRHS))
 		{
 			MatchScore += 4;
 		}
@@ -751,16 +773,70 @@ int32 FCoreRedirectObjectName::MatchScore(const FCoreRedirectObjectName& Other) 
 			return 0;
 		}
 	}
+	return MatchScore;
+}
 
-	if (PackageName != NAME_None)
+int32 FCoreRedirectObjectName::MatchScore(const FCoreRedirectObjectName& Other, ECoreRedirectFlags RedirectFlags, ECoreRedirectMatchFlags MatchFlags) const
+{
+	int32 MatchScore = 2;
+	if (!EnumHasAnyFlags(RedirectFlags, ECoreRedirectFlags::Option_MatchWildcardMask))
 	{
-		if (PackageName == Other.PackageName)
+		if (ObjectName != NAME_None)
 		{
-			MatchScore += 2;
+			if (ObjectName == Other.ObjectName)
+			{
+				// Object name most important
+				MatchScore += 16;
+			}
+			else
+			{
+				return 0;
+			}
+		}
+
+		if (OuterName != NAME_None)
+		{
+			if (OuterName == Other.OuterName)
+			{
+				MatchScore += 8;
+			}
+			else
+			{
+				return 0;
+			}
+		}
+
+		if (PackageName != NAME_None)
+		{
+			if (PackageName == Other.PackageName)
+			{
+				MatchScore += 4;
+			}
+			else
+			{
+				return 0;
+			}
+		}
+	}
+	else
+	{
+		using namespace UE::CoreRedirects::Private;
+		const bool bPartialRHS = EnumHasAnyFlags(MatchFlags, ECoreRedirectMatchFlags::AllowPartialMatch);
+		if (EnumHasAnyFlags(RedirectFlags, ECoreRedirectFlags::Option_MatchPrefix))
+		{
+			return WildcardMatchScore<FPrefixMatcher>(*this, Other, bPartialRHS);
+		}
+		else if (EnumHasAnyFlags(RedirectFlags, ECoreRedirectFlags::Option_MatchSuffix))
+		{
+			return WildcardMatchScore<FSuffixMatcher>(*this, Other, bPartialRHS);
+		}
+		else if (EnumHasAnyFlags(RedirectFlags, ECoreRedirectFlags::Option_MatchSubstring))
+		{
+			return WildcardMatchScore<FSubstringMatcher>(*this, Other, bPartialRHS);
 		}
 		else
 		{
-			return 0;
+			checkNoEntry();
 		}
 	}
 
@@ -795,13 +871,27 @@ FName FCoreRedirectObjectName::GetSearchKey(ECoreRedirectFlags Type) const
 
 bool FCoreRedirectObjectName::HasValidCharacters(ECoreRedirectFlags Type) const
 {
-	static FString InvalidRedirectCharacters = TEXT("\"',|&!~\n\r\t@#(){}[]=;^%$`");
-	static FString InvalidObjectRedirectCharacters = TEXT(".\n\r\t"); // Object and field names in Blueprints are very permissive...
+	static FString InvalidObjectNameCharacters = TEXT(".\n\r\t"); // Object and field names in Blueprints are very permissive
+	if (FPackageName::IsVersePackage(WriteToString<NAME_SIZE>(PackageName)))
+	{
+		// Verse allows the visible character ASCII set minus these CR, LF, TAB chars.
+		// However CoreRedirects currently does not support names with '.' which verse does allow. 
+		// Until support is added (UE-248198) we reject such names since they can't work correctly.
+		// For redirecting verse names, a verse specific transformation must occur before using FCoreRedirects
+		// which ensures '.' is no longer used as a non-delimiting character.
+		static FString InvalidVerseCharacters = TEXT("\n\r\t");
+		return  ObjectName.IsValidXName(InvalidObjectNameCharacters) &&
+				OuterName.IsValidXName(InvalidVerseCharacters) &&
+				PackageName.IsValidXName(InvalidVerseCharacters);
+	}
 
-	return ObjectName.IsValidXName(
-		EnumHasAnyFlags(Type, ECoreRedirectFlags::Type_Object | ECoreRedirectFlags::Type_Property| ECoreRedirectFlags::Type_Function)
-		? InvalidObjectRedirectCharacters : InvalidRedirectCharacters)
-		&& OuterName.IsValidXName(InvalidRedirectCharacters) && PackageName.IsValidXName(InvalidRedirectCharacters);
+	static FString InvalidRedirectNameCharacters = TEXT("\"',|&!~\n\r\t@#(){}[]=;^%$`");
+	const bool bUsePermissiveObjectNames = EnumHasAnyFlags(Type, 
+		ECoreRedirectFlags::Type_Object | ECoreRedirectFlags::Type_Property | ECoreRedirectFlags::Type_Function);
+
+	return	ObjectName.IsValidXName(bUsePermissiveObjectNames ? InvalidObjectNameCharacters : InvalidRedirectNameCharacters) &&
+			OuterName.IsValidXName(InvalidRedirectNameCharacters) &&
+			PackageName.IsValidXName(InvalidRedirectNameCharacters);
 }
 
 bool FCoreRedirectObjectName::ExpandNames(const FStringView InStringView, FName& OutName, FName& OutOuter, FName &OutPackage)
@@ -911,6 +1001,242 @@ FString FCoreRedirectObjectName::CombineNames(FName NewName, FName NewOuter, FNa
 		return NewPackage.ToString();
 	}
 	return NewName.ToString();
+}
+
+namespace UE::CoreRedirects
+{
+
+static void SplitFirstComponent(FName Text, FStringBuilderBase& Buffer, FStringView& OutFirst, FStringView& OutRemainder)
+{
+	if (Text.IsNone())
+	{
+		OutFirst = FStringView();
+		OutRemainder = FStringView();
+		return;
+	}
+
+	Buffer.Reset();
+	Buffer << Text;
+	// Normalize the Text: treat SUBOBJECT_DELIMITER_CHAR as '.'
+	for (TCHAR& C : Buffer)
+	{
+		if (C == SUBOBJECT_DELIMITER_CHAR)
+		{
+			C = '.';
+		}
+	}
+	FStringView TextStr(Buffer);
+	int32 FirstDotIndex;
+	if (TextStr.FindChar('.', FirstDotIndex))
+	{
+		OutFirst = TextStr.Left(FirstDotIndex);
+		OutRemainder = TextStr.RightChop(FirstDotIndex + 1);
+	}
+	else
+	{
+		OutFirst = TextStr;
+		OutRemainder = FStringView();
+	}
+}
+
+static void SplitLastComponent(FName Text, FStringBuilderBase& Buffer, FStringView& OutRemainder, FStringView& OutLast)
+{
+	if (Text.IsNone())
+	{
+		OutRemainder = FStringView();
+		OutLast = FStringView();
+		return;
+	}
+
+	Buffer.Reset();
+	Buffer << Text;
+	// Normalize the Text: treat SUBOBJECT_DELIMITER_CHAR as '.'
+	for (TCHAR& C : Buffer)
+	{
+		if (C == SUBOBJECT_DELIMITER_CHAR)
+		{
+			C = '.';
+		}
+	}
+	FStringView TextStr(Buffer);
+	int32 LastDotIndex;
+	if (TextStr.FindLastChar('.', LastDotIndex))
+	{
+		OutRemainder = TextStr.Left(LastDotIndex);
+		OutLast = TextStr.RightChop(LastDotIndex + 1);
+	}
+	else
+	{
+		OutRemainder = FStringView();
+		OutLast = TextStr;
+	}
+}
+
+}
+
+FCoreRedirectObjectName FCoreRedirectObjectName::AppendObjectName(const FCoreRedirectObjectName& Parent,
+	FName ObjectName)
+{
+	using namespace UE::CoreRedirects;
+
+	if (Parent.ObjectName.IsNone())
+	{
+		if (Parent.OuterName.IsNone())
+		{
+			if (Parent.PackageName.IsNone())
+			{
+				// Empty parent, return a packagename with the given ObjectName
+				return FCoreRedirectObjectName(NAME_None, NAME_None, ObjectName);
+			}
+			else
+			{
+				// Child of a package
+				return FCoreRedirectObjectName(ObjectName, NAME_None, Parent.PackageName);
+			}
+		}
+		else
+		{
+			// An unexpected case; anything with an outer name should also had an objectname.
+			// But if this case were valid, then the proper child would be to just set the objectname
+			return FCoreRedirectObjectName(ObjectName, Parent.OuterName, Parent.PackageName);
+		}
+	}
+	else
+	{
+		if (Parent.OuterName.IsNone())
+		{
+			if (Parent.PackageName.IsNone())
+			{
+				// An unexpected case; there should not be an objectname with no outer or packagename.
+				// Treat this case is if the ObjectName were the packagename
+				return FCoreRedirectObjectName(ObjectName, NAME_None, Parent.ObjectName);
+			}
+			else
+			{
+				// Parent is a toplevel child of a package, so the child has just the parent's objectname
+				// as its outername.
+				return FCoreRedirectObjectName(ObjectName, Parent.ObjectName, Parent.PackageName);
+			}
+		}
+		else
+		{
+			if (Parent.PackageName.IsNone())
+			{
+				// An unexpected case; there should not be an objectname and outername with no packagename.
+				// Treat this case is if the outermost of the outername were the packagename.
+				TStringBuilder<NAME_SIZE> OuterNameBuffer;
+				FStringView PackageName;
+				FStringView OuterNameStr;
+				SplitFirstComponent(Parent.OuterName, OuterNameBuffer, PackageName, OuterNameStr);
+				if (PackageName.Len() == 0)
+				{
+					// Just a period by itself, treat this as OuterName == None.
+					return AppendObjectName(FCoreRedirectObjectName(Parent.ObjectName, NAME_None, NAME_None), ObjectName);
+				}
+				FName OuterName = OuterNameStr.Len() > 0 ? FName(OuterNameStr) : NAME_None;
+				return AppendObjectName(FCoreRedirectObjectName(Parent.ObjectName, OuterName, FName(PackageName)), ObjectName);
+			}
+			else
+			{
+				// Parent is Package.Outer.Object. Append Parent's Object to its Outer and set the child's ObjectName.
+				TStringBuilder<NAME_SIZE> NewOuterNameBuffer(InPlace, Parent.OuterName);
+				NewOuterNameBuffer << '.' << Parent.ObjectName;
+				return FCoreRedirectObjectName(ObjectName, FName(NewOuterNameBuffer.ToView()), Parent.PackageName);
+			}
+		}
+	}
+}
+
+FCoreRedirectObjectName FCoreRedirectObjectName::GetParent(const FCoreRedirectObjectName& Child)
+{
+	using namespace UE::CoreRedirects;
+
+	if (Child.ObjectName.IsNone())
+	{
+		if (Child.OuterName.IsNone())
+		{
+			// Either An empty FCoreRedirectObjectName (Child.PackageName.IsNone()) or a package
+			// Return an empty FCoreRedirectObjectName() for both of these cases.
+			return FCoreRedirectObjectName();
+		}
+		else
+		{
+			if (Child.PackageName.IsNone())
+			{
+				// An unexpected case; anything with an outer name should also have an objectname and a packagename.
+				// Treat this case is if the outermost of the outername were the packagename.
+				TStringBuilder<NAME_SIZE> OuterNameBuffer;
+				FStringView PackageName;
+				FStringView OuterName;
+				SplitFirstComponent(Child.OuterName, OuterNameBuffer, PackageName, OuterName);
+				if (PackageName.Len() == 0)
+				{
+					// Just a period by itself, treat this as no outer name.
+					return GetParent(FCoreRedirectObjectName(NAME_None, NAME_None, NAME_None));
+				}
+				else
+				{
+					FName NewOuter = OuterName.Len() > 0 ? FName(OuterName) : NAME_None;
+					return GetParent(FCoreRedirectObjectName(NAME_None, NewOuter, FName(PackageName)));
+				}
+			}
+			else
+			{
+				// An unexpected case; anything with an outer name should also have an objectname.
+				// Treat this case is if the innermost of the outername were the objectname.
+				TStringBuilder<NAME_SIZE> OuterNameBuffer;
+				FStringView NewOuterNameStr;
+				FStringView NewObjectName;
+				SplitLastComponent(Child.OuterName, OuterNameBuffer, NewOuterNameStr, NewObjectName);
+				if (NewObjectName.Len() == 0)
+				{
+					// Just a period by itself, treat this as no outer name.
+					return GetParent(FCoreRedirectObjectName(NAME_None, NAME_None, Child.PackageName));
+				}
+				else
+				{
+					FName NewOuterName = NewOuterNameStr.Len() > 0 ? FName(NewOuterNameStr) : NAME_None;
+					return GetParent(FCoreRedirectObjectName(FName(NewObjectName), NewOuterName, Child.PackageName));
+				}
+			}
+		}
+	}
+	else
+	{
+		if (Child.OuterName.IsNone())
+		{
+			if (Child.PackageName.IsNone())
+			{
+				// An unexpected case; there should not be an objectname with no outer or packagename.
+				// Treat this case is if the ObjectName were the packagename
+				return GetParent(FCoreRedirectObjectName(NAME_None, NAME_None, Child.ObjectName));
+			}
+			else
+			{
+				// A toplevel object, parent is its package
+				return FCoreRedirectObjectName(NAME_None, NAME_None, Child.PackageName);
+			}
+		}
+		else
+		{
+			// A subobject, aka a child of an object that is not the package. Get the
+			// FCoreRedirectObjectName of the outer by peeling the last dot-delimited name from the OuterName.
+			TStringBuilder<NAME_SIZE> OuterNameBuffer;
+			FStringView NewOuterNameStr;
+			FStringView NewObjectName;
+			SplitLastComponent(Child.OuterName, OuterNameBuffer, NewOuterNameStr, NewObjectName);
+			if (NewObjectName.Len() == 0)
+			{
+				// Just a period by itself, treat this as no outer name.
+				return GetParent(FCoreRedirectObjectName(Child.ObjectName, NAME_None, Child.PackageName));
+			}
+			else
+			{
+				FName NewOuterName = NewOuterNameStr.Len() > 0 ? FName(NewOuterNameStr) : NAME_None;
+				return FCoreRedirectObjectName(FName(NewObjectName), NewOuterName, Child.PackageName);
+			}
+		}
+	}
 }
 
 void FCoreRedirect::NormalizeNewName()
@@ -1263,66 +1589,44 @@ int FCoreRedirectObjectName::Compare(const FCoreRedirectObjectName& Other) const
 	return 0;
 }
 
-std::atomic<bool> FCoreRedirects::bInitialized = false;
-std::atomic<bool> FCoreRedirects::bInDebugMode = false;
-bool FCoreRedirects::bValidatedOnce = false;
-
-TMap<FName, ECoreRedirectFlags> FCoreRedirects::ConfigKeyMap;
-FCoreRedirects::FRedirectTypeMap FCoreRedirects::RedirectTypeMap;
-FCoreRedirects::FRWLockWithExclusiveRecursion FCoreRedirects::RWLock;
-
-namespace UE::CoreRedirects::Private
+FCoreRedirects::FRedirectTypeMap::FRedirectTypeMap(const FRedirectTypeMap& Other)
 {
-class FRWWithExclusiveRecursionScopeLockForRead
-{
-public:
-	explicit FRWWithExclusiveRecursionScopeLockForRead(FCoreRedirects::FRWLockWithExclusiveRecursion& InLock)
-	: InternalLock(InLock)
-	, NeedsUnlock(true)
-	{
-		UE_AUTORTFM_OPEN { InternalLock.ReadLock(); };
-		AutoRTFM::PushOnAbortHandler(this, [this] { this->InternalLock.ReadUnlock(); });
-	}
+	FastIterable.Append(Other.FastIterable);
 
-	~FRWWithExclusiveRecursionScopeLockForRead()
+	Map.Reserve(FastIterable.Num());
+	for (TPair<ECoreRedirectFlags, FRedirectNameMap>& Pair : FastIterable)
 	{
-		if (NeedsUnlock)
+		FRedirectNameMap& RedirectNameMap = Pair.Value;
+		Map.Add(Pair.Key, &RedirectNameMap);
+
+		if (RedirectNameMap.Wildcards)
 		{
-			AutoRTFM::PopOnAbortHandler(this);
-			UE_AUTORTFM_OPEN { InternalLock.ReadUnlock(); };
+			FWildcardData* WildCardCopy = new FWildcardData();
+			*WildCardCopy = *RedirectNameMap.Wildcards;
+			RedirectNameMap.Wildcards = MakeShareable(WildCardCopy);
 		}
 	}
-protected:
+}
 
-	enum class EInitFlag
-	{
-		InitFlag
-	};
-
-	FRWWithExclusiveRecursionScopeLockForRead(FCoreRedirects::FRWLockWithExclusiveRecursion& InLock, EInitFlag Unused)
-	: InternalLock(InLock)
-	, NeedsUnlock(false)
-	{}
-
-	FCoreRedirects::FRWLockWithExclusiveRecursion& InternalLock;
-	bool NeedsUnlock;
-};
-
-class FRWWithExclusiveRecursionScopeLockForWrite :  public FRWWithExclusiveRecursionScopeLockForRead
+FCoreRedirects::FRedirectTypeMap& FCoreRedirects::FRedirectTypeMap::operator=(const FCoreRedirects::FRedirectTypeMap& Other)
 {
-public:
-	explicit FRWWithExclusiveRecursionScopeLockForWrite(FCoreRedirects::FRWLockWithExclusiveRecursion& InLock)
-	: FRWWithExclusiveRecursionScopeLockForRead(InLock, EInitFlag::InitFlag)
-	{
-		InternalLock.WriteLock();
-	}
+	FastIterable.Empty(Other.FastIterable.Num());
+	FastIterable.Append(Other.FastIterable);
 
-	~FRWWithExclusiveRecursionScopeLockForWrite()
+	Map.Empty(FastIterable.Num());
+	for (TPair<ECoreRedirectFlags, FRedirectNameMap>& Pair : FastIterable)
 	{
-		InternalLock.WriteUnlock();
-	}
-};
+		FRedirectNameMap& RedirectNameMap = Pair.Value;
+		Map.Add(Pair.Key, &RedirectNameMap);
 
+		if (RedirectNameMap.Wildcards)
+		{
+			FWildcardData* WildCardCopy = new FWildcardData();
+			*WildCardCopy = *RedirectNameMap.Wildcards;
+			RedirectNameMap.Wildcards = MakeShareable(WildCardCopy);
+		}
+	}
+	return *this;
 }
 
 FCoreRedirects::FRedirectNameMap& FCoreRedirects::FRedirectTypeMap::FindOrAdd(ECoreRedirectFlags Key)
@@ -1352,7 +1656,7 @@ FCoreRedirects::FRedirectNameMap& FCoreRedirects::FRedirectTypeMap::FindOrAdd(EC
 
 	if (EnumHasAnyFlags(Key, ECoreRedirectFlags::Option_MatchWildcardMask))
 	{
-		NewPair.Value.Wildcards.Reset(new FWildcardData());
+		NewPair.Value.Wildcards = MakeShareable<FWildcardData>(new FWildcardData());
 	}
 	
 	return NewPair.Value;
@@ -1372,66 +1676,29 @@ void FCoreRedirects::FRedirectTypeMap::Empty()
 void FCoreRedirects::Initialize()
 {
 	ensureMsgf(IsInGameThread(), TEXT("FCoreRedirects can only be initialized on the game thread."));
-	if (bInitialized.load(std::memory_order_relaxed))
-	{
-		return;
-	}
-	
-	{
-		FCoreRedirectorScopeLockForWrite ScopeLock(RWLock);
 
-#if !UE_BUILD_SHIPPING
-		if (FParse::Param(FCommandLine::Get(), TEXT("FullDebugCoreRedirects")))
-		{
-			// Enable debug mode and set to maximum verbosity
-			bInDebugMode.store(true, std::memory_order_relaxed);
-			UE_SET_LOG_VERBOSITY(LogCoreRedirects, VeryVerbose);
-			FCoreDelegates::OnFEngineLoopInitComplete.AddStatic(ValidateAllRedirects);
-		}
-		else if (FParse::Param(FCommandLine::Get(), TEXT("DebugCoreRedirects")))
-		{
-			// Enable debug mode and increase log levels but don't show every message
-			bInDebugMode.store(true, std::memory_order_relaxed);
-			UE_SET_LOG_VERBOSITY(LogCoreRedirects, Verbose);
-			FCoreDelegates::OnFEngineLoopInitComplete.AddStatic(ValidateAllRedirects);
-		}
-#endif
+	FCoreRedirectsContext& Context = FCoreRedirectsContext::GetGlobalContext();
+	Context.InitializeContext();
 
-		// Setup map
-		ConfigKeyMap.Add(TEXT("ObjectRedirects"), ECoreRedirectFlags::Type_Object);
-		ConfigKeyMap.Add(TEXT("ClassRedirects"), ECoreRedirectFlags::Type_Class);
-		ConfigKeyMap.Add(TEXT("StructRedirects"), ECoreRedirectFlags::Type_Struct);
-		ConfigKeyMap.Add(TEXT("EnumRedirects"), ECoreRedirectFlags::Type_Enum);
-		ConfigKeyMap.Add(TEXT("FunctionRedirects"), ECoreRedirectFlags::Type_Function);
-		ConfigKeyMap.Add(TEXT("PropertyRedirects"), ECoreRedirectFlags::Type_Property);
-		ConfigKeyMap.Add(TEXT("PackageRedirects"), ECoreRedirectFlags::Type_Package);
-		ConfigKeyMap.Add(TEXT("AssetRedirects"), ECoreRedirectFlags::Type_Asset);
-
-		RegisterNativeRedirectsUnderWriteLock(ScopeLock);
-
-		// Prepopulate RedirectTypeMap entries that some threads write to after the engine goes multi-threaded.
-		// Most RedirectTypeMap entries are written to only from InitUObject's call to ReadRedirectsFromIni, and at that point the Engine is single-threaded.
-		// Known missing packages and plugin loads can add entries to existing lists but will not add brand new types.
-		// Taking advantage of this, we treat the list of Key/Value pairs of RedirectTypeMap as immutable and read from it without synchronization.
-		// Note that the values for those written-during-multithreading entries need to be synchronized; it is only the list of Key/Value pairs that is immutable.
-		RedirectTypeMap.FindOrAdd(ECoreRedirectFlags::Type_Package | ECoreRedirectFlags::Category_Removed | ECoreRedirectFlags::Option_MissingLoad);
-
-		bInitialized.store(true, std::memory_order_release);
-	}
 	// Enable to run startup tests
-	// RunTests();
+#if 0
+	{
+		FScopeCoreRedirectsContext ScopeContext;
+		ensure(RunTests());
+	}
+#endif
 }
 
 bool FCoreRedirects::RedirectNameAndValues(ECoreRedirectFlags Type, const FCoreRedirectObjectName& OldObjectName,
 	FCoreRedirectObjectName& NewObjectName, const FCoreRedirect** FoundValueRedirect, ECoreRedirectMatchFlags MatchFlags)
 {
-	FCoreRedirectorScopeLockForRead ScopeLock(RWLock);
-	return RedirectNameAndValuesUnderReadLock(Type, OldObjectName, NewObjectName, FoundValueRedirect, MatchFlags, ScopeLock);
+	FScopeCoreRedirectsReadLockedContext LockedContext(FCoreRedirectsContext::GetThreadContext());
+	return RedirectNameAndValuesUnderReadLock(Type, OldObjectName, NewObjectName, FoundValueRedirect, MatchFlags, LockedContext);
 }
 
 bool FCoreRedirects::RedirectNameAndValuesUnderReadLock(ECoreRedirectFlags Type, const FCoreRedirectObjectName& OldObjectName,
 	FCoreRedirectObjectName& NewObjectName, const FCoreRedirect** FoundValueRedirect, ECoreRedirectMatchFlags MatchFlags,
-	const FCoreRedirectorScopeLockForRead& HeldLock)
+	FScopeCoreRedirectsReadLockedContext& LockedContext)
 {
 	auto ProcessRedirect = [&FoundValueRedirect, OldObjectName](const FCoreRedirect* Redirect, const FCoreRedirectObjectName& NewObjectName)
 	{
@@ -1457,13 +1724,13 @@ bool FCoreRedirects::RedirectNameAndValuesUnderReadLock(ECoreRedirectFlags Type,
 
 	NewObjectName = OldObjectName;
 	TArray<const FCoreRedirect*> FoundRedirects;
-	if (GetMatchingRedirectsUnderReadLock(Type, OldObjectName, FoundRedirects, MatchFlags, HeldLock))
+	if (GetMatchingRedirectsUnderReadLock(Type, OldObjectName, FoundRedirects, MatchFlags, LockedContext))
 	{
 		if (FoundRedirects.Num() > 1)
 		{
 			// Sort them based on match
-			FoundRedirects.Sort([&OldObjectName](const FCoreRedirect& A, const FCoreRedirect& B) 
-				{ return A.OldName.MatchScore(OldObjectName) > B.OldName.MatchScore(OldObjectName); });
+			FoundRedirects.Sort([&OldObjectName, MatchFlags](const FCoreRedirect& A, const FCoreRedirect& B)
+				{ return A.OldName.MatchScore(OldObjectName, A.RedirectFlags, MatchFlags) > B.OldName.MatchScore(OldObjectName, B.RedirectFlags, MatchFlags); });
 			NewObjectName = ProcessRedirect(FoundRedirects[0], NewObjectName);
 
 			// Apply in order
@@ -1487,15 +1754,15 @@ bool FCoreRedirects::RedirectNameAndValuesUnderReadLock(ECoreRedirectFlags Type,
 	}
 
 	const bool bDidRedirect = NewObjectName != OldObjectName;
-	UE_CLOG(IsInDebugMode() && bDidRedirect, LogCoreRedirects, Verbose,
+	UE_CLOG(LockedContext.Get().IsInDebugMode() && bDidRedirect, LogCoreRedirects, Verbose,
 		TEXT("RedirectNameAndValues(%s) replaced by %s"), *OldObjectName.ToString(), *NewObjectName.ToString());
 	return bDidRedirect;
 }
 
-bool FCoreRedirects::ValidateAssetRedirectsUnderReadLock(const FCoreRedirectorScopeLockForRead& HeldLock)
+bool FCoreRedirects::ValidateAssetRedirectsUnderReadLock(FScopeCoreRedirectsReadLockedContext& LockedContext)
 {
 	bool bValidationSucceeded = true;
-	FRedirectNameMap* RedirectNameMap = RedirectTypeMap.Find(ECoreRedirectFlags::Type_Asset);
+	FRedirectNameMap* RedirectNameMap = LockedContext.Get().GetRedirectTypeMap().Find(ECoreRedirectFlags::Type_Asset);
 	if (RedirectNameMap != nullptr)
 	{
 		for (const TPair<FName, TArray<FCoreRedirect>>& Pair : RedirectNameMap->RedirectMap)
@@ -1523,10 +1790,10 @@ bool FCoreRedirects::ValidateAssetRedirectsUnderReadLock(const FCoreRedirectorSc
 FCoreRedirectObjectName FCoreRedirects::GetRedirectedName(ECoreRedirectFlags Type,
 	const FCoreRedirectObjectName& OldObjectName, ECoreRedirectMatchFlags MatchFlags)
 {
-	FCoreRedirectorScopeLockForRead ScopeLock(RWLock);
+	FScopeCoreRedirectsReadLockedContext LockedContext(FCoreRedirectsContext::GetThreadContext());
 	FCoreRedirectObjectName NewObjectName;
 
-	RedirectNameAndValuesUnderReadLock(Type, OldObjectName, NewObjectName, nullptr, MatchFlags, ScopeLock);
+	RedirectNameAndValuesUnderReadLock(Type, OldObjectName, NewObjectName, nullptr, MatchFlags, LockedContext);
 
 	return NewObjectName;
 }
@@ -1534,15 +1801,15 @@ FCoreRedirectObjectName FCoreRedirects::GetRedirectedName(ECoreRedirectFlags Typ
 const TMap<FString, FString>* FCoreRedirects::GetValueRedirects(ECoreRedirectFlags Type,
 	const FCoreRedirectObjectName& OldObjectName, ECoreRedirectMatchFlags MatchFlags)
 {
-	FCoreRedirectorScopeLockForRead ScopeLock(RWLock);
+	FScopeCoreRedirectsReadLockedContext LockedContext(FCoreRedirectsContext::GetThreadContext());
 	FCoreRedirectObjectName NewObjectName;
 	const FCoreRedirect* FoundRedirect = nullptr;
 
-	RedirectNameAndValuesUnderReadLock(Type, OldObjectName, NewObjectName, &FoundRedirect, MatchFlags, ScopeLock);
+	RedirectNameAndValuesUnderReadLock(Type, OldObjectName, NewObjectName, &FoundRedirect, MatchFlags, LockedContext);
 
 	if (FoundRedirect && FoundRedirect->ValueChanges.Num() > 0)
 	{
-		UE_CLOG(IsInDebugMode() , LogCoreRedirects, VeryVerbose, TEXT("GetValueRedirects found %d matches for %s"),
+		UE_CLOG(LockedContext.Get().IsInDebugMode(), LogCoreRedirects, VeryVerbose, TEXT("GetValueRedirects found %d matches for %s"),
 			FoundRedirect->ValueChanges.Num(), *OldObjectName.ToString());
 
 		return &FoundRedirect->ValueChanges;
@@ -1554,12 +1821,12 @@ const TMap<FString, FString>* FCoreRedirects::GetValueRedirects(ECoreRedirectFla
 bool FCoreRedirects::GetMatchingRedirects(ECoreRedirectFlags SearchFlags, const FCoreRedirectObjectName& OldObjectName,
 	TArray<const FCoreRedirect*>& FoundRedirects, ECoreRedirectMatchFlags MatchFlags)
 {
-	FCoreRedirectorScopeLockForRead ScopeLock(RWLock);
-	return GetMatchingRedirectsUnderReadLock(SearchFlags, OldObjectName, FoundRedirects, MatchFlags, ScopeLock);
+	FScopeCoreRedirectsReadLockedContext LockedContext(FCoreRedirectsContext::GetThreadContext());
+	return GetMatchingRedirectsUnderReadLock(SearchFlags, OldObjectName, FoundRedirects, MatchFlags, LockedContext);
 }
 
 bool FCoreRedirects::GetMatchingRedirectsUnderReadLock(ECoreRedirectFlags SearchFlags, const FCoreRedirectObjectName& OldObjectName,
-	TArray<const FCoreRedirect*>& FoundRedirects, ECoreRedirectMatchFlags MatchFlags, const FCoreRedirectorScopeLockForRead& HeldLock)
+	TArray<const FCoreRedirect*>& FoundRedirects, ECoreRedirectMatchFlags MatchFlags, FScopeCoreRedirectsReadLockedContext& LockedContext)
 {
 	// Look for all redirects that match the given names and flags
 	bool bFound = false;
@@ -1575,7 +1842,7 @@ bool FCoreRedirects::GetMatchingRedirectsUnderReadLock(ECoreRedirectFlags Search
 		(!(MatchFlags & ECoreRedirectMatchFlags::AllowPartialMatch) || !OldObjectName.PackageName.IsNone());
 
 	// Determine list of maps to look over, need to handle being passed multiple types in a bit mask
-	for (const TPair<ECoreRedirectFlags, FRedirectNameMap>& Pair : RedirectTypeMap)
+	for (const TPair<ECoreRedirectFlags, FRedirectNameMap>& Pair : LockedContext.Get().GetRedirectTypeMap())
 	{
 		ECoreRedirectFlags PairFlags = Pair.Key;
 
@@ -1612,7 +1879,7 @@ bool FCoreRedirects::GetMatchingRedirectsUnderReadLock(ECoreRedirectFlags Search
 
 bool FCoreRedirects::FindPreviousNames(ECoreRedirectFlags SearchFlags, const FCoreRedirectObjectName& NewObjectName, TArray<FCoreRedirectObjectName>& PreviousNames)
 {
-	FCoreRedirectorScopeLockForRead ScopeLock(RWLock);
+	FScopeCoreRedirectsReadLockedContext LockedContext(FCoreRedirectsContext::GetThreadContext());
 
 	// Look for reverse direction redirects
 	bool bFound = false;
@@ -1641,7 +1908,7 @@ bool FCoreRedirects::FindPreviousNames(ECoreRedirectFlags SearchFlags, const FCo
 		};
 
 	// Determine list of maps to look over, need to handle being passed multiple Flags in a bit mask
-	for (const TPair<ECoreRedirectFlags, FRedirectNameMap>& Pair : RedirectTypeMap)
+	for (const TPair<ECoreRedirectFlags, FRedirectNameMap>& Pair : LockedContext.Get().GetRedirectTypeMap())
 	{
 		ECoreRedirectFlags PairFlags = Pair.Key;
 
@@ -1700,7 +1967,7 @@ bool FCoreRedirects::FindPreviousNames(ECoreRedirectFlags SearchFlags, const FCo
 		}
 	}
 
-	UE_CLOG(bFound && IsInDebugMode(), LogCoreRedirects, VeryVerbose, TEXT("FindPreviousNames found %d previous names for %s"), PreviousNames.Num(), *NewObjectName.ToString());
+	UE_CLOG(bFound && LockedContext.Get().IsInDebugMode(), LogCoreRedirects, VeryVerbose, TEXT("FindPreviousNames found %d previous names for %s"), PreviousNames.Num(), *NewObjectName.ToString());
 
 	return bFound;
 }
@@ -1708,14 +1975,13 @@ bool FCoreRedirects::FindPreviousNames(ECoreRedirectFlags SearchFlags, const FCo
 bool FCoreRedirects::IsKnownMissing(ECoreRedirectFlags Type, const FCoreRedirectObjectName& ObjectName)
 {
 	TArray<const FCoreRedirect*> FoundRedirects;
-
-	FCoreRedirectorScopeLockForRead ScopeLock(RWLock);
-	return FCoreRedirects::GetMatchingRedirectsUnderReadLock(Type | ECoreRedirectFlags::Category_Removed, ObjectName, FoundRedirects, ECoreRedirectMatchFlags::None, ScopeLock);
+	FScopeCoreRedirectsReadLockedContext LockedContext(FCoreRedirectsContext::GetThreadContext());
+	return FCoreRedirects::GetMatchingRedirectsUnderReadLock(Type | ECoreRedirectFlags::Category_Removed, ObjectName, FoundRedirects, ECoreRedirectMatchFlags::None, LockedContext);
 }
 
 bool FCoreRedirects::AddKnownMissing(ECoreRedirectFlags Type, const FCoreRedirectObjectName& ObjectName, ECoreRedirectFlags Channel)
 {
-	Initialize();
+	ensureMsgf(IsInitialized(), TEXT("FCoreRedirects must be initialized on the game thread before use."));
 
 	check((Channel & ~ECoreRedirectFlags::Option_MissingLoad) == ECoreRedirectFlags::None);
 	FCoreRedirect NewRedirect(Type | ECoreRedirectFlags::Category_Removed | Channel, ObjectName, FCoreRedirectObjectName());
@@ -1736,8 +2002,8 @@ void FCoreRedirects::ClearKnownMissing(ECoreRedirectFlags Type, ECoreRedirectFla
 	check((Channel & ~ECoreRedirectFlags::Option_MissingLoad) == ECoreRedirectFlags::None);
 	ECoreRedirectFlags RedirectFlags = Type | ECoreRedirectFlags::Category_Removed | Channel;
 
-	FCoreRedirectorScopeLockForWrite ScopeLock(RWLock);
-	FRedirectNameMap* RedirectNameMap = RedirectTypeMap.Find(RedirectFlags);
+	FScopeCoreRedirectsReadLockedContext LockedContext(FCoreRedirectsContext::GetThreadContext());
+	FRedirectNameMap* RedirectNameMap = LockedContext.Get().GetRedirectTypeMap().Find(RedirectFlags);
 	if (RedirectNameMap)
 	{
 		RedirectNameMap->RedirectMap.Empty();
@@ -1747,26 +2013,53 @@ void FCoreRedirects::ClearKnownMissing(ECoreRedirectFlags Type, ECoreRedirectFla
 #if WITH_EDITOR
 void FCoreRedirects::AppendHashOfRedirectsAffectingPackages(FBlake3& Hasher, TConstArrayView<FName> PackageNames)
 {
-	GRedirectionSummary.AppendHashAffectingPackages(Hasher, PackageNames);
+	FCoreRedirectsContext& Context = FCoreRedirectsContext::GetThreadContext();
+	if (!!(Context.GetFlags() & FCoreRedirectsContext::EFlags::UseRedirectionSummary))
+	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		Context.GetRedirectionSummary().AppendHashAffectingPackages(Hasher, PackageNames);
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+}
+
+void FCoreRedirects::GetHashOfRedirectsAffectingPackages(const TConstArrayView<FName>& PackageNames, TArray<FBlake3Hash>& Hashes)
+{
+	FCoreRedirectsContext& Context = FCoreRedirectsContext::GetThreadContext();
+	if (!!(Context.GetFlags() & FCoreRedirectsContext::EFlags::UseRedirectionSummary))
+	{
+		Context.GetRedirectionSummary().GetHashAffectingPackages(PackageNames, Hashes);
+	}
 }
 
 void FCoreRedirects::AppendHashOfGlobalRedirects(FBlake3& Hasher)
 {
-	GRedirectionSummary.AppendHashGlobal(Hasher);
+	FCoreRedirectsContext& Context = FCoreRedirectsContext::GetThreadContext();
+	if (!!(Context.GetFlags() & FCoreRedirectsContext::EFlags::UseRedirectionSummary))
+	{
+		Context.GetRedirectionSummary().AppendHashGlobal(Hasher);
+	}
 }
 
 void FCoreRedirects::RecordAddedObjectRedirector(const FSoftObjectPath& Source, const FSoftObjectPath& Dest)
 {
-	FCoreRedirect ConvertedToCoreRedirect(ECoreRedirectFlags::Type_Object,
-		FCoreRedirectObjectName(Source), FCoreRedirectObjectName(Dest));
-	GRedirectionSummary.Add(ConvertedToCoreRedirect, false /* bIsWildcardMatch */);
+	FCoreRedirectsContext& Context = FCoreRedirectsContext::GetThreadContext();
+	if (!!(Context.GetFlags() & FCoreRedirectsContext::EFlags::UseRedirectionSummary))
+	{
+		FCoreRedirect ConvertedToCoreRedirect(ECoreRedirectFlags::Type_Object,
+			FCoreRedirectObjectName(Source), FCoreRedirectObjectName(Dest));
+		Context.GetRedirectionSummary().Add(ConvertedToCoreRedirect, false /* bIsWildcardMatch */);
+	}
 }
 
 void FCoreRedirects::RecordRemovedObjectRedirector(const FSoftObjectPath& Source, const FSoftObjectPath& Dest)
 {
-	FCoreRedirect ConvertedToCoreRedirect(ECoreRedirectFlags::Type_Object,
-		FCoreRedirectObjectName(Source), FCoreRedirectObjectName(Dest));
-	GRedirectionSummary.Remove(ConvertedToCoreRedirect, false /* bIsWildcardMatch */);
+	FCoreRedirectsContext& Context = FCoreRedirectsContext::GetThreadContext();
+	if (!!(Context.GetFlags() & FCoreRedirectsContext::EFlags::UseRedirectionSummary))
+	{
+		FCoreRedirect ConvertedToCoreRedirect(ECoreRedirectFlags::Type_Object,
+			FCoreRedirectObjectName(Source), FCoreRedirectObjectName(Dest));
+		Context.GetRedirectionSummary().Remove(ConvertedToCoreRedirect, false /* bIsWildcardMatch */);
+	}
 }
 
 #endif
@@ -1774,13 +2067,6 @@ void FCoreRedirects::RecordRemovedObjectRedirector(const FSoftObjectPath& Source
 bool FCoreRedirects::RunTests()
 {
 	bool bSuccess = true;
-
-	FRedirectTypeMap BackupMap = MoveTemp(RedirectTypeMap);
-	RedirectTypeMap.Empty();
-#if WITH_EDITOR
-	FRedirectionSummary BackupSummary = MoveTemp(GRedirectionSummary);
-	GRedirectionSummary = FRedirectionSummary();
-#endif
 
 	UE_LOG(LogCoreRedirects, Log, TEXT("Running FCoreRedirect Tests"));
 
@@ -1800,6 +2086,9 @@ bool FCoreRedirects::RunTests()
 	NewRedirects.Emplace(ECoreRedirectFlags::Type_Package | ECoreRedirectFlags::Option_MatchPrefix, TEXT("/oldprefix"), TEXT("/newprefix"));
 	NewRedirects.Emplace(ECoreRedirectFlags::Type_Package | ECoreRedirectFlags::Option_MatchPrefix, TEXT("/古いプレフィックス"), TEXT("/新しいプレフィックス"));
 	NewRedirects.Emplace(ECoreRedirectFlags::Type_Package | ECoreRedirectFlags::Option_MatchPrefix, TEXT("/混合接頭辞"), TEXT("/mixed_prefix"));
+	NewRedirects.Emplace(ECoreRedirectFlags::Type_Object  | ECoreRedirectFlags::Option_MatchPrefix, TEXT("/old/object.prefix."), TEXT("/new/superobject.prefix2."));
+	NewRedirects.Emplace(ECoreRedirectFlags::Type_Package | ECoreRedirectFlags::Option_MatchPrefix, TEXT("/PrefixOverlappingDirectMatch"), TEXT("/ShouldNeverHappen"));
+	NewRedirects.Emplace(ECoreRedirectFlags::Type_Package, TEXT("/PrefixOverlappingDirectMatch/Path"), TEXT("/DirectMatchIsPreferred/NewPath"));
 	NewRedirects.Emplace(ECoreRedirectFlags::Type_Package | ECoreRedirectFlags::Option_MatchSuffix, TEXT("/oldsuffix"), TEXT("/newsuffix"));
 	NewRedirects.Emplace(ECoreRedirectFlags::Type_Package | ECoreRedirectFlags::Option_MatchSuffix, TEXT("/古い接尾辞"), TEXT("/新しい接尾辞"));
 	NewRedirects.Emplace(ECoreRedirectFlags::Type_Package | ECoreRedirectFlags::Option_MatchSuffix, TEXT("/混合接尾辞"), TEXT("/mixed_suffix"));
@@ -1847,10 +2136,14 @@ bool FCoreRedirects::RunTests()
 	Tests.Emplace(TEXT("/oldgame/Package.DefaultClass"), TEXT("/newgame/Package.DefaultClass"), ECoreRedirectFlags::Type_Package);
 	Tests.Emplace(TEXT("/古いゲーム/Package.DefaultClass"), TEXT("/新しいゲーム/Package.DefaultClass"), ECoreRedirectFlags::Type_Package);
 	Tests.Emplace(TEXT("/混合部分文字列/Package.DefaultClass"), TEXT("/mixed_substring/Package.DefaultClass"), ECoreRedirectFlags::Type_Package);
+
 	// Prefix tests
 	Tests.Emplace(TEXT("/oldprefix_SomeGame/Package.DefaultClass"), TEXT("/newprefix_SomeGame/Package.DefaultClass"), ECoreRedirectFlags::Type_Package);
 	Tests.Emplace(TEXT("/古いプレフィックス_SomeGame/Package.DefaultClass"), TEXT("/新しいプレフィックス_SomeGame/Package.DefaultClass"), ECoreRedirectFlags::Type_Package);
 	Tests.Emplace(TEXT("/混合接頭辞_SomeGame/Package.DefaultClass"), TEXT("/mixed_prefix_SomeGame/Package.DefaultClass"), ECoreRedirectFlags::Type_Package);
+	Tests.Emplace(TEXT("/old/object.prefix.subobjects.do.not.change"), TEXT("/new/superobject.prefix2.subobjects.do.not.change"), ECoreRedirectFlags::Type_Object);
+	Tests.Emplace(TEXT("/PrefixOverlappingDirectMatch/Path.Remain.Unchanged"), TEXT("/DirectMatchIsPreferred/NewPath.Remain:Unchanged"), ECoreRedirectFlags::Type_Package);
+
 	// Suffix tests
 	Tests.Emplace(TEXT("/Game/Package/oldsuffix"), TEXT("/Game/Package/newsuffix"), ECoreRedirectFlags::Type_Package);
 	Tests.Emplace(TEXT("/Game/Package/古い接尾辞"), TEXT("/Game/Package/新しい接尾辞"), ECoreRedirectFlags::Type_Package);
@@ -1905,6 +2198,72 @@ bool FCoreRedirects::RunTests()
 		UE_LOG(LogCoreRedirects, Error, TEXT("FCoreRedirect Test Failed: ReverseLookup (suffix matching)!"));
 	}
 	OldNames.Empty();
+
+	// ObjectNames have almost no restrictions but PackageNames are more restrictive
+	if (FCoreRedirectObjectName(TEXT("/Foo/Foo.Foo:\nNew")).HasValidCharacters(ECoreRedirectFlags::Type_Object))
+	{
+		bSuccess = false;
+		UE_LOG(LogCoreRedirects, Error, TEXT("FCoreRedirect Test Failed: HasValidCharacters should report Object redirects with \\n in the ObjectName as invalid"));
+	}
+	if (FCoreRedirectObjectName(TEXT("/Foo/Foo.\nFoo:New")).HasValidCharacters(ECoreRedirectFlags::Type_Object))
+	{
+		bSuccess = false;
+		UE_LOG(LogCoreRedirects, Error, TEXT("FCoreRedirect Test Failed: HasValidCharacters should report Object redirects with \\n in the OuterName as invalid"));
+	}
+	if (FCoreRedirectObjectName(TEXT("/Foo/\nFoo.Foo:New")).HasValidCharacters(ECoreRedirectFlags::Type_Object))
+	{
+		bSuccess = false;
+		UE_LOG(LogCoreRedirects, Error, TEXT("FCoreRedirect Test Failed: HasValidCharacters should report Object redirects with \\n in the PackageName as invalid"));
+	}
+	if (FCoreRedirectObjectName(TEXT("/Foo/_Verse/Foo.Foo:\nNew")).HasValidCharacters(ECoreRedirectFlags::Type_Object))
+	{
+		bSuccess = false;
+		UE_LOG(LogCoreRedirects, Error, TEXT("FCoreRedirect Test Failed: HasValidCharacters should report verse Object redirects with \\n in the ObjectName as invalid"));
+	}
+	if (FCoreRedirectObjectName(TEXT("/Foo/_Verse/Foo.\nFoo:New")).HasValidCharacters(ECoreRedirectFlags::Type_Object))
+	{
+		bSuccess = false;
+		UE_LOG(LogCoreRedirects, Error, TEXT("FCoreRedirect Test Failed: HasValidCharacters should report verse Object redirects with \\n in the OuterName as invalid"));
+	}
+	if (FCoreRedirectObjectName(TEXT("/Foo/_Verse/\nFoo.Foo:New")).HasValidCharacters(ECoreRedirectFlags::Type_Object))
+	{
+		bSuccess = false;
+		UE_LOG(LogCoreRedirects, Error, TEXT("FCoreRedirect Test Failed: HasValidCharacters should report verse Object redirects with \\n in the PackageName as invalid"));
+	}
+
+	// Blueprints allow almost anything to be an ObjectName, but should complain about outers and package names with special characters
+	if (!FCoreRedirectObjectName(TEXT("/Foo/Foo.Foo:$New")).HasValidCharacters(ECoreRedirectFlags::Type_Object))
+	{
+		bSuccess = false;
+		UE_LOG(LogCoreRedirects, Error, TEXT("FCoreRedirect Test Failed: HasValidCharacters should report Object redirects with $ in the ObjectName as valid"));
+	}
+	if (FCoreRedirectObjectName(TEXT("/Foo/Foo.$Foo:New")).HasValidCharacters(ECoreRedirectFlags::Type_Object))
+	{
+		bSuccess = false;
+		UE_LOG(LogCoreRedirects, Error, TEXT("FCoreRedirect Test Failed: HasValidCharacters should report Object redirects with $ in the OuterName as invalid"));
+	}
+	if (FCoreRedirectObjectName(TEXT("/Foo/$Foo.Foo:New")).HasValidCharacters(ECoreRedirectFlags::Type_Object))
+	{
+		bSuccess = false;
+		UE_LOG(LogCoreRedirects, Error, TEXT("FCoreRedirect Test Failed: HasValidCharacters should report Object redirects with $ in the PackageName as invalid"));
+	}
+	// Verse is much more permissive and allows $ anywhere
+	if (!FCoreRedirectObjectName(TEXT("/Foo/_Verse/Foo.Foo:$New")).HasValidCharacters(ECoreRedirectFlags::Type_Object))
+	{
+		bSuccess = false;
+		UE_LOG(LogCoreRedirects, Error, TEXT("FCoreRedirect Test Failed: HasValidCharacters should report verse Object redirects with $ in the ObjectName as valid"));
+	}
+	if (!FCoreRedirectObjectName(TEXT("/Foo/_Verse/Foo.$Foo:New")).HasValidCharacters(ECoreRedirectFlags::Type_Object))
+	{
+		bSuccess = false;
+		UE_LOG(LogCoreRedirects, Error, TEXT("FCoreRedirect Test Failed: HasValidCharacters should report verse Object redirects with $ in the OuterName as valid"));
+	}
+	if (!FCoreRedirectObjectName(TEXT("/Foo/_Verse/$Foo.Foo:New")).HasValidCharacters(ECoreRedirectFlags::Type_Object))
+	{
+		bSuccess = false;
+		UE_LOG(LogCoreRedirects, Error, TEXT("FCoreRedirect Test Failed: HasValidCharacters should report verse Object redirects with $ in the PackageName as valid"));
+	}
+
 
 	// Check removed
 	if (!IsKnownMissing(ECoreRedirectFlags::Type_Package, FCoreRedirectObjectName(TEXT("/Game/RemovedPackage"))))
@@ -1973,91 +2332,203 @@ bool FCoreRedirects::RunTests()
 		UE_LOG(LogCoreRedirects, Error, TEXT("FCoreRedirect Test Failed: /Game/NotRemovedPackage should no longer be removed!"));
 	}
 
-	// Restore old state
-	RedirectTypeMap = MoveTemp(BackupMap);
-#if WITH_EDITOR
-	GRedirectionSummary = MoveTemp(BackupSummary);
-#endif
-
 	UE_LOG(LogCoreRedirects, Log, TEXT("FCoreRedirect Test %s!"), (bSuccess ? TEXT("Passed") : TEXT("Failed")));
 	return bSuccess;
 }
 
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCoreRedirectObjectNameTest, "System.Core.Misc.CoreRedirects.FCoreRedirectObjectName", EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FCoreRedirectObjectNameTest::RunTest(const FString& Parameters)
+{
+	FCoreRedirectObjectName Parent;
+	FCoreRedirectObjectName Child;
+	FCoreRedirectObjectName ExpectedChild;
+	FCoreRedirectObjectName ExpectedParent;
+	FName NamePackage(TEXT("/Root/Package"));
+	FName NameA(TEXT("A"));
+	FName NameB(TEXT("B"));
+	FName NameC(TEXT("C"));
+	FName NameD(TEXT("D"));
+	FName NameADotB(TEXT("A.B"));
+	FName NameADotBDotC(TEXT("A.B.C"));
+
+	// AppendObjectName
+	Parent = FCoreRedirectObjectName(NAME_None, NAME_None, NAME_None);
+	ExpectedChild = FCoreRedirectObjectName(NAME_None, NAME_None, NamePackage);
+	Child = FCoreRedirectObjectName::AppendObjectName(Parent, NamePackage);
+	TestTrue(TEXT("AppendObjectName(Empty + Package)"), Child == ExpectedChild);
+
+	Parent = FCoreRedirectObjectName(NAME_None, NAME_None, NamePackage);
+	ExpectedChild = FCoreRedirectObjectName(NameA, NAME_None, NamePackage);
+	Child = FCoreRedirectObjectName::AppendObjectName(Parent, NameA);
+	TestTrue(TEXT("AppendObjectName(Package + A)"), Child == ExpectedChild);
+
+	Parent = FCoreRedirectObjectName(NameA, NAME_None, NamePackage);
+	ExpectedChild = FCoreRedirectObjectName(NameB, NameA, NamePackage);
+	Child = FCoreRedirectObjectName::AppendObjectName(Parent, NameB);
+	TestTrue(TEXT("AppendObjectName(Package.A + B)"), Child == ExpectedChild);
+
+	Parent = FCoreRedirectObjectName(NameB, NameA, NamePackage);
+	ExpectedChild = FCoreRedirectObjectName(NameC, NameADotB, NamePackage);
+	Child = FCoreRedirectObjectName::AppendObjectName(Parent, NameC);
+	TestTrue(TEXT("AppendObjectName(Package.A.B + C)"), Child == ExpectedChild);
+
+	Parent = FCoreRedirectObjectName(NameC, NameADotB, NamePackage);
+	ExpectedChild = FCoreRedirectObjectName(NameD, NameADotBDotC, NamePackage);
+	Child = FCoreRedirectObjectName::AppendObjectName(Parent, NameD);
+	TestTrue(TEXT("AppendObjectName(Package.A.B.C + D)"), Child == ExpectedChild);
+
+	// Verify these edge cases do not crash, but we do not provide a contract for what they mean.
+	// ObjectName with no PackageName
+	Parent = FCoreRedirectObjectName(NameA, NAME_None, NAME_None);
+	FCoreRedirectObjectName::AppendObjectName(Parent, NameB);
+
+	// ObjectName and OuterName with no PackageName
+	Parent = FCoreRedirectObjectName(NameB, NameA, NAME_None);
+	FCoreRedirectObjectName::AppendObjectName(Parent, NameC);
+
+	// OuterName with no ObjectName and no PackageName
+	Parent = FCoreRedirectObjectName(NAME_None, NameA, NAME_None);
+	FCoreRedirectObjectName::AppendObjectName(Parent, NameB);
+
+	// OuterName and ObjectName with no PackageName
+	Parent = FCoreRedirectObjectName(NameB, NameA, NAME_None);
+	FCoreRedirectObjectName::AppendObjectName(Parent, NameC);
+
+	// OuterName and PackageName with no ObjectName
+	Parent = FCoreRedirectObjectName(NAME_None, NameA, NamePackage);
+	FCoreRedirectObjectName::AppendObjectName(Parent, NameB);
+
+
+	// GetParent
+	Child = FCoreRedirectObjectName(NAME_None, NAME_None, NAME_None);
+	ExpectedParent = FCoreRedirectObjectName(NAME_None, NAME_None, NAME_None);
+	Parent = FCoreRedirectObjectName::GetParent(Child);
+	TestTrue(TEXT("GetParent(Empty)"), Parent == ExpectedParent);
+
+	Child = FCoreRedirectObjectName(NAME_None, NAME_None, NamePackage);
+	ExpectedParent = FCoreRedirectObjectName(NAME_None, NAME_None, NAME_None);
+	Parent = FCoreRedirectObjectName::GetParent(Child);
+	TestTrue(TEXT("GetParent(Package)"), Parent == ExpectedParent);
+
+	Child = FCoreRedirectObjectName(NameA, NAME_None, NamePackage);
+	ExpectedParent = FCoreRedirectObjectName(NAME_None, NAME_None, NamePackage);
+	Parent = FCoreRedirectObjectName::GetParent(Child);
+	TestTrue(TEXT("GetParent(Package.A)"), Parent == ExpectedParent);
+
+	Child = FCoreRedirectObjectName(NameC, NameADotB, NamePackage);
+	ExpectedParent = FCoreRedirectObjectName(NameB, NameA, NamePackage);
+	Parent = FCoreRedirectObjectName::GetParent(Child);
+	TestTrue(TEXT("GetParent(Package.A.B)"), Parent == ExpectedParent);
+
+	Child = FCoreRedirectObjectName(NameD, NameADotBDotC, NamePackage);
+	ExpectedParent = FCoreRedirectObjectName(NameC, NameADotB, NamePackage);
+	Parent = FCoreRedirectObjectName::GetParent(Child);
+	TestTrue(TEXT("GetParent(Package.A.B.C)"), Parent == ExpectedParent);
+
+	// Verify these edge cases do not crash, but we do not provide a contract for what they mean.
+	// ObjectName with no PackageName
+	Child = FCoreRedirectObjectName(NameA, NAME_None, NAME_None);
+	FCoreRedirectObjectName::GetParent(Child);
+
+	// ObjectName and OuterName with no PackageName
+	Child = FCoreRedirectObjectName(NameB, NameA, NAME_None);
+	FCoreRedirectObjectName::GetParent(Child);
+
+	// OuterName with no ObjectName and no PackageName
+	Child = FCoreRedirectObjectName(NAME_None, NameA, NAME_None);
+	FCoreRedirectObjectName::GetParent(Child);
+
+	// OuterName and ObjectName with no PackageName
+	Child = FCoreRedirectObjectName(NameB, NameA, NAME_None);
+	FCoreRedirectObjectName::GetParent(Child);
+
+	// OuterName and PackageName with no ObjectName
+	Child = FCoreRedirectObjectName(NAME_None, NameA, NamePackage);
+	FCoreRedirectObjectName::GetParent(Child);
+
+	return true;
+}
+#endif
+
+
 void FCoreRedirects::AddAssetRedirects(const TMap<FSoftObjectPath, FSoftObjectPath>& InRedirects)
 {
-	if (InRedirects.Num() > 0)
+	if (InRedirects.IsEmpty())
 	{
-		FCoreRedirectorScopeLockForWrite ScopeLock(RWLock);
-		FRedirectNameMap* ExistingMap = &RedirectTypeMap.FindOrAdd(ECoreRedirectFlags::Type_Asset);
-		int32 NumAdded = 0;
-		int32 NumSkipped = 0;
-		for (const TPair<FSoftObjectPath, FSoftObjectPath>& Pair : InRedirects)
+		return;
+	}
+
+	FScopeCoreRedirectsWriteLockedContext LockedContext(FCoreRedirectsContext::GetThreadContext());
+	FRedirectNameMap* ExistingMap = &LockedContext.Get().GetRedirectTypeMap().FindOrAdd(ECoreRedirectFlags::Type_Asset);
+	int32 NumAdded = 0;
+	int32 NumSkipped = 0;
+	for (const TPair<FSoftObjectPath, FSoftObjectPath>& Pair : InRedirects)
+	{
+		// Asset redirects are, by definition, not package redirects
+		if (Pair.Key.GetLongPackageFName().IsNone() || Pair.Value.GetAssetFName().IsNone())
 		{
-			// Asset redirects are, by definition, not package redirects
-			if (Pair.Key.GetLongPackageFName().IsNone() || Pair.Value.GetAssetFName().IsNone())
+			UE_LOG(LogCoreRedirects, Warning, TEXT("Attempted to register asset redirector that was missing a package or object name. Redirector was from %s to %s"),
+				*Pair.Key.ToString(), *Pair.Value.ToString());
+			NumSkipped++;
+			continue;
+		}
+
+		// Asset redirects use the package as the lookup key but contain multiple redirects underneath
+		// Conceptually, for each object redirector we add two core redirects: one for the package and one for the object itself
+		// In practice, we can just add the package redirect the first time
+
+		FCoreRedirect ObjectRedirector(ECoreRedirectFlags::Type_Asset, Pair.Key.ToString(), Pair.Value.ToString());
+		TArray<FCoreRedirect>& ExistingRedirects = ExistingMap->RedirectMap.FindOrAdd(ObjectRedirector.GetSearchKey());
+
+		if (ExistingRedirects.Num() == 0)
+		{
+			// This is a new redirector. Add two entries, one for the package first
+			FCoreRedirect PackageRedirect(ECoreRedirectFlags::Type_Asset, 
+				Pair.Key.GetLongPackageName(), Pair.Value.GetLongPackageName());
+
+			ExistingRedirects.Add(PackageRedirect);
+		}
+
+		// Check that, among the existing redirects, this one won't be a duplicate. Don't bother checking the package entry
+		bool bShouldAddRedirect = true;
+		for (int32 RedirectIndex = 1; RedirectIndex < ExistingRedirects.Num(); RedirectIndex++)
+		{
+			if (Pair.Key.GetLongPackageFName() == ExistingRedirects[RedirectIndex].OldName.PackageName
+				&& Pair.Key.GetAssetName() == ExistingRedirects[RedirectIndex].OldName.ObjectName)
 			{
-				UE_LOG(LogCoreRedirects, Warning, TEXT("Attempted to register asset redirector that was missing a package or object name. Redirector was from %s to %s"),
-					*Pair.Key.ToString(), *Pair.Value.ToString());
+				const FCoreRedirectObjectName& ExistingTargetName = ExistingRedirects[0].NewName;
+
+				UE_LOGFMT(LogCoreRedirects, Error, "Skipping new redirect target '{target}' due to existing map from '{source}' to '{dest}'",
+					Pair.Value.ToString(), Pair.Key.ToString(), ExistingTargetName.ToString());
+
+				bShouldAddRedirect = false;
 				NumSkipped++;
-				continue;
-			}
-
-			// Asset redirects use the package as the lookup key but contain multiple redirects underneath
-			// Conceptually, for each object redirector we add two core redirects: one for the package and one for the object itself
-			// In practice, we can just add the package redirect the first time
-
-			FCoreRedirect ObjectRedirector(ECoreRedirectFlags::Type_Asset, Pair.Key.ToString(), Pair.Value.ToString());
-			TArray<FCoreRedirect>& ExistingRedirects = ExistingMap->RedirectMap.FindOrAdd(ObjectRedirector.GetSearchKey());
-
-			if (ExistingRedirects.Num() == 0)
-			{
-				// This is a new redirector. Add two entries, one for the package first
-				FCoreRedirect PackageRedirect(ECoreRedirectFlags::Type_Asset, 
-					Pair.Key.GetLongPackageName(), Pair.Value.GetLongPackageName());
-
-				ExistingRedirects.Add(PackageRedirect);
-			}
-
-			// Check that, among the existing redirects, this one won't be a duplicate. Don't bother checking the package entry
-			bool bShouldAddRedirect = true;
-			for (int32 RedirectIndex = 1; RedirectIndex < ExistingRedirects.Num(); RedirectIndex++)
-			{
-				if (Pair.Key.GetLongPackageFName() == ExistingRedirects[RedirectIndex].OldName.PackageName
-					&& Pair.Key.GetAssetName() == ExistingRedirects[RedirectIndex].OldName.ObjectName)
-				{
-					const FCoreRedirectObjectName& ExistingTargetName = ExistingRedirects[0].NewName;
-
-					UE_LOGFMT(LogCoreRedirects, Error, "Skipping new redirect target '{target}' due to existing map from '{source}' to '{dest}'",
-						Pair.Value.ToString(), Pair.Key.ToString(), ExistingTargetName.ToString());
-
-					bShouldAddRedirect = false;
-					NumSkipped++;
-					break;
-				}
-			}
-
-			if (bShouldAddRedirect)
-			{
-				ExistingRedirects.Add(ObjectRedirector);
-				NumAdded++;
+				break;
 			}
 		}
 
-		UE_LOG(LogCoreRedirects, Display, 
-			TEXT("Object redirects provided to FCoreRedirects: %d. Redirects add: %d. Redirects skipped: %d"),
-			InRedirects.Num(), NumAdded, NumSkipped);
-
-		if (IsInDebugMode())
+		if (bShouldAddRedirect)
 		{
-			ValidateAssetRedirects();
+			ExistingRedirects.Add(ObjectRedirector);
+			NumAdded++;
 		}
+	}
+
+	UE_LOG(LogCoreRedirects, Display, 
+		TEXT("Object redirects provided to FCoreRedirects: %d. Redirects add: %d. Redirects skipped: %d"),
+		InRedirects.Num(), NumAdded, NumSkipped);
+
+	if (LockedContext.Get().IsInDebugMode())
+	{
+		ValidateAssetRedirects();
 	}
 }
 
 void FCoreRedirects::RemoveAllAssetRedirects()
 {
-	FCoreRedirectorScopeLockForWrite ScopeLock(RWLock);
-	FRedirectNameMap* ExistingMap = &RedirectTypeMap.FindOrAdd(ECoreRedirectFlags::Type_Asset);
+	FScopeCoreRedirectsWriteLockedContext LockedContext(FCoreRedirectsContext::GetThreadContext());
+	FRedirectNameMap* ExistingMap = &LockedContext.Get().GetRedirectTypeMap().FindOrAdd(ECoreRedirectFlags::Type_Asset);
 	ExistingMap->RedirectMap.Reset();
 }
 
@@ -2069,8 +2540,8 @@ bool FCoreRedirectTest::RunTest(const FString& Parameters)
 
 bool FCoreRedirects::ReadRedirectsFromIni(const FString& IniName)
 {
-	FCoreRedirectorScopeLockForWrite ScopeLock(RWLock);
-	Initialize();
+	FScopeCoreRedirectsWriteLockedContext LockedContext(FCoreRedirectsContext::GetThreadContext());
+	ensureMsgf(IsInitialized(), TEXT("FCoreRedirects must be initialized on the game thread before use."));
 
 	if (GConfig)
 	{
@@ -2101,7 +2572,7 @@ bool FCoreRedirects::ReadRedirectsFromIni(const FString& IniName)
 
 				FParse::Value(*ValueString, TEXT("OverrideClassName="), OverrideClassName);
 
-				ECoreRedirectFlags* FlagPtr = ConfigKeyMap.Find(It.Key());
+				ECoreRedirectFlags* FlagPtr = LockedContext.Get().GetConfigKeyMap().Find(It.Key());
 
 				// If valid type
 				if (FlagPtr)
@@ -2160,12 +2631,6 @@ bool FCoreRedirects::ReadRedirectsFromIni(const FString& IniName)
 							OldName.RightChopInline(WildcardMarker.Len(), EAllowShrinking::No);
 						}
 
-						// UE-209583 - Convert prefix and suffix matches to substring matches since prefix/suffix is currently unoptimized
-						if (bMatchPrefix || bMatchSuffix)
-						{
-							bMatchSubstring = true;
-						}
-
 						NewFlags |= bMatchSubstring ? ECoreRedirectFlags::Option_MatchSubstring : ECoreRedirectFlags::None;
 					}
 
@@ -2220,17 +2685,17 @@ bool FCoreRedirects::ReadRedirectsFromIni(const FString& IniName)
 
 bool FCoreRedirects::AddRedirectList(TArrayView<const FCoreRedirect> Redirects, const FString& SourceString)
 {
-	FCoreRedirectorScopeLockForWrite ScopeLock(RWLock);
-	Initialize();
+	FScopeCoreRedirectsWriteLockedContext ScopeLock(FCoreRedirectsContext::GetThreadContext());
+	ensureMsgf(IsInitialized(), TEXT("FCoreRedirects must be initialized on the game thread before use."));
 	return AddRedirectListUnderWriteLock(Redirects, SourceString, ScopeLock);
 }
 
 bool FCoreRedirects::AddRedirectListUnderWriteLock(TArrayView<const FCoreRedirect> Redirects, const FString & SourceString, 
-	const FCoreRedirectorScopeLockForWrite& HeldLock)
+	FScopeCoreRedirectsWriteLockedContext& LockedContext)
 {
 	UE_LOG(LogCoreRedirects, Verbose, TEXT("AddRedirect(%s) adding %d redirects"), *SourceString, Redirects.Num());
 
-	if (IsInDebugMode() && bValidatedOnce)
+	if (LockedContext.Get().IsInDebugMode() && LockedContext.Get().HasValidated())
 	{
 		// Validate on apply because we finished our initial validation pass
 		ValidateRedirectList(Redirects, SourceString);
@@ -2252,10 +2717,11 @@ bool FCoreRedirects::AddRedirectListUnderWriteLock(TArrayView<const FCoreRedirec
 		// Because the validation in HasValidCharacters does not perfectly align with other systems,
 		// there can exist assets which are valid, are referenced by UObjectRedirector assets, but which
 		// fail the check.
-		if (!EnumHasAnyFlags(NewRedirect.RedirectFlags, ECoreRedirectFlags::Type_Asset))
+		if (!!(LockedContext.Get().GetFlags() & FCoreRedirectsContext::EFlags::ValidateAddedRedirects)
+			&& !EnumHasAnyFlags(NewRedirect.RedirectFlags, ECoreRedirectFlags::Type_Asset))
 		{
-			if ((!NewRedirect.OldName.HasValidCharacters(NewRedirect.RedirectFlags) && !FPackageName::IsVersePackage(NewRedirect.OldName.PackageName.ToString()))
-				|| (!NewRedirect.NewName.HasValidCharacters(NewRedirect.RedirectFlags) && !FPackageName::IsVersePackage(NewRedirect.NewName.PackageName.ToString())))
+			if (!NewRedirect.OldName.HasValidCharacters(NewRedirect.RedirectFlags)
+				|| !NewRedirect.NewName.HasValidCharacters(NewRedirect.RedirectFlags))
 			{
 				UE_LOG(LogCoreRedirects, Error, TEXT("AddRedirect(%s) failed to add redirect from %s to %s with invalid characters!"), *SourceString, *NewRedirect.OldName.ToString(), *NewRedirect.NewName.ToString());
 				continue;
@@ -2264,10 +2730,10 @@ bool FCoreRedirects::AddRedirectListUnderWriteLock(TArrayView<const FCoreRedirec
 
 		if (NewRedirect.IsWildcardMatch())
 		{
-			UE_LOG(LogCoreRedirects, Log, TEXT("AddRedirect(%s) has wildcard redirect %s, these are very slow and should be resolved as soon as possible! Please refer to the documentation in Engine/Config/BaseEngine.ini."), *SourceString, *NewRedirect.OldName.ToString());
+			UE_LOG(LogCoreRedirects, Verbose, TEXT("AddRedirect(%s) has wildcard redirect %s, these are very slow and should be resolved as soon as possible! Please refer to the documentation in Engine/Config/BaseEngine.ini."), *SourceString, *NewRedirect.OldName.ToString());
 		}
 		
-		if (AddSingleRedirectUnderWriteLock(NewRedirect, SourceString, HeldLock))
+		if (AddSingleRedirectUnderWriteLock(NewRedirect, SourceString, LockedContext))
 		{
 			bAddedAny = true;
 
@@ -2277,7 +2743,7 @@ bool FCoreRedirects::AddRedirectListUnderWriteLock(TArrayView<const FCoreRedirec
 				FCoreRedirect ValueRedirect = NewRedirect;
 				ValueRedirect.OldName = ValueRedirect.NewName;
 
-				AddSingleRedirectUnderWriteLock(ValueRedirect, SourceString, HeldLock);
+				AddSingleRedirectUnderWriteLock(ValueRedirect, SourceString, LockedContext);
 			}
 		}
 	}
@@ -2286,12 +2752,12 @@ bool FCoreRedirects::AddRedirectListUnderWriteLock(TArrayView<const FCoreRedirec
 }
 
 bool FCoreRedirects::AddSingleRedirectUnderWriteLock(const FCoreRedirect& NewRedirect, const FString& SourceString, 
-	const FCoreRedirectorScopeLockForWrite& HeldLock)
+	FScopeCoreRedirectsWriteLockedContext& LockedContext)
 {
 	const bool bIsWildcardMatch = NewRedirect.IsWildcardMatch();
 	FRedirectNameMap* ExistingNameMap;
 
-	ExistingNameMap = &RedirectTypeMap.FindOrAdd(NewRedirect.RedirectFlags);
+	ExistingNameMap = &LockedContext.Get().GetRedirectTypeMap().FindOrAdd(NewRedirect.RedirectFlags);
 
 	TArray<FCoreRedirect>* ExistingRedirects = nullptr;
 	if (bIsWildcardMatch)
@@ -2376,8 +2842,12 @@ bool FCoreRedirects::AddSingleRedirectUnderWriteLock(const FCoreRedirect& NewRed
 	{
 		ExistingRedirects->Add(NewRedirect);
 	}
+
 #if WITH_EDITOR
-	GRedirectionSummary.Add(NewRedirect, bIsWildcardMatch);
+	if (!!(LockedContext.Get().GetFlags() & FCoreRedirectsContext::EFlags::UseRedirectionSummary))
+	{
+		LockedContext.Get().GetRedirectionSummary().Add(NewRedirect, bIsWildcardMatch);
+	}
 #endif
 
 	return true;
@@ -2385,7 +2855,7 @@ bool FCoreRedirects::AddSingleRedirectUnderWriteLock(const FCoreRedirect& NewRed
 
 bool FCoreRedirects::RemoveRedirectList(TArrayView<const FCoreRedirect> Redirects, const FString& SourceString)
 {
-	FCoreRedirectorScopeLockForWrite ScopeLock(RWLock);
+	FScopeCoreRedirectsWriteLockedContext LockedContext(FCoreRedirectsContext::GetThreadContext());
 	UE_LOG(LogCoreRedirects, Verbose, TEXT("RemoveRedirect(%s) Removing %d redirects"), *SourceString, Redirects.Num());
 
 	bool bRemovedAny = false;
@@ -2403,7 +2873,8 @@ bool FCoreRedirects::RemoveRedirectList(TArrayView<const FCoreRedirect> Redirect
 			continue;
 		}
 
-		if (!RedirectToRemove.OldName.HasValidCharacters(RedirectToRemove.RedirectFlags) || !RedirectToRemove.NewName.HasValidCharacters(RedirectToRemove.RedirectFlags))
+		if (!RedirectToRemove.OldName.HasValidCharacters(RedirectToRemove.RedirectFlags) ||
+			!RedirectToRemove.NewName.HasValidCharacters(RedirectToRemove.RedirectFlags))
 		{
 			UE_LOG(LogCoreRedirects, Error, TEXT("RemoveRedirect(%s) failed to remove redirect from %s to %s with invalid characters!"), *SourceString, *RedirectToRemove.OldName.ToString(), *RedirectToRemove.NewName.ToString());
 			continue;
@@ -2417,10 +2888,10 @@ bool FCoreRedirects::RemoveRedirectList(TArrayView<const FCoreRedirect> Redirect
 
 		if (RedirectToRemove.IsWildcardMatch())
 		{
-			UE_LOG(LogCoreRedirects, Log, TEXT("RemoveRedirect(%s) has wildcard redirect %s, these are very slow and should be resolved as soon as possible! Please refer to the documentation in Engine/Config/BaseEngine.ini."), *SourceString, *RedirectToRemove.OldName.ToString());
+			UE_LOG(LogCoreRedirects, Verbose, TEXT("RemoveRedirect(%s) has wildcard redirect %s, these are very slow and should be resolved as soon as possible! Please refer to the documentation in Engine/Config/BaseEngine.ini."), *SourceString, *RedirectToRemove.OldName.ToString());
 		}
 
-		bRemovedAny |= RemoveSingleRedirectUnderWriteLock(RedirectToRemove, SourceString, ScopeLock);
+		bRemovedAny |= RemoveSingleRedirectUnderWriteLock(RedirectToRemove, SourceString, LockedContext);
 	}
 
 	return bRemovedAny;
@@ -2428,21 +2899,19 @@ bool FCoreRedirects::RemoveRedirectList(TArrayView<const FCoreRedirect> Redirect
 
 bool FCoreRedirects::IsInitialized()
 {
-	// Use an atomic variable rather than take a read lock because we might already be under a read lock
-	return bInitialized.load(std::memory_order_acquire);
+	return FCoreRedirectsContext::GetThreadContext().IsInitialized();
 }
 
 bool FCoreRedirects::IsInDebugMode()
 {
-	// Use an atomic variable rather than take a read lock because we might already be under a read lock
-	return bInDebugMode.load(std::memory_order_relaxed);
+	return FCoreRedirectsContext::GetThreadContext().IsInDebugMode();
 }
 
 bool FCoreRedirects::RemoveSingleRedirectUnderWriteLock(const FCoreRedirect& RedirectToRemove, const FString& SourceString,
-	const FCoreRedirectorScopeLockForWrite& HeldLock)
+	FScopeCoreRedirectsWriteLockedContext& LockedContext)
 {
 	const bool bIsWildcardMatch = RedirectToRemove.IsWildcardMatch();
-	FRedirectNameMap* ExistingNameMap = RedirectTypeMap.Find(RedirectToRemove.RedirectFlags);
+	FRedirectNameMap* ExistingNameMap = LockedContext.Get().GetRedirectTypeMap().Find(RedirectToRemove.RedirectFlags);
 
 	if (!ExistingNameMap)
 	{
@@ -2498,12 +2967,16 @@ bool FCoreRedirects::RemoveSingleRedirectUnderWriteLock(const FCoreRedirect& Red
 	{
 		if (bIsWildcardMatch)
 		{
-			// We removed a substring redirect so we need to regenerate our prediction 
+			// We removed a wildcard redirect so we need to regenerate our prediction 
 			// tables to avoid unnecessary false positives
 			ExistingNameMap->Wildcards->Rebuild();
 		}
+
 #if WITH_EDITOR
-		GRedirectionSummary.Remove(RedirectToRemove, bIsWildcardMatch);
+		if (!!(LockedContext.Get().GetFlags() & FCoreRedirectsContext::EFlags::UseRedirectionSummary))
+		{
+			LockedContext.Get().GetRedirectionSummary().Remove(RedirectToRemove, bIsWildcardMatch);
+		}
 #endif
 	}
 
@@ -2600,12 +3073,12 @@ void FCoreRedirects::ValidateRedirectList(TArrayView<const FCoreRedirect> Redire
 
 void FCoreRedirects::ValidateAllRedirects()
 {
-	FCoreRedirectorScopeLockForRead ReadLock(RWLock);
-	bValidatedOnce = true;
+	FScopeCoreRedirectsReadLockedContext LockedContext(FCoreRedirectsContext::GetThreadContext());
+	LockedContext.Get().SetHasValidated();
 
 	// Validate all existing redirects
 
-	for (const TPair<ECoreRedirectFlags, FRedirectNameMap>& Pair : RedirectTypeMap)
+	for (const TPair<ECoreRedirectFlags, FRedirectNameMap>& Pair : LockedContext.Get().GetRedirectTypeMap())
 	{
 		ECoreRedirectFlags PairFlags = Pair.Key;
 		FString ListName = FString::Printf(TEXT("Type %d"), (int32)PairFlags);
@@ -2616,35 +3089,35 @@ void FCoreRedirects::ValidateAllRedirects()
 		}
 	}
 
-	ValidateAssetRedirectsUnderReadLock(ReadLock);
+	ValidateAssetRedirectsUnderReadLock(LockedContext);
 }
 
 bool FCoreRedirects::ValidateAssetRedirects()
 {
-	FCoreRedirectorScopeLockForRead ReadLock(RWLock);
-	return ValidateAssetRedirectsUnderReadLock(ReadLock);
+	FScopeCoreRedirectsReadLockedContext LockedContext(FCoreRedirectsContext::GetThreadContext());
+	return ValidateAssetRedirectsUnderReadLock(LockedContext);
 }
 
 const TMap<FName, ECoreRedirectFlags>& FCoreRedirects::GetConfigKeyMap()
 {
 	// The config key map is only written to during initialization. That allows us to provide unguarded access after initialization
 	ensureMsgf(IsInitialized(), TEXT("It is not legal to read the config key map until after FCoreRedirects has been initialized."));
-	return ConfigKeyMap;
+	return FCoreRedirectsContext::GetThreadContext().GetConfigKeyMap();
 }
 
 ECoreRedirectFlags FCoreRedirects::GetFlagsForTypeName(FName PackageName, FName TypeName)
 {
 	if (PackageName == GLongCoreUObjectPackageName)
 	{
-		if (TypeName == NAME_Class)
+		if (TypeName == NAME_Class || TypeName == NAME_VerseClass)
 		{
 			return ECoreRedirectFlags::Type_Class;
 		}
-		else if (TypeName == NAME_ScriptStruct)
+		else if (TypeName == NAME_ScriptStruct || TypeName == NAME_VerseStruct)
 		{
 			return ECoreRedirectFlags::Type_Struct;
 		}
-		else if (TypeName == NAME_Enum)
+		else if (TypeName == NAME_Enum || TypeName == NAME_VerseEnum)
 		{
 			return ECoreRedirectFlags::Type_Enum;
 		}
@@ -2690,14 +3163,20 @@ ECoreRedirectFlags FCoreRedirects::GetFlagsForTypeClass(UClass *TypeClass)
 
 UE_DISABLE_OPTIMIZATION_SHIP
 
+template <typename T>
+FORCEINLINE static T& DiscardNoDiscard(T& Ref)
+{
+	return Ref;
+}
+
 // The compiler doesn't like having a massive string table in a single function so split it up
-#define CLASS_REDIRECT(OldName, NewName) Redirects.Emplace_GetRef(ECoreRedirectFlags::Type_Class, TEXT(OldName), TEXT(NewName))
-#define CLASS_REDIRECT_INSTANCES(OldName, NewName) Redirects.Emplace_GetRef(ECoreRedirectFlags::Type_Class | ECoreRedirectFlags::Category_InstanceOnly, TEXT(OldName), TEXT(NewName))
-#define STRUCT_REDIRECT(OldName, NewName) Redirects.Emplace_GetRef(ECoreRedirectFlags::Type_Struct, TEXT(OldName), TEXT(NewName))
-#define ENUM_REDIRECT(OldName, NewName) Redirects.Emplace_GetRef(ECoreRedirectFlags::Type_Enum, TEXT(OldName), TEXT(NewName))
-#define PROPERTY_REDIRECT(OldName, NewName) Redirects.Emplace_GetRef(ECoreRedirectFlags::Type_Property, TEXT(OldName), TEXT(NewName))
-#define FUNCTION_REDIRECT(OldName, NewName) Redirects.Emplace_GetRef(ECoreRedirectFlags::Type_Function, TEXT(OldName), TEXT(NewName))
-#define PACKAGE_REDIRECT(OldName, NewName) Redirects.Emplace_GetRef(ECoreRedirectFlags::Type_Package, TEXT(OldName), TEXT(NewName))
+#define CLASS_REDIRECT(OldName, NewName) DiscardNoDiscard(Redirects.Emplace_GetRef(ECoreRedirectFlags::Type_Class, TEXT(OldName), TEXT(NewName)))
+#define CLASS_REDIRECT_INSTANCES(OldName, NewName) DiscardNoDiscard(Redirects.Emplace_GetRef(ECoreRedirectFlags::Type_Class | ECoreRedirectFlags::Category_InstanceOnly, TEXT(OldName), TEXT(NewName)))
+#define STRUCT_REDIRECT(OldName, NewName) DiscardNoDiscard(Redirects.Emplace_GetRef(ECoreRedirectFlags::Type_Struct, TEXT(OldName), TEXT(NewName)))
+#define ENUM_REDIRECT(OldName, NewName) DiscardNoDiscard(Redirects.Emplace_GetRef(ECoreRedirectFlags::Type_Enum, TEXT(OldName), TEXT(NewName)))
+#define PROPERTY_REDIRECT(OldName, NewName) DiscardNoDiscard(Redirects.Emplace_GetRef(ECoreRedirectFlags::Type_Property, TEXT(OldName), TEXT(NewName)))
+#define FUNCTION_REDIRECT(OldName, NewName) DiscardNoDiscard(Redirects.Emplace_GetRef(ECoreRedirectFlags::Type_Function, TEXT(OldName), TEXT(NewName)))
+#define PACKAGE_REDIRECT(OldName, NewName) DiscardNoDiscard(Redirects.Emplace_GetRef(ECoreRedirectFlags::Type_Package, TEXT(OldName), TEXT(NewName)))
 
 static void RegisterNativeRedirects40(TArray<FCoreRedirect>& Redirects)
 {
@@ -3429,7 +3908,7 @@ static void RegisterNativeRedirects49(TArray<FCoreRedirect>& Redirects)
 
 UE_ENABLE_OPTIMIZATION_SHIP
 
-void FCoreRedirects::RegisterNativeRedirectsUnderWriteLock(const FCoreRedirectorScopeLockForWrite& HeldLock)
+void FCoreRedirects::RegisterNativeRedirectsUnderWriteLock(FScopeCoreRedirectsWriteLockedContext& LockedContext)
 {
 	// Registering redirects here instead of in baseengine.ini is faster to parse and can clean up the ini, but is not required
 	TArray<FCoreRedirect> Redirects;
@@ -3440,80 +3919,10 @@ void FCoreRedirects::RegisterNativeRedirectsUnderWriteLock(const FCoreRedirector
 
 	// 4.10 and later are in baseengine.ini
 
-	AddRedirectListUnderWriteLock(Redirects, TEXT("RegisterNativeRedirects"), HeldLock);
+	AddRedirectListUnderWriteLock(Redirects, TEXT("RegisterNativeRedirects"), LockedContext);
 }
 #else
-void FCoreRedirects::RegisterNativeRedirectsUnderWriteLock(const FCoreRedirectorScopeLock& HeldLock)
+void FCoreRedirects::RegisterNativeRedirectsUnderWriteLock(const FCoreRedirectorScopeLock& HeldLock, FCoreRedirectsContext& Context)
 {
 }
 #endif // UE_WITH_CORE_REDIRECTS
-
-void FCoreRedirects::FRWLockWithExclusiveRecursion::ReadLock()
-{
-	int32 InitialLockOwner = WriteLockOwnerThreadId.load(std::memory_order_relaxed);
-	
-	// Avoid calling GetCurrentThreadId in the common case where we start out unlocked
-	// If we are unowned at the start, then there are three cases to consider:
-	// 1. We are unlocked. In that case we'll pass the InitialLockOwner check and call ReadLock()
-	// 2. We are already in a ReadLock() state. Taking the read lock again will cause us to deadlock. 
-	// That is part of the contract for this lock so it's okay.
-	// 3. We are write locked, in which case we'll enter the first block 
-	if (InitialLockOwner != 0)
-	{
-		// If we are initially write locked, there are two possibilities:
-		// 1. This thread owns the write lock. In that case, it's safe to just bump the recursion count
-		// 2. Another thread owns the write lock, in which case we want to block with a ReadLock()
-		if (InitialLockOwner == FPlatformTLS::GetCurrentThreadId())
-		{
-			// Allow recursive read locking by bumping the recursion count
-			RecursionCount++;
-		}
-		else
-		{
-			InternalLock.ReadLock();
-		}
-	}
-	else
-	{
-		// We may or may not still be locked at this point if another thread took a WriteLock
-		// but it doesn't matter because in either case we want to take a ReadLock and potentially wait
-		InternalLock.ReadLock();
-	}
-}
-
-void FCoreRedirects::FRWLockWithExclusiveRecursion::WriteLock()
-{
-	uint32 CurrentThreadId = FPlatformTLS::GetCurrentThreadId();
-	if (WriteLockOwnerThreadId.load(std::memory_order_relaxed) != CurrentThreadId)
-	{
-		InternalLock.WriteLock();
-		WriteLockOwnerThreadId = CurrentThreadId;
-	}
-	RecursionCount++;
-}
-
-void FCoreRedirects::FRWLockWithExclusiveRecursion::WriteUnlock()
-{
-	ensure(WriteLockOwnerThreadId.load(std::memory_order_relaxed) == FPlatformTLS::GetCurrentThreadId());
-	ensure(RecursionCount > 0);
-	RecursionCount--;
-	if (RecursionCount == 0)
-	{
-		WriteLockOwnerThreadId.store(0, std::memory_order_relaxed);
-		InternalLock.WriteUnlock();
-	}
-}
-
-void FCoreRedirects::FRWLockWithExclusiveRecursion::ReadUnlock()
-{
-	if (RecursionCount > 0)
-	{
-		ensureMsgf(WriteLockOwnerThreadId.load(std::memory_order_relaxed) == FPlatformTLS::GetCurrentThreadId(), 
-			TEXT("Called ReadUnlock() on a lock held exclusively by another thread."));
-		RecursionCount--;
-	}
-	else
-	{
-		InternalLock.ReadUnlock();
-	}
-}

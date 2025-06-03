@@ -5,6 +5,11 @@
 #include "HierarchyTableTypeHandler.h"
 #include "HierarchyTableType.h"
 #include "Modules/ModuleInterface.h"
+#include "HierarchyTable.h"
+#include "UObject/ObjectKey.h"
+
+struct IHierarchyTableColumn;
+class IHierarchyTable;
 
 class FHierarchyTableEditorModule : public IModuleInterface
 {
@@ -13,12 +18,28 @@ public:
 	
 	virtual void ShutdownModule() override;
 
-	void HIERARCHYTABLEEDITOR_API RegisterTableType(const UScriptStruct* HierarchyTableType, const UHierarchyTableTypeHandler_Base* Handler);
+	HIERARCHYTABLEEDITOR_API TSharedRef<IHierarchyTable> CreateHierarchyTableWidget(const TObjectPtr<UHierarchyTable> HierarchyTable);
 
-	void HIERARCHYTABLEEDITOR_API UnregisterTableType(const UScriptStruct* HierarchyTableType);
+	HIERARCHYTABLEEDITOR_API void RegisterTableType(const UScriptStruct* TableType, const UClass* Handler);
 
-	const UHierarchyTableTypeHandler_Base* FindHandler(const UScriptStruct* HierarchyTableType) const;
+	HIERARCHYTABLEEDITOR_API void UnregisterTableType(const UScriptStruct* TableType);
+
+	HIERARCHYTABLEEDITOR_API const TObjectPtr<UHierarchyTable_TableTypeHandler> CreateTableHandler(const TObjectPtr<UHierarchyTable> HierarchyTable);
+
+	HIERARCHYTABLEEDITOR_API const TObjectPtr<UHierarchyTable_TableTypeHandler> CreateTableHandler(const TObjectPtr<const UScriptStruct> TableType);
+
+	HIERARCHYTABLEEDITOR_API void RegisterElementTypeEditorColumns(const UScriptStruct* ElementType, const TArray<TSharedPtr<IHierarchyTableColumn>> Columns);
+
+	HIERARCHYTABLEEDITOR_API void UnregisterElementTypeEditorColumns(const UScriptStruct* ElementType);
+
+	TArray<TSharedPtr<IHierarchyTableColumn>> GetElementTypeEditorColumns(const TObjectPtr<const UHierarchyTable> HierarchyTable);
 
 private:
-	TMap<const UScriptStruct*, const UHierarchyTableTypeHandler_Base*> Handlers;
+	TArray<TWeakObjectPtr<UScriptStruct>> BuiltinTableTypes;
+
+	TArray<TWeakObjectPtr<UScriptStruct>> BuiltinElementTypes;
+
+	TMap<TObjectKey<UScriptStruct>, const UClass*> TableHandlers;
+
+	TMap<TObjectKey<UScriptStruct>, TArray<TSharedPtr<IHierarchyTableColumn>>> EditorColumns;
 };

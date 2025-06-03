@@ -12,8 +12,9 @@
 UCLASS(MinimalAPI)
 class UMaterialExpressionLinearInterpolate : public UMaterialExpression
 {
-	GENERATED_UCLASS_BODY()
+	GENERATED_BODY()
 
+public:
 	UPROPERTY(meta = (RequiredInput = "false", ToolTip = "Defaults to 'ConstA' if not specified"))
 	FExpressionInput A;
 
@@ -25,20 +26,20 @@ class UMaterialExpressionLinearInterpolate : public UMaterialExpression
 
 	/** only used if A is not hooked up */
 	UPROPERTY(EditAnywhere, Category=MaterialExpressionLinearInterpolate, meta=(OverridingInputProperty = "A"))
-	float ConstA;
+	float ConstA = 0.0f;
 
 	/** only used if B is not hooked up */
 	UPROPERTY(EditAnywhere, Category=MaterialExpressionLinearInterpolate, meta=(OverridingInputProperty = "B"))
-	float ConstB;
+	float ConstB = 1.0f;
 
 	/** only used if Alpha is not hooked up */
 	UPROPERTY(EditAnywhere, Category=MaterialExpressionLinearInterpolate, meta=(OverridingInputProperty = "Alpha"))
-	float ConstAlpha;
+	float ConstAlpha = 0.5f;
 
 
 	//~ Begin UMaterialExpression Interface
 #if WITH_EDITOR
-	virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
+	virtual void Build(MIR::FEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual FText GetKeywords() const override {return FText::FromString(TEXT("lerp"));}

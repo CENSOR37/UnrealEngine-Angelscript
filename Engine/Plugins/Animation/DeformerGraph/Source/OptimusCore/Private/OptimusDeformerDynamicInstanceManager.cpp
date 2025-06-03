@@ -2,10 +2,15 @@
 
 #include "OptimusDeformerDynamicInstanceManager.h"
 
+#include "Components/SkeletalMeshComponent.h"
 #include "ControlRig.h"
 #include "IControlRigObjectBinding.h"
 #include "OptimusDeformerInstance.h"
 #include "ControlRig/RigUnit_Optimus.h"
+
+#if WITH_EDITORONLY_DATA
+#include "Animation/MeshDeformerGeometryReadback.h"
+#endif
 
 void UOptimusDeformerDynamicInstanceManager::AllocateResources()
 {
@@ -13,7 +18,7 @@ void UOptimusDeformerDynamicInstanceManager::AllocateResources()
 	
 	DefaultInstance->AllocateResources();
 
-	for (TPair<FGuid, TObjectPtr<UOptimusDeformerInstance>>& GuidToInstance : GuidToRigDeformerInstanceMap)
+	for (TPair<FGuid, TObjectPtr<UOptimusDeformerInstance>>& GuidToInstance : GuidToInstanceMap)
 	{
 		GuidToInstance.Value->AllocateResources();
 	}
@@ -23,9 +28,14 @@ void UOptimusDeformerDynamicInstanceManager::ReleaseResources()
 {
 	// Typically called during recreate render state
 	
+#if WITH_EDITORONLY_DATA
+	// Immediately release readback requests that won't be fulfilled, 
+	GeometryReadbackRequests.Reset();
+#endif // WITH_EDITORONLY_DATA	
+	
 	DefaultInstance->ReleaseResources();
 	
-	for (TPair<FGuid, TObjectPtr<UOptimusDeformerInstance>>& GuidToInstance : GuidToRigDeformerInstanceMap)
+	for (TPair<FGuid, TObjectPtr<UOptimusDeformerInstance>>& GuidToInstance : GuidToInstanceMap)
 	{
 		GuidToInstance.Value->ReleaseResources();
 	}
@@ -35,34 +45,24 @@ void UOptimusDeformerDynamicInstanceManager::EnqueueWork(FEnqueueWorkDesc const&
 {
 	// Runs during UWorld::SendAllEndOfFrameUpdates
 
-	for (FGuid Guid : RigDeformerInstancePendingInit)
+	for (FGuid Guid : GuidsPendingInit)
 	{
-		if (TObjectPtr<UOptimusDeformerInstance>* InstancePtr = GuidToRigDeformerInstanceMap.Find(Guid))
+		if (TObjectPtr<UOptimusDeformerInstance>* InstancePtr = GuidToInstanceMap.Find(Guid))
 		{
+			
 			(*InstancePtr)->AllocateResources();
 		}
 	}
 
-	RigDeformerInstancePendingInit.Reset();
+	GuidsPendingInit.Reset();
 	
 	// Enqueue work
 
-	// Making sure instances in the queue are dispatched sequentially
-	uint8 NumComputeGraphsPossiblyEnqueued = 0;
-	// Used to inform later instances whether specific buffers have valid data in them
-	EMeshDeformerOutputBuffer OutputBuffers = EMeshDeformerOutputBuffer::None;
-	
-	auto EnqueueInstance = [&NumComputeGraphsPossiblyEnqueued, &InDesc, &OutputBuffers](UOptimusDeformerInstance* Instance)
-	{
-		Instance->OutputBuffersFromPreviousInstances = OutputBuffers;
-		OutputBuffers |= Instance->GetOutputBuffers();
-		
-		Instance->GraphSortPriorityOffset = NumComputeGraphsPossiblyEnqueued;
-		NumComputeGraphsPossiblyEnqueued += Instance->ComputeGraphExecInfos.Num();
-		
-		Instance->EnqueueWork(InDesc);
-	};
 
+
+	TArray<UOptimusDeformerInstance*> SortedInstances;
+	SortedInstances.Reserve(GuidToInstanceMap.Num());
+	
 	static const EOptimusDeformerExecutionPhase Phases[] = {
 		EOptimusDeformerExecutionPhase::BeforeDefaultDeformer,
 		EOptimusDeformerExecutionPhase::OverrideDefaultDeformer,
@@ -71,7 +71,7 @@ void UOptimusDeformerDynamicInstanceManager::EnqueueWork(FEnqueueWorkDesc const&
 
 	for (EOptimusDeformerExecutionPhase Phase : Phases)
 	{
-		if (TMap<int32, TArray<FGuid>>* ExecutionGroupQueueMapPtr = InstanceQueueMap.Find(Phase))
+		if (TMap<int32, TArray<FGuid>>* ExecutionGroupQueueMapPtr = ExecutionQueueMap.Find(Phase))
 		{
 			TArray<int32> SortedExecutionGroups;
 			ExecutionGroupQueueMapPtr->GenerateKeyArray(SortedExecutionGroups);
@@ -83,9 +83,9 @@ void UOptimusDeformerDynamicInstanceManager::EnqueueWork(FEnqueueWorkDesc const&
 				int32 LastOverrideExecutionGroup = SortedExecutionGroups.Last();
 				FGuid LastOverrideInstanceGuid = (*ExecutionGroupQueueMapPtr)[LastOverrideExecutionGroup].Last();
 
-				if (TObjectPtr<UOptimusDeformerInstance>* InstancePtr = GuidToRigDeformerInstanceMap.Find(LastOverrideInstanceGuid))
+				if (TObjectPtr<UOptimusDeformerInstance>* InstancePtr = GuidToInstanceMap.Find(LastOverrideInstanceGuid))
 				{
-					EnqueueInstance((*InstancePtr));
+					SortedInstances.Add((*InstancePtr));
 				}
 			}
 			else
@@ -94,9 +94,9 @@ void UOptimusDeformerDynamicInstanceManager::EnqueueWork(FEnqueueWorkDesc const&
 				{
 					for (FGuid Guid : (*ExecutionGroupQueueMapPtr)[ExecutionGroup])
 					{
-						if (TObjectPtr<UOptimusDeformerInstance>* InstancePtr = GuidToRigDeformerInstanceMap.Find(Guid))
+						if (TObjectPtr<UOptimusDeformerInstance>* InstancePtr = GuidToInstanceMap.Find(Guid))
 						{
-							EnqueueInstance((*InstancePtr));
+							SortedInstances.Add((*InstancePtr));
 						}
 					}
 				}
@@ -105,11 +105,44 @@ void UOptimusDeformerDynamicInstanceManager::EnqueueWork(FEnqueueWorkDesc const&
 		else if (Phase == EOptimusDeformerExecutionPhase::OverrideDefaultDeformer)
 		{
 			// Use the default instance if there is no override
-			EnqueueInstance(DefaultInstance);
+			SortedInstances.Add(DefaultInstance);
 		}
 	}
+	
+	// Making sure instances in the queue are dispatched sequentially
+	uint8 NumComputeGraphsPossiblyEnqueued = 0;
+	// Used to inform later instances whether specific buffers have valid data in them
+	EMeshDeformerOutputBuffer OutputBuffers = EMeshDeformerOutputBuffer::None;
+	
+	for (int32 Index = 0; Index < SortedInstances.Num(); Index++)
+	{
+		UOptimusDeformerInstance* Instance = SortedInstances[Index];
+		Instance->OutputBuffersFromPreviousInstances = OutputBuffers;
+		OutputBuffers |= Instance->GetOutputBuffers();
+		
+		Instance->GraphSortPriorityOffset = NumComputeGraphsPossiblyEnqueued;
+		NumComputeGraphsPossiblyEnqueued += Instance->ComputeGraphExecInfos.Num();
 
-	InstanceQueueMap.Reset();
+#if WITH_EDITORONLY_DATA
+		// Readback the deformer geometry after the last deformer executes
+		if (Index == SortedInstances.Num() - 1)
+		{
+			for (TUniquePtr<FMeshDeformerGeometryReadbackRequest>& Request : GeometryReadbackRequests)
+			{
+				Instance->RequestReadbackDeformerGeometry(MoveTemp(Request));
+			}
+		}
+#endif // WITH_EDITORONLY_DATA
+		
+		Instance->EnqueueWork(InDesc);
+	}
+	
+
+	ExecutionQueueMap.Reset();
+#if WITH_EDITORONLY_DATA
+	// Avoid unbounded accumulation of readback requests
+	GeometryReadbackRequests.Reset();
+#endif // WITH_EDITORONLY_DATA
 }
 
 EMeshDeformerOutputBuffer UOptimusDeformerDynamicInstanceManager::GetOutputBuffers() const
@@ -120,82 +153,99 @@ EMeshDeformerOutputBuffer UOptimusDeformerDynamicInstanceManager::GetOutputBuffe
 	return Result;
 }
 
+#if WITH_EDITORONLY_DATA
+bool UOptimusDeformerDynamicInstanceManager::RequestReadbackDeformerGeometry(TUniquePtr<FMeshDeformerGeometryReadbackRequest> InRequest)
+{
+	// These requests are forwarded to the last deformer instance that runs, see EnqueueWork
+	GeometryReadbackRequests.Add(MoveTemp(InRequest));
+	
+	return true;
+}
+#endif // WITH_EDITORONLY_DATA
+
 UMeshDeformerInstance* UOptimusDeformerDynamicInstanceManager::GetInstanceForSourceDeformer()
 {
 	return DefaultInstance;
 }
 
-
-void UOptimusDeformerDynamicInstanceManager::OnControlRigBeginDestroy(UControlRig* InControlRig)
+void UOptimusDeformerDynamicInstanceManager::OnObjectBeginDestroy(IMeshDeformerProducer* InObject)
 {
-	if (TArray<FGuid>* Instances = RigToInstanceGuidsMap.Find(InControlRig))
+	if (TArray<FGuid>* Instances = ProducerToGuidsMap.Find(Cast<UObject>(InObject)))
 	{
 		TArray<FGuid> InstancesToRemove = *Instances;
 		for (FGuid Guid : InstancesToRemove)
 		{
-			if (TObjectPtr<UOptimusDeformerInstance>* InstancePtr = GuidToRigDeformerInstanceMap.Find(Guid))
+			if (TObjectPtr<UOptimusDeformerInstance>* InstancePtr = GuidToInstanceMap.Find(Guid))
 			{
-				(*InstancePtr)->ReleaseResources();
+				if (*InstancePtr)
+				{
+					(*InstancePtr)->ReleaseResources();
+				}
 			}
 
-			GuidToRigDeformerInstanceMap.Remove(Guid);
+			GuidToInstanceMap.Remove(Guid);
 		}
 	}
 	
-	RigToInstanceGuidsMap.Remove(InControlRig);
+	ProducerToGuidsMap.Remove(Cast<UObject>(InObject));
 	
-	InControlRig->OnBeginDestroy().RemoveAll(this);
+	InObject->OnBeginDestroy().RemoveAll(this);
+	
 }
 
 void UOptimusDeformerDynamicInstanceManager::BeginDestroy()
 {
-	TArray<TWeakObjectPtr<UControlRig>> Rigs;
-	RigToInstanceGuidsMap.GenerateKeyArray(Rigs);
+	TArray<TWeakObjectPtr<UObject>> Objects;
+	ProducerToGuidsMap.GenerateKeyArray(Objects);
 
 	// Release resources should have been called, so just unregister callbacks for good measure
 	
-	for (TWeakObjectPtr<UControlRig>& Rig : Rigs)
+	for (TWeakObjectPtr<UObject>& Object : Objects)
 	{
-		if (Rig.IsValid())
+		if (Object.IsValid())
 		{
-			Rig->OnBeginDestroy().RemoveAll(this);
+			if(IMeshDeformerProducer* ManagedObject = Cast<IMeshDeformerProducer>(Object))
+			{
+				ManagedObject->OnBeginDestroy().RemoveAll(this);
+			}
 		}
 	}
 	
 	Super::BeginDestroy();
 }
 
-
-void UOptimusDeformerDynamicInstanceManager::AddRigDeformer(UControlRig* InControlRig, FGuid InInstanceGuid, UOptimusDeformer* InDeformer)
+void UOptimusDeformerDynamicInstanceManager::AddProducerDeformer(IMeshDeformerProducer* InProducer, FGuid InInstanceGuid, UOptimusDeformer* InDeformer)
 {
 	check(IsInGameThread());
 	
-	if (ensure(!GuidToRigDeformerInstanceMap.Contains(InInstanceGuid)))
+	if (ensure(!GuidToInstanceMap.Contains(InInstanceGuid)))
 	{
-		UOptimusDeformerInstance* DeformerInstance = InDeformer->CreateOptimusInstance(CastChecked<USkeletalMeshComponent>(GetOuter()), nullptr);
-		GuidToRigDeformerInstanceMap.Add(InInstanceGuid, DeformerInstance);
-		RigDeformerInstancePendingInit.Add(InInstanceGuid);
+		UOptimusDeformerInstance* DeformerInstance = InDeformer->CreateOptimusInstance(CastChecked<UMeshComponent>(GetOuter()), nullptr);
+		GuidToInstanceMap.Add(InInstanceGuid, DeformerInstance);
+		GuidsPendingInit.Add(InInstanceGuid);
 
-		if (TArray<FGuid>* GuidArray = RigToInstanceGuidsMap.Find(InControlRig))
+		if (TArray<FGuid>* GuidArray = ProducerToGuidsMap.Find(Cast<UObject>(InProducer)))
 		{
 			GuidArray->Add(InInstanceGuid);
 		}
 		else
 		{
-			RigToInstanceGuidsMap.Add(InControlRig, {InInstanceGuid});
+			ProducerToGuidsMap.Add(Cast<UObject>(InProducer), {InInstanceGuid});
 			
 			// First time for this control rig, register some callbacks as well
-			check(!InControlRig->OnBeginDestroy().IsBoundToObject(this));
+			check(!InProducer->OnBeginDestroy().IsBoundToObject(this));
+			
 			// Assuming owning component of the rig cannot change
-			InControlRig->OnBeginDestroy().AddUObject(this, &UOptimusDeformerDynamicInstanceManager::OnControlRigBeginDestroy);
+			UOptimusDeformerDynamicInstanceManager* DeformerInstanceManager = this;
+			InProducer->OnBeginDestroy().AddUObject(this, &UOptimusDeformerDynamicInstanceManager::OnObjectBeginDestroy);
 
 		}
 	}
 }
 
-UOptimusDeformerInstance* UOptimusDeformerDynamicInstanceManager::GetRigDeformer(FGuid InInstanceGuid)
+UOptimusDeformerInstance* UOptimusDeformerDynamicInstanceManager::GetDeformerInstance(FGuid InInstanceGuid)
 {
-	TObjectPtr<UOptimusDeformerInstance>* InstancePtr = GuidToRigDeformerInstanceMap.Find(InInstanceGuid);
+	TObjectPtr<UOptimusDeformerInstance>* InstancePtr = GuidToInstanceMap.Find(InInstanceGuid);
 	
 	if (InstancePtr)
 	{
@@ -205,13 +255,12 @@ UOptimusDeformerInstance* UOptimusDeformerDynamicInstanceManager::GetRigDeformer
 	return nullptr;
 }
 
-
-void UOptimusDeformerDynamicInstanceManager::EnqueueRigDeformer(FGuid InInstanceGuid, EOptimusDeformerExecutionPhase InExecutionPhase, int32 InExecutionGroup)
+void UOptimusDeformerDynamicInstanceManager::EnqueueProducerDeformer(FGuid InInstanceGuid, EOptimusDeformerExecutionPhase InExecutionPhase, int32 InExecutionGroup)
 {
 	// Typically called from anim thread, but there shouldn't be concurrent access to this queue. All rigs running on the current mesh should run sequentially.
 	
-	
-	TArray<FGuid>& InstanceQueueRef = InstanceQueueMap.FindOrAdd(InExecutionPhase).FindOrAdd(InExecutionGroup);
+	FScopeLock ScopeLock(&EnqueueCriticalSection);
+	TArray<FGuid>& InstanceQueueRef = ExecutionQueueMap.FindOrAdd(InExecutionPhase).FindOrAdd(InExecutionGroup);
 	
 	// If we ever get duplicates, it means extra unnecessary instances were added via extra control rig evaluations triggered by user actions like moving a control.
 	// So let's invalidate those instances.

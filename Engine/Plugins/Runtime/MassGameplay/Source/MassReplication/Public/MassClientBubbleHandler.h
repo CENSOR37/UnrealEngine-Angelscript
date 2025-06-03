@@ -4,16 +4,18 @@
 
 #include "MassCommonTypes.h"
 #include "MassReplicationTypes.h"
-#include "MassEntityManager.h"
 #include "Containers/ArrayView.h"
 #include "MassClientBubbleSerializerBase.h"
 #include "MassSpawnerSubsystem.h"
-#include "MassSpawnerTypes.h"
 #include "MassReplicationFragments.h"
 #include "MassReplicationSubsystem.h"
 #include "Engine/World.h"
 #include "MassEntityTemplate.h"
 #include "MassEntityView.h"
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "MassEntityManager.h"
+#include "MassSpawnerTypes.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 
 #include "MassClientBubbleHandler.generated.h"
 
@@ -532,7 +534,7 @@ void TClientBubbleHandlerBase<AgentArrayItem>::PostReplicatedAddEntitiesHelper(c
 
 
 		FMassExecutionContext ExecContext(EntityManager);
-		FMassEntityQuery Query;
+		FMassEntityQuery Query(EntityManager.AsShared());
 
 		AddRequirementsForSpawnQuery(Query);
 
@@ -541,24 +543,25 @@ void TClientBubbleHandlerBase<AgentArrayItem>::PostReplicatedAddEntitiesHelper(c
 		int32 AgentsSpawnIdx = 0;
 
 		Query.ForEachEntityChunk(FMassArchetypeEntityCollection(ArchetypeHandle, Entities, FMassArchetypeEntityCollection::NoDuplicates)
-								, EntityManager, ExecContext, [&AgentsSpawn, &AgentsSpawnIdx, this, ReplicationSubsystem, &ExecContext, &CacheFragmentViewsForSpawnQuery, &SetSpawnedEntityData, &EntityManager](FMassExecutionContext& Context)
+								, ExecContext, [&AgentsSpawn, &AgentsSpawnIdx, this, ReplicationSubsystem, &ExecContext, &CacheFragmentViewsForSpawnQuery
+								, &SetSpawnedEntityData, &EntityManager](FMassExecutionContext& Context)
 			{
 				CacheFragmentViewsForSpawnQuery(ExecContext);
 
 				const TArrayView<FMassNetworkIDFragment> NetworkIDList = Context.GetMutableFragmentView<FMassNetworkIDFragment>();
 
-				for (int32 i = 0; i < Context.GetNumEntities(); ++i)
+				for (FMassExecutionContext::FEntityIterator EntityIt = Context.CreateEntityIterator(); EntityIt; ++EntityIt)
 				{
 					const typename AgentArrayItem::FReplicatedAgentType& AgentSpawn = *AgentsSpawn[AgentsSpawnIdx];
-					const FMassEntityHandle Entity = Context.GetEntity(i);
+					const FMassEntityHandle Entity = Context.GetEntity(EntityIt);
 
-					FMassNetworkIDFragment& NetIDFragment = NetworkIDList[i];
+					FMassNetworkIDFragment& NetIDFragment = NetworkIDList[EntityIt];
 
 					NetIDFragment.NetID = AgentSpawn.GetNetID();
 					ReplicationSubsystem->SetEntity(NetIDFragment.NetID, Entity);
 
 					FMassEntityView EntityView(EntityManager, Entity);
-					SetSpawnedEntityData(EntityView, AgentSpawn, i);
+					SetSpawnedEntityData(EntityView, AgentSpawn, EntityIt);
 
 					++AgentsSpawnIdx;
 				}

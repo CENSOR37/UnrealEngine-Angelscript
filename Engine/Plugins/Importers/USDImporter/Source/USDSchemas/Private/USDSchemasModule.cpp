@@ -2,20 +2,15 @@
 
 #include "USDSchemasModule.h"
 
+#include "Objects/USDSchemaTranslator.h"
 #include "USDMemory.h"
-#include "USDSchemaTranslator.h"
 #include "USDTypesConversion.h"
-
-#if WITH_EDITOR
-#include "MDLImporterModule.h"
-#endif	  // #if WITH_EDITOR
 
 #include "AnalyticsEventAttribute.h"
 #include "Modules/ModuleManager.h"
 
 #if USE_USD_SDK
 #include "Custom/MaterialXUSDShadeMaterialTranslator.h"
-#include "Custom/MDLUSDShadeMaterialTranslator.h"
 #include "USDGeomCameraTranslator.h"
 #include "USDGeometryCacheTranslator.h"
 #include "USDGeomMeshTranslator.h"
@@ -44,7 +39,7 @@ public:
 #if USE_USD_SDK
 		LLM_SCOPE_BYTAG(Usd);
 
-		FUsdSchemaTranslatorRegistry& Registry = GetTranslatorRegistry();
+		FUsdSchemaTranslatorRegistry& Registry = FUsdSchemaTranslatorRegistry::Get();
 
 		// Register the default translators
 		TranslatorHandles = {
@@ -61,7 +56,8 @@ public:
 			Registry.Register<FUsdShadeMaterialTranslator>(TEXT("UsdShadeMaterial")),
 			Registry.Register<FUsdLuxLightTranslator>(TEXT("UsdLuxBoundableLightBase")),
 			Registry.Register<FUsdLuxLightTranslator>(TEXT("UsdLuxNonboundableLightBase")),
-			Registry.Register<FUsdVolVolumeTranslator>(TEXT("UsdVolVolume"))};
+			Registry.Register<FUsdVolVolumeTranslator>(TEXT("UsdVolVolume"))
+		};
 
 #if WITH_EDITOR
 		UsdUnreal::MaterialUtils::RegisterRenderContext(UnrealIdentifiers::MaterialXRenderContext);
@@ -80,12 +76,6 @@ public:
 				 // It doesn't seem possible to create SoundWave assets at runtime at the moment, for whatever reason
 				 Registry.Register<FUsdMediaSpatialAudioTranslator>(TEXT("UsdMediaSpatialAudio"))}
 			);
-
-			if (IMDLImporterModule* MDLImporterModule = FModuleManager::Get().LoadModulePtr<IMDLImporterModule>(TEXT("MDLImporter")))
-			{
-				UsdUnreal::MaterialUtils::RegisterRenderContext(UnrealIdentifiers::MdlRenderContext);
-				TranslatorHandles.Add(Registry.Register<FMdlUsdShadeMaterialTranslator>(TEXT("UsdShadeMaterial")));
-			}
 		}
 #endif	  // WITH_EDITOR
 
@@ -96,7 +86,7 @@ public:
 
 	virtual void ShutdownModule() override
 	{
-		FUsdSchemaTranslatorRegistry& Registry = GetTranslatorRegistry();
+		FUsdSchemaTranslatorRegistry& Registry = FUsdSchemaTranslatorRegistry::Get();
 
 		for (const FRegisteredSchemaTranslatorHandle& TranslatorHandle : TranslatorHandles)
 		{
@@ -104,14 +94,13 @@ public:
 		}
 
 #if USE_USD_SDK && WITH_EDITOR
-		UsdUnreal::MaterialUtils::UnregisterRenderContext(UnrealIdentifiers::MdlRenderContext);
 		UsdUnreal::MaterialUtils::UnregisterRenderContext(UnrealIdentifiers::MaterialXRenderContext);
 #endif	  // WITH_EDITOR
 	}
 
 	virtual FUsdSchemaTranslatorRegistry& GetTranslatorRegistry() override
 	{
-		return UsdSchemaTranslatorRegistry;
+		return FUsdSchemaTranslatorRegistry::Get();
 	}
 
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
@@ -122,8 +111,6 @@ public:
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 protected:
-	FUsdSchemaTranslatorRegistry UsdSchemaTranslatorRegistry;
-
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	FUsdRenderContextRegistry UsdRenderContextRegistry;
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
@@ -240,7 +227,8 @@ void UsdUnreal::Analytics::CollectSchemaAnalytics(const UE::FUsdStage& Stage, co
 		"Volume",
 		"VolumeLightAPI",
 		"Xform",
-		"XformCommonAPI"};
+		"XformCommonAPI"
+	};
 
 	// clang-format off
 	// "Interesting" here means either something we don't support, or something that would be interesting
@@ -388,8 +376,7 @@ void UsdUnreal::Analytics::CollectSchemaAnalytics(const UE::FUsdStage& Stage, co
 		}
 	}
 
-	IUsdSchemasModule& UsdSchemasModule = FModuleManager::Get().LoadModuleChecked<IUsdSchemasModule>(TEXT("USDSchemas"));
-	FUsdSchemaTranslatorRegistry& Registry = UsdSchemasModule.GetTranslatorRegistry();
+	FUsdSchemaTranslatorRegistry& Registry = FUsdSchemaTranslatorRegistry::Get();
 	int32 SchemaTranslatorCount = Registry.GetExternalSchemaTranslatorCount();
 	if (SchemaTranslatorCount > 0)
 	{

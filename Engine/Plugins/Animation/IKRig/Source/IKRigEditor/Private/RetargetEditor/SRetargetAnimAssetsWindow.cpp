@@ -26,8 +26,10 @@
 #include "Editor/EditorPerProjectUserSettings.h"
 #include "RetargetEditor/IKRetargetAnimInstance.h"
 #include "RetargetEditor/IKRetargetEditorController.h"
+#include "Retargeter/RetargetOps/FKChainsOp.h"
 #include "Retargeter/RetargetOps/PinBoneOp.h"
 #include "Retargeter/RetargetOps/RootMotionGeneratorOp.h"
+#include "Retargeter/RetargetOps/RunIKRigOp.h"
 #include "RigEditor/IKRigAutoCharacterizer.h"
 #include "RigEditor/IKRigController.h"
 #include "Settings/SkeletalMeshEditorSettings.h"
@@ -36,9 +38,6 @@
 #include "Widgets/Input/SEditableTextBox.h"
 
 #define LOCTEXT_NAMESPACE "RetargetAnimAssetWindow"
-
-const FName SRetargetAnimAssetsWindow::LogName = FName("BatchRetargetWindowLog");
-const FText SRetargetAnimAssetsWindow::LogLabel = LOCTEXT("BatchRetargetLogLabel", "Batch Retarget Animations Log");
 
 void SBatchExportPathDialog::Construct(const FArguments& InArgs)
 {
@@ -506,10 +505,10 @@ void SRetargetPoseViewport::Construct(const FArguments& InArgs)
 	PreviewScene.AddComponent(SourceComponent, FTransform::Identity);
 	PreviewScene.AddComponent(TargetComponent, FTransform::Identity);
 
-	UIKRetargetProcessor* Processor = TargetAnimInstance->GetRetargetProcessor();
+	FIKRetargetProcessor* Processor = TargetAnimInstance->GetRetargetProcessor();
 	if (ensure(Processor))
 	{
-		Processor->Log.SetLogTarget(SRetargetAnimAssetsWindow::LogName, SRetargetAnimAssetsWindow::LogLabel);
+		Processor->Log.SetLogTarget(BatchContext->IKRetargetAsset);
 	}
 
 	SetSkeletalMesh(BatchContext->SourceMesh, ERetargetSourceOrTarget::Source);
@@ -526,7 +525,7 @@ void SRetargetPoseViewport::SetSkeletalMesh(USkeletalMesh* InSkeletalMesh, EReta
 	Component->EnablePreview(true, nullptr);
 
 	// translate target sufficiently far from source to avoid them touching on X axis (sideways)
-	const float Offset = SourceComponent->Bounds.GetBox().Max.X + FMath::Abs(TargetComponent->Bounds.GetBox().Min.X);
+	const double Offset = SourceComponent->Bounds.GetBox().Max.X + FMath::Abs(TargetComponent->Bounds.GetBox().Min.X);
 	TargetComponent->SetWorldLocation(FVector(Offset, 0.f, 0.f));
 	
 	// update camera to show both meshes
@@ -561,7 +560,7 @@ bool SRetargetPoseViewport::IsRetargeterValid()
 		return false;
 	}
 
-	UIKRetargetProcessor* Processor = TargetAnimInstance->GetRetargetProcessor();
+	FIKRetargetProcessor* Processor = TargetAnimInstance->GetRetargetProcessor();
 	if (!Processor)
 	{
 		return false;
@@ -666,11 +665,21 @@ void FProceduralRetargetAssets::AutoGenerateIKRetargetAsset()
 
 	const UIKRetargeterController* RetargetController = UIKRetargeterController::GetController(Retargeter);
 	
-	FScopedReinitializeIKRetargeter Reinitialize(RetargetController);
+	FScopedReinitializeIKRetargeter Reinitialize(RetargetController, ERetargetRefreshMode::ProcessorAndOpStack);
 
 	// re-assign both IK Rigs
 	RetargetController->SetIKRig(ERetargetSourceOrTarget::Source, SourceIKRig);
 	RetargetController->SetIKRig(ERetargetSourceOrTarget::Target, TargetIKRig);
+
+	// clear the op stack and add default ops
+	// NOTE: this must be done BEFORE generating the retarget pose since it relies on the first op chain mapping
+	RetargetController->RemoveAllOps();
+	RetargetController->AddDefaultOps();
+
+	// use only exact chain mapping in the auto-retarget (default is fuzzy which can map toes to fingers and other chaos)
+	FIKRetargetFKChainsOp* FKChainOp = RetargetController->GetFirstRetargetOpOfType<FIKRetargetFKChainsOp>();
+	constexpr bool bForceRemap = true;
+	FKChainOp->ChainMapping.AutoMapChains(EAutoMapChainType::Exact, bForceRemap);
 
 	// reset and regenerate the target retarget pose
 	const FName TargetRetargetPoseName = RetargetController->GetCurrentRetargetPoseName(ERetargetSourceOrTarget::Target);
@@ -688,46 +697,46 @@ void FProceduralRetargetAssets::AutoGenerateIKRetargetAsset()
 			TargetCharacterizationResults.AutoRetargetDefinition.BonesToExcludeFromAutoPose,
 			ERetargetSourceOrTarget::Target);
 	}
-	
-	// disable IK pass because auto-IK is not yet robust enough, still useful for manual editing though
-	FRetargetGlobalSettings GlobalSettings = RetargetController->GetGlobalSettings();
-	GlobalSettings.bEnableIK = false;
-	RetargetController->SetGlobalSettings(GlobalSettings);
 
-	// clear the op stack and regenerate it
-	RetargetController->RemoveAllOps();
+	// disable IK pass because auto-IK is not yet robust enough, still useful for manual editing though
+	FIKRetargetRunIKRigOp* RunIKOp = RetargetController->GetFirstRetargetOpOfType<FIKRetargetRunIKRigOp>();
+	RunIKOp->SetEnabled(false);
 	
-	// add a root motion generator (but only if the skeleton has a root bone separate from the pelvis/retarget root)
+	// setup the root motion generator (but only if the skeleton has a root bone separate from the pelvis)
+	FIKRetargetRootMotionOp* RootOp = RetargetController->GetFirstRetargetOpOfType<FIKRetargetRootMotionOp>();
 	const FName TargetSkeletonRoot = TargetIKRig->GetSkeleton().BoneNames[0];
 	const FName TargetPelvis = TargetCharacterizationResults.AutoRetargetDefinition.RetargetDefinition.RootBone;
 	if (TargetSkeletonRoot != TargetPelvis)
 	{
-		// add a root motion op to the post retarget op stack
-		const int32 RootOpIndex = RetargetController->AddRetargetOp(URootMotionGeneratorOp::StaticClass());
-
 		// if the source does not have a dedicated root bone, configure the root motion to be generated from the pelvis motion on target
 		const FName SourceSkeletonRoot = SourceIKRig->GetSkeleton().BoneNames[0];
 		const FName SourcePelvis = SourceCharacterizationResults.AutoRetargetDefinition.RetargetDefinition.RootBone;
 		if (SourceSkeletonRoot == SourcePelvis)
 		{
-			if (URootMotionGeneratorOp* RootOp = Cast<URootMotionGeneratorOp>(RetargetController->GetRetargetOpAtIndex(RootOpIndex)))
-			{
-				RootOp->RootMotionSource = ERootMotionSource::GenerateFromTargetPelvis;
-				RootOp->RootHeightSource = ERootMotionHeightSource::SnapToGround;
-				RootOp->bRotateWithPelvis = true;
-				RootOp->bMaintainOffsetFromPelvis = true;
-			}
+			RootOp->Settings.RootMotionSource = ERootMotionSource::GenerateFromTargetPelvis;
+			RootOp->Settings.RootHeightSource = ERootMotionHeightSource::SnapToGround;
+			RootOp->Settings.bRotateWithPelvis = true;
+			RootOp->Settings.bMaintainOffsetFromPelvis = true;
 		}
+	}
+	else
+	{
+		// the pelvis IS the root, so we let the Pelvis op handle "root" motion
+		RootOp->SetEnabled(false);
 	}
 	
 	// setup a "Pin Bone Op" to pin IK bones to the new target locations
-	const int32 PinBonesOpIndex = RetargetController->AddRetargetOp(UPinBoneOp::StaticClass());
-	UPinBoneOp* PinBoneOp = CastChecked<UPinBoneOp>(RetargetController->GetRetargetOpAtIndex(PinBonesOpIndex));
-	PinBoneOp->bMaintainOffset = false;
+	RetargetController->AddRetargetOp(FIKRetargetPinBoneOp::StaticStruct());
+	FIKRetargetPinBoneOp* PinBoneOp = RetargetController->GetFirstRetargetOpOfType<FIKRetargetPinBoneOp>();
+	PinBoneOp->Settings.TranslationMode = EPinBoneTranslationMode::CopyGlobalPosition;
+	PinBoneOp->Settings.RotationMode = EPinBoneRotationMode::CopyGlobalRotation;
 	const TArray<FBoneToPin>& AllBonesToPin = TargetCharacterizationResults.AutoRetargetDefinition.BonesToPin.GetBonesToPin();
 	for (const FBoneToPin& BonesToPin : AllBonesToPin)
 	{
-		PinBoneOp->BonesToPin.Emplace(BonesToPin.BoneToPin, BonesToPin.BoneToPinTo);
+		FPinBoneData PinBoneData;
+		PinBoneData.BoneToCopyFrom.BoneName = BonesToPin.BoneToPinTo;
+		PinBoneData.BoneToCopyTo.BoneName = BonesToPin.BoneToPin;
+		PinBoneOp->Settings.BonesToPin.Add(PinBoneData);
 	}
 }
 
@@ -777,13 +786,8 @@ void SRetargetExporterAssetBrowser::Construct(const FArguments& InArgs, const TS
 
 void SRetargetExporterAssetBrowser::RefreshView()
 {
-	FAssetPickerConfig AssetPickerConfig;
-	
-	// assign "referencer" asset for project filtering
-	// TODO validate this works in UEFN
-	AssetPickerConfig.AdditionalReferencingAssets.Add(FAssetData(RetargetWindow->GetSettings()));
-	
 	// setup filtering
+	FAssetPickerConfig AssetPickerConfig;
 	AssetPickerConfig.Filter.ClassPaths.Add(UAnimBlueprint::StaticClass()->GetClassPathName());
 	AssetPickerConfig.Filter.ClassPaths.Add(UAnimSequence::StaticClass()->GetClassPathName());
 	AssetPickerConfig.Filter.ClassPaths.Add(UAnimMontage::StaticClass()->GetClassPathName());
@@ -906,7 +910,7 @@ SRetargetAnimAssetsWindow::SRetargetAnimAssetsWindow()
 	BatchContext.IKRetargetAsset = ProceduralAssets.Retargeter;
 
 	// register log name
-	Log.SetLogTarget(LogName, LogLabel);
+	Log.SetLogTarget(ProceduralAssets.Retargeter);
 }
 
 TSharedPtr<SWindow> SRetargetAnimAssetsWindow::Window;

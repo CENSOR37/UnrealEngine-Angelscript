@@ -172,8 +172,9 @@ public:
 	/** Set the scroll offset of this view (in items) */
 	SLATE_API void SetScrollOffset( const float InScrollOffset );
 
-	/** Reset the inertial scroll velocity accumulated in the InertialScrollManager */
-	SLATE_API void EndInertialScrolling();
+	/** Reset the inertial scroll velocity accumulated in the InertialScrollManager
+	 * @param bInShouldStopScrollNow true implies the scroll will stop instantly, else the list will scroll until any accumulated scroll offset is cleared. */
+	SLATE_API void EndInertialScrolling(const bool bInShouldStopScrollNow = false);
 
 	/** Add the scroll offset of this view (in items) */
 	SLATE_API void AddScrollOffset(const float InScrollOffsetDelta, bool RefreshList = false);
@@ -207,6 +208,9 @@ public:
 
 	/** Enables/disables being able to scroll using touch input. */
 	SLATE_API void SetIsTouchScrollingEnabled(const bool bInEnableTouchScrolling);
+
+	/** Sets whether items will be selected and focused or only focused when navigating to them. */
+	SLATE_API void SetSelectItemOnNavigation(const bool bInSelectItemOnNavigation);
 
 	/** Sets the multiplier applied when wheel scrolling. Higher numbers will cover more distance per click of the wheel. */
 	SLATE_API void SetWheelScrollMultiplier(float NewWheelScrollMultiplier);
@@ -416,7 +420,10 @@ protected:
 	virtual void NotifyItemScrolledIntoView() = 0;
 
 	/**
-	 * Called when CurrentScrollOffset == TargetScrollOffset at the end of a ::Tick
+	 * Called at the end of a ::Tick when
+	 * - CurrentScrollOffset == TargetScrollOffset 
+	 * - the user is not scrolling
+	 * - the table view is not scrolling from an overscroll position
 	 */
 	virtual void NotifyFinishedScrolling() = 0;
 
@@ -443,8 +450,14 @@ protected:
 
 	/** 
 	 * The fixed offset in lines to always apply to the top/left (depending on orientation) of the list.
-	 * If provided, all non-inertial means of scrolling will settle with exactly this offset of the topmost entry.
-	 * Ex: A value of 0.25 would cause the topmost full entry to be offset down by a quarter length of the preceeding entry.
+	 *
+	 * If provided:
+	 *
+	 * - all non-inertial means of scrolling will settle with exactly this offset of the topmost entry.
+	 *   Ex: A value of 0.25 would cause the topmost full entry to be offset down by a quarter length of the preceding entry.
+	 *   
+	 * - all inertial means of scrolling will, at the end of the scroll, settle with exactly this offset of the entry most in view.
+	 *	 Ex: if at the end of the scroll we see 0.25% of a line and 0.75% of next line at the top/left, the list will scroll to show the second line minus the offset.
 	 */
 	TOptional<double> FixedLineScrollOffset;
 
@@ -462,6 +475,9 @@ protected:
 
 	/** True to allow scrolling by using touch input. */
 	bool bEnableTouchScrolling = true;
+
+	/** If true, items will be "selected" (in addition to focused) when navigating to them. If false, they will only be focused. */
+	bool bSelectItemOnNavigation = true;
 
 	/** The currently displayed scroll offset from the beginning of the list in items. */
 	double CurrentScrollOffset = 0.;
@@ -560,6 +576,12 @@ protected:
 private:
 	/** When true, a refresh should occur the next tick */
 	bool bItemsNeedRefresh = false;
+
+	/** Whether or not the view should scroll to a fixed line offset if the scroll velocity is 0 */
+	bool ShouldScrollToFixedLineOffsetAtZeroVelocity() const;
+
+	/** Whether or not the current scroll is inertial */
+	bool bIsInertialScroll = false;
 
 	union
 	{

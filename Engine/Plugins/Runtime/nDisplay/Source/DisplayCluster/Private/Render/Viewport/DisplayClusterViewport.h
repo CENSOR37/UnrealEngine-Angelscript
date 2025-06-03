@@ -77,6 +77,15 @@ public:
 		return Configuration.Get();
 	}
 
+	virtual const TSharedRef<IDisplayClusterViewportConfiguration, ESPMode::ThreadSafe> GetConfigurationRef() override
+	{
+		return Configuration;
+	}
+	virtual const TSharedRef<const IDisplayClusterViewportConfiguration, ESPMode::ThreadSafe> GetConfigurationRef() const override
+	{
+		return Configuration;
+	}
+
 	/** Get viewport preview API */
 	virtual IDisplayClusterViewportPreview& GetViewportPreview() const override;
 
@@ -161,6 +170,8 @@ public:
 		return CustomPostProcessSettings;
 	}
 
+	virtual bool UseSameOCIO(const IDisplayClusterViewport* InViewportPtr) const override;
+
 	// Setup scene view for rendering specified Context
 	virtual void SetupSceneView(uint32 ContextNum, class UWorld* World, class FSceneViewFamily& InViewFamily, FSceneView& InView) const override;
 
@@ -173,12 +184,7 @@ public:
 
 
 	// Get from logic request for additional targetable resource
-	bool ShouldUseAdditionalTargetableResource() const;
-	bool ShouldUseAdditionalFrameTargetableResource() const;
 	bool ShouldUseFullSizeFrameTargetableResource() const;
-	
-	// Return true if this viewport requires to use any of output resources (OutputPreviewTargetableResources or OutputFrameTargetableResources)
-	bool ShouldUseOutputTargetableResources() const;
 
 	void SetViewportBufferRatio(const float InBufferRatio);
 
@@ -210,8 +216,11 @@ public:
 	/** This function MUST always be called before configuring the viewport at the beginning of each frame. */
 	void ResetRuntimeParameters(const UDisplayClusterConfigurationViewport* InConfigurationViewport = nullptr);
 
-	// Active view extension for this viewport
-	const TArray<FSceneViewExtensionRef> GatherActiveExtensions(FViewport* InViewport) const;
+	/** Collect the view extension active for the desired context of this viewport
+	* @param ViewIndex - view index
+	* @param InViewport - the viewport display
+	*/
+	const TArray<FSceneViewExtensionRef> GatherActiveExtensions(const int32 ViewIndex, FViewport* InViewport) const;
 
 	/** Initialize viewport contexts and resources for new frame
 	 *
@@ -333,11 +342,22 @@ public:
 	/** Returns true if this viewport is to be used as a tile source. */
 	bool CanSplitIntoTiles() const;
 
-	/** Returns true if this viewport should use the RTT. */
-	bool ShouldUseRenderTargetResource() const;
+	/** Returns true if per-view Lumen scene is enabled. */
+	bool ShouldUseLumenPerView() const;
 
-	/** Returns true if this viewport should use internal resources such as Input, Mips, Additional. */
-	bool ShouldUseInternalResources() const;
+	/** Return true if this viewport should freeze render. */
+	bool ShouldFreezeRender() const;
+
+	/** Return true if ViewState should be used by this viewport.*/
+	bool ShouldUseViewStates() const;
+
+	/** Returns true if textures in this viewport with an area larger than the MaxTextureArea limit
+	*  must be reduced to stay within that limit with the same aspect ratio.
+	*/
+	bool ShouldApplyMaxTextureConstraints() const;
+
+	/** Returns true if this viewport should use this type of resource. */
+	bool IsResourceUsed(const EDisplayClusterViewportResource InResourceType) const;
 
 	/** Start a new frame with the specified size. The associated objects and geometries will be updated accordingly. */
 	void BeginNewFrame(const FIntPoint& InRenderFrameSize);
@@ -386,7 +406,7 @@ public:
 	void SetViewportConfigurationData(const UDisplayClusterConfigurationViewport* InConfigurationData);
 
 	/** Support view states for preview. */
-	FSceneViewStateInterface* GetViewState(uint32 ViewIndex);
+	class FSceneViewStateInterface* GetViewState(uint32 ViewIndex);
 
 	/** Cleanup view states. */
 	void CleanupViewState();
@@ -419,6 +439,18 @@ private:
 	float GetClusterRenderTargetRatioMult(const FDisplayClusterRenderFrameSettings& InFrameSettings) const;
 	FIntPoint GetDesiredContextSize(const FIntPoint& InSize, const FDisplayClusterRenderFrameSettings& InFrameSettings) const;
 	float GetCustomBufferRatio(const FDisplayClusterRenderFrameSettings& InFrameSettings) const;
+
+	/** Returns true if this viewport should use this type of resource.
+	* This is function can be used only by the IsResourceUsed();
+	*/
+	bool IsResourceUsedImpl(const EDisplayClusterViewportResource InResourceType) const;
+
+	/** Collect the view extension active for the desired context of this viewport
+	* @param ViewIndex     - view index
+	* @param InViewport    - the viewport display
+	* @param OutExtensions - (out) Extension that can be used by this viewport context
+	*/
+	void ImplGatherActiveExtensions(const int32 ViewIndex, FViewport* InViewport, TArray<FSceneViewExtensionRef>& OutExtensions) const;
 
 public:
 	// Configuration of the current cluster node

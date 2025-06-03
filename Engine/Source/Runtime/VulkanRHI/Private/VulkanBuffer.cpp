@@ -11,7 +11,10 @@
 #include "VulkanLLM.h"
 #include "VulkanRayTracing.h"
 #include "VulkanTransientResourceAllocator.h"
+#include "RHICoreBufferInitializer.h"
 #include "RHICoreStats.h"
+#include "HAL/LowLevelMemStats.h"
+#include "ProfilingDebugging/AssetMetadataTrace.h"
 
 struct FVulkanPendingBufferLock
 {
@@ -19,9 +22,10 @@ struct FVulkanPendingBufferLock
 	uint32 Offset = 0;
 	uint32 Size = 0;
 	EResourceLockMode LockMode = RLM_Num;
+	bool FirstLock = false;
 };
 
-static TMap<FVulkanResourceMultiBuffer*, FVulkanPendingBufferLock> GPendingLocks;
+static TMap<FVulkanBuffer*, FVulkanPendingBufferLock> GPendingLocks;
 static FCriticalSection GPendingLockMutex;
 
 int32 GVulkanForceStagingBufferOnLock = 0;
@@ -33,7 +37,7 @@ static FAutoConsoleVariableRef CVarVulkanForceStagingBufferOnLock(
 	ECVF_RenderThreadSafe
 );
 
-static FORCEINLINE FVulkanPendingBufferLock GetPendingBufferLock(FVulkanResourceMultiBuffer* Buffer)
+static FORCEINLINE FVulkanPendingBufferLock GetPendingBufferLock(FVulkanBuffer* Buffer)
 {
 	FVulkanPendingBufferLock PendingLock;
 
@@ -45,7 +49,7 @@ static FORCEINLINE FVulkanPendingBufferLock GetPendingBufferLock(FVulkanResource
 	return PendingLock;
 }
 
-static FORCEINLINE void AddPendingBufferLock(FVulkanResourceMultiBuffer* Buffer, FVulkanPendingBufferLock& PendingLock)
+static FORCEINLINE void AddPendingBufferLock(FVulkanBuffer* Buffer, FVulkanPendingBufferLock& PendingLock)
 {
 	FScopeLock ScopeLock(&GPendingLockMutex);
 	check(!GPendingLocks.Contains(Buffer));
@@ -69,7 +73,7 @@ static VkDeviceAddress GetBufferDeviceAddress(FVulkanDevice* Device, VkBuffer Bu
 	return 0;
 }
 
-VkBufferUsageFlags FVulkanResourceMultiBuffer::UEToVKBufferUsageFlags(FVulkanDevice* InDevice, EBufferUsageFlags InUEUsage, bool bZeroSize)
+VkBufferUsageFlags FVulkanBuffer::UEToVKBufferUsageFlags(FVulkanDevice* InDevice, EBufferUsageFlags InUEUsage, bool bZeroSize)
 {
 	// Always include TRANSFER_SRC since hardware vendors confirmed it wouldn't have any performance cost and we need it for some debug functionalities.
 	VkBufferUsageFlags OutVkUsage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
@@ -82,7 +86,7 @@ VkBufferUsageFlags FVulkanResourceMultiBuffer::UEToVKBufferUsageFlags(FVulkanDev
 
 	TranslateFlag(BUF_VertexBuffer, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
 	TranslateFlag(BUF_IndexBuffer, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
-	TranslateFlag(BUF_StructuredBuffer, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+	TranslateFlag(BUF_ByteAddressBuffer|BUF_StructuredBuffer, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
 	TranslateFlag(BUF_UniformBuffer, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
 	TranslateFlag(BUF_AccelerationStructure, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR);
 
@@ -112,28 +116,21 @@ VkBufferUsageFlags FVulkanResourceMultiBuffer::UEToVKBufferUsageFlags(FVulkanDev
 	return OutVkUsage;
 }
 
-FVulkanResourceMultiBuffer::FVulkanResourceMultiBuffer(FVulkanDevice* InDevice, FRHIBufferDesc const& InBufferDesc, FRHIResourceCreateInfo& CreateInfo, FRHICommandListBase* InRHICmdList, const FRHITransientHeapAllocation* InTransientHeapAllocation)
-	: FRHIBuffer(InBufferDesc)
+FVulkanBuffer::FVulkanBuffer(FVulkanDevice* InDevice, const FRHIBufferCreateDesc& CreateDesc, const FRHITransientHeapAllocation* InTransientHeapAllocation)
+	: FRHIBuffer(CreateDesc)
 	, VulkanRHI::FDeviceChild(InDevice)
 {
-	VULKAN_TRACK_OBJECT_CREATE(FVulkanResourceMultiBuffer, this);
+	VULKAN_TRACK_OBJECT_CREATE(FVulkanBuffer, this);
 
-	const bool bZeroSize = (InBufferDesc.Size == 0);
-	BufferUsageFlags = UEToVKBufferUsageFlags(InDevice, InBufferDesc.Usage, bZeroSize);
-	
-	#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
-	if (CreateInfo.DebugName)
-	{
-		SetName(CreateInfo.DebugName);
-	}
-	#endif
+	const bool bZeroSize = (CreateDesc.Size == 0);
+	BufferUsageFlags = UEToVKBufferUsageFlags(InDevice, CreateDesc.Usage, bZeroSize);
 
 	if (!bZeroSize)
 	{
 		check(InDevice);
 
 		const bool bUnifiedMem = InDevice->HasUnifiedMemory();
-		const uint32 BufferAlignment = VulkanRHI::FMemoryManager::CalculateBufferAlignment(*InDevice, InBufferDesc.Usage, bZeroSize);
+		const uint32 BufferAlignment = VulkanRHI::FMemoryManager::CalculateBufferAlignment(*InDevice, CreateDesc.Usage, bZeroSize);
 
 		if (InTransientHeapAllocation != nullptr)
 		{
@@ -141,44 +138,23 @@ FVulkanResourceMultiBuffer::FVulkanResourceMultiBuffer(FVulkanDevice* InDevice, 
 			CurrentBufferAlloc.HostPtr = bUnifiedMem ? CurrentBufferAlloc.Alloc.GetMappedPointer(Device) : nullptr;
 			CurrentBufferAlloc.DeviceAddress = GetBufferDeviceAddress(InDevice, CurrentBufferAlloc.Alloc.GetBufferHandle()) + CurrentBufferAlloc.Alloc.Offset;
 			check(CurrentBufferAlloc.Alloc.Offset % BufferAlignment == 0);
-			check(CurrentBufferAlloc.Alloc.Size >= InBufferDesc.Size);
+			check(CurrentBufferAlloc.Alloc.Size >= CreateDesc.Size);
 		}
 		else
 		{
 			AllocateMemory(CurrentBufferAlloc);
 		}
-
-		if (CreateInfo.ResourceArray)
-		{
-			const uint32 CopyDataSize = FMath::Min(InBufferDesc.Size, CreateInfo.ResourceArray->GetResourceDataSize());
-
-			// We know this buffer is not in use by GPU atm. If we do have a direct access initialize it without extra copies
-			if (CurrentBufferAlloc.HostPtr)
-			{
-				FMemory::Memcpy(CurrentBufferAlloc.HostPtr, CreateInfo.ResourceArray->GetResourceData(), CopyDataSize);
-				++LockCounter;
-			}
-			else
-			{
-				check(InRHICmdList);
-				void* Data = Lock(*InRHICmdList, RLM_WriteOnly, CopyDataSize, 0);
-				FMemory::Memcpy(Data, CreateInfo.ResourceArray->GetResourceData(), CopyDataSize);
-				Unlock(*InRHICmdList);
-			}
-
-			CreateInfo.ResourceArray->Discard();
-		}
 	}
 }
 
-FVulkanResourceMultiBuffer::~FVulkanResourceMultiBuffer()
+FVulkanBuffer::~FVulkanBuffer()
 {
-	VULKAN_TRACK_OBJECT_DELETE(FVulkanResourceMultiBuffer, this);
+	VULKAN_TRACK_OBJECT_DELETE(FVulkanBuffer, this);
 	ReleaseOwnership();
 }
 
 
-void FVulkanResourceMultiBuffer::AllocateMemory(FBufferAlloc& OutAlloc)
+void FVulkanBuffer::AllocateMemory(FBufferAlloc& OutAlloc)
 {
 	VkMemoryPropertyFlags BufferMemFlags = 0;
 	const bool bUnifiedMem = Device->HasUnifiedMemory();
@@ -195,7 +171,7 @@ void FVulkanResourceMultiBuffer::AllocateMemory(FBufferAlloc& OutAlloc)
 	{
 		BufferMemFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 	}
-	const uint32 BufferSize = GetSize();
+	const uint32 BufferSize = Align(GetSize(), 4);  // keep allocated size a multiple of 4 (for use with vkCmdFillBuffer)
 	const uint32 BufferAlignment = VulkanRHI::FMemoryManager::CalculateBufferAlignment(*Device, GetUsage(), (BufferSize == 0));
 
 	FBufferAlloc& NewBufferAlloc = OutAlloc;
@@ -206,10 +182,10 @@ void FVulkanResourceMultiBuffer::AllocateMemory(FBufferAlloc& OutAlloc)
 	NewBufferAlloc.HostPtr = (bUnifiedMem || bDynamic) ? NewBufferAlloc.Alloc.GetMappedPointer(Device) : nullptr;
 	NewBufferAlloc.DeviceAddress = GetBufferDeviceAddress(Device, NewBufferAlloc.Alloc.GetBufferHandle()) + NewBufferAlloc.Alloc.Offset;
 
-	UpdateVulkanBufferStats(GetDesc(), BufferSize, true);
+	UpdateVulkanBufferStats(GetDesc(), NewBufferAlloc.Alloc.Size, true);
 }
 
-void* FVulkanResourceMultiBuffer::Lock(FRHICommandListBase& RHICmdList, EResourceLockMode LockMode, uint32 LockSize, uint32 Offset)
+void* FVulkanBuffer::Lock(FRHICommandListBase& RHICmdList, EResourceLockMode LockMode, uint32 LockSize, uint32 Offset)
 {
 	void* Data = nullptr;
 	uint32 DataOffset = 0;
@@ -244,34 +220,37 @@ void* FVulkanResourceMultiBuffer::Lock(FRHICommandListBase& RHICmdList, EResourc
 		}
 		else 
 		{
-			Device->PrepareForCPURead();
-		
-			FVulkanCommandListContextImmediate& Context = Device->GetImmediateContext();
-			FVulkanCommandBufferManager* CommandBufferManager = Context.GetCommandBufferManager();
-			FVulkanCmdBuffer* CmdBuffer = CommandBufferManager->GetUploadCmdBuffer();
-				
-			// Make sure any previous tasks have finished on the source buffer.
-			VkMemoryBarrier BarrierBefore = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT };
-			VulkanRHI::vkCmdPipelineBarrier(CmdBuffer->GetHandle(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &BarrierBefore, 0, nullptr, 0, nullptr);
-
 			// Create a staging buffer we can use to copy data from device to cpu.
 			VulkanRHI::FStagingBuffer* StagingBuffer = Device->GetStagingManager().AcquireBuffer(LockSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
 
-			// Fill the staging buffer with the data on the device.
 			VkBufferCopy Regions;
 			Regions.size = LockSize;
 			Regions.srcOffset = Offset + CurrentBufferAlloc.Alloc.Offset;
 			Regions.dstOffset = 0;
-				
-			VulkanRHI::vkCmdCopyBuffer(CmdBuffer->GetHandle(), CurrentBufferAlloc.Alloc.GetBufferHandle(), StagingBuffer->GetHandle(), 1, &Regions);
 
-			// Setup barrier.
-			VkMemoryBarrier BarrierAfter = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_HOST_READ_BIT };
-			VulkanRHI::vkCmdPipelineBarrier(CmdBuffer->GetHandle(), VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &BarrierAfter, 0, nullptr, 0, nullptr);
-				
-			// Force upload.
-			CommandBufferManager->SubmitUploadCmdBuffer();
-			Device->WaitUntilIdle();
+			VkBuffer BufferHandle = CurrentBufferAlloc.Alloc.GetBufferHandle();
+
+			FRHICommandListImmediate& ImmCmdList = RHICmdList.GetAsImmediate();
+			ImmCmdList.EnqueueLambda([StagingBuffer, Regions, BufferHandle](FRHICommandListBase& ExecutingCmdList)
+				{
+					FVulkanCommandListContext& Context = FVulkanCommandListContext::Get(ExecutingCmdList);
+					FVulkanCommandBuffer& CommandBuffer = Context.GetCommandBuffer();
+
+					// Make sure any previous tasks have finished on the source buffer.
+					VkMemoryBarrier BarrierBefore = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT };
+					VulkanRHI::vkCmdPipelineBarrier(CommandBuffer.GetHandle(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &BarrierBefore, 0, nullptr, 0, nullptr);
+
+					// Fill the staging buffer with the data on the device.
+					VulkanRHI::vkCmdCopyBuffer(CommandBuffer.GetHandle(), BufferHandle, StagingBuffer->GetHandle(), 1, &Regions);
+
+					// Setup barrier.
+					VkMemoryBarrier BarrierAfter = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_HOST_READ_BIT };
+					VulkanRHI::vkCmdPipelineBarrier(CommandBuffer.GetHandle(), VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &BarrierAfter, 0, nullptr, 0, nullptr);
+
+				});
+
+			// We need to execute the command list so we can read the data from the map below
+			ImmCmdList.SubmitAndBlockUntilGPUIdle();
 
 			// Flush.
 			StagingBuffer->FlushMappedMemory();
@@ -286,16 +265,15 @@ void* FVulkanResourceMultiBuffer::Lock(FRHICommandListBase& RHICmdList, EResourc
 			PendingLock.LockMode = LockMode;
 			PendingLock.StagingBuffer = StagingBuffer;
 			AddPendingBufferLock(this, PendingLock);
-
-			CommandBufferManager->PrepareForNewActiveCommandBuffer();
 		}
 	}
 	else
 	{
-		check(LockMode == RLM_WriteOnly);
+		check((LockMode == RLM_WriteOnly) || (LockMode == RLM_WriteOnly_NoOverwrite));
 
 		// If this is the first lock on host visible memory, then the memory is still untouched so use it directly
-		if ((bUnifiedMem || bDynamic) && bIsFirstLock)
+		const bool bIsHostVisible = (bUnifiedMem || bDynamic);
+		if (bIsHostVisible && (bIsFirstLock || (LockMode == RLM_WriteOnly_NoOverwrite)))
 		{
 			check(CurrentBufferAlloc.HostPtr);
 			Data = CurrentBufferAlloc.HostPtr;
@@ -307,7 +285,8 @@ void* FVulkanResourceMultiBuffer::Lock(FRHICommandListBase& RHICmdList, EResourc
 			FVulkanPendingBufferLock PendingLock;
 			PendingLock.Offset = Offset;
 			PendingLock.Size = LockSize;
-			PendingLock.LockMode = LockMode;
+			PendingLock.LockMode = LockMode; 
+			PendingLock.FirstLock = bIsFirstLock;
 
 			VulkanRHI::FStagingBuffer* StagingBuffer = Device->GetStagingManager().AcquireBuffer(LockSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
 			PendingLock.StagingBuffer = StagingBuffer;
@@ -323,11 +302,17 @@ void* FVulkanResourceMultiBuffer::Lock(FRHICommandListBase& RHICmdList, EResourc
 
 			RHICmdList.EnqueueLambda(TEXT("FVulkanBuffer::Lock"), [Buffer = this, NewAlloc](FRHICommandListBase& CmdList)
 			{
+				UpdateVulkanBufferStats(Buffer->GetDesc(), Buffer->CurrentBufferAlloc.Alloc.Size, false);
 				Buffer->CurrentBufferAlloc.Alloc.Free(*Buffer->GetParent());
 				Buffer->CurrentBufferAlloc = NewAlloc;
 				Buffer->CurrentBufferAlloc.Alloc.Own();
 				Buffer->UpdateLinkedViews();
 			});
+
+			if (RHICmdList.IsTopOfPipe())
+			{
+				RHICmdList.RHIThreadFence(true);
+			}
 
 			Data = NewAlloc.HostPtr;
 			DataOffset = Offset;
@@ -340,7 +325,7 @@ void* FVulkanResourceMultiBuffer::Lock(FRHICommandListBase& RHICmdList, EResourc
 }
 
 
-void FVulkanResourceMultiBuffer::Unlock(FRHICommandListBase& RHICmdList)
+void FVulkanBuffer::Unlock(FRHICommandListBase& RHICmdList)
 {
 	const bool bUnifiedMem = Device->HasUnifiedMemory();
 	const bool bDynamic = EnumHasAnyFlags(GetUsage(), BUF_Dynamic) || EnumHasAnyFlags(GetUsage(), BUF_Volatile);
@@ -372,30 +357,36 @@ void FVulkanResourceMultiBuffer::Unlock(FRHICommandListBase& RHICmdList)
 			}
 			else if (PendingLock.LockMode == RLM_WriteOnly)
 			{
-				FVulkanCommandListContext& Context = FVulkanCommandListContext::GetVulkanContext(CmdList.GetContext());
-
 				// We need to do this on the active command buffer instead of using an upload command buffer. The high level code sometimes reuses the same
 				// buffer in sequences of upload / dispatch, upload / dispatch, so we need to order the copy commands correctly with respect to the dispatches.
-				FVulkanCmdBuffer* Cmd = Context.GetCommandBufferManager()->GetActiveCmdBuffer();
-				check(Cmd && Cmd->IsOutsideRenderPass());
-				VkCommandBuffer CmdBuffer = Cmd->GetHandle();
+				// Unless this is the first time any data is pushed into this buffer, then ordering doesn't matter and UploadContext can be used
+				FVulkanContextCommon* CommonContext = nullptr;
+				if (PendingLock.FirstLock)
+				{
+					CommonContext = &FVulkanUploadContext::Get(CmdList);
+				}
+				else
+				{
+					CommonContext = &FVulkanCommandListContext::Get(CmdList);
+				}
+				FVulkanCommandBuffer& CommandBuffer = CommonContext->GetCommandBuffer();
+				check(CommandBuffer.IsOutsideRenderPass());
+				VkCommandBuffer CommandBufferHandle = CommandBuffer.GetHandle();
 
-				VulkanRHI::DebugHeavyWeightBarrier(CmdBuffer, 16);
+				VulkanRHI::DebugHeavyWeightBarrier(CommandBufferHandle, 16);
 
 				VkBufferCopy Region;
 				FMemory::Memzero(Region);
 				Region.size = PendingLock.Size;
 				//Region.srcOffset = 0;
 				Region.dstOffset = PendingLock.Offset + Buffer->CurrentBufferAlloc.Alloc.Offset;
-				VulkanRHI::vkCmdCopyBuffer(CmdBuffer, StagingBuffer->GetHandle(), Buffer->CurrentBufferAlloc.Alloc.GetBufferHandle(), 1, &Region);
+				VulkanRHI::vkCmdCopyBuffer(CommandBufferHandle, StagingBuffer->GetHandle(), Buffer->CurrentBufferAlloc.Alloc.GetBufferHandle(), 1, &Region);
 
 				// High level code expects the data in Buffer to be ready to read
 				VkMemoryBarrier BarrierAfter = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT };
-				VulkanRHI::vkCmdPipelineBarrier(CmdBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &BarrierAfter, 0, nullptr, 0, nullptr);
+				VulkanRHI::vkCmdPipelineBarrier(CommandBufferHandle, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &BarrierAfter, 0, nullptr, 0, nullptr);
 
-				Buffer->GetParent()->GetStagingManager().ReleaseBuffer(Cmd, StagingBuffer);
-
-				Buffer->UpdateLinkedViews(); // :todo-jn:  not needed?  Same buffer when we use staging?
+				Buffer->GetParent()->GetStagingManager().ReleaseBuffer(CommonContext, StagingBuffer);
 			}
 		});
 	}
@@ -403,7 +394,7 @@ void FVulkanResourceMultiBuffer::Unlock(FRHICommandListBase& RHICmdList)
 	LockStatus = ELockStatus::Unlocked;
 }
 
-void FVulkanResourceMultiBuffer::TakeOwnership(FVulkanResourceMultiBuffer& Other)
+void FVulkanBuffer::TakeOwnership(FVulkanBuffer& Other)
 {
 	check(Other.LockStatus == ELockStatus::Unlocked);
 	check(GetParent() == Other.GetParent());
@@ -421,7 +412,7 @@ void FVulkanResourceMultiBuffer::TakeOwnership(FVulkanResourceMultiBuffer& Other
 	Other.CurrentBufferAlloc = {};
 }
 
-void FVulkanResourceMultiBuffer::ReleaseOwnership()
+void FVulkanBuffer::ReleaseOwnership()
 {
 	check(LockStatus == ELockStatus::Unlocked);
 
@@ -434,27 +425,131 @@ void FVulkanResourceMultiBuffer::ReleaseOwnership()
 	FRHIBuffer::ReleaseOwnership();
 }
 
-FBufferRHIRef FVulkanDynamicRHI::RHICreateBuffer(FRHICommandListBase& RHICmdList, FRHIBufferDesc const& Desc, ERHIAccess ResourceState, FRHIResourceCreateInfo& CreateInfo)
+FRHIBufferInitializer FVulkanDynamicRHI::RHICreateBufferInitializer(FRHICommandListBase& RHICmdList, const FRHIBufferCreateDesc& CreateDesc)
 {
 #if VULKAN_USE_LLM
 	LLM_SCOPE_VULKAN(ELLMTagVulkan::VulkanBuffers);
 #else
-	LLM_SCOPE(EnumHasAnyFlags(Desc.Usage, EBufferUsageFlags::VertexBuffer | EBufferUsageFlags::IndexBuffer) ? ELLMTag::Meshes : ELLMTag::RHIMisc);
+	LLM_SCOPE(EnumHasAnyFlags(CreateDesc.Usage, EBufferUsageFlags::VertexBuffer | EBufferUsageFlags::IndexBuffer) ? ELLMTag::Meshes : ELLMTag::RHIMisc);
 #endif
-	return new FVulkanResourceMultiBuffer(Device, Desc, CreateInfo, &RHICmdList);
+	LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH_FNAME(CreateDesc.OwnerName, ELLMTagSet::Assets);
+	LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH_FNAME(CreateDesc.GetTraceClassName(), ELLMTagSet::AssetClasses);
+	UE_TRACE_METADATA_SCOPE_ASSET_FNAME(CreateDesc.DebugName, CreateDesc.GetTraceClassName(), CreateDesc.OwnerName);
+
+	FVulkanBuffer* Buffer = new FVulkanBuffer(Device, CreateDesc);
+
+	if (CreateDesc.IsNull() || CreateDesc.InitAction == ERHIBufferInitAction::Default)
+	{
+		return UE::RHICore::FDefaultBufferInitializer(RHICmdList, Buffer);
+	}
+
+	if (CreateDesc.InitAction == ERHIBufferInitAction::Zeroed)
+	{
+		if (void* HostPointer = Buffer->GetCurrentHostPointer())
+		{
+			FMemory::Memzero(HostPointer, CreateDesc.Size);
+
+			return UE::RHICore::FDefaultBufferInitializer(RHICmdList, Buffer);
+		}
+
+		return UE::RHICore::FCustomBufferInitializer(RHICmdList, Buffer, nullptr, CreateDesc.Size,
+			[Buffer = TRefCountPtr<FVulkanBuffer>(Buffer)](FRHICommandListBase& RHICmdList) mutable
+			{
+				FVulkanUploadContext& UploadContext = FVulkanUploadContext::Get(RHICmdList);
+
+				FVulkanCommandBuffer& CommandBuffer = UploadContext.GetCommandBuffer();
+				const VulkanRHI::FVulkanAllocation& Allocation = Buffer->GetCurrentAllocation();
+
+				const auto Offset = Buffer->GetCurrentAllocation().Offset;
+				
+				VulkanRHI::vkCmdFillBuffer(
+					CommandBuffer.GetHandle(),
+					Allocation.GetBufferHandle(),
+					Allocation.Offset,
+					Allocation.Size,
+					0
+				);
+
+				// High level code expects the data in Buffer to be ready to read
+				const VkMemoryBarrier BarrierAfter =
+				{
+					VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT
+				};
+				VulkanRHI::vkCmdPipelineBarrier(
+					CommandBuffer.GetHandle(),
+					VK_PIPELINE_STAGE_TRANSFER_BIT,
+					VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+					0,
+					1,
+					&BarrierAfter,
+					0,
+					nullptr,
+					0,
+					nullptr
+				);
+
+				return TRefCountPtr<FRHIBuffer>(MoveTemp(Buffer));
+			});
+	}
+
+	void* WritableData = nullptr;
+	bool bUsingLock = false;
+
+	if (void* HostPointer = Buffer->GetCurrentHostPointer())
+	{
+		WritableData = HostPointer;
+		Buffer->IncrementLockCounter();
+	}
+	else
+	{
+		WritableData = Buffer->Lock(RHICmdList, RLM_WriteOnly, CreateDesc.Size, 0);
+		bUsingLock = true;
+	}
+
+	if (CreateDesc.InitAction == ERHIBufferInitAction::ResourceArray)
+	{
+		check(CreateDesc.InitialData);
+
+		FMemory::Memcpy(WritableData, CreateDesc.InitialData->GetResourceData(), CreateDesc.InitialData->GetResourceDataSize());
+
+		// Discard the resource array's contents.
+		CreateDesc.InitialData->Discard();
+
+		if (bUsingLock)
+		{
+			Buffer->Unlock(RHICmdList);
+		}
+
+		return UE::RHICore::FDefaultBufferInitializer(RHICmdList, Buffer);
+	}
+
+	if (CreateDesc.InitAction == ERHIBufferInitAction::Initializer)
+	{
+		return UE::RHICore::FCustomBufferInitializer(RHICmdList, Buffer, WritableData, CreateDesc.Size,
+			[Buffer = TRefCountPtr<FVulkanBuffer>(Buffer), bUsingLock](FRHICommandListBase& RHICmdList) mutable
+			{
+				if (bUsingLock)
+				{
+					Buffer->Unlock(RHICmdList);
+				}
+				return TRefCountPtr<FRHIBuffer>(MoveTemp(Buffer));
+			});
+	}
+
+	return UE::RHICore::HandleUnknownBufferInitializerInitAction(RHICmdList, CreateDesc);
 }
 
 void* FVulkanDynamicRHI::LockBuffer_BottomOfPipe(FRHICommandListBase& RHICmdList, FRHIBuffer* BufferRHI, uint32 Offset, uint32 Size, EResourceLockMode LockMode)
 {
 	LLM_SCOPE_VULKAN(ELLMTagVulkan::VulkanBuffers);
-	FVulkanResourceMultiBuffer* Buffer = ResourceCast(BufferRHI);
+	FVulkanBuffer* Buffer = ResourceCast(BufferRHI);
 	return Buffer->Lock(RHICmdList, LockMode, Size, Offset);
 }
 
 void FVulkanDynamicRHI::UnlockBuffer_BottomOfPipe(FRHICommandListBase& RHICmdList, FRHIBuffer* BufferRHI)
 {
 	LLM_SCOPE_VULKAN(ELLMTagVulkan::VulkanBuffers);
-	FVulkanResourceMultiBuffer* Buffer = ResourceCast(BufferRHI);
+	FVulkanBuffer* Buffer = ResourceCast(BufferRHI);
 	Buffer->Unlock(RHICmdList);
 }
 
@@ -462,7 +557,7 @@ void* FVulkanDynamicRHI::RHILockBuffer(FRHICommandListBase& RHICmdList, FRHIBuff
 {
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_LockBuffer_RenderThread);
 	LLM_SCOPE_VULKAN(ELLMTagVulkan::VulkanBuffers);
-	FVulkanResourceMultiBuffer* Buffer = ResourceCast(BufferRHI);
+	FVulkanBuffer* Buffer = ResourceCast(BufferRHI);
 	return Buffer->Lock(RHICmdList, LockMode, Size, Offset);
 }
 
@@ -470,6 +565,16 @@ void FVulkanDynamicRHI::RHIUnlockBuffer(FRHICommandListBase& RHICmdList, FRHIBuf
 {
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_UnlockBuffer_RenderThread);
 	LLM_SCOPE_VULKAN(ELLMTagVulkan::VulkanBuffers);
-	FVulkanResourceMultiBuffer* Buffer = ResourceCast(BufferRHI);
+	FVulkanBuffer* Buffer = ResourceCast(BufferRHI);
 	Buffer->Unlock(RHICmdList);
 }
+
+#if ENABLE_LOW_LEVEL_MEM_TRACKER || UE_MEMORY_TRACE_ENABLED
+void FVulkanDynamicRHI::RHIUpdateAllocationTags(FRHICommandListBase& RHICmdList, FRHIBuffer* Buffer)
+{
+	check(RHICmdList.IsBottomOfPipe());
+	// LLM tracking happens through LLM_TRACK_VULKAN_HIGH_LEVEL_ALLOC but the pointer used is the heap itself, where buffers are sub-allocated, so it's not trivial to 
+	// move tags as long as we don't track the GPU VA directly
+}
+#endif
+

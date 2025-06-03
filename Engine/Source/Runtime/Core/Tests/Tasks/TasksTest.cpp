@@ -364,7 +364,6 @@ namespace UE { namespace TasksTests
 			Prerequisites(TArrayView<FTask>{});
 		}
 
-#if TASKGRAPH_NEW_FRONTEND
 		{	// a basic test for a named thread task
 			FTask GTTask = Launch
 			(
@@ -375,7 +374,6 @@ namespace UE { namespace TasksTests
 			);
 			GTTask.Wait();
 		}
-#endif
 
 		//{	// Cancelled task is completed only after nested
 		//	FTaskEvent ParentBlocker{ UE_SOURCE_LOCATION };
@@ -1738,6 +1736,99 @@ namespace UE { namespace TasksTests
 
 		LowLevelTasks::FScheduler::Get().RestartWorkers();
 	}
+
+	// StressTest RestartWorkers while having task performing oversubscription
+	TEST_CASE_NAMED(FTaskGraphOversubscribeDuringRestartWorkers, "System::Core::Async::Tasks::RestartWorkersAndOversubscription", "[.][ApplicationContextMask][EngineFilter]")
+	{
+		for (int32 Index = 0; Index < 10000; ++Index)
+		{
+			FTask Task = Launch(TEXT("Task"),
+				[&]()
+				{
+					// Just trigger oversubscription
+					LowLevelTasks::FOversubscriptionScope _;
+				});
+
+			// For the repro to work we need to trigger oversubscription right between the time
+			// we acquire the critical section and before the waiting queues are shut down.
+			// This reproed very reliably before the fix.
+			LowLevelTasks::FScheduler::Get().RestartWorkers(0, 4);
+
+			Task.Wait();
+		}
+
+		// Restore original worker count
+		LowLevelTasks::FScheduler::Get().RestartWorkers();
+	}
+
+	// StressTest RestartWorkers while having a thread trying to launch tasks on workers
+	TEST_CASE_NAMED(FTaskGraphLaunchFromThreadDuringRestartWorkers, "System::Core::Async::Tasks::RestartWorkersAndExternalThreads", "[.][ApplicationContextMask][EngineFilter]")
+	{
+		std::atomic<bool> bExit = false;
+		UE::FManualResetEvent Done;
+		Async(EAsyncExecution::Thread,
+			[&Done, &bExit]()
+			{
+				while (!bExit)
+				{
+					Launch(TEXT("Task"), [&]() {}).Wait();
+				}
+
+				Done.Notify();
+			}
+		);
+
+		for (int32 Index = 0; Index < 1000; ++Index)
+		{
+			// For the repro to work we need to launch tasks to try to start new workers while
+			// we're shutting down and restarting workers.
+			LowLevelTasks::FScheduler::Get().RestartWorkers(0, 4);
+		}
+
+		bExit = true;
+		Done.Wait();
+
+		// Restore original worker count
+		LowLevelTasks::FScheduler::Get().RestartWorkers();
+	}
+
+#if PLATFORM_SUPPORTS_ASYMMETRIC_FENCES
+	TEST_CASE_NAMED(FAsymmetricThreadFence, "System::Core::Async::AsymmetricThreadFence", "[.][ApplicationContextMask][EngineFilter]")
+	{
+		for (int32 Index = 0; Index < 10000; ++Index)
+		{
+			std::atomic<int> A = 0;
+			std::atomic<int> B = 0;
+			std::atomic<int> R0 = 0;
+			std::atomic<int> R1 = 0;
+
+			// If you use AsymmetricThreadFenceLight in both threads, you'll see you can end up with a race
+			// because nothing publishes the A value before reading the B value. Using an heavy fence
+			// on one side ensures that the test can't fail even when one side is only using relaxed operations
+			// along with a simple compiler barrier.
+			UE::Tasks::FTask T1 =
+				UE::Tasks::Launch(
+					TEXT("T1"),
+					[&A, &B, &R0]()
+					{
+						A.store(1, std::memory_order_relaxed);
+						FPlatformMisc::AsymmetricThreadFenceHeavy();
+						R0.store(B.load(std::memory_order_relaxed), std::memory_order_relaxed);
+					}
+				);
+
+			B.store(1, std::memory_order_relaxed);
+			FPlatformMisc::AsymmetricThreadFenceLight();
+			R1.store(A.load(std::memory_order_relaxed), std::memory_order_relaxed);
+
+			T1.Wait();
+
+			// Both value should never be 0 but it can happen when no synchronization is used due to the presence of a store buffer.
+			verify(R1 == 1 || R0 == 1);
+		}
+	}
+#endif
+
 }}
 
 #endif // WITH_TESTS

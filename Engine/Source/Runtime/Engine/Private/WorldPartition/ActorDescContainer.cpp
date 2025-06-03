@@ -125,17 +125,31 @@ void UActorDescContainer::Initialize(const FInitializeParams& InitParams)
 
 	UE_LOG(LogWorldPartition, Verbose, TEXT("Parsed actor descriptor container package '%s': %d external actors, %d internal actors"), *InitParams.PackageName.ToString(), ExternalAssets.Num(), InternalAssets.Num());
 
+	TSet<FTopLevelAssetPath> ClassPathsToPrefetch;
 	FWorldPartitionClassDescRegistry& ClassDescRegistry = FWorldPartitionClassDescRegistry::Get();
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(GatherDescriptorsClass);
 		
-		TSet<FTopLevelAssetPath> ClassPaths;
 		for (const FAssetData& Asset : ExternalAssets)
 		{
-			ClassPaths.Add(Asset.AssetClassPath);
+			ClassPathsToPrefetch.Add(Asset.AssetClassPath);
 		}
 
-		ClassDescRegistry.PrefetchClassDescs(ClassPaths.Array());
+		for (const FString& InternalAsset : InternalAssets)
+		{
+			FWorldPartitionActorDescUtils::FActorDescInitParams ActorDescInitParams(InternalAsset);
+
+			if (!ActorDescInitParams.BaseClassName.IsNone())
+			{
+				ClassPathsToPrefetch.Emplace(ActorDescInitParams.BaseClassName.ToString());
+			}
+			else
+			{
+				ClassPathsToPrefetch.Emplace(ActorDescInitParams.NativeClassName.ToString());
+			}
+		}
+
+		ClassDescRegistry.PrefetchClassDescs(ClassPathsToPrefetch.Array());
 	}
 
 	TMap<FGuid, TUniquePtr<FWorldPartitionActorDesc>> ValidActorDescs;
@@ -214,8 +228,51 @@ void UActorDescContainer::Initialize(const FInitializeParams& InitParams)
 
 			TUniquePtr<FWorldPartitionActorDesc> ActorDesc = FWorldPartitionActorDescUtils::GetActorDescriptorFromInitParams(ActorDescInitParams, ContainerPackageName);
 
-			ActorDescsByPackage.Add(ActorDesc->GetActorPackage(), ActorDesc.Get());
-			ValidActorDescs.Add(ActorDesc->GetGuid(), MoveTemp(ActorDesc));
+			if (!ActorDesc.IsValid())
+			{
+				UE_LOG(LogWorldPartition, Warning, TEXT("Invalid actor descriptor for actor '%s' from package '%s'"), *ActorDescInitParams.PathName.ToString(), *InitParams.PackageName.ToString());
+			} 
+			else if (!ActorDesc->GetNativeClass().IsValid())
+			{
+				UE_LOG(LogWorldPartition, Warning, TEXT("Invalid actor native class: Actor: '%s' (guid '%s') from package '%s'"),
+					*ActorDesc->GetActorNameString(),
+					*ActorDesc->GetGuid().ToString(),
+					*ActorDesc->GetActorPackage().ToString());
+			}
+			else if (ActorDesc->GetBaseClass().IsValid() && !ClassDescRegistry.IsRegisteredClass(ActorDesc->GetBaseClass()) && ClassPathsToPrefetch.Contains(ActorDesc->GetBaseClass()))
+			{
+				UE_LOG(LogWorldPartition, Warning, TEXT("Unknown actor base class `%s`: Actor: '%s' (guid '%s') from package '%s'"),
+					*ActorDesc->GetBaseClass().ToString(),
+					*ActorDesc->GetActorNameString(),
+					*ActorDesc->GetGuid().ToString(),
+					*ActorDesc->GetActorPackage().ToString());
+			}
+			else if (!InitParams.FilterActorDesc || InitParams.FilterActorDesc(ActorDesc.Get()))
+			{
+				// At this point, the actor descriptor is well formed and valid on its own. We now make validations based on the already registered
+				// actor descriptors, such as duplicated actor GUIDs or multiple actors in the same package, etc.
+				if (TUniquePtr<FWorldPartitionActorDesc>* ExistingActorDescPtr = ValidActorDescs.Find(ActorDesc->GetGuid()))
+				{
+					const FWorldPartitionActorDesc* ExistingActorDesc = ExistingActorDescPtr->Get();
+					check(ExistingActorDesc->GetGuid() == ActorDesc->GetGuid());
+					UE_LOG(LogWorldPartition, Warning, TEXT("Duplicate actor descriptor guid `%s`: Actor: '%s' from package '%s' -> Existing actor '%s' from package '%s'"), 
+						*ActorDesc->GetGuid().ToString(), 
+						*ActorDesc->GetActorNameString(), 
+						*ActorDesc->GetActorPackage().ToString(),
+						*ExistingActorDesc->GetActorNameString(),
+						*ExistingActorDesc->GetActorPackage().ToString());
+				}
+				else
+				{
+					ActorDescsByPackage.Add(ActorDesc->GetActorPackage(), ActorDesc.Get());
+					ValidActorDescs.Add(ActorDesc->GetGuid(), MoveTemp(ActorDesc));
+				}
+			}
+		}
+
+		if (UActorDescContainerSubsystem* ActorDescContainerSubsystem = UActorDescContainerSubsystem::Get())
+		{
+			InvalidActors.Append(ActorDescContainerSubsystem->InvalidMapAssets.FindRef(ContainerPackageName).Array());
 		}
 	}
 
@@ -223,7 +280,21 @@ void UActorDescContainer::Initialize(const FInitializeParams& InitParams)
 		TRACE_CPUPROFILER_EVENT_SCOPE(RegisterDescriptors);
 		for (auto& [ActorGuid, ActorDesc] : ValidActorDescs)
 		{
+			AddChildActorToParentMap(ActorDesc.Get());
 			RegisterActorDescriptor(ActorDesc.Release());
+		}
+	}
+
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(UpdateActorToWorld);
+		for (FActorDescList::TIterator<> ActorDescIterator(this); ActorDescIterator; ++ActorDescIterator)
+		{
+			// Update ActorToWorld for all actors, starting from "root" actors
+			if (ActorDescIterator->GetParentActor().IsValid() == false)
+			{
+				ActorDescIterator->UpdateActorToWorld();
+				PropagateActorToWorldUpdate(*ActorDescIterator);
+			}
 		}
 	}
 
@@ -300,8 +371,16 @@ bool UActorDescContainer::IsActorDescHandled(const AActor* InActor, bool bInUseL
 	{
 		const FName LoadedPackageName = InActor->GetPackage()->GetLoadedPath().GetPackageFName();
 		const FString ActorPackageName = bInUseLoadedPath && !LoadedPackageName.IsNone() ? LoadedPackageName.ToString() : InActor->GetPackage()->GetName();
-		const FString ExternalActorPath = GetExternalActorPath() / TEXT("");
-		return ActorPackageName.StartsWith(ExternalActorPath);
+
+		if (InActor->GetExternalPackage())
+		{
+			const FString ExternalActorPath = GetExternalActorPath() / TEXT("");
+			return ActorPackageName.StartsWith(ExternalActorPath);
+		}
+		else if (InActor->HasAllFlags(RF_Transient))
+		{
+			return ActorPackageName == LoadedPackageName.ToString();
+		}
 	}
 	return false;
 }
@@ -311,20 +390,38 @@ bool UActorDescContainer::IsActorDescHandled(const AActor* InActor) const
 	return IsActorDescHandled(InActor, false);
 }
 
-void UActorDescContainer::RegisterActorDescriptor(FWorldPartitionActorDesc* ActorDesc)
+void UActorDescContainer::RegisterActorDescriptor(FWorldPartitionActorDesc* InActorDesc)
 {
-	FActorDescList::AddActorDescriptor(ActorDesc);
+	FActorDescList::AddActorDescriptor(InActorDesc);
 
-	ActorDesc->SetContainer(this);
+	InActorDesc->SetContainer(this);
 		
-	ActorsByName.Add(ActorDesc->GetActorName(), ActorsByGuid.FindChecked(ActorDesc->GetGuid()));
+	ActorsByName.Add(InActorDesc->GetActorName(), ActorsByGuid.FindChecked(InActorDesc->GetGuid()));
+
+	UE_LOG(LogWorldPartition, Verbose, TEXT("\tRegistered actor descriptor '%s'"), *InActorDesc->ToString(FWorldPartitionActorDesc::EToStringMode::Verbose));
 }
 
-void UActorDescContainer::UnregisterActorDescriptor(FWorldPartitionActorDesc* ActorDesc)
+void UActorDescContainer::UnregisterActorDescriptor(FWorldPartitionActorDesc* InActorDesc)
 {
-	FActorDescList::RemoveActorDescriptor(ActorDesc);
-	ActorDesc->SetContainer(nullptr);
-	verifyf(ActorsByName.Remove(ActorDesc->GetActorName()), TEXT("Missing actor '%s' from container '%s'"), *ActorDesc->GetActorNameString(), *ContainerPackageName.ToString());
+	FActorDescList::RemoveActorDescriptor(InActorDesc);
+	InActorDesc->SetContainer(nullptr);
+
+	if (!ActorsByName.Remove(InActorDesc->GetActorName()))
+	{
+		bool bRemoved = false;
+		for (auto& [ActorName, ActorDesc] : ActorsByName)
+		{
+			if ((*ActorDesc)->GetGuid() == InActorDesc->GetGuid())
+			{
+				UE_LOG(LogWorldPartition, Log, TEXT("Removed actor '%s' from container '%s' with unexpected name `%s`"), *InActorDesc->GetActorNameString(), *ContainerPackageName.ToString(), *ActorName.ToString());
+				ActorsByName.Remove(ActorName);				
+				bRemoved = true;
+				break;
+			}
+		}
+
+		UE_CLOG(!bRemoved, LogWorldPartition, Log, TEXT("Missing actor '%s' from container '%s'"), *InActorDesc->GetActorNameString(), *ContainerPackageName.ToString());
+	}
 }
 
 bool UActorDescContainer::ShouldHandleActorEvent(const AActor* Actor, bool bInUseLoadedPath) const
@@ -420,9 +517,13 @@ void UActorDescContainer::OnObjectPreSave(UObject* Object, FObjectPreSaveContext
 				if (TUniquePtr<FWorldPartitionActorDesc>* ExistingActorDesc = GetActorDescriptor(Actor->GetActorGuid()))
 				{
 					// Existing actor
+					RemoveChildActorFromParentMap(ExistingActorDesc->Get());
 					OnActorDescUpdating(ExistingActorDesc->Get());
 					FWorldPartitionActorDescUtils::UpdateActorDescriptorFromActor(Actor, *ExistingActorDesc);
 					OnActorDescUpdated(ExistingActorDesc->Get());
+					AddChildActorToParentMap(ExistingActorDesc->Get());
+
+					PropagateActorToWorldUpdate(ExistingActorDesc->Get());
 				}
 				else
 				{
@@ -430,6 +531,9 @@ void UActorDescContainer::OnObjectPreSave(UObject* Object, FObjectPreSaveContext
 					FWorldPartitionActorDesc* AddedActorDesc = Actor->CreateActorDesc().Release();
 					RegisterActorDescriptor(AddedActorDesc);
 					OnActorDescAdded(AddedActorDesc);
+					AddChildActorToParentMap(AddedActorDesc);
+
+					PropagateActorToWorldUpdate(AddedActorDesc);
 				}
 			}
 		}
@@ -514,6 +618,7 @@ bool UActorDescContainer::RemoveActor(const FGuid& ActorGuid)
 {
 	if (TUniquePtr<FWorldPartitionActorDesc>* ExistingActorDesc = GetActorDescriptor(ActorGuid))
 	{
+		RemoveChildActorFromParentMap(ExistingActorDesc->Get());
 		OnActorDescRemoved(ExistingActorDesc->Get());
 		UnregisterActorDescriptor(ExistingActorDesc->Get());
 		ExistingActorDesc->Reset();
@@ -568,6 +673,67 @@ void UActorDescContainer::OnActorDescUpdating(FWorldPartitionActorDesc* ActorDes
 void UActorDescContainer::OnActorDescUpdated(FWorldPartitionActorDesc* ActorDesc)
 {
 	OnActorDescUpdatedEvent.Broadcast(ActorDesc);
+}
+
+void UActorDescContainer::AddChildActorToParentMap(FWorldPartitionActorDesc* ActorDesc)
+{
+	FGuid ParentActorGuid = ActorDesc->GetParentActor();
+	if (ParentActorGuid.IsValid())
+	{
+		ParentActorToChildrenMap.FindOrAdd(ParentActorGuid).Add(ActorDesc->GetGuid());
+	}
+}
+
+void UActorDescContainer::RemoveChildActorFromParentMap(FWorldPartitionActorDesc* ActorDesc)
+{
+	FGuid ParentActorGuid = ActorDesc->GetParentActor();
+	if (ParentActorGuid.IsValid())
+	{
+		if (TSet<FGuid>* ChildActors = ParentActorToChildrenMap.Find(ParentActorGuid))
+		{
+			ChildActors->Remove(ActorDesc->GetGuid());
+			if (ChildActors->IsEmpty())
+			{
+				ParentActorToChildrenMap.Remove(ParentActorGuid);
+			}
+		}
+	}
+}
+
+void UActorDescContainer::PropagateActorToWorldUpdate(FWorldPartitionActorDesc* ActorDesc)
+{
+	TSet<FGuid> CycleDetector;
+	PropagateActorToWorldUpdateInternal(ActorDesc, CycleDetector);
+}
+
+void UActorDescContainer::PropagateActorToWorldUpdateInternal(FWorldPartitionActorDesc* ActorDesc, TSet<FGuid>& CycleDetector)
+{
+	bool bAlreadyVisited = false;
+	CycleDetector.Add(ActorDesc->GetGuid(), &bAlreadyVisited);
+	if (bAlreadyVisited)
+	{
+		// Each actor can have at most one parent, which means that it can appear on at most one Children list in ParentActorToChildrenMap.
+		// Because of that, reaching the same actor twice, in one series of PropagateActorToWorldUpdate calls, means that we found a cycle.
+		// That can happen when the actor currently being saved becomes a descendant of one of its ex-descendants
+		// and that ex-descendant actor is not saved yet. In that case we can break the cycle here and stop propagating updates. 
+		// They'll be properly propagated once the "ex-descendant" actor mentioned above gets saved.
+		return;
+	}
+
+	if (const TSet<FGuid>* Children = ParentActorToChildrenMap.Find(ActorDesc->GetGuid()))
+	{
+		for (const FGuid& ChildGuid : *Children)
+		{
+			if (FWorldPartitionActorDesc* ChildActor = GetActorDesc(ChildGuid))
+			{
+				OnActorDescUpdating(ChildActor);
+				ChildActor->UpdateActorToWorld();
+				OnActorDescUpdated(ChildActor);
+
+				PropagateActorToWorldUpdateInternal(ChildActor, CycleDetector);
+			}
+		}
+	}
 }
 #endif
 

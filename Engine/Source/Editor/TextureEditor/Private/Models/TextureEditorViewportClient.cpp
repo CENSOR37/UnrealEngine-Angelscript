@@ -205,7 +205,8 @@ void FTextureEditorViewportClient::Draw(FViewport* Viewport, FCanvas* Canvas)
 	Canvas->Clear( Settings.BackgroundColor );
 	
 	UFont* ReportingFont = GEngine->GetLargeFont();
-	const int32 ReportingLineHeight = FMath::CeilToInt(ReportingFont->GetMaxCharHeight()) + 2; // 2 for line spacing
+	const int32 ReportingLineSpacing = 2;
+	const int32 ReportingLineHeight = FMath::CeilToInt(ReportingFont->GetMaxCharHeight()) + ReportingLineSpacing;
 	const int32 ReportingLineX = 8;
 	int32 ReportingLineY = 8;
 
@@ -215,8 +216,8 @@ void FTextureEditorViewportClient::Draw(FViewport* Viewport, FCanvas* Canvas)
 		FScopeLock _(&TextureConsoleCapture->LogLinesLock);
 		for (TPair<bool, FString>& ReportedLine : TextureConsoleCapture->RelevantLogLines)
 		{
-			Canvas->DrawShadowedText(ReportingLineX, ReportingLineY, FText::FromString(ReportedLine.Value), ReportingFont, ReportedLine.Key ? FLinearColor::Red : FLinearColor::Yellow);
-			ReportingLineY += ReportingLineHeight;
+			ReportingLineY += Canvas->DrawShadowedText(ReportingLineX, ReportingLineY, FText::FromString(ReportedLine.Value), ReportingFont, ReportedLine.Key ? FLinearColor::Red : FLinearColor::Yellow);
+			ReportingLineY += ReportingLineSpacing;
 		}
 	};
 
@@ -559,8 +560,12 @@ bool FTextureEditorViewportClient::InputKey(const FInputKeyEventArgs& InEventArg
 	return false;
 }
 
-bool FTextureEditorViewportClient::InputAxis(FViewport* Viewport, FInputDeviceId DeviceId, FKey Key, float Delta, float DeltaTime, int32 NumSamples, bool bGamepad)
+bool FTextureEditorViewportClient::InputAxis(const FInputKeyEventArgs& InEventArgs)
 {
+	const FKey& Key = InEventArgs.Key;
+	FViewport* Viewport = InEventArgs.Viewport;
+	const float Delta = InEventArgs.AmountDepressed;
+	
 	if (Key == EKeys::MouseX || Key == EKeys::MouseY)
 	{
 		TSharedPtr<ITextureEditorToolkit> TextureEditorPinned = TextureEditorPtr.Pin();
@@ -621,7 +626,7 @@ EMouseCursor::Type FTextureEditorViewportClient::GetCursor(FViewport* Viewport, 
 	return ShouldUseMousePanning(Viewport) ? EMouseCursor::GrabHandClosed : EMouseCursor::Default;
 }
 
-bool FTextureEditorViewportClient::InputGesture(FViewport* Viewport, EGestureEvent GestureType, const FVector2D& GestureDelta, bool bIsDirectionInvertedFromDevice)
+bool FTextureEditorViewportClient::InputGesture(FViewport* Viewport, const FInputDeviceId DeviceId, EGestureEvent GestureType, const FVector2D& GestureDelta, bool bIsDirectionInvertedFromDevice, const uint64 Timestamp)
 {
 	const bool LeftMouseButtonDown = Viewport->KeyState(EKeys::LeftMouseButton);
 	const bool RightMouseButtonDown = Viewport->KeyState(EKeys::RightMouseButton);

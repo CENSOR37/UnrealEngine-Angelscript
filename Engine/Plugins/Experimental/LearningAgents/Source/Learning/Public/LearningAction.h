@@ -33,20 +33,26 @@ namespace UE::Learning::Action
 		// Set of inclusive discrete actions
 		DiscreteInclusive	= 3,
 
+		// Set of named exclusive discrete actions
+		NamedDiscreteExclusive = 4,
+
+		// Set of named inclusive discrete actions
+		NamedDiscreteInclusive = 5,
+
 		// Combination of multiple actions
-		And					= 4,
+		And					= 6,
 
 		// Exclusive choice from a set of actions
-		OrExclusive			= 5,
+		OrExclusive			= 7,
 
 		// Inclusive choice from a set of actions
-		OrInclusive			= 6,
+		OrInclusive			= 8,
 
 		// Fixed sized array of actions
-		Array				= 7,
+		Array				= 9,
 
 		// Encoding of another action
-		Encoding			= 8,
+		Encoding			= 10,
 	};
 
 	/**
@@ -79,6 +85,24 @@ namespace UE::Learning::Action
 	{
 		// Number of choices in the discrete action
 		int32 Num = 0;
+
+		// Prior Probabilities of the discrete actions.
+		TArrayView<const float> PriorProbabilities;
+	};
+
+	struct FSchemaNamedDiscreteExclusiveParameters
+	{
+		// Names of the discrete actions.
+		TArrayView<const FName> ElementNames;
+
+		// Prior Probabilities of the discrete actions.
+		TArrayView<const float> PriorProbabilities;
+	};
+
+	struct FSchemaNamedDiscreteInclusiveParameters
+	{
+		// Names of the discrete actions.
+		TArrayView<const FName> ElementNames;
 
 		// Prior Probabilities of the discrete actions.
 		TArrayView<const float> PriorProbabilities;
@@ -132,6 +156,7 @@ namespace UE::Learning::Action
 		ELU = 0,
 		ReLU = 1,
 		TanH = 2,
+		GELU = 3,
 	};
 
 	struct FSchemaEncodingParameters
@@ -162,6 +187,8 @@ namespace UE::Learning::Action
 		FSchemaElement CreateContinuous(const FSchemaContinuousParameters Parameters, const FName Tag = NAME_None);
 		FSchemaElement CreateDiscreteExclusive(const FSchemaDiscreteExclusiveParameters Parameters, const FName Tag = NAME_None);
 		FSchemaElement CreateDiscreteInclusive(const FSchemaDiscreteInclusiveParameters Parameters, const FName Tag = NAME_None);
+		FSchemaElement CreateNamedDiscreteExclusive(const FSchemaNamedDiscreteExclusiveParameters Parameters, const FName Tag = NAME_None);
+		FSchemaElement CreateNamedDiscreteInclusive(const FSchemaNamedDiscreteInclusiveParameters Parameters, const FName Tag = NAME_None);
 		FSchemaElement CreateAnd(const FSchemaAndParameters Parameters, const FName Tag = NAME_None);
 		FSchemaElement CreateOrExclusive(const FSchemaOrExclusiveParameters Parameters, const FName Tag = NAME_None);
 		FSchemaElement CreateOrInclusive(const FSchemaOrInclusiveParameters Parameters, const FName Tag = NAME_None);
@@ -171,6 +198,8 @@ namespace UE::Learning::Action
 		FSchemaContinuousParameters GetContinuous(const FSchemaElement Element) const;
 		FSchemaDiscreteExclusiveParameters GetDiscreteExclusive(const FSchemaElement Element) const;
 		FSchemaDiscreteInclusiveParameters GetDiscreteInclusive(const FSchemaElement Element) const;
+		FSchemaNamedDiscreteExclusiveParameters GetNamedDiscreteExclusive(const FSchemaElement Element) const;
+		FSchemaNamedDiscreteInclusiveParameters GetNamedDiscreteInclusive(const FSchemaElement Element) const;
 		FSchemaAndParameters GetAnd(const FSchemaElement Element) const;
 		FSchemaOrExclusiveParameters GetOrExclusive(const FSchemaElement Element) const;
 		FSchemaOrInclusiveParameters GetOrInclusive(const FSchemaElement Element) const;
@@ -194,6 +223,9 @@ namespace UE::Learning::Action
 
 		// Get the action distribution vector size of the given element
 		int32 GetActionDistributionVectorSize(const FSchemaElement Element) const;
+
+		// Get the action modifier vector size of the given element
+		int32 GetActionModifierVectorSize(const FSchemaElement Element) const;
 
 		// Get the current generation
 		uint32 GetGeneration() const;
@@ -225,6 +257,20 @@ namespace UE::Learning::Action
 		{
 			int32 Num = INDEX_NONE;
 			int32 PriorProbabilitiesOffset = INDEX_NONE;
+		};
+
+		struct FNamedDiscreteExclusiveData
+		{
+			int32 Num = INDEX_NONE;
+			int32 PriorProbabilitiesOffset = INDEX_NONE;
+			int32 ElementsOffset = INDEX_NONE;
+		};
+
+		struct FNamedDiscreteInclusiveData
+		{
+			int32 Num = INDEX_NONE;
+			int32 PriorProbabilitiesOffset = INDEX_NONE;
+			int32 ElementsOffset = INDEX_NONE;
 		};
 
 		struct FAndData
@@ -269,12 +315,15 @@ namespace UE::Learning::Action
 		TArray<int32> EncodedVectorSizes;
 		TArray<int32> ActionVectorSizes;
 		TArray<int32> ActionDistributionVectorSizes;
+		TArray<int32> ActionModifierVectorSizes;
 		TArray<int32> TypeDataIndices;
 
 		/** These are indexed based on the type and the index found in TypeDataIndices */
 		TArray<FContinuousData> ContinuousData;
 		TArray<FDiscreteExclusiveData> DiscreteExclusiveData;
 		TArray<FDiscreteInclusiveData> DiscreteInclusiveData;
+		TArray<FNamedDiscreteExclusiveData> NamedDiscreteExclusiveData;
+		TArray<FNamedDiscreteInclusiveData> NamedDiscreteInclusiveData;
 		TArray<FAndData> AndData;
 		TArray<FOrExclusiveData> OrExclusiveData;
 		TArray<FOrInclusiveData> OrInclusiveData;
@@ -313,6 +362,18 @@ namespace UE::Learning::Action
 	{
 		// Inclusive discrete action indices
 		TArrayView<const int32> DiscreteIndices;
+	};
+
+	struct FObjectNamedDiscreteExclusiveParameters
+	{
+		// Named Exclusive discrete action name
+		FName ElementName = NAME_None;
+	};
+
+	struct FObjectNamedDiscreteInclusiveParameters
+	{
+		// Named Inclusive discrete action name
+		TArrayView<const FName> ElementNames;
 	};
 
 	struct FObjectAndParameters
@@ -367,6 +428,8 @@ namespace UE::Learning::Action
 		FObjectElement CreateContinuous(const FObjectContinuousParameters Parameters, const FName Tag = NAME_None);
 		FObjectElement CreateDiscreteExclusive(const FObjectDiscreteExclusiveParameters Parameters, const FName Tag = NAME_None);
 		FObjectElement CreateDiscreteInclusive(const FObjectDiscreteInclusiveParameters Parameters, const FName Tag = NAME_None);
+		FObjectElement CreateNamedDiscreteExclusive(const FObjectNamedDiscreteExclusiveParameters Parameters, const FName Tag = NAME_None);
+		FObjectElement CreateNamedDiscreteInclusive(const FObjectNamedDiscreteInclusiveParameters Parameters, const FName Tag = NAME_None);
 		FObjectElement CreateAnd(const FObjectAndParameters Parameters, const FName Tag = NAME_None);
 		FObjectElement CreateOrExclusive(const FObjectOrExclusiveParameters Parameters, const FName Tag = NAME_None);
 		FObjectElement CreateOrInclusive(const FObjectOrInclusiveParameters Parameters, const FName Tag = NAME_None);
@@ -376,6 +439,8 @@ namespace UE::Learning::Action
 		FObjectContinuousParameters GetContinuous(const FObjectElement Element) const;
 		FObjectDiscreteExclusiveParameters GetDiscreteExclusive(const FObjectElement Element) const;
 		FObjectDiscreteInclusiveParameters GetDiscreteInclusive(const FObjectElement Element) const;
+		FObjectNamedDiscreteExclusiveParameters GetNamedDiscreteExclusive(const FObjectElement Element) const;
+		FObjectNamedDiscreteInclusiveParameters GetNamedDiscreteInclusive(const FObjectElement Element) const;
 		FObjectAndParameters GetAnd(const FObjectElement Element) const;
 		FObjectOrExclusiveParameters GetOrExclusive(const FObjectElement Element) const;
 		FObjectOrInclusiveParameters GetOrInclusive(const FObjectElement Element) const;
@@ -422,6 +487,170 @@ namespace UE::Learning::Action
 		TArray<FObjectElement> SubElementObjects;
 	};
 
+
+	/**
+	 * Action Modifier Element
+	 *
+	 * A single element representing a modification to an action performed during sampling (such as masking). Internally this consists of a index 
+	 * used by the object to look up the associated action modification data and a generation id which can be used to check when this index is no 
+	 * longer valid.
+	 */
+	struct FModifierElement { int32 Index = INDEX_NONE; uint32 Generation = INDEX_NONE; };
+
+	struct FModifierContinuousParameters
+	{
+		// Indicates which dimensions are masked
+		TArrayView<const bool> Masked;
+
+		// Values used to replace masked dimensions 
+		TArrayView<const float> MaskedValues;
+	};
+
+	struct FModifierDiscreteExclusiveParameters
+	{
+		// Disallowed indices
+		TArrayView<const int32> MaskedIndices;
+	};
+
+	struct FModifierDiscreteInclusiveParameters
+	{
+		// Disallowed indices
+		TArrayView<const int32> MaskedIndices;
+	};
+
+	struct FModifierNamedDiscreteExclusiveParameters
+	{
+		// Disallowed actions
+		TArrayView<const FName> MaskedElementNames;
+	};
+
+	struct FModifierNamedDiscreteInclusiveParameters
+	{
+		// Disallowed actions
+		TArrayView<const FName> MaskedElementNames;
+	};
+
+	struct FModifierAndParameters
+	{
+		// Names of the modified sub-actions.
+		TArrayView<const FName> ElementNames;
+
+		// The modifiers of the associated sub-elements.
+		TArrayView<const FModifierElement> Elements;
+	};
+
+	struct FModifierOrExclusiveParameters
+	{
+		// Names of the modified sub-action.
+		TArrayView<const FName> ElementNames;
+
+		// The modifiers of the associated sub-element.
+		TArrayView<const FModifierElement> Elements;
+
+		// Disallowed sub-elements
+		TArrayView<const FName> MaskedElements;
+	};
+
+	struct FModifierOrInclusiveParameters
+	{
+		// Names of the modified sub-actions.
+		TArrayView<const FName> ElementNames;
+
+		// The modifiers of the associated sub-elements.
+		TArrayView<const FModifierElement> Elements;
+
+		// Disallowed sub-elements
+		TArrayView<const FName> MaskedElements;
+	};
+
+	struct FModifierArrayParameters
+	{
+		// Array of sub-element modifiers.
+		TArrayView<const FModifierElement> Elements;
+	};
+
+	struct FModifierEncodingParameters
+	{
+		// Encoded sub-element modifier.
+		FModifierElement Element;
+	};
+
+	/**
+	 * Action Modifier
+	 *
+	 * This object allows you to describe modifications you want to apply to actions during the sampling stage. Internally this object contains a 
+	 * pool of individual elements. This allows them to be constructed performantly and in a cache efficient way. This object is therefore
+	 * required to access any data about the individual action modifier elements that are created.
+	 */
+	struct LEARNING_API FModifier
+	{
+		FModifierElement CreateNull(const FName Tag = NAME_None);
+		FModifierElement CreateContinuous(const FModifierContinuousParameters Parameters, const FName Tag = NAME_None);
+		FModifierElement CreateDiscreteExclusive(const FModifierDiscreteExclusiveParameters Parameters, const FName Tag = NAME_None);
+		FModifierElement CreateDiscreteInclusive(const FModifierDiscreteInclusiveParameters Parameters, const FName Tag = NAME_None);
+		FModifierElement CreateNamedDiscreteExclusive(const FModifierNamedDiscreteExclusiveParameters Parameters, const FName Tag = NAME_None);
+		FModifierElement CreateNamedDiscreteInclusive(const FModifierNamedDiscreteInclusiveParameters Parameters, const FName Tag = NAME_None);
+		FModifierElement CreateAnd(const FModifierAndParameters Parameters, const FName Tag = NAME_None);
+		FModifierElement CreateOrExclusive(const FModifierOrExclusiveParameters Parameters, const FName Tag = NAME_None);
+		FModifierElement CreateOrInclusive(const FModifierOrInclusiveParameters Parameters, const FName Tag = NAME_None);
+		FModifierElement CreateArray(const FModifierArrayParameters Parameters, const FName Tag = NAME_None);
+		FModifierElement CreateEncoding(const FModifierEncodingParameters Parameters, const FName Tag = NAME_None);
+
+		FModifierContinuousParameters GetContinuous(const FModifierElement Element) const;
+		FModifierDiscreteExclusiveParameters GetDiscreteExclusive(const FModifierElement Element) const;
+		FModifierDiscreteInclusiveParameters GetDiscreteInclusive(const FModifierElement Element) const;
+		FModifierNamedDiscreteExclusiveParameters GetNamedDiscreteExclusive(const FModifierElement Element) const;
+		FModifierNamedDiscreteInclusiveParameters GetNamedDiscreteInclusive(const FModifierElement Element) const;
+		FModifierAndParameters GetAnd(const FModifierElement Element) const;
+		FModifierOrExclusiveParameters GetOrExclusive(const FModifierElement Element) const;
+		FModifierOrInclusiveParameters GetOrInclusive(const FModifierElement Element) const;
+		FModifierArrayParameters GetArray(const FModifierElement Element) const;
+		FModifierEncodingParameters GetEncoding(const FModifierElement Element) const;
+
+		// Checks if the given element is valid
+		bool IsValid(const FModifierElement Element) const;
+
+		// Gets the type of the given element
+		EType GetType(const FModifierElement Element) const;
+
+		// Gets the tag of the given element
+		FName GetTag(const FModifierElement Element) const;
+
+		// Get the current generation
+		uint32 GetGeneration() const;
+
+		// Checks if the given object is empty of elements.
+		bool IsEmpty() const;
+
+		// Empty all internal buffers of elements. This invalidates all existing elements.
+		void Empty();
+
+		// Reset all internal buffers (without freeing memory). This invalidates all existing elements.
+		void Reset();
+
+	private:
+
+		uint32 Generation = 0;
+
+		TArray<EType> Types;
+		TArray<FName> Tags;
+		TArray<int32> ContinuousDataOffsets;
+		TArray<int32> ContinuousDataNums;
+		TArray<int32> DiscreteDataOffsets;
+		TArray<int32> DiscreteDataNums;
+		TArray<int32> ElementDataOffsets;
+		TArray<int32> ElementDataNums;
+		TArray<int32> MaskedDataOffsets;
+		TArray<int32> MaskedDataNums;
+
+		TArray<bool> ContinuousMaskeds;
+		TArray<float> ContinuousMaskedValues;
+		TArray<int32> DiscreteValues;
+		TArray<FName> SubElementNames;
+		TArray<FModifierElement> SubElementModifiers;
+		TArray<FName> MaskedElementNames;
+	};
+
 	/**
 	 * Gets a hash value representing object compatibility between schemas i.e. if objects from one schema can be used by objects expecting another 
 	 * schema. This is not a cryptographic hash, and so `AreSchemaObjectsCompatible` should still be used as the ultimate source of truth.
@@ -451,6 +680,13 @@ namespace UE::Learning::Action
 		const FSchema& SchemaB,
 		const FSchemaElement SchemaElementB);
 
+	/** Network weight initialization type */
+	enum class EWeightInitialization : uint8
+	{
+		KaimingGaussian = 0,
+		KaimingUniform = 1,
+	};
+
 	/**
 	 * Settings for building a network from a schema.
 	 */
@@ -458,6 +694,9 @@ namespace UE::Learning::Action
 	{
 		// If to use compressed linear layers. This reduces the memory usage by half at the cost of some small impact on quality and evaluation speed.
 		bool bUseCompressedLinearLayers = false;
+
+		// Which weight initialization to use.
+		EWeightInitialization WeightInitialization = EWeightInitialization::KaimingGaussian;
 	};
 
 	/**
@@ -504,6 +743,7 @@ namespace UE::Learning::Action
 	 * @param InOutRandomState			Random State/Seed to use when sampling the action vector
 	 * @param OutActionVector			Output action vector
 	 * @param ActionDistributionVector	Input Action Distribution vector
+	 * @param ActionModifierVector		Input Action Modifier vector
 	 * @param Schema					Action Schema
 	 * @param SchemaElement				Action Schema Element
 	 * @param ActionNoiseScale			Scale factor for the noise. Set this to zero to always choose the mean (expected) action.
@@ -512,6 +752,7 @@ namespace UE::Learning::Action
 		uint32& InOutRandomState,
 		TLearningArrayView<1, float> OutActionVector,
 		const TLearningArrayView<1, const float> ActionDistributionVector,
+		const TLearningArrayView<1, const float> ActionModifierVector,
 		const FSchema& Schema,
 		const FSchemaElement SchemaElement,
 		const float ActionNoiseScale = 1.0f);
@@ -547,4 +788,36 @@ namespace UE::Learning::Action
 		const FSchema& Schema,
 		const FSchemaElement SchemaElement,
 		const TLearningArrayView<1, const float> ActionVector);
+
+	/**
+	 * Convert an action modifier into an action modifier vector.
+	 *
+	 * @param OutActionModifierVector	Output action modifier vector
+	 * @param Schema					Action Schema
+	 * @param SchemaElement				Action Schema Element
+	 * @param Modifier					Action Modifier
+	 * @param ModifierElement			Action Modifier Element
+	 */
+	LEARNING_API void SetVectorFromModifier(
+		TLearningArrayView<1, float> OutActionModifierVector,
+		const FSchema& Schema,
+		const FSchemaElement SchemaElement,
+		const FModifier& Modifier,
+		const FModifierElement ModifierElement);
+
+	/**
+	 * Convert an action modifier vector into an action modifier
+	 *
+	 * @param OutModifier				Output Action Modifier
+	 * @param OutModifierElement		Output Action Modifier Element
+	 * @param Schema					Action Schema
+	 * @param SchemaElement				Action Schema Element
+	 * @param ActionModifierVector		Input Action Modifier vector
+	 */
+	LEARNING_API void GetModifierFromVector(
+		FModifier& OutModifier,
+		FModifierElement& OutModifierElement,
+		const FSchema& Schema,
+		const FSchemaElement SchemaElement,
+		const TLearningArrayView<1, const float> ActionModifierVector);
 }

@@ -202,7 +202,14 @@ FVector2D FDockingDragOperation::GetTabGrabOffsetFraction() const
 bool FDockingDragOperation::CanDockInNode(const TSharedRef<SDockingNode>& DockNode, EViaTabwell IsDockingViaTabwell ) const
 {
 	const TSharedRef<FTabManager> TargetTabManager = DockNode->GetDockArea()->GetTabManager();
-	const TSharedRef<FTabManager> TabManagerOfOrigin = this->TabOwnerAreaOfOrigin->GetTabManager();
+	TSharedRef<FTabManager> TabManagerOfOriginToUse = this->TabOwnerAreaOfOrigin->GetTabManager();
+
+	// if we are dragging a NomadTab force it to use the FGlobalTabManager as the TabManager of origin
+	// There are cases where the NomadTab is spawned like a normal tab and his TabManager is not correct
+	if (TabBeingDragged->GetTabRole() == ETabRole::NomadTab)
+	{
+		TabManagerOfOriginToUse = FGlobalTabmanager::Get();
+	}
 
 	if (IsParentWidgetOf(TabBeingDragged->GetContent(), DockNode))
 	{
@@ -227,14 +234,14 @@ bool FDockingDragOperation::CanDockInNode(const TSharedRef<SDockingNode>& DockNo
 		// be allowed to split areas. They are also confined to their
 		// tab manager of origin.
 		// The only exception is an empty area, where docking the tab should be really easy.
-		const bool bTabManagerMatches = TargetTabManager == TabManagerOfOrigin;
+		const bool bTabManagerMatches = TargetTabManager == TabManagerOfOriginToUse;
 		const bool bCanDockInEmptyArea = DockNode->GetNodeType() == SDockingNode::DockArea && StaticCastSharedRef<SDockingArea>(DockNode)->GetChildNodes().Num() == 0;
 		return bTabManagerMatches && (IsDockingViaTabwell == FDockingDragOperation::DockingViaTabWell || bCanDockInEmptyArea);
 	}
 	else
 	{
 		// Most commonly, tabs are confined to their tab manager of origin.
-		return (TargetTabManager == TabManagerOfOrigin);
+		return (TargetTabManager == TabManagerOfOriginToUse);
 	}	
 }
 
@@ -341,14 +348,21 @@ void FDockingDragOperation::DroppedOntoNothing()
 
 	TSharedPtr<SDockingTabStack> NewDockNode;
 
+	TSharedPtr<FTabManager> TabManagerToUse;
+
 	if (TabBeingDragged->GetTabRole() == ETabRole::NomadTab)
 	{
-		TabBeingDragged->SetTabManager(FGlobalTabmanager::Get());
+		TabManagerToUse = FGlobalTabmanager::Get();
+		TabBeingDragged->SetTabManager(TabManagerToUse);
+	}
+	else
+	{
+		TabManagerToUse = MyTabManager;
 	}
 
 	// Create a new dockarea
 	TSharedRef<SDockingArea> NewDockArea =
-		SNew(SDockingArea, MyTabManager.ToSharedRef(), FTabManager::NewPrimaryArea())
+		SNew(SDockingArea, TabManagerToUse.ToSharedRef(), FTabManager::NewPrimaryArea())
 		.ParentWindow(NewWindow)
 		.InitialContent
 		(

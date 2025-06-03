@@ -9,6 +9,11 @@
 #include "Chaos/KinematicTargets.h"
 #include "PhysicsInterfaceDeclaresCore.h"
 #include "PhysicsObjectPhysicsCoreInterface.h"
+#include "Chaos/Serialization/SerializationUtils.h"
+#include "Chaos/Serialization/SerializedDataBuffer.h"
+#include "Chaos/Serialization/SolverSerializer.h"
+#include "Containers/AnsiString.h"
+#include "Chaos/PhysicsObject.h"
 
 FPhysicsDelegatesCore::FOnUpdatePhysXMaterial FPhysicsDelegatesCore::OnUpdatePhysXMaterial;
 
@@ -85,7 +90,7 @@ const Chaos::TBox<Chaos::FReal,3>& FPhysicsGeometryCollection_Chaos::GetBoxGeome
 
 const Chaos::TSphere<Chaos::FReal,3>&  FPhysicsGeometryCollection_Chaos::GetSphereGeometry() const
 {
-	return GetInnerGeometryChecked<Chaos::TSphere<Chaos::FReal, 3>>(Geom);
+	return GetInnerGeometryChecked<Chaos::FSphere>(Geom);
 }
 const Chaos::FCapsule&  FPhysicsGeometryCollection_Chaos::GetCapsuleGeometry() const
 {
@@ -175,13 +180,13 @@ const FQuat& FPhysicsShapeAdapter_Chaos::GetGeomOrientation() const
 	return GeometryRotation;
 }
 
-void FChaosEngineInterface::AddActorToSolver(FPhysicsActorHandle& Handle,Chaos::FPhysicsSolver* Solver)
+void FChaosEngineInterface::AddActorToSolver(const FPhysicsActorHandle& Handle,Chaos::FPhysicsSolver* Solver)
 {
 	Solver->RegisterObject(Handle);
 }
 
 
-void FChaosEngineInterface::RemoveActorFromSolver(FPhysicsActorHandle& Handle,Chaos::FPhysicsSolver* Solver)
+void FChaosEngineInterface::RemoveActorFromSolver(const FPhysicsActorHandle& Handle,Chaos::FPhysicsSolver* Solver)
 {
 	// Should we stop passing solver in? (need to check it's not null regardless in case proxy was never registered)
 	if(Solver && Handle && Handle->GetSolverBase() == Solver)
@@ -366,7 +371,7 @@ void FChaosEngineInterface::RemoveDisabledCollisionsFor_AssumesLocked(TArray< FP
 {
 	if (bEnableChaosCollisionManager)
 	{
-		for (FPhysicsActorHandle& ActorReference : InPhysicsActors)
+		for (const FPhysicsActorHandle& ActorReference : InPhysicsActors)
 		{
 			Chaos::FUniqueIdx ActorIndex = ActorReference->GetGameThreadAPI().UniqueIdx();
 
@@ -390,7 +395,7 @@ bool FChaosEngineInterface::IsDisabled(const FPhysicsActorHandle& InPhysicsActor
 	return InPhysicsActor->GetGameThreadAPI().Disabled();
 }
 
-void FChaosEngineInterface::SetActorUserData_AssumesLocked(FPhysicsActorHandle& InActorReference,FPhysicsUserData* InUserData)
+void FChaosEngineInterface::SetActorUserData_AssumesLocked(const FPhysicsActorHandle& InActorReference,FPhysicsUserData* InUserData)
 {
 	InActorReference->GetGameThreadAPI().SetUserData(InUserData);
 }
@@ -427,7 +432,7 @@ bool FChaosEngineInterface::IsKinematic_AssumesLocked(const FPhysicsActorHandle&
 
 bool FChaosEngineInterface::IsSleeping(const FPhysicsActorHandle& InActorReference)
 {
-	return InActorReference->GetGameThreadAPI().ObjectState() == Chaos::EObjectStateType::Sleeping;
+	return InActorReference->GetGameThreadAPI().ObjectState() != Chaos::EObjectStateType::Dynamic;
 }
 
 bool FChaosEngineInterface::IsCcdEnabled(const FPhysicsActorHandle& InActorReference)
@@ -900,7 +905,11 @@ struct FChaosStateOps
 	static void AddForce(BodyHandleType& BodyHandle, const FVector& Force, bool bAllowSubstepping, bool bAccelChange)
 	{
 		Chaos::EObjectStateType ObjectState = BodyHandle.ObjectState();
-		BodyHandle.SetObjectState(Chaos::EObjectStateType::Dynamic);
+		
+		if (!Force.IsZero())
+		{
+			BodyHandle.SetObjectState(Chaos::EObjectStateType::Dynamic, true);
+		}
 
 		if (bAccelChange)
 		{
@@ -1199,6 +1208,15 @@ void FChaosEngineInterface::SetUpdateKinematicFromSimulation_AssumesLocked(const
 	InActorReference->GetGameThreadAPI().SetUpdateKinematicFromSimulation(bUpdateKinematicFromSimulation);
 }
 
+bool FChaosEngineInterface::GetGyroscopicTorqueEnabled_AssumesLocked(const FPhysicsActorHandle& InActorReference)
+{
+	return InActorReference->GetGameThreadAPI().GyroscopicTorqueEnabled();
+}
+void FChaosEngineInterface::SetGyroscopicTorqueEnabled_AssumesLocked(const FPhysicsActorHandle& InActorReference, bool bGyroscopicTorqueEnabled)
+{
+	InActorReference->GetGameThreadAPI().SetGyroscopicTorqueEnabled(bGyroscopicTorqueEnabled);
+}
+
 void FChaosEngineInterface::SetOneWayInteraction_AssumesLocked(const FPhysicsActorHandle& InHandle, bool InOneWayInteraction)
 {
 	InHandle->GetGameThreadAPI().SetOneWayInteraction(InOneWayInteraction);
@@ -1217,7 +1235,7 @@ void FChaosEngineInterface::SetSleepThresholdMultiplier_AssumesLocked(const FPhy
 	return InActorReference->GetGameThreadAPI().SetSleepThresholdMultiplier(InThresholdMultiplier);
 }
 
-void FChaosEngineInterface::SetMass_AssumesLocked(FPhysicsActorHandle& InActorReference,float InMass)
+void FChaosEngineInterface::SetMass_AssumesLocked(const FPhysicsActorHandle& InActorReference,float InMass)
 {
 	Chaos::FRigidBodyHandle_External& Body_External = InActorReference->GetGameThreadAPI();
 	Body_External.SetM(InMass);
@@ -1230,7 +1248,7 @@ void FChaosEngineInterface::SetMass_AssumesLocked(FPhysicsActorHandle& InActorRe
 	}
 }
 
-void FChaosEngineInterface::SetMassSpaceInertiaTensor_AssumesLocked(FPhysicsActorHandle& InActorReference,const FVector& InTensor)
+void FChaosEngineInterface::SetMassSpaceInertiaTensor_AssumesLocked(const FPhysicsActorHandle& InActorReference,const FVector& InTensor)
 {
 	if(CHAOS_ENSURE(!FMath::IsNearlyZero(InTensor.X)) && CHAOS_ENSURE(!FMath::IsNearlyZero(InTensor.Y)) && CHAOS_ENSURE(!FMath::IsNearlyZero(InTensor.Z)))
 	{
@@ -1376,6 +1394,14 @@ FPhysicsConstraintHandle FChaosEngineInterface::CreateConstraint(Chaos::FPhysics
 				Params.Scene = Scene;
 				Params.bStatic = false;
 				Params.InitialTM = FTransform::Identity;
+
+#if CHAOS_DEBUG_NAME
+				TAnsiStringBuilder<256> EndPointDebugNameBuilder;
+				EndPointDebugNameBuilder.Appendf("Constraint Kinematic Endpoint - [%s]", TCHAR_TO_ANSI(*Chaos::FPhysicsObjectInterface::GetDebugName(ValidObject)));
+
+				Params.DebugName = EndPointDebugNameBuilder.GetData();
+#endif
+
 				FChaosEngineInterface::CreateActor(Params, KinematicEndPoint);
 
 				// Chaos requires our particles have geometry.
@@ -1715,6 +1741,17 @@ void FChaosEngineInterface::SetMassConditioningEnabled_AssumesLocked(const FPhys
 		if (Chaos::FJointConstraint* Constraint = static_cast<Chaos::FJointConstraint*>(InConstraintRef.Constraint))
 		{
 			Constraint->SetMassConditioningEnabled(bInMassConditioningEnabled);
+		}
+	}
+}
+
+void FChaosEngineInterface::SetUseLinearJointSolver_AssumesLocked(const FPhysicsConstraintHandle& InConstraintRef, bool bInUseLinearJointSolver)
+{
+	if (InConstraintRef.IsValid() && InConstraintRef.Constraint->IsType(Chaos::EConstraintType::JointConstraintType))
+	{
+		if (Chaos::FJointConstraint* Constraint = static_cast<Chaos::FJointConstraint*>(InConstraintRef.Constraint))
+		{
+			Constraint->SetUseLinearSolver(bInUseLinearJointSolver);
 		}
 	}
 }
@@ -2070,6 +2107,216 @@ void FChaosEngineInterface::SetLocalTransform(const FPhysicsShapeHandle& InShape
 	}
 }
 
+void FChaosEngineInterface::SerializeParticleStateToBuffer(const FPhysicsActorHandle& InActorHandle, Chaos::FSerializedDataBuffer& OutSerializedData, Chaos::ESerializedDataContext DataContext)
+{
+	if (!IsValid(InActorHandle))
+	{
+		UE_LOG(LogChaos, Warning, TEXT("[%hs]: Failed to serialize particle | Invalid Actor Handle."), __func__);
+		return;
+	}
+
+	using namespace Chaos;
+
+	auto SerializeInternalStateToBuffer = [InActorHandle](FPBDRigidsSolver& Solver, FSerializedDataBuffer& OutData)
+	{
+		if (InActorHandle->GetHandle_LowLevel())
+		{
+			Solver.GetSerializer().SerializeParticleStateToBuffer(InActorHandle->GetHandle_LowLevel(), OutData);
+		}
+		else
+		{
+			if (FSerializedDataBufferPtr PendingDataHandle = Solver.GetSerializer().PopPendingInternalSerializedStateForProxy(InActorHandle))
+			{
+				OutData.GetDataAsByteArrayRef().Append(PendingDataHandle->GetDataAsByteArrayRef());
+			}
+			else
+			{
+				SerializeParticleStateToBuffer(InActorHandle, OutData, ESerializedDataContext::External);
+				UE_LOG(LogChaos, Warning, TEXT("[%hs]: Failed to get a valid Internal physics state. Falling back to the external state | Owner [%s]."), __func__, *GetNameSafe(InActorHandle->GetOwner()));
+			}
+		}
+	};
+
+	if (FPBDRigidsSolver* Solver = InActorHandle->GetSolver<FPBDRigidsSolver>())
+	{
+		switch (DataContext)
+		{
+			case ESerializedDataContext::External:
+				Solver->GetSerializer().SerializeParticleStateToBuffer(InActorHandle->GetParticle_LowLevel(), OutSerializedData);
+				break;
+			case ESerializedDataContext::Internal:
+				SerializeInternalStateToBuffer(*Solver, OutSerializedData);
+				break;
+			case ESerializedDataContext::Invalid:
+			case ESerializedDataContext::Both:
+			default:
+				{
+					// Note: We don't support serialize data from both states into a single buffer yet. But we do support apply the same state to External and Internal during deserialization if ESerializedDataContext::Both is used.
+					UE_LOG(LogChaos, Warning, TEXT("[%hs]: Failed to serialize particle | Unsupported Data Context [%s]."), __func__, Chaos::LexToString(DataContext));
+					break;
+				}
+		}
+	}
+}
+
+void FChaosEngineInterface::ApplySerializedStateToParticle(const FPhysicsActorHandle& InActorHandle, Chaos::FSerializedDataBufferPtr&& InSerializedData, Chaos::ESerializedDataContext DataContext)
+{
+	if (!IsValid(InActorHandle) || !InSerializedData)
+	{
+		return;
+	}
+
+	using namespace Chaos;
+
+	auto ApplySerializedPTSerializedState = [&InActorHandle](FPBDRigidsSolver& Solver, Chaos::FSerializedDataBufferPtr&& InSerializedData)
+	{
+		if (FGeometryParticleHandle* ParticleHandle = InActorHandle->GetHandle_LowLevel())
+		{
+			Solver.GetSerializer().ApplySerializedStateToParticle(ParticleHandle, *InSerializedData);
+		}
+		else
+		{
+			Solver.GetSerializer().PushPendingInternalSerializedStateForProxy(InActorHandle, MoveTemp(InSerializedData));
+		}
+	};
+
+	if (FPBDRigidsSolver* Solver = InActorHandle->GetSolver<FPBDRigidsSolver>())
+	{
+		switch (DataContext)
+		{
+			case ESerializedDataContext::External:
+				Solver->GetSerializer().ApplySerializedStateToParticle(InActorHandle->GetParticle_LowLevel(), *InSerializedData);
+				break;
+			case ESerializedDataContext::Internal:
+				{
+					ApplySerializedPTSerializedState(*Solver, MoveTemp(InSerializedData));
+					break;
+				}
+			case ESerializedDataContext::Both:
+				{
+					Solver->GetSerializer().ApplySerializedStateToParticle(InActorHandle->GetParticle_LowLevel(), *InSerializedData);
+					ApplySerializedPTSerializedState(*Solver, MoveTemp(InSerializedData));
+					break;
+				}
+		case ESerializedDataContext::Invalid:
+		default:
+			UE_LOG(LogChaos, Warning, TEXT("[%hs]: Failed to apply serialized state to particle | Unsupported Data Context [%s]."), __func__, Chaos::LexToString(DataContext));
+			break;
+		}
+	}
+}
+
+void FChaosEngineInterface::SerializeConstraintStateToBuffer(const FPhysicsConstraintHandle& ConstraintHandle, Chaos::FSerializedDataBuffer& OutSerializedData, Chaos::ESerializedDataContext DataContext)
+{
+	if (!ConstraintHandle.IsValid())
+	{
+		UE_LOG(LogChaos, Warning, TEXT("[%hs]: Failed to constraint particle | Invalid Actor Handle."), __func__);
+		return;
+	}
+
+	using namespace Chaos;
+
+	IPhysicsProxyBase* Proxy = ConstraintHandle.Constraint->GetProxy();
+
+	if (FPBDRigidsSolver* Solver = Proxy ? Proxy->GetSolver<FPBDRigidsSolver>() : nullptr)
+	{
+		const bool bIsConstraintProxy = Proxy->GetType() == EPhysicsProxyType::CharacterGroundConstraintType ||
+										Proxy->GetType() == EPhysicsProxyType::JointConstraintType ||
+										Proxy->GetType() == EPhysicsProxyType::SuspensionConstraintType;
+		if (!ensure(bIsConstraintProxy))
+		{
+			return;
+		}
+
+		auto SerializeInternalStateToBuffer = [&ConstraintHandle](IPhysicsProxyBase* Proxy, FPBDRigidsSolver& Solver, FSerializedDataBuffer& OutData)
+		{
+			if (FConstraintHandle* PTConstraintHandle = static_cast<FConstraintHandle*>(Proxy->GetHandleUnsafe()))
+			{
+				Solver.GetSerializer().SerializeConstraintStateToBuffer(PTConstraintHandle, OutData);
+			}
+			else
+			{
+				if (FSerializedDataBufferPtr PendingDataHandle = Solver.GetSerializer().PopPendingInternalSerializedStateForProxy(Proxy))
+				{
+					OutData.GetDataAsByteArrayRef().Append(PendingDataHandle->GetDataAsByteArrayRef());
+				}
+				else
+				{
+					SerializeConstraintStateToBuffer(ConstraintHandle, OutData, ESerializedDataContext::External);
+					UE_LOG(LogChaos, Warning, TEXT("[%hs]: Failed to get a valid Internal physics state. Falling back to the external state | Owner [%s]."), __func__, *GetNameSafe(Proxy->GetOwner()));
+				}
+			}
+		};
+
+		switch (DataContext)
+		{
+		case ESerializedDataContext::External:
+			Solver->GetSerializer().SerializeConstraintStateToBuffer(ConstraintHandle.Constraint, OutSerializedData);
+			break;
+		case ESerializedDataContext::Internal:
+			SerializeInternalStateToBuffer(Proxy, *Solver, OutSerializedData);
+			break;
+		case ESerializedDataContext::Invalid:
+		case ESerializedDataContext::Both:
+		default:
+			{
+				// Note: We don't support serialize data from both states into a single buffer yet. But we do support apply the same state to External and Internal during deserialization if ESerializedDataContext::Both is used.
+				UE_LOG(LogChaos, Warning, TEXT("[%hs]: Failed to serialize constraint | Unsupported Data Context [%s]."), __func__, Chaos::LexToString(DataContext));
+				break;
+			}
+		}
+	}
+}
+
+void FChaosEngineInterface::ApplySerializedStateToConstraint(const FPhysicsConstraintHandle& ConstraintHandle, Chaos::FSerializedDataBufferPtr&& InSerializedData, Chaos::ESerializedDataContext DataContext)
+{
+	if (!ConstraintHandle.IsValid() || !InSerializedData)
+	{
+		return;
+	}
+
+	using namespace Chaos;
+
+	IPhysicsProxyBase* Proxy = ConstraintHandle.Constraint->GetProxy();
+
+	auto ApplySerializedPTSerializedState = [](IPhysicsProxyBase* Proxy, FPBDRigidsSolver& Solver, Chaos::FSerializedDataBufferPtr&& InSerializedData)
+	{
+		if (FConstraintHandle* PTConstraintHandle = static_cast<FConstraintHandle*>(Proxy->GetHandleUnsafe()))
+		{
+			Solver.GetSerializer().ApplySerializedStateToConstraint(PTConstraintHandle, *InSerializedData);
+		}
+		else
+		{
+			Solver.GetSerializer().PushPendingInternalSerializedStateForProxy(Proxy, MoveTemp(InSerializedData));
+		}
+	};
+
+	if (FPBDRigidsSolver* Solver = Proxy ? Proxy->GetSolver<FPBDRigidsSolver>() : nullptr)
+	{
+		switch (DataContext)
+		{
+			case ESerializedDataContext::External:
+				Solver->GetSerializer().ApplySerializedStateToConstraint(ConstraintHandle.Constraint, *InSerializedData);
+				break;
+			case ESerializedDataContext::Internal:
+				{
+					ApplySerializedPTSerializedState(Proxy, *Solver, MoveTemp(InSerializedData));
+					break;
+				}
+			case ESerializedDataContext::Both:
+				{
+					Solver->GetSerializer().ApplySerializedStateToConstraint(ConstraintHandle.Constraint, *InSerializedData);
+					ApplySerializedPTSerializedState(Proxy, *Solver, MoveTemp(InSerializedData));
+					break;
+				}
+			case ESerializedDataContext::Invalid:
+			default:
+				UE_LOG(LogChaos, Warning, TEXT("[%hs]: Failed to apply serialized state to particle | Unsupported Data Context [%s]."), __func__, Chaos::LexToString(DataContext));
+				break;	
+		}
+	}
+}
+
 template<typename AllocatorType>
 int32 GetAllShapesInternalImp_AssumedLocked(const FPhysicsActorHandle& InActorHandle,TArray<FPhysicsShapeReference_Chaos,AllocatorType>& OutShapes)
 {
@@ -2101,7 +2348,7 @@ int32 FChaosEngineInterface::GetAllShapes_AssumedLocked(const FPhysicsActorHandl
 	return GetAllShapesInternalImp_AssumedLocked(InActorHandle,OutShapes);
 }
 
-void FChaosEngineInterface::CreateActor(const FActorCreationParams& InParams,FPhysicsActorHandle& Handle)
+void FChaosEngineInterface::CreateActor(const FActorCreationParams& InParams,FPhysicsActorHandle& Handle, UObject* InOwner)
 {
 	LLM_SCOPE(ELLMTag::ChaosActor);
 	using namespace Chaos;
@@ -2179,7 +2426,7 @@ void FChaosEngineInterface::CreateActor(const FActorCreationParams& InParams,FPh
 		Particle->SetSpatialIdx(SpatialIndex);
 	}
 
-	Handle = Chaos::FSingleParticlePhysicsProxy::Create(MoveTemp(Particle));
+	Handle = Chaos::FSingleParticlePhysicsProxy::Create(MoveTemp(Particle), InOwner);
 	Chaos::FRigidBodyHandle_External& Body_External = Handle->GetGameThreadAPI();
 
 	// Set up the new particle's game-thread data. This will be sent to physics-thread when
@@ -2249,8 +2496,10 @@ void FChaosEngineInterface::SetGlobalPose_AssumesLocked(const FPhysicsActorHandl
 
 	Body_External.UpdateShapeBounds();
 
-	FChaosScene* Scene = GetCurrentScene(InActorReference);
-	Scene->UpdateActorInAccelerationStructure(InActorReference);
+	if (FChaosScene* Scene = GetCurrentScene(InActorReference))
+	{
+		Scene->UpdateActorInAccelerationStructure(InActorReference);
+	}
 }
 
 // Match the logic in places that use SyncKinematicOnGameThread (like

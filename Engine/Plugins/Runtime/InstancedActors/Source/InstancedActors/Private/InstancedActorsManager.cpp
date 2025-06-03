@@ -133,6 +133,78 @@ namespace UE::InstancedActors
 		}
 	} // anonymous
 
+	template <>
+	bool PassesBoundsTest<FSphere>(const FSphere& QueryBounds, EBoundsTestType BoundsTestType, const FInstancedActorsInstanceHandle& InstanceHandle, const FTransform& InstanceTransform)
+	{
+		switch (BoundsTestType)
+		{
+		case EBoundsTestType::Intersect:
+			{
+				// Cheap test first
+				if (QueryBounds.IsInside(InstanceTransform.GetLocation()))
+				{
+					return true;
+				}
+				
+				const FBox& InstancedActorBounds = InstanceHandle.GetInstanceActorData()->GetCachedLocalBounds();
+				const FSphere TransformedSphere = QueryBounds.TransformBy(InstanceTransform.Inverse());
+				return FMath::SphereAABBIntersection(TransformedSphere, InstancedActorBounds);
+			}
+		case EBoundsTestType::Enclosed:
+			{
+				// Cheap test first
+				if (!QueryBounds.IsInside(InstanceTransform.GetLocation()))
+				{
+					return false;
+				}
+				
+				const FBox& InstancedActorBounds = InstanceHandle.GetInstanceActorData()->GetCachedLocalBounds();
+				const FSphere TransformedSphere = QueryBounds.TransformBy(InstanceTransform.Inverse());
+				return QueryBounds.IsInside(InstancedActorBounds.Min) && QueryBounds.IsInside(InstancedActorBounds.Max);
+			}
+		default:
+			ensureMsgf(false, TEXT("Unexpected BoundsTestType: %i"), (int)BoundsTestType);
+			break;
+		}
+
+		return false;
+	}
+
+	template <>
+	bool PassesBoundsTest<FBox>(const FBox& QueryBounds, EBoundsTestType BoundsTestType, const FInstancedActorsInstanceHandle& InstanceHandle, const FTransform& InstanceTransform)
+	{
+		switch (BoundsTestType)
+		{
+		case EBoundsTestType::Intersect:
+			{
+				// Cheap test first
+				if (QueryBounds.IsInside(InstanceTransform.GetLocation()))
+				{
+					return true;
+				}
+				
+				const FBox InstancedActorBounds = InstanceHandle.GetInstanceActorData()->GetCachedLocalBounds().TransformBy(InstanceTransform);
+				return QueryBounds.Intersect(InstancedActorBounds);
+			}
+		case EBoundsTestType::Enclosed:
+			{
+				// Cheap test first
+				if (!QueryBounds.IsInside(InstanceTransform.GetLocation()))
+				{
+					return false;
+				}
+				
+				const FBox InstancedActorBounds = InstanceHandle.GetInstanceActorData()->GetCachedLocalBounds().TransformBy(InstanceTransform);
+				return QueryBounds.IsInside(InstancedActorBounds);
+			}
+		default:
+			ensureMsgf(false, TEXT("Unexpected BoundsTestType: %i"), (int)BoundsTestType);
+			break;
+		}
+		
+		return false;
+	}
+
 } // namespace InstancedActors
 
 //-----------------------------------------------------------------------------
@@ -262,8 +334,9 @@ void AInstancedActorsManager::InitializeModifyAndSpawnEntities()
 {
 	check(IsValid(InstancedActorSubsystem));
 
-	if (InstancedActorLocationQuery.IsEmpty())
+	if (InstancedActorLocationQuery.IsInitialized() == false && ensure(MassEntityManager))
 	{
+		InstancedActorLocationQuery.Initialize(MassEntityManager.ToSharedRef());
 		InstancedActorLocationQuery.AddRequirement<FInstancedActorsFragment>(EMassFragmentAccess::ReadOnly);
 		InstancedActorLocationQuery.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly);
 	}
@@ -353,6 +426,18 @@ bool AInstancedActorsManager::IsHLODRelevant() const
 void AInstancedActorsManager::PostLoad()
 {
 	Super::PostLoad();
+
+	SetupLoadedInstances();
+}
+
+void AInstancedActorsManager::SetupLoadedInstances()
+{
+	if (bHasSetupLoadedInstances)
+	{
+		return;
+	}
+	
+	bHasSetupLoadedInstances = true;
 
 	// @todo need default implementation of GUID and set it here via SetSavedActorGUID
 
@@ -651,8 +736,10 @@ void AInstancedActorsManager::GetStreamingBounds(FBox& OutRuntimeBounds, FBox& O
 		UActorPartitionSubsystem::FCellCoord CellCoord = UActorPartitionSubsystem::FCellCoord::GetCellCoord(GetActorLocation(), GetLevel(), GetGridSize());
 		OutRuntimeBounds = OutEditorBounds = UActorPartitionSubsystem::FCellCoord::GetCellBounds(CellCoord, GetGridSize());
 	}
-
-	OutRuntimeBounds = OutEditorBounds = FBox(FVector(-HALF_WORLD_MAX), FVector(HALF_WORLD_MAX));
+	else
+	{
+		OutRuntimeBounds = OutEditorBounds = FBox(FVector(-HALF_WORLD_MAX), FVector(HALF_WORLD_MAX));
+	}
 }
 
 uint32 AInstancedActorsManager::GetDefaultGridSize(UWorld* InWorld) const
@@ -670,16 +757,17 @@ void AInstancedActorsManager::SetGridGuid(const FGuid& InGuid)
 	ManagerGridGuid = InGuid;
 }
 
-UInstancedActorsData* AInstancedActorsManager::CreateNextInstanceActorData(TSubclassOf<AActor> ActorClass, const FInstancedActorsTagSet& InstanceTags)
+UInstancedActorsData* AInstancedActorsManager::CreateNextInstanceActorData(TSubclassOf<AActor> ActorClass, const FInstancedActorsTagSet& AdditionalInstanceTags)
 {
 	check(InstancedActorsDataClass);
 
 	const FString InstanceDataNameStr = FString::Printf(TEXT("InstancedActorsData_%s"), *ActorClass->GetFName().ToString());
-	UInstancedActorsData* NewInstanceData = NewObject<UInstancedActorsData>(this, InstancedActorsDataClass, FName(InstanceDataNameStr));
+	const FName UniqueName = MakeUniqueObjectName(this, InstancedActorsDataClass, FName(InstanceDataNameStr));
+	UInstancedActorsData* NewInstanceData = NewObject<UInstancedActorsData>(this, InstancedActorsDataClass, UniqueName);
 	// @todo it's conceivable the NextInstanceDataID will overflow. We need to use some handle system in place instead. 
 	NewInstanceData->ID = NextInstanceDataID++;
 	NewInstanceData->ActorClass = ActorClass;
-	NewInstanceData->Tags = InstanceTags;
+	NewInstanceData->AdditionalTags = AdditionalInstanceTags;
 	check(Algo::NoneOf(PerActorClassInstanceData, [NewInstanceData](UInstancedActorsData* InstanceData)
 		{
 			return InstanceData->ID == NewInstanceData->ID;
@@ -688,13 +776,13 @@ UInstancedActorsData* AInstancedActorsManager::CreateNextInstanceActorData(TSubc
 	return NewInstanceData;
 }
 
-UInstancedActorsData& AInstancedActorsManager::GetOrCreateActorInstanceData(TSubclassOf<AActor> ActorClass, const FInstancedActorsTagSet& InstanceTags)
+UInstancedActorsData& AInstancedActorsManager::GetOrCreateActorInstanceData(TSubclassOf<AActor> ActorClass, const FInstancedActorsTagSet& AdditionalInstanceTags, bool bCreateEditorPreviewISMCs)
 {
 	checkf(HasActorBegunPlay() == false, TEXT("AInstancedActorsManager doesn't yet support runtime addition of instances"));
 
-	TObjectPtr<UInstancedActorsData>* InstanceData = PerActorClassInstanceData.FindByPredicate([ActorClass, InstanceTags](TObjectPtr<UInstancedActorsData> InstanceData)
+	TObjectPtr<UInstancedActorsData>* InstanceData = PerActorClassInstanceData.FindByPredicate([ActorClass, AdditionalInstanceTags](TObjectPtr<UInstancedActorsData> InstanceData)
 		{ 
-			return InstanceData->ActorClass == ActorClass && InstanceData->Tags == InstanceTags; 
+			return InstanceData->ActorClass == ActorClass && InstanceData->AdditionalTags == AdditionalInstanceTags; 
 		});
 
 	if (InstanceData != nullptr)
@@ -703,32 +791,35 @@ UInstancedActorsData& AInstancedActorsManager::GetOrCreateActorInstanceData(TSub
 		return **InstanceData;
 	}
 
-	UInstancedActorsData* NewInstanceData = CreateNextInstanceActorData(ActorClass, InstanceTags);
+	UInstancedActorsData* NewInstanceData = CreateNextInstanceActorData(ActorClass, AdditionalInstanceTags);
 	PerActorClassInstanceData.Add(NewInstanceData);
 
-	// Get or create exemplar actor to derive entities from
-	UWorld* World = GetWorld();
-	check(World);
-	UInstancedActorsSubsystem* EditorInstancedActorSubsystem = UE::InstancedActors::Utils::GetInstancedActorsSubsystem(*World);
-	check(EditorInstancedActorSubsystem);
-	// @todo For performance reasons it would be helpful to be able to cache this into UInstancedActorsData::ExemplarActorData
-	// This would mean that undo-ing a conversion of actors to IAM in Editor will not clear or destroy the exemplar actor/map entry,
-	// which is the reason for the sanity-check of the actor ptr in UInstancedActorsSubsystem::GetOrCreateExemplarActor().
-	// We need to also investigate why converting the IAM to actors (destroying the IAM) does not seem to trigger GC on the UInstancedActorsData
-	TSharedPtr<UE::InstancedActors::FExemplarActorData> ExemplarActorData = EditorInstancedActorSubsystem->GetOrCreateExemplarActor(ActorClass);
-	const AActor* const ExemplarActor = ExemplarActorData->Actor.Get();
-	check(ExemplarActor);
+	if (bCreateEditorPreviewISMCs)
+	{
+		// Get or create exemplar actor to derive entities from
+		UWorld* World = GetWorld();
+		check(World);
+		UInstancedActorsSubsystem* EditorInstancedActorSubsystem = UE::InstancedActors::Utils::GetInstancedActorsSubsystem(*World);
+		check(EditorInstancedActorSubsystem);
+		// @todo For performance reasons it would be helpful to be able to cache this into UInstancedActorsData::ExemplarActorData
+		// This would mean that undo-ing a conversion of actors to IAM in Editor will not clear or destroy the exemplar actor/map entry,
+		// which is the reason for the sanity-check of the actor ptr in UInstancedActorsSubsystem::GetOrCreateExemplarActor().
+		// We need to also investigate why converting the IAM to actors (destroying the IAM) does not seem to trigger GC on the UInstancedActorsData
+		TSharedPtr<UE::InstancedActors::FExemplarActorData> ExemplarActorData = EditorInstancedActorSubsystem->GetOrCreateExemplarActor(ActorClass);
+		const AActor* const ExemplarActor = ExemplarActorData->Actor.Get();
+		check(ExemplarActor);
 
-	// Create stand-in 'editor only' ISMC's to preview instances in the level editor. These will be stripped
-	// out at cook time and in PostLoad for game worlds (PIE)
-	FInstancedActorsVisualizationDesc DefaultVisualiation = EditorInstancedActorSubsystem->CreateVisualDescriptionFromActor(*ExemplarActor);
-	CreateISMComponents(DefaultVisualiation, NewInstanceData->SharedSettings, NewInstanceData->EditorPreviewISMComponents, /*bEditorPreviewISMCs*/ true);
+		// Create stand-in 'editor only' ISMC's to preview instances in the level editor. These will be stripped
+		// out at cook time and in PostLoad for game worlds (PIE)
+		FInstancedActorsVisualizationDesc DefaultVisualiation = EditorInstancedActorSubsystem->CreateVisualDescriptionFromActor(*ExemplarActor);
+		CreateISMComponents(DefaultVisualiation, NewInstanceData->SharedSettings, NewInstanceData->EditorPreviewISMComponents, /*bEditorPreviewISMCs*/ true);
 
-	// Add EditorPreviewISMComponents to the known ISMComponent-to-InstanceData map (ISMComponentToInstanceDataMap)
-	// so that we can identify Instanced Actors instances by ISM instance id coming from one of the EditorPreviewISMComponents
-	// (like when the instance is clicked in the editor). 
-	// @see ActorInstanceHandleFromFSMInstanceId 
-	RegisterInstanceDatasComponents(*NewInstanceData, NewInstanceData->EditorPreviewISMComponents);
+		// Add EditorPreviewISMComponents to the known ISMComponent-to-InstanceData map (ISMComponentToInstanceDataMap)
+		// so that we can identify Instanced Actors instances by ISM instance id coming from one of the EditorPreviewISMComponents
+		// (like when the instance is clicked in the editor). 
+		// @see ActorInstanceHandleFromFSMInstanceId 
+		RegisterInstanceDatasComponents(*NewInstanceData, NewInstanceData->EditorPreviewISMComponents);		
+	}
 
 	// Cache asset bounds for use during instance population
 	NewInstanceData->CachedLocalBounds = CalculateBounds(ActorClass);
@@ -746,10 +837,13 @@ void AInstancedActorsManager::PreRegisterAllComponents()
 		// Modify the ISMCs here since the components might have been serialized before this change.
 		for (TObjectPtr<UInstancedStaticMeshComponent> ISMComponent : InstanceData->EditorPreviewISMComponents)
 		{
-			ISMComponent->SetIsVisualizationComponent(true);
-			ISMComponent->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
-			ISMComponent->bSelectable = true;
-			ISMComponent->bHasPerInstanceHitProxies = true;
+			if (ISMComponent == nullptr)
+			{
+				ensureAlwaysMsgf(false, TEXT("UInstancedActorsData has a null EditorPreviewISMComponents element: %s"), *InstanceData->GetDebugName(/*bCompact*/ false));
+				continue;
+			}
+
+			SetUpEditorPreviewISMComponent(ISMComponent);
 		}
 
 		// Add EditorPreviewISMComponents to the known ISMComponent-to-InstanceData map (ISMComponentToInstanceDataMap)
@@ -760,9 +854,9 @@ void AInstancedActorsManager::PreRegisterAllComponents()
 	}
 }
 
-FInstancedActorsInstanceHandle AInstancedActorsManager::AddActorInstance(TSubclassOf<AActor> ActorClass, FTransform InstanceTransform, bool bWorldSpace, const FInstancedActorsTagSet& InstanceTags)
+FInstancedActorsInstanceHandle AInstancedActorsManager::AddActorInstance(TSubclassOf<AActor> ActorClass, FTransform InstanceTransform, bool bWorldSpace, const FInstancedActorsTagSet& AdditionalInstanceTags)
 {
-	UInstancedActorsData& InstanceData = GetOrCreateActorInstanceData(ActorClass, InstanceTags);
+	UInstancedActorsData& InstanceData = GetOrCreateActorInstanceData(ActorClass, AdditionalInstanceTags);
 	return InstanceData.AddInstance(InstanceTransform, bWorldSpace);
 }
 
@@ -864,7 +958,7 @@ bool AInstancedActorsManager::ForEachInstance(FInstanceOperationFunc Operation, 
 			UE::Mass::Utils::CreateEntityCollections(*MassEntityManager, InstanceData->Entities, FMassArchetypeEntityCollection::NoDuplicates, EntityCollections);
 
 			FMassExecutionContext ExecutionContext(*MassEntityManager);
-			InstancedActorLocationQuery.ForEachEntityChunkInCollections(EntityCollections, *MassEntityManager, ExecutionContext, [InstanceData, &IterationContext, &InstanceHandle, &Operation, &bContinue](FMassExecutionContext& Context)
+			InstancedActorLocationQuery.ForEachEntityChunkInCollections(EntityCollections, ExecutionContext, [&IterationContext, &InstanceHandle, &Operation, &bContinue](FMassExecutionContext& Context)
 				{
 					if (!bContinue)
 					{
@@ -873,12 +967,11 @@ bool AInstancedActorsManager::ForEachInstance(FInstanceOperationFunc Operation, 
 
 					TConstArrayView<FInstancedActorsFragment> InstancedActorFragments = Context.GetFragmentView<FInstancedActorsFragment>();
 					TConstArrayView<FTransformFragment> TransformsFragments = Context.GetFragmentView<FTransformFragment>();
-					const int32 NumEntities = Context.GetNumEntities();
-					for (int32 EntityIndex = 0; EntityIndex < NumEntities; ++EntityIndex)
+					for (FMassExecutionContext::FEntityIterator EntityIt = Context.CreateEntityIterator(); EntityIt; ++EntityIt)
 					{
-						const FTransformFragment& TransformFragment = TransformsFragments[EntityIndex];
+						const FTransformFragment& TransformFragment = TransformsFragments[EntityIt];
 
-						const FInstancedActorsFragment& InstancedActorFragment = InstancedActorFragments[EntityIndex];
+						const FInstancedActorsFragment& InstancedActorFragment = InstancedActorFragments[EntityIt];
 						InstanceHandle.Index = InstancedActorFragment.InstanceIndex;
 
 						// Execute operation
@@ -965,48 +1058,17 @@ bool AInstancedActorsManager::ForEachInstance(const TBoundsType& QueryBounds, FI
 	return ForEachInstance(QueryBounds, Operation, IterationContext);
 }
 
-template <>
-bool AInstancedActorsManager::ForEachInstance<FSphere>(const FSphere& QueryBounds, FInstanceOperationFunc Operation, FInstancedActorsIterationContext& IterationContext, TOptional<FInstancedActorDataPredicateFunc> InstancedActorDataPredicate) const
+template <typename TBoundsType>
+bool AInstancedActorsManager::ForEachInstance(const TBoundsType& QueryBounds, FInstanceOperationFunc Operation, FInstancedActorsIterationContext& IterationContext, TOptional<FInstancedActorDataPredicateFunc> InstancedActorDataPredicate) const
 {
 	return ForEachInstance([&QueryBounds, &Operation](const FInstancedActorsInstanceHandle& InstanceHandle, const FTransform& InstanceTransform, FInstancedActorsIterationContext& IterationContext)
 		{
-			// Cheap test first.
-			if (QueryBounds.IsInside(InstanceTransform.GetLocation()))
+			if (UE::InstancedActors::PassesBoundsTest(QueryBounds, UE::InstancedActors::EBoundsTestType::Intersect, InstanceHandle, InstanceTransform))
 			{
 				return Operation(InstanceHandle, InstanceTransform, IterationContext);
 			}
-
-			// More expensive bounds test.
-			const FBox& InstancedActorBounds = InstanceHandle.InstancedActorData->CachedLocalBounds;
-			const FSphere TransformedSphere = QueryBounds.TransformBy(InstanceTransform.Inverse());
-			if (FMath::SphereAABBIntersection(TransformedSphere, InstancedActorBounds))
-			{
-				return Operation(InstanceHandle, InstanceTransform, IterationContext);
-			}
-
-			return true; },
-		IterationContext, InstancedActorDataPredicate);
-}
-
-template <>
-bool AInstancedActorsManager::ForEachInstance<FBox>(const FBox& QueryBounds, FInstanceOperationFunc Operation, FInstancedActorsIterationContext& IterationContext, TOptional<FInstancedActorDataPredicateFunc> InstancedActorDataPredicate) const
-{
-	return ForEachInstance([&QueryBounds, &Operation](const FInstancedActorsInstanceHandle& InstanceHandle, const FTransform& InstanceTransform, FInstancedActorsIterationContext& IterationContext)
-		{
-			// Cheap test first.
-			if (QueryBounds.IsInside(InstanceTransform.GetLocation()))
-			{
-				return Operation(InstanceHandle, InstanceTransform, IterationContext);
-			}
-
-			// More expensive bounds test.
-			const FBox InstancedActorBounds = InstanceHandle.InstancedActorData->CachedLocalBounds.TransformBy(InstanceTransform);
-			if (QueryBounds.Intersect(InstancedActorBounds))
-			{
-				return Operation(InstanceHandle, InstanceTransform, IterationContext);
-			}
-
-			return true; },
+			return true;
+		},
 		IterationContext, InstancedActorDataPredicate);
 }
 
@@ -1561,18 +1623,24 @@ void AInstancedActorsManager::CreateISMComponents(const FInstancedActorsVisualiz
 		// Editor preview overrides
 		if (bEditorPreviewISMCs)
 		{
-#if WITH_EDITORONLY_DATA
-			ISMComponent->SetIsVisualizationComponent(true);
-#endif
-			ISMComponent->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-			ISMComponent->bSelectable = true;
-			ISMComponent->bHasPerInstanceHitProxies = true;
+			SetUpEditorPreviewISMComponent(ISMComponent);
 		}
 
 		ISMComponent->RegisterComponent();
 
 		OutComponents.Add(ISMComponent);
 	}
+}
+
+void AInstancedActorsManager::SetUpEditorPreviewISMComponent(TNotNull<UInstancedStaticMeshComponent*> ISMComponent)
+{
+#if WITH_EDITORONLY_DATA
+	ISMComponent->SetIsVisualizationComponent(false);
+#endif //WITH_EDITORONLY_DATA
+	ISMComponent->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+	ISMComponent->bSelectable = true;
+	ISMComponent->bHasPerInstanceHitProxies = true;
+	ISMComponent->bIsEditorOnly = true;
 }
 
 //-----------------------------------------------------------------------------
@@ -1655,28 +1723,31 @@ AActor* AInstancedActorsManager::FindActorInternal(const FActorInstanceHandle& H
 		const UInstancedActorsData* InstanceData = PerActorClassInstanceData[InstancedActorDataIndex];
 		check(IsValid(InstanceData));
 
-		const FMassEntityHandle EntityHandle = InstanceData->GetEntityHandleForIndex(InternalInstanceIndex);
-		// note that it's possible that InternalInstanceIndex points at a no-longer-valid entity, if
-		// the entity got already destroyed due to other responses to the physics query that
-		// generated the given FActorInstanceHandle handle. This can easily be reproduced if actors
-		// get destroyed as a result of being hit.
-		if (EntityHandle.IsValid())
+		if (InstanceData->CanHydrate())
 		{
-			const FMassEntityManager& EntityManager = GetMassEntityManagerChecked();
-			OutEntityView = FMassEntityView::TryMakeView(EntityManager, EntityHandle);
-			if (OutEntityView.IsValid())
+			const FMassEntityHandle EntityHandle = InstanceData->GetEntityHandleForIndex(InternalInstanceIndex);
+			// note that it's possible that InternalInstanceIndex points at a no-longer-valid entity, if
+			// the entity got already destroyed due to other responses to the physics query that
+			// generated the given FActorInstanceHandle handle. This can easily be reproduced if actors
+			// get destroyed as a result of being hit.
+			if (EntityHandle.IsValid())
 			{
-				if (FMassActorFragment* ActorFragment = OutEntityView.GetFragmentDataPtr<FMassActorFragment>())
+				const FMassEntityManager& EntityManager = GetMassEntityManagerChecked();
+				OutEntityView = FMassEntityView::TryMakeView(EntityManager, EntityHandle);
+				if (OutEntityView.IsValid())
 				{
-					return ActorFragment->GetMutable();
+					if (FMassActorFragment* ActorFragment = OutEntityView.GetFragmentDataPtr<FMassActorFragment>())
+					{
+						return ActorFragment->GetMutable();
+					}
 				}
-			}
 #if DO_ENSURE
-			else
-			{
-				ensureMsgf(!bEnsureOnMissingInstanceDataOrMassEntity, TEXT("Unable to fetch a valid FMassEntityView for entity handle [%s]"), *EntityHandle.DebugGetDescription());
-			}
+				else
+				{
+					ensureMsgf(!bEnsureOnMissingInstanceDataOrMassEntity, TEXT("Unable to fetch a valid FMassEntityView for entity handle [%s]"), *EntityHandle.DebugGetDescription());
+				}
 #endif // DO_ENSURE
+			}
 		}
 	}
 #if DO_ENSURE
@@ -1718,6 +1789,18 @@ AActor* AInstancedActorsManager::FindOrCreateActor(const FActorInstanceHandle& H
 	// Create missing actor from Mass if we have a valid EntityView
 	if (Actor == nullptr && EntityView.IsValid())
 	{
+#if WITH_INSTANCEDACTORS_DEBUG
+		{
+			const int32 CompositeIndex = Handle.GetInstanceIndex();
+			const int32 InstancedActorDataIndex = FInstancedActorsInstanceIndex::ExtractInstanceDataID(CompositeIndex);
+			const FInstancedActorsInstanceIndex InternalInstanceIndex = FInstancedActorsInstanceIndex(FInstancedActorsInstanceIndex::ExtractInternalInstanceIndex(CompositeIndex));
+			const UInstancedActorsData* InstanceData = PerActorClassInstanceData.IsValidIndex(InstancedActorDataIndex) ? PerActorClassInstanceData[InstancedActorDataIndex] : nullptr;
+			ensureMsgf(InstanceData && InstanceData->CanHydrate()
+				, TEXT("We're about to spawn an actor while the relevant IAD %s has been configured to not hydrate its instances")
+				, InstanceData ? *InstanceData->GetDebugName() : TEXT("NONE"));
+		}
+#endif // WITH_INSTANCEDACTORS_DEBUG
+
 		UMassRepresentationSubsystem* RepresentationSubsystem = EntityView.GetSharedFragmentData<FMassRepresentationSubsystemSharedFragment>().RepresentationSubsystem;
 		const FMassRepresentationParameters& RepresentationParams = EntityView.GetConstSharedFragmentData<FMassRepresentationParameters>();
 		UInstancedActorsRepresentationActorManagement* RepresentationActorManagement = Cast<UInstancedActorsRepresentationActorManagement>(RepresentationParams.CachedRepresentationActorManagement);

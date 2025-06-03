@@ -248,7 +248,7 @@ void FKismetDebugUtilities::OnScriptException(const UObject* ActiveObject, const
 
 	checkSlow(ActiveObject != nullptr);
 
-	UClass* ClassContainingCode = FindClassForNode(ActiveObject, StackFrame.Node);
+	const UClass* ClassContainingCode = FindClassForNode(ActiveObject, StackFrame.Node);
 	UBlueprint* BlueprintObj = (ClassContainingCode ? Cast<UBlueprint>(ClassContainingCode->ClassGeneratedBy) : nullptr);
 	if (BlueprintObj)
 	{
@@ -258,7 +258,7 @@ void FKismetDebugUtilities::OnScriptException(const UObject* ActiveObject, const
 		if (UClass* GeneratedClass = BlueprintObj->GeneratedClass; 
 			ObjectBeingDebugged == nullptr && BPTYPE_FunctionLibrary == BlueprintObj->BlueprintType && GeneratedClass)
 		{
-			ObjectBeingDebugged = GeneratedClass->ClassDefaultObject;
+			ObjectBeingDebugged = GeneratedClass->GetDefaultObject(false);
 		}
 
 		auto IsAPreviewOrInactiveObject = [](const UObject* InObject)
@@ -306,6 +306,7 @@ void FKismetDebugUtilities::OnScriptException(const UObject* ActiveObject, const
 		case EBlueprintExceptionType::WireTracepoint:
 			break;
 		case EBlueprintExceptionType::AccessViolation:
+		case EBlueprintExceptionType::UserRaisedError:
 			if ( GIsEditor && GIsPlayInEditorWorld )
 			{
 				// declared as its own variable since it's flushed (logs pushed to std output) on destruction
@@ -314,7 +315,7 @@ void FKismetDebugUtilities::OnScriptException(const UObject* ActiveObject, const
 				Message->AddToken(FTextToken::Create(FText::Format(LOCTEXT("RuntimeErrorMessageFmt", "Blueprint Runtime Error: \"{0}\"."), Info.GetDescription())));
 
 #if WITH_EDITORONLY_DATA // to protect access to GeneratedClass->DebugData
-				UBlueprintGeneratedClass* GeneratedClass = Cast<UBlueprintGeneratedClass>(ClassContainingCode);
+				const UBlueprintGeneratedClass* GeneratedClass = Cast<UBlueprintGeneratedClass>(ClassContainingCode);
 				if ((GeneratedClass != nullptr) && GeneratedClass->DebugData.IsValid())
 				{
 					UEdGraphNode* BlueprintNode = GeneratedClass->DebugData.FindSourceNodeFromCodeLocation(StackFrame.Node, BreakpointOffset, true);
@@ -559,7 +560,7 @@ bool FKismetDebugUtilities::TracepointBreakAllowedOnOwningWorld(const UObject* O
 	return bAllowTracepointBreak;
 }
 
-UClass* FKismetDebugUtilities::FindClassForNode(const UObject* Object, UFunction* Function)
+const UClass* FKismetDebugUtilities::FindClassForNode(const UObject* Object, const UFunction* Function)
 {
 	if (NULL != Function)
 	{
@@ -579,12 +580,12 @@ const TSimpleRingBuffer<FKismetTraceSample>& FKismetDebugUtilities::GetTraceStac
 	return FKismetDebugUtilitiesData::Get().TraceStackSamples; 
 }
 
-UEdGraphNode* FKismetDebugUtilities::FindSourceNodeForCodeLocation(const UObject* Object, UFunction* Function, int32 DebugOpcodeOffset, bool bAllowImpreciseHit)
+UEdGraphNode* FKismetDebugUtilities::FindSourceNodeForCodeLocation(const UObject* Object, const UFunction* Function, int32 DebugOpcodeOffset, bool bAllowImpreciseHit)
 {
 	if (Object != NULL)
 	{
 		// Find the blueprint that corresponds to the object
-		if (UBlueprintGeneratedClass* Class = Cast<UBlueprintGeneratedClass>(FindClassForNode(Object, Function)))
+		if (const UBlueprintGeneratedClass* Class = Cast<UBlueprintGeneratedClass>(FindClassForNode(Object, Function)))
 		{
 			return Class->GetDebugData().FindSourceNodeFromCodeLocation(Function, DebugOpcodeOffset, bAllowImpreciseHit);
 		}

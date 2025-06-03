@@ -107,6 +107,7 @@ namespace JSON500
 		Config->bExitOnEsc = CfgJson.Misc.bExitOnEsc;
 		Config->bOverrideViewportsFromExternalConfig = CfgJson.Misc.bOverrideViewportsFromExternalConfig;
 		Config->bOverrideTransformsFromExternalConfig = CfgJson.Misc.bOverrideTransformsFromExternalConfig;
+		Config->RenderFrameSettings.ClusterICVFXOuterViewportBufferRatioMult = CfgJson.Misc.ClusterOuterViewportsBufferRatio;
 
 		// Scene
 		{
@@ -209,7 +210,9 @@ namespace JSON500
 
 			// Failover
 			{
-				Config->Cluster->Failover.FailoverPolicy = CfgJson.Cluster.Failover.FailoverPolicy;
+				Config->Cluster->Failover.bEnabled = CfgJson.Cluster.Failover.bEnabled;
+				Config->Cluster->Failover.PrimaryBackups.ItemNames = CfgJson.Cluster.Failover.PrimaryBackups;
+				Config->Cluster->Failover.CriticalNodes.ItemNames  = CfgJson.Cluster.Failover.CriticalNodes;
 			}
 
 			// Cluster nodes
@@ -312,6 +315,7 @@ namespace JSON500
 		Json.Misc.bExitOnEsc = Config->bExitOnEsc;
 		Json.Misc.bOverrideViewportsFromExternalConfig = Config->bOverrideViewportsFromExternalConfig;
 		Json.Misc.bOverrideTransformsFromExternalConfig = Config->bOverrideTransformsFromExternalConfig;
+		Json.Misc.ClusterOuterViewportsBufferRatio = Config->RenderFrameSettings.ClusterICVFXOuterViewportBufferRatioMult;
 
 		// Scene
 		{
@@ -405,7 +409,9 @@ namespace JSON500
 
 			// Failover
 			{
-				Json.Cluster.Failover.FailoverPolicy = Config->Cluster->Failover.FailoverPolicy;
+				Json.Cluster.Failover.bEnabled = Config->Cluster->Failover.bEnabled;
+				Json.Cluster.Failover.PrimaryBackups = Config->Cluster->Failover.PrimaryBackups.ItemNames;
+				Json.Cluster.Failover.CriticalNodes  = Config->Cluster->Failover.CriticalNodes.ItemNames;
 			}
 
 			// Cluster nodes

@@ -28,12 +28,21 @@ DECLARE_MEMORY_STAT_POOL(TEXT("Cached Mips"), STAT_Streaming11_CachedMips, STATG
 DECLARE_MEMORY_STAT_POOL(TEXT("Wanted Mips"), STAT_Streaming12_WantedMips, STATGROUP_Streaming, FPlatformMemory::MCR_UsedStreamingPool);
 DECLARE_MEMORY_STAT_POOL(TEXT("Inflight Requests"), STAT_Streaming13_InflightRequests, STATGROUP_Streaming, FPlatformMemory::MCR_UsedStreamingPool);
 DECLARE_MEMORY_STAT_POOL(TEXT("IO Bandwidth"), STAT_Streaming14_MipIOBandwidth, STATGROUP_Streaming, FPlatformMemory::MCR_UsedStreamingPool);
+#if WITH_EDITOR
+DECLARE_MEMORY_STAT_POOL(TEXT("Editor Required Pool"), STAT_Streaming15_EditorRequiredPool, STATGROUP_Streaming, FPlatformMemory::MCR_StreamingPool);
+#endif
+DECLARE_MEMORY_STAT_POOL(TEXT("Desired Data Loaded Percent"), STAT_Streaming16_DesiredDataLoadedPct, STATGROUP_Streaming, FPlatformMemory::MCR_UsedStreamingPool);
+
+DECLARE_MEMORY_STAT(TEXT("Virtual Texture Pool"), STAT_Streaming17_VirtualTexturePool, STATGROUP_Streaming);
+DECLARE_MEMORY_STAT(TEXT("Virtual Texture Required"), STAT_Streaming18_VirtualTextureRequired, STATGROUP_Streaming);
+DECLARE_MEMORY_STAT(TEXT("Virtual Texture Used"), STAT_Streaming19_VirtualTextureUsed, STATGROUP_Streaming);
 
 DECLARE_CYCLE_STAT(TEXT("Setup Async Task"), STAT_Streaming01_SetupAsyncTask, STATGROUP_Streaming);
 DECLARE_CYCLE_STAT(TEXT("Update Streaming Data"), STAT_Streaming02_UpdateStreamingData, STATGROUP_Streaming);
 DECLARE_CYCLE_STAT(TEXT("Streaming Render Assets"), STAT_Streaming03_StreamRenderAssets, STATGROUP_Streaming);
 DECLARE_CYCLE_STAT(TEXT("Notifications"), STAT_Streaming04_Notifications, STATGROUP_Streaming);
 DECLARE_DWORD_COUNTER_STAT(TEXT("Pending 2D Update"), STAT_Streaming05_Pending2DUpdate, STATGROUP_Streaming);
+DECLARE_DWORD_COUNTER_STAT(TEXT("Virtual Texture Count"), STAT_Streaming06_VirtualTextureCount, STATGROUP_Streaming);
 
 /** Streaming Overview stats */
 
@@ -59,6 +68,7 @@ DEFINE_STAT(STAT_RenderAssetStreaming_GameThreadUpdateTime);
 DEFINE_LOG_CATEGORY(LogContentStreaming);
 
 int32 FRenderAssetStreamingSettings::ExtraIOLatency = 0;
+int32 FRenderAssetStreamingSettings::ExtraIOLatencyRayTracing = 0;
 
 ENGINE_API TAutoConsoleVariable<int32> CVarStreamingUseNewMetrics(
 	TEXT("r.Streaming.UseNewMetrics"),
@@ -116,6 +126,13 @@ static TAutoConsoleVariable<int32> CVarStreamingPoolSizeForMeshes(
 	TEXT("r.Streaming.PoolSizeForMeshes"),
 	-1,
 	TEXT("< 0: Mesh and texture share the same pool, otherwise the size of pool dedicated to meshes."),
+	ECVF_Scalability | ECVF_ExcludeFromPreview);
+
+static TAutoConsoleVariable<int32> CVarStreamingPoolSizeForVirtualTextures(
+	TEXT("r.Streaming.PoolSizeForVirtualTextures"),
+	0,
+	TEXT("The maximum size in MB of the virtual texture pool to use for streaming using distance based streaming.")
+	TEXT("0 (default) means that the virtual texture streaming is only GPU feedback driven."),
 	ECVF_Scalability | ECVF_ExcludeFromPreview);
 
 TAutoConsoleVariable<int32> CVarStreamingMaxTempMemoryAllowed(
@@ -287,9 +304,15 @@ static TAutoConsoleVariable<int32> CVarStreamingStressTest(
 	ECVF_Cheat);
 
 static TAutoConsoleVariable<int32> CVarStreamingStressTestExtraIOLatency(
-	TEXT("r.Streaming.StressTest.ExtaIOLatency"),
+	TEXT("r.Streaming.StressTest.ExtraIOLatency"),
 	10,
-	TEXT("An extra latency in milliseconds for each stream-in requests when doing the stress test."),
+	TEXT("An extra latency in milliseconds for each stream-in request when doing the stress test."),
+	ECVF_Cheat);
+
+static TAutoConsoleVariable<int32> CVarStreamingStressTestRayTracingExtraIOLatency(
+	TEXT("r.Streaming.StressTest.RayTracing.ExtraIOLatency"),
+	0,
+	TEXT("An extra latency in milliseconds for each ray tracing stream-in request when doing the stress test."),
 	ECVF_Cheat);
 
 static TAutoConsoleVariable<int32> CVarStreamingStressTestFramesForFullUpdate(
@@ -313,6 +336,7 @@ void FRenderAssetStreamingSettings::Update()
 	GlobalMipBias = !GIsEditor ? FMath::FloorToInt(FMath::Max<float>(0.f, CVarStreamingMipBias.GetValueOnAnyThread())) : 0;
 	PoolSize = CVarStreamingPoolSize.GetValueOnAnyThread();
 	MeshPoolSize = CVarStreamingPoolSizeForMeshes.GetValueOnAnyThread();
+	VirtualTexturePoolSize = CVarStreamingPoolSizeForVirtualTextures.GetValueOnAnyThread();
 	bUsePerTextureBias = CVarStreamingUsePerTextureBias.GetValueOnAnyThread() != 0;
 	bUseNewMetrics = CVarStreamingUseNewMetrics.GetValueOnAnyThread() != 0;
 	bLimitPoolSizeToVRAM = !GIsEditor && CVarStreamingLimitPoolSizeToVRAM.GetValueOnAnyThread() != 0;
@@ -354,6 +378,7 @@ void FRenderAssetStreamingSettings::Update()
 		DropMips = 2; 
 		// Increase chances of canceling IO while they are not yet completed.
 		ExtraIOLatency = CVarStreamingStressTestExtraIOLatency.GetValueOnAnyThread();
+		ExtraIOLatencyRayTracing = CVarStreamingStressTestRayTracingExtraIOLatency.GetValueOnAnyThread();
 	}
     else
 #endif
@@ -362,6 +387,7 @@ void FRenderAssetStreamingSettings::Update()
 		FramesForFullUpdate = FMath::Max<int32>(CVarFramesForFullUpdate.GetValueOnAnyThread(), 0);
 		DropMips = CVarStreamingDropMips.GetValueOnAnyThread();
 		ExtraIOLatency = 0;
+		ExtraIOLatencyRayTracing = 0;
     }
 }
 
@@ -414,12 +440,22 @@ void FRenderAssetStreamingStats::Apply()
 	SET_MEMORY_STAT(STAT_Streaming12_WantedMips, WantedMips);
 	SET_MEMORY_STAT(STAT_Streaming13_InflightRequests, PendingRequests);	
 	SET_MEMORY_STAT(STAT_Streaming14_MipIOBandwidth, MipIOBandwidth);
+#if WITH_EDITOR
+	SET_MEMORY_STAT(STAT_Streaming15_EditorRequiredPool, RequiredPool_Editor);
+#endif
+
+	SET_MEMORY_STAT(STAT_Streaming16_DesiredDataLoadedPct, (bHasBudgetLimit && StreamingPool != 0) ? 100.0f * float(WantedMips) / float(StreamingPool) : 0.0f);
+	
+	SET_MEMORY_STAT(STAT_Streaming17_VirtualTexturePool, VirtualTexturePool);
+	SET_MEMORY_STAT(STAT_Streaming18_VirtualTextureRequired, RequiredVirtualTexturePool);
+	SET_MEMORY_STAT(STAT_Streaming19_VirtualTextureUsed, UsedVirtualTexturePool);
 
 	SET_CYCLE_COUNTER(STAT_Streaming01_SetupAsyncTask, SetupAsyncTaskCycles);
 	SET_CYCLE_COUNTER(STAT_Streaming02_UpdateStreamingData, UpdateStreamingDataCycles);
 	SET_CYCLE_COUNTER(STAT_Streaming03_StreamRenderAssets, StreamRenderAssetsCycles);
 	SET_CYCLE_COUNTER(STAT_Streaming04_Notifications, CallbacksCycles);
 	INC_DWORD_STAT_BY(STAT_Streaming05_Pending2DUpdate, GPending2DUpdateCount);
+	INC_DWORD_STAT_BY(STAT_Streaming06_VirtualTextureCount, NumVirtualTextures);
 
 	/** Streaming Overview stats */
 

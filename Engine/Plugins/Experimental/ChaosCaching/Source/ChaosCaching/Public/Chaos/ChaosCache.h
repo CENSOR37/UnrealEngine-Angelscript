@@ -6,6 +6,7 @@
 #include "CacheEvents.h"
 #include "Containers/Queue.h"
 #include "Curves/RichCurve.h"
+#include "UObject/Interface.h"
 
 #include "Chaos/ChaosCacheInterpolationMode.h"
 
@@ -280,9 +281,9 @@ private:
 
 	bool         bIsOpen;
 	bool         bIsRecord;
-	UChaosCache* Owner;
+	const UChaosCache* Owner;
 
-	explicit FCacheUserToken(bool bInOpen, bool bInRecord, UChaosCache* InOwner)
+	explicit FCacheUserToken(bool bInOpen, bool bInRecord, const UChaosCache* InOwner)
 		: bIsOpen(bInOpen)
 		, bIsRecord(bInRecord)
 		, Owner(InOwner)
@@ -293,6 +294,21 @@ private:
 	FCacheUserToken(const FCacheUserToken&) = delete;
 	FCacheUserToken& operator=(const FCacheUserToken&) = delete;
 	FCacheUserToken& operator=(FCacheUserToken&&) = delete;
+};
+
+/** Interface for the chaos cache data storage. @todo(chaos) : We should probably refactor the chaos cache to allow more custom storage */
+UINTERFACE(MinimalAPI, Blueprintable)
+class UChaosCacheData : public UInterface
+{
+	GENERATED_BODY()
+};
+class IChaosCacheData
+{
+	GENERATED_BODY()
+ 
+public:
+	/** Duration of the chaos cache */
+	virtual float GetDuration() const = 0;
 };
 
 UCLASS(Experimental, MinimalAPI)
@@ -333,7 +349,7 @@ public:
 	 * Initialise the cache for playback, may not take any actual action on the cache but
 	 * will provide the caller with a valid cache user token if it is safe to continue with playback
 	 */
-	CHAOSCACHING_API FCacheUserToken BeginPlayback();
+	CHAOSCACHING_API FCacheUserToken BeginPlayback() const;
 
 	/**
 	 * End a playback session for the cache. There can be multiple playback sessions open for a
@@ -341,7 +357,7 @@ public:
 	 * token will decrease the session count.
 	 * @param InOutToken The token that was given by BeginRecord
 	 */
-	CHAOSCACHING_API void EndPlayback(FCacheUserToken& InOutToken);
+	CHAOSCACHING_API void EndPlayback(FCacheUserToken& InOutToken) const;
 
 	/**
 	 * Adds a new frame to process to a threadsafe queue for later processing in FlushPendingFrames
@@ -360,7 +376,7 @@ public:
 	 * @param MassToLocalTransforms MassToLocal trasnform if available ( geometry collection are using them )
 	 * @see FCacheEvaluationContext
 	 */
-	CHAOSCACHING_API FCacheEvaluationResult Evaluate(const FCacheEvaluationContext& InContext, const TArray<FTransform>* MassToLocalTransforms);
+	CHAOSCACHING_API FCacheEvaluationResult Evaluate(const FCacheEvaluationContext& InContext, const TArray<FTransform>* MassToLocalTransforms) const;
 
 	/**
 	 * Initializes the spawnable template from a currently existing component so it can be spawned by the editor
@@ -374,6 +390,12 @@ public:
 	 */
 	CHAOSCACHING_API const FCacheSpawnableTemplate& GetSpawnableTemplate() const;
 
+	/** Get the cache data asset if defined */
+	IChaosCacheData* GetCacheData() const {return CacheData.GetInterface();}
+
+	/** Set the cache data asset interface */
+	void SetCacheData(IChaosCacheData* InCacheData) {CacheData.SetObject(CastChecked<UObject>(InCacheData)); CacheData.SetInterface(InCacheData);}
+
 	/**
 	 * Evaluates a single particle from the tracks array
 	 * @param InIndex Particle track index (unchecked, ensure valid before call)
@@ -382,11 +404,11 @@ public:
 	 * @param OutOptTransform Transform to fill, skipped if null
 	 * @param OutOptCurves Curves to fill, skipped if null
 	 */
-	CHAOSCACHING_API void EvaluateSingle(int32 InIndex, FPlaybackTickRecord& InTickRecord, const FTransform* MassToLocal, FTransform* OutOptTransform, TMap<FName, float>* OutOptCurves);
+	CHAOSCACHING_API void EvaluateSingle(int32 InIndex, FPlaybackTickRecord& InTickRecord, const FTransform* MassToLocal, FTransform* OutOptTransform, TMap<FName, float>* OutOptCurves) const;
 
-	CHAOSCACHING_API void EvaluateTransform(const FPerParticleCacheData& InData, float InTime, const FTransform* MassToLocal, FTransform& OutTransform);
-	CHAOSCACHING_API void EvaluateCurves(const FPerParticleCacheData& InData, float InTime, TMap<FName, float>& OutCurves);
-	CHAOSCACHING_API void EvaluateEvents(FPlaybackTickRecord& InTickRecord, TMap<FName, TArray<FCacheEventHandle>>& OutEvents);
+	CHAOSCACHING_API void EvaluateTransform(const FPerParticleCacheData& InData, float InTime, const FTransform* MassToLocal, FTransform& OutTransform) const;
+	CHAOSCACHING_API void EvaluateCurves(const FPerParticleCacheData& InData, float InTime, TMap<FName, float>& OutCurves) const;
+	CHAOSCACHING_API void EvaluateEvents(FPlaybackTickRecord& InTickRecord, TMap<FName, TArray<FCacheEventHandle>>& OutEvents) const;
 
 	CHAOSCACHING_API void CompressChannelsData(float ErrorThreshold, float SampleRate);
 
@@ -448,6 +470,11 @@ public:
 	}
 
 private:
+
+	/** Optional cache data to store on the chaos cache */
+	UPROPERTY()
+	TScriptInterface<IChaosCacheData> CacheData;
+	
 	CHAOSCACHING_API void FlushPendingFrames_ChannelOnlyReservePass(TQueue<FPendingFrameWrite, EQueueMode::Spsc>& LocalPendingWrites,
 		bool& bCanSimpleCopyChannelData);
 
@@ -484,7 +511,7 @@ private:
 
 	/** Counts for current number of users, should only ever have one recorder, and if we do no playbacks */
 	std::atomic<int32> CurrentRecordCount;
-	std::atomic<int32> CurrentPlaybackCount;
+	mutable std::atomic<int32> CurrentPlaybackCount;
 
 	/** Indicates that we need to strip MassToLocal before playing the cache. */
 	bool bStripMassToLocal;

@@ -4,6 +4,7 @@
 
 #include "Algo/Unique.h"
 #include "AssetDataGatherer.h"
+#include "AssetDataGathererPrivate.h"
 #include "AssetRegistry/ARFilter.h"
 #include "AssetRegistry/AssetDependencyGatherer.h"
 #include "AssetRegistry/AssetRegistryTelemetry.h"
@@ -11,6 +12,7 @@
 #include "AssetRegistryPrivate.h"
 #include "Async/Async.h"
 #include "Async/ParallelFor.h"
+#include "AutoRTFM.h"
 #include "Blueprint/BlueprintSupport.h"
 #include "DependsNode.h"
 #include "GenericPlatform/GenericPlatformChunkInstall.h"
@@ -32,6 +34,7 @@
 #include "Misc/ScopeExit.h"
 #include "Misc/ScopeRWLock.h"
 #include "Misc/TrackedActivity.h"
+#include "Misc/TransactionallySafeRWLock.h"
 #include "AssetRegistry/PackageReader.h"
 #include "ProfilingDebugging/MiscTrace.h"
 #include "Serialization/ArrayReader.h"
@@ -186,18 +189,69 @@ namespace UE::AssetRegistry::Impl
 		UE::AssetRegistry::Impl::bDeferReferencerSort,
 		TEXT("If true, the referencer list on dependency nodes will not be sorted until after the initial load is complete"));
 
+	bool bDisableDirectoryWatcher = false;
+	static FAutoConsoleVariableRef CVarAssetRegistryDisableDirectoryWatcher(
+		TEXT("AssetRegistry.DisableDirectoryWatcher"),
+		UE::AssetRegistry::Impl::bDisableDirectoryWatcher,
+		TEXT("If true, do not listen to mounted directories for file changes"));
+
+	bool IsDirectoryWatcherEnabled()
+	{
+		// In-game and in commandlets AR doesn't listen for directory changes
+		return !bDisableDirectoryWatcher && GIsEditor && !IsRunningCommandlet();
+	}
+
 	/** Name of UObjectRedirector property */
 	const FName DestinationObjectFName(TEXT("DestinationObject"));
 }
 
 namespace UE::AssetRegistry
 {
+
+/** 
+ * Tracks high-priority waiters on a lock, in an thread- and transactionally-safe manner.
+ */
+class FScopedHighPriorityWaitTracker
+{
+public:
+	FScopedHighPriorityWaitTracker(std::atomic<int32>* InCounter, Private::ELockPriority InPriority)
+		: Counter((InPriority == Private::PriorityHigh) ? InCounter : nullptr)
+	{
+		if (Counter)
+		{
+			UE_AUTORTFM_OPEN
+			{
+				Counter->fetch_add(1, std::memory_order_relaxed);
+			};
+			AutoRTFM::PushOnAbortHandler(this, [this]
+			{
+				Counter->fetch_sub(1, std::memory_order_relaxed);
+			});
+		}
+	}
+
+	~FScopedHighPriorityWaitTracker()
+	{
+		if (Counter)
+		{
+			UE_AUTORTFM_OPEN
+			{
+				Counter->fetch_sub(1, std::memory_order_relaxed);
+			};
+			AutoRTFM::PopOnAbortHandler(this);
+		}
+	}
+
+private:
+	std::atomic<int32>* Counter = nullptr;
+};
+
 /** Keeps a FRWLock read-locked while this scope lives */
 /** This is almost a clone of the existing FReadScopeLock and similar types
-	however this adds an extra flag to help the background processing thread 
+	however this adds an extra flag to help the background processing thread
 	know when a higher priority thread would like to gain access to the protected
 	data */
-template<typename TScopeLockType> class TRWScopeLockWithPriority
+template <typename TScopeLockType> class TRWScopeLockWithPriority
 {
 public:
 	UE_NODISCARD_CTOR explicit TRWScopeLockWithPriority(Private::FRWLockWithPriority& InLock, 
@@ -205,15 +259,8 @@ public:
 	: Lock(InLock)
 	, Priority(InPriority)
 	{
-		if (Priority == Private::PriorityHigh)
-		{
-			Lock.HighPriorityWaitersCount.fetch_add(1, std::memory_order_relaxed);
-		}
+		FScopedHighPriorityWaitTracker Tracker(&Lock.HighPriorityWaitersCount, Priority);
 		GuardWrapper.Emplace(Lock);
-		if (Priority == Private::PriorityHigh)
-		{
-			Lock.HighPriorityWaitersCount.fetch_sub(1, std::memory_order_relaxed);
-		}
 	}
 
 	TOptional<TScopeLockType> GuardWrapper;
@@ -230,15 +277,8 @@ public:
 		, Priority(InPriority)
 		, LockType(InLockType)
 	{
-		if (Priority == Private::PriorityHigh)
-		{
-			Lock.HighPriorityWaitersCount.fetch_add(1, std::memory_order_relaxed);
-		}
+		FScopedHighPriorityWaitTracker Tracker(&Lock.HighPriorityWaitersCount, Priority);
 		GuardWrapper.Emplace(Lock, LockType);
-		if (Priority == Private::PriorityHigh)
-		{
-			Lock.HighPriorityWaitersCount.fetch_sub(1, std::memory_order_relaxed);
-		}
 	}
 
 	// NOTE: As the name suggests, this function should be used with caution. 
@@ -250,22 +290,17 @@ public:
 		if (LockType == SLT_ReadOnly)
 		{
 			GuardWrapper.Reset();
-			if (Priority == Private::PriorityHigh)
 			{
-				Lock.HighPriorityWaitersCount.fetch_add(1, std::memory_order_relaxed);
-			}
-			GuardWrapper.Emplace(Lock, SLT_Write);
-			if (Priority == Private::PriorityHigh)
-			{
-				Lock.HighPriorityWaitersCount.fetch_sub(1, std::memory_order_relaxed);
+				FScopedHighPriorityWaitTracker Tracker(&Lock.HighPriorityWaitersCount, Priority);
+				GuardWrapper.Emplace(Lock, SLT_Write);
 			}
 			LockType = SLT_Write;
 		}
 	}
 
-	UE::AssetRegistry::Private::FRWLockWithPriority& Lock;
-	TOptional<FRWScopeLock> GuardWrapper;
-	UE::AssetRegistry::Private::ELockPriority Priority;
+	Private::FRWLockWithPriority& Lock;
+	TOptional<TRWScopeLock<Private::FRWLockWithPriority>> GuardWrapper;
+	Private::ELockPriority Priority;
 	FRWScopeLockType LockType;
 };
 
@@ -335,8 +370,19 @@ namespace UE::AssetRegistry::Premade
 /** Returns whether the given executable configuration supports AssetRegistry Preloading. Called before Main. */
 static bool IsEnabled()
 {
-	return (FPlatformProperties::RequiresCookedData() && (IsRunningGame() || IsRunningDedicatedServer()))
-		|| ASSETREGISTRY_ENABLE_PREMADE_REGISTRY_IN_EDITOR;
+	bool PlatformRequiresCookedData = FPlatformProperties::RequiresCookedData() && (IsRunningGame() || IsRunningDedicatedServer());
+
+#if WITH_EDITOR && !ASSETREGISTRY_FORCE_PREMADE_REGISTRY_IN_EDITOR
+	bool bUsePremadeInEditor = false;
+	if (FCommandLine::IsInitialized())
+	{
+		bUsePremadeInEditor = FParse::Param(FCommandLine::Get(), TEXT("EnablePremadeAssetRegistry"));
+	}
+#else
+	constexpr bool bUsePremadeInEditor = WITH_EDITOR;
+#endif
+
+	return PlatformRequiresCookedData || bUsePremadeInEditor;
 }
 
 static bool CanLoadAsync()
@@ -349,7 +395,7 @@ static bool CanLoadAsync()
 TArray<FString, TInlineAllocator<2>> GetPriorityPaths()
 {
 	TArray<FString, TInlineAllocator<2>> Paths;
-#if ASSETREGISTRY_ENABLE_PREMADE_REGISTRY_IN_EDITOR
+#if WITH_EDITOR
 	Paths.Add(FPaths::Combine(FPaths::ProjectDir(), TEXT("EditorClientAssetRegistry.bin")));
 #endif
 	Paths.Add(FPaths::Combine(FPaths::ProjectDir(), TEXT("AssetRegistry.bin")));
@@ -380,17 +426,28 @@ public:
 
 	FPreloader()
 	{
-		if (UE::AssetRegistry::Premade::IsEnabled())
-		{
-			LoadState = EState::NotFound;
+		//In the editor premade Asset Registry can be enabled by a command line argument so we need to wait until the task graph is ready 
+		//before we rely on UE::AssetRegistry::Premade::IsEnabled() to return the correct result
+		bool PremadeCanBeEnabled =
+#if WITH_EDITOR
+			true;
+#else
+			UE::AssetRegistry::Premade::IsEnabled();
+#endif
 
+		if (PremadeCanBeEnabled)
+		{
 			// run DelayedInitialize when TaskGraph system is ready
 			OnTaskGraphReady.Emplace(STATS ? EDelayedRegisterRunPhase::StatSystemReady :
-											 EDelayedRegisterRunPhase::TaskGraphSystemReady,
+				EDelayedRegisterRunPhase::TaskGraphSystemReady,
 				[this]()
-			{
-				DelayedInitialize();
-			}); 
+				{
+					if (UE::AssetRegistry::Premade::IsEnabled())
+					{
+						LoadState = EState::NotFound;
+						DelayedInitialize();
+					}
+				});
 		}
 	}
 	~FPreloader()
@@ -851,7 +908,7 @@ UAssetRegistryImpl::UAssetRegistryImpl(const FObjectInitializer& ObjectInitializ
 
 	UE::AssetRegistry::Impl::FInitializeContext Context{ *this };
 
-	if (HasAnyFlags(RF_ClassDefaultObject))
+	if (HasAnyFlags(RF_ClassDefaultObject) && !HasAnyFlags(RF_ImmutableDefaultObject))
 	{
 		check(UE::AssetRegistry::Private::IAssetRegistrySingleton::Singleton == nullptr && IAssetRegistryInterface::Default == nullptr);
 		UE::AssetRegistry::Private::IAssetRegistrySingleton::Singleton = this;
@@ -950,7 +1007,7 @@ void FAssetRegistryImpl::LoadPremadeAssetRegistry(Impl::FEventContext& EventCont
 					FAssetRegistryState PluginState;
 					PluginState.Load(SerializedAssetData);
 
-#if ASSETREGISTRY_ENABLE_PREMADE_REGISTRY_IN_EDITOR
+#if WITH_EDITOR
 					/*
 					 * Only update the new assets when using a premade asset registry in editor.
 					 * The main state will often already include the DLC/plugin assets and is often in a development mode where the plugin state will not be.
@@ -975,6 +1032,7 @@ void FAssetRegistryImpl::Initialize(Impl::FInitializeContext& Context)
 
 	bInitialSearchStarted = false;
 	bInitialSearchCompleted.store(true, std::memory_order_relaxed);
+	bAdditionalMountSearchInProgress.store(false, std::memory_order_relaxed);
 #if WITH_EDITOR
 	SetGameThreadTakeOverGatherEachTick(false);
 #endif
@@ -1085,8 +1143,17 @@ void FAssetRegistryImpl::Initialize(Impl::FInitializeContext& Context)
 #endif
 }
 
-#if WITH_EDITOR
+}
 
+IAssetRegistry::FAssetCollisionEvent& UE::AssetRegistry::FAssetRegistryImpl::OnAssetCollision_Private()
+{
+	return AssetCollisionEvent;
+}
+
+namespace UE::AssetRegistry
+{
+
+#if WITH_EDITOR
 void FAssetRegistryImpl::RebuildAssetDependencyGathererMapIfNeeded()
 {
 	if (!bRegisteredDependencyGathererClassesDirty)
@@ -1131,8 +1198,7 @@ void UAssetRegistryImpl::InitializeEvents(UE::AssetRegistry::Impl::FInitializeCo
 	}
 
 #if WITH_EDITOR
-	// In-game doesn't listen for directory changes
-	if (GIsEditor)
+	if (UE::AssetRegistry::Impl::IsDirectoryWatcherEnabled())
 	{
 		FDirectoryWatcherModule& DirectoryWatcherModule = FModuleManager::LoadModuleChecked<FDirectoryWatcherModule>(TEXT("DirectoryWatcher"));
 		IDirectoryWatcher* DirectoryWatcher = DirectoryWatcherModule.Get();
@@ -1148,12 +1214,12 @@ void UAssetRegistryImpl::InitializeEvents(UE::AssetRegistry::Impl::FInitializeCo
 			// directories.
 
 #if UE_ENABLE_DIRECTORYWATCH_ROOTS
-			const FString ProjectPluginDir = FPaths::CreateStandardFilename(FPaths::ProjectPluginsDir());
+			const FString ProjectPluginDir = UE::AssetRegistry::CreateStandardFilename(FPaths::ProjectPluginsDir());
 			if (IPlatformFile::GetPlatformPhysical().DirectoryExists(*ProjectPluginDir))
 			{
 				DirectoryWatchRoots.Add(ProjectPluginDir);
 			}
-			const FString EnginePluginDir = FPaths::CreateStandardFilename(FPaths::EnginePluginsDir());
+			const FString EnginePluginDir = UE::AssetRegistry::CreateStandardFilename(FPaths::EnginePluginsDir());
 			if (IPlatformFile::GetPlatformPhysical().DirectoryExists(*EnginePluginDir))
 			{
 				DirectoryWatchRoots.Add(EnginePluginDir);
@@ -1176,7 +1242,7 @@ void UAssetRegistryImpl::InitializeEvents(UE::AssetRegistry::Impl::FInitializeCo
 			for (TArray<FString>::TConstIterator RootPathIt(Context.RootContentPaths); RootPathIt; ++RootPathIt)
 			{
 				const FString& RootPath = *RootPathIt;
-				ContentFolder = FPaths::CreateStandardFilename(FPackageName::LongPackageNameToFilename(RootPath));
+				ContentFolder = UE::AssetRegistry::CreateStandardFilename(FPackageName::LongPackageNameToFilename(RootPath));
 				if (IsDirAlreadyWatchedByRootWatchers(ContentFolder))
 				{
 					continue;
@@ -1720,6 +1786,11 @@ void UAssetRegistryImpl::OnPreExit()
 void UAssetRegistryImpl::FinishDestroy()
 {
 	LLM_SCOPE(ELLMTag::AssetRegistry);
+
+	{
+		FScopeLock DeferredEventsLock(&DeferredEventsCriticalSection);
+		ClearRequestTick();
+	}
 	{
 		UE::AssetRegistry::FInterfaceWriteScopeLock InterfaceScopeLock(InterfaceLock);
 
@@ -1731,7 +1802,7 @@ void UAssetRegistryImpl::FinishDestroy()
 		IPluginManager::Get().OnLoadingPhaseComplete().RemoveAll(this);
 
 #if WITH_EDITOR
-		if (GIsEditor)
+		if (UE::AssetRegistry::Impl::IsDirectoryWatcherEnabled())
 		{
 			// If the directory module is still loaded, unregister any delegates
 			if (FModuleManager::Get().IsModuleLoaded("DirectoryWatcher"))
@@ -1746,7 +1817,7 @@ void UAssetRegistryImpl::FinishDestroy()
 					for (TArray<FString>::TConstIterator RootPathIt(RootContentPaths); RootPathIt; ++RootPathIt)
 					{
 						const FString& RootPath = *RootPathIt;
-						const FString ContentFolder = FPaths::CreateStandardFilename(FPackageName::LongPackageNameToFilename(RootPath));
+						const FString ContentFolder = UE::AssetRegistry::CreateStandardFilename(FPackageName::LongPackageNameToFilename(RootPath));
 						if (!IsDirAlreadyWatchedByRootWatchers(ContentFolder))
 						{
 							DirectoryWatcher->UnregisterDirectoryChangedCallback_Handle(ContentFolder, OnDirectoryChangedDelegateHandles.FindRef(RootPath));
@@ -1777,7 +1848,7 @@ void UAssetRegistryImpl::FinishDestroy()
 		UE::AssetDependencyGatherer::Private::FRegisteredAssetDependencyGatherer::OnAssetDependencyGathererRegistered.RemoveAll(this);
 #endif // WITH_EDITOR
 
-		if (HasAnyFlags(RF_ClassDefaultObject))
+		if (HasAnyFlags(RF_ClassDefaultObject) && !HasAnyFlags(RF_ImmutableDefaultObject))
 		{
 			check(UE::AssetRegistry::Private::IAssetRegistrySingleton::Singleton == this && IAssetRegistryInterface::Default == &GAssetRegistryInterface);
 			UE::AssetRegistry::Private::IAssetRegistrySingleton::Singleton = nullptr;
@@ -1829,16 +1900,7 @@ bool FAssetRegistryImpl::TryConstructGathererIfNeeded()
 		return false;
 	}
 
-	TArray<FString> PathsDenyList;
-	TArray<FString> ContentSubPathsDenyList;
-	if (FConfigFile* EngineIni = GConfig->FindConfigFile(GEngineIni))
-	{
-		EngineIni->GetArray(TEXT("AssetRegistry"), TEXT("BlacklistPackagePathScanFilters"), PathsDenyList);
-		EngineIni->GetArray(TEXT("AssetRegistry"), TEXT("BlacklistContentSubPathScanFilters"), ContentSubPathsDenyList);
-	}
-
-	bool bAsyncGatherEnabled = !IsRunningGame() && !IsRunningDedicatedServer();
-	GlobalGatherer = MakeUnique<FAssetDataGatherer>(PathsDenyList, ContentSubPathsDenyList, bAsyncGatherEnabled, *this);
+	GlobalGatherer = MakeUnique<FAssetDataGatherer>(*this);
 	UpdateMaxSecondsPerFrame();
 
 	// Read script packages if all initial plugins have been loaded, otherwise do nothing; we wait for the callback.
@@ -1942,19 +2004,27 @@ namespace UE::AssetRegistry
 void FAssetRegistryImpl::SearchAllAssets(Impl::FEventContext& EventContext,
 	Impl::FClassInheritanceContext& InheritanceContext, bool bSynchronousSearch)
 {
-	TRACE_BEGIN_REGION(TEXT("Asset Registry Scan"));
 	EventContext.bScanStartedEventBroadcast = true;
 
 	if (!TryConstructGathererIfNeeded())
 	{
 		return;
 	}
+
 	if (!bInitialSearchStarted)
 	{
+		TRACE_BEGIN_REGION(TEXT("Asset Registry Scan"));
 		InitialSearchStartTime = FPlatformTime::Seconds();
 		bInitialSearchStarted = true;
 		bInitialSearchCompleted.store(false, std::memory_order_relaxed);
-		UpdateMaxSecondsPerFrame();
+		UpdateMaxSecondsPerFrame(); // MaxSecondsPerFrame only depends on initial search
+	}
+	else if (!IsGathering())
+	{
+		TRACE_BEGIN_REGION(TEXT("Asset Registry - Additional Mount Search")); // Matching TRACE_END_REGION in OnAdditionalMountSearchCompleted
+		AdditionalMountSearchStartTime = FPlatformTime::Seconds();
+		bAdditionalMountSearchInProgress.store(true, std::memory_order_relaxed);
+		GlobalGatherer->SetIsAdditionalMountSearchInProgress(true);
 	}
 
 	FAssetDataGatherer& Gatherer = *GlobalGatherer;
@@ -1979,7 +2049,7 @@ void FAssetRegistryImpl::SearchAllAssets(Impl::FEventContext& EventContext,
 	if (bSynchronousSearch)
 	{
 		Gatherer.WaitForIdle();
-		Impl::FTickContext TickContext(EventContext, InheritanceContext);
+		Impl::FTickContext TickContext(*this, EventContext, InheritanceContext);
 		TickContext.bHandleDeferred = true;
 		TickContext.bHandleCompletion = false; // Our caller will call WaitForCompletion which will handle this
 		Impl::EGatherStatus UnusedStatus = TickGatherer(TickContext);
@@ -2021,12 +2091,12 @@ void UAssetRegistryImpl::WaitForCompletion()
 	}
 
 #if WITH_EDITOR
-	if (bInitialSearchStarted && !bInitialSearchCompleted)
+	if (IsGathering())
 	{
 		// If we do need to wait, then tick the DirectoryWatcher so we have the most up to date information.
 		// This is also important because we ignore rescan events from the directory watcher if they are sent
 		// during startup, so if there is a rescan event pending we want to trigger it now and ignore it
-		if (GIsEditor) 	// In-game doesn't listen for directory changes
+		if (UE::AssetRegistry::Impl::IsDirectoryWatcherEnabled())
 		{
 			FDirectoryWatcherModule& DirectoryWatcherModule = FModuleManager::LoadModuleChecked<FDirectoryWatcherModule>(TEXT("DirectoryWatcher"));
 			DirectoryWatcherModule.Get()->Tick(-1.f);
@@ -2056,7 +2126,7 @@ void UAssetRegistryImpl::WaitForCompletion()
 
 			GuardedData.WaitForGathererIdleIfSynchronous();
 
-			UE::AssetRegistry::Impl::FTickContext TickContext(EventContext, InheritanceContext);
+			UE::AssetRegistry::Impl::FTickContext TickContext(GuardedData, EventContext, InheritanceContext);
 			TickContext.bHandleCompletion = true;
 			TickContext.bHandleDeferred = true;
 			Status = GuardedData.TickGatherer(TickContext);
@@ -2160,18 +2230,25 @@ void UAssetRegistryImpl::WaitForPackage(const FString& PackageName)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UAssetRegistryImpl::WaitForPackage);
 
+	if (!GuardedData.IsGathering())
+	{
+		// IsGathering uses relaxed memory order, so it is possible that another thread has just finished
+		// marking IsGathering=false and has not finished writing the data it gathered. But that's not
+		// a problem, because to read that data, the caller will need to enter the critical section which was
+		// held by the other thread that wrote the data, and entering a critical section waits on a memory fence.
+		return;
+	}
+	FString LocalPath;
+	if (!FPackageName::TryConvertLongPackageNameToFilename(PackageName, LocalPath))
+	{
+		return;
+	}
+
 	UE::AssetRegistry::Impl::FEventContext EventContext;
 	{
 		LLM_SCOPE(ELLMTag::AssetRegistry);
 		UE::AssetRegistry::FInterfaceWriteScopeLock InterfaceScopeLock(InterfaceLock);
-		if (GuardedData.IsLoadingAssets())
-		{
-			FString LocalPath;
-			if (FPackageName::TryConvertLongPackageNameToFilename(PackageName, LocalPath))
-			{
-				GuardedData.TickGatherPackage(EventContext, PackageName, LocalPath);
-			}
-		}
+		GuardedData.TickGatherPackage(EventContext, PackageName, LocalPath);
 	}
 	Broadcast(EventContext);
 }
@@ -2325,6 +2402,7 @@ bool UAssetRegistryImpl::GetAssets(const FARFilter& InFilter, TArray<FAssetData>
 bool UAssetRegistryImpl::GetAssets(const FARCompiledFilter& CompiledFilter, TArray<FAssetData>& OutAssetData,
 	bool bSkipARFilteredAssets) const
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(UAssetRegistryImpl::GetAssets);
 	using namespace UE::AssetRegistry::Utils;
 
 	TSet<FName> PackagesToSkip;
@@ -2497,6 +2575,7 @@ void EnumerateMemoryAssetsHelper(const FARCompiledFilter& InFilter, TSet<FName>&
 {
 	checkf(IsInGameThread(), TEXT("Enumerating in-memory assets can only be done on the game thread; it uses non-threadsafe UE::AssetRegistry::Filtering globals."));
 	bOutStopIteration = false;
+	UE_TRACK_REFERENCING_OPNAME_SCOPED(PackageAccessTrackingOps::NAME_ResetContext);
 
 	// Skip assets that were loaded for diffing
 	const uint32 FilterWithoutPackageFlags = InFilter.WithoutPackageFlags | PKG_ForDiffing;
@@ -2808,12 +2887,12 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS;
 UE::AssetRegistry::EExists UAssetRegistryImpl::TryGetAssetByObjectPath(const FSoftObjectPath& ObjectPath, FAssetData& OutAssetData) const
 {
 	UE::AssetRegistry::FInterfaceReadScopeLock InterfaceScopeLock(InterfaceLock);
-	bool bAssetRegistryReady = GuardedData.IsInitialSearchStarted() && GuardedData.IsInitialSearchCompleted();
+	const bool bAssetRegistryHasFullKnowledge = GuardedData.IsSearchAllAssets() && !GuardedData.IsGathering();
 	const FAssetRegistryState& State = GuardedData.GetState();
 	const FAssetData* FoundData = State.GetAssetByObjectPath(ObjectPath);
 	if (!FoundData)
 	{
-		if (!bAssetRegistryReady)
+		if (!bAssetRegistryHasFullKnowledge)
 		{
 			return UE::AssetRegistry::EExists::Unknown;
 		}
@@ -2832,16 +2911,26 @@ UE::AssetRegistry::EExists UAssetRegistryImpl::TryGetAssetPackageData(const FNam
 UE::AssetRegistry::EExists UAssetRegistryImpl::TryGetAssetPackageData(const FName PackageName, FAssetPackageData& OutAssetPackageData, FName& OutCorrectCasePackageName) const
 {
 	UE::AssetRegistry::FInterfaceReadScopeLock InterfaceScopeLock(InterfaceLock);
-	bool bAssetRegistryReady = GuardedData.IsInitialSearchStarted() && GuardedData.IsInitialSearchCompleted();
+	const bool bLocalIsGathering = GuardedData.IsGathering();
+	const bool bAssetRegistryHasFullKnowledge = GuardedData.IsSearchAllAssets() && !bLocalIsGathering;
 	const FAssetRegistryState& State = GuardedData.GetState();
 	const FAssetPackageData* FoundData = State.GetAssetPackageData(PackageName, OutCorrectCasePackageName);
 	if (!FoundData)
 	{
-		if (!bAssetRegistryReady)
+		if (!bAssetRegistryHasFullKnowledge)
 		{
 			return UE::AssetRegistry::EExists::Unknown;
 		}
 		return UE::AssetRegistry::EExists::DoesNotExist;
+	}
+	// Currently when we cook we mark FAssetPackageData as being from the IoDispatcher however that isn't true until the content
+	// is staged. The correct location will be determined once the registry scan is completed, but until then we should ignore any 
+	// IoDispatcher located results since they might be stale and about to be overwritten by filesystem data found during scanning.
+	// Note, we also must ensure that we ignore found results before the engine startup has completed since we might not have started
+	// scanning yet and thus can't trust the found results
+	else if (FoundData->GetPackageLocation() == FPackageName::EPackageLocationFilter::IoDispatcher && (bLocalIsGathering || !IsEngineStartupModuleLoadingComplete()))
+	{
+		return UE::AssetRegistry::EExists::Unknown;
 	}
 	OutAssetPackageData = *FoundData;
 	return UE::AssetRegistry::EExists::Exists;
@@ -3053,6 +3142,14 @@ bool UAssetRegistryImpl::GetDependencies(FName PackageName, TArray<FName>& OutDe
 	}
 	ConvertAssetIdentifiersToPackageNames(TempDependencies, OutDependencies);
 	return true;
+}
+
+bool UAssetRegistryImpl::ContainsDependency(FName PackageName, FName QueryDependencyName,
+	UE::AssetRegistry::EDependencyCategory Category, const UE::AssetRegistry::FDependencyQuery& Flags) const
+{
+	UE::AssetRegistry::FInterfaceReadScopeLock InterfaceScopeLock(InterfaceLock);
+	return GuardedData.GetState().ContainsDependency(FAssetIdentifier(PackageName),
+		FAssetIdentifier(QueryDependencyName), Category, Flags);
 }
 
 bool IAssetRegistry::K2_GetDependencies(FName PackageName, const FAssetRegistryDependencyOptions& DependencyOptions, TArray<FName>& OutDependencies) const
@@ -3290,9 +3387,10 @@ FSoftObjectPath UAssetRegistryImpl::GetRedirectedObjectPath(const FSoftObjectPat
 {
 	// Fast path, if a full registry scan was triggered & has completed
 	// In that case, we can skip further scanning while looking for a redirected path
+	if (!GuardedData.IsGathering())
 	{
 		UE::AssetRegistry::FInterfaceReadScopeLock InterfaceScopeLock(InterfaceLock);
-		if (GuardedData.IsSearchAllAssets() && GuardedData.IsInitialSearchCompleted())
+		if (GuardedData.IsSearchAllAssets())
 		{
 			return GuardedData.GetRedirectedObjectPath(ObjectPath, nullptr, nullptr, /*bNeedsScanning*/ false);
 		}
@@ -3356,7 +3454,8 @@ FSoftObjectPath FAssetRegistryImpl::GetRedirectedObjectPath(const FSoftObjectPat
 
 	if (!AssetData && bNeedsScanning)
 	{
-		UE::AssetRegistry::Impl::FScanPathContext Context(*EventContext, *InheritanceContext, {}, { RedirectedPath.ToString() });
+		UE::AssetRegistry::Impl::FScanPathContext Context(*EventContext, *InheritanceContext, {}, { RedirectedPath.ToString() },
+			UE::AssetRegistry::EScanFlags::IgnoreInvalidPathWarning);
 		ScanPathsSynchronous(Context);
 
 		AssetData = RetrieveAssetData();
@@ -4159,6 +4258,7 @@ void UAssetRegistryImpl::ScanPathsSynchronousInternal(const TArray<FString>& InD
 
 	bool bInitialSearchStarted;
 	bool bInitialSearchCompleted;
+	bool bAdditionalMountSearchInProgress;
 	{
 		LLM_SCOPE(ELLMTag::AssetRegistry);
 		UE::AssetRegistry::FInterfaceWriteScopeLock InterfaceScopeLock(InterfaceLock);
@@ -4166,6 +4266,7 @@ void UAssetRegistryImpl::ScanPathsSynchronousInternal(const TArray<FString>& InD
 
 		bInitialSearchStarted = GuardedData.IsInitialSearchStarted();
 		bInitialSearchCompleted = GuardedData.IsInitialSearchCompleted();
+		bAdditionalMountSearchInProgress = GuardedData.IsAdditionalMountSearchInProgress();
 		// make sure any outstanding async preload is complete
 		GuardedData.ConditionalLoadPremadeAssetRegistry(*this, EventContext, InterfaceScopeLock);
 		GuardedData.ScanPathsSynchronous(Context);
@@ -4205,6 +4306,7 @@ void UAssetRegistryImpl::ScanPathsSynchronousInternal(const TArray<FString>& InD
 	Telemetry.Duration = Duration;
 	Telemetry.bInitialSearchStarted = bInitialSearchStarted;
 	Telemetry.bInitialSearchCompleted = bInitialSearchCompleted;
+	Telemetry.bAdditionalMountSearchInProgress = bAdditionalMountSearchInProgress;
 	FTelemetryRouter::Get().ProvideTelemetry(Telemetry);
 	UE_LOG(LogAssetRegistry, Verbose, TEXT("ScanPathsSynchronous completed scanning %s to find %d assets in %0.4f seconds"), *PathsString,
 		Context.NumFoundAssets, Duration);
@@ -4277,57 +4379,51 @@ void UAssetRegistryImpl::AssetCreated(UObject* NewAsset)
 void UAssetRegistryImpl::AssetDeleted(UObject* DeletedAsset)
 {
 	checkf(GIsEditor, TEXT("Updating the AssetRegistry is only available in editor"));
-	if (ensure(DeletedAsset) && DeletedAsset->IsAsset())
+	if (!ensure(DeletedAsset) || !DeletedAsset->IsAsset())
 	{
-		UPackage* DeletedObjectPackage = DeletedAsset->GetOutermost();
-		bool bIsEmptyPackage = DeletedObjectPackage != nullptr && UPackage::IsEmptyPackage(DeletedObjectPackage, DeletedAsset);
-		bool bInitialSearchCompleted = false;
+		return;
+	}
 
-		bool bShouldSkipAsset;
+	UPackage* DeletedObjectPackage = DeletedAsset->GetOutermost();
+	bool bIsEmptyPackage = DeletedObjectPackage != nullptr && UPackage::IsEmptyPackage(DeletedObjectPackage, DeletedAsset);
+
+	bool bShouldSkipAsset;
+	{
+		LLM_SCOPE(ELLMTag::AssetRegistry);
+		UE::AssetRegistry::FInterfaceWriteScopeLock InterfaceScopeLock(InterfaceLock);
+
+		// Deleting the last asset in a package causes the package to be garbage collected.
+		// If the UPackage object is GCed, it will be considered 'Unloaded' which will cause it to
+		// be fully loaded from disk when save is invoked.
+		// We want to keep the package around so we can save it empty or delete the file.
+		if (bIsEmptyPackage)
 		{
-			LLM_SCOPE(ELLMTag::AssetRegistry);
-			UE::AssetRegistry::FInterfaceWriteScopeLock InterfaceScopeLock(InterfaceLock);
-
-			// Deleting the last asset in a package causes the package to be garbage collected.
-			// If the UPackage object is GCed, it will be considered 'Unloaded' which will cause it to
-			// be fully loaded from disk when save is invoked.
-			// We want to keep the package around so we can save it empty or delete the file.
-			if (bIsEmptyPackage)
-			{
-				GuardedData.AddEmptyPackage(DeletedObjectPackage->GetFName());
-
-				// If there is a package metadata object, clear the standalone flag so the package can be truly emptied upon GC
-				if (UMetaData* MetaData = DeletedObjectPackage->GetMetaData())
-				{
-					MetaData->ClearFlags(RF_Standalone);
-				}
-			}
-			bInitialSearchCompleted = GuardedData.IsInitialSearchCompleted();
-			bShouldSkipAsset = GuardedData.ShouldSkipAsset(DeletedAsset);
+			GuardedData.AddEmptyPackage(DeletedObjectPackage->GetFName());
 		}
+		bShouldSkipAsset = GuardedData.ShouldSkipAsset(DeletedAsset);
+	}
 
 #if WITH_EDITOR
-		if (bInitialSearchCompleted && FAssetData::IsRedirector(DeletedAsset))
-
-		{
-			// Need to remove from GRedirectCollector
-			GRedirectCollector.RemoveAssetPathRedirection(FSoftObjectPath::ConstructFromObject(DeletedAsset));
-		}
+	// Update Redirectors
+	if (FAssetData::IsRedirector(DeletedAsset))
+	{
+		// Need to remove from GRedirectCollector
+		GRedirectCollector.RemoveAssetPathRedirection(FSoftObjectPath::ConstructFromObject(DeletedAsset));
+	}
 #endif
 
-		if (!bShouldSkipAsset)
-		{
-			FAssetData AssetDataDeleted = FAssetData(DeletedAsset, FAssetData::ECreationFlags::AllowBlueprintClass,
-				EAssetRegistryTagsCaller::AssetRegistryQuery);
+	if (!bShouldSkipAsset)
+	{
+		FAssetData AssetDataDeleted = FAssetData(DeletedAsset, FAssetData::ECreationFlags::AllowBlueprintClass,
+			EAssetRegistryTagsCaller::AssetRegistryQuery);
 
-			checkf(IsInGameThread(), TEXT("AssetDeleted is not yet implemented as callable from other threads"));
-			// Let subscribers know that the asset was removed from the registry
-			AssetRemovedEvent.Broadcast(AssetDataDeleted);
-			OnAssetsRemoved().Broadcast({AssetDataDeleted});
+		checkf(IsInGameThread(), TEXT("AssetDeleted is not yet implemented as callable from other threads"));
+		// Let subscribers know that the asset was removed from the registry
+		AssetRemovedEvent.Broadcast(AssetDataDeleted);
+		OnAssetsRemoved().Broadcast({AssetDataDeleted});
 
-			// Notify listeners that an in-memory asset was just deleted
-			InMemoryAssetDeletedEvent.Broadcast(DeletedAsset);
-		}
+		// Notify listeners that an in-memory asset was just deleted
+		InMemoryAssetDeletedEvent.Broadcast(DeletedAsset);
 	}
 }
 
@@ -4383,11 +4479,6 @@ void UAssetRegistryImpl::AssetRenamed(const UObject* RenamedAsset, const FString
 			);
 		}
 	}
-}
-
-void UAssetRegistryImpl::AssetSaved(const UObject& SavedAsset)
-{
-	AssetUpdateTags(const_cast<UObject*>(&SavedAsset), EAssetRegistryTagsCaller::Fast);
 }
 
 void UAssetRegistryImpl::AssetsSaved(TArray<FAssetData>&& Assets)
@@ -4542,12 +4633,22 @@ bool UAssetRegistryImpl::IsLoadingAssets() const
 	return GuardedData.IsLoadingAssets();
 }
 
+bool UAssetRegistryImpl::IsGathering() const
+{
+	return GuardedData.IsGathering();
+}
+
 namespace UE::AssetRegistry
 {
 
 bool FAssetRegistryImpl::IsLoadingAssets() const
 {
 	return !IsInitialSearchCompleted();
+}
+
+bool FAssetRegistryImpl::IsGathering() const
+{
+	return !IsInitialSearchCompleted() || IsAdditionalMountSearchInProgress();
 }
 
 }
@@ -4587,17 +4688,19 @@ UE::AssetRegistry::Impl::EGatherStatus UAssetRegistryImpl::TickOnBackgroundThrea
 					return false;
 				};
 
-			UE::AssetRegistry::Impl::FTickContext TickContext(EventContext, InheritanceContext);
+			UE::AssetRegistry::Impl::FTickContext TickContext(GuardedData, EventContext, InheritanceContext);
 			TickContext.InterruptionContext.SetLimitedTickTime(FPlatformTime::Seconds(),
 				UE::AssetRegistry::Impl::MaxSecondsPerTickBackgroundThread);
 			TickContext.InterruptionContext.SetEarlyExitCallback(EarlyExitHelper);
 			TickContext.bHandleDeferred = true;
 			Status = GuardedData.TickGatherer(TickContext);
 
+			if (!EventContext.IsEmpty())
 			{
 				FScopeLock DeferredEventsLock(&DeferredEventsCriticalSection);
 				DeferredEvents.Append(MoveTemp(EventContext));
 				EventContext.Clear();
+				RequestTick();
 			}
 		}
 		else 
@@ -4641,6 +4744,17 @@ void UAssetRegistryImpl::Tick(float DeltaTime)
 
 	bool bInterruptedOrShouldProcessDeferredEvents = false;
 	float LocalMaxSecondsPerFrame = UE::AssetRegistry::Impl::MaxSecondsPerFrame;
+
+	// Ticks in !WITH_EDITOR are done on request. Mark that we have satisfied the request; any further requests that come in from
+	// other threads while we are ticking will cause an additional queued request. RequestTick is not expected to be called from
+	// this thread, because all callers of it come only when writing to DeferredEvents, which we will not do in this thread because
+	// we can process the events immediately on this thread.
+#if !WITH_EDITOR
+	{
+		FScopeLock DeferredEventsLock(&DeferredEventsCriticalSection);
+		ClearRequestTick();
+	}
+#endif
 
 	do
 	{
@@ -4704,7 +4818,7 @@ void UAssetRegistryImpl::Tick(float DeltaTime)
 			if (EventContext.IsEmpty())
 			{
 				// Tick the Gatherer
-				UE::AssetRegistry::Impl::FTickContext TickContext(EventContext, InheritanceContext);
+				UE::AssetRegistry::Impl::FTickContext TickContext(GuardedData, EventContext, InheritanceContext);
 				LocalMaxSecondsPerFrame = GuardedData.MaxSecondsPerFrame;
 				TickContext.InterruptionContext.SetLimitedTickTime(TickStartTime, LocalMaxSecondsPerFrame);
 				TickContext.bHandleCompletion = true;
@@ -4754,6 +4868,42 @@ void UAssetRegistryImpl::Tick(float DeltaTime)
 		(TickStartTime < 0 || (FPlatformTime::Seconds() - TickStartTime) <= LocalMaxSecondsPerFrame));
 }
 
+void UAssetRegistryImpl::RequestTick()
+{
+	// Called from within DeferredEventsCriticalSection
+	// RequestTick is not used if WITH_EDITOR; the AssetRegistry is ticked every frame from
+	// UEditorEngine::Tick or a WITH_EDITOR block in UGameEngine::Tick.
+#if !WITH_EDITOR
+	if (TickRequestHandle.IsValid())
+	{
+		// Already Set
+		return;
+	}
+	TickRequestHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([this](float)
+		{
+			// DeltaTime: non-negative to indicate we have a time limit, as small as possible to do just the minimum.
+			constexpr float DeltaTime = 0.0f;
+			this->Tick(DeltaTime);
+			return false; // Do not continue ticking
+		}));
+#endif
+}
+
+void UAssetRegistryImpl::ClearRequestTick()
+{
+	// Called from within DeferredEventsCriticalSection
+	// RequestTick/ClearRequestTick are not used if WITH_EDITOR; the AssetRegistry is ticked every frame from
+	// UEditorEngine::Tick or a WITH_EDITOR block in UGameEngine::Tick.
+#if !WITH_EDITOR
+	if (!TickRequestHandle.IsValid())
+	{
+		return;
+	}
+	FTSTicker::GetCoreTicker().RemoveTicker(TickRequestHandle);
+	TickRequestHandle.Reset();
+#endif
+}
+
 namespace UE::AssetRegistry
 {
 
@@ -4788,7 +4938,9 @@ void FAssetRegistryImpl::UpdateMaxSecondsPerFrame()
 	GConfig->GetBool(TEXT("AssetRegistry"), TEXT("GatherOnGameThreadOnly"), bGatherOnGameThreadOnly, GEngineIni);
 	bool bLocalGameThreadTakeOverGatherEachTick = false;
 
-	if (bInitialSearchStarted && !bInitialSearchCompleted)
+	// Skip this block even if we're still gathering as part of AdditionalMountSearch; 
+	// this block applies only during initial search
+	if (bInitialSearchStarted && !IsInitialSearchCompleted())
 	{
 		bool bBlockingInitialLoad;
 		GConfig->GetBool(TEXT("AssetRegistry"), TEXT("BlockingInitialLoad"), bBlockingInitialLoad, GEditorPerProjectIni);
@@ -4815,192 +4967,58 @@ void FAssetRegistryImpl::UpdateMaxSecondsPerFrame()
 
 Impl::EGatherStatus FAssetRegistryImpl::TickGatherer(Impl::FTickContext& TickContext)
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE_STR_CONDITIONAL("FAssetRegistryImpl::TickGatherer", !IsInitialSearchCompleted());
-
 	using namespace UE::AssetRegistry::Impl;
-	FEventContext& EventContext = TickContext.EventContext;
-	FInterruptionContext& InOutInterruptionContext = TickContext.InterruptionContext;
-	bool bLocalIsInGameThread = IsInGameThread();
 
-	EGatherStatus OutStatus = EGatherStatus::Complete;
 	if (!GlobalGatherer.IsValid())
 	{
-		return OutStatus;
+		return EGatherStatus::Complete;
 	}
-	double TimingStartTime = -1.;
-	auto LazyStartTimer = [&TimingStartTime]()
-	{
-		if (TimingStartTime <= 0.)
-		{
-			TimingStartTime = FPlatformTime::Seconds();
-		}
-	};
-	auto RecordTimer = [this, &TimingStartTime]()
-	{
-		if (TimingStartTime > 0.)
-		{
-			StoreGatherResultsTimeSeconds += static_cast<float>(FPlatformTime::Seconds() - TimingStartTime);
-			TimingStartTime = -1.;
-		}
-	};
-	ON_SCOPE_EXIT
-	{
-		RecordTimer();
-	};
 
 	// Gather results from the background search
-	FAssetDataGatherer::FResultContext ResultContext;
-	GlobalGatherer->GetAndTrimSearchResults(BackgroundResults, ResultContext);
+	GlobalGatherer->GetAndTrimSearchResults(BackgroundResults, TickContext.ResultContext);
+	TickContext.SetNumGatherFromDiskPendingDirty(); // Invalidate cache if used in an earlier TickGatherer call
+	if (!IsGathering() && !TickContext.ResultContext.bIsSearching && TickContext.GetNumPending() == 0)
+	{
+		// This is the common case of AssetRegistry ticks after the gather completed. We were already complete before
+		// the tick, and found nothing new to gather. Early exit now to avoid doing spending time checking each of the
+		// pieces of gathered data.
+		return EGatherStatus::Complete;
+	}
+
+	TRACE_CPUPROFILER_EVENT_SCOPE_STR_CONDITIONAL("FAssetRegistryImpl::TickGatherer", IsGathering());
+	// Initialize per-tick TickContext data and alias some of its fields to reduce duplication
+	FEventContext& EventContext = TickContext.EventContext;
+	FInterruptionContext& InOutInterruptionContext = TickContext.InterruptionContext;
+	TickContext.MountPointsForVerifyAfterGather.Reset();
+	TickContext.bHadAssetsToProcess = BackgroundResults.Assets.Num() > 0 || BackgroundResults.Dependencies.Num() > 0;
+	TickContext.bIsInGameThread = IsInGameThread();
+	TickContext.TimingStartTime = -1.;
+	ON_SCOPE_EXIT
+	{
+		TickContext.RecordTimer();
+	};
+
+	// We will be modifying the arrays that contribute to NumGatherFromDiskPending below, and we will need the updated
+	// value after we finish them or when we early exit, so mark it dirty now.
+	TickContext.SetNumGatherFromDiskPendingDirty();
 
 	// Report the search times
-	for (double SearchTime : ResultContext.SearchTimes)
+	for (double SearchTime : TickContext.ResultContext.SearchTimes)
 	{
 		UE_LOG(LogAssetRegistry, Verbose, TEXT("### Background search completed in %0.4f seconds"), SearchTime);
 	}
 
-	const bool bHadAssetsToProcess = BackgroundResults.Assets.Num() > 0 || BackgroundResults.Dependencies.Num() > 0;
-	auto GetNumGatherFromDiskPending = [&ResultContext, this]()
-	{
-		return ResultContext.NumFilesToSearch + ResultContext.NumPathsToSearch + BackgroundResults.Paths.Num() + BackgroundResults.Assets.Num() + BackgroundResults.AssetsForGameThread.Num()
-			+ BackgroundResults.Dependencies.Num() + BackgroundResults.DependenciesForGameThread.Num() + BackgroundResults.CookedPackageNamesWithoutAssetData.Num()
-			+ DeferredAssets.Num() + DeferredAssetsForGameThread.Num() + DeferredDependencies.Num() + DeferredDependenciesForGameThread.Num();
-	};
-	
-	auto GetTotalNumPackagesNeedingDependencyCalculation = [this]()
-#if WITH_EDITOR
-	{ return PackagesNeedingDependencyCalculation.Num() + PackagesNeedingDependencyCalculationOnGameThread.Num(); };
-#else
-	{ return 0; };
-#endif
-
-	int32 InitialNumPending = GetNumGatherFromDiskPending() + GetTotalNumPackagesNeedingDependencyCalculation();
-	int32 NumPending = 0;
-	auto CalculateStatus =
-		[&NumPending, &InitialNumPending, &ResultContext, &EventContext, &GetTotalNumPackagesNeedingDependencyCalculation,
-		&OutStatus, &InOutInterruptionContext, this]
-		(int32 NumGatherPending)
-	{
-		// Compute total pending, plus highest pending for this run so we can show a good progress bar
-		NumPending = NumGatherPending + (GetTotalNumPackagesNeedingDependencyCalculation() ? 1 : 0);
-		HighestPending = FMath::Max(this->HighestPending, NumPending);
-
-		if (!InOutInterruptionContext.WasInterrupted() && !ResultContext.bIsSearching && NumPending == 0)
-		{
-			OutStatus = EGatherStatus::Complete;
-		}
-		else if (!InOutInterruptionContext.WasInterrupted() && !ResultContext.bAbleToProgress)
-		{
-			OutStatus = EGatherStatus::UnableToProgress;
-		}
-		else
-		{
-			EGatherStatus NewStatus = ResultContext.bAbleToProgress ? EGatherStatus::TickActiveGatherActive
-				: EGatherStatus::TickActiveGatherIdle;
-			if (InOutInterruptionContext.WasInterrupted())
-			{
-				// When interrupted we don't know the current status, so just keep the previous status, unless
-				// the previous status is a temporary status, in which case just switch it over to TickActive
-				switch (GatherStatus)
-				{
-				case EGatherStatus::WaitingForEvents:
-				case EGatherStatus::UnableToProgress:
-					OutStatus = NewStatus;
-					break;
-				default:
-					OutStatus = this->GatherStatus;
-					break;
-				}
-			}
-			else
-			{
-				OutStatus = NewStatus;
-			}
-		}
-		if (OutStatus == Impl::EGatherStatus::TickActiveGatherIdle)
-		{
-			// if there's no additional work the gatherer thread can perform, change the status from TickActiveGatherIdle
-			// to TickGameThreadActiveGatherIdle.
-			if (DeferredAssets.Num() == 0
-#if WITH_EDITOR
-				&& PackagesNeedingDependencyCalculation.Num() == 0
-#endif
-				&& BackgroundResults.Assets.Num() == 0
-				&& BackgroundResults.Dependencies.Num() == 0
-				&& BackgroundResults.CookedPackageNamesWithoutAssetData.Num() == 0
-				&& BackgroundResults.Paths.Num() == 0
-				&& DeferredDependencies.Num() == 0)
-			{
-				OutStatus = Impl::EGatherStatus::TickGameThreadActiveGatherIdle;
-			}
-		}
-	};
-	auto UpdateStatus = [bHadAssetsToProcess, &NumPending, &ResultContext, &EventContext, &OutStatus, this]()
-		{
-			// Notify the status change, only when something changed, or when sending the final result before going idle
-			if (ResultContext.bIsSearching || bHadAssetsToProcess ||
-				(OutStatus == EGatherStatus::Complete && this->GatherStatus != EGatherStatus::Complete))
-			{
-				EventContext.ProgressUpdateData.Emplace(
-					HighestPending,					// NumTotalAssets
-					HighestPending - NumPending,	// NumAssetsProcessedByAssetRegistry
-					NumPending / 2,					// NumAssetsPendingDataLoad, divided by 2 because assets are double counted due to dependencies
-					ResultContext.bIsDiscoveringFiles // bIsDiscoveringAssetFiles
-				);
-			}
-			this->GatherStatus = OutStatus;
-		};
-
 	// Add discovered paths
 	if (BackgroundResults.Paths.Num())
 	{
-		LazyStartTimer();
-		PathDataGathered(EventContext, BackgroundResults.Paths, InOutInterruptionContext);
+		TickContext.LazyStartTimer();
+		PathDataGathered(EventContext, BackgroundResults.Paths, InOutInterruptionContext,
+			TickContext.MountPointsForVerifyAfterGather);
 	}
 	if (InOutInterruptionContext.ShouldExitEarly())
 	{
-		CalculateStatus(GetNumGatherFromDiskPending());
-		UpdateStatus();
-		return OutStatus;
+		return TickContext.UpdateIntermediateStatus();
 	}
-
-	auto RunAssetSearchDataGathered = [this, &EventContext, &TickContext, &LazyStartTimer,
-		&InOutInterruptionContext]
-	(TMultiMap<FName, TUniquePtr<FAssetData>>& InAssetResults,
-		TMultiMap<FName, TUniquePtr<FAssetData>>& OutDeferredAssetResults)
-		{
-			// Process the asset results
-			if (InAssetResults.Num())
-			{
-				LazyStartTimer();
-				// Mark the first amortize time
-				if (TickContext.AssetsFoundCallback.IsSet())
-				{
-					TMultiMap<FName, FAssetData*> NonOwningContainer;
-					for (auto Iter = InAssetResults.CreateIterator(); Iter; ++Iter)
-					{
-						NonOwningContainer.Add(Iter.Key(), Iter.Value().Get());
-					}
-					TickContext.AssetsFoundCallback.GetValue()(NonOwningContainer);
-				}
-
-				AssetSearchDataGathered(EventContext, InAssetResults, OutDeferredAssetResults,
-					InOutInterruptionContext);
-			}
-		};
-	auto RunDependencyDataGathered = [this, &bLocalIsInGameThread, &LazyStartTimer, &InOutInterruptionContext]
-	(TMultiMap<FName, FPackageDependencyData>& DependenciesToProcess,
-		TMultiMap<FName, FPackageDependencyData>& OutDeferredDependencies,
-		TSet<FName>* OutPackagesNeedingDependencyCalculation)
-		{
-			// Add dependencies
-			if (DependenciesToProcess.Num())
-			{
-				LazyStartTimer();
-
-				DependencyDataGathered(DependenciesToProcess, OutDeferredDependencies,
-					OutPackagesNeedingDependencyCalculation, InOutInterruptionContext);
-			}
-		};
 
 	bool bRetryAssetGathering = true;
 	int32 OriginalDeferredAssetsCount = 0;
@@ -5010,22 +5028,18 @@ Impl::EGatherStatus FAssetRegistryImpl::TickGatherer(Impl::FTickContext& TickCon
 		bRetryAssetGathering = false;
 
 		// Process the normal results and defer anything that isn't ready
-		RunAssetSearchDataGathered(BackgroundResults.Assets, DeferredAssets);
+		TickContext.RunAssetSearchDataGathered(BackgroundResults.Assets, DeferredAssets);
 		if (InOutInterruptionContext.ShouldExitEarly())
 		{
-			CalculateStatus(GetNumGatherFromDiskPending());
-			UpdateStatus();
-			return OutStatus;
+			return TickContext.UpdateIntermediateStatus();
 		}
 
-		if (bLocalIsInGameThread)
+		if (TickContext.bIsInGameThread)
 		{
-			RunAssetSearchDataGathered(BackgroundResults.AssetsForGameThread, DeferredAssetsForGameThread);
+			TickContext.RunAssetSearchDataGathered(BackgroundResults.AssetsForGameThread, DeferredAssetsForGameThread);
 			if (InOutInterruptionContext.ShouldExitEarly())
 			{
-				CalculateStatus(GetNumGatherFromDiskPending());
-				UpdateStatus();
-				return OutStatus;
+				return TickContext.UpdateIntermediateStatus();
 			}
 		}
 
@@ -5033,36 +5047,34 @@ Impl::EGatherStatus FAssetRegistryImpl::TickGatherer(Impl::FTickContext& TickCon
 #if WITH_EDITOR
 		PackagesNeedingDependencyCalculationPointer = &PackagesNeedingDependencyCalculation;
 #endif
-		RunDependencyDataGathered(BackgroundResults.Dependencies, DeferredDependencies, PackagesNeedingDependencyCalculationPointer);
+		TickContext.RunDependencyDataGathered(BackgroundResults.Dependencies, DeferredDependencies,
+			PackagesNeedingDependencyCalculationPointer);
 		if (InOutInterruptionContext.ShouldExitEarly())
 		{
-			CalculateStatus(GetNumGatherFromDiskPending());
-			UpdateStatus();
-			return OutStatus;
+			return TickContext.UpdateIntermediateStatus();
 		}
 
-		if (bLocalIsInGameThread)
+		if (TickContext.bIsInGameThread)
 		{
 #if WITH_EDITOR
 			PackagesNeedingDependencyCalculationPointer = &PackagesNeedingDependencyCalculationOnGameThread;
 #endif
-			RunDependencyDataGathered(BackgroundResults.DependenciesForGameThread, DeferredDependenciesForGameThread, PackagesNeedingDependencyCalculationPointer);
+			TickContext.RunDependencyDataGathered(BackgroundResults.DependenciesForGameThread,
+				DeferredDependenciesForGameThread, PackagesNeedingDependencyCalculationPointer);
 			if (InOutInterruptionContext.ShouldExitEarly())
 			{
-				CalculateStatus(GetNumGatherFromDiskPending());
-				UpdateStatus();
-				return OutStatus;
+				return TickContext.UpdateIntermediateStatus();
 			}
 		}
 
 		// Retry deferred assets if we've finished all the other assets; we need to do this in the current tick
 		// so we avoid spuriously reporting status == UnableToProgress
 		if (BackgroundResults.Assets.IsEmpty()
-			&& (!bLocalIsInGameThread || BackgroundResults.AssetsForGameThread.IsEmpty())
+			&& (!TickContext.bIsInGameThread || BackgroundResults.AssetsForGameThread.IsEmpty())
 			&& TickContext.bHandleDeferred)
 		{
 			if (!DeferredAssets.IsEmpty() || !DeferredDependencies.IsEmpty() ||
-				(bLocalIsInGameThread && (!DeferredAssetsForGameThread.IsEmpty() || !DeferredDependenciesForGameThread.IsEmpty())))
+				(TickContext.bIsInGameThread && (!DeferredAssetsForGameThread.IsEmpty() || !DeferredDependenciesForGameThread.IsEmpty())))
 			{
 				if (bProcessedAnyAssetsAfterRetryDeferred)
 				{
@@ -5102,20 +5114,18 @@ Impl::EGatherStatus FAssetRegistryImpl::TickGatherer(Impl::FTickContext& TickCon
 	// Load cooked packages that do not have asset data
 	if (BackgroundResults.CookedPackageNamesWithoutAssetData.Num())
 	{
-		LazyStartTimer();
+		TickContext.LazyStartTimer();
 		CookedPackageNamesWithoutAssetDataGathered(EventContext, BackgroundResults.CookedPackageNamesWithoutAssetData, InOutInterruptionContext);
 		if (InOutInterruptionContext.ShouldExitEarly())
 		{
-			CalculateStatus(GetNumGatherFromDiskPending());
-			UpdateStatus();
-			return OutStatus;
+			return TickContext.UpdateIntermediateStatus();
 		}
 	}
 
 	// Add Verse files
 	if (BackgroundResults.VerseFiles.Num())
 	{
-		LazyStartTimer();
+		TickContext.LazyStartTimer();
 		if (TickContext.VerseFilesFoundCallback.IsSet())
 		{
 			TickContext.VerseFilesFoundCallback.GetValue()(BackgroundResults.VerseFiles);
@@ -5124,9 +5134,7 @@ Impl::EGatherStatus FAssetRegistryImpl::TickGatherer(Impl::FTickContext& TickCon
 		VerseFilesGathered(EventContext, BackgroundResults.VerseFiles, InOutInterruptionContext);
 		if (InOutInterruptionContext.ShouldExitEarly())
 		{
-			CalculateStatus(GetNumGatherFromDiskPending());
-			UpdateStatus();
-			return OutStatus;
+			return TickContext.UpdateIntermediateStatus();
 		}
 	}
 
@@ -5137,118 +5145,310 @@ Impl::EGatherStatus FAssetRegistryImpl::TickGatherer(Impl::FTickContext& TickCon
 		BackgroundResults.BlockedFiles.Reset();
 	}
 
-	int32 NumGatherFromDiskPending = GetNumGatherFromDiskPending();
-#if WITH_EDITOR
-	// Load Calculated Dependencies when the gather from disk is complete; the full gather is not complete until after this is done
-	bool bDiskGatherComplete = !ResultContext.bIsSearching && NumGatherFromDiskPending == 0;
-
-	// We can't do do this work until we've finished startup because modules might add new entries to RegisteredDependencyGathererClasses
-	// as they are loaded.
-	if (bDiskGatherComplete && IsEngineStartupModuleLoadingComplete()
-		&& (PackagesNeedingDependencyCalculation.Num() || PackagesNeedingDependencyCalculationOnGameThread.Num()))
+	bool bDiskGatherComplete = !TickContext.ResultContext.bIsSearching
+		&& TickContext.GetNumGatherFromDiskPending() == 0;
+	if (!bDiskGatherComplete)
 	{
-		LazyStartTimer();
-		// Only assets whose classes have a RegisteredDependencyGathererClasses entry actually need to run through LoadCalculatedDependencies
-		// at all. Furthermore, in that situation, we must always perform the gather on the game thread. This function ensures that happens and
-		// clears out any spurious entries.
+		// We're still gathering from disk or deferred data in the arrays above, we can't run the on-disk-gather
+		// complete code below so there is nothing further to do for now.
+		return TickContext.UpdateIntermediateStatus();
+	}
+
+	// Execute calculations in the gather that have to happen after the gather from disk is completed; the gather is
+	// not marked complete until these are done.
+
+	if (!IsEngineStartupModuleLoadingComplete() || !bPreloadingComplete)
+	{
+		// We can't complete the gather until we've finished startup, because more modules might mount up to that
+		// point, and when mounted add more paths that we need to gather.
+		// We also can't do some of the calculations until then. LoadCalculatedDependencies has to wait because
+		// modules might add new entries to RegisteredDependencyGathererClasses as they are loaded. 
+		// We also cannot complete, or run calculations requiring knowledge of all assets, if we have a preloaded
+		// AssetRegistry and we have not finished preloading it.
+
+		// Since we can not progress on some of the calculations, return now.
+		return TickContext.UpdateIntermediateStatus();
+	}
+
+#if WITH_EDITOR
+	// Load Calculated Dependencies for types that register for them via REGISTER_ASSETDEPENDENCY_GATHERER
+	if (PackagesNeedingDependencyCalculation.Num() || PackagesNeedingDependencyCalculationOnGameThread.Num())
+	{
+		TickContext.LazyStartTimer();
+		// Only assets whose classes have a RegisteredDependencyGathererClasses entry need to run through
+		// LoadCalculatedDependencies. Furthermore, we must always perform their gather on the game thread.
+		// PruneAndCoalesce does the non-game thread calculations we can, including removing assets that don't need
+		// any calculations, and moves the remaining issues to the container that needs action from the game thread.
 		PruneAndCoalescePackagesRequiringDependencyCalculation(PackagesNeedingDependencyCalculation,
 			PackagesNeedingDependencyCalculationOnGameThread, InOutInterruptionContext);
 		if (InOutInterruptionContext.ShouldExitEarly())
 		{
-			CalculateStatus(NumGatherFromDiskPending);
-			UpdateStatus();
-			return OutStatus;
+			return TickContext.UpdateIntermediateStatus();
 		}
-		// As currently implemented, we cannot perform the dependency calculations on a background thread. Once we've
-		// called PruneAndCoalesce, all packages that actually need calculations will be in the OnGameThread container
-		// and all other packages will have been removed.
+		// All remaining assets should now be in PackagesNeedingDependencyCalculationOnGameThread.
 		ensure(PackagesNeedingDependencyCalculation.Num() == 0);
 
-		if (PackagesNeedingDependencyCalculationOnGameThread.Num() && bLocalIsInGameThread)
+		if (PackagesNeedingDependencyCalculationOnGameThread.Num() && !TickContext.bIsInGameThread)
 		{
-			LoadCalculatedDependencies(nullptr, TickContext.InheritanceContext,
-				&PackagesNeedingDependencyCalculationOnGameThread, InOutInterruptionContext);
-			if (InOutInterruptionContext.ShouldExitEarly())
-			{
-				CalculateStatus(NumGatherFromDiskPending);
-				UpdateStatus();
-				return OutStatus;
-			}
+			// Since we can not progress, return now.
+			return TickContext.UpdateIntermediateStatus();
+		}
+
+		LoadCalculatedDependencies(nullptr, TickContext.InheritanceContext,
+			&PackagesNeedingDependencyCalculationOnGameThread, InOutInterruptionContext);
+		if (InOutInterruptionContext.ShouldExitEarly())
+		{
+			return TickContext.UpdateIntermediateStatus();
 		}
 	}
 #endif
 
-	CalculateStatus(NumGatherFromDiskPending);
-
-	if (OutStatus == EGatherStatus::Complete)
+	// Finishing the gather is only possible on the game thread (and only for callsites of TickGather that opt into it)
+	// because we need to not mark the gather complete until we have broadcast the events, and broadcasting events by
+	// contract is only allowed from game thread.
+	if (!TickContext.bIsInGameThread || !TickContext.bHandleCompletion)
 	{
-		if (!IsInitialSearchCompleted())
-		{
-			// Finishing the background search is blocked until preloading complete because plugins can be mounted during
-			// startup up until that point, and we need to wait for all the plugins to load before declaring completion.
-			// Only the main thread can know that we're complete because we need to wait until we've broadcast the events
-			bool bCanCompleteInitialSearch = bPreloadingComplete && IsEngineStartupModuleLoadingComplete()
-				&& bLocalIsInGameThread && TickContext.bHandleCompletion;
-
-			if (bCanCompleteInitialSearch)
-			{
-				if (!EventContext.AssetEvents.IsEmpty())
-				{
-					// Don't mark the InitialSearch completed until we have sent all the AssetDataAdded events
-					// that arose from the final tick of the gatherer. Some callers might do more expensive
-					// work for assets added after the initial search completed, and we don't want them to do
-					// that more expensive work on the last batch of assets before completion.
-					OutStatus = EGatherStatus::WaitingForEvents;
-					bCanCompleteInitialSearch = false;
-				}
-			}
-			else
-			{
-				if (bLocalIsInGameThread && TickContext.bHandleCompletion)
-				{
-					UE_LOG(LogAssetRegistry, Display, TEXT("TickGatherer returning UnableToProgress because bCanCompleteInitialSearch is false but our work is otherwise complete. "
-						"bPreloadingComplete == %s; IsEngineStartupModuleLoadingComplete() == %s; bLocalIsInGameThread == %s"),
-						bPreloadingComplete ? TEXT("TRUE") : TEXT("FALSE"),
-						IsEngineStartupModuleLoadingComplete() ? TEXT("TRUE") : TEXT("FALSE"),
-						bLocalIsInGameThread ? TEXT("TRUE") : TEXT("FALSE"));
-				}
-
-				OutStatus = EGatherStatus::UnableToProgress;
-			}
-			if (bCanCompleteInitialSearch)
-			{
-				RecordTimer(); // OnInitialSearchComplete reads data set by RecordTimer
-				OnInitialSearchCompleted(EventContext);
-			}
-		}
+		return TickContext.SetIntermediateStatus(EGatherStatus::TickGameThreadActiveGatherIdle);
 	}
 
-	UpdateStatus();
-	if (OutStatus == EGatherStatus::Complete)
+	if (!IsInitialSearchCompleted())
 	{
-		HighestPending = 0;
-		BackgroundResults.Shrink();
-		DeferredAssets.Shrink();
-		DeferredAssetsForGameThread.Shrink();
-		DeferredDependencies.Shrink();
-		DeferredDependenciesForGameThread.Shrink();
+		if (!EventContext.AssetEvents.IsEmpty())
+		{
+			// Don't mark the InitialSearch completed until we have sent all the AssetDataAdded events
+			// that arose from the final tick of the gatherer. Some callers might do more expensive
+			// work for assets added after the initial search completed, and we don't want them to do
+			// that more expensive work on the last batch of assets before completion.
+			return TickContext.SetIntermediateStatus(EGatherStatus::WaitingForEvents);
+		}
+
+		TickContext.RecordTimer(); // OnInitialSearchComplete reads data set by RecordTimer
+		OnInitialSearchCompleted(EventContext);
+	}
+	else if (IsAdditionalMountSearchInProgress())
+	{
+		TickContext.RecordTimer(); // OnAdditionalMountSearchComplete reads data set by RecordTimer
+		OnAdditionalMountSearchCompleted(EventContext);
+	}
+
+	// Give ProgressUpdateData a final call before going idle so that listeners can record 0 remaining.
+	EventContext.ProgressUpdateData.Emplace(
+		HighestPending,	// NumTotalAssets
+		HighestPending,	// NumAssetsProcessedByAssetRegistry
+		0,				// NumAssetsPendingDataLoad
+		false			// bIsDiscoveringAssetFiles
+	);
+
+	// Clear HighestPending and shrink containers used during the gather
+	HighestPending = 0;
+	BackgroundResults.Shrink();
+	DeferredAssets.Shrink();
+	DeferredAssetsForGameThread.Shrink();
+	DeferredDependencies.Shrink();
+	DeferredDependenciesForGameThread.Shrink();
 #if WITH_EDITOR
-		PackagesNeedingDependencyCalculation.Shrink();
-		PackagesNeedingDependencyCalculationOnGameThread.Shrink();
+	PackagesNeedingDependencyCalculation.Shrink();
+	PackagesNeedingDependencyCalculationOnGameThread.Shrink();
 #endif
+
+	this->GatherStatus = EGatherStatus::Complete;
+	return EGatherStatus::Complete;
+}
+
+namespace Impl // UE::AssetRegistry::Impl
+{
+
+FTickContext::FTickContext(FAssetRegistryImpl& InGuardedData, Impl::FEventContext& InEventContext,
+	Impl::FClassInheritanceContext& InInheritanceContext)
+	: GuardedData(InGuardedData)
+	, EventContext(InEventContext)
+	, InheritanceContext(InInheritanceContext)
+{
+}
+
+void FTickContext::LazyStartTimer()
+{
+	if (TimingStartTime <= 0.)
+	{
+		TimingStartTime = FPlatformTime::Seconds();
+	}
+};
+void FTickContext::RecordTimer()
+{
+	if (TimingStartTime > 0.)
+	{
+		GuardedData.StoreGatherResultsTimeSeconds += static_cast<float>(FPlatformTime::Seconds() - TimingStartTime);
+		TimingStartTime = -1.;
+	}
+};
+
+void FTickContext::SetNumGatherFromDiskPendingDirty()
+{
+	bNumGatherFromDiskPendingDirty = true;
+}
+
+int32 FTickContext::GetNumGatherFromDiskPending()
+{
+	if (bNumGatherFromDiskPendingDirty)
+	{
+		bNumGatherFromDiskPendingDirty = false;
+		NumGatherFromDiskPending = CalculateNumGatherFromDiskPending();
+	}
+	return NumGatherFromDiskPending;
+}
+
+int32 FTickContext::GetNumPending()
+{
+	int32 NumPending = GetNumGatherFromDiskPending();
+#if WITH_EDITOR
+	int32 NumNeedingCalculation = GuardedData.PackagesNeedingDependencyCalculation.Num()
+		+ GuardedData.PackagesNeedingDependencyCalculationOnGameThread.Num();
+	NumPending += NumNeedingCalculation > 0 ? 1 : 0;
+#endif
+	return NumPending;
+}
+
+int32 FTickContext::CalculateNumGatherFromDiskPending()
+{
+	// Structure that holds temporary data for the current call to TickGatherer
+	UE::AssetDataGather::FResultContext& C = this->ResultContext;
+	// Structure that holds persistent data stored across ticks.
+	UE::AssetDataGather::FResults& B = GuardedData.BackgroundResults;
+	// Reference to GuardedData for persistent data stored as fields on GuardedData rather than fields on the
+	// FResults struct
+	FAssetRegistryImpl& G = GuardedData;
+
+	return
+		C.NumFilesToSearch + C.NumPathsToSearch
+
+		+ B.Paths.Num() + B.Assets.Num() + B.AssetsForGameThread.Num() + B.Dependencies.Num()
+		+ B.DependenciesForGameThread.Num() + B.CookedPackageNamesWithoutAssetData.Num()
+		+ B.VerseFiles.Num() + B.BlockedFiles.Num()
+
+		+ G.DeferredAssets.Num() + G.DeferredAssetsForGameThread.Num() + G.DeferredDependencies.Num()
+		+ G.DeferredDependenciesForGameThread.Num()
+		;
+};
+
+EGatherStatus FTickContext::SetIntermediateStatus(EGatherStatus Status)
+{
+	// Report total pending and highest pending for this run so we can show a good progress bar
+	int32 LocalNumPending = GetNumPending();
+	int32& HighestPending = GuardedData.HighestPending;
+	HighestPending = FMath::Max(HighestPending, LocalNumPending);
+	if (ResultContext.bIsSearching || bHadAssetsToProcess)
+	{
+		EventContext.ProgressUpdateData.Emplace(
+			HighestPending,						// NumTotalAssets
+			HighestPending - LocalNumPending,	// NumAssetsProcessedByAssetRegistry
+			LocalNumPending / 2,				// NumAssetsPendingDataLoad, divided by 2 because assets are double counted due to dependencies
+			ResultContext.bIsDiscoveringFiles	// bIsDiscoveringAssetFiles
+		);
+	}
+	GuardedData.GatherStatus = Status;
+	return Status;
+};
+
+EGatherStatus FTickContext::UpdateIntermediateStatus()
+{
+	EGatherStatus Status;
+	if (InterruptionContext.WasInterrupted())
+	{
+		// When interrupted we don't know the current status, so just keep the previous status, unless
+		// the previous status is a temporary status, in which case just switch it over to TickActive
+		switch (GuardedData.GatherStatus)
+		{
+		case EGatherStatus::WaitingForEvents: [[fallthrough]];
+		case EGatherStatus::UnableToProgress:
+			Status = ResultContext.bAbleToProgress ? EGatherStatus::TickActiveGatherActive
+				: EGatherStatus::TickActiveGatherIdle;
+			break;
+		default:
+			Status = GuardedData.GatherStatus;
+			break;
+		}
+	}
+	else if (ResultContext.bIsSearching && !ResultContext.bAbleToProgress)
+	{
+		// Gather from disk is still in progress but is blocked
+		Status = EGatherStatus::UnableToProgress;
+	}
+	else if (ResultContext.bIsSearching)
+	{
+		// We still have work we can do in the gather
+		Status = EGatherStatus::TickActiveGatherActive;
+	}
+	else
+	{
+		// We have received all of the assets from disk, but we are blocked on some of them, or we are blocked
+		// on some followup calculations we need to do, because we have to wait for EngineStartup or some other
+		// condition outside our control.
+		Status = EGatherStatus::UnableToProgress;
 	}
 
-	return OutStatus;
-}
+	if (Status == Impl::EGatherStatus::TickActiveGatherIdle)
+	{
+		// if there's no additional work the gatherer thread can perform, change the status from TickActiveGatherIdle
+		// to TickGameThreadActiveGatherIdle.
+		UE::AssetDataGather::FResults& B = GuardedData.BackgroundResults;
+		if (GuardedData.DeferredAssets.Num() == 0
+#if WITH_EDITOR
+			&& GuardedData.PackagesNeedingDependencyCalculation.Num() == 0
+#endif
+			&& GuardedData.DeferredDependencies.Num() == 0
+			&& B.Assets.Num() == 0
+			&& B.Dependencies.Num() == 0
+			&& B.CookedPackageNamesWithoutAssetData.Num() == 0
+			&& B.Paths.Num() == 0)
+		{
+			Status = Impl::EGatherStatus::TickGameThreadActiveGatherIdle;
+		}
+	}
+	return SetIntermediateStatus(Status);
+};
+
+void FTickContext::RunAssetSearchDataGathered(TMultiMap<FName, TUniquePtr<FAssetData>>& InAssetResults,
+	TMultiMap<FName, TUniquePtr<FAssetData>>& OutDeferredAssetResults)
+{
+	// Process the asset results
+	if (InAssetResults.Num())
+	{
+		LazyStartTimer();
+		// Mark the first amortize time
+		if (AssetsFoundCallback.IsSet())
+		{
+			TMultiMap<FName, FAssetData*> NonOwningContainer;
+			for (auto Iter = InAssetResults.CreateIterator(); Iter; ++Iter)
+			{
+				NonOwningContainer.Add(Iter.Key(), Iter.Value().Get());
+			}
+			AssetsFoundCallback.GetValue()(NonOwningContainer);
+		}
+
+		GuardedData.AssetSearchDataGathered(EventContext, InAssetResults, OutDeferredAssetResults,
+			InterruptionContext, MountPointsForVerifyAfterGather);
+	}
+};
+
+void FTickContext::RunDependencyDataGathered(TMultiMap<FName, FPackageDependencyData>& DependenciesToProcess,
+	TMultiMap<FName, FPackageDependencyData>& OutDeferredDependencies,
+	TSet<FName>* OutPackagesNeedingDependencyCalculation)
+{
+	// Add dependencies
+	if (DependenciesToProcess.Num())
+	{
+		LazyStartTimer();
+
+		GuardedData.DependencyDataGathered(DependenciesToProcess, OutDeferredDependencies,
+			OutPackagesNeedingDependencyCalculation, InterruptionContext, MountPointsForVerifyAfterGather);
+	}
+};
+
+} // namespace Impl within UE::AssetRegistry
 
 
 void FAssetRegistryImpl::OnInitialSearchCompleted(Impl::FEventContext& EventContext)
 {
-#if WITH_EDITOR
-	// update redirectors
-	UpdateRedirectCollector();
-#endif
-
 	// Handle any deferred loading operations
 	SetPerformanceMode(Impl::EPerformanceMode::MostlyStatic);
 
@@ -5258,9 +5458,25 @@ void FAssetRegistryImpl::OnInitialSearchCompleted(Impl::FEventContext& EventCont
 	GlobalGatherer->OnInitialSearchCompleted();
 
 	EventContext.bFileLoadedEventBroadcast = true;
-	
+	EventContext.bKnownGathersCompleteEventBroadcast = true;
+
 	bInitialSearchCompleted.store(true, std::memory_order_relaxed);
 	UpdateMaxSecondsPerFrame();
+}
+
+void FAssetRegistryImpl::OnAdditionalMountSearchCompleted(Impl::FEventContext& EventContext)
+{
+	// Handle any deferred loading operations
+	SetPerformanceMode(Impl::EPerformanceMode::MostlyStatic);
+
+	LogSearchDiagnostics(AdditionalMountSearchStartTime);
+	TRACE_END_REGION(TEXT("Asset Registry - Additional Mount Search")); // Matching TRACE_BEGIN_REGION in OnContentPathMounted
+
+	GlobalGatherer->OnAdditionalMountSearchCompleted();
+
+	EventContext.bKnownGathersCompleteEventBroadcast = true;
+
+	bAdditionalMountSearchInProgress.store(false, std::memory_order_relaxed);
 }
 
 void FAssetRegistryImpl::LogSearchDiagnostics(double StartTime)
@@ -5357,6 +5573,7 @@ void FAssetRegistryImpl::TickGatherPackage(Impl::FEventContext& EventContext, co
 	DeferredDependenciesForGameThread.MultiFind(PackageFName, PackageDependencyDatas);
 	DeferredDependenciesForGameThread.Remove(PackageFName);
 
+	TOptional<TSet<FString>> MountPointsForVerifyAfterGather;
 	if (PackageAssets.Num() > 0)
 	{
 		LazyStartTimer();
@@ -5375,7 +5592,7 @@ void FAssetRegistryImpl::TickGatherPackage(Impl::FEventContext& EventContext, co
 		TMultiMap<FName, TUniquePtr<FAssetData>> DeferredPackageAssetsMap;
 		UE::AssetRegistry::Impl::FInterruptionContext InterruptionContext;
 		AssetSearchDataGathered(EventContext, PackageAssetsMap, DeferredPackageAssetsMap,
-			InterruptionContext);
+			InterruptionContext, MountPointsForVerifyAfterGather);
 		if (DeferredPackageAssetsMap.Num())
 		{
 			UE_LOG(LogAssetRegistry, Warning, TEXT("Attempted to add package '%s' to the registry before its UClass was available. \
@@ -5408,7 +5625,7 @@ Could not execute PostLoadAssetRegistryTags. We will try again later. Until then
 #endif
 		UE::AssetRegistry::Impl::FInterruptionContext InterruptionContext;
 		DependencyDataGathered(PackageDependencyDatasMap, DeferredDependenciesForGameThread,
-			OutPackagesNeedingDependencyCalculation, InterruptionContext);
+			OutPackagesNeedingDependencyCalculation, InterruptionContext, MountPointsForVerifyAfterGather);
 	}
 }
 
@@ -5478,30 +5695,29 @@ void FAssetRegistryImpl::LoadCalculatedDependencies(FName PackageName,
 	FReadScopeLock GathererClassScopeLock(RegisteredDependencyGathererClassesLock);
 
 	TArray<UE::AssetDependencyGatherer::Private::FRegisteredAssetDependencyGatherer*, TInlineAllocator<2>> Gatherers;
+	TArray<FString> DirectoryReferences;
 	State.EnumerateAssetsByPackageName(PackageName,
-		[this, &Gatherers, &GetCompiledFilter, &bOutHadActivity, PackageName](const FAssetData* AssetData)
+		[this, &Gatherers, &GetCompiledFilter, &bOutHadActivity, PackageName, &DirectoryReferences](const FAssetData* AssetData)
 	{
 		Gatherers.Reset();
 
 		// Check the class name instead of trying to load the actual class as that is slow
 		// This code could be moved somewhere where it doesn't need to re-query the asset data, but it needs to happen after both dependencies and data are handled
 		RegisteredDependencyGathererClasses.MultiFind(AssetData->AssetClassPath, Gatherers);
+
 		for (UE::AssetDependencyGatherer::Private::FRegisteredAssetDependencyGatherer* Gatherer : Gatherers)
 		{
-			if (!bOutHadActivity)
-			{
-				RemoveDirectoryReferencer(PackageName);
-			}
-
 			bOutHadActivity = true;
 			TArray<IAssetDependencyGatherer::FGathereredDependency> GatheredDependencies;
-			TArray<FString> DirectoryReferences;
 
-			Gatherer->GatherDependencies(*AssetData, State, GetCompiledFilter, GatheredDependencies, DirectoryReferences);
+			TArray<FString> GathererDirectoryReferences;
+			Gatherer->GatherDependencies(*AssetData, State, GetCompiledFilter, GatheredDependencies, GathererDirectoryReferences);
 			
 			if (GatheredDependencies.Num())
 			{
 				FDependsNode* SourceNode = State.CreateOrFindDependsNode(FAssetIdentifier(PackageName));
+				bool bWasSourceDependencyListSorted = SourceNode->IsDependencyListSorted(EDependencyCategory::Package);
+				SourceNode->SetIsDependencyListSorted(EDependencyCategory::Package, false);
 
 				for (const IAssetDependencyGatherer::FGathereredDependency& GatheredDepencency : GatheredDependencies)
 				{
@@ -5510,45 +5726,70 @@ void FAssetRegistryImpl::LoadCalculatedDependencies(FName PackageName,
 					SourceNode->AddDependency(TargetNode, EDependencyCategory::Package, DependencyProperties);
 					TargetNode->AddReferencer(SourceNode);
 				}
+
+				SourceNode->SetIsDependencyListSorted(EDependencyCategory::Package, bWasSourceDependencyListSorted);
 			}
 
-			for (const FString& Directory : DirectoryReferences)
-			{
-				AddDirectoryReferencer(PackageName, Directory);
-			}
+			DirectoryReferences.Append(MoveTemp(GathererDirectoryReferences));
 		}
 
 		return true; // Keep iterating the assets in the package
 	});
+	SetDirectoriesWatchedByPackage(PackageName, MoveTemp(DirectoryReferences));
 }
 
-void FAssetRegistryImpl::AddDirectoryReferencer(FName PackageName, const FString& DirectoryLocalPathOrLongPackageName)
+void FAssetRegistryImpl::SetDirectoriesWatchedByPackage(FName PackageName, TConstArrayView<FString> Directories)
 {
-	FString DirectoryLocalPath;
-	if (!FPackageName::TryConvertLongPackageNameToFilename(DirectoryLocalPathOrLongPackageName, DirectoryLocalPath))
+	TArray<FString> DirectoryLocalPaths;
+	DirectoryLocalPaths.Reserve(Directories.Num());
+	for (const FString& DirectoryLocalPathOrLongPackageName : Directories)
 	{
-		UE_LOG(LogAssetRegistry, Warning,
-			TEXT("AddDirectoryReferencer called with LongPackageName %s that cannot be mapped to a local path. Ignoring it."),
-			*DirectoryLocalPathOrLongPackageName);
-		return;
-	}
-	FPaths::MakeStandardFilename(DirectoryLocalPath);
-	DirectoryReferencers.AddUnique(DirectoryLocalPath, PackageName);
-}
-
-void FAssetRegistryImpl::RemoveDirectoryReferencer(FName PackageName)
-{
-	TArray<FString> FoundKeys;
-	for (const TPair<FString, FName>& Pair : DirectoryReferencers)
-	{
-		if (Pair.Value == PackageName)
+		FString DirectoryLocalPath;
+		if (!FPackageName::TryConvertLongPackageNameToFilename(DirectoryLocalPathOrLongPackageName, DirectoryLocalPath))
 		{
-			FoundKeys.Add(Pair.Key);
+			UE_LOG(LogAssetRegistry, Warning,
+				TEXT("AddDirectoryReferencer called with LongPackageName %s that cannot be mapped to a local path. Ignoring it."),
+				*DirectoryLocalPathOrLongPackageName);
+		}
+		DirectoryLocalPath = UE::AssetRegistry::CreateStandardFilename(DirectoryLocalPath);
+		DirectoryLocalPaths.Add(MoveTemp(DirectoryLocalPath));
+	}
+
+	uint32 PackageNameHash = GetTypeHash(PackageName);
+	TArray<FString>* WatchedDirectories = DirectoriesWatchedByPackage.FindByHash(PackageNameHash, PackageName);
+
+	// Remove all old values from the reverse map
+	if (WatchedDirectories)
+	{
+		for (const FString& WatchedDirectory : *WatchedDirectories)
+		{
+			TSet<FName>* DirectoryWatchers = PackagesWatchingDirectory.Find(WatchedDirectory);
+			if (DirectoryWatchers)
+			{
+				DirectoryWatchers->RemoveByHash(PackageNameHash, PackageName);
+			}
 		}
 	}
-	for (FString& Key : FoundKeys)
+
+	if (Directories.IsEmpty())
 	{
-		DirectoryReferencers.Remove(Key, PackageName);
+		if (WatchedDirectories)
+		{
+			DirectoriesWatchedByPackage.RemoveByHash(PackageNameHash, PackageName);
+		}
+		return;
+	}
+
+	if (!WatchedDirectories)
+	{
+		WatchedDirectories = &DirectoriesWatchedByPackage.FindOrAddByHash(PackageNameHash, PackageName);
+	}
+	*WatchedDirectories = MoveTemp(DirectoryLocalPaths);
+
+	for (const FString& WatchedDirectory : *WatchedDirectories)
+	{
+		TSet<FName>& DirectoryWatchers = PackagesWatchingDirectory.FindOrAdd(WatchedDirectory);
+		DirectoryWatchers.AddByHash(PackageNameHash, PackageName);
 	}
 }
 
@@ -5614,10 +5855,9 @@ void FAssetRegistryImpl::AppendState(Impl::FEventContext& EventContext, const FA
 	FAssetRegistryAppendResult LocalAppendResult;
 	FAssetRegistryAppendResult* AppendResultPtr = bEmitAssetEvents ? &LocalAppendResult : nullptr;
 
-	// @note Using this define to identify cooked editor for now. We might want to change the name later if we find more differences.
 	State.InitializeFromExisting(
 		InState,
-#if ASSETREGISTRY_ENABLE_PREMADE_REGISTRY_IN_EDITOR
+#if WITH_EDITOR
 		DevelopmentSerializationOptions,
 #else
 		SerializationOptions,
@@ -5701,6 +5941,14 @@ void FAssetRegistryImpl::GetAllocatedSize(bool bLogDetailed, SIZE_T& StateSize, 
 {
 	StateSize = State.GetAllocatedSize(bLogDetailed);
 
+	if (bLogDetailed)
+	{
+		UE_LOG(LogAssetRegistry, Log, TEXT("AssetRegistry CachedEmptyPackages Size: %" SIZE_T_FMT "k"), CachedEmptyPackages.GetAllocatedSize() / 1024);
+		UE_LOG(LogAssetRegistry, Log, TEXT("AssetRegistry CachedBPInheritanceMap Size: %" SIZE_T_FMT "k"), CachedBPInheritanceMap.GetAllocatedSize() / 1024);
+		UE_LOG(LogAssetRegistry, Log, TEXT("AssetRegistry ClassGeneratorNames Size: %" SIZE_T_FMT "k"), ClassGeneratorNames.GetAllocatedSize() / 1024);
+		UE_LOG(LogAssetRegistry, Log, TEXT("AssetRegistry BackgroundResults Size: %" SIZE_T_FMT "k"), BackgroundResults.GetAllocatedSize() / 1024);
+		UE_LOG(LogAssetRegistry, Log, TEXT("AssetRegistry CachedPathTree Size: %" SIZE_T_FMT "k"), CachedPathTree.GetAllocatedSize() / 1024);
+	}
 	StaticSize = CachedEmptyPackages.GetAllocatedSize() + CachedBPInheritanceMap.GetAllocatedSize() + ClassGeneratorNames.GetAllocatedSize();
 	SearchSize = BackgroundResults.GetAllocatedSize() + CachedPathTree.GetAllocatedSize();
 
@@ -5715,6 +5963,11 @@ void FAssetRegistryImpl::GetAllocatedSize(bool bLogDetailed, SIZE_T& StateSize, 
 	{
 		SearchSize += sizeof(*GlobalGatherer);
 		SearchSize += GlobalGatherer->GetAllocatedSize();
+		
+		if (bLogDetailed)
+		{
+			UE_LOG(LogAssetRegistry, Log, TEXT("AssetRegistry GlobalGatherer Size: %" SIZE_T_FMT "k"), GlobalGatherer->GetAllocatedSize() / 1024);
+		}
 	}
 
 	StaticSize += SerializationOptions.CookFilterlistTagsByClass.GetAllocatedSize();
@@ -5829,26 +6082,10 @@ void UAssetRegistryImpl::DumpState(const TArray<FString>& Arguments, TArray<FStr
 }
 #endif
 
-const FAssetRegistryState* UAssetRegistryImpl::GetAssetRegistryState() const
-{
-	UE::AssetRegistry::FInterfaceReadScopeLock InterfaceScopeLock(InterfaceLock);
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	return &GuardedData.GetState();
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-}
-
 TSet<FName> UAssetRegistryImpl::GetCachedEmptyPackagesCopy() const
 {
 	UE::AssetRegistry::FInterfaceReadScopeLock InterfaceScopeLock(InterfaceLock);
 	return GuardedData.GetCachedEmptyPackages();
-}
-
-const TSet<FName>& UAssetRegistryImpl::GetCachedEmptyPackages() const
-{
-	UE::AssetRegistry::FInterfaceReadScopeLock InterfaceScopeLock(InterfaceLock);
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	return GuardedData.GetCachedEmptyPackages();
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 bool UAssetRegistryImpl::ContainsTag(FName TagName) const
@@ -6134,7 +6371,7 @@ void FAssetRegistryImpl::ScanPathsSynchronous(Impl::FScanPathContext& Context)
 			}
 		};
 
-	Impl::FTickContext TickContext(Context.EventContext, Context.InheritanceContext);
+	Impl::FTickContext TickContext(*this, Context.EventContext, Context.InheritanceContext);
 	TickContext.AssetsFoundCallback = Impl::FAssetsFoundCallback(AssetsFoundCallback);
 	TickContext.VerseFilesFoundCallback = Impl::FVerseFilesFoundCallback(VerseFileFoundCallback);
 	Context.Status = TickGatherer(TickContext);
@@ -6179,11 +6416,12 @@ void FAssetRegistryImpl::ScanPathsSynchronous(Impl::FScanPathContext& Context)
 		bForceCompletionEvenIfPostLoadsFail = true;
 
 		int32 OriginalNumDeferredAssetsForGameThread = DeferredAssetsForGameThread.Num();
+		TOptional<TSet<FString>> MountPointsForVerifyAfterGather;
 
 		// We don't call AssetsFoundCallback here because even for deferred assets it will already have been called.
 		// We pass DeferredAssetsForGameThread as the OutDeferred parameter, but we expect nothing will be deferred.
 		AssetSearchDataGathered(Context.EventContext, CollectedDeferredAssets, DeferredAssetsForGameThread,
-			TickContext.InterruptionContext);
+			TickContext.InterruptionContext, MountPointsForVerifyAfterGather);
 		// All of the assets we collected should have been processed or deferred.
 		ensure(CollectedDeferredAssets.Num() == 0);
 
@@ -6192,7 +6430,7 @@ void FAssetRegistryImpl::ScanPathsSynchronous(Impl::FScanPathContext& Context)
 
 		bForceCompletionEvenIfPostLoadsFail = bOldForceCompletionEvenIfPostLoadsFail;
 		// Tick to perform any subsequent processing required for these assets beyond AssetSearchDataGathered
-		Impl::FTickContext AssetTickContext(Context.EventContext, Context.InheritanceContext);
+		Impl::FTickContext AssetTickContext(*this, Context.EventContext, Context.InheritanceContext);
 		AssetTickContext.AssetsFoundCallback = Impl::FAssetsFoundCallback(AssetsFoundCallback);
 		Context.Status = TickGatherer(AssetTickContext);
 	}
@@ -6221,6 +6459,18 @@ void FAssetRegistryImpl::ScanPathsSynchronous(Impl::FScanPathContext& Context)
 
 namespace Utils
 {
+
+void InitializeMountPoints(TOptional<TSet<FString>>& MountPoints)
+{
+	if (MountPoints.IsSet())
+	{
+		return;
+	}
+	MountPoints.Emplace();
+	TArray<FString> MountPointsArray;
+	FPackageName::QueryRootContentPaths(MountPointsArray, /*bIncludeReadOnlyRoots=*/ true, /*bWithoutLeadingSlashes*/ false, /*WithoutTrailingSlashes=*/ true);
+	MountPoints->Append(MoveTemp(MountPointsArray));
+}
 
 bool IsPathMounted(const FString& Path, const TSet<FString>& MountPointsNoTrailingSlashes, FString& StringBuffer)
 {
@@ -6251,11 +6501,15 @@ bool IsPathMounted(const FString& Path, const TSet<FString>& MountPointsNoTraili
 
 FAssetData* FAssetRegistryImpl::ResolveAssetIdCollision(FAssetData& A, FAssetData& B)
 {
+	FAssetData* ResolvedAsset = nullptr;
+	AssetCollisionEvent.Broadcast(A, B, ResolvedAsset);
+	check(!ResolvedAsset || ResolvedAsset == &A || ResolvedAsset == &B);
+
 	// We could use file age to try to guess which file is correct:
 	// FPackageName::InternalDoesPackageExistEx() to get the filename, and IFileManager::GetFileAgeSeconds
 	// But that would vary from machine to machine based on when the files were synced.
 	// So instead just pick one using an arbitrary deterministic process: alphabetical order
-	FAssetData* Keep = A.PackageName.LexicalLess(B.PackageName) ? &A : &B;
+	FAssetData* Keep = ResolvedAsset ? ResolvedAsset : (A.PackageName.LexicalLess(B.PackageName) ? &A : &B);
 	FAssetData* Discard = Keep == &A ? &B : &A;
 
 	FString PackageNameB = B.PackageName.ToString();
@@ -6527,21 +6781,19 @@ bool FAssetRegistryImpl::ShouldSkipGatheredAsset(FAssetData& AssetData)
 void FAssetRegistryImpl::AssetSearchDataGathered(Impl::FEventContext& EventContext,
 	TMultiMap<FName, TUniquePtr<FAssetData>>& AssetResults,
 	TMultiMap<FName, TUniquePtr<FAssetData>>& OutDeferredAssetResults,
-	Impl::FInterruptionContext& InOutInterruptionContext)
+	Impl::FInterruptionContext& InOutInterruptionContext,
+	TOptional<TSet<FString>>& MountPointsForVerifyAfterGather)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(AssetSearchDataGathered);
 
 	// Refreshes ClassGeneratorNames if out of date due to module load
 	CollectCodeGeneratorClasses();
 
-	TSet<FString> MountPoints;
 	FString PackagePathString;
 	FString PackageRoot;
 	if (AssetResults.Num() > 0 && bVerifyMountPointAfterGather)
 	{
-		TArray<FString> MountPointsArray;
-		FPackageName::QueryRootContentPaths(MountPointsArray, /*bIncludeReadOnlyRoots=*/ true, /*bWithoutLeadingSlashes*/ false, /*WithoutTrailingSlashes=*/ true);
-		MountPoints.Append(MoveTemp(MountPointsArray));
+		Utils::InitializeMountPoints(MountPointsForVerifyAfterGather);
 	}
 
 #if WITH_EDITOR
@@ -6585,11 +6837,11 @@ void FAssetRegistryImpl::AssetSearchDataGathered(Impl::FEventContext& EventConte
 		if (bVerifyMountPointAfterGather)
 		{
 			PackagePath.ToString(PackagePathString);
-			if (!Utils::IsPathMounted(PackagePathString, MountPoints, PackageRoot))
+			if (!Utils::IsPathMounted(PackagePathString, *MountPointsForVerifyAfterGather, PackageRoot))
 			{
-				UE_LOG(LogAssetRegistry, Warning,
+				UE_LOG(LogAssetRegistry, Display,
 					TEXT("AssetRegistry: An asset has been loaded with an invalid mount point: '%s', Mount Point: '%s'. Ignoring the asset."),
-					*BackgroundResult->GetObjectPathString(), *PackagePathString)
+					*BackgroundResult->GetObjectPathString(), *PackagePathString);
 				continue;
 			}
 		}
@@ -6672,17 +6924,15 @@ void FAssetRegistryImpl::AssetSearchDataGathered(Impl::FEventContext& EventConte
 	}
 }
 
-void FAssetRegistryImpl::PathDataGathered(Impl::FEventContext& EventContext, TRingBuffer<FString>& PathResults, Impl::FInterruptionContext& InOutInterruptionContext)
+void FAssetRegistryImpl::PathDataGathered(Impl::FEventContext& EventContext, TRingBuffer<FString>& PathResults,
+	Impl::FInterruptionContext& InOutInterruptionContext, TOptional<TSet<FString>>& MountPointsForVerifyAfterGather)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(PathDataGathered);
 
-	TSet<FString> MountPoints;
 	FString PackageRoot;
 	if (PathResults.Num() > 0 && bVerifyMountPointAfterGather)
 	{
-		TArray<FString> MountPointsArray;
-		FPackageName::QueryRootContentPaths(MountPointsArray, /*bIncludeReadOnlyRoots=*/ true, /*bWithoutLeadingSlashes*/ false, /*WithoutTrailingSlashes=*/ true);
-		MountPoints.Append(MoveTemp(MountPointsArray));
+		Utils::InitializeMountPoints(MountPointsForVerifyAfterGather);
 	}
 	
 	CachedPathTree.EnsureAdditionalCapacity(PathResults.Num());
@@ -6692,13 +6942,15 @@ void FAssetRegistryImpl::PathDataGathered(Impl::FEventContext& EventContext, TRi
 		FString Path = PathResults.PopFrontValue();
 
 		// Skip stale results caused by mount then unmount of a path within short period.
-		if (!bVerifyMountPointAfterGather || Utils::IsPathMounted(Path, MountPoints, PackageRoot))
+		if (!bVerifyMountPointAfterGather || Utils::IsPathMounted(Path, *MountPointsForVerifyAfterGather, PackageRoot))
 		{
 			AddAssetPath(EventContext, FName(*Path));
 		}
 		else
 		{
-			UE_LOG(LogAssetRegistry, Warning, TEXT("AssetRegistry: A path has been loaded with an invalid mount point: '%s'"), *Path)
+			UE_LOG(LogAssetRegistry, Display,
+				TEXT("AssetRegistry: A path has been loaded with an invalid mount point: '%s', Mount Point: '%s'. Ignoring the path."),
+				*Path, *PackageRoot);
 		}
 
 		// Check to see if we have run out of time in this tick
@@ -6711,7 +6963,8 @@ void FAssetRegistryImpl::PathDataGathered(Impl::FEventContext& EventContext, TRi
 
 void FAssetRegistryImpl::DependencyDataGathered(TMultiMap<FName, FPackageDependencyData>& DependsResults, 
 	TMultiMap<FName, FPackageDependencyData>& OutDeferredDependencyResults, 
-	TSet<FName>* OutPackagesNeedingDependencyCalculation, Impl::FInterruptionContext& InOutInterruptionContext)
+	TSet<FName>* OutPackagesNeedingDependencyCalculation, Impl::FInterruptionContext& InOutInterruptionContext,
+	TOptional<TSet<FString>>& MountPointsForVerifyAfterGather)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(DependencyDataGathered);
 	using namespace UE::AssetRegistry;
@@ -6722,6 +6975,9 @@ void FAssetRegistryImpl::DependencyDataGathered(TMultiMap<FName, FPackageDepende
 	TMap<FName, FName> CachedDepToRedirect;
 	bool bInterrupted = false;
 	int64 IterationCounter = 0;
+	FString PackageNameString;
+	FString PackageRoot;
+
 	for (TMultiMap<FName, FPackageDependencyData>::TIterator Iter(DependsResults); Iter && !bInterrupted; ++Iter)
 	{
 		ON_SCOPE_EXIT
@@ -6744,6 +7000,19 @@ void FAssetRegistryImpl::DependencyDataGathered(TMultiMap<FName, FPackageDepende
 		}
 		FPackageDependencyData Result = MoveTemp(Iter.Value());
 		Iter.RemoveCurrent();
+
+		if (bVerifyMountPointAfterGather)
+		{
+			Utils::InitializeMountPoints(MountPointsForVerifyAfterGather);
+			Result.PackageName.ToString(PackageNameString);
+			if (!Utils::IsPathMounted(PackageNameString, *MountPointsForVerifyAfterGather, PackageRoot))
+			{
+				UE_LOG(LogAssetRegistry, Display,
+					TEXT("AssetRegistry: DependencyData has been loaded with an invalid mount point: '%s', Mount Point: '%s'. Ignoring the DependencyData."),
+					*PackageNameString, *PackageRoot);
+				continue;
+			}
+		}
 
 		checkf(!GIsEditor || Result.bHasPackageData, TEXT("We rely on PackageData being read for every gathered Asset in the editor."));
 		if (Result.bHasPackageData)
@@ -6822,7 +7091,7 @@ void FAssetRegistryImpl::DependencyDataGathered(TMultiMap<FName, FPackageDepende
 						DependsNode->SetIsReferencersSorted(ShouldSortReferencers());
 
 						// This was newly created, see if we need to read the script package Guid
-						const FNameBuilder DependencyPackageNameStr(DependencyPackageName);
+						FNameBuilder DependencyPackageNameStr(DependencyPackageName);
 
 						if (FPackageName::IsScriptPackage(DependencyPackageNameStr))
 						{
@@ -6890,6 +7159,10 @@ void FAssetRegistryImpl::CookedPackageNamesWithoutAssetDataGathered(Impl::FEvent
 			// If this data is cooked and it we couldn't find any asset in its export table then try to load the entire package 
 			// Loading the entire package will make all of its assets searchable through the in-memory scanning performed by GetAssets
 			EventContext.RequiredLoads.Add(CookedPackageNamesWithoutAssetDataResults.PopFrontValue());
+
+			// This function has a bug in multithreaded environment (ie UE-209843). But the feature of loading cooked packages seems to be never used
+			// so let's try to deprecate it. Also a new way to load cooked package is on the way.
+			UE_LOG(LogAssetRegistry, Warning, TEXT("CookedPackageNamesWithoutAssetDataGathered : Deprecated in 5.6 due to poor performance, will be removed in a future version, contact Epic if you need this functionality."));
 		}
 		// Avoid marking the scan complete before we have loaded all the relevant assets. By interrupting here
 		// we intend to ensure that the event context is processed, triggering a LoadPackage, and then a ProcessLoadedAssetsToUpdateCache,
@@ -6979,19 +7252,16 @@ bool FAssetRegistryImpl::RemoveAssetPath(Impl::FEventContext& EventContext, FNam
 
 void FAssetRegistryImpl::AddAssetData(Impl::FEventContext& EventContext, FAssetData* AssetData)
 {
-	// Make sure to consider redirections!
 #if WITH_EDITOR
+	// Update Redirectors
+	if (AssetData->IsRedirector())
 	{
-		if (AssetData->IsRedirector())
+		FString RedirectDestinationString;
+		AssetData->GetTagValue(UE::AssetRegistry::Impl::DestinationObjectFName, RedirectDestinationString);
+		FSoftObjectPath RedirectDestination = RedirectDestinationString;
+		if (!RedirectDestination.IsNull())
 		{
-			const FName DestinationObjectFName(TEXT("DestinationObject"));
-			FString RedirectDestinationString;
-			AssetData->GetTagValue(DestinationObjectFName, RedirectDestinationString);
-			FSoftObjectPath RedirectDestination = RedirectDestinationString;
-			if (!RedirectDestination.IsNull())
-			{
-				GRedirectCollector.AddAssetPathRedirection(AssetData->GetSoftObjectPath(), RedirectDestination);
-			}
+			GRedirectCollector.AddAssetPathRedirection(AssetData->GetSoftObjectPath(), RedirectDestination);
 		}
 	}
 #endif
@@ -7096,6 +7366,37 @@ void FAssetRegistryImpl::UpdateAssetData(Impl::FEventContext& EventContext, FAss
 		}
 	}
 
+#if WITH_EDITOR
+	// Update Redirectors
+	if (AssetData->IsRedirector() || NewAssetData.IsRedirector())
+	{
+		FSoftObjectPath OldSource = AssetData->GetSoftObjectPath();
+		FSoftObjectPath NewSource = NewAssetData.GetSoftObjectPath();
+		FSoftObjectPath OldTarget;
+		FSoftObjectPath NewTarget;
+		if (AssetData->IsRedirector())
+		{
+			FString TargetString;
+			AssetData->GetTagValue(UE::AssetRegistry::Impl::DestinationObjectFName, TargetString);
+			OldTarget = TargetString;
+		}
+		if (NewAssetData.IsRedirector())
+		{
+			FString TargetString;
+			NewAssetData.GetTagValue(UE::AssetRegistry::Impl::DestinationObjectFName, TargetString);
+			NewTarget = TargetString;
+		}
+		if (OldSource != NewSource && OldTarget.IsValid())
+		{
+			GRedirectCollector.RemoveAssetPathRedirection(OldSource);
+		}
+		if (NewTarget.IsValid())
+		{
+			GRedirectCollector.AddAssetPathRedirection(NewSource, NewTarget);
+		}
+	}
+#endif
+
 	bool bModified;
 	State.UpdateAssetData(AssetData, MoveTemp(NewAssetData), &bModified);
 	
@@ -7121,45 +7422,56 @@ void FAssetRegistryImpl::AddNonOverlappingTags(Impl::FEventContext& EventContext
 
 bool FAssetRegistryImpl::RemoveAssetData(Impl::FEventContext& EventContext, FAssetData* AssetData)
 {
+	if (!ensure(AssetData))
+	{
+		return false;
+	}
 	bool bRemoved = false;
 
-	if (ensure(AssetData))
+
+	if (!ShouldSkipAsset(AssetData->AssetClassPath, AssetData->PackageFlags))
 	{
-		if (!ShouldSkipAsset(AssetData->AssetClassPath, AssetData->PackageFlags))
-		{
-			EventContext.AssetEvents.Emplace(*AssetData, Impl::FEventContext::EEvent::Removed);
-		}
-
-		// Make sure to consider redirections!
-#if WITH_EDITOR
-		if (AssetData->IsRedirector())
-		{
-			GRedirectCollector.RemoveAssetPathRedirection(AssetData->GetSoftObjectPath());
-		}
-#endif
-
-		// Remove from the class map if removing a blueprint
-		if (ClassGeneratorNames.Contains(AssetData->AssetClassPath))
-		{
-			const FString OldGeneratedClass = AssetData->GetTagValueRef<FString>(FBlueprintTags::GeneratedClassPath);
-			if (!OldGeneratedClass.IsEmpty() && OldGeneratedClass != TEXTVIEW("None"))
-			{
-				const FTopLevelAssetPath OldGeneratedClassPathName(FPackageName::ExportTextPathToObjectPath(OldGeneratedClass));
-				if (ensureAlwaysMsgf(!OldGeneratedClassPathName.IsNull(),
-					TEXT("Short class name used: OldGeneratedClass=%s"), *OldGeneratedClass))
-				{
-					CachedBPInheritanceMap.Remove(OldGeneratedClassPathName);
-
-					// Invalidate caching because CachedBPInheritanceMap got modified
-					TempCachedInheritanceBuffer.bDirty = true;
-				}
-			}
-		}
-
-		bool bRemovedDependencyData;
-		State.RemoveAssetData(AssetData, true /* bRemoveDependencyData */, bRemoved, bRemovedDependencyData);
+		EventContext.AssetEvents.Emplace(*AssetData, Impl::FEventContext::EEvent::Removed);
 	}
 
+#if WITH_EDITOR
+	// Save a copy of the AssetData's SoftObjectPath if we need to remove it; we don't want to remove the
+	// redirection unless the AssetRegistryState confirms the AssetData existed and was removed, but after
+	// it is removed our AssetData pointer might become a dangling pointer.
+	FSoftObjectPath RedirectSource = AssetData->IsRedirector() ? AssetData->GetSoftObjectPath() : FSoftObjectPath();
+#endif
+
+	// Remove from the class map if removing a blueprint
+	if (ClassGeneratorNames.Contains(AssetData->AssetClassPath))
+	{
+		const FString OldGeneratedClass = AssetData->GetTagValueRef<FString>(FBlueprintTags::GeneratedClassPath);
+		if (!OldGeneratedClass.IsEmpty() && OldGeneratedClass != TEXTVIEW("None"))
+		{
+			const FTopLevelAssetPath OldGeneratedClassPathName(FPackageName::ExportTextPathToObjectPath(OldGeneratedClass));
+			if (ensureAlwaysMsgf(!OldGeneratedClassPathName.IsNull(),
+				TEXT("Short class name used: OldGeneratedClass=%s"), *OldGeneratedClass))
+			{
+				CachedBPInheritanceMap.Remove(OldGeneratedClassPathName);
+
+				// Invalidate caching because CachedBPInheritanceMap got modified
+				TempCachedInheritanceBuffer.bDirty = true;
+			}
+		}
+	}
+
+	bool bRemovedDependencyData;
+	State.RemoveAssetData(AssetData, true /* bRemoveDependencyData */, bRemoved, bRemovedDependencyData);
+
+#if WITH_EDITOR
+	if (bRemoved)
+	{
+		// Update Redirectors
+		if (RedirectSource.IsValid())
+		{
+			GRedirectCollector.RemoveAssetPathRedirection(RedirectSource);
+		}
+	}
+#endif
 	return bRemoved;
 }
 
@@ -7304,11 +7616,13 @@ void UAssetRegistryImpl::OnDirectoryChanged(const TArray<FFileChangeData>& FileC
 	UE::AssetRegistry::Impl::FEventContext EventContext;
 	bool bInitialSearchStarted;
 	bool bInitialSearchCompleted;
+	bool bAdditionalMountSearchInProgress;
 	{
 		LLM_SCOPE(ELLMTag::AssetRegistry);
 		UE::AssetRegistry::FInterfaceWriteScopeLock InterfaceScopeLock(InterfaceLock);
 		bInitialSearchStarted = GuardedData.IsInitialSearchStarted();
 		bInitialSearchCompleted = GuardedData.IsInitialSearchCompleted();
+		bAdditionalMountSearchInProgress = GuardedData.IsAdditionalMountSearchInProgress();
 		UE::AssetRegistry::Impl::FClassInheritanceContext InheritanceContext;
 		UE::AssetRegistry::Impl::FClassInheritanceBuffer InheritanceBuffer;
 		GetInheritanceContextWithRequiredLock(InterfaceScopeLock, InheritanceContext, InheritanceBuffer);
@@ -7321,6 +7635,7 @@ void UAssetRegistryImpl::OnDirectoryChanged(const TArray<FFileChangeData>& FileC
 		FPlatformTime::Seconds() - StartTime,
 		bInitialSearchStarted,
 		bInitialSearchCompleted,
+		bAdditionalMountSearchInProgress,
 	});
 }
 
@@ -7337,7 +7652,7 @@ void FAssetRegistryImpl::OnDirectoryChanged(Impl::FEventContext& EventContext,
 	{
 		if (FileChangesProcessed[FileIdx].Action == FFileChangeData::FCA_RescanRequired)
 		{
-			if (bInitialSearchStarted && !IsInitialSearchCompleted())
+			if (bInitialSearchStarted && !IsInitialSearchCompleted()) // Initial search only
 			{
 				// Ignore rescan request during initial scan as it is probably caused by the scan itself
 				UE_LOG(LogAssetRegistry, Log, TEXT("FAssetRegistry ignoring rescan request for %s during startup"), *FileChangesProcessed[FileIdx].Filename);
@@ -7453,16 +7768,28 @@ void FAssetRegistryImpl::OnDirectoryChanged(Impl::FEventContext& EventContext,
 		if (bIsValidPackageName)
 		{
 			// If a package changes in a referenced directory, modify the Assets that monitor that directory
-			FString DirectoryPath = FPaths::CreateStandardFilename(FPaths::GetPath(File));
-			// TODO: Change DirectoryReferencers to a FileNameMap so we can do this FindParentDirectory check more quickly
+			FString ParentDirectory = UE::AssetRegistry::CreateStandardFilename(FPaths::GetPath(File));
 			TArray<FName, TInlineAllocator<1>> WatcherPackageNames;
-			for (const TPair<FString, FName>& Pair : DirectoryReferencers)
+			while (!ParentDirectory.IsEmpty())
 			{
-				if (FPathViews::IsParentPathOf(Pair.Key, DirectoryPath))
+				TSet<FName>* PackagesWatchingThisDirectory = PackagesWatchingDirectory.Find(ParentDirectory);
+				if (PackagesWatchingThisDirectory)
 				{
-					WatcherPackageNames.Add(Pair.Value);
+					for (FName PackageWatchingThisDirectory : *PackagesWatchingThisDirectory)
+					{
+						WatcherPackageNames.Add(PackageWatchingThisDirectory);
+					}
 				}
+				FString NewParentDirectory = FPaths::GetPath(ParentDirectory);
+				if (ParentDirectory == NewParentDirectory)
+				{
+					break;
+				}
+				ParentDirectory = MoveTemp(NewParentDirectory);
 			}
+			Algo::Sort(WatcherPackageNames, FNameFastLess());
+			WatcherPackageNames.SetNum(Algo::Unique(WatcherPackageNames));
+
 			for (FName WatcherPackageName : WatcherPackageNames)
 			{
 				// ScanModifiedAssetFiles accepts LongPackageNames as well as LocalPaths
@@ -7498,7 +7825,7 @@ void FAssetRegistryImpl::OnDirectoryRescanRequired(Impl::FEventContext& EventCon
 {
 	TArray<TPair<FString,FString>> DirPathsAndPackageNames;
 	FString DirPathAsPackageName;
-	FString NormalizedDirPath = FPaths::CreateStandardFilename(DirPath);
+	FString NormalizedDirPath = UE::AssetRegistry::CreateStandardFilename(DirPath);
 	if (FPackageName::TryConvertFilenameToLongPackageName(NormalizedDirPath, DirPathAsPackageName))
 	{
 		DirPathsAndPackageNames.Emplace(DirPath, MoveTemp(DirPathAsPackageName));
@@ -7514,7 +7841,7 @@ void FAssetRegistryImpl::OnDirectoryRescanRequired(Impl::FEventContext& EventCon
 		{
 			if (FPackageName::TryGetMountPointForPath(MountedLongPackageName, UnusedPackageName, MountedFilePath, UnusedRelPath))
 			{
-				FString NormalizeMountedFilePath = FPaths::CreateStandardFilename(FString(MountedFilePath));
+				FString NormalizeMountedFilePath = UE::AssetRegistry::CreateStandardFilename(FString(MountedFilePath));
 				if (FPaths::IsUnderDirectory(NormalizeMountedFilePath, NormalizedDirPath))
 				{
 					DirPathsAndPackageNames.Emplace(MoveTemp(NormalizeMountedFilePath), MoveTemp(MountedLongPackageName));
@@ -7563,7 +7890,7 @@ void FAssetRegistryImpl::OnDirectoryRescanRequired(Impl::FEventContext& EventCon
 					// Convert Filename to a PackagePath. We know the base dir so its faster to use that than FPackageName
 					// which has to scan all mount dirs
 					FStringView RelPath;
-					FString NormalizedFilename = FPaths::CreateStandardFilename(Filename);
+					FString NormalizedFilename = UE::AssetRegistry::CreateStandardFilename(Filename);
 					if (!FPathViews::TryMakeChildPathRelativeTo(NormalizedFilename, LocalPath, RelPath))
 					{
 						return true;
@@ -7819,24 +8146,6 @@ void FAssetRegistryImpl::PushProcessLoadedAssetsBatch(Impl::FEventContext& Event
 	}
 }
 
-
-void FAssetRegistryImpl::UpdateRedirectCollector()
-{
-	// Look for all redirectors in the AssetRegistry
-	State.EnumerateAssetsByClassPathName(UE::AssetRegistry::GetClassPathObjectRedirector(),
-		[this](const FAssetData* AssetData)
-		{
-			FSoftObjectPath Source = AssetData->GetSoftObjectPath();
-			FSoftObjectPath Destination = GetRedirectedObjectPath(Source, nullptr, nullptr, /*bNeedsScanning*/ false);
-
-			if (Destination != Source)
-			{
-				GRedirectCollector.AddAssetPathRedirection(Source, Destination);
-			}
-			return true; // Keep iterating
-		});
-}
-
 }
 
 #endif // WITH_EDITOR
@@ -7961,7 +8270,7 @@ void UAssetRegistryImpl::OnContentPathMounted(const FString& InAssetPath, const 
 #if WITH_EDITOR
 	FDirectoryWatcherModule& DirectoryWatcherModule = FModuleManager::LoadModuleChecked<FDirectoryWatcherModule>(TEXT("DirectoryWatcher"));
 	IDirectoryWatcher* DirectoryWatcher = nullptr;
-	if (GIsEditor) 	// In-game doesn't listen for directory changes
+	if (UE::AssetRegistry::Impl::IsDirectoryWatcherEnabled())
 	{
 		LLM_SCOPE(ELLMTag::AssetRegistry);
 		DirectoryWatcher = DirectoryWatcherModule.Get();
@@ -7986,7 +8295,7 @@ void UAssetRegistryImpl::OnContentPathMounted(const FString& InAssetPath, const 
 
 		// Listen for directory changes in this content path
 #if WITH_EDITOR
-		const FString StandardFileSystemPath = FPaths::CreateStandardFilename(FileSystemPath);
+		const FString StandardFileSystemPath = UE::AssetRegistry::CreateStandardFilename(FileSystemPath);
 		// In-game doesn't listen for directory changes
 		if (DirectoryWatcher && !IsDirAlreadyWatchedByRootWatchers(StandardFileSystemPath))
 		{
@@ -8027,6 +8336,14 @@ void FAssetRegistryImpl::OnContentPathMounted(Impl::FEventContext& EventContext,
 		}
 		else
 		{
+			if (!IsGathering())
+			{
+				TRACE_BEGIN_REGION(TEXT("Asset Registry - Additional Mount Search")); // Matching TRACE_END_REGION in OnAdditionalMountSearchCompleted
+				AdditionalMountSearchStartTime = FPlatformTime::Seconds();
+				bAdditionalMountSearchInProgress.store(true, std::memory_order_relaxed);
+				GlobalGatherer->SetIsAdditionalMountSearchInProgress(true);
+			}
+
 			GlobalGatherer->AddMountPoint(FileSystemPath, InAssetPath);
 			GlobalGatherer->SetIsOnAllowList(FileSystemPath, true);
 		}
@@ -8048,7 +8365,7 @@ void UAssetRegistryImpl::OnContentPathDismounted(const FString& InAssetPath, con
 #if WITH_EDITOR
 	FDirectoryWatcherModule& DirectoryWatcherModule = FModuleManager::LoadModuleChecked<FDirectoryWatcherModule>(TEXT("DirectoryWatcher"));
 	IDirectoryWatcher* DirectoryWatcher = nullptr;
-	if (GIsEditor) 	// In-game doesn't listen for directory changes
+	if (UE::AssetRegistry::Impl::IsDirectoryWatcherEnabled())
 	{
 		DirectoryWatcher = DirectoryWatcherModule.Get();
 	}
@@ -8062,7 +8379,7 @@ void UAssetRegistryImpl::OnContentPathDismounted(const FString& InAssetPath, con
 
 		// Stop listening for directory changes in this content path
 #if WITH_EDITOR
-		const FString StandardFileSystemPath = FPaths::CreateStandardFilename(FileSystemPath);
+		const FString StandardFileSystemPath = UE::AssetRegistry::CreateStandardFilename(FileSystemPath);
 		if (DirectoryWatcher && !IsDirAlreadyWatchedByRootWatchers(StandardFileSystemPath))
 		{
 			// Make sure OnDirectoryChangedDelegateHandles key is symmetrical with the one used in OnContentPathMounted
@@ -8572,15 +8889,117 @@ static FAutoConsoleVariableRef CVarAssetRegistryManagementPathsPackageDebugName(
 	TEXT("AssetRegistry.ManagementPathsPackageDebugName"),
 	GAssetRegistryManagementPathsPackageDebugName,
 	TEXT("If set, when manage references are set, the chain of references that caused this package to become managed will be printed to the log"));
+#endif
 
-void PrintAssetRegistryManagementPathsPackageDebugInfo(FDependsNode* Node, const TMap<FDependsNode*, FDependsNode*>& EditorOnlyManagementPaths)
+namespace UE::AssetRegistry
+{
+
+/**
+ * Data held for each Asset (aka node in our graph search) across the multiple graph searches conducted within
+ * SetManageReferences, and across multiple calls to SetManageReferences
+ * 
+ * Each call to SetManageReferences is called a round. The rounds occur in descending priority order of managers;
+ * each round does a graph search for the nodes reported as managed by managers in that round. All the managers in
+ * a given round have the same priority.
+ *
+ */
+struct FSetManageReferencesNodeData
+{
+	// Values preserved across multiple rounds
+	/**
+	 * bManagedInEarlierRound is set for every asset found managed in a round, and later rounds can use that information
+	 * in ShouldSetManager calls to e.g. ignore the management of a node by a lower-priority manager.
+	 */
+	bool bManagedInEarlierRound = false;
+
+	// Values reset for each round.
+	/**
+	 * Whether the asset was modified by the round (and therefore needs to have transient properties restored at the
+	 * end of the round.
+	 */
+	bool bModifiedByRound = false;
+	/**
+	 * Whether the asset was found to be managed by the round (and therefore needs to be added to
+	 * bManagedInEarlierRound).
+	 */
+	bool bManagedInThisRound = false;
+	/**
+	 * The direct managers of the asset in the current round, as described by the caller of the round in
+	 * FSetManageReferencesContext.ManagerMap.
+	 */
+	TArray<FDependsNode*> DirectManagersThisRound;
+	/**
+	 * The source node (aka asset) that caused this node to be referenced in the current round, used to provide
+	 * instigator chains for what caused an asset to be added to the cook or to a chunk.
+	 */
+	FDependsNode* DebugInstigator = nullptr;
+
+	// Values reset for the graph search from each manager with a round.
+	/**
+	 * Whether the asset was modified by the manager's search (and therefore needs to have transient properties
+	 * restored at the end of the search).
+	 */
+	bool bModifiedByCurrentManager = false;
+	/** Whether the asset was found to be managed by the manager. */
+	bool bVisitedByCurrentManager = false;
+	/**
+	 * The AssetRegistry dependency properties that should be assigned to the targetnode for the Management edge we
+	 * create for the node from the current manager.
+	 */
+	EDependencyProperty CurrentManagerProperties = EDependencyProperty::None;
+};
+
+// TODO: Replace the three existing copies of TFastPointerMap/TFastPointerSet with a shared implementation,
+// or move the behavior into DefaultKeyFuncs.
+template<typename KeyType, typename ValueType, bool bInAllowDuplicateKeys>
+struct TFastPointerMapKeyFuncs : public TDefaultMapKeyFuncs<KeyType, ValueType, bInAllowDuplicateKeys>
+{
+	using typename TDefaultMapKeyFuncs<KeyType, ValueType, bInAllowDuplicateKeys>::KeyInitType;
+	static FORCEINLINE uint32 GetKeyHash(KeyInitType Key)
+	{
+#if PLATFORM_64BITS
+		static_assert(sizeof(UPTRINT) == sizeof(uint64), "Expected pointer size to be 64 bits");
+		// Ignoring the lower 4 bits since they are likely zero anyway.
+		const uint64 ImportantBits = reinterpret_cast<uint64>(Key) >> 4;
+		return GetTypeHash(ImportantBits);
+#else
+		static_assert(sizeof(UPTRINT) == sizeof(uint32), "Expected pointer size to be 32 bits");
+		return static_cast<uint32>(reinterpret_cast<uint32>(Key));
+#endif
+	}
+};
+
+template<typename KeyType, typename ValueType, typename SetAllocator = FDefaultSetAllocator>
+class TFastPointerMap : public TMap<KeyType, ValueType, SetAllocator,
+	TFastPointerMapKeyFuncs<KeyType, ValueType, false /* bInAllowDuplicateKeys */>>
+{};
+
+using FSetManageReferencesNodeDataMap = TFastPointerMap<FDependsNode*, TUniquePtr<FSetManageReferencesNodeData>>;
+struct FSetManageReferencesScratch
+{
+	FSetManageReferencesNodeDataMap NodeData;
+};
+
+#if WITH_EDITOR
+void PrintAssetRegistryManagementPathsPackageDebugInfo(FDependsNode* Node, UE::AssetRegistry::FSetManageReferencesNodeDataMap* NodeData)
 {
 	if (Node)
 	{
 		UE_LOG(LogAssetRegistry, Display, TEXT("SetManageReferences is printing out the reference chain that caused '%s' to be managed"), *GAssetRegistryManagementPathsPackageDebugName);
 		TSet<FDependsNode*> AllVisitedNodes;
-		while (FDependsNode* ReferencingNode = EditorOnlyManagementPaths.FindRef(Node))
+		for (;;)
 		{
+			TUniquePtr<FSetManageReferencesNodeData>* CurrentNodeData = NodeData->Find(Node);
+			if (!CurrentNodeData)
+			{
+				break;
+			}
+			FDependsNode* ReferencingNode = (*CurrentNodeData)->DebugInstigator;
+			if (!ReferencingNode)
+			{
+				break;
+			}
+
 			UE_LOG(LogAssetRegistry, Display, TEXT("  %s"), *ReferencingNode->GetIdentifier().ToString());
 			if (AllVisitedNodes.Contains(ReferencingNode))
 			{
@@ -8599,190 +9018,300 @@ void PrintAssetRegistryManagementPathsPackageDebugInfo(FDependsNode* Node, const
 }
 #endif // WITH_EDITOR
 
+} // namespace UE::AssetRegistry
+
 void UAssetRegistryImpl::SetManageReferences(const TMultiMap<FAssetIdentifier, FAssetIdentifier>& ManagerMap,
 	bool bClearExisting, UE::AssetRegistry::EDependencyCategory RecurseType, TSet<FDependsNode*>& ExistingManagedNodes,
 	ShouldSetManagerPredicate ShouldSetManager)
+{
+	if (!ShouldSetManager)
+	{
+		ShouldSetManager = [](const FAssetIdentifier& Manager, const FAssetIdentifier& Source, const FAssetIdentifier& Target,
+			UE::AssetRegistry::EDependencyCategory Category, UE::AssetRegistry::EDependencyProperty Properties,
+			EAssetSetManagerFlags::Type Flags)
+			{
+				return EAssetSetManagerResult::SetButDoNotRecurse;
+			};
+	}
+	auto ShouldSetManagerByContext = [&ShouldSetManager](UE::AssetRegistry::FShouldSetManagerContext& ShouldSetContext)
+		{
+			return ShouldSetManager(ShouldSetContext.Manager, ShouldSetContext.Source, ShouldSetContext.Target,
+				ShouldSetContext.EdgeARCategory, ShouldSetContext.EdgeARProperties, ShouldSetContext.EdgeFlags);
+		};
+
+	UE::AssetRegistry::FSetManageReferencesContext Context;
+	Context.ManagerMap = &ManagerMap;
+	Context.bClearExisting = bClearExisting;
+	Context.RecurseType = RecurseType;
+	Context.ShouldSetManager = ShouldSetManagerByContext;
+	SetManageReferences(Context);
+}
+
+void UAssetRegistryImpl::SetManageReferences(UE::AssetRegistry::FSetManageReferencesContext& Context)
 {
 	// For performance reasons we call the ShouldSetManager callback when inside the lock. Licensee UAssetManagers
 	// are responsible for not calling AssetRegistry functions from ShouldSetManager as that would create a deadlock
 	LLM_SCOPE(ELLMTag::AssetRegistry);
 	UE::AssetRegistry::FInterfaceWriteScopeLock InterfaceScopeLock(InterfaceLock);
-	GuardedData.SetManageReferences(ManagerMap, bClearExisting, RecurseType, ExistingManagedNodes, ShouldSetManager);
+	GuardedData.SetManageReferences(Context);
 }
 
 namespace UE::AssetRegistry
 {
 
-void FAssetRegistryImpl::SetManageReferences(const TMultiMap<FAssetIdentifier, FAssetIdentifier>& ManagerMap,
-	bool bClearExisting, UE::AssetRegistry::EDependencyCategory RecurseType, TSet<FDependsNode*>& ExistingManagedNodes,
-	IAssetRegistry::ShouldSetManagerPredicate ShouldSetManager)
+static EAssetSetManagerAssetFlags ConstructAssetManagerAssetFlags(const FDependsNode& DependsNode)
 {
-	// Set default predicate if needed
-	if (!ShouldSetManager)
+	return DependsNode.IsScriptPath() ? EAssetSetManagerAssetFlags::ScriptPackage
+		: EAssetSetManagerAssetFlags::None;
+};
+
+void FAssetRegistryImpl::SetManageReferences(FSetManageReferencesContext& Context)
+{
+	if (!Context.ManagerMap)
 	{
-		ShouldSetManager = [](const FAssetIdentifier& Manager, const FAssetIdentifier& Source, const FAssetIdentifier& Target, UE::AssetRegistry::EDependencyCategory Category, UE::AssetRegistry::EDependencyProperty Properties, EAssetSetManagerFlags::Type Flags)
-		{
-			return EAssetSetManagerResult::SetButDoNotRecurse;
-		};
+		UE_LOG(LogAssetRegistry, Error, TEXT("SetManageReferences: Context.ManagerMap must not be null."));
+		FDebug::DumpStackTraceToLog(ELogVerbosity::Warning);
+		return;
+	}
+	if (!Context.ShouldSetManager.IsSet())
+	{
+		UE_LOG(LogAssetRegistry, Error, TEXT("SetManageReferences: Context.ShouldSetManager must be a bound pointer."));
+		FDebug::DumpStackTraceToLog(ELogVerbosity::Warning);
+		return;
 	}
 
-	if (bClearExisting)
+	FSetManageReferencesScratch* Scratch = nullptr;
+	FSetManageReferencesNodeDataMap* NodeData = nullptr;
+	// TODO: Invalidate Scratch and give an error if dependsnodes are written in between calls; Scratch has pointers
+	// and cached data into the AssetRegistry's list of DependsNodes.
+
+	TArray<FDependsNode*> CurrentRoundModifiedNodes;
+
+	if (!Context.Scratch)
 	{
-		// Find all nodes with incoming manage dependencies
-		for (const TPair<FAssetIdentifier, FDependsNode*>& Pair : State.CachedDependsNodes)
+		Context.Scratch = MakePimpl<FSetManageReferencesScratch>();
+		Context.Scratch->NodeData.Reserve(State.CachedDependsNodes.Num());
+	}
+	Scratch = Context.Scratch.Get();
+	NodeData = &Scratch->NodeData;
+
+	// We use a TMap of TUniquePtr rather than direct c++ member data so that we can have persistent pointers to
+	// NodeDatas throughout the graph search, rather than possibly have our data pointers be invalidated by a
+	// reallocation when a new node is added. This has a cputime cost cost - an extra memory access per read.
+	// It also has a complexity cost, because instead of calling FindOrAdd to create if non-existing, we also have
+	// to check whether it was added and allocate the TUniquePtr if so. This FindOrAddNodeData handles that
+	// complexity of creation.
+	auto FindOrAddNodeData = [NodeData](FDependsNode* Node) -> FSetManageReferencesNodeData&
 		{
-			Pair.Value->IterateOverDependencies([&ExistingManagedNodes](FDependsNode* TestNode, EDependencyCategory Category, EDependencyProperty Property, bool bUnique)
-				{
-					ExistingManagedNodes.Add(TestNode);
-				}, EDependencyCategory::Manage);
+			TUniquePtr<FSetManageReferencesNodeData>& Existing = NodeData->FindOrAdd(Node);
+			if (!Existing)
+			{
+				Existing.Reset(new FSetManageReferencesNodeData());
+			}
+			return *Existing;
+		};
+
+	if (Context.bClearExisting)
+	{
+		// Clear information from Scratch about Earlier rounds
+		for (TPair<FDependsNode*, TUniquePtr<FSetManageReferencesNodeData>>& NodePair : *NodeData)
+		{
+			NodePair.Value->bManagedInEarlierRound = false;
 		}
 
-		// Clear them
+		// Clear all outgoing manage dependencies, and update the referencers of any nodes with incoming
+		// manage dependencies
+		TSet<FDependsNode*> NodesToRefreshReferencers;
 		for (const TPair<FAssetIdentifier, FDependsNode*>& Pair : State.CachedDependsNodes)
 		{
-			Pair.Value->ClearDependencies(EDependencyCategory::Manage);
+			FDependsNode* SourceNode = Pair.Value;
+			SourceNode->IterateOverDependencies([&NodesToRefreshReferencers]
+			(FDependsNode* TargetNode, EDependencyCategory Category, EDependencyProperty Property, bool bUnique)
+				{
+					NodesToRefreshReferencers.Add(TargetNode);
+				}, EDependencyCategory::Manage);
+			SourceNode->ClearDependencies(EDependencyCategory::Manage);
 		}
-		for (FDependsNode* NodeToClear : ExistingManagedNodes)
+
+		for (FDependsNode* NodeToClear : NodesToRefreshReferencers)
 		{
 			NodeToClear->SetIsReferencersSorted(false);
 			NodeToClear->RefreshReferencers();
+
+			CurrentRoundModifiedNodes.Add(NodeToClear);
+			FSetManageReferencesNodeData& ModifiedData = FindOrAddNodeData(NodeToClear);
+			ModifiedData.bModifiedByRound = true;
 		}
-		ExistingManagedNodes.Empty();
 	}
 
-	TMap<FDependsNode*, TArray<FDependsNode *>> ExplicitMap; // Reverse of ManagerMap, specifies what relationships to add to each node
-
-	for (const TPair<FAssetIdentifier, FAssetIdentifier>& Pair : ManagerMap)
+	TArray<FDependsNode*> CurrentRoundExplicitlyManagedNodes;
+	TArray<FDependsNode*> CurrentManagerModifiedNodes;
+	TArray<FDependsNode*> CurrentManagerVisitQueue;
+	for (const TPair<FAssetIdentifier, FAssetIdentifier>& Pair : *Context.ManagerMap)
 	{
 		FDependsNode* ManagedNode = State.FindDependsNode(Pair.Value);
-
 		if (!ManagedNode)
 		{
 			UE_LOG(LogAssetRegistry, Warning, TEXT("Cannot set %s to manage asset %s because %s does not exist!"), 
-				*Pair.Key.ToString(),
-				*Pair.Value.ToString(),
-				*Pair.Value.ToString());
+				*Pair.Key.ToString(), *Pair.Value.ToString(), *Pair.Value.ToString());
 			continue;
 		}
-
-		TArray<FDependsNode*>& ManagerList = ExplicitMap.FindOrAdd(ManagedNode);
-
 		FDependsNode* ManagerNode = State.CreateOrFindDependsNode(Pair.Key);
 
-		ManagerList.Add(ManagerNode);
+		CurrentRoundExplicitlyManagedNodes.Add(ManagedNode);
+		FindOrAddNodeData(ManagedNode).DirectManagersThisRound.Add(ManagerNode);
 	}
 
-	TSet<FDependsNode*> Visited;
-	TMap<FDependsNode*, EDependencyProperty> NodesToManage;
-	TArray<FDependsNode*> NodesToHardReference;
-	TArray<FDependsNode*> NodesToRecurse;
+	Algo::Sort(CurrentRoundExplicitlyManagedNodes);
+	CurrentRoundExplicitlyManagedNodes.SetNum(Algo::Unique(CurrentRoundExplicitlyManagedNodes));
 
-#if WITH_EDITOR
-	// Map of every depends node to the node whose reference caused it to become managed by an asset. Used to look up why an asset was chosen to be the manager.
-	TMap<FDependsNode*, FDependsNode*> EditorOnlyManagementPaths;
-#endif
-
-	TSet<FDependsNode*> NewManageNodes;
-	// For each explicitly set asset
-	for (const TPair<FDependsNode*, TArray<FDependsNode *>>& ExplicitPair : ExplicitMap)
+	// For each directly mangaged node, do a graph search for each of its managers.
+	for (FDependsNode* BaseManagedNode : CurrentRoundExplicitlyManagedNodes)
 	{
-		FDependsNode* BaseManagedNode = ExplicitPair.Key;
-		const TArray<FDependsNode*>& ManagerNodes = ExplicitPair.Value;
-
-		for (FDependsNode* ManagerNode : ManagerNodes)
+		FSetManageReferencesNodeData& BaseManagedNodeData = FindOrAddNodeData(BaseManagedNode);
+		for (FDependsNode* ManagerNode : BaseManagedNodeData.DirectManagersThisRound)
 		{
-			Visited.Reset();
-			NodesToManage.Reset();
-			NodesToRecurse.Reset();
+			check(CurrentManagerModifiedNodes.IsEmpty());
+			check(CurrentManagerVisitQueue.IsEmpty());
 
-			FDependsNode* SourceNode = ManagerNode;
-
-			auto IterateFunction = [&ManagerNode, &SourceNode, &ShouldSetManager, &NodesToManage, &NodesToHardReference, &NodesToRecurse, &Visited, &ExplicitMap, &ExistingManagedNodes
-#if WITH_EDITOR
-										, &EditorOnlyManagementPaths
-#endif
-										](FDependsNode* ReferencingNode, FDependsNode* TargetNode, EDependencyCategory DependencyType, EDependencyProperty DependencyProperties)
+			auto IterateFunction = [&ManagerNode, &Context, NodeData, &CurrentManagerModifiedNodes,
+				&CurrentManagerVisitQueue, &FindOrAddNodeData]
+			(FDependsNode* SourceNode, FDependsNode* TargetNode, EDependencyCategory DependencyType,
+				EDependencyProperty DependencyProperties)
 			{
 				// Only recurse if we haven't already visited, and this node passes recursion test
-				if (!Visited.Contains(TargetNode))
+				FSetManageReferencesNodeData& TargetNodeData = FindOrAddNodeData(TargetNode);
+				if (TargetNodeData.bVisitedByCurrentManager)
 				{
-					EAssetSetManagerFlags::Type Flags = (EAssetSetManagerFlags::Type)((SourceNode == ManagerNode ? EAssetSetManagerFlags::IsDirectSet : 0)
-						| (ExistingManagedNodes.Contains(TargetNode) ? EAssetSetManagerFlags::TargetHasExistingManager : 0)
-						| (ExplicitMap.Find(TargetNode) && SourceNode != ManagerNode ? EAssetSetManagerFlags::TargetHasDirectManager : 0));
+					return;
+				}
 
-					EAssetSetManagerResult::Type Result = ShouldSetManager(ManagerNode->GetIdentifier(), SourceNode->GetIdentifier(), TargetNode->GetIdentifier(), DependencyType, DependencyProperties, Flags);
+				EAssetSetManagerFlags::Type EdgeFlags = (EAssetSetManagerFlags::Type)(
+					(SourceNode == ManagerNode ? EAssetSetManagerFlags::IsDirectSet : 0)
+					| (TargetNodeData.bManagedInEarlierRound ? EAssetSetManagerFlags::TargetHasExistingManager : 0)
+					| (TargetNodeData.DirectManagersThisRound.Num() > 0 && SourceNode != ManagerNode
+						? EAssetSetManagerFlags::TargetHasDirectManager : 0));
+				FShouldSetManagerContext ShouldSetContext
+				{
+					.Manager = ManagerNode->GetIdentifier(),
+					.Source = SourceNode->GetIdentifier(),
+					.Target = TargetNode->GetIdentifier(),
+					.ManagerAssetFlags = ConstructAssetManagerAssetFlags(*ManagerNode),
+					.SourceAssetFlags = ConstructAssetManagerAssetFlags(*SourceNode),
+					.TargetAssetFlags = ConstructAssetManagerAssetFlags(*TargetNode),
+					.EdgeFlags = EdgeFlags,
+					.EdgeARCategory = DependencyType,
+					.EdgeARProperties = DependencyProperties
+				};
 
-					if (Result == EAssetSetManagerResult::DoNotSet)
-					{
-						return;
-					}
+				EAssetSetManagerResult::Type Result = (*Context.ShouldSetManager)(ShouldSetContext);
+				if (Result == EAssetSetManagerResult::DoNotSet)
+				{
+					return;
+				}
 
-					EDependencyProperty ManageProperties = (Flags & EAssetSetManagerFlags::IsDirectSet) ? EDependencyProperty::Direct : EDependencyProperty::None;
-					NodesToManage.Add(TargetNode, ManageProperties);
+				TargetNodeData.bVisitedByCurrentManager = true;
+				TargetNodeData.bModifiedByCurrentManager = true;
+				CurrentManagerModifiedNodes.Add(TargetNode);
 
-#if WITH_EDITOR
-					if (!GAssetRegistryManagementPathsPackageDebugName.IsEmpty())
-					{
-						EditorOnlyManagementPaths.Add(TargetNode, ReferencingNode ? ReferencingNode : ManagerNode);
-					}
-#endif
+				EDependencyProperty ManageProperties = 
+				TargetNodeData.CurrentManagerProperties = (EdgeFlags & EAssetSetManagerFlags::IsDirectSet)
+					? EDependencyProperty::Direct : EDependencyProperty::None;
+				TargetNodeData.DebugInstigator = SourceNode;
 
-					if (Result == EAssetSetManagerResult::SetAndRecurse)
-					{
-						NodesToRecurse.Push(TargetNode);
-					}
+				if (Result == EAssetSetManagerResult::SetAndRecurse)
+				{
+					CurrentManagerVisitQueue.Push(TargetNode);
 				}
 			};
 
 			// Check initial node
-			IterateFunction(nullptr, BaseManagedNode, EDependencyCategory::Manage, EDependencyProperty::Direct);
+			IterateFunction(ManagerNode, BaseManagedNode, EDependencyCategory::Manage, EDependencyProperty::Direct);
 
 			// Do all recursion first, but only if we have a recurse type
-			if (RecurseType != EDependencyCategory::None)
+			if (Context.RecurseType != EDependencyCategory::None)
 			{
-				while (NodesToRecurse.Num())
+				while (CurrentManagerVisitQueue.Num())
 				{
-					// Pull off end of array, order doesn't matter
-					SourceNode = NodesToRecurse.Pop();
-										
-					Visited.Add(SourceNode);
+					// Pull off end of array to avoid the cost of shifts; order of visitation doesn't matter
+					FDependsNode* SourceNode = CurrentManagerVisitQueue.Pop();
 
-					SourceNode->IterateOverDependencies([&IterateFunction, SourceNode](FDependsNode* TargetNode, EDependencyCategory DependencyCategory, EDependencyProperty DependencyProperties, bool bDuplicate)
+					SourceNode->IterateOverDependencies([&IterateFunction, SourceNode]
+					(FDependsNode* TargetNode, EDependencyCategory DependencyCategory,
+						EDependencyProperty DependencyProperties, bool bDuplicate)
 						{
-							// Skip editor-only, non-build dependencies. Propagate only through used-in-game or build dependencies.
+							// Skip dependencies that are EditorOnly and non-build.
+							// Propagate only through UsedInGame or build dependencies.
 							if (EnumHasAnyFlags(DependencyProperties, EDependencyProperty::Game | EDependencyProperty::Build))
 							{
 								IterateFunction(SourceNode, TargetNode, DependencyCategory, DependencyProperties);
 							}
-						}, RecurseType);
+						}, Context.RecurseType);
 				}
 			}
 
 			ManagerNode->SetIsDependencyListSorted(UE::AssetRegistry::EDependencyCategory::Manage, false);
-			for (TPair<FDependsNode*, EDependencyProperty>& ManagePair : NodesToManage)
+			FSetManageReferencesNodeData& ManagerData = FindOrAddNodeData(ManagerNode);
+			ManagerData.bModifiedByRound = true;
+			CurrentRoundModifiedNodes.Add(ManagerNode);
+
+			for (FDependsNode* ModifiedNode : CurrentManagerModifiedNodes)
 			{
-				ManagePair.Key->SetIsReferencersSorted(false);
-				ManagePair.Key->AddReferencer(ManagerNode);
-				ManagerNode->AddDependency(ManagePair.Key, EDependencyCategory::Manage, ManagePair.Value);
-				NewManageNodes.Add(ManagePair.Key);
+				FSetManageReferencesNodeData& ModifiedData = FindOrAddNodeData(ModifiedNode);
+				if (!ModifiedData.bModifiedByCurrentManager)
+				{
+					// A duplicate of a NodeData we already handled earlier in the list
+					continue;
+				}
+
+				ModifiedNode->SetIsReferencersSorted(false);
+				ModifiedNode->AddReferencer(ManagerNode);
+				ManagerNode->AddDependency(ModifiedNode, EDependencyCategory::Manage,
+					ModifiedData.CurrentManagerProperties);
+
+				ModifiedData.bManagedInThisRound = true;
+				ModifiedData.bModifiedByRound = true;
+				CurrentRoundModifiedNodes.Add(ModifiedNode);
+
+				ModifiedData.bModifiedByCurrentManager = false;
+				ModifiedData.bVisitedByCurrentManager = false;
+				ModifiedData.CurrentManagerProperties = EDependencyProperty::None;
 			}
+			CurrentManagerModifiedNodes.Reset();
+			CurrentManagerVisitQueue.Reset();
 		}
 	}
-
-	for (FDependsNode* ManageNode : NewManageNodes)
-	{
-		ExistingManagedNodes.Add(ManageNode);
-	}
-	// Restore all nodes to manage dependencies sorted and references sorted, so we can efficiently read them in future operations
-	State.SetDependencyNodeSorting(ShouldSortDependencies(), ShouldSortReferencers());
 
 #if WITH_EDITOR
 	if (!GAssetRegistryManagementPathsPackageDebugName.IsEmpty())
 	{
 		FDependsNode* PackageDebugInfoNode = State.FindDependsNode(FName(*GAssetRegistryManagementPathsPackageDebugName));
-		PrintAssetRegistryManagementPathsPackageDebugInfo(PackageDebugInfoNode, EditorOnlyManagementPaths);
+		PrintAssetRegistryManagementPathsPackageDebugInfo(PackageDebugInfoNode, NodeData);
 	}
 #endif
+
+	bool bShouldSortDependencies = ShouldSortDependencies();
+	bool bShouldSortReferencers = ShouldSortReferencers();
+	for (FDependsNode* ModifiedNode : CurrentRoundModifiedNodes)
+	{
+		FSetManageReferencesNodeData& ModifiedData = FindOrAddNodeData(ModifiedNode);
+		if (!ModifiedData.bModifiedByRound)
+		{
+			// A duplicate of a NodeData we already handled earlier in the list
+			continue;
+		}
+
+		// Restore all modified nodes to manage dependencies sorted and references sorted, so we can efficiently read
+		// them in future operations
+		ModifiedData.bManagedInEarlierRound |= ModifiedData.bManagedInThisRound;
+		ModifiedNode->SetIsDependencyListSorted(EDependencyCategory::Manage, bShouldSortDependencies);
+		ModifiedNode->SetIsReferencersSorted(bShouldSortReferencers);
+
+		ModifiedData.bModifiedByRound = false;
+		ModifiedData.bManagedInThisRound = false;
+		ModifiedData.DirectManagersThisRound.Empty();
+		ModifiedData.DebugInstigator = nullptr;
+	}
 }
 
 }
@@ -9004,6 +9533,7 @@ void FEventContext::Clear()
 {
 	bScanStartedEventBroadcast = false;
 	bFileLoadedEventBroadcast = false;
+	bKnownGathersCompleteEventBroadcast = false;
 	bHasSentFileLoadedEventBroadcast = false;
 	ProgressUpdateData.Reset();
 	PathEvents.Empty();
@@ -9016,6 +9546,7 @@ bool FEventContext::IsEmpty() const
 {
 	return !bScanStartedEventBroadcast &&
 		!bFileLoadedEventBroadcast &&
+		!bKnownGathersCompleteEventBroadcast &&
 		!ProgressUpdateData.IsSet() &&
 		PathEvents.Num() == 0 &&
 		AssetEvents.Num() == 0 &&
@@ -9033,6 +9564,8 @@ void FEventContext::Append(FEventContext&& Other)
 	Other.bScanStartedEventBroadcast = false;
 	bFileLoadedEventBroadcast |= Other.bFileLoadedEventBroadcast;
 	Other.bFileLoadedEventBroadcast = false;
+	bKnownGathersCompleteEventBroadcast |= Other.bKnownGathersCompleteEventBroadcast;
+	Other.bKnownGathersCompleteEventBroadcast = false;
 	if (Other.ProgressUpdateData.IsSet())
 	{
 		ProgressUpdateData = MoveTemp(Other.ProgressUpdateData);
@@ -9083,6 +9616,7 @@ void UAssetRegistryImpl::Broadcast(UE::AssetRegistry::Impl::FEventContext& Event
 		FScopeLock DeferredEventsLock(&DeferredEventsCriticalSection);
 		check(&EventContext != &DeferredEvents);
 		DeferredEvents.Append(MoveTemp(EventContext));
+		RequestTick();
 		EventContext.Clear();
 		return;
 	}
@@ -9096,41 +9630,45 @@ void UAssetRegistryImpl::Broadcast(UE::AssetRegistry::Impl::FEventContext& Event
 
 	if (EventContext.PathEvents.Num())
 	{
-		// Batch add/remove events 
-		TArray<FStringView> Params;
-		// Ensure loop batch condition is always false first iteration
-		bool bCurrentBatchIsAdd = EventContext.PathEvents[0].Get<1>() == FEventContext::EEvent::Added;
-		for (const TPair<FString, FEventContext::EEvent>& PathEvent : EventContext.PathEvents)
+		if (PathsAddedEvent.IsBound() || PathsRemovedEvent.IsBound()
+			|| PathAddedEvent.IsBound() || PathRemovedEvent.IsBound())
 		{
-			const FString& Path = PathEvent.Get<0>();
-			bool bEventIsAdd = PathEvent.Get<1>() == FEventContext::EEvent::Added;
-			if (bEventIsAdd != bCurrentBatchIsAdd)
-			{
-				(bCurrentBatchIsAdd ? PathsAddedEvent : PathsRemovedEvent).Broadcast(MakeArrayView(Params));
-				Params.Reset();
-				bCurrentBatchIsAdd = bEventIsAdd;
-			}
-			Params.Add(FStringView(Path));
-		}
-		if (Params.Num() != 0)
-		{
-			(bCurrentBatchIsAdd ? PathsAddedEvent : PathsRemovedEvent).Broadcast(MakeArrayView(Params));
-		}
-
-		// Legacy single events 
-		if (PathAddedEvent.IsBound() || PathRemovedEvent.IsBound())
-		{
+			// Batch add/remove events 
+			TArray<FStringView> Params;
+			// Ensure loop batch condition is always false first iteration
+			bool bCurrentBatchIsAdd = EventContext.PathEvents[0].Get<1>() == FEventContext::EEvent::Added;
 			for (const TPair<FString, FEventContext::EEvent>& PathEvent : EventContext.PathEvents)
 			{
 				const FString& Path = PathEvent.Get<0>();
-				switch (PathEvent.Get<1>())
+				bool bEventIsAdd = PathEvent.Get<1>() == FEventContext::EEvent::Added;
+				if (bEventIsAdd != bCurrentBatchIsAdd)
 				{
-				case FEventContext::EEvent::Added:
-					PathAddedEvent.Broadcast(Path);
-					break;
-				case FEventContext::EEvent::Removed:
-					PathRemovedEvent.Broadcast(Path);
-					break;
+					(bCurrentBatchIsAdd ? PathsAddedEvent : PathsRemovedEvent).Broadcast(MakeArrayView(Params));
+					Params.Reset();
+					bCurrentBatchIsAdd = bEventIsAdd;
+				}
+				Params.Add(FStringView(Path));
+			}
+			if (Params.Num() != 0)
+			{
+				(bCurrentBatchIsAdd ? PathsAddedEvent : PathsRemovedEvent).Broadcast(MakeArrayView(Params));
+			}
+
+			// Legacy single events 
+			if (PathAddedEvent.IsBound() || PathRemovedEvent.IsBound())
+			{
+				for (const TPair<FString, FEventContext::EEvent>& PathEvent : EventContext.PathEvents)
+				{
+					const FString& Path = PathEvent.Get<0>();
+					switch (PathEvent.Get<1>())
+					{
+					case FEventContext::EEvent::Added:
+						PathAddedEvent.Broadcast(Path);
+						break;
+					case FEventContext::EEvent::Removed:
+						PathRemovedEvent.Broadcast(Path);
+						break;
+					}
 				}
 			}
 		}
@@ -9142,82 +9680,102 @@ void UAssetRegistryImpl::Broadcast(UE::AssetRegistry::Impl::FEventContext& Event
 		// Batch events so that if adds/updates are interspersed with removes, relative ordering of the add/remove is maintained 
 		constexpr uint32 EventTypeCount = static_cast<uint32>(FEventContext::EEvent::MAX);
 		static_assert(EventTypeCount == 4, "Loop needs to be rewritten to correctly order new event types");
-		TArray<FAssetData> EventBatches[EventTypeCount];
-		FEventContext::EEvent LastEvent = EventContext.AssetEvents[0].Get<1>();
-		auto FlushBatchedEvents = [&EventBatches, &Events=BatchedAssetEvents]() 
+		bool bHasListeners = AssetAddedEvent.IsBound() || AssetRemovedEvent.IsBound()
+			|| AssetUpdatedEvent.IsBound() || AssetUpdatedOnDiskEvent.IsBound();
+		if (!bHasListeners)
 		{
-			for (int32 i=0; i < UE_ARRAY_COUNT(EventBatches); ++i)
+			for (int32 i = 0; i < EventTypeCount; ++i)
 			{
-				if (EventBatches[i].Num())
+				if (BatchedAssetEvents[i].IsBound())
 				{
-					Events[i].Broadcast(EventBatches[i]);
-					EventBatches[i].Reset();
+					bHasListeners = true;
+					break;
 				}
 			}
-		};
-
-		for (const TPair<FAssetData, FEventContext::EEvent>& AssetEvent : EventContext.AssetEvents)
-		{
-			const FAssetData& AssetData = AssetEvent.Get<0>();
-			FEventContext::EEvent Event = AssetEvent.Get<1>();
-
-			// Flush events when switching between removed and non-removed events 
-			if ((Event == FEventContext::EEvent::Removed) != (LastEvent == FEventContext::EEvent::Removed))
-			{
-				FlushBatchedEvents();
-			}
-			EventBatches[static_cast<int32>(Event)].Add(AssetData);
-			LastEvent = Event;
 		}
-		// Flush last batch of events 
-		FlushBatchedEvents();
-		
-		// Single events
-		for (const TPair<FAssetData, FEventContext::EEvent>& AssetEvent : EventContext.AssetEvents)
+
+		if (bHasListeners)
 		{
-			const FAssetData& AssetData = AssetEvent.Get<0>();
-			switch (AssetEvent.Get<1>())
+			TArray<FAssetData> EventBatches[EventTypeCount];
+			FEventContext::EEvent LastEvent = EventContext.AssetEvents[0].Get<1>();
+			auto FlushBatchedEvents = [&EventBatches, &Events = BatchedAssetEvents]()
+				{
+					for (int32 i = 0; i < UE_ARRAY_COUNT(EventBatches); ++i)
+					{
+						if (EventBatches[i].Num())
+						{
+							Events[i].Broadcast(EventBatches[i]);
+							EventBatches[i].Reset();
+						}
+					}
+				};
+
+			for (const TPair<FAssetData, FEventContext::EEvent>& AssetEvent : EventContext.AssetEvents)
 			{
-			case FEventContext::EEvent::Added:
-				AssetAddedEvent.Broadcast(AssetData);
-				break;
-			case FEventContext::EEvent::Removed:
-				AssetRemovedEvent.Broadcast(AssetData);
-				break;
-			case FEventContext::EEvent::Updated:
-				AssetUpdatedEvent.Broadcast(AssetData);
-				break;
-			case FEventContext::EEvent::UpdatedOnDisk:
-				AssetUpdatedOnDiskEvent.Broadcast(AssetData);
-				break;
-			default:
-				checkNoEntry();
-				break;
+				const FAssetData& AssetData = AssetEvent.Get<0>();
+				FEventContext::EEvent Event = AssetEvent.Get<1>();
+
+				// Flush events when switching between removed and non-removed events 
+				if ((Event == FEventContext::EEvent::Removed) != (LastEvent == FEventContext::EEvent::Removed))
+				{
+					FlushBatchedEvents();
+				}
+				EventBatches[static_cast<int32>(Event)].Add(AssetData);
+				LastEvent = Event;
+			}
+			// Flush last batch of events 
+			FlushBatchedEvents();
+
+			// Single events
+			for (const TPair<FAssetData, FEventContext::EEvent>& AssetEvent : EventContext.AssetEvents)
+			{
+				const FAssetData& AssetData = AssetEvent.Get<0>();
+				switch (AssetEvent.Get<1>())
+				{
+				case FEventContext::EEvent::Added:
+					AssetAddedEvent.Broadcast(AssetData);
+					break;
+				case FEventContext::EEvent::Removed:
+					AssetRemovedEvent.Broadcast(AssetData);
+					break;
+				case FEventContext::EEvent::Updated:
+					AssetUpdatedEvent.Broadcast(AssetData);
+					break;
+				case FEventContext::EEvent::UpdatedOnDisk:
+					AssetUpdatedOnDiskEvent.Broadcast(AssetData);
+					break;
+				default:
+					checkNoEntry();
+					break;
+				}
 			}
 		}
 		EventContext.AssetEvents.Empty();
 	}
 	if (EventContext.VerseEvents.Num())
 	{
-		for (const TPair<FName, FEventContext::EEvent>& VerseEvent : EventContext.VerseEvents)
+		if (VerseAddedEvent.IsBound() || VerseRemovedEvent.IsBound())
 		{
-			const FName& VerseFilepath = VerseEvent.Get<0>();
-			switch (VerseEvent.Get<1>())
+			for (const TPair<FName, FEventContext::EEvent>& VerseEvent : EventContext.VerseEvents)
 			{
-			case FEventContext::EEvent::Added:
-				VerseAddedEvent.Broadcast(VerseFilepath);
-				break;
-			case FEventContext::EEvent::Removed:
-				VerseRemovedEvent.Broadcast(VerseFilepath);
-				break;
-			// (jcotton) We are not yet broadcasting Verse updating events as the only use case for VerseEvent broadcasts currently is to trigger a Verse-build
-			// and triggering a build on every change would be far too expensive.
-			case FEventContext::EEvent::Updated:
-				[[fallthrough]];
-			case FEventContext::EEvent::UpdatedOnDisk:
-				[[fallthrough]];
-			default:
-				break;
+				const FName& VerseFilepath = VerseEvent.Get<0>();
+				switch (VerseEvent.Get<1>())
+				{
+				case FEventContext::EEvent::Added:
+					VerseAddedEvent.Broadcast(VerseFilepath);
+					break;
+				case FEventContext::EEvent::Removed:
+					VerseRemovedEvent.Broadcast(VerseFilepath);
+					break;
+				// (jcotton) We are not yet broadcasting Verse updating events as the only use case for VerseEvent broadcasts currently is to trigger a Verse-build
+				// and triggering a build on every change would be far too expensive.
+				case FEventContext::EEvent::Updated:
+					[[fallthrough]];
+				case FEventContext::EEvent::UpdatedOnDisk:
+					[[fallthrough]];
+				default:
+					break;
+				}
 			}
 		}
 		EventContext.VerseEvents.Empty();
@@ -9247,8 +9805,11 @@ void UAssetRegistryImpl::Broadcast(UE::AssetRegistry::Impl::FEventContext& Event
 	// their FileLoadedEvent handler. The AssetEvents precede the FileLoadedEvent in the broadcast that is sent from
 	// TickGatherer, so it is correct to make them precede it in the order in which we broadcast the events.
 
-	if (EventContext.bFileLoadedEventBroadcast)
+	if (EventContext.bFileLoadedEventBroadcast || EventContext.bKnownGathersCompleteEventBroadcast)
 	{
+		bool bLocalFileLoadedEventBroadcast = EventContext.bFileLoadedEventBroadcast;
+		bool bLocalKnownGathersCompleteEventBroadcast = EventContext.bKnownGathersCompleteEventBroadcast;
+
 		if (!bAllowFileLoadedEvent)
 		{
 			// Do not send the file loaded event yet; pass the flag on instead
@@ -9257,9 +9818,11 @@ void UAssetRegistryImpl::Broadcast(UE::AssetRegistry::Impl::FEventContext& Event
 			// and broadcast called on that separate EventContext outside of the lock.
 			check(&EventContext != &DeferredEvents);
 			DeferredEvents.Append(MoveTemp(EventContext));
+			RequestTick();
 			EventContext.Clear();
-			check(!EventContext.bFileLoadedEventBroadcast); // was cleared by Append and by Clear
-			check(DeferredEvents.bFileLoadedEventBroadcast); // was set by Append
+			check(!EventContext.bFileLoadedEventBroadcast && !EventContext.bKnownGathersCompleteEventBroadcast); // was cleared by Append and by Clear
+			check(!bLocalFileLoadedEventBroadcast || DeferredEvents.bFileLoadedEventBroadcast); // was set by Append
+			check(!bLocalKnownGathersCompleteEventBroadcast || DeferredEvents.bKnownGathersCompleteEventBroadcast); // was set by Append
 			return;
 		}
 
@@ -9272,19 +9835,33 @@ void UAssetRegistryImpl::Broadcast(UE::AssetRegistry::Impl::FEventContext& Event
 		}
 		if (!CopiedDeferredEvents.IsEmpty())
 		{
-			// Recursively send all of the deferred events, except for the fileloaded event (which should not exist
-			// on DeferredEvents at this point, but it's not a problem for us if it does).
+			// Recursively send all of the deferred events, except for the completion events
+			// (FileLoaded, KnownGathersComplete). The completion events should not exist on DeferredEvents at this
+			// point, but it's not a problem if they do; merge them into our Local variables.
+			bLocalFileLoadedEventBroadcast |= CopiedDeferredEvents.bFileLoadedEventBroadcast;
 			CopiedDeferredEvents.bFileLoadedEventBroadcast = false;
+
+			bLocalKnownGathersCompleteEventBroadcast |= CopiedDeferredEvents.bKnownGathersCompleteEventBroadcast;
+			CopiedDeferredEvents.bKnownGathersCompleteEventBroadcast = false;
+
 			Broadcast(CopiedDeferredEvents, false /* bAllowFileLoadedEvent */);
 		}
-		// Now it is safe to broadcast the FileLoadedEvent. If other deferred events come in on another thread after we
-		// copied from DeferredEvents, that is okay; the contract for FileLoadedEvent is that it can not be sent before
-		// sending the events that were fired before it was fired, and new deferred events were fired after it.
-
-		FileLoadedEvent.Broadcast();
-		ScanEndedEvent.Broadcast();
-		EventContext.bFileLoadedEventBroadcast = false;
-		EventContext.bHasSentFileLoadedEventBroadcast = true;
+		// Now it is safe to broadcast the completion events. If other deferred events come in on another thread
+		// after we copied from DeferredEvents, that is okay; the contract for completion events is that they are
+		// guaranteed to be sent after any non-completion events sent before completion was triggered,
+		// but they can be before or after non-completion events that occurred after completion was triggered.
+		if (bLocalFileLoadedEventBroadcast)
+		{
+			FileLoadedEvent.Broadcast();
+			ScanEndedEvent.Broadcast();
+			EventContext.bHasSentFileLoadedEventBroadcast = true;
+			EventContext.bFileLoadedEventBroadcast = false;
+		}
+		if (bLocalKnownGathersCompleteEventBroadcast)
+		{
+			KnownGathersCompleteEvent.Broadcast();
+			EventContext.bKnownGathersCompleteEventBroadcast = false;
+		}
 	}
 }
 
@@ -9312,6 +9889,11 @@ UAssetRegistryImpl::FPathAddedEvent& UAssetRegistryImpl::OnPathAdded()
 UAssetRegistryImpl::FPathRemovedEvent& UAssetRegistryImpl::OnPathRemoved()
 {
 	return PathRemovedEvent;
+}
+
+IAssetRegistry::FAssetCollisionEvent& UAssetRegistryImpl::OnAssetCollision_Private()
+{
+	return GuardedData.OnAssetCollision_Private();
 }
 
 UAssetRegistryImpl::FAssetAddedEvent& UAssetRegistryImpl::OnAssetAdded()
@@ -9397,6 +9979,11 @@ UAssetRegistryImpl::FScanStartedEvent& UAssetRegistryImpl::OnScanStarted()
 UAssetRegistryImpl::FScanEndedEvent& UAssetRegistryImpl::OnScanEnded()
 {
 	return ScanEndedEvent;
+}
+
+UAssetRegistryImpl::FKnownGathersCompleteEvent& UAssetRegistryImpl::OnKnownGathersComplete()
+{
+	return KnownGathersCompleteEvent;
 }
 
 namespace UE::AssetRegistry
@@ -9572,9 +10159,8 @@ bool ShouldSearchAllAssetsAtStart()
 #if WITH_EDITOR
 	else
 	{
-		bool bEditorGameScansAR = true;
-		GConfig->GetBool(TEXT("AssetRegistry"), TEXT("EditorGameScansAR"), bEditorGameScansAR, GEngineIni);
-		bSearchAllAssetsAtStart = bEditorGameScansAR;
+		using namespace UE::AssetDataGather::Private;
+		bSearchAllAssetsAtStart = GGatherSettings.GetEditorGameScanMode() != EEditorGameScanMode::None;
 	}
 #endif
 #if WITH_EDITOR || !UE_BUILD_SHIPPING
@@ -9604,4 +10190,23 @@ bool FInterruptionContext::ShouldExitEarly()
 }
 
 }
+
+FString CreateStandardFilename(const FString& InPath)
+{
+	FString Result = FPaths::CreateStandardFilename(InPath);
+
+	// Follow most of the behavior of FPaths::CreateStandardFilename, but tweak it to also
+	// replace '\' -> '/' even when the path is not convertible to an engine-relative path.
+	// And add a special case tweak of that tweak, so that a windows-style network share \\
+	// is left unchanged and remains understandable by the OS.
+	bool bKeepLeadingSlashes = InPath.StartsWith(TEXTVIEW("\\\\"));
+	Result.ReplaceInline(TEXT("\\"), TEXT("/"), ESearchCase::CaseSensitive);
+	if (bKeepLeadingSlashes)
+	{
+		Result[0] = '\\';
+		Result[1] = '\\';
+	}
+	return Result;
+}
+
 } // namespace AssetRegistry

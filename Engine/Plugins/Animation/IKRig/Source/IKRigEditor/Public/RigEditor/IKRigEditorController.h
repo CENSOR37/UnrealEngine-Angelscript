@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "Rig/Solvers/IKRigSolver.h"
+#include "Rig/Solvers/IKRigSolverBase.h"
 #include "SIKRigRetargetChainList.h"
 #include "Templates/SubclassOf.h"
 #include "Animation/AnimationAsset.h"
@@ -21,6 +21,8 @@ class FSolverStackElement;
 class FIKRigTreeElement;
 class UAnimInstance;
 class UDebugSkelMeshComponent;
+class UIKRigStructViewer;
+struct FIKRigProcessor;
 
 enum EIKRigSelectionType : int8
 {
@@ -114,7 +116,7 @@ public:
 	void Close() const;
 
 	// get the currently active processor running the IK Rig in the editor 
-	UIKRigProcessor* GetIKRigProcessor() const;
+	FIKRigProcessor* GetIKRigProcessor() const;
 	// get the currently running IKRig skeleton (if there is a running processor) 
 	const FIKRigSkeleton* GetCurrentIKRigSkeleton() const;
 
@@ -181,6 +183,8 @@ public:
 	void ShowAssetDetails() const;
 	// show selected items in details view 
 	void ShowDetailsForElements(const TArray<TSharedPtr<FIKRigTreeElement>>& InItems) const;
+	// show the currently configured StructViewer object in the details tab
+	void ShowStructViewerInDetailsView(UIKRigStructViewer* StructViewer) const;
 	// callback when detail is edited 
 	void OnFinishedChangingDetails(const FPropertyChangedEvent& PropertyChangedEvent) const;
 	// returns true if the supplied UObject is being shown in the details panel
@@ -283,5 +287,5 @@ private:
 struct FIKRigSolverTypeAndName
 {
 	FText NiceName;
-	TSubclassOf<UIKRigSolver> SolverType;
+	UScriptStruct* SolverType;
 };

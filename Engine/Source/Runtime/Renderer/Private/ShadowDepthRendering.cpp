@@ -144,7 +144,7 @@ static TAutoConsoleVariable<int32> CVarNaniteShadowsUseHZB(
 	TEXT("Enables HZB for Nanite shadows."),
 	ECVF_RenderThreadSafe);
 
-static TAutoConsoleVariable<int32> CVarNaniteShadowsUpdateStreaming(
+TAutoConsoleVariable<int32> CVarNaniteShadowsUpdateStreaming(
 	TEXT("r.Shadow.NaniteUpdateStreaming"),
 	1,
 	TEXT("Produce Nanite geometry streaming requests from shadow map rendering."),
@@ -193,7 +193,10 @@ void SetupShadowDepthPassUniformBuffer(
 	}
 
 	ShadowDepthPassParameters.bRenderToVirtualShadowMap = false;
-	ShadowDepthPassParameters.VirtualSmPageTable = GraphBuilder.CreateSRV(GSystemTextures.GetDefaultStructuredBuffer(GraphBuilder, sizeof(uint32)));
+	// Reference dummy data in the UB initially
+	const uint32 DummyPageTableElement = 0xFFFFFFFF;
+	ShadowDepthPassParameters.VirtualSmPageTable = GSystemTextures.GetDefaultTexture2D(GraphBuilder, PF_R32_UINT, DummyPageTableElement);
+
 	ShadowDepthPassParameters.PackedNaniteViews = GraphBuilder.CreateSRV(GSystemTextures.GetDefaultStructuredBuffer(GraphBuilder, sizeof(Nanite::FPackedView)));
 	ShadowDepthPassParameters.AllocatedPageRectBounds = GraphBuilder.CreateSRV(GSystemTextures.GetDefaultStructuredBuffer(GraphBuilder, sizeof(FIntVector4)));
 	ShadowDepthPassParameters.UncachedPageRectBounds = GraphBuilder.CreateSRV(GSystemTextures.GetDefaultStructuredBuffer(GraphBuilder, sizeof(FIntVector4)));
@@ -701,7 +704,7 @@ void FProjectedShadowInfo::ClearDepth(FRHICommandList& RHICmdList) const
 	DrawClearQuadMRT(RHICmdList, bClearColor, NumClearColors, Colors, true, 1.0f, false, 0);
 }
 
-void FProjectedShadowInfo::SetStateForView(FRHICommandList& RHICmdList) const
+void FProjectedShadowInfo::SetStateForView(FRHICommandList& RHICmdList, bool bRequiresBorderClamp) const
 {
 	check(bAllocated);
 
@@ -722,6 +725,18 @@ void FProjectedShadowInfo::SetStateForView(FRHICommandList& RHICmdList) const
 			ScissorRectOptim.Min.Y + Y,
 			ScissorRectOptim.Max.X + X,
 			ScissorRectOptim.Max.Y + Y
+		);
+	}
+	else if (bRequiresBorderClamp)
+	{
+		// Platforms without the required stencil bits need to prevent shadow stretching by
+		// restricting the rendering to inside the texture borders
+		RHICmdList.SetScissorRect(
+			true,
+			X + BorderSize,
+			Y + BorderSize,
+			X + ResolutionX,
+			Y + ResolutionY
 		);
 	}
 }
@@ -1135,29 +1150,31 @@ void FProjectedShadowInfo::RenderDepth(
 
 	ShadowDepthPass.BuildRenderingCommands(GraphBuilder, Scene->GPUScene, PassParameters->InstanceCullingDrawParams);
 
+	bool bRequiresBorderClamp = !FProjectedShadowInfo::HasShadowStencilCulling(SceneRenderer->ShaderPlatform);
+
 	if (bDoParallelDispatch)
 	{
 		GraphBuilder.AddDispatchPass(
 			RDG_EVENT_NAME("ShadowDepthPassParallel"),
 			PassParameters,
 			ERDGPassFlags::Raster,
-			[this, PassParameters](FRDGDispatchPassBuilder& DispatchPassBuilder)
+			[this, PassParameters, bRequiresBorderClamp](FRDGDispatchPassBuilder& DispatchPassBuilder)
 		{
-			ShadowDepthPass.Dispatch(DispatchPassBuilder, &PassParameters->InstanceCullingDrawParams, [this] (FRHICommandList& RHICmdList)
+			ShadowDepthPass.Dispatch(DispatchPassBuilder, &PassParameters->InstanceCullingDrawParams, [this, bRequiresBorderClamp] (FRHICommandList& RHICmdList)
 			{
-				SetStateForView(RHICmdList);
+				SetStateForView(RHICmdList, bRequiresBorderClamp);
 			});
 		});
 	}
 	else
 	{
-		GraphBuilder.AddPass(
+			GraphBuilder.AddPass(
 			RDG_EVENT_NAME("ShadowDepthPass"),
 			PassParameters,
 			ERDGPassFlags::Raster,
-			[this, PassParameters](FRDGAsyncTask, FRHICommandList& RHICmdList)
+			[this, PassParameters, bRequiresBorderClamp](FRDGAsyncTask, FRHICommandList& RHICmdList)
 		{
-			SetStateForView(RHICmdList);
+			SetStateForView(RHICmdList, bRequiresBorderClamp);
 			ShadowDepthPass.Draw(RHICmdList, &PassParameters->InstanceCullingDrawParams);
 		});
 	}
@@ -1393,13 +1410,10 @@ static void RenderShadowDepthAtlasNanite(
 	auto DrawShadows = [&](const TArray<FProjectedShadowInfo*, SceneRenderingAllocator>& ShadowsToEmit, Nanite::EFilterFlags HiddenFilterFlags)
 	{
 		if (ShadowsToEmit.Num() > 0)
-		{
-			const int32 MaxNumMips = 1;
-	
+		{	
 			Nanite::FPackedViewArray* PackedViews = Nanite::FPackedViewArray::CreateWithSetupTask(
 				GraphBuilder,
 				ShadowsToEmit.Num(),
-				MaxNumMips,
 				[&ShadowsToEmit, AtlasSize, AtlasIndex] (Nanite::FPackedViewArray::ArrayType& PackedViews)
 				{
 					TRACE_CPUPROFILER_EVENT_SCOPE(CreateShadowDepthAtlasNanitePackedViews);
@@ -1435,6 +1449,7 @@ static void RenderShadowDepthAtlasNanite(
 						UpdatePackedViewParamsFromPrevShadowState(Initializer, PrevShadowState);
 						UpdateCurrentFrameHZB(LightSceneInfo, ShadowKey, ProjectedShadowInfo, nullptr);
 	
+						Nanite::SetCullingViewOverrides(ProjectedShadowInfo->ShadowDepthView, Initializer);
 						PackedViews.Add(Nanite::CreatePackedView(Initializer));
 					}
 	
@@ -1597,7 +1612,7 @@ void FSceneRenderer::RenderShadowDepthMapAtlases(FRDGBuilder& GraphBuilder)
 				FString LightNameWithLevel;
 				GetLightNameForDrawEvent(CurrentLightForDrawEvent, LightNameWithLevel);
 
-				RDGScope.Emplace(GraphBuilder, ERDGScopeFlags::None, FRHIBreadcrumbData(__FILE__, __LINE__, TStatId(), NAME_None), RDG_EVENT_NAME("%s", *LightNameWithLevel));
+				RDG_EVENT_SCOPE_CONSTRUCT(RDGScope, GraphBuilder, true, ERDGScopeFlags::None, RHI_GPU_STAT_ARGS_NONE, TEXT("RenderDepthForLight"), TEXT("%s"), *LightNameWithLevel);
 			}
 		#endif
 		};
@@ -1666,17 +1681,26 @@ void FSceneRenderer::RenderShadowDepthMapAtlases(FRDGBuilder& GraphBuilder)
 	ExternalAccessQueue.Submit(GraphBuilder);
 }
 
-void FSceneRenderer::RenderVirtualShadowMaps(FRDGBuilder& GraphBuilder, bool bNaniteEnabled)
+void FSceneRenderer::RenderShadowDepthMaps(FRDGBuilder& GraphBuilder, FDynamicShadowsTaskData* DynamicShadowsTaskData, FInstanceCullingManager& InstanceCullingManager, FRDGExternalAccessQueue& ExternalAccessQueue)
 {
-	if (ShadowSceneRenderer)
-	{
-		ShadowSceneRenderer->RenderVirtualShadowMaps(GraphBuilder, bNaniteEnabled, CVarNaniteShadowsUpdateStreaming.GetValueOnRenderThread() != 0);
-	}
+	auto DummyExtraShadowDepthRenderFunc = [](bool){}; 
+	RenderShadowDepthMaps(GraphBuilder, DynamicShadowsTaskData, InstanceCullingManager, ExternalAccessQueue, DummyExtraShadowDepthRenderFunc);
 }
 
-void FSceneRenderer::RenderShadowDepthMaps(FRDGBuilder& GraphBuilder, FDynamicShadowsTaskData* DynamicShadowsTaskData, FInstanceCullingManager &InstanceCullingManager, FRDGExternalAccessQueue& ExternalAccessQueue)
+void FSceneRenderer::RenderShadowDepthMaps(FRDGBuilder& GraphBuilder, FDynamicShadowsTaskData* DynamicShadowsTaskData, FInstanceCullingManager &InstanceCullingManager, FRDGExternalAccessQueue& ExternalAccessQueue, TFunctionRef<void(bool bNaniteEnabled)> RenderAdditionalShadowDepths)
 {
 	ensureMsgf(!bShadowDepthRenderCompleted, TEXT("RenderShadowDepthMaps called twice in the same frame"));
+
+	// Exit early if dynamic shadows are disabled (avoids the unnecessary BeginDeferredCulling call, and prevents RenderShadowDepthMapAtlases from overwriting Scene->PrevAtlasHZBs)
+	if (!ViewFamily.EngineShowFlags.DynamicShadows)
+	{
+		const FShadowSceneRenderer* ShadowSceneRenderer = GetSceneExtensionsRenderers().GetRendererPtr<FShadowSceneRenderer>();
+		// Earlier code should not have added shadows to be processed, or created dynamic shadow related tasks or queries, if DynamicShadows are disabled
+		check(SortedShadowsForShadowDepthPass.IsEmpty() && DynamicShadowsTaskData == nullptr && (ShadowSceneRenderer == nullptr || !ShadowSceneRenderer->HasNaniteVisibilityQuery()));
+
+		bShadowDepthRenderCompleted = true;
+		return;
+	}
 
 	RDG_CSV_STAT_EXCLUSIVE_SCOPE(GraphBuilder, RenderShadows);
 
@@ -1694,14 +1718,14 @@ void FSceneRenderer::RenderShadowDepthMaps(FRDGBuilder& GraphBuilder, FDynamicSh
 	// Begin new deferred culling batching scope to catch shadow render passes, as there can use dynamic primitives that have not been uploaded before 
 	// the previous batching scope. Also flushes the culling views registered during the setup (in InitViewsAfterPrepass) that are referenced in the shadow view
 	// culling.
-	InstanceCullingManager.BeginDeferredCulling(GraphBuilder, Scene->GPUScene);
+	InstanceCullingManager.BeginDeferredCulling(GraphBuilder);
 
 	const bool bNaniteEnabled = 
 		UseNanite(ShaderPlatform) &&
 		ViewFamily.EngineShowFlags.NaniteMeshes &&
 		Nanite::GStreamingManager.HasResourceEntries();
 
-	RenderVirtualShadowMaps(GraphBuilder, bNaniteEnabled);
+	RenderAdditionalShadowDepths(bNaniteEnabled);
 
 	// Render non-VSM shadows
 	RenderShadowDepthMapAtlases(GraphBuilder);
@@ -1940,7 +1964,7 @@ void FSceneRenderer::RenderShadowDepthMaps(FRDGBuilder& GraphBuilder, FDynamicSh
 	// Begin another deferred batch here to avoid any subsequent passes enabling HZB for all (an unfortunate side effect).
 	if (FInstanceCullingContext::IsOcclusionCullingEnabled() && CVarShouldBeginDeferredCullingAfterShadowRendering.GetValueOnRenderThread() != 0)
 	{
-		InstanceCullingManager.BeginDeferredCulling(GraphBuilder, Scene->GPUScene);
+		InstanceCullingManager.BeginDeferredCulling(GraphBuilder);
 	}
 
 	if (ShouldRenderHeterogeneousVolumes(Scene) && ShouldHeterogeneousVolumesCastShadows() &&

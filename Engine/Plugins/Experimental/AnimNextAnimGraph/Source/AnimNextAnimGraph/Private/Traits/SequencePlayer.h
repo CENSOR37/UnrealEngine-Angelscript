@@ -6,9 +6,12 @@
 #include "TraitCore/Trait.h"
 #include "TraitInterfaces/IEvaluate.h"
 #include "TraitInterfaces/IGarbageCollection.h"
+#include "TraitInterfaces/IAttributeProvider.h"
 #include "TraitInterfaces/ITimeline.h"
+#include "TraitInterfaces/ITimelinePlayer.h"
 #include "TraitInterfaces/IUpdate.h"
 #include "Animation/AnimSequence.h"
+#include "TraitInterfaces/INotifySource.h"
 
 #include "SequencePlayer.generated.h"
 
@@ -18,7 +21,7 @@ struct FAnimNextSequencePlayerTraitSharedData : public FAnimNextTraitSharedData
 	GENERATED_BODY()
 
 	/** The sequence to play. */
-	UPROPERTY(EditAnywhere, Category = "Default")
+	UPROPERTY(EditAnywhere, Category = "Default", meta=(ExportAsReference="true"))
 	TObjectPtr<UAnimSequence> AnimSequence;
 
 	/** The play rate multiplier at which this sequence plays. */
@@ -31,7 +34,7 @@ struct FAnimNextSequencePlayerTraitSharedData : public FAnimNextTraitSharedData
 
 	/** Whether or not this sequence playback will loop. */
 	UPROPERTY(EditAnywhere, Category = "Default")
-	bool bLoop = 0.0f;
+	bool bLoop = false;
 
 	// Latent pin support boilerplate
 	#define TRAIT_LATENT_PROPERTIES_ENUMERATOR(GeneratorMacro) \
@@ -51,9 +54,9 @@ namespace UE::AnimNext
 	 * 
 	 * A trait that can play an animation sequence.
 	 */
-	struct FSequencePlayerTrait : FBaseTrait, IEvaluate, ITimeline, IUpdate, IGarbageCollection
+	struct FSequencePlayerTrait : FBaseTrait, IEvaluate, IAttributeProvider, ITimeline, ITimelinePlayer, IUpdate, IGarbageCollection, INotifySource
 	{
-		DECLARE_ANIM_TRAIT(FSequencePlayerTrait, 0x7a0dc157, FBaseTrait)
+		DECLARE_ANIM_TRAIT(FSequencePlayerTrait, FBaseTrait)
 
 		using FSharedData = FAnimNextSequencePlayerTraitSharedData;
 
@@ -62,7 +65,14 @@ namespace UE::AnimNext
 			// Cached value of the anim sequence we are playing
 			TObjectPtr<UAnimSequence> AnimSequence;
 
+			/** Delta time range required for root motion extraction **/
+			FDeltaTimeRecord DeltaTimeRecord;
+
+			// Current time accumulator
 			float InternalTimeAccumulator = 0.0f;
+
+			// The last advance type when FAnimationRuntime::AdvanceTime was called
+			ETypeAdvanceAnim LastAdvanceType = ETAA_Default;
 
 			void Construct(const FExecutionContext& Context, const FTraitBinding& Binding);
 			void Destruct(const FExecutionContext& Context, const FTraitBinding& Binding);
@@ -71,12 +81,16 @@ namespace UE::AnimNext
 		// IEvaluate impl
 		virtual void PreEvaluate(FEvaluateTraversalContext& Context, const TTraitBinding<IEvaluate>& Binding) const override;
 
+		// IAttributeProvider impl
+		virtual FOnExtractRootMotionAttribute GetOnExtractRootMotionAttribute(FExecutionContext& Context, const TTraitBinding<IAttributeProvider>& Binding) const override;
+
 		// ITimeline impl
-		virtual float GetPlayRate(FExecutionContext& Context, const TTraitBinding<ITimeline>& Binding) const override;
-		virtual FTimelineProgress GetProgress(FExecutionContext& Context, const TTraitBinding<ITimeline>& Binding) const override;
-		virtual FTimelineProgress SimulateAdvanceBy(FExecutionContext& Context, const TTraitBinding<ITimeline>& Binding, float DeltaTime) const override;
-		virtual FTimelineProgress AdvanceBy(FExecutionContext& Context, const TTraitBinding<ITimeline>& Binding, float DeltaTime) const override;
-		virtual void AdvanceToRatio(FExecutionContext& Context, const TTraitBinding<ITimeline>& Binding, float ProgressRatio) const override;
+		virtual void GetSyncMarkers(const FExecutionContext& Context, const TTraitBinding<ITimeline>& Binding, FTimelineSyncMarkerArray& OutSyncMarkers) const override;
+		virtual FTimelineState GetState(const FExecutionContext& Context, const TTraitBinding<ITimeline>& Binding) const override;
+		virtual FTimelineDelta GetDelta(const FExecutionContext& Context, const TTraitBinding<ITimeline>& Binding) const override;
+
+		// ITimelinePlayer impl
+		virtual void AdvanceBy(FExecutionContext& Context, const TTraitBinding<ITimelinePlayer>& Binding, float DeltaTime, bool bDispatchEvents) const override;
 
 		// IUpdate impl
 		virtual void OnBecomeRelevant(FUpdateTraversalContext& Context, const TTraitBinding<IUpdate>& Binding, const FTraitUpdateState& TraitState) const override;
@@ -84,5 +98,8 @@ namespace UE::AnimNext
 
 		// IGarbageCollection impl
 		virtual void AddReferencedObjects(const FExecutionContext& Context, const TTraitBinding<IGarbageCollection>& Binding, FReferenceCollector& Collector) const override;
+
+		// INotifySource impl
+		virtual void GetNotifies(FExecutionContext& Context, const TTraitBinding<INotifySource>& Binding, float StartPosition, float Duration, bool bLooping, TArray<FAnimNotifyEventReference>& OutNotifies) const override;
 	};
 }

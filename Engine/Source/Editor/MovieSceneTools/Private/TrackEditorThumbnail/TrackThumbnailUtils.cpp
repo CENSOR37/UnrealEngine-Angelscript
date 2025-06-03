@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "TrackEditorThumbnail/TrackThumbnailUtils.h"
 
@@ -8,6 +8,11 @@
 #include "LegacyScreenPercentageDriver.h"
 #include "MovieSceneToolsUserSettings.h"
 #include "SceneViewExtension.h"
+
+static TAutoConsoleVariable<int32> CVarSequencerUsePostProcessThumbnails(
+	TEXT("Sequencer.UsePostProcessThumbnails"),
+	0, TEXT("Enable post process in thumbnails."),
+	ECVF_Default);
 
 namespace UE::MoveSceneTools
 {
@@ -29,12 +34,17 @@ namespace UE::MoveSceneTools
 		const FIntPoint& RenderTargetSize,
 		FSceneInterface& Scene,
 		const FMinimalViewInfo& ViewInfo,
-		EThumbnailQuality Quality
+		EThumbnailQuality Quality,
+		const FPostProcessSettings* OverridePostProcessSettings
 		)
 	{
 		FSceneViewFamilyContext ViewFamily( FSceneViewFamily::ConstructionValues(&ThumbnailRenderTarget, &Scene, FEngineShowFlags(ESFIM_Game))
 		.SetTime(FGameTime::GetTimeSinceAppStart())
 		.SetResolveScene(true));
+		
+		// When GRayTracingMode is disabled(default: disabled) and MegaLights is enabled(default: enabled), we'll get a red warning text on the thumbnail.
+		// Even if the project was set up to use ray tracing, we don't need thumbnails to use raytracing anyways (performance), so just disable. 
+		ViewFamily.EngineShowFlags.SetMegaLights(false);
 
 		FSceneViewStateInterface* ViewStateInterface = nullptr;
 
@@ -85,6 +95,19 @@ namespace UE::MoveSceneTools
 
 		FSceneView* NewView = new FSceneView(ViewInitOptions);
 		ViewFamily.Views.Add(NewView);
+		if (OverridePostProcessSettings && CVarSequencerUsePostProcessThumbnails->GetInt() > 0)
+		{
+			FPostProcessSettings ProcessSettings = *OverridePostProcessSettings;
+			
+			// Temporal effects need time to warm up, which we don't do for thumbnail rendering for performance reasons.
+			// Auto-exposure is a temporal effect.
+			// Manual causes the AutoExposureBias to be used which will prevent the thumbnail from being mostly white in very bright scenes.
+			// This will not work in all cases but should in most cases (since it depends on what value is set for AutoExposureBias).
+			ProcessSettings.AutoExposureMethod = AEM_Manual;
+			ProcessSettings.bOverride_AutoExposureMethod = true;
+			
+			NewView->OverridePostProcessSettings(ProcessSettings, 1.f);
+		}
 
 		const float GlobalResolutionFraction = 1.f;
 		ViewFamily.SetScreenPercentageInterface(new FLegacyScreenPercentageDriver(ViewFamily, GlobalResolutionFraction));

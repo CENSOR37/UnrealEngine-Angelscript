@@ -15,11 +15,53 @@
 #include "StateTreePropertyRef.h"
 #include "StateTreePropertyRefHelpers.h"
 #include "StateTreePropertyHelpers.h"
-#include "StateTreePropertyFunctionBase.h"
+#include "StateTreeDelegate.h"
+#include "Customizations/StateTreeEditorNodeUtils.h"
+
+namespace UE::StateTree
+{
+	struct FCompileNodeContext : ICompileNodeContext
+	{
+		explicit FCompileNodeContext(const FStateTreeDataView& InDataView, const FStateTreeBindableStructDesc& InDesc, const IStateTreeBindingLookup& InBindingLookup)
+			: InstanceDataView(InDataView),
+			Desc(InDesc),
+			BindingLookup(InBindingLookup)
+		{
+		}
+
+		virtual void AddValidationError(const FText& Message) override
+		{
+			ValidationErrors.Add(Message);
+		}
+
+		virtual FStateTreeDataView GetInstanceDataView() const override
+		{
+			return InstanceDataView;
+		}
+
+		virtual bool HasBindingForProperty(const FName PropertyName) const override
+		{
+			const FPropertyBindingPath& PropertyPath = FPropertyBindingPath(Desc.ID, PropertyName);
+
+			return BindingLookup.GetPropertyBindingSource(PropertyPath) != nullptr;
+ 		}
+
+		TArray<FText> ValidationErrors;
+		FStateTreeDataView InstanceDataView;
+		const FStateTreeBindableStructDesc& Desc;
+		const IStateTreeBindingLookup& BindingLookup;
+	};
+}
 
 
 namespace UE::StateTree::Compiler
 {
+	FAutoConsoleVariable CVarLogEnableParameterDelegateDispatcherBinding(
+		TEXT("StateTree.Compiler.EnableParameterDelegateDispatcherBinding"),
+		false,
+		TEXT("Enable binding from delegate dispatchers that are in the state tree parameters.")
+	);
+
 	FAutoConsoleVariable CVarLogCompiledStateTree(
 		TEXT("StateTree.Compiler.LogResultOnCompilationCompleted"),
 		false,
@@ -138,7 +180,7 @@ namespace UE::StateTree::Compiler
 		}
 	}
 
-	bool ValidateNoLevelActorReferences(FStateTreeCompilerLog& Log, const FStateTreeBindableStructDesc& NodeDesc, FStateTreeDataView NodeView, FStateTreeDataView InstanceView)
+	bool ValidateNoLevelActorReferences(FStateTreeCompilerLog& Log, const FStateTreeBindableStructDesc& NodeDesc, const FStateTreeDataView NodeView, const FStateTreeDataView InstanceView)
 	{
 		TSet<const UObject*> Visited;
 		TArray<const AActor*> LevelActors;
@@ -189,10 +231,98 @@ namespace UE::StateTree::Compiler
 		return Result;
 	}
 
+	UObject* DuplicateInstanceObject(FStateTreeCompilerLog& Log, const FStateTreeBindableStructDesc& NodeDesc, FGuid NodeID, TNotNull<const UObject*> InstanceObject, TNotNull<UObject*> Owner)
+	{
+		if (InstanceObject->GetClass()->HasAnyClassFlags(CLASS_NewerVersionExists))
+		{
+			const UStateTree* OuterStateTree = Owner->GetTypedOuter<UStateTree>();
+			Log.Reportf(EMessageSeverity::Warning, NodeDesc,
+				TEXT("Duplicating '%s' with an old class '%s' Please resave State Tree asset '%s'."),
+				*InstanceObject->GetName(), *InstanceObject->GetClass()->GetName(), *GetFullNameSafe(OuterStateTree));
+		}
+
+		// We want the object name to match between compilations.
+		//Use the class name and increase the counter internally. We do that to not be influenced by another object in a different outer.
+		//The objects from a previous compilation are rename in UStateTree::ResetCompiled.
+		FName NewObjectName = InstanceObject->GetClass()->GetFName();
+		while (StaticFindObjectFastInternal(nullptr, Owner, NewObjectName, true) != nullptr)
+		{
+			NewObjectName.SetNumber(NewObjectName.GetNumber() + 1);
+		}
+		return ::DuplicateObject(&(*InstanceObject), &(*Owner), NewObjectName);
+	}
+
+	struct FCompletionTasksMaskResult
+	{
+		FStateTreeTasksCompletionStatus::FMaskType Mask;
+		int32 MaskBufferIndex;	// Index of FStateTreeTasksCompletionStatus::Buffer.
+		int32 MaskFirstTaskBitOffset; // Inside FStateTreeTasksCompletionStatus::Buffer[MaskBufferIndex], the bit offset of the first task.
+		int32 FullMaskEndTaskBitOffset; // the next bit that the next child can take in the full FStateTreeTasksCompletionStatus::Buffer.
+	};
+
+	/** Makes the completion mask for the state or frame. */
+	FCompletionTasksMaskResult MakeCompletionTasksMask(int32 FullStartBitIndex, TConstArrayView<FStateTreeEditorNode> AllTasks, TConstArrayView<int32> ValidTasks)
+	{
+		FStateTreeTasksCompletionStatus::FMaskType Mask = 0;
+		int32 NumberOfBitsNeeded = 0;
+		const int32 NumberOfTasks = ValidTasks.Num();
+
+		// No task, state/frame needs at least one flag to set the state itself completes (ie. for linked state).
+		//Each state will take at least 1 bit.
+		if (NumberOfTasks == 0)
+		{
+			Mask = 1;
+			NumberOfBitsNeeded = 1;
+		}
+		else
+		{
+			for (int32 Index = NumberOfTasks-1; Index >= 0; --Index)
+			{
+				const int32 TaskIndex = ValidTasks[Index];
+				Mask <<= 1;
+				if (UE::StateTreeEditor::EditorNodeUtils::IsTaskEnabled(AllTasks[TaskIndex])
+					&& UE::StateTreeEditor::EditorNodeUtils::IsTaskConsideredForCompletion(AllTasks[TaskIndex]))
+				{
+					Mask |= 1;
+				}
+			}
+			NumberOfBitsNeeded = NumberOfTasks;
+		}
+
+		constexpr int32 NumberOfBitsPerMask = sizeof(FStateTreeTasksCompletionStatus::FMaskType) * 8;
+
+		// Is the new amount of bits bring up over the next buffer?
+		const int32 CurrentEndBitIndex = FullStartBitIndex + NumberOfBitsNeeded;
+		const int32 NewMaskBufferIndex = (CurrentEndBitIndex - 1) / NumberOfBitsPerMask;
+		if (NewMaskBufferIndex != FullStartBitIndex / NumberOfBitsPerMask)
+		{
+			// Do not shift the mask. Use the next int32
+			const int32 NewMaskFirstTaskBitOffset = 0;
+			const int32 NewMaskEndTaskBitOffset = (NewMaskBufferIndex * NumberOfBitsPerMask) + NumberOfBitsNeeded;
+			return { .Mask = Mask, .MaskBufferIndex = NewMaskBufferIndex, .MaskFirstTaskBitOffset = NewMaskFirstTaskBitOffset, .FullMaskEndTaskBitOffset = NewMaskEndTaskBitOffset };
+		}
+		else
+		{
+			const int32 NewMaskFirstTaskBitOffset = FullStartBitIndex % NumberOfBitsPerMask;
+			const int32 NewMaskEndTaskBitOffset = CurrentEndBitIndex;
+
+			Mask <<= NewMaskFirstTaskBitOffset;
+
+			return { .Mask = Mask, .MaskBufferIndex = NewMaskBufferIndex, .MaskFirstTaskBitOffset = NewMaskFirstTaskBitOffset, .FullMaskEndTaskBitOffset = NewMaskEndTaskBitOffset };
+		}
+	}
+
 }; // UE::StateTree::Compiler
 
 bool FStateTreeCompiler::Compile(UStateTree& InStateTree)
 {
+	if (bCompiled)
+	{
+		Log.Reportf(EMessageSeverity::Error, TEXT("Internal error. The compiler has already been executed. Create a new compiler instance."));
+		return false;
+	}
+	bCompiled = true;
+
 	StateTree = &InStateTree;
 	EditorData = Cast<UStateTreeEditorData>(StateTree->EditorData);
 	if (!EditorData)
@@ -221,21 +351,7 @@ bool FStateTreeCompiler::Compile(UStateTree& InStateTree)
 	// Copy schema the EditorData
 	StateTree->Schema = DuplicateObject(EditorData->Schema, StateTree);
 
-	// Copy parameters from EditorData	
-	StateTree->Parameters = EditorData->RootParameters.Parameters;
-	
-	// Mark parameters as binding source
-	const FStateTreeBindableStructDesc ParametersDesc = {
-			UE::StateTree::Editor::GlobalStateName,
-			TEXT("Parameters"),
-			StateTree->Parameters.GetPropertyBagStruct(),
-			FStateTreeDataHandle(EStateTreeDataSourceType::GlobalParameterData),
-			EStateTreeBindableStructSource::Parameter,
-			EditorData->RootParameters.ID
-		};
-	BindingsCompiler.AddSourceStruct(ParametersDesc);
-
-	if (!UE::StateTree::Compiler::ValidateNoLevelActorReferences(Log, ParametersDesc, FStateTreeDataView(), FStateTreeDataView(EditorData->RootParameters.Parameters.GetMutableValue())))
+	if (!CreateParameters())
 	{
 		StateTree->ResetCompiled();
 		return false;
@@ -260,7 +376,7 @@ bool FStateTreeCompiler::Compile(UStateTree& InStateTree)
 			BindingsCompiler.AddSourceStruct(ExtDataDesc);
 			if (const auto Validation = UE::StateTree::Compiler::IsValidIndex16(ContextDataIndex); Validation.DidFail())
 			{
-				Validation.Log(Log, TEXT("ExternalStructIndex"), ParametersDesc);
+				Validation.Log(Log, TEXT("ExternalStructIndex"), ExtDataDesc);
 				return false;
 			}
 			Desc.Handle.DataHandle = ExtDataDesc.DataHandle;
@@ -269,7 +385,7 @@ bool FStateTreeCompiler::Compile(UStateTree& InStateTree)
 
 	if (const UE::StateTree::Compiler::FValidationResult Validation = UE::StateTree::Compiler::IsValidIndex16(ContextDataIndex); Validation.DidFail())
 	{
-		Validation.Log(Log, TEXT("NumContextData"), ParametersDesc);
+		Validation.Log(Log, TEXT("NumContextData"));
 		return false;
 	}
 	StateTree->NumContextData = static_cast<uint16>(ContextDataIndex);
@@ -298,7 +414,7 @@ bool FStateTreeCompiler::Compile(UStateTree& InStateTree)
 	const int32 NumGlobalInstanceData = InstanceStructs.Num();
 	if (const auto Validation = UE::StateTree::Compiler::IsValidIndex16(NumGlobalInstanceData); Validation.DidFail())
 	{
-		Validation.Log(Log, TEXT("NumGlobalInstanceData"), ParametersDesc);
+		Validation.Log(Log, TEXT("NumGlobalInstanceData"));
 		return false;
 	}
 	StateTree->NumGlobalInstanceData = uint16(NumGlobalInstanceData);
@@ -322,9 +438,12 @@ bool FStateTreeCompiler::Compile(UStateTree& InStateTree)
 	}
 
 	StateTree->Nodes = Nodes;
-	StateTree->DefaultInstanceData.Init(*StateTree, InstanceStructs);
-	StateTree->SharedInstanceData.Init(*StateTree, SharedInstanceStructs);
-	
+	StateTree->DefaultInstanceData.Init(*StateTree, InstanceStructs, FStateTreeInstanceData::FAddArgs{ .bDuplicateWrappedObject = false });
+	StateTree->SharedInstanceData.Init(*StateTree, SharedInstanceStructs, FStateTreeInstanceData::FAddArgs{ .bDuplicateWrappedObject = false });
+
+	// Store the new compiled dispatchers.
+	EditorData->CompiledDispatchers = BindingsCompiler.GetCompiledDelegateDispatchers();
+
 	BindingsCompiler.Finalize();
 
 	if (!StateTree->Link())
@@ -385,6 +504,57 @@ UStateTreeState* FStateTreeCompiler::GetState(const FGuid& StateID) const
 	return SourceStates[*Idx];
 }
 
+bool FStateTreeCompiler::CreateParameters()
+{
+	// Copy parameters from EditorData	
+	StateTree->Parameters = EditorData->GetRootParametersPropertyBag();
+	StateTree->ParameterDataType = EditorData->Schema->GetGlobalParameterDataType();
+
+	// Mark parameters as binding source
+	const EStateTreeDataSourceType GlobalParameterDataType = UE::StateTree::CastToDataSourceType(StateTree->ParameterDataType);
+	const FStateTreeBindableStructDesc ParametersDesc = {
+			UE::StateTree::Editor::GlobalStateName,
+			TEXT("Parameters"),
+			StateTree->Parameters.GetPropertyBagStruct(),
+			FStateTreeDataHandle(GlobalParameterDataType),
+			EStateTreeBindableStructSource::Parameter,
+			EditorData->GetRootParametersGuid()
+	};
+	BindingsCompiler.AddSourceStruct(ParametersDesc);
+
+	const FStateTreeDataView PropertyBagView(EditorData->GetRootParametersPropertyBag().GetPropertyBagStruct(), (uint8*)EditorData->GetRootParametersPropertyBag().GetValue().GetMemory());
+	if (!UE::StateTree::Compiler::ValidateNoLevelActorReferences(Log, ParametersDesc, FStateTreeDataView(), PropertyBagView))
+	{
+		return false;
+	}
+
+	// Compile the delegate dispatcher.
+	if (UE::StateTree::Compiler::CVarLogEnableParameterDelegateDispatcherBinding->GetBool())
+	{
+		FValidatedPathBindings Bindings;
+		FStateTreeDataView SourceValue(StateTree->Parameters.GetMutableValue());
+		if (!GetAndValidateBindings(ParametersDesc, SourceValue, Bindings))
+		{
+			Log.Reportf(EMessageSeverity::Error, TEXT("Failed to create bindings for global parameters."));
+			return false;
+		}
+
+		if (Bindings.CopyBindings.Num() != 0 || Bindings.DelegateListeners.Num() != 0 || Bindings.ReferenceBindings.Num() != 0)
+		{
+			Log.Reportf(EMessageSeverity::Warning, TEXT("The global parameters should not target have binding."));
+			return false;
+		}
+
+		if (!BindingsCompiler.CompileDelegateDispatchers(ParametersDesc, EditorData->CompiledDispatchers, Bindings.DelegateDispatchers, SourceValue))
+		{
+			Log.Reportf(EMessageSeverity::Error, TEXT("Failed to create delegate dispatcher bindings."));
+			return false;
+		}
+	}
+
+	return true;
+}
+
 bool FStateTreeCompiler::CreateStates()
 {
 	check(EditorData);
@@ -429,6 +599,7 @@ bool FStateTreeCompiler::CreateStates()
 bool FStateTreeCompiler::CreateStateRecursive(UStateTreeState& State, const FStateTreeStateHandle Parent)
 {
 	check(StateTree);
+	check(Schema);
 
 	FStateTreeCompilerLogStateScope LogStateScope(&State, Log);
 
@@ -449,8 +620,23 @@ bool FStateTreeCompiler::CreateStateRecursive(UStateTreeState& State, const FSta
 	CompactState.bCheckPrerequisitesWhenActivatingChildDirectly = State.bCheckPrerequisitesWhenActivatingChildDirectly;
 	CompactState.Weight = State.Weight;
 
+	CompactState.bHasCustomTickRate = State.bHasCustomTickRate && Schema->IsScheduledTickAllowed();
+	CompactState.CustomTickRate = FMath::Max(State.CustomTickRate, 0.0f);
+	if (CompactState.bHasCustomTickRate && State.CustomTickRate < 0.0f)
+	{
+		Log.Reportf(EMessageSeverity::Warning, TEXT("The custom tick rate has to be greater than or equal to 0."));
+	}
+
 	CompactState.Type = State.Type;
 	CompactState.SelectionBehavior = State.SelectionBehavior;
+
+	if (!Schema->IsStateSelectionAllowed(CompactState.SelectionBehavior))
+	{
+		Log.Reportf(EMessageSeverity::Warning,
+			TEXT("The State '%s' has a restricted selection behavior for the schema."),
+			*CompactState.Name.ToString());
+		return false;
+	}
 
 	SourceStates.Add(&State);
 	IDToState.Add(State.ID, StateIdx);
@@ -483,6 +669,14 @@ bool FStateTreeCompiler::CreateStateRecursive(UStateTreeState& State, const FSta
 	}
 	StateTree->States[StateIdx].ChildrenEnd = uint16(ChildrenEnd); // Not using CompactState here because the array may have changed.
 	
+	// create sub frame info
+	if (!Parent.IsValid())
+	{
+		FCompactStateTreeFrame& CompactFrame = StateTree->Frames.AddDefaulted_GetRef();
+		CompactFrame.RootState = FStateTreeStateHandle((uint16)StateIdx);
+		CompactFrame.NumberOfTasksStatusMasks = 0;
+	}
+
 	return true;
 }
 
@@ -494,7 +688,7 @@ bool FStateTreeCompiler::CreateConditions(UStateTreeState& State, const FString&
 	{
 		const bool bIsFirst = Index == 0;
 		const FStateTreeEditorNode& CondNode = Conditions[Index];
-		// First operand should be copy as we dont have a previous item to operate on.
+		// First operand should be copied as we don't have a previous item to operate on.
 		const EStateTreeExpressionOperand Operand = bIsFirst ? EStateTreeExpressionOperand::Copy : CondNode.ExpressionOperand;
 		// First indent must be 0 to make the parentheses calculation match.
 		const int32 CurrIndent = bIsFirst ? 0 : FMath::Clamp((int32)CondNode.ExpressionIndent, 0, UE::StateTree::MaxExpressionIndent);
@@ -564,10 +758,12 @@ bool FStateTreeCompiler::CreateGlobalTasks()
 		return false;
 	}
 	StateTree->GlobalTasksBegin = uint16(GlobalTasksBegin);
+	StateTree->CompletionGlobalTasksMask = 0;
 
-	StateTree->bHasGlobalTransitionTasks = false;
-	for (FStateTreeEditorNode& TaskNode : EditorData->GlobalTasks)
+	TArray<int32, TInlineAllocator<32>> ValidTaskNodeIndex;
+	for (int32 TaskIndex = 0; TaskIndex < EditorData->GlobalTasks.Num(); ++TaskIndex)
 	{
+		FStateTreeEditorNode& TaskNode = EditorData->GlobalTasks[TaskIndex];
 		// Silently ignore empty nodes.
 		if (!TaskNode.Node.IsValid())
 		{
@@ -581,10 +777,28 @@ bool FStateTreeCompiler::CreateGlobalTasks()
 			bSucceeded = false;
 			continue;
 		}
-		
-		const FStateTreeTaskBase& LastAddedTask = Nodes.Last().Get<FStateTreeTaskBase>();
-		
-		StateTree->bHasGlobalTransitionTasks |= LastAddedTask.bShouldAffectTransitions;
+
+		ValidTaskNodeIndex.Add(TaskIndex);
+	}
+
+	if (ValidTaskNodeIndex.Num() > FStateTreeTasksCompletionStatus::MaxNumberOfTasksPerGroup)
+	{
+		Log.Reportf(EMessageSeverity::Error, FStateTreeBindableStructDesc(),
+			TEXT("Exceeds the maximum number of global tasks (%d)"), FStateTreeTasksCompletionStatus::MaxNumberOfTasksPerGroup);
+		return false;
+	}
+	
+	constexpr int32 CompletionGlobalTaskStartBitIndex = 0;
+	const UE::StateTree::Compiler::FCompletionTasksMaskResult MaskResult = UE::StateTree::Compiler::MakeCompletionTasksMask(CompletionGlobalTaskStartBitIndex, EditorData->GlobalTasks, ValidTaskNodeIndex);
+	StateTree->CompletionGlobalTasksMask = MaskResult.Mask;
+	GlobalTaskEndBit = MaskResult.FullMaskEndTaskBitOffset;
+	StateTree->CompletionGlobalTasksControl = (Schema && Schema->AllowTasksCompletion()) ? EditorData->GlobalTasksCompletion : EStateTreeTaskCompletionType::Any;
+
+	if (MaskResult.MaskFirstTaskBitOffset != 0)
+	{
+		ensureMsgf(false, TEXT("Invalid bit offset %d. The Global task should start at 0."), MaskResult.MaskFirstTaskBitOffset);
+		Log.Reportf(EMessageSeverity::Error, FStateTreeBindableStructDesc(), TEXT("Internal Error. Global task bit offset starts at 0."));
+		return false;
 	}
 	
 	const int32 GlobalTasksNum = Nodes.Num() - GlobalTasksBegin;
@@ -605,27 +819,37 @@ bool FStateTreeCompiler::CreateStateTasksAndParameters()
 	bool bSucceeded = true;
 
 	// Index of the first instance data per state. Accumulated depth first.
-	TArray<int32> FirstInstanceDataIndex;
-	FirstInstanceDataIndex.Init(0, StateTree->States.Num());
-	
-	for (int32 i = 0; i < StateTree->States.Num(); i++)
+	struct FTaskAndParametersCompactState
 	{
-		FCompactStateTreeState& CompactState = StateTree->States[i];
-		const FStateTreeStateHandle CompactStateHandle(i);
-		UStateTreeState* State = SourceStates[i];
+		int32 FirstInstanceDataIndex = 0;
+		int32 NextBitIndexForCompletionMask = 0;
+		bool bProcessed = false;
+	};
+	TArray<FTaskAndParametersCompactState> StateInfos;
+	StateInfos.SetNum(StateTree->States.Num());
+	
+	for (int32 StateIndex = 0; StateIndex < StateTree->States.Num(); ++StateIndex)
+	{
+		FCompactStateTreeState& CompactState = StateTree->States[StateIndex];
+		const FStateTreeStateHandle CompactStateHandle(StateIndex);
+		UStateTreeState* State = SourceStates[StateIndex];
 		check(State != nullptr);
 
 		// Carry over instance data count from parent.
 		if (CompactState.Parent.IsValid())
 		{
 			const FCompactStateTreeState& ParentCompactState = StateTree->States[CompactState.Parent.Index];
-			const int32 InstanceDataBegin = FirstInstanceDataIndex[CompactState.Parent.Index] + (int32)ParentCompactState.InstanceDataNum;
-			FirstInstanceDataIndex[i] = InstanceDataBegin;
+
+			check(StateInfos[StateIndex].bProcessed == false);
+			check(!bSucceeded || StateInfos[CompactState.Parent.Index].bProcessed == true);
+
+			const int32 InstanceDataBegin = StateInfos[CompactState.Parent.Index].FirstInstanceDataIndex + (int32)ParentCompactState.InstanceDataNum;
+			StateInfos[StateIndex].FirstInstanceDataIndex = InstanceDataBegin;
 
 			CompactState.Depth = ParentCompactState.Depth + 1;
 		}
 
-		int32 InstanceDataIndex = FirstInstanceDataIndex[i];
+		int32 InstanceDataIndex = StateInfos[StateIndex].FirstInstanceDataIndex;
 
 		FStateTreeCompilerLogStateScope LogStateScope(State, Log);
 
@@ -756,14 +980,22 @@ bool FStateTreeCompiler::CreateStateTasksAndParameters()
 			Tasks = TArrayView<FStateTreeEditorNode>(&State->SingleTask, 1);
 		}
 		
-		bool bStateHasTransitionTasks = false;
 		bool bCreateTaskSucceeded = true;
-		for (FStateTreeEditorNode& TaskNode : Tasks)
+		int32 EnabledTasksNum = 0;
+		TArray<int32, TInlineAllocator<32>> ValidTaskNodeIndex;
+		for (int32 TaskIndex = 0; TaskIndex < Tasks.Num(); ++TaskIndex)
 		{
+			FStateTreeEditorNode& TaskNode = Tasks[TaskIndex];
 			// Silently ignore empty nodes.
 			if (!TaskNode.Node.IsValid())
 			{
 				continue;
+			}
+
+			FStateTreeTaskBase& Task = TaskNode.Node.GetMutable<FStateTreeTaskBase>();
+			if(Task.bTaskEnabled)
+			{
+				EnabledTasksNum += 1;
 			}
 
 			const FStateTreeDataHandle TaskDataHandle(EStateTreeDataSourceType::ActiveInstanceData, InstanceDataIndex++, CompactStateHandle);
@@ -774,12 +1006,8 @@ bool FStateTreeCompiler::CreateStateTasksAndParameters()
 				continue;
 			}
 
-			const FStateTreeTaskBase& LastAddedTask = Nodes.Last().Get<FStateTreeTaskBase>();
-			
-			bStateHasTransitionTasks |= LastAddedTask.bShouldAffectTransitions;
+			ValidTaskNodeIndex.Add(TaskIndex);
 		}
-
-		CompactState.bHasTransitionTasks = bStateHasTransitionTasks;
 
 		if (!bCreateTaskSucceeded)
 		{
@@ -787,13 +1015,23 @@ bool FStateTreeCompiler::CreateStateTasksAndParameters()
 		}
 		
 		const int32 TasksNum = Nodes.Num() - TasksBegin;
+		check(ValidTaskNodeIndex.Num() == TasksNum);
 		if (const auto Validation = UE::StateTree::Compiler::IsValidCount8(TasksNum); Validation.DidFail())
 		{
 			Validation.Log(Log, TEXT("TasksNum"));
 			return false;
 		}
 
-		const int32 InstanceDataNum = InstanceDataIndex - FirstInstanceDataIndex[i];
+		// Create tasks
+		if (TasksNum > FStateTreeTasksCompletionStatus::MaxNumberOfTasksPerGroup)
+		{
+			Log.Reportf(EMessageSeverity::Error, LinkedParamsDesc,
+				TEXT("Exceeds the maximum number of tasks (%d)"), FStateTreeTasksCompletionStatus::MaxNumberOfTasksPerGroup);
+			bSucceeded = false;
+			continue;
+		}
+
+		const int32 InstanceDataNum = InstanceDataIndex - StateInfos[StateIndex].FirstInstanceDataIndex;
 		if (const auto Validation = UE::StateTree::Compiler::IsValidCount8(InstanceDataNum); Validation.DidFail())
 		{
 			Validation.Log(Log, TEXT("InstanceDataNum"));
@@ -801,13 +1039,82 @@ bool FStateTreeCompiler::CreateStateTasksAndParameters()
 		}
 
 		CompactState.TasksNum = uint8(TasksNum);
+		CompactState.EnabledTasksNum = uint8(EnabledTasksNum);
 		CompactState.InstanceDataNum = uint8(InstanceDataNum);
+
+		// Create completion mask
+		{
+			int32 StartBitIndex = 0;
+			if (CompactState.Parent.IsValid())
+			{
+				StartBitIndex = StateInfos[CompactState.Parent.Index].NextBitIndexForCompletionMask;
+			}
+			else
+			{
+				// Frame need an extra buffer for global tasks.
+				//Subtree do not contains global task.
+				const bool bFrameWithoutGlobalTasks = CompactState.Type == EStateTreeStateType::Subtree && StateIndex != 0;
+				StartBitIndex = bFrameWithoutGlobalTasks ? 0 : GlobalTaskEndBit;
+			}
+
+			const UE::StateTree::Compiler::FCompletionTasksMaskResult MaskResult = UE::StateTree::Compiler::MakeCompletionTasksMask(StartBitIndex, Tasks, ValidTaskNodeIndex);
+
+			const int32 CompletionTasksMaskBufferIndex = MaskResult.MaskBufferIndex;
+			if (const auto Validation = UE::StateTree::Compiler::IsValidCount8(CompletionTasksMaskBufferIndex); Validation.DidFail())
+			{
+				Validation.Log(Log, TEXT("CompletionTasksMaskBufferIndex"));
+				bSucceeded = false;
+				continue;
+			}
+			const int32 CompletionTasksMaskBitsOffset = MaskResult.MaskFirstTaskBitOffset;
+			if (const auto Validation = UE::StateTree::Compiler::IsValidCount8(CompletionTasksMaskBitsOffset); Validation.DidFail())
+			{
+				Validation.Log(Log, TEXT("CompletionTasksMaskBitsOffset"));
+				bSucceeded = false;
+				continue;
+			}
+
+			CompactState.CompletionTasksMask = MaskResult.Mask;
+			CompactState.CompletionTasksControl = (Schema && Schema->AllowTasksCompletion()) ? State->TasksCompletion : EStateTreeTaskCompletionType::Any;
+			CompactState.CompletionTasksMaskBufferIndex = static_cast<uint8>(CompletionTasksMaskBufferIndex);
+			CompactState.CompletionTasksMaskBitsOffset = static_cast<uint8>(CompletionTasksMaskBitsOffset);
+			StateInfos[StateIndex].NextBitIndexForCompletionMask = MaskResult.FullMaskEndTaskBitOffset;
+
+			// Find Frame and update the number of masks.
+			{
+				FStateTreeStateHandle FrameHandle = CompactStateHandle;
+				while (true)
+				{
+					const FCompactStateTreeState* ParentState = StateTree->GetStateFromHandle(FrameHandle);
+					check(ParentState);
+					if (!ParentState->Parent.IsValid())
+					{
+						break;
+					}
+					FrameHandle = ParentState->Parent;
+				}
+				FCompactStateTreeFrame* FoundFrame = StateTree->Frames.FindByPredicate([FrameHandle](const FCompactStateTreeFrame& Frame)
+					{
+						return Frame.RootState == FrameHandle;
+					});
+				if (FoundFrame == nullptr)
+				{
+					Log.Reportf(EMessageSeverity::Error, LinkedParamsDesc, TEXT("The parent frame can't be found"));
+					bSucceeded = false;
+					continue;
+				}
+
+				FoundFrame->NumberOfTasksStatusMasks = FMath::Max(FoundFrame->NumberOfTasksStatusMasks, static_cast<uint8>(CompactState.CompletionTasksMaskBufferIndex+1));
+			}
+		}
 
 		if (!CreateBindingsForNodes(Tasks, FStateTreeIndex16(TasksBegin), InstanceStructs))
 		{
 			bSucceeded = false;
 			continue;
 		}
+
+		StateInfos[StateIndex].bProcessed = true;
 	}
 	
 	return bSucceeded;
@@ -988,12 +1295,33 @@ bool FStateTreeCompiler::CreateStateTransitions()
 			CompactTransition.Trigger = Transition.Trigger;
 			CompactTransition.Priority = Transition.Priority;
 
-			CompactTransition.bTransitionEnabled = Transition.bTransitionEnabled;
-
-			if (Transition.State.LinkType == EStateTreeTransitionType::NextSelectableState)
+			if (Transition.Trigger == EStateTreeTransitionTrigger::OnDelegate)
 			{
-				CompactTransition.Fallback = EStateTreeSelectionFallback::NextSelectableSibling;
+				FPropertyBindingPath DelegateBindingPath(Transition.ID, GET_MEMBER_NAME_CHECKED(FStateTreeTransition, DelegateListener));
+
+				const FPropertyBindingBinding* Binding = EditorData->EditorBindings.FindBinding(DelegateBindingPath);
+
+				if (Binding == nullptr)
+				{
+					bTransitionSucceeded = false;
+					Log.Reportf(EMessageSeverity::Error,
+						TEXT("On Delegate Transition to '%s' requires to be bound to some delegate dispatcher."),
+						*Transition.State.Name.ToString());
+					continue;
+				}
+
+				CompactTransition.RequiredDelegateDispatcher = BindingsCompiler.GetDispatcherFromPath(Binding->GetSourcePath());
+				if (!CompactTransition.RequiredDelegateDispatcher.IsValid())
+				{
+					bTransitionSucceeded = false;
+					Log.Reportf(EMessageSeverity::Error,
+						TEXT("On Delegate Transition to '%s' is bound to unknown delegate dispatcher"),
+						*Transition.State.Name.ToString());
+					continue;
+				}
 			}
+
+			CompactTransition.bTransitionEnabled = Transition.bTransitionEnabled;
 
 			if (Transition.bDelayTransition)
 			{
@@ -1028,7 +1356,7 @@ bool FStateTreeCompiler::CreateStateTransitions()
 			}
 			
 			CompactTransition.State = FStateTreeStateHandle::Invalid;
-			if (!ResolveTransitionState(SourceState, Transition.State, CompactTransition.State))
+			if (!ResolveTransitionStateAndFallback(SourceState, Transition.State, CompactTransition.State, CompactTransition.Fallback))
 			{
 				bTransitionSucceeded = false;
 				continue;
@@ -1086,6 +1414,16 @@ bool FStateTreeCompiler::CreateStateTransitions()
 				}
 
 				BindingsCompiler.AddSourceStruct(Desc);
+			}
+
+			if (CompactTransition.bTransitionEnabled)
+			{
+				CompactState.bHasTickTriggerTransitions |= EnumHasAnyFlags(Transition.Trigger, EStateTreeTransitionTrigger::OnTick);
+				CompactState.bHasEventTriggerTransitions |= EnumHasAnyFlags(Transition.Trigger, EStateTreeTransitionTrigger::OnEvent);
+				CompactState.bHasDelegateTriggerTransitions |= EnumHasAnyFlags(Transition.Trigger, EStateTreeTransitionTrigger::OnDelegate);
+				CompactState.bHasSucceededTriggerTransitions |= EnumHasAnyFlags(Transition.Trigger, EStateTreeTransitionTrigger::OnStateCompleted);
+				CompactState.bHasSucceededTriggerTransitions |= EnumHasAnyFlags(Transition.Trigger, EStateTreeTransitionTrigger::OnStateSucceeded);
+				CompactState.bHasFailedTriggerTransitions |= EnumHasAnyFlags(Transition.Trigger, EStateTreeTransitionTrigger::OnStateFailed);
 			}
 
 			const int32 ConditionsBegin = Nodes.Num();
@@ -1193,7 +1531,7 @@ bool FStateTreeCompiler::CreateStateConsiderations()
 	return bSucceeded;
 }
 
-bool FStateTreeCompiler::CreateBindingsForNodes(TConstArrayView<FStateTreeEditorNode> EditorNodes, FStateTreeIndex16 NodesBegin, TArrayView<FInstancedStruct> Instances)
+bool FStateTreeCompiler::CreateBindingsForNodes(TConstArrayView<FStateTreeEditorNode> EditorNodes, FStateTreeIndex16 NodesBegin, TArray<FInstancedStruct>& Instances)
 {
 	check(NodesBegin.IsValid());
 
@@ -1209,9 +1547,6 @@ bool FStateTreeCompiler::CreateBindingsForNodes(TConstArrayView<FStateTreeEditor
 		}
 
 		FStateTreeNodeBase& Node = Nodes[NodeIndex++].GetMutable<FStateTreeNodeBase>();
-
-		const FStateTreeBindableStructDesc* BindableStruct = BindingsCompiler.GetSourceStructDescByID(EditorNode.ID);
-		check(BindableStruct);
 
 		FStateTreeIndex16 PropertyFunctionsBegin(Nodes.Num());
 		if (!CreatePropertyFunctionsForStruct(EditorNode.ID))
@@ -1242,10 +1577,14 @@ bool FStateTreeCompiler::CreateBindingsForNodes(TConstArrayView<FStateTreeEditor
 			InstanceView = FStateTreeDataView(Instance);
 		}
 
-		if (!CreateBindingsForStruct(*BindableStruct, InstanceView, PropertyFunctionsBegin, PropertyFunctionsEnd, Node.BindingsBatch))
 		{
-			bSucceeded = false;
-			continue;
+			const FStateTreeBindableStructDesc* BindableStruct = BindingsCompiler.GetSourceStructDescByID(EditorNode.ID);
+			check(BindableStruct);
+			if (!CreateBindingsForStruct(*BindableStruct, InstanceView, PropertyFunctionsBegin, PropertyFunctionsEnd, Node.BindingsBatch))
+			{
+				bSucceeded = false;
+				continue;
+			}
 		}
 	}
 
@@ -1254,32 +1593,47 @@ bool FStateTreeCompiler::CreateBindingsForNodes(TConstArrayView<FStateTreeEditor
 
 bool FStateTreeCompiler::CreateBindingsForStruct(const FStateTreeBindableStructDesc& TargetStruct, FStateTreeDataView TargetValue, FStateTreeIndex16 PropertyFuncsBegin, FStateTreeIndex16 PropertyFuncsEnd, FStateTreeIndex16& OutBatchIndex)
 {
-	TArray<FStateTreePropertyPathBinding> CopyBindings;
-	TArray<FStateTreePropertyPathBinding> ReferenceBindings;
+	FValidatedPathBindings Bindings;
 
 	// Check that the bindings for this struct are still all valid.
-	if (!GetAndValidateBindings(TargetStruct, TargetValue, CopyBindings, ReferenceBindings))
+	if (!GetAndValidateBindings(TargetStruct, TargetValue, Bindings))
 	{
 		return false;
 	}
 
-	int32 BatchIndex = INDEX_NONE;
+	// Copy Bindings
+	{
+		int32 BatchIndex = INDEX_NONE;
 
-	// Compile batch copy for this struct, we pass in all the bindings, the compiler will pick up the ones for the target structs.
-	if (!BindingsCompiler.CompileBatch(TargetStruct, CopyBindings, PropertyFuncsBegin, PropertyFuncsEnd, BatchIndex))
+		// Compile batch copy for this struct, we pass in all the bindings, the compiler will pick up the ones for the target structs.
+		if (!BindingsCompiler.CompileBatch(TargetStruct, Bindings.CopyBindings, PropertyFuncsBegin, PropertyFuncsEnd, BatchIndex))
+		{
+			return false;
+		}
+
+		if (const auto Validation = UE::StateTree::Compiler::IsValidIndex16(BatchIndex); Validation.DidFail())
+		{
+			Validation.Log(Log, TEXT("CopiesBatchIndex"), TargetStruct);
+			return false;
+		}
+
+		OutBatchIndex = FStateTreeIndex16(BatchIndex);
+	}
+
+	// Delegate Dispatcher
+	if (!BindingsCompiler.CompileDelegateDispatchers(TargetStruct, EditorData->CompiledDispatchers, Bindings.DelegateDispatchers, TargetValue))
 	{
 		return false;
 	}
 
-	if (const auto Validation = UE::StateTree::Compiler::IsValidIndex16(BatchIndex); Validation.DidFail())
+	// Delegate Listener
+	if (!BindingsCompiler.CompileDelegateListeners(TargetStruct, Bindings.DelegateListeners, TargetValue))
 	{
-		Validation.Log(Log, TEXT("BatchIndex"), TargetStruct);
 		return false;
 	}
 
-	OutBatchIndex = FStateTreeIndex16(BatchIndex);
-
-	if (!BindingsCompiler.CompileReferences(TargetStruct, ReferenceBindings, TargetValue, IDToStructValue))
+	// Reference Bindings
+	if (!BindingsCompiler.CompileReferences(TargetStruct, Bindings.ReferenceBindings, TargetValue, IDToStructValue))
 	{
 		return false;
 	}
@@ -1289,7 +1643,7 @@ bool FStateTreeCompiler::CreateBindingsForStruct(const FStateTreeBindableStructD
 
 bool FStateTreeCompiler::CreatePropertyFunctionsForStruct(FGuid StructID)
 {
-	for (const FStateTreePropertyPathBinding& Binding : EditorData->EditorBindings.GetBindings())
+	for (const FPropertyBindingBinding& Binding : EditorData->EditorBindings.GetBindings())
 	{
 		if (Binding.GetTargetPath().GetStructID() != StructID)
 		{
@@ -1319,7 +1673,13 @@ bool FStateTreeCompiler::CreatePropertyFunction(const FStateTreeEditorNode& Func
 		return false;
 	}
 
-	FStateTreeNodeBase* Node = CreateNodeWithSharedInstanceData(nullptr, UE::StateTree::Editor::PropertyFunctionStateName, FuncEditorNode, EStateTreeBindableStructSource::PropertyFunction);
+	FStateTreeBindableStructDesc StructDesc;
+	StructDesc.StatePath = UE::StateTree::Editor::PropertyFunctionStateName;
+	StructDesc.ID = FuncEditorNode.ID;
+	StructDesc.Name = FuncEditorNode.GetName();
+	StructDesc.DataSource = EStateTreeBindableStructSource::PropertyFunction;
+
+	FStateTreeNodeBase* Node = CreateNodeWithSharedInstanceData(nullptr, FuncEditorNode, StructDesc);
 	if(Node == nullptr)
 	{
 		return false;
@@ -1347,7 +1707,7 @@ bool FStateTreeCompiler::CreatePropertyFunction(const FStateTreeEditorNode& Func
 }
 
 template<class T>
-T* FStateTreeCompiler::CreateNodeWithSharedInstanceData(UStateTreeState* State, const FString& StatePath, const FStateTreeEditorNode& EditorNode, EStateTreeBindableStructSource StructSource)
+T* FStateTreeCompiler::CreateNodeWithSharedInstanceData(UStateTreeState* State, const FStateTreeEditorNode& EditorNode, FStateTreeBindableStructDesc& StructDesc)
 {
 	if (!EditorNode.Node.IsValid())
 	{
@@ -1355,12 +1715,6 @@ T* FStateTreeCompiler::CreateNodeWithSharedInstanceData(UStateTreeState* State, 
 	}
 
 	check(EditorNode.Node.GetScriptStruct()->IsChildOf<T>());
-
-	FStateTreeBindableStructDesc StructDesc;
-	StructDesc.StatePath = StatePath;
-	StructDesc.ID = EditorNode.ID;
-	StructDesc.Name = EditorNode.GetName();
-	StructDesc.DataSource = StructSource;
 
 	// Check that item has valid instance initialized.
 	if (!EditorNode.Instance.IsValid() && EditorNode.InstanceObject == nullptr)
@@ -1405,7 +1759,7 @@ T* FStateTreeCompiler::CreateNodeWithSharedInstanceData(UStateTreeState* State, 
 		// Object Instance
 		check(EditorNode.InstanceObject != nullptr);
 
-		UObject* Instance = DuplicateObject(EditorNode.InstanceObject, StateTree);
+		UObject* Instance = UE::StateTree::Compiler::DuplicateInstanceObject(Log, StructDesc, EditorNode.ID, EditorNode.InstanceObject, StateTree);
 		FInstancedStruct Wrapper;
 		Wrapper.InitializeAs<FStateTreeInstanceObjectWrapper>(Instance);
 		const int32 InstanceIndex = SharedInstanceStructs.Add(MoveTemp(Wrapper));
@@ -1437,7 +1791,7 @@ T* FStateTreeCompiler::CreateNodeWithSharedInstanceData(UStateTreeState* State, 
 	return RawNode.GetMutablePtr<T>();
 }
 
-bool FStateTreeCompiler::ResolveTransitionState(const UStateTreeState* SourceState, const FStateTreeStateLink& Link, FStateTreeStateHandle& OutTransitionHandle) const 
+bool FStateTreeCompiler::ResolveTransitionStateAndFallback(const UStateTreeState* SourceState, const FStateTreeStateLink& Link, FStateTreeStateHandle& OutTransitionHandle, EStateTreeSelectionFallback& OutFallback) const 
 {
 	if (Link.LinkType == EStateTreeTransitionType::GotoState)
 	{
@@ -1491,39 +1845,52 @@ bool FStateTreeCompiler::ResolveTransitionState(const UStateTreeState* SourceSta
 	else if(Link.LinkType == EStateTreeTransitionType::Failed)
 	{
 		OutTransitionHandle = FStateTreeStateHandle::Failed;
-		return true;
 	}
 	else if(Link.LinkType == EStateTreeTransitionType::Succeeded)
 	{
 		OutTransitionHandle = FStateTreeStateHandle::Succeeded;
-		return true;
 	}
 	else if(Link.LinkType == EStateTreeTransitionType::None)
 	{
 		OutTransitionHandle = FStateTreeStateHandle::Invalid;
-		return true;
 	}
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	else if (Link.LinkType == EStateTreeTransitionType::NotSet)
 	{
 		OutTransitionHandle = FStateTreeStateHandle::Invalid;
-		return false;
 	}
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	
+
+	if (Link.LinkType == EStateTreeTransitionType::NextSelectableState)
+	{
+		OutFallback = EStateTreeSelectionFallback::NextSelectableSibling;
+	}
+	else
+	{
+		OutFallback = EStateTreeSelectionFallback::None;
+	}
+
 	return true;
 }
 
 bool FStateTreeCompiler::CreateCondition(UStateTreeState& State, const FString& StatePath, const FStateTreeEditorNode& CondNode, const EStateTreeExpressionOperand Operand, const int8 DeltaIndent)
 {
-	if (!CondNode.Node.IsValid())
-	{
-		// Empty line in conditions array, just silently ignore.
-		return true;
-	}
+	FStateTreeBindableStructDesc StructDesc;
+	StructDesc.StatePath = StatePath;
+	StructDesc.ID = CondNode.ID;
+	StructDesc.Name = CondNode.GetName();
+	StructDesc.DataSource = EStateTreeBindableStructSource::Condition;
 
-	if (FStateTreeConditionBase* Cond = CreateNodeWithSharedInstanceData<FStateTreeConditionBase>(&State, StatePath, CondNode, EStateTreeBindableStructSource::Condition))
+	if (FStateTreeConditionBase* Cond = CreateNodeWithSharedInstanceData<FStateTreeConditionBase>(&State, CondNode, StructDesc))
 	{
+		if (Cond->EvaluationMode == EStateTreeConditionEvaluationMode::ForcedFalse
+			|| Cond->EvaluationMode == EStateTreeConditionEvaluationMode::ForcedTrue)
+		{
+			Log.Reportf(EMessageSeverity::Info, StructDesc, 
+						TEXT("The condition result will always be %s."),
+						Cond->EvaluationMode == EStateTreeConditionEvaluationMode::ForcedTrue ? TEXT("True") : TEXT("False"));
+		}
+
 		Cond->Operand = Operand;
 		Cond->DeltaIndent = DeltaIndent;
 		return true;
@@ -1570,13 +1937,13 @@ bool FStateTreeCompiler::CreateConsiderations(UStateTreeState& State, const FStr
 
 bool FStateTreeCompiler::CreateConsideration(UStateTreeState& State, const FString& StatePath, const FStateTreeEditorNode& ConsiderationNode, const EStateTreeExpressionOperand Operand, const int8 DeltaIndent)
 {
-	if (!ConsiderationNode.Node.IsValid())
-	{
-		// Empty line in conditions array, just silently ignore.
-		return true;
-	}
+	FStateTreeBindableStructDesc StructDesc;
+	StructDesc.StatePath = StatePath;
+	StructDesc.ID = ConsiderationNode.ID;
+	StructDesc.Name = ConsiderationNode.GetName();
+	StructDesc.DataSource = EStateTreeBindableStructSource::Consideration;
 
-	if (FStateTreeConsiderationBase* Consideration = CreateNodeWithSharedInstanceData<FStateTreeConsiderationBase>(&State, StatePath, ConsiderationNode, EStateTreeBindableStructSource::Consideration))
+	if (FStateTreeConsiderationBase* Consideration = CreateNodeWithSharedInstanceData<FStateTreeConsiderationBase>(&State, ConsiderationNode, StructDesc))
 	{
 		Consideration->Operand = Operand;
 		Consideration->DeltaIndent = DeltaIndent;
@@ -1604,7 +1971,7 @@ bool FStateTreeCompiler::CompileAndValidateNode(const UStateTreeState* SourceSta
 			{
 				FStateTreeStateLink& StateLink = *static_cast<FStateTreeStateLink*>(const_cast<void*>(It->Value));
 
-				if (!ResolveTransitionState(SourceState, StateLink, StateLink.StateHandle))
+				if (!ResolveTransitionStateAndFallback(SourceState, StateLink, StateLink.StateHandle, StateLink.Fallback))
 				{
 					return false;
 				}
@@ -1624,17 +1991,18 @@ bool FStateTreeCompiler::CompileAndValidateNode(const UStateTreeState* SourceSta
 		return false;
 	}
 
-	TArray<FText> ValidationErrors;
-	const EDataValidationResult Result = Node.Compile(InstanceData, ValidationErrors);
+	const FStateTreeBindingLookup& BindingLookup = FStateTreeBindingLookup(EditorData);
+	UE::StateTree::FCompileNodeContext CompileContext(InstanceData, NodeDesc, BindingLookup);
+	const EDataValidationResult Result = Node.Compile(CompileContext);
 
-	if (Result == EDataValidationResult::Invalid && ValidationErrors.IsEmpty())
+	if (Result == EDataValidationResult::Invalid && CompileContext.ValidationErrors.IsEmpty())
 	{
 		Log.Report(EMessageSeverity::Error, NodeDesc, TEXT("Node validation failed."));
 	}
 	else
 	{
 		const EMessageSeverity::Type Severity = Result == EDataValidationResult::Invalid ? EMessageSeverity::Error : EMessageSeverity::Warning;
-		for (const FText& Error : ValidationErrors)
+		for (const FText& Error : CompileContext.ValidationErrors)
 		{
 			Log.Report(Severity, NodeDesc, Error.ToString());
 		}
@@ -1704,8 +2072,7 @@ bool FStateTreeCompiler::CreateTask(UStateTreeState* State, const FStateTreeEdit
 	{
 		// Object Instance
 		check(TaskNode.InstanceObject != nullptr);
-
-		UObject* Instance = DuplicateObject(TaskNode.InstanceObject, StateTree);
+		UObject* Instance = UE::StateTree::Compiler::DuplicateInstanceObject(Log, StructDesc, TaskNode.ID, TaskNode.InstanceObject, StateTree);
 		FInstancedStruct Wrapper;
 		Wrapper.InitializeAs<FStateTreeInstanceObjectWrapper>(Instance);
 		const int32 InstanceIndex = InstanceStructs.Add(MoveTemp(Wrapper));
@@ -1724,6 +2091,11 @@ bool FStateTreeCompiler::CreateTask(UStateTreeState* State, const FStateTreeEdit
 	}
 
 	StructDesc.DataHandle = Task.InstanceDataHandle;
+
+	if (!Task.bTaskEnabled)
+	{
+		Log.Reportf(EMessageSeverity::Info, StructDesc, TEXT("Task is disabled and will have no effect."));
+	}
 
 	if (!CompileAndValidateNode(State, StructDesc, Node,  InstanceDataView))
 	{
@@ -1793,7 +2165,7 @@ bool FStateTreeCompiler::CreateEvaluator(const FStateTreeEditorNode& EvalNode, c
 		// Object Instance
 		check(EvalNode.InstanceObject != nullptr);
 
-		UObject* Instance = DuplicateObject(EvalNode.InstanceObject, StateTree);
+		UObject* Instance = UE::StateTree::Compiler::DuplicateInstanceObject(Log, StructDesc, EvalNode.ID, EvalNode.InstanceObject, StateTree);
 		FInstancedStruct Wrapper;
 		Wrapper.InitializeAs<FStateTreeInstanceObjectWrapper>(Instance);
 		const int32 InstanceIndex = InstanceStructs.Add(MoveTemp(Wrapper));
@@ -1824,9 +2196,9 @@ bool FStateTreeCompiler::CreateEvaluator(const FStateTreeEditorNode& EvalNode, c
 	return true;
 }
 
-bool FStateTreeCompiler::IsPropertyOfTypeOrChild(UScriptStruct& Type, const FStateTreeBindableStructDesc& Struct, FStateTreePropertyPath Path) const
+bool FStateTreeCompiler::IsPropertyOfTypeOrChild(UScriptStruct& Type, const FStateTreeBindableStructDesc& Struct, FPropertyBindingPath Path) const
 {
-	TArray<FStateTreePropertyPathIndirection> Indirection;
+	TArray<FPropertyBindingPathIndirection> Indirection;
 	const bool bResolved = Path.ResolveIndirections(Struct.Struct, Indirection);
 	
 	if (bResolved && Indirection.Num() > 0)
@@ -1843,11 +2215,11 @@ bool FStateTreeCompiler::IsPropertyOfTypeOrChild(UScriptStruct& Type, const FSta
 	return false;
 }
 
-bool FStateTreeCompiler::ValidateStructRef(const FStateTreeBindableStructDesc& SourceStruct, FStateTreePropertyPath SourcePath,
-											const FStateTreeBindableStructDesc& TargetStruct, FStateTreePropertyPath TargetPath) const
+bool FStateTreeCompiler::ValidateStructRef(const FStateTreeBindableStructDesc& SourceStruct, FPropertyBindingPath SourcePath,
+											const FStateTreeBindableStructDesc& TargetStruct, FPropertyBindingPath TargetPath) const
 {
 	FString ResolveError;
-	TArray<FStateTreePropertyPathIndirection> TargetIndirection;
+	TArray<FPropertyBindingPathIndirection> TargetIndirection;
 	if (!TargetPath.ResolveIndirections(TargetStruct.Struct, TargetIndirection, &ResolveError))
 	{
 		// This will later be reported by the bindings compiler.
@@ -1873,7 +2245,7 @@ bool FStateTreeCompiler::ValidateStructRef(const FStateTreeBindableStructDesc& S
 		return false;
 	}
 
-	TArray<FStateTreePropertyPathIndirection> SourceIndirection;
+	TArray<FPropertyBindingPathIndirection> SourceIndirection;
 	if (!SourcePath.ResolveIndirections(SourceStruct.Struct, SourceIndirection, &ResolveError))
 	{
 		// This will later be reported by the bindings compiler.
@@ -1929,12 +2301,11 @@ bool FStateTreeCompiler::ValidateStructRef(const FStateTreeBindableStructDesc& S
 }
 
 
-bool FStateTreeCompiler::GetAndValidateBindings(const FStateTreeBindableStructDesc& TargetStruct, FStateTreeDataView TargetValue, TArray<FStateTreePropertyPathBinding>& OutCopyBindings, TArray<FStateTreePropertyPathBinding>& OutReferenceBindings) const
+bool FStateTreeCompiler::GetAndValidateBindings(const FStateTreeBindableStructDesc& TargetStruct, FStateTreeDataView TargetValue, FValidatedPathBindings& OutValidatedBindings) const
 {
 	check(EditorData);
 	
-	OutCopyBindings.Reset();
-	OutReferenceBindings.Reset();
+	OutValidatedBindings = FValidatedPathBindings();
 
 	// If target struct is not set, nothing to do.
 	if (TargetStruct.Struct == nullptr)
@@ -1944,12 +2315,42 @@ bool FStateTreeCompiler::GetAndValidateBindings(const FStateTreeBindableStructDe
 
 	bool bSucceeded = true;
 
+	// Handle sources. Need to handle them now while we have the instance.
+	for (FStateTreePropertyPathBinding& Binding : EditorData->EditorBindings.GetMutableBindings())
+	{
+		if (Binding.GetSourcePath().GetStructID() == TargetStruct.ID)
+		{
+			if (IsPropertyOfTypeOrChild(*FStateTreeDelegateDispatcher::StaticStruct(), TargetStruct, Binding.GetSourcePath()))
+			{
+				FStateTreePropertyPathBinding& BindingCopy = OutValidatedBindings.DelegateDispatchers.Add_GetRef(Binding);
+				BindingCopy.SetSourceDataHandle(TargetStruct.DataHandle);
+			}
+		}
+	}
+
+	// Handle targets.
 	for (FStateTreePropertyPathBinding& Binding : EditorData->EditorBindings.GetMutableBindings())
 	{
 		if (Binding.GetTargetPath().GetStructID() != TargetStruct.ID)
 		{
 			continue;
 		}
+
+		TArray<FStateTreePropertyPathBinding>* OutputBindings = nullptr;
+		if (IsPropertyOfTypeOrChild(*FStateTreeDelegateListener::StaticStruct(), TargetStruct, Binding.GetTargetPath()))
+		{
+			OutputBindings = &OutValidatedBindings.DelegateListeners;
+		}
+		else if (IsPropertyOfTypeOrChild(*FStateTreePropertyRef::StaticStruct(), TargetStruct, Binding.GetTargetPath()))
+		{
+			OutputBindings = &OutValidatedBindings.ReferenceBindings;
+		}
+		else
+		{
+			OutputBindings = &OutValidatedBindings.CopyBindings;
+		}
+
+		check(OutputBindings);
 
 		// Source must be one of the source structs we have discovered in the tree.
 		const FGuid SourceStructID = Binding.GetSourcePath().GetStructID();
@@ -1976,21 +2377,36 @@ bool FStateTreeCompiler::GetAndValidateBindings(const FStateTreeBindableStructDe
 		}
 		
 		// Source must be accessible by the target struct via all execution paths.
-		TArray<FStateTreeBindableStructDesc> AccessibleStructs;
-		EditorData->GetAccessibleStructs(Binding.GetTargetPath().GetStructID(), AccessibleStructs);
+		TArray<TInstancedStruct<FPropertyBindingBindableStructDescriptor>> AccessibleStructs;
+		EditorData->GetBindableStructs(Binding.GetTargetPath().GetStructID(), AccessibleStructs);
 
-		const bool bSourceAccessible = AccessibleStructs.ContainsByPredicate([SourceStructID](const FStateTreeBindableStructDesc& Structs)
+		const bool bSourceAccessible = AccessibleStructs.ContainsByPredicate([SourceStructID](TConstStructView<FPropertyBindingBindableStructDescriptor> Struct)
 			{
-				return (Structs.ID == SourceStructID);
+				return (Struct.Get().ID == SourceStructID);
 			});
 
 		if (!bSourceAccessible)
 		{
-			Log.Reportf(EMessageSeverity::Error, TargetStruct,
-						TEXT("Property at %s cannot be bound to %s, because the binding source %s is not updated before %s in the tree."),
-						*UE::StateTree::GetDescAndPathAsString(*SourceStruct, Binding.GetSourcePath()),
-						*UE::StateTree::GetDescAndPathAsString(TargetStruct, Binding.GetTargetPath()),
-						*SourceStruct->ToString(), *TargetStruct.ToString());
+			TInstancedStruct<FPropertyBindingBindableStructDescriptor> SourceStructDescriptor;
+			const bool bFoundSourceStructDescriptor = EditorData->GetBindableStructByID(SourceStructID, SourceStructDescriptor);
+			if (bFoundSourceStructDescriptor
+				&& SourceStructDescriptor.Get<FStateTreeBindableStructDesc>().DataSource == EStateTreeBindableStructSource::Task
+				&& !UE::StateTree::AcceptTaskInstanceData(TargetStruct.DataSource))
+			{
+				Log.Reportf(EMessageSeverity::Error, TargetStruct,
+					TEXT("Property at %s cannot be bound to %s, because the binding source %s is a task instance data that is possibly not instantiated before %s in the tree."),
+					* UE::StateTree::GetDescAndPathAsString(*SourceStruct, Binding.GetSourcePath()),
+					* UE::StateTree::GetDescAndPathAsString(TargetStruct, Binding.GetTargetPath()),
+					* SourceStruct->ToString(), * TargetStruct.ToString());
+			}
+			else
+			{
+				Log.Reportf(EMessageSeverity::Error, TargetStruct,
+					TEXT("Property at %s cannot be bound to %s, because the binding source %s is not updated before %s in the tree."),
+					*UE::StateTree::GetDescAndPathAsString(*SourceStruct, Binding.GetSourcePath()),
+					*UE::StateTree::GetDescAndPathAsString(TargetStruct, Binding.GetTargetPath()),
+					*SourceStruct->ToString(), *TargetStruct.ToString());
+			}
 			bSucceeded = false;
 			continue;
 		}
@@ -2027,7 +2443,7 @@ bool FStateTreeCompiler::GetAndValidateBindings(const FStateTreeBindableStructDe
 			continue;
 		}
 		
-		FStateTreePropertyPathBinding BindingCopy(Binding);
+		FStateTreePropertyPathBinding& BindingCopy = OutputBindings->Add_GetRef(Binding);
 		BindingCopy.SetSourceDataHandle(SourceStruct->DataHandle);
 
 		// Special case for AnyEnum. StateTreeBindingExtension allows AnyEnums to bind to other enum types.
@@ -2047,15 +2463,6 @@ bool FStateTreeCompiler::GetAndValidateBindings(const FStateTreeBindableStructDe
 			}
 		}
 
-		if (IsPropertyOfTypeOrChild(*FStateTreePropertyRef::StaticStruct(), TargetStruct, Binding.GetTargetPath()))
-		{
-			OutReferenceBindings.Add(BindingCopy);
-		}
-		else
-		{
-			OutCopyBindings.Add(BindingCopy);
-		}
-		
 		// Check if the bindings is for struct ref and validate the types.
 		if (!ValidateStructRef(*SourceStruct, Binding.GetSourcePath(), TargetStruct, Binding.GetTargetPath()))
 		{
@@ -2088,8 +2495,8 @@ bool FStateTreeCompiler::GetAndValidateBindings(const FStateTreeBindableStructDe
 
 		if (UE::StateTree::PropertyRefHelpers::IsPropertyRef(*Property))
 		{
-			TArray<FStateTreePropertyPathIndirection> TargetIndirections;
-			FStateTreePropertyPath TargetPath(TargetStruct.ID, PropertyName);
+			TArray<FPropertyBindingPathIndirection> TargetIndirections;
+			FPropertyBindingPath TargetPath(TargetStruct.ID, PropertyName);
 			if (!TargetPath.ResolveIndirectionsWithValue(TargetValue, TargetIndirections))
 			{
 				Log.Reportf(EMessageSeverity::Error, TargetStruct,
@@ -2103,7 +2510,7 @@ bool FStateTreeCompiler::GetAndValidateBindings(const FStateTreeBindableStructDe
 				const void* PropertyRef = TargetIndirections.Last().GetPropertyAddress();
 				const bool bIsOptional = UE::StateTree::PropertyRefHelpers::IsPropertyRefMarkedAsOptional(*Property, PropertyRef);
 
-				if (bIsOptional == false && !IsPropertyBound(PropertyName, OutReferenceBindings))
+				if (bIsOptional == false && !IsPropertyBound(PropertyName, OutValidatedBindings.ReferenceBindings))
 				{
 					Log.Reportf(EMessageSeverity::Error, TargetStruct,
 						TEXT("Property reference '%s' on % s is expected to have a binding."),
@@ -2120,7 +2527,9 @@ bool FStateTreeCompiler::GetAndValidateBindings(const FStateTreeBindableStructDe
 			if (Usage == EStateTreePropertyUsage::Input)
 			{
 				// Make sure that an Input property is bound unless marked optional.
-				if (bIsOptional == false && !IsPropertyBound(PropertyName, OutCopyBindings))
+				if (bIsOptional == false
+					&& !IsPropertyBound(PropertyName, OutValidatedBindings.CopyBindings)
+					&& !IsPropertyBound(PropertyName, OutValidatedBindings.DelegateListeners))
 				{
 					Log.Reportf(EMessageSeverity::Error, TargetStruct,
 						TEXT("Input property '%s' on %s is expected to have a binding."),
@@ -2131,7 +2540,7 @@ bool FStateTreeCompiler::GetAndValidateBindings(const FStateTreeBindableStructDe
 			}
 			else if (Usage == EStateTreePropertyUsage::Context)
 			{
-				// Make sure that an Context property is manually or automatically bound. 
+				// Make sure a Context property is manually or automatically bound.
 				const UStruct* ContextObjectType = nullptr; 
 				if (const FStructProperty* StructProperty = CastField<FStructProperty>(Property))
 				{
@@ -2151,7 +2560,7 @@ bool FStateTreeCompiler::GetAndValidateBindings(const FStateTreeBindableStructDe
 					continue;
 				}
 
-				const bool bIsBound = IsPropertyBound(PropertyName, OutCopyBindings);
+				const bool bIsBound = IsPropertyBound(PropertyName, OutValidatedBindings.CopyBindings);
 
 				if (!bIsBound)
 				{
@@ -2160,7 +2569,7 @@ bool FStateTreeCompiler::GetAndValidateBindings(const FStateTreeBindableStructDe
 					if (Desc.IsValid())
 					{
 						// Add automatic binding to Context data.
-						OutCopyBindings.Emplace(FStateTreePropertyPath(Desc.ID), FStateTreePropertyPath(TargetStruct.ID, PropertyName));
+						OutValidatedBindings.CopyBindings.Emplace(FPropertyBindingPath(Desc.ID), FPropertyBindingPath(TargetStruct.ID, PropertyName));
 					}
 					else
 					{

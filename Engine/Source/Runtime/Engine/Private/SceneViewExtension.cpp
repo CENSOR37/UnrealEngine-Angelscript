@@ -7,6 +7,10 @@
 // FSceneViewExtensionBase
 //
 
+FSceneViewExtensionBase::FSceneViewExtensionBase(const FAutoRegister&)
+{
+}
+
 FSceneViewExtensionBase::~FSceneViewExtensionBase()
 {
 	// The engine stores view extensions by TWeakPtr<ISceneViewExtension>,
@@ -98,12 +102,6 @@ void FSceneViewExtensions::ForEachActiveViewExtension(
 }
 
 // @todo viewext : We should cache all the active extensions in OnStartFrame somewhere
-const TArray<FSceneViewExtensionRef> FSceneViewExtensions::GatherActiveExtensions(FViewport* InViewport /* = nullptr */) const
-{
-	FSceneViewExtensionContext Context(InViewport);
-	return GatherActiveExtensions(Context);
-}
-
 const TArray<FSceneViewExtensionRef> FSceneViewExtensions::GatherActiveExtensions(const FSceneViewExtensionContext& InContext) const
 {
 	TArray<FSceneViewExtensionRef> ActiveExtensions;

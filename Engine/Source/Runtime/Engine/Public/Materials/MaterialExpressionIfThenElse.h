@@ -9,31 +9,28 @@
 #include "Materials/MaterialExpression.h"
 #include "MaterialExpressionIfThenElse.generated.h"
 
-UCLASS(collapsecategories, hidecategories = Object, MinimalAPI, meta=(MaterialControlFlow))
+
+UCLASS(collapsecategories, hidecategories = Object, MinimalAPI)
 class UMaterialExpressionIfThenElse : public UMaterialExpression
 {
-	GENERATED_UCLASS_BODY()
+	GENERATED_BODY()
 
-	UPROPERTY()
-	FExpressionExecOutput Then;
-
-	UPROPERTY()
-	FExpressionExecOutput Else;
-
+public:
+	
 	UPROPERTY()
 	FExpressionInput Condition;
 
+	UPROPERTY()
+	FExpressionInput True;
+
+	UPROPERTY()
+	FExpressionInput False;
+	
 	//~ Begin UMaterialExpression Interface
 #if WITH_EDITOR
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
+	virtual void Build(MIR::FEmitter& Emitter) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-	virtual uint32 GetInputType(int32 InputIndex) override;
-	virtual bool HasExecInput() override { return true; }
-
-	virtual bool GenerateHLSLStatements(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope) const override;
+	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
 #endif
 	//~ End UMaterialExpression Interface
 };
-
-
-

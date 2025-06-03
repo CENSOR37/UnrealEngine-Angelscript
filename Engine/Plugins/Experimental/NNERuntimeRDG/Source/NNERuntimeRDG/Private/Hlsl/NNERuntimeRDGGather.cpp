@@ -2,13 +2,13 @@
 
 #include "NNERuntimeRDGGather.h"
 
-#include "NNEAttributeMap.h"
+#include "Helper/NNERuntimeRDGHelperGather.h"
 #include "NNEHlslShadersGatherCS.h"
 #include "NNEHlslShadersLog.h"
-#include "NNERuntimeRDGHelperGather.h"
+#include "NNERuntimeRDGDataAttributeMap.h"
 #include "NNERuntimeRDGHlslHelper.h"
+#include "NNERuntimeRDGTensor.h"
 #include "NNETypes.h"
-#include "NNETensor.h"
 
 namespace UE::NNERuntimeRDG::Private::Hlsl
 {
@@ -31,13 +31,13 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 
 	public:
 
-		virtual int PrepareOutputs(TConstArrayView<NNE::Internal::FTensorRef> InputTensors, TArrayView<NNE::Internal::FTensorRef> OutputTensors) override
+		virtual int PrepareOutputs(TConstArrayView<FTensorRef> InputTensors, TArrayView<FTensorRef> OutputTensors) override
 		{
 			check(InputTensors.Num() == 2)
 			check(OutputTensors.Num() == 1)
 
-			const NNE::Internal::FTensor& DataTensor = *InputTensors[0];
-			const NNE::Internal::FTensor& IndicesTensor = *InputTensors[1];
+			const FTensor& DataTensor = *InputTensors[0];
+			const FTensor& IndicesTensor = *InputTensors[1];
 			const NNE::FTensorShape& DataShape = DataTensor.GetShape();
 			const NNE::FTensorShape& IndicesShape = IndicesTensor.GetShape();
 
@@ -65,12 +65,12 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 
 			OutputTensors[0]->SetShape(OutputShape);
 
-			Internal::CPUHelper::Gather::Apply(DataTensor, IndicesTensor, Axis, *OutputTensors[0]);
+			CPUHelper::Gather::Apply(DataTensor, IndicesTensor, Axis, *OutputTensors[0]);
 
 			return 0;
 		};
 		
-		virtual bool Initialize(TConstArrayView<NNE::FTensorDesc> InputTensorDescs, TConstArrayView<NNE::FTensorDesc> OutputTensorDescs, const NNE::FAttributeMap& Attributes) override
+		virtual bool Initialize(TConstArrayView<NNE::FTensorDesc> InputTensorDescs, TConstArrayView<NNE::FTensorDesc> OutputTensorDescs, const NNERuntimeRDGData::Internal::FAttributeMap& Attributes) override
 		{
 			check(InputTensorDescs.Num() == 2)
 			check(OutputTensorDescs.Num() == 1)
@@ -114,7 +114,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 
 			// Set parameters
 			TGatherCS::FParameters* Parameters = GraphBuilder.AllocParameters<TGatherCS::FParameters>();
-			TGatherCS::FillInParameters(Axis, Data, Indices, *Parameters);
+			TGatherCS::FillInParameters(Axis, Data.GetShape(), Indices.GetShape(), *Parameters);
 			Parameters->Data = GraphBuilder.CreateSRV(FRDGBufferSRVDesc(Data.GetBuffer(), PF_R32_FLOAT));
 			// NOTE: Indices tensor can be int64, but UE lacks support of int64 buffers. Here we use a 32-bit pixel format and 
 			// in the shader we discard the upper 32-bits of each value. This means that index values need to be representable by 32 bits
@@ -141,12 +141,12 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 		}
 	};
 
-	bool ValidateGatherOperator(const NNE::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputShapes)
+	bool ValidateGatherOperator(const NNERuntimeRDGData::Internal::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputShapes)
 	{
 		bool bIsValid = true;
 
 		FAttributeValidator AttributeValidator;
-		AttributeValidator.AddOptional(TEXT("axis"), ENNEAttributeDataType::Int32);
+		AttributeValidator.AddOptional(TEXT("axis"), ENNERuntimeRDGDataAttributeDataType::Int32);
 		bIsValid &= AttributeValidator.Validate(AttributeMap);
 
 		FInputValidator InputValidator;

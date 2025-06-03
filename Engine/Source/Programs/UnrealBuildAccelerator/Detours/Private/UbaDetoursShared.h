@@ -19,14 +19,22 @@ namespace uba
 
 	void Rpc_WriteLog(const tchar* text, u64 textCharLength, bool printInSession, bool isError);
 	void Rpc_WriteLogf(const tchar* format, ...);
+	void Rpc_ResolveCallstack(StringBufferBase& out, u32 skipCallstackCount, void* context);
 
 	const tchar* GetApplicationShortName();
 	bool FixPath(StringBufferBase& out, const tchar* path);
+	
+	void PopulateVfs(BinaryReader& vfsReader);
+	bool IsVfsEnabled();
+	bool DevirtualizePath(StringBufferBase& path);
+	bool VirtualizePath(StringBufferBase& path);
+	void LogVfsInfo();
 
 	#if UBA_DEBUG_LOG_ENABLED
-		#define DEBUG_LOG_PREFIX(Prefix, Command, ...) \
+		#define DEBUG_LOG_PREFIX(Prefix, Command, fmt, ...) \
 			LogScope STRING_JOIN(ls, __LINE__); \
-			if (isLogging()) WriteDebugLogWithPrefix(#Prefix, STRING_JOIN(ls, __LINE__), Command, __VA_ARGS__); \
+			UBA_FMT_CHECK(fmt, ##__VA_ARGS__); \
+			if (isLogging()) WriteDebugLogWithPrefix(#Prefix, STRING_JOIN(ls, __LINE__), Command, fmt, ##__VA_ARGS__); \
 
 		//#define DEBUG_LOG_DETOURED(Command, ...) 
 		#define DEBUG_LOG_DETOURED(Command, ...) DEBUG_LOG_PREFIX(D, Command, __VA_ARGS__)
@@ -35,7 +43,7 @@ namespace uba
 		//#define DEBUG_LOG_PIPE(Command, ...) ts.leave(); DEBUG_LOG_PREFIX(P, Command, __VA_ARGS__)
 		#define DEBUG_LOG_PIPE(Command, ...) ts.Leave();
 		//#define DEBUG_LOG(...)
-		#define DEBUG_LOG(...) { if (isLogging()) WriteDebugLog(__VA_ARGS__); }
+		#define DEBUG_LOG(fmt, ...) { UBA_FMT_CHECK(fmt, ##__VA_ARGS__); if (isLogging()) WriteDebugLog(fmt, ##__VA_ARGS__); }
 	#else
 		#define DEBUG_LOG(...) {}
 		#define DEBUG_LOG_DETOURED(Command, ...) {}
@@ -113,8 +121,8 @@ namespace uba
 		u32 lastError;
 	};
 
-	inline bool CanDetour(const tchar* file) { return !t_disallowDetour && g_rules->CanDetour(file); }
-	inline bool KeepInMemory(const StringView& fileName) { return g_allowKeepFilesInMemory && g_rules->KeepInMemory(fileName, g_systemTemp.data, g_runningRemote); }
+	inline bool KeepInMemory(const StringView& fileName, bool isWrite) { return g_allowKeepFilesInMemory && g_rules->KeepInMemory(fileName, g_systemTemp.data, g_runningRemote, isWrite); }
+	bool CouldBeCompressedFile(const StringView& fileName);
 
 	void Shared_WriteConsole(const char* chars, u32 charCount, bool isError);
 	void Shared_WriteConsole(const wchar_t* chars, u32 charCount, bool isError);
@@ -125,4 +133,11 @@ namespace uba
 
 	template<typename T> struct VariableMem { template<typename... Args> void Create(Args&&... args) { new (data) T(args...); }; u64 data[AlignUp(sizeof(T), sizeof(u64)) / sizeof(u64)]; };
 	#define VARIABLE_MEM(type, name) VariableMem<type> name##Mem; type& name = (type&)name##Mem.data;
+
+	#define RPC_MESSAGE(messageName, timerName) \
+		DEBUG_LOG(TC("RPC_MESSAGE %s"), TC(#messageName)); \
+		TimerScope ts(g_stats.timerName); \
+		SCOPED_WRITE_LOCK(g_communicationLock, pcs); \
+		BinaryWriter writer; \
+		writer.WriteByte(MessageType_##messageName);
 }

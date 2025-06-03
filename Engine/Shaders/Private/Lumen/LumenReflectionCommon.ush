@@ -16,11 +16,10 @@
 
 #define FLOAT_32_MAX float(+3.402823466e+38f)
 
-uint2 ReflectionTracingViewSize;
 uint2 ReflectionTracingBufferSize;
 
 // Downsample factor from full res to tracing res
-uint ReflectionDownsampleFactor;
+uint2 ReflectionDownsampleFactorXY;
 float MaxRayIntensity;
 float ReflectionSmoothBias;
 
@@ -43,20 +42,29 @@ uint ReflectionsStateFrameIndexMod8;
 uint ReflectionsRayDirectionFrameIndex;
 
 /** 
- * Returns sample jitter offset in the range [0, ReflectionDownsampleFactor - 1]
+ * Returns sample jitter offset in the range [0, ReflectionDownsampleFactorXY - 1]
  */
-float2 GetScreenTileJitter()
+float2 GetScreenTileJitter(uint2 DownsampledScreenCoord)
 {
-	if (ReflectionDownsampleFactor > 1)
+	if (ReflectionDownsampleFactorXY.x > 1)
 	{
-		uint LinearIndex = ReflectionsStateFrameIndex % 4;	
+		if (ReflectionDownsampleFactorXY.y > 1)
+		{
+			uint2 CellIndex = DownsampledScreenCoord % 2;
+			uint LinearIndex = CellIndex.x + CellIndex.y * 2;
+			LinearIndex = (LinearIndex + ReflectionsStateFrameIndex) % 4;
 
-		// 4 rooks sampling pattern
-		uint2 Jitter;
-		Jitter.x = LinearIndex & 0x02 ? 1 : 0;
-		Jitter.y = LinearIndex & 0x01 ? 0 : 1;
+			// 4 rooks sampling pattern
+			uint2 Jitter;
+			Jitter.x = LinearIndex & 0x02 ? 1 : 0;
+			Jitter.y = LinearIndex & 0x01 ? 0 : 1;
 
-		return Jitter;
+			return Jitter;
+		}
+		else
+		{
+			return float2((DownsampledScreenCoord.y + ReflectionsStateFrameIndex) % 2, 0);
+		}
 	}
 	else
 	{
@@ -66,7 +74,7 @@ float2 GetScreenTileJitter()
 
 float2 GetScreenUVFromReflectionTracingCoord(uint2 ReflectionTracingCoord)
 {
-	float2 ScreenCoord = ReflectionTracingCoord * ReflectionDownsampleFactor + View.ViewRectMin.xy + GetScreenTileJitter() + 0.5f;
+	float2 ScreenCoord = ReflectionTracingCoord * ReflectionDownsampleFactorXY + GetScreenTileJitter(ReflectionTracingCoord) + 0.5f;
 	// ScreenUV can be outside of valid viewport, since viewport is downsampled with DivideAndRoundUp
 	ScreenCoord = min(ScreenCoord, View.ViewRectMin.xy + View.ViewSizeAndInvSize.xy - 1.0f);
 	return ScreenCoord * View.BufferSizeAndInvSize.zw;
@@ -103,6 +111,7 @@ struct FRayData
 	// Radiance cache max trace distance. Don't need to load this data if radiance cache isn't used.
 	float RadianceCacheMaxTraceDistance;
 	bool bUseRadianceCache;
+	bool bIsFirstPersonPixel;
 };
 
 // Must be larger than FLOAT16_MIN
@@ -128,8 +137,9 @@ FRayData GetRayData(uint3 TracingCoord)
 
 	FRayData RayData;
 	RayData.Direction = PackedRayData.xyz;
-	RayData.ConeHalfAngle = PackedRayData.w;
-	RayData.PDF = 1.0f / PackedRayData.w;
+	RayData.ConeHalfAngle = abs(PackedRayData.w);
+	RayData.PDF = 1.0f / abs(PackedRayData.w);
+	RayData.bIsFirstPersonPixel = (PackedRayData.w < 0.0f);
 
 	UnpackRayTraceDistance(RayTraceDistance[TracingCoord], RayData.RadianceCacheMaxTraceDistance, RayData.bUseRadianceCache);
 
@@ -148,7 +158,7 @@ struct FReflectionTileData
 uint PackTileData(FReflectionTileData In)
 {
 	return 
-	#if SUBSTRATE_ENABLED
+	#if SUBTRATE_GBUFFER_FORMAT==1
 		((In.ClosureIndex & 0x7) << 24) |
 	#endif
 		PackTileCoord12bits(In.Coord);
@@ -158,7 +168,7 @@ FReflectionTileData UnpackTileData(uint In)
 {
 	FReflectionTileData Out;
 	Out.Coord 	  = UnpackTileCoord12bits(In);
-	Out.ClosureIndex = SUBSTRATE_ENABLED ? ((In>>24) & 0x7) : 0;
+	Out.ClosureIndex = SUBTRATE_GBUFFER_FORMAT == 1 ? ((In>>24) & 0x7) : 0;
 	return Out;
 }
 
@@ -166,30 +176,33 @@ uint2 GetReflectionClearScreenCoord(uint TileIndex, uint2 ThreadIndex, inout FRe
 {
 	OutTileData = UnpackTileData(ReflectionClearTileData[TileIndex]);
 	uint2 TileOffset = OutTileData.Coord;
-	return TileOffset * REFLECTION_THREADGROUP_SIZE_2D + ThreadIndex;
+	return TileOffset * REFLECTION_THREADGROUP_SIZE_2D + ThreadIndex + View.ViewRectMin.xy;
 }
 
 uint2 GetReflectionResolveScreenCoord(uint TileIndex, uint2 ThreadIndex, inout FReflectionTileData OutTileData)
 {
 	OutTileData = UnpackTileData(ReflectionResolveTileData[TileIndex]);
 	uint2 TileOffset = OutTileData.Coord;
-	return TileOffset * REFLECTION_THREADGROUP_SIZE_2D + ThreadIndex;
+	return TileOffset * REFLECTION_THREADGROUP_SIZE_2D + ThreadIndex + View.ViewRectMin.xy;
 }
 
 Buffer<uint> ReflectionTracingTileData;
+
+uint2 ReflectionTracingViewMin;
+uint2 ReflectionTracingViewSize;
 
 uint3 GetReflectionTracingScreenCoord(uint TileIndex, uint ThreadIndex, inout FReflectionTileData OutTileData)
 {
 	OutTileData = UnpackTileData(ReflectionTracingTileData[TileIndex]);
 	uint2 TileOffset = OutTileData.Coord;
-	return uint3(TileOffset * REFLECTION_THREADGROUP_SIZE_2D + uint2(ThreadIndex % REFLECTION_THREADGROUP_SIZE_2D, ThreadIndex / REFLECTION_THREADGROUP_SIZE_2D), OutTileData.ClosureIndex);
+	return uint3(TileOffset * REFLECTION_THREADGROUP_SIZE_2D + uint2(ThreadIndex % REFLECTION_THREADGROUP_SIZE_2D, ThreadIndex / REFLECTION_THREADGROUP_SIZE_2D) + ReflectionTracingViewMin, OutTileData.ClosureIndex);
 }
 
 uint2 GetReflectionTracingScreenCoordZOrder(uint TileIndex, uint ThreadIndex, inout FReflectionTileData OutTileData)
 {
 	OutTileData = UnpackTileData(ReflectionTracingTileData[TileIndex]);
 	uint2 TileOffset = OutTileData.Coord;
-	return TileOffset * REFLECTION_THREADGROUP_SIZE_2D + ZOrder2D(ThreadIndex, log2(REFLECTION_THREADGROUP_SIZE_2D));
+	return TileOffset * REFLECTION_THREADGROUP_SIZE_2D + ZOrder2D(ThreadIndex, log2(REFLECTION_THREADGROUP_SIZE_2D)) + ReflectionTracingViewMin;
 }
 
 Buffer<uint> CompactedTraceTexelAllocator;
@@ -245,7 +258,7 @@ FReflectionTracingCoord GetReflectionTracingCoord(uint2 InReflectionTracingCoord
 {
 	FReflectionTracingCoord Out;
 	Out.Coord = InReflectionTracingCoord;
-	Out.ClosureIndex = SUBSTRATE_ENABLED ? InClosureIndex : 0u;
+	Out.ClosureIndex = SUBTRATE_GBUFFER_FORMAT == 1 && SUBSTRATE_MATERIAL_CLOSURE_COUNT > 1? InClosureIndex : 0u;
 	Out.CoordFlatten = uint3(Out.Coord, Out.ClosureIndex);
 	return Out;
 }
@@ -253,7 +266,11 @@ FReflectionTracingCoord GetReflectionTracingCoord(uint2 InReflectionTracingCoord
 uint EncodeTraceTexel(uint2 ReflectionTracingCoord, uint InClosureIndex)
 {
 	// SUBSTRATE_CLOSURE_OFFSET_BIT_COUNT (4) bits is needed for ClosureIndex
-	return PackTileCoord14bits(ReflectionTracingCoord) | ((InClosureIndex & 0xF) << 28);
+	return PackTileCoord14bits(ReflectionTracingCoord) 
+		#if SUBTRATE_GBUFFER_FORMAT == 1 && SUBSTRATE_MATERIAL_CLOSURE_COUNT > 1
+		| ((InClosureIndex & 0xF) << 28)
+		#endif
+		;
 }
 
 FReflectionTracingCoord DecodeTraceTexel(uint TraceTexelData)
@@ -263,13 +280,31 @@ FReflectionTracingCoord DecodeTraceTexel(uint TraceTexelData)
 	return GetReflectionTracingCoord(TraceCoord, ClosureIndex);
 }
 
-FLumenMaterialCoord GetLumenMaterialCoord_Reflection(in uint2 SvPosition, FReflectionTileData InTileData)
+FLumenMaterialCoord InternalGetLumenMaterialCoord_Reflection(in uint2 SvPosition, FReflectionTileData InTileData, bool bForceClosureIndex, uint InForcedClosureIndex)
 {
 	FLumenMaterialCoord Out = (FLumenMaterialCoord)0;
-	Out.ClosureIndex = SUBSTRATE_ENABLED ? InTileData.ClosureIndex : 0;
+	Out.ClosureIndex = SUBTRATE_GBUFFER_FORMAT == 1 && SUBSTRATE_MATERIAL_CLOSURE_COUNT > 1? InTileData.ClosureIndex : 0;
 	Out.SvPosition = SvPosition;
 	Out.SvPositionFlatten = uint3(Out.SvPosition, Out.ClosureIndex);
+
+	#if SUBSTRATE_STOCHASTIC_LIGHTING_ALLOWED
+	if (bForceClosureIndex)
+	{
+		Out.ClosureIndex = InForcedClosureIndex;
+		Out.SvPositionFlatten.z = InForcedClosureIndex;
+	}
+	#endif
 	return Out;
+}
+
+FLumenMaterialCoord GetLumenMaterialCoord_Reflection(in uint2 SvPosition, FReflectionTileData InTileData, uint InForcedClosureIndex)
+{
+	return InternalGetLumenMaterialCoord_Reflection(SvPosition, InTileData, Substrate.bStochasticLighting, InForcedClosureIndex);
+}
+
+FLumenMaterialCoord GetLumenMaterialCoord_Reflection(in uint2 SvPosition, FReflectionTileData InTileData)
+{
+	return InternalGetLumenMaterialCoord_Reflection(SvPosition, InTileData, false /*bAllowStochastic*/, 0);
 }
 
 FLumenMaterialData ApplySmoothBias(FLumenMaterialData In, bool bTopLayerRoughness)
@@ -292,7 +327,7 @@ bool NeedRayTracedReflections(float InRoughness, const FLumenMaterialData In)
 
 	if (ReflectionPass == 0)
 	{
-		bNeedReflections = IsValid(In) && (LumenCombineReflectionsAlpha(InRoughness, HasBackfaceDiffuse(In)) > 0.0f || IsClearCoat(In));
+		bNeedReflections = IsValid(In) && NeedsLumenReflections(InRoughness, In.TopLayerRoughness, HasBackfaceDiffuse(In), IsClearCoat(In));
 	}
 	else if (ReflectionPass == 1)
 	{

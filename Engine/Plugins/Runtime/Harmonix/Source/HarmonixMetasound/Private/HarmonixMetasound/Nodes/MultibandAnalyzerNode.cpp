@@ -252,7 +252,7 @@ namespace HarmonixMetasound::Nodes::MultibandAnalyzer
 			FInputs Inputs
 			{
 				InParams.InputData.GetOrCreateDefaultDataReadReference<bool>(Inputs::EnableName, InParams.OperatorSettings),
-				InParams.InputData.GetOrConstructDataReadReference<Metasound::FAudioBuffer>(Inputs::AudioMonoName),
+				InParams.InputData.GetOrCreateDefaultDataReadReference<Metasound::FAudioBuffer>(Inputs::AudioMonoName, InParams.OperatorSettings),
 				InParams.InputData.GetOrCreateDefaultValue<TArray<float>>(Inputs::CrossoverFrequenciesName, InParams.OperatorSettings),
 				InParams.InputData.GetOrCreateDefaultValue<bool>(Inputs::ApplySmoothingName, InParams.OperatorSettings),
 				InParams.InputData.GetOrCreateDefaultValue<Metasound::FTime>(Inputs::AttackTimeName, InParams.OperatorSettings),
@@ -391,14 +391,7 @@ namespace HarmonixMetasound::Nodes::MultibandAnalyzer
 		bool BypassedOutputValid{ false };
 	};
 
-	class FMultibandAnalyzerNode final : public Metasound::FNodeFacade
-	{
-	public:
-		explicit FMultibandAnalyzerNode(const Metasound::FNodeInitData& InInitData)
-			: FNodeFacade(InInitData.InstanceName, InInitData.InstanceID, Metasound::TFacadeOperatorClass<FOp>())
-		{}
-	};
-
+	using FMultibandAnalyzerNode = Metasound::TNodeFacade<FOp>;
 	METASOUND_REGISTER_NODE(FMultibandAnalyzerNode);
 }
 

@@ -22,12 +22,26 @@ export const msecToElapsed = (millisec: number, includeMinutes: boolean = true, 
     let duration = "";
     const d = moment.duration(millisec);
 
+    let aggregatedHours = 0;
+
+    if (d.years()) {
+        aggregatedHours += d.years() * 365 * 24;
+    }
+
+    if (d.months()) {
+        aggregatedHours += d.months() * 31 * 24;
+    }
+
     if (d.days()) {
-        duration += `${d.days()}d `;
+        aggregatedHours += d.days() * 24;
     }
 
     if (d.hours()) {
-        duration += `${d.hours()}h `;
+        aggregatedHours += d.hours();
+    }
+
+    if (aggregatedHours) {
+        duration += `${aggregatedHours}h `;
     }
 
     if (includeMinutes) {
@@ -118,6 +132,15 @@ export const getStepETA = (step: StepData, job: JobData): HordeTime => {
     const format = dashboard.display24HourClock ? "HH:mm:ss z" : "LT z";
 
     let end = moment(job.createTime).add(step.timing.totalTimeToComplete, "seconds");
+
+    let now = moment(Date.now());
+
+    const seconds = end.diff(now, "seconds");
+    
+    // if less than a minute, push out
+    if (seconds < 60) {
+        end = now.add(5, "minutes");
+    }
 
     end = roundTime(end, moment.duration(5, "minutes"));
 
@@ -399,7 +422,13 @@ export const getHumanTime = (timeIn: Date | string | undefined): string => {
         return "Monday";
     }
 
-    return time.format('MMM Do');
+    let timeStr =  time.format('MMM Do');
+
+    if (time.year() !== now.year()) {
+        timeStr += `, ${time.year()}`;
+    }
+
+    return timeStr;
 
 };
 
@@ -432,6 +461,10 @@ export const getShortNiceTime = (timeIn: Date | string | undefined, relative: bo
             timeStr = time.format(format);
     }
 
+    if (time.year() !== now.year()) {
+        timeStr += `, ${time.year()}`;
+    }
+
     return timeStr;
 
 };
@@ -459,6 +492,10 @@ export const getNiceTime = (timeIn: Date | string | undefined, relative: boolean
     const format = dashboard.display24HourClock ? "HH:mm:ss z" : "LT z";
 
     timeStr += ` at ${time.format(format)}`;
+
+    if (time.year() !== now.year()) {
+        timeStr += `, ${time.year()}`;
+    }
 
     return timeStr;
 

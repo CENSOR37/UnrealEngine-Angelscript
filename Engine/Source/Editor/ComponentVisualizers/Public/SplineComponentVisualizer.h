@@ -95,6 +95,7 @@ public:
 	void SetCachedRotation(const FQuat& InCachedRotation) { CachedRotation = InCachedRotation; }
 
 	void Reset();
+	void ClearSelectedKeys();
 	void ClearSelectedSegmentIndex();
 	void ClearSelectedTangentHandle();
 
@@ -124,7 +125,7 @@ protected:
 	/** The type of the selected tangent handle */
 	UPROPERTY()
 	ESelectedTangentHandle SelectedTangentHandleType = ESelectedTangentHandle::None;
-
+	
 	/** Position on spline we have selected */
 	UPROPERTY()
 	FVector SelectedSplinePosition;
@@ -291,7 +292,7 @@ protected:
 
 	/** Transforms selected tangent by given translate, rotate and scale */
 	bool TransformSelectedKeys(EPropertyChangeType::Type InPropertyChangeType, const FVector& InDeltaTranslate, const FRotator& InDeltaRotate = FRotator::ZeroRotator, const FVector& InDeltaScale = FVector::ZeroVector);
-
+	
 	/** Update the key selection state of the visualizer */
 	virtual void ChangeSelectionState(int32 Index, bool bIsCtrlHeld);
 
@@ -390,7 +391,7 @@ protected:
 
 	void OnResetToDefault();
 	bool CanResetToDefault() const;
-
+	
 	/** Select first or last spline point */
 	void OnSelectFirstLastSplinePoint(bool bFirstPoint);
 

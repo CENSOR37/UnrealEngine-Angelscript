@@ -53,13 +53,16 @@ public class ChaosVisualDebuggerTarget : TargetRules
 		EnablePlugins.Add("PropertyAccessEditor");
 
 		GlobalDefinitions.Add("AUTOSDKS_ENABLED=0");
-		GlobalDefinitions.Add("ASSETREGISTRY_ENABLE_PREMADE_REGISTRY_IN_EDITOR=1");
+		GlobalDefinitions.Add("ASSETREGISTRY_FORCE_PREMADE_REGISTRY_IN_EDITOR=1");
 		GlobalDefinitions.Add("UE_IS_COOKED_EDITOR=1");
 		GlobalDefinitions.Add("UE_FORCE_USE_PAKS=1");
-		GlobalDefinitions.Add("UE_FORCE_USE_IOSTORE=1");
+		GlobalDefinitions.Add("UE_FORCE_USE_IOSTORE=0");
 
 		// this will allow shader compiling to work based on whether or not the shaders directory is present
 		// to determine if we should allow shader compilation
 		GlobalDefinitions.Add("UE_ALLOW_SHADER_COMPILING_BASED_ON_SHADER_DIRECTORY_EXISTENCE=1");
+		
+		GlobalDefinitions.Add("UE_TRACE_SERVER_LAUNCH_ENABLED=1");
+		GlobalDefinitions.Add("UE_TRACE_SERVER_CONTROLS_ENABLED=1");
 	}
 }

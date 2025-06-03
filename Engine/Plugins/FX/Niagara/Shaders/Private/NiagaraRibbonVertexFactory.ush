@@ -24,6 +24,8 @@
 #define SLICEVERTEXDATA_TEXTUREV_OFFSET 4
 #define SLICEVERTEXDATA_STRIDE 5
 
+#define INDEX_GEN_DRAW_INDIRECT_OFFSET				3		// Duplicated in NiagaraRibbonCommon.ush
+
 #define INDEX_GEN_NUM_SUB_SEGMENTS_OFFSET			15		// Duplicated in NiagaraRibbonCommon.ush
 #define INDEX_GEN_ONE_OVER_NUM_SUB_SEGMENTS_OFFSET	16		// Duplicated in NiagaraRibbonCommon.ush
 
@@ -96,15 +98,6 @@ float3 CubicInterp(float3 P0, float3 T0, float3 P1, float3 T1, float A, float TS
  *							Particle specific
  *********************************************************************************/
  
-Buffer<uint> SortedIndices;
-
-Buffer<float> TangentsAndDistances;
-Buffer<uint> MultiRibbonIndices;
-Buffer<uint> PackedPerRibbonDataByIndex;
-
-uint FacingMode;
-
-
 // Naming convention :
 // RawParticleId : Used to access per particle data stored in the VF. Actual particle data needs to be indirected through SortedIndices.
 // ParticleId : Used to access particle data in NiagaraVFParticleAccess.
@@ -117,10 +110,13 @@ struct FVertexFactoryInput
 
 	// Optional instance ID for vertex layered rendering
 #if FEATURE_LEVEL >= FEATURE_LEVEL_SM4 && ONEPASS_POINTLIGHT_SHADOW && USING_VERTEX_SHADER_LAYER
+	#undef GetInstanceIdFromVF
+	#define GetInstanceIdFromVF(VFInput)				(VFInput.InstanceId)
 	uint InstanceId					: SV_InstanceID;
 #else
 	VF_INSTANCED_STEREO_DECLARE_INPUT_BLOCK()
 #endif
+	VF_MOBILE_MULTI_VIEW_DECLARE_INPUT_BLOCK()	
 
 };
 
@@ -253,10 +249,6 @@ struct FVertexFactoryInterpolantsVSToPS
 
 #if USE_PARTICLE_RANDOM
 	float ParticleRandom : PARTICLE_RANDOM;
-#endif
-
-#if INSTANCED_STEREO
-	nointerpolation uint EyeIndex : PACKED_EYE_INDEX;
 #endif
 };
 
@@ -971,10 +963,6 @@ FVertexFactoryInterpolantsVSToPS VertexFactoryGetInterpolantsVSToPS(FVertexFacto
 	// GetNiagaraParticleTangents() technically makes the determinant to be always 1.
 	Interpolants.TangentToWorld2 = float4(TangentToWorld[2], 1 /*sign(determinant(TangentToWorld))*/);
 
-#if INSTANCED_STEREO
-	Interpolants.EyeIndex = 0;
-#endif
-
 	return Interpolants;
 }
 
@@ -1006,15 +994,20 @@ FVertexFactoryInput LoadVertexFactoryInputForDynamicUpdate(uint TriangleIndex, i
 	FVertexFactoryInput Input;
 
 	Input.InterpVtxId = TriangleIndex * 3 + VertexIndex;
+	if ( NiagaraRibbonVFLooseParameters.UseIndexBufferForRayTracing != 0 )
+	{
+		Input.InterpVtxId = NiagaraRibbonVFLooseParameters.IndexBuffer[Input.InterpVtxId];
+	}
 
 #if FEATURE_LEVEL >= FEATURE_LEVEL_SM4 && ONEPASS_POINTLIGHT_SHADOW && USING_VERTEX_SHADER_LAYER
 	Input.InstanceId = 0;
 #endif
 	return Input;
 }
+
 uint GetNumRayTracingDynamicMeshVerticesIndirect()
 {
-	return 0;
+	return NiagaraRibbonVFLooseParameters.IndirectDrawOutput[NiagaraRibbonVFLooseParameters.IndirectDrawOutputOffset + INDEX_GEN_DRAW_INDIRECT_OFFSET + 0];
 }
 #endif
 
@@ -1031,9 +1024,10 @@ FVertexFactoryInput LoadVertexFactoryInputForHGS(uint TriangleIndex, int VertexI
 #endif
 	return Input;
 }
+
 uint GetNumRayTracingDynamicMeshVerticesIndirect()
 {
-	return 0;
+	return NiagaraRibbonVFLooseParameters.IndirectDrawOutput[NiagaraRibbonVFLooseParameters.IndirectDrawOutputOffset + INDEX_GEN_DRAW_INDIRECT_OFFSET + 0];
 }
 #endif
 
@@ -1116,10 +1110,6 @@ FVertexFactoryRayTracingInterpolants VertexFactoryInterpolate(FVertexFactoryRayT
 	INTERPOLATE_MEMBER(InterpolantsVSToPS.ParticleRandom);
 #endif
 
-#if INSTANCED_STEREO
-	O.InterpolantsVSToPS.EyeIndex = 0;
-#endif
-
 	return O;
 }
 
@@ -1129,5 +1119,57 @@ FVertexFactoryInterpolantsVSToPS VertexFactoryAssignInterpolants(FVertexFactoryR
 }
 
 #endif
+
+#if WITH_NIAGARA_VERTEX_FACTORY_EXPORT
+FVertexFactoryInput NiagaraVertexFactoryExport_InitVertexFactoryInput(uint TriangleIndex, int VertexIndex, uint PrimitiveId, uint DrawInstanceId)
+{
+	FVertexFactoryInput Input;
+
+	Input.InterpVtxId = TriangleIndex * 3 + VertexIndex;
+	Input.InterpVtxId = NiagaraRibbonVFLooseParameters.IndexBuffer[Input.InterpVtxId];
+
+#if FEATURE_LEVEL >= FEATURE_LEVEL_SM4 && ONEPASS_POINTLIGHT_SHADOW && USING_VERTEX_SHADER_LAYER
+	Input.InstanceId = 0;
+#endif
+	return Input;
+}
+
+uint NiagaraVertexFactoryExport_GetIndirectVertexCount()
+{
+	return NiagaraRibbonVFLooseParameters.IndirectDrawOutput[NiagaraRibbonVFLooseParameters.IndirectDrawOutputOffset + INDEX_GEN_DRAW_INDIRECT_OFFSET + 0];
+}
+
+float3 NiagaraVertexFactoryExport_GetPosition(FVertexFactoryInput Input, FVertexFactoryIntermediates Intermediates)
+{
+	return ConstructWorldPosition(Input, Intermediates.Current, LWCPromote(float3(0,0,0)));
+}
+
+float4 NiagaraVertexFactoryExport_GetColor(FVertexFactoryInput Input, FVertexFactoryIntermediates Intermediates)
+{
+#if NEEDS_PARTICLE_COLOR
+	return Intermediates.Color;
+#endif
+	return float4(1,1,1,1);
+}
+
+float3x3 NiagaraVertexFactoryExport_GetTangentBasis(FVertexFactoryInput Input, FVertexFactoryIntermediates Intermediates)
+{
+	return float3x3(Intermediates.Current.TangentX, Intermediates.Current.TangentY, Intermediates.Current.TangentZ);
+}
+
+float2 NiagaraVertexFactoryExport_GetTexCoord(FVertexFactoryInput Input, FVertexFactoryIntermediates Intermediates, uint CoordIndex)
+{
+	switch (CoordIndex)
+	{
+	#if NUM_MATERIAL_TEXCOORDS_VERTEX > 0
+		case 0:	return Intermediates.TexCoord.xy;
+	#endif
+	#if NUM_MATERIAL_TEXCOORDS_VERTEX > 1
+		case 1:	return Intermediates.TexCoord.zw;
+	#endif
+		default: return float2(0,0);
+	}
+}
+#endif //WITH_NIAGARA_VERTEX_FACTORY_EXPORT
 
 #include "/Engine/Private/VertexFactoryDefaultInterface.ush"

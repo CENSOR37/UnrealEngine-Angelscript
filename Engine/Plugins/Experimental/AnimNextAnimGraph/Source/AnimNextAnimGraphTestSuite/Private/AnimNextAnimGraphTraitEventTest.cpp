@@ -28,7 +28,7 @@ namespace UE::AnimNext
 {
 	struct FTraitGraphTest_EventAB_NoChildren : FBaseTrait
 	{
-		DECLARE_ANIM_TRAIT(FTraitGraphTest_EventAB_NoChildren, 0xfe325e9e, FBaseTrait)
+		DECLARE_ANIM_TRAIT(FTraitGraphTest_EventAB_NoChildren, FBaseTrait)
 
 		ETraitStackPropagation OnEventA(const FExecutionContext& Context, FTraitBinding& Binding, FTraitAnimGraphTest_EventA& Event) const
 		{
@@ -53,7 +53,7 @@ namespace UE::AnimNext
 
 	struct FTraitGraphTest_EventAB_OneChild : FBaseTrait, IHierarchy
 	{
-		DECLARE_ANIM_TRAIT(FTraitGraphTest_EventAB_OneChild, 0xfc122a80, FBaseTrait)
+		DECLARE_ANIM_TRAIT(FTraitGraphTest_EventAB_OneChild, FBaseTrait)
 
 		using FSharedData = FTraitWithOneChildSharedData;
 
@@ -128,7 +128,7 @@ namespace UE::AnimNext
 
 	struct FTraitGraphTest_EventAB_TwoChildren : FBaseTrait, IHierarchy
 	{
-		DECLARE_ANIM_TRAIT(FTraitGraphTest_EventAB_TwoChildren, 0xa440e33f, FBaseTrait)
+		DECLARE_ANIM_TRAIT(FTraitGraphTest_EventAB_TwoChildren, FBaseTrait)
 
 		using FSharedData = FTraitWithChildrenSharedData;
 
@@ -228,6 +228,7 @@ bool FAnimationAnimNextRuntimeTest_GraphTraitEvent::RunTest(const FString& InPar
 		// Write our graph
 		TArray<uint8> GraphSharedDataArchiveBuffer;
 		TArray<TObjectPtr<UObject>> GraphReferencedObjects;
+		TArray<FSoftObjectPath> GraphReferencedSoftObjects;
 		{
 			FTraitWriter TraitWriter;
 
@@ -293,13 +294,13 @@ bool FAnimationAnimNextRuntimeTest_GraphTraitEvent::RunTest(const FString& InPar
 			AddErrorIfFalse(TraitWriter.GetErrorState() == FTraitWriter::EErrorState::None, "FAnimationAnimNextRuntimeTest_GraphTraitEvent -> Failed to write traits");
 			GraphSharedDataArchiveBuffer = TraitWriter.GetGraphSharedData();
 			GraphReferencedObjects = TraitWriter.GetGraphReferencedObjects();
+			GraphReferencedSoftObjects = TraitWriter.GetGraphReferencedSoftObjects();
 		}
 
 		// Read our graph
 		FTestUtils::LoadFromArchiveBuffer(*AnimationGraph, NodeHandles, GraphSharedDataArchiveBuffer);
 
-		FAnimNextGraphInstancePtr GraphInstance;
-		AnimationGraph->AllocateInstance(GraphInstance);
+		TSharedPtr<FAnimNextGraphInstance> GraphInstance = AnimationGraph->AllocateInstance();
 
 		{
 			// Raise EventA and EventB on graph, every node sees them
@@ -307,12 +308,11 @@ bool FAnimationAnimNextRuntimeTest_GraphTraitEvent::RunTest(const FString& InPar
 				auto EventA = MakeTraitEvent<FTraitAnimGraphTest_EventA>();
 				auto EventB = MakeTraitEvent<FTraitAnimGraphTest_EventB>();
 
-				FTraitEventList InputEventList;
-				InputEventList.Push(EventA);
-				InputEventList.Push(EventB);
+				FUpdateGraphContext UpdateGraphContext(*GraphInstance.Get(), 0.0333f);
+				UpdateGraphContext.PushInputEvent(EventA);
+				UpdateGraphContext.PushInputEvent(EventB);
 
-				FTraitEventList OutputEventList;
-				UpdateGraph(GraphInstance, 0.0333f, InputEventList, OutputEventList);
+				UpdateGraph(UpdateGraphContext);
 
 				UE_RETURN_ON_ERROR(EventA->VisitedTraits.Num() == 4, "FAnimationAnimNextRuntimeTest_GraphTraitEvent -> Unexpected number of traits visited");
 				AddErrorIfFalse(EventA->VisitedTraits[0] == NodeTemplateTraitListB[0], "FAnimationAnimNextRuntimeTest_GraphTraitEvent -> Unexpected trait visited");
@@ -332,11 +332,10 @@ bool FAnimationAnimNextRuntimeTest_GraphTraitEvent::RunTest(const FString& InPar
 				auto EventA = MakeTraitEvent<FTraitAnimGraphTest_EventA>();
 				EventA->bTestFlag = true;
 
-				FTraitEventList InputEventList;
-				InputEventList.Push(EventA);
+				FUpdateGraphContext UpdateGraphContext((*(GraphInstance.Get())), 0.0333f);
+				UpdateGraphContext.PushInputEvent(EventA);
 
-				FTraitEventList OutputEventList;
-				UpdateGraph(GraphInstance, 0.0333f, InputEventList, OutputEventList);
+				UpdateGraph(UpdateGraphContext);
 
 				UE_RETURN_ON_ERROR(EventA->VisitedTraits.Num() == 2, "FAnimationAnimNextRuntimeTest_GraphTraitEvent -> Unexpected number of traits visited");
 				AddErrorIfFalse(EventA->VisitedTraits[0] == NodeTemplateTraitListB[0], "FAnimationAnimNextRuntimeTest_GraphTraitEvent -> Unexpected trait visited");
@@ -349,12 +348,11 @@ bool FAnimationAnimNextRuntimeTest_GraphTraitEvent::RunTest(const FString& InPar
 				EventA->bTestFlag = true;
 				auto EventB = MakeTraitEvent<FTraitAnimGraphTest_EventB>();
 
-				FTraitEventList InputEventList;
-				InputEventList.Push(EventA);
-				InputEventList.Push(EventB);
+				FUpdateGraphContext UpdateGraphContext(*GraphInstance.Get(), 0.0333f);
+				UpdateGraphContext.PushInputEvent(EventA);
+				UpdateGraphContext.PushInputEvent(EventB);
 
-				FTraitEventList OutputEventList;
-				UpdateGraph(GraphInstance, 0.0333f, InputEventList, OutputEventList);
+				UpdateGraph(UpdateGraphContext);
 
 				UE_RETURN_ON_ERROR(EventA->VisitedTraits.Num() == 2, "FAnimationAnimNextRuntimeTest_GraphTraitEvent -> Unexpected number of traits visited");
 				AddErrorIfFalse(EventA->VisitedTraits[0] == NodeTemplateTraitListB[0], "FAnimationAnimNextRuntimeTest_GraphTraitEvent -> Unexpected trait visited");
@@ -372,11 +370,10 @@ bool FAnimationAnimNextRuntimeTest_GraphTraitEvent::RunTest(const FString& InPar
 				auto EventB = MakeTraitEvent<FTraitAnimGraphTest_EventB>();
 				EventB->bTestFlag0 = true;
 
-				FTraitEventList InputEventList;
-				InputEventList.Push(EventB);
+				FUpdateGraphContext UpdateGraphContext(*GraphInstance.Get(), 0.0333f);
+				UpdateGraphContext.PushInputEvent(EventB);
 
-				FTraitEventList OutputEventList;
-				UpdateGraph(GraphInstance, 0.0333f, InputEventList, OutputEventList);
+				UpdateGraph(UpdateGraphContext);
 
 				UE_RETURN_ON_ERROR(EventB->VisitedTraits.Num() == 4, "FAnimationAnimNextRuntimeTest_GraphTraitEvent -> Unexpected number of traits visited");
 				AddErrorIfFalse(EventB->VisitedTraits[0] == NodeTemplateTraitListB[0], "FAnimationAnimNextRuntimeTest_GraphTraitEvent -> Unexpected trait visited");
@@ -397,11 +394,10 @@ bool FAnimationAnimNextRuntimeTest_GraphTraitEvent::RunTest(const FString& InPar
 				auto EventB = MakeTraitEvent<FTraitAnimGraphTest_EventB>();
 				EventB->bTestFlag1 = true;
 
-				FTraitEventList InputEventList;
-				InputEventList.Push(EventB);
+				FUpdateGraphContext UpdateGraphContext(*GraphInstance.Get(), 0.0333f);
+				UpdateGraphContext.PushInputEvent(EventB);
 
-				FTraitEventList OutputEventList;
-				UpdateGraph(GraphInstance, 0.0333f, InputEventList, OutputEventList);
+				UpdateGraph(UpdateGraphContext);
 
 				UE_RETURN_ON_ERROR(EventB->VisitedTraits.Num() == 4, "FAnimationAnimNextRuntimeTest_GraphTraitEvent -> Unexpected number of traits visited");
 				AddErrorIfFalse(EventB->VisitedTraits[0] == NodeTemplateTraitListB[0], "FAnimationAnimNextRuntimeTest_GraphTraitEvent -> Unexpected trait visited");

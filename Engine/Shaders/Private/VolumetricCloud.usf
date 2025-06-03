@@ -6,7 +6,7 @@
 
 
  // Change this to force recompilation of all volumetric cloud material shaders
-#pragma message("UESHADERMETADATA_VERSION 89190FC1-44B2-474A-8CB6-05332B45FE36")
+#pragma message("UESHADERMETADATA_VERSION 26C4467C-50E5-414D-86B5-3F3C27A85891")
 
 #include "Common.ush"
 #include "ColorMap.ush"
@@ -51,10 +51,6 @@
 #define MATERIAL_VOLUMETRIC_CLOUD_EMPTY_SPACE_SKIPPING_OUTPUT 0
 #endif
 
-#ifndef CLOUD_CONSERVATIVE_DENSITY_DEBUG
-#define CLOUD_CONSERVATIVE_DENSITY_DEBUG 0
-#endif
-
 #ifndef CLOUD_DEBUG_SAMPLES
 #define CLOUD_DEBUG_SAMPLES 0
 #endif
@@ -69,6 +65,10 @@
 
 #ifndef PERMUTATION_SUPPORT_LOCAL_FOG_VOLUME
 #define PERMUTATION_SUPPORT_LOCAL_FOG_VOLUME 0
+#endif
+
+#ifndef SHADOW_DEPTH_SHADER
+#define SHADOW_DEPTH_SHADER 0
 #endif
 
 // Draw debug sample positions
@@ -195,7 +195,7 @@ void ConvertCloudPixelMaterialInputsToWorkingColorSpace(inout FPixelMaterialInpu
 #endif
 
 #if CLOUD_SAMPLE_LOCAL_LIGHTS
-#define ForwardLightData RenderVolumetricCloudParameters.ForwardLightData
+#define ForwardLightStruct RenderVolumetricCloudParameters.Forward
 #include "LightGridCommon.ush"
 #define SUPPORT_CONTACT_SHADOWS 0
 #include "DeferredLightingCommon.ush"
@@ -345,11 +345,21 @@ float SamplePhaseFunction(in float PhaseCosTheta, in float PhaseG, in float Phas
 #endif
 
 #if MATERIAL_VOLUMETRIC_ADVANCED_GRAYSCALE_MATERIAL
-	#define MATVEC float
-	#define MATSUF rrr
+
+#define MATVEC              float
+#define ColorToMATVEC(C)    ((C).r)   // Assume all 3 floats are the same
+#define MATVEC_Max(C)       (C)
+#define MATVEC_Min(C)       (C)
+#define MATVEC_Avg(C)       (C)
+
 #else
-	#define MATVEC float3
-	#define MATSUF rgb
+
+#define MATVEC              float3
+#define ColorToMATVEC(C)    ((C).rgb)
+float MATVEC_Max(float3 C) { return max3(C.r, C.g, C.b); }
+float MATVEC_Min(float3 C) { return min3(C.r, C.g, C.b); }
+float MATVEC_Avg(float3 C) { return dot(C, 1.0f / 3.0f); }
+
 #endif
 
 struct ParticipatingMediaContext
@@ -357,13 +367,13 @@ struct ParticipatingMediaContext
 	MATVEC ScatteringCoefficients[MSCOUNT];
 	MATVEC ExtinctionCoefficients[MSCOUNT];
 
-	MATVEC TransmittanceToLight0[MSCOUNT];
+	float3 TransmittanceToLight0[MSCOUNT];
 #if CLOUD_SAMPLE_SECOND_LIGHT
-	MATVEC TransmittanceToLight1[MSCOUNT];
+	float3 TransmittanceToLight1[MSCOUNT];
 #endif
 };
 
-ParticipatingMediaContext SetupParticipatingMediaContext(float3 BaseAlbedo, float3 BaseExtinctionCoefficients, float MsSFactor, float MsEFactor, float3 InitialTransmittanceToLight0, float3 InitialTransmittanceToLight1)
+ParticipatingMediaContext SetupParticipatingMediaContext(MATVEC BaseAlbedo, MATVEC BaseExtinctionCoefficients, float MsSFactor, float MsEFactor, float3 InitialTransmittanceToLight0, float3 InitialTransmittanceToLight1)
 {
 	const MATVEC ScatteringCoefficients = BaseAlbedo * BaseExtinctionCoefficients;
 	//const float3 AbsorptionCoefficients = max(0.0f, BaseExtinctionCoefficients - ScatteringCoefficients);
@@ -508,15 +518,6 @@ void MainCommon(in FMaterialPixelParameters MaterialParameters, in float4 SvPosi
 	const float3 RayTranslatedWorldOriginOffsetY = GetTranslatedWorldCameraPosFromView(ResolvedView, SvPosition.xy + float2(0.0f, 1.0f));
 #endif // USE_ANALYTIC_DERIVATIVES
 
-	uint4 TracingCoordToZbufferCoordScaleBias = RenderVolumetricCloudParameters.TracingCoordToZbufferCoordScaleBias;
-	uint2 SceneDepthTextureCoord = uint2(SvPosition.xy - 0.5) * TracingCoordToZbufferCoordScaleBias.xy + TracingCoordToZbufferCoordScaleBias.zw;
-	SceneDepthTextureCoord = clamp(SceneDepthTextureCoord, RenderVolumetricCloudParameters.SceneDepthTextureMinMaxCoord.xy, RenderVolumetricCloudParameters.SceneDepthTextureMinMaxCoord.zw);
-	{
-		float DeviceZ = RenderVolumetricCloudParameters.SceneDepthTexture.Load(uint3(SceneDepthTextureCoord, 0)).r;
-		float3 DepthBufferTranslatedWorldPos = SvPositionToTranslatedWorld(float4(SvPosition.xy, DeviceZ, 1.0));
-		const float TDepthBufferKm = min(length(DepthBufferTranslatedWorldPos * CENTIMETER_TO_KILOMETER - RayTranslatedWorldOriginKm), MaxHalfFloat);
-		OutDepth.xyzw = float4(TDepthBufferKm, TDepthBufferKm, DeviceZ, DeviceZ);
-	}
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////
 	// Begin the cloud ray marching and setup the variable above
@@ -586,6 +587,10 @@ void MainCommon(in FMaterialPixelParameters MaterialParameters, in float4 SvPosi
 		// Sample the depth buffer and update tracing distance
 		//
 
+		uint4 TracingCoordToZbufferCoordScaleBias = RenderVolumetricCloudParameters.TracingCoordToZbufferCoordScaleBias;
+		uint2 SceneDepthTextureCoord = uint2(SvPosition.xy - 0.5) * TracingCoordToZbufferCoordScaleBias.xy + TracingCoordToZbufferCoordScaleBias.zw;
+		SceneDepthTextureCoord = clamp(SceneDepthTextureCoord, RenderVolumetricCloudParameters.SceneDepthTextureMinMaxCoord.xy, RenderVolumetricCloudParameters.SceneDepthTextureMinMaxCoord.zw);
+
 #if CLOUD_MIN_AND_MAX_DEPTH
 
 		float2 MinAndMaxDepth = RenderVolumetricCloudParameters.SceneDepthMinAndMaxTexture.Load(uint3(SceneDepthTextureCoord / 2, 0)).rg;
@@ -597,9 +602,14 @@ void MainCommon(in FMaterialPixelParameters MaterialParameters, in float4 SvPosi
 		float DeviceZ = MinAndMaxDepth.y;
 
 		float3 ClostestDepthBufferTranslatedWorldPos = SvPositionToTranslatedWorld(float4(SvPosition.xy, MinAndMaxDepth.x, 1.0));
-		const float TClosestDepthBufferCm = min(length(ClostestDepthBufferTranslatedWorldPos * CENTIMETER_TO_KILOMETER - RayTranslatedWorldOriginKm), MaxHalfFloat) * KILOMETER_TO_CENTIMETER;
+		const float TClosestDepthBufferKm = min(length(ClostestDepthBufferTranslatedWorldPos * CENTIMETER_TO_KILOMETER - RayTranslatedWorldOriginKm), MaxHalfFloat);
+		const float TClosestDepthBufferCm = TClosestDepthBufferKm * KILOMETER_TO_CENTIMETER;
+		float3 FurthestDepthBufferTranslatedWorldPos = SvPositionToTranslatedWorld(float4(SvPosition.xy, MinAndMaxDepth.y, 1.0));
+		const float TFurthestDepthBufferKm = min(length(FurthestDepthBufferTranslatedWorldPos * CENTIMETER_TO_KILOMETER - RayTranslatedWorldOriginKm), MaxHalfFloat);
 
-		OutDepth.zw = MinAndMaxDepth;
+		OutDepth.xyzw = float4(TFurthestDepthBufferKm, TFurthestDepthBufferKm, TClosestDepthBufferKm, TFurthestDepthBufferKm);
+
+		const float TDepthBufferCm = TFurthestDepthBufferKm * KILOMETER_TO_CENTIMETER;
 
 #else // CLOUD_MIN_AND_MAX_DEPTH
 
@@ -607,13 +617,13 @@ void MainCommon(in FMaterialPixelParameters MaterialParameters, in float4 SvPosi
 	#if HAS_INVERTED_Z_BUFFER
 		DeviceZ = max(0.000000000001, DeviceZ);
 	#endif
-
-#endif // CLOUD_MIN_AND_MAX_DEPTH
-
 		float3 DepthBufferTranslatedWorldPos = SvPositionToTranslatedWorld(float4(SvPosition.xy, DeviceZ, 1.0));
 		const float TDepthBufferKm = min(length(DepthBufferTranslatedWorldPos * CENTIMETER_TO_KILOMETER - RayTranslatedWorldOriginKm), MaxHalfFloat);
+		OutDepth.xyzw = float4(TDepthBufferKm, TDepthBufferKm, TDepthBufferKm, TDepthBufferKm);
 
-		OutDepth.y = TDepthBufferKm;
+		const float TDepthBufferCm = TDepthBufferKm * KILOMETER_TO_CENTIMETER;
+
+#endif // CLOUD_MIN_AND_MAX_DEPTH
 
 		//
 		// Skip tracing if the depth buffer is in front of the cloud layer front interface. If inside the layer, clamp the tracing to the depth buffer
@@ -621,7 +631,7 @@ void MainCommon(in FMaterialPixelParameters MaterialParameters, in float4 SvPosi
 
 		if(!IsOrthoProjection() || TMax < View.OrthoFarPlane)
 		{
-			if (bDoDepthIntersectionAndTest && (TDepthBufferKm * KILOMETER_TO_CENTIMETER) < TMin)
+			if (bDoDepthIntersectionAndTest && TDepthBufferCm < TMin)
 			{
 				//OutColor0 = float4(0.0f, 0.0f, 1.0f, 1.0f);
 				return;
@@ -630,7 +640,7 @@ void MainCommon(in FMaterialPixelParameters MaterialParameters, in float4 SvPosi
 			if (bDoDepthIntersectionAndTest)
 			{
 				// Only trace up to the closest between the cloud layer far distance and the depth buffer 
-				TMax = min(TMax, TDepthBufferKm * KILOMETER_TO_CENTIMETER);
+				TMax = min(TMax, TDepthBufferCm);
 			}
 		}
 
@@ -681,6 +691,9 @@ void MainCommon(in FMaterialPixelParameters MaterialParameters, in float4 SvPosi
 				// Make sure we trace when traveling out of the bottom entry point but travel back again in for the specified range of distance.
 				// But we try to not trace outside of the cloud layer still for highly curved planets.
 				TMax = min(RenderVolumetricCloudParameters.TracingMaxDistance, max(tTop2.x, tTop2.y) * KILOMETER_TO_CENTIMETER);
+
+				// And we must apply the far, i.e. not near, depth buffer constraint to TMax.
+				TMax = min(TMax, TDepthBufferCm);
 			}
 			else
 			{
@@ -700,10 +713,15 @@ void MainCommon(in FMaterialPixelParameters MaterialParameters, in float4 SvPosi
 		TMax = max(TMin, TMax);
 
 		// When we do trace, we want a minimum amount of sample count. This avoid situation with 0 sample count due to InvDistanceToSampleCountMax.
-		const uint  IStepCount = max(RenderVolumetricCloudParameters.SampleCountMin, RenderVolumetricCloudParameters.SampleCountMax * saturate((TMax - TMin) * RenderVolumetricCloudParameters.InvDistanceToSampleCountMax));
-		const float StepCount = float(IStepCount);
+		const uint  EvaluatedIStepCount = max(RenderVolumetricCloudParameters.SampleCountMin, RenderVolumetricCloudParameters.SampleCountMax * saturate((TMax - TMin) * RenderVolumetricCloudParameters.InvDistanceToSampleCountMax));
+		const float StepCount = float(EvaluatedIStepCount);
 		const float StepT = (TMax - TMin) / StepCount; // StepT is step distance in centimeters
 		const float dtMeters = StepT * CENTIMETER_TO_METER;
+
+		// After the sample count for a trace has been evaluated, we can still clamp the sample count.
+		// This is useful to avoid long running GPU waves which can increase the cost, especially when started later on the async compute pipe.
+		// It should not be set too low otherwise the visual result will look incomplete.
+		const uint  IStepCount = min(EvaluatedIStepCount, RenderVolumetricCloudParameters.SampleCountClamp);
 
 		// This is the scattered sky light luminance assuming a uniform phase function.
 		// TODO Approximate some form of occlusion
@@ -890,9 +908,9 @@ void MainCommon(in FMaterialPixelParameters MaterialParameters, in float4 SvPosi
 			//////////////////////////////
 			VolumetricCloudCalcPixelMaterialInputs(MaterialParameters, PixelMaterialInputs);
 			ConvertCloudPixelMaterialInputsToWorkingColorSpace(PixelMaterialInputs);
-			const MATVEC ExtinctionCoefficients = SampleExtinctionCoefficients(PixelMaterialInputs);
-			const MATVEC EmissiveLuminance = USES_EMISSIVE_COLOR ? SampleEmissive(PixelMaterialInputs) : 0.0f;
-			const MATVEC Albedo = SampleAlbedo(PixelMaterialInputs);
+			const MATVEC ExtinctionCoefficients = ColorToMATVEC(SampleExtinctionCoefficients(PixelMaterialInputs));
+			const MATVEC EmissiveLuminance = USES_EMISSIVE_COLOR ? ColorToMATVEC(SampleEmissive(PixelMaterialInputs)) : 0.0f;
+			const MATVEC Albedo = ColorToMATVEC(SampleAlbedo(PixelMaterialInputs));
 
 #if MATERIAL_VOLUMETRIC_ADVANCED_PHASE_PERSAMPLE
 			const float PhaseG = GetVolumetricAdvancedMaterialOutput0(MaterialParameters);
@@ -947,7 +965,7 @@ void MainCommon(in FMaterialPixelParameters MaterialParameters, in float4 SvPosi
 			//////////////////////////////
 			if (any(PMC.ScatteringCoefficients[0] > 0.0f))
 			{
-				const float MaxTransmittanceToView = max(max(TransmittanceToView.MATSUF.x, TransmittanceToView.MATSUF.y), TransmittanceToView.MATSUF.z);
+				const float MaxTransmittanceToView = MATVEC_Max(TransmittanceToView);
 
 				//
 				// A- we compute lighting bouncing off the ground: affected by light direction, transmittance in the atmosphere and albedo.
@@ -1113,12 +1131,12 @@ void MainCommon(in FMaterialPixelParameters MaterialParameters, in float4 SvPosi
 
 					if (MaterialParameters.CloudSampleNormAltitudeInLayer <= 0.0f || MaterialParameters.CloudSampleNormAltitudeInLayer >= 1.0f)
 					{
-						break; // Ignore remaining samples since we have just traveld out of the cloud layer.
+						break; // Ignore remaining samples since we have just traveled out of the cloud layer.
 					}
 
 					VolumetricCloudCalcPixelMaterialInputs(MaterialParameters, PixelMaterialInputs);
 					ConvertCloudPixelMaterialInputsToWorkingColorSpace(PixelMaterialInputs);
-					MATVEC ShadowExtinctionCoefficients = SampleExtinctionCoefficients(PixelMaterialInputs);
+					MATVEC ShadowExtinctionCoefficients = ColorToMATVEC(SampleExtinctionCoefficients(PixelMaterialInputs));
 
 					ParticipatingMediaContext ShadowPMC = SetupParticipatingMediaContext(0.0f, ShadowExtinctionCoefficients, MsScattFactor, MsExtinFactor, 0.0f, 0.0f);
 
@@ -1183,7 +1201,7 @@ void MainCommon(in FMaterialPixelParameters MaterialParameters, in float4 SvPosi
 
 						VolumetricCloudCalcPixelMaterialInputs(MaterialParameters, PixelMaterialInputs);
 						ConvertCloudPixelMaterialInputsToWorkingColorSpace(PixelMaterialInputs);
-						MATVEC ShadowExtinctionCoefficients = SampleExtinctionCoefficients(PixelMaterialInputs);
+						MATVEC ShadowExtinctionCoefficients = ColorToMATVEC(SampleExtinctionCoefficients(PixelMaterialInputs));
 
 						ParticipatingMediaContext ShadowPMC = SetupParticipatingMediaContext(0.0f, ShadowExtinctionCoefficients, MsScattFactor, MsExtinFactor, 0.0f, 0.0f);
 
@@ -1213,7 +1231,7 @@ void MainCommon(in FMaterialPixelParameters MaterialParameters, in float4 SvPosi
 			// Compute the weighted average of t for the aerial perspective evaluation.
 			if (any(PMC.ExtinctionCoefficients[0] > 0.0))
 			{
-				float tAPWeight = min(TransmittanceToView.MATSUF.r, min(TransmittanceToView.MATSUF.g, TransmittanceToView.MATSUF.b));
+				float tAPWeight = MATVEC_Min(TransmittanceToView);
 				tAPWeightedSum += t * tAPWeight;
 				tAPWeightsSum += tAPWeight;
 
@@ -1234,7 +1252,7 @@ void MainCommon(in FMaterialPixelParameters MaterialParameters, in float4 SvPosi
 			{
 				LocalLightScatteredLuminance[ms] = 0.0f;
 			}
-			if (ForwardLightData.NumLocalLights > 0)
+			if (ForwardLightStruct.NumLocalLights > 0)
 			{ 
 				const float2 PixelPos = SvPosition.xy * RenderVolumetricCloudParameters.TracingCoordToFullResPixelCoordScaleBias.xy - ResolvedView.ViewRectMin.xy;// *RenderVolumetricCloudParameters.TracingCoordToFullResPixelCoordScaleBias.xy; // We do not take into account the bias so this owuld not work for split screens / VR.
 
@@ -1243,13 +1261,13 @@ void MainCommon(in FMaterialPixelParameters MaterialParameters, in float4 SvPosi
 				const float SceneDepth = ConvertFromDeviceZ(ClipPos.z);
 				 
 				uint GridIndex = ComputeLightGridCellIndex(PixelPos, SceneDepth, 0);
-				const FCulledLightsGridHeader CulledLightsGridHeader = GetCulledLightsGridHeader(GridIndex, 0);
+				const FCulledLightsGridHeader CulledLightsGridHeader = GetCulledLightsGridHeader(GridIndex);
 
 				// This loop will process all unshadowed lights only.
 				LOOP
 				for (uint GridLightListIndex = 0; GridLightListIndex < CulledLightsGridHeader.NumLights; GridLightListIndex++)
 				{
-					const FLocalLightData LocalLight = GetLocalLightData(CulledLightsGridHeader.DataStartIndex + GridLightListIndex, 0);
+					const FLocalLightData LocalLight = GetLocalLightDataFromGrid(CulledLightsGridHeader.DataStartIndex + GridLightListIndex, 0);
 			
 					const float VolumetricScatteringIntensity = UnpackVolumetricScatteringIntensity(LocalLight);
 
@@ -1307,7 +1325,7 @@ void MainCommon(in FMaterialPixelParameters MaterialParameters, in float4 SvPosi
 
 								VolumetricCloudCalcPixelMaterialInputs(MaterialParameters, PixelMaterialInputs);
 								ConvertCloudPixelMaterialInputsToWorkingColorSpace(PixelMaterialInputs);
-								MATVEC ShadowExtinctionCoefficients = SampleExtinctionCoefficients(PixelMaterialInputs);
+								MATVEC ShadowExtinctionCoefficients = ColorToMATVEC(SampleExtinctionCoefficients(PixelMaterialInputs));
 
 								if (MaterialParameters.CloudSampleNormAltitudeInLayer <= 0.0f || MaterialParameters.CloudSampleNormAltitudeInLayer >= 1.0f)
 								{
@@ -1434,7 +1452,7 @@ void MainCommon(in FMaterialPixelParameters MaterialParameters, in float4 SvPosi
 			}
 
 			t += StepT;
-			}
+		}
 
 #if CLOUD_DEBUG_VIEW_MODE
 		if (RenderVolumetricCloudParameters.CloudDebugViewMode >= 1)
@@ -1459,14 +1477,14 @@ void MainCommon(in FMaterialPixelParameters MaterialParameters, in float4 SvPosi
 	const float OutputPreExposure = (ResolvedView.RealTimeReflectionCapture ? ResolvedView.RealTimeReflectionCapturePreExposure : ResolvedView.PreExposure);
 
 #if SUPPORT_PRIMITIVE_ALPHA_HOLDOUT
-	if (IsVolumetricCloudHoldout(View.EnvironmentComponentsFlags) && View.RenderingReflectionCaptureMask == 0.0f)
+	if (IsVolumetricCloudHoldout(View.EnvironmentComponentsFlags) && View.bPrimitiveAlphaHoldoutEnabled)
 	{
 		Luminance *= 0;
 	#if CLOUD_MIN_AND_MAX_DEPTH
 		ClosestLuminance *= 0;
 	#endif
 
-		OutHoldOutCoverage = saturate(1.0f - dot(TransmittanceToView.MATSUF, 1.0f / 3.0f));
+		OutHoldOutCoverage = saturate(1.0f - MATVEC_Avg(TransmittanceToView));
 	}
 #endif
 
@@ -1479,16 +1497,29 @@ void MainCommon(in FMaterialPixelParameters MaterialParameters, in float4 SvPosi
 	// No visual issues have been noticed with reprojection+TAA so far.
 	const float NoCloudDepth = TMax;
 	const float tAP = tAPWeightsSum==0.0f ? NoCloudDepth : tAPWeightedSum / max(0.0000000001f, tAPWeightsSum);
-	float MeanTransmittance = dot(TransmittanceToView.MATSUF, 1.0f / 3.0f);
+	float MeanTransmittance = MATVEC_Avg(TransmittanceToView);
 #if CLOUD_MIN_AND_MAX_DEPTH
 	const float ClosestTAP = ClostestTAPWeightsSum == 0.0f ? NoCloudDepth : ClostestTAPWeightedSum / max(0.0000000001f, ClostestTAPWeightsSum);
-	float ClosestMeanTransmittance = dot(ClosestTransmittanceToView.MATSUF, 1.0f / 3.0f);
+	float ClosestMeanTransmittance = MATVEC_Avg(ClosestTransmittanceToView);
 #endif // CLOUD_MIN_AND_MAX
 
 	float3 FogSampleWorldPositionRelativeToCameraCm = tAP * Raydir;
 	float4 ClipPos = mul(float4(RayTranslatedWorldOriginKm * KILOMETER_TO_CENTIMETER + FogSampleWorldPositionRelativeToCameraCm, 1.0f), PrimaryView.TranslatedWorldToClip);
 
-	if (RenderVolumetricCloudParameters.EnableAerialPerspectiveSampling && tAPWeightsSum > 0.0f)
+#if SUPPORT_PRIMITIVE_ALPHA_HOLDOUT
+	const bool bApplyFogOnCloud			= RenderVolumetricCloudParameters.EnableHeightFog >= 2 || tAPWeightsSum;					// Use MeanTransmittance instead of tAPWeightsSum as it is more representative of what can happen since it has not been transformed. (but can result in more fog being applied, this makes alpha holdout correct)
+#if CLOUD_MIN_AND_MAX_DEPTH
+	const bool bApplyFogOnClosestCloud	= RenderVolumetricCloudParameters.EnableHeightFog >= 2 || ClosestMeanTransmittance < 1.0f;	// Idem
+#endif
+#else // SUPPORT_PRIMITIVE_ALPHA_HOLDOUT
+	// We skip more pixels when using tAPWeightsSum so let;s keep that when alpha output is not enabled for the sake of performance
+	const bool bApplyFogOnCloud			= RenderVolumetricCloudParameters.EnableHeightFog >= 2 || tAPWeightsSum > 0.0f;
+#if CLOUD_MIN_AND_MAX_DEPTH
+	const bool bApplyFogOnClosestCloud	= RenderVolumetricCloudParameters.EnableHeightFog >= 2 || ClostestTAPWeightsSum > 0.0f;
+#endif
+#endif // SUPPORT_PRIMITIVE_ALPHA_HOLDOUT
+
+	if (RenderVolumetricCloudParameters.EnableAerialPerspectiveSampling && bApplyFogOnCloud)
 	{
 		float4 AerialPerspective;
 
@@ -1516,13 +1547,13 @@ void MainCommon(in FMaterialPixelParameters MaterialParameters, in float4 SvPosi
 		Luminance = AerialPerspective.rgb * CloudMeanCoverage + AerialPerspective.a * Luminance;
 
 #if SUPPORT_PRIMITIVE_ALPHA_HOLDOUT
-		if(View.RenderingReflectionCaptureMask == 0.0f)
+		if(View.bPrimitiveAlphaHoldoutEnabled)
 		{
 			const float AerialPespectiveTransmittance = AerialPerspective.a;
 			const float AerialPespectiveCoverage = saturate(1.0 - AerialPespectiveTransmittance);
 
 			// Fade out holdout coverage as a function of the aerial perspective above, if the sky atmosphere is not hold out
-			OutHoldOutCoverage   *= saturate(1.0 - AerialPespectiveCoverage);
+			OutHoldOutCoverage   *= AerialPespectiveTransmittance;
 
 			if(IsSkyAtmosphereHoldout(View.EnvironmentComponentsFlags))
 			{
@@ -1536,11 +1567,11 @@ void MainCommon(in FMaterialPixelParameters MaterialParameters, in float4 SvPosi
 	//
 	// Apply height fog if needed
 	//
-	if (tAPWeightsSum > 0.0f)
+	if (bApplyFogOnCloud)
 	{
 		float4 HeightFogInscatteringAndTransmittance = float4(0, 0, 0, 1);
 
-		if (RenderVolumetricCloudParameters.EnableHeightFog)
+		if (RenderVolumetricCloudParameters.EnableHeightFog > 0)
 		{
 			HeightFogInscatteringAndTransmittance = CalculateHeightFog(FogSampleWorldPositionRelativeToCameraCm);
 		}
@@ -1574,7 +1605,7 @@ void MainCommon(in FMaterialPixelParameters MaterialParameters, in float4 SvPosi
 		Luminance = HeightFogInscatteringAndTransmittance.rgb * CloudMeanCoverage + HeightFogInscatteringAndTransmittance.a * Luminance;
 
 #if SUPPORT_PRIMITIVE_ALPHA_HOLDOUT
-		if(View.RenderingReflectionCaptureMask == 0.0f)
+		if(View.bPrimitiveAlphaHoldoutEnabled)
 		{
 			const float ExponentialFogTransmittance = HeightFogInscatteringAndTransmittance.a;
 			const float ExponentialFogCoverage = saturate(1.0 - ExponentialFogTransmittance);
@@ -1597,7 +1628,7 @@ void MainCommon(in FMaterialPixelParameters MaterialParameters, in float4 SvPosi
 		float3 FogSampleWorldPositionRelativeToCameraCm = ClosestTAP * Raydir;
 		float4 ClipPos = mul(float4(RayTranslatedWorldOriginKm * KILOMETER_TO_CENTIMETER + FogSampleWorldPositionRelativeToCameraCm, 1.0f), PrimaryView.TranslatedWorldToClip);
 
-		if (RenderVolumetricCloudParameters.EnableAerialPerspectiveSampling && ClostestTAPWeightsSum > 0.0f)
+		if (RenderVolumetricCloudParameters.EnableAerialPerspectiveSampling && bApplyFogOnClosestCloud)
 		{
 			float4 AerialPerspective;
 
@@ -1629,11 +1660,11 @@ void MainCommon(in FMaterialPixelParameters MaterialParameters, in float4 SvPosi
 		//
 		// Apply height fog if needed
 		//
-		if (ClostestTAPWeightsSum > 0.0f)
+		if (bApplyFogOnClosestCloud)
 		{
 			float4 HeightFogInscatteringAndTransmittance = float4(0, 0, 0, 1);
 
-			if (RenderVolumetricCloudParameters.EnableHeightFog)
+			if (RenderVolumetricCloudParameters.EnableHeightFog > 0)
 			{
 				HeightFogInscatteringAndTransmittance = CalculateHeightFog(FogSampleWorldPositionRelativeToCameraCm);
 			}
@@ -1689,8 +1720,12 @@ void MainCommon(in FMaterialPixelParameters MaterialParameters, in float4 SvPosi
 #endif
 
 #if CLOUD_MIN_AND_MAX_DEPTH
+#if CLOUD_DEBUG_VIEW_MODE
+	OutColor1 = OutColor0;
+#else
 	float ClosestGrayScaleTransmittance = ClosestMeanTransmittance < RenderVolumetricCloudParameters.StopTracingTransmittanceThreshold ? 0.0f : ClosestMeanTransmittance;
 	OutColor1 = float4(ClosestLuminance * OutputPreExposure, ClosestGrayScaleTransmittance);
+#endif
 #endif // CLOUD_MIN_AND_MAX
 
 	OutDepth.x = MaxHalfFloat; // Default to far away depth to be flat and not intersect with any geometry.
@@ -1735,6 +1770,9 @@ RWTexture2D<float4> OutCloudColor1;
 #endif
 RWTexture2D<float4> OutCloudDepth;
 RWTextureCube<float4> OutCloudColorCube;
+#if SUPPORT_PRIMITIVE_ALPHA_HOLDOUT
+RWTexture2D<float> OutCloudAlphaHoldout;
+#endif
 
 [numthreads(THREADGROUP_SIZEX, THREADGROUP_SIZEY, 1)]
 void MainCS(uint2 DispatchThreadId : SV_DispatchThreadID)
@@ -1779,30 +1817,25 @@ void MainCS(uint2 DispatchThreadId : SV_DispatchThreadID)
 			if (bBlendCloudColor)
 			{
 				float4 CurColor0 = OutCloudColor0[DispatchThreadId];
-			#if SUPPORT_PRIMITIVE_ALPHA_HOLDOUT
-				if (View.RenderingReflectionCaptureMask == 0.0f)
-				{
-					if(IsVolumetricCloudHoldout(View.EnvironmentComponentsFlags) && bAccumulateAlphaHoldOut > 0)
-					{
-						// Operations for Holdout for when we blend directly with scene color Buffer read to CurColor0.
-						// We maintain the color of the scene since it has alreayd been composed
-						// Then we simply add the holdout value on top. Since the alpha has already been impacted by cloud GetCloudLuminanceTransmittanceOverFog when the clouds ahve been composed.
-						OutCloudColor0[DispatchThreadId] = float4(CurColor0.rgb, CurColor0.a + OutHoldOutCoverage + OutAboveCloudHoldOut);
-					}
-					else
-					{
-						OutCloudColor0[DispatchThreadId] = float4(CurColor0.rgb * OutColor0.a + OutColor0.rgb, CurColor0.a + OutAboveCloudHoldOut);
-					}
-				}
-			#else
-				{
-					OutCloudColor0[DispatchThreadId] = float4(CurColor0.rgb * OutColor0.a + OutColor0.rgb, CurColor0.a);
-				}
-			#endif
+				OutCloudColor0[DispatchThreadId] = float4(CurColor0.rgb * OutColor0.a + OutColor0.rgb, CurColor0.a);
+				// No alpha holdout supported with blening.
 			}
 			else
 			{
 				OutCloudColor0[DispatchThreadId] = OutColor0;
+			#if SUPPORT_PRIMITIVE_ALPHA_HOLDOUT
+				if (View.bPrimitiveAlphaHoldoutEnabled)
+				{
+					if (IsVolumetricCloudHoldout(View.EnvironmentComponentsFlags) && bAccumulateAlphaHoldOut > 0)
+					{
+						OutCloudAlphaHoldout[DispatchThreadId] = OutHoldOutCoverage + OutAboveCloudHoldOut;
+					}
+					else
+					{
+						OutCloudAlphaHoldout[DispatchThreadId] = OutAboveCloudHoldOut;
+					}
+				}
+			#endif
 			}
 		}
 #if CLOUD_MIN_AND_MAX_DEPTH

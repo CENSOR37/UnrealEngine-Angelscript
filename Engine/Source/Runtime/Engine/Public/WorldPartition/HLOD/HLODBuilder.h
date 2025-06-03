@@ -11,6 +11,7 @@
 class AActor;
 class UActorComponent;
 class UHLODInstancedStaticMeshComponent;
+class UHLODInstancedSkinnedMeshComponent;
 
 ENGINE_API DECLARE_LOG_CATEGORY_EXTERN(LogHLODBuilder, Log, All);
 
@@ -29,6 +30,13 @@ public:
 	 * This is used to detect settings changes and trigger an HLOD rebuild if necessarry.
 	 */
 	virtual uint32 GetCRC() const { return 0; }
+
+	/**
+	 * Whether these HLOD settings are going to result in the created mesh referencing external materials.
+	 * This is used to prevent HLOD[N] from referencing private materials from an HLOD[N-1]
+	 * By default most HLOD methods are baking down their textures and uses their own unique material instance.
+	 */
+	virtual bool IsReusingSourceMaterials() const { return false; }
 #endif // WITH_EDITOR
 };
 
@@ -113,7 +121,7 @@ public:
 	ENGINE_API FHLODBuildResult Build(const FHLODBuildContext& InHLODBuildContext) const;
 
 	UE_DEPRECATED(5.2, "Use Build() method that takes a single FHLODBuildContext parameter.")
-	ENGINE_API TArray<UActorComponent*> Build(const FHLODBuildContext& InHLODBuildContext, const TArray<AActor*>& InSourceActors) const { return Build(InHLODBuildContext).HLODComponents; }
+	TArray<UActorComponent*> Build(const FHLODBuildContext& InHLODBuildContext, const TArray<AActor*>& InSourceActors) const { return Build(InHLODBuildContext).HLODComponents; }
 
 	/**
 	 * Return the setting subclass associated with this builder.
@@ -148,14 +156,20 @@ public:
 	static ENGINE_API uint32 ComputeHLODHash(const TArray<UActorComponent*>& InSourceComponents);
 
 	/** 
-	 * Get the InstancedStaticMeshComponent subclass that should be used when creating instanced HLODs.
+	 * Get the InstancedStaticMeshComponent subclass that should be used when creating instanced static mesh HLODs.
 	 */
 	static ENGINE_API TSubclassOf<UHLODInstancedStaticMeshComponent> GetInstancedStaticMeshComponentClass();
+
+	/**
+	 * Get the InstancedStaticMeshComponent subclass that should be used when creating instanced skinned mesh HLODs.
+	 */
+	static ENGINE_API TSubclassOf<UHLODInstancedSkinnedMeshComponent> GetInstancedSkinnedMeshComponentClass();
 
 protected:
 	virtual bool ShouldIgnoreBatchingPolicy() const { return false; }
 
-	static ENGINE_API TArray<UActorComponent*> BatchInstances(const TArray<UActorComponent*>& InSubComponents);
+	static ENGINE_API TArray<UActorComponent*> BatchInstances(const TArray<UActorComponent*>& InSourceComponents);
+	static ENGINE_API TArray<UActorComponent*> BatchInstances(const TArray<UActorComponent*>& InSourceComponents, TFunctionRef<bool(const FBox&)> InFilterFunc);
 
 	template <typename TComponentClass>
 	static inline TArray<TComponentClass*> FilterComponents(const TArray<UActorComponent*>& InSourceComponents)
@@ -179,6 +193,9 @@ protected:
 private:
 	UPROPERTY(Config)
 	TSubclassOf<UHLODInstancedStaticMeshComponent> HLODInstancedStaticMeshComponentClass;
+
+	UPROPERTY(Config)
+	TSubclassOf<UHLODInstancedSkinnedMeshComponent> HLODInstancedSkinnedMeshComponentClass;
 #endif
 };
 

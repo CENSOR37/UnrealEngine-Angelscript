@@ -18,6 +18,9 @@ class FBlueprintActionDatabaseRegistrar;
 class UEdGraph;
 struct FSlateIcon;
 class UControlRigBlueprint;
+#if WITH_RIGVMLEGACYEDITOR
+struct FSearchTagDataPair;
+#endif
 
 /** Base class for animation ControlRig-related nodes */
 UCLASS()
@@ -32,7 +35,6 @@ class CONTROLRIGDEVELOPER_API UControlRigGraphNode : public URigVMEdGraphNode
 	friend class UControlRigBlueprint;
 	friend class FControlRigGraphTraverser;
 	friend class FControlRigGraphPanelPinFactory;
-	friend class FControlRigEditor;
 	friend class SControlRigGraphPinCurveFloat;
 
 public:
@@ -40,7 +42,11 @@ public:
 	UControlRigGraphNode();
 
 #if WITH_EDITOR
-	virtual void AddPinSearchMetaDataInfo(const UEdGraphPin* Pin, TArray<FSearchTagDataPair>& OutTaggedMetaData) const override;
+#if WITH_RIGVMLEGACYEDITOR
+	void AddPinSearchMetaDataInfo(const UEdGraphPin* Pin, TArray<FSearchTagDataPair>& OutTaggedMetaData) const;
+#else
+	void AddRigVMPinSearchMetaDataInfo(const UEdGraphPin* Pin, TArray<UBlueprintExtension::FSearchTagDataPair>& OutTaggedMetaData) const;
+#endif
 #endif
 
 private:

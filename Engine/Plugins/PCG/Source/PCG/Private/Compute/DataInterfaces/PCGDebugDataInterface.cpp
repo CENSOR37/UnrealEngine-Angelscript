@@ -39,15 +39,15 @@ void UPCGDebugDataInterface::GetShaderHash(FString& InOutKey) const
 
 void UPCGDebugDataInterface::GetHLSL(FString& OutHLSL, FString const& InDataInterfaceName) const
 {
-	const FString WriteDebugValueImpl = (DebugBufferSize > 0)
+	const FString WriteDebugValueImpl = (DebugBufferSizeFloats > 0)
 		? FString::Format(TEXT(
 			"\n{\n"
-			"	if (Index < {0})\n"
+			"	if (Index >= 0 && Index < {0})\n"
 			"	{\n"
 			"		{1}_DebugBuffer.Store(Index * 4, asuint(Value));\n"
 			"	}\n"
 			"}\n"),
-			{ DebugBufferSize, *InDataInterfaceName })
+			{ DebugBufferSizeFloats, *InDataInterfaceName })
 		: TEXT("{ /* No-Op */ }\n");
 
 	OutHLSL += FString::Format(TEXT(
@@ -58,55 +58,54 @@ void UPCGDebugDataInterface::GetHLSL(FString& OutHLSL, FString const& InDataInte
 
 bool UPCGDebugDataInterface::GetRequiresReadback() const
 {
-	return DebugBufferSize > 0;
+	return DebugBufferSizeFloats > 0;
 }
 
-UComputeDataProvider* UPCGDebugDataInterface::CreateDataProvider(TObjectPtr<UObject> InBinding, uint64 InInputMask, uint64 InOutputMask) const
+UComputeDataProvider* UPCGDebugDataInterface::CreateDataProvider() const
 {
-	UPCGDebugDataProvider* Provider = NewObject<UPCGDebugDataProvider>();
-	Provider->DebugBufferSize = DebugBufferSize;
-	return Provider;
+	return NewObject<UPCGDebugDataProvider>();
+}
+
+void UPCGDebugDataProvider::Initialize(const UComputeDataInterface* InDataInterface, UObject* InBinding, uint64 InInputMask, uint64 InOutputMask)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGDebugDataProvider::Initialize);
+
+	Super::Initialize(InDataInterface, InBinding, InInputMask, InOutputMask);
+
+	const UPCGDebugDataInterface* DataInterface = CastChecked<UPCGDebugDataInterface>(InDataInterface);
+
+	DebugBufferSizeFloats = DataInterface->DebugBufferSizeFloats;
 }
 
 FComputeDataProviderRenderProxy* UPCGDebugDataProvider::GetRenderProxy()
 {
-	TWeakObjectPtr<UPCGDebugDataProvider> ThisWeakPtr(this);
-
-	auto ProcessReadbackData_RenderThread = [ThisWeakPtr](const void* InData, int InNumBytes)
+	auto ProcessReadbackData_RenderThread = [](const void* InData, int InNumBytes)
 	{
-		if (!ThisWeakPtr.IsValid() || !ThisWeakPtr.Get() || !InData)
+		if (!InData)
 		{
 			return;
 		}
 
-		check(ThisWeakPtr->DebugBufferSize * sizeof(float) == InNumBytes);
-
-		UPCGDebugDataProvider* DataProvider = ThisWeakPtr.Get();
-		
 		const float* DataAsFloat = static_cast<const float*>(InData);
-
-		UE_LOG(LogPCG, Warning, TEXT("Logging kernel debug..."));
-
 		for (int Index = 0; Index < InNumBytes / sizeof(float); ++Index)
 		{
 			UE_LOG(LogPCG, Warning, TEXT("\t%d:\t%f"), Index, DataAsFloat[Index]);
 		}
-
-		DataProvider->bOperationComplete = true;
 	};
 
-	return new FPCGDebugDataProviderProxy(DebugBufferSize, ProcessReadbackData_RenderThread);
+	return new FPCGDebugDataProviderProxy(DebugBufferSizeFloats, MoveTemp(ProcessReadbackData_RenderThread));
+}
+
+void UPCGDebugDataProvider::Reset()
+{
+	DebugBufferSizeFloats = 0;
+
+	Super::Reset();
 }
 
 bool FPCGDebugDataProviderProxy::IsValid(FValidationData const& InValidationData) const
 {
-	if (InValidationData.ParameterStructSize != sizeof(FParameters))
-	{
-		UE_LOG(LogPCG, Error, TEXT("Proxy invalid due to mismatching ParameterStructSize."));
-		return false;
-	}
-
-	return true;
+	return InValidationData.ParameterStructSize == sizeof(FParameters);
 }
 
 void FPCGDebugDataProviderProxy::GatherDispatchData(FDispatchData const& InDispatchData)
@@ -121,25 +120,25 @@ void FPCGDebugDataProviderProxy::GatherDispatchData(FDispatchData const& InDispa
 
 void FPCGDebugDataProviderProxy::AllocateResources(FRDGBuilder& GraphBuilder, FAllocationData const& InAllocationData)
 {
-	if (DebugBufferSize > 0)
-	{
-		FRDGBufferDesc Desc = FRDGBufferDesc::CreateStructuredDesc(sizeof(float), DebugBufferSize);
-		Desc.Usage = EBufferUsageFlags(Desc.Usage | BUF_SourceCopy);
-		DebugBuffer = GraphBuilder.CreateBuffer(Desc, TEXT("PCGDebugBuffer"));
-		DebugBufferUAV = GraphBuilder.CreateUAV(DebugBuffer);
+	const uint32 NumFloats = FMath::Max(DebugBufferSizeFloats, 1u);
 
-		TArray<float> ZeroInitializedBuffer;
-		ZeroInitializedBuffer.SetNumZeroed(DebugBufferSize);
+	FRDGBufferDesc Desc = FRDGBufferDesc::CreateByteAddressDesc(sizeof(float) * NumFloats);
+	Desc.Usage |= BUF_SourceCopy;
 
-		GraphBuilder.QueueBufferUpload(DebugBuffer, ZeroInitializedBuffer.GetData(), ZeroInitializedBuffer.Num() * sizeof(float), ERDGInitialDataFlags::None);
-	}
+	DebugBuffer = GraphBuilder.CreateBuffer(Desc, TEXT("PCGDebugBuffer"));
+	DebugBufferUAV = GraphBuilder.CreateUAV(DebugBuffer);
+
+	TArray<float> ZeroInitializedBuffer;
+	ZeroInitializedBuffer.SetNumZeroed(NumFloats);
+
+	GraphBuilder.QueueBufferUpload(DebugBuffer, MakeArrayView(ZeroInitializedBuffer));
 }
 
 void FPCGDebugDataProviderProxy::GetReadbackData(TArray<FReadbackData>& OutReadbackData) const
 {
 	FReadbackData Data;
 	Data.Buffer = DebugBuffer;
-	Data.NumBytes = DebugBufferSize * sizeof(float);
+	Data.NumBytes = DebugBufferSizeFloats * sizeof(float);
 	Data.ReadbackCallback_RenderThread = &AsyncReadbackCallback_RenderThread;
 
 	OutReadbackData.Add(MoveTemp(Data));

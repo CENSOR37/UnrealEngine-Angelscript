@@ -41,6 +41,7 @@
 #include <IOKit/ps/IOPowerSources.h>
 #include <IOKit/ps/IOPSKeys.h>
 #include <IOKit/pwr_mgt/IOPMLib.h>
+#include <SystemConfiguration/SystemConfiguration.h>
 #include <mach-o/dyld.h>
 #include <libproc.h>
 #include <notify.h>
@@ -228,7 +229,7 @@ struct FMacApplicationInfo
 		}
 		
 		AppName = FApp::GetProjectName();
-		FCStringAnsi::Strcpy(AppNameUTF8, PATH_MAX+1, TCHAR_TO_UTF8(*AppName));
+		FCStringAnsi::Strncpy(AppNameUTF8, TCHAR_TO_UTF8(*AppName), PATH_MAX + 1);
 		
 		ExecutableName = FPlatformProcess::ExecutableName();
 		
@@ -249,7 +250,7 @@ struct FMacApplicationInfo
 		RunUUID = RunGUID();
 		
 		MacPlatformGetOSProductVersion(OSVersion);
-		FCStringAnsi::Strcpy(OSVersionUTF8, PATH_MAX+1, TCHAR_TO_UTF8(*OSVersion));
+		FCStringAnsi::Strncpy(OSVersionUTF8, TCHAR_TO_UTF8(*OSVersion), PATH_MAX + 1);
 		
 		MacPlatformGetOSVersion(OSBuild);
 
@@ -334,20 +335,20 @@ struct FMacApplicationInfo
 		// Use the log file specified on the commandline if there is one
 		CommandLine = FCommandLine::Get();
 		FString LogPath = FGenericPlatformOutputDevices::GetAbsoluteLogFilename();
-		FCStringAnsi::Strcpy(AppLogPath, PATH_MAX + 1, TCHAR_TO_UTF8(*LogPath));
+		FCStringAnsi::Strncpy(AppLogPath, TCHAR_TO_UTF8(*LogPath), PATH_MAX + 1);
 
 		FString UserCrashVideoPath = IFileManager::Get().ConvertToAbsolutePathForExternalAppForWrite(*CrashVideoPath);
-		FCStringAnsi::Strcpy(CrashReportVideo, PATH_MAX+1, TCHAR_TO_UTF8(*UserCrashVideoPath));
+		FCStringAnsi::Strncpy(CrashReportVideo, TCHAR_TO_UTF8(*UserCrashVideoPath), PATH_MAX + 1);
 		
 		// Cache & create the crash report folder.
 		FString ReportPath = FPaths::ConvertRelativePathToFull(FString::Printf(TEXT("%s"), *(FPaths::GameAgnosticSavedDir() / TEXT("Crashes"))));
-		FCStringAnsi::Strcpy(CrashReportPath, PATH_MAX+1, TCHAR_TO_UTF8(*ReportPath));
+		FCStringAnsi::Strncpy(CrashReportPath, TCHAR_TO_UTF8(*ReportPath), PATH_MAX + 1);
 #if WITH_EDITOR
 		FString ReportClient = FPaths::ConvertRelativePathToFull(FPlatformProcess::GenerateApplicationPath(TEXT("CrashReportClientEditor"), EBuildConfiguration::Development));
 #else
 		FString ReportClient = FPaths::ConvertRelativePathToFull(FPlatformProcess::GenerateApplicationPath(TEXT("CrashReportClient"), EBuildConfiguration::Development));
 #endif
-		FCStringAnsi::Strcpy(CrashReportClient, PATH_MAX+1, TCHAR_TO_UTF8(*ReportClient));
+		FCStringAnsi::Strncpy(CrashReportClient, TCHAR_TO_UTF8(*ReportClient), PATH_MAX + 1);
 		IFileManager::Get().MakeDirectory(*ReportPath, true);
 		
 		// Notification handler to check we are running from a battery - this only applies to MacBook's.
@@ -432,7 +433,7 @@ struct FMacApplicationInfo
 	
 	~FMacApplicationInfo()
 	{
-		if(GMalloc != GCrashMalloc)
+		if (UE::Private::GMalloc != GCrashMalloc)
 		{
 			delete GCrashMalloc;
 		}
@@ -592,7 +593,7 @@ void FMacPlatformMisc::PlatformInit()
 
 	// At the point, the log system is booted and the log file is likely created and the actual pathname used set. (Until the file is opened for writing, the name is subject to change)
 	FString LogPath = FGenericPlatformOutputDevices::GetAbsoluteLogFilename();
-	FCStringAnsi::Strcpy(GMacAppInfo.AppLogPath, PATH_MAX + 1, TCHAR_TO_UTF8(*LogPath));
+	FCStringAnsi::Strncpy(GMacAppInfo.AppLogPath, TCHAR_TO_UTF8(*LogPath), PATH_MAX + 1);
 
 	const FPlatformMemoryConstants& MemoryConstants = FPlatformMemory::GetConstants();
 	UE_LOG(LogInit, Log, TEXT("CPU Page size=%i, Cores=%i, HT=%i"), MemoryConstants.PageSize, FPlatformMisc::NumberOfCores(), FPlatformMisc::NumberOfCoresIncludingHyperthreads() );
@@ -1688,6 +1689,26 @@ bool FMacPlatformMisc::HasSeparateChannelForDebugOutput()
 	return FPlatformMisc::IsDebuggerPresent() || isatty(STDOUT_FILENO) || isatty(STDERR_FILENO);
 }
 
+FString FMacPlatformMisc::GetBonjourName()
+{
+	static FString BonjourName = TEXT("");
+	if (BonjourName.IsEmpty())
+	{
+		CFStringRef LocalHostNameRef = SCDynamicStoreCopyLocalHostName(NULL);
+		if (LocalHostNameRef != nullptr)
+		{
+			// Per the Bonjour docs, https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/NetServices/Articles/domainnames.html
+			// the maximum length of the host name and of the fully qualified domain name (FQDN) is 63 bytes per label and 255 bytes per FQDN.
+			TCHAR Result[256] = TEXT("");
+			FPlatformString::CFStringToTCHAR(LocalHostNameRef, Result);
+			BonjourName = FString(Result);
+			CFRelease(LocalHostNameRef);
+		}
+	}
+
+	return BonjourName;
+}
+
 FString FMacPlatformMisc::GetCPUVendor()
 {
 #if PLATFORM_MAC_ARM64
@@ -1826,6 +1847,26 @@ FString FMacPlatformMisc::GetOperatingSystemId()
 FString FMacPlatformMisc::GetXcodePath()
 {
 	return GMacAppInfo.XcodePath;
+}
+
+int32 FMacPlatformMisc::XCodeVersionCompare(uint8 Major, uint8 Minor, uint8 Revision)
+{
+	uint8 TargetValues[3] = {Major, Minor, Revision};
+	NSInteger ComponentValues[3] = {GMacAppInfo.XcodeVersion.majorVersion, GMacAppInfo.XcodeVersion.minorVersion, GMacAppInfo.XcodeVersion.patchVersion};
+	
+	for(uint32 i = 0; i < 3; i++)
+	{
+		if(ComponentValues[i] < TargetValues[i])
+		{
+			return -1;
+		}
+		else if(ComponentValues[i] > TargetValues[i])
+		{
+			return 1;
+		}
+	}
+	
+	return 0;
 }
 
 bool FMacPlatformMisc::IsSupportedXcodeVersionInstalled()
@@ -2196,12 +2237,12 @@ void FMacCrashContext::GenerateInfoInFolder(char const* const InfoFolder) const
 		
 		// generate "minidump" (Apple crash log format)
 		FCStringAnsi::Strncpy(FilePath, CrashInfoFolder, PATH_MAX);
-		FCStringAnsi::Strcat(FilePath, PATH_MAX, "/minidump.dmp");
+		FCStringAnsi::StrncatTruncateDest(FilePath, PATH_MAX, "/minidump.dmp");
 		CopyMinidump(FilePath, GMacAppInfo.PLCrashReportPath);
 		
 		// generate "info.txt" custom data for our server
 		FCStringAnsi::Strncpy(FilePath, CrashInfoFolder, PATH_MAX);
-		FCStringAnsi::Strcat(FilePath, PATH_MAX, "/info.txt");
+		FCStringAnsi::StrncatTruncateDest(FilePath, PATH_MAX, "/info.txt");
 		int ReportFile = open(FilePath, O_CREAT|O_WRONLY, 0766);
 		if (ReportFile != -1)
 		{
@@ -2227,15 +2268,15 @@ void FMacCrashContext::GenerateInfoInFolder(char const* const InfoFolder) const
 		
 		// Introduces a new runtime crash context. Will replace all Windows related crash reporting.
 		FCStringAnsi::Strncpy(FilePath, CrashInfoFolder, PATH_MAX);
-		FCStringAnsi::Strcat(FilePath, PATH_MAX, "/" );
-		FCStringAnsi::Strcat(FilePath, PATH_MAX, FGenericCrashContext::CrashContextRuntimeXMLNameA );
+		FCStringAnsi::StrncatTruncateDest(FilePath, PATH_MAX, "/" );
+		FCStringAnsi::StrncatTruncateDest(FilePath, PATH_MAX, FGenericCrashContext::CrashContextRuntimeXMLNameA );
 		SerializeAsXML( *FString(FilePath) );
 		
 		// copy log
 		FCStringAnsi::Strncpy(FilePath, CrashInfoFolder, PATH_MAX);
-		FCStringAnsi::Strcat(FilePath, PATH_MAX, "/");
-		FCStringAnsi::Strcat(FilePath, PATH_MAX, (!GMacAppInfo.AppName.IsEmpty() ? GMacAppInfo.AppNameUTF8 : "Unreal"));
-		FCStringAnsi::Strcat(FilePath, PATH_MAX, ".log");
+		FCStringAnsi::StrncatTruncateDest(FilePath, PATH_MAX, "/");
+		FCStringAnsi::StrncatTruncateDest(FilePath, PATH_MAX, (!GMacAppInfo.AppName.IsEmpty() ? GMacAppInfo.AppNameUTF8 : "Unreal"));
+		FCStringAnsi::StrncatTruncateDest(FilePath, PATH_MAX, ".log");
 		int LogSrc = open(GMacAppInfo.AppLogPath, O_RDONLY);
 		int LogDst = open(FilePath, O_CREAT|O_WRONLY, 0766);
 		
@@ -2248,8 +2289,8 @@ void FMacCrashContext::GenerateInfoInFolder(char const* const InfoFolder) const
 		
 		// If present, include the crash report config file to pass config values to the CRC
 		FCStringAnsi::Strncpy(FilePath, CrashInfoFolder, PATH_MAX);
-		FCStringAnsi::Strcat(FilePath, PATH_MAX, "/");
-		FCStringAnsi::Strcat(FilePath, PATH_MAX, FGenericCrashContext::CrashConfigFileNameA);
+		FCStringAnsi::StrncatTruncateDest(FilePath, PATH_MAX, "/");
+		FCStringAnsi::StrncatTruncateDest(FilePath, PATH_MAX, FGenericCrashContext::CrashConfigFileNameA);
 		int ConfigSrc = open(TCHAR_TO_ANSI(GetCrashConfigFilePath()), O_RDONLY);
 		int ConfigDst = open(FilePath, O_CREAT | O_WRONLY, 0766);
 
@@ -2271,7 +2312,7 @@ void FMacCrashContext::GenerateInfoInFolder(char const* const InfoFolder) const
 				if (strstr(DirEntry.d_name, ".gpuRestart"))
 				{
 					FCStringAnsi::Strncpy(FilePath, "/Library/Logs/DiagnosticReports/", PATH_MAX);
-					FCStringAnsi::Strcat(FilePath, PATH_MAX, DirEntry.d_name);
+					FCStringAnsi::StrncatTruncateDest(FilePath, PATH_MAX, DirEntry.d_name);
 					if (access(FilePath, R_OK|F_OK) == 0)
 					{
 						char const* SysLogHeader = "\nAppending GPU Restart Log: ";
@@ -2321,8 +2362,8 @@ void FMacCrashContext::GenerateInfoInFolder(char const* const InfoFolder) const
 		if ( access(GMacAppInfo.CrashReportVideo, R_OK|F_OK) == 0 )
 		{
 			FCStringAnsi::Strncpy(FilePath, CrashInfoFolder, PATH_MAX);
-			FCStringAnsi::Strcat(FilePath, PATH_MAX, "/");
-			FCStringAnsi::Strcat(FilePath, PATH_MAX, "CrashVideo.avi");
+			FCStringAnsi::StrncatTruncateDest(FilePath, PATH_MAX, "/");
+			FCStringAnsi::StrncatTruncateDest(FilePath, PATH_MAX, "CrashVideo.avi");
 			int VideoSrc = open(GMacAppInfo.CrashReportVideo, O_RDONLY);
 			int VideoDst = open(FilePath, O_CREAT|O_WRONLY, 0766);
 			

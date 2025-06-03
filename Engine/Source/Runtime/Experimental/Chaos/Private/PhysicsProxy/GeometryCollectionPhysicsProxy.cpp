@@ -37,6 +37,7 @@
 #include "Chaos/PhysicsObjectInterface.h"
 #include "GeometryCollection/Facades/CollectionAnchoringFacade.h"
 #include "GeometryCollection/Facades/CollectionConnectionGraphFacade.h"
+#include "Chaos/DebugDrawQueue.h"
 
 #define GC_PHYSICSPROXY_CHECK_FOR_NAN_ENABLED 0
 
@@ -494,7 +495,7 @@ void PopulateSimulatedParticle(
 // FGeometryCollectionPhysicsProxy
 //==============================================================================
 
-
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 FGeometryCollectionPhysicsProxy::FGeometryCollectionPhysicsProxy(
 	UObject* InOwner,
 	FGeometryDynamicCollection& GameThreadCollectionIn,
@@ -529,7 +530,43 @@ FGeometryCollectionPhysicsProxy::FGeometryCollectionPhysicsProxy(
 	check(BufferMode == Chaos::EMultiBufferMode::TripleGuarded);
 	InterpolationData = MakeUnique<FProxyInterpolationBase>();
 }
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
+FGeometryCollectionPhysicsProxy::FGeometryCollectionPhysicsProxy(
+	UObject* InOwner,
+	TSharedRef<FGeometryDynamicCollection> GameThreadCollectionSharedRefIn,
+	const FSimulationParameters& SimulationParameters,
+	FCollisionFilterData InSimFilter,
+	FCollisionFilterData InQueryFilter,
+	FGuid InCollectorGuid,
+	const Chaos::EMultiBufferMode BufferMode)
+	: Base(InOwner)
+	, Parameters(SimulationParameters)
+	, WorldTransform_External(FTransform::Identity)
+	, NumTransforms(INDEX_NONE)
+	, NumEffectiveParticles(INDEX_NONE)
+	, BaseParticleIndex(INDEX_NONE)
+	, CollisionParticlesPerObjectFraction(CollisionParticlesPerObjectFractionDefault)
+	, bIsGameThreadWorldTransformDirty(false)
+	, bHasBuiltGeometryOnPT(false)
+	, bHasBuiltGeometryOnGT(false)
+	, IsObjectDynamic(false)
+	, IsObjectLoading(true)
+	, IsObjectDeleting(false)
+	, bSkipChildToParentUpdateWhenInClusterUnion(false)
+	, SimFilter(InSimFilter)
+	, QueryFilter(InQueryFilter)
+	, PhysicsThreadCollection(Parameters.RestCollectionShared)
+	, GameThreadCollection(GameThreadCollectionSharedRefIn.Get())
+	, GameThreadCollectionSharedPtr(GameThreadCollectionSharedRefIn.ToSharedPtr())
+#if WITH_EDITORONLY_DATA
+	, CollectorGuid(InCollectorGuid)
+#endif
+{
+	// We rely on a guarded buffer.
+	check(BufferMode == Chaos::EMultiBufferMode::TripleGuarded);
+	InterpolationData = MakeUnique<FProxyInterpolationBase>();
+}
 
 FGeometryCollectionPhysicsProxy::~FGeometryCollectionPhysicsProxy()
 {}
@@ -537,23 +574,66 @@ FGeometryCollectionPhysicsProxy::~FGeometryCollectionPhysicsProxy()
 float ReportHighParticleFraction = -1.f;
 FAutoConsoleVariableRef CVarReportHighParticleFraction(TEXT("p.gc.ReportHighParticleFraction"), ReportHighParticleFraction, TEXT("Report any objects with particle fraction above this threshold"));
 
-CHAOS_API bool bBuildGeometryForChildrenOnPT = true;
-FAutoConsoleVariableRef CVarbBuildGeometryForChildrenOnPT(TEXT("p.gc.BuildGeometryForChildrenOnPT"), bBuildGeometryForChildrenOnPT, TEXT("If true build all children geometry on Physics Thread at initilaization time, otherwise wait until destruction occurs."));
+bool bBuildGeometryForChildrenOnPT = true;
+FAutoConsoleVariableRef CVarbBuildGeometryForChildrenOnPT(
+	TEXT("p.gc.BuildGeometryForChildrenOnPT"), 
+	bBuildGeometryForChildrenOnPT, 
+	TEXT("DEPRECATED : use the 'Optimize For Memory' option from project settings instead - "
+		 "If true build all children geometry on Physics Thread at initilaization time, otherwise wait until destruction occurs.")
+);
 
 bool bBuildGeometryForChildrenOnGT = true;
-FAutoConsoleVariableRef CVarbBuildGeometryForChildrenOnGT(TEXT("p.gc.BuildGeometryForChildrenOnGT"), bBuildGeometryForChildrenOnGT, TEXT("If true build all children geometry  on Game Thread at initilaization time, otherwise wait until destruction occurs."));
+FAutoConsoleVariableRef CVarbBuildGeometryForChildrenOnGT(
+	TEXT("p.gc.BuildGeometryForChildrenOnGT"), 
+	bBuildGeometryForChildrenOnGT, 
+	TEXT("DEPRECATED : use the 'Optimize For Memory' option from project settings instead - "
+		 "If true build all children geometry  on Game Thread at initilaization time, otherwise wait until destruction occurs.")
+);
 
 bool bCreateGTParticleForChildren = true;
-FAutoConsoleVariableRef CVarCreateGTParticleForChildren(TEXT("p.gc.CreateGTParticlesForChildren"), bCreateGTParticleForChildren, TEXT("If true create all children particles at initilaization time, otherwise wait until destruction occurs."));
+FAutoConsoleVariableRef CVarCreateGTParticleForChildren(
+	TEXT("p.gc.CreateGTParticlesForChildren"), 
+	bCreateGTParticleForChildren, 
+	TEXT("DEPRECATED : use the 'Optimize For Memory' option from project settings instead - "
+		 "If true create all children particles at initilaization time, otherwise wait until destruction occurs.")
+);
 
 bool bRemoveImplicitsInDynamicCollections = false;
-FAutoConsoleVariableRef CVarbRemoveImplicitsInDynamicCollections(TEXT("p.gc.RemoveImplicitsInDynamicCollections"), 
-	bRemoveImplicitsInDynamicCollections, TEXT("This cvar has an impact only if geometry are not added for children. It removes implicits from the Dynamic Collections, and recreate then from the rest collection. \
-										Using this cvar could have an impact if geometry are updated from the dynamic collection on the GT, then those changes won't be ported to the PT."));
+FAutoConsoleVariableRef CVarbRemoveImplicitsInDynamicCollections(
+	TEXT("p.gc.RemoveImplicitsInDynamicCollections"), 
+	bRemoveImplicitsInDynamicCollections, 
+	TEXT("DEPRECATED : use the 'Optimize For Memory' option from project settings instead - "
+		 "This cvar has an impact only if geometry are not added for children. It removes implicits from the Dynamic Collections, and recreate then from the rest collection. "
+	  	 "Using this cvar could have an impact if geometry are updated from the dynamic collection on the GT, then those changes won't be ported to the PT.")
+);
 
+namespace GeometryCollectionPhysicsProxy::Private
+{
+	CHAOS_API bool BuildGeometryForChildrenOnPT(const FSimulationParameters& Params)
+	{
+		return bBuildGeometryForChildrenOnPT && !Params.bOptimizeForRuntimeMemory;
+	}
+
+	bool BuildGeometryForChildrenOnGT(const FSimulationParameters& Params)
+	{
+		return bBuildGeometryForChildrenOnGT && !Params.bOptimizeForRuntimeMemory;
+	}
+
+	bool CreateGTParticleForChildren(const FSimulationParameters& Params)
+	{
+		return bCreateGTParticleForChildren && !Params.bOptimizeForRuntimeMemory;
+	}
+
+	bool RemoveImplicitsInDynamicCollections(const FSimulationParameters& Params)
+	{
+		return bRemoveImplicitsInDynamicCollections || Params.bOptimizeForRuntimeMemory;
+	}
+}
 
 void FGeometryCollectionPhysicsProxy::Initialize(Chaos::FPBDRigidsEvolutionBase *Evolution)
 {
+	using namespace GeometryCollectionPhysicsProxy::Private;
+
 	check(IsInGameThread());
 	//
 	// Game thread initialization. 
@@ -636,7 +716,7 @@ void FGeometryCollectionPhysicsProxy::Initialize(Chaos::FPBDRigidsEvolutionBase 
 	if (ensure(NumTransforms == Implicits.Num() && NumEffectiveParticles == GTParticles.Num())) // Implicits are in the transform group so this invariant should always hold
 	{
 		constexpr bool bInitializationTime = true;
-		bHasBuiltGeometryOnGT = bBuildGeometryForChildrenOnGT;
+		bHasBuiltGeometryOnGT = BuildGeometryForChildrenOnGT(Parameters);
 		CreateGTParticles(Implicits, Evolution, bInitializationTime);
 
 		// Skip simplicials, as they're owned by unique pointers.
@@ -672,13 +752,13 @@ void FGeometryCollectionPhysicsProxy::Initialize(Chaos::FPBDRigidsEvolutionBase 
 		}
 	}
 
-	if (bHasBuiltGeometryOnGT || bRemoveImplicitsInDynamicCollections)
+	if (bHasBuiltGeometryOnGT || RemoveImplicitsInDynamicCollections(Parameters))
 	{
 		// The Implicits attributes from the Dynamic Collection are just used for initialization, after they can be removed and so free some memory.
 		GameThreadCollection.RemoveAttribute(FGeometryDynamicCollection::ImplicitsAttribute, FTransformCollection::TransformGroup);
 	}
 	// If GT particle have been created, we can use directly the UniqueIdx from the GTParticle, then free up some space.
-	if ((bBuildGeometryForChildrenOnGT || bCreateGTParticleForChildren) && bEmptyUniqueIndicesOnGT)
+	if ((BuildGeometryForChildrenOnGT(Parameters) || CreateGTParticleForChildren(Parameters)) && bEmptyUniqueIndicesOnGT)
 	{
 		UniqueIdxs.Empty();
 	}
@@ -686,6 +766,8 @@ void FGeometryCollectionPhysicsProxy::Initialize(Chaos::FPBDRigidsEvolutionBase 
 
 void FGeometryCollectionPhysicsProxy::CreateGTParticles(TManagedArray<Chaos::FImplicitObjectPtr>& Implicits, Chaos::FPBDRigidsEvolutionBase* Evolution, bool bInitializationTime)
 {
+	using namespace GeometryCollectionPhysicsProxy::Private;
+
 	const Chaos::Facades::FCollectionAnchoringFacade DynamicCollectionAnchoringFacade(GameThreadCollection);
 	const FVector Scale = Parameters.WorldTransform.GetScale3D();
 	const TManagedArray<float>& Mass = Parameters.RestCollectionShared->GetAttribute<float>(MassAttributeName, FTransformCollection::TransformGroup);
@@ -693,7 +775,7 @@ void FGeometryCollectionPhysicsProxy::CreateGTParticles(TManagedArray<Chaos::FIm
 	const TManagedArray<int32>& Level = Parameters.RestCollectionShared->GetAttribute<int32>(LevelAttributeName, FTransformCollection::TransformGroup);
 
 	TArray<int32> ChildrenToCheckForParentFix;
-	if (!bInitializationTime && !bCreateGTParticleForChildren && !bBuildGeometryForChildrenOnGT)
+	if (!bInitializationTime && !CreateGTParticleForChildren(Parameters) && !BuildGeometryForChildrenOnGT(Parameters))
 	{
 		GTParticleToIndices.Reserve(NumEffectiveParticles);
 	}
@@ -710,8 +792,8 @@ void FGeometryCollectionPhysicsProxy::CreateGTParticles(TManagedArray<Chaos::FIm
 		}
 
 		if ((bInitializationTime && TransformIndex == Parameters.InitialRootIndex) || // When initializing always create particle for the root
-			((bInitializationTime && (bCreateGTParticleForChildren || bBuildGeometryForChildrenOnGT)) || // When initializing create all particles if one of the flag is true 
-				(!bInitializationTime && TransformIndex != Parameters.InitialRootIndex && !bCreateGTParticleForChildren && !bBuildGeometryForChildrenOnGT))) // When not initializing create other particles if flag was set to not create
+			((bInitializationTime && (CreateGTParticleForChildren(Parameters) || BuildGeometryForChildrenOnGT(Parameters))) || // When initializing create all particles if one of the flag is true 
+				(!bInitializationTime && TransformIndex != Parameters.InitialRootIndex && !CreateGTParticleForChildren(Parameters) && !BuildGeometryForChildrenOnGT(Parameters)))) // When not initializing create other particles if flag was set to not create
 		{
 			GTParticles[ParticleIndex] = FParticle::CreateParticle();
 			P = GTParticles[ParticleIndex].Get();
@@ -744,7 +826,7 @@ void FGeometryCollectionPhysicsProxy::CreateGTParticles(TManagedArray<Chaos::FIm
 			Chaos::FImplicitObjectPtr ImplicitGeometry = MakeImplicitObjectPtr<Chaos::FImplicitObjectUnion>(MoveTemp(Geoms));
 			P->SetGeometry(ImplicitGeometry);
 		}
-		else if (bInitializationTime == (TransformIndex == Parameters.InitialRootIndex) || bBuildGeometryForChildrenOnGT)
+		else if (bInitializationTime == (TransformIndex == Parameters.InitialRootIndex) || BuildGeometryForChildrenOnGT(Parameters))
 		{
 			Chaos::FImplicitObjectPtr ImplicitGeometry = Implicits[TransformIndex];
 			if (ImplicitGeometry && !Scale.Equals(FVector::OneVector))
@@ -759,7 +841,7 @@ void FGeometryCollectionPhysicsProxy::CreateGTParticles(TManagedArray<Chaos::FIm
 			Implicits[TransformIndex] = P->GetGeometry();
 		}
 
-		if (bInitializationTime == (TransformIndex == Parameters.InitialRootIndex) || bBuildGeometryForChildrenOnGT)
+		if (bInitializationTime == (TransformIndex == Parameters.InitialRootIndex) || BuildGeometryForChildrenOnGT(Parameters))
 		{
 			if (DynamicCollectionAnchoringFacade.IsAnchored(TransformIndex))
 			{
@@ -897,11 +979,13 @@ void FGeometryCollectionPhysicsProxy::CreateGTParticles(TManagedArray<Chaos::FIm
 
 void FGeometryCollectionPhysicsProxy::CreateChildrenGeometry_External()
 {
+	using namespace GeometryCollectionPhysicsProxy::Private;
+
 	if (!bHasBuiltGeometryOnGT)
 	{
 		if (Chaos::FPhysicsSolver* RBDSolver = GetSolver<Chaos::FPhysicsSolver>())
 		{
-			if (bRemoveImplicitsInDynamicCollections)
+			if (RemoveImplicitsInDynamicCollections(Parameters))
 			{
 				GameThreadCollection.AddAttribute<Chaos::FImplicitObjectPtr>(FGeometryDynamicCollection::ImplicitsAttribute, FTransformCollection::TransformGroup);
 				GameThreadCollection.CopyAttribute(*Parameters.RestCollectionShared, FGeometryDynamicCollection::ImplicitsAttribute, FTransformCollection::TransformGroup);
@@ -1159,12 +1243,14 @@ void FGeometryCollectionPhysicsProxy::UpdateDamageThreshold_Internal()
 
 void FGeometryCollectionPhysicsProxy::InitializeBodiesPT(Chaos::FPBDRigidsSolver* RigidsSolver, typename Chaos::FPBDRigidsSolver::FParticlesType& Particles)
 {
+	using namespace GeometryCollectionPhysicsProxy::Private;
+
 	const FGeometryCollection* RestCollection = Parameters.RestCollectionShared.Get();
 	const FGeometryDynamicCollection& DynamicCollection = PhysicsThreadCollection;
 
 	bIsInitializedOnPhysicsThread = true;
 	// Building geometry according to the cVar
-	bHasBuiltGeometryOnPT = bBuildGeometryForChildrenOnPT;
+	bHasBuiltGeometryOnPT = BuildGeometryForChildrenOnPT(Parameters);
 
 	if (Parameters.Simulating && RestCollection)
 	{
@@ -1239,7 +1325,7 @@ void FGeometryCollectionPhysicsProxy::InitializeBodiesPT(Chaos::FPBDRigidsSolver
 					Handle,
 					Parameters.Shared,
 					Simplicials? (*Simplicials)[TransformGroupIndex].Get(): nullptr,
-					(bBuildGeometryForChildrenOnPT || (TransformGroupIndex == Parameters.InitialRootIndex)) ? Implicits[TransformGroupIndex] : nullptr,
+					(BuildGeometryForChildrenOnPT(Parameters) || (TransformGroupIndex == Parameters.InitialRootIndex)) ? Implicits[TransformGroupIndex] : nullptr,
 					SimFilter,
 					QueryFilter,
 					ScaledMass,
@@ -1289,10 +1375,12 @@ void FGeometryCollectionPhysicsProxy::InitializeBodiesPT(Chaos::FPBDRigidsSolver
 					if (const Chaos::FImplicitObjectUnion* Union = ClusterHandle->GetGeometry()->GetObject<Chaos::FImplicitObjectUnion>())
 					{
 						const_cast<Chaos::FImplicitObjectUnion*>(Union)->SetAllowBVH(true);
+						const_cast<Chaos::FImplicitObjectUnion*>(Union)->SetLocked(true);
 					}
 					else if (const Chaos::FImplicitObjectUnion* UnionClustered = ClusterHandle->GetGeometry()->GetObject<Chaos::FImplicitObjectUnionClustered>())
 					{
 						const_cast<Chaos::FImplicitObjectUnion*>(UnionClustered)->SetAllowBVH(true);
+						const_cast<Chaos::FImplicitObjectUnion*>(UnionClustered)->SetLocked(true);
 					}
 				}
 
@@ -1625,7 +1713,7 @@ void FGeometryCollectionPhysicsProxy::InitializeBodiesPT(Chaos::FPBDRigidsSolver
 		// call DirtyParticle to make sure the acceleration structure is up to date with all the changes happening here
 		DirtyAllParticles(*RigidsSolver);
 
-		if (bHasBuiltGeometryOnPT || bRemoveImplicitsInDynamicCollections)
+		if (bHasBuiltGeometryOnPT || RemoveImplicitsInDynamicCollections(Parameters))
 		{
 			// The Implicits attributes from the Dynamic Collection are just used for geometry initialization, after they can be removed and so free some memory.
 			PhysicsThreadCollection.RemoveAttribute(FGeometryDynamicCollection::ImplicitsAttribute, FTransformCollection::TransformGroup);
@@ -1636,13 +1724,15 @@ void FGeometryCollectionPhysicsProxy::InitializeBodiesPT(Chaos::FPBDRigidsSolver
 
 void FGeometryCollectionPhysicsProxy::CreateChildrenGeometry_Internal()
 {
+	using namespace GeometryCollectionPhysicsProxy::Private;
+
 	if (!bHasBuiltGeometryOnPT)
 	{
 		const FGeometryCollection* RestCollection = Parameters.RestCollectionShared.Get();
 
 		if (Parameters.Simulating && ensure(RestCollection))
 		{
-			if (bRemoveImplicitsInDynamicCollections)
+			if (RemoveImplicitsInDynamicCollections(Parameters))
 			{
 				PhysicsThreadCollection.AddAttribute<Chaos::FImplicitObjectPtr>(FGeometryDynamicCollection::ImplicitsAttribute, FTransformCollection::TransformGroup);
 				PhysicsThreadCollection.CopyAttribute(*RestCollection, FGeometryDynamicCollection::ImplicitsAttribute, FTransformCollection::TransformGroup);
@@ -1854,6 +1944,8 @@ Chaos::FVec3f FGeometryCollectionPhysicsProxy::AdjustInertiaForScale(const Chaos
 
 Chaos::TPBDGeometryCollectionParticleHandle<Chaos::FReal, 3>* FGeometryCollectionPhysicsProxy::BuildNonClusters_Internal(const uint32 CollectionClusterIndex, Chaos::FPBDRigidsSolver* RigidsSolver, float Mass, Chaos::FVec3f Inertia, const Chaos::FUniqueIdx* ExistingIndex)
 {
+	using namespace GeometryCollectionPhysicsProxy::Private;
+
 	FGeometryDynamicCollection& DynamicCollection = PhysicsThreadCollection;
 	TManagedArray<uint8>& DynamicState = DynamicCollection.DynamicState;
 	const TManagedArray<FTransform>& MassToLocal = Parameters.RestCollectionShared->GetAttribute<FTransform>(MassToLocalAttributeName, FTransformCollection::TransformGroup);
@@ -1914,7 +2006,7 @@ Chaos::TPBDGeometryCollectionParticleHandle<Chaos::FReal, 3>* FGeometryCollectio
 		Handle,
 		Parameters.Shared,
 		Simplicials? (*Simplicials)[CollectionClusterIndex].Get(): nullptr,
-		(bBuildGeometryForChildrenOnPT || (CollectionClusterIndex == Parameters.InitialRootIndex)) ? Implicits[CollectionClusterIndex] : nullptr,
+		(BuildGeometryForChildrenOnPT(Parameters) || (CollectionClusterIndex == Parameters.InitialRootIndex)) ? Implicits[CollectionClusterIndex] : nullptr,
 		SimFilter,
 		QueryFilter,
 		Mass,
@@ -2728,9 +2820,13 @@ void FGeometryCollectionPhysicsProxy::ApplyBreakingLinearVelocity_External(FGeom
 			if (Chaos::FPBDRigidClusteredParticleHandle* ClusteredHandle = FindClusteredParticleHandleByItemIndex_Internal(ItemIndex))
 			{
 				ApplyToBreakingChildren_Internal(RBDSolver->GetEvolution()->GetRigidClustering(), *ClusteredHandle,
-					[LinearVelocity](Chaos::FPBDRigidClusteredParticleHandle* ClusteredChildHandle)
+					[LinearVelocity, RBDSolver](Chaos::FPBDRigidClusteredParticleHandle* ClusteredChildHandle)
 					{
 						ClusteredChildHandle->SetV(ClusteredChildHandle->GetV() + LinearVelocity);
+						if (!ClusteredChildHandle->GetV().IsNearlyZero() && !ClusteredChildHandle->Disabled())
+						{
+							RBDSolver->GetEvolution()->WakeParticle(ClusteredChildHandle);
+						}
 					});
 			}
 		});
@@ -2748,9 +2844,13 @@ void FGeometryCollectionPhysicsProxy::ApplyBreakingAngularVelocity_External(FGeo
 			if (Chaos::FPBDRigidClusteredParticleHandle* ClusteredHandle = FindClusteredParticleHandleByItemIndex_Internal(ItemIndex))
 			{
 				ApplyToBreakingChildren_Internal(RBDSolver->GetEvolution()->GetRigidClustering(), *ClusteredHandle,
-					[AngularVelocity](Chaos::FPBDRigidClusteredParticleHandle* ClusteredChildHandle)
+					[AngularVelocity, RBDSolver](Chaos::FPBDRigidClusteredParticleHandle* ClusteredChildHandle)
 					{
 						ClusteredChildHandle->SetW(ClusteredChildHandle->GetW() + AngularVelocity);
+						if (!ClusteredChildHandle->GetW().IsNearlyZero() && !ClusteredChildHandle->Disabled())
+						{
+							RBDSolver->GetEvolution()->WakeParticle(ClusteredChildHandle);
+						}
 					});
 			}
 		});
@@ -2763,11 +2863,15 @@ void FGeometryCollectionPhysicsProxy::ApplyLinearVelocity_External(FGeometryColl
 
 	if (Chaos::FPhysicsSolver* RBDSolver = GetSolver<Chaos::FPhysicsSolver>())
 	{
-		RBDSolver->EnqueueCommandImmediate([this, ItemIndex, LinearVelocity]()
+		RBDSolver->EnqueueCommandImmediate([this, ItemIndex, LinearVelocity, RBDSolver]()
 		{
 			if (Chaos::FPBDRigidClusteredParticleHandle* ClusteredHandle = FindClusteredParticleHandleByItemIndex_Internal(ItemIndex))
 			{
 				ClusteredHandle->SetV(ClusteredHandle->GetV() + LinearVelocity);
+				if (!ClusteredHandle->GetV().IsNearlyZero() && !ClusteredHandle->Disabled())
+				{
+					RBDSolver->GetEvolution()->WakeParticle(ClusteredHandle);
+				}
 			}
 		});
 	}
@@ -2779,11 +2883,15 @@ void FGeometryCollectionPhysicsProxy::ApplyAngularVelocity_External(FGeometryCol
 
 	if (Chaos::FPhysicsSolver* RBDSolver = GetSolver<Chaos::FPhysicsSolver>())
 	{
-		RBDSolver->EnqueueCommandImmediate([this, ItemIndex, AngularVelocity]()
+		RBDSolver->EnqueueCommandImmediate([this, ItemIndex, AngularVelocity, RBDSolver]()
 		{
 			if (Chaos::FPBDRigidClusteredParticleHandle* ClusteredHandle = FindClusteredParticleHandleByItemIndex_Internal(ItemIndex))
 			{
 				ClusteredHandle->SetW(ClusteredHandle->GetW() + AngularVelocity);
+				if (!ClusteredHandle->GetW().IsNearlyZero() && !ClusteredHandle->Disabled())
+				{
+					RBDSolver->GetEvolution()->WakeParticle(ClusteredHandle);
+				}
 			}
 		});
 	}
@@ -4297,24 +4405,41 @@ bool FGeometryCollectionPhysicsProxy::PullFromPhysicsState(const Chaos::FDirtyGe
 		return false;
 	}
 
+	if (NumTransforms != GameThreadCollection.GetNumTransforms())
+	{
+		// At this point teh component may be gone and we have no way to get the name of the asset/component
+		UE_LOG(LogChaos, Error, 
+			TEXT("Attempt to update physics state on thegamethread where the number of transform (%d) does not match anymore the rest collection (%d) - skipping physics update"),
+			NumTransforms, 
+			GameThreadCollection.GetNumTransforms()
+		);
+		return false;
+	}
+
 	FProxyInterpolationBase* InterpData = GetInterpolationData();
 	if (Error)
 	{
 		InterpData = GetOrCreateErrorInterpolationData<FProxyInterpolationError>();
 		check(InterpData);
 
+		Chaos::FReal MaxErrorCorrection = RenderInterpolationCVars::RenderInterpMaximumErrorCorrectionBeforeSnapping;
+		Chaos::FReal ErrorCorrectionDuration = RenderInterpolationCVars::RenderInterpErrorCorrectionDuration;
+		if (FErrorInterpolationSettings* ErrorSettings = InterpData->GetErrorInterpolationSettings())
+		{
+			MaxErrorCorrection = ErrorSettings->MaximumErrorCorrectionBeforeSnapping;
+			ErrorCorrectionDuration = ErrorSettings->ErrorCorrectionDuration;
+		}
+
 		// If error is within interpolation limit, set the number of physics frames to interpolate over, else leave at 0 frames to instantly correct the error.
-		const Chaos::FReal MaxErrorCorrection = RenderInterpolationCVars::RenderInterpMaximumErrorCorrectionBeforeSnapping;
 		int32 RenderInterpErrorCorrectionDurationTicks = 0;
 		if (Error->ErrorX.SizeSquared() < (MaxErrorCorrection * MaxErrorCorrection))
 		{
-			RenderInterpErrorCorrectionDurationTicks = FMath::FloorToInt32(RenderInterpolationCVars::RenderInterpErrorCorrectionDuration / AsyncFixedTimeStep); // Convert duration from seconds to simulation ticks
+			RenderInterpErrorCorrectionDurationTicks = FMath::FloorToInt32(ErrorCorrectionDuration / AsyncFixedTimeStep); // Convert duration from seconds to simulation ticks
 		}
 		InterpData->AccumlateErrorXR(Error->ErrorX, Error->ErrorR, SolverSyncTimestamp, RenderInterpErrorCorrectionDurationTicks);
 	}
 	const bool bHasInterpolationData = InterpData != nullptr;
 
-	check(NumTransforms == GameThreadCollection.GetNumTransforms());
 	const bool bNeedInterpolation = (NextPullData != nullptr);
 
 	bool bIsCollectionDirty = false;
@@ -4343,9 +4468,9 @@ bool FGeometryCollectionPhysicsProxy::PullFromPhysicsState(const Chaos::FDirtyGe
 			{
 				InterpData->UpdateError(SolverSyncTimestamp, AsyncFixedTimeStep);
 
-				if (RenderInterpolationCVars::RenderInterpErrorDirectionalDecayMultiplier > 0.0f && PrevResults.GetNumEntries() && NextResults.GetNumEntries())
+				if (PrevResults.GetNumEntries() && NextResults.GetNumEntries())
 				{
-					InterpData->DirectionalDecay(NextResults.GetPositions(0).ParticleX - PrevResults.GetPositions(0).ParticleX);
+					InterpData->DirectionalDecay(NextResults.GetPositions(0).ParticleX - PrevResults.GetPositions(0).ParticleX, RenderInterpolationCVars::RenderInterpErrorDirectionalDecayMultiplier);
 				}
 			}
 
@@ -4387,11 +4512,46 @@ bool FGeometryCollectionPhysicsProxy::PullFromPhysicsState(const Chaos::FDirtyGe
 					Chaos::FRotation3 NewR;
 					ResultInterpolator.GetPositions(NewX, NewR);
 
-					if (bHasInterpolationData && InterpData->IsErrorSmoothing())
+					const bool bIsReplicationErrorSmoothing = bHasInterpolationData ? InterpData->IsErrorSmoothing() : false;
+
+					if (bIsReplicationErrorSmoothing)
 					{
 						NewX = NewX + InterpData->GetErrorX(*Alpha);
-						NewR = InterpData->GetErrorR(*Alpha) * NewR;
+						NewR = NewR * InterpData->GetErrorR(*Alpha); // Add rotational error offset in local space
 					}
+
+#if CHAOS_DEBUG_DRAW
+					if (RenderInterpolationCVars::bRenderInterpDebugDrawGC)
+					{
+						FGeometryCollectionResults::FEntryIndex EntryIndex = PrevResults.GetEntryIndexByTransformIndex(TransformGroupIndex);
+						FGeometryCollectionResults::FEntryIndex NextEntryIndex = NextResults.GetEntryIndexByTransformIndex(TransformGroupIndex);
+
+						if (EntryIndex != INDEX_NONE && NextEntryIndex != INDEX_NONE)
+						{
+							const FGeometryCollectionResults::FPositionData& PullDataT = PrevResults.GetPositions(EntryIndex);
+							const FGeometryCollectionResults::FPositionData& NextPullDataT = NextResults.GetPositions(NextEntryIndex);
+
+							bool DirectionalDecayPerformed = false;
+							const FVector ZOffset = FVector(0, 0, RenderInterpolationCVars::RenderInterpDebugDrawZOffset);
+							Chaos::FDebugDrawQueue::GetInstance().DrawDebugBox(ZOffset + NextPullDataT.ParticleX, FVector(2, 1, 1), NextPullDataT.ParticleR, FColor::Yellow, false, 3.0f, 0, 0.5f);
+							Chaos::FDebugDrawQueue::GetInstance().DrawDebugDirectionalArrow(ZOffset + PullDataT.ParticleX, ZOffset + NextPullDataT.ParticleX, 0.5f, FColor::Yellow, false, 3.0f, 0, 0.5f);
+							Chaos::FDebugDrawQueue::GetInstance().DrawDebugBox(ZOffset + NewX, FVector(2, 1, 1), NewR, DirectionalDecayPerformed ? FColor::Cyan : FColor::Green, false, 3.0f, 0, 0.5f);
+
+							if (bIsReplicationErrorSmoothing)
+							{
+								if (Error)
+								{
+									Chaos::FDebugDrawQueue::GetInstance().DrawDebugBox(ZOffset + PullDataT.ParticleX, FVector(4, 2, 2), PullDataT.ParticleR, FColor::Red, false, 3.0f, 0, 0.5f);
+									Chaos::FDebugDrawQueue::GetInstance().DrawDebugDirectionalArrow(ZOffset + PullDataT.ParticleX + Error->ErrorX, ZOffset + PullDataT.ParticleX, 1, FColor::Red, false, 3.0f, 0, 0.5f);
+								}
+
+								Chaos::FDebugDrawQueue::GetInstance().DrawDebugDirectionalArrow(ZOffset + (NewX - InterpData->GetErrorX(*Alpha)), ZOffset + NewX, 1, FColor::Blue, false, 3.0f, 0, 0.5f);
+							}
+						}
+					}
+#endif // CHAOS_DEBUG_DRAW
+
+
 
 					const bool XRModified = UpdateGTParticleXR(GTParticle, NewX, NewR, Parameters.bForceUpdateActiveTransforms);
 					bIsCollectionDirty |= XRModified;

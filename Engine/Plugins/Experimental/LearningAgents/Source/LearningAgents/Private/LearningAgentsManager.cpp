@@ -50,6 +50,37 @@ int32 ULearningAgentsManager::GetMaxAgentNum() const
 	return MaxAgentNum;
 }
 
+void ULearningAgentsManager::SetMaxAgentNum(const int32 InMaxAgentNum)
+{
+	if (InMaxAgentNum <= 0)
+	{
+		UE_LOG(LogLearning, Error, TEXT("%s: Attempted to SetMaxAgentNum but the input is less than or equal to 0."), *GetName());
+		return;
+	}
+	
+	if (GetAgentNum() > 0)
+	{
+		UE_LOG(LogLearning, Error, TEXT("%s: Cannot SetMaxAgentNum because agents have already been added."), *GetName());
+		return;
+	}
+
+	int32 PreviousMaxAgentNum = MaxAgentNum;
+	MaxAgentNum = InMaxAgentNum;
+
+	OnEventAgentIds.Reserve(MaxAgentNum);
+	OccupiedAgentIds.Reserve(MaxAgentNum);
+	VacantAgentIds.Reserve(MaxAgentNum);
+	Agents.Reserve(MaxAgentNum);
+
+	for (int32 AgentId = MaxAgentNum - 1; AgentId >= PreviousMaxAgentNum; AgentId--)
+	{
+		VacantAgentIds.Push(AgentId);
+		Agents.Add(nullptr);
+	}
+
+	UpdateAgentSets();
+}
+
 int32 ULearningAgentsManager::AddAgent(UObject* Agent)
 {
 	if (Agent == nullptr)
@@ -145,7 +176,7 @@ void ULearningAgentsManager::RemoveAgent(const int32 AgentId)
 		return;
 	}
 
-	UE_LEARNING_CHECKF(RemovedCount == 1, TEXT("Somehow agent id was included multiple times in set."));
+	checkf(RemovedCount == 1, TEXT("Somehow agent id was included multiple times in set."));
 
 	// Remove Agent
 
@@ -186,7 +217,7 @@ void ULearningAgentsManager::RemoveAgents(const TArray<int32>& AgentIds)
 			continue;
 		}
 
-		UE_LEARNING_CHECKF(RemovedCount == 1, TEXT("Somehow agent id was included multiple times in set."));
+		checkf(RemovedCount == 1, TEXT("Somehow agent id was included multiple times in set."));
 
 		// Remove Agent
 
@@ -389,13 +420,13 @@ bool ULearningAgentsManager::HasAgent(const int32 AgentId) const
 
 const UObject* ULearningAgentsManager::GetAgent(const int32 AgentId) const
 {
-	UE_LEARNING_CHECK(HasAgent(AgentId));
+	check(HasAgent(AgentId));
 	return Agents[AgentId];
 }
 
 UObject* ULearningAgentsManager::GetAgent(const int32 AgentId)
 {
-	UE_LEARNING_CHECK(HasAgent(AgentId));
+	check(HasAgent(AgentId));
 	return Agents[AgentId];
 }
 

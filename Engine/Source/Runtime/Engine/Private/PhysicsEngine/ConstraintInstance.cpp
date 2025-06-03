@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "PhysicsEngine/ConstraintInstance.h"
+
 #include "Engine/SkeletalMesh.h"
 #include "UObject/FrameworkObjectVersion.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -11,6 +12,7 @@
 
 #include "Logging/MessageLog.h"
 #include "Misc/UObjectToken.h"
+#include "Physics/Experimental/PhysScene_Chaos.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ConstraintInstance)
 
@@ -189,6 +191,7 @@ FConstraintProfileProperties::FConstraintProfileProperties()
 	, bEnableShockPropagation(false)
 	, bEnableProjection(true)
 	, bEnableMassConditioning(true)
+	, bUseLinearJointSolver(true)
 	, bAngularBreakable(false)
 	, bAngularPlasticity(false)
 	, bLinearBreakable(false)
@@ -454,8 +457,8 @@ float ComputeAverageMass_AssumesLocked(Chaos::FPhysicsObject* Body1, Chaos::FPhy
 
 bool GetActorRefs(FBodyInstance* Body1, FBodyInstance* Body2, FPhysicsActorHandle& OutActorRef1, FPhysicsActorHandle& OutActorRef2, UObject* DebugOwner)
 {
-	FPhysicsActorHandle ActorRef1 = Body1 ? Body1->ActorHandle : FPhysicsActorHandle();
-	FPhysicsActorHandle ActorRef2 = Body2 ? Body2->ActorHandle : FPhysicsActorHandle();
+	FPhysicsActorHandle ActorRef1 = Body1 ? Body1->GetPhysicsActor() : FPhysicsActorHandle();
+	FPhysicsActorHandle ActorRef2 = Body2 ? Body2->GetPhysicsActor() : FPhysicsActorHandle();
 
 	// Do not create joint unless you have two actors
 	// Do not create joint unless one of the actors is dynamic
@@ -554,6 +557,7 @@ void FConstraintProfileProperties::UpdateConstraintFlags_AssumesLocked(const FPh
 	FPhysicsInterface::SetShockPropagationEnabled_AssumesLocked(InConstraintRef, bEnableShockPropagation, ShockPropagationAlpha);
 	FPhysicsInterface::SetParentDominates_AssumesLocked(InConstraintRef, bParentDominates);
 	FPhysicsInterface::SetMassConditioningEnabled_AssumesLocked(InConstraintRef, bEnableMassConditioning);
+	FPhysicsInterface::SetUseLinearJointSolver_AssumesLocked(InConstraintRef, bUseLinearJointSolver);
 }
 
 
@@ -709,6 +713,23 @@ const FPhysicsConstraintHandle& FConstraintInstance::GetPhysicsConstraintRef() c
 	return ConstraintHandle;
 }
 
+void FConstraintInstance::SerializeState(Chaos::FSerializedDataBuffer& OutSerializedState, Chaos::ESerializedDataContext DataContext)
+{
+	const EPhysicsInterfaceScopedThreadContext LockContext = DataContext == Chaos::ESerializedDataContext::Internal ? EPhysicsInterfaceScopedThreadContext::Internal : EPhysicsInterfaceScopedThreadContext::External;
+	FPhysicsCommand::ExecuteRead(ConstraintHandle, [&OutSerializedState, DataContext](const FPhysicsConstraintHandle& Constraint)
+	{
+		FChaosEngineInterface::SerializeConstraintStateToBuffer(Constraint, OutSerializedState, DataContext);
+	}, LockContext);
+}
+
+void FConstraintInstance::ApplySerializedState(Chaos::FSerializedDataBufferPtr&& InSerializedState, Chaos::ESerializedDataContext DataContext)
+{
+	const EPhysicsInterfaceScopedThreadContext LockContext = DataContext == Chaos::ESerializedDataContext::Internal ? EPhysicsInterfaceScopedThreadContext::Internal : EPhysicsInterfaceScopedThreadContext::External;
+	FPhysicsCommand::ExecuteWrite(ConstraintHandle, [&InSerializedState, this, DataContext](const FPhysicsConstraintHandle& Constraint)
+	{
+		FChaosEngineInterface::ApplySerializedStateToConstraint(Constraint, MoveTemp(InSerializedState), DataContext);
+	}, LockContext, EPhysicsInterfaceScopedTransactionMode::Normal);
+}
 
 void FConstraintInstance::CopyConstraintGeometryFrom(const FConstraintInstance* FromInstance)
 {

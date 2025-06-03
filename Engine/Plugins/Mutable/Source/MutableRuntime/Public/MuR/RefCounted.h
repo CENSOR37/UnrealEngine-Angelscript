@@ -4,7 +4,6 @@
 
 // HEADER_UNIT_SKIP - 
 
-#include "MuR/MutableMemory.h"
 #include "MuR/Ptr.h"
 
 #include "HAL/PlatformAtomics.h"
@@ -20,16 +19,16 @@ namespace mu
 	* Any subclass of this class can be managed using smart pointers through the Ptr<T> template.
 	* \warning This base allow multi-threaded manipulation of smart pointers, since the count increments and decrements are atomic.
 	*/
-	class MUTABLERUNTIME_API RefCounted
+	class RefCounted
 	{
 	public:
 
-		inline void IncRef() const
+		FORCEINLINE void IncRef() const
 		{
 			std::atomic_fetch_add_explicit( &m_refCount, 1, std::memory_order_relaxed );
 		}
 
-		inline void DecRef() const
+		FORCEINLINE void DecRef() const
 		{
 			LLM_SCOPE_BYNAME(TEXT("MutableRuntime"));
 
@@ -40,7 +39,7 @@ namespace mu
 			}
 		}
 
-		inline bool IsUnique() const
+		FORCEINLINE bool IsUnique() const
 		{
 			return m_refCount.load(std::memory_order_relaxed)==1;
 		}
@@ -57,7 +56,7 @@ namespace mu
 			m_refCount = 0;
 		}
 
-		inline virtual ~RefCounted() = default;
+		FORCEINLINE virtual ~RefCounted() = default;
 
 	private:
 
@@ -66,13 +65,13 @@ namespace mu
 	};
 
 
-	inline void mutable_ptr_add_ref(const RefCounted* p)
+	FORCEINLINE void mutable_ptr_add_ref(const RefCounted* p)
 	{
 		if (p) p->IncRef();
 	}
 
 
-	inline void mutable_ptr_release(const RefCounted* p)
+	FORCEINLINE void mutable_ptr_release(const RefCounted* p)
 	{
 		if (p)
 		{
@@ -80,12 +79,15 @@ namespace mu
 		}
 	}
 
-	class MUTABLERUNTIME_API Resource : public RefCounted
+	class FResource
 	{
 	public:
 
 		/** Return the size in bytes of all the LODs of the image. */
 		virtual int32 GetDataSize() const = 0;
+
+		/** */
+		virtual ~FResource() {}
 
 	};
 }

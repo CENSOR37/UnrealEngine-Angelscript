@@ -21,9 +21,11 @@
 #include "BodySetupEnums.h"
 #include "Containers/ArrayView.h"
 #include "GraphEditor.h"
+#include "Engine/DataTable.h"
 
 class IDetailLayoutBuilder;
 struct FAssetData;
+struct FPhysicsAssetEditorSelectedElement;
 class FPhysicsAssetEditorTreeInfo;
 class IDetailsView;
 class SComboButton;
@@ -73,7 +75,7 @@ public:
 	TSharedPtr<FPhysicsAssetEditorSharedData> GetSharedData() const;
 
 	/** Handles a group selection change... assigns the proper object to the properties widget and the hierarchy tree view */
-	void HandleViewportSelectionChanged(const TArray<FPhysicsAssetEditorSharedData::FSelection>& InSelectedBodies, const TArray<FPhysicsAssetEditorSharedData::FSelection>& InSelectedConstraints, const TArray<FPhysicsAssetEditorSharedData::FSelection>& InSelectedCoMs);
+	void HandleViewportSelectionChanged(const TArray<FPhysicsAssetEditorSelectedElement>& InSelectedElements);
 
 	/** Repopulates the hierarchy tree view */
 	void RefreshHierachyTree();
@@ -133,6 +135,9 @@ public:
 	void HandleCreateNewConstraint(int32 BodyIndex0, int32 BodyIndex1);
 
 	TSharedPtr<ISkeletonTree> GetSkeletonTree() const { return SkeletonTree.ToSharedRef(); }
+
+	void CreateBodiesAndConstraintsForSelectedBones(const EAggCollisionShape::Type InPrimitiveType, const bool bInShouldCreateConstraints);
+	void CreateBodiesAndConstraintsForSelectedBones(const FPhysAssetCreateParams& InBodyData);
 
 	/** Reset bone collision for selected or regenerate all bodies if no bodies are selected */
 	void ResetBoneCollision();
@@ -253,15 +258,19 @@ private:
 	bool IsDrawingConstraintsAsPoints() const;
 	void ToggleDrawViolatedLimits();
 	bool IsDrawingViolatedLimits() const;
+	void ToggleHideCenterOfMassForKinematicBodies();
+	bool IsHidingCenterOfMassForKinematicBodies() const;
 	void ToggleRenderOnlySelectedConstraints();
 	bool IsRenderingOnlySelectedConstraints() const;
 	void ToggleRenderOnlySelectedSolid();
 	void ToggleHideSimulatedBodies();
 	void ToggleHideKinematicBodies();
+	void ToggleHighlightOverlappingBodies();
 	void ToggleHideBodyMass();
 	bool IsRenderingOnlySelectedSolid() const;
 	bool IsHidingSimulatedBodies() const;
 	bool IsHidingKinematicBodies() const;
+	bool IsHighlightOverlappingBodies() const;
 	bool IsHidingBodyMass() const;
 	bool IsDrawingBodyMass() const;
 	void OnToggleMassProperties();
@@ -318,6 +327,7 @@ private:
 	void OnSelectBodies(EPhysicsType PhysicsType = EPhysicsType::PhysType_Simulated);
 	void OnSelectShapes(const ECollisionEnabled::Type CollisionEnabled);
 	void OnSelectAllConstraints();
+	void OnToggleCreateConstraintsWhenCreatingBodies();
 	void OnToggleSelectionType(bool bIgnoreUserConstraints);
 	void OnToggleShowSelected();
 	void OnShowSelected();
@@ -328,9 +338,18 @@ private:
 	void OnShowAll();
 	void OnHideAll();
 	void OnDeselectAll();
+	bool LoadMLLevelSetFromDataTable(UDataTable* DataTableMLLevelSetModelBoneBinningInfo, TArray<FString>& ErrorMessages);
+	void ImportMLLevelSetFromDataTable();
+
+	bool ShouldCreateConstraintsWhenCreatingBodies() const;
+	
+	void GenerateSkinnedTriangleMesh();
 
 	FText GetRepeatLastSimulationToolTip() const;
 	FSlateIcon GetRepeatLastSimulationIcon() const;
+
+	/** Add skeleton tree context menu entries specific to the currently selected set of bones. */
+	void BuildMenuWidgetBone(FMenuBuilder& InMenuBuilder, const TArray<TSharedPtr<ISkeletonTreeItem>>& SelectedBones);
 
 	/** Handle initial preview scene setup */
 	void HandlePreviewSceneCreated(const TSharedRef<IPersonaPreviewScene>& InPersonaPreviewScene);
@@ -350,13 +369,18 @@ private:
 	void HandleToggleShowKinematicBodies();
 	void HandleToggleShowConstraints();
 	void HandleToggleShowConstraintsOnParentBodies();
+	void HandleToggleShowCrossConstraints();
+	void HandleToggleShowParentChildConstraints();
 	void HandleToggleShowPrimitives();
 	ECheckBoxState GetShowBodiesChecked() const;
 	ECheckBoxState GetShowSimulatedBodiesChecked() const;
 	ECheckBoxState GetShowKinematicBodiesChecked() const;
 	ECheckBoxState GetShowConstraintsChecked() const;
 	ECheckBoxState GetShowConstraintsOnParentBodiesChecked() const;
+	ECheckBoxState GetShowCrossConstraintsChecked() const;
+	ECheckBoxState GetShowParentChildConstraintsChecked() const;
 	ECheckBoxState GetShowPrimitivesChecked() const;
+	bool IsShowBodiesChecked() const;
 	bool IsShowConstraintsChecked() const;
 
 	/** Customize the filter label */

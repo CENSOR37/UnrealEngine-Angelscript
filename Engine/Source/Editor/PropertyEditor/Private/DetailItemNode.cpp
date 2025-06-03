@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "DetailItemNode.h"
+
 #include "CategoryPropertyNode.h"
 #include "DetailCategoryGroupNode.h"
 #include "DetailGroup.h"
@@ -8,10 +9,12 @@
 #include "IDetailKeyframeHandler.h"
 #include "ObjectPropertyNode.h"
 #include "PropertyHandleImpl.h"
-#include "SConstrainedBox.h"
 #include "PropertyPermissionList.h"
+#include "SConstrainedBox.h"
 #include "SDetailCategoryTableRow.h"
 #include "SDetailSingleItemRow.h"
+#include "Subsystems/PropertyVisibilityOverrideSubsystem.h"
+#include "UObject/PropertyNames.h"
 #include "UObject/PropertyOptional.h"
 
 static const FName NAME_IsLooseMetadata = TEXT("IsLoose");
@@ -367,6 +370,7 @@ bool FDetailItemNode::GenerateStandaloneWidget(FDetailWidgetRow& OutRow) const
 
 		OutRow.CustomResetToDefault = Row.CustomResetToDefault;
 		OutRow.IsEnabledAttr = Row.IsEnabledAttr;
+		OutRow.VisibilityAttr = Row.VisibilityAttr;
 		OutRow.EditConditionValue = Row.EditConditionValue;
 		OutRow.OnEditConditionValueChanged = Row.OnEditConditionValueChanged;
 
@@ -462,7 +466,7 @@ void FDetailItemNode::GenerateChildren( bool bUpdateFilteredNodes )
 		Child->SetParentNode(AsShared());
 		if (Child->GetNodeType() == EDetailNodeType::Object || Child->GetNodeType() == EDetailNodeType::Item)
 		{
-			if (!FPropertyEditorPermissionList::Get().DoesPropertyPassFilter(Child->GetParentBaseStructure(), Child->GetNodeName()))
+			if (!FPropertyEditorPermissionList::Get().DoesDetailTreeNodePassFilter(Child->GetParentBaseStructure(), Child))
 			{
 				Children.RemoveAt(Index);
 			}
@@ -488,16 +492,6 @@ void FDetailItemNode::OnItemExpansionChanged( bool bInIsExpanded, bool bShouldSa
 	if( Customization.HasPropertyNode() )
 	{
 		Customization.GetPropertyNode()->SetNodeFlags( EPropertyNodeFlags::Expanded, bInIsExpanded );
-		
-		// This is a hack which was needed for optionals to behave correctly (they did not preserve expanded state between clicking on/off an item).
-		// I tried to find how FPropertyNode save or serialize their `EPropertyNodeFlags::Expanded` flag but couldn't find such functionality... 
-		//  
-		// My assumption was that however stuff is saved relies on the FPropertyNode tree structure which OptionalValues are not a part of...
-		// For now, relying on the parent optional instead creates the expected behaviour.
-		if (Customization.GetPropertyNode()->IsOptionalValueNode())
-		{
-			Customization.GetPropertyNode()->GetParentNode()->SetNodeFlags( EPropertyNodeFlags::Expanded, bInIsExpanded );
-		}
 	}
 
 	if (ParentCategory.IsValid() && bShouldSaveState &&
@@ -515,11 +509,6 @@ bool FDetailItemNode::ShouldBeExpanded() const
 	if( Customization.HasPropertyNode() )
 	{
 		FPropertyNode* PropertyNode = Customization.GetPropertyNode().Get();
-		// This is a hack... see comment in FDetailItemNode::OnItemExpansionChanged
-		if (Customization.GetPropertyNode()->IsOptionalValueNode())
-		{
-			PropertyNode = Customization.GetPropertyNode()->GetParentNode();
-		}
 		bShouldBeExpanded = PropertyNode->HasNodeFlags( EPropertyNodeFlags::Expanded ) != 0;
 		bShouldBeExpanded |= PropertyNode->HasNodeFlags( EPropertyNodeFlags::IsSeenDueToChildFiltering ) != 0;
 	}
@@ -577,7 +566,7 @@ static bool PassesAllFilters( FDetailItemNode* ItemNode, const FDetailLayoutCust
 		}
 		static bool ItemIsKeyable( FDetailItemNode *InItemNode, UClass *ObjectClass, TSharedPtr<FPropertyNode> PropertyNode)
 		{
-			IDetailsViewPrivate* DetailsView = InItemNode->GetDetailsView();
+			TSharedPtr<IDetailsViewPrivate> DetailsView = InItemNode->GetDetailsViewSharedPtr();
 			TSharedPtr<IDetailKeyframeHandler> KeyframeHandler = DetailsView->GetKeyframeHandler();
 			if (KeyframeHandler.IsValid())
 			{
@@ -592,7 +581,7 @@ static bool PassesAllFilters( FDetailItemNode* ItemNode, const FDetailLayoutCust
 
 		static bool ItemIsAnimated(FDetailItemNode *InItemNode, TSharedPtr<FPropertyNode> PropertyNode)
 		{
-			IDetailsViewPrivate* DetailsView = InItemNode->GetDetailsView();
+			TSharedPtr<IDetailsViewPrivate> DetailsView = InItemNode->GetDetailsViewSharedPtr();
 			TSharedPtr<IDetailKeyframeHandler> KeyframeHandler = DetailsView->GetKeyframeHandler();
 			if (KeyframeHandler.IsValid())
 			{
@@ -844,7 +833,7 @@ EVisibility FDetailItemNode::ComputeItemVisibility() const
 		}
 	}
 
-	const IDetailsViewPrivate* DetailsView = GetDetailsView();
+	TSharedPtr<const IDetailsViewPrivate> DetailsView = GetDetailsViewSharedPtr();
 	if (DetailsView != nullptr)
 	{
 		// check the details view's IsCustomRowVisible delegate if this isn't a property row
@@ -935,7 +924,7 @@ bool FDetailItemNode::IsPropertyEditingEnabledImpl() const
 {
 	bool bIsEnabled = IsParentEnabled.Get(true);
 
-	IDetailsViewPrivate* DetailsView = GetDetailsView();
+	TSharedPtr<IDetailsViewPrivate> DetailsView = GetDetailsViewSharedPtr();
 	if (DetailsView)
 	{
 		if (Customization.HasPropertyNode())
@@ -1010,7 +999,7 @@ void FDetailItemNode::FilterNode(const FDetailFilter& InFilter)
 	}
 
 	// set bForceHidden if this node is loose and loose properties are hidden
-	if( TSharedPtr<FPropertyNode> PropertyNodePin = Customization.GetPropertyNode())
+	if (TSharedPtr<FPropertyNode> PropertyNodePin = Customization.GetPropertyNode())
 	{
 		if (LIKELY(!InFilter.bShowLooseProperties))
 		{
@@ -1022,6 +1011,7 @@ void FDetailItemNode::FilterNode(const FDetailFilter& InFilter)
 				}
 			}
 		}
+
 		if (!bForceHidden && InFilter.ShouldForceHideProperty.IsBound())
 		{
 			if (InFilter.ShouldForceHideProperty.Execute(PropertyNodePin.ToSharedRef()))
@@ -1029,8 +1019,21 @@ void FDetailItemNode::FilterNode(const FDetailFilter& InFilter)
 				bForceHidden = true;
 			}
 		}
-	}
 
+		if (!bForceHidden)
+		{
+			if (FProperty* Property = PropertyNodePin->GetProperty())
+			{
+				if (Property->GetBoolMetaData(PropertyNames::PropertyVisibilityOverrideName))
+				{
+					if (UPropertyVisibilityOverrideSubsystem* PropertyVisibilityOverrideSubsystem = UPropertyVisibilityOverrideSubsystem::Get())
+					{
+						bForceHidden = PropertyVisibilityOverrideSubsystem->ShouldHideProperty(Property);
+					}
+				}
+			}
+		}
+	}
 
 	bShouldBeVisibleDueToChildFiltering = false;
 

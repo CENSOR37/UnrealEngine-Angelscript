@@ -72,12 +72,25 @@ bool UOpenColorIOConfiguration::IsTransformReady(const FOpenColorIOColorConversi
 	return false;
 }
 
-bool UOpenColorIOConfiguration::GetRenderResources(ERHIFeatureLevel::Type InFeatureLevel, const FOpenColorIOColorConversionSettings& InSettings, FOpenColorIOTransformResource*& OutShaderResource, TSortedMap<int32, TWeakObjectPtr<UTexture>>& OutTextureResources)
+bool UOpenColorIOConfiguration::GetRenderResources(ERHIFeatureLevel::Type InFeatureLevel, const FOpenColorIOColorConversionSettings& InSettings, FOpenColorIOTransformResource*& OutShaderResource, TArray<TWeakObjectPtr<UTexture>>& OutTextureResources)
 {
 	TObjectPtr<const UOpenColorIOColorTransform> Transform = FindTransform(InSettings);
 	if (IsValid(Transform))
 	{
 		return Transform->GetRenderResources(InFeatureLevel, OutShaderResource, OutTextureResources);
+	}
+
+	return false;
+}
+
+bool UOpenColorIOConfiguration::GetRenderResources(ERHIFeatureLevel::Type InFeatureLevel, const FOpenColorIOColorConversionSettings& InSettings, FOpenColorIOTransformResource*& OutShaderResource, TSortedMap<int32, TWeakObjectPtr<UTexture>>& OutTextureResources)
+{
+	TObjectPtr<const UOpenColorIOColorTransform> Transform = FindTransform(InSettings);
+	if (IsValid(Transform))
+	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		return Transform->GetRenderResources(InFeatureLevel, OutShaderResource, OutTextureResources);
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
 	return false;
@@ -198,7 +211,7 @@ void UOpenColorIOConfiguration::ReloadExistingColorspaces(bool bForce)
 			// This will make sure that all colorspaces are up to date in case an index, family or name is changed.
 			for (const FOpenColorIOColorSpace& ExistingColorSpace : ColorSpacesToBeReloaded)
 			{
-				int ColorSpaceIndex = Config->GetColorSpaceIndex(*ExistingColorSpace.ColorSpaceName);
+				int32 ColorSpaceIndex = Config->GetColorSpaceIndex(*ExistingColorSpace.ColorSpaceName);
 				if (ColorSpaceIndex < 0)
 				{
 					// Name not found, therefore we don't need to re-add this colorspace.
@@ -207,9 +220,10 @@ void UOpenColorIOConfiguration::ReloadExistingColorspaces(bool bForce)
 				}
 
 				FOpenColorIOColorSpace ColorSpace;
-				ColorSpace.ColorSpaceIndex = ColorSpaceIndex;
 				ColorSpace.ColorSpaceName = ExistingColorSpace.ColorSpaceName;
 				ColorSpace.FamilyName = Config->GetColorSpaceFamilyName(*ExistingColorSpace.ColorSpaceName);
+				ColorSpace.Description = Config->GetColorSpaceDescription(*ExistingColorSpace.ColorSpaceName);
+
 				DesiredColorSpaces.Add(ColorSpace);
 			}
 
@@ -222,7 +236,10 @@ void UOpenColorIOConfiguration::ReloadExistingColorspaces(bool bForce)
 
 					if (ViewName == ExistingDisplayView.View)
 					{
-						DesiredDisplayViews.Add(ExistingDisplayView);
+						FOpenColorIODisplayView DisplayView = ExistingDisplayView;
+						DisplayView.Description = Config->GetDisplayViewTransformDescription(*ExistingDisplayView.Display, *ExistingDisplayView.View);
+						
+						DesiredDisplayViews.Add(DisplayView);
 						bDisplayViewFound = true;
 						break;
 					}
@@ -533,13 +550,6 @@ void UOpenColorIOConfiguration::PostLoad()
 	{
 		Transform->ConditionalPostLoad();
 	}
-}
-
-void UOpenColorIOConfiguration::GetAssetRegistryTags(TArray<FAssetRegistryTag>& OutTags) const
-{
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-	Super::GetAssetRegistryTags(OutTags);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
 }
 
 void UOpenColorIOConfiguration::GetAssetRegistryTags(FAssetRegistryTagsContext RegistryTagsContext) const

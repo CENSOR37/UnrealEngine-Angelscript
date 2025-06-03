@@ -7,6 +7,8 @@
 
 #include "PCGPinPropertiesGPU.generated.h"
 
+#define UE_API PCG_API
+
 /** Method for initializing an output pin. */
 UENUM()
 enum class EPCGPinInitMode : uint8
@@ -92,33 +94,46 @@ struct FPCGPinPropertiesGPUStruct
 	EPCGElementMultiplicity ElementMultiplicity = EPCGElementMultiplicity::Product;
 
 	/** Fixed number of elements to create in each output data. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta = (EditCondition = "bAllowEditInitMode && (InitializationMode == EPCGPinInitMode::Custom || ElementCountMode == EPCGElementCountMode::Fixed)", EditConditionHides, ClampMin = 1))
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, DisplayName = "Num Elements", meta = (EditCondition = "bAllowEditInitMode && (InitializationMode == EPCGPinInitMode::Custom || ElementCountMode == EPCGElementCountMode::Fixed) && !bShowTexturePinSettings", EditConditionHides, ClampMin = 1))
 	int ElementCount = 1;
 
+	// @todo_pcg: Show texture data type info, e.g. Dimension, Format, etc.
+
+	/** Fixed number of elements to create in each output data. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, DisplayName = "Num Elements", meta = (EditCondition = "bAllowEditInitMode && (InitializationMode == EPCGPinInitMode::Custom || ElementCountMode == EPCGElementCountMode::Fixed) && bShowTexturePinSettings", EditConditionHides, ClampMin = 1))
+	FIntPoint NumElements2D = FIntPoint(64, 64);
+
+	/** Scalar on the fixed number of elements to create in each output data. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta = (EditCondition = "bAllowEditInitMode && (InitializationMode == EPCGPinInitMode::Custom || ElementCountMode == EPCGElementCountMode::FromInputData)", EditConditionHides, ClampMin = 1))
+	int ElementCountMultiplier = 1;
+
 	/** How to inherit attribute names, types, and values. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta = (EditCondition = "bAllowEditInitMode && InitializationMode == EPCGPinInitMode::FromInputPins", EditConditionHides))
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta = (EditCondition = "bAllowEditInitMode && InitializationMode == EPCGPinInitMode::FromInputPins && !bShowTexturePinSettings", EditConditionHides))
 	EPCGAttributeInheritanceMode AttributeInheritanceMode = EPCGAttributeInheritanceMode::CopyAttributeSetup;
 
 	/** Add entries to create new attributes on data emitted by this pin. */
-	UPROPERTY(EditAnywhere, DisplayName = "Attributes to Create", Category = Settings)
+	UPROPERTY(EditAnywhere, DisplayName = "Attributes to Create", Category = Settings, meta = (EditCondition = "!bShowTexturePinSettings", EditConditionHides, HideEditConditionToggle))
 	TArray<FPCGKernelAttributeKey> CreatedKernelAttributeKeys;
 
 #if WITH_EDITORONLY_DATA
 	UPROPERTY(Transient)
 	bool bAllowEditInitMode = false;
 
-	/** Some types force single data, such as Attribute Sets. We should not allow data count to be edited for such types. */
+	/** Some types force single data. We should not allow data count to be edited for such types. */
 	UPROPERTY(Transient)
 	bool bAllowEditDataCount = false;
 
 	UPROPERTY(Transient)
 	bool bMultipleInitPins = false;
+
+	UPROPERTY(Transient)
+	bool bShowTexturePinSettings = false;
 #endif // WITH_EDITORONLY_DATA
 };
 
 /** An extension of the pin properties that adds hints for GPU specific properties, such as buffer size and data layout. */
 USTRUCT(BlueprintType)
-struct PCG_API FPCGPinPropertiesGPU : public FPCGPinProperties
+struct FPCGPinPropertiesGPU : public FPCGPinProperties
 {
 	GENERATED_BODY()
 
@@ -133,13 +148,20 @@ public:
 		: FPCGPinProperties(InPinProps.Label, InPinProps.AllowedTypes)
 	{}
 
+	UE_API uint32 GetElementCountMultiplier() const;
+
 #if WITH_EDITOR
-	bool CanEditChange(const FEditPropertyChain& PropertyChain) const;
+	UE_API bool CanEditChange(const FEditPropertyChain& PropertyChain) const;
 #endif
 
 public:
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta = (DisplayName = "GPU Properties", DisplayAfter = "Tooltip"))
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta = (DisplayName = "GPU Properties", DisplayAfter = "Tooltip", EditCondition = "bShowPropertiesGPU", EditConditionHides, HideEditConditionToggle))
 	FPCGPinPropertiesGPUStruct PropertiesGPU;
+
+#if WITH_EDITORONLY_DATA
+	UPROPERTY(Transient)
+	bool bShowPropertiesGPU = true;
+#endif // WITH_EDITORONLY_DATA
 };
 
 template<>
@@ -150,3 +172,5 @@ struct TStructOpsTypeTraits<FPCGPinPropertiesGPU> : public TStructOpsTypeTraitsB
 		WithCanEditChange = true,
 	};
 };
+
+#undef UE_API

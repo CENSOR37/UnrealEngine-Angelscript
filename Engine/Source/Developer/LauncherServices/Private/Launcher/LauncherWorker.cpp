@@ -3,6 +3,7 @@
 #include "Launcher/LauncherWorker.h"
 #include "HAL/PlatformTime.h"
 #include "HAL/FileManager.h"
+#include "ILauncherServicesModule.h"
 #include "ISourceCodeAccessor.h"
 #include "ISourceCodeAccessModule.h"
 #include "ITargetDeviceProxy.h"
@@ -389,6 +390,8 @@ static FString Join(const TSet<FString>& Tokens, const FString& Delimeter)
 
 FString FLauncherWorker::CreateUATCommand( const ILauncherProfileRef& InProfile, const TArray<FString>& InPlatforms, TArray<FCommandDesc>& OutCommands, FString& CommandStart, bool bForTurnkeyCustomBuild )
 {
+	ILauncherProfileManagerRef LauncherProfileManager = FModuleManager::LoadModuleChecked<ILauncherServicesModule>("LauncherServices").GetProfileManager();
+
 	CommandStart = TEXT("");
 	FString UATCommand = bForTurnkeyCustomBuild ? TEXT("") : TEXT(" -utf8output");
 	FGuid SessionId(FGuid::NewGuid());
@@ -472,10 +475,17 @@ FString FLauncherWorker::CreateUATCommand( const ILauncherProfileRef& InProfile,
 		{
 			OptionalParams += TEXT(" -noclient");
 		}
+
+		if (InProfile->GetServerArchitectures().Num() > 0)
+		{
+			ServerCommand += TEXT(" -serverarchitecture=") + FString::Join(InProfile->GetServerArchitectures(), TEXT("+") );
+		}
 	}
+	bool bSetClientArchitecture = false;
 	if (Platforms.Len() > 0)
 	{
 		PlatformCommand = TEXT(" -platform=") + Platforms.RightChop(1);
+		bSetClientArchitecture = true;
 	}
 	
 	UATCommand += PlatformCommand;
@@ -502,9 +512,16 @@ FString FLauncherWorker::CreateUATCommand( const ILauncherProfileRef& InProfile,
 		if (Platforms.Contains(TEXT("IOS")))
 		{
 			UATCommand += TEXT(" -clientarchitecture=iossimulator");
+			bSetClientArchitecture = false;
 		}
 		// TODO: add tvOS and VisionOS simulators below
 	}
+
+	if (bSetClientArchitecture && InProfile->GetClientArchitectures().Num() > 0)
+	{
+		UATCommand += TEXT(" -clientarchitecture=") + FString::Join(InProfile->GetClientArchitectures(), TEXT("+") );
+	}
+
 
 	// device list
 	FString DeviceNames = TEXT("");
@@ -593,14 +610,28 @@ FString FLauncherWorker::CreateUATCommand( const ILauncherProfileRef& InProfile,
 		*SessionOwner,
 		*SessionName);
 	}
-	FString AdditionalCommandLine = FString::Printf(TEXT(" -addcmdline=\"%s%s %s %s\""),
+
+	// allow external items to adjust the command line
+	FString ProfileAdditionalCommandLineParameters = InProfile->GetAdditionalCommandLineParameters();
+	LauncherProfileManager->OnPostProcessLaunchCommandLine().Broadcast(InProfile, ProfileAdditionalCommandLineParameters);
+
+	FString AdditionalCommandLine;
+	TStringBuilder<64> InheritableGameOptions;
+	ECommandLineArgumentFlags CommandLineContextFlags = ECommandLineArgumentFlags::ClientContext | ECommandLineArgumentFlags::ServerContext;
+	const bool bOnlyInherited = true; // Only getting inherited, not explicitly set subprocess commandline args due to issues when passing
+									  // the -Multiprocess explicitly set commandline argument which prevents configs from saving/writing
+	FCommandLine::BuildSubprocessCommandLine(CommandLineContextFlags, bOnlyInherited, InheritableGameOptions);
+	FString EscapedInheritableGameOptions(InheritableGameOptions);
+	EscapedInheritableGameOptions.ReplaceInline(TEXT("\""), TEXT("\\\""));
+	FString AddCmdLine = FString::Printf(TEXT("%s%s %s %s%s"),
 		*SessionCommands,
 		*RoleCommands,
 		*LocalizationCommands,
-		*InProfile->GetAdditionalCommandLineParameters());
-	if (AdditionalCommandLine.EndsWith(TEXT("\"  \"")))
+		*ProfileAdditionalCommandLineParameters,
+		*EscapedInheritableGameOptions);
+	if (!AddCmdLine.TrimStartAndEnd().IsEmpty()) // don't bother with -addcmdline if it's empty
 	{
-		AdditionalCommandLine.Reset(); // don't bother with -addcmdline if it's empty
+		AdditionalCommandLine = FString::Printf(TEXT(" -addcmdline=\"%s\""), *AddCmdLine);
 	}
 
 
@@ -653,6 +684,20 @@ FString FLauncherWorker::CreateUATCommand( const ILauncherProfileRef& InProfile,
 		// @todo: server
 	}
 
+	// snapshot import
+	if (InProfile->IsImportingZenSnapshot())
+	{
+		UATCommand += TEXT(" -snapshot");
+
+		FCommandDesc Desc;
+		FText Command = FText::Format(LOCTEXT("LauncherSnapshotDesc", "Import Zen snapshot for {0}"), FText::FromString(Platforms.RightChop(1)));
+		Desc.Name = "Snapshot Import Task";
+		Desc.Desc = Command.ToString();
+		Desc.EndText = TEXT("********** SNAPSHOT IMPORT COMPLETED **********");
+		OutCommands.Add(Desc);
+		CommandStart = TEXT("********** SNAPSHOT IMPORT STARTED **********");
+	}
+
 	// cook
 	switch(InProfile->GetCookMode())
 	{
@@ -673,13 +718,26 @@ FString FLauncherWorker::CreateUATCommand( const ILauncherProfileRef& InProfile,
 				UATCommand += TEXT(" -encryptinifiles");
 			}
 
+			TStringBuilder<64> InheritableCookOptions;
+			FCommandLine::BuildSubprocessCommandLine(ECommandLineArgumentFlags::CommandletContext, bOnlyInherited, InheritableCookOptions);
 			FString AdditionalOptions = InProfile->GetCookOptions();
-			if (!AdditionalOptions.IsEmpty())
+			if (!AdditionalOptions.IsEmpty() || (InheritableCookOptions.Len() > 0))
 			{
 				UATCommand += TEXT(" -additionalcookeroptions=\"");
 
 				// Escape any quotes in the argument list
 				UATCommand += AdditionalOptions.Replace(TEXT("\""), TEXT("\\\""));
+
+				if (InheritableCookOptions.Len() > 0)
+				{
+					if (!AdditionalOptions.IsEmpty())
+					{
+						UATCommand += TEXT(" ");
+					}
+					FString EscapedInheritableCookOptions(InheritableCookOptions);
+					EscapedInheritableCookOptions.ReplaceInline(TEXT("\""), TEXT("\\\""));
+					UATCommand += EscapedInheritableCookOptions;
+				}
 
 				// If the additional options ends with a slash, make sure we don't escape the quote
 				if (UATCommand.EndsWith("\\"))
@@ -698,14 +756,7 @@ FString FLauncherWorker::CreateUATCommand( const ILauncherProfileRef& InProfile,
 
 			if (InProfile->IsUsingZenStore())
 			{
-				// TODO: launch the zen server from the client once the external CBTB is done
-				// -fileserver tells UAT to take the cotf/fileserver path and stage a thin client that loads data via the network
-				// -skipserver prevents UAT from launching a COTF server for this CBTB scenario
-				UATCommand += TEXT(" -zenstore -skipserver");
-				if (!InProfile->IsPackingWithUnrealPak())
-				{
-					UATCommand += TEXT(" -fileserver");
-				}
+				UATCommand += TEXT(" -zenstore");
 			}
 
 			if (FDerivedDataCacheInterface* DDC = TryGetDerivedDataCache())
@@ -771,11 +822,6 @@ FString FLauncherWorker::CreateUATCommand( const ILauncherProfileRef& InProfile,
 				{
 					UATCommand += TEXT(" -basedonreleaseversion=");
 					UATCommand += InProfile->GetBasedOnReleaseVersionName();
-
-					if ( InProfile->ShouldStageBaseReleasePaks() )
-					{
-						UATCommand += TEXT(" -stagebasereleasepaks");
-					}
 				}
 
 				if (InProfile->GetOriginalReleaseVersionName().IsEmpty() == false)
@@ -823,6 +869,37 @@ FString FLauncherWorker::CreateUATCommand( const ILauncherProfileRef& InProfile,
 				UATCommand += TEXT(" -zenstore");
 			}
 
+			TStringBuilder<64> InheritableCookOptions;
+			FCommandLine::BuildSubprocessCommandLine(ECommandLineArgumentFlags::CommandletContext, bOnlyInherited, InheritableCookOptions);
+
+			FString AdditionalOptions = InProfile->GetCookOptions();
+			if (!AdditionalOptions.IsEmpty() || (InheritableCookOptions.Len() > 0))
+			{
+				UATCommand += TEXT(" -additionalcookeroptions=\"");
+
+				// Escape any quotes in the argument list
+				UATCommand += AdditionalOptions.Replace(TEXT("\""), TEXT("\\\""));
+
+				if (InheritableCookOptions.Len() > 0)
+				{
+					if (!AdditionalOptions.IsEmpty())
+					{
+						UATCommand += TEXT(" ");
+					}
+					FString EscapedInheritableCookOptions(InheritableCookOptions);
+					EscapedInheritableCookOptions.ReplaceInline(TEXT("\""), TEXT("\\\""));
+					UATCommand += EscapedInheritableCookOptions;
+				}
+
+				// If the additional options ends with a slash, make sure we don't escape the quote
+				if (UATCommand.EndsWith("\\"))
+				{
+					UATCommand += TEXT("\\");
+				}
+
+				UATCommand += TEXT("\"");
+			}
+
 			if (FDerivedDataCacheInterface* DDC = GetDerivedDataCache())
 			{
 				UATCommand += FString::Printf(TEXT(" -ddc=%s"), DDC->GetGraphName());
@@ -863,14 +940,7 @@ FString FLauncherWorker::CreateUATCommand( const ILauncherProfileRef& InProfile,
 		UATCommand += TEXT(" -skipcook -CookInEditor"); // don't cook anything the editor is doing it ;)
 		if (InProfile->IsUsingZenStore())
 		{
-			// TODO: launch the zen server from the client once the external CBTB is done
-			// -fileserver tells UAT to take the cotf/fileserver path and stage a thin client that loads data via the network
-			// -skipserver prevents UAT from launching a COTF server for this CBTB scenario
-			UATCommand += TEXT(" -zenstore -skipserver");
-			if (!InProfile->IsPackingWithUnrealPak())
-			{
-				UATCommand += TEXT(" -fileserver");
-			}
+			UATCommand += TEXT(" -zenstore");
 		}
 		if (InProfile->IsPackingWithUnrealPak())
 		{
@@ -887,6 +957,10 @@ FString FLauncherWorker::CreateUATCommand( const ILauncherProfileRef& InProfile,
 		break;
 	case ELauncherProfileCookModes::DoNotCook:
 		UATCommand += TEXT(" -skipcook");
+		if (InProfile->IsUsingZenPakStreaming())
+		{
+			UATCommand += FString::Printf(TEXT(" -skippak -ZenWorkspaceSharePath=\\\"%s\\\" "), *InProfile->GetZenPakStreamingPath() );
+		}
 		break;
 	}
 
@@ -895,9 +969,19 @@ FString FLauncherWorker::CreateUATCommand( const ILauncherProfileRef& InProfile,
 		UATCommand += TEXT(" -distribution");
 	}
 
-	if (InProfile->IsCookingIncrementally())
+	switch (InProfile->GetIncrementalCookMode())
 	{
-		UATCommand += TEXT(" -iterativecooking");
+		case ELauncherProfileIncrementalCookMode::ModifiedOnly:
+		{
+			UATCommand += TEXT(" -iterativecooking");
+		}
+		break;
+
+		case ELauncherProfileIncrementalCookMode::ModifiedAndDependencies:
+		{
+			UATCommand += TEXT(" -cookincremental");
+		}
+		break;
 	}
 
 	if ( InProfile->IsIterateSharedCookedBuild() )

@@ -3,9 +3,10 @@
 #pragma once
 
 #include "Containers/Map.h"
-#include "HAL/CriticalSection.h"
+#include "Containers/StripedMap.h"
 #include "HAL/Platform.h"
 #include "Internationalization/Text.h"
+#include "Misc/TransactionallySafeCriticalSection.h"
 
 class FTextId;
 
@@ -40,6 +41,5 @@ public:
 	void RemoveCache(const TSet<FTextId>& InTextIds);
 
 private:
-	TMap<FTextId, FText> CachedText;
-	FCriticalSection CachedTextCS;
+	TStripedMap<32, FTextId, FText, FDefaultSetAllocator, TDefaultMapHashableKeyFuncs<FTextId, FText, false>, FTransactionallySafeStripedMapLockingPolicy> CachedText;
 };

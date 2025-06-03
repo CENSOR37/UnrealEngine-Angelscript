@@ -23,7 +23,7 @@ public class ToolsControllerTests
 	[TestMethod]
 	public async Task DownloadToolWithAclAsync()
 	{
-		AclEntryConfig aclEntryConfig = new(HordeClaims.AgentRoleClaim, [ToolAclAction.DownloadTool]);
+		AclEntryConfig aclEntryConfig = new(HordeClaims.AgentDedicatedRoleClaim, [ToolAclAction.DownloadTool]);
 		ToolId toolId = new("foo");
 
 		PluginCollection pluginCollection = new PluginCollection();
@@ -46,7 +46,7 @@ public class ToolsControllerTests
 		globalConfig.Plugins.AddToolsConfig(toolsConfig);
 
 		ServerSettings serverSettings = new() { AuthMethod = AuthMethod.Horde };
-		globalConfig.PostLoad(serverSettings, pluginCollection.LoadedPlugins, Array.Empty<IDefaultAclModifier>());
+		await globalConfig.PostLoadAsync(serverSettings, pluginCollection.LoadedPlugins, Array.Empty<IDefaultAclModifier>());
 
 		Dictionary<string, string> settings = new() { { "Horde:AuthMethod", AuthMethod.Horde.ToString() } };
 		await using FakeHordeWebApp app = new(settings: settings);

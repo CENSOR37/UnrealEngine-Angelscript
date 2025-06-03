@@ -47,8 +47,9 @@ class FCbPackage;
 class FCbWriter;
 class FPackageStoreOptimizer;
 class FPackageStorePackage;
-class FZenCookArtifactReader;
 class FZenFileSystemManifest;
+struct FZenFileSystemManifestEntry;
+class ICookArtifactReader;
 
 /** 
  * A PackageStoreWriter that saves cooked packages for use by IoStore, and stores them in the Zen storage service.
@@ -60,12 +61,12 @@ public:
 	IOSTOREUTILITIES_API FZenStoreWriter(	const FString& OutputPath, 
 											const FString& MetadataDirectoryPath, 
 											const ITargetPlatform* TargetPlatform,
-											TSharedRef<FZenCookArtifactReader> CookArtifactReader);
+											TSharedRef<ICookArtifactReader> CookArtifactReader);
 
 	IOSTOREUTILITIES_API ~FZenStoreWriter();
 
 	/** Identify as a implmenter of this class from the IPackageStoreWriter api. */
-	IOSTOREUTILITIES_API virtual FZenStoreWriter* AsZenStoreWriter() override
+	virtual FZenStoreWriter* AsZenStoreWriter() override
 	{
 		return this;
 	};
@@ -100,6 +101,7 @@ public:
 		FCookCapabilities Result;
 		Result.bDiffModeSupported = true;
 		Result.bOplogAttachments = true;
+		Result.bIgnorePathLengthLimits = true;
 		Result.HeaderFormat = EPackageHeaderFormat::ZenPackageSummary;
 		return Result;
 	}
@@ -126,17 +128,17 @@ public:
 	IOSTOREUTILITIES_API virtual void GetEntries(TFunction<void(TArrayView<const FPackageStoreEntryResource>, TArrayView<const FOplogCookInfo>)>&& Callback) override;
 
 	DECLARE_DERIVED_EVENT(FZenStoreWriter, IPackageStoreWriter::FEntryCreatedEvent, FEntryCreatedEvent);
-	IOSTOREUTILITIES_API virtual FEntryCreatedEvent& OnEntryCreated() override
+	virtual FEntryCreatedEvent& OnEntryCreated() override
 	{
 		return EntryCreatedEvent;
 	}
 	DECLARE_DERIVED_EVENT(FZenStoreWriter, IPackageStoreWriter::FCommitEvent, FCommitEvent);
-	IOSTOREUTILITIES_API virtual FCommitEvent& OnCommit() override
+	virtual FCommitEvent& OnCommit() override
 	{
 		return CommitEvent;
 	}
 	DECLARE_DERIVED_EVENT(FZenStoreWriter, IPackageStoreWriter::FMarkUpToDateEvent, FMarkUpToDateEvent);
-	IOSTOREUTILITIES_API virtual FMarkUpToDateEvent& OnMarkUpToDate() override
+	virtual FMarkUpToDateEvent& OnMarkUpToDate() override
 	{
 		return MarkUpToDateEvent;
 	}
@@ -145,17 +147,22 @@ public:
 
 	IOSTOREUTILITIES_API TUniquePtr<FAssetRegistryState> LoadPreviousAssetRegistry() override;
 	IOSTOREUTILITIES_API virtual FCbObject GetOplogAttachment(FName PackageName, FUtf8StringView AttachmentKey) override;
+	IOSTOREUTILITIES_API virtual void GetOplogAttachments(TArrayView<FName> PackageNames,
+		TArrayView<FUtf8StringView> AttachmentKeys,
+		TUniqueFunction<void(FName PackageName, FUtf8StringView AttachmentKey, FCbObject&& Attachment)>&& Callback) override;
+	IOSTOREUTILITIES_API virtual ECommitStatus GetCommitStatus(FName PackageName) override;
+
 	IOSTOREUTILITIES_API virtual void RemoveCookedPackages(TArrayView<const FName> PackageNamesToRemove) override;
 	IOSTOREUTILITIES_API virtual void RemoveCookedPackages() override;
-	IOSTOREUTILITIES_API virtual void UpdatePackageModificationStatus(FName PackageName, bool bIterativelyUnmodified,
-		bool& bInOutShouldIterativelySkip) override;
+	IOSTOREUTILITIES_API virtual void UpdatePackageModificationStatus(FName PackageName, bool bIncrementallyUnmodified,
+		bool& bInOutShouldIncrementallySkip) override;
 	IOSTOREUTILITIES_API bool GetPreviousCookedBytes(const FPackageInfo& Info, FPreviousCookedBytesData& OutData) override;
 	IOSTOREUTILITIES_API void CompleteExportsArchiveForDiff(FPackageInfo& Info, FLargeMemoryWriter& ExportsArchive) override;
 	IOSTOREUTILITIES_API virtual EPackageWriterResult BeginCacheForCookedPlatformData(FBeginCacheForCookedPlatformDataInfo& Info) override;
 	IOSTOREUTILITIES_API virtual TFuture<FCbObject> WriteMPCookMessageForPackage(FName PackageName) override;
 	IOSTOREUTILITIES_API virtual bool TryReadMPCookMessageForPackage(FName PackageName, FCbObjectView Message) override;
 
-	IOSTOREUTILITIES_API virtual TMap<FName, TRefCountPtr<FPackageHashes>>& GetPackageHashes() override
+	virtual TMap<FName, TRefCountPtr<FPackageHashes>>& GetPackageHashes() override
 	{
 		return AllPackageHashes;
 	}
@@ -222,21 +229,25 @@ private:
 		return PendingPackages.FindAndRemoveChecked(PackageName);
 	}
 
+	FCbPackage CreateReferencedSetOpPackage();
+	FCbPackage CreateProjectMetaDataOpPackage(const ANSICHAR* MetadataOplogKeyName);
 	void CreateProjectMetaData(FCbPackage& Pkg, FCbWriter& PackageObj);
+	void WriteManifestEntryToPackageWriter(FCbPackage& Pkg, FCbWriter& PackageObj,
+		const FZenFileSystemManifestEntry& Entry) const;
 	void BroadcastCommit(IPackageStoreWriter::FCommitEventArgs& EventArgs);
 	void BroadcastMarkUpToDate(IPackageStoreWriter::FMarkUpToDateEventArgs& EventArgs);
 	struct FZenCommitInfo;
 
 	void CommitPackageInternal(FZenCommitInfo&& CommitInfo);
-	FCbAttachment CreateAttachment(FSharedBuffer Buffer);
-	FCbAttachment CreateAttachment(FIoBuffer Buffer);
+	FCbAttachment CreateAttachment(FSharedBuffer Buffer) const;
+	FCbAttachment CreateAttachment(FIoBuffer Buffer) const;
 
 	FCriticalSection								PackagesCriticalSection;
 	TMap<FName, TUniquePtr<FPendingPackageState>>	PendingPackages;
 	TUniquePtr<UE::FZenStoreHttpClient>	HttpClient;
 	bool IsLocalConnection = true;
 
-	TSharedRef<FZenCookArtifactReader>	CookArtifactReader;
+	TSharedRef<ICookArtifactReader>		CookArtifactReader;
 	const ITargetPlatform&				TargetPlatform;
 	const FName							TargetPlatformFName;
 	FString								ProjectId;

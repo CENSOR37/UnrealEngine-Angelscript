@@ -2,6 +2,8 @@
 
 #include "Internationalization/Text.h"
 #include "Algo/Transform.h"
+#include "Containers/AnsiString.h"
+#include "Containers/Utf8String.h"
 #include "Misc/Parse.h"
 #include "UObject/ObjectVersion.h"
 #include "UObject/DebugSerializationFlags.h"
@@ -63,18 +65,18 @@ TOptional<FString> FTextInspector::GetKey(const FText& Text)
 
 FTextId FTextInspector::GetTextId(const FText& Text)
 {
-	return Text.TextData->GetTextHistory().GetTextId();
+	return Text.GetTextData().GetTextHistory().GetTextId();
 }
 
 const FString* FTextInspector::GetSourceString(const FText& Text)
 {
-	return &Text.TextData->GetSourceString();
+	return &Text.GetTextData().GetSourceString();
 }
 
 const FString& FTextInspector::GetDisplayString(const FText& Text)
 {
 	Text.Rebuild();
-	return Text.TextData->GetDisplayString();
+	return Text.GetTextData().GetDisplayString();
 }
 
 bool FTextInspector::GetTableIdAndKey(const FText& Text, FName& OutTableId, FString& OutKey)
@@ -117,13 +119,14 @@ bool FTextInspector::GetHistoricNumericData(const FText& Text, FHistoricTextNume
 
 const void* FTextInspector::GetSharedDataId(const FText& Text)
 {
-	return Text.TextData.GetReference();
+	return &Text.GetTextData();
 }
 
 // These default values have been duplicated to the KismetTextLibrary functions for Blueprints. Please replicate any changes there!
 FNumberFormattingOptions::FNumberFormattingOptions()
 	: AlwaysSign(false)
 	, UseGrouping(true)
+	, IndicateNearlyInteger(false)
 	, RoundingMode(ERoundingMode::HalfToEven)
 	, MinimumIntegralDigits(1)
 	, MaximumIntegralDigits(DBL_MAX_10_EXP + DBL_DIG + 1)
@@ -301,6 +304,16 @@ void FText::AutoRTFMAssignFromOpenToClosed(FText& Closed, const FText& Open)
 		Closed = Open; 
 	});
 	ensure(AutoRTFM::EContextStatus::OnTrack == Status);
+}
+
+const ITextData& FText::GetTextData() const
+{
+// LiveCoding can result in FText with null TextData, so this guards against them crashing while still emitting an ensure
+#if WITH_EDITOR && WITH_LIVE_CODING
+	return ensure(TextData) ? *TextData : *FText::GetEmpty().TextData;
+#else
+	return *TextData;
+#endif
 }
 
 bool FText::IsEmpty() const
@@ -906,7 +919,7 @@ void FText::SerializeText(FStructuredArchive::FSlot Slot, FText& Value)
 
 			if (bSerializeHistory)
 			{
-				int8 HistoryType = (int8)Value.TextData->GetTextHistory().GetType();
+				int8 HistoryType = (int8)Value.GetTextData().GetTextHistory().GetType();
 				Record << SA_VALUE(TEXT("HistoryType"), HistoryType);
 			}
 			else
@@ -918,7 +931,7 @@ void FText::SerializeText(FStructuredArchive::FSlot Slot, FText& Value)
 				Record << SA_VALUE(TEXT("bHasCultureInvariantString"), bHasCultureInvariantString);
 				if (bHasCultureInvariantString)
 				{
-					FString CultureInvariantString = Value.TextData->GetSourceString();
+					FString CultureInvariantString = Value.GetTextData().GetSourceString();
 					Record << SA_VALUE(TEXT("CultureInvariantString"), CultureInvariantString);
 				}
 			}
@@ -1018,6 +1031,7 @@ void FText::SerializeText(FStructuredArchive::FSlot Slot, FText& Value)
 
 		if (bSerializeHistory)
 		{
+			check(Value.TextData);
 			Value.TextData->GetMutableTextHistory().Serialize(Record);
 		}
 	}
@@ -1042,7 +1056,7 @@ void FText::SerializeText(FStructuredArchive::FSlot Slot, FText& Value)
 #if WITH_EDITORONLY_DATA
 FText FText::ChangeKey( const FTextKey& Namespace, const FTextKey& Key, const FText& Text )
 {
-	return FText(FString(*Text.TextData->GetSourceString()), Namespace, Key, 0);
+	return FText(FString(*Text.GetTextData().GetSourceString()), Namespace, Key, 0);
 }
 #endif
 
@@ -1054,6 +1068,26 @@ FText FText::FromStringTable(const FName InTableId, const FTextKey& InKey, const
 FText FText::FromName( const FName& Val) 
 {
 	return FText::FromString(Val.ToString());
+}
+
+FText FText::FromString( const ANSICHAR* String )
+{
+	return FText::FromString(FString(String));
+}
+
+FText FText::FromString( const UTF8CHAR* String )
+{
+	return FText::FromString(FString(String));
+}
+
+FText FText::FromString( const WIDECHAR* String )
+{
+	return FText::FromString(FString(String));
+}
+
+FText FText::FromString( const FAnsiString& String )
+{
+	return FText::FromString(FString::ConstructFromPtrSize(*String, String.Len()));
 }
 
 FText FText::FromString( const FString& String )
@@ -1082,7 +1116,12 @@ FText FText::FromString( FString&& String )
 	return NewText;
 }
 
-FText FText::FromStringView(FStringView InString)
+FText FText::FromString( const FUtf8String& String )
+{
+	return FText::FromString(FString::ConstructFromPtrSize(*String, String.Len()));
+}
+
+FText FText::FromStringView(FAnsiStringView InString)
 {
 	FText NewText = InString.IsEmpty() ? FText::GetEmpty() : FText(FString(InString));
 
@@ -1095,12 +1134,64 @@ FText FText::FromStringView(FStringView InString)
 	return NewText;
 }
 
-FText FText::AsCultureInvariant( const TCHAR* String )
+FText FText::FromStringView(FUtf8StringView InString)
 {
-	return FText::AsCultureInvariant(FStringView(String));
+	FText NewText = InString.IsEmpty() ? FText::GetEmpty() : FText(FString(InString));
+
+	if (!GIsEditor)
+	{
+		NewText.Flags |= ETextFlag::CultureInvariant;
+	}
+	NewText.Flags |= ETextFlag::InitializedFromString;
+
+	return NewText;
 }
 
-FText FText::AsCultureInvariant( FStringView String )
+FText FText::FromStringView(FWideStringView InString)
+{
+	FText NewText = InString.IsEmpty() ? FText::GetEmpty() : FText(FString(InString));
+
+	if (!GIsEditor)
+	{
+		NewText.Flags |= ETextFlag::CultureInvariant;
+	}
+	NewText.Flags |= ETextFlag::InitializedFromString;
+
+	return NewText;
+}
+
+FText FText::AsCultureInvariant( const ANSICHAR* String )
+{
+	return FText::AsCultureInvariant(FAnsiStringView(String));
+}
+
+FText FText::AsCultureInvariant( const UTF8CHAR* String )
+{
+	return FText::AsCultureInvariant(FUtf8StringView(String));
+}
+
+FText FText::AsCultureInvariant( const WIDECHAR* String )
+{
+	return FText::AsCultureInvariant(FWideStringView(String));
+}
+
+FText FText::AsCultureInvariant( FAnsiStringView String )
+{
+	FText NewText = String.IsEmpty() ? FText::GetEmpty() : FText(FString(String));
+	NewText.Flags |= ETextFlag::CultureInvariant;
+
+	return NewText;
+}
+
+FText FText::AsCultureInvariant( FUtf8StringView String )
+{
+	FText NewText = String.IsEmpty() ? FText::GetEmpty() : FText(FString(String));
+	NewText.Flags |= ETextFlag::CultureInvariant;
+
+	return NewText;
+}
+
+FText FText::AsCultureInvariant( FWideStringView String )
 {
 	FText NewText = String.IsEmpty() ? FText::GetEmpty() : FText(FString(String));
 	NewText.Flags |= ETextFlag::CultureInvariant;
@@ -1159,12 +1250,12 @@ bool FText::FindTextInLiveTable_Advanced(const FTextKey& Namespace, const FTextK
 const FString& FText::ToString() const
 {
 	Rebuild();
-	return TextData->GetDisplayString();
+	return GetTextData().GetDisplayString();
 }
 
 FString FText::BuildSourceString() const
 {
-	return TextData->GetTextHistory().BuildInvariantDisplayString();
+	return GetTextData().GetTextHistory().BuildInvariantDisplayString();
 }
 
 bool FText::IsNumeric() const
@@ -1194,7 +1285,10 @@ bool FText::EqualToCaseIgnored(const FText& Other) const
 
 void FText::Rebuild() const
 {
-	TextData->GetMutableTextHistory().UpdateDisplayStringIfOutOfDate();
+	if (TextData)
+	{
+		TextData->GetMutableTextHistory().UpdateDisplayStringIfOutOfDate();
+	}
 }
 
 bool FText::IsTransient() const
@@ -1214,7 +1308,7 @@ bool FText::IsInitializedFromString() const
 
 bool FText::IsFromStringTable() const
 {
-	return TextData->GetTextHistory().GetType() == ETextHistoryType::StringTableEntry;
+	return GetTextData().GetTextHistory().GetType() == ETextHistoryType::StringTableEntry;
 }
 
 bool FText::ShouldGatherForLocalization() const
@@ -1224,7 +1318,7 @@ bool FText::ShouldGatherForLocalization() const
 		return false;
 	}
 
-	const FString& SourceString = TextData->GetSourceString();
+	const FString& SourceString = GetTextData().GetSourceString();
 
 	auto IsAllWhitespace = [](const FString& String) -> bool
 	{
@@ -1241,14 +1335,19 @@ bool FText::ShouldGatherForLocalization() const
 	return !((Flags & ETextFlag::CultureInvariant) || (Flags & ETextFlag::Transient)) && !IsFromStringTable() && !SourceString.IsEmpty() && !IsAllWhitespace(SourceString);
 }
 
+void FText::PreloadStringTable( FName InTableId, const FTextKey& InKey )
+{
+	FTextHistory_StringTableEntry(InTableId, InKey, EStringTableLoadingPolicy::FindOrLoad);
+}
+
 void FText::GetHistoricFormatData(TArray<FHistoricTextFormatData>& OutHistoricFormatData) const
 {
-	TextData->GetTextHistory().GetHistoricFormatData(*this, OutHistoricFormatData);
+	GetTextData().GetTextHistory().GetHistoricFormatData(*this, OutHistoricFormatData);
 }
 
 bool FText::GetHistoricNumericData(FHistoricTextNumericData& OutHistoricNumericData) const
 {
-	return TextData->GetTextHistory().GetHistoricNumericData(*this, OutHistoricNumericData);
+	return GetTextData().GetTextHistory().GetHistoricNumericData(*this, OutHistoricNumericData);
 }
 
 bool FText::IdenticalTo( const FText& Other, const ETextIdenticalModeFlags CompareModeFlags ) const
@@ -1266,8 +1365,8 @@ bool FText::IdenticalTo( const FText& Other, const ETextIdenticalModeFlags Compa
 	// This is fast as it skips a lexical compare, however it can also return false for two instances that have identical strings, but in different pointers.
 	// For instance, this method will return false for two FText objects created from FText::FromString("Wooble") as they each have unique (or null), non-shared instances.
 	{
-		FTextConstDisplayStringPtr DisplayStringPtr = TextData->GetLocalizedString();
-		FTextConstDisplayStringPtr OtherDisplayStringPtr = Other.TextData->GetLocalizedString();
+		FTextConstDisplayStringPtr DisplayStringPtr = GetTextData().GetLocalizedString();
+		FTextConstDisplayStringPtr OtherDisplayStringPtr = Other.GetTextData().GetLocalizedString();
 		if (DisplayStringPtr && OtherDisplayStringPtr && DisplayStringPtr == OtherDisplayStringPtr)
 		{
 			return true;
@@ -1276,8 +1375,8 @@ bool FText::IdenticalTo( const FText& Other, const ETextIdenticalModeFlags Compa
 
 	if (EnumHasAnyFlags(CompareModeFlags, ETextIdenticalModeFlags::DeepCompare))
 	{
-		const FTextHistory& ThisTextHistory = TextData->GetTextHistory();
-		const FTextHistory& OtherTextHistory = Other.TextData->GetTextHistory();
+		const FTextHistory& ThisTextHistory = GetTextData().GetTextHistory();
+		const FTextHistory& OtherTextHistory = Other.GetTextData().GetTextHistory();
 		if (ThisTextHistory.GetType() == OtherTextHistory.GetType() && ThisTextHistory.IdenticalTo(OtherTextHistory, CompareModeFlags))
 		{
 			return true;
@@ -1654,7 +1753,7 @@ FTextSnapshot::FTextSnapshot()
 
 FTextSnapshot::FTextSnapshot(const FText& InText)
 	: TextDataPtr(InText.TextData)
-	, LocalizedStringPtr(InText.TextData->GetLocalizedString())
+	, LocalizedStringPtr(InText.GetTextData().GetLocalizedString())
 	, GlobalHistoryRevision(GetGlobalHistoryRevisionForText(InText))
 	, LocalHistoryRevision(GetLocalHistoryRevisionForText(InText))
 	, Flags(InText.Flags)
@@ -1669,7 +1768,7 @@ bool FTextSnapshot::IdenticalTo(const FText& InText) const
 
 	return TextDataPtr
 		&& TextDataPtr == InText.TextData
-		&& LocalizedStringPtr == InText.TextData->GetLocalizedString()
+		&& LocalizedStringPtr == InText.GetTextData().GetLocalizedString()
 		&& GlobalHistoryRevision == GetGlobalHistoryRevisionForText(InText)
 		&& LocalHistoryRevision == GetLocalHistoryRevisionForText(InText)
 		&& Flags == InText.Flags;
@@ -1686,17 +1785,17 @@ bool FTextSnapshot::IsDisplayStringEqualTo(const FText& InText) const
 	return TextDataPtr
 		&& GlobalHistoryRevision == GetGlobalHistoryRevisionForText(InText)
 		&& LocalHistoryRevision == GetLocalHistoryRevisionForText(InText)
-		&& TextDataPtr->GetDisplayString().Equals(InText.TextData->GetDisplayString(), ESearchCase::CaseSensitive);
+		&& TextDataPtr->GetDisplayString().Equals(InText.GetTextData().GetDisplayString(), ESearchCase::CaseSensitive);
 }
 
 uint16 FTextSnapshot::GetGlobalHistoryRevisionForText(const FText& InText)
 {
-	return (InText.IsEmpty() || InText.IsCultureInvariant()) ? 0 : InText.TextData->GetGlobalHistoryRevision();
+	return (InText.IsEmpty() || InText.IsCultureInvariant()) ? 0 : InText.GetTextData().GetGlobalHistoryRevision();
 }
 
 uint16 FTextSnapshot::GetLocalHistoryRevisionForText(const FText& InText)
 {
-	return (InText.IsEmpty() || InText.IsCultureInvariant()) ? 0 : InText.TextData->GetLocalHistoryRevision();
+	return (InText.IsEmpty() || InText.IsCultureInvariant()) ? 0 : InText.GetTextData().GetLocalHistoryRevision();
 }
 
 bool TextBiDi::IsControlCharacter(const TCHAR InChar)
@@ -1876,7 +1975,7 @@ void FTextStringHelper::WriteToBuffer(FString& Buffer, const FText& Value, const
 #undef LOC_DEFINE_REGION
 	}
 	// Is this text that should be written via its text history?
-	else if (Value.TextData->GetTextHistory().WriteToBuffer(Buffer, bStripPackageNamespace))
+	else if (Value.GetTextData().GetTextHistory().WriteToBuffer(Buffer, bStripPackageNamespace))
 	{
 	}
 	// This isn't special text, so write as a raw string (potentially quoted)

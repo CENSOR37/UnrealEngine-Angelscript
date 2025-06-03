@@ -18,10 +18,10 @@ namespace UE::CADKernel
 
 struct FPolylineBBox
 {
-	FPoint Max;
-	FPoint Min;
-	FPoint MaxPoints[3];
-	FPoint MinPoints[3];
+	FVector Max;
+	FVector Min;
+	FVector MaxPoints[3];
+	FVector MinPoints[3];
 	double CoordinateOfMaxPoint[3] = { -HUGE_VALUE, -HUGE_VALUE, -HUGE_VALUE };
 	double CoordinateOfMinPoint[3] = { HUGE_VALUE, HUGE_VALUE, HUGE_VALUE };
 
@@ -31,7 +31,7 @@ struct FPolylineBBox
 	{
 	}
 
-	void Update(const double Coordinate, const FPoint& Point)
+	void Update(const double Coordinate, const FVector& Point)
 	{
 		for (int32 Index = 0; Index < 3; ++Index)
 		{
@@ -49,6 +49,11 @@ struct FPolylineBBox
 				CoordinateOfMinPoint[Index] = Coordinate;
 			}
 		}
+	}
+
+	void Update(const double Coordinate, const FVector2d& Point2D)
+	{
+		Update(Coordinate, FVector(Point2D, 0.));
 	}
 };
 
@@ -71,7 +76,7 @@ template<typename PointType>
 inline PointType LinearInterpolation(const TArray<PointType>& Array, const int32 Index, const double Coordinate)
 {
 	ensureCADKernel(Index + 1 < Array.Num());
-	return PointOnSegment(Array[Index], Array[Index + 1], Coordinate);
+	return PointOnSegment<PointType>(Array[Index], Array[Index + 1], Coordinate);
 }
 
 inline double SectionCoordinate(const TArray<double>& Array, const int32 Index, const double Coordinate)
@@ -91,7 +96,7 @@ double ComputeLength(const TArray<PointType>& Polyline)
 	double Length = 0;
 	for (int32 Index = 1; Index < Polyline.Num(); ++Index)
 	{
-		Length += Polyline[Index - 1].Distance(Polyline[Index]);
+		Length += PointType::Distance(Polyline[Index - 1], Polyline[Index]);
 	}
 	return Length;
 }
@@ -111,25 +116,25 @@ TArray<double> ComputePolylineSegmentLengths(const PointType& StartPoint, const 
 	if (InnerPointCount > 0)
 	{
 		ElementLength.Reserve(InnerPointCount + 1);
-		const FPoint* PrevPoint = &InnerPolyline[0];
+		const PointType* PrevPoint = &InnerPolyline[0];
 		{
-			ElementLength.Add(PrevPoint->Distance(StartPoint));
+			ElementLength.Add(PointType::Distance(*PrevPoint, StartPoint));
 		}
 
 		for (int32 Index = 1; Index < InnerPointCount; ++Index)
 		{
-			const FPoint& CurrentPoint = InnerPolyline[Index];
-			ElementLength.Add(PrevPoint->Distance(CurrentPoint));
+			const FVector& CurrentPoint = InnerPolyline[Index];
+			ElementLength.Add(PointType::Distance(*PrevPoint, CurrentPoint));
 			PrevPoint = &CurrentPoint;
 		}
 		{
-			ElementLength.Add(PrevPoint->Distance(EndPoint));
+			ElementLength.Add(PointType::Distance(*PrevPoint, EndPoint));
 		}
 	}
 	else
 	{
 		ElementLength.Reserve(1);
-		ElementLength.Add(StartPoint.Distance(EndPoint));
+		ElementLength.Add(PointType::Distance(StartPoint, EndPoint));
 	}
 
 	return MoveTemp(ElementLength);
@@ -141,8 +146,8 @@ TArray<double> ComputePolylineSegmentLengths(const PointType& StartPoint, const 
 template<typename PointType>
 void ExtendTo(TArray<PointType>& Polyline, const PointType& DesiredEnd)
 {
-	double DistanceStart = Polyline[0].SquareDistance(DesiredEnd);
-	double DistanceEnd = Polyline.Last().SquareDistance(DesiredEnd);
+	double DistanceStart = PointType::DistSquared(Polyline[0], DesiredEnd);
+	double DistanceEnd = PointType::DistSquared(Polyline.Last(), DesiredEnd);
 
 	if (DistanceStart < DistanceEnd)
 	{
@@ -155,10 +160,10 @@ void ExtendTo(TArray<PointType>& Polyline, const PointType& DesiredEnd)
 	Delta /= PolylineLength;
 
 	PolylineLength = 0;
-	PolylineLength = Polyline[1].Distance(Polyline[0]);
+	PolylineLength = PointType::Distance(Polyline[1], Polyline[0]);
 	for (int32 Index = 1; Index < Polyline.Num() - 1; ++Index)
 	{
-		double LengthNextSegment = Polyline[Index].Distance(Polyline[Index + 1]);
+		double LengthNextSegment = PointType::Distance(Polyline[Index], Polyline[Index + 1]);
 		Polyline[Index] += Delta * PolylineLength;
 		PolylineLength += LengthNextSegment;
 	}
@@ -219,16 +224,16 @@ protected:
 			PointType EndPoint = ComputePoint(BoundaryIndices[1], InBoundary.Max);
 			PointType NextPointIndice1 = PolylinePoints[BoundaryIndices[1] + 1];
 
-			EdgeLength = StartPoint.Distance(PolylinePoints[BoundaryIndices[0] + 1]);
-			double LengthOfSegments = PointIndice0.Distance(PolylinePoints[BoundaryIndices[0] + 1]);
+			EdgeLength = PointType::Distance(StartPoint, PolylinePoints[BoundaryIndices[0] + 1]);
+			double LengthOfSegments = PointType::Distance(PointIndice0, PolylinePoints[BoundaryIndices[0] + 1]);
 
-			LastEdgeSegmentLength = EndPoint.Distance(PolylinePoints[BoundaryIndices[1]]);
-			const double LastSegmentLength = NextPointIndice1.Distance(PolylinePoints[BoundaryIndices[1]]);
+			LastEdgeSegmentLength = PointType::Distance(EndPoint, PolylinePoints[BoundaryIndices[1]]);
+			const double LastSegmentLength = PointType::Distance(NextPointIndice1, PolylinePoints[BoundaryIndices[1]]);
 
 			OutCurvilinearCoordinates.Add(LengthOfSegments);
 			for (int32 Index = BoundaryIndices[0] + 1; Index < BoundaryIndices[1]; ++Index)
 			{
-				const double SegLength = PolylinePoints[Index].Distance(PolylinePoints[Index + 1]);
+				const double SegLength = PointType::Distance(PolylinePoints[Index], PolylinePoints[Index + 1]);
 				EdgeLength += SegLength;
 				LengthOfSegments += SegLength;
 				OutCurvilinearCoordinates.Add(LengthOfSegments);
@@ -241,8 +246,8 @@ protected:
 		{
 			PointType StartPoint = ComputePoint(BoundaryIndices[0], InBoundary.Min);
 			PointType EndPoint = ComputePoint(BoundaryIndices[1], InBoundary.Max);
-			EdgeLength = StartPoint.Distance(EndPoint);
-			const double SegLength = PolylinePoints[BoundaryIndices[0]].Distance(PolylinePoints[BoundaryIndices[0] + 1]);
+			EdgeLength = PointType::Distance(StartPoint, EndPoint);
+			const double SegLength = PointType::Distance(PolylinePoints[BoundaryIndices[0]], PolylinePoints[BoundaryIndices[0] + 1]);
 			OutCurvilinearCoordinates.Add(SegLength);
 		}
 		return EdgeLength;
@@ -273,7 +278,7 @@ protected:
 
 		for (int32 Index = BoundaryIndices[0]; Index <= BoundaryIndices[1]; ++Index)
 		{
-			FPoint ProjectPoint = ProjectPointOnSegment(InPointToProject, PolylinePoints[Index], PolylinePoints[Index + 1], ParamU, true);
+			PointType ProjectPoint = ProjectPointOnSegment<PointType>(InPointToProject, PolylinePoints[Index], PolylinePoints[Index + 1], ParamU, true);
 			double SquareDistance = FMath::Square(ProjectPoint[0] - InPointToProject[0]);
 			if (SquareDistance > MinDistance)
 			{
@@ -334,20 +339,20 @@ public:
 		if (FMath::IsNearlyZero(DeltaU))
 		{
 			OutPoint.Point = PolylinePoints[Index];
-			OutPoint.Gradient = FPoint::ZeroPoint;
-			OutPoint.Laplacian = FPoint::ZeroPoint;
+			OutPoint.Gradient = PointType::ZeroVector;
+			OutPoint.Laplacian = PointType::ZeroVector;
 			return;
 		}
 
 		double SectionCoordinate = (InCoordinate - PolylineCoordinates[Index]) / DeltaU;
 
-		FPoint Tangent = PolylinePoints[Index + 1] - PolylinePoints[Index];
+		PointType Tangent = PolylinePoints[Index + 1] - PolylinePoints[Index];
 		OutPoint.Point = PolylinePoints[Index] + Tangent * SectionCoordinate;
 
 		if (InDerivativeOrder > 0)
 		{
 			OutPoint.Gradient = Tangent;
-			OutPoint.Laplacian = FPoint::ZeroPoint;
+			OutPoint.Laplacian = PointType::ZeroVector;
 		}
 	}
 
@@ -372,20 +377,20 @@ public:
 				if (FMath::IsNearlyZero(DeltaU))
 				{
 					OutPoints[IPoint].Point = PolylinePoints[Index];
-					OutPoints[IPoint].Gradient = FPoint::ZeroPoint;
-					OutPoints[IPoint].Laplacian = FPoint::ZeroPoint;
+					OutPoints[IPoint].Gradient = PointType::ZeroVector;
+					OutPoints[IPoint].Laplacian = PointType::ZeroVector;
 					continue;
 				}
 
 				double SectionCoordinate = (InCoordinates[IPoint] - PolylineCoordinates[Index]) / DeltaU;
 
-				FPoint Tangent = PolylinePoints[Index + 1] - PolylinePoints[Index];
+				PointType Tangent = PolylinePoints[Index + 1] - PolylinePoints[Index];
 				OutPoints[IPoint].Point = PolylinePoints[Index] + Tangent * SectionCoordinate;
 
 				if (InDerivativeOrder > 0)
 				{
 					OutPoints[IPoint].Gradient = Tangent;
-					OutPoints[IPoint].Laplacian = FPoint::ZeroPoint;
+					OutPoints[IPoint].Laplacian = PointType::ZeroVector;
 				}
 			}
 		};
@@ -459,7 +464,7 @@ public:
 		const double CurveLength = ComputeCurvilinearCoordinatesOfPolyline(InBoundary, CurvilinearCoordinates, BoundaryIndices);
 
 		const PointType StartPoint = ComputePoint(BoundaryIndices[0], InBoundary.Min);
-		double FromStartSegmentLength = PolylinePoints[BoundaryIndices[0]].Distance(StartPoint);
+		double FromStartSegmentLength = PointType::Distance(PolylinePoints[BoundaryIndices[0]], StartPoint);
 
 		if (FMath::IsNearlyZero(DesiredSegmentLength, DOUBLE_KINDA_SMALL_NUMBER) || CurveLength < 2. * DesiredSegmentLength)
 		{
@@ -608,8 +613,8 @@ public:
 			int32 SegmentIndex = 0;
 			for (int32 Index = StartIndex; Index < EndIndex; ++Index)
 			{
-				PointType ProjectPoint = ProjectPointOnSegment(InPointToProject, PolylinePoints[Index], PolylinePoints[Index + 1], ParamU, true);
-				double SquareDistance = ProjectPoint.SquareDistance(InPointToProject);
+				PointType ProjectPoint = ProjectPointOnSegment<PointType>(InPointToProject, PolylinePoints[Index], PolylinePoints[Index + 1], ParamU, true);
+				double SquareDistance = FVector::DistSquared(ProjectPoint, InPointToProject);
 				if (SquareDistance > MinDistance + SquareTol)
 				{
 					break;
@@ -778,14 +783,14 @@ public:
 		{
 			PointType StartPoint = ComputePoint(BoundaryIndex[0], InBoundary.Min);
 			PointType EndPoint = ComputePoint(BoundaryIndex[1], InBoundary.Max);
-			Length = StartPoint.Distance(PolylinePoints[BoundaryIndex[0] + 1]);
-			Length += EndPoint.Distance(PolylinePoints[BoundaryIndex[1]]);
+			Length = PointType::Distance(StartPoint, PolylinePoints[BoundaryIndex[0] + 1]);
+			Length += PointType::Distance(EndPoint, PolylinePoints[BoundaryIndex[1]]);
 
 			if (BoundaryIndex[1] > BoundaryIndex[0] + 1)
 			{
 				for (int32 Index = BoundaryIndex[0] + 1; Index < BoundaryIndex[1]; ++Index)
 				{
-					Length += PolylinePoints[Index].Distance(PolylinePoints[Index + 1]);
+					Length += PointType::Distance(PolylinePoints[Index], PolylinePoints[Index + 1]);
 				}
 			}
 		}
@@ -793,7 +798,7 @@ public:
 		{
 			PointType StartPoint = ComputePoint(BoundaryIndex[0], InBoundary.Min);
 			PointType EndPoint = ComputePoint(BoundaryIndex[1], InBoundary.Max);
-			Length = StartPoint.Distance(EndPoint);
+			Length = PointType::Distance(StartPoint, EndPoint);
 		}
 		return Length;
 	}
@@ -805,7 +810,8 @@ public:
 		return ComputeLengthOfSubPolyline(BoundaryIndices, InBoundary);
 	}
 
-	void ComputeBoundingBox(const int BoundaryIndex[2], const FLinearBoundary& InBoundary, TAABB<PointType>& Aabb)
+	template<int Dimension = 3>
+	void ComputeBoundingBox(const int BoundaryIndex[2], const FLinearBoundary& InBoundary, TAABB<PointType, Dimension>& Aabb)
 	{
 		Aabb.Empty();
 		if (BoundaryIndex[1] > BoundaryIndex[0])

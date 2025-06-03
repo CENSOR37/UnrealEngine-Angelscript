@@ -9,6 +9,9 @@
 #include "TransformArrayOperations.h"
 #include "LODPose.generated.h"
 
+// Handy define to set uninitialized pose buffers to 0xCDCDCDCD to help find issues
+#define UE_ENABLE_POSE_DEBUG_FILL 0
+
 namespace UE::AnimNext
 {
 
@@ -18,7 +21,9 @@ enum class ELODPoseFlags : uint8
 	Additive			= 1 << 0,
 	DisableRetargeting	= 1 << 1,
 	UseRawData			= 1 << 2,
-	UseSourceData		= 1 << 3
+	UseSourceData		= 1 << 3,
+	MeshSpaceAdditive	= 1 << 4,
+	LocalSpaceAdditive	= 1 << 5,
 };
 
 ENUM_CLASS_FLAGS(ELODPoseFlags);
@@ -34,31 +39,90 @@ struct FLODPose
 
 	FLODPose() = default;
 
-	void CopyFrom(const FLODPose& Other)
+	void CopyFrom(const FLODPose& SourcePose)
 	{
-		check(LODLevel == Other.LODLevel);
-		check(RefPose == Other.RefPose);
-		check(LocalTransformsView.Num() == Other.LocalTransformsView.Num());
+		check(RefPose && SourcePose.RefPose);
+		check(RefPose->ReferenceLocalTransforms.Num() == SourcePose.RefPose->ReferenceLocalTransforms.Num());
 
-		// Copy over the flags and transforms from our source
-		Flags = Other.Flags;
-		CopyTransforms(LocalTransformsView, Other.LocalTransformsView);
+		// Copy over the flags from our source.
+		Flags = SourcePose.Flags;
+
+		if (SourcePose.LODLevel == LODLevel)
+		{
+			// LOD levels match, just copy the full set of bone transforms.
+			CopyTransforms(LocalTransformsView, SourcePose.LocalTransformsView);
+		}
+		else if (SourcePose.LODLevel < LODLevel)
+		{
+			// The source pose is set to a higher-quality LOD level and contains more bone transforms than we need. Just copy the ones we actually need.
+			CopyTransforms(LocalTransformsView, SourcePose.LocalTransformsView, /*StartIndex=*/0, LocalTransformsView.Num());
+		}
+		else
+		{
+			// The source pose is missing transforms as it is set to a lower-quality LOD level, initialize the missing bone transforms with the reference pose transforms.
+			const int32 NumSourceBones = SourcePose.LocalTransformsView.Num();
+			const int32 NumTargetBones = LocalTransformsView.Num();
+			const int32 NumAdditionalBones = NumTargetBones - NumSourceBones;
+			SetRefPose(SourcePose.IsAdditive(), NumSourceBones, NumAdditionalBones);
+			CopyTransforms(LocalTransformsView, SourcePose.LocalTransformsView, /*StartIndex=*/0, NumSourceBones);
+		}
 	}
 
-	void SetRefPose(bool bAdditive = false)
+	// This function copies transforms from a AoS source
+	// Warning : The source number of transforms has to match the local pose size
+	template<typename OtherAllocator>
+	void CopyTransformsFrom(const TArray<FTransform, OtherAllocator>& SourceTransforms)
+	{
+		const int32 NumTransforms = SourceTransforms.Num();
+		check(LocalTransformsView.Num() == NumTransforms);
+
+		const FTransform* RESTRICT SourceTransform = SourceTransforms.GetData();
+		const FTransform* RESTRICT SourceTransformEnd = SourceTransforms.GetData() + NumTransforms;
+		FVector* RESTRICT TargetTranslations = &LocalTransformsView[0].Translation;
+		FQuat* RESTRICT TargetRotations = &LocalTransformsView[0].Rotation;
+		FVector* RESTRICT TargetScales = &LocalTransformsView[0].Scale3D;
+
+		for (; SourceTransform < SourceTransformEnd; SourceTransform++, TargetTranslations++, TargetRotations++, TargetScales++)
+		{
+			//LocalTransformsView[Index] = SourceTransforms[Index]; // If LocalTransforms is in SoA format, there is a conversion from AoS to SoA
+			(*TargetTranslations) = SourceTransform->GetTranslation();
+			(*TargetRotations) = SourceTransform->GetRotation();
+			(*TargetScales) = SourceTransform->GetScale3D();
+		}
+	}
+
+	// This function copies transforms to an AoS target array
+	// Warning : The target number of transforms has to match the local pose size
+	template<typename OtherAllocator>
+	void CopyTransformsTo(TArray<FTransform, OtherAllocator>& OutTransforms) const
 	{
 		const int32 NumTransforms = LocalTransformsView.Num();
+		
+		check(NumTransforms == OutTransforms.Num());
+		for (int32 Index = 0; Index < NumTransforms; Index++)
+		{
+			OutTransforms[Index] = LocalTransformsView[Index]; // If LocalTransforms is in SoA format, there is a conversion from SoA to AoS
+		}
+	}
 
+	void SetRefPose(bool bAdditive = false, int32 StartIndex = 0, int32 NumTransformsToCopy = -1)
+	{
+		const int32 NumTransforms = LocalTransformsView.Num();
 		if (NumTransforms > 0)
 		{
+			if (NumTransformsToCopy < 0)
+			{
+				NumTransformsToCopy = NumTransforms - StartIndex;
+			}
+
 			if (bAdditive)
 			{
-				SetIdentity(bAdditive);
+				SetIdentity(bAdditive, StartIndex, NumTransformsToCopy);
 			}
 			else
 			{
 				check(RefPose != nullptr);
-				CopyTransforms(LocalTransformsView, RefPose->ReferenceLocalTransforms.GetConstView(), 0, NumTransforms);
+				CopyTransforms(LocalTransformsView, RefPose->ReferenceLocalTransforms.GetConstView(), StartIndex, NumTransformsToCopy);
 			}
 		}
 
@@ -71,9 +135,9 @@ struct FLODPose
 		return *RefPose;
 	}
 
-	void SetIdentity(bool bAdditive = false)
+	void SetIdentity(bool bAdditive = false, int32 StartIndex = 0, int32 NumTransformsToSet = -1)
 	{
-		UE::AnimNext::SetIdentity(LocalTransformsView, bAdditive);
+		UE::AnimNext::SetIdentity(LocalTransformsView, bAdditive, StartIndex, NumTransformsToSet);
 	}
 
 	int32 GetNumBones() const
@@ -117,16 +181,85 @@ struct FLODPose
 		}
 	}
 
-	const TArrayView<const FBoneIndexType> GetSkeletonBoneIndexToLODBoneIndexMap() const
+	const TArrayView<const FBoneIndexType> GetMeshBoneIndexToLODBoneIndexMap() const
 	{
-		if (LODLevel != INVALID_LOD_LEVEL && RefPose != nullptr)
+		if (RefPose != nullptr)
 		{
-			return RefPose->GetSkeletonBoneIndexToLODBoneIndexMap(LODLevel);
+			return RefPose->GetMeshBoneIndexToLODBoneIndexMap();
 		}
 		else
 		{
 			return TArrayView<const FBoneIndexType>();
 		}
+
+	}
+
+	const TArrayView<const FBoneIndexType> GetSkeletonBoneIndexToLODBoneIndexMap() const
+	{
+		if (RefPose != nullptr)
+		{
+			return RefPose->GetSkeletonBoneIndexToLODBoneIndexMap();
+		}
+		else
+		{
+			return TArrayView<const FBoneIndexType>();
+		}
+	}
+
+	// Query to find a LODBoneIndex for an associated BoneName
+	// Returns INDEX_NONE if missing ReferencePose or if no bone found for a given name
+	FBoneIndexType FindLODBoneIndexFromBoneName(FName BoneName) const
+	{
+		if (RefPose != nullptr)
+		{
+			return RefPose->FindLODBoneIndexFromBoneName(BoneName);
+		}
+		return INDEX_NONE;
+	}
+
+	// Query whether bone with LODIndex ChildLODBoneIndex is a child of bone with LODIndex ParentLODBoneIndex
+	// Returns:
+	//	True - ChildLODBoneIndex is a child of ParentLODBoneIndex
+	//  False - ChildLODBoneIndex is not a child of ParentLODBoneIndex
+	bool IsBoneChildOf(FBoneIndexType ChildLODBoneIndex, FBoneIndexType ParentLODBoneIndex) const
+	{
+		check(ChildLODBoneIndex != INDEX_NONE);
+		check(ParentLODBoneIndex != INDEX_NONE);
+		check(ChildLODBoneIndex != ParentLODBoneIndex);
+		
+		if (RefPose == nullptr)
+		{
+			return false;
+		}
+
+		const TArrayView<const FBoneIndexType> LODBoneIndexToParentMap = RefPose->GetLODBoneIndexToParentLODBoneIndexMap(LODLevel); 
+		
+		FBoneIndexType ParentOfChild = LODBoneIndexToParentMap[ChildLODBoneIndex];
+		while (ParentOfChild != (FBoneIndexType)INDEX_NONE)	// Note: Explicit cast to make static analysis happy
+		{
+			if (ParentOfChild == ParentLODBoneIndex)
+			{
+				return true;
+			}
+
+			// Keep looking
+			ChildLODBoneIndex = ParentOfChild;
+			ParentOfChild = LODBoneIndexToParentMap[ChildLODBoneIndex];
+		}
+
+		return false;
+	}
+
+	// Get the LODBoneIndex of the parent of the bone at ChildLODBoneIndex
+	// Returns INDEX_NONE if no reference pose or if ChilddLODBoneIndex is the root
+	FBoneIndexType GetLODBoneParentIndex(FBoneIndexType ChildLODBoneIndex) const
+	{
+		if (RefPose == nullptr)
+		{
+			return INDEX_NONE;
+		}
+		
+		return RefPose->GetLODParentBoneIndex(LODLevel, ChildLODBoneIndex);
 	}
 
 	const USkeleton* GetSkeletonAsset() const
@@ -142,6 +275,16 @@ struct FLODPose
 	bool IsAdditive() const
 	{
 		return (Flags & ELODPoseFlags::Additive) != ELODPoseFlags::None;
+	}
+
+	bool IsMeshSpaceAdditive() const
+	{
+		return (Flags & ELODPoseFlags::MeshSpaceAdditive) != ELODPoseFlags::None;
+	}
+
+	bool IsLocalSpaceAdditive() const
+	{
+		return (Flags & ELODPoseFlags::LocalSpaceAdditive) != ELODPoseFlags::None;
 	}
 
 	/** Disable Retargeting */
@@ -212,9 +355,18 @@ struct TLODPose : public FLODPose
 
 		Flags = (ELODPoseFlags)(bAdditive ? (Flags | ELODPoseFlags::Additive) : Flags & ELODPoseFlags::Additive);
 
-		if (bSetRefPose && NumTransforms > 0)
+		if (NumTransforms > 0)
 		{
-			SetRefPose(bAdditive);
+			if (bSetRefPose)
+			{
+				SetRefPose(bAdditive);
+			}
+#if UE_ENABLE_POSE_DEBUG_FILL
+			else
+			{
+				LocalTransforms.DebugFill();
+			}
+#endif
 		}
 	}
 };

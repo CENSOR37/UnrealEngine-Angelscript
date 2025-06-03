@@ -14,6 +14,8 @@
 #include "Metadata/Accessors/IPCGAttributeAccessor.h"
 #include "Metadata/Accessors/PCGAttributeAccessorKeys.h"
 
+#define UE_API PCG_API
+
 class UPCGComponent;
 class UPCGNode;
 class UPCGPin;
@@ -67,7 +69,7 @@ namespace PCGSettingsHelpers
 			using PropertyType = decltype(Dummy);
 
 			// Override were using the first entry (0) by default.
-			FPCGAttributeAccessorKeysEntries FirstEntry(PCGMetadataEntryKey(0));
+			FPCGAttributeAccessorKeysEntries FirstEntry(PCGFirstEntryKey);
 
 			if (!AttributeAccessor->Get<T>(OutValue, FirstEntry, EPCGAttributeAccessorFlags::AllowBroadcast | EPCGAttributeAccessorFlags::AllowConstructible))
 			{
@@ -84,10 +86,10 @@ namespace PCGSettingsHelpers
 		const UPCGSpatialData* BoundingShape = Context->InputData.GetSpatialUnionOfInputsByPin(Context, BoundingShapeLabel, bOutUnionWasCreated);
 
 		// Fallback to getting bounds from actor
-		if (!BoundingShape && Context->SourceComponent.IsValid())
+		if (!BoundingShape && Context->ExecutionSource.IsValid())
 		{
 			check(bOutUnionWasCreated == false);
-			BoundingShape = Cast<UPCGSpatialData>(Context->SourceComponent->GetActorPCGData());
+			BoundingShape = Cast<UPCGSpatialData>(Context->ExecutionSource->GetExecutionState().GetSelfData());
 		}
 
 		return BoundingShape;
@@ -138,7 +140,25 @@ namespace PCGSettingsHelpers
 	};
 
 	PCG_API TArray<FPCGSettingsOverridableParam> GetAllOverridableParams(const UStruct* InClass, const FPCGGetAllOverridableParamsConfig& InConfig);
+
+	/* Small helper that use thread local storage to build a map of pins to their current type. Meant to prevent reentrancy issues (combinatorics) in dynamic types.
+	* This struct is not meant to be allocated dynamically as the intention is to have a well-defined construction-destruction scope. */
+	struct FPinTypeScopeHelper
+	{
+		UE_API FPinTypeScopeHelper();
+		UE_API ~FPinTypeScopeHelper();
+		FPinTypeScopeHelper(const FPinTypeScopeHelper&) = delete;
+		FPinTypeScopeHelper(FPinTypeScopeHelper&&) = delete;
+		FPinTypeScopeHelper& operator=(const FPinTypeScopeHelper&) = delete;
+		FPinTypeScopeHelper& operator=(FPinTypeScopeHelper&&) = delete;
+
+		UE_API EPCGDataType GetCurrentPinType(const UPCGPin* InPin);
+	private:
+		bool bClearMapOnDestruction = false;
+	};
 }
 
 // Deprecated macro, not necessary anymore. Cf. GetValue
 #define PCG_GET_OVERRIDEN_VALUE(Settings, Variable, Params) PCGSettingsHelpers::GetValue(GET_MEMBER_NAME_CHECKED(std::remove_pointer_t<std::remove_const_t<decltype(Settings)>>, Variable), (Settings)->Variable, Params)
+
+#undef UE_API

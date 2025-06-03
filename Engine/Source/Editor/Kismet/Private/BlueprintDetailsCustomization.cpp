@@ -403,11 +403,9 @@ void FBlueprintVarActionDetails::CustomizeDetails( IDetailLayoutBuilder& DetailL
 					case EValidatorResult::ExistingName:
 						// These are fine, don't need to surface to the user, the rename can 'proceed' even if the name is the existing one
 						return true;
-						break;
 					default:
 						OutErrorMessage = INameValidatorInterface::GetErrorText(InNewText.ToString(), ValidatorResult);
 						return false;
-						break;
 				}
 			}
 			
@@ -1065,6 +1063,8 @@ void FBlueprintVarActionDetails::CustomizeDetails( IDetailLayoutBuilder& DetailL
 		if (!ErrorMessage.IsEmpty())
 		{
 			DefaultValueCategory.AddCustomRow( ErrorMessage )
+			.WholeRowWidget
+			.VAlign(VAlign_Center)
 			[
 				SNew(STextBlock)
 				.ToolTipText(ErrorMessage)
@@ -1331,6 +1331,7 @@ void FBlueprintVarActionDetails::CustomizeDetails( IDetailLayoutBuilder& DetailL
 
 		Category.AddCustomRow(LOCTEXT("DefinedPropertyFlags", "Defined Property Flags"), true)
 		.WholeRowWidget
+		.VAlign(VAlign_Center)
 		[
 			SNew(STextBlock)
 			.ToolTip(PropertyFlagsTooltip)
@@ -3633,6 +3634,14 @@ static bool ShouldAllowWildcard(UK2Node_EditablePinBase* TargetNode)
 	return false;
 }
 
+FBlueprintGraphArgumentLayout::~FBlueprintGraphArgumentLayout()
+{
+	if (IsValid(TargetNode) && TargetNode->HasValidBlueprint() && GraphChangedHandler != FDelegateHandle())
+	{
+		TargetNode->GetGraph()->RemoveOnGraphChangedHandler(GraphChangedHandler);
+	}
+}
+
 void FBlueprintGraphArgumentLayout::GenerateHeaderRowContent( FDetailWidgetRow& NodeRow )
 {
 	const UEdGraphSchema_K2* K2Schema = GetDefault<UEdGraphSchema_K2>();
@@ -3718,6 +3727,7 @@ void FBlueprintGraphArgumentLayout::GenerateHeaderRowContent( FDetailWidgetRow& 
 
 void FBlueprintGraphArgumentLayout::GenerateChildContent( IDetailChildrenBuilder& ChildrenBuilder )
 {
+	bool bMadePinWidgets = false;
 	if (bHasDefaultValue)
 	{
 		UEdGraphPin* FoundPin = GetPin();
@@ -3732,6 +3742,7 @@ void FBlueprintGraphArgumentLayout::GenerateChildContent( IDetailChildrenBuilder
 
 			if (!FoundPin->PinType.bIsReference && !bTypeWithNoDefaults)
 			{
+				bMadePinWidgets = true;
 				DefaultValuePinWidget = FNodeFactory::CreatePinWidget(FoundPin);
 				DefaultValuePinWidget->SetOnlyShowDefaultValue(true);
 				TSharedRef<SWidget> DefaultValueWidget = DefaultValuePinWidget->GetDefaultValueWidget();
@@ -3819,7 +3830,15 @@ void FBlueprintGraphArgumentLayout::GenerateChildContent( IDetailChildrenBuilder
 		}
 	}
 		
-	
+	if(bMadePinWidgets)
+	{
+		// add a listener to the owning graph so we can clean up our pin widgets:
+		if (TargetNode && TargetNode->HasValidBlueprint())
+		{
+			GraphChangedHandler = TargetNode->GetGraph()->AddOnGraphChangedHandler(
+				FOnGraphChanged::FDelegate::CreateSP(this, &FBlueprintGraphArgumentLayout::OnArgumentGraphChanged));
+		}
+	}
 }
 
 void FBlueprintGraphArgumentLayout::OnRemoveClicked()
@@ -3841,6 +3860,16 @@ void FBlueprintGraphArgumentLayout::OnRemoveClicked()
 				GraphActionDetails->OnParamsChanged(Node, true);
 			}
 		}
+	}
+}
+
+void FBlueprintGraphArgumentLayout::OnArgumentGraphChanged(const FEdGraphEditAction& Action)
+{
+	TSharedPtr<FBaseBlueprintGraphActionDetails> GraphActionDetails = GraphActionDetailsPtr.Pin();
+	if (GraphActionDetails.IsValid())
+	{
+		GraphActionDetails->OnPostEditorRefresh();
+		DefaultValuePinWidget.Reset();
 	}
 }
 
@@ -6529,7 +6558,7 @@ bool FBlueprintGraphActionDetails::IsAddNewInputOutputEnabled() const
 {
 	if (DetailsLayoutPtr)
 	{
-		if (const IDetailsView* DetailsView = DetailsLayoutPtr->GetDetailsView())
+		if (TSharedPtr<const IDetailsView> DetailsView = DetailsLayoutPtr->GetDetailsViewSharedPtr())
 		{
 			return DetailsView->IsPropertyEditingEnabled();
 		}

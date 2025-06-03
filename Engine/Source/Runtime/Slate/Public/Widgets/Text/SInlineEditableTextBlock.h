@@ -32,6 +32,7 @@ class SInlineEditableTextBlock: public SCompoundWidget
 {
 	SLATE_BEGIN_ARGS( SInlineEditableTextBlock )
 		: _Text()
+		, _HintText()
 		, _Style( &FCoreStyle::Get().GetWidgetStyle<FInlineEditableTextBlockStyle>("InlineEditableTextBlockStyle") )
 		, _Font()
 		, _ColorAndOpacity()
@@ -42,9 +43,11 @@ class SInlineEditableTextBlock: public SCompoundWidget
 		, _AutoWrapNonEditText(false)
 		, _AutoWrapMultilineEditText(false)
 		, _Justification(ETextJustify::Left)
+		, _MaximumLength(-1)
 		, _LineBreakPolicy()
 		, _IsReadOnly(false)
 		, _MultiLine(false)
+		, _DelayedLeftClickEntersEditMode(true)
 		, _ModiferKeyForNewLine(EModifierKey::None)
 		, _OverflowPolicy()
 	{
@@ -52,6 +55,9 @@ class SInlineEditableTextBlock: public SCompoundWidget
 
 		/** The text displayed in this text block */
 		SLATE_ATTRIBUTE( FText, Text )
+
+		/** Hint text that appears when there is no text in the text box */
+		SLATE_ATTRIBUTE( FText, HintText )
 
 		/** Pointer to a style of the inline editable text block, which dictates the font, color, and shadow options. */
 		SLATE_STYLE_ARGUMENT( FInlineEditableTextBlockStyle, Style )
@@ -81,7 +87,10 @@ class SInlineEditableTextBlock: public SCompoundWidget
 		SLATE_ATTRIBUTE( bool, AutoWrapMultilineEditText )
 
 		/** How the text should be aligned with the margin. */
-		SLATE_ATTRIBUTE( ETextJustify::Type, Justification )
+		SLATE_ATTRIBUTE(ETextJustify::Type, Justification)
+
+		/** Maximum length of the text. Input will refuse text longer than that. */
+		SLATE_ATTRIBUTE(int32, MaximumLength)
 
 		/** The iterator to use to detect appropriate soft-wrapping points for lines (or null to use the default) */
 		SLATE_ARGUMENT( TSharedPtr<IBreakIterator>, LineBreakPolicy )
@@ -91,6 +100,9 @@ class SInlineEditableTextBlock: public SCompoundWidget
 
 		/** True if the editable text block is multi-line */
 		SLATE_ARGUMENT( bool, MultiLine )
+
+		/** True if left-clicking will enter edit mode after a delay. */
+		SLATE_ARGUMENT( bool, DelayedLeftClickEntersEditMode )
 
 		/** The optional modifier key necessary to create a newline when typing into the editor. */
 		SLATE_ARGUMENT(EModifierKey::Type, ModiferKeyForNewLine)
@@ -107,7 +119,9 @@ class SInlineEditableTextBlock: public SCompoundWidget
 		/** Callback when the text editing ends. */
 		SLATE_EVENT(FSimpleDelegate, OnExitEditingMode)
 
-		/** Callback to check if the widget is selected, should only be hooked up if parent widget is handling selection or focus. */
+		/** Delegate to execute to check the status of if the widget is selected or not
+			Only needs to be hooked up if an external widget is managing selection, such
+			as a SListView or STreeView. */
 		SLATE_EVENT( FIsSelected, IsSelected )
 
 		/** Called whenever the text is changed programmatically or interactively by the user */
@@ -155,11 +169,20 @@ class SInlineEditableTextBlock: public SCompoundWidget
 
 	SLATE_API void SetReadOnly(const TAttribute<bool>& bInIsReadOnly);
 
+	/**
+	 * Sets the maximum text length that will be accepted by the widget
+	 *
+	 * @param  InMaximumLength		Length to check for. Only values superior to 0 will be taken into account, otherwise no length check will occur.
+	 */
+	SLATE_API void SetMaximumLength(const TAttribute<int32>& InMaximumLength);
+
 	SLATE_API void SetText( const TAttribute< FText >& InText );
 	SLATE_API void SetText( const FString& InText );
 
 	/** Return the current text */
 	SLATE_API FText GetText() const;
+
+	SLATE_API void SetHintText( const TAttribute< FText >& InHintText );
 
 	SLATE_API void SetHighlightText(const TAttribute<FText>& InText);
 
@@ -168,6 +191,18 @@ class SInlineEditableTextBlock: public SCompoundWidget
 
 	/** Sets the overflow policy for this text block */
 	SLATE_API void SetOverflowPolicy(TOptional<ETextOverflowPolicy> InOverflowPolicy);
+
+	SLATE_API void SetOnBeginTextEdit(FOnBeginTextEdit InOnBeginTextEdit);
+
+	SLATE_API void SetOnTextCommitted(FOnTextCommitted InOnTextCommitted);
+
+	SLATE_API void SetOnEnterEditingMode(FSimpleDelegate InOnEnterEditingMode);
+
+	SLATE_API void SetOnExitEditingMode(FSimpleDelegate InOnExitEditingMode);
+
+	SLATE_API void SetOnExitEditingMode(FIsSelected InIsSelected);
+
+	SLATE_API void SetOnVerifyTextChanged(FOnVerifyTextChanged InOnVerifyTextChanged);
 
 protected:
 	/** Callback for the text box's OnTextChanged event */
@@ -214,8 +249,14 @@ protected:
 	/** Attribute for the text to use for the widget */
 	TAttribute<FText> Text;
 
+	/** Attribute for the hint text to use for the widget */
+	TAttribute<FText> HintText;
+
 	/** Attribute to look up if the widget is read-only */
 	TAttribute< bool > bIsReadOnly;
+
+	/** Maximum text length that will be accepted by the widget */
+	TAttribute<int32> MaximumLength;
 
 	/** Widget to focus when we finish editing */
 	TWeakPtr<SWidget> WidgetToFocus;
@@ -245,4 +286,6 @@ protected:
 	/** Attribute to look up if the widget is multiline */
 	uint8 bIsMultiLine:1;
 
+	/** Enable left-clicking the text block to enter edit mode. */
+	uint8 bDelayedLeftClickEntersEditMode:1;
 };

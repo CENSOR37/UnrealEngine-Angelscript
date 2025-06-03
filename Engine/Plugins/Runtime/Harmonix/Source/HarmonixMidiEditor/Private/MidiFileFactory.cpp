@@ -45,7 +45,12 @@ UObject* UMidiFileFactory::FactoryCreateFile(UClass* InClass, UObject* InParent,
 	{
 		MidiFileAsset = NewObject<UMidiFile>(InParent, InClass, InName, Flags);
 	}
-	MidiFileAsset->LoadStdMidiFile(Filename, Harmonix::Midi::Constants::GTicksPerQuarterNoteInt);
+
+	UMidiFile::ELoadResult Result = MidiFileAsset->LoadStdMidiFile(Filename, Harmonix::Midi::Constants::GTicksPerQuarterNoteInt);
+	if (Result != UMidiFile::ELoadResult::Success)
+	{
+		return nullptr;
+	}
 	
 	//add the current file to the file array (for handling multi-batch import)
 	ImportedFiles.Add(MidiFileAsset);
@@ -69,6 +74,15 @@ bool UMidiFileFactory::CanReimport(UObject* Obj, TArray<FString>& OutFilenames)
 			UE_LOG(LogHarmonixMidiEditor, Warning, TEXT("Couldn't find source path for %s!"), *AsMidiFile->GetPathName());
 			return false;
 		}
+
+		// the PreferredReimportPath is the path of the new file, which can differ from the original SrcFilePath
+		// if the file has the same name but a different extension, don't import it!
+		if (!PreferredReimportPath.IsEmpty() && !IsSupportedFileExtension(PreferredReimportPath))
+		{
+			UE_LOG(LogHarmonixMidiEditor, Warning, TEXT("%s: Failed to reimport with new file. Invalid extension: %s"), *AsMidiFile->GetPathName(), *FPaths::GetExtension(PreferredReimportPath));
+			return false;
+		}
+		
 		OutFilenames.Push(FilePath);
 		return true;
 	}
@@ -96,9 +110,35 @@ EReimportResult::Type UMidiFileFactory::Reimport(UObject* Obj)
 		return EReimportResult::Failed;
 	}
 
-	AsMidiFile->LoadStdMidiFile(ReimportPath, Harmonix::Midi::Constants::GTicksPerQuarterNoteInt);
-	ImportedFiles.AddUnique(AsMidiFile);
+	bool OutCanceled = false;
+	UObject* ImportedObject = ImportObject(AsMidiFile->GetClass(), AsMidiFile->GetOuter(), *AsMidiFile->GetName(), RF_Public | RF_Standalone, ReimportPath, nullptr, OutCanceled);
+	if (ImportedObject && !OutCanceled)
+	{
+		// the imported object should be the existing midi file
+		ensure(ImportedObject == AsMidiFile);
 
+		CheckImportedFilesForValidLengths();
+		
+		if (AsMidiFile->GetOuter())
+		{
+			AsMidiFile->GetOuter()->MarkPackageDirty();
+		}
+		else
+		{
+			AsMidiFile->MarkPackageDirty();
+		}
+	}
+	else if (OutCanceled)
+	{
+		UE_LOG(LogHarmonixMidiEditor, Warning, TEXT("import canceled"));
+		return EReimportResult::Cancelled;
+	}
+	else
+	{
+		UE_LOG(LogHarmonixMidiEditor, Warning, TEXT("import failed"));
+		return EReimportResult::Failed;
+	}
+	
 	return EReimportResult::Succeeded;
 }
 

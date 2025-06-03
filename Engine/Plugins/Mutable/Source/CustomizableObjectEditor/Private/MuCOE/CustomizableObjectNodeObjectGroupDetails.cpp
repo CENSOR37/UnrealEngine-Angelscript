@@ -7,6 +7,7 @@
 #include "Misc/Attribute.h"
 #include "MuCOE/CustomizableObjectEditor.h"
 #include "MuCOE/CustomizableObjectGraph.h"
+#include "MuCOE/CustomizableObjectMacroLibrary/CustomizableObjectMacroLibrary.h"
 #include "MuCOE/GraphTraversal.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeObject.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeObjectGroup.h"
@@ -27,9 +28,9 @@ void FCustomizableObjectNodeObjectGroupDetails::CustomizeDetails(IDetailLayoutBu
 {
 	FCustomizableObjectNodeDetails::CustomizeDetails(DetailBuilder);
 
-	const IDetailsView* DetailsView = DetailBuilder.GetDetailsView();
+	TSharedPtr<const IDetailsView> DetailsView = DetailBuilder.GetDetailsViewSharedPtr();
 
-	if (DetailsView->GetSelectedObjects().Num())
+	if (DetailsView && DetailsView->GetSelectedObjects().Num())
 	{
 		if (DetailsView->GetSelectedObjects()[0].Get()->IsA(UCustomizableObjectNodeObjectGroup::StaticClass()))
 		{
@@ -44,8 +45,11 @@ void FCustomizableObjectNodeObjectGroupDetails::CustomizeDetails(IDetailLayoutBu
 		IDetailCategoryBuilder& GroupInfoCategory = DetailBuilder.EditCategory("GroupInfo");
 
 		// Forcing property order
-		GroupInfoCategory.AddProperty("GroupName");
-		GroupInfoCategory.AddProperty("GroupType");
+		{
+			DetailBuilder.HideProperty("GroupName");
+			GroupInfoCategory.AddProperty("GroupType");
+		}
+
 
 		// Getting group node children names
 		GenerateChildrenObjectNames();
@@ -130,18 +134,18 @@ void FCustomizableObjectNodeObjectGroupDetails::GenerateChildrenObjectNames()
 		{
 			if (const UCustomizableObjectNodeObject* ChildObjectNode = Cast<UCustomizableObjectNodeObject>(ChildPin->GetOwningNode()))
 			{
-				ChildrenNameOptions.Add(MakeShareable(new FString(ChildObjectNode->ObjectName)));
+				ChildrenNameOptions.Add(MakeShareable(new FString(ChildObjectNode->GetObjectName())));
 
-				if (ChildObjectNode->ObjectName.Equals(NodeGroup->DefaultValue))
+				if (ChildObjectNode->GetObjectName().Equals(NodeGroup->DefaultValue))
 				{
 					InitialNameOption = ChildrenNameOptions.Last();
 				}
 			}
 			else if (const UCustomizableObjectNodeObjectGroup* ChildGroupObjectNode = Cast<UCustomizableObjectNodeObjectGroup>(ChildPin->GetOwningNode()))
 			{
-				ChildrenNameOptions.Add(MakeShareable(new FString(ChildGroupObjectNode->GroupName)));
+				ChildrenNameOptions.Add(MakeShareable(new FString(ChildGroupObjectNode->GetGroupName())));
 
-				if (ChildGroupObjectNode->GroupName.Equals(NodeGroup->DefaultValue))
+				if (ChildGroupObjectNode->GetGroupName().Equals(NodeGroup->DefaultValue))
 				{
 					InitialNameOption = ChildrenNameOptions.Last();
 				}
@@ -163,9 +167,9 @@ void FCustomizableObjectNodeObjectGroupDetails::GenerateChildrenObjectNames()
 			{
 				if (ChildObjectNode)
 				{
-					ChildrenNameOptions.Add(MakeShareable(new FString(ChildObjectNode->ObjectName)));
+					ChildrenNameOptions.Add(MakeShareable(new FString(ChildObjectNode->GetObjectName())));
 
-					if (ChildObjectNode->ObjectName.Equals(NodeGroup->DefaultValue))
+					if (ChildObjectNode->GetObjectName().Equals(NodeGroup->DefaultValue))
 					{
 						InitialNameOption = ChildrenNameOptions.Last();
 					}

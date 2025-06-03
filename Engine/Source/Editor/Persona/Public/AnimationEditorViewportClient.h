@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "AnimationEditorTypes.h"
 #include "Delegates/IDelegateInstance.h"
 #include "Misc/Guid.h"
 #include "InputCoreTypes.h"
@@ -24,54 +25,6 @@ struct FSkelMeshRenderSection;
 DECLARE_DELEGATE_OneParam(FOnBoneSizeSet, float);
 DECLARE_DELEGATE_RetVal(float, FOnGetBoneSize)
 
-//////////////////////////////////////////////////////////////////////////
-// ELocalAxesMode
-
-namespace ELocalAxesMode
-{
-	enum Type
-	{
-		None,
-		Selected,
-		All,
-		NumAxesModes
-	};
-};
-
-//////////////////////////////////////////////////////////////////////////
-// ELocalAxesMode
-
-namespace EDisplayInfoMode
-{
-	enum Type
-	{
-		None,
-		Basic,	
-		Detailed,
-		SkeletalControls,
-		NumInfoModes
-	};
-};
-
-namespace EAnimationPlaybackSpeeds
-{
-	enum Type
-	{
-		OneTenth = 0,
-		Quarter,
-		Half,
-		ThreeQuarters,
-		Normal,
-		Double,
-		FiveTimes,
-		TenTimes,
-		Custom,
-		NumPlaybackSpeeds
-	};
-
-	extern float Values[NumPlaybackSpeeds];
-};
-
 /////////////////////////////////////////////////////////////////////////
 // FAnimationViewportClient
 
@@ -90,7 +43,7 @@ protected:
 
 public:
 	FAnimationViewportClient(const TSharedRef<class IPersonaPreviewScene>& InPreviewScene, const TSharedRef<class SAnimationEditorViewport>& InAnimationEditorViewport, const TSharedRef<class FAssetEditorToolkit>& InAssetEditorToolkit, int32 InViewportIndex, bool bInShowStats);
-	virtual ~FAnimationViewportClient();
+	virtual ~FAnimationViewportClient() override;
 
 	void Initialize();
 
@@ -98,14 +51,8 @@ public:
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void Draw(const FSceneView* View,FPrimitiveDrawInterface* PDI) override;
 	virtual void DrawCanvas( FViewport& InViewport, FSceneView& View, FCanvas& Canvas ) override;
-	
-	UE_DEPRECATED(5.1, "This version of InputKey is deprecated. Please use the version that takes EventArgs instead.")
-	virtual bool InputKey(FViewport* Viewport, int32 ControllerId, FKey Key, EInputEvent Event, float AmountDepressed = 1.f, bool bGamepad=false) override;
 	virtual bool InputKey(const FInputKeyEventArgs& EventArgs) override;
-	
-	UE_DEPRECATED(5.1, "This version of InputAxis is deprecated. Please use the version that takes DeviceId instead.")
-	virtual bool InputAxis(FViewport* InViewport, int32 ControllerId, FKey Key, float Delta, float DeltaTime, int32 NumSamples = 1, bool bGamepad = false) override;
-	virtual bool InputAxis(FViewport* InViewport, FInputDeviceId DeviceId, FKey Key, float Delta, float DeltaTime, int32 NumSamples = 1, bool bGamepad = false) override;
+	virtual bool InputAxis(const FInputKeyEventArgs& EventArgs) override;
 
 	// Sets what bones are drawn by DrawMeshBones and ShowBoneNames
 	virtual void UpdateBonesToDraw();
@@ -213,7 +160,9 @@ public:
 	float GetBoneDrawSize() const;
 
 	/** Access CustomAnimationSpeed config option*/
+	UE_DEPRECATED(5.6, "Animation Speed is now handled by FAnimationEditorPreviewScene. Please use FAnimationEditorPreviewScene::SetCustomAnimationSpeed instead.")
 	void SetCustomAnimationSpeed(const float InCustomAnimationSpeed);
+	UE_DEPRECATED(5.6, "Animation Speed is now handled by FAnimationEditorPreviewScene. Please use FAnimationEditorPreviewScene::GetCustomAnimationSpeed instead.")
 	float GetCustomAnimationSpeed() const;
 
 	/** Function to set Bone Draw  mode for the EBoneDrawType */
@@ -297,9 +246,11 @@ public:
 	int32 GetShowMeshStats() const;
 
 	/** Set the playback speed mode */
+	UE_DEPRECATED(5.6, "Animation Speed is now handled by FAnimationEditorPreviewScene. Please use FAnimationEditorPreviewScene::SetAnimationPlaybackSpeedMode instead.")
 	void SetPlaybackSpeedMode(EAnimationPlaybackSpeeds::Type InMode);
 
 	/** Get the playback speed mode */
+	UE_DEPRECATED(5.6, "Animation Speed is now handled by FAnimationEditorPreviewScene. Please use FAnimationEditorPreviewScene::GetAnimationPlaybackSpeedMode instead.")
 	EAnimationPlaybackSpeeds::Type GetPlaybackSpeedMode() const;
 
 	/** Get the preview scene we are viewing */
@@ -374,9 +325,6 @@ private:
 	/** User selected color using color picker */
 	FLinearColor SelectedHSVColor;
 
-	/** Selected playback speed mode, used for deciding scale */
-	EAnimationPlaybackSpeeds::Type AnimationPlaybackSpeedMode;
-
 	/** Flag for displaying the UV data in the viewport */
 	bool bDrawUVs;
 
@@ -410,7 +358,7 @@ private:
 	/* Bit field indexed on bone index that stores what bones are visible in the viewport, updated with UpdateBonesToDraw */
 	TBitArray<> BonesToDraw;
 
-	FDelegateHandle OnSelectedBoneChangedHandle;
+	FDelegateHandle OnSelectedBonesChangedHandle;
 
 private:
 
@@ -480,12 +428,6 @@ private:
 	/** Handle the view being focused from the preview scene */
 	void HandleFocusViews();
 
-	/** Delegate for preview profile is changed (used for updating show flags) */
-	void OnAssetViewerSettingsChanged(const FName& InPropertyName);
-
-	/** Sets up the ShowFlag according to the current preview scene profile */
-	void SetAdvancedShowFlagsForScene(const bool bAdvancedShowFlags);
-	
 	/** Computes a bounding box for the selected section of the preview mesh component.
 	    If there is no selected section, returns an empty box. */
 	FBox ComputeBoundingBoxForSelectedEditorSection() const;
@@ -513,9 +455,6 @@ private:
 
 	/** @return array of AssetUserData interfaces from editable objects on associated asset toolkit. */
 	TArray<IInterface_AssetUserData*> GetEditedObjectsWithAssetUserData() const;
-	
-	/** Custom Animation speed in the viewport. Transient setting. */
-	float CustomAnimationSpeed = 1.0f;
 
 	/** Size to draw bones in the viewport. Transient setting. */
 	float BoneDrawSize=1.0f;

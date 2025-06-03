@@ -5,34 +5,46 @@
 
 #include "LandscapePatchComponent.h"
 #include "LandscapeEditTypes.h"
+#include "RHIAccess.h"
 
 #include "LandscapeCircleHeightPatch.generated.h"
+
+class FTextureResource;
+
+namespace UE::Landscape
+{
+	class FRDGBuilderRecorder;
+} // namespace namespace UE::Landscape
 
 /**
  * The simplest height patch: a circle of flat ground with a falloff past the initial radius across which the
  * alpha decreases linearly. When added to an actor, initializes itself to the bottom of the bounding box.
  */
 UCLASS(Blueprintable, BlueprintType, ClassGroup = Landscape, meta = (BlueprintSpawnableComponent))
-class LANDSCAPEPATCH_API ULandscapeCircleHeightPatch : public ULandscapePatchComponent
+class ULandscapeCircleHeightPatch : public ULandscapePatchComponent
 {
 	GENERATED_BODY()
 
 public:
 
-	virtual UTextureRenderTarget2D* RenderLayer_Native(const FLandscapeBrushParameters& InParameters, const FTransform& HeightmapToWorld) override;
 
 #if WITH_EDITOR
+	virtual UTextureRenderTarget2D* RenderLayer_Native(const FLandscapeBrushParameters& InParameters, const FTransform& HeightmapToWorld) override;
+
 	using FEditLayerTargetTypeState = UE::Landscape::EditLayers::FEditLayerTargetTypeState;
 	using FEditLayerRenderItem = UE::Landscape::EditLayers::FEditLayerRenderItem;
 
 	// ILandscapeEditLayerRenderer, via ULandscapePatchComponent
-	virtual void GetRendererStateInfo(const ULandscapeInfo* InLandscapeInfo,
+	virtual void GetRendererStateInfo(const UE::Landscape::EditLayers::FMergeContext* InMergeContext,
 		FEditLayerTargetTypeState& OutSupportedTargetTypeState, 
 		FEditLayerTargetTypeState& OutEnabledTargetTypeState, 
-		TArray<TSet<FName>>& OutRenderGroups) const override;
+		TArray<TBitArray<>>& OutTargetLayerGroups) const override;
 	virtual FString GetEditLayerRendererDebugName() const override;
-	virtual TArray<FEditLayerRenderItem> GetRenderItems(const ULandscapeInfo* InLandscapeInfo) const override;
-	virtual void RenderLayer(FRenderParams& InRenderParams) override;
+	virtual TArray<FEditLayerRenderItem> GetRenderItems(const UE::Landscape::EditLayers::FMergeContext* InMergeContext) const override;
+	virtual UE::Landscape::EditLayers::ERenderFlags GetRenderFlags(const UE::Landscape::EditLayers::FMergeContext* InMergeContext) const override;
+	virtual bool CanGroupRenderLayerWith(TScriptInterface<ILandscapeEditLayerRenderer> InOtherRenderer) const override;
+	virtual bool RenderLayer(UE::Landscape::EditLayers::FRenderParams& RenderParams, UE::Landscape::FRDGBuilderRecorder& RDGBuilderRecorder) override;
+	virtual void BlendLayer(UE::Landscape::EditLayers::FRenderParams& RenderParams, UE::Landscape::FRDGBuilderRecorder& RDGBuilderRecorder) override;
 #endif
 
 	virtual bool CanAffectHeightmap() const override { return !bEditVisibility; }
@@ -60,11 +72,9 @@ protected:
 	bool bExclusiveRadius = false;
 
 private:
-	void ApplyCirclePatch(bool bIsVisibilityLayer,
-		const TFunction<FRHITexture* ()>& RenderThreadLandscapeTextureGetter, int32 LandscapeTextureSliceIndex,
-		const FIntPoint& DestinationResolution, const FTransform& HeightmapCoordsToWorld);
+#if WITH_EDITOR
+	bool ApplyCirclePatch(bool bInPerformBlending, UE::Landscape::EditLayers::FRenderParams* RenderParams, UE::Landscape::FRDGBuilderRecorder& RDGBuilderRecorder, bool bIsVisibilityLayer,
+		FTextureResource* InMergedLandscapeTextureResource, int32 LandscapeTextureSliceIndex,
+		const FIntPoint& DestinationResolution, const FTransform& HeightmapCoordsToWorld, ERHIAccess OutputAccess = ERHIAccess::None);
+#endif // WITH_EDITOR
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

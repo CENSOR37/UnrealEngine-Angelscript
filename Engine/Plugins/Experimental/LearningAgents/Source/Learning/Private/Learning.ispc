@@ -17,6 +17,19 @@ inline float LearningSigmoid(const float X)
 	return 1.0f / (1.0f + exp(-X));
 }
 
+inline float LearningSquare(float X)
+{
+	return X * X;
+}
+
+inline float LearningInvExpApprox(float X)
+{
+	uniform const float A = 1.00746054f; // 1 / 1! in Taylor series
+	uniform const float B = 0.45053901f; // 1 / 2! in Taylor series
+	uniform const float C = 0.25724632f; // 1 / 3! in Taylor series
+	return 1 / (1 + A * X + B * X * X + C * X * X * X);
+}
+
 /////////////////////////////////////////////////////////
 // 
 // Functions matching those in LearningRandom.cpp
@@ -156,6 +169,32 @@ export void LearningRandomDistributionIndependantNormal(
 	}
 }
 
+export void LearningRandomDistributionIndependantNormalMasked(
+	uniform float Output[],
+	uniform const float Mean[],
+	uniform const float LogStd[],
+	uniform const bool Masked[],
+	uniform const float MaskedValues[],
+	uniform const int DimNum,
+	uniform const uint32 State,
+	uniform const float Scale)
+{
+	if (Scale < UE_SMALL_NUMBER)
+	{
+		foreach(DimIdx = 0 ... DimNum)
+		{
+			Output[DimIdx] = select(Masked[DimIdx], MaskedValues[DimIdx], Mean[DimIdx]);
+		}
+	}
+	else
+	{
+		foreach(DimIdx = 0 ... DimNum)
+		{
+			Output[DimIdx] = select(Masked[DimIdx], MaskedValues[DimIdx], LearningRandomGaussian(State ^ 0x0a006c6b ^ LearningRandomInt(DimIdx ^ 0x6fe1d121), Mean[DimIdx], Scale * exp(min(LogStd[DimIdx], 10.0f))));
+		}
+	}
+}
+
 export void LearningRandomDistributionBernoulli(
 	uniform float Output[],
 	uniform const float Logits[],
@@ -175,6 +214,30 @@ export void LearningRandomDistributionBernoulli(
 		foreach(DimIdx = 0 ... DimNum)
 		{
 			Output[DimIdx] = select(LearningSigmoid(Logits[DimIdx] / Scale) > LearningRandomUniform(State ^ 0xf4021a46 ^ LearningRandomInt(DimIdx ^ 0x7a8cc64e)), 1.0f, 0.0f);
+		}
+	}
+}
+
+export void LearningRandomDistributionBernoulliMasked(
+	uniform float Output[],
+	uniform const float Logits[],
+	uniform const bool Masked[],
+	uniform const int DimNum,
+	uniform const uint32 State,
+	uniform const float Scale)
+{
+	if (Scale < UE_SMALL_NUMBER)
+	{
+		foreach(DimIdx = 0 ... DimNum)
+		{
+			Output[DimIdx] = select(!Masked[DimIdx] && Logits[DimIdx] > 0.0f, 1.0f, 0.0f);
+		}
+	}
+	else
+	{
+		foreach(DimIdx = 0 ... DimNum)
+		{
+			Output[DimIdx] = select(!Masked[DimIdx] && LearningSigmoid(Logits[DimIdx] / Scale) > LearningRandomUniform(State ^ 0x8c992b7f ^ LearningRandomInt(DimIdx ^ 0x1953d0fc)), 1.0f, 0.0f);
 		}
 	}
 }
@@ -627,5 +690,59 @@ export void LearningKMeansComputeClusteredIndex(
 
 		OutSampleMapping[SampleIdx] = SortedIdx;
 		OutInverseSampleMapping[SortedIdx] = SampleIdx;
+	}
+}
+
+export void LearningFilterGaussian(
+	uniform float Out[], 
+	uniform const float In[], 
+	uniform const int ValueNum,
+	uniform const float StdInFrames)
+{
+	uniform const int StdRange = (uniform int)round(StdInFrames * 3.0f);
+
+	foreach (ValueIdx = 0 ... ValueNum)
+	{
+		float Total = 0.0f;
+		Out[ValueIdx] = 0.0f;
+
+		const int RangeMin = max(ValueIdx - StdRange, 0);
+		const int RangeMax = min(ValueIdx + StdRange, ValueNum - 1);
+
+		for (int Offset = -StdRange; Offset <= +StdRange; Offset++)
+		{
+			if (ValueIdx + Offset >= 0 && ValueIdx + Offset < ValueNum)
+			{
+				const float Weight = LearningInvExpApprox(LearningSquare(Offset / StdInFrames));
+				Out[ValueIdx] += Weight * In[ValueIdx + Offset];
+				Total += Weight;
+			}
+		}
+
+		Out[ValueIdx] = Out[ValueIdx] / Total;
+	}
+}
+
+export void LearningFilterMajorityVote(
+	uniform float Out[],
+	uniform const float In[],
+	uniform const int ValueNum,
+	uniform const int FilterWidthInFrames)
+{
+	foreach(ValueIdx = 0 ... ValueNum)
+	{
+		int Total = 0;
+		const int RangeMin = max(ValueIdx - FilterWidthInFrames, 0);
+		const int RangeMax = min(ValueIdx + FilterWidthInFrames, ValueNum - 1);
+
+		for (int Offset = -FilterWidthInFrames; Offset <= +FilterWidthInFrames; Offset++)
+		{
+			if (ValueIdx + Offset >= 0 && ValueIdx + Offset < ValueNum)
+			{
+				Total += In[ValueIdx + Offset] ? 1 : -1;
+			}
+		}
+
+		Out[ValueIdx] = Total > 0;
 	}
 }

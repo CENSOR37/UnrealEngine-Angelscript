@@ -511,7 +511,23 @@ void FCurveEditorTransformTool::OnToolOptionsUpdated(const FPropertyChangedEvent
 
 	UpdateMarqueeBoundingBox();
 
+	TangentFlattener.Reset();
 	ActiveTransaction.Reset();
+}
+
+FText FCurveEditorTransformTool::GetLabel() const
+{
+	return FCurveEditorToolCommands::Get().ActivateTransformTool->GetLabel();
+}
+
+FText FCurveEditorTransformTool::GetDescription() const
+{
+	return FCurveEditorToolCommands::Get().ActivateTransformTool->GetDescription();
+}
+
+FSlateIcon FCurveEditorTransformTool::GetIcon() const
+{
+	return FCurveEditorToolCommands::Get().ActivateTransformTool->GetIcon();
 }
 
 void FCurveEditorTransformTool::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 PaintOnLayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const
@@ -771,6 +787,7 @@ void FCurveEditorTransformTool::OnDragStart()
 	}
 
 	ActiveTransaction = MakeUnique<FScopedTransaction>(TEXT("CurveEditorTransformTool"), LOCTEXT("CurveEditorTransformToolTransaction", "Transform Key(s)"), nullptr);
+	TangentFlattener.Emplace(*CurveEditor);
 
 	CurveEditor->SuppressBoundTransformUpdates(true);
 
@@ -1082,61 +1099,13 @@ void FCurveEditorTransformTool::OnDragEnd()
 	{
 		if (FCurveModel* Curve = CurveEditor->FindCurve(KeyData.CurveID))
 		{
-			// Gather all the final key time positions
-			TArray<FKeyPosition> KeyTimes;
-			for (int32 KeyIndex = 0; KeyIndex < KeyData.Handles.Num(); ++KeyIndex)
-			{
-				const FKeyHandle& KeyHandle = KeyData.Handles[KeyIndex];
-				FKeyPosition KeyTime = KeyData.LastDraggedKeyPositions[KeyIndex];
-				KeyTimes.Add(KeyTime);
-			}
-
-			// For each key time, look for all the keys that match
-			TArray<FKeyHandle> KeysToRemove;
-			for (const FKeyPosition& KeyTime : KeyTimes)
-			{
-				TArray<FKeyHandle> KeysInRange;
-				Curve->GetKeys(KeyTime.InputValue, KeyTime.InputValue, TNumericLimits<double>::Lowest(), TNumericLimits<double>::Max(), KeysInRange);
-
-				// If there's more than 1 key at this time, remove all but the keys that moved the largest amount
-				if (KeysInRange.Num() > 1)
-				{
-					double MaxDist = TNumericLimits<double>::Min();
-					FKeyHandle MaxKeyHandle;
-					for (const FKeyHandle& KeyInRange : KeysInRange)
-					{
-						int32 KeyDataIndex = KeyData.Handles.Find(KeyInRange);
-						if (KeyDataIndex != INDEX_NONE)
-						{
-							double Dist = FMath::Abs(KeyData.StartKeyPositions[KeyDataIndex].InputValue - KeyData.LastDraggedKeyPositions[KeyDataIndex].InputValue);
-							if (Dist > MaxDist)
-							{
-								MaxKeyHandle = KeyInRange;
-								MaxDist = Dist;
-							}
-						}
-					}
-
-					for (const FKeyHandle& KeyInRange : KeysInRange)
-					{
-						if (KeyInRange != MaxKeyHandle)
-						{
-							KeysToRemove.Add(KeyInRange);
-						}
-					}
-				}
-			}
-
-			// Remove any keys that overlap before moving new keys on top
-			Curve->RemoveKeys(KeysToRemove);
-
-			// Then, move the keys
 			Curve->SetKeyPositions(KeyData.Handles, KeyData.LastDraggedKeyPositions, EPropertyChangeType::ValueSet);
 		}
 	}
 
 	CurveEditor->SuppressBoundTransformUpdates(false);
 
+	TangentFlattener.Reset();
 	// This finalizes the transaction
 	ActiveTransaction.Reset();
 
@@ -1234,6 +1203,13 @@ void FCurveEditorTransformTool::ScaleFrom(const FVector2D& InPanelSpaceCenter, c
 		CurveModel->SetKeyPositions(KeyData.Handles, NewKeyPositionScratch, EPropertyChangeType::Interactive);
 		KeyData.LastDraggedKeyPositions = NewKeyPositionScratch;
 
+	}
+
+	// This recalculates the user specified tangents based on the distance moved. We'll flatten the curves depending on the resulting selection's height.
+	if (bInAffectsY)
+	{
+		const bool bIsMirroring = PercentChanged.Y < 0.0;
+		TangentFlattener->ComputeMirroringParallel(*CurveEditor, bIsMirroring);
 	}
 }
 

@@ -72,6 +72,7 @@ public:
 	using TItemSet          = TSet< TObjectPtrWrapTypeOf<ItemType>, typename TListTypeTraits< TObjectPtrWrapTypeOf<ItemType> >::SetKeyFuncs >;
 
 	using FOnGenerateRow            = typename TSlateDelegates< ItemType >::FOnGenerateRow;
+	using FOnRefreshRow				= typename TSlateDelegates< ItemType >::FOnRefreshRow;
 	using FOnItemScrolledIntoView   = typename TSlateDelegates< ItemType >::FOnItemScrolledIntoView;
 	using FOnSelectionChanged       = typename TSlateDelegates< NullableItemType >::FOnSelectionChanged;
 	using FIsSelectableOrNavigable	= typename TSlateDelegates< ItemType >::FIsSelectableOrNavigable;
@@ -89,6 +90,7 @@ public:
 		: _ListViewStyle(&FAppStyle::Get().GetWidgetStyle<FTableViewStyle>("ListView"))
 		, _OnGenerateRow()
 		, _OnGeneratePinnedRow()
+		, _OnRefreshRow()
 		, _OnEntryInitialized()
 		, _OnRowReleased()
 		, _MaxPinnedItems(6)
@@ -116,6 +118,7 @@ public:
 		, _HandleSpacebarSelection(false)
 		, _IsFocusable(true)
 		, _ReturnFocusToSelection()
+		, _ClearScrollVelocityOnSelection(true)
 		, _OnItemToString_Debug()
 		, _OnEnteredBadState()
 		{
@@ -128,6 +131,8 @@ public:
 
 		SLATE_EVENT( FOnGenerateRow, OnGeneratePinnedRow )
 		
+		SLATE_EVENT( FOnRefreshRow, OnRefreshRow )
+
 		SLATE_EVENT( FOnEntryInitialized, OnEntryInitialized )
 
 		SLATE_EVENT( FOnWidgetToBeRemoved, OnRowReleased )
@@ -198,7 +203,9 @@ public:
 
 		SLATE_ATTRIBUTE(bool, IsFocusable)
 
-		SLATE_ARGUMENT(bool, ReturnFocusToSelection)
+		SLATE_ARGUMENT(bool, ReturnFocusToSelection)	
+		
+		SLATE_ARGUMENT(bool, ClearScrollVelocityOnSelection)
 
 		/** Assign this to get more diagnostics from the list view. */
 		SLATE_EVENT(FOnItemToString_Debug, OnItemToString_Debug)
@@ -221,6 +228,7 @@ public:
 
 		this->OnGenerateRow = InArgs._OnGenerateRow;
 		this->OnGeneratePinnedRow = InArgs._OnGeneratePinnedRow;
+		this->OnRefreshRow = InArgs._OnRefreshRow;
 		this->OnEntryInitialized = InArgs._OnEntryInitialized;
 		this->OnRowReleased = InArgs._OnRowReleased;
 		this->OnItemScrolledIntoView = InArgs._OnItemScrolledIntoView;
@@ -248,6 +256,8 @@ public:
 		this->IsFocusable = InArgs._IsFocusable;
 
 		this->bReturnFocusToSelection = InArgs._ReturnFocusToSelection;
+			
+		this->bClearScrollVelocityOnSelection = InArgs._ClearScrollVelocityOnSelection;
 
 		this->bEnableAnimatedScrolling = InArgs._EnableAnimatedScrolling;
 		this->FixedLineScrollOffset = InArgs._FixedLineScrollOffset;
@@ -843,14 +853,14 @@ private:
 					for (auto ItemWidgetPair = ItemToWidgetMap.CreateConstIterator(); ItemWidgetPair; ++ItemWidgetPair)
 					{
 						const TSharedRef<SWidget> RowAsWidget = ItemWidgetPair.Value()->AsWidget();
-						UE_LOG(LogSlate, Warning, TEXT("%s -> 0x%08x @ %s"), *OwnerList->OnItemToString_Debug.Execute(ItemWidgetPair.Key()), &RowAsWidget.Get(), *RowAsWidget->ToString() );
+						UE_LOG(LogSlate, Warning, TEXT("%s -> 0x%08" UPTRINT_x_FMT " @ %s"), *OwnerList->OnItemToString_Debug.Execute(ItemWidgetPair.Key()), &RowAsWidget.Get(), *RowAsWidget->ToString() );
 					}
 
 					UE_LOG(LogSlate, Warning, TEXT(""));
 					UE_LOG(LogSlate, Warning, TEXT("WidgetMapToItem:"))
 					for (auto WidgetItemPair = WidgetMapToItem.CreateConstIterator(); WidgetItemPair; ++WidgetItemPair)
 					{
-						UE_LOG(LogSlate, Warning, TEXT("0x%08x -> %s"), WidgetItemPair.Key(), *OwnerList->OnItemToString_Debug.Execute(WidgetItemPair.Value()) );
+						UE_LOG(LogSlate, Warning, TEXT("0x%08" UPTRINT_x_FMT " -> %s"), WidgetItemPair.Key(), *OwnerList->OnItemToString_Debug.Execute(WidgetItemPair.Value()) );
 					}
 
 					UE_LOG(LogSlate, Warning, TEXT(""));
@@ -925,7 +935,11 @@ public:
 			RangeSelectionStart = TheItem;
 		}
 
-		this->InertialScrollManager.ClearScrollVelocity();
+		if (bClearScrollVelocityOnSelection)
+		{
+			this->InertialScrollManager.ClearScrollVelocity();
+		}
+
 #if WITH_ACCESSIBILITY
 		// On certain platforms, we need to pass accessibility focus to a widget for screen readers to announce 
 		// accessibility information. STableRows cannot accept keyboard focus, 
@@ -950,7 +964,10 @@ public:
 	{
 		SelectedItems.Empty();
 
-		this->InertialScrollManager.ClearScrollVelocity();
+		if (bClearScrollVelocityOnSelection)
+		{
+			this->InertialScrollManager.ClearScrollVelocity();
+		}
 	}
 
 	virtual void Private_SelectRangeFromCurrentTo( ItemType InRangeSelectionEnd ) override
@@ -987,8 +1004,11 @@ public:
 			// The above loop won't add the last item, so manually add it here
 			SelectedItems.Add(ItemsSourceRef[ItemIndex]);
 		}
-
-		this->InertialScrollManager.ClearScrollVelocity();
+		
+		if (bClearScrollVelocityOnSelection)
+		{
+			this->InertialScrollManager.ClearScrollVelocity();
+		}
 	}
 
 	virtual void Private_SignalSelectionChanged(ESelectInfo::Type SelectInfo) override
@@ -1507,6 +1527,13 @@ public:
 			// Make a new widget for it.
 			WidgetForItem = this->GenerateNewWidget(CurItem);
 		}
+		else
+		{
+			if (OnRefreshRow.IsBound())
+			{
+				OnRefreshRow.Execute(CurItem);
+			}
+		}
 
 		// It is useful to know the item's index that the widget was generated from.
 		// Helps with even/odd coloring
@@ -1729,6 +1756,11 @@ public:
 	void ClearItemsSource()
 	{
 		SetItemsSource(TUniquePtr<UE::Slate::ItemsSource::IItemsSource<ItemType>>());
+	}
+
+	void BindToRefreshRow(const FOnRefreshRow& Binding)
+	{
+		OnRefreshRow = Binding;
 	}
 
 public:
@@ -2532,31 +2564,34 @@ protected:
 			// Always request scroll into view, otherwise partially visible items will be selected - also do this before signaling selection for similar stomp-allowing reasons
 			Private_RequestNavigateToItem(ItemToSelect.GetValue(), InInputEvent.GetUserIndex());
 
-			if (CurrentSelectionMode == ESelectionMode::Multi && (InInputEvent.IsShiftDown() || InInputEvent.IsControlDown()))
+			if (bSelectItemOnNavigation)
 			{
-				// Range select.
-				if (InInputEvent.IsShiftDown())
+				if (CurrentSelectionMode == ESelectionMode::Multi && (InInputEvent.IsShiftDown() || InInputEvent.IsControlDown()))
 				{
-					// Holding control makes the range select bidirectional, where as it is normally unidirectional.
-					if (!(InInputEvent.IsControlDown()))
+					// Range select.
+					if (InInputEvent.IsShiftDown())
 					{
-						this->Private_ClearSelection();
-					}
+						// Holding control makes the range select bidirectional, where as it is normally unidirectional.
+						if (!(InInputEvent.IsControlDown()))
+						{
+							this->Private_ClearSelection();
+						}
 
-					this->Private_SelectRangeFromCurrentTo(ItemToSelect.GetValue());
+						this->Private_SelectRangeFromCurrentTo(ItemToSelect.GetValue());
+					}
+					// For ctrl select, simply add the item to the list of currently selected items
+					else
+					{
+						this->Private_SetItemSelection(ItemToSelect.GetValue(), true, true);
+					}
+				
+					this->Private_SignalSelectionChanged(ESelectInfo::OnNavigation);
 				}
-				// For ctrl select, simply add the item to the list of currently selected items
 				else
 				{
-					this->Private_SetItemSelection(ItemToSelect.GetValue(), true, true);
+					// Single select.
+					this->Private_SetSelection(ItemToSelect.GetValue(), ESelectInfo::OnNavigation);
 				}
-				
-				this->Private_SignalSelectionChanged(ESelectInfo::OnNavigation);
-			}
-			else
-			{
-				// Single select.
-				this->Private_SetSelection(ItemToSelect.GetValue(), ESelectInfo::OnNavigation);
 			}
 		}
 	}
@@ -2576,6 +2611,9 @@ protected:
 
 	/** Delegate to be invoked when the list needs to generate a new pinned widget from a data item. */
 	FOnGenerateRow OnGeneratePinnedRow;
+
+	/** Delegate to be invoked when the list needs to update an existing widget for an item. */
+	FOnRefreshRow OnRefreshRow;
 
 	/** Assign this to get more diagnostics from the list view. */
 	FOnItemToString_Debug OnItemToString_Debug;
@@ -2655,6 +2693,9 @@ protected:
 
 	/** If true, the focus will be returned to the last selected object in a list when navigated to. */
 	bool bReturnFocusToSelection;
+
+	/** True to force the scroll velocity to reset to 0 when an item of the list is selected */
+	bool bClearScrollVelocityOnSelection = true;
 
 	/** If true, the item currently slated to be scrolled into view will also be navigated to after being scrolled in */
 	bool bNavigateOnScrollIntoView = false;

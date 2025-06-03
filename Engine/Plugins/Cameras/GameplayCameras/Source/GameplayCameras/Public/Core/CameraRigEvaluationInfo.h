@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "Core/CameraRigInstanceID.h"
 #include "Templates/SharedPointer.h"
 #include "UObject/ObjectPtr.h"
 
@@ -22,24 +23,28 @@ struct FCameraNodeEvaluationResult;
  */
 struct FCameraRigEvaluationInfo
 {
+	/** The instance ID of this camera rig. */
+	FCameraRigInstanceID InstanceID;
 	/** The context inside which the evaluation occurs. */
 	TSharedPtr<const FCameraEvaluationContext> EvaluationContext;
 	/** The camera rig being evaluated. */
 	TObjectPtr<const UCameraRigAsset> CameraRig;
 	/** The last evaluated result for this camera rig. */
 	const FCameraNodeEvaluationResult* LastResult = nullptr;
-	/** The blend node evaluator of the camera rig. */
+	/** The root node evaluator of the camera rig. */
 	FCameraNodeEvaluator* RootEvaluator = nullptr;
 
 	FCameraRigEvaluationInfo()
 	{}
 
 	FCameraRigEvaluationInfo(
+			FCameraRigInstanceID InInstanceID,
 			TSharedPtr<const FCameraEvaluationContext> InEvaluationContext,
 			TObjectPtr<const UCameraRigAsset> InCameraRig,
 			const FCameraNodeEvaluationResult* InLastResult,
 			FCameraNodeEvaluator* InRootEvaluator)
-		: EvaluationContext(InEvaluationContext)
+		: InstanceID(InInstanceID)
+		, EvaluationContext(InEvaluationContext)
 		, CameraRig(InCameraRig)
 		, LastResult(InLastResult)
 		, RootEvaluator(InRootEvaluator)

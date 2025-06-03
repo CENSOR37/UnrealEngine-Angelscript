@@ -1,37 +1,36 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "EnhancedPlayerInput.h"
-#include "EnhancedInputComponent.h"
-#include "GameFramework/PlayerController.h"
-#include "HAL/IConsoleManager.h"
+
+#include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
-#include "GameFramework/WorldSettings.h"
+#include "EnhancedInputComponent.h"
 #include "EnhancedInputDeveloperSettings.h"
+#include "EnhancedInputModule.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/WorldSettings.h"
+#include "HAL/IConsoleManager.h"
 #include "InputMappingContext.h"
 #include "UserSettings/EnhancedInputUserSettings.h"
-#include "EnhancedInputModule.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(EnhancedPlayerInput)
 
-namespace UE
+namespace UE::Input
 {
-	namespace Input
-	{
-		static int32 ShouldOnlyTriggerLastActionInChord = 1;
-		static FAutoConsoleVariableRef CVarShouldOnlyTriggerLastActionInChord(TEXT("EnhancedInput.OnlyTriggerLastActionInChord"),
-			ShouldOnlyTriggerLastActionInChord,
-			TEXT("Should only the last action in a ChordedAction trigger be fired? If this is disabled, then the dependant chords will be fired as well"));
+	static int32 ShouldOnlyTriggerLastActionInChord = 1;
+	static FAutoConsoleVariableRef CVarShouldOnlyTriggerLastActionInChord(TEXT("EnhancedInput.OnlyTriggerLastActionInChord"),
+		ShouldOnlyTriggerLastActionInChord,
+		TEXT("Should only the last action in a ChordedAction trigger be fired? If this is disabled, then the dependant chords will be fired as well"));
 
-		static int32 EnableDefaultMappingContexts = 1;
-		static FAutoConsoleVariableRef CVarEnableDefaultMappingContexts(TEXT("EnhancedInput.EnableDefaultMappingContexts"),
-			EnableDefaultMappingContexts,
-			TEXT("Should the UEnhancedInputDeveloperSettings::DefaultMappingContexts be applied to every UEnhancedPlayerInput?"));
+	static int32 ReconcileRemovedMappingDelegates = 1;
+	static FAutoConsoleVariableRef CVarReconcileRemovedMappingDelegates(TEXT("EnhancedInput.ReconcileRemovedMappingDelegates"),
+		ReconcileRemovedMappingDelegates,
+		TEXT("When the mappings are rebuilt, they have been 'in process'. If this is true, we will set their value to zero so that they fire the 'Canceled' event on their next evaluation."));
+}
 
-		static int32 ReconcileRemovedMappingDelegates = 1;
-		static FAutoConsoleVariableRef CVarReconcileRemovedMappingDelegates(TEXT("EnhancedInput.ReconcileRemovedMappingDelegates"),
-			ReconcileRemovedMappingDelegates,
-			TEXT("When the mappings are rebuilt, they have been 'in process'. If this is true, we will set their value to zero so that they fire the 'Canceled' event on their next evaluation."));
-	}
+namespace UE::EnhancedInput
+{
+	UE_DEFINE_GAMEPLAY_TAG_COMMENT(InputMode_Default, "EnhancedInput.Modes.Default", "The default input mode for Enhanced Input");	
 }
 
 UEnhancedPlayerInput::UEnhancedPlayerInput()
@@ -46,19 +45,10 @@ UEnhancedPlayerInput::UEnhancedPlayerInput()
 		return;
 	}
 
-	if (UE::Input::EnableDefaultMappingContexts)
-	{
-		for (const FDefaultContextSetting& DefaultContext : GetDefault<UEnhancedInputDeveloperSettings>()->DefaultMappingContexts)
-		{
-			if (const UInputMappingContext* IMC = DefaultContext.InputMappingContext.LoadSynchronous())
-			{
-				if (DefaultContext.bAddImmediately)
-				{
-					AppliedInputContexts.Add(IMC, DefaultContext.Priority);	
-				}
-			}
-		}
-	}
+	const UEnhancedInputDeveloperSettings* Settings = GetDefault<UEnhancedInputDeveloperSettings>();
+	check(Settings);
+	
+	CurrentInputMode = Settings->DefaultInputMode;
 }
 
 // NOTE: Enum order represents firing priority(lowest to highest) and is important as multiple keys bound to the same action may generate differing trigger event states.
@@ -249,13 +239,13 @@ void UEnhancedPlayerInput::InjectInputForAction(TObjectPtr<const UInputAction> A
 	InputsInjectedThisTick.FindOrAdd(Action).Injected.Emplace(MoveTemp(Input));
 }
 
-bool UEnhancedPlayerInput::InputKey(const FInputKeyParams& Params)
+bool UEnhancedPlayerInput::InputKey(const FInputKeyEventArgs& Params)
 {
 	const bool bResult = Super::InputKey(Params);
 
 	if (Params.Key.IsButtonAxis() && Params.Event == IE_Pressed)
 	{
-		KeysPressedThisTick.FindOrAdd(Params.Key, Params.Delta);
+		KeysPressedThisTick.FindOrAdd(Params.Key, FVector(Params.AmountDepressed, 0.0, 0.0));
 	}
 	
 	return bResult;
@@ -275,6 +265,30 @@ float UEnhancedPlayerInput::GetEffectiveTimeDilation() const
 		}
 	}
 	return 1.0f;
+}
+
+FGameplayTagContainer& UEnhancedPlayerInput::GetCurrentInputMode()
+{
+	return CurrentInputMode;
+}
+
+const FGameplayTagContainer& UEnhancedPlayerInput::GetCurrentInputMode() const
+{
+	return CurrentInputMode;
+}
+
+FString UEnhancedPlayerInput::GetUserSettingsSaveFileName() const
+{
+	// By default, return the string specified in the settings.
+	// You can override this function if you have any more complex scenarios, such as perhaps
+	// doing some kind of custom versioning/upgrading of your settings as your changes over time
+	// or creating unique save slots for different players.
+	return GetDefault<UEnhancedInputDeveloperSettings>()->InputSettingsSaveSlotName;
+}
+
+void UEnhancedPlayerInput::SetCurrentInputMode(const FGameplayTagContainer& NewMode)
+{
+	CurrentInputMode = NewMode;
 }
 
 void UEnhancedPlayerInput::EvaluateKeyMapState(const float DeltaTime, const bool bGamePaused, OUT TArray<TPair<FKey, FKeyState*>>& KeysWithEvents)
@@ -534,8 +548,10 @@ void UEnhancedPlayerInput::EvaluateInputDelegates(const TArray<UInputComponent*>
 
 	// Execute appropriate delegates
 
+#if DEV_ONLY_KEY_BINDINGS_AVAILABLE
 	// Cache modifier key states for debug key bindings
 	const bool bAlt = IsAltPressed(), bCtrl = IsCtrlPressed(), bShift = IsShiftPressed(), bCmd = IsCmdPressed();
+#endif
 
 	// TODO: Process APlayerController::InputComponent only!
 	// Walk the stack, top to bottom, grabbing actions and firing triggered delegates
@@ -774,11 +790,6 @@ void UEnhancedPlayerInput::EvaluateInputDelegates(const TArray<UInputComponent*>
 	bIsFlushingInputThisFrame = false;
 
 	Super::EvaluateInputDelegates(InputComponentStack, DeltaTime, bGamePaused, KeysWithEvents);
-}
-
-void UEnhancedPlayerInput::ProcessInputStack(const TArray<UInputComponent*>& InputComponentStack, const float DeltaTime, const bool bGamePaused)
-{
-	Super::ProcessInputStack(InputComponentStack, DeltaTime, bGamePaused);
 }
 
 void UEnhancedPlayerInput::FlushPressedKeys()

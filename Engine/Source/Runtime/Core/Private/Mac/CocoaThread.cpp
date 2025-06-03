@@ -113,20 +113,9 @@ public:
 		CFRunLoopWakeUp(TargetRunLoop);
 	}
 	
-	void RunInMode(CFStringRef WaitMode)
-	{
-		CFRunLoopRunInMode(WaitMode, 0, true);
-	}
-	
 	void Process(CFStringRef Mode)
 	{
-		TArray<FCocoaRunLoopTask*> NewTasks;
-		Tasks.PopAll(NewTasks);
-		
-		for (uint32 i = NewTasks.Num(); i > 0; i--)
-		{
-			OutstandingTasks.Add(NewTasks[i - 1]);
-		}
+		Tasks.PopAll(OutstandingTasks);
 		
 		bool bDone = false;
 		while (!bDone)
@@ -247,7 +236,7 @@ private:
 	}
 	
 private:
-	TLockFreePointerListLIFO<FCocoaRunLoopTask> Tasks;
+	TLockFreePointerListFIFO<FCocoaRunLoopTask, 0> Tasks;
 	TArray<FCocoaRunLoopTask*> OutstandingTasks;
 	CFRunLoopRef TargetRunLoop;
 	CFMutableDictionaryRef SourceDictionary;
@@ -402,13 +391,13 @@ FCocoaRunLoopSource* FCocoaRunLoopSource::GameRunLoopSource = nullptr;
 		MainThreadCall(^{
 			[NSApp replyToApplicationShouldTerminate:YES];
 			[[NSProcessInfo processInfo] enableSuddenTermination];
-		}, NSDefaultRunLoopMode, false);
+		}, false);
 	}
 	else
 	{
 		MainThreadCall(^{
 			[[NSProcessInfo processInfo] enableSuddenTermination];
-		}, NSDefaultRunLoopMode, false);
+		}, false);
 	}
 	
 	// And now it is time to die.
@@ -417,23 +406,47 @@ FCocoaRunLoopSource* FCocoaRunLoopSource::GameRunLoopSource = nullptr;
 
 @end
 
+// Store the WaitMode of the thread that scheduled the execution block on the thread that is going to process it
+thread_local NSString* GThreadInstigatorWaitMode = nullptr;
+
 static void PerformBlockOnThread(FCocoaRunLoopSource& ThreadSource, dispatch_block_t Block, NSArray* SendModes, NSString* WaitMode, bool const bWait)
 {
-	dispatch_block_t CopiedBlock = Block_copy(Block);
 	
 	if ( bWait )
 	{
+		// We need to copy this block because it's going to be within the block in the task.
+		dispatch_block_t CopiedBlock = Block_copy(Block);
 		dispatch_semaphore_t Semaphore = dispatch_semaphore_create(0);
-		dispatch_block_t ExecuteBlock = Block_copy(^{ CopiedBlock(); dispatch_semaphore_signal(Semaphore); });
+		NSString* ThreadInstigatorWaitMode = [WaitMode retain];
+		dispatch_block_t ExecuteBlock = ^{
+			NSString* SavedInstigatorWaitMode = GThreadInstigatorWaitMode;			
+			GThreadInstigatorWaitMode = ThreadInstigatorWaitMode;
+			CopiedBlock();
+			if (GThreadInstigatorWaitMode)
+			{
+				[GThreadInstigatorWaitMode release];
+			}
+			GThreadInstigatorWaitMode = SavedInstigatorWaitMode;
+			dispatch_semaphore_signal(Semaphore);
+		};
 		
-		ThreadSource.Schedule(ExecuteBlock, SendModes);
+		// If the thread instigator wait mode is not already contained in the SendModes, we add it to prevent potential deadlocks.
+		// The idea is that if thread A schedule a block on thread B and while executing that block thread B has to schedule a block on thread A, that block can be executed.
+		if (GThreadInstigatorWaitMode && ![SendModes containsObject:GThreadInstigatorWaitMode])
+		{
+			ThreadSource.Schedule(ExecuteBlock, [SendModes arrayByAddingObject:GThreadInstigatorWaitMode]);
+		}
+		else
+		{
+			ThreadSource.Schedule(ExecuteBlock, SendModes);
+		}
 		
 		do {
 			ThreadSource.Wake();
-			ThreadSource.RunInMode( (CFStringRef)WaitMode );
+			CFRunLoopRunInMode((CFStringRef)WaitMode, 0, true);
 		} while (dispatch_semaphore_wait(Semaphore, dispatch_time(0, 100000ull)));
 		
-		Block_release(ExecuteBlock);
+		Block_release(CopiedBlock);
 		dispatch_release(Semaphore);
 	}
 	else
@@ -441,11 +454,9 @@ static void PerformBlockOnThread(FCocoaRunLoopSource& ThreadSource, dispatch_blo
 		ThreadSource.Schedule(Block, SendModes);
 		ThreadSource.Wake();
 	}
-	
-	Block_release(CopiedBlock);
 }
 
-void MainThreadCall(dispatch_block_t Block, NSString* WaitMode, bool const bWait)
+void MainThreadCall(dispatch_block_t Block, bool const bWait, NSString* WaitMode)
 {
 	if ( [NSThread mainThread] != [NSThread currentThread] )
 	{
@@ -462,7 +473,7 @@ void MainThreadCall(dispatch_block_t Block, NSString* WaitMode, bool const bWait
 	}
 }
 
-void GameThreadCall(dispatch_block_t Block, NSArray* SendModes, bool const bWait)
+void GameThreadCall(dispatch_block_t Block, bool const bWait, NSArray* SendModes)
 {
 	if ( [NSThread gameThread] != [NSThread currentThread] )
 	{

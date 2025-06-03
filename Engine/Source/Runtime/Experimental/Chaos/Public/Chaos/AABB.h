@@ -19,13 +19,13 @@ namespace Chaos
 		}
 	};
 
-	struct CHAOS_API FAABBEdge
+	struct FAABBEdge
 	{
 		int8 VertexIndex0;
 		int8 VertexIndex1;
 	};
 
-	struct CHAOS_API FAABBFace
+	struct FAABBFace
 	{
 		int8 VertexIndex[4];
 		int8 EdgeIndex[4];
@@ -145,6 +145,11 @@ namespace Chaos
 				}
 			}
 			return true;
+		}
+
+		FORCEINLINE bool Contains(const TAABB<T, d>& Other) const
+		{
+			return Contains(Other.Min()) && Contains(Other.Max());
 		}
 
 		FORCEINLINE const TAABB<T, d>& BoundingBox() const { return *this; }
@@ -476,7 +481,14 @@ namespace Chaos
 			return *this;
 		}
 
-		FORCEINLINE TVector<T, d> Center() const { return (MMax - MMin) / (T)2 + MMin; }
+		// Move the bounding box along a vector
+		FORCEINLINE void MoveByVector(TVector<T, d> InVector)
+		{
+			MMin += InVector;
+			MMax += InVector;
+		}
+
+		FORCEINLINE TVector<T, d> Center() const { return (MMax - MMin) * T(0.5) + MMin; }
 		FORCEINLINE TVector<T, d> GetCenter() const { return Center(); }
 		FORCEINLINE TVector<T, d> GetCenterOfMass() const { return GetCenter(); }
 		FORCEINLINE TVector<T, d> Extents() const { return MMax - MMin; }
@@ -644,6 +656,8 @@ namespace Chaos
 
 		FORCEINLINE T GetMargin() const { return 0; }
 		FORCEINLINE T GetRadius() const { return 0; }
+		FORCEINLINE FRealSingle GetMarginf() const { return 0.0f; }
+		FORCEINLINE FRealSingle GetRadiusf() const { return 0.0f; }
 
 		// A bounding box that will fail all overlap tests.
 		// NOTE: this bounds cannot be transformed (all transform return EmptyAABB)
@@ -671,6 +685,17 @@ namespace Chaos
 		FORCEINLINE bool IsEmpty() const
 		{
 			return (MMin.X == TNumericLimits<T>::Max());
+		}
+
+		// Shrink this AABB to being empty
+		FORCEINLINE void Clear()
+		{
+			MMin.X = TNumericLimits<T>::Max();
+			MMin.Y = TNumericLimits<T>::Max();
+			MMin.Z = TNumericLimits<T>::Max();
+			MMax.X = -TNumericLimits<T>::Max();
+			MMax.Y = -TNumericLimits<T>::Max();
+			MMax.Z = -TNumericLimits<T>::Max();
 		}
 
 		FORCEINLINE void Serialize(FChaosArchive& Ar)

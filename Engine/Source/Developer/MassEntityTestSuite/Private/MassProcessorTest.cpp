@@ -3,7 +3,7 @@
 #include "AITestsCommon.h"
 #include "MassEntityManager.h"
 #include "MassExecutionContext.h"
-#include "MassProcessingTypes.h"
+#include "MassProcessingContext.h"
 #include "MassEntityTestTypes.h"
 #include "MassExecutor.h"
 
@@ -19,6 +19,7 @@ int32 SimpleProcessorRun(FMassEntityManager& EntityManager)
 {
 	int32 EntityProcessedCount = 0;
 	TProcessor* Processor = NewObject<TProcessor>();
+	Processor->CallInitialize(GetTransientPackage(), EntityManager.AsShared());
 	Processor->ForEachEntityChunkExecutionFunction = [&EntityProcessedCount](FMassExecutionContext& Context) 
 	{
 		EntityProcessedCount += Context.GetNumEntities();

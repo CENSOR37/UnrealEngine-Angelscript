@@ -78,7 +78,6 @@ struct FTexCoordScalesParams
 	float4 ScalesPerIndex;
 
 	float RequiredResolution;
-	int VTMissingMipCount;
 };
 
 MaterialFloat StoreTexCoordScale(in out FTexCoordScalesParams Params, float2 UV, int TextureReferenceIndex)
@@ -132,32 +131,6 @@ MaterialFloat StoreTexSample(in out FTexCoordScalesParams Params, float4 C, int 
 	}
 	Params.TexSampleAverage = TextureAnalysisIndex == TextureReferenceIndex ? lerp(.4f, 1.f, saturate((C.r + C.g + C.b) / 3)) : Params.TexSample;
 
-	return 1.f;
-}
-
-MaterialFloat StoreVTSampleInfo(in out FTexCoordScalesParams Params, VTPageTableResult PageTableResult, uint LayerIndex, int TextureReferenceIndex)
-{
-	if (VisualizeMode == DVSM_VirtualTexturePendingMips)
-	{
-		uint RequestLevel = GetRequestedLevel(PageTableResult);
-
-		// Find the highest resolution from all the page table entries sampled for this VT stack.
-		// We do that because a single VT stack can cover textures of different resolutions.
-		// Taking info from the lower resolution textures will always show undersampling compared to the requested level that we are not interested in.
-		uint SampledLevel = 0xffff;
-		for (uint Index = 0; Index < 8; ++Index)
-		{
-			SampledLevel = min(SampledLevel, GetSampledLevel(PageTableResult, Index, 0xffff));
-		}
-
-		if (SampledLevel < 0xffff)
-		{
-			// Accumulate the worst case that we find for the current pixel.
-			// Multiple VT stacks can exist, and we want to visualize the worst case.
-			int Diff = max((int)SampledLevel - (int)RequestLevel, 0);
-			Params.VTMissingMipCount = max(Diff, Params.VTMissingMipCount);
-		}
-	}
 	return 1.f;
 }
 
@@ -240,7 +213,6 @@ float4 VisualizeMaterialTexCoordScales(in FDebugPSIn DebugInputs, in bool bIsFro
 	Params.MaxScale = 0;
 	Params.ScalesPerIndex = INITIAL_GPU_SCALE;
 	Params.RequiredResolution = 0;
-	Params.VTMissingMipCount = -1;
 
 	FMaterialPixelParameters MaterialParameters = GetMaterialPixelParameters(DebugInputs, DebugInputs.SvPosition);
 
@@ -288,8 +260,8 @@ float4 VisualizeMaterialTexCoordScales(in FDebugPSIn DebugInputs, in bool bIsFro
 		}
 #endif
 		half4 SSData = GetMaterialSubsurfaceDataRaw(PixelMaterialInputs);
-		float Custom0 = GetMaterialCustomData0(MaterialParameters);
-		float Custom1 = GetMaterialCustomData1(MaterialParameters);
+		float Custom0 = GetMaterialCustomData0(PixelMaterialInputs);
+		float Custom1 = GetMaterialCustomData1(PixelMaterialInputs);
 		float MaterialAO = GetMaterialAmbientOcclusionRaw(PixelMaterialInputs);
 		float PixelDepthOffset = GetMaterialPixelDepthOffset(PixelMaterialInputs);
 #if CLEAR_COAT_BOTTOM_NORMAL && NUM_MATERIAL_OUTPUTS_CLEARCOATBOTTOMNORMAL > 0
@@ -393,7 +365,6 @@ float4 VisualizeRequiredTextureResolution(in FDebugPSIn DebugInputs, in bool bIs
 
 	MaterialParameters.TexCoordScalesParams.RequiredResolution = 0;
 	MaterialParameters.TexCoordScalesParams.TexSample = 0;
-	MaterialParameters.TexCoordScalesParams.VTMissingMipCount = -1;
 
 	half3 BaseColor;
 	{
@@ -413,8 +384,8 @@ float4 VisualizeRequiredTextureResolution(in FDebugPSIn DebugInputs, in bool bIs
 		clip(GetMaterialMask(PixelMaterialInputs));
 #endif
 		half4 SSData = GetMaterialSubsurfaceDataRaw(PixelMaterialInputs);
-		float Custom0 = GetMaterialCustomData0(MaterialParameters);
-		float Custom1 = GetMaterialCustomData1(MaterialParameters);
+		float Custom0 = GetMaterialCustomData0(PixelMaterialInputs);
+		float Custom1 = GetMaterialCustomData1(PixelMaterialInputs);
 		float MaterialAO = GetMaterialAmbientOcclusionRaw(PixelMaterialInputs);
 		float PixelDepthOffset = GetMaterialPixelDepthOffset(PixelMaterialInputs);
 #if CLEAR_COAT_BOTTOM_NORMAL && NUM_MATERIAL_OUTPUTS_CLEARCOATBOTTOMNORMAL > 0
@@ -434,22 +405,11 @@ float4 VisualizeRequiredTextureResolution(in FDebugPSIn DebugInputs, in bool bIs
 			Result *= MaterialParameters.TexCoordScalesParams.TexSample;
 		}
 	}
-	else if (VisualizeMode == DVSM_VirtualTexturePendingMips)
-	{
-		if (MaterialParameters.TexCoordScalesParams.VTMissingMipCount >= 0)
-		{
-			float Accuracy = -MaterialParameters.TexCoordScalesParams.VTMissingMipCount;
-			Result = AccuracyColorLookup(Accuracy);
-			Result *= 0.5f;
-		}
-	}
 
 #if MATERIAL_VIRTUALTEXTURE_FEEDBACK || LIGHTMAP_VT_ENABLED
 	FinalizeVirtualTextureFeedback(
 		MaterialParameters.VirtualTextureFeedback,
 		MaterialParameters.SvPosition,
-		1.0,
-		View.FrameNumber,
 		View.VTFeedbackBuffer
 	);
 #endif
@@ -520,8 +480,6 @@ float4 ApplyDebugColor(in FDebugPSIn DebugInputs, in bool bIsFrontFace, in float
 	FinalizeVirtualTextureFeedback(
 		MaterialParameters.VirtualTextureFeedback,
 		MaterialParameters.SvPosition,
-		1.0,
-		View.FrameNumber,
 		View.VTFeedbackBuffer
 	);
 #endif
@@ -553,11 +511,7 @@ void Main(
 	out float4 OutColor : SV_Target0
 	)
 {
-#if INSTANCED_STEREO
-	ResolvedView = ResolveView(DebugInputs.EyeIndex);
-#else
-	ResolvedView = ResolveView();
-#endif
+	StereoSetupPS(DebugInputs.StereoInput);
 
 	// If we see pink something went wrong.
 	float4 VisualizeColor = float4(1, 0, 1, 1);
@@ -584,8 +538,7 @@ void Main(
 	{
 		VisualizeColor = VisualizeMaterialTexCoordScales(DebugInputs, bIsFrontFace);
 	}
-	else if (VisualizeMode == DVSM_RequiredTextureResolution ||
-			 VisualizeMode == DVSM_VirtualTexturePendingMips)
+	else if (VisualizeMode == DVSM_RequiredTextureResolution)
 	{
 		VisualizeColor = VisualizeRequiredTextureResolution(DebugInputs, bIsFrontFace);
 	}

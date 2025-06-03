@@ -2,6 +2,8 @@
 
 #include "Evaluation/IMovieSceneCustomClockSource.h"
 #include "UObject/Package.h"
+#include "Components/ActorComponent.h"
+#include "GameFramework/Actor.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(IMovieSceneCustomClockSource)
 
@@ -87,11 +89,24 @@ void FMovieSceneTimeController_Custom::ResolveInterfacePtr()
 
 	if (UObject* ResolvedClockSource = ObjectPath.ResolveObject())
 	{
-		const bool bHasCompatibleInterface = ResolvedClockSource->GetClass()->ImplementsInterface(UMovieSceneCustomClockSource::StaticClass());
-		if (bHasCompatibleInterface)
+		const bool bObjectHasCompatibleInterface = ResolvedClockSource->GetClass()->ImplementsInterface(UMovieSceneCustomClockSource::StaticClass());
+		if (bObjectHasCompatibleInterface)
 		{
 			WeakObject = ResolvedClockSource;
 			InterfacePtr = static_cast<IMovieSceneCustomClockSource*>(ResolvedClockSource->GetInterfaceAddress(UMovieSceneCustomClockSource::StaticClass()));
+			return;
+		}
+
+		if (AActor* AsActor = Cast<AActor>(ResolvedClockSource))
+		{
+			TArray<UActorComponent*> ClockSources = AsActor->GetComponentsByInterface(UMovieSceneCustomClockSource::StaticClass());
+			if (ClockSources.Num() == 0)
+			{
+				return;
+			}
+			// hmmmm... warn if actor has more than one possible clock source? 
+			WeakObject = ClockSources[0];
+			InterfacePtr = static_cast<IMovieSceneCustomClockSource*>(ClockSources[0]->GetInterfaceAddress(UMovieSceneCustomClockSource::StaticClass()));
 		}
 	}
 }

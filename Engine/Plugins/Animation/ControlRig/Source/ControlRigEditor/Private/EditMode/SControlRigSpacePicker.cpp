@@ -161,8 +161,8 @@ void SControlRigSpacePicker::HandleActiveSpaceChanged(URigHierarchy* InHierarchy
 		if (UControlRig* ControlRig = GetControlRig())
 		{
 			FString FailureReason;
-			URigHierarchy::TElementDependencyMap DependencyMap = InHierarchy->GetDependenciesForVM(ControlRig->GetVM());
-			if (!InHierarchy->CanSwitchToParent(InControlKey, InSpaceKey, DependencyMap, &FailureReason))
+			FRigVMDependenciesProvider DependencyProvider(InHierarchy, ControlRig->GetVM());
+			if (!InHierarchy->CanSwitchToParent(InControlKey, InSpaceKey, DependencyProvider, &FailureReason))
 			{
 				// notification
 				FNotificationInfo Info(FText::FromString(FailureReason));
@@ -194,7 +194,7 @@ void SControlRigSpacePicker::HandleActiveSpaceChanged(URigHierarchy* InHierarchy
 }
 
 void SControlRigSpacePicker::HandleSpaceListChanged(URigHierarchy* InHierarchy, const FRigElementKey& InControlKey,
-	const TArray<FRigElementKey>& InSpaceList)
+	const TArray<FRigElementKeyWithLabel>& InSpaceList)
 {
 	if (UControlRig* ControlRig = GetControlRig())
 	{
@@ -205,11 +205,11 @@ void SControlRigSpacePicker::HandleSpaceListChanged(URigHierarchy* InHierarchy, 
 			ControlCustomization.RemovedSpaces.Reset();
 
 			// remember  the elements which are in the asset's available list but removed by the user
-			for (const FRigElementKey& AvailableSpace : ControlElement->Settings.Customization.AvailableSpaces)
+			for (const FRigElementKeyWithLabel& AvailableSpace : ControlElement->Settings.Customization.AvailableSpaces)
 			{
-				if (!ControlCustomization.AvailableSpaces.Contains(AvailableSpace))
+				if (ControlCustomization.AvailableSpaces.FindByKey(AvailableSpace.Key) == nullptr)
 				{
-					ControlCustomization.RemovedSpaces.Add(AvailableSpace);
+					ControlCustomization.RemovedSpaces.Add(AvailableSpace.Key);
 				}
 			}
 
@@ -332,12 +332,8 @@ FReply SControlRigSpacePicker::OnBakeControlsToNewSpaceButtonClicked()
 	FSpaceChannelAndSection SpaceChannelAndSection = FControlRigSpaceChannelHelpers::FindSpaceChannelAndSectionForControl(ControlRig, ControlKeys[0].Name, Sequencer, true /*bCreateIfNeeded*/);
 	if (SpaceChannelAndSection.SpaceChannel != nullptr)
 	{
-		const FFrameRate TickResolution = Sequencer->GetFocusedTickResolution();
-		const FFrameTime FrameTime = Sequencer->GetLocalTime().ConvertTo(TickResolution);
-		FFrameNumber CurrentTime = FrameTime.GetFrame();
-		FMovieSceneControlRigSpaceBaseKey Value;
 		using namespace UE::MovieScene;
-		URigHierarchy* RigHierarchy = SpacePickerWidget->GetHierarchy();
+
 		Settings.TargetSpace = URigHierarchy::GetDefaultParentKey();
 
 		TRange<FFrameNumber> Range = Sequencer->GetFocusedMovieSceneSequence()->GetMovieScene()->GetPlaybackRange();
@@ -352,7 +348,7 @@ FReply SControlRigSpacePicker::OnBakeControlsToNewSpaceButtonClicked()
 			.Controls(ControlKeys) // use the cached controls here since the selection is not recovered until next tick.
 			.Sequencer(Sequencer)
 			.GetControlCustomization(this, &SControlRigSpacePicker::HandleGetControlElementCustomization)
-			.OnBake_Lambda([Sequencer, ControlRig, TickResolution](URigHierarchy* InHierarchy, TArray<FRigElementKey> InControls, FRigSpacePickerBakeSettings InSettings)
+			.OnBake_Lambda([Sequencer, ControlRig](URigHierarchy* InHierarchy, TArray<FRigElementKey> InControls, FRigSpacePickerBakeSettings InSettings)
 		{
 	
 			FScopedTransaction Transaction(LOCTEXT("BakeControlToSpace", "Bake Control In Space"));

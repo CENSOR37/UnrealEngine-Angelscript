@@ -12,31 +12,19 @@
 #include "NiagaraMessageStore.h"
 #include "NiagaraParameterCollection.h"
 #include "NiagaraParameterDefinitionsSubscriber.h"
-#include "NiagaraSystemEmitterState.h"
 #include "NiagaraUserRedirectionParameterStore.h"
 #include "Particles/ParticleSystem.h"
+#include "StructUtils/InstancedStruct.h"
 #include "UObject/Object.h"
 #include "UObject/ObjectMacros.h"
 #include "Particles/FXBudget.h"
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "NiagaraBakerSettings.h"
-#include "NiagaraCommon.h"
-#include "NiagaraDataSet.h"
-#include "NiagaraEmitterInstance.h"
-#include "NiagaraSystemStaticBuffers.h"
-#include "Particles/ParticlePerfStats.h"
-#include "Components/PrimitiveComponent.h"
-#include "NiagaraDataInterfacePlatformSet.h"
-#endif
-
-
 #include "NiagaraSystem.generated.h"
 
 class FNiagaraActiveCompilation;
 class UNiagaraEffectType;
 enum class ENiagaraCullProxyMode : uint32;
 enum class ERendererStencilMask : uint8;
+struct FNiagaraSystemStateData;
 struct FNiagaraSystemScalabilityOverride;
 struct FNiagaraSystemScalabilitySettings;
 struct FNiagaraSystemStaticBuffers;
@@ -52,6 +40,16 @@ struct FNiagaraGraphCachedDataBase;
 
 class UNiagaraDataChannel;
 class ITargetPlatform;
+
+enum class ENiagaraPerformanceStateScopeMode : int
+{
+	/** No stats exist and we should not show the option. */
+	None,
+	/** Only basic (i.e. whole script) stats exist. */
+	Basic,
+	/** Detailed (i.e. per module) stats exist. */
+	Detailed,
+};
 
 USTRUCT()
 struct FNiagaraEmitterCompiledData
@@ -208,6 +206,27 @@ struct FNiagaraSystemScalabilityOverrides
 	TArray<FNiagaraSystemScalabilityOverride> Overrides;
 };
 
+UENUM()
+enum class ENiagaraLwcTileUpdateMode : uint8
+{
+	/**
+	When a simulation moves greater or equal to the number of tiles specified in fx.LWCTileRecache the simulation will be reset.
+	This means all particles are cleared and we start the system from time 0 again.
+	*/
+	ResetSimulation,
+	/**
+	When a simulation moves greater or equal to the number of tiles specified in fx.LWCTileRecache we will trigger a rebase.
+	A rebase will move all Position type attributes by the difference in tiles.
+	This is not guaranteed to cover everything, such as data inteface, matrix attributes, etc, and is therefore could result in simulation errors.
+	*/
+	Rebase,
+	/**
+	This option is similar to Rebase with the exception that when we cross fx.LWCTileForceReset number of tiles we will reset the simulation.
+	This can provide some additional safety if you were to cross a large number of tiles and move back the same number of tiles,
+	as in situations like the floating point numbers may have lost significant precision resulting in an invalid simulation.
+	*/
+	RebaseOrResetSimulation,
+};
 
 /** A Niagara System contains multiple Niagara Emitters to create various effects.
  * Niagara Systems can be placed in the world, unlike Emitters, and expose User Parameters to configure an effect at runtime.*/
@@ -241,6 +260,7 @@ public:
 	NIAGARA_API virtual bool IsReadyForFinishDestroy() override;
 	NIAGARA_API virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
 #if WITH_EDITOR
+	NIAGARA_API virtual void OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext) override;
 	NIAGARA_API virtual void PostRename(UObject* OldOuter, const FName OldName) override;
 	NIAGARA_API virtual void PreEditChange(FProperty* PropertyThatWillChange)override;
 	NIAGARA_API virtual void PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent) override; 
@@ -423,6 +443,9 @@ public:
 	/** Blocks until all active compile jobs have finished */
 	NIAGARA_API void WaitForCompilationComplete(bool bIncludingGPUShaders = false, bool bShowProgress = true);
 
+	/** Blocks until all active compile jobs have finished but does not flush any requests that were deferred from loading. */
+	NIAGARA_API void WaitForCompilationComplete_SkipPendingOnDemand(bool bIncludingGPUShaders = false, bool bShowProgress = true);
+
 	/** Tries to abort all running shader compilations */
 	NIAGARA_API void KillAllActiveCompilations();
 
@@ -508,7 +531,7 @@ public:
 	NIAGARA_API bool UsesCollection(const UNiagaraParameterCollection* Collection)const;
 
 	bool SupportsLargeWorldCoordinates() const { return bSupportLargeWorldCoordinates && bLwcEnabledSettingCached; }
-	FORCEINLINE bool ShouldDisableExperimentalVM() const { return bDisableExperimentalVM; }
+	ENiagaraLwcTileUpdateMode GetLargeWorldCoordinateTileUpdateMode() const;
 
 	FORCEINLINE bool IsInitialOwnerVelocityFromActor() const { return bInitialOwnerVelocityFromActor; }
 
@@ -534,8 +557,11 @@ public:
 	FORCEINLINE void SetBakeOutRapidIterationOnCook(bool bBakeOut) { bBakeOutRapidIteration = bBakeOut; bBakeOutRapidIterationOnCook = bBakeOut; }
 	FORCEINLINE void SetTrimAttributesOnCook(bool bTrim) { bTrimAttributes = bTrim; bTrimAttributesOnCook = bTrim; }
 
-	/** returns true if the system, and it's underlying scripts support stat scopes and the collection of the timings */
-	NIAGARA_API bool SupportsStatScopedPerformanceMode() const;
+	/** Returns information on the availability of performance stat scopes */
+	NIAGARA_API ENiagaraPerformanceStateScopeMode GetPerformanceStateScopeMode() const;
+
+	/** Do we have any pending compilation requests or not */
+	bool NeedsRequestCompile() const { return RequestCompileStatus != ERequestCompileStatus::None; }
 
 protected:
 	/** When enable constant values are baked into the scripts while editing the system, this will increase iteration times but improve performance. */
@@ -569,11 +595,18 @@ protected:
 	UPROPERTY(EditAnywhere, AdvancedDisplay, Category = "Performance", meta = (DisplayName="Disable Debug Switches"))
 	uint32 bDisableDebugSwitchesOnCook : 1;
 
-	/* When set the system needs to compile before it can be activated. */
-	uint32 bNeedsRequestCompile : 1;
-
 	/** When enabled we compile for the edit path, which can result in slower system performance but faster editor responsiveness. */
 	uint32 bCompileForEdit : 1;
+
+	/** Used to track the status of compilation request, when using on demand they will initially be in RequestPendingOnDemand. */
+	enum class ERequestCompileStatus
+	{
+		None,
+		RequestPending,
+		RequestPendingOnDemand,
+		RequestPendingForcedRetry,
+	};
+	ERequestCompileStatus RequestCompileStatus = ERequestCompileStatus::None;
 
 public:
 	/** Subscriptions to definitions of parameters. */
@@ -629,10 +662,6 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Rendering", meta=(DisplayName="Default Render CustomDepth Pass", EditCondition="bOverrideRenderCustomDepth"))
 	uint8 bRenderCustomDepth : 1;
 
-	/** If true, disables optimized VM, if available */
-	UPROPERTY(EditAnywhere, AdvancedDisplay, Category = "Performance", meta = (DisplayName = "Disable Optimized VM"))
-	uint8 bDisableExperimentalVM : 1;
-
 private:
 	/*
 	When enabled we use the owner actor's velocity for the first frame.
@@ -640,6 +669,9 @@ private:
 	*/
 	UPROPERTY(EditAnywhere, AdvancedDisplay, Category = "System")
 	uint8 bInitialOwnerVelocityFromActor : 1 = true;
+
+	UPROPERTY(EditAnywhere, Category = Rendering, AdvancedDisplay, meta = (EditCondition = "bSupportLargeWorldCoordinates", EditConditionHides, DisplayAfter=bSupportLargeWorldCoordinates))
+	TOptional<ENiagaraLwcTileUpdateMode> LargeWorldCoordinateTileUpdateMode;
 
 public:
 	/**
@@ -653,6 +685,7 @@ public:
 	When enabled this is the default value set on the component.
 	Optionally write this 0-255 value to the stencil buffer in CustomDepth pass (Requires project setting or r.CustomDepth == 3)
 	*/
+
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, AdvancedDisplay, Category="Rendering", meta=(DisplayName="Default CustomDepthStencil Value", editcondition="bOverrideCustomDepthStencilWriteMask", UIMin = "0", UIMax = "255"))
 	int32 CustomDepthStencilValue = 0;
 
@@ -690,10 +723,6 @@ public:
 
 	/** Cache data & accessors from the compiled data, allows us to avoid per instance. */
 	NIAGARA_API void CacheFromCompiledData();
-
-#if WITH_EDITORONLY_DATA
-	bool NeedsRequestCompile() const { return bNeedsRequestCompile; }
-#endif
 
 	FORCEINLINE TConstArrayView<FNiagaraEmitterExecutionIndex> GetEmitterExecutionOrder() const { return MakeArrayView(EmitterExecutionOrder); }
 	FORCEINLINE TConstArrayView<FNiagaraRendererExecutionIndex> GetRendererPostTickOrder() const { return MakeArrayView(RendererPostTickOrder); }
@@ -742,6 +771,8 @@ public:
 	NIAGARA_API FBox GetFixedBounds() const;
 	FORCEINLINE void SetFixedBounds(const FBox& Box) { FixedBounds = Box;  }
 
+	FBox GetInitialStreamingBounds() const { return bUseInitialStreamingBounds ? InitialStreamingBounds : FBox(); }
+
 #if WITH_EDITOR
 	NIAGARA_API void SetEffectType(UNiagaraEffectType* EffectType);
 
@@ -758,8 +789,8 @@ public:
 
 	FORCEINLINE void GetMaxInstanceCounts(int32& OutSystemInstanceMax, int32& OutFXTypeInstanceMax, bool bBudgetAdjusted)const;
 	
-	NIAGARA_API FNiagaraPlatformSet& GetScalabilityPlatformSet() { return Platforms; }
-	NIAGARA_API const FNiagaraPlatformSet& GetScalabilityPlatformSet() const { return Platforms; }
+	FNiagaraPlatformSet& GetScalabilityPlatformSet() { return Platforms; }
+	const FNiagaraPlatformSet& GetScalabilityPlatformSet() const { return Platforms; }
 
 	/** Returns true if this emitter's platform filter allows it on this platform and quality level. */
 	NIAGARA_API bool IsAllowedByScalability() const;
@@ -785,8 +816,8 @@ public:
 	const FGuid& GetAssetGuid() const {return AssetGuid;};
 #endif
 
-	NIAGARA_API FORCEINLINE void RegisterActiveInstance();
-	NIAGARA_API FORCEINLINE void UnregisterActiveInstance();
+	FORCEINLINE void RegisterActiveInstance();
+	FORCEINLINE void UnregisterActiveInstance();
 	FORCEINLINE int32& GetActiveInstancesCount() { return ActiveInstances; }
 
 #if WITH_EDITORONLY_DATA
@@ -815,7 +846,7 @@ public:
 #endif
 
 	/** Access the code system state data. */
-	const FNiagaraSystemStateData& GetSystemStateData() const { return SystemStateData; }
+	const FNiagaraSystemStateData& GetSystemStateData() const;
 
 	/** Used for debug HUD / viewport to convey what mode we are running in */
 	NIAGARA_API const TCHAR* GetSystemStateModeString() const;
@@ -936,11 +967,28 @@ protected:
 
 	/** A multicast delegate that is called whenever the effect type or the effect type values are changed */
 	FOnScalabilityChanged OnScalabilityChangedDelegate;
+
+	// If true then we need to manually update the asset registry after the system is fully loaded
+	mutable bool bUpdateTagsAfterLoad = false;
 #endif
 
 	/** The fixed bounding box value for the whole system. When placed in the level and the bounding box is not visible to the camera, the effect is culled from rendering. */
 	UPROPERTY(EditAnywhere, Category = "System", meta = (SkipSystemResetOnChange = "true", EditCondition = "bFixedBounds"))
 	FBox FixedBounds;
+
+	UPROPERTY(EditAnywhere, Category = "System", meta = (InlineEditConditionToggle, SkipSystemResetOnChange = "true"))
+	bool bUseInitialStreamingBounds = false;
+
+	/**
+	Initial streaming bounds are only included when the streaming system asks for the inital bounds,
+	it is the union of the currently calculated generated bounds and these bounds.
+	Any future updates to the bounds in the streamer will use the component bounds only and not these bounds.
+	Setting initial streaming bounds can help in situations where textures do not stream in correctly as the
+	heuristic to updating the bounds inside the streaming system does not update them at all, or frequently enough.
+	This is generally an issue with dynamic bounds, if your system has fixed bounds it is unlikely you will need to use this.
+	*/
+	UPROPERTY(EditAnywhere, Category = "System", meta = (SkipSystemResetOnChange = "true", EditCondition = "bUseInitialStreamingBounds"))
+	FBox InitialStreamingBounds = FBox(FVector(-100), FVector(100));
 
 	UPROPERTY()
 	bool bNeedsGPUContextInitForDataInterfaces;
@@ -1080,7 +1128,7 @@ protected:
 	TUniquePtr<FNiagaraSystemStaticBuffers, FStaticBuffersDeletor> StaticBuffers;
 
 	UPROPERTY()
-	FNiagaraSystemStateData SystemStateData;
+	FInstancedStruct SystemStateDataStruct;
 
 	FRenderCommandFence WaitRenderCommandsFence;
 };

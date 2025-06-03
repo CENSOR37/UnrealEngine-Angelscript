@@ -363,6 +363,7 @@ protected:
 	void CheckIdle() const
 	{
 		check(WorkNotFinishedCounter.GetValue() == 0);
+		if (QueuedPool) FDebug::DumpStackTraceToLog(ELogVerbosity::Warning);
 		check(!QueuedPool);
 	}
 
@@ -373,6 +374,13 @@ protected:
 	* Abandon task if possible, returns true on success, false otherwise.
 	**/
 	virtual bool TryAbandonTask() = 0;
+
+	/**
+	* Mark the task as canceled (i.e. no longer needed).
+	**/
+	virtual void MarkAsCanceled()
+	{
+	}
 
 public:
 	/** Destructor, not legal when a task is in process */
@@ -483,6 +491,11 @@ public:
 				QueuedPool = 0;
 				return true;
 			}
+
+			if (!IsWorkDone())
+			{
+				MarkAsCanceled();
+			}
 		}
 		return false;
 	}
@@ -573,6 +586,24 @@ class FAsyncTask
 	/** User job embedded in this task */ 
 	TTask Task;
 
+	struct CMarkAsCanceled
+	{
+		template <typename TaskType>
+		auto Requires(TaskType& Task) -> decltype(
+			Task.MarkAsCanceled()
+		);
+	};
+
+	/**
+	* Optionally mark the task as canceled if supported.
+	**/
+	void MarkAsCanceled() final
+	{
+		if constexpr (TModels_V<CMarkAsCanceled, TTask>)
+		{
+			Task.MarkAsCanceled();
+		}
+	}
 public:
 	FAsyncTask()
 		: Task()

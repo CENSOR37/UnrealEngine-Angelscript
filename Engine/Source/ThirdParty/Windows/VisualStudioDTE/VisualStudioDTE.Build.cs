@@ -18,9 +18,7 @@ namespace UnrealBuildTool.Rules
 			PublicSystemIncludePaths.Add(ModuleDirectory);
 
 			if (!OperatingSystem.IsWindows() ||
-				Target.Platform != UnrealBuildTool.UnrealTargetPlatform.Win64 ||
-				Target.StaticAnalyzer == StaticAnalyzer.PVSStudio ||
-				Target.WindowsPlatform.Compiler.IsClang())
+				Target.Platform != UnrealTargetPlatform.Win64)
 			{
 				PublicDefinitions.Add("WITH_VISUALSTUDIO_DTE=0");
 			}
@@ -30,6 +28,7 @@ namespace UnrealBuildTool.Rules
 				string DteOlbPath;
 				if (TryGetDteOlbPath(out DteOlbPath))
 				{
+					ExtraRootPath = ("DteOlb", Path.GetDirectoryName(DteOlbPath));
 					TypeLibraries.Add(new TypeLibrary(DteOlbPath, "lcid(\"0\") raw_interfaces_only named_guids", "dte80a.tlh"));
 					PublicDefinitions.Add("WITH_VISUALSTUDIO_DTE=1");
 				}

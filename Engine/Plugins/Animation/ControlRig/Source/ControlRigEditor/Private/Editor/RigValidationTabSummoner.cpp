@@ -11,8 +11,8 @@
 
 const FName FRigValidationTabSummoner::TabID(TEXT("RigValidation"));
 
-FRigValidationTabSummoner::FRigValidationTabSummoner(const TSharedRef<FControlRigEditor>& InControlRigEditor)
-	: FWorkflowTabFactory(TabID, InControlRigEditor)
+FRigValidationTabSummoner::FRigValidationTabSummoner(const TSharedRef<IControlRigBaseEditor>& InControlRigEditor)
+	: FWorkflowTabFactory(TabID, InControlRigEditor->GetHostingApp())
 	, WeakControlRigEditor(InControlRigEditor)
 {
 	TabLabel = LOCTEXT("RigValidationTabLabel", "Rig Validation");
@@ -27,16 +27,23 @@ FRigValidationTabSummoner::FRigValidationTabSummoner(const TSharedRef<FControlRi
 TSharedRef<SWidget> FRigValidationTabSummoner::CreateTabBody(const FWorkflowTabSpawnInfo& Info) const
 {
 	ensure(WeakControlRigEditor.IsValid());
-
-	UControlRigBlueprint* RigBlueprint = Cast<UControlRigBlueprint>(WeakControlRigEditor.Pin()->GetBlueprintObj());
-	check(RigBlueprint);
+	TSharedRef<IRigVMEditor> EditorRef = WeakControlRigEditor.Pin()->SharedRigVMEditorRef();
+	TSharedPtr<FRigVMEditorBase> EditorPtr = StaticCastSharedPtr<FRigVMEditorBase>(EditorRef.ToSharedPtr());
 	
-	UControlRigValidator* Validator = RigBlueprint->Validator;
-	check(Validator);
+	if (TSharedPtr<FRigVMEditorBase> Editor = EditorPtr)
+	{
+		UControlRigBlueprint* RigBlueprint = Cast<UControlRigBlueprint>(Editor->GetRigVMBlueprint());
+		check(RigBlueprint);
+	
+		UControlRigValidator* Validator = RigBlueprint->Validator;
+		check(Validator);
 
-	TSharedRef<SControlRigValidationWidget> ValidationWidget = SNew(SControlRigValidationWidget, Validator);
-	Validator->SetControlRig(Cast<UControlRig>(RigBlueprint->GetObjectBeingDebugged()));
-	return ValidationWidget;
+		TSharedRef<SControlRigValidationWidget> ValidationWidget = SNew(SControlRigValidationWidget, Validator);
+		Validator->SetControlRig(Cast<UControlRig>(RigBlueprint->GetObjectBeingDebugged()));
+		return ValidationWidget;
+	}
+
+	return SNullWidget::NullWidget;
 }
 
 #undef LOCTEXT_NAMESPACE 

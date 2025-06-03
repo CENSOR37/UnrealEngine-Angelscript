@@ -165,9 +165,9 @@ public:
 		OutFormats.Append(SupportedFormatsCached);
 	}
 
-	virtual bool SupportsEncodeSpeed(FName Format) const override
+	virtual bool SupportsEncodeSpeed(FName Format, const ITargetPlatformSettings* TargetPlatform) const override
 	{
-		return GetBaseFormatObject(Format)->SupportsEncodeSpeed(Format);
+		return GetBaseFormatObject(Format)->SupportsEncodeSpeed(Format, TargetPlatform);
 	}
 
 	virtual bool CanAcceptNonF32Source(FName Format) const override
@@ -229,7 +229,7 @@ public:
 		}
 		return true;
 	}
-
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	bool CompressBaseImageTiled(
 		const FImage* Images,
 		uint32 NumImages,
@@ -283,6 +283,7 @@ public:
 
 		return GetBaseFormatObject(BuildSettings.TextureFormatName)->ReleaseTiling(BuildSettings, TilerSettings);
 	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 
 	virtual FCbObject ExportGlobalFormatConfig(const FTextureBuildSettings& BuildSettings) const override

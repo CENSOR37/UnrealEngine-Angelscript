@@ -2,12 +2,14 @@
 
 #include "DataLayer/DataLayerEditorSubsystem.h"
 #include "DataLayer/DataLayerAction.h"
+#include "DataLayer/DataLayerEditorState.h"
 #include "Containers/EnumAsByte.h"
 #include "Containers/StringConv.h"
 #include "Containers/UnrealString.h"
 #include "CoreGlobals.h"
 #include "Editor.h"
 #include "Editor/EditorEngine.h"
+#include "EditorState/EditorStateSubsystem.h"
 #include "Engine/Engine.h"
 #include "Engine/EngineTypes.h"
 #include "Engine/Level.h"
@@ -66,6 +68,8 @@
 #include "WorldPartition/DataLayer/WorldDataLayers.h"
 #include "WorldPartition/WorldPartition.h"
 #include "WorldPartition/IWorldPartitionEditorModule.h"
+#include "ActorPartition/PartitionActor.h"
+#include "ActorPartition/ActorPartitionSubsystem.h"
 
 class SWidget;
 
@@ -363,6 +367,9 @@ void UDataLayerEditorSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 
 	// Register actor descriptor loading filter
 	IWorldPartitionActorLoaderInterface::RegisterActorDescFilter(MakeShareable<IWorldPartitionActorLoaderInterface::FActorDescFilter>(new FDataLayerActorDescFilter(this)));
+
+	Collection.InitializeDependency<UEditorStateSubsystem>();
+	UEditorStateSubsystem::RegisterEditorStateType<UDataLayerEditorState>();
 }
 
 void UDataLayerEditorSubsystem::Deinitialize()
@@ -381,17 +388,22 @@ void UDataLayerEditorSubsystem::Deinitialize()
 	FActorPrimitiveColorHandler::Get().UnregisterPrimitiveColorHandler(NAME_CurrentDataLayerColor);
 	FActorPrimitiveColorHandler::Get().UnregisterPrimitiveColorHandler(NAME_ExternalDataLayerColor);
 #endif
+
+	UEditorStateSubsystem::UnregisterEditorStateType<UDataLayerEditorState>();
+}
+
+bool UDataLayerEditorSubsystem::ShouldHandleActor(AActor* InActor) const
+{
+	if (GIsReinstancing || InActor->bIsEditorPreviewActor || !InActor->IsPackageExternal() || !InActor->IsMainPackageActor() || !InActor->GetWorld() || (InActor->GetWorld() != GetWorld()))
+	{
+		return false;
+	}
+	return true;
 }
 
 const UExternalDataLayerInstance* UDataLayerEditorSubsystem::GetActorSpawningExternalDataLayerInstance(AActor* InActor) const
 {
-	if (GIsReinstancing || InActor->bIsEditorPreviewActor || !InActor->IsPackageExternal() || !InActor->IsMainPackageActor())
-	{
-		return nullptr;
-	}
-		
-	const UWorld* OwningWorld = InActor->GetWorld();
-	if (!OwningWorld || (OwningWorld != GetWorld()))
+	if (!ShouldHandleActor(InActor))
 	{
 		return nullptr;
 	}
@@ -402,6 +414,7 @@ const UExternalDataLayerInstance* UDataLayerEditorSubsystem::GetActorSpawningExt
 		return nullptr;
 	}
 
+	const UWorld* OwningWorld = InActor->GetWorld();
 	const UObject* OverrideSpawningLevelMountPointObject = ULevel::GetOverrideSpawningLevelMountPointObject();
 	const UExternalDataLayerManager* ExternalDataLayerManager = UExternalDataLayerManager::GetExternalDataLayerManager(OwningWorld);
 	
@@ -427,17 +440,25 @@ const UExternalDataLayerInstance* UDataLayerEditorSubsystem::GetActorSpawningExt
 	return ResolvedExternalDataLayerInstance;
 }
 
+void UDataLayerEditorSubsystem::MoveActorToExternalDataLayer(AActor* InActor, const UExternalDataLayerInstance* InExternalDataLayerInstance, bool bInNotifyFailureReason)
+{
+	FText FailureReason;
+	if (!FExternalDataLayerHelper::MoveActorsToExternalDataLayer({ InActor }, InExternalDataLayerInstance, &FailureReason))
+	{
+		if (bInNotifyFailureReason)
+		{
+			UE_LOG(LogWorldPartition, Warning, TEXT("%s"), *FailureReason.ToString());
+			LastWarningNotification = FailureReason;
+		}
+	}
+};
+
 void UDataLayerEditorSubsystem::OnActorPreSpawnInitialization(AActor* InActor)
 {
 	if (const UExternalDataLayerInstance* ExternalDataLayerInstance = GetActorSpawningExternalDataLayerInstance(InActor))
 	{
 		check(!InActor->GetExternalDataLayerAsset());
-		FText FailureReason;
-		if (!FExternalDataLayerHelper::MoveActorsToExternalDataLayer({ InActor }, ExternalDataLayerInstance, &FailureReason))
-		{
-			UE_LOG(LogWorldPartition, Warning, TEXT("%s"), *FailureReason.ToString());
-			LastWarningNotification = FailureReason;
-		}
+		MoveActorToExternalDataLayer(InActor, ExternalDataLayerInstance);
 	}
 }
 
@@ -445,7 +466,25 @@ void UDataLayerEditorSubsystem::OnEditorActorReplaced(AActor* InOldActor, AActor
 {
 	// Try to apply the current context on the new replacing actor
 	const bool bForceTryApply = true;
-	ApplyContext(InNewActor, bForceTryApply);
+	ApplyContext(InNewActor, bForceTryApply, InOldActor);
+
+	if (ShouldHandleActor(InNewActor))
+	{
+		// Here we repair the case where the actor package doesn't match the actor EDL asset.
+		// This can happen when using 'replace actor' as it reuses the old actor's package.
+		// In this case, choose the EDL from the package if any.
+		UPackage* ActorPackage = InNewActor->GetExternalPackage();
+		const UWorld* OwningWorld = InNewActor->GetWorld();
+		if (const UExternalDataLayerManager* ExternalDataLayerManager = UExternalDataLayerManager::GetExternalDataLayerManager(OwningWorld); ActorPackage && ExternalDataLayerManager)
+		{
+			const UExternalDataLayerAsset* PackageDataLayerAsset = ExternalDataLayerManager->GetMatchingExternalDataLayerAssetForObjectPath(ActorPackage->GetPathName());
+			if (PackageDataLayerAsset != InNewActor->GetExternalDataLayerAsset())
+			{
+				const UExternalDataLayerInstance* ExternalDataLayerInstance = ExternalDataLayerManager->GetExternalDataLayerInstance(PackageDataLayerAsset);
+				MoveActorToExternalDataLayer(InNewActor, ExternalDataLayerInstance);
+			}
+		}
+	}
 }
 
 void UDataLayerEditorSubsystem::OnNewActorsPlaced(UObject* InObjToUse, const TArray<AActor*>& InPlacedActors)
@@ -516,9 +555,9 @@ void UDataLayerEditorSubsystem::BeginDestroy()
 	Super::BeginDestroy();
 }
 
-void UDataLayerEditorSubsystem::ApplyContext(AActor* InActor, bool bInForceTryApply)
+void UDataLayerEditorSubsystem::ApplyContext(AActor* InActor, bool bInForceTryApply, AActor* InReplacedActor)
 {
-	if (GIsReinstancing || InActor->bIsEditorPreviewActor || !InActor->IsPackageExternal() || !InActor->IsMainPackageActor() || (InActor->GetWorld() != GetWorld()))
+	if (!ShouldHandleActor(InActor))
 	{
 		return;
 	}
@@ -532,22 +571,32 @@ void UDataLayerEditorSubsystem::ApplyContext(AActor* InActor, bool bInForceTryAp
 	// Try to apply context External Data Layer (this operation can fail if asset referencing validation fails)
 	const UExternalDataLayerAsset* CurrentExternalDataLayer = GetActorEditorContextCurrentExternalDataLayer();
 	const UExternalDataLayerAsset* ActorExternalDataLayerAsset = InActor->GetExternalDataLayerAsset();
-	if (CurrentExternalDataLayer && (ActorExternalDataLayerAsset != CurrentExternalDataLayer))
+	const UExternalDataLayerAsset* ReplacedActorExternalDataLayerAsset = InReplacedActor ? InReplacedActor->GetExternalDataLayerAsset() : nullptr;
+	if (CurrentExternalDataLayer)
 	{
-		// Don't apply if there's a valid override spawning External Data Layer (see OnActorPreSpawnInitialization)
-		const UExternalDataLayerInstance* SpawningExternalDataLayer = ULevel::GetOverrideSpawningLevelMountPointObject() ? GetActorSpawningExternalDataLayerInstance(InActor) : nullptr;
-		if (!SpawningExternalDataLayer || bInForceTryApply)
+		if (ActorExternalDataLayerAsset != CurrentExternalDataLayer)
 		{
-			UExternalDataLayerManager* ExternalDataLayerManager = UExternalDataLayerManager::GetExternalDataLayerManager(InActor);
-			if (const UExternalDataLayerInstance* CurrentExternalDataLayerInstance = CurrentExternalDataLayer ? ExternalDataLayerManager->GetExternalDataLayerInstance(CurrentExternalDataLayer) : nullptr)
+			// Don't apply if there's a valid override spawning External Data Layer (see OnActorPreSpawnInitialization)
+			const UExternalDataLayerInstance* SpawningExternalDataLayer = ULevel::GetOverrideSpawningLevelMountPointObject() ? GetActorSpawningExternalDataLayerInstance(InActor) : nullptr;
+			if (!SpawningExternalDataLayer || bInForceTryApply)
 			{
-				FText FailureReason;
-				if (!FExternalDataLayerHelper::MoveActorsToExternalDataLayer({ InActor }, CurrentExternalDataLayerInstance, &FailureReason))
+				UExternalDataLayerManager* ExternalDataLayerManager = UExternalDataLayerManager::GetExternalDataLayerManager(InActor);
+				if (const UExternalDataLayerInstance* CurrentExternalDataLayerInstance = CurrentExternalDataLayer ? ExternalDataLayerManager->GetExternalDataLayerInstance(CurrentExternalDataLayer) : nullptr)
 				{
-					UE_LOG(LogWorldPartition, Warning, TEXT("%s"), *FailureReason.ToString());
-					LastWarningNotification = FailureReason;
+					MoveActorToExternalDataLayer(InActor, CurrentExternalDataLayerInstance);
 				}
 			}
+		}
+	}
+	// When replacing an actor, try to match the replaced actor External Data Layer if there's none set in the Actor Editor Context
+	else if (ReplacedActorExternalDataLayerAsset && (ActorExternalDataLayerAsset != ReplacedActorExternalDataLayerAsset))
+	{
+		UExternalDataLayerManager* ExternalDataLayerManager = UExternalDataLayerManager::GetExternalDataLayerManager(InActor);
+		if (const UExternalDataLayerInstance* ReplacedExternalDataLayerInstance = ExternalDataLayerManager ? ExternalDataLayerManager->GetExternalDataLayerInstance(ReplacedActorExternalDataLayerAsset) : nullptr)
+		{
+			// As this is an attempt, no need to report failures
+			const bool bNotifyFailureReason = false;
+			MoveActorToExternalDataLayer(InActor, ReplacedExternalDataLayerInstance, bNotifyFailureReason);
 		}
 	}
 
@@ -600,7 +649,79 @@ void UDataLayerEditorSubsystem::OnExecuteActorEditorContextAction(UWorld* InWorl
 			break;
 		}
 	}
-}	
+}
+
+void UDataLayerEditorSubsystem::CaptureActorEditorContextState(UWorld* InWorld, UActorEditorContextStateCollection* InStateCollection) const
+{
+	UActorEditorContextDataLayerState* State = nullptr;
+
+	if (UDataLayerManager* DataLayerManager = UDataLayerManager::GetDataLayerManager(InWorld))
+	{
+		for (UDataLayerInstance* DataLayerInstance : DataLayerManager->GetActorEditorContextDataLayers())
+		{
+			if (const UDataLayerAsset* DataLayerAsset = DataLayerInstance->GetAsset())
+			{
+				if (State == nullptr)
+				{
+					State = NewObject<UActorEditorContextDataLayerState>(InStateCollection);
+				}
+
+				if (const UExternalDataLayerAsset* ExternalDataLayerAsset = Cast<UExternalDataLayerAsset>(DataLayerAsset))
+				{
+					State->ExternalDataLayerAsset = ExternalDataLayerAsset;
+				}
+				else
+				{
+					State->DataLayerAssets.Add(DataLayerAsset);
+				}
+			}
+		}
+	}
+
+	if (State)
+	{
+		InStateCollection->AddState(State);
+	}
+}
+
+void UDataLayerEditorSubsystem::RestoreActorEditorContextState(UWorld* InWorld, const UActorEditorContextStateCollection* InStateCollection)
+{
+	if (UDataLayerManager* DataLayerManager = UDataLayerManager::GetDataLayerManager(InWorld))
+	{
+		TSet<UDataLayerInstance*> CurrentDataLayers(DataLayerManager->GetActorEditorContextDataLayers());
+		TSet<const UDataLayerInstance*> DataLayersToRestore;
+
+		if (const UActorEditorContextDataLayerState* State = InStateCollection->GetState<UActorEditorContextDataLayerState>())
+		{
+			for (const TSoftObjectPtr<const UDataLayerAsset>& DLAsset : State->DataLayerAssets)
+			{
+				const UDataLayerInstance* DataLayerInstance = DataLayerManager->GetDataLayerInstanceFromAssetName(FName(DLAsset.ToString()));
+				if (DataLayerInstance && DataLayerInstance->CanBeInActorEditorContext())
+				{
+					DataLayersToRestore.Add(DataLayerInstance);
+				}
+			}
+		}
+
+		// Add DL instances not in current context
+		for (const UDataLayerInstance* DataLayerInstance : DataLayersToRestore)
+		{
+			if (!CurrentDataLayers.Contains(DataLayerInstance))
+			{
+				AddToActorEditorContext(const_cast<UDataLayerInstance*>(DataLayerInstance));
+			}
+		}
+
+		// Remove DL instances currently in the context but not in the state we are restoring
+		for (UDataLayerInstance* DataLayerInstance : CurrentDataLayers)
+		{
+			if (!DataLayersToRestore.Contains(DataLayerInstance))
+			{
+				RemoveFromActorEditorContext(DataLayerInstance);
+			}
+		}
+	}
+}
 
 bool UDataLayerEditorSubsystem::GetActorEditorContextDisplayInfo(UWorld* InWorld, FActorEditorContextClientDisplayInfo& OutDiplayInfo) const
 {
@@ -861,6 +982,22 @@ bool UDataLayerEditorSubsystem::SetParentDataLayerForDataLayersInternal(const TA
 bool UDataLayerEditorSubsystem::SetParentDataLayer(UDataLayerInstance* DataLayerInstance, UDataLayerInstance* ParentDataLayer)
 {
 	return SetParentDataLayerForDataLayersInternal({ DataLayerInstance }, ParentDataLayer);
+}
+
+void UDataLayerEditorSubsystem::SetDataLayerInitialRuntimeState(UDataLayerInstance* DataLayerInstance, EDataLayerRuntimeState InitialRuntimeState)
+{
+	if (DataLayerInstance)
+	{
+		DataLayerInstance->SetInitialRuntimeState(InitialRuntimeState);
+	}
+}
+
+void UDataLayerEditorSubsystem::SetDataLayerIsInitiallyVisible(UDataLayerInstance* DataLayerInstance, bool bIsInitiallyVisible)
+{
+	if (DataLayerInstance)
+	{
+		DataLayerInstance->SetIsInitiallyVisible(bIsInitiallyVisible);
+	}
 }
 
 bool UDataLayerEditorSubsystem::AddActorToDataLayer(AActor* Actor, UDataLayerInstance* DataLayerInstance)
@@ -1680,23 +1817,38 @@ UDataLayerInstance* UDataLayerEditorSubsystem::CreateDataLayerInstance(const FDa
 				if (UExternalDataLayerAsset* ExternalDataLayerAsset = Cast<UExternalDataLayerAsset>(Parameters.DataLayerAsset))
 				{
 					UWorld* OuterWorld = WorldDataLayers->GetTypedOuter<UWorld>();
-					UExternalDataLayerManager* ExternalDataLayerManager = UExternalDataLayerManager::GetExternalDataLayerManager(OuterWorld);
-					if (ExternalDataLayerManager && ExternalDataLayerManager->CanInjectExternalDataLayerAsset(ExternalDataLayerAsset))
+					if (UExternalDataLayerManager* ExternalDataLayerManager = UExternalDataLayerManager::GetExternalDataLayerManager(OuterWorld))
 					{
-						const bool bAllowCreate = true;
-						if (AWorldDataLayers* EDLWorldDataLayers = ExternalDataLayerManager->GetWorldDataLayers(ExternalDataLayerAsset, bAllowCreate))
+						FText FailureReason;
+						if (ExternalDataLayerManager->CanInjectExternalDataLayerAsset(ExternalDataLayerAsset, &FailureReason))
 						{
-							UExternalDataLayerInstance* ExternalDataLayerInstance = EDLWorldDataLayers->GetExternalDataLayerInstance(ExternalDataLayerAsset);
-							if (ensure(!ExternalDataLayerInstance))
+							const bool bAllowCreate = true;
+							if (AWorldDataLayers* EDLWorldDataLayers = ExternalDataLayerManager->GetWorldDataLayers(ExternalDataLayerAsset, bAllowCreate))
 							{
-								// Create External Data Layer Instance
-								ExternalDataLayerInstance = EDLWorldDataLayers->CreateDataLayer<UExternalDataLayerInstance>(ExternalDataLayerAsset);
-								if (ExternalDataLayerInstance && ExternalDataLayerManager->InjectExternalDataLayer(ExternalDataLayerAsset))
+								UExternalDataLayerInstance* ExternalDataLayerInstance = EDLWorldDataLayers->GetExternalDataLayerInstance(ExternalDataLayerAsset);
+								if (ensure(!ExternalDataLayerInstance))
 								{
-									NewDataLayerInstance = const_cast<UExternalDataLayerInstance*>(ExternalDataLayerManager->GetExternalDataLayerInstance(ExternalDataLayerAsset));
-									ensure(NewDataLayerInstance == ExternalDataLayerInstance);
+									// Create External Data Layer Instance
+									ExternalDataLayerInstance = EDLWorldDataLayers->CreateDataLayer<UExternalDataLayerInstance>(ExternalDataLayerAsset);
+									if (ensure(ExternalDataLayerInstance))
+									{
+										if (ExternalDataLayerManager->InjectExternalDataLayer(ExternalDataLayerAsset))
+										{
+											NewDataLayerInstance = const_cast<UExternalDataLayerInstance*>(ExternalDataLayerManager->GetExternalDataLayerInstance(ExternalDataLayerAsset));
+											ensure(NewDataLayerInstance == ExternalDataLayerInstance);
+										}
+										else
+										{
+											UE_LOG(LogDataLayerEditorSubsystem, Warning, TEXT("[EDL %s] Failed to inject External Data Layer."), *ExternalDataLayerAsset->GetName());
+										}
+									}
 								}
 							}
+						}
+						else
+						{
+							UE_LOG(LogDataLayerEditorSubsystem, Warning, TEXT("%s"), *FailureReason.ToString());
+							LastWarningNotification = FailureReason;
 						}
 					}
 					UE_CLOG(!NewDataLayerInstance, LogDataLayerEditorSubsystem, Error, TEXT("[EDL %s] Failed to create External Data Layer Instance."), *ExternalDataLayerAsset->GetName());
@@ -1939,6 +2091,100 @@ bool UDataLayerEditorSubsystem::SetDataLayerShortName(UDataLayerInstance* DataLa
 	}
 
 	return false;
+}
+
+bool UDataLayerEditorSubsystem::MoveActorToDataLayers(AActor* InActor, const TArray<UDataLayerInstance*>& InDataLayerInstances)
+{
+	UWorld* World = GetWorld();
+	UDataLayerManager* DataLayerManager = UDataLayerManager::GetDataLayerManager(World);
+	if (!DataLayerManager)
+	{
+		return false;
+	}
+
+	TSet<UDataLayerInstance*> AllDataLayerInstance(DataLayerManager->GetDataLayerInstances());
+	for (UDataLayerInstance* DataLayerInstance : InDataLayerInstances)
+	{
+		if (!AllDataLayerInstance.Contains(DataLayerInstance))
+		{
+			UE_LOG(LogWorldPartition, Warning, TEXT("Can't move actor %s to Data Layers: Invalid Data Layer %s"), *InActor->GetActorNameOrLabel(), *DataLayerInstance->GetDataLayerShortName());
+			return false;
+		}
+	}
+
+	TSet<const UDataLayerInstance*> ActorDataLayers(InActor->GetDataLayerInstances());
+	TSet<const UDataLayerInstance*> NewDataLayers(InDataLayerInstances);
+	if ((ActorDataLayers.Num() == NewDataLayers.Num()) &&
+		(ActorDataLayers.Intersect(NewDataLayers).Num() == ActorDataLayers.Num()))
+	{
+		return true;
+	}
+
+	// Data Layers of partition actors impact their name. In this case, use a dedicated function that will do the move operation.
+	APartitionActor* PartitionActor = Cast<APartitionActor>(InActor);
+	if (PartitionActor && PartitionActor->IsPartitionActorNameAffectedByDataLayers())
+	{
+		UActorPartitionSubsystem* ActorPartitionSubsystem = UWorld::GetSubsystem<UActorPartitionSubsystem>(World);
+		if (!ActorPartitionSubsystem || !ActorPartitionSubsystem->MoveActorToDataLayers(PartitionActor, InDataLayerInstances))
+		{
+			return false;
+		}
+	}
+	else
+	{
+		// Test moving from/to new External Data Layer
+		const UExternalDataLayerAsset* OldExternalDataLayerAsset = InActor->GetExternalDataLayerAsset();
+		const UDataLayerInstance* const* ExternalDataLayerInstance = Algo::FindByPredicate(InDataLayerInstances, [](const UDataLayerInstance* DataLayerInstance) { return DataLayerInstance->IsA<UExternalDataLayerInstance>(); });
+		const UExternalDataLayerInstance* NewExternalDataLayerInstance = ExternalDataLayerInstance ? Cast<UExternalDataLayerInstance>(*ExternalDataLayerInstance) : nullptr;
+		const UExternalDataLayerAsset* NewExternalDataLayerAsset = NewExternalDataLayerInstance ? NewExternalDataLayerInstance->GetExternalDataLayerAsset() : nullptr;
+		constexpr bool bAllowNonUserManaged = true;
+		FMoveToExternalDataLayerParams Params(NewExternalDataLayerInstance, bAllowNonUserManaged);
+		if ((OldExternalDataLayerAsset != NewExternalDataLayerAsset))
+		{
+			FText FailureReason;
+			if (!FExternalDataLayerHelper::CanMoveActorsToExternalDataLayer({ InActor }, Params, &FailureReason))
+			{
+				UE_LOG(LogWorldPartition, Warning, TEXT("Can't move actor %s to External Data Layer. %s"), *InActor->GetName(), *FailureReason.ToString());
+				return false;
+			}
+		}
+
+		// Move to new Data Layers (except for the External Data Layer)
+		RemoveActorFromAllDataLayers(InActor);
+		for (UDataLayerInstance* DataLayerInstance : InDataLayerInstances)
+		{
+			if (!DataLayerInstance->IsA<UExternalDataLayerInstance>())
+			{
+				AddActorToDataLayer(InActor, DataLayerInstance);
+			}
+		}
+		// Move to new External Data Layer
+		if (OldExternalDataLayerAsset != NewExternalDataLayerAsset)
+		{
+			verify(FExternalDataLayerHelper::MoveActorsToExternalDataLayer({ InActor }, Params));
+		}
+	}
+	return true;
+}
+
+bool UDataLayerEditorSubsystem::ApplyActorEditorContextDataLayersToActors(const TArray<AActor*>& InActors)
+{
+	UDataLayerManager* DataLayerManager = UDataLayerManager::GetDataLayerManager(GetWorld());
+	if (!DataLayerManager)
+	{
+		return false;
+	}
+	TArray<UDataLayerInstance*> DataLayerInstances = DataLayerManager->GetActorEditorContextDataLayers();
+
+	bool bSuccess = true;
+	for (AActor* Actor : InActors)
+	{
+		if (!MoveActorToDataLayers(Actor, DataLayerInstances))
+		{
+			bSuccess = false;
+		}
+	}
+	return bSuccess;
 }
 
 //~ Begin Deprecated

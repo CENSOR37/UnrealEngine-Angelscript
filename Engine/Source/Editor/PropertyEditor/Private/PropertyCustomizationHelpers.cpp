@@ -3,6 +3,7 @@
 #include "PropertyCustomizationHelpers.h"
 #include "IDetailChildrenBuilder.h"
 #include "Widgets/Text/STextBlock.h"
+#include "Framework/Application/SlateApplication.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Engine/Texture.h"
 #include "Factories/Factory.h"
@@ -38,6 +39,7 @@
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "ObjectTools.h"
 #include "PropertyPermissionList.h"
+#include "PropertyNode.h"
 #include "Reflection/FunctionUtils.h"
 #include "ScopedTransaction.h"
 #include "Settings/BlueprintEditorProjectSettings.h"
@@ -58,7 +60,7 @@ namespace PropertyCustomizationHelpers
 			, _IsFocusable( true )
 		{}
 			SLATE_ATTRIBUTE( FText, Text )
-			SLATE_ARGUMENT( const FSlateBrush*, Image )
+			SLATE_ATTRIBUTE( const FSlateBrush*, Image )
 			SLATE_EVENT( FSimpleDelegate, OnClickAction )
 
 			/** Sometimes a button should only be mouse-clickable and never keyboard focusable. */
@@ -102,6 +104,19 @@ namespace PropertyCustomizationHelpers
 	private:
 		FSimpleDelegate OnClickAction;
 	};
+
+	TSharedRef<SWidget> MakeCustomButton(const FSlateBrush* IconBrush, FSimpleDelegate OnClicked,
+		TAttribute<FText> ToolTipText, TAttribute<bool> IsEnabled, TAttribute<EVisibility> IsVisible)
+	{
+		return
+			SNew(SPropertyEditorButton)
+			.Text(ToolTipText)
+			.Image(IconBrush)
+			.OnClickAction(OnClicked)
+			.IsEnabled(IsEnabled)
+			.Visibility(IsVisible)
+			.IsFocusable(false);
+	}
 
 	TSharedRef<SWidget> MakeResetButton(FSimpleDelegate OnResetClicked, TAttribute<FText> OptionalToolTipText /*= FText()*/, TAttribute<bool> IsEnabled /*= true*/)
 	{
@@ -197,18 +212,19 @@ namespace PropertyCustomizationHelpers
 			.IsFocusable( false );
 	}
 
-	TSharedRef<SWidget> MakeSetOptionalButton(FSimpleDelegate OnSetOptionalClicked, TAttribute<FText> OptionalToolTipText, TAttribute<bool> IsEnabled)
+	TSharedRef<SWidget> MakeSetOptionalButton(FOnSetOptional OnSetOptional, TAttribute<FText> OptionalToolTipText, TAttribute<bool> IsEnabled)
 	{
 		// Custom widget for this button as it has no image and should fill a larger space
 		return SNew(SBox)
 			.HAlign(HAlign_Left)
 			.VAlign(VAlign_Center)
+			.IsEnabled(IsEnabled)
 			.ToolTipText(OptionalToolTipText.Get().IsEmpty() ? LOCTEXT("SetOptionalButtonToolTipText", "Set Optional to default value.") : OptionalToolTipText)
 			[
 				SNew(SButton)
 				.ButtonStyle(FAppStyle::Get(), "Button")
-				.OnClicked_Lambda([OnSetOptionalClicked](){
-					OnSetOptionalClicked.ExecuteIfBound();
+				.OnClicked_Lambda([OnSetOptional](){
+					OnSetOptional.ExecuteIfBound(nullptr, nullptr);
 					return FReply::Handled();
 				})
 				.Text(LOCTEXT("SetButtonText", "Set to Value"))
@@ -217,13 +233,74 @@ namespace PropertyCustomizationHelpers
 			];
 	}
 
-	TSharedRef<SWidget> MakeClearOptionalButton(FSimpleDelegate OnClearOptionalClicked, TAttribute<FText> OptionalToolTipText, TAttribute<bool> IsEnabled)
+	TSharedRef<SWidget> MakePickOptionalButton(FOnSetOptional OnSetOptional, FSimpleDelegate OnClearOptional, const TSharedRef<FPropertyNode>& PropertyNode, TAttribute<FText> OptionalToolTipText, TAttribute<bool> IsEnabled)
+	{
+		const FOptionalProperty* OptionalProperty = CastField<FOptionalProperty>(PropertyNode->GetProperty());
+		const FProperty* ValueProperty = OptionalProperty->GetValueProperty();
+
+		const UClass* MetaClass = UObject::StaticClass();
+		const UClass* RequiredInterface = nullptr;
+		const UClass* SelectedClass = nullptr;
+
+		if(const FInterfaceProperty* InterfaceProperty = CastField<FInterfaceProperty>(ValueProperty))
+		{
+			RequiredInterface = InterfaceProperty->InterfaceClass;
+		}
+		else if (ValueProperty->IsA(FClassProperty::StaticClass()) || ValueProperty->IsA(FSoftClassProperty::StaticClass()))
+		{
+			MetaClass = ValueProperty->IsA(FClassProperty::StaticClass())
+				? CastFieldChecked<FClassProperty>(ValueProperty)->MetaClass
+				: CastFieldChecked<FSoftClassProperty>(ValueProperty)->MetaClass;
+			RequiredInterface = ValueProperty->GetOwnerProperty()->GetClassMetaData(TEXT("MustImplement"));
+		}
+		else if (ValueProperty->IsA(FObjectProperty::StaticClass()) || ValueProperty->IsA(FSoftObjectProperty::StaticClass()))
+		{
+			MetaClass = ValueProperty->IsA(FObjectProperty::StaticClass())
+				? CastFieldChecked<FObjectProperty>(ValueProperty)->PropertyClass
+				: CastFieldChecked<FSoftObjectProperty>(ValueProperty)->PropertyClass;
+
+			// Verse generated interfaces are not fully supported yet, for now they are stored in FObjectProperty metadata
+			RequiredInterface = ValueProperty->GetOwnerProperty()->GetClassMetaData(TEXT("ObjectMustImplement"));
+		}
+
+		TWeakPtr<FPropertyNode> WeakPropertyNode = PropertyNode;
+
+		uint8* ValueAddress = nullptr;
+		const bool bMultipleValues = PropertyNode->GetSingleReadAddress(ValueAddress) == FPropertyAccess::MultipleValues;
+
+		return SNew(SPropertyEditorClass)
+			.MetaClass(MetaClass)
+			.RequiredInterface(RequiredInterface)
+			.AllowAbstract(false)
+			.AllowNone(bMultipleValues) // selecting `None` is how we clear multiple-values
+			.ShowTree(false)
+			.SelectedClass(SelectedClass)
+			.IsEnabled(IsEnabled)
+			.ToolTipText(OptionalToolTipText.Get().IsEmpty() ? LOCTEXT("PickOptionalButtonToolTipText", "Pick a value to set this Optional to.") : OptionalToolTipText)
+			.OnSetClass_Lambda([OnSetOptional, OnClearOptional, WeakPropertyNode] (const UClass* SelectedClass){
+					if (WeakPropertyNode.IsValid())
+					{
+						if (SelectedClass)
+						{
+							OnSetOptional.ExecuteIfBound(nullptr, SelectedClass);
+						}
+						else
+						{
+							OnClearOptional.ExecuteIfBound();
+						}
+					}
+				})
+			.InvalidObjectDisplayText("Set to Value")
+			.bIsMultiOptionalSetter(true);
+	}
+
+	TSharedRef<SWidget> MakeClearOptionalButton(FSimpleDelegate OnClearOptional, TAttribute<FText> OptionalToolTipText, TAttribute<bool> IsEnabled)
 	{
 		return
 			SNew(SPropertyEditorButton)
 			.Text(OptionalToolTipText.Get().IsEmpty() ? LOCTEXT("ClearOptionalButtonToolTipText", "Clear Optional") : OptionalToolTipText)
 			.Image(FAppStyle::Get().GetBrush("Icons.X"))
-			.OnClickAction(OnClearOptionalClicked)
+			.OnClickAction(OnClearOptional)
 			.IsEnabled(IsEnabled)
 			.IsFocusable(false);
 	}
@@ -342,7 +419,7 @@ namespace PropertyCustomizationHelpers
 							FEditorScriptExecutionGuard ScriptGuard;
 							UEditorEngine* EditorEngine = Cast<UEditorEngine>(GEngine);
 							UObject* WorldContextObject = EditorEngine->GetEditorWorldContext().World();
-							TStrongObjectPtr<UObject> CDO(Function->GetOwnerClass()->ClassDefaultObject);
+							TStrongObjectPtr<UObject> CDO(Function->GetOwnerClass()->GetDefaultObject(false));
 							CDO->ProcessEvent(Function, &WorldContextObject);
 						}
 						else
@@ -521,14 +598,19 @@ namespace PropertyCustomizationHelpers
 			];
 	}
 
-	TSharedRef<SWidget> MakeBrowseButton( FSimpleDelegate OnFindClicked, TAttribute<FText> OptionalToolTipText, TAttribute<bool> IsEnabled, const bool IsActor)
+	TSharedRef<SWidget> MakeBrowseButton( FSimpleDelegate OnFindClicked, TAttribute<FText> OptionalToolTipText, TAttribute<bool> IsEnabled, const bool IsActor, const TAttribute<const FSlateBrush*>& InIconOverride)
 	{
-		const FSlateBrush* BrowseIcon = IsActor ? FAppStyle::Get().GetBrush("Icons.SelectInViewport") : FAppStyle::Get().GetBrush("Icons.BrowseContent");
+		TAttribute<const FSlateBrush*> IconAttribute = InIconOverride;
+
+		if (!IconAttribute.IsSet())
+		{
+			IconAttribute = IsActor ? FAppStyle::Get().GetBrush("Icons.SelectInViewport") : FAppStyle::Get().GetBrush("Icons.BrowseContent");
+		}
 
 		return
 			SNew( SPropertyEditorButton )
 			.Text( OptionalToolTipText.Get().IsEmpty() ? LOCTEXT( "BrowseButtonToolTipText", "Browse to Asset in Content Browser") : OptionalToolTipText )
-			.Image(BrowseIcon)
+			.Image( IconAttribute )
 			.OnClickAction( OnFindClicked )
 			.IsEnabled(IsEnabled)
 			.IsFocusable( false );
@@ -644,7 +726,7 @@ namespace PropertyCustomizationHelpers
 			.OnUseSelected(OnUseSelected);
 	}
 
-	TSharedRef<SWidget> MakeActorPickerWithMenu(AActor* const InitialActor, const bool AllowClear, const bool AllowPickingLevelInstanceContent, FOnShouldFilterActor ActorFilter, FOnActorSelected OnSet, FSimpleDelegate OnClose, FSimpleDelegate OnUseSelected, bool bDisplayUseSelected)
+	TSharedRef<SWidget> MakeActorPickerWithMenu(AActor* const InitialActor, const bool AllowClear, const bool AllowPickingLevelInstanceContent, FOnShouldFilterActor ActorFilter, FOnActorSelected OnSet, FSimpleDelegate OnClose, FSimpleDelegate OnUseSelected, bool bDisplayUseSelected, bool bShowTransient)
 	{
 		return
 			SNew(SPropertyMenuActorPicker)
@@ -655,7 +737,8 @@ namespace PropertyCustomizationHelpers
 			.OnSet(OnSet)
 			.OnClose(OnClose)
 			.OnUseSelected(OnUseSelected)
-			.DisplayUseSelected(bDisplayUseSelected);
+			.DisplayUseSelected(bDisplayUseSelected)
+			.ShowTransient(bShowTransient);
 	}
 
 	TSharedRef<SWidget> MakeComponentPickerWithMenu( UActorComponent* const InitialComponent, const bool AllowClear, FOnShouldFilterActor ActorFilter, FOnShouldFilterComponent ComponentFilter, FOnComponentSelected OnSet, FSimpleDelegate OnClose )
@@ -815,14 +898,14 @@ void SObjectPropertyEntryBox::Construct( const FArguments& InArgs )
 		PropertyHandle = InArgs._PropertyHandle;
 
 		// check if the property metadata wants us to display a thumbnail
-		const FString& DisplayThumbnailString = PropertyHandle->GetProperty()->GetMetaData(TEXT("DisplayThumbnail"));
+		const FString& DisplayThumbnailString = PropertyHandle->GetMetaData(TEXT("DisplayThumbnail"));
 		if(DisplayThumbnailString.Len() > 0)
 		{
 			bDisplayThumbnail = DisplayThumbnailString == TEXT("true");
 		}
 
 		// check if the property metadata has an override to the thumbnail size
-		const FString& ThumbnailSizeString = PropertyHandle->GetProperty()->GetMetaData(TEXT("ThumbnailSize"));
+		const FString& ThumbnailSizeString = PropertyHandle->GetMetaData(TEXT("ThumbnailSize"));
 		if ( ThumbnailSizeString.Len() > 0 )
 		{
 			FVector2D ParsedVector;

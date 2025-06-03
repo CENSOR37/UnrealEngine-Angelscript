@@ -10,6 +10,7 @@
 #include "HAL/FileManager.h"
 #include "Misc/Paths.h"
 #include "GenericPlatform/GenericPlatformCrashContext.h"
+#include "GenericPlatform/GenericPlatformProcess.h"
 
 UE_PUSH_MACRO("TEXT")
 #undef TEXT
@@ -23,6 +24,8 @@ extern "C"
 }
 THIRD_PARTY_INCLUDES_END
 UE_POP_MACRO("TEXT")
+
+DEFINE_LOG_CATEGORY(LogGFNWrapper);
 
 bool GeForceNOWWrapper::bIsSdkInitialized = false;
 
@@ -81,7 +84,10 @@ GeForceNOWWrapper& GeForceNOWWrapper::Get()
 	static bool bIsMockGFN = FParse::Param(FCommandLine::Get(), TEXT("MockGFN"));
 	static bool IsFileMock = IFileManager::Get().FileExists(TEXT("mockgfn.txt"));
 
-	bIsMockGFN = bIsMockGFN || IsFileMock;
+	if (bIsMockGFN && !IsFileMock)
+	{
+		UE_LOG(LogGFNWrapper, Warning, TEXT("[GeForceNOWWrapper::IsRunningMockGFN] MockGFN was enabled but no mockgfn file is found. Please create mockgfn.txt file before launching with mockgfn logic."));
+	}
 #else
 	static bool bIsMockGFN = false;
 #endif
@@ -96,13 +102,9 @@ GeForceNOWWrapper& GeForceNOWWrapper::Get()
 		Singleton = new GeForceNOWWrapper();
 	}
 
-	if (bIsSdkInitialized)
+	if (bIsSdkInitialized || IsRunningMockGFN())
 	{
-		return gfnSuccess;
-	}
-
-	if (IsRunningMockGFN())
-	{
+		FPlatformProcess::LaunchURLOverrideDelegate.BindRaw(Singleton, &GeForceNOWWrapper::HandleLaunchURL);
 		bIsSdkInitialized = true;
 		return gfnSuccess;
 	}
@@ -143,7 +145,9 @@ bool GeForceNOWWrapper::InitializeActionZoneProcessor()
 
 	if (bIsSdkInitialized)
 	{
+		FPlatformProcess::LaunchURLOverrideDelegate.Unbind();
 		bIsSdkInitialized = false;
+		
 		return GfnShutdownSdk();
 	}
 	else
@@ -337,10 +341,38 @@ GfnRuntimeError GeForceNOWWrapper::GetTitlesAvailable(FString& OutAvailableTitle
 	return ErrorCode;
 }
 
+bool GeForceNOWWrapper::OpenURLOnClient(const TCHAR* URL, int32& OutErrorCode)
+{
+	const GfnRuntimeError Result = GfnOpenURLOnClient(TCHAR_TO_ANSI(URL));
+
+	if (GFNSDK_FAILED(Result))
+	{
+		OutErrorCode = Result;
+		return false;
+	}
+
+	return true;
+}
+
 GfnRuntimeError GeForceNOWWrapper::IsTitleAvailable(const FString& InTitleID, bool& OutbIsAvailable) const
 {
 	GfnRuntimeError ErrorCode = GfnIsTitleAvailable(TCHAR_TO_ANSI(*InTitleID), &OutbIsAvailable);
 	return ErrorCode;
+}
+
+void GeForceNOWWrapper::HandleLaunchURL(const TCHAR* URL)
+{
+	if (URL == nullptr)
+	{
+		UE_LOG(LogGFNWrapper, Display, TEXT("[GeForceNOWWrapper::HandleLaunchURL] Failed to open URL, the provided URL string is empty"));
+		return;
+	}
+
+	int32 ErrorCode = 0;
+	if (!GeForceNOWWrapper::OpenURLOnClient(URL, ErrorCode))
+	{
+		UE_LOG(LogGFNWrapper, Display, TEXT("[GeForceNOWWrapper::HandleLaunchURL] Unable to send URL request to client. Error: %d"), ErrorCode);
+	}
 }
 
 GfnRuntimeError GeForceNOWWrapper::Free(const char** data) const

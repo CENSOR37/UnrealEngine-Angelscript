@@ -3,8 +3,10 @@
 #include "Misc/Build.h"
 #include "PlayerCore.h"
 #include "Containers/ChunkedArray.h"
+#include "Misc/Optional.h"
 #include "Misc/FrameRate.h"
 #include "Misc/Timecode.h"
+#include "Math/BigInt.h"
 
 #include "Demuxer/ParserISO14496-12.h"
 
@@ -12,7 +14,8 @@
 #include "Utilities/UtilsMP4.h"
 #include "Utilities/UtilsMPEG.h"
 #include "Utils/MPEG/ElectraUtilsMPEGAudio.h"
-#include "Utils/MPEG/ElectraUtilsMPEGVideo.h"
+#include "Utils/MPEG/ElectraUtilsMPEGVideo_H264.h"
+#include "Utils/MPEG/ElectraUtilsMPEGVideo_H265.h"
 #include "Utilities/ISO639-Map.h"
 #include "InfoLog.h"
 #include "Player/AdaptivePlayerMetadataKeynames.h"
@@ -146,7 +149,7 @@ namespace Electra
 				}
 				else
 				{
-					return FString((const char*)SrcBuf.GetData());
+					return FString::ConstructFromPtrSize((const char*)SrcBuf.GetData(), SrcBuf.Num());
 				}
 			};
 
@@ -537,7 +540,7 @@ namespace Electra
 		{
 			return FString::Printf(TEXT("%c%c%c%c"), TCHAR(InBoxName[0]?InBoxName[0]:'?'), TCHAR(InBoxName[1]?InBoxName[1]:'?'), TCHAR(InBoxName[2]?InBoxName[2]:'?'), TCHAR(InBoxName[3]?InBoxName[3]:'?'));
 		}
-		
+
 		FString GetBoxName() const
 		{
 			return GetBoxNameString(DbgBoxName);
@@ -821,7 +824,7 @@ namespace Electra
 		 * Track Reference types - https://developer.apple.com/documentation/quicktime-file-format/track_reference_type_atom
 		 */
 		static const IParserISO14496_12::FBoxType kTrackRef_tmcd = MAKE_BOX_ATOM('t', 'm', 'c', 'd');
-		
+
 		/**
 		 * Sample grouping types
 		 */
@@ -1511,9 +1514,9 @@ namespace Electra
 			return Timescale;
 		}
 
-		const FString& GetLanguage() const
+		const BCP47::FLanguageTag& GetLanguageTag() const
 		{
-			return Lang639_1;
+			return LanguageTag;
 		}
 
 	private:
@@ -1550,7 +1553,7 @@ namespace Electra
 			Language[1] = (char)(0x60 + ((Value16 & 0x03e0) >> 5));
 			Language[2] = (char)(0x60 + (Value16 & 0x001f));
 			// Try to map the ISO-639-2T language code to the shorter ISO-639-1 code if possible.
-			Lang639_1 = ISO639::MapTo639_1(FString::ConstructFromPtrSize(Language, FMEDIA_STATIC_ARRAY_COUNT(Language)));
+			/*bool bSuccess =*/ BCP47::ParseRFC5646Tag(LanguageTag, FString::ConstructFromPtrSize(Language, FMEDIA_STATIC_ARRAY_COUNT(Language)));
 			RETURN_IF_ERROR(ParseInfo->Reader()->Read(Value16));				// pre_defined (in QuickTime this held 'Quality')
 			return Error;
 		}
@@ -1559,7 +1562,7 @@ namespace Electra
 		uint64		Duration;
 		uint32		Timescale;
 		char		Language[3];
-		FString		Lang639_1;
+		BCP47::FLanguageTag LanguageTag;
 	};
 
 
@@ -1936,11 +1939,22 @@ namespace Electra
 			RETURN_IF_ERROR(FMP4BoxFull::ReadAndParseAttributes(ParseInfo));
 			if ((Flags & 1) == 0)
 			{
-				uint32 BytesRemaining = BoxSize - (ParseInfo->Reader()->GetCurrentReadOffset() - StartOffset);
-				RETURN_IF_ERROR(ParseInfo->Reader()->ReadString(LocationUTF8, BytesRemaining));
+				uint32 LocationLen = BoxSize - (ParseInfo->Reader()->GetCurrentReadOffset() - StartOffset);
+				RETURN_IF_ERROR(ParseInfo->Reader()->ReadString(LocationUTF8, LocationLen));
 			}
-			// Ideally this has now all bytes of this box consumed. That's not a requirement but should be the case.
-			check(0 == BoxSize - (ParseInfo->Reader()->GetCurrentReadOffset() - StartOffset));
+			/*
+				Ideally this has now all bytes of this box consumed. That's not a requirement but should be the case.
+				There are malformed `url ` boxes out there that violate the standard by providing a location despite
+				the flag being 1 as per 8.7.2.3:
+						one flag is defined (x000001) which means that the media data
+						is in the same file as the Box containing this data reference. If this flag is set, the DataEntryUrlBox
+						shall be used and no string is present; the box terminates with the entry-flags field.
+			*/
+			uint32 BytesRemaining = BoxSize - (ParseInfo->Reader()->GetCurrentReadOffset() - StartOffset);
+			if (BytesRemaining)
+			{
+				RETURN_IF_ERROR(ParseInfo->Reader()->ReadBytes(nullptr, BytesRemaining));
+			}
 			return Error;
 		}
 
@@ -2290,7 +2304,7 @@ namespace Electra
 		uint32 GetTimeScale() const { return TimeScale; }
 		uint32 GetFrameDuration() const { return FrameDuration; }
 		uint32 GetNumberOfFrames() const { return NumberOfFrames; }
-		
+
 	private:
 		FMP4BoxTimecodeSampleEntry() = delete;
 		FMP4BoxTimecodeSampleEntry(const FMP4BoxTimecodeSampleEntry&) = delete;
@@ -2310,7 +2324,7 @@ namespace Electra
 			RETURN_IF_ERROR(ParseInfo->Reader()->Read(FrameDuration));
 			RETURN_IF_ERROR(ParseInfo->Reader()->Read(NumberOfFrames));
 			RETURN_IF_ERROR(ParseInfo->Reader()->Read(Reserved8));
-			
+
 			// Next would be (optional) source reference atom.
 			const int64 NowAt = ParseInfo->Reader()->GetCurrentReadOffset();
 			int32 BytesRemaining = static_cast<int32>(BoxSize - (NowAt - StartOffset));
@@ -2327,7 +2341,7 @@ namespace Electra
 			}
 			return Error;
 		}
-		
+
 		uint32 Flags = 0;
 		uint32 TimeScale = 0;
 		uint32 FrameDuration = 0;
@@ -2838,7 +2852,7 @@ namespace Electra
 		{
 		}
 
-		const ElectraDecodersUtil::MPEG::FAVCDecoderConfigurationRecord& GetDecoderConfigurationRecord() const
+		const TOptional<ElectraDecodersUtil::MPEG::H264::FAVCDecoderConfigurationRecord>& GetDecoderConfigurationRecord() const
 		{
 			return ConfigurationRecord;
 		}
@@ -2854,7 +2868,7 @@ namespace Electra
 			uint32 BytesRemaining = BoxSize - (ParseInfo->Reader()->GetCurrentReadOffset() - StartOffset);
 			if (BytesRemaining)
 			{
-				void* TempBuffer = FMemory::Malloc(BytesRemaining);
+				uint8* TempBuffer = (uint8*)FMemory::Malloc(BytesRemaining);
 				if (!TempBuffer)
 				{
 					return UEMEDIA_ERROR_OOM;
@@ -2862,14 +2876,18 @@ namespace Electra
 				Error = ParseInfo->Reader()->ReadBytes(TempBuffer, BytesRemaining);
 				if (Error == UEMEDIA_ERROR_OK)
 				{
-					ConfigurationRecord.SetRawData(TempBuffer, BytesRemaining);
+					ElectraDecodersUtil::MPEG::H264::FAVCDecoderConfigurationRecord dcr;
+					if (dcr.Parse(MakeConstArrayView(TempBuffer, BytesRemaining)))
+					{
+						ConfigurationRecord = MoveTemp(dcr);
+					}
 				}
 				FMemory::Free(TempBuffer);
 			}
 			return Error;
 		}
 
-		ElectraDecodersUtil::MPEG::FAVCDecoderConfigurationRecord		ConfigurationRecord;
+		TOptional<ElectraDecodersUtil::MPEG::H264::FAVCDecoderConfigurationRecord> ConfigurationRecord;
 	};
 
 	/**
@@ -2887,7 +2905,7 @@ namespace Electra
 		{
 		}
 
-		const ElectraDecodersUtil::MPEG::FHEVCDecoderConfigurationRecord& GetDecoderConfigurationRecord() const
+		const TOptional<ElectraDecodersUtil::MPEG::H265::FHEVCDecoderConfigurationRecord>& GetDecoderConfigurationRecord() const
 		{
 			return ConfigurationRecord;
 		}
@@ -2903,7 +2921,7 @@ namespace Electra
 			uint32 BytesRemaining = BoxSize - (ParseInfo->Reader()->GetCurrentReadOffset() - StartOffset);
 			if (BytesRemaining)
 			{
-				void* TempBuffer = FMemory::Malloc(BytesRemaining);
+				uint8* TempBuffer = (uint8*)FMemory::Malloc(BytesRemaining);
 				if (!TempBuffer)
 				{
 					return UEMEDIA_ERROR_OOM;
@@ -2911,14 +2929,18 @@ namespace Electra
 				Error = ParseInfo->Reader()->ReadBytes(TempBuffer, BytesRemaining);
 				if (Error == UEMEDIA_ERROR_OK)
 				{
-					ConfigurationRecord.SetRawData(TempBuffer, BytesRemaining);
+					ElectraDecodersUtil::MPEG::H265::FHEVCDecoderConfigurationRecord dcr;
+					if (dcr.Parse(MakeConstArrayView(TempBuffer, BytesRemaining)))
+					{
+						ConfigurationRecord = MoveTemp(dcr);
+					}
 				}
 				FMemory::Free(TempBuffer);
 			}
 			return Error;
 		}
 
-		ElectraDecodersUtil::MPEG::FHEVCDecoderConfigurationRecord ConfigurationRecord;
+		TOptional<ElectraDecodersUtil::MPEG::H265::FHEVCDecoderConfigurationRecord> ConfigurationRecord;
 	};
 
 
@@ -3160,6 +3182,11 @@ namespace Electra
 		{
 		}
 
+		const BCP47::FLanguageTag& GetLanguageTag() const
+		{
+			return LanguageTag;
+		}
+
 	private:
 		FMP4BoxELNG() = delete;
 		FMP4BoxELNG(const FMP4BoxELNG&) = delete;
@@ -3170,11 +3197,13 @@ namespace Electra
 			UEMediaError Error = UEMEDIA_ERROR_OK;
 			RETURN_IF_ERROR(FMP4BoxFull::ReadAndParseAttributes(ParseInfo));
 			uint32 BytesRemaining = BoxSize - (ParseInfo->Reader()->GetCurrentReadOffset() - StartOffset);
-			RETURN_IF_ERROR(ParseInfo->Reader()->ReadString(ExtendedLanguage, BytesRemaining, false));
+			RETURN_IF_ERROR(ParseInfo->Reader()->ReadString(ExtendedLanguage, BytesRemaining, true));
+			/*bool bOk =*/ BCP47::ParseRFC5646Tag(LanguageTag, ExtendedLanguage);
 			return Error;
 		}
 
 	private:
+		BCP47::FLanguageTag LanguageTag;
 		FString ExtendedLanguage;
 	};
 
@@ -3469,12 +3498,17 @@ namespace Electra
 				switch(SampleType)
 				{
 					case ESampleType::Video:
+					{
 						NextBox = new FMP4BoxVisualSampleEntry(ChildBoxType, ChildBoxSize, BoxStartOffset, BoxDataOffset, true);
 						break;
+					}
 					case ESampleType::Audio:
+					{
 						NextBox = new FMP4BoxAudioSampleEntry(ChildBoxType, ChildBoxSize, BoxStartOffset, BoxDataOffset, true, Version);
 						break;
+					}
 					case ESampleType::Subtitles:
+					{
 						if (ChildBoxType == FMP4Box::kSample_tx3g)
 						{
 							NextBox = new FMP4BoxTX3GSampleEntry(ChildBoxType, ChildBoxSize, BoxStartOffset, BoxDataOffset, true, Version);
@@ -3506,7 +3540,9 @@ namespace Electra
 							NextBox = new FMP4BoxIgnored(ChildBoxType, ChildBoxSize, BoxStartOffset, BoxDataOffset, true);
 							break;
 						*/
-				case ESampleType::Timecode:
+					}
+					case ESampleType::Timecode:
+					{
 						if (ChildBoxType == FMP4Box::kSample_tmcd)
 						{
 							NextBox = new FMP4BoxTimecodeSampleEntry(ChildBoxType, ChildBoxSize, BoxStartOffset, BoxDataOffset, true);
@@ -3514,12 +3550,15 @@ namespace Electra
 						else
 						{
 							SampleType = ESampleType::Ignored; // Ignoring non-tmcd samples.
-							NextBox = new FMP4BoxIgnored(ChildBoxType, ChildBoxSize, BoxStartOffset, BoxDataOffset, true);	
+							NextBox = new FMP4BoxIgnored(ChildBoxType, ChildBoxSize, BoxStartOffset, BoxDataOffset, true);
 						}
 						break;
+					}
 					default:
+					{
 						NextBox = new FMP4BoxIgnored(ChildBoxType, ChildBoxSize, BoxStartOffset, BoxDataOffset, true);
 						break;
+					}
 				}
 				AddChildBox(NextBox);
 				RETURN_IF_ERROR(ParseInfo->ReadAndParseNextBox(NextBox));
@@ -3663,7 +3702,15 @@ namespace Electra
 			FEntry e;
 			e.SampleCount = Entries[EntryIndex].SampleCount;
 			// For box version 0 return the unsigned value, otherwise convert the unsigned to signed (first to 32, then to 64 bits)
-			e.SampleOffset = Version == 0 ? (int64)Entries[EntryIndex].SampleOffset : (int64)((int32)Entries[EntryIndex].SampleOffset);
+//			e.SampleOffset = Version == 0 ? (int64)Entries[EntryIndex].SampleOffset : (int64)((int32)Entries[EntryIndex].SampleOffset);
+		/*
+			Note: We treat this box unconditionally as if it were version 1 using signed composition offsets.
+			      This addresses the issue that under the QuickTime brand this box is always using signed integers
+				  even in version 0.
+				  It stands to reason that no video will actually require unsigned values >0x7fffffff even if using
+				  HNS as timescale for which 0x7fffffff would still give about 214 seconds...
+		*/
+			e.SampleOffset = (int64)((int32)Entries[EntryIndex].SampleOffset);
 			return e;
 		}
 
@@ -5166,7 +5213,7 @@ namespace Electra
 		{
 			return TrackIds;
 		}
-		
+
 	private:
 		FMP4BoxTrackReferenceEntry() = delete;
 		FMP4BoxTrackReferenceEntry(const FMP4BoxTrackReferenceEntry&) = delete;
@@ -5179,7 +5226,10 @@ namespace Electra
 			const int32 BytesRemaining = static_cast<int32>(BoxSize - (NowAt - StartOffset));
 			const int32 NumTrackIds = BytesRemaining/sizeof(int32);
 			TrackIds.AddZeroed(NumTrackIds);
-			RETURN_IF_ERROR(ParseInfo->Reader()->ReadBytes(TrackIds.GetData(), NumTrackIds*sizeof(int32)));
+			for(int32 i=0; i<NumTrackIds; ++i)
+			{
+				RETURN_IF_ERROR(ParseInfo->Reader()->Read(TrackIds[i]));
+			}
 			return Error;
 		}
 
@@ -5190,7 +5240,7 @@ namespace Electra
 	 * 'tref' box. Track Reference Atom
 	 *  https://developer.apple.com/documentation/quicktime-file-format/track_reference_atom
 	 *
-	 *  Contains a list of relational track references per type. 
+	 *  Contains a list of relational track references per type.
 	 */
 	class FMP4BoxTREF : public FMP4BoxBasic
 	{
@@ -5204,7 +5254,7 @@ namespace Electra
 
 		const TArray<int32>& GetTrackIdsForType(IParserISO14496_12::FBoxType InReferenceType) const
 		{
-			for (const FMP4Box* ChildBox : ChildBoxes)
+			for(const FMP4Box* ChildBox : ChildBoxes)
 			{
 				if (ChildBox->GetType() == InReferenceType)
 				{
@@ -5214,16 +5264,16 @@ namespace Electra
 			static const TArray<int32> Empty;
 			return Empty;
 		}
-		
+
 	private:
 		FMP4BoxTREF() = delete;
 		FMP4BoxTREF(const FMP4BoxTREF&) = delete;
-	
+
 	protected:
 		virtual UEMediaError ReadAndParseAttributes(FMP4ParseInfo* ParseInfo) override
 		{
 			UEMediaError Error = UEMEDIA_ERROR_OK;
-			
+
 			// Read the list of TrackReference atoms
 			int32 BytesRemaining = static_cast<int32>(BoxSize - (ParseInfo->Reader()->GetCurrentReadOffset() - StartOffset));
 			while (BytesRemaining > 0)
@@ -6153,7 +6203,7 @@ namespace Electra
 			const TArray<uint8> GetCodecSpecificDataRAW() const override;
 			const FStreamCodecInformation GetCodecInformation() const override;
 			const FBitrateInfo GetBitrateInfo() const override;
-			const FString& GetLanguage() const override;
+			const BCP47::FLanguageTag& GetLanguageTag() const override;
 			bool GetEncryptionInfo(FEncryptionInfo& OutEncryptionInfo) const override;
 			void GetPSSHBoxes(TArray<TArray<uint8>>& OutBoxes, bool bFromMOOV, bool bFromMOOF) const override;
 			void GetPRFTBoxes(TArray<ITrack::FProducerReferenceTime>& OutBoxes) const override;
@@ -6164,6 +6214,7 @@ namespace Electra
 			const FMP4BoxTKHD* TKHDBox = nullptr;
 			const FMP4Box*	   MDIABox = nullptr;
 			const FMP4BoxMDHD* MDHDBox = nullptr;
+			const FMP4BoxELNG* ELNGBox = nullptr;
 			const FMP4BoxHDLR* HDLRBox = nullptr;
 			const FMP4Box*	   STBLBox = nullptr;
 			const FMP4BoxSTSD* STSDBox = nullptr;
@@ -6195,17 +6246,17 @@ namespace Electra
 			TArray<ITrack::FProducerReferenceTime> PRFTBoxes;
 			// Future boxes: sbgp, sgpd, subs
 
-			FStreamCodecInformation					CodecInformation;
+			FStreamCodecInformation CodecInformation;
 
-			int64									EmptyEditDurationInMediaTimeUnits = 0;
-			int64									CompositionTimeEditOffset = 0;
+			int64 EmptyEditDurationInMediaTimeUnits = 0;
+			int64 CompositionTimeEditOffset = 0;
 
-			ElectraDecodersUtil::MPEG::FAVCDecoderConfigurationRecord	CodecSpecificDataAVC;
-			ElectraDecodersUtil::MPEG::FHEVCDecoderConfigurationRecord	CodecSpecificDataHEVC;
-			MPEG::FESDescriptor						CodecSpecificDataMP4A;
-			TArray<uint8>							CodecSpecificDataRAW;
-			FBitrateInfo							BitrateInfo;
-			TOptional<FTimecode>					StartTimecode;
+			ElectraDecodersUtil::MPEG::H264::FAVCDecoderConfigurationRecord CodecSpecificDataAVC;
+			ElectraDecodersUtil::MPEG::H265::FHEVCDecoderConfigurationRecord CodecSpecificDataHEVC;
+			MPEG::FESDescriptor CodecSpecificDataMP4A;
+			TArray<uint8> CodecSpecificDataRAW;
+			FBitrateInfo BitrateInfo;
+			TOptional<FTimecode> StartTimecode;
 		};
 
 
@@ -6486,10 +6537,10 @@ namespace Electra
 		return BitrateInfo;
 	}
 
-	const FString& FParserISO14496_12::FTrack::GetLanguage() const
+	const BCP47::FLanguageTag& FParserISO14496_12::FTrack::GetLanguageTag() const
 	{
-		static FString Undefined(TEXT("und"));
-		return MDHDBox ? MDHDBox->GetLanguage() : Undefined;
+		static BCP47::FLanguageTag Undefined { .FullLanguage=FString(TEXT("und")), .PrimaryLanguage=FString(TEXT("und"))};
+		return ELNGBox ? ELNGBox->GetLanguageTag() : MDHDBox ? MDHDBox->GetLanguageTag() : Undefined;
 	}
 
 	bool FParserISO14496_12::FTrack::GetEncryptionInfo(FEncryptionInfo& OutEncryptionInfo) const
@@ -7335,120 +7386,6 @@ namespace Electra
 		return ParseError;
 	}
 
-	static UEMediaError ParseCOLRBox(FStreamCodecInformation& OutInfo, const FMP4Box* InCOLR)
-	{
-		UEMediaError Error = UEMEDIA_ERROR_OK;
-		const FMP4BoxIgnored* Box = static_cast<const FMP4BoxIgnored*>(InCOLR);
-		if (Box && Box->GetFillerData())
-		{
-			TArray<uint8> BoxData((const uint8*)Box->GetFillerData()->Data, Box->GetFillerData()->Size);
-			FDataBufferReader BufferReader(BoxData);
-			FMP4BoxReader Reader(&BufferReader, nullptr);
-			uint32 Type;
-			uint16 colour_primaries, transfer_characteristics, matrix_coeffs;
-			uint8 video_full_range_flag = 0;
-			RETURN_IF_ERROR(Reader.Read(Type));
-			if (Type == Utils::Make4CC('n','c','l','x') || Type == Utils::Make4CC('n', 'c', 'l', 'c'))
-			{
-				RETURN_IF_ERROR(Reader.Read(colour_primaries));
-				RETURN_IF_ERROR(Reader.Read(transfer_characteristics));
-				RETURN_IF_ERROR(Reader.Read(matrix_coeffs));
-				if (Type == Utils::Make4CC('n', 'c', 'l', 'x'))
-				{
-					RETURN_IF_ERROR(Reader.Read(video_full_range_flag));
-				}
-				OutInfo.GetCodecVideoColorInfo().ColourPrimaries = colour_primaries;
-				OutInfo.GetCodecVideoColorInfo().TransferCharacteristics = transfer_characteristics;
-				OutInfo.GetCodecVideoColorInfo().MatrixCoefficients = matrix_coeffs;
-				OutInfo.GetCodecVideoColorInfo().VideoFullRangeFlag = video_full_range_flag;
-			}
-		}
-		return Error;
-	}
-
-
-	static UEMediaError ParseCOLLBox(FStreamCodecInformation& OutInfo, const FMP4Box* InCOLL, bool bIsCOLL)
-	{
-		UEMediaError Error = UEMEDIA_ERROR_OK;
-		const FMP4BoxIgnored* Box = static_cast<const FMP4BoxIgnored*>(InCOLL);
-		if (Box && Box->GetFillerData())
-		{
-			TArray<uint8> BoxData((const uint8*)Box->GetFillerData()->Data, Box->GetFillerData()->Size);
-			FDataBufferReader BufferReader(BoxData);
-			FMP4BoxReader Reader(&BufferReader, nullptr);
-			if (bIsCOLL)
-			{
-				uint8 Version;
-				RETURN_IF_ERROR(Reader.Read(Version));
-				// A version 0 `coll` box is the same as a `clli` box, which we can handle.
-				if (Version)
-				{
-					return Error;
-				}
-				// Skip the remaining 3 bytes of the full box.
-				Reader.Read(Version);
-				Reader.Read(Version);
-				Reader.Read(Version);
-			}
-			// Read the `clli` box.
-			uint16 max_content_light_level;			// MaxCLL
-			uint16 max_pic_average_light_level;		// MaxFALL
-			RETURN_IF_ERROR(Reader.Read(max_content_light_level));
-			RETURN_IF_ERROR(Reader.Read(max_pic_average_light_level));
-			OutInfo.GetCodecVideoColorInfo().CLLI = { max_content_light_level, max_pic_average_light_level };
-		}
-		return Error;
-	}
-
-	static UEMediaError ParseMDCVBox(FStreamCodecInformation& OutInfo, const FMP4Box* InMDCV)
-	{
-		UEMediaError Error = UEMEDIA_ERROR_OK;
-		const FMP4BoxIgnored* Box = static_cast<const FMP4BoxIgnored*>(InMDCV);
-		if (Box && Box->GetFillerData())
-		{
-			TArray<uint8> BoxData((const uint8*)Box->GetFillerData()->Data, Box->GetFillerData()->Size);
-			FDataBufferReader BufferReader(BoxData);
-			FMP4BoxReader Reader(&BufferReader, nullptr);
-
-			struct mastering_display_colour_volume
-			{
-				uint16 display_primaries_x[3]{ 0 };
-				uint16 display_primaries_y[3]{ 0 };
-				uint16 white_point_x = 0;
-				uint16 white_point_y = 0;
-				uint32 max_display_mastering_luminance = 0;
-				uint32 min_display_mastering_luminance = 0;
-			};
-			mastering_display_colour_volume boxData;
-			for(int32 i=0; i<3; ++i)
-			{
-				RETURN_IF_ERROR(Reader.Read(boxData.display_primaries_x[i]));
-				RETURN_IF_ERROR(Reader.Read(boxData.display_primaries_y[i]));
-			}
-			RETURN_IF_ERROR(Reader.Read(boxData.white_point_x));
-			RETURN_IF_ERROR(Reader.Read(boxData.white_point_y));
-			RETURN_IF_ERROR(Reader.Read(boxData.max_display_mastering_luminance));
-			RETURN_IF_ERROR(Reader.Read(boxData.min_display_mastering_luminance));
-			const float ST2086_Chroma_Scale = 50000.0f;
-			const float ST2086_Luma_Scale = 10000.0f;
-			FVideoDecoderHDRMetadata_mastering_display_colour_volume mdcv;
-			// The order in the MDCV box is G,B,R
-			mdcv.display_primaries_x[0] = boxData.display_primaries_x[2] / ST2086_Chroma_Scale;
-			mdcv.display_primaries_y[0] = boxData.display_primaries_y[2] / ST2086_Chroma_Scale;
-			mdcv.display_primaries_x[1] = boxData.display_primaries_x[0] / ST2086_Chroma_Scale;
-			mdcv.display_primaries_y[1] = boxData.display_primaries_y[0] / ST2086_Chroma_Scale;
-			mdcv.display_primaries_x[2] = boxData.display_primaries_x[1] / ST2086_Chroma_Scale;
-			mdcv.display_primaries_y[2] = boxData.display_primaries_y[1] / ST2086_Chroma_Scale;
-			mdcv.white_point_x = boxData.white_point_x / ST2086_Chroma_Scale;
-			mdcv.white_point_y = boxData.white_point_y / ST2086_Chroma_Scale;
-			mdcv.max_display_mastering_luminance = boxData.max_display_mastering_luminance / ST2086_Luma_Scale;
-			mdcv.min_display_mastering_luminance = boxData.min_display_mastering_luminance / ST2086_Luma_Scale;
-			OutInfo.GetCodecVideoColorInfo().MDCV = mdcv;
-		}
-		return Error;
-	}
-
-
 	UEMediaError FParserISO14496_12::ParseAVCxSampleType(IPlayerSessionServices* PlayerSession, FTrack* Track, const FMP4Box* SampleBox, int32 InAvcType)
 	{
 		check(InAvcType == 1 || InAvcType == 3);
@@ -7466,23 +7403,20 @@ namespace Electra
 					case FMP4Box::kBox_avcC:
 					{
 						const FMP4BoxAVCC* AVCCBox = static_cast<const FMP4BoxAVCC*>(SampleEntry);
-						Track->CodecSpecificDataAVC = AVCCBox->GetDecoderConfigurationRecord();
-						bool bOk = Track->CodecSpecificDataAVC.Parse();
-						check(bOk);
-						if (bOk)
+						if (AVCCBox->GetDecoderConfigurationRecord().IsSet())
 						{
+							Track->CodecSpecificDataAVC = AVCCBox->GetDecoderConfigurationRecord().GetValue();
 							Track->CodecInformation.SetStreamType(EStreamType::Video);
 							Track->CodecInformation.SetCodec(FStreamCodecInformation::ECodec::H264);
-							Track->CodecInformation.SetCodecSpecificData(Track->CodecSpecificDataRAW);
-							Track->CodecInformation.SetStreamLanguageCode(Track->GetLanguage());
-							if (Track->CodecSpecificDataAVC.GetNumberOfSPS() == 0)
+							Track->CodecInformation.SetStreamLanguageTag(Track->GetLanguageTag());
+							if (Track->CodecSpecificDataAVC.GetSequenceParameterSets().IsEmpty())
 							{
 								if (InAvcType == 3)
 								{
 									Track->CodecInformation.SetProfile(Track->CodecSpecificDataAVC.GetAVCProfileIndication());
 									Track->CodecInformation.SetProfileLevel(Track->CodecSpecificDataAVC.GetAVCLevelIndication());
 									Track->CodecInformation.SetProfileConstraints(Track->CodecSpecificDataAVC.GetProfileCompatibility());
-									Track->CodecInformation.SetCodecSpecifierRFC6381(FString::Printf(TEXT("avc%d.%02x%02x%02x"), InAvcType, Track->CodecSpecificDataAVC.GetAVCProfileIndication(), Track->CodecSpecificDataAVC.GetProfileCompatibility(), Track->CodecSpecificDataAVC.GetAVCLevelIndication()));
+									Track->CodecInformation.SetCodecSpecifierRFC6381(Track->CodecSpecificDataAVC.GetCodecSpecifierRFC6381(TEXT("avc3")));
 									if (Track->TKHDBox)
 									{
 										Track->CodecInformation.SetResolution(FStreamCodecInformation::FResolution(Track->TKHDBox->GetWidth(), Track->TKHDBox->GetHeight()));
@@ -7499,21 +7433,46 @@ namespace Electra
 							}
 							else
 							{
-								const ElectraDecodersUtil::MPEG::FISO14496_10_seq_parameter_set_data& sps = Track->CodecSpecificDataAVC.GetParsedSPS(0);
-								int32 CropL, CropR, CropT, CropB;
-								sps.GetCrop(CropL, CropR, CropT, CropB);
-								Track->CodecInformation.SetResolution(FStreamCodecInformation::FResolution(sps.GetWidth() - CropL - CropR, sps.GetHeight() - CropT - CropB));
-								Track->CodecInformation.SetCrop(FStreamCodecInformation::FCrop(CropL, CropT, CropR, CropB));
-								FStreamCodecInformation::FAspectRatio ar;
-								sps.GetAspect(ar.Width, ar.Height);
-								Track->CodecInformation.SetAspectRatio(ar);
-								Track->CodecInformation.SetFrameRate(sps.GetTiming().Denom ? FTimeFraction(sps.GetTiming().Num, sps.GetTiming().Denom) : FTimeFraction());
-								Track->CodecInformation.SetProfile(sps.profile_idc);
-								Track->CodecInformation.SetProfileLevel(sps.level_idc);
-								uint8 Constraints = (sps.constraint_set0_flag << 7) | (sps.constraint_set1_flag << 6) | (sps.constraint_set2_flag << 5) | (sps.constraint_set3_flag << 4) | (sps.constraint_set4_flag << 3) | (sps.constraint_set5_flag << 2);
-								Track->CodecInformation.SetProfileConstraints(Constraints);
-								Track->CodecInformation.SetCodecSpecifierRFC6381(FString::Printf(TEXT("avc%d.%02x%02x%02x"), InAvcType, sps.profile_idc, Constraints, sps.level_idc));
-								bGotVideoFormat = true;
+								ElectraDecodersUtil::MPEG::H264::FSequenceParameterSet sps;
+								if (ElectraDecodersUtil::MPEG::H264::ParseSequenceParameterSet(sps, Track->CodecSpecificDataAVC.GetSequenceParameterSets()[0]))
+								{
+									int32 CropL, CropR, CropT, CropB;
+									sps.GetCrop(CropL, CropR, CropT, CropB);
+									Track->CodecInformation.SetResolution(FStreamCodecInformation::FResolution(sps.GetWidth() - CropL - CropR, sps.GetHeight() - CropT - CropB));
+									Track->CodecInformation.SetCrop(FStreamCodecInformation::FCrop(CropL, CropT, CropR, CropB));
+									FStreamCodecInformation::FAspectRatio ar;
+									sps.GetAspect(ar.Width, ar.Height);
+									Track->CodecInformation.SetAspectRatio(ar);
+									// Have a valid fixed framerate?
+									if (sps.GetTiming().Denom)
+									{
+										Track->CodecInformation.SetFrameRate(FTimeFraction(sps.GetTiming().Num, sps.GetTiming().Denom));
+									}
+									else if (Track->MDHDBox && Track->STTSBox && Track->MDHDBox->GetTimescale() && Track->STTSBox->GetNumberOfEntries())
+									{
+										// We assume the frame rate to be constant.
+										Track->CodecInformation.SetFrameRate(FTimeFraction(Track->MDHDBox->GetTimescale(), Track->STTSBox->GetEntry(0).SampleDelta));
+									}
+									else if (Track->MDHDBox && Track->STSZBox && Track->STSZBox->GetNumTotalSamples() && Track->MDHDBox->GetDuration() && Track->MDHDBox->GetTimescale())
+									{
+										// We assume the frame rate to be constant. Or at least the average to be close to what
+										// a common constant framerate would be.
+										TBigInt<128> n((int64)Track->STSZBox->GetNumTotalSamples() * (int32)Track->MDHDBox->GetTimescale() * 1000);
+										TBigInt<128> d((int64)Track->MDHDBox->GetDuration());
+										n /= d;
+										Track->CodecInformation.SetFrameRate(FTimeFraction(n.ToInt(), 1000));
+									}
+									Track->CodecInformation.SetProfile(sps.profile_idc);
+									Track->CodecInformation.SetProfileLevel(sps.level_idc);
+									uint8 Constraints = (sps.constraint_set0_flag << 7) | (sps.constraint_set1_flag << 6) | (sps.constraint_set2_flag << 5) | (sps.constraint_set3_flag << 4) | (sps.constraint_set4_flag << 3) | (sps.constraint_set5_flag << 2);
+									Track->CodecInformation.SetProfileConstraints(Constraints);
+									Track->CodecInformation.SetCodecSpecifierRFC6381(FString::Printf(TEXT("avc%d.%02x%02x%02x"), InAvcType, sps.profile_idc, Constraints, sps.level_idc));
+									bGotVideoFormat = true;
+								}
+								else
+								{
+									return UEMEDIA_ERROR_FORMAT_ERROR;
+								}
 							}
 						}
 						else
@@ -7532,26 +7491,6 @@ namespace Electra
 					}
 					case FMP4Box::kBox_pasp:
 					{
-						break;
-					}
-					case FMP4Box::kBox_colr:
-					{
-						ParseCOLRBox(Track->CodecInformation, SampleEntry);
-						break;
-					}
-					case FMP4Box::kBox_clli:
-					{
-						ParseCOLLBox(Track->CodecInformation, SampleEntry, false);
-						break;
-					}
-					case FMP4Box::kBox_coll:
-					{
-						ParseCOLLBox(Track->CodecInformation, SampleEntry, true);
-						break;
-					}
-					case FMP4Box::kBox_mdcv:
-					{
-						ParseMDCVBox(Track->CodecInformation, SampleEntry);
 						break;
 					}
 					default:
@@ -7585,62 +7524,54 @@ namespace Electra
 					case FMP4Box::kBox_hvcC:
 					{
 						const FMP4BoxHVCC* HVCCBox = static_cast<const FMP4BoxHVCC*>(SampleEntry);
-						Track->CodecSpecificDataHEVC = HVCCBox->GetDecoderConfigurationRecord();
-						bool bOk = Track->CodecSpecificDataHEVC.Parse();
-						check(bOk);
-						if (bOk)
+						if (HVCCBox->GetDecoderConfigurationRecord().IsSet())
 						{
-							ElectraDecodersUtil::MPEG::FISO23008_2_seq_parameter_set_data TempSPS;
+							Track->CodecSpecificDataHEVC = HVCCBox->GetDecoderConfigurationRecord().GetValue();
 							Track->CodecInformation.SetStreamType(EStreamType::Video);
 							Track->CodecInformation.SetCodec(FStreamCodecInformation::ECodec::H265);
-							Track->CodecInformation.SetCodecSpecificData(Track->CodecSpecificDataRAW);
-							Track->CodecInformation.SetStreamLanguageCode(Track->GetLanguage());
-							const ElectraDecodersUtil::MPEG::FISO23008_2_seq_parameter_set_data* sps = nullptr;
-							const TCHAR* HevType = TEXT("hvc1");
-							if (Track->CodecSpecificDataHEVC.GetNumberOfSPS() == 0)
+							Track->CodecInformation.SetStreamLanguageTag(Track->GetLanguageTag());
+							Track->CodecInformation.SetProfileSpace(Track->CodecSpecificDataHEVC.GetGeneralProfileSpace());
+							Track->CodecInformation.SetProfileTier(Track->CodecSpecificDataHEVC.GetGeneralTierFlag());
+							Track->CodecInformation.SetProfile(Track->CodecSpecificDataHEVC.GetGeneralProfileIDC());
+							Track->CodecInformation.SetProfileLevel(Track->CodecSpecificDataHEVC.GetGeneralLevelIDC());
+							Track->CodecInformation.SetProfileConstraints(Track->CodecSpecificDataHEVC.GetGeneralConstraintIndicatorFlags());
+							Track->CodecInformation.SetProfileCompatibilityFlags(Track->CodecSpecificDataHEVC.GetGeneralProfileCompatibilityFlags());
+
+							if (Track->CodecSpecificDataHEVC.GetSequenceParameterSets().IsEmpty())
 							{
-								TempSPS.general_profile_space = Track->CodecSpecificDataHEVC.GetGeneralProfileSpace();
-								TempSPS.general_tier_flag = Track->CodecSpecificDataHEVC.GetGeneralTierFlag();
-								TempSPS.general_profile_idc = Track->CodecSpecificDataHEVC.GetGeneralProfileIDC();
-								TempSPS.general_level_idc = Track->CodecSpecificDataHEVC.GetGeneralLevelIDC();
-								TempSPS.general_profile_compatibility_flag = Track->CodecSpecificDataHEVC.GetGeneralProfileCompatibilityFlags();
-								uint64 flags = Track->CodecSpecificDataHEVC.GetGeneralConstraintIndicatorFlags();
-								TempSPS.general_reserved_zero_44bits = (flags & 0xfffffffffffUL);
-								flags >>= 44;
-								TempSPS.general_frame_only_constraint_flag = flags & 1;
-								flags >>= 1;
-								TempSPS.general_non_packed_constraint_flag = flags & 1;
-								flags >>= 1;
-								TempSPS.general_interlaced_source_flag = flags & 1;
-								flags >>= 1;
-								TempSPS.general_progressive_source_flag = flags & 1;
-								TempSPS.pic_width_in_luma_samples = Track->TKHDBox->GetWidth();
-								TempSPS.pic_height_in_luma_samples = Track->TKHDBox->GetHeight();
-								TempSPS.bit_depth_luma_minus8 = Track->CodecSpecificDataHEVC.GetBitDepthLumaMinus8();
-								TempSPS.bit_depth_chroma_minus8 = Track->CodecSpecificDataHEVC.GetBitDepthChromaMinus8();
-								sps = &TempSPS;
-								HevType = TEXT("hev1");
+								if (Track->TKHDBox)
+								{
+									Track->CodecInformation.SetResolution(FStreamCodecInformation::FResolution(Track->TKHDBox->GetWidth(), Track->TKHDBox->GetHeight()));
+									Track->CodecInformation.SetAspectRatio(FStreamCodecInformation::FAspectRatio(1, 1));
+									// Crop values are not easily determined as there is no single macroblock (coding tree unit) size.
+									// Do not set any.
+										//Track->CodecInformation.SetCrop(FStreamCodecInformation::FCrop(0, 0, Track->TKHDBox->GetWidth() % 16, Track->TKHDBox->GetHeight() % 16));
+									Track->CodecInformation.SetCodecSpecifierRFC6381(Track->CodecSpecificDataHEVC.GetCodecSpecifierRFC6381(TEXT("hev1")));
+									bGotVideoFormat = true;
+								}
+								else
+								{
+									return UEMEDIA_ERROR_FORMAT_ERROR;
+								}
+							}
+							else if (!Track->CodecSpecificDataHEVC.GetParsedSequenceParameterSets().IsEmpty())
+							{
+								const ElectraDecodersUtil::MPEG::H265::FSequenceParameterSet& sps = Track->CodecSpecificDataHEVC.GetParsedSequenceParameterSets()[0];
+								int32 CropL, CropR, CropT, CropB;
+								sps.GetCrop(CropL, CropR, CropT, CropB);
+								Track->CodecInformation.SetResolution(FStreamCodecInformation::FResolution(sps.GetWidth() - CropL - CropR, sps.GetHeight() - CropT - CropB));
+								Track->CodecInformation.SetCrop(FStreamCodecInformation::FCrop(CropL, CropT, CropR, CropB));
+								FStreamCodecInformation::FAspectRatio ar;
+								sps.GetAspect(ar.Width, ar.Height);
+								Track->CodecInformation.SetAspectRatio(ar);
+								Track->CodecInformation.SetFrameRate(sps.GetTiming().Denom ? FTimeFraction(sps.GetTiming().Num, sps.GetTiming().Denom) : FTimeFraction());
+								Track->CodecInformation.SetCodecSpecifierRFC6381(sps.GetRFC6381(TEXT("hvc1")));
+								bGotVideoFormat = true;
 							}
 							else
 							{
-								sps = &Track->CodecSpecificDataHEVC.GetParsedSPS(0);
+								return UEMEDIA_ERROR_FORMAT_ERROR;
 							}
-							int32 CropL, CropR, CropT, CropB;
-							sps->GetCrop(CropL, CropR, CropT, CropB);
-							Track->CodecInformation.SetResolution(FStreamCodecInformation::FResolution(sps->GetWidth() - CropL - CropR, sps->GetHeight() - CropT - CropB));
-							Track->CodecInformation.SetCrop(FStreamCodecInformation::FCrop(CropL, CropT, CropR, CropB));
-							FStreamCodecInformation::FAspectRatio ar;
-							sps->GetAspect(ar.Width, ar.Height);
-							Track->CodecInformation.SetAspectRatio(ar);
-							Track->CodecInformation.SetFrameRate(sps->GetTiming().Denom ? FTimeFraction(sps->GetTiming().Num, sps->GetTiming().Denom) : FTimeFraction());
-							Track->CodecInformation.SetProfileSpace(sps->general_profile_space);
-							Track->CodecInformation.SetProfileTier(sps->general_tier_flag);
-							Track->CodecInformation.SetProfile(sps->general_profile_idc);
-							Track->CodecInformation.SetProfileLevel(sps->general_level_idc);
-							Track->CodecInformation.SetProfileConstraints(sps->GetConstraintFlags());
-							Track->CodecInformation.SetProfileCompatibilityFlags(sps->general_profile_compatibility_flag);
-							Track->CodecInformation.SetCodecSpecifierRFC6381(sps->GetRFC6381(HevType));
-							bGotVideoFormat = true;
 						}
 						else
 						{
@@ -7658,26 +7589,6 @@ namespace Electra
 					}
 					case FMP4Box::kBox_pasp:
 					{
-						break;
-					}
-					case FMP4Box::kBox_colr:
-					{
-						ParseCOLRBox(Track->CodecInformation, SampleEntry);
-						break;
-					}
-					case FMP4Box::kBox_clli:
-					{
-						ParseCOLLBox(Track->CodecInformation, SampleEntry, false);
-						break;
-					}
-					case FMP4Box::kBox_coll:
-					{
-						ParseCOLLBox(Track->CodecInformation, SampleEntry, true);
-						break;
-					}
-					case FMP4Box::kBox_mdcv:
-					{
-						ParseMDCVBox(Track->CodecInformation, SampleEntry);
 						break;
 					}
 					default:
@@ -7714,8 +7625,7 @@ namespace Electra
 				{
 					Track->CodecInformation.SetStreamType(EStreamType::Audio);
 					Track->CodecInformation.SetCodec(FStreamCodecInformation::ECodec::AAC);
-					Track->CodecInformation.SetCodecSpecificData(Track->CodecSpecificDataRAW);
-					Track->CodecInformation.SetStreamLanguageCode(Track->GetLanguage());
+					Track->CodecInformation.SetStreamLanguageTag(Track->GetLanguageTag());
 
 					ElectraDecodersUtil::MPEG::FAACDecoderConfigurationRecord ConfigRecord;
 					if (ConfigRecord.ParseFrom(Track->CodecSpecificDataMP4A.GetCodecSpecificData().GetData(), Track->CodecSpecificDataMP4A.GetCodecSpecificData().Num()))
@@ -7758,8 +7668,7 @@ namespace Electra
 					Track->CodecInformation.SetCodec(FStreamCodecInformation::ECodec::Audio4CC);
 					Track->CodecInformation.SetCodec4CC(Utils::Make4CC('m','p','g','a'));
 					Track->CodecInformation.SetProfile(1);
-					Track->CodecInformation.SetCodecSpecificData(Track->CodecSpecificDataRAW);
-					Track->CodecInformation.SetStreamLanguageCode(Track->GetLanguage());
+					Track->CodecInformation.SetStreamLanguageTag(Track->GetLanguageTag());
 					Track->CodecInformation.SetCodecSpecifierRFC6381(FString::Printf(TEXT("mp4a.6b")));
 					Track->CodecInformation.SetSamplingRate((int32) AudioSampleEntry->GetSampleRate());
 					Track->CodecInformation.SetNumberOfChannels(AudioSampleEntry->GetChannelCount());
@@ -7869,7 +7778,7 @@ namespace Electra
 			Track->CodecInformation.SetStreamType(EStreamType::Subtitle);
 			Track->CodecInformation.SetCodec(FStreamCodecInformation::ECodec::TX3G);
 			Track->CodecInformation.SetCodecSpecificData(Track->CodecSpecificDataRAW);
-			Track->CodecInformation.SetStreamLanguageCode(Track->GetLanguage());
+			Track->CodecInformation.SetStreamLanguageTag(Track->GetLanguageTag());
 			Track->CodecInformation.SetCodecSpecifierRFC6381(TEXT("tx3g"));
 			Track->CodecInformation.SetResolution(FStreamCodecInformation::FResolution(SubtitleSampleEntry->GetWidth(), SubtitleSampleEntry->GetHeight()));
 			Track->CodecInformation.SetTranslation(FStreamCodecInformation::FTranslation(SubtitleSampleEntry->GetTranslationX(), SubtitleSampleEntry->GetTranslationY()));
@@ -7890,7 +7799,7 @@ namespace Electra
 			Track->CodecInformation.SetStreamType(EStreamType::Subtitle);
 			Track->CodecInformation.SetCodec(FStreamCodecInformation::ECodec::WebVTT);
 			Track->CodecInformation.SetCodecSpecificData(Track->CodecSpecificDataRAW);
-			Track->CodecInformation.SetStreamLanguageCode(Track->GetLanguage());
+			Track->CodecInformation.SetStreamLanguageTag(Track->GetLanguageTag());
 			Track->CodecInformation.SetCodecSpecifierRFC6381(TEXT("wvtt"));
 			Track->CodecInformation.SetResolution(FStreamCodecInformation::FResolution(SubtitleSampleEntry->GetWidth(), SubtitleSampleEntry->GetHeight()));
 			Track->CodecInformation.SetTranslation(FStreamCodecInformation::FTranslation(SubtitleSampleEntry->GetTranslationX(), SubtitleSampleEntry->GetTranslationY()));
@@ -7911,7 +7820,7 @@ namespace Electra
 			Track->CodecInformation.SetStreamType(EStreamType::Subtitle);
 			Track->CodecInformation.SetCodec(FStreamCodecInformation::ECodec::TTML);
 			Track->CodecInformation.SetCodecSpecificData(Track->CodecSpecificDataRAW);
-			Track->CodecInformation.SetStreamLanguageCode(Track->GetLanguage());
+			Track->CodecInformation.SetStreamLanguageTag(Track->GetLanguageTag());
 			Track->CodecInformation.SetCodecSpecifierRFC6381(TEXT("stpp"));
 			Track->CodecInformation.SetResolution(FStreamCodecInformation::FResolution(SubtitleSampleEntry->GetWidth(), SubtitleSampleEntry->GetHeight()));
 			Track->CodecInformation.SetTranslation(FStreamCodecInformation::FTranslation(SubtitleSampleEntry->GetTranslationX(), SubtitleSampleEntry->GetTranslationY()));
@@ -7925,7 +7834,7 @@ namespace Electra
 	{
 		check(InSampleBox->GetType() == FMP4Box::kSample_tmcd);
 		const FMP4BoxTimecodeSampleEntry* TMCDBox = static_cast<const FMP4BoxTimecodeSampleEntry*>(InSampleBox);
-				
+
 		const bool bDropFrame = TMCDBox->GetFlags() & FMP4BoxTimecodeSampleEntry::FFlags::DropFrame ? true : false;
 		const FFrameRate FrameRate = bDropFrame ? FFrameRate(TMCDBox->GetTimeScale(), TMCDBox->GetFrameDuration()) : FFrameRate(TMCDBox->GetNumberOfFrames(), 1);
 
@@ -7940,7 +7849,7 @@ namespace Electra
 		{
 			return UEMEDIA_ERROR_NOT_SUPPORTED;
 		}
-		
+
 		// We will need the stco, stsc and stsz boxes. We only need the first entry.
 		if (!InTrack || !InTrack->STCOBox || InTrack->STCOBox->GetNumberOfEntries() == 0
 			|| !InTrack->STSCBox || InTrack->STSCBox->GetNumberOfEntries() == 0
@@ -7953,15 +7862,15 @@ namespace Electra
 		const FMP4BoxTimecodeSampleEntry* TMCDBox = static_cast<const FMP4BoxTimecodeSampleEntry*>(InSampleBox);
 
 		// Obtain the first sample only -> Fetch the first chunk and read the first sample.
-		
+
 		const int64 ChunkOffset = InTrack->STCOBox->GetEntry(0);
 		//const uint32 SamplesPerChunk = InTrack->STSCBox->GetEntry(0).SamplesPerChunk;
 		const uint32 SampleSizeInBytes = InTrack->STSZBox->GetSampleSize(0);
 		// Note: since we need only the first sample, load only "sample size" to get the first one.
 		const uint32 ChunkSize = SampleSizeInBytes; //SamplesPerChunk * SampleSizeInBytes;
-		
+
 		const FString ManifestURL = InPlayerSession->GetManifestReader()->GetURL();
-		
+
 		UtilsMP4::FMP4ChunkLoader ChunkLoader;
 
 		// Propagate the worker thread's abort flag.
@@ -7980,7 +7889,7 @@ namespace Electra
 				// Note: ignoring counter flag. Even if set to 0, which would mean QT int32 format (HHMMSSFF),
 				// the timecode is still a frame number format (as if Counter set to 1).
 				const FFrameNumber FrameNumber(static_cast<int32>(MEDIA_FROM_BIG_ENDIAN(Data[0])));
-				
+
 				const bool bDropFrame = TMCDBox->GetFlags() & FMP4BoxTimecodeSampleEntry::FFlags::DropFrame ? true : false;
 				const bool bRollover = TMCDBox->GetFlags() & FMP4BoxTimecodeSampleEntry::FFlags::Max24Hour ? true : false;
 
@@ -8000,7 +7909,7 @@ namespace Electra
 				return UEMEDIA_ERROR_OK;
 			}
 		}
-		return UEMEDIA_ERROR_NOT_SUPPORTED;	
+		return UEMEDIA_ERROR_NOT_SUPPORTED;
 	}
 
 	UEMediaError FParserISO14496_12::ParseGenericSampleType(IPlayerSessionServices* PlayerSession, FTrack* Track, const FMP4BoxSTSD* STSDBox, const FMP4BoxFRMA* FRMABox)
@@ -8021,7 +7930,7 @@ namespace Electra
 					CodecInformation.SetStreamType(EStreamType::Video);
 					CodecInformation.SetCodec(FStreamCodecInformation::ECodec::Video4CC);
 					CodecInformation.SetCodec4CC(FRMABox ? FRMABox->GetDataFormat() : VisualSampleEntry->GetType());
-					CodecInformation.SetStreamLanguageCode(Track->GetLanguage());
+					CodecInformation.SetStreamLanguageTag(Track->GetLanguageTag());
 					CodecInformation.SetResolution(FStreamCodecInformation::FResolution(VisualSampleEntry->GetWidth(), VisualSampleEntry->GetHeight()));
 					CodecInformation.SetCodecSpecifierRFC6381(Utils::Printable4CC(CodecInformation.GetCodec4CC()));
 					// Try to get the framerate
@@ -8052,19 +7961,6 @@ namespace Electra
 							}
 							default:
 							{
-								if (SampleEntry->GetType() == FMP4Box::kBox_colr)
-								{
-									ParseCOLRBox(CodecInformation, SampleEntry);
-								}
-								else if (SampleEntry->GetType() == FMP4Box::kBox_clli || SampleEntry->GetType() == FMP4Box::kBox_coll)
-								{
-									ParseCOLLBox(CodecInformation, SampleEntry, SampleEntry->GetType() == FMP4Box::kBox_coll);
-								}
-								else if (SampleEntry->GetType() == FMP4Box::kBox_mdcv)
-								{
-									ParseMDCVBox(CodecInformation, SampleEntry);
-								}
-
 								// Note: adding the box via the filler data only works as long as these boxes are not explicitly handled in this module!
 								FString BoxName = Utils::Printable4CC(SampleEntry->GetType());
 								BoxName.Append(TEXT("_box"));
@@ -8096,7 +7992,7 @@ namespace Electra
 					CodecInformation.SetStreamType(EStreamType::Audio);
 					CodecInformation.SetCodec(FStreamCodecInformation::ECodec::Audio4CC);
 					CodecInformation.SetCodec4CC(FRMABox ? FRMABox->GetDataFormat() : AudioSampleEntry->GetType());
-					CodecInformation.SetStreamLanguageCode(Track->GetLanguage());
+					CodecInformation.SetStreamLanguageTag(Track->GetLanguageTag());
 					CodecInformation.SetSamplingRate((int32) AudioSampleEntry->GetSampleRate());
 					CodecInformation.SetNumberOfChannels(AudioSampleEntry->GetChannelCount());
 					CodecInformation.SetCodecSpecifierRFC6381(Utils::Printable4CC(CodecInformation.GetCodec4CC()));
@@ -8236,6 +8132,7 @@ namespace Electra
 						{
 							return UEMEDIA_ERROR_FORMAT_ERROR;
 						}
+						Track->ELNGBox = static_cast<const FMP4BoxELNG*>(Track->MDIABox->GetBoxPath(FMP4Box::kBox_elng));
 						Track->UDTABox = static_cast<const FMP4BoxUDTA*>(Box->GetBoxPath(FMP4Box::kBox_udta));
 						Track->TREFBox = static_cast<const FMP4BoxTREF*>(Box->GetBoxPath(FMP4Box::kBox_tref));
 						// TODO: Check the dinf->dref->url box to not reference any external media!
@@ -8770,7 +8667,7 @@ namespace Electra
 		{
 			return UEMEDIA_ERROR_OK;
 		}
-		
+
 		// Read timecode sample data for timecode tracks.
 		for(int32 TrackIndex = 0; TrackIndex < ParsedTrackInfo->GetNumberOfTracks(); ++TrackIndex)
 		{
@@ -8780,7 +8677,7 @@ namespace Electra
 				ReadTMCDSample(InPlayerSession, Track, Track->STSDBox->FindBox(FMP4Box::kSample_tmcd), InCancellationCheckDelegate);
 			}
 		}
-			
+
 		// Copy timecode meta data from tmcd tracks to the related video tracks.
 		for(int32 TrackIndex = 0; TrackIndex < ParsedTrackInfo->GetNumberOfTracks(); ++TrackIndex)
 		{

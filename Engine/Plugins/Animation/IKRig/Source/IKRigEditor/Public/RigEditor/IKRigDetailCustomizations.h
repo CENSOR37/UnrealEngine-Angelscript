@@ -5,7 +5,9 @@
 #include "CoreMinimal.h"
 #include "IDetailCustomization.h"
 #include "ScopedTransaction.h"
+#include "Interfaces/Interface_BoneReferenceSkeletonProvider.h"
 #include "RigEditor/IKRigEditorController.h"
+
 
 class FIKRigGenericDetailCustomization : public IDetailCustomization
 {

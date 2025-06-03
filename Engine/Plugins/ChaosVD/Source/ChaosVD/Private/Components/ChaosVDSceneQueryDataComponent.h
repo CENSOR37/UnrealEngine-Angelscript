@@ -3,7 +3,7 @@
 #pragma once
 
 #include "DataWrappers/ChaosVDQueryDataWrappers.h"
-#include "ChaosVDSolverDataComponent.h"
+#include "Components/ChaosVDSolverDataComponent.h"
 #include "ChaosVDSolverDataSelection.h"
 
 #include "ChaosVDSceneQueryDataComponent.generated.h"
@@ -29,6 +29,8 @@ public:
 	virtual void ClearData() override;
 
 protected:
+
+	void ProccessSQData(const TMap<int32, TSharedPtr<FChaosVDQueryDataWrapper>>* RecordedQueriesByQueryID);
 	
 	TMap<EChaosVDSceneQueryType, TArray<TSharedPtr<FChaosVDQueryDataWrapper>>> RecordedQueriesByType;
 	TMap<int32, TSharedPtr<FChaosVDQueryDataWrapper>> RecordedQueriesByID;

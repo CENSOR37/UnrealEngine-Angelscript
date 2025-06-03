@@ -1,7 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Tasks/MassZoneGraphPathFollowTask.h"
-
 #include "MassAIBehaviorTypes.h"
 #include "MassCommonFragments.h"
 #include "MassNavigationFragments.h"
@@ -12,6 +11,7 @@
 #include "ZoneGraphSubsystem.h"
 #include "StateTreeLinker.h"
 #include "MassDebugger.h"
+#include "MassStateTreeDependency.h"
 
 
 bool FMassZoneGraphPathFollowTask::Link(FStateTreeLinker& Linker)
@@ -26,6 +26,18 @@ bool FMassZoneGraphPathFollowTask::Link(FStateTreeLinker& Linker)
 	Linker.LinkExternalData(ZoneGraphSubsystemHandle);
 
 	return true;
+}
+
+void FMassZoneGraphPathFollowTask::GetDependencies(UE::MassBehavior::FStateTreeDependencyBuilder& Builder) const
+{
+	Builder.AddReadOnly(LocationHandle);
+	Builder.AddReadWrite(MoveTargetHandle);
+	Builder.AddReadWrite(PathRequestHandle);
+	Builder.AddReadWrite(ShortPathHandle);
+	Builder.AddReadWrite(CachedLaneHandle);
+	Builder.AddReadOnly(AgentRadiusHandle);
+	Builder.AddReadOnly(MovementParamsHandle);
+	Builder.AddReadOnly(ZoneGraphSubsystemHandle);
 }
 
 bool FMassZoneGraphPathFollowTask::RequestPath(FMassStateTreeExecutionContext& Context, const FMassZoneGraphTargetLocation& RequestedTargetLocation) const
@@ -110,7 +122,10 @@ EStateTreeRunStatus FMassZoneGraphPathFollowTask::EnterState(FStateTreeExecution
 	
 	if (TargetLocation->LaneHandle != LaneLocation.LaneHandle)
 	{
-		MASSBEHAVIOR_LOG(Error, TEXT("Target is not on current lane, target lane is %s expected %s."), *TargetLocation->LaneHandle.ToString(), *LaneLocation.LaneHandle.ToString());
+		// @todo: Verbosity of this message was downgraded from 'Error' to 'Log' until we have time to investigate.
+		// MASSBEHAVIOR_LOG now outputs to the debug log in addition to the visual logger and some sample
+		// projects (e.g., CitySample) might spam.
+		MASSBEHAVIOR_LOG(Log, TEXT("Target is not on current lane, target lane is %s expected %s."), *TargetLocation->LaneHandle.ToString(), *LaneLocation.LaneHandle.ToString());
 		return EStateTreeRunStatus::Failed;
 	}
 

@@ -31,8 +31,8 @@ void FCustomizableObjectNodeMeshSectionDetails::CustomizeDetails( IDetailLayoutB
 {
 	FCustomizableObjectNodeDetails::CustomizeDetails(DetailBuilder);
 
-	const IDetailsView* DetailsView = DetailBuilder.GetDetailsView();
-	if ( DetailsView->GetSelectedObjects().Num() )
+	TSharedPtr<const IDetailsView> DetailsView = DetailBuilder.GetDetailsViewSharedPtr();
+	if (DetailsView && DetailsView->GetSelectedObjects().Num())
 	{
 		Node = Cast<UCustomizableObjectNodeMaterial>( DetailsView->GetSelectedObjects()[0].Get() );
 	}
@@ -41,7 +41,7 @@ void FCustomizableObjectNodeMeshSectionDetails::CustomizeDetails( IDetailLayoutB
 	{
 		return;
 	}
-	
+
 	// Move tags to enable higher.
 	IDetailCategoryBuilder& TagsCategory = DetailBuilder.EditCategory("Tags");
 	TagsCategory.SetSortOrder(-5000);
@@ -55,30 +55,34 @@ void FCustomizableObjectNodeMeshSectionDetails::CustomizeDetails( IDetailLayoutB
 		TagsPropertyHandle->SetOnChildPropertyValueChanged(FSimpleDelegate::CreateSP(this, &FCustomizableObjectNodeMeshSectionDetails::OnEnableTagsPropertyChanged));
 
 		TagsCategory.AddCustomRow(FText::FromString(TEXT("Enable Tags")))
-			.PropertyHandleList({ TagsPropertyHandle })
-			.NameContent()
-				.VAlign(VAlign_Fill)
-			[
-				SNew(SVerticalBox)
-					+ SVerticalBox::Slot()
-					.VAlign(VAlign_Top)
-					.Padding(FMargin(0,4.0f,0,4.0f))
-					[
-						SNew(STextBlock)
-							.Text(LOCTEXT("MeshSectionDetails_Tags", "Enable Tags"))
-							.Font(IDetailLayoutBuilder::GetDetailFont())
-					]
-			]
-			.ValueContent()
-				.HAlign(HAlign_Fill)
-			[
-				SAssignNew(this->TagListWidget, SMutableTagListWidget)
-					.Node(Node)
-					.TagArray(&Node->Tags)
-					.AllowInternalTags(false)
-					.EmptyListText(LOCTEXT("MeshSectionDetails_NoTags", "No tags enabled by this mesh section."))
-					.OnTagListChanged( this, &FCustomizableObjectNodeMeshSectionDetails::OnEnableTagsPropertyChanged)
-			];
+		.PropertyHandleList({ TagsPropertyHandle })
+		.NameContent()
+		.VAlign(VAlign_Fill)
+		[
+			SNew(SVerticalBox)
+				+ SVerticalBox::Slot()
+				.VAlign(VAlign_Top)
+				.Padding(FMargin(0, 4.0f, 0, 4.0f))
+				[
+					SNew(STextBlock)
+						.Text(LOCTEXT("MeshSectionDetails_Tags", "Enable Tags"))
+						.Font(IDetailLayoutBuilder::GetDetailFont())
+						.IsEnabled(this, &FCustomizableObjectNodeMeshSectionDetails::IsTagsPropertyWidgetEnabled)
+						.ToolTipText(this, &FCustomizableObjectNodeMeshSectionDetails::TagsPropertyWidgetTooltip)
+				]
+		]
+		.ValueContent()
+		.HAlign(HAlign_Fill)
+		[
+			SAssignNew(this->TagListWidget, SMutableTagListWidget)
+				.Node(Node)
+				.TagArray(&Node->Tags)
+				.AllowInternalTags(false)
+				.EmptyListText(LOCTEXT("MeshSectionDetails_NoTags", "No tags enabled by this mesh section."))
+				.OnTagListChanged(this, &FCustomizableObjectNodeMeshSectionDetails::OnEnableTagsPropertyChanged)
+				.IsEnabled(this, &FCustomizableObjectNodeMeshSectionDetails::IsTagsPropertyWidgetEnabled)
+				.ToolTipText(this, &FCustomizableObjectNodeMeshSectionDetails::TagsPropertyWidgetTooltip)
+		];
 	}
 }
 
@@ -88,6 +92,30 @@ void FCustomizableObjectNodeMeshSectionDetails::OnEnableTagsPropertyChanged()
 	// This seems necessary to detect the "Reset to default" actions.
 	TagListWidget->RefreshOptions();
 	Node->Modify();
+}
+
+
+bool FCustomizableObjectNodeMeshSectionDetails::IsTagsPropertyWidgetEnabled() const
+{
+	const UEdGraphPin* EnableTagsPin = Node->GetEnableTagsPin();
+
+	// Disabled if there is a string node linked to the "Enable Tags" pin.
+	return !(EnableTagsPin && FollowInputPinArray(*EnableTagsPin).Num());
+}
+
+
+FText FCustomizableObjectNodeMeshSectionDetails::TagsPropertyWidgetTooltip() const
+{
+	const UEdGraphPin* EnableTagsPin = Node->GetEnableTagsPin();
+
+	if (EnableTagsPin && FollowInputPinArray(*EnableTagsPin).Num())
+	{
+		return LOCTEXT("EnableTagsWidgetTooltip_Ignored","Disabled. When there are string nodes linked to the Enable Tags pin, the tag list is ignored.");
+	}
+	else
+	{
+		return LOCTEXT("EnableTagsWidgetTooltip", "List of Tags that this node will enable.");
+	}
 }
 
 

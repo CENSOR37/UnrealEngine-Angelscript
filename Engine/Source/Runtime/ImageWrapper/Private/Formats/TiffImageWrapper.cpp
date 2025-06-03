@@ -458,7 +458,8 @@ namespace UE::ImageWrapper::Private
 		}
 
 		// We just want mip 0
-		const bool bUncompressResult = Uncompress_Internal(InFormat, InBitDepth);
+		TMap<FString, FString> OutTagMetaData;
+		const bool bUncompressResult = Uncompress_Internal(InFormat, InBitDepth, OutTagMetaData);
 		if (bUncompressResult && SubImageBuffer.Num())
 		{
 			// Append the current sub-image to the base byte buffer that reads all the 
@@ -488,7 +489,13 @@ namespace UE::ImageWrapper::Private
 
 		do
 		{
-			const bool bUncompressResult = Uncompress_Internal(InFormat, InBitDepth);
+			TMap<FString, FString> OutTagMetaData;
+			const bool bUncompressResult = Uncompress_Internal(InFormat, InBitDepth, OutTagMetaData);
+			if (OutDecompressedImage.ApplicationName.IsEmpty())
+			{
+				OutDecompressedImage.ApplicationName = OutTagMetaData.FindRef(TEXT("Software"),TEXT(""));
+			}
+
 			if (bUncompressResult && SubImageBuffer.Num())
 			{
 				static bool bExactMatch = false;
@@ -510,11 +517,64 @@ namespace UE::ImageWrapper::Private
 		CurrSubImageHeight = 0;
 	}
 
-	bool FTiffImageWrapper::Uncompress_Internal(const ERGBFormat InFormat, int32 InBitDepth)
+	bool FTiffImageWrapper::Uncompress_Internal(const ERGBFormat InFormat, int32 InBitDepth, TMap<FString, FString>& OutTagMetaData)
 	{
 		// SubImageBuffer gets emptied in the respective calls to UnpackIntoRawBuffer
 		TIFFGetField(Tiff, TIFFTAG_IMAGEWIDTH, &CurrSubImageWidth);
 		TIFFGetField(Tiff, TIFFTAG_IMAGELENGTH, &CurrSubImageHeight);
+
+		const int32 TagCount = TIFFGetTagListCount(Tiff);
+		OutTagMetaData.Reserve(TagCount);
+		for (int32 TagCountIndex = 0; TagCountIndex < TagCount; ++TagCountIndex)
+		{
+			uint32 TagListEntry = TIFFGetTagListEntry(Tiff, TagCountIndex);
+			const TIFFField* TiffField = TIFFFieldWithTag(Tiff, TagListEntry);
+			if (!TiffField)
+			{
+				continue;
+			}
+
+			TIFFDataType TiffDataType = TIFFFieldDataType(TiffField);
+
+			if (TiffDataType != TIFF_ASCII)
+			{
+				continue;
+			}
+
+			const int32 PassCount = TIFFFieldPassCount(TiffField);
+			const int32 ReadCount = TIFFFieldReadCount(TiffField);
+
+			char* FieldCString = nullptr;
+			bool bCanProcessField = false;
+			
+			if (PassCount > 0 && ReadCount == TIFF_VARIABLE)
+			{
+				uint16 SmallValueCount = 0;
+				bCanProcessField = TIFFGetField(Tiff, TagListEntry, &SmallValueCount, &FieldCString) == 1;
+			}
+			else if (PassCount > 0 && ReadCount == TIFF_VARIABLE2)
+			{
+				uint32 FieldValueCount = 0;
+				bCanProcessField = TIFFGetField(Tiff, TagListEntry, &FieldValueCount, &FieldCString) == 1;
+			}
+			else if (ReadCount > 0)
+			{
+				bCanProcessField = TIFFGetField(Tiff, TagListEntry, &FieldCString) == 1;
+			}
+			else
+			{
+				bCanProcessField = TIFFGetField(Tiff, TagListEntry, &FieldCString) == 1;
+			}
+			
+			if (bCanProcessField && FieldCString && *FieldCString)
+			{
+				// Skip anonymous fields for now.
+				if (const char* FieldName = TIFFFieldName(TiffField))
+				{
+					OutTagMetaData.Emplace(FieldName, (const char*)FieldCString);
+				}
+			}
+		}
 
 		if (InFormat == Format && InBitDepth == BitDepth)
 		{
@@ -1088,11 +1148,19 @@ namespace UE::ImageWrapper::Private
 			if (TileSize < TileHeight * TileWidth * NumberOfChannelInReadArray * sizeof(DataTypeSrc) / ReadWriteAdapter::ChannelPerReadIndex)
 			{
 				// Lib tiff and this code is not able to deal with channel of different bit sizes
-				SetError(TEXT("Tiff tiles are smaller then expected. This generaly due to channels of different size which is not supported by UE"));
+				SetError(TEXT("Tiff tiles are smaller than expected. This is generally due to channels of different size which is not supported by UE"));
 				return false;
 			}
 
-			Tasks.Reserve(TIFFNumberOfTiles(Tiff));
+			const uint64 NumTiles = TIFFNumberOfTiles(Tiff);
+			if (NumTiles > (uint64)INT32_MAX)
+			{
+				const FString TileErrorMessage = FString::Printf(TEXT("UE can support at most %u tiles at the moment. The file contains %" UINT64_FMT " tiles."), INT32_MAX, NumTiles);
+				SetError(*TileErrorMessage);
+				return false;
+			}
+
+			Tasks.Reserve(NumTiles);
 
 			for (uint8 SampleIndex = 0; SampleIndex < NumOfPlanes; SampleIndex++)
 			{ 
@@ -1111,7 +1179,7 @@ namespace UE::ImageWrapper::Private
 
 						if (TIFFReadTile(Tiff, BufferPtr->GetData(), X, Y, 0, SampleIndex) < 0)
 						{
-							SetError(TEXT("Couldn't open Tiff tile. This is generally caused by a compression format that UE don't support."));
+							SetError(TEXT("Couldn't open Tiff tile. This is generally caused by a compression format that UE doesn't support."));
 							return false;
 						}
 
@@ -1134,14 +1202,22 @@ namespace UE::ImageWrapper::Private
 			if (StripByteSize < NumberOfRow * CurrSubImageWidth * sizeof(DataTypeSrc) * NumberOfChannelInReadArray / ReadWriteAdapter::ChannelPerReadIndex)
 			{
 				// Lib tiff and this code is not able to deal with channel of different bit sizes
-				SetError(TEXT("Tiff strips are smaller then expected. This generaly due to channels of different size which is not supported by UE"));
+				SetError(TEXT("Tiff strips are smaller than expected. This is generally due to channels of different size which is not supported by UE"));
 				return false;
 			}
 
-			const TCHAR* ErrorMessage = TEXT("Couldn't open Tiff strip. This is generally caused by a compression format that UE don't support.");
+			const uint64 NumStrips = TIFFNumberOfStrips(Tiff);
+			if (NumStrips > (uint64)INT32_MAX)
+			{
+				const FString StripErrorMessage = FString::Printf(TEXT("UE can support at most %u strips at the moment. The file contains %" UINT64_FMT " strips."), INT32_MAX, NumStrips);
+				SetError(*StripErrorMessage);
+				return false;
+			}
 
-			Tasks.Reserve(TIFFNumberOfStrips(Tiff));
+			const TCHAR* ErrorMessage = TEXT("Couldn't open Tiff strip. This is generally caused by a compression format that UE doesn't support.");
 
+			Tasks.Reserve(NumStrips);
+			
 			for (uint8 SampleIndex = 0; SampleIndex < NumOfPlanes; SampleIndex++)
 			{
 				if (RowPerStrip != 0)
@@ -1231,5 +1307,4 @@ namespace UE::ImageWrapper::Private
 	}
 
 }
-
 #endif // WITH_LIBTIFF

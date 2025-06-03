@@ -208,13 +208,13 @@ void FElectraMediaTexConvApple::ConvertTexture(FTextureRHIRef & InDstTexture, CV
 
 			const FRHITextureCreateDesc YDesc =
 				FRHITextureCreateDesc::Create2D(TEXT("YTex"), YWidth, YHeight, bIs8Bit ? PF_G8 : PF_G16)
-				.SetFlags(ETextureCreateFlags::Dynamic | ETextureCreateFlags::NoTiling | ETextureCreateFlags::ShaderResource)
+				.SetFlags(ETextureCreateFlags::NoTiling | ETextureCreateFlags::ShaderResource)
 				.SetBulkData(new FTexConvTexResourceWrapper(YTextureRef))
 				.SetInitialState(ERHIAccess::SRVMask);
 
 			const FRHITextureCreateDesc UVDesc =
 				FRHITextureCreateDesc::Create2D(TEXT("UVTex"), UVWidth, UVHeight, bIs8Bit ? PF_R8G8 : PF_G16R16)
-				.SetFlags(ETextureCreateFlags::Dynamic | ETextureCreateFlags::NoTiling | ETextureCreateFlags::ShaderResource)
+				.SetFlags(ETextureCreateFlags::NoTiling | ETextureCreateFlags::ShaderResource)
 				.SetBulkData(new FTexConvTexResourceWrapper(UVTextureRef))
 				.SetInitialState(ERHIAccess::SRVMask);
 
@@ -255,8 +255,18 @@ void FElectraMediaTexConvApple::ConvertTexture(FTextureRHIRef & InDstTexture, CV
 						GraphicsPSOInit.BoundShaderState.PixelShaderRHI = PixelShader.GetPixelShader();
 						SetGraphicsPipelineState(RHICmdList, GraphicsPSOInit, 0);
 
-						FShaderResourceViewRHIRef Y_SRV = RHICmdList.CreateShaderResourceView(YTex, 0, 1, PF_G8);
-						FShaderResourceViewRHIRef UV_SRV = RHICmdList.CreateShaderResourceView(UVTex, 0, 1, PF_R8G8);
+						FShaderResourceViewRHIRef Y_SRV = RHICmdList.CreateShaderResourceView(
+							YTex, 
+							FRHIViewDesc::CreateTextureSRV()
+								.SetDimensionFromTexture(YTex)
+								.SetMipRange(0, 1)
+								.SetFormat(PF_G8));
+						FShaderResourceViewRHIRef UV_SRV = RHICmdList.CreateShaderResourceView(
+							UVTex, 
+							FRHIViewDesc::CreateTextureSRV()
+								.SetDimensionFromTexture(UVTex)
+								.SetMipRange(0, 1)
+								.SetFormat(PF_R8G8));
 
 						SetShaderParametersLegacyPS(RHICmdList, PixelShader, FIntPoint(YWidth, YHeight), Y_SRV, UV_SRV, FIntPoint(YWidth, YHeight), YUVMtx, EncodingType, ColorSpaceMtx, false);
 					}
@@ -272,15 +282,25 @@ void FElectraMediaTexConvApple::ConvertTexture(FTextureRHIRef & InDstTexture, CV
 						GraphicsPSOInit.BoundShaderState.PixelShaderRHI = PixelShader.GetPixelShader();
 						SetGraphicsPipelineState(RHICmdList, GraphicsPSOInit, 0);
 
-						FShaderResourceViewRHIRef Y_SRV = RHICmdList.CreateShaderResourceView(YTex, 0, 1, PF_G16);
-						FShaderResourceViewRHIRef UV_SRV = RHICmdList.CreateShaderResourceView(UVTex, 0, 1, PF_G16R16);
+						FShaderResourceViewRHIRef Y_SRV = RHICmdList.CreateShaderResourceView(
+							YTex, 
+							FRHIViewDesc::CreateTextureSRV()
+								.SetDimensionFromTexture(YTex)
+								.SetMipRange(0, 1)
+								.SetFormat(PF_G16));
+						FShaderResourceViewRHIRef UV_SRV = RHICmdList.CreateShaderResourceView(
+							UVTex, 
+							FRHIViewDesc::CreateTextureSRV()
+								.SetDimensionFromTexture(UVTex)
+								.SetMipRange(0, 1)
+								.SetFormat(PF_G16R16));
 						
 						// Update shader uniform parameters.
 						SetShaderParametersLegacyPS(RHICmdList, PixelShader, FIntPoint(YWidth, YHeight), Y_SRV, UV_SRV, FIntPoint(YWidth, YHeight), YUVMtx, ColorSpaceMtx, EncodingType);
 					}
 
 
-					FBufferRHIRef VertexBuffer = CreateTempMediaVertexBuffer();
+					FBufferRHIRef VertexBuffer = CreateTempMediaVertexBuffer(RHICmdList);
 					RHICmdList.SetStreamSource(0, VertexBuffer, 0);
 					RHICmdList.SetViewport(0, 0, 0.0f, YWidth, YHeight, 1.0f);
 
@@ -314,7 +334,7 @@ void FElectraMediaTexConvApple::ConvertTexture(FTextureRHIRef & InDstTexture, CV
 
 				const FRHITextureCreateDesc Desc =
 					FRHITextureCreateDesc::Create2D(TEXT("DstTexture"), Width, Height, PF_R16G16B16A16_UNORM)
-					.SetFlags(ETextureCreateFlags::Dynamic | ETextureCreateFlags::NoTiling | ETextureCreateFlags::ShaderResource)
+					.SetFlags(ETextureCreateFlags::NoTiling | ETextureCreateFlags::ShaderResource)
 					.SetBulkData(new FTexConvTexResourceWrapper(TextureRef));
 
 				InDstTexture = RHICreateTexture(Desc);
@@ -342,7 +362,7 @@ void FElectraMediaTexConvApple::ConvertTexture(FTextureRHIRef & InDstTexture, CV
 
 				const FRHITextureCreateDesc Desc =
 					FRHITextureCreateDesc::Create2D(TEXT("DstTexture"), Width, Height, PF_B8G8R8A8)
-					.SetFlags(ETextureCreateFlags::SRGB | ETextureCreateFlags::Dynamic | ETextureCreateFlags::NoTiling | ETextureCreateFlags::ShaderResource)
+					.SetFlags(ETextureCreateFlags::SRGB | ETextureCreateFlags::NoTiling | ETextureCreateFlags::ShaderResource)
 					.SetBulkData(new FTexConvTexResourceWrapper(TextureRef));
 
 				InDstTexture = RHICreateTexture(Desc);

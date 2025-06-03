@@ -53,6 +53,17 @@ static TAutoConsoleVariable<int> CVarMoviePipelineThrottleFrameCount(
 	TEXT("This option only applies to path traced renders, as deferred rendering is synchronized through pixel readbacks.\n"),
 	ECVF_Default);
 
+static TAutoConsoleVariable<bool> CVarMoviePipelineDisableMaxResolutionCheck(
+	TEXT("MoviePipeline.DisableMaxResolutionCheck"),
+	false,
+	TEXT("When true, the Movie Pipeline will not consider an output resolution higher than the maximum texture size an error. "
+		"When using high resolution tiles the system can calculate the size of an individual tile to correctly detect an overly "
+		"large render, but when using panoramic renders the system cannot, artificially limiting the resolution to 16k. Set this "
+		"true to disable the check, with the understanding that user settings can then choose crash-inducing values."),
+	ECVF_Default
+);
+
+
 #define LOCTEXT_NAMESPACE "MoviePipeline"
 
 void UMoviePipeline::SetupRenderingPipelineForShot(UMoviePipelineExecutorShot* InShot)
@@ -92,34 +103,32 @@ void UMoviePipeline::SetupRenderingPipelineForShot(UMoviePipelineExecutorShot* I
 	CameraOverscanCache.Add(INDEX_NONE, CameraOverscan);
 	
 	FIntPoint BackbufferTileCount = FIntPoint(HighResSettings->TileCount, HighResSettings->TileCount);
-	FIntPoint OutputResolution = UMoviePipelineBlueprintLibrary::GetEffectiveOutputResolution(GetPipelinePrimaryConfig(), InShot, CameraOverscan);
+	FIntPoint TotalResolution = UMoviePipelineBlueprintLibrary::GetOverscannedResolution(GetPipelinePrimaryConfig(), InShot, CameraOverscan);
 
 	// Figure out how big each sub-region (tile) is.
-	FIntPoint BackbufferResolution = FIntPoint(
-		FMath::CeilToInt((float)OutputResolution.X / (float)HighResSettings->TileCount),
-		FMath::CeilToInt((float)OutputResolution.Y / (float)HighResSettings->TileCount));
-
-	// Then increase each sub-region by the overlap amount.
-	BackbufferResolution = HighResSettings->CalculatePaddedBackbufferSize(BackbufferResolution);
+	FIntPoint BackbufferResolution = UMoviePipelineBlueprintLibrary::GetBackbufferResolution(GetPipelinePrimaryConfig(), InShot, CameraOverscan);
 
 	{
 		int32 MaxResolution = GetMax2DTextureDimension();
 		if (BackbufferResolution.X > MaxResolution || BackbufferResolution.Y > MaxResolution)
 		{
-			UE_LOG(LogMovieRenderPipeline, Error, TEXT("Resolution %dx%d exceeds maximum allowed by GPU (%dx%d). Consider using the HighRes setting and increasing the tile count."), BackbufferResolution.X, BackbufferResolution.Y, MaxResolution, MaxResolution);
-			Shutdown(true);
-			return;
+			// Panoramic Tiling doesn't correctly pass this check so the system unnecessarily prevents users
+			// from making large panoramic renders. This cvar allows the user to disable this check, but we
+			// keep the log above as it contains good information to have.
+			if (!CVarMoviePipelineDisableMaxResolutionCheck.GetValueOnGameThread())
+			{
+				UE_LOG(LogMovieRenderPipeline, Error, TEXT("Resolution %dx%d exceeds maximum allowed by GPU (%dx%d). Consider using the HighRes setting and increasing the tile count. If using a tiled render pass that does not use HighRes tiles (such as the Panoramic Pass), set MoviePipeline.DisableMaxResolutionCheck to true to bypass this and allow rendering."), BackbufferResolution.X, BackbufferResolution.Y, MaxResolution, MaxResolution);
+				Shutdown(true);
+				return;
+			}
 		}
-		if (BackbufferResolution.X == 0 || BackbufferResolution.Y == 0)
+		if (BackbufferResolution.X <= 0 || BackbufferResolution.Y <= 0)
 		{
 			UE_LOG(LogMovieRenderPipeline, Error, TEXT("Resolution %dx%d must be greater than zero in both dimensions."), BackbufferResolution.X, BackbufferResolution.Y);
 			Shutdown(true);
 			return;
 		}
 	}
-
-	// Note how many tiles we wish to render with.
-	BackbufferTileCount = FIntPoint(HighResSettings->TileCount, HighResSettings->TileCount);
 
 	const ERHIFeatureLevel::Type FeatureLevel = GetWorld()->GetFeatureLevel();
 
@@ -137,7 +146,7 @@ void UMoviePipeline::SetupRenderingPipelineForShot(UMoviePipelineExecutorShot* I
 		NumOutputPasses++;
 	}
 
-	UE_LOG(LogMovieRenderPipeline, Log, TEXT("Finished setting up rendering for shot. Shot has %d Passes. Total resolution: (%dx%d) Individual tile resolution: (%dx%d). Tile count: (%dx%d)"), NumOutputPasses, OutputResolution.X, OutputResolution.Y, BackbufferResolution.X, BackbufferResolution.Y, BackbufferTileCount.X, BackbufferTileCount.Y);
+	UE_LOG(LogMovieRenderPipeline, Log, TEXT("Finished setting up rendering for shot. Shot has %d Passes. Total resolution: (%dx%d) Individual tile resolution: (%dx%d). Tile count: (%dx%d)"), NumOutputPasses, TotalResolution.X, TotalResolution.Y, BackbufferResolution.X, BackbufferResolution.Y, BackbufferTileCount.X, BackbufferTileCount.Y);
 }
 
 void UMoviePipeline::TeardownRenderingPipelineForShot(UMoviePipelineExecutorShot* InShot)
@@ -167,6 +176,11 @@ void UMoviePipeline::RenderFrame()
 	// Send any output frames that have been completed since the last render.
 	ProcessOutstandingFinishedFrames();
 
+	if (CachedOutputState.IsFirstTemporalSample())
+	{
+		CameraOverscanCache.Empty();
+	}
+	
 	FMoviePipelineCameraCutInfo& CurrentCameraCut = ActiveShotList[CurrentShotIndex]->ShotInfo;
 	APlayerController* LocalPlayerController = GetWorld()->GetFirstPlayerController();
 
@@ -207,13 +221,30 @@ void UMoviePipeline::RenderFrame()
 	check(HighResSettings);
 	check(OutputSettings);
 
-	// TODO: Not much support here for multi-camera, so simply get the player controller camera and use its overscan value
-	// Use the cache to get the overscan value for resolution scaling so that it doesn't vary between frames
-	const float CameraOverscan  = CameraOverscanCache[INDEX_NONE];
+	float CameraOverscan = 0.0f;
+	if (!CameraOverscanCache.Contains(INDEX_NONE))
+	{
+		// If the cache does not contain a default overscan (likely because it has been cleared as the start of a new frame),
+		// cache the default camera overscan at INDEX_NONE to ensure anything that doesn't have multi-camera support still has an overscan value to utilize
+		// TODO: Not much support here for multi-camera, so simply get the player controller camera and use its overscan value
+		if (UCameraComponent* BoundCamera = MovieSceneHelpers::CameraComponentFromRuntimeObject(LocalPlayerController->PlayerCameraManager->GetViewTarget()))
+		{
+			FMinimalViewInfo CameraViewInfo;
+			BoundCamera->GetCameraView(GetWorld()->GetDeltaSeconds(), CameraViewInfo);
+			CameraOverscan = CameraViewInfo.GetOverscan();
+		}
+		
+		CameraOverscanCache.Add(INDEX_NONE, CameraOverscan);
+	}
+	else
+	{
+		// Use the cache to get the overscan value for resolution scaling so that it doesn't vary between subsamples
+		CameraOverscan = CameraOverscanCache[INDEX_NONE];
+	}
 	
 	FIntPoint TileCount = FIntPoint(HighResSettings->TileCount, HighResSettings->TileCount);
 	FIntPoint OriginalTileCount = TileCount;
-	FIntPoint OutputResolution = UMoviePipelineBlueprintLibrary::GetEffectiveOutputResolution(GetPipelinePrimaryConfig(), ActiveShotList[CurrentShotIndex], CameraOverscan);
+	FIntPoint OverscannedResolution = UMoviePipelineBlueprintLibrary::GetOverscannedResolution(GetPipelinePrimaryConfig(), ActiveShotList[CurrentShotIndex], CameraOverscan);
 
 	int32 NumSpatialSamples = AntiAliasingSettings->SpatialSampleCount;
 	int32 NumTemporalSamples = AntiAliasingSettings->TemporalSampleCount;
@@ -252,6 +283,9 @@ void UMoviePipeline::RenderFrame()
 
 		UE::MoviePipeline::GetHardwareUsageMetadata(CachedOutputState.FileMetadata, ResolvedOutputDirectory);
 
+		// Add in additional diagnostic information (engine version, etc)
+		constexpr bool bIsGraph = false;
+		UE::MoviePipeline::GetDiagnosticMetadata(CachedOutputState.FileMetadata, bIsGraph);
 
 		// We'll leave these in for legacy, when this tracks the 'Main' camera (of the player), render passes that support
 		// multiple cameras will have to write each camera name into their metadata.
@@ -291,6 +325,11 @@ void UMoviePipeline::RenderFrame()
 	// Reset our flag for this frame.
 	bHasRenderedFirstViewThisFrame = false;
 
+	for (UMoviePipelineRenderPass* RenderPass : InputBuffers)
+	{
+		RenderPass->OnFrameStart();
+	}
+	
 	// If this is the first sample for a new frame, we want to notify the output builder that it should expect data to accumulate for this frame.
 	if (CachedOutputState.IsFirstTemporalSample())
 	{
@@ -333,6 +372,11 @@ void UMoviePipeline::RenderFrame()
 	{
 		for (int32 TileX = 0; TileX < TileCount.X; TileX++)
 		{
+			for (UMoviePipelineRenderPass* RenderPass : InputBuffers)
+			{
+				RenderPass->OnTileStart(FIntPoint(TileX, TileY));
+			}
+
 			int NumSamplesToRender = (CurrentCameraCut.State == EMovieRenderShotState::WarmingUp) ? NumWarmupSamples : NumSpatialSamples;
 
 			// Now we want to render a user-configured number of spatial jitters to come up with the final output for this tile. 
@@ -419,6 +463,8 @@ void UMoviePipeline::RenderFrame()
 				SampleState.TextureSharpnessBias = HighResSettings->TextureSharpnessBias;
 				SampleState.OCIOConfiguration = ColorSettings ? &ColorSettings->OCIOConfiguration : nullptr;
 				SampleState.GlobalScreenPercentageFraction = FLegacyScreenPercentageDriver::GetCVarResolutionFraction();
+				SampleState.bAutoExposureCubePass = false;
+				SampleState.AutoExposureCubeFace = 0;
 				SampleState.bOverrideCameraOverscan = CameraSettings->bOverrideCameraOverscan;
 				SampleState.OverscanPercentage = FMath::Clamp(CameraSettings->OverscanPercentage, 0.0f, 1.0f);
 
@@ -452,11 +498,16 @@ void UMoviePipeline::RenderFrame()
 				}
 
 				// Render each output pass
-				FMoviePipelineRenderPassMetrics SampleStateForCurrentResolution = UE::MoviePipeline::GetRenderPassMetrics(GetPipelinePrimaryConfig(), ActiveShotList[CurrentShotIndex], SampleState, OutputResolution);
+				FMoviePipelineRenderPassMetrics SampleStateForCurrentResolution = UE::MoviePipeline::GetRenderPassMetrics(GetPipelinePrimaryConfig(), ActiveShotList[CurrentShotIndex], SampleState, OverscannedResolution);
 				for (UMoviePipelineRenderPass* RenderPass : InputBuffers)
 				{
 					RenderPass->RenderSample_GameThread(SampleStateForCurrentResolution);
 				}
+			}
+
+			for (UMoviePipelineRenderPass* RenderPass : InputBuffers)
+			{
+				RenderPass->OnTileEnd(FIntPoint(TileX, TileY));
 			}
 		}
 	}

@@ -15,6 +15,7 @@
 #include "SceneUtils.h"
 #include "EngineGlobals.h"
 #include "RHIShaderParametersShared.h"
+#include "RHIUniformBufferUtilities.h"
 
 // For Depth Bounds Test interface
 #include "Windows/AllowWindowsPlatformTypes.h"
@@ -160,12 +161,16 @@ void FD3D11DynamicRHI::RHISetComputeShader(FRHIComputeShader* ComputeShaderRHI)
 
 void FD3D11DynamicRHI::RHIDispatchComputeShader(uint32 ThreadGroupCountX, uint32 ThreadGroupCountY, uint32 ThreadGroupCountZ) 
 { 
+	RHI_DISPATCH_CALL_INC();
+
 	FRHIComputeShader* ComputeShaderRHI = GetCurrentComputeShader();
 	FD3D11ComputeShader* ComputeShader = ResourceCast(ComputeShaderRHI);
 
 	StateCache.SetComputeShader(ComputeShader->Resource);
 
-	RegisterGPUDispatch(FIntVector(ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ));	
+#if (RHI_NEW_GPU_PROFILER == 0)
+	RegisterGPUDispatch(FIntVector(ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ));
+#endif
 
 	if (ComputeShader->bShaderNeedsGlobalConstantBuffer)
 	{
@@ -180,11 +185,15 @@ void FD3D11DynamicRHI::RHIDispatchComputeShader(uint32 ThreadGroupCountX, uint32
 
 void FD3D11DynamicRHI::RHIDispatchIndirectComputeShader(FRHIBuffer* ArgumentBufferRHI, uint32 ArgumentOffset)
 { 
+	RHI_DISPATCH_CALL_INC();
+
 	FRHIComputeShader* ComputeShaderRHI = GetCurrentComputeShader();
 	FD3D11ComputeShader* ComputeShader = ResourceCast(ComputeShaderRHI);
 	FD3D11Buffer* ArgumentBuffer = ResourceCast(ArgumentBufferRHI);
 
+#if (RHI_NEW_GPU_PROFILER == 0)
 	RegisterGPUDispatch(FIntVector(1, 1, 1));
+#endif
 
 	StateCache.SetComputeShader(ComputeShader->Resource);
 	
@@ -335,6 +344,11 @@ void FD3D11DynamicRHI::RHISetStaticUniformBuffers(const FUniformBufferStaticBind
 	{
 		StaticUniformBuffers[InUniformBuffers.GetSlot(Index)] = InUniformBuffers.GetUniformBuffer(Index);
 	}
+}
+
+void FD3D11DynamicRHI::RHISetStaticUniformBuffer(FUniformBufferStaticSlot InSlot, FRHIUniformBuffer* InBuffer)
+{
+	StaticUniformBuffers[InSlot] = InBuffer;
 }
 
 template<EShaderFrequency ShaderFrequency>
@@ -1012,7 +1026,7 @@ void FD3D11DynamicRHI::SetResourcesFromTables(const ShaderType* RESTRICT Shader)
 	checkSlow(Shader);
 	static constexpr EShaderFrequency Frequency = static_cast<EShaderFrequency>(ShaderType::StaticFrequency);
 
-	UE::RHICore::SetResourcesFromTables(
+	UE::RHI::Private::SetUniformBufferResourcesFromTables(
 		  FD3D11ResourceBinder<Frequency> { *this }
 		, *Shader
 		, DirtyUniformBuffers[Frequency]
@@ -1089,14 +1103,17 @@ void FD3D11DynamicRHI::CommitComputeResourceTables(FD3D11ComputeShader* InComput
 
 void FD3D11DynamicRHI::RHIDrawPrimitive(uint32 BaseVertexIndex,uint32 NumPrimitives,uint32 NumInstances)
 {
-	RHI_DRAW_CALL_STATS(PrimitiveType, FMath::Max(NumInstances, 1U) * NumPrimitives);
-
 	CommitGraphicsResourceTables();
 	CommitNonComputeShaderConstants();
 
-	uint32 VertexCount = GetVertexCountForPrimitiveCount(NumPrimitives,PrimitiveType);
+	uint32 VertexCount = GetVertexCountForPrimitiveCount(NumPrimitives, PrimitiveType);
 
+	RHI_DRAW_CALL_STATS(PrimitiveType, VertexCount, NumPrimitives, NumInstances);
+
+#if (RHI_NEW_GPU_PROFILER == 0)
 	RegisterGPUWork(NumPrimitives * NumInstances, VertexCount * NumInstances);
+#endif
+
 	StateCache.SetPrimitiveTopology(GetD3D11PrimitiveType(PrimitiveType));
 	if(NumInstances > 1)
 	{
@@ -1116,7 +1133,9 @@ void FD3D11DynamicRHI::RHIDrawPrimitiveIndirect(FRHIBuffer* ArgumentBufferRHI, u
 
 	RHI_DRAW_CALL_INC();
 
+#if (RHI_NEW_GPU_PROFILER == 0)
 	RegisterGPUWork(0);
+#endif
 
 	CommitGraphicsResourceTables();
 	CommitNonComputeShaderConstants();
@@ -1134,7 +1153,9 @@ void FD3D11DynamicRHI::RHIDrawIndexedIndirect(FRHIBuffer* IndexBufferRHI, FRHIBu
 
 	RHI_DRAW_CALL_INC();
 
+#if (RHI_NEW_GPU_PROFILER == 0)
 	RegisterGPUWork(1);
+#endif
 
 	CommitGraphicsResourceTables();
 	CommitNonComputeShaderConstants();
@@ -1153,14 +1174,16 @@ void FD3D11DynamicRHI::RHIDrawIndexedIndirect(FRHIBuffer* IndexBufferRHI, FRHIBu
 
 void FD3D11DynamicRHI::RHIDrawIndexedPrimitive(FRHIBuffer* IndexBufferRHI, int32 BaseVertexIndex, uint32 FirstInstance, uint32 NumVertices, uint32 StartIndex, uint32 NumPrimitives, uint32 NumInstances)
 {
-	RHI_DRAW_CALL_STATS(PrimitiveType, FMath::Max(NumInstances, 1U) * NumPrimitives);
+	RHI_DRAW_CALL_STATS(PrimitiveType, NumVertices, NumPrimitives, NumInstances);
 
 	FD3D11Buffer* IndexBuffer = ResourceCast(IndexBufferRHI);
 
 	// called should make sure the input is valid, this avoid hidden bugs
 	ensure(NumPrimitives > 0);
 
+#if (RHI_NEW_GPU_PROFILER == 0)
 	RegisterGPUWork(NumPrimitives * NumInstances, NumVertices * NumInstances);
+#endif
 
 	CommitGraphicsResourceTables();
 	CommitNonComputeShaderConstants();
@@ -1200,7 +1223,9 @@ void FD3D11DynamicRHI::RHIDrawIndexedPrimitiveIndirect(FRHIBuffer* IndexBufferRH
 
 	RHI_DRAW_CALL_INC();
 
+#if (RHI_NEW_GPU_PROFILER == 0)
 	RegisterGPUWork(0);
+#endif
 	
 	CommitGraphicsResourceTables();
 	CommitNonComputeShaderConstants();
@@ -1264,7 +1289,9 @@ void FD3D11DynamicRHI::RHIClearMRTImpl(const bool* bClearColorArray, int32 NumCl
 		Direct3DDeviceIMContext->ClearDepthStencilView(DepthStencilView,ClearFlags,Depth,Stencil);
 	}
 
+#if (RHI_NEW_GPU_PROFILER == 0)
 	RegisterGPUWork(0);
+#endif
 }
 
 // Blocks the CPU until the GPU catches up and goes idle.
@@ -1292,15 +1319,6 @@ void FD3D11DynamicRHI::RHIBlockUntilGPUIdle()
 			FPlatformProcess::Sleep(0.005f);
 		}
 	}
-}
-
-/**
- * Returns the total GPU time taken to render the last frame. Same metric as FPlatformTime::Cycles().
- */
-uint32 FD3D11DynamicRHI::RHIGetGPUFrameCycles(uint32 GPUIndex)
-{
-	check(GPUIndex == 0);
-	return GGPUFrameTime;
 }
 
 // NVIDIA Depth Bounds Test interface
@@ -1434,8 +1452,9 @@ void FD3D11DynamicRHI::RHIFinalizeContext(FRHIFinalizeContextArgs&& Args, TRHIPi
 
 void FD3D11DynamicRHI::RHISubmitCommandLists(FRHISubmitCommandListsArgs&& Args)
 {
-	// Attempt to readback completed queries
+	// Attempt to readback completed queries and fences
 	PollQueryResults();
+	FD3D11GPUFence::PollFences();
 
 #if RHI_NEW_GPU_PROFILER && WITH_RHI_BREADCRUMBS
 	for (IRHIPlatformCommandList* CmdList : Args.CommandLists)
@@ -1666,15 +1685,6 @@ void FD3D11DynamicRHI::RHICopyToStagingBuffer(FRHIBuffer* SourceBufferRHI, FRHIS
 	}
 }
 
-void FD3D11DynamicRHI::RHIWriteGPUFence(FRHIGPUFence* FenceRHI)
-{
-	// @todo-staging Implement real fences for D3D11
-	// D3D11 only has the generic fence for now.
-	FGenericRHIGPUFence* Fence = ResourceCast(FenceRHI);
-	check(Fence);
-	Fence->WriteInternal();
-}
-
 void* FD3D11DynamicRHI::RHILockStagingBuffer(FRHIStagingBuffer* StagingBufferRHI, FRHIGPUFence* Fence, uint32 Offset, uint32 SizeRHI)
 {
 	check(StagingBufferRHI);
@@ -1686,4 +1696,127 @@ void FD3D11DynamicRHI::RHIUnlockStagingBuffer(FRHIStagingBuffer* StagingBufferRH
 {
 	FD3D11StagingBuffer* StagingBuffer = ResourceCast(StagingBufferRHI);
 	StagingBuffer->Unlock();
+}
+
+
+TQueue<FD3D11GPUFence::FD3D11Sync, EQueueMode::SingleThreaded> FD3D11GPUFence::ActiveSyncs;
+
+FD3D11GPUFence::FD3D11GPUFence(FName InName)
+	: FRHIGPUFence(InName)
+{
+}
+
+void FD3D11GPUFence::Clear()
+{
+	Event = nullptr;
+}
+
+bool FD3D11GPUFence::Poll() const
+{
+	return Event && Event->IsComplete();
+}
+
+void FD3D11GPUFence::Wait(FRHICommandListImmediate& RHICmdList, FRHIGPUMask GPUMask) const
+{
+	if (Event && !Event->IsComplete())
+	{
+		//
+		// The fence might get signalled by an earlier RHI command polling them, but we can't be sure that will happen.
+		// The GPU might finish work after the RHI thread has gone idle, and then we'll never see the fence complete.
+		//
+		// Enqueue a command here that will block and wait for the fence if it still hasn't signalled by the time
+		// the RHI thread is done with all prior commands.
+		//
+		RHICmdList.EnqueueLambda([Event = Event](FRHICommandListImmediate&)
+		{
+			if (!Event->IsComplete())
+			{
+				PollFencesUntil(Event);
+			}
+		});
+		RHICmdList.ImmediateFlush(EImmediateFlushType::DispatchToRHIThread);
+
+		Event->Wait();
+	}
+}
+
+void FD3D11GPUFence::PollFencesUntil(FGraphEvent* Target)
+{
+	FD3D11DynamicRHI& RHI = FD3D11DynamicRHI::Get();
+
+	while (FD3D11Sync* Sync = ActiveSyncs.Peek())
+	{
+		bool const bTarget = Sync->Event == Target;
+
+		// Wait forever if this fence is the one we're looking for specifically, otherwise just poll.
+		UINT const Flags = bTarget ? 0 : D3D11_ASYNC_GETDATA_DONOTFLUSH;
+
+	Retry:
+		BOOL Value = 0;
+		HRESULT Result = RHI.GetDeviceContext()->GetData(Sync->Query, &Value, sizeof(Value), Flags);
+
+		if (Result == S_FALSE || (Result == S_OK && !Value))
+		{
+			// Fence is not done
+			if (bTarget)
+			{
+				// We're waiting for a specific fence. Spin until it passes.
+				goto Retry;
+			}
+			else
+			{
+				return;
+			}
+		}
+
+		VERIFYD3D11RESULT(Result);
+
+		// The fence has completed. Signal the graph event and remove the node.
+		Sync->Event->DispatchSubsequents();
+		ActiveSyncs.Pop();
+
+		if (bTarget)
+		{
+			// We found the fence we wanted. Stop polling.
+			return;
+		}
+	}
+
+	checkf(!Target, TEXT("Attempt to poll for a specific fence, but it was not found in the queue."));
+}
+
+void FD3D11GPUFence::WriteGPUFence_TopOfPipe(FRHICommandListBase& RHICmdList)
+{
+	Event = FGraphEvent::CreateGraphEvent();
+
+	RHICmdList.EnqueueLambda([Event = Event](FRHICommandListBase&) mutable
+	{
+		FD3D11DynamicRHI& RHI = FD3D11DynamicRHI::Get();
+
+		// Insert an event query on the device context
+		D3D11_QUERY_DESC Desc {};
+		Desc.Query = D3D11_QUERY_EVENT;
+
+		TRefCountPtr<ID3D11Query> Query;
+		VERIFYD3D11RESULT(RHI.GetDevice()->CreateQuery(&Desc, Query.GetInitReference()));
+		RHI.GetDeviceContext()->End(Query);
+
+		// Store the query in the list of queries to poll
+		ActiveSyncs.Enqueue(FD3D11Sync(MoveTemp(Event), MoveTemp(Query)));
+	});
+}
+
+void FD3D11DynamicRHI::RHIWriteGPUFence_TopOfPipe(FRHICommandListBase& RHICmdList, FRHIGPUFence* FenceRHI)
+{
+	ResourceCast(FenceRHI)->WriteGPUFence_TopOfPipe(RHICmdList);
+}
+
+void FD3D11DynamicRHI::RHIWriteGPUFence(FRHIGPUFence* FenceRHI)
+{
+	checkNoEntry(); // Should never be called
+}
+
+FGPUFenceRHIRef FD3D11DynamicRHI::RHICreateGPUFence(const FName& Name)
+{
+	return new FD3D11GPUFence(Name);
 }

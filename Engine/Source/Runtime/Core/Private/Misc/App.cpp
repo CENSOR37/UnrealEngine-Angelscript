@@ -14,6 +14,11 @@
 #include "Misc/NetworkVersion.h"
 #include "Misc/SecureHash.h"
 
+#ifndef UE_DEFAULT_MULTITHREAD_SERVER
+	// Controls if the dedicated server should enable multithreading or not
+	#define UE_DEFAULT_MULTITHREAD_SERVER 0
+#endif
+
 DEFINE_LOG_CATEGORY_STATIC(LogApp, Log, All);
 
 /* FApp static initialization
@@ -32,13 +37,13 @@ bool FApp::Standalone = true;
 bool FApp::bIsBenchmarking = false;
 bool FApp::bUseFixedSeed = false;
 bool FApp::bUseFixedTimeStep = false;
-double FApp::FixedDeltaTime = 1 / 30.0;
-double FApp::CurrentTime = 0.0;
-double FApp::LastTime = 0.0;
-double FApp::DeltaTime = 1 / 30.0;
-double FApp::IdleTime = 0.0;
-double FApp::IdleTimeOvershoot = 0.0;
-double FApp::GameTime = 0.0;
+std::atomic<double> FApp::FixedDeltaTime = 1 / 30.0;
+std::atomic<double> FApp::CurrentTime = 0.0;
+std::atomic<double> FApp::LastTime = 0.0;
+std::atomic<double> FApp::DeltaTime = 1 / 30.0;
+std::atomic<double> FApp::IdleTime = 0.0;
+std::atomic<double> FApp::IdleTimeOvershoot = 0.0;
+std::atomic<double> FApp::GameTime = 0.0;
 TOptional<FQualifiedFrameTime> FApp::CurrentFrameTime;
 float FApp::VolumeMultiplier = 1.0f;
 float FApp::UnfocusedVolumeMultiplier = 0.0f;
@@ -280,6 +285,14 @@ bool FApp::IsUnattended()
 	return bIsUnattended || GIsAutomationTesting;
 }
 
+bool FApp::AllowUnattendedInput()
+{
+	// FCommandLine::Get() will assert that the command line has been set.
+	// This function may not be used before FCommandLine::Set() is called.
+	static bool bUnattendedInput = FParse::Param(FCommandLine::Get(), TEXT("UnattendedInput"));
+	return bUnattendedInput;
+}
+
 bool FApp::ShouldUseThreadingForPerformance()
 {
 	static bool OnlyOneThread = 
@@ -294,11 +307,17 @@ bool FApp::ShouldUseThreadingForPerformance()
 	return !OnlyOneThread || bForceUsePerfThreads;
 }
 
+bool FApp::IsMultithreadServer()
+{
+	static bool bIsMultithreadServer = IsRunningDedicatedServer() && UE_DEFAULT_MULTITHREAD_SERVER;
+	return bIsMultithreadServer;
+}
+
 FTimecode FApp::GetTimecode()
 {
 	if (CurrentFrameTime.IsSet())
 	{
-		return FTimecode::FromFrameNumber(CurrentFrameTime->Time.GetFrame(), CurrentFrameTime->Rate);
+		return CurrentFrameTime->ToTimecode();
 	}
 	return FTimecode();
 }
@@ -431,7 +450,7 @@ void FApp::PrintStartupLogMessages()
 	UE_LOG(LogInit, Log, TEXT("%sCommand Line: %s"), *FilteredString, FCommandLine::GetForLogging());
 	UE_LOG(LogInit, Log, TEXT("Base Directory: %s"), FPlatformProcess::BaseDir());
 	//UE_LOG(LogInit, Log, TEXT("Character set: %s"), sizeof(TCHAR)==1 ? TEXT("ANSI") : TEXT("Unicode") );
-	UE_LOG(LogInit, Log, TEXT("Allocator: %s"), GMalloc->GetDescriptiveName());
+	UE_LOG(LogInit, Log, TEXT("Allocator: %s"), UE::Private::GMalloc->GetDescriptiveName());
 	UE_LOG(LogInit, Log, TEXT("Installed Engine Build: %d"), FApp::IsEngineInstalled() ? 1 : 0);
 	UE_LOG(LogInit, Log, TEXT("This binary is optimized with LTO: %s, PGO: %s, instrumented for PGO data collection: %s"),
 		PLATFORM_COMPILER_OPTIMIZATION_LTCG ? TEXT("yes") : TEXT("no"),

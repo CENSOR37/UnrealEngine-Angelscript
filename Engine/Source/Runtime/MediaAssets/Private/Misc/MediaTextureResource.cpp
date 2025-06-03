@@ -48,6 +48,37 @@ DECLARE_GPU_STAT_NAMED(MediaTextureResource, TEXT("MediaTextureResource"));
 
 static const FMatrix44f SplatMtx = { {1.0f, 0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f, 0.0f} };
 
+namespace UE::MediaTexture::Private
+{
+	uint8 ClampNumMips(uint8 InNumMips, const FIntPoint& InDim)
+	{
+		if (InNumMips > 1u)
+		{
+			const uint8 MaxNumMips = static_cast<uint8>(FMath::Min(GMaxTextureMipCount, FGenericPlatformMath::FloorToInt(FGenericPlatformMath::Log2(static_cast<float>(FGenericPlatformMath::Min(InDim.X, InDim.Y))))));
+			InNumMips = FMath::Min(InNumMips, MaxNumMips);
+		}
+
+		return InNumMips;
+	}
+
+	uint8 CalcGeneratedNumMips(const IMediaTextureSample& InSample, bool bInEnableGenMips)
+	{
+		if (bInEnableGenMips && !MediaTextureSampleFormat::IsBlockCompressedFormat(InSample.GetFormat()))
+		{
+			return ClampNumMips(static_cast<uint8>(GMaxTextureMipCount), InSample.GetDim());
+		}
+
+		return 1u;
+	}
+
+	uint8 CalcTextureNumMips(const IMediaTextureSample& InSample, bool bInEnableGenMips)
+	{
+		const uint8 SampleNumMips = InSample.GetNumMips();
+
+		return SampleNumMips > 1u ? SampleNumMips : CalcGeneratedNumMips(InSample, bInEnableGenMips);
+	}
+}
+
 /* GPU data deletion helper
  *****************************************************************************/
 
@@ -345,11 +376,12 @@ FMediaTextureResource::FMediaTextureResource(UMediaTexture& InOwner, FIntPoint& 
 	, CurrentMipMapBias(-1)
 	, PriorSamples(FPriorSamples::Create())
 {
+	bUsesImageExternal =
 #if PLATFORM_ANDROID
-	bUsesImageExternal = !Owner.NewStyleOutput && (!FAndroidMisc::ShouldUseVulkan() && GSupportsImageExternal);
-#else
-	bUsesImageExternal = !Owner.NewStyleOutput && GSupportsImageExternal;
+		!FAndroidMisc::ShouldUseVulkan() &&
 #endif
+		!Owner.NewStyleOutput && GSupportsImageExternal;
+	
 	if (OverrideColorSpaceType != UE::Color::EColorSpace::None)
 	{
 		OverrideColorSpace.Reset(new UE::Color::FColorSpace(OverrideColorSpaceType));
@@ -439,10 +471,6 @@ void FMediaTextureResource::Render(const FRenderParams& Params)
 #if UE_MEDIAUTILS_DEVELOPMENT_DELEGATE
 		FMediaDelegates::OnPreSampleRender_RenderThread.Broadcast(&Owner, UseSample, Sample);
 #endif
-		// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-		// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-
-		const uint8 NumMips = bEnableGenMips ? Params.NumMips : 1;
 
 		// If real "external texture" support is in place and no mips are used the image will "bypass" any of this processing via the GUID-based lookup for "ExternalTextures" and will
 		// reach the reading material shader without any processing here...
@@ -452,6 +480,8 @@ void FMediaTextureResource::Render(const FRenderParams& Params)
 			//
 			// Valid sample & Sample should be shown
 			//
+
+			const uint8 TargetNumMips = UE::MediaTexture::Private::CalcGeneratedNumMips(*Sample, bEnableGenMips);
 
 			bool ConvertOrCopyNeeded = false;
 
@@ -471,7 +501,7 @@ void FMediaTextureResource::Render(const FRenderParams& Params)
 				const uint8 SampleNumMips = Sample->GetNumMips();
 
 				IMediaTextureSampleConverter::FConversionHints Hints;
-				Hints.NumMips = (SampleNumMips > 1) ? SampleNumMips : Params.NumMips;
+				Hints.NumMips = (SampleNumMips > 1) ? SampleNumMips : TargetNumMips;
 
 				const bool bNeedsUAVTexture = MediaTextureResourceHelpers::RequiresUAVTexture(Sample, Hints.NumMips);
 
@@ -504,7 +534,7 @@ void FMediaTextureResource::Render(const FRenderParams& Params)
 					if (Converter->Convert(RHICmdList, OutTexture, Hints))
 					{
 						// As the converter created the texture, we might need to convert it even more to make it fit our needs. Check...
-						if (RequiresConversion(OutTexture, Sample->GetOutputDim(), NumMips))
+						if (RequiresConversion(OutTexture, Sample->GetOutputDim(), TargetNumMips))
 						{
 							CreateIntermediateRenderTarget(RHICmdList, Sample->GetOutputDim(), MediaTextureResourceHelpers::GetConvertedPixelFormat(Sample), MediaTextureResourceHelpers::RequiresSrgbTexture(Sample), Params.ClearColor, Hints.NumMips, bNeedsUAVTexture);
 							ConvertTextureToOutput(RHICmdList, OutTexture.GetReference(), Sample);
@@ -528,7 +558,7 @@ void FMediaTextureResource::Render(const FRenderParams& Params)
 				// No custom conversion, we need default processing...
 
 				// Sanity check: do we have any data?
-				if (Sample->GetTexture() == nullptr && Sample->GetBuffer() == nullptr)
+				if (!Sample->IsExternalImage() && Sample->GetTexture() == nullptr && Sample->GetBuffer() == nullptr)
 				{
 					UseSample = false;
 				}
@@ -542,19 +572,19 @@ void FMediaTextureResource::Render(const FRenderParams& Params)
 			{
 				if (ConvertOrCopyNeeded)
 				{
-					if (RequiresConversion(Sample, NumMips))
+					if (RequiresConversion(Sample, TargetNumMips))
 					{
 						//
 						// Sample needs to be converted by built in converter code
 						//
-						ConvertSample(RHICmdList, Sample, Params.ClearColor, NumMips);
+						ConvertSample(RHICmdList, Sample, Params.ClearColor, TargetNumMips);
 					}
 					else
 					{
 						//
 						// Sample can be used directly or is a simple copy
 						//
-						CopySample(RHICmdList, Sample, Params.ClearColor, NumMips, Params.CurrentGuid);
+						CopySample(RHICmdList, Sample, Params.ClearColor, TargetNumMips, Params.CurrentGuid);
 					}
 				}
 
@@ -621,7 +651,7 @@ void FMediaTextureResource::Render(const FRenderParams& Params)
 				}
 
 				// Generate mips as needed
-				if (CurrentNumMips > 1 && !Cleared && Sample->GetNumMips() == 1)
+				if (CurrentNumMips > 1 && !Cleared && Sample->GetNumMips() == 1 && !IsBlockCompressedFormat(OutputTarget->GetFormat()))
 				{
 					check(OutputTarget);
 
@@ -836,7 +866,7 @@ void FMediaTextureResource::ClearTexture(FRHICommandListImmediate& RHICmdList, c
 }
 
 
-bool FMediaTextureResource::RequiresConversion(const FTextureRHIRef& SampleTexture, const FIntPoint & OutputDim, uint8 InNumMips) const
+bool FMediaTextureResource::RequiresConversion(const FTextureRHIRef& SampleTexture, const FIntPoint & OutputDim, uint8 InTargetNumMips) const
 {
 	if (Owner.NewStyleOutput)
 	{
@@ -846,7 +876,7 @@ bool FMediaTextureResource::RequiresConversion(const FTextureRHIRef& SampleTextu
 
 		// If we have no mips in the sample, but want to have some in the output, we use the conversion pass
 		// to setup level 0 and have a suitable output texture
-		if (SampleTexture->GetNumMips() == 1 && InNumMips != 1)
+		if (SampleTexture->GetNumMips() == 1 && InTargetNumMips != 1)
 		{
 			return true;
 		}
@@ -870,7 +900,7 @@ bool FMediaTextureResource::RequiresConversion(const FTextureRHIRef& SampleTextu
 }
  
 
-bool FMediaTextureResource::RequiresConversion(const TSharedPtr<IMediaTextureSample, ESPMode::ThreadSafe>& Sample, uint8 InNumMips) const
+bool FMediaTextureResource::RequiresConversion(const TSharedPtr<IMediaTextureSample, ESPMode::ThreadSafe>& Sample, uint8 InTargetNumMips) const
 {
 	if (Owner.NewStyleOutput)
 	{
@@ -882,7 +912,7 @@ bool FMediaTextureResource::RequiresConversion(const TSharedPtr<IMediaTextureSam
 
 		// If we have no mips in the sample, but want to have some in the output, we use the conversion pass
 		// to setup level 0 and have a suitable output texture
-		if (Texture && Texture->GetNumMips() == 1 && InNumMips != 1)
+		if (Texture && Texture->GetNumMips() == 1 && InTargetNumMips != 1)
 		{
 			return true;
 		}
@@ -951,7 +981,7 @@ bool FMediaTextureResource::RequiresConversion(const TSharedPtr<IMediaTextureSam
 
 
 
-void FMediaTextureResource::ConvertSample(FRHICommandListImmediate& RHICmdList, const TSharedPtr<IMediaTextureSample, ESPMode::ThreadSafe>& Sample, const FLinearColor& ClearColor, uint8 InNumMips)
+void FMediaTextureResource::ConvertSample(FRHICommandListImmediate& RHICmdList, const TSharedPtr<IMediaTextureSample, ESPMode::ThreadSafe>& Sample, const FLinearColor& ClearColor, uint8 InTargetNumMips)
 {
 	const EPixelFormat InputPixelFormat = MediaTextureResourceHelpers::GetPixelFormat(Sample);
 
@@ -979,7 +1009,7 @@ void FMediaTextureResource::ConvertSample(FRHICommandListImmediate& RHICmdList, 
 			// Make a source texture so we can convert from it...
 
 			const bool SrgbTexture = MediaTextureResourceHelpers::RequiresSrgbInputTexture(Sample);
-			const ETextureCreateFlags InputCreateFlags = TexCreate_Dynamic | (SrgbTexture ? TexCreate_SRGB : TexCreate_None);
+			const ETextureCreateFlags InputCreateFlags = SrgbTexture ? TexCreate_SRGB : TexCreate_None;
 			const FIntPoint SampleDim = Sample->GetDim();
 
 			// create a new temp input render target if necessary
@@ -1013,7 +1043,7 @@ void FMediaTextureResource::ConvertSample(FRHICommandListImmediate& RHICmdList, 
 
 	// create the output texture
 	const FIntPoint OutputDim = Sample->GetOutputDim();
-	const uint8 NumMips = (SampleNumMips > 1) ? SampleNumMips : InNumMips;
+	const uint8 NumMips = (SampleNumMips > 1) ? SampleNumMips : InTargetNumMips;
 	const bool bNeedsUAVTexture = MediaTextureResourceHelpers::RequiresUAVTexture(Sample, NumMips);
 	CreateIntermediateRenderTarget(RHICmdList, OutputDim, MediaTextureResourceHelpers::GetConvertedPixelFormat(Sample), MediaTextureResourceHelpers::RequiresSrgbTexture(Sample), ClearColor, NumMips, bNeedsUAVTexture);
 
@@ -1031,8 +1061,8 @@ void FMediaTextureResource::GetColorSpaceConversionMatrixForSample(const TShared
 	}
 	else
 	{
-		// Apply the color space transformation from source to destination (including the Bradford chromatic adaptation).
-		ColorSpaceMtx = UE::Color::Transpose<float>(UE::Color::FColorSpaceTransform(Sample->GetSourceColorSpace(), DestinationCS));
+		// Apply the color space transformation from source to destination.
+		ColorSpaceMtx = UE::Color::Transpose<float>(UE::Color::FColorSpaceTransform(Sample->GetSourceColorSpace(), DestinationCS, Sample->GetChromaticAdapationMethod()));
 	}
 	
 	float NF = Sample->GetHDRNitsNormalizationFactor();
@@ -1055,7 +1085,7 @@ void FMediaTextureResource::GetColorSpaceConversionMatrixForSample(const TShared
 
 		// draw full size quad into render target
 		// This needs to happen before we begin to setup the draw call, because on DX11, this might flush the command list more or less randomly
-		FBufferRHIRef VertexBuffer = CreateTempMediaVertexBuffer(); 
+		FBufferRHIRef VertexBuffer = CreateTempMediaVertexBuffer(RHICmdList);
 
 		FGraphicsPipelineStateInitializer GraphicsPSOInit;
 		FRHITexture* RenderTarget = IntermediateTarget;
@@ -1106,8 +1136,16 @@ void FMediaTextureResource::GetColorSpaceConversionMatrixForSample(const TShared
 						GraphicsPSOInit.BoundShaderState.PixelShaderRHI = ConvertShader.GetPixelShader();
 						SetGraphicsPipelineState(RHICmdList, GraphicsPSOInit, 0);
 						FIntPoint TexDim = InputTexture->GetSizeXY();
-						TempSRV0 = RHICmdList.CreateShaderResourceView(InputTexture, 0, 1, PF_G8);								// note: RHI does provide "magic" to select Y vs. UV planes based on the pixel format (D3D/DXGI)
-						TempSRV1 = RHICmdList.CreateShaderResourceView(InputTexture, 0, 1, PF_R8G8);
+						TempSRV0 = RHICmdList.CreateShaderResourceView(
+							InputTexture,
+							FRHIViewDesc::CreateTextureSRV()
+								.SetDimensionFromTexture(InputTexture)
+								.SetFormat(PF_G8)); // note: RHI does provide "magic" to select Y vs. UV planes based on the pixel format (D3D/DXGI)
+						TempSRV1 = RHICmdList.CreateShaderResourceView(
+							InputTexture,
+							FRHIViewDesc::CreateTextureSRV()
+								.SetDimensionFromTexture(InputTexture)
+								.SetFormat(PF_R8G8));
 						SetShaderParametersLegacyPS(RHICmdList, ConvertShader, TexDim, TempSRV0, TempSRV1, OutputDim, YUVMtx, Sample->GetEncodingType(), ColorSpaceMtx, SampleFormat == EMediaTextureSampleFormat::CharNV21, Sample->GetToneMapMethod());
 					}
 					else
@@ -1134,8 +1172,16 @@ void FMediaTextureResource::GetColorSpaceConversionMatrixForSample(const TShared
 						GraphicsPSOInit.BoundShaderState.PixelShaderRHI = ConvertShader.GetPixelShader();
 						SetGraphicsPipelineState(RHICmdList, GraphicsPSOInit, 0);
 
-						FShaderResourceViewRHIRef Y_SRV = RHICmdList.CreateShaderResourceView(InputTexture, 0, 1, PF_G16);		// note: RHI does provide "magic" to select Y vs. UV planes based on the pixel format (D3D/DXGI)
-						FShaderResourceViewRHIRef UV_SRV = RHICmdList.CreateShaderResourceView(InputTexture, 0, 1, PF_G16R16);
+						FShaderResourceViewRHIRef Y_SRV = RHICmdList.CreateShaderResourceView(
+							InputTexture,
+							FRHIViewDesc::CreateTextureSRV()
+								.SetDimensionFromTexture(InputTexture)
+								.SetFormat(PF_G16)); // note: RHI does provide "magic" to select Y vs. UV planes based on the pixel format (D3D/DXGI)
+						FShaderResourceViewRHIRef UV_SRV = RHICmdList.CreateShaderResourceView(
+							InputTexture,
+							FRHIViewDesc::CreateTextureSRV()
+								.SetDimensionFromTexture(InputTexture)
+								.SetFormat(PF_G16R16));
 						SetShaderParametersLegacyPS(RHICmdList, ConvertShader, TexDim, Y_SRV, UV_SRV, OutputDim, YUVMtx, ColorSpaceMtx, Sample->GetEncodingType(), Sample->GetToneMapMethod());
 					}
 					else
@@ -1199,7 +1245,11 @@ void FMediaTextureResource::GetColorSpaceConversionMatrixForSample(const TShared
 					TShaderMapRef<FYUVY416ConvertPS> ConvertShader(ShaderMap);
 					GraphicsPSOInit.BoundShaderState.PixelShaderRHI = ConvertShader.GetPixelShader();
 					SetGraphicsPipelineState(RHICmdList, GraphicsPSOInit, 0);
-					FShaderResourceViewRHIRef SRV = RHICmdList.CreateShaderResourceView(InputTexture, 0, 1, (Sample->GetFormat() == EMediaTextureSampleFormat::Y416) ? PF_A16B16G16R16 : PF_A32B32G32R32F);
+					FShaderResourceViewRHIRef SRV = RHICmdList.CreateShaderResourceView(
+						InputTexture,
+						FRHIViewDesc::CreateTextureSRV()
+							.SetDimensionFromTexture(InputTexture)
+							.SetFormat((Sample->GetFormat() == EMediaTextureSampleFormat::Y416) ? PF_A16B16G16R16 : PF_A32B32G32R32F));
 
 					SetShaderParametersLegacyPS(RHICmdList, ConvertShader, SRV, YUVMtx, Sample->GetEncodingType(), ColorSpaceMtx,
 												InputTexture->GetFormat() == PF_A8R8G8B8, Sample->GetToneMapMethod());
@@ -1247,7 +1297,11 @@ void FMediaTextureResource::GetColorSpaceConversionMatrixForSample(const TShared
 					TShaderMapRef<FARGB16BigConvertPS> ConvertShader(ShaderMap);
 					GraphicsPSOInit.BoundShaderState.PixelShaderRHI = ConvertShader.GetPixelShader();
 					SetGraphicsPipelineState(RHICmdList, GraphicsPSOInit, 0);
-					FShaderResourceViewRHIRef SRV = RHICmdList.CreateShaderResourceView(InputTexture, 0, 1, PF_R16G16B16A16_UINT);
+					FShaderResourceViewRHIRef SRV = RHICmdList.CreateShaderResourceView(
+						InputTexture,
+						FRHIViewDesc::CreateTextureSRV()
+							.SetDimensionFromTexture(InputTexture)
+							.SetFormat(PF_R16G16B16A16_UINT));
 
 					SetShaderParametersLegacyPS(RHICmdList, ConvertShader, SRV, OutputDim, Sample->GetEncodingType(), ColorSpaceMtx, Sample->GetToneMapMethod());
 				}
@@ -1364,7 +1418,7 @@ void FMediaTextureResource::GetColorSpaceConversionMatrixForSample(const TShared
 }
 
 
-void FMediaTextureResource::CopySample(FRHICommandListImmediate& RHICmdList, const TSharedPtr<IMediaTextureSample, ESPMode::ThreadSafe>& Sample, const FLinearColor& ClearColor, uint8 InNumMips, const FGuid & TextureGUID)
+void FMediaTextureResource::CopySample(FRHICommandListImmediate& RHICmdList, const TSharedPtr<IMediaTextureSample, ESPMode::ThreadSafe>& Sample, const FLinearColor& ClearColor, uint8 InTargetNumMips, const FGuid & TextureGUID)
 {
 	FRHITexture* SampleTexture = Sample->GetTexture();
 	const uint8 SampleNumMips = Sample->GetNumMips();
@@ -1386,7 +1440,7 @@ void FMediaTextureResource::CopySample(FRHICommandListImmediate& RHICmdList, con
 		else
 		{
 			// Texture to receive texture from sample
-			const uint8 NumMips = (SampleNumMips > 1) ? SampleNumMips : InNumMips;
+			const uint8 NumMips = (SampleNumMips > 1) ? SampleNumMips : InTargetNumMips;
 			const bool bNeedsUAVTexture = MediaTextureResourceHelpers::RequiresUAVTexture(Sample, NumMips);
 			CreateIntermediateRenderTarget(RHICmdList, Sample->GetOutputDim(), MediaTextureResourceHelpers::GetPixelFormat(Sample), MediaTextureResourceHelpers::RequiresSrgbTexture(Sample), ClearColor, NumMips, bNeedsUAVTexture);
 
@@ -1397,7 +1451,7 @@ void FMediaTextureResource::CopySample(FRHICommandListImmediate& RHICmdList, con
 	else
 	{
 		// Texture to receive precisely only output pixels via CPU copy
-		const uint8 NumMips = (SampleNumMips > 1) ? SampleNumMips : InNumMips;
+		const uint8 NumMips = (SampleNumMips > 1) ? SampleNumMips : InTargetNumMips;
 		const bool bNeedsUAVTexture = MediaTextureResourceHelpers::RequiresUAVTexture(Sample, NumMips);
 		CreateIntermediateRenderTarget(RHICmdList, Sample->GetDim(), MediaTextureResourceHelpers::GetPixelFormat(Sample), MediaTextureResourceHelpers::RequiresSrgbTexture(Sample), ClearColor, NumMips, bNeedsUAVTexture);
 
@@ -1429,13 +1483,19 @@ void FMediaTextureResource::CopySample(FRHICommandListImmediate& RHICmdList, con
 			// Copy sample data (from CPU mem) to output render target
 			const FIntPoint SampleDim = Sample->GetDim();
 			const uint8* Data = (const uint8*)Sample->GetBuffer();
+			const FPixelFormatInfo& FormatInfo = GPixelFormats[MediaTextureResourceHelpers::GetPixelFormat(Sample)];
+
 			for (uint8 MipLevel = 0; MipLevel < SampleNumMips; ++MipLevel)
 			{
-				uint32 Stride = Sample->GetStride() >> MipLevel;
+				uint32 Width = SampleDim.X >> MipLevel;
 				uint32 Height = SampleDim.Y >> MipLevel;
-				FUpdateTextureRegion2D Region(0, 0, 0, 0, SampleDim.X >> MipLevel, Height);
+				uint32 Stride = Sample->GetStride() >> MipLevel;
+
+				FUpdateTextureRegion2D Region(0, 0, 0, 0, Width, Height);
 				RHIUpdateTexture2D(RenderTargetTextureRHI, MipLevel, Region, Stride, Data);
-				Data += Stride * Height;
+				
+				uint32 HeightUnit = (Height + FormatInfo.BlockSizeY - 1) / FormatInfo.BlockSizeY;
+				Data += Stride * HeightUnit;
 			}
 
 			// Make sure resource is in SRV mode again
@@ -1498,7 +1558,7 @@ void FMediaTextureResource::CopyFromExternalTexture(FRHICommandListImmediate& RH
 			SetShaderParametersLegacyPS(RHICmdList, CopyShader, SampleTexture, SamplerState, ScaleRotation, Offset);
 
 			// draw full size quad into render target
-			FBufferRHIRef VertexBuffer = CreateTempMediaVertexBuffer();
+			FBufferRHIRef VertexBuffer = CreateTempMediaVertexBuffer(RHICmdList);
 			RHICmdList.SetStreamSource(0, VertexBuffer, 0);
 			// set viewport to RT size
 			RHICmdList.SetViewport(0, 0, 0.0f, (float)OutputDim.X, (float)OutputDim.Y, 1.0f);
@@ -1552,26 +1612,21 @@ void FMediaTextureResource::UpdateTextureReference(FRHICommandListImmediate& RHI
 	}
 }
 
-
 void FMediaTextureResource::CreateIntermediateRenderTarget(FRHICommandListImmediate& RHICmdList, const FIntPoint & InDim, EPixelFormat InPixelFormat, bool bInSRGB, const FLinearColor & InClearColor, uint8 InNumMips, bool bNeedsUAVSupport)
 {
 	// create output render target if necessary
-	ETextureCreateFlags OutputCreateFlags = TexCreate_Dynamic | (bInSRGB ? TexCreate_SRGB : TexCreate_None);
+	ETextureCreateFlags OutputCreateFlags = bInSRGB ? TexCreate_SRGB : TexCreate_None;
 	if (bNeedsUAVSupport && UE::PixelFormat::HasCapabilities(InPixelFormat, EPixelFormatCapabilities::TypedUAVLoad))
 	{
 		OutputCreateFlags |= TexCreate_UAV;
 	}
 
-	if (InNumMips > 1)
-	{
-		// Make sure we only set a number of mips that actually makes sense, given the sample size
-		uint8 MaxMips = (uint8)(FMath::Min(255, FGenericPlatformMath::FloorToInt(FGenericPlatformMath::Log2(static_cast<float>(FGenericPlatformMath::Min(InDim.X, InDim.Y))))));
-		InNumMips = FMath::Min(InNumMips, MaxMips);
-	}
+	// Make sure we only set a number of mips that actually makes sense, given the sample size
+	InNumMips = UE::MediaTexture::Private::ClampNumMips(InNumMips, InDim);
 
 	// Avoid setting things up as a render target if we are passing in a block compression format
 	// (this happens only if these have no conversion needs at all - otherwise they will be promoted to RGBA8)
-	if (InPixelFormat != PF_DXT1 && InPixelFormat != PF_DXT5 && InPixelFormat != PF_BC4)
+	if (!IsBlockCompressedFormat(InPixelFormat))
 	{
 		OutputCreateFlags |= ETextureCreateFlags::RenderTargetable;
 	}

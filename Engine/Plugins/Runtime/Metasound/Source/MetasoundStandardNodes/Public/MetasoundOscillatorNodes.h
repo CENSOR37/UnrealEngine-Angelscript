@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 
 #include "MetasoundAudioBuffer.h"
+#include "MetasoundBasicNode.h"
 #include "MetasoundBuilderInterface.h"
 #include "MetasoundDataReferenceCollection.h"
 #include "MetasoundExecutableOperator.h"
@@ -14,28 +15,35 @@
 #include "MetasoundVertex.h"
 #include "MetasoundPrimitives.h"
 
+#define UE_API METASOUNDSTANDARDNODES_API
+
 namespace Metasound
 {
-	class METASOUNDSTANDARDNODES_API FOscilatorNodeBase : public FNode
+	class FOscilatorNodeBase : public FBasicNode
 	{
 	protected:
-		FOscilatorNodeBase(const FVertexName& InInstanceName, const FGuid& InInstanceID, const FNodeClassMetadata& InInfo, const TSharedRef<IOperatorFactory, ESPMode::ThreadSafe>& InFactory, float InDefaultFrequency, float InDefaultGlideTime, bool bInDefaultEnablement);
+		UE_API FOscilatorNodeBase(const FVertexName& InInstanceName, const FGuid& InInstanceID, const FNodeClassMetadata& InInfo, const TSharedRef<IOperatorFactory, ESPMode::ThreadSafe>& InFactory, float InDefaultFrequency, float InDefaultGlideTime, bool bInDefaultEnablement);
+		UE_API FOscilatorNodeBase(FNodeData InNodeData, TSharedRef<const FNodeClassMetadata> InClassMetadata, TSharedRef<IOperatorFactory> InFactory);
 
+		UE_DEPRECATED(5.6, "This function should not be used")
 		float GetDefaultPhaseOffset() const
 		{
 			return DefaultPhaseOffset; 
 		}
 
+		UE_DEPRECATED(5.6, "This function should not be used")
 		float GetDefaultFrequency() const
 		{
 			return DefaultFrequency;
 		}
 
+		UE_DEPRECATED(5.6, "This function should not be used")
 		float GetDefaultGlideFactor() const
 		{
 			return DefaultGlideFactor;
 		}
 
+		UE_DEPRECATED(5.6, "This function should not be used")
 		bool GetDefaultEnablement() const
 		{
 			return bDefaultEnablement;
@@ -46,71 +54,76 @@ namespace Metasound
 			return Factory;
 		}
 
-		const FVertexInterface& GetVertexInterface() const override
-		{
-			return VertexInterface;
-		}
-
-		bool SetVertexInterface(const FVertexInterface& InInterface) override
-		{
-			if (IsVertexInterfaceSupported(InInterface))
-			{
-				VertexInterface = InInterface;
-				return true;
-			}
-			return false;
-		}
-
-		bool IsVertexInterfaceSupported(const FVertexInterface& InInterface) const override
-		{
-			return VertexInterface == InInterface;
-		}
-
 		TSharedRef<IOperatorFactory, ESPMode::ThreadSafe> Factory;
 		FVertexInterface VertexInterface;
 
+	private:
 		float DefaultPhaseOffset = 0.f;
 		float DefaultFrequency = 440.f;
 		float DefaultGlideFactor = 0.0f;
 		bool bDefaultEnablement = true;
 	};
 
-	class METASOUNDSTANDARDNODES_API FSineOscilatorNode : public FOscilatorNodeBase
+	class FSineOscilatorNode : public FOscilatorNodeBase
 	{
 	public:
 		class FFactory;
-		FSineOscilatorNode(const FVertexName& InInstanceName, const FGuid& InInstanceID, float InDefaultFrequency, float InDefautlGlideTime, bool bInDefaultEnablement);
-		FSineOscilatorNode(const FNodeInitData& InInitData);
+
+		UE_DEPRECATED(5.6, "Do not construct oscillators with this function")
+		UE_API FSineOscilatorNode(const FVertexName& InInstanceName, const FGuid& InInstanceID, float InDefaultFrequency, float InDefautlGlideTime, bool bInDefaultEnablement);
+
+		UE_API FSineOscilatorNode(const FNodeInitData& InInitData);
+		UE_API FSineOscilatorNode(FNodeData InNodeData, TSharedRef<const FNodeClassMetadata> InMetadata);
+
+		static UE_API FNodeClassMetadata CreateNodeClassMetadata();
 	};
 		
-	class METASOUNDSTANDARDNODES_API FSawOscilatorNode : public FOscilatorNodeBase
+	class FSawOscilatorNode : public FOscilatorNodeBase
 	{
 	public:
 		class FFactory;
-		FSawOscilatorNode(const FVertexName& InInstanceName, const FGuid& InInstanceID, float InDefaultFrequency, float InDefautlGlideTime, bool bInDefaultEnablement);
-		FSawOscilatorNode(const FNodeInitData& InInitData);
+		UE_DEPRECATED(5.6, "Do not construct oscillators with this function")
+		UE_API FSawOscilatorNode(const FVertexName& InInstanceName, const FGuid& InInstanceID, float InDefaultFrequency, float InDefautlGlideTime, bool bInDefaultEnablement);
+
+		UE_API FSawOscilatorNode(const FNodeInitData& InInitData);
+		UE_API FSawOscilatorNode(FNodeData InNodeData, TSharedRef<const FNodeClassMetadata> InMetadata);
+
+		static UE_API FNodeClassMetadata CreateNodeClassMetadata();
 	};
 
-	class METASOUNDSTANDARDNODES_API FTriangleOscilatorNode : public FOscilatorNodeBase
+	class FTriangleOscilatorNode : public FOscilatorNodeBase
 	{
 	public:
 		class FFactory;
-		FTriangleOscilatorNode(const FVertexName& InInstanceName, const FGuid& InInstanceID, float InDefaultFrequency, float InDefautlGlideTime, bool bInDefaultEnablement);
-		FTriangleOscilatorNode(const FNodeInitData& InInitData);
+		UE_DEPRECATED(5.6, "Do not construct oscillators with this function")
+		UE_API FTriangleOscilatorNode(const FVertexName& InInstanceName, const FGuid& InInstanceID, float InDefaultFrequency, float InDefautlGlideTime, bool bInDefaultEnablement);
+		UE_API FTriangleOscilatorNode(const FNodeInitData& InInitData);
+		UE_API FTriangleOscilatorNode(FNodeData InNodeData, TSharedRef<const FNodeClassMetadata> InMetadata);
+
+		static UE_API FNodeClassMetadata CreateNodeClassMetadata();
 	};
 
-	class METASOUNDSTANDARDNODES_API FSquareOscilatorNode : public FOscilatorNodeBase
+	class FSquareOscilatorNode : public FOscilatorNodeBase
 	{
 	public:
 		class FFactory;
-		FSquareOscilatorNode(const FVertexName& InInstanceName, const FGuid& InInstanceID, float InDefaultFrequency, float InDefautlGlideTime, bool bInDefaultEnablement);
-		FSquareOscilatorNode(const FNodeInitData& InInitData);
+		UE_DEPRECATED(5.6, "Do not construct oscillators with this function")
+		UE_API FSquareOscilatorNode(const FVertexName& InInstanceName, const FGuid& InInstanceID, float InDefaultFrequency, float InDefautlGlideTime, bool bInDefaultEnablement);
+		UE_API FSquareOscilatorNode(const FNodeInitData& InInitData);
+		UE_API FSquareOscilatorNode(FNodeData InNodeData, TSharedRef<const FNodeClassMetadata> InMetadata);
+
+		static UE_API FNodeClassMetadata CreateNodeClassMetadata();
 	};
 
-	class METASOUNDSTANDARDNODES_API FLfoNode : public FNodeFacade
+	class FLfoNode : public FNodeFacade
 	{
 	public:		
-		FLfoNode(const FNodeInitData& InInitData);
+		UE_API FLfoNode(const FNodeInitData& InInitData);
+		UE_API FLfoNode(FNodeData InNodeData, TSharedRef<const FNodeClassMetadata> InMetadata);
 		virtual ~FLfoNode() = default;
+
+		static UE_API FNodeClassMetadata CreateNodeClassMetadata();
 	};
 }
+
+#undef UE_API

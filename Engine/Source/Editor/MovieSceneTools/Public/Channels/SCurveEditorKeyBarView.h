@@ -24,7 +24,6 @@ struct FGeometry;
 class MOVIESCENETOOLS_API SCurveEditorKeyBarView : public SInteractiveCurveEditorView
 {
 public:
-
 	void Construct(const FArguments& InArgs, TWeakPtr<FCurveEditor> InCurveEditor);
 
 	virtual void GetGridLinesY(TSharedRef<const FCurveEditor> CurveEditor, TArray<float>& MajorGridLines, TArray<float>& MinorGridLines, TArray<FText>* MajorGridLabels) const override;

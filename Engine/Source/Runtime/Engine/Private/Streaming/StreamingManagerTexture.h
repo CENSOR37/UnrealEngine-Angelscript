@@ -27,7 +27,7 @@ template<typename TTask> class FAsyncTask;
 /**
  * Streaming manager dealing with textures/meshes.
  */
-struct FRenderAssetStreamingManager final : public IRenderAssetStreamingManager
+struct FRenderAssetStreamingManager final : public IRenderAssetStreamingManager, FGCObject
 {
 	/** Constructor, initializing all members */
 	FRenderAssetStreamingManager();
@@ -192,6 +192,9 @@ struct FRenderAssetStreamingManager final : public IRenderAssetStreamingManager
 	 */
 	void SetRenderAssetsRemovedTimestamp(const FRemovedRenderAssetArray& RemovedRenderAssets);
 
+	/** Whether it is allowed for this manager to use more cores using ParallelFor when doing the incremental update. */
+	static bool IsParallelForAllowedDuringIncrementalUpdate(int32 NumElementsToProcess, int32& OutParallelForMinBatchSize);
+
 private:
 //BEGIN: Thread-safe functions and data
 		friend class FRenderAssetStreamingMipCalcTask;
@@ -268,8 +271,21 @@ private:
 		*/
 		TArray<FStreamingRenderAsset> AsyncUnsafeStreamingRenderAssets;
 
-		/** All the textures/meshes referenced in StreamingRenderAssets. Used to handled deleted textures/meshes.  */
-		TSet<const UStreamableRenderAsset*> ReferencedRenderAssets;
+		/** 
+		 * KeyFunc to ensure lookups in the TSet below can be done with raw pointers.
+		 * Under certain circumstances, lookups can be performed on ReferencedRenderAssets with invalid pointers (freed resources).
+		 * Constructing a TObjectPtr<UStreamableRenderAsset>() from an invalid pointer is unsupported.
+		 */
+		struct FPointerKeyFunc : BaseKeyFuncs<UStreamableRenderAsset*, const UStreamableRenderAsset*, false>
+		{
+			static KeyInitType	GetSetKey(ElementInitType& Element) { return Element; }
+			static KeyInitType	GetSetKey(const TObjectPtr<UStreamableRenderAsset>& Element) { return Element.Get(); }			
+			static bool			Matches(KeyInitType A, KeyInitType B) { return A == B; }
+			static uint32		GetKeyHash(KeyInitType Key) { return GetTypeHash(Key); }
+		};
+
+		/** All the textures/meshes referenced in StreamingRenderAssets. Used to handle deleted textures/meshes. */
+		TSet<TObjectPtr<UStreamableRenderAsset>, FPointerKeyFunc> ReferencedRenderAssets;
 
 		/** All the currently installed optional bulkdata files */
 		TSet<FString> OptionalBulkDataFiles;
@@ -440,4 +456,9 @@ private:
 	TArray<FStreamingRenderAsset>& GetStreamingRenderAssetsAsyncSafe();
 
 	friend bool TrackRenderAssetEvent( FStreamingRenderAsset* StreamingRenderAsset, UStreamableRenderAsset* RenderAsset, bool bForceMipLevelsToBeResident, const FRenderAssetStreamingManager* Manager);
+
+	/** FGCObject interface begin **/
+	virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
+	virtual FString GetReferencerName() const override;
+	/** FGCObject interface end **/
 };

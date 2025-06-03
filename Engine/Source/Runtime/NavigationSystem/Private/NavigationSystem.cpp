@@ -69,7 +69,7 @@ DECLARE_CYCLE_STAT(TEXT("Nav Tick: mark dirty"), STAT_Navigation_TickMarkDirty, 
 DECLARE_CYCLE_STAT(TEXT("Nav Tick: async build"), STAT_Navigation_TickAsyncBuild, STATGROUP_Navigation);
 DECLARE_CYCLE_STAT(TEXT("Nav Tick: dispatch async pathfinding results"), STAT_Navigation_DispatchAsyncPathfindingResults, STATGROUP_Navigation);
 DECLARE_CYCLE_STAT(TEXT("Nav Tick: async pathfinding"), STAT_Navigation_TickAsyncPathfinding, STATGROUP_Navigation);
-DECLARE_CYCLE_STAT(TEXT("NavOctree bookkeeping"), STAT_NavOctreeBookkeeping, STATGROUP_Navigation);
+DECLARE_CYCLE_STAT_WITH_FLAGS(TEXT("NavOctree bookkeeping"), STAT_NavOctreeBookkeeping, STATGROUP_Navigation, EStatFlags::Verbose);
 
 //----------------------------------------------------------------------//
 // Stats
@@ -176,37 +176,6 @@ CSV_DEFINE_CATEGORY(NavInvokers, true);
 
 namespace UE::Navigation::Private
 {
-static bool bComponentShouldWaitForActorToRegister = true;
-static FAutoConsoleVariableRef CVarRollbackNavigationComponentShouldWaitForActorToRegister(
-	TEXT("UE.Rollback.Navigation.ComponentShouldWaitForActorToRegister"), bComponentShouldWaitForActorToRegister,
-	TEXT("Components registration to navigation octree will be postponed until owning actor is registered to the octree."
-		"\nCategory: [Navigation]"),
-	ECVF_Default);
-
-bool ShouldComponentWaitForActorToRegister(const UActorComponent* Comp)
-{
-	if (bComponentShouldWaitForActorToRegister)
-	{
-		// Ignore operations on components until the actor has registered all its components to the scene.
-		// Then, Actor registration to the navigation octree will also registers its components to the octree.
-		if (const AActor* Owner = Comp->GetOwner())
-		{
-			if (!Owner->HasActorRegisteredAllComponents())
-			{
-				return true;
-			}
-		}
-	}
-
-	return false;
-}
-} // UE::Navigation::Private
-
-//----------------------------------------------------------------------//
-// consts
-//----------------------------------------------------------------------//
-namespace FNavigationSystem
-{
 
 static FAutoConsoleCommandWithWorldArgsAndOutputDevice CmdNavDirtyAreaAroundPlayer(
 	TEXT("ai.debug.nav.DirtyAreaAroundPlayer"),
@@ -250,18 +219,22 @@ static FAutoConsoleCommandWithWorldArgsAndOutputDevice CmdDumpOctreeElements(
 			{
 				if (const FNavigationOctree* Octree = NavSys->GetNavOctree())
 				{
+					int32 NumElements = 0;
 					Octree->FindNodesWithPredicate(
-						[](FNavigationOctree::FNodeIndex /*ParentNodeIndex*/, FNavigationOctree::FNodeIndex /*NodeIndex*/, const FBoxCenterAndExtent&) { return true; },
-						[&](FNavigationOctree::FNodeIndex /*ParentNodeIndex*/, const FNavigationOctree::FNodeIndex NodeIndex, const FBoxCenterAndExtent&)
+						[&NumElements](FNavigationOctree::FNodeIndex /*ParentNodeIndex*/, FNavigationOctree::FNodeIndex /*NodeIndex*/, const FBoxCenterAndExtent&) { return true; },
+						[&NumElements, &OutputDevice, &Octree](FNavigationOctree::FNodeIndex /*ParentNodeIndex*/, const FNavigationOctree::FNodeIndex NodeIndex, const FBoxCenterAndExtent&)
 						{
 							for (const FNavigationOctreeElement& OctreeElement : Octree->GetElementsForNode(NodeIndex))
 							{
+								NumElements++;
 								OutputDevice.Logf(ELogVerbosity::Type::Log, TEXT("%s bounds: [%s] parent:'%s'"),
 									*OctreeElement.GetSourceElement()->GetPathName(),
 									*OctreeElement.Bounds.ToString(),
 									*GetNameSafe(OctreeElement.GetSourceElement().Get().GetNavigationParent().Get()));
 							};
 						});
+
+					OutputDevice.Logf(ELogVerbosity::Type::Log, TEXT("Total: %d elements"), NumElements);
 				}
 				else
 				{
@@ -275,50 +248,100 @@ static FAutoConsoleCommandWithWorldArgsAndOutputDevice CmdDumpOctreeElements(
 		}
 	));
 
-	const FNavDataConfig& GetFallbackNavDataConfig()
-	{
-		static FNavDataConfig FallbackNavDataConfig(FNavigationSystem::FallbackAgentRadius, FNavigationSystem::FallbackAgentHeight);
-		return FallbackNavDataConfig;
-	}
-
-	FORCEINLINE bool IsValidExtent(const FVector& Extent)
-	{
-		return Extent != INVALID_NAVEXTENT;
-	}
-
-	FCustomLinkOwnerInfo::FCustomLinkOwnerInfo(INavLinkCustomInterface* Link)
-	{
-		LinkInterface = Link;
-		LinkOwner = Link->GetLinkOwner();
-	}
-
-	bool ShouldLoadNavigationOnClient(ANavigationData& NavData)
-	{
-		const UWorld* World = NavData.GetWorld();
-
-		if (World && World->GetNavigationSystem())
+static FAutoConsoleCommandWithWorldArgsAndOutputDevice CmdLogInvokers(
+	TEXT("ai.debug.nav.LogInvokers"),
+	TEXT("Iterate through all the navigation invokers and log details about each of them to the output device."),
+	FConsoleCommandWithWorldArgsAndOutputDeviceDelegate::CreateLambda([](const TArray<FString>& Args, const UWorld* World, FOutputDevice& OutputDevice)
 		{
-			const UNavigationSystemV1* NavSys = Cast<UNavigationSystemV1>(World->GetNavigationSystem());
-			return NavSys && NavSys->ShouldLoadNavigationOnClient(&NavData);
+#if !UE_BUILD_SHIPPING
+			if (const UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World))
+			{
+				NavSys->DebugLogInvokers(OutputDevice);
+			}
+#endif // !UE_BUILD_SHIPPING
 		}
-		else if (GEngine->NavigationSystemClass && GEngine->NavigationSystemClass->IsChildOf<UNavigationSystemV1>())
-		{
-			const UNavigationSystemV1* NavSysCDO = GEngine->NavigationSystemClass->GetDefaultObject<const UNavigationSystemV1>();
-			return NavSysCDO && NavSysCDO->ShouldLoadNavigationOnClient(&NavData);
-		}
-		return false;
-	}
+	));
 
-	void MakeAllComponentsNeverAffectNav(AActor& Actor)
+const FNavDataConfig& GetFallbackNavDataConfig()
+{
+	static FNavDataConfig FallbackNavDataConfig(FNavigationSystem::FallbackAgentRadius, FNavigationSystem::FallbackAgentHeight);
+	return FallbackNavDataConfig;
+}
+
+FORCEINLINE bool IsValidExtent(const FVector& Extent)
+{
+	return Extent != INVALID_NAVEXTENT;
+}
+
+static bool bComponentShouldWaitForActorToRegister = true;
+static FAutoConsoleVariableRef CVarRollbackNavigationComponentShouldWaitForActorToRegister(
+	TEXT("UE.Rollback.Navigation.ComponentShouldWaitForActorToRegister"), bComponentShouldWaitForActorToRegister,
+	TEXT("Components registration to navigation octree will be postponed until owning actor is registered to the octree."
+		"\nCategory: [Navigation]"),
+	ECVF_Default);
+
+bool ShouldComponentWaitForActorToRegister(const UActorComponent* Comp)
+{
+	if (bComponentShouldWaitForActorToRegister)
 	{
-		const TSet<UActorComponent*> Components = Actor.GetComponents();
-		for (UActorComponent* ActorComp : Components)
+		// Ignore operations on components until the actor has registered all its components to the scene.
+		// Then, Actor registration to the navigation octree will also registers its components to the octree.
+		if (const AActor* Owner = Comp->GetOwner())
 		{
-			ActorComp->SetCanEverAffectNavigation(false);
+			if (!Owner->HasActorRegisteredAllComponents())
+			{
+				return true;
+			}
 		}
 	}
-} // FNavigationSystem
 
+	return false;
+}
+
+} // UE::Navigation::Private
+
+//----------------------------------------------------------------------//
+// FNavigationSystem
+//----------------------------------------------------------------------//
+namespace FNavigationSystem
+{
+FCustomLinkOwnerInfo::FCustomLinkOwnerInfo(INavLinkCustomInterface* Link)
+{
+	LinkInterface = Link;
+	LinkOwner = Link->GetLinkOwner();
+}
+
+bool ShouldLoadNavigationOnClient(ANavigationData& NavData)
+{
+	const UWorld* World = NavData.GetWorld();
+
+	if (World && World->GetNavigationSystem())
+	{
+		const UNavigationSystemV1* NavSys = Cast<UNavigationSystemV1>(World->GetNavigationSystem());
+		return NavSys && NavSys->ShouldLoadNavigationOnClient(&NavData);
+	}
+	else if (GEngine->NavigationSystemClass && GEngine->NavigationSystemClass->IsChildOf<UNavigationSystemV1>())
+	{
+		const UNavigationSystemV1* NavSysCDO = GEngine->NavigationSystemClass->GetDefaultObject<const UNavigationSystemV1>();
+		return NavSysCDO && NavSysCDO->ShouldLoadNavigationOnClient(&NavData);
+	}
+	return false;
+}
+
+void MakeAllComponentsNeverAffectNav(AActor& Actor)
+{
+	const TSet<UActorComponent*> Components = Actor.GetComponents();
+	for (UActorComponent* ActorComp : Components)
+	{
+		ActorComp->SetCanEverAffectNavigation(false);
+	}
+}
+
+} // namespace FNavigationSystem
+
+//----------------------------------------------------------------------//
+// NavigationDebugDrawing
+//----------------------------------------------------------------------//
 namespace NavigationDebugDrawing
 {
 	const float PathLineThickness = 3.f;
@@ -326,6 +349,9 @@ namespace NavigationDebugDrawing
 	const FVector PathNodeBoxExtent(16.f);
 }
 
+//----------------------------------------------------------------------//
+// FNavigationInvokerRaw
+//----------------------------------------------------------------------//
 FNavigationInvokerRaw::FNavigationInvokerRaw(const FVector& InLocation, float Min, float Max, const FNavAgentSelector& InSupportedAgents, ENavigationInvokerPriority InPriority)
 : Location(InLocation)
 , RadiusMin(Min)
@@ -686,7 +712,7 @@ void FNavRegenTimeSliceManager::LogTileStatistics(const TArray<TObjectPtr<ANavig
 #endif // !UE_BUILD_SHIPPING
 
 //----------------------------------------------------------------------//
-// UNavigationSystemV1                                                                
+// UNavigationSystemV1
 //----------------------------------------------------------------------//
 bool UNavigationSystemV1::bNavigationAutoUpdateEnabled = true;
 
@@ -706,7 +732,7 @@ bool UNavigationSystemV1::bUpdateNavOctreeOnComponentChange = true;
 bool UNavigationSystemV1::bStaticRuntimeNavigation = false;
 bool UNavigationSystemV1::bIsPIEActive = false;
 //----------------------------------------------------------------------//
-// life cycle stuff                                                                
+// life cycle stuff
 //----------------------------------------------------------------------//
 
 UNavigationSystemV1::UNavigationSystemV1(const FObjectInitializer& ObjectInitializer)
@@ -734,6 +760,7 @@ UNavigationSystemV1::UNavigationSystemV1(const FObjectInitializer& ObjectInitial
 	{
 		FDelegatesInitializer()
 		{
+			UNavigationSystemBase::GetSupportsDynamicChangesDelegate().BindStatic(&UNavigationSystemV1::SupportsDynamicChanges);
 			UNavigationSystemBase::GetAddNavigationElementDelegate().BindStatic(&UNavigationSystemV1::AddNavigationElement);
 			UNavigationSystemBase::GetRemoveNavigationElementDelegate().BindStatic(&UNavigationSystemV1::RemoveNavigationElement);
 			UNavigationSystemBase::GetUpdateNavigationElementDelegate().BindStatic(&UNavigationSystemV1::OnNavigationElementUpdated);
@@ -933,14 +960,13 @@ UNavigationSystemV1::UNavigationSystemV1(const FObjectInitializer& ObjectInitial
 	}
 }
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-UNavigationSystemV1::~UNavigationSystemV1()
+void UNavigationSystemV1::FinishDestroy()
 {
-	CleanUp(FNavigationSystem::ECleanupMode::CleanupUnsafe);
-
-#if !UE_BUILD_SHIPPING
-	FCoreDelegates::OnGetOnScreenMessages.RemoveAll(this);
-#endif // !UE_BUILD_SHIPPING
+	if (HasAnyFlags(RF_ClassDefaultObject) == false)
+	{
+		CleanUp(FNavigationSystem::ECleanupMode::CleanupUnsafe);
+	}
+	Super::FinishDestroy();
 }
 
 void UNavigationSystemV1::GatherDebugLabels(TArray<FString>& InOutDebugLabels) const
@@ -991,8 +1017,6 @@ void UNavigationSystemV1::GatherDebugLabels(TArray<FString>& InOutDebugLabels) c
 
 	InOutDebugLabels.Add(TEXT("")); // empty line
 }
-
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 void UNavigationSystemV1::ConfigureAsStatic(bool bEnableStatic)
 {
@@ -1809,7 +1833,7 @@ void UNavigationSystemV1::SetNavigationAutoUpdateEnabled(bool bNewEnable, UNavig
 #endif // WITH_EDITOR
 
 //----------------------------------------------------------------------//
-// Public querying interface                                                                
+// Public querying interface
 //----------------------------------------------------------------------//
 FPathFindingResult UNavigationSystemV1::FindPathSync(const FNavAgentProperties& AgentProperties, FPathFindingQuery Query, EPathFindingMode::Type Mode)
 {
@@ -1990,12 +2014,8 @@ void UNavigationSystemV1::PerformAsyncQueries(TArray<FAsyncPathFindingQuery> Pat
 	int32 NumProcessed = 0;
 	for (FAsyncPathFindingQuery& Query : PathFindingQueries)
 	{
-		// @todo this is not necessarily the safest way to use UObjects outside of main thread. 
-		//	think about something else.
-		const ANavigationData* NavData = Query.NavData.IsValid() ? Query.NavData.Get() : GetDefaultNavDataInstance(FNavigationSystem::DontCreate);
-
 		// perform query
-		if (NavData)
+		if (const TStrongObjectPtr<const ANavigationData> NavData = Query.NavData.Pin())
 		{
 			if (Query.Mode == EPathFindingMode::Hierarchical)
 			{
@@ -2122,8 +2142,8 @@ bool UNavigationSystemV1::ProjectPointToNavigation(const FVector& Point, FNavLoc
 	}
 
 	return NavData != nullptr && NavData->ProjectPoint(Point, OutLocation
-	                                            , FNavigationSystem::IsValidExtent(Extent) ? Extent : NavData->GetConfig().DefaultQueryExtent
-	                                            , QueryFilter);
+											, UE::Navigation::Private::IsValidExtent(Extent) ? Extent : NavData->GetConfig().DefaultQueryExtent
+											, QueryFilter);
 }
 
 UNavigationPath* UNavigationSystemV1::FindPathToActorSynchronously(UObject* WorldContextObject, const FVector& PathStart, AActor* GoalActor, float TetherDistance, AActor* PathfindingContext, TSubclassOf<UNavigationQueryFilter> FilterClass)
@@ -2878,7 +2898,7 @@ void UNavigationSystemV1::UnregisterNavData(ANavigationData* NavData)
 		return;
 	}
 
-    AgentToNavDataMap.Remove(NavData->GetNavAgentProperties());
+	AgentToNavDataMap.Remove(NavData->GetNavAgentProperties());
 
 	FScopeLock Lock(&NavDataRegistration);
 	NavDataRegistrationQueue.Remove(NavData);
@@ -3270,7 +3290,7 @@ void UNavigationSystemV1::ResetCachedFilter(TSubclassOf<UNavigationQueryFilter> 
 bool UNavigationSystemV1::ShouldCreateNavigationSystemInstance(const UWorld* World) const
 {
 	ensureMsgf(IsTemplate(), TEXT("This method is expected to only be called on Template objects"
-							   " to determine if an instance of this type should be created."));
+								" to determine if an instance of this type should be created."));
 
 	return (World != nullptr)
 		&& (ShouldAllowClientSideNavigation() || (World->GetNetMode() != NM_Client));
@@ -3371,6 +3391,17 @@ void UNavigationSystemV1::RegisterComponentToNavOctree(UActorComponent* Comp)
 			RegisterNavRelevantObjectStatic(*NavInterface, *Comp);
 		}
 	}
+}
+
+bool UNavigationSystemV1::SupportsDynamicChanges(UWorld* World)
+{
+	if (IsNavigationSystemStatic())
+	{
+		return false;
+	}
+
+	UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
+	return NavSys && NavSys->RequiresNavOctree();
 }
 
 FNavigationElementHandle UNavigationSystemV1::AddNavigationElement(UWorld* World, FNavigationElement&& Element)
@@ -3720,6 +3751,14 @@ void UNavigationSystemV1::UpdateComponentInNavOctree(UActorComponent& Comp)
 		return;
 	}
 
+	// Due to an issue with PostEditChangeProperty and AActor::RerunConstructionScripts()
+	// we need to make sure that we are not processing an invalid component.
+	// Could be converted to an ensure once UE-252220 is fixed
+	if (!IsValid(&Comp))
+	{
+		return;
+	}
+
 	if (UE::Navigation::Private::ShouldComponentWaitForActorToRegister(&Comp))
 	{
 		return;
@@ -3752,9 +3791,22 @@ void UNavigationSystemV1::UpdateComponentInNavOctree(UActorComponent& Comp)
 			}
 		}
 	}
-	else if (Comp.CanEverAffectNavigation())
+	else if (Comp.CanEverAffectNavigation()
+#if WITH_EDITOR
+		|| GIsReconstructingBlueprintInstances
+		// This condition handles a crappy edge case with component registration in Editor
+		// Problem occurs when a component in an instance has 'bCanEverAffectNavigation = false' and AActor::RerunConstructionScripts() is called
+		// 1. Current component values are serialized to FActorComponentInstanceData
+		// 2. Component gets unregistered then destroyed (nothing to do here since it is not affecting navigation)
+		// 3. New component gets created and registered using default values from the template (default is affecting navigation so we register to the octree)
+		// 4. FActorComponentInstanceData is applied to the component (changing `bCanEverAffectNavigation` from `true` to `false` directly in memory)
+		// 5. Component will re-register itself since it was registered at Step 3
+		//    Problem is that we normally don't need to do anything for components never affecting navigation
+		//    so we never unregister that component from the octree!
+#endif // WITH_EDITOR
+		)
 	{
-		// could have been relevant before and not it isn't. Need to check if there's an octree element ID for it
+		// could have been relevant before and now it isn't. Need to check if there's an octree element ID for it
 		if (UNavigationObjectRepository* Repository = UWorld::GetSubsystem<UNavigationObjectRepository>(Comp.GetWorld()))
 		{
 			Repository->UnregisterNavRelevantObject(&Comp);
@@ -3790,13 +3842,14 @@ void UNavigationSystemV1::UpdateActorAndComponentsInNavOctree(AActor& Actor, con
 			{
 				if (Component != nullptr
 					&& Component->CanEverAffectNavigation()
+					&& Component->IsRegistered()
 					&& ActorToUpdate.IsComponentRelevantForNavigation(Component))
 				{
 					const INavRelevantInterface* ComponentNavRelevantInterface = Cast<INavRelevantInterface>(Component);
 					if (ComponentNavRelevantInterface && ComponentNavRelevantInterface->IsNavigationRelevant())
 					{
 						UpdateNavRelevantObjectInNavOctreeStatic(*ComponentNavRelevantInterface, *Component, NavSys,
-							[&ActorToUpdate, Component](UNavigationSystemV1& InNavSys, const TSharedRef<const FNavigationElement>& InElement)
+							[](UNavigationSystemV1& InNavSys, const TSharedRef<const FNavigationElement>& InElement)
 							{
 								InNavSys.UpdateNavOctreeElement(InElement->GetHandle(), InElement, FNavigationOctreeController::OctreeUpdate_Default);
 							});
@@ -3804,10 +3857,9 @@ void UNavigationSystemV1::UpdateActorAndComponentsInNavOctree(AActor& Actor, con
 					}
 				}
 
-				if (NavSys
-					&& ensureMsgf(NavSys->Repository, TEXT("UNavigationObjectRepository is mandatory for navigation system operations.")))
+				if (NavSys)
 				{
-					NavSys->Repository->UnregisterNavRelevantObject(Component);
+					NavSys->UnregisterNavRelevantObjectInternal(*Component);
 				}
 			}
 		};
@@ -4052,6 +4104,11 @@ void UNavigationSystemV1::OnActorRegistered(AActor* Actor)
 		return;
 	}
 
+	if (const INavRelevantInterface* NavInterface = Cast<INavRelevantInterface>(Actor))
+	{
+		RegisterNavRelevantObjectStatic(*NavInterface, *Actor);
+	}
+
 	if (UE::Navigation::Private::bComponentShouldWaitForActorToRegister)
 	{
 		checkf(Actor && Actor->HasActorRegisteredAllComponents()
@@ -4060,18 +4117,14 @@ void UNavigationSystemV1::OnActorRegistered(AActor* Actor)
 		// Tell all components they need to update their navigation bounds before getting registered to the navigation octree.
 		UpdateNavOctreeBounds(Actor);
 
-		// Register actor and all its components to the navigation octree.
-		// i.e., equivalent to:
-		// RegisterNavRelevantObjectStatic(Actor)
-		// For (Component C : Actor->GetComponents())
-		//    RegisterNavRelevantObjectStatic(C)
-		UpdateActorAndComponentsInNavOctree(*Actor);
-	}
-	else
-	{
-		if (const INavRelevantInterface* NavInterface = Cast<INavRelevantInterface>(Actor))
+		// We can now process all the components registered to the scene.
+		// Note that we do so using the delegate since it is possible for derived systems to override them.
+		for (UActorComponent* Component : Actor->GetComponents())
 		{
-			RegisterNavRelevantObjectStatic(*NavInterface, *Actor);
+			if (Component->IsRegistered())
+			{
+				FNavigationSystem::OnComponentRegistered(*Component);
+			}
 		}
 	}
 }
@@ -5001,10 +5054,10 @@ void UNavigationSystemV1::OnLevelRemovedFromWorld(ULevel* InLevel, UWorld* InWor
 					{
 						// removing manually first so that UnregisterNavData won't mess with NavDataSet
 						NavDataSet.RemoveAt(DataIndex, EAllowShrinking::No);
-                            UnregisterNavData(NavData);
-                    }
-                }
-            }
+						UnregisterNavData(NavData);
+					}
+				}
+			}
 		}
 	}
 }
@@ -5034,10 +5087,15 @@ void UNavigationSystemV1::RemoveLevelCollisionFromOctree(ULevel* Level)
 
 void UNavigationSystemV1::OnPostLoadMap(UWorld* LoadedWorld)
 {
+	if (LoadedWorld != GetWorld())
+	{
+		return;
+	}
+
 	UE_LOG(LogNavigation, Verbose, TEXT("%hs (Package: %s)"), __FUNCTION__, *GetNameSafe(LoadedWorld->GetOuter()));
 
 	// If map has been loaded and there are some navigation bounds volumes 
-	// then create appropriate navigation structured
+	// then create appropriate navigation structure.
 	ANavigationData* NavData = GetDefaultNavDataInstance(FNavigationSystem::DontCreate);
 
 	// Do this if there's currently no navigation
@@ -5107,27 +5165,42 @@ void UNavigationSystemV1::CleanUp(FNavigationSystem::ECleanupMode Mode)
 	FWorldDelegates::LevelAddedToWorld.RemoveAll(this);
 	FWorldDelegates::LevelRemovedFromWorld.RemoveAll(this);
 	FWorldDelegates::OnWorldBeginTearDown.RemoveAll(this);
+#if !UE_BUILD_SHIPPING
+	FCoreDelegates::OnGetOnScreenMessages.RemoveAll(this);
+#endif // !UE_BUILD_SHIPPING
 
 	FCoreUObjectDelegates::ReloadCompleteDelegate.Remove(ReloadCompleteDelegateHandle);
 
-	DestroyNavOctree();
-	
-	SetCrowdManager(nullptr);
-
+	// Unregister and cleanup navigation data before destroying their dependencies.
+	// The order of operations here mirrors ANavigationData::UnregisterAndCleanUp(), 
+	// minus it having to resolve this NavigationSystem.
 	for (int32 Idx = NavDataSet.Num() - 1; Idx >= 0; --Idx)
 	{
 		ANavigationData* NavData = NavDataSet[Idx];
 		if (NavData)
 		{
-			UnregisterNavData(NavData);
+			// Unregister the nav data
+			if (NavData->IsRegistered())
+			{
+				UnregisterNavData(NavData);
+			}
+
+			// Clean up nav data before the cleaning up the rest of the system. This may block while the NavData waits on async 
+			// tasks that it started, but this is safer than cleaning up navigation systems while those tasks are running, since
+			// those tasks may access state we're about to destroy such as the NavOctree.
+			NavData->CleanUp();
 		}
-	}	
+	}
+
+	DestroyNavOctree();
+
+	SetCrowdManager(nullptr);
 
 	if (NavDataSet.Num())
 	{
 		UE_LOG(LogNavigation, Error, TEXT("UNavigationSystemV1::CleanUp still has data in NavDataSet after unregister them all"));
-        NavDataSet.Reset();
-    }
+		NavDataSet.Reset();
+	}
 
 	if (AgentToNavDataMap.Num())
 	{
@@ -5898,6 +5971,23 @@ void UNavigationSystemV1::UpdateInvokers()
 #endif // !UE_BUILD_SHIPPING
 }
 
+#if !UE_BUILD_SHIPPING
+void UNavigationSystemV1::DebugLogInvokers(FOutputDevice& OutputDevice) const
+{
+	OutputDevice.Logf(ELogVerbosity::Log, TEXT("Logging %d Invokers:"), Invokers.Num());
+	for (auto It = Invokers.CreateConstIterator(); It; ++It)
+	{
+		const FNavigationInvoker& Invoker = It.Value();
+		OutputDevice.Logf(ELogVerbosity::Log, TEXT("- %s: Radius[Generation:%s Removal:%s] Agents:%d Priority:%s"),
+			*GetNameSafe(It.Key()),
+			*FString::SanitizeFloat(Invoker.GenerationRadius),
+			*FString::SanitizeFloat(Invoker.RemovalRadius),
+			Invoker.SupportedAgents.GetAgentBits(),
+			*UEnum::GetValueAsString(Invoker.Priority));
+	}
+}
+#endif // !UE_BUILD_SHIPPING
+
 void UNavigationSystemV1::UpdateNavDataActiveTiles()
 {
 #if WITH_RECAST
@@ -6150,7 +6240,7 @@ void UNavigationSystemV1::ApplySupportedAgentsFilter()
 	// make sure there's at least one supported navigation agent size
 	if (SupportedAgents.Num() == 0)
 	{
-		SupportedAgents.Add(FNavigationSystem::GetFallbackNavDataConfig());
+		SupportedAgents.Add(UE::Navigation::Private::GetFallbackNavDataConfig());
 	}
 
 	// make all SupportedAgents filtered out by SupportedAgentsMask invalid by

@@ -10,7 +10,7 @@
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
 #include "LocalVertexFactory.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "DynamicMeshBuilder.h"
 #include "StaticMeshResources.h"
 #include "Algo/Accumulate.h"
@@ -277,6 +277,27 @@ int32 UPointSetComponent::AddPointInternal(const FRenderablePoint& Point)
 	const int32 ID(Points.Add(Point));
 	bBoundsDirty = true;
 	return ID;
+}
+
+int32 UPointSetComponent::AddPoints(
+	const TArray<FVector>& Positions,
+	const FColor& InColor,
+	const float InSize,
+	const float InDepthBias
+)
+{
+	const int NumPoints = Positions.Num();
+	if (NumPoints == 0)
+	{
+		return 0;
+	}
+	MarkRenderStateDirty();
+	bBoundsDirty = true;
+	for (FVector P : Positions)
+	{
+		Points.Add(FRenderablePoint(P, InColor, InSize, InDepthBias));
+	}
+	return NumPoints;
 }
 
 

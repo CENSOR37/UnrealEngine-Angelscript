@@ -74,12 +74,19 @@ namespace UnrealBuildTool
 			}
 
 			// set up logging (taken from BuildMode)
-			FileReference LogFile = FileReference.Combine(Unreal.EngineProgramSavedDirectory, "UnrealBuildTool", "Log_GPF.txt");
-			Log.AddFileWriter("DefaultLogTraceListener", LogFile);
+			if (!Log.HasFileWriter())
+			{
+				FileReference LogFile = FileReference.Combine(Unreal.EngineProgramSavedDirectory, "UnrealBuildTool", "Log_GPF.txt");
+				Log.AddFileWriter("DefaultLogTraceListener", LogFile);
+			}
+			else
+			{
+				Log.RemoveStartupTraceListener();
+			}
 
 			// Parse rocket-specific arguments.
 			FileReference? ProjectFile;
-			TryParseProjectFileArgument(Arguments, Logger, out ProjectFile);
+			Utils.TryParseProjectFileArgument(Arguments, Logger, out ProjectFile);
 
 			// Apply the XML config again with a project specific BuildConfiguration.xml 
 			XmlConfig.ReadConfigFiles(null, ProjectFile?.Directory, Logger);
@@ -248,96 +255,30 @@ namespace UnrealBuildTool
 
 			// Now generate project files
 			ProjectFileGenerator.bGenerateProjectFiles = true;
-			// perform anything that only needs to happen one time, in the first project genereator
-			bool bPerformOneTimeOperations = true;
+			bool bGenerateSuccess = true;
 			foreach (KeyValuePair<ProjectFileFormat, ProjectFileGenerator> Pair in Generators)
 			{
+				using ITimelineEvent ExecuteScope = Timeline.ScopeEvent($"Generating {Pair.Key} project files");
 				Logger.LogInformation("");
 				Logger.LogInformation($"Generating {Pair.Key} project files:");
 
 				ProjectFileGenerator.Current = Pair.Value;
 				Arguments.ApplyTo(Pair.Value);
-				bool bGenerateSuccess = Pair.Value.GenerateProjectFiles(PlatformProjectGenerators, Arguments.GetRawArray(), bCacheDataForEditor: bPerformOneTimeOperations, Logger);
+#pragma warning disable 0618 // Type or member is obsolete
+				bGenerateSuccess = Pair.Value.GenerateProjectFiles(PlatformProjectGenerators, Arguments.GetRawArray(), false, Logger);
+#pragma warning restore 0618 // Type or member is obsolete
 				ProjectFileGenerator.Current = null;
 
 				if (!bGenerateSuccess)
 				{
-					return Task.FromResult((int)CompilationResult.OtherCompilationError);
+					break;
 				}
-
-				// any further generators can skip one-time operations
-				bPerformOneTimeOperations = false;
 			}
-			return Task.FromResult((int)CompilationResult.Succeeded);
-		}
-
-		/// <summary>
-		/// Try to parse the project file from the command line
-		/// </summary>
-		/// <param name="Arguments">The command line arguments</param>
-		/// <param name="Logger">Logger for output</param>
-		/// <param name="ProjectFile">The project file that was parsed</param>
-		/// <returns>True if the project file was parsed, false otherwise</returns>
-		public static bool TryParseProjectFileArgument(CommandLineArguments Arguments, ILogger Logger, [NotNullWhen(true)] out FileReference? ProjectFile)
-		{
-			string? CandidateProjectPath = null;
-
-			// look for -project=<path>, if it does not exist check arguments for anything that has .uproject in it
-			if (!Arguments.TryGetValue("-Project=", out CandidateProjectPath))
+			if (bGenerateSuccess && Generators.Count > 0)
 			{
-				// Go through the argument list and try to match poorly (or well..) formed arguments like 
-				// EngineTest, EngineTest.uproject
-				// Collaboration/FooProject
-				// by checking for those in the native project list
-				for (int Idx = 0; Idx < Arguments.Count; Idx++)
-				{
-					if (Arguments[Idx][0] != '-' && Arguments[Idx].EndsWith(".uproject", StringComparison.OrdinalIgnoreCase))
-					{
-						CandidateProjectPath = Arguments[Idx];
-						Arguments.MarkAsUsed(Idx);
-						break;
-					}
-				}
+				Generators.First().Value.GenerateQueryTargetsDataForEditor(Arguments.GetRawArray(), Logger);
 			}
-
-			// We have a project file either via -project= or because there was something called .uproject in the arg list
-			// so now validate it
-			if (!String.IsNullOrEmpty(CandidateProjectPath))
-			{
-				FileReference? CandidateProjectFile = FileReference.FindCorrectCase(new FileReference(CandidateProjectPath));
-
-				// if the path doesn't exist then check native paths (ueprojectdirs)
-				if (!FileReference.Exists(CandidateProjectFile))
-				{
-					// clean everything the user provided to just the name and make sure it has the expected extension
-					string ProjectName = CandidateProjectFile.ChangeExtension("uproject").GetFileName();
-
-					// check native project paths (uprojectdirs)
-					IEnumerable<FileReference> NativeProjectFiles = NativeProjects.EnumerateProjectFiles(Logger);
-
-					CandidateProjectFile = NativeProjectFiles.Where(F => F.GetFileName().Equals(ProjectName, StringComparison.InvariantCultureIgnoreCase)).FirstOrDefault();
-				}
-
-				if (CandidateProjectFile == null || !FileReference.Exists(CandidateProjectFile))
-				{
-					// if we didn't find anything then throw an error as the user explicitly provided a uproject
-					throw new Exception(String.Format("Unable to find project file based on argument {0}", CandidateProjectPath));
-				}
-
-				Logger.LogDebug("Resolved project argument {CandidateProjectPath} to {CandidateProjectFile}", CandidateProjectPath, CandidateProjectFile);
-				ProjectFile = CandidateProjectFile;
-				return true;
-			}
-
-			FileReference? InstalledProjectFile = Unreal.GetInstalledProjectFile();
-			if (InstalledProjectFile != null)
-			{
-				ProjectFile = InstalledProjectFile;
-				return true;
-			}
-
-			ProjectFile = null;
-			return false;
+			return bGenerateSuccess ? Task.FromResult((int)CompilationResult.Succeeded) : Task.FromResult((int)CompilationResult.OtherCompilationError);
 		}
 	}
 }

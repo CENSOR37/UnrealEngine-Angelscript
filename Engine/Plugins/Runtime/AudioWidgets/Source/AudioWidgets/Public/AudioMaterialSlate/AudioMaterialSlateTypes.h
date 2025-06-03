@@ -10,17 +10,19 @@
 #include "Styling/SlateWidgetStyle.h"
 #include "AudioMaterialSlateTypes.generated.h"
 
+#define UE_API AUDIOWIDGETS_API
+
 /**
  *Base for the appearance of an Audio Material Slates 
  */
 USTRUCT(BlueprintType)
-struct AUDIOWIDGETS_API FAudioMaterialWidgetStyle : public FSlateWidgetStyle
+struct FAudioMaterialWidgetStyle : public FSlateWidgetStyle
 {
 	GENERATED_BODY()
 
 public:
 
-	FAudioMaterialWidgetStyle();
+	UE_API FAudioMaterialWidgetStyle();
 
 	/** Material used to render the Slate */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, meta = (DisplayPriority = 0), Category = "Style")
@@ -32,7 +34,7 @@ public:
 
 public:
 
-	UMaterialInstanceDynamic* CreateDynamicMaterial(UObject* InOuter) const;
+	UE_API virtual UMaterialInstanceDynamic* CreateDynamicMaterial(UObject* InOuter) const;
 
 };
 
@@ -40,17 +42,18 @@ public:
  *Represents the appearance of an Audio Material Button 
  */
 USTRUCT(BlueprintType)
-struct AUDIOWIDGETS_API FAudioMaterialButtonStyle : public FAudioMaterialWidgetStyle
+struct FAudioMaterialButtonStyle : public FAudioMaterialWidgetStyle
 {
 	GENERATED_BODY()
 
-	FAudioMaterialButtonStyle();
+	UE_API FAudioMaterialButtonStyle();
 
 	// FSlateWidgetStyle
-	virtual void GetResources(TArray<const FSlateBrush*>& OutBrushes) const override;
-	static const FName TypeName;
+	UE_API virtual void GetResources(TArray<const FSlateBrush*>& OutBrushes) const override;
+	static UE_API const FName TypeName;
 	virtual const FName GetTypeName() const override { return TypeName; };
-	static const FAudioMaterialButtonStyle& GetDefault();
+	static UE_API const FAudioMaterialButtonStyle& GetDefault();
+	UE_API virtual UMaterialInstanceDynamic* CreateDynamicMaterial(UObject* InOuter) const override;
 
 	FAudioMaterialButtonStyle& SetMaterial(UMaterialInterface* InMaterialInterface) { Material = InMaterialInterface; return *this; }
 
@@ -95,17 +98,18 @@ struct AUDIOWIDGETS_API FAudioMaterialButtonStyle : public FAudioMaterialWidgetS
  *Represents the appearance of an Audio Material Slider 
  */
 USTRUCT(BlueprintType)
-struct AUDIOWIDGETS_API FAudioMaterialSliderStyle : public FAudioMaterialWidgetStyle
+struct FAudioMaterialSliderStyle : public FAudioMaterialWidgetStyle
 {
 	GENERATED_BODY()
 
-	FAudioMaterialSliderStyle();
+	UE_API FAudioMaterialSliderStyle();
 
 	// FSlateWidgetStyle
-	virtual void GetResources(TArray<const FSlateBrush*>& OutBrushes) const override;
-	static const FName TypeName;
+	UE_API virtual void GetResources(TArray<const FSlateBrush*>& OutBrushes) const override;
+	static UE_API const FName TypeName;
 	virtual const FName GetTypeName() const override { return TypeName; };
-	static const FAudioMaterialSliderStyle& GetDefault();
+	static UE_API const FAudioMaterialSliderStyle& GetDefault();
+	UE_API virtual UMaterialInstanceDynamic* CreateDynamicMaterial(UObject* InOuter) const override;
 
 	FAudioMaterialSliderStyle& SetMaterial(UMaterialInterface* InMaterialInterface) { Material = InMaterialInterface; return *this; }
 
@@ -145,17 +149,18 @@ struct AUDIOWIDGETS_API FAudioMaterialSliderStyle : public FAudioMaterialWidgetS
  *Represents the appearance of an Audio Material Knob 
  */
 USTRUCT(BlueprintType)
-struct AUDIOWIDGETS_API FAudioMaterialKnobStyle : public FAudioMaterialWidgetStyle
+struct FAudioMaterialKnobStyle : public FAudioMaterialWidgetStyle
 {
 	GENERATED_BODY()
 
-	FAudioMaterialKnobStyle();
+	UE_API FAudioMaterialKnobStyle();
 
 	// FSlateWidgetStyle
-	virtual void GetResources(TArray<const FSlateBrush*>& OutBrushes) const override;
-	static const FName TypeName;
+	UE_API virtual void GetResources(TArray<const FSlateBrush*>& OutBrushes) const override;
+	static UE_API const FName TypeName;
 	virtual const FName GetTypeName() const override { return TypeName; };
-	static const FAudioMaterialKnobStyle& GetDefault();
+	static UE_API const FAudioMaterialKnobStyle& GetDefault();
+	UE_API virtual UMaterialInstanceDynamic* CreateDynamicMaterial(UObject* InOuter) const override;
 
 	FAudioMaterialKnobStyle& SetMaterial(UMaterialInterface* InMaterialInterface) { Material = InMaterialInterface; return *this; }
 
@@ -230,17 +235,18 @@ struct AUDIOWIDGETS_API FAudioMaterialKnobStyle : public FAudioMaterialWidgetSty
  *Represents the appearance of an Audio Material Meter
  */
 USTRUCT(BlueprintType)
-struct AUDIOWIDGETS_API FAudioMaterialMeterStyle : public FAudioMaterialWidgetStyle
+struct FAudioMaterialMeterStyle : public FAudioMaterialWidgetStyle
 {
 	GENERATED_BODY()
 
-	FAudioMaterialMeterStyle();
+	UE_API FAudioMaterialMeterStyle();
 
 	// FSlateWidgetStyle
-	virtual void GetResources(TArray<const FSlateBrush*>& OutBrushes) const override;
-	static const FName TypeName;
+	UE_API virtual void GetResources(TArray<const FSlateBrush*>& OutBrushes) const override;
+	static UE_API const FName TypeName;
 	virtual const FName GetTypeName() const override { return TypeName; };
-	static const FAudioMaterialMeterStyle& GetDefault();
+	static UE_API const FAudioMaterialMeterStyle& GetDefault();
+	UE_API virtual UMaterialInstanceDynamic* CreateDynamicMaterial(UObject* InOuter) const override;
 
 	FAudioMaterialMeterStyle& SetMaterial(UMaterialInterface* InMaterialInterface) { Material = InMaterialInterface; return *this; }
 
@@ -310,14 +316,24 @@ struct AUDIOWIDGETS_API FAudioMaterialMeterStyle : public FAudioMaterialWidgetSt
 	FAudioMaterialMeterStyle& SetFont(const FSlateFontInfo& InFont) { Font = InFont; return *this; }
 	FAudioMaterialMeterStyle& SetFont(TSharedPtr<const FCompositeFont> InCompositeFont, const int32 InSize, const FName& InTypefaceFontName = NAME_None) { Font = FSlateFontInfo(InCompositeFont, InSize, InTypefaceFontName); return *this; }
 	FAudioMaterialMeterStyle& SetFont(const UObject* InFontObject, const int32 InSize, const FName& InTypefaceFontName = NAME_None) { Font = FSlateFontInfo(InFontObject, InSize, InTypefaceFontName); return *this; }
-	FAudioMaterialMeterStyle& SetFont(const FName& InFontName, uint16 InSize) { Font = FSlateFontInfo(InFontName, InSize); return *this; }
-	FAudioMaterialMeterStyle& SetFont(const FString& InFontName, uint16 InSize) { Font = FSlateFontInfo(*InFontName, InSize); return *this; }
-	FAudioMaterialMeterStyle& SetFont(const WIDECHAR* InFontName, uint16 InSize) { Font = FSlateFontInfo(InFontName, InSize); return *this; }
-	FAudioMaterialMeterStyle& SetFont(const ANSICHAR* InFontName, uint16 InSize) { Font = FSlateFontInfo(InFontName, InSize); return *this; }
-	FAudioMaterialMeterStyle& SetFontName(const FName& InFontName) { Font = FSlateFontInfo(InFontName, Font.Size); return *this; }
-	FAudioMaterialMeterStyle& SetFontName(const FString& InFontName) { Font = FSlateFontInfo(InFontName, Font.Size); return *this; }
-	FAudioMaterialMeterStyle& SetFontName(const WIDECHAR* InFontName) { Font = FSlateFontInfo(InFontName, Font.Size); return *this; }
-	FAudioMaterialMeterStyle& SetFontName(const ANSICHAR* InFontName) { Font = FSlateFontInfo(InFontName, Font.Size); return *this; }
+
+	UE_DEPRECATED(5.6, "Use SetFont using FSlateFontInfo instead. FSlateFontInfo's constructors using a FontName are deprecated.")
+	UE_API FAudioMaterialMeterStyle& SetFont(const FName& InFontName, uint16 InSize);
+	UE_DEPRECATED(5.6, "Use SetFont using FSlateFontInfo instead. FSlateFontInfo's constructors using a FontName are deprecated.")
+	UE_API FAudioMaterialMeterStyle& SetFont(const FString& InFontName, uint16 InSize);
+	UE_DEPRECATED(5.6, "Use SetFont using FSlateFontInfo instead. FSlateFontInfo's constructors using a FontName are deprecated.")
+	UE_API FAudioMaterialMeterStyle& SetFont(const WIDECHAR* InFontName, uint16 InSize);
+	UE_DEPRECATED(5.6, "Use SetFont using FSlateFontInfo instead. FSlateFontInfo's constructors using a FontName are deprecated.")
+	UE_API FAudioMaterialMeterStyle& SetFont(const ANSICHAR* InFontName, uint16 InSize);
+	UE_DEPRECATED(5.6, "Use SetFont using FSlateFontInfo instead. FSlateFontInfo's constructors using a FontName are deprecated.")
+	UE_API FAudioMaterialMeterStyle& SetFontName(const FName& InFontName);
+	UE_DEPRECATED(5.6, "Use SetFont using FSlateFontInfo instead. FSlateFontInfo's constructors using a FontName are deprecated.")
+	UE_API FAudioMaterialMeterStyle& SetFontName(const FString& InFontName);
+	UE_DEPRECATED(5.6, "Use SetFont using FSlateFontInfo instead. FSlateFontInfo's constructors using a FontName are deprecated.")
+	UE_API FAudioMaterialMeterStyle& SetFontName(const WIDECHAR* InFontName);
+	UE_DEPRECATED(5.6, "Use SetFont using FSlateFontInfo instead. FSlateFontInfo's constructors using a FontName are deprecated.")
+	UE_API FAudioMaterialMeterStyle& SetFontName(const ANSICHAR* InFontName);
+
 	FAudioMaterialMeterStyle& SetFontSize(uint16 InSize) { Font.Size = InSize; return *this; }
 	FAudioMaterialMeterStyle& SetTypefaceFontName(const FName& InTypefaceFontName) { Font.TypefaceFontName = InTypefaceFontName; return *this; }
 
@@ -327,17 +343,18 @@ struct AUDIOWIDGETS_API FAudioMaterialMeterStyle : public FAudioMaterialWidgetSt
  *Represents the appearance of an Audio Material Envelope
  */
 USTRUCT(BlueprintType)
-struct AUDIOWIDGETS_API FAudioMaterialEnvelopeStyle : public FAudioMaterialWidgetStyle
+struct FAudioMaterialEnvelopeStyle : public FAudioMaterialWidgetStyle
 {
 	GENERATED_BODY()
 
-	FAudioMaterialEnvelopeStyle();
+	UE_API FAudioMaterialEnvelopeStyle();
 
 	// FSlateWidgetStyle
-	virtual void GetResources(TArray<const FSlateBrush*>& OutBrushes) const override;
-	static const FName TypeName;
+	UE_API virtual void GetResources(TArray<const FSlateBrush*>& OutBrushes) const override;
+	static UE_API const FName TypeName;
 	virtual const FName GetTypeName() const override { return TypeName; };
-	static const FAudioMaterialEnvelopeStyle& GetDefault();
+	static UE_API const FAudioMaterialEnvelopeStyle& GetDefault();
+	UE_API virtual UMaterialInstanceDynamic* CreateDynamicMaterial(UObject* InOuter) const override;
 
 	FAudioMaterialEnvelopeStyle& SetMaterial(UMaterialInterface* InMaterialInterface) { Material = InMaterialInterface; return *this; }
 
@@ -354,3 +371,5 @@ struct AUDIOWIDGETS_API FAudioMaterialEnvelopeStyle : public FAudioMaterialWidge
 	FAudioMaterialEnvelopeStyle& SetEnvelopeOutlineColor(const FLinearColor& InColor) { OutlineColor = InColor; return *this; }
 	
 };
+
+#undef UE_API

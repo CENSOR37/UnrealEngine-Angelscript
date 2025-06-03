@@ -663,8 +663,17 @@ public:
 		Add      // The new file has no relation to the original file
 	};
 
+	enum class EResolveMethod
+	{
+		AcceptTarget,	// Resolve by accepting the destination file from the copy operation
+		AcceptSource,	// Resolve by accepting the source file from the copy operation
+	};
+
 	/** Whether a relationship to the original file should be maintained */
-	ECopyMethod CopyMethod = ECopyMethod::Branch; 
+	ECopyMethod CopyMethod = ECopyMethod::Branch;
+
+	/** The current state of the destination file */
+	EResolveMethod ResolveMethod = EResolveMethod::AcceptTarget;
 
 protected:
 	/** Destination path of the copy operation */
@@ -1146,7 +1155,7 @@ public:
 class FDownloadFile : public FSourceControlOperationBase
 {
 public:
-	enum class EVerbosity
+	enum class UE_DEPRECATED(5.6, "Enum has been removed, call FSourceControlOperationBase::SetEnableErrorLogging directly instead") EVerbosity
 	{
 		/** No logging when the command is run. */
 		None,
@@ -1156,18 +1165,19 @@ public:
 
 	/** 
 	 * This version of FDownloadFile will download the files and keep them in memory,
-	 * which can then be accessed by calling ::GetFileData. Full logging verbosity
-	 * will be used.
+	 * which can then be accessed by calling ::GetFileData.
 	 */
 	FDownloadFile() = default;
 
-	/**
-	 * This version of FDownloadFile will download the files and keep them in memory,
-	 * which can then be accessed by calling ::GetFileData.
-	 */
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	FDownloadFile(EVerbosity InVerbosity)
-		: Verbosity(InVerbosity)
-	{}
+	{
+		if (InVerbosity == EVerbosity::None)
+		{
+			SetEnableErrorLogging(false);
+		}
+	}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	// ISourceControlOperation interface
 	virtual FName GetName() const override
@@ -1187,8 +1197,13 @@ public:
 		return true;
 	}
 	
-	/** This version of FDownloadFile will download the files to the given target directory */
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	UE_DEPRECATED(5.6, "Enum has been removed, use the overload without InVerbosity instead")
 	SOURCECONTROL_API FDownloadFile(FStringView InTargetDirectory, EVerbosity InVerbosity);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	/** This version of FDownloadFile will download the files to the given target directory */
+	SOURCECONTROL_API FDownloadFile(FStringView InTargetDirectory);
 
 	/**
 	 * Returns the directory that the files will (or have) been downloaded to. This path
@@ -1210,7 +1225,7 @@ public:
 	/** Return true if the command should log its operations, otherwise false */
 	bool ShouldLogToStdOutput() const
 	{
-		return Verbosity == EVerbosity::Full;
+		return !EnumHasAllFlags(Flags, EFlags::DisableErrorLogging);
 	}
 
 	/** 
@@ -1230,10 +1245,73 @@ public:
 
 private:
 
-	EVerbosity Verbosity = EVerbosity::Full;
-
 	FString TargetDirectory;
 	TMap<FString, FSharedBuffer> FileDataMap;
+};
+
+/**
+ * Operation used to get info about file(s) at a revision. CL number, datetime, and author will be returned.
+ */
+class FGetSourceControlRevisionInfo : public FSourceControlOperationBase
+{
+public:
+
+	FGetSourceControlRevisionInfo() = default;
+
+	// ISourceControlOperation interface
+	virtual FName GetName() const override
+	{
+		return "GetSourceControlRevisionInfo";
+	}
+
+	// ISourceControlOperation interface
+	virtual FText GetInProgressString() const override
+	{
+		return LOCTEXT("SourceControl_GetRevisionInfoPending", "Getting SourceControl info for file revision...");
+	}
+
+	// ISourceControlOperation interface
+	virtual bool CanBeCalledFromBackgroundThreads() const override
+	{
+		return true;
+	}
+
+	/** Return true if the command should log its operations, otherwise false */
+	bool ShouldLogToStdOutput() const
+	{
+		return !EnumHasAllFlags(Flags, EFlags::DisableErrorLogging);
+	}
+
+	FString GetChangelist() const
+	{
+		return Changelist;
+	}
+
+	FDateTime GetDateTime() const
+	{
+		return DateTime;
+	}
+
+	FString GetAuthor() const
+	{
+		return Author;
+	}
+
+	/** 
+	 * Do not call outside of source control implementations. Used to add the results
+	 * so that the caller can get access to it.
+	 */
+	void InternalSetResults(const FString& InChangelist, const FDateTime& InDateTime, const FString& InAuthor)
+	{
+		Changelist = InChangelist;
+		DateTime = InDateTime;
+		Author = InAuthor;
+	}
+
+private:
+	FString Changelist;
+	FDateTime DateTime;
+	FString Author;
 };
 
 /** 
@@ -1473,6 +1551,24 @@ public:
 
 private:
 	TArray<FileInfo> Files;
+};
+
+/**
+ * This operation will save files into revision control without actually doing a check-in
+ */
+class FSave : public FSourceControlOperationBase
+{
+public:
+	// ISourceControlOperation interface
+	virtual FName GetName() const override
+	{
+		return "Save";
+	}
+
+	virtual FText GetInProgressString() const override
+	{
+		return LOCTEXT("SourceControl_Save", "Saving file(s) into Revision Control...");
+	}
 };
 
 #undef LOCTEXT_NAMESPACE

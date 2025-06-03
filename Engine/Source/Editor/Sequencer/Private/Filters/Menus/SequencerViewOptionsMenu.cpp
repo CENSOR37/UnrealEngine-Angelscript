@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "SequencerViewOptionsMenu.h"
 #include "Filters/Menus/SequencerMenuContext.h"
@@ -23,6 +23,7 @@ TSharedRef<SWidget> FSequencerViewOptionsMenu::CreateMenu(const TWeakPtr<FSequen
 	if (!UToolMenus::Get()->IsMenuRegistered(FilterMenuName))
 	{
 		UToolMenu* const Menu = UToolMenus::Get()->RegisterMenu(FilterMenuName);
+		Menu->bShouldCloseWindowAfterMenuSelection = false;
 		Menu->AddDynamicSection(NAME_None, FNewToolMenuDelegate::CreateLambda([this](UToolMenu* const InMenu)
 			{
 				if (USequencerMenuContext* const Context = InMenu->FindContext<USequencerMenuContext>())
@@ -42,13 +43,13 @@ TSharedRef<SWidget> FSequencerViewOptionsMenu::CreateMenu(const TWeakPtr<FSequen
 
 void FSequencerViewOptionsMenu::PopulateMenu(UToolMenu* const InMenu)
 {
-	if (!IsValid(InMenu))
+	if (!InMenu)
 	{
 		return;
 	}
 
 	USequencerMenuContext* const Context = InMenu->FindContext<USequencerMenuContext>();
-	if (!IsValid(Context))
+	if (!Context)
 	{
 		return;
 	}
@@ -60,7 +61,6 @@ void FSequencerViewOptionsMenu::PopulateMenu(UToolMenu* const InMenu)
 	PopulateFiltersSection(Menu);
 	PopulateSortAndOrganizeSection(Menu);
 	PopulateFilterOptionsSection(Menu);
-	PopulateLayoutSection(Menu);
 }
 
 void FSequencerViewOptionsMenu::PopulateFiltersSection(UToolMenu& InMenu)
@@ -132,41 +132,43 @@ void FSequencerViewOptionsMenu::PopulateFilterOptionsSection(UToolMenu& InMenu)
 			FIsActionChecked::CreateRaw(this, &FSequencerViewOptionsMenu::IsAutoExpandPassedFilterNodes)
 		),
 		EUserInterfaceActionType::ToggleButton);
+
+	OptionsSection.AddMenuEntry(TEXT("LinkFiltersWithCurveEditor"),
+		LOCTEXT("LinkFiltersWithCurveEditor", "Link Filters with Curve Editor"),
+		LOCTEXT("LinkFiltersWithCurveEditorToolTip", "Toggle linking filters with the curve editor tree"),
+		FSlateIcon(),
+		FUIAction(
+			FExecuteAction::CreateRaw(this, &FSequencerViewOptionsMenu::ToggleLinkFiltersWithCurveEditor),
+			FCanExecuteAction(),
+			FIsActionChecked::CreateRaw(this, &FSequencerViewOptionsMenu::IsLinkFiltersWithCurveEditor)
+		),
+		EUserInterfaceActionType::ToggleButton);
+
+	OptionsSection.AddSubMenu(TEXT("FilterBarOptions")
+		, LOCTEXT("FilterBarOptionsSubMenu", "Filter Bar Options")
+		, LOCTEXT("FilterBarOptionsSubMenuTooltip", "Filter Bar Options")
+		, FNewToolMenuDelegate::CreateSP(this, &FSequencerViewOptionsMenu::CreateFilterBarOptionsSection));
 }
 
-void FSequencerViewOptionsMenu::PopulateLayoutSection(UToolMenu& InMenu)
+void FSequencerViewOptionsMenu::CreateFilterBarOptionsSection(UToolMenu* const InMenu)
 {
+	if (!InMenu)
+	{
+		return;
+	}
+
 	const FSequencerTrackFilterCommands& TrackFilterCommands = FSequencerTrackFilterCommands::Get();
 
-	FToolMenuSection& VisibilitySection = InMenu.FindOrAddSection(TEXT("Visibility"), LOCTEXT("VisibilityHeading", "Filter Bar"));
+	FToolMenuSection& FilterBarVisibilitySection = InMenu->FindOrAddSection(TEXT("FilterBarVisibility")
+		, LOCTEXT("FilterBarVisibilityHeading", "Filter Bar"));
 
-	VisibilitySection.AddMenuEntry(TrackFilterCommands.ToggleFilterBarVisibility);
+	FilterBarVisibilitySection.AddMenuEntry(TrackFilterCommands.ToggleFilterBarVisibility);
 
-	FToolMenuSection& LayoutSection = InMenu.FindOrAddSection(TEXT("Layout"), LOCTEXT("LayoutHeading", "Filter Bar Layout"));
+	FToolMenuSection& FilterBarLayoutSection = InMenu->FindOrAddSection(TEXT("FilterBarLayout")
+		, LOCTEXT("FilterBarLayoutHeading", "Filter Bar Layout"));
 
-	LayoutSection.AddMenuEntry(
-		TEXT("VerticalLayout"),
-		LOCTEXT("FilterListVerticalLayout", "Vertical"),
-		LOCTEXT("FilterListVerticalLayoutToolTip", "Swap to a vertical layout for the filter bar"),
-		FSlateIcon(),
-		FUIAction(
-			FExecuteAction::CreateRaw(this, &FSequencerViewOptionsMenu::SetFilterLayout, EFilterBarLayout::Vertical),
-			FCanExecuteAction(),
-			FIsActionChecked::CreateRaw(this, &FSequencerViewOptionsMenu::IsFilterLayout, EFilterBarLayout::Vertical)
-		),
-		EUserInterfaceActionType::RadioButton);
-
-	LayoutSection.AddMenuEntry(
-		TEXT("HorizontalLayout"),
-		LOCTEXT("FilterListHorizontalLayout", "Horizontal"),
-		LOCTEXT("FilterListHorizontalLayoutToolTip", "Swap to a Horizontal layout for the filter bar"),
-		FSlateIcon(),
-		FUIAction(
-			FExecuteAction::CreateRaw(this, &FSequencerViewOptionsMenu::SetFilterLayout, EFilterBarLayout::Horizontal),
-			FCanExecuteAction(),
-			FIsActionChecked::CreateRaw(this, &FSequencerViewOptionsMenu::IsFilterLayout, EFilterBarLayout::Horizontal)
-		),
-		EUserInterfaceActionType::RadioButton);
+	FilterBarLayoutSection.AddMenuEntry(TrackFilterCommands.SetToVerticalLayout);
+	FilterBarLayoutSection.AddMenuEntry(TrackFilterCommands.SetToHorizontalLayout);
 }
 
 bool FSequencerViewOptionsMenu::IsFilterLayout(const EFilterBarLayout InLayout) const
@@ -202,7 +204,7 @@ bool FSequencerViewOptionsMenu::IsIncludePinnedInFilter() const
 	}
 
 	const USequencerSettings* const SequencerSettings = Sequencer->GetSequencerSettings();
-	if (!IsValid(SequencerSettings))
+	if (!SequencerSettings)
 	{
 		return false;
 	}
@@ -219,7 +221,7 @@ void FSequencerViewOptionsMenu::ToggleIncludePinnedInFilter()
 	}
 
 	USequencerSettings* const SequencerSettings = Sequencer->GetSequencerSettings();
-	if (!IsValid(SequencerSettings))
+	if (!SequencerSettings)
 	{
 		return;
 	}
@@ -238,7 +240,7 @@ bool FSequencerViewOptionsMenu::IsAutoExpandPassedFilterNodes() const
 	}
 
 	const USequencerSettings* const SequencerSettings = Sequencer->GetSequencerSettings();
-	if (!IsValid(SequencerSettings))
+	if (!SequencerSettings)
 	{
 		return false;
 	}
@@ -255,12 +257,48 @@ void FSequencerViewOptionsMenu::ToggleAutoExpandPassedFilterNodes()
 	}
 
 	USequencerSettings* const SequencerSettings = Sequencer->GetSequencerSettings();
-	if (!IsValid(SequencerSettings))
+	if (!SequencerSettings)
 	{
 		return;
 	}
 
 	SequencerSettings->SetAutoExpandNodesOnFilterPass(!SequencerSettings->GetAutoExpandNodesOnFilterPass());
+
+	Sequencer->GetFilterInterface()->RequestFilterUpdate();
+}
+
+bool FSequencerViewOptionsMenu::IsLinkFiltersWithCurveEditor() const
+{
+	const TSharedPtr<FSequencer> Sequencer = WeakSequencer.Pin();
+	if (!Sequencer.IsValid())
+	{
+		return false;
+	}
+
+	const USequencerSettings* const SequencerSettings = Sequencer->GetSequencerSettings();
+	if (!SequencerSettings)
+	{
+		return false;
+	}
+
+	return SequencerSettings->GetLinkFiltersWithCurveEditor();
+}
+
+void FSequencerViewOptionsMenu::ToggleLinkFiltersWithCurveEditor()
+{
+	const TSharedPtr<FSequencer> Sequencer = WeakSequencer.Pin();
+	if (!Sequencer.IsValid())
+	{
+		return;
+	}
+
+	USequencerSettings* const SequencerSettings = Sequencer->GetSequencerSettings();
+	if (!SequencerSettings)
+	{
+		return;
+	}
+
+	SequencerSettings->SetLinkFiltersWithCurveEditor(!SequencerSettings->GetLinkFiltersWithCurveEditor());
 
 	Sequencer->GetFilterInterface()->RequestFilterUpdate();
 }

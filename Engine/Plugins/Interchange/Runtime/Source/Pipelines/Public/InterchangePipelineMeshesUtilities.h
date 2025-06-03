@@ -12,6 +12,8 @@
 
 #include "InterchangePipelineMeshesUtilities.generated.h"
 
+#define UE_API INTERCHANGEPIPELINES_API
+
 class UInterchangeBaseNodeContainer;
 class UInterchangeMeshNode;
 class UInterchangeSceneNode;
@@ -47,6 +49,7 @@ struct FInterchangeMeshInstance
 		bReferenceSkinnedMesh = false;
 		bReferenceMorphTarget = false;
 		bHasMorphTargets = false;
+		bIsAnimated = false;
 	}
 	/**
 	 * This ID represents either a LOD group scene node UID or a mesh scene node UID.
@@ -68,6 +71,9 @@ struct FInterchangeMeshInstance
 
 	UPROPERTY(EditAnywhere, Category = "Interchange | Pipeline | MeshesInstance")
 	bool bHasMorphTargets;
+
+	UPROPERTY(EditAnywhere, Category = "Interchange | Pipeline | MeshesInstance")
+	bool bIsAnimated;
 
 	/**
 	 * Each scene node here represents a mesh scene node. If it represents a LOD group, there may be more then one mesh scene node for a specific LOD index.
@@ -165,16 +171,24 @@ struct FInterchangePipelineMeshesUtilitiesContext
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Interchange | Pipeline | MeshesContext")
 	bool bIgnoreStaticMeshes = false;
 
+	/**
+	 * If enabled, all geometry caches will be ignored. The mesh utility will not return any geometry caches.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Interchange | Pipeline | MeshesContext")
+	bool bIgnoreGeometryCaches = false;
+
 	bool IsStaticMeshInstance(const FInterchangeMeshInstance& MeshInstance, UInterchangeBaseNodeContainer* BaseNodeContainer);
 	bool IsSkeletalMeshInstance(const FInterchangeMeshInstance& MeshInstance, UInterchangeBaseNodeContainer* BaseNodeContainer);
 	bool IsSkeletalMeshInstance(const FInterchangeMeshInstance& MeshInstance, UInterchangeBaseNodeContainer* BaseNodeContainer, bool& bOutIsStaticMeshNestedInSkeleton);
+	bool IsGeometryCacheInstance(const FInterchangeMeshInstance& MeshInstance);
 	bool IsStaticMeshGeometry(const FInterchangeMeshGeometry& MeshGeometry);
 	bool IsSkeletalMeshGeometry(const FInterchangeMeshGeometry& MeshGeometry);
+	bool IsGeometryCacheGeometry(const FInterchangeMeshGeometry& MeshGeometry);
 };
 
 /**/
-UCLASS(BlueprintType)
-class INTERCHANGEPIPELINES_API UInterchangePipelineMeshesUtilities : public UObject
+UCLASS(MinimalAPI, BlueprintType)
+class UInterchangePipelineMeshesUtilities : public UObject
 {
 	GENERATED_BODY()
 public:
@@ -182,143 +196,165 @@ public:
 	* Create an instance of UInterchangePipelineMeshesUtilities.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Pipeline | Meshes")
-	static UInterchangePipelineMeshesUtilities* CreateInterchangePipelineMeshesUtilities(UInterchangeBaseNodeContainer* BaseNodeContainer);
+	static UE_API UInterchangePipelineMeshesUtilities* CreateInterchangePipelineMeshesUtilities(UInterchangeBaseNodeContainer* BaseNodeContainer);
 
 	/**
 	* Get the unique IDs of all mesh instances.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Pipeline | Meshes")
-	void GetAllMeshInstanceUids(TArray<FString>& MeshInstanceUids) const;
+	UE_API void GetAllMeshInstanceUids(TArray<FString>& MeshInstanceUids) const;
 
 	/**
 	* Iterate over all mesh instances.
 	*/
-	void IterateAllMeshInstance(TFunctionRef<void(const FInterchangeMeshInstance&)> IterationLambda) const;
+	UE_API void IterateAllMeshInstance(TFunctionRef<void(const FInterchangeMeshInstance&)> IterationLambda) const;
 
 	/**
 	* Get the unique IDs of all skinned mesh instances.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Pipeline | Meshes")
-	void GetAllSkinnedMeshInstance(TArray<FString>& MeshInstanceUids) const;
+	UE_API void GetAllSkinnedMeshInstance(TArray<FString>& MeshInstanceUids) const;
 
 	/**
 	* Iterate over all skinned mesh instances.
 	*/
-	void IterateAllSkinnedMeshInstance(TFunctionRef<void(const FInterchangeMeshInstance&)> IterationLambda) const;
+	UE_API void IterateAllSkinnedMeshInstance(TFunctionRef<void(const FInterchangeMeshInstance&)> IterationLambda) const;
 
 	/**
 	* Get the unique IDs of all static mesh instances.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Pipeline | Meshes")
-	void GetAllStaticMeshInstance(TArray<FString>& MeshInstanceUids) const;
+	UE_API void GetAllStaticMeshInstance(TArray<FString>& MeshInstanceUids) const;
 
 	/**
 	* Iterate over all static mesh instances.
 	*/
-	void IterateAllStaticMeshInstance(TFunctionRef<void(const FInterchangeMeshInstance&)> IterationLambda) const;
+	UE_API void IterateAllStaticMeshInstance(TFunctionRef<void(const FInterchangeMeshInstance&)> IterationLambda) const;
+
+	/**
+	* Get the unique IDs of all geometry cache instances.
+	*/
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Pipeline | Meshes")
+	UE_API void GetAllGeometryCacheInstance(TArray<FString>& MeshInstanceUids) const;
+
+	/**
+	* Iterate over all geometry cache instances.
+	*/
+	UE_API void IterateAllGeometryCacheInstance(TFunctionRef<void(const FInterchangeMeshInstance&)> IterationLambda) const;
 
 	/**
 	* Get the unique IDs of all mesh geometry.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Pipeline | Meshes")
-	void GetAllMeshGeometry(TArray<FString>& MeshGeometryUids) const;
+	UE_API void GetAllMeshGeometry(TArray<FString>& MeshGeometryUids) const;
 		
 	/**
 	* Iterate over all mesh geometry.
 	*/
-	void IterateAllMeshGeometry(TFunctionRef<void(const FInterchangeMeshGeometry&)> IterationLambda) const;
+	UE_API void IterateAllMeshGeometry(TFunctionRef<void(const FInterchangeMeshGeometry&)> IterationLambda) const;
 
 	/**
 	* Get the unique IDs of all skinned mesh geometry.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Pipeline | Meshes")
-	void GetAllSkinnedMeshGeometry(TArray<FString>& MeshGeometryUids) const;
+	UE_API void GetAllSkinnedMeshGeometry(TArray<FString>& MeshGeometryUids) const;
 
 	/**
 	* Iterate over all skinned mesh geometry.
 	*/
-	void IterateAllSkinnedMeshGeometry(TFunctionRef<void(const FInterchangeMeshGeometry&)> IterationLambda) const;
+	UE_API void IterateAllSkinnedMeshGeometry(TFunctionRef<void(const FInterchangeMeshGeometry&)> IterationLambda) const;
 
 	/**
 	* Get the unique IDs of all static mesh geometry.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Pipeline | Meshes")
-	void GetAllStaticMeshGeometry(TArray<FString>& MeshGeometryUids) const;
+	UE_API void GetAllStaticMeshGeometry(TArray<FString>& MeshGeometryUids) const;
 
 	/**
 	* Iterate over all static mesh geometry.
 	*/
-	void IterateAllStaticMeshGeometry(TFunctionRef<void(const FInterchangeMeshGeometry&)> IterationLambda) const;
+	UE_API void IterateAllStaticMeshGeometry(TFunctionRef<void(const FInterchangeMeshGeometry&)> IterationLambda) const;
+
+	/**
+	* Get the unique IDs of all geometry cache geometry.
+	*/
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Pipeline | Meshes")
+	UE_API void GetAllGeometryCacheGeometry(TArray<FString>& MeshGeometryUids) const;
+
+	/**
+	* Iterate over all geometry cache geometry.
+	*/
+	UE_API void IterateAllGeometryCacheGeometry(TFunctionRef<void(const FInterchangeMeshGeometry&)> IterationLambda) const;
 
 	/**
 	* Get the unique IDs of all non-instanced mesh geometry.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Pipeline | Meshes")
-	void GetAllMeshGeometryNotInstanced(TArray<FString>& MeshGeometryUids) const;
+	UE_API void GetAllMeshGeometryNotInstanced(TArray<FString>& MeshGeometryUids) const;
 
 	/**
 	* Iterate over all non-instanced mesh geometry.
 	*/
-	void IterateAllMeshGeometryNotIntanced(TFunctionRef<void(const FInterchangeMeshGeometry&)> IterationLambda) const;
+	UE_API void IterateAllMeshGeometryNotIntanced(TFunctionRef<void(const FInterchangeMeshGeometry&)> IterationLambda) const;
 
 	/**
 	* Return true if there is an existing FInterchangeMeshInstance that matches the MeshInstanceUid key.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Pipeline | Meshes")
-	bool IsValidMeshInstanceUid(const FString& MeshInstanceUid) const;
+	UE_API bool IsValidMeshInstanceUid(const FString& MeshInstanceUid) const;
 
 	/**
 	* Get the instanced mesh from the unique ID.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Pipeline | Meshes")
-	const FInterchangeMeshInstance& GetMeshInstanceByUid(const FString& MeshInstanceUid) const;
+	UE_API const FInterchangeMeshInstance& GetMeshInstanceByUid(const FString& MeshInstanceUid) const;
 
 	/**
 	* Return true if there is an existing FInterchangeMeshGeometry that matches the MeshInstanceUid key.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Pipeline | Meshes")
-	bool IsValidMeshGeometryUid(const FString& MeshGeometryUid) const;
+	UE_API bool IsValidMeshGeometryUid(const FString& MeshGeometryUid) const;
 
 	/**
 	* Get the geometry mesh from the unique ID.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Pipeline | Meshes")
-	const FInterchangeMeshGeometry& GetMeshGeometryByUid(const FString& MeshGeometryUid) const;
+	UE_API const FInterchangeMeshGeometry& GetMeshGeometryByUid(const FString& MeshGeometryUid) const;
 
 	/**
 	* Get all instanced mesh UIDs that use the mesh geometry unique ID.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Pipeline | Meshes")
-	void GetAllMeshInstanceUidsUsingMeshGeometryUid(const FString& MeshGeometryUid, TArray<FString>& MeshInstanceUids) const;
+	UE_API void GetAllMeshInstanceUidsUsingMeshGeometryUid(const FString& MeshGeometryUid, TArray<FString>& MeshInstanceUids) const;
 
 	/**
 	* Iterate over all instanced mesh UIDs that use the mesh geometry unique ID.
 	*/
-	void IterateAllMeshInstanceUsingMeshGeometry(const FString& MeshGeometryUid, TFunctionRef<void(const FInterchangeMeshInstance&)> IterationLambda) const;
+	UE_API void IterateAllMeshInstanceUsingMeshGeometry(const FString& MeshGeometryUid, TFunctionRef<void(const FInterchangeMeshInstance&)> IterationLambda) const;
 
 	/**
 	* Return a list of skinned FInterchangeMeshInstance UIDs that can be combined together.
 	* We cannot create a skinned mesh that has multiple skeleton root nodes. This function returns a combined MeshInstance per skeleton roots.
 	*/
-	void GetCombinedSkinnedMeshInstances(TMap<FString, TArray<FString>>& OutMeshInstanceUidsPerSkeletonRootUid) const;
+	UE_API void GetCombinedSkinnedMeshInstances(TMap<FString, TArray<FString>>& OutMeshInstanceUidsPerSkeletonRootUid) const;
 	
 	/**
 	* Return the skeleton root node UID. This is the UID for a UInterchangeSceneNode that has a "Joint" specialized type.
 	* Return an empty string if the MeshInstanceUid parameter points to nothing.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Pipeline | Meshes")
-	FString GetMeshInstanceSkeletonRootUid(const FString& MeshInstanceUid) const;
+	UE_API FString GetMeshInstanceSkeletonRootUid(const FString& MeshInstanceUid) const;
 
-	FString GetMeshInstanceSkeletonRootUid(const FInterchangeMeshInstance& MeshInstance) const;
+	UE_API FString GetMeshInstanceSkeletonRootUid(const FInterchangeMeshInstance& MeshInstance) const;
 
 	/**
 	* Return the skeleton root node UID. This is the UID for a UInterchangeSceneNode that has a "Joint" specialized type.
 	* Return an empty string if the MeshGeometryUid parameter points to nothing.
 	*/
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Pipeline | Meshes")
-	FString GetMeshGeometrySkeletonRootUid(const FString& MeshGeometryUid) const;
+	UE_API FString GetMeshGeometrySkeletonRootUid(const FString& MeshGeometryUid) const;
 
-	FString GetMeshGeometrySkeletonRootUid(const FInterchangeMeshGeometry& MeshGeometry) const;
+	UE_API FString GetMeshGeometrySkeletonRootUid(const FInterchangeMeshGeometry& MeshGeometry) const;
 
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Pipeline | Meshes")
 	void SetContext(const FInterchangePipelineMeshesUtilitiesContext& Context) const
@@ -401,14 +437,26 @@ namespace UE::Interchange::MeshesUtilities
 		//Empty all slot dependencies, they will be added backin the correct order
 		FactoryNode.ResetSlotMaterialDependencies();
 
-		TArray<FString> KeyReorder;
+		struct FOrderHelper
+		{
+			int32 Index;
+			FString Name;
+			FOrderHelper(int32 InIndex, const FString& InName)
+				: Index(InIndex)
+				, Name(InName)
+			{
+
+			}
+		};
+
+		TArray<FOrderHelper> KeyReorder;
 		KeyReorder.Reserve(SlotMaterialDependencies.Num());
+
 		TArray<FString> MissingSuffixMaterialNames;
 		MissingSuffixMaterialNames.Reserve(SlotMaterialDependencies.Num());
 		//Reorder material using the skinXX workflow
 		for (const TPair<FString, FString>& SlotMaterialDependency : SlotMaterialDependencies)
 		{
-			bool bHasSuffix = false;
 			const FString& MaterialName = SlotMaterialDependency.Key;
 			if (MaterialName.Len() > 6)
 			{
@@ -422,46 +470,42 @@ namespace UE::Interchange::MeshesUtilities
 						int32 TmpIndex = FPlatformString::Atoi(*SkinXXNumber);
 						if (TmpIndex >= 0)
 						{
-							while (KeyReorder.Num() <= TmpIndex)
-							{
-								KeyReorder.AddDefaulted();
-							}
-							check(KeyReorder.IsValidIndex(TmpIndex));
-							if (KeyReorder[TmpIndex].IsEmpty())
-							{
-								bHasSuffix = true;
-								KeyReorder[TmpIndex] = MaterialName;
-								continue;
-							}
+							KeyReorder.Add(FOrderHelper(TmpIndex, MaterialName));
+							continue;
 						}
 					}
 				}
 			}
 			
-			if (!bHasSuffix)
-			{
-				MissingSuffixMaterialNames.Add(MaterialName);
-			}
+			MissingSuffixMaterialNames.Add(MaterialName);
 		}
+
+		KeyReorder.Sort([](const FOrderHelper& A, const FOrderHelper& B)
+			{
+				if (A.Index == B.Index)
+				{
+					return A.Name < B.Name;
+				}
+				else
+				{
+					return A.Index < B.Index;
+				}
+			});
 
 		//The map is MaterialName, MaterialUid
 		TMap<FString, FString> ReorderedSlotMaterialDependencies;
 		ReorderedSlotMaterialDependencies.Reserve(SlotMaterialDependencies.Num());
 
-		//Start by adding the KeyReorder material
-		for (const FString& MaterialName : KeyReorder)
+		for (const FOrderHelper& Element : KeyReorder)
 		{
-			if (MaterialName.IsEmpty())
-			{
-				continue;
-			}
-			const FString& SlotMaterialUid = SlotMaterialDependencies.FindChecked(MaterialName);
-			ReorderedSlotMaterialDependencies.Add(MaterialName, SlotMaterialUid);
+			const FString& SlotMaterialUid = SlotMaterialDependencies.FindChecked(Element.Name);
+			ReorderedSlotMaterialDependencies.Add(Element.Name, SlotMaterialUid);
 		}
+
 		//Add the missing suffix material
 		for (const FString& MaterialName : MissingSuffixMaterialNames)
 		{
-			const FString& SlotMaterialUid = SlotMaterialDependencies.FindChecked(MaterialName);
+			const FString& SlotMaterialUid = SlotMaterialDependencies.FindChecked(MaterialName); 
 			ReorderedSlotMaterialDependencies.Add(MaterialName, SlotMaterialUid);
 		}
 
@@ -473,3 +517,5 @@ namespace UE::Interchange::MeshesUtilities
 		}
 	}
 }
+
+#undef UE_API

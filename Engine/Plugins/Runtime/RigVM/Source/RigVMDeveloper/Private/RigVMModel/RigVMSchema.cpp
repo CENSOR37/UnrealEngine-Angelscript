@@ -237,7 +237,7 @@ bool URigVMSchema::ShouldUnfoldStruct(URigVMController* InController, const UStr
 	{
 		return false;
 	}
-	if(InStruct->IsChildOf(FRigVMExecuteContext::StaticStruct()))
+	if(InStruct->IsChildOf(FRigVMExecutePin::StaticStruct()))
 	{
 		return false;
 	}
@@ -469,11 +469,18 @@ bool URigVMSchema::CanResizeNode(URigVMController* InController, const URigVMNod
 	return InNode->IsA<URigVMCommentNode>();
 }
 
+bool URigVMSchema::CanSetNodeTitle(URigVMController* InController, const URigVMNode* InNode) const
+{
+	RIGVMSCHEMA_DEFAULT_FUNCTION_BODY
+
+	return false;
+}
+
 bool URigVMSchema::CanRecolorNode(URigVMController* InController, const URigVMNode* InNode, const FLinearColor& InNewColor) const
 {
 	RIGVMSCHEMA_DEFAULT_FUNCTION_BODY
 
-	if (InNode->NodeColor.Equals(InNewColor, 0.001))
+	if (InNode->NodeColor.Equals(InNewColor, 0.001f))
 	{
 		return false;
 	}
@@ -778,14 +785,23 @@ FName URigVMSchema::GetUniqueName(const FName& InName, TFunction<bool(const FNam
 	FString SanitizedPrefix = InName.ToString();
 	SanitizeName(SanitizedPrefix, bAllowPeriod, bAllowSpace);
 
-	int32 NameSuffix = 0;
-	FString Name = SanitizedPrefix;
-	while (!IsNameAvailablePredicate(*Name))
+	static constexpr int32 InitialSuffix = 2; // offset since FName uses 0 as the indicator that there's no number suffix, plus we want to start with index 1. 
+	int32 NameSuffix = InitialSuffix; 
+	FName Name = *SanitizedPrefix;
+
+	while (!IsNameAvailablePredicate(Name))
 	{
+		if(NameSuffix == InitialSuffix)
+		{
+			Name = FName(Name, NameSuffix);
+		}
+		else
+		{
+			Name.SetNumber(NameSuffix);
+		}
 		NameSuffix++;
-		Name = FString::Printf(TEXT("%s_%d"), *SanitizedPrefix, NameSuffix);
 	}
-	return *Name;
+	return Name;
 }
 
 void URigVMSchema::SetExecuteContextStruct(UScriptStruct* InExecuteContextStruct)

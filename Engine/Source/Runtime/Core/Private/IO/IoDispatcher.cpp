@@ -3,18 +3,25 @@
 #include "IO/IoDispatcher.h"
 #include "Async/Mutex.h"
 #include "Async/UniqueLock.h"
+#include "Async/Fundamental/Scheduler.h"
 #include "Containers/Ticker.h"
+#include "Misc/CommandLine.h"
 #include "HAL/Runnable.h"
 #include "HAL/RunnableThread.h"
 #include "HAL/Event.h"
 #include "IO/IoDispatcherBackend.h"
+#include "IO/IoDispatcherConfig.h"
+#include "IO/IoDispatcherChunkDecoder.h"
 #include "IO/IoDispatcherPrivate.h"
 #include "IO/IoOffsetLength.h"
+#include "IO/PlatformIoDispatcher.h"
 #include "Misc/ScopeRWLock.h"
 #include "Misc/CoreDelegates.h"
 #include "Misc/ScopeLock.h"
 #include "ProfilingDebugging/CountersTrace.h"
 #include "ProfilingDebugging/CsvProfiler.h"
+#include "ProfilingDebugging/IoStoreTrace.h"
+#include "ProfilingDebugging/TraceAuxiliary.h"
 #include "Templates/Greater.h"
 
 DEFINE_LOG_CATEGORY(LogIoDispatcher);
@@ -48,10 +55,14 @@ static const TCHAR* const GetIoErrorText_ErrorCodeTextArray[] =
 	TEXT("Invalid Encryption Key"),
 	TEXT("Compression Error"),
 	TEXT("Pending Fork"),
-	TEXT("Pending Encryption Key")
+	TEXT("Pending Encryption Key"),
+	TEXT("Disabled"),
+	TEXT("Not Installed"),
+	TEXT("Pending Host Group"),
+	TEXT("Timeout")
 };
 
-CORE_API const TCHAR* const* GetIoErrorText_ErrorCodeText = GetIoErrorText_ErrorCodeTextArray;
+const TCHAR* const* GetIoErrorText_ErrorCodeText = GetIoErrorText_ErrorCodeTextArray;
 
 #if UE_IODISPATCHER_STATS_ENABLED
 class FIoRequestStats
@@ -192,7 +203,7 @@ public:
 
 		if (!NextFree)
 		{
-			LLM_SCOPE(ELLMTag::FileSystem);
+			LLM_SCOPE_BYNAME(TEXT("FileSystem/IODispatcher"));
 			//TODO: Virtual alloc
 			FBlock* Block = new FBlock;
 
@@ -340,6 +351,34 @@ public:
 			RequestAllocator->Trim();
 			BatchAllocator.Trim();
 		});
+
+		ChunkBlockDecoder.Initialize(GIoDispatcherDecompressionWorkerCount, GIoDispatcherMaxConsecutiveDecompressionJobs, UE::Tasks::ETaskPriority::BackgroundNormal);
+		FIoChunkBlockDecoder::Set(ChunkBlockDecoder);
+
+		OversubscriptionLimitReached = 
+			LowLevelTasks::FScheduler::Get().GetOversubscriptionLimitReachedEvent().AddLambda(
+				[this]()
+				{
+					bTaskSchedulerOversubscribed.store(true, std::memory_order_relaxed);
+					DispatcherEvent->Trigger();
+				}
+			);
+
+		if (IsPlatformIoDispatcherEnabled())
+		{
+			UE::FPlatformIoDispatcherCreateParams CreateParams
+			{
+				.bMultithreaded = bInIsMultithreaded,
+				.bForceGeneric	= !bInIsMultithreaded
+			};
+#if !UE_BUILD_SHIPPING
+			if (FParse::Param(FCommandLine::Get(), TEXT("forcegenericio")))
+			{
+				CreateParams.bForceGeneric = true;
+			}
+#endif
+			UE::FPlatformIoDispatcher::Create(MoveTemp(CreateParams));
+		}
 	}
 
 	~FIoDispatcherImpl()
@@ -352,6 +391,8 @@ public:
 		FCoreDelegates::GetMemoryTrimDelegate().Remove(MemoryTrimDelegateHandle);
 		BackendContext->WakeUpDispatcherThreadDelegate.Unbind();
 		RequestAllocator->ReleaseRef();
+		FIoChunkBlockDecoder::Release();
+		UE::FPlatformIoDispatcher::Shutdown();	
 	}
 
 	void Initialize()
@@ -361,20 +402,33 @@ public:
 			return;
 		}
 		bIsInitialized = true;
+		UE::FPlatformIoDispatcher::Initialize();
 		if (!Backends.IsEmpty())
 		{
 			for (const FBackendAndPriority& Backend : Backends)
 			{
 				Backend.Value->Initialize(BackendContext);
+				TRACE_IOSTORE_BACKEND_NAME(&Backend.Value.Get(), Backend.Value->GetName());
 			}
 			// If there are no mounted backends the resolve thread is not needed
 			StartThread();
 		}
+
+		#if UE_TRACE_IOSTORE_ENABLED
+		FTraceAuxiliary::OnConnection.AddLambda([this]()
+		{
+			// send the backend names again now Insights has connected
+			for (const FBackendAndPriority& Backend : Backends)
+			{
+				TRACE_IOSTORE_BACKEND_NAME(&Backend.Value.Get(), Backend.Value->GetName());
+			}
+		});
+		#endif //UE_TRACE_IOSTORE_ENABLED
 	}
 
 	FIoBatchImpl* AllocBatch()
 	{
-		LLM_SCOPE(ELLMTag::FileSystem);
+		LLM_SCOPE_BYNAME(TEXT("FileSystem/IODispatcher"));
 		FIoBatchImpl* Batch = BatchAllocator.Construct();
 
 		return Batch;
@@ -456,7 +510,7 @@ public:
 		}
 	}
 
-	bool DoesChunkExist(const FIoChunkId& ChunkId) const
+	UE_AUTORTFM_ALWAYS_OPEN bool DoesChunkExist(const FIoChunkId& ChunkId) const
 	{
 		FReadScopeLock _(BackendsLock);
 		for (const FBackendAndPriority& Backend : Backends)
@@ -469,7 +523,7 @@ public:
 		return false;
 	}
 
-	bool DoesChunkExist(const FIoChunkId& ChunkId, const FIoOffsetAndLength& ChunkRange) const
+	UE_AUTORTFM_ALWAYS_OPEN bool DoesChunkExist(const FIoChunkId& ChunkId, const FIoOffsetAndLength& ChunkRange) const
 	{
 		FReadScopeLock _(BackendsLock);
 		for (const FBackendAndPriority& Backend : Backends)
@@ -587,8 +641,18 @@ public:
 		}
 		else
 		{
-			LLM_SCOPE(ELLMTag::FileSystem);
+			LLM_SCOPE_BYNAME(TEXT("FileSystem/IODispatcher"));
 			ProcessIncomingRequests();
+			if (UE::IPlatformIoDispatcher* PlatformDispatcher = UE::FPlatformIoDispatcher::TryGet())
+			{
+				for (;;)
+				{
+					if (PlatformDispatcher->Tick() == false)
+					{
+						break;
+					}
+				}
+			}
 			while (PendingIoRequestsCount > 0)
 			{
 				ProcessCompletedRequests();
@@ -654,13 +718,9 @@ private:
 			while (CompletedRequestsHead)
 			{
 				FIoRequestImpl* NextRequest = CompletedRequestsHead->NextRequest;
-				if (CompletedRequestsHead->bCancelled)
+				if (CompletedRequestsHead->LastBackendError != EIoErrorCode::Ok)
 				{
-					CompleteRequest(CompletedRequestsHead, EIoErrorCode::Cancelled);
-				}
-				else if (CompletedRequestsHead->bFailed)
-				{
-					CompleteRequest(CompletedRequestsHead, EIoErrorCode::ReadError);
+					CompleteRequest(CompletedRequestsHead, CompletedRequestsHead->LastBackendError);
 				}
 				else
 				{
@@ -749,9 +809,9 @@ private:
 			}
 			for (FIoRequestImpl* RequestToCancel : LocalRequestsToCancel)
 			{
-				if (!RequestToCancel->bCancelled)
+				if (!RequestToCancel->IsCancelled())
 				{
-					RequestToCancel->bCancelled = true;
+					RequestToCancel->SetLastBackendError(EIoErrorCode::Cancelled);
 					if (RequestToCancel->Backend)
 					{
 						RequestToCancel->Backend->CancelIoRequest(RequestToCancel);
@@ -779,7 +839,7 @@ private:
 				check(Request->NextRequest == nullptr);
 				RequestStats.OnRequestStarted(*Request);
 
-				if (Request->bCancelled)
+				if (Request->IsCancelled())
 				{
 					CompleteRequest(Request, EIoErrorCode::Cancelled);
 					Request->ReleaseRef();
@@ -824,6 +884,7 @@ private:
 				{
 					check(Request->NextRequest == nullptr);
 					Request->Backend = nullptr;
+					TRACE_IOSTORE_REQUEST_UNRESOLVED(Request);
 					CompleteRequest(Request, EIoErrorCode::NotFound);
 					Request->ReleaseRef();
 					UnresolvedCount++;
@@ -844,7 +905,7 @@ private:
 	{
 		FMemory::SetupTLSCachesOnCurrentThread();
 
-		LLM_SCOPE(ELLMTag::FileSystem);
+		LLM_SCOPE_BYNAME(TEXT("FileSystem/IODispatcher"));
 		while (!bStopRequested)
 		{
 			if (PendingIoRequestsCount)
@@ -858,6 +919,10 @@ private:
 			}
 			ProcessIncomingRequests();
 			ProcessCompletedRequests();
+			while(bTaskSchedulerOversubscribed.load(std::memory_order_relaxed))
+			{
+				bTaskSchedulerOversubscribed = ChunkBlockDecoder.TryRetractAndExecuteDecodeTasks();
+			}
 		}
 
 		ProcessIncomingRequests();
@@ -893,9 +958,12 @@ private:
 	uint64 PendingIoRequestsCount = 0;
 	int64 TotalLoaded = 0;
 	FIoRequestStats RequestStats;
+	UE::FIoDispatcherChunkBlockDecoder ChunkBlockDecoder;
 	bool bIsInitialized = false;
 	UE::FMutex WaitingMutex;
 	UE::FMutex UpdateMutex;
+	FDelegateHandle OversubscriptionLimitReached;
+	std::atomic_bool bTaskSchedulerOversubscribed{false};
 };
 
 FIoDispatcher::FIoDispatcher()
@@ -972,7 +1040,7 @@ FIoDispatcher::IsInitialized()
 FIoStatus
 FIoDispatcher::Initialize()
 {
-	LLM_SCOPE(ELLMTag::FileSystem);
+	LLM_SCOPE_BYNAME(TEXT("FileSystem/IODispatcher"));
 	check(!GIoDispatcher);
 	GIoDispatcher = MakeUnique<FIoDispatcher>();
 	return FIoStatus::Ok;
@@ -981,7 +1049,7 @@ FIoDispatcher::Initialize()
 void
 FIoDispatcher::InitializePostSettings()
 {
-	LLM_SCOPE(ELLMTag::FileSystem);
+	LLM_SCOPE_BYNAME(TEXT("FileSystem/IODispatcher"));
 	check(GIoDispatcher);
 	GIoDispatcher->Impl->Initialize();
 }
@@ -1070,6 +1138,7 @@ FIoBatch::ReadInternal(const FIoChunkId& ChunkId, const FIoReadOptions& Options,
 		TailRequest->NextRequest = Request;
 		TailRequest = Request;
 	}
+	TRACE_IOSTORE_REQUEST_CREATE(this, Request);
 	return Request;
 }
 
@@ -1246,7 +1315,7 @@ FIoRequest::Cancel()
 }
 
 void
-FIoRequest::UpdatePriority(uint32 NewPriority)
+FIoRequest::UpdatePriority(int32 NewPriority)
 {
 	if (!GIoDispatcher || !Impl || Impl->Priority == NewPriority)
 	{

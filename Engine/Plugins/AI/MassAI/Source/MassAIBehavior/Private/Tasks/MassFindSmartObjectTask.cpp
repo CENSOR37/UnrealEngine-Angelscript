@@ -1,15 +1,18 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Tasks/MassFindSmartObjectTask.h"
-#include "ZoneGraphAnnotationSubsystem.h"
 #include "MassAIBehaviorTypes.h"
 #include "MassCommonFragments.h"
+#include "MassSignalSubsystem.h"
 #include "MassSmartObjectFragments.h"
 #include "MassSmartObjectHandler.h"
 #include "MassStateTreeExecutionContext.h"
 #include "MassZoneGraphNavigationFragments.h"
+#include "SmartObjectSubsystem.h"
 #include "SmartObjectZoneAnnotations.h"
 #include "StateTreeLinker.h"
+#include "ZoneGraphAnnotationSubsystem.h"
+#include "MassStateTreeDependency.h"
 
 FMassFindSmartObjectTask::FMassFindSmartObjectTask()
 {
@@ -30,6 +33,18 @@ bool FMassFindSmartObjectTask::Link(FStateTreeLinker& Linker)
 	return true;
 }
 
+void FMassFindSmartObjectTask::GetDependencies(UE::MassBehavior::FStateTreeDependencyBuilder& Builder) const
+{
+	// note that we're marking this dependency as ReadOnly, even though the subsystem itself is being fetched in
+	// the RW mode. No RW operations are performed, however. This comment is here to serve as reminder, that
+	// if the "no rw operations being performed" state changes the call below needs to change to `Builder.AddReadWrite`
+	Builder.AddReadOnly(SmartObjectSubsystemHandle);
+	Builder.AddReadWrite(MassSignalSubsystemHandle);
+	Builder.AddReadOnly(EntityTransformHandle);
+	Builder.AddReadWrite(SmartObjectUserHandle);
+	Builder.AddReadOnly(LocationHandle);
+}
+
 void FMassFindSmartObjectTask::ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const
 {
 	FInstanceDataType& InstanceData = Context.GetInstanceData(*this);
@@ -37,12 +52,11 @@ void FMassFindSmartObjectTask::ExitState(FStateTreeExecutionContext& Context, co
 	// Stop any request that are still in flight.
 	if (InstanceData.SearchRequestID.IsSet())
 	{
-		const FMassStateTreeExecutionContext& MassContext = static_cast<FMassStateTreeExecutionContext&>(Context);
+		const FMassStateTreeExecutionContext& MassStateTreeContext = static_cast<FMassStateTreeExecutionContext&>(Context);
 		USmartObjectSubsystem& SmartObjectSubsystem = Context.GetExternalData(SmartObjectSubsystemHandle);
 		UMassSignalSubsystem& SignalSubsystem = Context.GetExternalData(MassSignalSubsystemHandle);
 		const FMassSmartObjectHandler MassSmartObjectHandler(
-			MassContext.GetEntityManager(),
-			MassContext.GetEntitySubsystemExecutionContext(),
+			MassStateTreeContext.GetMassEntityExecutionContext(),
 			SmartObjectSubsystem,
 			SignalSubsystem);
 		MassSmartObjectHandler.RemoveRequest(InstanceData.SearchRequestID);
@@ -80,10 +94,9 @@ EStateTreeRunStatus FMassFindSmartObjectTask::Tick(FStateTreeExecutionContext& C
 	const UWorld* World = Context.GetWorld();
 	USmartObjectSubsystem& SmartObjectSubsystem = Context.GetExternalData(SmartObjectSubsystemHandle);
 	UMassSignalSubsystem& SignalSubsystem = Context.GetExternalData(MassSignalSubsystemHandle);
-	const FMassStateTreeExecutionContext& MassContext = static_cast<FMassStateTreeExecutionContext&>(Context);
+	const FMassStateTreeExecutionContext& MassStateTreeContext = static_cast<FMassStateTreeExecutionContext&>(Context);
 	const FMassSmartObjectHandler MassSmartObjectHandler(
-		MassContext.GetEntityManager(),
-		MassContext.GetEntitySubsystemExecutionContext(),
+		MassStateTreeContext.GetMassEntityExecutionContext(),
 		SmartObjectSubsystem,
 		SignalSubsystem);
 
@@ -97,7 +110,8 @@ EStateTreeRunStatus FMassFindSmartObjectTask::Tick(FStateTreeExecutionContext& C
 		// If the user is already using a SmartObject, or has used interaction recently, skip search and empty results. 
 		if (SOUser.InteractionHandle.IsValid() || SOUser.InteractionCooldownEndTime > World->GetTimeSeconds())
 		{
-			MASSBEHAVIOR_LOG(Verbose, TEXT("Skipped: Recently interacted (%s %.1f)"), SOUser.InteractionHandle.IsValid() ? TEXT("Interacting") : TEXT("Cooldown"), FMath::Max(0.0f, SOUser.InteractionCooldownEndTime - World->GetTimeSeconds()));
+			MASSBEHAVIOR_LOG(Verbose, TEXT("Skipped: Recently interacted (%s %.1f)"),
+				SOUser.InteractionHandle.IsValid() ? TEXT("Interacting") : TEXT("Cooldown"), FMath::Max(0.0f, SOUser.InteractionCooldownEndTime - World->GetTimeSeconds()));
 
 			// Do not offer any new candidates during cool down.
 			InstanceData.FoundCandidateSlots.Reset();
@@ -114,8 +128,8 @@ EStateTreeRunStatus FMassFindSmartObjectTask::Tick(FStateTreeExecutionContext& C
 		if (bTimeForNextUpdate || bLaneHasChanged)
 		{
 			// Use lanes if possible for faster queries using zone graph annotations
-			const FMassEntityHandle RequestingEntity = MassContext.GetEntity();
-			if (LaneLocation != nullptr)
+			const FMassEntityHandle RequestingEntity = MassStateTreeContext.GetEntity();
+			if (bFindFromLaneLocation && LaneLocation != nullptr)
 			{
 				MASSBEHAVIOR_CLOG(!LaneLocation->LaneHandle.IsValid(), Error, TEXT("Always expecting a valid lane from the ZoneGraph movement"));
 				if (LaneLocation->LaneHandle.IsValid())
@@ -125,6 +139,7 @@ EStateTreeRunStatus FMassFindSmartObjectTask::Tick(FStateTreeExecutionContext& C
 						*LexToString(LaneLocation->DistanceAlongLane),
 						*LexToString(LaneLocation->LaneLength));
 
+					InstanceData.LastLane = LaneLocation->LaneHandle;
 					InstanceData.SearchRequestID = MassSmartObjectHandler.FindCandidatesAsync(RequestingEntity, SOUser.UserTags, ActivityRequirements, { LaneLocation->LaneHandle, LaneLocation->DistanceAlongLane });
 				}
 			}
@@ -151,14 +166,13 @@ EStateTreeRunStatus FMassFindSmartObjectTask::Tick(FStateTreeExecutionContext& C
 			InstanceData.SearchRequestID.Reset();
 
 			// Schedule next update.
-			const FMassEntityHandle Entity = MassContext.GetEntity(); 
+			const FMassEntityHandle Entity = MassStateTreeContext.GetEntity();
 
 			constexpr float SearchIntervalDeviation = 0.1f;
 			const float DelayInSeconds = SearchInterval * FMath::FRandRange(1.0f - SearchIntervalDeviation, 1.0f + SearchIntervalDeviation);
 				
 			InstanceData.NextUpdate = World->GetTimeSeconds() + DelayInSeconds;
-			UMassSignalSubsystem& MassSignalSubsystem = Context.GetExternalData(MassSignalSubsystemHandle);
-			MassSignalSubsystem.DelaySignalEntity(UE::Mass::Signals::SmartObjectRequestCandidates, Entity, DelayInSeconds);
+			SignalSubsystem.DelaySignalEntityDeferred(MassStateTreeContext.GetMassEntityExecutionContext(), UE::Mass::Signals::SmartObjectRequestCandidates, Entity, DelayInSeconds);
 		}
 	}
 	

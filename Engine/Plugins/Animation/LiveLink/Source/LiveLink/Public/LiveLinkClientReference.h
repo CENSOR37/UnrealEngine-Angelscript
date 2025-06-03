@@ -4,15 +4,15 @@
 
 #include "HAL/Platform.h"
 
+#define UE_API LIVELINK_API
+
 class ILiveLinkClient;
 
 /** References the live link client */
-struct LIVELINK_API FLiveLinkClientReference
+struct FLiveLinkClientReference
 {
 public:
-	ILiveLinkClient* GetClient() const;
+	UE_API ILiveLinkClient* GetClient() const;
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif
+#undef UE_API

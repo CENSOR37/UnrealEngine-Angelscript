@@ -24,6 +24,8 @@ struct FTakeRecorderSourcesSettings
 	bool bSaveRecordedAssets;
 	bool bAutoLock;
 	bool bRemoveRedundantTracks;
+	FTransform TransformOrigin;
+	FString SubSequenceDirectory;
 };
 
 /**
@@ -118,7 +120,16 @@ public:
 	 * @param Handle          The handle returned from BindSourcesChanged for the handler to remove
 	 */
 	void UnbindSourcesChanged(FDelegateHandle Handle);
+	
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnSourceAdded, UTakeRecorderSource* Source);
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnSourceRemoved, UTakeRecorderSource* Source);
+	
+	/** Multicast delegate for when any source is added. */
+	static FOnSourceAdded& OnSourceAdded();
 
+	/** Multicast delegate for when any source is removed. */
+	static FOnSourceRemoved& OnSourceRemoved();
+	
 public:
 
 	/*
@@ -163,7 +174,8 @@ public:
 	*/
 
 	/** Creates a sub-sequence asset for the specified sub sequence name based on the given root sequence. */
-	static ULevelSequence* CreateSubSequenceForSource(ULevelSequence* InRootSequence, const FString& SubSequenceTrackName, const FString& SubSequenceAssetName);
+	static ULevelSequence* CreateSubSequenceForSource(ULevelSequence* InRootSequence, const FString& SubSequenceTrackName,
+		const FString& SubSequenceAssetName, const FTakeRecorderSourcesSettings& InSettings = FTakeRecorderSourcesSettings());
 
 	/**
 	 * Array of pairs - key time and the corresponding timecode

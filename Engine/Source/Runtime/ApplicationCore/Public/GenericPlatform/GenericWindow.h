@@ -26,7 +26,7 @@ namespace EWindowMode
 		NumWindowModes
 	};
 
-	static inline Type ConvertIntToWindowMode(int32 InWindowMode)
+	inline Type ConvertIntToWindowMode(int32 InWindowMode)
 	{
 		Type WindowMode = Windowed;
 		switch (InWindowMode)
@@ -53,6 +53,7 @@ FORCEINLINE const TCHAR* LexToString(EWindowMode::Type WindowMode)
 	case EWindowMode::Fullscreen: return TEXT("Fullscreen");
 	case EWindowMode::WindowedFullscreen: return TEXT("WindowedFullscreen");
 	case EWindowMode::Windowed: return TEXT("Windowed");
+	case EWindowMode::NumWindowModes:
 	default: return TEXT("Unknown");
 	}
 }

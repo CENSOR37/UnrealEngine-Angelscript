@@ -6,6 +6,8 @@
 
 #include "CameraNodeGraphNode.generated.h"
 
+class UCameraNode;
+
 /**
  * Custom graph node for camera nodes. They mostly differ by showing input pins for any 
  * camera parameter property.
@@ -20,14 +22,19 @@ public:
 	/** Creates a new graph node. */
 	UCameraNodeGraphNode(const FObjectInitializer& ObjInit);
 
-	/** Gets input pin for given camera parameter property on the underlying camera node. */
-	UEdGraphPin* GetPinForCameraParameterProperty(const FName& InPropertyName) const;
-	/** Gets camera parameter property name on the underlying camera node for the given input pin. */
-	FName GetCameraParameterPropertyForPin(const UEdGraphPin* InPin) const;
+	virtual void BeginDestroy() override;
 
 public:
 
-	// UEdGraphNode interface
+	// UEdGraphNode interface.
 	virtual void AllocateDefaultPins() override;
+	virtual TSharedPtr<SGraphNode> CreateVisualWidget() override;
+
+	// UObjectTreeGraphNode interface.
+	virtual void OnInitialize() override;
+
+private:
+
+	void OnCustomCameraNodeParametersChanged(const UCameraNode* CameraNode);
 };
 

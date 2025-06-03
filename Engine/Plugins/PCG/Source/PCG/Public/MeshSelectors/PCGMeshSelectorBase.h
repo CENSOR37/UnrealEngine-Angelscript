@@ -5,20 +5,21 @@
 #include "PCGPoint.h"
 #include "Data/PCGPointData.h"
 #include "MeshSelectors/PCGISMDescriptor.h"
+#include "MeshSelectors/PCGMeshMaterialOverrideHelper.h"
 #include "Metadata/PCGMetadata.h"
 
 #include "Engine/CollisionProfile.h"
 
 #include "PCGMeshSelectorBase.generated.h"
 
+#define UE_API PCG_API
+
 class UPCGPointData;
 class UPCGSpatialData;
 class UStaticMesh;
 struct FPCGContext;
 struct FPCGStaticMeshSpawnerContext;
-
 class UPCGStaticMeshSpawnerSettings;
-class UMaterialInterface;
 
 USTRUCT(BlueprintType)
 struct FPCGMeshInstanceList
@@ -50,7 +51,7 @@ struct FPCGMeshInstanceList
 	int64 AttributePartitionIndex;
 
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings)
-	TWeakObjectPtr<const UPCGPointData> PointData;
+	TWeakObjectPtr<const UPCGBasePointData> PointData;
 	
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings)
 	TArray<int32> InstancesIndices;
@@ -62,69 +63,26 @@ struct FPCGMeshInstanceList
 #endif // WITH_EDITORONLY_DATA
 };
 
-UENUM()
-enum class EPCGMeshSelectorMaterialOverrideMode : uint8
-{
-	NoOverride UMETA(Tooltip = "Does not apply any material overrides to the spawned mesh(es)"),
-	StaticOverride UMETA(Tooltip = "Applies the material overrides provided in the Static Material Overrides array"),
-	ByAttributeOverride UMETA(Tooltip = "Applies the materials overrides using the point data attribute(s) specified in the By Attribute Material Overrides array")
-};
-
-/** Struct used to efficiently gather overrides and cache them during instance packing */
-struct PCG_API FPCGMeshMaterialOverrideHelper
-{
-	FPCGMeshMaterialOverrideHelper() = default;
-
-	// Use this constructor when you have a 1:1 mapping between attributes or static overrides
-	void Initialize(
-		FPCGContext& InContext,
-		bool bUseMaterialOverrideAttributes,
-		const TArray<TSoftObjectPtr<UMaterialInterface>>& InStaticMaterialOverrides,
-		const TArray<FName>& InMaterialOverrideAttributeNames,
-		const UPCGMetadata* InMetadata);
-
-	// Use this constructor when you have common attribute usage or separate static overrides
-	void Initialize(
-		FPCGContext& InContext,
-		bool bInByAttributeOverride,
-		const TArray<FName>& InMaterialOverrideAttributeNames,
-		const UPCGMetadata* InMetadata);
-
-	void Reset();
-
-	bool IsInitialized() const { return bIsInitialized; }
-	bool IsValid() const { return bIsValid; }
-	bool OverridesMaterials() const { return bUseMaterialOverrideAttributes; }
-	const TArray<TSoftObjectPtr<UMaterialInterface>>& GetMaterialOverrides(PCGMetadataEntryKey EntryKey);
-
-private:
-	// Cached data
-	TArray<const FPCGMetadataAttributeBase*> MaterialAttributes;
-	TArray<TMap<PCGMetadataValueKey, TSoftObjectPtr<UMaterialInterface>>> ValueKeyToOverrideMaterials;
-	TArray<TSoftObjectPtr<UMaterialInterface>> WorkingMaterialOverrides;
-
-	// Data needed to perform operations
-	bool bIsInitialized = false;
-	bool bIsValid = false;
-	bool bUseMaterialOverrideAttributes = false;
-
-	TArray<TSoftObjectPtr<UMaterialInterface>> StaticMaterialOverrides;
-	TArray<FName> MaterialOverrideAttributeNames;
-	const UPCGMetadata* Metadata = nullptr;
-
-	void Initialize(FPCGContext& InContext);
-};
-
-UCLASS(Abstract, BlueprintType, ClassGroup = (Procedural))
-class PCG_API UPCGMeshSelectorBase : public UObject 
+UCLASS(MinimalAPI, Abstract, BlueprintType, ClassGroup = (Procedural))
+class UPCGMeshSelectorBase : public UObject 
 {
 	GENERATED_BODY()
 
 public:
+	UE_DEPRECATED(5.6, "Call / Override SelectMeshInstances with UPCGBasePointData parameter")
 	virtual bool SelectInstances(
 		FPCGStaticMeshSpawnerContext& Context,
 		const UPCGStaticMeshSpawnerSettings* Settings,
 		const UPCGPointData* InPointData,
 		TArray<FPCGMeshInstanceList>& OutMeshInstances,
-		UPCGPointData* OutPointData) const PURE_VIRTUAL(UPCGMeshSelectorBase::SelectInstances, return true;);
+		UPCGPointData* OutPointData) const { return true; }
+
+	UE_API virtual bool SelectMeshInstances(
+		FPCGStaticMeshSpawnerContext& Context,
+		const UPCGStaticMeshSpawnerSettings* Settings,
+		const UPCGBasePointData* InPointData,
+		TArray<FPCGMeshInstanceList>& OutMeshInstances,
+		UPCGBasePointData* OutPointData) const;
 };
+
+#undef UE_API

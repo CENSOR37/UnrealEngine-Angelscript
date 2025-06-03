@@ -5,7 +5,7 @@
 #include "NNEHlslShadersLog.h"
 #include "NNEHlslShadersSplitCS.h"
 #include "NNERuntimeRDGHlslHelper.h"
-#include "NNETensor.h"
+#include "NNERuntimeRDGTensor.h"
 #include "NNETypes.h"
 #include "RenderGraphUtils.h"
 #include "Algo/Accumulate.h"
@@ -37,7 +37,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 
 	public:
 
-		virtual int PrepareOutputs(TConstArrayView<NNE::Internal::FTensorRef> InputTensors, TArrayView<NNE::Internal::FTensorRef> OutputTensors) override
+		virtual int PrepareOutputs(TConstArrayView<FTensorRef> InputTensors, TArrayView<FTensorRef> OutputTensors) override
 		{
 			using namespace UE::NNEHlslShaders::Internal;
 
@@ -48,7 +48,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 
 			if(Version >= 13 && InputTensors.Num() == 2)
 			{
-				const NNE::Internal::FTensor& SplitTensor = *InputTensors[1];
+				const FTensor& SplitTensor = *InputTensors[1];
 				if(!SplitTensor.HasPreparedData())
 				{
 					UE_LOG(LogNNERuntimeRDGHlsl, Warning, TEXT("Split: split tensor need to be CPU-constant in order to compute output shapes."));
@@ -93,7 +93,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 			return 0;
 		};
 
-		virtual bool Initialize(TConstArrayView<NNE::FTensorDesc> InputTensorDescs, TConstArrayView<NNE::FTensorDesc> OutputTensorDescs, const NNE::FAttributeMap& Attributes) override
+		virtual bool Initialize(TConstArrayView<NNE::FTensorDesc> InputTensorDescs, TConstArrayView<NNE::FTensorDesc> OutputTensorDescs, const NNERuntimeRDGData::Internal::FAttributeMap& Attributes) override
 		{
 			
 			check(InputTensorDescs.Num() >= 1 && InputTensorDescs.Num() <= 2);
@@ -194,19 +194,19 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 	};
 
 	template<int32 Version>
-	bool ValidateSplitOperator(const NNE::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputShapes)
+	bool ValidateSplitOperator(const NNERuntimeRDGData::Internal::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputShapes)
 	{
 		bool bIsValid = true;
 
 		FAttributeValidator AttributeValidator;
-		AttributeValidator.AddOptional(TEXT("axis"), ENNEAttributeDataType::Int32);
+		AttributeValidator.AddOptional(TEXT("axis"), ENNERuntimeRDGDataAttributeDataType::Int32);
 		if constexpr (Version < 13)
 		{
-			AttributeValidator.AddOptional(TEXT("split"), ENNEAttributeDataType::Int32Array);
+			AttributeValidator.AddOptional(TEXT("split"), ENNERuntimeRDGDataAttributeDataType::Int32Array);
 		}
 		if constexpr (Version >= 18)
 		{
-			AttributeValidator.AddOptional(TEXT("num_outputs"), ENNEAttributeDataType::Int32);
+			AttributeValidator.AddOptional(TEXT("num_outputs"), ENNERuntimeRDGDataAttributeDataType::Int32);
 		}
         bIsValid &= AttributeValidator.Validate(AttributeMap);
 

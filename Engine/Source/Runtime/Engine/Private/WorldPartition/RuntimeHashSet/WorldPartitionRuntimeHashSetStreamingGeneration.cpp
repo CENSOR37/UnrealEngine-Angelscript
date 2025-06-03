@@ -5,9 +5,12 @@
 #include "WorldPartition/RuntimeHashSet/RuntimePartition.h"
 #include "WorldPartition/RuntimeHashSet/RuntimePartitionPersistent.h"
 #include "WorldPartition/ContentBundle/ContentBundleDescriptor.h"
+#include "WorldPartition/WorldPartitionHelpers.h"
 #include "WorldPartition/WorldPartitionStreamingPolicy.h"
 #include "WorldPartition/DataLayer/DataLayersID.h"
 #include "WorldPartition/HLOD/HLODLayer.h"
+#include "WorldPartition/HLOD/HLODActor.h"
+#include "WorldPartition/HLOD/HLODActorDesc.h"
 
 #if WITH_EDITOR
 bool UWorldPartitionRuntimeHashSet::GenerateRuntimePartitionsStreamingDescs(const IStreamingGenerationContext* StreamingGenerationContext, TMap<URuntimePartition*, TArray<URuntimePartition::FCellDescInstance>>& OutRuntimeCellDescs) const
@@ -43,14 +46,17 @@ bool UWorldPartitionRuntimeHashSet::GenerateRuntimePartitionsStreamingDescs(cons
 			NameToRuntimePartitionMap.Emplace(ActorSetInstance.RuntimeGrid, RuntimePartition);
 		}
 
-		RuntimePartitionsToActorSetMap.FindOrAdd(RuntimePartition).Add(&ActorSetInstance);
+		if (RuntimePartition)
+		{
+			RuntimePartitionsToActorSetMap.FindOrAdd(RuntimePartition).Add(&ActorSetInstance);
+		}
 	});
 
 	//
 	// Generate runtime partitions streaming data
 	//
 	TMap<URuntimePartition*, TArray<URuntimePartition::FCellDesc>> RuntimePartitionsStreamingDescs;
-	for (auto [RuntimePartition, ActorSetInstances] : RuntimePartitionsToActorSetMap)
+	for (auto& [RuntimePartition, ActorSetInstances] : RuntimePartitionsToActorSetMap)
 	{
 		// Gather runtime partition cell descs
 		URuntimePartition::FGenerateStreamingParams GenerateStreamingParams;
@@ -155,13 +161,15 @@ bool UWorldPartitionRuntimeHashSet::GenerateStreaming(UWorldPartitionStreamingPo
 		RuntimeCellData->DebugName = CellUniqueId.Name;
 		RuntimeCellData->CellBounds = CellDescInstance.CellBounds;
 		RuntimeCellData->HierarchicalLevel = CellDescInstance.bIsSpatiallyLoaded ? CellDescInstance.Level : MAX_int32;
-		RuntimeCellData->Priority = CellDescInstance.Priority;
+		const int32 DataLayersStreamingPriority = GetDataLayersStreamingPriority(CellDescInstance.DataLayerInstances);
+		RuntimeCellData->Priority = CellDescInstance.Priority + DataLayersStreamingPriority;
 		RuntimeCellData->GridName = CellDescInstance.SourcePartition->Name;
 		RuntimeCellData->bIs2D = CellDescInstance.bIs2D;
 
 		return RuntimeCell;
 	};
 
+	TMap<FGuid, FGuid> StandaloneHLODActorToCell;
 	TArray<UWorldPartitionRuntimeCell*> RuntimeCells;
 	TMap<URuntimePartition*, FRuntimePartitionStreamingData> RuntimePartitionsStreamingData;
 	for (auto& [RuntimePartition, CellDescInstances] : RuntimePartitionsStreamingDescs)
@@ -175,28 +183,39 @@ bool UWorldPartitionRuntimeHashSet::GenerateStreaming(UWorldPartitionStreamingPo
 			{
 				UWorldPartitionRuntimeCell* RuntimeCell = RuntimeCells.Emplace_GetRef(CreateRuntimeCellFromCellDesc(CellDescInstance, StreamingPolicy->GetRuntimeCellClass(), UWorldPartitionRuntimeCellDataHashSet::StaticClass()));
 				RuntimeCell->SetIsAlwaysLoaded(bIsCellAlwaysLoaded);
+				RuntimeCell->SetIsSpatiallyLoaded(CellDescInstance.bIsSpatiallyLoaded);
+
 				PopulateRuntimeCell(RuntimeCell, CellActorInstances, OutPackagesToGenerate);
 
-				UWorldPartitionRuntimeCellDataHashSet* RuntimeCellData = CastChecked<UWorldPartitionRuntimeCellDataHashSet>(RuntimeCell->RuntimeCellData);
-				const FVector SpaceMask(1, 1, RuntimeCellData->bIs2D ? 0 : 1);
+				// Save HLOD actor GUID -> Cell GUID mapping to use it for Standalone HLOD source cell override
+				for (const IStreamingGenerationContext::FActorInstance& ActorInstance : CellActorInstances)
+				{
+					const FStreamingGenerationActorDescView& ActorDescView = ActorInstance.GetActorDescView();
+					if (ActorDescView.GetActorNativeClass()->IsChildOf<AWorldPartitionHLOD>())
+					{
+						StandaloneHLODActorToCell.Add(ActorDescView.GetGuid(), RuntimeCell->GetGuid());
+					}
+				}
 
-				RuntimeCell->RuntimeCellData->ContentBounds.Min *= SpaceMask;
-				RuntimeCell->RuntimeCellData->ContentBounds.Max *= SpaceMask;
+				UWorldPartitionRuntimeCellDataHashSet* RuntimeCellData = CastChecked<UWorldPartitionRuntimeCellDataHashSet>(RuntimeCell->RuntimeCellData);
 
 				if (CellDescInstance.CellBounds.IsSet())
 				{
-					switch (CellDescInstance.SourcePartition->BoundsMethod)
+					if (!RuntimeCell->RuntimeCellData->HierarchicalLevel)
 					{
-					case ERuntimePartitionCellBoundsMethod::UseCellBounds:
-						RuntimeCell->RuntimeCellData->ContentBounds = CellDescInstance.CellBounds.GetValue();
-						break;
-					case ERuntimePartitionCellBoundsMethod::UseMinContentCellBounds:
-						if (RuntimeCell->RuntimeCellData->ContentBounds.IsValid)
+						switch (CellDescInstance.SourcePartition->BoundsMethod)
 						{
-							RuntimeCell->RuntimeCellData->ContentBounds = RuntimeCell->RuntimeCellData->ContentBounds.Overlap(CellDescInstance.CellBounds.GetValue());
-							check(CellDescInstance.CellBounds.GetValue().IsValid);
+						case ERuntimePartitionCellBoundsMethod::UseCellBounds:
+							RuntimeCell->RuntimeCellData->ContentBounds = CellDescInstance.CellBounds.GetValue();
+							break;
+						case ERuntimePartitionCellBoundsMethod::UseMinContentCellBounds:
+							if (RuntimeCell->RuntimeCellData->ContentBounds.IsValid)
+							{
+								RuntimeCell->RuntimeCellData->ContentBounds = RuntimeCell->RuntimeCellData->ContentBounds.Overlap(CellDescInstance.CellBounds.GetValue());
+								check(CellDescInstance.CellBounds.GetValue().IsValid);
+							}
+							break;
 						}
-						break;
 					}
 				}
 
@@ -216,7 +235,7 @@ bool UWorldPartitionRuntimeHashSet::GenerateStreaming(UWorldPartitionStreamingPo
 
 				if (CellDescInstance.ContentBundleID.IsValid())
 				{
-					StreamingData.DebugName += FString::Printf(TEXT("_c%x"), *UContentBundleDescriptor::GetContentBundleCompactString(CellDescInstance.ContentBundleID));
+					StreamingData.DebugName += FString::Printf(TEXT("_c%s"), *UContentBundleDescriptor::GetContentBundleCompactString(CellDescInstance.ContentBundleID));
 				}
 
 				if (CellDescInstance.bIsSpatiallyLoaded)
@@ -230,6 +249,40 @@ bool UWorldPartitionRuntimeHashSet::GenerateStreaming(UWorldPartitionStreamingPo
 			}
 		}
 	}
+
+	// Standalone HLOD actors are embedded in the main world streaming cells, so for Standalone HLOD actors that are using other Standalone HLOD actors as source actors,
+	// source cell GUID won't be correct. Save the actual source cell GUID, so that we can use that override at runtime.
+	StandaloneHLODActorToSourceCellsMap.Empty();
+	StreamingGenerationContext->ForEachActorSetContainerInstance([this, &StandaloneHLODActorToCell](const IStreamingGenerationContext::FActorSetContainerInstance& ActorSetContainerInstance)
+	{
+		const FStreamingGenerationActorDescViewMap* ActorDescViewMap = ActorSetContainerInstance.ActorDescViewMap;
+		ActorDescViewMap->ForEachActorDescView([this, &StandaloneHLODActorToCell](const FStreamingGenerationActorDescView& ActorDescView)
+		{
+			if (ActorDescView.GetActorNativeClass()->IsChildOf<AWorldPartitionHLOD>())
+			{
+				const FHLODActorDesc* ActorDesc = static_cast<const FHLODActorDesc*>(ActorDescView.GetActorDesc());
+				for (const FGuid& ExternalChildHLODActorGuid : ActorDesc->GetExternalChildHLODActors())
+				{
+					if (FGuid* CellGuidPtr = StandaloneHLODActorToCell.Find(ExternalChildHLODActorGuid))
+					{
+						FGuid CellGuid = *CellGuidPtr;
+
+						if (FGuid* SourceCellGuidPtr = StandaloneHLODActorToSourceCellsMap.Find(ActorDescView.GetGuid()))
+						{
+							if (CellGuid != *SourceCellGuidPtr)
+							{
+								UE_LOG(LogWorldPartition, Log, TEXT("External child HLOD actors of %s are not in the same cell. Fix clustering settings!"), *ActorDesc->GetActorNameString())
+							}
+						}
+						else
+						{
+							StandaloneHLODActorToSourceCellsMap.Add(ActorDescView.GetGuid(), CellGuid);
+						}
+					}
+				}
+			}
+		});
+	});
 
 	//
 	// Finalize streaming object
@@ -254,9 +307,24 @@ void UWorldPartitionRuntimeHashSet::DumpStateLog(FHierarchicalLogArchive& Ar) co
 	Ar.Printf(TEXT("----------------------------------------------------------------------------------------------------------------"));
 
 	TArray<const UWorldPartitionRuntimeCell*> StreamingCells;
-	ForEachStreamingCells([&StreamingCells](const UWorldPartitionRuntimeCell* StreamingCell) { if (!StreamingCell->IsAlwaysLoaded()) { StreamingCells.Add(StreamingCell); } return true; });
+	ForEachStreamingCells([&StreamingCells](const UWorldPartitionRuntimeCell* StreamingCell)
+	{
+		if (!StreamingCell->IsAlwaysLoaded() || !IsRunningCookCommandlet())
+		{
+			StreamingCells.Add(StreamingCell);
+		}
+		return true;
+	});
 				
-	StreamingCells.Sort([this](const UWorldPartitionRuntimeCell& A, const UWorldPartitionRuntimeCell& B) { return A.GetFName().LexicalLess(B.GetFName()); });
+	StreamingCells.Sort([this](const UWorldPartitionRuntimeCell& A, const UWorldPartitionRuntimeCell& B)
+	{
+		if (A.IsAlwaysLoaded() ==  B.IsAlwaysLoaded())
+		{
+			return A.GetFName().LexicalLess(B.GetFName());
+		}
+
+		return A.IsAlwaysLoaded() > B.IsAlwaysLoaded();
+	});
 
 	for (const UWorldPartitionRuntimeCell* StreamingCell : StreamingCells)
 	{

@@ -7,7 +7,7 @@
 #include "Templates/SharedPointer.h"
 #include "ChaosVisualDebugger/ChaosVDOptionalDataChannel.h"
 
-struct FChaosVDStepData;
+struct FChaosVDFrameStageData;
 class FChaosVDTraceProvider;
 
 namespace TraceServices { class IAnalysisSession; }
@@ -29,9 +29,13 @@ public:
 
 	virtual void OnAnalysisBegin(const FOnAnalysisContext& Context) override;
 	virtual void OnAnalysisEnd() override;
+	void PushSimulatedSolverTrackForGTData(const UE::Trace::IAnalyzer::FOnEventContext& Context, const UE::Trace::IAnalyzer::FEventData& EventData);
 	virtual bool OnEvent(uint16 RouteId, EStyle Style, const FOnEventContext& Context) override;
 
-	FChaosVDTraceAnalysisComplete& OnAnalysisComplete() { return ChaosVDTraceAnalysisCompleteDelegate; }
+	FChaosVDTraceAnalysisComplete& OnAnalysisComplete()
+	{
+		return ChaosVDTraceAnalysisCompleteDelegate;
+	}
 
 private:
 
@@ -48,9 +52,9 @@ private:
 		RouteId_BeginFrame,
 		RouteId_EndFrame,
 		RouteId_ChaosVDParticleDestroyed,
-		RouteId_ChaosVDNonSolverLocation,
-		RouteId_ChaosVDNonSolverTransform,
 		RouteId_ChaosVDNetworkTickOffset,
+		RouteId_ChaosVDRolledBackDataID,
+		RouteId_ChaosVDUsesAutoRTFM,
 	};
 
 	TraceServices::IAnalysisSession& Session;

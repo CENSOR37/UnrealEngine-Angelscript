@@ -10,11 +10,12 @@
 #include "StructUtils/InstancedStruct.h"
 #include "VisualLogger/VisualLogger.h"
 #include "MassSpawner.h"
-#include "MassObserverProcessor.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "MassSimulationSubsystem.h"
 #include "MassProcessor.h"
 #include "MassEntityUtils.h"
+#include "MassProcessingContext.h"
+#include "MassObserverNotificationTypes.h"
 
 //----------------------------------------------------------------------//
 //  UMassSpawnerSubsystem
@@ -47,7 +48,7 @@ void UMassSpawnerSubsystem::Deinitialize()
 	Super::Deinitialize();
 }
 
-void UMassSpawnerSubsystem::SpawnEntities(const FMassEntityTemplate& EntityTemplate, const uint32 NumberToSpawn, TArray<FMassEntityHandle>& OutEntities)
+TSharedPtr<FMassEntityManager::FEntityCreationContext> UMassSpawnerSubsystem::SpawnEntities(const FMassEntityTemplate& EntityTemplate, const uint32 NumberToSpawn, TArray<FMassEntityHandle>& OutEntities)
 {
 	check(EntityManager);
 	check(EntityTemplate.IsValid());
@@ -55,20 +56,20 @@ void UMassSpawnerSubsystem::SpawnEntities(const FMassEntityTemplate& EntityTempl
 	if (NumberToSpawn == 0)
 	{
 		UE_VLOG(this, LogMassSpawner, Warning, TEXT("Trying to spawn 0 entities. This would cause inefficiency. Bailing out with result FALSE."));
-		return;
+		return {};
 	}
 
-	DoSpawning(EntityTemplate, NumberToSpawn, FStructView(), TSubclassOf<UMassProcessor>(), OutEntities);
+	return DoSpawning(EntityTemplate, NumberToSpawn, FStructView(), TSubclassOf<UMassProcessor>(), OutEntities);
 }
 
-void UMassSpawnerSubsystem::SpawnEntities(FMassEntityTemplateID TemplateID, const uint32 NumberToSpawn, FConstStructView SpawnData, TSubclassOf<UMassProcessor> InitializerClass, TArray<FMassEntityHandle>& OutEntities)
+TSharedPtr<FMassEntityManager::FEntityCreationContext> UMassSpawnerSubsystem::SpawnEntities(FMassEntityTemplateID TemplateID, const uint32 NumberToSpawn, FConstStructView SpawnData, TSubclassOf<UMassProcessor> InitializerClass, TArray<FMassEntityHandle>& OutEntities)
 {
 	check(TemplateID.IsValid());
 
 	const TSharedRef<FMassEntityTemplate>* EntityTemplate = TemplateRegistryInstance.FindTemplateFromTemplateID(TemplateID);
 	checkf(EntityTemplate, TEXT("SpawnEntities: TemplateID must have been registered!"));
 
-	DoSpawning(EntityTemplate->Get(), NumberToSpawn, SpawnData, InitializerClass, OutEntities);
+	return DoSpawning(EntityTemplate->Get(), NumberToSpawn, SpawnData, InitializerClass, OutEntities);
 }
 
 void UMassSpawnerSubsystem::DestroyEntities(TConstArrayView<FMassEntityHandle> Entities)
@@ -90,7 +91,7 @@ void UMassSpawnerSubsystem::DestroyEntities(TConstArrayView<FMassEntityHandle> E
 
 UMassProcessor* UMassSpawnerSubsystem::GetSpawnDataInitializer(TSubclassOf<UMassProcessor> InitializerClass)
 {	
-	if (!InitializerClass)
+	if (!InitializerClass || !EntityManager)
 	{
 		return nullptr;
 	}
@@ -104,7 +105,7 @@ UMassProcessor* UMassSpawnerSubsystem::GetSpawnDataInitializer(TSubclassOf<UMass
 	if (Initializer == nullptr)
 	{
 		UMassProcessor* NewInitializer = NewObject<UMassProcessor>(this, InitializerClass);
-		NewInitializer->Initialize(*this);
+		NewInitializer->CallInitialize(this, EntityManager.ToSharedRef());
 		SpawnDataInitializers.Add(NewInitializer);
 		return NewInitializer;
 	}
@@ -112,7 +113,7 @@ UMassProcessor* UMassSpawnerSubsystem::GetSpawnDataInitializer(TSubclassOf<UMass
 	return *Initializer;
 }
 
-void UMassSpawnerSubsystem::DoSpawning(const FMassEntityTemplate& EntityTemplate, const int32 NumToSpawn, FConstStructView SpawnData, TSubclassOf<UMassProcessor> InitializerClass, TArray<FMassEntityHandle>& OutEntities)
+TSharedPtr<FMassEntityManager::FEntityCreationContext> UMassSpawnerSubsystem::DoSpawning(const FMassEntityTemplate& EntityTemplate, const int32 NumToSpawn, FConstStructView SpawnData, TSubclassOf<UMassProcessor> InitializerClass, TArray<FMassEntityHandle>& OutEntities)
 {
 	check(EntityManager);
 	check(EntityTemplate.GetArchetype().IsValid());
@@ -121,7 +122,7 @@ void UMassSpawnerSubsystem::DoSpawning(const FMassEntityTemplate& EntityTemplate
 	if (NumToSpawn <= 0)
 	{
 		UE_VLOG(this, LogMassSpawner, Warning, TEXT("%s: Trying to spawn %d entities. Ignoring."), ANSI_TO_TCHAR(__FUNCTION__), NumToSpawn);
-		return;
+		return {};
 	}
 
 	LLM_SCOPE_BYNAME(TEXT("Mass/Spawner"))
@@ -135,7 +136,7 @@ void UMassSpawnerSubsystem::DoSpawning(const FMassEntityTemplate& EntityTemplate
 	// 2. Copy data from FMassEntityTemplate.Fragments.
 	//		a. @todo, could be done as part of creation?
 	TConstArrayView<FInstancedStruct> FragmentInstances = EntityTemplate.GetInitialFragmentValues();
-	EntityManager->BatchSetEntityFragmentsValues(CreationContext->GetEntityCollections(), FragmentInstances);
+	EntityManager->BatchSetEntityFragmentValues(CreationContext->GetEntityCollections(*EntityManager.Get()), FragmentInstances);
 	
 	// 3. Run SpawnDataInitializer, if set. This is a special type of processor that operates on the entities to initialize them.
 	// e.g., will run UInstancedActorsInitializerProcessor for Mass InstancedActors
@@ -147,11 +148,15 @@ void UMassSpawnerSubsystem::DoSpawning(const FMassEntityTemplate& EntityTemplate
 	{
 		FMassProcessingContext ProcessingContext(EntityManager, /*TimeDelta=*/0.0f);
 		ProcessingContext.AuxData = SpawnData;
-		UE::Mass::Executor::RunProcessorsView(MakeArrayView(&SpawnDataInitializer, 1), ProcessingContext, CreationContext->GetEntityCollections());
+		UE::Mass::Executor::RunProcessorsView(MakeArrayView(&SpawnDataInitializer, 1), ProcessingContext, CreationContext->GetEntityCollections(*EntityManager.Get()));
 	}
 
 	OutEntities.Append(MoveTemp(SpawnedEntities));
+
 	// 4. "OnEntitiesCreated" notifies will be sent out once the CreationContext gets destroyed (via its destructor).
+	// The caller can postpone this moment keeping the returned CreationContext alive as long as needed.
+
+	return CreationContext;
 }
 
 const FMassEntityTemplate* UMassSpawnerSubsystem::GetMassEntityTemplate(FMassEntityTemplateID TemplateID) const

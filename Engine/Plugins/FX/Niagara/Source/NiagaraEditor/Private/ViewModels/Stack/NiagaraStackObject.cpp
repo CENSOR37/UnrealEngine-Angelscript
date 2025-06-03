@@ -13,9 +13,11 @@
 #include "IPropertyRowGenerator.h"
 #include "PropertyEditorModule.h"
 #include "IDetailTreeNode.h"
+#include "PropertyHandle.h"
 
 #include "NiagaraPlatformSet.h"
-#include "ViewModels/HierarchyEditor/NiagaraHierarchyViewModelBase.h"
+#include "DataHierarchyViewModelBase.h"
+#include "NiagaraStackEditorData.h"
 #include "ViewModels/Stack/NiagaraStackObjectIssueGenerator.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraStackObject)
@@ -33,7 +35,6 @@ void UNiagaraStackObject::Initialize(FRequiredEntryData InRequiredEntryData, UOb
 	bIsTopLevel = bInIsTopLevelObject;
 	bHideTopLevelCategories = bInHideTopLevelCategories;
 	OwningNiagaraNode = InOwningNiagaraNode;
-	bIsRefreshingDataInterfaceErrors = false;
 	FilterMode = EDetailNodeFilterMode::FilterRootNodesOnly;
 
 	MessageLogGuid = GetSystemViewModel()->GetMessageLogGuid();
@@ -44,6 +45,8 @@ void UNiagaraStackObject::Initialize(FRequiredEntryData InRequiredEntryData, UOb
 		, FObjectKey(InObject)
 		, MessageManagerRegistrationKey
 	).BindUObject(this, &UNiagaraStackObject::OnMessageManagerRefresh);
+
+	AddChildFilter(FOnFilterChild::CreateUObject(this, &UNiagaraStackObject::FilterOnlyModified));
 }
 
 void UNiagaraStackObject::Initialize(
@@ -64,7 +67,8 @@ void UNiagaraStackObject::Initialize(
 	bIsTopLevel = bInIsTopLevelStruct;
 	bHideTopLevelCategories = bInHideTopLevelCategories;
 	OwningNiagaraNode = InOwningNiagaraNode;
-	bIsRefreshingDataInterfaceErrors = false;
+
+	AddChildFilter(FOnFilterChild::CreateUObject(this, &UNiagaraStackObject::FilterOnlyModified));
 }
 
 void UNiagaraStackObject::SetOnFilterDetailNodes(FNiagaraStackObjectShared::FOnFilterDetailNodes InOnFilterDetailNodes, EDetailNodeFilterMode InFilterMode)
@@ -98,6 +102,15 @@ void UNiagaraStackObject::NotifyPostChange(const FPropertyChangedEvent& Property
 {
 	if (GetObject() != nullptr)
 	{
+		UNiagaraDataInterface* DataInterfaceObject = Cast<UNiagaraDataInterface>(WeakObject.Get());
+		if (DataInterfaceObject != nullptr)
+		{
+			// First we tell the Details Panel to refresh its error UI
+			{
+				DataInterfaceObject->RefreshErrors();
+			}
+		}
+		
 		TArray<UObject*> ChangedObjects;
 		ChangedObjects.Add(GetObject());
 		OnDataObjectModified().Broadcast(ChangedObjects, ENiagaraDataObjectChange::Changed);
@@ -119,9 +132,9 @@ UObject* UNiagaraStackObject::GetDisplayedObject() const
 	return WeakObject.Get();
 }
 
-FNiagaraHierarchyIdentity UNiagaraStackObject::DetermineSummaryIdentity() const
+FHierarchyElementIdentity UNiagaraStackObject::DetermineSummaryIdentity() const
 {
-	FNiagaraHierarchyIdentity Identity;
+	FHierarchyElementIdentity Identity;
 	Identity.Guids.Add(ObjectGuid.GetValue());
 	return Identity;
 }
@@ -286,13 +299,6 @@ void UNiagaraStackObject::RefreshChildrenInternal(const TArray<UNiagaraStackEntr
 	UNiagaraDataInterface* DataInterfaceObject = Cast<UNiagaraDataInterface>(Object);
 	if (DataInterfaceObject != nullptr)
 	{
-		// First we need to refresh the errors on the data interface so that the rows in the property row generator 
-		// are correct.
-		{
-			bIsRefreshingDataInterfaceErrors = true;
-			DataInterfaceObject->RefreshErrors();
-		}
-
 		// Generate the summary stack issue for any errors which are generated.
 		TArray<FNiagaraDataInterfaceError> Errors;
 		TArray<FNiagaraDataInterfaceFeedback> Warnings, Info;
@@ -379,7 +385,8 @@ void UNiagaraStackObject::RefreshChildrenInternal(const TArray<UNiagaraStackEntr
 		{
 			RootTreeNodes = CollapsedRootTreeNodes;
 		}
-		
+
+		TSharedPtr<const FNiagaraStackObjectPropertyCustomization> Customization = NiagaraEditorModule->GetStackObjectCustomizationRegistry().GetCustomizationForStackObject(*this);
 		for (TSharedRef<IDetailTreeNode> RootTreeNode : RootTreeNodes)
 		{
 			if (RootTreeNode->GetNodeType() == EDetailNodeType::Advanced)
@@ -399,6 +406,10 @@ void UNiagaraStackObject::RefreshChildrenInternal(const TArray<UNiagaraStackEntr
 				{
 					ChildRow->SetOnFilterDetailNodes(OnFilterDetailNodesDelegate);
 				}
+				if(Customization)
+				{
+					ChildRow->SetPropertyCustomization(Customization);
+				}
 			}
 
 			NewChildren.Add(ChildRow);
@@ -413,14 +424,36 @@ void UNiagaraStackObject::PostRefreshChildrenInternal()
 	Super::PostRefreshChildrenInternal();
 }
 
-void UNiagaraStackObject::PropertyRowsRefreshed()
+bool UNiagaraStackObject::FilterOnlyModified(const UNiagaraStackEntry& Child) const
 {
-	if(bIsRefreshingDataInterfaceErrors == false)
+	if(GetStackEditorData().GetShowOnlyModified() == false)
 	{
-		RefreshChildren();
+		return true;
 	}
 	
-	bIsRefreshingDataInterfaceErrors = false;
+	const UNiagaraStackPropertyRow* PropertyRow = Cast<UNiagaraStackPropertyRow>(&Child);
+	if (PropertyRow == nullptr)
+	{
+		return true;
+	}
+
+	TSharedPtr<IPropertyHandle> PropertyHandle = PropertyRow->GetDetailTreeNode()->CreatePropertyHandle();
+	if(PropertyHandle == nullptr)
+	{
+		return true;
+	}
+	
+	if(PropertyHandle->CanResetToDefault())
+	{
+		return true;
+	}
+
+	return false;
+}
+
+void UNiagaraStackObject::PropertyRowsRefreshed()
+{
+	RefreshChildren();
 }
 
 void UNiagaraStackObject::OnMessageManagerRefresh(const TArray<TSharedRef<const INiagaraMessage>>& NewMessages)

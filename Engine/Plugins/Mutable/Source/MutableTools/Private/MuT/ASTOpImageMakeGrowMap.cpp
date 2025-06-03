@@ -74,17 +74,17 @@ namespace mu
 		// Already linked?
 		if (!linkedAddress)
 		{
-			OP::ImageMakeGrowMapArgs args;
-			FMemory::Memzero(&args, sizeof(args));
+			OP::ImageMakeGrowMapArgs Args;
+			FMemory::Memzero(Args);
 
-			args.border = Border;
-			if (Mask) args.mask = Mask->linkedAddress;
+			Args.border = Border;
+			if (Mask) Args.mask = Mask->linkedAddress;
 
-			linkedAddress = (OP::ADDRESS)program.m_opAddress.Num();
+			linkedAddress = (OP::ADDRESS)program.OpAddress.Num();
 			//program.m_code.push_back(op);
-			program.m_opAddress.Add((uint32_t)program.m_byteCode.Num());
-			AppendCode(program.m_byteCode, GetOpType());
-			AppendCode(program.m_byteCode, args);
+			program.OpAddress.Add((uint32_t)program.ByteCode.Num());
+			AppendCode(program.ByteCode, GetOpType());
+			AppendCode(program.ByteCode, Args);
 		}
 	}
 
@@ -96,7 +96,7 @@ namespace mu
 		switch (Mask.child()->GetOpType())
 		{
 
-		case OP_TYPE::IM_CONDITIONAL:
+		case EOpType::IM_CONDITIONAL:
 		{
 			// We move the format down the two paths
 			Ptr<ASTOpConditional> nop = mu::Clone<ASTOpConditional>(Mask.child());
@@ -113,26 +113,26 @@ namespace mu
 			break;
 		}
 
-		case OP_TYPE::IM_SWITCH:
+		case EOpType::IM_SWITCH:
 		{
 			// Move the format down all the paths
 			Ptr<ASTOpSwitch> nop = mu::Clone<ASTOpSwitch>(Mask.child());
 
-			if (nop->def)
+			if (nop->Default)
 			{
 				Ptr<ASTOpImageMakeGrowMap> defOp = mu::Clone<ASTOpImageMakeGrowMap>(this);
-				defOp->Mask = nop->def.child();
-				nop->def = defOp;
+				defOp->Mask = nop->Default.child();
+				nop->Default = defOp;
 			}
 
 			// We need to copy the options because we change them
-			for (size_t v = 0; v < nop->cases.Num(); ++v)
+			for (size_t v = 0; v < nop->Cases.Num(); ++v)
 			{
-				if (nop->cases[v].branch)
+				if (nop->Cases[v].Branch)
 				{
 					Ptr<ASTOpImageMakeGrowMap> bOp = mu::Clone<ASTOpImageMakeGrowMap>(this);
-					bOp->Mask = nop->cases[v].branch.child();
-					nop->cases[v].branch = bOp;
+					bOp->Mask = nop->Cases[v].Branch.child();
+					nop->Cases[v].Branch = bOp;
 				}
 			}
 

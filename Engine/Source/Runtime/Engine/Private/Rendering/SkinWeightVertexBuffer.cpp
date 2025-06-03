@@ -113,6 +113,11 @@ void FSkinWeightLookupVertexBuffer::SerializeMetaData(FArchive& Ar)
 	}
 }
 
+void FSkinWeightLookupVertexBuffer::SetMetaData(uint32 InNumVertices)
+{
+	NumVertices = InNumVertices;
+}
+
 void FSkinWeightLookupVertexBuffer::CopyMetaData(const FSkinWeightLookupVertexBuffer& Other)
 {
 	NumVertices = Other.NumVertices;
@@ -140,7 +145,11 @@ void FSkinWeightLookupVertexBuffer::InitRHI(FRHICommandListBase& RHICmdList)
 
 		if (bSRV)
 		{
-			SRVValue = RHICmdList.CreateShaderResourceView(VertexBufferRHI, PixelFormatStride, PixelFormat);
+			SRVValue = RHICmdList.CreateShaderResourceView(
+				VertexBufferRHI,
+				FRHIViewDesc::CreateBufferSRV()
+					.SetType(FRHIViewDesc::EBufferType::Typed)
+					.SetFormat(PixelFormat));
 		}
 	}
 }
@@ -374,6 +383,16 @@ void FSkinWeightDataVertexBuffer::SerializeMetaData(FArchive& Ar)
 	}
 }
 
+void FSkinWeightDataVertexBuffer::SetMetaData(uint32 InNumVertices, uint32 InMaxBoneInfluences, bool bInUse16BitBoneIndex, bool bInUse16BitBoneWeight)
+{
+	NumVertices = InNumVertices;
+	bUse16BitBoneIndex = bInUse16BitBoneIndex;
+	bUse16BitBoneWeight = bInUse16BitBoneWeight;
+
+	SetMaxBoneInfluences(InMaxBoneInfluences);
+	NumBoneWeights = NumVertices * MaxBoneInfluences;
+}
+
 void FSkinWeightDataVertexBuffer::CopyMetaData(const FSkinWeightDataVertexBuffer& Other)
 {
 	bVariableBonesPerVertex = Other.bVariableBonesPerVertex;
@@ -425,7 +444,11 @@ void FSkinWeightDataVertexBuffer::InitRHI(FRHICommandListBase& RHICmdList)
 
 	if (bSRV)
 	{
-		SRVValue = RHICmdList.CreateShaderResourceView(VertexBufferRHI, GetPixelFormatStride(), GetPixelFormat());
+		SRVValue = RHICmdList.CreateShaderResourceView(
+			VertexBufferRHI,
+			FRHIViewDesc::CreateBufferSRV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(GetPixelFormat()));
 	}
 }
 
@@ -597,8 +620,16 @@ void FSkinWeightDataVertexBuffer::CopyDataFromBuffer(const uint8* InSkinWeightDa
 FSkinWeightVertexBuffer
 -----------------------------------------------------------------------------*/
 
+namespace SkeletalMeshResourceNames
+{
+	static const FName DataVertexBufferName(TEXT("FSkinWeightVertexBuffer.DataVertexBuffer"));
+	static const FName LookupVertexBufferName(TEXT("FSkinWeightVertexBuffer.LookupVertexBuffer"));
+} // SkeletalMeshResourceNames
+
 FSkinWeightVertexBuffer::FSkinWeightVertexBuffer()
 {
+	DataVertexBuffer.SetResourceName(SkeletalMeshResourceNames::DataVertexBufferName);
+	LookupVertexBuffer.SetResourceName(SkeletalMeshResourceNames::LookupVertexBufferName);
 }
 
 FSkinWeightVertexBuffer::FSkinWeightVertexBuffer(const FSkinWeightVertexBuffer& Other)
@@ -783,7 +814,7 @@ void FSkinWeightVertexBuffer::BeginReleaseResources()
 
 void FSkinWeightVertexBuffer::ReleaseResources()
 {
-	check(IsInRenderingThread());
+	check(IsInParallelRenderingThread());
 	LookupVertexBuffer.ReleaseResource();
 	DataVertexBuffer.ReleaseResource();
 }

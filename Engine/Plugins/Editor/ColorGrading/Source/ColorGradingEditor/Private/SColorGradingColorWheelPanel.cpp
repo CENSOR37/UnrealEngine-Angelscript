@@ -349,20 +349,22 @@ void SColorGradingColorWheelPanel::ClearColorGradingElementsToolBar()
 
 void SColorGradingColorWheelPanel::FillColorWheels(const FColorGradingEditorDataModel::FColorGradingElement& ColorGradingElement)
 {
-	auto FillColorWheel = [this](const TSharedPtr<SColorGradingColorWheel>& ColorWheel, const TSharedPtr<IPropertyHandle>& PropertyHandle)
+	auto FillColorWheel = [this](const TSharedPtr<SColorGradingColorWheel>& ColorWheel,
+		const TSharedPtr<IPropertyHandle>& PropertyHandle,
+		const TOptional<FResetToDefaultOverride>& ResetToDefaultOverride)
 	{
 		if (ColorWheel.IsValid())
 		{
 			ColorWheel->SetColorPropertyHandle(PropertyHandle);
-			ColorWheel->SetHeaderContent(CreateColorWheelHeaderWidget(PropertyHandle));
+			ColorWheel->SetHeaderContent(CreateColorWheelHeaderWidget(PropertyHandle, ResetToDefaultOverride));
 		}
 	};
 
-	FillColorWheel(ColorWheels[0], ColorGradingElement.SaturationPropertyHandle);
-	FillColorWheel(ColorWheels[1], ColorGradingElement.ContrastPropertyHandle);
-	FillColorWheel(ColorWheels[2], ColorGradingElement.GammaPropertyHandle);
-	FillColorWheel(ColorWheels[3], ColorGradingElement.GainPropertyHandle);
-	FillColorWheel(ColorWheels[4], ColorGradingElement.OffsetPropertyHandle);
+	FillColorWheel(ColorWheels[0], ColorGradingElement.SaturationPropertyHandle, ColorGradingElement.SaturationResetToDefaultOverride);
+	FillColorWheel(ColorWheels[1], ColorGradingElement.ContrastPropertyHandle, ColorGradingElement.ContrastResetToDefaultOverride);
+	FillColorWheel(ColorWheels[2], ColorGradingElement.GammaPropertyHandle, ColorGradingElement.GammaResetToDefaultOverride);
+	FillColorWheel(ColorWheels[3], ColorGradingElement.GainPropertyHandle, ColorGradingElement.GainResetToDefaultOverride);
+	FillColorWheel(ColorWheels[4], ColorGradingElement.OffsetPropertyHandle, ColorGradingElement.OffsetResetToDefaultOverride);
 }
 
 void SColorGradingColorWheelPanel::ClearColorWheels()
@@ -377,7 +379,7 @@ void SColorGradingColorWheelPanel::ClearColorWheels()
 	};
 }
 
-TSharedRef<SWidget> SColorGradingColorWheelPanel::CreateColorWheelHeaderWidget(const TSharedPtr<IPropertyHandle>& ColorPropertyHandle)
+TSharedRef<SWidget> SColorGradingColorWheelPanel::CreateColorWheelHeaderWidget(const TSharedPtr<IPropertyHandle>& ColorPropertyHandle, const TOptional<FResetToDefaultOverride>& ResetToDefaultOverride)
 {
 	if (TSharedPtr<IDetailTreeNode> TreeNode = ColorGradingDataModel->GetPropertyRowGenerator()->FindTreeNode(ColorPropertyHandle))
 	{
@@ -406,16 +408,15 @@ TSharedRef<SWidget> SColorGradingColorWheelPanel::CreateColorWheelHeaderWidget(c
 				[
 					NodeWidgets.NameWidget.ToSharedRef()
 				];
-
 			PropertyNameBox->AddSlot()
 				.HAlign(HAlign_Right)
 				.VAlign(VAlign_Center)
 				.FillWidth(1.0f)
 				[
 					SNew(SBox)
-					.WidthOverride(22.0f)
+					.MinDesiredWidth(22.0f)
 					[
-						CreateColorPropertyExtensions(ColorPropertyHandle, TreeNode)
+						CreateColorPropertyExtensions(ColorPropertyHandle, TreeNode, ResetToDefaultOverride)
 					]
 				];
 		}
@@ -426,21 +427,28 @@ TSharedRef<SWidget> SColorGradingColorWheelPanel::CreateColorWheelHeaderWidget(c
 	return SNullWidget::NullWidget;
 }
 
-TSharedRef<SWidget> SColorGradingColorWheelPanel::CreateColorPropertyExtensions(const TSharedPtr<IPropertyHandle>& ColorPropertyHandle, const TSharedPtr<IDetailTreeNode>& DetailTreeNode)
+TSharedRef<SWidget> SColorGradingColorWheelPanel::CreateColorPropertyExtensions(const TSharedPtr<IPropertyHandle>& ColorPropertyHandle,
+	const TSharedPtr<IDetailTreeNode>& DetailTreeNode,
+	const TOptional<FResetToDefaultOverride>& ResetToDefaultOverride)
 {
-	TArray<FPropertyRowExtensionButton> ExtensionButtons;
-
 	// Use a weak pointer to pass into delegates
 	TWeakPtr<IPropertyHandle> WeakColorPropertyHandle = ColorPropertyHandle;
 
-	FPropertyRowExtensionButton& ResetToDefaultButton = ExtensionButtons.AddDefaulted_GetRef();
+	FPropertyRowExtensionButton ResetToDefaultButton;
 	ResetToDefaultButton.Label = NSLOCTEXT("PropertyEditor", "ResetToDefault", "Reset to Default");
 	ResetToDefaultButton.UIAction = FUIAction(
-		FExecuteAction::CreateLambda([WeakColorPropertyHandle]
+		FExecuteAction::CreateLambda([WeakColorPropertyHandle, ResetToDefaultOverride]
 		{
 			if (WeakColorPropertyHandle.IsValid())
 			{
-				WeakColorPropertyHandle.Pin()->ResetToDefault();
+				if (ResetToDefaultOverride.IsSet())
+				{
+					WeakColorPropertyHandle.Pin()->ExecuteCustomResetToDefault(ResetToDefaultOverride.GetValue());
+				}
+				else
+				{
+					WeakColorPropertyHandle.Pin()->ResetToDefault();
+				}
 			}
 		}),
 		FCanExecuteAction::CreateLambda([WeakColorPropertyHandle]
@@ -474,6 +482,7 @@ TSharedRef<SWidget> SColorGradingColorWheelPanel::CreateColorPropertyExtensions(
 	Args.OwnerTreeNode = DetailTreeNode;
 	Args.PropertyHandle = ColorPropertyHandle;
 
+	TArray<FPropertyRowExtensionButton> ExtensionButtons;
 	PropertyEditorModule.GetGlobalRowExtensionDelegate().Broadcast(Args, ExtensionButtons);
 
 	FSlimHorizontalToolBarBuilder ToolbarBuilder(TSharedPtr<FUICommandList>(), FMultiBoxCustomization::None);
@@ -481,10 +490,21 @@ TSharedRef<SWidget> SColorGradingColorWheelPanel::CreateColorPropertyExtensions(
 	ToolbarBuilder.SetStyle(&FAppStyle::Get(), "DetailsView.ExtensionToolBar");
 	ToolbarBuilder.SetIsFocusable(false);
 
+	// Always show reset to default. The other button are shown if there is enough space.
 	for (const FPropertyRowExtensionButton& Extension : ExtensionButtons)
 	{
-		ToolbarBuilder.AddToolBarButton(Extension.UIAction, NAME_None, Extension.Label, Extension.ToolTip, Extension.Icon);
+		ToolbarBuilder.AddToolBarButton(
+			Extension.UIAction, NAME_None, Extension.Label, Extension.ToolTip, Extension.Icon,
+			EUserInterfaceActionType::Button, NAME_None, {}, {},
+			FMenuEntryResizeParams{ .AllowClipping = true }
+			);
 	}
+	// Add the reset button last so it's always the right-most widget.
+	ToolbarBuilder.AddToolBarButton(
+		ResetToDefaultButton.UIAction, NAME_None, ResetToDefaultButton.Label, ResetToDefaultButton.ToolTip, ResetToDefaultButton.Icon,
+		EUserInterfaceActionType::Button, NAME_None, {}, {},
+		FMenuEntryResizeParams{ .AllowClipping = false }
+		);
 
 	return ToolbarBuilder.MakeWidget();
 }

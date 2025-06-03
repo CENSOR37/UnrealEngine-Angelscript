@@ -20,7 +20,7 @@ class FSlateRHIPostBufferProcessorProxy;
  * Struct containing info needed to update a particular buffer
  */
 USTRUCT()
-struct UMG_API FSlatePostBufferUpdateInfo
+struct FSlatePostBufferUpdateInfo
 {
 	GENERATED_BODY()
 
@@ -45,9 +45,16 @@ class UPostBufferUpdate : public UWidget
 {
 	GENERATED_BODY()
 
-	UPostBufferUpdate();
+public:
+	UMG_API UPostBufferUpdate();
 
 private:
+
+	/**
+	 * True if we should only update the buffer within the bounds of this widget
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Behavior", meta = (AllowPrivateAccess = "true"))
+	bool bUpdateOnlyPaintArea;
 
 	/** 
 	 * True if we should do the default post buffer update of the scene before any UI.

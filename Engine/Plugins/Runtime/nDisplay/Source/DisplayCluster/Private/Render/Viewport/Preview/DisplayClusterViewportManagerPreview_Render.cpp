@@ -171,21 +171,30 @@ bool FDisplayClusterViewportManagerPreview::InitializeClusterNodePreview(const E
 
 							check(ViewportPtr->GetContexts().IsValidIndex(ViewIt.ContextNum));
 
-							if (ViewIt.IsViewportContextCanBeRendered() && ViewFamily->RenderTarget)
-							{
-								// Calculate the player's view information.
-								if (FSceneView* View = ViewportPtr->ViewportPreview->CalcSceneView(*ViewFamily, ViewIt.ContextNum))
-								{
-									Views.Add(View);
+							// Always call CalcSceneView() because this function also starts VE and after that calls FDisplayClusterViewport::SetupSceneView() -> OCIO
+							// uvLC viewport is not rendered, but late OCIO is used in FDisplayClusterViewportProxy::ApplyOCIO_RenderThread()
+							FSceneView* View = ViewportPtr->ViewportPreview->CalcSceneView(*ViewFamily, ViewIt.ContextNum);
 
-									// Apply viewport context settings to view (crossGPU, visibility, etc)
-									ViewportPtr->SetupSceneView(ViewIt.ContextNum, PreviewScene->GetWorld(), *ViewFamily, *View);
-								}
-							}
-							else
+							if (View == nullptr)
 							{
-								// This viewport is not rendered, but we need to calculate the math for it.
-								ViewportPtr->ViewportPreview->CalculateViewportContext(ViewIt.ContextNum);
+								// This viewport is not rendering. Release all textures.
+								// The preview mesh materials associated with them will revert to default materials.
+								// In this case, all invalid viewports will be displayed gray or black.
+								ViewportPtr->ReleaseTextures();
+							}
+
+							// Remove the view that is not used for rendering.
+							if (View && (!ViewIt.IsViewportContextCanBeRendered() || ViewFamily->RenderTarget == nullptr))
+							{
+								ViewFamily->Views.Remove(View);
+
+								delete View;
+								View = nullptr;
+							}
+
+							if (View)
+							{
+								Views.Add(View);
 							}
 						}
 
@@ -196,6 +205,9 @@ bool FDisplayClusterViewportManagerPreview::InitializeClusterNodePreview(const E
 						}
 					}
 				}
+
+				// Update viewport preview instances if preview is used and DCRA supports previews:
+				Update();
 
 				return ViewportsViewFamily.Num() > 0;
 			}

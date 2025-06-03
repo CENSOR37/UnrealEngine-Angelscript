@@ -20,7 +20,6 @@ Buffer<uint> CompactedTraceTexelAllocator;
 #ifdef InitCompactedTraceTexelIndirectArgsCS
 
 RWBuffer<uint> RWIndirectArgs;
-Texture2D<uint> DownsampledTileMask;
 
 [numthreads(THREADGROUP_SIZE, 1, 1)]
 void InitCompactedTraceTexelIndirectArgsCS(uint3 DispatchThreadId : SV_DispatchThreadID)
@@ -46,7 +45,6 @@ void InitCompactedTraceTexelIndirectArgsCS(uint3 DispatchThreadId : SV_DispatchT
 uint2 SampleViewMin;
 uint2 SampleViewSize;
 uint DebugMode;
-float4 HZBUvFactorAndInvFactor;
 float MaxHierarchicalScreenTraceIterations;
 float MaxTraceDistance;
 float RelativeDepthThickness;
@@ -54,13 +52,15 @@ float HistoryDepthTestRelativeThickness;
 uint MinimumTracingThreadOccupancy;
 
 Texture2D<uint> LightSamples;
-Texture2D<uint> LightSampleUVTexture;
+Texture2D<uint> LightSampleRays;
 
 Texture2D<uint> RWTraceTile;
 RWBuffer<uint> RWCompactedTraceTexelData;
 RWBuffer<uint> RWCompactedTraceTexelAllocator;
 
 #ifdef CompactLightSampleTracesCS
+
+uint CompactForScreenSpaceTraces;
 
 groupshared uint SharedGlobalTraceTexelStartOffset;
 
@@ -103,9 +103,10 @@ void CompactLightSampleTracesCS(
 	if (all(SampleCoord < SampleViewMin + SampleViewSize))
 	{
 		// #ml_todo: try to preserve z-order here for improved tracing coherency
-		FLightSample LightSample = UnpackLightSample(LightSamples[SampleCoord]);
+		FLightSampleRay LightSampleRay = UnpackLightSampleRay(LightSampleRays[SampleCoord]);
 
-		if (LightSample.LocalLightIndex != MAX_LOCAL_LIGHT_INDEX && !LightSample.bCompleted)
+		if (!LightSampleRay.bCompleted 
+			&& (CompactForScreenSpaceTraces == 0 || LightSampleRay.bSupportScreenTrace))
 		{
 			#if WAVE_OPS
 			{
@@ -173,7 +174,7 @@ void CompactLightSampleTracesCS(
 #endif
 
 RWTexture2D<uint> RWLightSamples;
-RWTexture2D<float> RWLightSampleRayDistance;
+RWTexture2D<uint> RWLightSampleRays;
 
 Buffer<uint> CompactedTraceTexelData;
 Texture2D<float> DownsampledSceneDepth;
@@ -187,24 +188,14 @@ void ScreenSpaceRayTraceLightSamplesCS(
 	uint3 GroupThreadId : SV_GroupThreadID,
 	uint3 DispatchThreadId : SV_DispatchThreadID)
 {
-#if DEBUG_MODE
-	FShaderPrintContext Context = InitShaderPrintContext(true, float2(0.05, 0.9));
-	if (all(DispatchThreadId == 0))
-	{
-		//Print(Context, TEXT("ScreenSpaceRayTraceLightSamplesCS"));
-		//Newline(Context);
-		//Print(Context, TEXT("CompactedTraceTexelAllocator: "));
-		//Print(Context, CompactedTraceTexelAllocator[0]);
-	}
-#endif
-
 	uint TraceTexelIndex = DispatchThreadId.x;
-
 	if (TraceTexelIndex < CompactedTraceTexelAllocator[0])
 	{
 		uint2 SampleCoord = UnpackTraceTexel(CompactedTraceTexelData[TraceTexelIndex]);
 		uint2 ScreenCoord = SampleCoordToScreenCoord(SampleCoord);
-		uint2 DownsampledScreenCoord = SampleCoordToDownsampledScreenCoord(SampleCoord);		
+		uint2 DownsampledScreenCoord = SampleCoordToDownsampledScreenCoord(SampleCoord);
+
+		FShaderPrintContext DebugContext = InitDebugContext(DownsampledScreenCoord, /*bDownsampled*/ true, float2(0.05, 0.9));
 
 		float2 ScreenUV = (ScreenCoord + 0.5f) * View.BufferSizeAndInvSize.zw;
 		float SceneDepth = DownsampledSceneDepth[DownsampledScreenCoord];
@@ -212,72 +203,85 @@ void ScreenSpaceRayTraceLightSamplesCS(
 		float3 TranslatedWorldPosition = GetTranslatedWorldPositionFromScreenUV(ScreenUV, SceneDepth);
 
 		FLightSample LightSample = UnpackLightSample(RWLightSamples[SampleCoord]);
-		float2 LightSampleUV = UnpackLightSampleUV(LightSampleUVTexture[SampleCoord]);
-		FLightSampleTrace LightSampleTrace = GetLightSampleTrace(TranslatedWorldPosition, LightSample.LocalLightIndex, LightSampleUV);
+		FLightSampleRay LightSampleRay = UnpackLightSampleRay(RWLightSampleRays[SampleCoord]);
+		FLightSampleTrace LightSampleTrace = GetLightSampleTrace(TranslatedWorldPosition, LightSample.LocalLightIndex, LightSampleRay.UV);
 
-		#if DEBUG_MODE
-			int2 DebugScreenCoord = GetDebugScreenCoord();
-			bool bDebug = all(DebugScreenCoord / DOWNSAMPLE_FACTOR == DownsampledScreenCoord);
-		#endif
+		// Don't trace screen space ray if we want to find how much light enters from the other side of the surface
+		const bool bValidRay = !(LightSampleRay.bBackfaceDiffuse && dot(LightSampleTrace.Direction, SceneWorldNormal) < 0.0f);
 
-		bool bHit;
-		bool bUncertain;
-		float3 HitUVz;
-		float3 LastVisibleHitUVz;
-		float HitTileZ;
-
-		TraceScreen(
-			TranslatedWorldPosition,
-			LightSampleTrace.Direction,
-			min(LightSampleTrace.Distance, MaxTraceDistance),
-			HZBUvFactorAndInvFactor,
-			MaxHierarchicalScreenTraceIterations, 
-			RelativeDepthThickness,
-			0,
-			MinimumTracingThreadOccupancy,
-			bHit,
-			bUncertain,
-			HitUVz,
-			LastVisibleHitUVz,
-			HitTileZ);
-
-		bHit = bHit && !bUncertain;
-
-		const float RayT = LightSample.bSupportScreenTrace ? sqrt(ComputeRayHitSqrDistance(TranslatedWorldPosition, HitUVz)) : 0;
-
-		const bool bCompleted = LightSample.bSupportScreenTrace && (bHit || (RayT >= LightSampleTrace.Distance * 0.999f));
-
-		if (bCompleted)
+		if (bValidRay)
 		{
-			LightSample.bVisible = !bHit;
-			LightSample.bCompleted = true;
-			RWLightSamples[SampleCoord] = PackLightSample(LightSample);
-		}
-		else
-		{
-			// Output ray distance for ray continuation in next pass
-			RWLightSampleRayDistance[SampleCoord] = RayT;
-		}
+			bool bHit;
+			bool bUncertain;
+			float3 HitUVz;
+			float3 LastVisibleHitUVz;
+			float HitTileZ;
 
-		#if DEBUG_MODE
-		if (bDebug && DebugMode == DEBUG_MODE_VISUALIZE_TRACING)
-		{
-			const FLocalLightData LocalLightData = GetLocalLightDataNonStereo(LightSample.LocalLightIndex);
-			const FDeferredLightData LightData = ConvertToDeferredLight(LocalLightData);
+			TraceScreen(
+				TranslatedWorldPosition,
+				LightSampleTrace.Direction,
+				min(LightSampleTrace.Distance, MaxTraceDistance),
+				HZBUvFactorAndInvFactor,
+				MaxHierarchicalScreenTraceIterations, 
+				RelativeDepthThickness,
+				0,
+				MinimumTracingThreadOccupancy,
+				bHit,
+				bUncertain,
+				HitUVz,
+				LastVisibleHitUVz,
+				HitTileZ);
 
-			float3 RayStart = TranslatedWorldPosition;
-			float3 RayEnd = TranslatedWorldPosition + LightSampleTrace.Direction * min(LightSampleTrace.Distance, RayT);
-			float4 RayColor = float4(LightData.Color.xyz / Luminance(LightData.Color.xyz), 1.0f);
+			bHit = bHit && !bUncertain;
 
-			if (bHit)
+#if MEGA_LIGHTS_LIGHTING_CHANNELS
+			const FForwardLightData ForwardLightData = GetForwardLightData(LightSample.LocalLightIndex, 0);
+			uint LightingChannelMask = UnpackLightingChannelMask(ForwardLightData);
+			float2 HitScreenCoord = HitUVz.xy * View.BufferSizeAndInvSize.xy;
+			const uint PrimLightingChannelMask = GetSceneLightingChannel(HitScreenCoord);
+			if((PrimLightingChannelMask & LightingChannelMask) == 0)
 			{
-				RayColor.xyz = 0.0f;
+				bHit = false;
+			}
+#endif
+
+			const float RayT = sqrt(ComputeRayHitSqrDistance(TranslatedWorldPosition, HitUVz));
+			const bool bCompleted = bHit || (RayT >= LightSampleTrace.Distance * 0.999f);
+
+			if (bCompleted)
+			{
+				// Mark this ray as completed
+				LightSampleRay.bCompleted = true;
+				LightSample.bVisible = !bHit;
+
+				RWLightSampleRays[SampleCoord] = PackLightSampleRay(LightSampleRay);
+				RWLightSamples[SampleCoord] = PackLightSample(LightSample);
+			}
+			else
+			{
+				// Write new ray distance for ray continuation in next pass
+				LightSampleRay.RayDistance = RayT;
+				RWLightSampleRays[SampleCoord] = PackLightSampleRay(LightSampleRay);
 			}
 
-			AddLineTWS(Context, RayStart, RayEnd, RayColor, RayColor);
-			AddCrossTWS(Context, RayEnd, 2.0f, bCompleted ? RayColor : ColorRed);
+			if (DebugContext.bIsActive && DebugMode == DEBUG_MODE_VISUALIZE_TRACING)
+			{
+				const FForwardLightData ForwardLightData = GetForwardLightData(LightSample.LocalLightIndex, 0);
+				const FDeferredLightData LightData = ConvertToDeferredLight(ForwardLightData);
+
+				float3 RayStart = TranslatedWorldPosition;
+				float3 RayEnd = TranslatedWorldPosition + LightSampleTrace.Direction * min(LightSampleTrace.Distance, RayT);
+				float4 RayColor = float4(LightData.Color.xyz / Luminance(LightData.Color.xyz), 1.0f);
+
+				if (bHit)
+				{
+					RayColor.xyz = 0.0f;
+				}
+
+				AddLineTWS(DebugContext, RayStart, RayEnd, RayColor, RayColor);
+				AddCrossTWS(DebugContext, RayEnd, 2.0f, bCompleted ? RayColor : ColorRed);
+			}
 		}
-		#endif
 	}
 }
 
@@ -285,7 +289,6 @@ void ScreenSpaceRayTraceLightSamplesCS(
 
 
 #ifdef SoftwareRayTraceLightSamplesCS
-Texture2D<float> LightSampleRayDistance;
 
 [numthreads(THREADGROUP_SIZE, 1, 1)]
 void SoftwareRayTraceLightSamplesCS(
@@ -301,22 +304,17 @@ void SoftwareRayTraceLightSamplesCS(
 		uint2 ScreenCoord = SampleCoordToScreenCoord(SampleCoord);
 		uint2 DownsampledScreenCoord = SampleCoordToDownsampledScreenCoord(SampleCoord);
 
-#if DEBUG_MODE
-		FShaderPrintContext Context = InitShaderPrintContext(true, float2(0.55, 0.45));
-		int2 DebugScreenCoord = GetDebugScreenCoord();
-		bool bDebug = all(DebugScreenCoord / DOWNSAMPLE_FACTOR == DownsampledScreenCoord);
-#endif
+		FShaderPrintContext DebugContext = InitDebugContext(DownsampledScreenCoord, /*bDownsampled*/ true, float2(0.55, 0.45));
 
 		float2 ScreenUV = (ScreenCoord + 0.5f) * View.BufferSizeAndInvSize.zw;
 		float SceneDepth = DownsampledSceneDepth[DownsampledScreenCoord];
 		float3 TranslatedWorldPosition = GetTranslatedWorldPositionFromScreenUV(ScreenUV, SceneDepth);
 
 		FLightSample LightSample = UnpackLightSample(RWLightSamples[SampleCoord]);
-		const float LightSampleRayMinT = LightSampleRayDistance[SampleCoord];
-		float2 LightSampleUV = UnpackLightSampleUV(LightSampleUVTexture[SampleCoord]);
-		FLightSampleTrace LightSampleTrace = GetLightSampleTrace(TranslatedWorldPosition, LightSample.LocalLightIndex, LightSampleUV);
+		FLightSampleRay LightSampleRay = UnpackLightSampleRay(LightSampleRays[SampleCoord]);
+		FLightSampleTrace LightSampleTrace = GetLightSampleTrace(TranslatedWorldPosition, LightSample.LocalLightIndex, LightSampleRay.UV);
 
-		FGlobalSDFTraceInput TraceInput = SetupGlobalSDFTraceInput(TranslatedWorldPosition, LightSampleTrace.Direction, LightSampleRayMinT, LightSampleTrace.Distance, 1.0f, 1.0f);
+		FGlobalSDFTraceInput TraceInput = SetupGlobalSDFTraceInput(TranslatedWorldPosition, LightSampleTrace.Direction, LightSampleRay.RayDistance, LightSampleTrace.Distance, 1.0f, 1.0f);
 
 		// #ml_todo: setup bias
 		TraceInput.VoxelSizeRelativeBias = 0.5f;
@@ -338,15 +336,13 @@ void SoftwareRayTraceLightSamplesCS(
 		if (bHit)
 		{
 			LightSample.bVisible = false;
-			LightSample.bCompleted = true;
 			RWLightSamples[SampleCoord] = PackLightSample(LightSample);
 		}
 
-		#if DEBUG_MODE
-		if (bDebug && DebugMode == DEBUG_MODE_VISUALIZE_TRACING)
+		if (DebugContext.bIsActive && DebugMode == DEBUG_MODE_VISUALIZE_TRACING)
 		{
-			const FLocalLightData LocalLightData = GetLocalLightDataNonStereo(LightSample.LocalLightIndex);
-			const FDeferredLightData LightData = ConvertToDeferredLight(LocalLightData);
+			const FForwardLightData ForwardLightData = GetForwardLightData(LightSample.LocalLightIndex, 0);
+			const FDeferredLightData LightData = ConvertToDeferredLight(ForwardLightData);
 
 			float3 RayStart = TraceInput.TranslatedWorldRayStart + TraceInput.WorldRayDirection * TraceInput.MinTraceDistance;
 			float3 RayEnd = TraceInput.TranslatedWorldRayStart + TraceInput.WorldRayDirection * (bHit ? SDFResult.HitTime : TraceInput.MaxTraceDistance);
@@ -357,11 +353,62 @@ void SoftwareRayTraceLightSamplesCS(
 				RayColor.xyz = 0.0f;
 			}
 
-			AddLineTWS(Context, RayStart, RayEnd, RayColor);
-			AddCrossTWS(Context, RayEnd, 2.0f, RayColor);
+			AddLineTWS(DebugContext, RayStart, RayEnd, RayColor);
+			AddCrossTWS(DebugContext, RayEnd, 2.0f, RayColor);
 		}
-		#endif
 	}
 }
 
 #endif
+
+#ifdef PrintTraceStatsCS
+
+Buffer<uint> VSMIndirectArgs;
+Buffer<uint> ScreenIndirectArgs;
+Buffer<uint> WorldIndirectArgs;
+Buffer<uint> WorldMaterialRetraceIndirectArgs;
+Buffer<uint> VolumeIndirectArgs;
+Buffer<uint> TranslucencyVolume0IndirectArgs;
+Buffer<uint> TranslucencyVolume1IndirectArgs;
+
+[numthreads(THREADGROUP_SIZE, 1, 1)]
+void PrintTraceStatsCS(uint3 DispatchThreadId : SV_DispatchThreadID)
+{
+	if (all(DispatchThreadId == 0))
+	{
+		FShaderPrintContext Context = InitShaderPrintContext(true, float2(0.8, 0.3));
+
+		Print(Context, TEXT("Trace Stats: "), FontTitle);
+		Newline(Context);
+
+		Print(Context, TEXT("VSM: "));
+		Print(Context, VSMIndirectArgs[DISPATCH_INDIRECT_UINT_COUNT * 2 + 0]);
+		Newline(Context);
+
+		Print(Context, TEXT("Screen: "));
+		Print(Context, ScreenIndirectArgs[DISPATCH_INDIRECT_UINT_COUNT * 2 + 0]);
+		Newline(Context);
+
+		Print(Context, TEXT("World: "));
+		Print(Context, WorldIndirectArgs[DISPATCH_INDIRECT_UINT_COUNT * 2 + 0]);
+		Newline(Context);
+
+		Print(Context, TEXT("World (material retrace): "));
+		Print(Context, WorldMaterialRetraceIndirectArgs[DISPATCH_INDIRECT_UINT_COUNT * 2 + 0]);
+		Newline(Context);
+
+		Print(Context, TEXT("Volume: "));
+		Print(Context, VolumeIndirectArgs[DISPATCH_INDIRECT_UINT_COUNT * 2 + 0]);
+		Newline(Context);
+
+		Print(Context, TEXT("Translucency Volume Cascade 0: "));
+		Print(Context, TranslucencyVolume0IndirectArgs[DISPATCH_INDIRECT_UINT_COUNT * 2 + 0]);
+		Newline(Context);
+
+		Print(Context, TEXT("Translucency Volume Cascade 1: "));
+		Print(Context, TranslucencyVolume1IndirectArgs[DISPATCH_INDIRECT_UINT_COUNT * 2 + 0]);
+		Newline(Context);
+	}
+}
+
+#endif // PrintTraceStatsCS

@@ -19,6 +19,7 @@
 #include "Logging/LogMacros.h"
 #include "ElectraTextureSample.h"
 #include "ElectraPlayerAudioSample.h"
+#include <atomic>
 
 class IElectraPlayerRuntimeModule;
 class IElectraSafeMediaOptionInterface;
@@ -97,9 +98,8 @@ public:
 	bool Open(const FString& Url, const IMediaOptions* Options, const FMediaPlayerOptions* PlayerOptions) override;
 	bool Open(const TSharedRef<FArchive, ESPMode::ThreadSafe>& Archive, const FString& OriginalUrl, const IMediaOptions* Options) override;
 	void TickInput(FTimespan DeltaTime, FTimespan Timecode) override;
-	void SetLastAudioRenderedSampleTime(FTimespan SampleTime) override;
 
-	virtual FVariant GetMediaInfo(FName InInfoName) const override;
+	FVariant GetMediaInfo(FName InInfoName) const override;
 
 	TSharedPtr<TMap<FString, TArray<TUniquePtr<IMediaMetadataItem>>>, ESPMode::ThreadSafe> GetMediaMetadata() const override;
 
@@ -109,6 +109,8 @@ public:
 	uint32 GetNewResourcesOnOpen() const override;
 
 	void SetMetadataChanged();
+
+	static IElectraPlayerResourceDelegate* PlatformCreateStaticPlayerResourceDelegate();
 private:
 	friend class FElectraPlayerPluginModule;
 	friend class FElectraPlayerResourceDelegate;
@@ -128,7 +130,9 @@ private:
 	FTimespan GetTime() const override;
 	float GetRate() const override;
 	bool SetRate(float Rate) override;
-	bool Seek(const FTimespan& Time) override;
+	bool Seek(const FTimespan& Time) override
+	{ check(!"You have to call the override with additional options!"); return false; }
+	bool Seek(const FTimespan& InNewTime, const FMediaSeekParams& InAdditionalParams) override;
 
 	TRange<FTimespan> GetPlaybackTimeRange(EMediaTimeRangeType InRangeToGet) const override;
 	bool SetPlaybackTimeRange(const TRange<FTimespan>& InTimeRange) override;
@@ -166,70 +170,11 @@ private:
 	void PresentMetadataSample(const IMetaDataDecoderOutputPtr& InMetadataSample) override;
 	bool CanReceiveVideoSamples(int32 NumFrames) override;
 	bool CanReceiveAudioSamples(int32 NumFrames) override;
-	void PrepareForDecoderShutdown() override;
 	FString GetVideoAdapterName() const override;
 	TSharedPtr<IElectraPlayerResourceDelegate, ESPMode::ThreadSafe> GetResourceDelegate() const override;
 
 
 private:
-	template <typename T>
-	struct FSequenceIndexMapper
-	{
-		void Reset()
-		{
-			SetExpectedPrimaryIndex(0);
-		}
-		void SetExpectedPrimaryIndex(int32 InIndex)
-		{
-			RemapPrimaryIndex.Reset();
-			RemapSecondaryIndex.Reset();
-			PrimaryIndex = InIndex;
-			SecondaryIndex = 0;
-		}
-		void SetRemapPrimaryIndex(int32 InIndex, const TOptional<int32>& InLoop)
-		{
-			RemapPrimaryIndex = InIndex;
-			RemapSecondaryIndex = InLoop;
-		}
-		bool Remap(T InOutSample)
-		{
-			FDecoderTimeStamp ts = InOutSample->GetTime();
-			// Remap?
-			if (RemapPrimaryIndex.IsSet())
-			{
-				ts = RemapTime(ts);
-				InOutSample->SetTime(ts);
-			}
-			// Always return true for now.
-			// In the future we could check if the sequence index is
-			// what is expected and if not return false to indicate this.
-			return true;
-		}
-		FDecoderTimeStamp RemapTime(FDecoderTimeStamp InTime)
-		{
-			int32 InLoopCount = (int32)(InTime.SequenceIndex & 0xffffffff);
-			// Do we have an established loop count yet?
-			if (!RemapSecondaryIndex.IsSet())
-			{
-				RemapSecondaryIndex = InLoopCount;
-			}
-			uint32 NewLoopCount = (uint32)InLoopCount - (uint32)RemapSecondaryIndex.GetValue();
-
-			InTime.SequenceIndex = ((int64)RemapPrimaryIndex.Get(0) << 32) | NewLoopCount;
-			return InTime;
-		}
-		int32 PrimaryIndex = 0;
-		int32 SecondaryIndex = 0;
-		TOptional<int32> RemapPrimaryIndex;
-		TOptional<int32> RemapSecondaryIndex;
-	};
-	FSequenceIndexMapper<FVideoDecoderOutputPtr> SequenceIndexMapperVideo;
-	FSequenceIndexMapper<IAudioDecoderOutputPtr> SequenceIndexMapperAudio;
-	FSequenceIndexMapper<ISubtitleDecoderOutputPtr> SequenceIndexMapperSubtitle;
-	FSequenceIndexMapper<IMetaDataDecoderOutputPtr> SequenceIndexMapperMetadata;
-	int32 CurrentSequenceIndex = 0;
-
-
 	/** Output queues as needed by MediaFramework */
 	TUniquePtr<FMediaSamples> MediaSamples;
 	mutable FCriticalSection MediaSamplesLock;
@@ -245,6 +190,8 @@ private:
 
 	/** The actual player */
 	TSharedPtr<IElectraPlayerInterface, ESPMode::ThreadSafe> Player;
+	static std::atomic<uint32> NextPlayerUniqueID;
+	uint32 PlayerUniqueID = 0;
 
 	/** Current player stream metadata */
 	mutable bool bMetadataChanged = false;

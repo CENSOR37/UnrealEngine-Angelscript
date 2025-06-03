@@ -105,6 +105,7 @@ public:
 	friend FArchive& operator<<(FArchive& Ar, FSkinWeightLookupVertexBuffer& VertexBuffer);
 
 	void SerializeMetaData(FArchive& Ar);
+	ENGINE_API void SetMetaData(uint32 InNumVertices);
 	void CopyMetaData(const FSkinWeightLookupVertexBuffer& Other);
 
 	// FRenderResource interface.
@@ -208,6 +209,7 @@ public:
 	friend FArchive& operator<<(FArchive& Ar, FSkinWeightDataVertexBuffer& VertexBuffer);
 
 	void SerializeMetaData(FArchive& Ar);
+	ENGINE_API void SetMetaData(uint32 InNumVertices, uint32 InMaxBoneInfluences, bool bInUse16BitBoneIndex, bool bInUse16BitBoneWeight);
 	void CopyMetaData(const FSkinWeightDataVertexBuffer& Other);
 
 	// FRenderResource interface.
@@ -388,7 +390,7 @@ public:
 
 	ENGINE_API void CopySkinWeightRawDataFromBuffer(const uint8* InSkinWeightData, uint32 InNumVertices);
 
-	friend FArchive& operator<<(FArchive& Ar, FSkinWeightVertexBuffer& VertexBuffer);
+	ENGINE_API friend FArchive& operator<<(FArchive& Ar, FSkinWeightVertexBuffer& VertexBuffer);
 
 	void SerializeMetaData(FArchive& Ar);
 	void CopyMetaData(const FSkinWeightVertexBuffer& Other);

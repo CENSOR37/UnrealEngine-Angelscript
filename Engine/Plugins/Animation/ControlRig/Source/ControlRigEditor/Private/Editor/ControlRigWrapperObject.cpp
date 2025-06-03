@@ -45,13 +45,49 @@ UClass* UControlRigWrapperObject::GetClassForStruct(UScriptStruct* InStruct, boo
 			{
 				PropertyEditorModule.RegisterCustomClassLayout(WrapperClassName, FOnGetDetailCustomizationInstance::CreateStatic(&FRigSocketElementDetails::MakeInstance));
 			}
-			else if(InStruct == FRigPhysicsElement::StaticStruct())
-			{
-				PropertyEditorModule.RegisterCustomClassLayout(WrapperClassName, FOnGetDetailCustomizationInstance::CreateStatic(&FRigPhysicsElementDetails::MakeInstance));
-			}
+		}
+	}
+	if(InStruct->IsChildOf(FRigBaseComponent::StaticStruct()))
+	{
+		FPropertyEditorModule& PropertyEditorModule = FModuleManager::LoadModuleChecked<FPropertyEditorModule>("PropertyEditor");
+		if (!PropertyEditorModule.GetClassNameToDetailLayoutNameMap().Contains(WrapperClassName))
+		{
+			PropertyEditorModule.RegisterCustomClassLayout(WrapperClassName, FOnGetDetailCustomizationInstance::CreateStatic(&FRigBaseComponentDetails::MakeInstance));
 		}
 	}
 #endif
 
 	return Class;
+}
+
+void UControlRigWrapperObject::SetContent(const uint8* InStructMemory, const UStruct* InStruct)
+{
+	Super::SetContent(InStructMemory, InStruct);
+
+	if(InStruct->IsChildOf((FRigBaseElement::StaticStruct())))
+	{
+		const FRigBaseElement* SourceElement = reinterpret_cast<const FRigBaseElement*>(InStructMemory);
+		HierarchyKey = SourceElement->GetKey();
+	}
+	else if(InStruct->IsChildOf((FRigBaseComponent::StaticStruct())))
+	{
+		const FRigBaseComponent* SourceComponent = reinterpret_cast<const FRigBaseComponent*>(InStructMemory);
+		HierarchyKey = SourceComponent->GetKey();
+	}
+}
+
+void UControlRigWrapperObject::GetContent(uint8* OutStructMemory, const UStruct* InStruct) const
+{
+	Super::GetContent(OutStructMemory, InStruct);
+
+	if(InStruct->IsChildOf((FRigBaseElement::StaticStruct())))
+	{
+		FRigBaseElement* TargetElement = reinterpret_cast<FRigBaseElement*>(OutStructMemory);
+		TargetElement->Key = HierarchyKey.GetElement();
+	}
+	else if(InStruct->IsChildOf((FRigBaseComponent::StaticStruct())))
+	{
+		FRigBaseComponent* TargetComponent = reinterpret_cast<FRigBaseComponent*>(OutStructMemory);
+		TargetComponent->Key = HierarchyKey.GetComponent();
+	}
 }

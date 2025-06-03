@@ -62,19 +62,22 @@ public:
 	/**
 	 * Whether the gizmo is visible
 	 */
-	virtual bool GetVisible() const override;
+	virtual bool GetVisible(const EViewportContext InViewportContext = EViewportContext::Focused) const override;
 
 	/* 
 	 * Returns whether the gizmo can interact.
 	 * Note that this can be true even if the gizmo is hidden to support indirect manipulation in game mode.
 	 */
-	virtual bool CanInteract() const override;
+	virtual bool CanInteract(const EViewportContext InViewportContext = EViewportContext::Focused) const override;
 
 	/**
  	 * Get current scale type
 	 */
 	virtual EGizmoTransformScaleType GetScaleType() const override;
 
+	/** Get rotation context */
+	virtual const FRotationContext& GetRotationContext() const override;
+	
 	static UEditorTransformGizmoSource* CreateNew(
 		UObject* Outer = (UObject*)GetTransientPackage(),
 		const UEditorTransformGizmoContextObject* InContext = nullptr);
@@ -83,7 +86,7 @@ protected:
 
 	const FEditorModeTools& GetModeTools() const;
 
-	const FEditorViewportClient* GetViewportClient() const;
+	const FEditorViewportClient* GetViewportClient(const EViewportContext InViewportContext = EViewportContext::Focused) const;
 	
 	TWeakObjectPtr<const UEditorTransformGizmoContextObject> WeakContext = nullptr;
 };

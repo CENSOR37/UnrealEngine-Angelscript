@@ -21,8 +21,13 @@ public class GeometryCore : ModuleRules
 			}
 		);
 
-		UnsafeTypeCastWarningLevel = WarningLevel.Error;
+		PrivateDependencyModuleNames.AddRange(
+			new string[]
+			{
+				"AutoRTFM",
+			}
+		);
 
-		bDisableAutoRTFMInstrumentation = true;
+		CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Error;
 	}
 }

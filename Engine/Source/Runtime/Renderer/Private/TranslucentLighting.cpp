@@ -20,7 +20,7 @@
 #include "StaticBoundShaderState.h"
 #include "SceneUtils.h"
 #include "RHIStaticStates.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "Engine/MapBuildDataRegistry.h"
 #include "Components/LightComponent.h"
 #include "Materials/Material.h"
@@ -49,12 +49,17 @@
 #include "MeshPassProcessor.inl"
 #include "SkyAtmosphereRendering.h"
 #include "VolumetricCloudRendering.h"
+#include "TranslucentLightingViewState.h"
 #include "RenderCore.h"
 #include "StaticMeshBatch.h"
 #include "LightFunctionAtlas.h"
 #include "HeterogeneousVolumes/HeterogeneousVolumes.h"
 #include "DeferredShadingRenderer.h"
 #include "BasePassRendering.h"
+#include "LightFunctionAtlas.h"
+#include "BlueNoise.h"
+
+using namespace LightFunctionAtlas;
 
 class FMaterial;
 
@@ -76,7 +81,7 @@ float GTranslucentVolumeMinFOV = 45;
 static FAutoConsoleVariableRef CVarTranslucentVolumeMinFOV(
 	TEXT("r.TranslucentVolumeMinFOV"),
 	GTranslucentVolumeMinFOV,
-	TEXT("Minimum FOV for translucent lighting volume.  Prevents popping in lighting when zooming in."),
+	TEXT("Minimum FOV for translucent lighting volume. Prevents popping in lighting when zooming in."),
 	ECVF_RenderThreadSafe | ECVF_Scalability
 	);
 
@@ -117,6 +122,41 @@ static TAutoConsoleVariable<float> CVarTranslucencyLightingVolumeOuterDistance(
 	TEXT("Distance from the camera that the second volume cascade should end"),
 	ECVF_RenderThreadSafe | ECVF_Scalability);
 
+static TAutoConsoleVariable<float> CVarTranslucencyLightingVolumePositionOffsetRadius(
+	TEXT("r.TranslucencyLightingVolume.PositionOffsetRadius"),
+	0.0f,
+	TEXT("Radius of per-pixel offset applied to position when sampling translucency lighting volume."),
+	ECVF_RenderThreadSafe);
+
+static TAutoConsoleVariable<bool> CVarTranslucencyLightingVolumeTemporal(
+	TEXT("r.TranslucencyLightingVolume.Temporal"),
+	false,
+	TEXT("Whether to use temporal accumulation instead of spatial filter when updating the translucency lighting volume."),
+	ECVF_Scalability | ECVF_RenderThreadSafe
+);
+
+static TAutoConsoleVariable<float> CVarTranslucencyLightingVolumeHistoryWeight(
+	TEXT("r.TranslucencyLightingVolume.Temporal.HistoryWeight"),
+	0.9,
+	TEXT("How much the history value should be weighted each frame.  This is a tradeoff between visible jittering and responsiveness."),
+	ECVF_Scalability | ECVF_RenderThreadSafe
+);
+
+static TAutoConsoleVariable<bool> CVarTranslucencyLightingVolumeMarkVoxelsSupported(
+	TEXT("r.TranslucencyLightingVolume.MarkVoxels.Supported"),
+	true,
+	TEXT("Whether marking used voxels is supported by the project. Avoids compiling some shaders when disabled.\n")
+	TEXT("This setting can't be changed at runtime since it affects cooking."),
+	ECVF_ReadOnly
+);
+
+static TAutoConsoleVariable<bool> CVarTranslucencyLightingVolumeMarkVoxels(
+	TEXT("r.TranslucencyLightingVolume.MarkVoxels"),
+	false,
+	TEXT("Whether to mark which volume voxels are sampled during rendering and only update those that are."),
+	ECVF_Scalability | ECVF_RenderThreadSafe
+);
+
 static TAutoConsoleVariable<int32> CVarTranslucencyLightingVolumeBatch(
 	TEXT("r.TranslucencyLightingVolume.Batch"),
 	1,
@@ -130,6 +170,30 @@ static TAutoConsoleVariable<int32> CVarTranslucencyLightingVolumeAccurateRectLig
 	TEXT("Only accurate rect lights are included in batching, so it is recommended to enable this when batching is used."),
 	ECVF_RenderThreadSafe | ECVF_Scalability);
 
+static TAutoConsoleVariable<int32> CVarTranslucencyLightingVolumeInjectDirectionalLightCSM(
+	TEXT("r.TranslucencyLightingVolume.InjectDirectionalLightCSM"),
+	1,
+	TEXT("Enable sampling of the directional light CSM.\n"),
+	ECVF_RenderThreadSafe | ECVF_Scalability);
+
+// Adaptation to camera angle is now disabled by default to avoid change on lighting when zoomin in or out.
+// The volume remains around the camera anyway, so the camera angle should not matter when the setup mostly depends on start and end distance for each cascade.
+int32 GTranslucencyLightingVolumeAdaptToPerspective = 0;
+static FAutoConsoleVariableRef CVarTranslucencyLightingVolumeAdaptToPerspective(
+	TEXT("r.TranslucencyLightingVolume.AdaptToPerspective"),
+	GTranslucencyLightingVolumeAdaptToPerspective,
+	TEXT("The translucent volume will adapt to the camera perspective when zooming. This can can result in pops for extreme zoom-in so it can be disabled if needed."),
+	ECVF_RenderThreadSafe
+);
+
+int32 GTranslucencyLightingVolumeDebug = 0;
+static FAutoConsoleVariableRef CVarTranslucencyLightingVolumeDebug(
+	TEXT("r.TranslucencyLightingVolume.Debug"),
+	GTranslucencyLightingVolumeDebug,
+	TEXT("Debug information for the translucency lighting volume."),
+	ECVF_RenderThreadSafe
+);
+
 static int32 GTranslucencyLightingVolumeMaterialPSOPrecache = 1;
 static FAutoConsoleVariableRef CVarGTranslucencyLightingVolumeMaterialPSOPrecache(
 	TEXT("r.PSOPrecache.TranslucencyLightingVolumeMaterial"), 
@@ -139,10 +203,14 @@ static FAutoConsoleVariableRef CVarGTranslucencyLightingVolumeMaterialPSOPrecach
 
 static const TCHAR* TranslucentLightingMaterialPSOCollectorName = TEXT("TranslucentLightingMaterialPSOCollector");
 
+float GetTranslucencyLightingVolumePositionOffsetRadius()
+{
+	return FMath::Max(0.0f, CVarTranslucencyLightingVolumePositionOffsetRadius.GetValueOnAnyThread());
+}
+
 /** Function returning current translucency lighting volume dimensions. */
 int32 GetTranslucencyLightingVolumeDim()
 {
-	extern int32 GTranslucencyLightingVolumeDim;
 	return FMath::Clamp(GTranslucencyLightingVolumeDim, 4, 2048);
 }
 
@@ -159,31 +227,39 @@ void FViewInfo::CalcTranslucencyLightingVolumeBounds(FBox* InOutCascadeBoundsArr
 		double FieldOfView = DOUBLE_PI / 4.0;
 		double AspectRatio = 1.0;
 
-		if (IsPerspectiveProjection())
+		const FViewMatrices& LocalShadowViewMatrices = GetShadowViewMatrices();
+
+		if (IsPerspectiveProjection() && GTranslucencyLightingVolumeAdaptToPerspective > 0)
 		{
 			// Derive FOV and aspect ratio from the perspective projection matrix
-			FieldOfView = FMath::Atan(1.0 / ShadowViewMatrices.GetProjectionMatrix().M[0][0]);
+			FieldOfView = FMath::Atan(1.0 / LocalShadowViewMatrices.GetProjectionMatrix().M[0][0]);
 			// Clamp to prevent shimmering when zooming in
 			FieldOfView = FMath::Max(FieldOfView, GTranslucentVolumeMinFOV * DOUBLE_PI / 180.0);
 			const double RoundFactorRadians = GTranslucentVolumeFOVSnapFactor * DOUBLE_PI / 180.0;
 			// Round up to a fixed factor
 			// This causes the volume lighting to make discreet jumps as the FOV animates, instead of slowly crawling over a long period
 			FieldOfView = FieldOfView + RoundFactorRadians - FMath::Fmod(FieldOfView, RoundFactorRadians);
-			AspectRatio = ShadowViewMatrices.GetProjectionMatrix().M[1][1] / ShadowViewMatrices.GetProjectionMatrix().M[0][0];
+			AspectRatio = LocalShadowViewMatrices.GetProjectionMatrix().M[1][1] / LocalShadowViewMatrices.GetProjectionMatrix().M[0][0];
 		}
 
-		const double StartHorizontalLength = FrustumStartDistance * FMath::Tan(FieldOfView);
-		const FVector StartCameraRightOffset = ShadowViewMatrices.GetViewMatrix().GetColumn(0) * StartHorizontalLength;
-		const double StartVerticalLength = StartHorizontalLength / AspectRatio;
-		const FVector StartCameraUpOffset = ShadowViewMatrices.GetViewMatrix().GetColumn(1) * StartVerticalLength;
+		// Tan of field of view can explode when FieldOfView is close to 180 degree, when using the adaptation to Fov above.
+		// Close to this edge case, the volume fitted on the frustum vertices can explode to infinity.
+		// In order to fix that, we clamp the value to the length of the diagonal of a cube of size OuterDistance.
+		const double MaxTanFieldOfViewLength = FMath::Sqrt(FMath::Max(1.0f, OuterDistance * OuterDistance + OuterDistance * OuterDistance + OuterDistance * OuterDistance));
+		const double TanFieldOfView = FMath::Tan(FieldOfView);
 
-		const double EndHorizontalLength = FrustumEndDistance * FMath::Tan(FieldOfView);
-		const FVector EndCameraRightOffset = ShadowViewMatrices.GetViewMatrix().GetColumn(0) * EndHorizontalLength;
+		const double StartHorizontalLength = FMath::Min(MaxTanFieldOfViewLength, FrustumStartDistance * TanFieldOfView);
+		const FVector StartCameraRightOffset = LocalShadowViewMatrices.GetViewMatrix().GetColumn(0) * StartHorizontalLength;
+		const double StartVerticalLength = StartHorizontalLength / AspectRatio;
+		const FVector StartCameraUpOffset = LocalShadowViewMatrices.GetViewMatrix().GetColumn(1) * StartVerticalLength;
+
+		const double EndHorizontalLength = FMath::Min(MaxTanFieldOfViewLength, FrustumEndDistance * TanFieldOfView);
+		const FVector EndCameraRightOffset = LocalShadowViewMatrices.GetViewMatrix().GetColumn(0) * EndHorizontalLength;
 		const double EndVerticalLength = EndHorizontalLength / AspectRatio;
-		const FVector EndCameraUpOffset = ShadowViewMatrices.GetViewMatrix().GetColumn(1) * EndVerticalLength;
+		const FVector EndCameraUpOffset = LocalShadowViewMatrices.GetViewMatrix().GetColumn(1) * EndVerticalLength;
 
 		FVector SplitVertices[8];
-		const FVector ShadowViewOrigin = ShadowViewMatrices.GetViewOrigin();
+		const FVector ShadowViewOrigin = LocalShadowViewMatrices.GetViewOrigin();
 
 		SplitVertices[0] = ShadowViewOrigin + GetViewDirection() * FrustumStartDistance + StartCameraRightOffset + StartCameraUpOffset;
 		SplitVertices[1] = ShadowViewOrigin + GetViewDirection() * FrustumStartDistance + StartCameraRightOffset - StartCameraUpOffset;
@@ -221,7 +297,7 @@ void FViewInfo::CalcTranslucencyLightingVolumeBounds(FBox* InOutCascadeBoundsArr
 			SphereBounds.Center.Y = SphereBounds.Center.Y - FMath::Fmod(SphereBounds.Center.Y, SphereBounds.W * 2 / TranslucencyLightingVolumeDim);
 			SphereBounds.Center.Z = SphereBounds.Center.Z - FMath::Fmod(SphereBounds.Center.Z, SphereBounds.W * 2 / TranslucencyLightingVolumeDim);
 
-			InOutCascadeBoundsArray[CascadeIndex] = FBox(SphereBounds.Center - SphereBounds.W, SphereBounds.Center + SphereBounds.W);
+			InOutCascadeBoundsArray[CascadeIndex] = FBox(SphereBounds);
 		}
 		else
 		{
@@ -659,30 +735,143 @@ void FProjectedShadowInfo::RenderTranslucencyDepths(FRDGBuilder& GraphBuilder, F
 	});
 }
 
-/** Pixel shader used to filter a single volume lighting cascade. */
-class FFilterTranslucentVolumePS : public FGlobalShader
+class FGatherMarkedVoxelsCS : public FGlobalShader
 {
 public:
-	DECLARE_GLOBAL_SHADER(FFilterTranslucentVolumePS);
-	SHADER_USE_PARAMETER_STRUCT(FFilterTranslucentVolumePS, FGlobalShader);
+	DECLARE_GLOBAL_SHADER(FGatherMarkedVoxelsCS);
+	SHADER_USE_PARAMETER_STRUCT(FGatherMarkedVoxelsCS, FGlobalShader);
+
+	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+		SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer, RWVoxelAllocator)
+		SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer, RWVoxelData)
+
+		SHADER_PARAMETER_RDG_TEXTURE(Texture3D, VolumeMarkTexture)
+
+		SHADER_PARAMETER(FIntVector, VolumeSize)
+	END_SHADER_PARAMETER_STRUCT()
+
+	using FPermutationDomain = TShaderPermutationDomain<>;
+
+	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+	{
+		return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5);
+	}
+
+	static FIntVector GetGroupSize()
+	{
+		return FIntVector(4, 4, 4);
+	}
+
+	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
+	{
+		FGlobalShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
+
+		const FIntVector GroupSize = GetGroupSize();
+
+		OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE_X"), GroupSize.X);
+		OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE_Y"), GroupSize.Y);
+		OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE_Z"), GroupSize.Z);
+	}
+};
+
+IMPLEMENT_GLOBAL_SHADER(FGatherMarkedVoxelsCS, "/Engine/Private/TranslucentLightingShaders.usf", "GatherMarkedVoxelsCS", SF_Compute);
+
+class FInitIndirectArgsCS : public FGlobalShader
+{
+public:
+	DECLARE_GLOBAL_SHADER(FInitIndirectArgsCS);
+	SHADER_USE_PARAMETER_STRUCT(FInitIndirectArgsCS, FGlobalShader);
+
+	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+		SHADER_PARAMETER_RDG_BUFFER_UAV(RWBuffer, RWIndirectArgs)
+		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer, VoxelAllocator)
+	END_SHADER_PARAMETER_STRUCT()
+
+	using FPermutationDomain = TShaderPermutationDomain<>;
+
+	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+	{
+		return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5);
+	}
+
+	static uint32 GetGroupSize()
+	{
+		return 64;
+	}
+
+	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
+	{
+		FGlobalShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
+
+		OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE"), GetGroupSize());
+	}
+};
+
+IMPLEMENT_GLOBAL_SHADER(FInitIndirectArgsCS, "/Engine/Private/TranslucentLightingShaders.usf", "InitIndirectArgsCS", SF_Compute);
+
+/** Compute shader used to filter a single volume lighting cascade. */
+class FFilterTranslucentVolumeCS : public FGlobalShader
+{
+public:
+	DECLARE_GLOBAL_SHADER(FFilterTranslucentVolumeCS);
+	SHADER_USE_PARAMETER_STRUCT(FFilterTranslucentVolumeCS, FGlobalShader);
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
+		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture3D, RWTranslucencyLightingVolumeAmbient)
+		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture3D, RWTranslucencyLightingVolumeDirectional)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture3D, TranslucencyLightingVolumeAmbient)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture3D, TranslucencyLightingVolumeDirectional)
 		SHADER_PARAMETER_SAMPLER(SamplerState, TranslucencyLightingVolumeAmbientSampler)
 		SHADER_PARAMETER_SAMPLER(SamplerState, TranslucencyLightingVolumeDirectionalSampler)
+
+		SHADER_PARAMETER_RDG_TEXTURE(Texture3D, HistoryAmbient)
+		SHADER_PARAMETER_RDG_TEXTURE(Texture3D, HistoryDirectional)
+		SHADER_PARAMETER_SAMPLER(SamplerState, HistoryAmbientSampler)
+		SHADER_PARAMETER_SAMPLER(SamplerState, HistoryDirectionalSampler)
+
+		SHADER_PARAMETER_RDG_TEXTURE(Texture3D, HistoryMark)
+
+		SHADER_PARAMETER(FIntVector, VolumeSize)
 		SHADER_PARAMETER(float, TexelSize)
-		RENDER_TARGET_BINDING_SLOTS()
+		SHADER_PARAMETER(uint32, VolumeCascadeIndex)
+
+		SHADER_PARAMETER(FVector4f, PrevTranslucencyLightingVolumeMin)
+		SHADER_PARAMETER(FVector4f, PrevTranslucencyLightingVolumeInvSize)
+
+		SHADER_PARAMETER(FVector3f, HistoryTextureBilinearUVMin)
+		SHADER_PARAMETER(FVector3f, HistoryTextureBilinearUVMax)
+
+		SHADER_PARAMETER(float, HistoryWeight)
 	END_SHADER_PARAMETER_STRUCT()
+
+	class FUseTemporalReprojection : SHADER_PERMUTATION_BOOL("USE_TEMPORAL_REPROJECTION");
+	class FCheckHistoryMark : SHADER_PERMUTATION_BOOL("CHECK_HISTORY_MARK");
+	using FPermutationDomain = TShaderPermutationDomain<FUseTemporalReprojection, FCheckHistoryMark>;
 
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters) 
 	{ 
-		return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5) && (RHISupportsGeometryShaders(Parameters.Platform) || RHISupportsVertexShaderLayer(Parameters.Platform));
+		return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5);
+	}
+
+	static FIntVector GetGroupSize()
+	{
+		return FIntVector(4, 4, 4);
+	}
+
+	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
+	{
+		FGlobalShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
+
+		FIntVector GroupSize = GetGroupSize();
+
+		OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE_X"), GroupSize.X);
+		OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE_Y"), GroupSize.Y);
+		OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE_Z"), GroupSize.Z);
 	}
 };
 
-IMPLEMENT_GLOBAL_SHADER(FFilterTranslucentVolumePS, "/Engine/Private/TranslucentLightingShaders.usf", "FilterMainPS", SF_Pixel);
+IMPLEMENT_GLOBAL_SHADER(FFilterTranslucentVolumeCS, "/Engine/Private/TranslucentLightingShaders.usf", "FilterTranslucentVolumeCS", SF_Compute);
 
 /** Shader that adds direct lighting contribution from the given light to the current volume lighting cascade. */
 class FTranslucentLightingInjectPS : public FMaterialShader
@@ -691,6 +880,7 @@ class FTranslucentLightingInjectPS : public FMaterialShader
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, ViewUniformBuffer)
+		SHADER_PARAMETER_STRUCT_INCLUDE(ShaderPrint::FShaderParameters, ShaderPrint)
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FDeferredLightUniformStruct, DeferredLight)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FVolumeShadowingShaderParameters, VolumeShadowingParameters)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FVirtualShadowMapSamplingParameters, VirtualShadowMapSamplingParameters)
@@ -779,25 +969,46 @@ public:
 IMPLEMENT_MATERIAL_SHADER_TYPE(,FTranslucentLightingInjectPS, TEXT("/Engine/Private/TranslucentLightInjectionShaders.usf"), TEXT("InjectMainPS"), SF_Pixel);
 
 /** Shader that adds direct lighting contribution from multiple lights. */
-class FTranslucentLightingInjectBatchPS : public FGlobalShader
+class FTranslucentLightingInjectBatchCS : public FGlobalShader
 {
-	DECLARE_GLOBAL_SHADER(FTranslucentLightingInjectBatchPS);
-	SHADER_USE_PARAMETER_STRUCT(FTranslucentLightingInjectBatchPS, FGlobalShader);
+	DECLARE_GLOBAL_SHADER(FTranslucentLightingInjectBatchCS);
+	SHADER_USE_PARAMETER_STRUCT(FTranslucentLightingInjectBatchCS, FGlobalShader);
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, ViewUniformBuffer)
-		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FForwardLightData, ForwardLightData)
+		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FForwardLightUniformParameters, ForwardLightStruct)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FVirtualShadowMapSamplingParameters, VirtualShadowMapSamplingParameters)
+		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FLightFunctionAtlasGlobalParameters, LightFunctionAtlas)
 		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, BatchedLocalLights)
 		SHADER_PARAMETER(uint32, MaxBatchedLocalLights)
 		SHADER_PARAMETER(uint32, VolumeCascadeIndex)
-		RENDER_TARGET_BINDING_SLOTS()
+		SHADER_PARAMETER(FIntVector, VolumeSize)
+
+		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture3D, RWTranslucencyLightingVolumeAmbient)
+		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture3D, RWTranslucencyLightingVolumeDirectional)
+
+		// used when UAV typed loads are not supported
+		SHADER_PARAMETER_RDG_TEXTURE(Texture3D, TranslucencyLightingVolumeAmbient)
+		SHADER_PARAMETER_RDG_TEXTURE(Texture3D, TranslucencyLightingVolumeDirectional)
+
+		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer, VoxelAllocator)
+		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer, VoxelData)
+
+		RDG_BUFFER_ACCESS(IndirectArgs, ERHIAccess::IndirectArgs)
 	END_SHADER_PARAMETER_STRUCT()
 
 	class FVirtualShadowMap : SHADER_PERMUTATION_BOOL("VIRTUAL_SHADOW_MAP");
-	using FPermutationDomain = TShaderPermutationDomain<FVirtualShadowMap>;
+	class FUseLightFunctionAtlas : SHADER_PERMUTATION_BOOL("USE_LIGHT_FUNCTION_ATLAS");
+	class FIndirectVoxelDispatch : SHADER_PERMUTATION_BOOL("INDIRECT_VOXEL_DISPATCH");
+	class FUseUAVTypedLoad : SHADER_PERMUTATION_BOOL("USE_UAV_TYPED_LOAD");
+	using FPermutationDomain = TShaderPermutationDomain<FVirtualShadowMap, FUseLightFunctionAtlas, FIndirectVoxelDispatch, FUseUAVTypedLoad>;
 
 public:
+
+	static FIntVector GetGroupSize()
+	{
+		return FIntVector(4, 4, 4);
+	}
 
 	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
 	{
@@ -805,7 +1016,26 @@ public:
 		FVirtualShadowMapArray::SetShaderDefines(OutEnvironment);
 		FForwardLightingParameters::ModifyCompilationEnvironment(Parameters.Platform, OutEnvironment);
 
-		OutEnvironment.SetDefine(TEXT("INJECTION_BATCH_PIXEL_SHADER"), 1);
+		const FIntVector GroupSize = GetGroupSize();
+		
+		const FPermutationDomain PermutationVector(Parameters.PermutationId);
+
+		if (PermutationVector.Get<FIndirectVoxelDispatch>())
+		{
+			OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE_X"), GroupSize.X * GroupSize.Y * GroupSize.Z);
+			OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE_Y"), 1);
+			OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE_Z"), 1);
+		}
+		else
+		{
+			OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE_X"), GroupSize.X);
+			OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE_Y"), GroupSize.Y);
+			OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE_Z"), GroupSize.Z);
+		}
+
+		// This shader must support typed UAV load and we are testing if it is supported at runtime
+		// using UE::PixelFormat::HasCapabilities(..., EPixelFormatCapabilities::TypedUAVLoad)
+		OutEnvironment.CompilerFlags.Add(CFLAG_AllowTypedUAVLoads);
 	}
 
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
@@ -817,12 +1047,11 @@ public:
 			return false;
 		}
 
-		return (IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5) &&
-			(RHISupportsGeometryShaders(Parameters.Platform) || RHISupportsVertexShaderLayer(Parameters.Platform)));
+		return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5);
 	}
 };
 
-IMPLEMENT_MATERIAL_SHADER_TYPE(,FTranslucentLightingInjectBatchPS, TEXT("/Engine/Private/TranslucentLightInjectionShaders.usf"), TEXT("InjectBatchMainPS"), SF_Pixel);
+IMPLEMENT_GLOBAL_SHADER(FTranslucentLightingInjectBatchCS, "/Engine/Private/TranslucentLightInjectionShaders.usf", "InjectBatchMainCS", SF_Compute);
 
 
 
@@ -916,9 +1145,10 @@ void FTranslucencyLightingVolumeTextures::Init(FRDGBuilder& GraphBuilder, TArray
 
 		for (int32 ViewIndex = 0; ViewIndex < ViewCount; ++ViewIndex)
 		{
+			const FViewInfo& View = Views[ViewIndex];
 			for (int32 CascadeIndex = 0; CascadeIndex < TVC_MAX; ++CascadeIndex)
 			{
-				const uint32 TextureIndex = FTranslucencyLightingVolumeTextures::GetIndex(Views[ViewIndex], CascadeIndex);
+				const uint32 TextureIndex = FTranslucencyLightingVolumeTextures::GetIndex(View, CascadeIndex);
 				check(TextureIndex <= NumViewsWithTextures * TVC_MAX);
 
 				FRDGTextureRef AmbientTexture = GraphBuilder.CreateTexture(
@@ -986,7 +1216,25 @@ FTranslucencyLightingVolumeParameters GetTranslucencyLightingVolumeParameters(FR
 		Parameters.TranslucencyLightingVolumeDirectionalInner = SystemTextures.VolumetricBlack;
 		Parameters.TranslucencyLightingVolumeDirectionalOuter = SystemTextures.VolumetricBlack;
 	}
+
+	Parameters.TranslucencyLightingRandomPositionOffsetRadius = GetTranslucencyLightingVolumePositionOffsetRadius();
+
 	return Parameters;
+}
+
+bool IsTranslucencyLightingVolumeUsingVoxelMarkingSupported()
+{
+	return CVarTranslucencyLightingVolumeMarkVoxelsSupported.GetValueOnAnyThread();
+}
+
+bool IsTranslucencyLightingVolumeUsingVoxelMarking()
+{
+	return GUseTranslucentLightingVolumes && IsTranslucencyLightingVolumeUsingVoxelMarkingSupported() && CVarTranslucencyLightingVolumeMarkVoxels.GetValueOnAnyThread();
+}
+
+bool IsTranslucencyLightingVolumeUsingBlueNoise()
+{
+	return GUseTranslucentLightingVolumes && GetTranslucencyLightingVolumePositionOffsetRadius();
 }
 
 class FInjectAmbientCubemapPS : public FGlobalShader
@@ -1071,7 +1319,185 @@ void InjectTranslucencyLightingVolumeAmbientCubemap(
 						SetShaderParametersLegacyGS(RHICmdList, GeometryShader, VolumeBounds.MinZ);
 					}
 					SetShaderParameters(RHICmdList, PixelShader, PixelShader.GetPixelShader(), *PassParameters);
+
+					RasterizeToVolumeTexture(RHICmdList, VolumeBounds);
 				});
+			}
+		}
+	}
+}
+
+class FInjectMegaLightsCS : public FGlobalShader
+{
+public:
+	DECLARE_GLOBAL_SHADER(FInjectMegaLightsCS)
+	SHADER_USE_PARAMETER_STRUCT(FInjectMegaLightsCS, FGlobalShader)
+
+	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
+
+		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture3D, RWTranslucencyLightingVolumeAmbient)
+		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture3D, RWTranslucencyLightingVolumeDirectional)
+
+		// used when UAV typed loads are not supported
+		SHADER_PARAMETER_RDG_TEXTURE(Texture3D, TranslucencyLightingVolumeAmbient)
+		SHADER_PARAMETER_RDG_TEXTURE(Texture3D, TranslucencyLightingVolumeDirectional)
+
+		SHADER_PARAMETER_RDG_TEXTURE_SRV(Texture3D, MegaLightsAmbient)
+		SHADER_PARAMETER_RDG_TEXTURE_SRV(Texture3D, MegaLightsDirectional)
+
+		SHADER_PARAMETER(FIntVector, VolumeSize)
+		SHADER_PARAMETER(uint32, VolumeCascadeIndex)
+
+		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer, VoxelAllocator)
+		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer, VoxelData)
+
+		RDG_BUFFER_ACCESS(IndirectArgs, ERHIAccess::IndirectArgs)
+	END_SHADER_PARAMETER_STRUCT()
+
+	class FIndirectVoxelDispatch : SHADER_PERMUTATION_BOOL("INDIRECT_VOXEL_DISPATCH");
+	class FUseUAVTypedLoad : SHADER_PERMUTATION_BOOL("USE_UAV_TYPED_LOAD");
+	using FPermutationDomain = TShaderPermutationDomain<FIndirectVoxelDispatch, FUseUAVTypedLoad>;
+
+	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+	{
+		return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5);
+	}
+
+	static FIntVector GetGroupSize()
+	{
+		return FIntVector(4, 4, 4);
+	}
+
+	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
+	{
+		FGlobalShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
+
+		const FIntVector GroupSize = GetGroupSize();
+
+		const FPermutationDomain PermutationVector(Parameters.PermutationId);
+
+		if (PermutationVector.Get<FIndirectVoxelDispatch>())
+		{
+			OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE_X"), GroupSize.X * GroupSize.Y * GroupSize.Z);
+			OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE_Y"), 1);
+			OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE_Z"), 1);
+		}
+		else
+		{
+			OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE_X"), GroupSize.X);
+			OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE_Y"), GroupSize.Y);
+			OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE_Z"), GroupSize.Z);
+		}
+
+		// This shader must support typed UAV load and we are testing if it is supported at runtime
+		// using UE::PixelFormat::HasCapabilities(..., EPixelFormatCapabilities::TypedUAVLoad)
+		OutEnvironment.CompilerFlags.Add(CFLAG_AllowTypedUAVLoads);
+	}
+};
+
+IMPLEMENT_GLOBAL_SHADER(FInjectMegaLightsCS, "/Engine/Private/TranslucentLightInjectionShaders.usf", "InjectMegaLightsCS", SF_Compute);
+
+void InjectTranslucencyLightingVolumeMegaLights(
+	FRDGBuilder& GraphBuilder,
+	const TArrayView<const FViewInfo> Views,
+	const FTranslucencyLightingVolumeTextures& Textures)
+{
+	if (!GUseTranslucentLightingVolumes || Views.Num() == 0 || !MegaLights::IsEnabled(*Views[0].Family) || !MegaLights::UseTranslucencyVolume())
+	{
+		return;
+	}
+
+	RDG_EVENT_SCOPE_STAT(GraphBuilder, TranslucentLighting, "InjectTranslucencyLightingVolumeMegaLights");
+	RDG_GPU_STAT_SCOPE(GraphBuilder, TranslucentLighting);
+
+	const FIntVector VolumeSize = FIntVector(GetTranslucencyLightingVolumeDim());
+
+	EPixelFormat TranslucencyPixelFormat;
+	ETextureCreateFlags TranslucencyTargetFlags;
+	FTranslucencyLightingVolumeTextures::GetTextureFormatAndCreationFlags(TranslucencyPixelFormat, TranslucencyTargetFlags);
+
+	const bool bUseUAVTypedLoad = UE::PixelFormat::HasCapabilities(TranslucencyPixelFormat, EPixelFormatCapabilities::TypedUAVLoad);
+
+	for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ++ViewIndex)
+	{
+		const FViewInfo& View = Views[ViewIndex];
+		RDG_GPU_MASK_SCOPE(GraphBuilder, View.GPUMask);
+		RDG_EVENT_SCOPE_CONDITIONAL(GraphBuilder, Views.Num() > 1, "View%d", ViewIndex);
+
+		for (int32 VolumeCascadeIndex = 0; VolumeCascadeIndex < TVC_MAX; ++VolumeCascadeIndex)
+		{
+			const bool bUseVolumeMarkTexture = IsTranslucencyLightingVolumeUsingVoxelMarking() && View.TranslucencyVolumeMarkData[VolumeCascadeIndex].MarkTexture != nullptr;
+
+			// for stereo case, using PrimaryViewIndex essentially shares the lighting volume textures
+			const uint32 TextureIndex = Textures.GetIndex(View, VolumeCascadeIndex);
+			FRDGTextureRef VolumeAmbientTexture = Textures.Ambient[TextureIndex];
+			FRDGTextureRef VolumeDirectionalTexture = Textures.Directional[TextureIndex];
+
+			FRDGTextureRef MegaLightsAmbient = View.GetMegaLightsVolume().TranslucencyAmbient[VolumeCascadeIndex];
+			FRDGTextureRef MegaLightsDirectional = View.GetMegaLightsVolume().TranslucencyDirectional[VolumeCascadeIndex];
+
+			auto* PassParameters = GraphBuilder.AllocParameters<FInjectMegaLightsCS::FParameters>();
+
+			PassParameters->View = View.ViewUniformBuffer;
+			PassParameters->VolumeSize = VolumeSize;
+			PassParameters->VolumeCascadeIndex = VolumeCascadeIndex;
+
+			PassParameters->MegaLightsAmbient = MegaLightsAmbient ? GraphBuilder.CreateSRV(MegaLightsAmbient) : nullptr;
+			PassParameters->MegaLightsDirectional = MegaLightsDirectional ? GraphBuilder.CreateSRV(MegaLightsDirectional) : nullptr;
+
+			if (bUseUAVTypedLoad)
+			{
+				PassParameters->RWTranslucencyLightingVolumeAmbient = GraphBuilder.CreateUAV(VolumeAmbientTexture);
+				PassParameters->RWTranslucencyLightingVolumeDirectional = GraphBuilder.CreateUAV(VolumeDirectionalTexture);
+			}
+			else
+			{
+				// need to output to auxiliary textures to be able to read from existing volumes
+
+				FRDGTextureRef OutputVolumeAmbientTexture = GraphBuilder.CreateTexture(VolumeAmbientTexture->Desc, VolumeAmbientTexture->Name);
+				FRDGTextureRef OutputVolumeDirectionalTexture = GraphBuilder.CreateTexture(VolumeDirectionalTexture->Desc, VolumeDirectionalTexture->Name);
+
+				PassParameters->RWTranslucencyLightingVolumeAmbient = GraphBuilder.CreateUAV(OutputVolumeAmbientTexture);
+				PassParameters->RWTranslucencyLightingVolumeDirectional = GraphBuilder.CreateUAV(OutputVolumeDirectionalTexture);
+
+				PassParameters->TranslucencyLightingVolumeAmbient = VolumeAmbientTexture;
+				PassParameters->TranslucencyLightingVolumeDirectional = VolumeDirectionalTexture;
+
+				VolumeAmbientTexture = OutputVolumeAmbientTexture;
+				VolumeDirectionalTexture = OutputVolumeDirectionalTexture;
+			}
+
+			FInjectMegaLightsCS::FPermutationDomain PermutationVector;
+			PermutationVector.Set<FInjectMegaLightsCS::FIndirectVoxelDispatch>(bUseVolumeMarkTexture);
+			PermutationVector.Set<FInjectMegaLightsCS::FUseUAVTypedLoad>(bUseUAVTypedLoad);
+
+			auto ComputeShader = View.ShaderMap->GetShader<FInjectMegaLightsCS>(PermutationVector);
+
+			if (bUseVolumeMarkTexture)
+			{
+				PassParameters->VoxelAllocator = GraphBuilder.CreateSRV(View.TranslucencyVolumeMarkData[VolumeCascadeIndex].VoxelAllocator);
+				PassParameters->VoxelData = GraphBuilder.CreateSRV(View.TranslucencyVolumeMarkData[VolumeCascadeIndex].VoxelData);
+				PassParameters->IndirectArgs = View.TranslucencyVolumeMarkData[VolumeCascadeIndex].VoxelIndirectArgs;
+
+				FComputeShaderUtils::AddPass(
+					GraphBuilder,
+					RDG_EVENT_NAME("InjectMegaLights(VolumeCascade=%d)", VolumeCascadeIndex),
+					ComputeShader,
+					PassParameters,
+					View.TranslucencyVolumeMarkData[VolumeCascadeIndex].VoxelIndirectArgs,
+					0);
+			}
+			else
+			{
+				const FIntVector NumGroups = FComputeShaderUtils::GetGroupCount(VolumeSize, FInjectMegaLightsCS::GetGroupSize());
+
+				FComputeShaderUtils::AddPass(
+					GraphBuilder,
+					RDG_EVENT_NAME("InjectMegaLights(VolumeCascade=%d)", VolumeCascadeIndex),
+					ComputeShader,
+					PassParameters,
+					NumGroups);
 			}
 		}
 	}
@@ -1141,7 +1567,7 @@ void FTranslucentLightInjectionCollector::AddLightForInjection(
 		for (uint32 VolumeCascadeIndex = 0; VolumeCascadeIndex < TVC_MAX; ++VolumeCascadeIndex)
 		{
 			VolumeBounds[VolumeCascadeIndex] = CalculateLightVolumeBounds(LightSceneInfo.Proxy->GetBoundingSphere(), View, VolumeCascadeIndex, LightType == LightType_Directional);
-			bAnyBoundsValid = bAnyBoundsValid || VolumeBounds->IsValid();
+			bAnyBoundsValid = bAnyBoundsValid || VolumeBounds[VolumeCascadeIndex].IsValid();
 		}
 		if (!bAnyBoundsValid)
 		{
@@ -1151,9 +1577,16 @@ void FTranslucentLightInjectionCollector::AddLightForInjection(
 		const FVisibleLightInfo& VisibleLightInfo = VisibleLightInfos[LightSceneInfo.Id];
 		const ERHIFeatureLevel::Type FeatureLevel = View.FeatureLevel;
 
-		const bool bApplyLightFunction = (View.Family->EngineShowFlags.LightFunctions &&
-			LightSceneInfo.Proxy->GetLightFunctionMaterial() && 
-			LightSceneInfo.Proxy->GetLightFunctionMaterial()->GetIncompleteMaterialWithFallback(FeatureLevel).IsLightFunction());
+		bool bLightFunctionUsesAtlas = false;
+		bool bApplyLightFunction = false;
+		const FMaterialRenderProxy* LightFunctionMaterialRenderProxy = LightSceneInfo.Proxy->GetLightFunctionMaterial();
+		if (LightFunctionMaterialRenderProxy && View.Family->EngineShowFlags.LightFunctions)
+		{
+			const FMaterial& LightFunctionMaterial	= LightFunctionMaterialRenderProxy->GetIncompleteMaterialWithFallback(FeatureLevel);
+
+			bApplyLightFunction						= LightFunctionMaterial.IsLightFunction();
+			bLightFunctionUsesAtlas					= bApplyLightFunction && LightFunctionMaterial.MaterialIsLightFunctionAtlasCompatible_RenderThread();
+		}
 
 		const int32 VirtualShadowMapId = VisibleLightInfo.GetVirtualShadowMapId(&View);
 		
@@ -1177,16 +1610,16 @@ void FTranslucentLightInjectionCollector::AddLightForInjection(
 			(bSupportRectLights || LightType != LightType_Rect) &&
 			!bStaticShadowing &&
 			InProjectedShadowInfo == nullptr &&
-			!bApplyLightFunction &&												// TODO: Support LF atlas
+			(!bApplyLightFunction || bLightFunctionUsesAtlas) &&
 			!bUseAdaptiveVolumetricShadowMap;
 
 		// If it would otherwise be supported, see if we can find the local light index in the light grid
 		if (bSupportsBatching && View.ForwardLightingResources.ForwardLightUniformBuffer && View.ViewState)
 		{
-			const int32* Value = View.ViewState->LightSceneIdToLocalLightIndex.Find(LightSceneInfo.Id);
+			const int32* Value = View.ViewState->LightSceneIdToForwardLightIndex.Find(LightSceneInfo.Id);
 			if (Value)
 			{
-				const int32 LocalLightIndex = *Value;
+				const int32 ForwardLightIndex = *Value;
 
 				FPerViewData& InjectionData = InjectionDataPerView[ViewIndex];
 				// There shouldn't be any duplication here
@@ -1197,8 +1630,8 @@ void FTranslucentLightInjectionCollector::AddLightForInjection(
 					if (VolumeBounds[VolumeCascadeIndex].IsValid())
 					{
 						TBitArray<SceneRenderingAllocator>& Bits = InjectionData.BatchedLocalLights[VolumeCascadeIndex];
-						Bits.PadToNum(LocalLightIndex + 1, false);
-						Bits[LocalLightIndex] = true;
+						Bits.PadToNum(ForwardLightIndex + 1, false);
+						Bits[ForwardLightIndex] = true;
 					}
 				}
 
@@ -1318,52 +1751,97 @@ static void InjectTranslucencyLightingVolumeBatch(
 	FRDGBufferRef BatchedLocalLightsRDG,
 	bool bSupportVirtualShadowMaps,
 	uint32 VolumeCascadeIndex,
-	FRDGTextureRef VolumeAmbientTexture,
-	FRDGTextureRef VolumeDirectionalTexture,
+	FRDGTextureRef& VolumeAmbientTexture,
+	FRDGTextureRef& VolumeDirectionalTexture,
 	const FSceneRenderer& Renderer)
 {
 	check(MaxBatchedLocalLights > 0);
 	check(BatchedLocalLightsRDG);
 
-	TShaderMapRef<FWriteToSliceVS> VertexShader(View.ShaderMap);
-	TOptionalShaderMapRef<FWriteToSliceGS> GeometryShader(View.ShaderMap);
+	const FIntVector VolumeSize = FIntVector(GetTranslucencyLightingVolumeDim());
 
-	FTranslucentLightingInjectBatchPS::FPermutationDomain PermutationVector;
-	PermutationVector.Set< FTranslucentLightingInjectBatchPS::FVirtualShadowMap >(bSupportVirtualShadowMaps);
-	TShaderMapRef<FTranslucentLightingInjectBatchPS> PixelShader(View.ShaderMap, PermutationVector);
+	const FViewInfo::FTranslucencyVolumeMarkData& VolumeMarkData = View.TranslucencyVolumeMarkData[VolumeCascadeIndex];
+	const bool bUseVolumeMarkTexture = IsTranslucencyLightingVolumeUsingVoxelMarking() && VolumeMarkData.MarkTexture != nullptr;
 
-	auto* PassParameters = GraphBuilder.AllocParameters<FTranslucentLightingInjectBatchPS::FParameters>();
+	EPixelFormat TranslucencyPixelFormat;
+	ETextureCreateFlags TranslucencyTargetFlags;
+	FTranslucencyLightingVolumeTextures::GetTextureFormatAndCreationFlags(TranslucencyPixelFormat, TranslucencyTargetFlags);
+
+	const bool bUseLightFunctionAtlas = LightFunctionAtlas::IsEnabled(View, ELightFunctionAtlasSystem::DeferredLighting);
+	const bool bUseUAVTypedLoad = UE::PixelFormat::HasCapabilities(TranslucencyPixelFormat, EPixelFormatCapabilities::TypedUAVLoad);
+
+	auto* PassParameters = GraphBuilder.AllocParameters<FTranslucentLightingInjectBatchCS::FParameters>();
 	if (bSupportVirtualShadowMaps)
 	{
 		PassParameters->VirtualShadowMapSamplingParameters = Renderer.VirtualShadowMapArray.GetSamplingParameters(GraphBuilder, ViewIndex);
 	}
 	PassParameters->ViewUniformBuffer = View.ViewUniformBuffer;
-	PassParameters->ForwardLightData = View.ForwardLightingResources.ForwardLightUniformBuffer;
+	PassParameters->ForwardLightStruct = View.ForwardLightingResources.ForwardLightUniformBuffer;
 	PassParameters->BatchedLocalLights = GraphBuilder.CreateSRV(BatchedLocalLightsRDG);
+	PassParameters->LightFunctionAtlas = LightFunctionAtlas::BindGlobalParameters(GraphBuilder, View);;
 	PassParameters->MaxBatchedLocalLights = MaxBatchedLocalLights;
 	PassParameters->VolumeCascadeIndex = VolumeCascadeIndex;
+	PassParameters->VolumeSize = VolumeSize;
 
-	PassParameters->RenderTargets[0] = FRenderTargetBinding(VolumeAmbientTexture, ERenderTargetLoadAction::ELoad);
-	PassParameters->RenderTargets[1] = FRenderTargetBinding(VolumeDirectionalTexture, ERenderTargetLoadAction::ELoad);
-			
-	GraphBuilder.AddPass(
-		RDG_EVENT_NAME("InjectTranslucencyLightingVolumeBatch(VolumeCascade=%d,Max=%d%s)",
-			VolumeCascadeIndex, MaxBatchedLocalLights,
-			bSupportVirtualShadowMaps ? TEXT(",VirtualShadowMap") : TEXT("")),
-		PassParameters,
-		ERDGPassFlags::Raster,
-		[PassParameters, VertexShader, GeometryShader, PixelShader, VolumeCascadeIndex](FRDGAsyncTask, FRHICommandList& RHICmdList)
+	if (bUseUAVTypedLoad)
 	{
-		FGraphicsPipelineStateInitializer GraphicsPSOInit;
+		PassParameters->RWTranslucencyLightingVolumeAmbient = GraphBuilder.CreateUAV(VolumeAmbientTexture);
+		PassParameters->RWTranslucencyLightingVolumeDirectional = GraphBuilder.CreateUAV(VolumeDirectionalTexture);
+	}
+	else
+	{
+		// need to output to auxiliary textures to be able to read from existing volumes
 
-		const FVolumeBounds VolumeBounds = FVolumeBounds(GetTranslucencyLightingVolumeDim());
-		SetPSOStateForVolumeInjection(VertexShader, GeometryShader, PixelShader.GetPixelShader(),
-			VolumeBounds, false, RHICmdList, GraphicsPSOInit);
-				
-		SetShaderParameters(RHICmdList, PixelShader, PixelShader.GetPixelShader(), *PassParameters);
+		FRDGTextureRef OutputVolumeAmbientTexture = GraphBuilder.CreateTexture(VolumeAmbientTexture->Desc, VolumeAmbientTexture->Name);
+		FRDGTextureRef OutputVolumeDirectionalTexture = GraphBuilder.CreateTexture(VolumeDirectionalTexture->Desc, VolumeDirectionalTexture->Name);
 
-		RasterizeToVolumeTexture(RHICmdList, VolumeBounds);
-	});
+		PassParameters->RWTranslucencyLightingVolumeAmbient = GraphBuilder.CreateUAV(OutputVolumeAmbientTexture);
+		PassParameters->RWTranslucencyLightingVolumeDirectional = GraphBuilder.CreateUAV(OutputVolumeDirectionalTexture);
+
+		PassParameters->TranslucencyLightingVolumeAmbient = VolumeAmbientTexture;
+		PassParameters->TranslucencyLightingVolumeDirectional = VolumeDirectionalTexture;
+
+		VolumeAmbientTexture = OutputVolumeAmbientTexture;
+		VolumeDirectionalTexture = OutputVolumeDirectionalTexture;
+	}
+
+	FTranslucentLightingInjectBatchCS::FPermutationDomain PermutationVector;
+	PermutationVector.Set<FTranslucentLightingInjectBatchCS::FVirtualShadowMap>(bSupportVirtualShadowMaps);
+	PermutationVector.Set<FTranslucentLightingInjectBatchCS::FUseLightFunctionAtlas>(bUseLightFunctionAtlas);
+	PermutationVector.Set<FTranslucentLightingInjectBatchCS::FIndirectVoxelDispatch>(bUseVolumeMarkTexture);
+	PermutationVector.Set<FTranslucentLightingInjectBatchCS::FUseUAVTypedLoad>(bUseUAVTypedLoad);
+
+	auto ComputeShader = View.ShaderMap->GetShader<FTranslucentLightingInjectBatchCS>(PermutationVector);
+
+	if (bUseVolumeMarkTexture)
+	{
+		PassParameters->VoxelAllocator = GraphBuilder.CreateSRV(VolumeMarkData.VoxelAllocator);
+		PassParameters->VoxelData = GraphBuilder.CreateSRV(VolumeMarkData.VoxelData);
+		PassParameters->IndirectArgs = VolumeMarkData.VoxelIndirectArgs;
+
+		FComputeShaderUtils::AddPass(
+			GraphBuilder,
+			RDG_EVENT_NAME("InjectTranslucencyLightingVolumeBatch(VolumeCascade=%d,Max=%d%s)",
+				VolumeCascadeIndex, MaxBatchedLocalLights,
+				bSupportVirtualShadowMaps ? TEXT(",VirtualShadowMap") : TEXT("")),
+			ComputeShader,
+			PassParameters,
+			VolumeMarkData.VoxelIndirectArgs,
+			0);
+	}
+	else
+	{
+		FIntVector NumGroups = FComputeShaderUtils::GetGroupCount(VolumeSize, FTranslucentLightingInjectBatchCS::GetGroupSize());
+
+		FComputeShaderUtils::AddPass(
+			GraphBuilder,
+			RDG_EVENT_NAME("InjectTranslucencyLightingVolumeBatch(VolumeCascade=%d,Max=%d%s)",
+				VolumeCascadeIndex, MaxBatchedLocalLights,
+				bSupportVirtualShadowMaps ? TEXT(",VirtualShadowMap") : TEXT("")),
+			ComputeShader,
+			PassParameters,
+			NumGroups);
+	}
 }
 
 
@@ -1382,8 +1860,8 @@ void InjectTranslucencyLightingVolume(
 	const uint32 ViewIndex,
 	const FScene* Scene,
 	const FSceneRenderer& Renderer,
-	const FTranslucencyLightingVolumeTextures& Textures,
-	const FTranslucentLightInjectionCollector& Collector)
+	const FTranslucentLightInjectionCollector& Collector,
+	FTranslucencyLightingVolumeTextures& Textures)
 {
 	if (!GUseTranslucentLightingVolumes || !RHISupportsVolumeTextureRendering(View.GetShaderPlatform()))
 	{
@@ -1432,7 +1910,7 @@ void InjectTranslucencyLightingVolume(
 
 				InjectTranslucencyLightingVolumeBatch(GraphBuilder, View, ViewIndex,
 					BatchedLocalLights.Num(), BatchedLocalLightsRDG,
-					Collector.InjectionDataPerView[ViewIndex].bAnyBatchedLightsWithVirtualShadowMaps,
+					LightInjectionData.bAnyBatchedLightsWithVirtualShadowMaps,
 					VolumeCascadeIndex, VolumeAmbientTexture, VolumeDirectionalTexture,
 					Renderer);
 			}
@@ -1501,6 +1979,14 @@ void InjectTranslucencyLightingVolume(
 
 				PassParameters->PS.CameraRelativeLightPosition = GetCamRelativeLightPosition(View.ViewMatrices, *LightSceneInfo);
 
+			#if 0 // Enable this to be able to debug using DEBUG_ONE_VOXEL
+				ShaderPrint::SetEnabled(true);
+				ShaderPrint::RequestSpaceForLines(64u);
+				ShaderPrint::RequestSpaceForCharacters(64u);
+				ShaderPrint::RequestSpaceForTriangles(64u);
+				ShaderPrint::SetParameters(GraphBuilder, View.ShaderPrintData, PassParameters->PS.ShaderPrint);
+			#endif
+
 				GraphBuilder.AddPass(
 					RDG_EVENT_NAME("InjectTranslucencyLightingVolume(VolumeCascade=%d%s%s%s)",
 						VolumeCascadeIndex,
@@ -1517,11 +2003,19 @@ void InjectTranslucencyLightingVolume(
 					const FMaterial& Material = MaterialProxy->GetMaterialWithFallback( View.GetFeatureLevel(), MaterialProxy );
 					const FMaterialShaderMap* MaterialShaderMap = Material.GetRenderingThreadShaderMap();
 
+					const bool bUseVSM = InjectionData.VirtualShadowMapId != INDEX_NONE;
+					bool bDynamicShadow = InjectionData.ProjectedShadowInfo != nullptr;
+
+					if (CVarTranslucencyLightingVolumeInjectDirectionalLightCSM.GetValueOnRenderThread() <= 0 && bDirectionalLight)
+					{
+						bDynamicShadow = false;
+					}
+
 					FTranslucentLightingInjectPS::FPermutationDomain PermutationVector;
 					PermutationVector.Set< FTranslucentLightingInjectPS::FRadialAttenuation >(!bDirectionalLight);
-					PermutationVector.Set< FTranslucentLightingInjectPS::FDynamicallyShadowed >(InjectionData.ProjectedShadowInfo != nullptr);
+					PermutationVector.Set< FTranslucentLightingInjectPS::FDynamicallyShadowed >(bDynamicShadow);
 					PermutationVector.Set< FTranslucentLightingInjectPS::FLightFunction >(InjectionData.bApplyLightFunction);
-					PermutationVector.Set< FTranslucentLightingInjectPS::FVirtualShadowMap >(InjectionData.VirtualShadowMapId != INDEX_NONE);
+					PermutationVector.Set< FTranslucentLightingInjectPS::FVirtualShadowMap >(bUseVSM);
 					PermutationVector.Set< FTranslucentLightingInjectPS::FAdaptiveVolumetricShadowMap >(InjectionData.bUseAdaptiveVolumetricShadowMap);
 
 					auto PixelShader = MaterialShaderMap->GetShader< FTranslucentLightingInjectPS >( PermutationVector );
@@ -1544,7 +2038,12 @@ void InjectTranslucencyLightingVolume(
 				});
 			}
 		}
+
+		Textures.Ambient[TextureIndex] = VolumeAmbientTexture;
+		Textures.Directional[TextureIndex] = VolumeDirectionalTexture;
 	}
+
+	GraphBuilder.FlushSetupQueue();
 }
 
 class FSimpleLightTranslucentLightingInjectPS : public FGlobalShader
@@ -1654,13 +2153,120 @@ void InjectSimpleTranslucencyLightingVolumeArray(
 	}
 }
 
+class FDebugTranslucencyLightingVolumeCS : public FGlobalShader
+{
+	DECLARE_GLOBAL_SHADER(FDebugTranslucencyLightingVolumeCS)
+	SHADER_USE_PARAMETER_STRUCT(FDebugTranslucencyLightingVolumeCS, FGlobalShader)
+
+	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, ViewUniformBuffer)
+		SHADER_PARAMETER_STRUCT_INCLUDE(ShaderPrint::FShaderParameters, ShaderPrintUniformBuffer)
+		SHADER_PARAMETER_RDG_TEXTURE(Texture3D, InnerVolumeMarkTexture)
+		SHADER_PARAMETER_RDG_TEXTURE(Texture3D, OuterVolumeMarkTexture)
+	END_SHADER_PARAMETER_STRUCT()
+
+	using FPermutationDomain = TShaderPermutationDomain<>;
+
+	static int32 GetGroupSize()
+	{
+		return 4;
+	}
+
+	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+	{
+		return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5);
+	}
+
+	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
+	{
+		FGlobalShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
+		OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE"), GetGroupSize());
+	}
+
+	static EShaderPermutationPrecacheRequest ShouldPrecachePermutation(const FGlobalShaderPermutationParameters& Parameters)
+	{
+		return EShaderPermutationPrecacheRequest::NotPrecached;
+	}
+};
+
+IMPLEMENT_GLOBAL_SHADER(FDebugTranslucencyLightingVolumeCS, "/Engine/Private/TranslucentLightingShaders.usf", "DebugTranslucencyLightingVolumeCS", SF_Compute);
+
+static void DrawDebugTranslucencyLightingVolume(
+	FRDGBuilder& GraphBuilder,
+	const TArrayView<const FViewInfo> Views)
+{
+	// Draw debug the translucency volume lighting buffer
+	if (GTranslucencyLightingVolumeDebug <= 0)
+	{
+		return;
+	}
+
+	const FIntVector TranslucencyLightingVolumeDim(GetTranslucencyLightingVolumeDim());
+
+	FRDGTextureRef DummyTexture = GSystemTextures.GetVolumetricBlackUintDummy(GraphBuilder);
+
+	for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ++ViewIndex)
+	{
+		const FViewInfo& View = Views[ViewIndex];
+		RDG_GPU_MASK_SCOPE(GraphBuilder, View.GPUMask);
+		RDG_EVENT_SCOPE(GraphBuilder, "View%d", ViewIndex);
+
+		FDebugTranslucencyLightingVolumeCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FDebugTranslucencyLightingVolumeCS::FParameters>();
+		PassParameters->ViewUniformBuffer = View.ViewUniformBuffer;
+		PassParameters->InnerVolumeMarkTexture = View.TranslucencyVolumeMarkData[0].MarkTexture ? View.TranslucencyVolumeMarkData[0].MarkTexture : DummyTexture;
+		PassParameters->OuterVolumeMarkTexture = View.TranslucencyVolumeMarkData[1].MarkTexture ? View.TranslucencyVolumeMarkData[1].MarkTexture : DummyTexture;
+
+		ShaderPrint::SetEnabled(true);
+		ShaderPrint::RequestSpaceForLines(128u);
+		ShaderPrint::RequestSpaceForCharacters(128u);
+		ShaderPrint::RequestSpaceForTriangles(64u);
+		ShaderPrint::SetParameters(GraphBuilder, View.ShaderPrintData, PassParameters->ShaderPrintUniformBuffer);
+
+		FDebugTranslucencyLightingVolumeCS::FPermutationDomain PermutationVector;
+		auto ComputeShader = View.ShaderMap->GetShader<FDebugTranslucencyLightingVolumeCS>(PermutationVector);
+		const FIntVector GroupCount = FComputeShaderUtils::GetGroupCount(TranslucencyLightingVolumeDim, FDebugTranslucencyLightingVolumeCS::GetGroupSize());
+
+		FComputeShaderUtils::AddPass(
+			GraphBuilder,
+			RDG_EVENT_NAME("DebugTranslucencyLightingVolumeCS"),
+			ComputeShader,
+			PassParameters,
+			GroupCount);
+	}
+}
+
 void FilterTranslucencyLightingVolume(
 	FRDGBuilder& GraphBuilder,
 	const TArrayView<const FViewInfo> Views,
 	FTranslucencyLightingVolumeTextures& Textures)
 {
-	if (!GUseTranslucentLightingVolumes || Views.Num() == 0 || !RHISupportsVolumeTextureRendering(Views[0].GetShaderPlatform()) || !GUseTranslucencyVolumeBlur)
+	// Draw debug information if needed.
+	DrawDebugTranslucencyLightingVolume(GraphBuilder, Views);
+
+	const bool bMegaLightsTranslucencyVolume = Views.Num() > 0 && MegaLights::IsEnabled(*Views[0].Family) && MegaLights::UseTranslucencyVolume();
+
+	const bool bTemporal = CVarTranslucencyLightingVolumeTemporal.GetValueOnRenderThread() || bMegaLightsTranslucencyVolume;
+
+	if (!GUseTranslucentLightingVolumes || Views.Num() == 0 || !RHISupportsVolumeTextureRendering(Views[0].GetShaderPlatform()) || (!GUseTranslucencyVolumeBlur && !bTemporal))
 	{
+		// discard history since we are not updating it this frame
+
+		for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ++ViewIndex)
+		{
+			const FViewInfo& View = Views[ViewIndex];
+			if (View.ViewState && !View.bStatePrevViewInfoIsReadOnly)
+			{
+				FTranslucencyLightingViewState& TranslucencyLightingViewState = View.ViewState->TranslucencyLighting;
+				for (int32 Index = 0; Index < TVC_MAX; Index++)
+				{
+					TranslucencyLightingViewState.HistoryAmbient[Index] = nullptr;
+					TranslucencyLightingViewState.HistoryDirectional[Index] = nullptr;
+					
+					TranslucencyLightingViewState.HistoryMark[Index] = nullptr;
+				}
+			}
+		}
+
 		return;
 	}
 
@@ -1674,65 +2280,319 @@ void FilterTranslucencyLightingVolume(
 	{
 		const FViewInfo& View = Views[ViewIndex];
 		RDG_GPU_MASK_SCOPE(GraphBuilder, View.GPUMask);
-		RDG_EVENT_SCOPE_CONDITIONAL(GraphBuilder, Views.Num() > 1, "View%d", ViewIndex);
+		RDG_EVENT_SCOPE_CONDITIONAL(GraphBuilder, Views.Num() > 1, "View %d", ViewIndex);
 
 		for (int32 VolumeCascadeIndex = 0; VolumeCascadeIndex < TVC_MAX; VolumeCascadeIndex++)
 		{
+			bool bHasValidHistory = false;
+
+			FRDGTextureRef HistoryAmbient;
+			FRDGTextureRef HistoryDirectional;
+			FRDGTextureRef HistoryMark;
+
+			FVector4f PrevTranslucencyLightingVolumeMin;
+			FVector4f PrevTranslucencyLightingVolumeInvSize;
+
+			if (bTemporal && View.ViewState && !View.bCameraCut && !View.bPrevTransformsReset)
+			{
+				FTranslucencyLightingViewState& TranslucencyLightingViewState = View.ViewState->TranslucencyLighting;
+
+				if (TranslucencyLightingViewState.HistoryAmbient[VolumeCascadeIndex] && TranslucencyLightingViewState.HistoryDirectional[VolumeCascadeIndex])
+				{
+					HistoryAmbient = GraphBuilder.RegisterExternalTexture(TranslucencyLightingViewState.HistoryAmbient[VolumeCascadeIndex]);
+					HistoryDirectional = GraphBuilder.RegisterExternalTexture(TranslucencyLightingViewState.HistoryDirectional[VolumeCascadeIndex]);
+
+					bHasValidHistory = true;
+				}
+				else
+				{
+					const FRDGSystemTextures& SystemTextures = FRDGSystemTextures::Get(GraphBuilder);
+					HistoryAmbient = SystemTextures.VolumetricBlack;
+					HistoryDirectional = SystemTextures.VolumetricBlack;
+				}
+				
+				if (TranslucencyLightingViewState.HistoryMark[VolumeCascadeIndex])
+				{
+					HistoryMark = GraphBuilder.RegisterExternalTexture(TranslucencyLightingViewState.HistoryMark[VolumeCascadeIndex]);
+				}
+				else
+				{
+					HistoryMark = nullptr;
+				}
+
+				{
+					const FVector VolumeWorldMin = TranslucencyLightingViewState.HistoryVolumeMin[VolumeCascadeIndex];
+					const float VolumeVoxelSize = TranslucencyLightingViewState.HistoryVoxelSize[VolumeCascadeIndex];
+					const FVector3f VolumeSize = FVector3f(TranslucencyLightingViewState.HistoryVolumeSize[VolumeCascadeIndex]);
+
+					const FVector3f VolumeTranslatedWorldMin = FVector3f(VolumeWorldMin + View.ViewMatrices.GetPreViewTranslation());
+
+					PrevTranslucencyLightingVolumeMin = FVector4f(VolumeTranslatedWorldMin, 1.0f / TranslucencyLightingVolumeDim);
+					PrevTranslucencyLightingVolumeInvSize = FVector4f(FVector3f(1.0f) / VolumeSize, VolumeVoxelSize);
+				}
+			}
+			else
+			{
+				const FRDGSystemTextures& SystemTextures = FRDGSystemTextures::Get(GraphBuilder);
+				HistoryAmbient = SystemTextures.VolumetricBlack;
+				HistoryDirectional = SystemTextures.VolumetricBlack;
+				HistoryMark = nullptr;
+
+				PrevTranslucencyLightingVolumeMin = FVector4f::Zero();
+				PrevTranslucencyLightingVolumeInvSize = FVector4f::Zero();
+			}
+
 			const uint32 TextureIndex = Textures.GetIndex(View, VolumeCascadeIndex);
 
-			FRDGTextureRef InputVolumeAmbientTexture = Textures.Ambient[TextureIndex];
-			FRDGTextureRef InputVolumeDirectionalTexture = Textures.Directional[TextureIndex];
-
-			FRDGTextureRef OutputVolumeAmbientTexture = GraphBuilder.CreateTexture(InputVolumeAmbientTexture->Desc, InputVolumeAmbientTexture->Name);
-			FRDGTextureRef OutputVolumeDirectionalTexture = GraphBuilder.CreateTexture(InputVolumeDirectionalTexture->Desc, InputVolumeDirectionalTexture->Name);
-
-			Textures.Ambient[TextureIndex] = OutputVolumeAmbientTexture;
-			Textures.Directional[TextureIndex] = OutputVolumeDirectionalTexture;
-
-			auto* PassParameters = GraphBuilder.AllocParameters<FFilterTranslucentVolumePS::FParameters>();
-			PassParameters->View = View.ViewUniformBuffer;
-			PassParameters->TexelSize = 1.0f / TranslucencyLightingVolumeDim;
-			PassParameters->TranslucencyLightingVolumeAmbient = InputVolumeAmbientTexture;
-			PassParameters->TranslucencyLightingVolumeDirectional = InputVolumeDirectionalTexture;
-			PassParameters->TranslucencyLightingVolumeAmbientSampler = SamplerStateRHI;
-			PassParameters->TranslucencyLightingVolumeDirectionalSampler = SamplerStateRHI;
-			PassParameters->RenderTargets[0] = FRenderTargetBinding(OutputVolumeAmbientTexture, ERenderTargetLoadAction::ENoAction);
-			PassParameters->RenderTargets[1] = FRenderTargetBinding(OutputVolumeDirectionalTexture, ERenderTargetLoadAction::ENoAction);
-
-			const FVolumeBounds VolumeBounds(TranslucencyLightingVolumeDim);
-			TShaderMapRef<FWriteToSliceVS> VertexShader(View.ShaderMap);
-			TOptionalShaderMapRef<FWriteToSliceGS> GeometryShader(View.ShaderMap);
-			TShaderMapRef<FFilterTranslucentVolumePS> PixelShader(View.ShaderMap);
-
-			GraphBuilder.AddPass(
-				RDG_EVENT_NAME("Cascade%d", VolumeCascadeIndex),
-				PassParameters,
-				ERDGPassFlags::Raster,
-				[VertexShader, GeometryShader, PixelShader, PassParameters, VolumeBounds, TranslucencyLightingVolumeDim](FRDGAsyncTask, FRHICommandList& RHICmdList)
+			if (!bTemporal || bHasValidHistory)
 			{
-				FGraphicsPipelineStateInitializer GraphicsPSOInit;
-				RHICmdList.ApplyCachedRenderTargets(GraphicsPSOInit);
+				FRDGTextureRef InputVolumeAmbientTexture = Textures.Ambient[TextureIndex];
+				FRDGTextureRef InputVolumeDirectionalTexture = Textures.Directional[TextureIndex];
 
-				GraphicsPSOInit.RasterizerState = TStaticRasterizerState<FM_Solid, CM_None>::GetRHI();
-				GraphicsPSOInit.DepthStencilState = TStaticDepthStencilState<false, CF_Always>::GetRHI();
-				GraphicsPSOInit.BlendState = TStaticBlendState<>::GetRHI();
-				GraphicsPSOInit.BoundShaderState.VertexDeclarationRHI = GScreenVertexDeclaration.VertexDeclarationRHI;
-				GraphicsPSOInit.BoundShaderState.VertexShaderRHI = VertexShader.GetVertexShader();
-				GraphicsPSOInit.BoundShaderState.SetGeometryShader(GeometryShader.GetGeometryShader());
-				GraphicsPSOInit.BoundShaderState.PixelShaderRHI = PixelShader.GetPixelShader();
-				GraphicsPSOInit.PrimitiveType = PT_TriangleStrip;
-				SetGraphicsPipelineState(RHICmdList, GraphicsPSOInit, 0);
+				FRDGTextureRef OutputVolumeAmbientTexture = GraphBuilder.CreateTexture(InputVolumeAmbientTexture->Desc, InputVolumeAmbientTexture->Name);
+				FRDGTextureRef OutputVolumeDirectionalTexture = GraphBuilder.CreateTexture(InputVolumeDirectionalTexture->Desc, InputVolumeDirectionalTexture->Name);
 
-				SetShaderParametersLegacyVS(RHICmdList, VertexShader, VolumeBounds, FIntVector(TranslucencyLightingVolumeDim));
-				if (GeometryShader.IsValid())
+				Textures.Ambient[TextureIndex] = OutputVolumeAmbientTexture;
+				Textures.Directional[TextureIndex] = OutputVolumeDirectionalTexture;
+
+				const FIntVector VolumeSize = FIntVector(TranslucencyLightingVolumeDim);
+
+				auto* PassParameters = GraphBuilder.AllocParameters<FFilterTranslucentVolumeCS::FParameters>();
+				PassParameters->View = View.ViewUniformBuffer;
+				PassParameters->VolumeSize = VolumeSize;
+				PassParameters->TexelSize = 1.0f / TranslucencyLightingVolumeDim;
+				PassParameters->VolumeCascadeIndex = VolumeCascadeIndex;
+				PassParameters->TranslucencyLightingVolumeAmbient = InputVolumeAmbientTexture;
+				PassParameters->TranslucencyLightingVolumeDirectional = InputVolumeDirectionalTexture;
+				PassParameters->TranslucencyLightingVolumeAmbientSampler = SamplerStateRHI;
+				PassParameters->TranslucencyLightingVolumeDirectionalSampler = SamplerStateRHI;
+				PassParameters->RWTranslucencyLightingVolumeAmbient = GraphBuilder.CreateUAV(OutputVolumeAmbientTexture);
+				PassParameters->RWTranslucencyLightingVolumeDirectional = GraphBuilder.CreateUAV(OutputVolumeDirectionalTexture);
+
+				PassParameters->PrevTranslucencyLightingVolumeMin = PrevTranslucencyLightingVolumeMin;
+				PassParameters->PrevTranslucencyLightingVolumeInvSize = PrevTranslucencyLightingVolumeInvSize;
+
+				PassParameters->HistoryTextureBilinearUVMin = FVector3f(0.5f / TranslucencyLightingVolumeDim);
+				PassParameters->HistoryTextureBilinearUVMax = FVector3f((TranslucencyLightingVolumeDim - 0.5f) / TranslucencyLightingVolumeDim);
+
+				PassParameters->HistoryAmbient = HistoryAmbient;
+				PassParameters->HistoryDirectional = HistoryDirectional;
+				PassParameters->HistoryAmbientSampler = SamplerStateRHI;
+				PassParameters->HistoryDirectionalSampler = SamplerStateRHI;
+
+				PassParameters->HistoryMark = HistoryMark;
+
+				PassParameters->HistoryWeight = CVarTranslucencyLightingVolumeHistoryWeight.GetValueOnRenderThread();
+
+				FFilterTranslucentVolumeCS::FPermutationDomain PermutationVector;
+				PermutationVector.Set<FFilterTranslucentVolumeCS::FUseTemporalReprojection>(bTemporal);
+				PermutationVector.Set<FFilterTranslucentVolumeCS::FCheckHistoryMark>(HistoryMark != nullptr);
+
+				auto ComputeShader = View.ShaderMap->GetShader<FFilterTranslucentVolumeCS>(PermutationVector);
+
+				FIntVector NumGroups = FComputeShaderUtils::GetGroupCount(VolumeSize, FFilterTranslucentVolumeCS::GetGroupSize());
+
+				FComputeShaderUtils::AddPass(
+					GraphBuilder,
+					RDG_EVENT_NAME("Cascade %d", VolumeCascadeIndex),
+					ComputeShader,
+					PassParameters,
+					NumGroups);
+			}
+
+			if (bTemporal && View.ViewState && !View.bStatePrevViewInfoIsReadOnly)
+			{
+				FTranslucencyLightingViewState& TranslucencyLightingViewState = View.ViewState->TranslucencyLighting;
+
+				GraphBuilder.QueueTextureExtraction(Textures.Ambient[TextureIndex], &TranslucencyLightingViewState.HistoryAmbient[VolumeCascadeIndex]);
+				GraphBuilder.QueueTextureExtraction(Textures.Directional[TextureIndex], &TranslucencyLightingViewState.HistoryDirectional[VolumeCascadeIndex]);
+
+				if (View.TranslucencyVolumeMarkData[TextureIndex].MarkTexture)
 				{
-					SetShaderParametersLegacyGS(RHICmdList, GeometryShader, VolumeBounds.MinZ);
+					GraphBuilder.QueueTextureExtraction(View.TranslucencyVolumeMarkData[TextureIndex].MarkTexture, &TranslucencyLightingViewState.HistoryMark[VolumeCascadeIndex]);
 				}
-				SetShaderParameters(RHICmdList, PixelShader, PixelShader.GetPixelShader(), *PassParameters);
-				RasterizeToVolumeTexture(RHICmdList, VolumeBounds);
-			});
+				else
+				{
+					TranslucencyLightingViewState.HistoryMark[VolumeCascadeIndex] = nullptr;
+				}
+
+				TranslucencyLightingViewState.HistoryVolumeMin[VolumeCascadeIndex] = View.TranslucencyLightingVolumeMin[VolumeCascadeIndex];
+				TranslucencyLightingViewState.HistoryVoxelSize[VolumeCascadeIndex] = View.TranslucencyVolumeVoxelSize[VolumeCascadeIndex];
+				TranslucencyLightingViewState.HistoryVolumeSize[VolumeCascadeIndex] = View.TranslucencyLightingVolumeSize[VolumeCascadeIndex];
+			}
 		}
 	}
+}
+
+static void SplitSimpleLightsByView(TConstArrayView<FViewInfo> Views, const FSimpleLightArray& SimpleLights, TArrayView<FSimpleLightArray> OutSimpleLightsByView)
+{
+	check(OutSimpleLightsByView.Num() == Views.Num());
+
+	for (int32 LightIndex = 0; LightIndex < SimpleLights.InstanceData.Num(); ++LightIndex)
+	{
+		for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ++ViewIndex)
+		{
+			FSimpleLightPerViewEntry PerViewEntry = SimpleLights.GetViewDependentData(LightIndex, ViewIndex, Views.Num());
+			OutSimpleLightsByView[ViewIndex].InstanceData.Add(SimpleLights.InstanceData[LightIndex]);
+			OutSimpleLightsByView[ViewIndex].PerViewData.Add(PerViewEntry);
+		}
+	}
+}
+
+void FDeferredShadingSceneRenderer::GatherTranslucencyVolumeMarkedVoxels(FRDGBuilder& GraphBuilder)
+{
+	if (!IsTranslucencyLightingVolumeUsingVoxelMarking() || !ViewFamily.EngineShowFlags.DirectLighting || !RHISupportsVolumeTextureRendering(ViewFamily.GetShaderPlatform()))
+	{
+		return;
+	}
+
+	RDG_EVENT_SCOPE(GraphBuilder, "TranslucencyLightingVolumeGatherMarkedVoxels");
+
+	const FIntVector VolumeSize = FIntVector(GetTranslucencyLightingVolumeDim());
+
+	for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
+	{
+		FViewInfo& View = Views[ViewIndex];
+
+		for (uint32 VolumeCascadeIndex = 0; VolumeCascadeIndex < TVC_MAX; VolumeCascadeIndex++)
+		{
+			FViewInfo::FTranslucencyVolumeMarkData& VolumeMarkData = View.TranslucencyVolumeMarkData[VolumeCascadeIndex];
+
+			const bool bUseVolumeMarkTexture = VolumeMarkData.MarkTexture != nullptr;
+
+			if (VolumeMarkData.MarkTexture == nullptr)
+			{
+				continue;
+			}
+
+			VolumeMarkData.VoxelAllocator = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), 1), TEXT("TranslucencyLightingVolume.VoxelAllocator"));
+			VolumeMarkData.VoxelData = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), VolumeSize.X * VolumeSize.Y * VolumeSize.Z), TEXT("TranslucencyLightingVolume.VoxelData"));
+			AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(VolumeMarkData.VoxelAllocator), 0);
+
+			// TODO: when using spatial blur need to dilate marked voxels
+
+			// gather marked voxels
+			{
+				auto* PassParameters = GraphBuilder.AllocParameters<FGatherMarkedVoxelsCS::FParameters>();
+				PassParameters->RWVoxelAllocator = GraphBuilder.CreateUAV(VolumeMarkData.VoxelAllocator);
+				PassParameters->RWVoxelData = GraphBuilder.CreateUAV(VolumeMarkData.VoxelData);
+				PassParameters->VolumeMarkTexture = View.TranslucencyVolumeMarkData[VolumeCascadeIndex].MarkTexture;
+				PassParameters->VolumeSize = VolumeSize;
+
+				FGatherMarkedVoxelsCS::FPermutationDomain PermutationVector;
+
+				auto ComputeShader = View.ShaderMap->GetShader<FGatherMarkedVoxelsCS>(PermutationVector);
+
+				FIntVector NumGroups = FComputeShaderUtils::GetGroupCount(VolumeSize, FGatherMarkedVoxelsCS::GetGroupSize());
+
+				FComputeShaderUtils::AddPass(
+					GraphBuilder,
+					RDG_EVENT_NAME("GatherMarkedVoxels(VolumeCascade=%d)"),
+					ComputeShader,
+					PassParameters,
+					NumGroups);
+			}
+
+			VolumeMarkData.VoxelIndirectArgs = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateIndirectDesc<FRHIDispatchIndirectParameters>(1), TEXT("TranslucencyLightingVolume.VoxelIndirectArgs"));
+
+			// setup indirect args
+			{
+				auto* PassParameters = GraphBuilder.AllocParameters<FInitIndirectArgsCS::FParameters>();
+				PassParameters->RWIndirectArgs = GraphBuilder.CreateUAV(VolumeMarkData.VoxelIndirectArgs);
+				PassParameters->VoxelAllocator = GraphBuilder.CreateSRV(VolumeMarkData.VoxelAllocator);
+
+				FInitIndirectArgsCS::FPermutationDomain PermutationVector;
+
+				auto ComputeShader = View.ShaderMap->GetShader<FInitIndirectArgsCS>(PermutationVector);
+
+				FComputeShaderUtils::AddPass(
+					GraphBuilder,
+					RDG_EVENT_NAME("InitIndirectArgs(VolumeCascade=%d)"),
+					ComputeShader,
+					PassParameters,
+					FIntVector(1, 1, 1));
+			}
+		}
+	}
+}
+
+void FDeferredShadingSceneRenderer::RenderTranslucencyLightingVolume(FRDGBuilder& GraphBuilder, FTranslucencyLightingVolumeTextures& Textures, const FSortedLightSetSceneInfo& SortedLightSet)
+{
+	if (!GUseTranslucentLightingVolumes || !ViewFamily.EngineShowFlags.DirectLighting || !RHISupportsVolumeTextureRendering(ViewFamily.GetShaderPlatform()))
+	{
+		return;
+	}
+
+	RDG_EVENT_SCOPE(GraphBuilder, "TranslucencyLightingVolume");
+	SCOPE_CYCLE_COUNTER(STAT_TranslucentInjectTime);
+
+	const TArray<FSortedLightSceneInfo, SceneRenderingAllocator>& SortedLights = SortedLightSet.SortedLights;
+	const FSimpleLightArray& SimpleLights = SortedLightSet.SimpleLights;
+	const int32 SimpleLightsEnd = SortedLightSet.SimpleLightsEnd;
+
+	const bool bMegaLightsTranslucencyVolume = MegaLights::IsEnabled(ViewFamily) && MegaLights::UseTranslucencyVolume();
+
+	if (SimpleLights.InstanceData.Num() > 0)
+	{
+		auto& SimpleLightsByView = *GraphBuilder.AllocObject<TArray<FSimpleLightArray, SceneRenderingAllocator>>();
+		SimpleLightsByView.SetNum(Views.Num());
+
+		SplitSimpleLightsByView(Views, SimpleLights, SimpleLightsByView);
+
+		for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ++ViewIndex)
+		{
+			FSimpleLightArray& SimpleLightArray = SimpleLightsByView[ViewIndex];
+
+			if (SimpleLightArray.InstanceData.Num() > 0)
+			{
+				const FViewInfo& View = Views[ViewIndex];
+				RDG_GPU_MASK_SCOPE(GraphBuilder, View.GPUMask);
+				RDG_EVENT_SCOPE(GraphBuilder, "InjectSimpleLightsTranslucentLighting");
+				InjectSimpleTranslucencyLightingVolumeArray(GraphBuilder, View, ViewIndex, Views.Num(), Textures, SimpleLightArray);
+			}
+		}
+	}
+
+	// Shadowed and light function lights
+	{
+		FTranslucentLightInjectionCollector Collector(GraphBuilder, Views, bAreLightsInLightGrid);
+
+		// Collect all the light injection data
+		for (int32 LightIndex = SimpleLightsEnd; LightIndex < SortedLights.Num(); LightIndex++)
+		{
+			const FSortedLightSceneInfo& SortedLightInfo = SortedLights[LightIndex];
+			const FLightSceneInfo& LightSceneInfo = *SortedLightInfo.LightSceneInfo;
+			const FLightSceneProxy& LightSceneProxy = *LightSceneInfo.Proxy;
+
+			if (bMegaLightsTranslucencyVolume && SortedLightInfo.SortKey.Fields.bHandledByMegaLights)
+			{
+				continue;
+			}
+
+			const bool bDrawShadows = SortedLightInfo.SortKey.Fields.bShadowed;
+			const FLightOcclusionType OcclusionType = GetLightOcclusionType(LightSceneProxy, ViewFamily);
+			const bool bSupportShadowMaps = bDrawShadows && OcclusionType == FLightOcclusionType::Shadowmap;
+
+			// Collect all the light injection data
+			CollectLightForTranslucencyLightingVolumeInjection(&LightSceneInfo, bSupportShadowMaps, Collector);
+		}
+
+		// Run light injection for each view
+		for (int32 ViewIndex = 0; ViewIndex < Views.Num(); ViewIndex++)
+		{
+			FViewInfo& View = Views[ViewIndex];
+			RDG_GPU_MASK_SCOPE(GraphBuilder, View.GPUMask);
+			RDG_EVENT_SCOPE(GraphBuilder, "InjectTranslucencyLightingVolume(View=%d)", ViewIndex);
+			InjectTranslucencyLightingVolume(GraphBuilder, View, ViewIndex, Scene, *this, Collector, Textures);
+		}
+	}
+
+	InjectTranslucencyLightingVolumeAmbientCubemap(GraphBuilder, Views, Textures);
+	if (SortedLightSet.MegaLightsLightStart < SortedLightSet.SortedLights.Num())
+	{
+		InjectTranslucencyLightingVolumeMegaLights(GraphBuilder, Views, Textures);
+	}
+	FilterTranslucencyLightingVolume(GraphBuilder, Views, Textures);
 }
 
 class FTranslucentLightingMaterialPSOCollector : public IPSOCollector

@@ -21,6 +21,29 @@ FAutoConsoleVariableRef CVarLumenSurfaceCacheCompress(
 	ECVF_Scalability | ECVF_RenderThreadSafe
 );
 
+ESurfaceCacheCompression GetSurfaceCacheCompression()
+{
+	const bool bSupportsBCTextureCompression = (GPixelFormats[PF_BC5].Supported && GPixelFormats[PF_BC6H].Supported && GPixelFormats[PF_BC7].Supported);
+
+	if (GLumenSurfaceCacheCompress == 1)
+	{
+		if (GRHISupportsUAVFormatAliasing && bSupportsBCTextureCompression)
+		{
+			return ESurfaceCacheCompression::UAVAliasing;
+		}
+		else if (GRHISupportsLossyFramebufferCompression)
+		{
+			return ESurfaceCacheCompression::FramebufferCompression;
+		}
+	}
+	else if (GLumenSurfaceCacheCompress == 2 && bSupportsBCTextureCompression)
+	{
+		return ESurfaceCacheCompression::CopyTextureRegion;
+	}
+
+	return ESurfaceCacheCompression::Disabled;
+}
+
 enum class ELumenSurfaceCacheLayer : uint8
 {
 	Depth,
@@ -125,19 +148,25 @@ END_SHADER_PARAMETER_STRUCT()
 FRDGTextureRef CreateCardAtlas(FRDGBuilder& GraphBuilder, const FIntPoint PageAtlasSize, ESurfaceCacheCompression PhysicalAtlasCompression, ELumenSurfaceCacheLayer LayerId, const TCHAR* Name)
 {
 	const FLumenSurfaceLayerConfig& Config = GetSurfaceLayerConfig(LayerId);
-	ETextureCreateFlags TexFlags = TexCreate_ShaderResource | TexCreate_NoFastClear;
-	const bool bCompressed = PhysicalAtlasCompression != ESurfaceCacheCompression::Disabled && Config.CompressedFormat != PF_Unknown;
 
-	// Without compression we can write directly into this surface
-	if (!bCompressed)
+	ETextureCreateFlags TexFlags = TexCreate_ShaderResource | TexCreate_NoFastClear;
+	EPixelFormat Format = Config.CompressedFormat;
+
+	if (PhysicalAtlasCompression == ESurfaceCacheCompression::Disabled || PhysicalAtlasCompression == ESurfaceCacheCompression::FramebufferCompression || Config.CompressedFormat == PF_Unknown)
 	{
+		// Without compression we can write directly into this surface
+		Format = Config.UncompressedFormat;
 		TexFlags |= TexCreate_RenderTargetable;
+		if (PhysicalAtlasCompression == ESurfaceCacheCompression::FramebufferCompression)
+		{
+			TexFlags |= TexCreate_LossyCompressionLowBitrate;
+		}
 	}
 
 	FRDGTextureDesc CreateInfo = FRDGTextureDesc::Create2D(
 		PageAtlasSize,
-		bCompressed ? Config.CompressedFormat : Config.UncompressedFormat,
-		FClearValueBinding::None,
+		Format,
+		FClearValueBinding(FLinearColor(Config.ClearValue)),
 		TexFlags);
 
 	// With UAV aliasing we can directly write into a BC target by overriding UAV format

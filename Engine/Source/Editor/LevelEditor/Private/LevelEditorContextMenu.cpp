@@ -352,6 +352,13 @@ void FLevelEditorContextMenu::RegisterActorContextMenu()
 			);
 
 			Section.AddMenuEntry(
+				FLevelEditorCommands::Get().OpenActorInReferenceViewer,
+				TAttribute<FText>(), // use command's label
+				TAttribute<FText>(), // use command's tooltip
+				FSlateIcon(FAppStyle::GetAppStyleSetName(), "ContentBrowser.ReferenceViewer")
+			);
+
+			Section.AddMenuEntry(
 				FLevelEditorCommands::Get().SaveActor,
 				TAttribute<FText>(), // use command's label
 				TAttribute<FText>(), // use command's tooltip
@@ -978,22 +985,22 @@ void FLevelEditorContextMenu::SummonViewOptionMenu( const TSharedRef< SLevelEdit
 
 	switch (ViewOption)
 	{
-		case LVT_OrthoNegativeXY:
+		case LVT_OrthoBottom:
 			ViewOptionType = EViewOptionType::Bottom;
 			break;
-		case LVT_OrthoNegativeXZ:
+		case LVT_OrthoBack:
 			ViewOptionType = EViewOptionType::Back;
 			break;
-		case LVT_OrthoNegativeYZ:
+		case LVT_OrthoRight:
 			ViewOptionType = EViewOptionType::Right;
 			break;
-		case LVT_OrthoXY:
+		case LVT_OrthoTop:
 			ViewOptionType = EViewOptionType::Top;
 			break;
-		case LVT_OrthoXZ:
+		case LVT_OrthoFront:
 			ViewOptionType = EViewOptionType::Front;
 			break;
-		case LVT_OrthoYZ:
+		case LVT_OrthoLeft:
 			ViewOptionType = EViewOptionType::Left;
 			break;
 		case LVT_Perspective:
@@ -1163,7 +1170,7 @@ class SOnlyExpandsBox : public SBox
 protected:
 	virtual FVector2D ComputeDesiredSize(float LayoutScaleMultiplier) const override
 	{
-		FVector2D RequestedDesiredSize = SBox::ComputeDesiredSize(LayoutScaleMultiplier);
+		UE::Slate::FDeprecateVector2DResult RequestedDesiredSize = UE::Slate::CastToVector2f(SBox::ComputeDesiredSize(LayoutScaleMultiplier));
 		if (RequestedDesiredSize.X > MaxPreviousWidth)
 		{
 			MaxPreviousWidth = RequestedDesiredSize.X;

@@ -45,7 +45,7 @@ namespace UE::Sequencer
 }
 
 FMovieSceneTrackEditor::FMovieSceneTrackEditor(TSharedRef<ISequencer> InSequencer)
-	: Sequencer(InSequencer)
+	: WeakSequencerPtr(InSequencer)
 { 
 }
 
@@ -55,7 +55,7 @@ FMovieSceneTrackEditor::~FMovieSceneTrackEditor()
 
 UMovieSceneSequence* FMovieSceneTrackEditor::GetMovieSceneSequence() const
 {
-	return Sequencer.Pin()->GetFocusedMovieSceneSequence();
+	return WeakSequencerPtr.Pin()->GetFocusedMovieSceneSequence();
 }
 
 TOptional<FFrameNumber> FMovieSceneTrackEditor::NextKeyTime;
@@ -69,7 +69,7 @@ FFrameNumber FMovieSceneTrackEditor::GetTimeForKey()
 	}
 
 	// Otherwise, key at the current time
-	TSharedPtr<ISequencer> SequencerPin = Sequencer.Pin();
+	TSharedPtr<ISequencer> SequencerPin = WeakSequencerPtr.Pin();
 	return SequencerPin.IsValid() ? SequencerPin->GetLocalTime().Time.FrameNumber : FFrameNumber(0);
 }
 
@@ -87,7 +87,7 @@ void FMovieSceneTrackEditor::EndKeying()
 
 void FMovieSceneTrackEditor::UpdatePlaybackRange()
 {
-	TSharedPtr<ISequencer> SequencerPin = Sequencer.Pin();
+	TSharedPtr<ISequencer> SequencerPin = WeakSequencerPtr.Pin();
 	if( SequencerPin.IsValid()  )
 	{
 		SequencerPin->UpdatePlaybackRange();
@@ -135,26 +135,32 @@ void FMovieSceneTrackEditor::AnimatablePropertyChanged( FOnKeyProperty OnKeyProp
 		if (KeyPropertyResult.bTrackCreated)
 		{
 			// If a track is created evaluate immediately so that the pre-animated state can be stored
-			Sequencer.Pin()->NotifyMovieSceneDataChanged( EMovieSceneDataChangeType::RefreshAllImmediately );
+			WeakSequencerPtr.Pin()->NotifyMovieSceneDataChanged( EMovieSceneDataChangeType::RefreshAllImmediately );
 		}
 		else if (KeyPropertyResult.bTrackModified)
 		{
-			Sequencer.Pin()->NotifyMovieSceneDataChanged( EMovieSceneDataChangeType::MovieSceneStructureItemAdded );
+			WeakSequencerPtr.Pin()->NotifyMovieSceneDataChanged( EMovieSceneDataChangeType::MovieSceneStructureItemAdded );
 		}
 		else if (KeyPropertyResult.bKeyCreated)
 		{
-			Sequencer.Pin()->NotifyMovieSceneDataChanged( EMovieSceneDataChangeType::TrackValueChanged );
+			WeakSequencerPtr.Pin()->NotifyMovieSceneDataChanged( EMovieSceneDataChangeType::TrackValueChanged );
 		}
 		else
 		{
 			// If the only thing we changed as a result of the external change were channel defaults, we suppress automatic
 			// re-evaluation of the sequence for this change to ensure that the object does not have the change immediately overwritten
 			// by animated channels that have keys, but did not have keys added
-			UMovieSceneSequence* FocusedSequence = Sequencer.Pin()->GetFocusedMovieSceneSequence();
+			UMovieSceneSequence* FocusedSequence = WeakSequencerPtr.Pin()->GetFocusedMovieSceneSequence();
 			if (FocusedSequence)
 			{
-				Sequencer.Pin()->SuppressAutoEvaluation(FocusedSequence, FocusedSequence->GetSignature());
+				WeakSequencerPtr.Pin()->SuppressAutoEvaluation(FocusedSequence, FocusedSequence->GetSignature());
 			}
+		}
+
+		// If a handle was created, something new has been added to Sequencer, so its selection state must be synchronized
+		if (KeyPropertyResult.bHandleCreated)
+		{
+			WeakSequencerPtr.Pin()->ExternalSelectionHasChanged();
 		}
 
 		UpdatePlaybackRange();
@@ -193,10 +199,14 @@ FMovieSceneTrackEditor::FFindOrCreateTrackResult FMovieSceneTrackEditor::FindOrC
 	return Result;
 }
 
-
-const TSharedPtr<ISequencer> FMovieSceneTrackEditor::GetSequencer() const
+TSharedPtr<ISequencer> FMovieSceneTrackEditor::GetSequencer() const
 {
-	return Sequencer.Pin();
+	return WeakSequencerPtr.IsValid() ? WeakSequencerPtr.Pin() : nullptr;
+}
+
+FText FMovieSceneTrackEditor::GetDisplayName() const
+{
+	return FText::GetEmpty();
 }
 
 UMovieSceneTrack* FMovieSceneTrackEditor::AddTrack(UMovieScene* FocusedMovieScene, const FGuid& ObjectHandle, TSubclassOf<class UMovieSceneTrack> TrackClass, FName UniqueTypeName)
@@ -206,6 +216,10 @@ UMovieSceneTrack* FMovieSceneTrackEditor::AddTrack(UMovieScene* FocusedMovieScen
 
 void FMovieSceneTrackEditor::BindCommands(TSharedRef<FUICommandList> SequencerCommandBindings) 
 { 
+}
+
+void FMovieSceneTrackEditor::BuildPinnedAddTrackMenu(FMenuBuilder& MenuBuilder)
+{
 }
 
 void FMovieSceneTrackEditor::BuildAddTrackMenu(FMenuBuilder& MenuBuilder) 
@@ -245,6 +259,22 @@ TSharedPtr<SWidget> FMovieSceneTrackEditor::BuildOutlinerColumnWidget(const FBui
 		{
 			return SNew(SKeyAreaEditorSwitcher, TopLevelChannel, Editor);
 		}
+
+		TAttribute<bool> IsHovered = MakeAttributeSP(Params.TreeViewRow, &ISequencerTreeViewRow::IsHovered);
+
+		FBuildEditWidgetParams EditWidgetParams(Params);
+		EditWidgetParams.NodeIsHovered = IsHovered;
+		EditWidgetParams.RowIndex = Params.TrackModel->GetRowIndex();
+		if (Params.ViewModel->FindAncestorOfType<ITrackExtension>())
+		{
+			EditWidgetParams.TrackInsertRowIndex = Params.TrackModel->GetRowIndex();
+		}
+		else if (Track && Track->SupportsMultipleRows())
+		{
+			EditWidgetParams.TrackInsertRowIndex = Track->GetMaxRowIndex() + 1;
+		}
+		TViewModelPtr<IObjectBindingExtension> ObjectBinding = Params.ViewModel->FindAncestorOfType<IObjectBindingExtension>();
+		return BuildOutlinerEditColumnWidget(ObjectBinding ? ObjectBinding->GetObjectGuid() : FGuid(), Track, EditWidgetParams);
 	}
 
 	if (ColumnName == FCommonOutlinerNames::Add)
@@ -327,7 +357,12 @@ TSharedPtr<SWidget> FMovieSceneTrackEditor::BuildOutlinerEditWidget(const FGuid&
 	}
 }
 
-void FMovieSceneTrackEditor::BuildTrackContextMenu(FMenuBuilder& MenuBuilder, UMovieSceneTrack* Track) 
+TSharedPtr<SWidget> FMovieSceneTrackEditor::BuildOutlinerEditColumnWidget(const FGuid& ObjectBinding, UMovieSceneTrack* Track, const FBuildEditWidgetParams& Params)
+{
+	return TSharedPtr<SWidget>();
+}
+
+void FMovieSceneTrackEditor::BuildTrackContextMenu(FMenuBuilder& MenuBuilder, UMovieSceneTrack* Track)
 {
 }
 

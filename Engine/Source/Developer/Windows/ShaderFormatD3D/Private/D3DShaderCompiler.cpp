@@ -234,6 +234,17 @@ static FString D3D11CreateShaderCompileCommandLine(
 		FXCCommandline += FString(TEXT(" /WX"));
 	}
 
+	if (CompileFlags & D3DCOMPILE_DEBUG_NAME_FOR_BINARY)
+	{
+		CompileFlags &= ~D3DCOMPILE_DEBUG_NAME_FOR_BINARY;
+		FXCCommandline += FString(TEXT(" /Zsb"));
+	}
+	else if (CompileFlags & D3DCOMPILE_DEBUG_NAME_FOR_SOURCE)
+	{
+		CompileFlags &= ~D3DCOMPILE_DEBUG_NAME_FOR_SOURCE;
+		FXCCommandline += FString(TEXT(" /Zss"));
+	}
+
 	switch (CompileFlags & SHADER_OPTIMIZATION_LEVEL_MASK)
 	{
 		case D3DCOMPILE_OPTIMIZATION_LEVEL2:
@@ -346,6 +357,18 @@ typedef HRESULT(WINAPI *pD3DStripShader)
 	 __in UINT       uStripFlags,
 	__out ID3DBlob** ppStrippedBlob);
 
+typedef HRESULT(WINAPI *pD3DGetBlobPart)
+	(__in_bcount(SrcDataSize) LPCVOID pSrcData,
+	 __in SIZE_T SrcDataSize,
+	 __in D3D_BLOB_PART Part,
+	 __in UINT Flags,
+	 __out ID3DBlob** ppPart);
+
+typedef HRESULT(WINAPI* pD3DGetDebugInfo)
+	(__in_bcount(SrcDataSize) LPCVOID pSrcData,
+	 __in SIZE_T SrcDataSize,
+	 __out ID3DBlob** ppPart);
+
 #define DEFINE_GUID_FOR_CURRENT_COMPILER(name, l, w1, w2, b1, b2, b3, b4, b5, b6, b7, b8) \
 	static const GUID name = { l, w1, w2, { b1, b2,  b3,  b4,  b5,  b6,  b7,  b8 } }
 
@@ -363,6 +386,8 @@ public:
 	static pD3DReflect GetReflect() { return Instance().Reflect; }
 	static pD3DDisassemble GetDisassemble() { return Instance().Disassemble; }
 	static pD3DStripShader GetStripShader() { return Instance().StripShader; }
+	static pD3DGetBlobPart GetGetBlobPart() { return Instance().GetBlobPart; }
+	static pD3DGetDebugInfo GetGetDebugInfo() { return Instance().GetDebugInfo; }
 
 private:
 	FxcCompilerFunctions()
@@ -377,6 +402,8 @@ private:
 		Reflect = (pD3DReflect)(void*)GetProcAddress(CompilerDLL, "D3DReflect");
 		Disassemble = (pD3DDisassemble)(void*)GetProcAddress(CompilerDLL, "D3DDisassemble");
 		StripShader = (pD3DStripShader)(void*)GetProcAddress(CompilerDLL, "D3DStripShader");
+		GetBlobPart = (pD3DGetBlobPart)(void*)GetProcAddress(CompilerDLL, "D3DGetBlobPart");
+		GetDebugInfo = (pD3DGetDebugInfo)(void*)GetProcAddress(CompilerDLL, "D3DGetDebugInfo");
 	}
 
 	static FxcCompilerFunctions& Instance()
@@ -390,6 +417,8 @@ private:
 	pD3DReflect Reflect = nullptr;
 	pD3DDisassemble Disassemble = nullptr;
 	pD3DStripShader StripShader = nullptr;
+	pD3DGetBlobPart GetBlobPart = nullptr;
+	pD3DGetDebugInfo GetDebugInfo = nullptr;
 };
 
 static int D3DExceptionFilter(bool bCatchException)
@@ -488,7 +517,7 @@ static bool PatchHlslWithReorderedIOVariables(
 
 	// Parse variable names from SPIR-V input
 	TArray<FString> Variables, ParsingErrors;
-	if (!FindEntryPointParameters(OriginalShaderSource, OriginalEntryPoint, StageVariablesStorageClass, Variables, ParsingErrors))
+	if (!FindEntryPointParameters(OriginalShaderSource, OriginalEntryPoint, StageVariablesStorageClass, {}, Variables, ParsingErrors))
 	{
 		for (FString& Error : ParsingErrors)
 		{
@@ -726,8 +755,10 @@ static bool CompileAndProcessD3DShaderFXCExt(
 	const FString& PreprocessedShaderSource,
 	const FString& EntryPointName,
 	const FShaderParameterParser& ShaderParameterParser,
-	const TCHAR* ShaderProfile, bool bSecondPassAferUnusedInputRemoval,
-	TArray<FString>& FilteredErrors, FShaderCompilerOutput& Output)
+	const TCHAR* ShaderProfile,
+	const ED3DShaderModel ShaderModel, 
+	const bool bSecondPassAferUnusedInputRemoval,
+	FShaderCompilerOutput& Output)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(CompileAndProcessD3DShaderFXCExt);
 
@@ -756,6 +787,8 @@ static bool CompileAndProcessD3DShaderFXCExt(
 	pD3DReflect D3DReflectFunc = FxcCompilerFunctions::GetReflect();
 	pD3DDisassemble D3DDisassembleFunc = FxcCompilerFunctions::GetDisassemble();
 	pD3DStripShader D3DStripShaderFunc = FxcCompilerFunctions::GetStripShader();
+	pD3DGetBlobPart D3DGetBlobPartFunc = FxcCompilerFunctions::GetGetBlobPart();
+	pD3DGetDebugInfo D3DGetDebugInfoFunc = FxcCompilerFunctions::GetGetDebugInfo();
 
 	TRefCountPtr<ID3DBlob> Errors;
 
@@ -807,6 +840,15 @@ static bool CompileAndProcessD3DShaderFXCExt(
 
 			CrossCompiler::FShaderConductorContext CompilerContext;
 
+			auto FlushInitialFxcAndNewDxcErrors = [&CompilerContext, &InitialFXCRunFilteredErrors, &Output]() -> void
+			{
+				// Flush new errors from DXC
+				CompilerContext.FlushErrors(Output.Errors);
+
+				// Also flush initial errors from FXC
+				Algo::Transform(InitialFXCRunFilteredErrors, Output.Errors, [](const FString& InInitialError) { return FShaderCompilerError(*InInitialError); });
+			};
+
 			// Load shader source into compiler context
 			const EShaderFrequency Frequency = (EShaderFrequency)Input.Target.Frequency;
 			CompilerContext.LoadSource(PreprocessedShaderSource, Input.VirtualSourceFilePath, EntryPointName, Frequency);
@@ -823,7 +865,7 @@ static bool CompileAndProcessD3DShaderFXCExt(
 			FSpirv Spirv;
 			if (!CompilerContext.CompileHlslToSpirv(Options, Spirv.Data))
 			{
-				CompilerContext.FlushErrors(Output.Errors);
+				FlushInitialFxcAndNewDxcErrors();
 				return false;
 			}
 
@@ -832,7 +874,6 @@ static bool CompileAndProcessD3DShaderFXCExt(
 			TargetDesc.Language = CrossCompiler::EShaderConductorLanguage::Hlsl;
 			TargetDesc.Version = 50;
 
-			PRAGMA_DISABLE_DEPRECATION_WARNINGS		// FShaderCompilerDefinitions will be made internal in the future, marked deprecated until then
 			TargetDesc.CompileFlags->SetDefine(TEXT("implicit_resource_binding"), 1);
 			TargetDesc.CompileFlags->SetDefine(TEXT("reconstruct_global_uniforms"), 1);
 			TargetDesc.CompileFlags->SetDefine(TEXT("reconstruct_cbuffer_names"), 1);
@@ -840,7 +881,6 @@ static bool CompileAndProcessD3DShaderFXCExt(
 			TargetDesc.CompileFlags->SetDefine(TEXT("force_zero_initialized_variables"), 1);
 			TargetDesc.CompileFlags->SetDefine(TEXT("relax_nan_checks"), 1);
 			TargetDesc.CompileFlags->SetDefine(TEXT("preserve_structured_buffers"), 1);
-			PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 			// Patch SPIR-V for workarounds to prevent potential additional FXC failures
 			PatchSpirvForPrecompilation(Spirv);
@@ -848,7 +888,7 @@ static bool CompileAndProcessD3DShaderFXCExt(
 			TArray<ANSICHAR> CrossCompiledSource;
 			if (!CompilerContext.CompileSpirvToSourceAnsi(Options, TargetDesc, Spirv.GetByteData(), Spirv.GetByteSize(), CrossCompiledSource))
 			{
-				CompilerContext.FlushErrors(Output.Errors);
+				FlushInitialFxcAndNewDxcErrors();
 				return false;
 			}
 
@@ -893,6 +933,12 @@ static bool CompileAndProcessD3DShaderFXCExt(
 				);
 			};
 
+			if (Input.Environment.CompilerFlags.Contains(CFLAG_OutputAnalysisArtifacts) && !bSecondPassAferUnusedInputRemoval)
+			{
+				// Add disassembly string to reflection output
+				Output.AddStatistic<FString>(TEXT("Optimized HLSL-2018"), ANSI_TO_TCHAR(CrossCompiledSource.GetData()), FGenericShaderStat::EFlags::Hidden, FShaderStatTagNames::AnalysisArtifactsName);
+			}
+
 			// Compile again with FXC - 1st try
 			const uint32 CompileFlagsNoWarningsAsErrors = CompileFlags & (~D3DCOMPILE_WARNINGS_ARE_ERRORS);
 			Result = CompileCrossCompiledHlsl(CrossCompiledSource, CompileFlagsNoWarningsAsErrors);
@@ -934,15 +980,44 @@ static bool CompileAndProcessD3DShaderFXCExt(
 	}
 	else
 	{
-		FilteredErrors.Add(TEXT("Couldn't find D3D shader compiler DLL"));
+		FShaderCompilerError NewError;
+		NewError.StrippedErrorMessage = TEXT("Couldn't find D3D shader compiler DLL");
+		Output.Errors.Add(NewError);
 		Result = E_FAIL;
 	}
 
 	// Filter any errors.
+	TArray<FString> FilteredErrors;
 	void* ErrorBuffer = Errors ? Errors->GetBufferPointer() : NULL;
 	if (ErrorBuffer)
 	{
 		D3D11FilterShaderCompileWarnings(ANSI_TO_TCHAR(ErrorBuffer), FilteredErrors);
+
+		// Process errors
+		for (int32 ErrorIndex = 0; ErrorIndex < FilteredErrors.Num(); ErrorIndex++)
+		{
+			const FString& CurrentError = FilteredErrors[ErrorIndex];
+			FShaderCompilerError NewError;
+
+			// Extract filename and line number from FXC output with format:
+			// "d:\Project\Binaries\BasePassPixelShader(30,7): error X3000: invalid target or usage string"
+			int32 FirstParenIndex = CurrentError.Find(TEXT("("));
+			int32 LastParenIndex = CurrentError.Find(TEXT("):"));
+			if (FirstParenIndex != INDEX_NONE &&
+				LastParenIndex != INDEX_NONE &&
+				LastParenIndex > FirstParenIndex)
+			{
+				// Extract and store error message with source filename
+				NewError.ErrorVirtualFilePath = CurrentError.Left(FirstParenIndex);
+				NewError.ErrorLineString = CurrentError.Mid(FirstParenIndex + 1, LastParenIndex - FirstParenIndex - FCString::Strlen(TEXT("(")));
+				NewError.StrippedErrorMessage = CurrentError.Right(CurrentError.Len() - LastParenIndex - FCString::Strlen(TEXT("):")));
+			}
+			else
+			{
+				NewError.StrippedErrorMessage = CurrentError;
+			}
+			Output.Errors.Add(NewError);
+		}
 	}
 
 	// Fail the compilation if certain extended features are being used, since those are not supported on all D3D11 cards.
@@ -970,7 +1045,9 @@ static bool CompileAndProcessD3DShaderFXCExt(
 					// dcl_globalFlags will contain enableDoublePrecisionFloatOps when the shader uses doubles, even though the docs on dcl_globalFlags don't say anything about this
 					if (DisassemblyStringW.Contains(TEXT("enableDoublePrecisionFloatOps")))
 					{
-						FilteredErrors.Add(TEXT("Shader uses double precision floats, which are not supported on all D3D11 hardware!"));
+						FShaderCompilerError NewError;
+						NewError.StrippedErrorMessage = TEXT("Shader uses double precision floats, which are not supported on all D3D11 hardware!");
+						Output.Errors.Add(NewError);
 						return false;
 					}
 				}
@@ -984,7 +1061,9 @@ static bool CompileAndProcessD3DShaderFXCExt(
 					// https://docs.microsoft.com/en-us/windows/win32/direct3ddxgi/format-support-for-direct3d-11-0-feature-level-hardware
 					if (DisassemblyStringW.Contains(TEXT("Typed UAV Load Additional Formats")))
 					{
-						FilteredErrors.Add(TEXT("Shader uses UAV loads from additional typed formats, which are not supported on all D3D11 hardware! Set r.D3D.CheckedForTypedUAVs=0 if you want to allow typed UAV loads for your project, or individual shaders can opt-in by specifying CFLAG_AllowTypedUAVLoads."));
+						FShaderCompilerError NewError;
+						NewError.StrippedErrorMessage = TEXT("Shader uses UAV loads from additional typed formats, which are not supported on all D3D11 hardware! Set r.D3D.CheckedForTypedUAVs=0 if you want to allow typed UAV loads for your project, or individual shaders can opt-in by specifying CFLAG_AllowTypedUAVLoads.");
+						Output.Errors.Add(NewError);
 						return false;
 					}
 				}
@@ -1019,128 +1098,50 @@ static bool CompileAndProcessD3DShaderFXCExt(
 			D3D11_SHADER_DESC ShaderDesc;
 			Reflector->GetDesc(&ShaderDesc);
 
-			if (Input.Target.Frequency == SF_Pixel)
+			// Remove unused interpolators from pixel shader 
+			// (propagated to corresponding VS from pipeline by later setting Output.bSupportsQueryingUsedAttributes and Output.UsedAttributes)
 			{
-				bool bFoundUnused = false;
-				for (uint32 Index = 0; Index < ShaderDesc.InputParameters; ++Index)
+				ShaderCompileLambdaType ShaderCompileLambda = [CompileFlags](
+					const FShaderCompilerInput& Input,
+					const FString& PreprocessedShaderSource,
+					const FString& EntryPointName,
+					const FShaderParameterParser& ShaderParameterParser,
+					const TCHAR* ShaderProfile,
+					const ED3DShaderModel ShaderModel,
+					const bool bProcessingSecondTime,
+					FShaderCompilerOutput& Output)
+					{
+						return CompileAndProcessD3DShaderFXCExt(
+							CompileFlags,
+							Input,
+							PreprocessedShaderSource,
+							EntryPointName,
+							ShaderParameterParser,
+							ShaderProfile,
+							ShaderModel,
+							bProcessingSecondTime,
+							Output);
+					};
+
+				bool CompileResult = false;
+				const bool RemovedUnusedInterpolatorsApplied =
+					RemoveUnusedInterpolators<ShaderCompilerType::FXC, ShaderCompileLambdaType,
+					ID3D11ShaderReflection, D3D11_SHADER_DESC, D3D11_SIGNATURE_PARAMETER_DESC>(
+						Input,
+						PreprocessedShaderSource,
+						EntryPointName,
+						ShaderParameterParser,
+						ShaderProfile,
+						ShaderModel,
+						bSecondPassAferUnusedInputRemoval,
+						CompileData,
+						Reflector,
+						ShaderCompileLambda,
+						Output,
+						CompileResult);
+				if (RemovedUnusedInterpolatorsApplied)
 				{
-					// VC++ horrible hack: Runtime ESP checks get confused and fail for some reason calling Reflector->GetInputParameterDesc() (because it comes from another DLL?)
-					// so "guard it" using the middle of an array; it's been confirmed NO corruption is really happening.
-					D3D11_SIGNATURE_PARAMETER_DESC ParamDescs[3];
-					D3D11_SIGNATURE_PARAMETER_DESC& ParamDesc = ParamDescs[1];
-					Reflector->GetInputParameterDesc(Index, &ParamDesc);
-					if (ParamDesc.SystemValueType == D3D_NAME_UNDEFINED)
-					{
-						if (ParamDesc.ReadWriteMask != 0)
-						{
-							FString SemanticName = ANSI_TO_TCHAR(ParamDesc.SemanticName);
-
-							CompileData.ShaderInputs.AddUnique(SemanticName);
-
-							// Add the number (for the case of TEXCOORD)
-							FString SemanticIndexName = FString::Printf(TEXT("%s%d"), *SemanticName, ParamDesc.SemanticIndex);
-							CompileData.ShaderInputs.AddUnique(SemanticIndexName);
-
-							// Add _centroid
-							CompileData.ShaderInputs.AddUnique(SemanticName + TEXT("_centroid"));
-							CompileData.ShaderInputs.AddUnique(SemanticIndexName + TEXT("_centroid"));
-						}
-						else
-						{
-							bFoundUnused = true;
-						}
-					}
-					else
-					{
-						//if (ParamDesc.ReadWriteMask != 0)
-						{
-							// Keep system values
-							CompileData.ShaderInputs.AddUnique(FString(ANSI_TO_TCHAR(ParamDesc.SemanticName)));
-						}
-					}
-				}
-
-				if (Input.Environment.CompilerFlags.Contains(CFLAG_ForceRemoveUnusedInterpolators) && Input.bCompilingForShaderPipeline && bFoundUnused && !bSecondPassAferUnusedInputRemoval)
-				{
-					// Rewrite the source removing the unused inputs so the bindings will match.
-					// We may need to do this more than once if unused inputs change after the removal. Ie. for complex shaders, what can happen is:
-					// pass1 detects that input A is not used, but input B and C are. Input A is removed, and we recompile (pass2). After the recompilation, we see that Input B is now also unused in pass2 
-					// (it became simpler and the compiler could see through that).
-					// Since unused inputs are passed to the next stage, that will cause us to generate a vertex shader that does not output B, but our pixel shader will still be expecting B on input,
-					// as it was rewritten based on the pass1 results.
-
-					FShaderCompilerOutput OriginalOutput = Output;
-					const int kMaxReasonableAttempts = 64;
-					for (int32 Attempt = 0; Attempt < kMaxReasonableAttempts; ++Attempt)
-					{
-						TArray<FString> RemoveErrors;
-						FString ModifiedShaderSource = PreprocessedShaderSource;
-						FString ModifiedEntryPointName = Input.EntryPointName;
-						if (RemoveUnusedInputs(ModifiedShaderSource, CompileData.ShaderInputs, ModifiedEntryPointName, RemoveErrors))
-						{
-							Output = OriginalOutput;
-							if (!CompileAndProcessD3DShaderFXCExt(CompileFlags, Input, ModifiedShaderSource, ModifiedEntryPointName, ShaderParameterParser, ShaderProfile, true, FilteredErrors, Output))
-							{
-								// if we failed to compile the shader, propagate the error up
-								return false;
-							}
-
-							// check if the ShaderInputs changed - if not, we're done here
-							if (Output.UsedAttributes.Num() == CompileData.ShaderInputs.Num())
-							{
-								Output.ModifiedShaderSource = MoveTemp(ModifiedShaderSource);
-								Output.ModifiedEntryPointName = MoveTemp(ModifiedEntryPointName);
-
-								return true;
-							}
-
-							// second pass cannot use more attributes than previously
-							if (Output.UsedAttributes.Num() > CompileData.ShaderInputs.Num())
-							{
-								UE_LOG(LogD3DShaderCompiler, Warning, TEXT("Second pass had more used attributes (%d) than first pass (%d)"), Output.UsedAttributes.Num(), CompileData.ShaderInputs.Num());
-								FShaderCompilerError NewError;
-								NewError.StrippedErrorMessage = FString::Printf(TEXT("Second pass had more used attributes (%d) than first pass (%d)"), Output.UsedAttributes.Num(), CompileData.ShaderInputs.Num());
-								Output = OriginalOutput;
-								Output.Errors.Add(NewError);
-								break;
-							}
-
-							// if we're about to run out of attempts, report
-							if (Attempt >= kMaxReasonableAttempts - 1)
-							{
-								UE_LOG(LogD3DShaderCompiler, Warning, TEXT("Unable to determine unused inputs after %d attempts (last number of used attributes: %d, previous step:%d)!"),
-									Attempt + 1,
-									Output.UsedAttributes.Num(),
-									CompileData.ShaderInputs.Num()
-									);
-								FShaderCompilerError NewError;
-								NewError.StrippedErrorMessage = FString::Printf(TEXT("Unable to determine unused inputs after %d attempts (last number of used attributes: %d, previous step:%d)!"),
-									Attempt + 1,
-									Output.UsedAttributes.Num(),
-									CompileData.ShaderInputs.Num()
-									);
-								Output = OriginalOutput;
-								Output.Errors.Add(NewError);
-								break;
-							}
-
-							CompileData.ShaderInputs = Output.UsedAttributes;
-							// go around to remove newly identified unused inputs
-						}
-						else
-						{
-							UE_LOG(LogD3DShaderCompiler, Warning, TEXT("Failed to remove unused inputs from shader: %s"), *Input.GenerateShaderName());
-							for (const FString& ErrorMessage : RemoveErrors)
-							{
-								// Add error to shader output but also make sure the error shows up on build farm by emitting a log entry
-								UE_LOG(LogD3DShaderCompiler, Warning, TEXT("%s"), *ErrorMessage);
-								FShaderCompilerError NewError;
-								NewError.StrippedErrorMessage = ErrorMessage;
-								Output.Errors.Add(NewError);
-							}
-							break;
-						}
-					}
+					return CompileResult;
 				}
 			}
 
@@ -1160,13 +1161,22 @@ static bool CompileAndProcessD3DShaderFXCExt(
 		}
 		else
 		{
-			FilteredErrors.Add(TEXT("Couldn't find shader reflection function in D3D Compiler DLL"));
+			FShaderCompilerError NewError;
+			NewError.StrippedErrorMessage = TEXT("Couldn't find shader reflection function in D3D Compiler DLL");
+			Output.Errors.Add(NewError);
 			Result = E_FAIL;
 			Output.bSucceeded = false;
 		}
 		
-		if (!ValidateResourceCounts(CompileData, FilteredErrors))
+		TArray<FString> FilteredErrorsFromResourceCounts;
+		if (!ValidateResourceCounts(CompileData, FilteredErrorsFromResourceCounts))
 		{
+			for (FString& error : FilteredErrorsFromResourceCounts)
+			{
+				FShaderCompilerError NewError;
+				NewError.StrippedErrorMessage = error;
+				Output.Errors.Add(NewError);
+			}
 			Result = E_FAIL;
 			Output.bSucceeded = false;
 		}
@@ -1174,7 +1184,9 @@ static bool CompileAndProcessD3DShaderFXCExt(
 		// Check for resource limits for feature level 11.0
 		if (CompileData.NumUAVs > GD3DMaximumNumUAVs)
 		{
-			FilteredErrors.Add(FString::Printf(TEXT("Number of UAVs exceeded limit: %d slots used, but limit is %d due to maximum feature level 11.0"), CompileData.NumUAVs, GD3DMaximumNumUAVs));
+			FShaderCompilerError NewError;
+			NewError.StrippedErrorMessage = FString::Printf(TEXT("Number of UAVs exceeded limit: %d slots used, but limit is %d due to maximum feature level 11.0"), CompileData.NumUAVs, GD3DMaximumNumUAVs);
+			Output.Errors.Add(NewError);
 			Result = E_FAIL;
 			Output.bSucceeded = false;
 		}
@@ -1182,13 +1194,82 @@ static bool CompileAndProcessD3DShaderFXCExt(
 		// Save results if compilation and reflection succeeded
 		if (Output.bSucceeded)
 		{
-			TRefCountPtr<ID3DBlob> CompressedData;
-
-			if (Input.Environment.CompilerFlags.Contains(CFLAG_GenerateSymbols))
+			if (Input.Environment.CompilerFlags.Contains(CFLAG_OutputAnalysisArtifacts) && !bSecondPassAferUnusedInputRemoval)
 			{
-				CompressedData = Shader;
+				TRefCountPtr<ID3DBlob> Disassembly;
+				if (SUCCEEDED(D3DDisassembleFunc(Shader->GetBufferPointer(), Shader->GetBufferSize(), 0, "", Disassembly.GetInitReference())))
+				{
+					// Convert disassembly from ID3DBlob to FString
+					TArray<ANSICHAR> DisassemblyAnsiString;
+					DisassemblyAnsiString.SetNumUninitialized(Disassembly->GetBufferSize() + 1);
+					FMemory::Memcpy(DisassemblyAnsiString.GetData(), Disassembly->GetBufferPointer(), Disassembly->GetBufferSize());
+					DisassemblyAnsiString[Disassembly->GetBufferSize()] = '\0';
+					FString DisassemblyString(DisassemblyAnsiString);
+
+					// Add disassembly string to reflection output
+					Output.AddStatistic<FString>(TEXT("DXBC"), MoveTemp(DisassemblyString), FGenericShaderStat::EFlags::Hidden, FShaderStatTagNames::AnalysisArtifactsName);
+				}
 			}
-			else if (D3DStripShaderFunc)
+
+			TRefCountPtr<ID3DBlob> CompressedData;
+			TRefCountPtr<ID3DBlob> DebugDataBlob;
+			TRefCountPtr<ID3DBlob> DebugNameBlob;
+			
+			bool bGenerateSymbolsInfo = Input.Environment.CompilerFlags.Contains(CFLAG_GenerateSymbolsInfo);
+			bool bGenerateSymbols = Input.Environment.CompilerFlags.Contains(CFLAG_GenerateSymbols);
+			if ((bGenerateSymbols || bGenerateSymbolsInfo) && D3DGetBlobPartFunc && D3DGetDebugInfoFunc)
+			{
+				Result = D3DGetBlobPartFunc(Shader->GetBufferPointer(), Shader->GetBufferSize(), D3D_BLOB_DEBUG_NAME, 0u, DebugNameBlob.GetInitReference());
+
+				if (SUCCEEDED(Result))
+				{
+					// copypasta from https://devblogs.microsoft.com/pix/using-automatic-shader-pdb-resolution-in-pix/
+					struct ShaderDebugName
+					{
+						uint16_t Flags;       // Reserved, must be set to zero.
+						uint16_t NameLength;  // Length of the debug name, without null terminator.
+						// Followed by NameLength bytes of the UTF-8-encoded name.
+						// Followed by a null terminator.
+						// Followed by [0-3] zero bytes to align to a 4-byte boundary.
+					};
+
+					const ShaderDebugName* DebugNameData = reinterpret_cast<const ShaderDebugName*>(DebugNameBlob->GetBufferPointer());
+					const char* Name = reinterpret_cast<const char*>(DebugNameData + 1);
+
+					FD3DShaderDebugData DebugData;
+					FD3DShaderDebugData::FFile& PdbFile = DebugData.Files.AddDefaulted_GetRef();
+					PdbFile.Name = Name;
+
+					if (bGenerateSymbols)
+					{
+						Result = D3DGetBlobPartFunc(Shader->GetBufferPointer(), Shader->GetBufferSize(), D3D_BLOB_PDB, 0u, DebugDataBlob.GetInitReference());
+						if (SUCCEEDED(Result) && DebugDataBlob->GetBufferSize() > 0)
+						{
+							PdbFile.Contents = MakeArrayViewFromBlob(DebugDataBlob);
+						}
+						else
+						{
+							FShaderCompilerError NewError;
+							NewError.StrippedErrorMessage = TEXT("Symbol generation was requested, but no PDB blob exists in the compiler output.");
+							Output.Errors.Add(NewError);
+							Result = E_FAIL;
+							Output.bSucceeded = false;
+						}
+					}
+
+					FMemoryWriter Ar(Output.ShaderCode.GetSymbolWriteAccess());
+					Ar << DebugData;
+				}
+				else
+				{
+					FShaderCompilerError NewError;
+					NewError.StrippedErrorMessage = TEXT("Symbol or symbols info generation was requested, but no debug name blob exists in the compiler output.");
+					Output.Errors.Add(NewError);
+					Output.bSucceeded = false;
+				}
+			}
+
+			if (D3DStripShaderFunc)
 			{
 				// Strip shader reflection and debug info
 				D3D_SHADER_DATA ShaderData;
@@ -1252,7 +1333,8 @@ bool CompileAndProcessD3DShaderFXC(
 	const FString& InEntryPointName,
 	const FShaderParameterParser& ShaderParameterParser,
 	const TCHAR* ShaderProfile,
-	bool bSecondPassAferUnusedInputRemoval,
+	const ED3DShaderModel ShaderModel,
+	const bool bSecondPassAferUnusedInputRemoval,
 	FShaderCompilerOutput& Output)
 {
 	// @TODO - implement different material path to allow us to remove backwards compatibility flag on sm5 shaders
@@ -1260,9 +1342,21 @@ bool CompileAndProcessD3DShaderFXC(
 		// Unpack uniform matrices as row-major to match the CPU layout.
 		| D3DCOMPILE_PACK_MATRIX_ROW_MAJOR;
 
-	if (Input.Environment.CompilerFlags.Contains(CFLAG_GenerateSymbols))
+	bool bGenerateSymbols = Input.Environment.CompilerFlags.Contains(CFLAG_GenerateSymbols);
+	bool bGenerateSymbolsInfo = Input.Environment.CompilerFlags.Contains(CFLAG_GenerateSymbolsInfo);
+
+	if (bGenerateSymbols || bGenerateSymbolsInfo)
 	{
 		CompileFlags |= D3DCOMPILE_DEBUG;
+
+		if (Input.Environment.CompilerFlags.Contains(CFLAG_AllowUniqueSymbols))
+		{
+			CompileFlags |= D3DCOMPILE_DEBUG_NAME_FOR_SOURCE;
+		}
+		else
+		{
+			CompileFlags |= D3DCOMPILE_DEBUG_NAME_FOR_BINARY;
+		}
 	}
 
 	if (Input.Environment.CompilerFlags.Contains(CFLAG_Debug))
@@ -1283,34 +1377,7 @@ bool CompileAndProcessD3DShaderFXC(
 			CompileFlags |= TranslateCompilerFlagD3D11((ECompilerFlags)Flag);
 		});
 
-	TArray<FString> FilteredErrors;
-	const bool bSuccess = CompileAndProcessD3DShaderFXCExt(CompileFlags, Input, InPreprocessedSource, InEntryPointName, ShaderParameterParser, ShaderProfile, false, FilteredErrors, Output);
-
-	// Process errors
-	for (int32 ErrorIndex = 0; ErrorIndex < FilteredErrors.Num(); ErrorIndex++)
-	{
-		const FString& CurrentError = FilteredErrors[ErrorIndex];
-		FShaderCompilerError NewError;
-
-		// Extract filename and line number from FXC output with format:
-		// "d:\Project\Binaries\BasePassPixelShader(30,7): error X3000: invalid target or usage string"
-		int32 FirstParenIndex = CurrentError.Find(TEXT("("));
-		int32 LastParenIndex = CurrentError.Find(TEXT("):"));
-		if (FirstParenIndex != INDEX_NONE &&
-			LastParenIndex != INDEX_NONE &&
-			LastParenIndex > FirstParenIndex)
-		{
-			// Extract and store error message with source filename
-			NewError.ErrorVirtualFilePath = CurrentError.Left(FirstParenIndex);
-			NewError.ErrorLineString = CurrentError.Mid(FirstParenIndex + 1, LastParenIndex - FirstParenIndex - FCString::Strlen(TEXT("(")));
-			NewError.StrippedErrorMessage = CurrentError.Right(CurrentError.Len() - LastParenIndex - FCString::Strlen(TEXT("):")));
-		}
-		else
-		{
-			NewError.StrippedErrorMessage = CurrentError;
-		}
-		Output.Errors.Add(NewError);
-	}
+	const bool bSuccess = CompileAndProcessD3DShaderFXCExt(CompileFlags, Input, InPreprocessedSource, InEntryPointName, ShaderParameterParser, ShaderProfile, ShaderModel, false, Output);
 
 	return bSuccess;
 }
@@ -1347,18 +1414,17 @@ struct FD3DShaderParameterParserPlatformConfiguration : public FShaderParameterP
 				}
 			}
 
+			// Raytracing shaders need NonUniformResourceIndex because bindless index can be divergent in hit/miss/callable shaders
 			return FString::Printf(TEXT("%s[NonUniformResourceIndex(%.*s)]"),
 				HeapString,
 				IndexString.Len(), IndexString.GetData()
 			);
 		}
-		else
-		{
-			return FString::Printf(TEXT("%s[%.*s]"),
-				HeapString,
-				IndexString.Len(), IndexString.GetData()
-			);
-		}
+			
+		return FString::Printf(TEXT("%s[%.*s]"),
+			HeapString,
+			IndexString.Len(), IndexString.GetData()
+		);
 	}
 	
 	const bool bIsRayTracingShader;
@@ -1459,7 +1525,7 @@ void CompileD3DShader(const FShaderCompilerInput& Input, const FShaderPreprocess
 
 	const bool bSuccess = DoesShaderModelRequireDXC(ShaderModel)
 		? CompileAndProcessD3DShaderDXC(Input, PreprocessedSource, EntryPointName, ShaderParameterParser, ShaderProfile, ShaderModel, false, Output)
-		: CompileAndProcessD3DShaderFXC(Input, PreprocessedSource, EntryPointName, ShaderParameterParser, ShaderProfile, false, Output);
+		: CompileAndProcessD3DShaderFXC(Input, PreprocessedSource, EntryPointName, ShaderParameterParser, ShaderProfile, ShaderModel, false, Output);
 
 	if (!bSuccess && !Output.Errors.Num())
 	{

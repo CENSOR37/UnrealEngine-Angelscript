@@ -220,7 +220,7 @@ enum class EOnlineServices : uint8
 {
 	// Null, Providing minimal functionality when no backend services are required
 	Null,
-	// Epic Online Services
+	// Epic Online Services, merges Epic Account Services and Epic Game Services. Note this will be deprecated in favor of separating out the services
 	Epic,
 	// Xbox services
 	Xbox,
@@ -246,9 +246,11 @@ enum class EOnlineServices : uint8
 	Oculus,
 	// Tencent
 	Tencent,
+	// Epic Account Services (friends, presence, etc)
+	EpicAccount,
+	// Epic Game Services (lobbies, achievements, etc)
+	EpicGame,
 	// Reserved for future use/platform extensions
-	Reserved_14,
-	Reserved_15,
 	Reserved_16,
 	Reserved_17,
 	Reserved_18,
@@ -262,6 +264,18 @@ enum class EOnlineServices : uint8
 	Reserved_26,
 	Reserved_27,
 	// For game specific Online Services
+	// To make use of GameDefined_x, ideally it should do all these steps in module startup:
+	//	1. Read the EOnlineServices value from config, to avoid conflict with any other plugin while keeping it data-driven;
+	//			EOnlineServices XxxServices = EOnlineServices::GameDefined_0;
+	//			FString ConfigStr;
+	//			if (GConfig->GetString(TEXT("OnlineServicesXxx"), TEXT("ServicesEnumEntry"), ConfigStr, GEngineIni))
+	//			{
+	//				LexFromString(XxxServices, *ConfigStr);
+	//			}
+	//	2. Register the factory with that value;
+	//			FOnlineServicesRegistry::Get().RegisterServicesFactory(XxxServices, ...);
+	//	3. Optionally register the alias based on the value read from config  
+	//			RegisterAliasForGameDefined(XxxServices, TEXT("Xxx"));
 	GameDefined_0 = 28,
 	GameDefined_1,
 	GameDefined_2,
@@ -274,6 +288,7 @@ enum class EOnlineServices : uint8
 	Default = 255
 };
 
+COREONLINE_API void RegisterAliasForGameDefined(EOnlineServices Value, const TCHAR* InStr);
 COREONLINE_API const TCHAR* LexToString(EOnlineServices Value);
 COREONLINE_API void LexFromString(EOnlineServices& OutValue, const TCHAR* InStr);
 
@@ -642,6 +657,11 @@ struct FUniqueNetIdWrapper
 		return INDEX_NONE;
 	}
 
+	friend FString LexToString(const FUniqueNetIdWrapper& Value)
+	{
+		return Value.ToString();
+	}
+
 	static FUniqueNetIdWrapper Invalid()
 	{
 		static FUniqueNetIdWrapper InvalidId(nullptr);
@@ -765,7 +785,3 @@ struct FUniqueNetIdKeyFuncs : public DefaultKeyFuncs<FUniqueNetIdRef>
 };
 
 using FUniqueNetIdSet = TSet<FUniqueNetIdRef, FUniqueNetIdKeyFuncs>;
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

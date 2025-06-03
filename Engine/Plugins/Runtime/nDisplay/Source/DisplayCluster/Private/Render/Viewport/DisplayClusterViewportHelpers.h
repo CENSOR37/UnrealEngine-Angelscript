@@ -4,10 +4,6 @@
 #include "CoreMinimal.h"
 #include "PixelFormat.h"
 
-class FDisplayClusterViewportResource;
-class FRHITexture;
-struct FDisplayClusterRenderFrameSettings;
-
 /**
  * Helper class for DC viewports
  */
@@ -19,6 +15,9 @@ public:
 
 	/** Get the minimum allowable texture size used for the nDisplay viewport. */
 	static int32 GetMaxTextureDimension();
+
+	/** Get the maximum allowable texture area that can be used for the nDisplay viewport. */
+	static int32 GetMaxTextureArea();
 
 	/** Get the valid viewport size.
 	* 
@@ -47,15 +46,6 @@ public:
 	*/
 	static FIntPoint ScaleTextureSize(const FIntPoint& InSize, float InMult);
 
-	/** The returned size is smaller than the maximum texture size. The aspect ratio does not change
-	* 
-	* @param InSize - input texture size
-	* @param InMaxTextureDimension - max alloable dimension
-	* 
-	* @return - the same as the input size, or reduced to the InMaxTextureDimension
-	 */
-	static FIntPoint GetTextureSizeLessThanMax(const FIntPoint& InSize, const int32 InMaxTextureDimension);
-
 	/** Find an acceptable multiplier for the texture size
 	* 
 	* @param InSize - in texture size
@@ -73,7 +63,7 @@ public:
 	* 
 	* @return - the mips value to be used.
 	*/
-	static int32 GetMaxTextureNumMips(const FDisplayClusterRenderFrameSettings& InRenderFrameSettings, const int32 InNumMips);
+	static int32 GetMaxTextureNumMips(const struct FDisplayClusterRenderFrameSettings& InRenderFrameSettings, const int32 InNumMips);
 
 	/**
 	 * Getting the default pixel format for preview rendering
@@ -90,16 +80,16 @@ public:
 	* If any rect exceeds the texture size, RHI will crash.
 	* This function adjusts the rects to the size of the textures.
 	* 
-	* @param InSourceTexture - (in) src RHI texture
-	* @param InDestTexture   - (in) dest RHI texture
+	* @param InSourceTextureExtent - (in) Source RHI texture size
+	* @param InDestTextureExtent   - (in) Destination RHI texture size
 	* @param InOutSourceRect - (in, out) src rect
 	* @param InOutDestRect   - (in, out) dest rect
 	* 
 	* @return false, if it isn't possible
 	*/
 	static bool GetValidResourceRectsForResolve(
-		const FRHITexture* InSourceTexture,
-		const FRHITexture* InDestTexture,
+		const FIntPoint& InSourceTextureExtent,
+		const FIntPoint& InDestTextureExtent,
 		FIntRect& InOutSourceRect,
 		FIntRect& InOutDestRect);
 };

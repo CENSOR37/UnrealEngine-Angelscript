@@ -18,7 +18,7 @@ namespace uba
 		bool CreateMemoryWrite(bool allowRead = false, u32 flagsAndAttributes = DefaultAttributes(), u64 size = 0, const tchar* tempPath = nullptr);
 		bool Close(u64* lastWriteTime = nullptr);
 
-		bool Write(const void* data, u64 dataLen, u64 offset = 0);
+		bool Write(const void* data, u64 dataLen, u64 offset = 0, bool lastWrite = false);
 
 		bool OpenRead();
 		bool OpenMemoryRead(u64 offset = 0, bool errorOnFail = true);
@@ -30,9 +30,11 @@ namespace uba
 		inline u64 GetSize() { return m_size; }
 
 		// Can be called if file is opened
-		bool GetFileInformationByHandle(FileInformation& out);
+		bool GetFileBasicInformationByHandle(FileBasicInformation& out);
 
 	private:
+		bool InternalCreateWrite(bool allowRead, u32 flagsAndAttributes, u64 size, const tchar* tempPath, bool isMemoryMap);
+		bool InternalWrite(const void* data, u64 dataLen, u64 offset, bool lastWrite);
 		bool InternalClose(bool success, u64* lastWriteTime);
 		Logger& m_logger;
 		const tchar* m_fileName;
@@ -47,5 +49,9 @@ namespace uba
 		const tchar* m_tempPath = nullptr;
 		u32 m_tempFileIndex = 0;
 		#endif
+
+		u32 m_writeThroughBufferSize = 0;
+		u8* m_writeThroughBuffer = nullptr;
+		u64 m_writeThroughBufferPos = 0;
 	};
 }

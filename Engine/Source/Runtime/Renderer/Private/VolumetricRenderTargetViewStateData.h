@@ -22,6 +22,7 @@ public:
 	~FVolumetricRenderTargetViewStateData();
 
 	void Initialise(
+		FIntPoint& TextureResolutionIn,
 		FIntPoint& ViewRectResolutionIn,
 		int32 Mode,
 		int32 UpsamplingMode,
@@ -34,28 +35,52 @@ public:
 		PreViewExposure = ViewExposure;
 	}
 
-	float GetPrevViewExposure()
+	float GetPrevViewExposure() const 
 	{
 		return PreViewExposure;
+	}
+
+	void SetStartTracingDistance(float InStartTracingDistance)
+	{
+		StartTracingDistance = InStartTracingDistance;
+	}
+	float GetStartTracingDistance() const
+	{
+		return StartTracingDistance;
 	}
 
 	FRDGTextureRef GetOrCreateVolumetricTracingRT(FRDGBuilder& GraphBuilder);
 	FRDGTextureRef GetOrCreateVolumetricSecondaryTracingRT(FRDGBuilder& GraphBuilder);
 	FRDGTextureRef GetOrCreateVolumetricTracingRTDepth(FRDGBuilder& GraphBuilder);
+	FRDGTextureRef GetOrCreateVolumetricTracingRTHoldout(FRDGBuilder& GraphBuilder);
+	FVector2f GetVolumetricTracingUVScale() const;
+	FVector2f GetVolumetricTracingUVMax() const;
 
 	FRDGTextureRef GetDstVolumetricReconstructRT(FRDGBuilder& GraphBuilder);
+	FRDGTextureRef GetDstVolumetricReconstructSecondaryRT(FRDGBuilder& GraphBuilder);
 	FRDGTextureRef GetOrCreateDstVolumetricReconstructRT(FRDGBuilder& GraphBuilder);
+	FRDGTextureRef GetOrCreateDstVolumetricReconstructSecondaryRT(FRDGBuilder& GraphBuilder);
 	FRDGTextureRef GetOrCreateDstVolumetricReconstructRTDepth(FRDGBuilder& GraphBuilder);
+	const FIntPoint& GetDstVolumetricReconstructViewRect() const;
+	FVector2f GetDstVolumetricReconstructUVScale() const;
+	FVector2f GetDstVolumetricReconstructUVMax() const;
 
 	TRefCountPtr<IPooledRenderTarget> GetDstVolumetricReconstructRT();
+	TRefCountPtr<IPooledRenderTarget> GetDstVolumetricReconstructSecondaryRT();
 	TRefCountPtr<IPooledRenderTarget> GetDstVolumetricReconstructRTDepth();
 
 	FRDGTextureRef GetOrCreateSrcVolumetricReconstructRT(FRDGBuilder& GraphBuilder);
+	FRDGTextureRef GetOrCreateSrcVolumetricReconstructSecondaryRT(FRDGBuilder& GraphBuilder);
 	FRDGTextureRef GetOrCreateSrcVolumetricReconstructRTDepth(FRDGBuilder& GraphBuilder);
+	const FIntPoint& GetSrcVolumetricReconstructViewRect() const;
+
+	bool IsValid() const { return bValid; }
 
 	bool GetHistoryValid() const { return bHistoryValid; }
+	bool GetHoldoutValid() const { return bHoldoutValid; }
 	const FIntPoint& GetCurrentVolumetricReconstructRTResolution() const { return VolumetricReconstructRTResolution; }
 	const FIntPoint& GetCurrentVolumetricTracingRTResolution() const { return VolumetricTracingRTResolution; }
+	const FIntPoint& GetCurrentVolumetricTracingViewRect() const { return VolumetricTracingViewRect; }
 	const FIntPoint& GetCurrentTracingPixelOffset() const { return CurrentPixelOffset; }
 	const uint32 GetNoiseFrameIndexModPattern() const { return NoiseFrameIndexModPattern; }
 
@@ -78,7 +103,10 @@ private:
 	uint32 CurrentRT;
 	bool bFirstTimeUsed;
 	bool bHistoryValid;
+	bool bHoldoutValid;
+	bool bValid;
 	float PreViewExposure;
+	float StartTracingDistance;	// The distance at which the tracing starts, and thus the composition can be clipped for pixel closer to that distance.
 
 	int32 FrameId;
 	uint32 NoiseFrameIndex;	// This is only incremented once all Volumetric render target samples have been iterated
@@ -88,14 +116,18 @@ private:
 	FIntPoint FullResolution;
 	FIntPoint VolumetricReconstructRTResolution;
 	FIntPoint VolumetricTracingRTResolution;
+	FIntPoint VolumetricTracingViewRect;
 
 	static constexpr uint32 kRenderTargetCount = 2;
 	TRefCountPtr<IPooledRenderTarget> VolumetricReconstructRT[kRenderTargetCount];
+	TRefCountPtr<IPooledRenderTarget> VolumetricReconstructSecondaryRT[kRenderTargetCount];
 	TRefCountPtr<IPooledRenderTarget> VolumetricReconstructRTDepth[kRenderTargetCount];
+	FIntPoint VolumetricReconstructViewRect[kRenderTargetCount];
 
 	TRefCountPtr<IPooledRenderTarget> VolumetricTracingRT;
 	TRefCountPtr<IPooledRenderTarget> VolumetricSecondaryTracingRT;
 	TRefCountPtr<IPooledRenderTarget> VolumetricTracingRTDepth;
+	TRefCountPtr<IPooledRenderTarget> VolumetricTracingRTHoldout;
 
 	int32 Mode;
 	int32 UpsamplingMode;

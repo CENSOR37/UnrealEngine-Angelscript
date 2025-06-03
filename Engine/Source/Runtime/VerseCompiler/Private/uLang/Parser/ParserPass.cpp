@@ -1,13 +1,14 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "uLang/Parser/ParserPass.h"
 #include "uLang/Common/Common.h"
-#include "uLang/CompilerPasses/CompilerTypes.h" // for SProgramContext, SBuildContext, etc.
 #include "uLang/Common/Misc/Optional.h"
 #include "uLang/Common/Misc/Union.h"
-#include "uLang/Common/Text/Unicode.h"
 #include "uLang/Common/Text/StringUtils.h"
+#include "uLang/Common/Text/Unicode.h"
+#include "uLang/CompilerPasses/CompilerTypes.h" // for SProgramContext, SBuildContext, etc.
+#include "uLang/Parser/ParserPass.h"
 #include "uLang/Parser/VerseGrammar.h"
+#include "uLang/SourceProject/VerseVersion.h"
 
 
 // TODO: (yiliang.siew) Should just fix these warnings in `VerseGrammar.h`.
@@ -47,11 +48,14 @@ namespace uLang
     /// Storage for an accumulated capture of source text from a parse operation.
     struct generate_vst_capture
     {
-        /// The string being captured thus far.
+        /// The string snippet being captured thus far.
         CUTF8StringBuilder String;
 
-        /// The nodes that have been created as part of the string being captured above.
+        /// The significant syntax nodes that have been created as part of the string being captured above.
         TArray<TSRef<Node>> Nodes;  // TSRefArray<Node> seems to give memory leaks during Linux ASAN/UBSAN tests
+        
+        /// These are the full captures for the string that allows reconstruction of `String` from the contents here.
+        TArray<TSRef<Node>> CaptureNodes;
     };
 
     //=================================================================================================
@@ -82,9 +86,10 @@ namespace uLang
         using mode       = Verse::Grammar::mode;
 
         //-------------------------------------------------------------------------------------------------
-        generate_vst(const TSRef<uLang::CDiagnostics>& Diagnostics, const CUTF8String& SnippetPath, const parse_behaviour ParseBehaviour)
-            : _Diagnostics(Diagnostics), _SnippetPath(SnippetPath), _ParseBehaviour(ParseBehaviour)
-        {}
+        generate_vst(const TSRef<uLang::CDiagnostics>& Diagnostics, const CUTF8String& SnippetPath, const parse_behaviour ParseBehaviour, const uint32_t VerseVersion, const uint32_t UploadedAtFNVersion)
+            : _Diagnostics(Diagnostics), _SnippetPath(SnippetPath), _ParseBehaviour(ParseBehaviour), _VerseVersion(VerseVersion), _UploadedAtFNVersion(UploadedAtFNVersion)
+        {
+        }
 
         //-------------------------------------------------------------------------------------------------
         static void SetClausePunctuation(const block_t& InBlock, Clause& InClause)
@@ -865,22 +870,8 @@ namespace uLang
             return BlockAsClause;
         }
 
-        //-------------------------------------------------------------------------------------------------
-        // mode::Open   - Call function that cannot fail: Func(X) / Func of X
-        // mode::Closed   - Call function that may fail:    Func[X] / Func at X
-        // mode::With - Attach specifier to expression: Expr<specifier> / Expr with specifier
-        // mode::None - error if instantiated
-        result_t Call(const snippet& Snippet, mode Mode, const syntax_t& ReceiverSyntax, const block_t& CallBlock) const
+        TSRef<Clause> MakeParameterClause(const block_t& CallBlock) const
         {
-            // Re categorize Mode:with `<>` as syntax element with appended specifier
-            if (Mode == mode::With)
-            {
-                AppendSpecifier(ReceiverSyntax, CallBlock);
-                return ReceiverSyntax;
-            }
-            const SLocus Whence = AsLocus(Snippet);
-            const bool bCanFail = (Mode == mode::Closed);  // Func[]
-
             // This handles adding comments for things like `F(G<#Comment#>) := 0`
             TSRefArray<Node> FinalCallBlockElements;
             bool bUseMutatedBlockElements = false;
@@ -918,10 +909,29 @@ namespace uLang
             }
 
             // Is there a way in which CallBlock.Specifiers may be filled - and then processed?
-            TSRef<Clause> ParametersClause(TSRef<Clause>::New(
+            return TSRef<Clause>::New(
                 bUseMutatedBlockElements ? FinalCallBlockElements : CallBlock.Elements,
                 AsLocus(CallBlock.BlockSnippet),
-                AsClauseForm(CallBlock)));
+                AsClauseForm(CallBlock));
+        }
+
+        //-------------------------------------------------------------------------------------------------
+        // mode::Open   - Call function that cannot fail: Func(X) / Func of X
+        // mode::Closed   - Call function that may fail:    Func[X] / Func at X
+        // mode::With - Attach specifier to expression: Expr<specifier> / Expr with specifier
+        // mode::None - error if instantiated
+        result_t Call(const snippet& Snippet, mode Mode, const syntax_t& ReceiverSyntax, const block_t& CallBlock) const
+        {
+            // Re categorize Mode:with `<>` as syntax element with appended specifier
+            if (Mode == mode::With)
+            {
+                AppendSpecifier(ReceiverSyntax, CallBlock);
+                return ReceiverSyntax;
+            }
+            const SLocus Whence = AsLocus(Snippet);
+            const bool bCanFail = (Mode == mode::Closed);  // Func[]
+
+            TSRef<Clause> ParametersClause = MakeParameterClause(CallBlock);
 
             if (ReceiverSyntax->IsA<PrePostCall>())
             {
@@ -1013,102 +1023,85 @@ namespace uLang
         // Literal string span within quoted string or markup
         result_t StringLiteral(const snippet& Snippet, const capture_t& String) const
         {
+            CUTF8StringBuilder Literal;
             // Note that Snippet is just the string - and not any surrounding double quotes.
-            return TSRef<Verse::Vst::StringLiteral>::New(AsLocus(Snippet), String.String);
+            for (const TSRef<Verse::Vst::Node>& CurrentNode : String.CaptureNodes)
+            {
+                if (CurrentNode->IsA<Verse::Vst::Comment>())
+                {
+                    if (_VerseVersion >= Verse::Version::CommentsAreNotContentInStrings)
+                    {
+                        continue;
+                    }
+                    else
+                    {
+                        AppendGlitch(CurrentNode->Whence(), EDiagnostic::WarnParser_CommentsAreNotContentInStrings);
+                    }
+                }
+                if (const Verse::Vst::CAtom* SyntaxElement = CurrentNode->AsAtomNullable(); SyntaxElement)
+                {
+                    Literal.Append(SyntaxElement->GetSourceText());
+                }
+            }
+            return TSRef<Verse::Vst::StringLiteral>::New(AsLocus(Snippet), Literal.ToStringView());
         }
 
         //-------------------------------------------------------------------------------------------------
         // Form string from StringLiteral, StringInterpolate
         result_t String(const snippet& Snippet, const syntaxes_t& Splices) const
         {
-            const int32_t SpliceNum = Splices.Num();
-
-            //~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-            // Empty string
-            if (SpliceNum == 0)
+            // Special case empty or literal strings without any interpolants to just produce a StringLiteral node.
+            if (Splices.Num() == 0)
             {
                 return TSRef<Verse::Vst::StringLiteral>::New(AsLocus(Snippet), "");
             }
+            else if (Splices.Num() == 1 && Splices[0]->IsA<Verse::Vst::StringLiteral>())
+            {
+                return Splices[0];
+            }
 
             // Note that Snippet includes any surrounding double quotes so crop so that it is similar to `StringLiteral()`
-            snippet UnquotedSnipppet = CropSnippet1(Snippet);
-            SLocus  UnquotedLocus = AsLocus(UnquotedSnipppet);
-
-            //~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-            // Simple string literal or single interpolated value like "{SomeInt}"
-            if (SpliceNum == 1)
-            {
-                if(Splices[0]->IsA<Verse::Vst::StringLiteral>())
-                {
-                    return Splices[0];
-                }
-                else
-                {
-                    // Wrap in a InterpolatedString node so extra processing can be done on it
-                    const TSRef<InterpolatedString> InterpolatedStringNode = TSRef<InterpolatedString>::New(UnquotedLocus, AsStringView(UnquotedSnipppet.Text));
-                    InterpolatedStringNode->AppendChild(Splices[0]);
-                    return InterpolatedStringNode;
-                }
-            }
-            //~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-            // Interpolated string
-            result_t CallResult = Call(UnquotedSnipppet, mode::Open, TSRef<Identifier>::New(ConcatenateIdentifierText, AsLocus0(UnquotedSnipppet)), block_t{UnquotedSnipppet, Splices});
-            if (!CallResult)
-            {
-                return CallResult;
-            }
-
-            // Force the clause for the interpolated string to have no semicolons or newlines, since that would not be valid syntax anyway.
-            const Node* PPC = CallResult->Get();
-            if (PPC->IsA<PrePostCall>() && PPC->GetChildren()[1]->IsA<Verse::Vst::Clause>())
-            {
-                PPC->GetChildren()[1]->As<Verse::Vst::Clause>().SetForm(Verse::Vst::Clause::EForm::NoSemicolonOrNewline);
-            }
+            snippet UnquotedSnippet = CropSnippet1(Snippet);
+            SLocus  UnquotedLocus = AsLocus(UnquotedSnippet);
 
             // Wrap in a InterpolatedString node so extra processing can be done on it
-            const TSRef<InterpolatedString> InterpolatedStringNode = TSRef<InterpolatedString>::New(UnquotedLocus, AsStringView(UnquotedSnipppet.Text));
-            InterpolatedStringNode->AppendChild(*CallResult);
+            const TSRef<InterpolatedString> InterpolatedStringNode = TSRef<InterpolatedString>::New(UnquotedLocus);
+            InterpolatedStringNode->AppendChildren(Splices);
 
             return InterpolatedStringNode;
-
         }
 
         //-------------------------------------------------------------------------------------------------
         // Interpolation expression within quoted string or markup
         result_t StringInterpolate(const snippet& Snippet, place Place, bool bBrace, const block_t& Block) const
         {
-            if (Place == place::String)
-            {
-                // Can make different call than `ToString()` here if needed.
-                //if (Block.Elements.IsFilled() && Block.Elements.Last()->IsA<CharLiteral>() && Block.Elements.Last()->As<CharLiteral>()._Format == CharLiteral::EFormat::UnicodeCodePoint)
-                //{
-                //    // Cannot use `ToString` because it conflicts with other types via overloading.
-                //    return Call(Snippet, mode::Open, TSRef<Identifier>::New("ToStringFromChar32", AsLocus0(Snippet)), Block);
-                //}
-                // Generate conversion call here:
-                return Call(Snippet, mode::Open, TSRef<Identifier>::New(ToStringIdentifierText, AsLocus0(Snippet)), Block);
-            }
-
-            if (Place != place::Content)
-            {
-                return NewGlitch(
-                    AsLocus(Snippet),
-                    EDiagnostic::ErrSyntax_Unimplemented,
-                    CUTF8String(
-                        "`%.*s` %s is not supported here",
-                        Verse::Grammar::Length(Snippet.Text),
-                        Snippet.Text.Start,
-                        bBrace ? "interpolation" : "markup"));
-            }
-
-            // Seems like markup
-            return Call(Snippet, mode::Open, TSRef<Identifier>::New("ToMarkup", AsLocus0(Snippet)), Block);
+            TSRef<Interpolant> InterpolantNode = TSRef<Interpolant>::New(AsLocus(Snippet));
+            InterpolantNode->AppendChild(MakeParameterClause(Block));
+            return InterpolantNode;
         }
 
         //-------------------------------------------------------------------------------------------------
         // Span of text whose meaning is defined by place
         void Text(capture_t& Capture, const snippet& Snippet, place Place) const
         {
+            // NOTE: (yiliang.siew) We capture the strings here temporarily as nodes, so that we have locus information
+            // when later deciding if we are filtering the contents of the string in the `StringLiteral` callback.
+            switch (Place)
+            {
+                case Verse::Grammar::place::UTF8:
+                case Verse::Grammar::place::Printable:
+                case Verse::Grammar::place::Space:
+                case Verse::Grammar::place::String:
+                case Verse::Grammar::place::Content:
+                    Capture.CaptureNodes.Add(TSRef<Verse::Vst::StringLiteral>::New(AsLocus(Snippet), AsStringView(Snippet.Text)));
+                    break;
+                // We already create specific node types for these capture place types.
+                case Verse::Grammar::place::BlockCmt:
+                case Verse::Grammar::place::LineCmt:
+                case Verse::Grammar::place::IndCmt:
+                default:
+                    break;
+            }
             Capture.String.Append(AsStringView(Snippet.Text));
         }
 
@@ -1122,6 +1115,7 @@ namespace uLang
                 char8 Char8 = Backslashed == 'n' ? '\n' : Backslashed == 'r' ? '\r' : Backslashed == 't' ? '\t' : Backslashed;
 
                 Capture.String.Append(Char8);
+                Capture.CaptureNodes.Add(TSRef<Verse::Vst::StringLiteral>::New(AsLocus(Snippet), AsString(Char8)));
             }
             else
             {
@@ -1889,7 +1883,23 @@ namespace uLang
                     {
                         AppendGlitch(TokenWhence, EDiagnostic::ErrSyntax_DanglingEquals, "Dangling `=` assignment with no expressions or empty braced block `{}` on its right hand side.");
                     }
-
+                    else if (Length(RightBlock.BlockSnippet.Text) > 0 && Left->GetElementType() == NodeType::Mutation)
+                    {
+                        const char8 NextChar = RightBlock.BlockSnippet.Text.Start[0];
+                        switch (NextChar)
+                        {
+                        case '+': case '-': case '*': case '/':
+                            AppendGlitch(TokenWhence,
+                                         EDiagnostic::WarnParser_SpaceBetweenEqualsAndUnary,
+                                         CUTF8String("'=%c' is not an operator; did you mean '%c='? "
+                                                     "(Or add a space after '=' to silence this warning.)",
+                                                     NextChar,
+                                                     NextChar));
+                            break;
+                        default:
+                            break;
+                        }
+                    }
                     // Note that `X:t=V` parses as `(X):=((:t)=V)` which is rearranged to `(X:t):=(V)` in `DefineFromType()`
                     return TSRef<Assignment>::New(Whence, Left, Assignment::EOp::assign, RightExpr);
 
@@ -2460,9 +2470,16 @@ namespace uLang
         }
 
         //-------------------------------------------------------------------------------------------------
-        static CUTF8StringView AsStringView(text InText)
+        static CUTF8StringView AsStringView(const text InText)
         {
             return CUTF8StringView(reinterpret_cast<const UTF8Char *>(InText.Start), reinterpret_cast<const UTF8Char *>(InText.Stop));
+        }
+
+        static CUTF8String AsString(const char8 InChar)
+        {
+            UTF8Char U8Char;
+            memcpy(&U8Char, &InChar, sizeof(UTF8Char));
+            return CUTF8String("%c", U8Char);
         }
 
         //-------------------------------------------------------------------------------------------------
@@ -2598,15 +2615,19 @@ namespace uLang
         /// The behaviour that has been set for this current parse operation.
         parse_behaviour _ParseBehaviour;
 
+        /// These control backwards-compatible changes in the generator 
+        const uint32_t _VerseVersion;
+        const uint32_t _UploadedAtFNVersion;
+
     };  // generate_vst
 
     //-------------------------------------------------------------------------------------------------
-    void CParserPass::ProcessSnippet(const TSRef<Verse::Vst::Snippet>& OutVst, const CUTF8StringView& TextSnippet, const SBuildContext& BuildContext) const
+    void CParserPass::ProcessSnippet(const TSRef<Verse::Vst::Snippet>& OutVst, const CUTF8StringView& TextSnippet, const SBuildContext& BuildContext, const uint32_t VerseVersion, const uint32_t UploadedAtFNVersion) const
     {
         OutVst->Empty();
 
         NodeArray VstRoot;
-        generate_vst VstGenerator(BuildContext._Diagnostics, OutVst->_Path, generate_vst::parse_behaviour::ParseAll);
+        generate_vst VstGenerator(BuildContext._Diagnostics, OutVst->_Path, generate_vst::parse_behaviour::ParseAll, VerseVersion, UploadedAtFNVersion);
 
         CUTF8String NullTerminatedString = TextSnippet;
 

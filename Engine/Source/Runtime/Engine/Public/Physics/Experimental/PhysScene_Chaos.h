@@ -26,8 +26,10 @@
 
 class UPrimitiveComponent;
 
+class IAsyncPhysicsStateProcessor;
 class AdvanceOneTimeStepTask;
 class IPhysicsReplication;
+class IPhysicsReplicationLOD;
 class FPhysicsReplicationCache;
 class FPhysInterface_Chaos;
 class FChaosSolversModule;
@@ -46,6 +48,7 @@ class AWorldSettings;
 class FPhysicsReplicationFactory;
 class FContactModifyCallbackFactory;
 struct FConstraintInstanceBase;
+struct FPhysScene_AsyncPhysicsStateJobQueue;
 
 namespace Chaos
 {
@@ -70,6 +73,7 @@ namespace Chaos
 	template <typename T>
 	class TArrayCollectionArray;
 
+	struct FSerializedDataBuffer;
 }
 
 extern int32 GEnableKinematicDeferralStartPhysicsCondition;
@@ -164,12 +168,16 @@ public:
 	ENGINE_API void RemoveObject(FGeometryCollectionPhysicsProxy* InObject);
 	ENGINE_API void RemoveObject(Chaos::FClusterUnionPhysicsProxy* InObject);
 
+	void PushPendingSerializedStateForObject(UObject* InComponent, Chaos::FSerializedDataBufferPtr&& InState);
+	Chaos::FSerializedDataBufferPtr PopPendingSerializedStateForObject(UObject* InComponent);
+
 	ENGINE_API IPhysicsReplication* GetPhysicsReplication();
 
 	ENGINE_API IPhysicsReplication* CreatePhysicsReplication();
 
-	UE_DEPRECATED(5.3, "If possible, avoid directly setting physics replication at runtime - this function will take ownership of the IPhysicsReplication's lifetime. Instead, specify a PhysicsReplication factory and if you must change the replication class at runtime run RecreatePhysicsReplication after having set the factory.")
-	ENGINE_API void SetPhysicsReplication(IPhysicsReplication* InPhysicsReplication);
+	ENGINE_API IPhysicsReplicationLOD* GetPhysicsReplicationLOD();
+
+	ENGINE_API IPhysicsReplicationLOD* CreatePhysicsReplicationLOD();
 
 	ENGINE_API virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
 	/** Given a solver object, returns its associated component. */
@@ -261,6 +269,13 @@ public:
 	ENGINE_API void RemoveDeferredPhysicsStateCreation(UPrimitiveComponent* Component);
 	ENGINE_API void ProcessDeferredCreatePhysicsState();
 
+	ENGINE_API static bool SupportsAsyncPhysicsStateCreation();
+	ENGINE_API static bool SupportsAsyncPhysicsStateDestruction();
+	ENGINE_API bool PushAsyncCreatePhysicsStateJob(IAsyncPhysicsStateProcessor* Processor);
+	ENGINE_API bool PushAsyncDestroyPhysicsStateJob(IAsyncPhysicsStateProcessor* Processor);
+	ENGINE_API void RemoveAsyncPhysicsStateJobs(IAsyncPhysicsStateProcessor* Processor);
+	ENGINE_API void ProcessAsyncPhysicsStateJobs(bool bWaitForCompletion = false);
+
 	UChaosEventRelay* GetChaosEventRelay() const { return ChaosEventRelay.Get(); }
 
 	/** Get cached state for replication, if no state is cached RegisterForReplicationCache() is called */
@@ -270,10 +285,10 @@ public:
 	ENGINE_API void RegisterForReplicationCache(UPrimitiveComponent* RootComponent);
 
 	UE_DEPRECATED(5.5, "Deprecated, ReplicationCache has been moved to FPhysicsReplicationCache and it's getting populated automatically. Use GetStateFromReplicationCache() and RegisterForReplicationCache() to use the replication cache. ")
-	ENGINE_API void PopulateReplicationCache(const int32 PhysicsStep) { }
+	void PopulateReplicationCache(const int32 PhysicsStep) { }
 
 	/** Get the FPhysicsReplicationCache */
-	ENGINE_API FPhysicsReplicationCache* GetPhysicsReplicationCache()
+	FPhysicsReplicationCache* GetPhysicsReplicationCache()
 	{
 		// Create the physics replication cache if not already created
 		CreatePhysicsReplicationCache();
@@ -339,6 +354,9 @@ public:
 	};
 
 private:
+	
+	TMap<UObject*, Chaos::FSerializedDataBufferPtr> PendingMigratedPhysicsStateByComponent;
+
 	TUniquePtr<FPhysicsReplicationCache> PhysicsReplicationCache;
 
 	TSet<UPrimitiveComponent*> CollisionEventRegistrations;
@@ -380,8 +398,11 @@ private:
 	ENGINE_API void HandleRemovalEvents(const Chaos::FRemovalEventData& Event);
 	ENGINE_API void HandleCrumblingEvents(const Chaos::FCrumblingEventData& Event);
 
-	/** Replication manager that updates physics bodies towards replicated physics state */
+	/** Physics Replication manager which updates physics particles state to replicate towards networked target states */
 	TUniquePtr<IPhysicsReplication> PhysicsReplication;
+
+	/** Physics Replication "Level of Detail" that recommends physics replication mode and how much forward prediction should be applied for replicated physics particles */
+	TUniquePtr<IPhysicsReplicationLOD> PhysicsReplicationLOD;
 
 #if CHAOS_WITH_PAUSABLE_SOLVER
 	/** Callback that checks the status of the world settings for this scene before pausing/unpausing its solver. */
@@ -448,8 +469,14 @@ private:
 
 	TSet<UPrimitiveComponent*> DeferredCreatePhysicsStateComponents;
 
-	// RWLock for for thread safe access to PhysicsProxyToComponentMap and ComponentToPhysicsProxyMap.
+	// Queue used to create/destroy physics state asynchronously.
+	TUniquePtr<FPhysScene_AsyncPhysicsStateJobQueue> AsyncPhysicsStateJobQueue;
+
+	// RWLock for thread safe access to PhysicsProxyToComponentMap and ComponentToPhysicsProxyMap.
 	mutable FRWLock PhysicsProxyComponentMapsLock;
+
+	// RWLock for thread safe access to CollisionEventRegistrations
+	mutable FRWLock CollisionEventRegistrationsLock;
 
 	//Body Instances
 	TUniquePtr<Chaos::TArrayCollectionArray<FBodyInstance*>> BodyInstances;
@@ -490,4 +517,3 @@ private:
 	friend struct ChaosInterface::FScopedSceneReadLock;
 	friend struct FScopedSceneLock_Chaos;
 };
-

@@ -19,12 +19,17 @@ namespace BuildPatchServices
 		{
 		}
 
+		virtual void SendMessage(FGenericMessage Message) override
+		{
+		}
+
 		virtual void PumpMessages() override
 		{
 		}
 
-		virtual void SendRequest(FChunkUriRequest Request, TFunction<void(FChunkUriResponse)> OnResponse) override
+		virtual bool SendRequest(FChunkUriRequest Request, TFunction<void(FChunkUriResponse)> OnResponse) override
 		{
+			return false;
 		}
 
 		virtual void RegisterMessageHandler(FMessageHandler* MessageHandler) override

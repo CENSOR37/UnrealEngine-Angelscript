@@ -2,6 +2,7 @@
 
 #include "MassEntitySubsystem.h"
 #include "HAL/IConsoleManager.h"
+#include "Engine/World.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MassEntitySubsystem)
 
@@ -35,9 +36,10 @@ namespace UE::Mass::Private
 		};
 	}
 }
-//////////////////////////////////////////////////////////////////////
-// UMassEntitySubsystem
 
+//-----------------------------------------------------------------------------
+// UMassEntitySubsystem
+//-----------------------------------------------------------------------------
 UMassEntitySubsystem::UMassEntitySubsystem()
 	: EntityManager(MakeShareable(new FMassEntityManager(this)))
 {
@@ -55,7 +57,7 @@ void UMassEntitySubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	Super::Initialize(Collection);
 
 	FMassEntityManagerStorageInitParams InitializationParams;
-	
+#if WITH_MASS_CONCURRENT_RESERVE
 	if (UE::Mass::Private::bEnableMassConcurrentReserveRuntime)
 	{
 		InitializationParams.Emplace<FMassEntityManager_InitParams_Concurrent>(
@@ -66,12 +68,15 @@ void UMassEntitySubsystem::Initialize(FSubsystemCollectionBase& Collection)
 			});
 	}
 	else
+#endif // WITH_MASS_CONCURRENT_RESERVE
 	{
 		InitializationParams.Emplace<FMassEntityManager_InitParams_SingleThreaded>();
 	}
 	
 	EntityManager->Initialize(InitializationParams);
 	HandleLateCreation();
+
+	UE::Mass::Subsystems::RegisterSubsystemType(EntityManager.ToSharedRef(), GetClass(), UE::Mass::FSubsystemTypeTraits::Make<UMassEntitySubsystem>());
 }
 
 void UMassEntitySubsystem::PostInitialize()
@@ -90,9 +95,9 @@ void UMassEntitySubsystem::Deinitialize()
 }
 
 #if WITH_MASSENTITY_DEBUG
-//////////////////////////////////////////////////////////////////////
+//-----------------------------------------------------------------------------
 // Debug commands
-
+//-----------------------------------------------------------------------------
 FAutoConsoleCommandWithWorldArgsAndOutputDevice GPrintArchetypesCmd(
 	TEXT("EntityManager.PrintArchetypes"),
 	TEXT("Prints information about all archetypes in the current world"),

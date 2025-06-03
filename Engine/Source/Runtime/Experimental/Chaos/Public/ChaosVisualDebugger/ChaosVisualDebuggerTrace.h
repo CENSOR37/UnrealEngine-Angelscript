@@ -122,6 +122,14 @@ UE_TRACE_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDNetworkTickOffset)
 	UE_TRACE_EVENT_FIELD(int32, SolverID)
 UE_TRACE_EVENT_END()
 
+UE_TRACE_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDRolledBackDataID)
+	UE_TRACE_EVENT_FIELD(int32, DataID)
+UE_TRACE_EVENT_END()
+
+UE_TRACE_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDUsesAutoRTFM)
+	UE_TRACE_EVENT_FIELD(bool, bUsingAutoRTFM)
+UE_TRACE_EVENT_END()
+
 UE_TRACE_EVENT_BEGIN_EXTERN(ChaosVDLogger, ChaosVDDummyEvent)
 	UE_TRACE_EVENT_FIELD(int32, SolverID)
 UE_TRACE_EVENT_END()
@@ -165,6 +173,8 @@ using FChaosVDSerializableNameTable = Chaos::VisualDebugger::FChaosVDSerializabl
 enum class EChaosVDTraceBinaryDataOptions
 {
 	None = 0,
+	/** Will trace the provided data buffer into CVD's trace channel, regardless id CVD's trace system is fully initialized.
+	 * Data traced in this way, will not be backwards compatible as the required header data will not be ready yet */
 	ForceTrace = 1 << 0
 };
 ENUM_CLASS_FLAGS(EChaosVDTraceBinaryDataOptions)
@@ -407,6 +417,14 @@ private:
 	 * @param DebugNameID Name to use as ID
 	 */
 	static void TraceNonSolverTransform(const FTransform& InTransform, FStringView DebugNameID);
+
+	/**
+	 * Evaluated the current thread context to determine if we can trace the requested shape. It also updates the solver ID passed as reference
+	 * if it was invalid, but we have a valid cvd context
+	 * @param OutSolverID Solver ID to update if needed using the CVD context data
+	 * @return True if we can trace shapes
+	 */
+	static bool CanTraceDebugDrawShape(int32& OutSolverID);
 	
 	/** Resets the state of the CVD Tracer */
 	static void Reset();

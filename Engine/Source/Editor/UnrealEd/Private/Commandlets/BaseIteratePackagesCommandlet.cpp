@@ -35,11 +35,13 @@
 #include "EngineGlobals.h"
 #include "GameFramework/WorldSettings.h"
 #include "AssetRegistry/AssetData.h"
+#include "AssetRegistry/IAssetRegistry.h"
 #include "Editor.h"
 #include "EditorWorldUtils.h"
 #include "FileHelpers.h"
 #include "PlatformInfo.h"
 #include "CollectionManagerModule.h"
+#include "ICollectionContainer.h"
 #include "ICollectionManager.h"
 #include "CommandletSourceControlUtils.h"
 #include "AssetCompilingManager.h"
@@ -90,7 +92,7 @@ UBaseIteratePackagesCommandlet::UBaseIteratePackagesCommandlet(const FObjectInit
 
 int32 UBaseIteratePackagesCommandlet::InitializeParameters( const TArray<FString>& Tokens, TArray<FString>& PackageNames )
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(UBaseIteratePackagesCommandlet::InitializeResaveParameters);
+	TRACE_CPUPROFILER_EVENT_SCOPE(UBaseIteratePackagesCommandlet::InitializeParameters);
 
 	Verbosity = VERY_VERBOSE;
 
@@ -450,7 +452,7 @@ void UBaseIteratePackagesCommandlet::SavePackages(const TArray<UPackage*>& Packa
 		FString FileName;
 		if (FPackageName::TryConvertLongPackageNameToFilename(LongPackageName, FileName, Extension))
 		{
-			ESaveFlags SaveFlags = bKeepPackageGUIDOnSave ? SAVE_KeepGUID : SAVE_None;
+			ESaveFlags SaveFlags = SAVE_None;
 			SavePackageHelper(PackageToSave, FileName, RF_Standalone, GWarn, SaveFlags);
 		}
 		else
@@ -612,7 +614,14 @@ void UBaseIteratePackagesCommandlet::LoadAndSaveOnePackage(const FString& Filena
 			}
 
 			FLinkerLoad* Linker = Package->GetLinker();
-			PerformPreloadOperations(Linker, bSavePackage); 
+			if(Linker)
+			{
+				PerformPreloadOperations(Linker, bSavePackage); 
+			}
+			else
+			{
+				UE_LOG(LogIteratePackagesCommandlet, Warning, TEXT("Package %s had no linker. Skipping PreloadOperations"), *PackagePath.GetPackageName());
+			}
 			VerboseMessage(FString::Printf(TEXT("Post PerformPreloadOperations, Resave? %d"), bSavePackage));
 
 			VerboseMessage(TEXT("Post LoadPackage"));
@@ -713,10 +722,7 @@ void UBaseIteratePackagesCommandlet::LoadAndSaveOnePackage(const FString& Filena
 								{
 									return true;
 								}
-								if (!Cast<UMetaData>(Object))
-								{
-									DependantObjects.Add(Object);
-								}
+								DependantObjects.Add(Object);
 								return true;
 							}, true);
 
@@ -778,20 +784,11 @@ void UBaseIteratePackagesCommandlet::LoadAndSaveOnePackage(const FString& Filena
 
 			if (bSavePackage == true)
 			{
-				bool bIsEmpty = true;
 				// Check to see if this package contains only metadata, and if so delete the package instead of resaving it
 
 				TArray<UObject *> ObjectsInOuter;
 				GetObjectsWithOuter(Package, ObjectsInOuter);
-				for (UObject* Obj : ObjectsInOuter)
-				{
-					if (!Obj->IsA(UMetaData::StaticClass()))
-					{
-						// This package has a real object
-						bIsEmpty = false;
-						break;
-					}
-				}
+				const bool bIsEmpty = ObjectsInOuter.Num() == 0;
 
 				if (bIsEmpty)
 				{
@@ -881,7 +878,7 @@ void UBaseIteratePackagesCommandlet::LoadAndSaveOnePackage(const FString& Filena
 							*Filename,Linker->Summary.GetFileVersionUE().ToValue(), Linker->Summary.GetFileVersionLicenseeUE(), GPackageFileUEVersion.ToValue(), VER_LATEST_ENGINE_LICENSEEUE4 );
 					}
 
-					ESaveFlags SaveFlags = bKeepPackageGUIDOnSave ? SAVE_KeepGUID : SAVE_None;
+					ESaveFlags SaveFlags = SAVE_None;
 					
 					if (bIsReadOnly == false || SourceControlQueue == nullptr)
 					{
@@ -1069,7 +1066,13 @@ int32 UBaseIteratePackagesCommandlet::Main( const FString& Params )
 	/** only process packages containing materials */
 	bOnlyMaterials = Switches.Contains(TEXT("onlymaterials"));
 
+	// Start an async scan of the asset registry. The asset registry being loaded is required to set EPackageLocationFilter::FileSystem to support loading uncooked.
+	FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
+	IAssetRegistry& AssetRegistry = AssetRegistryModule.Get();
+	AssetRegistry.SearchAllAssets(false);
+
 	bForceFinishAllCompilationBeforeGC = false;
+	bRequireAssetRegistryLoadedBeforeIteration = true;
 
 	bUseWorldPartitionBuilder = false;
 	WorldInitialisationValues.RequiresHitProxies(false);
@@ -1080,7 +1083,12 @@ int32 UBaseIteratePackagesCommandlet::Main( const FString& Params )
 	WorldInitialisationValues.AllowAudioPlayback(false);
 	WorldInitialisationValues.CreatePhysicsScene(true);
 
-	bKeepPackageGUIDOnSave = Switches.Contains(TEXT("KeepPackageGUIDOnSave"));
+	// UE_DEPRECATED(5.6)
+	if (Switches.Contains(TEXT("KeepPackageGUIDOnSave")))
+	{
+		UE_LOG(LogIteratePackagesCommandlet, Warning,
+			TEXT("KeepPackageGUIDOnSave is no longer supported, because package save no longer records arbitrary guids but instead records a hash of the package's bytes - PackageSavedHash."));
+	}
 	
 	/** check for filtering packages by collection. **/
 	FString FilterByCollection;
@@ -1090,8 +1098,12 @@ int32 UBaseIteratePackagesCommandlet::Main( const FString& Params )
 	if (!FilterByCollection.IsEmpty())
 	{
 		ICollectionManager& CollectionManager = FCollectionManagerModule::GetModule().Get();
+		TSharedPtr<ICollectionContainer> CollectionContainer;
+		FName CollectionName;
+		ECollectionShareType::Type ShareType = ECollectionShareType::CST_All;
 		TArray<FSoftObjectPath> CollectionAssets;
-		if (!CollectionManager.GetAssetsInCollection(FName(*FilterByCollection), ECollectionShareType::CST_All, CollectionAssets))
+		if (!CollectionManager.TryParseCollectionPath(FilterByCollection, &CollectionContainer, &CollectionName, &ShareType) ||
+			!CollectionContainer->GetAssetsInCollection(CollectionName, ShareType, CollectionAssets))
 		{
 			UE_LOG(LogIteratePackagesCommandlet, Warning, TEXT("Could not get assets in collection '%s'. Skipping filter."), *FilterByCollection);
 		}
@@ -1168,6 +1180,13 @@ int32 UBaseIteratePackagesCommandlet::Main( const FString& Params )
 	// Make sure any remaining temp files from previous runs are removed
 	CleanTempFiles();
 
+	if(bRequireAssetRegistryLoadedBeforeIteration)
+	{
+		// Ensure the asset registry has loaded, before iterating.
+		TRACE_CPUPROFILER_EVENT_SCOPE(AssetRegistry.WaitForCompletion);
+		AssetRegistry.WaitForCompletion();
+	}
+	
 	// Iterate over all packages.
 	for( int32 PackageIndex = 0; PackageIndex < PackageNames.Num(); PackageIndex++ )
 	{
@@ -1234,8 +1253,6 @@ int32 UBaseIteratePackagesCommandlet::Main( const FString& Params )
 	FDirectoryWatcherModule& DirectoryWatcherModule = FModuleManager::Get().LoadModuleChecked<FDirectoryWatcherModule>(TEXT("DirectoryWatcher"));
 	DirectoryWatcherModule.Get()->Tick(-1.0f);
 
-	FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
-	IAssetRegistry& AssetRegistry = AssetRegistryModule.Get();
 	AssetRegistry.Tick(-1.0f);
 
 	PostProcessPackages();

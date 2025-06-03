@@ -186,6 +186,7 @@ struct FD3D12ResourceDesc : public TZeroedStruct<FD3D12ResourceDesc>, D3D12_RESO
 
 class FD3D12Resource : public FThreadSafeRefCountedObject, public FD3D12DeviceChild, public FD3D12MultiNodeGPUObject
 {
+	friend class FD3D12Buffer;
 private:
 	TRefCountPtr<ID3D12Resource> Resource;
 	// Since certain formats cannot be aliased in D3D12, we have to create a separate ID3D12Resource that aliases the
@@ -204,7 +205,7 @@ private:
 #endif
 
 	const FD3D12ResourceDesc Desc;
-	CResourceState ResourceState;
+	D3D12_RESOURCE_STATES InitialResourceState{ D3D12_RESOURCE_STATE_TBD };
 	D3D12_RESOURCE_STATES DefaultResourceState{ D3D12_RESOURCE_STATE_TBD };
 	D3D12_RESOURCE_STATES ReadableState{ D3D12_RESOURCE_STATE_CORRUPT };
 	D3D12_RESOURCE_STATES WritableState{ D3D12_RESOURCE_STATE_CORRUPT };
@@ -218,10 +219,10 @@ private:
 	int32 NumMapCalls = 0;
 	uint16 SubresourceCount{};
 	uint8 PlaneCount;
-	bool bRequiresResourceStateTracking : 1;
-	bool bRequiresResidencyTracking : 1;
-	bool bDepthStencil : 1;
-	bool bDeferDelete : 1;
+	bool bRequiresResourceStateTracking : 1;	//1st bit 
+	bool bRequiresResidencyTracking : 1;		//2nd bit
+	bool bDepthStencil : 1;						//3rd bit
+	bool bDeferDelete : 1;						//4th bit
 
 #if UE_BUILD_DEBUG
 	static int64 TotalResourceCount;
@@ -313,13 +314,7 @@ public:
 	uint16 GetArraySize() const { return (Desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D) ? 1 : Desc.DepthOrArraySize; }
 	uint8 GetPlaneCount() const { return PlaneCount; }
 	uint16 GetSubresourceCount() const { return SubresourceCount; }
-	CResourceState& GetResourceState_OnResource()
-	{
-		check(bRequiresResourceStateTracking);
-		// This state is used as the resource's "global" state between command lists. It's only needed for resources that
-		// require state tracking.
-		return ResourceState;
-	}
+	D3D12_RESOURCE_STATES GetInitialResourceState() const { return InitialResourceState; }
 	D3D12_RESOURCE_STATES GetDefaultResourceState() const { check(!bRequiresResourceStateTracking); return DefaultResourceState; }
 	D3D12_RESOURCE_STATES GetWritableState() const { return WritableState; }
 	D3D12_RESOURCE_STATES GetReadableState() const { return ReadableState; }
@@ -346,7 +341,7 @@ public:
 	{
 		return DebugName;
 	}
-	
+
 	void DoNotDeferDelete()
 	{
 		bDeferDelete = false;
@@ -422,6 +417,18 @@ public:
 #endif // ENABLE_RESIDENCY_MANAGEMENT
 	}
 
+	template<typename TLambda>
+	FORCEINLINE_DEBUGGABLE void GetBackingHeapsGpuAddresses(TLambda&& Lambda) const
+	{
+		if (IsReservedResource())
+		{
+			for (TRefCountPtr<FD3D12Heap>& BackingHeap: ReservedResourceData->BackingHeaps)
+			{
+				Lambda(BackingHeap->GetGPUVirtualAddress(), BackingHeap->GetGPUVirtualAddress(), BackingHeap->GetHeapDesc().SizeInBytes);
+			}
+		}
+	}
+
 	struct FD3D12ResourceTypeHelper
 	{
 		FD3D12ResourceTypeHelper(const FD3D12ResourceDesc& Desc, D3D12_HEAP_TYPE HeapType) :
@@ -441,7 +448,7 @@ public:
 			// state then when a transition is required (will transition via scoped push/pop to requested state)
 			if (!bSRVOnly && InResourceState != ERHIAccess::Unknown && InResourceState != ERHIAccess::Discard)
 			{
-				return GetD3D12ResourceState(InResourceState, ED3D12QueueType::Direct);
+				return GetD3D12ResourceState(InResourceState, ED3D12QueueType::Direct, nullptr);
 			}
 			else
 			{
@@ -525,9 +532,7 @@ private:
 			check(InDefaultState != D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE && InInitialState != D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
 #endif // D3D12_RHI_RAYTRACING
 
-			// Only a few resources (~1%) actually need resource state tracking
-			ResourceState.Initialize(SubresourceCount);
-			ResourceState.SetResourceState(InInitialState);
+			InitialResourceState = InInitialState;
 		}
 	}
 
@@ -643,6 +648,7 @@ class FD3D12BaseShaderResource;
 // A very light-weight and cache friendly way of accessing a GPU resource
 class FD3D12ResourceLocation : public FRHIPoolResource, public FD3D12DeviceChild, public FNoncopyable
 {
+	friend class FD3D12PoolAllocator;
 public:
 	enum class ResourceLocationType : uint8
 	{
@@ -711,7 +717,7 @@ public:
 	FD3D12PoolAllocatorPrivateData&    GetPoolAllocatorPrivateData   ()       { return AllocatorData.PoolAllocatorPrivateData;               }
 
 	// Pool allocation specific functions
-	bool OnAllocationMoved(FD3D12ContextArray const& Contexts, FRHIPoolAllocationData* InNewData);
+	bool OnAllocationMoved(FD3D12ContextArray const& Contexts, FRHIPoolAllocationData* InNewData, D3D12_RESOURCE_STATES& OutCreateState);
 	void UnlockPoolData();
 
 	bool IsValid() const { return Type != ResourceLocationType::eUndefined; }
@@ -926,9 +932,21 @@ public:
 	}
 };
 
+class FD3D12UniformBuffer;
+
+/** Resource which might needs to be notified about changes on dependent resources (Views, RTGeometryObject, Cached binding tables) */
+struct ID3D12UniformBufferUpdateListener
+{
+	virtual void RemoveListener(FD3D12UniformBuffer* InUniformBufferToRemove) = 0;
+	virtual void UniformBufferUpdated(FRHICommandListBase& CmdList, FD3D12UniformBuffer* InUpdatedUniformBuffer) = 0;
+};
+
 /** Uniform buffer resource class. */
 class FD3D12UniformBuffer : public FRHIUniformBuffer, public FD3D12DeviceChild, public FD3D12LinkedAdapterObject<FD3D12UniformBuffer>
 {
+private:
+	mutable FCriticalSection UpdateListenersCS;
+	TArray<ID3D12UniformBufferUpdateListener*> UpdateListeners;
 public:
 #if D3D12RHI_USE_CONSTANT_BUFFER_VIEWS
 	class FD3D12ConstantBufferView* View = nullptr;
@@ -953,26 +971,53 @@ public:
 	// Provides public non-const access to ResourceTable.
 	// @todo refactor uniform buffers to perform updates as a member function, so this isn't necessary.
 	TArray<TRefCountPtr<FRHIResource>>& GetResourceTable() { return ResourceTable; }
+		
+	void AddUpdateListener(ID3D12UniformBufferUpdateListener* InUpdateListener)
+	{
+		FScopeLock Lock(&UpdateListenersCS);
+		check(!UpdateListeners.Contains(InUpdateListener));
+		UpdateListeners.Add(InUpdateListener);
+	}
+
+	void RemoveUpdateListener(ID3D12UniformBufferUpdateListener* InUpdateListener)
+	{
+		FScopeLock Lock(&UpdateListenersCS);
+		uint32 Removed = UpdateListeners.Remove(InUpdateListener);
+
+		checkf(Removed == 1, TEXT("Should have exactly one registered listener during remove (same listener shouldn't registered twice and we shouldn't call this if not registered"));
+	}
+
+	bool HasListeners() const
+	{
+		FScopeLock Lock(&UpdateListenersCS);
+		return UpdateListeners.Num() != 0;
+	}
+
+	void UniformBufferUpdated(FRHICommandListBase& CmdList)
+	{
+		FScopeLock Lock(&UpdateListenersCS);
+		for (ID3D12UniformBufferUpdateListener* UpdateListener : UpdateListeners)
+		{
+			UpdateListener->UniformBufferUpdated(CmdList, this);
+		}
+	}
 };
 
 class FD3D12Buffer : public FRHIBuffer, public FD3D12BaseShaderResource, public FD3D12LinkedAdapterObject<FD3D12Buffer>
 {
 public:
-	FD3D12Buffer(FD3D12Device* InParent, FRHIBufferDesc const& Desc)
-		: FRHIBuffer(Desc)
+	FD3D12Buffer(FD3D12Device* InParent, const FRHIBufferCreateDesc& InCreateDesc)
+		: FRHIBuffer(InCreateDesc)
 		, FD3D12BaseShaderResource(InParent)
 		, LockedData(InParent)
-	{}
+	{
+	}
 
 	virtual ~FD3D12Buffer();
 
-	virtual uint32 GetParentGPUIndex() const override;
-
 	static void UploadResourceData(FD3D12CommandContext& CommandContext, D3D12_RESOURCE_STATES InDestinationState, FD3D12ResourceLocation& DestinationResourceLocation, const FD3D12ResourceLocation& SourceResourceLocation, uint32 Size);
-	void UploadResourceData(FRHICommandListBase& InRHICmdList, FRHIGPUMask GPUMask, D3D12_RESOURCE_STATES InDestinationState, const void* SourceData, int32 SourceDataSize);
-	void UploadResourceData(FRHICommandListBase& InRHICmdList, FResourceArrayUploadInterface* InResourceArray, D3D12_RESOURCE_STATES InDestinationState, const TCHAR* AssetName = nullptr, const FName& ClassName = NAME_None, const FName& PackageName = NAME_None);
 
-	FD3D12SyncPointRef UploadResourceDataViaCopyQueue(FResourceArrayUploadInterface* InResourceArray);
+	FD3D12SyncPointRef UploadResourceDataViaCopyQueue(FD3D12CommandContext& OwningContext, FResourceArrayUploadInterface* InResourceArray);
 
 	// FRHIResource overrides
 #if RHI_ENABLE_RESOURCE_INFO
@@ -996,9 +1041,9 @@ public:
 	void ReleaseOwnership();
 
 	// IRefCountedObject interface.
-	virtual uint32 AddRef() const
+	virtual FReturnedRefCountValue AddRef() const
 	{
-		return FRHIResource::AddRef();
+		return FReturnedRefCountValue{FRHIResource::AddRef()};
 	}
 	virtual uint32 Release() const
 	{
@@ -1009,7 +1054,12 @@ public:
 		return FRHIResource::GetRefCount();
 	}
 
-	static void GetResourceDescAndAlignment(uint64 InSize, uint32 InStride, EBufferUsageFlags InUsage, D3D12_RESOURCE_DESC& ResourceDesc, uint32& Alignment);
+	static void GetResourceDescAndAlignment(const FRHIBufferCreateDesc& CreateDesc, D3D12_RESOURCE_DESC& ResourceDesc, uint32& Alignment);
+
+	// There might be more than 1 VRAM allocation in case of reserved resources
+#if ENABLE_LOW_LEVEL_MEM_TRACKER || UE_MEMORY_TRACE_ENABLED
+	void UpdateAllocationTags() const;
+#endif
 
 	FD3D12LockedResource LockedData;
 	uint32 BufferAlignment = 0;
@@ -1024,7 +1074,7 @@ class FD3D12ResourceBarrierBatcher
 {
 	PRAGMA_DISABLE_ENUM_CONSTEXPR_CONVERSION_WARNINGS
 	// Use the top bit of the flags enum to mark transitions as "idle" time (used to remove the swapchain wait time for back buffers).
-	static constexpr D3D12_RESOURCE_BARRIER_FLAGS BarrierFlag_CountAsIdleTime = D3D12_RESOURCE_BARRIER_FLAGS(1ull << ((sizeof(D3D12_RESOURCE_BARRIER_FLAGS) * 8) - 1));
+	static const D3D12_RESOURCE_BARRIER_FLAGS BarrierFlag_CountAsIdleTime = D3D12_RESOURCE_BARRIER_FLAGS(1ull << ((sizeof(D3D12_RESOURCE_BARRIER_FLAGS) * 8) - 1));
 	PRAGMA_ENABLE_ENUM_CONSTEXPR_CONVERSION_WARNINGS
 
 	struct FD3D12ResourceBarrier : public D3D12_RESOURCE_BARRIER
@@ -1102,8 +1152,7 @@ public:
 	virtual void Clear() override;
 	virtual bool Poll() const override;
 	virtual bool Poll(FRHIGPUMask GPUMask) const override;
-
-	void WaitCPU();
+	virtual void Wait(FRHICommandListImmediate& RHICmdList, FRHIGPUMask GPUMask) const override;
 
 	TArray<FD3D12SyncPointRef, TInlineAllocator<MAX_NUM_GPUS>> SyncPoints;
 };

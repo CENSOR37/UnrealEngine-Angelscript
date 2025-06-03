@@ -34,6 +34,11 @@ static TAutoConsoleVariable<bool> CVarCacheMemoryBudgetEnabled(
 	true,
 	TEXT("Whether memory budget is enforced (items purged from cache to respect pcg.Cache.MemoryBudgetMB."));
 
+static TAutoConsoleVariable<bool> CVarValidateElementToCacheEntryKeys(
+	TEXT("pcg.Cache.Debug.ValidateElementToCacheEntryKeys"),
+	false,
+	TEXT("Validate ElementToCacheEntryKeys acceleration table (debug)."));
+
 // Initial max number of entries graph cache
 static const int32 GPCGGraphCacheInitialCapacity = 65536;
 
@@ -56,7 +61,7 @@ bool FPCGGraphCache::GetFromCache(const FPCGGetFromCacheParams& Params, FPCGData
 
 	const UPCGNode* InNode = Params.Node;
 	const IPCGElement* InElement = Params.Element;
-	const UPCGComponent* InComponent = Params.Component;
+	const IPCGGraphExecutionSource* InExecutionSource = Params.ExecutionSource;
 	const FPCGCrc& InDependenciesCrc = Params.Crc;
 
 	if(!InDependenciesCrc.IsValid())
@@ -65,7 +70,7 @@ bool FPCGGraphCache::GetFromCache(const FPCGGetFromCacheParams& Params, FPCGData
 		return false;
 	}
 
-	const bool bDebuggingEnabled = IsDebuggingEnabled() && InComponent && InComponent->GetOwner() && InNode;
+	const bool bDebuggingEnabled = IsDebuggingEnabled() && InExecutionSource && InNode;
 
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FPCGGraphCache::GetFromCache);
@@ -77,7 +82,7 @@ bool FPCGGraphCache::GetFromCache(const FPCGGetFromCacheParams& Params, FPCGData
 			if (bDebuggingEnabled)
 			{
 				// Leading spaces to align log content with warnings below - helps readability a lot.
-				UE_LOG(LogPCG, Log, TEXT("         [%s] %s\t\tCACHE HIT %u"), *InComponent->GetOwner()->GetName(), *InNode->GetNodeTitle(EPCGNodeTitleType::ListView).ToString(), InDependenciesCrc.GetValue());
+				UE_LOG(LogPCG, Log, TEXT("         [%s] %s\t\tCACHE HIT %u"), *InExecutionSource->GetExecutionState().GetDebugName(), *InNode->GetNodeTitle(EPCGNodeTitleType::ListView).ToString(), InDependenciesCrc.GetValue());
 			}
 
 			OutOutput = *Value;
@@ -88,7 +93,7 @@ bool FPCGGraphCache::GetFromCache(const FPCGGetFromCacheParams& Params, FPCGData
 		{
 			if (bDebuggingEnabled)
 			{
-				UE_LOG(LogPCG, Warning, TEXT("[%s] %s\t\tCACHE MISS %u"), *InComponent->GetOwner()->GetName(), *InNode->GetNodeTitle(EPCGNodeTitleType::ListView).ToString(), InDependenciesCrc.GetValue());
+				UE_LOG(LogPCG, Warning, TEXT("[%s] %s\t\tCACHE MISS %u"), *InExecutionSource->GetExecutionState().GetDebugName(), *InNode->GetNodeTitle(EPCGNodeTitleType::ListView).ToString(), InDependenciesCrc.GetValue());
 			}
 
 			return false;
@@ -111,6 +116,12 @@ void FPCGGraphCache::StoreInCache(const FPCGStoreInCacheParams& Params, const FP
 		return;
 	}
 
+	// Proxies should never go into the graph cache. These can hold onto large chunks of video memory.
+	for (const FPCGTaggedData& Data : InOutput.TaggedData)
+	{
+		ensure(!Data.Data || Data.Data->IsCacheable());
+	}
+
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FPCGGraphCache::StoreInCache);
 		UE::TScopeLock ScopedLock(CacheLock);
@@ -120,10 +131,8 @@ void FPCGGraphCache::StoreInCache(const FPCGStoreInCacheParams& Params, const FP
 			GrowCache_Unsafe();
 		}
 
-		FPCGCacheEntryKey CacheKey(InElement, InDependenciesCrc);
-		CacheData.Add(CacheKey, InOutput);
-		
-		AddDataToAccountedMemory(InOutput);
+		const FPCGCacheEntryKey CacheKey(InElement, InDependenciesCrc);
+		AddToCacheInternal(CacheKey, InOutput, /*bAddToMemory=*/true);
 	}
 }
 
@@ -131,11 +140,8 @@ void FPCGGraphCache::ClearCache()
 {
 	UE::TScopeLock ScopedLock(CacheLock);
 
-	MemoryRecords.Empty();
-	TotalMemoryUsed = 0;
-
 	// Remove all entries
-	CacheData.Empty(CacheData.Max());
+	ClearCacheInternal(CacheData.Max(), /*bClearMemory=*/true);
 }
 
 bool FPCGGraphCache::EnforceMemoryBudget()
@@ -143,7 +149,7 @@ bool FPCGGraphCache::EnforceMemoryBudget()
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGGraphCache::FPCGGraphCache::EnforceMemoryBudget);
 	if (!CVarCacheEnabled.GetValueOnAnyThread())
 	{
-		return true; // Always return true so we can report that a GC might be needed
+		return false;
 	}
 
 	if (!CVarCacheMemoryBudgetEnabled.GetValueOnAnyThread())
@@ -164,9 +170,9 @@ bool FPCGGraphCache::EnforceMemoryBudget()
 
 		while (TotalMemoryUsed > TargetCacheMemoryUsage && CacheData.Num() > 0)
 		{
-			FPCGDataCollection RemovedData = CacheData.RemoveLeastRecent();
-			RemoveFromMemoryTotal(RemovedData);
+			RemoveFromCacheInternal(CacheData.GetLeastRecentKey());
 		}
+		ValidateElementToCacheEntryKeys();
 	}
 
 	return true;
@@ -188,22 +194,17 @@ void FPCGGraphCache::CleanFromCache(const IPCGElement* InElement, const UPCGSett
 	{
 		UE::TScopeLock ScopedLock(CacheLock);
 
-		TArray<FPCGCacheEntryKey> Keys;
-		CacheData.GetKeys(Keys);
+		ValidateElementToCacheEntryKeys();
 
-		for (const FPCGCacheEntryKey& Key : Keys)
+		TSet<FPCGCacheEntryKey> ElementCacheEntryKeys;
+		ElementToCacheEntryKeys.RemoveAndCopyValue(InElement, ElementCacheEntryKeys);
+
+		for (const FPCGCacheEntryKey& Key : ElementCacheEntryKeys)
 		{
-			if (Key.GetElement() != InElement)
-			{
-				continue;
-			}
-
-			if (const FPCGDataCollection* Data = CacheData.Find(Key))
-			{
-				RemoveFromMemoryTotal(*Data);
-				CacheData.Remove(Key);
-			}
+			RemoveFromCacheInternal(Key);
 		}
+
+		ValidateElementToCacheEntryKeys();
 	}
 }
 
@@ -212,20 +213,12 @@ uint32 FPCGGraphCache::GetGraphCacheEntryCount(IPCGElement* InElement) const
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGGraphCache::GetFromCache);
 	UE::TScopeLock ScopedLock(CacheLock);
 
-	uint32 Count = 0;
-
-	TArray<FPCGCacheEntryKey> Keys;
-	CacheData.GetKeys(Keys);
-
-	for (const FPCGCacheEntryKey& Key : Keys)
+	if (const TSet<FPCGCacheEntryKey>* ElementCacheEntryKeys = ElementToCacheEntryKeys.Find(InElement))
 	{
-		if (Key.GetElement() == InElement)
-		{
-			Count++;
-		}
+		return ElementCacheEntryKeys->Num();
 	}
 
-	return Count;
+	return 0;
 }
 #endif // WITH_EDITOR
 
@@ -237,6 +230,70 @@ void FPCGGraphCache::AddReferencedObjects(FReferenceCollector& Collector)
 	for (FPCGDataCollection& CacheEntry : CacheData)
 	{
 		CacheEntry.AddReferences(Collector);
+	}
+}
+
+void FPCGGraphCache::ValidateElementToCacheEntryKeys() const
+{
+	if (CVarValidateElementToCacheEntryKeys.GetValueOnAnyThread())
+	{
+		int32 CacheKeyCount = 0;
+		for (const auto& Kvp : ElementToCacheEntryKeys)
+		{
+			CacheKeyCount += Kvp.Value.Num();
+		}
+
+		check(CacheKeyCount == CacheData.Num());
+	}
+}
+
+void FPCGGraphCache::ClearCacheInternal(int32 InMaxEntries, bool bClearMemory)
+{
+	if (bClearMemory)
+	{
+		MemoryRecords.Empty();
+		TotalMemoryUsed = 0;
+	}
+
+	CacheData.Empty(InMaxEntries);
+	ElementToCacheEntryKeys.Empty();
+}
+
+void FPCGGraphCache::AddToCacheInternal(const FPCGCacheEntryKey& InKey, const FPCGDataCollection& InCollection, bool bAddToMemory)
+{
+	// We currently grow the cache before calling add so this shouldn't be needed but if 
+	// the rules change we need to make sure we keep ElementToCacheEntryKeys in sync
+	if (CacheData.Num() == CacheData.Max())
+	{
+		RemoveFromCacheInternal(CacheData.GetLeastRecentKey());
+	}
+
+	CacheData.Add(InKey, InCollection);
+	ElementToCacheEntryKeys.FindOrAdd(InKey.GetElement()).Add(InKey);
+
+	if (bAddToMemory)
+	{
+		AddDataToAccountedMemory(InCollection);
+	}
+
+	ValidateElementToCacheEntryKeys();
+}
+
+void FPCGGraphCache::RemoveFromCacheInternal(const FPCGCacheEntryKey& InKey)
+{
+	if (TSet<FPCGCacheEntryKey>* ElementCacheEntryKeys = ElementToCacheEntryKeys.Find(InKey.GetElement()))
+	{
+		ElementCacheEntryKeys->Remove(InKey);
+		if (ElementCacheEntryKeys->IsEmpty())
+		{
+			ElementToCacheEntryKeys.Remove(InKey.GetElement());
+		}
+	}
+
+	if (const FPCGDataCollection* RemovedData = CacheData.Find(InKey))
+	{
+		RemoveFromMemoryTotal(*RemovedData);
+		CacheData.Remove(InKey);
 	}
 }
 
@@ -253,13 +310,14 @@ void FPCGGraphCache::GrowCache_Unsafe()
 	}
 
 	// Resize and flush
-	CacheData.Empty(CacheData.Num() * 2);
+	ClearCacheInternal(CacheData.Num() * 2, /*bClearMemory=*/false);
+
 	UE_LOG(LogPCG, Log, TEXT("Graph cache doubled in capacity to %d entries."), CacheData.Max());
 
 	// Copy back. Restore temporal order.
 	for (TLruCache<FPCGCacheEntryKey, FPCGDataCollection>::TIterator It(CacheDataCopy); It; ++It)
 	{
-		CacheData.Add(It.Key(), It.Value());
+		AddToCacheInternal(It.Key(), It.Value(), /*bAddToMemory=*/false);
 	}
 }
 
@@ -273,27 +331,25 @@ void FPCGGraphCache::AddDataToAccountedMemory(const FPCGDataCollection& InCollec
 			{
 				if (Data)
 				{
-					FResourceSizeEx ResSize = FResourceSizeEx(EResourceSizeMode::Exclusive);
-					// Calculate data size. Function is non-const but is const-like, especially when
-					// resource mode is Exclusive. The other mode calls a function to find all outer'd
-					// objects which is non-const.
-					const_cast<UPCGData*>(Data)->GetResourceSizeEx(ResSize);
-					const SIZE_T DataSize = ResSize.GetDedicatedSystemMemoryBytes();
-
 					// Find or add record
-					FCachedMemoryRecord& NewRecord = MemoryRecords.FindOrAdd(Data->UID);
-
-					// Cache the size
-					NewRecord.MemoryPerInstance = DataSize;
-
-					if (NewRecord.InstanceCount == 0)
+					if (FCachedMemoryRecord* ExistingRecord = MemoryRecords.Find(Data->UID))
 					{
-						// Account for memory if first instance
+						ExistingRecord->InstanceCount++;
+					}
+					else
+					{
+						FResourceSizeEx ResSize = FResourceSizeEx(EResourceSizeMode::Exclusive);
+						// Calculate data size. Function is non-const but is const-like, especially when
+						// resource mode is Exclusive. The other mode calls a function to find all outer'd
+						// objects which is non-const.
+						const_cast<UPCGData*>(Data)->GetResourceSizeEx(ResSize);
+						const SIZE_T DataSize = ResSize.GetDedicatedSystemMemoryBytes();
+
+						FCachedMemoryRecord& NewRecord = MemoryRecords.Add(Data->UID);
+						NewRecord.MemoryPerInstance = DataSize;
+						NewRecord.InstanceCount = 1;
 						TotalMemoryUsed += DataSize;
 					}
-
-					// Count instances
-					NewRecord.InstanceCount++;
 				}
 			});
 		}

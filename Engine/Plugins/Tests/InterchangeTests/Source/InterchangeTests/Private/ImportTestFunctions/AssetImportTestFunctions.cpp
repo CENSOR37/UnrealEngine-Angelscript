@@ -2,6 +2,7 @@
 
 #include "ImportTestFunctions/AssetImportTestFunctions.h"
 
+#include "AssetRegistry/AssetData.h"
 #include "ImportTestFunctions/ImportTestFunctionsBase.h"
 #include "UObject/MetaData.h"
 #include "InterchangeTestFunction.h"
@@ -17,7 +18,7 @@ FInterchangeTestFunctionResult UAssetImportTestFunctions::CheckImportedMetadataC
 {
 	FInterchangeTestFunctionResult Result;
 	int32 ObjectMetadataCount = 0;
-	if (const TMap<FName, FString>* ObjectMetaDatas = UMetaData::GetMapForObject(Object))
+	if (const TMap<FName, FString>* ObjectMetaDatas = FMetaData::GetMapForObject(Object))
 	{
 		ObjectMetadataCount = ObjectMetaDatas->Num();
 	}
@@ -32,7 +33,7 @@ FInterchangeTestFunctionResult UAssetImportTestFunctions::CheckMetadataExist(con
 {
 	FInterchangeTestFunctionResult Result;
 	bool bMetadatExist = false;
-	if (const TMap<FName, FString>* ObjectMetaDatas = UMetaData::GetMapForObject(Object))
+	if (const TMap<FName, FString>* ObjectMetaDatas = FMetaData::GetMapForObject(Object))
 	{
 		bMetadatExist = ObjectMetaDatas->Contains(FName(*ExpectedMetadataKey));
 	}
@@ -47,7 +48,7 @@ FInterchangeTestFunctionResult UAssetImportTestFunctions::CheckMetadataValue(con
 {
 	FInterchangeTestFunctionResult Result;
 	bool bKeyExist = false;
-	if (const TMap<FName, FString>* ObjectMetaDatas = UMetaData::GetMapForObject(Object))
+	if (const TMap<FName, FString>* ObjectMetaDatas = FMetaData::GetMapForObject(Object))
 	{
 		if (const FString* MetadataValue = ObjectMetaDatas->Find(FName(*ExpectedMetadataKey)))
 		{
@@ -62,6 +63,26 @@ FInterchangeTestFunctionResult UAssetImportTestFunctions::CheckMetadataValue(con
 	if(!bKeyExist)
 	{
 		Result.AddError(FString::Printf(TEXT("Expected object metadata key [%s] value [%s], the key was not imported."), *ExpectedMetadataKey, *ExpectedMetadataValue));
+	}
+	return Result;
+}
+
+FInterchangeTestFunctionResult UAssetImportTestFunctions::CheckObjectPathHasSubstring(const UObject* Object, const FString& ExpectedPathString)
+{
+	FInterchangeTestFunctionResult Result;
+	if (Object)
+	{
+		FAssetData ObjectAssetData(Object);
+		const FString ObjectPathString = ObjectAssetData.GetObjectPathString();
+		const int32 FoundIndex = ObjectPathString.Find(ExpectedPathString);
+		if (FoundIndex < 0)
+		{
+			Result.AddError(FString::Printf(TEXT("Expected Object Path to contain [%s], but no matching substring was found in the object path [%s]. "), *ExpectedPathString, *ObjectPathString));
+		}
+	}
+	else
+	{
+		Result.AddError(TEXT("Can't retrieve paths invalid object."));
 	}
 	return Result;
 }

@@ -19,16 +19,36 @@
 #include "Misc/Paths.h"
 #include "ProfilingDebugging/TraceScreenshot.h"
 #include "UnrealClient.h"
-
+#include "UnrealEngine.h"
 
 DEFINE_LOG_CATEGORY(LogAutomatedPerfTest)
 CSV_DEFINE_CATEGORY(AutomatedPerfTest, true);
 
+static float GAPTDynamicResLockedScreenPercentage = 100.f;
+static FAutoConsoleVariableRef CVarDynamicResLockedScreenPercentage(
+	TEXT("APT.DynamicRes.LockedScreenPercentage"),
+	GAPTDynamicResLockedScreenPercentage,
+	TEXT("Target resolution percentage, configurable per platform. Use -AutomatedPerfTest.LockDynamicRes to force the resolution to this"),
+	ECVF_Default
+);
 
 void UAutomatedPerfTestControllerBase::OnPreWorldInitializeInternal(UWorld* World, const UWorld::InitializationValues IVS)
 {
 	TryEarlyExec(World);
 	OnPreWorldInitialize(World);
+
+	if (RequestsLockedDynRes())
+	{
+		IConsoleVariable* CVarTestScreenPercentage = IConsoleManager::Get().FindConsoleVariable(TEXT("r.dynamicres.testscreenpercentage"));
+		if (ensure(CVarTestScreenPercentage))
+		{
+			if (CVarTestScreenPercentage->GetFloat() != GAPTDynamicResLockedScreenPercentage)
+			{
+				UE_LOG(LogAutomatedPerfTest, Display, TEXT("Locking screen percentage to %.2f"), GAPTDynamicResLockedScreenPercentage);
+				CVarTestScreenPercentage->Set(GAPTDynamicResLockedScreenPercentage);
+			}
+		}
+	}
 }
 
 void UAutomatedPerfTestControllerBase::OnPreWorldInitialize(UWorld* World)
@@ -94,15 +114,16 @@ UAutomatedPerfTestControllerBase::UAutomatedPerfTestControllerBase(const FObject
 	, bRequestsInsightsTrace(false)
 	, bRequestsCSVProfiler(false)
 	, bRequestsVideoCapture(false)
+	, bRequestsLockedDynRes(false)
     , CSVOutputMode(EAutomatedPerfTestCSVOutputMode::Single)
 {
 	// cache this off once, so that it's consistent throughout a session
-	TestDatetime = FDateTime::Now().ToString(TEXT("%Y%m%d-%H%M%S")); 
+	TestDatetime = FDateTime::Now().ToString(TEXT("%Y%m%d-%H%M%S"));
 }
 
 FString UAutomatedPerfTestControllerBase::GetTestName()
 {
-	return TestName;
+	return TestID;
 }
 
 FString UAutomatedPerfTestControllerBase::GetDeviceProfile()
@@ -155,9 +176,14 @@ bool UAutomatedPerfTestControllerBase::RequestsVideoCapture() const
 	return bRequestsVideoCapture;
 }
 
+bool UAutomatedPerfTestControllerBase::RequestsLockedDynRes() const
+{
+	return bRequestsLockedDynRes;
+}
+
 bool UAutomatedPerfTestControllerBase::TryStartInsightsTrace()
 {
-	const FString TraceFileName = GetTestID() + ".utrace";
+	const FString TraceFileName = GetInsightsFilename() + ".utrace";
 	UE_LOG(LogAutomatedPerfTest, Log, TEXT("Attempting to start insights trace to file %s with channels %s"), *TraceFileName, *GetTraceChannels());
 	return FTraceAuxiliary::Start(FTraceAuxiliary::EConnectionType::File, *TraceFileName, *GetTraceChannels());
 }
@@ -173,7 +199,7 @@ bool UAutomatedPerfTestControllerBase::TryStopInsightsTrace()
 
 bool UAutomatedPerfTestControllerBase::TryStartCSVProfiler()
 {
-	return TryStartCSVProfiler(GetTestID());
+	return TryStartCSVProfiler(GetCSVFilename());
 }
 
 bool UAutomatedPerfTestControllerBase::TryStartCSVProfiler(FString CSVFileName)
@@ -187,6 +213,11 @@ bool UAutomatedPerfTestControllerBase::TryStartCSVProfiler(FString CSVFileName)
 		}
 
 		UE_LOG(LogAutomatedPerfTest, Log, TEXT("Attempting to start CSV Profile to file %s"), *CSVFileName);
+
+		CsvProfiler->SetMetadata(TEXT("TestID"), *TestID);
+		CsvProfiler->SetMetadata(TEXT("Datetime"), *TestDatetime);
+		CsvProfiler->SetMetadata(TEXT("ResX"), *FString::FromInt(GSystemResolution.ResX));
+		CsvProfiler->SetMetadata(TEXT("ResY"), *FString::FromInt(GSystemResolution.ResY));
 		
 		CsvProfiler->BeginCapture(-1, FString(), CSVFileName);
 		CsvProfiler->SetDeviceProfileName(GetDeviceProfile());
@@ -323,12 +354,7 @@ void UAutomatedPerfTestControllerBase::SetupTest()
 		TryStartVideoCapture();
 	}
 	
-	GameMode = GetWorld() ? GetWorld()->GetAuthGameMode() : NULL;
-
-	if(GameMode && GameMode->GetClass()->ImplementsInterface(UAutomatedPerfTestInterface::StaticClass()))
-	{
-		IAutomatedPerfTestInterface::Execute_SetupTest(GameMode);
-	}
+	SetupGameModeInstance();
 
 	// Subclasses should implement their own transitions from SetupTest to RunTest depending on their needs
 
@@ -470,6 +496,26 @@ void UAutomatedPerfTestControllerBase::TakeScreenshot(FString ScreenshotName)
 	}
 }
 
+void UAutomatedPerfTestControllerBase::SetupGameModeInstance()
+{
+	GameMode = GetWorld() ? GetWorld()->GetAuthGameMode() : NULL;
+
+	if (GameMode && GameMode->GetClass()->ImplementsInterface(UAutomatedPerfTestInterface::StaticClass()))
+	{
+		IAutomatedPerfTestInterface::Execute_SetupTest(GameMode);
+	}
+}
+
+FString UAutomatedPerfTestControllerBase::GetInsightsFilename()
+{
+	return GetTestID();
+}
+
+FString UAutomatedPerfTestControllerBase::GetCSVFilename()
+{
+	return GetTestID();
+}
+
 void UAutomatedPerfTestControllerBase::SetCSVOutputMode(EAutomatedPerfTestCSVOutputMode NewOutputMode)
 {
 	CSVOutputMode = NewOutputMode;	
@@ -485,27 +531,32 @@ void UAutomatedPerfTestControllerBase::OnInit()
 	FParse::Value(FCommandLine::Get(), TEXT("AutomatedPerfTest.TraceChannels="), TraceChannels, false);
 	
 	FParse::Value(FCommandLine::Get(), TEXT("AutomatedPerfTest.DeviceProfileOverride="), DeviceProfileOverride);
-	FParse::Value(FCommandLine::Get(), TEXT("AutomatedPerfTest.TestName="), TestName);
+	FParse::Value(FCommandLine::Get(), TEXT("AutomatedPerfTest.TestID="), TestID);
 	
-	if(FParse::Param(FCommandLine::Get(), TEXT("AutomatedPerfTest.DoInsightsTrace")))
+	if (FParse::Param(FCommandLine::Get(), TEXT("AutomatedPerfTest.DoInsightsTrace")))
 	{
 		UE_LOG(LogAutomatedPerfTest, Log, TEXT("Insights Trace Requested"))
 		bRequestsInsightsTrace = true;
 	}
-	if(FParse::Param(FCommandLine::Get(), TEXT("AutomatedPerfTest.DoCSVProfiler")))
+	if (FParse::Param(FCommandLine::Get(), TEXT("AutomatedPerfTest.DoCSVProfiler")))
 	{
 		UE_LOG(LogAutomatedPerfTest, Log, TEXT("CSV Profiler Requested"))
 		bRequestsCSVProfiler = true;
 	}
-	if(FParse::Param(FCommandLine::Get(), TEXT("AutomatedPerfTest.DoFPSChart")))
+	if (FParse::Param(FCommandLine::Get(), TEXT("AutomatedPerfTest.DoFPSChart")))
 	{
 		UE_LOG(LogAutomatedPerfTest, Log, TEXT("FPSCharts Requested"))
 		bRequestsFPSChart = true;
 	}
-	if(FParse::Param(FCommandLine::Get(), TEXT("AutomatedPerfTest.DoVideoCapture")))
+	if (FParse::Param(FCommandLine::Get(), TEXT("AutomatedPerfTest.DoVideoCapture")))
 	{
 		UE_LOG(LogAutomatedPerfTest, Log, TEXT("Video Capture Requested"))
 		bRequestsVideoCapture = true;
+	}
+	if (FParse::Param(FCommandLine::Get(), TEXT("AutomatedPerfTest.LockDynamicRes")))
+	{
+		UE_LOG(LogAutomatedPerfTest, Log, TEXT("Locking dynamic res requested"))
+		bRequestsLockedDynRes = true;
 	}
 	
 	FWorldDelegates::OnPreWorldInitialization.AddUObject(this, &ThisClass::OnPreWorldInitializeInternal);

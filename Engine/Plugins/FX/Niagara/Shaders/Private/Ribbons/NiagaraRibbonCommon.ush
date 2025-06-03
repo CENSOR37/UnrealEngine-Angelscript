@@ -37,7 +37,7 @@
 
 // This layout must match FNiagaraRibbonIndirectDrawBufferLayout
 #define INDEX_GEN_EXECUTE_INDIRECT_OFFSET			0
-#define INDEX_GEN_DRAW_INDIRECT_OFFSET				3
+#define INDEX_GEN_DRAW_INDIRECT_OFFSET				3		// Duplicated in NiagaraRibbonVertexFactory.ush
 #define INDEX_GEN_STEREO_DRAW_INDIRECT_OFFSET		8
 
 #define INDEX_GEN_TESSELLATION_FACTOR_OFFSET		13
@@ -249,3 +249,21 @@ float AcosFast(float InX)
 	Res *= sqrt(max(0.f, 1.0f - X));
 	return (InX >= 0) ? Res : PI - Res;
 }
+
+struct FRibbonAccumulationValues
+{
+	float RibbonDistance;
+	uint SegmentCount;
+#if HAS_RIBBON_ID
+	uint MultiRibbonCount;
+#endif // HAS_RIBBON_ID
+#if RIBBONS_WANTS_AUTOMATIC_TESSELLATION
+	float TessTotalLength;
+	float TessAvgSegmentLength;
+	float TessAvgSegmentAngle;
+#if RIBBON_HAS_TWIST
+	float TessTwistAvgAngle;
+	float TessTwistAvgWidth;
+#endif // RIBBON_HAS_TWIST
+#endif // RIBBONS_WANTS_AUTOMATIC_TESSELLATION
+};

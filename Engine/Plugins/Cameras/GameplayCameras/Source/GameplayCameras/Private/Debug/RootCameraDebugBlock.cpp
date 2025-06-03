@@ -31,13 +31,19 @@ bool GGameplayCamerasDebugEnable = false;
 static FAutoConsoleVariableRef CVarGameplayCamerasDebugEnable(
 	TEXT("GameplayCameras.Debug.Enable"),
 	GGameplayCamerasDebugEnable,
-	TEXT("(Default: false. Enables debug drawing for the GamplayCameras system."));
+	TEXT("(Default: false. Enables debug drawing for the GameplayCameras system."));
+
+int32 GGameplayCamerasDebugSystemID = INDEX_NONE;
+static FAutoConsoleVariableRef CVarGameplayCamerasDebugSystemID(
+	TEXT("GameplayCameras.Debug.SystemID"),
+	GGameplayCamerasDebugSystemID,
+	TEXT("(Default: -1. Specifies the GameplayCameras system instance to show debug drawing for."));
 
 FString GGameplayCamerasDebugCategories = "nodetree";
 static FAutoConsoleVariableRef CVarGameplayCamerasDebugCategories(
 	TEXT("GameplayCameras.Debug.Categories"),
 	GGameplayCamerasDebugCategories,
-	TEXT("(Default: nodes. Specifies which debug categories to display the GamplayCameras system."));
+	TEXT("(Default: nodes. Specifies which debug categories to display the GameplayCameras system."));
 
 bool GGameplayCamerasDebugPoseStatsShowUnchanged = false;
 static FAutoConsoleVariableRef CVarGameplayCamerasDebugPoseStatsShowUnchanged(
@@ -51,29 +57,13 @@ static FAutoConsoleVariableRef CVarGameplayCamerasDebugPoseStatsShowVariableIDs(
 	GGameplayCamerasDebugPoseStatsShowVariableIDs,
 	TEXT(""));
 
-bool GGameplayCamerasDebugDrawBackground = true;
-static FAutoConsoleVariableRef CVarGameplayCamerasDebugDrawBackground(
-	TEXT("GameplayCameras.Debug.DrawBackground"),
-	GGameplayCamerasDebugDrawBackground,
-	TEXT(""));
-
-float GGameplayCamerasDebugBackgroundOpacity = 0.6f;
-static FAutoConsoleVariableRef CVarGameplayCamerasDebugBackgroundOpacity(
-	TEXT("GameplayCameras.Debug.BackgroundOpacity"),
-	GGameplayCamerasDebugBackgroundOpacity,
-	TEXT(""));
-
-FString GGameplayCamerasDebugColorScheme = TEXT("SolarizedDark");
-static FAutoConsoleVariableRef CVarGameplayCamerasDebugColorScheme(
-	TEXT("GameplayCameras.Debug.ColorScheme"),
-	GGameplayCamerasDebugColorScheme,
-	TEXT(""));
-
 UE_DEFINE_CAMERA_DEBUG_BLOCK(FRootCameraDebugBlock)
 
 void FRootCameraDebugBlock::BuildDebugBlocks(const FCameraSystemEvaluator& CameraSystem, const FCameraDebugBlockBuildParams& Params, FCameraDebugBlockBuilder& Builder)
 {
 	ensureMsgf(GetChildren().IsEmpty() && GetAttachments().IsEmpty(), TEXT("This root debug block has already been initialized!"));
+
+	DebugID = CameraSystem.GetDebugID();
 
 	// Debug block for showing the directors and context stack.
 	FCategoryTitleDebugBlock& DirectorTreeCategory = Builder.StartChildDebugBlock<FCategoryTitleDebugBlock>();
@@ -98,6 +88,11 @@ void FRootCameraDebugBlock::BuildDebugBlocks(const FCameraSystemEvaluator& Camer
 		{
 			RootNodeEvaluator->BuildDebugBlocks(Params, Builder);
 		}
+
+		// Draw the final camera pose in external rendering, but don't draw text.
+		NodeTreeCategory.AddChild(
+				&Builder.BuildDebugBlock<FCameraPoseDebugBlock>(CameraSystem.GetEvaluatedResult().CameraPose)
+					.ShouldDrawText(false));
 	}
 	Builder.EndChildDebugBlock();
 
@@ -146,9 +141,16 @@ void FRootCameraDebugBlock::BuildDebugBlocks(const FCameraSystemEvaluator& Camer
 	AddChild(&Builder.BuildDebugBlock<FViewfinderDebugBlock>());
 }
 
-void FRootCameraDebugBlock::RootDebugDraw(FCameraDebugRenderer& Renderer)
+void FRootCameraDebugBlock::RootDebugDraw(FCameraDebugRenderer& Renderer, bool bForceDraw)
 {
 	if (!GGameplayCamerasDebugEnable)
+	{
+		return;
+	}
+
+	FCameraSystemDebugID WantedDebugID(GGameplayCamerasDebugSystemID);
+	const bool bDoDebugDraw = (bForceDraw || WantedDebugID.IsAny() || WantedDebugID == DebugID);
+	if (!bDoDebugDraw)
 	{
 		return;
 	}
@@ -163,17 +165,15 @@ void FRootCameraDebugBlock::RootDebugDraw(FCameraDebugRenderer& Renderer)
 		Params.ActiveCategories.Add(FString(CategoryView));
 	}
 
-	// Update the color scheme in case it changed.
-	FCameraDebugColors::Set(GGameplayCamerasDebugColorScheme);
-
 	// Do the drawing!
+	Renderer.BeginDrawing();
 	FCameraDebugBlock::DebugDraw(Params, Renderer);
+	Renderer.EndDrawing();
+}
 
-	// Render a translucent background to help readability.
-	if (GGameplayCamerasDebugDrawBackground)
-	{
-		Renderer.DrawTextBackgroundTile(GGameplayCamerasDebugBackgroundOpacity);
-	}
+void FRootCameraDebugBlock::OnSerialize(FArchive& Ar)
+{
+	Ar << DebugID;
 }
 
 }  // namespace UE::Cameras

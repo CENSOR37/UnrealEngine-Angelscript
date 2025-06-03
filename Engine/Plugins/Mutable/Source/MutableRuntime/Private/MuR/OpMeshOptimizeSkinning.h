@@ -14,7 +14,7 @@ namespace mu
 	//---------------------------------------------------------------------------------------------
 	//!
 	//---------------------------------------------------------------------------------------------
-	inline void MeshOptimizeSkinning(Mesh* Result, const Mesh* InMesh, bool& bOutSuccess)
+	inline void MeshOptimizeSkinning(FMesh* Result, const FMesh* InMesh, bool& bOutSuccess)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(MeshOptimizeSkinning);
 
@@ -42,7 +42,7 @@ namespace mu
 		bool bRequiresFormatChange = false;
 
 		// Desired format if MaxBoneMapIndex <= MAX_uint8
-		const EMeshBufferFormat DesiredBoneIndexFormat = mu::MBF_UINT8;
+		const EMeshBufferFormat DesiredBoneIndexFormat = mu::EMeshBufferFormat::UInt8;
 		
 		// Iterate all vertex buffers and check if the BoneIndices buffers have the desired format
 		const FMeshBufferSet& InMeshVertexBuffers = InMesh->GetVertexBuffers();
@@ -53,7 +53,7 @@ namespace mu
 			const int32 ChannelsCount = InMeshVertexBuffers.GetBufferChannelCount(VertexBufferIndex);
 			for (int32 ChannelIndex = 0; ChannelIndex < ChannelsCount; ++ChannelIndex)
 			{
-				if (Buffer.Channels[ChannelIndex].Semantic == MBS_BONEINDICES)
+				if (Buffer.Channels[ChannelIndex].Semantic == EMeshBufferSemantic::BoneIndices)
 				{
 					bRequiresFormatChange = Buffer.Channels[ChannelIndex].Format != DesiredBoneIndexFormat;
 					break;
@@ -70,11 +70,12 @@ namespace mu
 
 		MUTABLE_CPUPROFILER_SCOPE(MeshOptimizeSkinning_Format);
 
-		// Format Bone Indices. For some reason, the bone index format is MBF_UINT16 and it should be MBF_UINT8.
+		// Format Bone Indices. For some reason, the bone index format is EMeshBufferFormat::UInt16 and it should be EMeshBufferFormat::UInt8.
 
 		// TODO: Replace by MeshFormatInPlace once implemented
 		const int32 VertexBuffersCount = InMeshVertexBuffers.GetBufferCount();
 		const int32 ElementCount = InMeshVertexBuffers.GetElementCount();
+		const EMeshBufferSetFlags BufferSetFlags = InMeshVertexBuffers.Flags;
 
 		// Clone mesh without VertexBuffers, they will be copied manually.
 		constexpr EMeshCopyFlags CopyFlags = ~EMeshCopyFlags::WithVertexBuffers;
@@ -82,6 +83,8 @@ namespace mu
 
 		mu::FMeshBufferSet& VertexBuffers = Result->GetVertexBuffers();
 
+
+		VertexBuffers.Flags = InMeshVertexBuffers.Flags;
 		VertexBuffers.Buffers.Reserve(VertexBuffersCount);
 		VertexBuffers.SetElementCount(ElementCount);
 
@@ -99,7 +102,7 @@ namespace mu
 			TArray<int32> Components;
 			TArray<int32> Offsets;
 
-			EMeshBufferFormat SourceBoneIndexFormat = mu::MBF_NONE;
+			EMeshBufferFormat SourceBoneIndexFormat = mu::EMeshBufferFormat::None;
 
 			// Offset accumulator
 			int32 AuxOffset = 0;
@@ -110,10 +113,10 @@ namespace mu
 				const FMeshBufferChannel& Channel = SourceBuffer.Channels[ChannelIndex];
 				EMeshBufferFormat Format = Channel.Format;
 
-				if (Channel.Semantic == MBS_BONEINDICES)
+				if (Channel.Semantic == EMeshBufferSemantic::BoneIndices)
 				{
 					SourceBoneIndexFormat = Channel.Format;
-					Format = mu::MBF_UINT8;
+					Format = mu::EMeshBufferFormat::UInt8;
 					BoneIndexChannelIndex = ChannelIndex;
 				}
 
@@ -130,63 +133,67 @@ namespace mu
 			}
 
 			// Copy buffers
-			if (BoneIndexChannelIndex != INDEX_NONE && SourceBoneIndexFormat == mu::MBF_UINT16)
+			if (BoneIndexChannelIndex != INDEX_NONE && SourceBoneIndexFormat == mu::EMeshBufferFormat::UInt16)
 			{
 				// This buffer has a BoneIndex channel that needs to be manually fixed. 
 				VertexBuffers.SetBufferCount(BufferIndex + 1);
 				VertexBuffers.SetBuffer(BufferIndex, ElementSize, ChannelsCount, Semantics.GetData(), SemanticIndices.GetData(), Formats.GetData(), Components.GetData(), Offsets.GetData());
-				uint8* Data = VertexBuffers.GetBufferData(BufferIndex);
-
-				const uint8* SourceData = (const uint8*)SourceBuffer.Data.GetData();
-				const int32 SourceBoneIndexSize = GetMeshFormatData(SourceBoneIndexFormat).SizeInBytes;
-
-				const int32 BoneIndexSize = GetMeshFormatData(mu::MBF_UINT8).SizeInBytes;
-				const int32 BoneIndexComponentCount = Components[BoneIndexChannelIndex];
-				const int32 BoneIndexChannelOffset = Offsets[BoneIndexChannelIndex];
-
-				const int32 TailSize = AuxOffset - (BoneIndexChannelOffset + BoneIndexComponentCount * BoneIndexSize);
-
-
-				for (const FMeshSurface& Surface : InMesh->Surfaces)
+				
+				if (!VertexBuffers.IsDescriptor())
 				{
-					const uint32 NumBonesInBoneMap = Surface.BoneMapCount;
+					uint8* Data = VertexBuffers.GetBufferData(BufferIndex);
 
-					for (const FSurfaceSubMesh SubMesh : Surface.SubMeshes)
+					const uint8* SourceData = (const uint8*)SourceBuffer.Data.GetData();
+					const int32 SourceBoneIndexSize = GetMeshFormatData(SourceBoneIndexFormat).SizeInBytes;
+
+					const int32 BoneIndexSize = GetMeshFormatData(mu::EMeshBufferFormat::UInt8).SizeInBytes;
+					const int32 BoneIndexComponentCount = Components[BoneIndexChannelIndex];
+					const int32 BoneIndexChannelOffset = Offsets[BoneIndexChannelIndex];
+
+					const int32 TailSize = AuxOffset - (BoneIndexChannelOffset + BoneIndexComponentCount * BoneIndexSize);
+
+
+					for (const FMeshSurface& Surface : InMesh->Surfaces)
 					{
-						for (int32 VertexIndex = SubMesh.VertexBegin; VertexIndex < SubMesh.VertexEnd; ++VertexIndex)
+						const uint32 NumBonesInBoneMap = Surface.BoneMapCount;
+
+						for (const FSurfaceSubMesh SubMesh : Surface.SubMeshes)
 						{
-							FMemory::Memcpy(Data, SourceData, BoneIndexChannelOffset);
-							Data += BoneIndexChannelOffset;
-							SourceData += BoneIndexChannelOffset;
-
-							for (int32 ComponentIndex = 0; ComponentIndex < BoneIndexComponentCount; ++ComponentIndex)
+							for (int32 VertexIndex = SubMesh.VertexBegin; VertexIndex < SubMesh.VertexEnd; ++VertexIndex)
 							{
-								const uint16 SourceIndex = *((const uint16*)SourceData);
-								if (SourceIndex < NumBonesInBoneMap)
+								FMemory::Memcpy(Data, SourceData, BoneIndexChannelOffset);
+								Data += BoneIndexChannelOffset;
+								SourceData += BoneIndexChannelOffset;
+
+								for (int32 ComponentIndex = 0; ComponentIndex < BoneIndexComponentCount; ++ComponentIndex)
 								{
-									*Data = (uint8)SourceIndex;
+									const uint16 SourceIndex = *((const uint16*)SourceData);
+									if (SourceIndex < NumBonesInBoneMap)
+									{
+										*Data = (uint8)SourceIndex;
+									}
+									else
+									{
+										*Data = 0;
+									}
+									
+									Data += BoneIndexSize;
+									SourceData += SourceBoneIndexSize;
 								}
-								else
-								{
-									*Data = 0;
-								}
-								
-								Data += BoneIndexSize;
-								SourceData += SourceBoneIndexSize;
+
+
+								FMemory::Memcpy(Data, SourceData, TailSize);
+								Data += TailSize;
+								SourceData += TailSize;
 							}
-
-
-							FMemory::Memcpy(Data, SourceData, TailSize);
-							Data += TailSize;
-							SourceData += TailSize;
 						}
 					}
 				}
 			}
 			else
 			{
-				// SourceBoneIndexFormat must be mu::MBF_UINT8 or none if the buffer doesn't have BoneIndices
-				check(SourceBoneIndexFormat == mu::MBF_NONE || SourceBoneIndexFormat == mu::MBF_UINT8);
+				// SourceBoneIndexFormat must be mu::EMeshBufferFormat::UInt8 or none if the buffer doesn't have BoneIndices
+				check(SourceBoneIndexFormat == mu::EMeshBufferFormat::None || SourceBoneIndexFormat == mu::EMeshBufferFormat::UInt8);
 
 				// Add buffers that don't require a fix up
 				VertexBuffers.AddBuffer(InMeshVertexBuffers, BufferIndex);

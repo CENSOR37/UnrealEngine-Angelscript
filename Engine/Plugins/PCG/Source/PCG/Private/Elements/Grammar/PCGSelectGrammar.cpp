@@ -4,7 +4,7 @@
 
 #include "PCGContext.h"
 #include "PCGParamData.h"
-#include "Data/PCGPointData.h"
+#include "Data/PCGBasePointData.h"
 #include "Elements/Metadata/PCGMetadataElementCommon.h"
 #include "Helpers/PCGPropertyHelpers.h"
 
@@ -46,7 +46,7 @@ static constexpr TBinarySignature<T> BinaryCompare[] =
 	[](const T&, const T&) { return true; }, // Select
 	PCG::Private::MetadataTraits<T>::Less,
 	PCG::Private::MetadataTraits<T>::LessOrEqual,
-	PCG::Private::MetadataTraits<T>::Equal,
+	[](const T& LHS, const T& RHS) { return PCG::Private::MetadataTraits<T>::Equal(LHS, RHS); }, // Adapter for 'Equal', as it changed from binary to ternary with tolerance
 	PCG::Private::MetadataTraits<T>::GreaterOrEqual,
 	PCG::Private::MetadataTraits<T>::Greater,
 };
@@ -139,7 +139,7 @@ TArray<FPCGPinProperties> UPCGSelectGrammarSettings::InputPinProperties() const
 TArray<FPCGPinProperties> UPCGSelectGrammarSettings::OutputPinProperties() const
 {
 	TArray<FPCGPinProperties> PinProperties;
-	PinProperties.Emplace_GetRef(PCGPinConstants::DefaultOutputLabel, EPCGDataType::Point);
+	PinProperties.Emplace(PCGPinConstants::DefaultOutputLabel, EPCGDataType::Point);
 
 	return PinProperties;
 }
@@ -257,14 +257,14 @@ bool FPCGSelectGrammarElement::ExecuteInternal(FPCGContext* InContext) const
 	TArray<FPCGTaggedData>& Outputs = InContext->OutputData.TaggedData;
 	for (const FPCGTaggedData& PointInput : PointInputs)
 	{
-		const UPCGPointData* InputPointData = Cast<UPCGPointData>(PointInput.Data);
-		if (!InputPointData || InputPointData->GetPoints().IsEmpty())
+		const UPCGBasePointData* InputPointData = Cast<UPCGBasePointData>(PointInput.Data);
+		if (!InputPointData || InputPointData->IsEmpty())
 		{
 			continue;
 		}
 
 		UPCGData* OutputData = InputPointData->DuplicateData(InContext);
-		UPCGPointData* OutputPointData = CastChecked<UPCGPointData>(OutputData);
+		UPCGBasePointData* OutputPointData = CastChecked<UPCGBasePointData>(OutputData);
 		check(OutputPointData->Metadata)
 		Outputs.Emplace_GetRef(PointInput).Data = OutputData;
 

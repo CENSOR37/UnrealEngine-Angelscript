@@ -81,9 +81,6 @@ struct FLandscapeInfoLayerSettings
 
 	UPROPERTY(transient)
 	int32 DebugColorChannel;
-
-	UPROPERTY(transient)
-	uint32 bValid:1;
 #endif // WITH_EDITORONLY_DATA
 
 	FLandscapeInfoLayerSettings()
@@ -93,7 +90,6 @@ struct FLandscapeInfoLayerSettings
 		, ThumbnailMIC(nullptr)
 		, Owner(nullptr)
 		, DebugColorChannel(0)
-		, bValid(false)
 #endif // WITH_EDITORONLY_DATA
 	{
 	}
@@ -167,14 +163,13 @@ public:
 
 private:
 #if WITH_EDITORONLY_DATA
-	TSet<TWeakObjectPtr<UObject>, TWeakObjectPtrSetKeyFuncs<TWeakObjectPtr<UObject>>> PackagesToDeprecate;
-
 	// SORTED list of all actors implementing the spline interface that are registered with this landscape info
 	UPROPERTY()
 	TArray<TScriptInterface<ILandscapeSplineInterface>> SplineActors;
 
-	// Not a property since this shouldn't be modified through transactions (no undo/redo)
+	// Not properties since these shouldn't be modified through transactions (no undo/redo)
 	TSet<TWeakObjectPtr<UPackage>, TWeakObjectPtrSetKeyFuncs<TWeakObjectPtr<UPackage>>> ModifiedPackages;
+	TSet<TWeakObjectPtr<AActor>, TWeakObjectPtrSetKeyFuncs<TWeakObjectPtr<AActor>>> ActorsToDelete;
 
 	bool bDirtyOnlyInMode;
 
@@ -211,6 +206,7 @@ public:
 	LANDSCAPE_API bool GetLandscapeExtent(ALandscapeProxy* Proxy, FIntRect& ProxyExtent) const;
 	LANDSCAPE_API bool GetLandscapeExtent(FIntRect& LandscapeExtent) const;
 	LANDSCAPE_API bool GetLandscapeExtent(int32& MinX, int32& MinY, int32& MaxX, int32& MaxY) const;
+	LANDSCAPE_API FIntRect GetCompleteLandscapeExtent() const;
 	LANDSCAPE_API bool GetLandscapeXYComponentBounds(FIntRect& OutXYComponentBounds) const;
 	LANDSCAPE_API void ForAllLandscapeComponents(TFunctionRef<void(ULandscapeComponent*)> Fn) const;
 	LANDSCAPE_API void ExportHeightmap(const FString& Filename);
@@ -243,7 +239,7 @@ public:
 	LANDSCAPE_API const FLandscapeTargetLayerSettings& GetTargetLayerSettings(ULandscapeLayerInfoObject* LayerInfo) const;
 
 	UE_DEPRECATED(5.5, "This property has been deprecated, please use the CreateTargetLayerSettingsFor instead")
-	LANDSCAPE_API void CreateLayerEditorSettingsFor(ULandscapeLayerInfoObject* LayerInfo) {}
+	void CreateLayerEditorSettingsFor(ULandscapeLayerInfoObject* LayerInfo) {}
 	
 	LANDSCAPE_API void CreateTargetLayerSettingsFor(ULandscapeLayerInfoObject* LayerInfo);
 
@@ -267,7 +263,12 @@ public:
 	LANDSCAPE_API int32 GetModifiedPackageCount() const;
 	LANDSCAPE_API TArray<UPackage*> GetModifiedPackages() const;
 	LANDSCAPE_API bool IsPackageModified(UPackage* InPackage) const;
-	LANDSCAPE_API void MarkModifiedPackagesAsDirty();
+	/**
+	 * Goes through the list of modified packages (as in IsPackageModified) and marks them as dirty
+	 * 
+	 * @return the number of packages effectively dirtied
+	 */
+	LANDSCAPE_API int32 MarkModifiedPackagesAsDirty();
 
 	/** Landscapes are a bit special in that they contain derived data within their source data, which can be updated on-the-fly depending on many external factors (e.g. a procedural edit layer can invalidate some 
 		data on load). Depending on project preference, the modifications can be either automatically taken into account (leading to landscape actors becoming dirty on load) or manually by the user (i.e. invalidated
@@ -283,13 +284,25 @@ public:
 	LANDSCAPE_API bool ModifyObject(UObject* InObject, bool bAlwaysMarkDirty = true);
 	/**
 	 * See UObjectBaseUtility::MarkPackageDirty
-	 * @param InObject Object to mark dirty. Must be either a ALandscapeProxy or one of its inner objects
+	 * @param InObject Object to mark dirty.
 	 * @param bInForceResave passed to true in order to bypass the bDirtyOnlyInMode and force the object into the list of modified packages. This ensures the object is marked as needing resaving in case we want to 
 	 *  help the user re-save its landscape actors (e.g. following a data fixup)
 	 * @param InLandscapeOverride if set, MarkObjectDirty will use this ALandscape instead of the local one in the method.
 	 * @return true if the object could not be marked dirty but has been added to the list of ModifiedPackages
 	 */
 	LANDSCAPE_API bool MarkObjectDirty(UObject* InObject, bool bInForceResave = false, const ALandscape* InLandscapeOverride = nullptr);
+
+	/**
+	 * Enqueue an actor to be deleted when deferred dirty status from MarkObjectDirty is finally applied.
+	 * @param InActor Actor to delete.
+	 * @param bInAllowUI allows the standard delete actors UX to be displayed, allowing the user to remove lingering reference to these actors, etc.
+	 */
+	LANDSCAPE_API void DeleteActorWhenApplyingModifiedStatus(AActor* InActor, bool bInAllowUI);
+
+	/** Helper function to invalidate the runtime virtual texture data associated with the specified landscape region. 
+	 *   This forces the dirtied RVT pages to be updated in priority
+	 */
+	LANDSCAPE_API void DirtyRuntimeVirtualTextureForLandscapeArea(int32 X1, int32 Y1, int32 X2, int32 Y2) const;
 #endif //WITH_EDITOR
 
 	/**
@@ -453,6 +466,9 @@ private:
 	void MoveControlPoint(ULandscapeSplineControlPoint* InControlPoint, TScriptInterface<ILandscapeSplineInterface> From, TScriptInterface<ILandscapeSplineInterface> To);
 	bool UpdateLayerInfoMapInternal(ALandscapeProxy* Proxy);
 	bool TryAddToModifiedPackages(UPackage* InPackage, const ALandscape* InLandscapeOverride = nullptr);
+	void ProcessDeferredDeletions();
+
+	void OnMarkPackageDirty(UPackage* InPackage, bool bIsDirty);
 #endif
 
 private:

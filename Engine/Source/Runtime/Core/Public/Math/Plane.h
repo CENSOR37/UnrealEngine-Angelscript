@@ -4,6 +4,7 @@
 #pragma once
 
 #include "CoreTypes.h"
+#include "Math/MathFwd.h" // IWYU pragma: export
 #include "Math/UnrealMathUtility.h"
 #include "Math/Vector.h"
 #include "Math/Vector4.h"
@@ -59,14 +60,14 @@ public:
 public:
 
 	/** Default constructor (no initialization). */
-	TPlane() = default;
+	[[nodiscard]] TPlane() = default;
 
 	/**
 	 * Constructor.
 	 *
 	 * @param V 4D vector to set up plane.
 	 */
-	FORCEINLINE TPlane(const TVector4<T>& V);
+	[[nodiscard]] FORCEINLINE TPlane(const TVector4<T>& V);
 
 	/**
 	 * Constructor.
@@ -76,7 +77,7 @@ public:
 	 * @param InZ Z-coefficient.
 	 * @param InW W-coefficient.
 	 */
-	FORCEINLINE TPlane(T InX, T InY, T InZ, T InW);
+	[[nodiscard]] FORCEINLINE TPlane(T InX, T InY, T InZ, T InW);
 
 	/**
 	 * Constructor.
@@ -84,7 +85,7 @@ public:
 	 * @param InNormal Plane Normal Vector.
 	 * @param InW Plane W-coefficient.
 	 */
-	FORCEINLINE TPlane(TVector<T> InNormal, T InW);
+	[[nodiscard]] FORCEINLINE TPlane(TVector<T> InNormal, T InW);
 
 	/**
 	 * Constructor.
@@ -92,7 +93,7 @@ public:
 	 * @param InBase Base point in plane.
 	 * @param InNormal Plane Normal Vector.
 	 */
-	FORCEINLINE TPlane(TVector<T> InBase, const TVector<T>& InNormal);
+	[[nodiscard]] FORCEINLINE TPlane(TVector<T> InBase, const TVector<T>& InNormal);
 
 	/**
 	 * Constructor.
@@ -101,14 +102,14 @@ public:
 	 * @param B Second point in the plane.
 	 * @param C Third point in the plane.
 	 */
-	TPlane(TVector<T> A, TVector<T> B, TVector<T> C);
+	[[nodiscard]] TPlane(TVector<T> A, TVector<T> B, TVector<T> C);
 
 	/**
 	 * Constructor
 	 *
 	 * @param EForceInit Force Init Enum.
 	 */
-	explicit FORCEINLINE TPlane(EForceInit);
+	[[nodiscard]] explicit FORCEINLINE TPlane(EForceInit);
 
 	// Functions.
 
@@ -117,21 +118,21 @@ public:
 	 *
 	 * @return true if the plane is well-defined (has a non-zero normal), otherwise false.
 	 */
-	FORCEINLINE bool IsValid() const;
+	[[nodiscard]] FORCEINLINE bool IsValid() const;
 
 	/**
 	 * Get the origin of this plane.
 	 *
 	 * @return The origin (base point) of this plane.
 	 */
-	FORCEINLINE TVector<T> GetOrigin() const;
+	[[nodiscard]] FORCEINLINE TVector<T> GetOrigin() const;
 
 	/**
 	 * Get the normal of this plane.
 	 *
 	 * @return The normal of this plane.
 	 */
-	FORCEINLINE const TVector<T>& GetNormal() const;
+	[[nodiscard]] FORCEINLINE const TVector<T>& GetNormal() const;
 
 
 	/**
@@ -140,7 +141,7 @@ public:
 	 * @param P The other point.
 	 * @return The distance from the plane to the point. 0: Point is on the plane. >0: Point is in front of the plane. <0: Point is behind the plane.
 	 */
-	FORCEINLINE T PlaneDot(const TVector<T>& P) const;
+	[[nodiscard]] FORCEINLINE T PlaneDot(const TVector<T>& P) const;
 
 	/**
 	 * Normalize this plane in-place if it is larger than a given tolerance. Leaves it unchanged if not.
@@ -155,7 +156,7 @@ public:
 	 *
 	 * @return A flipped version of the plane.
 	 */
-	TPlane<T> Flip() const;
+	[[nodiscard]] TPlane<T> Flip() const;
 
 	/**
 	 * Get the result of transforming the plane by a Matrix.
@@ -163,7 +164,7 @@ public:
 	 * @param M The matrix to transform plane with.
 	 * @return The result of transform.
 	 */
-	TPlane<T> TransformBy(const TMatrix<T>& M) const;
+	[[nodiscard]] TPlane<T> TransformBy(const TMatrix<T>& M) const;
 
 	/**
 	 * You can optionally pass in the matrices transpose-adjoint, which save it recalculating it.
@@ -175,7 +176,7 @@ public:
 	 * @param TA Transpose-adjoint of Matrix.
 	 * @return The result of transform.
 	 */
-	TPlane<T> TransformByUsingAdjointT(const TMatrix<T>& M, T DetM, const TMatrix<T>& TA) const;
+	[[nodiscard]] TPlane<T> TransformByUsingAdjointT(const TMatrix<T>& M, T DetM, const TMatrix<T>& TA) const;
 
 	/**
 	 * Get the result of translating the plane by the given offset
@@ -183,7 +184,7 @@ public:
 	 * @param V The translation amount
 	 * @return The result of transform.
 	 */
-	TPlane<T> TranslateBy(const TVector<T>& V) const;
+	[[nodiscard]] TPlane<T> TranslateBy(const TVector<T>& V) const;
 
 	/**
 	 * Check if two planes are identical.
@@ -191,7 +192,7 @@ public:
 	 * @param V The other plane.
 	 * @return true if planes are identical, otherwise false.
 	 */
-	bool operator==(const TPlane<T>& V) const;
+	[[nodiscard]] bool operator==(const TPlane<T>& V) const;
 
 	/**
 	 * Check if two planes are different.
@@ -199,7 +200,7 @@ public:
 	 * @param V The other plane.
 	 * @return true if planes are different, otherwise false.
 	 */
-	bool operator!=(const TPlane<T>& V) const;
+	[[nodiscard]] bool operator!=(const TPlane<T>& V) const;
 
 	/**
 	 * Checks whether two planes are equal within specified tolerance.
@@ -208,7 +209,7 @@ public:
 	 * @param Tolerance Error Tolerance.
 	 * @return true if the two planes are equal within specified tolerance, otherwise false.
 	 */
-	bool Equals(const TPlane<T>& V, T Tolerance = UE_KINDA_SMALL_NUMBER) const;
+	[[nodiscard]] bool Equals(const TPlane<T>& V, T Tolerance = UE_KINDA_SMALL_NUMBER) const;
 
 	/**
 	 * Calculates dot product of two planes.
@@ -216,7 +217,7 @@ public:
 	 * @param V The other plane.
 	 * @return The dot product.
 	 */
-	FORCEINLINE T operator|(const TPlane<T>& V) const;
+	[[nodiscard]] FORCEINLINE T operator|(const TPlane<T>& V) const;
 
 	/**
 	 * Gets result of adding a plane to this.
@@ -224,7 +225,7 @@ public:
 	 * @param V The other plane.
 	 * @return The result of adding a plane to this.
 	 */
-	TPlane<T> operator+(const TPlane<T>& V) const;
+	[[nodiscard]] TPlane<T> operator+(const TPlane<T>& V) const;
 
 	/**
 	 * Gets result of subtracting a plane from this.
@@ -232,7 +233,7 @@ public:
 	 * @param V The other plane.
 	 * @return The result of subtracting a plane from this.
 	 */
-	TPlane<T> operator-(const TPlane<T>& V) const;
+	[[nodiscard]] TPlane<T> operator-(const TPlane<T>& V) const;
 
 	/**
 	 * Gets result of dividing a plane.
@@ -240,7 +241,7 @@ public:
 	 * @param Scale What to divide by.
 	 * @return The result of division.
 	 */
-	TPlane<T> operator/(T Scale) const;
+	[[nodiscard]] TPlane<T> operator/(T Scale) const;
 
 	/**
 	 * Gets result of scaling a plane.
@@ -248,7 +249,7 @@ public:
 	 * @param Scale The scaling factor.
 	 * @return The result of scaling.
 	 */
-	TPlane<T> operator*(T Scale) const;
+	[[nodiscard]] TPlane<T> operator*(T Scale) const;
 
 	/**
 	 * Gets result of multiplying a plane with this.
@@ -256,7 +257,7 @@ public:
 	 * @param V The other plane.
 	 * @return The result of multiplying a plane with this.
 	 */
-	TPlane<T> operator*(const TPlane<T>& V);
+	[[nodiscard]] TPlane<T> operator*(const TPlane<T>& V) const;
 
 	/**
 	 * Add another plane to this.
@@ -308,7 +309,22 @@ public:
 		//return false;
 	}
 
-	bool SerializeFromMismatchedTag(FName StructTag, FArchive& Ar);
+	bool SerializeFromMismatchedTag(FName StructTag, FArchive& Ar)
+	{
+		if constexpr (std::is_same_v<T, float>)
+		{
+			return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, Plane, Plane4f, Plane4d);
+		}
+		else if constexpr (std::is_same_v<T, double>)
+		{
+			return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, Plane, Plane4d, Plane4f);
+		}
+		else
+		{
+			static_assert(sizeof(T) == 0, "Unimplemented");
+			return false;
+		}
+	}
 
 	/**
 	 * Serializes the vector compressed for e.g. network transmission.
@@ -543,7 +559,7 @@ FORCEINLINE TPlane<T> TPlane<T>::operator*(T Scale) const
 
 
 template<typename T>
-FORCEINLINE TPlane<T> TPlane<T>::operator*(const TPlane<T>& V)
+FORCEINLINE TPlane<T> TPlane<T>::operator*(const TPlane<T>& V) const
 {
 	return TPlane<T>(X * V.X, Y * V.Y, Z * V.Z, W * V.W);
 }
@@ -707,19 +723,6 @@ template<> struct TIsUECoreVariant<FPlane4f> { enum { Value = true }; };
 
 template<> struct TIsPODType<FPlane4d> { enum { Value = true }; };
 template<> struct TIsUECoreVariant<FPlane4d> { enum { Value = true }; };
-
-
-template<>
-inline bool FPlane4f::SerializeFromMismatchedTag(FName StructTag, FArchive& Ar)
-{
-	return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, Plane, Plane4f, Plane4d);
-}
-
-template<>
-inline bool FPlane4d::SerializeFromMismatchedTag(FName StructTag, FArchive& Ar)
-{
-	return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, Plane, Plane4d, Plane4f);
-}
 
 
 #ifdef _MSC_VER

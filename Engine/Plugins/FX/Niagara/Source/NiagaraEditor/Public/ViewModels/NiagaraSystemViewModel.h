@@ -53,7 +53,7 @@ class UNiagaraSystemEditorData;
 class UNiagaraSystemEditorDocumentsViewModel;
 class UNiagaraSystemSelectionViewModel;
 class UNiagaraUserParametersHierarchyViewModel;
-
+enum class ENiagaraPerformanceStateScopeMode : int;
 
 /** Defines different editing modes for this system view model. */
 enum class ENiagaraSystemViewModelEditMode
@@ -77,8 +77,6 @@ DECLARE_DELEGATE_RetVal(FName, FOnGetWorkflowMode);
 /** Defines options for the niagara System view model */
 struct FNiagaraSystemViewModelOptions
 {
-	NIAGARAEDITOR_API FNiagaraSystemViewModelOptions();
-
 	/** Whether or not the user can edit emitters from the timeline. */
 	bool bCanModifyEmittersFromTimeline = true;
 
@@ -86,10 +84,10 @@ struct FNiagaraSystemViewModelOptions
 	FOnGetAddMenuContent OnGetSequencerAddMenuContent;
 
 	/** Whether or not the system represented by this view model can be automatically compiled.  True by default. */
-	bool bCanAutoCompile;
+	bool bCanAutoCompile = true;
 
 	/** Whether or not the system represented by this view model can be simulated. True by default. */
-	bool bCanSimulate;
+	bool bCanSimulate = true;
 
 	/** An optional unique id which associates this view model with messages in the message manager. */
 	TOptional<const FGuid> MessageLogGuid;
@@ -98,12 +96,18 @@ struct FNiagaraSystemViewModelOptions
 	ENiagaraSystemViewModelEditMode EditMode = ENiagaraSystemViewModelEditMode::SystemAsset;
 
 	/** Specifies that the view model is being constructed for data processing only and will not be displayed in the UI. */
-	bool bIsForDataProcessingOnly;
+	bool bIsForDataProcessingOnly = false;
+
+	/**
+	Should we compile the system for edit or not, this is only relevant if it's allowed.
+	For example when bIsForDataProcessingOnly is true we won't allow edit mode.
+	*/
+	bool bCompileForEdit = true;
 };
 
 struct FNiagaraStackModuleData
 {
-	UNiagaraNodeFunctionCall* ModuleNode;
+	TWeakObjectPtr<UNiagaraNodeFunctionCall> WeakModuleNode;
 	ENiagaraScriptUsage Usage;
 	FGuid UsageId;
 	int32 Index;
@@ -308,7 +312,13 @@ public:
 	 */
 	NIAGARAEDITOR_API void ToggleIsolateEmitterAndSelectedEmitters(FGuid OriginEmitter);
 	NIAGARAEDITOR_API void IsolateSelectedEmitters();
+	void EnableSelectedEmitters();
 	void DisableSelectedEmitters();
+
+	/** Update the compile for edit mode. */
+	void SetCompileForEdit(bool bNewState);
+	/** Are we running in compile for edit mode or not. */
+	bool IsCompileForEdit() const { return bIsCompileForEdit; }
 	
 	/** Compiles the spawn and update scripts. */
 	void CompileSystem(bool bForce);
@@ -339,8 +349,13 @@ public:
 	/** Updates the current system's fixed bounds with its current dynamic bounds. */
 	void UpdateSystemFixedBounds();
 
-	/** Returns whether the current system is in a state that supports PerformanceMode/stats collection. */
-	NIAGARAEDITOR_API bool SupportsPerformanceMode() const;
+	/** Returns what level of performance stats we have available in the editor. */
+	NIAGARAEDITOR_API ENiagaraPerformanceStateScopeMode GetPerformanceStateScopeMode() const;
+
+	/** Are the performance stats enabled? */
+	bool IsPerformanceStatsEnabled() const { return bPerformanceStatsEnabled; }
+	/** Set if performance stats should be enabled or not */
+	void SetPerformanceStatsEnabled(bool bEnabled) { bPerformanceStatsEnabled = bEnabled; }
 
 	/** Clear the captures stats for the current system. */
 	void ClearSystemStats();
@@ -356,7 +371,12 @@ public:
 
 	void CacheIsolatedEmitterState();
 	void RestoreIsolatedEmitterState();
-	
+
+	void SetSystenIsolationEnabled(bool bIsolationEnabled);
+
+	/** Enable the supplied emitters. */
+	NIAGARAEDITOR_API void EnableEmitters(TArray<FGuid> EmitterHandlesIdsToEnable);
+
 	/** Disable the supplied emitters. */
 	NIAGARAEDITOR_API void DisableEmitters(TArray<FGuid> EmitterHandlesIdsToDisable);
 
@@ -629,9 +649,6 @@ private:
 	/** Utility method to gather all emitter handle viewmodels marked as selected via the system selection viewmodel. */
 	TArray<TSharedRef<FNiagaraEmitterHandleViewModel>> GetSelectedEmitterHandleViewModels();
 
-	/** Indicates whether this instance of the view model should impact whether the System's CompileForEdit flag should be updated by the viewmodel. */
-	bool CanImpactCompileForEdit() const;
-
 private:
 	/** The System being viewed and edited by this view model. */
 	UNiagaraSystem* System;
@@ -680,6 +697,9 @@ private:
 
 	/** Whether we should use the CompileForEdit mode for the assigned system. */
 	bool bSupportCompileForEdit;
+
+	/** What mode compile for edit is currently in. */
+	bool bIsCompileForEdit;
 
 	/** The current editing mode for this view model. */
 	ENiagaraSystemViewModelEditMode EditMode;
@@ -812,6 +832,9 @@ private:
 
 	/** Specifies that this view model is for data processing only and will not be displayed in the UI. */
 	bool bIsForDataProcessingOnly;
+
+	/** If performance stats should be enable in the editor or not. */
+	bool bPerformanceStatsEnabled = false;
 
 	/** ViewModel for caching the selected graph state and notifying when it changes. */
 	TSharedPtr<FNiagaraSystemGraphSelectionViewModel> SystemGraphSelectionViewModel;

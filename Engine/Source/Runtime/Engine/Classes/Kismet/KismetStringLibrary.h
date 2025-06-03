@@ -48,6 +48,10 @@ class UKismetStringLibrary : public UBlueprintFunctionLibrary
 	UFUNCTION(BlueprintPure, meta=(DisplayName = "To String (IntVector)", CompactNodeTitle = "->", BlueprintAutocast), Category="Utilities|String")
 	static ENGINE_API FString Conv_IntVectorToString(FIntVector InIntVec);
 
+	/** Converts an IntVector2 value to a string, in the form 'X= Y=' */
+	UFUNCTION(BlueprintPure, meta=(DisplayName = "To String (IntVector2)", CompactNodeTitle = "->", BlueprintAutocast), Category="Utilities|String")
+	static ENGINE_API FString Conv_IntVector2ToString(FIntVector2 InIntVec2);
+
 	/** Converts an IntPoint value to a string, in the form 'X= Y=' */
 	UFUNCTION(BlueprintPure, meta = (DisplayName = "To String (IntPoint)", CompactNodeTitle = "->", BlueprintAutocast), Category = "Utilities|String")
 	static ENGINE_API FString Conv_IntPointToString(FIntPoint InIntPoint);
@@ -200,7 +204,19 @@ class UKismetStringLibrary : public UBlueprintFunctionLibrary
 	 * @return A new string built from the passed parameters
 	 */
 	UFUNCTION(BlueprintPure, meta = (DisplayName = "Build String (IntVector)"), Category = "Utilities|String")
-	static ENGINE_API FString BuildString_IntVector(const FString& AppendTo, const FString& Prefix, FIntVector InIntVector, const FString& Suffix);
+	static ENGINE_API FString BuildString_IntVector(const FString& AppendTo, const FString& Prefix, FIntVector InIntVector2, const FString& Suffix);
+
+	/**
+	 * Converts an IntVector2->string, creating a new string in the form AppendTo+Prefix+InIntVector+Suffix
+	 * @param AppendTo - An existing string to use as the start of the conversion string
+	 * @param Prefix - A string to use as a prefix, after the AppendTo string
+	 * @param InIntVector - The intVector2 value to convert. Uses the standard FVector::ToString conversion
+	 * @param Suffix - A suffix to append to the end of the conversion string
+	 * @return A new string built from the passed parameters
+	 */
+	UFUNCTION(BlueprintPure, meta = (DisplayName = "Build String (IntVector2)"), Category = "Utilities|String")
+	static ENGINE_API FString BuildString_IntVector2(const FString& AppendTo, const FString& Prefix, FIntVector2 InIntVector, const FString& Suffix);
+
 	/** 
 	 * Converts a vector2d->string, creating a new string in the form AppendTo+Prefix+InVector2d+Suffix
 	 * @param AppendTo - An existing string to use as the start of the conversion string
@@ -545,6 +561,31 @@ class UKismetStringLibrary : public UBlueprintFunctionLibrary
 	/** Returns the substring from Start position for Count characters. */
 	UFUNCTION(BlueprintPure, Category = "Utilities|String")
 	static ENGINE_API FString Mid(const FString& SourceString, int32 Start, int32 Count);
+
+#if WITH_EDITOR
+	/** 
+	 * Returns a string describing the LCS difference between two strings, First and Second.
+	 * This function is editor only because it is expensive for large strings. Examples:
+	 * 
+	 * ("A", "") -> "- [ 0001 |      ] A"
+	 * ("", "") -> ""
+	 * ("The quick brown fox", "The quick red fox") -> "~ [ 0001 | 0001 ]
+     *                   The quick brown fox
+     *                             ~~~~~    
+	 *                   The quick red   fox"
+	 * 
+	 * The numbers between the [], separated by |, are the line numbers in the First and Second string at
+	 * which the difference occurs. Preceding the line number information is a symbol identifying the type 
+	 * of difference: A tilde (~) indicates a modification, a minus (-) indicates a removal from First, and
+	 * a plus (+) indicates an addition to second.
+	 * 
+	 * @param First - The string to treat as basis
+	 * @param Second - The string to treat as change
+     * @return the LCS difference between the First and Second string
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Utilities|String")
+	static ENGINE_API FString DiffString(const FString& First, const FString& Second);
+#endif	// WITH_EDITOR
 
 	/**
 	 * Convert a number of seconds into minutes:seconds.milliseconds format string (including leading zeroes)

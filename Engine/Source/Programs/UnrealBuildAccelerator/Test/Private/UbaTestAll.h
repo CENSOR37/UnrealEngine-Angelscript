@@ -2,25 +2,28 @@
 
 #pragma once
 
-#include "UbaTestBasics.h"
-#include "UbaTestCache.h"
-#include "UbaTestConfig.h"
-#include "UbaTestCrypto.h"
-#include "UbaTestNetwork.h"
-#include "UbaTestScheduler.h"
-#include "UbaTestSession.h"
-#include "UbaTestStorage.h"
-#include "UbaTestStress.h"
-#include "UbaTestStdOut.h"
+#include "UbaFile.h"
+#include "UbaStringBuffer.h"
+#include "UbaTest.h"
 
 namespace uba
 {
+
+#if 0
+	#define UBA_TEST_EXTRA \
+		UBA_TEST(TestSharedReservedMemory)
+#else
+	#define UBA_TEST_EXTRA
+#endif
+
 
 #define UBA_ALLPLATFORM_TESTS \
 		UBA_TEST(TestTime) \
 		UBA_TEST(TestEvents) \
 		UBA_TEST(TestPaths) \
 		UBA_TEST(TestFiles) \
+		UBA_TEST(TestTraverseDir) \
+		UBA_TEST(TestOverlappedIO) \
 		UBA_TEST(TestMemoryBlock) \
 		UBA_TEST(TestParseArguments) \
 		UBA_TEST(TestBinaryWriter) \
@@ -29,18 +32,28 @@ namespace uba
 		UBA_TEST(TestClientServer2) \
 		UBA_TEST(TestClientServerMem) \
 		UBA_TEST(TestStorage) \
+		UBA_TEST(TestRemoteStorageStore) \
+		UBA_TEST(TestRemoteStorageFetch) \
 		UBA_TEST(TestDetouredTestApp) \
 		UBA_TEST(TestRemoteDetouredTestApp) \
 		UBA_TEST(TestCompactPathTable) \
+		UBA_TEST(TestCompactCasKeyTable) \
 		UBA_TEST(TestCacheEntry) \
 		UBA_TEST(TestHashTable) \
-		UBA_TEST(TestConfig) \
+		UBA_TEST(TestLoadConfig) \
+		UBA_TEST(TestSaveConfig) \
 		UBA_TEST(TestCrypto) \
 		UBA_TEST(TestBinDependencies) \
-
+		UBA_TEST(TestRootPaths) \
+		UBA_TEST(TestRegisterChanges) \
+		UBA_TEST(TestRegisterChangesRemote) \
+		UBA_TEST(TestDetouredClang) \
+		UBA_TEST(TestFileMappingBuffer) \
+		UBA_TEST(TestRemoteDirectoryTable) \
+		UBA_TEST(TestThreads) \
+		UBA_TEST_EXTRA \
 
 #define UBA_POSIX_TESTS \
-		UBA_TEST(TestDetouredClang) \
 
 
 #define UBA_NONMAC_TESTS \
@@ -51,6 +64,7 @@ namespace uba
 		UBA_TEST(TestLocalScheduleReuse) \
 		UBA_TEST(TestRemoteScheduleReuse) \
 		UBA_TEST(TestCacheClientAndServer) \
+		UBA_TEST(TestRemoteDetouredClang) \
 
 #define UBA_WINDOWS_TESTS \
 		UBA_NONMAC_TESTS \
@@ -58,14 +72,15 @@ namespace uba
 		UBA_TEST(TestCustomService) \
 		UBA_TEST(TestStdOutLocal) \
 		UBA_TEST(TestStdOutViaCmd) \
-		UBA_TEST(TestRootPaths) \
+		UBA_TEST(TestVolumeCache) \
+		UBA_TEST(TestDependencyCrawler) \
 
 
 #define UBA_LINUX_TESTS \
 		UBA_NONMAC_TESTS \
 		UBA_POSIX_TESTS \
 		UBA_TEST(TestDetouredTouch) \
-		UBA_TEST(TestRemoteDetouredClang) \
+		UBA_TEST(TestDetouredPopen) \
 
 
 #define UBA_MAC_TESTS \
@@ -94,6 +109,10 @@ namespace uba
 		UBA_WINDOWS_TESTS \
 		UBA_LINUX_TESTS \
 		UBA_MAC_TESTS \
+
+	#define UBA_TEST(x) bool x(LoggerWithWriter& logger, const StringBufferBase& testRootDir);
+	UBA_TESTS
+	#undef UBA_TEST
 
 
 	#define UBA_TEST(x) \

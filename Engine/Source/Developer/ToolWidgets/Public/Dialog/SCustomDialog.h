@@ -6,6 +6,8 @@
 #include "Styling/AppStyle.h"
 #include "Widgets/SWindow.h"
 
+#define UE_API TOOLWIDGETS_API
+
 /**
  * This is a custom dialog class, which allows any Slate widget to be used as the contents,
  * with any number of buttons that have any text. 
@@ -28,16 +30,23 @@
 
  * Note: If the content is only text, see SMessageDialog.  
  */
-class TOOLWIDGETS_API SCustomDialog : public SWindow
+class SCustomDialog : public SWindow
 {
 public:
 	
 	struct FButton
 	{
-		FButton(const FText& InButtonText, const FSimpleDelegate& InOnClicked = FSimpleDelegate())
-			: ButtonText(InButtonText)
-			, OnClicked(InOnClicked)
+		FButton(TAttribute<FText> InButtonText, FSimpleDelegate InOnClicked = FSimpleDelegate())
+			: ButtonText(MoveTemp(InButtonText))
+			, ButtonIsEnabled(true)
+			, OnClicked(MoveTemp(InOnClicked))
 		{}
+
+		/** Set whether this button enabled */
+		FButton& SetIsEnabled(TAttribute<bool> InButtonIsEnabled) { ButtonIsEnabled = MoveTemp(InButtonIsEnabled); return *this; }
+
+		/** Set the tooltip text to use for this button */
+		FButton& SetToolTipText(TAttribute<FText> InButtonToolTipText) { ButtonToolTipText = MoveTemp(InButtonToolTipText); return *this; }
 
 		/** Primary buttons are highlighted */
 		FButton& SetPrimary(bool bValue) { bIsPrimary = bValue; return *this; }
@@ -49,11 +58,13 @@ public:
 		 * Whether to focus this button. Focus rules:
 		 *  1: If a button has SetFocus(), use the last one
 		 *  2: If a button is marked primary, use the last one
-		 *  3: Otherwise, ise the last button
+		 *  3: Otherwise, use the last button
 		 */
 		FButton& SetFocus() { bShouldFocus = true; return *this; }
 		
-		FText ButtonText;
+		TAttribute<FText> ButtonText;
+		TAttribute<FText> ButtonToolTipText;
+		TAttribute<bool> ButtonIsEnabled;
 		FSimpleDelegate OnClicked;
 		bool bIsPrimary = false;
 		bool bShouldFocus = false;
@@ -67,7 +78,7 @@ public:
 		, _RootPadding(FMargin(4.f))
 		, _ButtonAreaPadding(FMargin(20.f, 16.f, 0.f, 0.f))
 		, _UseScrollBox(true)
-		, _ScrollBoxMaxHeight(300)
+		, _ScrollBoxMaxHeight(300.f)
 		, _HAlignContent(HAlign_Left)
 		, _VAlignContent(VAlign_Center)
 	{
@@ -132,7 +143,7 @@ public:
 		SLATE_ARGUMENT(bool, UseScrollBox)
 
 		/** Max height for the scroll box (default: 300) */
-		SLATE_ARGUMENT(int32, ScrollBoxMaxHeight)
+		SLATE_ARGUMENT(float, ScrollBoxMaxHeight)
 
 	
 		/** HAlign to use for Content slot (default: HAlign_Left) */
@@ -153,17 +164,17 @@ public:
 
 	SLATE_END_ARGS()
 	
-	void Construct(const FArguments& InArgs);
+	UE_API void Construct(const FArguments& InArgs);
 
 	/** Show the dialog.
 	 * This method will return immediately.
 	 */ 
-	void Show();
+	UE_API void Show();
 
 	/** Show a modal dialog. Will block until an input is received.
 	 * Returns the index of the button that was pressed.
 	 */
-	int32 ShowModal();
+	UE_API int32 ShowModal();
 
 private:
 
@@ -179,3 +190,5 @@ private:
 
 	bool bAutoCloseOnButtonPress;
 };
+
+#undef UE_API

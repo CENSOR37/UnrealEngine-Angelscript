@@ -6,6 +6,7 @@
 #include "Textures/SlateIcon.h"
 #include "Styling/SlateColor.h"
 
+class UStateTreeEditorData;
 enum class EStateTreeConditionEvaluationMode : uint8;
 struct FStateTreeEditorNode;
 struct FStructView;
@@ -17,6 +18,7 @@ class IDetailCategoryBuilder;
 class IDetailLayoutBuilder;
 template <typename FuncType> class TFunctionRef;
 class SComboButton;
+class SWidget;
 
 namespace UE::StateTreeEditor::EditorNodeUtils
 {
@@ -63,9 +65,24 @@ EStateTreeConditionEvaluationMode GetConditionEvaluationMode(const TSharedPtr<IP
 
 /**
  * @param StructProperty Property handle pointing to a FStateTreeEditorNode. 
- * @return true if the specified task is marked as disable, or false if node not found. 
+ * @return Whether specified task node is marked as disable. Will return false if node is not a valid task.
  */
 bool IsTaskDisabled(const TSharedPtr<IPropertyHandle>& StructProperty);
+
+/**
+ * @param StructProperty Property handle pointing to a FStateTreeEditorNode.
+ * @return Whether the specified task node is marked as enabled. Will return false if node is not a valid task.
+ */
+bool IsTaskEnabled(const FStateTreeEditorNode& EditorNode);
+
+/** @return Whether the specified task is marked as ConsideredForCompletion.  Will return false if node is not a valid task. */
+bool IsTaskConsideredForCompletion(const FStateTreeEditorNode& EditorNode);
+
+/** Set the ConsideredForCompletion flag on the specified task. */
+void SetTaskConsideredForCompletion(FStateTreeEditorNode& EditorNode, bool bIsConsidered);
+
+/** @return Whether the ConsideredForCompletion flag can be edited on the specified task. */
+bool CanEditTaskConsideredForCompletion(const FStateTreeEditorNode& EditorNode);
 
 /**
  * Execute the provided function within a Transaction 
@@ -159,4 +176,44 @@ IDetailCategoryBuilder& MakeArrayCategory(
 	const FText& AddButtonTooltipText,
 	int32 SortOrder);
 
+/**
+ * Creates a category and sets the contents of the row to: [Icon] [DisplayName]  [+].
+ * @param DetailBuilder Detail builder where the category is added.
+ * @param ArrayPropertyHandle Property handle pointing to a TArray<FStateTreeEditorNode>.
+ * @param CategoryName Name of the category to create.
+ * @param CategoryDisplayName Display name of the category.
+ * @param IconName Name to the icon resource to show in front of the category display name.
+ * @param IconColor Color of icon resource.
+ * @param AddIconColor Color of the add icon.
+ * @param AddButtonTooltipText Tooltip text to show on the add buttons.
+ * @param SortOrder Category sort order (categories with smaller sort order appear earlier in details panel).
+ * @return Reference to the category builder of the category just created.
+ */
+IDetailCategoryBuilder& MakeArrayCategoryHeader(
+	IDetailLayoutBuilder& DetailBuilder,
+	const TSharedPtr<IPropertyHandle>& ArrayPropertyHandle,
+	FName CategoryName,
+	const FText& CategoryDisplayName,
+	FName IconName,
+	FLinearColor IconColor,
+	const TSharedPtr<SWidget> Extension,
+	FLinearColor AddIconColor,
+	const FText& AddButtonTooltipText,
+	int32 SortOrder);
+
+/**
+ * Creates the items of a category.
+ * @param Category Builder created by the header.
+ * @param ArrayPropertyHandle Property handle pointing to a TArray<FStateTreeEditorNode>.
+ */
+void MakeArrayItems(IDetailCategoryBuilder& Category, const TSharedPtr<IPropertyHandle>& ArrayPropertyHandle);
+
+/**
+ * Import the text from clipboard as an Editor Node
+ * @param BaseScriptStruct the Base Struct of the Editor Node's Node
+ * @param EditorData Editor Data of the Node
+ * @param OutEditorNode Editor Node reference to which the text will be imported
+ * @return Import succeeded or not
+ */
+bool ImportTextAsNode(const UScriptStruct* BaseScriptStruct, const UStateTreeEditorData* EditorData, FStateTreeEditorNode& OutEditorNode);
 }; // UE::StateTreeEditor::EditorNodeUtils

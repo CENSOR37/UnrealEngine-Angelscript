@@ -70,19 +70,6 @@ FMaterialInstanceParameterDetails::FMaterialInstanceParameterDetails(UMaterialEd
 {
 }
 
-void FMaterialInstanceParameterDetails::CollectStackItemsRecursively(TSharedPtr<FSortedParamData> Item, TArray<TSharedPtr<FSortedParamData>>& OutGroupsContainer)
-{
-	for(TSharedPtr<FSortedParamData> Child : Item->Children)
-	{
-		if (Child->StackDataType == EStackDataType::Stack)
-		{
-			OutGroupsContainer.Add(Child);
-		}
-		
-		CollectStackItemsRecursively(Child, OutGroupsContainer);
-	}
-}
-
 TOptional<float> FMaterialInstanceParameterDetails::OnGetValue(TSharedRef<IPropertyHandle> PropertyHandle)
 {
 	float Value = 0.0f;
@@ -130,44 +117,39 @@ void FMaterialInstanceParameterDetails::CustomizeDetails(IDetailLayoutBuilder& D
 		check (SelectedItem->StackDataType == EStackDataType::Stack)
 
 		// we should now gather all sub-stack items to loop through all together
-		TArray<TSharedPtr<FSortedParamData>> StacksCollection;
-		CollectStackItemsRecursively(SelectedItem, StacksCollection);
+		TArray<TSharedPtr<FSortedParamData>> AssetStacksCollection;
+		TArray<uint32> AssetParentNodeCollection;
+		MaterialLayersFunctionsInstance->NestedTree->CollectAssetStackItemsRecursively(SelectedItem, AssetStacksCollection, AssetParentNodeCollection);
 
-		if (StacksCollection.IsEmpty())
+		// we go through list of assets
+		for (int32 Index = 0; Index < AssetStacksCollection.Num(); ++Index)
 		{
-			// we add the selected item in this case, as this indicates an inner stack item was selected
-			StacksCollection.Add(SelectedItem);
-		}
-		
-		for (TSharedPtr<FSortedParamData> StackItem : StacksCollection)
-		{
-			// // we go through list of assets
-			for(TSharedPtr<FSortedParamData> ChildAsset : StackItem->Children)
+			TSharedPtr<FSortedParamData> AssetItem = AssetStacksCollection[Index];
+			uint32 NodeID = AssetParentNodeCollection[Index];
+
+			for (TSharedPtr<FSortedParamData> GroupParamData : AssetItem->Children)
 			{
-				for(TSharedPtr<FSortedParamData> GroupParamData : ChildAsset->Children)
+				if (GroupParamData->StackDataType == EStackDataType::Group)
 				{
-					if (GroupParamData->StackDataType == EStackDataType::Group)
-					{
-						int32 GroupIdx = MaterialEditorInstance->ParameterGroups.IndexOfByPredicate(
-							[&](const FEditorParameterGroup& Group)
-								{
-									return Group.GroupName == GroupParamData->Group.GroupName;
-								});
-						if (GroupIdx != INDEX_NONE)
+					int32 GroupIdx = MaterialEditorInstance->ParameterGroups.IndexOfByPredicate(
+						[&](const FEditorParameterGroup& Group)
 						{
-							FEditorParameterGroup& ParameterGroup = GroupParamData->Group;
-							IDetailGroup& DetailGroup = GroupsCategory.AddGroup(ParameterGroup.GroupName, FText::FromName(ParameterGroup.GroupName), false, true);
-							TSharedPtr<IPropertyHandle> GroupPropertyHandle = ParameterGroupsProperty->GetChildHandle(GroupIdx);
-						
-							CreateSingleGroupWidget(ParameterGroup, GroupPropertyHandle, DetailGroup, GroupParamData->ParameterInfo.Index, true);
-						
-							FSimpleDelegate UpdateThumbnails = FSimpleDelegate::CreateLambda([=, this]()
+							return Group.GroupName == GroupParamData->Group.GroupName;
+						});
+					if (GroupIdx != INDEX_NONE)
+					{
+						FEditorParameterGroup& ParameterGroup = GroupParamData->Group;
+						IDetailGroup& DetailGroup = GroupsCategory.AddGroup(ParameterGroup.GroupName, FText::FromName(ParameterGroup.GroupName), false, true);
+						TSharedPtr<IPropertyHandle> GroupPropertyHandle = ParameterGroupsProperty->GetChildHandle(GroupIdx);
+
+						CreateSingleGroupWidget(ParameterGroup, GroupPropertyHandle, DetailGroup, GroupParamData->ParameterInfo.Index, true);
+
+						FSimpleDelegate UpdateThumbnails = FSimpleDelegate::CreateLambda([=, this]()
 							{
-								this->MaterialLayersFunctionsInstance->NestedTree->UpdateThumbnailMaterial(ChildAsset->ParameterInfo.Association, ChildAsset->ParameterInfo.Index);
+								this->MaterialLayersFunctionsInstance->NestedTree->UpdateThumbnailMaterial(AssetItem->ParameterInfo.Association, NodeID);
 							});
-							GroupPropertyHandle->SetOnPropertyValueChanged(UpdateThumbnails);
-							GroupPropertyHandle->SetOnChildPropertyValueChanged(UpdateThumbnails);
-						}
+						GroupPropertyHandle->SetOnPropertyValueChanged(UpdateThumbnails);
+						GroupPropertyHandle->SetOnChildPropertyValueChanged(UpdateThumbnails);
 					}
 				}
 			}
@@ -183,6 +165,8 @@ void FMaterialInstanceParameterDetails::CustomizeDetails(IDetailLayoutBuilder& D
 		DetailLayout.HideProperty("RefractionDepthBias");
 		DetailLayout.HideProperty("bOverrideSubsurfaceProfile");
 		DetailLayout.HideProperty("SubsurfaceProfile");
+		DetailLayout.HideProperty("bOverrideSpecularProfile");
+		DetailLayout.HideProperty("SpecularProfile");
 		DetailLayout.HideProperty("BasePropertyOverrides");
 		DetailLayout.HideProperty("MaterialLayersParameterValues");
 	}
@@ -255,6 +239,8 @@ void FMaterialInstanceParameterDetails::CustomizeDetails(IDetailLayoutBuilder& D
 			DetailLayout.HideProperty("RefractionDepthBias");
 			DetailLayout.HideProperty("bOverrideSubsurfaceProfile");
 			DetailLayout.HideProperty("SubsurfaceProfile");
+			DetailLayout.HideProperty("bOverrideSpecularProfile");
+			DetailLayout.HideProperty("SpecularProfile");
 			DetailLayout.HideProperty("BasePropertyOverrides");
 		}
 		else
@@ -333,20 +319,40 @@ void FMaterialInstanceParameterDetails::CustomizeDetails(IDetailLayoutBuilder& D
 				// Hide the originals, these will be recreated manually
 				DetailLayout.HideProperty("bOverrideSubsurfaceProfile");
 				DetailLayout.HideProperty("SubsurfaceProfile");
+				DetailLayout.HideProperty("bOverrideSpecularProfile");
+				DetailLayout.HideProperty("SpecularProfile");
 				DetailLayout.HideProperty("BasePropertyOverrides");
 
 				// Set up the override logic for the subsurface profile
-				TAttribute<bool> IsParamEnabled = TAttribute<bool>::Create(TAttribute<bool>::FGetter::CreateLambda([this](){ return (bool)MaterialEditorInstance->bOverrideSubsurfaceProfile; }));
+				{
+					TAttribute<bool> IsParamEnabled = TAttribute<bool>::Create(TAttribute<bool>::FGetter::CreateLambda([this](){ return (bool)MaterialEditorInstance->bOverrideSubsurfaceProfile; }));
 
-				IDetailPropertyRow& PropertyRow = MaterialPropertyOverrideGroup.AddPropertyRow(DetailLayout.GetProperty("SubsurfaceProfile"));
-				PropertyRow
+					IDetailPropertyRow& PropertyRow = MaterialPropertyOverrideGroup.AddPropertyRow(DetailLayout.GetProperty("SubsurfaceProfile"));
+					PropertyRow
+						.EditCondition(IsParamEnabled, 
+							FOnBooleanValueChanged::CreateLambda([this](bool NewValue) {
+								MaterialEditorInstance->bOverrideSubsurfaceProfile = (uint32)NewValue;
+								MaterialEditorInstance->PostEditChange();
+								FEditorSupportDelegates::RedrawAllViewports.Broadcast();
+						}))
+						.Visibility(TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateSP(this, &FMaterialInstanceParameterDetails::ShouldShowSubsurfaceProfile)));
+				}
+
+				// Set up the override logic for the specular profile
+				if (Substrate::IsSubstrateEnabled())
+				{
+					TAttribute<bool> IsParamEnabled = TAttribute<bool>::Create(TAttribute<bool>::FGetter::CreateLambda([this](){ return (bool)MaterialEditorInstance->bOverrideSpecularProfile; }));
+
+					IDetailPropertyRow& PropertyRow = MaterialPropertyOverrideGroup.AddPropertyRow(DetailLayout.GetProperty("SpecularProfile"));
+					PropertyRow
 					.EditCondition(IsParamEnabled, 
-						FOnBooleanValueChanged::CreateLambda([this](bool NewValue) {
-							MaterialEditorInstance->bOverrideSubsurfaceProfile = (uint32)NewValue;
-							MaterialEditorInstance->PostEditChange();
-							FEditorSupportDelegates::RedrawAllViewports.Broadcast();
+								   FOnBooleanValueChanged::CreateLambda([this](bool NewValue) {
+									   MaterialEditorInstance->bOverrideSpecularProfile = (uint32)NewValue;
+									   MaterialEditorInstance->PostEditChange();
+									   FEditorSupportDelegates::RedrawAllViewports.Broadcast();
 					}))
-					.Visibility(TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateSP(this, &FMaterialInstanceParameterDetails::ShouldShowSubsurfaceProfile)));
+					.Visibility(TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateSP(this, &FMaterialInstanceParameterDetails::ShouldShowSpecularProfile)));
+				}
 			
 				// Append the base property overrides to the Material Property Override Group
 				CreateBasePropertyOverrideWidgets(DetailLayout, MaterialPropertyOverrideGroup);
@@ -1120,6 +1126,12 @@ EVisibility FMaterialInstanceParameterDetails::ShouldShowSubsurfaceProfile() con
 	return UseSubsurfaceProfile(ShadingModels) ? EVisibility::Visible : EVisibility::Collapsed;
 }
 
+EVisibility FMaterialInstanceParameterDetails::ShouldShowSpecularProfile() const
+{
+	const bool bHasProfiles = Substrate::IsSubstrateEnabled() && MaterialEditorInstance->Parent && MaterialEditorInstance->Parent->SpecularProfiles.Num() > 0;
+	return bHasProfiles ? EVisibility::Visible : EVisibility::Collapsed;
+}
+
 void FMaterialInstanceParameterDetails::OnCopyParameterValues(int32 ParameterGroupIndex)
 {
 	if (!MaterialEditorInstance || !MaterialEditorInstance->ParameterGroups.IsValidIndex(ParameterGroupIndex))
@@ -1448,7 +1460,7 @@ UEnum* GetBlendModeEnum();
 void FMaterialInstanceParameterDetails::CreateBasePropertyOverrideWidgets(IDetailLayoutBuilder& DetailLayout, IDetailGroup& MaterialPropertyOverrideGroup)
 {
 	IDetailGroup& BasePropertyOverrideGroup = MaterialPropertyOverrideGroup;
-	TSharedRef<IPropertyHandle> BasePropertyOverridePropery = DetailLayout.GetProperty("BasePropertyOverrides");
+	TSharedRef<IPropertyHandle> BasePropertyOverrideProperty = DetailLayout.GetProperty("BasePropertyOverrides");
 	FMaterialInstanceBasePropertyOverrides& BaseOverrides = MaterialEditorInstance->BasePropertyOverrides;
 	TObjectPtr<UMaterialInterface> ParentMat = MaterialEditorInstance->Parent;
 	const FText ParameterDisabledToolTipString = FText::FromString(TEXT("This material instance parent restricts the creation of new shader permutations. Overriding this parameter would result in the generation of additional shader permutations."));
@@ -1463,7 +1475,7 @@ void FMaterialInstanceParameterDetails::CreateBasePropertyOverrideWidgets(IDetai
 		auto&& OverrideAndVisibleMemberFn
 	)
 	{
-		TSharedPtr<IPropertyHandle> ValueProperty = BasePropertyOverridePropery->GetChildHandle(PropertyName);
+		TSharedPtr<IPropertyHandle> ValueProperty = BasePropertyOverrideProperty->GetChildHandle(PropertyName);
 		check(ValueProperty.IsValid());
 		TAttribute<bool> OverrideBoolAttr = TAttribute<bool>::Create(TAttribute<bool>::FGetter::CreateSP(this, OverrideBoolEnabledMemberFn));
 		FIsResetToDefaultVisible IsResetPropertyVisible = FIsResetToDefaultVisible::CreateLambda(IsResetPropertyVisibleLambda);
@@ -1566,6 +1578,7 @@ void FMaterialInstanceParameterDetails::CreateBasePropertyOverrideWidgets(IDetai
 	CREATE_BASE_OVERRIDE_ROW_BASIC(DisplacementFadeRange);
 	CREATE_BASE_OVERRIDE_ROW_BASIC(MaxWorldPositionOffsetDisplacement);
 	CREATE_BASE_OVERRIDE_ROW_BOOL(CastDynamicShadowAsMasked, GetCastDynamicShadowAsMasked);
+	CREATE_BASE_OVERRIDE_ROW_BOOL(CompatibleWithLumenCardSharing, IsCompatibleWithLumenCardSharing);
 
 #undef CREATE_BASE_OVERRIDE_ROW_BASIC_BOOL
 #undef CREATE_BASE_OVERRIDE_ROW_BOOL
@@ -1652,6 +1665,7 @@ IMPLEMENT_OVERRIDE_MEMBER_FUNCS_BOOL(EnableDisplacementFade, false)
 IMPLEMENT_OVERRIDE_MEMBER_FUNCS(DisplacementFadeRange, false)
 IMPLEMENT_OVERRIDE_MEMBER_FUNCS(MaxWorldPositionOffsetDisplacement, false)
 IMPLEMENT_OVERRIDE_MEMBER_FUNCS(CastDynamicShadowAsMasked, true)
+IMPLEMENT_OVERRIDE_MEMBER_FUNCS(CompatibleWithLumenCardSharing, false)
 
 #undef IMPLEMENT_OVERRIDE_MEMBER_FUNCS_BOOL
 #undef IMPLEMENT_OVERRIDE_MEMBER_FUNCS

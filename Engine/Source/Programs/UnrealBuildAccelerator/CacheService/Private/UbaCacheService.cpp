@@ -1,6 +1,9 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "UbaCacheServer.h"
+#include "UbaApplication.h"
+#include "UbaConfig.h"
+#include "UbaDirectoryIterator.h"
 #include "UbaFile.h"
 #include "UbaHttpServer.h"
 #include "UbaNetworkBackendTcp.h"
@@ -14,6 +17,9 @@
 #include <dbghelp.h>
 #include <io.h>
 #pragma comment (lib, "Dbghelp.lib")
+#elif PLATFORM_LINUX
+#include <sys/prctl.h>
+#include <sys/statvfs.h>
 #endif
 
 namespace uba
@@ -21,17 +27,18 @@ namespace uba
 	const tchar*	Version = GetVersionString();
 	u32				DefaultCapacityGb = 500;
 	u32				DefaultExpiration = 3*24*60*60;
+	u32				DefaultReportIntervalSeconds = 5*60; // Five minutes
 	const tchar*	DefaultRootDir = []() {
 		static tchar buf[256];
-		if (IsWindows)
+		if constexpr (IsWindows)
 			ExpandEnvironmentStringsW(TC("%ProgramData%\\Epic\\" UE_APP_NAME), buf, sizeof(buf));
 		else
 			GetFullPathNameW(TC("~/" UE_APP_NAME), sizeof_array(buf), buf, nullptr);
 		return buf;
 		}();
-	u32				DefaultProcessorCount = []() { return GetLogicalProcessorCount(); }();
+	u32				DefaultWorkerCount = []() { return GetLogicalProcessorCount() + 4; }();
 
-	int PrintHelp(const tchar* message)
+	bool PrintHelp(const tchar* message)
 	{
 		LoggerWithWriter logger(g_consoleLogWriter, TC(""));
 		if (*message)
@@ -48,9 +55,21 @@ namespace uba
 		logger.Info(TC("  -port=[<host>:]<port>   The ip/name and port (default: %u) to listen for clients on"), DefaultCachePort);
 		logger.Info(TC("  -capacity=<gigaby>      Capacity of local store. Defaults to %u gigabytes"), DefaultCapacityGb);
 		logger.Info(TC("  -expiration=<seconds>   Time until unused cache entries get deleted. Defaults to %s (%u seconds)"), TimeToText(MsToTime(DefaultExpiration*1000)).str, DefaultExpiration);
+		logger.Info(TC("  -config=<file>          Config file that contains options for various systems"));
 		logger.Info(TC("  -http=<port>            If set, a http server will be started and listen on <port>"));
+		logger.Info(TC("  -fullmaintenance        Force a full maintenance"));
+		logger.Info(TC("  -nomaintenance          Skip all maintenance"));
+		logger.Info(TC("  -crash                  Force a crash (for testing)"));
+		logger.Info(TC("  -nosignalhandler        Will not hook up signal handler"));
+		logger.Info(TC("  -maxworkers=<number>    Max number of workers used by cache server. Defaults to \"%u\""), DefaultWorkerCount);
+		logger.Info(TC("  -reportinterval=<sec>   How often the service should report status. Defaults to \"%s\""), TimeToText(MsToTime(DefaultReportIntervalSeconds*1000)).str);
+#if PLATFORM_LINUX
+		logger.Info(TC("  -fork                   Will handle segfaults and restart"));
+#endif
+		logger.Info(TC(" Example of how to register crypto key to cache server (when -http=80 is provided)"));
+		logger.Info(TC("   curl http://localhost/addcrypto?3f58aa57466db9999213456789123445"));
 		logger.Info(TC(""));
-		return -1;
+		return false;
 	}
 
 	ReaderWriterLock* g_exitLock = new ReaderWriterLock();
@@ -66,10 +85,10 @@ namespace uba
 	{
 		g_shouldExit = true;
 
-		g_exitLock->EnterWrite();
+		g_exitLock->Enter();
 		if (g_logger)
 			g_logger->Info(TC("  Exiting..."));
-		g_exitLock->LeaveWrite();
+		g_exitLock->Leave();
 	}
 
 	#if PLATFORM_WINDOWS
@@ -87,40 +106,30 @@ namespace uba
 	
 	StringBuffer<> g_rootDir(DefaultRootDir);
 
-	//LONG WINAPI UbaUnhandledExceptionFilter(EXCEPTION_POINTERS* ExceptionInfo)
-	//{
-	//	time_t rawtime;
-	//	time(&rawtime);
-	//	tm ti;
-	//	localtime_s(&ti, &rawtime);
-	//
-	//	StringBuffer<> dumpFile;
-	//	dumpFile.Append(g_rootDir).EnsureEndsWithSlash().Appendf(TC("UbaCliCrash_%02u%02u%02u_%02u%02u%02u.dmp"), ti.tm_year - 100, ti.tm_mon + 1, ti.tm_mday, ti.tm_hour, ti.tm_min, ti.tm_sec);
-	//
-	//	wprintf(TC("Unhandled exception - Writing minidump %s\n"), dumpFile.data);
-	//	HANDLE hFile = ::CreateFileW(dumpFile.data, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-	//	MINIDUMP_EXCEPTION_INFORMATION mei;
-	//	mei.ThreadId = GetCurrentThreadId();
-	//	mei.ClientPointers = TRUE;
-	//	mei.ExceptionPointers = ExceptionInfo;
-	//	MiniDumpWriteDump(GetCurrentProcess(), ::GetCurrentProcessId(), hFile, MiniDumpNormal, &mei, NULL, NULL);
-	//	return EXCEPTION_EXECUTE_HANDLER;
-	//}
-
-
-	int WrappedMain(int argc, tchar* argv[])
+	bool WrappedMain(int argc, tchar* argv[])
 	{
 		using namespace uba;
-		//SetUnhandledExceptionFilter(UbaUnhandledExceptionFilter);
 
-		u32 storageCapacityGb = DefaultCapacityGb;
+		float storageCapacityGb = float(DefaultCapacityGb);
 		StringBuffer<256> workDir;
 		StringBuffer<128> listenIp;
 		u16 port = DefaultCachePort;
 		u16 httpPort = 0;
 		bool quiet = false;
 		bool storeCompressed = true;
+		bool fullMaintenance = false;
+		bool maintenanceEnabled = true;
+		bool allowSave = true;
+		bool signalHandlerEnabled = true;
+		bool shouldCrash = false;
 		u32 expirationTimeSeconds = DefaultExpiration;
+		u32 maxWorkerCount = DefaultWorkerCount;
+		u32 reportIntervalSeconds = DefaultReportIntervalSeconds;
+		TString configFile;
+
+		#if PLATFORM_LINUX
+		bool forkProcess = false;
+		#endif
 
 		for (int i=1; i!=argc; ++i)
 		{
@@ -137,7 +146,7 @@ namespace uba
 				name.Append(argv[i]);
 			}
 
-			if (name.Equals(TC("-port")))
+			if (name.Equals(TCV("-port")))
 			{
 				if (const tchar* portIndex = value.First(':'))
 				{
@@ -152,29 +161,73 @@ namespace uba
 						return PrintHelp(TC("Invalid value for -port"));
 				}
 			}
-			else if (name.Equals(TC("-dir")))
+			else if (name.Equals(TCV("-dir")))
 			{
 				if (value.IsEmpty())
 					return PrintHelp(TC("-dir needs a value"));
 				if ((g_rootDir.count = GetFullPathNameW(value.Replace('/', PathSeparator).data, g_rootDir.capacity, g_rootDir.data, nullptr)) == 0)
 					return PrintHelp(StringBuffer<>().Appendf(TC("-dir has invalid path %s"), g_rootDir.data).data);
 			}
-			else if (name.Equals(TC("-capacity")))
+			else if (name.Equals(TCV("-capacity")))
 			{
 				if (!value.Parse(storageCapacityGb))
 					return PrintHelp(TC("Invalid value for -capacity"));
 			}
-			else if (name.Equals(TC("-expiration")))
+			else if (name.Equals(TCV("-expiration")))
 			{
 				if (!value.Parse(expirationTimeSeconds))
 					return PrintHelp(TC("Invalid value for -expire"));
 			}
-			else if (name.Equals(TC("-http")))
+			else if (name.Equals(TCV("-http")))
 			{
 				if (!value.Parse(httpPort))
 					httpPort = 80;
 			}
-			else if (name.Equals(TC("-?")))
+			else if (name.Equals(TCV("-fullmaintenance")))
+			{
+				fullMaintenance = true;
+			}
+			else if (name.Equals(TCV("-crash")))
+			{
+				shouldCrash = true;
+			}
+			else if (name.Equals(TCV("-nosignalhandler")))
+			{
+				signalHandlerEnabled = false;
+			}
+			#if PLATFORM_LINUX
+			else if (name.Equals(TCV("-fork")))
+			{
+				forkProcess = true;
+			}
+			#endif
+			else if (name.Equals(TCV("-maxworkers")))
+			{
+				if (!value.Parse(maxWorkerCount))
+					return PrintHelp(TC("Invalid value for -maxworkers"));
+			}
+			else if (name.Equals(TCV("-reportinterval")))
+			{
+				if (!value.Parse(reportIntervalSeconds))
+					return PrintHelp(TC("Invalid value for -reportinterval"));
+			}
+			else if (name.Equals(TCV("-nomaintenance")))
+			{
+				maintenanceEnabled = false;
+			}
+			else if (name.Equals(TCV("-nosave")))
+			{
+				allowSave = false;
+			}
+			else if (name.Equals(TCV("-config")))
+			{
+				if (value.IsEmpty())
+					return PrintHelp(TC("-config needs a value"));
+				if (!ExpandEnvironmentVariables(value, PrintHelp))
+					return false;
+				configFile = value.data;
+			}
+			else if (name.Equals(TCV("-?")))
 			{
 				return PrintHelp(TC(""));
 			}
@@ -189,16 +242,22 @@ namespace uba
 		FilteredLogWriter logWriter(g_consoleLogWriter, quiet ? LogEntryType_Info : LogEntryType_Detail);
 		LoggerWithWriter logger(logWriter, TC(""));
 
-		g_exitLock->EnterWrite();
+		g_exitLock->Enter();
 		g_logger = &logger;
-		g_exitLock->LeaveWrite();
-		auto glg = MakeGuard([]() { g_exitLock->EnterWrite(); g_logger = nullptr; g_exitLock->LeaveWrite(); });
+		g_exitLock->Leave();
+		auto glg = MakeGuard([]() { g_exitLock->Enter(); g_logger = nullptr; g_exitLock->Leave(); });
+
+		Config config;
+		if (!configFile.empty())
+			config.LoadFromFile(logger, configFile.data());
+
+		u64 storageCapacity = u64(storageCapacityGb*1000.0f)*1000*1000;
 
 		const tchar* dbgStr = TC("");
 		#if UBA_DEBUG
 		dbgStr = TC(" (DEBUG)");
 		#endif
-		logger.Info(TC("UbaCacheService v%s(%u)%s (Workers: %u, Rootdir: \"%s\", StoreCapacity: %uGb, Expiration: %s)"), Version, CacheNetworkVersion, dbgStr, GetLogicalProcessorCount(), g_rootDir.data, storageCapacityGb, TimeToText(MsToTime(expirationTimeSeconds)*1000, true).str);
+		logger.Info(TC("UbaCacheService v%s(%u)%s (Workers: %u, Rootdir: \"%s\", StoreCapacity: %s, Expiration: %s)"), Version, CacheNetworkVersion, dbgStr, maxWorkerCount, g_rootDir.data, BytesToText(storageCapacity).str, TimeToText(MsToTime(expirationTimeSeconds)*1000, true).str);
 
 		u64 maintenanceReserveSizeMb = 128;
 
@@ -210,15 +269,159 @@ namespace uba
 				logger.Info(TC("  Improve maintenance performance by enabling %llu huge pages on system (%llu enabled)"), recommendedHugePageCount, hugePageCount);
 		}
 
-		logger.Info(TC(""));
-
-		u64 storageCapacity = u64(storageCapacityGb)*1000*1000*1000;
-
 		StringBuffer<512> currentDir;
 		GetCurrentDirectoryW(currentDir);
 
 		if (workDir.IsEmpty())
 			workDir.Append(currentDir);
+
+		#if PLATFORM_LINUX
+		if (forkProcess)
+		{
+			if (prctl(PR_GET_DUMPABLE) == 0)
+			{
+				prctl(PR_SET_DUMPABLE, 1);
+				if (prctl(PR_GET_DUMPABLE) == 0)
+					logger.Info(TC("  prctl(PR_SET_DUMPABLE, 1) failed to set dumpable."));
+				else
+					logger.Info(TC("  Made process dumpable"));
+			}
+
+			auto ReadFirstLine = [](StringBufferBase& out, const char* cmd)
+				{
+					FILE* f = popen(cmd, "r");
+					if (!f)
+						return false;
+					bool success = fgets(out.data, out.capacity, f) == out.data;
+					pclose(f);
+					if (!success)
+						return false;
+					out.count = TStrlen(out.data);
+					out.data[--out.count] = 0;
+					return true;
+				};
+
+			StringBuffer<256> temp;
+			TString crashDumpDir;
+			TString crashDumpPattern;
+			if (ReadFirstLine(temp, "ulimit -c"))
+			{
+				if (temp.Equals(TCV("0")))
+					logger.Info(TC("  Crash dumps disabled. Enable with \"ulimit -c unlimited\""));
+				else if (ReadFirstLine(temp, "cat /proc/sys/kernel/core_pattern"))
+				{
+					if (temp[0] == '|')
+						logger.Info(TC("  Crash dumps enabled but piped so can't wait (%s). use 'sudo echo \"/<path>/dump.%t\" | sudo tee /proc/sys/kernel/core_pattern > /dev/null' to write to file"), temp.data);
+					else
+					{
+						//if (ReadFirstLine(temp.Clear(), "cat /proc/sys/fs/suid_dumpable"))
+						//{
+						//}
+
+
+						logger.Info(TC("  Crash dumps enabled and written to file: %s (Write no other files in the same dir)"), temp.data);
+						crashDumpDir = StringView(temp).GetPath().ToString();
+						crashDumpPattern = StringView(temp).GetFileName().ToString();
+					}
+				}
+			}
+
+			Set<StringKey> existingFiles;
+			if (!crashDumpPattern.empty())
+				TraverseDir(logger, crashDumpDir, [&](const DirectoryEntry& e) { existingFiles.insert(ToStringKey(e.name, e.nameLen)); });
+
+			static bool shouldExit = false;
+			static pid_t actualChild = 0;
+			auto SigHandler = [](int sig) { shouldExit = true; if (actualChild && sig == SIGTERM) kill(actualChild, sig); };
+
+			logger.Info(TC("  Starting cache server fork"));
+			forkProcess = false;
+			while (true)
+			{
+				u64 startTime = GetTime();
+				pid_t childPid = fork();
+				if (childPid < 0)
+					return logger.Error(TC("Failed to fork process. (%s)"), strerror(errno));
+				if (childPid == 0)
+					break;
+
+				// Parent
+
+				actualChild = childPid;
+				signal(SIGINT, SigHandler);
+				signal(SIGTERM, SigHandler);
+
+				int status;
+				if (waitpid(childPid, &status, 0) == -1)
+					return logger.Error(TC("waitpid failed. (%s)"), strerror(errno));
+				actualChild = 0;
+				if (!shouldExit)
+					logger.Info(TC("  Fork exited with . (%u)"), status);
+
+				if (WIFSIGNALED(status) && WCOREDUMP(status))
+				{
+					// Wait for new file to appear
+					TString crashDumpFile;
+					u32 retryCount = 5;
+					while (retryCount--)
+					{
+						TraverseDir(logger, crashDumpDir, [&](const DirectoryEntry& e) { if (existingFiles.find(ToStringKey(e.name, e.nameLen)) == existingFiles.end()) crashDumpFile = e.name; });
+						if (!crashDumpFile.empty())
+							break;
+						Sleep(1000);
+					}
+					if (crashDumpFile.empty())
+						logger.Info(TC("  No core dump found after 10 seconds"));
+					else
+					{
+						existingFiles.insert(ToStringKey(crashDumpFile));
+						TString crashDumpPath = crashDumpDir + '/' + crashDumpFile;
+						logger.Info(TC("  Found new core dump %s"), crashDumpPath.c_str());
+
+						temp.Clear().Appendf("/proc/%u", childPid);
+						retryCount = 10*60;
+						bool firstCall = true;
+						while (retryCount--)
+						{
+							if (access(temp.data, F_OK) != 0)
+								break;
+							if (firstCall)
+								logger.Info(TC("  Waiting (up to 10 minutes) for pid %u to be cleaned up"), childPid);
+							firstCall = false;
+							Sleep(1000);
+							continue;
+						}
+					}
+				}
+				else
+				{
+					shouldExit = true;
+				}
+
+				u32 retryCount = 40;
+				while (!shouldExit && --retryCount)
+					Sleep(100);
+				if (shouldExit)
+					exit(0);
+				logger.Info(TC("  Restarting cache server fork"));
+			}
+		}
+		#endif
+
+		logger.Info(TC(""));
+
+		if (signalHandlerEnabled)
+			AddExceptionHandler();
+
+		if (shouldCrash)
+		{
+			void* mem = new u8[1ull*1024*1024*1024];
+			memset(mem, 1, 1ull*1024*1024*1024);
+			#ifndef __clang_analyzer__
+			int* ptr = nullptr;
+			*ptr = 0;
+			#endif
+		}
 
 		// TODO: Change workdir to make it full
 
@@ -229,35 +432,48 @@ namespace uba
 		signal(SIGTERM, ConsoleHandler);
 		#endif
 
-		NetworkBackendTcp networkBackend(logWriter);
+		NetworkBackendTcpCreateInfo nbtci(logWriter);
+		nbtci.Apply(config);
+		NetworkBackendTcp networkBackend(nbtci);
+
 		NetworkServerCreateInfo nsci(logWriter);
-		//nsci.workerCount = 4;
+		nsci.Apply(config);
+		nsci.workerCount = maxWorkerCount;
+		nsci.logConnections = false; // Let the cache server report instead
+		nsci.receiveTimeoutSeconds = 2*60*60; // Two hours timeout
 		bool ctorSuccess = true;
 		NetworkServer networkServer(ctorSuccess, nsci);
 		if (!ctorSuccess)
-			return -1;
+			return false;
 
 		StorageServerCreateInfo storageInfo(networkServer, g_rootDir.data, logWriter);
+		storageInfo.Apply(config);
 		storageInfo.casCapacityBytes = storageCapacity;
 		storageInfo.storeCompressed = storeCompressed;
-		storageInfo.allowFallback = false;
-		storageInfo.manuallyHandleOverflow = true;
-		storageInfo.writeRecievedCasFilesToDisk = true;
+		storageInfo.allowHintAsFallback = false;
+		storageInfo.writeReceivedCasFilesToDisk = true;
+		storageInfo.allowDeleteVerified = true;
 		StorageServer storageServer(storageInfo);
 
-		if (!storageServer.LoadCasTable(true, true))
-			return -1;
+		bool wasTerminated = false;
+		if (!storageServer.LoadCasTable(true, true, &wasTerminated))
+			return false;
 
 		CacheServerCreateInfo cacheInfo(storageServer, g_rootDir.data, logWriter);
+		cacheInfo.Apply(config);
 		cacheInfo.expirationTimeSeconds = expirationTimeSeconds;
 		cacheInfo.maintenanceReserveSize = maintenanceReserveSizeMb * 1024 * 1024;
 		CacheServer cacheServer(cacheInfo);
 
-		if (!cacheServer.Load())
-			return -1;
+		if (!cacheServer.Load(wasTerminated))
+			return false;
 
-		if (!cacheServer.RunMaintenance(true, ShouldExit))
-			return -1;
+		if (fullMaintenance)
+			cacheServer.SetForceFullMaintenance();
+
+		if (maintenanceEnabled)
+			if (!cacheServer.RunMaintenance(true, allowSave, ShouldExit))
+				return false;
 
 		HttpServer httpServer(logWriter, networkBackend);
 
@@ -277,7 +493,7 @@ namespace uba
 
 					u8 crypto128Data[16];
 					if (!CryptoFromString(crypto128Data, 16, arguments))
-						return "Failed to read crypto argument";
+						return "Failed to read crypto argument (Needs to be 32 characters long)";
 					u64 expirationTime = GetTime() + MsToTime(expirationSeconds*1000);
 					networkServer.RegisterCryptoKey(crypto128Data, expirationTime);
 					return (const char*)nullptr;
@@ -290,31 +506,62 @@ namespace uba
 			auto stopServer = MakeGuard([&]() { networkServer.DisconnectClients(); });
 
 			if (!networkServer.StartListen(networkBackend, port, listenIp.data))
-				return -1;
+				return false;
+
+			u64 lastUpdateTime = GetTime();
 
 			while (!ShouldExit() && !cacheServer.ShouldShutdown())
 			{
 				Sleep(1000);
-				if (!cacheServer.RunMaintenance(false, ShouldExit))
-					break;
+
+				bool force = false;
+				StringBuffer<> statusInfo;
+
+				#if PLATFORM_LINUX
+				struct statvfs stat;
+				if (statvfs(g_rootDir.data, &stat) == 0)
+				{
+					u64 available = stat.f_bsize * stat.f_bavail;
+					statusInfo.Append(TC(" FreeDisk: ")).Append(BytesToText(available).str);
+					if (available < 1024ull * 1024 * 1024)
+					{
+						logger.Warning(TC("Running low on disk space. Only %s available. Will force maintenance"), BytesToText(available).str);
+						force = true;
+					}
+				}
+				#endif
+
+				u64 currentTime = GetTime();
+				if (TimeToMs(currentTime - lastUpdateTime) > reportIntervalSeconds*1000)
+				{
+					lastUpdateTime = currentTime;
+					cacheServer.PrintStatusLine(statusInfo.data);
+				}
+
+				if (maintenanceEnabled)
+					if (!cacheServer.RunMaintenance(force, allowSave, ShouldExit))
+						break;
 			}
 		}
 
-		storageServer.SaveCasTable(true);
-		cacheServer.Save();
-		return 0;
+		if (maintenanceEnabled)
+			cacheServer.RunMaintenance(false, allowSave, {});
+
+		storageServer.DeleteIsRunningFile();
+
+		return true;
 	}
 }
 
 #if PLATFORM_WINDOWS
 int wmain(int argc, wchar_t* argv[])
 {
-	int res = uba::WrappedMain(argc, argv);
+	int res = uba::WrappedMain(argc, argv) ? 0 : 1;
 	return res;
 }
 #else
 int main(int argc, char* argv[])
 {
-	return uba::WrappedMain(argc, argv);
+	return uba::WrappedMain(argc, argv) ? 0 : 1;
 }
 #endif

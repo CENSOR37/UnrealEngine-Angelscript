@@ -22,7 +22,6 @@
 
 
 DECLARE_CYCLE_STAT(TEXT("FPlayPeriodMKV::FindSegment"), STAT_ElectraPlayer_MKV_FindSegment, STATGROUP_ElectraPlayer);
-DECLARE_CYCLE_STAT(TEXT("FPlayPeriodMKV::GetSegmentInformation"), STAT_ElectraPlayer_MKV_GetSegmentInformation, STATGROUP_ElectraPlayer);
 
 namespace Electra
 {
@@ -433,19 +432,24 @@ TSharedPtrTS<FTrackMetadata> FManifestMKVInternal::FPlayPeriodMKV::SelectMetadat
 		}
 		if (Metadata.Num())
 		{
-			// We do not look at the 'kind' here, only the language.
+			// We do not look at the 'kind' or 'codec' here, only the language.
 			// Set the first track as default in case we do not find the one we're looking for.
-			if (InAttributes.Language_ISO639.IsSet())
+			if (InAttributes.Language_RFC4647.IsSet())
 			{
+				TArray<int32> CandidateIndices;
+				TArray<BCP47::FLanguageTag> CandList;
 				for(auto &Meta : Metadata)
 				{
-					if (Meta.Language.Equals(InAttributes.Language_ISO639.GetValue()))
-					{
-						return MakeSharedTS<FTrackMetadata>(Meta);
-					}
+					CandList.Emplace(Meta.LanguageTagRFC5646);
 				}
+				CandidateIndices = BCP47::FindExtendedFilteringMatch(CandList, InAttributes.Language_RFC4647.GetValue());
+				return MakeSharedTS<FTrackMetadata>(CandidateIndices.Num() ? Metadata[CandidateIndices[0]] : Metadata[0]);
 			}
-			return MakeSharedTS<FTrackMetadata>(Metadata[0]);
+			// Subtitle tracks are not selected by default. If there is no explicit selection asked for we ignore them.
+			if (StreamType != EStreamType::Subtitle)
+			{
+				return MakeSharedTS<FTrackMetadata>(Metadata[0]);
+			}
 		}
 	}
 	return nullptr;
@@ -457,7 +461,7 @@ void FManifestMKVInternal::FPlayPeriodMKV::MakeBufferSourceInfoFromMetadata(EStr
 	{
 		OutBufferSourceInfo = MakeSharedTS<FBufferSourceInfo>();
 		OutBufferSourceInfo->Kind = InMetadata->Kind;
-		OutBufferSourceInfo->Language = InMetadata->Language;
+		OutBufferSourceInfo->LanguageTag = InMetadata->LanguageTagRFC5646;
 		OutBufferSourceInfo->Codec = InMetadata->HighestBandwidthCodec.GetCodecName();
 		TSharedPtrTS<FTimelineAssetMKV> Asset = MediaAsset.Pin();
 		OutBufferSourceInfo->PeriodID = Asset->GetUniqueIdentifier();
@@ -603,21 +607,14 @@ IManifest::FResult FManifestMKVInternal::FPlayPeriodMKV::GetRetrySegment(TShared
 
 //-----------------------------------------------------------------------------
 /**
- * Returns segment information for the next n segments.
- *
- * @param OutSegmentInformation
- * @param OutAverageSegmentDuration
- * @param CurrentSegment
- * @param LookAheadTime
- * @param AdaptationSet
- * @param Representation
+ * Returns the average segment duration.
  */
-void FManifestMKVInternal::FPlayPeriodMKV::GetSegmentInformation(TArray<FSegmentInformation>& OutSegmentInformation, FTimeValue& OutAverageSegmentDuration, TSharedPtrTS<const IStreamSegment> CurrentSegment, const FTimeValue& LookAheadTime, const FString& AdaptationSetID, const FString& RepresentationID)
+void FManifestMKVInternal::FPlayPeriodMKV::GetAverageSegmentDuration(FTimeValue& OutAverageSegmentDuration, const FString& AdaptationSetID, const FString& RepresentationID)
 {
 	TSharedPtrTS<FTimelineAssetMKV> ma = MediaAsset.Pin();
 	if (ma.IsValid())
 	{
-		ma->GetSegmentInformation(OutSegmentInformation, OutAverageSegmentDuration, CurrentSegment, LookAheadTime, AdaptationSetID, RepresentationID);
+		ma->GetAverageSegmentDuration(OutAverageSegmentDuration, AdaptationSetID, RepresentationID);
 	}
 }
 
@@ -768,16 +765,13 @@ IManifest::FResult FManifestMKVInternal::FTimelineAssetMKV::GetStartingSegment(T
 			FTimeValue StreamDuration = MKVParser->GetDuration();
 			if (StreamDuration.IsValid() && StreamDuration <= StartPosition.Time && (SearchType == ESearchType::After || SearchType == ESearchType::StrictlyAfter || SearchType == ESearchType::Closest))
 			{
-				firstTimestamp.SetFromTimeFraction(StreamDuration);
+				firstTimestamp = StreamDuration;
 				Error = UEMEDIA_ERROR_END_OF_STREAM;
 			}
 			else
 			{
 				Error = TrackIt->StartAtTime(StartPosition.Time, SearchMode);
-				if (Error == UEMEDIA_ERROR_OK)
-				{
-					firstTimestamp = TrackIt->GetTimestamp();
-				}
+				firstTimestamp = Error == UEMEDIA_ERROR_OK ? TrackIt->GetTimestamp() : StreamDuration;
 			}
 			if (Error == UEMEDIA_ERROR_OK || Error == UEMEDIA_ERROR_END_OF_STREAM)
 			{
@@ -791,9 +785,9 @@ IManifest::FResult FManifestMKVInternal::FTimelineAssetMKV::GetStartingSegment(T
 				req->FirstPTS = firstTimestamp;
 				req->PrimaryStreamType = ReprType;
 				req->Bitrate = Repr->GetBitrate();
-				req->bIsContinuationSegment = false;
 				// Set the PTS range for which to present samples.
 				req->EarliestPTS = bFrameAccurateSearch ? StartPosition.Time : firstTimestamp;
+				check(req->EarliestPTS.IsValid());
 				req->LastPTS = PlayRangeEnd;
 				req->TimestampSequenceIndex = InSequenceState.GetSequenceIndex();
 				// Set info from the track iterator if found
@@ -867,7 +861,6 @@ IManifest::FResult FManifestMKVInternal::FTimelineAssetMKV::GetNextSegment(TShar
 					req->SegmentDuration = TrackIt->GetClusterDuration();
 					req->Bitrate = Request->Bitrate;
 					req->PrimaryStreamType = Request->PrimaryStreamType;
-					req->bIsContinuationSegment = true;
 					req->bIsFirstSegment = false;
 					req->bIsLastSegment = TrackIt->IsLastCluster() || TrackIt->GetTimestamp() + TrackIt->GetClusterDuration() >= Request->LastPTS;
 					req->EarliestPTS = Request->EarliestPTS;
@@ -905,7 +898,6 @@ IManifest::FResult FManifestMKVInternal::FTimelineAssetMKV::GetRetrySegment(TSha
 		req->NextCueUniqueID = Request->NextCueUniqueID;
 		req->PlaybackSequenceID = Request->PlaybackSequenceID;
 		req->Bitrate = Request->Bitrate;
-		req->bIsContinuationSegment = Request->bIsContinuationSegment;
 		req->bIsFirstSegment = Request->bIsFirstSegment;
 		req->bIsLastSegment = Request->bIsLastSegment;
 		req->bIsEOSSegment = Request->bIsEOSSegment;
@@ -930,17 +922,10 @@ IManifest::FResult FManifestMKVInternal::FTimelineAssetMKV::GetLoopingSegment(TS
 	return GetStartingSegment(OutSegment, SequenceState, SelectedStreamID, StartPosition, SearchType, -1);
 }
 
-void FManifestMKVInternal::FTimelineAssetMKV::GetSegmentInformation(TArray<IManifest::IPlayPeriod::FSegmentInformation>& OutSegmentInformation, FTimeValue& OutAverageSegmentDuration, TSharedPtrTS<const IStreamSegment> CurrentSegment, const FTimeValue& LookAheadTime, const FString& AdaptationSetID, const FString& RepresentationID)
+void FManifestMKVInternal::FTimelineAssetMKV::GetAverageSegmentDuration(FTimeValue& OutAverageSegmentDuration, const FString& AdaptationSetID, const FString& RepresentationID)
 {
-	SCOPE_CYCLE_COUNTER(STAT_ElectraPlayer_MKV_GetSegmentInformation);
-	CSV_SCOPED_TIMING_STAT(ElectraPlayer, MKV_GetSegmentInformation);
-
 	// This is not expected to be called. And if it does we return a dummy entry.
-	OutAverageSegmentDuration.SetFromSeconds(60.0);
-	OutSegmentInformation.Empty();
-	IManifest::IPlayPeriod::FSegmentInformation& si = OutSegmentInformation.AddDefaulted_GetRef();
-	si.ByteSize = 1024 * 1024 * 1024;
-	si.Duration.SetFromSeconds(60.0);
+	OutAverageSegmentDuration.SetFromSeconds(5.0);
 }
 
 TSharedPtrTS<IParserMKV> FManifestMKVInternal::FTimelineAssetMKV::GetMKVParser()
@@ -957,7 +942,7 @@ FErrorDetail FManifestMKVInternal::FAdaptationSetMKV::CreateFrom(const IParserMK
 	{
 		CodecRFC6381 = Representation->GetCodecInformation().GetCodecSpecifierRFC6381();
 		UniqueIdentifier = Representation->GetUniqueIdentifier();
-		Language = InTrack->GetLanguage();
+		LanguageTag = InTrack->GetLanguageTag();
 	}
 	return Error;
 }

@@ -16,6 +16,7 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(OptimusNode_DataInterface)
 
 
@@ -135,6 +136,15 @@ void UOptimusNode_DataInterface::OnDataTypeChanged(FName InTypeName)
 	DataInterfaceData->OnDataTypeChanged(InTypeName);
 }
 
+FText UOptimusNode_DataInterface::GetTooltipText() const
+{
+#if WITH_EDITORONLY_DATA
+	return DataInterfaceData->GetClass()->GetToolTipText();
+#else
+	return {};
+#endif
+}
+
 void UOptimusNode_DataInterface::ExportState(FArchive& Ar) const
 {
 	Super::ExportState(Ar);
@@ -219,6 +229,23 @@ void UOptimusNode_DataInterface::InitializeTransientData()
 		}
 		
 		DataInterfaceData->RegisterPropertyChangeDelegatesForOwningNode(this);
+	}
+}
+
+void UOptimusNode_DataInterface::InitializePinsDisplayName()
+{
+	if (ensure(DataInterfaceData))
+	{
+		for (const FOptimusCDIPinDefinition& Def : DataInterfaceData->GetPinDefinitions())
+		{
+			if (ensure(!Def.PinName.IsNone()))
+			{
+				if (UOptimusNodePin* Pin = GetPinByName(Def.PinName))
+				{
+					Pin->SetDisplayName(Def.DisplayName);
+				}
+			}
+		}
 	}
 }
 
@@ -365,7 +392,9 @@ TArray<UOptimusNodePin*> UOptimusNode_DataInterface::GetPropertyPins() const
 	for (const FOptimusCDIPropertyPinDefinition& Definition : PropertyPinDefinitions)
 	{
 		UOptimusNodePin* Pin = FindPinFromPath({Definition.PinName});
-		if (ensure(Pin) && ensure(Pin->GetDirection() == EOptimusNodePinDirection::Input))
+		// No need to ensure a pin is found here since older version of the data interface does not attempt to create
+		// property pins that were added later. 
+		if (Pin && Pin->GetDirection() == EOptimusNodePinDirection::Input)
 		{
 			Result.Add(Pin);
 		}
@@ -482,7 +511,7 @@ void UOptimusNode_DataInterface::CreatePinFromDefinition(const FOptimusCDIPinDef
 				*ValueTypeHandle->ToString());
 			return;
 		}
-
+		
 		if (bSupportUndo)
 		{
 			AddPin(InDefinition.PinName, EOptimusNodePinDirection::Output, {}, PinDataType);

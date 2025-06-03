@@ -3,6 +3,8 @@
 #include "Component/SkinnedMeshComponentExtensions.h"
 #include "GenerationTools.h"
 #include "Components/SkinnedMeshComponent.h"
+#include "Animation/AnimTrace.h"
+#include "Module/AnimNextModuleInstance.h"
 
 namespace UE::Anim
 {
@@ -28,8 +30,29 @@ void FSkinnedMeshComponentExtensions::CompleteAndDispatch(
 		InComponent->InvalidateCachedBounds();
 		InComponent->UpdateBounds();
 
-		// Send updated transforms to the renderer
+		// Send updated transforms & bounds to the renderer
 		InComponent->SendRenderDynamicData_Concurrent();
+		InComponent->SendRenderTransform_Concurrent();
+
+		if (InComponent->bHasSocketAttachments)
+		{
+			FAnimNextModuleInstance::RunTaskOnGameThread([WeakComponent = TWeakObjectPtr<USkinnedMeshComponent>(InComponent)]()
+			{
+				SCOPED_NAMED_EVENT(AnimNext_SkinnedMesh_CompleteAndDispatch_GameThread, FColor::Orange);
+				USkinnedMeshComponent* Component = WeakComponent.Get();
+				if (Component == nullptr)
+				{
+					return;
+				}
+
+				Component->UpdateChildTransforms(EUpdateTransformFlags::OnlyUpdateIfUsingSocket);
+			});
+		}
+		
+		if (const USkeletalMeshComponent* SkeletalMeshComponent = Cast<USkeletalMeshComponent>(InComponent))
+		{
+			TRACE_SKELETAL_MESH_COMPONENT(SkeletalMeshComponent);
+		}
 	}
 }
 

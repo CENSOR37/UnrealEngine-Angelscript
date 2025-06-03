@@ -2,6 +2,7 @@
 
 #include "UbaMemory.h"
 #include "UbaPlatform.h"
+#include "UbaStringBuffer.h"
 
 #if PLATFORM_LINUX
 #include <linux/mman.h>
@@ -88,7 +89,7 @@ namespace uba
 		if (!memory)
 			return aligned_alloc(alignment, bytes);
 
-		SCOPED_WRITE_LOCK(lock, l);
+		SCOPED_FUTEX(lock, l);
 		return AllocateNoLock(bytes, alignment, hint);
 	}
 
@@ -98,17 +99,17 @@ namespace uba
 		u64 newPos = startPos + bytes;
 		
 		if (newPos > reserveSize)
-			FatalError(9882, TC("Ran out of reserved space . Reserved %llu, Needed %llu (%s)"), reserveSize, newPos, hint);
+			FatalError(9882, TC("Ran out of reserved virtual address space. Reserved %llu, Needed %llu (%s)"), reserveSize, newPos, hint);
 
 		#if PLATFORM_WINDOWS
-		if (newPos > mappedSize)
+		if (newPos > committedSize)
 		{
-			u64 toCommit = AlignUp(newPos - mappedSize, MemoryBlock_ReserveAlign);
-			if (mappedSize + toCommit > reserveSize)
-				toCommit = reserveSize - mappedSize;
-			if (!VirtualAlloc(memory + mappedSize, toCommit, MEM_COMMIT, PAGE_READWRITE))
-				FatalError(9883, TC("Failed to commit virtual memory for memory block. Total size %llu (%u) (%s)"), mappedSize + toCommit, GetLastError(), hint);
-			mappedSize += toCommit;
+			u64 toCommit = AlignUp(newPos - committedSize, MemoryBlock_ReserveAlign);
+			if (committedSize + toCommit > reserveSize)
+				toCommit = reserveSize - committedSize;
+			if (!VirtualAlloc(memory + committedSize, toCommit, MEM_COMMIT, PAGE_READWRITE))
+				FatalError(9883, TC("Failed to commit virtual memory for memory block. Total size %llu (%u) (%s)"), committedSize + toCommit, GetLastError(), hint);
+			committedSize += toCommit;
 		}
 		#endif
 
@@ -117,19 +118,20 @@ namespace uba
 		return ret;
 	}
 
-	void MemoryBlock::ReserveNoLock(u64 bytes, const tchar* hint)
+	void* MemoryBlock::CommitNoLock(u64 bytes, const tchar* hint)
 	{
 		#if PLATFORM_WINDOWS
 		u64 newPos = Min(writtenSize + bytes, reserveSize);
-		if (newPos <= mappedSize)
-			return;
-		u64 toCommit = AlignUp(newPos - mappedSize, MemoryBlock_ReserveAlign);
-		if (mappedSize + toCommit > reserveSize)
-			toCommit = reserveSize - mappedSize;
-		if (!VirtualAlloc(memory + mappedSize, toCommit, MEM_COMMIT, PAGE_READWRITE))
-			FatalError(9883, TC("Failed to commit virtual memory for memory block. Total size %llu (%u) (%s)"), mappedSize + toCommit, GetLastError(), hint);
-		mappedSize += toCommit;
+		if (newPos <= committedSize)
+			return memory + writtenSize;
+		u64 toCommit = AlignUp(newPos - committedSize, MemoryBlock_ReserveAlign);
+		if (committedSize + toCommit > reserveSize)
+			toCommit = reserveSize - committedSize;
+		if (!VirtualAlloc(memory + committedSize, toCommit, MEM_COMMIT, PAGE_READWRITE))
+			FatalError(9883, TC("Failed to commit virtual memory for memory block. Total size %llu (%u) (%s)"), committedSize + toCommit, GetLastError(), hint);
+		committedSize += toCommit;
 		#endif
+		return memory + writtenSize;
 	}
 
 	void MemoryBlock::Free(void* p)
@@ -138,14 +140,18 @@ namespace uba
 			aligned_free(p);
 	}
 
+	StringView MemoryBlock::Strdup(const StringView& str)
+	{
+		u64 memSize = (str.count + 1) * sizeof(tchar);
+		void* mem = Allocate(memSize, sizeof(tchar), TC("Strdup"));
+		const void* src = str.data;
+		memcpy(mem, src, memSize);
+		return StringView((tchar*)mem, str.count);
+	}
+
 	tchar* MemoryBlock::Strdup(const tchar* str)
 	{
-		u64 len = TStrlen(str);
-		u64 memSize = (len + 1) * sizeof(tchar);
-		void* mem = Allocate(memSize, sizeof(tchar), TC("Strdup"));
-		const void* src = str;
-		memcpy(mem, src, memSize);
-		return (tchar*)mem;
+		return (tchar*)Strdup(ToView(str)).data;
 	}
 
 	void MemoryBlock::Swap(MemoryBlock& other)
@@ -153,22 +159,22 @@ namespace uba
 		u8* m = memory;
 		u64 rs = reserveSize;
 		u64 ws = writtenSize;
-		u64 ms = mappedSize;
+		u64 ms = committedSize;
 
 		memory = other.memory;
 		reserveSize = other.reserveSize;
 		writtenSize = other.writtenSize;
-		mappedSize = other.mappedSize;
+		committedSize = other.committedSize;
 
 		other.memory = m;
 		other.reserveSize = rs;
 		other.writtenSize = ws;
-		other.mappedSize = ms;
+		other.committedSize = ms;
 	}
 
 	bool SupportsHugePages()
 	{
-		return UBA_SUPPORTS_HUGE_PAGES != 0;
+		return UBA_SUPPORTS_HUGE_PAGES;
 	}
 	u64 GetHugePageCount()
 	{

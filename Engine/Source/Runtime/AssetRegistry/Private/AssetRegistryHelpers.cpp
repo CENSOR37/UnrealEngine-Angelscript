@@ -5,6 +5,7 @@
 #include "AssetRegistry/IAssetRegistry.h"
 #include "AssetRegistry.h"
 #include "Algo/AnyOf.h"
+#include "Algo/RemoveIf.h"
 #include "Blueprint/BlueprintSupport.h"
 #include "Misc/PackageName.h"
 #include "Modules/ModuleManager.h"
@@ -90,6 +91,18 @@ bool UAssetRegistryHelpers::IsAssetLoaded(const FAssetData& InAssetData)
 {
 	return InAssetData.IsAssetLoaded();
 }
+
+#if WITH_EDITOR
+bool UAssetRegistryHelpers::IsAssetCooked(const FAssetData& InAssetData)
+{
+	return InAssetData.HasAnyPackageFlags(PKG_Cooked);
+}
+
+bool UAssetRegistryHelpers::AssetHasEditorOnlyData(const FAssetData& InAssetData)
+{
+	return !InAssetData.HasAnyPackageFlags(PKG_FilterEditorOnly);
+}
+#endif	// WITH_EDITOR
 
 FString UAssetRegistryHelpers::GetExportTextName(const FAssetData& InAssetData)
 {
@@ -332,3 +345,41 @@ void UAssetRegistryHelpers::FixupRedirectedAssetPath(FName& InOutAssetPath)
 	FixupRedirectedAssetPath(SoftObjectPath);
 	InOutAssetPath = FName(*SoftObjectPath.ToString());
 }
+
+#if WITH_EDITOR
+TArray<FAssetData> UAssetRegistryHelpers::GetAssetsWithOuterForPaths(const TArray<FName>& InPackagePaths, FName InOuterPath, bool bInRecursivePaths, bool bInIncludeOnlyOnDiskAssets, bool bInExactOuter)
+{
+	FARFilter Filter;
+	Filter.PackagePaths = InPackagePaths;
+	Filter.bRecursivePaths = bInRecursivePaths;
+	Filter.bIncludeOnlyOnDiskAssets = bInIncludeOnlyOnDiskAssets;
+
+	TArray<FString> PathsToScan;
+	PathsToScan.Reserve(Filter.PackagePaths.Num());
+	Algo::Transform(Filter.PackagePaths, PathsToScan, [](FName InPackagePath) { return InPackagePath.ToString(); });
+
+	TArray<FAssetData> Assets;
+	IAssetRegistry& AssetRegistry = IAssetRegistry::GetChecked();
+	AssetRegistry.ScanSynchronous(PathsToScan, TArray<FString>());
+	AssetRegistry.GetAssets(Filter, Assets);
+
+	Assets.SetNum(
+		Algo::RemoveIf(Assets, [InOuterPath, bInExactOuter](const FAssetData& InAssetData)
+		{
+			if (InAssetData.GetOptionalOuterPathName() == InOuterPath)
+			{
+				return false;
+			}
+
+			if (!bInExactOuter && InAssetData.GetOptionalOuterPathName().ToString().StartsWith(InOuterPath.ToString()))
+			{
+				return false;
+			}
+
+			return true;
+		}));
+	Assets.Sort();
+
+	return Assets;
+}
+#endif

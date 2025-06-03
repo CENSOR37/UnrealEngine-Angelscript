@@ -21,7 +21,7 @@
 #include "Modules/ModuleManager.h"
 #include "Kismet2/ComponentEditorUtils.h" // GenerateValidVariableName
 #include "Mechanics/ConstructionPlaneMechanic.h"
-#include "SceneManagement.h" // FPrimitiveDrawInterface
+#include "PrimitiveDrawingUtils.h" // FPrimitiveDrawInterface
 #include "Selection/ToolSelectionUtil.h"
 #include "Settings/LevelEditorViewportSettings.h"
 #include "SplineUtil.h"
@@ -165,9 +165,14 @@ namespace DrawSplineToolLocals
 	};
 
 	// Gives the scale used for tangent visualization (and which therefore needs to be used in raycasting the handles)
-	float GetTangentScale()
+	float GetNonzeroTangentScale()
 	{
-		return GetDefault<ULevelEditorViewportSettings>()->SplineTangentScale;
+		// We'll use the setting that gets used when editing splines in the viewport, but if it is set to 0 (because
+		//  the user presumably doesn't want to see tangent handles in viewport), we'll ignore it and use the default
+		//  value of 0.5, because we need to be able to draw a tangent for our "tangent drag" approach.
+		// The abs here isn't actually necessary since the setting is clamped in editor, but it looks more correct.
+		float Scale = FMath::Abs(GetDefault<ULevelEditorViewportSettings>()->SplineTangentScale);
+		return Scale > 0.0f ? Scale : 0.5f;
 	}
 
 	// Might be useful to have in SplineUtil, but uncertain what the API should be (should it be part of
@@ -182,7 +187,7 @@ namespace DrawSplineToolLocals
 
 		FPrimitiveDrawInterface* PDI = RenderAPI.GetPrimitiveDrawInterface();
 
-		const float TangentScale = GetDefault<ULevelEditorViewportSettings>()->SplineTangentScale;
+		const float TangentScale = GetNonzeroTangentScale();
 		const float TangentHandleSize = 8.0f + GetDefault<ULevelEditorViewportSettings>()->SplineTangentHandleSizeAdjustment;
 
 		const FVector Location = SplineComp.GetLocationAtSplinePoint(PointIndex, ESplineCoordinateSpace::World);
@@ -739,7 +744,7 @@ FVector3d UDrawSplineTool::GetUpVectorToUse(const FVector3d& HitLocation, const 
 			// If there's only one point, GetUpVectorAtSplinePoint is unreliable because it seeks to build a
 			// quaternion from the tangent and the set up vector, and the tangent is zero. We want to use
 			// the "stored" up vector directly.
-			FVector3d LocalUpVector = WorkingSpline->SplineCurves.Rotation.Points[0].OutVal.RotateVector(WorkingSpline->DefaultUpVector);
+			FVector3d LocalUpVector = WorkingSpline->GetRotationAtSplinePoint(0, ESplineCoordinateSpace::Local).RotateVector(WorkingSpline->DefaultUpVector);
 			UpVectorToUse = WorkingSpline->GetComponentTransform().TransformVectorNoScale(LocalUpVector);
 		}
 		break;
@@ -940,7 +945,7 @@ void UDrawSplineTool::OnClickDrag(const FInputDeviceRay& DragPos)
 		{
 			// Set the tangent
 			FVector3d LastPoint = WorkingSpline->GetLocationAtSplinePoint(NumSplinePoints - 1, ESplineCoordinateSpace::World);
-			FVector3d Tangent = (HitLocation - LastPoint) / GetTangentScale();
+			FVector3d Tangent = (HitLocation - LastPoint) / GetNonzeroTangentScale();
 			WorkingSpline->SetTangentAtSplinePoint(NumSplinePoints - 1, Tangent, ESplineCoordinateSpace::World, true);
 			bDrawTangentForLastPoint = true;
 			break;

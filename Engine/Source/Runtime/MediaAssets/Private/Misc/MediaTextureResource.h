@@ -29,6 +29,31 @@ struct FPriorSamples;
 enum class EMediaTextureSinkFormat;
 enum class EMediaTextureSinkMode;
 
+namespace UE::MediaTexture::Private
+{
+	/** Clamps the number of mips to the maximum needed mips given the texture dimensions. */
+	uint8 ClampNumMips(uint8 InNumMips, const FIntPoint& InDim);
+
+	/**
+	 * @brief Calculates the target number of generated mips for a given sample.
+	 * 
+	 * @param InSample Decoded sample.
+	 * @param bInEnableGenMips Indicate if mip generation is enabled.
+	 * @return Expected number of generated mips.
+	 */
+	uint8 CalcGeneratedNumMips(const IMediaTextureSample& InSample, bool bInEnableGenMips);
+
+	/**
+	 * @brief Calculates the expected texture resource number of mips for the given sample.
+	 * Sample source mips take priority over generated ones.
+	 *
+	 * @param InSample Decoded sample.
+	 * @param bInEnableGenMips Indicate if mip generation is enabled.
+	 * @return Expected number of mips.
+	 */
+	uint8 CalcTextureNumMips(const IMediaTextureSample& InSample, bool bInEnableGenMips);
+}
+
 /**
  * Texture resource type for media textures.
  */
@@ -43,7 +68,7 @@ public:
 	 *
 	 * @param InOwner The Movie texture object to create a resource for (must not be nullptr).
 	 * @param InOwnerDim Reference to the width and height of the texture that owns this resource (will be updated by resource).
-	 * @param InOWnerSize Reference to the size in bytes of the texture that owns this resource (will be updated by resource).
+	 * @param InOwnerSize Reference to the size in bytes of the texture that owns this resource (will be updated by resource).
 	 * @param InClearColor The initial clear color.
 	 * @param InTextureGuid The initial external texture GUID.
 	 * @param bEnableGenMips If true mips generation will be enabled (possibly optimizing for NumMips == 1 case)
@@ -61,6 +86,14 @@ public:
 	/** Parameters for the Render method. */
 	struct FRenderParams
 	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		FRenderParams() = default;
+		FRenderParams(const FRenderParams& InOther) = default;
+		FRenderParams(FRenderParams&& InOther) = default;
+		FRenderParams& operator=(const FRenderParams&) = default;
+		FRenderParams& operator=(FRenderParams&&) = default;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
 		/** Whether the texture can be cleared. */
 		bool CanClear;
 
@@ -80,6 +113,7 @@ public:
 		TWeakPtr<FMediaTextureSampleSource, ESPMode::ThreadSafe> SampleSource;
 
 		/** Number of mips wanted */
+		UE_DEPRECATED(5.6, "Unused since UMediaTexture NumMips is now deprecated.")
 		uint8 NumMips;
 
 		/** The time of the video frame to render (in player's clock). */
@@ -113,7 +147,7 @@ public:
 
 	/** Render the texture using the cached FRenderParams. Call from render thread only. */
 	void JustInTimeRender();
-
+	
 public:
 
 	//~ FRenderTarget interface
@@ -148,7 +182,7 @@ protected:
 	 * @param Number of mips
 	 * @see CopySample
 	 */
-	void ConvertSample(FRHICommandListImmediate& RHICmdList, const TSharedPtr<IMediaTextureSample, ESPMode::ThreadSafe>& Sample, const FLinearColor& ClearColor, uint8 InNumMips);
+	void ConvertSample(FRHICommandListImmediate& RHICmdList, const TSharedPtr<IMediaTextureSample, ESPMode::ThreadSafe>& Sample, const FLinearColor& ClearColor, uint8 InTargetNumMips);
 
 	void ConvertTextureToOutput(FRHICommandListImmediate& RHICmdList, FRHITexture* InputTexture, const TSharedPtr<IMediaTextureSample, ESPMode::ThreadSafe>& Sample);
 
@@ -161,7 +195,7 @@ protected:
 	 * @param Number of mips
 	 * @see ConvertSample
 	 */
-	void CopySample(FRHICommandListImmediate& RHICmdList, const TSharedPtr<IMediaTextureSample, ESPMode::ThreadSafe>& Sample, const FLinearColor& ClearColor, uint8 InNumMips, const FGuid & TextureGUID);
+	void CopySample(FRHICommandListImmediate& RHICmdList, const TSharedPtr<IMediaTextureSample, ESPMode::ThreadSafe>& Sample, const FLinearColor& ClearColor, uint8 InTargetNumMips, const FGuid & TextureGUID);
 
 	/** Calculates the current resource size and notifies the owner texture. */
 	void UpdateResourceSize();
@@ -191,8 +225,8 @@ protected:
 	/** Copy to local buffer from external texture */
 	void CopyFromExternalTexture(FRHICommandListImmediate& RHICmdList, const TSharedPtr <IMediaTextureSample, ESPMode::ThreadSafe>& Sample, const FGuid & TextureGUID);
 
-	bool RequiresConversion(const TSharedPtr<IMediaTextureSample, ESPMode::ThreadSafe>& Sample, uint8 numMips) const;
-	bool RequiresConversion(const FTextureRHIRef& SampleTexture, const FIntPoint & OutputDim, uint8 numMips) const;
+	bool RequiresConversion(const TSharedPtr<IMediaTextureSample, ESPMode::ThreadSafe>& Sample, uint8 InTargetNumMips) const;
+	bool RequiresConversion(const FTextureRHIRef& SampleTexture, const FIntPoint & OutputDim, uint8 InTargetNumMips) const;
 
 	/** Compute CS conversion martix based on sample's data */
 	void GetColorSpaceConversionMatrixForSample(const TSharedPtr<IMediaTextureSample, ESPMode::ThreadSafe> Sample, FMatrix44f& ColorSpaceMtx);

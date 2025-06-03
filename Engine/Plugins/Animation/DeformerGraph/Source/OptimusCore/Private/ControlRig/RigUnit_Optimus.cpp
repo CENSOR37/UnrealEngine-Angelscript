@@ -1,6 +1,8 @@
 ﻿// Copyright Epic Games, Inc. All Rights Reserved.
 #include "RigUnit_Optimus.h"
 
+#include "Components/SkeletalMeshComponent.h"
+
 #if WITH_EDITOR
 #include "RigVMModel/RigVMController.h"
 #endif 
@@ -206,6 +208,13 @@ TArray<FRigVMUserWorkflow> FRigUnit_AddOptimusDeformer::GetSupportedWorkflows(co
 						}
 						
 						Controller->SetPinExpansion(Node->FindTrait(TraitName)->GetPinPath(), true, true);
+						const FString& DefaultValueString = Variable->DefaultValueStruct.GetValueAsString();
+						// Array pin's value string from DefaultValueStruct can be empty if it is empty, but control rig expects "()" instead of empty default value,
+						// better to simply use control rig supplied default value in this case
+						if (!DefaultValueString.IsEmpty())
+						{
+							Controller->SetPinDefaultValue(Node->FindTrait(TraitName, FRigVMTrait_OptimusVariableBase::GetValuePinName())->GetPinPath(), DefaultValueString);
+						}
 					}
 				}
 
@@ -295,7 +304,7 @@ FRigUnit_AddOptimusDeformer_Execute()
 			// This might change in the future depending on how per-LOD instance is implemented
 			if (UOptimusDeformerDynamicInstanceManager* DeformerInstanceManager = Cast<UOptimusDeformerDynamicInstanceManager>(ComponentToProcess->GetMeshDeformerInstanceForLOD(0)))
 			{
-				DeformerInstanceManager->EnqueueRigDeformer(DeformerInstanceGuid, SettingsTraitPtr->ExecutionPhase, SettingsTraitPtr->ExecutionGroup);
+				DeformerInstanceManager->EnqueueProducerDeformer(DeformerInstanceGuid, SettingsTraitPtr->ExecutionPhase, SettingsTraitPtr->ExecutionGroup);
 			}	
 		}
 		
@@ -343,9 +352,9 @@ FRigUnit_AddOptimusDeformer_Execute()
 										if (UOptimusDeformerDynamicInstanceManager* DeformerInstanceManager = Cast<UOptimusDeformerDynamicInstanceManager>(ComponentToProcess->GetMeshDeformerInstanceForLOD(0)))
 										{
 											UControlRig* Rig = WeakRig.Get();
-											if (!DeformerInstanceManager->GetRigDeformer(DeformerInstanceGuid))
+											if (!DeformerInstanceManager->GetDeformerInstance(DeformerInstanceGuid))
 											{
-												DeformerInstanceManager->AddRigDeformer(Rig, DeformerInstanceGuid, DeformerGraph);
+												DeformerInstanceManager->AddProducerDeformer(Rig, DeformerInstanceGuid, DeformerGraph);
 											}
 										}
 									}
@@ -365,7 +374,7 @@ FRigUnit_AddOptimusDeformer_Execute()
 					{
 						if (DeformerInstanceGuid.IsValid())
 						{
-							if (UOptimusDeformerInstance* DeformerInstance = DeformerInstanceManager->GetRigDeformer(DeformerInstanceGuid))
+							if (UOptimusDeformerInstance* DeformerInstance = DeformerInstanceManager->GetDeformerInstance(DeformerInstanceGuid))
 							{
 								VariableTrait->SetValue(DeformerInstance);
 							}
@@ -377,6 +386,10 @@ FRigUnit_AddOptimusDeformer_Execute()
 	}
 }
 
+const TCHAR* FRigVMTrait_OptimusVariableBase::GetValuePinName()
+{
+	return TEXT("Value");
+}
 
 void FRigVMTrait_SetDeformerIntVariable::SetValue(UOptimusDeformerInstance* InInstance) const
 {

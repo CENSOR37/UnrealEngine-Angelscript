@@ -5,6 +5,7 @@
 #include "Engine/World.h"
 #include "Engine/Level.h"
 #include "UObject/UnrealType.h"
+#include "CollectionManagerModule.h"
 #include "Components/ActorComponent.h"
 #include "GameFramework/Actor.h"
 #include "Engine/Blueprint.h"
@@ -33,6 +34,8 @@
 #include "MaterialShared.h"
 #include "CanvasTypes.h"
 #include "Engine/Brush.h"
+#include "ICollectionContainer.h"
+#include "ICollectionManager.h"
 #include "ISourceControlOperation.h"
 #include "SourceControlOperations.h"
 #include "ISourceControlModule.h"
@@ -68,6 +71,7 @@
 #include "PackageTools.h"
 #include "Internationalization/TextPackageNamespaceUtil.h"
 #include "Framework/Application/SlateApplication.h"
+#include "ILocalizedAssetTools.h"
 
 #include "BusyCursor.h"
 #include "Dialogs/DlgMoveAssets.h"
@@ -108,8 +112,10 @@
 #include "UncontrolledChangelistsModule.h"
 #include "AssetCompilingManager.h"
 #include "ObjectEditorUtils.h"
+#include "Settings/EditorProjectSettings.h"
 #include "Settings/EditorStyleSettings.h"
 #include "ProfilingDebugging/AssetMetadataTrace.h"
+#include "Engine/DataTable.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogObjectTools, Log, All);
 
@@ -167,6 +173,42 @@ void ReloadEditorWorldForReferenceReplacementIfNecessary(TArray< TWeakObjectPtr<
 	}
 }
 
+template <class T>
+class FArchiveReplaceObjectRefDataTableRows : public FArchiveReplaceObjectRef<T>
+{
+public:
+
+	FArchiveReplaceObjectRefDataTableRows(UObject* InSearchObject, const TMap<T*, T*>& InReplacementMap)
+		: FArchiveReplaceObjectRef<T>(InSearchObject, InReplacementMap, EArchiveReplaceObjectFlags::DelayStart)
+	{
+		// Note: We intentionally add the 'DelayStart' flag above; otherwise the base class ctor will use the base archive type for serialization, and our overrides won't get called.
+		FArchiveReplaceObjectRef<T>::SerializeSearchObject();
+	}
+
+	virtual void SerializeObject(UObject* ObjectToSerialize) override
+	{
+		UDataTable* DataTableObject = Cast<UDataTable>(ObjectToSerialize);
+
+		if (DataTableObject)
+		{
+			if (DataTableObject->RowStruct != nullptr && DataTableObject->RowStruct->RefLink != nullptr)
+			{
+				for (const TPair<FName, uint8*>& Pair : DataTableObject->GetRowMap())
+				{
+					if (uint8* RowData = Pair.Value)
+					{
+						DataTableObject->RowStruct->SerializeItem(*this, RowData, nullptr);
+					}
+				}
+			}
+		}
+		else
+		{
+			FArchiveReplaceObjectRef<T>::SerializeObject(ObjectToSerialize);
+		}
+	}
+};
+
 namespace ObjectTools
 {
 	static int32 MaxTimesToCheckSameObject = 3;
@@ -194,7 +236,7 @@ namespace ObjectTools
 				if( ObjectPackage != GetTransientPackage()
 					&& (ObjectPackage->HasAnyPackageFlags(PKG_PlayInEditor) == false)
 					&& IsValidChecked(Obj) 
-					&& !Obj->IsA<AActor>())
+					&& !Obj->IsPackageExternal())
 				{
 					bIsSupported = true;
 				}
@@ -289,11 +331,9 @@ namespace ObjectTools
 			TSet<UObject*> InternalReferences;
 			// The old behavior of GatherObjectReferencersForDeletion will find anything that prevents 
 			// InObject from being garbage collected, including internal sub objects.
-			// it does make an exception with very specific package metadata case.
 			for (UObject* ObjectToDelete : ObjectsToDelete)
 			{
-				if ((ObjectToDelete->HasAnyFlags(GARBAGE_COLLECTION_KEEPFLAGS) || ObjectToDelete->HasAnyInternalFlags(EInternalObjectFlags_GarbageCollectionKeepFlags)) &&
-					(!bIsGatheringPackageRef || !ObjectToDelete->IsA<UMetaData>()))
+				if ((ObjectToDelete->HasAnyFlags(GARBAGE_COLLECTION_KEEPFLAGS) || ObjectToDelete->HasAnyInternalFlags(EInternalObjectFlags_GarbageCollectionKeepFlags)))
 				{
 					InternalReferences.Add(ObjectToDelete);
 					bOutIsReferenced = true;
@@ -1000,8 +1040,7 @@ namespace ObjectTools
 			}
 
 			// Duplicating an asset should respect the reference controls of the original.
-			bool isObjectExternallyReferenceable = Object->GetOutermost()->IsExternallyReferenceable();
-			DupObject->GetOutermost()->SetIsExternallyReferenceable(isObjectExternallyReferenceable);
+			DupObject->GetOutermost()->SetAssetAccessSpecifier(Object->GetOutermost()->GetAssetAccessSpecifier());
 
 			// When duplicating a World Composition map, make sure to properly initialize WorldTileInfo
 			if (Object->GetOutermost()->GetWorldTileInfo())
@@ -1352,8 +1391,15 @@ namespace ObjectTools
 					if (BPObjectToUpdate)
 					{
 						FArchiveReplaceObjectAndStructPropertyRef<UObject> ReplaceInBPClassObject_Ar(BPObjectToUpdate->GeneratedClass, ReplacementMap, EArchiveReplaceObjectFlags::IncludeClassGeneratedByRef);
-						FArchiveReplaceObjectAndStructPropertyRef<UObject> ReplaceInBPClassDefaultObject_Ar(BPObjectToUpdate->GeneratedClass->ClassDefaultObject, ReplacementMap, EArchiveReplaceObjectFlags::IncludeClassGeneratedByRef);
+						FArchiveReplaceObjectAndStructPropertyRef<UObject> ReplaceInBPClassDefaultObject_Ar(BPObjectToUpdate->GeneratedClass->GetDefaultObject(false), ReplacementMap, EArchiveReplaceObjectFlags::IncludeClassGeneratedByRef);
 					}
+
+					UDataTable* DataTableObjectToUpdate = Cast<UDataTable>(CurObject);
+					if (DataTableObjectToUpdate)
+					{
+						FArchiveReplaceObjectRefDataTableRows<UObject> ReplaceInDataTableRows_Ar(DataTableObjectToUpdate, ReplacementMap);
+					}
+
 					FArchiveReplaceObjectAndStructPropertyRef<UObject> ReplaceAr(CurObject, ReplacementMap, EArchiveReplaceObjectFlags::IncludeClassGeneratedByRef);
 				}
 			}
@@ -1443,6 +1489,12 @@ namespace ObjectTools
 	{
 		FForceReplaceInfo ReplaceInfo;
 		ForceReplaceReferences(ObjectToReplaceWith, ObjectsToReplace, ObjectsToReplaceWithin, ReplaceInfo, false);
+	}
+
+	void ForceReplaceReferences(TArrayView<FReplaceRequest> Requests, TSet<UObject*>& ObjectsToReplaceWithin)
+	{
+		FForceReplaceInfo ReplaceInfo;
+		ForceReplaceReferences(Requests, ObjectsToReplaceWithin, ReplaceInfo, false);
 	}
 
 	FConsolidationResults ConsolidateObjects(TArrayView<FReplaceRequest> Requests, TSet<UObject*>& ObjectsToConsolidateWithin, TSet<UObject*>& ObjectsToNotConsolidateWithin, bool bShouldDeleteAfterConsolidate, bool bWarnAboutRootSet)
@@ -2067,10 +2119,41 @@ namespace ObjectTools
 	/**
 	 * Displays all of the objects the passed in object references
 	 *
-	 * @param	Object	Object whose references should be displayed
-	 * @param	bGenerateCollection If true, generate a collection
+	 * @param	Object			Object whose references should be displayed
 	 */
-	void ShowReferencedObjs( UObject* Object, const FString& CollectionName, ECollectionShareType::Type ShareType )
+	void ShowReferencedObjs(UObject* Object)
+	{
+		ShowReferencedObjs(Object, nullptr, NAME_None, ECollectionShareType::CST_Private);
+	}
+
+	/**
+	 * Displays all of the objects the passed in object references
+	 *
+	 * @param	Object			Object whose references should be displayed
+	 * @param	CollectionName	Name of a collection that needs to be made with these referenced objects
+	 * @param	ShareType		The share type of any created collection
+	 */
+	void ShowReferencedObjs(UObject* Object, const FString& CollectionName, ECollectionShareType::Type ShareType)
+	{
+		if (CollectionName.Len() == 0)
+		{
+			ShowReferencedObjs(Object, nullptr, NAME_None, ShareType);
+		}
+		else
+		{
+			ShowReferencedObjs(Object, &FCollectionManagerModule::GetModule().Get().GetProjectCollectionContainer().Get(), FName(CollectionName), ShareType);
+		}
+	}
+
+	/**
+	 * Displays all of the objects the passed in object references
+	 *
+	 * @param	Object				Object whose references should be displayed
+	 * @param	CollectionContainer	The collection container for any created collection
+	 * @param	CollectionName		Name of a collection that needs to be made with these referenced objects
+	 * @param	ShareType			The share type of any created collection
+	 */
+	void ShowReferencedObjs( UObject* Object, ICollectionContainer* CollectionContainer, FName CollectionName, ECollectionShareType::Type ShareType )
 	{
 		if( Object )
 		{
@@ -2131,7 +2214,7 @@ namespace ObjectTools
 			// Make sure that the only referenced object (if there's only one) isn't the object itself before outputting object references
 			if ( NumReferencedObjects > 1 || ( NumReferencedObjects == 1 && !ReferencedObjects.Contains( Object ) ) )
 			{
-				if (CollectionName.Len() == 0)
+				if (CollectionName == NAME_None)
 				{
 					FString OutString( FString::Printf( TEXT("\nObjects referenced by %s:\r\n"), *Object->GetFullName() ) );
 					for(TSet<UObject*>::TConstIterator SetIt(ReferencedObjects); SetIt; ++SetIt)
@@ -2152,7 +2235,7 @@ namespace ObjectTools
 					// allocation is ok and not a memory leak
 					SGenericDialogWidget::OpenDialog(NSLOCTEXT("ObjectTools", "ShowReferencedAssets", "Show Referenced Assets"), SNew(SEditableTextBox).Text(FText::FromString(OutString)).IsReadOnly(true));
 				}
-				else
+				else if (ensure(CollectionContainer))
 				{
 					TArray<FSoftObjectPath> ObjectsToAdd;
 					for(TSet<UObject*>::TConstIterator SetIt(ReferencedObjects); SetIt; ++SetIt)
@@ -2169,15 +2252,14 @@ namespace ObjectTools
 
 					if (ObjectsToAdd.Num() > 0)
 					{
-						FContentHelper* ContentHelper = new FContentHelper();
-						if (ContentHelper->Initialize() == true)
+						FContentHelper ContentHelper(CollectionContainer->AsShared());
+						if (ContentHelper.Initialize() == true)
 						{
-							FName CollectionFName = FName(*CollectionName);
-							ContentHelper->ClearCollection(CollectionFName, ShareType);
-							const bool CollectionCreated = ContentHelper->SetCollection(CollectionFName, ShareType, ObjectsToAdd);
+							ContentHelper.ClearCollection(CollectionName, ShareType);
+							const bool CollectionCreated = ContentHelper.SetCollection(CollectionName, ShareType, ObjectsToAdd);
 
 							// Notify the user whether the collection was successfully created
-							FNotificationInfo Info( FText::Format( NSLOCTEXT("ObjectTools", "SuccessfulAddCollection", "{0} sucessfully added as a new collection."), FText::FromName(CollectionFName)) );
+							FNotificationInfo Info( FText::Format( NSLOCTEXT("ObjectTools", "SuccessfulAddCollection", "{0} sucessfully added as a new collection."), FText::FromName(CollectionName)) );
 							Info.ExpireDuration = 3.0f;
 							Info.bUseLargeFont = false;
 
@@ -2200,10 +2282,6 @@ namespace ObjectTools
 							{
 								Notification->SetCompletionState( CollectionCreated ? SNotificationItem::CS_Success : SNotificationItem::CS_Fail );
 							}
-						}
-						if (ContentHelper)
-						{
-							delete ContentHelper;
 						}
 					}
 				}
@@ -2419,13 +2497,29 @@ namespace ObjectTools
 		for ( int32 PackageIdx = PackagesToDelete.Num() - 1; PackageIdx >= 0; --PackageIdx )
 		{
 			GWarn->StatusUpdate(OriginalNumPackagesToDelete - PackageIdx, OriginalNumPackagesToDelete, NSLOCTEXT("ObjectTools", "OldPackageCleanupSlowTask", "Cleaning Up Old Assets"));
-			UObject* Package = PackagesToDelete[PackageIdx];
+			UPackage* Package = PackagesToDelete[PackageIdx];
 
 			bool bIsReferenced = false;
 
-			// Skip external object packages when considering whether to clear the transaction buffer, as you should be able to undo deleting an actor, an actor folder, etc. (but not an asset)
-			// If an external object package is kept alive by the transaction buffer then it will be re-marked as "newly created" further down this function
-			if ( Package != nullptr && bPerformReferenceCheck && !Package->GetName().Contains(FPackagePath::GetExternalActorsFolderName()) && !Package->GetName().Contains(FPackagePath::GetExternalObjectsFolderName()))
+			auto ShouldSkipReferenceCheck = [](const UPackage* InPackage)
+			{
+				auto IsExternalPackage = [](const UPackage* Package) -> bool
+				{
+					bool bIsExternalPackage = false;
+					ForEachObjectWithPackage(Package, [Package, &bIsExternalPackage](UObject* InObject)
+					{
+						bIsExternalPackage = InObject->GetOutermostObject()->GetPackage() != Package;
+						return !bIsExternalPackage;
+					});
+					return bIsExternalPackage;
+				};
+
+				// Skip external object packages when considering whether to clear the transaction buffer, as you should be able to undo deleting an actor, an actor folder, etc. (but not an asset)
+				// If an external object package is kept alive by the transaction buffer then it will be re-marked as "newly created" further down this function
+				return IsExternalPackage(InPackage);
+			};
+
+			if ( Package != nullptr && bPerformReferenceCheck && !ShouldSkipReferenceCheck(Package) )
 			{
 				bool bIsReferencedByUndo = false;
 				GatherObjectReferencersForDeletion(Package, bIsReferenced, bIsReferencedByUndo);
@@ -2638,11 +2732,27 @@ namespace ObjectTools
 
 	int32 DeleteAssets( const TArray<FAssetData>& AssetsToDelete, bool bShowConfirmation )
 	{
+		TArray<FAssetData> AllAssetsToDelete;
+		const UEditorProjectAssetSettings* Settings = GetDefault<UEditorProjectAssetSettings>();
+		bool bAddExtraLocalizedVariants = (Settings == nullptr || Settings->bRenameLocalizedVariantsAlongsideSourceAsset);
+		if (bAddExtraLocalizedVariants && bShowConfirmation)
+		{
+			if (!AddExtraLocalizedVariantsToDelete(AssetsToDelete, AllAssetsToDelete))
+			{
+				// Either the user requested to cancel the current operation or an error occurred that requires interrupting the current operation...
+				return 0;
+			}
+		}
+		else
+		{
+			AllAssetsToDelete = AssetsToDelete;
+		}
+
 		TArray<TWeakObjectPtr<UPackage>> PackageFilesToDelete;
 		TArray<UObject*> ObjectsToDelete;
-		for ( int i = 0; i < AssetsToDelete.Num(); i++ )
+		for ( int i = 0; i < AllAssetsToDelete.Num(); i++ )
 		{
-			const FAssetData& AssetData = AssetsToDelete[i];
+			const FAssetData& AssetData = AllAssetsToDelete[i];
 			UObject *ObjectToDelete = AssetData.GetAsset({ ULevel::LoadAllExternalObjectsTag });
 			// Assets can be loaded even when their underlying type/class no longer exists...
 			if ( ObjectToDelete!=nullptr )
@@ -2696,7 +2806,7 @@ namespace ObjectTools
 		return NumPackagesToDelete + NumObjectsToDelete;
 	}
 
-	int32 PrivatizeAssets(const TArray<FAssetData>& AssetsToPrivatize, bool bShowConfirmation)
+	int32 PrivatizeAssets(const TArray<FAssetData>& AssetsToPrivatize, bool bShowConfirmation, const EAssetAccessSpecifier InAssetAccessSpecifier)
 	{
 		TArray<UObject*> ObjectsToPrivatize;
 		for (const FAssetData& AssetToPrivatize : AssetsToPrivatize)
@@ -2711,7 +2821,7 @@ namespace ObjectTools
 
 		if (!ObjectsToPrivatize.IsEmpty())
 		{
-			return PrivatizeObjects(ObjectsToPrivatize, bShowConfirmation);
+			return PrivatizeObjects(ObjectsToPrivatize, bShowConfirmation, EAllowCancelDuringPrivatize::AllowCancel, InAssetAccessSpecifier);
 		}
 
 		return 0;
@@ -2749,6 +2859,131 @@ namespace ObjectTools
 			}
 			
 		}
+	}
+
+	bool AddExtraLocalizedVariantsToDelete(const TArray<FAssetData>& InAssetsToDelete, TArray<FAssetData>& OutAssetsWithVariantsToDelete)
+	{
+		IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
+		TSharedPtr<ILocalizedAssetTools> LocalizedAssetTools = AssetTools.GetLocalizedAssetTools();
+
+		TArray<FName> PackageNames;
+		Algo::Transform(InAssetsToDelete, PackageNames, [](const FAssetData& InAssetData) { return InAssetData.PackageName; });
+
+		TMap<FName, TArray<FName>> VariantsBySourcesOnDisk;
+		TMap<FName, TArray<FName>> VariantsBySourcesOnlyInRevisionControl;
+		TArray<FName> PackagesNotFound;
+		bool bNeedToCheckInRevisionControl = USourceControlPreferences::RequiresRevisionControlToRenameLocalizableAssets();
+		ELocalizedAssetsResult Result = LocalizedAssetTools->GetLocalizedVariants(PackageNames, VariantsBySourcesOnDisk, bNeedToCheckInRevisionControl, VariantsBySourcesOnlyInRevisionControl, &PackagesNotFound);
+		bool bRevisionControlWasNeeded = (Result == ELocalizedAssetsResult::RevisionControlNotAvailable);
+
+		// We have all the assets and variants that we need
+		TArray<FName> PackagesAndVariants;
+		for (const TPair<FName, TArray<FName>>& LocalizedVariantsWithSourceAsset : VariantsBySourcesOnDisk)
+		{
+			PackagesAndVariants.Add(LocalizedVariantsWithSourceAsset.Key); // Add Source Asset
+			for (const FName& LocalizedVariant : LocalizedVariantsWithSourceAsset.Value)
+			{
+				PackagesAndVariants.Add(LocalizedVariant); // Add all Localized Variants
+			}
+		}
+		for (const FName& OtherAsset : PackagesNotFound)
+		{
+			PackagesAndVariants.Add(OtherAsset); // Add the other assets
+		}
+
+		// Error processing
+		if (!VariantsBySourcesOnlyInRevisionControl.IsEmpty())
+		{
+			// Files in Revision Control are needed
+			TArray<FText> FilesNeeded;
+			for (const TPair<FName, TArray<FName>>& LocalizedVariantsWithSourceAssetInSCC : VariantsBySourcesOnlyInRevisionControl)
+			{
+				for (const FName& LocalizedVariantInSCC : LocalizedVariantsWithSourceAssetInSCC.Value)
+				{
+					FilesNeeded.Add(FText::AsCultureInvariant(LocalizedVariantInSCC.ToString()));
+				}
+			}
+
+			UE_LOG(LogObjectTools, Error, TEXT("A file that needs to be renamed was detected in Revision Control but not on your disk."));
+			LocalizedAssetTools->OpenFilesInRevisionControlRequiredDialog(FilesNeeded);
+
+			if (&OutAssetsWithVariantsToDelete != &InAssetsToDelete)
+			{
+				OutAssetsWithVariantsToDelete = InAssetsToDelete;
+			}
+			return false;
+		}
+		else if (bRevisionControlWasNeeded)
+		{
+			// Revision Control is needed. Extraction must fail.
+			UE_LOG(LogObjectTools, Error, TEXT("%s"), *LocalizedAssetTools->GetRevisionControlIsNotAvailableWarningText().ToString());
+			LocalizedAssetTools->OpenRevisionControlRequiredDialog();
+
+			if (&OutAssetsWithVariantsToDelete != &InAssetsToDelete)
+			{
+				OutAssetsWithVariantsToDelete = InAssetsToDelete;
+			}
+			return false;
+		}
+
+		TArray<FText> NewAssetsAdded;
+		for (const FName& Package : PackagesAndVariants)
+		{
+			if (!PackageNames.Contains(Package))
+			{
+				FString PackageNameStr = Package.ToString();
+				UE_LOG(LogObjectTools, Display, TEXT("Added asset to extraction (while checking for localized variants): %s"), *PackageNameStr);
+				NewAssetsAdded.Add(FText::AsCultureInvariant(PackageNameStr));
+			}
+		}
+
+		if (NewAssetsAdded.IsEmpty())
+		{
+			if (&OutAssetsWithVariantsToDelete != &InAssetsToDelete)
+			{
+				OutAssetsWithVariantsToDelete = InAssetsToDelete;
+			}
+			return true;
+		}
+
+		ELocalizedVariantsInclusion InclusionResult = LocalizedAssetTools->OpenIncludeLocalizedVariantsListDialog(NewAssetsAdded);
+		switch (InclusionResult)
+		{
+		case ELocalizedVariantsInclusion::Exclude:
+			if (&OutAssetsWithVariantsToDelete != &InAssetsToDelete)
+			{
+				OutAssetsWithVariantsToDelete = InAssetsToDelete;
+			}
+			return true;
+		case ELocalizedVariantsInclusion::Cancel:
+			return false;
+		case ELocalizedVariantsInclusion::Include:
+		default:
+			// The inclusion is already done at this point. Only the exclude/cancel options need to do some revert work.
+			break;
+		}
+
+		// Get the Asset Registry
+		IAssetRegistry& AssetRegistry = IAssetRegistry::GetChecked();
+
+		// Don't add localized variants if the asset registry is not ready
+		if (AssetRegistry.IsLoadingAssets())
+		{
+			FNotificationInfo Info(NSLOCTEXT("UnrealEd", "Warning_CantDeleteRebuildingAssetRegistry", "Unable To Delete While Discovering Assets"));
+			Info.ExpireDuration = 3.0f;
+			FSlateNotificationManager::Get().AddNotification(Info);
+			return false;
+		}
+
+		// Iterate over each package path to convert to FAssetData
+		for (const FName& PackagePath : PackagesAndVariants)
+		{
+			TArray<FAssetData> FoundAssets;
+			AssetRegistry.GetAssetsByPackageName(PackagePath, FoundAssets);
+			OutAssetsWithVariantsToDelete.Append(FoundAssets);
+		}
+
+		return true;
 	}
 
 	bool ContainsWorldInUse(const TArray< UObject* >& ObjectsToDelete)
@@ -2948,7 +3183,7 @@ namespace ObjectTools
 		return DeleteModel->GetDeletedObjectCount();
 	}
 
-	int32 PrivatizeObjects(const TArray<UObject*>& InObjectsToPrivatize, bool bShowConfirmation, EAllowCancelDuringPrivatize AllowCancelDuringPrivatize)
+	int32 PrivatizeObjects(const TArray<UObject*>& InObjectsToPrivatize, bool bShowConfirmation, EAllowCancelDuringPrivatize AllowCancelDuringPrivatize, const EAssetAccessSpecifier InAssetAccessSpecifier)
 	{
 		const FScopedBusyCursor BusyCursor;
 		TArray<UObject*> ObjectsToPrivatize = InObjectsToPrivatize;
@@ -2978,7 +3213,7 @@ namespace ObjectTools
 			return 0;
 		}
 
-		TSharedRef<FAssetPrivatizeModel> PrivatizeModel = MakeShared<FAssetPrivatizeModel>(ObjectsToPrivatize);
+		TSharedRef<FAssetPrivatizeModel> PrivatizeModel = MakeShared<FAssetPrivatizeModel>(ObjectsToPrivatize, InAssetAccessSpecifier);
 
 		if (bShowConfirmation)
 		{
@@ -3400,10 +3635,10 @@ namespace ObjectTools
 
 			// If the object about to be deleted is a Blueprint asset, make sure that any instances of the Blueprint class get deleted as well
 			UBlueprint* BlueprintObject = Cast<UBlueprint>(CurrentObject);
-			if ( BlueprintObject && BlueprintObject->GeneratedClass && BlueprintObject->GeneratedClass->ClassDefaultObject )
+			if ( BlueprintObject && BlueprintObject->GeneratedClass && BlueprintObject->GeneratedClass->GetDefaultObject(false) )
 			{
 				TArray<UObject*> InstancesToDelete;
-				BlueprintObject->GeneratedClass->ClassDefaultObject->GetArchetypeInstances( InstancesToDelete );
+				BlueprintObject->GeneratedClass->GetDefaultObject(false)->GetArchetypeInstances( InstancesToDelete );
 
 				for ( TArray<UObject*>::TConstIterator InstanceItr( InstancesToDelete ); InstanceItr; ++InstanceItr )
 				{
@@ -4108,7 +4343,7 @@ namespace ObjectTools
 							NewPackage->SetPackageFlags(PKG_NewlyCreated);
 						}
 
-						NewPackage->SetIsExternallyReferenceable(OldPackage->IsExternallyReferenceable());
+						NewPackage->SetAssetAccessSpecifier(OldPackage->GetAssetAccessSpecifier());
 
 						// When renaming a World Composition map, make sure to properly initialize WorldTileInfo
 						if (OldPackage->GetWorldTileInfo())
@@ -4242,14 +4477,14 @@ namespace ObjectTools
 			FString OldObjectPathName = Object->GetPathName();
 			GEditor->RenameObject( Object, NewPackage, *ObjName, bLeaveRedirector ? REN_None : REN_DontCreateRedirectors );
 
-			if (OldPackage && OldPackage->HasMetaData())
+			if (OldPackage)
 			{
 				// Migrate the localization ID to the new package
 				TextNamespaceUtil::ForcePackageNamespace(NewPackage, TextNamespaceUtil::GetPackageNamespace(OldPackage));
 				TextNamespaceUtil::ClearPackageNamespace(OldPackage);
 
 				// Remove any metadata from old package pointing to moved objects
-				OldPackage->GetMetaData()->RemoveMetaDataOutsidePackage();
+				OldPackage->GetMetaData().RemoveMetaDataOutsidePackage(OldPackage);
 			}
 
 			// Migrate any thumbnail from the old package to the new one
@@ -5200,7 +5435,7 @@ namespace ThumbnailTools
 			{
 				if (Blueprint->GeneratedClass != nullptr)
 				{
-					ObjectToRender = Blueprint->GeneratedClass->ClassDefaultObject;
+					ObjectToRender = Blueprint->GeneratedClass->GetDefaultObject(false);
 				}
 			}
 		}
@@ -5585,10 +5820,10 @@ namespace ThumbnailTools
 
 
 	/** Loads thumbnails from the specified package file name */
-	bool LoadThumbnailsFromPackageInternal( const FString& InPackageFileName, const TSet< FName >& InObjectFullNames, FThumbnailMap& InOutThumbnails )
+	bool LoadThumbnailsFromPackageDirectly(const FString& InPackageFileName, const TSet<FName>& InObjectFullNames, FThumbnailMap& InOutThumbnails, const FString& InPackageFileNameToOpen)
 	{
 		// Create a file reader to load the file
-		TUniquePtr< FArchive > FileReader( IFileManager::Get().CreateFileReader( *InPackageFileName ) );
+		TUniquePtr<FArchive> FileReader(IFileManager::Get().CreateFileReader(*InPackageFileNameToOpen));
 		if( FileReader == nullptr )
 		{
 			// Couldn't open the file
@@ -5785,18 +6020,60 @@ namespace ThumbnailTools
 	}
 
 
+	TArray<FLoadThumbnailsFromPackage>& GetLoadThumbnailsFromPackageDelegate()
+	{
+		static TArray<FLoadThumbnailsFromPackage> LoadThumbnailsFromPackageDelegates;
+		return LoadThumbnailsFromPackageDelegates;
+	}
+
+	FDelegateHandle AddLoadThumbnailsFromPackageDelegate(FLoadThumbnailsFromPackage InDelegate)
+	{
+		return GetLoadThumbnailsFromPackageDelegate().Add_GetRef(InDelegate).GetHandle();
+	}
+
+	void RemoveLoadThumbnailsFromPackageDelegate(const FDelegateHandle InHandle)
+	{
+		GetLoadThumbnailsFromPackageDelegate().RemoveAll([InHandle](const FLoadThumbnailsFromPackage& Entry)
+		{
+			return Entry.GetHandle() == InHandle || !Entry.IsBound();
+		});
+	}
 
 	/** Loads thumbnails from the specified package file name, try loading from external cache file if not found in package file */
 	bool LoadThumbnailsFromPackage( const FString& InPackageFileName, const TSet< FName >& InObjectFullNames, FThumbnailMap& InOutThumbnails )
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE_STR("ThumbnailTools::LoadThumbnailsFromPackage");
-		if (LoadThumbnailsFromPackageInternal(InPackageFileName, InObjectFullNames, InOutThumbnails))
+		if (LoadThumbnailsFromPackageDirectly(InPackageFileName, InObjectFullNames, InOutThumbnails, InPackageFileName))
 		{
 			return true;
 		}
 		else if (FThumbnailExternalCache::Get().LoadThumbnailsFromExternalCache(InObjectFullNames, InOutThumbnails))
 		{
 			return true;
+		}
+		else
+		{
+			// Delegates
+			bool bDelegatesNeedCleanup = false;
+			for (const FLoadThumbnailsFromPackage& DelegateEntry : GetLoadThumbnailsFromPackageDelegate())
+			{
+				if (DelegateEntry.IsBound())
+				{
+					if (DelegateEntry.Execute(InPackageFileName, InObjectFullNames, InOutThumbnails))
+					{
+						return true;
+					}
+				}
+				else
+				{
+					bDelegatesNeedCleanup = true;
+				}
+			}
+
+			if (bDelegatesNeedCleanup)
+			{
+				RemoveLoadThumbnailsFromPackageDelegate(FDelegateHandle());
+			}
 		}
 
 		return false;

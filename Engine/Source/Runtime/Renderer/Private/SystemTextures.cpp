@@ -146,6 +146,8 @@ TGlobalResource<FSystemTextures> GSystemTextures;
 
 void FSystemTextures::InitializeTextures(FRHICommandListImmediate& RHICmdList, const ERHIFeatureLevel::Type InFeatureLevel)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(FSystemTextures::InitializeTextures);
+
 	// When we render to system textures it should occur on all GPUs since this only
 	// happens once on startup (or when the feature level changes).
 	SCOPED_GPU_MASK(RHICmdList, FRHIGPUMask::All());
@@ -249,7 +251,7 @@ void FSystemTextures::InitializeCommonTextures(FRHICommandListImmediate& RHICmdL
 	// Create a WhiteDummy texture
 	{
 		WhiteDummy = CreateRenderTarget(GWhiteTexture->TextureRHI, TEXT("WhiteDummy"));
-		WhiteDummySRV = RHICmdList.CreateShaderResourceView((FRHITexture*)WhiteDummy->GetRHI(), 0);
+		WhiteDummySRV = RHICmdList.CreateShaderResourceView((FRHITexture*)WhiteDummy->GetRHI(),FRHIViewDesc::CreateTextureSRV().SetDimensionFromTexture(WhiteDummy->GetRHI()));
 	}
 
 	// Create a BlackDummy texture
@@ -404,7 +406,7 @@ void FSystemTextures::InitializeCommonTextures(FRHICommandListImmediate& RHICmdL
 		FTextureRHIRef Texture = RHICreateTexture(Desc);
 		SetDummyTextureData<FColor>(Texture, FColor::White);
 		StencilDummy = CreateRenderTarget(Texture, Desc.DebugName);
-		StencilDummySRV = RHICmdList.CreateShaderResourceView(StencilDummy->GetRHI(), 0);
+		StencilDummySRV = RHICmdList.CreateShaderResourceView(StencilDummy->GetRHI(), FRHIViewDesc::CreateTextureSRV().SetDimensionFromTexture(Texture));
 	}
 
 	if (GPixelFormats[PF_FloatRGBA].Supported)
@@ -1335,7 +1337,7 @@ template<typename TInType>
 void InitializeData(const TInType& InData, EPixelFormat InFormat, uint8* OutData, uint32& OutByteCount)
 {
 	// If a new format is added insure that it is either supported here, or at least flagged as not supported
-	static_assert(PF_MAX == 93);
+	static_assert(PF_MAX == 94);
 
 	switch (InFormat)
 	{
@@ -1379,6 +1381,7 @@ void InitializeData(const TInType& InData, EPixelFormat InFormat, uint8* OutData
 		case PF_A8R8G8B8:				{ FormatData<EDefaultInputType::UNorm, TInType,	uint8,    3, 2, 1, 0>	(InData, OutData, OutByteCount); } break;
 		case PF_R8G8B8A8_UINT:			{ FormatData<EDefaultInputType::Typed, TInType,	uint8,    0, 1, 2, 3>	(InData, OutData, OutByteCount); } break;
 		case PF_R8G8B8A8_SNORM:			{ FormatData<EDefaultInputType::SNorm, TInType,	int8,     0, 1, 2, 3>	(InData, OutData, OutByteCount); } break;
+		case PF_R8G8B8:					{ FormatData<EDefaultInputType::UNorm, TInType,	uint8,    0, 1, 2>		(InData, OutData, OutByteCount); } break;
 		case PF_R8G8:					{ FormatData<EDefaultInputType::UNorm, TInType,	uint8,    0, 1>			(InData, OutData, OutByteCount); } break;
 		case PF_R8G8_UINT:				{ FormatData<EDefaultInputType::Typed, TInType, uint8,    0, 1>			(InData, OutData, OutByteCount); } break;
 		case PF_R8_UINT:				{ FormatData<EDefaultInputType::Typed, TInType,	uint8>					(InData, OutData, OutByteCount); } break;
@@ -1675,8 +1678,10 @@ FRDGBufferRef GetInternalDefaultBuffer(
 
 	const uint32 BufferSize = NumBytePerElement * NumElements;
 
+	const TCHAR* BufferName = TEXT("");
+
+
 	FRDGBufferDesc BufferDesc;
-	FRHIResourceCreateInfo CreateInfo(TEXT(""));
 	FRHICommandListBase& RHICmdList = GraphBuilder.RHICmdList;
 
 	// Adding new buffer if there is no fit (slow path)
@@ -1684,25 +1689,46 @@ FRDGBufferRef GetInternalDefaultBuffer(
 	switch (BufferType)
 	{
 	case EDefaultBufferType::VertexBuffer:
-		CreateInfo.DebugName = TEXT("DefaultBuffer");
+	{
+		BufferName = TEXT("DefaultBuffer");
 		BufferDesc = FRDGBufferDesc::CreateUploadDesc(NumBytePerElement, NumElements);
-		RHIBuffer = RHICmdList.CreateVertexBuffer(BufferSize, BUF_Static | BUF_ShaderResource, CreateInfo);
+
+		const FRHIBufferCreateDesc BufferCreateDesc =
+			FRHIBufferCreateDesc::CreateVertex(BufferName, BufferSize)
+			.AddUsage(EBufferUsageFlags::Static | EBufferUsageFlags::ShaderResource)
+			.DetermineInitialState();
+		RHIBuffer = RHICmdList.CreateBuffer(BufferCreateDesc);
+	}
 		break;
 
 	case EDefaultBufferType::StructuredBuffer:
-		CreateInfo.DebugName = TEXT("DefaultStructuredBuffer");
+	{
+		BufferName = TEXT("DefaultStructuredBuffer");
 		BufferDesc = FRDGBufferDesc::CreateStructuredDesc(NumBytePerElement, NumElements);
 		// Remove the UAV flag, as default resources are supposed to be read-only.
 		EnumRemoveFlags(BufferDesc.Usage, EBufferUsageFlags::UnorderedAccess);
-		RHIBuffer = RHICmdList.CreateStructuredBuffer(NumBytePerElement, BufferSize, BufferDesc.Usage, CreateInfo);
+		
+		const FRHIBufferCreateDesc BufferCreateDesc =
+			FRHIBufferCreateDesc::CreateStructured(BufferName, BufferSize, NumBytePerElement)
+			.AddUsage(BufferDesc.Usage)
+			.DetermineInitialState();
+		RHIBuffer = RHICmdList.CreateBuffer(BufferCreateDesc);
+	}
 		break;
 
 	case EDefaultBufferType::ByteAddressBuffer:
-		CreateInfo.DebugName = TEXT("DefaultByteAddressBuffer");
+	{
+		BufferName = TEXT("DefaultByteAddressBuffer");
 		BufferDesc = FRDGBufferDesc::CreateByteAddressDesc(BufferSize);
 		// Same as above.
 		EnumRemoveFlags(BufferDesc.Usage, EBufferUsageFlags::UnorderedAccess);
-		RHIBuffer = RHICmdList.CreateStructuredBuffer(NumBytePerElement, BufferSize, BufferDesc.Usage, CreateInfo);
+
+		const FRHIBufferCreateDesc BufferCreateDesc =
+			FRHIBufferCreateDesc::CreateStructured(BufferName, BufferSize, NumBytePerElement)
+			.AddUsage(BufferDesc.Usage)
+			.DetermineInitialState();
+		RHIBuffer = RHICmdList.CreateBuffer(BufferCreateDesc);
+	}
 		break;
 
 	}
@@ -1731,7 +1757,7 @@ FRDGBufferRef GetInternalDefaultBuffer(
 	FDefaultBuffer Entry;
 	Entry.Key = Key;
 	Entry.Hash = Hash;
-	Entry.Buffer = new FRDGPooledBuffer(RHICmdList, RHIBuffer, BufferDesc, NumElements, CreateInfo.DebugName);
+	Entry.Buffer = new FRDGPooledBuffer(RHICmdList, RHIBuffer, BufferDesc, NumElements, BufferName);
 
 	Index = DefaultBuffers.Add(Entry);
 	HashDefaultBuffers.Add(Hash, Index);

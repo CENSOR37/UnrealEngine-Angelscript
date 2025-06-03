@@ -17,15 +17,10 @@
 #include "InputAction.h"
 #include "DefaultMovementSet/NavMoverComponent.h"
 
-static const FName Name_CharacterMotionComponent(TEXT("MoverComponent"));
-
 AMoverExamplesCharacter::AMoverExamplesCharacter(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 	, NavMoverComponent(nullptr)
 {
-	CharacterMotionComponent = CreateDefaultSubobject<UCharacterMoverComponent>(Name_CharacterMotionComponent);
-	ensure(CharacterMotionComponent);
-
 	PrimaryActorTick.bCanEverTick = true;
 
 	SetReplicatingMovement(false);	// disable Actor-level movement replication, since our Mover component will handle it
@@ -39,13 +34,22 @@ AMoverExamplesCharacter::AMoverExamplesCharacter(const FObjectInitializer& Objec
 	static FName ProduceInputBPFuncName = FName(TEXT("OnProduceInputInBlueprint"));
 	UFunction* ProduceInputFunction = GetClass()->FindFunctionByName(ProduceInputBPFuncName);
 	bHasProduceInputinBpFunc = IsImplementedInBlueprint(ProduceInputFunction);
-
-	if (USceneComponent* UpdatedComponent = CharacterMotionComponent->GetUpdatedComponent())
-	{
-		UpdatedComponent->SetCanEverAffectNavigation(bCanAffectNavigationGeneration);
-	}
 }
 
+void AMoverExamplesCharacter::PostInitializeComponents()
+{
+	Super::PostInitializeComponents();
+
+	CharacterMotionComponent = FindComponentByClass<UCharacterMoverComponent>();
+
+	if (CharacterMotionComponent)
+	{
+		if (USceneComponent* UpdatedComponent = CharacterMotionComponent->GetUpdatedComponent())
+		{
+			UpdatedComponent->SetCanEverAffectNavigation(bCanAffectNavigationGeneration);
+		}
+	}
+}
 
 // Called every frame
 void AMoverExamplesCharacter::Tick(float DeltaTime)
@@ -56,7 +60,7 @@ void AMoverExamplesCharacter::Tick(float DeltaTime)
 
 
 	// Spin camera based on input
-	if (APlayerController* PC = Cast<APlayerController>(Controller))
+	if (APlayerController* PC = Cast<APlayerController>(GetController()))
 	{
 		// Simple input scaling. A real game will probably map this to an acceleration curve
 		static float LookRateYaw = 100.f;	// degs/sec
@@ -74,7 +78,7 @@ void AMoverExamplesCharacter::BeginPlay()
 {
 	Super::BeginPlay();
 
-	if (APlayerController* PC = Cast<APlayerController>(Controller))
+	if (APlayerController* PC = Cast<APlayerController>(GetController()))
 	{
 		PC->PlayerCameraManager->ViewPitchMax = 89.0f;
 		PC->PlayerCameraManager->ViewPitchMin = -89.0f;
@@ -159,7 +163,7 @@ void AMoverExamplesCharacter::OnProduceInput(float DeltaMs, FMoverInputCmdContex
 
 	FCharacterDefaultInputs& CharacterInputs = OutInputCmd.InputCollection.FindOrAddMutableDataByType<FCharacterDefaultInputs>();
 
-	if (Controller == nullptr)
+	if (GetController() == nullptr)
 	{
 		if (GetLocalRole() == ENetRole::ROLE_Authority && GetRemoteRole() == ENetRole::ROLE_SimulatedProxy)
 		{
@@ -180,7 +184,7 @@ void AMoverExamplesCharacter::OnProduceInput(float DeltaMs, FMoverInputCmdContex
 
 	CharacterInputs.ControlRotation = FRotator::ZeroRotator;
 
-	APlayerController* PC = Cast<APlayerController>(Controller);
+	APlayerController* PC = Cast<APlayerController>(GetController());
 	if (PC)
 	{
 		CharacterInputs.ControlRotation = PC->GetControlRotation();
@@ -189,16 +193,7 @@ void AMoverExamplesCharacter::OnProduceInput(float DeltaMs, FMoverInputCmdContex
 	bool bRequestedNavMovement = false;
 	if (NavMoverComponent)
 	{
-		bRequestedNavMovement = NavMoverComponent->bRequestedNavMovement;
-		if (bRequestedNavMovement)
-		{
-			CachedMoveInputIntent = NavMoverComponent->CachedNavMoveInputIntent;
-			CachedMoveInputVelocity = NavMoverComponent->CachedNavMoveInputVelocity;
-			
-			NavMoverComponent->bRequestedNavMovement = false;
-			NavMoverComponent->CachedNavMoveInputIntent = FVector::ZeroVector;
-			NavMoverComponent->CachedNavMoveInputVelocity = FVector::ZeroVector;
-		}
+		bRequestedNavMovement = NavMoverComponent->ConsumeNavMovementData(CachedMoveInputIntent, CachedMoveInputVelocity);
 	}
 	
 	// Favor velocity input 
@@ -206,19 +201,7 @@ void AMoverExamplesCharacter::OnProduceInput(float DeltaMs, FMoverInputCmdContex
 
 	if (bUsingInputIntentForMove)
 	{
-		FRotator Rotator = CharacterInputs.ControlRotation;
-		FVector FinalDirectionalIntent;
-		if (const UCharacterMoverComponent* MoverComp = GetMoverComponent())
-		{
-			if (MoverComp->IsOnGround() || MoverComp->IsFalling())
-			{
-				const FVector RotationProjectedOntoUpDirection = FVector::VectorPlaneProject(Rotator.Vector(), MoverComp->GetUpDirection()).GetSafeNormal();
-				Rotator = RotationProjectedOntoUpDirection.Rotation();
-			}
-
-			FinalDirectionalIntent = Rotator.RotateVector(CachedMoveInputIntent);
-		}
-		
+		const FVector FinalDirectionalIntent = CharacterInputs.ControlRotation.RotateVector(CachedMoveInputIntent);
 		CharacterInputs.SetMoveInput(EMoveInputType::DirectionalIntent, FinalDirectionalIntent);
 	}
 	else
@@ -262,12 +245,6 @@ void AMoverExamplesCharacter::OnProduceInput(float DeltaMs, FMoverInputCmdContex
 		CharacterInputs.OrientationIntent = LastAffirmativeMoveInput;
 	}
 	
-	if (bShouldRemainVertical)
-	{
-		// canceling out any z intent if the actor is supposed to remain vertical
-		CharacterInputs.OrientationIntent = CharacterInputs.OrientationIntent.GetSafeNormal2D();
-	}
-
 	CharacterInputs.bIsJumpPressed = bIsJumpPressed;
 	CharacterInputs.bIsJumpJustPressed = bIsJumpJustPressed;
 

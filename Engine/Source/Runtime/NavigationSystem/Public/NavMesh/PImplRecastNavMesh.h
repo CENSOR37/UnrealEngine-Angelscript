@@ -139,7 +139,7 @@ public:
 	NAVIGATIONSYSTEM_API bool ProjectPointMulti(const FVector& Point, TArray<FNavLocation>& OutLocations, const FVector& Extent,
 		FVector::FReal MinZ, FVector::FReal MaxZ, const FNavigationQueryFilter& Filter, const UObject* Owner) const;
 
-	/** Returns nearest navmesh polygon to Loc, or INVALID_NAVMESHREF if Loc is not on the navmesh. */
+	/** Returns nearest navmesh polygon to Loc, or INVALID_NAVNODEREF if Loc is not on the navmesh. */
 	NAVIGATIONSYSTEM_API NavNodeRef FindNearestPoly(FVector const& Loc, FVector const& Extent, const FNavigationQueryFilter& Filter, const UObject* Owner) const;
 
 	/** Finds the polygons along the navigation graph that touch the specified circle. Return true if found any. */
@@ -172,6 +172,12 @@ public:
 #if WITH_NAVMESH_SEGMENT_LINKS
 	/** Updates area on polygons creating segment-to-segment connection with given UserId */
 	NAVIGATIONSYSTEM_API void UpdateSegmentLinkArea(int32 UserId, uint8 AreaType, uint16 PolyFlags) const;
+
+	/** Creates segment link connections for the give tile */
+	NAVIGATIONSYSTEM_API void ProcessSegmentLinksForTile(FNavTileRef TileRef) const;
+
+	/** Creates segment link connections for the give tile and stores the list of indices skipped to avoid generating duplicate links */
+	NAVIGATIONSYSTEM_API void ProcessSegmentLinksForTile(FNavTileRef TileRef, uint32 MaxSkippedNeigborTiles, dtTileRef* OutSkippedNeigborTiles, uint32& OutNumSkippedNeigborTiles) const;
 #endif // WITH_NAVMESH_SEGMENT_LINKS
 
 	/** Retrieves center of the specified polygon. Returns false on error. */
@@ -283,11 +289,22 @@ public:
 	/** Helper function to serialize a Recast tile compressed data. */
 	static NAVIGATIONSYSTEM_API void SerializeCompressedTileCacheData(FArchive& Ar, int32 NavMeshVersion, unsigned char*& CompressedData, int32& CompressedDataSize);
 
-	/** Initialize data for pathfinding */
+	/** Initialize data for pathfinding
+	* @param UnrealStart Start location for the desired path
+	* @param UnrealEnd End location for the desired path
+	* @param Query Query to use to project start and end position to the navmesh
+	* @param Filter Filters which polygons are acceptable to project start and end locations
+	* @param RecastStart Outputs the start location snapped to the navmesh
+	* @param StartPoly Outputs the navmesh poly at the start location
+	* @param RecastEnd Outputs the end location snapped to the navmesh. Equal to UnrealEnd when there's no navmesh at the end location.
+	* @param EndPoly Outputs the navmesh poly at the end location. Invalid when there's no navmesh at the end location
+	* @param OutPath [optional] When provided, Path will be used to store relevant error codes that this method can produce
+	*/
 	NAVIGATIONSYSTEM_API bool InitPathfinding(const FVector& UnrealStart, const FVector& UnrealEnd, 
 		const dtNavMeshQuery& Query, const dtQueryFilter* Filter,
 		FVector& RecastStart, dtPolyRef& StartPoly,
-		FVector& RecastEnd, dtPolyRef& EndPoly) const;
+		FVector& RecastEnd, dtPolyRef& EndPoly,
+		FNavMeshPath* OutPath = nullptr) const;
 
 	/** Marks path flags, perform string pulling if needed */
 	NAVIGATIONSYSTEM_API void PostProcessPath(dtStatus PathfindResult, FNavMeshPath& Path,
@@ -314,6 +331,14 @@ public:
 
 	/** workhorse function finding portal edges between corridor polys */
 	NAVIGATIONSYSTEM_API void GetEdgesForPathCorridorImpl(const TArray<NavNodeRef>* PathCorridor, TArray<FNavigationPortalEdge>* PathCorridorEdges, const dtNavMeshQuery& NavQuery) const;
+
+	/** 
+	 * Traverse a tile and returns a list of all the edges around the passed in filter.
+	 * @param Tile The tile whose edges to traverse.
+	 * @param InQueryFilter the filter used to determine if an edge should be considered a border
+	 * @param OutEdges Output edges array
+	*/
+	NAVIGATIONSYSTEM_API void GetTilePolyEdgesForFilter(const dtMeshTile& Tile, const FNavigationQueryFilter& InQueryFilter, TArray<FNavigationWallEdge>& OutEdges) const;
 
 protected:
 	/** 
@@ -351,7 +376,7 @@ ENavigationQueryResult::Type FPImplRecastNavMesh::FindPathCustomAStar(TRecastASt
 
 	FVector RecastStartPos, RecastEndPos;
 	NavNodeRef StartPolyID, EndPolyID;
-	const bool bCanSearch = InitPathfinding(StartLoc, EndLoc, RecastGraphWrapper.GetRecastQuery(), QueryFilter, RecastStartPos, StartPolyID, RecastEndPos, EndPolyID);
+	const bool bCanSearch = InitPathfinding(StartLoc, EndLoc, RecastGraphWrapper.GetRecastQuery(), QueryFilter, RecastStartPos, StartPolyID, RecastEndPos, EndPolyID, &Path);
 	if (!bCanSearch)
 	{
 		return ENavigationQueryResult::Error;

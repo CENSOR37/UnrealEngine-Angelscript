@@ -7,6 +7,7 @@
 #include "ChaosVDRecording.h"
 #include "ChaosVDRuntimeModule.h"
 #include "ChaosVDScene.h"
+#include "ExtensionsSystem/ChaosVDExtensionsManager.h"
 #include "Misc/MessageDialog.h"
 #include "Trace/ChaosVDTraceManager.h"
 #include "Trace/ChaosVDTraceProvider.h"
@@ -33,21 +34,13 @@ bool FChaosVDTrackInfo::AreSameTrack(const TSharedRef<const FChaosVDTrackInfo>& 
 	return TrackA->TrackID == TrackB->TrackID && TrackA->TrackType == TrackB->TrackType; 
 }
 
-FChaosVDPlaybackController::FChaosVDPlaybackController(const TWeakPtr<FChaosVDScene>& InSceneToControl)
+FChaosVDPlaybackController::FChaosVDPlaybackController(const TWeakPtr<FChaosVDScene>& InSceneToControl) : ActiveTrack(MakeShared<FChaosVDTrackInfo>())
 {
 	SceneToControl = InSceneToControl;
-
-	RecordingStoppedHandle = FChaosVDRuntimeModule::Get().RegisterRecordingStopCallback(FChaosVDRecordingStateChangedDelegate::FDelegate::CreateRaw(this, &FChaosVDPlaybackController::HandleDisconnectedFromSession));
 }
 
 FChaosVDPlaybackController::~FChaosVDPlaybackController()
 {
-	// There is a chance the Runtime module is unloaded by now if we had the tool open and we are closing the editor
-	if (FChaosVDRuntimeModule::IsLoaded())
-	{
-		FChaosVDRuntimeModule::Get().RemoveRecordingStopCallback(RecordingStoppedHandle);
-	}
-
 	UnloadCurrentRecording(EChaosVDUnloadRecordingFlags::Silent);
 }
 
@@ -80,14 +73,12 @@ bool FChaosVDPlaybackController::LoadChaosVDRecordingFromTraceSession(const FCha
 
 	LoadedRecording->SetIsLive(InSessionDescriptor.bIsLiveSession);
 
-	HandleCurrentRecordingUpdated();
-
-	LoadedRecording->OnGeometryDataLoaded().AddRaw(this, &FChaosVDPlaybackController::EnqueueGeometryDataUpdate);
-	
 	if (TSharedPtr<FChaosVDScene> ScenePtr = SceneToControl.Pin())
 	{
-		ScenePtr->LoadedRecording = LoadedRecording;
+		ScenePtr->SetLoadedRecording(LoadedRecording);
 	}
+
+	HandleCurrentRecordingUpdated();
 	
 	bHasPendingGTUpdateBroadcast = true;
 
@@ -151,7 +142,7 @@ void FChaosVDPlaybackController::PlayFromClosestKeyFrame_AssumesLocked(const int
 		constexpr bool bRequestingKeyFrameOnly = true;
 		if (const FChaosVDSolverFrameData* SolverFrameData = LoadedRecording->GetSolverFrameData_AssumesLocked(InTrackID, FrameNumber, bRequestingKeyFrameOnly))
 		{
-			PlaySolverStepData(InTrackID, InSceneToControl.AsShared(), *SolverFrameData, SolverStage);
+			PlaySolverStageData(InTrackID, InSceneToControl.AsShared(), *SolverFrameData, SolverStage);
 		}
 		else
 		{
@@ -166,7 +157,7 @@ void FChaosVDPlaybackController::PlayFromClosestKeyFrame_AssumesLocked(const int
 	FChaosVDSolverFrameData CollapsedFrameData;
 	LoadedRecording->CollapseSolverFramesRange_AssumesLocked(InTrackID, KeyFrameNumber, FrameNumber, CollapsedFrameData);
 
-	PlaySolverStepData(InTrackID, InSceneToControl.AsShared(), CollapsedFrameData, SolverStage);
+	PlaySolverStageData(InTrackID, InSceneToControl.AsShared(), CollapsedFrameData, SolverStage);
 }
 
 void FChaosVDPlaybackController::EnqueueTrackInfoUpdate(const TSharedRef<const FChaosVDTrackInfo>& InTrackInfo, FGuid InstigatorID)
@@ -179,22 +170,26 @@ void FChaosVDPlaybackController::EnqueueTrackInfoUpdate(const TSharedRef<const F
 	TrackInfoUpdateGTQueue.Enqueue(InfoUpdate);
 }
 
-void FChaosVDPlaybackController::EnqueueGeometryDataUpdate(const Chaos::FConstImplicitObjectPtr& NewGeometry, const uint32 GeometryID)
-{	
-	GeometryDataUpdateGTQueue.Enqueue({NewGeometry, GeometryID });
-}
-
-void FChaosVDPlaybackController::PlaySolverStepData(int32 TrackID, const TSharedRef<FChaosVDScene>& InSceneToControlSharedPtr, const FChaosVDSolverFrameData& InSolverFrameData, int32 StepIndex)
+void FChaosVDPlaybackController::PlaySolverStageData(int32 TrackID, const TSharedRef<FChaosVDScene>& InSceneToControlSharedPtr, const FChaosVDSolverFrameData& InSolverFrameData, int32 StageIndex)
 {
-	if (InSolverFrameData.SolverSteps.IsValidIndex(StepIndex))
+	if (InSolverFrameData.SolverSteps.IsValidIndex(StageIndex))
 	{
-		InSceneToControlSharedPtr->UpdateFromRecordedStepData(TrackID, InSolverFrameData.SolverSteps[StepIndex], InSolverFrameData);
+		InSceneToControlSharedPtr->UpdateFromRecordedSolverStageData(TrackID, InSolverFrameData.SolverSteps[StageIndex], InSolverFrameData);
 	}
 	else
 	{
 		// This is common if we stop PIE, change worlds, and PIE again without stopping the recording
-		UE_LOG(LogChaosVDEditor, Verbose, TEXT("[%s] Tried to scrub to an invalid step | Step Number [%d] ..."), ANSI_TO_TCHAR(__FUNCTION__), StepIndex);
+		UE_LOG(LogChaosVDEditor, Verbose, TEXT("[%s] Tried to scrub to an invalid step | Step Number [%d] ..."), ANSI_TO_TCHAR(__FUNCTION__), StageIndex);
 	}
+}
+
+TSharedRef<FChaosVDTrackInfo> FChaosVDPlaybackController::CreateTrackInfo(int32 SlotIndex)
+{
+	TSharedRef<FChaosVDTrackInfo> NewTrack = MakeShared<FChaosVDTrackInfo>();
+
+	NewTrack->TrackSlot = SlotIndex == INDEX_NONE ?  ++LastAssignedTrackSlot : SlotIndex;
+
+	return NewTrack;
 }
 
 void FChaosVDPlaybackController::GoToRecordedSolverStage_AssumesLocked(const int32 InTrackID, const int32 FrameNumber, const int32 StageNumber, FGuid InstigatorID)
@@ -219,7 +214,7 @@ void FChaosVDPlaybackController::GoToRecordedSolverStage_AssumesLocked(const int
 				{
 					if (SolverFrameData->SolverSteps.IsEmpty() || TargetStageIndex != INDEX_NONE)
 					{
-						UE_LOG(LogChaosVDEditor, Error, TEXT("[%s] Invalid solver stage index [%d] at frame [%d] for Solver ID [%d]. We can't continue..."), ANSI_TO_TCHAR(__FUNCTION__), TargetStageIndex, FrameNumber, InTrackID);
+						UE_LOG(LogChaosVDEditor, Verbose, TEXT("[%s] Invalid solver stage index [%d] at frame [%d] for Solver ID [%d]. We can't continue..."), ANSI_TO_TCHAR(__FUNCTION__), TargetStageIndex, FrameNumber, InTrackID);
 						return;
 					}
 
@@ -235,7 +230,7 @@ void FChaosVDPlaybackController::GoToRecordedSolverStage_AssumesLocked(const int
 				// TODO: Implement a less expensive way of handle these cases.
 				// We should keep the previous state of each loaded particle so if when going back they are not in the new delta we are evaluating, (and were not destroyed)
 				// we can just re-apply that last known state.
-				const bool bNeedsToPlayFromKeyframe = FrameDiff < 0 || FMath::Abs(FrameDiff) > FrameDriftTolerance;
+				const bool bNeedsToPlayFromKeyframe = !bPlayedFirstFrame || FrameDiff < 0 || FMath::Abs(FrameDiff) > FrameDriftTolerance;
 
 				if (bNeedsToPlayFromKeyframe || CurrentTrackInfo->CurrentFrame == 0)
 				{
@@ -253,12 +248,12 @@ void FChaosVDPlaybackController::GoToRecordedSolverStage_AssumesLocked(const int
 				{
 					for (int32 StageIndex = 0; StageIndex <= TargetStageIndex; StageIndex++)
 					{
-						PlaySolverStepData(InTrackID, SceneToControlSharedPtr.ToSharedRef(), *SolverFrameData, StageIndex);
+						PlaySolverStageData(InTrackID, SceneToControlSharedPtr.ToSharedRef(), *SolverFrameData, StageIndex);
 					}
 				}
 				else
 				{
-					PlaySolverStepData(InTrackID, SceneToControlSharedPtr.ToSharedRef(), *SolverFrameData, TargetStageIndex);
+					PlaySolverStageData(InTrackID, SceneToControlSharedPtr.ToSharedRef(), *SolverFrameData, TargetStageIndex);
 				}
 
 				if (CurrentTrackInfo->CurrentFrame != FrameNumber)
@@ -275,7 +270,7 @@ void FChaosVDPlaybackController::GoToRecordedSolverStage_AssumesLocked(const int
 				CurrentTrackInfo->bIsReSimulated = SolverFrameData->bIsResimulated;
 
 				CurrentTrackInfo->CurrentStageNames.Reset();
-				Algo::Transform(SolverFrameData->SolverSteps, CurrentTrackInfo->CurrentStageNames, &FChaosVDStepData::StepName);
+				Algo::Transform(SolverFrameData->SolverSteps, CurrentTrackInfo->CurrentStageNames, &FChaosVDFrameStageData::StepName);
 			
 				EnqueueTrackInfoUpdate(CurrentTrackInfo.ToSharedRef(), InstigatorID);
 			}
@@ -328,7 +323,7 @@ void FChaosVDPlaybackController::GoToRecordedGameFrame_AssumesLocked(const int32
 
 void FChaosVDPlaybackController::GoToTrackFrame(FGuid InstigatorID, EChaosVDTrackType TrackType, int32 InTrackID, int32 FrameNumber, int32 StageNumber)
 {
-	if (!ensure(LoadedRecording.IsValid()))
+	if (!LoadedRecording.IsValid())
 	{
 		return;
 	}
@@ -360,22 +355,24 @@ void FChaosVDPlaybackController::GoToTrackFrameAndSync(FGuid InstigatorID, EChao
 		return;
 	}
 
-	FReadScopeLock ReadLock(LoadedRecording->GetRecordingDataLock());
-	
+	FReadScopeLock ReadLock(LoadedRecording->GetRecordingDataLock());	
 	GoToTrackFrame_AssumesLockedAndSync(InstigatorID, TrackType, InTrackID, FrameNumber, StageNumber);
 }
 
 void FChaosVDPlaybackController::GoToTrackFrame_AssumesLockedAndSync(FGuid InstigatorID, EChaosVDTrackType TrackType, int32 InTrackID, int32 FrameNumber, int32 StageNumber)
 {
 	GoToTrackFrame_AssumesLocked(InstigatorID, TrackType, InTrackID, FrameNumber, StageNumber);
-	
-	if (TSharedPtr<const FChaosVDTrackInfo> TrackToSyncWith = GetTrackInfo(TrackType, InTrackID))
+
+	if (CurrentSyncMode != EChaosVDSyncTimelinesMode::Manual)
 	{
-		SyncTracks_AssumesLocked(TrackToSyncWith.ToSharedRef(), CurrentSyncMode);
+		if (TSharedPtr<const FChaosVDTrackInfo> TrackToSyncWith = GetTrackInfo(TrackType, InTrackID))
+		{
+			SyncTracks_AssumesLocked(TrackToSyncWith.ToSharedRef(), InstigatorID, CurrentSyncMode);
+		}
 	}
 }
 
-int32 FChaosVDPlaybackController::GetTrackStepsNumberAtFrame_AssumesLocked(EChaosVDTrackType TrackType, const int32 InTrackID, const int32 FrameNumber) const
+int32 FChaosVDPlaybackController::GetTrackStagesNumberAtFrame_AssumesLocked(EChaosVDTrackType TrackType, const int32 InTrackID, const int32 FrameNumber) const
 {
 	if (!LoadedRecording.IsValid())
 	{
@@ -387,7 +384,6 @@ int32 FChaosVDPlaybackController::GetTrackStepsNumberAtFrame_AssumesLocked(EChao
 		case EChaosVDTrackType::Game:
 			// Game Tracks do not have steps
 			return 0;
-			break;
 		case EChaosVDTrackType::Solver:
 			{
 				if (const FChaosVDSolverFrameData* FrameData = LoadedRecording->GetSolverFrameData_AssumesLocked(InTrackID, FrameNumber))
@@ -398,15 +394,13 @@ int32 FChaosVDPlaybackController::GetTrackStepsNumberAtFrame_AssumesLocked(EChao
 				{
 					return INDEX_NONE;
 				}
-				break;
 			}
 	default:
 		return INDEX_NONE;
-		break;
 	}
 }
 
-const FChaosVDStepsContainer* FChaosVDPlaybackController::GetTrackStepsDataAtFrame_AssumesLocked(EChaosVDTrackType TrackType, int32 InTrackID, int32 FrameNumber) const
+const FChaosVDFrameStagesContainer* FChaosVDPlaybackController::GetTrackStagesDataAtFrame_AssumesLocked(EChaosVDTrackType TrackType, int32 InTrackID, int32 FrameNumber) const
 {
 	if (!LoadedRecording.IsValid())
 	{
@@ -428,15 +422,13 @@ const FChaosVDStepsContainer* FChaosVDPlaybackController::GetTrackStepsDataAtFra
 			{
 				return nullptr;
 			}
-			break;
 		}
 	default:
 		return nullptr;
-		break;
 	}
 }
 
-int32 FChaosVDPlaybackController::GetTrackFramesNumber(EChaosVDTrackType TrackType, const int32 InTrackID) const
+int32 FChaosVDPlaybackController::GetTrackFramesNumber_AssumesLocked(EChaosVDTrackType TrackType, const int32 InTrackID) const
 {
 	if (!LoadedRecording.IsValid())
 	{
@@ -448,21 +440,29 @@ int32 FChaosVDPlaybackController::GetTrackFramesNumber(EChaosVDTrackType TrackTy
 		case EChaosVDTrackType::Game:
 		{
 			// There is only one game track so no ID is needed
-			int32 GameFrames = LoadedRecording->GetAvailableGameFramesNumber();
+			int32 GameFrames = LoadedRecording->GetAvailableGameFramesNumber_AssumesLocked();
 			return GameFrames > 0 ? GameFrames : INDEX_NONE;
-			break;
 		}
 
 		case EChaosVDTrackType::Solver:
 		{
-			int32 SolverFrames = LoadedRecording->GetAvailableSolverFramesNumber(InTrackID);
+			int32 SolverFrames = LoadedRecording->GetAvailableSolverFramesNumber_AssumesLocked(InTrackID);
 			return  SolverFrames > 0 ? SolverFrames : INDEX_NONE;
-			break;
 		}
 		default:
 			return INDEX_NONE;
-			break;
 	}
+}
+
+int32 FChaosVDPlaybackController::GetTrackFramesNumber(EChaosVDTrackType TrackType, int32 InTrackID) const
+{
+	if (!LoadedRecording.IsValid())
+	{
+		return INDEX_NONE;
+	}
+	
+	FReadScopeLock ReadLock(LoadedRecording->GetRecordingDataLock());	
+	return GetTrackFramesNumber_AssumesLocked(TrackType, InTrackID);
 }
 
 int32 FChaosVDPlaybackController::ConvertCurrentFrameToOtherTrackFrame_AssumesLocked(const TSharedRef<const FChaosVDTrackInfo>& InFromTrack, const TSharedRef<const FChaosVDTrackInfo>& InToTrack, EChaosVDSyncTimelinesMode TrackSyncMode)
@@ -500,7 +500,6 @@ int32 FChaosVDPlaybackController::ConvertCurrentFrameToOtherTrackFrame_AssumesLo
 							{
 								const FChaosVDSolverFrameData* FromSolverFrameData = LoadedRecording->GetSolverFrameData_AssumesLocked(InFromTrack->TrackID, InFromTrack->CurrentFrame);
 								return ensure(FromSolverFrameData) ? LoadedRecording->GetLowestSolverFrameNumberAtCycle_AssumesLocked(InToTrack->TrackID, FromSolverFrameData->FrameCycle) : INDEX_NONE;
-								break;
 							}
 						case EChaosVDSyncTimelinesMode::NetworkTick:
 							{
@@ -509,21 +508,61 @@ int32 FChaosVDPlaybackController::ConvertCurrentFrameToOtherTrackFrame_AssumesLo
 								const FChaosVDSolverFrameData* ToSolverFrameData = LoadedRecording->GetSolverFrameData_AssumesLocked(InToTrack->TrackID, InToTrack->CurrentFrame);
 								if (FromSolverFrameData && ToSolverFrameData)
 								{
-									if (InFromTrack->bIsServer) // Server --> Client track
+									const bool bTargetTrackIsActualSolverTrack = !EnumHasAnyFlags(ToSolverFrameData->GetAttributes(), EChaosVDSolverFrameAttributes::HasGTDataToReRoute);
+									if (bTargetTrackIsActualSolverTrack)
 									{
-										ToFrame = FromSolverFrameData->InternalFrameNumber - ToSolverFrameData->GetClampedNetworkTickOffset();
+										if (InFromTrack->bIsServer) // Server --> Client track
+										{
+											if (ToSolverFrameData->NetworkTickOffset != INDEX_NONE)
+											{
+												ToFrame = FromSolverFrameData->InternalFrameNumber - ToSolverFrameData->NetworkTickOffset;
+												
+											}
+											else
+											{
+												ToFrame = INDEX_NONE;
+											}
+										}
+										else // Client --> Client Track or Client --> Server Track
+										{
+
+											// Server tracks will not have a frame offset set, so we need to clamp it to 0 first
+											const int32 ToTrackNetworkTick = InToTrack->bIsServer && ToSolverFrameData->NetworkTickOffset == INDEX_NONE ? 0 : ToSolverFrameData->NetworkTickOffset;
+											const int32 FromTrackNetworkTick = InFromTrack->bIsServer && ToSolverFrameData->NetworkTickOffset == INDEX_NONE ? 0 : FromSolverFrameData->NetworkTickOffset;
+
+											// This works for Client --> Server conversion because in that case we want to add the frame offset.
+											// As the tick offset in server tracks is 0,  the following calculation will return a negative offset, which it will result in the intended addition in the last caluclation
+											if (ToTrackNetworkTick != INDEX_NONE || FromTrackNetworkTick != INDEX_NONE)
+											{
+												const int32 FrameOffset = ToTrackNetworkTick - FromTrackNetworkTick;
+												ToFrame = FromSolverFrameData->InternalFrameNumber - FrameOffset;
+											}
+											else
+											{
+												ToFrame = INDEX_NONE;
+											}
+										}
 									}
-									else // Client --> Client Track or Client --> Server Track
+									else
 									{
-										// This works for Client --> Server conversion because in that case we want to add the frame offset.
-										// As the tick offset in server tracks is 0,  the following calculation will return a negative offset, which it will result in the intended addition in the last caluclation
-										int32 FrameOffset = ToSolverFrameData->GetClampedNetworkTickOffset() - FromSolverFrameData->GetClampedNetworkTickOffset();
-										ToFrame = FromSolverFrameData->InternalFrameNumber - FrameOffset;
+										// This fallback is required because at the moment of implementing this, multi-file / multi-session mode, process additional GT data as
+										// a fake solver track, because CVD does not support multiple gt data tracks.
+										// This also means it needs to fallback to time-stamp based sync mode for now.
+										return LoadedRecording->GetLowestSolverFrameNumberAtCycle_AssumesLocked(InToTrack->TrackID, FromSolverFrameData->FrameCycle);
 									}
 								}
 
-								return ensure(ToFrame != INDEX_NONE) ? LoadedRecording->GetLowestSolverFrameNumberAtNetworkFrameNumber_AssumesLocked(InToTrack->TrackID, ToFrame) : INDEX_NONE;
-								break;
+								// If we failed to re-map the track based on the network tick, just fallback to the timestamp sync logic.
+								// The UI shows a warning on all the conditions this can happen, which is when any of the tracks does not have net tick offset data
+
+								if (ToFrame != INDEX_NONE)
+								{
+									return LoadedRecording->GetLowestSolverFrameNumberAtNetworkFrameNumber_AssumesLocked(InToTrack->TrackID, ToFrame);
+								}
+								if (FromSolverFrameData)
+								{
+									return LoadedRecording->GetLowestSolverFrameNumberAtCycle_AssumesLocked(InToTrack->TrackID, FromSolverFrameData->FrameCycle);
+								}
 							}
 						default:
 							break;
@@ -531,7 +570,7 @@ int32 FChaosVDPlaybackController::ConvertCurrentFrameToOtherTrackFrame_AssumesLo
 				}
 				
 				// From Solver to Game track, we can only convert a frame based on timestapms
-				// TODO: Techincally we are ignoring the requested sync mode, but the current implementation of CVD relies in this fallback as we always want to sync from solver to game tracks using the original timestamo mode
+				// TODO: Technically we are ignoring the requested sync mode, but the current implementation of CVD relies in this fallback as we always want to sync from solver to game tracks using the original timestamo mode
 				// We should investigate if it is worth coming up with a better API so this default fallback does not catch anyone using it off guard.
 				return LoadedRecording->GetLowestGameFrameAtSolverFrameNumber_AssumesLocked(InFromTrack->TrackID, InFromTrack->CurrentFrame);
 			}
@@ -555,7 +594,7 @@ int32 FChaosVDPlaybackController::GetTrackCurrentFrame(EChaosVDTrackType TrackTy
 	return INDEX_NONE;
 }
 
-int32 FChaosVDPlaybackController::GetTrackCurrentStep(EChaosVDTrackType TrackType, const int32 InTrackID) const
+int32 FChaosVDPlaybackController::GetTrackCurrentStage(EChaosVDTrackType TrackType, const int32 InTrackID) const
 {
 	if (const TrackInfoByIDMap* TrackInfoByID = TrackInfoPerType.Find(TrackType))
 	{
@@ -571,6 +610,11 @@ int32 FChaosVDPlaybackController::GetTrackCurrentStep(EChaosVDTrackType TrackTyp
 
 int32 FChaosVDPlaybackController::GetTrackLastStageAtFrame(EChaosVDTrackType TrackType, int32 InTrackID, int32 InFrameNumber) const
 {
+	if (!LoadedRecording.IsValid())
+	{
+		return INDEX_NONE;
+	}
+
 	FReadScopeLock ReadLock(LoadedRecording->GetRecordingDataLock());
 	return GetTrackLastStageAtFrame_AssumesLocked(TrackType, InTrackID, InFrameNumber);
 }
@@ -581,14 +625,12 @@ int32 FChaosVDPlaybackController::GetTrackLastStageAtFrame_AssumesLocked(EChaosV
 	{
 		case EChaosVDTrackType::Solver:
 		{
-			const int32 AvailableSteps = GetTrackStepsNumberAtFrame_AssumesLocked(EChaosVDTrackType::Solver, InTrackID, InFrameNumber);
+			const int32 AvailableSteps = GetTrackStagesNumberAtFrame_AssumesLocked(EChaosVDTrackType::Solver, InTrackID, InFrameNumber);
 			return AvailableSteps == INDEX_NONE ? INDEX_NONE: AvailableSteps -1;
-			break;
 		}
 		case EChaosVDTrackType::Game:
 		default:
 			return INDEX_NONE;
-			break;
 	}
 }
 
@@ -611,23 +653,35 @@ TSharedPtr<FChaosVDTrackInfo> FChaosVDPlaybackController::GetMutableTrackInfo(EC
 	return nullptr;
 }
 
-void FChaosVDPlaybackController::LockTrackInCurrentStep(EChaosVDTrackType TrackType, int32 TrackID)
+void FChaosVDPlaybackController::LockTrackInCurrentStage(EChaosVDTrackType TrackType, int32 TrackID)
 {
 	if (TSharedPtr<FChaosVDTrackInfo> TrackInfo = GetMutableTrackInfo(TrackType, TrackID))
 	{
-		TrackInfo->LockedOnStep = TrackInfo->CurrentStage;
+		TrackInfo->LockedOnStage = TrackInfo->CurrentStage;
 	}
 }
 
-void FChaosVDPlaybackController::UnlockTrackStep(EChaosVDTrackType TrackType, int32 TrackID)
+void FChaosVDPlaybackController::UnlockTrackStage(EChaosVDTrackType TrackType, int32 TrackID)
 {
 	if (TSharedPtr<FChaosVDTrackInfo> TrackInfo = GetMutableTrackInfo(TrackType, TrackID))
 	{
-		TrackInfo->LockedOnStep = INDEX_NONE;
+		TrackInfo->LockedOnStage = INDEX_NONE;
 	}
 }
 
-void FChaosVDPlaybackController::GetAvailableTracks(EChaosVDTrackType TrackType, TArray<TSharedPtr<FChaosVDTrackInfo>>& OutTrackInfo)
+void FChaosVDPlaybackController::GetAvailableTracks(EChaosVDTrackType TrackType, TArray<TSharedPtr<const FChaosVDTrackInfo>>& OutTrackInfo)
+{
+	OutTrackInfo.Reset();
+	
+	TMap<int32, TSharedPtr<FChaosVDTrackInfo>>& AvailableTracksByType = TrackInfoPerType.FindOrAdd(TrackType);
+	
+	for (const TPair<int32, TSharedPtr<FChaosVDTrackInfo>>& Track : AvailableTracksByType)
+	{
+		OutTrackInfo.Emplace(Track.Value);
+	}
+}
+
+void FChaosVDPlaybackController::GetMutableAvailableTracks(EChaosVDTrackType TrackType, TArray<TSharedPtr<FChaosVDTrackInfo>>& OutTrackInfo)
 {
 	OutTrackInfo.Reset();
 	TrackInfoPerType.FindOrAdd(TrackType).GenerateValueArray(OutTrackInfo);
@@ -635,8 +689,13 @@ void FChaosVDPlaybackController::GetAvailableTracks(EChaosVDTrackType TrackType,
 
 void FChaosVDPlaybackController::GetAvailableTrackInfosAtTrackFrame(EChaosVDTrackType TrackTypeToFind, const TSharedRef<const FChaosVDTrackInfo>& InFromTrack, TArray<TSharedPtr<const FChaosVDTrackInfo>>& OutTrackInfo)
 {
+	if (!LoadedRecording.IsValid())
+	{
+		return;
+	}
+
 	FReadScopeLock ReadLock(LoadedRecording->GetRecordingDataLock());
-	return GetAvailableTrackInfosAtTrackFrame_AssumesLocked(TrackTypeToFind, InFromTrack, OutTrackInfo);
+	GetAvailableTrackInfosAtTrackFrame_AssumesLocked(TrackTypeToFind, InFromTrack, OutTrackInfo);
 }
 
 void FChaosVDPlaybackController::GetAvailableTrackInfosAtTrackFrame_AssumesLocked(EChaosVDTrackType TrackTypeToFind, const TSharedRef<const FChaosVDTrackInfo>& InFromTrack, TArray<TSharedPtr<const FChaosVDTrackInfo>>& OutTrackInfo)
@@ -700,18 +759,6 @@ bool FChaosVDPlaybackController::Tick(float DeltaTime)
 {
 	TickPlayback(DeltaTime);
 
-	if (!GeometryDataUpdateGTQueue.IsEmpty())
-	{
-		FChaosVDGeometryDataUpdate GeometryDataUpdate;
-		while (GeometryDataUpdateGTQueue.Dequeue(GeometryDataUpdate))
-		{
-			if (const TSharedPtr<FChaosVDScene> ScenePtr = SceneToControl.Pin())
-			{
-				ScenePtr->HandleNewGeometryData(GeometryDataUpdate.NewGeometry, GeometryDataUpdate.GeometryID);
-			}
-		}
-	}
-
 	const TWeakPtr<FChaosVDPlaybackController> ThisWeakPtr = DoesSharedInstanceExist() ? AsWeak() : nullptr;
 	if (!ThisWeakPtr.IsValid())
 	{
@@ -733,6 +780,12 @@ bool FChaosVDPlaybackController::Tick(float DeltaTime)
 
 	if (bHasPendingGTUpdateBroadcast)
 	{
+		FChaosVDExtensionsManager::Get().EnumerateExtensions([ThisWeakPtr](const TSharedRef<FChaosVDExtension>& Extension)
+		{
+			Extension->HandlePlaybackControllerDataUpdated(ThisWeakPtr);
+			return true;
+		});
+
 		ControllerUpdatedDelegate.Broadcast(ThisWeakPtr);
 		bHasPendingGTUpdateBroadcast = false;
 	}
@@ -743,6 +796,12 @@ bool FChaosVDPlaybackController::Tick(float DeltaTime)
 		while (TrackInfoUpdateGTQueue.Dequeue(TrackInfoUpdate))
 		{
 			OnTrackFrameUpdated().Broadcast(ThisWeakPtr, TrackInfoUpdate.TrackInfo, TrackInfoUpdate.InstigatorID);
+
+			FChaosVDExtensionsManager::Get().EnumerateExtensions([ThisWeakPtr, &TrackInfoUpdate](const TSharedRef<FChaosVDExtension>& Extension)
+			{
+				Extension->HandleControllerTrackFrameUpdated(ThisWeakPtr, TrackInfoUpdate.TrackInfo, TrackInfoUpdate.InstigatorID);
+				return true;
+			});
 		}
 	}
 
@@ -759,7 +818,7 @@ bool FChaosVDPlaybackController::Tick(float DeltaTime)
 					bPlayedFirstFrame = true;
 				}
 			}
-			else if (LoadedRecording->GetAvailableGameFramesNumber() > 0 && LoadedRecording->GetAvailableSolversNumber_AssumesLocked() > 0)
+			else if (!LoadedRecording->IsEmpty())
 			{
 				constexpr int32 GameFrameToLoad = 0;
 				// Game frames do not have stages
@@ -815,8 +874,6 @@ void FChaosVDPlaybackController::StopPlayback(const FGuid& InstigatorGUID)
 	
 		GoToTrackFrameAndSync(InstigatorGUID, GameFramesTrack->TrackType, GameFramesTrack->TrackID, FrameNumber, StepNumber);
 	}
-	
-	CurrentPlayingTrack = nullptr;
 
 	VisitAvailableTracks([this](const TSharedPtr<FChaosVDTrackInfo>& TrackInfo)
 	{
@@ -844,7 +901,7 @@ int32 FChaosVDPlaybackController::GetFrameRateOverride() const
 void FChaosVDPlaybackController::SetFrameRateOverride(float NewFrameRateOverride)
 {
 	constexpr int32 MinimumFrameRateOverride = 1;
-	CurrentFrameRateOverride = (NewFrameRateOverride >= MinimumFrameRateOverride) ? NewFrameRateOverride : InvalidFrameRateOverride;
+	CurrentFrameRateOverride = (NewFrameRateOverride >= MinimumFrameRateOverride) ? static_cast<int32>(NewFrameRateOverride) : InvalidFrameRateOverride;
 }
 
 float FChaosVDPlaybackController::GetFrameTimeForTrack(EChaosVDTrackType TrackType, int32 TrackID, const TSharedRef<const FChaosVDTrackInfo>& InTrackInfo) const
@@ -865,7 +922,7 @@ float FChaosVDPlaybackController::GetFrameTimeForTrack(EChaosVDTrackType TrackTy
 				{
 					if (const FChaosVDSolverFrameData* FrameData = LoadedRecording->GetSolverFrameData_AssumesLocked(TrackID, InTrackInfo->CurrentFrame))
 					{
-						CurrentTargetFrameTime = FrameData->GetFrameTime();
+						CurrentTargetFrameTime = static_cast<float>(FrameData->GetFrameTime());
 					}
 					break;
 				}
@@ -873,7 +930,7 @@ float FChaosVDPlaybackController::GetFrameTimeForTrack(EChaosVDTrackType TrackTy
 				{
 					if (const FChaosVDGameFrameData* FrameData = LoadedRecording->GetGameFrameData_AssumesLocked(InTrackInfo->CurrentFrame))
 					{
-						CurrentTargetFrameTime = FrameData->GetFrameTime();
+						CurrentTargetFrameTime = static_cast<float>(FrameData->GetFrameTime());
 					}
 
 					break;
@@ -908,30 +965,66 @@ void FChaosVDPlaybackController::UpdateTrackVisibility(EChaosVDTrackType Type, i
 	}
 }
 
+bool FChaosVDPlaybackController::IsTrackVisible(EChaosVDTrackType Type, int32 TrackID)
+{
+	switch (Type)
+    {
+    	case EChaosVDTrackType::Solver:
+    		{
+    			if (const TSharedPtr<FChaosVDScene> ScenePtr = SceneToControl.Pin())
+    			{
+    				if (AChaosVDSolverInfoActor* SolverActorInfo = ScenePtr->GetSolverInfoActor(TrackID))
+    				{
+    					return SolverActorInfo->IsVisible();
+    				}
+    			}
+    		return false;
+    		}
+    	case EChaosVDTrackType::Game:
+    	default:
+    			return ensure(false);	
+    }
+}
+
 void FChaosVDPlaybackController::HandleFramePlaybackControlInput(EChaosVDPlaybackButtonsID ButtonID, const TSharedRef<const FChaosVDTrackInfo>& InTrackInfoRef, FGuid Instigator)
 {
+	if (!IsRecordingLoaded())
+	{
+		return;
+	}
+
+	if (InTrackInfoRef->TrackID != GameTrackID && !IsCompatibleWithSyncMode(InTrackInfoRef, CurrentSyncMode))
+	{
+		UE_LOG(LogChaosVDEditor, Warning, TEXT("[%s] Attempted to perform a playback action with an incompatible sync mode | Ignoring... "), ANSI_TO_TCHAR(__FUNCTION__));
+		return;
+	}
+
+	if (InTrackInfoRef != ActiveTrack)
+	{
+		if (ButtonID == EChaosVDPlaybackButtonsID::Play && ActiveTrack->bIsPlaying)
+		{
+			UE_LOG(LogChaosVDEditor, Warning, TEXT("[%s] Attempted to play when there was another track playing. This should not happen, this is probably a widget with controls not properly disabled."), ANSI_TO_TCHAR(__FUNCTION__));
+			ActiveTrack->bIsPlaying = false;
+		}
+	}
+
+	// We receive a const ref from the UI as the track info referenced there is read only, but once we are in the controller again we can and want to modify it.
+	ActiveTrack = ConstCastSharedRef<FChaosVDTrackInfo>(InTrackInfoRef);
+
 	switch (ButtonID)
 	{
 	case EChaosVDPlaybackButtonsID::Play:
 		{
-			if (!ensure(!CurrentPlayingTrack))
-			{
-				UE_LOG(LogChaosVDEditor, Warning, TEXT("[%s] Attempted to play when thera was another track playing. This should not happen, this is probably a widget with controls not properly disabled."), ANSI_TO_TCHAR(__FUNCTION__));
-				CurrentPlayingTrack->bIsPlaying = false;
-			}
-
 			bPauseRequested = false;
 
-			// We receive a const ref from the UI as the track info referenced there is read only, but once we are in the controller again we can and want to modify it.
-			CurrentPlayingTrack = ConstCastSharedRef<FChaosVDTrackInfo>(InTrackInfoRef);
-			CurrentPlayingTrack->bIsPlaying = true;
+			ActiveTrack->bIsPlaying = true;
 			break;
 		}
 	case EChaosVDPlaybackButtonsID::Pause:
 		{
-			if (ensure(CurrentPlayingTrack.IsValid()))
+			if (ensure(ActiveTrack->bIsPlaying))
 			{
-				CurrentPlayingTrack->bIsPlaying = false;
+				ActiveTrack->bIsPlaying = false;
 			}
 			else
 			{
@@ -939,8 +1032,6 @@ void FChaosVDPlaybackController::HandleFramePlaybackControlInput(EChaosVDPlaybac
 			}
 
 			bPauseRequested = true;
-
-			CurrentPlayingTrack = nullptr;
 
 			break;
 		}
@@ -970,6 +1061,19 @@ void FChaosVDPlaybackController::HandleFramePlaybackControlInput(EChaosVDPlaybac
 
 void FChaosVDPlaybackController::HandleFrameStagePlaybackControlInput(EChaosVDPlaybackButtonsID ButtonID, const TSharedRef<const FChaosVDTrackInfo>& InTrackInfoRef, FGuid Instigator)
 {
+	if (!IsRecordingLoaded())
+	{
+		return;
+	}
+
+	if (ActiveTrack->bIsPlaying)
+	{
+		return;
+	}
+
+	// We receive a const ref from the UI as the track info referenced there is read only, but once we are in the controller again we can and want to modify it.
+	ActiveTrack = ConstCastSharedRef<FChaosVDTrackInfo>(InTrackInfoRef);
+
 	switch (ButtonID)
 	{
 	case EChaosVDPlaybackButtonsID::Next:
@@ -998,17 +1102,12 @@ void FChaosVDPlaybackController::HandleFrameStagePlaybackControlInput(EChaosVDPl
 
 void FChaosVDPlaybackController::TickPlayback(float DeltaTime)
 {
-	if (!CurrentPlayingTrack)
+	if (!ActiveTrack->IsValidTrack() || !ActiveTrack->bIsPlaying)
 	{
 		return;
 	}
 
-	if (!CurrentPlayingTrack->bIsPlaying)
-	{
-		return;
-	}
-
-	if (!IsPlayingLiveSession() && CurrentPlayingTrack->CurrentFrame == CurrentPlayingTrack->MaxFrames - 1)
+	if (!IsPlayingLiveSession() && ActiveTrack->CurrentFrame == ActiveTrack->MaxFrames - 1)
 	{
 		StopPlayback(PlaybackSelfInstigatorID);
 		return;
@@ -1016,17 +1115,17 @@ void FChaosVDPlaybackController::TickPlayback(float DeltaTime)
 
 	CurrentPlaybackTime += DeltaTime;
 
-	const float CurrentFrameTime = GetFrameTimeForTrack(CurrentPlayingTrack->TrackType, CurrentPlayingTrack->TrackID, CurrentPlayingTrack.ToSharedRef());
+	const float TargetFrameTime = GetFrameTimeForTrack(ActiveTrack->TrackType, ActiveTrack->TrackID, ActiveTrack);
 
-	const bool bIsGameTrack = CurrentPlayingTrack->TrackType == EChaosVDTrackType::Game;
+	const bool bIsGameTrack = ActiveTrack->TrackType == EChaosVDTrackType::Game;
 
-	while (CurrentPlaybackTime > CurrentFrameTime)
-	{
-		CurrentPlaybackTime -= CurrentFrameTime;
-		const int32 NextFrame = CurrentPlayingTrack->CurrentFrame + 1;
-		const int32 NextStageNumber =  bIsGameTrack ? 0 : GetTrackLastStageAtFrame_AssumesLocked(CurrentPlayingTrack->TrackType, CurrentPlayingTrack->TrackID, NextFrame);
-		GoToTrackFrameAndSync(PlaybackSelfInstigatorID, CurrentPlayingTrack->TrackType, CurrentPlayingTrack->TrackID, NextFrame, NextStageNumber);
-	}
+	const int32 FramesToAdvance = static_cast<int32>(FMath::Floor(CurrentPlaybackTime / TargetFrameTime));
+
+	CurrentPlaybackTime -= TargetFrameTime * static_cast<float>(FramesToAdvance);
+
+	const int32 NextFrame = FMath::Clamp(ActiveTrack->CurrentFrame + FramesToAdvance, 0, ActiveTrack->MaxFrames);
+	const int32 NextStageNumber =  bIsGameTrack ? 0 : GetTrackLastStageAtFrame_AssumesLocked(ActiveTrack->TrackType, ActiveTrack->TrackID, NextFrame);
+	GoToTrackFrameAndSync(PlaybackSelfInstigatorID, ActiveTrack->TrackType, ActiveTrack->TrackID, NextFrame, NextStageNumber);
 }
 
 void FChaosVDPlaybackController::GetTracksByType(EChaosVDTrackType Type, TArray<TSharedPtr<FChaosVDTrackInfo>>& OutTracks)
@@ -1038,19 +1137,18 @@ void FChaosVDPlaybackController::GetTracksByType(EChaosVDTrackType Type, TArray<
 	}
 }
 
-void FChaosVDPlaybackController::SyncTracks(const TSharedRef<const FChaosVDTrackInfo>& FromTrack, EChaosVDSyncTimelinesMode TrackSyncMode)
+void FChaosVDPlaybackController::SyncTracks(const TSharedRef<const FChaosVDTrackInfo>& FromTrack, FGuid InstigatorID, EChaosVDSyncTimelinesMode TrackSyncMode)
 {
-	if (!ensure(LoadedRecording.IsValid()))
+	if (!LoadedRecording.IsValid())
 	{
 		return;
 	}
 
-	FReadScopeLock ReadLock(LoadedRecording->GetRecordingDataLock());
-	
-	SyncTracks_AssumesLocked(FromTrack, TrackSyncMode);
+	FReadScopeLock ReadLock(LoadedRecording->GetRecordingDataLock());	
+	SyncTracks_AssumesLocked(FromTrack, InstigatorID, TrackSyncMode);
 }
 
-void FChaosVDPlaybackController::SyncTracks_AssumesLocked(const TSharedRef<const FChaosVDTrackInfo>& FromTrack, EChaosVDSyncTimelinesMode TrackSyncMode)
+void FChaosVDPlaybackController::SyncTracks_AssumesLocked(const TSharedRef<const FChaosVDTrackInfo>& FromTrack, FGuid InstigatorID, EChaosVDSyncTimelinesMode TrackSyncMode)
 {
 	if (!FromTrack->bTrackSyncEnabled)
 	{
@@ -1064,6 +1162,28 @@ void FChaosVDPlaybackController::SyncTracks_AssumesLocked(const TSharedRef<const
 	{
 	case EChaosVDTrackType::Game:
 		{
+			// Game track types are old and will be deprecated in the future (UE-277464)
+			// These only support the default time-stamp sync mode.
+			// So if we are in an incompatible sync mode, instead of fully disabling its use, we first try to find a solver track that is compatible, advance that using the timestamp base mode
+			// and then sync the rest using the desired sync mode.
+			// This is ok because the actual data we visualize is on solver tracks, except scene queries (hence why we plan to deprecate game tracks in the future)
+			// This a common case in PIE, when the recording is started before starting PIE
+			if (!IsCompatibleWithSyncMode(FromTrack, CurrentSyncMode))
+			{
+				TSharedPtr<const FChaosVDTrackInfo> TrackToReSyncFrom = GetTrackToReSyncFromOnModeChange_AssumesLocked(CurrentSyncMode);
+
+				const bool bCanUseNewTrackForResync = TrackToReSyncFrom && TrackToReSyncFrom->TrackID != GameTrackID;
+				if (bCanUseNewTrackForResync)
+				{
+					const int32 SolverFrameNumber = LoadedRecording->GetLowestSolverFrameNumberGameFrame_AssumesLocked(TrackToReSyncFrom->TrackID, FromTrack->CurrentFrame);
+					const int32 StageNumber = GetTrackLastStageAtFrame_AssumesLocked(EChaosVDTrackType::Solver, TrackToReSyncFrom->TrackID, SolverFrameNumber);
+
+					GoToTrackFrame_AssumesLocked(InstigatorID, EChaosVDTrackType::Solver, TrackToReSyncFrom->TrackID, SolverFrameNumber, StageNumber);
+					
+					return SyncTracks_AssumesLocked(TrackToReSyncFrom.ToSharedRef(), InstigatorID, TrackSyncMode);
+				}
+			}
+	
 			for (const TSharedPtr<const FChaosVDTrackInfo>& SolverTrack : AvailableSolverTracks)
 			{
 				if (!SolverTrack->bTrackSyncEnabled)
@@ -1074,7 +1194,7 @@ void FChaosVDPlaybackController::SyncTracks_AssumesLocked(const TSharedRef<const
 				const int32 SolverFrameNumber = LoadedRecording->GetLowestSolverFrameNumberGameFrame_AssumesLocked(SolverTrack->TrackID, FromTrack->CurrentFrame);
 				const int32 StageNumber = GetTrackLastStageAtFrame_AssumesLocked(EChaosVDTrackType::Solver, SolverTrack->TrackID, SolverFrameNumber);
 
-				GoToTrackFrame_AssumesLocked(PlaybackSelfInstigatorID, EChaosVDTrackType::Solver, SolverTrack->TrackID, SolverFrameNumber, StageNumber);
+				GoToTrackFrame_AssumesLocked(InstigatorID, EChaosVDTrackType::Solver, SolverTrack->TrackID, SolverFrameNumber, StageNumber);
 			}
 			break;
 		}	
@@ -1084,7 +1204,7 @@ void FChaosVDPlaybackController::SyncTracks_AssumesLocked(const TSharedRef<const
 			{
 				const int32 TargetGameFrameNumber = ConvertCurrentFrameToOtherTrackFrame_AssumesLocked(FromTrack, GameFramesTrackInfo.ToSharedRef(), TrackSyncMode);
 				constexpr int32 StageNumber = 0;
-				GoToTrackFrame_AssumesLocked(PlaybackSelfInstigatorID, GameFramesTrackInfo->TrackType, GameFramesTrackInfo->TrackID, TargetGameFrameNumber, StageNumber);
+				GoToTrackFrame_AssumesLocked(InstigatorID, GameFramesTrackInfo->TrackType, GameFramesTrackInfo->TrackID, TargetGameFrameNumber, StageNumber);
 			}
 
 			for (const TSharedPtr<const FChaosVDTrackInfo>& SolverTrack : AvailableSolverTracks)
@@ -1102,7 +1222,7 @@ void FChaosVDPlaybackController::SyncTracks_AssumesLocked(const TSharedRef<const
 				const int32 SolverFrameNumber = ConvertCurrentFrameToOtherTrackFrame_AssumesLocked(FromTrack, SolverTrack.ToSharedRef(), TrackSyncMode);
 				const int32 StageNumber = GetTrackLastStageAtFrame_AssumesLocked(EChaosVDTrackType::Solver, SolverTrack->TrackID, SolverFrameNumber);
 
-				GoToTrackFrame_AssumesLocked(PlaybackSelfInstigatorID, EChaosVDTrackType::Solver, SolverTrack->TrackID, SolverFrameNumber, StageNumber);
+				GoToTrackFrame_AssumesLocked(InstigatorID, EChaosVDTrackType::Solver, SolverTrack->TrackID, SolverFrameNumber, StageNumber);
 			}
 			break;
 		}
@@ -1120,7 +1240,153 @@ void FChaosVDPlaybackController::ToggleTrackSyncEnabled(const TSharedRef<const F
 
 bool FChaosVDPlaybackController::IsPlaying() const
 {
-	return CurrentPlayingTrack && CurrentPlayingTrack->bIsPlaying;
+	return ActiveTrack->bIsPlaying;
+}
+
+void FChaosVDPlaybackController::SetScrubbingTimeline(bool bNewIsScrubbingTimeline)
+{
+	bIsScrubbingTimeline = bNewIsScrubbingTimeline;
+}
+
+TSharedPtr<const FChaosVDTrackInfo> FChaosVDPlaybackController::GetTrackToReSyncFromOnModeChange(EChaosVDSyncTimelinesMode SyncMode)
+{
+	if (!LoadedRecording)
+	{
+		return nullptr;
+	}
+
+	FReadScopeLock ReadLock(LoadedRecording->GetRecordingDataLock());
+	return GetTrackToReSyncFromOnModeChange_AssumesLocked(SyncMode);
+}
+
+TSharedPtr<const FChaosVDTrackInfo> FChaosVDPlaybackController::GetTrackToReSyncFromOnModeChange_AssumesLocked(EChaosVDSyncTimelinesMode SyncMode)
+{
+	switch (SyncMode)
+	{
+	case EChaosVDSyncTimelinesMode::RecordedTimestamp:
+		{
+			return ActiveTrack->IsValidTrack() ? ActiveTrack : GetTrackInfo(EChaosVDTrackType::Game, GameTrackID);
+		}
+	case EChaosVDSyncTimelinesMode::NetworkTick:
+		{
+			// Network ticks can only sync from other solver tracks
+			if (ActiveTrack->IsValidTrack() && ActiveTrack->TrackType != EChaosVDTrackType::Game)
+			{
+				return ActiveTrack;
+			}
+
+			TSharedPtr<const FChaosVDTrackInfo> GameThreadTrack = GetTrackInfo(EChaosVDTrackType::Game, GameTrackID);
+			if (GameThreadTrack && GameThreadTrack->IsValidTrack())
+			{
+				TArray<TSharedPtr<const FChaosVDTrackInfo>> AvailableSolverTracks;
+				GetAvailableTrackInfosAtTrackFrame_AssumesLocked(EChaosVDTrackType::Solver, GameThreadTrack.ToSharedRef(), AvailableSolverTracks);
+
+				for (const TSharedPtr<const FChaosVDTrackInfo>& Track : AvailableSolverTracks)
+				{
+					if (Track->bHasNetworkSyncData)
+					{
+						return Track;
+					}
+				}
+
+				return nullptr;
+			}
+
+			return nullptr;
+		}
+	default:
+		return nullptr;
+	}
+}
+
+bool FChaosVDPlaybackController::IsCompatibleWithSyncMode(const TSharedRef<const FChaosVDTrackInfo>& InTrackRef, EChaosVDSyncTimelinesMode SyncMode)
+{
+	switch (SyncMode)
+	{
+		case EChaosVDSyncTimelinesMode::RecordedTimestamp:
+			return true;
+		case EChaosVDSyncTimelinesMode::NetworkTick:
+		{
+			if (InTrackRef->TrackID == GameTrackID)
+			{
+				return false;
+			}
+			return InTrackRef->bHasNetworkSyncData;
+		}
+		case EChaosVDSyncTimelinesMode::Manual:
+			return true;
+		case EChaosVDSyncTimelinesMode::None:
+		default:
+			return false;
+	}
+}
+
+void FChaosVDPlaybackController::SetTimelineSyncMode(EChaosVDSyncTimelinesMode SyncMode)
+{
+	if (CurrentSyncMode != SyncMode)
+	{
+		CurrentSyncMode = SyncMode;
+
+		const TSharedPtr<const FChaosVDTrackInfo> TrackToReSyncFrom = GetTrackToReSyncFromOnModeChange(SyncMode);
+
+		if (TrackToReSyncFrom && TrackToReSyncFrom->IsValidTrack())
+		{
+			bool bWasIsPlaying = IsPlaying();
+			const TSharedRef<const FChaosVDTrackInfo> TrackToReSyncFromRef = TrackToReSyncFrom.ToSharedRef();
+
+			TrySetActiveTrack(TrackToReSyncFromRef);
+
+			if (CurrentSyncMode != EChaosVDSyncTimelinesMode::Manual)
+			{
+				SyncTracks(TrackToReSyncFromRef, PlaybackSelfInstigatorID, CurrentSyncMode);
+			}
+
+			if (bWasIsPlaying)
+			{
+				HandleFramePlaybackControlInput(EChaosVDPlaybackButtonsID::Play, TrackToReSyncFromRef, PlaybackSelfInstigatorID);
+			}
+
+			OnDataUpdated().Broadcast(AsWeak());
+		}
+		else
+		{
+			UE_LOG(LogChaosVDEditor, Warning, TEXT("[%s] Failed to re-sync tracks after sync mode was changed."), ANSI_TO_TCHAR(__FUNCTION__));
+		}
+	}
+}
+
+void FChaosVDPlaybackController::TrySetActiveTrack(int32 SlotIndex)
+{
+	VisitAvailableTracks([this, SlotIndex](const TSharedPtr<FChaosVDTrackInfo>& TrackInfo)
+	{
+		if (TrackInfo && TrackInfo->TrackSlot == SlotIndex)
+		{
+			if (ActiveTrack->IsValidTrack())
+			{
+				ActiveTrack->bIsPlaying = false;
+			}
+
+			ActiveTrack = TrackInfo.ToSharedRef();
+			return false;
+		}
+
+		return true;
+	});
+}
+
+void FChaosVDPlaybackController::TrySetActiveTrack(const TSharedRef<const FChaosVDTrackInfo>& NewActiveTrack)
+{
+	VisitAvailableTracks([this, NewActiveTrack](const TSharedPtr<FChaosVDTrackInfo>& TrackInfo)
+	{
+		if (TrackInfo && FChaosVDTrackInfo::AreSameTrack(TrackInfo.ToSharedRef(), NewActiveTrack))
+		{
+			ActiveTrack->bIsPlaying = false;
+			ActiveTrack = TrackInfo.ToSharedRef();
+			return false;
+		}
+
+		return true;
+	});
 }
 
 void FChaosVDPlaybackController::UpdateSolverTracksData()
@@ -1136,26 +1402,32 @@ void FChaosVDPlaybackController::UpdateSolverTracksData()
 		return;
 	}
 
+	FReadScopeLock RecordingReadLock(LoadedRecording->GetRecordingDataLock());
+
 	const TMap<int32, TArray<FChaosVDSolverFrameData>>& SolversByID = LoadedRecording->GetAvailableSolvers_AssumesLocked();
 	for (const TPair<int32, TArray<FChaosVDSolverFrameData>>& SolverIDPair : SolversByID)
 	{
 		TSharedPtr<FChaosVDTrackInfo>& SolverTrackInfo = TrackInfoPerType[EChaosVDTrackType::Solver].FindOrAdd(SolverIDPair.Key);
 
-		if (!SolverTrackInfo.IsValid())
+		bool bIsNewTrack = !SolverTrackInfo.IsValid();
+		if (bIsNewTrack)
 		{
-			SolverTrackInfo = MakeShared<FChaosVDTrackInfo>();
+			SolverTrackInfo = CreateTrackInfo();
+			// Solver frame tracks only holding GT Data, these should not be shown in the timeline controls UI
+			SolverTrackInfo->bCanShowTrackControls = !SolverIDPair.Value.IsEmpty() ? !EnumHasAnyFlags(SolverIDPair.Value[0].GetAttributes(), EChaosVDSolverFrameAttributes::HasGTDataToReRoute) : true;
 			SolverTrackInfo->CurrentFrame = 0;
 			SolverTrackInfo->CurrentStage = 0;
-		};
+		}
 		
 		SolverTrackInfo->TrackID = SolverIDPair.Key;
-		SolverTrackInfo->MaxFrames = GetTrackFramesNumber(EChaosVDTrackType::Solver, SolverIDPair.Key);
-		SolverTrackInfo->TrackName = LoadedRecording->GetSolverFName(SolverIDPair.Key);
+		SolverTrackInfo->MaxFrames = GetTrackFramesNumber_AssumesLocked(EChaosVDTrackType::Solver, SolverIDPair.Key);
+		SolverTrackInfo->TrackName = LoadedRecording->GetSolverFName_AssumedLocked(SolverIDPair.Key);
 		SolverTrackInfo->TrackType = EChaosVDTrackType::Solver;
 		SolverTrackInfo->bIsServer = LoadedRecording->IsServerSolver_AssumesLocked(SolverIDPair.Key);
-		if (SolverTrackInfo->bIsServer)
+
+		if (bIsNewTrack)
 		{
-			CachedServerTrack = SolverTrackInfo;
+			SyncTracks_AssumesLocked(ActiveTrack, PlaybackSelfInstigatorID, CurrentSyncMode);
 		}
 	}
 }
@@ -1170,13 +1442,19 @@ void FChaosVDPlaybackController::HandleCurrentRecordingUpdated()
 	TSharedPtr<FChaosVDTrackInfo>& GameTrackInfo = TrackInfoPerType[EChaosVDTrackType::Game].FindOrAdd(GameTrackID);
 	if (!GameTrackInfo.IsValid())
 	{
-		GameTrackInfo = MakeShared<FChaosVDTrackInfo>();
+		GameTrackInfo = CreateTrackInfo(GameTrackSlot);
 		GameTrackInfo->TrackID = GameTrackID;
 		GameTrackInfo->CurrentFrame = 0;
 		GameTrackInfo->CurrentStage = 0;
+
+		// If no track is active, let's default to the game tracks as it is the only one guaranteed to always exists
+		if (!ActiveTrack->IsValidTrack())
+		{
+			ActiveTrack = GameTrackInfo.ToSharedRef();
+		}
 	}
 
-	GameTrackInfo->MaxFrames = LoadedRecording.IsValid() ? LoadedRecording->GetAvailableGameFrames_AssumesLocked().Num() : INDEX_NONE;
+	GameTrackInfo->MaxFrames = LoadedRecording.IsValid() ? LoadedRecording->GetAvailableGameFramesNumber() : INDEX_NONE;
 	GameTrackInfo->TrackType = EChaosVDTrackType::Game;
 
 	// Each time the recording is updated, populate or update the existing solver tracks data

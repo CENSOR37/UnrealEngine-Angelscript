@@ -24,6 +24,7 @@ public:
 	virtual void CustomizeChildren(TSharedRef<class IPropertyHandle> InStructPropertyHandle, class IDetailChildrenBuilder& StructBuilder, IPropertyTypeCustomizationUtils& StructCustomizationUtils) override;
 
 	FRigVMVariant GetVariant() const;
+	FRigVMVariantRef GetSubjectVariantRef() const;
 	TArray<FRigVMVariantRef> GetVariantRefs() const;
 	
 protected:
@@ -34,7 +35,7 @@ protected:
 	void OnAddTag(const FName& InTagName);
 	void OnRemoveTag(const FName& InTagName);
 
-	URigVMBlueprint* BlueprintBeingCustomized;
+	URigVMBlueprint* BlueprintBeingCustomized = nullptr;
 
 	/** The log widget used for function variants */
 	TSharedPtr<SRigVMLogWidget> VariantLog;

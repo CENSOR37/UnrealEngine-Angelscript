@@ -4,6 +4,9 @@
 #include "Engine/Channel.h"
 #include "Engine/NetConnection.h"
 #include "Engine/Engine.h"
+#if UE_WITH_IRIS
+#include "Iris/ReplicationSystem/ReplicationSystem.h"
+#endif // UE_WITH_IRIS
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(OnlineBeacon)
 
@@ -57,14 +60,17 @@ void AOnlineBeacon::CleanupNetDriver()
 {
 	if (NetDriver)
 	{
-		if (NetDriver->IsInTick())
+		if (NetDriver->GetWorld())
 		{
-			NetDriver->SetPendingDestruction(true);
+			UE_LOG(LogBeacon, Log, TEXT("OnlineBeacon %s requesting net driver destruction: %s"), *GetName(), *NetDriver->GetDescription());
+			NetDriver->RequestNetDriverDestruction();
 		}
 		else
 		{
+			UE_LOG(LogBeacon, Log, TEXT("OnlineBeacon %s immediately destroying netdriver: %s"),*GetName(), *NetDriver->GetDescription());
 			GEngine->DestroyNamedNetDriver(GetWorld(), NetDriverName);
 		}
+
 		// If the net connection is currently in the middle of processing messages it is
 		// possible for the notifier to be fired again if not cleared.
 		NetDriver->Notify = nullptr;
@@ -91,6 +97,16 @@ void AOnlineBeacon::OnActorChannelOpen(FInBunch& Bunch, UNetConnection* Connecti
 {
 	Connection->OwningActor = this;
 	Super::OnActorChannelOpen(Bunch, Connection);
+
+#if UE_WITH_IRIS
+	{
+		// Enable replication
+		if (UReplicationSystem* ReplicationSystem = Connection->Driver->GetReplicationSystem())
+		{
+			ReplicationSystem->SetReplicationEnabledForConnection(Connection->GetConnectionHandle().GetParentConnectionId(), true);
+		}
+	}
+#endif // UE_WITH_IRIS
 }
 
 bool AOnlineBeacon::IsRelevancyOwnerFor(const AActor* ReplicatedActor, const AActor* ActorOwner, const AActor* ConnectionActor) const

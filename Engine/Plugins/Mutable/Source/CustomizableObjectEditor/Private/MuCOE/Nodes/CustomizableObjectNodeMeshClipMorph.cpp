@@ -4,7 +4,7 @@
 
 #include "MuCO/CustomizableObjectCustomVersion.h"
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
-#include "MuCOE/ICustomizableObjectEditor.h"
+#include "MuCOE/CustomizableObjectEditor.h"
 #include "MuCOE/UnrealEditorPortabilityHelpers.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeObject.h"
 
@@ -87,7 +87,7 @@ void UCustomizableObjectNodeModifierClipMorph::ChangeStartOffsetTransform()
 }
 
 
-UEdGraphPin* UCustomizableObjectNodeModifierClipMorph::OutputPin() const
+UEdGraphPin* UCustomizableObjectNodeModifierClipMorph::GetOutputPin() const
 {
 	return FindPin(TEXT("Modifier"));
 }
@@ -102,7 +102,10 @@ void UCustomizableObjectNodeModifierClipMorph::PostEditChangeProperty(FPropertyC
 		ChangeStartOffsetTransform();
 	}
 
-	GetGraphEditor()->ShowGizmoClipMorph(*this);
+	if (TSharedPtr<FCustomizableObjectEditor> Editor = StaticCastSharedPtr<FCustomizableObjectEditor>(GetGraphEditor()))
+	{
+		Editor->ShowGizmoClipMorph(*this);
+	}
 
 	Super::PostEditChangeProperty(PropertyChangedEvent);
 }
@@ -136,8 +139,11 @@ void UCustomizableObjectNodeModifierClipMorph::Serialize(FArchive& Ar)
 void UCustomizableObjectNodeModifierClipMorph::AllocateDefaultPins(UCustomizableObjectNodeRemapPins* RemapPins)
 {
 	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
+	
+	CustomCreatePin(EGPD_Output, Schema->PC_Modifier, FName("Modifier"));
 
-	UEdGraphPin* OutputPin = CustomCreatePin(EGPD_Output, Schema->PC_Modifier, FName("Modifier"));
+	//Create Node Modifier Common Pins
+	Super::AllocateDefaultPins(RemapPins);
 }
 
 
@@ -151,9 +157,9 @@ void UCustomizableObjectNodeModifierClipMorph::PinConnectionListChanged(UEdGraph
 {
 	Super::PinConnectionListChanged(Pin);
 
-	if (Pin == OutputPin())
+	if (Pin == GetOutputPin())
 	{
-		TSharedPtr<ICustomizableObjectEditor> Editor = GetGraphEditor();
+		TSharedPtr<FCustomizableObjectGraphEditorToolkit> Editor = GetGraphEditor();
 
 		if (Editor.IsValid())
 		{

@@ -387,6 +387,9 @@ StructuredBuffer<float4> RestSamplePositionsBuffer;
 StructuredBuffer<float4> DeformedSamplePositionsBuffer;
 #endif
 
+StructuredBuffer<float4> RestPositionOffset;
+StructuredBuffer<float4> DeformedPositionOffset;
+
 void Move(inout FShaderPrintContext Ctx, uint2 InPos)
 {
 	if (Ctx.bIsActive)
@@ -588,6 +591,35 @@ void MainCS(uint3 DispatchThreadId : SV_DispatchThreadID)
 
 		// Settings
 		NormalScale = AddSlider(Ctx, TEXT("Size"), 0.02f, FontWhite) * 10.f; 
+
+		// Position Offsets
+		{
+			bool bRest   = false;
+			bool bDeform = false;
+
+			Move(Ctx, StartPos + OffsetPos*3);
+			Print(Ctx, TEXT("Position Offsets"), FontYellow); Newline(Ctx);
+			{
+				bRest     = AddCheckbox(Ctx, TEXT("Offset Rest    "), false, FontWhite);  Print(Ctx, TEXT("||"), FontCyan); Newline(Ctx);
+				bDeform   = AddCheckbox(Ctx, TEXT("Offset Deformed"), false, FontWhite);  Print(Ctx, TEXT("||"), FontMagenta); Newline(Ctx);
+				Newline(Ctx);	
+			}
+
+			if (DispatchThreadId.x == 0)
+			{
+				if (bRest)
+				{
+					const float3 PositionOffset = mul(RestPositionOffset[0], RootLocalToWorld).xyz;
+					AddCrossWS(PositionOffset, NormalScale, ColorCyan);
+				}
+
+				if (bDeform)
+				{
+					const float3 PositionOffset = mul(DeformedPositionOffset[0], RootLocalToWorld).xyz;
+					AddCrossWS(PositionOffset, NormalScale, ColorMagenta);
+				}
+			}
+		}
 
 		if (!bValid)
 		{
@@ -1106,10 +1138,10 @@ void DrawInstanceAABB(uint PrimitiveId)
 	// Since we don't have the actual instance ID (they are transient instance vs. persistent instance), 
 	// we find the primitive with the matching PrimitiveID
 	uint InstanceID = ~0;
-	const uint TotalInstanceCount = min(8192u, uint(Scene.GPUScene.NumInstances));
+	const uint TotalInstanceCount = min(8192u, uint(GetSceneData().MaxAllocatedInstanceId));
 	for (uint LocalInstanceID = 0; LocalInstanceID < TotalInstanceCount; ++LocalInstanceID)
 	{
-		FInstanceSceneData InstanceData = GetInstanceSceneData(LocalInstanceID, Scene.GPUScene.InstanceDataSOAStride);
+		FInstanceSceneData InstanceData = GetInstanceSceneData(LocalInstanceID);
 		if (InstanceData.PrimitiveId == PrimitiveId)
 		{
 			InstanceID = LocalInstanceID;
@@ -1119,7 +1151,7 @@ void DrawInstanceAABB(uint PrimitiveId)
 
 	if (InstanceID != ~0)
 	{
-		FInstanceSceneData InstanceData = GetInstanceSceneData(InstanceID, Scene.GPUScene.InstanceDataSOAStride);
+		FInstanceSceneData InstanceData = GetInstanceSceneData(InstanceID);
 		AddOBBWS(InstanceData.LocalBoundsCenter - InstanceData.LocalBoundsExtent, InstanceData.LocalBoundsCenter + InstanceData.LocalBoundsExtent, GetGPUSceneBoundColor(), DFHackToFloat(InstanceData.LocalToWorld));
 		AddReferentialWS(DFHackToFloat(InstanceData.LocalToWorld), 50.f);
 	}
@@ -1474,6 +1506,8 @@ struct FInstanceInfo
 	bool CacheSim;
 	bool bHasLODSwitched;
 	bool bAutoLOD;
+	bool bCurveRemapping;
+	bool bPointRemapping;
 	uint Flags;
 
 	// Binding
@@ -1551,7 +1585,9 @@ FInstanceInfo ReadInstanceInfo(uint Index)
 	Out.ActivePointCount		= Data2.y;
 	Out.ActiveCurveCount		= Data2.z;
 	Out.Attributes				= Data2.w;
-	Out.bAutoLOD				= Data3.w >> 16u;
+	Out.bAutoLOD				= (Data3.w >> 16u) & 0x1;
+	Out.bCurveRemapping			= (Data3.w >> 17u) & 0x1;
+	Out.bPointRemapping			= (Data3.w >> 18u) & 0x1;
 
 	Out.Radius					= f16tof32(Data3.x & 0xFFFF);
 	Out.Density					= f16tof32(Data3.x >> 16u);
@@ -1756,6 +1792,7 @@ void MainCS(uint GroupIndex : SV_GroupIndex, uint3 DispatchThreadId : SV_Dispatc
 		Print(Context, TEXT("Radius "), FontWhite);
 		Print(Context, TEXT("Root  "), FontWhite);
 		Print(Context, TEXT("Tip   "), FontWhite);
+		Print(Context, TEXT("CvId PtId "), FontWhite);
 		const uint AttributeNameInfoCount = NumAttributeNames();
 		LOOP
 		for (uint AttributeIt=0; AttributeIt < AttributeNameInfoCount; ++AttributeIt)
@@ -1790,6 +1827,8 @@ void MainCS(uint GroupIndex : SV_GroupIndex, uint3 DispatchThreadId : SV_Dispatc
 			Print(Context, Info.Radius, FontYellow, 5, 3); Print(Context, TEXT("  "));
 			Print(Context, Info.RootScale, FontYellow, 5, 3); Print(Context, TEXT(" "));
 			Print(Context, Info.TipScale, FontYellow, 5, 3); Print(Context, TEXT(" "));
+			PrintBool(Context, Info.bCurveRemapping); Print(Context, TEXT(" "));
+			PrintBool(Context, Info.bPointRemapping); Print(Context, TEXT(" "));
 
 			for (uint AttributeIt = 0; AttributeIt < AttributeNameInfoCount; ++AttributeIt)
 			{
@@ -1848,6 +1887,8 @@ FTangentDesc AddTangentPlot(uint2 PixelCoord, float2 UV)
 	FTangentDesc Out = (FTangentDesc)0;
 
 	// Strands
+	const float HairDeviceZ = HairStrands.HairOnlyDepthTexture.Load(uint3(PixelCoord,0)).x;
+	if (HairDeviceZ > 0)
 	{
 		// Find closest
 		float3 Closest_Tangent = 0;

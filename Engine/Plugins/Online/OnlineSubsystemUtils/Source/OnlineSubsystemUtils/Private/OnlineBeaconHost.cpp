@@ -218,7 +218,7 @@ bool AOnlineBeaconHost::HandleControlMessage(UNetConnection* Connection, uint8 M
 					LocalNetworkVersion, RemoteNetworkVersion,
 					LocalNetFeaturesDescription.ToString(), RemoteNetFeaturesDescription.ToString()
 				);
-				FNetControlMessage<NMT_Upgrade>::Send(Connection, LocalNetworkVersion);
+				FNetControlMessage<NMT_Upgrade>::Send(Connection, LocalNetworkVersion, LocalNetworkFeatures);
 				return false;
 			}
 			
@@ -450,7 +450,7 @@ bool AOnlineBeaconHost::HandleControlMessage(UNetConnection* Connection, uint8 M
 			Connection->SetClientLoginState(EClientLoginState::ReceivedJoin);
 			NewClientActor->SetConnectionState(EBeaconConnectionState::Pending);
 
-			FNetworkGUID NetGUID = Connection->Driver->GuidCache->AssignNewNetGUID_Server(NewClientActor);
+			UE::Net::FNetIDVariant NetID = Connection->Driver->CreateNetIDForObject(NewClientActor);
 			NewClientActor->SetNetConnection(Connection);
 			Connection->PlayerId = UniqueId;
 			NewClientActor->SetRole(ROLE_Authority);
@@ -459,7 +459,7 @@ bool AOnlineBeaconHost::HandleControlMessage(UNetConnection* Connection, uint8 M
 			NewClientActor->SetNetDriverName(NetDriverName);
 			ClientActors.Add(NewClientActor);
 
-			FNetControlMessage<NMT_BeaconAssignGUID>::Send(Connection, NetGUID);
+			FNetControlMessage<NMT_BeaconAssignGUID>::Send(Connection, NetID);
 			Connection->FlushNet(true);
 		}
 		break;

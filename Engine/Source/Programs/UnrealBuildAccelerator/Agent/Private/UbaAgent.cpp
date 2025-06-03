@@ -1,5 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+#include "UbaApplication.h"
 #include "UbaAWS.h"
 #include "UbaConfig.h"
 #include "UbaDirectoryIterator.h"
@@ -31,10 +32,8 @@
 
 #if PLATFORM_WINDOWS
 #define UBA_AUTO_UPDATE 1
-#define UBA_USE_EXCEPTION_HANDLER 0
 #else
 #define UBA_AUTO_UPDATE 0
-#define UBA_USE_EXCEPTION_HANDLER 0
 #endif
 //#include <dbghelp.h>
 //#pragma comment (lib, "Dbghelp.lib")
@@ -46,17 +45,16 @@ namespace uba
 	constexpr u32	DefaultListenTimeout = 5;
 	const tchar*	DefaultRootDir = [](){
 		static tchar buf[256];
-		if (IsWindows)
+		if constexpr (IsWindows)
 			ExpandEnvironmentStringsW(TC("%ProgramData%\\Epic\\" UE_APP_NAME), buf, sizeof(buf));
 		else
 			GetFullPathNameW(TC("~/" UE_APP_NAME), sizeof_array(buf), buf, nullptr);
 		return buf;
 	}();
 	u32				DefaultProcessorCount = []() { return GetLogicalProcessorCount(); }();
-	const tchar*	DefaultAgentName = []() { static tchar buf[256]; GetComputerNameW(buf, sizeof_array(buf)); return buf; }();
 	u32				DefaultMaxConnectionCount = 4;
 
-	int PrintHelp(const tchar* message)
+	bool PrintHelp(const tchar* message)
 	{
 		LoggerWithWriter logger(g_consoleLogWriter, TC(""));
 		if (*message)
@@ -64,9 +62,11 @@ namespace uba
 			logger.Info(TC(""));
 			logger.Error(TC("%s"), message);
 		}
+		StringBuffer<> name;
+		GetComputerNameW(name);
 		logger.Info(TC(""));
 		logger.Info(TC("-------------------------------------------"));
-		logger.Info(TC("   UbaAgent v%s"), Version);
+		logger.Info(TC("   UbaAgent v%s%s"), Version, (IsArmBinary ? TC(" (ARM64)") : TC("")));
 		logger.Info(TC("-------------------------------------------"));
 		logger.Info(TC(""));
 		logger.Info(TC("  When started UbaAgent will keep trying to connect to provided host address."));
@@ -77,6 +77,7 @@ namespace uba
 		logger.Info(TC("  -listen[=port]          Agent will listen for connections on port (default: %u) and help when connected"), DefaultPort);
 		logger.Info(TC("  -listenTimeout=<sec>    Number of seconds agent will listen for host before giving up (default: %u)"), DefaultListenTimeout);
 		logger.Info(TC("  -proxyport=<port>       Which port that agent will use if being assigned to be proxy for other agents (default: %u)"), DefaultStorageProxyPort);
+		logger.Info(TC("  -proxyaddr=<addr>       Which address that agent will use if being assigned to be proxy for other agents. If not set it will automatically fetch"));
 		logger.Info(TC("  -maxcpu=<number>        Max number of processes that can be started. Defaults to \"%u\" on this machine"), DefaultProcessorCount);
 		logger.Info(TC("  -mulcpu=<number>        This value multiplies with number of cpu to figure out max cpu. Defaults to 1.0"));
 		logger.Info(TC("  -maxcon=<number>        Max number of connections that can be started by agent. Defaults to \"%u\" (amount up to max will depend on ping)"), DefaultMaxConnectionCount);
@@ -84,8 +85,7 @@ namespace uba
 		logger.Info(TC("  -capacity=<gigaby>      Capacity of local store. Defaults to %u gigabytes"), DefaultCapacityGb);
 		logger.Info(TC("  -config=<file>          Config file that contains options for various systems"));
 		logger.Info(TC("  -quic                   Use Quic instead of tcp backend."));
-		logger.Info(TC("  -name=<name>            The identifier of this agent. Defaults to \"%s\" on this machine"), DefaultAgentName);
-		logger.Info(TC("  -stats[=<threshold>]    Print stats for each process if higher than threshold"));
+		logger.Info(TC("  -name=<name>            The identifier of this agent. Defaults to \"%s\" on this machine"), name.data);
 		logger.Info(TC("  -verbose                Print debug information to console"));
 		logger.Info(TC("  -log                    Log all processes detouring information to file (only works with debug builds)"));
 		logger.Info(TC("  -nocustomalloc          Disable custom allocator for processes. If you see odd crashes this can be tested"));
@@ -95,6 +95,7 @@ namespace uba
 		logger.Info(TC("  -named=<name>           Use named events and file mappings by providing the base name in this option"));
 		logger.Info(TC("  -nopoll                 Does not keep polling for work; attempts to connect once then exits"));
 		logger.Info(TC("  -nostore                Does not use storage to store files (with a few exceptions such as binaries)"));
+		logger.Info(TC("  -nodetoursdownload      Does not download UbaDetours library from server and instead use local."));
 		logger.Info(TC("  -resetstore             Delete all cas"));
 		logger.Info(TC("  -quiet                  Does not output any logging in console"));
 		logger.Info(TC("  -maxidle=<seconds>      Max time agent will idle before disconnecting. Ignored if -nopoll is not set"));
@@ -103,13 +104,20 @@ namespace uba
 		logger.Info(TC("  -eventfile=<file>       File containing external events to agent. Things like machine is about to be terminated etc"));
 		logger.Info(TC("  -sentry                 Enable sentry"));
 		logger.Info(TC("  -zone                   Set the zone this machine exists in. This info is used to figure out if proxies should be created."));
+		logger.Info(TC("  -version                Prints the version for this executable."));
 		logger.Info(TC("  -noproxy                Does not allow this agent to be a storage proxy for other agents"));
+		logger.Info(TC("  -proxyuselocalstorage   Storage proxy will use local storage to see if files exist"));
+		logger.Info(TC("  -nocloud                Will not try to connect to cloud meta data server (this can take time during first startup)"));
 		logger.Info(TC("  -killrandom             Kills random process and exit session"));
 		logger.Info(TC("  -memwait=<percent>      The amount of memory needed to spawn a process. Set this to 100 to disable. Defaults to 80%%"));
 		logger.Info(TC("  -memkill=<percent>      The amount of memory needed before processes starts to be killed. Set this to 100 to disable. Defaults to 90%%"));
 		logger.Info(TC("  -crypto=<key>           32 character (16 bytes) crypto key used for secure network transfer"));
+		logger.Info(TC("  -resendcas              Will try to send same cas multiple times (set this to true if server is allowed to remove cas files)"));
 		logger.Info(TC("  -populateCas=<dir>      Prepopulate cas database with files in dir. If files needed exists on machine this can be an optimization"));
+		logger.Info(TC("  -description            Add more info about the agent that will show in the trace log when hovering over session"));
+		logger.Info(TC("  -usecrawler             Enables include crawler for known process types (clang/msvc)"));
 		#if PLATFORM_MAC
+		logger.Info(TC("  -killtcphogs            If failing to bind listen socket UbaAgent will attempt to kill processes holding it and then retry"));
 		logger.Info(TC("  -populateCasFromXcodeVersion=<version>   Prepopulate cas database with files from local xcode installation that matches the version."));
 		logger.Info(TC("  -populateCasFromAllXcodes   Prepopulate cas database with files from local xcode installation that matches the version."));
 		#endif
@@ -136,23 +144,15 @@ namespace uba
 		g_shouldExit = true;
 		g_ctrlPressed = true;
 
-		g_exitLock->EnterWrite();
+		g_exitLock->Enter();
 		if (g_logger)
 			g_logger->Info(TC("  Exiting..."));
 		if (g_sessionClient)
-			g_sessionClient->Stop();
-		g_exitLock->LeaveWrite();
+			g_sessionClient->Stop(false);
+		g_exitLock->Leave();
 	}
 
 	#if PLATFORM_WINDOWS
-	int ReportSEH(LPEXCEPTION_POINTERS exceptionInfo)
-	{
-		StringBuffer<4096> assertInfo;
-		assertInfo.Appendf(TC("SEH EXCEPTION %u (0x%llx)"), exceptionInfo->ExceptionRecord->ExceptionCode, exceptionInfo->ExceptionRecord->ExceptionAddress);
-		WriteAssertInfo(assertInfo, nullptr, nullptr, 0, nullptr, 1);
-		LoggerWithWriter(g_consoleLogWriter).Log(LogEntryType_Error, assertInfo.data, assertInfo.count);
-		return EXCEPTION_CONTINUE_SEARCH;
-	}
 	BOOL ConsoleHandler(DWORD signal)
 	{
 		CtrlBreakPressed();
@@ -167,38 +167,13 @@ namespace uba
 
 	StringBuffer<> g_rootDir(DefaultRootDir);
 
-#if UBA_USE_EXCEPTION_HANDLER
-	LONG WINAPI UbaUnhandledExceptionFilter(EXCEPTION_POINTERS* ExceptionInfo)
-	{
-		StringBuffer<4096> assertInfo;
-		WriteAssertInfo(assertInfo, TC(""), nullptr, 0, nullptr, 1);
-		LoggerWithWriter(g_consoleLogWriter).Log(LogEntryType_Error, assertInfo.data, assertInfo.count);
-	//	time_t rawtime;
-	//	time(&rawtime);
-	//	tm ti;
-	//	localtime_s(&ti, &rawtime);
-	//
-	//	StringBuffer<> dumpFile;
-	//	dumpFile.Append(g_rootDir).EnsureEndsWithSlash().Appendf(TC("UbaAgentCrash_%02u%02u%02u_%02u%02u%02u.dmp"), ti.tm_year - 100, ti.tm_mon + 1, ti.tm_mday, ti.tm_hour, ti.tm_min, ti.tm_sec);
-	//
-	//	wprintf(TC("Unhandled exception - Writing minidump %s\n"), dumpFile.data);
-	//	HANDLE hFile = CreateFile(dumpFile.data, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-	//	MINIDUMP_EXCEPTION_INFORMATION mei;
-	//	mei.ThreadId = GetCurrentThreadId();
-	//	mei.ClientPointers = TRUE;
-	//	mei.ExceptionPointers = ExceptionInfo;
-	//	MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), hFile, MiniDumpNormal, &mei, NULL, NULL);
-		return EXCEPTION_EXECUTE_HANDLER;
-	}
-#endif
-
 #if UBA_AUTO_UPDATE
-	const tchar* g_ubaAgentBinaries[] = { UBA_AGENT_EXECUTABLE, UBA_DETOURS_LIBRARY };
+	const tchar* g_ubaAgentBinaries[] = { UBA_AGENT_EXECUTABLE }; //, UBA_DETOURS_LIBRARY };
 
 	bool DownloadBinaries(StorageClient& storageClient, CasKey* keys)
 	{
 		StringBuffer<256> binDir(g_rootDir);
-		binDir.Append(TC("\\binaries\\"));
+		binDir.Append(TCV("\\binaries\\"));
 		storageClient.CreateDirectory(binDir.data);
 		u32 index = 0;
 		for (auto file : g_ubaAgentBinaries)
@@ -236,7 +211,7 @@ namespace uba
 
 		StringBuffer<> args;
 		args.Append(g_rootDir).Append(TC("\\binaries\\") UBA_AGENT_EXECUTABLE);
-		args.Append(TC(" -relaunch=\"")).Append(currentDir).Append(TC("\""));
+		args.Append(TCV(" -relaunch=\"")).Append(currentDir).Append(TCV("\""));
 		args.Appendf(TC(" -waitid=%u"), GetCurrentProcessId());
 
 		for (int i = 1; i != argc; ++i)
@@ -285,41 +260,6 @@ namespace uba
 		return LaunchProcess(args.data);
 	}
 #endif // UBA_AUTO_UPDATE
-
-	bool ExpandEnvironmentVariables(StringBufferBase& str)
-	{
-		StringBuffer<> expandedDir;
-		u64 offset = 0;
-		while (true)
-		{
-			const tchar* begin = str.First('%', offset);
-			if (!begin)
-			{
-				expandedDir.Append(str.data + offset);
-				str.Clear().Append(expandedDir);
-				break;
-			}
-			u64 beginOffset = begin - str.data;
-			const tchar* end = str.First('%', beginOffset + 1);
-			if (!end)
-				return PrintHelp(TC("Missing closing % for environment variable in dir path"));
-			u64 endOffset = end - str.data;
-			StringBuffer<256> var;
-			var.Append(begin + 1, endOffset - beginOffset - 1);
-			StringBuffer<> value;
-			value.count = GetEnvironmentVariableW(var.data, value.data, value.capacity);
-			if (!value.count)
-			{
-				StringBuffer<256> err;
-				err.Appendf(TC("Can't find environment variable %s used in dir path"), var.data);
-				return PrintHelp(err.data);
-			}
-
-			expandedDir.Append(str.data + offset, beginOffset - offset).Append(value);
-			offset = endOffset + 1;
-		}
-		return true;
-	}
 
 	bool IsTerminating(Logger& logger, const tchar* eventFile, StringBufferBase& outReason, u64& outTerminationTimeMs)
 	{
@@ -398,25 +338,21 @@ namespace uba
 
 	bool WrappedMain(int argc, tchar*argv[])
 	{
-		#if UBA_USE_EXCEPTION_HANDLER
-		SetUnhandledExceptionFilter(UbaUnhandledExceptionFilter);
-		#endif
-
 		u32 maxProcessCount = DefaultProcessorCount;
 		u32 maxWorkerCount = DefaultProcessorCount;
 		float mulProcessValue = 1.0f;
 		u32 maxConnectionCount = DefaultMaxConnectionCount;
-		u32 outputStatsThresholdMs = 0;
 		u32 storageCapacityGb = DefaultCapacityGb;
 		StringBuffer<256> host;
-		StringBuffer<256> named;
+		TString named;
 		StringBuffer<512> relaunchPath;
 		StringBuffer<256> eventFile;
-		StringBuffer<256> configFile;
+		TString configFile;
 		TString command;
 		u16 port = DefaultPort;
 		u16 proxyPort = DefaultStorageProxyPort;
-		StringBuffer<> agentName(DefaultAgentName);
+		TString proxyAddr;
+		TString agentName;
 		bool useListen = false;
 		bool logToFile = false;
 		bool storeCompressed = true;
@@ -426,13 +362,19 @@ namespace uba
 		bool useQuic = false;
 		bool poll = true;
 		bool allowProxy = true;
+		bool proxyUseLocalStorage = false;
+		bool couldBeCloud = true;
 		bool useStorage = true;
 		bool resetStore = false;
 		bool quiet = false;
 		bool verbose = false;
 		bool printSummary = false;
 		bool killRandom = false;
-		StringBuffer<512> sentryUrl;
+		bool useCrawler = false;
+		bool downloadDetoursLib = true;
+		bool useExceptionHandler = true;
+		bool resendCas = false;
+		TString sentryUrl;
 		StringBuffer<128> zone;
 		u32 maxIdleSeconds = ~0u;
 		u32 sendSize = SendDefaultSize;
@@ -443,16 +385,32 @@ namespace uba
 		u8 crypto[16];
 		bool hasCrypto = false;
 		Vector<TString> populateCasDirs;
+		TString description;
 
 		#if PLATFORM_MAC
 		StringBuffer<32> populateCasFromXcodeVersion;
 		bool populateCasFromAllXcodes = false;
+		bool killTcpHogs = false;
 		#endif
 
 		for (int i=1; i!=argc; ++i)
 		{
 			StringBuffer<> name;
 			StringBuffer<> value;
+
+			auto parseValue = [&](auto& out)
+				{
+					if (value.IsEmpty())
+						return PrintHelp(StringBuffer().Appendf(TC("%s needs a value"), name.data).data);
+					if (!ExpandEnvironmentVariables(value, PrintHelp))
+						return false;
+					std::decay_t<decltype(out)> temp;
+					if (value.Parse(temp))
+						out = temp;
+					else
+						LoggerWithWriter(g_consoleLogWriter, TC("")).Warning(TC("Invalid value for %s, ignoring and will use default!"), name.data);
+					return true;
+				};
 
 			if (const tchar* equals = TStrchr(argv[i],'='))
 			{
@@ -464,71 +422,51 @@ namespace uba
 				name.Append(argv[i]);
 			}
 		
-			if (name.Equals(TC("-verbose")))
+			if (name.Equals(TCV("-verbose")))
 			{
 				verbose = true;
 			}
-			else if (name.Equals(TC("-relaunch")))
+			else if (name.Equals(TCV("-relaunch")))
 			{
 				relaunchPath.Append(value);
 			}
-			else if (name.Equals(TC("-waitid")))
+			else if (name.Equals(TCV("-waitid")))
 			{
 				value.Parse(waitProcessId);
 			}
-			else if (name.Equals(TC("-maxcpu")))
+			else if (name.Equals(TCV("-maxcpu")))
 			{
-				if (!ExpandEnvironmentVariables(value))
+				if (!parseValue(maxProcessCount))
 					return false;
-				u32 defaultValue = maxProcessCount;
-				if (!value.Parse(maxProcessCount))
-				{
-					LoggerWithWriter(g_consoleLogWriter, TC("")).Warning(TC("Invalid value for -maxcpu, ignoring!"));
-					maxProcessCount = defaultValue;
-				}
 			}
-			else if (name.Equals(TC("-mulcpu")))
+			else if (name.Equals(TCV("-mulcpu")))
 			{
-				if (!ExpandEnvironmentVariables(value))
+				if (!parseValue(mulProcessValue))
 					return false;
-				float defaultValue = mulProcessValue;
-				if (!value.Parse(mulProcessValue))
-				{
-					LoggerWithWriter(g_consoleLogWriter, TC("")).Warning(TC("Invalid value for -mulcpu, ignoring!"));
-					mulProcessValue = defaultValue;
-				}
 			}
-			else if (name.Equals(TC("-maxcon")) || name.Equals(TC("-maxtcp")))
+			else if (name.Equals(TCV("-maxcon")) || name.Equals(TCV("-maxtcp")))
 			{
-				if (!value.Parse(maxConnectionCount) || maxConnectionCount == 0)
+				if (!parseValue(maxConnectionCount))
+					return false;
+				if (maxConnectionCount == 0)
 					return PrintHelp(TC("Invalid value for -maxcon"));
 			}
-			else if (name.Equals(TC("-maxworkers")))
+			else if (name.Equals(TCV("-maxworkers")))
 			{
-				if (!value.Parse(maxWorkerCount))
-					return PrintHelp(TC("Invalid value for -maxworkers"));
-			}
-			else if (name.Equals(TC("-capacity")))
-			{
-				if (!value.Parse(storageCapacityGb))
-					return PrintHelp(TC("Invalid value for -capacity"));
-			}
-			else if (name.Equals(TC("-config")))
-			{
-				if (value.IsEmpty())
-					return PrintHelp(TC("-dir needs a value"));
-				if (!ExpandEnvironmentVariables(value))
+				if (!parseValue(maxWorkerCount))
 					return false;
-				configFile.Append(value);
 			}
-			else if (name.Equals(TC("-stats")))
+			else if (name.Equals(TCV("-capacity")))
 			{
-				if (value.IsEmpty())
-					outputStatsThresholdMs = 1;
-				else if (!value.Parse(outputStatsThresholdMs))
-					return PrintHelp(TC("Invalid for -stats"));
+				if (!parseValue(storageCapacityGb))
+					return false;
 			}
-			else if (name.Equals(TC("-host")))
+			else if (name.Equals(TCV("-config")))
+			{
+				if (!parseValue(configFile))
+					return false;
+			}
+			else if (name.Equals(TCV("-host")))
 			{
 				if (const tchar* portIndex = value.First(':'))
 				{
@@ -541,127 +479,144 @@ namespace uba
 					return PrintHelp(TC("-host needs a name/ip"));
 				host.Append(value);
 			}
-			else if (name.Equals(TC("-listen")))
+			else if (name.Equals(TCV("-listen")))
 			{
-				if (!value.IsEmpty())
-					if (!value.Parse(port))
-						return PrintHelp(TC("Invalid value for -capacity"));
+				if (!parseValue(port))
+					return false;
 				useListen = true;
 			}
-			else if (name.Equals(TC("-listenTimeout")))
+			else if (name.Equals(TCV("-listenTimeout")))
 			{
-				if (value.IsEmpty())
-					return PrintHelp(TC("-listenTimeout needs a value"));
-				if (!value.Parse(listenTimeoutSec))
-					return PrintHelp(TC("Invalid value for -listenTimeout"));
+				if (!parseValue(listenTimeoutSec))
+					return false;
 			}
-			else if (name.Equals(TC("-named")))
+			else if (name.Equals(TCV("-named")))
 			{
-				if (value.IsEmpty())
-					return PrintHelp(TC("-named needs a value"));
-				named.Append(value);
+				if (!parseValue(named))
+					return false;
 			}
-			else if (name.Equals(TC("-log")))
+			else if (name.Equals(TCV("-log")))
 			{
 				logToFile = true;
 			}
-			else if (name.Equals(TC("-quiet")))
+			else if (name.Equals(TCV("-quiet")))
 			{
 				quiet = true;
 			}
-			else if (name.Equals(TC("-nocustomalloc")))
+			else if (name.Equals(TCV("-nocustomalloc")))
 			{
 				disableCustomAllocator = true;
 			}
-			else if (name.Equals(TC("-storeraw")))
+			else if (name.Equals(TCV("-storeraw")))
 			{
 				storeCompressed = false;
 			}
-			else if (name.Equals(TC("-sendraw")))
+			else if (name.Equals(TCV("-sendraw")))
 			{
 				sendCompressed = false;
 			}
-			else if (name.Equals(TC("-sendsize")))
+			else if (name.Equals(TCV("-sendsize")))
 			{
-				if (!value.Parse(sendSize))
-					return PrintHelp(TC("Invalid value for -sendsize"));
+				if (!parseValue(sendSize))
+					return false;
 			}
-			else if (name.Equals(TC("-dir")))
+			else if (name.Equals(TCV("-dir")))
 			{
 				if (value.IsEmpty())
 					return PrintHelp(TC("-dir needs a value"));
-				if (!ExpandEnvironmentVariables(value))
+				if (!ExpandEnvironmentVariables(value, PrintHelp))
 					return false;
 				if ((g_rootDir.count = GetFullPathNameW(value.Replace('\\', PathSeparator).data, g_rootDir.capacity, g_rootDir.data, nullptr)) == 0)
 					return PrintHelp(StringBuffer<>().Appendf(TC("-dir has invalid path %s"), value.data).data);
 			}
-			else if (name.Equals(TC("-name")))
+			else if (name.Equals(TCV("-name")))
 			{
-				if (value.IsEmpty())
-					return PrintHelp(TC("-name needs a value"));
-				agentName.Append(value);
+				if (!parseValue(agentName))
+					return false;
 			}
-			else if (name.Equals(TC("-nopoll")))
+			else if (name.Equals(TCV("-nopoll")))
 			{
 				poll = false;
 			}
-			else if (name.Equals(TC("-nostore")))
+			else if (name.Equals(TCV("-nostore")))
 			{
-				useStorage = false;
+				if constexpr (IsWindows) // Only supported on windows atm.
+					useStorage = false;
 			}
-			else if (name.Equals(TC("-resetstore")))
+			else if (name.Equals(TCV("-nohandler")))
+			{
+				useExceptionHandler = false;
+			}
+			else if (name.Equals(TCV("-nodetoursdownload")))
+			{
+				downloadDetoursLib = false;
+			}
+			else if (name.Equals(TCV("-resetstore")))
 			{
 				resetStore = true;
 			}
-			else if (name.Equals(TC("-binasversion")))
+			else if (name.Equals(TCV("-binasversion")))
 			{
 				useBinariesAsVersion = true;
 			}
-			else if (name.Equals(TC("-quic")))
+			else if (name.Equals(TCV("-quic")))
 			{
 				#if !UBA_USE_QUIC
 				return PrintHelp(TC("-quic not supported. Quic is not compiled into this binary"));
 				#endif
 				useQuic = true;
 			}
-			else if (name.Equals(TC("-maxidle")))
+			else if (name.Equals(TCV("-maxidle")))
 			{
-				if (!value.Parse(maxIdleSeconds))
-					return PrintHelp(TC("Invalid value for -maxidle"));
+				if (!parseValue(maxIdleSeconds))
+					return false;
 			}
-			else if (name.Equals(TC("-proxyport")))
+			else if (name.Equals(TCV("-proxyport")))
 			{
-				if (!value.Parse(proxyPort))
-					return PrintHelp(TC("Invalid value for -proxyport"));
+				if (!parseValue(proxyPort))
+					return false;
 			}
-			else if (name.Equals(TC("-summary")))
+			else if (name.Equals(TCV("-proxyaddr")))
+			{
+				if (!parseValue(proxyAddr))
+					return false;
+			}
+			else if (name.Equals(TCV("-summary")))
 			{
 				printSummary = true;
 			}
-			else if (name.Equals(TC("-eventfile")))
+			else if (name.Equals(TCV("-eventfile")))
 			{
 				if (value.IsEmpty())
 					return PrintHelp(TC("-eventfile needs a value"));
-				if (!ExpandEnvironmentVariables(value))
+				if (!ExpandEnvironmentVariables(value, PrintHelp))
 					return false;
 				if ((eventFile.count = GetFullPathNameW(value.Replace('\\', PathSeparator).data, eventFile.capacity, eventFile.data, nullptr)) == 0)
 					return PrintHelp(StringBuffer<>().Appendf(TC("-eventfile has invalid path %s"), value.data).data);
 			}
-			else if (name.Equals(TC("-killrandom")))
+			else if (name.Equals(TCV("-killrandom")))
 			{
 				killRandom = true;
 			}
-			else if (name.Equals(TC("-memwait")))
+			else if (name.Equals(TCV("-usecrawler")))
 			{
-				if (!value.Parse(memWaitLoadPercent) || memWaitLoadPercent > 100)
+				useCrawler = true;
+			}
+			else if (name.Equals(TCV("-memwait")))
+			{
+				if (!parseValue(memWaitLoadPercent))
+					return false;
+				if (memWaitLoadPercent > 100)
 					return PrintHelp(TC("Invalid value for -memwait"));
 			}
-			else if (name.Equals(TC("-memkill")))
+			else if (name.Equals(TCV("-memkill")))
 			{
-				if (!value.Parse(memKillLoadPercent) || memKillLoadPercent > 100)
+				if (!parseValue(memKillLoadPercent))
+					return false;
+				if (memKillLoadPercent > 100)
 					return PrintHelp(TC("Invalid value for -memkill"));
 			}
-			else if (name.Equals(TC("-crypto")))
+			else if (name.Equals(TCV("-crypto")))
 			{
 				if (value.count != 32)
 					return PrintHelp(TC("Invalid number of characters in crypto string. Should be 32"));
@@ -669,47 +624,81 @@ namespace uba
 				((u64*)crypto)[1] = StringToValue(value.data + 16, 16);
 				hasCrypto = true;
 			}
-			else if (name.Equals(TC("-populateCas")))
+			else if (name.Equals(TCV("-resendcas")))
 			{
-				if (value.IsEmpty())
-					return PrintHelp(TC("-populateCas needs a dir"));
-				populateCasDirs.push_back(value.data);
+				resendCas = true;
+			}
+			else if (name.Equals(TCV("-populateCas")))
+			{
+				TString temp;
+				if (!parseValue(temp))
+					return false;
+				populateCasDirs.push_back(temp);
 			}
 			#if PLATFORM_MAC
-			else if (name.Equals(TC("-populateCasFromXcodeVersion")))
+			else if (name.Equals(TCV("-populateCasFromXcodeVersion")))
 			{
-				populateCasFromXcodeVersion.Append(value.data);
+				TString temp;
+				if (!parseValue(temp))
+					return false;
+				populateCasFromXcodeVersion.Append(temp);
 			}
-			else if (name.Equals(TC("-populateCasFromAllXcodes")))
+			else if (name.Equals(TCV("-populateCasFromAllXcodes")))
 			{
 				populateCasFromAllXcodes = true;
 			}
+			else if (name.Equals(TCV("-killtcphogs")))
+			{
+				killTcpHogs = true;
+			}
 			#endif
-			else if (name.Equals(TC("-sentry")))
+			else if (name.Equals(TCV("-sentry")))
 			{
-				if (value.IsEmpty())
-					return PrintHelp(TC("-sentry needs a url value"));
-				sentryUrl.Append(value);
+				if (!parseValue(sentryUrl))
+					return false;
 			}
-			else if (name.Equals(TC("-zone")))
+			else if (name.Equals(TCV("-zone")))
 			{
-				if (value.IsEmpty())
-					return PrintHelp(TC("-zone needs a value"));
-				zone.Append(value);
+				if (!parseValue(zone))
+					return false;
 			}
-			else if (name.Equals(TC("-noproxy")))
+			else if (name.Equals(TCV("-version")))
+			{
+				const tchar* dbgStr = TC("");
+				#if UBA_DEBUG
+				dbgStr = TC(" (DEBUG)");
+				#endif
+				LoggerWithWriter(g_consoleLogWriter, TC("")).Info(TC("v%s%s (Network: %u, Storage: %u, Session: %u, Cache: %u)"), Version, dbgStr, SystemNetworkVersion, StorageNetworkVersion, SessionNetworkVersion, CacheNetworkVersion);
+				return true;
+			}
+			else if (name.Equals(TCV("-noproxy")))
 			{
 				allowProxy = false;
 			}
-			else if (name.Equals(TC("-command")))
+			else if (name.Equals(TCV("-proxyuselocalstorage")))
+			{
+				proxyUseLocalStorage = true;
+			}
+			else if (name.Equals(TCV("-description")))
 			{
 				if (value.IsEmpty())
-					return PrintHelp(TC("-command needs a value"));
-				command = value.data;
+					return PrintHelp(TC("-description"));
+				if (value[value.count - 1] == '\"')
+					value.Resize(value.count - 1);
+				description = value.data + (value[0] == '\"');
+			}
+			else if (name.Equals(TCV("-nocloud")))
+			{
+				couldBeCloud = false;
+			}
+			else if (name.Equals(TCV("-command")))
+			{
+				if (!parseValue(command))
+					return false;
 				poll = false;
 				quiet = true;
 			}
-			else if (name.Equals(TC("-?")))
+			else if (name.Equals(TCV("-?")) || name.Equals(TCV("-help")))
 			{
 				return PrintHelp(TC(""));
 			}
@@ -721,7 +710,10 @@ namespace uba
 			}
 		}
 
-		if (!named.IsEmpty()) // We only run once with named connection
+		if (useExceptionHandler)
+			AddExceptionHandler();
+
+		if (!named.empty()) // We only run once with named connection
 			poll = false;
 
 		maxProcessCount = u32(float(maxProcessCount) * mulProcessValue);
@@ -736,10 +728,10 @@ namespace uba
 		FilteredLogWriter logWriter(g_consoleLogWriter, verbose ? LogEntryType_Debug : LogEntryType_Detail);
 		LoggerWithWriter logger(logWriter, TC(""));
 
-		g_exitLock->EnterWrite();
+		g_exitLock->Enter();
 		g_logger = &logger;
-		g_exitLock->LeaveWrite();
-		auto glg = MakeGuard([]() { g_exitLock->EnterWrite(); g_logger = nullptr; g_exitLock->LeaveWrite(); });
+		g_exitLock->Leave();
+		auto glg = MakeGuard([]() { g_exitLock->Enter(); g_logger = nullptr; g_exitLock->Leave(); });
 
 #if UBA_AUTO_UPDATE
 		if (waitProcessId != ~0u)
@@ -749,71 +741,85 @@ namespace uba
 			return LaunchReal(logger, relaunchPath, argc, argv);
 #endif // UBA_AUTO_UPDATE
 
-		if (host.IsEmpty() && named.IsEmpty() && !useListen)
+		if (host.IsEmpty() && named.empty() && !useListen)
 			return PrintHelp(TC("No host provided. Add -host=<host> (or use -listen)"));
 
 		StringBuffer<256> extraInfo;
 
 		#if defined(UBA_USE_SENTRY)
-		if (!sentryUrl.IsEmpty())
+		if (!sentryUrl.empty())
 		{
 			char release[128];
 			char url[512];
 			size_t urlLen;
 			sprintf_s(release, sizeof_array(release), "BoxAgent@%ls", Version);
-			wcstombs_s(&urlLen, url, sizeof_array(url), sentryUrl.data, sizeof_array(url) - 1);
+			wcstombs_s(&urlLen, url, sizeof_array(url), sentryUrl.c_str(), sizeof_array(url) - 1);
 			sentry_options_t* options = sentry_options_new();
 			sentry_options_set_dsn(options, url);
 			sentry_options_set_database_path(options, ".sentry-native");
 			sentry_options_set_release(options, release);
 			//sentry_options_set_debug(options, 1);
 			sentry_init(options);
-			extraInfo.Append(TC(", SentryEnabled"));
+			extraInfo.Append(TCV(", SentryEnabled"));
 		}
 		
-		auto sentryGuard = MakeGuard([&]() { if (!sentryUrl.IsEmpty()) sentry_close(); });
+		auto sentryGuard = MakeGuard([&]() { if (!sentryUrl.empty()) sentry_close(); });
 		#endif
 
 
-		// Check if AWS
-		#if UBA_USE_AWS
-		AWS aws;
+		// Check if cloud (AWS/google cloud etc)
+		#if UBA_USE_CLOUD
+		Cloud cloud;
+		if (couldBeCloud)
 		{
 			DirectoryCache dirCache;
 			dirCache.CreateDirectory(logger, g_rootDir.data);
-			aws.QueryInformation(logger, extraInfo, g_rootDir.data);
+			cloud.QueryInformation(logger, extraInfo, g_rootDir.data);
 			if (zone.IsEmpty())
-				zone.Append(aws.GetAvailabilityZone());
+				zone.Append(cloud.GetAvailabilityZone());
 		}
 		#endif
+
+		if (agentName.empty())
+		{
+			StringBuffer<128> temp;
+			if (GetComputerNameW(temp))
+				agentName = temp.ToString();
+		}
 
 		if (!zone.count)
 			GetZone(zone);
 
-		if (zone.count)
-			extraInfo.Append(TC(", ")).Append(zone);
-
-		if (IsRunningWine())
-			extraInfo.Append(TC(", Linux/WINE"));
-
+		u32 osVersion;
+		StringBuffer<32> osVersionStr;
+		if (GetOsVersion(osVersionStr, osVersion))
+			extraInfo.Append(TCV(", ")).Append(osVersionStr);
 		if (useQuic)
-			extraInfo.Append(TC(", MsQuic"));
+			extraInfo.Append(TCV(", MsQuic"));
 		if (hasCrypto)
-			extraInfo.Append(TC(", Encrypted"));
+			extraInfo.Append(TCV(", Encrypted"));
+
+		if (!description.empty())
+			extraInfo.Append(TCV(", ")).Append(description);
 
 		//logger.Info(TC("\033[39m\n"));
 		const tchar* dbgStr = TC("");
 		#if UBA_DEBUG
 		dbgStr = TC(" (DEBUG)");
 		#endif
-		logger.Info(TC("UbaAgent v%s%s (Cpu: %u, MaxCon: %u, Dir: \"%s\", StoreCapacity: %uGb%s)"), Version, dbgStr, maxProcessCount, maxConnectionCount, g_rootDir.data, storageCapacityGb, extraInfo.data);
+		logger.Info(TC("UbaAgent v%s%s (Cpu%s: %u, MaxCon: %u, Dir: \"%s\", StoreCapacity: %uGb, Zone: %s%s)"), Version, dbgStr, (IsArmBinary ? TC("[Arm]") : TC("")), maxProcessCount, maxConnectionCount, g_rootDir.data, storageCapacityGb, zone.count ? zone.data : TC("none"), extraInfo.data);
 		
 		Config config;
-		if (!configFile.IsEmpty())
-			config.LoadFromFile(logger, configFile.data);
+		if (!configFile.empty())
+			config.LoadFromFile(logger, configFile.c_str());
 				
 		if (!eventFile.IsEmpty())
 			logger.Info(TC("  Will poll for external events in file %s"), eventFile.data);
+
+		if constexpr (!IsArmBinary)
+			if (IsRunningArm())
+				logger.Warning(TC("  Running x64 binary on arm64 system. Use arm binaries instead"));
+
 		logger.Info(TC(""));
 
 
@@ -827,7 +833,7 @@ namespace uba
 
 		u64 storageCapacity = u64(storageCapacityGb)*1000*1000*1000;
 
-		if (command.empty())
+		if (command.empty() && useStorage)
 		{
 			// Create a uba storage quickly just to fix non-graceful shutdowns
 			StorageCreateInfo info(g_rootDir.data, logWriter);
@@ -857,7 +863,7 @@ namespace uba
 			StringBuffer<> applicationsDir;
 			applicationsDir.Append("/Applications");
 			
-			TraverseDir(logger, applicationsDir.data,
+			TraverseDir(logger, applicationsDir,
 						[&](const DirectoryEntry& e)
 						{
 				if (IsDirectory(e.attributes) && StartsWith(e.name, "Xcode"))
@@ -905,6 +911,12 @@ namespace uba
 					}
 				}
 			});
+
+			if (xcodeDirectories.empty())
+			{
+				//terminationReason.Append("Unable to populate from any Xcodes. Agent is unusable.");
+				logger.Warning(TC("Unable to populate from any Xcodes and host might not be able to share sdk files"));
+			}
 		}
 		// if we didn't want a single version, or all xcodes, then use active xcode (useful for user running their own agents)
 		else
@@ -921,9 +933,6 @@ namespace uba
 				xcodeDirectories.push_back(xcodeSelectOutput.data);
 			}
 		}
-
-		if (xcodeDirectories.size() == 0)
-			terminationReason.Append("Unable to populate from any Xcodes. Agent is unusable.");
 
 		for (TString& xcodeDir : xcodeDirectories)
 		{
@@ -942,7 +951,7 @@ namespace uba
 
 		Vector<ProcessLogLine> logLines[2];
 		u32 logLinesIndex = 0;
-		ReaderWriterLock logLinesLock;
+		Futex logLinesLock;
 		Event logLinesAvailable(false);
 
 		auto processFinished = [&](const ProcessHandle& process)
@@ -954,7 +963,7 @@ namespace uba
 			const Vector<ProcessLogLine>& processLogLines = process.GetLogLines();
 			if (!processLogLines.empty())
 			{
-				SCOPED_WRITE_LOCK(logLinesLock, lock);
+				SCOPED_FUTEX(logLinesLock, lock);
 				for (auto& line : processLogLines)
 					logLines[logLinesIndex].push_back(line);
 				if (errorCode)
@@ -978,8 +987,8 @@ namespace uba
 					name.Appendf(TC(" (exit code: %u)"), errorCode);
 					entryType = LogEntryType_Error;
 				}
-				SCOPED_WRITE_LOCK(logLinesLock, lock);
-				logLines[logLinesIndex].push_back({ TString(name.data), entryType });
+				SCOPED_FUTEX(logLinesLock, lock);
+				logLines[logLinesIndex].push_back({ name.ToString(), entryType });
 			}
 
 			logLinesAvailable.Set();
@@ -995,21 +1004,15 @@ namespace uba
 		bool relaunch = false;
 		u64 terminationTimeMs = 0;
 
-		#if UBA_USE_AWS
-		if (aws.IsTerminating(logger, terminationReason, terminationTimeMs))
-		{
-			LoggerWithWriter(g_consoleLogWriter, TC("")).Info(TC("%s. Exiting UbaAgent before starting session"), terminationReason.data);
-			return true;
-		}
+		#if UBA_USE_CLOUD
+		if (couldBeCloud && terminationReason.IsEmpty())
+			cloud.IsTerminating(logger, terminationReason, terminationTimeMs);
 		#endif
 
-		bool isTerminating = false;
+		bool isTerminating = !terminationReason.IsEmpty();
+		
 		do
 		{
-			// TODO: Revisit.. it could be that something stalls during startup so we can't have this timeout
-			//u32 receiveTimeoutSeconds = 60; // We are sending pings at 5 seconds cadence, so timeout if no data appears on recv socket within 60 seconds
-			u32 receiveTimeoutSeconds = 0;
-
 			NetworkBackendMemory networkBackendMem(logWriter);
 			NetworkBackend* networkBackend;
 			#if UBA_USE_QUIC
@@ -1023,7 +1026,7 @@ namespace uba
 			NetworkClientCreateInfo ncci(logWriter);
 			//ncci.Apply(config);
 			ncci.sendSize = sendSize;
-			ncci.receiveTimeoutSeconds = receiveTimeoutSeconds;
+			//ncci.receiveTimeoutSeconds = 0; // Use default 10 minutes
 			ncci.workerCount = maxWorkerCount;
 			if (hasCrypto)
 				ncci.cryptoKey128 = crypto;
@@ -1035,7 +1038,40 @@ namespace uba
 
 			if (useListen)
 			{
-				client->StartListen(*networkBackend, port);
+				while (true)
+				{
+					if (client->StartListen(*networkBackend, port))
+						break;
+#if PLATFORM_MAC
+					if (killTcpHogs)
+					{
+						killTcpHogs = false;
+
+						StringBuffer<> lsofCommand;
+						lsofCommand.Appendf("lsof -i :%u -sTCP:LISTEN -Pn -t", u32(port));
+						
+						FILE* lsof = popen(lsofCommand.data, "r");
+						if (!lsof)
+							return logger.Error(TC("Failed run lsof while trying to kill processes holding port %u"), u32(port));
+
+						char pidStr[16];
+						while (fgets(pidStr, sizeof(pidStr), lsof))
+						{
+							pid_t pid = (pid_t)atoi(pidStr);
+							if (pid <= 0)
+								continue;
+							if (kill(pid, SIGKILL) != 0)
+								return logger.Error("Failed to kill process %d", pid);
+							logger.Info("Process %d killed successfully", pid);
+						}
+						pclose(lsof);
+						Sleep(2000);
+						continue;
+					}
+	#endif
+					return logger.Error(TC("Failed to get start listening on port %u"), u32(port));
+				}
+
 				u64 startTime = GetTime();
 				while (!client->IsOrWasConnected(200))
 				{
@@ -1043,8 +1079,19 @@ namespace uba
 						return true;
 
 					u64 waitTime = GetTime() - startTime;
-					if (!poll && TimeToMs(waitTime) > listenTimeoutSec*1000)
-						return logger.Error(TC("Failed to get connection while listening for %s"), TimeToText(waitTime).str);
+					if (!poll)
+					{
+						if (TimeToMs(waitTime) > listenTimeoutSec*1000)
+							return logger.Error(TC("Failed to get connection while listening for %s"), TimeToText(waitTime).str);
+						continue;
+					}
+
+					#if UBA_USE_CLOUD
+					if (couldBeCloud && !isTerminating && cloud.IsTerminating(logger, terminationReason, terminationTimeMs))
+						isTerminating = true;
+					#endif
+					if (isTerminating)
+						return logger.Error(TC("Terminating.. (%s)"), terminationReason.data);
 				}
 			}
 			else
@@ -1061,8 +1108,19 @@ namespace uba
 					if (!timedOut)
 						return false;
 
-					if (!poll && !--retryCount)
-						return logger.Error(TC("Failed to connect to %s:%u (after %s)"), host.data, port, TimeToText(GetTime() - startTime).str);
+					if (!poll)
+					{
+						if (!--retryCount)
+							return logger.Error(TC("Failed to connect to %s:%u (after %s)"), host.data, port, TimeToText(GetTime() - startTime).str);
+						continue;
+					}
+
+					#if UBA_USE_CLOUD
+					if (couldBeCloud && !isTerminating && cloud.IsTerminating(logger, terminationReason, terminationTimeMs))
+						isTerminating = true;
+					#endif
+					if (isTerminating)
+						return logger.Error(TC("Terminating.. (%s)"), terminationReason.data);
 				}
 			}
 
@@ -1088,61 +1146,53 @@ namespace uba
 				return true;
 			}
 
+			if (!client->FetchConfig(config))
+				continue;
 
 			Event wakeupSessionWait(false);
 			Atomic<u32> targetConnectionCount = 1;
+			StorageClient* storageClient = nullptr;
 
-			struct Proxy
-			{
-				LogWriter& logWriter;
-				NetworkBackend& networkBackend;
-				NetworkBackend& networkBackendMem;
-				NetworkClient* client;
-				Event& wakeupSessionWait;
-				u32& maxConnectionCount;
-				Atomic<u32>& targetConnectionCount;
-				Atomic<NetworkServer*> server;
-				StorageProxy* storage = nullptr;
-				StorageClient* storageClient = nullptr;
-				TString serverPrefix;
-			} proxy { g_consoleLogWriter, *networkBackend, networkBackendMem, client, wakeupSessionWait, maxConnectionCount, targetConnectionCount };
-			auto psg = MakeGuard([&]() { delete proxy.server; });
-			auto pg = MakeGuard([&]() { delete proxy.storage; });
 
-			static auto startProxy = [](void* userData, u16 proxyPort, const Guid& storageServerUid)
+			StorageProxy* storageProxy = nullptr;
+			Atomic<NetworkServer*> proxyNetworkServer;
+			auto psg = MakeGuard([&]() { delete proxyNetworkServer; });
+			auto pg = MakeGuard([&]() { delete storageProxy; });
+			TString proxyNetworkServerPrefix;
+
+			auto startProxy = [&](u16 proxyPort, const Guid& storageServerUid)
 				{
-					auto& proxy = *(Proxy*)userData;
-
-					NetworkServerCreateInfo nsci(proxy.logWriter);
+					NetworkServerCreateInfo nsci(g_consoleLogWriter);
 					nsci.workerCount = 192;
 					nsci.receiveTimeoutSeconds = 60;
 
-					StringBuffer<256> prefix;
-					prefix.Append(TC("UbaProxyServer (")).Append(GuidToString(proxy.client->GetUid()).str).Append(')');
-					proxy.serverPrefix = prefix.data;
+					proxyNetworkServerPrefix = StringBuffer<256>().Append(TCV("UbaProxyServer (")).Append(GuidToString(client->GetUid()).str).Append(')').data;
 					bool ctorSuccess = true;
-					auto proxyServer = new NetworkServer(ctorSuccess, nsci, proxy.serverPrefix.c_str());
+					auto proxyServer = new NetworkServer(ctorSuccess, nsci, proxyNetworkServerPrefix.c_str());
 					if (!ctorSuccess)
 					{
 						delete proxyServer;
 						return false;
 					}
 
-					proxy.storage = new StorageProxy(*proxyServer, *proxy.client, storageServerUid, TC("Wooohoo"), proxy.storageClient);
+					StorageProxyCreateInfo proxyInfo { *proxyServer, *client, storageServerUid, TC("Wooohoo"), storageClient };
+					proxyInfo.useLocalStorage = proxyUseLocalStorage;
 
-					proxyServer->RegisterOnClientConnected(0, [p = &proxy](const Guid& clientUid, u32 clientId) { p->wakeupSessionWait.Set(); });
-					proxyServer->SetWorkTracker(proxy.client->GetWorkTracker());
-					proxyServer->StartListen(proxy.networkBackendMem, proxyPort);
-					proxyServer->StartListen(proxy.networkBackend, proxyPort);
-					proxy.targetConnectionCount = proxy.maxConnectionCount;
+					storageProxy = new StorageProxy(proxyInfo);
 
-					proxy.server = proxyServer;
-					proxy.wakeupSessionWait.Set();
+					proxyServer->RegisterOnClientConnected(0, [&wakeupSessionWait](const Guid& clientUid, u32 clientId) { wakeupSessionWait.Set(); });
+					proxyServer->SetWorkTracker(client->GetWorkTracker());
+					proxyServer->StartListen(networkBackendMem, proxyPort);
+					proxyServer->StartListen(*networkBackend, proxyPort);
+
+					proxyNetworkServer = proxyServer;
+					wakeupSessionWait.Set();
+					targetConnectionCount = maxConnectionCount;
 					return true;
 				};
 
 			Atomic<bool> isDisconnected;
-			client->RegisterOnDisconnected([&]() { isDisconnected = true; networkBackend->StopListen(); if (auto proxyServer = proxy.server.load()) proxyServer->DisconnectClients(); });
+			client->RegisterOnDisconnected([&]() { isDisconnected = true; networkBackend->StopListen(); if (auto proxyServer = proxyNetworkServer.load()) proxyServer->DisconnectClients(); });
 
 			struct NetworkBackends
 			{
@@ -1162,22 +1212,23 @@ namespace uba
 			storageInfo.casCapacityBytes = storageCapacity;
 			storageInfo.storeCompressed = storeCompressed;
 			storageInfo.sendCompressed = sendCompressed;
+			storageInfo.resendCas = resendCas;
 			storageInfo.workManager = client;
 			storageInfo.getProxyBackendCallback = getProxyBackend;
 			storageInfo.getProxyBackendUserData = &backends;
 			storageInfo.allowProxy = allowProxy;
-			storageInfo.startProxyCallback = startProxy;
-			storageInfo.startProxyUserData = &proxy;
+			storageInfo.startProxyCallback = [](void* userData, u16 proxyPort, const Guid& storageServerUid) { return (*(decltype(startProxy)*)userData)(proxyPort, storageServerUid); };;
+			storageInfo.startProxyUserData = &startProxy;
 			storageInfo.zone = zone.data;
 			storageInfo.proxyPort = proxyPort;
+			storageInfo.proxyAddress = proxyAddr.c_str();
+			storageInfo.writeToDisk = useStorage;
 
-			auto storageClient = new StorageClient(storageInfo);
+			storageClient = new StorageClient(storageInfo);
 			auto bscsg = MakeGuard([&]() { delete storageClient; });
 
 			if (!storageClient->LoadCasTable(true))
 				return false;
-
-			proxy.storageClient = storageClient;
 
 			SessionClient* sessionClient = nullptr;
 
@@ -1193,20 +1244,22 @@ namespace uba
 			info.maxProcessCount = maxProcessCount;
 			info.dedicated = poll;
 			info.maxIdleSeconds = maxIdleSeconds;
-			info.outputStatsThresholdMs = outputStatsThresholdMs;
 			info.name.Append(agentName);
 			info.extraInfo = extraInfo.data;
 			info.deleteSessionsOlderThanSeconds = 1; // Delete all old sessions
 			//if (!awsInstanceId.IsEmpty())
-			//	info.name.Append(TC(" (")).Append(awsInstanceId).Append(TC(")"));
+			//	info.name.Append(TCV(" (")).Append(awsInstanceId).Append(TCV(")"));
 			info.rootDir = g_rootDir.data;
 			info.logToFile = logToFile;
 			info.disableCustomAllocator = disableCustomAllocator;
 			info.useBinariesAsVersion = useBinariesAsVersion;
 			info.killRandom = killRandom;
 			info.useStorage = useStorage;
+			info.downloadDetoursLib = downloadDetoursLib;
 			info.memWaitLoadPercent = u8(memWaitLoadPercent);
 			info.memKillLoadPercent = u8(memKillLoadPercent);
+			info.useDependencyCrawler = useCrawler;
+			info.osVersion = osVersion;
 
 			if (!quiet)
 				info.processFinished = processFinished;
@@ -1222,7 +1275,7 @@ namespace uba
 						logLinesAvailable.IsSet();
 						u32 logLinesIndexPrev;
 						{
-							SCOPED_WRITE_LOCK(logLinesLock, l);
+							SCOPED_FUTEX(logLinesLock, l);
 							logLinesIndexPrev = logLinesIndex;
 							logLinesIndex = (logLinesIndex + 1) % 2;
 						}
@@ -1239,16 +1292,27 @@ namespace uba
 
 			auto disconnectAndStopLoggingThread = MakeGuard([&]()
 			{
-				g_exitLock->EnterWrite();
+				g_exitLock->Enter();
 				g_sessionClient = nullptr;
-				g_exitLock->LeaveWrite();
+				g_exitLock->Leave();
 
 				networkBackend->StopListen();
 				storageClient->StopProxy();
-				auto proxyServer = proxy.server.load();
-				if (proxyServer)
-					proxyServer->DisconnectClients();
 				sessionClient->Stop();
+
+				auto proxyServer = proxyNetworkServer.load();
+				if (proxyServer)
+				{
+					// Let's give the active fetches some time (60 seconds)
+					u32 waitCount = 60*10;
+					while (storageProxy->GetActiveFetchCount())
+					{
+						Sleep(100);
+						if (!waitCount--)
+							break;
+					}
+					proxyServer->DisconnectClients();
+				}
 				sessionClient->SendSummary([&](Logger& logger) { if (proxyServer) proxyServer->PrintSummary(logger); });
 				client->Disconnect();
 
@@ -1256,20 +1320,6 @@ namespace uba
 				logLinesAvailable.Set();
 				loggingThread.Wait();
 			});
-
-			// We got version mismatch and have the cas keys for the needed Agent/Detours binaries
-			if (keys[0] != CasKeyZero)
-			{
-#if UBA_AUTO_UPDATE
-				logger.Info(TC("Downloading new binaries..."));
-				if (!DownloadBinaries(*storageClient, keys))
-					return false;
-				relaunch = true;
-				break;
-#else
-				return false;
-#endif
-			}
 
 			if (quiet)
 				logger.Info(TC("Client session %s started"), sessionClient->GetId());
@@ -1287,19 +1337,19 @@ namespace uba
 			//#endif
 
 			bool needPrepopulate = !populateCasDirs.empty();
-			if (needPrepopulate)
+			if (needPrepopulate || isTerminating)
 				sessionClient->SetAllowSpawn(false);
 
 			storageClient->Start();
 			sessionClient->Start();
 
 			// We do population here to make sure session thread is running which will send pings to host (to prevent timeouts
-			if (needPrepopulate)
+			if (needPrepopulate && !isTerminating)
 			{
 				if (storageClient->PopulateCasFromDirs(populateCasDirs, maxProcessCount, [&]() { return isDisconnected.load(); }))
 					sessionClient->SetAllowSpawn(true);
 				else
-					terminationReason.Append(TC("Failed to prepopulate cas from local directory"));
+					terminationReason.Append(TCV("Failed to prepopulate cas from local directories"));
 			}
 
 			if (terminationReason.count)
@@ -1310,32 +1360,67 @@ namespace uba
 
 			while (!ShouldExit())
 			{
+				u32 sessionWaitTimeout = 5*1000;
 				if (useListen)
 				{
-					if (connectionCount != targetConnectionCount)
+					if (connectionCount < targetConnectionCount)
 					{
-						client->SetConnectionCount(targetConnectionCount);
-						connectionCount = targetConnectionCount;
+						u32 newConnectionCount = targetConnectionCount;
+						logger.Info(TC("Updating desired connection count from %u to %u"), connectionCount, newConnectionCount);
+						client->SetConnectionCount(newConnectionCount);
+						connectionCount = newConnectionCount;
 					}
 				}
 				else
 				{
-					while (connectionCount < targetConnectionCount)
+					if (connectionCount < targetConnectionCount && client->IsConnected())
 					{
 						bool timedOut = false;
 						if (client->Connect(*networkBackend, host.data, port, &timedOut))
+						{
 							++connectionCount;
+							sessionWaitTimeout = 0;
+						}
+						else
+							logger.Warning(TC("Failed to connect secondary connection number %u"), connectionCount);
 					}
 				}
 
-				if (sessionClient->Wait(5*1000, &wakeupSessionWait))
+				if (sessionClient->Wait(sessionWaitTimeout, &wakeupSessionWait))
+				{
+					// We got version mismatch and have the cas keys for the needed Agent/Detours binaries
+					if (keys[0] != CasKeyZero)
+					{
+		#if UBA_AUTO_UPDATE
+						logger.Info(TC("Downloading new binaries..."));
+						if (!DownloadBinaries(*storageClient, keys))
+							return false;
+						isTerminating = true;
+						relaunch = true;
+						break;
+		#else
+						return false;
+		#endif
+					}
 					break;
+				}
 
 				// If we are the proxy server and have external connections we lower max process count. Note that it will always have one connection which is itself
-				if (auto proxyServer = proxy.server.load())
-					if (proxyServer->GetConnectionCount() > 1)
-						sessionClient->SetMaxProcessCount(maxProcessCount - 2);
+				if (auto proxyServer = proxyNetworkServer.load())
+				{
+					u32 clientCount = proxyServer->GetClientCount();
+					if (clientCount > 1) // when having a proxy the agent itself is always connected to it
+					{
+						u32 processToFree = (clientCount - 1)/3 + 1; // Always free one, and then one per three helpers.. (so 16 helpers connected will remove 6 process count)
+						u32 newProcessCount;
+						if (processToFree < maxProcessCount)
+							newProcessCount = maxProcessCount - processToFree;
+						else
+							newProcessCount = 1;
 
+						sessionClient->SetMaxProcessCount(newProcessCount);
+					}
+				}
 				// This is an estimation based on tcp limitations (ack and sliding windows).
 				// For every 15ms latency on "best ping") we increase targetConnectionCount up to maxConnectionCount
 				if (!storageClient->IsUsingProxy())
@@ -1346,8 +1431,8 @@ namespace uba
 				{
 					if (IsTerminating(logger, eventFile.data, terminationReason, terminationTimeMs))
 						isTerminating = true;
-					#if UBA_USE_AWS
-					else if (aws.IsTerminating(logger, terminationReason, terminationTimeMs))
+					#if UBA_USE_CLOUD
+					else if (couldBeCloud && cloud.IsTerminating(logger, terminationReason, terminationTimeMs))
 						isTerminating = true;
 					#endif
 
@@ -1420,15 +1505,7 @@ namespace uba
 #if PLATFORM_WINDOWS
 int wmain(int argc, wchar_t* argv[])
 {
-	using namespace uba;
-	__try
-	{
-		return WrappedMain(argc, argv) ? 0 : -1;
-	}
-	__except(ReportSEH(GetExceptionInformation()))
-	{
-		return -1;
-	}
+	return uba::WrappedMain(argc, argv) ? 0 : -1;
 }
 #else
 int main(int argc, char* argv[])

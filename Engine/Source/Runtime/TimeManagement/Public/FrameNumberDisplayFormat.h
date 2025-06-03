@@ -17,6 +17,8 @@ enum class EFrameNumberDisplayFormats : uint8
 	Seconds,
 	
 	Frames,
-	
+
+	Custom UMETA(Hidden),
+
 	MAX_Count UMETA(Hidden)
 };

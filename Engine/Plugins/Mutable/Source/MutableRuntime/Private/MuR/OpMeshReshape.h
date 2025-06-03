@@ -369,15 +369,15 @@ namespace mu
 		OutL = FMath::Max(0.0f, (Centroids[0] - Centroids[1]).Length() - (OutR0 + OutR1));
 	}
 
-	inline void ApplyToVertices(Mesh* Mesh, TArrayView<const FReshapeVertexBindingData> BindingData, const FShapeMeshDescriptorApply& Shape, bool bSkipNormalReshape)
+	inline void ApplyToVertices(FMesh* Mesh, TArrayView<const FReshapeVertexBindingData> BindingData, const FShapeMeshDescriptorApply& Shape, bool bSkipNormalReshape)
 	{
 		check(Mesh);
 		check(Mesh->GetVertexCount() == BindingData.Num());
 		
-		const UntypedMeshBufferIterator PositionIter(Mesh->GetVertexBuffers(), MBS_POSITION);
-		const UntypedMeshBufferIterator NormalIter(Mesh->GetVertexBuffers(), MBS_NORMAL);
-		const UntypedMeshBufferIterator TangentIter(Mesh->GetVertexBuffers(), MBS_TANGENT);
-		const UntypedMeshBufferIterator BiNormalIter(Mesh->GetVertexBuffers(), MBS_BINORMAL);
+		const UntypedMeshBufferIterator PositionIter(Mesh->GetVertexBuffers(), EMeshBufferSemantic::Position);
+		const UntypedMeshBufferIterator NormalIter(Mesh->GetVertexBuffers(), EMeshBufferSemantic::Normal);
+		const UntypedMeshBufferIterator TangentIter(Mesh->GetVertexBuffers(), EMeshBufferSemantic::Tangent);
+		const UntypedMeshBufferIterator BiNormalIter(Mesh->GetVertexBuffers(), EMeshBufferSemantic::Binormal);
 
         const EMeshBufferFormat NormalFormat   = NormalIter.GetFormat();
         const EMeshBufferFormat TangentFormat  = TangentIter.GetFormat();
@@ -417,9 +417,17 @@ namespace mu
 				GetDeform(Shape, Binding, NewPosition, NewNormalPosition);
 
 				const FVector3f OldPosition = (PositionIter + VertexIndex).GetAsVec3f();
+  
+                FVector3f PositionDisplacement;
+                if ((OldPosition - Binding.AttachmentPoint).IsNearlyZero())
+                {
+				    PositionDisplacement = (NewPosition - OldPosition) * Binding.Weight;
+				}
+                else
+                {
+				    PositionDisplacement = (NewPosition - Binding.AttachmentPoint) * Binding.Weight;
+                }
 
-				FVector3f PositionDisplacement = (NewPosition - OldPosition) * Binding.Weight;
-				
 				// TODO: Separeat rigid from not rigid processing.
 				(PositionIter + VertexIndex).SetFromVec3f(OldPosition + PositionDisplacement);
 				
@@ -444,7 +452,7 @@ namespace mu
 					uint8 * const NormalElemPtr = (NormalIter + VertexIndex).ptr();
 					for (int32 C = 0; C < NormalComps && C < 3; ++C)
 					{
-						ConvertData(C, NormalElemPtr, NormalFormat, &Normal, MBF_FLOAT32);
+						ConvertData(C, NormalElemPtr, NormalFormat, &Normal, EMeshBufferFormat::Float32);
 					}
 
 					if (TangentIter.ptr())
@@ -452,7 +460,7 @@ namespace mu
 						uint8 * const TangentElemPtr = (TangentIter + VertexIndex).ptr();
 						for (int32 C = 0; C < TangentComps && C < 3; ++C)
 						{
-							ConvertData(C, TangentElemPtr, TangentFormat, &Tangent, MBF_FLOAT32);
+							ConvertData(C, TangentElemPtr, TangentFormat, &Tangent, EMeshBufferFormat::Float32);
 						}
 					}
 					
@@ -461,7 +469,7 @@ namespace mu
 						uint8 * const BiNormalElemPtr = (BiNormalIter + VertexIndex).ptr();
 						for (int32 C = 0; C < BiNormalComps && C < 3; ++C)
 						{
-							ConvertData(C, BiNormalElemPtr, BiNormalFormat, &BiNormal, MBF_FLOAT32);
+							ConvertData(C, BiNormalElemPtr, BiNormalFormat, &BiNormal, EMeshBufferFormat::Float32);
 						}
 					}
 				}
@@ -469,7 +477,7 @@ namespace mu
 		}
 	}
 
-	inline void ApplyToPose(Mesh* Result, 
+	inline void ApplyToPose(FMesh* Result, 
 			TArrayView<const FReshapePointBindingData> BindingData, 
 			TArrayView<const int32> BoneIndices,
 			const FShapeMeshDescriptorApply& Shape)
@@ -522,8 +530,8 @@ namespace mu
 	}
 
 	inline void ApplyToPhysicsBodies(
-			PhysicsBody& PBody, int32& InOutNumProcessedBindPoints, 
-			const Mesh& BaseMesh, 
+			FPhysicsBody& PBody, int32& InOutNumProcessedBindPoints, 
+			const FMesh& BaseMesh, 
 			TArrayView<const FReshapePointBindingData> BindingData, 
 			TArrayView<const int32> UsedIndices, 
 			const FShapeMeshDescriptorApply& Shape)
@@ -662,7 +670,7 @@ namespace mu
 	}
 
 	inline void ApplyToAllPhysicsBodies(
-		Mesh& OutNewMesh, const Mesh& BaseMesh, 
+		FMesh& OutNewMesh, const FMesh& BaseMesh, 
 		TArrayView<const FReshapePointBindingData> BindingData,
 		TArrayView<const int32> UsedIndices,
 		TArrayView<const int32> BodyOffsets,
@@ -675,7 +683,7 @@ namespace mu
 
 		int32 NumProcessedBindPoints = 0;
 
-		auto ApplyPhysicsBody = [&](PhysicsBody& OutBody, int32 IndicesBegin, int32 IndicesEnd) -> void
+		auto ApplyPhysicsBody = [&](FPhysicsBody& OutBody, int32 IndicesBegin, int32 IndicesEnd) -> void
 		{
 			TArrayView<const int32> BodyUsedIndices(UsedIndices.GetData() + IndicesBegin, IndicesEnd - IndicesBegin);
 
@@ -690,7 +698,7 @@ namespace mu
 		// Apply main physics body
 		if (BaseMesh.PhysicsBody)
 		{
-			Ptr<PhysicsBody> NewBody = BaseMesh.PhysicsBody->Clone();
+			TSharedPtr<FPhysicsBody> NewBody = BaseMesh.PhysicsBody->Clone();
 			ApplyPhysicsBody(*NewBody, 0, BodyOffsets[1]);
 			OutNewMesh.PhysicsBody = NewBody;
 		}
@@ -699,7 +707,7 @@ namespace mu
 		// Apply additional physics bodies
 		for (int32 I = 1; I < PhysicsBodiesNum; ++I)
 		{	
-			Ptr<PhysicsBody> NewBody = BaseMesh.AdditionalPhysicsBodies[I - 1]->Clone();
+			TSharedPtr<FPhysicsBody> NewBody = BaseMesh.AdditionalPhysicsBodies[I - 1]->Clone();
 			ApplyPhysicsBody(*NewBody, BodyOffsets[I], BodyOffsets[I + 1]);
 			OutNewMesh.AdditionalPhysicsBodies[I - 1] = NewBody;
 		}
@@ -711,7 +719,7 @@ namespace mu
 	//! Rebuild the (previously bound) mesh data for a new shape.
 	//! Proof-of-concept implementation.
 	//---------------------------------------------------------------------------------------------
-	inline void MeshApplyShape(Mesh* Result, const Mesh* BaseMesh, const Mesh* ShapeMesh, EMeshBindShapeFlags BindFlags, bool& bOutSuccess)
+	inline void MeshApplyShape(FMesh* Result, const FMesh* BaseMesh, const FMesh* ShapeMesh, EMeshBindShapeFlags BindFlags, bool& bOutSuccess)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(MeshApplyReshape);
 
@@ -746,15 +754,15 @@ namespace mu
 		int32 BarycentricDataBuffer = 0;
 		int32 BarycentricDataChannel = 0;
 		const FMeshBufferSet& VB = BaseMesh->GetVertexBuffers();
-		VB.FindChannel(MBS_BARYCENTRICCOORDS, BindingDataIndex, &BarycentricDataBuffer, &BarycentricDataChannel);
+		VB.FindChannel(EMeshBufferSemantic::BarycentricCoords, BindingDataIndex, &BarycentricDataBuffer, &BarycentricDataChannel);
 		
-		Ptr<Mesh> TempMesh = nullptr;
-		Mesh* VerticesReshapeMesh = Result;
+		TSharedPtr<FMesh> TempMesh = nullptr;
+		FMesh* VerticesReshapeMesh = Result;
 		
 		if (bApplyLaplacian)
 		{
-			TempMesh = new Mesh();
-			VerticesReshapeMesh = TempMesh.get();
+			TempMesh = MakeShared<FMesh>();
+			VerticesReshapeMesh = TempMesh.Get();
 		}
 
 		// Copy Without VertexBuffers or AdditionalBuffers
@@ -816,8 +824,8 @@ namespace mu
 			ShapeDescriptor.Normals.SetNum(ShapeVertexCount);
 
 			// \TODO: Simple but inefficient
-			const UntypedMeshBufferIteratorConst ItPosition(ShapeMesh->GetVertexBuffers(), MBS_POSITION);
-			const UntypedMeshBufferIteratorConst ItNormal(ShapeMesh->GetVertexBuffers(), MBS_NORMAL);
+			const UntypedMeshBufferIteratorConst ItPosition(ShapeMesh->GetVertexBuffers(), EMeshBufferSemantic::Position);
+			const UntypedMeshBufferIteratorConst ItNormal(ShapeMesh->GetVertexBuffers(), EMeshBufferSemantic::Normal);
 			for (int32 ShapeVertexIndex = 0; ShapeVertexIndex < ShapeVertexCount; ++ShapeVertexIndex)
 			{
 				FVector3f Position = (ItPosition + ShapeVertexIndex).GetAsVec3f();
@@ -836,7 +844,7 @@ namespace mu
 			ShapeDescriptor.Triangles.SetNum(ShapeTriangleCount);
 
 			// \TODO: Simple but inefficient
-			const UntypedMeshBufferIteratorConst ItIndices(ShapeMesh->GetIndexBuffers(), MBS_VERTEXINDEX);
+			const UntypedMeshBufferIteratorConst ItIndices(ShapeMesh->GetIndexBuffers(), EMeshBufferSemantic::VertexIndex);
 			for (int32 TriangleIndex = 0; TriangleIndex < ShapeTriangleCount; ++TriangleIndex)
 			{
 				UE::Geometry::FIndex3i Triangle;
@@ -895,7 +903,7 @@ namespace mu
 			BarycentricDataBuffer = -1;
 			if (SkeletonBindBuffer)
 			{
-				SkeletonBindBuffer->FindChannel(MBS_BARYCENTRICCOORDS, BindingDataIndex, &BarycentricDataBuffer, &BarycentricDataChannel);
+				SkeletonBindBuffer->FindChannel(EMeshBufferSemantic::BarycentricCoords, BindingDataIndex, &BarycentricDataBuffer, &BarycentricDataChannel);
 			}
 
 			if (SkeletonBindBuffer && BarycentricDataBuffer >= 0)
@@ -920,7 +928,7 @@ namespace mu
 		// order of operation is important.
 
 		// Transform physics volumes based on the deformed sampling points.
-		const PhysicsBody* OldPhysicsBody = Result->PhysicsBody.get();
+		const FPhysicsBody* OldPhysicsBody = Result->PhysicsBody.Get();
 		const int32 AdditionalPhysicsBodiesNum = Result->AdditionalPhysicsBodies.Num();
 
 		if (bReshapePhysicsVolumes && (OldPhysicsBody || AdditionalPhysicsBodiesNum))
@@ -940,7 +948,7 @@ namespace mu
 			BarycentricDataBuffer = -1;
 			if (FoundPhysicsBindBuffer)
 			{
-				FoundPhysicsBindBuffer->Value.FindChannel(MBS_BARYCENTRICCOORDS, BindingDataIndex, &BarycentricDataBuffer, &BarycentricDataChannel);
+				FoundPhysicsBindBuffer->Value.FindChannel(EMeshBufferSemantic::BarycentricCoords, BindingDataIndex, &BarycentricDataBuffer, &BarycentricDataChannel);
 			}
 			
 			const bool bAllNeededBuffersFound =

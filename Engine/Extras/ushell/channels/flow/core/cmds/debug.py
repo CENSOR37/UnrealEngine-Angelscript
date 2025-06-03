@@ -7,6 +7,7 @@ import pprint
 import hashlib
 import marshal
 import flow.cmd
+import flow.describe
 from pathlib import Path
 from urllib.request import urlopen, URLError
 
@@ -16,11 +17,15 @@ def _http_get(url, on_data):
     try:
         import certifi
         cafile_path = certifi.where()
+
+        import ssl
+        ssl_context = ssl.SSLContext()
+        ssl_context.load_verify_locations(cafile=cafile_path)
     except ImportError:
-        cafile_path = None
+        ssl_context = None
 
     # Fire up an http client to get the url.
-    client = urlopen(url, cafile=cafile_path)
+    client = urlopen(url, context=ssl_context)
     if (client.status // 100) != 2:
         assert False, f"Error creating HTTP client for {url}"
 
@@ -83,6 +88,8 @@ class Wipe(flow.cmd.Cmd):
 
     def main(self):
         import shutil
+        from pathlib import Path
+
         channel = self.get_channel()
         system = channel.get_system()
         for item in (system.get_temp_dir(), system.get_working_dir()):
@@ -90,34 +97,71 @@ class Wipe(flow.cmd.Cmd):
             shutil.rmtree(item, ignore_errors=True)
             print("")
 
-        from pathlib import Path
+        del_dir = Path(system.get_working_dir()) / f"$cleaner/{os.getpid()}"
+        del_dir.mkdir(parents=True, exist_ok=True)
+
         tool_dir = Path(system.get_tools_dir())
         print("Tools dir:", tool_dir)
-        for item in tool_dir.glob("*"):
-            if item.is_dir():
-                print("Removing tool:", item.name, end="")
-                item = item.rename(str(item) + str(os.getpid()))
-                shutil.rmtree(item, ignore_errors=True)
-                print("...error" if item.is_dir() else "")
+        for i, item in enumerate(tool_dir.glob("*")):
+            if not item.is_dir():
+                continue
+
+            print("Removing tool:", item.name, end="")
+            item = item.rename(del_dir / str(i))
+            shutil.rmtree(item, ignore_errors=True)
+            print("...pending" if item.is_dir() else "")
 
 #-------------------------------------------------------------------------------
 class Paths(flow.cmd.Cmd):
     """ Prints behind-the-scenes paths. """
 
-    def main(self):
+    def gather(self):
         for item in Path(__file__).parents:
             if (item / "ushell.bat").is_file():
                 deploy_dir = item
                 break
         else:
-            deploy_path = "*unknown*"
+            deploy_path = "?unknown?"
 
         channel = self.get_channel()
         system = channel.get_system()
-        print("Deploy:", deploy_dir)
-        print(" State:", system.get_working_dir())
-        print(" Tools:", system.get_tools_dir())
-        print("  Temp:", system.get_temp_dir())
+        condition = lambda x: Path(x).resolve()
+        return {
+            "deploy"    : condition(deploy_dir),
+            "working"   : condition(system.get_working_dir()),
+            "shims"     : condition(system.get_working_dir()) / "shims",
+            "tools"     : condition(system.get_tools_dir()),
+            "temp"      : condition(system.get_temp_dir()),
+        }
+
+    def main(self):
+        for name, dir in self.gather().items():
+            print("%-8s:" % name, dir)
+
+#-------------------------------------------------------------------------------
+class Browse(Paths):
+    """ Opens internal support directories in a file browser. """
+    what = flow.cmd.Arg(str, "Supporting component's path to explore")
+    complete_what = ("deploy", "working", "tools", "temp", "shims")
+
+    def main(self):
+        paths = self.gather()
+        what = self.args.what.lower()
+        if what not in paths:
+            self.print_error(f"Not sure how to browse '{what}'")
+            return False
+
+        dest = paths[what]
+        print(what, "=", dest)
+
+        if os.name != "nt":
+            self.print_warning("...fancy a shot at an implementation for this platform?")
+            return False
+
+        explorer_arg = ("explorer.exe", "/e,/expand,", dest)
+        print("Launching:", *explorer_arg)
+        import subprocess as sp
+        sp.run(explorer_arg)
 
 #-------------------------------------------------------------------------------
 class _Channels(flow.cmd.Cmd):
@@ -125,14 +169,15 @@ class _Channels(flow.cmd.Cmd):
         channel = self.get_channel()
         system = channel.get_system()
 
-        self.channels = {}
-        channels_dir = system.get_working_dir() + "/channels/"
-        with os.scandir(channels_dir) as dirs:
-            for item in dirs:
-                with open(item.path + "/manifest", "rb") as data:
-                    manifest = marshal.load(data)
+        with open(system.get_working_dir() + "manifest", "rb") as x:
+            manifest = marshal.load(x)
 
-                self.channels[item.name] = manifest["tools"]
+        self.channels = {}
+        for item in (x for x in manifest["channels"] if x["tools"]):
+            self.channels[item["name"]] = {
+                "tools" : item["tools"],
+                "path" : item["path"],
+            }
 
 #-------------------------------------------------------------------------------
 class Tools(_Channels):
@@ -147,21 +192,36 @@ class Sha1s(_Channels):
     """ Shows channels' tools SHA1s """
 
     def _impl(self, name, manifest):
+        def import_script(script_path):
+            import importlib.util as import_util
+            spec = import_util.spec_from_file_location("", script_path)
+            module = import_util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+
+        tools = {}
+        module = import_script(Path(manifest["path"]) / "describe.flow.py")
+        for item_name in dir(module):
+            item = getattr(module, item_name)
+            if isinstance(item, flow.describe.Tool):
+                tools[item_name] = item
+
         print("--", name)
-        for tool_name, tool in manifest.items():
+        for tool_name, tool in tools.items():
             def on_data(file_name, recv_size, total_size, data):
                 if sys.stdout.isatty():
                     print("%.02f%%" % ((recv_size * 100) / total_size), end="\r")
                 digest.update(data)
 
-            digest = hashlib.sha1()
-            for urls in tool["bundles"].values():
-                for url in urls:
+            for bundle_name, bundle in tool._bundles.items():
+                digest = hashlib.sha1()
+                for url, file_type in bundle._payloads:
+                    url = url.replace("$VERSION", tool._version)
                     try: _http_get(url, on_data)
                     except URLError: pass
-            sha1 = digest.hexdigest()
+                sha1 = digest.hexdigest()
 
-            print(rf'{tool_name}.sha1("{sha1}")')
+                print(rf'{tool_name}{bundle_name}.sha1("{sha1}")')
 
     def main(self):
         super().main()

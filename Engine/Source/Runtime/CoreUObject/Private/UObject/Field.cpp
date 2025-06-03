@@ -343,7 +343,7 @@ FField::FField(UField* InField)
 		Owner = OriginalOuter;
 	}
 
-	TMap<FName, FString>* FieldMetaDataMap = UMetaData::GetMapForObject(InField);
+	TMap<FName, FString>* FieldMetaDataMap = FMetaData::GetMapForObject(InField);
 	if (FieldMetaDataMap && FieldMetaDataMap->Num())
 	{
 		MetaDataMap = new TMap<FName, FString>(*FieldMetaDataMap);
@@ -498,7 +498,9 @@ bool FField::IsNative() const
 
 bool FField::IsValidLowLevel() const
 {
-	return this != nullptr;
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	return IsThisNotNull(this, "FField::IsValidLowLevel");
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 bool FField::IsIn(const UObject* InOwner) const

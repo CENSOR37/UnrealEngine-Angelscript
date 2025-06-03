@@ -140,7 +140,7 @@ namespace HordeServer.Devices
 					ReservationFinishUtc = u.ReservationFinishUtc
 				}).ToList();
 
-				responses.Add(new GetDeviceResponse(device.Id.ToString(), device.PlatformId.ToString(), device.PoolId.ToString(), device.Name, device.Enabled, device.Address, device.ModelId?.ToString(), device.ModifiedByUser, device.Notes, device.ProblemTimeUtc, device.MaintenanceTimeUtc, utilization, device.CheckedOutByUser, device.CheckOutTime, checkoutExpiration));
+				responses.Add(new GetDeviceResponse(device.Id.ToString(), device.PlatformId.ToString(), device.PoolId.ToString(), device.Name, device.Enabled, device.Address, device.ModelId?.ToString(), device.ModifiedByUser, device.Notes, device.ProblemTimeUtc, device.MaintenanceTimeUtc, utilization, device.CheckedOutByUser, device.CheckOutTime, checkoutExpiration, device.CleanRequired, device.CleanStartTimeUtc, device.CleanFinishTimeUtc));
 			}
 
 			return responses;
@@ -186,7 +186,7 @@ namespace HordeServer.Devices
 				ReservationFinishUtc = u.ReservationFinishUtc
 			}).ToList();
 
-			return new GetDeviceResponse(device.Id.ToString(), device.PlatformId.ToString(), device.PoolId.ToString(), device.Name, device.Enabled, device.Address, device.ModelId?.ToString(), device.ModifiedByUser?.ToString(), device.Notes, device.ProblemTimeUtc, device.MaintenanceTimeUtc, utilization, device.CheckedOutByUser, device.CheckOutTime, checkoutExpiration);
+			return new GetDeviceResponse(device.Id.ToString(), device.PlatformId.ToString(), device.PoolId.ToString(), device.Name, device.Enabled, device.Address, device.ModelId?.ToString(), device.ModifiedByUser?.ToString(), device.Notes, device.ProblemTimeUtc, device.MaintenanceTimeUtc, utilization, device.CheckedOutByUser, device.CheckOutTime, checkoutExpiration, device.CleanRequired, device.CleanStartTimeUtc, device.CleanFinishTimeUtc);
 		}
 
 		/// <summary>
@@ -195,14 +195,9 @@ namespace HordeServer.Devices
 		[HttpPut]
 		[Authorize]
 		[Route("/api/v2/devices/{deviceId}")]
-		[ProducesResponseType(typeof(List<GetDeviceResponse>), 200)]
 		public async Task<ActionResult> UpdateDeviceAsync(string deviceId, [FromBody] UpdateDeviceRequest update, CancellationToken cancellationToken = default)
 		{
 			IUser? internalUser = await _userCollection.GetUserAsync(User, cancellationToken);
-			if (internalUser == null)
-			{
-				return NotFound();
-			}
 
 			DeviceId deviceIdValue = new DeviceId(deviceId);
 
@@ -249,7 +244,7 @@ namespace HordeServer.Devices
 			string? name = update.Name?.Trim();
 			string? address = update.Address?.Trim();
 
-			await _deviceService.UpdateDeviceAsync(deviceIdValue, poolIdValue, name, address, modelIdValue, update.Notes, update.Enabled, update.Problem, update.Maintenance, internalUser.Id);
+			await _deviceService.UpdateDeviceAsync(deviceIdValue, poolIdValue, name, address, modelIdValue, update.Notes, update.Enabled, update.Problem, update.Maintenance, internalUser?.Id, update.Message);
 
 			return Ok();
 		}
@@ -260,7 +255,6 @@ namespace HordeServer.Devices
 		[HttpPut]
 		[Authorize]
 		[Route("/api/v2/devices/{deviceId}/checkout")]
-		[ProducesResponseType(typeof(List<GetDeviceResponse>), 200)]
 		public async Task<ActionResult> CheckoutDeviceAsync(string deviceId, [FromBody] CheckoutDeviceRequest request, CancellationToken cancellationToken)
 		{
 
@@ -300,6 +294,36 @@ namespace HordeServer.Devices
 			{
 				await _deviceService.CheckoutDeviceAsync(deviceIdValue, null);
 			}
+
+			return Ok();
+		}
+
+		/// <summary>
+		/// Clean a device
+		/// </summary>
+		[HttpPut]
+		[Authorize]
+		[Route("/api/v2/devices/{deviceId}/clean")]		
+		public async Task<ActionResult> CleanDeviceAsync(string deviceId, [FromBody] CleanDeviceRequest request)
+		{
+
+			DeviceId deviceIdValue = new DeviceId(deviceId);
+
+			IDevice? device = await _deviceService.GetDeviceAsync(deviceIdValue);
+
+			if (device == null)
+			{
+				return BadRequest($"Device with id ${deviceId} does not exist");
+			}
+
+			DevicePoolAuthorization? poolAuth = _deviceService.GetUserPoolAuthorization(device.PoolId, User, _buildConfig.CurrentValue);
+
+			if (poolAuth == null || !poolAuth.Write)
+			{
+				return Forbid();
+			}
+
+			await _deviceService.CleanDeviceAsync(device.Id, request.Clean);
 
 			return Ok();
 		}
@@ -1047,7 +1071,7 @@ namespace HordeServer.Devices
 		/// </summary>
 		[HttpPut]
 		[Route("/api/v1/deviceerror/{deviceName}")]
-		public async Task<ActionResult> PutDeviceErrorAsync(string deviceName)
+		public async Task<ActionResult> PutDeviceErrorAsync(string deviceName, [FromBody] DeviceErrorRequest? request = null)
 		{
 			IDevice? device = await _deviceService.GetDeviceByNameAsync(deviceName);
 
@@ -1056,7 +1080,7 @@ namespace HordeServer.Devices
 				return BadRequest($"Unknown device {deviceName}");
 			}
 
-			await _deviceService.UpdateDeviceAsync(device.Id, newProblem: true);
+			await _deviceService.UpdateDeviceAsync(device.Id, newProblem: true, message: request?.Message);
 
 			return Ok();
 		}

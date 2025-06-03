@@ -23,7 +23,7 @@
 #include "PluginDescriptor.h"
 #include "Settings/ContentBrowserSettings.h"
 #include "Stats/Stats.h"
-#include "Stats/Stats2.h"
+#include "String/RemoveFrom.h"
 #include "Templates/Function.h"
 #include "Templates/Less.h"
 #include "Templates/SharedPointer.h"
@@ -71,6 +71,69 @@ namespace ContentBrowserDataSubsystem
 			}
 		}
 	));
+
+	class FDefaultHideFolderIfEmptyFilter : public IContentBrowserHideFolderIfEmptyFilter
+	{
+	public:
+		FDefaultHideFolderIfEmptyFilter()
+			: GameDevelopersPath(FPackageName::FilenameToLongPackageName(FPaths::GameDevelopersDir()))
+		{
+		}
+
+		bool HideFolderIfEmpty(FName Path, FStringView PathString) const override
+		{
+			static const FName PublicCollectionsPath("/Game/Collections");
+
+			// Hide public collection folder.
+			if (Path == PublicCollectionsPath)
+			{
+				return true;
+			}
+
+			// Hide private collection folders.
+			if (PathString.StartsWith(GameDevelopersPath))
+			{
+				for (int32 Index = GameDevelopersPath.Len(); Index < PathString.Len(); ++Index)
+				{
+					// Scan past the developer name in /Game/Developers/<developer>/Collections.
+					if (PathString[Index] == TEXT('/'))
+					{
+						return PathString.RightChop(Index + 1).Equals(TEXT("Collections"));
+					}
+				}
+			}
+
+			return false;
+		}
+
+	private:
+		const FString GameDevelopersPath;
+	};
+
+	class FMergedHideFolderIfEmptyFilter : public IContentBrowserHideFolderIfEmptyFilter
+	{
+	public:
+		FMergedHideFolderIfEmptyFilter(TArray<TSharedPtr<IContentBrowserHideFolderIfEmptyFilter>>&& InHideFolderIfEmptyFilters)
+			: HideFolderIfEmptyFilters(MoveTemp(InHideFolderIfEmptyFilters))
+		{
+		}
+
+		bool HideFolderIfEmpty(FName Path, FStringView PathString) const override
+		{
+			for (const TSharedPtr<IContentBrowserHideFolderIfEmptyFilter>& HideFolderIfEmptyFilter : HideFolderIfEmptyFilters)
+			{
+				if (HideFolderIfEmptyFilter->HideFolderIfEmpty(Path, PathString))
+				{
+					return true;
+				}
+			}
+
+			return false;
+		}
+
+	private:
+		const TArray<TSharedPtr<IContentBrowserHideFolderIfEmptyFilter>> HideFolderIfEmptyFilters;
+	};
 }
 
 UContentBrowserDataSubsystem::UContentBrowserDataSubsystem()
@@ -111,6 +174,8 @@ void UContentBrowserDataSubsystem::Initialize(FSubsystemCollectionBase& Collecti
 	ModularFeatures.OnModularFeatureRegistered().AddUObject(this, &UContentBrowserDataSubsystem::HandleDataSourceRegistered);
 	ModularFeatures.OnModularFeatureUnregistered().AddUObject(this, &UContentBrowserDataSubsystem::HandleDataSourceUnregistered);
 
+	DefaultHideFolderIfEmptyFilter = MakeShared<ContentBrowserDataSubsystem::FDefaultHideFolderIfEmptyFilter>();
+
 	FEditorDelegates::BeginPIE.AddUObject(this, &UContentBrowserDataSubsystem::OnBeginPIE);
 	FEditorDelegates::EndPIE.AddUObject(this, &UContentBrowserDataSubsystem::OnEndPIE);
 
@@ -141,9 +206,11 @@ void UContentBrowserDataSubsystem::Deinitialize()
 
 	FPackageName::OnContentPathMounted().RemoveAll(this);
 
+	DeactivateAllDataSources();
 	ActiveDataSources.Reset();
 	AvailableDataSources.Reset();
 	ActiveDataSourcesDiscoveringContent.Reset();
+	DefaultHideFolderIfEmptyFilter.Reset();
 
 	if (TickHandle.IsValid())
 	{
@@ -564,7 +631,15 @@ bool UContentBrowserDataSubsystem::PrioritizeSearchPath(const FName InPath)
 	return bDidPrioritize;
 }
 
-bool UContentBrowserDataSubsystem::IsFolderVisible(const FName InPath, const EContentBrowserIsFolderVisibleFlags InFlags, TOptional<FContentBrowserFolderContentsFilter> InContentsFilter) const
+bool UContentBrowserDataSubsystem::IsFolderVisible(const FName InPath, const EContentBrowserIsFolderVisibleFlags InFlags) const
+{
+	FContentBrowserFolderContentsFilter ContentsFilter;
+	ContentsFilter.HideFolderIfEmptyFilter = CreateHideFolderIfEmptyFilter();
+
+	return IsFolderVisible(InPath, InFlags, ContentsFilter);
+}
+
+bool UContentBrowserDataSubsystem::IsFolderVisible(const FName InPath, const EContentBrowserIsFolderVisibleFlags InFlags, const FContentBrowserFolderContentsFilter& InContentsFilter) const
 {
 	bool bIsKnownPath = false;
 	for (const auto& ActiveDataSourcePair : ActiveDataSources)
@@ -609,6 +684,11 @@ bool UContentBrowserDataSubsystem::CanCreateFolder(const FName InPath, FText* Ou
 
 FContentBrowserItemTemporaryContext UContentBrowserDataSubsystem::CreateFolder(const FName InPath) const
 {
+	return CreateFolder(InPath, CreateHideFolderIfEmptyFilter());
+}
+
+FContentBrowserItemTemporaryContext UContentBrowserDataSubsystem::CreateFolder(const FName InPath, const TSharedPtr<IContentBrowserHideFolderIfEmptyFilter>& HideFolderIfEmptyFilter) const
+{
 	FContentBrowserItemTemporaryContext NewItem;
 	for (const auto& ActiveDataSourcePair : ActiveDataSources)
 	{
@@ -616,7 +696,7 @@ FContentBrowserItemTemporaryContext UContentBrowserDataSubsystem::CreateFolder(c
 		if (DataSource->IsVirtualPathUnderMountRoot(InPath))
 		{
 			FContentBrowserItemDataTemporaryContext NewItemData;
-			if (DataSource->CreateFolder(InPath, NewItemData))
+			if (DataSource->CreateFolder(InPath, HideFolderIfEmptyFilter, NewItemData))
 			{
 				NewItem.AppendContext(MoveTemp(NewItemData));
 			}
@@ -933,6 +1013,53 @@ void UContentBrowserDataSubsystem::ConvertInternalPathToVirtual(const FStringVie
 		}
 	}
 
+	TOptional<FStringView> MountPointOptional;
+	auto GetMountPoint = [&MountPointOptional, InPath]()
+	{
+		if (!MountPointOptional.IsSet())
+		{
+			MountPointOptional = FPathViews::GetMountPointNameFromPath(InPath);
+		}
+		return MountPointOptional.GetValue();
+	};
+
+	TOptional<TSharedPtr<IPlugin>> PluginOptional;
+	auto GetPlugin = [&PluginOptional, GetMountPoint]()
+	{
+		if (!PluginOptional.IsSet())
+		{
+			PluginOptional = IPluginManager::Get().FindPlugin(GetMountPoint());
+		}
+		return PluginOptional.GetValue();
+	};
+
+	if (UsePluginVersePathDelegate.IsBound())
+	{
+		if (const TSharedPtr<IPlugin> Plugin = GetPlugin())
+		{
+			if (UsePluginVersePath(Plugin.ToSharedRef()))
+			{
+			#if 0
+				// @fixme The semantically correct thing to do would be this:
+				OutPath.Append(FPathViews::GetPath(UE::String::RemoveFromEnd(FStringView(Plugin->GetVersePath()), TEXTVIEW("/"))));
+			#else
+				// However we have an issue with multi-plugin projects to solve first
+				// The root module/plugin uses the project Verse path
+				// Non-root modules are "faking" their Verse path this way: /owner@domain.com/project/module
+				// It's semantically invalid in Verse because that module isn't actually a sub-module of the root module
+				// This creates problems in the content browser: the root plugin being an actual folder, the virtual path 
+				// of other plugins cannot be start with it (i.e. we can't mix real folder hierarchies with virtual path hierarchies)
+				// Another reason to fix this is to support "namespaces" in a project Verse paths such as: 
+				// /owner@domain/purely/organizational/structure/project
+				OutPath.AppendChar(TCHAR('/'));
+				OutPath.Append(FPathViews::GetMountPointNameFromPath(FStringView(Plugin->GetVersePath())));
+			#endif
+				OutPath.Append(InPath.GetData(), InPath.Len());
+				return;
+			}
+		}
+	}
+
 	if (GetDefault<UContentBrowserSettings>()->bOrganizeFolders && InPath.Len() > 1)
 	{
 		if (GenerateVirtualPathPrefixDelegate.IsBound())
@@ -941,9 +1068,7 @@ void UContentBrowserDataSubsystem::ConvertInternalPathToVirtual(const FStringVie
 		}
 		else
 		{
-			const FStringView MountPointStringView = FPathViews::GetMountPointNameFromPath(InPath);
-
-			if (TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(MountPointStringView))
+			if (TSharedPtr<IPlugin> Plugin = GetPlugin())
 			{
 				if (Plugin->GetLoadedFrom() == EPluginLoadedFrom::Engine)
 				{
@@ -974,7 +1099,7 @@ void UContentBrowserDataSubsystem::ConvertInternalPathToVirtual(const FStringVie
 					}
 				}
 			}
-			else if (MountPointStringView.Equals(TEXT("Engine")))
+			else if (GetMountPoint().Equals(TEXT("Engine")))
 			{
 				OutPath.Append(TEXT("/EngineData"));
 			}
@@ -1028,6 +1153,76 @@ void UContentBrowserDataSubsystem::SetGenerateVirtualPathPrefixDelegate(const FC
 FContentBrowserGenerateVirtualPathDelegate& UContentBrowserDataSubsystem::OnGenerateVirtualPathPrefix()
 {
 	return GenerateVirtualPathPrefixDelegate;
+}
+
+bool UContentBrowserDataSubsystem::UsePluginVersePath(const TSharedRef<IPlugin>& Plugin)
+{
+	if (UsePluginVersePathDelegate.IsBound() && !Plugin->GetVersePath().IsEmpty())
+	{
+		return UsePluginVersePathDelegate.Execute(Plugin);
+	}
+	return false;
+}
+
+void UContentBrowserDataSubsystem::SetUsePluginVersePathDelegate(FContentBrowserUsePluginVersePathDelegate InDelegate)
+{
+	UsePluginVersePathDelegate = MoveTemp(InDelegate);
+	SetVirtualPathTreeNeedsRebuild();
+	RefreshVirtualPathTreeIfNeeded();
+}
+
+FContentBrowserUsePluginVersePathDelegate& UContentBrowserDataSubsystem::GetUsePluginVersePathDelegate()
+{
+	return UsePluginVersePathDelegate;
+}
+
+TSharedPtr<IContentBrowserHideFolderIfEmptyFilter> UContentBrowserDataSubsystem::CreateHideFolderIfEmptyFilter() const
+{
+	if (CreateHideFolderIfEmptyFilterDelegates.IsEmpty())
+	{
+		return DefaultHideFolderIfEmptyFilter;
+	}
+
+	TArray<TSharedPtr<IContentBrowserHideFolderIfEmptyFilter>> HideFolderIfEmptyFilters;
+	HideFolderIfEmptyFilters.Reserve(1 + CreateHideFolderIfEmptyFilterDelegates.Num());
+
+	if (DefaultHideFolderIfEmptyFilter)
+	{
+		HideFolderIfEmptyFilters.Add(DefaultHideFolderIfEmptyFilter);
+	}
+
+	for (const FContentBrowserCreateHideFolderIfEmptyFilter& CreateHideFolderIfEmptyFilter : CreateHideFolderIfEmptyFilterDelegates)
+	{
+		TSharedPtr<IContentBrowserHideFolderIfEmptyFilter> HideFolderIfEmptyFilter = CreateHideFolderIfEmptyFilter.Execute();
+		if (HideFolderIfEmptyFilter.IsValid())
+		{
+			HideFolderIfEmptyFilters.Add(MoveTemp(HideFolderIfEmptyFilter));
+		}
+	}
+
+	if (HideFolderIfEmptyFilters.Num() == 1)
+	{
+		return HideFolderIfEmptyFilters[0];
+	}
+
+	return MakeShared<ContentBrowserDataSubsystem::FMergedHideFolderIfEmptyFilter>(MoveTemp(HideFolderIfEmptyFilters));
+}
+
+FDelegateHandle UContentBrowserDataSubsystem::RegisterCreateHideFolderIfEmptyFilter(FContentBrowserCreateHideFolderIfEmptyFilter Delegate)
+{
+	return CreateHideFolderIfEmptyFilterDelegates.Add_GetRef(MoveTemp(Delegate)).GetHandle();
+}
+
+void UContentBrowserDataSubsystem::UnregisterCreateHideFolderIfEmptyFilter(FDelegateHandle DelegateHandle)
+{
+	int32 Index = CreateHideFolderIfEmptyFilterDelegates.IndexOfByPredicate([DelegateHandle](const FContentBrowserCreateHideFolderIfEmptyFilter& Delegate)
+		{
+			return DelegateHandle == Delegate.GetHandle();
+		});
+	if (Index != INDEX_NONE)
+	{
+		CreateHideFolderIfEmptyFilterDelegates.RemoveAtSwap(Index);
+	}
 }
 
 const FString& UContentBrowserDataSubsystem::GetAllFolderPrefix() const

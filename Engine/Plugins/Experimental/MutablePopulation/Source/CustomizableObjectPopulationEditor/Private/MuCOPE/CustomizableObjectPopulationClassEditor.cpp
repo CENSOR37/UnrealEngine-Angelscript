@@ -29,7 +29,6 @@
 #include "MuCOPE/CustomizableObjectPopulationEditorModule.h"
 #include "MuCOPE/SCustomizableObjectPopulationClassTagsTool.h"
 #include "MuCOPE/SCustomizableObjectPopulationEditorViewport.h"
-#include "MuCOE/UnrealEditorPortabilityHelpers.h"
 #include "PropertyEditorModule.h"
 #include "SCurveEditor.h"
 #include "Widgets/Docking/SDockTab.h"
@@ -234,10 +233,7 @@ FText FCustomizableObjectPopulationClassEditor::GetBaseToolkitName() const
 
 FText FCustomizableObjectPopulationClassEditor::GetToolkitName() const
 {
-	FFormatNamedArguments Args;
-	Args.Add(TEXT("ObjectName"), FText::FromString(GetEditingObject()->GetName()));
-	Args.Add(TEXT("ToolkitName"), GetBaseToolkitName());
-	return FText::Format(LOCTEXT("AppLabelWithAssetName", "{ObjectName} - {ToolkitName}"), Args);
+	return FText::FromString(GetEditingObject()->GetName());
 }
 
 
@@ -776,6 +772,12 @@ void FCustomizableObjectPopulationClassEditor::TestPopulationClass()
 				{
 					for (int32 i = 0; i < ViewportInstances.Num(); ++i)
 					{
+						const UCustomizableObject* CustomizableObject = ViewportInstances[i]->GetCustomizableObject();	
+						if (!CustomizableObject)
+						{
+							continue;
+						}
+
 						// Creating the Customizable Skeletal Component
 						UCustomizableSkeletalComponent* PreviewCustomizableSkeletalComponent = nullptr;
 						PreviewCustomizableSkeletalComponent = NewObject<UCustomizableSkeletalComponent>(UCustomizableSkeletalComponent::StaticClass());
@@ -795,6 +797,8 @@ void FCustomizableObjectPopulationClassEditor::TestPopulationClass()
 							ViewportInstances[i]->UpdateSkeletalMeshAsync(true, true);
 
 							PreviewCustomizableSkeletalComponent->CustomizableObjectInstance = ViewportInstances[i];
+							// TODO: UE-274335. We want this code to be able to operate with multiple components, not just the first one
+							PreviewCustomizableSkeletalComponent->SetComponentName(CustomizableObject->GetComponentName(0));
 							PreviewCustomizableSkeletalComponent->AttachToComponent(SkeletalMeshComponent, FAttachmentTransformRules::KeepRelativeTransform);
 
 							ColliderComponent->AttachToComponent(SkeletalMeshComponent, FAttachmentTransformRules::KeepRelativeTransform);
@@ -980,7 +984,7 @@ void FCustomizableObjectPopulationClassEditor::GeneratePopulationClassInstances(
 			{
 				//Search for asset with the same name
 				FString ObjectPath = FilePath + FString(".") + ObjectName;
-				AssetData = AssetRegistryModule.Get().GetAssetByObjectPath(UE_MUTABLE_OBJECTPATH(ObjectPath));
+				AssetData = AssetRegistryModule.Get().GetAssetByObjectPath(FSoftObjectPath(ObjectPath));
 
 				// Popup window
 				if (AssetData.IsValid() && AssetData.GetClass() == UCustomizableObjectInstance::StaticClass() && RetType != EAppReturnType::YesAll)
@@ -1098,7 +1102,7 @@ void SSelectPopulationClassFolderDlg::Construct(const FArguments& InArgs)
 		.Padding(2)
 		[
 			SNew(SBorder)
-			.BorderImage(UE_MUTABLE_GET_BRUSH("ToolPanel.GroupBorder"))
+			.BorderImage(FAppStyle::GetBrush("ToolPanel.GroupBorder"))
 			[
 				SNew(SVerticalBox)
 
@@ -1142,15 +1146,15 @@ void SSelectPopulationClassFolderDlg::Construct(const FArguments& InArgs)
 		.Padding(5)
 		[
 			SNew(SUniformGridPanel)
-			.SlotPadding(UE_MUTABLE_GET_MARGIN("StandardDialog.SlotPadding"))
-			.MinDesiredSlotWidth(UE_MUTABLE_GET_FLOAT("StandardDialog.MinDesiredSlotWidth"))
-			.MinDesiredSlotHeight(UE_MUTABLE_GET_FLOAT("StandardDialog.MinDesiredSlotHeight"))
+			.SlotPadding(FAppStyle::GetMargin("StandardDialog.SlotPadding"))
+			.MinDesiredSlotWidth(FAppStyle::GetFloat("StandardDialog.MinDesiredSlotWidth"))
+			.MinDesiredSlotHeight(FAppStyle::GetFloat("StandardDialog.MinDesiredSlotHeight"))
 
 			+ SUniformGridPanel::Slot(0, 0)
 			[
 				SNew(SButton)
 				.HAlign(HAlign_Center)
-				.ContentPadding(UE_MUTABLE_GET_MARGIN("StandardDialog.ContentPadding"))
+				.ContentPadding(FAppStyle::GetMargin("StandardDialog.ContentPadding"))
 				.Text(LOCTEXT("OK", "OK"))
 				.OnClicked(this, &SSelectPopulationClassFolderDlg::OnButtonClick, EAppReturnType::Ok)
 			]
@@ -1159,7 +1163,7 @@ void SSelectPopulationClassFolderDlg::Construct(const FArguments& InArgs)
 			[
 				SNew(SButton)
 				.HAlign(HAlign_Center)
-				.ContentPadding(UE_MUTABLE_GET_MARGIN("StandardDialog.ContentPadding"))
+				.ContentPadding(FAppStyle::GetMargin("StandardDialog.ContentPadding"))
 				.Text(LOCTEXT("Cancel", "Cancel"))
 				.OnClicked(this, &SSelectPopulationClassFolderDlg::OnButtonClick, EAppReturnType::Cancel)
 			]

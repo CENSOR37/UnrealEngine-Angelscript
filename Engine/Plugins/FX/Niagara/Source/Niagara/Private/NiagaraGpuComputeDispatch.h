@@ -8,6 +8,7 @@ the same VectorVM byte code / compute shader code
 #pragma once
 
 #include "FXSystem.h"
+#include "GameTime.h"
 #include "GlobalDistanceFieldParameters.h"
 #include "NiagaraCommon.h"
 #include "NiagaraComputeExecutionContext.h"
@@ -181,7 +182,9 @@ public:
 
 	//-TODO: Temporary while the count buffer is not an RDG resource
 	bool IsExecutingFirstDispatchGroup() const { return bIsExecutingFirstDispatchGroup; }
+	bool IsExecutingLastDispatchGroup() const { return bIsExecutingLastDispatchGroup; }
 	bool bIsExecutingFirstDispatchGroup = false;
+	bool bIsExecutingLastDispatchGroup = false;
 
 private:
 	void DumpDebugFrame();
@@ -263,10 +266,10 @@ private:
 	};
 	TArray<FDebugReadbackInfo> GpuDebugReadbackInfos;
 
+#if WITH_MGPU
 	// List of items that need MultiViewPreviousDataToRender to be cleaned up on the last view family
 	TArray<FNiagaraComputeExecutionContext*> NeedsMultiViewPreviousDataClear;
 
-#if WITH_MGPU
 	// Cross GPU transfer arrays need to be mutable, so they can be written from const MultiGPUResourceModified utility functions
 	bool bCrossGPUTransferEnabled = false;
 	mutable TArray<FTransferResourceParams> CrossGPUTransferBuffers;

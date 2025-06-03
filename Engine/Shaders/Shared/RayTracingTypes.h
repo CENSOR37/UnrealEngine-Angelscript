@@ -52,6 +52,7 @@ struct FPathTracingLight
 	float2  Dimensions; // Radius,Length or RectWidth,RectHeight or Sin(Angle/2),0 depending on light type
 	float2  Shaping;    // Barndoor controls for RectLights, Cone angles for spot lights
 	uint    DiffuseSpecularScale;
+	float   IndirectLightingScale;
 	float   Attenuation;
 	float   FalloffExponent; // for non-inverse square decay lights only
 	float   VolumetricScatteringIntensity;  // scale for volume contributions
@@ -61,7 +62,7 @@ struct FPathTracingLight
 	float2  RectLightAtlasUVScale;  // Rect. light atlas UV transformation
 	float2  RectLightAtlasUVOffset; // Rect. light atlas UV transformation
 };
-HLSL_STATIC_ASSERT(sizeof(FPathTracingLight) == 108, "Path tracing light structure should be kept as small as possible");
+HLSL_STATIC_ASSERT(sizeof(FPathTracingLight) == 112, "Path tracing light structure should be kept as small as possible");
 
 struct FPathTracingPackedPathState
 {
@@ -79,12 +80,13 @@ HLSL_STATIC_ASSERT(sizeof(FPathTracingPackedPathState) == 80, "Packed Path State
 
 struct FRayTracingDecal
 {
-	float3 TranslatedBoundMin;
-	uint   Pad0; // keep structure aligned
-	float3 TranslatedBoundMax;
-	uint   CallableSlotIndex;
+	float3 		TranslatedBoundMin;
+	uint   		Pad0; // keep structure aligned
+	float3 		TranslatedBoundMax;
+	uint   		CallableSlotIndex;
+	float4x4	TranslatedWorldToDecal;
 };
-HLSL_STATIC_ASSERT(sizeof(FRayTracingDecal) == 32, "Ray tracing decal structure should be aligned to 32 bytes for optimal access on the GPU");
+HLSL_STATIC_ASSERT(sizeof(FRayTracingDecal) == 96, "Ray tracing decal structure should be aligned to 32 bytes for optimal access on the GPU");
 
 #ifdef __cplusplus
 } // namespace UE::HLSL

@@ -108,6 +108,7 @@
 #include "ISettingsModule.h"
 #include "PlatformInfo.h"
 #include "Misc/CoreMisc.h"
+#include "Misc/AxisDisplayInfo.h"
 #include "Misc/ScopeExit.h"
 #include "Dialogs/DlgPickPath.h"
 #include "AssetToolsModule.h"
@@ -447,7 +448,7 @@ bool FLevelEditorActionCallbacks::ToggleFavorite_IsChecked()
 
 bool FLevelEditorActionCallbacks::CanSaveWorld()
 {
-	return FSlateApplication::Get().IsNormalExecution() && (!GUnrealEd || !GUnrealEd->GetPackageAutoSaver().IsAutoSaving());
+	return FSlateApplication::Get().IsNormalExecution() && (!GUnrealEd || !GUnrealEd->GetPackageAutoSaver().IsAutoSaving()) && GLevelEditorModeTools().IsOperationSupportedForCurrentAsset(EAssetOperation::Save);
 }
 
 bool FLevelEditorActionCallbacks::CanSaveUnpartitionedWorld()
@@ -587,6 +588,7 @@ void FLevelEditorActionCallbacks::PreviewJson_Clicked(FName PlatformName, FName 
 				TMap<FName, FString> DeviceParameters;
 				DPSelectorModule->GetDeviceParametersFromJson(JsonFile, DeviceParameters);
 				DPSelectorModule->SetSelectorProperties(DeviceParameters);
+				float ConstrainedAspectRatio = DPSelectorModule->GetConstrainedAspectRatio();
 
 				DevileProfileName = DPSelectorModule->GetDeviceProfileName();
 				
@@ -598,7 +600,16 @@ void FLevelEditorActionCallbacks::PreviewJson_Clicked(FName PlatformName, FName 
 					auto GetPreviewFeatureLevelInfo = [&]()
 						{
 							const ERHIFeatureLevel::Type FeatureLevel = GetMaxSupportedFeatureLevel(ShaderPlatform);
-							return FPreviewPlatformInfo(FeatureLevel, ShaderPlatform, PlatformName, FDataDrivenShaderPlatformInfo::GetShaderFormat(ShaderPlatform), DevileProfile->GetFName(), true, PreviewShaderPlatformName, FText::FromName(DevileProfile->GetFName()));
+							return FPreviewPlatformInfo(
+								FeatureLevel, 
+								ShaderPlatform, PlatformName, 
+								FDataDrivenShaderPlatformInfo::GetShaderFormat(ShaderPlatform), 
+								DevileProfile->GetFName(), 
+								true, 
+								PreviewShaderPlatformName, 
+								FText::FromName(DevileProfile->GetFName()),
+								ConstrainedAspectRatio,
+								DPSelectorModule->GetSafeZones());
 						};
 
 					FPreviewPlatformInfo PreviewFeatureLevelInfo = GetPreviewFeatureLevelInfo();
@@ -1246,7 +1257,7 @@ int32 FLevelEditorActionCallbacks::GetLightingResolutionRatio()
 void FLevelEditorActionCallbacks::SetLightingResolutionRatio( int32 Value )
 {
 	FLightmapResRatioAdjustSettings& Settings = FLightmapResRatioAdjustSettings::Get();
-	const float NewValue = Value / 100.0f;
+	const float NewValue = static_cast<float>(Value) / 100.0f;
 	if ( Settings.Ratio != NewValue )
 	{
 		Settings.Ratio = NewValue;
@@ -2612,11 +2623,6 @@ void FLevelEditorActionCallbacks::OpenContentBrowser()
 	ContentBrowserModule.Get().FocusPrimaryContentBrowser(true);
 }
 
-void FLevelEditorActionCallbacks::OpenMarketplace()
-{
-	FUnrealEdMisc::Get().OpenMarketplace();
-}
-
 void FLevelEditorActionCallbacks::ImportContent()
 {
 	FString Path = "/Game";
@@ -2911,13 +2917,14 @@ bool FLevelEditorActionCallbacks::OnIsTransparentBoxSelectEnabled()
 
 void FLevelEditorActionCallbacks::OnDrawBrushMarkerPolys()
 {
-	GEditor->Exec( GetWorld(), *FString::Printf( TEXT("MODE SHOWBRUSHMARKERPOLYS=%d"), !GEditor->bShowBrushMarkerPolys ? 1 : 0 ) );
+	const bool bShowBrushMarkerPolys = GetDefault<ULevelEditorViewportSettings>()->bShowBrushMarkerPolys;
+	GEditor->Exec(GetWorld(), *FString::Printf(TEXT("MODE SHOWBRUSHMARKERPOLYS=%d"), !bShowBrushMarkerPolys ? 1 : 0));
 	GEditor->SaveConfig();
 }
 
 bool FLevelEditorActionCallbacks::OnIsDrawBrushMarkerPolysEnabled()
 {
-	return GEditor->bShowBrushMarkerPolys;
+	return GetDefault<ULevelEditorViewportSettings>()->bShowBrushMarkerPolys;
 }
 
 void FLevelEditorActionCallbacks::OnToggleOnlyLoadVisibleInPIE()
@@ -2988,13 +2995,15 @@ bool FLevelEditorActionCallbacks::OnIsParticleSystemHelpersEnabled()
 
 void FLevelEditorActionCallbacks::OnToggleLODViewLocking()
 {
-	GEditor->bEnableLODLocking = !GEditor->bEnableLODLocking;
+	uint32 bUseLODViewLocking = !GetDefault<ULevelEditorViewportSettings>()->bUseLODViewLocking;
+	GetMutableDefault<ULevelEditorViewportSettings>()->bUseLODViewLocking = bUseLODViewLocking;
+
 	GEditor->RedrawLevelEditingViewports();
 }
 
 bool FLevelEditorActionCallbacks::OnIsLODViewLockingEnabled()
 {
-	return GEditor->bEnableLODLocking;
+	return GetDefault<ULevelEditorViewportSettings>()->bUseLODViewLocking;
 }
 
 void FLevelEditorActionCallbacks::OnToggleLevelStreamingVolumePrevis()
@@ -3012,12 +3021,14 @@ bool FLevelEditorActionCallbacks::OnIsLevelStreamingVolumePrevisEnabled()
 
 FText FLevelEditorActionCallbacks::GetAudioVolumeToolTip()
 {
-	if ( !GEditor->IsRealTimeAudioMuted() )
+	float VolumeDecibels = -60.0f;
+	if (!GEditor->IsRealTimeAudioMuted())
 	{
-		const float Volume = GEditor->GetRealTimeAudioVolume() * 100.0f;
-		return FText::AsNumber( FMath::RoundToInt(Volume) );
+		const float Volume = GEditor->GetRealTimeAudioVolume();
+		VolumeDecibels = 20.0f * FMath::LogX(10.0f, FMath::Max(Volume, UE_SMALL_NUMBER));
+		VolumeDecibels = FMath::Max(VolumeDecibels, -60.0f);
 	}
-	return NSLOCTEXT("UnrealEd", "Muted", "Muted" );
+	return FText::Format(NSLOCTEXT("LevelEditorCommands", "LevelEditorVolumeToolTip", "Level Editor Volume is {0} dB."), FText::AsNumber(VolumeDecibels));
 }
 
 float FLevelEditorActionCallbacks::GetAudioVolume()
@@ -3084,6 +3095,36 @@ void FLevelEditorActionCallbacks::SnapObjectToView_Clicked()
 	GEditor->RedrawLevelEditingViewports();
 }
 
+void FLevelEditorActionCallbacks::ViewActorReferences_Clicked()
+{
+	for (FSelectionIterator It(GEditor->GetSelectedActorIterator()); It; ++It)
+	{
+		if (AActor* Actor = Cast<AActor>(*It))
+		{
+			FAssetIdentifier AssetIdentifier(Actor->GetPackage()->GetFName());
+			FEditorDelegates::OnOpenReferenceViewer.Broadcast({ AssetIdentifier }, FReferenceViewerParams());
+			break;
+		}
+	}
+}
+
+bool FLevelEditorActionCallbacks::ViewActorReferences_CanExecute()
+{
+	TSet<FName> PackageNames;
+	for (FSelectionIterator It(GEditor->GetSelectedActorIterator()); It; ++It)
+	{
+		if (AActor* Actor = Cast<AActor>(*It))
+		{
+			PackageNames.Add(Actor->GetPackage()->GetFName());
+			if (PackageNames.Num() > 1)
+			{
+				return false;
+			}
+		}
+	}
+	return PackageNames.Num() == 1;
+}
+
 void FLevelEditorActionCallbacks::CopyActorFilePathtoClipboard_Clicked()
 {
 	TStringBuilder<1024> Result;
@@ -3101,8 +3142,9 @@ void FLevelEditorActionCallbacks::CopyActorFilePathtoClipboard_Clicked()
 			Result.Append(LINE_TERMINATOR);
 		}
 
-		const UPackage* Package = Actor->GetPackage();
-		const FString LocalFullPath(Package->GetLoadedPath().GetLocalFullPath());
+		const UPackage* SceneOutlinerPackage = Actor->GetSceneOutlinerTopParentPackage();
+		FString LocalFullPath(SceneOutlinerPackage->GetLoadedPath().GetLocalFullPath());
+
 		if (SelectedActors.Num() > 1)
 		{
 			const FString& ActorLabel = Actor->GetActorLabel(false);
@@ -3114,7 +3156,11 @@ void FLevelEditorActionCallbacks::CopyActorFilePathtoClipboard_Clicked()
 			Result.Append(Actor->GetName());
 			Result.Append(TEXT("): "));
 		}
-		Result.Append(FPaths::ConvertRelativePathToFull(LocalFullPath));
+
+		LocalFullPath = FPaths::ConvertRelativePathToFull(LocalFullPath);
+		FPaths::MakePlatformFilename(LocalFullPath);
+
+		Result.Append(LocalFullPath);
 	}
 
 	if (Result.Len())
@@ -3129,9 +3175,9 @@ void FLevelEditorActionCallbacks::SaveActor_Clicked()
 	for (FSelectionIterator It(GEditor->GetSelectedActorIterator()); It; ++It)
 	{
 		AActor* Actor = Cast<AActor>(*It);
-		if (Actor->IsPackageExternal())
+		if (UPackage* ActorPackage = Actor->GetSceneOutlinerItemPackage())
 		{
-			PackagesToSave.Add(Actor->GetPackage());
+			PackagesToSave.Add(ActorPackage);
 		}
 	}
 
@@ -3152,7 +3198,7 @@ bool FLevelEditorActionCallbacks::SaveActor_CanExecute()
 	for (FSelectionIterator It(GEditor->GetSelectedActorIterator()); It; ++It)
 	{
 		AActor* Actor = Cast<AActor>(*It);
-		if (Actor->IsPackageExternal())
+		if (UPackage* ActorPackage = Actor->GetSceneOutlinerItemPackage())
 		{
 			return true;
 		}
@@ -3166,28 +3212,18 @@ static TArray<FString> GetSelectedActorsPackageFullpath()
 
 	for (FSelectionIterator It(GEditor->GetSelectedActorIterator()); It; ++It)
 	{
-		const AActor* Actor = Cast<AActor>(*It);
-
-		if (Actor == nullptr)
+		if (const AActor* Actor = Cast<AActor>(*It))
 		{
-			continue;
+			if (const UPackage* Package = Actor->GetSceneOutlinerItemPackage())
+			{
+				const FString LocalFullPath(Package->GetLoadedPath().GetLocalFullPath());
+
+				if (!LocalFullPath.IsEmpty())
+				{
+					PackageFullpaths.Add(FPaths::ConvertRelativePathToFull(LocalFullPath));
+				}
+			}
 		}
-
-		const UPackage* Package = Actor->GetPackage();
-
-		if (Package == nullptr)
-		{
-			continue;
-		}
-
-		const FString LocalFullPath(Package->GetLoadedPath().GetLocalFullPath());
-
-		if (LocalFullPath.IsEmpty())
-		{
-			continue;
-		}
-
-		PackageFullpaths.Add(FPaths::ConvertRelativePathToFull(LocalFullPath));
 	}
 
 	return PackageFullpaths;
@@ -3277,14 +3313,33 @@ void FLevelEditorActionCallbacks::SetActorSnapSetting(float Distance)
 	FSnappingUtils::EnableActorSnap( ( Distance > 0.0f ? true : false ) );
 }
 
-void FLevelEditorActionCallbacks::OnToggleHideViewportUI()
+void FLevelEditorActionCallbacks::OnToggleShowViewportToolbar()
+{
+	FLevelEditorModule& Module = FModuleManager::Get().GetModuleChecked<FLevelEditorModule>("LevelEditor");
+	if (TSharedPtr<SLevelViewport> Viewport = Module.GetFirstActiveLevelViewport())
+	{
+		Viewport->ToggleViewportToolbarVisibility();
+	}
+}
+
+bool FLevelEditorActionCallbacks::IsViewportToolbarVisible()
+{
+	FLevelEditorModule& Module = FModuleManager::Get().GetModuleChecked<FLevelEditorModule>("LevelEditor");
+	if (TSharedPtr<SLevelViewport> Viewport = Module.GetFirstActiveLevelViewport())
+	{
+		return Viewport->IsViewportToolbarVisible();
+	}
+	return false;
+}
+
+void FLevelEditorActionCallbacks::OnToggleShowViewportUI()
 {
 	GLevelEditorModeTools().SetHideViewportUI( !GLevelEditorModeTools().IsViewportUIHidden() );
 }
 
-bool FLevelEditorActionCallbacks::IsViewportUIHidden()
+bool FLevelEditorActionCallbacks::IsViewportUIVisible()
 {
-	return GLevelEditorModeTools().IsViewportUIHidden();
+	return !GLevelEditorModeTools().IsViewportUIHidden();
 }
 
 bool FLevelEditorActionCallbacks::IsEditorModeActive( FEditorModeID EditorMode )
@@ -3731,9 +3786,10 @@ bool FLevelEditorActionCallbacks::ElementsSelected_CanExecute()
 bool FLevelEditorActionCallbacks::ElementSelected_CanExecuteMove()
 {
 	// TODO: Ideally this would come from some level editor context
-	if (GCurrentLevelEditingViewportClient)
+	if (const UTypedElementSelectionSet* SelectionSet = GEditor->GetSelectedActors()->GetElementSelectionSet())
 	{
-		return GCurrentLevelEditingViewportClient->GetElementsToManipulate(false)->Num() > 0;
+		FTypedElementListRef NormalizedElements = UEditorElementSubsystem::GetEditorNormalizedSelectionSet(*SelectionSet);
+		return UEditorElementSubsystem::GetEditorManipulableElements(NormalizedElements)->Num() > 0;
 	}
 
 	return false;
@@ -3742,9 +3798,34 @@ bool FLevelEditorActionCallbacks::ElementSelected_CanExecuteMove()
 bool FLevelEditorActionCallbacks::ElementsSelected_CanExecuteMove()
 {
 	// TODO: Ideally this would come from some level editor context
-	if (GCurrentLevelEditingViewportClient)
+	if (const UTypedElementSelectionSet* SelectionSet = GEditor->GetSelectedActors()->GetElementSelectionSet())
 	{
-		return GCurrentLevelEditingViewportClient->GetElementsToManipulate(false)->Num() > 1;
+		FTypedElementListRef NormalizedElements = UEditorElementSubsystem::GetEditorNormalizedSelectionSet(*SelectionSet);
+		return UEditorElementSubsystem::GetEditorManipulableElements(NormalizedElements)->Num() > 1;
+	}
+
+	return false;
+}
+
+bool FLevelEditorActionCallbacks::ElementSelected_CanExecuteScale()
+{
+	// TODO: Ideally this would come from some level editor context
+	if (const UTypedElementSelectionSet* SelectionSet = GEditor->GetSelectedActors()->GetElementSelectionSet())
+	{
+		FTypedElementListRef NormalizedElements = UEditorElementSubsystem::GetEditorNormalizedSelectionSet(*SelectionSet);
+		return UEditorElementSubsystem::GetEditorManipulableElements(NormalizedElements, UE::Widget::WM_Scale)->Num() > 0;
+	}
+
+	return false;
+}
+
+bool FLevelEditorActionCallbacks::ElementsSelected_CanExecuteScale()
+{
+	// TODO: Ideally this would come from some level editor context
+	if (const UTypedElementSelectionSet* SelectionSet = GEditor->GetSelectedActors()->GetElementSelectionSet())
+	{
+		FTypedElementListRef NormalizedElements = UEditorElementSubsystem::GetEditorNormalizedSelectionSet(*SelectionSet);
+		return UEditorElementSubsystem::GetEditorManipulableElements(NormalizedElements, UE::Widget::WM_Scale)->Num() > 1;
 	}
 
 	return false;
@@ -3768,6 +3849,190 @@ void FLevelEditorActionCallbacks::GeometryCollection_SelectInverseGeometry()
 bool FLevelEditorActionCallbacks::GeometryCollection_IsChecked()
 {
 	return true;
+}
+
+void FLevelEditorActionCallbacks::ToggleAllowArcballRotation()
+{
+	if (ULevelEditorViewportSettings* ViewportSettings = GetMutableDefault<ULevelEditorViewportSettings>())
+	{
+		ViewportSettings->bAllowArcballRotate = !ViewportSettings->bAllowArcballRotate;
+		ViewportSettings->OnSettingChanged().Broadcast(GET_MEMBER_NAME_CHECKED(ULevelEditorViewportSettings, bAllowArcballRotate));
+	}
+}
+
+bool FLevelEditorActionCallbacks::IsAllowArcballRotationChecked()
+{
+	if (const ULevelEditorViewportSettings* const ViewportSettings = GetDefault<ULevelEditorViewportSettings>())
+	{
+		return ViewportSettings->bAllowArcballRotate;
+	}
+
+	return false;
+}
+
+void FLevelEditorActionCallbacks::ToggleAllowScreenspaceRotation()
+{
+	if (ULevelEditorViewportSettings* ViewportSettings = GetMutableDefault<ULevelEditorViewportSettings>())
+	{
+		ViewportSettings->bAllowScreenRotate = !ViewportSettings->bAllowScreenRotate;
+		ViewportSettings->OnSettingChanged().Broadcast(GET_MEMBER_NAME_CHECKED(ULevelEditorViewportSettings, bAllowScreenRotate));
+	}
+}
+
+bool FLevelEditorActionCallbacks::IsAllowScreenspaceRotationChecked()
+{
+	if (const ULevelEditorViewportSettings* const ViewportSettings = GetDefault<ULevelEditorViewportSettings>())
+	{
+		return ViewportSettings->bAllowScreenRotate;
+	}
+
+	return false;
+}
+
+void FLevelEditorActionCallbacks::ToggleEnableViewportHoverFeedback()
+{
+	if (ULevelEditorViewportSettings* ViewportSettings = GetMutableDefault<ULevelEditorViewportSettings>())
+	{
+		ViewportSettings->bEnableViewportHoverFeedback = !ViewportSettings->bEnableViewportHoverFeedback;
+	}
+}
+
+bool FLevelEditorActionCallbacks::IsEnableViewportHoverFeedbackChecked()
+{
+	if (const ULevelEditorViewportSettings* const ViewportSettings = GetDefault<ULevelEditorViewportSettings>())
+	{
+		return ViewportSettings->bEnableViewportHoverFeedback;
+	}
+
+	return false;
+}
+
+void FLevelEditorActionCallbacks::TogglePreviewSelectedCameras(const TWeakPtr<::SLevelViewport>& InLevelViewportWeak)
+{
+	if (ULevelEditorViewportSettings* ViewportSettings = GetMutableDefault<ULevelEditorViewportSettings>())
+	{
+		ViewportSettings->bPreviewSelectedCameras = !ViewportSettings->bPreviewSelectedCameras;
+
+		if (TSharedPtr<::SLevelViewport> LevelViewport = InLevelViewportWeak.Pin())
+		{
+			LevelViewport->OnPreviewSelectedCamerasChange();
+		}
+	}
+}
+
+bool FLevelEditorActionCallbacks::IsPreviewSelectedCamerasChecked()
+{
+	if (const ULevelEditorViewportSettings* const ViewportSettings = GetDefault<ULevelEditorViewportSettings>())
+	{
+		return ViewportSettings->bPreviewSelectedCameras;
+	}
+
+	return false;
+}
+
+void FLevelEditorActionCallbacks::ToggleOrbitCameraAroundSelection()
+{
+	if (ULevelEditorViewportSettings* ViewportSettings = GetMutableDefault<ULevelEditorViewportSettings>())
+	{
+		ViewportSettings->bOrbitCameraAroundSelection = !ViewportSettings->bOrbitCameraAroundSelection;
+	}
+}
+
+bool FLevelEditorActionCallbacks::IsOrbitCameraAroundSelectionChecked()
+{
+	if (const ULevelEditorViewportSettings* const ViewportSettings = GetDefault<ULevelEditorViewportSettings>())
+	{
+		return ViewportSettings->bOrbitCameraAroundSelection;
+	}
+
+	return false;
+}
+
+void FLevelEditorActionCallbacks::ToggleLinkOrthographicViewports()
+{
+	if (ULevelEditorViewportSettings* ViewportSettings = GetMutableDefault<ULevelEditorViewportSettings>())
+	{
+		ViewportSettings->bUseLinkedOrthographicViewports = !ViewportSettings->bUseLinkedOrthographicViewports;
+	}
+}
+
+bool FLevelEditorActionCallbacks::IsLinkOrthographicViewportsChecked()
+{
+	if (const ULevelEditorViewportSettings* const ViewportSettings = GetDefault<ULevelEditorViewportSettings>())
+	{
+		return ViewportSettings->bUseLinkedOrthographicViewports;
+	}
+
+	return false;
+}
+
+void FLevelEditorActionCallbacks::ToggleOrthoZoomToCursor()
+{
+	if (ULevelEditorViewportSettings* ViewportSettings = GetMutableDefault<ULevelEditorViewportSettings>())
+	{
+		ViewportSettings->bCenterZoomAroundCursor = !ViewportSettings->bCenterZoomAroundCursor;
+	}
+}
+
+bool FLevelEditorActionCallbacks::IsOrthoZoomToCursorChecked()
+{
+	if (const ULevelEditorViewportSettings* const ViewportSettings = GetDefault<ULevelEditorViewportSettings>())
+	{
+		return ViewportSettings->bCenterZoomAroundCursor;
+	}
+
+	return false;
+}
+
+void FLevelEditorActionCallbacks::ToggleInvertMiddleMousePan()
+{
+	if (ULevelEditorViewportSettings* ViewportSettings = GetMutableDefault<ULevelEditorViewportSettings>())
+	{
+		ViewportSettings->bInvertMiddleMousePan = !ViewportSettings->bInvertMiddleMousePan;
+	}
+}
+
+bool FLevelEditorActionCallbacks::IsInvertMiddleMousePanChecked()
+{
+	if (const ULevelEditorViewportSettings* const ViewportSettings = GetDefault<ULevelEditorViewportSettings>())
+	{
+		return ViewportSettings->bInvertMiddleMousePan;
+	}
+	return false;
+}
+
+void FLevelEditorActionCallbacks::ToggleInvertOrbitYAxis()
+{
+	if (ULevelEditorViewportSettings* ViewportSettings = GetMutableDefault<ULevelEditorViewportSettings>())
+	{
+		ViewportSettings->bInvertOrbitYAxis = !ViewportSettings->bInvertOrbitYAxis;
+	}
+}
+
+bool FLevelEditorActionCallbacks::IsInvertOrbitYAxisChecked()
+{
+	if (const ULevelEditorViewportSettings* const ViewportSettings = GetDefault<ULevelEditorViewportSettings>())
+	{
+		return ViewportSettings->bInvertOrbitYAxis;
+	}
+	return false;
+}
+
+void FLevelEditorActionCallbacks::ToggleInvertRightMouseDollyYAxis()
+{
+	if (ULevelEditorViewportSettings* ViewportSettings = GetMutableDefault<ULevelEditorViewportSettings>())
+	{
+		ViewportSettings->bInvertRightMouseDollyYAxis = !ViewportSettings->bInvertRightMouseDollyYAxis;
+	}
+}
+
+bool FLevelEditorActionCallbacks::IsInvertRightMouseDollyYAxisChecked()
+{
+	if (const ULevelEditorViewportSettings* const ViewportSettings = GetDefault<ULevelEditorViewportSettings>())
+	{
+		return ViewportSettings->bInvertRightMouseDollyYAxis;
+	}
+	return false;
 }
 
 class UWorld* FLevelEditorActionCallbacks::GetWorld()
@@ -3841,7 +4106,7 @@ void FLevelEditorCommands::RegisterCommands()
 	}
 
 	UI_COMMAND( ClearRecentFiles, "Clear Recent Levels", "Clear the list of recently opened levels", EUserInterfaceActionType::Button, FInputChord() );
-	UI_COMMAND( ImportScene, "Import Into Level...", "Imports a scene from a FBX or OBJ format into the current level", EUserInterfaceActionType::Button, FInputChord());
+	UI_COMMAND( ImportScene, "Import Into Level...", "Import a 3D scene from a file and add it to the current level", EUserInterfaceActionType::Button, FInputChord());
 	UI_COMMAND( ExportAll, "Export All...", "Exports the entire level to a file on disk (multiple formats are supported.)", EUserInterfaceActionType::Button, FInputChord() );
 	UI_COMMAND( ExportSelected, "Export Selected...", "Exports currently-selected objects to a file on disk (multiple formats are supported.)", EUserInterfaceActionType::Button, FInputChord() );
 
@@ -3875,7 +4140,7 @@ void FLevelEditorCommands::RegisterCommands()
 	UI_COMMAND( BuildMinimap, "Build World Partition Editor Minimap", "Builds the minimap for the current world", EUserInterfaceActionType::Button, FInputChord() );
 	UI_COMMAND( BuildLandscapeSplineMeshes, "Build Landscape Spline Meshes", "Builds landscape spline meshes for the current world", EUserInterfaceActionType::Button, FInputChord());
 	UI_COMMAND( BuildTextureStreamingOnly, "Build Texture Streaming", "Build texture streaming data", EUserInterfaceActionType::Button, FInputChord() );
-	UI_COMMAND( BuildVirtualTextureOnly, "Build Virtual Textures", "Build runtime virtual texture low mips streaming data", EUserInterfaceActionType::Button, FInputChord());
+	UI_COMMAND( BuildVirtualTextureOnly, "Build Streaming Virtual Textures", "Build runtime virtual texture low mips streaming data", EUserInterfaceActionType::Button, FInputChord());
 	UI_COMMAND( BuildAllLandscape, "Build Landscape", "Build all data related to landscape (grass maps, physical material, Nanite, dirty height and weight maps)", EUserInterfaceActionType::Button, FInputChord());
 
 	UI_COMMAND( LightingQuality_Production, "Production", "Sets precomputed lighting quality to highest possible quality (slowest computation time.)", EUserInterfaceActionType::RadioButton, FInputChord() );
@@ -3907,10 +4172,11 @@ void FLevelEditorCommands::RegisterCommands()
 
 	UI_COMMAND( GoHere, "Go Here", "Moves the camera to the current mouse position", EUserInterfaceActionType::Button, FInputChord() );
 
-	UI_COMMAND( SnapCameraToObject, "Snap View to Object", "Snaps the view to the selected object", EUserInterfaceActionType::Button, FInputChord() );
-	UI_COMMAND( SnapObjectToCamera, "Snap Object to View", "Snaps the selected object to the view", EUserInterfaceActionType::Button, FInputChord() );
+	UI_COMMAND( SnapCameraToObject, "Move Camera to Object", "Move the current camera to match the location and rotation of the selected object.", EUserInterfaceActionType::Button, FInputChord() );
+	UI_COMMAND( SnapObjectToCamera, "Move Object to Camera", "Move the selected object to match the location and rotation of the current camera.", EUserInterfaceActionType::Button, FInputChord() );
 
 	UI_COMMAND(CopyActorFilePathtoClipboard, "Copy Selected Actor(s) File Path", "Copy the file path of the selected actors", EUserInterfaceActionType::Button, FInputChord());
+	UI_COMMAND(OpenActorInReferenceViewer, "Open Actor in Reference Viewer...", "Launches the reference viewer showing the selected actor references", EUserInterfaceActionType::Button, FInputChord(EModifierKey::Shift | EModifierKey::Alt, EKeys::R));
 	UI_COMMAND(SaveActor, "Save Selected Actor(s)", "Save the selected actors", EUserInterfaceActionType::Button, FInputChord());
 	UI_COMMAND(ShowActorHistory, "Show Actor History", "Shows the history of the file containing the actor.", EUserInterfaceActionType::Button, FInputChord());	
 
@@ -3947,9 +4213,20 @@ void FLevelEditorCommands::RegisterCommands()
 	UI_COMMAND( SnapBottomCenterBoundsToActor, "Snap Bottom Center Bounds to Actor", "Snaps the actor to another actor at its bottom center bounds", EUserInterfaceActionType::Button, FInputChord() );
 	UI_COMMAND( AlignBottomCenterBoundsToActor, "Align Bottom Center Bounds to Actor", "Aligns the actor with another actor at its bottom center bounds", EUserInterfaceActionType::Button, FInputChord() );
 	UI_COMMAND( DeltaTransformToActors, "Delta Transform", "Apply Delta Transform to selected elements", EUserInterfaceActionType::Button, FInputChord() );
-	UI_COMMAND( MirrorActorX, "Mirror X", "Mirrors the element along the X axis", EUserInterfaceActionType::Button, FInputChord() );
-	UI_COMMAND( MirrorActorY, "Mirror Y", "Mirrors the element along the Y axis", EUserInterfaceActionType::Button, FInputChord() );
-	UI_COMMAND( MirrorActorZ, "Mirror Z", "Mirrors the element along the Z axis", EUserInterfaceActionType::Button, FInputChord() );
+
+	#define AXIS_UI_COMMAND(CommandName, Axis) \
+	CommandName = FUICommandInfoDecl(this->AsShared(), \
+		TEXT(#CommandName), \
+		FText::Format(LOCTEXT("MirrorAxisLabel", "Mirror {0} Axis"), AxisDisplayInfo::GetAxisDisplayName(Axis)), \
+		FText::Format(LOCTEXT("MirrorAxisTooltip", "Mirrors the element along the {0} axis"), AxisDisplayInfo::GetAxisDisplayName(Axis))) \
+		.UserInterfaceType(EUserInterfaceActionType::Button) \
+		.DefaultChord(FInputChord());
+
+	AXIS_UI_COMMAND(MirrorActorX, EAxisList::Forward)
+	AXIS_UI_COMMAND(MirrorActorY, EAxisList::Left)
+	AXIS_UI_COMMAND(MirrorActorZ, EAxisList::Up)
+	#undef AXIS_UI_COMMAND
+
 	UI_COMMAND( LockActorMovement, "Lock Actor Movement", "Locks the actor so it cannot be moved", EUserInterfaceActionType::ToggleButton, FInputChord() );
 	UI_COMMAND( DetachFromParent, "Detach", "Detach the actor from its parent", EUserInterfaceActionType::Button, FInputChord() );
 	UI_COMMAND( AttachSelectedActors, "Attach Selected Actors", "Attach the selected actors to the last selected actor", EUserInterfaceActionType::Button, FInputChord(EModifierKey::Alt, EKeys::B) );
@@ -4071,7 +4348,6 @@ void FLevelEditorCommands::RegisterCommands()
 	UI_COMMAND( WorldProperties, "World Settings", "Displays the world settings", EUserInterfaceActionType::Button, FInputChord() );
 	UI_COMMAND( OpenPlaceActors, "Place Actors Panel", "Opens the Place Actors Panel", EUserInterfaceActionType::Button, FInputChord() );
 	UI_COMMAND( OpenContentBrowser, "Open Content Browser", "Opens the Content Browser", EUserInterfaceActionType::Button, FInputChord(EModifierKey::Control|EModifierKey::Shift, EKeys::F) );
-	UI_COMMAND( OpenMarketplace, "Unreal Marketplace", "Opens the Marketplace", EUserInterfaceActionType::Button, FInputChord() );
 	UI_COMMAND( ImportContent, "Import Content...", "Import Content into a specified location", EUserInterfaceActionType::Button, FInputChord());
 
 	UI_COMMAND( ToggleVR, "Toggle VR", "Toggles VR (Virtual Reality) mode", EUserInterfaceActionType::ToggleButton, FInputChord(EModifierKey::Shift, EKeys::V ) );
@@ -4090,15 +4366,15 @@ void FLevelEditorCommands::RegisterCommands()
 	
 	UI_COMMAND( DrawBrushMarkerPolys, "Draw Brush Polys", "Draws semi-transparent polygons around a brush when selected", EUserInterfaceActionType::ToggleButton, FInputChord() );
 	UI_COMMAND( OnlyLoadVisibleInPIE, "Only Load Visible Levels in Game Preview", "If enabled, when game preview starts, only visible levels will be loaded", EUserInterfaceActionType::ToggleButton, FInputChord() );
-	UI_COMMAND( ToggleSocketSnapping, "Enable Socket Snapping", "Enables or disables snapping to sockets", EUserInterfaceActionType::ToggleButton, FInputChord() ); 
+	UI_COMMAND( ToggleSocketSnapping, "Socket", "Enables or disables snapping to sockets", EUserInterfaceActionType::ToggleButton, FInputChord() );
 	UI_COMMAND( ToggleParticleSystemLOD, "Enable Particle System LOD Switching", "If enabled particle systems will use distance LOD switching in perspective viewports", EUserInterfaceActionType::ToggleButton, FInputChord() );
 	UI_COMMAND( ToggleFreezeParticleSimulation, "Freeze Particle Simulation", "If enabled particle systems will freeze their simulation state", EUserInterfaceActionType::ToggleButton, FInputChord() );
 	UI_COMMAND( ToggleParticleSystemHelpers, "Toggle Particle System Helpers", "Toggles showing particle system helper widgets in viewports", EUserInterfaceActionType::ToggleButton, FInputChord() );
 	UI_COMMAND( ToggleLODViewLocking, "Enable LOD View Locking", "If enabled viewports of the same type will use the same LOD", EUserInterfaceActionType::ToggleButton, FInputChord() );
 	UI_COMMAND( LevelStreamingVolumePrevis, "Enable Automatic Level Streaming", "If enabled, the viewport will stream in levels automatically when the camera is moved", EUserInterfaceActionType::ToggleButton, FInputChord() );
-	UI_COMMAND( EnableActorSnap, "Enable Actor Snapping", "If enabled, actors will snap to the location of other actors when they are within distance", EUserInterfaceActionType::ToggleButton, FInputChord(EModifierKey::Control|EModifierKey::Shift, EKeys::K) );
-	UI_COMMAND( EnableVertexSnap, "Enable Vertex Snapping","If enabled, actors will snap to the location of the nearest vertex on another actor in the direction of movement", EUserInterfaceActionType::ToggleButton, FInputChord() );
-	UI_COMMAND( ToggleHideViewportUI, "Hide Viewport UI", "Toggles hidden viewport UI mode. Hides all overlaid viewport UI widgets", EUserInterfaceActionType::ToggleButton, FInputChord() );
+	UI_COMMAND( EnableActorSnap, "Actor", "If enabled, actors will snap to the location of other actors when they are within distance", EUserInterfaceActionType::ToggleButton, FInputChord(EModifierKey::Control | EModifierKey::Shift, EKeys::K) );
+	UI_COMMAND( EnableVertexSnap, "Vertex", "If enabled, actors will snap to the location of the nearest vertex on another actor in the direction of movement", EUserInterfaceActionType::ToggleButton, FInputChord() );
+	UI_COMMAND( ToggleHideViewportUI, "Show Viewport UI", "Sets the visibility of all overlaid viewport UI widgets.", EUserInterfaceActionType::ToggleButton, FInputChord() );
 
 	//if (FParse::Param( FCommandLine::Get(), TEXT( "editortoolbox" ) ))
 	//{
@@ -4112,7 +4388,7 @@ void FLevelEditorCommands::RegisterCommands()
 
 	UI_COMMAND( RecompileShaders, "Recompile Changed Shaders", "Recompiles shaders which are out of date", EUserInterfaceActionType::Button, FInputChord( EModifierKey::Shift|EModifierKey::Control, EKeys::Period ) );
 	UI_COMMAND( ProfileGPU, "Profile GPU", "Profiles the GPU for the next frame and opens a window with profiled data", EUserInterfaceActionType::Button, FInputChord( EModifierKey::Shift|EModifierKey::Control, EKeys::Comma ) );
-	UI_COMMAND( DumpGPU, "Dump GPU", "Dump the GPU intermediary resources for the next frame and opens explorer", EUserInterfaceActionType::Button, FInputChord( EModifierKey::Shift|EModifierKey::Control, EKeys::Slash ) );
+	UI_COMMAND( DumpGPU, "Dump GPU", "Dump the GPU intermediary resources for the next frame and opens explorer", EUserInterfaceActionType::Button, FInputChord());
 
 	UI_COMMAND( ResetAllParticleSystems, "Reset All Particle Systems", "Resets all particle system emitters (removes all active particles and restarts them)", EUserInterfaceActionType::Button, FInputChord( EModifierKey::Shift, EKeys::Slash ) );
 	UI_COMMAND( ResetSelectedParticleSystem, "Resets Selected Particle Systems" , "Resets selected particle system emitters (removes all active particles and restarts them)", EUserInterfaceActionType::Button, FInputChord( EKeys::Slash ) );
@@ -4125,6 +4401,20 @@ void FLevelEditorCommands::RegisterCommands()
 	UI_COMMAND(MaterialQualityLevel_Epic, "Epic", "Sets material quality in the scene to Epic.", EUserInterfaceActionType::RadioButton, FInputChord());
 
 	UI_COMMAND(ToggleFeatureLevelPreview, "Preview Mode Toggle", "Toggles the Preview Mode on or off for the currently selected Preview target", EUserInterfaceActionType::ToggleButton, FInputChord());
+
+	UI_COMMAND(AllowArcballRotation, "Enable Arcball Rotation", "Allow arcball rotation with rotate widget", EUserInterfaceActionType::ToggleButton, FInputChord());
+	UI_COMMAND(AllowScreenspaceRotation, "Enable Screenspace Rotation", "Allow screen rotation with rotate widget", EUserInterfaceActionType::ToggleButton, FInputChord());
+	UI_COMMAND(EnableViewportHoverFeedback, "Preselection Highlight", "Enables real-time hover feedback when mousing over objects in editor view ports", EUserInterfaceActionType::ToggleButton, FInputChord());
+
+	// Camera Preferences
+	UI_COMMAND(OrbitCameraAroundSelection, "Orbit Around Selection", "If enabled, the camera will orbit around the current selection in the viewport", EUserInterfaceActionType::ToggleButton, FInputChord());
+	UI_COMMAND(LinkOrthographicViewports, "Link Ortho Camera Movement", "If checked all orthographic view ports are linked to the same position and move together.", EUserInterfaceActionType::ToggleButton, FInputChord());
+	UI_COMMAND(OrthoZoomToCursor, "Ortho Zoom to Cursor", "If checked, in orthographic viewports zooming will center on the mouse position.  If unchecked, the zoom is around the center of the viewport.", EUserInterfaceActionType::ToggleButton, FInputChord());
+	
+	// Mouse Controls
+	UI_COMMAND(InvertMiddleMousePan, "Invert Middle Mouse Pan", "Whether or not to invert the direction of middle mouse panning in viewports", EUserInterfaceActionType::ToggleButton, FInputChord());
+	UI_COMMAND(InvertOrbitYAxis, "Invert Orbit Axis", "Whether or not to invert mouse on y axis in orbit mode", EUserInterfaceActionType::ToggleButton, FInputChord());
+	UI_COMMAND(InvertRightMouseDollyYAxis, "Invert Right Mouse Dolly", "Whether or not to invert the direction of right mouse dolly on the Y axis in orbit mode", EUserInterfaceActionType::ToggleButton, FInputChord());
 
 	// Add preview platforms
 	TSet<FName> PreviewShaderPlatformNames;

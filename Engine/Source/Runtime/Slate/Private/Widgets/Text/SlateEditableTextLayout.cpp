@@ -80,6 +80,7 @@ FSlateEditableTextLayout::FSlateEditableTextLayout(ISlateEditableTextWidget& InO
 	Marshaller = InTextMarshaller;
 	HintMarshaller = InHintTextMarshaller;
 	TextStyle = InTextStyle;
+	HintTextStyle = TextStyle;
 	TextLayout = CreateSlateTextLayout.Execute(&InOwnerWidget.GetSlateWidget().Get(), TextStyle);
 
 	WrapTextAt = 0.0f;
@@ -275,7 +276,6 @@ void FSlateEditableTextLayout::SetHintText(const TAttribute<FText>& InHintText)
 	// If we have hint text that is either non-empty or bound to a delegate, we'll also need to make the hint text layout
 	if (HintText.IsBound() || !HintText.Get(FText::GetEmpty()).IsEmpty())
 	{
-		HintTextStyle = TextStyle;
 		HintTextLayout = MakeUnique<FSlateTextBlockLayout>(OwnerWidget->GetSlateWidgetPtr().Get(), HintTextStyle, TextLayout->GetTextShapingMethod(), TextLayout->GetTextFlowDirection(), CreateSlateTextLayout, HintMarshaller.ToSharedRef(), nullptr);
 		HintTextLayout->SetDebugSourceInfo(DebugSourceInfo);
 	}
@@ -321,6 +321,7 @@ int32 FSlateEditableTextLayout::GetNumSearchResults() const
 void FSlateEditableTextLayout::SetTextStyle(const FTextBlockStyle& InTextStyle)
 {
 	TextStyle = InTextStyle;
+	HintTextStyle = TextStyle;
 
 	TextLayout->SetDefaultTextStyle(TextStyle);
 	Marshaller->MakeDirty(); // will regenerate the text using the new default style
@@ -1649,6 +1650,9 @@ bool FSlateEditableTextLayout::HandleCarriageReturn(bool isRepeat)
 	{
 		// Always clear the local undo chain on commit.
 		ClearUndoStates();
+
+		// Make sure to update the text if there is any VK change that was not processed yet
+		UpdateTextChangedByVirtualKeyboard();
 
 		const FText EditedText = GetEditableText();
 
@@ -3180,6 +3184,14 @@ void FSlateEditableTextLayout::EndEditTransaction()
 		return;
 	}
 
+	if (!StateBeforeChangingText.IsSet())
+	{
+		// if OwnerWidget->IsTextReadOnly happens on the first transaction in BeginEditTransaction, the count is increased but the State is never being set so we should skip on the work
+		// if EndEditTransaction is getting called after the UndoState has been reset, probably by getting deleted
+		// before the call happens on another thread, there's no point in trying to close the transaction.
+		return;
+	}
+
 	// We're no longer changing text
 	const FText EditedText = GetEditableText();
 
@@ -3398,10 +3410,8 @@ bool FSlateEditableTextLayout::ComputeVolatility() const
 		|| LineHeightPercentage.IsBound();
 }
 
-void FSlateEditableTextLayout::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
+void FSlateEditableTextLayout::UpdateTextChangedByVirtualKeyboard()
 {
-	check(IsInGameThread());
-
 	if (bTextChangedByVirtualKeyboard)
 	{
 		SetEditableText(VirtualKeyboardText);
@@ -3409,6 +3419,13 @@ void FSlateEditableTextLayout::Tick(const FGeometry& AllottedGeometry, const dou
 		OwnerWidget->OnTextChanged(GetEditableText());
 		bTextChangedByVirtualKeyboard = false;
 	}
+}
+
+void FSlateEditableTextLayout::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
+{
+	check(IsInGameThread());
+
+	UpdateTextChangedByVirtualKeyboard();
 
 	if (bTextCommittedByVirtualKeyboard)
 	{
@@ -3559,7 +3576,6 @@ int32 FSlateEditableTextLayout::OnPaint(const FPaintArgs& Args, const FGeometry&
 		const FLinearColor ThisColorAndOpacity = TextStyle.ColorAndOpacity.GetColor(InWidgetStyle);
 
 		// Make sure the hint text is the correct color before we paint it
-		HintTextStyle = TextStyle;
 		HintTextStyle.ColorAndOpacity = FLinearColor(ThisColorAndOpacity.R, ThisColorAndOpacity.G, ThisColorAndOpacity.B, 0.35f);
 		HintTextLayout->OverrideTextStyle(HintTextStyle);
 
@@ -3855,6 +3871,13 @@ bool FSlateEditableTextLayout::FVirtualKeyboardEntry::IsMultilineEntry() const
 	check(IsInGameThread());
 
 	return OwnerLayout->OwnerWidget->IsMultiLineTextEdit();
+}
+
+bool FSlateEditableTextLayout::FVirtualKeyboardEntry::IsIntegratedKeyboardEnabled() const
+{
+	check(IsInGameThread());
+	
+	return OwnerLayout->OwnerWidget->IsIntegratedKeyboardEnabled();
 }
 
 

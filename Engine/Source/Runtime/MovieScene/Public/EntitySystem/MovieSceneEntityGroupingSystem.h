@@ -17,6 +17,8 @@
 
 #include "MovieSceneEntityGroupingSystem.generated.h"
 
+#define UE_API MOVIESCENE_API
+
 class UMovieSceneEntityGroupingSystem;
 
 namespace UE::MovieScene
@@ -35,21 +37,22 @@ struct CBatchGroupingPolicy
 /**
  * Utility class used by the grouping system's policies (see below) to manage groups.
  */
-struct MOVIESCENE_API FEntityGroupBuilder
+struct FEntityGroupBuilder
 {
-	FEntityGroupBuilder(UMovieSceneEntityGroupingSystem* InOwner, FEntityGroupingPolicyKey InPolicyKey);
+	UE_API FEntityGroupBuilder(UMovieSceneEntityGroupingSystem* InOwner, FEntityGroupingPolicyKey InPolicyKey);
 
 	/** Make a full group ID from an existing group index */
 	FEntityGroupID MakeGroupID(int32 GroupIndex) const { return FEntityGroupID(PolicyKey, GroupIndex); }
 	/** Make an invalid group ID that is associated with the policy key */
 	FEntityGroupID MakeInvalidGroupID() const { return FEntityGroupID(PolicyKey, INDEX_NONE); }
 	/** Add the entity to the given group. The entity must already have the group ID component. */
-	void AddEntityToGroup(const FMovieSceneEntityID& InEntity, const FEntityGroupID& InNewGroupID);
+	UE_API void AddEntityToGroup(const FMovieSceneEntityID& InEntity, const FEntityGroupID& InNewGroupID);
 	/** Remove the entity from the given group. The entity must already have the group ID component. */
-	bool RemoveEntityFromGroup(const FMovieSceneEntityID& InEntity, const FEntityGroupID& InPreviousGroupID);
+	UE_API void RemoveEntityFromGroup(const FMovieSceneEntityID& InEntity, const FEntityGroupID& InPreviousGroupID);
 
-	int32 AllocateGroupIndex();
-	void FreeGroupIndex(int32 InGroupIndex);
+	UE_API int32 AllocateGroupIndex();
+
+	UE_API void ReportUsedGroupIndex(int32 GroupIndex);
 
 private:
 	UMovieSceneEntityGroupingSystem* Owner;
@@ -62,9 +65,8 @@ private:
 struct IEntityGroupingHandler
 {
 	virtual ~IEntityGroupingHandler() {}
-	virtual void PreTask(FEntityGroupBuilder* Builder) {}
 	virtual void ProcessAllocation(FEntityAllocationIteratorItem Item, FReadEntityIDs EntityIDs, TWrite<FEntityGroupID> GroupIDs, FEntityGroupBuilder* Builder) = 0;
-	virtual void PostTask(bool bFreeGroupIDs, FEntityGroupBuilder* Builder) {}
+	virtual void OnGroupIndexFreed(int32 InGroupIndex) {}
 
 #if WITH_EDITOR
 	virtual void OnObjectsReplaced(const TMap<UObject*, UObject*>& ReplacementMap) = 0;
@@ -104,16 +106,14 @@ struct TEntityGroupingHandlerBase
 			// This group key isn't known to us... let's allocate a new group index for it.
 			// Try to find an available index first. Otherwise use a new high index.
 			GroupIndex = Builder->AllocateGroupIndex();
+			IndexToGroupKey.FindOrAdd(GroupIndex, InGroupKey);
 		}
 		else
 		{
 			// We know this group key, so we'll return the group index we already have
 			// associated with it. We just need to "revive" it in case it was scheduled
 			// for being freed.
-			if (EmptyGroupIndices.IsValidIndex(GroupIndex))
-			{
-				EmptyGroupIndices[GroupIndex] = false;
-			}
+			Builder->ReportUsedGroupIndex(GroupIndex);
 		}
 		return GroupIndex;
 	}
@@ -122,9 +122,7 @@ protected:
 
 	/** The group keys that we know about, mapped to their corresponding group index */
 	TMap<GroupKeyType, int32> GroupKeyToIndex;
-
-	/** The transient list of groups freed this frame */
-	TBitArray<> EmptyGroupIndices;
+	TMap<int32, GroupKeyType> IndexToGroupKey;
 };
 
 
@@ -147,38 +145,9 @@ struct TEntityGroupingHandlerImpl<GroupingPolicy, TIntegerSequence<int, Componen
 	{
 	}
 
-	/** Callback on the grouping policy invoked before all grouping happens this frame */
-	static void PreTaskImpl(void*, ...) {}
-	template <typename T> static void PreTaskImpl(T* InPolicy, FEntityGroupBuilder* Builder, decltype(&T::PreTask)* = 0)
-	{
-		InPolicy->PreTask(Builder);
-	}
-
-	virtual void PreTask(FEntityGroupBuilder* Builder) override
-	{
-		PreTaskImpl(&Policy, Builder);
-	}
-
-	/**
-	 * Callback on the grouping policy invoked before grouping happens for a given allocation.
-	 * If the callback returns false, this allocation will be skipped.
-	 */
-	static bool PreAllocationCallbackImpl(void*, ...) { return true; }
-	template <typename T> static bool PreAllocationCallbackImpl(T* InPolicy, FEntityAllocationIteratorItem Item, decltype(&T::PreProcessGroups)* = 0)
-	{
-		return InPolicy->PreProcessGroups(Item);
-	}
-
 	/** Process an allocation and group the entities found therein */
 	virtual void ProcessAllocation(FEntityAllocationIteratorItem Item,  FReadEntityIDs EntityIDs, TWrite<FEntityGroupID> GroupIDs, FEntityGroupBuilder* Builder) override
 	{
-		// Check if we should process this allocation.
-		const bool bProcessAllocation = PreAllocationCallbackImpl(&Policy, Item);
-		if (!bProcessAllocation)
-		{
-			return;
-		}
-
 		const FBuiltInComponentTypes* BuiltInComponents = FBuiltInComponentTypes::Get();
 		const FComponentMask& AllocationType = Item.GetAllocationType();
 		const bool bNeedsLink = AllocationType.Contains(BuiltInComponents->Tags.NeedsLink);
@@ -193,8 +162,6 @@ struct TEntityGroupingHandlerImpl<GroupingPolicy, TIntegerSequence<int, Componen
 		{
 			VisitUnlinkedEntities(Item, EntityIDs, GroupIDs, Builder);
 		}
-
-		PostAllocationCallbackImpl(&Policy, Item); //-V510
 	}
 	
 	void VisitLinkedEntities(FEntityAllocationIteratorItem Item, FReadEntityIDs EntityIDs, TWrite<FEntityGroupID> GroupIDs, FEntityGroupBuilder* Builder)
@@ -253,24 +220,7 @@ struct TEntityGroupingHandlerImpl<GroupingPolicy, TIntegerSequence<int, Componen
 
 			if (GroupID.HasGroup())
 			{
-				const bool bIsGroupEmpty = Builder->RemoveEntityFromGroup(EntityID, GroupID);
-				if (bIsGroupEmpty)
-				{
-					// The group is now empty, we can re-use its index for a new group... but we don't
-					// want to re-use it until later, because we could end up in two situations we
-					// want to avoid:
-					//
-					// 1) At the same time that a group is emptied of all its entities, new entities
-					//    come in that belong to that group because they generate the exact same key.
-					//    We want that group to effectively "persist" with the same index.
-					//
-					// 2) If we freed the index right away, we couldn't tell the difference between
-					//	  the above situation, and a brand new group that just happens to re-use the
-					//	  recently freed index.
-					//
-					this->EmptyGroupIndices.PadToNum(GroupID.GroupIndex + 1, false);
-					this->EmptyGroupIndices[GroupID.GroupIndex] = true;
-				}
+				Builder->RemoveEntityFromGroup(EntityID, GroupID);
 				// Leave the GroupID on the entity so that downstream systems can use it to track
 				// that this entity is leaving its group, but flag it so we don't re-free it.
 				ensure(!EnumHasAllFlags(GroupID.Flags , EEntityGroupFlags::RemovedFromGroup));
@@ -278,48 +228,12 @@ struct TEntityGroupingHandlerImpl<GroupingPolicy, TIntegerSequence<int, Componen
 			}
 		}
 	}
-	
-	/** Callback on the grouping policy invoked after a given allocation has been processed */
-	static void PostAllocationCallbackImpl(void*, ...) {}
-	template <typename T> static void PostAllocationCallbackImpl(T* InPolicy, FEntityAllocationIteratorItem Item, decltype(&T::PostProcessGroups)* = 0)
+
+	virtual void OnGroupIndexFreed(int32 GroupIndex) override
 	{
-		InPolicy->PostProcessGroups(Item);
-	}
-
-	static void PostTaskImpl(void*, ...){}
-	template <typename T> static void PostTaskImpl(T* InPolicy, FEntityGroupBuilder* Builder, bool bInFreeGroupIDs, decltype(&T::PostTask)* = 0)
-	{
-		InPolicy->PostTask(Builder, bInFreeGroupIDs);
-	}
-	
-	virtual void PostTask(bool bInFreeGroupIDs, FEntityGroupBuilder* Builder) override
-	{
-		if (bInFreeGroupIDs && this->EmptyGroupIndices.Find(true) != INDEX_NONE)
-		{
-			// Build a reverse lookup map to figure out which group keys we don't need anymore
-			// based on the group indices we have freed.
-			TMap<int32, GroupKeyType> GroupIndexToKey;
-			for (const TPair<GroupKeyType, int32>& Pair : this->GroupKeyToIndex)
-			{
-				GroupIndexToKey.Add(Pair.Value, Pair.Key);
-			}
-
-			// Free the indices we don't use anymore, and free the group key lookup entry too.
-			for (TConstSetBitIterator<> It(this->EmptyGroupIndices); It; ++It)
-			{
-				const GroupKeyType* GroupKey = GroupIndexToKey.Find(It.GetIndex());
-				if (ensure(GroupKey))
-				{
-					const int NumRemoved = this->GroupKeyToIndex.Remove(*GroupKey);
-					ensure(NumRemoved == 1);
-				}
-
-				Builder->FreeGroupIndex(It.GetIndex());
-			}
-			this->EmptyGroupIndices.Reset();
-		}
-
-		PostTaskImpl(&Policy, Builder, bInFreeGroupIDs);
+		GroupKeyType Key = this->IndexToGroupKey.FindChecked(GroupIndex);
+		ensure(this->IndexToGroupKey.Remove(GroupIndex) == 1);
+		ensure(this->GroupKeyToIndex.Remove(Key) == 1);
 	}
 
 #if WITH_EDITOR
@@ -343,6 +257,7 @@ struct TEntityGroupingHandlerImpl<GroupingPolicy, TIntegerSequence<int, Componen
 			if (ensure(bRemoved))
 			{
 				this->GroupKeyToIndex.Add(Pair.Value, GroupIndex);
+				this->IndexToGroupKey.Add(GroupIndex, Pair.Value);
 			}
 		}
 	}
@@ -399,8 +314,8 @@ struct TTupleGroupingPolicy
 } // namespace UE::MovieScene
 
 
-UCLASS()
-class MOVIESCENE_API UMovieSceneEntityGroupingSystem : public UMovieSceneEntitySystem
+UCLASS(MinimalAPI)
+class UMovieSceneEntityGroupingSystem : public UMovieSceneEntitySystem
 {
 public:
 
@@ -411,7 +326,7 @@ public:
 
 	GENERATED_BODY()
 
-	UMovieSceneEntityGroupingSystem(const FObjectInitializer& ObjInit);
+	UE_API UMovieSceneEntityGroupingSystem(const FObjectInitializer& ObjInit);
 
 	/**
 	 * Add a new grouping policy that will use the given components to make up a group key.
@@ -444,6 +359,12 @@ public:
 	template<typename GroupingPolicy, typename ...ComponentTypes>
 	FEntityGroupingPolicyKey AddGrouping(GroupingPolicy&& InPolicy, TComponentTypeID<ComponentTypes>... InComponents)
 	{
+		return AddGrouping(Forward<GroupingPolicy>(InPolicy), UE::MovieScene::FEntityComponentFilter(), InComponents...);
+	}
+
+	template<typename GroupingPolicy, typename ...ComponentTypes>
+	FEntityGroupingPolicyKey AddGrouping(GroupingPolicy&& InPolicy, UE::MovieScene::FEntityComponentFilter&& InComponentFilter, TComponentTypeID<ComponentTypes>... InComponents)
+	{
 		using namespace UE::MovieScene;
 
 		using NewGroupHandlerType = TEntityGroupingHandler<GroupingPolicy, ComponentTypes...>;
@@ -453,7 +374,8 @@ public:
 		const int32 HandlerIndex = GroupHandlers.Emplace();
 		FEntityGroupingHandlerInfo& HandlerInfo = GroupHandlers[HandlerIndex];
 		HandlerInfo.Handler.Emplace<NewGroupHandlerType>(MoveTemp(InPolicy), InComponents...);
-		HandlerInfo.ComponentMask = FComponentMask({ InComponents... });
+		HandlerInfo.ComponentFilter = MoveTemp(InComponentFilter);
+		HandlerInfo.ComponentFilter.All({ InComponents... });
 
 		FEntityGroupingPolicyKey NewPolicyKey{ HandlerIndex };
 		return NewPolicyKey;
@@ -472,24 +394,13 @@ public:
 	/**
 	 * Remove a previously added grouping policy.
 	 */
-	void RemoveGrouping(FEntityGroupingPolicyKey InPolicyKey);
-
-	/**
-	 * Get the list of entities in the given group.
-	 */
-	TArrayView<const UE::MovieScene::FMovieSceneEntityID> GetGroup(const FEntityGroupID& InGroupID) const;
+	UE_API void RemoveGrouping(FEntityGroupingPolicyKey InPolicyKey);
 
 	/**
 	 * Allocate a new group index used to uniquely identify a collection of entities that animate the same target.
 	 * Group indices are globally unique within this system, regardless of the 'type' of the target.
 	 */
-	int32 AllocateGroupIndex();
-
-
-	/**
-	 * Free a previously allocated group index. Must not be in use or present on any components to be freed.
-	 */
-	void FreeGroupIndex(int32 Index);
+	UE_API int32 AllocateGroupIndex(FEntityGroupingPolicyKey InPolicy);
 
 
 	/**
@@ -497,8 +408,10 @@ public:
 	 */
 	int32 NumGroups() const
 	{
-		return AllocatedGroupIndices.Num();
+		return AllocatedGroupIndices.GetMaxIndex();
 	}
+
+	void FreeEmptyGroups();
 
 private:
 
@@ -518,19 +431,24 @@ private:
 
 
 	/** The list of group indices in use */
-	TBitArray<> AllocatedGroupIndices;
+	TSparseArray<FEntityGroupingPolicyKey> AllocatedGroupIndices;
 
 	struct FEntityGroupInfo
 	{
-		TArray<UE::MovieScene::FMovieSceneEntityID> Entities;
+		int32 NumEntities = 0;
 	};
 
 	TMap<FEntityGroupID, FEntityGroupInfo> Groups;
 
+	TSparseArray<FEntityGroupID> EntityIDToGroup;
+
+	/** The transient list of groups freed this frame */
+	TBitArray<> EmptyGroupIndices;
+
 	struct FEntityGroupingHandlerInfo
 	{
 		TInlineValue<IEntityGroupingHandler, 256> Handler;
-		FComponentMask ComponentMask;
+		UE::MovieScene::FEntityComponentFilter ComponentFilter;
 	};
 
 	TSparseArray<FEntityGroupingHandlerInfo> GroupHandlers;
@@ -540,3 +458,5 @@ private:
 	friend struct UE::MovieScene::FEntityGroupBuilder;
 };
 
+
+#undef UE_API 

@@ -8,6 +8,7 @@
 #include "Engine/TextureStreamingTypes.h"
 #include "Components/PrimitiveComponent.h"
 #include "Containers/SortedMap.h"
+
 #include "MeshComponent.generated.h"
 
 class UMaterialInterface;
@@ -56,11 +57,28 @@ public:
 
 	/** Get the overlay material used by this instance */
 	UFUNCTION(BlueprintCallable, Category="Rendering|Material")
-	float GetOverlayMaterialMaxDrawDistance() const;
-	
+	ENGINE_API float GetOverlayMaterialMaxDrawDistance() const;
+
 	/** Change the overlay material max draw distance used by this instance */
 	UFUNCTION(BlueprintCallable, Category="Rendering|Material")
 	ENGINE_API void SetOverlayMaterialMaxDrawDistance(float InMaxDrawDistance);
+
+	/**
+	 * Translucent material to blend on top of this mesh. Mesh will be rendered twice - once with a base material and once with overlay material.
+	 * The difference with the  global OverlayMaterial is those are per material slot, if the entry is null or doesn't exist the global
+	 * OverlayMaterial will be use for sections using the material slot.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, AdvancedDisplay, Category=Rendering)
+	TArray<TObjectPtr<class UMaterialInterface>> MaterialSlotsOverlayMaterial;
+
+	/**
+	 * Fill the array with every material slot overlay material use by this instance.
+	 * 
+	 * If this component material slot overlay material will be used if not null.
+	 * If there is no valid component material slot overlay material, the mesh material slot overlay material will be used if not null.
+	 * If there is no valid asset material slot overlay material, a null entry will be set for the material slot overlay material.
+	 */
+	ENGINE_API void GetMaterialSlotsOverlayMaterial(TArray<TObjectPtr<class UMaterialInterface>>& OutMaterialSlotOverlayMaterials) const;
 
 #if WITH_EDITOR
 	/*
@@ -69,6 +87,12 @@ public:
 	 * 2. The override array must not end with a nullptr UMaterialInterface.
 	 */
 	ENGINE_API void CleanUpOverrideMaterials();
+
+	/*
+	 * Make sure the MaterialSlotsOverlayMaterial is using only the space it should use.
+	 * - The data should be only on existing mesh material slot.
+	 */
+	ENGINE_API void CleanUpMaterialSlotsOverlayMaterial();
 #endif
 
 	/** 
@@ -103,6 +127,14 @@ public:
 	 */
 	ENGINE_API virtual void SetTextureForceResidentFlag( bool bForceMiplevelsToBeResident );
 
+#if WITH_EDITOR
+	/**
+	 *	Set the bMarkAsEditorStreamingPool on all textures used by this component.
+	 *	@param bInMarkAsEditorStreamingPool		Whether textures should only be counted for the Editor pool stats.
+	 */
+	ENGINE_API void SetMarkTextureAsEditorStreamingPool(bool bInMarkAsEditorStreamingPool);
+#endif
+
 	/**
 	 *	Tell the streaming system to start loading all textures with all mip-levels.
 	 *	@param Seconds							Number of seconds to force all mip-levels to be resident
@@ -118,8 +150,8 @@ public:
 	 *  @return bool							True if streaming was successfully requested
 	 *	@param Seconds							Number of seconds to force all LODs to be resident
 	 */
-	UFUNCTION(BlueprintCallable, Category = "Rendering")
-	ENGINE_API virtual bool PrestreamMeshLODs( float Seconds ) { return false; }
+	UFUNCTION(BlueprintCallable, Category = "Rendering", meta=(ScriptName="PrestreamMeshLods;PrestreamMeshLODs"))
+	virtual bool PrestreamMeshLODs( float Seconds ) { return false; }
 
 	/**
 	 * Register a one-time callback that will be called when criteria met
@@ -156,16 +188,15 @@ public:
 #endif
 
 	/** Get the mesh paint texture set on this component. This does not take into account any transient override. */
-	ENGINE_API virtual UTexture* GetMeshPaintTexture() const { return nullptr; }
+	virtual UTexture* GetMeshPaintTexture() const { return nullptr; }
 	/** Set the mesh paint texture on this component. */
-	ENGINE_API virtual void SetMeshPaintTexture(UTexture* Texture) {}
+	virtual void SetMeshPaintTexture(UTexture* Texture) {}
 	/** Set a transient override mesh paint texture on this component. */
-	ENGINE_API virtual void SetMeshPaintTextureOverride(UTexture* OverrideTexture) {}
+	virtual void SetMeshPaintTextureOverride(UTexture* OverrideTexture) {}
 	/** Get the default coordinate index for painting to the mesh paint texture on this component. */
-	ENGINE_API virtual int32 GetMeshPaintTextureCoordinateIndex() const { return 0; }
+	virtual int32 GetMeshPaintTextureCoordinateIndex() const { return 0; }
 
 public:
-	/** Material parameter setting and caching */
 
 	/** Set all occurrences of Scalar Material Parameters with ParameterName in the set of materials of the SkeletalMesh to ParameterValue */
 	UFUNCTION(BlueprintCallable, Category = "Rendering|Material")
@@ -190,6 +221,15 @@ public:
 		FMaterialParameterCache* ParameterCache = MaterialParameterCache.Find(ParameterName);
 		return (ParameterCache ? ParameterCache->ScalarParameterDefaultValue : 0.f);
 	}
+
+	/** Retrieve the material slots overly materials assigned to this component */
+	ENGINE_API const TArray<TObjectPtr<UMaterialInterface>>& GetComponentMaterialSlotsOverlayMaterial() const;
+
+	/**
+	 * Get all default material slots overlay materials from the mesh.
+	 */
+	virtual void GetDefaultMaterialSlotsOverlayMaterial(TArray<TObjectPtr<UMaterialInterface>>& OutMaterialSlotOverlayMaterials) const { return; }
+
 protected:
 
 	//~ Begin UObject Interface.
@@ -207,7 +247,7 @@ protected:
 
 	/** Mark cache parameters map as dirty, cache will be rebuild once SetScalar/SetVector functions are called */
 	ENGINE_API void MarkCachedMaterialParameterNameIndicesDirty();
-	
+
 	/** Struct containing information about a given parameter name */
 	struct FMaterialParameterCache
 	{
@@ -221,8 +261,13 @@ protected:
 		float ScalarParameterDefaultValue = 0.f;
 	};
 
+public:
+
+	/** Whether or not to cache material parameter to speed up setting scalar or vector value on materials */
 	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadOnly, Category = MaterialParameters)
 	uint8 bEnableMaterialParameterCaching : 1;
+
+protected:
 
 	/** Flag whether or not the cached material parameter indices map is dirty (defaults to true, and is set from SetMaterial/Set(Skeletal)Mesh */
 	uint8 bCachedMaterialParameterIndicesAreDirty : 1;

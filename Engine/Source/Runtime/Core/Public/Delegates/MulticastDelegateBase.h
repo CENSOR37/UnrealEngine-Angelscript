@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "AutoRTFM.h"
 #include "CoreTypes.h"
 #include "Containers/ContainerAllocationPolicies.h"
 #include "Containers/Array.h"
@@ -106,7 +107,7 @@ public:
 	 *
 	 * @return	True if any functions are bound to InUserObject, false otherwise.
 	 */
-	inline bool IsBoundToObject( void const* InUserObject ) const
+	inline bool IsBoundToObject(FDelegateUserObjectConst InUserObject) const
 	{
 		FReadAccessScope ReadScope = GetReadAccessScope();
 
@@ -129,12 +130,12 @@ public:
 	 * @param InUserObject The object to remove all delegates for.
 	 * @return  The number of delegates successfully removed.
 	 */
-	int32 RemoveAll( const void* InUserObject )
+	int32 RemoveAll(FDelegateUserObjectConst InUserObject)
 	{
 		FWriteAccessScope WriteScope = GetWriteAccessScope();
 
 		int32 Result = 0;
-		if (InvocationListLockCount > 0)
+		if (ShouldSkipCompactionUnderAutoRTFM() || (InvocationListLockCount > 0))
 		{
 			for (UnicastDelegateType& DelegateBaseRef : InvocationList)
 			{
@@ -316,6 +317,16 @@ protected:
 	}
 
 private:
+
+	inline bool ShouldSkipCompactionUnderAutoRTFM() const
+	{
+		// As a performance optimization for the AutoRTFM runtime, we *always*
+		// skip compacting a multicast delegate when called via the AutoRTFM
+		// runtime. We skip calls both in the bodies of transactions themselves,
+		// and also those that are called as part of on-commit or on-abort calls.
+		return AutoRTFM::IsTransactional() || AutoRTFM::IsCommittingOrAborting();
+	}
+
 	/**
 	 * Removes any expired or deleted functions from the invocation list.
 	 *
@@ -323,6 +334,11 @@ private:
 	 */
 	void CompactInvocationList(bool CheckThreshold=false)
 	{
+		if (ShouldSkipCompactionUnderAutoRTFM())
+		{
+			return;
+		}
+
 		// if locked and no object, just return
 		if (InvocationListLockCount > 0)
 		{
@@ -346,7 +362,7 @@ private:
 			IDelegateInstance* DelegateInstance = DelegateBaseRef.GetDelegateInstanceProtected();
 			if (DelegateInstance == nullptr	|| DelegateInstance->IsCompactable())
 			{
-				InvocationList.RemoveAtSwap(InvocationListIndex);
+				InvocationList.RemoveAtSwap(InvocationListIndex, EAllowShrinking::No);
 			}
 			else
 			{
@@ -381,12 +397,22 @@ private:
 	/** Increments the lock counter for the invocation list. */
 	inline void LockInvocationList( ) const
 	{
+		if (ShouldSkipCompactionUnderAutoRTFM())
+		{
+			return;
+		}
+		
 		++InvocationListLockCount;
 	}
 
 	/** Decrements the lock counter for the invocation list. */
 	inline void UnlockInvocationList( ) const
 	{
+		if (ShouldSkipCompactionUnderAutoRTFM())
+		{
+			return;
+		}
+		
 		--InvocationListLockCount;
 	}
 

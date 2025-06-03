@@ -87,7 +87,7 @@ void SGraphNodeK2Composite::UpdateGraphNode()
 		[
 			SNew(SBorder)
 			.BorderImage( FAppStyle::GetBrush( "Graph.CollapsedNode.Body" ) )
-			.Padding(0)
+			.Padding(0.0f)
 			[
 				SNew(SOverlay)
 				+SOverlay::Slot()
@@ -111,7 +111,7 @@ void SGraphNodeK2Composite::UpdateGraphNode()
 						[
 							SNew(SBorder)
 							.BorderImage( FAppStyle::GetBrush("NoBorder") )  // Graph.CollapsedNode.ColorSpill
-							.Padding( FMargin(10,5,30,3) )
+							.Padding( FMargin(10.0f,5.0f,30.0f,3.0f) )
 							[
 								SNew(SVerticalBox)
 								+SVerticalBox::Slot()
@@ -172,8 +172,8 @@ void SGraphNodeK2Composite::UpdateGraphNode()
 	.IsGraphNodeHovered( this, &SGraphNode::IsHovered );
 
 	GetOrAddSlot( ENodeZone::TopCenter )
-	.SlotOffset( TAttribute<FVector2D>( CommentBubble.Get(), &SCommentBubble::GetOffset ))
-	.SlotSize( TAttribute<FVector2D>( CommentBubble.Get(), &SCommentBubble::GetSize ))
+	.SlotOffset2f( TAttribute<FVector2f>( CommentBubble.Get(), &SCommentBubble::GetOffset2f ))
+	.SlotSize2f( TAttribute<FVector2f>( CommentBubble.Get(), &SCommentBubble::GetSize2f ))
 	.AllowScaling( TAttribute<bool>( CommentBubble.Get(), &SCommentBubble::IsScalingAllowed ))
 	.VAlign( VAlign_Top )
 	[
@@ -279,7 +279,7 @@ TSharedRef<SWidget> SGraphNodeK2Composite::CreateNodeBody()
 			.BorderImage( FAppStyle::GetBrush("NoBorder") )
 			.HAlign(HAlign_Fill)
 			.VAlign(VAlign_Fill)
-			.Padding( FMargin(0,3) )
+			.Padding( FMargin(0.0f,3.0f) )
 			[
 				SNew(SHorizontalBox)
 				+SHorizontalBox::Slot()

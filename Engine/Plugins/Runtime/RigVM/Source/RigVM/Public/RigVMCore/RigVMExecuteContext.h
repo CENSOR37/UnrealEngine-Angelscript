@@ -34,6 +34,8 @@
 
 #include "RigVMExecuteContext.generated.h"
 
+#define UE_API RIGVM_API
+
 class URigVM;
 struct FRigVMDispatchFactory;
 struct FRigVMExecuteContext;
@@ -43,7 +45,7 @@ struct FRigVMLogSettings;
 extern RIGVM_API TAutoConsoleVariable<bool> CVarRigVMReportAllMessages;
 
 USTRUCT()
-struct RIGVM_API FRigVMSlice
+struct FRigVMSlice
 {
 public:
 
@@ -200,7 +202,7 @@ private:
 };
 
 USTRUCT()
-struct RIGVM_API FRigVMRuntimeSettings
+struct FRigVMRuntimeSettings
 {
 	GENERATED_BODY()
 
@@ -250,15 +252,28 @@ struct FRigVMExecuteContextFixLayout
 	virtual ~FRigVMExecuteContextFixLayout() = default;
 };
 
+// This structure is used for semantically describing a pin
+// on a RigVMStruct - but without any content. So rather than
+// adding an actual FRigVMExecuteContext this can be added as
+// the type for a pin and it won't use any memory.
+// To customize which FRigVMExecuteContext structure to use
+// on your node you can add the ExecuteContext=FMyExecuteContext
+// meta data tag on the USTRUCT macro.
+USTRUCT(BlueprintType)
+struct FRigVMExecutePin
+#if CPP
+	: public FRigVMExecuteContextFixLayout
+#endif
+{
+	GENERATED_BODY()
+};
+
 /**
  * The execute context is used for mutable nodes to
  * indicate execution order.
  */
 USTRUCT(BlueprintType, meta=(DisplayName="Execute Context"))
-struct FRigVMExecuteContext 
-#if CPP
-	: public FRigVMExecuteContextFixLayout
-#endif
+struct FRigVMExecuteContext : public FRigVMExecutePin
 {
 	GENERATED_BODY()
 
@@ -281,7 +296,7 @@ struct FRigVMExecuteContext
 		, DrawInterfacePtr(nullptr)
 		, DrawContainerPtr(nullptr)
 		, ToWorldSpaceTransform(FTransform::Identity)
-		, OwningComponent(nullptr)
+		, OwningObject(nullptr)
 		, OwningActor(nullptr)
 		, World(nullptr)
 		, Traits()
@@ -313,13 +328,13 @@ struct FRigVMExecuteContext
 		}
 	}
 
-	template <typename FmtType, typename... Types>
-	void Logf(const FRigVMLogSettings& InLogSettings, const FmtType& Fmt, Types... Args) const
+	template <typename... Types>
+	void Logf(const FRigVMLogSettings& InLogSettings, ::UE::Core::TCheckedFormatString<FString::FmtCharType, Types...> Fmt, Types... Args) const
 	{
 		Log(InLogSettings, FString::Printf(Fmt, Args...));
 	}
 
-	uint16 GetInstructionIndex() const { return InstructionIndex; }
+	int32 GetInstructionIndex() const { return InstructionIndex; }
 
 	uint32 GetNumExecutions() const { return NumExecutions; }
 
@@ -328,13 +343,16 @@ struct FRigVMExecuteContext
 	FName GetEventName() const { return EventName; }
 	void SetEventName(const FName& InName) { EventName = InName; }
 
-	double GetDeltaTime() const { return DeltaTime; }
+	template<typename T = double> requires std::is_floating_point_v<T>
+	T GetDeltaTime() const { return static_cast<T>(DeltaTime); }
 	void SetDeltaTime(double InDeltaTime) { DeltaTime = InDeltaTime; }
 
-	double GetAbsoluteTime() const { return AbsoluteTime; } 
+	template<typename T = double> requires std::is_floating_point_v<T>
+	T GetAbsoluteTime() const { return static_cast<T>(AbsoluteTime); } 
 	void SetAbsoluteTime(double InAbsoluteTime) { AbsoluteTime = InAbsoluteTime; }
 
-	double GetFramesPerSecond() const { return FramesPerSecond; } 
+	template<typename T = double> requires std::is_floating_point_v<T>
+	T GetFramesPerSecond() const { return static_cast<T>(FramesPerSecond); } 
 	void SetFramesPerSecond(double InFramesPerSecond) { FramesPerSecond = InFramesPerSecond; }
 
 #if WITH_EDITOR
@@ -345,17 +363,22 @@ struct FRigVMExecuteContext
 	/** The current transform going from rig (global) space to world space */
 	const FTransform& GetToWorldSpaceTransform() const { return ToWorldSpaceTransform; };
 
+	/** The current object this VM is owned by */
+	const UObject* GetOwningObject() const { return OwningObject; }
+
 	/** The current component this VM is owned by */
-	const USceneComponent* GetOwningComponent() const { return OwningComponent; }
-	
+	const USceneComponent* GetOwningComponent() const { return Cast<USceneComponent>(OwningObject); }
+
 	/** The current component this VM is owned by */
-	USceneComponent* GetMutableOwningComponent() const { return const_cast<USceneComponent*>(OwningComponent); }
+	USceneComponent* GetMutableOwningComponent() const { return const_cast<USceneComponent*>(Cast<USceneComponent>(OwningObject)); }
 
 	/** The current actor this VM is owned by */
 	const AActor* GetOwningActor() const { return OwningActor; }
 
 	/** The world this VM is running in */
 	const UWorld* GetWorld() const { return World; }
+
+	RIGVM_API void SetOwningObject(const UObject* InOwningObject);
 
 	RIGVM_API void SetOwningComponent(const USceneComponent* InOwningComponent);
 
@@ -487,7 +510,7 @@ protected:
 	
 	FName FunctionName;
 	
-	uint16 InstructionIndex;
+	int32 InstructionIndex;
 
 	uint32 NumExecutions;
 
@@ -514,8 +537,8 @@ protected:
 	/** The current transform going from rig (global) space to world space */
 	FTransform ToWorldSpaceTransform;
 
-	/** The current component this VM is owned by */
-	const USceneComponent* OwningComponent;
+	/** The current object (usually a component) this VM is owned by */
+	const UObject* OwningObject;
 
 	/** The current actor this VM is owned by */
 	const AActor* OwningActor;
@@ -559,7 +582,7 @@ struct TStructOpsTypeTraits<FRigVMExecuteContext> : public TStructOpsTypeTraitsB
 	};
 };
 
-struct RIGVM_API FRigVMExternalVariableRuntimeData
+struct FRigVMExternalVariableRuntimeData
 {
 	explicit FRigVMExternalVariableRuntimeData(uint8* InMemory)
 		: Memory(InMemory)
@@ -574,7 +597,7 @@ struct RIGVM_API FRigVMExternalVariableRuntimeData
  * indicate execution order.
  */
 USTRUCT(Blueprintable)
-struct RIGVM_API FRigVMExtendedExecuteContext
+struct FRigVMExtendedExecuteContext
 {
 	GENERATED_BODY()
 
@@ -601,24 +624,24 @@ struct RIGVM_API FRigVMExtendedExecuteContext
 		*this = InOther;
 	}
 
-	virtual ~FRigVMExtendedExecuteContext();
+	UE_API virtual ~FRigVMExtendedExecuteContext();
 
 	// /** Full context reset */
-	void Reset();
+	UE_API void Reset();
 
 	/** Resets VM execution state */
-	void ResetExecutionState();
+	UE_API void ResetExecutionState();
 
-	void CopyMemoryStorage(const FRigVMExtendedExecuteContext& Other);
+	UE_API void CopyMemoryStorage(const FRigVMExtendedExecuteContext& Other);
 
 	UE_DEPRECATED(5.4, "This function has been deprecated. Please, use CopyMemoryStorage with Context param.")
 	void CopyMemoryStorage(const FRigVMExtendedExecuteContext& Other, UObject* Outer) {}
 	UE_DEPRECATED(5.4, "This function has been deprecated. Please, use CopyMemoryStorage with Context param.")
 	static void CopyMemoryStorage(TObjectPtr<URigVMMemoryStorage>& TargetMemory, const TObjectPtr <URigVMMemoryStorage>& SourceMemory, UObject* Outer) {}
 
-	FRigVMExtendedExecuteContext& operator =(const FRigVMExtendedExecuteContext& Other);
+	UE_API FRigVMExtendedExecuteContext& operator =(const FRigVMExtendedExecuteContext& Other);
 
-	virtual void Initialize(const UScriptStruct* InScriptStruct);
+	UE_API virtual void Initialize(const UScriptStruct* InScriptStruct);
 
 	const UScriptStruct* GetContextPublicDataStruct() const
 	{
@@ -672,6 +695,7 @@ struct RIGVM_API FRigVMExtendedExecuteContext
 		Slices.Last().SetOffset(SliceOffsets[GetPublicData<>().InstructionIndex]);
 	}
 
+
 	void EndSlice()
 	{
 		ensure(Slices.Num() > 1);
@@ -686,7 +710,7 @@ struct RIGVM_API FRigVMExtendedExecuteContext
 		{
 			if(SliceOffsets.IsValidIndex(PoppedSlice.GetInstructionIndex()))
 			{
-				SliceOffsets[PoppedSlice.GetInstructionIndex()] += PoppedSlice.Num();
+				SliceOffsets[PoppedSlice.GetInstructionIndex()] += static_cast<uint16>(PoppedSlice.Num());
 			}
 		}
 	}
@@ -729,8 +753,7 @@ struct RIGVM_API FRigVMExtendedExecuteContext
 
 		if(InOutIndex < 0 || InOutIndex >= InArraySize)
 		{
-			static const TCHAR OutOfBoundsFormat[] = TEXT("Array Index (%d) out of bounds (count %d).");
-			GetPublicData<>().Logf(EMessageSeverity::Error, OutOfBoundsFormat, InOriginalIndex, InArraySize);
+			GetPublicData<>().Logf(EMessageSeverity::Error, TEXT("Array Index (%d) out of bounds (count %d)."), InOriginalIndex, InArraySize);
 			return false;
 		}
 		return true;
@@ -740,8 +763,10 @@ struct RIGVM_API FRigVMExtendedExecuteContext
 	{
 		if(InSize < 0 || InSize > GetPublicData<>().RuntimeSettings.MaximumArraySize)
 		{
-			static const TCHAR OutOfBoundsFormat[] = TEXT("Array Size (%d) larger than allowed maximum (%d).\nCheck VMRuntimeSettings in class settings.");
-			GetPublicData<>().Logf(EMessageSeverity::Error, OutOfBoundsFormat, InSize, GetPublicData<>().RuntimeSettings.MaximumArraySize);
+			GetPublicData<>().Logf(EMessageSeverity::Error,
+														 TEXT("Array Size (%d) larger than allowed maximum (%d).\nCheck VMRuntimeSettings in class settings."),
+														 InSize,
+														 GetPublicData<>().RuntimeSettings.MaximumArraySize);
 			return false;
 		}
 		return true;
@@ -767,6 +792,17 @@ struct RIGVM_API FRigVMExtendedExecuteContext
 	{
 		CachedMemoryHandles.Reset();
 		LazyBranchExecuteState.Reset();
+	}
+	
+	void UpdateInstanceMemory(FRigVMMemoryStorageStruct* InLiteralMemory)
+	{
+		if(CurrentVMMemory.IsEmpty())
+		{
+			CurrentVMMemory.SetNumUninitialized(3);
+		}
+		CurrentVMMemory[0] = &WorkMemoryStorage;
+		CurrentVMMemory[1] = InLiteralMemory;
+		CurrentVMMemory[2] = &DebugMemoryStorage;
 	}
 
 	uint32 GetNumExecutions() const
@@ -813,7 +849,7 @@ struct RIGVM_API FRigVMExtendedExecuteContext
 	FName CurrentEntryName = NAME_None;
 	bool bCurrentlyRunningRootEntry = false;
 
-	TArrayView<FRigVMMemoryStorageStruct*> CurrentVMMemory;
+	TArray<FRigVMMemoryStorageStruct*, TInlineAllocator<3>> CurrentVMMemory;
 
 #if WITH_EDITORONLY_DATA
 	// changes to the layout of cached memory array should be reflected in GetContainerIndex()
@@ -877,3 +913,5 @@ struct RIGVM_API FRigVMExtendedExecuteContext
 
 #endif // WITH_EDITOR
 };
+
+#undef UE_API

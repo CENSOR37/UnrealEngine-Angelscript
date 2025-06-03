@@ -5,6 +5,8 @@
 #include "WaterBodyActor.h"
 #include "WaterBodyLakeActor.generated.h"
 
+#define UE_API WATER_API
+
 class UBoxComponent;
 class ULakeCollisionComponent;
 
@@ -27,12 +29,12 @@ public:
 
 // ----------------------------------------------------------------------------------
 
-UCLASS(Blueprintable)
-class WATER_API AWaterBodyLake : public AWaterBody
+UCLASS(MinimalAPI, Blueprintable)
+class AWaterBodyLake : public AWaterBody
 {
 	GENERATED_UCLASS_BODY()
 protected:
-	virtual void PostLoad() override;
+	UE_API virtual void PostLoad() override;
 
 #if WITH_EDITORONLY_DATA
 	UPROPERTY()
@@ -40,6 +42,4 @@ protected:
 #endif
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif
+#undef UE_API

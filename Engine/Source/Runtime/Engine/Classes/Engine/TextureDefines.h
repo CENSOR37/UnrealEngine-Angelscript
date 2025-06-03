@@ -377,13 +377,13 @@ enum TextureCompressionSettings : int
 	TC_Default					UMETA(DisplayName = "Default (BC1 or BC3 with A)"),
 	TC_Normalmap				UMETA(DisplayName = "Normalmap (BC5)"),
 	TC_Masks					UMETA(DisplayName = "Masks (no sRGB)"),
-	TC_Grayscale				UMETA(DisplayName = "Grayscale (G8/16, RGB8 sRGB)"),
-	TC_Displacementmap			UMETA(DisplayName = "Displacementmap (G8/16)"),
+	TC_Grayscale				UMETA(DisplayName = "Grayscale (G8/16, RGB8 sRGB) from source R"),
+	TC_Displacementmap			UMETA(DisplayName = "Displacementmap (G8/16) from source A", ToolTip = "For Nanite displacement use TC_Alpha"),
 	TC_VectorDisplacementmap	UMETA(DisplayName = "VectorDisplacementmap (RGBA8)"),
 	TC_HDR						UMETA(DisplayName = "HDR (RGBA16F, no sRGB)"),
 	TC_EditorIcon				UMETA(DisplayName = "UserInterface2D (RGBA8)"),
-	TC_Alpha					UMETA(DisplayName = "Alpha (no sRGB, BC4)"),
-	TC_DistanceFieldFont		UMETA(DisplayName = "DistanceFieldFont (G8)"),
+	TC_Alpha					UMETA(DisplayName = "Alpha (no sRGB, BC4) from source R", ToolTip = "Single channel compressed; can also use for displacement and gray"),
+	TC_DistanceFieldFont		UMETA(DisplayName = "DistanceFieldFont (G8) from source A"),
 	TC_HDR_Compressed			UMETA(DisplayName = "HDR Compressed (RGB, BC6H)"),
 	TC_BC7						UMETA(DisplayName = "BC7 (RGBA)"),
 	TC_HalfFloat				UMETA(DisplayName = "Half Float (R16F)"),
@@ -398,7 +398,7 @@ enum TextureCompressionSettings : int
 UENUM()
 enum class ETextureSourceEncoding : uint8
 {
-	TSE_None		= 0 UMETA(DisplayName = "Default", ToolTip = "The source encoding is not overridden."),
+	TSE_None		= 0 UMETA(DisplayName = "None", ToolTip = "The source encoding is not overridden."),
 	TSE_Linear		= 1 UMETA(DisplayName = "Linear", ToolTip = "The source encoding is considered linear (before optional sRGB encoding is applied)."),
 	TSE_sRGB		= 2 UMETA(DisplayName = "sRGB", ToolTip = "sRGB source encoding to be linearized (before optional sRGB encoding is applied)."),
 	TSE_ST2084		= 3 UMETA(DisplayName = "ST 2084/PQ", ToolTip = "SMPTE ST 2084/PQ source encoding to be linearized (before optional sRGB encoding is applied)."),
@@ -512,12 +512,12 @@ namespace UE
 namespace TextureDefines
 {
 
-static FORCEINLINE bool IsHDR(ETextureSourceFormat Format)
+FORCEINLINE bool IsHDR(ETextureSourceFormat Format)
 {
 	return (Format == TSF_BGRE8 || Format == TSF_RGBA16F || Format == TSF_RGBA32F || Format == TSF_R16F || Format == TSF_R32F);
 }
 
-static FORCEINLINE bool IsHDR(TextureCompressionSettings CompressionSettings)
+FORCEINLINE bool IsHDR(TextureCompressionSettings CompressionSettings)
 {
 	switch(CompressionSettings)
 	{
@@ -532,7 +532,7 @@ static FORCEINLINE bool IsHDR(TextureCompressionSettings CompressionSettings)
 	}
 }
 
-static FORCEINLINE bool IsUncompressed(TextureCompressionSettings CompressionSettings)
+FORCEINLINE bool IsUncompressed(TextureCompressionSettings CompressionSettings)
 {
 	return (CompressionSettings == TC_Grayscale ||
 			CompressionSettings == TC_Displacementmap ||
@@ -546,7 +546,7 @@ static FORCEINLINE bool IsUncompressed(TextureCompressionSettings CompressionSet
 		);
 }
 
-static FORCEINLINE bool ShouldUseGreyScaleEditorVisualization(TextureCompressionSettings CompressionSettings)
+FORCEINLINE bool ShouldUseGreyScaleEditorVisualization(TextureCompressionSettings CompressionSettings)
 {
 	// these formats should do R -> RGB red to gray replication in Editor viz
 	return (CompressionSettings == TC_Grayscale ||

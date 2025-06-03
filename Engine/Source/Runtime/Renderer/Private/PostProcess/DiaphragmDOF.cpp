@@ -29,7 +29,7 @@
 namespace
 {
 
-DECLARE_GPU_STAT(DepthOfField)
+DECLARE_GPU_STAT(DepthOfField);
 
 TAutoConsoleVariable<int32> CVarDOFGatherResDivisor(
 	TEXT("r.DOF.Gather.ResolutionDivisor"), 2,
@@ -42,6 +42,18 @@ TAutoConsoleVariable<int32> CVarAccumulatorQuality(
 	TEXT("r.DOF.Gather.AccumulatorQuality"),
 	1,
 	TEXT("Controles the quality of the gathering accumulator.\n"),
+	ECVF_Scalability | ECVF_RenderThreadSafe);
+
+TAutoConsoleVariable<float> CVarGatherDistinctionLimit(
+	TEXT("r.DOF.Gather.DistinctionLimit"),
+	0.0,
+	TEXT("Bokeh that are not scattered but exceed this distinction limit are discarded instead of gathered.\n")
+	TEXT("Distinction is calculcated based on perceived brightness and radius.\n")
+	TEXT("This is used to reduce noise in gathered bokeh, without drawing additional scattered bokeh.\n")
+	TEXT("This can cause bokeh to become darker than they should be, which is a compromise for noise reduction.\n")
+	TEXT("See also: r.DOF.Scatter.NeighborCompareMaxColor \n")
+	TEXT("Set to 0 to disable.\n")
+	TEXT("(default: 0)"),
 	ECVF_Scalability | ECVF_RenderThreadSafe);
 
 TAutoConsoleVariable<int32> CVarEnableGatherBokehSettings(
@@ -138,10 +150,24 @@ TAutoConsoleVariable<int32> CVarDOFTemporalAAQuality(
 TAutoConsoleVariable<float> CVarScatterNeighborCompareMaxColor(
 	TEXT("r.DOF.Scatter.NeighborCompareMaxColor"),
 	10,
-	TEXT("Controles the linear color clamping upperbound applied before color of pixel and neighbors are compared.")
-	TEXT(" To low, and you may not scatter enough; to high you may scatter unnecessarily too much in highlights")
+	TEXT("Threshold used when deciding if a pixel should get scattered if it has a neighbor that is already getting scattered. \n")
+	TEXT("The linear color of the pixel and its neighbors are compared. If the difference is lower than this threshold, it is not scattered. \n")
+	TEXT("Too low, and you may not scatter enough, causing quality issues. Too high you may scatter unnecessarily too much in highlights, causing overdraw. \n")
+	TEXT("See also: r.DOF.Gather.DistinctionLimit \n")
 	TEXT(" (Default: 10)."),
 	ECVF_RenderThreadSafe);
+
+TAutoConsoleVariable<float> CVarCoCBilateralFilterStrength(
+	TEXT("r.DOF.TAA.CoCBilateralFilterStrength"),
+	0.0,
+	TEXT("If 1, a bilateral filter based on the circle-of-confusion is used to reject history in the pre-DoF TAA pass.\n")
+	TEXT("If 0, this is disabled.\n")
+	TEXT("When enabled, you may get stronger noise on edges of objects that separate foreground and background.\n")
+	TEXT("When disabled, you may get stronger ghosting along those same edges.\n")
+	TEXT(" (Default: 0)."),
+	ECVF_RenderThreadSafe);
+
+
 
 } // namespace
 
@@ -245,6 +271,15 @@ enum class EDiaphragmDOFGatherQuality
 	MAX,
 };
 
+/** Quality configurations for scattering passes. */
+enum class EDiaphragmDOFScatterQuality
+{
+	Medium,
+	High,
+
+	MAX,
+};
+
 /** Format of the LUT to generate. */
 enum class EDiaphragmDOFBokehLUTFormat
 {
@@ -278,6 +313,8 @@ const int32 kMaxMipLevelCount = 4;
 
 /** Minimum number of ring. */
 const int32 kMinGatheringRingCount = 3;
+
+const int32 kMaxGatheringRingCount = 5;
 
 /** Maximum number of ring for slight out of focus pass. Same as USH's MAX_RECOMBINE_ABS_COC_RADIUS. */
 const int32 kMaxSlightOutOfFocusCocRadius = 3;
@@ -429,11 +466,24 @@ public:
 
 	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
 	{
+		bool bSM5OrPreview = Parameters.Platform == SP_PCD3D_SM5 || FDataDrivenShaderPlatformInfo::GetIsPreviewPlatform(Parameters.Platform);
+
+		if (FDataDrivenShaderPlatformInfo::GetSupportsRealTypes(Parameters.Platform) == ERHIFeatureSupport::RuntimeGuaranteed)
+		{
+			OutEnvironment.CompilerFlags.Add(CFLAG_AllowRealTypes);
+		}
+		if (!bSM5OrPreview && FDataDrivenShaderPlatformInfo::GetSupportsWaveOperations(Parameters.Platform) != ERHIFeatureSupport::Unsupported)
+		{
+			OutEnvironment.SetDefine(TEXT("WAVE_OPS"), 1);
+		}
+
 		OutEnvironment.SetDefine(TEXT("COC_TILE_SIZE"), kCocTileSize);
 
 		// If on console, don't compile any dynamic CoC offset to avoid performance differences
 		const bool bIsConsole = FDataDrivenShaderPlatformInfo::GetIsConsole(Parameters.Platform);
 		OutEnvironment.SetDefine(TEXT("WITH_DYNAMIC_COC_OFFSET"), bIsConsole ? 0 : 1);
+
+		OutEnvironment.SetDefine(TEXT("MAX_MATTE_BOX_FLAGS"), (int)DiaphragmDOF::FPhysicalCocModel::MaxMatteBoxFlags);
 	}
 
 	FDiaphragmDOFShader() {}
@@ -489,7 +539,7 @@ class FDDOFDilateRadiusDim     : SHADER_PERMUTATION_RANGE_INT("DIM_DILATE_RADIUS
 class FDDOFDilateModeDim       : SHADER_PERMUTATION_ENUM_CLASS("DIM_DILATE_MODE", EDiaphragmDOFDilateCocMode);
 
 class FDDOFLayerProcessingDim  : SHADER_PERMUTATION_ENUM_CLASS("DIM_LAYER_PROCESSING", EDiaphragmDOFLayerProcessing);
-class FDDOFGatherRingCountDim  : SHADER_PERMUTATION_RANGE_INT("DIM_GATHER_RING_COUNT", kMinGatheringRingCount, 3);
+class FDDOFGatherRingCountDim  : SHADER_PERMUTATION_RANGE_INT("DIM_GATHER_RING_COUNT", kMinGatheringRingCount, kMaxGatheringRingCount - kMinGatheringRingCount + 1);
 class FDDOFGatherQualityDim    : SHADER_PERMUTATION_ENUM_CLASS("DIM_GATHER_QUALITY", EDiaphragmDOFGatherQuality);
 class FDDOFPostfilterMethodDim : SHADER_PERMUTATION_ENUM_CLASS("DIM_POSTFILTER_METHOD", EDiaphragmDOFPostfilterMethod);
 class FDDOFRGBColorBufferDim   : SHADER_PERMUTATION_BOOL("DIM_RGB_COLOR_BUFFER");
@@ -637,57 +687,45 @@ BEGIN_SHADER_PARAMETER_STRUCT(FDOFCommonShaderParameters, )
 END_SHADER_PARAMETER_STRUCT()
 
 
-BEGIN_SHADER_PARAMETER_STRUCT(FDOFCocModelShaderParameters, )
-	SHADER_PARAMETER(float, CocInfinityRadius)
-	SHADER_PARAMETER(float, CocInFocusRadius)
-	SHADER_PARAMETER_RDG_TEXTURE(Texture2D, DynamicRadiusOffsetLUT)
-	SHADER_PARAMETER_SAMPLER(SamplerState, DynamicRadiusOffsetLUTSampler)
-	SHADER_PARAMETER(uint32, bCocEnableDynamicRadiusOffset)
-	SHADER_PARAMETER(float, CocMinRadius)
-	SHADER_PARAMETER(float, CocMaxRadius)
-	SHADER_PARAMETER(float, CocSqueeze)
-	SHADER_PARAMETER(float, CocInvSqueeze)
-	SHADER_PARAMETER(float, DepthBlurRadius)
-	SHADER_PARAMETER(float, DepthBlurExponent)
-END_SHADER_PARAMETER_STRUCT()
-
-void SetCocModelParameters(
-	FRDGBuilder& GraphBuilder,
-	FDOFCocModelShaderParameters* OutParameters,
-	const DiaphragmDOF::FPhysicalCocModel& CocModel,
-	float CocRadiusBasis = 1.0f)
-{
-	OutParameters->CocInfinityRadius = CocRadiusBasis * CocModel.InfinityBackgroundCocRadius;
-	OutParameters->CocInFocusRadius = CocRadiusBasis * CocModel.InFocusRadius;
-	OutParameters->bCocEnableDynamicRadiusOffset = CocModel.bEnableDynamicOffset;
-	OutParameters->CocMinRadius = CocRadiusBasis * CocModel.MinForegroundCocRadius;
-	OutParameters->CocMaxRadius = CocRadiusBasis * CocModel.MaxBackgroundCocRadius;
-	OutParameters->CocSqueeze = CocModel.Squeeze;
-	OutParameters->CocInvSqueeze = 1.0f / CocModel.Squeeze;
-	OutParameters->DepthBlurRadius = CocRadiusBasis * CocModel.MaxDepthBlurRadius;
-	OutParameters->DepthBlurExponent = CocModel.DepthBlurExponent;
-
-	if (CocModel.DynamicRadiusOffsetLUT)
-	{
-		OutParameters->DynamicRadiusOffsetLUT = GraphBuilder.RegisterExternalTexture(CreateRenderTarget(CocModel.DynamicRadiusOffsetLUT, TEXT("DynamicRadiusOffsetLUT")));
-	}
-	else
-	{
-		const FRDGSystemTextures& SystemTextures = FRDGSystemTextures::Get(GraphBuilder);
-
-		OutParameters->DynamicRadiusOffsetLUT = SystemTextures.Black;
-	}
-
-	OutParameters->DynamicRadiusOffsetLUTSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Wrap>::GetRHI();
-}
-
-
 BEGIN_SHADER_PARAMETER_STRUCT(FDOFTileDecisionParameters, )
 	SHADER_PARAMETER(float, MinGatherRadius)
 	SHADER_PARAMETER(float, SlightOutOfFocusRadiusBoundary)
 END_SHADER_PARAMETER_STRUCT()
 
 } // namespace
+
+namespace DiaphragmDOF
+{
+	void SetCocModelParameters(
+		FRDGBuilder& GraphBuilder,
+		FDOFCocModelShaderParameters* OutParameters,
+		const FPhysicalCocModel& CocModel,
+		float CocRadiusBasis)
+	{
+		OutParameters->CocInfinityRadius = CocRadiusBasis * CocModel.InfinityBackgroundCocRadius;
+		OutParameters->CocInFocusRadius = CocRadiusBasis * CocModel.InFocusRadius;
+		OutParameters->bCocEnableDynamicRadiusOffset = CocModel.bEnableDynamicOffset;
+		OutParameters->CocMinRadius = CocRadiusBasis * CocModel.MinForegroundCocRadius;
+		OutParameters->CocMaxRadius = CocRadiusBasis * CocModel.MaxBackgroundCocRadius;
+		OutParameters->CocSqueeze = CocModel.Squeeze;
+		OutParameters->CocInvSqueeze = 1.0f / CocModel.Squeeze;
+		OutParameters->DepthBlurRadius = CocRadiusBasis * CocModel.MaxDepthBlurRadius;
+		OutParameters->DepthBlurExponent = CocModel.DepthBlurExponent;
+
+		if (CocModel.DynamicRadiusOffsetLUT)
+		{
+			OutParameters->DynamicRadiusOffsetLUT = GraphBuilder.RegisterExternalTexture(CreateRenderTarget(CocModel.DynamicRadiusOffsetLUT, TEXT("DynamicRadiusOffsetLUT")));
+		}
+		else
+		{
+			const FRDGSystemTextures& SystemTextures = FRDGSystemTextures::Get(GraphBuilder);
+
+			OutParameters->DynamicRadiusOffsetLUT = SystemTextures.Black;
+		}
+
+		OutParameters->DynamicRadiusOffsetLUTSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Wrap>::GetRHI();
+	}
+}
 
 
 // ---------------------------------------------------- Shaders
@@ -707,7 +745,7 @@ static FORCEINLINE int32 MaxGatheringRingCount(EShaderPlatform ShaderPlatform)
 {
 	if (IsPCPlatform(ShaderPlatform))
 	{
-		return 5;
+		return kMaxGatheringRingCount;
 	}
 	return 4;
 }
@@ -744,9 +782,8 @@ class FDiaphragmDOFSetupCS : public FDiaphragmDOFShader
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT_INCLUDE(FDOFCommonShaderParameters, CommonParameters)
-		SHADER_PARAMETER_STRUCT_INCLUDE(FDOFCocModelShaderParameters, CocModel)
+		SHADER_PARAMETER_STRUCT_INCLUDE(DiaphragmDOF::FDOFCocModelShaderParameters, CocModel)
 
-		SHADER_PARAMETER(FIntRect, ViewportRect)
 		SHADER_PARAMETER(FVector2f, CocRadiusBasis) // TODO: decompose
 
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, SceneColorTexture)
@@ -908,11 +945,23 @@ class FDiaphragmDOFReduceCS : public FDiaphragmDOFShader
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER(FIntRect, ViewportRect)
 		SHADER_PARAMETER(FVector2f, MaxInputBufferUV)
+		SHADER_PARAMETER(FVector4f, ScatteringViewportSize)
+		SHADER_PARAMETER(float, ScatteringScaling)
 		SHADER_PARAMETER(int32, MaxScatteringGroupCount)
 		SHADER_PARAMETER(float, PreProcessingToProcessingCocRadiusFactor)
+		SHADER_PARAMETER(float, BokehGatherDistinctionLimit)
 		SHADER_PARAMETER(float, MinScatteringCocRadius)
 		SHADER_PARAMETER(float, NeighborCompareMaxColor)
-		SHADER_PARAMETER(float, CocSqueeze)
+
+		SHADER_PARAMETER_STRUCT_INCLUDE(DiaphragmDOF::FDOFCocModelShaderParameters, CocModel)
+
+		SHADER_PARAMETER(FVector2f, SensorSize)
+		SHADER_PARAMETER(float, Aperture)
+		SHADER_PARAMETER(float, LensImageDistance)
+	
+		SHADER_PARAMETER(float, BarrelRadius)
+		SHADER_PARAMETER(float, BarrelLength)
+		SHADER_PARAMETER_ARRAY(FUintVector4, MatteBoxPlanes, [DiaphragmDOF::FPhysicalCocModel::MaxMatteBoxFlags])
 		
 		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, EyeAdaptationBuffer)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FDOFCommonShaderParameters, CommonParameters)
@@ -1139,6 +1188,11 @@ class FDiaphragmDOFGatherCS : public FDiaphragmDOFShader
 		SHADER_PARAMETER(float, MaxRecombineAbsCocRadius)
 		SHADER_PARAMETER(float, CocSqueeze)
 		SHADER_PARAMETER(float, CocInvSqueeze)
+		
+		SHADER_PARAMETER(float, Petzval)
+		SHADER_PARAMETER(float, PetzvalFalloffPower)
+		SHADER_PARAMETER(FVector2f, PetzvalExclusionBoxExtents)
+		SHADER_PARAMETER(float, PetzvalExclusionBoxRadius)
 
 		SHADER_PARAMETER_STRUCT_INCLUDE(FDOFTileDecisionParameters, TileDecisionParameters)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FDOFCommonShaderParameters, CommonParameters)
@@ -1208,10 +1262,14 @@ BEGIN_SHADER_PARAMETER_STRUCT(FDOFHybridScatterParameters, )
 	SHADER_PARAMETER(FVector4f, ViewportSize)
 	SHADER_PARAMETER(float, CocRadiusToCircumscribedRadius)
 	SHADER_PARAMETER(float, ScatteringScaling)
-	SHADER_PARAMETER(float, CocSqueeze)
-	SHADER_PARAMETER(float, CocInvSqueeze)
+	
+	SHADER_PARAMETER(float, Petzval)
+	SHADER_PARAMETER(float, PetzvalFalloffPower)
+	SHADER_PARAMETER(FVector2f, PetzvalExclusionBoxExtents)
+	SHADER_PARAMETER(float, PetzvalExclusionBoxRadius)
 	
 	SHADER_PARAMETER_STRUCT_INCLUDE(FDOFCommonShaderParameters, CommonParameters)
+	SHADER_PARAMETER_STRUCT_INCLUDE(DiaphragmDOF::FDOFCocModelShaderParameters, CocModel)
 	
 	SHADER_PARAMETER(FVector4f, ScatterOcclusionSize)
 	SHADER_PARAMETER_RDG_TEXTURE(Texture2D, ScatterOcclusion)
@@ -1221,15 +1279,25 @@ BEGIN_SHADER_PARAMETER_STRUCT(FDOFHybridScatterParameters, )
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, ScatterDrawList)
 	RDG_BUFFER_ACCESS(IndirectDrawParameter, ERHIAccess::IndirectArgs)
 
+	SHADER_PARAMETER(FVector2f, SensorSize)
+	SHADER_PARAMETER(float, Aperture)
+	SHADER_PARAMETER(float, LensImageDistance)
+	
+	SHADER_PARAMETER(float, BarrelRadius)
+	SHADER_PARAMETER(float, BarrelLength)
+	SHADER_PARAMETER_ARRAY(FUintVector4, MatteBoxPlanes, [DiaphragmDOF::FPhysicalCocModel::MaxMatteBoxFlags])
+
 	RENDER_TARGET_BINDING_SLOTS()
 END_SHADER_PARAMETER_STRUCT()
+
+class FDDOFScatterQualityDim	: SHADER_PERMUTATION_ENUM_CLASS("DIM_SCATTER_QUALITY", EDiaphragmDOFScatterQuality);
 
 class FDiaphragmDOFHybridScatterVS : public FDiaphragmDOFShader
 {
 	DECLARE_GLOBAL_SHADER(FDiaphragmDOFHybridScatterVS);
 	SHADER_USE_PARAMETER_STRUCT(FDiaphragmDOFHybridScatterVS, FDiaphragmDOFShader);
 
-	using FPermutationDomain = TShaderPermutationDomain<>;
+	using FPermutationDomain = TShaderPermutationDomain<FDDOFScatterQualityDim>;
 	using FParameters = FDOFHybridScatterParameters;
 
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
@@ -1240,6 +1308,14 @@ class FDiaphragmDOFHybridScatterVS : public FDiaphragmDOFShader
 		}
 		return FDiaphragmDOFShader::ShouldCompilePermutation(Parameters);
 	}
+
+	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
+	{
+		FDiaphragmDOFShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
+
+		OutEnvironment.SetDefine(TEXT("SCATTER_QUALITY_MEDIUM"), (int)EDiaphragmDOFScatterQuality::Medium);
+		OutEnvironment.SetDefine(TEXT("SCATTER_QUALITY_HIGH"), (int)EDiaphragmDOFScatterQuality::High);
+	}
 };
 
 class FDiaphragmDOFHybridScatterPS : public FDiaphragmDOFShader
@@ -1247,9 +1323,9 @@ class FDiaphragmDOFHybridScatterPS : public FDiaphragmDOFShader
 	DECLARE_GLOBAL_SHADER(FDiaphragmDOFHybridScatterPS);
 	SHADER_USE_PARAMETER_STRUCT(FDiaphragmDOFHybridScatterPS, FDiaphragmDOFShader);
 
-	class FBokehSimulationDim : SHADER_PERMUTATION_BOOL("DIM_BOKEH_SIMULATION");
+	class FBokehSimulationDim		: SHADER_PERMUTATION_BOOL("DIM_BOKEH_SIMULATION");
 
-	using FPermutationDomain = TShaderPermutationDomain<FDDOFLayerProcessingDim, FBokehSimulationDim, FDDOFScatterOcclusionDim>;
+	using FPermutationDomain = TShaderPermutationDomain<FDDOFLayerProcessingDim, FBokehSimulationDim, FDDOFScatterOcclusionDim, FDDOFScatterQualityDim>;
 	using FParameters = FDOFHybridScatterParameters;
 
 	static FPermutationDomain RemapPermutation(FPermutationDomain PermutationVector)
@@ -1282,7 +1358,18 @@ class FDiaphragmDOFHybridScatterPS : public FDiaphragmDOFShader
 		if (PermutationVector.Get<FDDOFLayerProcessingDim>() != EDiaphragmDOFLayerProcessing::ForegroundOnly &&
 			PermutationVector.Get<FDDOFLayerProcessingDim>() != EDiaphragmDOFLayerProcessing::BackgroundOnly) return false;
 
+		if (PermutationVector.Get<FDDOFScatterQualityDim>() != EDiaphragmDOFScatterQuality::Medium &&
+			PermutationVector.Get<FDDOFScatterQualityDim>() != EDiaphragmDOFScatterQuality::High) return false;
+
 		return FDiaphragmDOFShader::ShouldCompilePermutation(Parameters);
+	}
+
+	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
+	{
+		FDiaphragmDOFShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
+
+		OutEnvironment.SetDefine(TEXT("SCATTER_QUALITY_MEDIUM"), (int)EDiaphragmDOFScatterQuality::Medium);
+		OutEnvironment.SetDefine(TEXT("SCATTER_QUALITY_HIGH"), (int)EDiaphragmDOFScatterQuality::High);
 	}
 };
 
@@ -1315,7 +1402,7 @@ class FDiaphragmDOFRecombineCS : public FDiaphragmDOFShader
 	
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT_INCLUDE(FDOFCommonShaderParameters, CommonParameters)
-		SHADER_PARAMETER_STRUCT_INCLUDE(FDOFCocModelShaderParameters, CocModel)
+		SHADER_PARAMETER_STRUCT_INCLUDE(DiaphragmDOF::FDOFCocModelShaderParameters, CocModel)
 
 		SHADER_PARAMETER(FIntRect, ViewportRect)
 		SHADER_PARAMETER(FVector4f, ViewportSize)
@@ -1324,6 +1411,7 @@ class FDiaphragmDOFRecombineCS : public FDiaphragmDOFShader
 		SHADER_PARAMETER(FVector4f, SeparateTranslucencyBilinearUVMinMax)
 		SHADER_PARAMETER(int32, SeparateTranslucencyUpscaling)
 		SHADER_PARAMETER(float, EncodedCocRadiusToRecombineCocRadius)
+		SHADER_PARAMETER(float, MaxRecombineAbsCocRadius)
 		
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, BokehLUT)
 
@@ -1364,6 +1452,22 @@ IMPLEMENT_GLOBAL_SHADER(FDiaphragmDOFRecombineCS,        "/Engine/Private/Diaphr
 
 } // namespace
 
+namespace DiaphragmDOF
+{
+	class FDOFViewState
+	{
+	public:
+		TStaticArray<TRefCountPtr<IPooledRenderTarget>, (int)EDiaphragmDOFBokehLUTFormat::MAX> BokehLUTs;
+		FBokehModel BokehModel;
+
+		FDOFViewState()
+			: BokehLUTs()
+			, BokehModel()
+		{
+		}
+	};
+}
+
 bool DiaphragmDOF::IsEnabled(const FViewInfo& View)
 {
 	static const auto CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.DepthOfFieldQuality"));
@@ -1376,7 +1480,7 @@ bool DiaphragmDOF::IsEnabled(const FViewInfo& View)
 		View.Family->EngineShowFlags.DepthOfField &&
 		bDepthOfFieldRequestedByCVar &&
 		!(View.Family->EngineShowFlags.PathTracing && PathTracing::UsesReferenceDOF(View)) &&
-		((View.FinalPostProcessSettings.DepthOfFieldFstop > 0.f && View.FinalPostProcessSettings.DepthOfFieldFocalDistance > 0.f) || View.FinalPostProcessSettings.DepthOfFieldDepthBlurRadius > 0.f);
+		(View.FinalPostProcessSettings.DepthOfFieldFocalDistance > 0.f || View.FinalPostProcessSettings.DepthOfFieldDepthBlurRadius > 0.f);
 }
 
 bool DiaphragmDOF::AddPasses(
@@ -1475,7 +1579,32 @@ bool DiaphragmDOF::AddPasses(
 	CocModel.Compile(View);
 
 	FBokehModel BokehModel;
-	BokehModel.Compile(View);
+	BokehModel.Compile(View, CocModel);
+
+	FDOFViewState* DOFViewState = nullptr;
+	TStaticArray<bool, (int)EDiaphragmDOFBokehLUTFormat::MAX> HasCachedBokehLUT {};
+	if (View.ViewState)
+	{
+		if (!View.ViewState->DepthOfFieldState.IsValid())
+		{
+			View.ViewState->DepthOfFieldState = MakePimpl<FDOFViewState>();
+		}
+		DOFViewState = View.ViewState->DepthOfFieldState.Get();
+
+		if (DOFViewState->BokehModel != BokehModel)
+		{
+			for (int Index = 0; Index < (int)EDiaphragmDOFBokehLUTFormat::MAX; ++Index)
+			{
+				DOFViewState->BokehLUTs[Index] = nullptr;
+			}
+			DOFViewState->BokehModel = BokehModel;
+		}
+
+		for (int Index = 0; Index < (int)EDiaphragmDOFBokehLUTFormat::MAX; ++Index)
+		{
+			HasCachedBokehLUT[Index] = DOFViewState->BokehLUTs[Index] != nullptr;
+		}
+	}
 
 	// Prepare preprocessing TAA pass.
 	FTAAPassParameters TAAParameters(View);
@@ -1490,7 +1619,6 @@ bool DiaphragmDOF::AddPasses(
 		}
 		
 		TAAParameters.SetupViewRect(View, PrefilteringResolutionDivisor);
-		TAAParameters.TopLeftCornerViewRects();
 
 		TAAParameters.Quality = CVarDOFTemporalAAQuality.GetValueOnRenderThread() == 0 ? ETAAQuality::Medium : ETAAQuality::High;
 	}
@@ -1553,6 +1681,8 @@ bool DiaphragmDOF::AddPasses(
 		CVarEnableGatherBokehSettings.GetValueOnRenderThread() == 1);
 	const bool bEnableScatterBokehSettings = CVarEnableScatterBokehSettings.GetValueOnRenderThread() == 1;
 	const bool bEnableSlightOutOfFocusBokeh = bSupportGatheringBokehSimulation && bRecombineDoesSlightOutOfFocus && CVarEnableRecombineBokehSettings.GetValueOnRenderThread();
+
+	bool bEnableVignette = true;
 		
 	// Setup all the descriptors.
 	FRDGTextureDesc FullResDesc;
@@ -1611,11 +1741,9 @@ bool DiaphragmDOF::AddPasses(
 		PermutationVector.Set<FDiaphragmDOFShader::FAlphaChannelDim>(bProcessSceneAlpha);
 	
 		FIntPoint PassViewSize = FullResViewSize;
-		FIntPoint GroupSize(kDefaultGroupSize, kDefaultGroupSize);
 		if (bOutputFullResolution && bOutputHalfResolution)
 		{
 			PermutationVector.Set<FDiaphragmDOFSetupCS::FOutputResDivisor>(0);
-			GroupSize *= 2;
 		}
 		else if (bOutputFullResolution)
 		{
@@ -1635,7 +1763,6 @@ bool DiaphragmDOF::AddPasses(
 		{
 			PassParameters->CommonParameters = CommonParameters;
 			SetCocModelParameters(GraphBuilder, &PassParameters->CocModel, CocModel, EncodedCocRadiusBasis);
-			PassParameters->ViewportRect = FIntRect(FIntPoint::ZeroValue, PassViewSize);
 			PassParameters->SceneColorTexture = InputSceneColor;
 			PassParameters->SceneDepthTexture = SceneTextures.SceneDepthTexture;
 		
@@ -1661,7 +1788,7 @@ bool DiaphragmDOF::AddPasses(
 			}
 		}
 
-		FIntVector GroupCount = FComputeShaderUtils::GetGroupCount(PassViewSize, GroupSize);
+		FIntVector GroupCount = FComputeShaderUtils::GetGroupCount(PassViewSize, kDefaultGroupSize);
 
 		TShaderMapRef<FDiaphragmDOFSetupCS> ComputeShader(View.ShaderMap, PermutationVector);
 		FComputeShaderUtils::AddPass(
@@ -1694,6 +1821,7 @@ bool DiaphragmDOF::AddPasses(
 		TAAParameters.SceneVelocityTexture = SceneTextures.GBufferVelocityTexture;
 		TAAParameters.SceneColorInput = HalfResGatherInputTextures.SceneColor;
 		TAAParameters.SceneMetadataInput = HalfResGatherInputTextures.SeparateCoc;
+		TAAParameters.CoCBilateralFilterStrength = FMath::Clamp(CVarCoCBilateralFilterStrength.GetValueOnRenderThread(), 0.0f, 1.0f);
 
 		FTAAOutputs TAAOutputs = AddTemporalAAPass(
 			GraphBuilder,
@@ -1903,6 +2031,35 @@ bool DiaphragmDOF::AddPasses(
 		}
 	}
 
+	bool bMatteBoxActive = false;
+	TStaticArray<FUintVector4, FPhysicalCocModel::MaxMatteBoxFlags, SHADER_PARAMETER_ARRAY_ELEMENT_ALIGNMENT> MatteBoxPlanes;
+
+	for (int Index = 0; Index < FPhysicalCocModel::MaxMatteBoxFlags; ++Index)
+	{
+		float PlanePitch = (CocModel.MatteBoxFlags[Index].Pitch + 90.0f) * PI / 180.0;
+		float PlaneRoll = CocModel.MatteBoxFlags[Index].Roll * PI / 180.0;
+		float PlaneLength = CocModel.MatteBoxFlags[Index].Length;
+
+		float SinPlanePitch;
+		float CosPlanePitch;
+		float SinPlaneRoll;
+		float CosPlaneRoll;
+		float RcpSinPlanePitch;
+
+		FMath::SinCos(&SinPlanePitch, &CosPlanePitch, PlanePitch);
+		FMath::SinCos(&SinPlaneRoll, &CosPlaneRoll, PlaneRoll);
+		RcpSinPlanePitch = 1.0f / SinPlanePitch;
+
+		uint32 Packed0 = FVector2DHalf(SinPlanePitch, CosPlanePitch).AsUInt32();
+		uint32 Packed1 = FVector2DHalf(SinPlaneRoll, CosPlaneRoll).AsUInt32();
+		uint32 Packed2 = *reinterpret_cast<uint32*>(&RcpSinPlanePitch);
+		uint32 Packed3 = *reinterpret_cast<uint32*>(&PlaneLength);
+
+		MatteBoxPlanes[Index] = FUintVector4(Packed0, Packed1, Packed2, Packed3);
+		bMatteBoxActive = bMatteBoxActive || PlaneLength > 0;
+	}
+	bool bVignetteActive = CocModel.BarrelLength > 0 || bMatteBoxActive;
+
 	// Add the reduce pass
 	FDOFGatherInputTextures ReducedGatherInputTextures;
 	FRDGBufferRef DrawIndirectParametersBuffer = nullptr;
@@ -1997,7 +2154,12 @@ bool DiaphragmDOF::AddPasses(
 		{
 			DrawIndirectParametersBuffer = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateIndirectDesc<FRHIDrawIndexedIndirectParameters>(2), TEXT("DOFIndirectDrawParameters"));
 
-			FRDGBufferDesc DrawListDescs = FRDGBufferDesc::CreateStructuredDesc(sizeof(float) * 4, 5 * MaxScatteringGroupCount);
+			const uint32 PixelCountPerScatterGroup = 2 * 2;
+			const uint32 VignetteDataPerPixel = 3;
+			const uint32 ScatterDrawListDataPerPixel = 1 + VignetteDataPerPixel;
+			const uint32 ScatterDrawListGroupStride = 1 + (PixelCountPerScatterGroup * ScatterDrawListDataPerPixel);
+
+			FRDGBufferDesc DrawListDescs = FRDGBufferDesc::CreateStructuredDesc(sizeof(float) * 4, ScatterDrawListGroupStride * MaxScatteringGroupCount);
 			if (bForegroundHybridScattering)
 				ForegroundScatterDrawListBuffer = GraphBuilder.CreateBuffer(DrawListDescs, TEXT("DOF.ForegroundDrawList"));
 			if (bBackgroundHybridScattering)
@@ -2025,11 +2187,21 @@ bool DiaphragmDOF::AddPasses(
 			PassParameters->MaxInputBufferUV = FVector2f(
 				(PreprocessViewSize.X - 0.5f) / SrcSize.X,
 				(PreprocessViewSize.Y - 0.5f) / SrcSize.Y);
+			PassParameters->ScatteringViewportSize = FVector4f(GatheringViewSize.X, GatheringViewSize.Y, 1.0f / GatheringViewSize.X, 1.0f / GatheringViewSize.Y);
+			PassParameters->ScatteringScaling = float(GatheringViewSize.X) / float(PreprocessViewSize.X);
 			PassParameters->MaxScatteringGroupCount = MaxScatteringGroupCount;
 			PassParameters->PreProcessingToProcessingCocRadiusFactor = GatheringCocRadiusBasis / EncodedCocRadiusBasis;
+			PassParameters->BokehGatherDistinctionLimit = CVarGatherDistinctionLimit.GetValueOnRenderThread();
 			PassParameters->MinScatteringCocRadius = MinScatteringCocRadius;
 			PassParameters->NeighborCompareMaxColor = CVarScatterNeighborCompareMaxColor.GetValueOnRenderThread();
-			PassParameters->CocSqueeze = CocModel.Squeeze;
+			SetCocModelParameters(GraphBuilder, &PassParameters->CocModel, CocModel, float(GatheringViewSize.X));
+
+			PassParameters->LensImageDistance = 1.0f / (1.0f/CocModel.VerticalFocalLength - 1.0f/CocModel.FocusDistance);
+			PassParameters->SensorSize = FVector2f(CocModel.SensorWidth, CocModel.SensorHeight);
+			PassParameters->Aperture = CocModel.GetLensRadius().Y * 2.0f;
+			PassParameters->BarrelRadius = CocModel.BarrelRadius;
+			PassParameters->BarrelLength = bVignetteActive ? CocModel.BarrelLength : -1.0f;
+			PassParameters->MatteBoxPlanes = MatteBoxPlanes;
 			
 			PassParameters->EyeAdaptationBuffer = GraphBuilder.CreateSRV(GetEyeAdaptationBuffer(GraphBuilder, View));
 			PassParameters->CommonParameters = CommonParameters;
@@ -2167,6 +2339,12 @@ bool DiaphragmDOF::AddPasses(
 			FClearValueBinding::None,
 			TexCreate_ShaderResource | TexCreate_UAV);
 
+		// Retrieve cached BokehLUT from DOFViewState, if any
+		if (HasCachedBokehLUT[int32(LUTFormat)])
+		{
+			return GraphBuilder.RegisterExternalTexture(DOFViewState->BokehLUTs[int32(LUTFormat)], DebugNames[int32(LUTFormat)]);
+		}
+
 		FRDGTextureRef BokehLUT = GraphBuilder.CreateTexture(BokehLUTDesc, DebugNames[int32(LUTFormat)]);
 
 		FDiaphragmDOFBuildBokehLUTCS::FPermutationDomain PermutationVector;
@@ -2180,8 +2358,8 @@ bool DiaphragmDOF::AddPasses(
 		PassParameters->CocRadiusToIncircleRadius = BokehModel.CocRadiusToIncircleRadius;
 		PassParameters->DiaphragmBladeRadius = BokehModel.RoundedBlades.DiaphragmBladeRadius;
 		PassParameters->DiaphragmBladeCenterOffset = BokehModel.RoundedBlades.DiaphragmBladeCenterOffset;
-		PassParameters->CocSqueeze = CocModel.Squeeze;
-		PassParameters->CocInvSqueeze = 1.0f / CocModel.Squeeze;
+		PassParameters->CocSqueeze = BokehModel.Squeeze;
+		PassParameters->CocInvSqueeze = 1.0f / BokehModel.Squeeze;
 		PassParameters->BokehLUTOutput = GraphBuilder.CreateUAV(BokehLUT);
 			
 		TShaderMapRef<FDiaphragmDOFBuildBokehLUTCS> ComputeShader(View.ShaderMap, PermutationVector);
@@ -2195,6 +2373,11 @@ bool DiaphragmDOF::AddPasses(
 			ComputeShader,
 			PassParameters,
 			FComputeShaderUtils::GetGroupCount(BokehLUTDesc.Extent, kDefaultGroupSize));
+
+		if (DOFViewState)
+		{
+			GraphBuilder.QueueTextureExtraction(BokehLUT, &DOFViewState->BokehLUTs[int32(LUTFormat)]);
+		}
 
 		return BokehLUT;
 	};
@@ -2241,6 +2424,7 @@ bool DiaphragmDOF::AddPasses(
 			FDOFConvolutionTextures* ConvolutionOutputTextures,
 			FRDGTextureRef* ScatterOcclusionTexture)
 		{
+
 			bool bUsesScatterOcclusionTexture =
 				ConvolutionSettings.QualityConfig == EDiaphragmDOFGatherQuality::HighQualityWithHybridScatterOcclusion ||
 				ConvolutionSettings.QualityConfig == EDiaphragmDOFGatherQuality::Cinematic;
@@ -2316,11 +2500,8 @@ bool DiaphragmDOF::AddPasses(
 			FVector2f ConsiderCocRadiusAffineTransformation1 = kContantlyPassingAffineTransformation;
 			FVector2f ConsiderAbsCocRadiusAffineTransformation = kContantlyPassingAffineTransformation;
 			{
-				// Gathering scalability.
-				const float GatheringScalingDownFactor = float(PreprocessViewSize.X) / float(GatheringViewSize.X);
-
 				// Coc radius considered.
-				const float RecombineCocRadiusBorder = GatheringScalingDownFactor * (kMaxSlightOutOfFocusCocRadius - 1.0f);
+				const float RecombineCocRadiusBorder = kMaxSlightOutOfFocusCocRadius - 1.0f;
 
 				if (ConvolutionSettings.LayerProcessing == EDiaphragmDOFLayerProcessing::ForegroundOnly)
 				{
@@ -2346,7 +2527,7 @@ bool DiaphragmDOF::AddPasses(
 				else if (ConvolutionSettings.LayerProcessing == EDiaphragmDOFLayerProcessing::SlightOutOfFocus)
 				{
 					ConsiderAbsCocRadiusAffineTransformation = GenerateSaturatedAffineTransformation(
-						RecombineCocRadiusBorder + GatheringScalingDownFactor * 1.0f, RecombineCocRadiusBorder);
+						RecombineCocRadiusBorder + 1.0f, RecombineCocRadiusBorder);
 				}
 				else
 				{
@@ -2368,12 +2549,17 @@ bool DiaphragmDOF::AddPasses(
 				float(SrcSize.X * GatheringViewSize.X) / float(PreprocessViewSize.X),
 				float(SrcSize.Y * GatheringViewSize.Y) / float(PreprocessViewSize.Y));
 			PassParameters->MipBias = FMath::Log2(float(PreprocessViewSize.X) / float(GatheringViewSize.X));
-			PassParameters->MaxRecombineAbsCocRadius = float(kMaxSlightOutOfFocusCocRadius) / (GatheringCocRadiusBasis / EncodedCocRadiusBasis);
+			PassParameters->MaxRecombineAbsCocRadius = float(kMaxSlightOutOfFocusCocRadius);
 			PassParameters->CocSqueeze = CocModel.Squeeze;
 			PassParameters->CocInvSqueeze = 1.0f / CocModel.Squeeze;
+			
+			PassParameters->Petzval = CocModel.Petzval;
+			PassParameters->PetzvalFalloffPower = CocModel.PetzvalFalloffPower;
+			PassParameters->PetzvalExclusionBoxExtents = CocModel.PetzvalExclusionBoxExtents;
+			PassParameters->PetzvalExclusionBoxRadius = CocModel.PetzvalExclusionBoxRadius;
 
-			PassParameters->TileDecisionParameters.MinGatherRadius = PassParameters->MaxRecombineAbsCocRadius - 1;
-			PassParameters->TileDecisionParameters.SlightOutOfFocusRadiusBoundary = float(kMaxSlightOutOfFocusCocRadius) / (GatheringCocRadiusBasis / EncodedCocRadiusBasis);
+			PassParameters->TileDecisionParameters.MinGatherRadius = float(kMaxSlightOutOfFocusCocRadius) - 1;
+			PassParameters->TileDecisionParameters.SlightOutOfFocusRadiusBoundary = float(kMaxSlightOutOfFocusCocRadius);
 			PassParameters->CommonParameters = CommonParameters;
 		
 			PassParameters->GatherInputSize = FVector4f(SrcSize.X, SrcSize.Y, 1.0f / SrcSize.X, 1.0f / SrcSize.Y);
@@ -2447,7 +2633,7 @@ bool DiaphragmDOF::AddPasses(
 			PermutationVector.Set<FDiaphragmDOFPostfilterCS::FTileOptimization>(true); // TODO
 			PermutationVector = FDiaphragmDOFPostfilterCS::RemapPermutationVector(PermutationVector);
 			
-			float MaxRecombineAbsCocRadius = 3.0 * float(PreprocessViewSize.X) / float(GatheringViewSize.X);
+			float MaxRecombineAbsCocRadius = float(kMaxSlightOutOfFocusCocRadius);
 
 			FDiaphragmDOFPostfilterCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FDiaphragmDOFPostfilterCS::FParameters>();
 			PassParameters->ViewportRect = FIntRect(0, 0, GatheringViewSize.X, GatheringViewSize.Y);
@@ -2503,22 +2689,39 @@ bool DiaphragmDOF::AddPasses(
 			bool bIsForeground = ConvolutionSettings.LayerProcessing == EDiaphragmDOFLayerProcessing::ForegroundOnly;
 			int32 DrawIndirectParametersOffset = bIsForeground ? 0 : 1;
 
-			FDiaphragmDOFHybridScatterPS::FPermutationDomain PermutationVector;
-			PermutationVector.Set<FDDOFLayerProcessingDim>(ConvolutionSettings.LayerProcessing);
-			PermutationVector.Set<FDiaphragmDOFHybridScatterPS::FBokehSimulationDim>(ScatteringBokehLUT ? true : false);
-			PermutationVector.Set<FDDOFScatterOcclusionDim>(ScatterOcclusionTexture ? true : false);
-			PermutationVector = FDiaphragmDOFHybridScatterPS::RemapPermutation(PermutationVector);
+			EDiaphragmDOFScatterQuality Quality {};
+			if (ConvolutionSettings.QualityConfig >= EDiaphragmDOFGatherQuality::HighQuality)
+			{
+				Quality = EDiaphragmDOFScatterQuality::High;
+			}
+			else
+			{
+				Quality = EDiaphragmDOFScatterQuality::Medium;
+			}
 
-			TShaderMapRef<FDiaphragmDOFHybridScatterVS> VertexShader(View.ShaderMap);
-			TShaderMapRef<FDiaphragmDOFHybridScatterPS> PixelShader(View.ShaderMap, PermutationVector);
+			FDiaphragmDOFHybridScatterVS::FPermutationDomain VSPermutationVector;
+			VSPermutationVector.Set<FDDOFScatterQualityDim>(Quality);
+
+			FDiaphragmDOFHybridScatterPS::FPermutationDomain PSPermutationVector;
+			PSPermutationVector.Set<FDDOFLayerProcessingDim>(ConvolutionSettings.LayerProcessing);
+			PSPermutationVector.Set<FDiaphragmDOFHybridScatterPS::FBokehSimulationDim>(ScatteringBokehLUT ? true : false);
+			PSPermutationVector.Set<FDDOFScatterOcclusionDim>(ScatterOcclusionTexture ? true : false);
+			PSPermutationVector.Set<FDDOFScatterQualityDim>(Quality);
+			PSPermutationVector = FDiaphragmDOFHybridScatterPS::RemapPermutation(PSPermutationVector);
+
+			TShaderMapRef<FDiaphragmDOFHybridScatterVS> VertexShader(View.ShaderMap, VSPermutationVector);
+			TShaderMapRef<FDiaphragmDOFHybridScatterPS> PixelShader(View.ShaderMap, PSPermutationVector);
 
 			FDOFHybridScatterParameters* PassParameters = GraphBuilder.AllocParameters<FDOFHybridScatterParameters>();
 			PassParameters->ViewportSize = FVector4f(GatheringViewSize.X, GatheringViewSize.Y, 1.0f / GatheringViewSize.X, 1.0f / GatheringViewSize.Y);
 			PassParameters->CocRadiusToCircumscribedRadius = BokehModel.CocRadiusToCircumscribedRadius;
 			PassParameters->ScatteringScaling = float(GatheringViewSize.X) / float(PreprocessViewSize.X);
-			PassParameters->CocSqueeze = CocModel.Squeeze;
-			PassParameters->CocInvSqueeze = 1.0 / CocModel.Squeeze;
+			PassParameters->Petzval = CocModel.Petzval;
+			PassParameters->PetzvalFalloffPower = CocModel.PetzvalFalloffPower;
+			PassParameters->PetzvalExclusionBoxExtents = CocModel.PetzvalExclusionBoxExtents;
+			PassParameters->PetzvalExclusionBoxRadius = CocModel.PetzvalExclusionBoxRadius;
 			PassParameters->CommonParameters = CommonParameters;
+			SetCocModelParameters(GraphBuilder, &PassParameters->CocModel, CocModel, float(GatheringViewSize.X));
 			PassParameters->BokehLUT = ScatteringBokehLUT;
 			PassParameters->ScatterOcclusionSize = FVector4f(RefBufferSize.X, RefBufferSize.Y, 1.0f / RefBufferSize.X, 1.0f / RefBufferSize.Y);
 			PassParameters->ScatterOcclusion = ScatterOcclusionTexture;
@@ -2527,13 +2730,21 @@ bool DiaphragmDOF::AddPasses(
 			PassParameters->RenderTargets[0] = FRenderTargetBinding(
 				ConvolutionTextures->SceneColor, ERenderTargetLoadAction::ELoad);
 
+			PassParameters->LensImageDistance = 1.0f / (1.0f/CocModel.VerticalFocalLength - 1.0f/CocModel.FocusDistance);
+			PassParameters->SensorSize = FVector2f(CocModel.SensorWidth, CocModel.SensorHeight);
+			PassParameters->Aperture = CocModel.GetLensRadius().Y * 2.0f;
+				
+			PassParameters->BarrelRadius = CocModel.BarrelRadius;
+			PassParameters->BarrelLength = bVignetteActive ? CocModel.BarrelLength : -1.0f;
+			PassParameters->MatteBoxPlanes = MatteBoxPlanes;
+
 			ClearUnusedGraphResources(VertexShader, PixelShader, PassParameters);
 
 			GraphBuilder.AddPass(
 				RDG_EVENT_NAME("DOF IndirectScatter(%s Bokeh=%s Occlusion=%s) %dx%d",
 					GetEventName(bIsForeground ? EDiaphragmDOFLayerProcessing::ForegroundOnly : EDiaphragmDOFLayerProcessing::BackgroundOnly),
-					PermutationVector.Get<FDiaphragmDOFHybridScatterPS::FBokehSimulationDim>() ? TEXT("Generic") : TEXT("None"),
-					PermutationVector.Get<FDDOFScatterOcclusionDim>() ? TEXT("Yes") : TEXT("No"),
+					PSPermutationVector.Get<FDiaphragmDOFHybridScatterPS::FBokehSimulationDim>() ? TEXT("Generic") : TEXT("None"),
+					PSPermutationVector.Get<FDDOFScatterOcclusionDim>() ? TEXT("Yes") : TEXT("No"),
 					GatheringViewSize.X, GatheringViewSize.Y),
 				PassParameters,
 				ERDGPassFlags::Raster,
@@ -2576,6 +2787,20 @@ bool DiaphragmDOF::AddPasses(
 			});
 		}; // AddHybridScatterPass()
 
+		struct FDOFPassDescriptor
+		{
+			FConvolutionSettings ConvolutionSettings;
+			FRDGTextureRef BokehLUT;
+			FDOFConvolutionTextures* ConvolutionTextures;
+			FRDGBufferRef ScatterDrawList;
+			FRDGTextureRef ScatterOcclusionTexture = nullptr;
+
+			uint32 bDoGather : 1;
+			uint32 bDoPostFilter : 1;
+			uint32 bDoScatter : 1;
+		};
+		TArray<FDOFPassDescriptor, TInlineAllocator<4>> Passes;
+
 		// Wire foreground gathering passes.
 		if (bGatherForeground)
 		{
@@ -2593,12 +2818,16 @@ bool DiaphragmDOF::AddPasses(
 				ConvolutionSettings.QualityConfig = EDiaphragmDOFGatherQuality::LowQualityAccumulator;
 			}
 
-			FRDGTextureRef ScatterOcclusionTexture = nullptr;
-			AddGatherPass(ConvolutionSettings, GatheringBokehLUT, &ForegroundConvolutionTextures, &ScatterOcclusionTexture);
-			AddPostFilterPass(ConvolutionSettings, &ForegroundConvolutionTextures);
-
-			if (bForegroundHybridScattering)
-				AddHybridScatterPass(ConvolutionSettings, &ForegroundConvolutionTextures, ScatterOcclusionTexture, ForegroundScatterDrawListBuffer);
+			Passes.Emplace(FDOFPassDescriptor {
+				.ConvolutionSettings = ConvolutionSettings,
+				.BokehLUT = GatheringBokehLUT,
+				.ConvolutionTextures = &ForegroundConvolutionTextures,
+				.ScatterDrawList = ForegroundScatterDrawListBuffer,
+				
+				.bDoGather = true,
+				.bDoPostFilter = true,
+				.bDoScatter = bForegroundHybridScattering
+			});
 		}
 
 		// Wire hole filling gathering passes.
@@ -2609,8 +2838,15 @@ bool DiaphragmDOF::AddPasses(
 			ConvolutionSettings.PostfilterMethod = PostfilterMethod;
 			ConvolutionSettings.RingCount = HalfResRingCount;
 			
-			FRDGTextureRef ScatterOcclusionTexture = nullptr;
-			AddGatherPass(ConvolutionSettings, /* BokehLUT = */ nullptr, &ForegroundHoleFillingConvolutionTextures, &ScatterOcclusionTexture);
+			Passes.Emplace(FDOFPassDescriptor {
+				.ConvolutionSettings = ConvolutionSettings,
+				.BokehLUT = nullptr,
+				.ConvolutionTextures = &ForegroundHoleFillingConvolutionTextures,
+				
+				.bDoGather = true,
+				.bDoPostFilter = false,
+				.bDoScatter = false
+			});
 		}
 		
 		// Gather slight out of focus.
@@ -2624,11 +2860,15 @@ bool DiaphragmDOF::AddPasses(
 			// Number of rings is dynamic in shader.
 			ConvolutionSettings.RingCount = kMinGatheringRingCount;
 
-			FRDGTextureRef ScatterOcclusionTexture = nullptr;
-			AddGatherPass(
-				ConvolutionSettings,
-				/* BokehLUT = */ bEnableSlightOutOfFocusBokeh ? ScatteringBokehLUT : nullptr,
-				&SlightOutOfFocusConvolutionTextures, &ScatterOcclusionTexture);
+			Passes.Emplace(FDOFPassDescriptor {
+				.ConvolutionSettings = ConvolutionSettings,
+				.BokehLUT = bEnableSlightOutOfFocusBokeh ? ScatteringBokehLUT : nullptr,
+				.ConvolutionTextures = &SlightOutOfFocusConvolutionTextures,
+				
+				.bDoGather = true,
+				.bDoPostFilter = false,
+				.bDoScatter = false
+			});
 		}
 
 		// Wire background gathering passes.
@@ -2656,12 +2896,50 @@ bool DiaphragmDOF::AddPasses(
 				}
 			}
 			
-			FRDGTextureRef ScatterOcclusionTexture = nullptr;
-			AddGatherPass(ConvolutionSettings, GatheringBokehLUT, &BackgroundConvolutionTextures, &ScatterOcclusionTexture);
-			AddPostFilterPass(ConvolutionSettings, &BackgroundConvolutionTextures);
+			Passes.Emplace(FDOFPassDescriptor {
+				.ConvolutionSettings = ConvolutionSettings,
+				.BokehLUT = GatheringBokehLUT,
+				.ConvolutionTextures = &BackgroundConvolutionTextures,
+				.ScatterDrawList = BackgroundScatterDrawListBuffer,
+				
+				.bDoGather = true,
+				.bDoPostFilter = true,
+				.bDoScatter = bBackgroundHybridScattering
+			});
+		}
+
+		const bool bAvoidPSOSwitch = true;
+		if (bAvoidPSOSwitch)
+		{
+			for (FDOFPassDescriptor& Pass : Passes)
+			{
+				if (Pass.bDoGather)
+					AddGatherPass(Pass.ConvolutionSettings, Pass.BokehLUT, Pass.ConvolutionTextures, &Pass.ScatterOcclusionTexture);
+			}
+			for (FDOFPassDescriptor& Pass : Passes)
+			{
+				if (Pass.bDoPostFilter)
+					AddPostFilterPass(Pass.ConvolutionSettings, Pass.ConvolutionTextures);
+			}
+			for (FDOFPassDescriptor& Pass : Passes)
+			{
+				if (Pass.bDoScatter)
+					AddHybridScatterPass(Pass.ConvolutionSettings, Pass.ConvolutionTextures, Pass.ScatterOcclusionTexture, Pass.ScatterDrawList);
+			}
+		}
+		else
+		{
+			for (FDOFPassDescriptor& Pass : Passes)
+			{
+				if (Pass.bDoGather)
+					AddGatherPass(Pass.ConvolutionSettings, Pass.BokehLUT, Pass.ConvolutionTextures, &Pass.ScatterOcclusionTexture);
+
+				if (Pass.bDoPostFilter)
+					AddPostFilterPass(Pass.ConvolutionSettings, Pass.ConvolutionTextures);
 			
-			if (bBackgroundHybridScattering)
-				AddHybridScatterPass(ConvolutionSettings, &BackgroundConvolutionTextures, ScatterOcclusionTexture, BackgroundScatterDrawListBuffer);
+				if (Pass.bDoScatter)
+					AddHybridScatterPass(Pass.ConvolutionSettings, Pass.ConvolutionTextures, Pass.ScatterOcclusionTexture, Pass.ScatterDrawList);
+			}
 		}
 	}
 	
@@ -2735,6 +3013,7 @@ bool DiaphragmDOF::AddPasses(
 			(GatheringViewSize.X - 0.5f) / float(RefBufferSize.X),
 			(GatheringViewSize.Y - 0.5f) / float(RefBufferSize.Y));
 		PassParameters->EncodedCocRadiusToRecombineCocRadius = float(GatheringViewSize.X) / EncodedCocRadiusBasis; 
+		PassParameters->MaxRecombineAbsCocRadius = float(kMaxSlightOutOfFocusCocRadius) * PassParameters->EncodedCocRadiusToRecombineCocRadius;
 
 		PassParameters->SeparateTranslucencyBilinearUVMinMax.X = (SeparateTranslucencyViewport.Rect.Min.X + 0.5f) / float(SeparateTranslucencyViewport.Extent.X);
 		PassParameters->SeparateTranslucencyBilinearUVMinMax.Y = (SeparateTranslucencyViewport.Rect.Min.Y + 0.5f) / float(SeparateTranslucencyViewport.Extent.Y);

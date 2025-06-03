@@ -19,10 +19,6 @@
 #include "UObject/UObjectAnnotation.h"
 #include "Engine/Brush.h"
 #include "Engine/Engine.h"
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Settings/LevelEditorPlaySettings.h"
-#include "Settings/LevelEditorViewportSettings.h"
-#endif
 #include "Misc/CompilationResult.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
@@ -34,12 +30,6 @@
 #include "Templates/UniqueObj.h"
 #include "Editor/AssetReferenceFilter.h"
 #include "RHIShaderPlatform.h"
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Model.h"
-#include "RHI.h"
-#endif
-
 #include "EditorEngine.generated.h"
 
 class APlayerStart;
@@ -228,11 +218,23 @@ struct FPreviewPlatformInfo
 	,	bPreviewFeatureLevelActive(false)
 	,	PreviewShaderPlatformName(NAME_None)
 	,	PreviewShaderPlatformFriendlyName()
+	,	ConstrainedAspectRatio(0.0f)
+	,	SafeZones(FVector4f(0))
 	{
 		InternalSetFriendlyName();
 	}
 
-	FPreviewPlatformInfo(ERHIFeatureLevel::Type InFeatureLevel, EShaderPlatform InShaderPlatform = EShaderPlatform::SP_NumPlatforms, FName InPreviewPlatformName = NAME_None, FName InPreviewShaderFormatName = NAME_None, FName InDeviceProfileName = NAME_None, bool InbPreviewFeatureLevelActive = false, FName InShaderPlatformName = NAME_None, FText InPreviewShaderPlatformFriendlyName = FText())
+	FPreviewPlatformInfo(ERHIFeatureLevel::Type InFeatureLevel, 
+		EShaderPlatform InShaderPlatform = EShaderPlatform::SP_NumPlatforms, 
+		FName InPreviewPlatformName = NAME_None, 
+		FName InPreviewShaderFormatName = NAME_None, 
+		FName InDeviceProfileName = NAME_None, 
+		bool InbPreviewFeatureLevelActive = false, 
+		FName InShaderPlatformName = NAME_None, 
+		FText InPreviewShaderPlatformFriendlyName = FText(), 
+		float InConstrainedAspectRatio = 0.0f,
+		FVector4f InSafeZones = FVector4f::Zero()
+	)
 	:	PreviewFeatureLevel(InFeatureLevel)
 	,	ShaderPlatform(InShaderPlatform)
 	,	PreviewPlatformName(InPreviewPlatformName)
@@ -241,6 +243,8 @@ struct FPreviewPlatformInfo
 	,	bPreviewFeatureLevelActive(InbPreviewFeatureLevelActive)
 	,	PreviewShaderPlatformName(InShaderPlatformName)
 	,	PreviewShaderPlatformFriendlyName(InPreviewShaderPlatformFriendlyName)
+	,	ConstrainedAspectRatio(InConstrainedAspectRatio)
+	,	SafeZones(InSafeZones)
 	{
 		InternalSetFriendlyName();
 	}
@@ -278,6 +282,18 @@ struct FPreviewPlatformInfo
 		return bPreviewFeatureLevelActive ? PreviewPlatformName : NAME_None;
 	}
 
+	/** Return the Constrained Aspect Ratio of the preview platform */
+	UNREALED_API float GetConstrainedAspectRatio()
+	{
+		return ConstrainedAspectRatio;
+	}
+
+	/** Return the Safe Zones of the preview platform */
+	FVector4f GetSafeZones()
+	{
+		return SafeZones;
+	}
+
 	/** returns the preview feature level if active, or GMaxRHIFeatureLevel otherwise */
 	UNREALED_API ERHIFeatureLevel::Type GetEffectivePreviewFeatureLevel() const;
 	
@@ -290,6 +306,12 @@ private:
 	/**Cache Preview ShaderPlatform Name*/
 	FText PreviewShaderPlatformFriendlyName;
 	
+	/** Constrained Aspect Ratio of the preview platform */
+	float ConstrainedAspectRatio;
+	
+	/** Safe Zones of the preview platform */
+	FVector4f SafeZones;
+
 	UNREALED_API void InternalSetFriendlyName();
 };
 
@@ -319,6 +341,15 @@ struct FAssetReferenceFilterReferencerInfo
 	}
 };
 
+enum class EAssetReferenceFilterRole : uint8
+{
+	/** This filter has no specific role */
+	None = 0,
+	/** This filter is being used by illegal reference validation */
+	Validation = 1<<0,
+};
+ENUM_CLASS_FLAGS(EAssetReferenceFilterRole);
+
 /** Struct used in filtering allowed references between assets. Passes context about the referencers to game-level filters */
 struct FAssetReferenceFilterContext
 {
@@ -331,15 +362,35 @@ struct FAssetReferenceFilterContext
 	UE_DEPRECATED(5.5, "ReferencingAssets is deprecated. Use the AddReferencingAsset functions to add referencers and GetReferencingAssets to get them.")
 	TArray<FAssetData> ReferencingAssets;
 
+	void AddRole(const EAssetReferenceFilterRole InRole)
+	{
+		EnumAddFlags(Role, InRole);
+	}
+
+	void RemoveRole(const EAssetReferenceFilterRole InRole)
+	{
+		EnumRemoveFlags(Role, InRole);
+	}
+
+	bool HasRole(const EAssetReferenceFilterRole InRole) const
+	{
+		return EnumHasAnyFlags(Role, InRole);
+	}
+
+	EAssetReferenceFilterRole GetRole() const
+	{
+		return Role;
+	}
+
 private:
 	TArray<FAssetReferenceFilterReferencerInfo> ReferencingAssetInfo;
+	EAssetReferenceFilterRole Role = EAssetReferenceFilterRole::None;
 };
 
 /**
  * Engine that drives the Editor.
  * Separate from UGameEngine because it may have much different functionality than desired for an instance of a game itself.
  */
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
 
 UCLASS(config=Engine, transient, MinimalAPI)
 class UEditorEngine : public UEngine
@@ -429,7 +480,8 @@ public:
 	FString GameCommandLine;
 
 	/** If true, show translucent marker polygons on the builder brush and volumes. */
-	UPROPERTY(EditAnywhere, config, Category=Advanced)
+	UE_DEPRECATED(5.6, "bShowBrushMarkerPoly has been moved to ULevelEditorViewportSettings::bShowBrushMarkerPoly. Setting can now be found under Editor Preferences->Level Editor->Viewport->Look And Feel")
+	UPROPERTY(config, meta=(DeprecatedProperty, DeprecationMessage = "bShowBrushMarkerPoly can now be found under Editor Preferences->Level Editor->Viewport->Look And Feel"))
 	uint32 bShowBrushMarkerPolys:1;
 
 	/** If true, socket snapping is enabled in the main level viewports. */
@@ -437,7 +489,8 @@ public:
 	uint32 bEnableSocketSnapping:1;
 
 	/** If true, same type views will be camera tied, and ortho views will use perspective view for LOD parenting */
-	UPROPERTY()
+	UE_DEPRECATED(5.6, "bEnableLODLocking is now handled by ULevelEditorViewportSettings::bUseLODViewLocking. Setting can now be found under Editor Preferences->Level Editor->Viewport->Look And Feel")
+	UPROPERTY(config, meta=(DeprecatedProperty, DeprecationMessage = "bEnableLODLocking can now be found under Editor Preferences->Level Editor->Viewport->Look And Feel"))
 	uint32 bEnableLODLocking:1;
 
 	UPROPERTY(config)
@@ -2231,6 +2284,11 @@ public:
 	UNREALED_API void AddPackagesToDefaultChangelist(TArray<FString>& InPackageNames);
 
 	/**
+	 * Add the given file(s) to the deferred add list processed by RunDeferredMarkForAddFiles.
+	 */
+	UNREALED_API void AddDeferredMarkForAddFiles(TArrayView<const FString> Files);
+
+	/**
 	 * Will run a batch mark for add source control operation for files recently saved if source control is enabled
 	 * @param	bool	Unused param to for the function to be used as a delegate when source control dialog is closed.
 	 */
@@ -2262,6 +2320,16 @@ public:
 	 * Decreased the positional snap grid setting (will not decrease passed the minimum value)
 	 */
 	UNREALED_API void GridSizeDecrement();
+
+	/** 
+	 * Toggle on/off the ability of the Editor Viewport to apply a Constrained Aspect Ratio in the preview.
+	 */
+	UNREALED_API void ToggleAllowConstrainedAspectRatioInPreview();
+	
+	/** 
+	 * @return  returns if the Editor allows Constrained Aspect Ratio in the preview
+	 */
+	UNREALED_API bool GetAllowConstrainedAspectRatioInPreview();
 
 	/** 
 	 * Accesses the array of snap grid position options
@@ -2803,6 +2871,9 @@ private:
 	/** True if we should disable actor/component modification on delta movement */
 	bool bDisableDeltaModification;
 
+	/** True if we allow Constrained Aspect Ratio in the Preview */
+	bool bAllowConstrainedAspectRatioInPreview;
+
 	/** List of editors who want to receive undo/redo events */
 	TSet< class FEditorUndoClient* > UndoClients;
 
@@ -3049,6 +3120,10 @@ private:
 	/** List of files we are deferring adding to source control */
 	TArray<FString> DeferredFilesToAddToSourceControl;
 
+	/** Ongoing failure notification */
+	TWeakPtr<class SNotificationItem> SourceControlFailureNotificationPtr;
+	void OnDismissSourceControlFailureNotification();
+
 protected:
 
 	/**
@@ -3191,7 +3266,9 @@ public:
 	 */
 	UEditorSubsystem* GetEditorSubsystemBase(TSubclassOf<UEditorSubsystem> SubsystemClass) const
 	{
-		checkSlow(this != nullptr);
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		checkSlow(IsThisNotNull(this, "UEditorEngine::GetEditorSubsystemBase"));
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		return EditorSubsystemCollection.GetSubsystem<UEditorSubsystem>(SubsystemClass);
 	}
 
@@ -3201,7 +3278,9 @@ public:
 	template <typename TSubsystemClass>
 	TSubsystemClass* GetEditorSubsystem() const
 	{
-		checkSlow(this != nullptr);
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		checkSlow(IsThisNotNull(this, "UEditorEngine::GetEditorSubsystem"));
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		return EditorSubsystemCollection.GetSubsystem<TSubsystemClass>(TSubsystemClass::StaticClass());
 	}
 
@@ -3250,7 +3329,6 @@ public:
 	UPROPERTY()
 	uint32 bIsSimulatingInEditor:1;
 };
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 //////////////////////////////////////////////////////////////////////////
 // FActorLabelUtilities

@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "Compat/EditorCompat.h"
 #include "CoreTypes.h"
 #include "EdGraph/EdGraphSchema.h"
 #include "GraphEditor.h"
@@ -11,8 +12,9 @@
 class IObjectTreeGraphRootObject;
 class UEdGraph;
 class UObjectTreeGraph;
+class UObjectTreeGraphComment;
 class UObjectTreeGraphNode;
-struct FObjectTreeGraphClassConfig;
+struct FObjectTreeGraphClassConfigs;
 
 /**
  * Schema class for an object tree graph.
@@ -42,13 +44,13 @@ public:
 	void RebuildGraph(UObjectTreeGraph* InGraph) const;
 
 	/** Creates an object graph node for the given object. */
-	UObjectTreeGraphNode* CreateObjectNode(UObjectTreeGraph* InGraph, UObject* InObject) const;
+	UEdGraphNode* CreateObjectNode(UObjectTreeGraph* InGraph, UObject* InObject) const;
 
 	/** Adds an object to the underlying data after it has been added to the graph. */
-	void AddConnectableObject(UObjectTreeGraph* InGraph, UObjectTreeGraphNode* InNewNode) const;
+	void AddConnectableObject(UObjectTreeGraph* InGraph, UObject* InNewObject) const;
 
 	/** Removes an object from the underlying data after it has been removed from the graph. */
-	void RemoveConnectableObject(UObjectTreeGraph* InGraph, UObjectTreeGraphNode* InRemovedNode) const;
+	void RemoveConnectableObject(UObjectTreeGraph* InGraph, UObject* InRemovedObject) const;
 
 	/** Export the given selection into a text suitable for copy/pasting. */
 	FString ExportNodesToText(const FGraphPanelSelectionSet& Nodes, bool bOnlyCanDuplicateNodes, bool bOnlyCanDeleteNodes) const;
@@ -59,11 +61,24 @@ public:
 	/** Checks if the given text is suitable for importing. */
 	bool CanImportNodesFromText(UObjectTreeGraph* InGraph, const FString& TextToImport) const;
 
+	/** Inserts a new array property item pin. */
+	void InsertArrayItemPin(UEdGraphPin* ArrayPin, int32 Index = INDEX_NONE) const;
+
+	/** Inserts a new array property item pin before the given pin. */
+	void InsertArrayItemPinBefore(UEdGraphPin* ArrayItemPin) const;
+
+	/** Inserts a new array property item pin after the given pin. */
+	void InsertArrayItemPinAfter(UEdGraphPin* ArrayItemPin) const;
+
+	/** Removes an array property item pin. */
+	void RemoveArrayItemPin(UEdGraphPin* ArrayItemPin) const;
+
 public:
 
 	// UEdGraphSchema interface.
 	virtual void GetGraphContextActions(FGraphContextMenuBuilder& ContextMenuBuilder) const override;
 	virtual void GetContextMenuActions(class UToolMenu* Menu, class UGraphNodeContextMenuContext* Context) const override;
+	virtual TSharedPtr<FEdGraphSchemaAction> GetCreateCommentAction() const override;
 	virtual FName GetParentContextMenuName() const override;
 	virtual FLinearColor GetPinTypeColor(const FEdGraphPinType& PinType) const override;
 	virtual class FConnectionDrawingPolicy* CreateConnectionDrawingPolicy(int32 InBackLayerID, int32 InFrontLayerID, float InZoomFactor, const FSlateRect& InClippingRect, class FSlateWindowElementList& InDrawElements, UEdGraph* InGraph) const override;
@@ -82,32 +97,22 @@ protected:
 
 	struct FCreatedNodes
 	{
-		TMap<UObject*, UObjectTreeGraphNode*> CreatedNodes;
-	};
-
-	struct FDelayedPinActions
-	{
-		void CreateNewItemPin(UObjectTreeGraphNode* Node, FArrayProperty* ArrayProperty);
-		void RemoveItemPin(UEdGraphPin* Pin);
-
-		bool IsEmpty() const;
-		void Apply();
-
-	private:
-		TArray<TTuple<UObjectTreeGraphNode*, FArrayProperty*>> ItemPinsToCreate;
-		TArray<UEdGraphPin*> ItemPinsToRemove;
+		TMap<UObject*, UEdGraphNode*> CreatedNodes;
 	};
 
 	// UObjectTreeGraphSchema interface.
 	virtual void CollectAllObjects(UObjectTreeGraph* InGraph, TSet<UObject*>& OutAllObjects) const;
 	virtual void OnCreateAllNodes(UObjectTreeGraph* InGraph, const FCreatedNodes& InCreatedNodes) const;
-	virtual UObjectTreeGraphNode* OnCreateObjectNode(UObjectTreeGraph* InGraph, UObject* InObject) const;
-	virtual void OnAddConnectableObject(UObjectTreeGraph* InGraph, UObjectTreeGraphNode* InNewNode) const;
-	virtual void OnRemoveConnectableObject(UObjectTreeGraph* InGraph, UObjectTreeGraphNode* InRemovedNode) const;
+	virtual UEdGraphNode* OnCreateObjectNode(UObjectTreeGraph* InGraph, UObject* InObject) const;
+	virtual void OnAddConnectableObject(UObjectTreeGraph* InGraph, UObject* InNewObject) const;
+	virtual void OnRemoveConnectableObject(UObjectTreeGraph* InGraph, UObject* InRemovedObject) const;
 	virtual void CopyNonObjectNodes(TArrayView<UObject*> InObjects, FStringOutputDevice& OutDevice) const;
-	virtual bool OnApplyConnection(UEdGraphPin* A, UEdGraphPin* B, FDelayedPinActions& Actions) const;
-	virtual bool OnApplyDisconnection(UEdGraphPin* TargetPin, FDelayedPinActions& Actions, bool bIsReconnecting) const;
-	virtual bool OnApplyDisconnection(UEdGraphPin* SourcePin, UEdGraphPin* TargetPin, FDelayedPinActions& Actions) const;
+	virtual bool OnTryCreateCustomConnection(UEdGraphPin* A, UEdGraphPin* B) const;
+	virtual bool OnBreakCustomPinLinks(UEdGraphPin& TargetPin) const;
+	virtual bool OnBreakSingleCustomPinLink(UEdGraphPin* SourcePin, UEdGraphPin* TargetPin) const;
+	virtual bool OnApplyConnection(UEdGraphPin* A, UEdGraphPin* B) const;
+	virtual bool OnApplyDisconnection(UEdGraphPin* TargetPin) const;
+	virtual bool OnApplyDisconnection(UEdGraphPin* SourcePin, UEdGraphPin* TargetPin) const;
 	virtual void OnDeleteNodeFromGraph(UObjectTreeGraph* Graph, UEdGraphNode* Node) const;
 	virtual void FilterGraphContextPlaceableClasses(TArray<UClass*>& InOutClasses) const;
 
@@ -116,25 +121,28 @@ protected:
 	static void CollectAllReferencedObjects(UObjectTreeGraph* InGraph, TSet<UObject*>& OutAllObjects);
 	static bool CollectAllConnectableObjectsFromRootInterface(UObjectTreeGraph* InGraph, TSet<UObject*>& OutAllObjects, bool bAllowNoRootInterface);
 
-	const FObjectTreeGraphClassConfig& GetObjectClassConfig(const UObjectTreeGraphNode* InNode) const;
-	const FObjectTreeGraphClassConfig& GetObjectClassConfig(const UObjectTreeGraph* InGraph, UClass* InObjectClass) const;
+	const FObjectTreeGraphClassConfigs GetObjectClassConfigs(const UObjectTreeGraphNode* InNode) const;
+	const FObjectTreeGraphClassConfigs GetObjectClassConfigs(const UObjectTreeGraph* InGraph, UClass* InObjectClass) const;
 
-	void ApplyConnection(UEdGraphPin* A, UEdGraphPin* B, FDelayedPinActions& Actions) const;
-	void ApplyDisconnection(UEdGraphPin* TargetPin, FDelayedPinActions& Actions, bool bIsReconnecting) const;
-	void ApplyDisconnection(UEdGraphPin* SourcePin, UEdGraphPin* TargetPin, FDelayedPinActions& Actions) const;
+	void ApplyConnection(UEdGraphPin* A, UEdGraphPin* B) const;
+	void ApplyDisconnection(UEdGraphPin* TargetPin) const;
+	void ApplyDisconnection(UEdGraphPin* SourcePin, UEdGraphPin* TargetPin) const;
 
 private:
 
 	void RemoveAllNodes(UObjectTreeGraph* InGraph) const;
 	void CreateAllNodes(UObjectTreeGraph* InGraph) const;
 	void CreateConnections(UObjectTreeGraphNode* InGraphNode, const FCreatedNodes& InCreatedNodes) const;
+
+	UEdGraphNode* CreateCommentNode(UObjectTreeGraph* InGraph, UObjectTreeGraphComment* InComment) const;
+	void GetCommentAction(FGraphActionMenuBuilder& ActionMenuBuilder) const;
 };
 
 /**
  * Graph action to create a new object (and corresponding graph node) of a given class.
  */
 USTRUCT()
-struct FObjectGraphSchemaAction_NewNode : public FEdGraphSchemaAction
+struct FObjectTreeGraphSchemaAction_NewNode : public FEdGraphSchemaAction
 {
 	GENERATED_BODY()
 
@@ -150,19 +158,37 @@ public:
 
 public:
 
-	FObjectGraphSchemaAction_NewNode();
-	FObjectGraphSchemaAction_NewNode(FText InNodeCategory, FText InMenuDesc, FText InToolTip, const int32 InGrouping = 0, FText InKeywords = FText());
+	FObjectTreeGraphSchemaAction_NewNode();
+	FObjectTreeGraphSchemaAction_NewNode(FText InNodeCategory, FText InMenuDesc, FText InToolTip, const int32 InGrouping = 0, FText InKeywords = FText());
 
 public:
 
 	// FEdGraphSchemaAction interface.
-	static FName StaticGetTypeId() { static FName Type("FObjectGraphSchemaAction_NewNode"); return Type; }
-	virtual FName GetTypeId() const override { return StaticGetTypeId(); } 
-	virtual UEdGraphNode* PerformAction(UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2D Location, bool bSelectNewNode = true) override;
+	static FName StaticGetTypeId() { static FName Type("FObjectTreeGraphSchemaAction_NewNode"); return Type; }
+	virtual FName GetTypeId() const override { return StaticGetTypeId(); }
+	virtual UEdGraphNode* PerformAction(UEdGraph* ParentGraph, UEdGraphPin* FromPin, FPerformGraphActionLocation Location, bool bSelectNewNode = true) override;
 
 protected:
 
 	virtual UObject* CreateObject();
-	virtual void AutoSetupNewNode(UObjectTreeGraphNode* NewNode, UEdGraphPin* FromPin);
+	virtual void AutoSetupNewNode(UEdGraphNode* NewNode, UEdGraphPin* FromPin);
+};
+
+USTRUCT()
+struct FObjectTreeGraphSchemaAction_NewComment : public FEdGraphSchemaAction
+{
+	GENERATED_BODY()
+
+public:
+
+	FObjectTreeGraphSchemaAction_NewComment();
+	FObjectTreeGraphSchemaAction_NewComment(FText InNodeCategory, FText InMenuDesc, FText InToolTip, const int32 InGrouping = 0, FText InKeywords = FText());
+
+public:
+
+	// FEdGraphSchemaAction interface.
+	static FName StaticGetTypeId() { static FName Type("FObjectTreeGraphSchemaAction_NewComment"); return Type; }
+	virtual FName GetTypeId() const override { return StaticGetTypeId(); } 
+	virtual UEdGraphNode* PerformAction(UEdGraph* ParentGraph, UEdGraphPin* FromPin, FPerformGraphActionLocation Location, bool bSelectNewNode = true) override;
 };
 

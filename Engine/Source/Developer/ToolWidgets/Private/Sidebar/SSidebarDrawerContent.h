@@ -10,7 +10,7 @@
 
 class FSidebarDrawer;
 class ISidebarDrawerContent;
-class SScrollBox;
+class SVerticalBox;
 class SWrapBox;
 
 /** Handles drawer multi-section display */
@@ -39,10 +39,11 @@ private:
 
 	TArray<TSharedRef<ISidebarDrawerContent>> GetOrderedSections() const;
 
-	void AddContentSlot(const TSharedRef<ISidebarDrawerContent>& InDrawerContent, const TOptional<float>& InFillSize = TOptional<float>());
+	void AddContentSlot(const TSharedRef<ISidebarDrawerContent>& InDrawerContent);
 
 	TWeakPtr<FSidebarDrawer> OwnerDrawerWeak;
 
 	TSharedPtr<SWrapBox> ButtonBox;
-	TSharedPtr<SScrollBox> ContentBox;
+
+	TSharedPtr<SVerticalBox> ContentBox;
 };

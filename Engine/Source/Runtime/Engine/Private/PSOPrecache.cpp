@@ -12,7 +12,6 @@
 #include "PrimitiveSceneProxy.h"
 #include "PrimitiveSceneInfo.h"
 #include "PSOPrecacheValidation.h"
-#include "GlobalPSOPrecache.h"
 
 static TAutoConsoleVariable<int32> CVarPrecacheGlobalComputeShaders(
 	TEXT("r.PSOPrecache.GlobalShaders"),
@@ -191,4 +190,52 @@ int32 FGlobalPSOCollectorManager::GetIndex(const TCHAR* Name)
 	#endif
 
 	return INDEX_NONE;
+}
+
+/**
+ * Start the actual PSO precache tasks for all the initializers provided and return the request result array containing the graph event on which to wait for the PSOs to finish compiling
+ */
+FPSOPrecacheRequestResultArray RequestPrecachePSOs(EPSOPrecacheType PSOPrecacheType, const FPSOPrecacheDataArray& PSOInitializers)
+{
+	FPSOPrecacheRequestResultArray Results;
+	for (const FPSOPrecacheData& PrecacheData : PSOInitializers)
+	{
+		switch (PrecacheData.Type)
+		{
+			case FPSOPrecacheData::EType::Graphics:
+			{
+				#if PSO_PRECACHING_VALIDATE
+				if (PSOCollectorStats::GetFullPSOPrecacheStatsCollector().AddStateToCache(PSOPrecacheType, PrecacheData.GraphicsPSOInitializer, PSOCollectorStats::GetPSOPrecacheHash, nullptr, PrecacheData.PSOCollectorIndex, PrecacheData.VertexFactoryType))
+				{
+					CSV_CUSTOM_STAT(PSOPrecache, PrecachedGraphics, 1, ECsvCustomStatOp::Accumulate);
+				}
+				#endif // PSO_PRECACHING_VALIDATE			
+
+				FPSOPrecacheRequestResult PSOPrecacheResult = PipelineStateCache::PrecacheGraphicsPipelineState(PrecacheData.GraphicsPSOInitializer);
+				if (PSOPrecacheResult.IsValid() && PrecacheData.bRequired)
+				{
+					Results.AddUnique(PSOPrecacheResult);
+				}
+				break;
+			}
+			case FPSOPrecacheData::EType::Compute:
+			{
+				#if PSO_PRECACHING_VALIDATE
+				if (PSOCollectorStats::GetFullPSOPrecacheStatsCollector().AddStateToCache(PSOPrecacheType, *PrecacheData.ComputeShader, PSOCollectorStats::GetPSOPrecacheHash, nullptr, PrecacheData.PSOCollectorIndex, nullptr))
+				{
+					CSV_CUSTOM_STAT(PSOPrecache, PrecachedCompute, 1, ECsvCustomStatOp::Accumulate);
+				}
+				#endif // PSO_PRECACHING_VALIDATE
+			
+				FPSOPrecacheRequestResult PSOPrecacheResult = PipelineStateCache::PrecacheComputePipelineState(PrecacheData.ComputeShader);
+				if (PSOPrecacheResult.IsValid() && PrecacheData.bRequired)
+				{
+					Results.AddUnique(PSOPrecacheResult);
+				}
+				break;
+			}
+		}
+	}
+
+	return Results;
 }

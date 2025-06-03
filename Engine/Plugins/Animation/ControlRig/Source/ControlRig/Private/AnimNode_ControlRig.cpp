@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "AnimNode_ControlRig.h"
+#include "Animation/AnimTrace.h"
 #include "ControlRig.h"
 #include "ControlRigComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -9,6 +10,7 @@
 #include "Animation/NodeMappingContainer.h"
 #include "AnimationRuntime.h"
 #include "ControlRigObjectBinding.h"
+#include "Algo/ForEach.h"
 #include "Animation/AnimCurveUtils.h"
 #include "Animation/AnimStats.h"
 #include "Units/Execution/RigUnit_PrepareForExecution.h"
@@ -28,13 +30,12 @@ FAnimNode_ControlRig::FAnimNode_ControlRig()
 	, bSetRefPoseFromSkeleton(false)
 	, AlphaCurveName(NAME_None)
 	, LODThreshold(INDEX_NONE)
-	, RefPoseSetterHash()
 {
 }
 
 FAnimNode_ControlRig::~FAnimNode_ControlRig()
 {
-	if(ControlRig)
+	if(ControlRig && ControlRig.IsResolved())
 	{
 		ControlRig->OnInitialized_AnyThread().RemoveAll(this);
 	}
@@ -42,7 +43,7 @@ FAnimNode_ControlRig::~FAnimNode_ControlRig()
 
 void FAnimNode_ControlRig::HandleOnInitialized_AnyThread(URigVMHost*, const FName&)
 {
-	RefPoseSetterHash.Reset();
+	ControlRigHierarchyMappings.ResetRefPoseSetterHash();
 }
 
 void FAnimNode_ControlRig::OnInitializeAnimInstance(const FAnimInstanceProxy* InProxy, const UAnimInstance* InAnimInstance)
@@ -57,7 +58,12 @@ void FAnimNode_ControlRig::OnInitializeAnimInstance(const FAnimInstanceProxy* In
 	
 	if(UpdateControlRigIfNeeded(InAnimInstance, InAnimInstance->GetRequiredBones()))
 	{
-		UpdateControlRigRefPoseIfNeeded(InProxy);
+		ControlRigHierarchyMappings.UpdateControlRigRefPoseIfNeeded(ControlRig
+			, InProxy->GetAnimInstanceObject()
+			, InProxy->GetSkelMeshComponent()
+			, InProxy->GetRequiredBones()
+			, bSetRefPoseFromSkeleton
+			, /*bIncludePoseInHash*/ false);
 	}
 
 	FAnimNode_ControlRigBase::OnInitializeAnimInstance(InProxy, InAnimInstance);
@@ -78,6 +84,7 @@ void FAnimNode_ControlRig::GatherDebugData(FNodeDebugData& DebugData)
 void FAnimNode_ControlRig::Update_AnyThread(const FAnimationUpdateContext& Context)
 {
 	DECLARE_SCOPE_HIERARCHICAL_COUNTER_FUNC()
+	QUICK_SCOPE_CYCLE_COUNTER(STAT_AnimNode_ControlRig_Update_AnyThread);
 
 	if (IsLODEnabled(Context.AnimInstanceProxy))
 	{
@@ -116,7 +123,13 @@ void FAnimNode_ControlRig::Update_AnyThread(const FAnimationUpdateContext& Conte
 		(void)UpdateControlRigIfNeeded(AnimInstance, Context.AnimInstanceProxy->GetRequiredBones());
 	}
 
-	UpdateControlRigRefPoseIfNeeded(Context.AnimInstanceProxy);
+	ControlRigHierarchyMappings.UpdateControlRigRefPoseIfNeeded(ControlRig
+		, Context.AnimInstanceProxy->GetAnimInstanceObject()
+		, Context.AnimInstanceProxy->GetSkelMeshComponent()
+		, Context.AnimInstanceProxy->GetRequiredBones()
+		, bSetRefPoseFromSkeleton
+		, /*bIncludePoseInHash*/ false);
+
 	FAnimNode_ControlRigBase::Update_AnyThread(Context);
 
 	TRACE_ANIM_NODE_VALUE(Context, TEXT("Class"), *GetNameSafe(ControlRigClass.Get()));
@@ -156,47 +169,27 @@ void FAnimNode_ControlRig::CacheBones_AnyThread(const FAnimationCacheBonesContex
 	PropagateInputProperties(Context.AnimInstanceProxy->GetAnimInstanceObject());
 
 	// update the control rig instance just in case the dynamic control rig class has changed
-	if(const UAnimInstance* AnimInstance = Cast<UAnimInstance>(Context.GetAnimInstanceObject()))
+	const UAnimInstance* AnimInstance = Cast<UAnimInstance>(Context.GetAnimInstanceObject());
+	if (AnimInstance != nullptr)
 	{
 		(void)UpdateControlRigIfNeeded(AnimInstance, Context.AnimInstanceProxy->GetRequiredBones());
 	}
 
 	FAnimNode_ControlRigBase::CacheBones_AnyThread(Context);
 
-	FBoneContainer& RequiredBones = Context.AnimInstanceProxy->GetRequiredBones();
-	InputToControlIndex.Reset();
+	// The call to base cache bones might execute construction event, which will recreate the user generated controls
+	// In case one of these controls is exposed as public variable, we have to re-initialize variable mappings
+	if (AnimInstance != nullptr && ControlRigVariableMappings.RequiresInitAfterConstruction())
+	{
+		ControlRigVariableMappings.InitializeProperties(AnimInstance->GetClass(), TargetInstance, GetTargetClass(), SourcePropertyNames, DestPropertyNames);
+	}
 
+	ControlRigVariableMappings.ResetCurvesInputToControlCache();
+
+	FBoneContainer& RequiredBones = Context.AnimInstanceProxy->GetRequiredBones();
 	if(RequiredBones.IsValid())
 	{
-		RefPoseSetterHash.Reset();
-
-		auto CacheMapping = [&](const TMap<FName, FName>& InMapping, FCurveMappings& InCurveMappings,
-			const FAnimationCacheBonesContext& InContext, URigHierarchy* InHierarchy)
-		{
-			for (auto Iter = InMapping.CreateConstIterator(); Iter; ++Iter)
-			{
-				// we need to have list of variables using pin
-				const FName SourcePath = Iter.Key();
-				const FName TargetPath = Iter.Value();
-
-				if (SourcePath != NAME_None && TargetPath != NAME_None)
-				{
-					InCurveMappings.Add(SourcePath, TargetPath);
-
-					if(InHierarchy)
-					{
-						const FRigElementKey Key(TargetPath, ERigElementType::Control);
-						if(const FRigControlElement* ControlElement = InHierarchy->Find<FRigControlElement>(Key))
-						{
-							InputToControlIndex.Add(TargetPath, ControlElement->GetIndex());
-							continue;
-						}
-					}
-				}
-
-				// @todo: should we clear the item if not found?
-			}
-		};
+		ControlRigHierarchyMappings.ResetRefPoseSetterHash();
 
 		URigHierarchy* Hierarchy = nullptr;
 		if(UControlRig* CurrentControlRig = GetControlRig())
@@ -204,8 +197,7 @@ void FAnimNode_ControlRig::CacheBones_AnyThread(const FAnimationCacheBonesContex
 			Hierarchy = CurrentControlRig->GetHierarchy();
 		}
 
-		CacheMapping(InputMapping, InputCurveMappings, Context, Hierarchy);
-		CacheMapping(OutputMapping, OutputCurveMappings, Context, Hierarchy);
+		ControlRigVariableMappings.CacheCurveMappings(InputMapping, OutputMapping, Hierarchy);
 	}
 }
 
@@ -238,23 +230,7 @@ void FAnimNode_ControlRig::UpdateInput(UControlRig* InControlRig, FPoseContext& 
 
 	FAnimNode_ControlRigBase::UpdateInput(InControlRig, InOutput);
 
-	// now go through variable mapping table and see if anything is mapping through input
-	if (InputMapping.Num() > 0 && InControlRig)
-	{
-		UE::Anim::FCurveUtils::BulkGet(InOutput.Curve, InputCurveMappings, 
-			[&InControlRig](const FControlRigCurveMapping& InBulkElement, float InValue)
-			{
-				FRigVMExternalVariable Variable = InControlRig->GetPublicVariableByName(InBulkElement.SourceName);
-				if (!Variable.bIsReadOnly && Variable.TypeName == TEXT("float"))
-				{
-					Variable.SetValue<float>(InValue);
-				}
-				else
-				{
-					UE_LOG(LogAnimation, Warning, TEXT("[%s] Missing Input Variable [%s]"), *GetNameSafe(InControlRig->GetClass()), *InBulkElement.SourceName.ToString());
-				}
-			});
-	}
+	ControlRigVariableMappings.UpdateCurveInputs(InControlRig, InputMapping, InOutput.Curve);
 }
 
 void FAnimNode_ControlRig::UpdateOutput(UControlRig* InControlRig, FPoseContext& InOutput)
@@ -263,24 +239,7 @@ void FAnimNode_ControlRig::UpdateOutput(UControlRig* InControlRig, FPoseContext&
 
 	FAnimNode_ControlRigBase::UpdateOutput(InControlRig, InOutput);
 
-	if (OutputMapping.Num() > 0 && InControlRig)
-	{
-		UE::Anim::FCurveUtils::BulkSet(InOutput.Curve, OutputCurveMappings, 
-			[&InControlRig](const FControlRigCurveMapping& InBulkElement) -> float
-			{
-				FRigVMExternalVariable Variable = InControlRig->GetPublicVariableByName(InBulkElement.SourceName);
-				if (Variable.TypeName == TEXT("float"))
-				{
-					return Variable.GetValue<float>();
-				}
-				else
-				{
-					UE_LOG(LogAnimation, Warning, TEXT("[%s] Missing Output Variable [%s]"), *GetNameSafe(InControlRig->GetClass()), *InBulkElement.SourceName.ToString());
-				}
-				
-				return 0.0f;
-			});
-	}
+	ControlRigVariableMappings.UpdateCurveOutputs(InControlRig, OutputMapping, InOutput.Curve);
 }
 
 void FAnimNode_ControlRig::SetControlRigClass(TSubclassOf<UControlRig> InControlRigClass)
@@ -485,373 +444,52 @@ bool FAnimNode_ControlRig::UpdateControlRigIfNeeded(const UAnimInstance* InAnimI
 			ControlRig->Initialize(true);
 			ControlRig->RequestInit();
 		}
-		RefPoseSetterHash.Reset();
+
+		ControlRigHierarchyMappings.ResetRefPoseSetterHash();
+
 		ControlRig->OnInitialized_AnyThread().AddRaw(this, &FAnimNode_ControlRig::HandleOnInitialized_AnyThread);
 
-		UpdateInputOutputMappingIfRequired(ControlRig, InRequiredBones);
+		ControlRigHierarchyMappings.UpdateInputOutputMappingIfRequired(ControlRig
+			, ControlRig->GetHierarchy()
+			, InRequiredBones
+			, InputBonesToTransfer
+			, OutputBonesToTransfer
+			, NodeMappingContainer
+			, bTransferPoseInGlobalSpace
+			, bResetInputPoseToInitial);
 
 		return true;
 	}
 	return false;
 }
 
-void FAnimNode_ControlRig::UpdateControlRigRefPoseIfNeeded(const FAnimInstanceProxy* InProxy, bool bIncludePoseInHash)
-{
-	if(!bSetRefPoseFromSkeleton)
-	{
-		return;
-	}
-
-	int32 ExpectedHash = 0;
-	ExpectedHash = HashCombine(ExpectedHash, (int32)reinterpret_cast<uintptr_t>(InProxy->GetAnimInstanceObject()));
-	ExpectedHash = HashCombine(ExpectedHash, (int32)reinterpret_cast<uintptr_t>(InProxy->GetSkelMeshComponent()));
-
-	if(InProxy->GetSkelMeshComponent())
-	{
-		ExpectedHash = HashCombine(ExpectedHash, (int32)reinterpret_cast<uintptr_t>(InProxy->GetSkelMeshComponent()->GetSkeletalMeshAsset()));
-	}
-
-	if(bIncludePoseInHash)
-	{
-		FMemMark Mark(FMemStack::Get());
-		FCompactPose RefPose;
-		RefPose.ResetToRefPose(InProxy->GetRequiredBones());
-
-		for(const FCompactPoseBoneIndex& BoneIndex : RefPose.ForEachBoneIndex())
-		{
-			const FTransform& Transform = RefPose.GetRefPose(BoneIndex);
-			const FQuat Rotation = Transform.GetRotation();
-
-			ExpectedHash = HashCombine(ExpectedHash, GetTypeHash(Transform.GetTranslation()));
-			ExpectedHash = HashCombine(ExpectedHash, GetTypeHash(FVector4(Rotation.X, Rotation.Y, Rotation.Z, Rotation.W)));
-			ExpectedHash = HashCombine(ExpectedHash, GetTypeHash(Transform.GetScale3D()));
-		}
-
-		if(RefPoseSetterHash.IsSet() && (ExpectedHash == RefPoseSetterHash.GetValue()))
-		{
-			return;
-		}
-
-		ControlRig->SetBoneInitialTransformsFromCompactPose(&RefPose);
-	}
-	else
-	{
-		if(RefPoseSetterHash.IsSet() && (ExpectedHash == RefPoseSetterHash.GetValue()))
-		{
-			return;
-		}
-
-		ControlRig->SetBoneInitialTransformsFromAnimInstanceProxy(InProxy);
-	}
-	
-	RefPoseSetterHash = ExpectedHash;
-}
-
-void FAnimNode_ControlRig::SetIOMapping(bool bInput, const FName& SourceProperty, const FName& TargetCurve)
-{
-	DECLARE_SCOPE_HIERARCHICAL_COUNTER_FUNC()
-
-	UClass* TargetClass = GetTargetClass();
-	if (TargetClass)
-	{
-		UControlRig* CDO = TargetClass->GetDefaultObject<UControlRig>();
-		if (CDO)
-		{
-			TMap<FName, FName>& MappingData = (bInput) ? InputMapping : OutputMapping;
-
-			// if it's valid as of now, we add it
-			bool bIsReadOnly = CDO->GetPublicVariableByName(SourceProperty).bIsReadOnly;
-			if (!bInput || !bIsReadOnly)
-			{
-				if (TargetCurve == NAME_None)
-				{
-					MappingData.Remove(SourceProperty);
-				}
-				else
-				{
-					MappingData.FindOrAdd(SourceProperty) = TargetCurve;
-				}
-			}
-		}
-	}
-}
-
-FName FAnimNode_ControlRig::GetIOMapping(bool bInput, const FName& SourceProperty) const
-{
-	DECLARE_SCOPE_HIERARCHICAL_COUNTER_FUNC()
-
-	const TMap<FName, FName>& MappingData = (bInput) ? InputMapping : OutputMapping;
-	if (const FName* NameFound = MappingData.Find(SourceProperty))
-	{
-		return *NameFound;
-	}
-
-	return NAME_None;
-}
-
 void FAnimNode_ControlRig::InitializeProperties(const UObject* InSourceInstance, UClass* InTargetClass)
 {
-	// Build property lists
-	SourceProperties.Reset(SourcePropertyNames.Num());
-	DestProperties.Reset(SourcePropertyNames.Num());
+	// Full base override, no Super calling
 
-	check(SourcePropertyNames.Num() == DestPropertyNames.Num());
-
-	for (int32 Idx = 0; Idx < SourcePropertyNames.Num(); ++Idx)
-	{
-		FName& SourceName = SourcePropertyNames[Idx];
-		UClass* SourceClass = InSourceInstance->GetClass();
-
-		FProperty* SourceProperty = FindFProperty<FProperty>(SourceClass, SourceName);
-		SourceProperties.Add(SourceProperty);
-		DestProperties.Add(nullptr);
-	}
+	// Call helper to setup data
+	const UClass* SourceClass = InSourceInstance->GetClass();
+	ControlRigVariableMappings.InitializeProperties(SourceClass, TargetInstance, InTargetClass, SourcePropertyNames, DestPropertyNames);
 }
 
 void FAnimNode_ControlRig::PropagateInputProperties(const UObject* InSourceInstance)
 {
-	if (TargetInstance)
+	DECLARE_SCOPE_HIERARCHICAL_COUNTER_FUNC()
+	QUICK_SCOPE_CYCLE_COUNTER(STAT_AnimNode_ControlRig_PropagateInputProperties);
+
+
+	if (!InSourceInstance)
 	{
-		UControlRig* TargetControlRig = Cast<UControlRig>((UObject*)TargetInstance);
-		if(TargetControlRig == nullptr)
-		{
-			return;
-		}
-		URigHierarchy* TargetHierarchy = TargetControlRig->GetHierarchy();
-		if(TargetHierarchy == nullptr)
-		{
-			return;
-		}
-		
-		// First copy properties
-		check(SourceProperties.Num() == DestProperties.Num());
-		for (int32 PropIdx = 0; PropIdx < SourceProperties.Num(); ++PropIdx)
-		{
-			FProperty* CallerProperty = SourceProperties[PropIdx];
-
-			if(FRigControlElement* ControlElement = TargetControlRig->FindControl(DestPropertyNames[PropIdx]))
-			{
-				const uint8* SrcPtr = CallerProperty->ContainerPtrToValuePtr<uint8>(InSourceInstance);
-
-				bool bIsValid = false;
-				FRigControlValue Value;
-				switch(ControlElement->Settings.ControlType)
-				{
-					case ERigControlType::Bool:
-					{
-						if(ensure(CastField<FBoolProperty>(CallerProperty)))
-						{
-							Value = FRigControlValue::Make<bool>(*(bool*)SrcPtr);
-							bIsValid = true;
-						}
-						break;
-					}
-					case ERigControlType::Float:
-					case ERigControlType::ScaleFloat:
-					{
-						if(ensure(CastField<FFloatProperty>(CallerProperty)))
-						{
-							Value = FRigControlValue::Make<float>(*(float*)SrcPtr);
-							bIsValid = true;
-						}
-						break;
-					}
-					case ERigControlType::Integer:
-					{
-						if(ensure(CastField<FIntProperty>(CallerProperty)))
-						{
-							Value = FRigControlValue::Make<int32>(*(int32*)SrcPtr);
-							bIsValid = true;
-						}
-						break;
-					}
-					case ERigControlType::Vector2D:
-					{
-						FStructProperty* StructProperty = CastField<FStructProperty>(CallerProperty);
-						if(ensure(StructProperty))
-						{
-							if(ensure(StructProperty->Struct == TBaseStructure<FVector2D>::Get()))
-							{
-								const FVector2D& SrcVector = *(FVector2D*)SrcPtr;
-								Value = FRigControlValue::Make<FVector2D>(SrcVector);
-								bIsValid = true;
-							}
-						}
-						break;
-					}
-					case ERigControlType::Position:
-					case ERigControlType::Scale:
-					{
-						FStructProperty* StructProperty = CastField<FStructProperty>(CallerProperty);
-						if(ensure(StructProperty))
-						{
-							if(ensure(StructProperty->Struct == TBaseStructure<FVector>::Get()))
-							{
-								const FVector& SrcVector = *(FVector*)SrcPtr;  
-								Value = FRigControlValue::Make<FVector>(SrcVector);
-								bIsValid = true;
-							}
-						}
-						break;
-					}
-					case ERigControlType::Rotator:
-					{
-						FStructProperty* StructProperty = CastField<FStructProperty>(CallerProperty);
-						if(ensure(StructProperty))
-						{
-							if(ensure(StructProperty->Struct == TBaseStructure<FRotator>::Get()))
-							{
-								const FRotator& SrcRotator = *(FRotator*)SrcPtr;
-								Value = FRigControlValue::Make<FRotator>(SrcRotator);
-								bIsValid = true;
-							}
-						}
-						break;
-					}
-					case ERigControlType::Transform:
-					{
-						FStructProperty* StructProperty = CastField<FStructProperty>(CallerProperty);
-						if(ensure(StructProperty))
-						{
-							if(ensure(StructProperty->Struct == TBaseStructure<FTransform>::Get()))
-							{
-								const FTransform& SrcTransform = *(FTransform*)SrcPtr;  
-								Value = FRigControlValue::Make<FTransform>(SrcTransform);
-								bIsValid = true;
-							}
-						}
-						break;
-					}
-					case ERigControlType::TransformNoScale:
-					{
-						FStructProperty* StructProperty = CastField<FStructProperty>(CallerProperty);
-						if(ensure(StructProperty))
-						{
-							if(ensure(StructProperty->Struct == TBaseStructure<FTransform>::Get()))
-							{
-								const FTransform& SrcTransform = *(FTransform*)SrcPtr;  
-								Value = FRigControlValue::Make<FTransformNoScale>(SrcTransform);
-								bIsValid = true;
-							}
-						}
-						break;
-					}
-					case ERigControlType::EulerTransform:
-					{
-						FStructProperty* StructProperty = CastField<FStructProperty>(CallerProperty);
-						if(ensure(StructProperty))
-						{
-							if(ensure(StructProperty->Struct == TBaseStructure<FTransform>::Get()))
-							{
-								const FTransform& SrcTransform = *(FTransform*)SrcPtr;  
-								Value = FRigControlValue::Make<FEulerTransform>(FEulerTransform(SrcTransform));
-								bIsValid = true;
-							}
-						}
-						break;
-					}
-					default:
-					{
-						checkNoEntry();
-					}
-				}
-
-				if(bIsValid)
-				{
-					TargetHierarchy->SetControlValue(ControlElement, Value, ERigControlValueType::Current);
-				}
-				continue;
-			}
-
-			FRigVMExternalVariable Variable = TargetControlRig->GetPublicVariableByName(DestPropertyNames[PropIdx]);
-			if(Variable.IsValid())
-			{
-				if (Variable.bIsReadOnly)
-				{
-					continue;
-				}
-
-				const uint8* SrcPtr = CallerProperty->ContainerPtrToValuePtr<uint8>(InSourceInstance);
-
-				if (CastField<FBoolProperty>(CallerProperty) != nullptr && Variable.TypeName == RigVMTypeUtils::BoolTypeName)
-				{
-					const bool Value = *(const bool*)SrcPtr;
-					Variable.SetValue<bool>(Value);
-				}
-				else if (CastField<FFloatProperty>(CallerProperty) != nullptr && (Variable.TypeName == RigVMTypeUtils::FloatTypeName ||  Variable.TypeName == RigVMTypeUtils::DoubleTypeName))
-				{
-					const float Value = *(const float*)SrcPtr;
-					if(Variable.TypeName == RigVMTypeUtils::FloatTypeName)
-					{
-						Variable.SetValue<float>(Value);
-					}
-					else
-					{
-						Variable.SetValue<double>(Value);
-					}
-				}
-				else if (CastField<FDoubleProperty>(CallerProperty) != nullptr && (Variable.TypeName == RigVMTypeUtils::FloatTypeName ||  Variable.TypeName == RigVMTypeUtils::DoubleTypeName))
-				{
-					const double Value = *(const double*)SrcPtr;
-					if(Variable.TypeName == RigVMTypeUtils::FloatTypeName)
-					{
-						Variable.SetValue<float>((float)Value);
-					}
-					else
-					{
-						Variable.SetValue<double>(Value);
-					}
-				}
-				else if (CastField<FIntProperty>(CallerProperty) != nullptr && Variable.TypeName == RigVMTypeUtils::Int32TypeName)
-				{
-					const int32 Value = *(const int32*)SrcPtr;
-					Variable.SetValue<int32>(Value);
-				}
-				else if (CastField<FNameProperty>(CallerProperty) != nullptr && Variable.TypeName == RigVMTypeUtils::FNameTypeName)
-				{
-					const FName Value = *(const FName*)SrcPtr;
-					Variable.SetValue<FName>(Value);
-				}
-				else if (CastField<FNameProperty>(CallerProperty) != nullptr && Variable.TypeName == RigVMTypeUtils::FStringTypeName)
-				{
-					const FString Value = *(const FString*)SrcPtr;
-					Variable.SetValue<FString>(Value);
-				}
-				else if (FStructProperty* StructProperty = CastField<FStructProperty>(CallerProperty))
-				{
-					if (StructProperty->Struct == Variable.TypeObject)
-					{
-						StructProperty->Struct->CopyScriptStruct(Variable.Memory, SrcPtr, 1);
-					}
-				}
-				else if(FArrayProperty* ArrayProperty = CastField<FArrayProperty>(CallerProperty))
-				{
-					if(ensure(ArrayProperty->SameType(Variable.Property)))
-					{
-						ArrayProperty->CopyCompleteValue(Variable.Memory, SrcPtr);
-					}
-				}
-				else if(FObjectProperty* ObjectProperty = CastField<FObjectProperty>(CallerProperty))
-				{
-					if(ensure(ObjectProperty->SameType(Variable.Property)))
-					{
-						ObjectProperty->CopyCompleteValue(Variable.Memory, SrcPtr);
-					}
-				}
-				else if(FEnumProperty* EnumProperty = CastField<FEnumProperty>(CallerProperty))
-				{
-					if(ensure(EnumProperty->SameType(Variable.Property)))
-					{
-						EnumProperty->CopyCompleteValue(Variable.Memory, SrcPtr);
-					}
-				}
-				else
-				{
-					ensureMsgf(false, TEXT("Property %s type %s not recognized"), *CallerProperty->GetName(), *CallerProperty->GetCPPType());
-				}
-			}
-		}
+		return;
 	}
+
+	UControlRig* TargetControlRig = Cast<UControlRig>(TargetInstance);
+	if (!TargetControlRig)
+	{
+		return;
+	}
+
+	ControlRigVariableMappings.PropagateInputProperties(InSourceInstance, TargetControlRig, DestPropertyNames);
 }
 
 #if WITH_EDITOR

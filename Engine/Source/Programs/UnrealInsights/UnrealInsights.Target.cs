@@ -34,6 +34,11 @@ public class UnrealInsightsTarget : TargetRules
 		// For UI functionality
 		bBuildDeveloperTools = true;
 
+		if (Target.Platform == UnrealTargetPlatform.Win64 && Architecture.bIsX64 && Configuration != UnrealTargetConfiguration.Shipping)
+		{
+			bWithLiveCoding = true;
+		}
+
 		bHasExports = false;
 
 		// Enable server controls

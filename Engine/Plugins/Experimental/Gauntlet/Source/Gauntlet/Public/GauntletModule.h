@@ -6,14 +6,16 @@
 #include "Modules/ModuleInterface.h"
 #include "Logging/LogMacros.h"
 
+#define UE_API GAUNTLET_API
+
 /**
 *	Gauntlet states. Define your own states by inheriting from this or some other
 *	form that you see fit.
 *
 */
-struct GAUNTLET_API FGauntletStates
+struct FGauntletStates
 {
-	static FName Initialized;
+	static UE_API FName Initialized;
 };
 
 class UGauntletTestController;
@@ -26,7 +28,7 @@ class UGauntletTestController;
 *	can respond to. This can be done either manually (BroadcastStateChange), through one of the helpers
 *	(e.g. SetGameStateToTestStateMapping), or a combination of both.
 */
-class GAUNTLET_API FGauntletModule : public IModuleInterface
+class FGauntletModule : public IModuleInterface
 {
 public:
 
@@ -105,12 +107,4 @@ public:
 /** Logging category */
 GAUNTLET_API DECLARE_LOG_CATEGORY_EXTERN(LogGauntlet, Log, All);
 
-
-
-
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Modules/ModuleManager.h"
-#include "Tickable.h"
-#include "UObject/GCObject.h"
-#endif
+#undef UE_API

@@ -15,8 +15,8 @@ enum class EAudioBusChannels : uint8
 	Mono = 0,
 	Stereo = 1,
 	Quad = 3,
-	FivePointOne = 5,
-	SevenPointOne = 7,
+	FivePointOne = 5 UMETA(DisplayName = "5.1"),
+	SevenPointOne = 7 UMETA(DisplayName = "7.1"),
 	MaxChannelCount = 8
 };
 
@@ -54,7 +54,7 @@ public:
 
 	virtual ~FAudioBusProxy() override {}
 
-	uint32 AudioBusId = INDEX_NONE;
+	uint32 AudioBusId = uint32(INDEX_NONE);
 	int32 NumChannels = INDEX_NONE;
 
 	friend FORCEINLINE uint32 GetTypeHash(const FAudioBusProxy& InProxy)
@@ -63,7 +63,7 @@ public:
 	}
 
 private: 
-	uint32 TypeHash = INDEX_NONE;
+	uint32 TypeHash = uint32(INDEX_NONE);
 };
 
 // Function to retrieve an audio bus buffer given a handle

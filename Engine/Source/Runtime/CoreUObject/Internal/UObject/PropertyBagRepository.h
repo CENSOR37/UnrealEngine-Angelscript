@@ -3,32 +3,37 @@
 #pragma once
 
 #include "CoreTypes.h"
+#include "Misc/TransactionallySafeCriticalSection.h"
 #include "Containers/Map.h"
-#include "HAL/CriticalSection.h"
-#include "UObject/GCObject.h"
-#include "UObject/PropertyTypeName.h"
 #include "Templates/FunctionFwd.h"
+#include "UObject/ObjectPtr.h"
 
 class UObject;
 class FMemoryArchive;
+struct FPropertyChangedChainEvent;
 
 namespace UE
 {
 
 #if WITH_EDITORONLY_DATA
 
-class FPropertyPathNameTree;
-class FUnknownEnumNames;
+#if STATS
+struct FPropertyBagRepositoryStats
+{
+	size_t IDOMemoryBytes;
+	int32 NumIDOs;
+	int32 NumIDOsWithLooseProperties;
+	int32 NumPlaceholderTypes;
+};
+#endif
 
 // Singleton class tracking property bag association with objects
-class FPropertyBagRepository : public FGCObject
+class FPropertyBagRepository
 {
 	struct FPropertyBagAssociationData
 	{
 		void Destroy();
 
-		FPropertyPathNameTree* Tree = nullptr;
-		FUnknownEnumNames* EnumNames = nullptr;
 		TObjectPtr<UObject> InstanceDataObject = nullptr;
 		bool bNeedsFixup = false;
 	};
@@ -39,7 +44,7 @@ class FPropertyBagRepository : public FGCObject
 
 private:
 	friend class FPropertyBagRepositoryLock;
-	mutable FCriticalSection CriticalSection;
+	mutable FTransactionallySafeCriticalSection CriticalSection;
 
 	// Lifetimes/ownership:
 	// Managed within UObjectBase and synced with object lifetime. The repo tracks pointers to bags, not the bags themselves.
@@ -49,9 +54,6 @@ private:
 	TMap<const UObject*, FPropertyBagAssociationData> AssociatedData;
 	
 	TMap<const UObject*, const UObject*> InstanceDataObjectToOwner;
-
-	// used to make sure IDOs don't have name overlap
-	TMap<const UObject*, TObjectPtr<UObject>> Namespaces;
 
 	FPropertyBagRepository() = default;
 
@@ -65,50 +67,23 @@ public:
 	// Reclaim space - TODO: Hook up to GC.
 	void ShrinkMaps();
 
-	/**
-	 * Finds or creates a property path name tree to collect unknown property paths within the owner.
-	 */
-	FPropertyPathNameTree* FindOrCreateUnknownPropertyTree(const UObject* Owner);
-
-	/**
-	 * Adds an unknown enum name to the names tracked for an object.
-	 *
-	 * @param Owner			The owner to associate the unknown name with.
-	 * @param Enum			The enum associated with the property being serialized. May be null or the wrong type.
-	 * @param EnumTypeName	The type name of the enum containing the unknown name.
-	 * @param EnumValueName	The unknown name to track.
-	 */
-	void AddUnknownEnumName(const UObject* Owner, const UEnum* Enum, FPropertyTypeName EnumTypeName, FName EnumValueName);
-
-	/**
-	 * Finds tracked unknown enum names associated with the object.
-	 *
-	 * @param Owner			The owner associated with the unknown names to find.
-	 * @param EnumTypeName	The type name of the enum containing the unknown names to find.
-	 * @param OutNames		Array to assign the unknown names to. Empty on return if no names are found.
-	 * @param bOutHasFlags	Assigned to true if the enum is known to have flags, otherwise false.
-	 */
-	void FindUnknownEnumNames(const UObject* Owner, FPropertyTypeName EnumTypeName, TArray<FName>& OutNames, bool& bOutHasFlags) const;
-
-	/**
-	 * Finds tracked unknown enum names associated with the object, otherwise null.
-	 */
-	const FUnknownEnumNames* FindUnknownEnumNames(const UObject* Owner) const;
-
-	/**
-	 * Resets tracked unknown enum names associated with the object.
-	 */
-	void ResetUnknownEnumNames(const UObject* Owner);
-
 	// Future version for reworked InstanceDataObjects - track InstanceDataObject rather than bag (directly):
+
 	/**
-	 * Instantiate an InstanceDataObject object representing all fields within the bag, tracked against the owner object.
-	 * @param Owner			- Associated in world object.
-	 * @param Archive		- used to read value of new archive from. Leave this set to nullptr to use the object's linker or copy Owner
-	 * @return				- Custom InstanceDataObject object, UClass derived from associated bag.
+	 * Instantiate an InstanceDataObject object for the owner and serialize it from the archive.
+	 *
+	 * Creates an InstanceDataObject class containing the union of the fields in the owner and its associated
+	 * unknown property tree.
+	 *
+	 * @param Owner			Object from which to construct an InstanceDataObject.
+	 * @param Archive		Archive from which to serialize script properties for the object.
+	 * @param StartOffset	Offset to seek Archive to before serializing script properties for the object.
+	 * @param EndOffset		Offset to expect the Archive to be at after serializing script properties for the object.
+	 * @param bIsArchetype	True if the IDO is to be treated as an archetype even when RF_ArchetypeObject is not set.
+	 * @return				The InstanceDataObject object, UClass derived from associated unknown property tree.
 	 */
-	COREUOBJECT_API UObject* CreateInstanceDataObject(UObject* Owner, FArchive* Archive = nullptr);
-	COREUOBJECT_API UObject* DuplicateInstanceDataObject(UObject* SourceOwner, UObject* DestOwner);
+	UObject* CreateInstanceDataObject(UObject* Owner, FArchive& Archive, int64 StartOffset, int64 EndOffset, bool bIsArchetype = false);
+	UObject* DuplicateInstanceDataObject(UObject* SourceOwner, UObject* DestOwner);
 
 	// called at the end of postload to copy data from Owner to its IDO
 	COREUOBJECT_API void PostLoadInstanceDataObject(const UObject* Owner);
@@ -144,13 +119,23 @@ public:
 
 	COREUOBJECT_API const UObject* FindInstanceForDataObject(const UObject* InstanceDataObject) const;
 
-	// query whether a property in Struct was set when the struct was deserialized
-	COREUOBJECT_API static bool WasPropertyValueSerialized(const UStruct* Struct, const void* StructData, const FProperty* Property, int32 ArrayIndex = 0);
+	#if STATS
+	UE_INTERNAL void GatherStats(FPropertyBagRepositoryStats& Stats);
+	#endif
 
-	// FGCObject interface
-	virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
-	virtual FString GetReferencerName() const override;
-	// End FGCObject interface
+	// Placeholder object feature flags; external callers can query a particular subfeature to see if it's enabled.
+	// Note: These have CVar counterparts defined in the .cpp file. Add an entry there to also create a toggle switch.
+	enum class EPlaceholderObjectFeature : uint8
+	{
+		/** Replace missing type imports with a placeholder type on load so that exports of the missing type can be serialized */
+		ReplaceMissingTypeImportsOnLoad,
+		/** Serialize references to placeholder exports on load so that they remain persistent and become visible to referencers */
+		SerializeExportReferencesOnLoad,
+		/** Replace missing types after reinstancing with a placeholder type so that data is not lost after rebuilding scripts */
+		ReplaceMissingReinstancedTypes,
+		/** Replace dead class types after a script compile with a placeholder type so that data is not lost after a script build failure */
+		ReplaceDeadClassInstanceTypes,
+	};
 
 	// query for whether or not the given struct/class is a placeholder type
 	static COREUOBJECT_API bool IsPropertyBagPlaceholderType(const UStruct* Type);
@@ -158,6 +143,8 @@ public:
 	static COREUOBJECT_API bool IsPropertyBagPlaceholderObject(const UObject* Object);
 	// query for whether or not creating property bag placeholder objects should be allowed
 	static COREUOBJECT_API bool IsPropertyBagPlaceholderObjectSupportEnabled();
+	// query for whether or not a specific property bag placeholder object feature is enabled
+	static COREUOBJECT_API bool IsPropertyBagPlaceholderObjectFeatureEnabled(EPlaceholderObjectFeature Feature);
 
 	/**
 	 * Create a new placeholder type object to swap in for a missing class/struct. An object of
@@ -179,13 +166,6 @@ public:
 		return Cast<UClass>(CreatePropertyBagPlaceholderType(Outer, Class, Name, Flags, T::StaticClass()));
 	}
 
-	/**
-	 * Remove a placeholder type object from the internal registry.
-	 * 
-	 * @param PlaceholderType	Placeholder type object to remove.
-	 */
-	static COREUOBJECT_API void RemovePropertyBagPlaceholderType(UStruct* PlaceholderType);
-
 private:
 	void Lock() const { CriticalSection.Lock(); }
 	void Unlock() const { CriticalSection.Unlock(); }
@@ -194,64 +174,8 @@ private:
 
 	// Delete owner reference and disassociate all data. Returns success.
 	bool RemoveAssociationUnsafe(const UObject* Owner);
-
-	// Instantiate InstanceDataObject within BagData. Returns InstanceDataObject object. 
-	void CreateInstanceDataObjectUnsafe(UObject* Owner, FPropertyBagAssociationData& BagData, FArchive* Archive = nullptr);
-};
-
-class FUnknownEnumNames
-{
-public:
-	void Add(const UEnum* Enum, FPropertyTypeName EnumTypeName, FName EnumValueName);
-	void Find(FPropertyTypeName EnumTypeName, TArray<FName>& OutNames, bool& bOutHasFlags) const;
-
-private:
-	struct FInfo
-	{
-		TSet<FName> Names;
-		bool bHasFlags = false;
-	};
-
-	TMap<FPropertyTypeName, FInfo> Enums;
 };
 
 #endif // WITH_EDITORONLY_DATA
-
-// construct this context in the same scope as an object is being serialized to support InstanceDataObjects.
-// if saving, this will simply set flags. If loading, an IDO will be constructed at the end of the scope when needed
-struct FScopedIDOSerializationContext
-{
-#if WITH_EDITORONLY_DATA
-	COREUOBJECT_API FScopedIDOSerializationContext(UObject* InObject, FArchive& Archive);
-	COREUOBJECT_API FScopedIDOSerializationContext(UObject* InObject, bool bImpersonate); // assumes save
-	COREUOBJECT_API explicit FScopedIDOSerializationContext(bool bImpersonate); // assumes save
-	COREUOBJECT_API ~FScopedIDOSerializationContext();
-
-	FArchive* Archive = nullptr;
-	UObject* const Object = nullptr;
-	const int64 PreSerializeOffset = 0;
-	UObject* SavedSerializedObject;
-	bool bSavedTrackSerializedPropertyPath;
-	bool bSavedTrackInitializedProperties;
-	bool bSavedTrackSerializedProperties;
-	bool bSavedTrackUnknownProperties;
-	bool bSavedTrackUnknownEnumNames;
-	bool bSavedImpersonateProperties;
-	bool bCreateIDO = false;
-
-private:
-	void SaveSerializeContext(FUObjectSerializeContext* SerializeContext);
-	void RestoreSerializeContext(FUObjectSerializeContext* SerializeContext) const;
-	// if we're loading and IDO should be created, this will be called when the context falls out of scope
-	void FinishCreatingInstanceDataObject() const;
-#else
-	inline FScopedIDOSerializationContext(UObject* InObject, FArchive& Archive) {}
-	inline FScopedIDOSerializationContext(UObject* InObject, bool bImpersonate) {}
-	inline explicit FScopedIDOSerializationContext(bool bImpersonate) {}
-#endif
-
-	FScopedIDOSerializationContext(const FScopedIDOSerializationContext&) = delete;
-	FScopedIDOSerializationContext& operator=(const FScopedIDOSerializationContext&) = delete;
-};
 
 } // UE

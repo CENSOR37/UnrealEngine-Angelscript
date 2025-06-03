@@ -10,13 +10,20 @@
 #include "ReferenceViewer/EdGraph_ReferenceViewer.h"
 #include "Widgets/Input/SSpinBox.h"
 
+#include "Algo/Sort.h"
+#include "Algo/Unique.h"
+#include "AssetToolsModule.h"
+#include "Containers/VersePath.h"
 #include "ReferenceViewer/HistoryManager.h"
 #include "ReferenceViewerStyle.h"
 #include "ReferenceViewer/EdGraphNode_Reference.h"
 #include "ReferenceViewer/EdGraphNode_ReferencedProperties.h"
 #include "ReferenceViewer/ReferenceViewerSchema.h"
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "IAssetTools.h"
+#include "ICollectionContainer.h"
 #include "ICollectionManager.h"
+#include "ICollectionSource.h"
 #include "CollectionManagerModule.h"
 #include "IContentBrowserSingleton.h"
 #include "ContentBrowserModule.h"
@@ -41,12 +48,17 @@
 
 #define LOCTEXT_NAMESPACE "ReferenceViewer"
 
-bool IsAssetIdentifierPassingSearchTextFilter(const FAssetIdentifier& InNode, const TArray<FString>& InSearchWords)
+bool DoesAssetPassSearchTextFilter(const FAssetIdentifier& InNode, const FAssetData& AssetData, bool bShowingContentVersePath, const TArray<FString>& InSearchWords)
 {
 	FString NodeString = InNode.ToString();
+	UE::Core::FVersePath VersePath;
+	if (bShowingContentVersePath)
+	{
+		VersePath = AssetData.GetVersePath();
+	}
 	for (const FString& Word : InSearchWords)
 	{
-		if (!NodeString.Contains(Word))
+		if (!NodeString.Contains(Word) && !VersePath.ToString().Contains(Word))
 		{
 			return false;
 		}
@@ -55,7 +67,7 @@ bool IsAssetIdentifierPassingSearchTextFilter(const FAssetIdentifier& InNode, co
 	return true;
 }
 
-EAppReturnType::Type ShowAssetsNeedsToLoadMessage(const TSet<FAssetData>& UnloadedAssetsData)
+EAppReturnType::Type ShowAssetsNeedsToLoadMessage(const TSet<FAssetData>& UnloadedAssetsData, bool bShowingContentVersePath)
 {
 	FString UnloadedAssetsNames;
 
@@ -69,7 +81,21 @@ EAppReturnType::Type ShowAssetsNeedsToLoadMessage(const TSet<FAssetData>& Unload
 			break;
 		}
 
-		UnloadedAssetsNames += TEXT("\n\n") + Data.GetFullName();
+		UnloadedAssetsNames += TEXT("\n\n");
+
+		if (bShowingContentVersePath)
+		{
+			const UE::Core::FVersePath VersePath = Data.GetVersePath();
+			if (VersePath.IsValid())
+			{
+				UnloadedAssetsNames += Data.AssetClassPath.ToString();
+				UnloadedAssetsNames += TEXT(' ');
+				UnloadedAssetsNames += VersePath.ToString();
+				continue;
+			}
+		}
+
+		UnloadedAssetsNames += Data.GetFullName();
 	}
 
 	if (UnloadedAssetsData.Num() > MaxAssetsShown)
@@ -113,6 +139,7 @@ SReferenceViewer::~SReferenceViewer()
 
 void SReferenceViewer::Construct(const FArguments& InArgs)
 {
+	bShowingContentVersePath = FAssetToolsModule::GetModule().Get().ShowingContentVersePath();
 	bRebuildingFilters = false;
 	bNeedsGraphRebuild = false;
 	bNeedsGraphRefilter = false;
@@ -131,11 +158,12 @@ void SReferenceViewer::Construct(const FArguments& InArgs)
 	GraphObj->Schema = UReferenceViewerSchema::StaticClass();
 	GraphObj->AddToRoot();
 	GraphObj->SetReferenceViewer(StaticCastSharedRef<SReferenceViewer>(AsShared()));
+	GraphObj->SetShowingContentVersePath(bShowingContentVersePath);
 	GraphObj->OnAssetsChanged().AddSP(this, &SReferenceViewer::OnUpdateFilterBar);
 
 	SGraphEditor::FGraphEditorEvents GraphEvents;
 	GraphEvents.OnNodeDoubleClicked = FSingleNodeEvent::CreateSP(this, &SReferenceViewer::OnNodeDoubleClicked);
-	GraphEvents.OnCreateActionMenu = SGraphEditor::FOnCreateActionMenu::CreateSP(this, &SReferenceViewer::OnCreateGraphActionMenu);
+	GraphEvents.OnCreateActionMenuAtLocation = SGraphEditor::FOnCreateActionMenuAtLocation::CreateSP(this, &SReferenceViewer::OnCreateGraphActionMenu);
 
 	// Create the graph editor
 	GraphEditorPtr = SNew(SGraphEditor)
@@ -266,7 +294,7 @@ void SReferenceViewer::Construct(const FArguments& InArgs)
 					.ButtonContent()
 					[
 						SNew(STextBlock)
-						.Text_Lambda([this] { return FindPathAssetId.IsValid() ? FText::FromString(FindPathAssetId.ToString()) : LOCTEXT("ChooseTargetAsset", "Choose a target asset ... "); } )
+						.Text_Lambda([this] { return FindPathAssetId.IsValid() ? GetIdentifierText(FindPathAssetId) : LOCTEXT("ChooseTargetAsset", "Choose a target asset ... "); } )
 					]
 				]
 			]
@@ -651,6 +679,21 @@ void SReferenceViewer::Construct(const FArguments& InArgs)
 
 void SReferenceViewer::Tick( const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime )
 {
+	{
+		bool bNewShowingContentVersePath = FAssetToolsModule::GetModule().Get().ShowingContentVersePath();
+		if (bShowingContentVersePath != bNewShowingContentVersePath)
+		{
+			bShowingContentVersePath = bNewShowingContentVersePath;
+
+			if (GraphObj)
+			{
+				GraphObj->SetShowingContentVersePath(bShowingContentVersePath);
+			}
+
+			UpdateIsPassingSearchFilterCallback();
+		}
+	}
+
 	if (bNeedsGraphRebuild && (InCurrentTime - SliderDelayLastMovedTime > GraphRebuildSliderDelay))
 	{
 		bNeedsGraphRebuild = false;
@@ -834,10 +877,16 @@ void SReferenceViewer::RebuildGraph()
 			AssetRegistryModule.Get().OnAssetAdded().AddSP(this, &SReferenceViewer::OnAssetRegistryChanged);
 			AssetRegistryModule.Get().OnAssetRemoved().AddSP(this, &SReferenceViewer::OnAssetRegistryChanged);
 		}
+
+		IPluginManager& PluginManager = IPluginManager::Get();
+		if (!PluginManager.OnPluginEdited().IsBoundToObject(this))
+		{
+			PluginManager.OnPluginEdited().AddSP(this, &SReferenceViewer::OnPluginEdited);
+		}
 	}
 }
 
-FActionMenuContent SReferenceViewer::OnCreateGraphActionMenu(UEdGraph* InGraph, const FVector2D& InNodePosition, const TArray<UEdGraphPin*>& InDraggedPins, bool bAutoExpand, SGraphEditor::FActionMenuClosed InOnMenuClosed)
+FActionMenuContent SReferenceViewer::OnCreateGraphActionMenu(UEdGraph* InGraph, const FVector2f& InNodePosition, const TArray<UEdGraphPin*>& InDraggedPins, bool bAutoExpand, SGraphEditor::FActionMenuClosed InOnMenuClosed)
 {
 	// no context menu when not over a node
 	return FActionMenuContent();
@@ -855,14 +904,24 @@ bool SReferenceViewer::IsForwardEnabled() const
 
 void SReferenceViewer::BackClicked()
 {
+	// Storing assets visualized before using history to go back. Cannot get this as ref since the original array is about to change.
+	const TArray<FAssetIdentifier> CurrentlyVisualizedAssets = GraphObj->GetCurrentGraphRootIdentifiers();
+
 	Settings->SetFindPathEnabled(false);
 	HistoryManager.GoBack();
+
+	OnReferenceViewerSelectionChanged().Broadcast(CurrentlyVisualizedAssets, GraphObj->GetCurrentGraphRootIdentifiers());
 }
 
 void SReferenceViewer::ForwardClicked()
 {
+	// Storing assets visualized before using history to go forward. Cannot get this as ref since the original array is about to change.
+	const TArray<FAssetIdentifier> CurrentlyVisualizedAssets = GraphObj->GetCurrentGraphRootIdentifiers();
+
 	Settings->SetFindPathEnabled(false);
 	HistoryManager.GoForward();
+
+	OnReferenceViewerSelectionChanged().Broadcast(CurrentlyVisualizedAssets, GraphObj->GetCurrentGraphRootIdentifiers());
 }
 
 void SReferenceViewer::RefreshClicked()
@@ -884,18 +943,20 @@ void SReferenceViewer::GraphNavigateHistoryForward()
 
 FText SReferenceViewer::GetHistoryBackTooltip() const
 {
-	if ( HistoryManager.CanGoBack() )
+	const FReferenceViewerHistoryData* HistoryData = HistoryManager.GetBackHistoryData();
+	if (HistoryData != nullptr)
 	{
-		return FText::Format( LOCTEXT("HistoryBackTooltip", "Back to {0}"), HistoryManager.GetBackDesc() );
+		return FText::Format( LOCTEXT("HistoryBackTooltip", "Back to {0}"), GetIdentifierSummaryText(HistoryData->Identifiers) );
 	}
 	return FText::GetEmpty();
 }
 
 FText SReferenceViewer::GetHistoryForwardTooltip() const
 {
-	if ( HistoryManager.CanGoForward() )
+	const FReferenceViewerHistoryData* HistoryData = HistoryManager.GetForwardHistoryData();
+	if (HistoryData != nullptr)
 	{
-		return FText::Format( LOCTEXT("HistoryForwardTooltip", "Forward to {0}"), HistoryManager.GetForwardDesc() );
+		return FText::Format( LOCTEXT("HistoryForwardTooltip", "Forward to {0}"), GetIdentifierSummaryText(HistoryData->Identifiers) );
 	}
 	return FText::GetEmpty();
 }
@@ -906,19 +967,7 @@ FText SReferenceViewer::GetAddressBarText() const
 	{
 		if (TemporaryPathBeingEdited.IsEmpty())
 		{
-			const TArray<FAssetIdentifier>& CurrentGraphRootPackageNames = GraphObj->GetCurrentGraphRootIdentifiers();
-			if (CurrentGraphRootPackageNames.Num() == 1)
-			{
-				return FText::FromString(CurrentGraphRootPackageNames[0].ToString());
-			}
-			else if (CurrentGraphRootPackageNames.Num() > 1)
-			{
-				return FText::Format(LOCTEXT("AddressBarMultiplePackagesText", "{0} and {1} others"), FText::FromString(CurrentGraphRootPackageNames[0].ToString()), FText::AsNumber(CurrentGraphRootPackageNames.Num()));
-			}
-			else
-			{
-				return LOCTEXT("NoAssetFoundText", "No Assets Found");
-			}
+			return GetIdentifierSummaryText(GraphObj->GetCurrentGraphRootIdentifiers());
 		}
 		else
 		{
@@ -927,6 +976,44 @@ FText SReferenceViewer::GetAddressBarText() const
 	}
 
 	return FText();
+}
+
+FText SReferenceViewer::GetIdentifierSummaryText(const TArray<FAssetIdentifier>& Identifiers) const
+{
+	if (Identifiers.Num() == 1)
+	{
+		return GetIdentifierText(Identifiers[0]);
+	}
+	else if (Identifiers.Num() > 1)
+	{
+		return FText::Format(
+			LOCTEXT("AddressBarMultiplePackagesText", "{0} and {1} others"),
+			GetIdentifierText(Identifiers[0]),
+			FText::AsNumber(Identifiers.Num() - 1)
+		);
+	}
+	else
+	{
+		return LOCTEXT("NoAssetFoundText", "No Assets Found");
+	}
+}
+
+FText SReferenceViewer::GetIdentifierText(const FAssetIdentifier& Identifier) const
+{
+	if (bShowingContentVersePath && !Identifier.GetPrimaryAssetId().IsValid() && !Identifier.IsValue())
+	{
+		TMap<FName, FAssetData> Assets;
+		UE::AssetRegistry::GetAssetForPackages({ Identifier.PackageName }, Assets);
+		if (const FAssetData* Asset = Assets.Find(Identifier.PackageName))
+		{
+			UE::Core::FVersePath VersePath = Asset->GetVersePath();
+			if (VersePath.IsValid())
+			{
+				return FText::FromString(MoveTemp(VersePath).ToString());
+			}
+		}
+	}
+	return FText::FromString(Identifier.ToString());
 }
 
 FText SReferenceViewer::GetStatusText() const
@@ -1005,14 +1092,35 @@ void SReferenceViewer::OnAddressBarTextCommitted(const FText& NewText, ETextComm
 
 		// Using GetDependencies just to check if NewPath exists in the dependency tree. We do not actually care about the dependencies here
 		TArray<FAssetIdentifier> UnusedDependencies;
-		if (AssetRegistry->GetDependencies(NewPath, UnusedDependencies))
+		if (NewPath.IsValid() && AssetRegistry->GetDependencies(NewPath, UnusedDependencies))
 		{
-			NewPaths.Add(FAssetIdentifier::FromString(NewText.ToString()));
+			NewPaths.Add(NewPath);
+		}
+		else if (bShowingContentVersePath)
+		{
+			// Syntactically the grammer for FAssetIdentifiers and FVersePaths overlap.
+			// If the we couldn't find NewPath it may be because it is a Verse path, so check that next.
+			UE::Core::FVersePath VersePath;
+			if (UE::Core::FVersePath::TryMake(VersePath, NewText.ToString()))
+			{
+				FAssetData AssetData = FAssetToolsModule::GetModule().Get().FindAssetByVersePath(VersePath);
+				if (AssetData.IsValid())
+				{
+					NewPath = FAssetIdentifier(AssetData.PackageName);
+					if (AssetRegistry->GetDependencies(NewPath, UnusedDependencies))
+					{
+						NewPaths.Add(NewPath);
+					}
+				}
+			}
 		}
 
-		SetGraphRootIdentifiers(NewPaths);
+		if (CurrentlyVisualizedAssets != NewPaths)
+		{
+			SetGraphRootIdentifiers(NewPaths);
 
-		OnReferenceViewerSelectionChanged().Broadcast(CurrentlyVisualizedAssets, GraphObj->GetCurrentGraphRootIdentifiers());
+			OnReferenceViewerSelectionChanged().Broadcast(CurrentlyVisualizedAssets, GraphObj->GetCurrentGraphRootIdentifiers());
+		}
 	}
 }
 
@@ -1042,12 +1150,10 @@ void SReferenceViewer::OnUpdateHistoryData(FReferenceViewerHistoryData& HistoryD
 	if ( GraphObj )
 	{
 		const TArray<FAssetIdentifier>& CurrentGraphRootIdentifiers = GraphObj->GetCurrentGraphRootIdentifiers();
-		HistoryData.HistoryDesc = GetAddressBarText();
 		HistoryData.Identifiers = CurrentGraphRootIdentifiers;
 	}
 	else
 	{
-		HistoryData.HistoryDesc = FText::GetEmpty();
 		HistoryData.Identifiers.Empty();
 	}
 }
@@ -1157,29 +1263,39 @@ ECheckBoxState SReferenceViewer::IsEnableCollectionFilterChecked() const
 
 FText SReferenceViewer::GetCollectionComboButtonText() const
 {
-	return FText::FromName(GraphObj->GetCurrentCollectionFilter());
+	ICollectionContainer* CurrentCollectionContainer = nullptr;
+	FName CurrentCollectionName;
+	GraphObj->GetCurrentCollectionFilter(CurrentCollectionContainer, CurrentCollectionName);
+
+	return FText::FromName(CurrentCollectionName);
 }
 
-void SReferenceViewer::CollectionFilterAddMenuEntry(FMenuBuilder& MenuBuilder, const FName& CollectionName)
+void SReferenceViewer::CollectionFilterAddMenuEntry(FMenuBuilder& MenuBuilder, const TSharedPtr<ICollectionContainer>& CollectionContainer, const FName& CollectionName)
 {
-	FExecuteAction ActionClicked = FExecuteAction::CreateLambda([this, CollectionName]()
+	FExecuteAction ActionClicked = FExecuteAction::CreateLambda([this, CollectionContainer, CollectionName]()
 	{
 		// Make sure collection filtering is enabled now that the user clicked something in the menu.
 		Settings->SetEnableCollectionFilter(true);
 
-		FName CurrentCollectionFilter = GraphObj->GetCurrentCollectionFilter();
+		ICollectionContainer* CurrentCollectionContainer = nullptr;
+		FName CurrentCollectionName;
+		GraphObj->GetCurrentCollectionFilter(CurrentCollectionContainer, CurrentCollectionName);
 
 		// Update the filter and rebuild the graph if the filter changed.
-		if (CurrentCollectionFilter != CollectionName)
+		if (CurrentCollectionContainer != CollectionContainer.Get() || CurrentCollectionName != CollectionName)
 		{
-			GraphObj->SetCurrentCollectionFilter(CollectionName);
+			GraphObj->SetCurrentCollectionFilter(CollectionContainer, CollectionName);
 			RebuildGraph();
 		}
 	});
 
-	FIsActionChecked ActionChecked = FIsActionChecked::CreateLambda([this, CollectionName]() -> bool
+	FIsActionChecked ActionChecked = FIsActionChecked::CreateLambda([this, CollectionContainer, CollectionName]() -> bool
 	{
-		return GraphObj->GetCurrentCollectionFilter() == CollectionName;
+		ICollectionContainer* CurrentCollectionContainer = nullptr;
+		FName CurrentCollectionName;
+		GraphObj->GetCurrentCollectionFilter(CurrentCollectionContainer, CurrentCollectionName);
+
+		return CurrentCollectionContainer == CollectionContainer.Get() && CurrentCollectionName == CollectionName;
 	});
 
 	MenuBuilder.AddMenuEntry(
@@ -1205,24 +1321,33 @@ TSharedRef<SWidget> SReferenceViewer::BuildCollectionFilterMenu()
 			// Make sure collection filtering is enabled.
 			Settings->SetEnableCollectionFilter(true);
 
-			GraphObj->SetCurrentCollectionFilter(NAME_None);
+			GraphObj->SetCurrentCollectionFilter(nullptr, NAME_None);
 			RebuildGraph();
 		})
 	);
 
-	MenuBuilder.AddSeparator();
+	TArray<TSharedPtr<ICollectionContainer>> CollectionContainers;
+	FCollectionManagerModule::GetModule().Get().GetVisibleCollectionContainers(CollectionContainers);
+
+	if (CollectionContainers.Num() == 1)
+	{
+		MenuBuilder.AddSeparator();
+	}
 
 	TArray<FName> CollectionNames;
+	TArray<FCollectionNameType> AllCollections;
+	for (const TSharedPtr<ICollectionContainer>& CollectionContainer : CollectionContainers)
 	{
-		FCollectionManagerModule& CollectionManagerModule = FCollectionManagerModule::GetModule();
+		CollectionNames.Reset();
+		AllCollections.Reset();
 
-		TArray<FCollectionNameType> AllCollections;
-		CollectionManagerModule.Get().GetCollections(AllCollections);
+		CollectionContainer->GetCollections(AllCollections);
 
+		CollectionNames.Reserve(AllCollections.Num());
 		for (const FCollectionNameType& Collection : AllCollections)
 		{
 			ECollectionStorageMode::Type StorageMode = ECollectionStorageMode::Static;
-			CollectionManagerModule.Get().GetCollectionStorageMode(Collection.Name, Collection.Type, StorageMode);
+			CollectionContainer->GetCollectionStorageMode(Collection.Name, Collection.Type, StorageMode);
 
 			if (StorageMode == ECollectionStorageMode::Static)
 			{
@@ -1231,11 +1356,21 @@ TSharedRef<SWidget> SReferenceViewer::BuildCollectionFilterMenu()
 		}
 
 		CollectionNames.Sort([](const FName& A, const FName& B) { return A.Compare(B) < 0; });
-	}
 
-	for (const FName& CollectionName : CollectionNames)
-	{
-		CollectionFilterAddMenuEntry(MenuBuilder, CollectionName);
+		if (CollectionContainers.Num() != 1)
+		{
+			MenuBuilder.BeginSection(NAME_None, CollectionContainer->GetCollectionSource()->GetTitle());
+		}
+
+		for (const FName& CollectionName : CollectionNames)
+		{
+			CollectionFilterAddMenuEntry(MenuBuilder, CollectionContainer, CollectionName);
+		}
+
+		if (CollectionContainers.Num() != 1)
+		{
+			MenuBuilder.EndSection();
+		}
 	}
 
 	return MenuBuilder.MakeWidget();
@@ -1258,7 +1393,7 @@ ECheckBoxState SReferenceViewer::IsEnablePluginFilterChecked() const
 	return Settings->GetEnablePluginFilter() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
 }
 
-void SReferenceViewer::PluginFilterAddMenuEntry(FMenuBuilder& MenuBuilder, const FName& PluginName)
+void SReferenceViewer::PluginFilterAddMenuEntry(FMenuBuilder& MenuBuilder, const FName& PluginName, const FText& Label, const FText& ToolTip)
 {
 	FExecuteAction ActionClicked = FExecuteAction::CreateLambda([this, PluginName]()
 	{
@@ -1291,8 +1426,8 @@ void SReferenceViewer::PluginFilterAddMenuEntry(FMenuBuilder& MenuBuilder, const
 	});
 
 	MenuBuilder.AddMenuEntry(
-		FText::FromName(PluginName),
-		FText::FromName(PluginName),
+		Label,
+		ToolTip,
 		FSlateIcon(),
 		FUIAction(ActionClicked, FCanExecuteAction(), ActionChecked),
 		NAME_None, //InExtensionHook
@@ -1332,53 +1467,78 @@ TSharedRef<SWidget> SReferenceViewer::BuildPluginFilterMenu()
 		})
 	);
 
-	const TArray<FName> InitialPluginFilter = GraphObj->GetCurrentPluginFilter();
-
-	TArray<FName> EnabledPluginNames;
-	for (const TSharedRef<IPlugin>& Plugin : IPluginManager::Get().GetEnabledPluginsWithContent())
-	{
-		const FName Name = FName(Plugin.Get().GetName());
-		EnabledPluginNames.AddUnique(Name);
-	}
-
 	TArray<FName> PluginNames = GraphObj->GetEncounteredPluginsAmongNodes();
-	PluginNames.Sort([](const FName& A, const FName& B) { return A.Compare(B) < 0; });
-
-	if (PluginNames.Num() > 0)
+	if (PluginNames.IsEmpty())
 	{
-		MenuBuilder.AddSeparator();
+		return MenuBuilder.MakeWidget();
 	}
 
-	int NumNonPluginsAdded = 0;
-	// First add any "plugins" that are not actual plugins, such as /Game and /Engine.
+	// Create a map of plugin names to enabled plugins.
+	TMap<FName, TSharedRef<IPlugin>> EnabledPlugins;
+	{
+		TArray<TSharedRef<IPlugin>> EnabledPluginsWithContent = IPluginManager::Get().GetEnabledPluginsWithContent();
+		EnabledPlugins.Reserve(EnabledPluginsWithContent.Num());
+		for (TSharedRef<IPlugin>& Plugin : EnabledPluginsWithContent)
+		{
+			const FName Name = FName(Plugin->GetName());
+			EnabledPlugins.Add(Name, MoveTemp(Plugin));
+		}
+	}
+
+	struct FPluginFilter
+	{
+		FPluginFilter(FName InPluginName, const TSharedRef<IPlugin>* InPlugin)
+			: PluginName(InPluginName)
+			, bIsPlugin(InPlugin != nullptr)
+			, ToolTip(FText::FromName(InPluginName))
+		{
+			if (InPlugin != nullptr)
+			{
+				Label = FText::FromString((*InPlugin)->GetFriendlyName());
+			}
+			else
+			{
+				Label = ToolTip;
+			}
+		}
+
+		FName PluginName;
+		bool bIsPlugin;
+		FText Label;
+		FText ToolTip;
+	};
+
+	TArray<FPluginFilter> PluginFilters;
+	PluginFilters.Reserve(PluginNames.Num());
+
 	for (const FName& PluginName : PluginNames)
 	{
-		if (EnabledPluginNames.Contains(PluginName))
-		{
-			continue;
-		}
-		
-		PluginFilterAddMenuEntry(MenuBuilder, PluginName);
-
-		++NumNonPluginsAdded;
+		PluginFilters.Emplace(PluginName, EnabledPlugins.Find(PluginName));
 	}
-
-	// Add a separator between non-real plugins (such as /Game and /Engine) and actual plugins.
-	// Skip this if no non-real plugins were added or if there are no more plugins to add.
-	if (NumNonPluginsAdded > 0 && NumNonPluginsAdded < PluginNames.Num())
+	
+	// Sort non-real plugins (such as /Game and /Engine) first, then by display label.
+	PluginFilters.Sort([](const FPluginFilter& A, const FPluginFilter& B)
 	{
-		MenuBuilder.AddSeparator();
-	}
-
-	// Add all real plugins.
-	for (const FName& PluginName : PluginNames)
-	{
-		if (!EnabledPluginNames.Contains(PluginName))
+		if (A.bIsPlugin != B.bIsPlugin)
 		{
-			continue;
+			return !A.bIsPlugin;
 		}
-		
-		PluginFilterAddMenuEntry(MenuBuilder, PluginName);
+		return A.Label.CompareTo(B.Label) < 0;
+	});
+
+	MenuBuilder.AddSeparator();
+
+	for (int32 Index = 0; Index < PluginFilters.Num(); ++Index)
+	{
+		const FPluginFilter& PluginFilter = PluginFilters[Index];
+
+		// Add a separator between non-real plugins (such as /Game and /Engine) and actual plugins.
+		if (Index > 0 && PluginFilters[Index - 1].bIsPlugin != PluginFilter.bIsPlugin)
+		{
+			MenuBuilder.AddSeparator();
+		}
+
+		PluginFilterAddMenuEntry(MenuBuilder, PluginFilter.PluginName, PluginFilter.Label, PluginFilter.ToolTip);
 	}
 
 	return MenuBuilder.MakeWidget();
@@ -1394,6 +1554,13 @@ FText SReferenceViewer::GetPluginComboButtonText() const
 	}
 	else if (CurrentPluginFilter.Num() == 1)
 	{
+		FNameBuilder NameBuilder;
+		CurrentPluginFilter[0].AppendString(NameBuilder);
+		TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(NameBuilder);
+		if (Plugin)
+		{
+			return FText::FromString(Plugin->GetFriendlyName());
+		}
 		return FText::FromName(CurrentPluginFilter[0]);
 	}
 	else
@@ -1440,21 +1607,21 @@ void SReferenceViewer::UpdateIsPassingSearchFilterCallback()
 {
 	if (GraphObj)
 	{
-		TOptional<UEdGraph_ReferenceViewer::FIsAssetIdentifierPassingSearchFilterCallback> IsAssetIdentifierPassingSearchFilterCallback;
-		FString SearchString = SearchBox->GetText().ToString();
-		TArray<FString> SearchWords;
-		SearchString.ParseIntoArrayWS(SearchWords);
+		UEdGraph_ReferenceViewer::FDoesAssetPassSearchFilterCallback DoesAssetPassSearchFilterCallback;
+		if (Settings->IsShowFilteredPackagesOnly())
 		{
-			if (Settings->IsShowFilteredPackagesOnly())
+			FString SearchString = SearchBox->GetText().ToString();
+			TArray<FString> SearchWords;
+			SearchString.ParseIntoArrayWS(SearchWords);
+			if (SearchWords.Num() > 0)
 			{
-				if (SearchWords.Num() > 0)
+				DoesAssetPassSearchFilterCallback = [bShowingContentVersePath = bShowingContentVersePath, SearchWords](const FAssetIdentifier& InAssetIdentifier, const FAssetData& InAssetData)
 				{
-					IsAssetIdentifierPassingSearchFilterCallback = [=](const FAssetIdentifier& InAssetIdentifier) { return IsAssetIdentifierPassingSearchTextFilter(InAssetIdentifier, SearchWords); };
-				}
+					return DoesAssetPassSearchTextFilter(InAssetIdentifier, InAssetData, bShowingContentVersePath, SearchWords);
+				};
 			}
-
-			GraphObj->SetIsAssetIdentifierPassingSearchFilterCallback(IsAssetIdentifierPassingSearchFilterCallback);
 		}
+		GraphObj->SetDoesAssetPassSearchFilterCallback(DoesAssetPassSearchFilterCallback);
 		GraphObj->RefilterGraph();
 	}
 }
@@ -1773,32 +1940,32 @@ void SReferenceViewer::RegisterActions()
 	ReferenceViewerActions->MapAction(
 		FAssetManagerEditorCommands::Get().MakeLocalCollectionWithReferencers,
 		FExecuteAction::CreateSP(this, &SReferenceViewer::MakeCollectionWithReferencersOrDependencies, ECollectionShareType::CST_Local, true),
-		FCanExecuteAction::CreateSP(this, &SReferenceViewer::HasExactlyOnePackageNodeSelected));
+		FCanExecuteAction::CreateSP(this, &SReferenceViewer::CanMakeCollectionWithReferencersOrDependencies, ECollectionShareType::CST_Local));
 	
 	ReferenceViewerActions->MapAction(
 		FAssetManagerEditorCommands::Get().MakePrivateCollectionWithReferencers,
 		FExecuteAction::CreateSP(this, &SReferenceViewer::MakeCollectionWithReferencersOrDependencies, ECollectionShareType::CST_Private, true),
-		FCanExecuteAction::CreateSP(this, &SReferenceViewer::HasExactlyOnePackageNodeSelected));
+		FCanExecuteAction::CreateSP(this, &SReferenceViewer::CanMakeCollectionWithReferencersOrDependencies, ECollectionShareType::CST_Private));
 	
 	ReferenceViewerActions->MapAction(
 		FAssetManagerEditorCommands::Get().MakeSharedCollectionWithReferencers,
 		FExecuteAction::CreateSP(this, &SReferenceViewer::MakeCollectionWithReferencersOrDependencies, ECollectionShareType::CST_Shared, true),
-		FCanExecuteAction::CreateSP(this, &SReferenceViewer::HasExactlyOnePackageNodeSelected));
+		FCanExecuteAction::CreateSP(this, &SReferenceViewer::CanMakeCollectionWithReferencersOrDependencies, ECollectionShareType::CST_Shared));
 
 	ReferenceViewerActions->MapAction(
 		FAssetManagerEditorCommands::Get().MakeLocalCollectionWithDependencies,
 		FExecuteAction::CreateSP(this, &SReferenceViewer::MakeCollectionWithReferencersOrDependencies, ECollectionShareType::CST_Local, false),
-		FCanExecuteAction::CreateSP(this, &SReferenceViewer::HasExactlyOnePackageNodeSelected));
+		FCanExecuteAction::CreateSP(this, &SReferenceViewer::CanMakeCollectionWithReferencersOrDependencies, ECollectionShareType::CST_Local));
 
 	ReferenceViewerActions->MapAction(
 		FAssetManagerEditorCommands::Get().MakePrivateCollectionWithDependencies,
 		FExecuteAction::CreateSP(this, &SReferenceViewer::MakeCollectionWithReferencersOrDependencies, ECollectionShareType::CST_Private, false),
-		FCanExecuteAction::CreateSP(this, &SReferenceViewer::HasExactlyOnePackageNodeSelected));
+		FCanExecuteAction::CreateSP(this, &SReferenceViewer::CanMakeCollectionWithReferencersOrDependencies, ECollectionShareType::CST_Private));
 
 	ReferenceViewerActions->MapAction(
 		FAssetManagerEditorCommands::Get().MakeSharedCollectionWithDependencies,
 		FExecuteAction::CreateSP(this, &SReferenceViewer::MakeCollectionWithReferencersOrDependencies, ECollectionShareType::CST_Shared, false),
-		FCanExecuteAction::CreateSP(this, &SReferenceViewer::HasExactlyOnePackageNodeSelected));
+		FCanExecuteAction::CreateSP(this, &SReferenceViewer::CanMakeCollectionWithReferencersOrDependencies, ECollectionShareType::CST_Shared));
 	
 	ReferenceViewerActions->MapAction(
 		FAssetManagerEditorCommands::Get().ShowReferenceTree,
@@ -1884,8 +2051,12 @@ void SReferenceViewer::RegisterActions()
 					{
 						if (ReferenceNode->GetAssetData().IsValid())
 						{
+							if (!Result.IsEmpty())
+							{
+								Result += LINE_TERMINATOR;
+							}
+
 							Result += ReferenceNode->GetAssetData().PackageName.ToString();
-							Result += TEXT("\n");
 						}
 					}
 				}
@@ -1945,9 +2116,9 @@ void SReferenceViewer::ReCenterGraph()
 	ReCenterGraphOnNodes( GraphEditorPtr->GetSelectedNodes() );
 }
 
-FString SReferenceViewer::GetReferencedObjectsList() const
+FString SReferenceViewer::GetObjectsList(EObjectsListType ObjectsListType) const
 {
-	FString ReferencedObjectsList;
+	FString ObjectsList;
 
 	TSet<FName> AllSelectedPackageNames;
 	GetPackageNamesFromSelectedNodes(AllSelectedPackageNames);
@@ -1956,109 +2127,170 @@ FString SReferenceViewer::GetReferencedObjectsList() const
 	{
 		FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
 
+		TArray<FName> HardPackageNames;
+		TArray<FName> SoftPackageNames;
+		TArray<FName> AllPackageNames;
+		TMap<FName, FAssetData> Assets;
+
 		for (const FName& SelectedPackageName : AllSelectedPackageNames)
 		{
-			TArray<FName> HardDependencies;
-			AssetRegistryModule.Get().GetDependencies(SelectedPackageName, HardDependencies, UE::AssetRegistry::EDependencyCategory::Package, UE::AssetRegistry::EDependencyQuery::Hard);
+			HardPackageNames.Reset();
+			SoftPackageNames.Reset();
+			AllPackageNames.Reset();
+			Assets.Reset();
+
+			const TCHAR* ObjectsListName = nullptr;
+			switch (ObjectsListType)
+			{
+			case SReferenceViewer::EObjectsListType::Referenced:
+				ObjectsListName = TEXT("Dependencies");
+
+				AssetRegistryModule.Get().GetDependencies(SelectedPackageName, HardPackageNames, UE::AssetRegistry::EDependencyCategory::Package, UE::AssetRegistry::EDependencyQuery::Hard);
+				AssetRegistryModule.Get().GetDependencies(SelectedPackageName, SoftPackageNames, UE::AssetRegistry::EDependencyCategory::Package, UE::AssetRegistry::EDependencyQuery::Soft);
+				break;
+			case SReferenceViewer::EObjectsListType::Referencing:
+				ObjectsListName = TEXT("Referencers");
+
+				AssetRegistryModule.Get().GetReferencers(SelectedPackageName, HardPackageNames, UE::AssetRegistry::EDependencyCategory::Package, UE::AssetRegistry::EDependencyQuery::Hard);
+				AssetRegistryModule.Get().GetReferencers(SelectedPackageName, SoftPackageNames, UE::AssetRegistry::EDependencyCategory::Package, UE::AssetRegistry::EDependencyQuery::Soft);
+				break;
+			default:
+				checkNoEntry();
+				return {};
+			}
+
+			AllPackageNames.Add(SelectedPackageName);
+			AllPackageNames.Append(HardPackageNames);
+			AllPackageNames.Append(SoftPackageNames);
+
+			AllPackageNames.Sort(FNameFastLess());
+			AllPackageNames.SetNum(Algo::Unique(AllPackageNames));
 			
-			TArray<FName> SoftDependencies;
-			AssetRegistryModule.Get().GetDependencies(SelectedPackageName, SoftDependencies, UE::AssetRegistry::EDependencyCategory::Package, UE::AssetRegistry::EDependencyQuery::Soft);
+			UE::AssetRegistry::GetAssetForPackages(AllPackageNames, Assets);
 
-			ReferencedObjectsList += FString::Printf(TEXT("[%s - Dependencies]\n"), *SelectedPackageName.ToString());
-			if (HardDependencies.Num() > 0)
+			auto AppendPackageNames = [this, &ObjectsList, &Assets](const TCHAR* Title, const TArray<FName>& PackageNames)
 			{
-				ReferencedObjectsList += TEXT("  [HARD]\n");
-				for (const FName& HardDependency : HardDependencies)
+				if (PackageNames.IsEmpty())
 				{
-					const FString PackageString = HardDependency.ToString();
-					ReferencedObjectsList += FString::Printf(TEXT("    %s.%s\n"), *PackageString, *FPackageName::GetLongPackageAssetName(PackageString));
+					return;
+				}
+
+				ObjectsList += LINE_TERMINATOR;
+				ObjectsList += FString::Printf(TEXT("  [%s]"), Title);
+
+				for (const FName& PackageName : PackageNames)
+				{
+					ObjectsList += LINE_TERMINATOR;
+					ObjectsList += TEXT("    ");
+					if (const FAssetData* Asset = Assets.Find(PackageName))
+					{
+						if (bShowingContentVersePath)
+						{
+							UE::Core::FVersePath VersePath = Asset->GetVersePath();
+							if (VersePath.IsValid())
+							{
+								ObjectsList += VersePath.ToString();
+								continue;
+							}
+						}
+
+						ObjectsList += Asset->GetObjectPathString();
+					}
+					else
+					{
+						const FString PackageString = PackageName.ToString();
+						ObjectsList += FString::Printf(TEXT("%s.%s"), *PackageString, *FPackageName::GetLongPackageAssetName(PackageString));
+					}
+				}
+			};
+
+			if (!ObjectsList.IsEmpty())
+			{
+				ObjectsList += LINE_TERMINATOR;
+			}
+
+			FString SelectedPackageString;
+			{
+				UE::Core::FVersePath VersePath;
+
+				if (bShowingContentVersePath)
+				{
+					if (const FAssetData* Asset = Assets.Find(SelectedPackageName))
+					{
+						VersePath = Asset->GetVersePath();
+					}
+				}
+
+				if (VersePath.IsValid())
+				{
+					SelectedPackageString = MoveTemp(VersePath).ToString();
+				}
+				else
+				{
+					SelectedPackageString = SelectedPackageName.ToString();
 				}
 			}
-			if (SoftDependencies.Num() > 0)
-			{
-				ReferencedObjectsList += TEXT("  [SOFT]\n");
-				for (const FName& SoftDependency : SoftDependencies)
-				{
-					const FString PackageString = SoftDependency.ToString();
-					ReferencedObjectsList += FString::Printf(TEXT("    %s.%s\n"), *PackageString, *FPackageName::GetLongPackageAssetName(PackageString));
-				}
-			}
+
+			ObjectsList += FString::Printf(TEXT("[%s - %s]"), *SelectedPackageString, ObjectsListName);
+			AppendPackageNames(TEXT("HARD"), HardPackageNames);
+			AppendPackageNames(TEXT("SOFT"), SoftPackageNames);
 		}
 	}
 
-	return ReferencedObjectsList;
-}
-
-FString SReferenceViewer::GetReferencingObjectsList() const
-{
-	FString ReferencingObjectsList;
-
-	TSet<FName> AllSelectedPackageNames;
-	GetPackageNamesFromSelectedNodes(AllSelectedPackageNames);
-
-	if (AllSelectedPackageNames.Num() > 0)
-	{
-		FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
-
-		for (const FName& SelectedPackageName : AllSelectedPackageNames)
-		{
-			TArray<FName> HardDependencies;
-			AssetRegistryModule.Get().GetReferencers(SelectedPackageName, HardDependencies, UE::AssetRegistry::EDependencyCategory::Package, UE::AssetRegistry::EDependencyQuery::Hard);
-
-			TArray<FName> SoftDependencies;
-			AssetRegistryModule.Get().GetReferencers(SelectedPackageName, SoftDependencies, UE::AssetRegistry::EDependencyCategory::Package, UE::AssetRegistry::EDependencyQuery::Soft);
-
-			ReferencingObjectsList += FString::Printf(TEXT("[%s - Referencers]\n"), *SelectedPackageName.ToString());
-			if (HardDependencies.Num() > 0)
-			{
-				ReferencingObjectsList += TEXT("  [HARD]\n");
-				for (const FName& HardDependency : HardDependencies)
-				{
-					const FString PackageString = HardDependency.ToString();
-					ReferencingObjectsList += FString::Printf(TEXT("    %s.%s\n"), *PackageString, *FPackageName::GetLongPackageAssetName(PackageString));
-				}
-			}
-			if (SoftDependencies.Num() > 0)
-			{
-				ReferencingObjectsList += TEXT("  [SOFT]\n");
-				for (const FName& SoftDependency : SoftDependencies)
-				{
-					const FString PackageString = SoftDependency.ToString();
-					ReferencingObjectsList += FString::Printf(TEXT("    %s.%s\n"), *PackageString, *FPackageName::GetLongPackageAssetName(PackageString));
-				}
-			}
-		}
-	}
-
-	return ReferencingObjectsList;
+	return ObjectsList;
 }
 
 void SReferenceViewer::CopyReferencedObjects()
 {
-	const FString ReferencedObjectsList = GetReferencedObjectsList();
+	const FString ReferencedObjectsList = GetObjectsList(EObjectsListType::Referenced);
 	FPlatformApplicationMisc::ClipboardCopy(*ReferencedObjectsList);
 }
 
 void SReferenceViewer::CopyReferencingObjects()
 {
-	const FString ReferencingObjectsList = GetReferencingObjectsList();
+	const FString ReferencingObjectsList = GetObjectsList(EObjectsListType::Referencing);
 	FPlatformApplicationMisc::ClipboardCopy(*ReferencingObjectsList);
 }
 
 void SReferenceViewer::ShowReferencedObjects()
 {
-	const FString ReferencedObjectsList = GetReferencedObjectsList();
+	const FString ReferencedObjectsList = GetObjectsList(EObjectsListType::Referenced);
 	SGenericDialogWidget::OpenDialog(LOCTEXT("ReferencedObjectsDlgTitle", "Referenced Objects"), SNew(STextBlock).Text(FText::FromString(ReferencedObjectsList)));
 }
 
 void SReferenceViewer::ShowReferencingObjects()
 {	
-	const FString ReferencingObjectsList = GetReferencingObjectsList();
+	const FString ReferencingObjectsList = GetObjectsList(EObjectsListType::Referencing);
 	SGenericDialogWidget::OpenDialog(LOCTEXT("ReferencingObjectsDlgTitle", "Referencing Objects"), SNew(STextBlock).Text(FText::FromString(ReferencingObjectsList)));
+}
+
+bool SReferenceViewer::CanMakeCollectionWithReferencersOrDependencies(ECollectionShareType::Type ShareType) const
+{
+	return CanMakeCollectionWithReferencersOrDependencies(FCollectionManagerModule::GetModule().Get().GetProjectCollectionContainer(), ShareType);
 }
 
 void SReferenceViewer::MakeCollectionWithReferencersOrDependencies(ECollectionShareType::Type ShareType, bool bReferencers)
 {
+	MakeCollectionWithReferencersOrDependencies(FCollectionManagerModule::GetModule().Get().GetProjectCollectionContainer(), ShareType, bReferencers);
+}
+
+bool SReferenceViewer::CanMakeCollectionWithReferencersOrDependencies(TSharedPtr<ICollectionContainer> CollectionContainer, ECollectionShareType::Type ShareType) const
+{
+	if (!ensure(CollectionContainer))
+	{
+		return false;
+	}
+
+	return !CollectionContainer->IsReadOnly(ShareType) && HasExactlyOnePackageNodeSelected();
+}
+
+void SReferenceViewer::MakeCollectionWithReferencersOrDependencies(TSharedPtr<ICollectionContainer> CollectionContainer, ECollectionShareType::Type ShareType, bool bReferencers)
+{
+	if (!ensure(CollectionContainer))
+	{
+		return;
+	}
+
 	TSet<FName> AllSelectedPackageNames;
 	GetPackageNamesFromSelectedNodes(AllSelectedPackageNames);
 
@@ -2066,8 +2298,6 @@ void SReferenceViewer::MakeCollectionWithReferencersOrDependencies(ECollectionSh
 	{
 		if (ensure(ShareType != ECollectionShareType::CST_All))
 		{
-			FCollectionManagerModule& CollectionManagerModule = FCollectionManagerModule::GetModule();
-
 			FText CollectionNameAsText;
 			FString FirstAssetName = FPackageName::GetLongPackageAssetName(AllSelectedPackageNames.Array()[0].ToString());
 			if (bReferencers)
@@ -2094,7 +2324,7 @@ void SReferenceViewer::MakeCollectionWithReferencersOrDependencies(ECollectionSh
 			}
 
 			FName CollectionName;
-			CollectionManagerModule.Get().CreateUniqueCollectionName(*CollectionNameAsText.ToString(), ShareType, CollectionName);
+			CollectionContainer->CreateUniqueCollectionName(*CollectionNameAsText.ToString(), ShareType, CollectionName);
 
 			FText ResultsMessage;
 			
@@ -2124,7 +2354,7 @@ void SReferenceViewer::MakeCollectionWithReferencersOrDependencies(ECollectionSh
 				}
 			}
 
-			IAssetManagerEditorModule::Get().WriteCollection(CollectionName, ShareType, PackageNameSet.Array(), true);
+			IAssetManagerEditorModule::Get().WriteCollection(*CollectionContainer, CollectionName, ShareType, PackageNameSet.Array(), true);
 		}
 	}
 }
@@ -2272,24 +2502,22 @@ bool SReferenceViewer::HasExactlyOnePackageNodeSelected() const
 {
 	if (GraphEditorPtr.IsValid())
 	{
-		if (GraphEditorPtr->GetSelectedNodes().Num() != 1)
+		TSet<UObject*> SelectedNodes = GraphEditorPtr->GetSelectedNodes();
+		if (SelectedNodes.Num() != 1)
 		{
 			return false;
 		}
 
-		TSet<UObject*> SelectedNodes = GraphEditorPtr->GetSelectedNodes();
-		for (UObject* Node : SelectedNodes)
+		UObject* Node = *SelectedNodes.begin();
+		UEdGraphNode_Reference* ReferenceNode = Cast<UEdGraphNode_Reference>(Node);
+		if (ReferenceNode)
 		{
-			UEdGraphNode_Reference* ReferenceNode = Cast<UEdGraphNode_Reference>(Node);
-			if (ReferenceNode)
+			if (ReferenceNode->IsPackage())
 			{
-				if (ReferenceNode->IsPackage())
-				{
-					return true;
-				}
+				return true;
 			}
-			return false;
 		}
+		return false;
 	}
 
 	return false;
@@ -2351,6 +2579,15 @@ void SReferenceViewer::OnInitialAssetRegistrySearchComplete()
 	if ( GraphObj )
 	{
 		GraphObj->RebuildGraph();
+	}
+}
+
+void SReferenceViewer::OnPluginEdited(IPlugin& InPlugin)
+{
+	// The plugin's Verse path may have changed.  Recompute all Verse paths.
+	if (GraphObj)
+	{
+		GraphObj->UpdatePaths();
 	}
 }
 
@@ -2458,7 +2695,7 @@ void SReferenceViewer::ResolveReferencingProperties() const
 		// If assets need to be loaded in order to resolve properties, let the user know
 		if (!UnloadedAssetsData.IsEmpty())
 		{
-			const EAppReturnType::Type Ret = ShowAssetsNeedsToLoadMessage(UnloadedAssetsData);
+			const EAppReturnType::Type Ret = ShowAssetsNeedsToLoadMessage(UnloadedAssetsData, bShowingContentVersePath);
 			if (Ret == EAppReturnType::Cancel)
 			{
 				return;
@@ -2488,7 +2725,7 @@ void SReferenceViewer::ResolveReferencingProperties() const
 				1.0f,
 				FText::Format(
 					LOCTEXT("ReferencingProperties_ResolveTaskDialogDetail", "Resolving Referencing Properties for {0}"),
-					FText::FText::FromName(ReferencedNode->GetAssetData().AssetName)
+					FText::FromName(ReferencedNode->GetAssetData().AssetName)
 				)
 			);
 
@@ -2563,6 +2800,9 @@ void SReferenceViewer::HandleOnSearchTextChanged(const FText& SearchText)
 
 	if (SearchText.IsEmpty())
 	{
+		constexpr bool bOnlySelection = false;
+		// Zoom back to show the entire graph if nothing is selected
+		GraphEditorPtr->ZoomToFit(bOnlySelection);
 		return;
 	}
 
@@ -2575,11 +2815,16 @@ void SReferenceViewer::HandleOnSearchTextChanged(const FText& SearchText)
 
 	for (UEdGraphNode_Reference* Node : AllNodes)
 	{
-		if (IsAssetIdentifierPassingSearchTextFilter(Node->GetIdentifier(), SearchWords))
+		if (DoesAssetPassSearchTextFilter(Node->GetIdentifier(), Node->GetAssetData(), bShowingContentVersePath, SearchWords))
 		{
-			GraphEditorPtr->SetNodeSelection(Node, true);
+			constexpr bool bSelect = true;
+			GraphEditorPtr->SetNodeSelection(Node, bSelect);
 		}
 	}
+
+	constexpr bool bOnlySelection = true;
+	// Zoom to fit the select nodes. Also ensures the graph is up to date
+	GraphEditorPtr->ZoomToFit(bOnlySelection);
 }
 
 void SReferenceViewer::HandleOnSearchTextCommitted(const FText& SearchText, ETextCommit::Type CommitType)
@@ -2592,13 +2837,15 @@ void SReferenceViewer::HandleOnSearchTextCommitted(const FText& SearchText, ETex
 	if (CommitType == ETextCommit::OnCleared)
 	{
 		GraphEditorPtr->ClearSelectionSet();
+
+		constexpr bool bOnlySelection = true;
+		GraphEditorPtr->ZoomToFit(bOnlySelection);
 	}
 	else if (CommitType == ETextCommit::OnEnter)
 	{
 		HandleOnSearchTextChanged(SearchBox->GetText());
 	}
-	
-	GraphEditorPtr->ZoomToFit(true);
+
 	FSlateApplication::Get().SetKeyboardFocus(GraphEditorPtr, EFocusCause::SetDirectly);
 }
 

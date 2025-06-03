@@ -2,6 +2,7 @@
 
 #include "ValidatorBase.h"
 #include "HAL/FileManagerGeneric.h"
+#include "Internationalization/Regex.h"
 #include "Misc/Paths.h"
 #include "Misc/Timespan.h"
 #include "AnalyticsEventAttribute.h"
@@ -32,6 +33,13 @@ void FValidatorBase::ParseDefinition(const FString& InDefinition)
 		UE_LOG(LogSubmitTool, Error, TEXT("[%s] Error loading parameter file %s"), *GetValidatorNameId().ToString(), *Errors);
 	}
 
+	// Convert the "flat" definition entries into an extension -> (path1, path2) map
+	for (const FPathPerExtension& PPE : Definition->IncludeFilesInDirectoryPerExtension)
+	{
+		FString Extension = PPE.Extension.ToLower();
+		FString Path = FConfiguration::Substitute(PPE.Path);
+		PathsPerExtension.FindOrAdd( MoveTemp(Extension) ).Add( MoveTemp(Path) );
+	}
 }
 
 FValidatorBase::~FValidatorBase()
@@ -56,10 +64,37 @@ void FValidatorBase::StartValidation()
 	TArray<FSourceControlStateRef> IncrementallySkippedFiles;
 	bool bAppliesToCL = AppliesToCL(ChangelistService->GetCLDescription(), ChangelistService->GetFilesInCL(), TagService->GetTagsArray(), FilteredFiles, IncrementallySkippedFiles, bIncrementalValidation);
 
-	if(bAppliesToCL && !bIsValidSetup)
+	if(bAppliesToCL)
 	{
-		LogFailure(FString::Printf(TEXT("[%s] Task is not correctly setup and should run in this CL"), *ValidatorName));
-		ValidationFinished(false);
+		if (!bIsValidSetup)
+		{
+			// Try to recover if things have changed since startup
+			ActivationErrors.Empty();
+			if (!Activate())
+			{
+				LogFailure(FString::Printf(TEXT("[%s] Task is not correctly setup and should run in this CL"), *ValidatorName));
+				for (const FString& ActivationError : ActivationErrors)
+				{
+					LogFailure(ActivationError);
+				}
+
+				ValidationFinished(false);
+			}
+		}
+
+		if (bIsValidSetup)
+		{
+			if (IncrementallySkippedFiles.Num() != 0)
+			{
+				const FString FileList = FString::JoinBy(IncrementallySkippedFiles, TEXT("\n"), [](const FSourceControlStateRef& InFile) { return InFile->GetFilename(); });
+				UE_LOG(LogValidators, Log, TEXT("[%s] Skipping Files because they were already validated in a previous execution:\n%s"), *GetValidatorName(), *FileList);
+			}
+
+			if (!Validate(ChangelistService->GetCLDescription(), FilteredFiles, TagService->GetTagsArray()))
+			{
+				ValidationFinished(false);
+			}
+		}
 	}
 	else if(!bAppliesToCL)
 	{
@@ -70,24 +105,19 @@ void FValidatorBase::StartValidation()
 		}
 		else
 		{
-			const FString Extensions = Definition->IncludeFilesWithExtension.IsEmpty() ? TEXT(".*") : *FString::Join(Definition->IncludeFilesWithExtension, TEXT("|"));
-			UE_LOG(LogValidators, Log, TEXT("[%s] No files match the filter %s{%s} %s won't run"), *ValidatorName, *Definition->IncludeFilesInDirectory, *Extensions, *ValidatorName);
-			UE_LOG(LogValidatorsResult, Log, TEXT("[%s] No files match the filter %s{%s} %s won't run"), *ValidatorName, *Definition->IncludeFilesInDirectory, *Extensions, *ValidatorName);
+			if(!Definition->AppliesToCLRegex.IsEmpty())
+			{
+				UE_LOG(LogValidators, Log, TEXT("[%s] No files match the regex %s. %s"), *ValidatorName, *FConfiguration::Substitute(Definition->AppliesToCLRegex), *Definition->NotApplicableToCLMessage);
+				UE_LOG(LogValidatorsResult, Log, TEXT("[%s] No files match the regex %s. %s"), *ValidatorName, *FConfiguration::Substitute(Definition->AppliesToCLRegex), *Definition->NotApplicableToCLMessage);
+			}
+			else
+			{
+				const FString Extensions = Definition->IncludeFilesWithExtension.IsEmpty() ? TEXT(".*") : *FString::Join(Definition->IncludeFilesWithExtension, TEXT("|"));
+				UE_LOG(LogValidators, Log, TEXT("[%s] No files match the filter %s{%s} %s doesn't need to run"), *ValidatorName, *Definition->IncludeFilesInDirectory, *Extensions, *ValidatorName);
+				UE_LOG(LogValidatorsResult, Log, TEXT("[%s] No files match the filter %s{%s} %s doesn't need to run"), *ValidatorName, *Definition->IncludeFilesInDirectory, *Extensions, *ValidatorName);
+			}
 		}
 		Skip();
-	}
-	else
-	{
-		if(IncrementallySkippedFiles.Num() != 0)
-		{
-			const FString FileList = FString::JoinBy(IncrementallySkippedFiles, TEXT("\n"), [](const FSourceControlStateRef& InFile) { return InFile->GetFilename(); });
-			UE_LOG(LogValidators, Log, TEXT("[%s] Skipping Files because they were already validated in a previous execution:\n%s"), *GetValidatorName(), *FileList);
-		}
-
-		if(!Validate(ChangelistService->GetCLDescription(), FilteredFiles, TagService->GetTagsArray()))
-		{
-			ValidationFinished(false);
-		}
 	}
 }
 
@@ -132,7 +162,7 @@ bool FValidatorBase::Activate()
 
 void FValidatorBase::InvalidateLocalFileModifications()
 {
-	if((Definition->TaskArea & ETaskArea::LocalFiles) == ETaskArea::LocalFiles && (State == EValidationStates::Valid || State == EValidationStates::Running || State == EValidationStates::Skipped))
+	if((Definition->TaskArea & ETaskArea::LocalFiles) == ETaskArea::LocalFiles && (State == EValidationStates::Valid || State == EValidationStates::Running || State == EValidationStates::Skipped || State == EValidationStates::Not_Applicable))
 	{
 		FFileManagerGeneric FileManager;
 		for(const FSourceControlStateRef& File : ServiceProvider.Pin()->GetService<FChangelistService>()->GetFilesInCL())
@@ -169,7 +199,7 @@ const FString FValidatorBase::GetStatusText() const
 	const FString StateStr = StaticEnum<EValidationStates>()->GetNameStringByValue(static_cast<int64>(State))
 		.Replace(TEXT("_"), TEXT(" "));
 
-	if(State == EValidationStates::Skipped || State == EValidationStates::Not_Run)
+	if(State == EValidationStates::Skipped || State == EValidationStates::Not_Run || State == EValidationStates::Not_Applicable)
 	{
 		return StateStr;
 	}
@@ -187,12 +217,16 @@ const FString FValidatorBase::GetStatusText() const
 
 const TArray<FAnalyticsEventAttribute> FValidatorBase::GetTelemetryAttributes() const
 {
+	const TSharedPtr<FChangelistService> ChangelistService = ServiceProvider.Pin()->GetService<FChangelistService>();
+	FString ChangelistNumber = ChangelistService->GetCLID();
+
 	return MakeAnalyticsEventAttributeArray(
 		TEXT("ValidatorID"), *GetValidatorNameId().ToString(),
 		TEXT("ValidatorName"), *GetValidatorName(),
 		TEXT("Status"), GetHasPassed(),
 		TEXT("Runtime"), RunTime,
-		TEXT("Stream"), ServiceProvider.Pin()->GetService<ISTSourceControlService>()->GetCurrentStreamName()
+		TEXT("Stream"), ServiceProvider.Pin()->GetService<ISTSourceControlService>()->GetCurrentStreamName(),
+		TEXT("PendingChangelist"), MoveTemp(ChangelistNumber)
 		);
 }
 
@@ -200,7 +234,7 @@ void FValidatorBase::ValidationFinished(const bool bHasPassed)
 {
 	if(bHasPassed)
 	{
-		UE_LOG(LogValidatorsResult, Log, TEXT("[%s]: Task Succeeded!"), *GetValidatorName());
+		UE_LOG(LogValidatorsResult, Log, TEXT("[%s]: Task Succeeded! (%s)"), *GetValidatorName(), *FGenericPlatformTime::PrettyTime(RunTime));
 
 		if(Definition->bUsesIncrementalCache)
 		{
@@ -252,8 +286,8 @@ bool FValidatorBase::EvaluateTagSkip()
 	{
 		if(ChangelistService->GetCLDescription().Find(Definition->ChangelistDescriptionAddendum, ESearchCase::IgnoreCase) != INDEX_NONE)
 		{
-			UE_LOG(LogValidators, Log, TEXT("[%s] The Description Addendum '%s' is already present in the CL. %s won't run"), *ValidatorName, *Definition->ChangelistDescriptionAddendum, *ValidatorName);
-			UE_LOG(LogValidatorsResult, Log, TEXT("[%s] The Description Addendum '%s' is already present in the CL. %s won't run"), *ValidatorName, *Definition->ChangelistDescriptionAddendum, *ValidatorName);
+			UE_LOG(LogValidators, Log, TEXT("[%s] The Description Addendum '%s' is already present in the CL. %s doesn't need to run"), *ValidatorName, *Definition->ChangelistDescriptionAddendum, *ValidatorName);
+			UE_LOG(LogValidatorsResult, Log, TEXT("[%s] The Description Addendum '%s' is already present in the CL. %s doesn't need to run"), *ValidatorName, *Definition->ChangelistDescriptionAddendum, *ValidatorName);
 			Start = FDateTime::UtcNow();
 			State = EValidationStates::Skipped;
 			return true;
@@ -263,6 +297,15 @@ bool FValidatorBase::EvaluateTagSkip()
 	return false;
 }
 
+bool FValidatorBase::IsRelevantToCL() const
+{
+	TSharedPtr<FChangelistService> ChangelistService = ServiceProvider.Pin()->GetService<FChangelistService>();
+
+	TArray<FSourceControlStateRef> IncrementallySkippedFiles;
+	TArray<FSourceControlStateRef> OutFiles;
+	return AppliesToCL(ChangelistService->GetCLDescription(), ChangelistService->GetFilesInCL(), ServiceProvider.Pin()->GetService<FTagService>()->GetTagsArray(), OutFiles, IncrementallySkippedFiles, false);
+}
+
 void FValidatorBase::SetSelectedOption(const FString& InOptionName, const FString& InOptionValue)
 {
 	UE_LOG(LogValidators, Log, TEXT("[%s] Task stopped due to a change in options, %s = %s"), *GetValidatorName(), *InOptionName, *InOptionValue);
@@ -270,21 +313,39 @@ void FValidatorBase::SetSelectedOption(const FString& InOptionName, const FStrin
 	OptionsProvider.SetSelectedOption(InOptionName, InOptionValue);
 }
 
+bool FValidatorBase::CanPrintErrors() const
+{
+	if (State == EValidationStates::Failed || State == EValidationStates::Timeout)
+	{
+		return !ErrorListCache.IsEmpty();
+	}
+	else
+	{
+		return false;
+	}
+}
+
 void FValidatorBase::PrintErrorSummary() const
 {
-	if(State == EValidationStates::Failed || State == EValidationStates::Timeout)
+	FScopeLock Lock(&Mutex);
+
+	if (CanPrintErrors())
 	{
-		if(ErrorListCache.Num() > 0)
+		if (Definition->IsRequired)
 		{
-			UE_LOG(LogValidators, Error, TEXT("========================[%s Errors Summary]========================"), *GetValidatorName());
-			UE_LOG(LogValidatorsResult, Error, TEXT("========================[%s Errors Summary]========================"), *GetValidatorName());
 			for(const FString& ErrorStr : ErrorListCache)
 			{
 				UE_LOG(LogValidators, Error, TEXT("%s"), *ErrorStr);
 				UE_LOG(LogValidatorsResult, Error, TEXT("%s"), *ErrorStr);
 			}
-			UE_LOG(LogValidators, Error, TEXT("================================================================"), *GetValidatorName());
-			UE_LOG(LogValidatorsResult, Error, TEXT("================================================================"), *GetValidatorName());
+		}
+		else
+		{
+			for (const FString& ErrorStr : ErrorListCache)
+			{
+				UE_LOG(LogValidators, Warning, TEXT("%s"), *ErrorStr);
+				UE_LOG(LogValidatorsResult, Warning, TEXT("%s"), *ErrorStr);
+			}
 		}
 	}
 }
@@ -320,29 +381,87 @@ bool FValidatorBase::AppliesToFile(const FSourceControlStateRef InFile, bool Inb
 		FString Filename = InFile->GetFilename();
 		FPaths::NormalizeFilename(Filename);
 
-		if(!Definition->IncludeFilesInDirectory.IsEmpty())
+		if (!Definition->AppliesToCLRegex.IsEmpty())
 		{
-			if(!Filename.StartsWith(Definition->IncludeFilesInDirectory, ESearchCase::IgnoreCase))
+			const FString RegexPat = FConfiguration::Substitute(Definition->AppliesToCLRegex);
+			FRegexPattern Pattern = FRegexPattern(RegexPat, ERegexPatternFlags::CaseInsensitive);
+			FRegexMatcher regex = FRegexMatcher(Pattern, Filename);
+
+			bIncluded = regex.FindNext();
+		}
+		else
+		{
+			const bool bIncludeDot = true;
+			FString Extension = FPaths::GetExtension(Filename, bIncludeDot).ToLower();
+			
+			// 1. (If given) the per-extension setting takes over the IncludeFilesInDirectory
+			const TArray<FString>* PathPrefixes = PathsPerExtension.Find(Extension);
+			if (PathPrefixes)
 			{
-				return false;
+				bool bIncludedInPaths = false;
+				for (const FString& PathPrefix : *PathPrefixes)
+				{
+					if (Filename.StartsWith(PathPrefix, ESearchCase::IgnoreCase))
+					{
+						bIncludedInPaths = true;
+						break;
+					}
+				}
+				if (!bIncludedInPaths)
+				{
+					return false;
+				}
+			} 
+			// 2. No per-extension setting, use the common setting
+			else if (!Definition->IncludeFilesInDirectory.IsEmpty())
+			{
+				if(!Filename.StartsWith(Definition->IncludeFilesInDirectory, ESearchCase::IgnoreCase))
+				{
+					return false;
+				}
 			}
-		}
+			// 3. No directory filter given, carry on
 
-		if(Definition->IncludeFilesWithExtension.IsEmpty())
-		{
-			bIncluded = true;
-		}
-
-		for(int Idx = 0; Idx < Definition->IncludeFilesWithExtension.Num(); Idx++)
-		{
-			if(Filename.EndsWith(Definition->IncludeFilesWithExtension[Idx], ESearchCase::IgnoreCase))
+			if(Definition->IncludeFilesWithExtension.IsEmpty())
 			{
 				bIncluded = true;
-				break;
+			}
+
+			for(int Idx = 0; Idx < Definition->IncludeFilesWithExtension.Num(); Idx++)
+			{
+				if(Filename.EndsWith(Definition->IncludeFilesWithExtension[Idx], ESearchCase::IgnoreCase))
+				{
+					bIncluded = true;
+					break;
+				}
 			}
 		}
 
-		if(InbAllowIncremental)
+		if(bIncluded && (!Definition->RequireFileInHierarchy.IsEmpty() || !Definition->ExcludeWhenFileInHierarchy.IsEmpty()))
+		{
+			bIncluded = Definition->RequireFileInHierarchy.IsEmpty();
+			FString CurrentDir = FPaths::GetPath(Filename);
+
+			while (!CurrentDir.IsEmpty() && IFileManager::Get().DirectoryExists(*CurrentDir))
+			{
+				TArray<FString> IncludeFilesFound;
+				IFileManager::Get().FindFiles(IncludeFilesFound, *(CurrentDir / Definition->RequireFileInHierarchy), true, false);
+
+				TArray<FString> ExcludeFilesFound;
+				IFileManager::Get().FindFiles(ExcludeFilesFound, *(CurrentDir / Definition->ExcludeWhenFileInHierarchy), true, false);
+
+
+				if (IncludeFilesFound.Num() > 0 || ExcludeFilesFound.Num() > 0)
+				{		
+					bIncluded = ExcludeFilesFound.Num() == 0;
+					break;
+				}
+				
+				CurrentDir = FPaths::GetPath(CurrentDir);
+			}
+		}
+
+		if(InbAllowIncremental && bIncluded)
 		{
 			FFileManagerGeneric FileManager;
 			FDateTime LastValidation = ServiceProvider.Pin()->GetService<ICacheDataService>()->GetLastValidationDate(ServiceProvider.Pin()->GetService<FChangelistService>()->GetCLID(), GetValidatorNameId(), GetValidationConfigId(), InFile->GetFilename());

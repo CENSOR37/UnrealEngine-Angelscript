@@ -2,6 +2,7 @@
 
 #include "WaveformEditorModule.h"
 
+#include "Editor.h"
 #include "Modules/ModuleManager.h"
 #include "PropertyEditorModule.h"
 #include "TransformedWaveformViewFactory.h"
@@ -19,6 +20,8 @@ void FWaveformEditorModule::StartupModule()
 
 	WaveformEditorInstantiator = MakeShared<FWaveformEditorInstantiator>();
 	RegisterContentBrowserExtensions(WaveformEditorInstantiator.Get());
+
+	// TODO: Re register WaveformEditor as default soundwave editor with: WaveformEditorInstantiator->RegisterAsSoundwaveEditor();
 }
 
 void FWaveformEditorModule::ShutdownModule()

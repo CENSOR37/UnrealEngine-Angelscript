@@ -18,6 +18,8 @@ D3D12Device.h: D3D12 Device Interfaces
 #include "D3D12Submission.h"
 #include "D3D12GPUProfiler.h"
 
+#include "Containers/LruCache.h"
+
 class FD3D12Device;
 class FD3D12DynamicRHI;
 class FD3D12Buffer;
@@ -91,9 +93,7 @@ public:
 
 #endif
 
-	FD3D12Timing(FD3D12Queue& Queue)
-		: Queue(Queue)
-	{}
+	FD3D12Timing(FD3D12Queue& Queue);
 };
 
 // Encapsulates a single D3D command queue, and maintains the 
@@ -142,6 +142,10 @@ public:
 
 	TUniquePtr<FD3D12DiagnosticBuffer> DiagnosticBuffer;
 
+#if D3D12_RHI_RAYTRACING
+	FD3D12Buffer* RayTracingDispatchRaysDescBuffer = nullptr;
+#endif
+
 	// On some hardware, some auxiliary queue types may not support tile mapping and a separate queue must be used
 	bool bSupportsTileMapping = true;
 
@@ -179,10 +183,7 @@ public:
 
 	ID3D12Device* GetDevice();
 
-#if RHI_NEW_GPU_PROFILER
-	void RegisterGPUWork(uint32 NumPrimitives = 0, uint32 NumVertices = 0)	{ /*checkNoEntry();*/ } // @todo - new gpu profiler
-	void RegisterGPUDispatch(FIntVector GroupCount)	                        { /*checkNoEntry();*/ } // @todo - new gpu profiler
-#else
+#if (RHI_NEW_GPU_PROFILER == 0)
 	void RegisterGPUWork(uint32 NumPrimitives = 0, uint32 NumVertices = 0)	{ GPUProfilingData.RegisterGPUWork(NumPrimitives, NumVertices); }
 	void RegisterGPUDispatch(FIntVector GroupCount)	                        { GPUProfilingData.RegisterGPUDispatch(GroupCount); }
 
@@ -201,6 +202,13 @@ public:
 	D3D12_RESOURCE_ALLOCATION_INFO GetResourceAllocationInfoUncached(const FD3D12ResourceDesc& InDesc);
 	D3D12_RESOURCE_ALLOCATION_INFO GetResourceAllocationInfo(const FD3D12ResourceDesc& InDesc);
 
+	// Specialized wrapper of ID3D12Device::CopyDescriptors for a common case of a single descriptor range. Similar to CopyDescriptorsSimple(), except source is provided as an array.
+	static void CopyDescriptors(ID3D12Device* D3DDevice, D3D12_CPU_DESCRIPTOR_HANDLE Destination, const D3D12_CPU_DESCRIPTOR_HANDLE* Source, uint32 NumSourceDescriptors, D3D12_DESCRIPTOR_HEAP_TYPE Type);
+	void CopyDescriptors(D3D12_CPU_DESCRIPTOR_HANDLE Destination, const D3D12_CPU_DESCRIPTOR_HANDLE* Source, uint32 NumSourceDescriptors, D3D12_DESCRIPTOR_HEAP_TYPE Type)
+	{
+		CopyDescriptors(GetDevice(), Destination, Source, NumSourceDescriptors, Type);
+	}
+
 	void									  InitExplicitDescriptorHeap();
 	FD3D12ExplicitDescriptorHeapCache*		  GetExplicitDescriptorHeapCache() { return ExplicitDescriptorHeapCache; }
 
@@ -211,9 +219,10 @@ public:
 
 	ID3D12Device5*							  GetDevice5();
 	ID3D12Device7*							  GetDevice7();
+	ID3D12Device9*							  GetDevice9();
 
 	FD3D12RayTracingPipelineCache*			  GetRayTracingPipelineCache           () { return RayTracingPipelineCache;            }
-	FD3D12Buffer*							  GetRayTracingDispatchRaysDescBuffer  () { return RayTracingDispatchRaysDescBuffer;   }
+	FD3D12Buffer*							  GetRayTracingDispatchRaysDescBuffer  (ED3D12QueueType QueueType) { return Queues[(uint32)QueueType].RayTracingDispatchRaysDescBuffer; }
 	FD3D12RayTracingCompactionRequestHandler* GetRayTracingCompactionRequestHandler() { return RayTracingCompactionRequestHandler; }
 
 	TRefCountPtr<ID3D12StateObject>			  DeserializeRayTracingStateObject(D3D12_SHADER_BYTECODE Bytecode, ID3D12RootSignature* RootSignature);
@@ -334,7 +343,7 @@ private:
 
 	TArray<FD3D12Queue, TInlineAllocator<(uint32)ED3D12QueueType::Count>> Queues;
 
-	TMap<D3D12_SAMPLER_DESC, TRefCountPtr<FD3D12SamplerState>> SamplerMap;
+	TLruCache<D3D12_SAMPLER_DESC, TRefCountPtr<FD3D12SamplerState>> SamplerCache;
 	uint32 SamplerID = 0;
 
 	/** Hashmap used to cache resource allocation size information */
@@ -355,7 +364,6 @@ private:
 #if D3D12_RHI_RAYTRACING
 	FD3D12RayTracingPipelineCache* RayTracingPipelineCache = nullptr;
 	FD3D12RayTracingCompactionRequestHandler* RayTracingCompactionRequestHandler = nullptr;
-	FD3D12Buffer* RayTracingDispatchRaysDescBuffer = nullptr;
 // #dxr_todo UE-72158: unify RT descriptor cache with main FD3D12DescriptorCache
 #endif
 

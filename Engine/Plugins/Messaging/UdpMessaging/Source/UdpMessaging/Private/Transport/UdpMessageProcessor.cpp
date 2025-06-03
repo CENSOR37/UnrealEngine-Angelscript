@@ -4,6 +4,8 @@
 #include "Algo/AllOf.h"
 
 #include "Common/UdpSocketSender.h"
+#include "CoreGlobals.h"
+#include "Misc/ConfigCacheIni.h"
 #include "Serialization/ArrayReader.h"
 #include "Serialization/ArrayWriter.h"
 
@@ -118,6 +120,8 @@ FUdpMessageProcessor::FUdpMessageProcessor(FSocket& InSocket, const FGuid& InNod
 	, MessageFormat(GetDefault<UUdpMessagingSettings>()->MessageFormat) // NOTE: When the message format changes (in the Udp Messaging settings panel), the service is restarted and the processor recreated.
 {
 	Init();
+
+	MemoryLoggingThresholdMB = GConfig->GetFloatOrDefault(TEXT("/Script/UdpMessaging.UdpMessagingSettings"), TEXT("NodeMemoryLoggingThresholdMB"), -1, GEngineIni);
 
 	WorkEvent = MakeShareable(FPlatformProcess::GetSynchEventFromPool(), [](FEvent* EventToDelete)
 	{
@@ -245,10 +249,7 @@ bool FUdpMessageProcessor::EnqueueInboundSegment(const TSharedPtr<FArrayReader, 
 		return false;
 	}
 
-	if (!InboundSegments.Enqueue(FInboundSegment(Data, InSender)))
-	{
-		return false;
-	}
+	InboundSegments.Enqueue(FInboundSegment(Data, InSender));
 
 	WorkEvent->Trigger();
 
@@ -272,10 +273,7 @@ bool FUdpMessageProcessor::EnqueueOutboundMessage(const TSharedRef<IMessageConte
 		TGraphTask<FUdpSerializeMessageTask>::CreateTask().ConstructAndDispatchWhenReady(MessageContext, SerializedMessage, WorkEvent);
 
 		// Enqueue the message
-		if (!OutboundMessages.Enqueue(FOutboundMessage(SerializedMessage, RecipientVersion.Value, MessageContext->GetFlags())))
-		{
-			return false;
-		}
+		OutboundMessages.Enqueue(FOutboundMessage(SerializedMessage, RecipientVersion.Value, MessageContext->GetFlags()));
 	}
 
 	return true;
@@ -602,7 +600,7 @@ bool FUdpMessageProcessor::ConsumeOneOutboundMessage(const FOutboundMessage& Out
 		}
 		for (FNodeInfo *RecipientNodeInfo : Recipients)
 		{
-			UE_LOG(LogUdpMessaging, Verbose, TEXT("Passing %d byte message to be segement-sent to %s with id %s"),
+			UE_LOG(LogUdpMessaging, Verbose, TEXT("Passing %" INT64_FMT " byte message to be segement-sent to %s with id %s"),
 				   OutboundMessage.SerializedMessage->TotalSize(),
 				   *RecipientNodeInfo->Endpoint.ToString(),
 				   *RecipientNodeInfo->NodeId.ToString());
@@ -924,7 +922,7 @@ void FUdpMessageProcessor::LookupAndCacheMessageType(TSharedPtr<FUdpReassembledM
 		{
 			ReassembledMessage->SetMessageTypeInfo(*TypeInfo);
 		}
-		else if (!GIsSavingPackage && !IsGarbageCollecting())
+		else if (!UE::IsSavingPackage() && !IsGarbageCollecting())
 		{
 			// Otherwise we have to look up the object by calling FindObjectSafe.  This can fail in GC and package save.
 			// Thus we only do this in not saving / GC cases.
@@ -938,7 +936,7 @@ void FUdpMessageProcessor::LookupAndCacheMessageType(TSharedPtr<FUdpReassembledM
 void FUdpMessageProcessor::DeliverMessage(const TSharedPtr<FUdpReassembledMessage, ESPMode::ThreadSafe>& ReassembledMessage, FNodeInfo& NodeInfo)
 {
 	// Do not deliver message while saving or garbage collecting since those deliveries will fail anyway...
-	if (ReassembledMessage->GetMessageTypeInfo() == nullptr && (GIsSavingPackage || IsGarbageCollecting()))
+	if (ReassembledMessage->GetMessageTypeInfo() == nullptr && (UE::IsSavingPackage() || IsGarbageCollecting()))
 	{
 		UE_LOG(LogUdpMessaging, Verbose, TEXT("Skipping delivery of %s"), *ReassembledMessage->Describe());
 		return;
@@ -946,7 +944,7 @@ void FUdpMessageProcessor::DeliverMessage(const TSharedPtr<FUdpReassembledMessag
 
 	if (NodeInfo.NodeId.IsValid())
 	{
-		MessageReassembledDelegate.ExecuteIfBound(*ReassembledMessage, nullptr, NodeInfo.NodeId);
+		MessageReassembledDelegate.ExecuteIfBound(ReassembledMessage, nullptr, NodeInfo.NodeId);
 	}
 
 	// Mark the message delivered but do not remove it from the list yet, this is to prevent the double delivery of reliable message
@@ -1104,6 +1102,11 @@ void FUdpMessageProcessor::UpdateKnownNodes()
 		SendKnownNodesToKnownNodes();
 	}
 
+	float OutboundMessagesMemory = 0.0f;
+	float ReassemblersMemory = 0.0f;
+	constexpr uint32 LogFrequencySeconds = 5 * 60;
+	bool bCanLogDebugInfo = FPlatformTime::Seconds() > LastReassemblersLogTime + LogFrequencySeconds;
+
 	bool bSuccess = true;
 	for (auto& KnownNodePair : KnownNodes)
 	{
@@ -1126,6 +1129,28 @@ void FUdpMessageProcessor::UpdateKnownNodes()
 		}
 
 		KnownNodePair.Value.RemoveOldUnreliables(CurrentTime);
+
+		if (MemoryLoggingThresholdMB >= 0 && bCanLogDebugInfo)
+		{
+			uint32 ReassembledTotalBytes = 0;
+			for (const TPair<int32, TSharedPtr<FUdpReassembledMessage>>& Pair : KnownNodePair.Value.ReassembledMessages)
+			{
+				if (Pair.Value)
+				{
+					ReassembledTotalBytes += sizeof(FUdpReassembledMessage) + Pair.Value->GetReceivedBytes();
+				}
+			}
+
+			OutboundMessagesMemory += ReassembledTotalBytes / 1'000'000.f;
+			ReassemblersMemory += KnownNodePair.Value.Statistics.BytesInflight / 1'000'000.f;
+		}
+	}
+
+	// Only start logging once we accumulate more memory than what was specified in the UDP Messaging config.
+	if (MemoryLoggingThresholdMB >= 0 && OutboundMessagesMemory + ReassemblersMemory > MemoryLoggingThresholdMB && bCanLogDebugInfo)
+	{
+		UE_LOG(LogUdpMessaging, Log, TEXT("(Debug) MessageBus Memory Usage: Reassemblers: %.2f MB, Outbound messages: %.2f MB"), ReassemblersMemory, OutboundMessagesMemory);
+		LastReassemblersLogTime = FPlatformTime::Seconds();
 	}
 
 	// if we had socket error, fire up the error delegate
@@ -1204,7 +1229,7 @@ FSentSegmentInfo FUdpMessageProcessor::SendNextSegmentForMessageId(FNodeInfo& No
 			DataChunk.Serialize(*Writer, Header.ProtocolVersion);
 		}
 
-		UE_LOG(LogUdpMessaging, Verbose, TEXT("FUdpMessageProcessor::UpdateSegmenters: Sending msg %d as segment %d/%d of %d bytes to %s"),
+		UE_LOG(LogUdpMessaging, Verbose, TEXT("FUdpMessageProcessor::UpdateSegmenters: Sending msg %d as segment %d/%d of %" INT64_FMT " bytes to %s"),
 			   DataChunk.MessageId,
 			   DataChunk.SegmentNumber + 1,
 			   DataChunk.TotalSegments,

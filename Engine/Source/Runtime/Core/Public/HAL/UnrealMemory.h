@@ -263,8 +263,7 @@ struct FMemory
 	*/
 	static CORE_API void EnablePurgatoryTests();
 	/**
-	* Called once main is started and we have -purgatorymallocproxy.
-	* This uses the purgatory malloc proxy to check if things are writing to stale pointers.
+	* Called once main is started and we have -poisonmallocproxy.
 	*/
 	static CORE_API void EnablePoisonTests();
 	/**
@@ -284,7 +283,7 @@ struct FMemory
 	static CORE_API void* MallocPersistentAuxiliary(SIZE_T InSize, uint32 InAlignment = 0);
 
 	UE_DEPRECATED(5.5, "Persistent Auxiliary allocator is obsolete and is replaced by a GetPersistentLinearAllocator()")
-	static CORE_API void FreePersistentAuxiliary(void* InPtr);
+	static inline void FreePersistentAuxiliary(void* InPtr) {}
 
 	UE_DEPRECATED(5.5, "Persistent Auxiliary allocator is obsolete and is replaced by a GetPersistentLinearAllocator()")
 	static CORE_API bool IsPersistentAuxiliaryActive();

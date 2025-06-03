@@ -16,12 +16,14 @@
 #include "ContentBrowserModule.h"
 #include "ContentBrowserStyle.h"
 #include "ContentBrowserUtils.h"
+#include "ContentSources/IContentSource.h"
 #include "CoreGlobals.h"
 #include "Delegates/Delegate.h"
 #include "Editor.h"
 #include "Editor/EditorEngine.h"
 #include "EditorDirectories.h"
 #include "EngineLogs.h"
+#include "Filters/CustomTextFilters.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Commands/UIAction.h"
 #include "Framework/Commands/UICommandInfo.h"
@@ -123,7 +125,7 @@ FContentBrowserSingleton::FContentBrowserSingleton()
 	Section.AddSubMenu("ContentBrowser", LOCTEXT("ContentBrowserMenu", "Content Browser"), LOCTEXT("ContentBrowserTooltip", "Actions related to the Content Browser"),
 						FNewToolMenuDelegate::CreateRaw(this, &FContentBrowserSingleton::GetContentBrowserSubMenu, ContentBrowserGroup), false, 
 						FSlateIcon(FAppStyle::Get().GetStyleSetName(), "LevelEditor.OpenContentBrowser"))
-						.InsertPosition = FToolMenuInsert("OpenMarketplace", EToolMenuInsertType::After);
+						.InsertPosition.Position = EToolMenuInsertType::Last;
 
 	// Register to be notified when properties are edited
 	FEditorDelegates::LoadSelectedAssetsIfNeeded.AddRaw(this, &FContentBrowserSingleton::OnEditorLoadSelectedAssetsIfNeeded);
@@ -135,6 +137,8 @@ FContentBrowserSingleton::FContentBrowserSingleton()
 	ShowPrivateContentState.InvariantPaths = MakeShared<FPathPermissionList>();
 	ShowPrivateContentState.InvariantPaths->OnFilterChanged().AddRaw(this, &FContentBrowserSingleton::SetPrivateContentPermissionListDirty);
 	ShowPrivateContentState.CachedVirtualPaths = MakeShared<FPathPermissionList>();
+
+	ShowEpicInternalContentState.InvariantPaths = MakeShared<FPathPermissionList>();
 }
 
 FContentBrowserSingleton::~FContentBrowserSingleton()
@@ -398,16 +402,16 @@ TSharedPtr<SContentBrowser> FContentBrowserSingleton::FindContentBrowserToSync(b
 	}
 
 	auto CanContentBrowserBeSynced =
-		[ this, bAllowLockedBrowsers ]( const TWeakPtr< SContentBrowser >& ContentBrowser ) -> bool
+		[ this, bAllowLockedBrowsers, PinnedDrawer = ContentBrowserDrawer.Pin() ]( const TSharedPtr< SContentBrowser >& ContentBrowser ) -> bool
 		{
 			// Content browser can be synced if:
 			// - It's valid.
 			// - It's not locked or we allow locked browsers (bAllowLockedBrowsers).
 			// - If it's the drawer, the active window needs to have a status bar so that it can show the drawer.
 
-			bool bCanBeSynced = ContentBrowser.IsValid() && ( bAllowLockedBrowsers || !PrimaryContentBrowser.Pin()->IsLocked() );
+			bool bCanBeSynced = ContentBrowser.IsValid() && ( bAllowLockedBrowsers || !ContentBrowser->IsLocked() );
 
-			if ( ContentBrowser == ContentBrowserDrawer )
+			if ( ContentBrowser == PinnedDrawer )
 			{
 				bCanBeSynced = bCanBeSynced && GEditor->GetEditorSubsystem<UStatusBarSubsystem>()->ActiveWindowHasStatusBar();
 			}
@@ -415,7 +419,7 @@ TSharedPtr<SContentBrowser> FContentBrowserSingleton::FindContentBrowserToSync(b
 			return bCanBeSynced;
 		};
 
-	if ( CanContentBrowserBeSynced( PrimaryContentBrowser ) )
+	if ( CanContentBrowserBeSynced( PrimaryContentBrowser.Pin() ) )
 	{
 		// If wanting to spawn a new browser window, don't set the BrowserToSync in order to summon a new browser
 		if (!bNewSpawnBrowser)
@@ -428,7 +432,8 @@ TSharedPtr<SContentBrowser> FContentBrowserSingleton::FindContentBrowserToSync(b
 	{
 
 		// If there is no primary or it is locked, sync the content browser drawer if it's available
-		if ( CanContentBrowserBeSynced( ContentBrowserDrawer ) )
+		if ( PrimaryContentBrowser != ContentBrowserDrawer
+			&& CanContentBrowserBeSynced( ContentBrowserDrawer.Pin() ) )
 		{
 			ContentBrowserToSync = ContentBrowserDrawer.Pin();
 		}
@@ -437,7 +442,7 @@ TSharedPtr<SContentBrowser> FContentBrowserSingleton::FindContentBrowserToSync(b
 			// if the drawer isn't available, find the first non-locked valid browser
 			for ( const TWeakPtr< SContentBrowser >& ContentBrowser : AllContentBrowsers )
 			{
-				if ( CanContentBrowserBeSynced( ContentBrowser ) )
+				if ( CanContentBrowserBeSynced( ContentBrowser.Pin() ) )
 				{
 					ContentBrowserToSync = ContentBrowser.Pin();
 					break;
@@ -832,6 +837,8 @@ void FContentBrowserSingleton::DockContentBrowserDrawer()
 				}
 			}
 		}
+
+		GEditor->GetEditorSubsystem<UStatusBarSubsystem>()->ForceDismissDrawer();
 	}
 
 }
@@ -1193,6 +1200,11 @@ const TSharedPtr<FPathPermissionList>& FContentBrowserSingleton::GetShowPrivateC
 	return ShowPrivateContentState.InvariantPaths;
 }
 
+const TSharedPtr<FPathPermissionList>& FContentBrowserSingleton::GetShowEpicInternalContentPermissionList()
+{
+	return ShowEpicInternalContentState.InvariantPaths;
+}
+
 void FContentBrowserSingleton::SetPrivateContentPermissionListDirty()
 {
 	ShowPrivateContentState.CachedVirtualPaths.Reset();
@@ -1358,6 +1370,172 @@ TArray<FString> FContentBrowserSingleton::GetAliasesForPath(const FSoftObjectPat
 	}
 
 	return OutPaths;
+}
+
+void FContentBrowserSingleton::AddCustomTextFilter(const FCustomTextFilterData& FilterData, bool bApplyFilter)
+{
+	if (!HasPrimaryContentBrowser())
+	{
+		ChooseNewPrimaryBrowser();
+	}
+
+	if (PrimaryContentBrowser.IsValid())
+	{
+		PrimaryContentBrowser.Pin()->AddCustomTextFilter(FilterData, bApplyFilter);
+	}
+}
+
+void FContentBrowserSingleton::DeleteCustomTextFilterByLabel(const FText& FilterLabel)
+{
+	if (!HasPrimaryContentBrowser())
+	{
+		ChooseNewPrimaryBrowser();
+	}
+
+	if (PrimaryContentBrowser.IsValid())
+	{
+		PrimaryContentBrowser.Pin()->DeleteCustomTextFilterByLabel(FilterLabel);
+	}
+}
+
+void FContentBrowserSingleton::ModifyCustomTextFilterByLabel(const FCustomTextFilterData& NewFilterData, const FText& FilterLabel)
+{
+	if (!HasPrimaryContentBrowser())
+	{
+		ChooseNewPrimaryBrowser();
+	}
+
+	if (PrimaryContentBrowser.IsValid())
+	{
+		PrimaryContentBrowser.Pin()->ModifyCustomTextFilterByLabel(NewFilterData, FilterLabel);
+	}
+}
+
+/**
+ * Checks if the Primary Content Browser's AssetView finished filtering
+ * 
+ * @return true if the AssetView is done filtering
+ */
+bool FContentBrowserSingleton::IsAssetViewDoneFiltering()
+{
+	bool isDoneFiltering = false;
+
+	if (!HasPrimaryContentBrowser())
+	{
+		ChooseNewPrimaryBrowser();
+	}
+
+	if (PrimaryContentBrowser.IsValid())
+	{
+		isDoneFiltering = PrimaryContentBrowser.Pin()->IsAssetViewDoneFiltering();
+	}
+
+	return isDoneFiltering;
+}
+
+/**
+ * Sets the search text for the Primary Content Browser
+ * 
+ * @params NewText - the text to put in the search box
+ */
+void FContentBrowserSingleton::SetSearchText(const FText& NewText)
+{
+	if (!HasPrimaryContentBrowser())
+	{
+		ChooseNewPrimaryBrowser();
+	}
+
+	if (PrimaryContentBrowser.IsValid())
+	{
+		if (TSharedPtr<SContentBrowser> PrimaryContentBrowserPinned = PrimaryContentBrowser.Pin())
+		{
+			PrimaryContentBrowserPinned->SetSearchText(NewText);
+			PrimaryContentBrowserPinned->OnSearchBoxCommitted(NewText, ETextCommit::Type::Default);
+		}
+	}
+}
+
+void FContentBrowserSingleton::ToggleFolderFavorite(const TArray<FString>& FolderPaths)
+{
+	if (!HasPrimaryContentBrowser())
+	{
+		ChooseNewPrimaryBrowser();
+	}
+
+	if (PrimaryContentBrowser.IsValid())
+	{
+		PrimaryContentBrowser.Pin()->ToggleFolderFavorite(FolderPaths);
+	}
+}
+
+void FContentBrowserSingleton::SetFilterLayout(const EFilterBarLayout InFilterBarLayout)
+{
+	if (!HasPrimaryContentBrowser())
+	{
+		ChooseNewPrimaryBrowser();
+	}
+
+	if (PrimaryContentBrowser.IsValid())
+	{
+		PrimaryContentBrowser.Pin()->SetFilterLayout(InFilterBarLayout);
+	}
+}
+
+EFilterBarLayout FContentBrowserSingleton::GetFilterLayout()
+{
+	EFilterBarLayout FilterBarLayout = EFilterBarLayout::Vertical;
+
+	if (!HasPrimaryContentBrowser())
+	{
+		ChooseNewPrimaryBrowser();
+	}
+
+	if (PrimaryContentBrowser.IsValid())
+	{
+		FilterBarLayout = PrimaryContentBrowser.Pin()->GetFilterLayout();
+	}
+
+	return FilterBarLayout;
+}
+
+TSharedPtr<SWidget> FContentBrowserSingleton::GetActiveFilterContainer()
+{
+	if (!HasPrimaryContentBrowser())
+	{
+		ChooseNewPrimaryBrowser();
+	}
+
+	if (PrimaryContentBrowser.IsValid())
+	{
+		return PrimaryContentBrowser.Pin()->GetActiveFilterContainer();
+	}
+
+	return nullptr;
+}
+
+void FContentBrowserSingleton::RegisterContentSourceFactory(const FName& InContentSourceName, const FContentSourceFactory& InContentSourceFactory)
+{
+	ContentSourceFactories.Emplace(InContentSourceName, InContentSourceFactory);
+	ContentSourceFactoriesChangedEvent.Broadcast();
+}
+
+void FContentBrowserSingleton::UnregisterContentSourceFactory(const FName& InContentSourceName)
+{
+	ContentSourceFactories.Remove(InContentSourceName);
+	ContentSourceFactoriesChangedEvent.Broadcast();
+}
+
+void FContentBrowserSingleton::ForEachContentSourceFactory(const TFunctionRef<void(const FName&, const FContentSourceFactory&)>& InFunction)
+{
+	for(const TPair<FName, FContentSourceFactory>& Pair : ContentSourceFactories)
+	{
+		InFunction(Pair.Key, Pair.Value);
+	}
+}
+
+IContentBrowserSingleton::FOnContentSourceFactoriesChanged& FContentBrowserSingleton::OnContentSourceFactoriesChanged()
+{
+	return ContentSourceFactoriesChangedEvent;
 }
 
 #undef LOCTEXT_NAMESPACE

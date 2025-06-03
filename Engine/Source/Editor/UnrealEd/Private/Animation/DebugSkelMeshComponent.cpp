@@ -9,9 +9,10 @@
 #include "Animation/AnimMontage.h"
 #include "Engine/Engine.h"
 #include "SceneInterface.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "EngineGlobals.h"
 #include "GameFramework/WorldSettings.h"
+#include "SceneView.h"
 #include "SkeletalRenderPublic.h"
 #include "AnimPreviewInstance.h"
 #include "Animation/AnimComposite.h"
@@ -214,7 +215,14 @@ void UDebugSkelMeshComponent::ConsumeRootMotion(const FVector& FloorMin, const F
 	// such as physic simulation or turn table rotation may change the transform. 
 	if (PreviewInstance == nullptr)
 	{
+		ConsumeRootMotionPreviousAdditiveAnimType = AAT_MAX;
 		return;
+	}
+
+	if (PreviewInstance->GetAnimSequence() != nullptr && ConsumeRootMotionPreviousAdditiveAnimType != PreviewInstance->GetAnimSequence()->GetAdditiveAnimType())
+	{
+		ConsumeRootMotionPreviousAdditiveAnimType = PreviewInstance->GetAnimSequence()->GetAdditiveAnimType();
+		ResetRootTransform();
 	}
 
 	// Force ProcessRootMotionMode to Ignore if the current asset/animation blueprint is not using root motion. 
@@ -449,7 +457,11 @@ void UDebugSkelMeshComponent::SetProcessRootMotionMode(EProcessRootMotionMode Mo
 void UDebugSkelMeshComponent::SetProcessRootMotionModeInternal(EProcessRootMotionMode Mode)
 {
 	ProcessRootMotionMode = Mode;
+	ResetRootTransform();
+}
 
+void UDebugSkelMeshComponent::ResetRootTransform()
+{
 	FTransform RootMotionTransform = FTransform::Identity;
 
 	if (DoesCurrentAssetHaveRootMotion())
@@ -458,6 +470,7 @@ void UDebugSkelMeshComponent::SetProcessRootMotionModeInternal(EProcessRootMotio
 		{
 			// Reset transform
 			const float CurrentTime = PreviewInstance->GetCurrentTime();
+			ConsumeRootMotionPreviousPlaybackTime = CurrentTime; // Important to cycle this otherwise root motion will be double applied
 			float SectionStartPosition = 0.0f;
 			if (const UAnimMontage* Montage = Cast<UAnimMontage>(PreviewInstance->CurrentAsset))
 			{
@@ -700,7 +713,7 @@ void UDebugSkelMeshComponent::EnablePreview(bool bEnable, UAnimationAsset* Previ
 	}
 }
 
-bool UDebugSkelMeshComponent::ShouldCPUSkin()
+bool UDebugSkelMeshComponent::ShouldCPUSkin() const
 {
 	return 	GetCPUSkinningEnabled() || bDrawBoneInfluences || bDrawNormals || bDrawTangents || bDrawBinormals || bDrawMorphTargetVerts;
 }
@@ -1316,6 +1329,8 @@ void UDebugSkelMeshComponent::GetUsedMaterials(TArray<UMaterialInterface *>& Out
 	{
 		OutMaterials.Add(GEngine->ClothPaintMaterialInstance);
 		OutMaterials.Add(GEngine->ClothPaintMaterialWireframeInstance);
+		OutMaterials.Add(GEngine->ClothPaintOpaqueMaterialInstance);
+		OutMaterials.Add(GEngine->ClothPaintOpaqueMaterialWireframeInstance);
 	}
 }
 
@@ -1448,9 +1463,9 @@ void FDebugSkelMeshSceneProxy::GetDynamicMeshElements(const TArray<const FSceneV
 				}
 
 				// Set material params
-				UMaterialInstanceDynamic* SurfaceMID = GEngine->ClothPaintMaterialInstance;
+				UMaterialInstanceDynamic* SurfaceMID = (DynamicData->bDoubleSidedOpaqueCloth && GEngine->ClothPaintOpaqueMaterialInstance) ? GEngine->ClothPaintOpaqueMaterialInstance : GEngine->ClothPaintMaterialInstance;
 				check(SurfaceMID);
-				UMaterialInstanceDynamic* WireMID = GEngine->ClothPaintMaterialWireframeInstance;
+				UMaterialInstanceDynamic* WireMID = (DynamicData->bDoubleSidedOpaqueCloth && GEngine->ClothPaintOpaqueMaterialWireframeInstance) ? GEngine->ClothPaintOpaqueMaterialWireframeInstance : GEngine->ClothPaintMaterialWireframeInstance;
 				check(WireMID);
 
 				FMaterialRenderProxy* MatProxySurface = SurfaceMID->GetRenderProxy();
@@ -1478,6 +1493,7 @@ FDebugSkelMeshDynamicData::FDebugSkelMeshDynamicData(UDebugSkelMeshComponent* In
 	, bDrawBinormals(InComponent->bDrawBinormals)
 	, bDrawClothPaintPreview(InComponent->bShowClothData)
 	, bFlipNormal(InComponent->bClothFlipNormal)
+	, bDoubleSidedOpaqueCloth(!InComponent->bClothCullBackface && InComponent->ClothMeshOpacity == 1.f)
 	, ClothingSimDataIndexWhenPainting(INDEX_NONE)
 	, PropertyViewMin(InComponent->MinClothPropertyView)
 	, PropertyViewMax(InComponent->MaxClothPropertyView)
@@ -1526,7 +1542,6 @@ FDebugSkelMeshDynamicData::FDebugSkelMeshDynamicData(UDebugSkelMeshComponent* In
 		SurfaceMID->SetScalarParameterValue(FName("ClothOpacity"), InComponent->ClothMeshOpacity);
 		SurfaceMID->SetScalarParameterValue(FName("BackfaceCull"), InComponent->bClothCullBackface ? 1.f : 0.f);
 	}
-
 	if (UMaterialInstanceDynamic* const WireMID = GEngine->ClothPaintMaterialWireframeInstance)
 	{
 		WireMID->SetScalarParameterValue(FName("ClothOpacity"), InComponent->ClothMeshOpacity);

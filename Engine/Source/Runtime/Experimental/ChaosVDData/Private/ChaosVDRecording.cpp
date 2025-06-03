@@ -4,12 +4,24 @@
 #include "Chaos/ImplicitObject.h"
 #include "ChaosVisualDebugger/ChaosVDSerializedNameTable.h"
 
+FName FChaosVDCustomUserDataHandle::GetTypeName() const
+{
+	const UStruct* Struct = DataStruct->GetStruct();
+	if (ensure(Struct != nullptr))
+	{
+		return Struct->GetFName();
+	}
+
+	return NAME_Name;
+}
+
+void FChaosVDCustomFrameData::AddData(const FChaosVDCustomUserDataHandle& InData)
+{
+	CustomDataHandlesByType.Add(InData.GetTypeName(), InData);
+}
+
 FChaosVDRecording::FChaosVDRecording()
 {
-	NameTable = MakeShared<Chaos::VisualDebugger::FChaosVDSerializableNameTable>();
-
-	// Start with a default header data as a fallback
-	HeaderData = Chaos::VisualDebugger::FChaosVDArchiveHeader::Current();
 }
 
 int32 FChaosVDRecording::GetAvailableGameFramesNumber() const
@@ -314,6 +326,8 @@ void FChaosVDRecording::AddFrameForSolver(const int32 SolverID, FChaosVDSolverFr
 		{
 			CurrentFrameNumber = 0;
 			RecordedFramesDataPerSolver.Add(SolverID, {}).Emplace(MoveTemp(InFrameData));
+
+			CommitSolverID_AssumesLocked(SolverID);
 		}
 	}
 
@@ -356,6 +370,12 @@ FChaosVDGameFrameData* FChaosVDRecording::GetLastGameFrameData_AssumesLocked()
 int32 FChaosVDRecording::GetLowestGameFrameNumberAtCycle(uint64 Cycle)
 {
 	FReadScopeLock ReadLock(RecordingDataLock);
+	return GetLowestGameFrameNumberAtCycle_AssumesLocked(Cycle);
+	
+}
+
+int32 FChaosVDRecording::GetLowestGameFrameNumberAtCycle_AssumesLocked(uint64 Cycle)
+{
 	return Algo::LowerBoundBy(GameFrames, Cycle, &FChaosVDGameFrameData::FirstCycle);
 }
 
@@ -379,7 +399,7 @@ void FChaosVDRecording::CollapseSolverFramesRange_AssumesLocked(int32 SolverID, 
 
 			if (SolverFrameData->SolverSteps.Num() > 0)
 			{
-				for (const FChaosVDStepData& StepData : SolverFrameData->SolverSteps)
+				for (const FChaosVDFrameStageData& StepData : SolverFrameData->SolverSteps)
 				{
 					for (const TSharedPtr<FChaosVDParticleDataWrapper>& ParticleData : StepData.RecordedParticlesData)
 					{
@@ -387,6 +407,9 @@ void FChaosVDRecording::CollapseSolverFramesRange_AssumesLocked(int32 SolverID, 
 						{
 							continue;
 						}
+
+						// The index could have been re-used after the particle was destroyed
+						OutCollapsedFrameData.ParticlesDestroyedIDs.Remove(ParticleData->ParticleIndex);
 
 						if (TSharedPtr<FChaosVDParticleDataWrapper>* FoundParticleData = ParticlesOnCurrentGeneratedKeyframe.Find(ParticleData->ParticleIndex))
 						{
@@ -411,17 +434,17 @@ void FChaosVDRecording::CollapseSolverFramesRange_AssumesLocked(int32 SolverID, 
 				OutCollapsedFrameData.SimulationTransform = SolverFrameData->SimulationTransform;
 				OutCollapsedFrameData.DebugFName = SolverFrameData->DebugFName;
 
-				FChaosVDStepData CollapsedStepData;
-				CollapsedStepData.StepName = TEXT("Auto Generated Stage");
+				FChaosVDFrameStageData CollapsedStageData;
+				CollapsedStageData.StepName = TEXT("Auto Generated Stage");
 
 				// Although this is a generated on load stage, is based on explicit stage data, therefore it needs to be treated as such
-				EnumAddFlags(CollapsedStepData.StageFlags, EChaosVDSolverStageFlags::ExplicitStage);
+				EnumAddFlags(CollapsedStageData.StageFlags, EChaosVDSolverStageFlags::ExplicitStage);
 
-				ParticlesOnCurrentGeneratedKeyframe.GenerateValueArray(CollapsedStepData.RecordedParticlesData);
+				ParticlesOnCurrentGeneratedKeyframe.GenerateValueArray(CollapsedStageData.RecordedParticlesData);
 
 				ParticlesOnCurrentGeneratedKeyframe.Reset();
 				
-				OutCollapsedFrameData.SolverSteps.Add(MoveTemp(CollapsedStepData));
+				OutCollapsedFrameData.SolverSteps.Add(MoveTemp(CollapsedStageData));
 			}
 		}
 	}
@@ -445,6 +468,40 @@ bool FChaosVDRecording::IsEmpty() const
 void FChaosVDRecording::SetCollisionChannelsInfoContainer(const TSharedPtr<FChaosVDCollisionChannelsInfoContainer>& InCollisionChannelsInfo)
 {
 	CollisionChannelsInfoContainer = InCollisionChannelsInfo;
+}
+
+bool FChaosVDRecording::HasSolverID(int32 SolverID)
+{
+	FReadScopeLock ReadLock(RecordingDataLock);
+	return HasSolverID_AssumesLocked(SolverID);
+}
+
+bool FChaosVDRecording::HasSolverID_AssumesLocked(int32 SolverID)
+{
+	return SolverIDs.Contains(SolverID) || ReservedSolverIDs.Contains(SolverID);
+}
+
+void FChaosVDRecording::ReserveSolverID(int32 SolverID)
+{
+	FWriteScopeLock ReadLock(RecordingDataLock);
+	ReserveSolverID_AssumesLocked(SolverID);
+}
+
+void FChaosVDRecording::ReserveSolverID_AssumesLocked(int32 SolverID)
+{
+	ReservedSolverIDs.Emplace(SolverID);
+}
+
+void FChaosVDRecording::CommitSolverID(int32 SolverID)
+{
+	FWriteScopeLock ReadLock(RecordingDataLock);
+	CommitSolverID_AssumesLocked(SolverID);
+}
+
+void FChaosVDRecording::CommitSolverID_AssumesLocked(int32 SolverID)
+{
+	SolverIDs.Emplace(SolverID);
+	ReservedSolverIDs.Remove(SolverID);
 }
 
 void FChaosVDRecording::AddImplicitObject(const uint32 ID, const Chaos::FImplicitObject* InImplicitObject)

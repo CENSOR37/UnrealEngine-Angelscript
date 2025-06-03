@@ -6,6 +6,7 @@
 #include "Engine/TextureDefines.h"
 #include "VirtualTexturing.h"
 #include "VT/RuntimeVirtualTextureEnum.h"
+#include "VirtualTextureEnum.h"
 #include "RuntimeVirtualTexture.generated.h"
 
 enum EShaderPlatform : uint16;
@@ -50,6 +51,13 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Performance, meta = (DisplayName = "Use Low Quality Compression", editcondition = "MaterialType == ERuntimeVirtualTextureMaterialType::BaseColor_Normal_Roughness && bCompressTextures == true"))
 	bool bUseLowQualityCompression = false;
 
+	/** Allows to override the default priority that this runtime virtual texture has, relative to other virtual texture producers. This allows to get the pages from this virtual texture to update faster than others in case of high contention. */
+	UPROPERTY(EditAnywhere, AdvancedDisplay, Category = Performance, meta = (EditCondition = bUseCustomPriority))
+	EVTProducerPriority CustomPriority;
+
+	UPROPERTY(EditAnywhere, AdvancedDisplay, Category = Performance, meta = (InlineEditConditionToggle)) 
+	bool bUseCustomPriority = false;
+
 	/** Enable clear before rendering a page of the virtual texture. Disabling this can be an optimization if you know that the texture will always be fully covered by rendering.  */
 	UPROPERTY(EditAnywhere, AdvancedDisplay, Category = Layout, meta = (DisplayName = "Enable clear before render"))
 	bool bClearTextures = true;
@@ -74,8 +82,12 @@ protected:
 	UPROPERTY(EditAnywhere, AdvancedDisplay, Category = Layout, meta = (UIMin = "0", UIMax = "5", DisplayName = "Number of low mips to remove from the virtual texture"))
 	int32 RemoveLowMips = 0;
 
+	/** A float4 custom value that can be read in the material that writes this virtual texture. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Settings)
+	FVector4f CustomMaterialData;
+
 	/** Texture group this texture belongs to */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = LevelOfDetail, meta = (DisplayName = "Texture Group"), AssetRegistrySearchable)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Settings, meta = (DisplayName = "Texture Group"), AssetRegistrySearchable)
 	TEnumAsByte<enum TextureGroup> LODGroup = TEXTUREGROUP_World;
 	
 	/** Deprecated size of virtual texture. */
@@ -126,6 +138,8 @@ public:
 	int32 GetRemoveLowMips() const { return FMath::Clamp(RemoveLowMips, 0, 5); }
 	/** Public getter for virtual texture using low quality compression flag. */
 	bool GetLQCompression() const { return bUseLowQualityCompression; }
+	/** Public getter for the custom material data. */
+	FVector4f GetCustomMaterialData() const { return CustomMaterialData; }
 	/** Public getter for texture LOD Group */
 	TEnumAsByte<enum TextureGroup> GetLODGroup() const { return LODGroup; }
 
@@ -165,6 +179,13 @@ public:
 	ENGINE_API FVector4 GetUniformParameter(int32 Index) const;
 	/** Getter for the shader uniform parameter type. */
 	static ENGINE_API UE::Shader::EValueType GetUniformParameterType(int32 Index);
+
+	ENGINE_API EVTProducerPriority GetPriority() const;
+	ENGINE_API EVTProducerPriority GetDefaultPriority() const;
+	bool GetUseCustomPriority() const
+	{
+		return bUseCustomPriority;
+	}
 
 protected:
 	/** Initialize the render resources. This kicks off render thread work. */

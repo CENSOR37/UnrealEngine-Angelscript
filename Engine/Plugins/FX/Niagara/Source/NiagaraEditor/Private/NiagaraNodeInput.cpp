@@ -146,7 +146,8 @@ void UNiagaraNodeInput::AllocateDefaultPins()
 	{
 		if (DataInterface == nullptr)
 		{
-			DataInterface = NewObject<UNiagaraDataInterface>(this, InputType.GetClass(), NAME_None, RF_Transactional | RF_Public);
+			const EObjectFlags DataInterfaceObjectFlags = UNiagaraDataInterface::BuildObjectFlagsForOwner(this, RF_Transactional);
+			DataInterface = NewObject<UNiagaraDataInterface>(this, InputType.GetClass(), NAME_None, DataInterfaceObjectFlags);
 		}
 	}
 
@@ -517,12 +518,12 @@ void UNiagaraNodeInput::SetDataInterface(UNiagaraDataInterface* InDataInterface)
 	DataInterfaceChanged();
 }
 
-UObject* UNiagaraNodeInput::GetObjectAsset() const
+TObjectPtr<UObject> UNiagaraNodeInput::GetObjectAsset() const
 {
 	return ObjectAsset;
 }
 
-void UNiagaraNodeInput::SetObjectAsset(UObject* InObject)
+void UNiagaraNodeInput::SetObjectAsset(TObjectPtr<UObject> InObject)
 {
 	ObjectAsset = InObject;
 }

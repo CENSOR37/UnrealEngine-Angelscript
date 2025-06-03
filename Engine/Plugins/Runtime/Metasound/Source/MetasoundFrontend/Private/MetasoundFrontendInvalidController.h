@@ -11,6 +11,8 @@
 #include "MetasoundGraph.h"
 #include "MetasoundVertex.h"
 
+#define UE_API METASOUNDFRONTEND_API
+
 class FText;
 class FName;
 class FString;
@@ -48,7 +50,7 @@ namespace Metasound
 		 *
 		 *  All methods return defaults and return error flags or invalid values.
 		 */
-		class METASOUNDFRONTEND_API FInvalidOutputController : public IOutputController
+		class FInvalidOutputController : public IOutputController
 		{
 		public:
 			FInvalidOutputController() = default;
@@ -69,8 +71,8 @@ namespace Metasound
 #endif // WITH_EDITOR
 
 			virtual FGuid GetOwningNodeID() const override { return Metasound::FrontendInvalidID; }
-			virtual FNodeHandle GetOwningNode() override;
-			virtual FConstNodeHandle GetOwningNode() const override;
+			UE_API virtual FNodeHandle GetOwningNode() override;
+			UE_API virtual FConstNodeHandle GetOwningNode() const override;
 			virtual void SetName(const FVertexName& InName) override { }
 			virtual bool IsConnected() const override { return false; }
 			virtual TArray<FInputHandle> GetConnectedInputs() override { return TArray<FInputHandle>(); }
@@ -93,7 +95,7 @@ namespace Metasound
 		 *
 		 *  All methods return defaults and return error flags or invalid values.
 		 */
-		class METASOUNDFRONTEND_API FInvalidInputController : public IInputController 
+		class FInvalidInputController : public IInputController 
 		{
 		public:
 			FInvalidInputController() = default;
@@ -117,8 +119,8 @@ namespace Metasound
 			virtual void SetLiteral(const FMetasoundFrontendLiteral& InLiteral) { };
 			virtual const FMetasoundFrontendLiteral* GetClassDefaultLiteral() const override { return nullptr; }
 			virtual FGuid GetOwningNodeID() const override { return Metasound::FrontendInvalidID; }
-			virtual FNodeHandle GetOwningNode() override;
-			virtual FConstNodeHandle GetOwningNode() const override;
+			UE_API virtual FNodeHandle GetOwningNode() override;
+			UE_API virtual FConstNodeHandle GetOwningNode() const override;
 
 			virtual bool IsConnectionUserModifiable() const override { return false; }
 			virtual FOutputHandle GetConnectedOutput() override { return IOutputController::GetInvalidHandle(); }
@@ -138,7 +140,7 @@ namespace Metasound
 			virtual FConstDocumentAccess ShareAccess() const override { return FConstDocumentAccess(); }
 		};
 
-		class METASOUNDFRONTEND_API FInvalidVariableController : public IVariableController
+		class FInvalidVariableController : public IVariableController
 		{
 		public:
 			FInvalidVariableController() = default;
@@ -192,7 +194,7 @@ namespace Metasound
 		 *
 		 *  All methods return defaults and return error flags or invalid values.
 		 */
-		class METASOUNDFRONTEND_API FInvalidNodeController : public INodeController 
+		class FInvalidNodeController : public INodeController 
 		{
 
 		public:
@@ -253,18 +255,18 @@ namespace Metasound
 			virtual const FMetasoundFrontendVersion& GetInterfaceVersion() const { return FMetasoundFrontendVersion::GetInvalid(); }
 			virtual bool IsInterfaceMember() const override { return false; }
 
-			virtual bool DiffAgainstRegistryInterface(FClassInterfaceUpdates& OutInterfaceUpdates, bool bInUseHighestMinorVersion) const override { return false; }
+			virtual bool DiffAgainstRegistryInterface(FClassInterfaceUpdates& OutInterfaceUpdates, bool bInUseHighestMinorVersion, bool bInForceRegeneratedClassInterfaceOverride) const override { return false; }
 			virtual bool CanAutoUpdate(FClassInterfaceUpdates& OutInterfaceUpdates) const override { OutInterfaceUpdates = { }; return false; }
 
-			virtual TSharedRef<IGraphController> AsGraph() override;
-			virtual TSharedRef<const IGraphController> AsGraph() const override;
+			UE_API virtual TSharedRef<IGraphController> AsGraph() override;
+			UE_API virtual TSharedRef<const IGraphController> AsGraph() const override;
 
 			virtual FGuid GetID() const override { return Metasound::FrontendInvalidID; }
 			virtual FGuid GetClassID() const override { return Metasound::FrontendInvalidID; }
 
 			virtual FGuid GetOwningGraphClassID() const override { return Metasound::FrontendInvalidID; }
-			virtual TSharedRef<IGraphController> GetOwningGraph() override;
-			virtual TSharedRef<const IGraphController> GetOwningGraph() const override;
+			UE_API virtual TSharedRef<IGraphController> GetOwningGraph() override;
+			UE_API virtual TSharedRef<const IGraphController> GetOwningGraph() const override;
 
 			virtual void IterateInputs(TUniqueFunction<void(FInputHandle)> InFunction) override { }
 			virtual void IterateConstInputs(TUniqueFunction<void(FConstInputHandle)> InFunction) const override { }
@@ -276,6 +278,9 @@ namespace Metasound
 			virtual int32 GetNumOutputs() const override { return 0; }
 
 			virtual const FVertexName& GetNodeName() const override { return Invalid::GetInvalidName(); }
+
+	   		virtual void SetNodeConfiguration(TInstancedStruct<FMetaSoundFrontendNodeConfiguration> InConfig) override {}
+	   		virtual TConstStructView<FMetaSoundFrontendNodeConfiguration> GetNodeConfiguration() const override { return TConstStructView<FMetaSoundFrontendNodeConfiguration>{}; }
 
 #if WITH_EDITOR
 			virtual FText GetDisplayName() const override { return Invalid::GetInvalidText(); }
@@ -293,7 +298,7 @@ namespace Metasound
 		 *
 		 *  All methods return defaults and return error flags or invalid values.
 		 */
-		class METASOUNDFRONTEND_API FInvalidGraphController : public IGraphController 
+		class FInvalidGraphController : public IGraphController 
 		{
 			public:
 			FInvalidGraphController() = default;
@@ -338,11 +343,11 @@ namespace Metasound
 
 #if WITH_EDITOR
 			virtual const FMetasoundFrontendGraphStyle& GetGraphStyle() const override { return Invalid::GetInvalidGraphStyle(); }
-			virtual void SetGraphStyle(const FMetasoundFrontendGraphStyle& InStyle) override { }
+			virtual void SetGraphStyle(FMetasoundFrontendGraphStyle InStyle) override { }
 			virtual const FMetasoundFrontendInterfaceStyle& GetInputStyle() const override { return Invalid::GetInvalidInterfaceStyle(); }
 			virtual const FMetasoundFrontendInterfaceStyle& GetOutputStyle() const override { return Invalid::GetInvalidInterfaceStyle(); }
-			virtual void SetInputStyle(const FMetasoundFrontendInterfaceStyle& InStyle) override { }
-			virtual void SetOutputStyle(const FMetasoundFrontendInterfaceStyle& InStyle) override { }
+			virtual void SetInputStyle(FMetasoundFrontendInterfaceStyle InStyle) override { }
+			virtual void SetOutputStyle(FMetasoundFrontendInterfaceStyle InStyle) override { }
 #endif // WITH_EDITOR
 
 			virtual void ClearGraph() override { };
@@ -430,8 +435,8 @@ namespace Metasound
 
 			virtual FNodeHandle CreateEmptySubgraph(const FMetasoundFrontendClassMetadata& InInfo) override { return INodeController::GetInvalidHandle(); }
 
-			virtual FDocumentHandle GetOwningDocument() override;
-			virtual FConstDocumentHandle GetOwningDocument() const override;
+			UE_API virtual FDocumentHandle GetOwningDocument() override;
+			UE_API virtual FConstDocumentHandle GetOwningDocument() const override;
 
 			virtual void UpdateInterfaceChangeID() override { }
 
@@ -449,7 +454,7 @@ namespace Metasound
 		 *
 		 *  All methods return defaults and return error flags or invalid values.
 		 */
-		class METASOUNDFRONTEND_API FInvalidDocumentController : public IDocumentController 
+		class FInvalidDocumentController : public IDocumentController 
 		{
 			public:
 				FInvalidDocumentController() = default;
@@ -494,10 +499,10 @@ namespace Metasound
 
 				virtual FConstGraphHandle GetSubgraphWithClassID(FGuid InClassID) const override { return IGraphController::GetInvalidHandle(); }
 
-				virtual TSharedRef<IGraphController> GetRootGraph() override;
-				virtual TSharedRef<const IGraphController> GetRootGraph() const override;
-				virtual FDocumentAccessPtr GetDocumentPtr() override;
-				virtual const FDocumentAccessPtr GetDocumentPtr() const override;
+				UE_API virtual TSharedRef<IGraphController> GetRootGraph() override;
+				UE_API virtual TSharedRef<const IGraphController> GetRootGraph() const override;
+				UE_API virtual FDocumentAccessPtr GetDocumentPtr() override;
+				UE_API virtual const FDocumentAccessPtr GetDocumentPtr() const override;
 
 				virtual bool ExportToJSONAsset(const FString& InAbsolutePath) const override { return false; }
 				virtual FString ExportToJSON() const override { return FString(); }
@@ -509,3 +514,5 @@ namespace Metasound
 		};
 	}
 }
+
+#undef UE_API

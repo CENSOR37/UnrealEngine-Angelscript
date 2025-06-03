@@ -24,7 +24,7 @@ public:
 
 	void SaveInitialVertex(const FDynamicMeshAttributeBase* Attribute, int VertexID) override;
 
-	void StoreAllFinalVertices(const FDynamicMeshAttributeBase* Attribute, const TArray<int>& VertexIDs) override;
+	void StoreAllFinalVertices(const FDynamicMeshAttributeBase* Attribute, const TSet<int>& VertexIDs) override;
 
 	bool Apply(FDynamicMeshAttributeBase* Attribute, bool bRevert) const override;
 };
@@ -173,6 +173,22 @@ public:
 		SourceVertexIds[InVertexId] = InSourceVertexId;
 	}
 
+	virtual bool Append(const TDynamicAttributeBase<FDynamicMesh3>& Source, const FDynamicMesh3::FAppendInfo& Mapping) override
+	{
+		// Non-manifold vertex mapping only supports a single source mesh, so appended vertices cannot preserve sources ...
+		// Instead, we always append defaulted elements
+		AppendDefaulted(Mapping);
+		return true;
+	}
+	virtual void AppendDefaulted(const FDynamicMesh3::FAppendInfo& Mapping) override
+	{
+		const int32 NewNum = Mapping.VertexOffset + Mapping.NumVertex;
+		if (NewNum > SourceVertexIds.Num())
+		{
+			SourceVertexIds.Resize(NewNum, INDEX_NONE);
+		}
+	}
+
 	// Any topo operation on the mesh will invalidate the non-manifold information.
 	virtual void OnSplitEdge(const DynamicMeshInfo::FEdgeSplitInfo& ) override
 	{
@@ -213,6 +229,16 @@ public:
 	{
 		SourceVertexIds.InsertAt(VertexID, VertexID);
 	}
+
+	virtual void OnRemoveVertex(int VertexID) override
+	{
+		bValid = false;
+	}
+
+	virtual SIZE_T GetByteCount() const override
+	{
+		return SourceVertexIds.GetByteCount();
+	}
 };
 
 void FNonManifoldSourceVertexIdAttributeChange::SaveInitialVertex(const FDynamicMeshAttributeBase* Attribute, int VertexID)
@@ -226,7 +252,7 @@ void FNonManifoldSourceVertexIdAttributeChange::SaveInitialVertex(const FDynamic
 	OldSourceVertexIds.Emplace(VertexID, NonManifoldAttribute->GetValue(VertexID));
 }
 
-void FNonManifoldSourceVertexIdAttributeChange::StoreAllFinalVertices(const FDynamicMeshAttributeBase* Attribute, const TArray<int>& VertexIDs)
+void FNonManifoldSourceVertexIdAttributeChange::StoreAllFinalVertices(const FDynamicMeshAttributeBase* Attribute, const TSet<int>& VertexIDs)
 {
 	NewSourceVertexIds.Reserve(NewSourceVertexIds.Num() + VertexIDs.Num());
 	const FNonManifoldSourceVertexIdAttribute* NonManifoldAttribute = static_cast<const FNonManifoldSourceVertexIdAttribute*>(Attribute);

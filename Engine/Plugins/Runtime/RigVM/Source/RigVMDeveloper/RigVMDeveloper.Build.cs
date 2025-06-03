@@ -6,6 +6,8 @@ public class RigVMDeveloper : ModuleRules
 {
     public RigVMDeveloper(ReadOnlyTargetRules Target) : base(Target)
     {
+	    CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Error;
+
         PublicDependencyModuleNames.AddRange(
             new string[] {
                 "Core",
@@ -26,13 +28,18 @@ public class RigVMDeveloper : ModuleRules
                     "UnrealEd",
 					"Slate",
 					"SlateCore",
-					
 					"MessageLog",
 					"BlueprintGraph",
 					"GraphEditor",
-					"Kismet",
                 }
 			);
+
+            bool bAddBlueprintEditorDependency = true;
+            PublicDefinitions.Add("WITH_RIGVMLEGACYEDITOR=" + (bAddBlueprintEditorDependency ? '1' : '0'));
+            if (bAddBlueprintEditorDependency)
+            {
+	            PrivateDependencyModuleNames.Add("Kismet");
+            }
             
             PrivateIncludePathModuleNames.Add("RigVMEditor");
             DynamicallyLoadedModuleNames.Add("RigVMEditor");

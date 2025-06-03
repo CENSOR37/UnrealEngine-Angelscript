@@ -10,6 +10,7 @@
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
 #include "Containers/UnrealString.h"
+#include "Templates/Function.h"
 #include "CoreTypes.h"
 #include "Delegates/Delegate.h"
 #include "HAL/PlatformCrt.h"
@@ -111,23 +112,6 @@ DECLARE_MULTICAST_DELEGATE_TwoParams(FPlatformNamedChunkInstallMultiDelegate, FN
 DECLARE_DELEGATE_OneParam(FPlatformNamedChunkCompleteDelegate, const FNamedChunkCompleteCallbackParam&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FPlatformNamedChunkCompleteMultiDelegate, const FNamedChunkCompleteCallbackParam&);
 
-struct FCustomChunkMapping
-{
-	enum class CustomChunkMappingType : uint8
-	{
-		Main,
-		Optional
-	};
-
-	FString Pattern;
-	uint32	ChunkID;
-	CustomChunkMappingType MappingType;
-
-	FCustomChunkMapping(FString InPattern, uint32 InChunkID, CustomChunkMappingType InMappingType) :
-		Pattern(InPattern), ChunkID(InChunkID), MappingType(InMappingType)
-	{}
-};
-
 enum class ENamedChunkType : uint8
 {
 	Invalid,
@@ -151,6 +135,12 @@ public:
 
 	/** Virtual destructor */
 	virtual ~IPlatformChunkInstall() {}
+
+	/**
+	 * Initialize the platform chunk installer in the background. May require opt-in for the platform-specific chunk installer due to backwards compatility concerns.
+	 * @param OnInitialized Callback for when asyncronous initialization is completed.
+	 */
+	virtual void AsyncInit( TFunction<void(bool/*bSuccess*/)> OnInitComplete ) = 0;
 
 	/** 
 	 * Returns whether chunk installation is available (i.e. we are an installed packaged build etc)
@@ -396,9 +386,11 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 /**
  * Generic implementation of chunk based install
  */
-class CORE_API FGenericPlatformChunkInstall : public IPlatformChunkInstall
+class FGenericPlatformChunkInstall : public IPlatformChunkInstall
 {
 public:
+	CORE_API virtual void AsyncInit( TFunction<void(bool/*bSuccess*/)> OnInitComplete ) override;
+
 	virtual bool IsAvailable() const
 	{
 		return true;
@@ -571,8 +563,8 @@ public:
 
 protected:
 
-	void DoNamedChunkCompleteCallbacks( const FName NamedChunk, EChunkLocation::Type Location, bool bHasSucceeded ) const;
-	void DoNamedChunkCompleteCallbacks( const TArrayView<const FName>& NamedChunks, EChunkLocation::Type Location, bool bHasSucceeded ) const;
+	CORE_API void DoNamedChunkCompleteCallbacks( const FName NamedChunk, EChunkLocation::Type Location, bool bHasSucceeded ) const;
+	CORE_API void DoNamedChunkCompleteCallbacks( const TArrayView<const FName>& NamedChunks, EChunkLocation::Type Location, bool bHasSucceeded ) const;
 
 	/** Delegates called when installation succeeds or fails */
 	FPlatformChunkInstallMultiDelegate InstallDelegate;

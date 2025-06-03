@@ -92,10 +92,16 @@ namespace NiagaraStateless
 		SHADER_PARAMETER(int32,		MeshIndex_TableNumElements)
 	END_SHADER_PARAMETER_STRUCT()
 
+	BEGIN_SHADER_PARAMETER_STRUCT(FScaleRibbonWidthModule_ShaderParameters, NIAGARASHADER_API)
+		SHADER_PARAMETER(FNiagaraStatelessBuiltDistributionType,	ScaleRibbonWidth_Distribution)
+		SHADER_PARAMETER(float,										ScaleRibbonWidth_CurveScale)
+	END_SHADER_PARAMETER_STRUCT()
+
 	BEGIN_SHADER_PARAMETER_STRUCT(FMeshRotationRateModule_ShaderParameters, NIAGARASHADER_API)
-		SHADER_PARAMETER(int32,			MeshRotationRate_ModuleEnabled)
-		SHADER_PARAMETER(FVector3f,		MeshRotationRate_Scale)
-		SHADER_PARAMETER(FVector3f,		MeshRotationRate_Bias)
+		SHADER_PARAMETER(int32,										MeshRotationRate_ModuleEnabled)
+		SHADER_PARAMETER(FVector3f,									MeshRotationRate_Scale)
+		SHADER_PARAMETER(FVector3f,									MeshRotationRate_Bias)
+		SHADER_PARAMETER(FNiagaraStatelessBuiltDistributionType,	MeshRotationRate_RateScaleParameters)
 	END_SHADER_PARAMETER_STRUCT()
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FScaleSpriteSizeModule_ShaderParameters, NIAGARASHADER_API)
@@ -116,8 +122,10 @@ namespace NiagaraStateless
 	END_SHADER_PARAMETER_STRUCT()
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FSpriteRotationRateModule_ShaderParameters, NIAGARASHADER_API)
-		SHADER_PARAMETER(float,		SpriteRotationRate_Scale)
-		SHADER_PARAMETER(float,		SpriteRotationRate_Bias)
+		SHADER_PARAMETER(int32,										SpriteRotationRate_Enabled)
+		SHADER_PARAMETER(float,										SpriteRotationRate_Scale)
+		SHADER_PARAMETER(float,										SpriteRotationRate_Bias)
+		SHADER_PARAMETER(FNiagaraStatelessBuiltDistributionType,	SpriteRotationRate_RateScaleParameters)
 	END_SHADER_PARAMETER_STRUCT()
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FSubUVAnimationModule_ShaderParameters, NIAGARASHADER_API)
@@ -148,6 +156,8 @@ namespace NiagaraStateless
 		SHADER_PARAMETER(FVector3f,		SolveVelocitiesAndForces_WindBias)
 		SHADER_PARAMETER(FVector3f,		SolveVelocitiesAndForces_AccelerationScale)
 		SHADER_PARAMETER(FVector3f,		SolveVelocitiesAndForces_AccelerationBias)
+		SHADER_PARAMETER(FVector3f,		SolveVelocitiesAndForces_GravityScale)
+		SHADER_PARAMETER(FVector3f,		SolveVelocitiesAndForces_GravityBias)
 
 		SHADER_PARAMETER(uint32,		SolveVelocitiesAndForces_ConeVelocityEnabled)
 		SHADER_PARAMETER(FQuat4f,		SolveVelocitiesAndForces_ConeQuat)
@@ -157,21 +167,17 @@ namespace NiagaraStateless
 		SHADER_PARAMETER(float,			SolveVelocitiesAndForces_ConeAngleBias)
 		SHADER_PARAMETER(float,			SolveVelocitiesAndForces_ConeVelocityFalloff)
 
-		SHADER_PARAMETER(uint32,		SolveVelocitiesAndForces_PontVelocityEnabled)
+		SHADER_PARAMETER(uint32,		SolveVelocitiesAndForces_PointVelocityEnabled)
 		SHADER_PARAMETER(float,			SolveVelocitiesAndForces_PointVelocityScale)
 		SHADER_PARAMETER(float,			SolveVelocitiesAndForces_PointVelocityBias)
 		SHADER_PARAMETER(FVector3f,		SolveVelocitiesAndForces_PointOrigin)
 
-		SHADER_PARAMETER(uint32,		SolveVelocitiesAndForces_NoiseEnabled)
-		SHADER_PARAMETER(float,			SolveVelocitiesAndForces_NoiseAmplitude)
-		SHADER_PARAMETER(FVector3f,		SolveVelocitiesAndForces_NoiseFrequency)
-		SHADER_PARAMETER_TEXTURE(Texture3D,		SolveVelocitiesAndForces_NoiseTexture)
-		SHADER_PARAMETER_SAMPLER(SamplerState,	SolveVelocitiesAndForces_NoiseSampler)
-
-		SHADER_PARAMETER(uint32, SolveVelocitiesAndForces_NoiseMode)
-		SHADER_PARAMETER(uint32, SolveVelocitiesAndForces_NoiseLUTOffset)
-		SHADER_PARAMETER(uint32, SolveVelocitiesAndForces_NoiseLUTNumChannel)
-		SHADER_PARAMETER(uint32, SolveVelocitiesAndForces_NoiseLUTChannelWidth)
-
+		SHADER_PARAMETER(uint32,				SolveVelocitiesAndForces_NoiseEnabled)
+		SHADER_PARAMETER(float,					SolveVelocitiesAndForces_NoiseStrength)
+		SHADER_PARAMETER(float,					SolveVelocitiesAndForces_NoiseFrequency)
+		SHADER_PARAMETER(float,					SolveVelocitiesAndForces_NoiseLUTNormalize)
+		SHADER_PARAMETER(uint32,				SolveVelocitiesAndForces_NoiseLUTRowMask)
+		SHADER_PARAMETER(uint32,				SolveVelocitiesAndForces_NoiseLUTRowWidth)
+		SHADER_PARAMETER_SRV(ByteAddressBuffer,	SolveVelocitiesAndForces_NoiseLUT)
 	END_SHADER_PARAMETER_STRUCT()
 }

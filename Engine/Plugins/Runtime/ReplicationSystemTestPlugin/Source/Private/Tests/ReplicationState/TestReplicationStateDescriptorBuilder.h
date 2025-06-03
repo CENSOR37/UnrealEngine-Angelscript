@@ -4,15 +4,26 @@
 
 #include "NetworkAutomationTest.h"
 #include "UObject/ObjectMacros.h"
+#include "UObject/RemoteObjectTransfer.h"
 #include "Engine/EngineTypes.h"
+#include "Iris/Serialization/NetSerializer.h"
 #include "Tests/Serialization/EnumTestTypes.h"
 #include "TestReplicationStateDescriptorBuilder.generated.h"
+
+
+namespace UE::Net
+{
+
+UE_NET_DECLARE_SERIALIZER(FTestReplicationStateDescriptor_StructWithCustomSerializerWithApplyNetSerializer, REPLICATIONSYSTEMTESTPLUGIN_API);
+
+}
 
 // N.B. Must use alignas(8) to get 8-byte aligned int64 on 32-bit, due to compiler options to pack structs with 4-byte alignment.
 
 USTRUCT()
 struct alignas(8) FTestReplicationStateDescriptor_TestStruct
 {
+
 	GENERATED_BODY()
 	
 	UPROPERTY(Transient)
@@ -707,6 +718,24 @@ struct FTestReplicationStateDescriptor_StructWithArrayOfFullyReplicatedStruct
 	TArray<FTestReplicationStateDescriptor_FullyReplicatedStruct> TArrayOfFullyReplicatedStruct;
 };
 
+USTRUCT()
+struct FTestReplicationStateDescriptor_StructWithCustomSerializerWithApply
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	int32 IntA = 0;
+};
+
+USTRUCT()
+struct FTestReplicationStateDescriptor_StructWithArrayOfStructWithCustomSerializerWithApply
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	TArray<FTestReplicationStateDescriptor_StructWithCustomSerializerWithApply> ArrayOfStructWithCustomSerializerWithApply;
+};
+
 UCLASS()
 class UTestReplicationStateDescriptor_TestClassWithNotFullyReplicatedStructAndArrays : public UObject
 {
@@ -749,3 +778,130 @@ public:
 	TFieldPath<FProperty> FieldPathProperty;
 };
 
+UCLASS()
+class UTestReplicationStateDescriptor_TestClassWithRemoteObjectReferenceProperty : public UObject
+{
+	GENERATED_BODY()
+
+public:
+	UTestReplicationStateDescriptor_TestClassWithRemoteObjectReferenceProperty() : UObject() {}
+
+	void GetLifetimeReplicatedProps(TArray<class FLifetimeProperty>& OutLifetimeProps) const;
+
+	UPROPERTY(Replicated)
+	FRemoteObjectReference RemoteObjectReferenceProperty;
+};
+
+UCLASS()
+class UTestReplicationStateDescriptor_TestClassWithOnlyPushBasedProperties : public UObject
+{
+	GENERATED_BODY()
+
+private:
+	UPROPERTY(Replicated)
+	int32 IntPushBasedA;
+
+	UPROPERTY(Replicated)
+	int32 IntPushBasedB;
+
+	UPROPERTY(Replicated)
+	int32 IntPushBasedC;
+};
+
+UCLASS()
+class UTestReplicationStateDescriptor_TestClassWithOnlyPropertiesThatNeverReplicates : public UObject
+{
+	GENERATED_BODY()
+
+private:
+	UPROPERTY(Replicated)
+	int32 IntNeverReplicatesA;
+
+	UPROPERTY(Replicated)
+	int32 IntNeverReplicatesB;
+
+	UPROPERTY(Replicated)
+	int32 IntNeverReplicatesC;
+};
+
+UCLASS()
+class UTestReplicationStateDescriptor_TestClassWithPushBasedPropertiesAndNeverReplicatedProperties : public UObject
+{
+	GENERATED_BODY()
+
+private:
+	UPROPERTY(Replicated)
+	int32 IntPushBasedA;
+
+	UPROPERTY(Replicated)
+	int32 IntPushBasedB;
+
+	UPROPERTY(Replicated)
+	int32 IntPushBasedC;
+
+	UPROPERTY(Replicated)
+	int32 IntNeverReplicatesA;
+
+	UPROPERTY(Replicated)
+	int32 IntNeverReplicatesB;
+
+	UPROPERTY(Replicated)
+	int32 IntNeverReplicatesC;
+};
+
+UCLASS()
+class UTestReplicationStateDescriptor_TestClassWithPushBasedPropertiesAndNeverReplicatedPropertiesAndFunctions : public UObject
+{
+	GENERATED_BODY()
+
+protected:
+	UFUNCTION(Client, unreliable)
+	void ClientUnrealiableFunction(int32 Param);
+
+	UFUNCTION(Server, reliable)
+	void ServerReliableFunction(int32 Param);
+
+private:
+	UPROPERTY(Replicated)
+	int32 IntPushBasedA;
+
+	UPROPERTY(Replicated)
+	int32 IntPushBasedB;
+
+	UPROPERTY(Replicated)
+	int32 IntPushBasedC;
+
+	UPROPERTY(Replicated)
+	int32 IntNeverReplicatesA;
+
+	UPROPERTY(Replicated)
+	int32 IntNeverReplicatesB;
+
+	UPROPERTY(Replicated)
+	int32 IntNeverReplicatesC;
+};
+
+UCLASS()
+class UTestReplicationStateDescriptor_TestClassWithPushBasedAndNonPushBasedProperties : public UObject
+{
+	GENERATED_BODY()
+
+private:
+	UPROPERTY(Replicated)
+	int32 IntPushBasedA;
+
+	UPROPERTY(Replicated)
+	int32 IntPushBasedB;
+
+	UPROPERTY(Replicated)
+	int32 IntPushBasedC;
+
+	UPROPERTY(Replicated)
+	int32 IntNotPushBasedA;
+
+	UPROPERTY(Replicated)
+	int32 IntNotPushBasedB;
+
+	UPROPERTY(Replicated)
+	int32 IntNotPushBasedC;
+};

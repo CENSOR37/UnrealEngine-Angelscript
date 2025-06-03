@@ -9,6 +9,7 @@
 #include "WorldPartition/WorldPartitionActorDesc.h"
 #include "WorldPartition/HLOD/HLODStats.h"
 #include "WorldPartition/HLOD/HLODBuilder.h"
+#include "WorldPartition/HLOD/IWorldPartitionHLODObject.h"
 
 #if WITH_EDITOR
 #include "UObject/ObjectSaveContext.h"
@@ -22,7 +23,7 @@ class UWorldPartitionHLODSourceActors;
 ENGINE_API DECLARE_LOG_CATEGORY_EXTERN(LogHLODHash, Log, All);
 
 UCLASS(NotPlaceable, MinimalAPI, HideCategories=(Rendering, Replication, Collision, Physics, Navigation, Networking, Input, Actor, LevelInstance, Cooking))
-class AWorldPartitionHLOD : public AActor
+class AWorldPartitionHLOD : public AActor, public IWorldPartitionHLODObject
 {
 	GENERATED_UCLASS_BODY()
 
@@ -30,14 +31,23 @@ class AWorldPartitionHLOD : public AActor
 	typedef TMap<FName, int64> FStats;
 
 public:
-	ENGINE_API void SetVisibility(bool bInVisible);
-
-	ENGINE_API const FGuid& GetSourceCellGuid() const;
 	inline uint32 GetLODLevel() const { return LODLevel; }
 
+	// ~Begin AActor interface
 	virtual bool IsHLODRelevant() const override { return true; }
+	// ~End AActor interface
 
-	bool DoesRequireWarmup() const { return bRequireWarmup; }
+	// ~Begin IWorldPartitionHLODObject interface
+	virtual UObject* GetUObject() const override { return const_cast<AWorldPartitionHLOD*>(this); }
+	ENGINE_API virtual ULevel* GetHLODLevel() const override;
+	ENGINE_API virtual FString GetHLODNameOrLabel() const override;
+	virtual bool DoesRequireWarmup() const override { return bRequireWarmup; }
+	ENGINE_API virtual TSet<UObject*> GetAssetsToWarmup() const override;
+	ENGINE_API virtual void SetVisibility(bool bIsVisible) override;
+	ENGINE_API virtual const FGuid& GetSourceCellGuid() const override;
+	ENGINE_API virtual bool IsStandalone() const override;
+	ENGINE_API virtual const FGuid& GetStandaloneHLODGuid() const override;
+	// ~End IWorldPartitionHLODObject interface
 
 #if WITH_EDITOR
 	ENGINE_API void SetHLODComponents(const TArray<UActorComponent*>& InHLODComponents);
@@ -50,6 +60,7 @@ public:
 	ENGINE_API const FHLODBuildInputStats& GetInputStats() const;
 
 	void SetRequireWarmup(bool InRequireWarmup) { bRequireWarmup = InRequireWarmup; }
+	ENGINE_API void SetIsStandalone(bool bInIsStandalone);
 
 	ENGINE_API void SetSourceCellGuid(const FGuid& InSourceCellGuid);
 	inline void SetLODLevel(uint32 InLODLevel) { LODLevel = InLODLevel; }
@@ -90,6 +101,18 @@ protected:
 	ENGINE_API virtual void PreRegisterAllComponents() override;
 	ENGINE_API virtual void BeginPlay() override;
 	ENGINE_API virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	virtual bool SupportsIncrementalPreRegisterComponents() const override
+	{
+		return false;
+	}
+	virtual bool SupportsIncrementalPreUnregisterComponents() const override
+	{
+		return false;
+	}
+	virtual bool IsComponentRelevantForNavigation(UActorComponent* Component) const override
+	{
+		return false;
+	}
 	virtual bool IsRuntimeOnly() const override { return true; }
 #if WITH_EDITOR
 	ENGINE_API virtual TUniquePtr<class FWorldPartitionActorDesc> CreateClassActorDesc() const override;
@@ -135,6 +158,9 @@ private:
 	UPROPERTY()
 	FGuid SourceCellGuid;
 
+	UPROPERTY()
+	FGuid StandaloneHLODGuid;
+
 #if WITH_EDITORONLY_DATA
 	UPROPERTY()
 	TSoftObjectPtr<UWorldPartitionRuntimeCell> SourceCell_DEPRECATED;
@@ -147,7 +173,7 @@ private:
 
 	UPROPERTY()
 	TObjectPtr<const UHLODLayer> SubActorsHLODLayer_DEPRECATED;
-#endif	
+#endif
 };
 
 DEFINE_ACTORDESC_TYPE(AWorldPartitionHLOD, FHLODActorDesc);

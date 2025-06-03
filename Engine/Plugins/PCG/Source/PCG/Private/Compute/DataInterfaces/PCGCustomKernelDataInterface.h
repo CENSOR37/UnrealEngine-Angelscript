@@ -2,50 +2,71 @@
 
 #pragma once
 
-#include "Compute/PCGDataBinding.h"
+#include "Compute/DataInterfaces/PCGComputeDataInterface.h"
 
-#include "ComputeFramework/ComputeDataInterface.h"
-#include "ComputeFramework/ComputeDataProvider.h"
+#include "Compute/PCGDataBinding.h"
 
 #include "PCGCustomKernelDataInterface.generated.h"
 
+#define UE_API PCG_API
+
 class FPCGCustomKernelDataInterfaceParameters;
+class UPCGComputeKernel;
 
 /** Interface for any meta data provided to the compute kernel, such as num threads. */
-UCLASS(ClassGroup = (Procedural))
-class PCG_API UPCGCustomKernelDataInterface : public UComputeDataInterface
+UCLASS(MinimalAPI, ClassGroup = (Procedural))
+class UPCGCustomKernelDataInterface : public UPCGComputeDataInterface
 {
 	GENERATED_BODY()
 
 public:
-	static const TCHAR* NumThreadsReservedName;
+	static UE_API const TCHAR* NumThreadsReservedName;
 	
 	//~ Begin UComputeDataInterface Interface
 	TCHAR const* GetClassName() const override { return TEXT("PCGCustomKernel"); }
 	bool CanSupportUnifiedDispatch() const override { return true; }
-	void GetSupportedInputs(TArray<FShaderFunctionDefinition>& OutFunctions) const override;
-	void GetShaderParameters(TCHAR const* UID, FShaderParametersMetadataBuilder& InOutBuilder, FShaderParametersMetadataAllocations& InOutAllocations) const override;
-	void GetHLSL(FString& OutHLSL, FString const& InDataInterfaceName) const override;
-	UComputeDataProvider* CreateDataProvider(TObjectPtr<UObject> InBinding, uint64 InInputMask, uint64 InOutputMask) const override;
-
+	UE_API void GetSupportedInputs(TArray<FShaderFunctionDefinition>& OutFunctions) const override;
+	UE_API void GetShaderParameters(TCHAR const* UID, FShaderParametersMetadataBuilder& InOutBuilder, FShaderParametersMetadataAllocations& InOutAllocations) const override;
+	UE_API void GetHLSL(FString& OutHLSL, FString const& InDataInterfaceName) const override;
+	UE_API UComputeDataProvider* CreateDataProvider() const override;
 	// This DI will provide execution parameters like dispatch information.
 	bool IsExecutionInterface() const override { return true; }
 	//~ End UComputeDataInterface Interface
+		
+	void SetSettings(const UPCGSettings* InSettings);
+	const UPCGSettings* GetSettings() const;
 
 	UPROPERTY()
-	TObjectPtr<const UPCGSettings> Settings = nullptr;
+	TObjectPtr<const UPCGComputeKernel> Kernel = nullptr;
+
+	static void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
+
+protected:
+	UPROPERTY()
+	TSoftObjectPtr<const UPCGSettings> Settings = nullptr;
+
+	mutable TObjectPtr<const UPCGSettings> ResolvedSettings = nullptr;
 };
 
 /** Compute Framework Data Provider for each custom compute kernel. */
 UCLASS()
-class UPCGCustomComputeKernelDataProvider : public UComputeDataProvider
+class UPCGCustomComputeKernelDataProvider : public UPCGComputeDataProvider
 {
 	GENERATED_BODY()
 
 public:
+	//~ Begin UPCGComputeDataProvider Interface
+	virtual bool PrepareForExecute_GameThread(UPCGDataBinding* InBinding) override;
+	//~ End UPCGComputeDataProvider Interface
+
 	//~ Begin UComputeDataProvider Interface
+	virtual void Initialize(const UComputeDataInterface* InDataInterface, UObject* InBinding, uint64 InInputMask, uint64 InOutputMask) override;
 	FComputeDataProviderRenderProxy* GetRenderProxy() override;
+	virtual void Reset() override;
 	//~ End UComputeDataProvider Interface
+
+	UPROPERTY()
+	TObjectPtr<const UPCGComputeKernel> Kernel = nullptr;
 
 	int32 ThreadCount = -1;
 	uint32 ThreadCountMultiplier = 0;
@@ -87,3 +108,5 @@ protected:
 
 	FBox SourceComponentBounds;
 };
+
+#undef UE_API

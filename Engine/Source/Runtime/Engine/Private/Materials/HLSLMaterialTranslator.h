@@ -64,12 +64,6 @@ namespace UE::DerivedData
 	class FRequestOwner;
 }
 
-/**
- * Returns whether the specified class of material expression is permitted.
- * For instance, custom expressions are not permitted in certain UE editor configurations for client generated materials.
- */
-bool IsExpressionClassPermitted(const UClass* const Class);
-
 #if WITH_EDITORONLY_DATA
 
 enum EMaterialExpressionVisitResult
@@ -191,6 +185,7 @@ struct FMaterialVTStackEntry
 	bool bAdaptive;
 	bool bGenerateFeedback;
 	bool bMeshPaint;
+	bool bMaterialCache;
 	float AspectRatio;
 
 	int32 CodeIndex;
@@ -276,6 +271,8 @@ protected:
 	TArray<FShaderCodeChunk>* CurrentScopeChunks;
 	uint64 CurrentScopeID;
 	uint64 NextTempScopeID;
+
+	UMaterialExpressionCustomOutput* TopCustomOutput = nullptr;
 
 	// List of Shared pixel properties. Used to share generated code
 	bool SharedPixelProperties[CompiledMP_MAX];
@@ -438,8 +435,6 @@ protected:
 	/** True if the opacity input is plugged in */
 	uint32 bOpacityPropertyIsUsed : 1;
 	
-	uint32 bEnableExecutionFlow : 1;
-
 	uint32 bUsesCurvature : 1;
 	/** true if PerInstanceFadeAmount expression is used */
 	uint32 bUsesPerInstanceFadeAmount : 1;
@@ -448,6 +443,14 @@ protected:
 	
 	/** The generated shader source uses explicit ddx()/ddy() calls */
 	uint32 bUsesExplicitDerivatives : 1;
+
+	/** 
+	  * Tracks if any virtual texture samples are used in the subgraph for the normal property.
+	  * This is read later to know if the PixelNormalWS node is "connected" to virtual texture samples.
+	  */
+	uint32 bUsesVirtualTextureSampleForNormalProperty : 1;
+	/** Flag that tracks if we are compiling a runtime virtual texture output subgraph. */
+	uint32 bIsInRuntimeVirtualTextureOutput : 1;
 
 	/** Incremented and decremented by FAddUniformExpressionScope.  See comments on that class below */
 	int32 AddingUniformExpression;
@@ -598,7 +601,6 @@ public:
 	/**
 	 * Returns a string representation that identify the translator version. Used to keep shader DDC keys valid when material translation internals change.
 	 */
-	static void AppendVersionString(FString& Output, EShaderPlatform Platform);
 	static void AppendVersion(FShaderKeyGenerator& KeyGen, EShaderPlatform Platform);
 
 	FHLSLMaterialTranslator(FMaterial* InMaterial,
@@ -628,6 +630,7 @@ public:
 	void GatherCustomVertexInterpolators(const ExpressionsArrayType& Expressions);
 
 	void CompileCustomOutputs(TArray<UMaterialExpressionCustomOutput*>& CustomOutputExpressions, TSet<UClass*>& SeenCustomOutputExpressionsClasses, bool bIsBeforeAttributes);
+	uint64 CompileMaterialAttributesCustomOutputs(uint64 CustomOutputNodeBitmask);
 
 	template<typename ExpressionsArrayType>
 	EMaterialExpressionVisitResult VisitExpressionsRecursive(const ExpressionsArrayType& Expressions, IMaterialExpressionVisitor& InVisitor);
@@ -795,6 +798,10 @@ protected:
 		return AddCodeChunkInner(Type, EDerivativeStatus::NotValid, true, Format, Args...);
 	}
 
+	// Constructs a code chunk that comes from an external HLSL function. Its return type and function implementation is data-driven and defined in BaseEditor.ini.
+	int32 AddExternalCodeChunk(const FName& InExternalCodeIdentifier);
+	int32 AddExternalCodeChunk(const FMaterialExternalCodeDeclaration& InExternalCode);
+
 	int32 AddUniformExpressionInner(uint64 Hash, FMaterialUniformExpression* UniformExpression, EMaterialValueType Type, const TCHAR* FormattedCode);
 
 	// AddUniformExpression - Adds an input to the Code array and returns its index.
@@ -866,6 +873,8 @@ protected:
 	virtual const FGuid GetMaterialAttribute() override;
 	virtual void SetBaseMaterialAttribute(const FGuid& InAttributeID) override;
 
+	virtual UMaterialExpressionCustomOutput* GetTopCustomOutput() override;
+
 	virtual void PushParameterOwner(const FMaterialParameterInfo& InOwnerInfo) override;
 	virtual FMaterialParameterInfo PopParameterOwner() override;
 
@@ -917,6 +926,7 @@ protected:
 	virtual int32 GetCurrentFunctionStackDepth() override;
 
 	virtual int32 AccessCollectionParameter(UMaterialParameterCollection* ParameterCollection, int32 ParameterIndex, int32 ComponentIndex) override;
+	virtual int32 CollectionTransform(int32 InputIndex, const TStaticArray<int32, 5>& CollectionParameters, EParameterCollectionTransformType TransformType) override;
 
 	virtual int32 NumericParameter(EMaterialParameterType ParameterType, FName ParameterName, const UE::Shader::FValue& DefaultValue) override;
 	virtual int32 Constant(float X) override;
@@ -925,7 +935,7 @@ protected:
 	virtual int32 Constant4(float X, float Y, float Z, float W) override;
 	virtual int32 GenericConstant(const UE::Shader::FValue& Value) override;
 	
-	virtual int32 ViewProperty(EMaterialExposedViewProperty Property, bool InvProperty) override;
+	virtual int32 ViewProperty(EMaterialExposedViewProperty Property, bool bInvProperty) override;
 	virtual int32 IsOrthographic() override;
 
 	virtual int32 GameTime(bool bPeriodic, float Period) override;
@@ -1027,7 +1037,7 @@ protected:
 		const FString& UV_Value,
 		const FString& UV_Ddx,
 		const FString& UV_Ddy,
-		bool bAdaptive, bool bGenerateFeedback, bool bMeshPaint);
+		bool bAdaptive, bool bGenerateFeedback, bool bMeshPaint, bool bMaterialCache);
 
 	virtual int32 TextureSample(
 		int32 TextureIndex,
@@ -1037,6 +1047,7 @@ protected:
 		int32 MipValue1Index = INDEX_NONE,
 		ETextureMipValueMode MipValueMode = TMVM_None,
 		ESamplerSourceMode SamplerSource = SSM_FromTextureAsset,
+		ETextureGatherMode GatherMode = TGM_None,
 		int32 TextureReferenceIndex = INDEX_NONE,
 		bool AutomaticViewMipBias = false,
 		bool AdaptiveVirtualTexture = false,
@@ -1046,6 +1057,11 @@ protected:
 	virtual int32 TextureProperty(int32 TextureIndex, EMaterialExposedTextureProperty Property) override;
 	virtual int32 TextureFromCollection(int32 TextureCollectionCodeIndex, int32 IndexIntoCollection, EMaterialValueType ResultTextureType) override;
 
+	virtual int32 TextureStreamingInfo(int32 TextureReferenceIndex, int32 TextureIndex, int32 CoordinateIndex) override;
+
+	virtual int32 SampleMaterialCache(int32 TexCoordIndexLiteral) override;
+	virtual int32 GetMaterialCacheAttribute(int32 MaterialCacheIndex, const FGuid& Attribute) override;
+	
 	virtual int32 TextureDecalMipmapLevel(int32 TextureSizeInput) override;
 	virtual int32 TextureDecalDerivative(bool bDDY) override;
 
@@ -1089,6 +1105,7 @@ protected:
 	virtual int32 VirtualTextureUniform(FName ParameterName, int32 TextureIndex, int32 VectorIndex, UE::Shader::EValueType Type) override;
 	virtual int32 VirtualTextureWorldToUV(int32 WorldPositionIndex, int32 P0, int32 P1, int32 P2, EPositionOrigin PositionOrigin) override;
 	virtual int32 VirtualTextureUnpack(int32 CodeIndex0, int32 CodeIndex1, int32 CodeIndex2, int32 P0, EVirtualTextureUnpackType UnpackType) override;
+	virtual int32 VirtualTextureCustomData() override;
 
 	virtual int32 ExternalTexture(const FGuid& ExternalTextureGuid) override;
 	virtual int32 ExternalTexture(UTexture* InTexture, int32& TextureReferenceIndex) override;
@@ -1115,9 +1132,13 @@ protected:
 	virtual int32 StaticComponentMask(int32 Vector, FName ParameterName, bool bDefaultR, bool bDefaultG, bool bDefaultB, bool bDefaultA) override;
 	virtual const FMaterialLayersFunctions* GetMaterialLayers() override;
 
+	virtual void FeedbackMaterialLayersInstancedGraphFromCompilation(const FMaterialLayersFunctions* InLayers) override;
+
 	virtual bool GetStaticBoolValue(int32 BoolIndex, bool& bSucceeded) override;
 
 	virtual int32 StaticTerrainLayerWeight(FName ParameterName, int32 Default, bool bTextureArray = false) override;
+
+	virtual int32 ExternalCode(const FMaterialExternalCodeDeclaration& InExternalCode) override;
 
 	virtual int32 FontSignedDistanceData() override;
 
@@ -1125,6 +1146,8 @@ protected:
 	virtual int32 MeshPaintTextureCoordinateIndex() override;
 	virtual int32 MeshPaintTextureDescriptor() override;
 	virtual int32 MeshPaintTextureReplace(int32 Invalid, int32 Valid) override;
+
+	virtual int32 MaterialCacheTextureDescriptor(uint32 LayerIndex) override;
 
 	virtual int32 PreSkinnedPosition() override;
 	virtual int32 PreSkinnedNormal() override;
@@ -1159,13 +1182,24 @@ protected:
 	virtual int32 HsvToRgb(int32 X) override;
 	virtual int32 RgbToHsv(int32 X) override;
 
-	int32 TransformBase(EMaterialCommonBasis SourceCoordBasis, EMaterialCommonBasis DestCoordBasis, int32 A, int AWComponent);
+	int32 TransformBase(EMaterialCommonBasis SourceCoordBasis, EMaterialCommonBasis DestCoordBasis, FTransformParameters& Parameters, int32 A, int AWComponent);
 	
-	virtual int32 TransformVector(EMaterialCommonBasis SourceCoordBasis, EMaterialCommonBasis DestCoordBasis, int32 A) override;
-	virtual int32 TransformPosition(EMaterialCommonBasis SourceCoordBasis, EMaterialCommonBasis DestCoordBasis, int32 A) override;
-	int32 CalculatePeriodicWorldPositionOrigin(int TileScaleIdx);
-	virtual int32 TransformFromPeriodicWorldPosition(EMaterialCommonBasis DestCoordBasis, int TileScaleIdx, int32 A) override;
-	virtual int32 TransformToPeriodicWorldPosition(EMaterialCommonBasis SourceCoordBasis, int TileScaleIdx, int32 A) override;
+	virtual int32 TransformVector(EMaterialCommonBasis SourceCoordBasis, EMaterialCommonBasis DestCoordBasis, FTransformParameters& Parameters, int32 A) override;
+	virtual int32 TransformPosition(EMaterialCommonBasis SourceCoordBasis, EMaterialCommonBasis DestCoordBasis, FTransformParameters& Parameters, int32 A) override;
+	
+	int32 TransformVector(EMaterialCommonBasis SourceCoordBasis, EMaterialCommonBasis DestCoordBasis, int32 A)
+	{
+		FTransformParameters Parameters{};
+		return TransformVector(SourceCoordBasis, DestCoordBasis, Parameters, A);
+	}
+	
+	int32 TransformPosition(EMaterialCommonBasis SourceCoordBasis, EMaterialCommonBasis DestCoordBasis, int32 A)
+	{
+		FTransformParameters Parameters{};
+		return TransformPosition(SourceCoordBasis, DestCoordBasis, Parameters, A);
+	}
+	
+	int32 CalculatePeriodicWorldPositionOrigin(int TileScaleIndex);
 	virtual int32 TransformNormalFromRequestedBasisToWorld(int32 NormalCodeChunk) override;
 	virtual int32 DynamicParameter(FLinearColor& DefaultValue, uint32 ParameterIndex = 0) override;
 	virtual int32 LightmapUVs() override;
@@ -1173,14 +1207,13 @@ protected:
 	virtual int32 GIReplace(int32 Direct, int32 StaticIndirect, int32 DynamicIndirect) override;
 	virtual int32 ShadowReplace(int32 Default, int32 Shadow) override;
 	virtual int32 NaniteReplace(int32 Default, int32 Nanite) override;
+	virtual int32 MaterialCache(int32 Default, int32 MaterialCache) override;
 	virtual int32 ReflectionCapturePassSwitch(int32 Default, int32 Reflection) override;
 
 	virtual int32 RayTracingQualitySwitchReplace(int32 Normal, int32 RayTraced) override;
 	virtual int32 PathTracingQualitySwitchReplace(int32 Normal, int32 PathTraced) override;
 	virtual int32 PathTracingRayTypeSwitch(int32 Main, int32 Shadow, int32 IndirectDiffuse, int32 IndirectSpecular, int32 IndirectVolume) override;
 	virtual int32 LightmassReplace(int32 Realtime, int32 Lightmass) override;
-
-	virtual int32 VirtualTextureOutputReplace(int32 Default, int32 VirtualTexture) override;
 
 	virtual int32 ObjectOrientation() override;
 
@@ -1190,6 +1223,7 @@ protected:
 	virtual int32 VertexNormal() override;
 	virtual int32 VertexTangent() override;
 	virtual int32 PixelNormalWS() override;
+	virtual int32 IsFirstPerson() override;
 
 	virtual int32 DDX(int32 A) override;
 	virtual int32 DDY(int32 A) override;
@@ -1208,6 +1242,7 @@ protected:
 	virtual int32 TemporalSobol(int32 Index, int32 Seed) override;
 	virtual int32 Noise(int32 Position, EPositionOrigin PositionOrigin, float Scale, int32 Quality, uint8 NoiseFunction, bool bTurbulence, int32 Levels, float OutputMin, float OutputMax, float LevelScale, int32 FilterWidth, bool bTiling, uint32 RepeatSize) override;
 	virtual int32 VectorNoise(int32 Position, EPositionOrigin PositionOrigin, int32 Quality, uint8 NoiseFunction, bool bTiling, uint32 TileSize) override;
+	virtual int32 ScalarBlueNoise() override;
 
 	virtual int32 BlackBody(int32 Temp) override;
 
@@ -1238,7 +1273,7 @@ protected:
 	virtual int32 SkyAtmosphereLightIlluminanceOnGround(int32 LightIndex) override;
 	virtual int32 SkyAtmosphereLightDirection(int32 LightIndex) override;
 	virtual int32 SkyAtmosphereLightDiskLuminance(int32 LightIndex, int32 OverrideAtmosphereLightDiscCosHalfApexAngle) override;
-	virtual int32 SkyAtmosphereViewLuminance() override;
+	virtual int32 SkyAtmosphereViewLuminance(int32 WorldDirectionOverrideCodeChunk) override;
 	virtual int32 SkyAtmosphereAerialPerspective(int32 WorldPosition, EPositionOrigin PositionOrigin) override;
 	virtual int32 SkyAtmosphereDistantLightScatteredLuminance() override;
 
@@ -1262,9 +1297,12 @@ protected:
 	virtual int32 MapARPassthroughCameraUV(int32 UV) override;
 
 	virtual int32 CustomExpression(class UMaterialExpressionCustom* Custom, int32 OutputIndex, TArray<int32>& CompiledInputs) override;
-	virtual int32 CustomOutput(class UMaterialExpressionCustomOutput* Custom, int32 OutputIndex, int32 OutputCode) override;
+	virtual int32 CustomOutput(class UMaterialExpressionCustomOutput* Custom, int32 OutputIndex, int32 OutputCode, EMaterialCustomOutputFlags Flags) override;
+	int32 CustomOutput(const FString& CustomOutputName, const FString& FunctionName, int32 OutputIndex, int32 OutputCode, EMaterialCustomOutputFlags Flags); // Only used internally and intentionally not exposed on FMaterialCompiler.
 
-	virtual int32 VirtualTextureOutput(uint8 MaterialAttributeMask) override;
+	virtual int32 PushRuntimeVirtualTextureOutput() override;
+	virtual int32 PopRuntimeVirtualTextureOutput(uint8 MaterialAttributeMask) override;
+	virtual bool IsInRuntimeVirtualTextureOutput() const override;
 
 	// Material attributes
 	virtual int32 DefaultMaterialAttributes() override;
@@ -1289,9 +1327,9 @@ protected:
 	virtual int32 SubstrateSlabBSDF(
 		int32 DiffuseAlbedo, int32 F0, int32 F90,
 		int32 Roughness, int32 Anisotropy,
-		int32 SSSProfileId, int32 SSSMFP, int32 SSSMFPScale, int32 SSSPhaseAniso, int32 bUseSSSDiffusion,
+		int32 SSSProfileId, int32 SSSMFP, int32 SSSMFPScale, int32 SSSPhaseAniso, int32 SSSType,
 		int32 EmissiveColor, 
-		int32 SecondRoughness, int32 SecondRoughnessWeight, int32 SecondRoughnessAsSimpleClearCoat,
+		int32 SecondRoughness, int32 SecondRoughnessWeight, int32 SecondRoughnessAsSimpleClearCoat, int32 ClearCoatBottomNormal,
 		int32 FuzzAmount, int32 FuzzColor, int32 FuzzRoughness,
 		int32 Thickness,
 		int32 GlintValue, int32 GlintUV,
@@ -1312,7 +1350,7 @@ protected:
 		int32 WaterScatteringCoefficients, int32 WaterAbsorptionCoefficients, int32 WaterPhaseG, int32 ColorScaleBehindWater,
 		int32 ShadingModel,
 		int32 Normal, int32 Tangent, const FString& SharedLocalBasisIndexMacro,
-		int32 ClearCoat_Normal, int32 ClearCoat_Tangent, const FString& ClearCoat_SharedLocalBasisIndexMacro, 
+		int32 ClearCoat_Normal, int32 ClearCoat_Tangent, const FString& ClearCoat_SharedLocalBasisIndexMacro,
 		int32 CustomTangent_Tangent,
 		FSubstrateOperator* PromoteToOperator) override;
 	virtual int32 SubstrateVolumetricFogCloudBSDF(int32 Albedo, int32 Extinction, int32 EmissiveColor, int32 AmbientOcclusion, bool bEmissiveOnly) override;
@@ -1325,13 +1363,14 @@ protected:
 		int32 EmissiveColor, int32 TopMaterialOpacity, int32 WaterAlbedo, int32 WaterExtinction, int32 WaterPhaseG, 
 		int32 ColorScaleBehindWater, int32 Normal, const FString& SharedLocalBasisIndexMacro, FSubstrateOperator* PromoteToOperator) override;
 	virtual int32 SubstrateHorizontalMixing(int32 Background, int32 Foreground, int32 Mix, int OperatorIndex, uint32 MaxDistanceFromLeaves) override;
-	virtual int32 SubstrateHorizontalMixingParameterBlending(int32 Background, int32 Foreground, int32 HorizontalMixCodeChunk, int32 NormalMixCodeChunk, const FString& SharedLocalBasisIndexMacro, FSubstrateOperator* PromoteToOperator) override;
+	virtual int32 SubstrateHorizontalMixingParameterBlending(int32 Background, int32 Foreground, int32 HorizontalMixCodeChunk, int32 NormalMixCodeChunk, const FString& SharedLocalBasisIndexMacro, int32 BackgroundBSDFNormalCodeChunk, int32 ForegroundBSDFNormalCodeChunk, FSubstrateOperator* PromoteToOperator) override;
 	virtual int32 SubstrateVerticalLayering(int32 Top, int32 Base, int32 Thickness, int OperatorIndex, uint32 MaxDistanceFromLeaves) override;
-	virtual int32 SubstrateVerticalLayeringParameterBlending(int32 Top, int32 Base, int32 Thickness, const FString& SharedLocalBasisIndexMacro, int32 TopBSDFNormalCodeChunk, FSubstrateOperator* PromoteToOperator) override;
+	virtual int32 SubstrateVerticalLayeringParameterBlending(int32 Top, int32 Base, int32 Thickness, const FString& SharedLocalBasisIndexMacro, int32 TopBSDFNormalCodeChunk, int32 BaseBSDFNormalCodeChunk, FSubstrateOperator* PromoteToOperator) override;
 	virtual int32 SubstrateAdd(int32 A, int32 B, int OperatorIndex, uint32 MaxDistanceFromLeaves) override;
-	virtual int32 SubstrateAddParameterBlending(int32 A, int32 B, int32 AMixWeight, const FString& SharedLocalBasisIndexMacro, FSubstrateOperator* PromoteToOperator) override;
+	virtual int32 SubstrateAddParameterBlending(int32 A, int32 B, int32 AMixWeight, const FString& SharedLocalBasisIndexMacro, int32 ABSDFNormalCodeChunk, int32 BBSDFNormalCodeChunk, FSubstrateOperator* PromoteToOperator) override;
 	virtual int32 SubstrateWeight(int32 A, int32 Weight, int OperatorIndex, uint32 MaxDistanceFromLeaves) override;
 	virtual int32 SubstrateWeightParameterBlending(int32 A, int32 Weight, FSubstrateOperator* PromoteToOperator) override;
+	virtual int32 SubstrateSelectParameterBlending(int32 A, int32 B, int32 SelectValue, const FString& SharedLocalBasisIndexMacro, FSubstrateOperator* PromoteToOperator) override;
 	virtual int32 SubstrateTransmittanceToMFP(int32 TransmittanceColor, int32 DesiredThickness, int32 OutputIndex) override;
 	virtual int32 SubstrateMetalnessToDiffuseAlbedoF0(int32 BaseColor, int32 Specular, int32 Metallic, int32 OutputIndex) override;
 	virtual int32 SubstrateHazinessToSecondaryRoughness(int32 BaseRoughness, int32 Haziness, int32 OutputIndex) override;
@@ -1350,7 +1389,7 @@ protected:
 	virtual int32 SubstrateThicknessStackPush(UMaterialExpression* Expression, FExpressionInput* Input) override;
 	virtual void SubstrateThicknessStackPop() override;
 
-	virtual FSubstrateOperator& SubstrateCompilationRegisterOperator(int32 OperatorType, FGuid SubstrateExpressionGuid, UMaterialExpression* Child, UMaterialExpression* Parent, FGuid SubstrateParentExpressionGuid, bool bUseParameterBlending = false) override;
+	virtual FSubstrateOperator& SubstrateCompilationRegisterOperator(int32 OperatorType, FGuid SubstrateExpressionGuid, FGuid ChildMaterialExpressionGuid, UMaterialExpression* Parent, FGuid SubstrateParentExpressionGuid, bool bUseParameterBlending = false) override;
 	virtual FSubstrateOperator& SubstrateCompilationGetOperator(FGuid SubstrateExpressionGuid) override;
 	virtual FSubstrateOperator* SubstrateCompilationGetOperatorFromIndex(int32 OperatorIndex) override;
 
@@ -1360,11 +1399,6 @@ protected:
 	virtual int32 SubstrateAddParameterBlendingBSDFCoverageToNormalMixCodeChunk(int32 ACodeChunk, int32 BCodeChunk) override;
 	virtual int32 SubstrateVerticalLayeringParameterBlendingBSDFCoverageToNormalMixCodeChunk(int32 TopCodeChunk) override;
 	virtual int32 SubstrateHorizontalMixingParameterBlendingBSDFCoverageToNormalMixCodeChunk(int32 BackgroundCodeChunk, int32 ForegroundCodeChunk, int32 HorizontalMixCodeChunk) override;
-
-#if HANDLE_CUSTOM_OUTPUTS_AS_MATERIAL_ATTRIBUTES
-	/** Used to translate code for custom output attributes such as ClearCoatBottomNormal */
-	void GenerateCustomAttributeCode(int32 OutputIndex, int32 OutputCode, EMaterialValueType OutputType, FString& DisplayName);
-#endif
 
 	/**
 	 * Adds code to return a random value shared by all geometry for any given instanced static mesh
@@ -1425,7 +1459,7 @@ protected:
 	int32 GetPrimitiveProperty(EMaterialValueType Type, const TCHAR* ExpressionName, const TCHAR* HLSLName);
 
 	/**
-	 * The compiler can run in a different state and this affects caching of sub expression, Expressions are different(e.g.View.PrevWorldViewOrigin) when using previous frame's values.
+	 * The compiler can run in a different state and this affects caching of sub expression, Expressions are different(e.g. ResolvedView.PrevWorldViewOrigin) when using previous frame's values.
 	 */
 	virtual bool IsCurrentlyCompilingForPreviousFrame() const;
 

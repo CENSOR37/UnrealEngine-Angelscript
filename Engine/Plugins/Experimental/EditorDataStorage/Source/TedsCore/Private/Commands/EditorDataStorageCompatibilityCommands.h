@@ -9,7 +9,6 @@
 #include "UObject/WeakObjectPtr.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
-class IEditorDataStorageProvider;
 class UScriptStruct;
 class UEditorDataStorageCompatibility;
 class UObject;
@@ -18,6 +17,7 @@ namespace UE::Editor::DataStorage
 {
 	class FScratchBuffer;
 	class FMementoSystem;
+	class ICoreProvider;
 
 	enum class EObjectType : uint8
 	{
@@ -27,7 +27,7 @@ namespace UE::Editor::DataStorage
 
 	/**
 	 * Objects with type info defined in either UScriptStruct or UClass can be stored into TEDS via the
-	 * IEditorDataStorageCompatibilityProvider
+	 * ICompatibilityProvider
 	 * This is a discriminated union which aids with callbacks made when objects are added
 	 */
 	struct FObjectTypeInfo
@@ -108,7 +108,7 @@ namespace UE::Editor::DataStorage
 	struct FAddCompatibleExternalObject final
 	{
 		void* Object;
-		TWeakObjectPtr<UScriptStruct> TypeInfo;
+		TWeakObjectPtr<const UScriptStruct> TypeInfo;
 		RowHandle Row;
 		TableHandle Table;
 	};
@@ -145,7 +145,7 @@ namespace UE::Editor::DataStorage
 	struct FBatchAddCompatibleExternalObject final
 	{
 		void** ObjectArray;
-		TWeakObjectPtr<UScriptStruct>* TypeInfoArray;
+		TWeakObjectPtr<const UScriptStruct>* TypeInfoArray;
 		RowHandle* RowArray;
 		TableHandle Table;
 		uint32 Count;
@@ -156,8 +156,8 @@ namespace UE::Editor::DataStorage
 		TObjectKey<const UObject> Target;
 		RowHandle Row;
 
-		static UScriptStruct* GetType();
-		static UScriptStruct** GetTypeAddress();
+		static const UScriptStruct* GetType();
+		static const UScriptStruct** GetTypeAddress();
 	};
 
 	struct FAddInteractiveSyncFromWorldTag final
@@ -165,8 +165,8 @@ namespace UE::Editor::DataStorage
 		TObjectKey<const UObject> Target;
 		RowHandle Row;
 
-		static UScriptStruct* GetType();
-		static UScriptStruct** GetTypeAddress();
+		static const UScriptStruct* GetType();
+		static const UScriptStruct** GetTypeAddress();
 	};
 
 	struct FRemoveInteractiveSyncFromWorldTag final
@@ -228,7 +228,7 @@ namespace UE::Editor::DataStorage
 	/** Prepares each command for further processing, e.g. resolving the target table. */
 	struct FPrepareCommands final
 	{
-		FPrepareCommands(IEditorDataStorageProvider& InStorage, UEditorDataStorageCompatibility& InStorageCompat,
+		FPrepareCommands(ICoreProvider& InStorage, UEditorDataStorageCompatibility& InStorageCompat,
 			CompatibilityCommandBuffer::FCollection& InCommands);
 
 		template<typename T>
@@ -241,12 +241,12 @@ namespace UE::Editor::DataStorage
 		void operator()(FRemoveInteractiveSyncFromWorldTag& Command);
 		void operator()(FAddSyncFromWorldTag& Command);
 
-		IEditorDataStorageProvider& Storage;
+		ICoreProvider& Storage;
 		UEditorDataStorageCompatibility& StorageCompat;
 		CompatibilityCommandBuffer::FCollection& Commands;
 		int32 CurrentIndex = 0;
 
-		static void RunPreparation(IEditorDataStorageProvider& Storage, UEditorDataStorageCompatibility& StorageCompat, 
+		static void RunPreparation(ICoreProvider& Storage, UEditorDataStorageCompatibility& StorageCompat, 
 			CompatibilityCommandBuffer::FCollection& Commands);
 	};
 
@@ -299,10 +299,10 @@ namespace UE::Editor::DataStorage
 	/** Executes the commands in the command buffer for TEDS Compatibility. */
 	struct FCommandProcessor final
 	{
-		FCommandProcessor(IEditorDataStorageProvider& InStorage, UEditorDataStorageCompatibility& InStorageCompatibility);
+		FCommandProcessor(ICoreProvider& InStorage, UEditorDataStorageCompatibility& InStorageCompatibility);
 
 		void SetupRow(RowHandle Row, UObject* Object);
-		void SetupRow(RowHandle Row, void* Object, TWeakObjectPtr<UScriptStruct> TypeInfo);
+		void SetupRow(RowHandle Row, void* Object, TWeakObjectPtr<const UScriptStruct> TypeInfo);
 		
 		void operator()(FNopCommand&) {}
 		void operator()(FTypeInfoReinstanced&) {}
@@ -323,7 +323,7 @@ namespace UE::Editor::DataStorage
 		void operator()(FRemoveInteractiveSyncFromWorldTag& Command);
 		void operator()(FAddSyncFromWorldTag& Command);
 
-		IEditorDataStorageProvider& Storage;
+		ICoreProvider& Storage;
 		UEditorDataStorageCompatibility& StorageCompatibility;
 		FMementoSystem& MementoSystem;
 	};

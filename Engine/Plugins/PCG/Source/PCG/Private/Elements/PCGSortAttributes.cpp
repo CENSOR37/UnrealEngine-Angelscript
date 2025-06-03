@@ -3,7 +3,7 @@
 #include "Elements/PCGSortAttributes.h"
 
 #include "PCGContext.h"
-#include "Data/PCGPointData.h"
+#include "Data/PCGBasePointData.h"
 #include "Metadata/Accessors/IPCGAttributeAccessor.h"
 #include "Metadata/Accessors/PCGAttributeAccessorHelpers.h"
 #include "Metadata/Accessors/PCGAttributeAccessorKeys.h"
@@ -83,10 +83,18 @@ bool FPCGSortAttributesElement::ExecuteInternal(FPCGContext* Context) const
 			}
 
 			UPCGData* OutputData = nullptr;
-			if (const UPCGPointData* InputPointData = Cast<const UPCGPointData>(InputData))
+			if (const UPCGBasePointData* InputPointData = Cast<const UPCGBasePointData>(InputData))
 			{
-				UPCGPointData* OutputPointData = static_cast<UPCGPointData*>(InputData->DuplicateData(Context));
-				PCGAttributeAccessorHelpers::SortByAttribute(*Accessor, *Keys, OutputPointData->GetMutablePoints(), Settings->SortMethod == EPCGSortMethod::Ascending);
+				TArray<int32> SortedKeyIndices = PCGAttributeAccessorHelpers::SortKeyIndicesByAttribute(*Accessor, *Keys, Keys->GetNum(), Settings->SortMethod == EPCGSortMethod::Ascending);
+				
+				UPCGBasePointData* OutputPointData = FPCGContext::NewPointData_AnyThread(Context);
+
+				FPCGInitializeFromDataParams InitalizeFromDataParams(InputPointData);
+				InitalizeFromDataParams.bInheritSpatialData = false;
+				OutputPointData->InitializeFromDataWithParams(InitalizeFromDataParams);
+
+				UPCGBasePointData::SetPoints(InputPointData, OutputPointData, SortedKeyIndices, /*bCopyAll=*/false);
+
 				OutputData = OutputPointData;
 			}
 			else if (const UPCGMetadata* InMetadata = InputData->ConstMetadata())
@@ -113,7 +121,7 @@ bool FPCGSortAttributesElement::ExecuteInternal(FPCGContext* Context) const
 
 				PCGAttributeAccessorHelpers::SortByAttribute(*Accessor, *Keys, Entries, Settings->SortMethod == EPCGSortMethod::Ascending);
 
-				OutMetadata->InitializeAsCopy(InputData->ConstMetadata(), &Entries);
+				OutMetadata->InitializeAsCopy(FPCGMetadataInitializeParams(InputData->ConstMetadata(), &Entries));
 			}
 
 			FPCGTaggedData& Output = Outputs.Add_GetRef(Input);

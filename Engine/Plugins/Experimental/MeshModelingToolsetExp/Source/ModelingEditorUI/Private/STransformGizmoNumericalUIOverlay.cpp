@@ -9,6 +9,7 @@
 #include "Framework/Commands/UICommandInfo.h" // EUserInterfaceActionType
 #include "Framework/MultiBox/MultiBoxBuilder.h" // FMenuBuilder
 #include "InteractiveToolsContext.h"
+#include "Misc/AxisDisplayInfo.h"
 #include "ModelingWidgets/SDraggableBox.h" // SDraggableBoxOverlay
 #include "ModelingWidgets/STickDelegateWidget.h"
 #include "Transforms/TransformGizmoDataBinder.h"
@@ -115,15 +116,10 @@ void STransformGizmoNumericalUIOverlay::OnTickWidget(const FGeometry& AllottedGe
 SNumericEntryBox<double>::FArguments STransformGizmoNumericalUIOverlay::CreateComponentBaseArgs(FVector3d& TargetVector, int ComponentIndex, TAttribute<bool> IsEnabled)
 {
 	// Can be indexed via ComponentIndex:
-	const FText Tooltips[3] {
-		LOCTEXT("X_ToolTip", "X: {0}"),
-		LOCTEXT("Y_ToolTip", "Y: {0}"),
-		LOCTEXT("Z_ToolTip", "Z: {0}")
-	};
-	const FLinearColor Colors[3] {
-		SNumericEntryBox<double>::RedLabelBackgroundColor,
-		SNumericEntryBox<double>::GreenLabelBackgroundColor,
-		SNumericEntryBox<double>::BlueLabelBackgroundColor
+	const EAxisList::Type Axes[3] {
+		EAxisList::X,
+		EAxisList::Y,
+		EAxisList::Z
 	};
 
 	SNumericEntryBox<double>::FArguments Args;
@@ -155,9 +151,9 @@ SNumericEntryBox<double>::FArguments STransformGizmoNumericalUIOverlay::CreateCo
 				DataBinderWeakPtr.Pin()->EndDataEditSequence();
 			}
 		}))
-		.ToolTipText(MakeAttributeLambda([this, &TargetVector, Tooltip = Tooltips[ComponentIndex], ComponentIndex]
+		.ToolTipText(MakeAttributeLambda([this, &TargetVector, Axis = Axes[ComponentIndex], ComponentIndex]
 		{
-			return FText::Format(Tooltip, TargetVector[ComponentIndex]);
+			return FText::Format(LOCTEXT("Component_ToolTip", "{0}: {1}"), AxisDisplayInfo::GetAxisDisplayName(Axis), TargetVector[ComponentIndex]);
 		}))
 		.IsEnabled(IsEnabled)
 
@@ -166,7 +162,7 @@ SNumericEntryBox<double>::FArguments STransformGizmoNumericalUIOverlay::CreateCo
 
 		.Label()
 		[
-			SNumericEntryBox<double>::BuildNarrowColorLabel(Colors[ComponentIndex])
+			SNumericEntryBox<double>::BuildNarrowColorLabel(AxisDisplayInfo::GetAxisColor(Axes[ComponentIndex]))
 		]
 		;
 
@@ -315,7 +311,8 @@ TSharedRef<SWidget> STransformGizmoNumericalUIOverlay::CreateWidgetForGizmo(ETra
 
 	// Create the translation row
 	if ((GizmoElements & ETransformGizmoSubElements::TranslateAllAxes) != ETransformGizmoSubElements::None
-		|| (GizmoElements & ETransformGizmoSubElements::TranslateAllPlanes) != ETransformGizmoSubElements::None)
+		|| (GizmoElements & ETransformGizmoSubElements::TranslateAllPlanes) != ETransformGizmoSubElements::None
+		|| (GizmoElements & ETransformGizmoSubElements::FreeTranslate) != ETransformGizmoSubElements::None)
 	{
 		TSharedRef<SHorizontalBox> Row = SNew(SHorizontalBox);
 		Rows->AddSlot()
@@ -336,13 +333,16 @@ TSharedRef<SWidget> STransformGizmoNumericalUIOverlay::CreateWidgetForGizmo(ETra
 
 		bool bHaveXComponent = (GizmoElements & ETransformGizmoSubElements::TranslateAxisX) != ETransformGizmoSubElements::None
 			|| (GizmoElements & ETransformGizmoSubElements::TranslatePlaneXY) != ETransformGizmoSubElements::None
-			|| (GizmoElements & ETransformGizmoSubElements::TranslatePlaneXZ) != ETransformGizmoSubElements::None;
+			|| (GizmoElements & ETransformGizmoSubElements::TranslatePlaneXZ) != ETransformGizmoSubElements::None
+			|| (GizmoElements & ETransformGizmoSubElements::FreeTranslate) != ETransformGizmoSubElements::None;
 		bool bHaveYComponent = (GizmoElements & ETransformGizmoSubElements::TranslateAxisY) != ETransformGizmoSubElements::None
 			|| (GizmoElements & ETransformGizmoSubElements::TranslatePlaneXY) != ETransformGizmoSubElements::None
-			|| (GizmoElements & ETransformGizmoSubElements::TranslatePlaneYZ) != ETransformGizmoSubElements::None;
+			|| (GizmoElements & ETransformGizmoSubElements::TranslatePlaneYZ) != ETransformGizmoSubElements::None
+			|| (GizmoElements & ETransformGizmoSubElements::FreeTranslate) != ETransformGizmoSubElements::None;
 		bool bHaveZComponent = (GizmoElements & ETransformGizmoSubElements::TranslateAxisZ) != ETransformGizmoSubElements::None
 			|| (GizmoElements & ETransformGizmoSubElements::TranslatePlaneXZ) != ETransformGizmoSubElements::None
-			|| (GizmoElements & ETransformGizmoSubElements::TranslatePlaneYZ) != ETransformGizmoSubElements::None;
+			|| (GizmoElements & ETransformGizmoSubElements::TranslatePlaneYZ) != ETransformGizmoSubElements::None
+			|| (GizmoElements & ETransformGizmoSubElements::FreeTranslate) != ETransformGizmoSubElements::None;
 
 		Row->AddSlot()
 		[
@@ -359,7 +359,8 @@ TSharedRef<SWidget> STransformGizmoNumericalUIOverlay::CreateWidgetForGizmo(ETra
 	}
 
 	// Add rotate row
-	if ((GizmoElements & ETransformGizmoSubElements::RotateAllAxes) != ETransformGizmoSubElements::None)
+	if ((GizmoElements & ETransformGizmoSubElements::RotateAllAxes) != ETransformGizmoSubElements::None
+		|| (GizmoElements & ETransformGizmoSubElements::FreeRotate) != ETransformGizmoSubElements::None)
 	{
 		TSharedRef<SHorizontalBox> Row = SNew(SHorizontalBox);
 		Rows->AddSlot()
@@ -378,9 +379,12 @@ TSharedRef<SWidget> STransformGizmoNumericalUIOverlay::CreateWidgetForGizmo(ETra
 			.ColorAndOpacity(FSlateColor::UseForeground())
 		];
 
-		bool bHaveXComponent = (GizmoElements & ETransformGizmoSubElements::RotateAxisX) != ETransformGizmoSubElements::None;
-		bool bHaveYComponent = (GizmoElements & ETransformGizmoSubElements::RotateAxisY) != ETransformGizmoSubElements::None;
-		bool bHaveZComponent = (GizmoElements & ETransformGizmoSubElements::RotateAxisZ) != ETransformGizmoSubElements::None;
+		bool bHaveXComponent = (GizmoElements & ETransformGizmoSubElements::RotateAxisX) != ETransformGizmoSubElements::None
+			|| (GizmoElements & ETransformGizmoSubElements::FreeRotate) != ETransformGizmoSubElements::None;
+		bool bHaveYComponent = (GizmoElements & ETransformGizmoSubElements::RotateAxisY) != ETransformGizmoSubElements::None
+			|| (GizmoElements & ETransformGizmoSubElements::FreeRotate) != ETransformGizmoSubElements::None;
+		bool bHaveZComponent = (GizmoElements & ETransformGizmoSubElements::RotateAxisZ) != ETransformGizmoSubElements::None
+			|| (GizmoElements & ETransformGizmoSubElements::FreeRotate) != ETransformGizmoSubElements::None;
 
 		Row->AddSlot()
 		[

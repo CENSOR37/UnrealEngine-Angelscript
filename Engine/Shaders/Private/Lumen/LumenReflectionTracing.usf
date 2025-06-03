@@ -26,6 +26,7 @@
 RWTexture2DArray<float>  RWTraceHit;
 RWTexture2DArray<float3> RWTraceRadiance;
 RWTexture2DArray<uint>   RWTraceMaterialId;
+RWTexture2DArray<float3> RWTraceBackgroundVisibility;
 
 #ifdef ReflectionClearTracesCS
 
@@ -46,15 +47,22 @@ void ReflectionClearTracesCS(
 		RWTraceMaterialId[ReflectionTracingCoord.CoordFlatten] = PackTraceMaterialId(false, 0);
 	}
 	#endif
+
+	#if CLEAR_BACKGROUND_VISIBILITY
+	{
+		RWTraceBackgroundVisibility[ReflectionTracingCoord.CoordFlatten] = 1.0f;
+	}
+	#endif
 }
 #endif
 
 float MaxTraceDistance;
-float4 HZBUvFactorAndInvFactor;
 float MaxHierarchicalScreenTraceIterations;
 float RelativeDepthThickness;
 float HistoryDepthTestRelativeThickness;
 uint MinimumTracingThreadOccupancy;
+float4 FirstPersonWorldSpaceRepresentationBounds; // Collective bounding sphere for all the invisible primitives tagged as FirstPersonWorldSpaceRepresentation
+float FirstPersonMinimumHitDistanceOnScreenTraceMiss;
 
 #ifdef ReflectionTraceScreenTexturesCS
 
@@ -67,7 +75,7 @@ void ReflectionTraceScreenTexturesCS(
 	const uint2 TmpReflectionTracingCoord = GetReflectionTracingScreenCoord(GroupId/*TileCoord*/, GroupThreadId/*InnerTileCoord*/, TileData).xy;
 	const FReflectionTracingCoord ReflectionTracingCoord = GetReflectionTracingCoord(TmpReflectionTracingCoord, TileData.ClosureIndex);
 
-	if (all(ReflectionTracingCoord.Coord < ReflectionTracingViewSize))
+	if (all(ReflectionTracingCoord.Coord < ReflectionTracingViewMin + ReflectionTracingViewSize))
 	{
 		float2 ScreenUV = GetScreenUVFromReflectionTracingCoord(ReflectionTracingCoord.Coord);
 		float SceneDepth = DownsampledDepth.Load(int4(ReflectionTracingCoord.CoordFlatten, 0)).x;
@@ -85,13 +93,13 @@ void ReflectionTraceScreenTexturesCS(
 				float2 CornerScreenUV = ScreenUV + .5f * View.BufferSizeAndInvSize.zw;
 				float2 CornerScreenPosition = (CornerScreenUV - View.ScreenPositionScaleBias.wz) / View.ScreenPositionScaleBias.xy;
 				float3 CornerTranslatedWorldPosition = mul(float4(GetScreenPositionForProjectionType(CornerScreenPosition, SceneDepth), SceneDepth, 1), View.ScreenToTranslatedWorld).xyz;
-			#if SUBSTRATE_ENABLED
+			#if SUBTRATE_GBUFFER_FORMAT==1
 				const float3 WorldNormal = SubstrateUnpackTopLayerData(Substrate.TopLayerTexture.Load(uint3(CornerScreenUV * View.BufferSizeAndInvSize.xy, 0))).WorldNormal;
 			#else
 				const float3 WorldNormal = GetGBufferDataFromSceneTextures(ScreenUV).WorldNormal;
 			#endif
 				// Project texel corner onto normal
-				float NormalBias = abs(dot(CornerTranslatedWorldPosition - TranslatedWorldPosition, WorldNormal)) * 2;
+				float NormalBias = abs(dot(CornerTranslatedWorldPosition - TranslatedWorldPosition, WorldNormal)) * 2.0f;
 				TranslatedRayOrigin += NormalBias * WorldNormal;
 
 				float4 RayStartClip = mul(float4(TranslatedRayOrigin, 1.0f), View.TranslatedWorldToClip);
@@ -202,11 +210,7 @@ void ReflectionTraceScreenTexturesCS(
 					HitHistoryScreenUV = clamp(HitHistoryScreenUV, PrevSceneColorBilinearUVMin, PrevSceneColorBilinearUVMax);
 					float3 Lighting = SampleScreenColor(PrevSceneColorTexture, GlobalPointClampedSampler, HitHistoryScreenUV).xyz * PrevSceneColorPreExposureCorrection;
 
-					float HitDistance = min(sqrt(ComputeRayHitSqrDistance(TranslatedWorldPosition, HitUVz)), MaxTraceDistance);
-					Lighting += GetSkylightLeaking(RayData.Direction, HitDistance) * View.PreExposure;
-
 					float MaxLighting = max3(Lighting.x, Lighting.y, Lighting.z);
-
 					if (MaxLighting > MaxRayIntensity)
 					{
 						Lighting *= MaxRayIntensity / MaxLighting;
@@ -220,7 +224,26 @@ void ReflectionTraceScreenTexturesCS(
 				}
 			}
 
-			float HitDistance = min(sqrt(ComputeRayHitSqrDistance(TranslatedWorldPosition, HitUVz)), MaxTraceDistance);
+			// Make the ray slightly longer as distance reported from screen space traces isn't very reliable.
+			// This way we can skip tracing if we reached trace max distance. If not, then the next pass will correct for it using RT pullback bias.
+			float HitDistanceOffset = !bHit && !bUncertain ? 2.0f : 0.0f;
+			float HitDistance = min(sqrt(ComputeRayHitSqrDistance(TranslatedWorldPosition, HitUVz)) + HitDistanceOffset, MaxTraceDistance);
+
+#if HAS_FIRST_PERSON_GBUFFER_BIT
+			// First person world space representation primitives are invisible to the camera but visible in shadows and HWRT reflections.
+			// Screen traces can miss intersections with these invisible meshes, so when HWRT picks up, we end up seeing holes and other artifacts
+			// in the reflected meshes. To work around this issue, we move the ray position at which we hand off to HWRT outside the bounds of the
+			// invisible geometry such that HWRT has a chance to intersect it.
+			if (!bHit && FirstPersonWorldSpaceRepresentationBounds.w > 0.0f)
+			{
+				const float2 Intersections = RayIntersectSphere(TranslatedRayOrigin, RayData.Direction, FirstPersonWorldSpaceRepresentationBounds);
+				if (all(Intersections != -1.0f))
+				{
+					HitDistance = min(HitDistance, max(Intersections.x, FirstPersonMinimumHitDistanceOnScreenTraceMiss));
+				}
+			}
+#endif // HAS_FIRST_PERSON_GBUFFER_BIT
+
 			RWTraceHit[ReflectionTracingCoord.CoordFlatten] = EncodeRayDistance(HitDistance, bHit);
 		}
 	}
@@ -312,7 +335,7 @@ void ReflectionCompactTracesCS(
 		const uint2 TmpReflectionTracingCoord = GetReflectionTracingScreenCoordZOrder(ReflectionTileIndex/*TileCoord*/, ReflectionGroupThreadId/*InnerTileCoord*/, TileData);
 		const FReflectionTracingCoord ReflectionTracingCoord = GetReflectionTracingCoord(TmpReflectionTracingCoord, TileData.ClosureIndex);
 
-		if (all(ReflectionTracingCoord.Coord < ReflectionTracingViewSize))
+		if (all(ReflectionTracingCoord.Coord < ReflectionTracingViewMin + ReflectionTracingViewSize))
 		{
 			float2 ScreenUV = GetScreenUVFromReflectionTracingCoord(ReflectionTracingCoord.Coord);
 			float SceneDepth = DownsampledDepth.Load(int4(ReflectionTracingCoord.CoordFlatten, 0)).x;
@@ -597,7 +620,7 @@ void TraceMeshSDFs(FReflectionTracingCoord ReflectionTracingCoord, float TraceHi
 	TraceInput.VoxelTraceStartDistance = MaxMeshSDFTraceDistance;
 	TraceInput.DitherScreenCoord = ReflectionTracingCoord.CoordFlatten.xy;
 
-	uint CardGridCellIndex = ComputeCardGridCellIndex(ReflectionTracingCoord.Coord * ReflectionDownsampleFactor, SceneDepth);
+	uint CardGridCellIndex = ComputeCardGridCellIndex(ReflectionTracingCoord.Coord * ReflectionDownsampleFactorXY, SceneDepth);
 	TraceInput.NumMeshSDFs = NumGridCulledMeshSDFObjects[CardGridCellIndex];
 	TraceInput.MeshSDFStartOffset = GridCulledMeshSDFObjectStartOffsetArray[CardGridCellIndex];
 	TraceInput.CardInterpolateInfluenceRadius = 10;
@@ -660,7 +683,7 @@ void TraceMeshSDFs(FReflectionTracingCoord ReflectionTracingCoord, float TraceHi
 
 	Transparency = lerp(Transparency, 1, DistanceFade);
 
-	Lighting += GetSkylightLeaking(RayData.Direction, OpaqueHitDistance) * View.PreExposure;
+	Lighting += GetSkylightLeakingForReflections(RayData.Direction, TraceResult.GeometryWorldNormal, OpaqueHitDistance) * View.PreExposure;
 
 	float MaxLighting = max3(Lighting.x, Lighting.y, Lighting.z);
 
@@ -848,7 +871,7 @@ void TraceVoxels(FReflectionTracingCoord ReflectionTracingCoord, float TraceHitD
 		if (RayData.RadianceCacheMaxTraceDistance < MaxTraceDistance * .99f)
 		{
 			FRadianceCacheCoverage Coverage = GetRadianceCacheCoverage(WorldPosition, RayData.Direction, InterleavedGradientNoise(ReflectionTracingCoord.Coord, ReflectionsStateFrameIndexMod8));
-			SampleRadianceCacheAndApply(Coverage, WorldPosition, RayData.Direction, RayData.ConeHalfAngle, TraceResult.Lighting, TraceResult.Transparency);
+			SampleRadianceCacheAndApply(Coverage, WorldPosition, RayData.Direction, RayData.ConeHalfAngle, /*RandomScalarForStochasticIterpolation*/ 0.5f, TraceResult.Lighting, TraceResult.Transparency);
 			TraceHitDistance = RayData.RadianceCacheMaxTraceDistance;
 		}
 		else
@@ -860,7 +883,7 @@ void TraceVoxels(FReflectionTracingCoord ReflectionTracingCoord, float TraceHitD
 		}
 	}
 
-	TraceResult.Lighting += GetSkylightLeaking(RayData.Direction, TraceResult.OpaqueHitDistance);
+	TraceResult.Lighting += GetSkylightLeakingForReflections(TraceResult.GeometryWorldNormal, RayData.Direction, TraceResult.OpaqueHitDistance);
 
 	TraceResult.Lighting *= View.PreExposure;
 
@@ -914,9 +937,9 @@ void VisualizeReflectionTracesCS(
 {
 	if (all(DispatchThreadId == 0))
 	{
-		int2 QueryProbeScreenPosition = View.CursorPosition.x >= 0 ? View.CursorPosition * View.ViewResolutionFraction / ReflectionDownsampleFactor : -1;
+		int2 QueryProbeScreenPosition = View.CursorPosition.x >= 0 ? View.CursorPosition * View.ViewResolutionFraction / ReflectionDownsampleFactorXY : -1;
 
-		if (all(QueryProbeScreenPosition > 0) && all(QueryProbeScreenPosition < ReflectionTracingViewSize))
+		if (all(QueryProbeScreenPosition >= ReflectionTracingViewMin) && all(QueryProbeScreenPosition < ReflectionTracingViewMin + ReflectionTracingViewSize))
 		{
 			const FReflectionTracingCoord ReflectionTracingCoord = GetReflectionTracingCoord(QueryProbeScreenPosition, 0 /*TODO*/);
 			float2 ScreenUV = GetScreenUVFromReflectionTracingCoord(ReflectionTracingCoord.Coord);

@@ -77,7 +77,6 @@ void UMovieGraphPipeline::Initialize(UMoviePipelineExecutorJob* InJob, const FMo
 		return;
 	}
 
-
 	// Register any additional engine callbacks needed.
 	{
 		// Called before the Custom Timestep is updated. This gives us a chance to calculate
@@ -87,6 +86,7 @@ void UMovieGraphPipeline::Initialize(UMoviePipelineExecutorJob* InJob, const FMo
 		// Called at the end of the frame after everything has been ticked and rendered for the frame.
 		FCoreDelegates::OnEndFrame.AddUObject(this, &UMovieGraphPipeline::OnEngineTickEndFrame);
 	}
+
 	CurrentJob = InJob;
 	CurrentShotIndex = 0;
 	GraphInitializationTime = FDateTime::UtcNow();
@@ -96,11 +96,12 @@ void UMovieGraphPipeline::Initialize(UMoviePipelineExecutorJob* InJob, const FMo
 	DuplicateJobAndConfiguration();
 	ExecutePreJobScripts();
 
-	// Lay groundwork for Unreal Insights
 	const FMovieGraphTraversalContext Context = GetCurrentTraversalContext(false);
 	FString OutError;
+	UMovieGraphEvaluatedConfig* FlattenedConfig = GetCurrentJob()->GetGraphPreset()->CreateFlattenedGraph(Context, OutError);
 
-	if (UMovieGraphEvaluatedConfig* FlattenedConfig = GetCurrentJob()->GetGraphPreset()->CreateFlattenedGraph(Context, OutError))
+	// Lay groundwork for Unreal Insights
+	if (FlattenedConfig)
 	{
 		constexpr bool bIncludeCDOs = false;
 		constexpr bool bExactMatch = true;
@@ -111,12 +112,16 @@ void UMovieGraphPipeline::Initialize(UMoviePipelineExecutorJob* InJob, const FMo
 			StartUnrealInsightsCapture(FlattenedConfig);
 		}
 	}
+	else
+	{
+		// Although the evaluated graph was created for Unreal Insights, it will lead to a general failure to initialize the pipeline.
+		UE_LOG(LogMovieRenderPipeline, Error, TEXT("Unable to initialize Movie Pipeline. The following error was encountered: %s"), *OutError);
+	}
 
 	// Create instances of our different classes from the InitConfig
 	GraphRendererInstance = NewObject<UMovieGraphRendererBase>(this, InitConfig.RendererClass);
 	GraphDataSourceInstance = NewObject<UMovieGraphDataSourceBase>(this, InitConfig.DataSourceClass);
 	GraphAudioRendererInstance = NewObject<UMovieGraphAudioRendererBase>(this, InitConfig.AudioRendererClass);
-
 
 	// Now that we've created our various systems, we will start using them. First thing we do is cache data about
 	// the world, job, player viewport, etc, before we make any modifications. These will be restored at the end
@@ -127,7 +132,6 @@ void UMovieGraphPipeline::Initialize(UMoviePipelineExecutorJob* InJob, const FMo
 	LoadPreviewWidget();
 
 	GraphAudioRendererInstance->SetupAudioRendering();
-
 
 	// Update our list of shots from our data source, and then
 	// create our list of active shots, so we don't try to render
@@ -149,13 +153,17 @@ void UMovieGraphPipeline::Initialize(UMoviePipelineExecutorJob* InJob, const FMo
 	// ToDo: Print some information, Job Name, Level Sequence, etc.
 	UE_LOG(LogMovieRenderPipeline, Log, TEXT("Finished initializing MovieGraph Render"));
 
+	const bool bNoShotsToRender = ActiveShotList.Num() == 0;
+	if (bNoShotsToRender)
+	{
+		UE_LOG(LogMovieRenderPipeline, Warning, TEXT("No shots detected to render. Either all outside playback range, or disabled via shot mask. Shutting down."));
+	}
 
-	// If the shot mask entirely disabled everything we'll transition directly to finish as there is no work to do.
-	if (ActiveShotList.Num() == 0)
+	// If shutting down immediately, we'll transition directly to finish as there is no work to do.
+	// If the flattened config isn't valid at this point, evaluation failed, and a shutdown is required.
+	if (bNoShotsToRender || !FlattenedConfig)
 	{
 		// We have to transition twice as Uninitialized -> n state is a no-op, so the second tick will take us to Finished which shuts down.
-		UE_LOG(LogMovieRenderPipeline, Warning, TEXT("MovieGraph No shots detected to render. Either all outside playback range, or disabled via shot mask. Shutting down."));
-	
 		TransitionToState(EMovieRenderPipelineState::Export);
 		TransitionToState(EMovieRenderPipelineState::Finished);
 	}
@@ -182,7 +190,7 @@ void UMovieGraphPipeline::DuplicateJobAndConfiguration()
 	// don't have the job as their outer will not have been duplicate (which is good for the World/Sequence),
 	// but this also means that the graph configurations were not duplicated (as they are assets), so we need
 	// to manually duplicate them and update the pointers in the duplicated job.
-	UMovieGraphConfig* DuplicatePrimaryConfig = DuplicateConfigRecursive(CurrentJob->GetGraphPreset(), DuplicatedGraphs);
+	UMovieGraphConfig* DuplicatePrimaryConfig = MoviePipeline::DuplicateConfigRecursive(CurrentJob->GetGraphPreset(), DuplicatedGraphs);
 	UpdateVariableAssignmentsHelper(CurrentJobDuplicate.Get(), DuplicatedGraphs);
 
 	// Set the graph preset WITHOUT updating assignments. We're doing all updates manually here. SetGraphPreset() will attempt to update the
@@ -196,7 +204,7 @@ void UMovieGraphPipeline::DuplicateJobAndConfiguration()
 		// Now for each shot we need to duplicate its config (if any)
 		if (UMovieGraphConfig* ShotGraphPreset = CurrentJob->ShotInfo[Index]->GetGraphPreset())
 		{
-			UMovieGraphConfig* DuplicateShotConfig = DuplicateConfigRecursive(ShotGraphPreset, DuplicatedGraphs);
+			UMovieGraphConfig* DuplicateShotConfig = MoviePipeline::DuplicateConfigRecursive(ShotGraphPreset, DuplicatedGraphs);
 			CurrentJobDuplicate->ShotInfo[Index]->SetGraphPreset(DuplicateShotConfig, bUpdateVariableAssignments);
 		}
 
@@ -235,70 +243,6 @@ void UMovieGraphPipeline::DuplicateJobAndConfiguration()
 			}
 		}
 	}
-
-}
-
-UMovieGraphConfig* UMovieGraphPipeline::DuplicateConfigRecursive(UMovieGraphConfig* InGraphToDuplicate, TMap<TObjectPtr<UMovieGraphConfig>, TObjectPtr<UMovieGraphConfig>>& OutDuplicatedGraphs)
-{
-	UMovieGraphConfig* DuplicateConfig;
-
-	// Duplicate the graph. If the graph has been duplicated already, don't re-duplicate it, but continue updating variable assignments.
-	if (OutDuplicatedGraphs.Contains(InGraphToDuplicate))
-	{
-		DuplicateConfig = OutDuplicatedGraphs[InGraphToDuplicate];
-	}
-	else
-	{
-		// The transient package is used because graphs don't belong to the executor job usually (they belong to an asset package)
-		FObjectDuplicationParameters GraphDuplicationParams(InGraphToDuplicate, GetTransientPackage());
-		GraphDuplicationParams.DestName = FName(FString::Format(TEXT("{0}_Duplicate"), {InGraphToDuplicate->GetFName().ToString()}));
-		GraphDuplicationParams.FlagMask = RF_AllFlags & ~(RF_Standalone | RF_Transactional);
-		GraphDuplicationParams.ApplyFlags = RF_Transient;
-		DuplicateConfig = Cast<UMovieGraphConfig>(StaticDuplicateObjectEx(GraphDuplicationParams));
-		
-		OutDuplicatedGraphs.Add(InGraphToDuplicate, DuplicateConfig);
-	}
-
-	// Duplicate sub-graphs also.
-	for (const TObjectPtr<UMovieGraphNode>& Node : DuplicateConfig->GetNodes())
-	{
-		UMovieGraphSubgraphNode* SubgraphNode = Cast<UMovieGraphSubgraphNode>(Node);
-		if (!SubgraphNode)
-		{
-			continue;
-		}
-
-		// Only duplicate if the subgraph node has a graph asset assigned to it.
-		if (UMovieGraphConfig* SubgraphConfig = SubgraphNode->GetSubgraphAsset())
-		{
-			// Don't recurse into this graph if it was already duplicated. Check BOTH the keys (the original graph) AND value (the duplicated graph)
-			// to prevent recursion. Checking the key ensures that we only duplicate if this graph has never been encountered. Checking the value
-			// ensures that we don't re-duplicate a graph that has already been duplicated (the subgraph node was already updated).
-			bool bHasBeenDuplicated = false;
-			for (const TPair<TObjectPtr<UMovieGraphConfig>, TObjectPtr<UMovieGraphConfig>>& DuplicateMapping : OutDuplicatedGraphs)
-			{
-				if ((DuplicateMapping.Key == SubgraphConfig) || (DuplicateMapping.Value == SubgraphConfig))
-				{
-					bHasBeenDuplicated = true;
-					break;
-				}
-			}
-			
-			if (!bHasBeenDuplicated)
-			{
-				DuplicateConfigRecursive(SubgraphConfig, OutDuplicatedGraphs);
-			}
-
-			// Update the subgraph node to use the duplicated graph. This should always be done, even if the graph was already duplicated (since
-			// a graph can be included as a subgraph in multiple locations).
-			if (const TObjectPtr<UMovieGraphConfig>* DuplicatedGraph = OutDuplicatedGraphs.Find(SubgraphConfig))
-			{
-				SubgraphNode->SetSubGraphAsset(*DuplicatedGraph);
-			}
-		}
-	}
-	
-	return DuplicateConfig;
 }
 
 template <typename JobType>
@@ -588,6 +532,8 @@ void UMovieGraphPipeline::BuildShotListFromDataSource()
 		ExpandShot(Shot, OutputNode->HandleFrameCount, bExpandForTemporalSubSample, bPrePass, FinalFrameRate, TickResolution, Shot->ShotInfo.NumEngineWarmUpFramesRemaining);
 
 		Shot->ShotInfo.CurrentTimeInRoot = Shot->ShotInfo.TotalOutputRangeRoot.GetLowerBoundValue();
+		Shot->ShotInfo.InitialTimeInRoot = Shot->ShotInfo.CurrentTimeInRoot;
+		Shot->ShotInfo.InitialTimeInShot = Shot->ShotInfo.CurrentTimeInRoot * Shot->ShotInfo.OuterToInnerTransform;
 		Shot->ShotInfo.CalculateWorkMetrics();
 		Shot->ShotInfo.VersionNumber = ResolveVersionForShot(Shot, EvaluatedConfig);
 	}
@@ -650,12 +596,13 @@ void UMovieGraphPipeline::TickProducingFrames()
 	//
 	//ProcessOutstandingFutures();
 	//
-	//if (bShutdownRequested)
-	//{
-	//	UE_LOG(LogMovieRenderPipeline, Log, TEXT("MovieGraph TickProductingFrames: Async Shutdown Requested, abandoning remaining work and moving to Finalize."));
-	//	TransitionToState(EMovieRenderPipelineState::Finalize);
-	//	return;
-	//}
+	
+	if (bShutdownRequested)
+	{
+		UE_LOG(LogMovieRenderPipeline, Log, TEXT("MovieGraph TickProducingFrames: Async Shutdown Requested, abandoning remaining work and moving to Finalize."));
+		TransitionToState(EMovieRenderPipelineState::Finalize);
+		return;
+	}
 
 	// When start up we want to override the engine's Custom Timestep with our own.
 	// This gives us the ability to completely control the engine tick/delta time before the frame
@@ -958,27 +905,26 @@ void UMovieGraphPipeline::TeardownShot(const TObjectPtr<UMoviePipelineExecutorSh
 		GetDataSourceInstance()->RestoreHierarchyForShot(Shot);
 	}
 
-	// some other stuff
-
 	const FMovieGraphTimeStepData& TimeStepData = GetTimeStepInstance()->GetCalculatedTimeData();
 	TObjectPtr<UMovieGraphEvaluatedConfig> EvaluatedConfig = TimeStepData.EvaluatedConfig;
 
 	ProcessOutstandingFinishedFrames();
 
+	const bool bIsPostShotCallbackNeeded = IsPostShotCallbackNeeded();
+
 	// Run any post-render file generation that the nodes need to do
-	bool bIncludeCDOs = false;
-	bool bExactMatch = false;
-	const TArray<UMovieGraphFileOutputNode*> FileOutputNodes =
-		EvaluatedConfig->GetSettingsForBranch<UMovieGraphFileOutputNode>(UMovieGraphNode::GlobalsPinName, bIncludeCDOs, bExactMatch);
-	for (UMovieGraphFileOutputNode* FileOutputNode : FileOutputNodes)
+	for (const TObjectPtr<UMovieGraphFileOutputNode>& FileOutputNode : GetOutputNodesUsed())
 	{
-		FileOutputNode->OnAllShotFramesSubmitted(this, InShot, EvaluatedConfig);
+		const bool bFlushToDisk = bIsPostShotCallbackNeeded;
+		FileOutputNode->OnAllShotFramesSubmitted(this, InShot, EvaluatedConfig, bFlushToDisk);
 	}
 
-	// Ensure all of our Futures have been converted to the GeneratedOutputData
-	ProcessOutstandingFutures();
+	// Ensure all of our Futures have been converted to the GeneratedOutputData. If we have a post-shot callback, then all futures need to be completed
+	// at this point in the pipeline.
+	const bool bStallAndProcessAllFutures = bIsPostShotCallbackNeeded;
+	ProcessOutstandingFutures(bStallAndProcessAllFutures);
 
-	// Run any shot-based exports now that file output nodes have had a chance to run
+	// Run any shot-based exports now that file output nodes have had a chance to run. This includes nodes like the Command Line Encoder node.
 	const TArray<IMovieGraphPostRenderNode*> PostRenderNodes =
 		EvaluatedConfig->GetSettingsImplementing<IMovieGraphPostRenderNode>(UMovieGraphPostRenderNode::StaticClass(), UMovieGraphNode::GlobalsPinName);
 	for (IMovieGraphPostRenderNode* PostRenderNode : PostRenderNodes)
@@ -1015,8 +961,8 @@ void UMovieGraphPipeline::TeardownShot(const TObjectPtr<UMoviePipelineExecutorSh
 
 	// Revert cvars set by the global game overrides. Needs to be done after the CVarManager reverts (since the global
 	// game overrides are applied first in SetupShot).
-	bIncludeCDOs = false;
-	bExactMatch = true;
+	constexpr bool bIncludeCDOs = false;
+	constexpr bool bExactMatch = true;
 	if (UMovieGraphGlobalGameOverridesNode* GlobalGameOverridesNode = EvaluatedConfig->GetSettingForBranch<UMovieGraphGlobalGameOverridesNode>(UMovieGraphNode::GlobalsPinName, bIncludeCDOs, bExactMatch))
 	{
 		constexpr bool bOverrideValues = false;
@@ -1026,13 +972,12 @@ void UMovieGraphPipeline::TeardownShot(const TObjectPtr<UMoviePipelineExecutorSh
 	constexpr bool bIsGraph = true;
 	FMoviePipelineTelemetry::SendEndShotRenderTelemetry(bIsGraph, !bShutdownSetErrorFlag, bShutdownRequested);
 
-	if (IsPostShotCallbackNeeded())
+	if (bIsPostShotCallbackNeeded)
 	{
+		// Even though these methods were called above, there may be a point in the future where post-render nodes (like the Command Line Encoder
+		// node) generate files, so we need to ensure that their futures have a chance to update the generated file list.
 		ProcessOutstandingFinishedFrames();
-		ProcessOutstandingFutures();
-
-		// ToDo: Allow the command line encoder to modify the file list
-		// since it may add or remove files...
+		ProcessOutstandingFutures(bStallAndProcessAllFutures);
 
 		FMoviePipelineOutputData Params;
 		Params.Pipeline = this;
@@ -1638,19 +1583,36 @@ void UMovieGraphPipeline::AddOutputFuture(TFuture<bool>&& InOutputFuture, const 
 	);
 }
 
-void UMovieGraphPipeline::ProcessOutstandingFutures()
+void UMovieGraphPipeline::ProcessOutstandingFutures(const bool bStallAndProcessAllFutures)
 {
 	// Check if any frames failed to output
 	TArray<int32> CompletedOutputFutures;
 	for (int32 Index = 0; Index < OutstandingOutputFutures.Num(); ++Index)
 	{
-		// Output futures are pushed in order to the OutputFutures array. However they are
-		// completed asyncronously, so we don't process any futures after a not-yet-ready one
-		// otherwise we push into the GeneratedShotOutputData array out of order.
 		const UE::MovieGraph::FMovieGraphOutputFuture& OutputFuture = OutstandingOutputFutures[Index];
-		if (!OutputFuture.Get<0>().IsReady())
+		
+		// Output futures are pushed in order to the OutputFutures array. However they are
+		// completed asynchronously, so we don't process any futures after a not-yet-ready one
+		// otherwise we push into the GeneratedShotOutputData array out of order.
+		//
+		// Optionally, we can wait for the future being processed to actually finish before proceeding
+		// to the next. This is helpful when we need to guarantee that all futures are processed before
+		// moving on to the next step in the pipeline (eg, a step that depends on images being written
+		// to disk).
+		if (bStallAndProcessAllFutures)
 		{
-			break;
+			while (!OutputFuture.Get<0>().IsReady())
+			{
+				// Sleep for a while to allow the futures to complete
+				FPlatformProcess::Sleep(0.1f);
+			}
+		}
+		else
+		{
+			if (!OutputFuture.Get<0>().IsReady())
+			{
+				break;
+			}
 		}
 
 		CompletedOutputFutures.Add(Index);
@@ -1674,8 +1636,15 @@ void UMovieGraphPipeline::ProcessOutstandingFutures()
 			ShotOutputData->Shot = FutureData.Shot;
 		}
 
-		// Add the filepath to the render layer data.
-		ShotOutputData->RenderLayerData.FindOrAdd(FutureData.DataIdentifier).FilePaths.Add(FutureData.FilePath);
+		// Add the filepath and other data to the render layer.
+		FMovieGraphRenderLayerOutputData& OutputData = ShotOutputData->RenderLayerData.FindOrAdd(FutureData.DataIdentifier);
+		OutputData.FilePaths.Add(FutureData.FilePath);
+		OutputData.FrameTemplatedFilePaths.AddUnique(FutureData.FrameTemplatedFilePath);
+		OutputData.RenderLayerIndex = FutureData.RenderLayerIndex;
+
+		// Also associate this file with a specific origin node class.
+		FMovieGraphStringArray& FilesFromNodeClass = OutputData.NodeTypeToFilePaths.FindOrAdd(FutureData.OriginNodeClass);
+		FilesFromNodeClass.Array.Add(FutureData.FilePath);
 
 		// Sometime futures can be completed, but will be set to an error state (such as we couldn't write to the specified disk path.)
 		if (!OutputFuture.Get<0>().Get())

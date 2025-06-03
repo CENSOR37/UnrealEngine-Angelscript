@@ -27,7 +27,6 @@
 #define USE_LOW_LATENCY_DESCRIPTOR 0
 
 DECLARE_CYCLE_STAT(TEXT("FPlayPeriodMPEGAudio::FindSegment"), STAT_ElectraPlayer_MPEGAudio_FindSegment, STATGROUP_ElectraPlayer);
-DECLARE_CYCLE_STAT(TEXT("FPlayPeriodMPEGAudio::GetSegmentInformation"), STAT_ElectraPlayer_MPEGAudio_GetSegmentInformation, STATGROUP_ElectraPlayer);
 
 namespace Electra
 {
@@ -484,17 +483,18 @@ TSharedPtrTS<FTrackMetadata> FManifestMPEGAudioInternal::FPlayPeriodMPEGAudio::S
 		}
 		if (Metadata.Num())
 		{
-			// We do not look at the 'kind' here, only the language.
+			// We do not look at the 'kind' or 'codec' here, only the language.
 			// Set the first track as default in case we do not find the one we're looking for.
-			if (InAttributes.Language_ISO639.IsSet())
+			if (InAttributes.Language_RFC4647.IsSet())
 			{
+				TArray<int32> CandidateIndices;
+				TArray<BCP47::FLanguageTag> CandList;
 				for(auto &Meta : Metadata)
 				{
-					if (Meta.Language.Equals(InAttributes.Language_ISO639.GetValue()))
-					{
-						return MakeSharedTS<FTrackMetadata>(Meta);
-					}
+					CandList.Emplace(Meta.LanguageTagRFC5646);
 				}
+				CandidateIndices = BCP47::FindExtendedFilteringMatch(CandList, InAttributes.Language_RFC4647.GetValue());
+				return MakeSharedTS<FTrackMetadata>(CandidateIndices.Num() ? Metadata[CandidateIndices[0]] : Metadata[0]);
 			}
 			return MakeSharedTS<FTrackMetadata>(Metadata[0]);
 		}
@@ -508,7 +508,7 @@ void FManifestMPEGAudioInternal::FPlayPeriodMPEGAudio::MakeBufferSourceInfoFromM
 	{
 		OutBufferSourceInfo = MakeSharedTS<FBufferSourceInfo>();
 		OutBufferSourceInfo->Kind = InMetadata->Kind;
-		OutBufferSourceInfo->Language = InMetadata->Language;
+		OutBufferSourceInfo->LanguageTag = InMetadata->LanguageTagRFC5646;
 		OutBufferSourceInfo->Codec = InMetadata->HighestBandwidthCodec.GetCodecName();
 		TSharedPtrTS<FTimelineAssetMPEGAudio> Asset = MediaAsset.Pin();
 		OutBufferSourceInfo->PeriodID = Asset->GetUniqueIdentifier();
@@ -657,21 +657,14 @@ IManifest::FResult FManifestMPEGAudioInternal::FPlayPeriodMPEGAudio::GetRetrySeg
 
 //-----------------------------------------------------------------------------
 /**
- * Returns segment information for the next n segments.
- *
- * @param OutSegmentInformation
- * @param OutAverageSegmentDuration
- * @param CurrentSegment
- * @param LookAheadTime
- * @param AdaptationSet
- * @param Representation
+ * Returns the average segment duration.
  */
-void FManifestMPEGAudioInternal::FPlayPeriodMPEGAudio::GetSegmentInformation(TArray<FSegmentInformation>& OutSegmentInformation, FTimeValue& OutAverageSegmentDuration, TSharedPtrTS<const IStreamSegment> CurrentSegment, const FTimeValue& LookAheadTime, const FString& AdaptationSetID, const FString& RepresentationID)
+void FManifestMPEGAudioInternal::FPlayPeriodMPEGAudio::GetAverageSegmentDuration(FTimeValue& OutAverageSegmentDuration, const FString& AdaptationSetID, const FString& RepresentationID)
 {
 	TSharedPtrTS<FTimelineAssetMPEGAudio> ma = MediaAsset.Pin();
 	if (ma.IsValid())
 	{
-		ma->GetSegmentInformation(OutSegmentInformation, OutAverageSegmentDuration, CurrentSegment, LookAheadTime, AdaptationSetID, RepresentationID);
+		ma->GetAverageSegmentDuration(OutAverageSegmentDuration, AdaptationSetID, RepresentationID);
 	}
 }
 
@@ -937,6 +930,7 @@ IManifest::FResult FManifestMPEGAudioInternal::FTimelineAssetMPEGAudio::GetStart
 				TSharedPtrTS<FStreamSegmentRequestMPEGAudio> req(new FStreamSegmentRequestMPEGAudio);
 				OutSegment = req;
 				req->MediaAsset = SharedThis(this);
+				check(StartTime.IsValid() && PlayRangeEnd.IsValid());
 				req->FirstPTS = StartTime;
 				req->EarliestPTS = StartTime;
 				req->LastPTS = PlayRangeEnd;
@@ -1059,17 +1053,10 @@ IManifest::FResult FManifestMPEGAudioInternal::FTimelineAssetMPEGAudio::GetLoopi
 }
 
 
-void FManifestMPEGAudioInternal::FTimelineAssetMPEGAudio::GetSegmentInformation(TArray<IManifest::IPlayPeriod::FSegmentInformation>& OutSegmentInformation, FTimeValue& OutAverageSegmentDuration, TSharedPtrTS<const IStreamSegment> CurrentSegment, const FTimeValue& LookAheadTime, const FString& AdaptationSetID, const FString& RepresentationID)
+void FManifestMPEGAudioInternal::FTimelineAssetMPEGAudio::GetAverageSegmentDuration(FTimeValue& OutAverageSegmentDuration, const FString& AdaptationSetID, const FString& RepresentationID)
 {
-	SCOPE_CYCLE_COUNTER(STAT_ElectraPlayer_MPEGAudio_GetSegmentInformation);
-	CSV_SCOPED_TIMING_STAT(ElectraPlayer, MPEGAudio_GetSegmentInformation);
-
 	// This is not expected to be called. And if it does we return a dummy entry.
-	OutAverageSegmentDuration.SetFromSeconds(60.0);
-	OutSegmentInformation.Empty();
-	IManifest::IPlayPeriod::FSegmentInformation& si = OutSegmentInformation.AddDefaulted_GetRef();
-	si.ByteSize = 16384;
-	si.Duration.SetFromSeconds(1.0);
+	OutAverageSegmentDuration.SetFromSeconds(5.0);
 }
 
 FErrorDetail FManifestMPEGAudioInternal::FAdaptationSetMPEGAudio::CreateFrom(const FMPEGAudioInfoHeader& InHeader, const FString& URL)
@@ -1080,7 +1067,7 @@ FErrorDetail FManifestMPEGAudioInternal::FAdaptationSetMPEGAudio::CreateFrom(con
 	{
 		CodecRFC6381 = Representation->GetCodecInformation().GetCodecSpecifierRFC6381();
 		UniqueIdentifier = Representation->GetUniqueIdentifier();
-		Language = TEXT("und");
+		BCP47::ParseRFC5646Tag(LanguageTag, Representation->GetLanguage());
 		bIsLivecast = InHeader.bIsLive;
 	}
 	return err;
@@ -1113,6 +1100,18 @@ FErrorDetail FManifestMPEGAudioInternal::FRepresentationMPEGAudio::CreateFrom(co
 	else
 	{
 		Name = TEXT("Unknown");
+	}
+	
+	// Language?
+	if (InHeader.ID3v2.IsValid() && InHeader.ID3v2->HaveTag(Utils::Make4CC('T','L','A','N')))
+	{
+		MPEG::FID3V2Metadata::FItem TLan;
+		InHeader.ID3v2->GetTag(TLan, Utils::Make4CC('T','L','A','N'));
+		Language639_2 = TLan.Value.GetValue<FString>();
+	}
+	else
+	{
+		Language639_2 = TEXT("und");
 	}
 
 	Bitrate = InHeader.AverageBitrate ? InHeader.AverageBitrate : InHeader.Bitrate;

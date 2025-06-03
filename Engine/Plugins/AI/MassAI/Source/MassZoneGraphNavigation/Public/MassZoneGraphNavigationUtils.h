@@ -2,7 +2,10 @@
 
 #pragma once
 
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "MassEntityTypes.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "MassEntityHandle.h"
 
 struct FZoneGraphShortPathRequest;
 struct FMassZoneGraphCachedLaneFragment;
@@ -24,9 +27,9 @@ namespace UE::MassNavigation
 											 const FZoneGraphShortPathRequest& PathRequest,
 											 const float AgentRadius,
 											 const float DesiredSpeed,
-											 FMassMoveTargetFragment& MoveTarget,
-											 FMassZoneGraphShortPathFragment& ShortPath,
-											 FMassZoneGraphCachedLaneFragment& CachedLane);
+											 FMassMoveTargetFragment& InOutMoveTarget,
+											 FMassZoneGraphShortPathFragment& OutShortPath,
+											 FMassZoneGraphCachedLaneFragment& OutCachedLane);
 
 	MASSZONEGRAPHNAVIGATION_API bool ActivateActionStand(const UWorld& World,
 											  const UObject* Requester,

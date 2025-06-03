@@ -2,6 +2,7 @@
 
 #include "Sections/MovieSceneSkeletalAnimationSection.h"
 #include "Channels/MovieSceneChannelProxy.h"
+#include "Decorations/IMovieSceneChannelDecoration.h"
 #include "Animation/AnimSequence.h"
 #include "AnimSequencerInstanceProxy.h"
 #include "Logging/MessageLog.h"
@@ -20,6 +21,7 @@
 #include "Sections/MovieSceneSectionTimingParameters.h"
 #include "Variants/MovieSceneTimeWarpGetter.h"
 #include "Systems/MovieSceneSkeletalAnimationSystem.h"
+#include "Decorations/MovieSceneLanguagePreviewDecoration.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MovieSceneSkeletalAnimationSection)
 
@@ -48,16 +50,22 @@ FMovieSceneSkeletalAnimationParams::FMovieSceneSkeletalAnimationParams()
 	bSkipAnimNotifiers = false;
 	bForceCustomMode = false;
 	SwapRootBone = ESwapRootBone::SwapRootBone_None;
+	bLinearPlaybackWhenScaled = false;
 }
 
-FMovieSceneSequenceTransform FMovieSceneSkeletalAnimationParams::MakeTransform(const FFrameRate& OuterFrameRate, const TRange<FFrameNumber>& OuterRange) const
+FMovieSceneSequenceTransform FMovieSceneSkeletalAnimationParams::MakeTransform(const FFrameRate& OuterFrameRate, const TRange<FFrameNumber>& OuterRange, UAnimSequenceBase* OverrideSequence) const
 {
-	if (!Animation)
+	if (!OverrideSequence)
+	{
+		OverrideSequence = Animation;
+	}
+
+	if (!OverrideSequence)
 	{
 		return FMovieSceneSequenceTransform();
 	}
 
-	const double SequenceLength = GetSequenceLength();
+	const double SequenceLength = OverrideSequence->GetPlayLength();
 	const FFrameTime AnimationLength = SequenceLength * OuterFrameRate;
 	const int32 LengthInFrames = AnimationLength.FrameNumber.Value + (int)(AnimationLength.GetSubFrame() + 0.5f) + 1;
 
@@ -73,19 +81,19 @@ FMovieSceneSequenceTransform FMovieSceneSkeletalAnimationParams::MakeTransform(c
 		bReverse
 	};
 
-	return TimingParams.MakeTransform(OuterFrameRate, OuterRange, SequenceLength, Animation->RateScale);
+	return TimingParams.MakeTransform(OuterFrameRate, OuterRange, SequenceLength, OverrideSequence->RateScale);
 }
 
-double FMovieSceneSkeletalAnimationParams::MapTimeToAnimation(const UMovieSceneSection* InSection, FFrameTime InPosition, FFrameRate InFrameRate) const
+double FMovieSceneSkeletalAnimationParams::MapTimeToAnimation(const UMovieSceneSection* InSection, FFrameTime InPosition, FFrameRate InFrameRate, UAnimSequenceBase* OverrideSequence) const
 {
 	const FFrameNumber SectionStartTime = InSection->GetInclusiveStartFrame();
 	const FFrameNumber SectionEndTime = InSection->GetExclusiveEndFrame();
-	return MapTimeToAnimation(SectionStartTime, SectionEndTime, InPosition, InFrameRate);
+	return MapTimeToAnimation(SectionStartTime, SectionEndTime, InPosition, InFrameRate, OverrideSequence);
 }
 
-double FMovieSceneSkeletalAnimationParams::MapTimeToAnimation(FFrameNumber InSectionStartTime, FFrameNumber InSectionEndTime, FFrameTime InPosition, FFrameRate InFrameRate) const
+double FMovieSceneSkeletalAnimationParams::MapTimeToAnimation(FFrameNumber InSectionStartTime, FFrameNumber InSectionEndTime, FFrameTime InPosition, FFrameRate InFrameRate, UAnimSequenceBase* OverrideSequence) const
 {
-	return MakeTransform(InFrameRate, TRange<FFrameNumber>(InSectionStartTime, InSectionEndTime)).TransformTime(InPosition).AsDecimal();
+	return MakeTransform(InFrameRate, TRange<FFrameNumber>(InSectionStartTime, InSectionEndTime), OverrideSequence).TransformTime(InPosition).AsDecimal();
 }
 
 UMovieSceneSkeletalAnimationSection::UMovieSceneSkeletalAnimationSection( const FObjectInitializer& ObjectInitializer )
@@ -121,7 +129,21 @@ UMovieSceneSkeletalAnimationSection::UMovieSceneSkeletalAnimationSection( const 
 	bMatchRotationPitch = false;
 	bMatchIncludeZHeight = false;
 	bDebugForceTickPose = false;
+
+	MixedAnimationTarget = TInstancedStruct<FMovieSceneMixedAnimationTarget>::Make();
 }
+
+UAnimSequenceBase* UMovieSceneSkeletalAnimationSection::GetAnimation() const
+{
+	return Params.Animation;
+}
+
+
+UAnimSequenceBase* UMovieSceneSkeletalAnimationSection::GetPlaybackAnimation() const
+{
+	return UMovieSceneLanguagePreviewDecoration::FindLocalizedAsset(Params.Animation, this);
+}
+
 
 EMovieSceneChannelProxyType UMovieSceneSkeletalAnimationSection::CacheChannelProxy()
 {
@@ -135,6 +157,16 @@ EMovieSceneChannelProxyType UMovieSceneSkeletalAnimationSection::CacheChannelPro
 			Custom->PopulateChannelProxy(Channels, UMovieSceneTimeWarpGetter::EAllowTopLevelChannels::No);
 		}
 	}
+
+	for (UObject* Decoration : GetDecorations())
+	{
+		if (IMovieSceneChannelDecoration* ChannelDecoration = Cast<IMovieSceneChannelDecoration>(Decoration))
+		{
+			// Result doesn't matter because we always return EMovieSceneChannelProxyType::Dynamic anyway
+			ChannelDecoration->PopulateChannelProxy(Channels);
+		}
+	}
+
 
 
 #if WITH_EDITOR
@@ -305,23 +337,22 @@ TOptional<TRange<FFrameNumber> > UMovieSceneSkeletalAnimationSection::GetAutoSiz
 {
 	if (UMovieScene* MovieScene = GetTypedOuter<UMovieScene>())
 	{
-		FFrameRate FrameRate = MovieScene->GetTickResolution();
-		FMovieSceneInverseSequenceTransform InnerToOuterTransform = Params.MakeTransform(FrameRate, GetRange()).Inverse();
+		FFrameRate TickResolution = MovieScene->GetTickResolution();
+		FMovieSceneInverseSequenceTransform InnerToOuterTransform = Params.MakeTransform(TickResolution, GetRange()).Inverse();
+		
+		FFrameTime AnimationLength = Params.GetSequenceLength() * TickResolution;
+		int32 IFrameNumber = AnimationLength.FrameNumber.Value + static_cast<int32>(AnimationLength.GetSubFrame() + 0.5f) + 1;
 
-		FFrameTime InnerStartTime = FFrameTime::FromDecimal((Params.StartFrameOffset + Params.FirstLoopStartFrameOffset) / FrameRate);
-		FFrameTime InnerEndTime   = FFrameTime::FromDecimal(Params.GetSequenceLength() - (Params.EndFrameOffset / FrameRate));
+		FFrameTime InnerStartTime = Params.StartFrameOffset + Params.FirstLoopStartFrameOffset;
+		FFrameTime InnerEndTime = IFrameNumber - Params.EndFrameOffset;
 
-		TOptional<FFrameTime> OuterStartTime = InnerToOuterTransform.TryTransformTime(InnerStartTime);
-		TOptional<FFrameTime> OuterEndTime   = InnerToOuterTransform.TryTransformTime(InnerEndTime);
+		const FFrameTime OuterStartTime = InnerToOuterTransform.TryTransformTime(InnerStartTime).Get(InnerStartTime);
+		const FFrameTime OuterEndTime = InnerToOuterTransform.TryTransformTime(InnerEndTime).Get(InnerEndTime);
 
-		if (OuterStartTime && OuterEndTime)
-		{
-			return TRange<FFrameNumber>(OuterStartTime.GetValue().FrameNumber, OuterEndTime.GetValue().FrameNumber + 1);
-		}
+		return TRange<FFrameNumber>(GetInclusiveStartFrame(), GetInclusiveStartFrame() + (OuterEndTime - OuterStartTime).FrameNumber);
 	}
 	return TOptional<TRange<FFrameNumber>>();
 }
-
 
 void UMovieSceneSkeletalAnimationSection::TrimSection(FQualifiedFrameTime TrimTime, bool bTrimLeft, bool bDeleteKeys)
 {
@@ -349,7 +380,7 @@ UMovieSceneSection* UMovieSceneSkeletalAnimationSection::SplitSection(FQualified
 
 	TOptional<FTransform> RootTransform;
 	FName BoneName;
-	UMovieSceneSkeletalAnimationTrack* Track = GetTypedOuter<UMovieSceneSkeletalAnimationTrack>();
+	UMovieSceneCommonAnimationTrack* Track = GetTypedOuter<UMovieSceneCommonAnimationTrack>();
 	//if we are doing root motion then get the BoneName 
 	if (Track)
 	{
@@ -486,6 +517,11 @@ FMovieSceneTimeWarpVariant* UMovieSceneSkeletalAnimationSection::GetTimeWarp()
 	return &Params.PlayRate;
 }
 
+UObject* UMovieSceneSkeletalAnimationSection::GetSourceObject() const
+{
+	return Params.Animation;
+}
+
 void UMovieSceneSkeletalAnimationSection::ImportEntityImpl(UMovieSceneEntitySystemLinker* EntityLinker, const FEntityImportParams& InParams, FImportedEntity* OutImportedEntity)
 {
 	using namespace UE::MovieScene;
@@ -494,6 +530,7 @@ void UMovieSceneSkeletalAnimationSection::ImportEntityImpl(UMovieSceneEntitySyst
 	const FMovieSceneTracksComponentTypes* TrackComponents = FMovieSceneTracksComponentTypes::Get();
 
 	const FGuid ObjectBindingID = InParams.GetObjectBindingID();
+	const bool bIsAdditive = Params.Animation->IsValidAdditive();
 
 	if (!ObjectBindingID.IsValid())
 	{
@@ -508,7 +545,18 @@ void UMovieSceneSkeletalAnimationSection::ImportEntityImpl(UMovieSceneEntitySyst
 		.Add(BuiltInComponents->GenericObjectBinding, ObjectBindingID)
 		.Add(BuiltInComponents->BoundObjectResolver, UMovieSceneSkeletalAnimationSystem::ResolveSkeletalMeshComponentBinding)
 		.AddConditional(BuiltInComponents->WeightChannel, &Params.Weight, Params.Weight.HasAnyData())
+		.AddTagConditional(BuiltInComponents->Tags.AdditiveAnimation, bIsAdditive)
 	);
+}
+
+bool UMovieSceneSkeletalAnimationSection::PopulateEvaluationFieldImpl(const TRange<FFrameNumber>& EffectiveRange, const FMovieSceneEvaluationFieldEntityMetaData& InMetaData, FMovieSceneEntityComponentFieldBuilder* OutFieldBuilder)
+{
+	if (!Params.Animation)
+	{
+		return true;
+	}
+
+	return false;
 }
 
 #if WITH_EDITOR
@@ -584,7 +632,7 @@ void UMovieSceneSkeletalAnimationSection::GetRootMotion(FFrameTime CurrentTime, 
 {
 	if (GetRootMotionParams())
 	{
-		if (UMovieSceneSkeletalAnimationTrack* Track = GetTypedOuter<UMovieSceneSkeletalAnimationTrack>())
+		if (UMovieSceneCommonAnimationTrack* Track = GetTypedOuter<UMovieSceneCommonAnimationTrack>())
 		{
 			OutRootMotionParams.Transform = Track->GetRootMotion(CurrentTime);
 			OutRootMotionParams.ChildBoneIndex = TempRootBoneIndex.IsSet() ? TempRootBoneIndex.GetValue() : INDEX_NONE;
@@ -607,7 +655,7 @@ bool UMovieSceneSkeletalAnimationSection::GetRootMotionVelocity(FFrameTime Previ
 		//mz todo need to get the starting value.
 		float PreviousTimeSeconds = static_cast<float>(MapTimeToAnimation(PreviousTime, FrameRate));
 		float CurrentTimeSeconds  = static_cast<float>(MapTimeToAnimation(CurrentTime, FrameRate));
-		OutVelocity = AnimSequence->ExtractRootMotionFromRange(PreviousTimeSeconds, CurrentTimeSeconds);
+		OutVelocity = AnimSequence->ExtractRootMotionFromRange(PreviousTimeSeconds, CurrentTimeSeconds, FAnimExtractContext());
 		return true;
 	}
 	return false;
@@ -615,7 +663,7 @@ bool UMovieSceneSkeletalAnimationSection::GetRootMotionVelocity(FFrameTime Previ
 
 FMovieSceneSkeletalAnimRootMotionTrackParams*  UMovieSceneSkeletalAnimationSection::GetRootMotionParams() const
 {
-	UMovieSceneSkeletalAnimationTrack* Track = GetTypedOuter<UMovieSceneSkeletalAnimationTrack>();
+	UMovieSceneCommonAnimationTrack* Track = GetTypedOuter<UMovieSceneCommonAnimationTrack>();
 	if (Track)
 	{
 		return &Track->RootMotionParams;
@@ -630,7 +678,7 @@ int32 UMovieSceneSkeletalAnimationSection::SetBoneIndexForRootMotionCalculations
 		TempRootBoneIndex.Reset();
 		return 0;
 	}
-	else if (UAnimSequence* AnimSequence = Cast<UAnimSequence>(Params.Animation))
+	else if (const UAnimSequence* AnimSequence = Cast<UAnimSequence>(Params.Animation))
 	{
 		if (TempRootBoneIndex.IsSet() == false || TempRootBoneIndex.GetValue() == INDEX_NONE)
 		{
@@ -669,7 +717,8 @@ int32 UMovieSceneSkeletalAnimationSection::SetBoneIndexForRootMotionCalculations
 				}
 			}
 #else
-			const TArray<FTrackToSkeletonMap>& BoneMappings = AnimSequence->GetCompressedTrackToSkeletonMapTable();
+			UAnimSequence::FScopedCompressedAnimSequence CompressedData = AnimSequence->GetCompressedData();
+			const TArray<FTrackToSkeletonMap>& BoneMappings = CompressedData.Get().CompressedTrackToSkeletonMapTable;
 			const int32 NumTracks = BoneMappings.Num();
 			for (int32 TrackIndex = 0; TrackIndex < NumTracks; ++TrackIndex)
 			{
@@ -690,9 +739,7 @@ int32 UMovieSceneSkeletalAnimationSection::SetBoneIndexForRootMotionCalculations
 						for (int32 Index = 0; Index < NumFrames; ++Index)
 						{
 							const double Pos = FMath::Clamp(AnimSequence->GetSamplingFrameRate().AsSeconds(Index), 0.0, AnimSequence->GetPlayLength());
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-							AnimSequence->GetBoneTransform(Transform, TrackIndex, Pos, false);
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+							AnimSequence->GetBoneTransform(Transform, FSkeletonPoseBoneIndex(BoneTreeIndex), FAnimExtractContext(Pos), false);
 							if (Transform.Equals(FTransform::Identity) == false)
 							{
 								TempRootBoneIndex = BoneTreeIndex;
@@ -719,7 +766,7 @@ FTransform UMovieSceneSkeletalAnimationSection::GetRootMotionStartOffset() const
 	{
 		UMovieScene* MovieScene = GetTypedOuter<UMovieScene>();
 		const double StartSeconds = MovieScene ? (MapTimeToAnimation(FFrameNumber(0), MovieScene->GetTickResolution())): 0.0;
-		return AnimSequence->ExtractRootTrackTransform(StartSeconds, nullptr);
+		return AnimSequence->ExtractRootTrackTransform(FAnimExtractContext(StartSeconds), nullptr);
 	}
 	return FTransform::Identity;;
 }
@@ -757,8 +804,8 @@ bool UMovieSceneSkeletalAnimationSection::GetRootMotionTransform(FAnimationPoseD
 		}
 		else //not set then just use root.
 		{
-			StartBoneTransform = AnimSequence->ExtractRootTrackTransform(StartSeconds, nullptr);
-			InOutParams.OutPoseTransform = AnimSequence->ExtractRootTrackTransform(CurrentTimeSeconds, nullptr);
+			StartBoneTransform = AnimSequence->ExtractRootTrackTransform(FAnimExtractContext(StartSeconds), nullptr);
+			InOutParams.OutPoseTransform = AnimSequence->ExtractRootTrackTransform(FAnimExtractContext(CurrentTimeSeconds), nullptr);
 		}
 		//note though we don't support mesh space addtive just local additive it will still work the same here for the root so 
 		if (!InOutParams.bOutIsAdditive)
@@ -790,7 +837,7 @@ bool UMovieSceneSkeletalAnimationSection::GetRootMotionTransform(FAnimationPoseD
 
 void UMovieSceneSkeletalAnimationSection::MultiplyOutInverseOnNextClips(FVector PreviousMatchedLocationOffset, FRotator PreviousMatchedRotationOffset)
 {
-	UMovieSceneSkeletalAnimationTrack* Track = GetTypedOuter<UMovieSceneSkeletalAnimationTrack>();
+	UMovieSceneCommonAnimationTrack* Track = GetTypedOuter<UMovieSceneCommonAnimationTrack>();
 	if (Track)
 	{
 		bool bMultiplyOutInverse = false;
@@ -844,7 +891,7 @@ void UMovieSceneSkeletalAnimationSection::MatchSectionByBoneTransform(USkeletalM
 	const FName& BoneName)
 {
 	MatchedBoneName = BoneName;
-	UMovieSceneSkeletalAnimationTrack* Track = GetTypedOuter<UMovieSceneSkeletalAnimationTrack>();
+	UMovieSceneCommonAnimationTrack* Track = GetTypedOuter<UMovieSceneCommonAnimationTrack>();
 	if (Track)
 	{
 		FTransform DiffTransform;

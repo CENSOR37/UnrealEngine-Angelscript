@@ -10,16 +10,14 @@
 #include "VulkanConfiguration.h"
 #include "VulkanBarriers.h"
 
-extern int32 GVulkanProfileCmdBuffers;
-extern int32 GVulkanUseCmdBufferTimingForGPUTime;
-
 class FVulkanDevice;
 class FVulkanCommandBufferPool;
-class FVulkanCommandBufferManager;
+class FVulkanContextCommon;
 class FVulkanRenderTargetLayout;
 class FVulkanQueue;
 class FVulkanDescriptorPoolSetContainer;
-class FVulkanGPUTiming;
+class FVulkanQueryPool;
+struct FVulkanBeginRenderPassInfo;
 
 namespace VulkanRHI
 {
@@ -27,144 +25,64 @@ namespace VulkanRHI
 	class FSemaphore;
 }
 
-class FVulkanCmdBuffer
+enum class EVulkanCommandBufferType : uint8
+{
+	Primary,
+	Secondary,
+	Count
+};
+
+class FVulkanCommandBuffer
 {
 protected:
-	friend class FVulkanCommandBufferManager;
 	friend class FVulkanCommandBufferPool;
 	friend class FVulkanQueue;
 
-	FVulkanCmdBuffer(FVulkanDevice* InDevice, FVulkanCommandBufferPool* InCommandBufferPool, bool bInIsUploadOnly);
-	~FVulkanCmdBuffer();
+	FVulkanCommandBuffer(FVulkanDevice& InDevice, FVulkanCommandBufferPool& InCommandBufferPool);
+	~FVulkanCommandBuffer();
 
 public:
-	FVulkanCommandBufferPool* GetOwner()
-	{
-		return CommandBufferPool;
-	}
-
-	FVulkanDevice* GetDevice()
-	{
-		return Device;
-	}
-
-	bool IsUniformBufferBarrierAdded() const
-	{
-		return bIsUniformBufferBarrierAdded;
-	}
-
-	inline bool IsInsideRenderPass() const
+	bool IsInsideRenderPass() const
 	{
 		return State == EState::IsInsideRenderPass;
 	}
 
-	inline bool IsOutsideRenderPass() const
+	bool IsOutsideRenderPass() const
 	{
 		return State == EState::IsInsideBegin;
 	}
 
-	inline bool HasBegun() const
+	bool HasBegun() const
 	{
 		return State == EState::IsInsideBegin || State == EState::IsInsideRenderPass;
 	}
 
-	inline bool HasEnded() const
+	bool HasEnded() const
 	{
 		return State == EState::HasEnded;
 	}
 
-	inline bool IsSubmitted() const
+	bool IsSubmitted() const
 	{
 		return State == EState::Submitted;
 	}
 
-	inline bool IsAllocated() const
+	bool IsAllocated() const
 	{
 		return State != EState::NotAllocated;
 	}
 
-	inline VkCommandBuffer GetHandle()
+	VkCommandBuffer GetHandle() const
 	{
 		return CommandBufferHandle;
 	}
 
-	inline volatile uint64 GetFenceSignaledCounter() const
-	{
-		return FenceSignaledCounter;
-	}
+	EVulkanCommandBufferType GetCommandBufferType() const;
 
-	//#todo-rco: Temp to help find out where the crash is coming from!
-	inline volatile uint64 GetFenceSignaledCounterA() const
-	{
-		return FenceSignaledCounter;
-	}
+	void SetSubmitted();
 
-	inline volatile uint64 GetFenceSignaledCounterB() const
-	{
-		return FenceSignaledCounter;
-	}
-
-	inline volatile uint64 GetFenceSignaledCounterC() const
-	{
-		return FenceSignaledCounter;
-	}
-
-	inline volatile uint64 GetFenceSignaledCounterD() const
-	{
-		return FenceSignaledCounter;
-	}
-
-	inline volatile uint64 GetFenceSignaledCounterE() const
-	{
-		return FenceSignaledCounter;
-	}
-
-	inline volatile uint64 GetFenceSignaledCounterF() const
-	{
-		return FenceSignaledCounter;
-	}
-
-	inline volatile uint64 GetFenceSignaledCounterG() const
-	{
-		return FenceSignaledCounter;
-	}
-
-	inline volatile uint64 GetFenceSignaledCounterH() const
-	{
-		return FenceSignaledCounter;
-	}
-
-	inline volatile uint64 GetFenceSignaledCounterI() const
-	{
-		return FenceSignaledCounter;
-	}
-
-	inline volatile uint64 GetSubmittedFenceCounter() const
-	{
-		return SubmittedFenceCounter;
-	}
-
-	inline FVulkanLayoutManager& GetLayoutManager()
-	{
-		return LayoutManager;
-	}
-
-#if (RHI_NEW_GPU_PROFILER == 0)
-	inline bool HasValidTiming() const
-	{
-		return (Timing != nullptr) && (FMath::Abs((int64)FenceSignaledCounter - (int64)LastValidTiming) < 3);
-	}
-#endif
-
-	void VULKANRHI_API AddWaitSemaphore(VkPipelineStageFlags InWaitFlags, VulkanRHI::FSemaphore* InWaitSemaphore)
-	{
-		AddWaitSemaphore(InWaitFlags, MakeArrayView<VulkanRHI::FSemaphore*>(&InWaitSemaphore, 1));
-	}
-
-	void VULKANRHI_API AddWaitSemaphore(VkPipelineStageFlags InWaitFlags, TArrayView<VulkanRHI::FSemaphore*> InWaitSemaphores);
-
-	void Begin();
-	void End();
+	void Begin(FVulkanQueryPool* QueryPool, VkRenderPass RenderPassHandle);
+	void End(FVulkanQueryPool* QueryPool);
 
 	enum class EState : uint8
 	{
@@ -179,257 +97,149 @@ public:
 
 	TArray<VkViewport, TInlineAllocator<2>> CurrentViewports;
 	TArray<VkRect2D, TInlineAllocator<2>> CurrentScissors;
-	uint32 CurrentStencilRef;
-	EState State;
-	uint8 bNeedsDynamicStateSet			: 1;
-	uint8 bHasPipeline					: 1;
-	uint8 bHasViewport					: 1;
-	uint8 bHasScissor					: 1;
-	uint8 bHasStencilRef				: 1;
-	uint8 bIsUploadOnly					: 1;
-	uint8 bIsUniformBufferBarrierAdded	: 1;
+	uint32 CurrentStencilRef = 0;
+	EState State = EState::NotAllocated;
+	uint8 bNeedsDynamicStateSet			: 1 = 1;
+	uint8 bHasPipeline					: 1 = 0;
+	uint8 bHasViewport					: 1 = 0;
+	uint8 bHasScissor					: 1 = 0;
+	uint8 bHasStencilRef				: 1 = 0;
+
+	// Every secondary command buffer executed from this one with tied lifetimes
+	TArray<FVulkanCommandBuffer*> ExecutedSecondaryCommandBuffers;
 
 	// You never want to call Begin/EndRenderPass directly as it will mess up the layout manager.
-	void BeginRenderPass(const FVulkanRenderTargetLayout& Layout, class FVulkanRenderPass* RenderPass, class FVulkanFramebuffer* Framebuffer, const VkClearValue* AttachmentClearValues);
+	void BeginRenderPass(const FVulkanBeginRenderPassInfo& BeginRenderPassInfo, const VkClearValue* AttachmentClearValues);
 	void EndRenderPass();
 
+	// Split barriers
+	void BeginSplitBarrier(VkEvent BarrierEvent, const VkDependencyInfo& DependencyInfo);
+	void EndSplitBarrier(VkEvent BarrierEvent, const VkDependencyInfo& DependencyInfo);
 
-	void BeginUniformUpdateBarrier();
-	void EndUniformUpdateBarrier();
 	//#todo-rco: Hide this
 	FVulkanDescriptorPoolSetContainer* CurrentDescriptorPoolSetContainer = nullptr;
 
 	bool AcquirePoolSetAndDescriptorsIfNeeded(const class FVulkanDescriptorSetsLayout& Layout, bool bNeedDescriptors, VkDescriptorSet* OutDescriptors);
 
-
-	struct PendingQuery
+#if RHI_NEW_GPU_PROFILER
+	template <typename TEventType, typename... TArgs>
+	TEventType& EmplaceProfilerEvent(TArgs&&... Args)
 	{
-		uint64 Index;
-		uint64 Count;
-		VkBuffer BufferHandle;
-		VkQueryPool PoolHandle;
-		bool bBlocking;
-	};
-	void AddPendingTimestampQuery(uint64 Index, uint64 Count, VkQueryPool PoolHandle, VkBuffer BufferHandle, bool bBlocking);
+		TEventType& Data = EventStream.Emplace<TEventType>(Forward<TArgs>(Args)...);
 
-private:
-	FVulkanDevice* Device;
-	VkCommandBuffer CommandBufferHandle;
-	double SubmittedTime = 0.0f;
+		if constexpr (std::is_same_v<UE::RHI::GPUProfiler::FEvent::FBeginWork, TEventType>)
+		{
+			// Store BeginEvents in a separate array as the CPUTimestamp field needs updating at submit time.
+			BeginEvents.Add(&Data);
+		}
 
-	TArray<VkPipelineStageFlags> WaitFlags;
-	TArray<VulkanRHI::FSemaphore*> WaitSemaphores;
-	TArray<VulkanRHI::FSemaphore*> SubmittedWaitSemaphores;
-	TArray<PendingQuery> PendingTimestampQueries;
-
-	void MarkSemaphoresAsSubmitted()
-	{
-		WaitFlags.Reset();
-		// Move to pending delete list
-		SubmittedWaitSemaphores = WaitSemaphores;
-		WaitSemaphores.Reset();
+		return Data;
 	}
 
-	// Do not cache this pointer as it might change depending on VULKAN_REUSE_FENCES
-	VulkanRHI::FFence* Fence;
+	void FlushProfilerEvents(UE::RHI::GPUProfiler::FEventStream& Destination, uint64 CPUTimestamp)
+	{
+		for (UE::RHI::GPUProfiler::FEvent::FBeginWork* BeginEvent : BeginEvents)
+		{
+			checkSlow((BeginEvent->CPUTimestamp == 0) && (BeginEvent->GPUTimestampTOP == UINT64_MAX));
+			BeginEvent->CPUTimestamp = CPUTimestamp;
+		}
+		BeginEvents.Reset();
 
-	// Last value passed after the fence got signaled
-	volatile uint64 FenceSignaledCounter;
-	// Last value when we submitted the cmd buffer; useful to track down if something waiting for the fence has actually been submitted
-	volatile uint64 SubmittedFenceCounter;
-
-	void RefreshFenceStatus();
-	void InitializeTimings(FVulkanCommandListContext* InContext);
-
-	FVulkanCommandBufferPool* CommandBufferPool;
-
-#if (RHI_NEW_GPU_PROFILER == 0)
-	FVulkanGPUTiming* Timing;
+		Destination.Append(MoveTemp(EventStream));
+	}
+#else
+	uint64 GetBusyCycles() const
+	{
+		if (EndTimestamp > StartTimestamp)
+		{
+			return (EndTimestamp - StartTimestamp);
+		}
+		return 0;
+	}
 #endif
-	uint64 LastValidTiming;
+
+	// Public immutable reference to be accessed directly
+	FVulkanDevice& Device;
+
+private:
+	VkCommandBuffer CommandBufferHandle = VK_NULL_HANDLE;
+	double SubmittedTime = 0.0f;
+
+	void Reset();
+
+	FVulkanCommandBufferPool& CommandBufferPool;
+
+	TArray<VkEvent> EndedBarrierEvents;
 
 	void AcquirePoolSetContainer();
 
 	void AllocMemory();
 	void FreeMemory();
 
-	FVulkanLayoutManager LayoutManager;
+#if RHI_NEW_GPU_PROFILER
+	UE::RHI::GPUProfiler::FEventStream EventStream;
+	TArray<UE::RHI::GPUProfiler::FEvent::FBeginWork*, TInlineAllocator<8>> BeginEvents;
+#else
+	uint64 StartTimestamp = 0;
+	uint64 EndTimestamp = 0;
+#endif
 
 public:
 	//#todo-rco: Hide this
 	TMap<uint32, class FVulkanTypedDescriptorPoolSet*> TypedDescriptorPoolSets;
 
 	friend class FVulkanDynamicRHI;
-	friend class FVulkanLayoutManager;
+	friend FVulkanContextCommon;
 };
 
 class FVulkanCommandBufferPool
 {
 public:
-	FVulkanCommandBufferPool(FVulkanDevice* InDevice, FVulkanCommandBufferManager& InMgr);
+	FVulkanCommandBufferPool(FVulkanDevice& InDevice, FVulkanQueue& InQueue, EVulkanCommandBufferType InCommandBufferType);
 	~FVulkanCommandBufferPool();
 
-	void RefreshFenceStatus(FVulkanCmdBuffer* SkipCmdBuffer = nullptr);
-
-	inline VkCommandPool GetHandle() const
+	VkCommandPool GetHandle() const
 	{
 		return Handle;
 	}
 
-	inline FCriticalSection* GetCS()
+	FCriticalSection* GetCS()
 	{
 		return &CS;
 	}
 
-	void FreeUnusedCmdBuffers(FVulkanQueue* Queue, bool bTrimMemory);
-
-	inline FVulkanCommandBufferManager& GetMgr()
-	{
-		return Mgr;
-	}
-
-private:
-	VkCommandPool Handle;
-
-	TArray<FVulkanCmdBuffer*> CmdBuffers;
-	TArray<FVulkanCmdBuffer*> FreeCmdBuffers;
-
-	FCriticalSection CS;
-	FVulkanDevice* Device;
-
-	FVulkanCommandBufferManager& Mgr;
-
-	FVulkanCmdBuffer* Create(bool bIsUploadOnly);
-
-
-	void Create(uint32 QueueFamilyIndex);
-	friend class FVulkanCommandBufferManager;
-};
-
-class FVulkanCommandBufferManager
-{
-public:
-	FVulkanCommandBufferManager(FVulkanDevice* InDevice, FVulkanCommandListContext* InContext);
-	~FVulkanCommandBufferManager();
-
-	void Init(FVulkanCommandListContext* InContext);
-
-	inline FVulkanCmdBuffer* GetActiveCmdBuffer()
-	{
-		if (UploadCmdBuffer)
-		{
-			SubmitUploadCmdBuffer();
-		}
-
-		return ActiveCmdBuffer;
-	}
-
-	inline FVulkanCmdBuffer* GetActiveCmdBufferDirect()
-	{
-		return ActiveCmdBuffer;
-	}
-
-
-	inline bool HasPendingUploadCmdBuffer() const
-	{
-		return UploadCmdBuffer != nullptr;
-	}
-
-	inline bool HasPendingActiveCmdBuffer() const
-	{
-		return ActiveCmdBuffer != nullptr;
-	}
-
-	VULKANRHI_API FVulkanCmdBuffer* GetUploadCmdBuffer();
-
-	VULKANRHI_API void SubmitUploadCmdBuffer(uint32 NumSignalSemaphores = 0, VkSemaphore* SignalSemaphores = nullptr);
-
-	void SubmitActiveCmdBuffer(TArrayView<VulkanRHI::FSemaphore*> SignalSemaphores);
-
-	void SubmitActiveCmdBuffer()
-	{
-		SubmitActiveCmdBuffer(MakeArrayView<VulkanRHI::FSemaphore*>(nullptr, 0));
-	}
-
-	void SubmitActiveCmdBuffer(VulkanRHI::FSemaphore* SignalSemaphore)
-	{
-		SubmitActiveCmdBuffer(MakeArrayView<VulkanRHI::FSemaphore*>(&SignalSemaphore, 1));
-	}
-
-	/** Regular SACB() expects not-ended and would rotate the command buffer immediately, but Present has a special logic */
-	void SubmitActiveCmdBufferFromPresent(VulkanRHI::FSemaphore* SignalSemaphore = nullptr);
-
-	void WaitForCmdBuffer(FVulkanCmdBuffer* CmdBuffer, float TimeInSecondsToWait = 10.0f);
-
-
-	void AddQueryPoolForReset(VkQueryPool Pool, uint32 Size);
-	void FlushResetQueryPools();
-
-	// Update the fences of all cmd buffers except SkipCmdBuffer
-	void RefreshFenceStatus(FVulkanCmdBuffer* SkipCmdBuffer = nullptr)
-	{
-		Pool.RefreshFenceStatus(SkipCmdBuffer);
-	}
-
-	void PrepareForNewActiveCommandBuffer();
-
-	inline VkCommandPool GetHandle() const
-	{
-		return Pool.GetHandle();
-	}
-
-#if (RHI_NEW_GPU_PROFILER == 0)
-	uint32 CalculateGPUTime();
-#endif
-
-	void FreeUnusedCmdBuffers(bool bTrimMemory);
-
-	inline FVulkanCommandListContext* GetCommandListContext()
-	{
-		return Context;
-	}
-
-	inline FVulkanQueue* GetQueue()
+	FVulkanQueue& GetQueue()
 	{
 		return Queue;
 	}
 
-	inline void NotifyDeletedImage(VkImage Image)
+	EVulkanCommandBufferType GetCommandBufferType() const
 	{
-		if (UploadCmdBuffer)
-		{
-			UploadCmdBuffer->GetLayoutManager().NotifyDeletedImage(Image);
-		}
-		if (ActiveCmdBuffer)
-		{
-			ActiveCmdBuffer->GetLayoutManager().NotifyDeletedImage(Image);
-		}
+		return CommandBufferType;
 	}
 
+	void FreeUnusedCmdBuffers(FVulkanQueue* Queue, bool bTrimMemory);
+
 private:
-	struct FQueryPoolReset
-	{
-		VkQueryPool Pool; 
-		uint32 Size;
-	};
-	
-	FVulkanDevice* Device;
-	FVulkanCommandListContext* Context;
-	FVulkanCommandBufferPool Pool;
-	FVulkanQueue* Queue;
-	FVulkanCmdBuffer* ActiveCmdBuffer;
-	FVulkanCmdBuffer* UploadCmdBuffer;
-	TArray<FQueryPoolReset> PoolResets;
+	FVulkanDevice& Device;
+	FVulkanQueue& Queue;
 
-	/** This semaphore is used to prevent overlaps between the (current) graphics cmdbuf and next upload cmdbuf. */
-	VulkanRHI::FSemaphore* ActiveCmdBufferSemaphore;
+	const EVulkanCommandBufferType CommandBufferType;
 
-	/** Holds semaphores associated with the recent upload cmdbuf(s) - waiting to be added to the next graphics cmdbuf as WaitSemaphores. */
-	TArray<VulkanRHI::FSemaphore*> RenderingCompletedSemaphores;
-	
-	/** This semaphore is used to prevent overlaps between (current) upload cmdbuf and next graphics cmdbuf. */
-	VulkanRHI::FSemaphore* UploadCmdBufferSemaphore;
-	
-	/** Holds semaphores associated with the recent upload cmdbuf(s) - waiting to be added to the next graphics cmdbuf as WaitSemaphores. */
-	TArray<VulkanRHI::FSemaphore*> UploadCompletedSemaphores;
+	VkCommandPool Handle = VK_NULL_HANDLE;
+
+	TArray<FVulkanCommandBuffer*> CmdBuffers;
+	TArray<FVulkanCommandBuffer*> FreeCmdBuffers;
+
+	FCriticalSection CS;
+
+	FVulkanCommandBuffer* Create();
+
+	friend FVulkanContextCommon;
 };
+
+
+inline EVulkanCommandBufferType FVulkanCommandBuffer::GetCommandBufferType() const
+{
+	return CommandBufferPool.GetCommandBufferType();
+}

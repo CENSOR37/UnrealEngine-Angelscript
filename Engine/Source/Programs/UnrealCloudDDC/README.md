@@ -25,7 +25,8 @@ Unreal Cloud DDC can signficantly help teams speed up their cook processes in th
   - [Health Checks](#health-checks)
 - [Authentication](#authentication)
   - [IdentityProvider setup](#identityprovider-setup)
-  - [Namespace access](#namespace-access)
+  - [Namespace access (legacy setup)](#namespace-access-legacy-setup)
+  - [ACL Policies](#acl-policies)
 - [Common Configuration](#common-configuration)
   - [DDC](#ddc)
   - [Oplogs](#oplogs)
@@ -153,7 +154,9 @@ We recommend naming your scheme `Bearer` if its your first and only scheme. You 
 
 The implementation field is usually `JWTBearer` but we do offer a `Okta` if you are using Okta with custom auth servers, for Okta using the org auth server you will need to use `JWTBearer` as well.
 
-## Namespace access
+## Namespace access (legacy setup)
+
+This section refers to the legacy way of setting up access control whithin Cloud DDC which only supports access control for global actions and namespaces (not buckets). Some APIs still use this but its being phased out.
 
 Access to operations within UnrealCloudDDC is controlled using a set of actions:
 ```
@@ -214,6 +217,113 @@ namespace:
 If you specify multiple claims in the claims array these are ANDed together thus requiring all the claims. A claim statement like `A=B` requires claim `A` to have value `B` (or contain value `B` in the case of a array).
 You can also specify the `*` claim which grants access for any valid token no matter which claims it has, this is mostly for debug / testing scenarios and shouldnt be used for production data.
 
+## ACL Policies
+This section refers to the new way to setup access control that allows for access control on buckets for the apis that support this.
+
+Access to operations within UnrealCloudDDC is controlled using a set of actions:
+```
+    - ReadObject
+    - WriteObject
+    - DeleteObject
+    - EnumerateBucket
+    - DeleteBucket
+    - DeleteNamespace
+    - ReadTransactionLog
+    - WriteTransactionLog
+    - AdminAction
+```
+
+These can be assigned to an explicit set of namespaces and / or bucket (not all apis support per bucket access control).
+Example configuration that sets transaction log access for users that have access to it, admin access for admins and then per namespace access.
+
+```
+    policies:
+    - claims:
+      - groups=app-ddc-storage-transactionlog-full
+      actions:
+      - ReadTransactionLog
+      - WriteTransactionLog
+      scope:
+        namespaces:
+        - values: "*"
+        buckets:
+        - values: "*"
+
+    - claims:
+      - groups=app-ddc-storage-ue-generic
+      actions:
+      - ReadObject
+      - WriteObject
+      - EnumerateObject
+      scope:
+        namespaces:
+        - values: 
+          - ue.ddc 
+        buckets:
+        - values: ["*"]
+
+    - claims:
+      - groups=app-ddc-storage-admin
+      scopes:
+        namespaces:
+        - values: 
+          - "*"
+        buckets:
+        - values:
+          - "*"
+      actions:
+      - ReadObject
+      - WriteObject
+      - DeleteObject
+      - DeleteBucket
+      - DeleteNamespace
+      - AdminAction
+
+```
+If you specify multiple claims in the claims array these are ANDed together thus requiring all the claims. A claim statement like `A=B` requires claim `A` to have value `B` (or contain value `B` in the case of a array).
+You can also specify the `*` claim which grants access for any valid token no matter which claims it has, this is mostly for debug / testing scenarios and shouldnt be used for production data.
+
+If you specify multiple values under namespace and/or bucket they are ORed (it matches that list of namespaces and buckets).
+Multiple statments under the namespaces and buckets directly are ANDed (all of them have to be satisfied).
+
+You can also use the `match` and `not` values to create more advanced rules that exclude certain patterns and uses regular expressions to extract only a part of the bucket or namespace.
+
+This is an example of an advanced setup for builds that exclude access to certain platforms (in this example linux is considered a secret platform):
+
+```
+    - claims:
+      - groups=app-ddc-storage-ue-generic
+      scopes:
+        namespaces:
+        - values: 
+          - ue.builds
+        buckets:
+        # access to all buckets except the ones that are secret platforms
+        - values: 
+          - "linux"
+          match: .*\..*\.*\.(.*)
+          not: true
+      actions:
+      - ReadObject
+      - WriteObject
+      - EnumerateObject
+
+    - claims:
+      - groups=app-ddc-storage-ue-platform-linux
+      actions:
+      - ReadObject
+      - WriteObject
+      - EnumerateObject
+      scopes:
+        namespaces:
+        - values: 
+          - ue.builds
+        buckets:
+        - values: 
+          - linux
+          match: .*\..*\.*\.(.*)
+```
+
 # Common Configuration
 Unreal Cloud DDC can be used for multiple types of object storage and the configuration for these different kinds can vary a bit. This section will attempt to document some of the use cases and how to configure it.
 Epic applies a naming convention to namespaces that can be useful to follow, `<project>.<type>` (all lowercase), so a namespace for UE projects would be named `ue.sddc` (sddc stands for structured ddc) and a oplog namespace would be called `ue.oplog`.
@@ -225,11 +335,11 @@ Namespace will share storage amongst all namespaces that share the same storage 
 For DDC there is no need to customize any options in the namespace, everything defaults to a setup that is useful for ddc.
 
 ## Oplogs
-For oplogs we recommend enabling certain options on your namespace. The most important is the `GCMethod` which should be set to TTL (Time to live). This will make oplog entries automatically expire after 14 days (can be overriden by setting the `DefaultTTL`). Note that the uploaded content isn't removed after those 14 days, just the reference to it. Blob garbage collection will remove unused blobs once this happens. This makes sure old oplogs are automatically removed when not needed anymore (unlike the default GC method which keep anything that is used around which can quickly become a lot of storage for these large oplogs).
-The `storagePool` is something we recommend overriding to a seperate pool as well. This will expect you to have a S3 bucket / Azure blob storage that matched your configured name but with the storage pool suffix. So if your s3 bucket name is set to `ue-cloud-ddc-bucket` then the expected bucket for oplogs is `ue-cloud-ddc-bucket-oplog` e.g a `-oplog` suffix.
+For oplogs we recommend enabling certain options on your namespace. The most important is the `GCMethod` which should be set to TTL (Time to live). This will make oplog entries automatically expire after 14 days (can be overridden by setting the `DefaultTTL`). Note that the uploaded content isn't removed after those 14 days, just the reference to it. Blob garbage collection will remove unused blobs once this happens. This makes sure old oplogs are automatically removed when not needed anymore (unlike the default GC method which keep anything that is used around which can quickly become a lot of storage for these large oplogs).
+The `storagePool` is something we recommend overriding to a separate pool as well. This will expect you to have a S3 bucket / Azure blob storage that matched your configured name but with the storage pool suffix. So if your s3 bucket name is set to `ue-cloud-ddc-bucket` then the expected bucket for oplogs is `ue-cloud-ddc-bucket-oplog` e.g a `-oplog` suffix.
 
-Next you can enable the `UseBlobIndexForExists` option, this will use the metadata db (ScyllaDB) for exist checks rather then querying blob storage. This is much faster but puts more effort on your DB so make sure to have it scaled appopriately, Scylla usually handles this just fine. For large oplogs the existence checks can be a bottle neck.
-Lastly we have the `OnDemandReplication` option. When this is set that means any blob that is missing in a region is fetched on demand to other remote regions. This means that you do not nesscarilly need to have the speculative blob replication enabled but will be much slower for the first user that pulls down a oplog. We have that oplogs generally work okay with such a setup as long as you have enough users in a region. For smaller regions the speculative replication is better and it is always a net benefit to user experience (at a cost to transfer the data and store it).
+Next you can enable the `UseBlobIndexForExists` option, this will use the metadata db (ScyllaDB) for exist checks rather then querying blob storage. This is much faster but puts more effort on your DB so make sure to have it scaled appropriately, Scylla usually handles this just fine. For large oplogs the existence checks can be a bottle neck.
+Lastly we have the `OnDemandReplication` option. When this is set that means any blob that is missing in a region is fetched on demand to other remote regions. This means that you do not necessarily need to have the speculative blob replication enabled but will be much slower for the first user that pulls down a oplog. We have that oplogs generally work okay with such a setup as long as you have enough users in a region. For smaller regions the speculative replication is better and it is always a net benefit to user experience (at a cost to transfer the data and store it).
 
 This is an example of how the policies for a namespace could be configured for oplogs.
 ```

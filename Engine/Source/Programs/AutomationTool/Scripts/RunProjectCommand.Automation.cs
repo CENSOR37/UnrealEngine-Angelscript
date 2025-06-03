@@ -16,6 +16,7 @@ using EpicGames.Core;
 using UnrealBuildBase;
 using Microsoft.Extensions.Logging;
 using EpicGames.Serialization;
+using AutomationUtils;
 
 namespace AutomationScripts
 {
@@ -270,6 +271,27 @@ namespace AutomationScripts
 				ERunOptions ClientRunFlags;
 				string ClientApp;
 				string ClientCmdLine;
+
+				if (!string.IsNullOrEmpty(Params.ZenWorkspaceSharePath))
+				{
+					ZenRunContext ZenServerContext = ZenRunContext.ReadFromContextFile(new FileReference(ZenUtils.GetZenRunContextFile()));
+					if (ZenServerContext != null && ZenServerContext.IsServiceRunning())
+					{
+						DirectoryReference WorkspaceShareDir = new(Params.ZenWorkspaceSharePath);
+						if (SC.Count > 0 && DirectoryReference.Exists(WorkspaceShareDir))
+						{
+							if (ZenServerContext.CreateWorkspaceAndShare(WorkspaceShareDir) == null)
+							{
+								throw new AutomationException("Couldn't createa a Zen workspace at {0}", WorkspaceShareDir.FullName);
+							}
+						}
+					}
+					else
+					{
+						throw new AutomationException("Zen service is not running or wasn't detected. Can't run with ZenWorkspaceSharePath");
+					}
+				}
+
 				SetupClientParams(SC, Params, ClientLogFile, out ClientRunFlags, out ClientApp, out ClientCmdLine);
 				RunClient(SC, ClientLogFile, ClientRunFlags, ClientApp, ClientCmdLine, Params);
 			}
@@ -548,7 +570,10 @@ namespace AutomationScripts
 					throw new AutomationException("Client exited with error code: {0} (see {1} for more info)", ClientProcess.ExitCode, ClientLogFile);
 				}
 			}
-			Logger.LogInformation("Client exited with error code: {Arg0} (see {ClientLogFile} for more info)", ClientProcess.ExitCode, ClientLogFile);
+			if (ClientProcess != null)
+			{
+				Logger.LogInformation("Client exited with error code: {Arg0} (see {ClientLogFile} for more info)", ClientProcess.ExitCode, ClientLogFile);
+			}
 		}
 
 		private static void SetupClientParams(List<DeploymentContext> DeployContextList, ProjectParams Params, string ClientLogFile, out ERunOptions ClientRunFlags, out string ClientApp, out string ClientCmdLine)
@@ -712,6 +737,11 @@ namespace AutomationScripts
 				TempCmdLine += Params.SessionLabel + " ";
 			}
 
+			if (!String.IsNullOrEmpty(Params.ZenWorkspaceSharePath))
+			{
+				TempCmdLine += "-ZenPak -ZenWorkspaceSharePath=" + Params.ZenWorkspaceSharePath + " ";
+			}
+
 			TempCmdLine += SC.StageTargetPlatform.GetLaunchExtraCommandLine(Params);
 
 			TempCmdLine += "-CrashForUAT ";
@@ -799,40 +829,13 @@ namespace AutomationScripts
 		private static string GetFileHostCommandline(ProjectParams Params, DeploymentContext SC)
 		{
 			string FileHostParams = "";
-			FileReference ZenStoreMarkerFile = Params.FindZenProjectStoreMarker(SC);
-			bool UseZenServerHost = (ZenStoreMarkerFile != null) && !Params.UsePak(SC.StageTargetPlatform);
-			if (!Params.CookOnTheFly && !Params.FileServer && !UseZenServerHost)
+			if (!Params.CookOnTheFly && !Params.FileServer)
 			{
 				return FileHostParams;
 			}
 
-			string ProjectId = ProjectUtils.GetProjectPathId(SC.RawProjectPath);
-			ushort ZenHostPort = 8558;
-			List<string> HostAddresses = null;
-			if (ZenStoreMarkerFile != null)
-			{
-				byte[] ProjectStoreData = File.ReadAllBytes(ZenStoreMarkerFile.FullName);
-				CbObject ProjectStoreObject = new CbField(ProjectStoreData).AsObject();
-				CbObject ZenServerObject = ProjectStoreObject["zenserver"].AsObject();
-				if (ZenServerObject != CbObject.Empty)
-				{
-					ZenHostPort = ZenServerObject["hostport"].AsUInt16(ZenHostPort);
-					if (!ZenServerObject["islocalhost"].AsBool())
-					{
-						string HostName = ZenServerObject["hostname"].AsString();
-						if (!string.IsNullOrEmpty(HostName))
-						{
-							HostAddresses = new List<string> { HostName };
-						}
-					}
-					ProjectId = ZenServerObject["projectid"].AsString(ProjectId);
-				}
-			}
-			if (HostAddresses == null)
-			{
-				HostAddresses = GetFileHostAddresses(SC);
-				SC.StageTargetPlatform.ModifyFileHostAddresses(HostAddresses);
-			}
+			List<string> HostAddresses = GetFileHostAddresses(SC);
+			SC.StageTargetPlatform.ModifyFileHostAddresses(HostAddresses);
 
 			if (!IsNullOrEmpty(Params.Port))
 			{
@@ -853,20 +856,7 @@ namespace AutomationScripts
 				}
 			}
 
-			if (Params.CookOnTheFly)
-			{
-				FileHostParams += "-filehostip=";
-			}
-			else if (Params.ZenStore || ZenStoreMarkerFile != null)
-			{
-				FileHostParams += "-zenstoreproject=" + ProjectId + " ";
-				FileHostParams += "-zenstoreport=" + ZenHostPort + " ";
-				FileHostParams += "-zenstorehost=";
-			}
-			else
-			{
-				FileHostParams += "-filehostip=";
-			}
+			FileHostParams += "-filehostip=";
 			FileHostParams += String.Join("+", HostAddresses);
 			return FileHostParams;
 		}
@@ -1041,7 +1031,7 @@ namespace AutomationScripts
 		private static bool StartUnrealTrace()
 		{
 			// [TEMPORARY] - UnrealTrace server is currently only available on Windows
-			if (!RuntimePlatform.IsWindows)
+			if (!OperatingSystem.IsWindows())
 			{
 				return true;
 			}

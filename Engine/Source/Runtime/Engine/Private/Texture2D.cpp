@@ -34,6 +34,7 @@
 #include "Streaming/TextureStreamIn.h"
 #include "Streaming/Texture2DMipAllocator_AsyncCreate.h"
 #include "Streaming/Texture2DMipAllocator_AsyncReallocate.h"
+#include "Streaming/Texture2DMipAllocator_Virtual.h"
 #include "Streaming/Texture2DMipDataProvider_DDC.h"
 #include "Streaming/Texture2DMipDataProvider_IO.h"
 #include "Engine/TextureMipDataProviderFactory.h"
@@ -46,10 +47,12 @@
 #include "Misc/ScopedSlowTask.h"
 #include "UObject/ObjectSaveContext.h"
 #include "UObject/StrongObjectPtr.h"
+#include "VirtualTextureEnum.h"
 #include "ProfilingDebugging/AssetMetadataTrace.h"
 
 #if WITH_EDITOR
 #include "Cooker/CookDependency.h"
+#include "Cooker/CookEvents.h"
 #include "Interfaces/ITargetPlatform.h"
 #endif
 
@@ -541,7 +544,8 @@ void UTexture2D::PostEditUndo()
 void UTexture2D::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
 	if (PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(UTexture2D, AddressX)
-		|| PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(UTexture2D, AddressY))
+		|| PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(UTexture2D, AddressY)
+		|| PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(UTexture2D, VirtualTextureStreaming))
 	{
 		// VT need to recompile shaders when address mode changes
 		// Non-VT still needs to potentially update sampler state in the materials
@@ -669,13 +673,6 @@ void UTexture2D::PostLoad()
 	Super::PostLoad();
 }
 
-void UTexture2D::PreSave(const class ITargetPlatform* TargetPlatform)
-{
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-	Super::PreSave(TargetPlatform);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
-}
-
 void UTexture2D::PreSave(FObjectPreSaveContext ObjectSaveContext)
 {
 	Super::PreSave(ObjectSaveContext);
@@ -684,14 +681,6 @@ void UTexture2D::PreSave(FObjectPreSaveContext ObjectSaveContext)
 	{
 		bTemporarilyDisableStreaming = false;
 		UpdateResource();
-	}
-
-	if (ObjectSaveContext.IsCooking())
-	{
-		const ITargetPlatform* TargetPlatform = ObjectSaveContext.GetTargetPlatform();
-		check(TargetPlatform);
-		ObjectSaveContext.AddCookBuildDependency(UE::Cook::FCookDependency::SettingsObject(
-			&TargetPlatform->GetTextureLODSettings()));
 	}
 
 	// #TODO DC This is redundant code coming from UTexture::Presave that can be removed once we remove the above streaming code.
@@ -705,6 +694,20 @@ void UTexture2D::PreSave(FObjectPreSaveContext ObjectSaveContext)
 	}
 #endif
 }
+
+#if WITH_EDITOR
+void UTexture2D::OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext)
+{
+	Super::OnCookEvent(CookEvent, CookContext);
+	if (CookEvent == UE::Cook::ECookEvent::PlatformCookDependencies && CookContext.IsCooking())
+	{
+		const ITargetPlatform* TargetPlatform = CookContext.GetTargetPlatform();
+		check(TargetPlatform);
+		CookContext.AddLoadBuildDependency(UE::Cook::FCookDependency::SettingsObject(
+			&TargetPlatform->GetTextureLODSettings()));
+	}
+}
+#endif
 
 void UTexture2D::GetAssetRegistryTags(TArray<FAssetRegistryTag>& OutTags) const
 {
@@ -728,7 +731,7 @@ void UTexture2D::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 	Super::GetAssetRegistryTags(Context);
 }
 
-void UTexture2D::UpdateResource()
+void UTexture2D::UpdateResourceWithParams(EUpdateResourceFlags InFlags)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UTexture2D::UpdateResource);
 
@@ -739,15 +742,15 @@ void UTexture2D::UpdateResource()
 	// on access if needed.
 	CPUCopyTexture = nullptr;
 
+	bool bAsyncFlags = false;
 	// Recache platform data if the source has changed.
-	if (FTextureCompilingManager::Get().IsAsyncCompilationAllowed(this))
+	if (!EnumHasAnyFlags(InFlags, EUpdateResourceFlags::Synchronous) &&
+		FTextureCompilingManager::Get().IsAsyncCompilationAllowed(this))
 	{
-		BeginCachePlatformData();
+		bAsyncFlags = true;
 	}
-	else
-	{
-		CachePlatformData();
-	}
+
+	CachePlatformData(bAsyncFlags, bAsyncFlags, bAsyncFlags, nullptr, EnumHasAnyFlags(InFlags, EUpdateResourceFlags::ForceRebuild));
 	
 	// clear all the cooked cached platform data if the source could have changed... 
 	ClearAllCachedCookedPlatformData();
@@ -757,26 +760,34 @@ void UTexture2D::UpdateResource()
 	const bool bLoadOnlyFirstMip = UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings()->GetMipLoadOptions(this) == ETextureMipLoadOptions::OnlyFirstMip;
 	if (bLoadOnlyFirstMip && GetPlatformData() && GetPlatformData()->Mips.Num() > 0 && FPlatformProperties::RequiresCookedData())
 	{
-		const int32 NumMipsInTail = GetPlatformData()->GetNumMipsInTail();
-		const int32 MipTailBaseIndex = FMath::Max(0, NumMipsInTail > 0 ? (GetPlatformData()->Mips.Num() - NumMipsInTail) : (GetPlatformData()->Mips.Num() - 1));
-
-		const int32 FirstMip = FMath::Min(FMath::Max(0, GetCachedLODBias()), MipTailBaseIndex);
-		if (FirstMip < MipTailBaseIndex)
+		// If we aren't pow2 there are failure modes here on some platforms that will cause crashes if we
+		// strip tail mips without updating padding.
+		// If you are using this to get around that fact that LODBias doesn't work with NoMipMaps, see the Downscale property.
+		FTexturePlatformData* PlatformData = GetPlatformData();
+		bool bIsPow2 = FMath::IsPowerOfTwo(PlatformData->Mips[0].SizeX) && FMath::IsPowerOfTwo(PlatformData->Mips[0].SizeY);
+		if (bIsPow2)
 		{
-			// Remove any mips after the first mip.
-			GetPlatformData()->Mips.RemoveAt(FirstMip + 1, GetPlatformData()->Mips.Num() - FirstMip - 1);
-			GetPlatformData()->OptData.NumMipsInTail = 0;
+			const int32 NumMipsInTail = PlatformData->GetNumMipsInTail();
+			const int32 MipTailBaseIndex = FMath::Max(0, NumMipsInTail > 0 ? (PlatformData->Mips.Num() - NumMipsInTail) : (PlatformData->Mips.Num() - 1));
+
+			const int32 FirstMip = FMath::Min(FMath::Max(0, GetCachedLODBias()), MipTailBaseIndex);
+			if (FirstMip < MipTailBaseIndex)
+			{
+				// Remove any mips after the first mip.
+				PlatformData->Mips.RemoveAt(FirstMip + 1, PlatformData->Mips.Num() - FirstMip - 1);
+				PlatformData->OptData.NumMipsInTail = 0;
+			}
+			// Remove any mips before the first mip.
+			PlatformData->Mips.RemoveAt(0, FirstMip);
+			// Update the texture size for the memory usage metrics.
+			PlatformData->SizeX = PlatformData->Mips[0].SizeX;
+			PlatformData->SizeY = PlatformData->Mips[0].SizeY;
 		}
-		// Remove any mips before the first mip.
-		GetPlatformData()->Mips.RemoveAt(0, FirstMip);
-		// Update the texture size for the memory usage metrics.
-		GetPlatformData()->SizeX = GetPlatformData()->Mips[0].SizeX;
-		GetPlatformData()->SizeY = GetPlatformData()->Mips[0].SizeY;
 	}
 #endif // #if WITH_EDITOR
 
 	// Route to super.
-	Super::UpdateResource();
+	Super::UpdateResourceWithParams(InFlags);
 }
 
 
@@ -822,41 +833,72 @@ int32 UTexture2D::CalcTextureMemorySize( int32 MipCount ) const
 #endif
 
 	int32 Size = 0;
-	if (GetPlatformData())
+	if (FTexturePlatformData const* PlatformDataPtr = GetPlatformData())
 	{
-		static TConsoleVariableData<int32>* CVarReducedMode = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.VirtualTextureReducedMemory"));
-		check(CVarReducedMode);
-
-		ETextureCreateFlags TexCreateFlags = (SRGB ? TexCreate_SRGB : TexCreate_None) | (bNoTiling ? TexCreate_NoTiling : TexCreate_None) | (bNotOfflineProcessed ? TexCreate_None : TexCreate_OfflineProcessed) | TexCreate_Streamable;
-		const bool bCanUsePartiallyResidentMips = CanCreateWithPartiallyResidentMips(TexCreateFlags);
-
-		const int32 SizeX = GetSizeX();
-		const int32 SizeY = GetSizeY();
-		const int32 NumMips = GetNumMips();
-		const int32 FirstMip = FMath::Max(0, NumMips - MipCount);
-		const EPixelFormat Format = GetPixelFormat();
-
-		// Must be consistent with the logic in FTexture2DResource::InitRHI
-		if (IsStreamable() && bCanUsePartiallyResidentMips && (!CVarReducedMode->GetValueOnAnyThread() || MipCount > UTexture2D::GetMinTextureResidentMipCount()))
+		if (FVirtualTextureBuiltData const* VTData = PlatformDataPtr->VTData)
 		{
-			const FRHITextureDesc Desc =
-				FRHITextureCreateDesc::Create2D(TEXT("Temp"), SizeX, SizeY, Format)
-				.SetNumMips(NumMips)
-				.SetFlags(TexCreateFlags | TexCreate_Virtual);
+			const uint32 TileSize = VTData->GetPhysicalTileSize();
+			const uint32 LayerCount = VTData->GetNumLayers();
+			
+			uint32 TileMemorySize = 0;				
+			for (uint32 LayerIndex = 0; LayerIndex < LayerCount; ++LayerIndex)
+			{
+				const EPixelFormat Format = VTData->LayerTypes[LayerIndex];
+				TileMemorySize += CalculateImageBytes(TileSize, TileSize, 1, Format);
+			}
 
-			Size = RHICalcTexturePlatformSize(Desc, FirstMip).Size;
+			// Get number of tiles in all mips up to and including this mip level.
+			// Stop iteration when we get down to one tile since this tile is shared by the mip tail.
+			const int32 MipLevel = FMath::Max<int32>(VTData->GetNumMips() - MipCount, 0);
+			uint32 TileCountX = FMath::Max(VTData->GetWidthInTiles() >> MipLevel, 1u);
+			uint32 TileCountY = FMath::Max(VTData->GetHeightInTiles() >> MipLevel, 1u);
+			uint32 TileCount = TileCountX * TileCountY;
+
+			while (TileCountX > 1 && TileCountY > 1)
+			{
+				TileCountX = FMath::DivideAndRoundUp(TileCountX, 2u);
+				TileCountY = FMath::DivideAndRoundUp(TileCountY, 2u);
+				TileCount += TileCountX * TileCountY;
+			}
+
+			Size = TileCount * TileMemorySize;
 		}
 		else
 		{
-			const FIntPoint MipExtents = CalcMipMapExtent(SizeX, SizeY, Format, FirstMip);
+			static TConsoleVariableData<int32>* CVarReducedMode = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.PRT.ReducedMemory"));
+			check(CVarReducedMode);
 
-			const FRHITextureDesc Desc =
-				FRHITextureCreateDesc::Create2D(TEXT("Temp"), MipExtents, Format)
-				.SetNumMips(FMath::Max(1, MipCount))
-				.SetFlags(TexCreateFlags)
-				.SetExtData(GetPlatformData()->GetExtData());
+			ETextureCreateFlags TexCreateFlags = (SRGB ? TexCreate_SRGB : TexCreate_None) | (bNoTiling ? TexCreate_NoTiling : TexCreate_None) | (bNotOfflineProcessed ? TexCreate_None : TexCreate_OfflineProcessed) | TexCreate_Streamable;
+			const bool bCanUsePartiallyResidentMips = CanCreateWithPartiallyResidentMips(TexCreateFlags);
 
-			Size = RHICalcTexturePlatformSize(Desc).Size;
+			const int32 SizeX = GetSizeX();
+			const int32 SizeY = GetSizeY();
+			const int32 NumMips = GetNumMips();
+			const int32 FirstMip = FMath::Max(0, NumMips - MipCount);
+			const EPixelFormat Format = GetPixelFormat();
+
+			// Must be consistent with the logic in FTexture2DResource::InitRHI
+			if (IsStreamable() && bCanUsePartiallyResidentMips && (!CVarReducedMode->GetValueOnAnyThread() || MipCount > UTexture2D::GetMinTextureResidentMipCount()))
+			{
+				const FRHITextureDesc Desc =
+					FRHITextureCreateDesc::Create2D(TEXT("Temp"), SizeX, SizeY, Format)
+					.SetNumMips(NumMips)
+					.SetFlags(TexCreateFlags | TexCreate_Virtual);
+
+				Size = RHICalcTexturePlatformSize(Desc, FirstMip).Size;
+			}
+			else
+			{
+				const FIntPoint MipExtents = CalcMipMapExtent(SizeX, SizeY, Format, FirstMip);
+
+				const FRHITextureDesc Desc =
+					FRHITextureCreateDesc::Create2D(TEXT("Temp"), MipExtents, Format)
+					.SetNumMips(FMath::Max(1, MipCount))
+					.SetFlags(TexCreateFlags)
+					.SetExtData(GetPlatformData()->GetExtData());
+
+				Size = RHICalcTexturePlatformSize(Desc).Size;
+			}
 		}
 	}
 	return Size;
@@ -1274,6 +1316,7 @@ UTexture2D* UTexture2D::CreateTransient(int32 InSizeX, int32 InSizeY, EPixelForm
 	NewTexture->GetPlatformData()->SizeY = InSizeY;
 	NewTexture->GetPlatformData()->SetNumSlices(1);
 	NewTexture->GetPlatformData()->PixelFormat = InFormat;
+	NewTexture->bNotOfflineProcessed = true;
 
 	// Allocate first mipmap.
 	FTexture2DMipMap* Mip = new FTexture2DMipMap(InSizeX, InSizeY, 1);
@@ -1499,6 +1542,8 @@ FVirtualTexture2DResource::FVirtualTexture2DResource()
 
 	// Initialize this resource FeatureLevel, so it gets re-created on FeatureLevel changes
 	SetFeatureLevel(GMaxRHIFeatureLevel);
+
+	VirtualTextureStreamingPriority = EVTProducerPriority::Normal;
 }
 
 FVirtualTexture2DResource::FVirtualTexture2DResource(const UTexture2D* InOwner, FVirtualTextureBuiltData* InVTData, int32 InFirstMipToUse)
@@ -1511,7 +1556,8 @@ FVirtualTexture2DResource::FVirtualTexture2DResource(const UTexture2D* InOwner, 
 	TextureName = InOwner->GetFName();
 	PackageName = InOwner->GetOutermost()->GetFName();
 
-	Filter = (ESamplerFilter)UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings()->GetSamplerFilter(InOwner);
+	UTextureLODSettings* TextureLODSettings = UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings();
+	Filter = (ESamplerFilter)TextureLODSettings->GetSamplerFilter(InOwner);
 	AddressU = InOwner->AddressX == TA_Wrap ? AM_Wrap : (InOwner->AddressX == TA_Clamp ? AM_Clamp : AM_Mirror);
 	AddressV = InOwner->AddressY == TA_Wrap ? AM_Wrap : (InOwner->AddressY == TA_Clamp ? AM_Clamp : AM_Mirror);
 
@@ -1519,9 +1565,18 @@ FVirtualTexture2DResource::FVirtualTexture2DResource(const UTexture2D* InOwner, 
 	TexCreateFlags |= InOwner->bNotOfflineProcessed ? ETextureCreateFlags::None : ETextureCreateFlags::OfflineProcessed;
 	TexCreateFlags |= InOwner->bNoTiling ? ETextureCreateFlags::NoTiling : ETextureCreateFlags::None;
 
-	bContinuousUpdate = InOwner->IsVirtualTexturedWithContinuousUpdate();
 	bSinglePhysicalSpace = InOwner->IsVirtualTexturedWithSinglePhysicalSpace();
-
+	bRequiresSinglePhysicalPool = InOwner->IsVirtualTexturedWithSinglePhysicalPool();
+	
+	if (InOwner->bUseVirtualTextureStreamingPriority)
+	{
+		VirtualTextureStreamingPriority = InOwner->VirtualTextureStreamingPriority;
+	}
+	else
+	{
+		VirtualTextureStreamingPriority = TextureLODSettings->GetTextureLODGroup(InOwner->LODGroup).VirtualTextureStreamingPriority;
+	}
+	
 	check(InVTData);
 	VTData = InVTData;
 
@@ -1584,7 +1639,6 @@ void FVirtualTexture2DResource::InitRHI(FRHICommandListBase& RHICmdList)
 	FVTProducerDescription ProducerDesc;
 	ProducerDesc.Name = TextureName;
 	ProducerDesc.FullNameHash = GetTypeHash(TextureName);
-	ProducerDesc.bContinuousUpdate = bContinuousUpdate;
 	ProducerDesc.Dimensions = 2;
 	ProducerDesc.TileSize = VTData->TileSize;
 	ProducerDesc.TileBorderSize = VTData->TileBorderSize;
@@ -1603,6 +1657,8 @@ void FVirtualTexture2DResource::InitRHI(FRHICommandListBase& RHICmdList)
 		ProducerDesc.PhysicalGroupIndex[LayerIndex] = bSinglePhysicalSpace ? 0 : LayerIndex;
 		ProducerDesc.bIsLayerSRGB[LayerIndex] = bSRGB;
 	}
+	ProducerDesc.bRequiresSinglePhysicalPool = bRequiresSinglePhysicalPool;
+	ProducerDesc.Priority = VirtualTextureStreamingPriority;
 
 	FUploadingVirtualTexture* VirtualTexture = new FUploadingVirtualTexture(ProducerDesc.Name, VTData, FirstMipToUse);
 	ProducerHandle = GetRendererModule().RegisterVirtualTextureProducer(RHICmdList, ProducerDesc, VirtualTexture);
@@ -1621,167 +1677,139 @@ void FVirtualTexture2DResource::InitRHI(FRHICommandListBase& RHICmdList)
 #if WITH_EDITOR
 void FVirtualTexture2DResource::InitializeEditorResources(IVirtualTexture* InVirtualTexture)
 {
-	// Create a texture resource from the lowest resolution VT page data
-	// this will then be used during asset tumbnails/hitproxies/...
+	// Create a texture resource for use when we try to access the VT as a regular texture.
+	// This may happen for debugging or when we are in a preview mode that doesn't support VT.
 	if (GIsEditor && !IsRunningCommandlet())
 	{
-		struct FPageToProduce
-		{
-			uint64 Handle;
-			uint32 TileX;
-			uint32 TileY;
-		};
-
 		// Choose a mip level for the thumbnail texture to ensure proper size
+		const uint32 TargetSize = FMath::Clamp(128u, GetTileSize(), 1024u);
 		const uint32 MaxMipLevel = VTData->GetNumMips() - 1u;
-		const uint32 MaxTextureSize = FMath::Min<uint32>(GetMax2DTextureDimension(), 1024u);
+		
 		uint32 MipLevel = 0;
 		uint32 MipWidth = GetSizeX();
 		uint32 MipHeight = GetSizeY();
-		while (((MipWidth > 128u && MipHeight > 128u) || MipWidth > MaxTextureSize || MipHeight > MaxTextureSize) && MipLevel < MaxMipLevel)
+		while (MipWidth > TargetSize && MipHeight > TargetSize && MipLevel < MaxMipLevel)
 		{
 			++MipLevel;
 			MipWidth = FMath::DivideAndRoundUp(MipWidth, 2u);
 			MipHeight = FMath::DivideAndRoundUp(MipHeight, 2u);
 		}
 
-		FRHICommandListImmediate& RHICommandList = FRHICommandListExecutor::GetImmediateCommandList();
-
+		FString Name = TextureName.ToString();
 		EPixelFormat PixelFormat = VTData->LayerTypes[0];
 
-		FString Name = TextureName.ToString();
+		FTextureRHIRef Texture2DRHI = nullptr;
 
-		FTextureRHIRef Texture2DRHI;
+		// We only handle the single layer case.
+		bool bUseFallbackTexture = GetNumLayers() != 1;
+		// If the VT texture is very skewed on one dimension so that other dimension is very small then we may have less than VT block size.
+		bUseFallbackTexture |= IsBlockCompressedFormat(PixelFormat) && ((MipWidth % 4 != 0) || (MipHeight % 4 != 0));
 
-		if (IsBlockCompressedFormat(PixelFormat) && ((MipWidth % 4 != 0) || (MipHeight % 4 != 0)))
+		if (bUseFallbackTexture)
 		{
-			// This means that VT texture is very skewed on one dimension, thus making other dimension
-			// very small - sometimes less than VT block size (128) so potentially it can be non-multiple of
-			// compressed texture block size. In such case create 1x1 texture thumbnail from fallback color
+			// Fallback to simple 1x1 texture of the fallback color.
+			FRHITextureCreateDesc TextureDesc = FRHITextureCreateDesc::Create2D(*Name, 1, 1, EPixelFormat::PF_B8G8R8A8);
+			TextureDesc.SetFlags(TexCreateFlags);
+			
+			const FColor Color = VTData->LayerFallbackColors[0].ToFColor(true);
+			FResourceBulkDataArrayView BulkDataInterface(&Color, sizeof(FColor));
+			TextureDesc.SetBulkData(&BulkDataInterface);
 
-			uint32 TexWidth = 1;
-			uint32 TexHeight = 1;
-			PixelFormat = EPixelFormat::PF_B8G8R8A8;
-
-			// create thumbnail from fallback color
-
-			FRHITextureCreateDesc StagingDesc = FRHITextureCreateDesc::Create2D(*Name, TexWidth, TexHeight, PixelFormat);
-			StagingDesc.SetFlags(TexCreateFlags);
-			if (!IsRunningRHIInSeparateThread())
-			{
-				StagingDesc.AddFlags(ETextureCreateFlags::CPUWritable);
-			}
-
-			FTextureRHIRef StagingTexture2DRHI = RHICreateTexture(StagingDesc);
-
-			uint32 Stride;
-			void* TexMemory = RHICommandList.LockTexture2D(StagingTexture2DRHI, 0, RLM_WriteOnly, Stride, false, false);
-			*static_cast<FColor*>(TexMemory) = VTData->LayerFallbackColors[0].ToFColor(true);
-			RHICommandList.UnlockTexture2D(StagingTexture2DRHI, 0u, false, false);
-
-			Texture2DRHI = MoveTemp(StagingTexture2DRHI);
+			Texture2DRHI = RHICreateTexture(TextureDesc);
 		}
 		else
 		{
+			FRHICommandListImmediate& RHICommandList = FRHICommandListExecutor::GetImmediateCommandList();
+			FRDGBuilder GraphBuilder(RHICommandList);
+
+			// We want to strip borders when compositing tiles since we're just laying out tiles in a regular texture.
+			// But if we have block compressed formats with border not divisible by 4 then doing this will lead to an unaligned copy. We keep the small unwanted borders in that case.
 			const bool bCopyUnwantedBordersForAlignment = (VTData->TileBorderSize % 4 != 0) && IsBlockCompressedFormat(PixelFormat);
 			const uint32 MipScaleFactor = (1u << MipLevel);
 			const uint32 MipWidthInTiles = FMath::DivideAndRoundUp(GetNumTilesX(), MipScaleFactor);
 			const uint32 MipHeightInTiles = FMath::DivideAndRoundUp(GetNumTilesY(), MipScaleFactor);
 			const uint32 TileSizeInPixels = bCopyUnwantedBordersForAlignment ? GetTileSize() + 2 * GetBorderSize() : GetTileSize();
+			const uint32 LayerMask = 1u;
 
-			const uint32 LayerMask = 1u; // FVirtualTexture2DResource should only have a single layer
+			// Get or create the target texture to composite tiles to.
+			TRefCountPtr<IPooledRenderTarget> PooledRenderTarget;
+			
+			// First try reusing the current referenced texture.
+			// We do that because swapping the referenced texture can be expensive if we are doing a recreate of all textures.
+			FRHITexture* ReferencedTexture = TextureReferenceRHI->GetReferencedTexture();
+			if (ReferencedTexture != nullptr)
+			{
+				FRHITextureDesc const& ExistingDesc = ReferencedTexture->GetDesc();
+				if (ExistingDesc.Format == PixelFormat && ExistingDesc.GetSize() == FIntVector(MipWidthInTiles * TileSizeInPixels, MipHeightInTiles * TileSizeInPixels, 1))
+				{
+					PooledRenderTarget = CreateRenderTarget(ReferencedTexture, TEXT("VTEditorResource"));
+					Texture2DRHI = ReferencedTexture;
+				}
+			}
 
-			TArray<FPageToProduce> PagesToProduce;
-			PagesToProduce.Reserve(MipWidthInTiles * MipHeightInTiles);
+			// If we can't reuse the referenced texture then create it.
+			if (Texture2DRHI == nullptr)
+			{
+				FRDGTextureRef Texture = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(
+					FIntPoint(MipWidthInTiles * TileSizeInPixels, MipHeightInTiles * TileSizeInPixels),
+					PixelFormat, FClearValueBinding::Black,	TexCreateFlags), TEXT("VTEditorResource"));
+
+				PooledRenderTarget = GraphBuilder.ConvertToExternalTexture(Texture);
+				Texture2DRHI = PooledRenderTarget->GetRHI();
+			}
+
+			// Produce all the tiles.
+			TArray<IVirtualTextureFinalizer*> Finalizers;
+
 			for (uint32 TileY = 0u; TileY < MipHeightInTiles; ++TileY)
 			{
 				for (uint32 TileX = 0u; TileX < MipWidthInTiles; ++TileX)
 				{
 					const uint32 vAddress = FMath::MortonCode2(TileX) | (FMath::MortonCode2(TileY) << 1);
-					const FVTRequestPageResult RequestResult = InVirtualTexture->RequestPageData(FRHICommandListExecutor::GetImmediateCommandList(), ProducerHandle, LayerMask, MipLevel, vAddress, EVTRequestPagePriority::High);
+					const FVTRequestPageResult RequestResult = InVirtualTexture->RequestPageData(RHICommandList, ProducerHandle, LayerMask, MipLevel, vAddress, EVTRequestPagePriority::High);
 
-					// High priority request should never be Saturated
-					// It's possible for status to be Invalid, if requesting data from a mip level that doesn't exist for the given producer (when using sparse UDIMs)
-					// Technically could try to handle this, by check LocalMipBias, grabbing lower resolution tile, and resizing...but that would make this code much more complex for very little gain
-					ensure(RequestResult.Status != EVTRequestPageStatus::Saturated);
-
+					// High priority request should never be Saturated.
+					// It's possible for status to be Invalid, if requesting data from a mip level that doesn't exist for the given producer (when using sparse UDIMs).
+					// Technically we could try to handle this, by checking LocalMipBias, grabbing lower resolution tile, and resizing...but that would make this code much more complex for very little gain.
 					if (VTRequestPageStatus_HasData(RequestResult.Status))
 					{
-						PagesToProduce.Add({ RequestResult.Handle, TileX, TileY });
+						FVTProduceTargetLayer TargetLayer;
+						TargetLayer.PooledRenderTarget = PooledRenderTarget;
+						TargetLayer.pPageLocation = FIntVector(TileX, TileY, 0);
+
+						IVirtualTextureFinalizer* Finalizer = InVirtualTexture->ProducePageData(
+							RHICommandList,
+							GMaxRHIFeatureLevel,
+							bCopyUnwantedBordersForAlignment ? EVTProducePageFlags::None : EVTProducePageFlags::SkipPageBorders,
+							ProducerHandle, LayerMask, MipLevel, vAddress,
+							RequestResult.Handle,
+							&TargetLayer);
+
+						Finalizers.AddUnique(Finalizer);
 					}
 				}
 			}
 
-			FRHITextureCreateDesc Desc = FRHITextureCreateDesc::Create2D(*Name, MipWidthInTiles * TileSizeInPixels, MipHeightInTiles * TileSizeInPixels, PixelFormat);
-			Desc.AddFlags(TexCreateFlags);
-
-			Texture2DRHI = RHICreateTexture(Desc);
-
-			// We want to strip borders when compositing tiles since we're just laying out tiles in a regular texture.
-			// But if we have block compressed formats with border not divisible by 4 then doing this will lead to an unaligned copy. We keep the small unwanted borders in that case.
-			const EVTProducePageFlags ProducePageFlags = bCopyUnwantedBordersForAlignment ? EVTProducePageFlags::None : EVTProducePageFlags::SkipPageBorders;
-
-			TArray<IVirtualTextureFinalizer*> Finalizers;
-			for (const FPageToProduce& Page : PagesToProduce)
+			for (IVirtualTextureFinalizer* Finalizer : Finalizers)
 			{
-				const uint32 vAddress = FMath::MortonCode2(Page.TileX) | (FMath::MortonCode2(Page.TileY) << 1);
-
-				FVTProduceTargetLayer TargetLayer;
-				TargetLayer.TextureRHI = Texture2DRHI;
-				TargetLayer.pPageLocation = FIntVector(Page.TileX, Page.TileY, 0);
-
-				IVirtualTextureFinalizer* Finalizer = InVirtualTexture->ProducePageData(RHICommandList,
-					GMaxRHIFeatureLevel,
-					ProducePageFlags,
-					ProducerHandle, LayerMask, MipLevel, vAddress,
-					Page.Handle,
-					&TargetLayer);
 				if (Finalizer)
-				{
-					Finalizers.AddUnique(Finalizer);
-				}
-			}
-
-			{
-				FRDGBuilder GraphBuilder(RHICommandList);
-				for (IVirtualTextureFinalizer* Finalizer : Finalizers)
 				{
 					Finalizer->Finalize(GraphBuilder);
 				}
-				GraphBuilder.Execute();
 			}
 
-			if (MipWidthInTiles * TileSizeInPixels != MipWidth || MipHeightInTiles * TileSizeInPixels != MipHeight)
-			{
-				// Logical dimensions of mip image may be smaller than tile size (in this case tile will contain mirrored/wrapped padding)
-				// In this case, copy the proper sub-image from the tiled texture we produced into a new texture of the correct size
-				check(MipWidth <= MipWidthInTiles * TileSizeInPixels);
-				check(MipHeight <= MipHeightInTiles * TileSizeInPixels);
-
-				const FRHITextureCreateDesc ResizedDesc =
-					FRHITextureCreateDesc::Create2D(*Name, MipWidth, MipHeight, PixelFormat)
-					.SetFlags(Desc.Flags)
-					.SetInitialState(ERHIAccess::CopyDest);
-
-				FTextureRHIRef ResizedTexture2DRHI = RHICreateTexture(ResizedDesc);
-
-				FRHICopyTextureInfo CopyInfo;
-				CopyInfo.Size = FIntVector(MipWidth, MipHeight, 1);
-
-				// Put the source texture in CopySrc mode. The destination texture is already in CopyDest mode because we created it that way.
-				RHICommandList.Transition(FRHITransitionInfo(Texture2DRHI, ERHIAccess::SRVMask, ERHIAccess::CopySrc));
-				RHICommandList.CopyTexture(Texture2DRHI, ResizedTexture2DRHI, CopyInfo);
-				// Make the destination texture SRVMask again. We don't care about the source texture after this, so we won't bother transitioning it.
-				RHICommandList.Transition(FRHITransitionInfo(ResizedTexture2DRHI, ERHIAccess::CopyDest, ERHIAccess::SRVMask));
-
-				Texture2DRHI = MoveTemp(ResizedTexture2DRHI);
-			}
+			GraphBuilder.Execute();
 		}
 
 		TextureRHI = Texture2DRHI;
 		TextureRHI->SetName(TextureName);
 		RHIBindDebugLabelName(TextureRHI, *Name);
-		RHIUpdateTextureReference(TextureReferenceRHI, TextureRHI);
+		
+		// Only update texture reference if necessary.
+		if (TextureRHI != TextureReferenceRHI->GetReferencedTexture())
+		{
+			RHIUpdateTextureReference(TextureReferenceRHI, TextureRHI);
+		}
 	}
 }
 #endif // WITH_EDITOR
@@ -1895,11 +1923,36 @@ FIntPoint FVirtualTexture2DResource::GetPhysicalTextureSize(uint32 LayerIndex) c
 	return FIntPoint(0, 0);
 }
 
+static void StreamVirtualTextureMips(FVirtualTexture2DResource* VirtualTexture2DResource, FStreamableRenderResourceState& CachedSRRState, int32 NewMipCount)
+{
+	CachedSRRState.NumResidentLODs = CachedSRRState.NumRequestedLODs;
+	CachedSRRState.bHasPendingLODTransitionHint = false;
+
+	ENQUEUE_RENDER_COMMAND(RequestVTTiles)([VirtualTexture2DResource, NewMipCount](FRHICommandListImmediate& RHICmdList)
+	{
+		const int32 MipLevel = VirtualTexture2DResource->GetNumMips() - NewMipCount;
+		GetRendererModule().LockVirtualTextureTiles(VirtualTexture2DResource->GetProducerHandle(), MipLevel);
+	});
+}
+
 bool UTexture2D::StreamIn(int32 NewMipCount, bool bHighPrio)
 {
 	check(IsInGameThread());
 
-	FTexture2DResource* Texture2DResource = GetResource() ? GetResource()->GetTexture2DResource() : nullptr;
+	FTextureResource* TextureResource = GetResource();
+
+	FVirtualTexture2DResource* VirtualTexture2DResource = TextureResource ? TextureResource->GetVirtualTexture2DResource() : nullptr;
+	if (VirtualTexture2DResource != nullptr)
+	{
+		const bool bOK = CachedSRRState.StreamIn(NewMipCount);
+		if (bOK)
+		{
+			StreamVirtualTextureMips(VirtualTexture2DResource, CachedSRRState, NewMipCount);
+		}
+		return bOK;
+	}
+
+	FTexture2DResource* Texture2DResource = TextureResource ? TextureResource->GetTexture2DResource() : nullptr;
 	if (!HasPendingInitOrStreaming() && CachedSRRState.StreamIn(NewMipCount) && ensure(Texture2DResource))
 	{
 		FTextureMipDataProvider* CustomMipDataProvider = nullptr;
@@ -1998,8 +2051,11 @@ bool UTexture2D::StreamIn(int32 NewMipCount, bool bHighPrio)
 				DefaultMipDataProvider = new FTexture2DMipDataProvider_IO(this, bHighPrio);
 			}
 
-			// FTexture2DMipAllocator_Virtual?
-			if (GRHISupportsAsyncTextureCreation)
+			if (Texture2DResource->bUsePartiallyResidentMips)
+			{
+				MipAllocator = new FTexture2DMipAllocator_Virtual(this);
+			}
+			else if (GRHISupportsAsyncTextureCreation)
 			{
 				MipAllocator = new FTexture2DMipAllocator_AsyncCreate(this);
 			}
@@ -2019,7 +2075,20 @@ bool UTexture2D::StreamOut(int32 NewMipCount)
 {
 	check(IsInGameThread());
 
-	FTexture2DResource* Texture2DResource = GetResource() ? GetResource()->GetTexture2DResource() : nullptr;
+	FTextureResource* TextureResource = GetResource();
+	
+	FVirtualTexture2DResource* VirtualTexture2DResource = TextureResource ? TextureResource->GetVirtualTexture2DResource() : nullptr;
+	if (VirtualTexture2DResource != nullptr)
+	{
+		const bool bOK = CachedSRRState.StreamOut(NewMipCount);
+		if (bOK)
+		{
+			StreamVirtualTextureMips(VirtualTexture2DResource, CachedSRRState, NewMipCount);
+		}
+		return bOK;
+	}
+
+	FTexture2DResource* Texture2DResource = TextureResource ? TextureResource->GetTexture2DResource() : nullptr;
 	if (!HasPendingInitOrStreaming() && CachedSRRState.StreamOut(NewMipCount) && ensure(Texture2DResource))
 	{
 		if (Texture2DResource->bUsePartiallyResidentMips)

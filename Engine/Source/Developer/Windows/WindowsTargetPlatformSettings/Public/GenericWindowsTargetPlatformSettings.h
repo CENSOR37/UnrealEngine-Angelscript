@@ -11,6 +11,7 @@
 	#include "DataDrivenShaderPlatformInfo.h"
 #endif // WITH_ENGINE
 #include "HAL/IConsoleManager.h"
+#include "HAL/PlatformMisc.h"
 
 #define LOCTEXT_NAMESPACE "TGenericWindowsTargetPlatformSettings"
 
@@ -193,6 +194,20 @@ public:
 		}
 	}
 
+	virtual void GetPossibleArchitectures(TArray<FString>& OutArchitectures) const override
+	{
+		// @todo: add support for ini-driven 'project supported architectures' to filter this list
+		OutArchitectures.Add(TEXT("x64"));
+		OutArchitectures.Add(TEXT("arm64"));
+		OutArchitectures.Add(TEXT("arm64ec"));
+	}
+
+	virtual FString GetHostArchitecture() const override
+	{
+		return FPlatformMisc::GetHostArchitecture();
+	}
+
+
 #if WITH_ENGINE
 	virtual void GetReflectionCaptureFormats(TArray<FName>& OutFormats) const override
 	{
@@ -228,6 +243,14 @@ public:
 	}
 
 #endif //WITH_ENGINE
+
+	virtual bool ShouldStripNaniteFallbackMeshes() const override
+	{
+		bool bGenerateNaniteFallbackMeshes = true;
+		GConfig->GetBool(TEXT("/Script/WindowsTargetPlatform.WindowsTargetSettings"), TEXT("bGenerateNaniteFallbackMeshes"), bGenerateNaniteFallbackMeshes, GEngineIni);
+
+		return !bGenerateNaniteFallbackMeshes;
+	}
 
 	virtual bool UsesDistanceFields() const override
 	{

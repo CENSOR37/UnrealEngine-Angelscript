@@ -25,7 +25,17 @@ FAutoConsoleVariable CVarDisableRootMotionAttrContributions(
 	TEXT("If enabled, contributions from root motion attributes will be ignored in favor of other Mover influences"),
 	ECVF_Cheat);
 
+static float ExcessiveLinearVelocitySquaredThreshold = 2000.f * 2000.f;
+FAutoConsoleVariableRef CVarExcessiveLinearSpeedSquaredThreshold(
+	TEXT("mover.debug.RootMotionAttributesExcessiveSpeedSq"),
+	ExcessiveLinearVelocitySquaredThreshold,
+	TEXT("If > 0, a warning will be logged when a root motion attribute's squared speed exceeds this threshold\n"));
+
 #endif	// !UE_BUILD_SHIPPING
+
+
+static const FName RootMotionAttributeName = "RootMotionDelta";
+static const UE::Anim::FAttributeId RootMotionAttributeId = { RootMotionAttributeName, FCompactPoseBoneIndex(0) };
 
 FLayeredMove_RootMotionAttribute::FLayeredMove_RootMotionAttribute()
 {
@@ -62,14 +72,12 @@ bool FLayeredMove_RootMotionAttribute::GenerateMove(const FMoverTickStartData& S
 		if (Mesh)
 		{
 			// TODO: support options for different interpretations, such as velocity
-			static const FName RootMotionAttributeName = "RootMotionDelta";
-			static const UE::Anim::FAttributeId RootMotionAttributeId = { RootMotionAttributeName, FCompactPoseBoneIndex(0) };
-
 			if (const FTransformAnimationAttribute* RootMotionAttribute = Mesh->GetCustomAttributes().Find<FTransformAnimationAttribute>(RootMotionAttributeId))
 			{
 				// NOTE this will only work for ticking modes that tick in time with the world tick, because it relies on the Mesh ticking at the same rate as the movement simulation. 
 				// For fixed-tick modes, the attribute would be better as an accumulator for the movement sim to consume, along with a time accumulation attribute.
 				LocalRootMotion = RootMotionAttribute->Value;
+				LocalRootMotion.SetScale3D(FVector::OneVector);	// sanitize any scaling factor
 				bDidAttrHaveRootMotion = true;
 			}
 		}
@@ -117,35 +125,55 @@ bool FLayeredMove_RootMotionAttribute::GenerateMove(const FMoverTickStartData& S
 		WarpingContext			= WarpingContextForResim;
 	}
 
-	
 	if (bDidAttrHaveRootMotion)
 	{
 		const FMoverDefaultSyncState* SyncState = SimState.SyncState.SyncStateCollection.FindDataByType<FMoverDefaultSyncState>();
 		const FCharacterDefaultInputs* InputCmd = SimState.InputCmd.InputCollection.FindDataByType<FCharacterDefaultInputs>();
 
-		// TODO: Provide better options to control when we should skip proposed movement
 		if (!bHasValidWarpingContext &&
-				((InputCmd && InputCmd->bIsJumpJustPressed) || MoverComp->HasGameplayTag(Mover_IsFalling, false)))
+				((InputCmd && InputCmd->bIsJumpJustPressed) || MoverComp->HasGameplayTagInState(SimState.SyncState, Mover_SkipAnimRootMotion, false)))
 		{
-			return false;	// do not perform root motion while jumping or falling, so that we can have air control, unless we're under montage influence
+			return false;	// do not perform root motion while we have the SkipAnimRootMotion tag. i.e. jumping or falling, so that we can have air control, unless we're under montage influence
 		}
 
 		// Note that we're forcing the use of the sync state's actor transform data. This is necessary when the movement simulation 
 		// is running ahead of the actor's visual representation and may be rotated differently, such as in an async physics sim.
 		const FTransform SimActorTransform = FTransform(SyncState->GetOrientation_WorldSpace().Quaternion(), SyncState->GetLocation_WorldSpace());
-		const FTransform WorldSpaceRootMotion = MoverComp->ConvertLocalRootMotionToWorld(LocalRootMotion, DeltaSeconds, &SimActorTransform, (bHasValidWarpingContext ? &WarpingContext : nullptr));
+		FTransform WorldSpaceRootMotion = MoverComp->ConvertLocalRootMotionToWorld(LocalRootMotion, DeltaSeconds, &SimActorTransform, (bHasValidWarpingContext ? &WarpingContext : nullptr));
+
+		if (bConstrainWorldRotToMovementPlane)
+		{
+			// up direction is the locked axis. The original rotated direction is effectively projected onto the movement plane defined by the up direction.
+			const FMatrix ConstrainedRot = FRotationMatrix::MakeFromZX(MoverComp->GetUpDirection(), WorldSpaceRootMotion.GetRotation().GetForwardVector());
+			WorldSpaceRootMotion.SetRotation(ConstrainedRot.ToQuat());
+		}
 
 		OutProposedMove = FProposedMove();
 		OutProposedMove.MixMode = MixMode;
+
+		if (MoverComp->HasGameplayTagInState(SimState.SyncState, Mover_SkipVerticalAnimRootMotion, false) && MixMode == EMoveMixMode::OverrideAll)
+		{
+			OutProposedMove.MixMode = EMoveMixMode::OverrideAllExceptVerticalVelocity;
+		}
 
 		// Convert the transform into linear and angular velocities
 		OutProposedMove.LinearVelocity  = WorldSpaceRootMotion.GetTranslation() * (1.f / DeltaSeconds);
 		OutProposedMove.AngularVelocity = WorldSpaceRootMotion.GetRotation().Rotator() * (1.f / DeltaSeconds);
 
 #if !UE_BUILD_SHIPPING
-		UE_CLOG(CVarLogRootMotionAttrSteps->GetBool(), LogMover, Log, TEXT("RootMotionAttr. SimF %i (dt %.3f) => LocalT: %s (WST: %s)  Vel: %.3f"),
+		UE_CLOG(CVarLogRootMotionAttrSteps->GetBool(), LogMover, Log, TEXT("RootMotionAttr. SimF %i (dt %.3f) => LocalT: %s (WST: %s)  XY Speed: %.6f Z: %.6f   AngV: %s"),
 			TimeStep.ServerFrame, DeltaSeconds,
-			*LocalRootMotion.GetTranslation().ToString(), *WorldSpaceRootMotion.GetTranslation().ToString(), OutProposedMove.LinearVelocity.Length());
+			*LocalRootMotion.GetTranslation().ToString(), *WorldSpaceRootMotion.GetTranslation().ToString(),
+			OutProposedMove.LinearVelocity.Size2D(), OutProposedMove.LinearVelocity.Z, *OutProposedMove.AngularVelocity.ToCompactString());
+
+		if (ExcessiveLinearVelocitySquaredThreshold > 0.f && ExcessiveLinearVelocitySquaredThreshold < OutProposedMove.LinearVelocity.SquaredLength())
+		{
+			UE_LOG(LogMover, Warning, TEXT("RootMotionAttr on %s has excessive speed.  LocalTrans: %s (DT: %.5f) -> XY Vel: %.6f  Z Vel: %.6f"),
+				*GetNameSafe(MoverComp->GetOwner()),
+				*LocalRootMotion.GetTranslation().ToString(), DeltaSeconds, OutProposedMove.LinearVelocity.Size2D(), OutProposedMove.LinearVelocity.Z);
+		}
+
+
 #endif // !UE_BUILD_SHIPPING
 
 		return true;

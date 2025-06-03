@@ -41,17 +41,24 @@ namespace ScriptableInteractiveToolLocals
 
 UScriptableInteractiveTool* UScriptableInteractiveToolPropertySet::GetOwningTool(EToolsFrameworkOutcomePins& Outcome)
 {
-	if (ParentTool.IsValid())
+	if (UScriptableInteractiveTool* OwningTool = ParentTool.Get())
 	{
 		Outcome = EToolsFrameworkOutcomePins::Success;
-		return ParentTool.Get();
+		return OwningTool;
 	}
 	Outcome = EToolsFrameworkOutcomePins::Failure;
 	return nullptr;
 }
 
-
-
+UWorld* UScriptableInteractiveToolPropertySet::GetWorld() const
+{
+	UWorld* Result = nullptr;
+	if (UScriptableInteractiveTool* OwningTool = ParentTool.Get())
+	{
+		Result = OwningTool->GetWorld();
+	}
+	return Result;
+}
 
 UScriptableTool_RenderAPI* UScriptableTool_RenderAPI::DrawLine(FVector Start, FVector End, FLinearColor Color, float Thickness, float DepthBias, bool bDepthTested)
 {
@@ -662,7 +669,23 @@ UScriptableInteractiveToolPropertySet* UScriptableInteractiveTool::WatchEnumProp
 			[this, PropertySet, PropertyName, ArrayIndex](int64 NewValue) { 
 				WatchEnumPropertyDelegates[ArrayIndex].ExecuteIfBound(PropertySet, PropertyName, (uint8)NewValue);
 			} );
+	} else if (FByteProperty* ByteProperty = UELocal::FindValidPropertyByTypeAndName<FByteProperty>(
+		PropertySet, PropertyName, TEXT("WatchEnumProperty")))
+	{
+		int32 ArrayIndex = WatchEnumPropertyDelegates.Num();
+		WatchEnumPropertyDelegates.Add(OnModified);
+
+		PropertySet->WatchProperty<int>(
+			[ByteProperty, PropertySet]()->int64 {
+				const void* ValuePtr = ByteProperty->ContainerPtrToValuePtr<void>(PropertySet);
+				int64 Value = ByteProperty->GetSignedIntPropertyValue(ValuePtr);
+				return Value;
+			},
+			[this, PropertySet, PropertyName, ArrayIndex](int64 NewValue) {
+				WatchEnumPropertyDelegates[ArrayIndex].ExecuteIfBound(PropertySet, PropertyName, (uint8)NewValue);
+			});
 	}
+
 	return PropertySet;
 }
 
@@ -938,6 +961,7 @@ void UScriptableInteractiveTool::CreateTRSGizmo(
 	ConfigureGizmoTranslation(EScriptableToolGizmoTranslation::TranslatePlaneXY, ETransformGizmoSubElements::TranslatePlaneXY);
 	ConfigureGizmoTranslation(EScriptableToolGizmoTranslation::TranslatePlaneXZ, ETransformGizmoSubElements::TranslatePlaneXZ);
 	ConfigureGizmoTranslation(EScriptableToolGizmoTranslation::TranslatePlaneYZ, ETransformGizmoSubElements::TranslatePlaneYZ);
+	ConfigureGizmoTranslation(EScriptableToolGizmoTranslation::FreeTranslate, ETransformGizmoSubElements::FreeTranslate);
 
 	auto ConfigureGizmoRotation = [&SubElements, &GizmoOptions](EScriptableToolGizmoRotation SettingFlag, ETransformGizmoSubElements GizmoFlag)
 	{
@@ -946,6 +970,7 @@ void UScriptableInteractiveTool::CreateTRSGizmo(
 	ConfigureGizmoRotation(EScriptableToolGizmoRotation::RotateAxisX, ETransformGizmoSubElements::RotateAxisX);
 	ConfigureGizmoRotation(EScriptableToolGizmoRotation::RotateAxisY, ETransformGizmoSubElements::RotateAxisY);
 	ConfigureGizmoRotation(EScriptableToolGizmoRotation::RotateAxisZ, ETransformGizmoSubElements::RotateAxisZ);
+	ConfigureGizmoRotation(EScriptableToolGizmoRotation::FreeRotate, ETransformGizmoSubElements::FreeRotate);
 
 	auto ConfigureGizmoScale = [&SubElements, &GizmoOptions](EScriptableToolGizmoScale SettingFlag, ETransformGizmoSubElements GizmoFlag)
 	{
@@ -957,6 +982,7 @@ void UScriptableInteractiveTool::CreateTRSGizmo(
 	ConfigureGizmoScale(EScriptableToolGizmoScale::ScalePlaneXY, ETransformGizmoSubElements::ScalePlaneXY);
 	ConfigureGizmoScale(EScriptableToolGizmoScale::ScalePlaneXZ, ETransformGizmoSubElements::ScalePlaneXZ);
 	ConfigureGizmoScale(EScriptableToolGizmoScale::ScalePlaneYZ, ETransformGizmoSubElements::ScalePlaneYZ);
+	ConfigureGizmoScale(EScriptableToolGizmoScale::ScaleUniform, ETransformGizmoSubElements::ScaleUniform);
 
 	if (SubElements == ETransformGizmoSubElements::None)
 	{
@@ -1050,6 +1076,14 @@ void UScriptableInteractiveTool::DestroyTRSGizmo(
 	{
 		UE_LOG(LogTemp, Warning, TEXT("[DestroyTRSGizmo] Gizmo Identifier %s could not be found"), *Identifier);
 		return;
+	}
+
+	if ((*Found)->ActiveTarget)
+	{
+		(*Found)->ActiveTarget->OnTransformChanged.RemoveAll(this);
+		(*Found)->ActiveTarget->OnBeginTransformEdit.RemoveAll(this);
+		(*Found)->ActiveTarget->OnEndTransformEdit.RemoveAll(this);
+		(*Found)->ActiveTarget->OnTransformChangedUndoRedo.RemoveAll(this);
 	}
 
 	GetToolManager()->GetPairedGizmoManager()->DestroyGizmo(*Found);

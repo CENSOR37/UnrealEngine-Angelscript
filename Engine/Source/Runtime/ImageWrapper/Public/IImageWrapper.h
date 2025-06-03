@@ -76,10 +76,10 @@ enum class ERGBFormat : int8
 {
 	Invalid = -1,
 
-	// Red, Green, Blue and Alpha
+	// Red, Green, Blue and Alpha ; requires RB swap from FColor
 	RGBA =  0,
 
-	// Blue, Green, Red and Alpha
+	// Blue, Green, Red and Alpha ; is ERawImageFormat::BGRA8 and Fcolor
 	BGRA =  1,
 
 	// Gray scale
@@ -321,7 +321,7 @@ public:
 	bool GetRaw(const ERGBFormat InFormat, int32 InBitDepth, TArray<uint8>& OutRawData)
 	{
 		TArray64<uint8> TmpRawData;
-		if (GetRaw(InFormat, InBitDepth, TmpRawData) && ensureMsgf(TmpRawData.Num() == (int32)TmpRawData.Num(), TEXT("Tried to get %dx%d %dbpp image with format %d into 32-bit TArray (%" INT64_FMT " bytes)"), GetWidth(), GetHeight(), InBitDepth, InFormat, (long long int)TmpRawData.Num()))
+		if (GetRaw(InFormat, InBitDepth, TmpRawData) && ensureMsgf(TmpRawData.Num() == (int32)TmpRawData.Num(), TEXT("Tried to get %" INT64_FMT "x%" INT64_FMT " %dbpp image with format %d into 32-bit TArray (%lld bytes)"), GetWidth(), GetHeight(), InBitDepth, InFormat, (long long int)TmpRawData.Num()))
 		{
 			OutRawData = MoveTemp(TmpRawData);
 			return true;
@@ -432,6 +432,31 @@ public:
 	{
 		DebugImageName = InDebugImageName;
 	}
+
+	/**
+	 * Does this image type support embedded metadata in its header?
+	 *
+	 * PNG is an example of an image type which supports adding user-defined metadata to its header.
+	 */
+	virtual bool SupportsMetadata() const = 0;
+
+	/**
+	 * Adds a key and value to this image's metadata.  Will be saved in the image's header and restored when the image is loaded.
+	 *
+	 * @param InKey Metadata consists of key value pairs.
+	 * @param InValue Metadata consists of key value pairs.
+	 */
+	virtual void AddMetadata(const FString& InKey, const FString& InValue) = 0;
+
+	/**
+	 * Queries a key from this image's metadata.  If it exists, returns its corresponding value.
+	 *
+	 * @param InKey The key to locate.
+	 * @param outValue If the key exists, this is its value.
+	 *
+	 * Returns true if the key exists.
+	 */
+	virtual bool TryGetMetadata(const FString& InKey, FString& OutValue) const = 0;
 
 public:
 

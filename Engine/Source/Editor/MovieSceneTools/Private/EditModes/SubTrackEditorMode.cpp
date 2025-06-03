@@ -7,6 +7,8 @@
 #include "EngineUtils.h"
 #include "UnrealClient.h"
 #include "EditorViewportClient.h"
+#include "IMovieScenePlaybackClient.h"
+#include "LevelSequence.h"
 #include "MovieScene.h"
 #include "SequencerChannelTraits.h"
 #include "Compilation/MovieSceneCompiledDataManager.h"
@@ -15,6 +17,7 @@
 #include "MovieSceneSection.h"
 #include "Sections/MovieSceneSubSection.h"
 #include "Systems/MovieSceneTransformOriginSystem.h"
+#include "Tracks/IMovieSceneTransformOrigin.h"
 #include "Tracks/MovieSceneSubTrack.h"
 
 FName FSubTrackEditorMode::ModeName("EditMode.SubTrackEditMode");
@@ -22,6 +25,8 @@ FName FSubTrackEditorMode::ModeName("EditMode.SubTrackEditMode");
 FSubTrackEditorMode::FSubTrackEditorMode()
 {
 	CachedLocation.Reset();
+	PreviewCoordinateSpaceRotation.Reset();
+	PreviewLocation.Reset();
 }
 
 FSubTrackEditorMode::~FSubTrackEditorMode()
@@ -31,11 +36,13 @@ FSubTrackEditorMode::~FSubTrackEditorMode()
 void FSubTrackEditorMode::Initialize()
 {
 	CachedLocation.Reset();
+	PreviewCoordinateSpaceRotation.Reset();
+	PreviewLocation.Reset();
 }
 
 bool FSubTrackEditorMode::InputDelta(FEditorViewportClient* InViewportClient, FViewport* InViewport, FVector& InDrag, FRotator& InRot, FVector& InScale)
 {
-	if(AreAnyActorsSelected())
+	if(!bIsTracking || AreAnyActorsSelected() || (InDrag.IsNearlyZero() && InRot.IsNearlyZero()))
 	{
 		return false;
 	}
@@ -49,13 +56,80 @@ bool FSubTrackEditorMode::InputDelta(FEditorViewportClient* InViewportClient, FV
 
 	if(bMouseButtonDown && !bAnyModifiers && CurrentAxis != EAxisList::None)
 	{
-		// Remove parent rotation from input.
-		const FVector UnrotatedDrag = GetTransformOriginForSequence(GetFocusedSequenceID()).GetRotation().Inverse().RotateVector(InDrag);
+		const FTransform TransformOriginFocusedSequence = GetTransformOriginForSequence(GetFocusedSequenceID());
+
+		// Remove parent transform from inputs.
+		const FTransform LocalRotation = TransformOriginFocusedSequence * FTransform(InRot) * TransformOriginFocusedSequence.Inverse();
+		const FTransform LocalPosition = TransformOriginFocusedSequence * FTransform(InDrag) * TransformOriginFocusedSequence.Inverse();
+
+		// Keep preview space up-to-date.
+		PreviewCoordinateSpaceRotation.GetValue() *= FTransform(InRot).ToMatrixNoScale().RemoveTranslation();
+		PreviewLocation.GetValue() += InDrag;
 		
-		OnOriginValueChanged.Broadcast( UnrotatedDrag, InRot);
+		OnOriginValueChanged.Broadcast(LocalPosition.GetLocation(), LocalRotation.Rotator());
 		return true;
 	}
 	
+	return false;
+}
+
+bool FSubTrackEditorMode::StartTracking(FEditorViewportClient* InViewportClient, FViewport* InViewport)
+{
+	if (HandleBeginTransform())
+	{
+		return true;
+	}
+	
+	return FEdMode::StartTracking(InViewportClient, InViewport);
+}
+
+bool FSubTrackEditorMode::EndTracking(FEditorViewportClient* InViewportClient, FViewport* InViewport)
+{
+	if (HandleEndTransform())
+	{
+		return true;
+	}
+	
+	return FEdMode::EndTracking(InViewportClient, InViewport);
+}
+
+bool FSubTrackEditorMode::BeginTransform(const FGizmoState& InState)
+{
+	return HandleBeginTransform();
+}
+
+bool FSubTrackEditorMode::EndTransform(const FGizmoState& InState)
+{
+	return HandleEndTransform();
+}
+
+bool FSubTrackEditorMode::HandleBeginTransform()
+{
+	if (const UMovieSceneSubSection* SubSection = GetSectionToEdit())
+	{
+		bIsTracking = true;
+		PreviewCoordinateSpaceRotation = GetFinalTransformOriginForSubSection(SubSection).ToMatrixNoScale().RemoveTranslation();
+		if (!PreviewLocation.IsSet())
+		{
+			PreviewLocation = GetAverageLocationOfBindingsInSubSection(SubSection);
+		}
+		return true;
+	}
+
+	return false;
+}
+
+bool FSubTrackEditorMode::HandleEndTransform()
+{
+	if (bIsTracking)
+	{
+		bIsTracking = false;
+		// Only reset the preview rotation. Resetting the preview location here could interfere with multiple rotation edits in a row.
+		// The location would otherwise change after the user let go of the mouse, and would have to move it to the new location to continue rotating.
+		PreviewCoordinateSpaceRotation.Reset();
+		return true;
+	}
+
 	return false;
 }
 
@@ -130,7 +204,7 @@ FTransform FSubTrackEditorMode::GetFinalTransformOriginForSubSection(const UMovi
 
 FTransform FSubTrackEditorMode::GetTransformOriginForSequence(const TOptional<FMovieSceneSequenceID> InSequenceID) const
 {
-	FTransform TransformOrigin = FTransform();
+	FTransform TransformOrigin = FTransform::Identity;
 
 	const TSharedPtr<ISequencer> Sequencer = WeakSequencer.Pin();
 
@@ -140,6 +214,17 @@ FTransform FSubTrackEditorMode::GetTransformOriginForSequence(const TOptional<FM
 	}
 
 	const FMovieSceneRootEvaluationTemplateInstance& EvaluationTemplate = Sequencer->GetEvaluationTemplate();
+
+	const IMovieScenePlaybackClient*  Client       = Sequencer->GetPlaybackClient();
+	const UObject*                    InstanceData = Client ? Client->GetInstanceData() : nullptr;
+	const IMovieSceneTransformOrigin* RawInterface = Cast<const IMovieSceneTransformOrigin>(InstanceData);
+
+	const bool bHasInterface = RawInterface || (InstanceData && InstanceData->GetClass()->ImplementsInterface(UMovieSceneTransformOrigin::StaticClass()));
+	if (bHasInterface)
+	{
+		// Retrieve the current origin
+		TransformOrigin = RawInterface ? RawInterface->GetTransformOrigin() : IMovieSceneTransformOrigin::Execute_BP_GetTransformOrigin(InstanceData);
+	}
 	
 	const UMovieSceneEntitySystemLinker* EntityLinker = EvaluationTemplate.GetEntitySystemLinker();
 	if(!EntityLinker || !InSequenceID)
@@ -184,11 +269,10 @@ bool FSubTrackEditorMode::AreAnyActorsSelected() const
 
 FVector FSubTrackEditorMode::GetWidgetLocation() const
 {
-	const UMovieSceneSubSection* SubSection = GetSelectedSection();
-	if(!AreAnyActorsSelected() && SubSection && DoesSubSectionHaveTransformOverrides(*SubSection))
+	if(const UMovieSceneSubSection* SubSection = GetSectionToEdit())
 	{
-		FVector NewLocation = GetFinalTransformOriginForSubSection(SubSection).GetLocation();
-
+		const FVector NewLocation = PreviewLocation.IsSet() ? PreviewLocation.GetValue() : GetAverageLocationOfBindingsInSubSection(SubSection);
+		
 		if(!CachedLocation.IsSet() || !NewLocation.Equals(CachedLocation.GetValue()))
 		{
 			CachedLocation = NewLocation;
@@ -201,10 +285,114 @@ FVector FSubTrackEditorMode::GetWidgetLocation() const
 	return FEdMode::GetWidgetLocation();
 }
 
+FVector FSubTrackEditorMode::GetAverageLocationOfBindingsInSubSection(const UMovieSceneSubSection* SubSection) const
+{
+	FVector TotalPosition = FVector::ZeroVector;
+	int32 ActorCount = 0;
+
+	const UMovieSceneSequence* CurrentSequence = SubSection->GetSequence();
+	if (!CurrentSequence)
+	{
+		return TotalPosition;
+	}
+
+	const UMovieScene* CurrentMovieScene = CurrentSequence->GetMovieScene();
+	if (!CurrentMovieScene)
+	{
+		return TotalPosition;
+	}
+
+	TArray<FMovieSceneBinding> Bindings = CurrentMovieScene->GetBindings();
+
+	const TSharedPtr<ISequencer> Sequencer = WeakSequencer.Pin();
+
+	if (!Sequencer)
+	{
+		return FVector::ZeroVector;
+	}
+
+	const FMovieSceneSequenceID FocusedSequenceID = GetFocusedSequenceID().GetValue();
+	
+	const FMovieSceneRootEvaluationTemplateInstance& EvaluationTemplate = Sequencer->GetEvaluationTemplate();
+	UMovieSceneCompiledDataManager* CompiledDataManager = EvaluationTemplate.GetCompiledDataManager();
+	UMovieSceneSequence* RootSequence = Sequencer->GetRootMovieSceneSequence();
+	
+
+	const FMovieSceneCompiledDataID DataID = CompiledDataManager->Compile(RootSequence);
+	const FMovieSceneSequenceHierarchy Hierarchy = CompiledDataManager->GetHierarchyChecked(DataID);
+
+	RecursiveAccumulateBindingPositions(SubSection, TotalPosition, ActorCount, &Hierarchy, FocusedSequenceID, FocusedSequenceID, Sequencer);
+
+	if (ActorCount > 0)
+	{
+		return TotalPosition / ActorCount;
+	}
+	
+	return FVector::ZeroVector;
+}
+
+void FSubTrackEditorMode::RecursiveAccumulateBindingPositions(const UMovieSceneSubSection* SubSection, FVector& AccumulatedLocation,
+	int32& ActorCount, const FMovieSceneSequenceHierarchy* Hierarchy, const FMovieSceneSequenceID FocusedSequenceID, const FMovieSceneSequenceID ParentSequenceID, const TSharedPtr<ISequencer> Sequencer) const
+{
+	const UMovieSceneSequence* CurrentSequence = SubSection->GetSequence();
+	if (!CurrentSequence)
+	{
+		return;
+	}
+
+	const UMovieScene* CurrentMovieScene = CurrentSequence->GetMovieScene();
+	if (!CurrentMovieScene)
+	{
+		return;
+	}
+	
+	TArray<FMovieSceneBinding> Bindings = CurrentMovieScene->GetBindings();
+
+	UE::MovieScene::FSubSequencePath Path;
+	
+	Path.Reset(ParentSequenceID, Hierarchy);
+
+	const FMovieSceneSequenceID ResolvedSequenceID = Path.ResolveChildSequenceID(SubSection->GetSequenceID());
+	
+	for (FMovieSceneBinding& Binding : Bindings)
+	{
+		FMovieSceneObjectBindingID RelativeBinding = UE::MovieScene::FRelativeObjectBindingID(FocusedSequenceID, ResolvedSequenceID, Binding.GetObjectGuid(), Hierarchy);
+	
+		for (TWeakObjectPtr<> Object : RelativeBinding.ResolveBoundObjects(FocusedSequenceID, *Sequencer.Get()))
+		{
+			if (TStrongObjectPtr<UObject> StrongObject = Object.Pin())
+			{
+				if (const AActor* BoundActor = Cast<AActor>(StrongObject.Get()))
+				{
+					AccumulatedLocation += BoundActor->GetActorLocation();
+					ActorCount++;
+				}
+			}
+		}
+	}
+
+	const TArray<UMovieSceneTrack*> Tracks = CurrentMovieScene->GetTracks();
+
+	for (UMovieSceneTrack* Track : Tracks)
+	{
+		if (Track)
+		{
+			if (const UMovieSceneSubTrack* SubTrack = Cast<UMovieSceneSubTrack>(Track))
+			{
+				for (UMovieSceneSection* Section : SubTrack->GetAllSections())
+				{
+					const UMovieSceneSubSection* ChildSubSection = Cast<UMovieSceneSubSection>(Section);
+
+					RecursiveAccumulateBindingPositions(ChildSubSection, AccumulatedLocation, ActorCount, Hierarchy, FocusedSequenceID, ResolvedSequenceID, Sequencer);
+				}
+			}
+		}
+	}
+}
+
 bool FSubTrackEditorMode::ShouldDrawWidget() const
 {
-	const UMovieSceneSubSection* SubSection = GetSelectedSection();
-	if(!AreAnyActorsSelected() && SubSection && DoesSubSectionHaveTransformOverrides(*SubSection))
+	if (GetSectionToEdit())
 	{
 		return true;
 	}
@@ -221,8 +409,26 @@ bool FSubTrackEditorMode::GetPivotForOrbit(FVector& OutPivot) const
 
 bool FSubTrackEditorMode::GetCustomDrawingCoordinateSystem(FMatrix& OutMatrix, void* InData)
 {
-	// @todo support custom coordinate systems based on parent rotation.
-	return false;
+	if (GetModeManager()->GetCoordSystem() != COORD_Local)
+	{
+		return false;
+	}
+
+	if (const UMovieSceneSubSection* SubSection = GetSectionToEdit())
+	{
+		// While manipulating the gizmo, the preview coordinate space is kept up-to-date directly, since the transform origin data is set by a callback,
+		// and can be out of date, which would cause the gizmo to jitter.
+		if (PreviewCoordinateSpaceRotation.IsSet())
+		{
+			OutMatrix = PreviewCoordinateSpaceRotation.GetValue().RemoveTranslation();
+			return true;
+		}
+
+		OutMatrix = GetFinalTransformOriginForSubSection(SubSection).ToMatrixNoScale().RemoveTranslation();
+		return true;
+	}
+	
+	return FEdMode::GetCustomDrawingCoordinateSystem(OutMatrix, InData);
 }
 
 bool FSubTrackEditorMode::GetCustomInputCoordinateSystem(FMatrix& OutMatrix, void* InData)
@@ -237,6 +443,13 @@ bool FSubTrackEditorMode::IsCompatibleWith(FEditorModeID OtherModeID) const
 		return false;
 	}
 	return true;
+}
+
+void FSubTrackEditorMode::ClearCachedCoordinates()
+{
+	PreviewLocation.Reset();
+	CachedLocation.Reset();
+	PreviewCoordinateSpaceRotation.Reset();
 }
 
 bool FSubTrackEditorMode::DoesSubSectionHaveTransformOverrides(const UMovieSceneSubSection& SubSection)
@@ -314,4 +527,15 @@ UMovieSceneSubSection* FSubTrackEditorMode::GetSelectedSection() const
 			
 	}
 	return SelectedSection;
+}
+
+UMovieSceneSubSection* FSubTrackEditorMode::GetSectionToEdit() const
+{
+	UMovieSceneSubSection* SubSectionToReturn = GetSelectedSection();
+	if (!AreAnyActorsSelected() && SubSectionToReturn && DoesSubSectionHaveTransformOverrides(*SubSectionToReturn))
+	{
+		return SubSectionToReturn;
+	}
+
+	return nullptr;
 }

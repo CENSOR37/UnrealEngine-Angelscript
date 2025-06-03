@@ -614,7 +614,7 @@ private:
 };
 
 /** Information for rendering one non-shaped character */
-struct SLATECORE_API FCharacterEntry
+struct FCharacterEntry
 {
 	/** The character this entry is for */
 	TCHAR Character = 0;
@@ -895,6 +895,16 @@ public:
 	SLATECORE_API const FFontData& GetFontDataForCodepoint( const FSlateFontInfo& InFontInfo, const UTF32CHAR InCodepoint, float& OutScalingFactor ) const;
 
 	/**
+	 * Returns true if the font to use from the typeface associated with the given codepoint is already loaded
+	 *
+	 * @param InFontInfo		A descriptor of the font to get the typeface for
+	 * @param InCodepoint		The codepoint to get the typeface associated with
+	 *
+	 * @return FontData is already loaded
+	 */
+	SLATECORE_API bool HasLoadedFontForCodepoint(const FSlateFontInfo& InFontInfo, const UTF32CHAR InCodepoint) const;
+
+	/**
 	 * Returns the height of the largest character in the font. 
 	 *
 	 * @param InFontInfo	A descriptor of the font to get character size for 
@@ -991,6 +1001,10 @@ public:
 	 * Gets the allocated font face data for a font data asset
 	 */
 	SLATECORE_API SIZE_T GetFontDataAssetResidentMemory(const UObject* FontDataAsset) const;
+
+#if WITH_EDITOR && WITH_FREETYPE
+	SLATECORE_API bool EnsurePreprocessedFontGeometry(FFontFaceDataRef FontFaceData);
+#endif
 
 private:
 	// Non-copyable

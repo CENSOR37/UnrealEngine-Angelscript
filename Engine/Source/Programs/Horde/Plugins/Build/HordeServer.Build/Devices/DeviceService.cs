@@ -405,7 +405,7 @@ namespace HordeServer.Devices
 		/// <summary>
 		/// Update a device
 		/// </summary>
-		public async Task UpdateDeviceAsync(DeviceId deviceId, DevicePoolId? newPoolId = null, string? newName = null, string? newAddress = null, string? newModelId = null, string? newNotes = null, bool? newEnabled = null, bool? newProblem = null, bool? newMaintenance = null, UserId? modifiedByUserId = null)
+		public async Task UpdateDeviceAsync(DeviceId deviceId, DevicePoolId? newPoolId = null, string? newName = null, string? newAddress = null, string? newModelId = null, string? newNotes = null, bool? newEnabled = null, bool? newProblem = null, bool? newMaintenance = null, UserId? modifiedByUserId = null, string? message = null)
 		{
 			if (newProblem == true)
 			{
@@ -415,7 +415,7 @@ namespace HordeServer.Devices
 					await TryUpdateReservationAsync(reservation.Id, problemDevice: deviceId);
 				}
 			}
-			await _devices.UpdateDeviceAsync(deviceId, newPoolId, newName, newAddress, newModelId, newNotes, newEnabled, newProblem, newMaintenance, modifiedByUserId);
+			await _devices.UpdateDeviceAsync(deviceId, newPoolId, newName, newAddress, newModelId, newNotes, newEnabled, newProblem, newMaintenance, modifiedByUserId, message);
 		}
 
 		/// <summary>
@@ -424,6 +424,14 @@ namespace HordeServer.Devices
 		public async Task CheckoutDeviceAsync(DeviceId deviceId, UserId? userId)
 		{
 			await _devices.CheckoutDeviceAsync(deviceId, userId);
+		}
+
+		/// <summary>
+		/// Clean a device
+		/// </summary>
+		public async Task CleanDeviceAsync(DeviceId deviceId, bool cleaning)
+		{
+			await _devices.UpdateDeviceCleaningAsync(deviceId, cleaning);
 		}
 
 		/// <summary>

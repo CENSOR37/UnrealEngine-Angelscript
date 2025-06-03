@@ -15,41 +15,16 @@ namespace uba
 {
 	int g_comFd = -1;
 	int g_sessionPid = -1;
-	Event* g_cancelEvent;
-	Event* g_readEvent;
-	Event* g_writeEvent;
+	SharedEvent* g_cancelEvent;
+	SharedEvent* g_readEvent;
+	SharedEvent* g_writeEvent;
 	u8* g_messageMappingMem;
+	extern bool g_isCancelled;
 
 	void PreInit(const char* logFile);
 	void Init();
 	void Deinit();
-}
-
-static const int g_allSignals[] = {
-	#ifdef SIGHUP
-	SIGHUP,
-	#endif
-	#ifdef SIGQUIT
-	SIGQUIT,
-	#endif
-	#ifdef SIGTRAP
-	SIGTRAP,
-	#endif
-	#ifdef SIGIO
-	SIGIO,
-	#endif
-	SIGABRT,
-	SIGFPE,
-	SIGILL,
-	SIGINT,
-	SIGSEGV,
-	SIGTERM 
-};
-
-
-static void segfault_sigaction(int signal)
-{
-	uba::UbaAssert("Segmentation fault", "", 0, "", -1);
+	void AddExceptionHandler();
 }
 
 static void __attribute__((constructor(102))) PreInitCtor()
@@ -102,20 +77,12 @@ static void __attribute__((constructor(102))) PreInitCtor()
 		return;
 	}
 
-	g_cancelEvent = ((Event*)rptr);
-	g_readEvent = ((Event*)rptr) + 1;
-	g_writeEvent = ((Event*)rptr) + 2;
-	g_messageMappingMem = rptr + sizeof(Event) * 3;
+	g_cancelEvent = ((SharedEvent*)rptr);
+	g_readEvent = ((SharedEvent*)rptr) + 1;
+	g_writeEvent = ((SharedEvent*)rptr) + 2;
+	g_messageMappingMem = rptr + sizeof(SharedEvent) * 3;
 
-	#if 0 // TODO: For some reason this does not work
-	struct sigaction sa;
-	memset(&sa, 0, sizeof(struct sigaction));
-	sigemptyset(&sa.sa_mask);
-	sa.sa_handler = segfault_sigaction;
-	sa.sa_flags = 0;// SA_SIGINFO;
-	for (auto signal : g_allSignals)
-		sigaction(signal, &sa, NULL);
-	#endif
+	AddExceptionHandler();
 
 	g_sessionPid = atoi(getenv("UBA_SESSION_PROCESS"));
 
@@ -156,11 +123,13 @@ static void __attribute__((destructor(102))) InitDtor()
 
 namespace uba
 {
+	constexpr u32 WritableMemSize = CommunicationMemSize - sizeof(SharedEvent) * 3;
+
 	BinaryWriter::BinaryWriter()
 	{
 		m_begin = g_messageMappingMem;
 		m_pos = m_begin;
-		m_end = m_begin + CommunicationMemSize - sizeof(Event) * 3;
+		m_end = m_begin + WritableMemSize;
 	}
 
 	void BinaryWriter::Flush(bool waitOnResponse)
@@ -178,10 +147,16 @@ namespace uba
 			
 			// check if session process is gone
 			if (kill(g_sessionPid, 0) == -1 && errno == ESRCH)
+			{
+				g_isCancelled = true;
 				exit(1337);
-			
+			}
+
 			if (g_cancelEvent->IsSet(0))
+			{
+				g_isCancelled = true;
 				exit(1339);
+			}
 		} while (true);
 	}
 
@@ -189,6 +164,6 @@ namespace uba
 	{
 		m_begin = g_messageMappingMem;
 		m_pos = m_begin;
-		m_end = m_begin + CommunicationMemSize - sizeof(Event) * 3;
+		m_end = m_begin + WritableMemSize;
 	}
 }

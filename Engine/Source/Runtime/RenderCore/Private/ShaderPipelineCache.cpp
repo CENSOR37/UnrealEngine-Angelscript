@@ -271,7 +271,7 @@ static FAutoConsoleVariableRef CVarShaderPipelineCacheDoNotPrecompileComputePSO(
 												);
 
 // Ray tracing PSOs are recorded into the cache incorrectly due to a bug.
-bool GShaderPipelineCacheDoNotPrecompileRayTracingPSO = true;
+bool GShaderPipelineCacheDoNotPrecompileRayTracingPSO = false;
 static FAutoConsoleVariableRef CVarShaderPipelineCacheDoNotPrecompileRayTracingPSO(
 	TEXT("r.ShaderPipelineCache.DoNotPrecompileRayTracingPSO"),
 	GShaderPipelineCacheDoNotPrecompileRayTracingPSO,
@@ -1148,31 +1148,32 @@ bool FShaderPipelineCacheTask::Precompile(FRHICommandListImmediate& RHICmdList, 
 				if (RayTracingShader.IsValid())
 				{
 					FRayTracingPipelineStateInitializer Initializer;
-						Initializer.bPartial = true; // Indicates that this RTPSO is used only as input for later RTPSO linking step (not for rendering)						
-						Initializer.MaxPayloadSizeInBytes = RayTracingShader->RayTracingPayloadSize;
+					Initializer.bPartial = true; // Indicates that this RTPSO is used only as input for later RTPSO linking step (not for rendering)						
+					Initializer.MaxPayloadSizeInBytes = RayTracingShader->RayTracingPayloadSize;
+					Initializer.ShaderBindingLayout = PSO.RayTracingDesc.ShaderBindingLayout.GetNumUniformBufferEntries() > 0 ? &PSO.RayTracingDesc.ShaderBindingLayout : nullptr;
 
-						FRHIRayTracingShader* ShaderTable[] =
-						{
-							RayTracingShader.GetReference()
-						};
+					FRHIRayTracingShader* ShaderTable[] =
+					{
+						RayTracingShader.GetReference()
+					};
 
-						switch (PSO.RayTracingDesc.Frequency)
-						{
-						case SF_RayGen:
-							Initializer.SetRayGenShaderTable(ShaderTable);
-							break;
-						case SF_RayMiss:
-							Initializer.SetMissShaderTable(ShaderTable);
-							break;
-						case SF_RayHitGroup:
-							Initializer.SetHitGroupTable(ShaderTable);
-							break;
-						case SF_RayCallable:
-							Initializer.SetCallableTable(ShaderTable);
-							break;
-						default:
-							checkNoEntry();
-						}
+					switch (PSO.RayTracingDesc.Frequency)
+					{
+					case SF_RayGen:
+						Initializer.SetRayGenShaderTable(ShaderTable);
+						break;
+					case SF_RayMiss:
+						Initializer.SetMissShaderTable(ShaderTable);
+						break;
+					case SF_RayHitGroup:
+						Initializer.SetHitGroupTable(ShaderTable);
+						break;
+					case SF_RayCallable:
+						Initializer.SetCallableTable(ShaderTable);
+						break;
+					default:
+						checkNoEntry();
+					}
 
 					FRayTracingPipelineState* RayTracingPipeline = PipelineStateCache::GetAndOrCreateRayTracingPipelineState(RHICmdList, Initializer);
 					bOk = RayTracingPipeline != nullptr;
@@ -2130,7 +2131,7 @@ void FShaderPipelineCacheTask::BeginPrecompilingPipelineCache()
 			
 		bPreOptimizing = TotalPrecompileTasks > 0;
 		int32 TotalPSOCount = FPipelineFileCacheManager::GetTotalPSOCount(PSOCacheKey);
-		UE_LOG(LogRHI, Display, TEXT("FShaderPipelineCache starting pipeline cache '%s' and enqueued %d tasks for precompile. (cache contains %d, %d eligible, %d had missing shaders. %d already compiled). BatchSize %d and BatchTime %f."),
+		UE_LOG(LogRHI, Display, TEXT("FShaderPipelineCache starting pipeline cache '%s' and enqueued %" INT64_FMT " tasks for precompile. (cache contains %d, %" INT64_FMT " eligible, %d had missing shaders. %d already compiled). BatchSize %d and BatchTime %f."),
 			*PSOCacheKey, TotalPrecompileTasks, TotalPSOCount, EligibleTaskCount, MissingShaders, TotalPSOsCompiled, FShaderPipelineCache::BatchSize, FShaderPipelineCache::BatchTime);
 
 		if (FShaderPipelineCache::OnPrecompilationBegin.IsBound())

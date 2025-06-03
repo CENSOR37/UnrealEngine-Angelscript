@@ -3,23 +3,21 @@
 #pragma once
 
 // Change this to force recompilation of all MegaLights shaders
-#pragma message("UESHADERMETADATA_VERSION 20B31250-3221-44EF-8034-AC9A233C2022")
+#pragma message("UESHADERMETADATA_VERSION VE4B3E07-ACF4-2565-BF1C-747A9EA5FD52")
 
-// Keep in sync with MegaLights::ETileType
-#define TILE_MODE_SIMPLE_SHADING				0
-#define TILE_MODE_COMPLEX_SHADING				1
-#define TILE_MODE_SIMPLE_SHADING_RECT			2
-#define TILE_MODE_COMPLEX_SHADING_RECT			3
-#define TILE_MODE_SIMPLE_SHADING_RECT_TEXTURED	4
-#define TILE_MODE_COMPLEX_SHADING_RECT_TEXTURED	5
-#define TILE_MODE_EMPTY							6
-#define TILE_MODE_MAX							7
+#include "/Engine/Shared/MegaLightsDefinitions.h"
 
 bool IsSimpleShadingTileType(uint TileType)
 {
 	return TileType == TILE_MODE_SIMPLE_SHADING
 		|| TileType == TILE_MODE_SIMPLE_SHADING_RECT
-		|| TileType == TILE_MODE_SIMPLE_SHADING_RECT_TEXTURED;
+		|| TileType == TILE_MODE_SIMPLE_SHADING_RECT_TEXTURED
+		#if SUBSTRATE_ENABLED
+		|| TileType == TILE_MODE_SINGLE_SHADING
+		|| TileType == TILE_MODE_SINGLE_SHADING_RECT
+		|| TileType == TILE_MODE_SINGLE_SHADING_RECT_TEXTURED
+		#endif
+		;
 }
 
 bool IsRectLightTileType(uint TileType)
@@ -27,19 +25,35 @@ bool IsRectLightTileType(uint TileType)
 	return TileType == TILE_MODE_SIMPLE_SHADING_RECT
 		|| TileType == TILE_MODE_COMPLEX_SHADING_RECT
 		|| TileType == TILE_MODE_SIMPLE_SHADING_RECT_TEXTURED
-		|| TileType == TILE_MODE_COMPLEX_SHADING_RECT_TEXTURED;
+		|| TileType == TILE_MODE_COMPLEX_SHADING_RECT_TEXTURED
+		#if SUBSTRATE_ENABLED
+		|| TileType == TILE_MODE_SINGLE_SHADING_RECT
+		|| TileType == TILE_MODE_COMPLEX_SPECIAL_SHADING_RECT
+		|| TileType == TILE_MODE_SINGLE_SHADING_RECT_TEXTURED
+		|| TileType == TILE_MODE_COMPLEX_SPECIAL_SHADING_RECT_TEXTURED
+		#endif
+		;
 }
 
 bool IsTexturedLightTileType(uint TileType)
 { 
 	return TileType == TILE_MODE_SIMPLE_SHADING_RECT_TEXTURED
-		|| TileType == TILE_MODE_COMPLEX_SHADING_RECT_TEXTURED;
+		|| TileType == TILE_MODE_COMPLEX_SHADING_RECT_TEXTURED
+		#if SUBSTRATE_ENABLED
+		|| TileType == TILE_MODE_SINGLE_SHADING_RECT_TEXTURED
+		|| TileType == TILE_MODE_COMPLEX_SPECIAL_SHADING_RECT_TEXTURED
+		#endif
+		;
 }
 
-#if TILE_TYPE == TILE_MODE_SIMPLE_SHADING_RECT_TEXTURED || TILE_TYPE == TILE_MODE_COMPLEX_SHADING_RECT_TEXTURED
+#if TILE_TYPE == TILE_MODE_SIMPLE_SHADING_RECT_TEXTURED || TILE_TYPE == TILE_MODE_COMPLEX_SHADING_RECT_TEXTURED || TILE_TYPE == TILE_MODE_SINGLE_SHADING_RECT_TEXTURED || TILE_TYPE == TILE_MODE_COMPLEX_SPECIAL_SHADING_RECT_TEXTURED
 	#define USE_SOURCE_TEXTURE 1
 #else
 	#define USE_SOURCE_TEXTURE 0
+#endif
+
+#ifndef DEBUG_MODE
+	#define SHADER_PRINT_ALLOW 0
 #endif
 
 #include "../LightGridCommon.ush"
@@ -49,31 +63,31 @@ bool IsTexturedLightTileType(uint TileType)
 #include "../SceneData.ush"
 #include "../Hash.ush"
 
-#if DEBUG_MODE
-	#include "../ShaderPrint.ush"
-	#define FontValue FontWhite
-	#define FontSelected FontRed
-	#define FontTitle FontEmerald
-#endif
+#include "../ShaderPrint.ush"
+#define FontValue FontWhite
+#define FontSelected FontRed
+#define FontTitle FontEmerald
 
 #include "../Lumen/LumenPosition.ush"
 #include "../HairStrands/HairStrandsEnvironmentLightingCommon.ush"
+#include "../HairStrands/HairStrandsVisibilityCommon.ush"
+#include "../HairStrands/HairStrandsVisibilityUtils.ush"
+#include "../HairStrands/HairStrandsDeepTransmittanceCommon.ush"
 
-#define DEBUG_MODE_VISUALIZE_TRACING  1
-#define DEBUG_MODE_VISUALIZE_SAMPLING 2
+// Types of input
+#ifndef INPUT_TYPE
+#define INPUT_TYPE 0 
+#endif
+#define INPUT_TYPE_GBUFFER 0
+#define INPUT_TYPE_HAIRSTRANDS 1
 
-// Keep in sync with MegaLights.cpp
-#define DOWNSAMPLE_FACTOR			2
-#define TILE_SIZE					8
-// Limited by PackLightSample and PackCandidateLightSample
-#define MAX_LOCAL_LIGHT_NUM			4096
-#define MAX_LOCAL_LIGHT_INDEX		(MAX_LOCAL_LIGHT_NUM - 1)
-#define SHARED_LIGHT_MASK_SIZE		(MAX_LOCAL_LIGHT_NUM / 32)
-#define VISIBLE_LIGHT_HASH_SIZE		4 // 4 uints
+#define DEBUG_MODE_VISUALIZE_TRACING	1
+#define DEBUG_MODE_VISUALIZE_SAMPLING	2
+#define DEBUG_MODE_TILE_CLASSIFICATION	3
 
-#if DEBUG_MODE
 void PrintTileTypeString(inout FShaderPrintContext Context, uint TileType, FFontColor InColor = FontWhite)
 {
+#if DEBUG_MODE
 	switch (TileType)
 	{
 		case TILE_MODE_SIMPLE_SHADING:							Print(Context, TEXT("Simple               "), InColor); break;
@@ -83,25 +97,43 @@ void PrintTileTypeString(inout FShaderPrintContext Context, uint TileType, FFont
 		case TILE_MODE_SIMPLE_SHADING_RECT_TEXTURED:			Print(Context, TEXT("Simple Textured Rect "), InColor); break;
 		case TILE_MODE_COMPLEX_SHADING_RECT_TEXTURED:			Print(Context, TEXT("Complex Textured Rect"), InColor); break;
 		case TILE_MODE_EMPTY:									Print(Context, TEXT("Empty                "), InColor); break;
+	#if SUBSTRATE_ENABLED
+		case TILE_MODE_SINGLE_SHADING:							Print(Context, TEXT("Single               "), InColor); break;
+		case TILE_MODE_COMPLEX_SPECIAL_SHADING:					Print(Context, TEXT("Complex Special      "), InColor); break;
+		case TILE_MODE_SINGLE_SHADING_RECT:						Print(Context, TEXT("Single Rect          "), InColor); break;
+		case TILE_MODE_COMPLEX_SPECIAL_SHADING_RECT:			Print(Context, TEXT("Complex Special Rect "), InColor); break;
+		case TILE_MODE_SINGLE_SHADING_RECT_TEXTURED:			Print(Context, TEXT("Single Textured Rect "), InColor); break;
+		case TILE_MODE_COMPLEX_SPECIAL_SHADING_RECT_TEXTURED:	Print(Context, TEXT("Complex Sp.Text. Rect"), InColor); break;
+	#endif
 	}
+#endif
 }
-#endif
 
-struct FDebug
-{
-#if DEBUG_MODE
-	bool bActive;
-	FShaderPrintContext Context;
-#endif
-};
+int2 DebugCursorPosition;
 
-uint bOverrideCursorPosition;
 int2 GetDebugScreenCoord()
 {
-	const int2 OverrideCursorPosition = View.ViewSizeAndInvSize.xy / 2;
-	const int2 CursorPosition = bOverrideCursorPosition > 0 ? OverrideCursorPosition : View.CursorPosition * View.ViewResolutionFraction;
+	const int2 CursorPosition = all(DebugCursorPosition >= 0) ? DebugCursorPosition : View.CursorPosition * View.ViewResolutionFraction;
 	const int2 DebugScreenCoord = CursorPosition.x >= 0 ? View.ViewRectMin.xy + CursorPosition : -1;	
 	return DebugScreenCoord;
+}
+
+uint DownsampleFactorMultShift;
+
+FShaderPrintContext InitDebugContext(uint2 ScreenCoord, bool bDownsampled, float2 StartPos)
+{
+	FShaderPrintContext DebugContext;
+#if DEBUG_MODE
+	int2 DebugScreenCoord = GetDebugScreenCoord();
+	if (bDownsampled)
+	{
+		DebugScreenCoord = DebugScreenCoord >> DownsampleFactorMultShift;
+	}
+	DebugContext = InitShaderPrintContext(all(ScreenCoord == DebugScreenCoord), StartPos);
+#else
+	DebugContext = InitShaderPrintContext(false, StartPos);
+#endif
+	return DebugContext;
 }
 
 uint PackTile(uint2 TileCoord)
@@ -119,10 +151,7 @@ struct FLightSample
 	uint LocalLightIndex;
 	float Weight;
 	bool bVisible;
-	bool bCompleted; // Whether tracing was completed
 	bool bGuidedAsVisible;
-	bool bGuidedAsPartiallyVisibleLight;
-	bool bSupportScreenTrace;
 };
 
 FLightSample InitLightSample()
@@ -131,52 +160,93 @@ FLightSample InitLightSample()
 	LightSample.LocalLightIndex = MAX_LOCAL_LIGHT_INDEX;
 	LightSample.Weight = 0.0f;
 	LightSample.bVisible = false;
-	LightSample.bCompleted = true;
-	LightSample.bGuidedAsVisible = true;
-	LightSample.bGuidedAsPartiallyVisibleLight = false;
-	LightSample.bSupportScreenTrace = true;
+	LightSample.bGuidedAsVisible = false;
 	return LightSample;
 }
 
 uint PackLightSample(FLightSample LightSample)
 {
-	uint PackedLightSample = LightSample.LocalLightIndex & 0xFFF;
-	PackedLightSample |= LightSample.bVisible ? 0x8000 : 0;
-	PackedLightSample |= LightSample.bCompleted ? 0x4000 : 0;
-	PackedLightSample |= LightSample.bGuidedAsVisible ? 0x2000 : 0;
-	PackedLightSample |= LightSample.bGuidedAsPartiallyVisibleLight ? 0x1000 : 0;
-	PackedLightSample |= LightSample.bSupportScreenTrace ? 0x10000 : 0;
-	PackedLightSample |= (f32tof16(LightSample.Weight) & 0xFFFE) << 16;
+	uint PackedLightSample = LightSample.LocalLightIndex & 0xFFFF;
+	PackedLightSample |= (f32tof16(LightSample.Weight) & 0x7FFE) << 16;
+	PackedLightSample |= LightSample.bGuidedAsVisible ? 0x10000 : 0;
+	PackedLightSample |= LightSample.bVisible ? 0x80000000 : 0;
 	return PackedLightSample;
 }
 
 FLightSample UnpackLightSample(uint PackedLightSample)
 {
-	FLightSample LightSample;
-	LightSample.LocalLightIndex = PackedLightSample & 0xFFF;
-	LightSample.bVisible = PackedLightSample & 0x8000 ? true : false;
-	LightSample.bCompleted = PackedLightSample & 0x4000 ? true : false;
-	LightSample.bGuidedAsVisible = PackedLightSample & 0x2000 ? true : false;
-	LightSample.bGuidedAsPartiallyVisibleLight = PackedLightSample & 0x1000 ? true : false;
-	LightSample.bSupportScreenTrace = PackedLightSample & 0x10000 ? true : false;
-	LightSample.Weight = f16tof32((PackedLightSample >> 16) & 0xFFFE);
+	FLightSample LightSample = InitLightSample();
+	LightSample.LocalLightIndex = PackedLightSample & 0xFFFF;
+	LightSample.Weight = f16tof32((PackedLightSample >> 16) & 0x7FFE);
+	LightSample.bGuidedAsVisible = PackedLightSample & 0x10000 ? true : false;
+	LightSample.bVisible = PackedLightSample & 0x80000000 ? true : false;
 	return LightSample;
 }
 
-uint PackLightSampleUV(float2 UV)
+struct FLightSampleRay
 {
-	uint V;
-	V = uint(UV.x * 255.0f + 0.5f);
-	V |= uint(UV.y * 255.0f + 0.5f) << 8;
-	return V;
+	float RayDistance;			// Distance traversed by ray
+	float2 UV;
+	bool bCompleted;			// Whether tracing was completed
+	bool bSupportScreenTrace;
+	bool bBackfaceDiffuse;
+};
+
+FLightSampleRay InitLightSampleRay()
+{
+	FLightSampleRay LightSampleRay;
+	LightSampleRay.UV = 0.5f;
+	LightSampleRay.RayDistance = 0.0f;
+	LightSampleRay.bCompleted = true;
+	LightSampleRay.bSupportScreenTrace = true;
+	LightSampleRay.bBackfaceDiffuse = false;
+	return LightSampleRay;
 }
 
-float2 UnpackLightSampleUV(uint V)
+uint PackLightSampleRay(FLightSampleRay LightSampleRay)
 {
-	float2 UV;
-	UV.x = (V & 0xFF) / 255.0f;
-	UV.y = (V >> 8) / 255.0f;
-	return UV;
+	uint Packed = 0;
+
+	Packed = f32tof16(LightSampleRay.RayDistance);
+	Packed |= LightSampleRay.bBackfaceDiffuse ? 0x8000 : 0;
+
+	Packed |= uint(LightSampleRay.UV.x * 0x7F + 0.5f) << 16;
+	Packed |= uint(LightSampleRay.UV.y * 0x7F + 0.5f) << 23;
+	Packed |= LightSampleRay.bCompleted          ? 0x40000000 : 0;
+	Packed |= LightSampleRay.bSupportScreenTrace ? 0x80000000 : 0;
+
+	return Packed;
+}
+
+FLightSampleRay UnpackLightSampleRay(uint Packed)
+{
+	FLightSampleRay LightSampleRay = InitLightSampleRay();
+
+	LightSampleRay.RayDistance = f16tof32(Packed & 0x7FFF);
+	LightSampleRay.bBackfaceDiffuse    = Packed & 0x8000 ? true : false;
+
+	LightSampleRay.UV.x = ((Packed >> 16) & 0x7F) / float(0x7F);
+	LightSampleRay.UV.y = ((Packed >> 23) & 0x7F) / float(0x7F);
+	LightSampleRay.bCompleted          = Packed & 0x40000000 ? true : false;
+	LightSampleRay.bSupportScreenTrace = Packed & 0x80000000 ? true : false;
+
+	return LightSampleRay;
+}
+
+bool GetLightVisibility(uint VisibleLightHash[VISIBLE_LIGHT_HASH_SIZE], uint PrevLocalLightIndex)
+{
+	uint Hash = PCGHash(PrevLocalLightIndex);
+	uint WrappedLocalLightIndex = Hash % (4 * 32);
+	uint DWORDIndex = WrappedLocalLightIndex / 32;
+	uint BitMask = 1u << (WrappedLocalLightIndex % 32);
+	bool Test0 = (VisibleLightHash[DWORDIndex] & BitMask) != 0;
+
+	WrappedLocalLightIndex = (Hash >> 8) % (4 * 32);
+	DWORDIndex = WrappedLocalLightIndex / 32;
+	BitMask = 1u << (WrappedLocalLightIndex % 32);
+	bool Test1 = (VisibleLightHash[DWORDIndex] & BitMask) != 0;
+
+	return Test0 && Test1;
 }
 
 uint MegaLightsStateFrameIndex;
@@ -186,20 +256,25 @@ uint MegaLightsStateFrameIndex;
  */
 uint2 GetSampleScreenCoordJitter(uint2 DownsampledScreenCoord)
 {
-	uint2 CellIndex = DownsampledScreenCoord % 2;
-	uint LinearIndex = CellIndex.x + CellIndex.y * 2;
-	LinearIndex = (LinearIndex + MegaLightsStateFrameIndex) % 4;
+	uint2 Jitter = 0;
 
-	// 4-rooks sampling pattern
-	uint2 Jitter;
-	Jitter.x = LinearIndex & 0x02 ? 1 : 0;
-	Jitter.y = LinearIndex & 0x01 ? 0 : 1;
+	if (DownsampleFactorMultShift > 0)
+	{
+		uint2 CellIndex = DownsampledScreenCoord % 2;
+		uint LinearIndex = CellIndex.x + CellIndex.y * 2;
+		LinearIndex = (LinearIndex + MegaLightsStateFrameIndex) % 4;
+
+		// 4-rooks sampling pattern
+		Jitter.x = LinearIndex & 0x02 ? 1 : 0;
+		Jitter.y = LinearIndex & 0x01 ? 0 : 1;	
+	}
+
 	return Jitter;
 }
 
 uint2 DownsampledScreenCoordToScreenCoord(uint2 DownsampledScreenCoord)
 {
-	return DownsampledScreenCoord * DOWNSAMPLE_FACTOR + GetSampleScreenCoordJitter(DownsampledScreenCoord);
+	return (DownsampledScreenCoord << DownsampleFactorMultShift) + GetSampleScreenCoordJitter(DownsampledScreenCoord);
 }
 
 float2 DownsampledScreenCoordToScreenUV(uint2 DownsampledScreenCoord)
@@ -217,9 +292,13 @@ struct FMegaLightsMaterial
 	float  Roughness;
 	bool   bIsValid;
 	bool   bIsSimple;
+	bool   bIsSingle;
+	bool   bIsComplexSpecial;
 	bool   bIsHair;
+	bool   bHasBackfaceDiffuse;
 	bool   bNeedsSeparateSubsurfaceLightAccumulation;
 	bool   bAllowSpatialFilter;
+	uint   LightingChannelMask; // Not loaded by default
 
 	float3 DiffuseColor;
 	float3 SpecularColor;
@@ -234,15 +313,34 @@ struct FMegaLightsMaterial
 		return bIsSimple;
 	}
 
+	bool IsSingle()
+	{
+		return bIsSingle;
+	}
+
+	bool IsComplexSpecial()
+	{
+		return bIsComplexSpecial;
+	}
+
 	void SetDepth(float In)
 	{
 		Depth = In;
-		#if !SUBSTRATE_ENABLED
+		#if !SUBSTRATE_ENABLED || SUBTRATE_GBUFFER_FORMAT==0
 		GBuffer.Depth = In;
 		#endif
 	}
 
-	#if !SUBSTRATE_ENABLED
+	#if INPUT_TYPE == INPUT_TYPE_HAIRSTRANDS
+	FGBufferData GBuffer;
+	uint MacroGroupId;
+	#elif SUBTRATE_GBUFFER_FORMAT==1
+	uint ClosureIndex;
+	float PDF;
+	FSubstrateBSDF BSDF;
+	float3x3 BSDFTangentBasis;
+	float BSDFAO;
+	#else
 	FGBufferData GBuffer;
 	#endif
 };

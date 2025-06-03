@@ -1,6 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "StateTreeTask_FindSlotEntranceLocation.h"
+#include "StateTree/StateTreeTask_FindSlotEntranceLocation.h"
 #include "StateTreeExecutionContext.h"
 #include "SmartObjectSubsystem.h"
 #include "VisualLogger/VisualLogger.h"
@@ -11,6 +11,7 @@
 #define LOCTEXT_NAMESPACE "GameplayInteractions"
 
 FStateTreeTask_FindSlotEntranceLocation::FStateTreeTask_FindSlotEntranceLocation()
+	: SelectMethod(FSmartObjectSlotEntrySelectionMethod::First)
 {
 	// No tick needed.
 	bShouldCallTick = false;
@@ -51,6 +52,9 @@ bool FStateTreeTask_FindSlotEntranceLocation::UpdateResult(const FStateTreeExecu
 	Request.bCheckEntranceLocationOverlap = bCheckEntranceLocationOverlap;
 	Request.bCheckSlotLocationOverlap = bCheckSlotLocationOverlap;
 	Request.bCheckTransitionTrajectory = bCheckTransitionTrajectory;
+	Request.bUseUpAxisLockedRotation = bUseUpAxisLockedRotation;
+	Request.bUseSlotLocationAsFallback = bUseSlotLocationAsFallbackCandidate;
+
 	Request.LocationType = LocationType;
 	Request.SearchLocation = InstanceData.UserActor->GetActorLocation();
 
@@ -82,14 +86,14 @@ FText FStateTreeTask_FindSlotEntranceLocation::GetDescription(const FGuid& ID, F
 	check(InstanceData);
 
 	// Slot
-	FText SlotValue = BindingLookup.GetBindingSourceDisplayName(FStateTreePropertyPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, ReferenceSlot)), Formatting);
+	FText SlotValue = BindingLookup.GetBindingSourceDisplayName(FPropertyBindingPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, ReferenceSlot)), Formatting);
 	if (SlotValue.IsEmpty())
 	{
 		SlotValue = LOCTEXT("None", "None");
 	}
 
 	// Actor
-	FText ActorValue = BindingLookup.GetBindingSourceDisplayName(FStateTreePropertyPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, UserActor)), Formatting);
+	FText ActorValue = BindingLookup.GetBindingSourceDisplayName(FPropertyBindingPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, UserActor)), Formatting);
 	if (ActorValue.IsEmpty())
 	{
 		ActorValue = LOCTEXT("None", "None");

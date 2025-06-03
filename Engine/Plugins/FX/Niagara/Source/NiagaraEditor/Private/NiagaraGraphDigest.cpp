@@ -1056,7 +1056,7 @@ void FNiagaraCompilationGraphInstanced::ValidateRefinement() const
 		{
 			case FNiagaraCompilationNode::ENodeType::StaticSwitch:
 				// only switches handled by the compiler are allowed to make it to this stage
-				check(Node->AsType<FNiagaraCompilationNodeStaticSwitch>()->bSetByCompiler);
+				ensure(Node->AsType<FNiagaraCompilationNodeStaticSwitch>()->bSetByCompiler);
 			break;
 
 			// it's possible that we could eliminate these during instantiation as well, but currently
@@ -1559,6 +1559,11 @@ FNiagaraCompilationPin::FNiagaraCompilationPin(const FNiagaraCompilationPin& Sou
 UEdGraphPin* FNiagaraCompilationPin::GetSourcePin() const
 {
 	return OwningNode->SourceNode->Pins[SourcePinIndex];
+}
+
+bool FNiagaraCompilationPin::IsWildcard() const
+{
+	return PinType.PinCategory == UEdGraphSchema_Niagara::PinCategoryType && PinType.PinSubCategoryObject == FNiagaraTypeDefinition::GetWildcardStruct();
 }
 
 FNiagaraCompilationInputPin::FNiagaraCompilationInputPin(const UEdGraphPin* InPin)
@@ -2237,6 +2242,8 @@ void FNiagaraCompilationNodeEmitter::BuildParameterMapHistory(FParameterMapHisto
 				Builder.Histories[ParamMapIdx].EncounteredParameterCollections.Append(History.EncounteredParameterCollections);
 				Builder.Histories[ParamMapIdx].PinToConstantValues.Append(History.PinToConstantValues);
 			}
+
+			ResolveAliasesContext.ChangeRapidIterationParameterMode(FNiagaraAliasContext::ERapidIterationParameterMode::StaticVariables);
 
 			// We only want to push out appropriately scoped static variables that should be in the system builder, not in-betweens like "Module.MyInputVar"
 			// or per-particle or others vars. Really only want Emitter or System parameters here.
@@ -3035,6 +3042,28 @@ void FNiagaraCompilationNodeFunctionCall::MultiFindParameterMapDefaultValues(ENi
 	}
 }
 
+struct FNiagaraCompilationNodeCustomHlsl::FIndexedTokenLess
+{
+	FIndexedTokenLess(TConstArrayView<FString> InStringsView)
+	: StringsView(InStringsView)
+	{}
+
+	bool operator()(int32 LhsIndex, int32 RhsIndex) const
+	{
+		return StringsView[LhsIndex].Compare(StringsView[RhsIndex]) < 0;
+	}
+
+	TConstArrayView<FString> StringsView;
+};
+
+struct FNiagaraCompilationNodeCustomHlsl::FStringViewLess
+{
+	bool operator()(FStringView LhsValue, FStringView RhsValue) const
+	{
+		return LhsValue.Compare(RhsValue) < 0;
+	}
+};
+
 FNiagaraCompilationNodeCustomHlsl::FNiagaraCompilationNodeCustomHlsl(const UNiagaraNodeCustomHlsl* InNode, FNiagaraCompilationGraphCreateContext& Context)
 	: FNiagaraCompilationNodeFunctionCall(InNode, Context, ENodeType::CustomHlsl)
 {
@@ -3043,11 +3072,19 @@ FNiagaraCompilationNodeCustomHlsl::FNiagaraCompilationNodeCustomHlsl(const UNiag
 	CustomHlsl = InNode->GetCustomHlsl();
 	TArray<FStringView> TokenViews;
 	InNode->GetTokens(TokenViews, false, false);
-	Tokens.Reserve(TokenViews.Num());
+
+	const int32 TokenCount = TokenViews.Num();
+	Tokens.Reserve(TokenCount);
+	SortedTokenIndices.Reserve(TokenCount);
+
+	int32 TokenIt = 0;
 	for (const FStringView View : TokenViews)
 	{
 		Tokens.Push(FString(View));
+		SortedTokenIndices.Add(TokenIt++);
 	}
+	Algo::StableSort(SortedTokenIndices, FIndexedTokenLess(Tokens));
+
 	InNode->GetIncludeFilePaths(CustomIncludePaths);
 
 	bCallsImpureFunctions = InNode->CallsImpureDataInterfaceFunctions();
@@ -3059,6 +3096,7 @@ FNiagaraCompilationNodeCustomHlsl::FNiagaraCompilationNodeCustomHlsl(const FNiag
 	, Signature(InNode.Signature)
 	, CustomHlsl(InNode.CustomHlsl)
 	, Tokens(InNode.Tokens)
+	, SortedTokenIndices(InNode.SortedTokenIndices)
 	, CustomIncludePaths(InNode.CustomIncludePaths)
 	, bCallsImpureFunctions(InNode.bCallsImpureFunctions)
 {
@@ -3139,6 +3177,19 @@ void FNiagaraCompilationNodeCustomHlsl::BuildParameterMapHistory(FParameterMapHi
 			}
 		}
 	}
+}
+
+bool FNiagaraCompilationNodeCustomHlsl::TokensContainsName(FName InName) const
+{
+	FNameBuilder NameBuilder(InName);
+	FStringView NameBuilderView = NameBuilder.ToView();
+
+	int32 SearchStartIndex = Algo::LowerBoundBy(SortedTokenIndices, NameBuilderView, [this](int32 TokenIndex) -> FStringView
+	{
+		return Tokens[TokenIndex];
+	}, FStringViewLess());
+
+	return Tokens.IsValidIndex(SearchStartIndex) && Tokens[SortedTokenIndices[SearchStartIndex]].StartsWith(NameBuilderView);
 }
 
 FNiagaraCompilationNodeIf::FNiagaraCompilationNodeIf(const UNiagaraNodeIf* InNode, FNiagaraCompilationGraphCreateContext& Context)
@@ -3224,15 +3275,13 @@ FNiagaraCompilationNodeInput::FNiagaraCompilationNodeInput(const UNiagaraNodeInp
 	else if (InputVariable.IsUObject())
 	{
 		UObject* SourceObjectAsset = InNode->GetObjectAsset();
-
 		ObjectAssetName = InputVariable.GetName();
-		check(SourceObjectAsset);
 		Context.ParentGraph.RegisterObjectAsset(ObjectAssetName, SourceObjectAsset);
 		ObjectAssetPath = FSoftObjectPath(SourceObjectAsset);
 	}
 
+	bExposed = InNode->IsExposed();
 	bRequired = InNode->ExposureOptions.bRequired;
-	bExposed = InNode->ExposureOptions.bExposed;
 	bCanAutoBind = InNode->ExposureOptions.bCanAutoBind;
 }
 
@@ -3329,7 +3378,6 @@ void FNiagaraCompilationNodeInput::Compile(FTranslator* Translator, TArray<int32
 					}
 					else if (!ObjectAssetName.IsNone())
 					{
-						check(ObjectAssetPath.IsValid());
 						check(InputVariable.IsUObject());
 						Outputs.Add(Translator->RegisterUObjectPath(InputVariable, ObjectAssetPath, false));
 						return;
@@ -3355,7 +3403,6 @@ void FNiagaraCompilationNodeInput::Compile(FTranslator* Translator, TArray<int32
 		}
 		else if (!ObjectAssetName.IsNone())
 		{
-			check(ObjectAssetPath.IsValid());
 			check(InputVariable.IsUObject());
 			Outputs.Add(Translator->RegisterUObjectPath(InputVariable, ObjectAssetPath, false));
 			break;
@@ -4642,25 +4689,47 @@ void FNiagaraCompilationNodeSelect::Compile(FTranslator* Translator, TArray<int3
 	const FNiagaraCompilationInputPin& SelectorPin = InputPins[SelectorPinIndex];
 	int32 Selection = Translator->CompileInputPin(&SelectorPin);
 
+	const int32 OutputVarCount = OutputVars.Num();
+	TArray<int32> ConnectedOutputVarIndices;
+	TArray<FNiagaraVariable> ConnectedOutputVars;
+	ConnectedOutputVarIndices.Reserve(OutputVarCount);
+	ConnectedOutputVars.Reserve(OutputVarCount);
+	for (int32 OutputVarIndex = 0; OutputVarIndex < OutputVarCount; ++OutputVarIndex)
+	{
+		const FNiagaraVariable& OutputVar = OutputVars[OutputVarIndex];
+		const FNiagaraCompilationOutputPin* OutputPin = FindOutputPin(OutputVar);
+		if (OutputPin && !OutputPin->LinkedTo.IsEmpty())
+		{
+			ConnectedOutputVarIndices.Add(OutputVarIndex);
+			ConnectedOutputVars.Add(OutputVar);
+		}
+	}
+
 	// a map from selector value to compiled option pins (i.e.: for selector value 0 all pins that should be case "if 0" get their compiled index added under key 0)
 	TMap<int32, TArray<int32>> OptionValues;
 	OptionValues.Reserve(NumOptionsPerVariable);
 
-	const int32 OutputCount = OutputVars.Num();
-	for (int32 OutputIndex = 0; OutputIndex < OutputCount; ++OutputIndex)
+	for (const FNiagaraVariable& OutputVar : ConnectedOutputVars)
 	{
-		const FNiagaraCompilationOutputPin* PinByVariable = FindOutputPin(OutputVars[OutputIndex]);
+		const FNiagaraCompilationOutputPin* PinByVariable = FindOutputPin(OutputVar);
 		if (ensure(PinByVariable))
 		{
-			if (OutputVars[OutputIndex].GetType() != PinByVariable->Variable.GetType())
+			if (OutputVar.GetType() != PinByVariable->Variable.GetType())
 			{
 				Translator->Error(FText::Format(LOCTEXT("PinTypeOutputVarTypeMismatch", "Internal output variable type {0} does not match pin type {1}. Please refresh node."),
-					FText::FromString(OutputVars[OutputIndex].GetType().GetName()), FText::FromString(PinByVariable->Variable.GetType().GetName())),
+					FText::FromString(OutputVar.GetType().GetName()), FText::FromString(PinByVariable->Variable.GetType().GetName())),
+					this, PinByVariable);
+			}
+			else if (PinByVariable->IsWildcard())
+			{
+				Translator->Error(FText::Format(LOCTEXT("PinTypeOutputWildcard", "Wildcard types are intended to be placeholders and replaced by real types.  Please resolve type for {0}."),
+					FText::FromString(OutputVar.GetName().ToString())),
 					this, PinByVariable);
 			}
 		}
 	}
 
+	int32 HandledInputCount = 0;
 	const int32 InputPinCount = InputPins.Num();
 	for (int32 InputPinIt = 0; InputPinIt < InputPinCount; ++InputPinIt)
 	{
@@ -4672,12 +4741,34 @@ void FNiagaraCompilationNodeSelect::Compile(FTranslator* Translator, TArray<int3
 			continue;
 		}
 
+		const int32 OutputVarIndex = HandledInputCount % OutputVarCount;
+		const int32 SelectorIndex = HandledInputCount / OutputVarCount;
+
+		++HandledInputCount;
+		
+		// also skip if the output isn't connected
+		if (!ConnectedOutputVarIndices.Contains(OutputVarIndex))
+		{
+			continue;
+		}
+
 		int32 CompiledInput = Translator->CompileInputPin(&InputPin);
-		const int32 SelectorValue = SelectorValues[InputPinIt / OutputCount];
+		const int32 SelectorValue = SelectorValues[SelectorIndex];
 		OptionValues.FindOrAdd(SelectorValue).Add(CompiledInput);
 	}
 
-	Translator->Select(this, Selection, OutputVars, OptionValues, Outputs);
+	TArray<int32> SelectOutputs;
+	Translator->Select(this, Selection, ConnectedOutputVars, OptionValues, SelectOutputs);
+
+	// remap the compiled outputs based on list of connected outputs
+	Outputs.Init(INDEX_NONE, OutputVarCount);
+	for (int32 ConnectedVarIndex = 0; ConnectedVarIndex < ConnectedOutputVars.Num(); ++ConnectedVarIndex)
+	{
+		if (SelectOutputs.IsValidIndex(ConnectedVarIndex))
+		{
+			Outputs[ConnectedOutputVarIndices[ConnectedVarIndex]] = SelectOutputs[ConnectedVarIndex];
+		}
+	}
 }
 
 void FNiagaraCompilationNodeSelect::BuildParameterMapHistory(FParameterMapHistoryBuilder& Builder, bool bRecursive, bool bFilterForCompilation) const

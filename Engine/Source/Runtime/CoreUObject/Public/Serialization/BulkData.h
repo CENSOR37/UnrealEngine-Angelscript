@@ -37,7 +37,6 @@
 #include "UObject/NameTypes.h"
 
 class FIoBuffer;
-class FIoChunkId;
 class FLinkerLoad;
 class FOutputDevice;
 class IAsyncReadFileHandle;
@@ -983,7 +982,7 @@ private:
 	COREUOBJECT_API bool TryLoadDataIntoMemory(FIoBuffer Dest);
 
 	UE_DEPRECATED(5.5, "No longer provides any functionality")
-	COREUOBJECT_API void FlushAsyncLoading() {}
+	void FlushAsyncLoading() {}
 
 	/** Returns if the offset needs fixing when serialized */
 	COREUOBJECT_API bool NeedsOffsetFixup() const;
@@ -1172,6 +1171,19 @@ public:
 		}
 		Formats.Empty();
 	}
+	
+	void DeepCopy(const FFormatContainer& Other)
+	{
+		// Safely clean up any entries that the current FFormatContainer has before creating/adding copies from the provided container.
+		FlushData();
+
+		for (const TPair<FName, FByteBulkData*>& Format : Other.Formats)
+		{
+			FByteBulkData* Copy = new FByteBulkData(*Format.Value);
+			Formats.Add(Format.Key, Copy);
+		}
+	}
+
 	COREUOBJECT_API void Serialize(FArchive& Ar, UObject* Owner, const TArray<FName>* FormatsToSave = nullptr, bool bSingleUse = true, uint16 InAlignment = DEFAULT_ALIGNMENT, bool bInline = true, bool bMapped = false);
 	COREUOBJECT_API void SerializeAttemptMappedLoad(FArchive& Ar, UObject* Owner);
 };
@@ -1180,8 +1192,6 @@ public:
 class FBulkDataRequest
 {
 public:
-	class IHandle;
-
 	/** Bulk data request status. */
 	enum class EStatus : uint32
 	{
@@ -1197,6 +1207,23 @@ public:
 		Error
 	};
 
+protected:
+	class IHandle
+	{
+	public:
+		virtual ~IHandle();
+
+		virtual void AddRef() = 0;
+		virtual void Release() = 0;
+		virtual uint32 GetRefCount() const = 0;
+
+		virtual FBulkDataRequest::EStatus GetStatus() const = 0;
+		virtual bool Cancel() = 0;
+		virtual bool Wait(uint32 Milliseconds) = 0;
+		virtual void UpdatePriority(const EAsyncIOPriorityAndFlags Priority) = 0;
+	};
+
+public:
 	/** Completion callback. */
 	using FCompletionCallback = TFunction<void(EStatus)>;
 
@@ -1204,49 +1231,50 @@ public:
 	static constexpr EAsyncIOPriorityAndFlags DefaultPriority = AIOP_BelowNormal;
 
 	/** Constructs a new handle to bulk data request. */
-	COREUOBJECT_API FBulkDataRequest();
+	FBulkDataRequest() = default;
 
 	/** Destructor, cancels and waits for any pending requests. */
-	COREUOBJECT_API ~FBulkDataRequest();
+	~FBulkDataRequest() = default;
 
 	/** Moves ownership from an invalid or pending request. */
-	COREUOBJECT_API FBulkDataRequest(FBulkDataRequest&&);
-
-	/** Moves ownership from an invalid or pending request. */
-	COREUOBJECT_API FBulkDataRequest& operator=(FBulkDataRequest&&);
+	FBulkDataRequest(FBulkDataRequest&&) = default;
+	FBulkDataRequest& operator=(FBulkDataRequest&&) = default;
 	
-	/** Not copy constructable. */
+	/** Not copy constructable or copy assignable. */
 	FBulkDataRequest(const FBulkDataRequest&) = delete;
-
-	/** Not copy assignable. */
 	FBulkDataRequest& operator=(const FBulkDataRequest&) = delete;
 
 	/** Returns current status of the request. */
-	COREUOBJECT_API EStatus GetStatus() const;
+	EStatus GetStatus() const { return Handle.IsValid() ? Handle->GetStatus() : EStatus::None; }
 
 	/** Returns whether the request is associated with a pending or completed request. */
-	COREUOBJECT_API bool IsNone() const;
+	bool IsNone() const { return FBulkDataRequest::EStatus::None == GetStatus(); }
 
 	/** Returns whether the request is pending. */
-	COREUOBJECT_API bool IsPending() const;
+	bool IsPending() const { return FBulkDataRequest::EStatus::Pending == GetStatus(); }
 
 	/** Returns whether the request completed successfully. */
-	COREUOBJECT_API bool IsOk() const;
+	bool IsOk() const { return FBulkDataRequest::EStatus::Ok == GetStatus(); }
 
 	/** Returns whether the request has been completed. */
-	COREUOBJECT_API bool IsCompleted() const;
+	bool IsCompleted() const { return GetStatus() > EStatus::Pending; }
 
 	/** Cancel the pending request. Cancelling an invalid request will immediately return. */
-	COREUOBJECT_API void Cancel();
+	void Cancel() { if (Handle.IsValid()) { Handle->Cancel(); } }
 
 	/** Reset the request handle to an invalid state. Will cancel and wait if the request is not completed. */
-	COREUOBJECT_API void Reset();
+	void Reset() { Handle.SafeRelease(); }
 
 protected:
+	friend class FHandleBase;
+	friend class FChunkBatchReadRequest;
 	friend class FBulkDataBatchRequest;
 	
-	COREUOBJECT_API FBulkDataRequest(IHandle* InHandle);
-	COREUOBJECT_API int32 GetRefCount() const;
+	FBulkDataRequest(FBulkDataRequest::IHandle* InHandle)
+		: Handle(InHandle)
+	{
+		check(InHandle != nullptr);
+	}
 
 	TRefCountPtr<IHandle> Handle;
 };
@@ -1305,6 +1333,12 @@ public:
 	 * @return True if the request was completed before the wait time elapsed, otherwise false. Waiting on an invalid request returns false.
 	 */
 	COREUOBJECT_API bool WaitFor(const FTimespan& WaitTime);
+
+	/**
+	 * Adjusts the priority of the request(s) (if possible).
+	 * @param Priority The new priority to use
+	 */
+	COREUOBJECT_API void UpdatePriority(const EAsyncIOPriorityAndFlags Priority);
 
 	/** Issue one or more I/O request in a single batch. */
 	class FBatchBuilder : public FBuilder

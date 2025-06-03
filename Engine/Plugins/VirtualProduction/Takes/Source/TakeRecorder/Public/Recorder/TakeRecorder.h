@@ -27,6 +27,7 @@ namespace UE::MovieScene
 UENUM(BlueprintType)
 enum class ETakeRecorderState : uint8
 {
+	PreInitialization,
 	CountingDown,
 	PreRecord,
 	TickingAfterPre,
@@ -42,6 +43,7 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FOnTakeRecordingStopped, UTakeRecorder*);
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnTakeRecordingFinished, UTakeRecorder*);
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnTakeRecordingCancelled, UTakeRecorder*);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FOnStartPlayFrameModified, UTakeRecorder*, const FFrameNumber& StartFrame);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnTickRecording, UTakeRecorder*, const FQualifiedFrameTime&);
 
 DECLARE_DELEGATE_RetVal_OneParam(FTakeRecorderParameters, FTakeRecorderParameterDelegate,const FTakeRecorderParameters&);
 
@@ -94,6 +96,12 @@ public:
 	}
 
 	/**
+	 * Sets the current countdown time in seconds.
+	 */
+	UFUNCTION(BlueprintCallable, Category="Take Recorder")
+	void SetCountdown(float InSeconds);
+
+	/**
 	 * Access the sequence asset that this recorder is recording into
 	 */
 	UFUNCTION(BlueprintCallable, Category="Take Recorder")
@@ -124,7 +132,7 @@ public:
 	 * @param LevelSequenceBase   A level sequence to use as a base set-up for the take
 	 * @param Sources             The sources to record from
 	 * @param MetaData            Meta data to store on the recorded level sequence asset for this take
-	 * @param Parameters          Configurable parameters for this instance of the recorder
+	 * @param InParameters        Configurable parameters for this instance of the recorder
 	 * @param OutError            Error string to receive for context
 	 * @return True if the recording process was successfully initialized, false otherwise
 	 */
@@ -170,6 +178,11 @@ public:
 	 */
 	FOnStartPlayFrameModified& OnStartPlayFrameModified();
 
+	/**
+	 * Retrieve a multi-cast delegate that is triggered when this recording ticks
+	 */
+	FOnTickRecording& OnTickRecording();
+
 private:
 
 	/**
@@ -200,12 +213,12 @@ private:
 	/**
 	 * Create a new destination asset to record into based on the parameters
 	 */
-	bool CreateDestinationAsset(const TCHAR* AssetPathFormat, ULevelSequence* LevelSequenceBase, UTakeRecorderSources* Sources, UTakeMetaData* MetaData, FText* OutError);
+	bool CreateDestinationAsset(const TCHAR* AssetPathFormat, ULevelSequence* LevelSequenceBase, UTakeRecorderSources* Sources, UTakeMetaData* MetaData, FText* OutError, bool bOpenSequencer = true);
 
 	/**
 	 * Setup a existing asset to record into based on the parameters
 	 */
-	bool SetupDestinationAsset(const FTakeRecorderParameters& InParameters, ULevelSequence* LevelSequenceBase, UTakeRecorderSources* Sources, UTakeMetaData* MetaData, FText* OutError);
+	bool SetupDestinationAsset(const FTakeRecorderParameters& InParameters, ULevelSequence* LevelSequenceBase, UTakeRecorderSources* Sources, UTakeMetaData* MetaData, FText* OutError, bool bOpenSequencer = true);
 
 	/**
 	 * Discovers the source world to record from, and initializes it for recording
@@ -287,7 +300,10 @@ private:
 	/** Triggered when the movie scene is adjusted. */
 	FOnStartPlayFrameModified OnFrameModifiedEvent;
 
-	/** Sequencer ptr that controls playback of the desination asset during the recording */
+	/** Triggered when this recorder ticks */
+	FOnTickRecording OnTickRecordingEvent;
+
+	/** Sequencer ptr that controls playback of the destination asset during the recording */
 	TWeakPtr<ISequencer> WeakSequencer;
 
 	/** Due a few ticks after the pre so we are set up with asset creation */

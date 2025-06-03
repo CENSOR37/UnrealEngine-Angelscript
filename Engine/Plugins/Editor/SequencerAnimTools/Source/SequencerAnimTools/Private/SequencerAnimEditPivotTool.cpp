@@ -20,11 +20,12 @@
 #include "MovieSceneTimeUnit.h"
 #include "ControlRig.h"
 #include "ControlRigSequencerEditorLibrary.h"
+#include "EditorInteractiveGizmoManager.h"
 #include "LevelSequence.h"
 #include "LevelSequenceEditorBlueprintLibrary.h"
 #include "ILevelSequenceEditorToolkit.h"
 #include "InteractiveToolManager.h"
-#include "EdModeInteractiveToolsContext.h"
+#include "Tools/EdModeInteractiveToolsContext.h"
 #include "SceneView.h"
 #include "UnrealEdGlobals.h"
 #include "Editor/UnrealEdEngine.h"
@@ -36,6 +37,8 @@
 #include "Widgets/Layout/SUniformGridPanel.h"
 #include "Styling/StyleColors.h"
 #include "SLevelViewport.h"
+#include "EditorGizmos/EditorTransformGizmoUtil.h"
+#include "EditorGizmos/TransformGizmo.h"
 
 #define LOCTEXT_NAMESPACE "SequencerAnimTools"
 
@@ -268,13 +271,23 @@ void USequencerPivotTool::Setup()
 
 	TransformProxy = NewObject<UTransformProxy>(this);
 
-	FString GizmoIdentifier = TEXT("PivotToolGizmoIdentifier");
-	TransformGizmo = GizmoManager->Create3AxisTransformGizmo(this, GizmoIdentifier);
-
 	TransformProxy->OnTransformChanged.AddUObject(this, &USequencerPivotTool::GizmoTransformChanged);
 	TransformProxy->OnBeginTransformEdit.AddUObject(this, &USequencerPivotTool::GizmoTransformStarted);
 	TransformProxy->OnEndTransformEdit.AddUObject(this, &USequencerPivotTool::GizmoTransformEnded);
-	TransformGizmo->SetActiveTarget(TransformProxy, GetToolManager());
+
+	FSequencerAnimToolHelpers::FGizmoData GizmoData;
+	GizmoData.Owner = this;
+	GizmoData.TransformProxy = TransformProxy;
+	GizmoData.ToolManager = GetToolManager();
+	GizmoData.GizmoManager = GizmoManager;
+	GizmoData.InstanceIdentifier = TEXT("PivotToolGizmoIdentifier");
+	FSequencerAnimToolHelpers::CreateGizmo(GizmoData, TransformGizmo, TRSGizmo);
+	//turn default widget(transform gizmo) off when entering this mode if not off
+	if (GLevelEditorModeTools().GetShowWidget())
+	{
+		bSetShowWidget = true;
+		GLevelEditorModeTools().SetShowWidget(false); 
+	}
 
 	GetControlRigsAndSequencer(ControlRigs, SequencerPtr, &LevelSequence);
 
@@ -502,6 +515,10 @@ bool USequencerPivotTool::SetGizmoBasedOnSelection(bool bUseSaved)
 }
 void USequencerPivotTool::Shutdown(EToolShutdownType ShutdownType)
 {
+	if (bSetShowWidget.IsSet() && bSetShowWidget.GetValue() == true)
+	{
+		GLevelEditorModeTools().SetShowWidget(true); //turn widget back on
+	}
 	GizmoManager->DestroyAllGizmosByOwner(this);
 	RemoveDelegates();
 	RemoveAndDestroyPivotOverlay();
@@ -934,16 +951,26 @@ void USequencerPivotTool::UpdateGizmoVisibility()
 	{
 		TransformGizmo->SetVisibility(true);
 	}
+	
+	if (TRSGizmo)
+	{
+		TRSGizmo->SetVisibility(true);
+	}
 }
 
 void USequencerPivotTool::UpdateGizmoTransform()
 {
-	if (!TransformGizmo)
+	if (TransformGizmo)
 	{
-		return;
+		TransformGizmo->ReinitializeGizmoTransform(GizmoTransform);
 	}
 
-	TransformGizmo->ReinitializeGizmoTransform(GizmoTransform);
+	if (TRSGizmo)
+	{
+		// note: this is a trick to avoid cycling notifications... (cf. UCombinedTransformGizmo::ReinitializeGizmoTransform)
+		TGuardValue<bool> PivotModeGuard(TransformProxy->bSetPivotMode, true);
+		TransformProxy->SetTransform(GizmoTransform);
+	}
 
 }
 
@@ -1027,7 +1054,7 @@ void USequencerPivotTool::Render(IToolsContextRenderAPI* RenderAPI)
 
 //Pivot Overlay functions
 
-FVector2D USequencerPivotTool::LastPivotOverlayLocation = FVector2D(0.0, 0.0);
+FVector2f USequencerPivotTool::LastPivotOverlayLocation = FVector2f::ZeroVector;
 
 class SPivotOverlayWidget : public SCompoundWidget
 {
@@ -1159,7 +1186,7 @@ private:
 	}
 };
 
-static FVector2D GetActiveViewportSize(TSharedPtr<IAssetViewport>& ActiveViewport)
+static FVector2f GetActiveViewportSize(TSharedPtr<IAssetViewport>& ActiveViewport)
 {
 	FSceneViewFamilyContext ViewFamily(FSceneViewFamily::ConstructionValues(
 		ActiveViewport->GetActiveViewport(),
@@ -1171,7 +1198,7 @@ static FVector2D GetActiveViewportSize(TSharedPtr<IAssetViewport>& ActiveViewpor
 	const float InvDpiScale = 1.0f / ActiveViewport->GetAssetViewportClient().GetDPIScale();
 	const float MaxX = SceneView->UnscaledViewRect.Width() * InvDpiScale;
 	const float MaxY = SceneView->UnscaledViewRect.Height() * InvDpiScale;
-	return FVector2D(MaxX, MaxY);
+	return FVector2f(MaxX, MaxY);
 }
 
 void USequencerPivotTool::CreateAndShowPivotOverlay()
@@ -1181,16 +1208,16 @@ void USequencerPivotTool::CreateAndShowPivotOverlay()
 		TSharedPtr<IAssetViewport> ActiveLevelViewport = LevelEditorModule->GetFirstActiveViewport();
 		if (ActiveLevelViewport.IsValid())
 		{
-			FVector2D NewWidgetLocation = LastPivotOverlayLocation;
+			FVector2f NewWidgetLocation = LastPivotOverlayLocation;
 
 			if (NewWidgetLocation.IsZero())
 			{
-				const FVector2D ActiveViewportSize = GetActiveViewportSize(ActiveLevelViewport);
+				const FVector2f ActiveViewportSize = GetActiveViewportSize(ActiveLevelViewport);
 				NewWidgetLocation.X = ActiveViewportSize.X / 2.0f;
 				NewWidgetLocation.Y = 50.0f;			
 
 			}
-			UpdatePivotOverlayLocation(NewWidgetLocation, ActiveLevelViewport);
+			UpdatePivotOverlayLocation(FVector2D(NewWidgetLocation), ActiveLevelViewport);
 
 			TAttribute<FMargin> MarginPadding = TAttribute<FMargin>::Create(TAttribute<FMargin>::FGetter::CreateUObject(this, &USequencerPivotTool::GetPivotOverlayPadding));
 
@@ -1285,8 +1312,8 @@ void USequencerPivotTool::TryShowPivotOverlay()
 
 void USequencerPivotTool::UpdatePivotOverlayLocation(const FVector2D InLocation, TSharedPtr<IAssetViewport> ActiveLevelViewport)
 {
-	const FVector2D ActiveViewportSize = GetActiveViewportSize(ActiveLevelViewport);
-	FVector2D ScreenPos = InLocation;
+	const FVector2f ActiveViewportSize = GetActiveViewportSize(ActiveLevelViewport);
+	FVector2f ScreenPos = UE::Slate::CastToVector2f(InLocation);
 
 	const float EdgeFactor = 0.97f;
 	const float MinX = ActiveViewportSize.X * (1 - EdgeFactor);

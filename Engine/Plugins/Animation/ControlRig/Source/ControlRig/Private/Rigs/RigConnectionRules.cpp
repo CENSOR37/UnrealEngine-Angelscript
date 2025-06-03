@@ -107,16 +107,14 @@ const FRigConnectorElement* FRigConnectionRuleInput::FindPrimaryConnector(FText*
 	check(Hierarchy);
 	check(Module);
 
-	const FName ModuleNameSpace = *Module->GetNamespace();
-
 	const FRigConnectorElement* PrimaryConnector = nullptr;
 	Hierarchy->ForEach<FRigConnectorElement>(
-		[this, ModuleNameSpace, &PrimaryConnector](FRigConnectorElement* Connector) -> bool
+		[this, &PrimaryConnector](FRigConnectorElement* Connector) -> bool
 		{
 			if(Connector->IsPrimary())
 			{
-				const FName ConnectorNameSpace = Hierarchy->GetNameSpaceFName(Connector->GetKey());
-				if(!ConnectorNameSpace.IsNone() && ConnectorNameSpace.IsEqual(ModuleNameSpace, ENameCase::IgnoreCase))
+				const FName ConnectorModuleName = Hierarchy->GetModuleFName(Connector->GetKey());
+				if(Module->Name == ConnectorModuleName)
 				{
 					PrimaryConnector = Connector;
 					return false; // stop the search
@@ -131,7 +129,7 @@ const FRigConnectorElement* FRigConnectionRuleInput::FindPrimaryConnector(FText*
 		if(OutErrorMessage)
 		{
 			static constexpr TCHAR Format[] = TEXT("No primary connector found for module '%s'.");
-			*OutErrorMessage = FText::FromString(FString::Printf(Format, *Module->GetPath()));
+			*OutErrorMessage = FText::FromString(FString::Printf(Format, *Module->Name.ToString()));
 		}
 	}
 
@@ -143,16 +141,14 @@ TArray<const FRigConnectorElement*> FRigConnectionRuleInput::FindSecondaryConnec
 	check(Hierarchy);
 	check(Module);
 
-	const FName ModuleNameSpace = *Module->GetNamespace();
-
 	TArray<const FRigConnectorElement*> SecondaryConnectors;
 	Hierarchy->ForEach<FRigConnectorElement>(
-		[this, bOptional, ModuleNameSpace, &SecondaryConnectors](const FRigConnectorElement* Connector) -> bool
+		[this, bOptional, &SecondaryConnectors](const FRigConnectorElement* Connector) -> bool
 		{
 			if(Connector->IsSecondary() && Connector->IsOptional() == bOptional)
 			{
-				const FName ConnectorNameSpace = Hierarchy->GetNameSpaceFName(Connector->GetKey());
-				if(!ConnectorNameSpace.IsNone() && ConnectorNameSpace.IsEqual(ModuleNameSpace, ENameCase::IgnoreCase))
+				const FName ConnectorModuleName = Hierarchy->GetModuleFName(Connector->GetKey());
+				if(Module->Name == ConnectorModuleName)
 				{
 					SecondaryConnectors.Add(Connector);
 				}
@@ -168,9 +164,16 @@ const FRigTransformElement* FRigConnectionRuleInput::ResolveConnector(const FRig
 {
 	check(Redirector);
 
-	if(const FCachedRigElement* Target = Redirector->Find(InConnector->GetKey()))
+	if(const FRigElementKeyRedirector::FCachedKeyArray* Cache = Redirector->Find(InConnector->GetKey()))
 	{
-		return Cast<FRigTransformElement>(Target->GetElement());
+		if(!Cache->IsEmpty())
+		{
+			const FCachedRigElement& CachedElement = Cache->operator[](0);
+			if(const_cast<FCachedRigElement&>(CachedElement).UpdateCache(GetHierarchy()))
+			{
+				return Cast<FRigTransformElement>(CachedElement.GetElement());
+			}
+		}
 	}
 
 	if(OutErrorMessage)
@@ -330,9 +333,9 @@ FRigElementResolveResult FRigChildOfPrimaryConnectionRule::Resolve(const FRigBas
 		}
 	}
 
-	static const URigHierarchy::TElementDependencyMap EmptyDependencyMap;
+	static const FNoDependenciesProvider NoDependencyProvider;
 	if(!InRuleInput.GetHierarchy()->IsParentedTo(
-		const_cast<FRigBaseElement*>(InTarget), const_cast<FRigTransformElement*>(PrimaryTarget), EmptyDependencyMap))
+		const_cast<FRigBaseElement*>(InTarget), const_cast<FRigTransformElement*>(PrimaryTarget), NoDependencyProvider))
 	{
 		Result.SetInvalidTarget(FText::FromString(FString::Printf(IsNotAChildOfFormat, *InTarget->GetKey().ToString())));
 	}

@@ -9,6 +9,7 @@
 namespace UE::Interchange::Private
 {
 	class FPayloadContextBase;
+	struct FFbxJointMeshBindPoseGenerator;
 }
 class UInterchangeBaseNodeContainer;
 class UInterchangeSceneNode;
@@ -33,7 +34,7 @@ namespace UE
 				void AddHierarchy(FbxScene* SDKScene, UInterchangeBaseNodeContainer& NodeContainer, TMap<FString, TSharedPtr<FPayloadContextBase, ESPMode::ThreadSafe>>& PayloadContexts);
 				void AddAnimation(FbxScene* SDKScene, UInterchangeBaseNodeContainer& NodeContainer, TMap<FString, TSharedPtr<FPayloadContextBase, ESPMode::ThreadSafe>>& PayloadContexts);
 				void AddMorphTargetAnimations(FbxScene* SDKScene, UInterchangeBaseNodeContainer& NodeContainer, TMap<FString, TSharedPtr<FPayloadContextBase, ESPMode::ThreadSafe>>& PayloadContexts, const TArray<FMorphTargetAnimationBuildingData>& MorphTargetAnimationsBuildingData);
-				UInterchangeSceneNode* CreateTransformNode(UInterchangeBaseNodeContainer& NodeContainer, const FString& NodeName, const FString& NodeUniqueID);
+				UInterchangeSceneNode* CreateTransformNode(UInterchangeBaseNodeContainer& NodeContainer, const FString& NodeName, const FString& NodeUID, const FString& ParentNodeUID);
 
 				struct FRootJointInfo
 				{
@@ -50,7 +51,8 @@ namespace UE
 					, UInterchangeBaseNodeContainer& NodeContainer
 					, TMap<FString, TSharedPtr<FPayloadContextBase, ESPMode::ThreadSafe>>& PayloadContexts
 					, TArray<FbxNode*>& ForceJointNodes
-					, bool& bBadBindPoseMessageDisplay);
+					, bool& bBadBindPoseMessageDisplay
+					, FFbxJointMeshBindPoseGenerator& FbxJointMeshBindPoseGenerator);
 
 				void AddAnimationRecursively(FbxNode* Node
 					, FbxScene* SDKScene

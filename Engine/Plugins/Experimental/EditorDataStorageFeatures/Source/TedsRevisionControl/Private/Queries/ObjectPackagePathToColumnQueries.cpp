@@ -4,7 +4,6 @@
 
 #include "Elements/Columns/TypedElementCompatibilityColumns.h"
 #include "Elements/Columns/TypedElementPackageColumns.h"
-#include "Elements/Framework/TypedElementIndexHasher.h"
 #include "Elements/Framework/TypedElementQueryBuilder.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/PackageName.h"
@@ -22,7 +21,7 @@ namespace UE::Editor::RevisionControl::Private
 		TEXT("Automatically query revision control provider and fill information into TEDS")
 	);
 
-	static void ResolvePackageReference(IEditorDataStorageProvider::IQueryContext& Context, const UPackage* Package, RowHandle Row, RowHandle PackageRow)
+	static void ResolvePackageReference(IQueryContext& Context, const UPackage* Package, RowHandle Row, RowHandle PackageRow)
 	{
 		FTypedElementPackageReference PackageReference;
 		PackageReference.Row = PackageRow;
@@ -43,7 +42,7 @@ namespace UE::Editor::RevisionControl::Private
 	};
 } // namespace UE::Editor::DataStorage
 
-void UTypedElementUObjectPackagePathFactory::RegisterQueries(IEditorDataStorageProvider& DataStorage)
+void UTypedElementUObjectPackagePathFactory::RegisterQueries(UE::Editor::DataStorage::ICoreProvider& DataStorage)
 {
 	using namespace UE::Editor::DataStorage::Queries;
 	
@@ -66,7 +65,7 @@ void UTypedElementUObjectPackagePathFactory::RegisterQueries(IEditorDataStorageP
 			FProcessor(EQueryTickPhase::FrameEnd, DataStorage.GetQueryTickGroupName(EQueryTickGroups::SyncExternalToDataStorage)),
 			[](IQueryContext& Context, RowHandle Row, const FTypedElementUObjectColumn& Object, const FTypedElementPackageUnresolvedReference& UnresolvedPackageReference)
 			{
-				RowHandle PackageRow = Context.FindIndexedRow(UnresolvedPackageReference.Index);
+				RowHandle PackageRow = Context.LookupMappedRow(FMapKeyView(UnresolvedPackageReference.PathOnDisk));
 				if (!Context.IsRowAvailable(PackageRow))
 				{
 					return;
@@ -89,7 +88,7 @@ void UTypedElementUObjectPackagePathFactory::RegisterQueries(IEditorDataStorageP
 	}
 }
 
-void UTypedElementUObjectPackagePathFactory::RegisterTryAddPackageRef(IEditorDataStorageProvider& DataStorage)
+void UTypedElementUObjectPackagePathFactory::RegisterTryAddPackageRef(UE::Editor::DataStorage::ICoreProvider& DataStorage)
 {
 	using namespace UE::Editor::DataStorage::Queries;
 	
@@ -102,15 +101,32 @@ void UTypedElementUObjectPackagePathFactory::RegisterTryAddPackageRef(IEditorDat
 			{
 				if (const UObject* ObjectInstance = Object.Object.Get(); ObjectInstance != nullptr)
 				{
+					if (ObjectInstance->HasAnyFlags(RF_Transient))
+					{
+						// Don't monitor transient objects since they will never exist on disk.
+						return;
+					}
+					
 					const UPackage* Target = ObjectInstance->GetPackage();
+					if (Target->HasAnyPackageFlags(PKG_Cooked))
+					{
+						// Don't monitor objects in cooked packages since they are (likely) not under the source control root,
+						// and even if they happen to be, we didn't load the loose asset on disk.
+						return;
+					}
+
+					const FString PackageExtension = Target->ContainsMap()
+						? FPackageName::GetMapPackageExtension()
+						: FPackageName::GetAssetPackageExtension();
+
 					FString Path;
 					Target->GetPathName(nullptr, Path);
-					if (FString PackageFilename; FPackageName::TryConvertLongPackageNameToFilename(Path, PackageFilename))
+					if (FString PackageFilename; FPackageName::TryConvertLongPackageNameToFilename(Path, PackageFilename, PackageExtension))
 					{
 						FPaths::NormalizeFilename(PackageFilename);
 						FString FullPackageFilename = FPaths::ConvertRelativePathToFull(PackageFilename);
-						IndexHash Index = GenerateIndexHash(FullPackageFilename);
-						RowHandle PackageRow = Context.FindIndexedRow(Index);
+						FMapKeyView Key = FMapKeyView(FullPackageFilename);
+						RowHandle PackageRow = Context.LookupMappedRow(Key);
 						if (Context.IsRowAvailable(PackageRow))
 						{
 							const UPackage* Package = ObjectInstance->GetPackage();
@@ -119,7 +135,6 @@ void UTypedElementUObjectPackagePathFactory::RegisterTryAddPackageRef(IEditorDat
 						else
 						{
 							FTypedElementPackageUnresolvedReference UnresolvedPackageReference;
-							UnresolvedPackageReference.Index = Index;
 							UnresolvedPackageReference.PathOnDisk = MoveTemp(FullPackageFilename);
 							Context.AddColumn(Row, MoveTemp(UnresolvedPackageReference));
 						}

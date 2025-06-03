@@ -14,6 +14,7 @@
 #include "RenderGraphUtils.h"
 #include "RHIDefinitions.h"
 #include "RHIGPUReadback.h"
+#include "SkeletalMeshUpdater.h"
 
 DECLARE_GPU_STAT_NAMED(ComputeFramework_ExecuteBatches, TEXT("ComputeFramework::ExecuteBatches"));
 
@@ -65,19 +66,28 @@ void FComputeGraphTaskWorker::Abort(const UObject* InOwnerPointer)
 			}
 		}
 	}
-
-	for (int I = ActiveAsyncReadbacks.Num() - 1; I >= 0; --I)
-	{
-		if (ActiveAsyncReadbacks[I].OwnerPointer == InOwnerPointer)
-		{
-			ActiveAsyncReadbacks.RemoveAtSwap(I);
-		}
-	}
+	
+	// Not clearing ActiveAsyncReadbacks here because the system requesting 
+	// the readback data isn't always InOwnerPointer, instead it can be some external system that
+	// simply wants to readback the latest data produced by InOwnerPointer.
+	
+	// When InOwnerPointer becomes invalid at a frame, any readback requested in the previous frame 
+	// can still be useful to the requester, but it is likely not ready until 2 or 3 frames later.
+	// So the worker needs to keep polling for that last bit of data for a few extra frames.
+	
+	// The Requester system can use OnDataAvailable callback to decide if it actually wants
+	// to use the data or discard it.
+	
+	// For example, when baking level sequence to geometry cache, the baker can request a readback right before the frame 
+	// where the skeletal mesh despawns. The data for that frame won't be ready until 2 or 3 frames after 
+	// skeletal mesh has been destroyed, so we need the worker to keep polling for that data for 2-3 extra frames.
+	
 }
 
 bool FComputeGraphTaskWorker::HasWork(FName InExecutionGroupName) const
 {
-	if (!ActiveAsyncReadbacks.IsEmpty())
+	// Currently poll readbacks once at end of frame.
+	if (!ActiveAsyncReadbacks.IsEmpty() && InExecutionGroupName == ComputeTaskExecutionGroup::EndOfFrameUpdate)
 	{
 		return true;
 	}
@@ -101,11 +111,22 @@ void FComputeGraphTaskWorker::SubmitWork(FRDGBuilder& GraphBuilder, FName InExec
 		UpdateReadbacks();
 	}
 
+	TArray<FGraphInvocation> const* FoundGraphInvocations = GraphInvocationsPerGroup.Find(InExecutionGroupName);
+	if (!FoundGraphInvocations || FoundGraphInvocations->Num() == 0)
+	{
+		return;
+	}
+
 	// Reset our scratch memory arrays.
 	SubmitDescs.Reset();
 	Shaders.Reset();
 
-	TArray<FGraphInvocation> const& GraphInvocations = GraphInvocationsPerGroup.FindChecked(InExecutionGroupName);
+	// Sync mesh deformer updater tasks so that calls to FSkeletalMeshDeformerHelpers can access data.
+	FSkeletalMeshUpdater::WaitForStage(GraphBuilder, ESkeletalMeshUpdateStage::MeshDeformer);
+
+	FRDGExternalAccessQueue ExternalAccessQueue;
+
+	TArray<FGraphInvocation> const& GraphInvocations = *FoundGraphInvocations;
 	for (int32 GraphIndex = 0; GraphIndex < GraphInvocations.Num(); ++GraphIndex)
 	{
 		FGraphInvocation const& GraphInvocation = GraphInvocations[GraphIndex];
@@ -201,7 +222,7 @@ void FComputeGraphTaskWorker::SubmitWork(FRDGBuilder& GraphBuilder, FName InExec
 		}
 
 		// Allocate RDG resources for all the data providers in the graph.
-		FComputeDataProviderRenderProxy::FAllocationData AllocationData { NumKernels };
+		FComputeDataProviderRenderProxy::FAllocationData AllocationData { NumKernels, ExternalAccessQueue };
 		for (int32 DataProviderIndex = 0; DataProviderIndex < GraphInvocation.DataProviderRenderProxies.Num(); ++DataProviderIndex)
 		{
 			FComputeDataProviderRenderProxy* DataProvider = GraphInvocation.DataProviderRenderProxies[DataProviderIndex];
@@ -228,6 +249,15 @@ void FComputeGraphTaskWorker::SubmitWork(FRDGBuilder& GraphBuilder, FName InExec
 		FComputeGraphRenderProxy::FKernelInvocation const& KernelInvocation = GraphRenderProxy->KernelInvocations[KernelIndex];
 
 		RDG_EVENT_SCOPE(GraphBuilder, "%s:%s:%s", *GraphInvocation.OwnerName.ToString(), *GraphRenderProxy->GraphName.ToString(), *KernelInvocation.KernelName);
+
+		// Pre submit calls.
+		for (int32 DataProviderIndex : KernelInvocation.PreSubmitProviderIndices)
+		{
+			if (FComputeDataProviderRenderProxy* DataProviderProxy = GraphInvocation.DataProviderRenderProxies[DataProviderIndex])
+			{
+				DataProviderProxy->PreSubmit(GraphBuilder);
+			}
+		}
 
 		//todo[CF]: GetDispatchThreadCount() should take the bIsUnified flag directly.
 		ThreadCounts.Reset();
@@ -296,6 +326,15 @@ void FComputeGraphTaskWorker::SubmitWork(FRDGBuilder& GraphBuilder, FName InExec
 			);
 		}
 
+		// Post submit calls.
+		for (int32 DataProviderIndex : KernelInvocation.PostSubmitProviderIndices)
+		{
+			if (FComputeDataProviderRenderProxy* DataProviderProxy = GraphInvocation.DataProviderRenderProxies[DataProviderIndex])
+			{
+				DataProviderProxy->PostSubmit(GraphBuilder);
+			}
+		}
+
 		// Enqueue readbacks.
 		for (int32 DataProviderIndex : KernelInvocation.ReadbackProviderIndices)
 		{
@@ -326,18 +365,7 @@ void FComputeGraphTaskWorker::SubmitWork(FRDGBuilder& GraphBuilder, FName InExec
 		}
 	}
 
-	// Let proxies perform any post-graph-dispatch actions.
-	// TODO: Given few proxies currently implement this method, it may be better to record which proxies require this callback rather than calling on all.
-	for (FGraphInvocation const& GraphInvocation : GraphInvocations)
-	{
-		for (const FComputeDataProviderRenderProxy* Proxy : GraphInvocation.DataProviderRenderProxies)
-		{
-			if (Proxy)
-			{
-				Proxy->PostGraphDispatch(GraphBuilder);
-			}
-		}
-	}
+	ExternalAccessQueue.Submit(GraphBuilder);
 
 	// Release any graph resources at the end of graph execution.
 	GraphBuilder.AddPostExecuteCallback(

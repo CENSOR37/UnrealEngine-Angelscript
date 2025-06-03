@@ -14,6 +14,8 @@
 #include "SceneUniformBuffer.h"
 #include "UnifiedBuffer.h"
 #include "ScenePrimitiveUpdates.h"
+#include "GPUSceneWriter.h"
+#include "RendererPrivateUtils.h"
 
 class FRDGExternalAccessQueue;
 class FRHICommandList;
@@ -28,23 +30,44 @@ class FScenePreUpdateChangeSet;
 class FScenePostUpdateChangeSet;
 class FPrimitiveSceneProxy;
 struct FLightSceneChangeSet;
+class FGPUSceneWriterParameters;
+
 namespace UE::Renderer::Private
 {
 	class IShadowInvalidatingInstances;
 }
 
-DECLARE_GPU_STAT_NAMED_EXTERN(GPUSceneUpdate, TEXT("GPUSceneUpdate"))
+DECLARE_GPU_STAT_NAMED_EXTERN(GPUSceneUpdate, TEXT("GPUSceneUpdate"));
+
+#if !ENABLE_SCENE_DATA_DX11_UB_ERROR_WORKAROUND
+// Note: this is declared in GPUSceneWriter.h (a public header) until such a time as the UB path works.
+// Parameter sub struct that is common to all parameter use-cases
+BEGIN_SHADER_PARAMETER_STRUCT(FGPUSceneCommonParameters, RENDERER_API)
+	SHADER_PARAMETER(uint32, GPUSceneInstanceDataSOAStride)
+	SHADER_PARAMETER(uint32, GPUSceneFrameNumber)
+	SHADER_PARAMETER(int32, GPUSceneMaxAllocatedInstanceId)
+	SHADER_PARAMETER(int32, GPUSceneMaxPersistentPrimitiveIndex)
+END_SHADER_PARAMETER_STRUCT()
+
+#endif
 
 BEGIN_SHADER_PARAMETER_STRUCT(FGPUSceneResourceParameters, RENDERER_API)
+	SHADER_PARAMETER_STRUCT_INCLUDE(FGPUSceneCommonParameters, CommonParameters)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, GPUSceneInstanceSceneData)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, GPUSceneInstancePayloadData)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, GPUScenePrimitiveSceneData)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, GPUSceneLightmapData)
-	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<FLightSceneData>, GPUSceneLightData)
-	SHADER_PARAMETER(uint32, InstanceDataSOAStride)
-	SHADER_PARAMETER(uint32, GPUSceneFrameNumber)
-	SHADER_PARAMETER(int32, NumInstances)
-	SHADER_PARAMETER(int32, NumScenePrimitives)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, GPUSceneLightData)
+END_SHADER_PARAMETER_STRUCT()
+
+//Non-RDG paramters, untracked, use with care (or preferably, don't)
+BEGIN_SHADER_PARAMETER_STRUCT(FGPUSceneResourceParametersRHI, RENDERER_API)
+	SHADER_PARAMETER_STRUCT_INCLUDE(FGPUSceneCommonParameters, CommonParameters)
+	SHADER_PARAMETER_SRV(StructuredBuffer<float4>, GPUSceneInstanceSceneData)
+	SHADER_PARAMETER_SRV(StructuredBuffer<float4>, GPUSceneInstancePayloadData)
+	SHADER_PARAMETER_SRV(StructuredBuffer<float4>, GPUScenePrimitiveSceneData)
+	SHADER_PARAMETER_SRV(StructuredBuffer<float4>, GPUSceneLightmapData)
+	SHADER_PARAMETER_SRV(ByteAddressBuffer, GPUSceneLightData)
 END_SHADER_PARAMETER_STRUCT()
 
 DECLARE_SCENE_UB_STRUCT(FGPUSceneResourceParameters, GPUScene, RENDERER_API)
@@ -257,15 +280,11 @@ public:
 		return PrimitiveDirtyState[PersistentPrimitiveIndex.Index]; 
 	}
 
-	/**
-	 * Fills in the FGPUSceneWriterParameters to use for read/write access to the GPU Scene.
-	 */
-	void GetWriteParameters(FRDGBuilder& GraphBuilder, FGPUSceneWriterParameters& GPUSceneWriterParametersOut);
-
 	uint32 GetSceneFrameNumber() const { return SceneFrameNumber; }
 
 	int32 GetNumInstances() const { return InstanceSceneDataAllocator.GetMaxSize(); }
 	int32 GetNumPrimitives() const { return DynamicPrimitivesOffset; }
+	int32 GetMaxLightId() const { return NumGPULights; }
 	int32 GetNumLightmapDataItems() const { return LightmapDataAllocator.GetMaxSize(); }
 	/**
 	 * Returns the highest instance ID that is represented in the GPU scene (which may be lower than the host allocated IDs due to various limits)
@@ -322,7 +341,6 @@ public:
 	/** GPU primitive instance list */
 	TRefCountPtr<FRDGPooledBuffer> InstanceSceneDataBuffer;
 	FRDGAsyncScatterUploadBuffer   InstanceSceneUploadBuffer;
-	uint32                         InstanceSceneDataSOAStride;	// Distance between arrays in float4s
 
 	FSpanAllocator                 InstancePayloadDataAllocator;
 	TRefCountPtr<FRDGPooledBuffer> InstancePayloadDataBuffer;
@@ -340,10 +358,39 @@ public:
 
 	SIZE_T GetAllocatedSize() const;
 
+	FGPUSceneResourceParametersRHI GetShaderParametersRHI() const;
+
 private:
+	/**
+	 * Fills in the FGPUSceneWriterParameters to use for read/write access to the GPU Scene.
+	 */
+	TRDGUniformBufferRef<FGPUSceneWriterUniformParameters> GetWriteParameters(FRDGBuilder& GraphBuilder, FGPUSceneWriterParameters* LegacyParameters = nullptr);
+
+	// set to true if the requested (cvar) tile size is >0, otherwise the tile size is re-derived from the instance count
+	bool bUseTiledInstanceDataLayout = true;
+
+	// log2(TileSize) in number of instances, thus the tile-size in memory is #float4s per instance * tilesize
+	int32 InstanceDataTileSizeLog2 = -1;
+
+	uint32 GetInstanceDataTileSizeLog2() const { return InstanceDataTileSizeLog2; }
+	uint32 GetInstanceDataTileSize() const { return 1u << InstanceDataTileSizeLog2; }
+	uint32 GetInstanceDataTileSizeMask() const;
+	uint32 GetInstanceDataTileStride() const;
+
 	static constexpr int32 InitialBufferSize = 256;
 
-	TRefCountPtr<FRDGPooledBuffer> LightDataBuffer;
+	TPersistentByteAddressBuffer<FLightSceneData> LightDataBuffer;
+	int32 NumGPULights = 0;
+	UE::Tasks::FTask LightDataSetupTask;
+
+#if DO_CHECK
+	TArray<FLightSceneData> LightDataArray;
+#endif
+
+	FGPUSceneCommonParameters CommonParameters;
+
+	FGPUSceneCommonParameters GetCommonParameters() const;
+
 
 	// Buffers used by GPU-Scene, since they can be resized during updates AND the render passes must retain the 
 	// right copy (this is chiefly because the init of shadow views after pre-pass means we need to be able to set 
@@ -386,7 +433,7 @@ private:
 
 	struct FDeferredGPUWrite
 	{
-		FGPUSceneWriteDelegate DataWriterGPU;
+		FGPUSceneWriteDelegateRef DataWriterGPU;
 		int32 ViewId = INDEX_NONE;
 		uint32 PrimitiveId = INDEX_NONE;
 		uint32 InstanceSceneDataOffset = INDEX_NONE;
@@ -414,12 +461,10 @@ private:
 	bool bIsEnabled = false;
 	bool bInBeginEndBlock = false;
 	FGPUSceneDynamicContext* CurrentDynamicContext = nullptr;
-	int32 NumScenePrimitives = 0;
 
 	ERHIFeatureLevel::Type FeatureLevel;
 
-	template<typename FUploadDataSourceAdapter>
-	FRegisteredBuffers UpdateBufferAllocations(FRDGBuilder& GraphBuilder, FSceneUniformBuffer& SceneUB, const FUploadDataSourceAdapter& UploadDataSourceAdapter);
+	FRegisteredBuffers UpdateBufferAllocations(FRDGBuilder& GraphBuilder, FSceneUniformBuffer& SceneUB);
 
 	/**
 	 * Register the external buffers with the graphbuilder.
@@ -436,7 +481,7 @@ private:
 	/**
 	 * Upload scene light data to gpu
 	 */
-	void UpdateGPULights(FRDGBuilder& GraphBuilder, const UE::Tasks::FTask& PrerequisiteTask);
+	void UpdateGPULights(FRDGBuilder& GraphBuilder, const UE::Tasks::FTask& PrerequisiteTask, const FLightSceneChangeSet& LightsPostUpdateData);
 
 	static void InitLightData(const FLightSceneInfoCompact& LightInfoCompact, bool bAllowStaticLighting, uint32 LightShaderParameterFlags, FLightSceneData& DataOut);
 
@@ -453,6 +498,8 @@ private:
 	FDelegateHandle ScreenMessageDelegate;
 	bool bLoggedInstanceOverflow = false;
 	uint32 MaxInstancesDuringPrevUpdate = 0;
+	bool bLoggedLightOverflow = false;
+	int32 MaxLightsDuringPrevUpdate = 0;
 #endif // UE_BUILD_SHIPPING
 
 };

@@ -22,6 +22,7 @@
 #include "OptimusDeformer.h"
 #include "OptimusEditorGraphConnectionDrawingPolicy.h"
 #include "OptimusFunctionNodeGraph.h"
+#include "OptimusFunctionNodeGraphHeaderWithGuid.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Styling/SlateIconFinder.h"
 
@@ -176,7 +177,7 @@ void UOptimusEditorGraphSchema::GetGraphActions(
 				{
 					for (UOptimusFunctionNodeGraph* FunctionNodeGraph : Deformer->GetFunctionGraphs(UOptimusFunctionNodeGraph::AccessSpecifierPrivateName))
 					{
-						FOptimusFunctionNodeGraphHeader Header = FunctionNodeGraph->GetHeader();
+						FOptimusFunctionNodeGraphHeaderWithGuid Header = FunctionNodeGraph->GetHeaderWithGuid();
 				
 						TSharedPtr< FOptimusGraphSchemaAction_NewFunctionReferenceNode> Action(
 									new FOptimusGraphSchemaAction_NewFunctionReferenceNode(
@@ -185,7 +186,8 @@ void UOptimusEditorGraphSchema::GetGraphActions(
 										/* Tooltip */{}, 0, /* Keywords */{}
 								));
 
-						Action->GraphPath = Header.GraphPath;
+						Action->AssetPath = Deformer;
+						Action->FunctionGraphGuid = Header.FunctionGraphGuid;
 
 						IoActionBuilder.AddAction(Action);
 					}
@@ -203,34 +205,72 @@ void UOptimusEditorGraphSchema::GetGraphActions(
 		// This triggers the gathering of asset tags across assets
 		AssetRegistryModule.Get().GetAssetsByClass(UOptimusDeformer::StaticClass()->GetClassPathName(), AssetDatas);
 
-		for (FAssetData& AssetData : AssetDatas)
+		auto AddPublicFunctionAction = [&IoActionBuilder](const FAssetData& AssetData, const FOptimusFunctionNodeGraphHeaderWithGuid& Header)
 		{
-			FString PublicFunctionString = AssetData.GetTagValueRef<FString>(UOptimusDeformer::PublicFunctionsAssetTagName);
+			const FText FunctionName = FText::FromName(Header.FunctionName);
 
-			if (!PublicFunctionString.IsEmpty())
+			const FText Category = FText::FromName(Header.Category);
+
+			TSharedPtr< FOptimusGraphSchemaAction_NewFunctionReferenceNode> Action(
+				new FOptimusGraphSchemaAction_NewFunctionReferenceNode(
+					Category,
+					FunctionName,
+					/* Tooltip */{}, 0, /* Keywords */{}
+			));
+
+			Action->AssetPath = AssetData.GetSoftObjectPath();
+			Action->FunctionGraphGuid = Header.FunctionGraphGuid;
+
+			IoActionBuilder.AddAction(Action);	
+		};
+		
+		for (const FAssetData& AssetData : AssetDatas)
+		{
+			bool bPublicFunctionImported = false;
+			// New public function exports
 			{
-				FOptimusFunctionNodeGraphHeaderArray PublicFunctionHeaderArray;
+				FString PublicFunctionString = AssetData.GetTagValueRef<FString>(UOptimusDeformer::PublicFunctionsWithGuidAssetTagName);
 
-				FOptimusFunctionNodeGraphHeaderArray::StaticStruct()->ImportText(*PublicFunctionString, &PublicFunctionHeaderArray, nullptr, PPF_None, nullptr, {});
-
-				for (const FOptimusFunctionNodeGraphHeader& Header : PublicFunctionHeaderArray.Headers)
+				if (!PublicFunctionString.IsEmpty())
 				{
-					const FText FunctionName = FText::FromName(Header.FunctionName);
+					bPublicFunctionImported = true;
+					FOptimusFunctionNodeGraphHeaderWithGuidArray PublicFunctionHeaderArray;
 
-					const FText Category = FText::FromName(Header.Category);
+					FOptimusFunctionNodeGraphHeaderWithGuidArray::StaticStruct()->ImportText(*PublicFunctionString, &PublicFunctionHeaderArray, nullptr, PPF_None, nullptr, {});
 
-					TSharedPtr< FOptimusGraphSchemaAction_NewFunctionReferenceNode> Action(
-						new FOptimusGraphSchemaAction_NewFunctionReferenceNode(
-							Category,
-							FunctionName,
-							/* Tooltip */{}, 0, /* Keywords */{}
-					));
-
-					Action->GraphPath = Header.GraphPath;
-
-					IoActionBuilder.AddAction(Action);	
-				}
+					for (const FOptimusFunctionNodeGraphHeaderWithGuid& Header : PublicFunctionHeaderArray.Headers)
+					{
+						AddPublicFunctionAction(AssetData, Header);	
+					}
+				}	
 			}
+			
+			// Old public function exports
+			if (!bPublicFunctionImported)
+			{
+				FString PublicFunctionString = AssetData.GetTagValueRef<FString>(UOptimusDeformer::PublicFunctionsAssetTagName);
+
+				if (!PublicFunctionString.IsEmpty())
+				{
+					bPublicFunctionImported = true;
+					FOptimusFunctionNodeGraphHeaderArray PublicFunctionHeaderArray;
+
+					FOptimusFunctionNodeGraphHeaderArray::StaticStruct()->ImportText(*PublicFunctionString, &PublicFunctionHeaderArray, nullptr, PPF_None, nullptr, {});
+
+					for (const FOptimusFunctionNodeGraphHeader& Header : PublicFunctionHeaderArray.Headers)
+					{
+
+						// Unfortunately we need to do a load here because we need to grab the latest Guid from the function graph
+						if (UOptimusFunctionNodeGraph* FunctionNodeGraph = Header.GraphPath.LoadSynchronous())
+						{
+							FOptimusFunctionNodeGraphHeaderWithGuid HeaderWithGuid = FunctionNodeGraph->GetHeaderWithGuid();
+							AddPublicFunctionAction(AssetData, HeaderWithGuid);
+						}
+					}
+				}	
+			}
+
+			
 		}	
 	}
 	
@@ -246,6 +286,17 @@ void UOptimusEditorGraphSchema::GetGraphActions(
 		IoActionBuilder.AddAction(Action);
 	}
 	
+	// Comment nodes
+	{
+		TSharedPtr< FOptimusGraphSchemaAction_NewCommentNode> Action(
+			new FOptimusGraphSchemaAction_NewCommentNode(
+				{},
+				FText::FromName(TEXT("Comment")),
+				/* Tooltip */{}, 0, /* Keywords */{}
+		));
+		
+		IoActionBuilder.AddAction(Action);
+	}	
 }
 
 
@@ -444,16 +495,9 @@ void UOptimusEditorGraphSchema::GetGraphContextActions(
 
 bool UOptimusEditorGraphSchema::SafeDeleteNodeFromGraph(UEdGraph* InGraph, UEdGraphNode* InNode) const
 {
-	UOptimusEditorGraphNode* GraphNode = Cast<UOptimusEditorGraphNode>(InNode);
+	UOptimusEditorGraph* Graph = Cast<UOptimusEditorGraph>(InNode->GetGraph());
 
-	if (GraphNode)
-	{
-		UOptimusEditorGraph* Graph = Cast<UOptimusEditorGraph>(GraphNode->GetGraph());
-
-		return Graph->GetModelGraph()->RemoveNode(GraphNode->ModelNode);
-	}
-
-	return false;
+	return Graph->GetModelGraph()->RemoveNode(Graph->FindModelNodeFromGraphNode(InNode));
 }
 
 void UOptimusEditorGraphSchema::GetGraphDisplayInformation(const UEdGraph& Graph, FGraphDisplayInfo& DisplayInfo) const

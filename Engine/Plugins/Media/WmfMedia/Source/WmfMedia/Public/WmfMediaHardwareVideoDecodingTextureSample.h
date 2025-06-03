@@ -22,7 +22,7 @@
 /**
  * Texture sample for hardware video decoding.
  */
-class WMFMEDIA_API FWmfMediaHardwareVideoDecodingTextureSample :
+class FWmfMediaHardwareVideoDecodingTextureSample :
 	public FWmfMediaTextureSample, 
 	public IMediaTextureSampleConverter
 {
@@ -50,7 +50,7 @@ public:
 	 * @param InCreateFlags texture create flag
 	 * @return The texture resource object that will hold the sample data.
 	 */
-	ID3D11Texture2D* InitializeSourceTexture(const TRefCountPtr<ID3D11Device>& InD3D11Device, FMediaTimeStamp InTime, FTimespan InDuration, const FIntPoint& InDim, EPixelFormat InFormat, EMediaTextureSampleFormat InMediaTextureSampleFormat);
+	WMFMEDIA_API ID3D11Texture2D* InitializeSourceTexture(const TRefCountPtr<ID3D11Device>& InD3D11Device, FMediaTimeStamp InTime, FTimespan InDuration, const FIntPoint& InDim, EPixelFormat InFormat, EMediaTextureSampleFormat InMediaTextureSampleFormat);
 
 	/**
 	 * Call this to set the pixel format.
@@ -129,7 +129,7 @@ public:
 
 		FRHITextureCreateDesc Desc =
 			FRHITextureCreateDesc::Create2D(TEXT("FWmfMediaHardwareVideoDecodingTextureSample_DestinationTexture"), Dim, Format)
-			.SetFlags(ETextureCreateFlags::Dynamic | ETextureCreateFlags::DisableSRVCreation);
+			.SetFlags(ETextureCreateFlags::DisableSRVCreation);
 
 		if (bIsDestinationTextureSRGB)
 		{
@@ -155,7 +155,7 @@ public:
 
 		const FRHITextureCreateDesc Desc =
 			FRHITextureCreateDesc::Create2D(TEXT("FWmfMediaHardwareVideoDecodingTextureSample_DestinationAlphaTexture"), Dim, AlphaFormat)
-			.SetFlags(ETextureCreateFlags::Dynamic | ETextureCreateFlags::DisableSRVCreation);
+			.SetFlags(ETextureCreateFlags::DisableSRVCreation);
 		
 		DestinationAlphaTexture = RHICreateTexture(Desc);
 
@@ -167,7 +167,7 @@ public:
 	 * Called the the sample is returned to the pool for cleanup purposes
 	 */
 #if !UE_SERVER
-	virtual void ShutdownPoolable() override;
+	WMFMEDIA_API virtual void ShutdownPoolable() override;
 #endif
 
 private:

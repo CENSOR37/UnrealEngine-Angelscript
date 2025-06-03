@@ -2,7 +2,7 @@
 
 #include "Internationalization/TextKey.h"
 
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 #include "Containers/ContainerAllocationPolicies.h"
 #include "Containers/ChunkedArray.h"
 #include "Containers/Map.h"
@@ -14,7 +14,9 @@
 #include "Misc/Guid.h"
 #include "Misc/LazySingleton.h"
 #include "Misc/ScopeRWLock.h"
+#include "Misc/TransactionallySafeRWLock.h"
 #include "Modules/VisualizerDebuggingState.h"
+#include "Memory/LinearAllocator.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogTextKey, Log, All);
 
@@ -23,8 +25,8 @@ DEFINE_LOG_CATEGORY_STATIC(LogTextKey, Log, All);
 	#define UE_TEXTKEY_USE_UTF8 (1)
 #endif
 
-#ifndef UE_TEXTKEY_SLAB_ALLOCATOR_SLAB_SIZE
-	#define UE_TEXTKEY_SLAB_ALLOCATOR_SLAB_SIZE (32768)
+#ifndef UE_TEXTKEY_SPLIT_GUID
+	#define UE_TEXTKEY_SPLIT_GUID (1)
 #endif
 
 #ifndef UE_TEXTKEY_ELEMENTS_CHUNK_SIZE_BYTES
@@ -82,82 +84,94 @@ public:
 	{
 		check(InIndex != INDEX_NONE);
 
-#if UE_TEXTKEY_USE_UTF8
+		// Read-only
+		int32 NumElementsOnRead = 0;
 		{
-			// Read-only
-			int32 NumElementsOnRead = 0;
-			{
-				FReadScopeLock ScopeLock(DataRW);
+			UE::TReadScopeLock ScopeLock(DataRW);
 
+			if (const FString* FoundString = LegacyTCHARState.Find(InIndex))
+			{
+				return **FoundString;
+			}
+
+			NumElementsOnRead = LegacyTCHARState.Num();
+		}
+
+		// Write
+		{
+			UE::TWriteScopeLock ScopeLock(DataRW);
+
+			if (LegacyTCHARState.Num() > NumElementsOnRead)
+			{
+				// Find again in case another thread beat us to it!
 				if (const FString* FoundString = LegacyTCHARState.Find(InIndex))
 				{
 					return **FoundString;
 				}
-
-				NumElementsOnRead = LegacyTCHARState.Num();
 			}
-
-			// Write
-			{
-				FWriteScopeLock ScopeLock(DataRW);
-
-				if (LegacyTCHARState.Num() > NumElementsOnRead)
-				{
-					// Find again in case another thread beat us to it!
-					if (const FString* FoundString = LegacyTCHARState.Find(InIndex))
-					{
-						return **FoundString;
-					}
-				}
-
-				const FKeyData& KeyData = KeyDataAllocations.Get(InIndex);
-
-				LLM_SCOPE_BYNAME(TEXT("Localization/Deprecated"));
-				// Open around adding this in a cache, if we abort just leak the value in the cache
-				// as the cache takes ownership
-				const TCHAR* AddedString = nullptr;
-				UE_AUTORTFM_OPEN
-				{
-					AddedString = *LegacyTCHARState.Add(InIndex, FString(KeyData.ToView()));
-				};
-				return AddedString;
-			}
-		}
-#else
-		{
-			FReadScopeLock ScopeLock(DataRW);
 
 			const FKeyData& KeyData = KeyDataAllocations.Get(InIndex);
-			return KeyData.Str;
+
+			LLM_SCOPE_BYNAME(TEXT("Localization/Deprecated"));
+			// Open around adding this in a cache, if we abort just leak the value in the cache
+			// as the cache takes ownership
+			const TCHAR* AddedString = nullptr;
+			UE_AUTORTFM_OPEN
+			{
+				FString KeyString;
+				if (KeyData.IsStringView())
+				{
+					KeyString += KeyData.AsStringView();
+				}
+				else
+				{
+					KeyData.AsGuid().AppendString(KeyString, EGuidFormats::Digits);
+				}
+				AddedString = *LegacyTCHARState.Add(InIndex, MoveTemp(KeyString));
+			};
+			return AddedString;
 		}
-#endif
 	}
 
 	void AppendStringByIndex(const int32 InIndex, FString& Out) const
 	{
 		check(InIndex != INDEX_NONE);
 
-		FReadScopeLock ScopeLock(DataRW);
+		UE::TReadScopeLock ScopeLock(DataRW);
 
 		const FKeyData& KeyData = KeyDataAllocations.Get(InIndex);
-		Out += KeyData.ToView();
+		if (KeyData.IsStringView())
+		{
+			Out += KeyData.AsStringView();
+		}
+		else
+		{
+			KeyData.AsGuid().AppendString(Out, EGuidFormats::Digits);
+		}
 	}
 
 	void AppendStringByIndex(const int32 InIndex, FStringBuilderBase& Out) const
 	{
 		check(InIndex != INDEX_NONE);
 
-		FReadScopeLock ScopeLock(DataRW);
+		UE::TReadScopeLock ScopeLock(DataRW);
 
 		const FKeyData& KeyData = KeyDataAllocations.Get(InIndex);
-		Out += KeyData.ToView();
+		if (KeyData.IsStringView())
+		{
+			Out += KeyData.AsStringView();
+		}
+		else
+		{
+			KeyData.AsGuid().AppendString(Out, EGuidFormats::Digits);
+		}
 	}
 
 	uint32 GetHashByIndex(const int32 InIndex) const
 	{
 		check(InIndex != INDEX_NONE);
 
-		FReadScopeLock ScopeLock(DataRW);
+		UE::TReadScopeLock ScopeLock(DataRW);
 
 		const FKeyData& KeyData = KeyDataAllocations.Get(InIndex);
 		return KeyData.StrHash;
@@ -183,9 +197,9 @@ private:
 	{
 		FKeyData()
 #if UE_TEXTKEY_USE_UTF8
-			: Str(UTF8TEXT(""))
+			: DataPtr(UTF8TEXT(""))
 #else
-			: Str(TEXT(""))
+			: DataPtr(TEXT(""))
 #endif
 			, StrLen(0)
 			, StrHash(0)
@@ -193,34 +207,61 @@ private:
 		}
 
 		FKeyData(FTextKeyStringView InStr, const uint32 InStrHash)
-			: Str(InStr.GetData())
+			: DataPtr(InStr.GetData())
 			, StrLen(InStr.Len())
 			, StrHash(InStrHash)
 		{
 		}
 
-		FKeyData(FTextKeyStringView InStr, const FKeyData& InOther)
-			: Str(InStr.GetData())
-			, StrLen(InStr.Len())
-			, StrHash(InOther.StrHash)
+		FKeyData(const FGuid& InGuid, const uint32 InStrHash)
+			: DataPtr(&InGuid)
+			, StrLen(INDEX_NONE)
+			, StrHash(InStrHash)
 		{
 		}
 
-		FTextKeyStringView ToView() const
+		bool IsStringView() const
 		{
-			return FTextKeyStringView(Str, StrLen);
+			return StrLen >= 0;
+		}
+
+		FTextKeyStringView AsStringView() const
+		{
+			checkf(IsStringView(), TEXT("AsStringView called on a FKeyData that doesn't reference a string!"));
+			return FTextKeyStringView(static_cast<const FTextKeyCharType*>(DataPtr), StrLen);
+		}
+
+		bool IsGuid() const
+		{
+			return StrLen == INDEX_NONE;
+		}
+
+		const FGuid& AsGuid() const
+		{
+			checkf(IsGuid(), TEXT("AsGuid called on a FKeyData that doesn't reference a GUID!"));
+			return *static_cast<const FGuid*>(DataPtr);
 		}
 
 		friend FORCEINLINE bool operator==(const FKeyData& A, const FKeyData& B)
 		{
-			// We can use Memcmp here as we know we're comparing two blocks of the same size and don't care about lexical ordering
-			return A.StrLen == B.StrLen && FMemory::Memcmp(A.Str, B.Str, A.StrLen * sizeof(FTextKeyCharType)) == 0;
+			if (A.StrLen == B.StrLen)
+			{
+				if (A.StrLen >= 0)
+				{
+					// We can use Memcmp here as we know we're comparing two blocks of the same size and don't care about lexical ordering
+					return FMemory::Memcmp(A.DataPtr, B.DataPtr, A.StrLen * sizeof(FTextKeyCharType)) == 0;
+				}
+				else
+				{
+					return *static_cast<const FGuid*>(A.DataPtr) == *static_cast<const FGuid*>(B.DataPtr);
+				}
+			}
+			return false;
 		}
 
 		friend FORCEINLINE bool operator!=(const FKeyData& A, const FKeyData& B)
 		{
-			// We can use Memcmp here as we know we're comparing two blocks of the same size and don't care about lexical ordering
-			return A.StrLen != B.StrLen || FMemory::Memcmp(A.Str, B.Str, A.StrLen * sizeof(FTextKeyCharType)) != 0;
+			return !(A == B);
 		}
 
 		friend FORCEINLINE uint32 GetTypeHash(const FKeyData& A)
@@ -228,31 +269,47 @@ private:
 			return A.StrHash;
 		}
 
-		const FTextKeyCharType* Str;
+		/** Internal data pointer; if StrLen >= 0 this points to a string buffer (which may not be null-terminated), or if INDEX_NONE points to a FGuid */
+		const void* DataPtr;
+		/** Length of the string (in characters) if DataPtr points to a string buffer, or INDEX_NONE if it points to a FGuid */
 		int32 StrLen;
+		/** Hash of the source string this data was created from */
 		uint32 StrHash;
 	};
 
 	void FindOrAddImpl(FStringView InStr, const uint32 InStrHash, FTextKey& OutTextKey)
 	{
-		auto ConvertedString = StrCast<FTextKeyCharType>(InStr.GetData(), InStr.Len());
-		const FKeyData KeyData = FKeyData(FTextKeyStringView(ConvertedString.Get(), ConvertedString.Length()), InStrHash);
-
-		int32 Index = FindOrAddString(KeyData);
+		int32 Index = INDEX_NONE;
+		{
+#if UE_TEXTKEY_SPLIT_GUID
+			FGuid KeyGuid;
+			if (FGuid::ParseExact(InStr, EGuidFormats::Digits, KeyGuid)) // Only checking for EGuidFormats::Digits as that's the default of FGuid::ToString() as used by FText keys
+			{
+				const FKeyData KeyData = FKeyData(KeyGuid, InStrHash);
+				Index = FindOrAddData(KeyData);
+			}
+			else
+#endif
+			{
+				auto ConvertedString = StrCast<FTextKeyCharType>(InStr.GetData(), InStr.Len());
+				const FKeyData KeyData = FKeyData(FTextKeyStringView(ConvertedString.Get(), ConvertedString.Length()), InStrHash);
+				Index = FindOrAddData(KeyData);
+			}
+		}
 		check(Index != INDEX_NONE);
 
 		OutTextKey.Index = Index;
 #if UE_TEXTKEY_STORE_EMBEDDED_HASH
-		OutTextKey.StrHash = KeyData.StrHash;
+		OutTextKey.StrHash = InStrHash;
 #endif
 	}
 
-	int32 FindOrAddString(const FKeyData& KeyData)
+	int32 FindOrAddData(const FKeyData& KeyData)
 	{
 		// Read-only
 		int32 NumElementsOnRead = 0;
 		{
-			FReadScopeLock ScopeLock(DataRW);
+			UE::TReadScopeLock ScopeLock(DataRW);
 
 			if (int32 FoundIndex = KeyDataAllocations.Find(KeyData);
 				FoundIndex != INDEX_NONE)
@@ -265,7 +322,7 @@ private:
 
 		// Write
 		{
-			FWriteScopeLock ScopeLock(DataRW);
+			UE::TWriteScopeLock ScopeLock(DataRW);
 
 			if (KeyDataAllocations.Num() > NumElementsOnRead)
 			{
@@ -278,8 +335,16 @@ private:
 			}
 
 			LLM_SCOPE_BYNAME(TEXT("Localization/TextKeys"));
-			const FTextKeyCharType* NewStrPtr = StringAllocations.Add(KeyData.ToView());
-			return KeyDataAllocations.Add(FKeyData(FTextKeyStringView(NewStrPtr, KeyData.StrLen), KeyData));
+			if (KeyData.IsStringView())
+			{
+				FTextKeyStringView NewStr = FStaticAllocator::Add(KeyData.AsStringView());
+				return KeyDataAllocations.Add(FKeyData(NewStr, KeyData.StrHash));
+			}
+			else
+			{
+				const FGuid* NewGuid = FStaticAllocator::Add(KeyData.AsGuid());
+				return KeyDataAllocations.Add(FKeyData(*NewGuid, KeyData.StrHash));
+			}
 		}
 	}
 
@@ -391,94 +456,30 @@ private:
 		int32* Hash = nullptr;
 	};
 
-	class FStringAllocator
+	struct FStaticAllocator
 	{
-	public:
-		FStringAllocator() = default;
-
-		~FStringAllocator()
+		static FTextKeyStringView Add(FTextKeyStringView InStr)
 		{
-			uint64 TotalNumElementsWasted = 0;
-			for (FStringSlab& Slab : Slabs)
-			{
-				TotalNumElementsWasted += (SlabSizeInElements - Slab.NumElementsUsed);
-				FMemory::Free(Slab.Allocation);
-			}
-			//UE_LOG(LogLocalization, Log, TEXT("FTextKey slab allocator allocated %d slabs (of %d elements) and wasted %d elements (%d bytes)"), Slabs.Num(), SlabSizeInElements, TotalNumElementsWasted, TotalNumElementsWasted * sizeof(FTextKeyCharType));
+			const int32 NumBytes = InStr.Len() * sizeof(FTextKeyCharType);
+			void* StringPtr = GetPersistentLinearAllocator().Allocate(NumBytes, alignof(FTextKeyCharType));
+			FMemory::Memcpy(StringPtr, InStr.GetData(), NumBytes);
+
+			return FTextKeyStringView((FTextKeyCharType*)StringPtr, InStr.Len());
 		}
 
-		const FTextKeyCharType* Add(FTextKeyStringView InStr)
+		static FGuid* Add(const FGuid& InGuid)
 		{
-			const int32 NumSlabElementsNeeded = InStr.Len() + 1;
-			FStringSlab& Slab = GetSlab(NumSlabElementsNeeded);
-
-			FTextKeyCharType* StringPtr = Slab.Allocation + Slab.NumElementsUsed;
-			Slab.NumElementsUsed += NumSlabElementsNeeded;
-
-			FMemory::Memcpy(StringPtr, InStr.GetData(), InStr.Len() * sizeof(FTextKeyCharType));
-			*(StringPtr + InStr.Len()) = (FTextKeyCharType)0;
-
-			return StringPtr;
+			FGuid* GuidPtr = (FGuid*)GetPersistentLinearAllocator().Allocate(sizeof(InGuid), alignof(FGuid));
+			*GuidPtr = InGuid;
+			return GuidPtr;
 		}
-
-	private:
-		static constexpr int32 SlabSizeInElements = UE_TEXTKEY_SLAB_ALLOCATOR_SLAB_SIZE;
-
-		struct FStringSlab
-		{
-			FTextKeyCharType* Allocation = nullptr;
-			int32 NumElementsUsed = 0;
-		};
-
-		FStringSlab& GetSlab(const int32 NumSlabElementsNeeded)
-		{
-			if (Slabs.Num() > 0)
-			{
-				// Always try the last slab first
-				if (FStringSlab& Slab = Slabs.Last();
-					(Slab.NumElementsUsed + NumSlabElementsNeeded) <= SlabSizeInElements)
-				{
-					return Slab;
-				}
-
-				if (Slabs.Num() > 1)
-				{
-					// We only add to the last slab in the array, so if we've run out of space, merge it back into the array based 
-					// on its current used size (sorted most used first), and then check to see if the new last slab has space
-					FStringSlab SlabToMerge = Slabs.Pop(EAllowShrinking::No);
-					const int32 MergeIndex = Algo::LowerBound(Slabs, SlabToMerge, [](const FStringSlab& A, const FStringSlab& B)
-					{
-						return A.NumElementsUsed > B.NumElementsUsed;
-					});
-					Slabs.Insert(SlabToMerge, MergeIndex);
-					if (MergeIndex != Slabs.Num())
-					{
-						if (FStringSlab& Slab = Slabs.Last();
-							(Slab.NumElementsUsed + NumSlabElementsNeeded) <= SlabSizeInElements)
-						{
-							return Slab;
-						}
-					}
-				}
-			}
-
-			// If no slabs have space then just allocate a new one
-			checkf(NumSlabElementsNeeded <= SlabSizeInElements, TEXT("Tried to allocate a FTextKey string of %d elements, which is larger than the allowed slab size of %d elements!"), NumSlabElementsNeeded, SlabSizeInElements);
-			FStringSlab& Slab = Slabs.AddDefaulted_GetRef();
-			Slab.Allocation = static_cast<FTextKeyCharType*>(FMemory::Malloc(SlabSizeInElements * sizeof(FTextKeyCharType), 1));
-			return Slab;
-		}
-
-		TArray<FStringSlab> Slabs;
 	};
 
-	mutable FRWLock DataRW;
-	FStringAllocator StringAllocations;
+	mutable FTransactionallySafeRWLock DataRW;
 	FKeyDataAllocator KeyDataAllocations;
-#if UE_TEXTKEY_USE_UTF8
+
 	// Sparse TCHAR state; built on-demand by anything still using the deprecated FTextKey::GetChars function
 	TMap<int32, FString> LegacyTCHARState;
-#endif
 };
 
 namespace TextKeyUtil
@@ -606,6 +607,16 @@ FTextKey::FTextKey(FStringView InStr)
 	}
 }
 
+FTextKey::FTextKey(const TCHAR* InStr)
+	: FTextKey(FStringView(InStr))
+{
+}
+
+FTextKey::FTextKey(const FString& InStr)
+	: FTextKey(FStringView(InStr))
+{
+}
+
 const TCHAR* FTextKey::GetChars() const
 {
 	return Index != INDEX_NONE
@@ -679,7 +690,7 @@ void FTextKey::SerializeAsString(FArchive& Ar)
 	{
 		TextKeyUtil::FInlineStringBuilder StrBuilder;
 		AppendString(StrBuilder);
-		TextKeyUtil::SaveKeyString(Ar, StrBuilder.ToString());
+		TextKeyUtil::SaveKeyString(Ar, *StrBuilder);
 	}
 }
 
@@ -709,7 +720,7 @@ void FTextKey::SerializeWithHash(FArchive& Ar)
 
 		TextKeyUtil::FInlineStringBuilder StrBuilder;
 		AppendString(StrBuilder);
-		TextKeyUtil::SaveKeyString(Ar, StrBuilder.ToString());
+		TextKeyUtil::SaveKeyString(Ar, *StrBuilder);
 	}
 }
 
@@ -739,7 +750,7 @@ void FTextKey::SerializeDiscardHash(FArchive& Ar)
 
 		TextKeyUtil::FInlineStringBuilder StrBuilder;
 		AppendString(StrBuilder);
-		TextKeyUtil::SaveKeyString(Ar, StrBuilder.ToString());
+		TextKeyUtil::SaveKeyString(Ar, *StrBuilder);
 	}
 }
 

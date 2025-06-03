@@ -14,11 +14,11 @@
 
 FName FReferenceViewerStyle::StyleName("ReferenceViewerStyle");
 
-#define FONT(...) FSlateFontInfo(FCoreStyle::GetDefaultFont(), __VA_ARGS__)
-
 FReferenceViewerStyle::FReferenceViewerStyle()
 	: FSlateStyleSet(StyleName)
 {
+	const FVector2D Icon16x16(16.0f, 16.0f);
+
 	SetParentStyleName("EditorStyle");
 
 	SetContentRoot(FPaths::EnginePluginsDir() / TEXT("Editor/AssetManagerEditor/Content"));
@@ -28,7 +28,7 @@ FReferenceViewerStyle::FReferenceViewerStyle()
 	FTextBlockStyle NormalText = GetParentStyle()->GetWidgetStyle<FTextBlockStyle>("NormalText");
 	FEditableTextBoxStyle NormalEditableTextBoxStyle = GetParentStyle()->GetWidgetStyle<FEditableTextBoxStyle>("NormalEditableTextBox");
 
-	FSlateFontInfo TitleFont = FONT(12, "Bold");
+	FSlateFontInfo TitleFont = DEFAULT_FONT("Bold", 12);
 
 	// Text Styles 
 	FTextBlockStyle GraphNodeTitle = FTextBlockStyle(NormalText)
@@ -115,6 +115,23 @@ FReferenceViewerStyle::FReferenceViewerStyle()
 		Set("Graph.ReferencedPropertiesText", FTextBlockStyle(NormalText)
 			.SetColorAndOpacity(OutlineColor)
 		);
+	}
+
+	// Referenced Properties List Rows
+	{
+		const FTableRowStyle AlternatingTableRowStyle = FTableRowStyle()
+		   .SetEvenRowBackgroundBrush(FSlateNoResource())
+		   .SetOddRowBackgroundBrush(FSlateNoResource());
+		Set("Graph.ReferencedPropertiesTableRow", AlternatingTableRowStyle);
+	}
+
+	// Referenced Properties Close Button
+	{
+		const FButtonStyle CloseButton = FButtonStyle()
+		   .SetNormal(CORE_IMAGE_BRUSH_SVG("Starship/Common/close-small", Icon16x16, FStyleColors::Foreground))
+		   .SetPressed(CORE_IMAGE_BRUSH_SVG("Starship/Common/close-small", Icon16x16, FStyleColors::Foreground))
+		   .SetHovered(CORE_IMAGE_BRUSH_SVG("Starship/Common/close-small", Icon16x16, FStyleColors::ForegroundHover));
+		Set("Graph.ReferencedPropertiesCloseButton", CloseButton);
 	}
 
 	FSlateStyleRegistry::RegisterSlateStyle(*this);

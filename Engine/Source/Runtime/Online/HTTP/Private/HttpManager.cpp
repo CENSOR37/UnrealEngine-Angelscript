@@ -33,10 +33,23 @@ TAutoConsoleVariable<FString> CVarHttpUrlPatternsToLogResponse(
 	ECVF_SaveForNextBoot
 );
 
+TAutoConsoleVariable<FString> CVarHttpUrlPatternsToDisableFailedLog(
+	TEXT("http.UrlPatternsToDisableFailedLog"),
+	TEXT(""),
+	TEXT("List of url patterns to disable failed log: \"epicgames.com unrealengine.com ...\"")
+);
+
 TAutoConsoleVariable<FString> CVarHttpUrlPatternsToMockFailure(
 	TEXT("http.UrlPatternsToMockFailure"),
 	TEXT(""),
 	TEXT("List of url patterns to mock failure with response code, 0 indicates ConnectionError: \"epicgames.com->0 unrealengine.com->503 ...\""),
+	ECVF_SaveForNextBoot
+);
+
+TAutoConsoleVariable<bool> CVarHttpRemoveRequestUsingHttpThreadPolicyOnHttpThread(
+	TEXT("http.RemoveRequestUsingHttpThreadPolicyOnHttpThread"),
+	true,
+	TEXT("When enabled, if http request use CompleteOnHttpThread, once complete it will be removed from http manager on http thread"),
 	ECVF_SaveForNextBoot
 );
 
@@ -114,6 +127,9 @@ void FHttpManager::Initialize()
 	UpdateUrlPatternsToLogResponse(CVarHttpUrlPatternsToLogResponse.AsVariable());
 	CVarHttpUrlPatternsToLogResponse.AsVariable()->OnChangedDelegate().AddRaw(this, &FHttpManager::UpdateUrlPatternsToLogResponse);
 
+	UpdateUrlPatternsToDisableFailedLog(CVarHttpUrlPatternsToDisableFailedLog.AsVariable());
+	CVarHttpUrlPatternsToDisableFailedLog.AsVariable()->OnChangedDelegate().AddRaw(this, &FHttpManager::UpdateUrlPatternsToDisableFailedLog);
+
 	UpdateUrlPatternsToMockFailure(CVarHttpUrlPatternsToMockFailure.AsVariable());
 	CVarHttpUrlPatternsToMockFailure.AsVariable()->OnChangedDelegate().AddRaw(this, &FHttpManager::UpdateUrlPatternsToMockFailure);
 }
@@ -121,6 +137,7 @@ void FHttpManager::Initialize()
 void FHttpManager::Shutdown()
 {
 	CVarHttpUrlPatternsToLogResponse.AsVariable()->OnChangedDelegate().Clear();
+	CVarHttpUrlPatternsToDisableFailedLog.AsVariable()->OnChangedDelegate().Clear();
 	CVarHttpUrlPatternsToMockFailure.AsVariable()->OnChangedDelegate().Clear();
 
 	{
@@ -237,8 +254,30 @@ FString FHttpManager::CreateCorrelationId() const
 	return CorrelationIdMethod();
 }
 
+#if !UE_BUILD_SHIPPING
+namespace HttpManagerInternal
+{
+
+static void CheckNoDuplicatedProtocol(FStringView UrlStringView)
+{
+	const FStringView Delimiter = TEXT("://");
+	const int32 FoundIndex = UE::String::FindFirst(UrlStringView, Delimiter);
+	if (FoundIndex != INDEX_NONE)
+	{
+		FStringView Domain = UrlStringView.RightChop(FoundIndex + Delimiter.Len());
+		UE_CLOG(Domain.Contains(Delimiter), LogHttp, Warning, TEXT("Duplicated delimiter '://' found in url %.*s, is that intended?"), UrlStringView.Len(), UrlStringView.GetData());
+	}
+}
+
+}
+#endif // !UE_BUILD_SHIPPING
+
 bool FHttpManager::IsDomainAllowed(const FString& Url) const
 {
+#if !UE_BUILD_SHIPPING
+	HttpManagerInternal::CheckNoDuplicatedProtocol(Url);
+#endif // !UE_BUILD_SHIPPING
+
 	if (!URLRequestFilter.IsEmpty())
 	{
 		return URLRequestFilter.IsRequestAllowed(Url);
@@ -331,6 +370,7 @@ void FHttpManager::Flush(EHttpFlushReason FlushReason)
 {
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_FHttpManager_Flush);
 
+	UE_CLOG(IsCurrentThreadCompletingRequest(), LogHttp, Warning, TEXT("It's not supported to call Flush during http request complete delegate!"));
 	checkf(FlushReason != EHttpFlushReason::Shutdown || !HasAnyBoundDelegate(), TEXT("Use Shutdown() instead of Flush(EHttpFlushReason::Shutdown) directly."));
 	
 	// This variable is set to indicate that flush is happening.
@@ -475,7 +515,6 @@ bool FHttpManager::Tick(float DeltaSeconds)
 			}
 		}
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		TArray<FHttpRequestCommon*> CompletedThreadedRequests;
 
 		{
@@ -489,6 +528,7 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		{
 			FHttpRequestRef CompletedRequestRef = CompletedRequest->AsShared();
 
+			if (!CVarHttpRemoveRequestUsingHttpThreadPolicyOnHttpThread.GetValueOnAnyThread() || CompletedRequest->GetDelegateThreadPolicy() == EHttpRequestDelegateThreadPolicy::CompleteOnGameThread)
 			{
 				FScopeLock ScopeLock(&RequestLock);
 				Requests.Remove(CompletedRequestRef);
@@ -496,11 +536,14 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 
 			if (CompletedRequest->GetDelegateThreadPolicy() == EHttpRequestDelegateThreadPolicy::CompleteOnGameThread)
 			{
+				MarkCurrentThreadCompletingRequest(true);
 				CompletedRequest->FinishRequest();
+				// Can't move BroadcastHttpRequestCompleted to CompletedRequest->FinishRequest because 
+				// FinishRequest can be called before adding into HttpManager when pre-check failed
 				BroadcastHttpRequestCompleted(CompletedRequestRef);
+				MarkCurrentThreadCompletingRequest(false);
 			}
 		}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 	
 	// Report csv stats.
@@ -530,6 +573,8 @@ void FHttpManager::AddRequest(const FHttpRequestRef& Request)
 		UE_CLOG(bFlushing, LogHttp, Warning, TEXT("Adding request %s to http manager while flushing"), *Request->GetURL());
 		Requests.Add(Request);
 	}
+
+	QUICK_SCOPE_CYCLE_COUNTER(STAT_FHttpManager_RequestAddedDelegate);
 	RequestAddedDelegate.ExecuteIfBound(Request);
 }
 
@@ -540,7 +585,6 @@ void FHttpManager::RemoveRequest(const FHttpRequestRef& Request)
 	Requests.Remove(Request);
 }
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
 void FHttpManager::AddThreadedRequest(const TSharedRef<FHttpRequestCommon, ESPMode::ThreadSafe>& Request)
 {
 	check(Thread);
@@ -555,7 +599,6 @@ void FHttpManager::CancelThreadedRequest(const TSharedRef<FHttpRequestCommon, ES
 	check(Thread);
 	Thread->CancelRequest(&Request.Get());
 }
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 bool FHttpManager::IsValidRequest(const IHttpRequest* RequestPtr) const
 {
@@ -669,12 +712,33 @@ void FHttpManager::UpdateUrlPatternsToLogResponse(IConsoleVariable* CVar)
 	UrlPatternsToLogResponseStr.ParseIntoArray(UrlPatternsToLogResponse, TEXT(" "));
 }
 
-bool FHttpManager::ShouldLogResponse(FStringView Url)
+bool FHttpManager::ShouldLogResponse(FStringView Url) const
 {
 	const FScopeLock CacheLock(&UrlPatternsToLogResponseCriticalSection);
 	for (const FString& UrlPatternToLogResponse : UrlPatternsToLogResponse)
 	{
 		if (Url.Contains(UrlPatternToLogResponse))
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
+void FHttpManager::UpdateUrlPatternsToDisableFailedLog(IConsoleVariable* CVar)
+{
+	const FScopeLock CacheLock(&UrlPatternsToDisableFailedLogCriticalSection);
+	const FString UrlPatternsToDisableFailedLogStr = CVar->AsVariable()->GetString();
+	UrlPatternsToDisableFailedLogStr.ParseIntoArray(UrlPatternsToDisableFailedLog, TEXT(" "));
+}
+
+bool FHttpManager::ShouldDisableFailedLog(FStringView Url) const
+{
+	const FScopeLock CacheLock(&UrlPatternsToDisableFailedLogCriticalSection);
+	for (const FString& UrlPatternToDisableFailedLog : UrlPatternsToDisableFailedLog)
+	{
+		if (Url.Contains(UrlPatternToDisableFailedLog))
 		{
 			return true;
 		}
@@ -691,6 +755,8 @@ void FHttpManager::UpdateUrlPatternsToMockFailure(IConsoleVariable* CVar)
 	TArray<FString> UrlPatternsToMockFailureStrings;
 	UrlPatternsToMockFailureStr.ParseIntoArray(UrlPatternsToMockFailureStrings, TEXT(" "));
 
+	UrlPatternsToMockFailure.Empty();
+
 	for (const FString& UrlPatternToMockFailureString : UrlPatternsToMockFailureStrings)
 	{
 		TArray<FString> UrlPattern;
@@ -703,7 +769,7 @@ void FHttpManager::UpdateUrlPatternsToMockFailure(IConsoleVariable* CVar)
 	}
 }
 
-TOptional<int32> FHttpManager::GetMockFailure(FStringView Url)
+TOptional<int32> FHttpManager::GetMockFailure(FStringView Url) const
 {
 	TOptional<int32> Result;
 	const FScopeLock CacheLock(&UrlPatternsToMockFailureCriticalSection);
@@ -719,3 +785,27 @@ TOptional<int32> FHttpManager::GetMockFailure(FStringView Url)
 	return Result;
 }
 
+void FHttpManager::MarkCurrentThreadCompletingRequest(bool bCompleting)
+{
+#if !UE_BUILD_SHIPPING
+	const FScopeLock CacheLock(&ThreadsCompletingRequestCriticalSection);
+	bool& ThreadMark = ThreadsCompletingRequest.FindOrAdd(FPlatformTLS::GetCurrentThreadId());
+	ThreadMark = bCompleting;
+#endif
+}
+
+bool FHttpManager::IsCurrentThreadCompletingRequest() const
+{
+#if !UE_BUILD_SHIPPING
+	const FScopeLock CacheLock(&ThreadsCompletingRequestCriticalSection);
+	const bool* ThreadMark = ThreadsCompletingRequest.Find(FPlatformTLS::GetCurrentThreadId());
+	if (ThreadMark == nullptr)
+	{
+		return false;
+	}
+
+	return *ThreadMark;
+#else
+	return false;
+#endif
+}

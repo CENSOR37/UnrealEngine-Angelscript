@@ -4,9 +4,12 @@ using System;
 using System.IO;
 using System.Linq;
 using UnrealBuildTool;
+using EpicGames.Core;
 
 public class Launch : ModuleRules
 {
+	protected virtual bool bAllowSwiftMain => Target.IsInPlatformGroup(UnrealPlatformGroup.Apple) && Target.Type != TargetType.Editor;
+	
 	public Launch(ReadOnlyTargetRules Target) : base(Target)
 	{
 		PrivateIncludePathModuleNames.AddRange(new string[] {
@@ -170,7 +173,6 @@ public class Launch : ModuleRules
 		{
 			DynamicallyLoadedModuleNames.AddRange(new string[] {
 				"ProfileVisualizer",
-				"RealtimeProfiler",
 			});
 
 			if (Target.GlobalDefinitions.Contains("UE_DEPRECATED_PROFILER_ENABLED=1"))
@@ -239,6 +241,10 @@ public class Launch : ModuleRules
 			}
 		}
 
+		if (bAllowSwiftMain)
+		{
+			SwiftInteropHeader = Path.Combine(ModuleDirectory, "Private/Apple/LaunchCPPToSwift.h");
+		}
 
 		if ((Target.Platform == UnrealTargetPlatform.Win64) ||
 			(Target.IsInPlatformGroup(UnrealPlatformGroup.Linux) && Target.Type != TargetType.Server))

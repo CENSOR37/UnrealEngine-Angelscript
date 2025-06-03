@@ -21,6 +21,12 @@ namespace FAndroidProfileSelectorSourceProperties
 	static FName SRC_HMDSystemName(TEXT("SRC_HMDSystemName"));
 	static FName SRC_TotalPhysicalGB(TEXT("SRC_TotalPhysicalGB"));
 	static FName SRC_SM5Available(TEXT("SRC_SM5Available"));
+	static FName SRC_ResolutionX(TEXT("SRC_ResolutionX"));
+	static FName SRC_ResolutionY(TEXT("SRC_ResolutionY"));
+	static FName SRC_InsetsLeft(TEXT("SRC_InsetsLeft"));
+	static FName SRC_InsetsTop(TEXT("SRC_InsetsTop"));
+	static FName SRC_InsetsRight(TEXT("SRC_InsetsRight"));
+	static FName SRC_InsetsBottom(TEXT("SRC_InsetsBottom"));
 };
 
 class ANDROIDDEVICEPROFILESELECTOR_API FAndroidDeviceProfileSelector
@@ -35,7 +41,3 @@ public:
 	static void SetSelectorProperties(const TMap<FName, FString>& Params) { SelectorProperties = Params; VerifySelectorParams(); }
 	static const TMap<FName, FString>& GetSelectorProperties() { return SelectorProperties; }
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

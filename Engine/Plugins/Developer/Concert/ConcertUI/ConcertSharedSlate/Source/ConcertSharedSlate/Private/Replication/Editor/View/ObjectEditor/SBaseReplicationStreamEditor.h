@@ -93,6 +93,9 @@ namespace UE::ConcertSharedSlate
 			SLATE_ATTRIBUTE(bool, IsEditingEnabled)
 			/** Optional. Whenever IsEditingEnabled returns true, this tooltip is displayed for relevant, disabled UI. */
 			SLATE_ATTRIBUTE(FText, EditingDisabledToolTipText)
+			
+			/** Optional. Returns new widget that wraps the outliner widget, which displays the replicated objects. Could return e.g. an SOverlay or SDropTarget. */
+			SLATE_EVENT(FWrapOutlinerWidget, WrapOutliner)
 		SLATE_END_ARGS()
 
 		void Construct(const FArguments& InArgs,
@@ -106,6 +109,7 @@ namespace UE::ConcertSharedSlate
 		virtual void Refresh() override;
 		virtual void RequestObjectColumnResort(const FName& ColumnId) override;
 		virtual void RequestPropertyColumnResort(const FName& ColumnId) override;
+		virtual void SetSelectedObjects(TConstArrayView<TSoftObjectPtr<>> Objects) override;
 		virtual TArray<TSoftObjectPtr<>> GetSelectedObjects() const override;
 		//~ End IReplicationStreamEditor Interface
 

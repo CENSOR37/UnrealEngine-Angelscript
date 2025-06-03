@@ -143,15 +143,29 @@ void FCurveVectorCustomization::CustomizeHeader(TSharedRef<IPropertyHandle> InSt
 			];
 
 		check(CurveWidget.IsValid());
+		FCurveOwnerInterface* CurveOwner = nullptr;
+		bool bCanEdit = true;
 		if (RuntimeCurve && RuntimeCurve->ExternalCurve)
 		{
-			CurveWidget->SetCurveOwner(RuntimeCurve->ExternalCurve, false);
+			CurveOwner = RuntimeCurve->ExternalCurve;
+			bCanEdit = false;
 		}
-		else if (RuntimeCurve)
+		else
 		{
-			CurveWidget->SetCurveOwner(this, InStructPropertyHandle->IsEditable());
-			CurveWidget->SetPropertyUtils(StructCustomizationUtils.GetPropertyUtilities());
+			CurveOwner = this;
 		}
+
+		CurveWidget->SetCurveOwner(CurveOwner, bCanEdit);
+		CurveWidget->SetPropertyUtils(StructCustomizationUtils.GetPropertyUtilities());
+
+		// If any property on the chain gets reset while the Curve Owner is set  
+		TSharedPtr<IPropertyHandle> RootHandle = StructPropertyHandle;
+		while (RootHandle->GetParentHandle().IsValid())
+		{
+			RootHandle = RootHandle->GetParentHandle();
+		}
+
+		CurveWidget->RegisterToPropertyChangedEvent(RootHandle);
 	}
 	else
 	{
@@ -448,10 +462,10 @@ FReply FCurveVectorCustomization::OnCurvePreviewDoubleClick(const FGeometry& InM
 			DestroyPopOutWindow();
 
 			// Determine the position of the window so that it will spawn near the mouse, but not go off the screen.
-			const FVector2D CursorPos = FSlateApplication::Get().GetCursorPos();
+			const FVector2f CursorPos = FSlateApplication::Get().GetCursorPos();
 			FSlateRect Anchor(CursorPos.X, CursorPos.Y, CursorPos.X, CursorPos.Y);
 
-			FVector2D AdjustedSummonLocation = FSlateApplication::Get().CalculatePopupWindowPosition(Anchor, FCurveVectorCustomization::DEFAULT_WINDOW_SIZE, true, FVector2D::ZeroVector, Orient_Horizontal);
+			FVector2f AdjustedSummonLocation = FSlateApplication::Get().CalculatePopupWindowPosition(Anchor, FCurveVectorCustomization::DEFAULT_WINDOW_SIZE, true, FVector2f::ZeroVector, Orient_Horizontal);
 
 			TSharedPtr<SWindow> Window = SNew(SWindow)
 				.Title(FText::Format(LOCTEXT("WindowHeader", "{0} - Internal Vector Curve Editor"), StructPropertyHandle->GetPropertyDisplayName()))

@@ -160,7 +160,7 @@ namespace Audio
 		return true;
 	}
 
-	bool FSoundWavePCMWriter::BeginWriteToSoundWave(const FString& FileName, const TSampleBuffer<>& InSampleBuffer, FString InPath, TFunction<void(const USoundWave*)> OnSuccess)
+	bool FSoundWavePCMWriter::BeginWriteToSoundWave(const FString& FileName, const TSampleBuffer<>& InSampleBuffer, FString InPath, TFunction<void(const USoundWave*)> OnSuccess, TObjectPtr<USoundWave> InSoundWaveTransformationTarget)
 	{
 		if (!IsDone())
 		{
@@ -196,8 +196,21 @@ namespace Audio
 		CurrentPackage = CreatePackage( *AbsoluteFilePath);
 
 		// Create a new USoundWave.
-		CurrentSoundWave = NewObject<USoundWave>(CurrentPackage, *FileName, RF_Public | RF_Standalone);
+		CurrentSoundWave = NewObject<USoundWave>(CurrentPackage, *FileName, RF_Public | RF_Standalone | RF_Transactional, InSoundWaveTransformationTarget);
 		CurrentSoundWave->AddToRoot();
+
+#if WITH_EDITORONLY_DATA
+		// Clears transformations in the exported soundwave as they are now baked into the sound wave cue points
+		CurrentSoundWave->Transformations.Empty();
+#endif
+
+#if WITH_EDITOR
+		if (InSoundWaveTransformationTarget != nullptr)
+		{
+			InSoundWaveTransformationTarget->OverwriteSoundWaveDataWithTransformationData();
+			CurrentSoundWave->SetSoundWaveCuePoints(InSoundWaveTransformationTarget->GetSoundWaveCuePoints());
+		}
+#endif //WITH_EDITOR
 
 		CurrentBuffer = InSampleBuffer;
 
@@ -207,7 +220,14 @@ namespace Audio
 			CurrentBuffer.MixBufferToChannels(2);
 		}
 	
-		CurrentOperation.Reset(new FAsyncSoundWavePCMWriterTask(this, ESoundWavePCMWriteTaskType::GenerateAndWriteSoundWave, OnSuccess));
+		CurrentOperation.Reset(new FAsyncSoundWavePCMWriterTask(this, ESoundWavePCMWriteTaskType::GenerateAndWriteSoundWave, [this, OnSuccess](const USoundWave* InSoundWave)
+		{
+			// Invalidate compressed data on new soundwave so that it gets refreshed or the soundwave is not seekable
+			// and causes this error: FMixerBuffer::CreateStreamingBuffer failed to StreamCompressedInfo on SoundWave
+			CurrentSoundWave->InvalidateCompressedData(true); // calls CurrentSoundWave->FreeResources(), note the game thread is the audio thread in the editor
+
+			OnSuccess(InSoundWave);
+		}));
 		CurrentOperation->StartBackgroundTask();
 
 		return true;
@@ -413,7 +433,7 @@ namespace Audio
 	{
 		CancelWrite();
 
-		if (CurrentSoundWave && !bWasPreviouslyAddedToRoot)
+		if (CurrentSoundWave && CurrentSoundWave->IsValidLowLevel() && !bWasPreviouslyAddedToRoot)
 		{
 			CurrentSoundWave->RemoveFromRoot();
 		}
@@ -711,6 +731,7 @@ namespace Audio
 				break;
 			}
 
+		check (Writer);
 		if (Writer->CurrentSoundWave)
 		{
 			// force update the compression type

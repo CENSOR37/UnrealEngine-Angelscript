@@ -26,7 +26,14 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(GameUserSettings)
 
+DEFINE_LOG_CATEGORY_STATIC(LogGameUserSettings, Log, All);
+
 extern EWindowMode::Type GetWindowModeType(EWindowMode::Type WindowMode);
+
+static TAutoConsoleVariable<int32> CVar_GameUserSettings_WindowPositionsMaxSize(
+	TEXT("GameUserSettings.WindowPositionsMaxSize"),
+	32,
+	TEXT("Maximum number of saved window positions for the -SaveWinPos command-line option."));
 
 enum EGameUserSettingsVersion
 {
@@ -220,8 +227,11 @@ void UGameUserSettings::SetToDefaults()
 {
 	ResolutionSizeX = LastUserConfirmedResolutionSizeX = GetDefaultResolution().X;
 	ResolutionSizeY = LastUserConfirmedResolutionSizeY = GetDefaultResolution().Y;
-	WindowPosX = GetDefaultWindowPosition().X;
-	WindowPosY = GetDefaultWindowPosition().Y;
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	WindowPosX_DEPRECATED = GetDefaultWindowPosition().X;
+	WindowPosY_DEPRECATED = GetDefaultWindowPosition().Y;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	WindowPositions.Reset();
 	FullscreenMode = GetDefaultWindowMode();
 	FrameRateLimit = 0.0f;
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
@@ -384,7 +394,9 @@ void UGameUserSettings::ValidateSettings()
 				SetDynamicResolutionEnabled(GEngine->GetDynamicResolutionUserSetting());
 			}
 
-			IFileManager::Get().Delete(*GGameUserSettingsIni);
+			FConfigBranch* Branch = GConfig->FindBranch(FName("GameUserSettings"), FString());
+			Branch->Delete();
+
 			LoadSettings(true);
 		}
 	}
@@ -460,7 +472,10 @@ void UGameUserSettings::ApplyNonResolutionSettings()
 	// in init those are loaded earlier, after that we apply consolevariables.ini
 	if (GEngine->IsInitialized())
 	{
-		Scalability::SetQualityLevels(ScalabilityQuality);
+		if (bEnableScalabilitySettings)
+		{
+			Scalability::SetQualityLevels(ScalabilityQuality);
+		}
 	}
 
 	FAudioDeviceHandle AudioDevice = GEngine->GetMainAudioDevice();
@@ -526,11 +541,11 @@ void UGameUserSettings::LoadSettings(bool bForceReload/*=false*/)
         if (OnUpdateGameUserSettingsFileFromCloud.IsBound())
         {
             FString IniFileLocation = FPaths::GeneratedConfigDir() + UGameplayStatics::GetPlatformName() + "/" +  GGameUserSettingsIni + ".ini";
-            UE_LOG(LogTemp, Verbose, TEXT("%s"), *IniFileLocation);
+            UE_LOG(LogGameUserSettings, Verbose, TEXT("%s"), *IniFileLocation);
 
             if (!OnUpdateGameUserSettingsFileFromCloud.Execute(FString(*IniFileLocation)))
             {
-                UE_LOG(LogTemp, Warning, TEXT("Failed to read the ini file from the Cloud interface %s"), *IniFileLocation);
+                UE_LOG(LogGameUserSettings, Warning, TEXT("Failed to read the ini file from the Cloud interface %s"), *IniFileLocation);
             }
         }
         
@@ -551,6 +566,23 @@ void UGameUserSettings::LoadSettings(bool bForceReload/*=false*/)
 
 	// Update r.FullScreenMode CVar
 	SetPreferredFullscreenMode(PreferredFullscreenMode);
+
+	// Window position backwards compatability
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	const FIntPoint OldWindowPosition(WindowPosX_DEPRECATED, WindowPosY_DEPRECATED);
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	if (OldWindowPosition != GetDefaultWindowPosition())
+	{
+		if (WindowPositions.IsEmpty())
+		{
+			WindowPositions.SetNum(1);
+		}
+		WindowPositions[0] = OldWindowPosition;
+
+		// Write out the non-deprecated value
+		SaveConfig(CPF_Config, *GGameUserSettingsIni);
+	}
 }
 
 void UGameUserSettings::RequestResolutionChange(int32 InResolutionX, int32 InResolutionY, EWindowMode::Type InWindowMode, bool bInDoOverrides /* = true */)
@@ -573,20 +605,25 @@ void UGameUserSettings::SaveSettings()
 	QUICK_SCOPE_CYCLE_COUNTER(GameUserSettings_SaveSettings);
 
 	// Save the Scalability state to the same ini file as it was loaded from in FEngineLoop::Preinit
-	Scalability::SaveState(GIsEditor ? GEditorSettingsIni : GGameUserSettingsIni);
+	if (bEnableScalabilitySettings)
+	{
+		Scalability::SaveState(GIsEditor ? GEditorSettingsIni : GGameUserSettingsIni);
+	}
+
+	ReloadWindowPositions();
 	SaveConfig(CPF_Config, *GGameUserSettingsIni);
     
     if (OnUpdateCloudDataFromGameUserSettings.IsBound())
     {
         FString IniFileLocation = FPaths::GeneratedConfigDir() + UGameplayStatics::GetPlatformName() + "/" +  GGameUserSettingsIni + ".ini";
-        UE_LOG(LogTemp, Verbose, TEXT("%s"), *IniFileLocation);
+        UE_LOG(LogGameUserSettings, Verbose, TEXT("%s"), *IniFileLocation);
 
         bool bDidSucceed = false;
         bDidSucceed = OnUpdateCloudDataFromGameUserSettings.Execute(FString(*IniFileLocation));
         
         if (!bDidSucceed)
         {
-            UE_LOG(LogTemp, Warning, TEXT("Failed to load the ini file from the Cloud interface %s"), *IniFileLocation);
+            UE_LOG(LogGameUserSettings, Warning, TEXT("Failed to load the ini file from the Cloud interface %s"), *IniFileLocation);
         }
     }
 }
@@ -619,12 +656,12 @@ void UGameUserSettings::LoadConfigIni(bool bForceReload/*=false*/)
 					IFileManager::Get().GetTimeStampPair(*MediumIntegrityPath, *LowIntegrityPath, MediumIntegrityTimestamp, LowIntegrityTimestamp);
 					if (MediumIntegrityTimestamp > LowIntegrityTimestamp)
 					{
-						UE_LOG(LogTemp, Log, TEXT("Migrating config file to low integrity. %s to %s"), *MediumIntegrityPath, *LowIntegrityPath);
+						UE_LOG(LogGameUserSettings, Log, TEXT("Migrating config file to low integrity. %s to %s"), *MediumIntegrityPath, *LowIntegrityPath);
 						IFileManager::Get().Copy(*LowIntegrityPath, *MediumIntegrityPath, true);
 					}
 					else
 					{
-						UE_LOG(LogTemp, Log, TEXT("Skipping config file migration to low integrity. %s is newer than %s"), *LowIntegrityPath, *MediumIntegrityPath);
+						UE_LOG(LogGameUserSettings, Log, TEXT("Skipping config file migration to low integrity. %s is newer than %s"), *LowIntegrityPath, *MediumIntegrityPath);
 					}
 				}
 			}
@@ -764,15 +801,58 @@ void UGameUserSettings::ResetToCurrentSettings()
 	}
 }
 
+void UGameUserSettings::SetWindowPosition(int32 WinX, int32 WinY, int32 SaveSlotIndex)
+{
+	if (SaveSlotIndex >= 0 && SaveSlotIndex < CVar_GameUserSettings_WindowPositionsMaxSize.GetValueOnAnyThread())
+	{
+		const int32 NumToAdd = FMath::Max(0, SaveSlotIndex - WindowPositions.Num() + 1);
+		for (int32 i = 0; i < NumToAdd; ++i)
+		{
+			WindowPositions.Add(GetDefaultWindowPosition());
+		}
+		WindowPositions[SaveSlotIndex].X = WinX;
+		WindowPositions[SaveSlotIndex].Y = WinY;
+	}
+	else
+	{
+		UE_LOG(LogGameUserSettings, Warning, TEXT("UGameUserSettings::SetWindowPosition attempted to save window position in invalid slot %d. Maximum slot index is %d."),
+			SaveSlotIndex, CVar_GameUserSettings_WindowPositionsMaxSize.GetValueOnAnyThread() - 1);
+	}
+}
+
 void UGameUserSettings::SetWindowPosition(int32 WinX, int32 WinY)
 {
-	WindowPosX = WinX;
-	WindowPosY = WinY;
+	SetWindowPosition(WinX, WinY, 0);
+}
+
+FIntPoint UGameUserSettings::GetWindowPosition(int32 SaveSlotIndex)
+{
+	if (WindowPositions.IsValidIndex(SaveSlotIndex))
+	{
+		return FIntPoint(WindowPositions[SaveSlotIndex].X, WindowPositions[SaveSlotIndex].Y);
+	}
+
+	return GetDefaultWindowPosition();
 }
 
 FIntPoint UGameUserSettings::GetWindowPosition()
 {
-	return FIntPoint(WindowPosX, WindowPosY);
+	return GetWindowPosition(0);
+}
+
+void UGameUserSettings::ReloadWindowPositions()
+{
+	FProperty* WindowPositionsProperty = GetClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UGameUserSettings, WindowPositions));
+	if (WindowPositionsProperty != nullptr)
+	{
+		LoadConfigIni(false);
+		ReloadConfig(GetClass(), *GGameUserSettingsIni, UE::LCPF_None, WindowPositionsProperty);
+	}
+}
+
+int32 UGameUserSettings::GetMaxNumWindowPositionSaveSlots() const
+{
+	return CVar_GameUserSettings_WindowPositionsMaxSize.GetValueOnAnyThread();
 }
 
 void UGameUserSettings::SetBenchmarkFallbackValues()
@@ -960,7 +1040,11 @@ void UGameUserSettings::ApplyHardwareBenchmarkResults()
 {
 	// Apply the new settings and save them
 	Scalability::SetQualityLevels(ScalabilityQuality);
-	Scalability::SaveState(GGameUserSettingsIni);
+
+	if (bEnableScalabilitySettings)
+	{
+		Scalability::SaveState(GGameUserSettingsIni);
+	}
 
 	SaveSettings();
 }
@@ -983,7 +1067,7 @@ void UGameUserSettings::EnableHDRDisplayOutputInternal(bool bEnable, int32 Displ
 	{
 		if (bEnable && !(GRHISupportsHDROutput && IsHDRAllowed()))
 		{
-			UE_LOG(LogConsoleResponse, Display, TEXT("Tried to enable HDR display output but unsupported or disallowed, forcing off."));
+			UE_LOG(LogGameUserSettings, Display, TEXT("Tried to enable HDR display output but unsupported or disallowed, forcing off."));
 			bEnable = false;
 		}
 
@@ -1020,4 +1104,3 @@ bool UGameUserSettings::IsHDREnabled() const
 {
 	return bUseHDRDisplayOutput;
 }
-

@@ -26,9 +26,6 @@ namespace UnrealBuildTool.Rules
 					"RigVM",
 					"RigVMEditor",
 					"RigVMDeveloper",
-					"ControlRig",
-					"ControlRigDeveloper",
-					"ControlRigEditor",
 					"GraphEditor",
 					"ToolWidgets",
 					"ToolMenus",
@@ -49,6 +46,15 @@ namespace UnrealBuildTool.Rules
 					"Kismet",
 					"AdvancedWidgets", 
 					"SceneOutliner",
+					"EditorFramework",
+					"InteractiveToolsFramework",
+					"EditorInteractiveToolsFramework",
+					"TraceAnalysis",
+					"TraceLog",
+					"TraceServices",
+					"TraceInsights",
+					"RewindDebuggerInterface",
+					"GameplayInsights",
 				}
 			);
 		}

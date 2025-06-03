@@ -11,7 +11,9 @@
 #include "PersonaDelegates.h"
 #include "Factories/FbxImportUI.h"
 #include "SPersonaToolBox.h"
+#include "IBlendProfilePickerExtender.h"
 
+class IMorphTargetViewer;
 class FBlueprintEditor;
 class IDetailsView;
 class IEditableSkeleton;
@@ -183,6 +185,67 @@ enum class EViewportCorner : uint8
 /** Delegate used to provide custom text for the viewport corners */
 DECLARE_DELEGATE_RetVal_OneParam(FText, FOnGetViewportText, EViewportCorner /*InViewportCorner*/);
 
+DECLARE_DELEGATE_RetVal(TOptional<bool>, FAnimationScrubPanel_IsRecordingActive);
+DECLARE_DELEGATE_RetVal(TOptional<EVisibility>, FAnimationScrubPanel_GetRecordingVisibility);
+DECLARE_DELEGATE_RetVal(bool, FAnimationScrubPanel_StartRecording)
+DECLARE_DELEGATE_RetVal(bool, FAnimationScrubPanel_StopRecording);
+DECLARE_DELEGATE_RetVal(TOptional<int32>, FAnimationScrubPanel_GetPlaybackMode);
+DECLARE_DELEGATE_RetVal_OneParam(bool, FAnimationScrubPanel_SetPlaybackMode, int32 /* playback mode */);
+DECLARE_DELEGATE_RetVal(TOptional<float>, FAnimationScrubPanel_GetPlaybackTime);
+DECLARE_DELEGATE_RetVal_TwoParams(bool, FAnimationScrubPanel_SetPlaybackTime, float /* InTime */, bool /* StopPlayback */);
+DECLARE_DELEGATE_RetVal(bool, FAnimationScrubPanel_StepForward);
+DECLARE_DELEGATE_RetVal(bool, FAnimationScrubPanel_StepBackward);
+DECLARE_DELEGATE_RetVal(TOptional<bool>, FAnimationScrubPanel_GetIsLooping);
+DECLARE_DELEGATE_RetVal_OneParam(bool, FAnimationScrubPanel_SetIsLooping, bool /* IsLooping */);
+DECLARE_DELEGATE_RetVal(TOptional<FVector2f>, FAnimationScrubPanel_GetPlaybackTimeRange);
+DECLARE_DELEGATE_RetVal(TOptional<uint32>, FAnimationScrubPanel_GetNumberOfKeys);
+
+/** Struct to provide delegates to change the timeline behavior for certain clients */
+struct FAnimationScrubPanelDelegates
+{
+	/** Determines if recording is currently active */
+	FAnimationScrubPanel_IsRecordingActive IsRecordingActiveDelegate;
+
+	/** Determines if the recording button should be visible */
+	FAnimationScrubPanel_GetRecordingVisibility GetRecordingVisibilityDelegate;
+
+	/** Starts the recording */
+	FAnimationScrubPanel_StartRecording StartRecordingDelegate;
+
+	/** Stops the recording */	
+	FAnimationScrubPanel_StopRecording StopRecordingDelegate;
+
+	/** Determines if the playback is currently active */
+	FAnimationScrubPanel_GetPlaybackMode GetPlaybackModeDelegate;
+
+	/** Sets the playback mode */
+	FAnimationScrubPanel_SetPlaybackMode SetPlaybackModeDelegate;
+
+	/** Returns the current playback time */
+	FAnimationScrubPanel_GetPlaybackTime GetPlaybackTimeDelegate;
+
+	/** Seeks to a given time */
+	FAnimationScrubPanel_SetPlaybackTime SetPlaybackTimeDelegate;
+
+	/** steps on frame / key forward */
+	FAnimationScrubPanel_StepForward StepForwardDelegate;
+
+	/** steps on frame / key backward */
+	FAnimationScrubPanel_StepBackward StepBackwardDelegate;
+
+	/** Returns the current playback looping flag */
+	FAnimationScrubPanel_GetIsLooping GetIsLoopingDelegate;
+
+	/** Sets the playback looping flag */
+	FAnimationScrubPanel_SetIsLooping SetIsLoopingDelegate;
+
+	/** Returns the playback time range */
+	FAnimationScrubPanel_GetPlaybackTimeRange GetPlaybackTimeRangeDelegate;
+
+	/** Returns the number of keys for this playback */
+	FAnimationScrubPanel_GetNumberOfKeys GetNumberOfKeysDelegate;
+};
+
 /** Arguments used to create a persona viewport tab */
 struct FPersonaViewportArgs
 {
@@ -244,6 +307,9 @@ struct FPersonaViewportArgs
 
 	/** Whether to show options relating to physics */
 	bool bShowPhysicsMenu;
+
+	/** A structure providing delegates to change the timeline behavior */
+	FAnimationScrubPanelDelegates TimelineDelegates;
 };
 
 /**
@@ -319,6 +385,12 @@ public:
 	/** Create a tab factory for for previewing morph targets */
 	virtual TSharedRef<FWorkflowTabFactory> CreateMorphTargetTabFactory(const TSharedRef<class FWorkflowCentricApplication>& InHostingApp, const TSharedRef<IPersonaPreviewScene>& InPreviewScene, FSimpleMulticastDelegate& OnPostUndo) const;
 
+	/** Create a tab factory for for previewing morph targets */
+	virtual TSharedRef<FWorkflowTabFactory> CreateMorphTargetTabFactory(const TSharedRef<class FWorkflowCentricApplication>& InHostingApp, TSharedRef<IMorphTargetViewer> InViewerWidget) const;
+
+	/** Create the default morph target viewer widget*/
+	virtual TSharedRef<IMorphTargetViewer> CreateDefaultMorphTargetViewerWidget(const TSharedRef<IPersonaPreviewScene>& InPreviewScene, FSimpleMulticastDelegate& OnPostUndo) const;
+	
 	/** Create a tab factory for editing anim blueprint preview & defaults */
 	virtual TSharedRef<FWorkflowTabFactory> CreateAnimBlueprintPreviewTabFactory(const TSharedRef<class FBlueprintEditor>& InBlueprintEditor, const TSharedRef<IPersonaPreviewScene>& InPreviewScene) const;
 
@@ -336,6 +408,9 @@ public:
 
 	/** Create a toolbox tab factory */
 	virtual TSharedRef<FWorkflowTabFactory> CreatePersonaToolboxTabFactory(const TSharedRef<class FPersonaAssetEditorToolkit>& InHostingApp) const;
+
+	/** Create a attributes viewer tab factory */
+	virtual TSharedRef<FWorkflowTabFactory> CreateAttributeViewerTabFactory(const TSharedRef<class FWorkflowCentricApplication>& InHostingApp, const TSharedRef<class IPersonaPreviewScene>& InPreviewScene) const;
 
 	/** Deprecated */
 	UE_DEPRECATED(5.0, "Please use the overload that takes a FBlendSpacePreviewArgs struct")
@@ -414,6 +489,10 @@ public:
 	/** Delegate broadcast when a preview scene is created */
 	virtual FOnPreviewSceneCreated& OnPreviewSceneCreated() { return OnPreviewSceneCreatedDelegate; }
 
+	/** Delegates that allow customizing the mesh details layout and are called from within PersonaMeshDetails' CustomizeDetails(). */
+	DECLARE_DELEGATE_TwoParams(FOnCustomizeMeshDetails, IDetailLayoutBuilder& DetailLayout, TWeakObjectPtr<USkeletalMesh> SkeletalMesh);
+	virtual TArray<FOnCustomizeMeshDetails>& GetCustomizeMeshDetailsDelegates() { return CustomizeMeshDetailLayoutDelegates; }
+
 	/** Settings for AddCommonToolbarExtensions */
 	struct FCommonToolMenuExtensionArgs
 	{
@@ -454,13 +533,56 @@ public:
 	/** Register common tabs */
 	virtual FOnRegisterTabs& OnRegisterTabs() { return OnRegisterTabsDelegate; }
 
+	/** Create a widget that can choose multiple curve names. Derives available names from the asset registry list of assets that use the specified skeleton. */
+	virtual TSharedRef<SWidget> CreateMultiCurvePicker(const USkeleton* InSkeleton, FOnCurvesPicked InOnCurvesPicked, FIsCurveNameMarkedForExclusion InIsCurveNameMarkedForExclusion = FIsCurveNameMarkedForExclusion());
+
 	/** Create a widget that can choose a curve name. Derives available names from the asset registry list of assets that use the specified skeleton. */
 	virtual TSharedRef<SWidget> CreateCurvePicker(const USkeleton* InSkeleton, FOnCurvePicked InOnCurvePicked, FIsCurveNameMarkedForExclusion InIsCurveNameMarkedForExclusion = FIsCurveNameMarkedForExclusion());
 
 	UE_DEPRECATED(5.3, "Please use CreateCurvePicker that takes a const USkeleton*")
 	virtual TSharedRef<SWidget> CreateCurvePicker(TSharedRef<IEditableSkeleton> InEditableSkeleton, FOnCurvePicked InOnCurvePicked, FIsCurveNameMarkedForExclusion InIsCurveNameMarkedForExclusion = FIsCurveNameMarkedForExclusion());
-	
+
+	/** Create a widget that can choose a notify name. @see SSkeletonAnimNotifies. */
+	virtual TSharedRef<SWidget> CreateSkeletonNotifyPicker(FOnNotifyPicked InOnNotifyPicked, TSharedPtr<IEditableSkeleton> InEditableSkeleton = nullptr, TSharedPtr<FAssetEditorToolkit> InHostingApp = nullptr, bool bInShowSyncMarkers = false, bool bInShowNotifies = true, bool bInShowCompatibleSkeletonAssets = true, bool bInShowOtherAssets = true);
+
+	// Struct allowing the anim notify system to interact with an asset type
+	struct FNotifyHostAssetParameters
+	{
+		// Delegate called to replace a notify event with another
+		using FOnReplaceNotify = TDelegate<void(UObject* InAsset, const FString& InFindString, const FString& InReplaceString, bool bFindWholeWord, ESearchCase::Type InSearchCase)>;
+		FOnReplaceNotify OnReplaceNotify;
+
+		// Delegate called to remove a notify event
+		using FOnRemoveNotify = TDelegate<void(UObject* InAsset, const FString& InFindString, bool bFindWholeWord, ESearchCase::Type InSearchCase)>;
+		FOnRemoveNotify OnRemoveNotify;
+	};
+
+	// Register an asset type that can contain named anim notifies
+	virtual void RegisterNotifyHostAsset(const FTopLevelAssetPath& InAssetClassPath, const FNotifyHostAssetParameters& InParameters);
+
+	// Unregister an asset type that can contain named anim notifies
+	virtual void UnregisterNotifyHostAsset(const FTopLevelAssetPath& InAssetClassPath);
+
+	// Find registered notify host parameters by asset class
+	virtual const FNotifyHostAssetParameters* FindNotifyHostAsset(UObject* InAsset);
+
+	// Get all the registered notify host class paths
+	virtual TArray<FTopLevelAssetPath> GetAllNotifyHostAssetClassPaths() const;
+
+	// Get the version information for the notify host asset registry
+	virtual uint32 GetNotifyHostAssetVersion() const;
+
+public:
+	// Register a new blend provider provider in the editor picker for FBlendProfileInterfaceWrapper
+	PERSONA_API void RegisterBlendProfilePickerExtender(TSharedPtr<IBlendProfilePickerExtender> Extender);
+
+	PERSONA_API void UnregisterBlendProfilePickerExtender(const FName ExtenderId);
+
+	const TArray<TSharedPtr<IBlendProfilePickerExtender>>& GetCustomBlendProfiles() const;
+
 private:
+	TArray<TSharedPtr<IBlendProfilePickerExtender>> CustomBlendProfiles;
+
 	/** When a new anim notify blueprint is created, this will handle post creation work such as adding non-event default nodes */
 	void HandleNewAnimNotifyBlueprintCreated(UBlueprint* InBlueprint);
 
@@ -499,6 +621,7 @@ private:
 private:
 	TSharedPtr<FExtensibilityManager> MenuExtensibilityManager;
 	TSharedPtr<FExtensibilityManager> ToolBarExtensibilityManager;
+	TArray<FOnCustomizeMeshDetails> CustomizeMeshDetailLayoutDelegates;
 
 	/** Delegate used to query whether recording is active */
 	FIsRecordingActive IsRecordingActiveDelegate;
@@ -526,5 +649,11 @@ private:
 
 	/** Delegate broadcast to register common tabs */
 	FOnRegisterTabs OnRegisterTabsDelegate;
+
+	/** Parameters for notify hosts */
+	TMap<FTopLevelAssetPath, FNotifyHostAssetParameters> NotifyHostParameters;
+
+	/** Version counter for NotifyHostParameters */
+	uint32 NotifyHostAssetVersion = 0;
 };
 

@@ -8,6 +8,7 @@
 #include "Evaluation/MovieScenePropertyTemplate.h"
 #include "EntitySystem/Interrogation/MovieSceneInterrogationLinker.h"
 
+#define LOCTEXT_NAMESPACE "FloatVectorPropertyTrackEditor"
 
 FName FFloatVectorPropertyTrackEditor::XName( "X" );
 FName FFloatVectorPropertyTrackEditor::YName( "Y" );
@@ -17,6 +18,11 @@ FName FFloatVectorPropertyTrackEditor::WName( "W" );
 TSharedRef<ISequencerTrackEditor> FFloatVectorPropertyTrackEditor::CreateTrackEditor( TSharedRef<ISequencer> InSequencer )
 {
 	return MakeShareable( new FFloatVectorPropertyTrackEditor( InSequencer ) );
+}
+
+FText FFloatVectorPropertyTrackEditor::GetDisplayName() const
+{
+	return LOCTEXT("FloatVectorPropertyTrackEditor_DisplayName", "Float Vector Property");
 }
 
 void FFloatVectorPropertyTrackEditor::GenerateKeysFromPropertyChanged( const FPropertyChangedParams& PropertyChangedParams, UMovieSceneSection* SectionToKey, FGeneratedTrackKeys& OutGeneratedKeys )
@@ -90,7 +96,7 @@ void FFloatVectorPropertyTrackEditor::InitializeNewTrack( UMovieSceneFloatVector
 	{
 		NewTrack->SetNumChannelsUsed( 3 );
 	}
-	if ( StructName == NAME_Vector4 )
+	if ( StructName == NAME_Vector4f )
 	{
 		NewTrack->SetNumChannelsUsed( 4 );
 	}
@@ -166,6 +172,11 @@ FName FDoubleVectorPropertyTrackEditor::WName( "W" );
 TSharedRef<ISequencerTrackEditor> FDoubleVectorPropertyTrackEditor::CreateTrackEditor( TSharedRef<ISequencer> InSequencer )
 {
 	return MakeShareable( new FDoubleVectorPropertyTrackEditor( InSequencer ) );
+}
+
+FText FDoubleVectorPropertyTrackEditor::GetDisplayName() const
+{
+	return LOCTEXT("DoubleVectorPropertyTrackEditor_DisplayName", "Double Vector Property");
 }
 
 void FDoubleVectorPropertyTrackEditor::GenerateKeysFromPropertyChanged( const FPropertyChangedParams& PropertyChangedParams, UMovieSceneSection* SectionToKey, FGeneratedTrackKeys& OutGeneratedKeys )
@@ -313,3 +324,5 @@ bool FDoubleVectorPropertyTrackEditor::ModifyGeneratedKeysByCurrentAndWeight(UOb
 
 	return false;
 }
+
+#undef LOCTEXT_NAMESPACE

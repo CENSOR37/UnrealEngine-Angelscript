@@ -8,6 +8,7 @@
 #include "UObject/UObjectGlobals.h"
 
 #include "UnrealUSDWrapper.h"
+#include "USDProjectSettings.h"
 #if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_5
 #include "USDMemory.h"
 #endif	  // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_5
@@ -50,6 +51,7 @@ PXR_NAMESPACE_CLOSE_SCOPE
 #endif	  // #if USE_USD_SDK
 
 class UAssetImportData;
+class UMaterial;
 class USceneComponent;
 class UUsdAssetImportData;
 class UUsdAssetUserData;
@@ -115,10 +117,24 @@ namespace UsdUtils
 	USDUTILITIES_API void SetUsdStageUpAxis(const pxr::UsdStageRefPtr& Stage, pxr::TfToken Axis);
 	USDUTILITIES_API void SetUsdStageUpAxis(const pxr::UsdStageRefPtr& Stage, EUsdUpAxis Axis);
 
-	USDUTILITIES_API float GetUsdStageMetersPerUnit(const pxr::UsdStageRefPtr& Stage);
-	USDUTILITIES_API void SetUsdStageMetersPerUnit(const pxr::UsdStageRefPtr& Stage, float MetersPerUnit);
+	USDUTILITIES_API double GetUsdStageMetersPerUnit(const pxr::UsdStageRefPtr& Stage);
+	USDUTILITIES_API void SetUsdStageMetersPerUnit(const pxr::UsdStageRefPtr& Stage, double MetersPerUnit);
 
 	USDUTILITIES_API int32 GetUsdStageNumFrames(const pxr::UsdStageRefPtr& Stage);
+
+	/**
+	 * Simple API to interact with the UsdUtils' singleton StageCache from modules not setup to interact with the USD SDK directly
+	 * like Interchange's Import module.
+	 *
+	 * Note: We do this instead of having a UsdStageCache wrapper type because when dealing with stage caches we are realistically going
+	 * to be using the UsdUtils' singleton instance. The wrapper types all *own* the USD version of their objects, and so having the
+	 * FUsdStageCache wrapper *refer* to an external, existing instance of the USD version of itself instead (the singleton instance)
+	 * would likely be very misleading and confusing.
+	 */
+	USDUTILITIES_API int64 GetUsdUtilsStageCacheStageId(const pxr::UsdStageRefPtr& Stage);
+	USDUTILITIES_API UE::FUsdStage FindUsdUtilsStageCacheStageId(int64 Id);
+	USDUTILITIES_API int64 InsertStageIntoUsdUtilsStageCache(const pxr::UsdStageRefPtr& Stage);
+	USDUTILITIES_API bool RemoveStageFromUsdUtilsStageCache(int64 StageId);
 
 	USDUTILITIES_API bool HasCompositionArcs(const pxr::UsdPrim& Prim);
 	USDUTILITIES_API bool HasCompositionArcs(const pxr::SdfPrimSpecHandle& PrimSpec);
@@ -132,15 +148,19 @@ namespace UsdUtils
 	/**
 	 * Returns a prim path to use when exporting a given ActorOrComponent, assuming we're exporting according to the component attachment hierarchy.
 	 * e.g. We have a top-level actor with label "Actor" with an attached child actor "Child" that has a component "Comp1" attached to its root, and
-	 * "Comp2" attached to "Comp1". If Comp2 is provided to this function, it will return "/Root/Actor/Child/Comp1/Comp2".
+	 * "Comp2" attached to "Comp1". If Comp2 is provided to this function, it will return "/<RootPrimName>/Actor/Child/Comp1/Comp2".
 	 *
 	 * The actor label is always used in place of the root component name.
 	 *
 	 * ParentPrimPath is optional, and without it the function will recurse upwards and build the full path all the way to the root. Actor folders
 	 * are handled just like if they were actors/components
 	 */
-	USDUTILITIES_API FString
-	GetPrimPathForObject(const UObject* ActorOrComponent, const FString& ParentPrimPath = TEXT(""), bool bUseActorFolders = false);
+	USDUTILITIES_API FString GetPrimPathForObject(
+		const UObject* ActorOrComponent,
+		const FString& ParentPrimPath = TEXT(""),
+		bool bUseActorFolders = false,
+		const FString& RootPrimName = TEXT("Root")
+	);
 
 	USDUTILITIES_API TUsdStore<pxr::TfToken> GetUVSetName(int32 UVChannelIndex);
 
@@ -242,6 +262,12 @@ namespace UsdUtils
 	 */
 	USDUTILITIES_API TMap<FString, int32> CombinePrimvarsIntoUVSets(const TSet<FString>& AllPrimvars, const TSet<FString>& PreferredPrimvars);
 
+	/**
+	 * Calls GetUVSetPrimvars() followed by AssemblePrimvarsIntoPrimvarToUVIndexMap().
+	 * This exists so that it can be called without having to manipulate the USD types (e.g. for Interchange)
+	 */
+	USDUTILITIES_API TMap<FString, int32> GetPrimvarToUVIndexMap(const pxr::UsdPrim& UsdPrim, int32 MaxNumPrimvars = USD_PREVIEW_SURFACE_MAX_UV_SETS);
+
 	template<typename T, typename U>
 	FString StringifyMap(const TMap<T, U>& Map)
 	{
@@ -286,6 +312,9 @@ namespace UsdUtils
 		bool bInIgnoreVisibility = false
 	);
 
+	/** Returns true if this prim has any authored opinion for prim kind */
+	USDUTILITIES_API bool HasAuthoredKind(const pxr::UsdPrim& Prim);
+
 	/** Returns whether Prim belongs to any of the default kinds, or a kind derived from them. The result can be a union of different kinds. */
 	USDUTILITIES_API EUsdDefaultKind GetDefaultKind(const pxr::UsdPrim& Prim);
 
@@ -320,6 +349,47 @@ namespace UsdUtils
 	 * Will return EUsdDrawMode::Default in case the prim should be drawn as usual instead, or in case of error.
 	 */
 	USDUTILITIES_API EUsdDrawMode GetAppliedDrawMode(const pxr::UsdPrim& Prim);
+
+	/** Copy-pasted from OpenVDBImportOptions.h because that is editor-only, and we want to avoid spreading more #if WITH_EDITORs around */
+	enum class ESparseVolumeAttributesFormat : uint8
+	{
+		Unorm8 = 0,
+		Float16 = 1,
+		Float32 = 2,
+	};
+
+	struct FVolumePrimInfo
+	{
+		FString SourceVDBFilePath;
+
+		TArray<double> TimeSamplePathTimeCodes;
+		TArray<int32> TimeSamplePathIndices;
+		TArray<FString> TimeSamplePaths;	// First item may equal SourceVDBFilePath. May have duplicate entries
+
+		// Fields on the Volume prim that were connected to this .vdb file
+		TArray<FString> VolumeFieldNames;
+		TArray<FString> SourceOpenVDBAssetPrimPaths;
+
+		// e.g. {'velocity': {'AttributesA.R': 'X', 'AttributesA.G': 'Y', 'AttributesA.B': 'Z'}}
+		TMap<FString, TMap<FString, FString>> GridNameToChannelComponentMapping;
+		TOptional<ESparseVolumeAttributesFormat> AttributesAFormat;
+		TOptional<ESparseVolumeAttributesFormat> AttributesBFormat;
+	};
+
+	/**
+	 * Collects an FVolumePrimInfo for each SparseVolumeTexture that should be generated for VolumePrim.
+	 * The map keys are FilePathHashes, because some of these SparseVolumeTextures may consume multiple .vdb files (e.g .animations)
+	 */
+	USDUTILITIES_API TMap<FString, FVolumePrimInfo> GetVolumeInfoByFilePathHash(const pxr::UsdPrim& VolumePrim);
+
+	/**
+	 * Extracts from the volume prim a desired mapping between Unreal material parameter and the volume field name
+	 * (note the corresponding VolumeFieldNames field within FVolumePrimInfo)
+	 */
+	USDUTILITIES_API TMultiMap<FString, FString> GetVolumeMaterialParameterToFieldNameMap(const pxr::UsdPrim& VolumePrim);
+
+	/** Gets the names of all SparseVolumeTexture material parameters within the provided material */
+	USDUTILITIES_API TArray<FString> GetSparseVolumeTextureParameterNames(const UMaterial* Material);
 
 	/**
 	 * Returns all prims of type SchemaType (or a descendant type) in the subtree of prims rooted at StartPrim.
@@ -391,10 +461,29 @@ namespace UsdUtils
 	USDUTILITIES_API FString GetAssetHashPrefix(const pxr::UsdPrim& PrimForAsset, bool bShareAssetsForIdenticalPrims);
 #endif	  // #if USE_USD_SDK
 
-	/** Adds a reference on Prim to the layer at AbsoluteFilePath */
+	/**
+	 * Adds a reference on Prim to the layer at AbsoluteFilePath, optionally specifying a target prim inside that layer.
+	 * @param Prim - Referencer prim
+	 * @param AbsoluteFilePath - Path to the layer to reference (can be empty for internal references). e.g. "C:\MyFolder\Cube.usda"
+	 * @param TargetPrimPath - Path to a specific prim to reference within the target layer. e.g. "/SomeOtherPrim"
+	 * @param TimeCodeOffset - Offset in timeCodes to author on the reference
+	 * @param TimeCodeScale - TimeCode scale to author on the reference
+	 * @param ReferencerSchemaHandling - How to behave when Prim has a different type than the referenced prim.
+	 *                                   Passing an unset TOptional will check the project settings for the value instead.
+	 *                                   The default value is MatchReferencedType for backwards compatibility.
+	 *                                   Note: If this is set to ShowDialog, the call may create an Editor transaction.
+	 */
 	USDUTILITIES_API void AddReference(
 		UE::FUsdPrim& Prim,
 		const TCHAR* AbsoluteFilePath,
+		const UE::FSdfPath& TargetPrimPath = {},
+		double TimeCodeOffset = 0.0,
+		double TimeCodeScale = 1.0
+	);
+	USDUTILITIES_API void AddReference(
+		UE::FUsdPrim& Prim,
+		const TCHAR* AbsoluteFilePath,
+		TOptional<EReferencerTypeHandling> ReferencerTypeHandling,
 		const UE::FSdfPath& TargetPrimPath = {},
 		double TimeCodeOffset = 0.0,
 		double TimeCodeScale = 1.0
@@ -403,10 +492,29 @@ namespace UsdUtils
 	/** Gets the strongest direct reference on Prim with the given FileExtension. Returns true if there was one. */
 	USDUTILITIES_API bool GetReferenceFilePath(const UE::FUsdPrim& Prim, const FString& FileExtension, FString& OutReferenceFilePath);
 
-	/** Adds a payload on Prim pointing at the default prim of the layer at AbsoluteFilePath */
+	/**
+	 * Adds a payload on Prim pointing at the layer at AbsoluteFilePath, optionally specifying a target prim inside that layer.
+	 * @param Prim - Prim to receive the payload
+	 * @param AbsoluteFilePath - Path to the layer to use as payload (can be empty for internal references). e.g. "C:\MyFolder\Cube.usda"
+	 * @param TargetPrimPath - Path to a specific prim to use as payload within the target layer. e.g. "/SomeOtherPrim"
+	 * @param TimeCodeOffset - Offset in timeCodes to author on the payload
+	 * @param TimeCodeScale - TimeCode scale to author on the payload
+	 * @param ReferencerSchemaHandling - How to behave when Prim has a different type than the prim used by the payload.
+	 *                                   Passing an unset TOptional will check the project settings for the value instead.
+	 *                                   The default value is MatchReferencedType for backwards compatibility.
+	 *                                   Note: If this is set to ShowDialog, the call may create an Editor transaction.
+	 */
 	USDUTILITIES_API void AddPayload(
 		UE::FUsdPrim& Prim,
 		const TCHAR* AbsoluteFilePath,
+		const UE::FSdfPath& TargetPrimPath = {},
+		double TimeCodeOffset = 0.0,
+		double TimeCodeScale = 1.0
+	);
+	USDUTILITIES_API void AddPayload(
+		UE::FUsdPrim& Prim,
+		const TCHAR* AbsoluteFilePath,
+		TOptional<EReferencerTypeHandling> ReferencerTypeHandling,
 		const UE::FSdfPath& TargetPrimPath = {},
 		double TimeCodeOffset = 0.0,
 		double TimeCodeScale = 1.0
@@ -587,4 +695,7 @@ namespace UsdUtils
 	/** Collects how many times each schema shows up on the provided stage and send it as an analytics event */
 	UE_DEPRECATED(5.5, "This function has been moved to the USDSchemasModule")
 	USDUTILITIES_API void CollectSchemaAnalytics(const UE::FUsdStage& Stage, const FString& EventName);
+
+	/** Parses and stores primary Stage metadata key-info pairs in the MetadataMap */
+	USDUTILITIES_API void ReadStageMetaData(UE::FUsdStage Stage, TMap<FString, FString>& OutMetaDataMap);
 }	 // namespace UsdUtils

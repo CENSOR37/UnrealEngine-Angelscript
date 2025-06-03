@@ -25,6 +25,7 @@
 #include "GroomBindingAsset.h"
 #include "GroomCache.h"
 #include "HAL/FileManager.h"
+#include "LevelSequence.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInterface.h"
@@ -78,8 +79,10 @@ namespace UE::USDClasses::Private
 	}
 
 	TMap<FString, int32> PackagePathNameToDirtyCounter;
+
+	TMap<FString, TArray<FAnalyticsEventAttribute>> AccumulatedEventAttributes;
 	int AnalyticsAllowedWhenZero = 0;
-}
+}	 // namespace UE::USDClasses::Private
 
 void IUsdClassesModule::UpdatePlugInfoFiles(const FString& PluginDirectory, const FString& TargetDllFolder)
 {
@@ -199,8 +202,11 @@ void IUsdClassesModule::UpdatePlugInfoFiles(const FString& PluginDirectory, cons
 
 			// e.g. "../../../../../../Win64/sdf.dll"
 			FString NewLibraryPath = FPaths::Combine(PathToDll, DllName);
-			(*PluginEntryObjectPtr)->SetField(TEXT("LibraryPath"), MakeShared<FJsonValueString>(NewLibraryPath));
-			bUpdatedFile = true;
+			if (!FPaths::IsSamePath(NewLibraryPath, LibraryPath))
+			{
+				bUpdatedFile = true;
+				(*PluginEntryObjectPtr)->SetField(TEXT("LibraryPath"), MakeShared<FJsonValueString>(NewLibraryPath));
+			}
 		}
 
 		// Serialize them back to JSON if we changed anything
@@ -237,10 +243,15 @@ void IUsdClassesModule::SendAnalytics(
 	const FString& Extension
 )
 {
-	if (FEngineAnalytics::IsAvailable() && UE::USDClasses::Private::AnalyticsAllowedWhenZero == 0)
+	if (!FEngineAnalytics::IsAvailable())
+	{
+		return;
+	}
+
+	// Send the event right away
+	if (UE::USDClasses::Private::AnalyticsAllowedWhenZero == 0)
 	{
 		TArray<FAnalyticsEventAttribute> Attributes(InAttributes);
-
 		Attributes.Emplace(TEXT("Automated"), LexToString(bAutomated));
 		Attributes.Emplace(TEXT("FileExtension"), Extension);
 		Attributes.Emplace(TEXT("NumberOfFrames"), LexToString(FMath::Abs(NumberOfFrames)));
@@ -249,34 +260,210 @@ void IUsdClassesModule::SendAnalytics(
 		Attributes.Emplace(TEXT("EngineVersion"), FEngineVersion::Current().ToString());
 		Attributes.Emplace(TEXT("EngineMode"), FPlatformMisc::GetEngineMode());
 
-		const FString EventText = FString::Printf(TEXT("Engine.Usage.USD.%s"), *EventName);
-		FEngineAnalytics::GetProvider().RecordEvent(EventText, Attributes);
+		const FString EventFullName = FString::Printf(TEXT("Engine.Usage.USD.%s"), *EventName);
+		FEngineAnalytics::GetProvider().RecordEvent(EventFullName, Attributes);
+	}
+	// Something is suppressing analytics, so just accumulate the events
+	else
+	{
+		UE::USDClasses::Private::AccumulatedEventAttributes.FindOrAdd(EventName, InAttributes);
 	}
 }
 
 void IUsdClassesModule::SendAnalytics(TArray<FAnalyticsEventAttribute>&& InAttributes, const FString& EventName)
 {
-	if (FEngineAnalytics::IsAvailable() && UE::USDClasses::Private::AnalyticsAllowedWhenZero == 0)
+	if (!FEngineAnalytics::IsAvailable())
+	{
+		return;
+	}
+
+	// Send the event right away
+	if (UE::USDClasses::Private::AnalyticsAllowedWhenZero == 0)
 	{
 		TArray<FAnalyticsEventAttribute> Attributes(InAttributes);
-
 		Attributes.Emplace(TEXT("Platform"), FPlatformProperties::IniPlatformName());
 		Attributes.Emplace(TEXT("EngineVersion"), FEngineVersion::Current().ToString());
 		Attributes.Emplace(TEXT("EngineMode"), FPlatformMisc::GetEngineMode());
 
-		const FString EventText = FString::Printf(TEXT("Engine.Usage.USD.%s"), *EventName);
-		FEngineAnalytics::GetProvider().RecordEvent(EventText, Attributes);
+		const FString EventFullName = FString::Printf(TEXT("Engine.Usage.USD.%s"), *EventName);
+		FEngineAnalytics::GetProvider().RecordEvent(EventFullName, Attributes);
 	}
+	// Something is suppressing analytics, so just accumulate the events
+	else
+	{
+		UE::USDClasses::Private::AccumulatedEventAttributes.FindOrAdd(EventName, InAttributes);
+	}
+}
+
+FString IUsdClassesModule::GetClassNameForAnalytics(const UObject* Object)
+{
+	if (!Object)
+	{
+		return TEXT("None");
+	}
+	else if (Object->IsA<UStaticMesh>())
+	{
+		return TEXT("StaticMesh");
+	}
+	else if (Object->IsA<USkeletalMesh>())
+	{
+		return TEXT("SkeletalMesh");
+	}
+	else if (Object->IsA<UAnimSequence>())
+	{
+		return TEXT("AnimSequence");
+	}
+	else if (Object->IsA<UMaterialInstance>())
+	{
+		return TEXT("MaterialInstance");
+	}
+	else if (Object->IsA<UMaterial>())
+	{
+		return TEXT("Material");
+	}
+	else if (Object->IsA<UGeometryCache>())
+	{
+		return TEXT("GeometryCache");
+	}
+	else if (Object->IsA<ULevelSequence>())
+	{
+		return TEXT("LevelSequence");
+	}
+	else if (Object->IsA<UTexture>())
+	{
+		return TEXT("Texture");
+	}
+	else if (Object->IsA<UGroomAsset>())
+	{
+		return TEXT("GroomAsset");
+	}
+	else if (Object->IsA<UGroomBindingAsset>())
+	{
+		return TEXT("GroomBindingAsset");
+	}
+	else if (Object->IsA<UGroomCache>())
+	{
+		return TEXT("GroomCache");
+	}
+	else if (Object->IsA<USparseVolumeTexture>())
+	{
+		return TEXT("SparseVolumeTexture");
+	}
+	else if (Object->IsA<USoundBase>())
+	{
+		return TEXT("SoundBase");
+	}
+	else
+	{
+		return TEXT("Other");
+	}
+}
+
+void IUsdClassesModule::AddAssetCountAttributes(const TSet<UObject*>& Assets, TArray<FAnalyticsEventAttribute>& InOutAttributes)
+{
+	int32 NumStaticMeshes = 0;
+	int32 NumSkeletalMeshes = 0;
+	int32 NumMaterials = 0;
+	int32 NumAnimSequences = 0;
+	int32 NumLevelSequences = 0;
+	int32 NumTextures = 0;
+	int32 NumGeometryCaches = 0;
+	int32 NumGroomAssets = 0;
+	int32 NumGroomBindings = 0;
+	int32 NumGroomCaches = 0;
+	int32 NumSparseVolumeTextures = 0;
+	int32 NumSounds = 0;
+
+	for (UObject* ImportedAsset : Assets)
+	{
+		if (!ImportedAsset)
+		{
+			continue;
+		}
+
+		if (ImportedAsset->IsA<UStaticMesh>())
+		{
+			++NumStaticMeshes;
+		}
+		else if (ImportedAsset->IsA<USkeletalMesh>())
+		{
+			++NumSkeletalMeshes;
+		}
+		else if (ImportedAsset->IsA<UMaterialInterface>())
+		{
+			++NumMaterials;
+		}
+		else if (ImportedAsset->IsA<UAnimSequence>())
+		{
+			++NumAnimSequences;
+		}
+		else if (ImportedAsset->IsA<ULevelSequence>())
+		{
+			++NumLevelSequences;
+		}
+		else if (ImportedAsset->IsA<UTexture>())
+		{
+			++NumTextures;
+		}
+		else if (ImportedAsset->IsA<UGeometryCache>())
+		{
+			++NumGeometryCaches;
+		}
+		else if (ImportedAsset->IsA<UGroomAsset>())
+		{
+			++NumGroomAssets;
+		}
+		else if (ImportedAsset->IsA<UGroomBindingAsset>())
+		{
+			++NumGroomBindings;
+		}
+		else if (ImportedAsset->IsA<UGroomCache>())
+		{
+			++NumGroomCaches;
+		}
+		else if (ImportedAsset->IsA<USparseVolumeTexture>())
+		{
+			++NumSparseVolumeTextures;
+		}
+		else if (ImportedAsset->IsA<USoundBase>())
+		{
+			++NumSounds;
+		}
+	}
+
+	InOutAttributes.Emplace(TEXT("NumStaticMeshes"), LexToString(NumStaticMeshes));
+	InOutAttributes.Emplace(TEXT("NumSkeletalMeshes"), LexToString(NumSkeletalMeshes));
+	InOutAttributes.Emplace(TEXT("NumMaterials"), LexToString(NumMaterials));
+	InOutAttributes.Emplace(TEXT("NumAnimSequences"), LexToString(NumAnimSequences));
+	InOutAttributes.Emplace(TEXT("NumLevelSequences"), LexToString(NumLevelSequences));
+	InOutAttributes.Emplace(TEXT("NumTextures"), LexToString(NumTextures));
+	InOutAttributes.Emplace(TEXT("NumGeometryCaches"), LexToString(NumGeometryCaches));
+	InOutAttributes.Emplace(TEXT("NumGroomAssets"), LexToString(NumGroomAssets));
+	InOutAttributes.Emplace(TEXT("NumGroomBindings"), LexToString(NumGroomBindings));
+	InOutAttributes.Emplace(TEXT("NumGroomCaches"), LexToString(NumGroomCaches));
+	InOutAttributes.Emplace(TEXT("NumSparseVolumeTextures"), LexToString(NumSparseVolumeTextures));
+	InOutAttributes.Emplace(TEXT("NumSounds"), LexToString(NumSounds));
 }
 
 void IUsdClassesModule::BlockAnalyticsEvents()
 {
+	// Clear our accumulated events when first going from unblocked to blocked
+	if (UE::USDClasses::Private::AnalyticsAllowedWhenZero == 0)
+	{
+		UE::USDClasses::Private::AccumulatedEventAttributes.Reset();
+	}
+
 	UE::USDClasses::Private::AnalyticsAllowedWhenZero += 1;
 }
 
 void IUsdClassesModule::ResumeAnalyticsEvents()
 {
 	UE::USDClasses::Private::AnalyticsAllowedWhenZero -= 1;
+}
+
+const TMap<FString, TArray<FAnalyticsEventAttribute>>& IUsdClassesModule::GetAccumulatedAnalytics()
+{
+	return UE::USDClasses::Private::AccumulatedEventAttributes;
 }
 
 bool IUsdClassesModule::HashObjectPackage(const UObject* Object, FSHA1& HashToUpdate)

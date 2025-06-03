@@ -34,6 +34,11 @@ DEFINE_LOG_CATEGORY_STATIC(LogAndroidFile, Log, All);
 
 #define LOG_ANDROID_FILE_MANIFEST 0
 
+/** When ANDROID_DISALLOW_LOCAL_FILESYSTEM is true, FAndroidPlatformFile will only look in mounted OBB files, making it more difficult for cheaters to patch files. */
+#ifndef ANDROID_DISALLOW_LOCAL_FILESYSTEM
+#define ANDROID_DISALLOW_LOCAL_FILESYSTEM 0
+#endif
+
 // Support 64 bit file access.
 //#define UE_ANDROID_FILE_64 0
 #define UE_ANDROID_FILE_64 1
@@ -135,7 +140,7 @@ JNI_METHOD void Java_com_epicgames_unreal_GameActivity_nativeSetObbInfo(JNIEnv* 
 }
 
 //This function is declared in the Java-defined class, GameActivity.java: "public native String nativeGetObbComment();"
-JNI_METHOD jstring Java_com_epicgames_makeaar_GameActivityForMakeAAR_nativeGetObbComment(JNIEnv* jenv, jobject thiz)
+JNI_METHOD jstring Java_com_epicgames_asis_AsisGameActivity_nativeGetObbComment(JNIEnv* jenv, jobject thiz)
 {
 	return jenv->NewStringUTF(TCHAR_TO_UTF8(*GLastOBBComment));
 }
@@ -160,6 +165,32 @@ FString AndroidRelativeToAbsolutePath(bool bUseInternalBasePath, FString RelPath
 		return (bUseInternalBasePath ? GInternalFilePath : GetFileBasePath()) / RelPath;
 	}
 	return RelPath;
+}
+
+/**
+ * Wrapper around AAssetManager_openDir that returns a valid pointer only if the app's Assets actually contains the given "directory".
+ *
+ * AAssetManager_openDir always returns non-nullptr, even if there is no "directory", but it's tested anyways for extra stability.  Android Assets
+ * underlying storage implementation data structure is flat, not hierarchical, so "directories" are imaginary.  Thus, Android asset storage doesn't
+ * support empty directories, and we should not treat non-existent asset prefixes as stat-able directories because it breaks systems (like SQLite VFS)
+ * that check for the existence of certain paths without any means of discriminating between files and directories.
+ */
+AAssetDir* OpenExistingAssetManagerDirectory(AAssetManager* AssetManager, const char* AssetPath)
+{
+	AAssetDir* Directory = AAssetManager_openDir(AssetManager, AssetPath);
+	if (UNLIKELY(nullptr == Directory))
+	{
+		return nullptr;
+	}
+
+	const char* const AnyFileName = AAssetDir_getNextFileName(Directory);
+	if (nullptr == AnyFileName)
+	{
+		AAssetDir_close(Directory);
+		Directory = nullptr;
+	}
+
+	return Directory;
 }
 
 /**
@@ -273,15 +304,12 @@ public:
 		: File(MakeShareable(new FileReference(path, asset)))
 		, Start(0), Length(0), CurrentOffset(0)
 	{
-#if UE_ANDROID_FILE_64 && PLATFORM_32BITS
-		File->Handle = AAsset_openFileDescriptor64(File->Asset, &Start, &Length);
-#else
-		off_t OutStart = Start;
-		off_t OutLength = Length;
-		File->Handle = AAsset_openFileDescriptor(File->Asset, &OutStart, &OutLength);
+		off64_t OutStart = Start;
+		off64_t OutLength = Length;
+		File->Handle = AAsset_openFileDescriptor64(File->Asset, &OutStart, &OutLength);
 		Start = OutStart;
 		Length = OutLength;
-#endif
+		CurrentOffset = Start;
 		CheckValid();
 		LogInfo();
 	}
@@ -451,6 +479,12 @@ public:
 
 		int Result = 0;
 		do { Result = __ftruncate(File->Handle, NewSize); } while (Result < 0 && errno == EINTR);
+		if (Result == 0)
+		{
+			const int CurrentPos = __lseek(File->Handle, 0, SEEK_CUR); 
+			Length = __lseek(File->Handle, 0, SEEK_END);
+			__lseek(File->Handle, CurrentPos, SEEK_SET);
+		}
 		return Result == 0;
 	}
 
@@ -1111,7 +1145,7 @@ public:
 		close(FileHandle);
 	}
 
-	virtual IMappedFileRegion* MapRegion(int64 Offset = 0, int64 BytesToMap = MAX_int64, bool bPreloadHint = false) override
+	virtual IMappedFileRegion* MapRegion(int64 Offset = 0, int64 BytesToMap = MAX_int64, FFileMappingFlags Flags = EMappedFileFlags::ENone) override
 	{
 		LLM_PLATFORM_SCOPE(ELLMTag::PlatformMMIO);
 		const int64 CurrentFileSize = GetCurrentFileSize();
@@ -1123,13 +1157,19 @@ public:
 		//File mapping can extend beyond file size. It's OK, kernel will just fill any leftover page data with zeros
 		const int64 AlignedSize = Align(BytesToMap + Offset - AlignedOffset, FileMappingAlignment);
 
-		int Flags = MAP_PRIVATE;
-		if (bPreloadHint)
+		int Protection = PROT_READ;
+		int InternalFlags = (EnumHasAnyFlags(Flags.Flags, EMappedFileFlags::EPreloadHint)) ? MAP_POPULATE : 0;
+		if (EnumHasAnyFlags(Flags.Flags, EMappedFileFlags::EFileWritable))
 		{
-			Flags |= MAP_POPULATE;
+			Protection |= PROT_WRITE;
+			InternalFlags |= MAP_SHARED;
+		}
+		else
+		{
+			InternalFlags |= MAP_PRIVATE;
 		}
 
-		const uint8* AlignedMapPtr = static_cast<const uint8*>(mmap(nullptr, AlignedSize, PROT_READ, Flags, FileHandle, AlignedOffset));
+		const uint8* AlignedMapPtr = static_cast<const uint8*>(mmap(nullptr, AlignedSize, Protection, InternalFlags, FileHandle, AlignedOffset));
 		if (AlignedMapPtr == MAP_FAILED || AlignedMapPtr == nullptr)
 		{
 #if LOG_ANDROID_FILE
@@ -1212,6 +1252,7 @@ FAndroidMappedFileRegion::~FAndroidMappedFileRegion()
 **/
 class CORE_API FAndroidPlatformFile : public IAndroidPlatformFile
 {
+	// Note: TManagedStoragePlatformFile used below templates a subclass of FAndroidPlatformFile, so it cannot be made `final`.
 public:
 	// Singleton implementation.
 	static FAndroidPlatformFile & GetPlatformPhysical()
@@ -1231,10 +1272,6 @@ public:
 		AssetMgr = AndroidThunkCpp_GetAssetManager();
 #endif
 	}
-
-	//~ For visibility of overloads we don't override
-	using IAndroidPlatformFile::IterateDirectory;
-	using IAndroidPlatformFile::IterateDirectoryStat;
 
 	static const FString* GetOverrideLogDirectory()
 	{
@@ -1410,17 +1447,24 @@ public:
 
 	virtual bool FileExists(const TCHAR* Filename) override
 	{
-		return FileExists(Filename, false);
+		const bool bAllowAssets = false;
+		return FileExists(Filename, bAllowAssets);
 	}
 
-	bool FileExists(const TCHAR* Filename, bool AllowLocal)
+	virtual bool FileExists(const TCHAR* Filename, bool bAllowAssets) override
+	{
+		const bool bForceAllowLocal = false;
+		return FileExists(Filename, bForceAllowLocal, bAllowAssets);
+	}
+
+	bool FileExists(const TCHAR* Filename, bool bForceAllowLocal, bool bAllowAssets)
 	{
 #if LOG_ANDROID_FILE
 		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("FAndroidPlatformFile::FileExists('%s')"), Filename);
 #endif
 		FString LocalPath;
 		FString AssetPath;
-		PathToAndroidPaths(LocalPath, AssetPath, Filename, AllowLocal);
+		PathToAndroidPaths(LocalPath, AssetPath, Filename, bForceAllowLocal);
 
 		bool result = false;
 		struct stat FileInfo;
@@ -1433,7 +1477,7 @@ public:
 		else
 		{
 			// For everything else we only check existence.
-			result = IsResource(AssetPath) || IsAsset(AssetPath);
+			result = IsResource(AssetPath) || bAllowAssets && IsAsset(AssetPath);
 		}
 #if LOG_ANDROID_FILE
 		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("FAndroidPlatformFile::FileExists('%s') => %s\nResolved as %s"), Filename, result ? TEXT("TRUE") : TEXT("FALSE"), *LocalPath);
@@ -1441,24 +1485,25 @@ public:
 		return result;
 	}
 
-	virtual IMappedFileHandle* OpenMapped(const TCHAR* Filename) override
+	virtual FOpenMappedResult OpenMappedEx(const TCHAR* Filename, EOpenReadFlags OpenOptions = EOpenReadFlags::None, int64 MaximumSize = 0) override
 	{
 		FString LocalPath;
 		FString AssetPath;
-		PathToAndroidPaths(LocalPath, AssetPath, Filename, false);
+		const bool bForceAllowLocal = false;
+		PathToAndroidPaths(LocalPath, AssetPath, Filename, bForceAllowLocal);
 
 		const FString NormalizedFilename = LocalPath;
 
-		constexpr int Flags = O_RDONLY;
+		const int Flags = EnumHasAnyFlags(OpenOptions, EOpenReadFlags::AllowWrite) ? O_RDWR : O_RDONLY;
 		const int32 Handle = open(TCHAR_TO_UTF8(*NormalizedFilename), Flags);
 		if (Handle == -1)
 		{
 			const int ErrNo = errno;
+			FString ErrorStr = FString::Printf(TEXT("FAndroidPlatformFile::OpenMappedEx('%s', Flags=0x%08X) failed: errno=%d (%s)"), *NormalizedFilename, Flags, ErrNo, UTF8_TO_TCHAR(strerror(ErrNo)));
 #if LOG_ANDROID_FILE
-			FPlatformMisc::LowLevelOutputDebugStringf(TEXT("FAndroidPlatformFile::OpenMapped('%s', Flags=0x%08X) failed: errno=%d (%s)"), *NormalizedFilename, Flags, ErrNo, UTF8_TO_TCHAR(strerror(ErrNo)));
+			FPlatformMisc::LowLevelOutputDebugString(*ErrorStr);
 #endif
-
-			return nullptr;
+			return MakeError(MoveTemp(ErrorStr));
 		}
 
 		struct stat FileInfo;
@@ -1467,30 +1512,38 @@ public:
 		if (StatResult == -1)
 		{
 			const int ErrNo = errno;
+			FString ErrorStr = FString::Printf(TEXT("FAndroidPlatformFile::OpenMappedEx fstat failed: ('%s', Flags=0x%08X) failed: errno=%d (%s)"), *NormalizedFilename, Flags, ErrNo, UTF8_TO_TCHAR(strerror(ErrNo)));
 
 #if LOG_ANDROID_FILE
-			FPlatformMisc::LowLevelOutputDebugStringf(TEXT("FAndroidPlatformFile::OpenMapped fstat failed: ('%s', Flags=0x%08X) failed: errno=%d (%s)"), *NormalizedFilename, Flags, ErrNo, UTF8_TO_TCHAR(strerror(ErrNo)));
+			FPlatformMisc::LowLevelOutputDebugString(*ErrorStr);
 #endif
 
-			return nullptr;
+			return MakeError(MoveTemp(ErrorStr));
 		}
 
-		return new FAndroidMappedFileHandle(Handle, FileInfo.st_size, NormalizedFilename);
+		return MakeValue(new FAndroidMappedFileHandle(Handle, FileInfo.st_size, NormalizedFilename));
 	}
 
 	virtual int64 FileSize(const TCHAR* Filename) override
 	{
-		return FileSize(Filename, false);
+		const bool bAllowAssets = false;
+		return FileSize(Filename, bAllowAssets);
 	}
 
-	int64 FileSize(const TCHAR* Filename, bool AllowLocal)
+	virtual int64 FileSize(const TCHAR* Filename, bool bAllowAssets) override
+	{
+		const bool bForceAllowLocal = false;
+		return FileSize(Filename, bForceAllowLocal, bAllowAssets);
+	}
+
+	int64 FileSize(const TCHAR* Filename, bool bForceAllowLocal, bool bAllowAssets)
 	{
 #if LOG_ANDROID_FILE
 		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("FAndroidPlatformFile::FileSize('%s')"), Filename);
 #endif
 		FString LocalPath;
 		FString AssetPath;
-		PathToAndroidPaths(LocalPath, AssetPath, Filename, AllowLocal);
+		PathToAndroidPaths(LocalPath, AssetPath, Filename, bForceAllowLocal);
 
 		struct stat FileInfo;
 		FileInfo.st_size = -1;
@@ -1507,7 +1560,7 @@ public:
 		{
 			FileInfo.st_size = ZipResource.GetEntryLength(AssetPath);
 		}
-		else
+		else if (bAllowAssets)
 		{
 			AAsset * file = AAssetManager_open(AssetMgr, TCHAR_TO_UTF8(*AssetPath), AASSET_MODE_UNKNOWN);
 			if (nullptr != file)
@@ -1521,17 +1574,18 @@ public:
 
 	virtual bool DeleteFile(const TCHAR* Filename) override
 	{
-		return DeleteFile(Filename, false);
+		const bool bForceAllowLocal = false;
+		return DeleteFile(Filename, bForceAllowLocal);
 	}
 
-	bool DeleteFile(const TCHAR* Filename, bool AllowLocal)
+	bool DeleteFile(const TCHAR* Filename, bool bForceAllowLocal)
 	{
 #if LOG_ANDROID_FILE
 		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("FAndroidPlatformFile::DeleteFile('%s')"), Filename);
 #endif
 		FString LocalPath;
 		FString AssetPath;
-		PathToAndroidPaths(LocalPath, AssetPath, Filename, AllowLocal);
+		PathToAndroidPaths(LocalPath, AssetPath, Filename, bForceAllowLocal);
 
 		// Only delete if we have a local file.
 		if (IsLocal(LocalPath))
@@ -1554,17 +1608,18 @@ public:
 	// NOTE: Returns false if the file is not found.
 	virtual bool IsReadOnly(const TCHAR* Filename) override
 	{
-		return IsReadOnly(Filename, false);
+		const bool bForceAllowLocal = false;
+		return IsReadOnly(Filename, bForceAllowLocal);
 	}
 
-	bool IsReadOnly(const TCHAR* Filename, bool AllowLocal)
+	bool IsReadOnly(const TCHAR* Filename, bool bForceAllowLocal)
 	{
 #if LOG_ANDROID_FILE
 		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("FAndroidPlatformFile::IsReadOnly('%s')"), Filename);
 #endif
 		FString LocalPath;
 		FString AssetPath;
-		PathToAndroidPaths(LocalPath, AssetPath, Filename, AllowLocal);
+		PathToAndroidPaths(LocalPath, AssetPath, Filename, bForceAllowLocal);
 
 		if (IsLocal(LocalPath))
 		{
@@ -1583,10 +1638,11 @@ public:
 
 	virtual bool MoveFile(const TCHAR* To, const TCHAR* From) override
 	{
-		return MoveFile(To, From, false);
+		const bool bForceAllowLocal = false;
+		return MoveFile(To, From, bForceAllowLocal);
 	}
 
-	bool MoveFile(const TCHAR* To, const TCHAR* From, bool AllowLocal)
+	bool MoveFile(const TCHAR* To, const TCHAR* From, bool bForceAllowLocal)
 	{
 #if LOG_ANDROID_FILE
 		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("FAndroidPlatformFile::MoveFile('%s', '%s')"), To, From);
@@ -1594,10 +1650,10 @@ public:
 		// Can only move local files.
 		FString ToLocalPath;
 		FString ToAssetPath;
-		PathToAndroidPaths(ToLocalPath, ToAssetPath, To, AllowLocal);
+		PathToAndroidPaths(ToLocalPath, ToAssetPath, To, bForceAllowLocal);
 		FString FromLocalPath;
 		FString FromAssetPath;
-		PathToAndroidPaths(FromLocalPath, FromAssetPath, From, AllowLocal);
+		PathToAndroidPaths(FromLocalPath, FromAssetPath, From, bForceAllowLocal);
 
 		if (IsLocal(FromLocalPath))
 		{
@@ -1608,17 +1664,18 @@ public:
 
 	virtual bool SetReadOnly(const TCHAR* Filename, bool bNewReadOnlyValue) override
 	{
-		return SetReadOnly(Filename, bNewReadOnlyValue, false);
+		const bool bForceAllowLocal = false;
+		return SetReadOnly(Filename, bNewReadOnlyValue, bForceAllowLocal);
 	}
 
-	bool SetReadOnly(const TCHAR* Filename, bool bNewReadOnlyValue, bool AllowLocal)
+	bool SetReadOnly(const TCHAR* Filename, bool bNewReadOnlyValue, bool bForceAllowLocal)
 	{
 #if LOG_ANDROID_FILE
 		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("FAndroidPlatformFile::SetReadOnly('%s')"), Filename);
 #endif
 		FString LocalPath;
 		FString AssetPath;
-		PathToAndroidPaths(LocalPath, AssetPath, Filename, AllowLocal);
+		PathToAndroidPaths(LocalPath, AssetPath, Filename, bForceAllowLocal);
 
 		if (IsLocal(LocalPath))
 		{
@@ -1641,17 +1698,18 @@ public:
 
 	virtual FDateTime GetTimeStamp(const TCHAR* Filename) override
 	{
-		return GetTimeStamp(Filename, false);
+		const bool bForceAllowLocal = false;
+		return GetTimeStamp(Filename, bForceAllowLocal);
 	}
 
-	FDateTime GetTimeStamp(const TCHAR* Filename, bool AllowLocal)
+	FDateTime GetTimeStamp(const TCHAR* Filename, bool bForceAllowLocal)
 	{
 #if LOG_ANDROID_FILE_MANIFEST
 		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("FAndroidPlatformFile::GetTimeStamp('%s')"), Filename);
 #endif
 		FString LocalPath;
 		FString AssetPath;
-		PathToAndroidPaths(LocalPath, AssetPath, Filename, AllowLocal);
+		PathToAndroidPaths(LocalPath, AssetPath, Filename, bForceAllowLocal);
 
 		if (IsLocal(LocalPath))
 		{
@@ -1685,7 +1743,8 @@ public:
 			if (AssetPath.EndsWith(".pak"))
 			{
 				// return local file access timestamp (if exists)
-				return GetAccessTimeStamp(Filename, true);
+				const bool bPakForceAllowLocal = true;
+				return GetAccessTimeStamp(Filename, bPakForceAllowLocal);
 			}
 
 			return FDateTime::MinValue();
@@ -1706,17 +1765,18 @@ public:
 
 	virtual void SetTimeStamp(const TCHAR* Filename, const FDateTime DateTime) override
 	{
-		return SetTimeStamp(Filename, DateTime, false);
+		const bool bForceAllowLocal = false;
+		return SetTimeStamp(Filename, DateTime, bForceAllowLocal);
 	}
 	
-	void SetTimeStamp(const TCHAR* Filename, const FDateTime DateTime, bool AllowLocal)
+	void SetTimeStamp(const TCHAR* Filename, const FDateTime DateTime, bool bForceAllowLocal)
 	{
 #if LOG_ANDROID_FILE
 		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("FAndroidPlatformFile::SetTimeStamp('%s')"), Filename);
 #endif
 		FString LocalPath;
 		FString AssetPath;
-		PathToAndroidPaths(LocalPath, AssetPath, Filename, AllowLocal);
+		PathToAndroidPaths(LocalPath, AssetPath, Filename, bForceAllowLocal);
 
 		// Can only set time stamp on local files
 		if (IsLocal(LocalPath))
@@ -1752,17 +1812,18 @@ public:
 
 	virtual FDateTime GetAccessTimeStamp(const TCHAR* Filename) override
 	{
-		return GetAccessTimeStamp(Filename, false);
+		const bool bForceAllowLocal = false;
+		return GetAccessTimeStamp(Filename, bForceAllowLocal);
 	}
 
-	FDateTime GetAccessTimeStamp(const TCHAR* Filename, bool AllowLocal)
+	FDateTime GetAccessTimeStamp(const TCHAR* Filename, bool bForceAllowLocal)
 	{
 #if LOG_ANDROID_FILE
 		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("FAndroidPlatformFile::GetAccessTimeStamp('%s')"), Filename);
 #endif
 		FString LocalPath;
 		FString AssetPath;
-		PathToAndroidPaths(LocalPath, AssetPath, Filename, AllowLocal);
+		PathToAndroidPaths(LocalPath, AssetPath, Filename, bForceAllowLocal);
 
 		if (IsLocal(LocalPath))
 		{
@@ -1784,17 +1845,24 @@ public:
 
 	virtual FFileStatData GetStatData(const TCHAR* FilenameOrDirectory) override
 	{
-		return GetStatData(FilenameOrDirectory, false);
+		const bool bAllowAssets = false;
+		return GetStatData(FilenameOrDirectory, bAllowAssets);
 	}
 
-	FFileStatData GetStatData(const TCHAR* FilenameOrDirectory, bool AllowLocal)
+	virtual FFileStatData GetStatData(const TCHAR* FilenameOrDirectory, bool bAllowAssets) override
+	{
+		const bool bForceAllowLocal = false;
+		return GetStatData(FilenameOrDirectory, bForceAllowLocal, bAllowAssets);
+	}
+
+	FFileStatData GetStatData(const TCHAR* FilenameOrDirectory, bool bForceAllowLocal, bool bAllowAssets)
 	{
 #if LOG_ANDROID_FILE
 		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("FAndroidPlatformFile::GetStatData('%s')"), FilenameOrDirectory);
 #endif
 		FString LocalPath;
 		FString AssetPath;
-		PathToAndroidPaths(LocalPath, AssetPath, FilenameOrDirectory, AllowLocal);
+		PathToAndroidPaths(LocalPath, AssetPath, FilenameOrDirectory, bForceAllowLocal);
 
 		if (IsLocal(LocalPath))
 		{
@@ -1815,26 +1883,32 @@ public:
 				true									// bIsReadOnly
 				);
 		}
-		else
+		else if (bAllowAssets)
 		{
 			AAsset * file = AAssetManager_open(AssetMgr, TCHAR_TO_UTF8(*AssetPath), AASSET_MODE_UNKNOWN);
-			if (nullptr != file)
+			bool isDirectory = false;
+			bool exists = (nullptr != file);
+			int64 FileSize = -1;
+			if (exists)
 			{
-				bool isDirectory = false;
-				AAssetDir * subdir = AAssetManager_openDir(AssetMgr, TCHAR_TO_UTF8(*AssetPath));
-				if (nullptr != subdir)
+				FileSize = AAsset_getLength(file);
+				AAsset_close(file);
+			}
+			else
+			{
+				AAssetDir* dir = OpenExistingAssetManagerDirectory(AssetMgr, TCHAR_TO_UTF8(*AssetPath));
+				exists = (nullptr != dir);
+				
+				if (exists)
 				{
 					isDirectory = true;
-					AAssetDir_close(subdir);
+					AAssetDir_close(dir);
 				}
-
-				int64 FileSize = -1;
-				if (!isDirectory)
-				{
-					FileSize = AAsset_getLength(file);
-				}
-
-				FFileStatData StatData(
+			}
+			
+			if (exists)
+			{
+				return FFileStatData(
 					FDateTime::MinValue(),				// CreationTime
 					FDateTime::MinValue(),				// AccessTime
 					FDateTime::MinValue(),				// ModificationTime
@@ -1842,10 +1916,6 @@ public:
 					isDirectory,						// bIsDirectory
 					true								// bIsReadOnly
 					);
-
-				AAsset_close(file);
-
-				return StatData;
 			}
 		}
 		
@@ -1859,19 +1929,18 @@ public:
 
 	virtual IFileHandle* OpenRead(const TCHAR* Filename, bool bAllowWrite = false) override
 	{
-		const bool bAllowLocal = false;
-
-		return OpenReadInternal(Filename, bAllowLocal, bAllowWrite);
+		const bool bForceAllowLocal = false;
+		return OpenReadInternal(Filename, bForceAllowLocal, bAllowWrite);
 	}
 
-	IFileHandle* OpenReadInternal(const TCHAR* Filename, bool bAllowLocal, bool bAllowWrite)
+	IFileHandle* OpenReadInternal(const TCHAR* Filename, bool bForceAllowLocal, bool bAllowWrite)
 	{
 #if LOG_ANDROID_FILE
 		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("FAndroidPlatformFile::OpenRead('%s')"), Filename);
 #endif
 		FString LocalPath;
 		FString AssetPath;
-		PathToAndroidPaths(LocalPath, AssetPath, Filename, bAllowLocal);
+		PathToAndroidPaths(LocalPath, AssetPath, Filename, bForceAllowLocal);
 
 		if (IsLocal(LocalPath))
 		{
@@ -1904,17 +1973,18 @@ public:
 	// packaged content.
 	virtual IFileHandle* OpenWrite(const TCHAR* Filename, bool bAppend, bool bAllowRead) override
 	{
-		return OpenWrite(Filename, bAppend, bAllowRead, false);
+		const bool bForceAllowLocal = false;
+		return OpenWrite(Filename, bAppend, bAllowRead, bForceAllowLocal);
 	}
 
-	IFileHandle* OpenWrite(const TCHAR* Filename, bool bAppend, bool bAllowRead, bool AllowLocal)
+	IFileHandle* OpenWrite(const TCHAR* Filename, bool bAppend, bool bAllowRead, bool bForceAllowLocal)
 	{
 #if LOG_ANDROID_FILE
 		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("FAndroidPlatformFile::OpenWrite('%s')"), Filename);
 #endif
 		FString LocalPath;
 		FString AssetPath;
-		PathToAndroidPaths(LocalPath, AssetPath, Filename, AllowLocal);
+		PathToAndroidPaths(LocalPath, AssetPath, Filename, bForceAllowLocal);
 
 		int Flags = O_CREAT;
 		if (!bAppend)
@@ -1951,17 +2021,24 @@ public:
 
 	virtual bool DirectoryExists(const TCHAR* Directory) override
 	{
-		return DirectoryExists(Directory, false, false);
+		const bool bAllowAssets = false;
+		return DirectoryExists(Directory, bAllowAssets);
 	}
-	
-	bool DirectoryExists(const TCHAR* Directory, bool AllowLocal, bool AllowAsset)
+
+	virtual bool DirectoryExists(const TCHAR* Directory, bool bAllowAssets) override
+	{
+		const bool bForceAllowLocal = false;
+		return DirectoryExists(Directory, bForceAllowLocal, bAllowAssets);
+	}
+
+	bool DirectoryExists(const TCHAR* Directory, bool bForceAllowLocal, bool bAllowAssets)
 	{
 #if LOG_ANDROID_FILE
 		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("FAndroidPlatformFile::DirectoryExists('%s')"), Directory);
 #endif
 		FString LocalPath;
 		FString AssetPath;
-		PathToAndroidPaths(LocalPath, AssetPath, Directory, AllowLocal);
+		PathToAndroidPaths(LocalPath, AssetPath, Directory, bForceAllowLocal);
 
 		bool Found = false;
 		if (IsLocal(LocalPath))
@@ -1982,12 +2059,9 @@ public:
 			FPlatformMisc::LowLevelOutputDebugStringf(TEXT("FAndroidPlatformFile::DirectoryExists('%s') => Found as resource: '%s'"), Directory, *(AssetPath + "/"));
 #endif
 		}
-		else if (AllowAsset)
+		else if (bAllowAssets)
 		{
-			// This can be very slow on some devices so only do it if we enabled
-			AAssetDir * dir = AAssetManager_openDir(AssetMgr, TCHAR_TO_UTF8(*AssetPath));
-			Found = AAssetDir_getNextFileName(dir) != nullptr;
-			AAssetDir_close(dir);
+			Found = OpenExistingAssetManagerDirectory(AssetMgr, TCHAR_TO_UTF8(*AssetPath)) != nullptr;
 #if LOG_ANDROID_FILE
 			if (Found)
 			{
@@ -2011,17 +2085,18 @@ public:
 	// We assert that created dirs are in the local file-system.
 	virtual bool CreateDirectory(const TCHAR* Directory) override
 	{
-		return CreateDirectory(Directory, false);
+		const bool bForceAllowLocal = false;
+		return CreateDirectory(Directory, bForceAllowLocal);
 	}
 
-	bool CreateDirectory(const TCHAR* Directory, bool AllowLocal)
+	bool CreateDirectory(const TCHAR* Directory, bool bForceAllowLocal)
 	{
 #if LOG_ANDROID_FILE
 		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("FAndroidPlatformFile::CreateDirectory('%s')"), Directory);
 #endif
 		FString LocalPath;
 		FString AssetPath;
-		PathToAndroidPaths(LocalPath, AssetPath, Directory, AllowLocal);
+		PathToAndroidPaths(LocalPath, AssetPath, Directory, bForceAllowLocal);
 		uint32 mkdirperms = 0755;
 #if !UE_BUILD_SHIPPING
 		// some devices prevent ADB (shell user) from modifying files.
@@ -2034,27 +2109,35 @@ public:
 	// We assert that modifying dirs are in the local file-system.
 	virtual bool DeleteDirectory(const TCHAR* Directory) override
 	{
-		return DeleteDirectory(Directory, false);
+		const bool bForceAllowLocal = false;
+		return DeleteDirectory(Directory, bForceAllowLocal);
 	}
 
-	bool DeleteDirectory(const TCHAR* Directory, bool AllowLocal)
+	bool DeleteDirectory(const TCHAR* Directory, bool bForceAllowLocal)
 	{
 #if LOG_ANDROID_FILE
 		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("FAndroidPlatformFile::DeleteDirectory('%s')"), Directory);
 #endif
 		FString LocalPath;
 		FString AssetPath;
-		PathToAndroidPaths(LocalPath, AssetPath, Directory, AllowLocal);
+		PathToAndroidPaths(LocalPath, AssetPath, Directory, bForceAllowLocal);
 
 		return rmdir(TCHAR_TO_UTF8(*LocalPath));
 	}
 
 	virtual bool IterateDirectory(const TCHAR* Directory, FDirectoryVisitor& Visitor) override
 	{
-		return IterateDirectory(Directory, Visitor, false, false);
+		const bool bAllowAssets = false;
+		return IterateDirectory(Directory, Visitor, bAllowAssets);
 	}
 
-	bool IterateDirectory(const TCHAR* Directory, FDirectoryVisitor& Visitor, bool AllowLocal, bool AllowAsset)
+	virtual bool IterateDirectory(const TCHAR* Directory, FDirectoryVisitor& Visitor, bool bAllowAssets) override
+	{
+		const bool bForceAllowLocal = false;
+		return IterateDirectory(Directory, Visitor, bForceAllowLocal, bAllowAssets);
+	}
+
+	bool IterateDirectory(const TCHAR* Directory, FDirectoryVisitor& Visitor, bool bForceAllowLocal, bool bAllowAssets)
 	{
 		const FString DirectoryStr = Directory;
 
@@ -2082,15 +2165,22 @@ public:
 			return Visitor.CallShouldVisitAndVisit(UTF8_TO_TCHAR(InAssetPath), isDirectory);
 		};
 
-		return IterateDirectoryCommon(Directory, InternalVisitor, InternalResourceVisitor, InternalAssetVisitor, AllowLocal, AllowAsset);
+		return IterateDirectoryCommon(Directory, InternalVisitor, InternalResourceVisitor, InternalAssetVisitor, bForceAllowLocal, bAllowAssets);
 	}
 
 	virtual bool IterateDirectoryStat(const TCHAR* Directory, FDirectoryStatVisitor& Visitor) override
 	{
-		return IterateDirectoryStat(Directory, Visitor, false, false);
+		const bool bAllowAssets = false;
+		return IterateDirectoryStat(Directory, Visitor, bAllowAssets);
 	}
 
-	bool IterateDirectoryStat(const TCHAR* Directory, FDirectoryStatVisitor& Visitor, bool AllowLocal, bool AllowAsset)
+	virtual bool IterateDirectoryStat(const TCHAR* Directory, FDirectoryStatVisitor& Visitor, bool bAllowAssets) override
+	{
+		const bool bForceAllowLocal = false;
+		return IterateDirectoryStat(Directory, Visitor, bForceAllowLocal, bAllowAssets);
+	}
+
+	bool IterateDirectoryStat(const TCHAR* Directory, FDirectoryStatVisitor& Visitor, bool bForceAllowLocal, bool bAllowAssets)
 	{
 		const FString DirectoryStr = Directory;
 
@@ -2115,7 +2205,7 @@ public:
 					FDateTime::MinValue(),						// CreationTime
 					FDateTime::MinValue(),						// AccessTime
 					FDateTime::MinValue(),						// ModificationTime
-					ZipResource.GetEntryLength(InResourceName),	// FileSize
+					IsDir ? -1 : ZipResource.GetEntryLength(InResourceName),	// FileSize
 					IsDir,										// bIsDirectory
 					true										// bIsReadOnly
 					)
@@ -2153,17 +2243,17 @@ public:
 				);
 		};
 
-		return IterateDirectoryCommon(Directory, InternalVisitor, InternalResourceVisitor, InternalAssetVisitor, AllowLocal, AllowAsset);
+		return IterateDirectoryCommon(Directory, InternalVisitor, InternalResourceVisitor, InternalAssetVisitor, bForceAllowLocal, bAllowAssets);
 	}
 
-	bool IterateDirectoryCommon(const TCHAR* Directory, const TFunctionRef<bool(const FString&, struct dirent*)>& Visitor, const TFunctionRef<bool(const FString&, bool)>& ResourceVisitor, const TFunctionRef<bool(const char*)>& AssetVisitor, bool AllowLocal, bool AllowAsset)
+	bool IterateDirectoryCommon(const TCHAR* Directory, const TFunctionRef<bool(const FString&, struct dirent*)>& Visitor, const TFunctionRef<bool(const FString&, bool)>& ResourceVisitor, const TFunctionRef<bool(const char*)>& AssetVisitor, bool bForceAllowLocal, bool bAllowAssets)
 	{
 #if LOG_ANDROID_FILE
 		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("FAndroidPlatformFile::IterateDirectory('%s')"), Directory);
 #endif
 		FString LocalPath;
 		FString AssetPath;
-		PathToAndroidPaths(LocalPath, AssetPath, Directory, AllowLocal);
+		PathToAndroidPaths(LocalPath, AssetPath, Directory, bForceAllowLocal);
 
 		if (IsLocal(LocalPath))
 		{
@@ -2226,10 +2316,10 @@ public:
 			}
 			return Result;
 		}
-		else if (AllowAsset)
+		else if (bAllowAssets)
 		{
 			AAssetDir * dir = AAssetManager_openDir(AssetMgr, TCHAR_TO_UTF8(*AssetPath));
-			if (nullptr != dir)
+			if (LIKELY(nullptr != dir))
 			{
 				bool Result = true;
 				const char * fileName = nullptr;
@@ -2261,7 +2351,8 @@ public:
 #endif
 		FString LocalPath;
 		FString AssetPath;
-		PathToAndroidPaths(LocalPath, AssetPath, Filename, true);
+		const bool bForceAllowLocal = true;
+		PathToAndroidPaths(LocalPath, AssetPath, Filename, bForceAllowLocal);
 
 		if (IsLocal(LocalPath))
 		{
@@ -2285,7 +2376,8 @@ public:
 #endif
 		FString LocalPath;
 		FString AssetPath;
-		PathToAndroidPaths(LocalPath, AssetPath, Filename, true);
+		const bool bForceAllowLocal = true;
+		PathToAndroidPaths(LocalPath, AssetPath, Filename, bForceAllowLocal);
 
 		if (IsLocal(LocalPath))
 		{
@@ -2321,7 +2413,8 @@ public:
 #endif
 		FString LocalPath;
 		FString AssetPath;
-		PathToAndroidPaths(LocalPath, AssetPath, Filename, true);
+		const bool bForceAllowLocal = true;
+		PathToAndroidPaths(LocalPath, AssetPath, Filename, bForceAllowLocal);
 
 		if (IsLocal(LocalPath))
 		{
@@ -2353,7 +2446,7 @@ private:
 		return Result;
 	}
 
-	void PathToAndroidPaths(FString & LocalPath, FString & AssetPath, const TCHAR* Path, bool AllowLocal)
+	void PathToAndroidPaths(FString & LocalPath, FString & AssetPath, const TCHAR* Path, bool bForceAllowLocal)
 	{
 		LocalPath.Empty();
 		AssetPath.Empty();
@@ -2364,7 +2457,15 @@ private:
 #endif
 		if (!AndroidPath.IsEmpty())
 		{
-			if (AndroidPath.StartsWith(TEXT("/"), ESearchCase::CaseSensitive) ||	// (AllowLocal && AndroidPath.StartsWith(TEXT("/"), ESearchCase::CaseSensitive)) ||		// requiring AllowLocal isn't really useful; system will do permission checks anyway
+			// We filter out non-permitted local paths here when ANDROID_DISALLOW_LOCAL_FILESYSTEM is set.
+			// There is a limited set of paths we always allow local file access to, such as direct font access,
+			// and bForceAllowLocal bypasses the restriction as necessary to mount OBB files.
+			if (
+#if ANDROID_DISALLOW_LOCAL_FILESYSTEM
+				(bForceAllowLocal && AndroidPath.StartsWith(TEXT("/"), ESearchCase::CaseSensitive)) ||
+#else
+				AndroidPath.StartsWith(TEXT("/"), ESearchCase::CaseSensitive) ||
+#endif
 				AndroidPath.StartsWith(GFontPathBase) ||
 				AndroidPath.StartsWith(TEXT("/system/etc/")) ||
 				AndroidPath.StartsWith(GInternalFilePath.Left(AndroidPath.Len())) ||
@@ -2401,11 +2502,6 @@ private:
 #endif
 	}
 
-	// There is a limited set of paths we allow local file access to.
-	// We filter out non-permitted local paths here unless explicitly
-	// allowed. The current two cases are direct font access and with
-	// the AllowLocal flag (as used to mount local OBBs). Eventually
-	// we may need to also allow access to downloads somehow!
 	bool IsLocal(const FString & LocalPath)
 	{
 		return !LocalPath.IsEmpty() && access(TCHAR_TO_UTF8(*LocalPath), F_OK) == 0;
@@ -2455,10 +2551,10 @@ private:
 
 	void MountOBB(const TCHAR* Filename)
 	{
-		const bool bAllowLocal = true;
+		const bool bForceAllowLocal = true;
 		const bool bAllowWrite = false;
 
-		FFileHandleAndroid* File = static_cast<FFileHandleAndroid*>(OpenReadInternal(Filename, bAllowLocal, bAllowWrite));
+		FFileHandleAndroid* File = static_cast<FFileHandleAndroid*>(OpenReadInternal(Filename, bForceAllowLocal, bAllowWrite));
 		check(nullptr != File);
 		ZipResource.AddPatchFile(MakeShareable(File));
 		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("Mounted OBB '%s'"), Filename);

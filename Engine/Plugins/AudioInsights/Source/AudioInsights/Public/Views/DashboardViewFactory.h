@@ -9,6 +9,8 @@
 #include "UObject/NameTypes.h"
 #include "Widgets/SWidget.h"
 
+class FSpawnTabArgs;
+class SDockTab;
 
 namespace UE::Audio::Insights
 {
@@ -18,8 +20,7 @@ namespace UE::Audio::Insights
 		Log,
 		Analysis,
 		AudioMeters,
-		AudioMeter,
-		Oscilloscope
+		AudioAnalyzerRack,
 	};
 
 	class IDashboardViewFactory
@@ -31,7 +32,7 @@ namespace UE::Audio::Insights
 		virtual FText GetDisplayName() const = 0;
 		virtual FName GetName() const = 0;
 		virtual FSlateIcon GetIcon() const = 0;
-		virtual TSharedRef<SWidget> MakeWidget() = 0;
+		virtual TSharedRef<SWidget> MakeWidget(TSharedRef<SDockTab> OwnerTab, const FSpawnTabArgs& SpawnTabArgs) = 0;
 	};
 
 	class FTraceDashboardViewFactoryBase : public IDashboardViewFactory

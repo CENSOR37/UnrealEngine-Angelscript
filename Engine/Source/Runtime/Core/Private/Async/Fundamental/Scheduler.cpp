@@ -3,8 +3,12 @@
 #include "Async/Fundamental/Scheduler.h"
 #include "Async/Fundamental/Task.h"
 #include "Async/TaskTrace.h"
+#include "Async/UniqueLock.h"
+#include "Containers/ConsumeAllMpmcQueue.h"
 #include "Logging/LogMacros.h"
 #include "ProfilingDebugging/CsvProfiler.h"
+#include "HAL/MallocAnsi.h"
+#include "HAL/PlatformMallocCrash.h"
 #include "HAL/RunnableThread.h"
 #include "Misc/ScopeLock.h"
 #include "Misc/CommandLine.h"
@@ -21,12 +25,121 @@ namespace LowLevelTasks
 {
 	DEFINE_LOG_CATEGORY(LowLevelTasks);
 
-	thread_local FSchedulerTls::FLocalQueueType* FSchedulerTls::LocalQueue = nullptr;
+	thread_local FSchedulerTls::FTlsValuesHolder FSchedulerTls::TlsValuesHolder;
 	thread_local FTask* FTask::ActiveTask = nullptr;
-	thread_local FSchedulerTls* FSchedulerTls::ActiveScheduler = nullptr;
-	thread_local FSchedulerTls::EWorkerType FSchedulerTls::WorkerType = FSchedulerTls::EWorkerType::None;
-	thread_local bool FSchedulerTls::Impl::bIsStandbyWorker = false;
 	thread_local bool Private::FOversubscriptionTls::bIsOversubscriptionAllowed = false;
+
+	// SchedulerTls are allocated very early at thread creation and we need an allocator
+	// that is OK with being called that early.
+	void* FSchedulerTls::FTlsValues::operator new(size_t Size)
+	{
+		return AnsiMalloc(Size, PLATFORM_CACHE_LINE_SIZE);
+	}
+
+	void FSchedulerTls::FTlsValues::operator delete(void* Ptr)
+	{
+		AnsiFree(Ptr);
+	}
+
+	struct FTlsValuesAllocator
+	{
+		typedef SIZE_T SizeType;
+		enum { NeedsElementType = false };
+
+		static void* Malloc(SIZE_T Count, uint32 Alignment = DEFAULT_ALIGNMENT)
+		{
+			return AnsiMalloc(Count, Alignment);
+		}
+
+		static void Free(void* Ptr)
+		{
+			AnsiFree(Ptr);
+		}
+	};
+
+	class FSchedulerTls::FImpl
+	{
+	public:
+		static UE::FMutex                 ThreadTlsValuesMutex;
+		static FSchedulerTls::FTlsValues* ThreadTlsValues;
+
+		static UE::TConsumeAllMpmcQueue<FSchedulerTls::FTlsValues*, FTlsValuesAllocator> PendingInsertTlsValues;
+		static UE::TConsumeAllMpmcQueue<FSchedulerTls::FTlsValues*, FTlsValuesAllocator> PendingDeleteTlsValues;
+
+		static void ProcessPendingTlsValuesNoLock()
+		{
+			PendingInsertTlsValues.ConsumeAllLifo(
+				[](FTlsValues* TlsValues)
+				{
+						TlsValues->LinkHead(ThreadTlsValues);
+				}
+			);
+
+			PendingDeleteTlsValues.ConsumeAllLifo(
+				[](FTlsValues* TlsValues)
+				{
+						TlsValues->Unlink();
+						delete TlsValues;
+				}
+			);
+		}
+	};
+
+	UE::FMutex                 FSchedulerTls::FImpl::ThreadTlsValuesMutex;
+	FSchedulerTls::FTlsValues* FSchedulerTls::FImpl::ThreadTlsValues = nullptr;
+
+	UE::TConsumeAllMpmcQueue<FSchedulerTls::FTlsValues*, FTlsValuesAllocator> FSchedulerTls::FImpl::PendingInsertTlsValues;
+	UE::TConsumeAllMpmcQueue<FSchedulerTls::FTlsValues*, FTlsValuesAllocator> FSchedulerTls::FImpl::PendingDeleteTlsValues;
+
+	FSchedulerTls::FTlsValuesHolder::FTlsValuesHolder()
+	{
+		// Avoid a deadlock on threads being spun up or down during a crash
+		if (!FPlatformMallocCrash::IsActive())
+		{
+			TlsValues = new FTlsValues();
+
+			if (FImpl::ThreadTlsValuesMutex.TryLock())
+			{
+				FImpl::ProcessPendingTlsValuesNoLock();
+				TlsValues->LinkHead(FImpl::ThreadTlsValues);
+				FImpl::ThreadTlsValuesMutex.Unlock();
+			}
+			else
+			{
+				FImpl::PendingInsertTlsValues.ProduceItem(TlsValues);
+			}
+		}
+	}
+
+	FSchedulerTls::FTlsValuesHolder::~FTlsValuesHolder()
+	{
+		if (TlsValues && !FPlatformMallocCrash::IsActive())
+		{
+			if (FImpl::ThreadTlsValuesMutex.TryLock())
+			{
+				FImpl::ProcessPendingTlsValuesNoLock();
+				TlsValues->Unlink();
+				FImpl::ThreadTlsValuesMutex.Unlock();
+				delete TlsValues;
+			}
+			else
+			{
+				FImpl::PendingDeleteTlsValues.ProduceItem(TlsValues);
+			}
+
+			TlsValues = nullptr;
+		}
+	}
+
+	FORCENOINLINE bool& Private::FOversubscriptionTls::GetIsOversubscriptionAllowedRef()
+	{
+		return bIsOversubscriptionAllowed;
+	}
+
+	FORCENOINLINE FSchedulerTls::FTlsValues& FSchedulerTls::GetTlsValuesRef()
+	{
+		return *TlsValuesHolder.TlsValues;
+	}
 
 	FScheduler FScheduler::Singleton;
 
@@ -79,6 +192,8 @@ namespace LowLevelTasks
 
 	void FScheduler::StartWorkers(uint32 NumForegroundWorkers, uint32 NumBackgroundWorkers, FThread::EForkable IsForkable, EThreadPriority InWorkerPriority,  EThreadPriority InBackgroundPriority, uint64 InWorkerAffinity, uint64 InBackgroundAffinity)
 	{
+		// It always been a given that only the game thread should start workers so just add validation.
+		check(IsInGameThread());
 		int32 Value = 0;
 		if (FParse::Value(FCommandLine::Get(), TEXT("TaskGraphUseDynamicPrioritization="), Value))
 		{
@@ -113,7 +228,7 @@ namespace LowLevelTasks
 		uint32 OldActiveWorkers = ActiveWorkers.load(std::memory_order_relaxed);
 		if (OldActiveWorkers == 0 && bSupportsMultithreading && ActiveWorkers.compare_exchange_strong(OldActiveWorkers, NumForegroundWorkers + NumBackgroundWorkers, std::memory_order_relaxed))
 		{
-			FScopeLock Lock(&WorkerThreadsCS);
+			UE::TUniqueLock Lock(WorkerThreadsCS);
 			check(!WorkerThreads.Num());
 			check(!WorkerLocalQueues.Num());
 			check(!WorkerEvents.Num());
@@ -127,13 +242,20 @@ namespace LowLevelTasks
 			const int32 MaxWorkers = MaxForegroundWorkers + MaxBackgroundWorkers;
 			const EThreadPriority ActualBackgroundPriority = GTaskGraphUseDynamicPrioritization ? WorkerPriority : BackgroundPriority;
 
+			if (GameThreadLocalQueue == nullptr)
+			{
+				GameThreadLocalQueue = MakeUnique<FSchedulerTls::FLocalQueueType>(QueueRegistry, Private::ELocalQueueType::EForeground);
+			}
+			FSchedulerTls::GetTlsValuesRef().LocalQueue = GameThreadLocalQueue.Get();
+
 			WorkerEvents.SetNum(MaxWorkers);
 			WorkerLocalQueues.Reserve(MaxWorkers);
-			WorkerThreads.Reserve(MaxWorkers);
+			WorkerThreads.SetNum(MaxWorkers);
 
 			auto CreateThread =
 				[this, IsForkable](Private::ELocalQueueType LocalQueueType, const TCHAR* ThreadGroup, const TCHAR* Prefix, std::atomic<int32>& CreationIndex, int32 NumWorkers, int32 NumMaxWorkers, EThreadPriority Priority, uint64 Affinity)
 				{
+					UE::TUniqueLock Lock(WorkerCreationCS);
 					LLM_SCOPE_BYNAME(TEXT("EngineMisc/WorkerThreads"));
 
 					// Thread creation can end up waiting, we don't want to recursively oversubscribe if that happens.
@@ -156,7 +278,7 @@ namespace LowLevelTasks
 					UE::Trace::ThreadGroupBegin(ThreadGroup);
 					WorkerLocalQueues.Emplace(QueueRegistry, LocalQueueType);
 					WorkerEvents[WorkerId].bIsStandby = bIsStandbyWorker;
-					WorkerThreads.Add(
+					WorkerThreads[WorkerId] =
 						CreateWorker(
 							WorkerId,
 							*WorkerName,
@@ -165,22 +287,20 @@ namespace LowLevelTasks
 							&WorkerEvents[WorkerId],
 							&WorkerLocalQueues[WorkerId],
 							Priority,
-							Affinity)
-					);
+							Affinity).Release();
+
 					UE::Trace::ThreadGroupEnd();
 				};
 
 			TFunction<void()> ForegroundCreateThread =
 				[this, CreateThread, NumWorkers = NumForegroundWorkers, MaxWorkers = MaxForegroundWorkers]()
 				{
-					FScopeLock Lock(&WorkerThreadsCS);
 					CreateThread(Private::ELocalQueueType::EForeground, TEXT("Foreground Workers"), TEXT("Foreground"), ForegroundCreationIndex, NumWorkers, MaxWorkers, WorkerPriority, WorkerAffinity);
 				};
 
 			TFunction<void()> BackgroundCreateThread =
 				[this, CreateThread, NumWorkers = NumBackgroundWorkers, MaxWorkers = MaxBackgroundWorkers, ActualBackgroundPriority]()
 				{
-					FScopeLock Lock(&WorkerThreadsCS);
 					CreateThread(Private::ELocalQueueType::EBackground, TEXT("Background Workers"), TEXT("Background"), BackgroundCreationIndex, NumWorkers, MaxWorkers, ActualBackgroundPriority, BackgroundAffinity);
 				};
 
@@ -280,24 +400,32 @@ namespace LowLevelTasks
 
 	void FScheduler::StopWorkers(bool bDrainGlobalQueue)
 	{
+		// It always been a given that only the game thread should stop workers so just add validation.
+		check(IsInGameThread());
 		uint32 OldActiveWorkers = ActiveWorkers.load(std::memory_order_relaxed);
 		if (OldActiveWorkers != 0 && ActiveWorkers.compare_exchange_strong(OldActiveWorkers, 0, std::memory_order_relaxed))
 		{
-			FScopeLock Lock(&WorkerThreadsCS);
+			UE::TUniqueLock Lock(WorkerThreadsCS);
 
 			WaitingQueue[0].StartShutdown();
 			WaitingQueue[1].StartShutdown();
 
-			for (TUniquePtr<FThread>& Thread : WorkerThreads)
+			// We wait on threads to exit, once we're done with that
+			// it means no more threads can possibly get created.
+			for (std::atomic<FThread*>& ThreadEntry : WorkerThreads)
 			{
-				if (Thread.IsValid())
+				if (FThread* Thread = ThreadEntry.exchange(nullptr))
 				{
 					Thread->Join();
+					delete Thread;
 				}
 			}
 
 			WaitingQueue[0].FinishShutdown();
 			WaitingQueue[1].FinishShutdown();
+
+			GameThreadLocalQueue.Reset();
+			FSchedulerTls::GetTlsValuesRef().LocalQueue = nullptr;
 
 			NextWorkerId = 0;
 			WorkerThreads.Reset();
@@ -322,10 +450,40 @@ namespace LowLevelTasks
 		}
 	}
 
+	bool FSchedulerTls::HasPendingWakeUp() const
+	{
+		UE::TUniqueLock ScopedLock(FImpl::ThreadTlsValuesMutex);
+		FImpl::ProcessPendingTlsValuesNoLock();
+
+#if PLATFORM_SUPPORTS_ASYMMETRIC_FENCES
+		// Heavy barrier since bPendingWakeUp is only written to with a relaxed write, we need all cores to flush their store buffer to memory
+		FPlatformMisc::AsymmetricThreadFenceHeavy();
+		constexpr std::memory_order MemoryOrder = std::memory_order_relaxed;
+#else
+		constexpr std::memory_order MemoryOrder = std::memory_order_acquire;
+#endif
+
+		for (FTlsValues::TConstIterator It(FImpl::ThreadTlsValues); It; It.Next())
+		{
+			const FTlsValues& TlsValue = *It;
+			if (TlsValue.ActiveScheduler != this &&
+				TlsValue.bPendingWakeUp.load(MemoryOrder))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
 	void FScheduler::RestartWorkers(uint32 NumForegroundWorkers, uint32 NumBackgroundWorkers, FThread::EForkable IsForkable, EThreadPriority InWorkerPriority, EThreadPriority InBackgroundPriority, uint64 InWorkerAffinity, uint64 InBackgroundAffinity)
 	{
-		FScopeLock Lock(&WorkerThreadsCS);
+		UE::TUniqueLock Lock(WorkerThreadsCS);
 		TemporaryShutdown.store(true, std::memory_order_release);
+		while (HasPendingWakeUp())
+		{
+			FPlatformProcess::Yield();
+		}
 		const bool bDrainGlobalQueue = false;
 		StopWorkers(bDrainGlobalQueue);
 		StartWorkers(NumForegroundWorkers, NumBackgroundWorkers, IsForkable, InWorkerPriority, InBackgroundPriority, InWorkerAffinity, InBackgroundAffinity);
@@ -336,9 +494,12 @@ namespace LowLevelTasks
 	{
 		if (ActiveWorkers.load(std::memory_order_relaxed) || TemporaryShutdown.load(std::memory_order_acquire))
 		{
+			FTlsValues& LocalTlsValues = GetTlsValuesRef();
+
 			const bool bIsBackgroundTask = Task.IsBackgroundTask();
-			const bool bIsBackgroundWorker = FSchedulerTls::IsBackgroundWorker();
-			const bool bIsStandbyWorker = FSchedulerTls::IsStandbyWorker();
+			const bool bIsBackgroundWorker = LocalTlsValues.IsBackgroundWorker();
+			const bool bIsStandbyWorker = LocalTlsValues.IsStandbyWorker();
+			FSchedulerTls::FLocalQueueType* const CachedLocalQueue = LocalTlsValues.LocalQueue;
 
 			// Standby workers always enqueue to the global queue and perform wakeup
 			// as they can go to sleep whenever the oversubscription period is done
@@ -349,11 +510,18 @@ namespace LowLevelTasks
 				QueuePreference = EQueuePreference::GlobalQueuePreference;
 			}
 
-			bWakeUpWorker |= bIsStandbyWorker || FSchedulerTls::LocalQueue == nullptr;
+			bWakeUpWorker |= bIsStandbyWorker || CachedLocalQueue == nullptr;
 
-			if (FSchedulerTls::LocalQueue && QueuePreference != EQueuePreference::GlobalQueuePreference)
+			// Always force local queue usage when launching from the game thread to minimize cost.
+			if (CachedLocalQueue && CachedLocalQueue == GameThreadLocalQueue.Get())
 			{
-				FSchedulerTls::LocalQueue->Enqueue(&Task, uint32(Task.GetPriority()));
+				QueuePreference = EQueuePreference::LocalQueuePreference;
+				bWakeUpWorker = true; // The game thread is never pumping its local queue directly, need to always perform a wakeup.
+			}
+
+			if (CachedLocalQueue && QueuePreference != EQueuePreference::GlobalQueuePreference)
+			{
+				CachedLocalQueue->Enqueue(&Task, uint32(Task.GetPriority()));
 			}
 			else
 			{
@@ -362,9 +530,48 @@ namespace LowLevelTasks
 
 			if (bWakeUpWorker)
 			{
-				if (bWakeUpWorker && !WakeUpWorker(bIsBackgroundTask) && !bIsBackgroundTask)
+#if PLATFORM_SUPPORTS_ASYMMETRIC_FENCES
+				constexpr std::memory_order MemoryOrder = std::memory_order_relaxed;
+#else
+				constexpr std::memory_order MemoryOrder = std::memory_order_seq_cst;
+#endif
+				// We don't need to pay this cost for worker threads because we already manage their shutdown gracefully.
+				const bool bExternalThread = LocalTlsValues.ActiveScheduler != this || LocalTlsValues.WorkerType == EWorkerType::None;
+				if (bExternalThread)
+				{
+#if PLATFORM_SUPPORTS_ASYMMETRIC_FENCES
+					FPlatformMisc::AsymmetricThreadFenceLight();
+#endif
+
+					LocalTlsValues.bPendingWakeUp.store(true, MemoryOrder);
+
+#if PLATFORM_SUPPORTS_ASYMMETRIC_FENCES
+					FPlatformMisc::AsymmetricThreadFenceLight();
+#endif
+
+					if (TemporaryShutdown.load(std::memory_order_acquire))
+					{
+						LocalTlsValues.bPendingWakeUp.store(false, MemoryOrder);
+						return;
+					}
+				}
+
+				if (!WakeUpWorker(bIsBackgroundTask) && !bIsBackgroundTask)
 				{
 					WakeUpWorker(true);
+				}
+
+				if (bExternalThread)
+				{
+#if PLATFORM_SUPPORTS_ASYMMETRIC_FENCES
+					FPlatformMisc::AsymmetricThreadFenceLight();
+#endif
+
+					LocalTlsValues.bPendingWakeUp.store(false, MemoryOrder);
+
+#if PLATFORM_SUPPORTS_ASYMMETRIC_FENCES
+					FPlatformMisc::AsymmetricThreadFenceLight();
+#endif
 				}
 			}
 		}
@@ -383,7 +590,7 @@ namespace LowLevelTasks
 
 	void FScheduler::IncrementOversubscription()
 	{
-		FSchedulerTls::EWorkerType LocalWorkerType = WorkerType;
+		FSchedulerTls::EWorkerType LocalWorkerType = FSchedulerTls::GetTlsValuesRef().WorkerType;
 
 		if (LocalWorkerType != EWorkerType::None)
 		{
@@ -398,7 +605,7 @@ namespace LowLevelTasks
 
 	void FScheduler::DecrementOversubscription()
 	{
-		FSchedulerTls::EWorkerType LocalWorkerType = WorkerType;
+		FSchedulerTls::EWorkerType LocalWorkerType = FSchedulerTls::GetTlsValuesRef().WorkerType;
 
 		if (LocalWorkerType != EWorkerType::None)
 		{
@@ -416,7 +623,8 @@ namespace LowLevelTasks
 
 	bool FSchedulerTls::IsWorkerThread() const
 	{
-		return WorkerType != FSchedulerTls::EWorkerType::None && ActiveScheduler == this;
+		FTlsValues& LocalTlsValues = FSchedulerTls::GetTlsValuesRef();
+		return LocalTlsValues.WorkerType != FSchedulerTls::EWorkerType::None && LocalTlsValues.ActiveScheduler == this;
 	}
 
 	bool FSchedulerTls::IsBusyWaiting()
@@ -443,7 +651,7 @@ namespace LowLevelTasks
 					// a potential wakeup we might have consumed during the cancellation.
 					if (WaitingQueue[bPermitBackgroundWork].CancelWait(WaitEvent))
 					{
-						if (!WakeUpWorker(bPermitBackgroundWork) && !FSchedulerTls::IsBackgroundWorker())
+						if (!WakeUpWorker(bPermitBackgroundWork) && !GetTlsValuesRef().IsBackgroundWorker())
 						{
 							WakeUpWorker(!bPermitBackgroundWork);
 						}
@@ -469,7 +677,8 @@ namespace LowLevelTasks
 		while (true)
 		{
 			bool bExecutedSomething = false;
-			while (TryExecuteTaskFrom<FSchedulerTls::FLocalQueueType, &FSchedulerTls::FLocalQueueType::Dequeue, true>(WorkerEvent, WorkerLocalQueue, OutOfWork, bPermitBackgroundWork)
+			while (TryExecuteTaskFrom<FSchedulerTls::FLocalQueueType, &FSchedulerTls::FLocalQueueType::StealLocal, true>(WorkerEvent, GameThreadLocalQueue.Get(), OutOfWork, bPermitBackgroundWork)
+				|| TryExecuteTaskFrom<FSchedulerTls::FLocalQueueType, &FSchedulerTls::FLocalQueueType::Dequeue, true>(WorkerEvent, WorkerLocalQueue, OutOfWork, bPermitBackgroundWork)
 				|| TryExecuteTaskFrom<FSchedulerTls::FLocalQueueType, &FSchedulerTls::FLocalQueueType::DequeueSteal, true>(WorkerEvent, WorkerLocalQueue, OutOfWork, bPermitBackgroundWork))
 			{
 				bPreparingStandby = false;
@@ -510,7 +719,8 @@ namespace LowLevelTasks
 		while (true)
 		{
 			bool bExecutedSomething = false;
-			while (TryExecuteTaskFrom<FSchedulerTls::FLocalQueueType, &FSchedulerTls::FLocalQueueType::Dequeue, false>(WorkerEvent, WorkerLocalQueue, OutOfWork, bPermitBackgroundWork)
+			while (TryExecuteTaskFrom<FSchedulerTls::FLocalQueueType, &FSchedulerTls::FLocalQueueType::StealLocal, false>(WorkerEvent, GameThreadLocalQueue.Get(), OutOfWork, bPermitBackgroundWork)
+				|| TryExecuteTaskFrom<FSchedulerTls::FLocalQueueType, &FSchedulerTls::FLocalQueueType::Dequeue, false>(WorkerEvent, WorkerLocalQueue, OutOfWork, bPermitBackgroundWork)
 				|| TryExecuteTaskFrom<FSchedulerTls::FLocalQueueType, &FSchedulerTls::FLocalQueueType::DequeueSteal, false>(WorkerEvent, WorkerLocalQueue, OutOfWork, bPermitBackgroundWork))
 			{
 				bPreparingWait = false;
@@ -547,17 +757,19 @@ namespace LowLevelTasks
 
 	void FScheduler::WorkerMain(Private::FWaitEvent* WorkerEvent, FSchedulerTls::FLocalQueueType* WorkerLocalQueue, uint32 WaitCycles, bool bPermitBackgroundWork)
 	{
-		checkSlow(FSchedulerTls::LocalQueue == nullptr);
+		FTlsValues& LocalTlsValues = GetTlsValuesRef();
+
+		checkSlow(LocalTlsValues.LocalQueue == nullptr);
 		checkSlow(WorkerLocalQueue != nullptr);
 		checkSlow(WorkerEvent != nullptr);
 
 		FTaskTagScope WorkerScope(ETaskTag::EWorkerThread);
-		FSchedulerTls::ActiveScheduler = this;
+		LocalTlsValues.ActiveScheduler = this;
 
 		FMemory::SetupTLSCachesOnCurrentThread();
-		FSchedulerTls::WorkerType = bPermitBackgroundWork ? FSchedulerTls::EWorkerType::Background : FSchedulerTls::EWorkerType::Foreground;
-		FSchedulerTls::SetStandbyWorker(WorkerEvent->bIsStandby);
-		FSchedulerTls::LocalQueue = WorkerLocalQueue;
+		LocalTlsValues.WorkerType = bPermitBackgroundWork ? FSchedulerTls::EWorkerType::Background : FSchedulerTls::EWorkerType::Foreground;
+		LocalTlsValues.SetStandbyWorker(WorkerEvent->bIsStandby);
+		LocalTlsValues.LocalQueue = WorkerLocalQueue;
 
 		{
 			Private::FOversubscriptionAllowedScope _(true);
@@ -572,10 +784,10 @@ namespace LowLevelTasks
 			}
 		}
 
-		FSchedulerTls::LocalQueue = nullptr;
-		FSchedulerTls::ActiveScheduler = nullptr;
-		FSchedulerTls::SetStandbyWorker(false);
-		FSchedulerTls::WorkerType = FSchedulerTls::EWorkerType::None;
+		LocalTlsValues.LocalQueue = nullptr;
+		LocalTlsValues.ActiveScheduler = nullptr;
+		LocalTlsValues.SetStandbyWorker(false);
+		LocalTlsValues.WorkerType = FSchedulerTls::EWorkerType::None;
 		FMemory::ClearAndDisableTLSCachesOnCurrentThread();
 	}
 

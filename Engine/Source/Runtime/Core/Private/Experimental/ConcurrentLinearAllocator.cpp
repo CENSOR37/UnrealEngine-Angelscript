@@ -2,21 +2,6 @@
 
 #include "Experimental/ConcurrentLinearAllocator.h"
 
-void* FOsAllocator::Malloc(SIZE_T Size, uint32 Alignment)
-{
-	if (UNLIKELY(!GMalloc))
-	{
-		// There is no public function to create GMalloc and this will do it for us.
-		FMemory::Free(FMemory::Malloc(0));
-		check(GMalloc);
-	}
-	return GMalloc->Malloc(Size, Alignment);
-}
-
-void FOsAllocator::Free(void* Pointer, SIZE_T Size)
-{
-	GMalloc->Free(Pointer);
-}
 
 FORCENOINLINE void UE::Core::Private::OnInvalidConcurrentLinearArrayAllocatorNum(int32 NewNum, SIZE_T NumBytesPerElement)
 {

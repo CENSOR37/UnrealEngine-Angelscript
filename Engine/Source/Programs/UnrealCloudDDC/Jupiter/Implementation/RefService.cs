@@ -124,7 +124,7 @@ namespace Jupiter.Implementation
 			return (o, blobContents);
 		}
 
-		public async Task<(ContentId[], BlobId[])> PutAsync(NamespaceId ns, BucketId bucket, RefId key, BlobId blobHash, CbObject payload, CancellationToken cancellationToken = default)
+		public async Task<(ContentId[], BlobId[])> PutAsync(NamespaceId ns, BucketId bucket, RefId key, BlobId blobHash, CbObject payload, Action<BlobId>? onBlobFound = null, bool allowOverwrite = false, CancellationToken cancellationToken = default)
 		{
 			IServerTiming? serverTiming = _httpContextAccessor.HttpContext?.RequestServices.GetService<IServerTiming>();
 			using ServerTimingMetricScoped? serverTimingScope = serverTiming?.CreateServerTimingMetricScope("ref.put", "Inserting ref");
@@ -149,12 +149,12 @@ namespace Jupiter.Implementation
 				putIntoBlobStore = true;
 			}
 
-			Task objectStorePut = _referencesStore.PutAsync(ns, bucket, key, blobHash, blobPayloadBytes, isFinalized, cancellationToken);
+			Task objectStorePut = _referencesStore.PutAsync(ns, bucket, key, blobHash, blobPayloadBytes, isFinalized, cancellationToken: cancellationToken, allowOverwrite: allowOverwrite);
 
 			Task<BlobId>? blobStorePut = null;
 			if (putIntoBlobStore)
 			{
-				blobStorePut = _blobService.PutObjectAsync(ns, payload.GetView().ToArray(), blobHash, bucketHint: bucket, cancellationToken);
+				blobStorePut = _blobService.PutObjectAsync(ns, payload.GetView().ToArray(), blobHash, bucketHint: bucket, bypassCache: false, cancellationToken: cancellationToken);
 			}
 
 			await objectStorePut;
@@ -163,7 +163,7 @@ namespace Jupiter.Implementation
 				await blobStorePut;
 			}
 
-			return await DoFinalizeAsync(ns, bucket, key, blobHash, payload, cancellationToken);
+			return await DoFinalizeAsync(ns, bucket, key, blobHash, payload, onBlobFound, cancellationToken);
 		}
 
 		private bool HasAttachments(CbObject payload)
@@ -197,7 +197,7 @@ namespace Jupiter.Implementation
 			return payload.Any(FieldHasAttachments);
 		}
 
-		public async Task<(ContentId[], BlobId[])> FinalizeAsync(NamespaceId ns, BucketId bucket, RefId key, BlobId blobHash, CancellationToken cancellationToken = default)
+		public async Task<(ContentId[], BlobId[])> FinalizeAsync(NamespaceId ns, BucketId bucket, RefId key, BlobId blobHash, Action<BlobId>? onBlobFound = null, CancellationToken cancellationToken = default)
 		{
 			// finalize is intended to verify the state of the object in the db, so we bypass any caches to make sure the object we are working on is not stale
 			(RefRecord o, BlobContents? blob) = await GetAsync(ns, bucket, key, skipCache: true, cancellationToken: cancellationToken);
@@ -214,10 +214,10 @@ namespace Jupiter.Implementation
 				throw new ObjectHashMismatchException(ns, bucket, key, blobHash, o.BlobIdentifier);
 			}
 
-			return await DoFinalizeAsync(ns, bucket, key, blobHash, payload, cancellationToken);
+			return await DoFinalizeAsync(ns, bucket, key, blobHash, payload, onBlobFound, cancellationToken);
 		}
 
-		private async Task<(ContentId[], BlobId[])> DoFinalizeAsync(NamespaceId ns, BucketId bucket, RefId key, BlobId blobHash, CbObject payload, CancellationToken cancellationToken = default)
+		private async Task<(ContentId[], BlobId[])> DoFinalizeAsync(NamespaceId ns, BucketId bucket, RefId key, BlobId blobHash, CbObject payload, Action<BlobId>? onBlobFound = null, CancellationToken cancellationToken = default)
 		{
 			IServerTiming? serverTiming = _httpContextAccessor.HttpContext?.RequestServices.GetService<IServerTiming>();
 			using ServerTimingMetricScoped? serverTimingScope = serverTiming?.CreateServerTimingMetricScope("ref.finalize", "Finalizing the ref");
@@ -229,9 +229,6 @@ namespace Jupiter.Implementation
 			ContentId[] missingReferences = Array.Empty<ContentId>();
 			BlobId[] missingBlobs = Array.Empty<BlobId>();
 
-			List<Task> addToBucketTasks = new List<Task>();
-			List<Task> addRefMappingTasks = new List<Task>();
-
 			bool hasReferences = HasAttachments(payload);
 			if (hasReferences)
 			{
@@ -240,26 +237,26 @@ namespace Jupiter.Implementation
 				{
 					IAsyncEnumerable<BlobId> references = _referenceResolver.GetReferencedBlobsAsync(ns, payload, cancellationToken: cancellationToken);
 
-					await foreach (BlobId blobId in references)
+					await Parallel.ForEachAsync(references, new ParallelOptions {CancellationToken = cancellationToken, MaxDegreeOfParallelism = _cloudDDCSettings.CurrentValue.RefFinalizeResolveMaxParallel},async (blobId, token) =>
 					{
+						Task blobIndexAddTask = _blobIndex.AddRefToBlobsAsync(ns, bucket, key, new BlobId[] { blobId }, cancellationToken);
+
+						onBlobFound?.Invoke(blobId);
 						if (_cloudDDCSettings.CurrentValue.EnableBucketStatsTracking)
 						{
-							addToBucketTasks.Add(Task.Run(async () =>
+							// if a blob is missing its not an error, the finalize will report this as missing and it will be uploaded and finalize ran again
+							try
 							{
-								// if a blob is missing its not a error, the finalize will report this as missing and it will be uploaded and finalize ran again
-								try
-								{
-									BlobMetadata result = await _blobService.GetObjectMetadataAsync(ns, blobId, cancellationToken);
-									await _blobIndex.AddBlobToBucketListAsync(ns, bucket, key, blobId, result.Length, cancellationToken);
-								}
-								catch (BlobNotFoundException)
-								{
-								}
-							}, cancellationToken));
+								BlobMetadata result = await _blobService.GetObjectMetadataAsync(ns, blobId, cancellationToken);
+								await _blobIndex.AddBlobToBucketListAsync(ns, bucket, key, blobId, result.Length, cancellationToken);
+							}
+							catch (BlobNotFoundException)
+							{
+							}
 						}
 
-						addRefMappingTasks.Add(_blobIndex.AddRefToBlobsAsync(ns, bucket, key, new BlobId[] { blobId }, cancellationToken));
-					}
+						await blobIndexAddTask;
+					});
 				}
 				catch (PartialReferenceResolveException e)
 				{
@@ -279,14 +276,17 @@ namespace Jupiter.Implementation
 				await _replicationLog.InsertAddEventAsync(ns, bucket, key, blobHash);
 			}
 
-			await Task.WhenAll(Task.WhenAll(addToBucketTasks), Task.WhenAll(addRefMappingTasks));
-
 			return (missingReferences, missingBlobs);
 		}
 
 		public IAsyncEnumerable<NamespaceId> GetNamespacesAsync(CancellationToken cancellationToken)
 		{
 			return _referencesStore.GetNamespacesAsync(cancellationToken);
+		}
+
+		public IAsyncEnumerable<BucketId> GetBucketsAsync(NamespaceId ns, CancellationToken cancellationToken = default)
+		{
+			return _referencesStore.GetBucketsAsync(ns, cancellationToken);
 		}
 
 		public IAsyncEnumerable<RefId> GetRecordsInBucketAsync(NamespaceId ns, BucketId bucket, CancellationToken cancellationToken = default)
@@ -357,6 +357,11 @@ namespace Jupiter.Implementation
 
 			List<BlobId> referencedBlobs = await _referenceResolver.GetReferencedBlobsAsync(ns, cbObject, ignoreMissingBlobs, cancellationToken).ToListAsync(cancellationToken);
 			return referencedBlobs;
+		}
+
+		public Task UpdateTTL(NamespaceId ns, BucketId bucket, RefId refId, uint ttl, CancellationToken cancellationToken = default)
+		{
+			return _referencesStore.UpdateTTL(ns, bucket, refId, ttl, cancellationToken);
 		}
 	}
 }

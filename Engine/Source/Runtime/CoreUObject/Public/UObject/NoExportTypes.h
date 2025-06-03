@@ -61,9 +61,6 @@
 #include "AssetRegistry/AssetBundleData.h"
 #include "AssetRegistry/AssetData.h"
 
-#include "../../../ApplicationCore/Public/GenericPlatform/ICursor.h"
-#include "../../../ApplicationCore/Public/GenericPlatform/IInputInterface.h"
-
 #endif
 
 #if !CPP      //noexport class
@@ -141,11 +138,11 @@ namespace EAxisList
 	enum Type : int
 	{
 		None = 0,
-		X = 1,
-		Y = 2,
-		Z = 4,
+		X = 1 << 0,
+		Y = 1 << 1,
+		Z = 1 << 2,
 
-		Screen = 8,
+		Screen = 1 << 3,
 		XY = X | Y,
 		XZ = X | Z,
 		YZ = Y | Z,
@@ -157,6 +154,15 @@ namespace EAxisList
 
 		/** alias over Screen since it isn't used when the 2d translate rotate widget is being used */
 		Rotate2D = Screen,
+
+		Left = 1 << 4,
+		Up = 1 << 5,
+		Forward = 1 << 6,
+
+		LU = Left | Up,
+		LF = Left | Forward,
+		UF = Up | Forward,
+		LeftUpForward = Left | Up | Forward,
 	};
 }
 
@@ -1173,13 +1179,13 @@ struct FInt64Vector2
  * An integer vector in 4D space.
  * @note The full C++ class is located here: Engine\Source\Runtime\Core\Public\Math\IntVector.h
  */
-USTRUCT(immutable, noexport, IsAlwaysAccessible, HasDefaults, HasNoOpConstructor, IsCoreType)
+USTRUCT(immutable, noexport, BlueprintType, IsAlwaysAccessible, HasDefaults, HasNoOpConstructor, IsCoreType)
 struct FIntVector2
 {
-	UPROPERTY(EditAnywhere, Category = IntVector, SaveGame)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = IntVector, SaveGame)
 	int32 X;
 
-	UPROPERTY(EditAnywhere, Category = IntVector, SaveGame)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = IntVector, SaveGame)
 	int32 Y;
 };
 
@@ -2232,6 +2238,28 @@ struct FTimespan
 	int64 Ticks;
 };
 
+/** 
+ * Represents a time by a context-free musical bar/beat. 
+ * @note The full C++ class is located here: Engine\Source\Runtime\Core\Public\Misc\MusicalTime.h
+ */
+USTRUCT(noexport)
+struct FMusicalTime
+{
+	/** 0-based Bar Index */
+	UPROPERTY()
+	int32 Bar;
+	
+	/** 0-based Tick Index */
+	UPROPERTY()
+	int32 TickInBar;
+
+	UPROPERTY()
+	int32 TicksPerBar;
+
+	UPROPERTY()
+	int32 TicksPerBeat;
+};
+
 /**
  * A struct that can reference a top level asset such as '/Path/To/Package.AssetName'
  * @note The full C++ class is located here: Engine\Source\Runtime\CoreUObject\Public\UObject\TopLevelAssetPath.h
@@ -2261,7 +2289,7 @@ struct FSoftObjectPath
 
 	/** Optional FString for subobject within an asset */
 	UPROPERTY()
-	FString SubPathString;
+	FUtf8String SubPathString;
 };
 
 /** 
@@ -2667,6 +2695,67 @@ enum class EInputDeviceConnectionState : uint8
 };
 
 /**
+ * The input device mapping policy controls how Human Interface Devices (HID's)
+ * are "mapped" or "assigned" to local players in your game. Depending on this
+ * policy, the creation of FPlatformUserId's and FInputDeviceId's can change.
+ *
+ * This policy is only in affect on platforms which do NOT have a managed user login
+ * or some kind of dedicated input mapping OS functionality (consoles). 
+ */
+UENUM()
+enum class EInputDeviceMappingPolicy : int32
+{
+	/**
+	 * Invalid mapping policy. Used to validate that the one in the settings is correct.
+	 */
+	Invalid = -1 UMETA(Hidden),
+	
+	/**
+	 * Use the current build target's built in platform login functionality.
+	 * This is often times a prompt which is displayed by the target system
+	 * to assign an input device to a specific player.
+	 */
+	UseManagedPlatformLogin = 0,
+	
+	/**
+	 * Maps the keyboard/mouse and the first connected controller to the primary platform user.
+	 * Any subsequently connected gamepads will be mapped to the next platform user without a
+	 * valid input device already assigned to them.
+	 *
+	 * An example of this policy when you have 3 gamepads and a keyboard/mouse connected would be something like this;
+	 *
+	 * -- Platform User 0 (Primary)
+	 * ---> Keyboard and mouse
+	 * ---> Gamepad 0
+	 * |
+	 * -- Platform User 1
+	 * ---> Gamepad 1
+	 * |
+	 * -- PlatformUser 2
+	 * ---> Gamepad 2
+	 */
+	PrimaryUserSharesKeyboardAndFirstGamepad = 1,
+
+	/**
+	 * If this policy is set, then every input device that is connected will be mapped
+	 * to a unique platform user, meaning that it is treated as a separate local player.
+	 * This is what you want if you want plugging in a new controller to mean that you have a
+	 * new local player in your game.
+	 *
+	 * This only defines the default behavior upon connection of a new device, you can still remap
+	 * these input devices to new platform users later in the application lifecycle.
+	 */
+	CreateUniquePlatformUserForEachDevice = 2,
+
+	/**
+	 * If this policy is set, then every connected input device will be mapped to the
+	 * primary platform user and new platform user Id's will not be created from input
+	 * devices. 
+	 */
+	MapAllDevicesToPrimaryUser = 3
+};
+
+/**
  * Represents input device triggers that are available
  *
  * NOTE: Make sure to keep this type in sync with the reflected version in IInputInterface.h!
@@ -2997,18 +3086,6 @@ public:
 };
 
 /**
- * @note The full C++ class is located here: Engine\Source\Runtime\CoreUObject\Public\UObject\MetaData.h
- */
-
-UCLASS(noexport, intrinsic, MatchedSerializers, Config = Engine)
-class UMetaData : public UObject
-{
-	GENERATED_BODY()
-public:
-	UMetaData(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
-};
-
-/**
  * @note The full C++ class is located here: Engine\Source\Runtime\CoreUObject\Public\UObject\UnrealTypePrivate.h
  */
 
@@ -3317,6 +3394,110 @@ struct FTemplateString
 	*/
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Template)
 	FString Template;
+	
+	/**
+	* The resolved (localizable) string.
+	*/
+	UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Category = Template)
+	FText Resolved;
+};
+
+USTRUCT(noexport, BlueprintType)
+struct FRemoteObjectId
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	uint64 Id;
+};
+
+USTRUCT(noexport, BlueprintType)
+struct FPackedRemoteObjectPathName
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	TArray<uint16> RemoteIds;
+
+	UPROPERTY()
+	TArray<uint16> Names;
+};
+
+USTRUCT(noexport, BlueprintType)
+struct FRemoteObjectBytes
+{
+	UPROPERTY()
+	TArray<uint8> Bytes;
+};
+
+USTRUCT(noexport, BlueprintType)
+struct FRemoteObjectTables
+{
+	UPROPERTY()
+	TArray<FName> Names;
+
+	UPROPERTY()
+	TArray<FRemoteObjectId> RemoteIds;
+};
+
+USTRUCT(noexport)
+struct FRemoteObjectPathName : public FRemoteObjectTables
+{
+	GENERATED_BODY()
+};
+
+USTRUCT(noexport, BlueprintType)
+struct FRemoteObjectData
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FRemoteObjectTables Tables;
+
+	UPROPERTY()
+	TArray<FPackedRemoteObjectPathName> PathNames;
+
+	UPROPERTY()
+	TArray<FRemoteObjectBytes> Bytes;
+};
+
+USTRUCT(noexport, BlueprintType)
+struct FRemoteServerId
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	uint32 Id;
+};
+
+USTRUCT(noexport, BlueprintType)
+struct FRemoteWorkPriority
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	uint64 PackedData;
+};
+
+USTRUCT(noexport, BlueprintType)
+struct FRemoteObjectReference
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FRemoteObjectId ObjectId;
+
+	UPROPERTY()
+	FRemoteServerId ServerId;
+};
+
+USTRUCT(noexport, BlueprintType)
+struct FRemoteTransactionId
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	uint32 Id;
 };
 
 /// @endcond

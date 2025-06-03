@@ -10,11 +10,9 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/SkinnedAssetCommon.h"
 #include "Engine/SkeletalMesh.h"
-#include "Engine/StaticMeshActor.h"
 #include "StaticMeshAttributes.h"
 #include "StaticMeshOperations.h"
 #include "RenderingThread.h"
-#include "PhysicsEngine/BodySetup.h"
 #include "Rendering/SkeletalMeshModel.h"
 #include "Rendering/SkeletalMeshRenderData.h"
 #include "SkeletalMeshAttributes.h"
@@ -23,12 +21,12 @@
 #include "MeshDescriptionToDynamicMesh.h"
 #include "DynamicMeshToMeshDescription.h"
 #include "SkeletalMeshOperations.h"
-#include "StaticMeshLODResourcesToDynamicMesh.h"
 #include "AssetUtils/StaticMeshMaterialUtil.h"
 #include "ConversionUtils/SceneComponentToDynamicMesh.h"
 #include "DynamicMesh/DynamicBoneAttribute.h"
 #include "DynamicMesh/DynamicVertexSkinWeightsAttribute.h"
 #include "DynamicMesh/NonManifoldMappingSupport.h"
+#include "DynamicMesh/MeshNormals.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MeshAssetFunctions)
 
@@ -182,12 +180,43 @@ UDynamicMesh*  UGeometryScriptLibrary_StaticMeshFunctions::CopyMeshToStaticMesh(
 	// mark as modified
 	ToStaticMeshAsset->Modify();
 
-	auto ConfigureBuildSettingsFromOptions = [](FStaticMeshSourceModel& SourceModel, FGeometryScriptCopyMeshToAssetOptions& Options) -> FVector
+	// Decide whether to generate lightmap UVs by referencing the current asset settings (before they're modified below)
+	bool bShouldGenerateLightmapUVs = false;
+	if (Options.GenerateLightmapUVs == EGeometryScriptGenerateLightmapUVOptions::MatchTargetLODSetting)
+	{
+		const FStaticMeshSourceModel* UseReferenceSourceModel = nullptr;
+		if (TargetLOD.bWriteHiResSource)
+		{
+			UseReferenceSourceModel = &ToStaticMeshAsset->GetHiResSourceModel();
+		}
+		else
+		{
+			if (ToStaticMeshAsset->IsSourceModelValid(TargetLOD.LODIndex))
+			{
+				UseReferenceSourceModel = &ToStaticMeshAsset->GetSourceModel(TargetLOD.LODIndex);
+			}
+			else if (ToStaticMeshAsset->IsSourceModelValid(0))
+			{
+				UseReferenceSourceModel = &ToStaticMeshAsset->GetSourceModel(0);
+			}
+		}
+		if (UseReferenceSourceModel)
+		{
+			bShouldGenerateLightmapUVs = UseReferenceSourceModel->BuildSettings.bGenerateLightmapUVs;
+		}
+	}
+	else
+	{
+		bShouldGenerateLightmapUVs = (Options.GenerateLightmapUVs == EGeometryScriptGenerateLightmapUVOptions::GenerateLightmapUVs);
+	}
+	
+	auto ConfigureBuildSettingsFromOptions = [bShouldGenerateLightmapUVs](FStaticMeshSourceModel& SourceModel, FGeometryScriptCopyMeshToAssetOptions& Options) -> FVector
 												{
 													FMeshBuildSettings& BuildSettings = SourceModel.BuildSettings;
 													BuildSettings.bRecomputeNormals  = Options.bEnableRecomputeNormals;
 													BuildSettings.bRecomputeTangents = Options.bEnableRecomputeTangents;
 													BuildSettings.bRemoveDegenerates = Options.bEnableRemoveDegenerates;
+													BuildSettings.bGenerateLightmapUVs = bShouldGenerateLightmapUVs;
 													if (!Options.bUseBuildScale) // if we're not using build scale, set asset BuildScale to 1,1,1
 													{
 														BuildSettings.BuildScale3D = FVector::OneVector;
@@ -788,6 +817,13 @@ UDynamicMesh* UGeometryScriptLibrary_StaticMeshFunctions::CopyMeshFromSkeletalMe
 		Converter.bVIDsFromNonManifoldMeshDescriptionAttr = true;
 		
 		Converter.Convert(SourceMesh, NewMesh, AssetOptions.bRequestTangents);
+
+		// Notify of unused vertices
+		if (NewMesh.HasUnusedVertices())
+		{
+			static const FText UnusedVerticesMsg = LOCTEXT("CopyMeshFromSkeletalMesh_UnusedVertices", "CopyMeshFromSkeletalMesh: ToDynamicMesh has unused vertices (not referenced by any triangle)");
+			AppendWarning(Debug, EGeometryScriptErrorType::UnknownError, UnusedVerticesMsg);	
+		}
 	
 		ToDynamicMesh->SetMesh(MoveTemp(NewMesh));
 	
@@ -894,11 +930,24 @@ UDynamicMesh* UGeometryScriptLibrary_StaticMeshFunctions::CopyMeshToSkeletalMesh
 		GEditor->BeginTransaction(LOCTEXT("UpdateSkeletalMesh", "Update Skeletal Mesh"));
 	}
 
+	// If this option is set, override the bone hierarchy mismatch settings and warn the user that we're doing so.
+	if (Options.bRemapBoneIndicesToMatchAsset)
+	{
+		UE::Geometry::AppendWarning(Debug, EGeometryScriptErrorType::InvalidInputs,
+			LOCTEXT("RemapBoneIndicesToMatchAssetDeprecated", "The bRemapBoneIndicesToMatchAsset option is deprecated. Use BoneHierarchyMismatchHandling instead."));
+		Options.BoneHierarchyMismatchHandling = EGeometryScriptBoneHierarchyMismatchHandling::RemapGeometryToReferenceSkeleton;
+	}
+
 	// make sure transactional flag is on for this asset
 	ToSkeletalMeshAsset->SetFlags(RF_Transactional);
 
-	verify(ToSkeletalMeshAsset->Modify());
+	ToSkeletalMeshAsset->Modify();
 
+	if (Options.bDeferMeshPostEditChange == false)
+	{
+		ToSkeletalMeshAsset->PreEditChange(nullptr);
+	}
+	
 	// Ensure we have enough LODInfos to cover up to the requested LOD.
 	for (int32 LODIndex = ToSkeletalMeshAsset->GetLODNum(); LODIndex <= TargetLOD.LODIndex; LODIndex++)
 	{
@@ -921,7 +970,7 @@ UDynamicMesh* UGeometryScriptLibrary_StaticMeshFunctions::CopyMeshToSkeletalMesh
 	// to root, since we can't verify that any current skin binding is valid.
 	TArray<int32> BoneRemapping;
 	const FDynamicMesh3& Mesh{FromDynamicMesh->GetMeshRef()}; 
-	if (Options.bRemapBoneIndicesToMatchAsset && Mesh.HasAttributes() && Mesh.Attributes()->HasBones())
+	if (Options.BoneHierarchyMismatchHandling == EGeometryScriptBoneHierarchyMismatchHandling::RemapGeometryToReferenceSkeleton && Mesh.HasAttributes() && Mesh.Attributes()->HasBones())
 	{
 		const FDynamicMeshBoneNameAttribute* SrcBoneNames = Mesh.Attributes()->GetBoneNames();
 		TArray<FName> DstBoneNames = ToSkeletalMeshAsset->GetRefSkeleton().GetRawRefBoneNames();
@@ -955,25 +1004,76 @@ UDynamicMesh* UGeometryScriptLibrary_StaticMeshFunctions::CopyMeshToSkeletalMesh
 		Converter.Convert(&ReadMesh, *MeshDescription, !Options.bEnableRecomputeTangents);
 	});
 
-	if (Options.bRemapBoneIndicesToMatchAsset)
+	bool bForceRootBinding = false;
+	
+	switch (Options.BoneHierarchyMismatchHandling)
 	{
+	case EGeometryScriptBoneHierarchyMismatchHandling::DoNothing:
+		break;
+		
+	case EGeometryScriptBoneHierarchyMismatchHandling::RemapGeometryToReferenceSkeleton:
 		if (!BoneRemapping.IsEmpty())
 		{
 			FSkeletalMeshOperations::RemapBoneIndicesOnSkinWeightAttribute(*MeshDescription, BoneRemapping);
 		}
 		else
 		{
-			using namespace UE::AnimationCore;
-			FBoneWeight RootWeight(0, 1.0f);
-			FBoneWeights RootBinding = FBoneWeights::Create({RootWeight});
-			for (const FName AttributeName: MeshAttributes.GetSkinWeightProfileNames())
-			{
-				FSkinWeightsVertexAttributesRef SkinWeights(MeshAttributes.GetVertexSkinWeights(AttributeName));
+			bForceRootBinding = true;
+		}
+		break;
+	case EGeometryScriptBoneHierarchyMismatchHandling::CreateNewReferenceSkeleton:
+		// We only grab ref skeleton from LOD 0. As of now, it is left to the user to ensure that bone hierarchies
+		// for lower LODs are a strict subset of the ref skeleton (either being created). This restriction may be
+		// lifted in the future and automatic fixing/rejection performed. 
+		if (TargetLOD.LODIndex == 0)
+		{
+			static const FName RootBoneName("Root");
+			FReferenceSkeleton RefSkeleton;
 
-				for (FVertexID VertexID: MeshDescription->Vertices().GetElementIDs())
+			{
+				// Scoped here so that the modifier's destructor can complete the construction of the ref skeleton.
+				FReferenceSkeletonModifier Modifier(RefSkeleton, nullptr);
+				
+				if (MeshAttributes.GetNumBones())
 				{
-					SkinWeights.Set(VertexID, RootBinding);
+					// For now, we assume the bone hierarchy is consistent and can construct a well-formed ref skeleton.
+					FSkeletalMeshAttributesShared::FBoneNameAttributesConstRef BoneNames(MeshAttributes.GetBoneNames());
+					FSkeletalMeshAttributesShared::FBoneParentIndexAttributesConstRef BoneParents(MeshAttributes.GetBoneParentIndices());
+					FSkeletalMeshAttributesShared::FBonePoseAttributesConstRef BonePoses(MeshAttributes.GetBonePoses());
+
+					for (int32 BoneIndex = 0; BoneIndex < MeshAttributes.GetNumBones(); BoneIndex++)
+					{
+						Modifier.Add(FMeshBoneInfo(BoneNames.Get(BoneIndex), BoneNames.Get(BoneIndex).ToString(), BoneParents.Get(BoneIndex)),
+							BonePoses.Get(BoneIndex));
+					}
 				}
+				else
+				{
+					Modifier.Add(FMeshBoneInfo(RootBoneName, RootBoneName.ToString(), INDEX_NONE), FTransform::Identity);
+					bForceRootBinding = true;
+				}
+			}
+
+			ToSkeletalMeshAsset->SetRefSkeleton(RefSkeleton);
+			ToSkeletalMeshAsset->CalculateInvRefMatrices();
+		}
+		break;
+	}
+
+	if (bForceRootBinding)
+	{
+		MeshAttributes.BoneAttributes();
+		
+		using namespace UE::AnimationCore;
+		FBoneWeight RootWeight(0, 1.0f);
+		FBoneWeights RootBinding = FBoneWeights::Create({RootWeight});
+		for (const FName AttributeName: MeshAttributes.GetSkinWeightProfileNames())
+		{
+			FSkinWeightsVertexAttributesRef SkinWeights(MeshAttributes.GetVertexSkinWeights(AttributeName));
+
+			for (FVertexID VertexID: MeshDescription->Vertices().GetElementIDs())
+			{
+				SkinWeights.Set(VertexID, RootBinding);
 			}
 		}
 	}
@@ -988,6 +1088,11 @@ UDynamicMesh* UGeometryScriptLibrary_StaticMeshFunctions::CopyMeshToSkeletalMesh
 	SkeletalLODInfo->ReductionSettings.MaxNumOfTriangles = MAX_int32;
 	SkeletalLODInfo->ReductionSettings.MaxNumOfVerts = MAX_int32; 
 	SkeletalLODInfo->ReductionSettings.BaseLOD = TargetLOD.LODIndex;
+
+	if (Options.bApplyNaniteSettings)
+	{
+		ToSkeletalMeshAsset->NaniteSettings = Options.NewNaniteSettings;
+	}
 
 	// update materials on the Asset
 	if (Options.bReplaceMaterials)
@@ -1007,8 +1112,19 @@ UDynamicMesh* UGeometryScriptLibrary_StaticMeshFunctions::CopyMeshToSkeletalMesh
 			NewMaterial.UVChannelData = FMeshUVChannelInfo(1.f);		// this avoids an ensure in  UStaticMesh::GetUVChannelData
 			NewMaterials.Add(NewMaterial);
 		}
+		SkeletalLODInfo->LODMaterialMap.Empty();
 		
 		ToSkeletalMeshAsset->SetMaterials(NewMaterials);
+
+		// Set material slot names on the mesh description
+		TPolygonGroupAttributesRef<FName> PolygonGroupImportedMaterialSlotNames = MeshAttributes.GetPolygonGroupMaterialSlotNames();
+		for (int32 SlotIdx = 0; SlotIdx < NewMaterials.Num(); ++SlotIdx)
+		{
+			if (SlotIdx < PolygonGroupImportedMaterialSlotNames.GetNumElements())
+			{
+				PolygonGroupImportedMaterialSlotNames.Set(SlotIdx, NewMaterials[SlotIdx].ImportedMaterialSlotName);
+			}
+		}
 	}
 
 	ToSkeletalMeshAsset->CommitMeshDescription(TargetLOD.LODIndex);
@@ -1091,7 +1207,7 @@ UDynamicMesh* UGeometryScriptLibrary_StaticMeshFunctions::CopyMorphTargetToSkele
 	// make sure transactional flag is on for this asset
 	ToSkeletalMeshAsset->SetFlags(RF_Transactional);
 
-	(void)ToSkeletalMeshAsset->Modify();
+	ToSkeletalMeshAsset->Modify();
 	
 	// Ensure we have enough LODInfos to cover up to the requested LOD.
 	for (int32 LODIndex = ToSkeletalMeshAsset->GetLODNum(); LODIndex <= TargetLOD.LODIndex; LODIndex++)
@@ -1143,9 +1259,18 @@ UDynamicMesh* UGeometryScriptLibrary_StaticMeshFunctions::CopyMorphTargetToSkele
 		UE::Geometry::AppendError(Debug, EGeometryScriptErrorType::InvalidInputs, LOCTEXT("CopyMorphTargetToSkeletalMesh_InvalidMorphTargetGeometry", "CopyMorphTargetToSkeletalMesh: Morph target mesh doesnt have the same number of vertices as the skeletal mesh."));
 		return FromDynamicMesh;
 	}
+
+	const FDynamicMeshNormalOverlay* SourceNormals = SourceMesh.Attributes()->PrimaryNormals();
+	FMeshNormals Normals;
+	if (Options.bCopyNormals && !SourceNormals)
+	{
+		Normals = FMeshNormals(&SourceMesh);
+		Normals.ComputeVertexNormals();
+	}
 	
 	FSkeletalMeshAttributes MeshAttributes(*MeshDescription);
-	MeshAttributes.Register();
+	constexpr bool bKeepExistingAttributes = true;
+	MeshAttributes.Register(bKeepExistingAttributes);
 
 	ToSkeletalMeshAsset->ModifyMeshDescription(TargetLOD.LODIndex);
 
@@ -1160,40 +1285,75 @@ UDynamicMesh* UGeometryScriptLibrary_StaticMeshFunctions::CopyMorphTargetToSkele
 			UE::Geometry::AppendError(Debug, EGeometryScriptErrorType::InvalidInputs, LOCTEXT("CopyMorphTargetToSkeletalMesh_InvalidMorphTargetName1", "CopyMorphTargetToSkeletalMesh: Morph target name already exists"));
 			return FromDynamicMesh;
 		}
+
+		// Remove existing attribute so that we start with a clean slate.
+		MeshAttributes.UnregisterMorphTargetAttribute(MorphTargetName);
 	}
-	else
+
+	// call RegisterMorphTargetAttribute to make sure normals are registered / unregistered when needed
+	if (!MeshAttributes.RegisterMorphTargetAttribute(MorphTargetName, Options.bCopyNormals))
 	{
-		if (!MeshAttributes.RegisterMorphTargetAttribute(MorphTargetName, false))
+		if (Transaction)
 		{
-			if (Transaction)
-			{
-				Transaction->Cancel();
-			}
-			UE::Geometry::AppendError(Debug, EGeometryScriptErrorType::InvalidInputs, LOCTEXT("CopyMorphTargetToSkeletalMesh_InvalidMorphTargetName2", "CopyMorphTargetToSkeletalMesh: Morph target name is invalid."));
-			return FromDynamicMesh;
+			Transaction->Cancel();
 		}
+		UE::Geometry::AppendError(Debug, EGeometryScriptErrorType::InvalidInputs, LOCTEXT("CopyMorphTargetToSkeletalMesh_InvalidMorphTargetName2", "CopyMorphTargetToSkeletalMesh: Morph target name is invalid."));
+		return FromDynamicMesh;
 	}
 
 	const FSkeletalMeshLODInfo* LODInfo = ToSkeletalMeshAsset->GetLODInfo(TargetLOD.LODIndex);
 	const float MorphThresholdSquared = LODInfo->BuildSettings.MorphThresholdPosition * LODInfo->BuildSettings.MorphThresholdPosition;
 	
-	TVertexAttributesRef<FVector3f> PositionDelta = MeshAttributes.GetVertexMorphPositionDelta(MorphTargetName);
-	TVertexAttributesRef<FVector3f> VertexPositions = MeshAttributes.GetVertexPositions();
+	TVertexAttributesRef<FVector3f> MorphPositionDelta = MeshAttributes.GetVertexMorphPositionDelta(MorphTargetName);
+	TVertexAttributesConstRef<FVector3f> VertexPositions = MeshAttributes.GetVertexPositions();
 
+	TVertexInstanceAttributesRef<FVector3f> MorphNormalDelta = MeshAttributes.GetVertexInstanceMorphNormalDelta(MorphTargetName);
+	TVertexInstanceAttributesConstRef<FVector3f> VertexNormals = MeshAttributes.GetVertexInstanceNormals();
+	
 	bool bMorphTargetIsEmpty = true;
 	
+	TArray<int32> ElementIndexes;
 	for (int32 SourceVID = 0; SourceVID < SourceMesh.VertexCount(); ++SourceVID)
 	{
 		const int32 TargetVID = NonManifoldMappingSupport.GetOriginalNonManifoldVertexID(SourceVID);
 		
-		const FVector3d V0 = FromDynamicMesh->GetMeshRef().GetVertex(SourceVID);
+		const FVector3d V0 = SourceMesh.GetVertex(SourceVID);
 		const FVector3f V1 = VertexPositions[TargetVID];
 
 		const FVector3f Delta = FVector3f{V0} - V1;
 		if (Delta.SquaredLength() > MorphThresholdSquared)
 		{
 			bMorphTargetIsEmpty = false;
-			PositionDelta.Set(TargetVID, Delta);
+			MorphPositionDelta.Set(TargetVID, Delta);
+
+			if (Options.bCopyNormals)
+			{
+				FVector3f N0;
+				if (SourceNormals)
+				{
+					// For now, we average the normals. In the future, we should detect discontinuous normals and transfer them
+					// exactly to the target mesh, using vertex matching for the triangles to figure out which vertex instance goes
+					// where.
+					N0 = FVector3f::ZeroVector;
+					ElementIndexes.Reset();
+					SourceNormals->GetVertexElements(SourceVID, ElementIndexes);
+					for (int32 ElementIdx: ElementIndexes)
+					{
+						N0 += SourceNormals->GetElement(ElementIdx);
+					}
+					N0.Normalize();
+				}
+				else
+				{
+					N0 = FVector3f{Normals[SourceVID]};
+				}
+				for (const FVertexInstanceID VertexInstanceID : MeshDescription->GetVertexVertexInstanceIDs(TargetVID))
+				{
+					const FVector3f N1 = VertexNormals.Get(VertexInstanceID);
+					const FVector3f NDelta(N0-N1);
+					MorphNormalDelta.Set(VertexInstanceID, NDelta);
+				}
+			}
 		}
 	}
 
@@ -1207,6 +1367,14 @@ UDynamicMesh* UGeometryScriptLibrary_StaticMeshFunctions::CopyMorphTargetToSkele
 		UE::Geometry::AppendWarning(Debug, EGeometryScriptErrorType::OperationFailed, LOCTEXT("CopyMorphTargetToSkeletalMesh_EmptyMorphTarget", "CopyMorphTargetToSkeletalMesh: Morph target is empty since it does not differ from the base mesh's vertex position."));
 		return FromDynamicMesh;
 	}
+
+#if WITH_EDITORONLY_DATA
+	if (FSkeletalMeshLODInfo* LodInfo = ToSkeletalMeshAsset->GetLODInfo(TargetLOD.LODIndex))
+	{
+		constexpr bool bGeneratedByEngineTrue = true;
+		LodInfo->ImportedMorphTargetSourceFilename.FindOrAdd(MorphTargetName.ToString()).SetGeneratedByEngine(bGeneratedByEngineTrue);
+	}
+#endif //WITH_EDITORONLY_DATA
 
 	ToSkeletalMeshAsset->CommitMeshDescription(TargetLOD.LODIndex);
 
@@ -1267,7 +1435,7 @@ UDynamicMesh* UGeometryScriptLibrary_StaticMeshFunctions::CopySkinWeightProfileT
 	// make sure transactional flag is on for this asset
 	ToSkeletalMeshAsset->SetFlags(RF_Transactional);
 
-	(void)ToSkeletalMeshAsset->Modify();
+	ToSkeletalMeshAsset->Modify();
 
 	// Ensure we have enough LODInfos to cover up to the requested LOD.
 	for (int32 LODIndex = ToSkeletalMeshAsset->GetLODNum(); LODIndex <= TargetLOD.LODIndex; LODIndex++)
@@ -1339,7 +1507,8 @@ UDynamicMesh* UGeometryScriptLibrary_StaticMeshFunctions::CopySkinWeightProfileT
 	}
 	
 	FSkeletalMeshAttributes MeshAttributes(*MeshDescription);
-	MeshAttributes.Register();
+	constexpr bool bKeepExistingAttributes = true;
+	MeshAttributes.Register(bKeepExistingAttributes);
 
 	ToSkeletalMeshAsset->ModifyMeshDescription(TargetLOD.LODIndex);
 

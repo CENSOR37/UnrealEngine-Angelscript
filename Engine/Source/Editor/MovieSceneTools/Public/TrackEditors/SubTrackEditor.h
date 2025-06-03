@@ -19,6 +19,8 @@ struct FAssetData;
 class FMenuBuilder;
 class UMovieSceneSubTrack;
 
+namespace UE::Sequencer { struct FAddKeyResult; }
+
 /**
  * Tools for subsequences
  */
@@ -48,7 +50,8 @@ public:
 public:
 
 	// ISequencerTrackEditor interface
-	virtual void ProcessKeyOperation(FFrameNumber InKeyTime, const UE::Sequencer::FKeyOperation& Operation, ISequencer& InSequencer) override;
+	virtual FText GetDisplayName() const override;
+	virtual void ProcessKeyOperation(FFrameNumber InKeyTime, const UE::Sequencer::FKeyOperation& Operation, ISequencer& InSequencer, TArray<UE::Sequencer::FAddKeyResult>* OutResults = nullptr) override;
 	virtual void BuildAddTrackMenu(FMenuBuilder& MenuBuilder) override;
 	virtual TSharedPtr<SWidget> BuildOutlinerEditWidget(const FGuid& ObjectBinding, UMovieSceneTrack* Track, const FBuildEditWidgetParams& Params) override;
 	virtual TSharedRef<ISequencerSection> MakeSectionInterface(UMovieSceneSection& SectionObject, UMovieSceneTrack& Track, FGuid ObjectBinding) override;
@@ -63,6 +66,9 @@ public:
 	virtual void OnRelease() override;
 	virtual void Resize(float NewSize, UMovieSceneTrack* InTrack) override;
 	virtual bool GetDefaultExpansionState(UMovieSceneTrack* InTrack) const override;
+	virtual bool HasTransformKeyBindings() const override { return true; }
+	virtual bool CanAddTransformKeysForSelectedObjects() const override;
+	virtual void OnAddTransformKeysForSelectedObjects(EMovieSceneTransformChannel Channel) override;
 
 public:
 	
@@ -77,9 +83,6 @@ public:
 
 	/** Switch the selected section's take sequence */
 	virtual void ChangeTake(UMovieSceneSequence* Sequence);
-
-	UE_DEPRECATED(5.3, "SwitchTake has been deprecated, please use ChangeTake(UMovieSceneSequence*)")
-	virtual void SwitchTake(UObject* TakeObject);
 
 	/** Generate a menu for takes for this section */
 	virtual void AddTakesMenu(UMovieSceneSubSection* Section, FMenuBuilder& MenuBuilder);
@@ -179,10 +182,13 @@ private:
 	FKeyPropertyResult HandleSequenceAdded(FFrameNumber KeyTime, UMovieSceneSequence* Sequence, UMovieSceneTrack* Track, int32 RowIndex);
 
 	/** Handles adding keys to section.**/
-	void ProcessKeyOperationInternal(TArrayView<const UE::Sequencer::FKeySectionOperation> SectionsToKey, ISequencer& Sequencer, FFrameNumber KeyTime);
+	void ProcessKeyOperationInternal(TArrayView<const UE::Sequencer::FKeySectionOperation> SectionsToKey, ISequencer& Sequencer, FFrameNumber KeyTime, TArray<UE::Sequencer::FAddKeyResult>* OutResults = nullptr);
 
 	/** Helper for creating new keys.*/
-	void GetOriginKeys(const FVector& CurrentPosition, const FRotator& CurrentRotation, UMovieSceneSection* Section, FGeneratedTrackKeys& OutGeneratedKeys);
+	void GetOriginKeys(const FVector& CurrentPosition, const FRotator& CurrentRotation, EMovieSceneTransformChannel ChannelsToKey, UMovieSceneSection* Section, FGeneratedTrackKeys& OutGeneratedKeys);
+
+	/** Helper for getting the sections that should be keyed. **/
+	void GetSectionsToKey(TArray<UMovieSceneSubSection*>& OutSectionsToKey) const;
 
 	/** Sections this editor has added preview data to for keyframing. Used to revert data when other edits are made, before adding a key */
 	TArray<UMovieSceneSubSection*> SectionsWithPreviews;

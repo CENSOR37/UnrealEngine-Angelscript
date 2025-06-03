@@ -4,10 +4,10 @@
 #include "CoreTypes.h"
 #include "Iris/Core/NetObjectReference.h"
 #include "Iris/ReplicationState/ReplicationStateDescriptor.h"
+#include "HAL/UnrealMemory.h"
 #include "Containers/ArrayView.h"
 #include "Templates/RefCounting.h"
 #include "Templates/UniquePtr.h"
-#include <atomic>
 
 namespace UE::Net
 {
@@ -163,7 +163,7 @@ protected:
 	FQuantizedBlobState QuantizedBlobState;
 
 private:
-	mutable std::atomic<int32> RefCount;
+	mutable int32 RefCount;
 };
 
 /**
@@ -215,7 +215,7 @@ inline FNetBlob::FQuantizedBlobState::~FQuantizedBlobState()
 {
 	if (StateBuffer)
 	{
-		GMalloc->Free(StateBuffer);
+		FMemory::Free(StateBuffer);
 	}
 }
 
@@ -223,7 +223,7 @@ inline FNetBlob::FQuantizedBlobState& FNetBlob::FQuantizedBlobState::operator=(F
 {
 	if (StateBuffer)
 	{
-		GMalloc->Free(StateBuffer);
+		FMemory::Free(StateBuffer);
 	}
 
 	StateBuffer = Other.StateBuffer;

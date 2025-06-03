@@ -6,13 +6,15 @@
 
 #include "RayTracingCommon.ush"
 #include "../SceneData.ush"
+#include "../ComputeShaderUtils.ush"
 #include "../Common.ush"
+#include "/Engine/Shared/RayTracingDebugTypes.h"
 
 #ifndef THREADGROUP_SIZE
 #define THREADGROUP_SIZE 1
 #endif
 
-struct FRayTracingInstanceDescriptorInput
+struct FRayTracingInstanceDescriptor
 {
 	uint GPUSceneInstanceOrTransformIndex;
 	uint OutputDescriptorIndex;
@@ -20,32 +22,33 @@ struct FRayTracingInstanceDescriptorInput
 	uint InstanceId;
 	uint InstanceMaskAndFlags;
 	uint InstanceContributionToHitGroupIndex;
-	uint bApplyLocalBoundsTransform;
+	uint SceneInstanceIndexAndApplyLocalBoundsTransform;
 };
 
-uint NumInstances;
-uint InputDescOffset;
-
-uint InstanceSceneDataSOAStride;
-
-float3 FarFieldReferencePos;
+uint MaxNumInstances;
+uint NumGroups;
+uint NumInstanceDescriptors;
+uint BaseGroupDescriptorIndex;
+uint BaseInstanceDescriptorIndex;
 
 float3 PreViewTranslationHigh;
 float3 PreViewTranslationLow;
 
-RWStructuredBuffer<FRayTracingInstanceDescriptor> InstancesDescriptors;
+RWStructuredBuffer<FPlatformRayTracingInstanceDescriptor> OutPlatformInstanceDescriptors;
 
-StructuredBuffer<FRayTracingInstanceDescriptorInput> InputInstanceDescriptors;
+StructuredBuffer<uint> InstanceGroupDescriptors;
+StructuredBuffer<FRayTracingInstanceDescriptor> InstanceDescriptors;
 ByteAddressBuffer AccelerationStructureAddresses;
 // Transforms are float3x4 row-major matrices stored as 3 float4
 // because of FXC matrix packing issues when using StructuredBuffer<float3x4>
 StructuredBuffer<float4> InstanceTransforms;
 
-// Extra per instance debug data
-RWStructuredBuffer<uint> RWDebugInstanceGPUSceneIndices;
+// Extra per instance data
+RWStructuredBuffer<FRayTracingInstanceExtraData> RWInstanceExtraData;
 
 #if OUTPUT_STATS
 RWStructuredBuffer<uint> RWOutputStats;
+uint OutputStatsOffset;
 #endif
 
 #if GPU_CULLING
@@ -55,9 +58,15 @@ float FarFieldCullingRadius;
 float AngleThresholdRatioSq;
 float3 ViewOrigin;
 uint CullingMode;
+uint CullUsingGroups;
 
-bool CullInstance(FInstanceSceneData InstanceSceneData, float4x4 LocalToTranslatedWorld4x4, bool bFarFieldInstance)
+bool CullInstance(FInstanceSceneData InstanceSceneData, FPrimitiveSceneData PrimitiveData, float4x4 LocalToTranslatedWorld4x4, bool bFarFieldInstance)
 {
+	if ((InstanceSceneData.Flags & INSTANCE_SCENE_DATA_FLAG_HIDDEN) != 0u)
+	{
+		return true;
+	}
+
 	bool bIsVisible = true;
 
 	const float3 LocalBoxCenter = InstanceSceneData.LocalBoundsCenter.xyz;
@@ -84,108 +93,179 @@ bool CullInstance(FInstanceSceneData InstanceSceneData, float4x4 LocalToTranslat
 		{
 			bIsVisible = bIsVisibleDistance && bIsVisibleAngle;
 		}
-		else
+		else if (CullingMode == 2)
 		{
 			bIsVisible = bIsVisibleDistance || bIsVisibleAngle;	
-		}
+		}		
 		
-	}	
+		const bool bDrawDistance = (PrimitiveData.Flags & PRIMITIVE_SCENE_DATA_FLAG_INSTANCE_DRAW_DISTANCE_CULL) != 0u;
+		if (bIsVisible && bDrawDistance)
+		{
+			const float MinDistanceSq = PrimitiveData.InstanceDrawDistanceMinMaxSquared.x;
+			const float MaxDistanceSq = PrimitiveData.InstanceDrawDistanceMinMaxSquared.y;
 
+			bIsVisible = InstanceDrawDistSq >= MinDistanceSq && InstanceDrawDistSq <= MaxDistanceSq;
+		}
+	}	
 	return !bIsVisible;
 }
 
 #endif // GPU_CULLING
 
-[numthreads(THREADGROUP_SIZE, 1, 1)]
-void RayTracingBuildInstanceBufferCS(uint3 DispatchThreadId : SV_DispatchThreadID)
+void ProcessInstance(FRayTracingInstanceDescriptor InputDesc)
 {
 	const FDFVector3 PreViewTranslation = MakeDFVector3(PreViewTranslationHigh, PreViewTranslationLow);
 
-	const uint Index = DispatchThreadId.x;
-
 	bool bCulled = false;
 
-	if (Index < NumInstances)
-	{
-		FRayTracingInstanceDescriptorInput InputDesc = InputInstanceDescriptors[InputDescOffset + Index];
-
 #if USE_GPUSCENE
-		FInstanceSceneData InstanceSceneData = GetInstanceSceneData(InputDesc.GPUSceneInstanceOrTransformIndex, InstanceSceneDataSOAStride);
-		FPrimitiveSceneData PrimitiveData = GetPrimitiveData(InstanceSceneData.PrimitiveId);
+	FInstanceSceneData InstanceSceneData = GetInstanceSceneData(InputDesc.GPUSceneInstanceOrTransformIndex);
+	FPrimitiveSceneData PrimitiveData = GetPrimitiveData(InstanceSceneData.PrimitiveId);
 
-		float4x4 LocalToTranslatedWorld4x4 = DFFastToTranslatedWorld(InstanceSceneData.LocalToWorld, PreViewTranslation);
+	float4x4 LocalToTranslatedWorld4x4 = DFFastToTranslatedWorld(InstanceSceneData.LocalToWorld, PreViewTranslation);
 
-		const bool bFarFieldInstance = PrimitiveData.Flags & PRIMITIVE_SCENE_DATA_FLAG_RAYTRACING_FAR_FIELD;
+	const bool bFarFieldInstance = PrimitiveData.Flags & PRIMITIVE_SCENE_DATA_FLAG_RAYTRACING_FAR_FIELD;
 
 #if GPU_CULLING
-		const bool bHasGroupId = PrimitiveData.Flags & PRIMITIVE_SCENE_DATA_FLAG_RAYTRACING_HAS_GROUPID;
-		if (!bHasGroupId)
-		{
-			bCulled = CullInstance(InstanceSceneData, LocalToTranslatedWorld4x4, bFarFieldInstance);
-		}
+	const bool bHasGroupId = PrimitiveData.Flags & PRIMITIVE_SCENE_DATA_FLAG_RAYTRACING_HAS_GROUPID;
+	if (!bHasGroupId || !CullUsingGroups)
+	{
+		bCulled = CullInstance(InstanceSceneData, PrimitiveData, LocalToTranslatedWorld4x4, bFarFieldInstance);
+	}
 #endif // GPU_CULLING
 
-		if (bFarFieldInstance)
-		{
-			LocalToTranslatedWorld4x4[3].xyz += FarFieldReferencePos;
-		}
+	if ((InputDesc.SceneInstanceIndexAndApplyLocalBoundsTransform & 0x80000000) != 0)
+	{
+		float4x4 ProcT;
+		ProcT[0] = float4(InstanceSceneData.LocalBoundsExtent.x * 2, 0, 0, 0);
+		ProcT[1] = float4(0, InstanceSceneData.LocalBoundsExtent.y * 2, 0, 0);
+		ProcT[2] = float4(0, 0, InstanceSceneData.LocalBoundsExtent.z * 2, 0);
+		ProcT[3] = float4(InstanceSceneData.LocalBoundsCenter, 1);
 
-		if (InputDesc.bApplyLocalBoundsTransform)
-		{
-			float4x4 ProcT;
-			ProcT[0] = float4(InstanceSceneData.LocalBoundsExtent.x * 2, 0, 0, 0);
-			ProcT[1] = float4(0, InstanceSceneData.LocalBoundsExtent.y * 2, 0, 0);
-			ProcT[2] = float4(0, 0, InstanceSceneData.LocalBoundsExtent.z * 2, 0);
-			ProcT[3] = float4(InstanceSceneData.LocalBoundsCenter, 1);
-
-			LocalToTranslatedWorld4x4 = mul(ProcT, LocalToTranslatedWorld4x4);
-		}
-
-		LocalToTranslatedWorld4x4 = transpose(LocalToTranslatedWorld4x4);
-
-		float3x4 LocalToTranslatedWorld;
-		LocalToTranslatedWorld[0] = LocalToTranslatedWorld4x4[0];
-		LocalToTranslatedWorld[1] = LocalToTranslatedWorld4x4[1];
-		LocalToTranslatedWorld[2] = LocalToTranslatedWorld4x4[2];
-
-#if OUTPUT_INSTANCE_GPUSCENE_INDEX
-		if (InputDesc.AccelerationStructureIndex != 0xFFFFFFFF && !bCulled)
-		{
-			RWDebugInstanceGPUSceneIndices[InputDesc.OutputDescriptorIndex] = InputDesc.GPUSceneInstanceOrTransformIndex;
-		}
-#endif // OUTPUT_INSTANCE_GPUSCENE_INDEX
-
-#else
-		float3x4 LocalToTranslatedWorld;
-		LocalToTranslatedWorld[0] = InstanceTransforms[InputDesc.GPUSceneInstanceOrTransformIndex * 3 + 0];
-		LocalToTranslatedWorld[1] = InstanceTransforms[InputDesc.GPUSceneInstanceOrTransformIndex * 3 + 1];
-		LocalToTranslatedWorld[2] = InstanceTransforms[InputDesc.GPUSceneInstanceOrTransformIndex * 3 + 2];
-#endif // USE_GPUSCENE
-
-		uint2 BlasAddress = 0;
-
-		if (InputDesc.AccelerationStructureIndex != 0xFFFFFFFF && !bCulled)
-		{
-			BlasAddress = AccelerationStructureAddresses.Load2(InputDesc.AccelerationStructureIndex * 8);
-		}
-
-		InstancesDescriptors[InputDesc.OutputDescriptorIndex] = BuildPlatformRayTracingInstanceDesc(
-			InputDesc.InstanceMaskAndFlags & 0xFF,
-			InputDesc.InstanceId,
-			TranslateRayTracingInstanceFlags((InputDesc.InstanceMaskAndFlags >> 8) & 0xFF),
-			InputDesc.InstanceContributionToHitGroupIndex,
-			LocalToTranslatedWorld,
-			BlasAddress);
-
-#if OUTPUT_STATS
-		if (!bCulled)
-		{
-#if USE_WAVE_OPS
-			WaveInterlockedAddScalar(RWOutputStats[0], 1);
-#else
-			InterlockedAdd(RWOutputStats[0], 1);
-#endif
-		}
-#endif
+		LocalToTranslatedWorld4x4 = mul(ProcT, LocalToTranslatedWorld4x4);
 	}
+
+	LocalToTranslatedWorld4x4 = transpose(LocalToTranslatedWorld4x4);
+
+	float3x4 LocalToTranslatedWorld;
+	LocalToTranslatedWorld[0] = LocalToTranslatedWorld4x4[0];
+	LocalToTranslatedWorld[1] = LocalToTranslatedWorld4x4[1];
+	LocalToTranslatedWorld[2] = LocalToTranslatedWorld4x4[2];
+#else // !USE_GPUSCENE
+	float3x4 LocalToTranslatedWorld;
+	LocalToTranslatedWorld[0] = InstanceTransforms[InputDesc.GPUSceneInstanceOrTransformIndex * 3 + 0];
+	LocalToTranslatedWorld[1] = InstanceTransforms[InputDesc.GPUSceneInstanceOrTransformIndex * 3 + 1];
+	LocalToTranslatedWorld[2] = InstanceTransforms[InputDesc.GPUSceneInstanceOrTransformIndex * 3 + 2];
+#endif // !USE_GPUSCENE
+
+	if (bCulled)
+	{
+#	if COMPACT_OUTPUT
+		// when using compaction don't need to write inactive instances
+		return;
+#	endif
+	}
+	else
+	{
+#	if OUTPUT_STATS
+		uint CompactedIndex;
+#		if USE_WAVE_OPS
+			WaveInterlockedAddScalar_(RWOutputStats[OutputStatsOffset + 0], 1, CompactedIndex);
+#		else
+			InterlockedAdd(RWOutputStats[OutputStatsOffset + 0], 1, CompactedIndex);
+#		endif
+#		if COMPACT_OUTPUT
+			InputDesc.OutputDescriptorIndex = CompactedIndex;
+#		endif // COMPACT_OUTPUT
+#	endif // OUTPUT_STATS
+	}
+
+	if (InputDesc.OutputDescriptorIndex >= MaxNumInstances)
+	{
+		return;
+	}
+
+#if OUTPUT_INSTANCE_EXTRA_DATA
+	if (!bCulled)
+	{
+		FRayTracingInstanceExtraData ExtraData;
+		ExtraData.SceneInstanceIndex = InputDesc.SceneInstanceIndexAndApplyLocalBoundsTransform & 0x7fffffff;
+#if USE_GPUSCENE
+		ExtraData.GPUSceneInstanceId = InputDesc.GPUSceneInstanceOrTransformIndex;
+#else
+		ExtraData.GPUSceneInstanceId = -1;
+#endif
+		RWInstanceExtraData[InputDesc.OutputDescriptorIndex] = ExtraData;
+	}
+#endif // OUTPUT_INSTANCE_EXTRA_DATA
+
+	uint2 BlasAddress = 0;
+
+	if (!bCulled)
+	{
+		BlasAddress = AccelerationStructureAddresses.Load2(InputDesc.AccelerationStructureIndex * 8);
+	}
+
+	OutPlatformInstanceDescriptors[InputDesc.OutputDescriptorIndex] = BuildPlatformRayTracingInstanceDesc(
+		InputDesc.InstanceMaskAndFlags & 0xFF,
+		InputDesc.InstanceId,
+		TranslateRayTracingInstanceFlags((InputDesc.InstanceMaskAndFlags >> 8) & 0xFF),
+		InputDesc.InstanceContributionToHitGroupIndex,
+		LocalToTranslatedWorld,
+		BlasAddress);
+}
+
+[numthreads(THREADGROUP_SIZE, 1, 1)]
+void RayTracingBuildInstanceBufferCS(uint GroupThreadIndex : SV_GroupIndex, uint3 GroupId : SV_GroupID)
+{
+	const uint GroupIndex = GetUnWrappedDispatchGroupId(GroupId);
+	const uint Index = GetUnWrappedDispatchThreadId(GroupId, GroupThreadIndex, THREADGROUP_SIZE);
+
+#if SUPPORT_INSTANCE_GROUPS
+	if (GroupIndex >= NumGroups)
+	{
+		return;
+	}
+
+	const uint PackedInstanceGroupDesc = InstanceGroupDescriptors[BaseGroupDescriptorIndex + GroupIndex];
+
+	const bool bIsRLEPacked = (PackedInstanceGroupDesc & 0x80000000) != 0;
+	const bool bIncrementUserDataPerInstance = (PackedInstanceGroupDesc & 0x40000000) != 0;
+	const uint GroupBaseInstanceDescIndex = PackedInstanceGroupDesc & 0x3FFFFFFF;
+
+	uint InstanceDescIndex = GroupBaseInstanceDescIndex;
+
+	if (!bIsRLEPacked)
+	{
+		InstanceDescIndex += GroupThreadIndex;
+	}
+
+	if (InstanceDescIndex >= NumInstanceDescriptors)
+	{
+		return;
+	}
+
+	FRayTracingInstanceDescriptor InputDesc = InstanceDescriptors[BaseInstanceDescriptorIndex + InstanceDescIndex];
+
+	if (bIsRLEPacked)
+	{
+		InputDesc.GPUSceneInstanceOrTransformIndex += GroupThreadIndex;
+		InputDesc.OutputDescriptorIndex += GroupThreadIndex;
+
+		if (bIncrementUserDataPerInstance)
+		{
+			InputDesc.InstanceId += GroupThreadIndex;
+		}
+	}
+
+	ProcessInstance(InputDesc);
+#else
+	if (Index >= NumInstanceDescriptors)
+	{
+		return;
+	}
+
+	FRayTracingInstanceDescriptor InputDesc = InstanceDescriptors[BaseInstanceDescriptorIndex + Index];
+	ProcessInstance(InputDesc);
+#endif
 }

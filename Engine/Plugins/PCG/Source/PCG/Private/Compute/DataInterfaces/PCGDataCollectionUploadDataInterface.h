@@ -1,7 +1,5 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-// Based on OptimusDataInterfaceSkinnedMesh.h
-
 #pragma once
 
 #include "Compute/DataInterfaces/PCGDataCollectionDataInterface.h"
@@ -9,6 +7,8 @@
 #include "Compute/PCGDataBinding.h"
 
 #include "PCGDataCollectionUploadDataInterface.generated.h"
+
+class FPCGDataUploadAdaptor;
 
 /** Compute Framework Data Interface for reading PCG data. */
 UCLASS(ClassGroup = (Procedural))
@@ -18,7 +18,7 @@ class UPCGDataCollectionUploadDataInterface : public UPCGDataCollectionDataInter
 
 public:
 	//~ Begin UComputeDataInterface Interface
-	UComputeDataProvider* CreateDataProvider(TObjectPtr<UObject> InBinding, uint64 InInputMask, uint64 InOutputMask) const override;
+	UComputeDataProvider* CreateDataProvider() const override;
 	//~ End UComputeDataInterface Interface
 };
 
@@ -29,23 +29,44 @@ class UPCGDataProviderDataCollectionUpload : public UPCGDataCollectionDataProvid
 	GENERATED_BODY()
 
 public:
+	virtual void ReleaseTransientResources(const TCHAR* InReason = nullptr) override;
+
 	//~ Begin UComputeDataProvider Interface
+	virtual void Initialize(const UComputeDataInterface* InDataInterface, UObject* InBinding, uint64 InInputMask, uint64 InOutputMask) override;
 	FComputeDataProviderRenderProxy* GetRenderProxy() override;
+	virtual void Reset() override;
 	//~ End UComputeDataProvider Interface
 
+	//~ Begin UPCGComputeDataProvider Interface
+	virtual bool PrepareForExecute_GameThread(UPCGDataBinding* InBinding) override;
+	//~ End UPCGComputeDataProvider Interface
+
 	TArray<FName> DownstreamInputPinLabels;
+
+	TSharedPtr<FPCGDataUploadAdaptor> DataAdaptor;
 };
 
 class FPCGDataProviderDataCollectionUploadProxy : public FPCGDataCollectionDataProviderProxy
 {
 public:
-	FPCGDataProviderDataCollectionUploadProxy(const FPCGDataCollectionDesc& InPinDesc, TArray<uint32>&& PackedDataCollection, const TArray<FName>& InDownstreamInputPinLabels);
+	FPCGDataProviderDataCollectionUploadProxy(
+		TSharedPtr<FPCGDataUploadAdaptor> InDataAdaptor,
+		TWeakObjectPtr<UPCGDataCollectionDataProvider> InDataProvider,
+		const FPCGDataCollectionDesc* InPinDesc,
+		FName InOutputPinLabel,
+		FName InOutputPinLabelAlias,
+		EPCGExportMode InExportMode,
+		bool bInZeroInitialize,
+		uint32 InElementCountMultiplier,
+		bool bInExposeElementCounters);
 
 	//~ Begin FComputeDataProviderRenderProxy Interface
+	bool IsValid(FValidationData const& InValidationData) const override;
 	void AllocateResources(FRDGBuilder& GraphBuilder, FAllocationData const& InAllocationData) override;
 	//~ End FComputeDataProviderRenderProxy Interface
 
-	TArray<uint32> PackedDataCollection;
+protected:
+	TSharedPtr<FPCGDataUploadAdaptor> DataAdaptor;
 
-	TArray<FName> DownstreamInputPinLabels;
+	TRefCountPtr<FRDGPooledBuffer> ExternalBufferForReuse;
 };

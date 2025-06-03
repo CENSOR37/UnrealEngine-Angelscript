@@ -18,6 +18,7 @@
 #include "NiagaraEditorUtilities.h"
 #include "PropertyEditorClipboard.h"
 #include "Customizations/NiagaraComponentDetails.h"
+#include "Widgets/Layout/SWrapBox.h"
 
 #define LOCTEXT_NAMESPACE "NiagaraUserParametersBuilderBase"
 
@@ -153,7 +154,7 @@ IDetailPropertyRow* FNiagaraUserParameterNodeBuilder::AddObjectAssetParameterAsR
 	return ChildrenBuilder.AddExternalObjectProperty({AssetHelper}, FName("Path"), AddPropertyParams);
 }
 
-void FNiagaraUserParameterNodeBuilder::GenerateUserParameterRows(IDetailChildrenBuilder& ChildrenBuilder, UNiagaraHierarchyRoot& UserParameterHierarchyRoot)
+void FNiagaraUserParameterNodeBuilder::GenerateUserParameterRows(IDetailChildrenBuilder& ChildrenBuilder, UHierarchyRoot& UserParameterHierarchyRoot)
 {
 	UNiagaraSystem* SystemAsset = GetSystem();
 
@@ -162,13 +163,13 @@ void FNiagaraUserParameterNodeBuilder::GenerateUserParameterRows(IDetailChildren
 		return;
 	}
 
-	TArray<const UNiagaraHierarchySection*> OrderedSections;
-	TMap<const UNiagaraHierarchySection*, TArray<const UNiagaraHierarchyCategory*>> SectionCategoryMap;
+	TArray<const UHierarchySection*> OrderedSections;
+	TMap<const UHierarchySection*, TArray<const UHierarchyCategory*>> SectionCategoryMap;
 
-	UNiagaraHierarchyRoot* Root = &UserParameterHierarchyRoot;
-	for(const UNiagaraHierarchyItemBase* Child : Root->GetChildren())
+	UHierarchyRoot* Root = &UserParameterHierarchyRoot;
+	for(const UHierarchyElement* Child : Root->GetChildren())
 	{
-		if(const UNiagaraHierarchyCategory* HierarchyCategory = Cast<UNiagaraHierarchyCategory>(Child))
+		if(const UHierarchyCategory* HierarchyCategory = Cast<UHierarchyCategory>(Child))
 		{
 			if(HierarchyCategory->GetSection() != nullptr)
 			{
@@ -180,7 +181,7 @@ void FNiagaraUserParameterNodeBuilder::GenerateUserParameterRows(IDetailChildren
 	// we create a custom row for user param sections here, but only if we have at least one section specified
 	if(SectionCategoryMap.Num() > 0)
 	{
-		TSharedRef<SHorizontalBox> SectionsBox = SNew(SHorizontalBox);
+		TSharedRef<SWrapBox> SectionsBox = SNew(SWrapBox).UseAllottedSize(true);
 
 		// maps don't guarantee order, so we iterate over the original section data instead
 		for(auto& Section : Root->GetSectionData())
@@ -191,13 +192,13 @@ void FNiagaraUserParameterNodeBuilder::GenerateUserParameterRows(IDetailChildren
 				continue;
 			}
 			
-			TArray<const UNiagaraHierarchyCategory*>& HierarchyCategories = SectionCategoryMap[Section];
+			TArray<const UHierarchyCategory*>& HierarchyCategories = SectionCategoryMap[Section];
 			
 			if(HierarchyCategories.Num() > 0)
 			{
 				// we only want to add a section if any of its categories contain at least one user parameter
 				bool bDoesUserParamExist = false;
-				for(const UNiagaraHierarchyCategory* Category : HierarchyCategories)
+				for(const UHierarchyCategory* Category : HierarchyCategories)
 				{
 					bDoesUserParamExist |= Category->DoesOneChildExist<UNiagaraHierarchyUserParameter>(true);
 
@@ -210,7 +211,6 @@ void FNiagaraUserParameterNodeBuilder::GenerateUserParameterRows(IDetailChildren
 				if(bDoesUserParamExist)
 				{
 					SectionsBox->AddSlot()
-					.AutoWidth()
 					.Padding(FMargin(2.f))
 					[
 						SNew(SBox)
@@ -230,8 +230,8 @@ void FNiagaraUserParameterNodeBuilder::GenerateUserParameterRows(IDetailChildren
 							[
 								SNew(STextBlock)
 								.TextStyle(FAppStyle::Get(), "SmallText")
-								.Text_UObject(Section, &UNiagaraHierarchySection::GetSectionNameAsText)
-								.ToolTipText_UObject(Section, &UNiagaraHierarchySection::GetTooltip)
+								.Text_UObject(Section, &UHierarchySection::GetSectionNameAsText)
+								.ToolTipText_UObject(Section, &UHierarchySection::GetTooltip)
 							]
 						]
 					];
@@ -243,7 +243,6 @@ void FNiagaraUserParameterNodeBuilder::GenerateUserParameterRows(IDetailChildren
 		if(SectionsBox->GetChildren()->Num() > 0)
 		{
 			SectionsBox->AddSlot()
-			.AutoWidth()
 			.Padding(FMargin(2.f))
 			[
 				SNew(SBox)
@@ -268,7 +267,9 @@ void FNiagaraUserParameterNodeBuilder::GenerateUserParameterRows(IDetailChildren
 				]
 			];
 			
-			FDetailWidgetRow& Row = ChildrenBuilder.AddCustomRow(FText::FromString("Parameter Sections"));
+			FDetailWidgetRow& Row = ChildrenBuilder.AddCustomRow(FText::FromString("User Parameter Sections"));
+			Row.RowTag(FName("User Parameter Sections"));
+			
 			Row.WholeRowContent()
 			[
 				SectionsBox
@@ -277,14 +278,13 @@ void FNiagaraUserParameterNodeBuilder::GenerateUserParameterRows(IDetailChildren
 	}
 	
 	// we add the categories now if the active section is set to all (nullptr) or if the section it belongs to is active
-	for(const UNiagaraHierarchyItemBase* Child : Root->GetChildren())
+	for(const UHierarchyElement* Child : Root->GetChildren())
 	{		
-		if(const UNiagaraHierarchyCategory* HierarchyCategory = Cast<UNiagaraHierarchyCategory>(Child))
+		if(const UHierarchyCategory* HierarchyCategory = Cast<UHierarchyCategory>(Child))
 		{
 			if((ActiveSection == nullptr || HierarchyCategory->GetSection() == ActiveSection) && HierarchyCategory->DoesOneChildExist<UNiagaraHierarchyUserParameter>(true))
 			{
-				ChildrenBuilder.AddCustomBuilder(MakeShared<FNiagaraUserParameterCategoryBuilder>(HierarchyCategory, HierarchyCategory->GetCategoryName(), *this));
-			
+				GenerateCategory(ChildrenBuilder, *HierarchyCategory);
 			}
 		}
 		else if(const UNiagaraHierarchyUserParameter* UserParameter = Cast<UNiagaraHierarchyUserParameter>(Child))
@@ -330,6 +330,11 @@ void FNiagaraUserParameterNodeBuilder::GenerateUserParameterRows(IDetailChildren
 void FNiagaraUserParameterNodeBuilder::GenerateRowForUserParameter(IDetailChildrenBuilder& ChildrenBuilder, FNiagaraVariable UserParameter)
 {
 	GenerateRowForUserParameterInternal(ChildrenBuilder, UserParameter);
+}
+
+void FNiagaraUserParameterNodeBuilder::GenerateCategory(IDetailChildrenBuilder& ChildrenBuilder, const UHierarchyCategory& HierarchyCategory)
+{
+	ChildrenBuilder.AddCustomBuilder(MakeShared<FNiagaraUserParameterCategoryBuilder>(HierarchyCategory, HierarchyCategory.GetCategoryName(), *this));
 }
 
 void FNiagaraUserParameterNodeBuilder::AddCustomMenuActionsForParameter(FDetailWidgetRow& WidgetRow, FNiagaraVariable UserParameter)
@@ -386,7 +391,7 @@ void FNiagaraUserParameterNodeBuilder::AddCustomMenuActionsForParameter(FDetailW
 				return;
 			}
 
-			FPropertyEditorClipboard::ClipboardCopy(*CurrentParameterValue.GetUObject()->GetPathName());
+			FPropertyEditorClipboard::ClipboardCopy(*CurrentParameterValue.GetUObject().GetPathName());
 		});
 		WidgetRow.CopyAction(CopyAction);
 
@@ -451,9 +456,9 @@ FString FNiagaraUserParameterNodeBuilder::GetReferencerName() const
 	return "UserParametersBuilder";
 }
 
-FNiagaraUserParameterCategoryBuilder::FNiagaraUserParameterCategoryBuilder(const UNiagaraHierarchyCategory* InNiagaraHierarchyCategory, FName InCustomBuilderRowName, FNiagaraUserParameterNodeBuilder& InNodeBuilder) : NodeBuilder(InNodeBuilder)
+FNiagaraUserParameterCategoryBuilder::FNiagaraUserParameterCategoryBuilder(const UHierarchyCategory& InNiagaraHierarchyCategory, FName InCustomBuilderRowName, FNiagaraUserParameterNodeBuilder& InNodeBuilder) : NodeBuilder(InNodeBuilder)
 {
-	HierarchyCategory = InNiagaraHierarchyCategory;
+	HierarchyCategory = &InNiagaraHierarchyCategory;
 	CustomBuilderRowName = InCustomBuilderRowName;
 }
 
@@ -463,8 +468,8 @@ void FNiagaraUserParameterCategoryBuilder::GenerateHeaderRowContent(FDetailWidge
 	[
 		SNew(STextBlock)
 		.TextStyle(FNiagaraEditorStyle::Get(), "NiagaraEditor.ParameterText")
-		.Text_UObject(HierarchyCategory.Get(), &UNiagaraHierarchyCategory::GetCategoryAsText)
-		.ToolTipText_UObject(HierarchyCategory.Get(), &UNiagaraHierarchyCategory::GetTooltip)
+		.Text_UObject(HierarchyCategory.Get(), &UHierarchyCategory::GetCategoryAsText)
+		.ToolTipText_UObject(HierarchyCategory.Get(), &UHierarchyCategory::GetTooltip)
 	];
 
 	NodeRow.FilterString(FText::FromName(CustomBuilderRowName));
@@ -473,9 +478,9 @@ void FNiagaraUserParameterCategoryBuilder::GenerateHeaderRowContent(FDetailWidge
 void FNiagaraUserParameterCategoryBuilder::GenerateChildContent(IDetailChildrenBuilder& ChildrenBuilder)
 {
 	TArray<const UNiagaraHierarchyUserParameter*> ContainedParameters;
-	TArray<const UNiagaraHierarchyCategory*> ContainedCategories;
+	TArray<const UHierarchyCategory*> ContainedCategories;
 
-	for(const UNiagaraHierarchyItemBase* Child : HierarchyCategory->GetChildren())
+	for(const UHierarchyElement* Child : HierarchyCategory->GetChildren())
 	{
 		if(const UNiagaraHierarchyUserParameter* UserParameter = Cast<UNiagaraHierarchyUserParameter>(Child))
 		{
@@ -483,19 +488,19 @@ void FNiagaraUserParameterCategoryBuilder::GenerateChildContent(IDetailChildrenB
 		}
 	}
 
-	for(UNiagaraHierarchyItemBase* Child : HierarchyCategory->GetChildren())
+	for(UHierarchyElement* Child : HierarchyCategory->GetChildren())
 	{
-		if(UNiagaraHierarchyCategory* Category = Cast<UNiagaraHierarchyCategory>(Child))
+		if(UHierarchyCategory* Category = Cast<UHierarchyCategory>(Child))
 		{
 			ContainedCategories.Add(Category);
 		}
 	}
 
-	for(const UNiagaraHierarchyCategory* Category : ContainedCategories)
+	for(const UHierarchyCategory* Category : ContainedCategories)
 	{
 		if(Category->DoesOneChildExist<UNiagaraHierarchyUserParameter>(true))
 		{
-			ChildrenBuilder.AddCustomBuilder(MakeShared<FNiagaraUserParameterCategoryBuilder>(Category, Category->GetCategoryName(), NodeBuilder));
+			NodeBuilder.GenerateCategory(ChildrenBuilder, *Category);
 		}
 	}
 		

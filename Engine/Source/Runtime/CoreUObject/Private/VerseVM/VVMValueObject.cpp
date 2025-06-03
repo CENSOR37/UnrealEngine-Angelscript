@@ -3,103 +3,75 @@
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 #include "VerseVM/VVMValueObject.h"
 #include "Templates/TypeHash.h"
-#include "VerseVM/Inline/VVMAbstractVisitorInline.h"
 #include "VerseVM/Inline/VVMArrayBaseInline.h"
 #include "VerseVM/Inline/VVMMarkStackVisitorInline.h"
 #include "VerseVM/Inline/VVMObjectInline.h"
 #include "VerseVM/Inline/VVMShapeInline.h"
 #include "VerseVM/Inline/VVMValueObjectInline.h"
 #include "VerseVM/VVMCppClassInfo.h"
+#include "VerseVM/VVMValue.h"
 
 namespace Verse
 {
 DEFINE_DERIVED_VCPPCLASSINFO(VValueObject);
+TGlobalTrivialEmergentTypePtr<&VValueObject::StaticCppClassInfo> VValueObject::GlobalTrivialEmergentType;
 
 template <typename TVisitor>
 void VValueObject::VisitReferencesImpl(TVisitor& Visitor)
 {
 	const VEmergentType* EmergentType = GetEmergentType();
-	if constexpr (TVisitor::bIsAbstractVisitor)
-	{
-		Visitor.VisitObject(TEXT(""), EmergentType->Type->StaticCast<VClass>().GetName(), [this, &Visitor, EmergentType] {
-			const VCppClassInfo* CppClassInfo = EmergentType->CppClassInfo;
-			for (VShape::FieldsMap::TConstIterator I = EmergentType->Shape->Fields; I; ++I)
-			{
-				FString Key = I->Key->AsString();
-				switch (I->Value.Type)
-				{
-					case EFieldType::Offset:
-					{
-						VRestValue& Value = GetFieldData(*CppClassInfo)[I->Value.Index];
-						::Verse::Visit(Visitor, Value, *Key);
-						break;
-					}
-					case EFieldType::FProperty:
-					{
-						check(I->Value.UProperty->IsA<FVRestValueProperty>());
-						VRestValue& Value = *I->Value.UProperty->ContainerPtrToValuePtr<VRestValue>(GetData(*CppClassInfo));
-						::Verse::Visit(Visitor, Value, *Key);
-						break;
-					}
-					case EFieldType::Constant:
-					{
-						VValue Value = I->Value.Value.Get();
-						::Verse::Visit(Visitor, Value, *Key);
-						break;
-					}
-				}
-			}
-		});
-	}
-	else
-	{
-		VRestValue* Data = GetFieldData(*EmergentType->CppClassInfo);
-		uint64 NumIndexedFields = EmergentType->Shape->NumIndexedFields;
-		Visitor.Visit(Data, Data + NumIndexedFields);
-	}
+	Visitor.Visit(GetFieldData(*EmergentType->CppClassInfo), EmergentType->Shape->NumIndexedFields, TEXT("IndexedFields"));
 }
 
-bool VValueObject::EqualImpl(FAllocationContext Context, VCell* Other, const TFunction<void(VValue, VValue)>& HandlePlaceholder)
+ECompares VValueObject::EqualImpl(FAllocationContext Context, VCell* Other, const TFunction<void(VValue, VValue)>& HandlePlaceholder)
 {
 	if (!IsStruct())
 	{
-		return this == Other;
+		return (this == Other) ? ECompares::Eq : ECompares::Neq;
 	}
 
 	if (!Other->IsA<VObject>())
 	{
-		return false;
+		return ECompares::Neq;
 	}
 
-	const VEmergentType* EmergentType = GetEmergentType();
+	VEmergentType* EmergentType = GetEmergentType();
 	const VEmergentType* OtherEmergentType = Other->GetEmergentType();
 
 	if (EmergentType->Type != OtherEmergentType->Type)
 	{
-		return false;
+		return ECompares::Neq;
 	}
 
 	if (EmergentType->Shape->Fields.Num() != OtherEmergentType->Shape->Fields.Num())
 	{
-		return false;
+		return ECompares::Neq;
 	}
 
 	// TODO: Optimize for when objects share emergent type
 	VObject& OtherObject = Other->StaticCast<VObject>();
 	for (VShape::FieldsMap::TConstIterator It = EmergentType->Shape->Fields; It; ++It)
 	{
-		VValue FieldValue = LoadField(Context, *EmergentType->CppClassInfo, &It->Value);
-		if (!FieldValue)
+		FOpResult Field = LoadField(Context, *EmergentType, &It->Value);
+		if (!Field.IsReturn())
 		{
-			return false;
+			V_DIE_UNLESS(Field.IsError());
+			return ECompares::RuntimeError;
 		}
 
-		if (!VValue::Equal(Context, OtherObject.LoadField(Context, *It.Key().Get()), FieldValue, HandlePlaceholder))
+		FOpResult OtherField = OtherObject.LoadField(Context, *It.Key().Get());
+		if (!OtherField.IsReturn())
 		{
-			return false;
+			V_DIE_UNLESS(Field.IsError());
+			return ECompares::RuntimeError;
+		}
+
+		if (ECompares Cmp = VValue::Equal(Context, OtherField.Value, Field.Value, HandlePlaceholder); Cmp != ECompares::Eq)
+		{
+			return Cmp;
 		}
 	}
-	return true;
+	return ECompares::Eq;
 }
 
 // TODO: Make this (And all other container TypeHash funcs) handle placeholders appropriately
@@ -162,20 +134,23 @@ VValue VValueObject::MeltImpl(FAllocationContext Context)
 	{
 		for (auto It = EmergentType.Shape->CreateFieldsIterator(); It; ++It)
 		{
-			VValue MeltResult = VValue::Melt(Context, LoadField(Context, *EmergentType.CppClassInfo, &It->Value));
+			FOpResult LoadResult = LoadField(Context, EmergentType, &It->Value);
+			V_DIE_UNLESS(LoadResult.IsReturn());
+
+			VValue MeltResult = VValue::Melt(Context, LoadResult.Value);
 			if (MeltResult.IsPlaceholder())
 			{
 				return MeltResult;
 			}
 			FOpResult Result = NewObject.SetField(Context, *It->Key.Get(), MeltResult);
-			V_DIE_UNLESS(Result.Kind == FOpResult::Return);
+			V_DIE_UNLESS(Result.IsReturn());
 		}
 	}
 
 	return VValue(NewObject);
 }
 
-VValue VValueObject::FreezeImpl(FAllocationContext Context)
+FOpResult VValueObject::FreezeImpl(FAllocationContext Context)
 {
 	V_DIE_UNLESS(IsStruct());
 
@@ -191,10 +166,96 @@ VValue VValueObject::FreezeImpl(FAllocationContext Context)
 	VRestValue* TargetData = NewObject.GetFieldData(*EmergentType.CppClassInfo);
 	for (uint64 I = 0; I < NumIndexedFields; ++I)
 	{
-		TargetData[I].Set(Context, VValue::Freeze(Context, Data[I].Get(Context)));
+		FOpResult Result = VValue::Freeze(Context, Data[I].Get(Context));
+		V_DIE_UNLESS(Result.IsReturn()); // Verse objects should always contain valid data.
+		TargetData[I].Set(Context, Result.Value);
 	}
-	return VValue(NewObject);
+	V_RETURN(NewObject);
 }
 
+void VValueObject::SerializeLayout(FAllocationContext Context, VValueObject*& This, FStructuredArchiveVisitor& Visitor)
+{
+	uint32 NumIndexedFields = 0;
+	if (!Visitor.IsLoading())
+	{
+		VEmergentType* EmergentType = This->GetEmergentType();
+		NumIndexedFields = EmergentType->Shape->NumIndexedFields;
+	}
+
+	Visitor.Visit(NumIndexedFields, TEXT("NumIndexedFields"));
+	if (Visitor.IsLoading())
+	{
+		VEmergentType& TrivialEmergentType = GlobalTrivialEmergentType.Get(Context, true);
+		This = new (AllocateCell(Context, StaticCppClassInfo, NumIndexedFields)) VValueObject(Context, TrivialEmergentType);
+		for (uint64 Index = 0; Index < NumIndexedFields; ++Index)
+		{
+			new (This->GetFieldData(StaticCppClassInfo) + Index) VRestValue();
+		}
+	}
+}
+
+void VValueObject::SerializeImpl(FAllocationContext Context, FStructuredArchiveVisitor& Visitor)
+{
+	VClass* Class = nullptr;
+	TArray<TPair<TWriteBarrier<VUniqueString>, TWriteBarrier<VValue>>> Fields;
+	if (!Visitor.IsLoading())
+	{
+		VEmergentType* EmergentType = GetEmergentType();
+		Class = &EmergentType->Type->StaticCast<VClass>();
+		Fields.Reserve(EmergentType->Shape->NumIndexedFields);
+		for (auto It = EmergentType->Shape->CreateFieldsIterator(); It; ++It)
+		{
+			if (It->Value.Type == EFieldType::Offset)
+			{
+				TPair<TWriteBarrier<VUniqueString>, TWriteBarrier<VValue>>& Field = Fields.Emplace_GetRef();
+				Field.Key.Set(Context, *It->Key);
+				Field.Value.Set(Context, GetFieldData(StaticCppClassInfo)[It->Value.Index].Get(Context));
+			}
+		}
+	}
+
+	Visitor.Visit(reinterpret_cast<VCell*&>(Class), TEXT("Class"));
+	int32 NumIndexedFields = Fields.Num();
+	Visitor.Visit(NumIndexedFields, TEXT("NumIndexedFields"));
+	if (Visitor.IsLoading())
+	{
+		Fields.SetNum(NumIndexedFields);
+	}
+	Visitor.Visit(Fields.GetData(), Fields.Num(), TEXT("Fields"));
+	if (Visitor.IsLoading())
+	{
+		TArray<VArchetype::VEntry> Entries;
+		Entries.Reserve(Fields.Num());
+		for (TPair<TWriteBarrier<VUniqueString>, TWriteBarrier<VValue>>& Field : Fields)
+		{
+			Entries.Add(VArchetype::VEntry::Field(Context, *Field.Key, false, false, false, VValue()));
+		}
+		VArchetype& Archetype = VArchetype::New(Context, Entries);
+		Archetype.Class.Set(Context, *Class);
+		Archetype.NextArchetype.Set(Context, Class->GetArchetype());
+
+		VEmergentType& EmergentType = Class->GetOrCreateEmergentTypeForVObject(Context, &StaticCppClassInfo, Archetype);
+		SetEmergentType(Context, &EmergentType);
+		if (Class->IsStruct())
+		{
+			SetIsStruct();
+		}
+		for (TPair<TWriteBarrier<VUniqueString>, TWriteBarrier<VValue>>& Field : Fields)
+		{
+			bool bCreated = CreateField(*Field.Key);
+			V_DIE_UNLESS(bCreated);
+			Verse::FOpResult Result = SetField(Context, *Field.Key, Field.Value.Get());
+			V_DIE_UNLESS(Result.IsReturn());
+		}
+
+		// TODO(FORT-881643): Run the class constructor to initialize new defaulted fields.
+		//
+		// Classes exported from the same package cannot introduce new fields without also
+		// recooking the object, so this only matters for imported classes.
+		//
+		// However, the class constructor is not guaranteed to be invokable by this point.
+		// This guarantee may be simpler to provide for imported classes only.
+	}
+}
 } // namespace Verse
 #endif // WITH_VERSE_VM || defined(__INTELLISENSE__)

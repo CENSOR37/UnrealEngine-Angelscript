@@ -1094,8 +1094,12 @@ void APlayerCameraManager::DisplayDebug(class UCanvas* Canvas, const FDebugDispl
 	const FString BlendStr = FString::Printf(TEXT("   ViewTarget Blend: From %s to %s, time remaining = %f, pct = %f"), *GetNameSafe(ViewTarget.Target), *GetNameSafe(PendingViewTarget.Target), BlendTimeToGo, DurationPct);
 	DisplayDebugManager.DrawString(BlendStr);
 	
+	DisplayDebugManager.DrawString(TEXT("Modifiers:"));
+	const FColor DisabledModifierColor(0xff949494);
 	for (UCameraModifier* Modifier : ModifierList)
 	{
+		DisplayDebugManager.SetDrawColor(Modifier->IsDisabled() ? DisabledModifierColor : FColor::Green);
+		DisplayDebugManager.DrawString(Modifier->GetName());
 		Modifier->DisplayDebug(Canvas, DebugDisplay, YL, YPos);
 	}
 }
@@ -1129,7 +1133,7 @@ TScriptInterface<class ICameraLensEffectInterface> APlayerCameraManager::FindGen
 		const UObject* LensEffectObject = LensEffectInterface.GetObject();
 
 		// we have to use GetMutableDefault here because TScriptInterface cannot handle a const UObject* and requires a non-const qualified pointer.
-		const TScriptInterface<class ICameraLensEffectInterface> OtherEffectDefaultInterface = GetMutableDefault<AActor>(LensEffectEmitterClass);
+		const TScriptInterface<const class ICameraLensEffectInterface> OtherEffectDefaultInterface = GetDefault<AActor>(LensEffectEmitterClass);
 
 		// if the lens effect in our list is valid, and either it treats the requested effect as the same
 		// or if the requested effect would treat our existing lens effect as the same...
@@ -1154,7 +1158,7 @@ TScriptInterface<class ICameraLensEffectInterface> APlayerCameraManager::AddGene
 	{
 		TScriptInterface<class ICameraLensEffectInterface> SpawnedLensEffectInterface = NULL;
 
-		const TScriptInterface<class ICameraLensEffectInterface> DesiredLensEffect_DefaultInterface = GetMutableDefault<AActor>(LensEffectEmitterClass);
+		const TScriptInterface<const class ICameraLensEffectInterface> DesiredLensEffect_DefaultInterface = GetDefault<AActor>(LensEffectEmitterClass);
 		const AActor* DesiredLensEffect_DefaultObject = Cast<AActor>(DesiredLensEffect_DefaultInterface.GetObject());
 
 		if (DesiredLensEffect_DefaultInterface && !DesiredLensEffect_DefaultInterface->ShouldAllowMultipleInstances())
@@ -1218,28 +1222,9 @@ void APlayerCameraManager::ClearCameraLensEffects()
 		}
 	}
 
-	// empty the array.  unnecessary, since destruction will call RemoveCameraLensEffect,
+	// empty the array.  unnecessary, since destruction will call RemoveGenericCameraLensEffect,
 	// but this gets it done in one fell swoop.
 	CameraLensEffects.Empty();
-}
-
-AEmitterCameraLensEffectBase* APlayerCameraManager::FindCameraLensEffect(TSubclassOf<AEmitterCameraLensEffectBase> LensEffectEmitterClass)
-{
-	static_assert(TIsDerivedFrom<AEmitterCameraLensEffectBase, ICameraLensEffectInterface>::IsDerived, "Unexpected: AEmitterCameraLensEffectBase does not implement ICameraLensEffectInterface! Partial engine merge?");
-	return CastChecked<AEmitterCameraLensEffectBase>(FindGenericCameraLensEffect(LensEffectEmitterClass).GetObject(), ECastCheckedType::NullAllowed);
-}
-
-AEmitterCameraLensEffectBase* APlayerCameraManager::AddCameraLensEffect(TSubclassOf<AEmitterCameraLensEffectBase> LensEffectEmitterClass)
-{
-	static_assert(TIsDerivedFrom<AEmitterCameraLensEffectBase, ICameraLensEffectInterface>::IsDerived, "Unexpected: AEmitterCameraLensEffectBase does not implement ICameraLensEffectInterface! Partial engine merge?");
-	return CastChecked<AEmitterCameraLensEffectBase>(AddGenericCameraLensEffect(LensEffectEmitterClass).GetObject(), ECastCheckedType::NullAllowed);
-}
-
-void APlayerCameraManager::RemoveCameraLensEffect(AEmitterCameraLensEffectBase* Emitter)
-{
-	static_assert(TIsDerivedFrom<AEmitterCameraLensEffectBase, ICameraLensEffectInterface>::IsDerived, "Unexpected: AEmitterCameraLensEffectBase does not implement ICameraLensEffectInterface! Partial engine merge?");
-	TScriptInterface<ICameraLensEffectInterface> LensEffect{Emitter};
-	RemoveGenericCameraLensEffect(LensEffect);
 }
 
 /** ------------------------------------------------------------
@@ -1528,7 +1513,7 @@ void FTViewTarget::CheckViewTarget(APlayerController* OwningController)
 				if (AController* PlayerStateOwner = Cast<AController>(PlayerState->GetOwner()))
 				{
 					AActor* PlayerStateViewTarget = PlayerStateOwner->GetPawn();
-					if( IsValid(PlayerStateViewTarget) )
+					if (IsValid(OwningController) && IsValid(PlayerStateViewTarget))
 					{
 						OwningController->PlayerCameraManager->AssignViewTarget(PlayerStateViewTarget, *this);
 					}
@@ -1545,7 +1530,7 @@ void FTViewTarget::CheckViewTarget(APlayerController* OwningController)
 		}
 	}
 
-	if (!IsValid(Target))
+	if (IsValid(OwningController) && !IsValid(Target))
 	{
 		if (OwningController->GetPawn() && !OwningController->GetPawn()->IsPendingKillPending() )
 		{

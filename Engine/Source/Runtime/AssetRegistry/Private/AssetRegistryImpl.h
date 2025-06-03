@@ -8,16 +8,27 @@
 #include "AssetRegistry/IAssetRegistry.h"
 #include "AssetRegistry/PathTree.h"
 #include "Containers/RingBuffer.h"
+#include "Containers/Map.h"
+#include "Containers/Set.h"
 #include "HAL/CriticalSection.h"
 #include "Math/NumericLimits.h"
+#include "Misc/Optional.h"
+#include "Misc/TransactionallySafeRWLock.h"
+#include "Misc/ScopeRWLock.h"
 #include "ModuleDescriptor.h"
 #include "PackageDependencyData.h"
 #include "Templates/Function.h"
 #include "Templates/UniquePtr.h"
 
+#include <atomic>
+
 // Disable premade asset registry until the target specifies it in UBT
-#ifndef ASSETREGISTRY_ENABLE_PREMADE_REGISTRY_IN_EDITOR
-#define ASSETREGISTRY_ENABLE_PREMADE_REGISTRY_IN_EDITOR 0
+#ifdef ASSETREGISTRY_ENABLE_PREMADE_REGISTRY_IN_EDITOR
+#error "Please use ASSETREGISTRY_FORCE_PREMADE_REGISTRY_IN_EDITOR instead of ASSETREGISTRY_ENABLE_PREMADE_REGISTRY_IN_EDITOR"
+#endif
+
+#ifndef ASSETREGISTRY_FORCE_PREMADE_REGISTRY_IN_EDITOR
+#define ASSETREGISTRY_FORCE_PREMADE_REGISTRY_IN_EDITOR 0
 #endif
 
 class FDependsNode;
@@ -33,9 +44,11 @@ namespace UE::AssetRegistry::Impl { struct FInitializeContext; }
 namespace UE::AssetRegistry::Impl { struct FScanPathContext; }
 namespace UE::AssetRegistry::Impl { struct FTickContext; }
 namespace UE::AssetRegistry::Impl { struct FClassInheritanceContext; }
-namespace UE::AssetRegistry { template<typename TScopeLockType> class TRWScopeLockWithPriority; }
-namespace UE::AssetRegistry { using FInterfaceReadScopeLock = TRWScopeLockWithPriority<FReadScopeLock>; }
-namespace UE::AssetRegistry { using FInterfaceWriteScopeLock = TRWScopeLockWithPriority<FWriteScopeLock>; }
+namespace UE::AssetRegistry::Private { class FRWLockWithPriority; }
+namespace UE::AssetRegistry::Private { using FInterfaceRWLock = FRWLockWithPriority; }
+namespace UE::AssetRegistry { template <typename TScopeLockType> class TRWScopeLockWithPriority; }
+namespace UE::AssetRegistry { using FInterfaceReadScopeLock = TRWScopeLockWithPriority<UE::TReadScopeLock<Private::FRWLockWithPriority>>; }
+namespace UE::AssetRegistry { using FInterfaceWriteScopeLock = TRWScopeLockWithPriority<UE::TWriteScopeLock<Private::FRWLockWithPriority>>; }
 namespace UE::AssetRegistry { using FInterfaceRWScopeLock = class FRWScopeLockWithPriority; }
 
 #if WITH_EDITOR
@@ -84,15 +97,44 @@ namespace Private
 	 *  to work correctly it must be used with the associated TPriorityScopeLock types 
 	 *  (TScopeLockWithPriority and FRWScopeLockWithPriority)
 	 */
-	class FRWLockWithPriority : public FRWLock
+	class FRWLockWithPriority
 	{
 	public:
-		bool HasWaiters() const { return HighPriorityWaitersCount.load(std::memory_order_relaxed) > 0; }
+		FORCEINLINE void WriteLock()
+		{
+			Mutex.WriteLock();
+		}
+
+		FORCEINLINE void WriteUnlock()
+		{
+			Mutex.WriteUnlock();
+		}
+
+		FORCEINLINE void ReadLock()
+		{
+			Mutex.ReadLock();
+		}
+
+		FORCEINLINE void ReadUnlock()
+		{
+			Mutex.ReadUnlock();
+		}
+
+		bool HasWaiters() const 
+		{
+			bool Result;
+			UE_AUTORTFM_OPEN
+			{
+				Result = HighPriorityWaitersCount.load(std::memory_order_relaxed) > 0; 
+			};
+			return Result;
+		}
 	
 	private:
 		friend FInterfaceReadScopeLock;
 		friend FInterfaceWriteScopeLock;
 		friend FInterfaceRWScopeLock;
+		FTransactionallySafeRWLock Mutex;
 		std::atomic<int32> HighPriorityWaitersCount;
 	};
 
@@ -101,8 +143,6 @@ namespace Private
 		PriorityLow,
 		PriorityHigh
 	};
-
-	using FInterfaceRWLock = FRWLockWithPriority;
 } // namespace Private within namespace UE::AssetRegistry
 
 namespace Impl
@@ -226,6 +266,9 @@ public:
 	/** Construct the AssetRegistryImpl, including initial scans if applicable. */
 	void Initialize(Impl::FInitializeContext& Context);
 
+	/** Event for when duplicated assets are found and needs to be resolved */
+	IAssetRegistry::FAssetCollisionEvent& OnAssetCollision_Private();
+
 	// Helpers for functions of the same name from UAssetRegistryImpl
 
 
@@ -251,9 +294,8 @@ public:
 		FAssetRegistryState::EInitializationMode Mode = FAssetRegistryState::EInitializationMode::Append, bool bEmitAssetEvents = false);
 	void GetAllocatedSize(bool bLogDetailed, SIZE_T& StateSize, SIZE_T& StaticSize, SIZE_T& SearchSize) const;
 	bool IsLoadingAssets() const;
-	void SetManageReferences(const TMultiMap<FAssetIdentifier, FAssetIdentifier>& ManagerMap,
-		bool bClearExisting, UE::AssetRegistry::EDependencyCategory RecurseType,
-		TSet<FDependsNode*>& ExistingManagedNodes, IAssetRegistry::ShouldSetManagerPredicate ShouldSetManager);
+	bool IsGathering() const;
+	void SetManageReferences(FSetManageReferencesContext& Context);
 	bool SetPrimaryAssetIdForObjectPath(Impl::FEventContext& EventContext, const FSoftObjectPath& ObjectPath, FPrimaryAssetId PrimaryAssetId);
 	bool ResolveRedirect(const FString& InPackageName, FString& OutPackageName) const;
 #if WITH_EDITOR
@@ -334,8 +376,8 @@ public:
 		bool& bOutHadActivity);
 	/** Add a watch on a directory that to modify data for a package whenever packages in the directory are modified. */
 	void AddDirectoryReferencer(FName PackageName, const FString& DirectoryLocalPathOrLongPackageName);
-	/** Remove all directory watches for PackageName. */
-	void RemoveDirectoryReferencer(FName PackageName);
+	/** Set the directories watched by PackageName. Removes previous list, call with empty array to clear. */
+	void SetDirectoriesWatchedByPackage(FName PackageName, TConstArrayView<FString> Directories);
 
 	/** Called when new gatherer is registered. Requires subsequent call to RebuildAssetDependencyGathererMapIfNeeded */
 	void OnAssetDependencyGathererRegistered() { bRegisteredDependencyGathererClassesDirty = true; }
@@ -364,6 +406,7 @@ public:
 	bool IsTempCachingEnabled() const { return bIsTempCachingEnabled; }
 	bool IsTempCachingAlwaysEnabled() const { return bIsTempCachingAlwaysEnabled; }
 	bool IsInitialSearchStarted() const { return bInitialSearchStarted; }
+	bool IsAdditionalMountSearchInProgress() const { return bAdditionalMountSearchInProgress.load(std::memory_order_relaxed); }
 	bool IsSearchAllAssets() const { return bSearchAllAssets; }
 	Impl::FClassInheritanceBuffer& GetTempCachedInheritanceBuffer() { return TempCachedInheritanceBuffer; }
 	uint64 GetSavedGeneratorClassesVersionNumber() const { return SavedGeneratorClassesVersionNumber; }
@@ -412,6 +455,9 @@ public:
 #endif
 private:
 
+	/** The delegate to execute when an asset collision is detected */
+	IAssetRegistry::FAssetCollisionEvent AssetCollisionEvent;
+
 	/**
 	 * Enumerate all AssetData in memory and in the State that match the given path.
 	 * The returned AssetData for objects present in memory have no AssetRegistryTags calculated
@@ -437,7 +483,8 @@ private:
 	void AssetSearchDataGathered(Impl::FEventContext& EventContext,
 		TMultiMap<FName, TUniquePtr<FAssetData>>& AssetResults, 
 		TMultiMap<FName, TUniquePtr<FAssetData>>& OutDeferredResults,\
-		Impl::FInterruptionContext& InOutInterruptionContext);
+		Impl::FInterruptionContext& InOutInterruptionContext,
+		TOptional<TSet<FString>>& MountPointsForVerifyAfterGather);
 	/** Validate assets gathered from disk before adding them to the AssetRegistry. */
 	bool ShouldSkipGatheredAsset(FAssetData& AssetData);
 
@@ -445,12 +492,15 @@ private:
 	 * Called every tick when data is retrieved by the background path search.
 	 * If TickStartTime is < 0, the entire list of gathered assets will be cached. Also used in sychronous searches
 	 */
-	void PathDataGathered(Impl::FEventContext& EventContext, TRingBuffer<FString>& PathResults, Impl::FInterruptionContext& InOutInterruptionContext);
+	void PathDataGathered(Impl::FEventContext& EventContext, TRingBuffer<FString>& PathResults,
+		Impl::FInterruptionContext& InOutInterruptionContext,
+		TOptional<TSet<FString>>& MountPointsForVerifyAfterGather);
 
 	/** Called every tick when data is retrieved by the background dependency search */
 	void DependencyDataGathered(TMultiMap<FName, FPackageDependencyData>& DependsResults, 
-		TMultiMap<FName, FPackageDependencyData>& OutDeferredDependencyResults,	TSet<FName>* OutPackagesNeedingDependencyCalculation, 
-		Impl::FInterruptionContext& InOutInterruptionContext);
+		TMultiMap<FName, FPackageDependencyData>& OutDeferredDependencyResults,
+		TSet<FName>* OutPackagesNeedingDependencyCalculation, Impl::FInterruptionContext& InOutInterruptionContext,
+		TOptional<TSet<FString>>& MountPointsForVerifyAfterGather);
 
 	/** Called every tick when data is retrieved by the background search for cooked packages that do not contain asset data */
 	void CookedPackageNamesWithoutAssetDataGathered(Impl::FEventContext& EventContext, 
@@ -482,9 +532,6 @@ private:
 	 */
 	bool TryPostLoadAssetRegistryTags(FAssetData* AssetData);
 
-	/** Update Redirect collector with redirects loaded from asset registry */
-	void UpdateRedirectCollector();
-
 	/** If new gatherers were registered, this call will refresh the mapping */
 	void RebuildAssetDependencyGathererMapIfNeeded();
 #endif // WITH_EDITOR
@@ -508,6 +555,7 @@ private:
 	/** Add MountPoints of all AssetDatas currently registered in this->State to the list of PersistentMountPoints. */
 	void UpdatePersistentMountPoints();
 	void OnInitialSearchCompleted(Impl::FEventContext& EventContext);
+	void OnAdditionalMountSearchCompleted(Impl::FEventContext& EventContext);
 
 	/** This function is not called and, currently, will always return 'true'. See the commented out call in
 	 *	FAssetDataGatherer::TickInternal for further details on how it could be used. 
@@ -562,7 +610,7 @@ private:
 	TUniquePtr<FAssetDataGatherer> GlobalGatherer;
 
 	/** Lists of results from the gatherer thread that are waiting to get processed */
-	FAssetDataGatherer::FResults BackgroundResults;
+	UE::AssetDataGather::FResults BackgroundResults;
 
 	/** Assets and dependencies that are not ready for processing because they can't yet run PostLoadAssetRegistrytags */
 	TMultiMap<FName, TUniquePtr<FAssetData>> DeferredAssets;
@@ -588,12 +636,18 @@ private:
 
 	/** Time the initial async search was started */
 	double InitialSearchStartTime = 0.0f;
+	/** Time the additional mount async search was started */
+	double AdditionalMountSearchStartTime = 0.0f;
 	/** Flag to indicate if we used an initial async search */
 	bool bInitialSearchStarted;
 	/** Flag to indicate if the initial background search has completed. All access are relaxed because
 	 *  the actual search data can only be accessed under a proper lock.
 	 */
 	std::atomic<bool> bInitialSearchCompleted;
+	/** Flag to indicate if an additional mount background search has started after the initial search.
+	 * All access are relaxed because the actual search data can only be accessed under a proper lock.
+	 */
+	std::atomic<bool> bAdditionalMountSearchInProgress;
 	/**
 	 * Flag to indicate PreloadingComplete; finishing the background search is blocked until preloading complete
 	 * because preloading can add assets.
@@ -648,8 +702,13 @@ private:
 	/** The set of object paths that have had their disk cache updated from the in memory version */
 	TSet<FSoftObjectPath> AssetDataObjectPathsUpdatedOnLoad;
 
-	/** A map from directoryname to packagename of Packages that have CalculatedDependencies on packages in the directory. */
-	TMultiMap<FString, FName> DirectoryReferencers;
+	/**
+	 * A bidirectional map of which directories are watched by which packages for CalculatedDependencies. When a
+	 * directory updates we need to rerun CalculatedDependencies for every package watching the directory. When a
+	 * package runs CalculatedDependencies, we need to clear all of its watched files.
+	 */
+	TMap<FString, TSet<FName>> PackagesWatchingDirectory;
+	TMap<FName, TArray<FString>> DirectoriesWatchedByPackage;
 
 	/**
 	 * Number of times during the startup scan that TickOnBackgroundThread was interrupted by a request for the
@@ -670,8 +729,10 @@ private:
 	TSet<FTopLevelAssetPath> SkipCookedClasses;
 #endif
 	UE::AssetRegistry::Premade::FAsyncConsumer AsyncConsumer;
-	friend struct UE::AssetRegistry::Premade::FAsyncConsumer;
-	friend struct Impl::FClassInheritanceContext;
+	friend UE::AssetRegistry::Premade::FAsyncConsumer;
+	friend UE::AssetRegistry::Impl::FClassInheritanceContext;
+	friend UE::AssetRegistry::Impl::FTickContext;
+
 };
 
 namespace Impl
@@ -702,6 +763,7 @@ struct FEventContext
 	bool bFileLoadedEventBroadcast = false;
 	bool bScanStartedEventBroadcast = false;
 	bool bHasSentFileLoadedEventBroadcast = false;
+	bool bKnownGathersCompleteEventBroadcast = false;
 
 	/** Remove all stored events */
 	void Clear();
@@ -765,18 +827,69 @@ typedef TFunctionRef<void(const TRingBuffer<FName>&)> FVerseFilesFoundCallback;
 /** Input and output variables for the TickGatherer function. */
 struct FTickContext
 {
-	FTickContext(Impl::FEventContext& InEventContext, Impl::FClassInheritanceContext& InInheritanceContext)
-		: EventContext(InEventContext)
-		, InheritanceContext(InInheritanceContext)
-	{
-	}
+public:
+	FTickContext(FAssetRegistryImpl& InGuardedData, Impl::FEventContext& InEventContext,
+		Impl::FClassInheritanceContext& InInheritanceContext);
+
+	/** Start the timer to measure time spent in the current call to TickGatherer, if not already started. */
+	void LazyStartTimer();
+	/**
+	 * Record the time that was spent in the current call to TickGatherer onto the metric for it on GuardedData, if
+	 * LazyStartTimer has been called and RecordTimer has not already been called.
+	 */
+	void RecordTimer();
+
+	/**
+	 * Return progress-bar metric for how many elements remain in the various lists of work to do. A portion of this
+	 * calculation is cached (the GetNumGatherFromDiskPending) and it will not get the most up to date data until
+	 * SetNumGatherFromDiskPendingDirty is called.
+	 */
+	int32 GetNumPending();
+	/**
+	 * Return the portion of GetNumPending that is handled during gathering from disk; does not include the
+	 * calculations that we do once the gather from disk is done. This function is cached, it does not redo the
+	 * calculation until SetNumPendingDirty is called.
+	 */
+	int32 GetNumGatherFromDiskPending();
+	/** Invalidate the cache in GetNumGatherFromDiskPending  */
+	void SetNumGatherFromDiskPendingDirty();
+	/** Run the expression to calculate the value used in GetNumGatherFromDiskPending. */
+	int32 CalculateNumGatherFromDiskPending();
+
+	/**
+	 * Store the result of TickGatherer in the AssetRegistry's status variable and send the progress event.
+	 * Returns the input Status so it can be used in a return line.
+	 */
+	EGatherStatus SetIntermediateStatus(EGatherStatus Status);
+	/**
+	 * Calculate the result of TickGatherer from the current gather data on the TickContext and call
+	 * SetIntermediateStatus. Returns the input Status so it can be used in a return line.
+	 */
+	EGatherStatus UpdateIntermediateStatus();
+
+
+	void RunAssetSearchDataGathered(TMultiMap<FName, TUniquePtr<FAssetData>>& InAssetResults,
+		TMultiMap<FName, TUniquePtr<FAssetData>>& OutDeferredAssetResults);
+	void RunDependencyDataGathered(TMultiMap<FName, FPackageDependencyData>& DependenciesToProcess,
+		TMultiMap<FName, FPackageDependencyData>& OutDeferredDependencies,
+		TSet<FName>* OutPackagesNeedingDependencyCalculation);
+
+public:
+	UE::AssetDataGather::FResultContext ResultContext;
 	Impl::FInterruptionContext InterruptionContext;
+	FAssetRegistryImpl& GuardedData;
 	Impl::FEventContext& EventContext;
 	Impl::FClassInheritanceContext& InheritanceContext;
 	TOptional<FAssetsFoundCallback> AssetsFoundCallback;
 	TOptional<FVerseFilesFoundCallback> VerseFilesFoundCallback;
+	TOptional<TSet<FString>> MountPointsForVerifyAfterGather;
+	double TimingStartTime = -1.;
+	int32 NumGatherFromDiskPending = 0;
 	bool bHandleCompletion = false;
 	bool bHandleDeferred = false;
+	bool bNumGatherFromDiskPendingDirty = true;
+	bool bHadAssetsToProcess = false;
+	bool bIsInGameThread = false;
 };
 
 } // namespace Impl within namespace UE::AssetRegistry
@@ -827,6 +940,9 @@ void PrioritizeAssetInstall(const FAssetData& AssetData);
  */
 bool ReadAssetFile(FPackageReader& PackageReader, IAssetRegistry::FLoadPackageRegistryData& InOutData);
 
+/** If InOutMountPoints is not already set, sets it and reads mount points into it from FPackageName. */
+void InitializeMountPoints(TOptional<TSet<FString>>& InOutMountPoints);
+
 /**
  * Returns true if path belongs to one of the mount points provided
  *
@@ -860,11 +976,21 @@ void EnumerateMemoryAssets(const FARCompiledFilter& InFilter, TSet<FName>& OutPa
 
 } // namespace Utils within namespace UE::AssetRegistry
 
+// Normalization functions for paths. We require that normalized paths are case-insensitively string-identical for the same input
+// path specification. e.g. all slashes must be replaced with forward-slashes. Special case: a leading \\ is left unreplaced,
+// so //share will be seen as different than \\share.
+FString CreateStandardFilename(const FString& InFilename);
+
+} // namespace UE::AssetRegistry
+
 
 ///////////////////////////////////////////////////////
 // Inline implementations
 ///////////////////////////////////////////////////////
 
+
+namespace UE::AssetRegistry
+{
 
 #if WITH_EDITOR
 inline uint32& FAssetRegistryImpl::GetBackgroundTickInterruptionsCount()
@@ -882,6 +1008,5 @@ inline void FAssetRegistryImpl::SetGameThreadTakeOverGatherEachTick(bool bValue)
 	bGameThreadTakeOverGatherEachTick.store(bValue, std::memory_order_relaxed);
 }
 #endif
-
 
 } // namespace UE::AssetRegistry

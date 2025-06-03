@@ -21,6 +21,7 @@ LandscapeEdit.h: Classes for the editor to access to Landscape data
 
 #if WITH_EDITOR
 #include "Containers/ArrayView.h"
+#include "LandscapeTextureHash.h"
 #endif
 
 #include "Landscape.h"
@@ -29,10 +30,10 @@ class ULandscapeComponent;
 class ULandscapeInfo;
 class ULandscapeLayerInfoObject;
 
-#define MAX_LANDSCAPE_LOD_DISTANCE_FACTOR 10.f
+
+#define MAX_LANDSCAPE_LOD_DISTANCE_FACTOR UE_DEPRECATED_MACRO(5.6, "MAX_LANDSCAPE_LOD_DISTANCE_FACTOR has been deprecated because it is no longer necessary") 10.f
 
 #if WITH_EDITOR
-
 
 /** Landscape EdMode Interface (used by ALandscape in Editor mode to access EdMode properties) */
 class ILandscapeEdModeInterface
@@ -40,7 +41,7 @@ class ILandscapeEdModeInterface
 public:
 	virtual void PostUpdateLayerContent() = 0;
 	virtual ELandscapeToolTargetType GetLandscapeToolTargetType() const = 0;
-	virtual const FLandscapeLayer* GetLandscapeSelectedLayer() const = 0;
+	virtual const ULandscapeEditLayerBase* GetLandscapeSelectedLayer() const = 0;
 	virtual ULandscapeLayerInfoObject* GetSelectedLandscapeLayerInfo() const = 0;
 	virtual void OnCanHaveLayersContentChanged() = 0;
 };
@@ -54,7 +55,7 @@ struct FLandscapeTextureDataInfo
 		bool bFull;
 	};
 
-	FLandscapeTextureDataInfo(UTexture2D* InTexture, bool bShouldDirtyPackage);
+	FLandscapeTextureDataInfo(UTexture2D* InTexture, bool bShouldDirtyPackage, ELandscapeTextureUsage TextureUsage = ELandscapeTextureUsage::Unknown, ELandscapeTextureType TextureType = ELandscapeTextureType::Unknown);
 	virtual ~FLandscapeTextureDataInfo();
 
 	// returns true if we need to block on the render thread before unlocking the mip data
@@ -113,6 +114,8 @@ struct FLandscapeTextureDataInfo
 private:
 	UTexture2D* Texture;
 	TArray<FMipInfo> MipInfo;
+	ELandscapeTextureUsage TextureUsage = ELandscapeTextureUsage::Unknown;
+	ELandscapeTextureType TextureType = ELandscapeTextureType::Unknown;
 };
 
 struct FLandscapeTextureDataInterface

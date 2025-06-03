@@ -7,9 +7,9 @@
 
 # if !defined(UE_TRACE_METADATA_ENABLED)
 	#if !IS_PROGRAM
-		#define	UE_TRACE_METADATA_ENABLED UE_TRACE_ENABLED
+		#define UE_TRACE_METADATA_ENABLED UE_TRACE_ENABLED
 	#else
-		#define	UE_TRACE_METADATA_ENABLED 0
+		#define UE_TRACE_METADATA_ENABLED 0
 	#endif
 #endif //defined(UE_TRACE_METADATA_ENABLED
 
@@ -54,7 +54,7 @@ public:
  * A scope to push/pop data on the metadata stack.
  */
 #define UE_TRACE_METADATA_SCOPE(ScopeName, ChannelExpr) \
-	UE_TRACE_LOG_SCOPED(Metadata, ScopeName, ChannelExpr)
+	UE_TRACE_LOG_SCOPED(Metadata, ScopeName, MetadataChannel | ChannelExpr)
 
 /**
  * Temporarily clears the current metadata stack and starts a new one. When this scope is exited the previous
@@ -98,7 +98,7 @@ private:
 #define UE_TRACE_METADATA_EVENT_BEGIN(ScopeName, ...)
 #define UE_TRACE_METADATA_EVENT_FIELD(Type, Name)
 #define UE_TRACE_METADATA_EVENT_END()
-#define UE_TRACE_METADATA_SCOPE(ScopeName)
+#define UE_TRACE_METADATA_SCOPE(ScopeName, ChannelExpr)
 
 #define UE_TRACE_METADATA_CLEAR_SCOPE()
 #define UE_TRACE_METADATA_SAVE_STACK() 0

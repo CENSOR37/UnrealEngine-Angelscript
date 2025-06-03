@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "UbaProcessStartInfoHolder.h"
+#include "UbaConfig.h"
 
 namespace uba
 {
@@ -12,7 +13,6 @@ namespace uba
 			return false;
 
 		const tchar* argsBegin = argumentsStr.c_str();
-		const tchar* argsEnd = argsBegin + argumentsStr.size();
 
 		// Check if application is repeated as first argument, in that case consume it
 		const tchar* firstArgBegin = argsBegin;
@@ -26,6 +26,19 @@ namespace uba
 			firstArgEnd = TStrchr(firstArgBegin, ' ');
 		if (!firstArgEnd)
 			return false;
+		return InternalExpand(firstArgBegin, firstArgEnd);
+	#else
+		return false;
+	#endif
+	}
+
+	UBA_NOINLINE bool ProcessStartInfoHolder::InternalExpand(const tchar* firstArgBegin, const tchar* firstArgEnd)
+	{
+		// Separate function to hide away large stack object
+	#if PLATFORM_WINDOWS
+		const tchar* argsBegin = argumentsStr.c_str();
+		const tchar* argsEnd = argsBegin + argumentsStr.size();
+
 		StringBuffer<32*1024> commands;
 		commands.Append(firstArgBegin, firstArgEnd - firstArgBegin);
 		if (commands.Contains(application))
@@ -42,10 +55,10 @@ namespace uba
 		while (argsBegin && *argsBegin == ' ')
 			++argsBegin;
 
-		if (*argsBegin == '/') // Unknown switch, don't try to expand cmd
+		if (argsBegin && *argsBegin == '/') // Unknown switch, don't try to expand cmd
 			return false;
 
-		if (*argsBegin == '\"')
+		if (argsBegin && *argsBegin == '\"')
 		{
 			++argsBegin;
 			--argsEnd;
@@ -123,5 +136,32 @@ namespace uba
 		}
 	#endif
 		return false;
+	}
+
+	void ProcessStartInfoHolder::Apply(const Config& config, const uba::tchar* configTable)
+	{
+		const ConfigTable* tablePtr = config.GetTable(configTable);
+		if (!tablePtr)
+			return;
+		const ConfigTable& table = *tablePtr;
+		if (table.GetValueAsString(applicationStr, TC("Application")))
+			application = applicationStr.c_str();
+		if (table.GetValueAsString(argumentsStr, TC("Arguments")))
+			arguments = argumentsStr.c_str();
+		if (table.GetValueAsString(workingDirStr, TC("WorkingDir")))
+			workingDir = workingDirStr.c_str();
+		if (table.GetValueAsString(descriptionStr, TC("Description")))
+			description = descriptionStr.c_str();
+		if (table.GetValueAsString(logFileStr, TC("LogFile")))
+			logFile = logFileStr.c_str();
+		if (table.GetValueAsString(breadcrumbsStr, TC("Breadcrumbs")))
+			breadcrumbs = breadcrumbsStr.c_str();
+
+		table.GetValueAsU32(priorityClass, TC("PriorityClass"));
+		table.GetValueAsBool(trackInputs, TC("TrackInputs"));
+		table.GetValueAsBool(useCustomAllocator, TC("UseCustomAllocator"));
+		table.GetValueAsBool(writeOutputFilesOnFail, TC("WriteOutputFilesOnFail"));
+		table.GetValueAsBool(startSuspended, TC("StartSuspended"));
+		table.GetValueAsU64(rootsHandle, TC("RootsHandle"));
 	}
 }

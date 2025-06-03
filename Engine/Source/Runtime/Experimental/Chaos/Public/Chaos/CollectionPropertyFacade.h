@@ -18,7 +18,7 @@ namespace Chaos::Softs
 		Animatable = 1 << 1,  /** Whether this property needs to be set at every frame. This flag is ignored when the Intrinsic flag is also set. */
 		Legacy = 1 << 2,  /** Whether this property has been set by a legacy system predating the property collection. Can be useful for overriding/upgrading some properties post conversion. */
 		Interpolable = 1 << 3,  /** Whether this property can be interpolated. Used to allow interpolation when merging float properties */
-		Intrinsic = 1 << 4,  /** Whether this property is intrinsically built into the simulated object model, rather than affecting the simulation itself (see Animatable in this case). Changing this property requires a re-construction of the simulated object model to be effective. Implies non Animatable. */
+		Intrinsic = 1 << 4,  /** Whether this property is intrinsically built into the simulated object model, rather than only affecting the simulation itself (see Animatable in this case). Changing this property requires a re-construction of the simulated object model to be fully effective. */
 		//~ Add new flags above this line
 		StringDirty = 1 << 6,  /** Whether this property's string has changed and needs to be updated at the next frame. */
 		Dirty = 1 << 7  /** Whether this property's value has changed and needs to be updated at the next frame. */
@@ -82,7 +82,7 @@ namespace Chaos::Softs
 		ECollectionPropertyFlags GetFlags(int32 KeyIndex) const { return (ECollectionPropertyFlags)FlagsArray[KeyIndex]; }
 
 		bool IsEnabled(int32 KeyIndex) const { return HasAnyFlags(KeyIndex, ECollectionPropertyFlags::Enabled); }
-		bool IsAnimatable(int32 KeyIndex) const { return HasAnyFlags(KeyIndex, ECollectionPropertyFlags::Animatable) && !HasAnyFlags(KeyIndex, ECollectionPropertyFlags::Intrinsic); }
+		bool IsAnimatable(int32 KeyIndex) const { return HasAnyFlags(KeyIndex, ECollectionPropertyFlags::Animatable); }
 		bool IsLegacy(int32 KeyIndex) const { return HasAnyFlags(KeyIndex, ECollectionPropertyFlags::Legacy); }
 		bool IsIntrinsic(int32 KeyIndex) const { return HasAnyFlags(KeyIndex, ECollectionPropertyFlags::Intrinsic); }
 		bool IsStringDirty(int32 KeyIndex) const { return HasAnyFlags(KeyIndex, ECollectionPropertyFlags::StringDirty); }
@@ -551,76 +551,76 @@ namespace Chaos::Softs
 // Use this macro to add shorthands for property getters and direct access through the declared key index
 #define UE_CHAOS_DECLARE_PROPERTYCOLLECTION_NAME(PropertyName, Type) \
 	UE_CHAOS_DECLARE_INDEXLESS_PROPERTYCOLLECTION_NAME(PropertyName, Type) \
-	Type GetLow##PropertyName(const FCollectionPropertyConstFacade& PropertyCollection) const \
+	Type GetLow##PropertyName(const FCollectionPropertyConstFacade& InPropertyCollection) const \
 	{ \
-		checkSlow(PropertyName##Index == PropertyCollection.GetKeyIndex(PropertyName##Name.ToString())); \
+		checkSlow(PropertyName##Index == InPropertyCollection.GetKeyIndex(PropertyName##Name.ToString())); \
 		checkf(PropertyName##Index != INDEX_NONE, TEXT("The default value getter that sets the property index must be called once prior to calling this function.")); \
-		return PropertyCollection.GetLowValue<Type>(PropertyName##Index); \
+		return InPropertyCollection.GetLowValue<Type>(PropertyName##Index); \
 	} \
-	Type GetHigh##PropertyName(const FCollectionPropertyConstFacade& PropertyCollection) const \
+	Type GetHigh##PropertyName(const FCollectionPropertyConstFacade& InPropertyCollection) const \
 	{ \
-		checkSlow(PropertyName##Index == PropertyCollection.GetKeyIndex(PropertyName##Name.ToString())); \
+		checkSlow(PropertyName##Index == InPropertyCollection.GetKeyIndex(PropertyName##Name.ToString())); \
 		checkf(PropertyName##Index != INDEX_NONE, TEXT("The default value getter that sets the property index must be called once prior to calling this function.")); \
-		return PropertyCollection.GetHighValue<Type>(PropertyName##Index); \
+		return InPropertyCollection.GetHighValue<Type>(PropertyName##Index); \
 	} \
-	TPair<Type, Type> GetWeighted##PropertyName(const FCollectionPropertyConstFacade& PropertyCollection) const \
+	TPair<Type, Type> GetWeighted##PropertyName(const FCollectionPropertyConstFacade& InPropertyCollection) const \
 	{ \
-		checkSlow(PropertyName##Index == PropertyCollection.GetKeyIndex(PropertyName##Name.ToString())); \
+		checkSlow(PropertyName##Index == InPropertyCollection.GetKeyIndex(PropertyName##Name.ToString())); \
 		checkf(PropertyName##Index != INDEX_NONE, TEXT("The default value getter that sets the property index must be called once prior to calling this function.")); \
-		return PropertyCollection.GetWeightedValue<Type>(PropertyName##Index); \
+		return InPropertyCollection.GetWeightedValue<Type>(PropertyName##Index); \
 	} \
-	FVector2f GetWeightedFloat##PropertyName(const FCollectionPropertyConstFacade& PropertyCollection) const \
+	FVector2f GetWeightedFloat##PropertyName(const FCollectionPropertyConstFacade& InPropertyCollection) const \
 	{ \
-		checkSlow(PropertyName##Index == PropertyCollection.GetKeyIndex(PropertyName##Name.ToString())); \
+		checkSlow(PropertyName##Index == InPropertyCollection.GetKeyIndex(PropertyName##Name.ToString())); \
 		checkf(PropertyName##Index != INDEX_NONE, TEXT("The default value getter that sets the property index must be called once prior to calling this function.")); \
-		return PropertyCollection.GetWeightedFloatValue(PropertyName##Index); \
+		return InPropertyCollection.GetWeightedFloatValue(PropertyName##Index); \
 	} \
-	Type Get##PropertyName(const FCollectionPropertyConstFacade& PropertyCollection) const \
+	Type Get##PropertyName(const FCollectionPropertyConstFacade& InPropertyCollection) const \
 	{ \
-		checkSlow(PropertyName##Index == PropertyCollection.GetKeyIndex(PropertyName##Name.ToString())); \
+		checkSlow(PropertyName##Index == InPropertyCollection.GetKeyIndex(PropertyName##Name.ToString())); \
 		checkf(PropertyName##Index != INDEX_NONE, TEXT("The default value getter that sets the property index must be called once prior to calling this function.")); \
-		return PropertyCollection.GetValue<Type>(PropertyName##Index); \
+		return InPropertyCollection.GetValue<Type>(PropertyName##Index); \
 	} \
-	const FString& Get##PropertyName##String(const FCollectionPropertyConstFacade& PropertyCollection) \
+	const FString& Get##PropertyName##String(const FCollectionPropertyConstFacade& InPropertyCollection) \
 	{ \
-		checkSlow(PropertyName##Index == PropertyCollection.GetKeyIndex(PropertyName##Name.ToString())); \
+		checkSlow(PropertyName##Index == InPropertyCollection.GetKeyIndex(PropertyName##Name.ToString())); \
 		checkf(PropertyName##Index != INDEX_NONE, TEXT("The default value getter that sets the property index must be called once prior to calling this function.")); \
-		return PropertyCollection.GetStringValue(PropertyName##Index); \
+		return InPropertyCollection.GetStringValue(PropertyName##Index); \
 	} \
-	bool Is##PropertyName##Enabled(const FCollectionPropertyConstFacade& PropertyCollection) const \
+	bool Is##PropertyName##Enabled(const FCollectionPropertyConstFacade& InPropertyCollection) const \
 	{ \
-		checkSlow(PropertyName##Index == PropertyCollection.GetKeyIndex(PropertyName##Name.ToString())); \
+		checkSlow(PropertyName##Index == InPropertyCollection.GetKeyIndex(PropertyName##Name.ToString())); \
 		checkf(PropertyName##Index != INDEX_NONE, TEXT("The default value getter that sets the property index must be called once prior to calling this function.")); \
-		return PropertyCollection.IsEnabled(PropertyName##Index); \
+		return InPropertyCollection.IsEnabled(PropertyName##Index); \
 	} \
-	bool Is##PropertyName##Animatable(const FCollectionPropertyConstFacade& PropertyCollection) const\
+	bool Is##PropertyName##Animatable(const FCollectionPropertyConstFacade& InPropertyCollection) const\
 	{ \
-		checkSlow(PropertyName##Index == PropertyCollection.GetKeyIndex(PropertyName##Name.ToString())); \
+		checkSlow(PropertyName##Index == InPropertyCollection.GetKeyIndex(PropertyName##Name.ToString())); \
 		checkf(PropertyName##Index != INDEX_NONE, TEXT("The default value getter that sets the property index must be called once prior to calling this function.")); \
-		return PropertyCollection.IsAnimatable(PropertyName##Index); \
+		return InPropertyCollection.IsAnimatable(PropertyName##Index); \
 	} \
-	bool Is##PropertyName##Dirty(const FCollectionPropertyConstFacade& PropertyCollection) const \
+	bool Is##PropertyName##Dirty(const FCollectionPropertyConstFacade& InPropertyCollection) const \
 	{ \
-		checkSlow(PropertyName##Index == PropertyCollection.GetKeyIndex(PropertyName##Name.ToString())); \
+		checkSlow(PropertyName##Index == InPropertyCollection.GetKeyIndex(PropertyName##Name.ToString())); \
 		checkf(PropertyName##Index != INDEX_NONE, TEXT("The default value getter that sets the property index must be called once prior to calling this function.")); \
-		return PropertyCollection.IsDirty(PropertyName##Index); \
+		return InPropertyCollection.IsDirty(PropertyName##Index); \
 	} \
-	bool Is##PropertyName##StringDirty(const FCollectionPropertyConstFacade& PropertyCollection) const \
+	bool Is##PropertyName##StringDirty(const FCollectionPropertyConstFacade& InPropertyCollection) const \
 	{ \
-		checkSlow(PropertyName##Index == PropertyCollection.GetKeyIndex(PropertyName##Name.ToString())); \
+		checkSlow(PropertyName##Index == InPropertyCollection.GetKeyIndex(PropertyName##Name.ToString())); \
 		checkf(PropertyName##Index != INDEX_NONE, TEXT("The default value getter that sets the property index must be called once prior to calling this function.")); \
-		return PropertyCollection.IsStringDirty(PropertyName##Index); \
+		return InPropertyCollection.IsStringDirty(PropertyName##Index); \
 	} \
-	bool Is##PropertyName##Mutable(const FCollectionPropertyConstFacade& PropertyCollection) const \
+	bool Is##PropertyName##Mutable(const FCollectionPropertyConstFacade& InPropertyCollection) const \
 	{ \
 		return PropertyName##Index != INDEX_NONE && \
-			PropertyCollection.IsAnimatable(PropertyName##Index) && (PropertyCollection.IsDirty(PropertyName##Index)); \
+			InPropertyCollection.IsAnimatable(PropertyName##Index) && (InPropertyCollection.IsDirty(PropertyName##Index)); \
 	} \
 	struct F##PropertyName##Index \
 	{ \
 		int32 Index = INDEX_NONE; \
 		explicit F##PropertyName##Index(EForceInit) : Index(INDEX_NONE) {} \
-		explicit F##PropertyName##Index(const FCollectionPropertyConstFacade& PropertyCollection) : Index(PropertyCollection.GetKeyIndex(PropertyName##Name.ToString())) {} \
+		explicit F##PropertyName##Index(const FCollectionPropertyConstFacade& InPropertyCollection) : Index(InPropertyCollection.GetKeyIndex(PropertyName##Name.ToString())) {} \
 		operator int32() const { return Index; } \
 	} PropertyName##Index;
 

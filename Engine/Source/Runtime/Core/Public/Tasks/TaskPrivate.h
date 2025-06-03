@@ -56,13 +56,13 @@ namespace UE::Tasks
 	using LowLevelTasks::ToTaskPriority;
 
 	// special task priorities for tasks that are never sent to the scheduler
-	enum class EExtendedTaskPriority
+	enum class EExtendedTaskPriority : int8
 	{
 		None,
 		Inline, // a task priority for "inline" task execution - a task is executed "inline" by the thread that unlocked it, w/o scheduling
 		TaskEvent, // a task priority used by task events, allows to shortcut task execution
 
-#if TASKGRAPH_NEW_FRONTEND
+
 		// for integration with named threads
 		GameThreadNormalPri,
 		GameThreadHiPri,
@@ -78,7 +78,6 @@ namespace UE::Tasks
 		RHIThreadHiPri,
 		RHIThreadNormalPriLocalQueue,
 		RHIThreadHiPriLocalQueue,
-#endif
 
 		Count
 	};
@@ -207,12 +206,10 @@ namespace UE::Tasks
 				return FPlatformTLS::GetCurrentThreadId() != ExecutingThreadId.load(std::memory_order_relaxed);
 			}
 
-#if TASKGRAPH_NEW_FRONTEND
 			bool IsNamedThreadTask() const
 			{
 				return ExtendedPriority >= EExtendedTaskPriority::GameThreadNormalPri;
 			}
-#endif
 
 			ETaskPriority GetPriority() const
 			{
@@ -276,6 +273,12 @@ protected:
 			template<typename PrerequisiteCollectionType, decltype(std::declval<PrerequisiteCollectionType>().begin())* = nullptr>
 			void AddPrerequisites(const PrerequisiteCollectionType& InPrerequisites, bool bLockPrerequisite)
 			{
+				const int32 PrerequisiteCount = GetNum(InPrerequisites);
+				if (UNLIKELY(PrerequisiteCount <= 0))
+				{
+					return;
+				}
+
 				TASKGRAPH_VERBOSE_EVENT_SCOPE(FTaskBase::AddPrerequisites_Collection);
 
 				checkf(NumLocks.load(std::memory_order_relaxed) >= NumInitialLocks && NumLocks.load(std::memory_order_relaxed) < ExecutionFlag, TEXT("Prerequisites can be added only before the task is launched"));
@@ -283,8 +286,10 @@ protected:
 				// registering the task as a subsequent of the given prerequisite can cause its immediate launch by the prerequisite
 				// (if the prerequisite has been completed on another thread), so we need to keep the task locked by assuming that the 
 				// prerequisite can be added successfully, and release the lock if it wasn't
-				uint32 PrevNumLocks = NumLocks.fetch_add(GetNum(InPrerequisites), std::memory_order_relaxed); // relaxed because the following
+				uint32 PrevNumLocks = NumLocks.fetch_add(PrerequisiteCount, std::memory_order_relaxed); // relaxed because the following
 				// `AddSubsequent` provides required sync
+
+				bool bUnlockPrerequisites = false;
 
 				uint32 NumCompletedPrerequisites = 0;
 				for (auto& Prereq : InPrerequisites)
@@ -320,12 +325,12 @@ protected:
 						Prerequisite->AddRef(); // keep it alive until this task's execution
 						if (bLockPrerequisite)
 						{
-							Prerequisites.Push(Prerequisite); // release memory order
+							Prerequisites.Lock();
+							bLockPrerequisite = false; // don't lock again
+							bUnlockPrerequisites = true;
 						}
-						else
-						{
-							Prerequisites.PushNoLock(Prerequisite); // relaxed memory order
-						}
+
+						Prerequisites.PushNoLock(Prerequisite); // relaxed memory order
 					}
 					else
 					{
@@ -336,8 +341,16 @@ protected:
 				// This check is here to avoid the data dependency on PrevNumLocks.
 				checkf(PrevNumLocks + GetNum(InPrerequisites) < ExecutionFlag, TEXT("Max number of nested tasks reached: %d"), ExecutionFlag);
 
+				if (bUnlockPrerequisites)
+				{
+					Prerequisites.Unlock();
+				}
+
 				// unlock for prerequisites that weren't added
-				NumLocks.fetch_sub(NumCompletedPrerequisites, std::memory_order_release);
+				if (NumCompletedPrerequisites)
+				{
+					NumLocks.fetch_sub(NumCompletedPrerequisites, std::memory_order_release);
+				}
 			}
 public:
 			// The task will be executed only when all prerequisites are completed.
@@ -353,8 +366,12 @@ public:
 			// returns false if the task is already completed and the subsequent wasn't added
 			bool AddSubsequent(FTaskBase& Subsequent)
 			{
-				TaskTrace::SubsequentAdded(GetTraceId(), Subsequent.GetTraceId()); // doesn't matter if we suceeded below, we need to record task dependency
-				return Subsequents.PushIfNotClosed(&Subsequent);
+				if (Subsequents.PushIfNotClosed(&Subsequent))
+				{
+					TaskTrace::SubsequentAdded(GetTraceId(), Subsequent.GetTraceId());
+					return true;
+				}
+				return false;
 			}
 
 			// A piped task is executed after the previous task from this pipe is completed. Tasks from the same pipe are not executed
@@ -376,7 +393,13 @@ public:
 			// In this case the task will be automatically scheduled when all dependencies are completed.
 			bool TryLaunch(uint64 TaskSize)
 			{
-				TaskTrace::Launched(GetTraceId(), LowLevelTask.GetDebugName(), true, TranslatePriority(LowLevelTask.GetPriority(), ExtendedPriority), TaskSize);
+#if UE_TASK_TRACE_ENABLED
+				if (UE_TRACE_CHANNELEXPR_IS_ENABLED(TaskTrace::TaskChannel))
+				{
+					// The params to this are slow to compute
+					TaskTrace::Launched(GetTraceId(), LowLevelTask.GetDebugName(), true, TranslatePriority(LowLevelTask.GetPriority(), ExtendedPriority), TaskSize);
+				}
+#endif
 
 				bool bWakeUpWorker = true;
 				return TryUnlock(bWakeUpWorker);
@@ -740,6 +763,11 @@ public:
 					return MoveTemp(Prerequisites);
 				}
 
+				void Lock()
+				{
+					Mutex.Lock();
+				}
+
 				void Unlock()
 				{
 					Mutex.Unlock();
@@ -761,7 +789,10 @@ public:
 				bool PushIfNotClosed(FTaskBase* NewItem)
 				{
 					TASKGRAPH_VERBOSE_EVENT_SCOPE(FSubsequents::PushIfNotClosed);
-					if (bIsClosed.load(std::memory_order_relaxed))
+					// AddSubsequent expects acquire as some code can use the result here
+					// to decide if a task is finished and if the memory it produced/modified
+					// is safe to access.
+					if (bIsClosed.load(std::memory_order_acquire))
 					{
 						return false;
 					}
@@ -920,13 +951,13 @@ protected:
 				else
 				{
 					TASKGRAPH_VERBOSE_EVENT_SCOPE(TExecutableTask::LargeAlloc);
-					return GMalloc->Malloc(sizeof(TExecutableTask), LargeTaskAlignment);
+					return UE::Private::GMalloc->Malloc(sizeof(TExecutableTask), LargeTaskAlignment);
 				}
 			}
 
 			static void operator delete(void* Ptr, size_t Size)
 			{
-				Size <= SmallTaskSize ? SmallTaskAllocator.Free(Ptr) : GMalloc->Free(Ptr);
+				Size <= SmallTaskSize ? SmallTaskAllocator.Free(Ptr) : UE::Private::GMalloc->Free(Ptr);
 			}
 		};
 

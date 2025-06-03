@@ -54,7 +54,7 @@ bool UInterchangeMaterialFactoryNode::ConnectToBaseColor(const FString& Attribut
 {
 	return UInterchangeShaderPortsAPI::ConnectDefaultOuputToInput(this, UE::Interchange::Materials::PBRMR::Parameters::BaseColor.ToString(), AttributeValue);
 }
-	
+
 bool UInterchangeMaterialFactoryNode::ConnectOutputToBaseColor(const FString& ExpressionNodeUid, const FString& OutputName)
 {
 	return UInterchangeShaderPortsAPI::ConnectOuputToInputByName(this, UE::Interchange::Materials::PBRMR::Parameters::BaseColor.ToString(), ExpressionNodeUid, OutputName);
@@ -415,6 +415,16 @@ bool UInterchangeMaterialFactoryNode::SetCustomScreenSpaceReflections(const bool
 	IMPLEMENT_NODE_ATTRIBUTE_SETTER_NODELEGATE(ScreenSpaceReflections, bool);
 }
 
+bool UInterchangeMaterialFactoryNode::GetCustomDisplacementCenter(float& AttributeValue) const
+{
+	IMPLEMENT_NODE_ATTRIBUTE_GETTER(DisplacementCenter, float);
+}
+
+bool UInterchangeMaterialFactoryNode::SetCustomDisplacementCenter(float AttributeValue)
+{
+	IMPLEMENT_NODE_ATTRIBUTE_SETTER_NODELEGATE(DisplacementCenter, float);
+}
+
 FString UInterchangeMaterialExpressionFactoryNode::GetTypeName() const
 {
 	const FString TypeName = TEXT("MaterialExpressionFactoryNode");
@@ -476,6 +486,21 @@ bool UInterchangeMaterialInstanceFactoryNode::SetCustomParent(const FString& Att
 	IMPLEMENT_NODE_ATTRIBUTE_SETTER_NODELEGATE(Parent, FString);
 }
 
+FString UInterchangeMaterialReferenceFactoryNode::GetTypeName() const
+{
+	const FString TypeName = TEXT("MaterialReferenceFactoryNode");
+	return TypeName;
+}
+
+UClass* UInterchangeMaterialReferenceFactoryNode::GetObjectClass() const
+{
+#if WITH_ENGINE
+	return UMaterialInterface::StaticClass();
+#else
+	return nullptr;
+#endif
+}
+
 FString UInterchangeMaterialFunctionCallExpressionFactoryNode::GetTypeName() const
 {
 	const FString TypeName = TEXT("MaterialFunctionCallExpressionFactoryNode");
@@ -489,7 +514,7 @@ bool UInterchangeMaterialFunctionCallExpressionFactoryNode::GetCustomMaterialFun
 
 bool UInterchangeMaterialFunctionCallExpressionFactoryNode::SetCustomMaterialFunctionDependency(const FString& AttributeValue)
 {
-	
+
 	auto ImplementationFunction = [this, &AttributeValue]()
 		{
 			IMPLEMENT_NODE_ATTRIBUTE_SETTER_NODELEGATE(MaterialFunctionDependency, FString);

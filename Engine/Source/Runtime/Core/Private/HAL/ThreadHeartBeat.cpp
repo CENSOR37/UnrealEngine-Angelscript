@@ -19,6 +19,7 @@
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "Misc/App.h"
 #include "Misc/Fork.h"
+#include "AutoRTFM.h"
 
 // When enabled, the heart beat thread will call abort() when a hang
 // is detected, rather than performing stack back-traces and logging.
@@ -34,7 +35,7 @@ const double HangDetectorClock_MaxTimeStep_MS = 2000.0;
 const double HitchDetectorClock_MaxTimeStep_MS = 50.0;
 
 FThreadHeartBeatClock::FThreadHeartBeatClock(double InMaxTimeStep)
-	: MaxTimeStepCycles((uint64)(InMaxTimeStep / FPlatformTime::GetSecondsPerCycle64()))
+	: MaxTimeStepCycles(FPlatformTime::SecondsToCycles64(InMaxTimeStep))
 {
 	CurrentCycles = FPlatformTime::Cycles64();
 	LastRealTickCycles = CurrentCycles;
@@ -54,12 +55,12 @@ double FThreadHeartBeatClock::Seconds()
 {
 	uint64 Offset = FPlatformTime::Cycles64() - LastRealTickCycles;
 	uint64 ClampedOffset = FMath::Min(Offset, MaxTimeStepCycles);
-	uint64 CyclesPerSecond = (uint64)(1.0 / FPlatformTime::GetSecondsPerCycle64());
+	uint64 CyclesPerSecond = FPlatformTime::SecondsToCycles64(1.0);
 	uint64 Cycles = CurrentCycles + ClampedOffset;
 	uint64 Seconds = Cycles / CyclesPerSecond;
 	uint64 RemainderCycles = Cycles % CyclesPerSecond;
 
-	return (double)Seconds + (double)RemainderCycles * FPlatformTime::GetSecondsPerCycle64();
+	return (double)Seconds + FPlatformTime::ToSeconds64(RemainderCycles);
 }
 
 FThreadHeartBeat::FThreadHeartBeat()
@@ -1146,29 +1147,41 @@ void FGameThreadHitchHeartBeatThreaded::SuspendHeartBeat()
 	if (!IsInGameThread())
 		return;
 
-	FPlatformAtomics::InterlockedIncrement(&SuspendedCount);
-	UE_LOG(LogCore, Log, TEXT("HitchHeartBeat Suspend called (count %d) - State: %s"), SuspendedCount, SuspendedCount==0 ? TEXT("Running") : TEXT("Suspended") );
+	UE_AUTORTFM_OPEN
+	{
+		FPlatformAtomics::InterlockedIncrement(&SuspendedCount);
+		UE_LOG(LogCore, Log, TEXT("HitchHeartBeat Suspend called (count %d) - State: %s"), SuspendedCount, SuspendedCount == 0 ? TEXT("Running") : TEXT("Suspended"));
+	};
+	UE_AUTORTFM_ONABORT(this)
+	{
+		ResumeHeartBeat();
+	};
 #endif
 }
+
 void FGameThreadHitchHeartBeatThreaded::ResumeHeartBeat()
 {
 #if USE_HITCH_DETECTION
 	if (!IsInGameThread())
 		return;
 
-	// Temporary workaround for suspend/resume issue
-	//check(SuspendedCount > 0);
-	if (SuspendedCount == 0)
+	// Defer heartbeat-resume to the end of our transaction, if one is running.
+	UE_AUTORTFM_ONCOMMIT(this)
 	{
-		UE_LOG(LogCore, Warning, TEXT("HitchHeartBeat Resume called when SuspendedCount was already 0! Ignoring"));
-		return;
-	}
+		// Temporary workaround for suspend/resume issue
+		//check(SuspendedCount > 0);
+		if (SuspendedCount == 0)
+		{
+			UE_LOG(LogCore, Warning, TEXT("HitchHeartBeat Resume called when SuspendedCount was already 0! Ignoring"));
+			return;
+		}
 
-	if (FPlatformAtomics::InterlockedDecrement(&SuspendedCount) == 0)
-	{
-		FrameStart(true);
-	}
-	UE_LOG(LogCore, Log, TEXT("HitchHeartBeat Resume called (count %d) - State: %s"), SuspendedCount, SuspendedCount == 0 ? TEXT("Running") : TEXT("Suspended"));
+		if (FPlatformAtomics::InterlockedDecrement(&SuspendedCount) == 0)
+		{
+			FrameStart(true);
+		}
+		UE_LOG(LogCore, Log, TEXT("HitchHeartBeat Resume called (count %d) - State: %s"), SuspendedCount, SuspendedCount == 0 ? TEXT("Running") : TEXT("Suspended"));
+	};
 #endif
 }
 

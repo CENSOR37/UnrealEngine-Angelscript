@@ -24,6 +24,8 @@
 #include "Misc/Paths.h"
 #endif
 
+#include UE_INLINE_GENERATED_CPP_BY_NAME(LevelStreamingPersistenceManager)
+
 DEFINE_LOG_CATEGORY_STATIC(LogLevelStreamingPersistenceManager, All, All);
 
 /*
@@ -1180,7 +1182,7 @@ namespace LSPMConsoleCommandHelper
 	template<> bool GetValueFromString(const FString& InPropertyValue, double& OutResult) { LexFromString(OutResult, *InPropertyValue); return true; }
 	template<> bool GetValueFromString(const FString& InPropertyValue, FName& OutResult) { OutResult = FName(InPropertyValue); return true; }
 	template<> bool GetValueFromString(const FString& InPropertyValue, FString& OutResult) { OutResult = InPropertyValue; return true; }
-	template<> bool GetValueFromString(const FString& InPropertyValue, FText& OutResult) { OutResult.FromString(InPropertyValue); return true; }
+	template<> bool GetValueFromString(const FString& InPropertyValue, FText& OutResult) { OutResult = FText::FromString(InPropertyValue); return true; }
 	template<> bool GetValueFromString(const FString& InPropertyValue, FVector& OutResult) { return OutResult.InitFromString(InPropertyValue); }
 	template<> bool GetValueFromString(const FString& InPropertyValue, FRotator& OutResult) { return OutResult.InitFromString(InPropertyValue); }
 	template<> bool GetValueFromString(const FString& InPropertyValue, FTransform& OutResult) { return OutResult.InitFromString(InPropertyValue); }

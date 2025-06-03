@@ -33,6 +33,8 @@ public:
 
 	virtual void BeginPlay() override;
 
+	virtual void PostInitializeComponents() override;
+
 	// Called to bind functionality to input
 	virtual void SetupPlayerInputComponent(class UInputComponent* PlayerInputComponent) override;
 
@@ -82,8 +84,8 @@ protected:
 	TObjectPtr<UInputAction> FlyInputAction;
 
 public:
-	// Whether or not we author our movement inputs relative to whatever base we're standing on, or leave them in world space
-	UPROPERTY(BlueprintReadWrite, Category=MoverExamples)
+	// Whether or not we author our movement inputs relative to whatever base we're standing on, or leave them in world space. Only applies if standing on a base of some sort.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=MoverExamples)
 	bool bUseBaseRelativeMovement = true;
 	
 	/**
@@ -93,12 +95,6 @@ public:
 	bool bOrientRotationToMovement = true;
 	
 	/**
-	 * If true, the actor will remain vertical despite any rotation applied to the actor
-	 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=MoverExamples)
-	bool bShouldRemainVertical = true;
-
-	/**
 	 * If true, the actor will continue orienting towards the last intended orientation (from input) even after movement intent input has ceased.
 	 * This makes the character finish orienting after a quick stick flick from the player.  If false, character will not turn without input.
 	 */
@@ -106,7 +102,7 @@ public:
 	bool bMaintainLastInputOrientation = false;
 
 protected:
-	UPROPERTY(Category = Movement, VisibleAnywhere, BlueprintReadOnly, meta = (AllowPrivateAccess = "true"))
+	UPROPERTY(Category = Movement, VisibleAnywhere, BlueprintReadOnly, Transient, meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<UCharacterMoverComponent> CharacterMotionComponent;
 
 	/** Holds functionality for nav movement data and functions */

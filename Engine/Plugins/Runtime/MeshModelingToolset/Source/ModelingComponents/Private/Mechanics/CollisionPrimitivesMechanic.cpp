@@ -4,6 +4,7 @@
 
 #include "BaseBehaviors/SingleClickOrDragBehavior.h"
 #include "BaseBehaviors/MouseHoverBehavior.h"
+#include "BaseGizmos/IntervalGizmo.h"
 #include "BaseGizmos/TransformGizmoUtil.h"
 #include "BaseGizmos/TransformProxy.h"
 #include "Drawing/PreviewGeometryActor.h"
@@ -18,8 +19,6 @@
 #include "Generators/LineSegmentGenerators.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(CollisionPrimitivesMechanic)
-
-using namespace UE::Geometry;
 
 #define LOCTEXT_NAMESPACE "UCollisionPrimitivesMechanic"
 
@@ -81,7 +80,7 @@ void UCollisionPrimitivesMechanic::Setup(UInteractiveTool* ParentToolIn)
 	SegmentsThickness = 1.0f;
 
 	float UseSegmentRadius = 5.0f;
-	GeometrySetToleranceTest = [UseSegmentRadius](const FVector3d& A, const FVector3d& B) { return DistanceSquared(A, B) < UseSegmentRadius * UseSegmentRadius; };
+	GeometrySetToleranceTest = [UseSegmentRadius](const FVector3d& A, const FVector3d& B) { return UE::Geometry::DistanceSquared(A, B) < UseSegmentRadius * UseSegmentRadius; };
 
 	UInteractiveGizmoManager* GizmoManager = GetParentTool()->GetToolManager()->GetPairedGizmoManager();
 	TranslateTransformProxy = NewObject<UTransformProxy>(this);
@@ -98,13 +97,39 @@ void UCollisionPrimitivesMechanic::Setup(UInteractiveTool* ParentToolIn)
 		ETransformGizmoSubElements::TranslateAllAxes | ETransformGizmoSubElements::TranslateAllPlanes | ETransformGizmoSubElements::ScaleUniform, this);
 
 	BoxTransformGizmo = UE::TransformGizmoUtil::CreateCustomTransformGizmo(GizmoManager,
-		ETransformGizmoSubElements::FullTranslateRotateScale, this);
+		ETransformGizmoSubElements::TranslateAllAxes | ETransformGizmoSubElements::TranslateAllPlanes | ETransformGizmoSubElements::RotateAllAxes, this);
+
+	// create sources for the interval parameters
+	BoxXIntervalSource = NewObject< UGizmoLocalFloatParameterSource >(this);
+	BoxYIntervalSource = NewObject< UGizmoLocalFloatParameterSource >(this);
+	BoxZIntervalSource = NewObject< UGizmoLocalFloatParameterSource >(this);
+
+	CapsuleRadiusIntervalSource = NewObject< UGizmoLocalFloatParameterSource >(this);
+	CapsuleLengthIntervalSource = NewObject< UGizmoLocalFloatParameterSource >(this);
+
+	// add the interval gizmo
+	GizmoManager->RegisterGizmoType(UIntervalGizmo::GizmoName, NewObject<UIntervalGizmoBuilder>());
+	BoxIntervalGizmo = GizmoManager->CreateGizmo<UIntervalGizmo>(UIntervalGizmo::GizmoName, TEXT("BoxSizeInterval"), this);
+
+	UIntervalGizmo::FParameterSources BoxIntervalSources;
+	BoxIntervalSources.RightInterval = BoxXIntervalSource;
+	BoxIntervalSources.ForwardInterval = BoxYIntervalSource;
+	BoxIntervalSources.UpInterval = BoxZIntervalSource;
+	BoxIntervalGizmo->SetActiveTarget(BoxTransformProxy, BoxIntervalSources);
 
 	CapsuleTransformGizmo = UE::TransformGizmoUtil::CreateCustomTransformGizmo(GizmoManager,
-		ETransformGizmoSubElements::TranslateAllAxes | ETransformGizmoSubElements::TranslateAllPlanes | ETransformGizmoSubElements::ScaleAxisX | ETransformGizmoSubElements::ScaleAxisZ | ETransformGizmoSubElements::RotateAxisY | ETransformGizmoSubElements::RotateAxisX, this);
+		ETransformGizmoSubElements::TranslateAllAxes | ETransformGizmoSubElements::TranslateAllPlanes | ETransformGizmoSubElements::RotateAllAxes, this);
+
+	CapsuleIntervalGizmo = GizmoManager->CreateGizmo<UIntervalGizmo>(UIntervalGizmo::GizmoName, TEXT("CapsuleSizeInterval"), this);
+	UIntervalGizmo::FParameterSources CapsuleIntervalSources;
+	CapsuleIntervalSources.RightInterval = CapsuleRadiusIntervalSource;
+	CapsuleIntervalSources.UpInterval = CapsuleLengthIntervalSource;
+	CapsuleIntervalGizmo->SetActiveTarget(CapsuleTransformProxy, CapsuleIntervalSources);
 
 	FullTransformGizmo = UE::TransformGizmoUtil::CreateCustomTransformGizmo(GizmoManager,
 		ETransformGizmoSubElements::FullTranslateRotateScale, this);
+
+	const bool bShouldUseContextCoordinateSystem = true;
 
 	TranslateTransformProxy->OnTransformChanged.AddUObject(this, &UCollisionPrimitivesMechanic::GizmoTransformChanged);
 	TranslateTransformProxy->OnBeginTransformEdit.AddUObject(this, &UCollisionPrimitivesMechanic::GizmoTransformStarted);
@@ -112,7 +137,7 @@ void UCollisionPrimitivesMechanic::Setup(UInteractiveTool* ParentToolIn)
 
 	TranslateTransformGizmo->SetActiveTarget(TranslateTransformProxy);
 	TranslateTransformGizmo->SetVisibility(false);
-	TranslateTransformGizmo->bUseContextCoordinateSystem = false;
+	TranslateTransformGizmo->bUseContextCoordinateSystem = bShouldUseContextCoordinateSystem;
 	TranslateTransformGizmo->CurrentCoordinateSystem = EToolContextCoordinateSystem::Local;
 
 	SphereTransformProxy->OnTransformChanged.AddUObject(this, &UCollisionPrimitivesMechanic::GizmoTransformChanged);
@@ -121,26 +146,30 @@ void UCollisionPrimitivesMechanic::Setup(UInteractiveTool* ParentToolIn)
 
 	SphereTransformGizmo->SetActiveTarget(SphereTransformProxy);
 	SphereTransformGizmo->SetVisibility(false);
-	SphereTransformGizmo->bUseContextCoordinateSystem = false;
+	SphereTransformGizmo->bUseContextCoordinateSystem = bShouldUseContextCoordinateSystem;
 	SphereTransformGizmo->CurrentCoordinateSystem = EToolContextCoordinateSystem::Local;
 
 	BoxTransformProxy->OnTransformChanged.AddUObject(this, &UCollisionPrimitivesMechanic::GizmoTransformChanged);
 	BoxTransformProxy->OnBeginTransformEdit.AddUObject(this, &UCollisionPrimitivesMechanic::GizmoTransformStarted);
 	BoxTransformProxy->OnEndTransformEdit.AddUObject(this, &UCollisionPrimitivesMechanic::GizmoTransformEnded);
+	BoxIntervalGizmo->OnIntervalChanged.AddUObject(this, &UCollisionPrimitivesMechanic::IntervalGizmoValueChanged);
 
 	BoxTransformGizmo->SetActiveTarget(BoxTransformProxy);
 	BoxTransformGizmo->SetVisibility(false);
-	BoxTransformGizmo->bUseContextCoordinateSystem = false;
+	BoxTransformGizmo->bUseContextCoordinateSystem = bShouldUseContextCoordinateSystem;
 	BoxTransformGizmo->CurrentCoordinateSystem = EToolContextCoordinateSystem::Local;
+	BoxIntervalGizmo->SetVisibility(false);
 
 	CapsuleTransformProxy->OnTransformChanged.AddUObject(this, &UCollisionPrimitivesMechanic::GizmoTransformChanged);
 	CapsuleTransformProxy->OnBeginTransformEdit.AddUObject(this, &UCollisionPrimitivesMechanic::GizmoTransformStarted);
 	CapsuleTransformProxy->OnEndTransformEdit.AddUObject(this, &UCollisionPrimitivesMechanic::GizmoTransformEnded);
+	CapsuleIntervalGizmo->OnIntervalChanged.AddUObject(this, &UCollisionPrimitivesMechanic::IntervalGizmoValueChanged);
 
 	CapsuleTransformGizmo->SetActiveTarget(CapsuleTransformProxy);
 	CapsuleTransformGizmo->SetVisibility(false);
-	CapsuleTransformGizmo->bUseContextCoordinateSystem = false;
+	CapsuleTransformGizmo->bUseContextCoordinateSystem = bShouldUseContextCoordinateSystem;
 	CapsuleTransformGizmo->CurrentCoordinateSystem = EToolContextCoordinateSystem::Local;
+	CapsuleIntervalGizmo->SetVisibility(false);
 
 	FullTransformProxy->OnTransformChanged.AddUObject(this, &UCollisionPrimitivesMechanic::GizmoTransformChanged);
 	FullTransformProxy->OnBeginTransformEdit.AddUObject(this, &UCollisionPrimitivesMechanic::GizmoTransformStarted);
@@ -148,7 +177,7 @@ void UCollisionPrimitivesMechanic::Setup(UInteractiveTool* ParentToolIn)
 
 	FullTransformGizmo->SetActiveTarget(FullTransformProxy);
 	FullTransformGizmo->SetVisibility(false);
-	FullTransformGizmo->bUseContextCoordinateSystem = false;
+	FullTransformGizmo->bUseContextCoordinateSystem = bShouldUseContextCoordinateSystem;
 	FullTransformGizmo->CurrentCoordinateSystem = EToolContextCoordinateSystem::Local;
 
 	// Hold the active proxy, so we can capture undo information from whatever gizmo got moved by the user.
@@ -156,7 +185,7 @@ void UCollisionPrimitivesMechanic::Setup(UInteractiveTool* ParentToolIn)
 }
 
 void UCollisionPrimitivesMechanic::Initialize(TSharedPtr<FPhysicsDataCollection> InPhysicsData,
-											   const FAxisAlignedBox3d& MeshBoundsIn,
+											   const UE::Geometry::FAxisAlignedBox3d& MeshBoundsIn,
 											   const FTransform3d& InLocalToWorldTransform)
 {
 	LocalToWorldTransform = InLocalToWorldTransform;
@@ -201,6 +230,7 @@ void UCollisionPrimitivesMechanic::Shutdown()
 	// Calls shutdown on gizmo and destroys it.
 	UInteractiveGizmoManager* GizmoManager = GetParentTool()->GetToolManager()->GetPairedGizmoManager();
 	GizmoManager->DestroyAllGizmosByOwner(this);
+	GizmoManager->DeregisterGizmoType(UIntervalGizmo::GizmoName);
 }
 
 
@@ -238,7 +268,7 @@ void UCollisionPrimitivesMechanic::RebuildDrawables(bool bRegenerateCurveLists)
 			A_World = Transform.TransformPosition(A);
 			B_World = Transform.TransformPosition(B);
 			LinesOut.Add(FRenderableLine(A_World, B_World, Color, SegmentsThickness, DepthBias));
-			GeometrySet.AddCurve(CurveIndex, FPolyline3d(A_World, B_World));
+			GeometrySet.AddCurve(CurveIndex, UE::Geometry::FPolyline3d(A_World, B_World));
 
 			PrimitiveToCurveLookup.FindOrAdd(PrimIndex).Add(CurveIndex);
 			CurveToPrimitiveLookup.FindOrAdd(CurveIndex) = PrimIndex;
@@ -254,7 +284,7 @@ void UCollisionPrimitivesMechanic::RebuildDrawables(bool bRegenerateCurveLists)
 
 			DrawnPrimitiveEdges->SetLineStart(CurveIndex, A_World);
 			DrawnPrimitiveEdges->SetLineEnd(CurveIndex, B_World);
-			GeometrySet.UpdateCurve(CurveIndex, FPolyline3d(A_World, B_World));
+			GeometrySet.UpdateCurve(CurveIndex, UE::Geometry::FPolyline3d(A_World, B_World));
 
 			ensure(PrimitiveToCurveLookup[PrimIndex].Contains(CurveIndex));
 			ensure(CurveToPrimitiveLookup[CurveIndex] == PrimIndex);
@@ -286,15 +316,15 @@ void UCollisionPrimitivesMechanic::RebuildDrawables(bool bRegenerateCurveLists)
 					RenderData.Transform = ElemTransform;
 				}
 				float Radius = PhysicsData->ExternalScale3D.GetAbsMin() * Sphere.Radius;
-				UE::Geometry::GenerateCircleSegments<float>(CircleSteps, Radius, FVector3f::Zero(), FVector3f::UnitX(), FVector3f::UnitY(), FTransformSRT3f(),
+				UE::Geometry::GenerateCircleSegments<float>(CircleSteps, Radius, FVector3f::Zero(), FVector3f::UnitX(), FVector3f::UnitY(), UE::Geometry::FTransformSRT3f(),
 					[&](const FVector3f& A, const FVector3f& B) {
 						StoreCurve(RenderData, LinesOut, PrimIndex, GobalCurveIndex++, ElemTransform * LocalToWorldTransform, (FVector)A, (FVector)B, Color);
 					});
-				UE::Geometry::GenerateCircleSegments<float>(CircleSteps, Radius, FVector3f::Zero(), FVector3f::UnitX(), FVector3f::UnitZ(), FTransformSRT3f(),
+				UE::Geometry::GenerateCircleSegments<float>(CircleSteps, Radius, FVector3f::Zero(), FVector3f::UnitX(), FVector3f::UnitZ(), UE::Geometry::FTransformSRT3f(),
 					[&](const FVector3f& A, const FVector3f& B) {
 						StoreCurve(RenderData, LinesOut, PrimIndex, GobalCurveIndex++, ElemTransform * LocalToWorldTransform, (FVector)A, (FVector)B, Color);
 					});
-				UE::Geometry::GenerateCircleSegments<float>(CircleSteps, Radius, FVector3f::Zero(), FVector3f::UnitY(), FVector3f::UnitZ(), FTransformSRT3f(),
+				UE::Geometry::GenerateCircleSegments<float>(CircleSteps, Radius, FVector3f::Zero(), FVector3f::UnitY(), FVector3f::UnitZ(), UE::Geometry::FTransformSRT3f(),
 					[&](const FVector3f& A, const FVector3f& B) { 
 						StoreCurve(RenderData, LinesOut, PrimIndex, GobalCurveIndex++, ElemTransform * LocalToWorldTransform, (FVector)A, (FVector)B, Color);
 					});
@@ -332,7 +362,7 @@ void UCollisionPrimitivesMechanic::RebuildDrawables(bool bRegenerateCurveLists)
 					PhysicsData->ExternalScale3D.X * Box.X * 0.5f,
 					PhysicsData->ExternalScale3D.Y * Box.Y * 0.5f,
 					PhysicsData->ExternalScale3D.Z * Box.Z * 0.5f);
-				UE::Geometry::GenerateBoxSegments<float>(HalfDimensions, FVector3f::Zero(), FVector3f::UnitX(), FVector3f::UnitY(), FVector3f::UnitZ(), FTransformSRT3f(),
+				UE::Geometry::GenerateBoxSegments<float>(HalfDimensions, FVector3f::Zero(), FVector3f::UnitX(), FVector3f::UnitY(), FVector3f::UnitZ(), UE::Geometry::FTransformSRT3f(),
 					[&](const FVector3f& A, const FVector3f& B) {
 						StoreCurve(RenderData, LinesOut, PrimIndex, GobalCurveIndex++, ElemTransform* LocalToWorldTransform, (FVector)A, (FVector)B, Color);
 					});
@@ -370,31 +400,31 @@ void UCollisionPrimitivesMechanic::RebuildDrawables(bool bRegenerateCurveLists)
 				FVector3f Top(0, 0, HalfLength), Bottom(0, 0, -HalfLength);
 
 				// top and bottom circles
-				UE::Geometry::GenerateCircleSegments<float>(CircleSteps, Radius, Top, FVector3f::UnitX(), FVector3f::UnitY(), FTransformSRT3f(),
+				UE::Geometry::GenerateCircleSegments<float>(CircleSteps, Radius, Top, FVector3f::UnitX(), FVector3f::UnitY(), UE::Geometry::FTransformSRT3f(),
 					[&](const FVector3f& A, const FVector3f& B) { 
 						StoreCurve(RenderData, LinesOut, PrimIndex, GobalCurveIndex++, ElemTransform* LocalToWorldTransform, (FVector)A, (FVector)B, Color);
 					});
-				UE::Geometry::GenerateCircleSegments<float>(CircleSteps, Radius, Bottom, FVector3f::UnitX(), FVector3f::UnitY(), FTransformSRT3f(),
+				UE::Geometry::GenerateCircleSegments<float>(CircleSteps, Radius, Bottom, FVector3f::UnitX(), FVector3f::UnitY(), UE::Geometry::FTransformSRT3f(),
 					[&](const FVector3f& A, const FVector3f& B) { 
 						StoreCurve(RenderData, LinesOut, PrimIndex, GobalCurveIndex++, ElemTransform* LocalToWorldTransform, (FVector)A, (FVector)B, Color);
 					});
 
 				// top dome
-				UE::Geometry::GenerateArcSegments<float>(CircleSteps, Radius, 0.0, PI, Top, FVector3f::UnitY(), FVector3f::UnitZ(), FTransformSRT3f(),
+				UE::Geometry::GenerateArcSegments<float>(CircleSteps, Radius, 0.0, PI, Top, FVector3f::UnitY(), FVector3f::UnitZ(), UE::Geometry::FTransformSRT3f(),
 					[&](const FVector3f& A, const FVector3f& B) { 
 						StoreCurve(RenderData, LinesOut, PrimIndex, GobalCurveIndex++, ElemTransform* LocalToWorldTransform, (FVector)A, (FVector)B, Color);
 					});
-				UE::Geometry::GenerateArcSegments<float>(CircleSteps, Radius, 0.0, PI, Top, FVector3f::UnitX(), FVector3f::UnitZ(), FTransformSRT3f(),
+				UE::Geometry::GenerateArcSegments<float>(CircleSteps, Radius, 0.0, PI, Top, FVector3f::UnitX(), FVector3f::UnitZ(), UE::Geometry::FTransformSRT3f(),
 					[&](const FVector3f& A, const FVector3f& B) { 
 						StoreCurve(RenderData, LinesOut, PrimIndex, GobalCurveIndex++, ElemTransform* LocalToWorldTransform, (FVector)A, (FVector)B, Color);
 					});
 
 				// bottom dome
-				UE::Geometry::GenerateArcSegments<float>(CircleSteps, Radius, 0.0, -PI, Bottom, FVector3f::UnitY(), FVector3f::UnitZ(), FTransformSRT3f(),
+				UE::Geometry::GenerateArcSegments<float>(CircleSteps, Radius, 0.0, -PI, Bottom, FVector3f::UnitY(), FVector3f::UnitZ(), UE::Geometry::FTransformSRT3f(),
 					[&](const FVector3f& A, const FVector3f& B) { 
 						StoreCurve(RenderData, LinesOut, PrimIndex, GobalCurveIndex++, ElemTransform* LocalToWorldTransform, (FVector)A, (FVector)B, Color);
 					});
-				UE::Geometry::GenerateArcSegments<float>(CircleSteps, Radius, 0.0, -PI, Bottom, FVector3f::UnitX(), FVector3f::UnitZ(), FTransformSRT3f(),
+				UE::Geometry::GenerateArcSegments<float>(CircleSteps, Radius, 0.0, -PI, Bottom, FVector3f::UnitX(), FVector3f::UnitZ(), UE::Geometry::FTransformSRT3f(),
 					[&](const FVector3f& A, const FVector3f& B) { 
 						StoreCurve(RenderData, LinesOut, PrimIndex, GobalCurveIndex++, ElemTransform* LocalToWorldTransform, (FVector)A, (FVector)B, Color);
 					});
@@ -489,7 +519,7 @@ void UCollisionPrimitivesMechanic::RebuildDrawables(bool bRegenerateCurveLists)
 					const FVector3d Center = Box.GetCenter();
 					const FVector3d HalfDimensions = 0.5 * (Box.Max - Box.Min);
 
-					UE::Geometry::GenerateBoxSegments<double>(HalfDimensions, Center, FVector3d::UnitX(), FVector3d::UnitY(), FVector3d::UnitZ(), FTransformSRT3d(),
+					UE::Geometry::GenerateBoxSegments<double>(HalfDimensions, Center, FVector3d::UnitX(), FVector3d::UnitY(), FVector3d::UnitZ(), UE::Geometry::FTransformSRT3d(),
 						[&](const FVector3d& A, const FVector3d& B) {
 							StoreCurve(RenderData, LinesOut, PrimIndex, GobalCurveIndex++, ElemTransform* LocalToWorldTransform, (FVector)A, (FVector)B, Color);
 						});
@@ -540,6 +570,45 @@ void UCollisionPrimitivesMechanic::UpdateDrawables()
 }
 
 
+void UCollisionPrimitivesMechanic::IntervalGizmoValueChanged(UIntervalGizmo* IntervalGizmo, const FVector& Direction, float Value)
+{
+	if (SelectedPrimitiveIDs.Num() == 0 || !bGizmoBeingDragged)
+	{
+		return;
+	}
+
+	FKAggregateGeom& AggGeom = PhysicsData->AggGeom;
+
+	for (int32 PrimitiveID : SelectedPrimitiveIDs)
+	{
+		FKShapeElem* Prim = AggGeom.GetElement(PrimitiveID);
+
+		switch (Prim->GetShapeType())
+		{
+		case EAggCollisionShape::Sphere:
+			break;
+		case EAggCollisionShape::Box:
+			SetBoxShapeFromIntervals(StaticCast<FKBoxElem*>(Prim));
+			break;
+		case EAggCollisionShape::Sphyl:
+			SetCapsuleShapeFromIntervals(StaticCast<FKSphylElem*>(Prim));
+			break;
+		case EAggCollisionShape::Convex:
+			break;
+		case EAggCollisionShape::LevelSet:
+			break;
+		default:
+			ensure(false); // If we encounter a non-supported primitive type,
+			// we should catch this and figure out how to handle it when needed.
+		};
+	}
+
+	RebuildDrawables(false);
+
+	OnCollisionGeometryChanged.Broadcast();
+}
+
+
 void UCollisionPrimitivesMechanic::GizmoTransformStarted(UTransformProxy* Proxy)
 {
 	ParentTool->GetToolManager()->BeginUndoTransaction(CollisionPrimitivesMechanicLocals::CollisionPrimitiveMovementTransactionText);
@@ -567,14 +636,13 @@ void UCollisionPrimitivesMechanic::GizmoTransformChanged(UTransformProxy* Proxy,
 	FTransform LocalTransform = Transform * LocalToWorldTransform.Inverse();
 
 
-
-	FQuaterniond DeltaRotation = (FQuaterniond) ( LocalToWorldTransform.InverseTransformRotation( Transform.GetRotation() ) * LocalToWorldTransform.InverseTransformRotation( GizmoStartRotation) .Inverse() );
+	UE::Geometry::FQuaterniond DeltaRotation = (UE::Geometry::FQuaterniond) ( LocalToWorldTransform.InverseTransformRotation( Transform.GetRotation() ) * LocalToWorldTransform.InverseTransformRotation( GizmoStartRotation) .Inverse() );
 	FVector DeltaScale = Transform.GetScale3D() / GizmoStartScale;
 
-	FTransformSRT3d DeltaTransform;
+	UE::Geometry::FTransformSRT3d DeltaTransform;
 	DeltaTransform.SetScale((FVector3d)DeltaScale);
-	DeltaTransform.SetRotation((FQuaterniond)DeltaRotation);
-	DeltaTransform.SetTranslation( (FVector3d)LocalTransform.GetTranslation() - (FVector3d)LocalToWorldTransform.InverseTransformPosition(GizmoStartPosition) );
+	DeltaTransform.SetRotation((UE::Geometry::FQuaterniond)DeltaRotation);
+	DeltaTransform.SetTranslation( (FVector3d)LocalToWorldTransform.InverseTransformPosition(Transform.GetLocation()) - (FVector3d)LocalToWorldTransform.InverseTransformPosition(GizmoStartPosition));
 
 	FKAggregateGeom& AggGeom = PhysicsData->AggGeom;
 	FKAggregateGeom& PreTransformAggGeom = *PrimitivePreTransform;
@@ -600,9 +668,7 @@ void UCollisionPrimitivesMechanic::GizmoTransformChanged(UTransformProxy* Proxy,
 			ElemTM = StaticCast<FKBoxElem*>(PreTransformPrim)->GetTransform();
 			ElemTM.Accumulate(DeltaTransform, ScalarRegister(1.0));
 			ElemTM.NormalizeRotation();
-			StaticCast<FKBoxElem*>(Prim)->X = StaticCast<FKBoxElem*>(PreTransformPrim)->X * ElemTM.GetScale3D().X;
-			StaticCast<FKBoxElem*>(Prim)->Y = StaticCast<FKBoxElem*>(PreTransformPrim)->Y * ElemTM.GetScale3D().Y;
-			StaticCast<FKBoxElem*>(Prim)->Z = StaticCast<FKBoxElem*>(PreTransformPrim)->Z * ElemTM.GetScale3D().Z;
+			SetBoxShapeFromIntervals(StaticCast<FKBoxElem*>(Prim));
 			ElemTM.SetScale3D(FVector::One());
 			StaticCast<FKBoxElem*>(Prim)->SetTransform(ElemTM);
 			break;
@@ -610,8 +676,7 @@ void UCollisionPrimitivesMechanic::GizmoTransformChanged(UTransformProxy* Proxy,
 			ElemTM = StaticCast<FKSphylElem*>(PreTransformPrim)->GetTransform();
 			ElemTM.Accumulate(DeltaTransform, ScalarRegister(1.0));
 			ElemTM.NormalizeRotation();
-			StaticCast<FKSphylElem*>(Prim)->Radius = StaticCast<FKSphylElem*>(PreTransformPrim)->Radius * ElemTM.GetScale3D().GetAbs().X;
-			StaticCast<FKSphylElem*>(Prim)->Length = StaticCast<FKSphylElem*>(PreTransformPrim)->Length * ElemTM.GetScale3D().GetAbs().Z;
+			SetCapsuleShapeFromIntervals(StaticCast<FKSphylElem*>(Prim));
 			ElemTM.SetScale3D(FVector::One());
 			StaticCast<FKSphylElem*>(Prim)->SetTransform(ElemTM);
 			break;
@@ -638,6 +703,29 @@ void UCollisionPrimitivesMechanic::GizmoTransformChanged(UTransformProxy* Proxy,
 	OnCollisionGeometryChanged.Broadcast();
 }
 
+void UCollisionPrimitivesMechanic::SetBoxShapeFromIntervals(FKBoxElem* BoxElem) const
+{
+	FVector ExternalScale = GetSafeAbsScale(LocalToWorldTransform.GetScale3D());
+	BoxElem->X = FMath::Abs(BoxXIntervalSource->GetParameter() * 2 / ExternalScale.X);
+	BoxElem->Y = FMath::Abs(BoxYIntervalSource->GetParameter() * 2 / ExternalScale.Y);
+	BoxElem->Z = FMath::Abs(BoxZIntervalSource->GetParameter() * 2 / ExternalScale.Z);
+}
+
+void UCollisionPrimitivesMechanic::SetCapsuleShapeFromIntervals(FKSphylElem* CapsuleElem) const
+{
+	FVector ExternalScale = GetSafeAbsScale(LocalToWorldTransform.GetScale3D());
+	CapsuleElem->Radius = FMath::Abs(CapsuleRadiusIntervalSource->GetParameter() / FMath::Max(ExternalScale.X, ExternalScale.Y));
+	CapsuleElem->Length = FMath::Abs(CapsuleLengthIntervalSource->GetParameter() * 2 / ExternalScale.Z);
+}
+
+FVector3d UCollisionPrimitivesMechanic::GetSafeAbsScale(FVector3d Scale3D) const
+{
+	Scale3D.X = FMath::Max(FMathd::ZeroTolerance, FMath::Abs(Scale3D.X));
+	Scale3D.Y = FMath::Max(FMathd::ZeroTolerance, FMath::Abs(Scale3D.Y));
+	Scale3D.Z = FMath::Max(FMathd::ZeroTolerance, FMath::Abs(Scale3D.Z));
+	return Scale3D;
+}
+
 void UCollisionPrimitivesMechanic::GizmoTransformEnded(UTransformProxy* Proxy)
 {
 	FKAggregateGeom& AggGeom = PhysicsData->AggGeom;
@@ -653,14 +741,11 @@ void UCollisionPrimitivesMechanic::GizmoTransformEnded(UTransformProxy* Proxy)
 			break;
 		case EAggCollisionShape::Box:
 			StaticCast<FKBoxElem*>(Prim)->SetTransform(ElemTM);
-			StaticCast<FKBoxElem*>(Prim)->X *= ElemTM.GetScale3D().X;
-			StaticCast<FKBoxElem*>(Prim)->Y *= ElemTM.GetScale3D().Y;
-			StaticCast<FKBoxElem*>(Prim)->Z *= ElemTM.GetScale3D().Z;
+			SetBoxShapeFromIntervals(StaticCast<FKBoxElem*>(Prim));
 			break;
 		case EAggCollisionShape::Sphyl:
 			StaticCast<FKSphylElem*>(Prim)->SetTransform(ElemTM);
-			StaticCast<FKSphylElem*>(Prim)->Radius *= ElemTM.GetScale3D().GetAbs().X;
-			StaticCast<FKSphylElem*>(Prim)->Length *= ElemTM.GetScale3D().GetAbs().Z;
+			SetCapsuleShapeFromIntervals(StaticCast<FKSphylElem*>(Prim));
 			break;
 		case EAggCollisionShape::Convex:
 			StaticCast<FKConvexElem*>(Prim)->SetTransform(ElemTM);
@@ -811,10 +896,29 @@ void UCollisionPrimitivesMechanic::UpdateGizmoLocation()
 
 	FQuat GizmoRotation = LocalToWorldTransform.GetRotation();
 
-	// We are handling one selected primitive specially because multiple selected primitives don't get rotation controls
+	// We are handling one selected primitive specially because multiple selected primitives don't get rotation or interval controls
 	if (SelectedPrimitiveIDs.Num() == 1)
 	{
-		GizmoRotation = (PrimitiveRenderData[SelectedPrimitiveIDs.Array()[0]].Transform * LocalToWorldTransform).GetRotation();
+		const int32 SelectedPrimitiveID = *SelectedPrimitiveIDs.CreateConstIterator();
+		GizmoRotation = (PrimitiveRenderData[SelectedPrimitiveID].Transform * LocalToWorldTransform).GetRotation();
+
+		FKShapeElem* Shape = PhysicsData->AggGeom.GetElement(SelectedPrimitiveID);
+		if (Shape->GetShapeType() == EAggCollisionShape::Box)
+		{
+			FKBoxElem* BoxElem = StaticCast<FKBoxElem*>(Shape);
+			FVector ExternalScale = GetSafeAbsScale(LocalToWorldTransform.GetScale3D());
+			BoxXIntervalSource->SetParameter(BoxElem->X * .5 * ExternalScale.X);
+			BoxYIntervalSource->SetParameter(BoxElem->Y * .5 * ExternalScale.Y);
+			BoxZIntervalSource->SetParameter(BoxElem->Z * .5 * ExternalScale.Z);
+		}
+		if (Shape->GetShapeType() == EAggCollisionShape::Sphyl)
+		{
+			FKSphylElem* CapsuleElem = StaticCast<FKSphylElem*>(Shape);
+			FVector ExternalScaleAbs = GetSafeAbsScale(LocalToWorldTransform.GetScale3D());
+			const float RadiusScale = FMath::Max(ExternalScaleAbs.X, ExternalScaleAbs.Y);
+			CapsuleRadiusIntervalSource->SetParameter(CapsuleElem->Radius * RadiusScale);
+			CapsuleLengthIntervalSource->SetParameter(CapsuleElem->Length * .5 * ExternalScaleAbs.Z);
+		}
 	}
 
 	UpdateGizmoVisibility();
@@ -853,14 +957,18 @@ void UCollisionPrimitivesMechanic::UpdateGizmoVisibility()
 	{
 		Gizmo.SetVisibility(false);
 	});
+	// Note: Interval gizmos are not transform gizmos so we handle them separately from the above 'forall' helper
+	BoxIntervalGizmo->SetVisibility(false);
+	CapsuleIntervalGizmo->SetVisibility(false);
 	CurrentActiveProxy = TranslateTransformProxy;
 
 	if(!(bIsDraggingRectangle || SelectedPrimitiveIDs.IsEmpty() || (ShouldHideGizmo.IsBound() && ShouldHideGizmo.Execute())))
 	{
-		// We are handling one selected primitive specially because each primitive type gets it's own defined gizmo
+		// We are handling one selected primitive specially because each primitive type gets its own defined gizmo
 		if (SelectedPrimitiveIDs.Num() == 1)
 		{
-			switch (PrimitiveRenderData[SelectedPrimitiveIDs.Array()[0]].ShapeType)
+			const int32 PrimitiveID = *SelectedPrimitiveIDs.CreateConstIterator();
+			switch (PrimitiveRenderData[PrimitiveID].ShapeType)
 			{
 			case EAggCollisionShape::Sphere:
 				SphereTransformGizmo->SetVisibility(true);
@@ -868,10 +976,12 @@ void UCollisionPrimitivesMechanic::UpdateGizmoVisibility()
 				break;
 			case EAggCollisionShape::Box:
 				BoxTransformGizmo->SetVisibility(true);
+				BoxIntervalGizmo->SetVisibility(true);
 				CurrentActiveProxy = BoxTransformProxy;
 				break;
 			case EAggCollisionShape::Sphyl:
 				CapsuleTransformGizmo->SetVisibility(true);
+				CapsuleIntervalGizmo->SetVisibility(true);
 				CurrentActiveProxy = CapsuleTransformProxy;
 				break;
 			case EAggCollisionShape::Convex:
@@ -1000,7 +1110,7 @@ void UCollisionPrimitivesMechanic::OnDragRectangleChanged(const FCameraRectangle
 	using namespace CollisionPrimitivesMechanicLocals;
 	
 	TSet<int> CurveSelection, PrimitiveSelection;
-	GeometrySet.ParallelFindAllCurvesSatisfying([&](const FPolyline3d& Segment)
+	GeometrySet.ParallelFindAllCurvesSatisfying([&](const UE::Geometry::FPolyline3d& Segment)
 	{
 		return Rectangle.IsProjectedSegmentIntersectingRectangle(Segment.Start(), Segment.End());
 	}, CurveSelection);

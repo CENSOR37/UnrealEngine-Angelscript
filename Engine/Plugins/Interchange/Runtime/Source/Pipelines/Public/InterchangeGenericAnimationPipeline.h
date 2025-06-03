@@ -12,6 +12,8 @@
 
 #include "InterchangeGenericAnimationPipeline.generated.h"
 
+#define UE_API INTERCHANGEPIPELINES_API
+
 class UInterchangeAnimationTrackSetNode;
 class UInterchangeMeshNode;
 class UInterchangeSkeletalAnimationTrackNode;
@@ -30,18 +32,20 @@ enum class EInterchangeAnimationRange : uint8
 };
 
 
-UCLASS(BlueprintType, hidedropdown)
-class INTERCHANGEPIPELINES_API UInterchangeGenericAnimationPipeline : public UInterchangePipelineBase
+UCLASS(MinimalAPI, BlueprintType, hidedropdown)
+class UInterchangeGenericAnimationPipeline : public UInterchangePipelineBase
 {
 	GENERATED_BODY()
 
 public:
 
 #if WITH_EDITOR
-	virtual bool CanEditChange(const FProperty* InProperty) const override;
+	UE_API virtual bool CanEditChange(const FProperty* InProperty) const override;
 #endif
 
-	static FString GetPipelineCategory(UClass* AssetClass);
+	UE_API virtual void Serialize(FArchive& Ar) override;
+
+	static UE_API FString GetPipelineCategory(UClass* AssetClass);
 
 	//Common SkeletalMeshes And Animations Properties Settings Pointer
 	UPROPERTY(Transient)
@@ -85,8 +89,8 @@ public:
 	bool bImportCustomAttribute = true;
 
 	/** Determines whether to automatically add curve metadata to an animation's skeleton. If this setting is disabled, curve metadata will be added to skeletal meshes for morph targets, but no metadata entry will be created for general curves. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Animations", meta = (SubCategory = "Curves", EditCondition = "bImportAnimations && bImportCustomAttribute"))
-	bool bAddCurveMetadataToSkeleton = true;
+	UPROPERTY()
+	bool bAddCurveMetadataToSkeleton_DEPRECATED = true;
 
 	/** Set the material curve type for all custom attributes. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Animations", meta = (SubCategory = "Curves", EditCondition = "bImportAnimations && bImportCustomAttribute", DisplayName = "Set Material Curve Type"))
@@ -120,19 +124,19 @@ public:
 	UPROPERTY()
 	FString SourceAnimationName;
 
-	virtual void AdjustSettingsForContext(const FInterchangePipelineContextParams& ContextParams) override;
+	UE_API virtual void AdjustSettingsForContext(const FInterchangePipelineContextParams& ContextParams) override;
 
 #if WITH_EDITOR
 	
-	virtual bool IsPropertyChangeNeedRefresh(const FPropertyChangedEvent& PropertyChangedEvent) const override;
+	UE_API virtual bool IsPropertyChangeNeedRefresh(const FPropertyChangedEvent& PropertyChangedEvent) const override;
 	
-	virtual void GetSupportAssetClasses(TArray<UClass*>& PipelineSupportAssetClasses) const override;
+	UE_API virtual void GetSupportAssetClasses(TArray<UClass*>& PipelineSupportAssetClasses) const override;
 
 #endif //WITH_EDITOR
 
 protected:
 
-	virtual void ExecutePipeline(UInterchangeBaseNodeContainer* InBaseNodeContainer, const TArray<UInterchangeSourceData*>& InSourceDatas, const FString& ContentBasePath) override;
+	UE_API virtual void ExecutePipeline(UInterchangeBaseNodeContainer* InBaseNodeContainer, const TArray<UInterchangeSourceData*>& InSourceDatas, const FString& ContentBasePath) override;
 
 	virtual bool CanExecuteOnAnyThread(EInterchangePipelineTask PipelineTask) override
 	{
@@ -141,9 +145,9 @@ protected:
 
 private:
 
-	void CreateLevelSequenceFactoryNode(UInterchangeAnimationTrackSetNode& Node);
+	UE_API void CreateLevelSequenceFactoryNode(UInterchangeAnimationTrackSetNode& Node);
 
-	void CreateAnimSequenceFactoryNode(UInterchangeSkeletalAnimationTrackNode& Node);
+	UE_API void CreateAnimSequenceFactoryNode(UInterchangeSkeletalAnimationTrackNode& Node);
 
 	// Set as a property to carry this value over during a duplicate
 	UPROPERTY()
@@ -155,3 +159,4 @@ private:
 };
 
 
+#undef UE_API

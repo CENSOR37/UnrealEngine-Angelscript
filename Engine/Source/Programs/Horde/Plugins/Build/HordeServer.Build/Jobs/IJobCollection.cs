@@ -82,6 +82,12 @@ namespace HordeServer.Jobs
 		/// <inheritdoc cref="IJob.Environment"/>
 		public Dictionary<string, string> Environment { get; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
+		/// <inheritdoc cref="IJob.ParentJobId"/>
+		public JobId? ParentJobId { get; set; }
+
+		/// <inheritdoc cref="IJob.ParentJobStepId"/>
+		public JobStepId? ParentJobStepId { get; set; }
+
 		/// <summary>
 		/// Default constructor
 		/// </summary>
@@ -192,6 +198,14 @@ namespace HordeServer.Jobs
 		/// <param name="cancellationToken">Cancellation token for the operation</param>
 		/// <returns>Sorted list of jobs to execute</returns>
 		Task<IReadOnlyList<IJob>> GetDispatchQueueAsync(CancellationToken cancellationToken = default);
+
+		/// <summary>
+		/// Write to the job's audit log
+		/// </summary>
+		/// <param name="jobId"></param>
+		/// <param name="message"></param>
+		/// <param name="args"></param>
+		void JobAudit(JobId jobId, string? message, params object?[] args);
 
 		/// <summary>
 		/// Upgrade all documents in the collection

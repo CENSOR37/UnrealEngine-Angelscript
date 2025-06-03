@@ -108,15 +108,15 @@ FScreenPassTexture AddDownsamplePass(
 
 	// Construct the output texture to be half resolution (rounded up to even) with an optional format override.
 	{
+		FScreenPassTextureViewport SceneColorViewport(Inputs.SceneColor);
+		FScreenPassTextureViewport DownscaledViewport = GetDownscaledViewport(SceneColorViewport, 2);
+
 		const FRDGTextureDesc& InputDesc = Inputs.SceneColor.TextureSRV->Desc.Texture->Desc;
 		FRDGTextureDesc Desc = FRDGTextureDesc::Create2D(
-			FIntPoint::DivideAndRoundUp(InputDesc.Extent, 2),
+			DownscaledViewport.Extent,
 			Inputs.FormatOverride != PF_Unknown ? Inputs.FormatOverride  : InputDesc.Format,
 			FClearValueBinding(FLinearColor(0, 0, 0, 0)),
 			/* InFlags = */ TexCreate_ShaderResource | GFastVRamConfig.Downsample | (bIsComputePass ? TexCreate_UAV : (TexCreate_RenderTargetable | TexCreate_NoFastClear)));
-
-		Desc.Extent.X = FMath::Max(1, Desc.Extent.X);
-		Desc.Extent.Y = FMath::Max(1, Desc.Extent.Y);
 
 		if (Inputs.UserSuppliedOutput && Translate(Inputs.UserSuppliedOutput->GetDesc()) == Desc)
 		{
@@ -126,7 +126,7 @@ FScreenPassTexture AddDownsamplePass(
 		{
 			Output.Texture = GraphBuilder.CreateTexture(Desc, Inputs.Name);
 		}
-		Output.ViewRect = FIntRect::DivideAndRoundUp(Inputs.SceneColor.ViewRect, 2);
+		Output.ViewRect = DownscaledViewport.Rect;
 		Output.LoadAction = ERenderTargetLoadAction::ENoAction;
 		Output.UpdateVisualizeTextureExtent();
 	}
@@ -192,38 +192,43 @@ void AddDownsampleComputePass(FRDGBuilder& GraphBuilder, const FViewInfo& View, 
 	return AddDownsampleComputePass(GraphBuilder, View, FScreenPassTextureSlice::CreateFromScreenPassTexture(GraphBuilder, Input), Output, Quality, PassFlags);
 }
 
-void FSceneDownsampleChain::Init(
+void FTextureDownsampleChain::Init(
 	FRDGBuilder& GraphBuilder,
 	const FViewInfo& View,
 	const FEyeAdaptationParameters& EyeAdaptationParameters,
-	FScreenPassTextureSlice HalfResolutionSceneColor,
+	FScreenPassTextureSlice InputTexture,
 	EDownsampleQuality DownsampleQuality,
-	bool bLogLumaInAlpha)
+	uint32 StageCount,
+	bool bLogLumaInAlpha,
+	const TCHAR* TextureName,
+	uint32 InputResolutionExponent)
 {
-	check(HalfResolutionSceneColor.IsValid());
+	check(InputTexture.IsValid());
 
-	RDG_EVENT_SCOPE(GraphBuilder, "SceneDownsample");
+	RDG_EVENT_SCOPE(GraphBuilder, "TextureDownsampleChain");
 
-	static const TCHAR* PassNames[StageCount] =
-	{
-		nullptr,
-		TEXT("Scene(1/4)"),
-		TEXT("Scene(1/8)"),
-		TEXT("Scene(1/16)"),
-		TEXT("Scene(1/32)"),
-		TEXT("Scene(1/64)")
-	};
-	static_assert(UE_ARRAY_COUNT(PassNames) == StageCount, "PassNames size must equal StageCount");
+#if !UE_BUILD_SHIPPING
+	checkf(IsInRenderingThread(), TEXT("Potential race condition accessing DebugNames?"));
+	static TSet<FString> DebugNames;
+#endif
+
+	Textures.SetNum(StageCount);
 
 	// The first stage is the input.
-	Textures[0] = HalfResolutionSceneColor;
+	Textures[0] = InputTexture;
 
 	for (uint32 StageIndex = 1; StageIndex < StageCount; StageIndex++)
 	{
 		const uint32 PreviousStageIndex = StageIndex - 1;
 
+		const TCHAR* DebugNamePtr = TEXT("DownsampledTexture");
+#if !UE_BUILD_SHIPPING
+		const FString TextureDebugName = FString::Printf(TEXT("%s(1/%u)"), TextureName ? TextureName : InputTexture.TextureSRV->Desc.Texture->Name, 1 << (StageIndex + InputResolutionExponent));
+		DebugNamePtr = *DebugNames.FindOrAdd(TextureDebugName);
+#endif
+
 		FDownsamplePassInputs PassInputs;
-		PassInputs.Name = PassNames[StageIndex];
+		PassInputs.Name = DebugNamePtr;
 		PassInputs.SceneColor = Textures[PreviousStageIndex];
 		PassInputs.Quality = DownsampleQuality;
 

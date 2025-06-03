@@ -88,4 +88,37 @@ namespace BuildSettings
 	{
 		return TEXT(BUILD_MACHINENAME);
 	}
+
+	const TCHAR* GetLiveCodingEngineDir()
+	{
+		#ifdef UE_LIVE_CODING_ENGINE_DIR
+		return TEXT(UE_LIVE_CODING_ENGINE_DIR);
+		#else
+		return nullptr;
+		#endif
+	}
+
+	const TCHAR* GetLiveCodingProject()
+	{
+		#ifdef UE_LIVE_CODING_PROJECT
+		return TEXT(UE_LIVE_CODING_PROJECT);
+		#else
+		return nullptr;
+		#endif
+	}
+
+	uint64 GetPersistentAllocatorReserveSize()
+	{
+		return UE_PERSISTENT_ALLOCATOR_RESERVE_SIZE;
+	}
+
+	const char* GetVfsPaths()
+	{
+		return UE_VFS_PATHS;
+	}
+
+	const TCHAR* GetVfsPathsWide()
+	{
+		return TEXT(UE_VFS_PATHS);
+	}
 }

@@ -10,6 +10,7 @@
 enum class ERuntimeVirtualTextureMaterialType : uint8;
 class FRHITexture;
 class FSceneInterface;
+namespace RuntimeVirtualTexture { class FBatchRenderContext; }
 
 /** IVirtualTextureFinalizer implementation that renders the virtual texture pages on demand. */
 class FRuntimeVirtualTextureFinalizer : public IVirtualTextureFinalizer
@@ -17,12 +18,13 @@ class FRuntimeVirtualTextureFinalizer : public IVirtualTextureFinalizer
 public:
 	FRuntimeVirtualTextureFinalizer(
 		FVTProducerDescription const& InDesc, 
-		uint32 InProducerId, 
+		int32 InRuntimeVirtualTextureId,
 		ERuntimeVirtualTextureMaterialType InMaterialType, 
 		bool InClearTextures, 
 		FSceneInterface* InScene, 
 		FTransform const& InUVToWorld,
-		FBox const& InWorldBounds);
+		FBox const& InWorldBounds,
+		FVector4f const& InCustomMaterialData);
 
 	virtual ~FRuntimeVirtualTextureFinalizer() {}
 
@@ -37,23 +39,19 @@ public:
 	/** Returns false if we don't yet have everything we need to render a VT page. */
 	bool IsReady();
 
-	/** Does some one time work at the first call to set up the Producer */
-	void InitProducer(const FVirtualTextureProducerHandle& ProducerHandle);
-
 	/** Add a tile to the finalize queue. */
 	void AddTile(FTileEntry& Tile);
 
 	//~ Begin IVirtualTextureFinalizer Interface.
+	virtual void RenderFinalize(FRDGBuilder& GraphBuilder, ISceneRenderer* SceneRenderer) override;
 	virtual void Finalize(FRDGBuilder& GraphBuilder) override;
 	//~ End IVirtualTextureFinalizer Interface.
 
 private:
 	/** Description of our virtual texture. */
 	const FVTProducerDescription Desc;
-	/** Producer index used once to build the RuntimeVirtualTextureMask for any rendering. */
-	uint32 ProducerId;
-	/** The mask of runtime virtual textures in the scene that we should render to. */
-	uint32 RuntimeVirtualTextureMask;
+	/** Object ID of our virtual texture. */
+	int32 RuntimeVirtualTextureId;
 	/** Contents of virtual texture layer stack. */
 	ERuntimeVirtualTextureMaterialType MaterialType;
 	/** Clear before render flag. */
@@ -64,23 +62,38 @@ private:
 	FTransform UVToWorld;
 	/** Bounds of runtime virtual texture volume in world space. */
 	FBox WorldBounds;
+	/** Custom material data for the runtime virtual texture. */
+	FVector4f CustomMaterialData;
 	/** Array of tiles in the queue to finalize. */
 	TArray<FTileEntry> Tiles;
+	/** Array of batch render contexts used during finalize. */
+	TArray<RuntimeVirtualTexture::FBatchRenderContext const*> Batches;
 };
 
 /** IVirtualTexture implementation that is handling runtime rendered page data requests. */
 class FRuntimeVirtualTextureProducer : public IVirtualTexture
 {
 public:
+	UE_DEPRECATED(5.6, "Use constructor that takes InCustomMaterialData.")
 	RENDERER_API FRuntimeVirtualTextureProducer(
 		FVTProducerDescription const& InDesc, 
-		uint32 InProducerId, 
+		int32 InRuntimeVirtualTextureId,
 		ERuntimeVirtualTextureMaterialType InMaterialType, 
 		bool InClearTextures, 
 		FSceneInterface* InScene, 
 		FTransform const& InUVToWorld,
 		FBox const& InWorldBounds);
-	
+
+	RENDERER_API FRuntimeVirtualTextureProducer(
+		FVTProducerDescription const& InDesc,
+		int32 InRuntimeVirtualTextureId,
+		ERuntimeVirtualTextureMaterialType InMaterialType,
+		bool InClearTextures,
+		FSceneInterface* InScene,
+		FTransform const& InUVToWorld,
+		FBox const& InWorldBounds,
+		FVector4f const& InCustomMaterialData);
+
 	virtual ~FRuntimeVirtualTextureProducer() {}
 
 	//~ Begin IVirtualTexture Interface.

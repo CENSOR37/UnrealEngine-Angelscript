@@ -56,7 +56,11 @@ void UE::Interchange::FTaskCreateSceneObjects_GameThread::Execute()
 		{
 			for (const UE::Interchange::FImportAsyncHelper::FImportedObjectInfo& Info : ImportedObjectInfos)
 			{
-				ImportObjects.Add(Info.ImportedObject);
+				UObject* ImportObject = Info.ImportedObject.TryLoad();
+				if(ImportObject)
+				{
+					ImportObjects.Add(Info.ImportedObject.TryLoad());
+				}
 			}
 		});
 
@@ -82,6 +86,7 @@ void UE::Interchange::FTaskCreateSceneObjects_GameThread::Execute()
 		ULevel* FactoryImportLevel = ImportLevel;
 		UWorld* FactoryImportWorld = ImportWorld;
 
+		// Check whether the factory node is part of a specific sub-level. If so, set the latter as the target level.
 		FString FactoryNodeLevelUid;
 		if (FactoryNode->GetCustomLevelUid(FactoryNodeLevelUid))
 		{
@@ -112,6 +117,8 @@ void UE::Interchange::FTaskCreateSceneObjects_GameThread::Execute()
 		CreateSceneObjectsParams.ImportAssets = ImportObjects;
 		CreateSceneObjectsParams.ReimportObject = FFactoryCommon::GetObjectToReimport(Factory, ReimportObject, *FactoryNode, FactoryNodeWorldPath, FactoryNodeWorldName, FactoryNodeNodePrefix + SceneNodeName);
 		CreateSceneObjectsParams.ReimportFactoryNode = FFactoryCommon::GetFactoryNode(ReimportObject, FactoryNodeWorldPath, FactoryNodeWorldName, FactoryNodeNodePrefix + SceneNodeName);
+		CreateSceneObjectsParams.bIsReimport = ReimportObject != nullptr;
+		CreateSceneObjectsParams.AsyncHelperUid = AsyncHelper->UniqueId;
 
 		if (AsyncHelper->BaseNodeContainers.IsValidIndex(SourceIndex))
 		{

@@ -22,6 +22,7 @@ namespace unsync {
 
 extern bool GDryRun;
 extern bool GExperimental;
+extern bool GExperimentalStreaming;
 
 class FProxy;
 class FProxyPool;
@@ -150,9 +151,10 @@ struct FComputeBlocksParams
 
 	// Callbacks may be called from worker threads
 	FOnBlockGenerated OnBlockGenerated;
-	FOnBlockGenerated OnMacroBlockGenerated;
 
 	bool bAllowThreading = true;
+
+	bool bAllowStreaming = GExperimentalStreaming;
 };
 
 
@@ -275,5 +277,8 @@ ValidateBlockListT(const std::vector<BlockType>& Blocks)
 
 	return true;
 }
+
+bool ValidateTarget(FIOReader& Reader, const FNeedList& NeedList, EStrongHashAlgorithmID StrongHasher);
+bool ValidateTarget(FIOReader& Reader, const FGenericBlockArray& ValidationBlocks, EStrongHashAlgorithmID StrongHasher);
 
 }  // namespace unsync

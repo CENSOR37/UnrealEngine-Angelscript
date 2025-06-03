@@ -60,12 +60,16 @@ namespace UE::Zen {
 #endif //PLATFORM_WINDOWS
 	};
 
-	FZenHttpRequest::FZenHttpRequest(FStringView InDomain, bool bInLogErrors)
+	FZenHttpRequest::FZenHttpRequest(FStringView InDomain, bool bInLogErrors, uint32_t ConnectTimeoutMS)
 		: bLogErrors(bInLogErrors)
 		, Domain(InDomain)
 	{
 		Curl = curl_easy_init();
 		Reset();
+		if (ConnectTimeoutMS != 0)
+		{
+			curl_easy_setopt(Curl, CURLOPT_CONNECTTIMEOUT_MS, ConnectTimeoutMS);
+		}
 	}
 
 	FZenHttpRequest::~FZenHttpRequest()
@@ -90,7 +94,7 @@ namespace UE::Zen {
 		curl_easy_reset(Curl);
 
 		// Options that are always set for all connections.
-		curl_easy_setopt(Curl, CURLOPT_CONNECTTIMEOUT, 30L);
+		curl_easy_setopt(Curl, CURLOPT_CONNECTTIMEOUT, 5L);
 		curl_easy_setopt(Curl, CURLOPT_EXPECT_100_TIMEOUT_MS, 0);
 		curl_easy_setopt(Curl, CURLOPT_NOSIGNAL, 1L);
 		curl_easy_setopt(Curl, CURLOPT_DNS_CACHE_TIMEOUT, -1L); // Don't re-resolve names mid-session
@@ -121,11 +125,20 @@ namespace UE::Zen {
 		bLogErrors = bInLogErrors;
 	}
 
+	FAnsiStringView FZenHttpRequest::GetError() const
+	{
+		if (CurlResult != CURLE_OK)
+		{
+			return curl_easy_strerror((CURLcode)CurlResult);
+		}
+		return {};
+	}
+
 	void FZenHttpRequest::AddHeader(FStringView Header, FStringView Value)
 	{
 		TStringBuilder<128> Sb;
 		Sb << Header << TEXTVIEW(": ") << Value;
-		Headers.Emplace(Sb.ToString());
+		Headers.Emplace(Sb);
 	}
 
 	FZenHttpRequest::Result FZenHttpRequest::PerformBlockingPut(const TCHAR* Uri, const FCompositeBuffer& Buffer, EContentType ContentType)
@@ -389,6 +402,80 @@ namespace UE::Zen {
 		return false;
 	}
 
+	FAnsiStringView FZenHttpRequest::LexResponseCodeToString(int HttpCode)
+	{
+		switch (HttpCode)
+		{
+			// 1xx Informational
+		case 100: return "Continue";
+		case 101: return "Switching Protocols";
+
+			// 2xx Success
+		case 200: return "OK";
+		case 201: return "Created";
+		case 202: return "Accepted";
+		case 204: return "No Content";
+		case 205: return "Reset Content";
+		case 206: return "Partial Content";
+
+			// 3xx Redirection
+		case 300: return "Multiple Choices";
+		case 301: return "Moved Permanently";
+		case 302: return "Found";
+		case 303: return "See Other";
+		case 304: return "Not Modified";
+		case 305: return "Use Proxy";
+		case 306: return "Switch Proxy";
+		case 307: return "Temporary Redirect";
+		case 308: return "Permanent Redirect";
+
+			// 4xx Client errors
+		case 400: return "Bad Request";
+		case 401: return "Unauthorized";
+		case 402: return "Payment Required";
+		case 403: return "Forbidden";
+		case 404: return "Not Found";
+		case 405: return "Method Not Allowed";
+		case 406: return "Not Acceptable";
+		case 407: return "Proxy Authentication Required";
+		case 408: return "Request Timeout";
+		case 409: return "Conflict";
+		case 410: return "Gone";
+		case 411: return "Length Required";
+		case 412: return "Precondition Failed";
+		case 413: return "Payload Too Large";
+		case 414: return "URI Too Long";
+		case 415: return "Unsupported Media Type";
+		case 416: return "Range Not Satisfiable";
+		case 417: return "Expectation Failed";
+		case 418: return "I'm a teapot";
+		case 421: return "Misdirected Request";
+		case 422: return "Unprocessable Entity";
+		case 423: return "Locked";
+		case 424: return "Failed Dependency";
+		case 425: return "Too Early";
+		case 426: return "Upgrade Required";
+		case 428: return "Precondition Required";
+		case 429: return "Too Many Requests";
+		case 431: return "Request Header Fields Too Large";
+
+			// 5xx Server errors
+		case 500: return "Internal Server Error";
+		case 501: return "Not Implemented";
+		case 502: return "Bad Gateway";
+		case 503: return "Service Unavailable";
+		case 504: return "Gateway Timeout";
+		case 505: return "HTTP Version Not Supported";
+		case 506: return "Variant Also Negotiates";
+		case 507: return "Insufficient Storage";
+		case 508: return "Loop Detected";
+		case 510: return "Not Extended";
+		case 511: return "Network Authentication Required";
+
+		default: return "Unknown Result";
+		}
+	}
+
 
 	void FZenHttpRequest::LogResult(long InResult, const TCHAR* Uri, RequestVerb Verb) const
 	{
@@ -474,6 +561,11 @@ namespace UE::Zen {
 		// Content is NOT null-terminated; we need to specify lengths here
 		FUTF8ToTCHAR TCHARData(reinterpret_cast<const ANSICHAR*>(Buffer.GetData()), IntCastChecked<int32>(Buffer.Num()));
 		return FString::ConstructFromPtrSize(TCHARData.Get(), TCHARData.Length());
+	}
+
+	FString FZenHttpRequest::GetResponseAsString() const
+	{
+		return GetAnsiBufferAsString(ResponseBuffer);
 	}
 
 	FCbObjectView FZenHttpRequest::GetResponseAsObject() const

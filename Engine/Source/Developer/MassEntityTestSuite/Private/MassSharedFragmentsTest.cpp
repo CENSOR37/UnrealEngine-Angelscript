@@ -7,6 +7,7 @@
 #include "MassArchetypeData.h"
 #include "MassArchetypeTypes.h"
 #include "Algo/RandomShuffle.h"
+#include "MassObserverNotificationTypes.h"
 
 #define LOCTEXT_NAMESPACE "MassTest"
 
@@ -44,7 +45,7 @@ struct FSharedFragmentValues_Create : FExecutionTestBase
 		{
 			FTestSharedFragment_Int FragmentInstance(TestIntValue);
 			FSharedStruct SharedFragmentInstance = FSharedStruct::Make(FragmentInstance);
-			Values.AddSharedFragment(SharedFragmentInstance);
+			Values.Add(SharedFragmentInstance);
 		}
 
 		const FTestSharedFragment_Int* ConstInstance = GetConstSharedFragmentPtr<FTestSharedFragment_Int>(Values);
@@ -68,7 +69,7 @@ struct FSharedFragmentValues_CreateConst : FExecutionTestBase
 
 		{
 			FConstSharedStruct SharedFragmentInstance = FConstSharedStruct::Make<FTestConstSharedFragment_Int>(TestIntValue);
-			Values.AddConstSharedFragment(SharedFragmentInstance);
+			Values.Add(SharedFragmentInstance);
 		}
 
 		const FTestConstSharedFragment_Int* ConstInstance = GetConstSharedFragmentPtr<FTestConstSharedFragment_Int>(Values);
@@ -98,7 +99,7 @@ struct FSharedFragmentValues_Contains : FExecutionTestBase
 
 		{
 			FSharedStruct SharedFragmentInstance = FSharedStruct::Make<FTestSharedFragment_Int>(TestIntValue);
-			Values.AddSharedFragment(SharedFragmentInstance);
+			Values.Add(SharedFragmentInstance);
 		}
 
 		AITEST_TRUE("Empty FMassArchetypeSharedFragmentValues should fail ContainsType tests"
@@ -108,7 +109,7 @@ struct FSharedFragmentValues_Contains : FExecutionTestBase
 
 		{
 			FSharedStruct SharedFragmentInstance = FSharedStruct::Make<FTestSharedFragment_Float>(TestFloatValue);
-			Values.AddSharedFragment(SharedFragmentInstance);
+			Values.Add(SharedFragmentInstance);
 		}
 		AITEST_TRUE("Empty FMassArchetypeSharedFragmentValues should fail ContainsType tests"
 			, Values.ContainsType(FTestSharedFragment_Float::StaticStruct()));
@@ -128,12 +129,12 @@ struct FSharedFragmentValues_Append : FExecutionTestBase
 		constexpr float TestFloatValue = 63.f;
 		
 		FMassArchetypeSharedFragmentValues ValuesNonConstInt;
-		ValuesNonConstInt.AddSharedFragment(FSharedStruct::Make<FTestSharedFragment_Int>(TestIntValue));
+		ValuesNonConstInt.Add(FSharedStruct::Make<FTestSharedFragment_Int>(TestIntValue));
 		FMassArchetypeSharedFragmentValues ValuesNonConstFloat;
-		ValuesNonConstFloat.AddSharedFragment(FSharedStruct::Make<FTestSharedFragment_Float>(TestFloatValue));
+		ValuesNonConstFloat.Add(FSharedStruct::Make<FTestSharedFragment_Float>(TestFloatValue));
 		FMassArchetypeSharedFragmentValues ValuestNonConstIntFloat;
-		ValuestNonConstIntFloat.AddSharedFragment(FSharedStruct::Make<FTestSharedFragment_Int>(TestIntValue));
-		ValuestNonConstIntFloat.AddSharedFragment(FSharedStruct::Make<FTestSharedFragment_Float>(TestFloatValue));
+		ValuestNonConstIntFloat.Add(FSharedStruct::Make<FTestSharedFragment_Int>(TestIntValue));
+		ValuestNonConstIntFloat.Add(FSharedStruct::Make<FTestSharedFragment_Float>(TestFloatValue));
 
 		// `Appending` int/float values to an new Values instance should result in the same result as `Adding` them
 		{
@@ -152,12 +153,12 @@ struct FSharedFragmentValues_Append : FExecutionTestBase
 		}
 
 		FMassArchetypeSharedFragmentValues ValuesConstInt;
-		ValuesConstInt.AddConstSharedFragment(FConstSharedStruct::Make<FTestConstSharedFragment_Int>(TestIntValue));
+		ValuesConstInt.Add(FConstSharedStruct::Make<FTestConstSharedFragment_Int>(TestIntValue));
 		FMassArchetypeSharedFragmentValues ValuesConstFloat;
-		ValuesConstFloat.AddConstSharedFragment(FConstSharedStruct::Make<FTestConstSharedFragment_Float>(TestFloatValue));
+		ValuesConstFloat.Add(FConstSharedStruct::Make<FTestConstSharedFragment_Float>(TestFloatValue));
 		FMassArchetypeSharedFragmentValues ValuestConstIntFloat;
-		ValuestConstIntFloat.AddConstSharedFragment(FConstSharedStruct::Make<FTestConstSharedFragment_Int>(TestIntValue));
-		ValuestConstIntFloat.AddConstSharedFragment(FConstSharedStruct::Make<FTestConstSharedFragment_Float>(TestFloatValue));
+		ValuestConstIntFloat.Add(FConstSharedStruct::Make<FTestConstSharedFragment_Int>(TestIntValue));
+		ValuestConstIntFloat.Add(FConstSharedStruct::Make<FTestConstSharedFragment_Float>(TestFloatValue));
 
 		{
 			FMassArchetypeSharedFragmentValues Values;
@@ -188,12 +189,12 @@ struct FSharedFragmentValues_Remove : FExecutionTestBase
 
 		{
 			FMassArchetypeSharedFragmentValues ValuesNonConstInt;
-			ValuesNonConstInt.AddSharedFragment(FSharedStruct::Make<FTestSharedFragment_Int>(TestIntValue));
+			ValuesNonConstInt.Add(FSharedStruct::Make<FTestSharedFragment_Int>(TestIntValue));
 			FMassArchetypeSharedFragmentValues ValuesNonConstFloat;
-			ValuesNonConstFloat.AddSharedFragment(FSharedStruct::Make<FTestSharedFragment_Float>(TestFloatValue));
+			ValuesNonConstFloat.Add(FSharedStruct::Make<FTestSharedFragment_Float>(TestFloatValue));
 			FMassArchetypeSharedFragmentValues ValuestNonConstIntFloat;
-			ValuestNonConstIntFloat.AddSharedFragment(FSharedStruct::Make<FTestSharedFragment_Int>(TestIntValue));
-			ValuestNonConstIntFloat.AddSharedFragment(FSharedStruct::Make<FTestSharedFragment_Float>(TestFloatValue));
+			ValuestNonConstIntFloat.Add(FSharedStruct::Make<FTestSharedFragment_Int>(TestIntValue));
+			ValuestNonConstIntFloat.Add(FSharedStruct::Make<FTestSharedFragment_Float>(TestFloatValue));
 
 			{
 				FMassArchetypeSharedFragmentValues Values = ValuestNonConstIntFloat;
@@ -212,12 +213,12 @@ struct FSharedFragmentValues_Remove : FExecutionTestBase
 		}
 		{
 			FMassArchetypeSharedFragmentValues ValuesConstInt;
-			ValuesConstInt.AddConstSharedFragment(FConstSharedStruct::Make<FTestConstSharedFragment_Int>(TestIntValue));
+			ValuesConstInt.Add(FConstSharedStruct::Make<FTestConstSharedFragment_Int>(TestIntValue));
 			FMassArchetypeSharedFragmentValues ValuesConstFloat;
-			ValuesConstFloat.AddConstSharedFragment(FConstSharedStruct::Make<FTestConstSharedFragment_Float>(TestFloatValue));
+			ValuesConstFloat.Add(FConstSharedStruct::Make<FTestConstSharedFragment_Float>(TestFloatValue));
 			FMassArchetypeSharedFragmentValues ValuestConstIntFloat;
-			ValuestConstIntFloat.AddConstSharedFragment(FConstSharedStruct::Make<FTestConstSharedFragment_Int>(TestIntValue));
-			ValuestConstIntFloat.AddConstSharedFragment(FConstSharedStruct::Make<FTestConstSharedFragment_Float>(TestFloatValue));
+			ValuestConstIntFloat.Add(FConstSharedStruct::Make<FTestConstSharedFragment_Int>(TestIntValue));
+			ValuestConstIntFloat.Add(FConstSharedStruct::Make<FTestConstSharedFragment_Float>(TestFloatValue));
 
 			{
 				FMassArchetypeSharedFragmentValues Values = ValuestConstIntFloat;
@@ -248,8 +249,8 @@ struct FSharedFragmentValues_Hash : FExecutionTestBase
 		constexpr float TestFloatValue = 63.f;
 
 		FMassArchetypeSharedFragmentValues ValuestNonConstIntFloat;
-		ValuestNonConstIntFloat.AddSharedFragment(FSharedStruct::Make<FTestSharedFragment_Int>(TestIntValue));
-		ValuestNonConstIntFloat.AddSharedFragment(FSharedStruct::Make<FTestSharedFragment_Float>(TestFloatValue));
+		ValuestNonConstIntFloat.Add(FSharedStruct::Make<FTestSharedFragment_Int>(TestIntValue));
+		ValuestNonConstIntFloat.Add(FSharedStruct::Make<FTestSharedFragment_Float>(TestFloatValue));
 
 		AITEST_SCOPED_CHECK("Expecting the containers to be sorted", 1);
 		const uint32 EmptyHash = ValuestNonConstIntFloat.CalculateHash();
@@ -263,6 +264,112 @@ struct FSharedFragmentValues_Hash : FExecutionTestBase
 	}
 };
 IMPLEMENT_AI_INSTANT_TEST(FSharedFragmentValues_Hash, "System.Mass.SharedFragments.Hash");
+
+struct FSharedFragment_ForEach : FExecutionTestBase
+{
+	virtual bool InstantTest() override
+	{
+		constexpr int32 NumSharedFragments = 4;
+		TStaticArray<int32, NumSharedFragments> TestInitValues = { 9, 1, 12, 13};
+		
+		for (int32 InitValue : TestInitValues)
+		{
+			EntityManager->GetOrCreateSharedFragment<FTestSharedFragment_Int>(InitValue);
+		}
+
+		TArray<int32> Results;
+		TArray<int32> ModifiedValues;
+		EntityManager->ForEachSharedFragment<FTestSharedFragment_Int>([&Results, &ModifiedValues](FTestSharedFragment_Int& SharedFragment)
+		{
+			Results.Add(SharedFragment.Value);
+			ModifiedValues.Add(SharedFragment.Value += 100);
+		});
+
+		AITEST_EQUAL("Number of processed shared fragments", Results.Num(), NumSharedFragments);
+		for (int32 InitValue : TestInitValues)
+		{
+			AITEST_TRUE("Read values matches init values", Results.Find(InitValue) != INDEX_NONE);
+		}
+
+		TArray<int32> MutatedResults;
+		EntityManager->ForEachSharedFragment<FTestSharedFragment_Int>([&MutatedResults](const FTestSharedFragment_Int& SharedFragment)
+		{
+			MutatedResults.Add(SharedFragment.Value);
+		});
+
+		AITEST_EQUAL("Number of shared fragments processed in second round", Results.Num(), NumSharedFragments);
+		for (int32 ModifiedValue : ModifiedValues)
+		{
+			AITEST_TRUE("Read values matches values set in the first round", MutatedResults.Find(ModifiedValue) != INDEX_NONE);
+		}
+
+		constexpr int32 ConditionalLimit = 10;
+		TArray<int32> ConditionalResults;
+		EntityManager->ForEachSharedFragmentConditional<FTestSharedFragment_Int>(
+			[](FTestSharedFragment_Int& SharedFragment)
+			{
+				return SharedFragment.Value > ConditionalLimit;
+			}
+			, [&ConditionalResults](FTestSharedFragment_Int& SharedFragment)
+			{
+				ConditionalResults.Add(SharedFragment.Value);
+			}
+		);
+		for (int32 Value : ConditionalResults)
+		{
+			AITEST_TRUE("Only the values matching the condition get processed", Value > ConditionalLimit);
+		}
+		
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FSharedFragment_ForEach, "System.Mass.SharedFragments.ForEach");
+
+struct FConstSharedFragment_ForEach : FExecutionTestBase
+{
+	virtual bool InstantTest() override
+	{
+		constexpr int32 NumSharedFragments = 4;
+		TStaticArray<int32, NumSharedFragments> TestInitValues = { 9, 1, 12, 13 };
+		
+		for (int32 InitValue : TestInitValues)
+		{
+			EntityManager->GetOrCreateConstSharedFragment<FTestConstSharedFragment_Int>(InitValue);
+		}
+
+		TArray<int32> Results;
+		EntityManager->ForEachConstSharedFragment<FTestConstSharedFragment_Int>([&Results](const FTestConstSharedFragment_Int& SharedFragment)
+		{
+			Results.Add(SharedFragment.Value);
+		});
+
+		AITEST_EQUAL("Number of processed shared fragments", Results.Num(), NumSharedFragments);
+		for (int32 InitValue : TestInitValues)
+		{
+			AITEST_TRUE("Read values matches init values", Results.Find(InitValue) != INDEX_NONE);
+		}
+
+		constexpr int32 ConditionalLimit = 10;
+		TArray<int32> ConditionalResults;
+		EntityManager->ForEachConstSharedFragmentConditional<FTestConstSharedFragment_Int>(
+			[](const FTestConstSharedFragment_Int& SharedFragment)
+			{
+				return SharedFragment.Value > ConditionalLimit;
+			}
+			, [&ConditionalResults](const FTestConstSharedFragment_Int& SharedFragment)
+			{
+				ConditionalResults.Add(SharedFragment.Value);
+			}
+		);
+		for (int32 Value : ConditionalResults)
+		{
+			AITEST_TRUE("Only the values matching the condition get processed", Value > ConditionalLimit);
+		}
+
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FConstSharedFragment_ForEach, "System.Mass.ConstSharedFragments.ForEach");
 
 //-----------------------------------------------------------------------------
 // Entity-related Tests
@@ -289,15 +396,7 @@ struct FSharedFragmentBase : public FEntityTestBase
 		FMassArchetypeSharedFragmentValues SharedIntValues;
 
 		TSharedStruct SharedFragmentInstance = TSharedStruct::Make(FragmentInstance);
-
-		if constexpr (TIsDerivedFrom<TSharedStruct, FSharedStruct>::IsDerived)
-		{
-			SharedIntValues.AddSharedFragment(SharedFragmentInstance);
-		}
-		else
-		{
-			SharedIntValues.AddConstSharedFragment(SharedFragmentInstance);
-		}
+		SharedIntValues.Add(SharedFragmentInstance);
 
 		EntityManager->BatchCreateEntities(FloatsArchetype, SharedIntValues, NumToCreate, OutEntityHandles);
 	}
@@ -309,15 +408,7 @@ struct FSharedFragmentBase : public FEntityTestBase
 		FMassArchetypeSharedFragmentValues SharedIntValues;
 
 		TSharedStruct SharedFragmentInstance = TSharedStruct::Make(FragmentInstance);
-
-		if constexpr (TIsDerivedFrom<TSharedStruct, FSharedStruct>::IsDerived)
-		{
-			SharedIntValues.AddSharedFragment(SharedFragmentInstance);
-		}
-		else
-		{
-			SharedIntValues.AddConstSharedFragment(SharedFragmentInstance);
-		}
+		SharedIntValues.Add(SharedFragmentInstance);
 
 		OutEntityHandle = EntityManager->CreateEntity(FloatsArchetype, SharedIntValues);
 	}
@@ -415,17 +506,17 @@ using FSharedFragment_BatchCreateEntitesWithConstSharedFragment = FSharedFragmen
 IMPLEMENT_AI_INSTANT_TEST(FSharedFragment_BatchCreateEntitesWithConstSharedFragment, "System.Mass.SharedFragments.BatchCreateEntitiesConst");
 
 
-struct FSharedFragment_AddToEntity : FEntityTestBase
+struct FConstSharedFragment_AddToEntity : FEntityTestBase
 {
 	virtual bool InstantTest() override
 	{
 		constexpr int32 TestIntValue = 1023;
-		FTestConstSharedFragment_Int FragmentInstance(TestIntValue);
-		FConstSharedStruct SharedFragmentInstance = FSharedStruct::Make(FragmentInstance);
+		const FTestConstSharedFragment_Int FragmentInstance(TestIntValue);
+		const FConstSharedStruct SharedFragmentInstance = FSharedStruct::Make(FragmentInstance);
 
 		const FMassEntityHandle EntityHandle = EntityManager->CreateEntity(FloatsArchetype);
 
-		FTestConstSharedFragment_Int* EntitySharedFragment = EntityManager->GetConstSharedFragmentDataPtr<FTestConstSharedFragment_Int>(EntityHandle);
+		const FTestConstSharedFragment_Int* EntitySharedFragment = EntityManager->GetConstSharedFragmentDataPtr<FTestConstSharedFragment_Int>(EntityHandle);
 		AITEST_NULL("Initially the entity is not expected to have the shared fragment", EntitySharedFragment);
 
 		EntityManager->AddConstSharedFragmentToEntity(EntityHandle, SharedFragmentInstance);
@@ -433,14 +524,15 @@ struct FSharedFragment_AddToEntity : FEntityTestBase
 		EntitySharedFragment = EntityManager->GetConstSharedFragmentDataPtr<FTestConstSharedFragment_Int>(EntityHandle);
 		AITEST_NOT_NULL("The entity is expected to have the shared fragment after the operation", EntitySharedFragment);
 		AITEST_EQUAL("The the shared fragment is expected to store the configured value", EntitySharedFragment->Value, TestIntValue);
+		AITEST_NOT_EQUAL("The the entity's new archetype is not the same as the original one", EntityManager->GetArchetypeForEntity(EntityHandle), FloatsArchetype);
 
 		// at this point the Entity already has a shared fragment of a given type
 		// now we're going to add it again and test the systems behavior, we'll be adding the same FMasSharedFragment type
 		// in both const and non-const way.
 		constexpr int32 DifferentTestIntValue = TestIntValue + 1;
-		FTestConstSharedFragment_Int DifferentFragmentInstance(DifferentTestIntValue);
-		FSharedStruct DifferentSharedFragmentInstance = FSharedStruct::Make(DifferentFragmentInstance);
-		FConstSharedStruct DifferentConstSharedFragmentInstance = FConstSharedStruct::Make(DifferentFragmentInstance);
+		const FTestConstSharedFragment_Int DifferentFragmentInstance(DifferentTestIntValue);
+		const FSharedStruct DifferentSharedFragmentInstance = FSharedStruct::Make(DifferentFragmentInstance);
+		const FConstSharedStruct DifferentConstSharedFragmentInstance = FConstSharedStruct::Make(DifferentFragmentInstance);
 
 		GetTestRunner().AddExpectedError(TEXT("Changing shared fragment value of entities is not supported"), EAutomationExpectedErrorFlags::Contains, 2);
 
@@ -452,19 +544,54 @@ struct FSharedFragment_AddToEntity : FEntityTestBase
 		return true;
 	}
 };
-IMPLEMENT_AI_INSTANT_TEST(FSharedFragment_AddToEntity, "System.Mass.SharedFragments.AddToEntity");
+IMPLEMENT_AI_INSTANT_TEST(FConstSharedFragment_AddToEntity, "System.Mass.ConstSharedFragments.AddToEntity");
 
-struct FSharedFragment_RemoveFromEntity : FEntityTestBase
+struct FSharedFragment_AddToEntity : FEntityTestBase
 {
 	virtual bool InstantTest() override
 	{
 		constexpr int32 TestIntValue = 1023;
-		FTestConstSharedFragment_Int FragmentInstance(TestIntValue);
-		FConstSharedStruct SharedFragmentInstance = FSharedStruct::Make(FragmentInstance);
+		const FTestSharedFragment_Int FragmentInstance(TestIntValue);
+		const FSharedStruct SharedFragmentInstance = FSharedStruct::Make(FragmentInstance);
 
 		const FMassEntityHandle EntityHandle = EntityManager->CreateEntity(FloatsArchetype);
 
-		FTestConstSharedFragment_Int* EntitySharedFragment = EntityManager->GetConstSharedFragmentDataPtr<FTestConstSharedFragment_Int>(EntityHandle);
+		const FTestSharedFragment_Int* EntitySharedFragment = EntityManager->GetSharedFragmentDataPtr<FTestSharedFragment_Int>(EntityHandle);
+		AITEST_NULL("Initially the entity is not expected to have the shared fragment", EntitySharedFragment);
+
+		EntityManager->AddSharedFragmentToEntity(EntityHandle, SharedFragmentInstance);
+
+		EntitySharedFragment = EntityManager->GetSharedFragmentDataPtr<FTestSharedFragment_Int>(EntityHandle);
+		AITEST_NOT_NULL("The entity is expected to have the shared fragment after the operation", EntitySharedFragment);
+		AITEST_EQUAL("The the shared fragment is expected to store the configured value", EntitySharedFragment->Value, TestIntValue);
+
+		// at this point the Entity already has a shared fragment of a given type
+		// now we're going to add it again and test the systems behavior.
+		constexpr int32 DifferentTestIntValue = TestIntValue + 1;
+		const FTestSharedFragment_Int DifferentFragmentInstance(DifferentTestIntValue);
+		const FSharedStruct DifferentSharedFragmentInstance = FSharedStruct::Make(DifferentFragmentInstance);
+
+		GetTestRunner().AddExpectedError(TEXT("Changing shared fragment value of entities is not supported"), EAutomationExpectedErrorFlags::Contains, 1);
+
+		const bool bSuccessfullyAddedSharedFragment = EntityManager->AddSharedFragmentToEntity(EntityHandle, DifferentSharedFragmentInstance);
+		AITEST_FALSE("Adding existing shared fragment type should fail", bSuccessfullyAddedSharedFragment);
+
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FSharedFragment_AddToEntity, "System.Mass.SharedFragments.AddToEntity");
+
+struct FConstSharedFragment_RemoveFromEntity : FEntityTestBase
+{
+	virtual bool InstantTest() override
+	{
+		constexpr int32 TestIntValue = 1023;
+		const FTestConstSharedFragment_Int FragmentInstance(TestIntValue);
+		const FConstSharedStruct SharedFragmentInstance = FSharedStruct::Make(FragmentInstance);
+
+		const FMassEntityHandle EntityHandle = EntityManager->CreateEntity(FloatsArchetype);
+
+		const FTestConstSharedFragment_Int* EntitySharedFragment = EntityManager->GetConstSharedFragmentDataPtr<FTestConstSharedFragment_Int>(EntityHandle);
 		AITEST_NULL("Initially the entity is not expected to have the shared fragment", EntitySharedFragment);
 
 		AITEST_FALSE("Attempt to remove shared fragment from entity that doesn't have shared fragment should return false and do nothing",
@@ -482,6 +609,43 @@ struct FSharedFragment_RemoveFromEntity : FEntityTestBase
 			EntityManager->RemoveConstSharedFragmentFromEntity(EntityHandle, *FTestConstSharedFragment_Int::StaticStruct()));
 
 		EntitySharedFragment = EntityManager->GetConstSharedFragmentDataPtr<FTestConstSharedFragment_Int>(EntityHandle);
+		AITEST_NULL("The entity is not expected to have the shared fragment after the operation", EntitySharedFragment);
+		
+		AITEST_EQUAL("The the entity's new archetype is the same as the initial one", EntityManager->GetArchetypeForEntity(EntityHandle), FloatsArchetype);
+
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FConstSharedFragment_RemoveFromEntity, "System.Mass.ConstSharedFragments.RemoveFromEntity");
+
+struct FSharedFragment_RemoveFromEntity : FEntityTestBase
+{
+	virtual bool InstantTest() override
+	{
+		constexpr int32 TestIntValue = 1023;
+		const FTestSharedFragment_Int FragmentInstance(TestIntValue);
+		const FSharedStruct SharedFragmentInstance = FSharedStruct::Make(FragmentInstance);
+
+		const FMassEntityHandle EntityHandle = EntityManager->CreateEntity(FloatsArchetype);
+
+		const FTestSharedFragment_Int* EntitySharedFragment = EntityManager->GetSharedFragmentDataPtr<FTestSharedFragment_Int>(EntityHandle);
+		AITEST_NULL("Initially the entity is not expected to have the shared fragment", EntitySharedFragment);
+
+		AITEST_FALSE("Attempt to remove shared fragment from entity that doesn't have shared fragment should return false and do nothing",
+			EntityManager->RemoveSharedFragmentFromEntity(EntityHandle, *FTestSharedFragment_Int::StaticStruct()));
+
+		AITEST_TRUE("Adding shared fragment to entity should succeed",
+			EntityManager->AddSharedFragmentToEntity(EntityHandle, SharedFragmentInstance));
+
+		EntitySharedFragment = EntityManager->GetSharedFragmentDataPtr<FTestSharedFragment_Int>(EntityHandle);
+		AITEST_NOT_NULL("The entity is expected to have the shared fragment after the operation", EntitySharedFragment);
+		AITEST_EQUAL("The the shared fragment is expected to store the configured value", EntitySharedFragment->Value, TestIntValue);
+
+		AITEST_TRUE(
+			"Removing shared fragment from entity that has the shared fragment should succeed",
+			EntityManager->RemoveSharedFragmentFromEntity(EntityHandle, *FTestSharedFragment_Int::StaticStruct()));
+
+		EntitySharedFragment = EntityManager->GetSharedFragmentDataPtr<FTestSharedFragment_Int>(EntityHandle);
 		AITEST_NULL("The entity is not expected to have the shared fragment after the operation", EntitySharedFragment);
 		
 		AITEST_EQUAL("The the entity's new archetype is the same as the initial one", EntityManager->GetArchetypeForEntity(EntityHandle), FloatsArchetype);
@@ -513,7 +677,7 @@ struct FSharedFragment_BatchAddToEntity : FEntityTestBase
 
 		FMassArchetypeSharedFragmentValues SharedValues;
 		FConstSharedStruct ConstSharedFragment = FConstSharedStruct::Make<FTestConstSharedFragment_Int>(TestIntValue);
-		SharedValues.AddConstSharedFragment(ConstSharedFragment);
+		SharedValues.Add(ConstSharedFragment);
 		EntityManager->BatchAddSharedFragmentsForEntities(MakeArrayView(&EntityCollection, 1), SharedValues);
 
 		const FMassArchetypeHandle TargetArchetype = EntityManager->GetArchetypeForEntityUnsafe(EntitiesToMove[0]);
@@ -545,10 +709,10 @@ struct FSharedFragment_BatchSetAttempt : FEntityTestBase
 		TArray<FMassEntityHandle> CreatedEntityHandles;
 		FMassArchetypeSharedFragmentValues SharedIntValues;
 		FConstSharedStruct ConstSharedFragment = FConstSharedStruct::Make<FTestConstSharedFragment_Int>(TestIntValue);
-		SharedIntValues.AddConstSharedFragment(ConstSharedFragment);
+		SharedIntValues.Add(ConstSharedFragment);
 
-		TSharedRef<FMassEntityManager::FEntityCreationContext> CreationContext = EntityManager->BatchCreateEntities(FloatsArchetype, SharedIntValues, EntitiesToCreateNum, CreatedEntityHandles);
-		const FMassArchetypeHandle ResultingArchetype = CreationContext->GetEntityCollections()[0].GetArchetype();
+		TSharedRef<UE::Mass::ObserverManager::FCreationContext> CreationContext = EntityManager->BatchCreateEntities(FloatsArchetype, SharedIntValues, EntitiesToCreateNum, CreatedEntityHandles);
+		const FMassArchetypeHandle ResultingArchetype = CreationContext->GetEntityCollections(*EntityManager.Get())[0].GetArchetype();
 
 		FMassArchetypeEntityCollection EntityCollection(ResultingArchetype, CreatedEntityHandles, FMassArchetypeEntityCollection::EDuplicatesHandling::NoDuplicates);
 		
@@ -561,7 +725,7 @@ struct FSharedFragment_BatchSetAttempt : FEntityTestBase
 		{
 			FMassArchetypeSharedFragmentValues DifferentSharedIntValues;
 			FConstSharedStruct OtherConstSharedFragment = FConstSharedStruct::Make<FTestConstSharedFragment_Int>(OtherTestIntValue);
-			DifferentSharedIntValues.AddConstSharedFragment(OtherConstSharedFragment);
+			DifferentSharedIntValues.Add(OtherConstSharedFragment);
 
 			AITEST_SCOPED_CHECK("Setting shared fragment values without archetype change is not supported", 1);
 			AITEST_SCOPED_CHECK("Trying to set shared fragment values, without adding new shared fragments", 1);
@@ -581,7 +745,7 @@ struct FSharedFragment_BatchAddToEmpty : FEntityTestBase
 
 		FMassArchetypeSharedFragmentValues SharedIntValues;
 		FSharedStruct SharedFragment = FSharedStruct::Make<FTestSharedFragment_Int>();
-		SharedIntValues.AddSharedFragment(SharedFragment);
+		SharedIntValues.Add(SharedFragment);
 
 		TArray<FMassEntityHandle> ReservedEntityHandles;
 		EntityManager->BatchReserveEntities(NumToReserve, ReservedEntityHandles);
@@ -613,7 +777,7 @@ struct FSharedFragmentValues_TypeEquivalency : FEntityTestBase
 		const FMassSharedFragmentBitSet IntSharedFragmentBitSet = FMassSharedFragmentBitSet::GetTypeBitSet<FTestSharedFragment_Int>();
 		FMassSharedFragmentBitSet IntFloatSharedFragmentBitSet = IntSharedFragmentBitSet;
 		IntFloatSharedFragmentBitSet.Add<FTestSharedFragment_Float>();
-		Values.AddSharedFragment(FSharedStruct::Make<FTestSharedFragment_Int>(TestIntValue));
+		Values.Add(FSharedStruct::Make<FTestSharedFragment_Int>(TestIntValue));
 		AITEST_TRUE("Single shared value type matches expected bitset", Values.HasExactSharedFragmentTypesMatch(IntSharedFragmentBitSet));
 		AITEST_FALSE("Single shared value type doesn't match two-type bitset", Values.HasExactSharedFragmentTypesMatch(IntFloatSharedFragmentBitSet));
 		AITEST_FALSE("Single shared value type doesn't match empty", Values.HasExactSharedFragmentTypesMatch(EmptySharedFragmentBitSet));
@@ -621,7 +785,7 @@ struct FSharedFragmentValues_TypeEquivalency : FEntityTestBase
 		const FMassConstSharedFragmentBitSet IntConstSharedFragmentBitSet = FMassConstSharedFragmentBitSet::GetTypeBitSet<FTestConstSharedFragment_Int>();
 		FMassConstSharedFragmentBitSet IntFloatConstSharedFragmentBitSet = IntConstSharedFragmentBitSet;
 		IntFloatConstSharedFragmentBitSet.Add<FTestConstSharedFragment_Float>();
-		Values.AddConstSharedFragment(FSharedStruct::Make<FTestConstSharedFragment_Int>(TestIntValue));
+		Values.Add(FConstSharedStruct::Make<FTestConstSharedFragment_Int>(TestIntValue));
 		AITEST_TRUE("Single const shared value type matches expected bitset", Values.HasExactConstSharedFragmentTypesMatch(IntConstSharedFragmentBitSet));
 		AITEST_FALSE("Single const shared value type doesn't match two-type bitset", Values.HasExactConstSharedFragmentTypesMatch(IntFloatConstSharedFragmentBitSet));
 		AITEST_FALSE("Single const shared value type doesn't match empty", Values.HasExactConstSharedFragmentTypesMatch(EmptyConstSharedFragmentBitSet));

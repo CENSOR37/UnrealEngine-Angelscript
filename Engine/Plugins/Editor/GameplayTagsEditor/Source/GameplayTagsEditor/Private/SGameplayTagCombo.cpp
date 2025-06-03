@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "SGameplayTagCombo.h"
 #include "DetailLayoutBuilder.h"
@@ -137,7 +137,12 @@ FText SGameplayTagCombo::GetText() const
 		{
 			return LOCTEXT("GameplayTagCombo_MultipleValues", "Multiple Values");
 		}
-		const FGameplayTag GameplayTag = TagsFromProperty.IsEmpty() ? FGameplayTag() : TagsFromProperty[0]; 
+		const FGameplayTag GameplayTag = TagsFromProperty.IsEmpty() ? FGameplayTag() : TagsFromProperty[0];
+		if (PropertyHandle->HasMetaData("ShowOnlyLeafTag"))
+		{
+			return FText::FromName(GameplayTag.GetTagLeafName());
+		}
+
 		return FText::FromName(GameplayTag.GetTagName());
 	}
 	return FText::FromName(TagAttribute.Get().GetTagName());
@@ -145,11 +150,25 @@ FText SGameplayTagCombo::GetText() const
 
 FText SGameplayTagCombo::GetToolTipText() const
 {
+	FGameplayTag TagToDisplay;
 	if (PropertyHandle.IsValid())
 	{
-		return TagsFromProperty.IsEmpty() ? FText::GetEmpty() : FText::FromName(TagsFromProperty[0].GetTagName());
+		TagToDisplay = (TagsFromProperty.Num() > 0) ? TagsFromProperty[0] : FGameplayTag();
 	}
-	return FText::FromName(TagAttribute.Get().GetTagName());
+	else
+	{
+		TagToDisplay = TagAttribute.Get();
+	}
+
+	TSharedPtr<FGameplayTagNode> TagNode = UGameplayTagsManager::Get().FindTagNode(TagToDisplay);
+	if (TagNode.IsValid() && !TagNode->GetDevComment().IsEmpty())
+	{
+		return FText::FromString(FString::Printf(TEXT("%s\n\n%s"), *TagToDisplay.ToString(), *TagNode->GetDevComment()));
+	}
+	else
+	{
+		return FText::FromName(TagToDisplay.GetTagName());
+	}
 }
 
 bool SGameplayTagCombo::IsSelected() const

@@ -25,6 +25,7 @@
 #include "Retargeter/RetargetOps/CurveRemapOp.h"
 #include "ObjectTools.h"
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "Retargeter/RetargetOps/SpeedPlantingOp.h"
 
 #define LOCTEXT_NAMESPACE "RetargetBatchOperation"
 
@@ -232,9 +233,6 @@ void UIKRetargetBatchOperation::RetargetAssets(
 			Controller.OpenBracket(FText::FromString("Preparing for retargeted animation."), bShouldTransact);
 			Controller.RemoveAllCurvesOfType(ERawCurveTrackTypes::RCT_Transform, bShouldTransact);
 
-			// clear bone tracks to prevent recompression
-			Controller.RemoveAllBoneTracks(bShouldTransact);
-
 			// reset all additive animation properties to ensure WYSIWYG playback of additive anims between retargeter and sequence
 			FAdditiveRetargetSettings SequenceSettings;
 			SequenceSettings.PrepareForRetarget(AnimSequenceToRetarget);
@@ -243,6 +241,8 @@ void UIKRetargetBatchOperation::RetargetAssets(
 			// set the retarget source to the target skeletal mesh
 			AnimSequenceToRetarget->RetargetSource = NAME_None;
 			AnimSequenceToRetarget->SetRetargetSourceAsset(Context.TargetMesh);
+
+			// removes all bone tracks not belonging to this skeleton, adds those that do
 			Controller.UpdateWithSkeleton(NewSkeleton, bShouldTransact);
 
 			// done editing sequence data, close bracket
@@ -331,19 +331,18 @@ void UIKRetargetBatchOperation::ConvertAnimation(
 	FScopedSlowTask& Progress)
 {
 	// initialize the retargeter
-	UObject* TransientOuter = Cast<UObject>(GetTransientPackage());
-	UIKRetargetProcessor* Processor = NewObject<UIKRetargetProcessor>(TransientOuter);
+	FIKRetargetProcessor Processor;
 	FRetargetProfile RetargetProfile;
-	Context.IKRetargetAsset->FillProfileWithAssetSettings(RetargetProfile);
-	Processor->Initialize(Context.SourceMesh, Context.TargetMesh, Context.IKRetargetAsset, RetargetProfile);
-	if (!Processor->IsInitialized())
+	RetargetProfile.FillProfileWithAssetSettings(Context.IKRetargetAsset);
+	Processor.Initialize(Context.SourceMesh, Context.TargetMesh, Context.IKRetargetAsset, RetargetProfile);
+	if (!Processor.IsInitialized())
 	{
 		UE_LOG(LogTemp, Warning, TEXT("Unable to initialize the IK Retargeter. Newly created animations were not retargeted!"));
 		return;
 	}
 
 	// target skeleton data
-	const FRetargetSkeleton& TargetSkeleton = Processor->GetSkeleton(ERetargetSourceOrTarget::Target);
+	const FRetargetSkeleton& TargetSkeleton = Processor.GetSkeleton(ERetargetSourceOrTarget::Target);
 	const TArray<FName>& TargetBoneNames = TargetSkeleton.BoneNames;
 	const int32 NumTargetBones = TargetBoneNames.Num();
 
@@ -352,16 +351,23 @@ void UIKRetargetBatchOperation::ConvertAnimation(
 	BoneTracks.SetNumZeroed(NumTargetBones);
 
 	// source skeleton data
-	const FRetargetSkeleton& SourceSkeleton = Processor->GetSkeleton(ERetargetSourceOrTarget::Source);
+	const FRetargetSkeleton& SourceSkeleton = Processor.GetSkeleton(ERetargetSourceOrTarget::Source);
 	const TArray<FName>& SourceBoneNames = SourceSkeleton.BoneNames;
 	const int32 NumSourceBones = SourceBoneNames.Num();
 
 	TArray<FTransform> SourceComponentPose;
 	SourceComponentPose.SetNum(NumSourceBones);
-
-	// get names of the curves the retargeter is looking for
+	
+	// get list of all speed curves referenced by the speed planting ops (if there are any)
 	TArray<FName> SpeedCurveNames;
-	Context.IKRetargetAsset->GetSpeedCurveNames(SpeedCurveNames);
+	const TArray<FIKRetargetSpeedPlantingOp*> SpeedPlantingOps = Context.IKRetargetAsset->GetAllRetargetOpsOfType<FIKRetargetSpeedPlantingOp>();
+	for (FIKRetargetSpeedPlantingOp* SpeedPlantingOp : SpeedPlantingOps)
+	{
+		SpeedCurveNames.Append(SpeedPlantingOp->GetRequiredSpeedCurves());
+	}
+	
+	// while retargeting, record a map of (sequence name, curve name) for any curve missing in a sequence
+	TMap<FString, TSet<FName>> MissingSpeedCurves;
 	
 	// for each pair of source / target animation sequences
 	for (TPair<UAnimationAsset*, UAnimationAsset*>& Pair : DuplicatedAnimAssets)
@@ -382,11 +388,14 @@ void UIKRetargetBatchOperation::ConvertAnimation(
 		FString AssetName = TargetSequence->GetName();
 		Progress.EnterProgressFrame(1.f, FText::Format(LOCTEXT("RunningBatchRetarget", "Retargeting animation asset: {0}"), FText::FromString(AssetName)));
 
-		// remove all keys from the destination animation sequence
+		// update the sequence to use the new skeleton
 		IAnimationDataController& TargetSeqController = TargetSequence->GetController();
 		constexpr bool bShouldTransact = false;
 		TargetSeqController.OpenBracket(FText::FromString("Generating Retargeted Animation Data"), bShouldTransact);
-		TargetSeqController.RemoveAllBoneTracks(bShouldTransact);
+		TargetSeqController.NotifyPopulated(); // must set bIsPopulated=true otherwise "UpdateWithSkeleton" will early out
+		// this removes all bone tracks and reinitializes the FKControlRig to use the new skeleton.
+		// NOTE: we do NOT ResetModel() because we want to keep curves and attributes from the source
+		TargetSeqController.UpdateWithSkeleton(const_cast<USkeleton*>(TargetSkeleton.SkeletalMesh->GetSkeleton()), bShouldTransact);
 
 		// number of frames in this animation
 		const int32 NumFrames = SourceSequence->GetNumberOfSampledKeys();
@@ -401,13 +410,13 @@ void UIKRetargetBatchOperation::ConvertAnimation(
 
 		// ensure we evaluate the source animation using the skeletal mesh proportions that were evaluated in the viewport
 		FAnimPoseEvaluationOptions EvaluationOptions = FAnimPoseEvaluationOptions();
-		EvaluationOptions.OptionalSkeletalMesh = SourceSkeleton.SkeletalMesh;
+		EvaluationOptions.OptionalSkeletalMesh = const_cast<USkeletalMesh*>(SourceSkeleton.SkeletalMesh);
 		// ensure WYSIWYG with editor by ensuring the same root motion is applied to the pose, not to the component
 		EvaluationOptions.bExtractRootMotion = false;
 		EvaluationOptions.bIncorporateRootMotionIntoPose = true;
 
-		// reset the planting state
-		Processor->ResetPlanting();
+		// reset playback of ops
+		Processor.OnPlaybackReset();
 		
 		// retarget each frame's pose from source to target
 		for (int32 FrameIndex=0; FrameIndex<NumFrames; ++FrameIndex)
@@ -435,9 +444,6 @@ void UIKRetargetBatchOperation::ConvertAnimation(
 			{
 				Transform.SetScale3D(FVector::OneVector);
 			}
-
-			// update goals 
-			Processor->CopyIKRigSettingsFromAsset();
 			
 			// calculate the delta time
 			const float TimeAtCurrentFrame = SourceSequence->GetTimeAtFrame(FrameIndex);
@@ -450,17 +456,28 @@ void UIKRetargetBatchOperation::ConvertAnimation(
 			
 			// get the curve values from the source sequence (for speed-based IK planting)
 			TMap<FName, float> SpeedCurveValues;
+			constexpr bool bForceUseRawData = false;
 			for (const FName& SpeedCurveName : SpeedCurveNames)
 			{
-				SpeedCurveValues.Add(SpeedCurveName, SourceSequence->EvaluateCurveData(SpeedCurveName, TimeAtCurrentFrame));
+				if (!SourceSequence->HasCurveData(SpeedCurveName, bForceUseRawData))
+				{
+					TSet<FName>& MissingCurves = MissingSpeedCurves.FindOrAdd(SourceSequence->GetName());
+					MissingCurves.Add(SpeedCurveName);
+					continue;
+				}
+
+				SpeedCurveValues.Add(SpeedCurveName, SourceSequence->EvaluateCurveData(SpeedCurveName, FAnimExtractContext(static_cast<double>(TimeAtCurrentFrame))));
 			}
 
 			// get the settings profile
 			FRetargetProfile SettingsProfile;
-			Context.IKRetargetAsset->FillProfileWithAssetSettings(SettingsProfile);
+			SettingsProfile.FillProfileWithAssetSettings(Context.IKRetargetAsset);
+
+			// give processor the pose to apply source scaling (if needed)
+			Processor.ScaleSourcePose(SourceComponentPose);
 
 			// run the retargeter
-			const TArray<FTransform>& TargetComponentPose = Processor->RunRetargeter(SourceComponentPose, SpeedCurveValues, DeltaTime, SettingsProfile);
+			const TArray<FTransform>& TargetComponentPose = Processor.RunRetargeter(SourceComponentPose, SettingsProfile, DeltaTime);
 
 			// convert to a local-space pose
 			TArray<FTransform> TargetLocalPose = TargetComponentPose;
@@ -492,6 +509,15 @@ void UIKRetargetBatchOperation::ConvertAnimation(
 
 		TargetSeqController.CloseBracket(bShouldTransact);
 	}
+
+	// warn about any missing curves
+	for (const TPair<FString, TSet<FName>>& Pair : MissingSpeedCurves)
+	{
+		for (const FName& MissingCurve : Pair.Value)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("IK Retarget Batch Operation: Missing speed curve, %s on sequence %s."), *MissingCurve.ToString(), *Pair.Key);	
+		}
+	}
 }
 
 void UIKRetargetBatchOperation::RemapCurves(const FIKRetargetBatchOperationContext& Context, FScopedSlowTask& Progress)
@@ -502,28 +528,33 @@ void UIKRetargetBatchOperation::RemapCurves(const FIKRetargetBatchOperationConte
 	// get map of curves to remap (Source:Target)
 	bool bCopyAllSourceCurves = true;
 	TMap<FAnimationCurveIdentifier, FAnimationCurveIdentifier> CurvesToRemap;
-	URetargetOpStack* OpStack = Context.IKRetargetAsset->GetPostSettingsUObject();
-	for (const TObjectPtr<URetargetOpBase>& RetargetOp : OpStack->RetargetOps)
+	const TArray<FInstancedStruct>& OpStack = Context.IKRetargetAsset->GetRetargetOps();
+	for (const FInstancedStruct& OpStruct : OpStack)
 	{
-		UCurveRemapOp* CurveRemapOp = Cast<UCurveRemapOp>(RetargetOp);
+		if (OpStruct.GetScriptStruct() != FIKRetargetCurveRemapOp::StaticStruct())
+		{
+			continue;
+		}
+		
+		const FIKRetargetCurveRemapOp* CurveRemapOp = OpStruct.GetPtr<FIKRetargetCurveRemapOp>();
 		if (!CurveRemapOp)
 		{
 			continue;
 		}
 
-		if (!CurveRemapOp->bIsEnabled)
+		if (!CurveRemapOp->IsEnabled())
 		{
 			continue;
 		}
 
-		for (const FCurveRemapPair& CurveToRemap : CurveRemapOp->CurvesToRemap)
+		for (const FCurveRemapPair& CurveToRemap : CurveRemapOp->Settings.CurvesToRemap)
 		{
 			const FAnimationCurveIdentifier SourceCurveId = UAnimationCurveIdentifierExtensions::FindCurveIdentifier(SourceSkeleton, CurveToRemap.SourceCurve, ERawCurveTrackTypes::RCT_Float);
 			const FAnimationCurveIdentifier TargetCurveId = UAnimationCurveIdentifierExtensions::FindCurveIdentifier(TargetSkeleton, CurveToRemap.TargetCurve, ERawCurveTrackTypes::RCT_Float);
 			CurvesToRemap.Add(SourceCurveId, TargetCurveId);
 		}
 
-		bCopyAllSourceCurves &= CurveRemapOp->bCopyAllSourceCurves;
+		bCopyAllSourceCurves &= CurveRemapOp->Settings.bCopyAllSourceCurves;
 	}
 
 	// update progress bar
@@ -891,7 +922,7 @@ void UIKRetargetBatchOperation::RunRetarget(FIKRetargetBatchOperationContext& Co
 	constexpr int32 NumAdditionalProgressFrames = 4;
 	constexpr int32 NumPassesOverAssets = 3;
 	const int32 NumProgressSteps = (NumAssets * NumPassesOverAssets) + NumAdditionalProgressFrames;
-	FScopedSlowTask Progress(NumProgressSteps, LOCTEXT("GatheringBatchRetarget", "Gathering animation assets..."));
+	FScopedSlowTask Progress(static_cast<float>(NumProgressSteps), LOCTEXT("GatheringBatchRetarget", "Gathering animation assets..."));
 	constexpr bool bShowCancelButton = true;
 	Progress.MakeDialog(bShowCancelButton);
 	

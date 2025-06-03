@@ -15,7 +15,11 @@
 	#define MANUAL_VERTEX_FETCH 0
 #endif
 
-#if MANUAL_VERTEX_FETCH
+#ifndef USE_SHADER_BONE_TRANSFORM
+	#define USE_SHADER_BONE_TRANSFORM (MANUAL_VERTEX_FETCH)
+#endif
+
+#if MANUAL_VERTEX_FETCH || USE_SHADER_BONE_TRANSFORM
 	#define VF_ColorIndexMask_Index 0
 	#define VF_NumTexcoords_Index 1
 	#define FV_LightMapIndex_Index 2
@@ -32,7 +36,7 @@
 #endif
 
 // Since we don't have template functions it will have to be this way.
-#if MANUAL_VERTEX_FETCH
+#if MANUAL_VERTEX_FETCH || USE_SHADER_BONE_TRANSFORM
 	#define GCVF_GET_INPUT_VERTEX_ID(InputStruct) ((InputStruct).VertexId)
 #else // !MANUAL_VERTEX_FETCH
 	#define GCVF_GET_INPUT_VERTEX_ID(InputStruct) (0U)
@@ -47,7 +51,7 @@ struct FVertexFactoryInput
 	float4	Position	: ATTRIBUTE0;
 
 #if !MANUAL_VERTEX_FETCH
-	#if METAL_PROFILE
+	#if METAL_ES3_1_PROFILE
 		float3	TangentX	: ATTRIBUTE1;
 		// TangentZ.w contains sign of tangent basis determinant
 		float4	TangentZ	: ATTRIBUTE2;
@@ -95,12 +99,13 @@ struct FVertexFactoryInput
 	// Dynamic instancing related attributes with InstanceIdOffset : ATTRIBUTE13
 	VF_GPUSCENE_DECLARE_INPUT_BLOCK(13)
 	VF_INSTANCED_STEREO_DECLARE_INPUT_BLOCK()
+	VF_MOBILE_MULTI_VIEW_DECLARE_INPUT_BLOCK() 
 
 #if NEEDS_LIGHTMAP_COORDINATE && !MANUAL_VERTEX_FETCH
 	float2	LightMapCoordinate : ATTRIBUTE15;
 #endif
 
-#if MANUAL_VERTEX_FETCH
+#if MANUAL_VERTEX_FETCH || USE_SHADER_BONE_TRANSFORM
 	uint VertexId : SV_VertexID;
 #endif
 };
@@ -118,8 +123,9 @@ struct FPositionOnlyVertexFactoryInput
 	// Dynamic instancing related attributes with InstanceIdOffset : ATTRIBUTE1
 	VF_GPUSCENE_DECLARE_INPUT_BLOCK(1)
 	VF_INSTANCED_STEREO_DECLARE_INPUT_BLOCK()
+	VF_MOBILE_MULTI_VIEW_DECLARE_INPUT_BLOCK() 
 
-#if MANUAL_VERTEX_FETCH
+#if MANUAL_VERTEX_FETCH || USE_SHADER_BONE_TRANSFORM
 	uint VertexId : SV_VertexID;
 #endif
 };
@@ -135,8 +141,9 @@ struct FPositionAndNormalOnlyVertexFactoryInput
 	// Dynamic instancing related attributes with InstanceIdOffset : ATTRIBUTE1
 	VF_GPUSCENE_DECLARE_INPUT_BLOCK(1)
 	VF_INSTANCED_STEREO_DECLARE_INPUT_BLOCK()
+	VF_MOBILE_MULTI_VIEW_DECLARE_INPUT_BLOCK() 
 
-#if MANUAL_VERTEX_FETCH
+#if MANUAL_VERTEX_FETCH || USE_SHADER_BONE_TRANSFORM
 	uint VertexId : SV_VertexID;
 #endif
 };
@@ -363,7 +370,7 @@ FTransformData LoadTransformData(FSceneDataIntermediates SceneData, uint VertexI
 	FDFMatrix InstanceLocalToWorld = TransformData.SceneData.InstanceData.LocalToWorld;
 	FDFMatrix PrevInstanceLocalToWorld = TransformData.SceneData.InstanceData.PrevLocalToWorld;
 
-#if MANUAL_VERTEX_FETCH
+#if MANUAL_VERTEX_FETCH || USE_SHADER_BONE_TRANSFORM
 	uint BoneIndex = GCBoneLooseParameters.VertexFetch_BoneMapBuffer[GeometryCollectionVF.VertexFetch_Parameters[VF_VertexOffset] + VertexId];
 	float4x4 LocalToInstance = float4x4(
 		float4(GCBoneLooseParameters.VertexFetch_BoneTransformBuffer[4 * BoneIndex + 0].xyz, 0.0f),
@@ -502,10 +509,6 @@ FVertexFactoryInterpolantsVSToPS VertexFactoryGetInterpolantsVSToPS(FVertexFacto
 
 	SetTangents(Interpolants, Intermediates.TangentToWorld[0], Intermediates.TangentToWorld[2], Intermediates.TangentToWorldSign);
 	SetColor(Interpolants, Intermediates.Color);
-
-#if INSTANCED_STEREO
-	Interpolants.EyeIndex = 0;
-#endif
 
 	SetPrimitiveId(Interpolants, Intermediates.SceneData.PrimitiveId);
 

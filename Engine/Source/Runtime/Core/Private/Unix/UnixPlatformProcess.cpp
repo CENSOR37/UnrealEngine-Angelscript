@@ -59,6 +59,15 @@ namespace UnixPlatformProcess
 		GLogMemoryStatsWhenForking,
 		TEXT("When true the parent process will log memory stats before every fork."),
 		ECVF_Default);
+
+
+	FString GetReadableTime(double InDeltaSeconds)
+	{
+		FDateTime Now = FDateTime::UtcNow();
+		const FTimespan Delta = FTimespan::FromSeconds(InDeltaSeconds);
+		Now -= Delta;
+		return Now.ToString(TEXT("%H.%M.%S:%s"));
+	}
 }
 
 #if IS_MONOLITHIC
@@ -184,7 +193,7 @@ const TCHAR* FUnixPlatformProcess::ComputerName()
 			SysName = "Unix Computer";
 		}
 
-		FCString::Strcpy(CachedResult, UE_ARRAY_COUNT(CachedResult) - 1, UTF8_TO_TCHAR(SysName));
+		FCString::Strncpy(CachedResult, UTF8_TO_TCHAR(SysName), UE_ARRAY_COUNT(CachedResult));
 		CachedResult[UE_ARRAY_COUNT(CachedResult) - 1] = 0;
 		bHaveResult = true;
 	}
@@ -275,7 +284,7 @@ const TCHAR* FUnixPlatformProcess::UserDir()
 				{
 					DocPath[DocLen] = '\0';
 					FCString::Strncpy(Result, UTF8_TO_TCHAR(DocPath), UE_ARRAY_COUNT(Result));
-					FCString::Strncat(Result, TEXT("/"), UE_ARRAY_COUNT(Result));
+					FCString::StrncatTruncateDest(Result, UE_ARRAY_COUNT(Result), TEXT("/"));
 				}
 			}
 			pclose(FilePtr);
@@ -285,7 +294,7 @@ const TCHAR* FUnixPlatformProcess::UserDir()
 		if (!Result[0])
 		{
 			FCString::Strncpy(Result, FPlatformProcess::UserHomeDir(), UE_ARRAY_COUNT(Result));
-			FCString::Strncat(Result, TEXT("/Documents/"), UE_ARRAY_COUNT(Result));
+			FCString::StrncatTruncateDest(Result, UE_ARRAY_COUNT(Result), TEXT("/Documents/"));
 		}
 	}
 	return Result;
@@ -303,18 +312,18 @@ const TCHAR* FUnixPlatformProcess::UserHomeDir()
 		const char * VarValue = secure_getenv("HOME");
 		if (VarValue && VarValue[0] != '\0')
 		{
-			FCString::Strcpy(CachedResult, UE_ARRAY_COUNT(CachedResult) - 1, UTF8_TO_TCHAR(VarValue));
+			FCString::Strncpy(CachedResult, UTF8_TO_TCHAR(VarValue), UE_ARRAY_COUNT(CachedResult));
 		}
 		else
 		{
 			struct passwd * UserInfo = getpwuid(geteuid());
 			if (NULL != UserInfo && NULL != UserInfo->pw_dir && UserInfo->pw_dir[0] != '\0')
 			{
-				FCString::Strcpy(CachedResult, UE_ARRAY_COUNT(CachedResult) - 1, UTF8_TO_TCHAR(UserInfo->pw_dir));
+				FCString::Strncpy(CachedResult, UTF8_TO_TCHAR(UserInfo->pw_dir), UE_ARRAY_COUNT(CachedResult));
 			}
 			else
 			{
-				FCString::Strcpy(CachedResult, UE_ARRAY_COUNT(CachedResult) - 1, FUnixPlatformProcess::UserTempDir());
+				FCString::Strncpy(CachedResult, FUnixPlatformProcess::UserTempDir(), UE_ARRAY_COUNT(CachedResult));
 				UE_LOG(LogInit, Warning, TEXT("Could get determine user home directory.  Using temporary directory: %s"), CachedResult);
 			}
 		}
@@ -338,7 +347,7 @@ const TCHAR* FUnixPlatformProcess::ApplicationSettingsDir()
 	if (!Result[0])
 	{
 		FCString::Strncpy(Result, FPlatformProcess::UserHomeDir(), UE_ARRAY_COUNT(Result));
-		FCString::Strncat(Result, TEXT("/.config/Epic/"), UE_ARRAY_COUNT(Result));
+		FCString::StrncatTruncateDest(Result, UE_ARRAY_COUNT(Result), TEXT("/.config/Epic/"));
 	}
 	return Result;
 }
@@ -351,11 +360,11 @@ FString FUnixPlatformProcess::GetApplicationSettingsDir(const ApplicationSetting
 	FCString::Strncpy(Result, FPlatformProcess::UserHomeDir(), UE_ARRAY_COUNT(Result));
 	if (Settings.bIsEpic)
 	{
-		FCString::Strncat(Result, TEXT("/.config/Epic/"), UE_ARRAY_COUNT(Result));
+		FCString::StrncatTruncateDest(Result, UE_ARRAY_COUNT(Result), TEXT("/.config/Epic/"));
 	}
 	else
 	{
-		FCString::Strncat(Result, TEXT("/.config/"), UE_ARRAY_COUNT(Result));
+		FCString::StrncatTruncateDest(Result, UE_ARRAY_COUNT(Result), TEXT("/.config/"));
 	}
 	return FString(Result);
 }
@@ -429,7 +438,7 @@ const TCHAR* FUnixPlatformProcess::ExecutablePath()
 		}
 		SelfPath[UE_ARRAY_COUNT(SelfPath) - 1] = 0;
 
-		FCString::Strcpy(CachedResult, UE_ARRAY_COUNT(CachedResult) - 1, UTF8_TO_TCHAR(SelfPath));
+		FCString::Strncpy(CachedResult, UTF8_TO_TCHAR(SelfPath), UE_ARRAY_COUNT(CachedResult));
 		CachedResult[UE_ARRAY_COUNT(CachedResult) - 1] = 0;
 		bHaveResult = true;
 	}
@@ -452,7 +461,7 @@ const TCHAR* FUnixPlatformProcess::ExecutableName(bool bRemoveExtension)
 		}
 		SelfPath[UE_ARRAY_COUNT(SelfPath) - 1] = 0;
 
-		FCString::Strcpy(CachedResult, UE_ARRAY_COUNT(CachedResult) - 1, UTF8_TO_TCHAR(basename(SelfPath)));
+		FCString::Strncpy(CachedResult, UTF8_TO_TCHAR(basename(SelfPath)), UE_ARRAY_COUNT(CachedResult));
 		CachedResult[UE_ARRAY_COUNT(CachedResult) - 1] = 0;
 		bHaveResult = true;
 	}
@@ -1445,10 +1454,10 @@ FGenericPlatformProcess::EWaitAndForkResult FUnixPlatformProcess::WaitAndFork()
 	struct FForkSignalData
 	{
 		FForkSignalData() = default;
-		FForkSignalData(int32 InSignal, FDateTime&& InTime) : SignalValue(InSignal), Time(MoveTemp(InTime)) {}
+		FForkSignalData(int32 InSignal, double InSeconds) : SignalValue(InSignal), TimeSeconds(InSeconds) {}
 
 		int32 SignalValue = 0;
-		FDateTime Time;
+		double TimeSeconds = 0.0;
 	};
 
 	static TCircularQueue<FForkSignalData> WaitAndForkSignalQueue(WAIT_AND_FORK_QUEUE_LENGTH);
@@ -1461,7 +1470,7 @@ FGenericPlatformProcess::EWaitAndForkResult FUnixPlatformProcess::WaitAndFork()
 	{
 		for (int32 ForkIdx = 0; ForkIdx < NumForks; ++ForkIdx)
 		{
-			WaitAndForkSignalQueue.Enqueue(FForkSignalData(ForkIdx + 1, FDateTime()));
+			WaitAndForkSignalQueue.Enqueue(FForkSignalData(ForkIdx + 1, FPlatformTime::Seconds()));
 		}
 	}
 
@@ -1498,7 +1507,7 @@ FGenericPlatformProcess::EWaitAndForkResult FUnixPlatformProcess::WaitAndFork()
 		Action.sa_sigaction = [](int32 Signal, siginfo_t* Info, void* Context) {
 			if (Signal == WAIT_AND_FORK_QUEUE_SIGNAL && Info)
 			{
-				WaitAndForkSignalQueue.Enqueue(FForkSignalData(Info->si_value.sival_int, FDateTime()));
+				WaitAndForkSignalQueue.Enqueue(FForkSignalData(Info->si_value.sival_int, FPlatformTime::Seconds()));
 			}
 		};
 		sigaction(WAIT_AND_FORK_QUEUE_SIGNAL, &Action, nullptr);
@@ -1555,11 +1564,9 @@ FGenericPlatformProcess::EWaitAndForkResult FUnixPlatformProcess::WaitAndFork()
 			// Sleep for a short while to avoid spamming new processes to the OS all at once
 			FPlatformProcess::Sleep(WAIT_AND_FORK_CHILD_SPAWN_DELAY);
 
-			FDateTime SignalReceived = SignalData.Time;
-
 			FCoreDelegates::OnParentPreFork.Broadcast();
 
-			UE_LOG(LogFork, Log, TEXT("[Parent] WaitAndFork processing child request %04hx-%04hx received at: %s"), Cookie, ChildIdx, *SignalReceived.ToString());
+			UE_LOG(LogFork, Log, TEXT("[Parent] WaitAndFork processing child request %04hx-%04hx received at: %s"), Cookie, ChildIdx, *UnixPlatformProcess::GetReadableTime(FPlatformTime::Seconds() - SignalData.TimeSeconds));
 
 			if (UnixPlatformProcess::GLogMemoryStatsWhenForking)
 			{
@@ -1741,7 +1748,7 @@ FGenericPlatformProcess::EWaitAndForkResult FUnixPlatformProcess::WaitAndFork()
 					else if (NumForks > 0 && ChildPidAndSignal.SignalValue > 0 && ChildPidAndSignal.SignalValue <= NumForks)
 					{
 						UE_LOG(LogFork, Log, TEXT("[Parent] WaitAndFork child %d missing. This was NumForks child %d. Relaunching..."), ChildPidAndSignal.Pid, ChildPidAndSignal.SignalValue);
-						WaitAndForkSignalQueue.Enqueue(FForkSignalData(ChildPidAndSignal.SignalValue, FDateTime()));
+						WaitAndForkSignalQueue.Enqueue(FForkSignalData(ChildPidAndSignal.SignalValue, FPlatformTime::Seconds()));
 					}
 					else
 					{
@@ -1790,6 +1797,97 @@ FString FUnixPlatformProcess::GetCurrentWorkingDirectory()
 	ANSICHAR CurrentDir[UNIX_MAX_PATH] = { 0 };
 	(void)getcwd(CurrentDir, sizeof(CurrentDir));
 	return UTF8_TO_TCHAR(CurrentDir);
+}
+
+static UE::Profiling::FCPUState CurrentCPUState;
+
+bool FUnixPlatformProcess::GetPerFrameProcessorUsage(uint32 ProcessId, float& ProcessUsageFraction, float& IdleUsageFraction)
+{
+ 	(void)(ProcessId);
+	int64_t UserTime, NiceTime, SystemTime, SoftIRQTime, IRQTime, IdleTime, WallTime, IOWaitTime;
+	int32		Index = 0;
+	ANSICHAR	Buffer[500];
+
+	CurrentCPUState.CoreCount = FMath::Min( 1, UE::Profiling::FCPUState::MaxSupportedCores);
+	FILE* FileHandle = fopen("/proc/stat", "r");
+	if (FileHandle)
+	{
+		CurrentCPUState.ActivatedCoreCount = 0;
+		for (size_t n = 0; n < CurrentCPUState.CoreCount; n++)
+		{
+			CurrentCPUState.Status[n] = 0;
+			CurrentCPUState.PreviousUsage[n] = CurrentCPUState.CurrentUsage[n];
+		}
+
+		while (fgets(Buffer, 100, FileHandle)) {
+#if PLATFORM_64BITS
+			sscanf(Buffer, "%5s %8lu %8lu %8lu %8lu %8lu %8lu %8lu", CurrentCPUState.Name,
+				&UserTime, &NiceTime, &SystemTime, &IdleTime, &IOWaitTime, &IRQTime, &SoftIRQTime);
+#else
+			sscanf(Buffer, "%5s %8llu %8llu %8llu %8llu %8llu %8llu %8llu", CurrentCPUState.Name,
+				&UserTime, &NiceTime, &SystemTime, &IdleTime, &IOWaitTime, &IRQTime, &SoftIRQTime);
+#endif
+
+			if (0 == strncmp(CurrentCPUState.Name, "cpu", 3))
+			{
+				Index = CurrentCPUState.Name[3] - '0';
+				if (Index >= 0 && Index < CurrentCPUState.CoreCount)
+				{
+					if(CurrentCPUState.Name[5] != '\0')
+					{
+						Index = atol(&CurrentCPUState.Name[3]);
+					}
+					CurrentCPUState.CurrentUsage[Index].IdleTime = IdleTime;
+					CurrentCPUState.CurrentUsage[Index].NiceTime = NiceTime;
+					CurrentCPUState.CurrentUsage[Index].SystemTime = SystemTime;
+					CurrentCPUState.CurrentUsage[Index].SoftIRQTime = SoftIRQTime;
+					CurrentCPUState.CurrentUsage[Index].IRQTime = IRQTime;
+					CurrentCPUState.CurrentUsage[Index].IOWaitTime = IOWaitTime;
+					CurrentCPUState.CurrentUsage[Index].UserTime = UserTime;
+					CurrentCPUState.CurrentUsage[Index].TotalTime = UserTime + NiceTime + SystemTime + SoftIRQTime + IRQTime + IdleTime + IOWaitTime;
+					CurrentCPUState.Status[Index] = 1;
+					CurrentCPUState.ActivatedCoreCount++;
+				}
+				if (Index == CurrentCPUState.CoreCount - 1)
+					break;
+			}
+		}
+		fclose(FileHandle);
+
+		CurrentCPUState.AverageUtilization = 0.0;
+		CurrentCPUState.AverageIdleTime = 0.0f;
+		for (size_t n = 0; n < CurrentCPUState.CoreCount; n++)
+		{
+			if (CurrentCPUState.CurrentUsage[n].TotalTime <= CurrentCPUState.PreviousUsage[n].TotalTime)
+			{
+				continue;
+			}
+			
+			WallTime = CurrentCPUState.CurrentUsage[n].TotalTime - CurrentCPUState.PreviousUsage[n].TotalTime;
+			IdleTime = CurrentCPUState.CurrentUsage[n].IdleTime - CurrentCPUState.PreviousUsage[n].IdleTime;
+
+			if (!WallTime || WallTime <= IdleTime)
+			{
+				continue;
+			}
+			CurrentCPUState.Utilization[n] = ((double)WallTime - (double)IdleTime) * 100.0 / (double)WallTime;
+			CurrentCPUState.IdleTime[n] = (double)IdleTime * 100.0 / (double)WallTime;
+			CurrentCPUState.AverageUtilization += CurrentCPUState.Utilization[n];
+			CurrentCPUState.AverageIdleTime += CurrentCPUState.IdleTime[n];
+		}
+		CurrentCPUState.AverageUtilization /= (double)CurrentCPUState.CoreCount;
+		CurrentCPUState.AverageIdleTime /= (double)CurrentCPUState.CoreCount;
+	}
+ 	else
+ 	{
+ 		UE_LOG(LogHAL, Warning, TEXT("Could not open /proc/stat, CPU usage stats will be missing"));
+		FMemory::Memzero(CurrentCPUState);
+		return false;
+	}
+	ProcessUsageFraction = (float)CurrentCPUState.AverageUtilization;
+ 	IdleUsageFraction = (float)CurrentCPUState.AverageIdleTime;
+
+ 	return true;
 }
 
 bool FUnixPlatformProcess::GetProcReturnCode(FProcHandle& ProcHandle, int32* ReturnCode)

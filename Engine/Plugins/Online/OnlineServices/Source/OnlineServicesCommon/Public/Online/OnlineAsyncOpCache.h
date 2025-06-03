@@ -246,9 +246,10 @@ public:
 
 	// Create an operation
 	template <typename OpType>
-	TOnlineAsyncOpRef<OpType> GetOp(typename OpType::Params&& Params, const TArray<FString>& ConfigSectionHeiarchy)
+	TOnlineAsyncOpRef<OpType> GetOp(typename OpType::Params&& Params, const TArray<FString>& ConfigSectionHeirarchy)
 	{
-		TSharedRef<TOnlineAsyncOp<OpType>> Op = MakeShared<TOnlineAsyncOp<OpType>>(Services, MoveTemp(Params));
+		TUniquePtr<TWrappedOperation<OpType>> WrappedOp = MakeUnique<TWrappedOperation<OpType>>(Services, MoveTemp(Params));
+		TSharedRef<TOnlineAsyncOp<OpType>> Op = WrappedOp->GetDataRef();
 
 		if constexpr (TModels_V<CLocalAccountIdDefined, typename OpType::Params>)
 		{
@@ -256,12 +257,26 @@ public:
 			Op->Data.template Set<decltype(Params.LocalAccountId)>(TEXT("LocalAccountId"), Op->GetParams().LocalAccountId);
 		}
 
+		Op->OpCacheHandle = Op->OnComplete().Add(GetSharedThis(), [this](const TOnlineAsyncOp<OpType>& ThisOp, const TOnlineResult<OpType>& Result) {
+			const TOnlineAsyncOp<OpType>* ThisOpPtr = &ThisOp;
+			IndependentOperations.RemoveAll([ThisOpPtr](const TUniquePtr<IWrappedOperation>& WrappedOp) {
+				const TSharedRef<TOnlineAsyncOp<OpType>>* Op = WrappedOp->Get<TSharedRef<TOnlineAsyncOp<OpType>>>();
+				if (Op)
+				{
+					return ThisOpPtr == &(*Op).Get();
+				}
+				return false;
+			});
+		});
+
+		IndependentOperations.Add(MoveTemp(WrappedOp));
+
 		return Op;
 	}
 
 	// Join an existing operation or use a non-expired cached result, or create an operation that can later be joined
 	template <typename OpType, typename ParamsFuncsType /*= TJoinableOpParamsFuncs<OpType>*/>
-	TOnlineAsyncOpRef<OpType> GetJoinableOp(typename OpType::Params&& Params, const TArray<FString>& ConfigSectionHeiarchy)
+	TOnlineAsyncOpRef<OpType> GetJoinableOp(typename OpType::Params&& Params, const TArray<FString>& ConfigSectionHeirarchy)
 	{
 		TSharedPtr<TOnlineAsyncOp<OpType>> Op;
 
@@ -291,7 +306,7 @@ public:
 		{
 			FOperationConfig Config;
 			check(LoadConfigFn);
-			LoadConfigFn(Config, ConfigSectionHeiarchy);
+			LoadConfigFn(Config, ConfigSectionHeirarchy);
 			
 			Op = CreateOp<OpType, ParamsFuncsType>(MoveTemp(Params));
 			Op->OpCacheHandle = Op->OnComplete().Add(GetSharedThis(), [this, Config](const TOnlineAsyncOp<OpType>& ThisOp, const TOnlineResult<OpType>& Result)
@@ -337,7 +352,7 @@ public:
 
 	// Merge with a pending operation, or create an operation
 	template <typename OpType, typename ParamsFuncsType /*= TMergeableOpParamsFuncs<OpType>*/>
-	TOnlineAsyncOpRef<OpType> GetMergeableOp(typename OpType::Params&& Params, const TArray<FString>& ConfigSectionHeiarchy)
+	TOnlineAsyncOpRef<OpType> GetMergeableOp(typename OpType::Params&& Params, const TArray<FString>& ConfigSectionHeirarchy)
 	{
 		TSharedPtr<TOnlineAsyncOp<OpType>> Op;
 
@@ -365,7 +380,7 @@ public:
 		{
 			FOperationConfig Config;
 			check(LoadConfigFn);
-			LoadConfigFn(Config, ConfigSectionHeiarchy);
+			LoadConfigFn(Config, ConfigSectionHeirarchy);
 
 			Op = CreateOp<OpType, ParamsFuncsType>(MoveTemp(Params));
 			// remove from cache once operation has started. It is no longer mergeable at that point
@@ -391,6 +406,13 @@ public:
 	}
 
 	FOnlineServicesCommon& Services;
+
+	// Internal use only {
+	// TODO: Move into package scope instead
+	void ClearAllCallbacks();
+	void CancelAll();
+	bool HasAnyRunningOperation() const;
+	// }
 
 private:
 	ONLINESERVICESCOMMON_API  TSharedRef<FOnlineAsyncOpCache> GetSharedThis();
@@ -423,6 +445,9 @@ private:
 	{
 	public:
 		virtual bool IsExpired() = 0;
+		virtual void Cancel() = 0;
+		virtual void ClearCallback() = 0;
+		virtual EAsyncOpState GetAsyncOpState() const = 0;
 	};
 
 	template <typename OpType>
@@ -435,6 +460,11 @@ private:
 		{
 		}
 
+		virtual EAsyncOpState GetAsyncOpState() const override
+		{
+			return this->GetDataRef()->GetState();
+		}
+
 		virtual bool IsExpired() override
 		{
 			if (this->GetDataRef()->GetState() == EAsyncOpState::Cancelled)
@@ -445,6 +475,16 @@ private:
 			// other expiry conditions are handled by removing the cached entry
 
 			return false;
+		}
+
+		virtual void ClearCallback() override
+		{
+			this->GetDataRef()->ClearCallback();
+		}
+
+		virtual void Cancel() override
+		{
+			this->GetDataRef()->Cancel(UE::Online::FOnlineError(Errors::ErrorCode::Common::Cancelled));
 		}
 	};
 
@@ -514,8 +554,13 @@ private:
 
 	friend uint32 GetTypeHash(const FWrappedOperationKey& Key);
 
+	bool HasAnyRunningOperationIn(const TMap<FWrappedOperationKey, TUniquePtr<IWrappedOperation>>& InOperations) const;
+	void ClearCallbacks(const TMap<FWrappedOperationKey, TUniquePtr<IWrappedOperation>>& InOperations);
+	void CancelOperations(const TMap<FWrappedOperationKey, TUniquePtr<IWrappedOperation>>& InOperations);
+
 	TMap<FWrappedOperationKey, TUniquePtr<IWrappedOperation>> Operations;
 	TMap<FAccountId, TMap<FWrappedOperationKey, TUniquePtr<IWrappedOperation>>> UserOperations;
+	TArray<TUniquePtr<IWrappedOperation>> IndependentOperations;
 };
 
 inline uint32 GetTypeHash(const FOnlineAsyncOpCache::FWrappedOperationKey& Key)

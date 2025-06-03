@@ -2,20 +2,22 @@
 
 #include "Directors/BlueprintCameraDirector.h"
 
+#include "Build/CameraBuildLog.h"
 #include "Components/ActorComponent.h"
 #include "Core/CameraAsset.h"
-#include "Core/CameraBuildLog.h"
 #include "Core/CameraDirectorEvaluator.h"
 #include "Core/CameraEvaluationContext.h"
 #include "Core/CameraRigAsset.h"
 #include "Core/CameraRigProxyAsset.h"
-#include "Core/CameraRigProxyTable.h"
 #include "Core/CameraSystemEvaluator.h"
 #include "Core/RootCameraNode.h"
+#include "Engine/Blueprint.h"
+#include "Engine/BlueprintGeneratedClass.h"
+#include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/ControllerGameplayCameraEvaluationComponent.h"
 #include "GameplayCameras.h"
-#include "Services/AutoResetCameraVariableService.h"
+#include "Helpers/OutgoingReferenceFinder.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(BlueprintCameraDirector)
 
@@ -23,14 +25,6 @@
 
 namespace UE::Cameras
 {
-
-void FBlueprintCameraDirectorEvaluationResult::Reset()
-{
-	ActiveCameraRigProxies.Reset();
-	ActiveCameraRigs.Reset();
-	ActivePersistentCameraRigs.Reset();
-	InactivePersistentCameraRigs.Reset();
-}
 
 class FBlueprintCameraDirectorEvaluator : public FCameraDirectorEvaluator
 {
@@ -42,19 +36,9 @@ protected:
 	virtual void OnActivate(const FCameraDirectorActivateParams& Params) override;
 	virtual void OnDeactivate(const FCameraDirectorDeactivateParams& Params) override;
 	virtual void OnRun(const FCameraDirectorEvaluationParams& Params, FCameraDirectorEvaluationResult& OutResult) override;
+	virtual void OnAddChildEvaluationContext(const FChildContextManulationParams& Params, FChildContextManulationResult& Result) override;
+	virtual void OnRemoveChildEvaluationContext(const FChildContextManulationParams& Params, FChildContextManulationResult& Result) override;
 	virtual void OnAddReferencedObjects(FReferenceCollector& Collector) override;
-
-private:
-
-	void ActivateTransientCameraRigs(
-			const FCameraDirectorEvaluationParams& Params, 
-			const FBlueprintCameraDirectorEvaluationResult& BlueprintResult, 
-			FCameraDirectorEvaluationResult& OutResult);
-	void ActivateDeactivePersistentCameraRigs(
-			TSharedPtr<FCameraEvaluationContext> EvaluationContext,
-			const FBlueprintCameraDirectorEvaluationResult& BlueprintResult);
-
-	const UCameraRigAsset* FindCameraRigByProxy(const UCameraRigProxyAsset* InProxy);
 
 private:
 
@@ -83,6 +67,7 @@ void FBlueprintCameraDirectorEvaluator::OnInitialize(const FCameraDirectorInitia
 	{
 		UObject* Outer = Params.OwnerContext->GetOwner();
 		EvaluatorBlueprint = NewObject<UBlueprintCameraDirectorEvaluator>(Outer, Blueprint->CameraDirectorEvaluatorClass);
+		EvaluatorBlueprint->NativeInitializeCameraDirector(Params);
 	}
 	else
 	{
@@ -97,9 +82,6 @@ void FBlueprintCameraDirectorEvaluator::OnActivate(const FCameraDirectorActivate
 	if (EvaluatorBlueprint)
 	{
 		EvaluatorBlueprint->NativeActivateCameraDirector(Params);
-
-		const FBlueprintCameraDirectorEvaluationResult& BlueprintResult = EvaluatorBlueprint->GetEvaluationResult();
-		ActivateDeactivePersistentCameraRigs(Params.OwnerContext, BlueprintResult);
 	}
 	else
 	{
@@ -109,12 +91,12 @@ void FBlueprintCameraDirectorEvaluator::OnActivate(const FCameraDirectorActivate
 
 void FBlueprintCameraDirectorEvaluator::OnDeactivate(const FCameraDirectorDeactivateParams& Params)
 {
-	if (EvaluatorBlueprint)
+	// We need to check a few more things here in case we're being deactivated while the owner object is getting GC'ed.
+	UObject* ContextOwner = GetEvaluationContext()->GetOwner();
+	const bool bIsValid = (EvaluatorBlueprint && ContextOwner && !ContextOwner->HasAnyFlags(RF_BeginDestroyed | RF_FinishDestroyed));
+	if (bIsValid)
 	{
 		EvaluatorBlueprint->NativeDeactivateCameraDirector(Params);
-
-		const FBlueprintCameraDirectorEvaluationResult& BlueprintResult = EvaluatorBlueprint->GetEvaluationResult();
-		ActivateDeactivePersistentCameraRigs(Params.OwnerContext, BlueprintResult);
 	}
 
 	OwningEvaluator = nullptr;
@@ -126,122 +108,36 @@ void FBlueprintCameraDirectorEvaluator::OnRun(const FCameraDirectorEvaluationPar
 	{
 		EvaluatorBlueprint->NativeRunCameraDirector(Params);
 
-		const FBlueprintCameraDirectorEvaluationResult& BlueprintResult = EvaluatorBlueprint->GetEvaluationResult();
-		ActivateTransientCameraRigs(Params, BlueprintResult, OutResult);
-		ActivateDeactivePersistentCameraRigs(Params.OwnerContext, BlueprintResult);
+		const FCameraDirectorEvaluationResult& BlueprintResult = EvaluatorBlueprint->GetEvaluationResult();
+		OutResult = BlueprintResult;
 	}
 }
 
-void FBlueprintCameraDirectorEvaluator::ActivateTransientCameraRigs(
-		const FCameraDirectorEvaluationParams& Params, 
-		const FBlueprintCameraDirectorEvaluationResult& BlueprintResult, 
-		FCameraDirectorEvaluationResult& OutResult)
+void FBlueprintCameraDirectorEvaluator::OnAddChildEvaluationContext(const FChildContextManulationParams& Params, FChildContextManulationResult& Result)
 {
-	TArray<const UCameraRigAsset*, TInlineAllocator<2>> CameraRigs;
-	const UCameraAsset* CameraAsset = Params.OwnerContext->GetCameraAsset();
-
-	// Gather camera rigs.
-	for (const UCameraRigAsset* ActiveCameraRig : BlueprintResult.ActiveCameraRigs)
+	if (EvaluatorBlueprint)
 	{
-		if (ActiveCameraRig)
+		UObject* ChildContextOwner = Params.ChildContext->GetOwner();
+		const bool bAdded = EvaluatorBlueprint->NativeAddChildEvaluationContext(ChildContextOwner);
+		if (bAdded)
 		{
-			CameraRigs.Add(ActiveCameraRig);
+			Result.Result = EChildContextManipulationResult::Success;
 		}
-		else
-		{
-			UE_LOG(
-					LogCameraSystem, 
-					Error, 
-					TEXT("Null camera rig specified in camera director '%s'."),
-					*EvaluatorBlueprint->GetClass()->GetPathName());
-		}
-	}
-
-	// Resolve camera rig proxies.
-	for (const UCameraRigProxyAsset* ActiveCameraRigProxy : BlueprintResult.ActiveCameraRigProxies)
-	{
-		const UCameraRigAsset* ActiveCameraRig = FindCameraRigByProxy(ActiveCameraRigProxy);
-		if (ActiveCameraRig)
-		{
-			CameraRigs.Add(ActiveCameraRig);
-		}
-		else
-		{
-			UE_LOG(
-					LogCameraSystem, 
-					Error, 
-					TEXT("No camera rig found mapped to proxy '%s' in camera '%s'."),
-					*ActiveCameraRigProxy->GetPathName(), *CameraAsset->GetPathName());
-		}
-	}
-
-	// The BP interface doesn't specify the evaluation context for the chosen camera rigs: we always automatically
-	// make them run in our own owner context.
-	for (const UCameraRigAsset* ActiveCameraRig : CameraRigs)
-	{
-		OutResult.Add(Params.OwnerContext, ActiveCameraRig);
 	}
 }
 
-void FBlueprintCameraDirectorEvaluator::ActivateDeactivePersistentCameraRigs(
-		TSharedPtr<FCameraEvaluationContext> EvaluationContext,
-		const FBlueprintCameraDirectorEvaluationResult& BlueprintResult)
+void FBlueprintCameraDirectorEvaluator::OnRemoveChildEvaluationContext(const FChildContextManulationParams& Params, FChildContextManulationResult& Result)
 {
-	if (BlueprintResult.InactivePersistentCameraRigs.IsEmpty() && BlueprintResult.ActivePersistentCameraRigs.IsEmpty())
+	if (EvaluatorBlueprint)
 	{
-		return;
+		UObject* ChildContextOwner = Params.ChildContext->GetOwner();
+		const bool bRemoved = EvaluatorBlueprint->NativeRemoveChildEvaluationContext(ChildContextOwner);
+		
+		if (bRemoved)
+		{
+			Result.Result = EChildContextManipulationResult::Success;
+		}
 	}
-
-	if (!ensure(OwningEvaluator))
-	{
-		return;
-	}
-
-	FRootCameraNodeEvaluator* RootNodeEvaluator = OwningEvaluator->GetRootNodeEvaluator();
-
-	APlayerController* PlayerController = EvaluationContext->GetPlayerController();
-	TSharedPtr<const FCameraEvaluationContext> ControllerEvaluationContext;
-	if (ensure(PlayerController))
-	{
-		ControllerEvaluationContext = UControllerGameplayCameraEvaluationComponent::FindOrAddEvaluationContext(PlayerController);
-	}
-
-	for (const FBlueprintPersistentCameraRigInfo& CameraRigInfo : BlueprintResult.InactivePersistentCameraRigs)
-	{
-		FDeactivateCameraRigParams DeactivateParams;
-		DeactivateParams.EvaluationContext = ControllerEvaluationContext;
-		DeactivateParams.CameraRig = CameraRigInfo.CameraRig;
-		DeactivateParams.Layer = CameraRigInfo.Layer;
-		RootNodeEvaluator->DeactivateCameraRig(DeactivateParams);
-	}
-
-	for (const FBlueprintPersistentCameraRigInfo& CameraRigInfo : BlueprintResult.ActivePersistentCameraRigs)
-	{
-		FActivateCameraRigParams ActivateParams;
-		ActivateParams.EvaluationContext = ControllerEvaluationContext;
-		ActivateParams.CameraRig = CameraRigInfo.CameraRig;
-		ActivateParams.Layer = CameraRigInfo.Layer;
-		RootNodeEvaluator->ActivateCameraRig(ActivateParams);
-	}
-}
-
-const UCameraRigAsset* FBlueprintCameraDirectorEvaluator::FindCameraRigByProxy(const UCameraRigProxyAsset* InProxy)
-{
-	const UBlueprintCameraDirector* Blueprint = GetCameraDirectorAs<UBlueprintCameraDirector>();
-	if (!ensure(Blueprint))
-	{
-		return nullptr;
-	}
-
-	UCameraRigProxyTable* ProxyTable = Blueprint->CameraRigProxyTable;
-	if (!ensureMsgf(ProxyTable, TEXT("No proxy table set on Blueprint director '%s'."), *Blueprint->GetPathName()))
-	{
-		return nullptr;
-	}
-
-	FCameraRigProxyTableResolveParams ResolveParams;
-	ResolveParams.CameraRigProxy = InProxy;
-	return Blueprint->CameraRigProxyTable->ResolveProxy(ResolveParams);
 }
 
 void FBlueprintCameraDirectorEvaluator::OnAddReferencedObjects(FReferenceCollector& Collector)
@@ -251,56 +147,109 @@ void FBlueprintCameraDirectorEvaluator::OnAddReferencedObjects(FReferenceCollect
 
 }  // namespace UE::Cameras
 
+bool UBlueprintCameraDirectorEvaluator::RunChildCameraDirector(float DeltaTime, FName ChildSlotName)
+{
+	using namespace UE::Cameras;
+
+	const int32 ChildIndex = ChildrenContextSlotNames.Find(ChildSlotName);
+	TArrayView<const TSharedPtr<FCameraEvaluationContext>> ChildrenContexts = EvaluationContext->GetChildrenContexts();
+
+	if (ChildIndex >= 0 && ensure(ChildrenContexts.IsValidIndex(ChildIndex)))
+	{
+		TSharedPtr<const FCameraEvaluationContext> ChildContext = ChildrenContexts[ChildIndex];
+
+		if (FCameraDirectorEvaluator* ChildDirectorEvaluator = ChildContext->GetDirectorEvaluator())
+		{
+			FCameraDirectorEvaluationParams ChildParams;
+			ChildParams.DeltaTime = DeltaTime;
+			
+			FCameraDirectorEvaluationResult ChildResult;
+			
+			ChildDirectorEvaluator->Run(ChildParams, ChildResult);
+
+			if (!ChildResult.Requests.IsEmpty())
+			{
+				EvaluationResult = ChildResult;
+				return true;
+			}
+		}
+	}
+
+	return false;
+}
+
 void UBlueprintCameraDirectorEvaluator::ActivatePersistentBaseCameraRig(UCameraRigAsset* CameraRigPrefab)
 {
-	EvaluationResult.ActivePersistentCameraRigs.Add({ CameraRigPrefab, ECameraRigLayer::Base });
+	using namespace UE::Cameras;
+	FCameraRigActivationDeactivationRequest Request(EvaluationContext, CameraRigPrefab);
+	Request.RequestType = ECameraRigActivationDeactivationRequestType::Activate;
+	Request.Layer = ECameraRigLayer::Base;
+	EvaluationResult.Requests.Add(Request);
 }
 
 void UBlueprintCameraDirectorEvaluator::ActivatePersistentGlobalCameraRig(UCameraRigAsset* CameraRigPrefab)
 {
-	EvaluationResult.ActivePersistentCameraRigs.Add({ CameraRigPrefab, ECameraRigLayer::Global });
+	using namespace UE::Cameras;
+	FCameraRigActivationDeactivationRequest Request(EvaluationContext, CameraRigPrefab);
+	Request.RequestType = ECameraRigActivationDeactivationRequestType::Activate;
+	Request.Layer = ECameraRigLayer::Global;
+	EvaluationResult.Requests.Add(Request);
 }
 
 void UBlueprintCameraDirectorEvaluator::ActivatePersistentVisualCameraRig(UCameraRigAsset* CameraRigPrefab)
 {
-	EvaluationResult.ActivePersistentCameraRigs.Add({ CameraRigPrefab, ECameraRigLayer::Visual });
+	using namespace UE::Cameras;
+	FCameraRigActivationDeactivationRequest Request(EvaluationContext, CameraRigPrefab);
+	Request.RequestType = ECameraRigActivationDeactivationRequestType::Activate;
+	Request.Layer = ECameraRigLayer::Visual;
+	EvaluationResult.Requests.Add(Request);
 }
 
 void UBlueprintCameraDirectorEvaluator::DeactivatePersistentBaseCameraRig(UCameraRigAsset* CameraRigPrefab)
 {
-	EvaluationResult.InactivePersistentCameraRigs.Add({ CameraRigPrefab, ECameraRigLayer::Base });
+	using namespace UE::Cameras;
+	FCameraRigActivationDeactivationRequest Request(EvaluationContext, CameraRigPrefab);
+	Request.RequestType = ECameraRigActivationDeactivationRequestType::Deactivate;
+	Request.Layer = ECameraRigLayer::Base;
+	EvaluationResult.Requests.Add(Request);
 }
 
 void UBlueprintCameraDirectorEvaluator::DeactivatePersistentGlobalCameraRig(UCameraRigAsset* CameraRigPrefab)
 {
-	EvaluationResult.InactivePersistentCameraRigs.Add({ CameraRigPrefab, ECameraRigLayer::Global });
+	using namespace UE::Cameras;
+	FCameraRigActivationDeactivationRequest Request(EvaluationContext, CameraRigPrefab);
+	Request.RequestType = ECameraRigActivationDeactivationRequestType::Deactivate;
+	Request.Layer = ECameraRigLayer::Global;
+	EvaluationResult.Requests.Add(Request);
 }
 
 void UBlueprintCameraDirectorEvaluator::DeactivatePersistentVisualCameraRig(UCameraRigAsset* CameraRigPrefab)
 {
-	EvaluationResult.InactivePersistentCameraRigs.Add({ CameraRigPrefab, ECameraRigLayer::Visual });
+	using namespace UE::Cameras;
+	FCameraRigActivationDeactivationRequest Request(EvaluationContext, CameraRigPrefab);
+	Request.RequestType = ECameraRigActivationDeactivationRequestType::Deactivate;
+	Request.Layer = ECameraRigLayer::Visual;
+	EvaluationResult.Requests.Add(Request);
 }
 
-void UBlueprintCameraDirectorEvaluator::ActivateCameraRig(UCameraRigAsset* CameraRig)
+void UBlueprintCameraDirectorEvaluator::ActivateCameraRig(UCameraRigAsset* CameraRig, bool bForceNewInstance)
 {
-	EvaluationResult.ActiveCameraRigs.Add(CameraRig);
+	using namespace UE::Cameras;
+	FCameraRigActivationDeactivationRequest Request(EvaluationContext, CameraRig);
+	Request.RequestType = ECameraRigActivationDeactivationRequestType::Activate;
+	Request.Layer = ECameraRigLayer::Main;
+	Request.bForceActivateDeactivate = bForceNewInstance;
+	EvaluationResult.Requests.Add(Request);
 }
 
-void UBlueprintCameraDirectorEvaluator::ActivateCameraRigViaProxy(UCameraRigProxyAsset* CameraRigProxy)
+void UBlueprintCameraDirectorEvaluator::ActivateCameraRigViaProxy(UCameraRigProxyAsset* CameraRigProxy, bool bForceNewInstance)
 {
-	EvaluationResult.ActiveCameraRigProxies.Add(CameraRigProxy);
-}
-
-void UBlueprintCameraDirectorEvaluator::ActivateCameraRigPrefab(UCameraRigAsset* CameraRig)
-{
-	EvaluationResult.ActiveCameraRigs.Add(CameraRig);
-}
-
-UCameraRigAsset* UBlueprintCameraDirectorEvaluator::GetCameraRig(UCameraRigAsset* CameraRig) const
-{
-	// This function is only here to provide an easy way to pick a camera rig from the referencing 
-	// camera asset, using the custom rig picker. Then we just return it.
-	return CameraRig;
+	using namespace UE::Cameras;
+	FCameraRigActivationDeactivationRequest Request(EvaluationContext, CameraRigProxy);
+	Request.RequestType = ECameraRigActivationDeactivationRequestType::Activate;
+	Request.Layer = ECameraRigLayer::Main;
+	Request.bForceActivateDeactivate = bForceNewInstance;
+	EvaluationResult.Requests.Add(Request);
 }
 
 AActor* UBlueprintCameraDirectorEvaluator::FindEvaluationContextOwnerActor(TSubclassOf<AActor> ActorClass) const
@@ -329,69 +278,88 @@ AActor* UBlueprintCameraDirectorEvaluator::FindEvaluationContextOwnerActor(TSubc
 	}
 }
 
-FBlueprintCameraPose UBlueprintCameraDirectorEvaluator::GetInitialContextCameraPose() const
+FBlueprintCameraEvaluationDataRef UBlueprintCameraDirectorEvaluator::GetInitialContextResult() const
 {
 	if (EvaluationContext)
 	{
-		return FBlueprintCameraPose::FromCameraPose(EvaluationContext->GetInitialResult().CameraPose);
+		return FBlueprintCameraEvaluationDataRef::MakeExternalRef(&EvaluationContext->GetInitialResult());
 	}
 	else
 	{
 		FFrame::KismetExecutionMessage(
 				TEXT("Can't access evaluation context's initial result outside of RunCameraDirector"), 
 				ELogVerbosity::Error);
-		return FBlueprintCameraPose();
+		return FBlueprintCameraEvaluationDataRef();
 	}
 }
 
-FBlueprintCameraVariableTable UBlueprintCameraDirectorEvaluator::GetInitialContextVariableTable() const
+FBlueprintCameraEvaluationDataRef UBlueprintCameraDirectorEvaluator::GetConditionalContextResult(ECameraEvaluationDataCondition Condition) const
+{
+	if (EvaluationContext)
+	{
+		return FBlueprintCameraEvaluationDataRef::MakeExternalRef(&EvaluationContext->GetOrAddConditionalResult(Condition));
+	}
+	else
+	{
+		FFrame::KismetExecutionMessage(
+				TEXT("Can't access evaluation context's initial result outside of RunCameraDirector"), 
+				ELogVerbosity::Error);
+		return FBlueprintCameraEvaluationDataRef();
+	}
+}
+
+UWorld* UBlueprintCameraDirectorEvaluator::GetWorld() const
+{
+	if (UWorld* CachedWorld = WeakCachedWorld.Get())
+	{
+		return CachedWorld;
+	}
+
+	if (HasAllFlags(RF_ClassDefaultObject))
+	{
+		return nullptr;
+	}
+
+	UObject* Outer = GetOuter();
+	while (Outer)
+	{
+		UWorld* World = Outer->GetWorld();
+		if (World)
+		{
+			WeakCachedWorld = World;
+			return World;
+		}
+
+		Outer = Outer->GetOuter();
+	}
+
+	return nullptr;
+}
+
+void UBlueprintCameraDirectorEvaluator::NativeInitializeCameraDirector(const UE::Cameras::FCameraDirectorInitializeParams& Params)
 {
 	using namespace UE::Cameras;
 
-	if (EvaluationContext)
-	{
-		FCameraVariableTable& VariableTable = EvaluationContext->GetInitialResult().VariableTable;
-		return FBlueprintCameraVariableTable(&VariableTable, VariableAutoResetService);
-	}
-	else
-	{
-		FFrame::KismetExecutionMessage(
-				TEXT("Can't access evaluation context's initial result outside of RunCameraDirector"), 
-				ELogVerbosity::Error);
-		return FBlueprintCameraVariableTable();
-	}
-}
-
-void UBlueprintCameraDirectorEvaluator::SetInitialContextCameraPose(const FBlueprintCameraPose& InCameraPose)
-{
-	if (EvaluationContext)
-	{
-		InCameraPose.ApplyTo(EvaluationContext->GetInitialResult().CameraPose);
-	}
-	else
-	{
-		FFrame::KismetExecutionMessage(
-				TEXT("Can't access evaluation context's initial result outside of RunCameraDirector"), 
-				ELogVerbosity::Error);
-	}
+	EvaluationContext = Params.OwnerContext;
 }
 
 void UBlueprintCameraDirectorEvaluator::NativeActivateCameraDirector(const UE::Cameras::FCameraDirectorActivateParams& Params)
 {
 	using namespace UE::Cameras;
 
-	EvaluationContext = Params.OwnerContext;
-	VariableAutoResetService = Params.Evaluator->FindEvaluationService<FAutoResetCameraVariableService>();
-
 	EvaluationResult.Reset();
 	{
-		FBlueprintCameraDirectorActivateParams BlueprintParams;
-		if (Params.OwnerContext)
+		UObject* EvaluationContextOwner = nullptr;
+		if (EvaluationContext)
 		{
-			BlueprintParams.EvaluationContextOwner = Params.OwnerContext->GetOwner();
+			EvaluationContextOwner = EvaluationContext->GetOwner();
 		}
 
-		ActivateCameraDirector(BlueprintParams);
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		FBlueprintCameraDirectorActivateParams OldParams;
+		OldParams.EvaluationContextOwner = EvaluationContextOwner;
+		ActivateCameraDirector(EvaluationContextOwner, OldParams);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 }
 
@@ -399,32 +367,88 @@ void UBlueprintCameraDirectorEvaluator::NativeDeactivateCameraDirector(const UE:
 {
 	EvaluationResult.Reset();
 	{
-		FBlueprintCameraDirectorDeactivateParams BlueprintParams;
-		if (Params.OwnerContext)
+		UObject* EvaluationContextOwner = nullptr;
+		if (EvaluationContext)
 		{
-			BlueprintParams.EvaluationContextOwner = Params.OwnerContext->GetOwner();
+			EvaluationContextOwner = EvaluationContext->GetOwner();
 		}
 
-		DeactivateCameraDirector(BlueprintParams);
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	FBlueprintCameraDirectorDeactivateParams OldParams;
+		OldParams.EvaluationContextOwner = EvaluationContextOwner;
+		DeactivateCameraDirector(EvaluationContextOwner, OldParams);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
-
-	VariableAutoResetService = nullptr;
-	EvaluationContext = nullptr;
 }
 
 void UBlueprintCameraDirectorEvaluator::NativeRunCameraDirector(const UE::Cameras::FCameraDirectorEvaluationParams& Params)
 {
 	EvaluationResult.Reset();
 	{
-		FBlueprintCameraDirectorEvaluationParams BlueprintParams;
-		BlueprintParams.DeltaTime = Params.DeltaTime;
-		if (Params.OwnerContext)
+		UObject* EvaluationContextOwner = nullptr;
+		if (EvaluationContext)
 		{
-			BlueprintParams.EvaluationContextOwner = Params.OwnerContext->GetOwner();
+			EvaluationContextOwner = EvaluationContext->GetOwner();
 		}
 
-		RunCameraDirector(BlueprintParams);
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		FBlueprintCameraDirectorEvaluationParams OldParams;
+		OldParams.DeltaTime = Params.DeltaTime;
+		OldParams.EvaluationContextOwner = EvaluationContextOwner;
+		RunCameraDirector(Params.DeltaTime, EvaluationContextOwner, OldParams);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
+}
+
+bool UBlueprintCameraDirectorEvaluator::NativeAddChildEvaluationContext(UObject* ChildEvaluationContextOwner)
+{
+	const FName ChildSlotName = AddChildEvaluationContext(ChildEvaluationContextOwner);
+	
+	if (!ChildSlotName.IsNone())
+	{
+		const int32 NewChildIndex = EvaluationContext->GetChildrenContexts().Num();
+
+		ensure(!ChildrenContextSlotNames.IsValidIndex(NewChildIndex) || ChildrenContextSlotNames[NewChildIndex].IsNone());
+		if (ChildrenContextSlotNames.Num() <= NewChildIndex)
+		{
+			ChildrenContextSlotNames.SetNum(NewChildIndex + 1);
+		}
+
+		ChildrenContextSlotNames[NewChildIndex] = ChildSlotName;
+
+		return true;
+	}
+
+	return false;
+}
+
+bool UBlueprintCameraDirectorEvaluator::NativeRemoveChildEvaluationContext(UObject* ChildEvaluationContextOwner)
+{
+	const int32 ChildIndex = EvaluationContext->GetChildrenContexts().IndexOfByPredicate(
+			[ChildEvaluationContextOwner](TSharedPtr<FCameraEvaluationContext> Item)
+			{
+				return Item->GetOwner() == ChildEvaluationContextOwner;
+			});
+	if (ChildIndex < 0)
+	{
+		return false;
+	}
+
+	if (!ensure(ChildrenContextSlotNames.IsValidIndex(ChildIndex) && !ChildrenContextSlotNames[ChildIndex].IsNone()))
+	{
+		return false;
+	}
+
+	const FName ChildSlotName = ChildrenContextSlotNames[ChildIndex];
+	const bool bRemoved = RemoveChildEvaluationContext(ChildEvaluationContextOwner, ChildSlotName);
+	if (bRemoved)
+	{
+		ChildrenContextSlotNames[ChildIndex] = NAME_None;
+
+		return true;
+	}
+
+	return false;
 }
 
 FCameraDirectorEvaluatorPtr UBlueprintCameraDirector::OnBuildEvaluator(FCameraDirectorEvaluatorBuilder& Builder) const
@@ -446,17 +470,45 @@ void UBlueprintCameraDirector::OnBuildCameraDirector(UE::Cameras::FCameraBuildLo
 	}
 }
 
-#if WITH_EDITOR
-
-void UBlueprintCameraDirector::OnFactoryCreateAsset(const FCameraDirectorFactoryCreateParams& InParams)
+void UBlueprintCameraDirector::OnGatherRigUsageInfo(FCameraDirectorRigUsageInfo& UsageInfo) const
 {
-	if (!CameraRigProxyTable)
+	using namespace UE::Cameras;
+
+	if (!CameraDirectorEvaluatorClass)
 	{
-		CameraRigProxyTable = NewObject<UCameraRigProxyTable>(this);
+		return;
 	}
+
+#if WITH_EDITORONLY_DATA
+
+	UBlueprint* EvaluatorBlueprint = Cast<UBlueprint>(CameraDirectorEvaluatorClass->ClassGeneratedBy);
+	if (!ensure(EvaluatorBlueprint))
+	{
+		return;
+	}
+
+	TArray<UClass*> RefClasses { UCameraRigAsset::StaticClass(), UCameraRigProxyAsset::StaticClass() };
+	FOutgoingReferenceFinder ReferenceFinder(EvaluatorBlueprint, RefClasses);
+	ReferenceFinder.CollectReferences();
+	ReferenceFinder.GetReferencesOfClass<UCameraRigAsset>(UsageInfo.CameraRigs);
+	ReferenceFinder.GetReferencesOfClass<UCameraRigProxyAsset>(UsageInfo.CameraRigProxies);
+
+#endif  // WITH_EDITORONLY_DATA
 }
 
-#endif
+void UBlueprintCameraDirector::OnExtendAssetRegistryTags(FAssetRegistryTagsContext Context) const
+{
+#if WITH_EDITORONLY_DATA
+	if (CameraDirectorEvaluatorClass && CameraDirectorEvaluatorClass->ClassGeneratedBy)
+	{
+		FAssetRegistryTag ExternalDirectorTag;
+		ExternalDirectorTag.Type = FAssetRegistryTag::ETagType::TT_Hidden;
+		ExternalDirectorTag.Name = TEXT("ExternalDirector");
+		ExternalDirectorTag.Value = CameraDirectorEvaluatorClass->ClassGeneratedBy->GetPathName();
+		Context.AddTag(ExternalDirectorTag);
+	}
+#endif  // WITH_EDITORONLY_DATA
+}
 
 #undef LOCTEXT_NAMESPACE
 

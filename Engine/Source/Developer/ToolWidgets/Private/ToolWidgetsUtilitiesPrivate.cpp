@@ -26,10 +26,21 @@ namespace UE::ToolWidgets::Private
 			check(InIconColorAndOpacity.IsSet() || InIconColorAndOpacity.IsBound());
 			check(InTextBlockStyle);
 
-			const bool bHasIcon = InIcon.Get() || InIcon.IsBound();
+			const bool bCanEverHaveIcon = InIcon.IsBound() || InIcon.Get(nullptr) != nullptr;
 
 			static constexpr float DefaultIconHeight = FToolWidgetsStylePrivate::FActionButton::DefaultIconHeight;
 			static constexpr float IconTextPadding = FToolWidgetsStylePrivate::FActionButton::DefaultIconLabelSpacing;
+
+
+			TAttribute<FMargin> PaddingAttribute = TAttribute<FMargin>::CreateLambda([InIcon, DefaultPadding = IconTextPadding]()
+			{
+				if (InIcon.Get(nullptr) != nullptr)
+				{
+					return FMargin(DefaultPadding, 0, 0, 0);
+				}
+
+				return FMargin(0);
+			});
 
 			const TSharedRef<SHorizontalBox> ButtonContentContainer = SNew(SHorizontalBox)
 				+ SHorizontalBox::Slot()
@@ -39,7 +50,7 @@ namespace UE::ToolWidgets::Private
 				.Padding(0)
 				[
 					SNew(SWidgetSwitcher)
-					.WidgetIndex(bHasIcon ? 1 : 0)
+					.WidgetIndex(bCanEverHaveIcon ? 1 : 0)
 
 					+ SWidgetSwitcher::Slot()
 					[
@@ -52,14 +63,14 @@ namespace UE::ToolWidgets::Private
 						SNew(SImage)
 						.Image(InIcon)
 						.ColorAndOpacity(InIconColorAndOpacity)
-						.Visibility(bHasIcon ? EVisibility::HitTestInvisible : EVisibility::Collapsed)
+						.Visibility(bCanEverHaveIcon ? EVisibility::HitTestInvisible : EVisibility::Collapsed)
 					]
 				]
 
 				+ SHorizontalBox::Slot()
 				.VAlign(VAlign_Center)
 				.FillWidth(1.0f)
-				.Padding(FMargin(bHasIcon ? IconTextPadding : 0, 0, 0, 0))
+				.Padding(PaddingAttribute)
 				[
 					SNew(STextBlock)
 					.TextStyle(InTextBlockStyle)
@@ -102,6 +113,30 @@ namespace UE::ToolWidgets::Private
 			const FTextBlockStyle* TextBlockStyle = InTextBlockStyle ? InTextBlockStyle : &InActionButtonStyle->TextBlockStyle;
 
 			return MakeButtonContent(Icon, IconColorAndOpacity, InText, TextBlockStyle);
+		}
+
+		TAttribute<FMargin> MakeIconPaddingOverride(const TAttribute<const FSlateBrush*>& Icon, const FMargin& ButtonStylePadding, const TOptional<FMargin>& IconPadding)
+		{
+			if (IconPadding.IsSet())
+			{
+				if (Icon.IsBound())
+				{
+					return TAttribute<FMargin>::CreateLambda([Icon, ButtonStylePadding, IconPadding = IconPadding.GetValue()]()
+					{
+						if (Icon.Get(nullptr) != nullptr)
+						{
+							return IconPadding;
+						}
+
+						return ButtonStylePadding;
+					});
+				}
+				else if (Icon.Get(nullptr) != nullptr)
+				{
+					return IconPadding.GetValue();
+				}
+			}
+			return {};
 		}
 	}
 }

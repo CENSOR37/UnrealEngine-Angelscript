@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "IPropertyTypeCustomization.h"
+#include "ISequencerNumericTypeInterface.h"
 #include "Widgets/Input/NumericTypeInterface.h"
 
 class IDetailLayoutBuilder;
@@ -14,11 +15,21 @@ class IDetailLayoutBuilder;
 class MOVIESCENETOOLS_API FFrameNumberDetailsCustomization : public IPropertyTypeCustomization
 {
 public:
+
 	static TSharedRef<IPropertyTypeCustomization> MakeInstance(TSharedPtr<INumericTypeInterface<double>> InNumericTypeInterface)
 	{
-		return MakeShared<FFrameNumberDetailsCustomization>(InNumericTypeInterface);
+		return MakeShared<FFrameNumberDetailsCustomization>(MoveTemp(InNumericTypeInterface));
 	}
 
+	static TSharedRef<IPropertyTypeCustomization> MakeInstance(TWeakPtr<ISequencer> Sequencer)
+	{
+		return MakeShared<FFrameNumberDetailsCustomization>(Sequencer);
+	}
+
+	FFrameNumberDetailsCustomization(TWeakPtr<ISequencer> Sequencer)
+	{
+		WeakSequencer = Sequencer;
+	}
 	FFrameNumberDetailsCustomization(TSharedPtr<INumericTypeInterface<double>> InNumericTypeInterface)
 	{
 		NumericTypeInterface = InNumericTypeInterface;
@@ -33,7 +44,8 @@ private:
 	FText OnGetTimeToolTipText() const;
 	void OnTimeTextCommitted(const FText& InText, ETextCommit::Type CommitInfo);
 
-	/** The Numeric Type interface used to convert between display formats and internal tick resolution. */
+	TWeakPtr<ISequencer> WeakSequencer;
+
 	TSharedPtr<INumericTypeInterface<double>> NumericTypeInterface;
 
 	/** Store the property handle to the FrameNumber field so we can get/set the value on the object via text box callbacks. */

@@ -16,11 +16,12 @@ namespace UE::PoseSearch
 class FChannelItem
 {
 public:
-	FChannelItem(const UPoseSearchFeatureChannel* Channel, int32 ChannelComponentIdx = -1)
+	FChannelItem(const UPoseSearchFeatureChannel* Channel, int32 ChannelComponentIdx, const FSearchIndex& SearchIndex)
 	: FullLabel(ComputeLabel(Channel, ChannelComponentIdx, true))
 	, CompactLabel(ComputeLabel(Channel, ChannelComponentIdx, false))
 	, DataOffset(ComputeDataOffset(Channel, ChannelComponentIdx))
 	, Cardinality(ComputeCardinality(Channel, ChannelComponentIdx))
+	, Weight(ComputeWeight(Channel, ChannelComponentIdx, SearchIndex))
 	{
 	}
 
@@ -29,6 +30,7 @@ public:
 	, CompactLabel(InCompactLabel)
 	, DataOffset(INDEX_NONE)
 	, Cardinality(INDEX_NONE)
+	, Weight(-1.0f)
 	{
 	}
 
@@ -55,6 +57,11 @@ public:
 	int32 GetCardinality() const
 	{
 		return Cardinality;
+	}
+
+	float GetWeight() const
+	{
+		return Weight;
 	}
 
 	bool IsExpanded() const
@@ -124,10 +131,31 @@ private:
 		return Cardinality;
 	}
 
+	static float ComputeWeight(const UPoseSearchFeatureChannel* Channel, int32 ChannelComponentIdx, const FSearchIndex& SearchIndex)
+	{
+		// Using double precision for accumulation of component weights
+		float Weight = 0.0f;
+
+		const int32 DataOffset = ComputeDataOffset(Channel, ChannelComponentIdx);
+		const int32 Cardinality = ComputeCardinality(Channel, ChannelComponentIdx);
+
+		for (int32 Component = 0; Component != Cardinality; ++Component)
+		{
+			// Weights are pre-multiplied by inverse variance in PreprocessSearchIndexWeights, so we undo that
+			// here to reconstitute the original weights
+			const float WeightSqrt = SearchIndex.WeightsSqrt[DataOffset + Component];
+			const float Deviation = SearchIndex.DeviationEditorOnly[DataOffset + Component];
+			Weight += FMath::Square(WeightSqrt * Deviation);
+		}
+
+		return Weight;
+	}
+
 	const FString FullLabel;
 	const FString CompactLabel;
 	const int32 DataOffset = 0;
 	const int32 Cardinality = 0;
+	const float Weight = 0.f;
 	bool bExpanded = false;
 	TArray<FChannelItemPtr> ChannelItems;
 };
@@ -177,6 +205,16 @@ public:
 			}
 			return SNew(STextBlock)
 				.Text(FText::FromString(FString::Printf(TEXT("%d"), ChannelItem->GetDataOffset())));
+		}
+
+		if (ColumnName == FName("Weight"))
+		{
+			if (ChannelItem->GetDataOffset() == INDEX_NONE)
+			{
+				return SNew(STextBlock);
+			}
+			return SNew(STextBlock)
+				.Text(FText::FromString(FString::Printf(TEXT("%.3f"), ChannelItem->GetWeight())));
 		}
 
 		if (ColumnName == FName("Query"))
@@ -322,9 +360,46 @@ public:
 													const int32 AssetIdx = PreviewActor.GetIndexAssetIndex();
 													if (Assets.IsValidIndex(AssetIdx))
 													{
-														FString AssetIdxString;
-														AssetIdxString.AppendInt(Assets[AssetIdx].GetSourceAssetIdx());
-														return FText::FromString(AssetIdxString);
+														FString SourceAssetIndexString;
+														SourceAssetIndexString.AppendInt(Assets[AssetIdx].GetSourceAssetIdx());
+														return FText::FromString(SourceAssetIndexString);
+													}
+												}
+											}
+										}
+									}
+								}
+							}
+							return FText::GetEmpty();
+						});
+			}
+
+			if (ChannelItem->GetCompactLabel() == "BlendParams")
+			{
+				return SNew(STextBlock)
+					.Margin(FMargin(1.f, 1.f, 1.f, 1.f))
+					.Text_Lambda([this, ColumnName]() -> FText
+						{
+							if (!ChannelItem->IsExpanded())
+							{
+								if (const TSharedPtr<FDatabaseViewModel> ViewModel = EditorViewModel.Pin())
+								{
+									const UPoseSearchDatabase* PoseSearchDatabase = ViewModel->GetPoseSearchDatabase();
+									if (EAsyncBuildIndexResult::Success == FAsyncPoseSearchDatabasesManagement::RequestAsyncBuildIndex(PoseSearchDatabase, ERequestAsyncBuildFlag::ContinueRequest))
+									{
+										for (const TArray<FDatabasePreviewActor>& PreviewActorGroup : ViewModel->GetPreviewActors())
+										{
+											for (const FDatabasePreviewActor& PreviewActor : PreviewActorGroup)
+											{
+												if (*GetNameSafe(PreviewActor.GetActor()) == ColumnName)
+												{
+													const TConstArrayView<FSearchIndexAsset> Assets = PoseSearchDatabase->GetSearchIndex().Assets;
+													const int32 AssetIdx = PreviewActor.GetIndexAssetIndex();
+													if (Assets.IsValidIndex(AssetIdx))
+													{
+														const FVector BlendParameters = Assets[AssetIdx].GetBlendParameters();
+														FString BlendParamsString = FString::Printf(TEXT("%f, %f"), BlendParameters.X, BlendParameters.Y);
+														return FText::FromString(BlendParamsString);
 													}
 												}
 											}
@@ -353,6 +428,7 @@ public:
 							const UPoseSearchDatabase* PoseSearchDatabase = ViewModel->GetPoseSearchDatabase();
 							if (EAsyncBuildIndexResult::Success == FAsyncPoseSearchDatabasesManagement::RequestAsyncBuildIndex(PoseSearchDatabase, ERequestAsyncBuildFlag::ContinueRequest))
 							{
+								TArray<float> BufferUsedForReconstruction;
 								for (const TArray<FDatabasePreviewActor>& PreviewActorGroup : ViewModel->GetPreviewActors())
 								{
 									for (const FDatabasePreviewActor& PreviewActor : PreviewActorGroup)
@@ -360,7 +436,8 @@ public:
 										if (*GetNameSafe(PreviewActor.GetActor()) == ColumnName)
 										{
 											const int32 PoseIdx = PreviewActor.GetCurrentPoseIndex();
-											const TArray<float> PoseValues = PoseSearchDatabase->GetSearchIndex().GetPoseValuesSafe(PoseIdx);
+
+											const TConstArrayView<float> PoseValues = PoseSearchDatabase->GetSearchIndex().GetPoseValuesSafe(PoseIdx, BufferUsedForReconstruction);
 
 											if (Cardinality > 1)
 											{
@@ -461,7 +538,7 @@ void SDatabaseDataDetails::Reconstruct(int32 MaxPreviewActors)
 
 	ChannelItems.Reset();
 
-	RebuildChannelItemsTreeRecursively(ChannelItems, PoseSearchDatabase->Schema->GetChannels());
+	RebuildChannelItemsTreeRecursively(ChannelItems, PoseSearchDatabase->Schema->GetChannels(), PoseSearchDatabase->GetSearchIndex());
 	RebuildChannelItemsStats(ChannelItems);
 
 	// generating the header
@@ -469,13 +546,19 @@ void SDatabaseDataDetails::Reconstruct(int32 MaxPreviewActors)
 	HeaderRow->AddColumn(
 		SHeaderRow::Column(TEXT("ChannelName"))
 			.DefaultLabel(LOCTEXT("ChannelName_Header", "Channel Name"))
-			.ToolTipText(LOCTEXT("ChannelName_ToolTip", "Channel Name"))
+			.DefaultTooltip(LOCTEXT("ChannelName_ToolTip", "Channel Name"))
 			.FillWidth(0.2f));
 
 	HeaderRow->AddColumn(
 		SHeaderRow::Column(TEXT("DataOffset"))
 		.DefaultLabel(LOCTEXT("DataOffset_Header", "Data Offset"))
-		.ToolTipText(LOCTEXT("DataOffset_ToolTip", "Offset from the beginning of the features data"))
+		.DefaultTooltip(LOCTEXT("DataOffset_ToolTip", "Offset from the beginning of the features data"))
+		.FillWidth(0.1f));
+
+	HeaderRow->AddColumn(
+		SHeaderRow::Column(TEXT("Weight"))
+		.DefaultLabel(LOCTEXT("Weight_Header", "Weight"))
+		.DefaultTooltip(LOCTEXT("Weight_ToolTip", "Normalized weight of feature's contribution to pose comparisons.\nWeights are set on channels in the schema, and channels distribute weights over their features.\nWeights of all individual features are then normalized together so they sum to one."))
 		.FillWidth(0.1f));
 
 	if (ViewModel->ShouldDrawQueryVector())
@@ -483,7 +566,7 @@ void SDatabaseDataDetails::Reconstruct(int32 MaxPreviewActors)
 		HeaderRow->AddColumn(
 			SHeaderRow::Column(TEXT("Query"))
 			.DefaultLabel(LOCTEXT("Query_Header", "Query"))
-			.ToolTipText(LOCTEXT("Query_ToolTip", "Query Values")));
+			.DefaultTooltip(LOCTEXT("Query_ToolTip", "Query Values")));
 	}
 
 	int32 AddedColumns = 0;
@@ -537,26 +620,26 @@ void SDatabaseDataDetails::Reconstruct(int32 MaxPreviewActors)
 	SetExpandedItems(ChannelItems, ExpandedItems, ChannelItemsTreeView.Get());
 }
 
-void SDatabaseDataDetails::RebuildChannelItemsTreeRecursively(TArray<FChannelItemPtr>& ChannelItems, TConstArrayView<TObjectPtr<UPoseSearchFeatureChannel>> Channels)
+void SDatabaseDataDetails::RebuildChannelItemsTreeRecursively(TArray<FChannelItemPtr>& ChannelItems, TConstArrayView<TObjectPtr<UPoseSearchFeatureChannel>> Channels, const FSearchIndex& SearchIndex)
 {
 	for (const TObjectPtr<UPoseSearchFeatureChannel>& ChannelPtr : Channels)
 	{
 		if (ChannelPtr)
 		{
-			TSharedRef<FChannelItem> ChannelItem = MakeShareable(new FChannelItem(ChannelPtr));
+			TSharedRef<FChannelItem> ChannelItem = MakeShareable(new FChannelItem(ChannelPtr, INDEX_NONE, SearchIndex));
 			ChannelItems.Add(ChannelItem);
 
 			if (ChannelPtr->GetSubChannels().IsEmpty())
 			{
 				for (int32 ChannelComponentIdx = 0; ChannelComponentIdx < ChannelPtr->GetChannelCardinality(); ++ChannelComponentIdx)
 				{
-					TSharedRef<FChannelItem> SubChannelItem = MakeShareable(new FChannelItem(ChannelPtr, ChannelComponentIdx));
+					TSharedRef<FChannelItem> SubChannelItem = MakeShareable(new FChannelItem(ChannelPtr, ChannelComponentIdx, SearchIndex));
 					ChannelItem->GetChannelItems().Add(SubChannelItem);
 				}
 			}
 			else
 			{
-				RebuildChannelItemsTreeRecursively(ChannelItem->GetChannelItems(), ChannelPtr->GetSubChannels());
+				RebuildChannelItemsTreeRecursively(ChannelItem->GetChannelItems(), ChannelPtr->GetSubChannels(), SearchIndex);
 			}
 		}
 	}
@@ -570,6 +653,7 @@ void SDatabaseDataDetails::RebuildChannelItemsStats(TArray<FChannelItemPtr>& Cha
 	ChannelItem->GetChannelItems().Add(MakeShareable(new FChannelItem("SDatabaseDataDetailsPoseIndex", "PoseIndex")));
 	ChannelItem->GetChannelItems().Add(MakeShareable(new FChannelItem("SDatabaseDataDetailsPoseIndex", "SearchAssetIndex")));
 	ChannelItem->GetChannelItems().Add(MakeShareable(new FChannelItem("SDatabaseDataDetailsPoseIndex", "SourceAssetIndex")));
+	ChannelItem->GetChannelItems().Add(MakeShareable(new FChannelItem("SDatabaseDataDetailsPoseIndex", "BlendParams")));
 	// @todo: add support for additional stats
 	//ChannelItem->GetChannelItems().Add(MakeShareable(new FChannelItem("SDatabaseDataDetailsValueVectorIndex", "ValueVectorIndex")));
 	//ChannelItem->GetChannelItems().Add(MakeShareable(new FChannelItem("SDatabaseDataDetailsPCAValueVectorIndex", "PCAValueVectorIndex")));

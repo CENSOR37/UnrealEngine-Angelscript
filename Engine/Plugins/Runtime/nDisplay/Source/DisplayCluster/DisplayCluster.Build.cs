@@ -22,11 +22,13 @@ public class DisplayCluster : ModuleRules
 				"Engine",
 				"EngineSettings",
 				"EnhancedInput",
+				"VirtualProduction",
 			});
 
 		PrivateDependencyModuleNames.AddRange(
 			new string[] {
 				"HeadMountedDisplay",
+				"CompositeCore",
 				"InputCore",
 				"Json",
 				"JsonUtilities",

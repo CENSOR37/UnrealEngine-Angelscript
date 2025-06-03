@@ -5,6 +5,7 @@
 #include "AssetRegistry/AssetData.h"
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
+#include "IO/IoHash.h"
 #include "Misc/AssetRegistryInterface.h"
 #include "Misc/Optional.h"
 #include "Misc/PackageName.h"
@@ -28,12 +29,14 @@
 #include "UObject/UObjectHash.h"
 #include "UObject/UObjectThreadContext.h"
 
+namespace Verse { struct VCell; }
+
 /**
  * Wraps an object tagged as export along with some of its harvested settings
  */
 struct FTaggedExport
 {
-	UObject* Obj;
+	TObjectPtr<UObject> Obj;
 	uint32 bNotAlwaysLoadedForEditorGame : 1;
 	/**
 	 * Indicate that this export should have a public hash even if it isn't marked as RF_Public
@@ -53,7 +56,7 @@ struct FTaggedExport
 		, bFromOptionalReference(false)
 	{}
 
-	FTaggedExport(UObject* InObj, bool bInNotAlwaysLoadedForEditorGame = true, bool bInFromOptionalReference = false)
+	FTaggedExport(TObjectPtr<UObject> InObj, bool bInNotAlwaysLoadedForEditorGame = true, bool bInFromOptionalReference = false)
 		: Obj(InObj)
 		, bNotAlwaysLoadedForEditorGame(bInNotAlwaysLoadedForEditorGame)
 		, bGeneratePublicHash(false)
@@ -128,6 +131,8 @@ struct FObjectStatus
 	FObjectStatus()
 		: bSaveOverrideForcedTransient(false)
 		, bSaveableStatusValid(false), bEditorOnlyValid(false), bEditorOnly(false), bAttemptedExport(false)
+		, bIsInSavePackageValid(false), bIsInSavePackage(false)
+		, bDeclaredSaveBuildDependency(false)
 	{
 	}
 	FObjectStatus(const FObjectStatus&) = default;
@@ -145,6 +150,23 @@ struct FObjectStatus
 		bSaveableStatusValid = false;
 		SaveableStatusCulprit = nullptr;
 	}
+	void SetIsInSavePackage(bool bInIsInSavePackage)
+	{
+		bIsInSavePackageValid = true;
+		bIsInSavePackage = bInIsInSavePackage;
+	}
+	TOptional<bool> IsInSavePackage() const
+	{
+		return bIsInSavePackageValid ? TOptional<bool>(bIsInSavePackage) : TOptional<bool>();
+	}
+	bool IsInSavePackage(TObjectPtr<UObject> InObject, UPackage* SavePackage)
+	{
+		if (!bIsInSavePackageValid)
+		{
+			SetIsInSavePackage(InObject.GetPackage() == SavePackage);
+		}
+		return bIsInSavePackage;
+	}
 
 	UObject* SaveableStatusCulprit = nullptr;
 	ESaveableStatus SaveableStatus = ESaveableStatus::Success;
@@ -154,6 +176,9 @@ struct FObjectStatus
 	bool bEditorOnlyValid : 1;
 	bool bEditorOnly : 1;
 	bool bAttemptedExport : 1;
+	bool bIsInSavePackageValid : 1;
+	bool bIsInSavePackage : 1;
+	bool bDeclaredSaveBuildDependency : 1;
 };
 
 }
@@ -205,14 +230,14 @@ struct FHarvestedRealm
 		return Imports.Contains(InObject);
 	}
 
-	bool IsExport(UObject* InObject) const
+	bool IsExport(TObjectPtr<UObject> InObject) const
 	{
 		return Exports.Contains(InObject);
 	}
 
 	bool IsIncluded(TObjectPtr<UObject> InObject) const
 	{
-		return IsImport(InObject) || (InObject.IsResolved() && IsExport(InObject));
+		return IsImport(InObject) || IsExport(InObject);
 	}
 
 	/**
@@ -229,6 +254,31 @@ struct FHarvestedRealm
 		return NotExcluded.Contains(InObject);
 	}
 
+	void AddCellImport(Verse::VCell* InCell)
+	{
+		CellImports.Add(InCell);
+	}
+
+	void AddCellExport(Verse::VCell* InCell)
+	{
+		CellExports.Add(InCell);
+	}
+
+	bool IsCellImport(Verse::VCell* InCell) const
+	{
+		return CellImports.Contains(InCell);
+	}
+
+	bool IsCellExport(Verse::VCell* InCell) const
+	{
+		return CellExports.Contains(InCell);
+	}
+
+	bool IsCellIncluded(Verse::VCell* InCell) const
+	{
+		return IsCellImport(InCell) || IsCellExport(InCell);
+	}
+
 	TSet<FTaggedExport>& GetExports()
 	{
 		return Exports;
@@ -237,6 +287,16 @@ struct FHarvestedRealm
 	const TSet<FTaggedExport>& GetExports() const
 	{
 		return Exports;
+	}
+
+	const TArray<UE::SavePackageUtilities::FPreloadDependency>& GetPreloadDependencies() const
+	{
+		return PreloadDependencies;
+	}
+
+	TArray<UE::SavePackageUtilities::FPreloadDependency> &GetPreloadDependencies()
+	{
+		return PreloadDependencies;
 	}
 
 	const TSet<TObjectPtr<UObject>>& GetDirectImports() const
@@ -249,6 +309,16 @@ struct FHarvestedRealm
 		return Imports;
 	}
 
+	const TSet<Verse::VCell*>& GetCellExports() const
+	{
+		return CellExports;
+	}
+
+	const TSet<Verse::VCell*>& GetCellImports() const
+	{
+		return CellImports;
+	}
+
 	const TSet<FName>& GetSoftPackageReferenceList() const
 	{
 		return SoftPackageReferenceList;
@@ -257,6 +327,16 @@ struct FHarvestedRealm
 	TSet<FName>& GetSoftPackageReferenceList()
 	{
 		return SoftPackageReferenceList;
+	}
+
+	const TSet<FName>& GetUntrackedSoftPackageReferenceList() const
+	{
+		return UntrackedSoftPackageReferenceList;
+	}
+
+	TSet<FName>& GetUntrackedSoftPackageReferenceList()
+	{
+		return UntrackedSoftPackageReferenceList;
 	}
 
 	const TMap<TObjectPtr<UObject>, TArray<FName>>& GetSearchableNamesObjectMap() const
@@ -317,6 +397,36 @@ struct FHarvestedRealm
 	TMap<TObjectPtr<UObject>, TSet<TObjectPtr<UObject>>>& GetNativeObjectDependencies()
 	{
 		return ExportNativeObjectDependencies;
+	}
+
+	const TMap<TObjectPtr<UObject>, TSet<Verse::VCell*>>& GetCellDependencies() const
+	{
+		return ExportCellDependencies;
+	}
+
+	TMap<TObjectPtr<UObject>, TSet<Verse::VCell*>>& GetCellDependencies()
+	{
+		return ExportCellDependencies;
+	}
+
+	const TMap<Verse::VCell*, TSet<TObjectPtr<UObject>>>& GetCellObjectDependencies() const
+	{
+		return CellExportObjectDependencies;
+	}
+
+	TMap<Verse::VCell*, TSet<TObjectPtr<UObject>>>& GetCellObjectDependencies()
+	{
+		return CellExportObjectDependencies;
+	}
+
+	const TMap<Verse::VCell*, TSet<Verse::VCell*>>& GetCellCellDependencies() const
+	{
+		return CellExportCellDependencies;
+	}
+
+	TMap<Verse::VCell*, TSet<Verse::VCell*>>& GetCellCellDependencies()
+	{
+		return CellExportCellDependencies;
 	}
 
 	bool NameExists(const FName& Name) const
@@ -425,11 +535,17 @@ private:
 	TSet<FTaggedExport> Exports;
 	// Set of objects marked as import
 	TSet<TObjectPtr<UObject>> Imports;
+	// Set of EDL/ZenLoader dependencies that were written into the package for runtime loading
+	TArray<UE::SavePackageUtilities::FPreloadDependency> PreloadDependencies;
 	// Set of objects that were referenced directly from an export. Some imports are transitively added by
 	// FPackageHarvester::ProcessImport (Outer, Class, CDO, CDO subobjects, others?) for long-standing reasons
 	// (performance, loading behavior, other?)/ But some features such as allowed-import access warnings need
 	// to consider only the direct imports.
 	TSet<TObjectPtr<UObject>> DirectImports;
+	// Set of Verse cells marked as export
+	TSet<Verse::VCell*> CellExports;
+	// Set of Verse cells marked as import
+	TSet<Verse::VCell*> CellImports;
 	// Set of names referenced from export serialization
 	TSet<FNameEntryId> NamesReferencedFromExportData;
 	// Set of names referenced from the package header (import and export table object names etc)
@@ -438,12 +554,22 @@ private:
 	TSet<FSoftObjectPath> SoftObjectPathList;
 	// List of soft package reference found
 	TSet<FName> SoftPackageReferenceList;
+	// List of soft package reference not in the SoftPackageReferenceList because they are NeverCollect or EditorOnly.  
+	// They are saved here anyway in case there is a redirection. The redirection will be saved in the build dependencies so
+	// incremental cook can detect when the redirection changed.
+	TSet<FName> UntrackedSoftPackageReferenceList;
 	// Map of objects to their list of searchable names
 	TMap<TObjectPtr<UObject>, TArray<FName>> SearchableNamesObjectMap;
 	// Map of objects to their dependencies
 	TMap<TObjectPtr<UObject>, TSet<TObjectPtr<UObject>>> ExportObjectDependencies;
 	// Map of objects to their native dependencies
 	TMap<TObjectPtr<UObject>, TSet<TObjectPtr<UObject>>> ExportNativeObjectDependencies;
+	// Map of objects to their cell dependencies
+	TMap<TObjectPtr<UObject>, TSet<Verse::VCell*>> ExportCellDependencies;
+	// Map of cells to their object dependencies
+	TMap<Verse::VCell*, TSet<TObjectPtr<UObject>>> CellExportObjectDependencies;
+	// Map of cells to their cell dependencies
+	TMap<Verse::VCell*, TSet<Verse::VCell*>> CellExportCellDependencies;
 };
 
 
@@ -529,6 +655,9 @@ public:
 		{
 			ObjectSaveContext.CookType = SaveArgs.ArchiveCookData->CookContext.GetCookType();
 			ObjectSaveContext.CookingDLC = SaveArgs.ArchiveCookData->CookContext.GetCookingDLC();
+#if WITH_EDITOR
+			ObjectSaveContext.CookInfo = SaveArgs.ArchiveCookData->CookContext.GetCookInfo();
+#endif
 		}
 		ArchiveSavePackageData.TargetPlatform = ObjectSaveContext.TargetPlatform;
 		ArchiveSavePackageData.CookContext = SaveArgs.ArchiveCookData ? &SaveArgs.ArchiveCookData->CookContext : nullptr;
@@ -606,8 +735,8 @@ public:
 		switch (HarvestingRealm)
 		{
 		case ESaveRealm::Optional:
-			// When considering excluded objects for a platform, do not consider editor only object and not for platform objects in the optional context as excluded
-			return (EObjectMark)(GameRealmExcludedObjectMarks & ~(EObjectMark::OBJECTMARK_EditorOnly | EObjectMark::OBJECTMARK_NotForTargetPlatform));
+			// When considering excluded objects for a platform, do not consider editor only object, not for platform, not for client and not for server objects in the optional context as excluded
+			return (EObjectMark)(GameRealmExcludedObjectMarks & ~(EObjectMark::OBJECTMARK_EditorOnly | EObjectMark::OBJECTMARK_NotForTargetPlatform | EObjectMark::OBJECTMARK_NotForClient | EObjectMark::OBJECTMARK_NotForServer));
 		case ESaveRealm::Game:
 			return GameRealmExcludedObjectMarks;
 		case ESaveRealm::Editor:
@@ -698,11 +827,6 @@ public:
 		return !(SaveArgs.SaveFlags & SAVE_NoError);
 	}
 
-	bool IsKeepGuid() const
-	{
-		return !!(SaveArgs.SaveFlags & SAVE_KeepGUID);
-	}
-
 	bool IsKeepDirty() const
 	{
 		return !!(SaveArgs.SaveFlags & SAVE_KeepDirty);
@@ -733,11 +857,6 @@ public:
 		return !!(SaveArgs.SaveFlags & SAVE_Concurrent);
 	}
 
-	bool IsCompareLinker() const
-	{
-		return !!(SaveArgs.SaveFlags & ESaveFlags::SAVE_CompareLinker);
-	}
-
 	bool IsIgnoringHeaderDiff() const
 	{
 		return bIgnoreHeaderDiffs;
@@ -756,21 +875,6 @@ public:
 	bool ShouldRehydratePayloads() const
 	{
 		return (SaveArgs.SaveFlags & ESaveFlags::SAVE_RehydratePayloads) != 0;
-	}
-
-	FEDLCookCheckerThreadState* GetEDLCookChecker() const
-	{
-		return EDLCookChecker;
-	}
-
-	void SetEDLCookChecker(FEDLCookCheckerThreadState* InCookChecker)
-	{
-		EDLCookChecker = InCookChecker;
-	}
-
-	uint32 GetPortFlags() const
-	{
-		return PPF_DeepCompareInstances | PPF_DeepCompareDSOsOnly;
 	}
 
 	bool GetPostSaveRootRequired() const
@@ -811,12 +915,28 @@ public:
 	/** Returns which save context should be saved. */
 	TArray<ESaveRealm> GetHarvestedRealmsToSave();
 
+	/**
+	 * Resolve a TObjectPtr into a raw UObject* for use during SavePackage. If the object is an import,
+	 * this function avoids the normal automatic behavior of marking the object's package as a generic build
+	 * dependency, and instead manually records a dependency on the PackageAndClass cook result projection,
+	 * which are the only dependencies necessary for generic saving of imports.
+	 */
+	UObject* ResolveForSave(TObjectPtr<UObject> InObject, UE::SavePackageUtilities::FObjectStatus& Status);
+
 	bool IsTransient(TObjectPtr<UObject> InObject);
-	bool IsUnsaveable(TObjectPtr<UObject> InObject, bool bEmitWarning = true);
-	UE::SavePackageUtilities::FObjectStatus& UpdateSaveableStatus(TObjectPtr<UObject> InObject);
+	bool IsTransient(TObjectPtr<UObject> InObject, UE::SavePackageUtilities::FObjectStatus& ObjectStatus);
+	bool IsUnsaveable(TObjectPtr<UObject> InObject, UE::SavePackageUtilities::FObjectStatus& ObjectStatus,
+		bool bEmitWarning = true);
+	void UpdateSaveableStatus(TObjectPtr<UObject> InObject, UE::SavePackageUtilities::FObjectStatus& ObjectStatus);
 	UE::SavePackageUtilities::FObjectStatus& GetCachedObjectStatus(TObjectPtr<UObject> InObject)
 	{
-		return ObjectStatusCache.FindOrAdd(InObject);
+		using namespace UE::SavePackageUtilities;
+		TUniquePtr<FObjectStatus>& ObjectStatus = ObjectStatusCache.FindOrAdd(InObject);
+		if (!ObjectStatus)
+		{
+			ObjectStatus = MakeUnique<FObjectStatus>();
+		}
+		return *ObjectStatus;
 	}
 
 	void RecordIllegalReference(UObject* InFrom, UObject* InTo, EIllegalRefReason InReason, FString&& InOptionalReasonText = FString())
@@ -869,6 +989,11 @@ public:
 		return GetHarvestedRealm().GetExports();
 	}
 
+	TArray<UE::SavePackageUtilities::FPreloadDependency>& GetPreloadDependencies()
+	{
+		return GetHarvestedRealm().GetPreloadDependencies();
+	}
+
 	const TSet<TObjectPtr<UObject>>& GetImports() const
 	{
 		return GetHarvestedRealm().GetImports();
@@ -882,6 +1007,16 @@ public:
 	const TSet<TObjectPtr<UObject>>& GetImportsUsedInGame() const
 	{
 		return GetHarvestedRealm(ESaveRealm::Game).GetImports();
+	}
+
+	const TSet<Verse::VCell*>& GetCellExports() const
+	{
+		return GetHarvestedRealm().GetCellExports();
+	}
+
+	const TSet<Verse::VCell*>& GetCellImports() const
+	{
+		return GetHarvestedRealm().GetCellImports();
 	}
 
 	const TSet<FName>& GetSoftPackageReferenceList() const
@@ -904,6 +1039,11 @@ public:
 		return GetHarvestedRealm(ESaveRealm::Game).GetSoftPackageReferenceList();
 	}
 
+	const TSet<FName>& GetUntrackedSoftPackageReferenceList() const
+	{
+		return GetHarvestedRealm().GetUntrackedSoftPackageReferenceList();
+	}
+
 	const TArray<FName>& GetPackageBuildDependencies(ESaveRealm SaveRealm = ESaveRealm::None)
 	{
 		SaveRealm = (SaveRealm == ESaveRealm::None) ? GetCurrentHarvestingRealm() : SaveRealm;
@@ -915,10 +1055,20 @@ public:
 	}
 
 	/**
-	 * PackageBuildDependencies are copied from CookBuildDependencies, and they are only needed
-	 * for the Editor realm.
+	 * We copy manually-declared CookBuildDependencies from native class OnCookEvent functions into the AssetRegistry
+	 * dependencies recorded for the editor save of a package. These build dependencies are used for the management
+	 * database created by the AssetManager (UpdateManagementDatabase) that assigns chunks from PrimaryAssets out to
+	 * all of the Assets that each PrimaryAsset depends on. We need to include CookBuildDependencies in that graph
+	 * traversal because we can have some editoronly references that are read during cook to put data into the cooked
+	 * version of the package that references them. We also use editoronly references to hide references that are used
+	 * in game, but only on some platforms. To follow those references during the AssetManager's graph traversal, we
+	 * need to report them in some other way than as used-in-game dependencies (because used-in-game dependencies
+	 * would incorrectly mark them as used-in-game for all platforms). We implement that with build dependencies.
+	 * See FMaterialOverrideNanite for an example of editor-only dependencies that are used-in-game on some platforms.
 	*/
 	void UpdateEditorRealmPackageBuildDependencies();
+
+	void AddExportedClassesToDependencies();
 
 	const TMap<TObjectPtr<UObject>, TArray<FName>>& GetSearchableNamesObjectMap() const
 	{
@@ -958,6 +1108,21 @@ public:
 	const TMap<TObjectPtr<UObject>, TSet<TObjectPtr<UObject>>>& GetNativeObjectDependencies() const
 	{
 		return GetHarvestedRealm().GetNativeObjectDependencies();
+	}
+
+	const TMap<TObjectPtr<UObject>, TSet<Verse::VCell*>>& GetCellDependencies() const
+	{
+		return GetHarvestedRealm().GetCellDependencies();
+	}
+
+	const TMap<Verse::VCell*, TSet<TObjectPtr<UObject>>>& GetCellObjectDependencies() const
+	{
+		return GetHarvestedRealm().GetCellObjectDependencies();
+	}
+
+	const TMap<Verse::VCell*, TSet<Verse::VCell*>>& GetCellCellDependeices() const
+	{
+		return GetHarvestedRealm().GetCellCellDependencies();
 	}
 
 	bool NameExists(const FName& Name) const
@@ -1111,7 +1276,7 @@ public:
 		return SaveArgs.SavePackageContext ? SaveArgs.SavePackageContext->GetExternalImportValidations().Num() > 0 : false;
 	}
 
-	const TArray<TFunction<FSavePackageSettings::ExternalImportValidationFunc>> GetExternalImportValidations() const
+	const TArray<TFunction<FSavePackageSettings::ExternalImportValidationFunc>>& GetExternalImportValidations() const
 	{
 		check(SaveArgs.SavePackageContext);
 		return SaveArgs.SavePackageContext->GetExternalImportValidations();
@@ -1122,7 +1287,7 @@ public:
 		return SaveArgs.SavePackageContext ? SaveArgs.SavePackageContext->GetExternalExportValidations().Num() > 0 : false;
 	}
 
-	const TArray<TFunction<FSavePackageSettings::ExternalExportValidationFunc>> GetExternalExportValidations() const
+	const TArray<TFunction<FSavePackageSettings::ExternalExportValidationFunc>>& GetExternalExportValidations() const
 	{
 		check(SaveArgs.SavePackageContext);
 		return SaveArgs.SavePackageContext->GetExternalExportValidations();
@@ -1154,9 +1319,9 @@ public:
 
 	void ClearSaveableCache()
 	{
-		for (TPair<TObjectPtr<UObject>, UE::SavePackageUtilities::FObjectStatus>& Pair : ObjectStatusCache)
+		for (TPair<TObjectPtr<UObject>, TUniquePtr<UE::SavePackageUtilities::FObjectStatus>>& Pair : ObjectStatusCache)
 		{
-			Pair.Value.ClearSaveableStatus();
+			Pair.Value->ClearSaveableStatus();
 		}
 	}
 
@@ -1166,7 +1331,7 @@ public:
 		using namespace UE::SavePackageUtilities;
 		return [this](const UObject* Obj)
 			{
-				FObjectStatus& Status = ObjectStatusCache.FindOrAdd(const_cast<UObject*>(Obj));
+				FObjectStatus& Status = GetCachedObjectStatus(const_cast<UObject*>(Obj));
 				return !Status.bEditorOnlyValid ? EEditorOnlyObjectResult::Uninitialized :
 					Status.bEditorOnly ? EEditorOnlyObjectResult::EditorOnly :
 					EEditorOnlyObjectResult::NonEditorOnly;
@@ -1177,7 +1342,7 @@ public:
 		using namespace UE::SavePackageUtilities;
 		return [this](const UObject* Obj, bool bEditorOnly)
 			{
-				FObjectStatus& Status = ObjectStatusCache.FindOrAdd(const_cast<UObject*>(Obj));
+				FObjectStatus& Status = GetCachedObjectStatus(const_cast<UObject*>(Obj));
 				Status.bEditorOnlyValid = true;
 				Status.bEditorOnly = bEditorOnly;
 			};
@@ -1185,12 +1350,17 @@ public:
 #endif
 	UE::SavePackageUtilities::EEditorOnlyObjectFlags GetEditorOnlyObjectFlags() const;
 
+	void AddObjectToPostSaveSerialization(UObject* Object);
+
+	const TSet<UObject*>& GetPostSaveObjectsToSerialize() const;
+
 public:
 	ESavePackageResult Result;
 
 	EPropertyLocalizationGathererResultFlags GatherableTextResultFlags = EPropertyLocalizationGathererResultFlags::Empty;
 
 	//@note FH: Most of these public members should be moved to harvested realm class 
+	FIoHash PackageSavedHash;
 	int64 PackageHeaderAndExportSize = 0;
 	int64 TotalPackageSizeUncompressed = 0;
 	int32 OffsetAfterPackageFileSummary = 0;
@@ -1205,7 +1375,7 @@ private:
 	// Create the harvesting contexts and automatic optional context gathering options
 	void SetupHarvestingRealms();
 	ESaveableStatus GetSaveableStatusNoOuter(TObjectPtr<UObject> Obj,
-		UE::SavePackageUtilities::FObjectStatus& ObjectStatus) const;
+		UE::SavePackageUtilities::FObjectStatus& ObjectStatus);
 	static EObjectMark GetExcludedObjectMarksForGameRealm(const ITargetPlatform* TargetPlatform);
 
 	friend class FPackageHarvester;
@@ -1238,9 +1408,6 @@ private:
 	// Config classes shared with the old Save
 	FCanSkipEditorReferencedPackagesWhenCooking SkipEditorRefCookingSetting;
 
-	// Pointer to the EDLCookChecker associated with this context
-	FEDLCookCheckerThreadState* EDLCookChecker = nullptr;
-
 	// An object matching any GameRealmExcludedObjectMarks should be excluded from imports or exports in the game realm
 	const EObjectMark GameRealmExcludedObjectMarks;
 
@@ -1266,12 +1433,15 @@ private:
 	TMap<UObject*, TSet<FProperty*>> TransientPropertyOverrides;
 
 	// Cache of FObjectStatus for every object encountered during the save
-	TMap<TObjectPtr<UObject>, UE::SavePackageUtilities::FObjectStatus> ObjectStatusCache;
+	TMap<TObjectPtr<UObject>, TUniquePtr<UE::SavePackageUtilities::FObjectStatus>> ObjectStatusCache;
 
 	// List of package build dependencies reported from PreSave or Serialize functions
 	TArray<FName> PackageBuildDependencies;
 	// Empty list of FNames, used for functions that need to return a reference to an empty array.
 	TArray<FName> EmptyList;
+
+	// List of objects to serialize again during the post save phase.
+	TSet<UObject*> PostSaveObjectsToSerialize;
 };
 
 const TCHAR* LexToString(ESaveableStatus Status);

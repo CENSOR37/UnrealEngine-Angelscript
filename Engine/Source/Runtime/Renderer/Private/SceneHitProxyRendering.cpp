@@ -36,6 +36,8 @@
 #include "SimpleMeshDrawCommandPass.h"
 #include "StaticMeshSceneProxy.h"
 #include "PixelShaderUtils.h"
+#include "ViewData.h"
+#include "GPUSkinCache.h"
 
 class FHitProxyShaderElementData : public FMeshMaterialShaderElementData
 {
@@ -316,7 +318,7 @@ static void DoRenderHitProxies(
 
 	// HairStrands hit proxies
 	for (const FViewInfo& View : Views)
-	{		
+	{
 		if (View.HairStrandsMeshElements.Num() > 0)
 		{
 			HairStrands::DrawHitProxies(GraphBuilder, *SceneRenderer->Scene, View, InstanceCullingManager, HitProxyTexture, HitProxyDepthTexture);
@@ -335,11 +337,20 @@ static void DoRenderHitProxies(
 		// Adjust the visibility map for this view
 		if (View.bAllowTranslucentPrimitivesInHitProxy)
 		{
-			View.ParallelMeshDrawCommandPasses[EMeshPass::HitProxy].BuildRenderingCommands(GraphBuilder, LocalScene->GPUScene, PassParameters->InstanceCullingDrawParams);
+			if (auto* Pass = View.ParallelMeshDrawCommandPasses[EMeshPass::HitProxy])
+			{
+				Pass->BuildRenderingCommands(GraphBuilder, LocalScene->GPUScene, PassParameters->InstanceCullingDrawParams);
+			}
 		}
-		else
+		else if (auto* Pass = View.ParallelMeshDrawCommandPasses[EMeshPass::HitProxyOpaqueOnly])
 		{
-			View.ParallelMeshDrawCommandPasses[EMeshPass::HitProxyOpaqueOnly].BuildRenderingCommands(GraphBuilder, LocalScene->GPUScene, PassParameters->InstanceCullingDrawParams);
+			Pass->BuildRenderingCommands(GraphBuilder, LocalScene->GPUScene, PassParameters->InstanceCullingDrawParams);
+		}
+
+		// Need to setup dummy instance culling parameters if no hit proxy meshes are being rendered.
+		if (!PassParameters->InstanceCullingDrawParams.Scene)
+		{
+			InstanceCullingManager.SetDummyCullingParams(GraphBuilder, PassParameters->InstanceCullingDrawParams);
 		}
 
 		PassParameters->RenderTargets[0] = FRenderTargetBinding(HitProxyTexture, ERenderTargetLoadAction::ELoad);
@@ -366,11 +377,14 @@ static void DoRenderHitProxies(
 			// Adjust the visibility map for this view
 			if (View.bAllowTranslucentPrimitivesInHitProxy)
 			{
-				View.ParallelMeshDrawCommandPasses[EMeshPass::HitProxy].Draw(RHICmdList, &PassParameters->InstanceCullingDrawParams);
+				if (auto* Pass = View.ParallelMeshDrawCommandPasses[EMeshPass::HitProxy])
+				{
+					Pass->Draw(RHICmdList, &PassParameters->InstanceCullingDrawParams);
+				}
 			}
-			else
+			else if (auto* Pass = View.ParallelMeshDrawCommandPasses[EMeshPass::HitProxyOpaqueOnly])
 			{
-				View.ParallelMeshDrawCommandPasses[EMeshPass::HitProxyOpaqueOnly].Draw(RHICmdList, &PassParameters->InstanceCullingDrawParams);
+				Pass->Draw(RHICmdList, &PassParameters->InstanceCullingDrawParams);
 			}
 
 			DrawDynamicMeshPass(View, RHICmdList,
@@ -528,9 +542,9 @@ static void DoRenderHitProxies(
 }
 #endif
 
-void FMobileSceneRenderer::RenderHitProxies(FRDGBuilder& GraphBuilder)
+void FMobileSceneRenderer::RenderHitProxies(FRDGBuilder& GraphBuilder, const FSceneRenderUpdateInputs* SceneUpdateInputs)
 {
-	IVisibilityTaskData* VisibilityTaskData = OnRenderBegin(GraphBuilder);
+	IVisibilityTaskData* VisibilityTaskData = OnRenderBegin(GraphBuilder, SceneUpdateInputs);
 
 	GPU_MESSAGE_SCOPE(GraphBuilder);
 
@@ -542,19 +556,51 @@ void FMobileSceneRenderer::RenderHitProxies(FRDGBuilder& GraphBuilder)
 	FRDGTextureRef HitProxyDepthTexture = nullptr;
 	InitHitProxyRender(GraphBuilder, this, HitProxyTexture, HitProxyDepthTexture);
 
-	FInstanceCullingManager& InstanceCullingManager = *GraphBuilder.AllocObject<FInstanceCullingManager>(GetSceneUniforms(), Scene->GPUScene.IsEnabled(), GraphBuilder);
+	GetSceneExtensionsRenderers().PreInitViews(GraphBuilder);
+
+	FRendererViewDataManager& ViewDataManager = *GraphBuilder.AllocObject<FRendererViewDataManager>(GraphBuilder, *Scene, GetSceneUniforms(), AllViews);
+	FInstanceCullingManager& InstanceCullingManager = *GraphBuilder.AllocObject<FInstanceCullingManager>(GraphBuilder, *Scene, GetSceneUniforms(), ViewDataManager);
 
 	FInitViewTaskDatas InitViewTaskDatas(VisibilityTaskData);
 
 	// Find the visible primitives.
 	InitViews(GraphBuilder, SceneTexturesConfig, InstanceCullingManager, nullptr, InitViewTaskDatas);
+
+	// Notify the FX system that the scene is about to be rendered.
+	// TODO: These should probably be moved to scene extensions
+	if (FXSystem && Views.IsValidIndex(0))
+	{
+		FGPUSortManager* GPUSortManager = FXSystem->GetGPUSortManager();
+		FXSystem->PreRender(GraphBuilder, GetSceneViews(), GetSceneUniforms(), false);
+		if (GPUSortManager)
+		{
+			GPUSortManager->OnPreRender(GraphBuilder);
+		}
+		// Call PostRenderOpaque now as this is irrelevant for when rendering hit proxies.
+		// because we don't tick the particles in the render loop (see last param being "false").
+		FXSystem->PostRenderOpaque(GraphBuilder, GetSceneViews(), GetSceneUniforms(), false /*bAllowGPUParticleUpdate*/);
+		if (GPUSortManager)
+		{
+			GPUSortManager->OnPostRenderOpaque(GraphBuilder);
+		}
+	}
+
+	{
+		RDG_CSV_STAT_EXCLUSIVE_SCOPE(GraphBuilder, UpdateGPUScene);
+
+		for (int32 ViewIndex = 0; ViewIndex < AllViews.Num(); ViewIndex++)
+		{
+			FViewInfo& View = *AllViews[ViewIndex];
+			Scene->GPUScene.UploadDynamicPrimitiveShaderDataForView(GraphBuilder, View);
+			Scene->GPUScene.DebugRender(GraphBuilder, GetSceneUniforms(), View);
+		}
+	}
 	
+	GetSceneExtensionsRenderers().UpdateViewData(GraphBuilder, ViewDataManager);
 	GetSceneExtensionsRenderers().UpdateSceneUniformBuffer(GraphBuilder, GetSceneUniforms());
 
 	GetSceneExtensionsRenderers().PreRender(GraphBuilder);
 	GEngine->GetPreRenderDelegateEx().Broadcast(GraphBuilder);
-
-	InstanceCullingManager.FlushRegisteredViews(GraphBuilder);
 
 	TArray<Nanite::FRasterResults, TInlineAllocator<2>> NaniteRasterResults;
 	::DoRenderHitProxies(GraphBuilder, this, HitProxyTexture, HitProxyDepthTexture, NaniteRasterResults, InstanceCullingManager);
@@ -567,13 +613,13 @@ void FMobileSceneRenderer::RenderHitProxies(FRDGBuilder& GraphBuilder)
 	OnRenderFinish(GraphBuilder, nullptr);
 }
 
-void FDeferredShadingSceneRenderer::RenderHitProxies(FRDGBuilder& GraphBuilder)
+void FDeferredShadingSceneRenderer::RenderHitProxies(FRDGBuilder& GraphBuilder, const FSceneRenderUpdateInputs* SceneUpdateInputs)
 {
 	const bool bNaniteEnabled = UseNanite(ShaderPlatform);
 
-	CommitFinalPipelineState();
+	IVisibilityTaskData* VisibilityTaskData = OnRenderBegin(GraphBuilder, SceneUpdateInputs);
 
-	IVisibilityTaskData* VisibilityTaskData = OnRenderBegin(GraphBuilder);
+	CommitFinalPipelineState();
 
 	GPU_MESSAGE_SCOPE(GraphBuilder);
 
@@ -589,7 +635,10 @@ void FDeferredShadingSceneRenderer::RenderHitProxies(FRDGBuilder& GraphBuilder)
 
 	const FIntPoint HitProxyTextureSize = HitProxyDepthTexture->Desc.Extent;
 
-	FInstanceCullingManager& InstanceCullingManager = *GraphBuilder.AllocObject<FInstanceCullingManager>(GetSceneUniforms(), Scene->GPUScene.IsEnabled(), GraphBuilder);
+	GetSceneExtensionsRenderers().PreInitViews(GraphBuilder);
+
+	FRendererViewDataManager& ViewDataManager = *GraphBuilder.AllocObject<FRendererViewDataManager>(GraphBuilder, *Scene, GetSceneUniforms(), AllViews);
+	FInstanceCullingManager& InstanceCullingManager = *GraphBuilder.AllocObject<FInstanceCullingManager>(GraphBuilder, *Scene, GetSceneUniforms(), ViewDataManager);
 
 	// Find the visible primitives.
 	FLumenSceneFrameTemporaries LumenFrameTemporaries(Views);
@@ -618,15 +667,15 @@ void FDeferredShadingSceneRenderer::RenderHitProxies(FRDGBuilder& GraphBuilder)
 	{
 		Scene->GPUScene.UploadDynamicPrimitiveShaderDataForView(GraphBuilder, Views[ViewIndex]);
 	}
-
+	ViewDataManager.InitInstanceState(GraphBuilder);
 
 	EndInitViews(GraphBuilder, LumenFrameTemporaries, InstanceCullingManager, InitViewTaskDatas);
+
+	GetSceneExtensionsRenderers().UpdateViewData(GraphBuilder, ViewDataManager);
 
 	GetSceneExtensionsRenderers().UpdateSceneUniformBuffer(GraphBuilder, GetSceneUniforms());
 
 	ExternalAccessQueue.Submit(GraphBuilder);
-
-	InstanceCullingManager.FlushRegisteredViews(GraphBuilder);
 
 	if (bNaniteEnabled)
 	{
@@ -655,6 +704,11 @@ void FDeferredShadingSceneRenderer::RenderHitProxies(FRDGBuilder& GraphBuilder)
 		{
 			GPUSortManager->OnPostRenderOpaque(GraphBuilder);
 		}
+	}
+
+	if (FGPUSkinCache* GPUSkinCache = Scene->GetGPUSkinCache())
+	{
+		GPUSkinCache->AddAsyncComputeWait(GraphBuilder);
 	}
 
 	TArray<Nanite::FRasterResults, TInlineAllocator<2>> NaniteRasterResults;

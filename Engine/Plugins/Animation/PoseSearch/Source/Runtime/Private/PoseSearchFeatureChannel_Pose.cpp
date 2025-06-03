@@ -1,13 +1,13 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "PoseSearchFeatureChannel_Pose.h"
+#include "PoseSearch/PoseSearchFeatureChannel_Pose.h"
 #include "Animation/Skeleton.h"
 #include "PoseSearch/PoseSearchSchema.h"
 #include "PoseSearch/PoseSearchDerivedDataKey.h"
-#include "PoseSearchFeatureChannel_Heading.h"
-#include "PoseSearchFeatureChannel_Phase.h"
-#include "PoseSearchFeatureChannel_Position.h"
-#include "PoseSearchFeatureChannel_Velocity.h"
+#include "PoseSearch/PoseSearchFeatureChannel_Heading.h"
+#include "PoseSearch/PoseSearchFeatureChannel_Phase.h"
+#include "PoseSearch/PoseSearchFeatureChannel_Position.h"
+#include "PoseSearch/PoseSearchFeatureChannel_Velocity.h"
 
 #define LOCTEXT_NAMESPACE "PoseSearchFeatureChannels"
 
@@ -51,6 +51,7 @@ bool UPoseSearchFeatureChannel_Pose::Finalize(UPoseSearchSchema* Schema)
 #endif // WITH_EDITORONLY_DATA
 			Position->SampleTimeOffset = 0.f;
 			Position->InputQueryPose = InputQueryPose;
+			Position->PermutationTimeType = PermutationTimeType;
 			SubChannels.Add(Position);
 		}
 
@@ -68,6 +69,7 @@ bool UPoseSearchFeatureChannel_Pose::Finalize(UPoseSearchSchema* Schema)
 			HeadingX->SampleTimeOffset = 0.f;
 			HeadingX->HeadingAxis = EHeadingAxis::X;
 			HeadingX->InputQueryPose = InputQueryPose;
+			HeadingX->PermutationTimeType = PermutationTimeType;
 			SubChannels.Add(HeadingX);
 
 			UPoseSearchFeatureChannel_Heading* HeadingY = NewObject<UPoseSearchFeatureChannel_Heading>(this, NAME_None, RF_Transient);
@@ -82,6 +84,7 @@ bool UPoseSearchFeatureChannel_Pose::Finalize(UPoseSearchSchema* Schema)
 			HeadingY->SampleTimeOffset = 0.f;
 			HeadingY->HeadingAxis = EHeadingAxis::Y;
 			HeadingY->InputQueryPose = InputQueryPose;
+			HeadingY->PermutationTimeType = PermutationTimeType;
 			SubChannels.Add(HeadingY);
 		}
 
@@ -99,6 +102,7 @@ bool UPoseSearchFeatureChannel_Pose::Finalize(UPoseSearchSchema* Schema)
 			Velocity->SampleTimeOffset = 0.f;
 			Velocity->InputQueryPose = InputQueryPose;
 			Velocity->bUseCharacterSpaceVelocities = bUseCharacterSpaceVelocities;
+			Velocity->PermutationTimeType = PermutationTimeType;
 			SubChannels.Add(Velocity);
 		}
 
@@ -113,6 +117,12 @@ bool UPoseSearchFeatureChannel_Pose::Finalize(UPoseSearchSchema* Schema)
 			Phase->DebugColor = SampledBone.DebugColor;
 #endif // WITH_EDITORONLY_DATA
 			Phase->InputQueryPose = InputQueryPose;
+
+			if (PermutationTimeType != EPermutationTimeType::UseSampleTime)
+			{
+				UE_LOG(LogPoseSearch, Error, TEXT("UPoseSearchFeatureChannel_Pose::Finalize - unsupported PermutationTimeType %d for EPoseSearchBoneFlags::Phase in Schema '%s'"), (int32)PermutationTimeType, *Schema->GetName());
+				return false;
+			}
 			SubChannels.Add(Phase);
 		}
 	}
@@ -126,6 +136,20 @@ UE::PoseSearch::TLabelBuilder& UPoseSearchFeatureChannel_Pose::GetLabel(UE::Pose
 	GetOuterLabel(LabelBuilder, LabelFormat);
 	AppendLabelSeparator(LabelBuilder, UE::PoseSearch::ELabelFormat::Full_Horizontal);
 	LabelBuilder.Append(TEXT("Pose"));
+
+	if (PermutationTimeType == EPermutationTimeType::UsePermutationTime)
+	{
+		LabelBuilder.Append(TEXT("_PT"));
+	}
+	else if (PermutationTimeType == EPermutationTimeType::UseSampleToPermutationTime)
+	{
+		LabelBuilder.Append(TEXT("_SPT"));
+	}
+
+	if (DebugWeightGroupID != INDEX_NONE)
+	{
+		LabelBuilder.Appendf(TEXT("_%d"), DebugWeightGroupID);
+	}
 	return LabelBuilder;
 }
 #endif // WITH_EDITOR

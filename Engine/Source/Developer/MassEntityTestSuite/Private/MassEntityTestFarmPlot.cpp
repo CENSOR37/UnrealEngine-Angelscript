@@ -1,19 +1,20 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "MassEntityTestFarmPlot.h"
-
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
 #include "Engine/CollisionProfile.h"
-#include "MassEntityUtils.h"
 #include "MassExecutor.h"
 #include "MassExecutionContext.h"
+#include "MassProcessingContext.h"
+
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MassEntityTestFarmPlot)
 
 //@TODO: Can add a ReadyToHarvest tag Fragment on when things are ready to harvest, to stop them ticking and signal that we need to create an icon
 
-//////////////////////////////////////////////////////////////////////////
+//-----------------------------------------------------------------------------
 // UFarmProcessorBase
+//-----------------------------------------------------------------------------
 UFarmProcessorBase::UFarmProcessorBase()
 	: EntityQuery(*this)
 {
@@ -21,10 +22,10 @@ UFarmProcessorBase::UFarmProcessorBase()
 	bAutoRegisterWithProcessingPhases = false;
 }
 
-//////////////////////////////////////////////////////////////////////////
+//-----------------------------------------------------------------------------
 // UFarmWaterProcessor
-
-void UFarmWaterProcessor::ConfigureQueries()
+//-----------------------------------------------------------------------------
+void UFarmWaterProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	EntityQuery.AddRequirement<FFarmWaterFragment>(EMassFragmentAccess::ReadWrite);
 }
@@ -32,7 +33,7 @@ void UFarmWaterProcessor::ConfigureQueries()
 void UFarmWaterProcessor::Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context)
 {
 	QUICK_SCOPE_CYCLE_COUNTER(UFarmWaterProcessor_Run);
-	EntityQuery.ForEachEntityChunk(EntityManager, Context, [this](FMassExecutionContext& Context) {
+	EntityQuery.ForEachEntityChunk(Context, [this](FMassExecutionContext& Context) {
 
 		const float DeltaTimeSeconds = Context.GetDeltaTimeSeconds();
 		TArrayView<FFarmWaterFragment> WaterList = Context.GetMutableFragmentView<FFarmWaterFragment>();
@@ -44,10 +45,10 @@ void UFarmWaterProcessor::Execute(FMassEntityManager& EntityManager, FMassExecut
 	});
 }
 
-//////////////////////////////////////////////////////////////////////////
+//-----------------------------------------------------------------------------
 // UFarmHarvestTimerSystem_Flowers
-
-void UFarmHarvestTimerSystem_Flowers::ConfigureQueries()
+//-----------------------------------------------------------------------------
+void UFarmHarvestTimerSystem_Flowers::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	EntityQuery.AddRequirement<FHarvestTimerFragment>(EMassFragmentAccess::ReadWrite);
 	EntityQuery.AddRequirement<FFarmWaterFragment>(EMassFragmentAccess::ReadOnly);
@@ -58,32 +59,32 @@ void UFarmHarvestTimerSystem_Flowers::Execute(FMassEntityManager& EntityManager,
 {
 	QUICK_SCOPE_CYCLE_COUNTER(UFarmHarvestTimerSystem_Flowers_Run);
 
-	EntityQuery.ForEachEntityChunk(EntityManager, Context, [this](FMassExecutionContext& Context) {
-		const int32 NumEntities = Context.GetNumEntities();
-		const float WellWateredThreshold = 0.25f;
-		TArrayView<FHarvestTimerFragment> TimerList = Context.GetMutableFragmentView<FHarvestTimerFragment>();
-		TConstArrayView<FFarmWaterFragment> WaterList = Context.GetFragmentView<FFarmWaterFragment>();
-		TArrayView<FFarmFlowerFragment> FlowerList = Context.GetMutableFragmentView<FFarmFlowerFragment>();
-
-		for (int32 i = 0; i < NumEntities; ++i)
+	EntityQuery.ForEachEntityChunk(Context, [this](FMassExecutionContext& Context) 
 		{
-			if (TimerList[i].NumSecondsLeft > 0)
-			{
-				--TimerList[i].NumSecondsLeft;
+			const float WellWateredThreshold = 0.25f;
+			TArrayView<FHarvestTimerFragment> TimerList = Context.GetMutableFragmentView<FHarvestTimerFragment>();
+			TConstArrayView<FFarmWaterFragment> WaterList = Context.GetFragmentView<FFarmWaterFragment>();
+			TArrayView<FFarmFlowerFragment> FlowerList = Context.GetMutableFragmentView<FFarmFlowerFragment>();
 
-				if (WaterList[i].CurrentWater > WellWateredThreshold)
+			for (FMassExecutionContext::FEntityIterator EntityIt = Context.CreateEntityIterator(); EntityIt; ++EntityIt)
+			{
+				if (TimerList[EntityIt].NumSecondsLeft > 0)
 				{
-					++FlowerList[i].NumBonusTicks;
+					--TimerList[EntityIt].NumSecondsLeft;
+
+					if (WaterList[EntityIt].CurrentWater > WellWateredThreshold)
+					{
+						++FlowerList[EntityIt].NumBonusTicks;
+					}
 				}
 			}
-		}
-	});
+		});
 }
 
-//////////////////////////////////////////////////////////////////////////
+//-----------------------------------------------------------------------------
 // UFarmHarvestTimerSystem_Crops
-
-void UFarmHarvestTimerSystem_Crops::ConfigureQueries()
+//-----------------------------------------------------------------------------
+void UFarmHarvestTimerSystem_Crops::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	EntityQuery.AddRequirement<FHarvestTimerFragment>(EMassFragmentAccess::ReadWrite);
 	EntityQuery.AddRequirement<FFarmWaterFragment>(EMassFragmentAccess::ReadOnly);
@@ -94,25 +95,24 @@ void UFarmHarvestTimerSystem_Crops::Execute(FMassEntityManager & EntityManager, 
 {
 	QUICK_SCOPE_CYCLE_COUNTER(UFarmHarvestTimerSystem_Crops_Run);
 
-	EntityQuery.ForEachEntityChunk(EntityManager, Context, [this](FMassExecutionContext& Context) {
-
-		const int32 NumEntities = Context.GetNumEntities();
-		const float WellWateredThreshold = 0.25f;
-		TArrayView<FHarvestTimerFragment> TimerList = Context.GetMutableFragmentView<FHarvestTimerFragment>();
-		TConstArrayView<FFarmWaterFragment> WaterList = Context.GetFragmentView<FFarmWaterFragment>();
-
-		for (int32 i = 0; i < NumEntities; ++i)
+	EntityQuery.ForEachEntityChunk(Context, [this](FMassExecutionContext& Context) 
 		{
-			const uint32 TimeToSubtract = (WaterList[i].CurrentWater > WellWateredThreshold) ? 2 : 1;
-			TimerList[i].NumSecondsLeft = (TimerList[i].NumSecondsLeft >= TimeToSubtract) ? (TimerList[i].NumSecondsLeft - TimeToSubtract) : 0;
-		}
-	});
+			const float WellWateredThreshold = 0.25f;
+			TArrayView<FHarvestTimerFragment> TimerList = Context.GetMutableFragmentView<FHarvestTimerFragment>();
+			TConstArrayView<FFarmWaterFragment> WaterList = Context.GetFragmentView<FFarmWaterFragment>();
+
+			for (FMassExecutionContext::FEntityIterator EntityIt = Context.CreateEntityIterator(); EntityIt; ++EntityIt)
+			{
+				const uint32 TimeToSubtract = (WaterList[EntityIt].CurrentWater > WellWateredThreshold) ? 2 : 1;
+				TimerList[EntityIt].NumSecondsLeft = (TimerList[EntityIt].NumSecondsLeft >= TimeToSubtract) ? (TimerList[EntityIt].NumSecondsLeft - TimeToSubtract) : 0;
+			}
+		});
 }
 
-//////////////////////////////////////////////////////////////////////////
+//-----------------------------------------------------------------------------
 // UFarmHarvestTimerExpired
-
-void UFarmHarvestTimerExpired::ConfigureQueries()
+//-----------------------------------------------------------------------------
+void UFarmHarvestTimerExpired::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	EntityQuery.AddRequirement<FHarvestTimerFragment>(EMassFragmentAccess::ReadOnly);
 	EntityQuery.AddTagRequirement<FFarmJustBecameReadyToHarvestTag>(EMassFragmentPresence::None);
@@ -123,24 +123,24 @@ void UFarmHarvestTimerExpired::Execute(FMassEntityManager& EntityManager, FMassE
 {
 	QUICK_SCOPE_CYCLE_COUNTER(UFarmHarvestTimerExpired_Run);
 
-	EntityQuery.ForEachEntityChunk(EntityManager, Context, [this](FMassExecutionContext& Context) {
-		const int32 NumEntities = Context.GetNumEntities();
-		TConstArrayView<FHarvestTimerFragment> TimerList = Context.GetFragmentView<FHarvestTimerFragment>();
-
-		for (int32 i = 0; i < NumEntities; ++i)
+	EntityQuery.ForEachEntityChunk(Context, [this](FMassExecutionContext& Context) 
 		{
-			if (TimerList[i].NumSecondsLeft == 0)
+			TConstArrayView<FHarvestTimerFragment> TimerList = Context.GetFragmentView<FHarvestTimerFragment>();
+
+			for (FMassExecutionContext::FEntityIterator EntityIt = Context.CreateEntityIterator(); EntityIt; ++EntityIt)
 			{
-				Context.Defer().AddTag<FFarmJustBecameReadyToHarvestTag>(Context.GetEntity(i));
+				if (TimerList[EntityIt].NumSecondsLeft == 0)
+				{
+					Context.Defer().AddTag<FFarmJustBecameReadyToHarvestTag>(Context.GetEntity(EntityIt));
+				}
 			}
-		}
-	});
+		});
 }
 
-//////////////////////////////////////////////////////////////////////////
+//-----------------------------------------------------------------------------
 // UFarmHarvestTimerSetIcon
-
-void UFarmHarvestTimerSetIcon::ConfigureQueries()
+//-----------------------------------------------------------------------------
+void UFarmHarvestTimerSetIcon::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	EntityQuery.AddRequirement<FFarmGridCellData>(EMassFragmentAccess::ReadOnly);
 	EntityQuery.AddRequirement<FFarmVisualFragment>(EMassFragmentAccess::ReadWrite);
@@ -156,31 +156,30 @@ void UFarmHarvestTimerSetIcon::Execute(FMassEntityManager& EntityManager, FMassE
 
 	QUICK_SCOPE_CYCLE_COUNTER(SET_ICON_SET_ICON_SET_ICON);
 
-	EntityQuery.ForEachEntityChunk(EntityManager, Context, [this](FMassExecutionContext& Context) {
-
-		const int32 NumEntities = Context.GetNumEntities();
-		TConstArrayView<FFarmGridCellData> GridCoordList = Context.GetFragmentView<FFarmGridCellData>();
-		TArrayView<FFarmVisualFragment> VisualList = Context.GetMutableFragmentView<FFarmVisualFragment>();
-
-		for (int32 i = 0; i < NumEntities; ++i)
+	EntityQuery.ForEachEntityChunk(Context, [this](FMassExecutionContext& Context) 
 		{
-			const FFarmGridCellData& GridCells = GridCoordList[i];
+			TConstArrayView<FFarmGridCellData> GridCoordList = Context.GetFragmentView<FFarmGridCellData>();
+			TArrayView<FFarmVisualFragment> VisualList = Context.GetMutableFragmentView<FFarmVisualFragment>();
 
-			const FVector IconPosition(GridCells.CellX*GridCellWidth, GridCells.CellY*GridCellHeight, HarvestIconHeight);
-			const FTransform IconTransform(FQuat::Identity, IconPosition, FVector(HarvestIconScale, HarvestIconScale, HarvestIconScale));
+			for (FMassExecutionContext::FEntityIterator EntityIt = Context.CreateEntityIterator(); EntityIt; ++EntityIt)
+			{
+				const FFarmGridCellData& GridCells = GridCoordList[EntityIt];
 
-			VisualList[i].HarvestIconIndex = HarvestIconISMC->AddInstance(IconTransform);
+				const FVector IconPosition(GridCells.CellX*GridCellWidth, GridCells.CellY*GridCellHeight, HarvestIconHeight);
+				const FTransform IconTransform(FQuat::Identity, IconPosition, FVector(HarvestIconScale, HarvestIconScale, HarvestIconScale));
 
-			FMassEntityHandle ThisEntity = Context.GetEntity(i);
-			Context.Defer().RemoveTag<FFarmJustBecameReadyToHarvestTag>(ThisEntity);
-			Context.Defer().AddTag<FFarmReadyToHarvestTag>(ThisEntity);
-		}
-	});
+				VisualList[EntityIt].HarvestIconIndex = HarvestIconISMC->AddInstance(IconTransform);
+
+				FMassEntityHandle ThisEntity = Context.GetEntity(EntityIt);
+				Context.Defer().RemoveTag<FFarmJustBecameReadyToHarvestTag>(ThisEntity);
+				Context.Defer().AddTag<FFarmReadyToHarvestTag>(ThisEntity);
+			}
+		});
 }
 
-//////////////////////////////////////////////////////////////////////////
+//-----------------------------------------------------------------------------
 // ALWFragmentTestFarmPlot
-
+//-----------------------------------------------------------------------------
 AMassEntityTestFarmPlot::AMassEntityTestFarmPlot()
 	: SharedEntityManager(MakeShareable(new FMassEntityManager(this)))
 {

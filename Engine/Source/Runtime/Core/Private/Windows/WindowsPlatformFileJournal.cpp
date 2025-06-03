@@ -158,6 +158,42 @@ bool FWindowsPlatformFile::FileJournalIsAvailable(const TCHAR* VolumeOrPath, ELo
 	}
 }
 
+uint64 FWindowsPlatformFile::FileJournalGetMaximumSize(const TCHAR* VolumeOrPath, ELogVerbosity::Type* OutErrorLevel,
+	FString* OutError) const
+{
+	using namespace UE::WindowsPlatformFileJournal::Private;
+
+	if (!VolumeOrPath)
+	{
+		return 0;
+	}
+
+	HANDLE JournalHandle;
+	TStringBuilder<16> NormalizedVolumeName;
+	EFileJournalResult Result = CreateJournalWindowsHandle(VolumeOrPath, JournalHandle, NormalizedVolumeName, OutError);
+	if (Result != EFileJournalResult::Success)
+	{
+		if (OutErrorLevel)
+		{
+			*OutErrorLevel = ELogVerbosity::Error;
+		}
+		return 0;
+	}
+	ON_SCOPE_EXIT{ ::CloseHandle(JournalHandle); };
+
+	USN_JOURNAL_DATA_V1 JournalDescriptor;
+	Result = GetJournalDescriptor(JournalHandle, *NormalizedVolumeName, JournalDescriptor, OutError);
+	if (Result != EFileJournalResult::Success)
+	{
+		if (OutErrorLevel)
+		{
+			*OutErrorLevel = ELogVerbosity::Error;
+		}
+		return 0;
+	}
+	
+	return JournalDescriptor.MaximumSize;
+}
 
 EFileJournalResult FWindowsPlatformFile::FileJournalGetLatestEntry(const TCHAR* VolumeName,
 	FFileJournalId& OutJournalId, FFileJournalEntryHandle& OutEntryHandle, FString* OutError)
@@ -191,14 +227,14 @@ EFileJournalResult FWindowsPlatformFile::FileJournalGetLatestEntry(const TCHAR* 
 }
 
 bool FWindowsPlatformFile::FileJournalIterateDirectory(const TCHAR* Directory,
-	FDirectoryJournalVisitorFunc Visitor)
+	FDirectoryJournalVisitorFunc Visitor, FString* OutError)
 {
 	using namespace UE::WindowsPlatformFileJournal::Private;
 	using namespace UE::WindowsPlatformFile::Private;
 
 	if (!FileJournalIsAvailableSystemWide())
 	{
-		return IPlatformFile::FileJournalIterateDirectory(Directory, Visitor);
+		return IPlatformFile::FileJournalIterateDirectory(Directory, Visitor, OutError);
 	}
 
 	FNormalizedDirectory Normalized(Directory);
@@ -211,6 +247,13 @@ bool FWindowsPlatformFile::FileJournalIterateDirectory(const TCHAR* Directory,
 		nullptr);
 	if (Handle == INVALID_HANDLE_VALUE)
 	{
+		if (OutError)
+		{
+			uint32 LastError = GetLastError();
+			*OutError = FString::Printf(TEXT("FileJournal: CreateFile('%s') failed; FileJournal feature is unavailable. LastError=%u (0x%08x) (%s)."),
+				*Normalized, LastError, LastError, *JournalGetLastErrorString(LastError));
+		}
+
 		return false;
 	}
 	ON_SCOPE_EXIT{ ::CloseHandle(Handle); };
@@ -223,6 +266,13 @@ bool FWindowsPlatformFile::FileJournalIterateDirectory(const TCHAR* Directory,
 	BOOL Result = GetFileInformationByHandleEx(Handle, ::FileIdExtdDirectoryRestartInfo, Buffer, BufferSize);
 	if (!Result)
 	{
+		if (OutError)
+		{
+			uint32 LastError = FPlatformMisc::GetLastError();
+			*OutError = FString::Printf(TEXT("Unexpected failure of GetFileInformationByHandleEx('%s') with error code %u (0x%08x) (%s)."),
+				*Normalized, LastError, LastError, *JournalGetLastErrorString(LastError));
+		}
+
 		// TODO: Need to handle filenames with size > buffersize by checking GetLastError and passing in a dynamically sized buffer.
 		return false;
 	}
@@ -254,6 +304,7 @@ bool FWindowsPlatformFile::FileJournalIterateDirectory(const TCHAR* Directory,
 				FileData.ModificationTime = WindowsFileTimeToUEDateTime(LastWriteTime);
 				FileData.bIsValid = true;
 				FileData.bIsDirectory = !!(Info->FileAttributes & FILE_ATTRIBUTE_DIRECTORY);
+				FileData.bIsReparsePoint = !!(Info->FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT);
 				FileData.JournalHandle = ToFileHandle(Info->FileId);
 
 				if (!Visitor(*LocalAbsPath, FileData))
@@ -278,7 +329,7 @@ bool FWindowsPlatformFile::FileJournalIterateDirectory(const TCHAR* Directory,
 	}
 }
 
-FFileJournalData FWindowsPlatformFile::FileJournalGetFileData(const TCHAR* FilenameOrDirectory)
+FFileJournalData FWindowsPlatformFile::FileJournalGetFileData(const TCHAR* FilenameOrDirectory, FString* OutError)
 {
 	using namespace UE::WindowsPlatformFileJournal::Private;
 	using namespace UE::WindowsPlatformFile::Private;
@@ -307,6 +358,12 @@ FFileJournalData FWindowsPlatformFile::FileJournalGetFileData(const TCHAR* Filen
 		nullptr);
 	if (Handle == INVALID_HANDLE_VALUE)
 	{
+		if (OutError)
+		{
+			uint32 LastError = GetLastError();
+			*OutError = FString::Printf(TEXT("FileJournal: CreateFile('%s') failed; FileJournal feature is unavailable. LastError=%u (0x%08x) (%s)."),
+				*Normalized, LastError, LastError, *JournalGetLastErrorString(LastError));
+		}
 		return OutResult;
 	}
 	ON_SCOPE_EXIT{ ::CloseHandle(Handle); };
@@ -332,6 +389,13 @@ FFileJournalData FWindowsPlatformFile::FileJournalGetFileData(const TCHAR* Filen
 			UE_LOG(LogWindows, Error, TEXT("Unexpected failure of GetFileInformationByHandleEx('%s') with error code %u (0x%08x) (%s)."),
 				*Normalized, LastError, LastError, *JournalGetLastErrorString(LastError));
 		}
+
+		if (OutError)
+		{
+			*OutError = FString::Printf(TEXT("Unexpected failure of GetFileInformationByHandleEx('%s') with error code %u (0x%08x) (%s)."),
+				*Normalized, LastError, LastError, *JournalGetLastErrorString(LastError));
+		}
+
 		return OutResult;
 	}
 
@@ -345,6 +409,7 @@ FFileJournalData FWindowsPlatformFile::FileJournalGetFileData(const TCHAR* Filen
 	}
 
 	OutResult.bIsDirectory = !!(Info->FileAttributes & FILE_ATTRIBUTE_DIRECTORY);
+	OutResult.bIsReparsePoint = !!(Info->FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT);
 	FILETIME LastWriteTime;
 	LastWriteTime.dwLowDateTime = Info->LastWriteTime.LowPart;
 	LastWriteTime.dwHighDateTime = Info->LastWriteTime.HighPart;
@@ -492,7 +557,7 @@ EFileJournalResult FWindowsPlatformFile::FileJournalReadModified(const TCHAR* Vo
 						*OutError = FString::Printf(TEXT("NTFS Journal has wrapped for volume '%s'; the number of files written to this volume exceeded the buffer size of the journal and some entries were dropped.")
 							TEXT("\r\nIf this happens frequently increase the buffer size of the journal:")
 							TEXT("\r\nLaunch cmd.exe as admin and run command `fsutil usn createJournal %s m=<SizeInBytes>`")
-							TEXT("\r\nSizeInBytes defaults to 33554432 (32MB). You can see the current value via `fsutil usn queryJournal %s`, 'Maximum Size' field."),
+							TEXT("\r\n<SizeInBytes> defaults to 33554432 (32MB), Recommended <SizeInBytes> is 0x40000000 (1GB). You can see the current value via `fsutil usn queryJournal %s`, 'Maximum Size' field."),
 							VolumeName, VolumeName, VolumeName);
 					}
 					return EFileJournalResult::JournalWrapped;
@@ -765,7 +830,7 @@ EFileJournalResult GetJournalDescriptor(HANDLE JournalWindowsHandle, const TCHAR
 				// Can also create using DeviceIoControl with FSCTL_CREATE_USN_JOURNAL
 				*OutError = FString::Printf(TEXT("NTFS Journal is not active for volume '%s'. ")
 					TEXT("Launch cmd.exe as admin and run command `fsutil usn createJournal %s m=<SizeInBytes>`. ")
-					TEXT("Recommended <SizeInBytes> is 1000000000 (1GB)."),
+					TEXT("Recommended <SizeInBytes> is 0x40000000 (1GB)."),
 					VolumeName, VolumeName);
 			}
 			return EFileJournalResult::JournalNotActive;
@@ -891,6 +956,27 @@ bool FWindowsPlatformFile::FileJournalIsAvailable(const TCHAR* VolumeOrPath, ELo
 	return IPlatformFile::FileJournalIsAvailable(VolumeOrPath, OutErrorLevel, OutError);
 }
 
+uint64 FWindowsPlatformFile::FileJournalGetMaximumSize(const TCHAR* VolumeOrPath, ELogVerbosity::Type* OutErrorLevel,
+	FString* OutError) const
+{
+	using namespace UE::WindowsPlatformFileJournal::Private;
+
+#if !WITH_EDITOR
+	if (OutErrorLevel)
+	{
+		*OutErrorLevel = ELogVerbosity::Display;
+		OutErrorLevel = nullptr;
+	}
+	if (OutError)
+	{
+		*OutError = OnlyAvailableInEditorMessage;
+		OutError = nullptr;
+	}
+#endif
+
+	return IPlatformFile::FileJournalGetMaximumSize(VolumeOrPath, OutErrorLevel, OutError);
+}
+
 EFileJournalResult  FWindowsPlatformFile::FileJournalGetLatestEntry(const TCHAR* VolumeName,
 	FFileJournalId& OutJournalId, FFileJournalEntryHandle& OutEntryHandle, FString* OutError)
 {
@@ -907,14 +993,14 @@ EFileJournalResult  FWindowsPlatformFile::FileJournalGetLatestEntry(const TCHAR*
 }
 
 bool FWindowsPlatformFile::FileJournalIterateDirectory(const TCHAR* Directory,
-	FDirectoryJournalVisitorFunc Visitor)
+	FDirectoryJournalVisitorFunc Visitor, FString* OutError)
 {
-	return IPlatformFile::FileJournalIterateDirectory(Directory, Visitor);
+	return IPlatformFile::FileJournalIterateDirectory(Directory, Visitor, OutError);
 }
 
-FFileJournalData FWindowsPlatformFile::FileJournalGetFileData(const TCHAR* FilenameOrDirectory)
+FFileJournalData FWindowsPlatformFile::FileJournalGetFileData(const TCHAR* FilenameOrDirectory, FString* OutError)
 {
-	return IPlatformFile::FileJournalGetFileData(FilenameOrDirectory);
+	return IPlatformFile::FileJournalGetFileData(FilenameOrDirectory, OutError);
 }
 
 EFileJournalResult FWindowsPlatformFile::FileJournalReadModified(const TCHAR* VolumeName,

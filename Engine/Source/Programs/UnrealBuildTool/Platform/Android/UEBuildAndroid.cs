@@ -191,6 +191,8 @@ namespace UnrealBuildTool
 
 		public override void ValidateTarget(TargetRules Target)
 		{
+			base.ValidateTarget(Target);
+
 			if (!String.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CLANG_STATIC_ANALYZER_MODE")))
 			{
 				Target.StaticAnalyzer = StaticAnalyzer.Default;
@@ -210,6 +212,10 @@ namespace UnrealBuildTool
 
 				// Clang static analysis requires non unity builds
 				Target.bUseUnityBuild = false;
+				if (Target.bStaticAnalyzerIncludeGenerated)
+				{
+					Target.bAlwaysUseUnityForGeneratedFiles = false;
+				}
 			}
 
 			Target.bCompileRecast = true;
@@ -219,6 +225,15 @@ namespace UnrealBuildTool
 			if (Target.Architectures.Contains(UnrealArch.Arm64) && Target.Name != "UnrealHeaderTool")
 			{
 				Target.DisablePlugins.AddRange(Array.Empty<string>());
+			}
+
+			if (Target.StaticAllocator == StaticAllocatorType.None)
+			{
+				Target.StaticAllocator = StaticAllocatorType.Binned3;
+			}
+			if (Target.AndroidPlatform.bEnableAddressSanitizer || Target.AndroidPlatform.bEnableHWAddressSanitizer)
+			{
+				Target.StaticAllocator = StaticAllocatorType.Ansi;
 			}
 		}
 
@@ -286,7 +301,7 @@ namespace UnrealBuildTool
 		{
 			string[] BoolKeys = new string[] {
 				"bBuildForArm64", "bBuildForX8664",
-				"bBuildForES31", "bBuildWithHiddenSymbolVisibility", "bSaveSymbols"
+				"bBuildForES31", "bBuildWithHiddenSymbolVisibility", "bSaveSymbols", "bSupportsVulkanSM5"
 			};
 			string[] StringKeys = new string[] {
 				"NDKAPILevelOverride"
@@ -428,7 +443,7 @@ namespace UnrealBuildTool
 		{
 		}
 
-		public static bool IsMakeAAREnabled(ReadOnlyTargetRules Target)
+		public static bool IsAsisEnabled(ReadOnlyTargetRules Target)
 		{
 			return Target.AndroidPlatform.bEnableASISPlugin;
 		}

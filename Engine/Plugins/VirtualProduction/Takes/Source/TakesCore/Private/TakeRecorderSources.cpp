@@ -20,6 +20,8 @@
 #include "Engine/TimecodeProvider.h"
 #include "Misc/App.h"
 #include "Editor.h"
+#include "MetaData/MovieSceneShotMetaData.h"
+#include "NamingTokens/TakeRecorderNamingTokensContext.h"
 #include "UObject/Package.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(TakeRecorderSources)
@@ -51,6 +53,8 @@ UTakeRecorderSource* UTakeRecorderSources::AddSource(TSubclassOf<UTakeRecorderSo
 			NewSource->Initialize();
 			Sources.Add(NewSource);
 			++SourcesSerialNumber;
+
+			OnSourceAdded().Broadcast(NewSource);
 		}
 	}
 
@@ -65,6 +69,8 @@ void UTakeRecorderSources::RemoveSource(UTakeRecorderSource* InSource)
 	SourceSubSequenceMap.Remove(InSource);
 
 	++SourcesSerialNumber;
+
+	OnSourceRemoved().Broadcast(InSource);
 }
 
 FDelegateHandle UTakeRecorderSources::BindSourcesChanged(const FSimpleDelegate& Handler)
@@ -75,6 +81,18 @@ FDelegateHandle UTakeRecorderSources::BindSourcesChanged(const FSimpleDelegate& 
 void UTakeRecorderSources::UnbindSourcesChanged(FDelegateHandle Handle)
 {
 	OnSourcesChangedEvent.Remove(Handle);
+}
+
+UTakeRecorderSources::FOnSourceAdded& UTakeRecorderSources::OnSourceAdded()
+{
+	static FOnSourceAdded OnSourceAddedEvent;
+	return OnSourceAddedEvent;
+}
+
+UTakeRecorderSources::FOnSourceRemoved& UTakeRecorderSources::OnSourceRemoved()
+{
+	static FOnSourceRemoved OnSourceRemovedEvent;
+	return OnSourceRemovedEvent;
 }
 
 void UTakeRecorderSources::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
@@ -113,7 +131,7 @@ void UTakeRecorderSources::PreRecordingRecursive(TArray<UTakeRecorderSource*> In
 				const FString& SubSequenceTrackName = ObjectTools::SanitizeObjectName(Source->GetSubsceneTrackName(InRootSequence));
 				const FString& SubSequenceAssetName = ObjectTools::SanitizeObjectName(Source->GetSubsceneAssetName(InRootSequence));
 
-				TargetSequence = CreateSubSequenceForSource(InRootSequence, SubSequenceTrackName, SubSequenceAssetName);
+				TargetSequence = CreateSubSequenceForSource(InRootSequence, SubSequenceTrackName, SubSequenceAssetName, Settings);
 
 				// If there's already a Subscene Track for our sub-sequence we need to remove that track before create a new one. No data is lost in this process as the
 				// sequence that the subscene points to has been copied by CreateSubSequenceForSource so a new track pointed to the new subsequence includes all the old data.
@@ -459,11 +477,17 @@ void UTakeRecorderSources::StopRecording(class ULevelSequence* InSequence, const
 					SubSequence->GetMovieScene()->SetReadOnly(true);
 				}
 
-				// Lock the meta data so it can't be changed without implicitly unlocking it now
 				ULevelSequence* SequenceAsset = CastChecked<ULevelSequence>(SubSequence);
-				UTakeMetaData* AssetMetaData = SequenceAsset->FindMetaData<UTakeMetaData>();
-				check(AssetMetaData);
-				AssetMetaData->Lock();
+
+				// Mark that this subsequence has been recorded and is a subsequence.
+				UMovieSceneShotMetaData* MovieSequenceMetaData = SequenceAsset->FindOrAddMetaData<UMovieSceneShotMetaData>();
+				MovieSequenceMetaData->SetIsRecorded(true);
+				MovieSequenceMetaData->SetIsSubSequence(true);
+
+				// Lock the meta data so it can't be changed without implicitly unlocking it now
+				UTakeMetaData* TakeMetaData = SequenceAsset->FindMetaData<UTakeMetaData>();
+				check(TakeMetaData);
+				TakeMetaData->Lock();
 
 				SubSection->SetRange(SubSequence->GetMovieScene()->GetPlaybackRange());
 
@@ -529,7 +553,8 @@ void UTakeRecorderSources::StopRecording(class ULevelSequence* InSequence, const
 	}
 }
 
-ULevelSequence* UTakeRecorderSources::CreateSubSequenceForSource(ULevelSequence* InRootSequence, const FString& SubSequenceTrackName, const FString& SubSequenceAssetName)
+ULevelSequence* UTakeRecorderSources::CreateSubSequenceForSource(ULevelSequence* InRootSequence, const FString& SubSequenceTrackName,
+	const FString& SubSequenceAssetName, const FTakeRecorderSourcesSettings& InSettings)
 {
 	IAssetRegistry& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
 
@@ -557,11 +582,27 @@ ULevelSequence* UTakeRecorderSources::CreateSubSequenceForSource(ULevelSequence*
 			}
 		}
 	}
-
-	FString NewPath = FString::Printf(TEXT("%s/%s_Subscenes/%s"), *SequenceDirectory, *SequenceName, *SubSequenceAssetName);
+	
+	FString SubSequenceDirectory;
+	if (const UTakeMetaData* AssetMetaData = InRootSequence->FindMetaData<UTakeMetaData>())
+	{
+		// User specified subsequence directory.
+		UTakeRecorderNamingTokensContext* Context = NewObject<UTakeRecorderNamingTokensContext>();
+		Context->TakeMetaData = AssetMetaData;
+		SubSequenceDirectory = InSettings.SubSequenceDirectory;
+		SubSequenceDirectory = AssetMetaData->GenerateAssetPath(SubSequenceDirectory, Context);
+	}
+	
+	if (SubSequenceDirectory.IsEmpty())
+	{
+		// Fallback to original behavior.
+		SubSequenceDirectory = FString::Printf(TEXT("%s_Subscenes"), *SequenceName);
+	}
+	
+	FString NewPath = FString::Printf(TEXT("%s/%s/%s"), *SequenceDirectory, *SubSequenceDirectory, *SubSequenceAssetName);
 
 	ULevelSequence* OutAsset = nullptr;
-	TakesUtils::CreateNewAssetPackage<ULevelSequence>(NewPath, OutAsset, nullptr, ExistingSubSequence);
+	TakesUtils::CreateNewAssetPackage<ULevelSequence>(NewPath, OutAsset, nullptr, ExistingSubSequence, InRootSequence->GetClass());
 	if (OutAsset)
 	{
 

@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "Compat/EditorCompat.h"
 #include "EditorUndoClient.h"
 #include "GraphEditor.h"
 #include "Widgets/SCompoundWidget.h"
@@ -9,7 +10,6 @@
 class FAssetEditorToolkit;
 class IDetailsView;
 class UObjectTreeGraph;
-class UObjectTreeGraphNode;
 
 /**
  * A graph editor for an object tree graph.
@@ -18,6 +18,16 @@ class SObjectTreeGraphEditor
 	: public SCompoundWidget
 	, public FEditorUndoClient
 {
+public:
+
+	static TSharedPtr<SObjectTreeGraphEditor> FindGraphEditor(UObjectTreeGraph* InGraph);
+	static void OnBeginEditingGraph(UObjectTreeGraph* InGraph, TSharedRef<SObjectTreeGraphEditor> InGraphEditor);
+	static void OnEndEditingGraph(UObjectTreeGraph* InGraph, TSharedRef<SObjectTreeGraphEditor> InGraphEditor);
+
+private:
+
+	static TMap<UObjectTreeGraph*, TSharedPtr<SObjectTreeGraphEditor>> ActiveGraphEditors;
+
 public:
 
 	SLATE_BEGIN_ARGS(SObjectTreeGraphEditor)
@@ -41,8 +51,13 @@ public:
 	void Construct(const FArguments& InArgs);
 	~SObjectTreeGraphEditor();
 
+	void RegisterEditor();
+	void UnregisterEditor();
+
 	void JumpToNode(UEdGraphNode* InNode);
 	void ResyncDetailsView();
+
+	TSharedPtr<SGraphEditor> GetGraphEditor() { return GraphEditor; }
 
 protected:
 
@@ -64,9 +79,9 @@ protected:
 	void OnDoubleClicked();
 
 	FString ExportNodesToText(const FGraphPanelSelectionSet& Nodes, bool bOnlyCanDuplicateNodes, bool bOnlyCanDeleteNodes);
-	void ImportNodesFromText(const FVector2D& Location, const FString& TextToImport);
+	void ImportNodesFromText(const FSlateCompatVector2f& Location, const FString& TextToImport);
 	bool CanImportNodesFromText(const FString& TextToImport);
-	void DeleteNodes(TArrayView<UObjectTreeGraphNode*> NodesToDelete);
+	void DeleteNodes(TArrayView<UEdGraphNode*> NodesToDelete);
 
 	void SelectAllNodes();
 	bool CanSelectAllNodes();
@@ -100,7 +115,9 @@ protected:
 	void OnDistributeNodesHorizontally();
 	void OnDistributeNodesVertically();
 
-	TArray<UClass*> FilterPlaceableObjectClasses(TArrayView<UClass* const> InObjectClasses);
+	void OnInsertArrayItemPinBefore();
+	void OnInsertArrayItemPinAfter();
+	void OnRemoveArrayItemPin();
 
 protected:
 

@@ -2,8 +2,8 @@
 
 #include "SequencerTextFilterExpression_Group.h"
 #include "Filters/Filters/SequencerTrackFilter_Group.h"
+#include "ISequencer.h"
 #include "MovieScene.h"
-#include "Sequencer.h"
 
 using namespace UE::Sequencer;
 
@@ -39,16 +39,16 @@ bool FSequencerTextFilterExpression_Group::TestComplexExpression(const FName& In
 		return true;
 	}
 
-	const FSequencer& Sequencer = FilterInterface.GetSequencer();
+	const ISequencer& Sequencer = FilterInterface.GetSequencer();
 
 	const UMovieSceneSequence* const FocusedSequence = Sequencer.GetFocusedMovieSceneSequence();
-	if (!IsValid(FocusedSequence))
+	if (!FocusedSequence)
 	{
 		return true;
 	}
 
 	UMovieScene* const FocusedMovieScene = FocusedSequence->GetMovieScene();
-	if (!IsValid(FocusedMovieScene))
+	if (!FocusedMovieScene)
 	{
 		return true;
 	}

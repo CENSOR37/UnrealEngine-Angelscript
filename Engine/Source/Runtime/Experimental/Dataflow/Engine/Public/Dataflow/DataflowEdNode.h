@@ -31,6 +31,7 @@ class UDataflowEdNode : public UEdGraphNode
 	TSharedPtr<UE::Dataflow::FGraph> DataflowGraph;
 
 public:
+	virtual ~UDataflowEdNode() { UnRegisterDelegateHandle(); };
 
 	// UEdGraphNode interface
 	DATAFLOWENGINE_API virtual void AllocateDefaultPins();
@@ -64,9 +65,10 @@ public:
 	void SetDataflowGraph(TSharedPtr<UE::Dataflow::FGraph> InDataflowGraph) { DataflowGraph = InDataflowGraph; }
 
 	DATAFLOWENGINE_API void UpdatePinsFromDataflowNode();
+	DATAFLOWENGINE_API void UpdatePinsConnectionsFromDataflowNode();
 
 	FGuid GetDataflowNodeGuid() const { return DataflowNodeGuid; }
-	void SetDataflowNodeGuid(FGuid InGuid) { DataflowNodeGuid = InGuid; }
+	DATAFLOWENGINE_API void SetDataflowNodeGuid(FGuid InGuid);
 
 	DATAFLOWENGINE_API TSharedPtr<FDataflowNode> GetDataflowNode();
 	DATAFLOWENGINE_API TSharedPtr<const FDataflowNode> GetDataflowNode() const;
@@ -101,6 +103,20 @@ public:
 
 	DATAFLOWENGINE_API TArray<UE::Dataflow::FRenderingParameter> GetRenderParameters() const;
 
+	DATAFLOWENGINE_API void RegisterDelegateHandle();
+	DATAFLOWENGINE_API void UnRegisterDelegateHandle();
+
+	DATAFLOWENGINE_API bool HasAnyWatchedConnection() const;
+	DATAFLOWENGINE_API bool IsConnectionWatched(const FDataflowConnection& Connection) const;
+	DATAFLOWENGINE_API void WatchConnection(const FDataflowConnection& Connection, bool Value);
+
+	DATAFLOWENGINE_API bool IsPinWatched(const UEdGraphPin* Pin) const;
+	DATAFLOWENGINE_API void WatchPin(const UEdGraphPin* Pin, bool bWatch);
+
+	DATAFLOWENGINE_API static FDataflowConnection* GetConnectionFromPin(const UEdGraphPin* Pin);
+	DATAFLOWENGINE_API static TSharedPtr<FDataflowNode> GetDataflowNodeFromEdNode(UEdGraphNode* EdNode);
+	DATAFLOWENGINE_API static TSharedPtr<const FDataflowNode> GetDataflowNodeFromEdNode(const UEdGraphNode* EdNode);
+
 private:
 
 	UPROPERTY(Transient)
@@ -112,9 +128,11 @@ private:
 	UPROPERTY(Transient)
 	bool bCanEnableRenderWireframe = true;
 
-	void OnPinConnection(const UEdGraphPin& Pin, const FEdGraphPinType& Type);
-	void OnPinDisconnection(const UEdGraphPin& Pin);
-	void SetAnyTypePinsToType(const FEdGraphPinType& Type);
+	// Store Guids from connection being watched (display values of corresponding output) 
+	TArray<FGuid> WatchedConnections;
 
+	void RemoveSpacesInAllPinTypes();
+
+	FDelegateHandle OnNodeInvalidatedDelegateHandle;
 };
 

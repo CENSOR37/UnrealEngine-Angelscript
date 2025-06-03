@@ -11,7 +11,6 @@
 
 class ACameraActor;
 class SExtensionPanel;
-class SActionableMessageViewportWidget;
 class STransformViewportToolBar;
 class FMenuBuilder;
 class UToolMenu;
@@ -242,11 +241,6 @@ private:
 	/** Gets the world we are editing */
 	TWeakObjectPtr<UWorld> GetWorld() const;
 
-	/** Called when the user disables realtime override from the toolbar */
-	void OnDisableRealtimeOverride();
-	bool IsRealtimeOverrideToggleVisible() const;
-	FText GetRealtimeOverrideTooltip() const;
-
 	float GetTransformToolbarWidth() const;
 
 private:
@@ -255,9 +249,6 @@ private:
 
 	/** STransformViewportToolBar menu */
 	TSharedPtr<STransformViewportToolBar> TransformToolbar;
-
-	/** Viewport widget for warning messages */
-	TSharedPtr<SActionableMessageViewportWidget> ActionableMessageViewportWidget;
 
 	/** The previous max STransformViewportToolBar width to allow deterministic size calculations */
 	mutable float TransformToolbar_CachedMaxWidth = 0.0f;

@@ -1,7 +1,9 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #pragma once
 
+#include "Containers/Map.h"
 #include "Containers/UnrealString.h"
+#include "Misc/Guid.h"
 #include "Templates/Function.h"
 
 namespace BuildPatchServices
@@ -18,8 +20,6 @@ namespace BuildPatchServices
 			AccessLost = 0,
 			// Access has been regained after being lost.
 			AccessRegained,
-			// The chunk source has been retired and is not expected to be accessed again (i.e. can be deleted).
-			Retired
 		};
 
 		// The type of event that occurred.
@@ -64,8 +64,38 @@ namespace BuildPatchServices
 	 */
 	struct FChunkUriResponse
 	{
+		// Set this to true if the response can not be fulfilled. This will fail the chunk requests and subsequently
+		// the installation.
+		bool bFailed = false;
 		FString Uri;
+		
+		// These headers <name, value> will be added to the HTTP request.
+		TMap<FString, FString> AdditionalHeaders;
 	};
+
+	struct FGenericMessage
+	{
+		// Set of informational messages the installer can send to the client to update
+		// UI or otherwise react.
+		enum class EType : uint32
+		{
+			// Posted when a chunk is requested of the cloud source ONLY WHEN CHUNKDBS ARE PRESENT. This is useful if the installer
+			// is not expected to be downloading anything independently and you want to log this case.
+			// Note that even when chunks are fully provided, cancellation and resumption can lose "harvested"
+			// chunks that were resident only in non-persistent backing store causing a download
+			CloudSourceUsed,
+
+			// Posted when a CDN/CloudDir has failed a download and is dropped in priority.
+			// Payload1 = CDN that failed,
+			// Payload2 = CDN that is considered "best" after this failure.
+			CDNDownloadFailed,
+		};
+
+		EType Type;
+		FGuid ChunkId;
+		FString Payload1, Payload2;
+	};
+	
 
 	// Flag for which Requests a message handler expects to receive, allows for internal implementation optimisation.
 	enum class EMessageRequests : uint32
@@ -90,6 +120,13 @@ namespace BuildPatchServices
 		{}
 
 		virtual ~FMessageHandler() = default;
+
+		/**
+		* Handle generic information posting. This can be called from any thread and should not
+		* take appreciable time as it blocks further installation.
+		* See FGenericMessage for payload contents and types
+		*/
+		virtual void HandleMessage(const FGenericMessage& Message) {}
 
 		/**
 		 * Handles a chunk source event message.
@@ -128,9 +165,13 @@ namespace BuildPatchServices
 			: FMessageHandler(static_cast<EMessageRequests>(0xFFFFFFFF))
 		{}
 
+		// This gets called if all registered handlers return false to HandleRequest. If there are
+		// _no_ handlers then this is entirely sidestepped in the cloud chunk source.
 		virtual bool HandleRequest(const FChunkUriRequest& Request, TFunction<void(FChunkUriResponse)> OnResponse) override
 		{
-			OnResponse({ Request.CloudDirectory / Request.RelativePath });
+			FChunkUriResponse Response;
+			Response.Uri = Request.CloudDirectory / Request.RelativePath;
+			OnResponse(MoveTemp(Response));
 			return true;
 		}
 	};

@@ -81,13 +81,6 @@ DECLARE_CYCLE_STAT(TEXT("Niagara - SystemViewModel - CompileSystem"), STAT_Niaga
 
 template<> TMap<UNiagaraSystem*, TArray<FNiagaraSystemViewModel*>> TNiagaraViewModelManager<UNiagaraSystem, FNiagaraSystemViewModel>::ObjectsToViewModels{};
 
-FNiagaraSystemViewModelOptions::FNiagaraSystemViewModelOptions()
-	: bCanAutoCompile(true)
-	, bCanSimulate(true)
-	, bIsForDataProcessingOnly(false)
-{
-}
-
 FNiagaraSystemViewModel::FNiagaraSystemViewModel()
 	: System(nullptr)
 	, PreviewComponent(nullptr)
@@ -95,7 +88,7 @@ FNiagaraSystemViewModel::FNiagaraSystemViewModel()
 	, NiagaraSequence(nullptr)
 	, bSettingSequencerTimeDirectly(false)
 	, bForceAutoCompileOnce(false)
-	, bSupportCompileForEdit(true)
+	, bSupportCompileForEdit(false)
 	, bUpdatingEmittersFromSequencerDataChange(false)
 	, bUpdatingSequencerFromEmitterDataChange(false)
 	, bUpdatingSystemSelectionFromSequencer(false)
@@ -138,7 +131,7 @@ void FNiagaraSystemViewModel::Initialize(UNiagaraSystem& InSystem, FNiagaraSyste
 	SelectionViewModel->OnEmitterHandleIdSelectionChanged().AddSP(this, &FNiagaraSystemViewModel::SystemSelectionChanged);
 
 	SystemScriptViewModel = MakeShared<FNiagaraSystemScriptViewModel>(bIsForDataProcessingOnly);
-	SystemScriptViewModel->Initialize(GetSystem());
+	SystemScriptViewModel->Initialize(this->AsShared());
 
 	OverviewGraphViewModel = MakeShared<FNiagaraOverviewGraphViewModel>();
 	OverviewGraphViewModel->Initialize(this->AsShared());
@@ -170,9 +163,12 @@ void FNiagaraSystemViewModel::Initialize(UNiagaraSystem& InSystem, FNiagaraSyste
 	SystemGraphSelectionViewModel = MakeShared<FNiagaraSystemGraphSelectionViewModel>();
 	SystemGraphSelectionViewModel->Initialize(this->AsShared());
 
-	if (CanImpactCompileForEdit())
+	bSupportCompileForEdit = !bIsForDataProcessingOnly && (EditMode == ENiagaraSystemViewModelEditMode::SystemAsset || EditMode == ENiagaraSystemViewModelEditMode::EmitterAsset);
+	bIsCompileForEdit = false;
+	if (bSupportCompileForEdit)
 	{
-		System->SetCompileForEdit(true);
+		bIsCompileForEdit = InOptions.bCompileForEdit;
+		System->SetCompileForEdit(bIsCompileForEdit);
 	}
 	
 	if (bIsForDataProcessingOnly == false)
@@ -266,7 +262,7 @@ void FNiagaraSystemViewModel::Cleanup()
 
 	if (System)
 	{
-		if (CanImpactCompileForEdit())
+		if (bSupportCompileForEdit && bIsCompileForEdit)
 		{
 			System->SetCompileForEdit(false);
 			System->InvalidateActiveCompiles();
@@ -432,6 +428,19 @@ TSharedPtr<FNiagaraEmitterHandleViewModel> FNiagaraSystemViewModel::GetEmitterHa
 TSharedPtr<FNiagaraSystemScriptViewModel> FNiagaraSystemViewModel::GetSystemScriptViewModel()
 {
 	return SystemScriptViewModel;
+}
+
+void FNiagaraSystemViewModel::SetCompileForEdit(bool bNewState)
+{
+	if (bSupportCompileForEdit && bIsCompileForEdit != bNewState)
+	{
+		check(System->GetCompileForEdit() == bIsCompileForEdit);
+		bIsCompileForEdit = bNewState;
+
+		System->SetCompileForEdit(bNewState);
+		System->InvalidateActiveCompiles();
+		System->RequestCompile(false);
+	}
 }
 
 void FNiagaraSystemViewModel::CompileSystem(bool bForce)
@@ -1063,8 +1072,8 @@ void FNiagaraSystemViewModel::AddReferencedObjects(FReferenceCollector& Collecto
 void FNiagaraSystemViewModel::PostUndo(bool bSuccess)
 {
 	// Reset system stack and emitter handle view models to prevent accessing invalid data if they were in the undo operation.
+	System->KillAllActiveCompilations();
 	ResetStack();
-	System->InvalidateActiveCompiles();
 	System->RequestCompile(false);
 }
 
@@ -1149,7 +1158,7 @@ void FNiagaraSystemViewModel::NotifyPreSave()
 	}
 
 	// we want to save without compile for edit turned on for best results, but make sure to turn in back on again after save is done
-	if (CanImpactCompileForEdit())
+	if (bSupportCompileForEdit && bIsCompileForEdit)
 	{
 		check(System->GetCompileForEdit());
 		System->SetCompileForEdit(false);
@@ -1163,7 +1172,7 @@ void FNiagaraSystemViewModel::NotifyPreSave()
 void FNiagaraSystemViewModel::NotifyPostSave()
 {
 	// we compile for edit again after having it turned off for PreSave. This should fetch DDC data and must not update the ChangeID
-	if (CanImpactCompileForEdit())
+	if (bSupportCompileForEdit && bIsCompileForEdit)
 	{
 		check(!System->GetCompileForEdit());
 		System->SetCompileForEdit(true);
@@ -1626,7 +1635,7 @@ TArray<FNiagaraGraphParameterReference> FNiagaraSystemViewModel::GetGraphParamet
 			FNiagaraParameterMapHistoryBuilder Builder;
 			FVersionedNiagaraEmitter GraphOwningEmitter = Graph->GetOwningEmitter();
 			FCompileConstantResolver ConstantResolver = GraphOwningEmitter.Emitter != nullptr
-				? FCompileConstantResolver(GraphOwningEmitter, ENiagaraScriptUsage::Function)
+				? FCompileConstantResolver(GraphOwningEmitter, OutputNode->GetUsage())
 				: FCompileConstantResolver();
 
 			Builder.SetIgnoreDisabled(bIgnoreDisabled);
@@ -2095,7 +2104,7 @@ void FNiagaraSystemViewModel::IsolateEmitters(TArray<FGuid> EmitterHandlesIdsToI
 		}
 	}
 
-	GetSystem().SetIsolateEnabled(bAnyEmitterIsolated);
+	SetSystenIsolationEnabled(bAnyEmitterIsolated);
 }
 
 void FNiagaraSystemViewModel::CacheIsolatedEmitterState()
@@ -2116,6 +2125,51 @@ void FNiagaraSystemViewModel::RestoreIsolatedEmitterState()
 	CachedEmitterIsolationState.Empty();
 }
 
+void FNiagaraSystemViewModel::SetSystenIsolationEnabled(bool bIsolationEnabled)
+{
+	UNiagaraSystem* NiagaraSystem = &GetSystem();
+	NiagaraSystem->SetIsolateEnabled(bIsolationEnabled);
+
+	for (TObjectIterator<UNiagaraComponent> It; It; ++It)
+	{
+		UNiagaraComponent* Comp = *It;
+		if (::IsValid(Comp) && Comp->IsRegistered() && Comp->GetAsset() == NiagaraSystem)
+		{
+			Comp->MarkRenderStateDirty();
+		}
+	}
+}
+
+void FNiagaraSystemViewModel::EnableEmitters(TArray<FGuid> EmitterHandlesIdsToEnable)
+{
+	FScopedTransaction Transaction(LOCTEXT("EnableSelectedEmitters", "Enable selected emitters"));
+	GetSystem().Modify();
+
+	bool bAnyEmittersEnabled = false;
+
+	for (TSharedRef<FNiagaraEmitterHandleViewModel> EmitterHandle : EmitterHandleViewModels)
+	{
+		if (EmitterHandlesIdsToEnable.Contains(EmitterHandle->GetId()))
+		{
+			const bool bEnabled = EmitterHandle->GetEmitterHandle()->SetIsEnabled(true, GetSystem(), false);
+			if (bEnabled)
+			{
+				EmitterHandlePropertyChanged(EmitterHandle->GetId());
+			}
+			bAnyEmittersEnabled = bAnyEmittersEnabled || bEnabled;
+		}
+	}
+
+	if (bAnyEmittersEnabled)
+	{
+		GetSystem().RequestCompile(false);
+	}
+	else
+	{
+		Transaction.Cancel();
+	}
+}
+
 void FNiagaraSystemViewModel::DisableEmitters(TArray<FGuid> EmitterHandlesIdsToDisable)
 {
 	FScopedTransaction Transaction(LOCTEXT("DisableSelectedEmitters", "Disabled selected emitters"));
@@ -2128,6 +2182,10 @@ void FNiagaraSystemViewModel::DisableEmitters(TArray<FGuid> EmitterHandlesIdsToD
 		if(EmitterHandlesIdsToDisable.Contains(EmitterHandle->GetId()))
 		{
 			const bool bDisabled = EmitterHandle->GetEmitterHandle()->SetIsEnabled(false, GetSystem(), false);
+			if (bDisabled)
+			{
+				EmitterHandlePropertyChanged(EmitterHandle->GetId());
+			}
 			bAnyEmittersDisabled = bAnyEmittersDisabled || bDisabled;
 		}
 	}
@@ -2156,7 +2214,7 @@ void FNiagaraSystemViewModel::ToggleEmitterIsolation(TSharedRef<FNiagaraEmitterH
 		}
 	}
 
-	GetSystem().SetIsolateEnabled(bAnyEmitterIsolated);
+	SetSystenIsolationEnabled(bAnyEmitterIsolated);
 }
 
 void FNiagaraSystemViewModel::ResetEmitterHandleViewModelsAndTracks()
@@ -2241,7 +2299,8 @@ void FNiagaraSystemViewModel::RefreshEmitterHandleViewModels()
 			bAnyEmitterIsolated = true;
 		}
 	}
-	GetSystem().SetIsolateEnabled(bAnyEmitterIsolated);
+	SetSystenIsolationEnabled(bAnyEmitterIsolated);
+
 	OnEmitterHandleViewModelsChangedDelegate.Broadcast();
 }
 
@@ -2485,6 +2544,12 @@ void FNiagaraSystemViewModel::ToggleIsolateEmitterAndSelectedEmitters(FGuid Orig
 			IsolateEmitters(SelectedEmitterHandles);
 		}
 	}
+}
+
+void FNiagaraSystemViewModel::EnableSelectedEmitters()
+{
+	const TArray<FGuid> EmitterHandles = GetSelectionViewModel()->GetSelectedEmitterHandleIds();
+	EnableEmitters(EmitterHandles);
 }
 
 void FNiagaraSystemViewModel::DisableSelectedEmitters()
@@ -3219,9 +3284,9 @@ void FNiagaraSystemViewModel::UpdateSystemFixedBounds()
 	}
 }
 
-bool FNiagaraSystemViewModel::SupportsPerformanceMode() const
+ENiagaraPerformanceStateScopeMode FNiagaraSystemViewModel::GetPerformanceStateScopeMode() const
 {
-	return System->SupportsStatScopedPerformanceMode();
+	return System->GetPerformanceStateScopeMode();
 }
 
 void FNiagaraSystemViewModel::ClearSystemStats()
@@ -3494,11 +3559,6 @@ void FNiagaraSystemViewModel::RefreshAssetMessages()
 TSharedPtr<FNiagaraOverviewGraphViewModel> FNiagaraSystemViewModel::GetOverviewGraphViewModel() const
 {
 	return OverviewGraphViewModel;
-}
-
-bool FNiagaraSystemViewModel::CanImpactCompileForEdit() const
-{
-	return bSupportCompileForEdit && !bIsForDataProcessingOnly && (EditMode == ENiagaraSystemViewModelEditMode::SystemAsset || EditMode == ENiagaraSystemViewModelEditMode::EmitterAsset);
 }
 
 #undef LOCTEXT_NAMESPACE // NiagaraSystemViewModel

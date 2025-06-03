@@ -8,9 +8,12 @@
 #include "AssetRegistry/CookTagList.h"
 #include "Blueprint/BlueprintSupport.h"
 #include "Cooker/CookDependency.h"
+#include "Cooker/CookEvents.h"
 #include "CoreMinimal.h"
 #include "HAL/FileManager.h"
+#include "Hash/Blake3.h"
 #include "Interfaces/ITargetPlatform.h"
+#include "IO/IoHash.h"
 #include "Logging/StructuredLog.h"
 #include "Misc/AssetRegistryInterface.h"
 #include "Misc/CommandLine.h"
@@ -183,7 +186,12 @@ namespace UE
 			// That global is only meant to be set and read from the game-thread...
 			// otherwise it could interfere with normal operations coming from
 			// other threads like async loading, etc...
-			return GIsSavingPackage && IsInGameThread();
+			// We need to do a volatile read otherwise Clang/LLVM can decide to do
+			// some crazy optim where both GIsSavingPackage and IsInGameThread()
+			// are read into registry and evaluated together instead of going
+			// one after the other like we want to to avoid touching the GIsSavingPackage
+			// value from other threads and causing TSAN warnings.
+			return IsInGameThread() && *(volatile bool*)&GIsSavingPackage;
 		}
 		return InOuter->GetPackage()->HasAnyPackageFlags(PKG_IsSaving);
 	}
@@ -666,9 +674,6 @@ bool IsProceduralSave(bool bIsCooking, const FPackagePath& TargetPackagePath, ui
 void CallPreSave(UObject* Object, FObjectSaveContextData& ObjectSaveContext)
 {
 	SCOPED_SAVETIMER_TEXT(*WriteToString<256>(GetClassTraceScope(Object), TEXTVIEW("_PreSave")));
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-	Object->PreSave(ObjectSaveContext.TargetPlatform);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
 
 	FObjectPreSaveContext ObjectPreSaveContext(ObjectSaveContext);
 	ObjectSaveContext.bBaseClassCalled = false;
@@ -686,25 +691,29 @@ void CallPreSave(UObject* Object, FObjectSaveContextData& ObjectSaveContext)
 	}
 }
 
+#if WITH_EDITOR
+void CallCookEventPlatformCookDependencies(UObject* Object, FObjectSaveContextData& ObjectSaveContext)
+{
+	SCOPED_SAVETIMER_TEXT(*WriteToString<256>(GetClassTraceScope(Object), TEXTVIEW("_PlatformCookDependencies")));
+
+	using namespace UE::Cook;
+	FCookEventContext CookEventContext(ObjectSaveContext);
+	Object->OnCookEvent(ECookEvent::PlatformCookDependencies, CookEventContext);
+}
+#endif
+
 void CallPreSaveRoot(UObject* Object, FObjectSaveContextData& ObjectSaveContext)
 {
 	SCOPED_SAVETIMER_TEXT(*WriteToString<256>(GetClassTraceScope(Object), TEXTVIEW("_PreSave")));
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-	bool bLegacyNeedsCleanup = Object->PreSaveRoot(*ObjectSaveContext.TargetFilename);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
 
 	ObjectSaveContext.bCleanupRequired = false;
 	ObjectSaveContext.Object = Object;
 	Object->PreSaveRoot(FObjectPreSaveRootContext(ObjectSaveContext));
-	ObjectSaveContext.bCleanupRequired |= bLegacyNeedsCleanup;
 }
 
 void CallPostSaveRoot(UObject* Object, FObjectSaveContextData& ObjectSaveContext, bool bNeedsCleanup)
 {
 	SCOPED_SAVETIMER_TEXT(*WriteToString<256>(GetClassTraceScope(Object), TEXTVIEW("_PreSave")));
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-	Object->PostSaveRoot(bNeedsCleanup);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
 
 	ObjectSaveContext.Object = Object;
 	ObjectSaveContext.bCleanupRequired = bNeedsCleanup;
@@ -753,11 +762,12 @@ FAddResaveOnDemandPackage OnAddResaveOnDemandPackage;
 
 } // end namespace UE::SavePackageUtilities
 
-// Constructor/Destructor defined here in cpp rather than header so we can 
-// avoid needing the definition of FCookDependency in the header; it is needed
-// for construct/destruct of TArray<FCookDependency>.
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 FObjectSaveContextData::FObjectSaveContextData() = default;
 FObjectSaveContextData::~FObjectSaveContextData() = default;
+FObjectSaveContextData::FObjectSaveContextData(const FObjectSaveContextData& Other) = default;
+FObjectSaveContextData::FObjectSaveContextData(FObjectSaveContextData&& Other) = default;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 FObjectSaveContextData::FObjectSaveContextData(UPackage* Package, const ITargetPlatform* InTargetPlatform, const TCHAR* InTargetFilename, uint32 InSaveFlags)
 {
@@ -788,7 +798,7 @@ void HarvestCookRuntimeDependencies(FObjectSaveContextData& Data, UObject* Harve
 	// Don't store the input Data on the ArchiveSavePackageData; we just want to harvest the serialized
 	// FSoftObjectPaths, not allow direct writes to its cookdependencies or other data. We only set
 	// ArchiveSavePackageData to provide access to the CookContext.
-	FArchiveCookContext CookContext(PackageBeingSaved, Data.CookType, Data.CookingDLC, Data.TargetPlatform);
+	FArchiveCookContext CookContext(PackageBeingSaved, Data.CookType, Data.CookingDLC, Data.TargetPlatform, Data.CookInfo);
 	FArchiveSavePackageDataBuffer SavePackageData(CookContext);
 
 	FImportExportCollector Collector(HarvestReferencesFrom->GetPackage());
@@ -806,7 +816,7 @@ void HarvestCookRuntimeDependencies(FObjectSaveContextData& Data, UObject* Harve
 			// Ignore native imports; we don't need to mark them for cooking
 			continue;
 		}
-		FSoftObjectPath PackageSoftPath(PackageName, NAME_None, FString());
+		FSoftObjectPath PackageSoftPath(FTopLevelAssetPath(PackageName, NAME_None));
 		Data.CookRuntimeDependencies.Add(MoveTemp(PackageSoftPath));
 	}
 }
@@ -815,7 +825,7 @@ void HarvestCookRuntimeDependencies(FObjectSaveContextData& Data, UObject* Harve
 
 void FObjectPreSaveContext::AddCookBuildDependency(UE::Cook::FCookDependency BuildDependency)
 {
-	Data.CookBuildDependencies.Add(MoveTemp(BuildDependency));
+	Data.BuildResultDependencies.Add(UE::Cook::BuildResult::NAME_Load, MoveTemp(BuildDependency));
 }
 void FObjectPreSaveContext::AddCookRuntimeDependency(FSoftObjectPath RuntimeDependency)
 {
@@ -840,23 +850,43 @@ void FObjectPreSaveContext::RegisterDeterminismHelper(
 	}
 }
 
+bool FObjectSavePackageSerializeContext::IsHarvestingCookDependencies() const
+{
+	return (Data.ObjectSaveContextPhase == EObjectSaveContextPhase::Harvest)
+		| (Data.ObjectSaveContextPhase == EObjectSaveContextPhase::CookDependencyHarvest);
+}
 void FObjectSavePackageSerializeContext::AddCookBuildDependency(UE::Cook::FCookDependency BuildDependency)
 {
-	if (GetPhase() != EObjectSaveContextPhase::Harvest)
+	AddCookLoadDependency(MoveTemp(BuildDependency));
+}
+void FObjectSavePackageSerializeContext::AddCookLoadDependency(UE::Cook::FCookDependency BuildDependency)
+{
+	if (!IsHarvestingCookDependencies())
 	{
 		UE_LOG(LogSavePackage, Error,
-			TEXT("AddCookBuildDependency called when GetPhase() != EObjectSaveContextPhase::Harvest. This is invalid and will be ignored."));
+			TEXT("AddCookLoadDependency called when !IsHarvestingCookDependencies(). This is invalid and will be ignored."));
 		FDebug::DumpStackTraceToLog(ELogVerbosity::Warning);
 		return;
 	}
-	Data.CookBuildDependencies.Add(MoveTemp(BuildDependency));
+	Data.BuildResultDependencies.Add(UE::Cook::BuildResult::NAME_Load, MoveTemp(BuildDependency));
+}
+void FObjectSavePackageSerializeContext::AddCookSaveDependency(UE::Cook::FCookDependency BuildDependency)
+{
+	if (!IsHarvestingCookDependencies())
+	{
+		UE_LOG(LogSavePackage, Error,
+			TEXT("AddCookSaveDependency called when !IsHarvestingCookDependencies(). This is invalid and will be ignored."));
+		FDebug::DumpStackTraceToLog(ELogVerbosity::Warning);
+		return;
+	}
+	Data.BuildResultDependencies.Add(UE::Cook::BuildResult::NAME_Save, MoveTemp(BuildDependency));
 }
 void FObjectSavePackageSerializeContext::AddCookRuntimeDependency(FSoftObjectPath RuntimeDependency)
 {
-	if (GetPhase() != EObjectSaveContextPhase::Harvest)
+	if (!IsHarvestingCookDependencies())
 	{
 		UE_LOG(LogSavePackage, Error,
-			TEXT("AddCookRuntimeDependency called when GetPhase() != EObjectSaveContextPhase::Harvest. This is invalid and will be ignored."));
+			TEXT("AddCookRuntimeDependency called when !IsHarvestingCookDependencies(). This is invalid and will be ignored."));
 		FDebug::DumpStackTraceToLog(ELogVerbosity::Warning);
 		return;
 	}
@@ -893,6 +923,18 @@ void FObjectSavePackageSerializeContext::RegisterDeterminismHelper(
 	{
 		Data.PackageWriter->RegisterDeterminismHelper(Data.Object, DeterminismHelper);
 	}
+}
+
+void FObjectSavePackageSerializeContext::RequestPostSaveSerialization()
+{
+	if (GetPhase() != EObjectSaveContextPhase::Harvest || !IsCooking())
+	{
+		UE_LOG(LogSavePackage, Error,
+			TEXT("RequestPostSaveSerialization called when GetPhase() != EObjectSaveContextPhase::Harvest or !IsCooking(). This is invalid and will be ignored."));
+		FDebug::DumpStackTraceToLog(ELogVerbosity::Error);
+		return;
+	}
+	Data.bRequestPostSaveSerialization = true;
 }
 
 #endif
@@ -1169,843 +1211,46 @@ void FObjectExportSortHelper::SortExports(FLinkerSave* Linker)
 	Algo::Sort(Linker->ExportMap, CompareObjectExports);
 }
 
-FEDLCookChecker::FEDLNodeHash::FEDLNodeHash()
-{
-}
 
-FEDLCookChecker::FEDLNodeHash::FEDLNodeHash(const FEDLNodeHash& Other)
-{
-	bIsNode = Other.bIsNode;
-	if (bIsNode)
-	{
-		Nodes = Other.Nodes;
-	}
-	else
-	{
-		Object = Other.Object;
-	}
-	NodeID = Other.NodeID;
-	ObjectEvent = Other.ObjectEvent;
-}
-
-FEDLCookChecker::FEDLNodeHash::FEDLNodeHash(const TArray<FEDLNodeData>* InNodes, FEDLNodeID InNodeID, EObjectEvent InObjectEvent)
-	: Nodes(InNodes)
-	, NodeID(InNodeID)
-	, bIsNode(true)
-	, ObjectEvent(InObjectEvent)
-{
-}
-
-FEDLCookChecker::FEDLNodeHash::FEDLNodeHash(TObjectPtr<UObject> InObject, EObjectEvent InObjectEvent)
-	: Object(InObject)
-	, bIsNode(false)
-	, ObjectEvent(InObjectEvent)
-{
-}
-
-bool FEDLCookChecker::FEDLNodeHash::operator==(const FEDLNodeHash& Other) const
-{
-	if (ObjectEvent != Other.ObjectEvent)
-	{
-		return false;
-	}
-
-	uint32 LocalNodeID;
-	uint32 OtherNodeID;
-	TObjectPtr<const UObject> LocalObject;
-	TObjectPtr<const UObject> OtherObject;
-	FName LocalName = ObjectNameFirst(*this, LocalNodeID, LocalObject);
-	FName OtherName = ObjectNameFirst(Other, OtherNodeID, OtherObject);
-
-	do
-	{
-		if (LocalName != OtherName)
-		{
-			return false;
-		}
-		LocalName = ObjectNameNext(*this, LocalNodeID, LocalObject);
-		OtherName = ObjectNameNext(Other, OtherNodeID, OtherObject);
-	} while (!LocalName.IsNone() && !OtherName.IsNone());
-	return LocalName.IsNone() == OtherName.IsNone();
-}
-
-FEDLCookChecker::FEDLNodeHash& FEDLCookChecker::FEDLNodeHash::operator=(const FEDLNodeHash& Other)
-{
-	bIsNode = Other.bIsNode;
-	if (bIsNode)
-	{
-		Nodes = Other.Nodes;
-	}
-	else
-	{
-		Object = Other.Object;
-	}
-	NodeID = Other.NodeID;
-	ObjectEvent = Other.ObjectEvent;
-
-	return *this;
-}
-
-uint32 GetTypeHash(const FEDLCookChecker::FEDLNodeHash& A)
-{
-	uint32 Hash = 0;
-
-	uint32 LocalNodeID;
-	TObjectPtr<const UObject> LocalObject;
-	FName LocalName = FEDLCookChecker::FEDLNodeHash::ObjectNameFirst(A, LocalNodeID, LocalObject);
-	do
-	{
-		Hash = HashCombine(Hash, GetTypeHash(LocalName));
-		LocalName = FEDLCookChecker::FEDLNodeHash::ObjectNameNext(A, LocalNodeID, LocalObject);
-	} while (!LocalName.IsNone());
-
-	return (Hash << 1) | (uint32)A.ObjectEvent;
-}
-
-FName FEDLCookChecker::FEDLNodeHash::GetName() const
-{
-	if (bIsNode)
-	{
-		return (*Nodes)[NodeID].Name;
-	}
-	else
-	{
-		return Object.GetFName();
-	}
-}
-
-bool FEDLCookChecker::FEDLNodeHash::TryGetParent(FEDLCookChecker::FEDLNodeHash& Parent) const
-{
-	EObjectEvent ParentObjectEvent = EObjectEvent::Create; // For purposes of parents, which is used only to get the ObjectPath, we always use the Create version of the node as the parent
-	if (bIsNode)
-	{
-		FEDLNodeID ParentID = (*Nodes)[NodeID].ParentID;
-		if (ParentID != NodeIDInvalid)
-		{
-			Parent = FEDLNodeHash(Nodes, ParentID, ParentObjectEvent);
-			return true;
-		}
-	}
-	else
-	{
-		TObjectPtr<UObject> ParentObject = Object.GetOuter();
-		if (ParentObject)
-		{
-			Parent = FEDLNodeHash(ParentObject, ParentObjectEvent);
-			return true;
-		}
-	}
-	return false;
-}
-
-FEDLCookChecker::EObjectEvent FEDLCookChecker::FEDLNodeHash::GetObjectEvent() const
-{
-	return ObjectEvent;
-}
-
-void FEDLCookChecker::FEDLNodeHash::SetNodes(const TArray<FEDLNodeData>* InNodes)
-{
-	if (bIsNode)
-	{
-		Nodes = InNodes;
-	}
-}
-
-FName FEDLCookChecker::FEDLNodeHash::ObjectNameFirst(const FEDLNodeHash& InNode, uint32& OutNodeID,  TObjectPtr<const UObject>& OutObject)
-{
-	if (InNode.bIsNode)
-	{
-		OutNodeID = InNode.NodeID;
-		return (*InNode.Nodes)[OutNodeID].Name;
-	}
-	else
-	{
-		OutObject = InNode.Object;
-		return OutObject.GetFName();
-	}
-}
-
-FName FEDLCookChecker::FEDLNodeHash::ObjectNameNext(const FEDLNodeHash& InNode, uint32& OutNodeID, TObjectPtr<const UObject>& OutObject)
-{
-	if (InNode.bIsNode)
-	{
-		OutNodeID = (*InNode.Nodes)[OutNodeID].ParentID;
-		return OutNodeID != NodeIDInvalid ? (*InNode.Nodes)[OutNodeID].Name : NAME_None;
-	}
-	else
-	{
-		OutObject = OutObject.GetOuter();
-		return OutObject ? OutObject.GetFName() : NAME_None;
-	}
-}
-
-FEDLCookChecker::FEDLNodeData::FEDLNodeData(FEDLNodeID InID, FEDLNodeID InParentID, FName InName, EObjectEvent InObjectEvent)
-	: Name(InName)
-	, ID(InID)
-	, ParentID(InParentID)
-	, ObjectEvent(InObjectEvent)
-	, bIsExport(false)
-{
-}
-
-FEDLCookChecker::FEDLNodeData::FEDLNodeData(FEDLNodeID InID, FEDLNodeID InParentID, FName InName, FEDLNodeData&& Other)
-	: Name(InName)
-	, ID(InID)
-	, ImportingPackagesSorted(MoveTemp(Other.ImportingPackagesSorted))
-	, ParentID(InParentID)
-	, ObjectEvent(Other.ObjectEvent)
-	, bIsExport(Other.bIsExport)
-{
-	// Note that Other Name and ParentID must be unmodified, since they might still be needed for GetHashCode calls from children
-	Other.ImportingPackagesSorted.Empty();
-}
-
-FEDLCookChecker::FEDLNodeHash FEDLCookChecker::FEDLNodeData::GetNodeHash(const FEDLCookChecker& Owner) const
-{
-	return FEDLNodeHash(&Owner.Nodes, ID, ObjectEvent);
-}
-
-FString FEDLCookChecker::FEDLNodeData::ToString(const FEDLCookChecker& Owner) const
-{
-	TStringBuilder<NAME_SIZE> Result;
-	switch (ObjectEvent)
-	{
-	case EObjectEvent::Create:
-		Result << TEXT("Create:");
-		break;
-	case EObjectEvent::Serialize:
-		Result << TEXT("Serialize:");
-		break;
-	default:
-		check(false);
-		break;
-	}
-	AppendPathName(Owner, Result);
-	return FString(Result);
-}
-
-void FEDLCookChecker::FEDLNodeData::AppendPathName(const FEDLCookChecker& Owner, FStringBuilderBase& Result) const
-{
-	if (ParentID != NodeIDInvalid)
-	{
-		const FEDLNodeData& ParentNode = Owner.Nodes[ParentID];
-		ParentNode.AppendPathName(Owner, Result);
-		bool bParentIsOutermost = ParentNode.ParentID == NodeIDInvalid;
-		Result << (bParentIsOutermost ? TEXT(".") : SUBOBJECT_DELIMITER);
-	}
-	Name.AppendString(Result);
-}
-
-FName FEDLCookChecker::FEDLNodeData::GetPackageName(const FEDLCookChecker& Owner) const
-{
-	if (ParentID != NodeIDInvalid)
-	{
-		// @todo ExternalPackages: We need to store ExternalPackage pointers on the Node and return that
-		return Owner.Nodes[ParentID].GetPackageName(Owner);
-	}
-	return Name;
-}
-
-void FEDLCookChecker::FEDLNodeData::Merge(FEDLCookChecker::FEDLNodeData&& Other)
-{
-	check(ObjectEvent == Other.ObjectEvent);
-	bIsExport = bIsExport || Other.bIsExport;
-
-	ImportingPackagesSorted.Append(Other.ImportingPackagesSorted);
-	Algo::Sort(ImportingPackagesSorted, FNameFastLess());
-	ImportingPackagesSorted.SetNum(Algo::Unique(ImportingPackagesSorted), EAllowShrinking::Yes);
-}
-
-FEDLCookCheckerThreadState::FEDLCookCheckerThreadState()
-{
-	Checker.SetActiveIfNeeded();
-
-	FScopeLock CookCheckerInstanceLock(&FEDLCookChecker::CookCheckerInstanceCritical);
-	FEDLCookChecker::CookCheckerInstances.Add(&Checker);
-}
-
-void FEDLCookChecker::SetActiveIfNeeded()
-{
-	bIsActive = !FParse::Param(FCommandLine::Get(), TEXT("DisableEDLCookChecker"));
-}
-
-void FEDLCookChecker::Reset()
-{
-	check(!GIsSavingPackage);
-
-	Nodes.Reset();
-	NodeHashToNodeID.Reset();
-	NodePrereqs.Reset();
-	bIsActive = false;
-}
-
-LLM_DEFINE_TAG(EDLCookChecker);
-
-void FEDLCookChecker::AddImport(TObjectPtr<UObject> Import, UPackage* ImportingPackage)
-{
-	if (bIsActive)
-	{
-		if (!Import->GetOutermost()->HasAnyPackageFlags(PKG_CompiledIn))
-		{
-			LLM_SCOPE_BYTAG(EDLCookChecker);
-			FEDLNodeID NodeId = FindOrAddNode(FEDLNodeHash(Import, EObjectEvent::Serialize));
-			FEDLNodeData& NodeData = Nodes[NodeId];
-			FName ImportingPackageName = ImportingPackage->GetFName();
-			TArray<FName>& Sorted = NodeData.ImportingPackagesSorted;
-			int32 InsertionIndex = Algo::LowerBound(Sorted, ImportingPackageName, FNameFastLess());
-			if (InsertionIndex == Sorted.Num() || Sorted[InsertionIndex] != ImportingPackageName)
-			{
-				Sorted.Insert(ImportingPackageName, InsertionIndex);
-			}
-		}
-	}
-}
-void FEDLCookChecker::AddExport(UObject* Export)
-{
-	if (bIsActive)
-	{
-		LLM_SCOPE_BYTAG(EDLCookChecker);
-		FEDLNodeID SerializeID = FindOrAddNode(FEDLNodeHash(Export, EObjectEvent::Serialize));
-		Nodes[SerializeID].bIsExport = true;
-		FEDLNodeID CreateID = FindOrAddNode(FEDLNodeHash(Export, EObjectEvent::Create));
-		Nodes[CreateID].bIsExport = true;
-		AddDependency(SerializeID, CreateID); // every export must be created before it can be serialized...these arcs are implicit and not listed in any table.
-	}
-}
-
-void FEDLCookChecker::AddArc(UObject* DepObject, bool bDepIsSerialize, UObject* Export, bool bExportIsSerialize)
-{
-	if (bIsActive)
-	{
-		LLM_SCOPE_BYTAG(EDLCookChecker);
-		FEDLNodeID ExportID = FindOrAddNode(FEDLNodeHash(Export, bExportIsSerialize ? EObjectEvent::Serialize : EObjectEvent::Create));
-		FEDLNodeID DepID = FindOrAddNode(FEDLNodeHash(DepObject, bDepIsSerialize ? EObjectEvent::Serialize : EObjectEvent::Create));
-		AddDependency(ExportID, DepID);
-	}
-}
-
-void FEDLCookChecker::AddPackageWithUnknownExports(FName LongPackageName)
-{
-	if (bIsActive)
-	{
-		LLM_SCOPE_BYTAG(EDLCookChecker);
-		PackagesWithUnknownExports.Add(LongPackageName);
-	}
-}
-
-
-void FEDLCookChecker::AddDependency(FEDLNodeID SourceID, FEDLNodeID TargetID)
-{
-	NodePrereqs.Add(SourceID, TargetID);
-}
-
-void FEDLCookChecker::StartSavingEDLCookInfoForVerification()
-{
-	LLM_SCOPE_BYTAG(EDLCookChecker);
-	FScopeLock CookCheckerInstanceLock(&CookCheckerInstanceCritical);
-	for (FEDLCookChecker* Checker : CookCheckerInstances)
-	{
-		Checker->Reset();
-		Checker->SetActiveIfNeeded();
-	}
-}
-
-bool FEDLCookChecker::CheckForCyclesInner(TSet<FEDLNodeID>& Visited, TSet<FEDLNodeID>& Stack, const FEDLNodeID& Visit, FEDLNodeID& FailNode)
-{
-	bool bResult = false;
-	if (Stack.Contains(Visit))
-	{
-		FailNode = Visit;
-		bResult = true;
-	}
-	else
-	{
-		bool bWasAlreadyTested = false;
-		Visited.Add(Visit, &bWasAlreadyTested);
-		if (!bWasAlreadyTested)
-		{
-			Stack.Add(Visit);
-			for (auto It = NodePrereqs.CreateConstKeyIterator(Visit); !bResult && It; ++It)
-			{
-				bResult = CheckForCyclesInner(Visited, Stack, It.Value(), FailNode);
-			}
-			Stack.Remove(Visit);
-		}
-	}
-	UE_CLOG(bResult && Stack.Contains(FailNode), LogSavePackage, Error, TEXT("Cycle Node %s"), *Nodes[Visit].ToString(*this));
-	return bResult;
-}
-
-FEDLCookChecker::FEDLNodeID FEDLCookChecker::FindOrAddNode(const FEDLNodeHash& NodeHash)
-{
-	uint32 TypeHash = GetTypeHash(NodeHash);
-	FEDLNodeID* NodeIDPtr = NodeHashToNodeID.FindByHash(TypeHash, NodeHash);
-	if (NodeIDPtr)
-	{
-		return *NodeIDPtr;
-	}
-
-	FName Name = NodeHash.GetName();
-	FEDLNodeHash ParentHash;
-	FEDLNodeID ParentID = NodeHash.TryGetParent(ParentHash) ? FindOrAddNode(ParentHash) : NodeIDInvalid;
-	FEDLNodeID NodeID = Nodes.Num();
-	FEDLNodeData& NewNodeData = Nodes.Emplace_GetRef(NodeID, ParentID, Name, NodeHash.GetObjectEvent());
-	NodeHashToNodeID.AddByHash(TypeHash, NewNodeData.GetNodeHash(*this), NodeID);
-	return NodeID;
-}
-
-FEDLCookChecker::FEDLNodeID FEDLCookChecker::FindOrAddNode(FEDLNodeData&& NodeData, const FEDLCookChecker& OldOwnerOfNode, FEDLNodeID ParentIDInThis, bool& bNew)
-{
-	// Note that NodeData's Name and ParentID must be unmodified, since they might still be needed for GetHashCode calls from children
-
-	FEDLNodeHash NodeHash = NodeData.GetNodeHash(OldOwnerOfNode);
-	uint32 TypeHash = GetTypeHash(NodeHash);
-	FEDLNodeID* NodeIDPtr = NodeHashToNodeID.FindByHash(TypeHash, NodeHash);
-	if (NodeIDPtr)
-	{
-		bNew = false;
-		return *NodeIDPtr;
-	}
-
-	FEDLNodeID NodeID = Nodes.Num();
-	FEDLNodeData& NewNodeData = Nodes.Emplace_GetRef(NodeID, ParentIDInThis, NodeData.Name, MoveTemp(NodeData));
-	NodeHashToNodeID.AddByHash(TypeHash, NewNodeData.GetNodeHash(*this), NodeID);
-	bNew = true;
-	return NodeID;
-}
-
-FEDLCookChecker::FEDLNodeID FEDLCookChecker::FindNode(const FEDLNodeHash& NodeHash)
-{
-	const FEDLNodeID* NodeIDPtr = NodeHashToNodeID.Find(NodeHash);
-	return NodeIDPtr ? *NodeIDPtr : NodeIDInvalid;
-}
-
-void FEDLCookChecker::Merge(FEDLCookChecker&& Other)
-{
-	if (Nodes.Num() == 0)
-	{
-		Swap(Nodes, Other.Nodes);
-		Swap(NodeHashToNodeID, Other.NodeHashToNodeID);
-		Swap(NodePrereqs, Other.NodePrereqs);
-
-		// Switch the pointers in all of the swapped data to point at this instead of Other
-		for (TPair<FEDLNodeHash, FEDLNodeID>& KVPair : NodeHashToNodeID)
-		{
-			FEDLNodeHash& NodeHash = KVPair.Key;
-			NodeHash.SetNodes(&Nodes);
-		}
-	}
-	else
-	{
-		Other.NodeHashToNodeID.Empty(); // We will be invalidating the data these NodeHashes point to in the Other.Nodes loop, so empty the array now to avoid using it by accident
-
-		TArray<FEDLNodeID> RemapIDs;
-		RemapIDs.Reserve(Other.Nodes.Num());
-		for (FEDLNodeData& NodeData : Other.Nodes)
-		{
-			FEDLNodeID ParentID;
-			if (NodeData.ParentID == NodeIDInvalid)
-			{
-				ParentID = NodeIDInvalid;
-			}
-			else
-			{
-				// Parents should be earlier in the nodes list than children, since we always FindOrAdd the parent (and hence add it to the nodelist) when creating the child.
-				// Since the parent is earlier in the nodes list, we have already transferred it, and its ID in this->Nodes is therefore RemapIDs[Other.ParentID]
-				check(NodeData.ParentID < NodeData.ID);
-				ParentID = RemapIDs[NodeData.ParentID];
-			}
-
-			bool bNew;
-			FEDLNodeID NodeID = FindOrAddNode(MoveTemp(NodeData), Other, ParentID, bNew);
-			if (!bNew)
-			{
-				Nodes[NodeID].Merge(MoveTemp(NodeData));
-			}
-			RemapIDs.Add(NodeID);
-		}
-
-		for (const TPair<FEDLNodeID, FEDLNodeID>& Prereq : Other.NodePrereqs)
-		{
-			FEDLNodeID SourceID = RemapIDs[Prereq.Key];
-			FEDLNodeID TargetID = RemapIDs[Prereq.Value];
-			AddDependency(SourceID, TargetID);
-		}
-
-		Other.NodePrereqs.Empty();
-		Other.Nodes.Empty();
-	}
-
-	if (PackagesWithUnknownExports.Num() == 0)
-	{
-		Swap(PackagesWithUnknownExports, Other.PackagesWithUnknownExports);
-	}
-	else
-	{
-		PackagesWithUnknownExports.Reserve(Other.PackagesWithUnknownExports.Num());
-		for (FName PackageName : Other.PackagesWithUnknownExports)
-		{
-			PackagesWithUnknownExports.Add(PackageName);
-		}
-		Other.PackagesWithUnknownExports.Empty();
-	}
-}
-
-FEDLCookChecker FEDLCookChecker::AccumulateAndClear()
-{
-	FEDLCookChecker Accumulator;
-
-	FScopeLock CookCheckerInstanceLock(&CookCheckerInstanceCritical);
-	for (FEDLCookChecker* Checker : CookCheckerInstances)
-	{
-		if (Checker->bIsActive)
-		{
-			Accumulator.bIsActive = true;
-			Accumulator.Merge(MoveTemp(*Checker));
-			Checker->Reset();
-			Checker->bIsActive = true;
-		}
-	}
-	return Accumulator;
-}
-
-void FEDLCookChecker::Verify(const UE::SavePackageUtilities::FEDLLogRecordCallback& MessageCallback,
-	bool bFullReferencesExpected)
-{
-	check(!GIsSavingPackage);
-	FEDLCookChecker Accumulator = AccumulateAndClear();
-
-	FString SeverityStr;
-	GConfig->GetString(TEXT("CookSettings"), TEXT("CookContentMissingSeverity"), SeverityStr, GEditorIni);
-	ELogVerbosity::Type MissingContentSeverity = ParseLogVerbosityFromString(SeverityStr);
-
-	if (Accumulator.bIsActive)
-	{
-		double StartTime = FPlatformTime::Seconds();
-			
-		if (bFullReferencesExpected)
-		{
-			// imports to things that are not exports...
-			for (const FEDLNodeData& NodeData : Accumulator.Nodes)
-			{
-				if (NodeData.bIsExport)
-				{
-					// The node is an export; imports of it are valid
-					continue;
-				}
-
-				if (Accumulator.PackagesWithUnknownExports.Contains(NodeData.GetPackageName(Accumulator)))
-				{
-					// The node is an object in a package that exists, but for which we do not know the exports
-					// because e.g. it was iteratively skipped in the current cook. Suppress warnings about it
-					continue;
-				}
-
-				// Any imports of this non-exported node are an error; log them all if they exist
-				if (NodeData.ImportingPackagesSorted.IsEmpty())
-				{
-					continue;
-				}
-
-				const FEDLNodeData* NodeDataOfExportPackage = &NodeData;
-				while (NodeDataOfExportPackage->ParentID != NodeIDInvalid)
-				{
-					int32 ParentNodeIndex = static_cast<int32>(NodeDataOfExportPackage->ParentID);
-					check(Accumulator.Nodes.IsValidIndex(ParentNodeIndex));
-					NodeDataOfExportPackage = &Accumulator.Nodes[ParentNodeIndex];
-				}
-
-				const TCHAR* ReasonExportIsMissing = TEXT("");
-				if (NodeDataOfExportPackage->bIsExport)
-				{
-					ReasonExportIsMissing = TEXT("the object was stripped out of the target package when saved");
-				}
-				else
-				{
-					ReasonExportIsMissing = TEXT("the target package was marked NeverCook or is not cookable for the target platform");
-				}
-
-				for (FName PackageName : NodeData.ImportingPackagesSorted)
-				{
-					UE::FLogRecord Record;
-#if !NO_LOGGING
-					Record.SetCategory(LogSavePackage.GetCategoryName());
-#endif
-					Record.SetVerbosity(MissingContentSeverity);
-					Record.SetTime(UE::FLogTime::Now());
-					Record.SetFormat(TEXT("Content is missing from cook. Source package referenced an object in target package but {Reason}.")
-						TEXT("\n\tSource package: {Source}")
-						TEXT("\n\tTarget package: {Target}")
-						TEXT("\n\tReferenced object: {ReferencedObject}"));
-					{
-						FCbWriter Writer;
-						Writer.BeginObject();
-						Writer << "Reason" << ReasonExportIsMissing;
-						Writer << "Source" << WriteToUtf8String<256>(PackageName);
-						Writer << "Target" << WriteToUtf8String<256>(NodeDataOfExportPackage->Name);
-						{
-							TStringBuilder<256> ReferencedObjectStr;
-							NodeData.AppendPathName(Accumulator, ReferencedObjectStr);
-							Writer << "ReferencedObject" << ReferencedObjectStr;
-						}
-						Writer.EndObject();
-						Record.SetFields(Writer.Save().AsObject());
-					}
-					Record.SetFile(__FILE__);
-					Record.SetLine(__LINE__);
-					MessageCallback(MoveTemp(Record));
-				}
-			}
-		}
-
-		// cycles in the dep graph
-		TSet<FEDLNodeID> Visited;
-		TSet<FEDLNodeID> Stack;
-		bool bHadCycle = false;
-		for (const FEDLNodeData& NodeData : Accumulator.Nodes)
-		{
-			if (!NodeData.bIsExport)
-			{
-				continue;
-			}
-			FEDLNodeID FailNode;
-			if (Accumulator.CheckForCyclesInner(Visited, Stack, NodeData.ID, FailNode))
-			{
-				UE_LOG(LogSavePackage, Error, TEXT("----- %s contained a cycle (listed above)."), *Accumulator.Nodes[FailNode].ToString(Accumulator));
-				bHadCycle = true;
-			}
-		}
-		if (bHadCycle)
-		{
-			UE_LOG(LogSavePackage, Fatal, TEXT("EDL dep graph contained a cycle (see errors, above). This is fatal at runtime so it is fatal at cook time."));
-		}
-		UE_LOG(LogSavePackage, Display, TEXT("Took %fs to verify the EDL loading graph."), float(FPlatformTime::Seconds() - StartTime));
-	}
-}
-
-void FEDLCookChecker::MoveToCompactBinaryAndClear(FCbWriter& Writer, bool& bOutHasData)
-{
-	bOutHasData = false;
-	FEDLCookChecker Accumulator = AccumulateAndClear();
-	if (!Accumulator.bIsActive)
-	{
-		return;
-	}
-	if (Accumulator.Nodes.IsEmpty() && Accumulator.NodePrereqs.IsEmpty() && Accumulator.PackagesWithUnknownExports.IsEmpty())
-	{
-		return;
-	}
-	bOutHasData = true;
-
-	Accumulator.WriteToCompactBinary(Writer);
-}
-
-bool FEDLCookChecker::AppendFromCompactBinary(FCbFieldView Field)
-{
-	FEDLCookChecker Instance;
-	if (!Instance.ReadFromCompactBinary(Field))
-	{
-		return false;
-	}
-	FEDLCookChecker& CurrentChecker = FEDLCookCheckerThreadState::Get().Checker;
-	CurrentChecker.Merge(MoveTemp(Instance));
-	return true;
-}
-
-void FEDLCookChecker::WriteToCompactBinary(FCbWriter& Writer)
-{
-	Writer.BeginObject();
-	{
-		Writer.BeginArray("Nodes");
-		for (const FEDLNodeData& Node : Nodes)
-		{
-			Writer << Node.Name;
-			Writer << Node.ImportingPackagesSorted;
-			Writer << Node.ParentID;
-			Writer << static_cast<uint8>(Node.ObjectEvent);
-			Writer << Node.bIsExport;
-		}
-		Writer.EndArray();
-		Writer.BeginArray("NodePrereqs");
-		for (const TPair<FEDLNodeID, FEDLNodeID>& Pair : NodePrereqs)
-		{
-			Writer << static_cast<uint32>(Pair.Key);
-			Writer << static_cast<uint32>(Pair.Value);
-		}
-		Writer.EndArray();
-		Writer.BeginArray("PackagesWithUnknownExports");
-		for (FName PackageName : PackagesWithUnknownExports)
-		{
-			Writer << PackageName;
-		}
-		Writer.EndArray();
-	}
-	Writer.EndObject();
-}
-
-
-bool FEDLCookChecker::ReadFromCompactBinary(FCbFieldView Field)
-{
-	Reset();
-
-	bool bSuccess = false;
-	ON_SCOPE_EXIT
-	{
-		if (!bSuccess)
-		{
-			Reset();
-		}
-	};
-
-	FCbFieldView NodesField = Field["Nodes"];
-	const uint64 NumNodes = NodesField.AsArrayView().Num() / 5;
-	if (NumNodes > MAX_int32)
-	{
-		return false;
-	}
-	Nodes.Reserve(static_cast<int32>(NumNodes));
-	if (NodesField.HasError())
-	{
-		return false;
-	}
-	FCbFieldViewIterator NodeIter = NodesField.CreateViewIterator();
-	while (NodeIter)
-	{
-		FEDLNodeID NodeID = Nodes.Num();
-		FEDLNodeData& Node = Nodes.Emplace_GetRef();
-		Node.ID = NodeID;
-		if (!LoadFromCompactBinary(NodeIter, Node.Name)) { return false; }
-		++NodeIter;
-		if (!LoadFromCompactBinary(NodeIter, Node.ImportingPackagesSorted)) { return false; }
-		++NodeIter;
-		if (!LoadFromCompactBinary(NodeIter, Node.ParentID)) { return false; }
-		++NodeIter;
-		uint8 LocalObjectEvent;
-		if (!LoadFromCompactBinary(NodeIter, LocalObjectEvent)) { return false; }
-		if (LocalObjectEvent > static_cast<uint8>(EObjectEvent::Max)) { return false; }
-		Node.ObjectEvent = static_cast<EObjectEvent>(LocalObjectEvent);
-		++NodeIter;
-		if (!LoadFromCompactBinary(NodeIter, Node.bIsExport)) { return false; }
-		++NodeIter;
-	}
-
-	FCbFieldView PrereqsField = Field["NodePrereqs"];
-	const int64 NumNodePrereqs = PrereqsField.AsArrayView().Num() / 2;
-	if (NumNodePrereqs > MAX_int32)
-	{
-		return false;
-	}
-	NodePrereqs.Reserve(static_cast<int32>(NumNodePrereqs));
-	if (PrereqsField.HasError())
-	{
-		return false;
-	}
-	FCbFieldViewIterator PrereqsIter = PrereqsField.CreateViewIterator();
-	while (PrereqsIter)
-	{
-		uint32 Key;
-		uint32 Value;
-		if (!LoadFromCompactBinary(PrereqsIter, Key)) { return false; }
-		++PrereqsIter;
-		if (!LoadFromCompactBinary(PrereqsIter, Value)) { return false; }
-		++PrereqsIter;
-		NodePrereqs.Add(static_cast<FEDLNodeID>(Key), static_cast<FEDLNodeID>(Value));
-	}
-
-	FCbFieldView PackagesWithUnknownExportsField = Field["PackagesWithUnknownExports"];
-	const int64 NumPackagesWithUnknownExports = PackagesWithUnknownExportsField.AsArrayView().Num();
-	if (NumPackagesWithUnknownExports > MAX_int32)
-	{
-		return false;
-	}
-	PackagesWithUnknownExports.Reserve(static_cast<int32>(NumPackagesWithUnknownExports));
-	if (PackagesWithUnknownExportsField.HasError())
-	{
-		return false;
-	}
-	for (FCbFieldView PackageNameField : PackagesWithUnknownExportsField)
-	{
-		FName PackageName;
-		if (!LoadFromCompactBinary(PackageNameField, PackageName))
-		{
-			return false;
-		}
-		PackagesWithUnknownExports.Add(PackageName);
-	}
-
-	for (const FEDLNodeData& Node : Nodes)
-	{
-		NodeHashToNodeID.Add(Node.GetNodeHash(*this), Node.ID);
-	}
-	bIsActive = !Nodes.IsEmpty() || !NodePrereqs.IsEmpty() || !PackagesWithUnknownExports.IsEmpty();
-
-	bSuccess = true;
-	return true;
-}
-
-FCriticalSection FEDLCookChecker::CookCheckerInstanceCritical;
-TArray<FEDLCookChecker*> FEDLCookChecker::CookCheckerInstances;
 
 namespace UE::SavePackageUtilities
 {
 
 void StartSavingEDLCookInfoForVerification()
 {
-	LLM_SCOPE_BYTAG(EDLCookChecker);
-	FEDLCookChecker::StartSavingEDLCookInfoForVerification();
 }
 
 void VerifyEDLCookInfo(bool bFullReferencesExpected)
 {
-	VerifyEDLCookInfo([](UE::FLogRecord&& Record)
-		{
-#if !NO_LOGGING
-			DispatchDynamicLogRecord(Record);
-#endif
-		}, bFullReferencesExpected);
 }
 
 void VerifyEDLCookInfo(const UE::SavePackageUtilities::FEDLMessageCallback& MessageCallback,
 	bool bFullReferencesExpected)
 {
-	VerifyEDLCookInfo([&MessageCallback](FLogRecord&& Record)
-		{
-			TStringBuilder<256> Message;
-			Record.FormatMessageTo(Message);
-			MessageCallback(Record.GetVerbosity(), Message.ToView());
-		}, bFullReferencesExpected);
 }
 
 void VerifyEDLCookInfo(const UE::SavePackageUtilities::FEDLLogRecordCallback& MessageCallback,
 	bool bFullReferencesExpected)
 {
-	LLM_SCOPE_BYTAG(EDLCookChecker);
-	FEDLCookChecker::Verify(MessageCallback, bFullReferencesExpected);
 }
 
 void EDLCookInfoAddIterativelySkippedPackage(FName LongPackageName)
 {
-	LLM_SCOPE_BYTAG(EDLCookChecker);
-	FEDLCookCheckerThreadState::Get().AddPackageWithUnknownExports(LongPackageName);
 }
 
 void EDLCookInfoMoveToCompactBinaryAndClear(FCbWriter& Writer, bool& bOutHasData)
 {
-	LLM_SCOPE_BYTAG(EDLCookChecker);
-	FEDLCookChecker::MoveToCompactBinaryAndClear(Writer, bOutHasData);
+	bOutHasData = false;
 }
 
 void EDLCookInfoMoveToCompactBinaryAndClear(FCbWriter& Writer, bool& bOutHasData, FName PackageName)
 {
-	// For simplicity, instead of sending only information related to the given Package, we send all data.
-	LLM_SCOPE_BYTAG(EDLCookChecker);
-	FEDLCookChecker::MoveToCompactBinaryAndClear(Writer, bOutHasData);
+	bOutHasData = false;
 }
 
 bool EDLCookInfoAppendFromCompactBinary(FCbFieldView Field)
 {
-	LLM_SCOPE_BYTAG(EDLCookChecker);
-	return FEDLCookChecker::AppendFromCompactBinary(Field);
+	return false;
 }
 
 }
@@ -2322,6 +1567,40 @@ ESavePackageResult CreatePayloadSidecarFile(FLinkerSave& Linker, const FPackageP
 	return ESavePackageResult::Success;
 }
 
+void SaveMetaData(UPackage* InOuter, FLinkerSave* Linker, FStructuredArchive::FRecord Record)
+{
+	Linker->Summary.MetaDataOffset = (int32)Linker->Tell();
+
+#if WITH_METADATA
+	FStructuredArchive::FRecord MetaDataRecord = Record.EnterRecord(TEXT("MetaData"));
+
+	FMetaData& PackageMetaData = InOuter->GetMetaData();
+	{
+		int32 NumObjectMetaDataMap = PackageMetaData.ObjectMetaDataMap.Num();
+		MetaDataRecord << SA_VALUE(TEXT("NumObjectMetaDataMap"), NumObjectMetaDataMap);
+
+		int32 NumRootMetaDataMap = PackageMetaData.RootMetaDataMap.Num();
+		MetaDataRecord << SA_VALUE(TEXT("NumRootMetaDataMap"), NumRootMetaDataMap);
+
+		{
+			FStructuredArchive::FStream ObjectMetaDataMapStream = MetaDataRecord.EnterStream(TEXT("ObjectMetaDataMap"));
+			for (TPair<FSoftObjectPath, TMap<FName, FString>>& ObjectMetaData : PackageMetaData.ObjectMetaDataMap)
+			{
+				ObjectMetaDataMapStream.EnterElement() << ObjectMetaData;
+			}
+		}
+
+		{
+			FStructuredArchive::FStream RootMetaDataMapStream = MetaDataRecord.EnterStream(TEXT("RootMetaDataMap"));
+			for (TPair<FName, FString>& RootMetaData : PackageMetaData.RootMetaDataMap)
+			{
+				RootMetaDataMapStream.EnterElement() << RootMetaData;
+			}
+		}
+	}
+#endif
+}
+
 void SaveWorldLevelInfo(UPackage* InOuter, FLinkerSave* Linker, FStructuredArchive::FRecord Record)
 {
 	Linker->Summary.WorldTileInfoDataOffset = 0;
@@ -2331,6 +1610,19 @@ void SaveWorldLevelInfo(UPackage* InOuter, FLinkerSave* Linker, FStructuredArchi
 		Linker->Summary.WorldTileInfoDataOffset = (int32)Linker->Tell();
 		Record << SA_VALUE(TEXT("WorldLevelInfo"), *WorldTileInfo);
 	}
+}
+
+bool TryHashFile(FStringView Filename, FIoHash& OutHash, int64 Offset, int64 Size)
+{
+	FBlake3 Builder;
+	if (!TryHashFile(Filename, Builder, Offset, Size))
+	{
+		OutHash = FIoHash::Zero;
+		return false;
+	}
+
+	OutHash = FIoHash(Builder.Finalize());
+	return true;
 }
 
 } // end namespace UE::SavePackageUtilities
@@ -2392,7 +1684,7 @@ void WritePackageData(FStructuredArchiveRecord& ParentRecord, bool bIsCooking, c
 	if (TargetPlatform)
 	{
 		FArchiveCookContext CookContext(const_cast<UPackage*>(Package), UE::Cook::ECookType::Unknown,
-			UE::Cook::ECookingDLC::Unknown, TargetPlatform);
+			UE::Cook::ECookingDLC::Unknown, TargetPlatform, nullptr /* CookInfo */);
 		WritePackageData(ParentRecord, &CookContext, Package, Linker, ImportsUsedInGame, SoftPackagesUsedInGame,
 			OutAssetDatas, true /* bProceduralSave */);
 	}

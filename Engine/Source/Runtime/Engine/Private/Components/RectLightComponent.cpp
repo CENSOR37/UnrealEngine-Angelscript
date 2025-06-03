@@ -7,6 +7,7 @@
 #include "Components/RectLightComponent.h"
 #include "SceneInterface.h"
 #include "UObject/ConstructorHelpers.h"
+#include "UObject/FortniteMainBranchObjectVersion.h"
 #include "Engine/Texture2D.h"
 #include "RectLightSceneProxy.h"
 #include "SceneView.h"
@@ -85,7 +86,6 @@ void CalculateRectLightBarnCorners(float SourceWidth, float SourceHeight, float 
 
 URectLightComponent::URectLightComponent(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
-	, RayTracingData(new FRectLightRayTracingData())
 {
 #if WITH_EDITORONLY_DATA
 	if (!IsRunningCommandlet())
@@ -103,10 +103,11 @@ URectLightComponent::URectLightComponent(const FObjectInitializer& ObjectInitial
 	SourceWidth = 64.0f;
 	SourceHeight = 64.0f;
 	SourceTexture = nullptr;
+	SourceTextureOffset = FVector2f(0.0f, 0.0f);
+	SourceTextureScale = FVector2f(1.0f, 1.0f);
 	BarnDoorAngle = GetRectLightBarnDoorMaxAngle();
 	BarnDoorLength = 20.0f;
 	LightFunctionConeAngle = 0.0f;
-	// RayTracingData will be initialised on the render thread.
 }
 
 FLightSceneProxy* URectLightComponent::CreateSceneProxy() const
@@ -121,7 +122,7 @@ void URectLightComponent::SetSourceTexture(UTexture* NewValue)
 	{
 		SourceTexture = NewValue;
 
-		// This will trigger a recreation of the LightSceneProxy and update RayTracingData accordingly if the texture has changed.
+		// This will trigger a recreation of the LightSceneProxy
 		MarkRenderStateDirty();
 	}
 }
@@ -173,7 +174,12 @@ float URectLightComponent::ComputeLightBrightness() const
 
 	if (IntensityUnits == ELightUnits::Candelas)
 	{
-		LightBrightness *= (100.f * 100.f); // Conversion from cm2 to m2
+		LightBrightness *= (100.f * 100.f); // Conversion from m2 to cm2
+	}
+	else if (IntensityUnits == ELightUnits::Nits)
+	{
+		const float AreaInCm2 = SourceWidth * SourceHeight;
+		LightBrightness *= AreaInCm2;
 	}
 	else if (IntensityUnits == ELightUnits::Lumens)
 	{
@@ -181,7 +187,18 @@ float URectLightComponent::ComputeLightBrightness() const
 	}
 	else if (IntensityUnits == ELightUnits::EV)
 	{
-		LightBrightness *= (100.f * 100.f) * EV100ToLuminance(LightBrightness);
+		if (bLightRequiresBrokenEVMath)
+		{
+			// The code below is a typo, but to preserve legacy content, we need to maintain it so that old scenes
+			// keep working even in cases with blueprint logic, sequencer animations, etc ... which cannot be fixed
+			// trivially via serialization.
+			LightBrightness *= EV100ToLuminance(LightBrightness) * (100.f * 100.f);
+		}
+		else
+		{
+			// This is the correct formula
+			LightBrightness = EV100ToLuminance(LightBrightness) * (100.f * 100.f);
+		}
 	}
 	else
 	{
@@ -197,6 +214,11 @@ void URectLightComponent::SetLightBrightness(float InBrightness)
 	if (IntensityUnits == ELightUnits::Candelas)
 	{
 		Super::SetLightBrightness(InBrightness / (100.f * 100.f)); // Conversion from cm2 to m2
+	}
+	else if (IntensityUnits == ELightUnits::Nits)
+	{
+		const float AreaInCm2 = SourceWidth * SourceHeight;
+		Super::SetLightBrightness(InBrightness / AreaInCm2);
 	}
 	else if (IntensityUnits == ELightUnits::Lumens)
 	{
@@ -257,13 +279,6 @@ float URectLightComponent::GetUniformPenumbraSize() const
 
 void URectLightComponent::BeginDestroy()
 {
-	FRectLightRayTracingData* DeletedRenderData = RayTracingData;
-	RayTracingData = nullptr;
-	ENQUEUE_RENDER_COMMAND(DeleteBuildRectLightMipTree)(
-		[DeletedRenderData](FRHICommandListImmediate& RHICmdList)
-	{
-		delete DeletedRenderData;
-	});
 	Super::BeginDestroy();
 }
 
@@ -282,15 +297,42 @@ void URectLightComponent::PostEditChangeProperty(FPropertyChangedEvent& Property
 }
 #endif // WITH_EDITOR
 
+
+void URectLightComponent::Serialize(FArchive& Ar)
+{
+	Ar.UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID);
+
+	Super::Serialize(Ar);
+
+	if (Ar.IsLoading() && Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::RectLightFixedEVUnitConversion)
+	{
+		// Before this version, the lights contained a subtly wrong interpretation of EV units (see ComputeLightBrighness() above). To preserve
+		// backwards compatibility, we cannot simply change the intensity here (as it would not address other way the intensity can be set such
+		// as from blueprints, sequencer, etc ...). Instead, make sure that older lights that come in with EV units just apply the old formula.
+		// Limit this fix to lights with units that were explicitly configured to use EV so that older lights will get the correct behavior if
+		// their units are changed later. Technically a light that is saved on disk in one unit and dynamically changed to EV in blueprint code
+		// will be broken, but this seems like a rare enough case and minimizing the number of files that have this workaround boolean set is
+		// preferable.
+		if (IntensityUnits == ELightUnits::EV)
+		{
+			bLightRequiresBrokenEVMath = true;
+		}
+	}
+}
+
 FRectLightSceneProxy::FRectLightSceneProxy(const URectLightComponent* Component)
 	: FLocalLightSceneProxy(Component)
 	, SourceWidth(Component->SourceWidth)
 	, SourceHeight(Component->SourceHeight)
 	, BarnDoorAngle(FMath::Clamp(Component->BarnDoorAngle, 0.f, GetRectLightBarnDoorMaxAngle()))
 	, BarnDoorLength(FMath::Max(0.1f, Component->BarnDoorLength))
-	, RayTracingData(Component->RayTracingData)
 	, SourceTexture(Component->SourceTexture)
 	, LightFunctionConeAngleTangent(Component->LightFunctionConeAngle > 0 ? FMath::Tan(FMath::Clamp(Component->LightFunctionConeAngle, 0.0f, 89.0f) * (float)UE_PI / 180.0f) : 0.0f)
+	, SourceTextureScaleOffset(FVector4f(
+	  FMath::Clamp(Component->SourceTextureScale.X, 0.f, 1.f), 
+	  FMath::Clamp(Component->SourceTextureScale.Y, 0.f, 1.f), 
+	  FMath::Clamp(Component->SourceTextureOffset.X, 0.f, 1.f), 
+	  FMath::Clamp(Component->SourceTextureOffset.Y, 0.f, 1.f)))
 {
 	RectAtlasId = ~0u;
 }

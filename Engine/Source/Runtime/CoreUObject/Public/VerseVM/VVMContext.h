@@ -34,6 +34,9 @@ struct FHandshakeContext;
 struct FStopRequest;
 struct FHardHandshakeContext;
 struct VValue;
+struct VFailureContext;
+
+enum class ERuntimeDiagnostic : uint16_t;
 
 template <typename T>
 struct TWriteBarrier;
@@ -117,6 +120,17 @@ struct FContext
 	{
 		GetImpl()->SetIsInManuallyEmptyStack(bInIsInManuallyEmptyStack);
 	}
+
+	static void AttachedDebugger()
+	{
+		FContextImpl::AttachedDebugger();
+	}
+	static void DetachedDebugger()
+	{
+		FContextImpl::DetachedDebugger();
+	}
+
+	COREUOBJECT_API void RaiseVerseRuntimeError(const Verse::ERuntimeDiagnostic Diagnostic, const FText& ErrorMsg);
 
 protected:
 	friend class FHeap; // FHeap should try to use FContext API whenever possible, but sometimes it isn't practical.
@@ -312,6 +326,28 @@ struct FIOContextScope
 	FIOContext Context;
 };
 
+class FPackageScope
+{
+	friend struct FAccessContext;
+
+	FContextImpl* Impl;
+	VPackage* OldPackage;
+
+	FPackageScope(FContextImpl* InImpl, VPackage* Package)
+		: Impl(InImpl)
+		, OldPackage(Impl->SetCurrentPackage(Package))
+	{
+	}
+
+public:
+	FPackageScope(const FPackageScope&) = delete;
+	FPackageScope(FPackageScope&&) = delete;
+	FPackageScope& operator=(const FPackageScope&) = delete;
+	FPackageScope& operator=(FPackageScope&&) = delete;
+
+	~FPackageScope() { Impl->SetCurrentPackage(OldPackage); }
+};
+
 // Our barriers need to be able to run without being passed an FAccessContext in some cases, like copy constructors and operator=.
 struct FAccessContextPromise
 {
@@ -420,25 +456,37 @@ struct FAccessContext : FContext
 		GetImpl()->SetCurrentTransaction(Transaction);
 	}
 
-	const FNativeContext& NativeContext() const
+	const FNativeFrame* NativeFrame() const
 	{
-		return GetImpl()->NativeContext();
+		return GetImpl()->NativeFrame();
 	}
 
 	// Run the functor in the same transaction with the given native context stashed in this context
 	// TFunctor is ()->void
 	template <typename TFunctor>
-	void RunInNativeContext(VFailureContext* FailureContext, VTask* Task, const TFunctor& F)
+	void PushNativeFrame(VFailureContext* FailureContext, const VNativeFunction* Callee, const FOp* PC, VFrame* Frame, VTask* Task, const TFunctor& F)
 	{
-		GetImpl()->RunInNativeContext(FailureContext, Task, F);
+		GetImpl()->PushNativeFrame(FailureContext, Callee, PC, Frame, Task, F);
 	}
 
-	// Run the functor in a new transaction with a fresh native context (i.e. new failure context) stashed in this context
-	// TFunctor is ()->void
-	template <typename TFunctor>
-	void TransactInNewNativeContext(const TFunctor& F)
+	[[nodiscard]] FPackageScope SetCurrentPackage(VPackage* Package)
 	{
-		GetImpl()->TransactInNewNativeContext(F);
+		return FPackageScope(GetImpl(), Package);
+	}
+
+	VPackage* GetCurrentPackage()
+	{
+		return GetImpl()->GetCurrentPackage();
+	}
+
+	void RecordCell(VCell* Cell)
+	{
+		GetImpl()->RecordCell(Cell);
+	}
+
+	VPackage* PackageForCell(VCell* Cell)
+	{
+		return GetImpl()->PackageForCell(Cell);
 	}
 
 protected:
@@ -527,14 +575,44 @@ struct FRunningContext : FAccessContext
 		return FIOContext(*this);
 	}
 
-	void CheckForHandshake() const
+	template <typename IfDebuggerOrProfilerCallback>
+	void CheckForHandshake(IfDebuggerOrProfilerCallback Callback) const
 	{
 		CheckInvariants();
-		GetImpl()->CheckForHandshake();
+		GetImpl()->CheckForHandshake(Callback);
+	}
+
+	void CheckForHandshake() const
+	{
+		CheckForHandshake([] {});
+	}
+
+	// API for non-mutator threads to request runtime errors
+	void RequestRuntimeError() { GetImpl()->RequestRuntimeError(); }
+	void ClearRuntimeErrorRequest() { GetImpl()->ClearRuntimeErrorRequest(); }
+	bool IsRuntimeErrorRequested() { return GetImpl()->IsRuntimeErrorRequested(); }
+
+	template <typename TFunctor>
+	bool EnterVM(TFunctor F) { return EnterVM_Internal(F, EEnterVMMode::Auto); }
+
+	// Creates a new transaction and ensure a new matching failure context is created to match
+	template <typename TFunctor>
+	bool TransactThenEnterVM(TFunctor F)
+	{
+		bool bResult = false;
+		AutoRTFM::TransactThenOpen([&] {
+			bResult = EnterVM_Internal(F, EEnterVMMode::NewTransaction);
+		});
+		return bResult;
 	}
 
 private:
 	friend struct FIOContext;
+
+	// The entry point that all `C++` calls into Verse should go through
+	// Returns false if a runtime error occured
+	template <typename TFunctor>
+	bool EnterVM_Internal(TFunctor F, EEnterVMMode Mode);
 
 	FRunningContext(const FIOContext& Other)
 		: FAccessContext(Other.GetImpl(), EIsInHandshake::No)
@@ -564,6 +642,11 @@ protected:
 	}
 };
 
+struct FAllocationContextPromise
+{
+	FAllocationContextPromise() = default;
+};
+
 // Having an allocation context means:
 //
 // - You can access the heap.
@@ -583,6 +666,12 @@ struct FAllocationContext : FAccessContext
 	}
 	FAllocationContext(const FRunningContext& Other)
 		: FAccessContext(Other)
+	{
+		CheckAllocationInvariants();
+	}
+
+	FAllocationContext(const FAllocationContextPromise& Promise)
+		: FAllocationContext(FContextImpl::GetCurrentImpl(), EIsInHandshake::No)
 	{
 		CheckAllocationInvariants();
 	}
@@ -676,6 +765,11 @@ struct FHandshakeContext : FAccessContext
 	FHandshakeContext(const FHandshakeContext& Other) = default;
 	COREUOBJECT_API FStopRequest RequestStop() const;
 
+	void MarkConservativeStack() const
+	{
+		GetImpl()->MarkConservativeStack();
+	}
+
 	void MarkReferencedCells() const
 	{
 		GetImpl()->MarkReferencedCells();
@@ -735,24 +829,18 @@ inline FRunningContext FIOContext::AcquireAccessForManualStackScanning()
 }
 
 template <typename TFunctor>
-void FContextImpl::RunInNativeContext(VFailureContext* FailureContext, VTask* Task, const TFunctor& F)
+void FContextImpl::PushNativeFrame(VFailureContext* FailureContext, const VNativeFunction* Callee, const FOp* PC, VFrame* Frame, VTask* Task, const TFunctor& F)
 {
 	check(!AutoRTFM::IsClosed()); // This is meant to be run in the open
-
-	TGuardValue<FNativeContext> NativeContextGuard(_NativeContext, {FailureContext, Task});
+	FNativeFrame NativeContext{
+		.FailureContext = FailureContext,
+		.Task = Task,
+		.Callee = Callee,
+		.CallerPC = PC,
+		.CallerFrame = Frame,
+		.PreviousNativeFrame = _NativeFrame};
+	TGuardValue<FNativeFrame*> NativeFrameGuard(_NativeFrame, &NativeContext);
 	F();
-}
-
-template <typename TFunctor>
-void FContextImpl::TransactInNewNativeContext(const TFunctor& F)
-{
-	AutoRTFM::TransactThenOpen([&] {
-		TGuardValue<FNativeContext> NativeContextGuard(_NativeContext, MakeNewNativeContext());
-		FRunningContext Context(this, EIsInHandshake::No);
-		_NativeContext.Start(Context);
-		F();
-		_NativeContext.Commit(Context);
-	});
 }
 
 } // namespace Verse

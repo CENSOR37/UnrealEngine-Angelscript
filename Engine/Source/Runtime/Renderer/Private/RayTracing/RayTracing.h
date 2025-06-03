@@ -17,6 +17,7 @@ class FScene;
 class FViewInfo;
 class FViewFamilyInfo;
 class FGlobalDynamicReadBuffer;
+struct FSceneRenderUpdateInputs;
 
 // Settings controlling ray tracing instance caching
 namespace RayTracing
@@ -24,6 +25,8 @@ namespace RayTracing
 	struct FSceneOptions
 	{
 		bool bTranslucentGeometry = true;
+		bool bIncludeSky = true;
+		bool bLightingChannelsUsingAHS = true;
 
 		FSceneOptions(
 			const FScene& Scene,
@@ -40,7 +43,7 @@ namespace RayTracing
 {
 	struct FGatherInstancesTaskData;
 
-	void OnRenderBegin(FScene& Scene, TArray<FViewInfo>& Views, const FViewFamilyInfo& ViewFamily);
+	void OnRenderBegin(const FSceneRenderUpdateInputs& SceneUpdateInputs);
 
 	FGatherInstancesTaskData* CreateGatherInstancesTaskData(
 		FSceneRenderingBulkObjectAllocator& InAllocator,
@@ -50,7 +53,9 @@ namespace RayTracing
 		EDiffuseIndirectMethod DiffuseIndirectMethod,
 		EReflectionsMethod ReflectionsMethod);
 	
-	void BeginGatherInstances(FGatherInstancesTaskData& TaskData, UE::Tasks::FTask FrustumCullTask);
+	void BeginGatherInstances(FRDGBuilder& GraphBuilder, FGatherInstancesTaskData& TaskData, UE::Tasks::FTask FrustumCullTask);
+
+	void BeginGatherDynamicRayTracingInstances(FGatherInstancesTaskData& TaskData);
 
 	// Fills RayTracingScene instance list for the given View and adds relevant ray tracing data to the view. Does not reset previous scene contents.
 	// This function must run on render thread

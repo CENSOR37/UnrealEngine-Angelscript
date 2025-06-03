@@ -16,6 +16,7 @@ class IOptimusPathResolver;
 class IPersonaPreviewScene;
 class IPersonaToolkit;
 class IPersonaViewport;
+class SFindInDeformer;
 class SGraphEditor;
 class SOptimusEditorViewport;
 class SOptimusGraphTitleBar;
@@ -33,6 +34,7 @@ enum class EOptimusGlobalNotifyType;
 struct FGraphAppearanceInfo;
 struct FOptimusCompilerDiagnostic;
 enum class EOptimusGraphNotifyType;
+class FSlateRect;
 
 
 class FOptimusEditor :
@@ -110,6 +112,7 @@ private:
 	// ----------------------------------------------------------------------------------------
 	// Editor commands
 	void Compile();
+	void ZoomToFitGraph();
 
 	bool CanCompile() const;
 
@@ -167,6 +170,10 @@ private:
 	
 	void ConvertToSubGraph();
 	bool CanConvertToSubGraph() const;
+
+	void OnCreateComment();
+
+	void OnFindInDeformer();
 	
 	// ----------------------------------------------------------------------------------------
 	// Graph event listeners
@@ -174,7 +181,7 @@ private:
 	void OnNodeDoubleClicked(class UEdGraphNode* Node);
 	void OnNodeTitleCommitted(const FText& NewText, ETextCommit::Type CommitInfo, UEdGraphNode* NodeBeingChanged);
 	bool OnVerifyNodeTextCommit(const FText& NewText, UEdGraphNode* NodeBeingChanged, FText& OutErrorMessage);
-	FReply OnSpawnGraphNodeByShortcut(FInputChord InChord, const FVector2D& InPosition, UEdGraph* InGraph);
+	FReply OnSpawnGraphNodeByShortcut(FInputChord InChord, const FVector2f& InPosition, UEdGraph* InGraph);
 
 public:
 	// ----------------------------------------------------------------------------------------
@@ -211,6 +218,11 @@ public:
 	// KILL ME
 	TSharedPtr<SGraphEditor> GetGraphEditorWidget() const { return GraphEditorWidget; }
 
+	// @TODO: Remove below if above gets removed
+	TSharedPtr<SFindInDeformer> GetFindResultsWidget() const { return FindResults; }
+
+	bool GetBoundsForSelectedNodes(FSlateRect& Rect);
+	
 private:
 	void CreateMessageLog();
 	void HandleMessageTokenClicked(const TSharedRef<class IMessageToken>& InMessageToken);
@@ -245,6 +257,7 @@ private:
 	
 	// -- Widgets
 	TSharedPtr<IPersonaViewport> ViewportWidget;
+	TSharedPtr<SFindInDeformer> FindResults;
 	TSharedPtr<SGraphEditor> GraphEditorWidget;
 	TSharedPtr<IDetailsView> PropertyDetailsWidget;
 	TSharedPtr<IDetailsView> PreviewDetailsWidget;

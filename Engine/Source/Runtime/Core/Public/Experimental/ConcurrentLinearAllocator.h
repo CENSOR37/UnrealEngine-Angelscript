@@ -1,92 +1,59 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
+
 #include <atomic>
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif
-#include "HAL/MallocAnsi.h"
+#include <type_traits>
+
 #include "HAL/UnrealMemory.h"
 #include "HAL/LowLevelMemTracker.h"
-#include "ProfilingDebugging/MemoryTrace.h"
+#include "HAL/MallocBinnedCommon.h"
 #include "Templates/UniquePtr.h"
 #include "Templates/UnrealTypeTraits.h"
 #include "Containers/LockFreeFixedSizeAllocator.h"
 #include "Misc/MemStack.h"
 
-#ifdef USE_MALLOC_BINNED3
-#if USE_MALLOC_BINNED3
-#define SUPPORTS_VERY_LARGE_ALIGNMENTS 0
-#else
-#define SUPPORTS_VERY_LARGE_ALIGNMENTS 1
-#endif
-#else
-#define SUPPORTS_VERY_LARGE_ALIGNMENTS 1
-#endif
-
 #if PLATFORM_HAS_ASAN_INCLUDE
-#include <sanitizer/asan_interface.h>
-#if defined(__SANITIZE_ADDRESS__)
-#define IS_ASAN_ENABLED 1
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer)
-#define IS_ASAN_ENABLED 1
+#	include <sanitizer/asan_interface.h>
+#	if defined(__SANITIZE_ADDRESS__)
+#		define IS_ASAN_ENABLED 1
+#	elif defined(__has_feature)
+#		if __has_feature(address_sanitizer)
+#			define IS_ASAN_ENABLED 1
+#		else
+#			define IS_ASAN_ENABLED 0
+#		endif
+#	else
+#		define IS_ASAN_ENABLED 0
+#	endif
 #else
-#define IS_ASAN_ENABLED 0
-#endif
-#else
-#define IS_ASAN_ENABLED 0
-#endif
-#else
-#define ASAN_POISON_MEMORY_REGION(addr, size) ((void)(addr), (void)(size))
-#define ASAN_UNPOISON_MEMORY_REGION(addr, size) ((void)(addr), (void)(size))
-#define IS_ASAN_ENABLED 0
+#	define ASAN_POISON_MEMORY_REGION(addr, size) ((void)(addr), (void)(size))
+#	define ASAN_UNPOISON_MEMORY_REGION(addr, size) ((void)(addr), (void)(size))
+#	define IS_ASAN_ENABLED 0
 #endif
 
-struct FOsAllocator
-{
-	static constexpr bool SupportsAlignment = false;
 
-	// Indicates whether memory is acquired from the same source as used by FMalloc i.e. FMemory/FPlatformMemory::BaseAllocator().
-	// It's needed so that ConcurrentLinearAllocator could correctly account for this memory in the memory stats and tracking systems.
-	// It is 'true' by default, which is suitable for most implementations. However, if you create a custom allocator that
-	// acquires memory in a different way e.g. directly from the OS using FPlatformMemory::BinnedAllocFromOS, then you
-	// should set this variable to 'false'.
-	static constexpr bool UsesFMalloc = true;
-
-	CORE_API static void* Malloc(SIZE_T Size, uint32 Alignment);
-	CORE_API static void Free(void* Pointer, SIZE_T Size);
-};
-
-#if PLATFORM_USES_ANSI_MALLOC
-struct FAlignedAllocatorInternal
+struct FAlignedAllocator
 {
 	static constexpr bool SupportsAlignment = true;
 	static constexpr bool UsesFMalloc       = true;
+	static constexpr uint32 MaxAlignment	= UE_MBC_MAX_SMALL_POOL_ALIGNMENT;
 
 	FORCEINLINE static void* Malloc(SIZE_T Size, uint32 Alignment)
 	{
-		void* Pointer = AnsiMalloc(Size, Alignment);
-#if DO_CHECK
-		check(IsAligned(Pointer, Alignment));
-#endif
-		MemoryTrace_Alloc(uint64(Pointer), Size, Alignment, EMemoryTraceRootHeap::SystemMemory);
-		return Pointer;
+		return FMemory::Malloc(Size, Alignment);
 	}
 
 	FORCEINLINE static void Free(void* Pointer, SIZE_T Size)
 	{
-		MemoryTrace_Free(uint64(Pointer), EMemoryTraceRootHeap::SystemMemory);
-		return AnsiFree(Pointer);
+		FMemory::Free(Pointer);
 	}
 };
 
-using FAlignedAllocator = FAlignedAllocatorInternal;
-#else // #if PLATFORM_USES_ANSI_MALLOC
-using FAlignedAllocator = FOsAllocator;
-#endif // #else // #if PLATFORM_USES_ANSI_MALLOC
+UE_DEPRECATED(5.6, "FOsAllocator is deprecated, use FAlignedAllocator instead")
+typedef FAlignedAllocator FOsAllocator;
 
-template<uint32 BlockSize, typename Allocator = FOsAllocator>
+template<uint32 BlockSize, typename Allocator = FAlignedAllocator>
 class TBlockAllocationCache
 {
 	struct FTLSCleanup
@@ -113,6 +80,7 @@ class TBlockAllocationCache
 public:
 	static constexpr bool SupportsAlignment = Allocator::SupportsAlignment;
 	static constexpr bool UsesFMalloc       = Allocator::UsesFMalloc;
+	static constexpr uint32 MaxAlignment	= Allocator::MaxAlignment;
 
 	FORCEINLINE static void* Malloc(SIZE_T Size, uint32 Alignment)
 	{
@@ -141,19 +109,20 @@ public:
 	}
 };
 
-template <uint32 BlockSize, typename Allocator = FOsAllocator>
+template <uint32 BlockSize, typename Allocator = FAlignedAllocator>
 class TBlockAllocationLockFreeCache
 {
 public:
 	static_assert(BlockSize == FPageAllocator::PageSize, "Only 64k pages are supported with this cache.");
 	static constexpr bool SupportsAlignment = Allocator::SupportsAlignment;
 	static constexpr bool UsesFMalloc       = Allocator::UsesFMalloc;
+	static constexpr uint32 MaxAlignment	= Allocator::MaxAlignment;
 
 	FORCEINLINE static void* Malloc(SIZE_T Size, uint32 Alignment)
 	{
 		if (Size == BlockSize)
 		{
-			return FPageAllocator::Get().Alloc();
+			return FPageAllocator::Get().Alloc(Alignment);
 		}
 		else
 		{
@@ -182,24 +151,40 @@ struct FDefaultBlockAllocationTag
 	static constexpr bool InlineBlockAllocation = false;  // Inline or Noinline the BlockAllocation which can have an impact on Performance
 	static constexpr const char* TagName = "DefaultLinear";
 
-	using Allocator = TBlockAllocationLockFreeCache<BlockSize, FOsAllocator>;
+	using Allocator = TBlockAllocationLockFreeCache<BlockSize, FAlignedAllocator>;
 };
 
-// This concurrent fast linear Allocator can be used for temporary allocations that are usually produced and consumed on different threads and within the lifetime of a frame.
-// Although the lifetime of any individual Allocation is not hard tied to a frame (tracking is done using the FBlockHeader::NumAllocations atomic variable) the Application will eventually run OOM if Allocations are not cleaned up in a timely manner.
-// THere is a fastpath version of the allocator that skips Allocationheaders by aligning the BlockHeader with the Blocksize so that it easily can be found by AligingDOwn the Adress of the Allocation itself. 
-// The Allocator works by allocating a larger block in TLS which has a Header at the front which contains the Atomic and all allocations are than allocated from this block:
-//
-// ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-// | FBlockHeader(atomic counter etc.) | Alignment Waste | FAllocationHeader(size, optional) | Memory used for Allocation | Alignment Waste | FAllocationHeader(size, optional) | Memory used for Allocation | FreeSpace ... 
-// ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-template<typename BlockAllocationTag>
-class TConcurrentLinearAllocator
+/*************************************************************************************************************************
+ * This fast linear allocator can be used for temporary allocations, and is best suited for allocations that are 
+ * produced and consumed on different threads and within the lifetime of a frame. Although the lifetime of any 
+ * individual allocation is not hard-tied to a frame (tracking is done using the FBlockHeader::NumAllocations atomic 
+ * variable), the application will eventually run OOM if allocations are not cleaned up in a timely manner.
+ * 
+ * There is a fast-path version of the allocator that skips AllocationHeaders by aligning the BlockHeader with the 
+ * BlockSize, so that headers can easily be found by AligningDown the address of the Allocation itself. 
+ * The allocator works by allocating a larger block in TLS which has a Header at the front which contains the atomic,
+ * and all allocations are than allocated from this block:
+ *
+ * ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ * | FBlockHeader(atomic counter etc.) | Alignment Waste | FAllocationHeader(size, optional) | Memory used for Allocation | Alignment Waste | FAllocationHeader(size, optional) | Memory used for Allocation | FreeSpace ... 
+ * ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ *
+ * The allocator is most often used concurrently, but also supports single-threaded use cases, so it can be used for an
+ * array scratchpad.
+ */
+enum class ELinearAllocatorThreadPolicy
 {
-	static constexpr bool SupportsFastPath = ((BlockAllocationTag::BlockSize <= (64 * 1024)) || SUPPORTS_VERY_LARGE_ALIGNMENTS) //MallocBinned3 only supports Alignment up to (64 * 1024)
-		&& FMath::IsPowerOfTwo(BlockAllocationTag::BlockSize) //Aligndown only works with Pow2
+	ThreadSafe,
+	NotThreadSafe
+};
+
+template <typename BlockAllocationTag, ELinearAllocatorThreadPolicy ThreadPolicy>
+class TLinearAllocatorBase
+{
+	static constexpr bool SupportsFastPath = ((BlockAllocationTag::BlockSize <= (64 * 1024)) && (FPlatformProperties::GetMaxSupportedVirtualMemoryAlignment() >= 64 * 1024))
+		&& FMath::IsPowerOfTwo(BlockAllocationTag::BlockSize) // AlignDown only works with Pow2
 		&& !IS_ASAN_ENABLED && !BlockAllocationTag::RequiresAccurateSize // Only enabled when not using ASAN or when the Size of an allocation is not required 
-		&& BlockAllocationTag::Allocator::SupportsAlignment; //The allocator needs to align the BlockHeader by Blocksize to find the BlockHeader
+		&& BlockAllocationTag::Allocator::SupportsAlignment; // The allocator needs to align the BlockHeader by BlockSize to find the BlockHeader
 
 	LLM(static constexpr ELLMAllocType LLMAllocationType = BlockAllocationTag::Allocator::UsesFMalloc ? ELLMAllocType::FMalloc : ELLMAllocType::None;)
 
@@ -235,7 +220,7 @@ class TConcurrentLinearAllocator
 
 	static FORCEINLINE FAllocationHeader* GetAllocationHeader(void* Pointer)
 	{
-		if(SupportsFastPath)
+		if (SupportsFastPath)
 		{
 			return nullptr;
 		}
@@ -253,7 +238,43 @@ class TConcurrentLinearAllocator
 		{
 		}
 
-		std::atomic_uint NumAllocations { UINT_MAX }; //this is shared between threads and tracks the number of live allocations (plus UINT_MAX) and we will fix this up when we close a block.
+		struct FPlainUInt
+		{
+			/** Returns the original number of allocations, before subtraction occurs. */
+			unsigned int FetchSub(unsigned int N, std::memory_order)
+			{
+				unsigned int OriginalValue = Value;
+				Value -= N;
+				return OriginalValue;
+			}
+
+			void Store(unsigned int N, std::memory_order)
+			{
+				Value = N;
+			}
+
+			unsigned int Value;
+		};
+
+		struct FAtomicUInt
+		{
+			/** Returns the original number of allocations, before subtraction occurs. */
+			unsigned int FetchSub(unsigned int N, std::memory_order Order)
+			{
+				return Value.fetch_sub(N, Order);
+			}
+
+			void Store(unsigned int N, std::memory_order Order)
+			{
+				return Value.store(N, Order);
+			}
+
+			std::atomic_uint Value;
+		};
+
+		using NumAllocationsType = std::conditional_t<ThreadPolicy == ELinearAllocatorThreadPolicy::ThreadSafe, FAtomicUInt, FPlainUInt>;
+
+		NumAllocationsType NumAllocations { .Value = UINT_MAX }; //this is shared between threads and tracks the number of live allocations (plus UINT_MAX) and we will fix this up when we close a block.
 		uint8 Padding[PLATFORM_CACHE_LINE_SIZE - sizeof(std::atomic_uint)]; //avoid false sharing
 		uintptr_t NextAllocationPtr; //this is the next address we are trying to allocate from.
 		unsigned int Num = 0; //this tracks the TLS local Number of allocation from a given Block
@@ -272,7 +293,7 @@ class TConcurrentLinearAllocator
 
 				// on the allocating side we only need to do a single atomic to reduce contention with the deletions
 				// this will leave the atomic in a state where it only counts the number of live allocations (before it was based of UINT_MAX)
-				if (Header->NumAllocations.fetch_sub(DeltaCount, std::memory_order_acq_rel) == DeltaCount)
+				if (Header->NumAllocations.FetchSub(DeltaCount, std::memory_order_acq_rel) == DeltaCount)
 				{
 					//if all allocations are already freed we can reuse the Block again
 					Header->~FBlockHeader();
@@ -373,7 +394,7 @@ public:
 
 					uintptr_t LargeAlignedOffset = Align(LargeHeader->NextAllocationPtr, Alignment);
 					LargeHeader->NextAllocationPtr = uintptr_t(LargeHeader) + HeaderSize + Size + Alignment;
-					LargeHeader->NumAllocations.store(1, std::memory_order_release);
+					LargeHeader->NumAllocations.Store(1, std::memory_order_release);
 
 					checkSlow(LargeAlignedOffset + Size <= LargeHeader->NextAllocationPtr);
 
@@ -415,7 +436,7 @@ public:
 
 					uintptr_t LargeAlignedOffset = Align(LargeHeader->NextAllocationPtr, Alignment);
 					LargeHeader->NextAllocationPtr = uintptr_t(LargeHeader) + HeaderSize + Size + Alignment;
-					LargeHeader->NumAllocations.store(1, std::memory_order_release);
+					LargeHeader->NumAllocations.Store(1, std::memory_order_release);
 
 					checkSlow(LargeAlignedOffset + Size <= LargeHeader->NextAllocationPtr);
 					FAllocationHeader* AllocationHeader = new (reinterpret_cast<FAllocationHeader*>(LargeAlignedOffset) - 1) FAllocationHeader(LargeHeader, Size);
@@ -435,7 +456,7 @@ public:
 
 		// on the allocating side we only need to do a single atomic to reduce contention with the deletions
 		// this will leave the atomic in a state where it only counts the number of live allocations (before it was based of UINT_MAX)
-		if (Header->NumAllocations.fetch_sub(DeltaCount, std::memory_order_acq_rel) == DeltaCount)
+		if (Header->NumAllocations.FetchSub(DeltaCount, std::memory_order_acq_rel) == DeltaCount)
 		{
 			//if all allocations are already freed we can reuse the Block again
 			Header->~FBlockHeader();
@@ -458,7 +479,7 @@ public:
 				FBlockHeader* Header = reinterpret_cast<FBlockHeader*>(AlignDown(Pointer, BlockAllocationTag::BlockSize));
 
 				// this deletes complete blocks when the last allocation is freed
-				if (Header->NumAllocations.fetch_sub(1, std::memory_order_acq_rel) == 1)
+				if (Header->NumAllocations.FetchSub(1, std::memory_order_acq_rel) == 1)
 				{
 					const uintptr_t NextAllocationPtr = Header->NextAllocationPtr;
 					Header->~FBlockHeader();
@@ -476,7 +497,7 @@ public:
 				ASAN_POISON_MEMORY_REGION( AllocationHeader, sizeof(FAllocationHeader) + AllocationHeader->GetAllocationSize() );
 
 				// this deletes complete blocks when the last allocation is freed
-				if (Header->NumAllocations.fetch_sub(1, std::memory_order_acq_rel) == 1)
+				if (Header->NumAllocations.FetchSub(1, std::memory_order_acq_rel) == 1)
 				{
 					const uintptr_t NextAllocationPtr = Header->NextAllocationPtr;
 					Header->~FBlockHeader();
@@ -525,7 +546,11 @@ public:
 	}
 };
 
-using FConcurrentLinearAllocator = TConcurrentLinearAllocator<FDefaultBlockAllocationTag>;
+template <typename T>
+using TConcurrentLinearAllocator = TLinearAllocatorBase<T, ELinearAllocatorThreadPolicy::ThreadSafe>;
+
+using FConcurrentLinearAllocator = TLinearAllocatorBase<FDefaultBlockAllocationTag, ELinearAllocatorThreadPolicy::ThreadSafe>;
+using FNonconcurrentLinearAllocator = TLinearAllocatorBase<FDefaultBlockAllocationTag, ELinearAllocatorThreadPolicy::NotThreadSafe>;
 
 template<typename ObjectType, typename BlockAllocationTag = FDefaultBlockAllocationTag>
 class TConcurrentLinearObject
@@ -534,6 +559,7 @@ public:
 	FORCEINLINE_DEBUGGABLE static void* operator new(size_t Size)
 	{
 		static_assert(TIsDerivedFrom<ObjectType, TConcurrentLinearObject<ObjectType, BlockAllocationTag>>::Value, "TConcurrentLinearObject must be base of it's ObjectType (see CRTP)");
+		static_assert(alignof(ObjectType) <= BlockAllocationTag::Allocator::MaxAlignment);
 		return TConcurrentLinearAllocator<BlockAllocationTag>::template Malloc<alignof(ObjectType)>(Size);
 	}
 
@@ -545,17 +571,20 @@ public:
 
 	FORCEINLINE_DEBUGGABLE static void* operator new[](size_t Size)
 	{
+		static_assert(alignof(ObjectType) <= BlockAllocationTag::Allocator::MaxAlignment);
 		return TConcurrentLinearAllocator<BlockAllocationTag>::template Malloc<alignof(ObjectType)>(Size);
 	}
 
 	FORCEINLINE_DEBUGGABLE static void* operator new(size_t Size, std::align_val_t Align)
 	{
+		static_assert(alignof(ObjectType) <= BlockAllocationTag::Allocator::MaxAlignment);
 		checkSlow(size_t(Align) == alignof(ObjectType));
 		return TConcurrentLinearAllocator<BlockAllocationTag>::template Malloc<alignof(ObjectType)>(Size);
 	}
 
 	FORCEINLINE_DEBUGGABLE static void* operator new[](size_t Size, std::align_val_t Align)
 	{
+		static_assert(alignof(ObjectType) <= BlockAllocationTag::Allocator::MaxAlignment);
 		checkSlow(size_t(Align)  == alignof(ObjectType));
 		return TConcurrentLinearAllocator<BlockAllocationTag>::template Malloc<alignof(ObjectType)>(Size);
 	}
@@ -576,8 +605,8 @@ namespace UE::Core::Private
 	[[noreturn]] CORE_API void OnInvalidConcurrentLinearArrayAllocatorNum(int32 NewNum, SIZE_T NumBytesPerElement);
 }
 
-template<typename BlockAllocationTag>
-class TConcurrentLinearArrayAllocator
+template <typename BlockAllocationTag, ELinearAllocatorThreadPolicy ThreadPolicy>
+class TLinearArrayAllocatorBase
 {
 public:
 	using SizeType = int32;
@@ -594,7 +623,7 @@ public:
 		{
 			if (Data)
 			{
-				TConcurrentLinearAllocator<BlockAllocationTag>::Free(Data);
+				TLinearAllocatorBase<BlockAllocationTag, ThreadPolicy>::Free(Data);
 			}
 		}
 		/**
@@ -608,7 +637,7 @@ public:
 
 			if (Data)
 			{
-				TConcurrentLinearAllocator<BlockAllocationTag>::Free(Data);
+				TLinearAllocatorBase<BlockAllocationTag, ThreadPolicy>::Free(Data);
 			}
 
 			Data = Other.Data;
@@ -628,7 +657,8 @@ public:
 				UE::Core::Private::OnInvalidConcurrentLinearArrayAllocatorNum(NewMax, NumBytesPerElement);
 			}
 
-			Data = (ElementType*)TConcurrentLinearAllocator<BlockAllocationTag>::Realloc(Data, NewMax * NumBytesPerElement, alignof(ElementType));
+			static_assert(alignof(ElementType) <= BlockAllocationTag::Allocator::MaxAlignment);
+			Data = (ElementType*)TLinearAllocatorBase<BlockAllocationTag, ThreadPolicy>::Realloc(Data, NewMax * NumBytesPerElement, alignof(ElementType));
 		}
 		SizeType CalculateSlackReserve(SizeType NewMax, SIZE_T NumBytesPerElement) const
 		{
@@ -669,6 +699,12 @@ public:
 };
 
 template <typename BlockAllocationTag>
+using TConcurrentLinearArrayAllocator = TLinearArrayAllocatorBase<BlockAllocationTag, ELinearAllocatorThreadPolicy::ThreadSafe>;
+
+template <typename BlockAllocationTag>
+using TNonconcurrentLinearArrayAllocator = TLinearArrayAllocatorBase<BlockAllocationTag, ELinearAllocatorThreadPolicy::NotThreadSafe>;
+
+template <typename BlockAllocationTag>
 struct TAllocatorTraits<TConcurrentLinearArrayAllocator<BlockAllocationTag>> : TAllocatorTraitsBase<TConcurrentLinearArrayAllocator<BlockAllocationTag>>
 {
 	enum { IsZeroConstruct = true };
@@ -687,6 +723,8 @@ using FConcurrentLinearArrayAllocator = TConcurrentLinearArrayAllocator<FDefault
 using FConcurrentLinearBitArrayAllocator = TConcurrentLinearBitArrayAllocator<FDefaultBlockAllocationTag>;
 using FConcurrentLinearSparseArrayAllocator = TConcurrentLinearSparseArrayAllocator<FDefaultBlockAllocationTag>;
 using FConcurrentLinearSetAllocator = TConcurrentLinearSetAllocator<FDefaultBlockAllocationTag>;
+
+using FNonconcurrentLinearArrayAllocator = TNonconcurrentLinearArrayAllocator<FDefaultBlockAllocationTag>;
 
 //The BulkObjectAllocator can be used to atomically destroy all allocated Objects, it will properly call every destructor before deleting the memory as well
 template<typename BlockAllocationTag>
@@ -761,7 +799,7 @@ public:
 	inline void* Malloc(SIZE_T Size, uint32 Alignment)
 	{
 		SIZE_T TotalSize = Align(sizeof(FAllocation), Alignment) + Size;
-		FAllocation* Allocation = new (TConcurrentLinearAllocator<BlockAllocationTag>::Malloc(TotalSize, FMath::Max<size_t>(alignof(FAllocation), Alignment))) FAllocation();
+		FAllocation* Allocation = new (TConcurrentLinearAllocator<BlockAllocationTag>::Malloc(TotalSize, FMath::Max(static_cast<uint32>(alignof(FAllocation)), Alignment))) FAllocation();
 
 		void* Alloc = Align(Allocation + 1, Alignment);
 		checkSlow(uintptr_t(Alloc) + Size - uintptr_t(Allocation) <= TotalSize);

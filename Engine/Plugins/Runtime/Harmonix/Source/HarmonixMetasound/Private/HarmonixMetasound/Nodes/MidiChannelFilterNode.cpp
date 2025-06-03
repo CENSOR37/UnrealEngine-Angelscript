@@ -105,7 +105,7 @@ namespace HarmonixMetasound::Nodes::MidiChannelFilter
 			FInputs Inputs
 			{
 				InputData.GetOrCreateDefaultDataReadReference<bool>(Inputs::EnableName, OperatorSettings),
-				InputData.GetOrConstructDataReadReference<FMidiStream>(Inputs::MidiStreamName),
+				InputData.GetOrCreateDefaultDataReadReference<FMidiStream>(Inputs::MidiStreamName, OperatorSettings),
 				InputData.GetOrCreateDefaultDataReadReference<int32>(Inputs::ChannelName, OperatorSettings)
 			};
 
@@ -168,15 +168,7 @@ namespace HarmonixMetasound::Nodes::MidiChannelFilter
 		int32 LastChannelValue = -1;
 	};
 
-	class FMidiChannelFilterNode final : public Metasound::FNodeFacade
-	{
-	public:
-		explicit FMidiChannelFilterNode(const Metasound::FNodeInitData& InInitData)
-			: FNodeFacade(InInitData.InstanceName, InInitData.InstanceID, Metasound::TFacadeOperatorClass<FMidiChannelFilterOperator>())
-		{}
-		virtual ~FMidiChannelFilterNode() override = default;
-	};
-
+	using FMidiChannelFilterNode = Metasound::TNodeFacade<FMidiChannelFilterOperator>;
 	METASOUND_REGISTER_NODE(FMidiChannelFilterNode)
 }
 

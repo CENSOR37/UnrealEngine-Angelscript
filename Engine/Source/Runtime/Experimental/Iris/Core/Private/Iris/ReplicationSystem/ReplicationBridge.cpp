@@ -65,6 +65,27 @@ UReplicationBridge::UReplicationBridge()
 {
 }
 
+void UReplicationBridge::PreReceiveUpdate()
+{
+	check(bInReceiveUpdate == false);
+	bInReceiveUpdate = true;
+}
+
+void UReplicationBridge::PostReceiveUpdate()
+{
+	check(bInReceiveUpdate == true);
+	bInReceiveUpdate = false;
+
+	// Now process all StopReplication calls done while inside ReceiveUpdate
+	for (const auto& It : HandlesToStopReplicating)
+	{
+		StopReplicatingNetRefHandle(It.Key, It.Value);
+	}
+	HandlesToStopReplicating.Reset();
+	
+	OnPostReceiveUpdate();
+}
+
 bool UReplicationBridge::WriteNetRefHandleCreationInfo(FReplicationBridgeSerializationContext& Context, FNetRefHandle Handle)
 {
 	return true;
@@ -80,31 +101,11 @@ FReplicationBridgeCreateNetRefHandleResult UReplicationBridge::CreateNetRefHandl
 	return FReplicationBridgeCreateNetRefHandleResult();
 };
 
-void UReplicationBridge::PreSendUpdateSingleHandle(FNetRefHandle Handle)
+void UReplicationBridge::SubObjectCreatedFromReplication(UE::Net::Private::FInternalNetRefIndex RootObjectIndex, FNetRefHandle SubObjectRefHandle)
 {
 }
 
-void UReplicationBridge::PreSendUpdate()
-{
-}
-
-void UReplicationBridge::OnStartPreSendUpdate()
-{
-}
-
-void UReplicationBridge::OnPostSendUpdate()
-{
-}
-
-void UReplicationBridge::UpdateInstancesWorldLocation()
-{
-}
-
-void UReplicationBridge::SubObjectCreatedFromReplication(FNetRefHandle SubObjectRefHandle)
-{
-}
-
-void UReplicationBridge::DetachInstanceFromRemote(FNetRefHandle Handle, EReplicationBridgeDestroyInstanceReason DestroyReason, EReplicationBridgeDestroyInstanceFlags DestroyFlags)
+void UReplicationBridge::DetachInstanceFromRemote(FNetRefHandle Handle, EReplicationBridgeDestroyInstanceReason DestroyReason, EReplicationBridgeDestroyInstanceFlags DestroyFlags,  UE::Net::FNetObjectFactoryId NetFactoryId)
 {
 }
 
@@ -165,7 +166,7 @@ void UReplicationBridge::DetachSubObjectInstancesFromRemote(FNetRefHandle OwnerH
 				if (bAlwaysDestroyDynamicSubObjectInstancesOnDetachFromStaticRoot)
 				{
 					EnumAddFlags(SubObjectDestroyFlags, EReplicationBridgeDestroyInstanceFlags::AllowDestroyInstanceFromRemote);
-					CallDetachInstanceFromRemote(SubObjectHandle, EReplicationBridgeDestroyInstanceReason::Destroy, SubObjectDestroyFlags);
+					CallDetachInstanceFromRemote(SubObjectHandle, EReplicationBridgeDestroyInstanceReason::Destroy, SubObjectDestroyFlags, SubObjectData.NetFactoryId);
 					continue;
 				}
 				else
@@ -174,7 +175,7 @@ void UReplicationBridge::DetachSubObjectInstancesFromRemote(FNetRefHandle OwnerH
 				}
 			}
 
-			CallDetachInstanceFromRemote(SubObjectHandle, DestroyReason, SubObjectDestroyFlags);
+			CallDetachInstanceFromRemote(SubObjectHandle, DestroyReason, SubObjectDestroyFlags, SubObjectData.NetFactoryId);
 		}
 	}
 }
@@ -197,7 +198,7 @@ void UReplicationBridge::DestroyNetObjectFromRemote(FNetRefHandle Handle, ERepli
 		DetachSubObjectInstancesFromRemote(Handle, DestroyReason, DestroyFlags);
 		
 		// Allow derived bridges to cleanup any instance info they have stored
-		CallDetachInstanceFromRemote(Handle, DestroyReason, DestroyFlags);
+		CallDetachInstanceFromRemote(Handle, DestroyReason, DestroyFlags, ObjectData.NetFactoryId);
 
 		// Detach instance protocol
 		InternalDetachInstanceFromNetRefHandle(Handle);
@@ -230,9 +231,9 @@ void UReplicationBridge::CallDetachInstance(FNetRefHandle Handle)
 	DetachInstance(Handle);
 }
 
-void UReplicationBridge::CallDetachInstanceFromRemote(FNetRefHandle Handle, EReplicationBridgeDestroyInstanceReason DestroyReason, EReplicationBridgeDestroyInstanceFlags DestroyFlags)
+void UReplicationBridge::CallDetachInstanceFromRemote(FNetRefHandle Handle, EReplicationBridgeDestroyInstanceReason DestroyReason, EReplicationBridgeDestroyInstanceFlags DestroyFlags, UE::Net::FNetObjectFactoryId NetFactoryId)
 {
-	DetachInstanceFromRemote(Handle, DestroyReason, DestroyFlags);
+	DetachInstanceFromRemote(Handle, DestroyReason, DestroyFlags, NetFactoryId);
 }
 
 void UReplicationBridge::CallPruneStaleObjects()
@@ -264,14 +265,15 @@ bool UReplicationBridge::CallWriteNetRefHandleDestructionInfo(FReplicationBridge
 	const FDestructionInfo* Info = StaticObjectsPendingDestroy.Find(Handle);
 	if (ensure(Info))
 	{
+		UE_LOG(LogIrisBridge, VeryVerbose, TEXT("CallWriteNetRefHandleDestructionInfo on %s | %s | NetFactoryId: %u"), *PrintObjectFromNetRefHandle(Handle), *Info->StaticRef.ToString(), Info->NetFactoryId);
 		// Write destruction info
 		WriteFullNetObjectReference(Context.SerializationContext, Info->StaticRef);
+		Context.SerializationContext.GetBitStreamWriter()->WriteBits(Info->NetFactoryId, FNetObjectFactoryRegistry::GetMaxBits());
 	}
 	else
 	{
+		Context.SerializationContext.SetError(TEXT("DestructionInfoNotFound"), false);
 		UE_LOG_REPLICATIONBRIDGE(Error, TEXT("Failed to write destructionInfo for %s"), *Handle.ToString());
-		// Write invalid reference
-		WriteFullNetObjectReference(Context.SerializationContext, FNetObjectReference());
 	}
 
 	return !Context.SerializationContext.HasErrorOrOverflow();
@@ -310,6 +312,8 @@ void UReplicationBridge::ReadAndExecuteDestructionInfoFromRemote(FReplicationBri
 	FNetObjectReference ReferenceToDestroy;
 	ReadFullNetObjectReference(Context.SerializationContext, ReferenceToDestroy);
 
+	const FNetObjectFactoryId NetFactoryId = IntCastChecked<FNetObjectFactoryId>(Context.SerializationContext.GetBitStreamReader()->ReadBits(FNetObjectFactoryRegistry::GetMaxBits()));
+
 	// Destroy the reference
 	// Resolve the reference in order to be able to destroy it
 	if (const UObject* Instance = ObjectReferenceCache->ResolveObjectReference(ReferenceToDestroy, Context.SerializationContext.GetInternalContext()->ResolveContext))
@@ -320,6 +324,8 @@ void UReplicationBridge::ReadAndExecuteDestructionInfoFromRemote(FReplicationBri
 			NetRefHandleManager->GetReplicatedObjectDataNoCheck(InternalReplicationIndex).bPendingEndReplication = 1U;
 		}
 
+		UE_LOG(LogIrisBridge, VeryVerbose, TEXT("ReadAndExecuteDestructionInfoFromRemote on %s | %s | NetFactoryId: %u"), *ReferenceToDestroy.ToString(), *ReferenceToDestroy.GetRefHandle().ToString(), NetFactoryId);
+
 		constexpr EReplicationBridgeDestroyInstanceReason DestroyReason = EReplicationBridgeDestroyInstanceReason::Destroy;
 		const EReplicationBridgeDestroyInstanceFlags DestroyFlags = IsAllowedToDestroyInstance(Instance) ? EReplicationBridgeDestroyInstanceFlags::AllowDestroyInstanceFromRemote : EReplicationBridgeDestroyInstanceFlags::None;
 
@@ -327,13 +333,13 @@ void UReplicationBridge::ReadAndExecuteDestructionInfoFromRemote(FReplicationBri
 		// We keep tracking them internally
 		DetachSubObjectInstancesFromRemote(ReferenceToDestroy.GetRefHandle(), DestroyReason, DestroyFlags);
 
-		CallDetachInstanceFromRemote(ReferenceToDestroy.GetRefHandle(), DestroyReason, DestroyFlags);
+		CallDetachInstanceFromRemote(ReferenceToDestroy.GetRefHandle(), DestroyReason, DestroyFlags, NetFactoryId);
 	}
 }
 
-void UReplicationBridge::CallSubObjectCreatedFromReplication(FNetRefHandle SubObjectHandle)
+void UReplicationBridge::CallSubObjectCreatedFromReplication(UE::Net::Private::FInternalNetRefIndex RootObjectIndex, FNetRefHandle SubObjectCreated)
 {
-	SubObjectCreatedFromReplication(SubObjectHandle);
+	SubObjectCreatedFromReplication(RootObjectIndex, SubObjectCreated);
 }
 
 void UReplicationBridge::CallPostApplyInitialState(UE::Net::Private::FInternalNetRefIndex InternalObjectIndex)
@@ -492,9 +498,6 @@ void UReplicationBridge::InternalDestroyNetObject(FNetRefHandle Handle)
 	{
 		FReplicationSystemInternal* ReplicationSystemInternal = ReplicationSystem->GetReplicationSystemInternal();
 
-		FNetCullDistanceOverrides& NetCullDistanceOverrides = ReplicationSystemInternal->GetNetCullDistanceOverrides();
-		NetCullDistanceOverrides.ClearCullDistanceSqr(ObjectInternalIndex);
-
 		FWorldLocations& WorldLocations = ReplicationSystemInternal->GetWorldLocations();
 		WorldLocations.RemoveObjectInfoCache(ObjectInternalIndex);
 
@@ -564,7 +567,21 @@ void UReplicationBridge::InternalAddSubObject(FNetRefHandle OwnerHandle, FNetRef
 	using namespace UE::Net::Private;
 
 	EAddSubObjectFlags AddSubObjectFlags = EAddSubObjectFlags::Default;
-	AddSubObjectFlags |= InsertionOrder == ESubObjectInsertionOrder::None ? EAddSubObjectFlags::None : EAddSubObjectFlags::ReplicateWithSubObject;
+
+	switch(InsertionOrder)
+	{
+		case ESubObjectInsertionOrder::None: 
+			break;
+		case ESubObjectInsertionOrder::ReplicateWith:
+			AddSubObjectFlags |= EAddSubObjectFlags::ReplicateWithSubObject;
+			break;
+		case ESubObjectInsertionOrder::InsertAtStart:
+			AddSubObjectFlags |= EAddSubObjectFlags::InsertAtStart;
+			break;
+		default:
+			checkf(false, TEXT("Missing implementation of ESubObjectInsertionOrder enum"));
+			break;
+	}
 
 	if (NetRefHandleManager->AddSubObject(OwnerHandle, SubObjectHandle, InsertRelativeToSubObjectHandle, AddSubObjectFlags))
 	{
@@ -666,6 +683,27 @@ void UReplicationBridge::StopReplicatingNetRefHandle(FNetRefHandle Handle, EEndR
 	}
 	else
 	{
+
+		// While we are inside ReceiveUpdate, queue stop replication requests instead of immediately stopping replication
+		// This allows us the apply any received updates before we cut off this object
+		if (IsInReceiveUpdate())
+		{
+			UE_LOG(LogIrisBridge, Verbose, TEXT("Delayed request to StopReplicating %s (flags: %s) because it was called while inside ReceiveUpdate"), *NetRefHandleManager->PrintObjectFromNetRefHandle(Handle), *LexToString(EndReplicationFlags));
+		
+			// Detect if we have diverging EndReplicationFlags for the same netobject
+	#if DO_ENSURE
+			{
+				EEndReplicationFlags* PreviousFlags = HandlesToStopReplicating.Find(Handle);
+				const bool bPreviousFlagsMatch = PreviousFlags ? (*PreviousFlags) == EndReplicationFlags : true;
+				ensureMsgf(bPreviousFlagsMatch, TEXT("Received multiple StopReplicating calls for %s with different EndReplicationFlags: Previous: %s | Newest: %s"),
+					*NetRefHandleManager->PrintObjectFromNetRefHandle(Handle), *LexToString(*PreviousFlags), *LexToString(EndReplicationFlags));
+			}
+	#endif
+
+			HandlesToStopReplicating.Add(Handle, EndReplicationFlags);
+			return;
+		}
+
 		if (InternalReplicationIndex != FNetRefHandleManager::InvalidInternalIndex && EnumHasAnyFlags(EndReplicationFlags, EEndReplicationFlags::SkipPendingEndReplicationValidation))
 		{
 			NetRefHandleManager->GetReplicatedObjectDataNoCheck(InternalReplicationIndex).bPendingEndReplication = 1U;
@@ -972,12 +1010,28 @@ void UReplicationBridge::InternalTearOff(FNetRefHandle Handle)
 	ObjectData.bShouldPropagateChangedStates = 0U;
 }
 
-UE::Net::FNetRefHandle UReplicationBridge::StoreDestructionInfo(FNetRefHandle Handle, const FEndReplicationParameters& Parameters)
+UE::Net::FNetRefHandle UReplicationBridge::StoreDestructionInfo(FNetRefHandle Handle, const FDestructionParameters& Parameters)
 {
 	using namespace UE::Net;
 	using namespace UE::Net::Private;
 
+	if (!FNetObjectFactoryRegistry::IsValidFactoryId(Parameters.NetFactoryId))
+	{
+		ensureMsgf(false, TEXT("StoreDestructionInfo received invalid NetFactoryId: %u for %s"), Parameters.NetFactoryId, *PrintObjectFromNetRefHandle(Handle));
+		UE_LOG(LogIrisBridge, Error, TEXT("StoreDestructionInfo received invalid NetFactoryID: %u for %s"), Parameters.NetFactoryId, *PrintObjectFromNetRefHandle(Handle));
+
+		return FNetRefHandle::GetInvalid();
+	}
+
+	// Not allowed to create destruction infos at the moment
+	if (!CanCreateDestructionInfo())
+	{
+		return FNetRefHandle::GetInvalid();
+	}
+
 	FReplicationProtocolManager* ProtocolManager = GetReplicationProtocolManager();
+
+	const FNetObjectFactoryId NetFactoryId = Parameters.NetFactoryId;
 
 	// Create handle for DestructionInfo to be able to scope destruction infos
 	const FNetObjectGroupHandle LevelGroupHandle = GetLevelGroup(Parameters.Level);
@@ -991,10 +1045,13 @@ UE::Net::FNetRefHandle UReplicationBridge::StoreDestructionInfo(FNetRefHandle Ha
 	const FInternalNetRefIndex InternalReplicationIndex = NetRefHandleManager->GetInternalIndex(DestructionInfoHandle);
 
 	// We also need to store the actual data we send to destroy static references when they are scoped
-	FDestructionInfo PersistentDestructionInfo;
-	PersistentDestructionInfo.LevelGroupHandle = LevelGroupHandle;
-	PersistentDestructionInfo.StaticRef = FObjectReferenceCache::MakeNetObjectReference(Handle);
-	PersistentDestructionInfo.InternalReplicationIndex = InternalReplicationIndex;
+	FDestructionInfo PersistentDestructionInfo
+	{
+		.StaticRef = FObjectReferenceCache::MakeNetObjectReference(Handle),
+		.LevelGroupHandle = LevelGroupHandle,
+		.NetFactoryId = NetFactoryId,
+		.InternalReplicationIndex = InternalReplicationIndex
+	};
 
 	StaticObjectsPendingDestroy.Add(DestructionInfoHandle, PersistentDestructionInfo);
 
@@ -1010,7 +1067,7 @@ UE::Net::FNetRefHandle UReplicationBridge::StoreDestructionInfo(FNetRefHandle Ha
 				   Parameters.Location.Y >= WorldLocations.GetWorldMinPos().Y && Parameters.Location.Y <= WorldLocations.GetWorldMaxPos().Y, TEXT("Object %s with position %s lies outside configured world boundary."), ToCStr(NetRefHandleManager->PrintObjectFromIndex((InternalReplicationIndex))), *Parameters.Location.ToString());
 
 		WorldLocations.InitObjectInfoCache(InternalReplicationIndex);
-		WorldLocations.UpdateWorldLocation(InternalReplicationIndex, Parameters.Location);
+		WorldLocations.SetObjectInfo(InternalReplicationIndex, Parameters.Location, 0.0f);
 
 		GetReplicationSystem()->SetPrioritizer(DestructionInfoHandle, DefaultSpatialNetObjectPrioritizerHandle);
 	}
@@ -1107,6 +1164,11 @@ UE::Net::FNetObjectGroupHandle UReplicationBridge::CreateLevelGroup(const UObjec
 	}
 
 	return LevelGroupHandle;
+}
+
+UE::Net::FNetObjectFactoryId UReplicationBridge::GetNetObjectFactoryId(FNetRefHandle RefHandle) const
+{
+	return NetRefHandleManager->GetReplicatedObjectData(NetRefHandleManager->GetInternalIndex(RefHandle)).NetFactoryId;
 }
 
 UE::Net::FNetObjectGroupHandle UReplicationBridge::GetLevelGroup(const UObject* Level) const

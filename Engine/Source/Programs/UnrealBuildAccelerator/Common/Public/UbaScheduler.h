@@ -21,10 +21,11 @@ namespace uba
 	{
 		SchedulerCreateInfo(SessionServer& s) : session(s) {}
 
-		void Apply(Config& config);
+		void Apply(const Config& config);
 
 		SessionServer& session;
-		CacheClient* cacheClient = nullptr; // Set cache client for scheduler to use when building
+		CacheClient** cacheClients = nullptr; // Set cache clients for scheduler to use when building
+		u32 cacheClientCount = 0;
 		u32 maxLocalProcessors = ~0u; // Max local processors to use. ~0u means it will use all processors
 		bool enableProcessReuse = false; // If this is true, the system will allow processes to be reused when they're asking for it.
 		bool forceRemote = false; // Force all processes that can run remotely to run remotely.
@@ -49,6 +50,8 @@ namespace uba
 
 		const u32* dependencies = nullptr; // An array of u32 holding indicies to processes this process depends on. Index is a rolling number returned by EnqueueProcess
 		u32 dependencyCount = 0; // Number of elements in dependencies
+
+		u32 cacheBucketId = 0; // Bucket that cache should be fetched from. Zero means that it will not fetch anything
 	};
 
 	class Scheduler
@@ -59,19 +62,25 @@ namespace uba
 
 		void Start(); // Start scheduler thread. Should be called before server starts listen to connections if using remote help
 		void Stop(); // Will wait on all active processes and then exit.
+		void Cancel(); // Cancel and wait
 		void SetMaxLocalProcessors(u32 maxLocalProcessors); // Set max local processes
+		void SetAllowDisableRemoteExecution(bool allow); // Allow scheduler to tell clients to disconnect early if running out of processes
 
 		u32 EnqueueProcess(const EnqueueProcessInfo& info); // Returns index of process. Index is a rolling number
 
-		void GetStats(u32& outQueued, u32& outActiveLocal, u32& outActiveRemote, u32& outFinished);
+		void GetStats(u32& outQueued, u32& outActiveLocal, u32& outActiveRemote, u32& outFinished); // This is not "threadsafe".. which means that you are not guaranteed to get the exact correct state.
 
-		bool EnqueueFromFile(const tchar* yamlFilename); // Enqueue actions from file. Example of format of file is at the end of this file
+		bool IsEmpty(); // Returns true if scheduler is entirely empty.. as in no processes are left in the system
+
+		bool EnqueueFromFile(const tchar* yamlFilename, const Function<void(EnqueueProcessInfo&)>& enqueued = {}); // Enqueue actions from file. Example of format of file is at the end of this file
+		bool EnqueueFromSpecialJson(const tchar* jsonFilename, const tchar* workingDir, const tchar* description, RootsHandle rootsHandle, void* userData = nullptr);
 
 		void SetProcessFinishedCallback(const Function<void(const ProcessHandle&)>& processFinished); // Set callback 
 
 		SessionServer& GetSession() { return m_session; }
 		
 		u32 GetProcessCountThatCanRunRemotelyNow();
+		float GetProcessWeightThatCanRunRemotelyNow();
 
 	private:
 		struct ExitProcessInfo;
@@ -88,9 +97,11 @@ namespace uba
 		};
 
 		void ThreadLoop();
+		void SkipAllQueued();
+		void Cleanup();
 		void RemoteProcessReturned(Process& process);
-		void HandleCacheMissed(ExitProcessInfo* ei);
-		void RemoteSlotAvailable();
+		void HandleCacheMissed(u32 processIndex);
+		void RemoteSlotAvailable(bool isCrossArchitecture);
 		void ProcessExited(ExitProcessInfo* info, const ProcessHandle& handle);
 		u32 PopProcess(bool isLocal, ProcessStatus& outPrevStatus);
 		bool RunQueuedProcess(bool isLocal);
@@ -126,17 +137,22 @@ namespace uba
 		bool m_enableProcessReuse;
 		bool m_forceRemote;
 		bool m_forceNative;
+		bool m_allowDisableRemoteExecution = false;
 		ConfigTable* m_processConfigs = nullptr;
 
 		float m_activeLocalProcessWeight = 0.0f;
 		u32 m_activeCacheQueries = 0;
 
+		Atomic<u32> m_totalProcesses;
 		Atomic<u32> m_queuedProcesses;
 		Atomic<u32> m_activeLocalProcesses;
 		Atomic<u32> m_activeRemoteProcesses;
 		Atomic<u32> m_finishedProcesses;
+		Atomic<u32> m_errorCount;
+		Atomic<u32> m_cacheHitCount;
+		Atomic<u32> m_cacheMissCount;
 
-		CacheClient* m_cacheClient;
+		Vector<CacheClient*> m_cacheClients;
 		Vector<RootPaths*> m_rootPaths;
 		bool m_writeToCache;
 

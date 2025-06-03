@@ -26,6 +26,7 @@ namespace EpicGames.Localization
 			configSection.AddValue("bSkipSourceCheck", commonSettings.bSkipSourceCheck);
 			configSection.AddValue("bValidateFormatPatterns", commonSettings.bValidateFormatPatterns);
 			configSection.AddValue("bValidateSafeWhitespace", commonSettings.bValidateSafeWhitespace);
+			configSection.AddValue("bValidateRichTextTags", commonSettings.bValidateRichTextTags);
 			configSection.AddValue("NativeCulture", commonSettings.NativeCulture);
 			configSection.AddValues("CulturesToGenerate", commonSettings.CulturesToGenerate.ToArray());
 		}
@@ -52,6 +53,7 @@ namespace EpicGames.Localization
 			configSection.AddValues("ExcludePathFilters", gatherTextParams.ExcludePathFilters.ToArray());
 			configSection.AddValues("PackageFileNameFilters", gatherTextParams.PackageFileNameFilters.ToArray());
 			configSection.AddValues("CollectionFilters", gatherTextParams.CollectionFilters.ToArray());
+			configSection.AddValues("WorldCollectionFilters", gatherTextParams.WorldCollectionFilters.ToArray());
 
 			configSection.AddValue("ShouldExcludeDerivedClasses", gatherTextParams.bShouldExcludeDerivedClasses);
 			configSection.AddValue("ShouldGatherFromEditorOnlyData", gatherTextParams.bShouldGatherFromEditorOnlyData);

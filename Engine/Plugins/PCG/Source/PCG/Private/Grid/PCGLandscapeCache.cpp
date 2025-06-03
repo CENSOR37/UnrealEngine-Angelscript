@@ -5,18 +5,22 @@
 #include "PCGCustomVersion.h"
 #include "PCGPoint.h"
 #include "Helpers/PCGBlueprintHelpers.h"
+#include "Helpers/PCGHelpers.h"
 #include "Metadata/PCGMetadata.h"
+#include "Utils/PCGLogErrors.h"
 
 #include "LandscapeComponent.h"
 #include "LandscapeDataAccess.h"
 #include "LandscapeInfoMap.h"
 #include "LandscapeProxy.h"
+#include "LandscapeSubsystem.h"
 
 #include "Async/ParallelFor.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Kismet/GameplayStatics.h"
 #include "Serialization/BufferWriter.h"
+#include "UObject/FortniteMainBranchObjectVersion.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PCGLandscapeCache)
 
@@ -66,6 +70,11 @@ namespace PCGLandscapeCache
 FPCGLandscapeCacheEntry* FPCGLandscapeCacheEntry::CreateCacheEntry(ULandscapeInfo* LandscapeInfo, ULandscapeComponent* InComponent)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGLandscapeCacheEntry::CreateCacheEntry);
+
+	if (!IsInGameThread() && !IsInParallelGameThread())
+	{
+		return nullptr;
+	}
 
 	FLandscapeComponentDataInterface CDI(InComponent, 0, /*bWorkInEditingLayer=*/false);
 
@@ -262,14 +271,11 @@ void FPCGLandscapeCacheEntry::GetInterpolatedPointInternal(const PCGLandscapeCac
 	OutPoint.BoundsMax = PointHalfSize;
 }
 
-void FPCGLandscapeCacheEntry::GetInterpolatedPointMetadataInternal(const PCGLandscapeCache::FSafeIndices& Indices, FPCGPoint& OutPoint, UPCGMetadata* OutMetadata) const
+void FPCGLandscapeCacheEntry::GetInterpolatedPointMetadataInternal(const PCGLandscapeCache::FSafeIndices& Indices, int64& OutMetadataEntry, UPCGMetadata* OutMetadata) const
 {
-	check(bDataLoaded);
-	check(2 * Indices.X1Y1 < PositionsAndNormals.Num());
-
-	if (OutMetadata && !LayerData.IsEmpty())
+	if (bDataLoaded && OutMetadata && !LayerData.IsEmpty())
 	{
-		OutMetadata->InitializeOnSet(OutPoint.MetadataEntry);
+		OutMetadata->InitializeOnSet(OutMetadataEntry);
 
 		check(LayerData.Num() == LayerDataNames.Num());
 
@@ -277,15 +283,15 @@ void FPCGLandscapeCacheEntry::GetInterpolatedPointMetadataInternal(const PCGLand
 		{
 			const FName& CurrentLayerName = LayerDataNames[LayerIndex];
 			const TArray<uint8>& CurrentLayerData = LayerData[LayerIndex];
+			check(Indices.X1Y1 < CurrentLayerData.Num());
 
-			if (FPCGMetadataAttributeBase* Attribute = OutMetadata->GetMutableAttribute(CurrentLayerName))
+			if (FPCGMetadataAttribute<float>* Attribute = OutMetadata->FindOrCreateAttribute<float>(CurrentLayerName))
 			{
-				check(Attribute->GetTypeId() == PCG::Private::MetadataTypes<float>::Id);
 				const float Y0Data = FMath::Lerp((float)CurrentLayerData[Indices.X0Y0] / 255.0f, (float)CurrentLayerData[Indices.X1Y0] / 255.0f, Indices.XFraction);
 				const float Y1Data = FMath::Lerp((float)CurrentLayerData[Indices.X0Y1] / 255.0f, (float)CurrentLayerData[Indices.X1Y1] / 255.0f, Indices.XFraction);
 				const float Data = FMath::Lerp(Y0Data, Y1Data, Indices.YFraction);
 
-				static_cast<FPCGMetadataAttribute<float>*>(Attribute)->SetValue(OutPoint.MetadataEntry, Data);
+				Attribute->SetValue(OutMetadataEntry, Data);
 			}
 		}
 	}
@@ -296,14 +302,14 @@ void FPCGLandscapeCacheEntry::GetInterpolatedPoint(const FVector2D& LocalPoint, 
 	check (bDataLoaded);
 	const PCGLandscapeCache::FSafeIndices Indices = PCGLandscapeCache::CalcSafeIndices(LocalPoint, Stride);
 	GetInterpolatedPointInternal(Indices, OutPoint);
-	GetInterpolatedPointMetadataInternal(Indices, OutPoint, OutMetadata);
+	GetInterpolatedPointMetadataInternal(Indices, OutPoint.MetadataEntry, OutMetadata);
 }
 
-void FPCGLandscapeCacheEntry::GetInterpolatedPointMetadataOnly(const FVector2D& LocalPoint, FPCGPoint& OutPoint, UPCGMetadata* OutMetadata) const
+void FPCGLandscapeCacheEntry::GetInterpolatedPointMetadataOnly(const FVector2D& LocalPoint, int64& OutMetadataEntry, UPCGMetadata* OutMetadata) const
 {
 	check(bDataLoaded);
 	const PCGLandscapeCache::FSafeIndices Indices = PCGLandscapeCache::CalcSafeIndices(LocalPoint, Stride);
-	GetInterpolatedPointMetadataInternal(Indices, OutPoint, OutMetadata);
+	GetInterpolatedPointMetadataInternal(Indices, OutMetadataEntry, OutMetadata);
 }
 
 void FPCGLandscapeCacheEntry::GetInterpolatedPointHeightOnly(const FVector2D& LocalPoint, FPCGPoint& OutPoint, UPCGMetadata* OutMetadata) const
@@ -311,7 +317,7 @@ void FPCGLandscapeCacheEntry::GetInterpolatedPointHeightOnly(const FVector2D& Lo
 	check(bDataLoaded);
 	const PCGLandscapeCache::FSafeIndices Indices = PCGLandscapeCache::CalcSafeIndices(LocalPoint, Stride);
 	GetInterpolatedPointInternal(Indices, OutPoint, /*bHeightOnly=*/true);
-	GetInterpolatedPointMetadataInternal(Indices, OutPoint, OutMetadata);
+	GetInterpolatedPointMetadataInternal(Indices, OutPoint.MetadataEntry, OutMetadata);
 }
 
 bool FPCGLandscapeCacheEntry::TouchAndLoad(int32 InTouch) const
@@ -475,8 +481,30 @@ void UPCGLandscapeCache::BeginDestroy()
 	Super::BeginDestroy();
 }
 
+#if WITH_EDITOR
+void UPCGLandscapeCache::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
+{
+	if (PropertyChangedEvent.Property && PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(UPCGLandscapeCache, SerializationMode))
+	{
+		// Reset error notification if the serialization mode changes.
+		bLoggedNoCacheError = false;
+	}
+
+	Super::PostEditChangeProperty(PropertyChangedEvent);
+}
+
+#endif // WITH_EDITOR
+
 void UPCGLandscapeCache::Serialize(FArchive& Archive)
 {
+	Archive.UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID);
+
+	if (Archive.IsLoading() && Archive.CustomVer(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::PCGLandscapeCacheDefaultSerializationChanged)
+	{
+		// Default value has changed from "serialize at cook" to "never serialize", so put back original default.
+		SerializationMode = EPCGLandscapeCacheSerializationMode::SerializeOnlyAtCook;
+	}
+
 	Super::Serialize(Archive);
 
 	const bool bShouldSerializeEntries = (Archive.IsSaving() &&
@@ -681,6 +709,7 @@ void UPCGLandscapeCache::PrimeCache()
 
 	ParallelFor(CacheEntriesToBuild.Num(), [this, &CacheEntriesToBuild, &NewEntries](int32 EntryIndex)
 	{
+		FTaskTagScope Scope(ETaskTag::EParallelGameThread);
 		const TTuple<ULandscapeInfo*, ULandscapeComponent*, CacheMapKey>& CacheEntryInfo = CacheEntriesToBuild[EntryIndex];
 		NewEntries[EntryIndex] = FPCGLandscapeCacheEntry::CreateCacheEntry(CacheEntryInfo.Get<0>(), CacheEntryInfo.Get<1>());
 		NewEntries[EntryIndex]->OwningCache = this;
@@ -764,47 +793,138 @@ void UPCGLandscapeCache::TakeOwnership(UPCGLandscapeCache* InLandscapeCache)
 	}
 }
 
-#if WITH_EDITOR
-const FPCGLandscapeCacheEntry* UPCGLandscapeCache::GetCacheEntry(ULandscapeComponent* LandscapeComponent, const FIntPoint& ComponentCoordinate)
+const bool UPCGLandscapeCache::AreCacheEntriesReady(const ULandscapeInfo* InLandscapeInfo, const FIntPoint& InMinComponentKey, const FIntPoint& InMaxComponentKey)
 {
+	ALandscapeProxy* LandscapeProxy = InLandscapeInfo->GetLandscapeProxy();
+	for (int32 ComponentKeyX = InMinComponentKey.X; ComponentKeyX <= InMaxComponentKey.X; ++ComponentKeyX)
+	{
+		for (int32 ComponentKeyY = InMinComponentKey.Y; ComponentKeyY <= InMaxComponentKey.Y; ++ComponentKeyY)
+		{
+			const FIntPoint ComponentKey(ComponentKeyX, ComponentKeyY);
+
+			bool bOutIsValidEntry = false;
+			const FPCGLandscapeCacheEntry* CacheEntry = GetCacheEntryInternal(InLandscapeInfo, ComponentKey, LandscapeProxy, /*bAllowLoadOrCreate=*/false, bOutIsValidEntry);
+
+			if (!bOutIsValidEntry)
+			{
+				continue;
+			}
+
+			// Entry not created yet or not loaded
+			if (!CacheEntry || !CacheEntry->bDataLoaded)
+			{
+				return false;
+			}
+		}
+	}
+
+	return true;
+}
+
+void UPCGLandscapeCache::PrimeCache(const ULandscapeInfo* InLandscapeInfo, const FIntPoint& InMinComponentKey, const FIntPoint& InMaxComponentKey)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGLandscapeData::PrimeCache);
+	for (int32 ComponentKeyX = InMinComponentKey.X; ComponentKeyX <= InMaxComponentKey.X; ++ComponentKeyX)
+	{
+		for (int32 ComponentKeyY = InMinComponentKey.Y; ComponentKeyY <= InMaxComponentKey.Y; ++ComponentKeyY)
+		{
+			GetCacheEntry(InLandscapeInfo, FIntPoint(ComponentKeyX, ComponentKeyY));
+		}
+	}
+}
+
+const FPCGLandscapeCacheEntry* UPCGLandscapeCache::GetCacheEntry(const ULandscapeInfo* InLandscapeInfo, const FIntPoint& InComponentKey, ALandscapeProxy* InLandscapeProxy, bool bInAllowLoadOrCreate)
+{
+	bool bOutIsValidEntry = false;
+
+	if (!InLandscapeInfo)
+	{
+		return nullptr;
+	}
+
+	return GetCacheEntryInternal(InLandscapeInfo, InComponentKey, InLandscapeProxy, bInAllowLoadOrCreate, bOutIsValidEntry);
+}
+
+const FPCGLandscapeCacheEntry* UPCGLandscapeCache::GetCacheEntryInternal(const ULandscapeInfo* InLandscapeInfo, const FIntPoint& InComponentKey, ALandscapeProxy* InLandscapeProxy, bool bInAllowLoadOrCreate, bool& bOutIsValidEntry)
+{
+	// If entry can't exist this will be false (at runtime it means we don't have the data, in editor it means component key is invalid)
+	bOutIsValidEntry = false;
+
+#if WITH_EDITOR
+	// ComponentKey exists so this entry should be valid but it might not exist yet
+	return GetOrCreateCacheEntryInternal(InLandscapeInfo, InComponentKey, bInAllowLoadOrCreate, bOutIsValidEntry);
+#else
+	ALandscapeProxy* LandscapeProxy = InLandscapeProxy ? InLandscapeProxy : InLandscapeInfo->GetLandscapeProxy();
+	const FGuid LandscapeGuid = LandscapeProxy ? LandscapeProxy->GetOriginalLandscapeGuid() : FGuid();
+	const FPCGLandscapeCacheEntry* CacheEntry = GetCacheEntryInternal(LandscapeProxy, LandscapeGuid, InComponentKey, bInAllowLoadOrCreate);
+
+	// Entry is valid if it exists (it might not be loaded yet)
+	bOutIsValidEntry = !!CacheEntry;
+
+	return CacheEntry;
+#endif
+}
+
+
+#if WITH_EDITOR
+const FPCGLandscapeCacheEntry* UPCGLandscapeCache::GetOrCreateCacheEntryInternal(const ULandscapeInfo* InLandscapeInfo, const FIntPoint& InComponentKey, bool bInAllowLoadOrCreate, bool& bOutIsValidEntry)
+{
+	bOutIsValidEntry = false;
+	
+	ULandscapeComponent* LandscapeComponent = InLandscapeInfo->XYtoComponentMap.FindRef(InComponentKey);
 	if (!LandscapeComponent)
 	{
 		return nullptr;
 	}
 
-	const FGuid LandscapeGuid = (LandscapeComponent->GetLandscapeProxy() ? LandscapeComponent->GetLandscapeProxy()->GetOriginalLandscapeGuid() : FGuid());
-	const FPCGLandscapeCacheEntry* CacheEntry = GetCacheEntry(LandscapeComponent->GetLandscapeProxy(), LandscapeGuid, ComponentCoordinate);
-
-	if (!CacheEntry && LandscapeComponent && LandscapeComponent->GetLandscapeInfo())
+	if (SerializationMode == EPCGLandscapeCacheSerializationMode::NeverSerialize && PCGHelpers::IsRuntimeOrPIE())
 	{
-		FWriteScopeLock ScopeLock(CacheLock);
-		CacheMapKey ComponentKey(LandscapeGuid, ComponentCoordinate, LandscapeComponent->GetOwner());
-		if (FPCGLandscapeCacheEntry** FoundEntry = CachedData.Find(ComponentKey))
+		if (!bLoggedNoCacheError)
 		{
-			CacheEntry = *FoundEntry;
-		}
-		else
-		{
-			check(LandscapeComponent->SectionBaseX / LandscapeComponent->ComponentSizeQuads == ComponentKey.Coordinate.X && LandscapeComponent->SectionBaseY / LandscapeComponent->ComponentSizeQuads == ComponentKey.Coordinate.Y);
-			if (FPCGLandscapeCacheEntry* NewEntry = FPCGLandscapeCacheEntry::CreateCacheEntry(LandscapeComponent->GetLandscapeInfo(), LandscapeComponent))
-			{
-				NewEntry->OwningCache = this;
-				CacheEntry = NewEntry;
-				CachedData.Add(ComponentKey, NewEntry);
-				++CacheEntryCount;
-			}
+			PCGLog::Landscape::LogLandscapeCacheNotAvailableError();
+			bLoggedNoCacheError = true;
 		}
 
-		if (CacheEntry)
+		return nullptr;
+	}
+
+	// Entry is valid, it might not be created/loaded yet
+	bOutIsValidEntry = true;
+
+	const FGuid LandscapeGuid = (LandscapeComponent->GetLandscapeProxy() ? LandscapeComponent->GetLandscapeProxy()->GetOriginalLandscapeGuid() : FGuid());
+	const FPCGLandscapeCacheEntry* CacheEntry = GetCacheEntryInternal(LandscapeComponent->GetLandscapeProxy(), LandscapeGuid, InComponentKey, bInAllowLoadOrCreate);
+	if (CacheEntry || !bInAllowLoadOrCreate)
+	{
+		return CacheEntry;
+	}
+		
+	FWriteScopeLock ScopeLock(CacheLock);
+	CacheMapKey ComponentKey(LandscapeGuid, InComponentKey, LandscapeComponent->GetOwner());
+	if (FPCGLandscapeCacheEntry** FoundEntry = CachedData.Find(ComponentKey))
+	{
+		CacheEntry = *FoundEntry;
+	}
+	else
+	{
+		check(LandscapeComponent->SectionBaseX / LandscapeComponent->ComponentSizeQuads == ComponentKey.Coordinate.X && LandscapeComponent->SectionBaseY / LandscapeComponent->ComponentSizeQuads == ComponentKey.Coordinate.Y);
+		if (FPCGLandscapeCacheEntry* NewEntry = FPCGLandscapeCacheEntry::CreateCacheEntry(LandscapeComponent->GetLandscapeInfo(), LandscapeComponent))
 		{
-			if (CacheEntry->TouchAndLoad(CacheTouch++))
-			{
-				CacheMemorySize += CacheEntry->GetMemorySize();
-			}
-			else if(!CacheEntry->bDataLoaded)
-			{
-				CacheEntry = nullptr;
-			}
+			NewEntry->OwningCache = this;
+			CacheEntry = NewEntry;
+			CachedData.Add(ComponentKey, NewEntry);
+			++CacheEntryCount;
+		}
+	}
+
+	if (CacheEntry)
+	{
+		if (CacheEntry->TouchAndLoad(CacheTouch++))
+		{
+			CacheMemorySize += CacheEntry->GetMemorySize();
+		}
+		else if(!CacheEntry->bDataLoaded)
+		{
+			CacheEntry = nullptr;
 		}
 	}
 
@@ -812,7 +932,7 @@ const FPCGLandscapeCacheEntry* UPCGLandscapeCache::GetCacheEntry(ULandscapeCompo
 }
 #endif
 
-const FPCGLandscapeCacheEntry* UPCGLandscapeCache::GetCacheEntry(AActor* HintActor, const FGuid& LandscapeGuid, const FIntPoint& ComponentCoordinate)
+const FPCGLandscapeCacheEntry* UPCGLandscapeCache::GetCacheEntryInternal(AActor* HintActor, const FGuid& LandscapeGuid, const FIntPoint& ComponentCoordinate, bool bInAllowLoad)
 {
 	const FPCGLandscapeCacheEntry* CacheEntry = nullptr;
 	CacheMapKey ComponentKey(LandscapeGuid, ComponentCoordinate, HintActor);
@@ -820,6 +940,12 @@ const FPCGLandscapeCacheEntry* UPCGLandscapeCache::GetCacheEntry(AActor* HintAct
 	{
 #if WITH_EDITOR
 		FReadScopeLock ScopeLock(CacheLock);
+#else
+		if (!bLoggedNoCacheError && CachedData.IsEmpty())
+		{
+			UE_LOG(LogPCG, Error, TEXT("PCG Landscape cache is empty; it probably was never serialized. Check the landscape cache object on the PCG World Actor."));
+			bLoggedNoCacheError = true;
+		}
 #endif
 		if (FPCGLandscapeCacheEntry** FoundEntry = CachedData.Find(ComponentKey))
 		{
@@ -827,7 +953,7 @@ const FPCGLandscapeCacheEntry* UPCGLandscapeCache::GetCacheEntry(AActor* HintAct
 		}
 	}
 
-	if (CacheEntry)
+	if (CacheEntry && bInAllowLoad)
 	{
 		if (CacheEntry->TouchAndLoad(CacheTouch++))
 		{
@@ -850,7 +976,7 @@ TArray<FName> UPCGLandscapeCache::GetLayerNames(ALandscapeProxy* Landscape)
 	return CachedLayerNames.Array();
 }
 
-void UPCGLandscapeCache::SampleMetadataOnPoint(ALandscapeProxy* Landscape, FPCGPoint& InOutPoint, UPCGMetadata* OutMetadata)
+void UPCGLandscapeCache::SampleMetadataOnPoint(ALandscapeProxy* Landscape, const FTransform& InTransform, int64& OutMetadataEntry, UPCGMetadata* OutMetadata)
 {
 	if (!Landscape || !Landscape->GetWorld() || !OutMetadata || CachedLayerNames.IsEmpty())
 	{
@@ -865,15 +991,10 @@ void UPCGLandscapeCache::SampleMetadataOnPoint(ALandscapeProxy* Landscape, FPCGP
 	}
 
 	const FTransform LandscapeTransform = Landscape->LandscapeActorToWorld();
-	const FVector LocalPoint = LandscapeTransform.InverseTransformPosition(InOutPoint.Transform.GetLocation());
+	const FVector LocalPoint = LandscapeTransform.InverseTransformPosition(InTransform.GetLocation());
 	const FIntPoint ComponentMapKey(FMath::FloorToInt(LocalPoint.X / LandscapeInfo->ComponentSizeQuads), FMath::FloorToInt(LocalPoint.Y / LandscapeInfo->ComponentSizeQuads));
 
-#if WITH_EDITOR
-	ULandscapeComponent* LandscapeComponent = LandscapeInfo->XYtoComponentMap.FindRef(ComponentMapKey);
-	const FPCGLandscapeCacheEntry* CacheEntry = GetCacheEntry(LandscapeComponent, ComponentMapKey);
-#else
-	const FPCGLandscapeCacheEntry* CacheEntry = GetCacheEntry(Landscape, Landscape->GetOriginalLandscapeGuid(), ComponentMapKey);
-#endif
+	const FPCGLandscapeCacheEntry* CacheEntry = GetCacheEntry(LandscapeInfo, ComponentMapKey, Landscape);
 
 	if (!CacheEntry || CacheEntry->LayerData.IsEmpty())
 	{
@@ -881,7 +1002,7 @@ void UPCGLandscapeCache::SampleMetadataOnPoint(ALandscapeProxy* Landscape, FPCGP
 	}
 
 	const FVector2D ComponentLocalPoint(LocalPoint.X - ComponentMapKey.X * LandscapeInfo->ComponentSizeQuads, LocalPoint.Y - ComponentMapKey.Y * LandscapeInfo->ComponentSizeQuads);
-	CacheEntry->GetInterpolatedPointMetadataOnly(ComponentLocalPoint, InOutPoint, OutMetadata);
+	CacheEntry->GetInterpolatedPointMetadataOnly(ComponentLocalPoint, OutMetadataEntry, OutMetadata);
 }
 
 #if WITH_EDITOR
@@ -905,7 +1026,11 @@ void UPCGLandscapeCache::SetupLandscapeCallbacks()
 		ALandscapeProxy* Landscape = CastChecked<ALandscapeProxy>(FoundLandscape);
 
 		Landscapes.Add(Landscape);
-		Landscape->OnComponentDataChanged.AddUObject(this, &UPCGLandscapeCache::OnLandscapeChanged);
+	}
+
+	if (ULandscapeSubsystem* LandscapeSubsystem = World->GetSubsystem<ULandscapeSubsystem>())
+	{
+		LandscapeSubsystem->OnLandscapeProxyComponentDataChanged().AddUObject(this, &UPCGLandscapeCache::OnLandscapeChanged);
 	}
 
 	// Also track when the landscape is moved, added, or deleted
@@ -925,14 +1050,6 @@ void UPCGLandscapeCache::SetupLandscapeCallbacks()
 
 void UPCGLandscapeCache::TeardownLandscapeCallbacks()
 {
-	for (TWeakObjectPtr<ALandscapeProxy> LandscapeWeakPtr : Landscapes)
-	{
-		if (ALandscapeProxy* Landscape = LandscapeWeakPtr.Get())
-		{
-			Landscape->OnComponentDataChanged.RemoveAll(this);
-		}
-	}
-
 	if (GEngine)
 	{
 		GEngine->OnActorMoved().RemoveAll(this);
@@ -942,6 +1059,11 @@ void UPCGLandscapeCache::TeardownLandscapeCallbacks()
 
 	if (UWorld* World = GetWorld())
 	{
+	    if (ULandscapeSubsystem* LandscapeSubsystem = World->GetSubsystem<ULandscapeSubsystem>())
+	    {
+		    LandscapeSubsystem->OnLandscapeProxyComponentDataChanged().RemoveAll(this);
+	    }
+
 		if (!World->IsPlayInEditor() && World->IsPartitionedWorld() && World->PersistentLevel)
 		{
 			World->PersistentLevel->OnLoadedActorAddedToLevelEvent.RemoveAll(this);
@@ -1010,7 +1132,6 @@ void UPCGLandscapeCache::OnLandscapeDeleted(AActor* Actor)
 	RemoveComponentFromCache(LandscapeProxy);
 
 	Landscapes.Remove(LandscapeProxy);
-	LandscapeProxy->OnComponentDataChanged.RemoveAll(this);
 
 	CacheLock.WriteUnlock();
 }
@@ -1025,10 +1146,6 @@ void UPCGLandscapeCache::OnLandscapeAdded(AActor* Actor)
 	if (ALandscapeProxy* LandscapeProxy = Cast<ALandscapeProxy>(Actor))
 	{
 		Landscapes.Add(LandscapeProxy);
-		if (!LandscapeProxy->OnComponentDataChanged.IsBoundToObject(this))
-		{
-			LandscapeProxy->OnComponentDataChanged.AddUObject(this, &UPCGLandscapeCache::OnLandscapeChanged);
-		}
 
 		// Note: Landscape Proxies have no components at this stage, so they will need to be added on demand
 	}

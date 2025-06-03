@@ -17,6 +17,7 @@
 
 #if WITH_EDITOR
 #include "Editor.h"
+#include "Components/SceneComponent.h"
 #endif
 
 namespace PCGTestsCommon
@@ -57,6 +58,15 @@ namespace PCGTestsCommon
 		UPCGGraph* TestGraph = NewObject<UPCGGraph>(TestPCGComponent, FName(TEXT("Test PCG Graph")), RF_Transient);
 		check(TestGraph);
 		TestPCGComponent->SetGraphLocal(TestGraph);
+
+		// Add Root Component to actor if none exists
+		if (!TestActor->GetRootComponent())
+		{
+			USceneComponent* NewRootComponent = NewObject<USceneComponent>(TestActor, FName(TEXT("DefaultSceneRoot")), RF_Transient);
+			TestActor->SetRootComponent(NewRootComponent);
+			TestActor->AddInstanceComponent(NewRootComponent);
+			NewRootComponent->RegisterComponent();
+		}
 
 		// Initialize CRC to avoid asserts.
 		InputData.ComputeCrcs(/*bFullDataCrc=*/false);
@@ -101,7 +111,7 @@ namespace PCGTestsCommon
 	TUniquePtr<FPCGContext> InitializeTestContext(IPCGElement* InElement, const FPCGDataCollection& InputData, UPCGComponent* InSourceComponent, const UPCGNode* InNode)
 	{
 		check(InElement);
-		TUniquePtr<FPCGContext> Context{ InElement->Initialize(InputData, InSourceComponent, InNode) };
+		TUniquePtr<FPCGContext> Context{ InElement->Initialize(FPCGInitializeElementParams(&InputData, InSourceComponent, InNode)) };
 		Context->InitializeSettings();
 		Context->AsyncState.NumAvailableTasks = 1;
 		return Context;
@@ -124,57 +134,6 @@ namespace PCGTestsCommon
 	AActor* CreateTemporaryActor()
 	{
 		return NewObject<AActor>();
-	}
-
-	UPCGPointData* CreateEmptyPointData()
-	{
-		return NewObject<UPCGPointData>();
-	}
-
-	UPCGPointData* CreatePointData()
-	{
-		UPCGPointData* SinglePointData = CreateEmptyPointData();
-
-		check(SinglePointData);
-
-		SinglePointData->GetMutablePoints().Emplace();
-
-		return SinglePointData;
-	}
-
-	UPCGPointData* CreatePointData(const FVector& InLocation)
-	{
-		UPCGPointData* SinglePointData = CreatePointData();
-
-		check(SinglePointData);
-		check(SinglePointData->GetMutablePoints().Num() == 1);
-
-		SinglePointData->GetMutablePoints()[0].Transform.SetLocation(InLocation);
-
-		return SinglePointData;
-	}
-
-	/** Creates a point data with PointCount many points, and randomizes the Transform, Color, and Density */
-	UPCGPointData* CreateRandomPointData(int32 PointCount, int32 Seed, bool bRandomDensity)
-	{
-		TObjectPtr<UPCGPointData> PointData = PCGTestsCommon::CreateEmptyPointData();
-		TArray<FPCGPoint>& Points = PointData->GetMutablePoints();
-
-		Points.Reserve(PointCount);
-	
-		FRandomStream RandomSource(Seed);
-		for (int I = 0; I < PointCount; ++I)
-		{
-			FQuat Rotation(FRotator(RandomSource.FRandRange(0.f, 360.f)).Quaternion()); 
-			FVector Scale(RandomSource.VRand());
-			FVector Location(RandomSource.VRand());
-
-			FPCGPoint& Point = Points.Emplace_GetRef(FTransform(Rotation, Location, Scale), 1.f, I);
-			Point.Color = RandomSource.VRand();
-			Point.Density = bRandomDensity ? RandomSource.GetFraction() : 1.0f;
-		}
-
-		return PointData;
 	}
 
 	UPCGPolyLineData* CreatePolyLineData()
@@ -205,6 +164,54 @@ namespace PCGTestsCommon
 	UPCGParamData* CreateEmptyParamData()
 	{
 		return NewObject<UPCGParamData>();
+	}
+
+	UPCGBasePointData* CreateEmptyBasePointData()
+	{
+		if (CVarPCGEnablePointArrayData.GetValueOnAnyThread())
+		{
+			return CreateEmptyPointData<UPCGPointArrayData>();
+		}
+		else
+		{
+			return CreateEmptyPointData<UPCGPointData>();
+		}
+	}
+
+	UPCGBasePointData* CreateBasePointData()
+	{
+		if (CVarPCGEnablePointArrayData.GetValueOnAnyThread())
+		{
+			return CreatePointData<UPCGPointArrayData>();
+		}
+		else
+		{
+			return CreatePointData<UPCGPointData>();
+		}
+	}
+
+	UPCGBasePointData* CreateBasePointData(const FVector& InLocation)
+	{
+		if (CVarPCGEnablePointArrayData.GetValueOnAnyThread())
+		{
+			return CreatePointData<UPCGPointArrayData>(InLocation);
+		}
+		else
+		{
+			return CreatePointData<UPCGPointData>(InLocation);
+		}
+	}
+
+	UPCGBasePointData* CreateRandomBasePointData(int32 PointCount, int32 Seed, bool bRandomDensity)
+	{
+		if (CVarPCGEnablePointArrayData.GetValueOnAnyThread())
+		{
+			return CreateRandomPointData<UPCGPointArrayData>(PointCount, Seed, bRandomDensity);
+		}
+		else
+		{
+			return CreateRandomPointData<UPCGPointData>(PointCount, Seed, bRandomDensity);
+		}
 	}
 
 	TArray<FPCGDataCollection> GenerateAllowedData(const FPCGPinProperties& PinProperties)
@@ -335,6 +342,8 @@ bool FPCGTestBaseClass::SmokeTestAnyValidInput(UPCGSettings* InSettings, TFuncti
 	{
 		// Prepare input
 		FPCGDataCollection InputData;
+		InputData.TaggedData.Emplace_GetRef().Data = InSettings;
+
 		for (int32 PinIndex = 0; PinIndex < InputIndices.Num(); ++PinIndex)
 		{
 			InputData.TaggedData.Append(InputsPerProperties[PinIndex][InputIndices[PinIndex]].TaggedData);

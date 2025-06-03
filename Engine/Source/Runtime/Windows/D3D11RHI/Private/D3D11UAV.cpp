@@ -133,7 +133,7 @@ FUnorderedAccessViewRHIRef FD3D11DynamicRHI::RHICreateUnorderedAccessView(class 
 
 void FD3D11DynamicRHI::RHIBindDebugLabelName(FRHICommandListBase& RHICmdList, FRHIUnorderedAccessView* UnorderedAccessViewRHI, const TCHAR* Name)
 {
-#if UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
+#if RHI_USE_RESOURCE_DEBUG_NAME
 	FD3D11UnorderedAccessView* UAV = ResourceCast(UnorderedAccessViewRHI);
 	if (UAV->View != nullptr)
 	{
@@ -205,7 +205,9 @@ void FD3D11DynamicRHI::ClearUAV(TRHICommandList_RecursiveHazardous<FD3D11Dynamic
 			RHICmdList.RunOnContext([UnorderedAccessView, ClearValues](auto& Context)
 			{
 				Context.Direct3DDeviceIMContext->ClearUnorderedAccessViewUint(UnorderedAccessView->View, *reinterpret_cast<const UINT(*)[4]>(ClearValues));
+			#if (RHI_NEW_GPU_PROFILER == 0)
 				Context.RegisterGPUWork(1);
+			#endif
 			});
 		}
 		else

@@ -13,6 +13,7 @@
 #include "Types/SlateVector2.h"
 
 DECLARE_MULTICAST_DELEGATE_TwoParams(FOnDebugSafeZoneChanged, const FMargin&, bool);
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnConstrainedAspectRatioChanged, const float&);
 
 
 class FActiveTimerHandle;
@@ -93,6 +94,15 @@ namespace SlateApplicationDefs
 	/** How many hardware users can we support at once? */
 	static const int32 MaxHardwareUsers = 8;
 }
+
+/** Determines how popup window placement should treat the cursor. */
+enum class EPopupCursorOverlapMode : uint8
+{
+	/** The popup window is not allowed to overlap the position of the cursor. */
+	PreventOverlap = 0,
+	/** The popup window may overlap the position of the cursor. */
+	AllowOverlap
+};
 
 /**
  * Base class for Slate applications.
@@ -376,9 +386,11 @@ public:
 	 *
 	 * @param InAnchorRect The current(suggested) window position and size of an area which may not be covered by the popup.
 	 * @param InSize The size of the tooltip window.
+	 * @param bAutoAdjustForDPIScale Whether the method should attempt to correct for the DPI scale of the monitor.
+	 * @param CursorOverlapMode Whether the tooltip window should be permitted to open under the position of the cursor. 
 	 * @return The suggested position.
 	 */
-	virtual UE::Slate::FDeprecateVector2DResult CalculateTooltipWindowPosition(const FSlateRect& InAnchorRect, const UE::Slate::FDeprecateVector2DParameter& InSize, bool bAutoAdjustForDPIScale) const = 0;
+	virtual UE::Slate::FDeprecateVector2DResult CalculateTooltipWindowPosition(const FSlateRect& InAnchorRect, const UE::Slate::FDeprecateVector2DParameter& InSize, bool bAutoAdjustForDPIScale, EPopupCursorOverlapMode CursorOverlapMode = EPopupCursorOverlapMode::PreventOverlap) const = 0;
 
 	/** @return true if 'WindowToTest' is being used to display the current tooltip and the tooltip is interactive. */
 	virtual bool IsWindowHousingInteractiveTooltip(const TSharedRef<const SWindow>& WindowToTest) const = 0;
@@ -428,7 +440,7 @@ public:
 	/**
 	 * Sets keyboard focus to the specified widget.  The widget must be allowed to receive keyboard focus.
 	 *
-	 * @param  InWidget WidgetPath to the Widget to being focused
+	 * @param  InFocusPath WidgetPath to the Widget to being focused
 	 * @param InCause The reason that keyboard focus is changing
 	 * @return true if the widget is now focused, false otherwise.
 	 */
@@ -438,16 +450,26 @@ public:
 	 * Sets user focus to the specified widget.  The widget must be allowed to receive focus.
 	 *
 	 * @param InUserIndex Index of the user that we want to change the focus of.
-	 * @param InWidget WidgetPath to the Widget to being focused.
+	 * @param InFocusPath WidgetPath to the Widget to being focused.
 	 * @param InCause The reason that focus is changing.
 	 * @return true if the widget is now focused, false otherwise.
 	 */
 	virtual bool SetUserFocus(const uint32 InUserIndex, const FWidgetPath& InFocusPath, const EFocusCause InCause) = 0;
 
 	/**
+	 * Sets the focus for the specified user to the specified widget unless that user is focused on a descendant.  The widget must be allowed to receive focus.
+	 *
+	 * @param InUserIndex Index of the user that we want to change the focus of.
+	 * @param InFocusPath WidgetPath to the Widget to being focused.
+	 * @param InCause The reason that focus is changing.
+	 * @return true if the widget or a descendant is now focused, false otherwise.
+	 */
+	virtual bool SetUserFocusAllowingDescendantFocus(const uint32 InUserIndex, const FWidgetPath& InFocusPath, const EFocusCause InCause) = 0;
+
+	/**
 	 * Sets the focus for all users to the specified widget.  The widget must be allowed to receive focus.
 	 *
-	 * @param InWidget WidgetPath to the Widget to being focused.
+	 * @param InFocusPath WidgetPath to the Widget to being focused.
 	 * @param InCause The reason that focus is changing.
 	 */
 	virtual void SetAllUserFocus(const FWidgetPath& InFocusPath, const EFocusCause InCause) = 0;
@@ -497,8 +519,8 @@ private:
 	 */
 	SLATECORE_API void UnRegisterActiveTimer( const TSharedRef<FActiveTimerHandle>& ActiveTimerHandle );
 
-	/** The list of active timer handles. */
-	TArray<TWeakPtr<FActiveTimerHandle>> ActiveTimerHandles;
+	/** The set of active timer handles. */
+	TSet<TWeakPtr<FActiveTimerHandle>> ActiveTimerHandles;
 
 protected:
 	enum class ECustomSafeZoneState : uint8
@@ -529,6 +551,7 @@ public:
 	 */
 	static FSlateApplicationBase& Get( )
 	{
+		check(CurrentBaseApplication.IsValid());
 		checkSlow(IsThreadSafeForSlateRendering());
 		return *CurrentBaseApplication;
 	}
@@ -644,7 +667,9 @@ public:
 #if WITH_EDITORONLY_DATA
 	FOnDebugSafeZoneChanged OnDebugSafeZoneChanged;
 #endif
-
+#if WITH_EDITOR
+	FOnConstrainedAspectRatioChanged OnConstrainedAspectRatioChanged;
+#endif
 protected:
 #if WITH_ACCESSIBILITY
 	/** Manager for widgets and application to interact with accessibility API */

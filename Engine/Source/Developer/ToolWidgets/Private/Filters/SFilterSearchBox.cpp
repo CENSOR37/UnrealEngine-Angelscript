@@ -1,6 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Filters/SFilterSearchBox.h"
+#include "Framework/Text/TextLayout.h"
+#include "Framework/MetaData/DriverMetaData.h"
 #include "Widgets/Input/SSearchBox.h"
 #include "Widgets/Input/SMenuAnchor.h"
 #include "Widgets/Views/SListView.h"
@@ -92,11 +94,12 @@ void SFilterSearchBoxImpl::Construct(const FArguments& InArgs)
 		.VAlign(VAlign_Center)
 		.HAlign(HAlign_Right)
 		.AutoWidth()
-		.Padding(-4, 0, 0, 0) // Negative padding intentional to have the same padding between all buttons
+		.Padding(-4.f, 0.f, 0.f, 0.f) // Negative padding intentional to have the same padding between all buttons
 		[
 			// Button to save the currently occuring search 
 			SNew(SButton)
-			.ContentPadding(0)
+			.AddMetaData(FDriverMetaData::Id(TEXT("CreateFilterFromCurrentSearchButton")))
+			.ContentPadding(0.f)
 			.Visibility_Lambda([this]()
 			{
 				// Only visible if there is a search active currently and the OnSaveSearchClicked delegate is bound
@@ -120,11 +123,11 @@ void SFilterSearchBoxImpl::Construct(const FArguments& InArgs)
 		.HAlign(HAlign_Right)
 		.VAlign(VAlign_Center)
 		.AutoWidth()
-		.Padding(0, 0, 4, 0)
+		.Padding(0.f, 0.f, 4.f, 0.f)
 		[
 			// Chevron to open the search history dropdown
 			SNew(SButton)
-			.ContentPadding(0)
+			.ContentPadding(0.f)
 			.ButtonStyle(FAppStyle::Get(), "HoverOnlyButton")
 			.ClickMethod(EButtonClickMethod::MouseDown)
 			.OnClicked(InArgs._OnSearchHistoryClicked)
@@ -190,7 +193,7 @@ void SFilterSearchBox::Construct( const FArguments& InArgs )
 		(
 			SNew(SBorder)
 			.BorderImage(FAppStyle::GetBrush("Menu.Background"))
-			.Padding( FMargin(2) )
+			.Padding( FMargin(2.f) )
 			[
 				SAssignNew(SearchHistoryListView, SListView< TSharedPtr<FText> >)
 				.ListItemsSource(&SearchHistory)
@@ -305,7 +308,7 @@ TSharedRef<ITableRow> SFilterSearchBox::MakeSearchHistoryRowWidget(TSharedPtr<FT
 	.HAlign(TextAlignment)
 	.VAlign(VAlign_Center)
 	.MaxWidth(500.0f)
-	.FillWidth(1.0)
+	.FillWidth(1.0f)
 	[
 		SNew(STextBlock)
 		.Text(*SearchText.Get())
@@ -378,6 +381,16 @@ void SFilterSearchBox::SetOnSaveSearchHandler(FOnSaveSearchClicked InOnSaveSearc
 EVisibility SFilterSearchBox::GetSearchHistoryVisibility() const
 {
 	return bShowSearchHistory.Get() ? EVisibility::Visible : EVisibility::Collapsed;
+}
+
+FTextSelection SFilterSearchBox::GetSelection() const
+{
+	return SearchBox->GetSelection();
+}
+
+void SFilterSearchBox::SelectText(const FTextLocation& InSelectionStart, const FTextLocation& InCursorLocation)
+{
+	SearchBox->SelectText(InSelectionStart, InCursorLocation);
 }
 
 #undef LOCTEXT_NAMESPACE

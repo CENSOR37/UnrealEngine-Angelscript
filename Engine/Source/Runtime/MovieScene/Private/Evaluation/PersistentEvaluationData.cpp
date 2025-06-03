@@ -7,9 +7,17 @@
 
 FPersistentEvaluationData::FPersistentEvaluationData(IMovieScenePlayer& InPlayer)
 	: Player(InPlayer)
-	, EntityData(Player.State.PersistentEntityData)
-	, SharedData(Player.State.PersistentSharedData)
-{}
+	, EntityData(nullptr)
+	, SharedData(nullptr)
+{
+
+	FMovieSceneEvaluationState* EvaluationState = Player.GetEvaluationState();
+	if (ensure(EvaluationState))
+	{
+		EntityData = &EvaluationState->PersistentEntityData;
+		SharedData = &EvaluationState->PersistentSharedData;
+	}
+}
 
 const FMovieSceneSequenceInstanceData* FPersistentEvaluationData::GetInstanceData() const
 {

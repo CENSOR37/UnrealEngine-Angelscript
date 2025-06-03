@@ -21,6 +21,7 @@
 #include "Animation/AnimTrace.h"
 #include "Animation/ActiveMontageInstanceScope.h"
 #include "Animation/AnimationSettings.h"
+#include "Logging/StructuredLog.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(AnimMontage)
 
@@ -46,6 +47,7 @@ namespace MontageCVars
 		TEXT("a.Montage.EndSectionRequiresTimeRemaining"),
 		bEndSectionRequiresTimeRemaining,
 		TEXT("Montage EndOfSection is only checked if there is remaining time (default false)."));
+	extern bool bEarlyOutMontageWhenUninitialized;
 } // end namespace MontageCVars
 
 ///////////////////////////////////////////////////////////////////////////
@@ -367,18 +369,11 @@ void UAnimMontage::RegisterOnMontageChanged(const FOnMontageChanged& Delegate)
 {
 	OnMontageChanged.Add(Delegate);
 }
-void UAnimMontage::UnregisterOnMontageChanged(void* Unregister)
+void UAnimMontage::UnregisterOnMontageChanged(FDelegateUserObject Unregister)
 {
 	OnMontageChanged.RemoveAll(Unregister);
 }
 #endif	//WITH_EDITOR
-
-void UAnimMontage::PreSave(const class ITargetPlatform* TargetPlatform)
-{
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-	Super::PreSave(TargetPlatform);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
-}
 
 void UAnimMontage::PreSave(FObjectPreSaveContext ObjectSaveContext)
 {
@@ -434,7 +429,9 @@ void UAnimMontage::PostLoad()
 		const float CurrentCalculatedLength = CalculateSequenceLength();
 		if(!FMath::IsNearlyEqual(CurrentCalculatedLength, GetPlayLength(), UE_KINDA_SMALL_NUMBER))		
 		{
-			UE_LOG(LogAnimMontage, Display, TEXT("UAnimMontage::PostLoad: The actual sequence length for %s does not match the length stored in the asset, please resave the asset."), *GetFullName());
+			UE_LOGFMT_NSLOC(LogAnimMontage, Display, "AnimMontage", "PostLoad_SequenceLengthMismatch",
+				"UAnimMontage::PostLoad: The actual sequence length for {Asset} does not match the length stored in the asset. Please resave the asset.",
+				("Asset", UE::FAssetLog(this)));
 			SetCompositeLength(CurrentCalculatedLength);
 		}
 
@@ -443,8 +440,14 @@ void UAnimMontage::PostLoad()
 		{
 			if(AnimSegment.IsPlayLengthOutOfDate())
 			{
-				UE_LOG(LogAnimation, Warning, TEXT("AnimMontage (%s) contains a Segment for Slot (%s) for which the playable length %f is out-of-sync with the represented AnimationSequence its length %f (%s). Please up-date the segment and resave."), *GetFullName(), *SlotIter->SlotName.ToString(), (AnimSegment.AnimEndTime - AnimSegment.AnimStartTime), AnimSegment.GetAnimReference()->GetPlayLength(),
-					*AnimSegment.GetAnimReference()->GetFullName());
+				UE_LOGFMT_NSLOC(LogAnimation, Warning, "AnimMontage", "PostLoad_InvalidSectionLength",
+					"AnimMontage ({MontageAsset}) contains a Segment for Slot ({SlotName}) for which the playable length {PlayableLength} "
+					"is out-of-sync with the represented AnimationSequence its length {AnimSequenceLength} ({AnimSequenceAsset}). Please up-date the segment and resave.",
+					("MontageAsset", UE::FAssetLog(this)),
+					("SlotName", SlotIter->SlotName),
+					("PlayableLength", AnimSegment.AnimEndTime - AnimSegment.AnimStartTime),
+					("AnimSequenceLength", AnimSegment.GetAnimReference()->GetPlayLength()),
+					("AnimSequenceAsset", UE::FAssetLog(AnimSegment.GetAnimReference())));
 			}
 		}
 #endif
@@ -912,7 +915,7 @@ bool UAnimMontage::HasRootMotion() const
  * It will break down the range into steps if needed to handle looping animations, or different animations.
  * These steps will be processed sequentially, and output the RootMotion transform in component space.
  */
-FTransform UAnimMontage::ExtractRootMotionFromTrackRange(float StartTrackPosition, float EndTrackPosition) const
+FTransform UAnimMontage::ExtractRootMotionFromTrackRange(float StartTrackPosition, float EndTrackPosition, const FAnimExtractContext& Context) const
 {
 	FRootMotionMovementParams RootMotion;
 
@@ -924,7 +927,7 @@ FTransform UAnimMontage::ExtractRootMotionFromTrackRange(float StartTrackPositio
 		// Get RootMotion pieces from this track.
 		// We can deal with looping animations, or multiple animations. So we break those up into sequential operations.
 		// (Animation, StartFrame, EndFrame) so we can then extract root motion sequentially.
-		ExtractRootMotionFromTrack(SlotAnimTrack, StartTrackPosition, EndTrackPosition, RootMotion);
+		ExtractRootMotionFromTrack(SlotAnimTrack, StartTrackPosition, EndTrackPosition, Context, RootMotion);
 
 	}
 
@@ -1210,6 +1213,8 @@ void UAnimMontage::RefreshParentAssetData()
 			Segment.AnimEndTime *= LengthChange;
 		}
 	}
+
+	UpdateCommonTargetFrameRate();
 
 	OnMontageChanged.Broadcast();
 }
@@ -1547,10 +1552,25 @@ void FAnimMontageInstance::Stop(const FMontageBlendSettings& InBlendOutSettings,
 		{
 			if (UAnimInstance* Inst = AnimInstance.Get())
 			{
+				FAnimMontageInstance* SelfPtr = this;
+				uint32 LastMontageFlushFrame = Inst->GetLastMontageFlushFrame();
+				
 				// Let AnimInstance know we are being stopped.
 				Inst->OnMontageInstanceStopped(*this);
 				Inst->QueueMontageBlendingOutEvent(FQueuedMontageBlendingOutEvent(Montage, bInterrupted, OnMontageBlendingOutStarted));
+				
+				// UninitializeAnimation() was called for the our animation instance when executing the blending out event(s).
+				if (!Inst->IsInitialized() && MontageCVars::bEarlyOutMontageWhenUninitialized)
+				{
+					return;
+				}
 
+				// Prone to have being free self from trigger montage events.
+				if (LastMontageFlushFrame != Inst->GetLastMontageFlushFrame() && Inst->MontageInstances.Find(SelfPtr) == INDEX_NONE && MontageCVars::bEarlyOutMontageWhenUninitialized)
+				{
+					return;
+				}
+				
 				if (bShouldInertialize)
 				{
 					FInertializationRequest Request;
@@ -1715,9 +1735,25 @@ void FAnimMontageInstance::Terminate()
 		}
 		ActiveStateBranchingPoints.Empty();
 
+		FAnimMontageInstance* SelfPtr = this;
+		UAnimInstance* Inst = AnimInstance.Get();
+		uint32 LastMontageFlushFrame = Inst->GetLastMontageFlushFrame();
+		
 		// terminating, trigger end
 		AnimInstance->QueueMontageEndedEvent(FQueuedMontageEndedEvent(OldMontage, InstanceID, bInterrupted, OnMontageEnded));
 
+		// UninitializeAnimation() empties the MontagesInstances array thus we need to exit early to not use freed memory.
+		if (!AnimInstance->IsInitialized() && MontageCVars::bEarlyOutMontageWhenUninitialized)
+		{
+			return;
+		}
+
+		// Prone to have being free self from trigger montage events.
+		if (LastMontageFlushFrame != Inst->GetLastMontageFlushFrame() && Inst->MontageInstances.Find(SelfPtr) == INDEX_NONE && MontageCVars::bEarlyOutMontageWhenUninitialized)
+		{
+			return;
+		}
+		
 		// Clear references to this MontageInstance. Needs to happen before Montage is cleared to nullptr, as TMaps can use that as a key.
 		AnimInstance->ClearMontageInstanceReferences(*this);
 	}
@@ -1742,6 +1778,11 @@ bool FAnimMontageInstance::JumpToSectionName(FName const & SectionName, bool bEn
 		const float NewPosition = Montage->CalculatePos(CurSection, bEndOfSection ? Montage->GetSectionLength(SectionID) - UE_KINDA_SMALL_NUMBER : 0.0f);
 		SetPosition(NewPosition);
 		OnMontagePositionChanged(SectionName);
+		
+		// changed sections, trigger event
+		const bool bLooped = Montage->IsValidSectionIndex(MontageSubStepper.GetCurrentSectionIndex()) ? MontageSubStepper.GetCurrentSectionIndex() == SectionID : false;
+		AnimInstance->QueueMontageSectionChangedEvent(FQueuedMontageSectionChangedEvent(Montage, InstanceID, SectionName, bLooped, OnMontageSectionChanged));
+		
 		return true;
 	}
 
@@ -2009,7 +2050,7 @@ bool FAnimMontageInstance::SimulateAdvance(float DeltaTime, float& InOutPosition
 		// Extract Root Motion for this time slice, and accumulate it.
 		if (bExtractRootMotion)
 		{
-			OutRootMotionParams.Accumulate(Montage->ExtractRootMotionFromTrackRange(PreviousSubStepPosition, InOutPosition));
+			OutRootMotionParams.Accumulate(Montage->ExtractRootMotionFromTrackRange(PreviousSubStepPosition, InOutPosition, FAnimExtractContext()));
 		}
 
 		// if we reached end of section, and we were not processing a branching point, and no events has messed with out current position..
@@ -2033,6 +2074,12 @@ bool FAnimMontageInstance::SimulateAdvance(float DeltaTime, float& InOutPosition
 			}
 			else
 			{
+				// Clamp position to prevent playing past the end of the current section
+				float CurrentSectionStartTime, CurrentSectionEndTime;
+				Montage->GetSectionStartAndEndTime(CurrentSectionIndex, CurrentSectionStartTime, CurrentSectionEndTime);
+
+				InOutPosition = bPlayingForward ? (CurrentSectionEndTime - UE_KINDA_SMALL_NUMBER) : CurrentSectionStartTime;
+
 				// Reached end of last section. Exit.
 				break;
 			}
@@ -2525,7 +2572,7 @@ void FAnimMontageInstance::Advance(float DeltaTime, struct FRootMotionMovementPa
 					// IsRootMotionDisabled() can be changed by AnimNotifyState BranchingPoints while advancing, so it needs to be checked here.
 					if (bExtractRootMotion && AnimInstance.IsValid() && !IsRootMotionDisabled())
 					{
-						const FTransform RootMotion = Montage->ExtractRootMotionFromTrackRange(PreviousSubStepPosition, Position);
+						const FTransform RootMotion = Montage->ExtractRootMotionFromTrackRange(PreviousSubStepPosition, Position, FAnimExtractContext());
 						if (bBlendRootMotion)
 						{
 							// Defer blending in our root motion until after we get our slot weight updated
@@ -2591,6 +2638,9 @@ void FAnimMontageInstance::Advance(float DeltaTime, struct FRootMotionMovementPa
 							// Jump to next section's appropriate starting point (start or end).
 							Position = bPlayingForward ? LatestNextSectionStartTime : (LatestNextSectionEndTime - EndOffset);
 							SubStepResult = EMontageSubStepResult::Moved;
+							
+							const bool bLooped = CurrentSectionIndex == RecentNextSectionIndex;
+							AnimInstance->QueueMontageSectionChangedEvent(FQueuedMontageSectionChangedEvent(Montage, InstanceID, Montage->GetSectionName(RecentNextSectionIndex), bLooped, OnMontageSectionChanged));
 						}
 						else
 						{
@@ -2915,7 +2965,10 @@ UAnimMontage* FAnimMontageInstance::SetSequencerMontagePosition(FName SlotName, 
 				AnimInst->Montage_Play(PlayingMontage, 1.f, EMontagePlayReturnType::MontageLength, 0.f, false);
 				MontageInstanceToUpdate = AnimInst->GetActiveInstanceForMontage(PlayingMontage);
 				// this is sequencer set up, we disable auto blend out
-				MontageInstanceToUpdate->bEnableAutoBlendOut = false;
+				if (MontageInstanceToUpdate)
+				{
+					MontageInstanceToUpdate->bEnableAutoBlendOut = false;
+				}
 			}
 		}
 
@@ -2983,6 +3036,58 @@ UAnimMontage* UAnimMontage::CreateSlotAnimationAsDynamicMontage(UAnimSequenceBas
 
 	// InTimeToStartMontageAt is an unused argument. Keeping it to avoid changing public api.
 	return CreateSlotAnimationAsDynamicMontage_WithBlendSettings(Asset, SlotNodeName, BlendInSettings, BlendOutSettings, InPlayRate, LoopCount, BlendOutTriggerTime);
+}
+
+UAnimMontage* UAnimMontage::CreateSlotAnimationAsDynamicMontage_WithFractionalLoops(UAnimSequenceBase* Asset, FName SlotNodeName, float BlendInTime, float BlendOutTime, float LoopCount, float BlendOutTriggerTime)
+{
+	if (!ensure(LoopCount > 0.0))
+	{
+		return nullptr;
+	}
+
+	UAnimMontage* BaseMontage = CreateSlotAnimationAsDynamicMontage(Asset, SlotNodeName, BlendInTime, BlendOutTime, 1.0f, 1, BlendOutTriggerTime);
+	if (BaseMontage == nullptr)
+	{
+		return nullptr;
+	}
+
+	if (LoopCount == 1.0)
+	{
+		return BaseMontage;
+	}
+
+	FSlotAnimationTrack& SlotTrack = BaseMontage->SlotAnimTracks[0];
+	FAnimSegment& OriginalSegment = SlotTrack.AnimTrack.AnimSegments[0];
+
+	FCompositeSection& Section = BaseMontage->CompositeSections[0];
+	Section.Link(Asset, 0.0);
+
+	if (LoopCount < 1.0)
+	{
+		// Need to shorten the existing segment
+		OriginalSegment.AnimEndTime = Asset->GetPlayLength() * LoopCount;
+	}
+	else
+	{
+		int32 NumFullLoops = FMath::IsFinite(LoopCount) ? static_cast<int32>(LoopCount) : MAX_int32;
+		float FractionalLoop = LoopCount - NumFullLoops;
+
+		// Need to lengthen the existing segment
+		OriginalSegment.LoopingCount = NumFullLoops;
+
+		// Need to add a new fractional segment onto the end of the montage
+		FAnimSegment& NewSegment = SlotTrack.AnimTrack.AnimSegments.AddDefaulted_GetRef();
+		NewSegment.SetAnimReference(Asset, true);
+
+		NewSegment.StartPos = Asset->GetPlayLength() * NumFullLoops;
+		NewSegment.AnimEndTime = Asset->GetPlayLength() * FractionalLoop;
+	}
+
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	BaseMontage->SequenceLength = Asset->GetPlayLength() * LoopCount;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	return BaseMontage;
 }
 
 UAnimMontage* UAnimMontage::CreateSlotAnimationAsDynamicMontage_WithBlendSettings(UAnimSequenceBase* Asset, FName SlotNodeName, const FMontageBlendSettings& BlendInSettings, const FMontageBlendSettings& BlendOutSettings, float InPlayRate, int32 LoopCount, float InBlendOutTriggerTime)

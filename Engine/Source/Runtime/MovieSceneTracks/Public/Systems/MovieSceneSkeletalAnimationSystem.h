@@ -41,12 +41,19 @@ struct FBoneTransformFinalizeData
 	FBoneTransformFinalizeData();
 	USkeletalMeshComponent* SkeletalMeshComponent;
 	ESwapRootBone SwapRootBone;
-	FTransform CurrentTransform;
-	TOptional<FTransform> InitialTransform;
+	FTransform MeshRelativeRootMotionTransform;
+	TOptional<FTransform> InitialActorTransform;
+	TOptional<FQuat> InverseMeshToActorRotation;
 	/** Delegate Handle for skel mesh bone transform finalized callback*/
 	FDelegateHandle OnBoneTransformsFinalizedHandle;
 
-	void Register(USkeletalMeshComponent* InSkeleletalMeshCompononent, ESwapRootBone InSwapRootBone, FTransform& InCurrentTransform, TOptional<FTransform> InTransform);
+	#if WITH_EDITORONLY_DATA
+	FDelegateHandle OnBeginActorMovementHandle;
+	FDelegateHandle OnEndActorMovementHandle;
+	bool bActorBeingMoved = false;
+	#endif
+
+	void Register(USkeletalMeshComponent* InSkeleletalMeshCompononent, ESwapRootBone InSwapRootBone, FTransform& InMeshRelativeRootMotionTransform, TOptional<FTransform> InInitialActorTransform);
 	void Unregister();
 	void BoneTransformFinalized();
 };
@@ -95,12 +102,20 @@ public:
 
 	UMovieSceneSkeletalAnimationSystem(const FObjectInitializer& ObjInit);
 
-	static UObject* ResolveSkeletalMeshComponentBinding(UObject* InObject);
+	MOVIESCENETRACKS_API static UObject* ResolveSkeletalMeshComponentBinding(UObject* InObject);
+
+	MOVIESCENETRACKS_API FTransform GetRootMotionOffset(UObject* InObject) const;
+	MOVIESCENETRACKS_API void UpdateRootMotionOffset(UObject* InObject);
+
+	MOVIESCENETRACKS_API TOptional<FTransform> GetInitialActorTransform(UObject* InObject) const;
+	MOVIESCENETRACKS_API TOptional<FQuat> GetInverseMeshToActorRotation(UObject* InObject) const;
 
 private:
 
 	virtual void OnSchedulePersistentTasks(UE::MovieScene::IEntitySystemScheduler* TaskScheduler) override;
 	virtual void OnRun(FSystemTaskPrerequisites& InPrerequisites, FSystemSubsequentTasks& Subsequents) override final;
+
+	virtual bool IsRelevantImpl(UMovieSceneEntitySystemLinker* InLinker) const override;
 
 	void CleanSystemData();
 

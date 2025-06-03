@@ -173,7 +173,12 @@ struct TCString
 	 * @param Src - source string
 	 * @return destination string
 	 */
-	static FORCEINLINE CharType* Strcpy( CharType* Dest, SIZE_T DestCount, const CharType* Src );
+	static FORCEINLINE CharType* Strcpy( CharType* Dest, const CharType* Src );
+
+	// This version was deprecated because Strcpy taking a size field does not match the CRT strcpy, and on some platforms the size field was being ignored.
+	// If the memzeroing causes a performance problem, request a new function StrcpyTruncate.
+	UE_DEPRECATED(5.6, "Use Strncpy instead. Note that Strncpy has a behavior difference from Strcpy: it memzeroes the entire DestCount-sized buffer after the end of string.")
+	static FORCEINLINE CharType* Strcpy(CharType* Dest, SIZE_T DestCount, const CharType* Src);
 
 	/** 
 	 * Copy a string with length checking. Behavior differs from strncpy in that last character is zeroed. 
@@ -183,7 +188,7 @@ struct TCString
 	 * @param MaxLen - max length of the buffer (including null-terminator)
 	 * @return pointer to resulting string buffer
 	 */
-	static FORCEINLINE CharType* Strncpy( CharType* Dest, const CharType* Src, int32 MaxLen );
+	static FORCEINLINE CharType* Strncpy( CharType* Dest, const CharType* Src, SIZE_T MaxLen );
 
 	/**
 	 * strcpy wrapper
@@ -196,7 +201,7 @@ struct TCString
 	template<SIZE_T DestCount>
 	static FORCEINLINE CharType* Strcpy( CharType (&Dest)[DestCount], const CharType* Src ) 
 	{
-		return Strcpy( Dest, DestCount, Src );
+		return Strncpy( Dest, Src, DestCount);
 	}
 
 	/**
@@ -207,7 +212,11 @@ struct TCString
 	 * @param Src - source string
 	 * @return destination string
 	 */
-	static FORCEINLINE CharType* Strcat( CharType* Dest, SIZE_T DestCount, const CharType* Src );
+	static FORCEINLINE CharType* Strcat( CharType* Dest, const CharType* Src );
+
+	// This version was deprecated because Strcat taking a size field does not match the CRT strcat, and on some platforms the size field was being ignored.
+	UE_DEPRECATED(5.6, "Use StrncatTruncateDest instead.")
+	static FORCEINLINE CharType* Strcat(CharType* Dest, SIZE_T DestSize, const CharType* Src);
 
 	/**
 	 * strcat wrapper
@@ -220,25 +229,73 @@ struct TCString
 	template<SIZE_T DestCount>
 	static FORCEINLINE CharType* Strcat( CharType (&Dest)[DestCount], const CharType* Src ) 
 	{ 
-		return Strcat( Dest, DestCount, Src );
+		return StrncatTruncateDest( Dest, DestCount, Src);
 	}
 
-	/** 
-	 * Concatenate a string with length checking.
+	// This version was deprecated because it had a different interpretation of the length argument than CRT strncat.
+	UE_DEPRECATED(5.6, "Use StrncatTruncateDest instead.")
+	static inline CharType* Strncat( CharType* Dest, const CharType* Src, int32 DestSize )
+	{
+		return StrncatTruncateDest(Dest, DestSize, Src);
+	}
+
+	/**
+	 * Append at most SrcLen characters from Src to Dest. Append a null terminator after the last character from Src.
+	 * This version matches the behavior of CRT strncat: the size given is the maximum number to append from the Src str.
+	 * If you instead want to specify the length of the destination buffer, call StrncatTruncateDest.
 	 *
 	 * @param Dest - destination buffer to append to
 	 * @param Src - source buffer to copy from
-	 * @param MaxLen - max length of the buffer
+	 * @param SrcLen - maximum number of characters to copy from Src. If Src length is less than SrcLen,
+	 *        all characters up to the null terminator, and the null terminator, will be copied into Dest.
 	 * @return pointer to resulting string buffer
 	 */
-	static inline CharType* Strncat( CharType* Dest, const CharType* Src, int32 MaxLen )
+	static inline CharType* StrncatTruncateSrc(CharType* Dest, const CharType* Src, int32 SrcLen)
 	{
-		int32 Len = Strlen(Dest);
-		CharType* NewDest = Dest + Len;
-		if( (MaxLen-=Len) > 0 )
+		if (SrcLen <= 0 || !*Src)
 		{
-			Strncpy( NewDest, Src, MaxLen );
+			return Dest;
 		}
+		CharType* NewDest = Dest + Strlen(Dest);
+		int32 AppendedCount = 0;
+		do
+		{
+			*NewDest++ = *Src++;
+			++AppendedCount;
+		} while (AppendedCount < SrcLen && *Src);
+		*NewDest = CharType(0);
+		return Dest;
+	}
+
+	/**
+	 * Concatenate a string with length checking. Unlike the CRT strncat, the size argument is interpreted
+	 * as the size of the Dest buffer (which must include space for the null terminator) rather than the max
+	 * number of Src characters to append.
+	 *
+	 * @param Dest - destination buffer to append to
+	 * @param Src - source buffer to copy from
+	 * @param DestSize - max size of the dest buffer, including null terminator. Max number of non-terminating
+	 *        characters written into Dest is DestSize - 1.
+	 * @return pointer to resulting string buffer
+	 */
+	static inline CharType* StrncatTruncateDest(CharType* Dest, int32 DestSize, const CharType* Src)
+	{
+		if (!*Src)
+		{
+			return Dest;
+		}
+		int32 Len = Strlen(Dest);
+		if (Len + 1 >= DestSize)
+		{
+			return Dest;
+		}
+		CharType* NewDest = Dest + Len;
+		do
+		{
+			*NewDest++ = *Src++;
+			++Len;
+		} while (*Src && Len + 1 < DestSize);
+		*NewDest = CharType(0);
 		return Dest;
 	}
 
@@ -835,13 +892,72 @@ const typename TCString<T>::CharType* TCString<T>::Strnstr(const CharType* Str, 
 	}
 
 	// get first letter of the find string (to reduce the number of full strncmps)
-	CharType FindInitial = *Find;
+	const CharType FindInitial = *Find;
 	// Set FindSuffix,FindSuffixLength to the characters of Find after the first letter
-	int32 FindSuffixLength = FindLen - 1;
+	const int32 FindSuffixLength = FindLen - 1;
 	const CharType* FindSuffix = Find + 1;
 
 	// while the length of the remaining string is >= FindLen
 	const CharType* StrLastChance = Str + InStrLen - FindLen;
+	
+	if constexpr (sizeof(CharType) >= 1 && sizeof(CharType) <= 2)
+	{
+		constexpr uint64 SignBit    = sizeof(CharType) == 1 ? 0x80ull : 0x8000ull;
+		constexpr uint64 Mask       = sizeof(CharType) == 1 ? 0xFFull : 0xFFFFull;
+		constexpr uint64 Ones64     = sizeof(CharType) == 1 ? 0x0101010101010101ull : 0x0001000100010001ull;
+		constexpr uint64 Positive64 = sizeof(CharType) == 1 ? 0x7F7F7F7F7F7F7F7Full : 0x7FFF7FFF7FFF7FFFull;
+		constexpr uint64 SignBit64  = sizeof(CharType) == 1 ? 0x8080808080808080ull : 0x8000800080008000ull;
+		constexpr uint64 CharPer64  = sizeof(uint64) / sizeof(CharType);
+		constexpr uint64 BitPerChar = sizeof(CharType) == 1 ? 8 : 16;
+		constexpr uint64 BitShift   = sizeof(CharType) == 1 ? 3 : 4;
+
+		InStrLen -= FindSuffixLength;
+		if (InStrLen >= CharPer64)
+		{
+			// Process normally if we're unaligned
+			for (; (UPTRINT(Str) & (BitPerChar-1)) && InStrLen > 1; --InStrLen)
+			{
+				CharType StrChar = *Str++;
+
+				// if it matches the first letter of the find string, do a string compare for the length of the find string
+				if (StrChar == FindInitial && !TCString<CharType>::Strncmp(Str, FindSuffix, FindSuffixLength))
+				{
+					// if we found the string, then return a pointer to the beginning of it in the search string
+					return Str - 1;
+				}
+			}
+
+			// Broadcast the initial value in each slots.
+			const uint64 FindInitial64 = (uint64)FindInitial * Ones64;
+
+			for (; InStrLen >= (int32)CharPer64; Str += CharPer64, InStrLen -= (int32)CharPer64)
+			{
+				uint64 StrValue = *(const uint64*)Str;
+				// We want to test each slots perfect match with the initial character
+				// The trick is to avoid overflowing a slot into another one.
+				// So we XOR and NEGATE so we end up with 0xFF when the character match.
+				// Then we remove the sign bit with 0x7F and ADD one, which will end up with 0x80
+				// if all the bits are set. We also AND with 0x80 to test the sign bit separately.
+				// And then we AND those two things together that will end up with 0x80 for each
+				// slot where there is a match.
+				StrValue = ~(StrValue ^ FindInitial64);
+				StrValue = ((StrValue & Positive64) + Ones64) & (StrValue & SignBit64);
+
+				// If any slot has a match, begin analysis
+				if (StrValue)
+				{
+					for (const CharType* InnerStr = Str; StrValue; StrValue >>= BitPerChar, ++InnerStr)
+					{
+						if ((StrValue & Mask) == SignBit && !TCString<CharType>::Strncmp(InnerStr + 1, FindSuffix, FindSuffixLength))
+						{
+							return InnerStr;
+						}
+					}
+				}
+			}
+		}
+	}
+
 	while (Str <= StrLastChance)
 	{
 		CharType StrChar = *Str++;
@@ -859,23 +975,38 @@ const typename TCString<T>::CharType* TCString<T>::Strnstr(const CharType* Str, 
 }
 
 template <typename T> FORCEINLINE
-typename TCString<T>::CharType* TCString<T>::Strcpy(CharType* Dest, SIZE_T DestCount, const CharType* Src)
+typename TCString<T>::CharType* TCString<T>::Strcpy(CharType* Dest, const CharType* Src)
 {
-	return FPlatformString::Strcpy(Dest, DestCount, Src);
+	return FPlatformString::Strcpy(Dest, Src);
 }
 
 template <typename T> FORCEINLINE
-typename TCString<T>::CharType* TCString<T>::Strncpy( CharType* Dest, const CharType* Src, int32 MaxLen )
+typename TCString<T>::CharType* TCString<T>::Strcpy(CharType* Dest, SIZE_T DestCount, const CharType* Src)
 {
-	check(MaxLen > 0);
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	return FPlatformString::Strcpy(Dest, DestCount, Src);
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+
+template <typename T> FORCEINLINE
+typename TCString<T>::CharType* TCString<T>::Strncpy( CharType* Dest, const CharType* Src, SIZE_T MaxLen )
+{
 	FPlatformString::Strncpy(Dest, Src, MaxLen);
 	return Dest;
 }
 
 template <typename T> FORCEINLINE
+typename TCString<T>::CharType* TCString<T>::Strcat(CharType* Dest, const CharType* Src)
+{
+	return FPlatformString::Strcat(Dest, Src);
+}
+
+template <typename T> FORCEINLINE
 typename TCString<T>::CharType* TCString<T>::Strcat(CharType* Dest, SIZE_T DestCount, const CharType* Src)
 {
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	return FPlatformString::Strcat(Dest, DestCount, Src);
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 template <typename T> FORCEINLINE
@@ -908,10 +1039,22 @@ int32 TCString<T>::Strnicmp( const CharType* String1, const CharType* String2, S
 	return FPlatformString::Strnicmp(String1, String2, Count);
 }
 
-template <typename T> FORCEINLINE
-int32 TCString<T>::Strlen( const CharType* String ) 
+namespace UE::Core::Private
 {
-	return FPlatformString::Strlen(String);
+	CORE_API int32 Strlen32(const UTF32CHAR* String);
+}
+
+template <typename T>
+UE_NODEBUG FORCEINLINE int32 TCString<T>::Strlen( const CharType* String ) 
+{
+	if constexpr (std::is_same_v<T, UTF32CHAR>)
+	{
+		return UE::Core::Private::Strlen32(String);
+	}
+	else
+	{
+		return FPlatformString::Strlen(String);
+	}
 }
 
 template <typename T> FORCEINLINE

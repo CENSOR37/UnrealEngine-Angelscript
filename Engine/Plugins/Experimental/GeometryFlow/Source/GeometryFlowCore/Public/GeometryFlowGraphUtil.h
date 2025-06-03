@@ -3,6 +3,7 @@
 #pragma once
 
 #include "GeometryFlowGraph.h"
+#include "GeometryFlowTSourceNode.h"
 
 namespace UE::GeometryFlow { template <typename T, int32 StorageTypeIdentifier> class TSourceNode; }
 
@@ -40,7 +41,7 @@ void UpdateSwitchNodeInputIndex(FGraph& Graph, FGraph::FHandle NodeHandle, int32
 template<typename SettingsType>
 void UpdateSettingsSourceNodeValue(FGraph& Graph, FGraph::FHandle NodeHandle, const SettingsType& NewSettings)
 {
-	using SettingsSourceNodeType = TSourceNode<SettingsType, SettingsType::DataTypeIdentifier>;
+	using SettingsSourceNodeType = TSourceNodeBase<SettingsType, SettingsType::DataTypeIdentifier>;
 
 	Graph.ApplyToNodeOfType<SettingsSourceNodeType>(NodeHandle, [&](SettingsSourceNodeType& Node)
 	{
@@ -95,8 +96,3 @@ inline TArray<int> FindAllConnectionsToNode(FGraph::FHandle ToNodeID, const TArr
 
 }	// end namespace GeometryFlow
 }	// end namespace UE
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "BaseNodes/SwitchNode.h"
-#include "GeometryFlowCoreNodes.h"
-#endif

@@ -44,9 +44,19 @@ bool FUpdateStatus::IsDirectoryPath(const FString& Path) const
 	}
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 FDownloadFile::FDownloadFile(FStringView InTargetDirectory, EVerbosity InVerbosity)
-	: Verbosity(InVerbosity)
-	, TargetDirectory(InTargetDirectory)
+	: FDownloadFile(InTargetDirectory)
+{
+	if (InVerbosity == EVerbosity::None)
+	{
+		SetEnableErrorLogging(false);
+	}
+}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+FDownloadFile::FDownloadFile(FStringView InTargetDirectory)
+	: TargetDirectory(InTargetDirectory)
 {
 	FPaths::NormalizeDirectoryName(TargetDirectory);
 

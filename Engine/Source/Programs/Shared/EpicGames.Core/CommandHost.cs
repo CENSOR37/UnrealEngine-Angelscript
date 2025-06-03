@@ -58,6 +58,11 @@ namespace EpicGames.Core
 		public bool Advertise { get; }
 
 		/// <summary>
+		/// Whether the command accepts positional arguments
+		/// </summary>
+		public bool AcceptsPositionalArguments { get; }
+
+		/// <summary>
 		/// Create a command instance
 		/// </summary>
 		public ICommand CreateInstance(IServiceProvider serviceProvider);
@@ -86,13 +91,18 @@ namespace EpicGames.Core
 		public bool Advertise { get; set; } = true;
 
 		/// <summary>
+		/// Whether the command takes positional arguments
+		/// </summary>
+		public bool AcceptsPositionalArguments { get; set; } = false;
+
+		/// <summary>
 		/// Constructor
 		/// </summary>
 		/// <param name="name">Name of the mode</param>
 		/// <param name="description">Short description for display in the help text</param>
 		public CommandAttribute(string name, string description)
 		{
-			Names = new string[] { name };
+			Names = [name];
 			Description = description;
 		}
 
@@ -104,7 +114,7 @@ namespace EpicGames.Core
 		/// <param name="description">Short description for display in the help text</param>
 		public CommandAttribute(string category, string name, string description)
 		{
-			Names = new string[] { category, name };
+			Names = [category, name];
 			Description = description;
 		}
 	}
@@ -139,14 +149,16 @@ namespace EpicGames.Core
 		public IReadOnlyList<string> Names { get; }
 		public string Description { get; }
 		public bool Advertise { get; }
+		public bool AcceptsPositionalArguments { get; }
 
 		public Type Type { get; }
 
-		public CommandFactory(string[] names, string description, bool advertise, Type type)
+		public CommandFactory(string[] names, string description, bool advertise, bool acceptsPositionalArguments, Type type)
 		{
 			Names = names;
 			Description = description;
 			Advertise = advertise;
+			AcceptsPositionalArguments = acceptsPositionalArguments;
 			Type = type;
 		}
 
@@ -166,7 +178,7 @@ namespace EpicGames.Core
 		/// <param name="assembly"></param>
 		public static void AddCommandsFromAssembly(this IServiceCollection services, Assembly assembly)
 		{
-			List<(CommandAttribute, Type)> commands = new List<(CommandAttribute, Type)>();
+			List<(CommandAttribute, Type)> commands = [];
 			foreach (Type type in assembly.GetTypes())
 			{
 				if (typeof(ICommand).IsAssignableFrom(type) && !type.IsAbstract)
@@ -175,7 +187,7 @@ namespace EpicGames.Core
 					if (attribute != null)
 					{
 						services.AddTransient(type);
-						services.AddTransient(typeof(ICommandFactory), sp => new CommandFactory(attribute.Names, attribute.Description, attribute.Advertise, type));
+						services.AddTransient(typeof(ICommandFactory), sp => new CommandFactory(attribute.Names, attribute.Description, attribute.Advertise, attribute.AcceptsPositionalArguments, type));
 					}
 				}
 			}
@@ -233,8 +245,14 @@ namespace EpicGames.Core
 			{
 				foreach (ICommandFactory factory in commandFactories)
 				{
-					if (factory.Names.SequenceEqual(positionalArgs, StringComparer.OrdinalIgnoreCase))
+					IEnumerable<string> positionalArgsEnum = positionalArgs;
+					if (factory.AcceptsPositionalArguments && factory.Names.Count < positionalArgs.Length)
 					{
+						positionalArgsEnum = positionalArgsEnum.Take(factory.Names.Count);
+					}
+					if (factory.Names.SequenceEqual(positionalArgsEnum, StringComparer.OrdinalIgnoreCase))
+					{
+						args.RemovePositionalArguments(factory.Names.Count);
 						command = factory.CreateInstance(serviceProvider);
 						commandFactory = factory;
 						break;
@@ -289,12 +307,12 @@ namespace EpicGames.Core
 			}
 			catch (FatalErrorException ex)
 			{
-				logger.LogCritical(ex, "Fatal error.");
+				logger.LogCritical(ex, "Fatal error: {Message}", ex.Message);
 				return ex.ExitCode;
 			}
 			catch (Exception ex)
 			{
-				logger.LogCritical(ex, "Fatal error.");
+				logger.LogCritical(ex, "Fatal error: {ExceptionInfo}", ex.ToString());
 				return 1;
 			}
 		}
@@ -305,7 +323,7 @@ namespace EpicGames.Core
 		/// <param name="attributes">List of command attributes</param>
 		static void PrintCommands(IEnumerable<ICommandFactory> attributes)
 		{
-			List<KeyValuePair<string, string>> commands = new List<KeyValuePair<string, string>>();
+			List<KeyValuePair<string, string>> commands = [];
 			foreach (ICommandFactory attribute in attributes)
 			{
 				if (attribute.Advertise)
@@ -313,7 +331,7 @@ namespace EpicGames.Core
 					commands.Add(new KeyValuePair<string, string>(String.Join(" ", attribute.Names), attribute.Description));
 				}
 			}
-			HelpUtils.PrintTable(commands.OrderBy(x => x.Key).ToList(), 4, 20);
+			HelpUtils.PrintTable([.. commands.OrderBy(x => x.Key)], 4, 20);
 		}
 	}
 }

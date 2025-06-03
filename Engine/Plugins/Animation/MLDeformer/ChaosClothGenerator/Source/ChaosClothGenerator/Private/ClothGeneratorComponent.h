@@ -16,8 +16,10 @@ namespace UE::Chaos::ClothGenerator
         explicit FClothGeneratorProxy(const UChaosClothComponent& InClothComponent);
         ~FClothGeneratorProxy();
 
+		virtual void PostConstructor() override;
+
         using FClothSimulationProxy::Tick;
-        using FClothSimulationProxy::FillSimulationContext;
+        using FClothSimulationProxy::PreProcess_Internal;
         using FClothSimulationProxy::InitializeConfigs;
         using FClothSimulationProxy::WriteSimulationData;
     };

@@ -15,6 +15,7 @@
 #include "Containers/StringFwd.h"
 #include "Containers/StringView.h"
 #include "Containers/UnrealString.h"
+#include "Containers/Utf8String.h"
 #include "Containers/VersePathFwd.h"
 #include "HAL/PlatformMath.h"
 #include "HAL/UnrealMemory.h"
@@ -53,10 +54,6 @@
 #include "UObject/TopLevelAssetPath.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UnrealNames.h"
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif
 
 struct FAssetBundleData;
 struct FCustomVersion;
@@ -101,6 +98,10 @@ struct FAssetRegistryVersion
 		RemoveAssetPathFNames,				// Asset bundles are serialized as FTopLevelAssetPath instead of FSoftObjectPath, deprecated FAssetData::ObjectPath	
 		AddedHeader,						// Added header with bFilterEditorOnlyData flag 
 		AssetPackageDataHasExtension,		// Added Extension to AssetPackageData.
+		AssetPackageDataHasPackageLocation,	// Added PackageLocation to AssetPackageData.
+		MarshalledTextAsUTF8String,			// Replaced 2 byte wide string with UTF8 String
+		PackageSavedHash,					// Replaced FAssetPackageData::PackageGuid with PackageSavedHash
+		ExternalActorToWorldIsEditorOnly,   // FPackageDependencyData::LoadDependenciesFromPackageHeader changed how it calculates PackageDependencies
 
 		// -----<new versions can be added above this line>-------------------------------------------------
 		VersionPlusOne,
@@ -588,6 +589,21 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		return ((PackageFlags & FlagsToCheck) == FlagsToCheck);
 	}
 
+	/** Returns how package can be referenced from other plugins and mount points */
+	EAssetAccessSpecifier GetAssetAccessSpecifier() const
+	{
+		if (PackageFlags & PKG_NotExternallyReferenceable)
+		{
+			return EAssetAccessSpecifier::Private;
+		}
+		else if (PackageFlags & PKG_AccessSpecifierEpicInternal)
+		{
+			return EAssetAccessSpecifier::EpicInternal;
+		}
+
+		return EAssetAccessSpecifier::Public;
+	}
+
 	/** Tries to find the package in memory if it is loaded, otherwise loads it. */
 	UPackage* GetPackage() const
 	{
@@ -915,14 +931,9 @@ private:
 }
 
 /** A class to hold data about a package on disk, this data is updated on save/load and is not updated when an asset changes in memory */
-PRAGMA_DISABLE_DEPRECATION_WARNINGS // Silence deprecation warnings for deprecated PackageGuid member in implicit constructors
 class FAssetPackageData
 {
 public:
-	/** Guid of the source package, uniquely identifies an asset package */
-	UE_DEPRECATED(5.4, "Use GetPackageSavedHash instead.")
-	FGuid PackageGuid;
-
 	/** MD5 of the cooked package on disk, for tracking nondeterministic changes */
 	FMD5Hash CookedHash;
 
@@ -946,6 +957,9 @@ public:
 	int32 FileVersionLicenseeUE;
 
 private:
+#if WITH_EDITORONLY_DATA
+	FIoHash PackageSavedHash;
+#endif
 	UE::AssetRegistry::FPackageCustomVersionsHandle CustomVersions;
 	/** Bit storage for flags */
 	uint32 Flags;
@@ -1006,24 +1020,51 @@ public:
 	}
 
 	/** Hash of the package's .uasset/.umap file when it was last saved by the editor. */
+#if WITH_EDITORONLY_DATA
 	COREUOBJECT_API FIoHash GetPackageSavedHash() const;
 	COREUOBJECT_API void SetPackageSavedHash(const FIoHash& InHash);
+#else
+	UE_DEPRECATED(5.6, "No longer supported in non-editor configurations, to save memory.")
+	COREUOBJECT_API FIoHash GetPackageSavedHash() const;
+	UE_DEPRECATED(5.6, "No longer supported in non-editor configurations, to save memory.")
+	COREUOBJECT_API void SetPackageSavedHash(const FIoHash& InHash);
+#endif
 
 	// Note: these functions should only be used for live communication between processes running the same version of the engine.
 	// There is no versioning support
 	COREUOBJECT_API void NetworkWrite(FCbWriter& Writer) const;
 	COREUOBJECT_API bool TryNetworkRead(FCbFieldView Field);
 
+	void SetPackageLocation(FPackageName::EPackageLocationFilter PackageLocation)
+	{	
+		// Clear existing location flags
+		Flags = Flags & ~FLAG_PACKAGE_LOCATION_MASK;
+
+		static_assert((uint8)FPackageName::EPackageLocationFilter::MaxBit <= 2, "We are storing PackageLocation in two bits");
+		check(PackageLocation <= FPackageName::EPackageLocationFilter::ValidMask);
+		Flags |= uint32(PackageLocation) << FLAG_PACKAGE_LOCATION_TO_ENUM_SHIFT_SIZE;
+	}
+
+	FPackageName::EPackageLocationFilter GetPackageLocation() const
+	{
+		return FPackageName::EPackageLocationFilter((Flags & FLAG_PACKAGE_LOCATION_MASK) >> FLAG_PACKAGE_LOCATION_TO_ENUM_SHIFT_SIZE);
+	}
+
 private:
 	FORCEINLINE void SerializeForCacheInternal(FArchive& Ar, FAssetPackageData& PackageData, FAssetRegistryVersion::Type Version);
 
-	enum
+	enum : uint32
 	{
-		FLAG_LICENSEE_VERSION			= 1 << 0,
-		FLAG_HAS_VIRTUALIZED_PAYLOADS	= 1 << 1
+		FLAG_LICENSEE_VERSION						= 1u << 0,
+		FLAG_HAS_VIRTUALIZED_PAYLOADS				= 1u << 1,
+
+		FLAG_PACKAGE_LOCATION_IODISPATCHER			= 1u << 30,
+		FLAG_PACKAGE_LOCATION_FILESYSTEM			= 1u << 31,
+
+		FLAG_PACKAGE_LOCATION_TO_ENUM_SHIFT_SIZE	= 30u,
+		FLAG_PACKAGE_LOCATION_MASK					= uint32(FPackageName::EPackageLocationFilter::ValidMask) << FLAG_PACKAGE_LOCATION_TO_ENUM_SHIFT_SIZE
 	};
 };
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 
 /**

@@ -4,11 +4,13 @@
 
 #include "AssetToolsModule.h"
 #include "ContentBrowserModule.h"
+#include "CustomizableObjectEditorModule.h"
 #include "IContentBrowserSingleton.h"
 #include "AssetRegistry/AssetRegistryModule.h"
-#include "MuCOE/CustomizableObjectCompiler.h"
 #include "MuCO/CustomizableObject.h"
+#include "MuCO/CustomizableObjectSystemPrivate.h"
 #include "MuCO/ICustomizableObjectEditorModule.h"
+#include "MuCOE/CompileRequest.h"
 #include "MuCOE/CustomizableObjectFactory.h"
 #include "UObject/SavePackage.h"
 
@@ -19,25 +21,27 @@ ECustomizableObjectCompilationState UCustomizableObjectEditorFunctionLibrary::Co
 	ECustomizableObjectTextureCompression InTextureCompression,
 	bool bGatherReferences)
 {
-	// store package dirty state so that we can restore it - compile is not an edit:
-	const bool bPackageWasDirty = CustomizableObject->GetOutermost()->IsDirty();
+	if (!CustomizableObject)
+	{
+		UE_LOG(LogMutable, Warning, TEXT("Compilation Failed: Trying to compile a null CO!"));
+		return ECustomizableObjectCompilationState::Failed;
+	}
 
 	const double StartTime = FPlatformTime::Seconds();
 
-	TSharedRef<FCompilationRequest> CompileRequest = MakeShared<FCompilationRequest>(*CustomizableObject, false);
-	FCompilationOptions& Options = CompileRequest->GetCompileOptions();
-	Options.OptimizationLevel = static_cast<int32>(InOptimizationLevel);
-	Options.TextureCompression = InTextureCompression;
-	Options.bSilentCompilation = false;
-	Options.bGatherReferences = bGatherReferences;
-	ICustomizableObjectEditorModule::GetChecked().CompileCustomizableObject(CompileRequest);
+	FCompileParams Params;
+	Params.bAsync = false;
+	Params.OptimizationLevel = InOptimizationLevel;
+	Params.TextureCompression = InTextureCompression;
+	Params.bGatherReferneces = bGatherReferences;
 
-	check(CompileRequest->GetCompilationState() == ECompilationStatePrivate::Completed);
+	bool bCompilationSuccess = false;
+	Params.CallbackNative.BindLambda([&bCompilationSuccess](const FCompileCallbackParams& Params)
+		{
+			bCompilationSuccess = Params.bCompiled;
+		});
 
-	CustomizableObject->GetOutermost()->SetDirtyFlag(bPackageWasDirty);
-
-	const bool bCompilationSuccess = CompileRequest->GetCompilationResult() == ECompilationResultPrivate::Success ||
-		CompileRequest->GetCompilationResult() == ECompilationResultPrivate::Warnings;
+	CustomizableObject->Compile(Params);
 	
 	const double CurrentTime = FPlatformTime::Seconds();
 	UE_LOG( LogMutable, Display,

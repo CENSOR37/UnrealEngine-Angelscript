@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "Containers/Set.h"
 #include "IRemoteControlUIModule.h"
 #include "Misc/TextFilter.h"
 #include "RemoteControlPreset.h"
@@ -11,31 +12,34 @@
 #include "UI/RCFieldGroupOrder.h"
 #include "UI/RCFieldGroupType.h"
 #include "UI/RCPanelExposedEntitiesListSettingsData.h"
+#include "UObject/ObjectKey.h"
 #include "UObject/StrongObjectPtr.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
 #include "Widgets/SCompoundWidget.h"
 #include "Widgets/Views/STreeView.h"
 
-struct FRCPanelGroup;
-class FRCPanelWidgetRegistry;
+class AActor;
 class FDragDropOperation;
-struct FGuid;
+class FRCPanelWidgetRegistry;
 class FReply;
-struct FRemoteControlProperty;
-struct FRemoteControlPresetGroup;
-struct FRemoteControlFunction;
 class ITableRow;
 class SComboButton;
 class SRCHeaderRow;
 class SRCPanelFilter;
 class SRCPanelGroup;
-struct SRCPanelTreeNode;
+class SRemoteControlPanel;
 class SRemoteControlTarget;
-struct SRCPanelExposedField;
 class SSearchBox;
 class STableViewBase;
 class URemoteControlPreset;
+struct FGuid;
+struct FRCPanelGroup;
 struct FRCPanelStyle;
+struct FRemoteControlFunction;
+struct FRemoteControlPresetGroup;
+struct FRemoteControlProperty;
+struct SRCPanelExposedField;
+struct SRCPanelTreeNode;
 
 enum class EEntitiesListMode : uint8
 {
@@ -74,6 +78,7 @@ public:
 		SLATE_ATTRIBUTE(TSharedPtr<SWidget>, ExposeFunctionsComboButton)
 		SLATE_ATTRIBUTE(TSharedPtr<SWidget>, ExposeActorsComboButton)
 		SLATE_EVENT(FSimpleDelegate, OnEntityListUpdated)
+		SLATE_ARGUMENT(TSharedPtr<FUICommandList>, CommandList)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs, URemoteControlPreset* InPreset, TWeakPtr<FRCPanelWidgetRegistry> InWidgetRegistry);
@@ -134,6 +139,8 @@ private:
 	FText HandleEntityListHeaderLabel() const;
 	/** Handles object property changes, used to update arrays correctly.  */
 	void OnObjectPropertyChange(UObject* InObject, FPropertyChangedEvent& InChangeEvent);
+	/** Called when the label of an actor has changed */
+	void OnActorLabelChanged(AActor* InActor);
 	/** Create exposed entity widgets. */
 	void GenerateListWidgets();
 	/** Create exposed entity widgets. */
@@ -267,6 +274,8 @@ private:
 	void RecallListSettings();
 
 private:
+	/** Command list to use if specified */
+	TSharedPtr<FUICommandList> CommandList;
 	/** Holds the Groups list view. */
 	TSharedPtr<SListView<TSharedPtr<SRCPanelTreeNode>>> GroupsListView;
 	/** Holds the Fields list view. */
@@ -275,6 +284,8 @@ private:
 	TArray<TSharedPtr<SRCPanelGroup>> FieldGroups;
 	/** Holds all the field entities. */
 	TArray<TSharedPtr<SRCPanelTreeNode>> FieldEntities;
+	/** Cached list of entity owners used to track whether owner changes should refresh the list*/
+	TSet<FObjectKey> CachedEntityOwners;
 	/** Cached field entities used to store the original Entities when switching groups. */
 	TArray<TSharedPtr<SRCPanelTreeNode>> CachedFieldEntities;
 	/** Holds all the exposed entities groups. */
@@ -297,6 +308,8 @@ private:
 	FDelegateHandle OnPropertyChangedHandle;
 	/** Handle to the delegate called when a binding is added or removed. */
 	FDelegateHandle OnProtocolBindingAddedOrRemovedHandle;
+	/** Handle to the delegate called when an actor's label is renamed */
+	FDelegateHandle OnActorLabelChangedHandle;
 	/** Delegate called on selected group change. */
 	FOnSelectionChange OnSelectionChangeDelegate;
 	/** The column data shared between all tree nodes in order to share a splitter amongst all rows. */

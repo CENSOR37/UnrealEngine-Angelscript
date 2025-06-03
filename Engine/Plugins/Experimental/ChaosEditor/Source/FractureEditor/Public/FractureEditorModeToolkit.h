@@ -15,9 +15,11 @@
 
 class IDetailsView;
 class IPropertyHandle;
+class IStructureDetailsView;
 class SScrollBox;
 class FFractureToolContext;
 class FGeometryCollection;
+struct FPropertyChangedEvent;
 class SGeometryCollectionOutliner;
 class SGeometryCollectionHistogram;
 class SGeometryCollectionStatistics;
@@ -241,7 +243,13 @@ private:
 	void OnProjectSettingsModified();
 
 	void UpdateOutlinerHeader();
-	
+
+	void CreateVariableOverrideDetailView();
+	void RefreshVariableOverrideDetailView(const UGeometryCollection* RestCollection);
+
+	FReply OnDataflowOverridesUpdateAsset();
+	bool CanDataflowOverridesUpdateAsset() const;
+	bool GetDataflowOverridesUpdateAssetEnabled() const;
 private:
 	TObjectPtr<UFractureModalTool> ActiveTool;
 
@@ -251,7 +259,8 @@ private:
 	FDelegateHandle ProjectSettingsModifiedHandle;
 
 	TSharedPtr<IDetailsView> DetailsView;
-	TSharedPtr<IDetailsView> ViewSettingsDetailsView;
+	TSharedPtr<IDetailsView> FractureSettingsDetailsView;
+	TSharedPtr<IStructureDetailsView> OverridesDetailsView;
 	TSharedPtr<IDetailsView> HistogramDetailsView;
 	TSharedPtr<IDetailsView> OutlinerDetailsView;
 	TSharedPtr<SWidget> ToolkitWidget;
@@ -266,6 +275,5 @@ private:
 	TSharedPtr<STextComboBox> AssetLocationMode;
 
 	// Simple cached statistics to allow use to quickly/heuristically check for stale geometry collection data
-	int64 OutlinerCachedBoneCount = 0, OutlinerCachedVertexCount = 0;
-
+	int64 OutlinerCachedBoneCount = 0, OutlinerCachedVertexCount = 0, OutlinerCachedHullCount = 0;
 };

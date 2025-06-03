@@ -2,8 +2,10 @@
 
 #include "CoreMinimal.h"
 #include "HAL/IConsoleManager.h"
+#include "UObject/NonNullPropertyUtils.h"
 #include "UObject/ObjectMacros.h"
 #include "Templates/Casts.h"
+#include "UObject/Interface.h"
 #include "UObject/Package.h"
 #include "UObject/UnrealType.h"
 #include "UObject/UnrealTypePrivate.h"
@@ -79,7 +81,7 @@ void FObjectPropertyBase::BeginDestroy()
 	Super::BeginDestroy();
 }
 
-void FObjectPropertyBase::InstanceSubobjects(void* Data, void const* DefaultData, UObject* InOwner, FObjectInstancingGraph* InstanceGraph )
+void FObjectPropertyBase::InstanceSubobjects(void* Data, void const* DefaultData, TNotNull<UObject*> InOwner, FObjectInstancingGraph* InstanceGraph )
 {
 	for ( int32 ArrayIndex = 0; ArrayIndex < ArrayDim; ArrayIndex++ )
 	{
@@ -383,12 +385,12 @@ bool FObjectPropertyBase::ParseObjectPropertyValue(const FProperty* Property, UO
 
 			// ignore the object class, it isn't fully qualified, and searching globally might get the wrong one!
 			// Try the find the object.
-			out_ResolvedValue = FObjectPropertyBase::FindImportedObject(Property, OwnerObject, ObjectClass, RequiredMetaClass, Temp.ToString(), PortFlags, InSerializeContext, bAllowAnyPackage);
+			out_ResolvedValue = FObjectPropertyBase::FindImportedObject(Property, OwnerObject, ObjectClass, RequiredMetaClass, *Temp, PortFlags, InSerializeContext, bAllowAnyPackage);
 		}
 		else
 		{
 			// Try the find the object.
-			out_ResolvedValue = FObjectPropertyBase::FindImportedObject(Property, OwnerObject, ObjectClass, RequiredMetaClass, Temp.ToString(), PortFlags, InSerializeContext, bAllowAnyPackage);
+			out_ResolvedValue = FObjectPropertyBase::FindImportedObject(Property, OwnerObject, ObjectClass, RequiredMetaClass, *Temp, PortFlags, InSerializeContext, bAllowAnyPackage);
 		}
 
 		if ( out_ResolvedValue != nullptr && !out_ResolvedValue.GetClass()->IsChildOf(RequiredMetaClass) )
@@ -433,10 +435,11 @@ const TCHAR* FObjectPropertyBase::ImportText_Internal( const TCHAR* InBuffer, vo
 		{
 			ExistingObject->Rename(nullptr, nullptr, REN_DontCreateRedirectors);
 		}
-
-		FObjectDuplicationParameters ObjectDuplicationParams = InitStaticDuplicateObjectParams(Result, Parent, DesiredName);
+		
+		const EObjectFlags MaskedOuterFlags = Parent ? Parent->GetMaskedFlags(RF_PropagateToSubObjects) : RF_AllFlags;
+		FObjectDuplicationParameters ObjectDuplicationParams = InitStaticDuplicateObjectParams(Result, Parent, DesiredName, MaskedOuterFlags);
 		EnumRemoveFlags(ObjectDuplicationParams.FlagMask, RF_ArchetypeObject);
-		if (Parent->IsTemplate())
+		if (Parent && Parent->IsTemplate())
 		{
 			EnumAddFlags(ObjectDuplicationParams.ApplyFlags, RF_ArchetypeObject);
 		}
@@ -666,7 +669,7 @@ void FObjectPropertyBase::SetObjectPtrPropertyValueUnchecked_InContainer(void* C
 
 void FObjectPropertyBase::SetObjectPropertyValue(void* PropertyValueAddress, UObject* Value) const
 {
-	if (Value || !HasAnyPropertyFlags(CPF_NonNullable))
+	if (Value || !HasAnyPropertyFlags(CPF_NonNullable) || (UE::CoreUObject::AllowSetNullOnNonNullableBehavior() == UE::CoreUObject::EAllowSetNullOnNonNullableBehavior::Enabled))
 	{
 		SetObjectPropertyValueUnchecked(PropertyValueAddress, Value);
 	}
@@ -678,7 +681,7 @@ void FObjectPropertyBase::SetObjectPropertyValue(void* PropertyValueAddress, UOb
 
 void FObjectPropertyBase::SetObjectPtrPropertyValue(void* PropertyValueAddress, TObjectPtr<UObject> Ptr) const
 {
-	if (Ptr || !HasAnyPropertyFlags(CPF_NonNullable))
+	if (Ptr || !HasAnyPropertyFlags(CPF_NonNullable) || (UE::CoreUObject::AllowSetNullOnNonNullableBehavior() == UE::CoreUObject::EAllowSetNullOnNonNullableBehavior::Enabled))
 	{
 		SetObjectPtrPropertyValueUnchecked(PropertyValueAddress, Ptr);
 	}
@@ -690,7 +693,7 @@ void FObjectPropertyBase::SetObjectPtrPropertyValue(void* PropertyValueAddress, 
 
 void FObjectPropertyBase::SetObjectPropertyValue_InContainer(void* ContainerAddress, UObject* Value, int32 ArrayIndex) const
 {
-	if (Value || !HasAnyPropertyFlags(CPF_NonNullable))
+	if (Value || !HasAnyPropertyFlags(CPF_NonNullable) || (UE::CoreUObject::AllowSetNullOnNonNullableBehavior() == UE::CoreUObject::EAllowSetNullOnNonNullableBehavior::Enabled))
 	{
 		SetObjectPropertyValueUnchecked_InContainer(ContainerAddress, Value, ArrayIndex);
 	}
@@ -702,7 +705,7 @@ void FObjectPropertyBase::SetObjectPropertyValue_InContainer(void* ContainerAddr
 
 void FObjectPropertyBase::SetObjectPtrPropertyValue_InContainer(void* ContainerAddress, TObjectPtr<UObject> Ptr, int32 ArrayIndex) const
 {
-	if (Ptr || !HasAnyPropertyFlags(CPF_NonNullable))
+	if (Ptr || !HasAnyPropertyFlags(CPF_NonNullable) || (UE::CoreUObject::AllowSetNullOnNonNullableBehavior() == UE::CoreUObject::EAllowSetNullOnNonNullableBehavior::Enabled))
 	{
 		SetObjectPtrPropertyValueUnchecked_InContainer(ContainerAddress, Ptr, ArrayIndex);
 	}
@@ -722,7 +725,57 @@ bool FObjectPropertyBase::AllowObjectTypeReinterpretationTo(const FObjectPropert
 	return false;
 }
 
-UObject* FObjectPropertyBase::ConstructDefaultObjectValueIfNecessary(UObject* ExistingValue) const
+static bool CanPropertyHoldObject(const FObjectPropertyBase* Prop, TObjectPtr<const UObject> Obj, FString* FailReason = nullptr)
+{
+	UClass* PropertyClass = Prop->PropertyClass;
+	checkSlow(PropertyClass);
+
+	UClass* ObjectClass = Obj.GetClass();
+	checkSlow(ObjectClass);
+
+	UClass* InterfaceClassToCheck = nullptr;
+
+#if WITH_METADATA
+	// Check if the object has metadata that states that the object must implement a particular interface
+	UClass* MetaDataClass = Prop->GetOwnerProperty()->GetClassMetaData(TEXT("ObjectMustImplement"));
+	if (MetaDataClass)
+	{
+		InterfaceClassToCheck = MetaDataClass;
+	}
+	else
+#endif // WITH_METADATA
+	{
+		// Check if the object is or is derived from the property class
+		if (!ObjectClass->IsChildOf(PropertyClass) && !ObjectClass->GetAuthoritativeClass()->IsChildOf(PropertyClass))
+		{
+			if (!PropertyClass->IsChildOf<UInterface>())
+			{
+				if (FailReason)
+				{
+					*FailReason = FString::Printf(TEXT("object '%s' is incompatible with object property of type '%s'"), *ObjectClass->GetName(), *PropertyClass->GetName());
+				}
+				return false;
+			}
+
+			// Is it even possible to have an object property with an interface class set?  Check it anyway.
+			InterfaceClassToCheck = PropertyClass;
+		}
+	}
+
+	// Check if the object implements the interface
+	if (InterfaceClassToCheck && !ObjectClass->ImplementsInterface(InterfaceClassToCheck))
+	{
+		if (FailReason)
+		{
+			*FailReason = FString::Printf(TEXT("class '%s' does not implement interface '%s'"), *ObjectClass->GetName(), *InterfaceClassToCheck->GetName());
+		}
+		return false;
+	}
+
+	return true;
+}
+
+UObject* FObjectPropertyBase::ConstructDefaultObjectValueIfNecessary(UObject* ExistingValue, FString* OutFailureReason, const void* Defaults) const
 {
 	UObject* NewDefaultObjectValue = nullptr;
 
@@ -733,17 +786,23 @@ UObject* FObjectPropertyBase::ConstructDefaultObjectValueIfNecessary(UObject* Ex
 		Outer = GetTransientPackage();
 	}
 
+	// Filter out any flags that do not belong to the RF_Load or RF_PropagateToSubObjects groups. We mostly want to exclude
+	// UObject life-time and internal GC flags.
+	const EObjectFlags FlagsToKeepMask = (RF_Load | RF_PropagateToSubObjects);
+
 	if (ExistingValue)
 	{
 		UClass* ExistingValueClass = ExistingValue->GetClass();
 		// Sanity check to make sure the existing value class matches the property class
-		if (ExistingValueClass && (ExistingValueClass->IsChildOf(PropertyClass) || ExistingValueClass->GetAuthoritativeClass()->IsChildOf(PropertyClass)))
+		if (ExistingValueClass && CanPropertyHoldObject(this, ExistingValue))
 		{
 			if (ExistingValue->IsTemplate() && 	// Existing value is a template so we can construct a new value with it as the archetype
 				ExistingValue->GetOuter() != Outer) // Unless the template's Outer is the same as the new Outer in which case the template (ExistingValue) IS the object we can reuse
 			{
+				EObjectFlags NewFlags = ExistingValue->GetFlags() & FlagsToKeepMask;
+
 				// We probably got here because an object value failed to load (missing import class) and the property is left with a template of default subobject
-				NewDefaultObjectValue = NewObject<UObject>(Outer, ExistingValue->GetClass(), NAME_None, RF_NoFlags, ExistingValue);
+				NewDefaultObjectValue = NewObject<UObject>(Outer, ExistingValue->GetClass(), NAME_None, NewFlags, ExistingValue);
 			}
 			else
 			{
@@ -754,24 +813,70 @@ UObject* FObjectPropertyBase::ConstructDefaultObjectValueIfNecessary(UObject* Ex
 		}
 	}
 
-	if (!NewDefaultObjectValue && !PropertyClass->HasAnyClassFlags(CLASS_Abstract))
+	// We cannot know which object to create if the class is abstract or if there is a required interface
+	if (!NewDefaultObjectValue)
 	{
-		// Existing value did not exist or it could not be used as a template
-		// Existing value may be null in case we were serializing an array of UObjects that failed to load (missing import class). Since the array is first pre-allocated with null values
-		// it will not have any existing objects to instantiate
-		NewDefaultObjectValue = NewObject<UObject>(Outer, PropertyClass);
+		if (!ensureMsgf(PropertyClass, TEXT("Malformed %s: PropertyClass=null."), *GetFullName()))
+		{
+			if (OutFailureReason)
+			{
+				*OutFailureReason = TEXT("malformed property: PropertyClass=null");
+			}
+		}
+		else if (PropertyClass->HasAnyClassFlags(CLASS_Abstract))
+		{
+			if (OutFailureReason)
+			{
+				*OutFailureReason = FString::Printf(TEXT("class '%s' is abstract"), *PropertyClass->GetName());
+			}
+		}
+#if WITH_METADATA
+		else if (UClass* MetaDataClass = this->GetOwnerProperty()->GetClassMetaData(TEXT("ObjectMustImplement")))
+		{
+			if (OutFailureReason)
+			{
+				*OutFailureReason = FString::Printf(TEXT("interface '%s' cannot be instantiated"), *MetaDataClass->GetName());
+			}
+		}
+#endif // WITH_METADATA
+		else
+		{
+			FName ExistingName = ExistingValue ? ExistingValue->GetFName() : NAME_None;
+			UObject* ObjectWithExistingName = (ExistingName != NAME_None) ? StaticFindObjectFastInternal(/*Class*/nullptr, Outer, ExistingName, /*ExactClass*/true) : nullptr;
+			// We can use the existing name if: 
+			// a) there is no existing object with that name in the outer, or
+			// b) we are replacing an object of the same type.
+			bool bCanReplaceObjectWithExistingName = !ObjectWithExistingName || ObjectWithExistingName->GetClass()->IsChildOf(PropertyClass);
+
+			FName NewName = (bCanReplaceObjectWithExistingName) ? ExistingName : NAME_None;
+			EObjectFlags NewFlags = ExistingValue ? (ExistingValue->GetFlags() & FlagsToKeepMask) : RF_NoFlags;
+			UObject* Template = Defaults ? GetObjectPropertyValue(Defaults) : nullptr;
+
+			// Existing value did not exist or it could not be used as a template
+			// Existing value may be null in case we were serializing an array of UObjects that failed to load (missing import class). Since the array is first pre-allocated with null values
+			// it will not have any existing objects to instantiate
+			NewDefaultObjectValue = NewObject<UObject>(Outer, PropertyClass, NewName, NewFlags, Template);
+		}
 	}
 
 	return NewDefaultObjectValue;
 }
 
-void FObjectPropertyBase::CheckValidObject(void* ValueAddress, TObjectPtr<UObject> OldValue) const
+void FObjectPropertyBase::CheckValidObject(void* ValueAddress, TObjectPtr<UObject> OldValue, const void* Defaults) const
 {
 	const TObjectPtr<UObject> Object = GetObjectPtrPropertyValue(ValueAddress);
 	if (!Object)
 	{
 		return;
 	}
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	// Verifying the object class will result in resolving remote objects and we don't want that.
+	// However, since remote objects are guarnteed to have compatible binaries it's not required to validate objects.
+	if (!Object.IsResolved())
+	{
+		return;
+	}
+#endif
 	//
 	// here we want to make sure the the object value still matches the 
 	// object type expected by the property...
@@ -795,9 +900,10 @@ void FObjectPropertyBase::CheckValidObject(void* ValueAddress, TObjectPtr<UObjec
 	auto IsDeferringValueLoad = [&]() { return false; };
 #endif // USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
 
-	if ((PropertyClass != nullptr) && !ObjectClass->IsChildOf(PropertyClass) && !ObjectClass->GetAuthoritativeClass()->IsChildOf(PropertyClass) && !ObjectClass->ImplementsInterface(PropertyClass))
+	// Is a null class even possible here?
+	FString HoldFailReasonString;
+	if ((PropertyClass != nullptr) && !CanPropertyHoldObject(this, Object, &HoldFailReasonString))
 	{
-			
 		// we could be in the middle of replacing references to the 
 		// PropertyClass itself (in the middle of an FArchiveReplaceObjectRef 
 		// pass)... if this is the case, then we might have already replaced 
@@ -833,17 +939,23 @@ void FObjectPropertyBase::CheckValidObject(void* ValueAddress, TObjectPtr<UObjec
 				using UE::CoreUObject::Private::GetNonNullableBehavior;
 
 				ENonNullableBehavior NonNullableBehavior = GetNonNullableBehavior();
+				FString DefaultValueFailureReason;
 				if (NonNullableBehavior == ENonNullableBehavior::CreateDefaultObjectIfPossible)
 				{
-					DefaultValue = ConstructDefaultObjectValueIfNecessary(OldValue);
+					DefaultValue = ConstructDefaultObjectValueIfNecessary(OldValue, &DefaultValueFailureReason, Defaults);
+					if (!DefaultValueFailureReason.IsEmpty())
+					{
+						DefaultValueFailureReason.InsertAt(0, TEXT(" as "));
+					}
 				}
 
 				if (DefaultValue)
 				{
 					UE_LOG(LogProperty, Warning,
-						TEXT("Serialized %s for a non-nullable property of %s. Reference will be defaulted to %s (previously: %s).\n    ReferencingObject = %s\n    Property = %s\n    Item = %s"),
+						TEXT("Serialized %s for a non-nullable property of %s but %s. Reference will be defaulted to %s (previously: %s).\n    ReferencingObject = %s\n    Property = %s\n    Item = %s"),
 						*ObjectClass->GetFullName(),
 						*PropertyClass->GetFullName(),
+						*HoldFailReasonString,
 						*GetFullNameSafe(DefaultValue),
 						*GetFullNameSafe(OldValue),
 						*GetFullNameSafe(Outer),
@@ -854,9 +966,11 @@ void FObjectPropertyBase::CheckValidObject(void* ValueAddress, TObjectPtr<UObjec
 				else if (NonNullableBehavior == ENonNullableBehavior::LogWarning)
 				{
 					UE_LOG(LogProperty, Warning,
-						TEXT("Serialized %s for a non-nullable property of %s. Reference will be nulled (previously: %s) - will cause a runtime error if accessed.\n    ReferencingObject = %s\n    Property = %s\n    Item = %s"),
+						TEXT("Serialized %s for a non-nullable property of %s but %s. Reference will be nulled%s (previously: %s) - will cause a runtime error if accessed.\n    ReferencingObject = %s\n    Property = %s\n    Item = %s"),
 						*ObjectClass->GetFullName(),
 						*PropertyClass->GetFullName(),
+						*HoldFailReasonString,
+						*DefaultValueFailureReason,
 						*GetFullNameSafe(OldValue),
 						*GetFullNameSafe(Outer),
 						*GetFullName(),
@@ -866,10 +980,11 @@ void FObjectPropertyBase::CheckValidObject(void* ValueAddress, TObjectPtr<UObjec
 				else
 				{
 					UE_LOG(LogProperty, Error,
-						TEXT("Serialized %s for a non-nullable property of %s. Reference will be nulled%s (previously: %s) - will cause a runtime error if accessed.\n    ReferencingObject = %s\n    Property = %s\n    Item = %s"),
+						TEXT("Serialized %s for a non-nullable property of %s but %s. Reference will be nulled%s (previously: %s) - will cause a runtime error if accessed.\n    ReferencingObject = %s\n    Property = %s\n    Item = %s"),
 						*ObjectClass->GetFullName(),
 						*PropertyClass->GetFullName(),
-						(NonNullableBehavior == ENonNullableBehavior::CreateDefaultObjectIfPossible) ? *FString::Printf(TEXT(" as %s is abstract"), *PropertyClass->GetName()) : TEXT(""),
+						*HoldFailReasonString,
+						*DefaultValueFailureReason,
 						*GetFullNameSafe(OldValue),
 						*GetFullNameSafe(Outer),
 						*GetFullName(),
@@ -889,20 +1004,20 @@ bool FObjectPropertyBase::SameType(const FProperty* Other) const
 			 (PropertyClass == ((FObjectPropertyBase*)Other)->PropertyClass);
 }
 
-EPropertyVisitorControlFlow FObjectPropertyBase::Visit(FPropertyVisitorPath& Path, const FPropertyVisitorData& InData, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorPath& /*Path*/, const FPropertyVisitorData& /*Data*/)> InFunc) const
+EPropertyVisitorControlFlow FObjectPropertyBase::Visit(FPropertyVisitorContext& Context, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorContext& /*Conmtext*/)> InFunc) const
 {
 	// Indicate in the path that this property contains inner properties
-	Path.Top().bContainsInnerProperties = true;
+	Context.Path.Top().bContainsInnerProperties = true;
 
-	EPropertyVisitorControlFlow RetVal = Super::Visit(Path, InData, InFunc);
+	EPropertyVisitorControlFlow RetVal = Super::Visit(Context, InFunc);
 
 	if (RetVal == EPropertyVisitorControlFlow::StepInto)
 	{
-		if (const TObjectPtr<UObject> Object = GetObjectPropertyValue(InData.PropertyData))
+		if (const TObjectPtr<UObject> Object = GetObjectPropertyValue(Context.Data.PropertyData))
 		{
-			FPropertyVisitorData Data = InData.VisitPropertyData(Object.Get());
+			FPropertyVisitorContext SubContext = Context.VisitPropertyData(Object.Get());
 
-			RetVal = Object.GetClass()->Visit(Path, Data, InFunc);
+			RetVal = Object.GetClass()->Visit(SubContext, InFunc);
 		}
 	}
 	return RetVal;

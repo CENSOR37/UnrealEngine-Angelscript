@@ -7,6 +7,7 @@
 #include "D3D11Util.h"
 #include "D3D11RHIPrivate.h"
 #include "EngineModule.h"
+#include "Engine/GameEngine.h"
 #include "RendererInterface.h"
 #include "ProfilingDebugging/ScopedDebugInfo.h"
 #include "HAL/ExceptionHandling.h"
@@ -95,8 +96,15 @@ static void TerminateOnDeviceRemoved(HRESULT D3DResult, ID3D11Device* Direct3DDe
 	if (D3DResult == DXGI_ERROR_DEVICE_REMOVED)
 	{
 	#if NV_AFTERMATH
-		UE::RHICore::Nvidia::Aftermath::OnGPUCrash();
+		TArray<UE::RHICore::Nvidia::Aftermath::FCrashResult> AftermathResults;
+		UE::RHICore::Nvidia::Aftermath::OnGPUCrash(AftermathResults);
 	#endif
+
+		UGameEngine* GameEngine = Cast<UGameEngine>(GEngine);
+		if (GameEngine)
+		{
+			GameEngine->OnGPUCrash();
+		}
 
 		// Report the GPU crash which will raise the exception
 		ReportGPUCrash(TEXT("GPU Crash dump Triggered"), nullptr);
@@ -155,6 +163,8 @@ static void TerminateOnOutOfMemory(HRESULT D3DResult, bool bCreatingTextures)
 		uint64 VRAMBudgetBytes = 0, VRAMUsageBytes = 0;
 		GetAndLogMemoryStats(GD3D11RHI->GetAdapter(), VRAMBudgetBytes, VRAMUsageBytes);
 		FPlatformMemory::DumpStats(*GLog);
+		FPlatformMemory::bIsOOM = true;
+
 		FCoreDelegates::GetGPUOutOfMemoryDelegate().Broadcast(VRAMBudgetBytes, VRAMUsageBytes);
 
 		if (bCreatingTextures)

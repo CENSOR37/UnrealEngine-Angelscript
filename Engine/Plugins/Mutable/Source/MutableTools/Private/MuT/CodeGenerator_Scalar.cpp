@@ -15,30 +15,24 @@
 #include "MuT/ASTOpConditional.h"
 #include "MuT/ASTOpParameter.h"
 #include "MuT/ASTOpScalarCurve.h"
+#include "MuT/ASTOpScalarArithmetic.h"
+#include "MuT/ASTOpConstantScalar.h"
 #include "MuT/ASTOpSwitch.h"
 #include "MuT/CodeGenerator.h"
 #include "MuT/CodeGenerator_FirstPass.h"
 #include "MuT/ErrorLog.h"
-#include "MuT/ErrorLogPrivate.h"
 #include "MuT/NodeImage.h"
-#include "MuT/NodeMeshGeometryOperation.h"
 #include "MuT/NodeMeshTable.h"
 #include "MuT/NodeRange.h"
 #include "MuT/NodeScalar.h"
 #include "MuT/NodeScalarArithmeticOperation.h"
-#include "MuT/NodeScalarArithmeticOperationPrivate.h"
 #include "MuT/NodeScalarConstant.h"
-#include "MuT/NodeScalarConstantPrivate.h"
 #include "MuT/NodeScalarCurve.h"
-#include "MuT/NodeScalarCurvePrivate.h"
 #include "MuT/NodeScalarEnumParameter.h"
-#include "MuT/NodeScalarEnumParameterPrivate.h"
 #include "MuT/NodeScalarParameter.h"
-#include "MuT/NodeScalarParameterPrivate.h"
 #include "MuT/NodeScalarSwitch.h"
 #include "MuT/NodeScalarTable.h"
 #include "MuT/NodeScalarVariation.h"
-#include "MuT/NodeScalarVariationPrivate.h"
 #include "MuT/Table.h"
 #include "MuT/TablePrivate.h"
 
@@ -58,11 +52,14 @@ namespace mu
 		FGeneratedCacheKey Key;
 		Key.Node = Untyped;
 		Key.Options = Options;
-		FGeneratedScalarsMap::ValueType* it = GeneratedScalars.Find(Key);
-		if (it)
 		{
-			result = *it;
-			return;
+			UE::TUniqueLock Lock(GeneratedStrings.Mutex);
+			FGeneratedScalarsMap::ValueType* Found = GeneratedScalars.Map.Find(Key);
+			if (Found)
+			{
+				result = *Found;
+				return;
+			}
 		}
 
 		// Generate for each different type of node
@@ -113,111 +110,119 @@ namespace mu
 		}
 
 		// Cache the result
-		GeneratedScalars.Add(Key, result);
+		{
+			UE::TUniqueLock Lock(GeneratedScalars.Mutex);
+			GeneratedScalars.Map.Add(Key, result);
+		}
 	}
 
 
-	//-------------------------------------------------------------------------------------------------
-	void CodeGenerator::GenerateScalar_Constant(FScalarGenerationResult& result, const FGenericGenerationOptions& Options, const Ptr<const NodeScalarConstant>& Typed)
+	void CodeGenerator::GenerateScalar_Constant(FScalarGenerationResult& result, const FGenericGenerationOptions& Options, const Ptr<const NodeScalarConstant>& Node)
 	{
-		const NodeScalarConstant::Private& node = *Typed->GetPrivate();
-
-		Ptr<ASTOpFixed> op = new ASTOpFixed();
-		op->op.type = OP_TYPE::SC_CONSTANT;
-		op->op.args.ScalarConstant.value = node.m_value;
-
+		Ptr<ASTOpConstantScalar> op = new ASTOpConstantScalar;
+		op->Value = Node->Value;
 		result.op = op;
 	}
 
 
-	//-------------------------------------------------------------------------------------------------
-	void CodeGenerator::GenerateScalar_Parameter(FScalarGenerationResult& result, const FGenericGenerationOptions& Options, const Ptr<const NodeScalarParameter>& Typed)
+	void CodeGenerator::GenerateScalar_Parameter(FScalarGenerationResult& result, const FGenericGenerationOptions& Options, const Ptr<const NodeScalarParameter>& Node)
 	{
-		const NodeScalarParameter::Private& node = *Typed->GetPrivate();
-
 		Ptr<ASTOpParameter> op;
 
-		Ptr<ASTOpParameter>* it = FirstPass.ParameterNodes.Find(node.m_pNode);
-		if (!it)
+		Ptr<ASTOpParameter>* Found = nullptr;		
 		{
-			FParameterDesc param;
-			param.m_name = node.m_name;
-			const TCHAR* CStr = ToCStr(node.m_uid);
-			param.m_uid.ImportTextItem(CStr, 0, nullptr, nullptr);
-			param.m_type = PARAMETER_TYPE::T_FLOAT;
-			param.m_defaultValue.Set<ParamFloatType>(node.m_defaultValue);
+			UE::TUniqueLock Lock(FirstPass.ParameterNodes.Mutex);
+			Found = FirstPass.ParameterNodes.GenericParametersCache.Find(Node);
+			if (!Found)
+			{
+				FParameterDesc param;
+				param.Name = Node->Name;
+				bool bParseOk = FGuid::Parse(Node->UID, param.UID);
+				check(bParseOk);
+				param.Type = EParameterType::Float;
+				param.DefaultValue.Set<FParamFloatType>(Node->DefaultValue);
 
-			op = new ASTOpParameter();
-			op->type = OP_TYPE::SC_PARAMETER;
-			op->parameter = param;
+				op = new ASTOpParameter();
+				op->Type = EOpType::SC_PARAMETER;
+				op->Parameter = param;
 
+				FirstPass.ParameterNodes.GenericParametersCache.Add(Node, op);
+			}
+			else
+			{
+				op = *Found;
+			}
+		}
+
+		if (!Found)
+		{
 			// Generate the code for the ranges
-			for (int32 a = 0; a < node.m_ranges.Num(); ++a)
+			for (int32 a = 0; a < Node->Ranges.Num(); ++a)
 			{
 				FRangeGenerationResult rangeResult;
-				GenerateRange(rangeResult, Options, node.m_ranges[a]);
-				op->ranges.Emplace(op.get(), rangeResult.sizeOp, rangeResult.rangeName, rangeResult.rangeUID);
+				GenerateRange(rangeResult, Options, Node->Ranges[a]);
+				op->Ranges.Emplace(op.get(), rangeResult.sizeOp, rangeResult.rangeName, rangeResult.rangeUID);
 			}
-
-			FirstPass.ParameterNodes.Add(node.m_pNode, op);
-		}
-		else
-		{
-			op = *it;
 		}
 
 		result.op = op;
 	}
 
 
-	//-------------------------------------------------------------------------------------------------
-	void CodeGenerator::GenerateScalar_EnumParameter(FScalarGenerationResult& result, const FGenericGenerationOptions& Options, const Ptr<const NodeScalarEnumParameter>& Typed)
+	void CodeGenerator::GenerateScalar_EnumParameter(FScalarGenerationResult& result, const FGenericGenerationOptions& Options, const Ptr<const NodeScalarEnumParameter>& Node)
 	{
-		const NodeScalarEnumParameter::Private& node = *Typed->GetPrivate();
-
 		Ptr<ASTOpParameter> op;
 
-		Ptr<ASTOpParameter>* it = FirstPass.ParameterNodes.Find(node.m_pNode);
-		if (!it)
+		Ptr<ASTOpParameter>* Found = nullptr;
 		{
-			FParameterDesc param;
-			param.m_name = node.m_name;
-			const TCHAR* CStr = ToCStr(node.m_uid);
-			param.m_uid.ImportTextItem(CStr, 0, nullptr, nullptr);
-			param.m_type = PARAMETER_TYPE::T_INT;
-			param.m_defaultValue.Set<ParamIntType>(node.m_defaultValue);
-
-			param.m_possibleValues.SetNum(node.m_options.Num());
-			for (int32 i = 0; i < node.m_options.Num(); ++i)
+			UE::TUniqueLock Lock(FirstPass.ParameterNodes.Mutex);
+			Found = FirstPass.ParameterNodes.GenericParametersCache.Find(Node);
+			if (!Found)
 			{
-				param.m_possibleValues[i].m_value = (int16_t)node.m_options[i].value;
-				param.m_possibleValues[i].m_name = node.m_options[i].name;
+				FParameterDesc param;
+				param.Name = Node->Name;
+				if (!Node->UID.IsEmpty())
+				{
+					bool bParseOk = FGuid::Parse(Node->UID, param.UID);
+					check(bParseOk);
+				}
+				param.Type = EParameterType::Int;
+				param.DefaultValue.Set<FParamIntType>(Node->DefaultValue);
+
+				param.PossibleValues.SetNum(Node->Options.Num());
+				for (int32 i = 0; i < Node->Options.Num(); ++i)
+				{
+					param.PossibleValues[i].Value = (int16)Node->Options[i].Value;
+					param.PossibleValues[i].Name = Node->Options[i].Name;
+				}
+
+				op = new ASTOpParameter();
+				op->Type = EOpType::NU_PARAMETER;
+				op->Parameter = param;
+
+				FirstPass.ParameterNodes.GenericParametersCache.Add(Node, op);
 			}
-
-			op = new ASTOpParameter();
-			op->type = OP_TYPE::NU_PARAMETER;
-			op->parameter = param;
-
-			// Generate the code for the ranges
-			for (int32 a = 0; a < node.m_ranges.Num(); ++a)
+			else
 			{
-				FRangeGenerationResult rangeResult;
-				GenerateRange(rangeResult, Options, node.m_ranges[a]);
-				op->ranges.Emplace(op.get(), rangeResult.sizeOp, rangeResult.rangeName, rangeResult.rangeUID);
+				op = *Found;
 			}
-
-			FirstPass.ParameterNodes.Add(node.m_pNode, op);
 		}
-		else
+
+		if (!Found)
 		{
-			op = *it;
+			// Generate the code for the ranges
+			for (int32 RangeIndex = 0; RangeIndex < Node->Ranges.Num(); ++RangeIndex)
+			{
+				FRangeGenerationResult RangeResult;
+				GenerateRange(RangeResult, Options, Node->Ranges[RangeIndex]);
+				op->Ranges.Emplace(op.get(), RangeResult.sizeOp, RangeResult.rangeName, RangeResult.rangeUID);
+			}
 		}
 
 		result.op = op;
 	}
 
 
-	//-------------------------------------------------------------------------------------------------
 	void CodeGenerator::GenerateScalar_Switch(FScalarGenerationResult& result, const FGenericGenerationOptions& Options, const Ptr<const NodeScalarSwitch>& Typed)
 	{
 		const NodeScalarSwitch& node = *Typed;
@@ -233,19 +238,19 @@ namespace mu
 		}
 
 		Ptr<ASTOpSwitch> op = new ASTOpSwitch();
-		op->type = OP_TYPE::SC_SWITCH;
+		op->Type = EOpType::SC_SWITCH;
 
 		// Variable value
 		if (node.Parameter)
 		{
 			FScalarGenerationResult ChildResult;
 			GenerateScalar(ChildResult, Options, node.Parameter.get());
-			op->variable = ChildResult.op;
+			op->Variable = ChildResult.op;
 		}
 		else
 		{
 			// This argument is required
-			op->variable = GenerateMissingScalarCode(TEXT("Switch variable"), 0.0f, Typed->GetMessageContext());
+			op->Variable = GenerateMissingScalarCode(TEXT("Switch variable"), 0.0f, Typed->GetMessageContext());
 		}
 
 		// Options
@@ -263,35 +268,32 @@ namespace mu
 				// This argument is required
 				branch = GenerateMissingScalarCode(TEXT("Switch option"), 1.0f, Typed->GetMessageContext());
 			}
-			op->cases.Emplace((int16_t)t, op, branch);
+			op->Cases.Emplace((int16_t)t, op, branch);
 		}
 
 		result.op = op;
 	}
 
 
-	//-------------------------------------------------------------------------------------------------
-	void CodeGenerator::GenerateScalar_Variation(FScalarGenerationResult& result, const FGenericGenerationOptions& Options, const Ptr<const NodeScalarVariation>& Typed)
+	void CodeGenerator::GenerateScalar_Variation(FScalarGenerationResult& result, const FGenericGenerationOptions& Options, const Ptr<const NodeScalarVariation>& Node)
 	{
-		const NodeScalarVariation::Private& node = *Typed->GetPrivate();
-
 		Ptr<ASTOp> op;
 
 		// Default case
-		if (node.m_defaultScalar)
+		if (Node->DefaultScalar)
 		{
 			FMeshGenerationResult branchResults;
 
 			FScalarGenerationResult ChildResult;
-			GenerateScalar(ChildResult, Options, node.m_defaultScalar);
+			GenerateScalar(ChildResult, Options, Node->DefaultScalar);
 			op = ChildResult.op;
 		}
 
 		// Process variations in reverse order, since conditionals are built bottom-up.
-		for (int32 t = node.m_variations.Num() - 1; t >= 0; --t)
+		for (int32 t = Node->Variations.Num() - 1; t >= 0; --t)
 		{
 			int32 tagIndex = -1;
-			const FString& tag = node.m_variations[t].m_tag;
+			const FString& tag = Node->Variations[t].Tag;
 			for (int32 i = 0; i < FirstPass.Tags.Num(); ++i)
 			{
 				if (FirstPass.Tags[i].Tag == tag)
@@ -304,26 +306,26 @@ namespace mu
 			{
 				FString Msg = FString::Printf(TEXT("Unknown tag found in image variation [%s]."), *tag);
 
-				ErrorLog->GetPrivate()->Add(Msg, ELMT_WARNING, Typed->GetMessageContext());
+				ErrorLog->Add(Msg, ELMT_WARNING, Node->GetMessageContext());
 				continue;
 			}
 
 			Ptr<ASTOp> variationOp;
-			if (node.m_variations[t].m_scalar)
+			if (Node->Variations[t].Scalar)
 			{
 				FScalarGenerationResult ChildResult;
-				GenerateScalar(ChildResult, Options, node.m_variations[t].m_scalar);
+				GenerateScalar(ChildResult, Options, Node->Variations[t].Scalar);
 				variationOp = ChildResult.op;
 			}
 			else
 			{
 				// This argument is required
-				variationOp = GenerateMissingScalarCode(TEXT("Variation option"), 0.0f, Typed->GetMessageContext());
+				variationOp = GenerateMissingScalarCode(TEXT("Variation option"), 0.0f, Node->GetMessageContext());
 			}
 
 
 			Ptr<ASTOpConditional> conditional = new ASTOpConditional;
-			conditional->type = OP_TYPE::SC_CONDITIONAL;
+			conditional->type = EOpType::SC_CONDITIONAL;
 			conditional->no = op;
 			conditional->yes = variationOp;
 			conditional->condition = FirstPass.Tags[tagIndex].GenericCondition;
@@ -335,15 +337,15 @@ namespace mu
 	}
 
 
-	//-------------------------------------------------------------------------------------------------
 	void CodeGenerator::GenerateScalar_Curve(FScalarGenerationResult& result, const FGenericGenerationOptions& Options, const Ptr<const NodeScalarCurve>& Typed)
 	{
 		Ptr<ASTOpScalarCurve> op = new ASTOpScalarCurve();
 
-		// T
-		if (Node* pA = Typed->CurveSampleValue.get())
+		if (NodeScalar* pA = Typed->CurveSampleValue.get())
 		{
-			op->time = Generate_Generic(pA, Options);
+			FScalarGenerationResult ParamResult;
+			GenerateScalar(ParamResult, Options, pA);
+			op->time = ParamResult.op;
 		}
 		else
 		{
@@ -356,87 +358,85 @@ namespace mu
 	}
 
 
-	//-------------------------------------------------------------------------------------------------
-	void CodeGenerator::GenerateScalar_Arithmetic(FScalarGenerationResult& result, const FGenericGenerationOptions& Options, const Ptr<const NodeScalarArithmeticOperation>& Typed)
+	void CodeGenerator::GenerateScalar_Arithmetic(FScalarGenerationResult& result, const FGenericGenerationOptions& Options, const Ptr<const NodeScalarArithmeticOperation>& Node)
 	{
-		const NodeScalarArithmeticOperation::Private& node = *Typed->GetPrivate();
+		Ptr<ASTOpScalarArithmetic> op = new ASTOpScalarArithmetic;
 
-		Ptr<ASTOpFixed> op = new ASTOpFixed();
-		op->op.type = OP_TYPE::SC_ARITHMETIC;
-
-		switch (node.m_operation)
+		switch (Node->Operation)
 		{
-		case NodeScalarArithmeticOperation::AO_ADD: op->op.args.ScalarArithmetic.operation = OP::ArithmeticArgs::ADD; break;
-		case NodeScalarArithmeticOperation::AO_SUBTRACT: op->op.args.ScalarArithmetic.operation = OP::ArithmeticArgs::SUBTRACT; break;
-		case NodeScalarArithmeticOperation::AO_MULTIPLY: op->op.args.ScalarArithmetic.operation = OP::ArithmeticArgs::MULTIPLY; break;
-		case NodeScalarArithmeticOperation::AO_DIVIDE: op->op.args.ScalarArithmetic.operation = OP::ArithmeticArgs::DIVIDE; break;
+		case NodeScalarArithmeticOperation::AO_ADD: op->Operation = OP::ArithmeticArgs::ADD; break;
+		case NodeScalarArithmeticOperation::AO_SUBTRACT: op->Operation = OP::ArithmeticArgs::SUBTRACT; break;
+		case NodeScalarArithmeticOperation::AO_MULTIPLY: op->Operation = OP::ArithmeticArgs::MULTIPLY; break;
+		case NodeScalarArithmeticOperation::AO_DIVIDE: op->Operation = OP::ArithmeticArgs::DIVIDE; break;
 		default:
 			checkf(false, TEXT("Unknown arithmetic operation."));
-			op->op.args.ScalarArithmetic.operation = OP::ArithmeticArgs::NONE;
+			op->Operation = OP::ArithmeticArgs::NONE;
 			break;
 		}
 
 		// A
-		if (Node* pA = node.m_pA.get())
+		if (NodeScalar* pA = Node->A.get())
 		{
-			op->SetChild(op->op.args.ScalarArithmetic.a, Generate_Generic(pA, Options));
+			FScalarGenerationResult ParamResult;
+			GenerateScalar(ParamResult, Options, pA);
+
+			op->A = ParamResult.op;
 		}
 		else
 		{
-			op->SetChild(op->op.args.ScalarArithmetic.a,
-				CodeGenerator::GenerateMissingScalarCode( TEXT("ScalarArithmetic A"), 1.0f, Typed->GetMessageContext() )
-			);
+			op->A = GenerateMissingScalarCode( TEXT("ScalarArithmetic A"), 1.0f, Node->GetMessageContext() );
 		}
 
 		// B
-		if (Node* pB = node.m_pB.get())
+		if (NodeScalar* pB = Node->B.get())
 		{
-			op->SetChild(op->op.args.ScalarArithmetic.b, Generate_Generic(pB, Options));
+			FScalarGenerationResult ParamResult;
+			GenerateScalar(ParamResult, Options, pB);
+
+			op->B = ParamResult.op;
 		}
 		else
 		{
-			op->SetChild(op->op.args.ScalarArithmetic.b,
-				CodeGenerator::GenerateMissingScalarCode( TEXT("ScalarArithmetic B"), 1.0f, Typed->GetMessageContext() )
-			);
+			op->B =  GenerateMissingScalarCode( TEXT("ScalarArithmetic B"), 1.0f, Node->GetMessageContext() );
 		}
 
 		result.op = op;
 	}
 
 
-	//-------------------------------------------------------------------------------------------------
-	void CodeGenerator::GenerateScalar_Table(FScalarGenerationResult& result, const FGenericGenerationOptions& Options, const Ptr<const NodeScalarTable>& Typed)
+	void CodeGenerator::GenerateScalar_Table(FScalarGenerationResult& result, const FGenericGenerationOptions& Options, const Ptr<const NodeScalarTable>& Node)
 	{
-		const NodeScalarTable& node = *Typed;
-
-		Ptr<ASTOp> Op = GenerateTableSwitch<NodeScalarTable, ETableColumnType::Scalar, OP_TYPE::SC_SWITCH>(node,
-			[this,&Options](const NodeScalarTable& node, int32 colIndex, int32 row, mu::ErrorLog* pErrorLog)
+		Ptr<ASTOp> Op = GenerateTableSwitch<NodeScalarTable, ETableColumnType::Scalar, EOpType::SC_SWITCH>(*Node,
+			[this,&Options](const NodeScalarTable& Node, int32 colIndex, int32 row, FErrorLog*)
 			{
-				NodeScalarConstantPtr pCell = new NodeScalarConstant();
-				float scalar = node.Table->GetPrivate()->Rows[row].Values[colIndex].Scalar;
-				pCell->SetValue(scalar);
-				return Generate_Generic(pCell, Options);
+				Ptr<NodeScalarConstant> Cell = new NodeScalarConstant();
+				Cell->Value = Node.Table->GetPrivate()->Rows[row].Values[colIndex].Scalar;
+
+				FScalarGenerationResult ParamResult;
+				GenerateScalar(ParamResult, Options, Cell);
+
+				return ParamResult.op;
 			});
 
 		result.op = Op;
 	}
 
 
-	//---------------------------------------------------------------------------------------------
 	mu::Ptr<ASTOp> CodeGenerator::GenerateMissingScalarCode(const TCHAR* strWhere, float value, const void* errorContext)
 	{
 		// Log a warning
 		FString Msg = FString::Printf(TEXT("Required connection not found: %s"), strWhere );
-		ErrorLog->GetPrivate()->Add(Msg, ELMT_ERROR, errorContext);
+		ErrorLog->Add(Msg, ELMT_ERROR, errorContext);
 
 		// Create a constant node
-		NodeScalarConstantPtr pNode = new NodeScalarConstant();
-		pNode->SetValue(value);
+		Ptr<NodeScalarConstant> Node = new NodeScalarConstant();
+		Node->Value = value;
 
 		FGenericGenerationOptions Options;
-		Ptr<ASTOp> result = Generate_Generic(pNode, Options);
+		FScalarGenerationResult ParamResult;
+		GenerateScalar(ParamResult, Options, Node.get());
 
-		return result;
+		return ParamResult.op;
 	}
 
 }

@@ -2,15 +2,17 @@
 
 #include "PCGSubgraph.h"
 
+#include "PCGCommon.h"
 #include "PCGComponent.h"
 #include "PCGPin.h"
-#include "PCGSubsystem.h"
 #include "Data/PCGUserParametersData.h"
 #include "Graph/PCGStackContext.h"
 #include "Helpers/PCGDynamicTrackingHelpers.h"
 #include "Helpers/PCGSettingsHelpers.h"
 
 #include "Algo/Find.h"
+#include "AssetRegistry/AssetData.h"
+#include "AssetRegistry/AssetRegistryModule.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PCGSubgraph)
 
@@ -42,6 +44,11 @@ namespace PCGSubgraphSettings
 #if WITH_EDITOR
 void UPCGBaseSubgraphSettings::SetupCallbacks()
 {
+	if (FPCGContext::IsInitializingSettings())
+	{
+		return;
+	}
+
 	UPCGGraphInterface* Subgraph = GetSubgraphInterface();
 
 	if (Subgraph && !Subgraph->OnGraphChangedDelegate.IsBoundToObject(this))
@@ -52,6 +59,11 @@ void UPCGBaseSubgraphSettings::SetupCallbacks()
 
 void UPCGBaseSubgraphSettings::TeardownCallbacks()
 {
+	if (FPCGContext::IsInitializingSettings())
+	{
+		return;
+	}
+
 	if (UPCGGraphInterface* Subgraph = GetSubgraphInterface())
 	{
 		Subgraph->OnGraphChangedDelegate.RemoveAll(this);
@@ -331,6 +343,57 @@ void UPCGSubgraphSettings::SetSubgraphInternal(UPCGGraphInterface* InGraph)
 	SubgraphInstance->SetGraph(InGraph);
 }
 
+bool UPCGSubgraphSettings::SubgraphAssetFilter(const FAssetData& AssetData) const
+{
+#if WITH_EDITOR
+	// Need access to this graph to get the customization
+	UPCGGraph* Graph = GetOuter() ? Cast<UPCGGraph>(GetOuter()->GetOuter()) : nullptr;
+
+	if (!Graph || !Graph->GraphCustomization.FiltersSubgraphs())
+	{
+		return false;
+	}
+
+	FAssetRegistryModule& AssetRegistryModule = FModuleManager::Get().LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
+
+	auto AssetTest = [Graph, &AssetRegistryModule](const FAssetData& AssetData) -> bool
+	{
+		FSoftObjectPath PathToTest;
+		if (AssetData.IsInstanceOf<UPCGGraphInstance>())
+		{
+			PathToTest = FSoftObjectPath(AssetData.GetTagValueRef<FString>(GET_MEMBER_NAME_CHECKED(UPCGGraphInstance, Graph)));
+		}
+		else
+		{
+			PathToTest = AssetData.GetSoftObjectPath();
+		}
+
+		// Check if this is accepted by the filter, or recurse a level otherwise
+		if (Graph->GraphCustomization.FilterSubgraph(PathToTest))
+		{
+			// Get parent path and recurse
+			FAssetData CurrentAsset = AssetData;
+			if (AssetData.IsInstanceOf<UPCGGraphInstance>())
+			{
+				CurrentAsset = AssetRegistryModule.Get().GetAssetByObjectPath(PathToTest);
+			}
+
+			// Refused by the filter
+			return true;
+		}
+		else
+		{
+			// Accepted by the filter
+			return false;
+		}
+	};
+
+	return AssetTest(AssetData);
+#else
+	return false; // always accept.
+#endif
+}
+
 void UPCGSubgraphSettings::PostLoad()
 {
 #if WITH_EDITOR
@@ -545,13 +608,10 @@ void FPCGSubgraphContext::AddExtraStructReferencedObjects(FReferenceCollector& C
 	Collector.AddReferencedObjects(ReferencedObjects);
 }
 
-FPCGContext* FPCGSubgraphElement::Initialize(const FPCGDataCollection& InputData, TWeakObjectPtr<UPCGComponent> SourceComponent, const UPCGNode* Node)
+FPCGContext* FPCGSubgraphElement::Initialize(const FPCGInitializeElementParams& InParams)
 {
 	FPCGSubgraphContext* Context = new FPCGSubgraphContext();
-	Context->InputData = InputData;
-	Context->SourceComponent = SourceComponent;
-	Context->Node = Node;
-
+	Context->InitFromParams(InParams);
 	Context->InitializeUserParametersStruct();
 
 	return Context;
@@ -650,12 +710,26 @@ bool FPCGSubgraphElement::ExecuteInternal(FPCGContext* InContext) const
 	const UPCGSubgraphSettings* Settings = Context->GetInputSettings<UPCGSubgraphSettings>();
 	check(Settings);
 
-	const bool bIsDynamic = Settings->IsDynamicGraph();
+	bool bIsDynamic = Settings->IsDynamicGraph();
+
+#if WITH_EDITOR
+	bIsDynamic |= PCGSystemSwitches::CVarForceDynamicGraphDispatch.GetValueOnAnyThread();
+#endif
 
 	if (bIsDynamic && !Context->bScheduledSubgraph && Settings->SubgraphOverride)
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FPCGSubgraphElement::ExecuteInternal::DynamicTrackingAndOverrides);
+
 #if WITH_EDITOR
 		FPCGDynamicTrackingHelper::AddSingleDynamicTrackingKey(Context, FPCGSelectionKey::CreateFromPath(Settings->SubgraphOverride), /*bIsCulled=*/false);
+		// Also need to add statically tracked keys
+		if (InContext && InContext->ExecutionSource.IsValid())
+		{
+			if (const UPCGGraph* Graph = Settings->SubgraphOverride->GetGraph())
+			{
+				InContext->ExecutionSource->GetExecutionState().RegisterDynamicTracking(Graph->GetTrackedActorKeysToSettings());
+			}
+		}
 #endif // WITH_EDITOR
 
 		Context->UpdateOverridesWithOverriddenGraph();
@@ -669,13 +743,14 @@ bool FPCGSubgraphElement::ExecuteInternal(FPCGContext* InContext) const
 	bool bIsRecursive = false;
 	if (Subgraph)
 	{
-		if (Context->Stack)
+		if (const FPCGStack* Stack = Context->GetStack())
 		{
-			bIsRecursive = Subgraph->Contains(Context->Stack->GetGraphForCurrentFrame());
+			bIsRecursive = (bIsDynamic && Stack->HasObject(Subgraph)) || Subgraph->Contains(Stack->GetGraphForCurrentFrame());
 		}
-		else if(Context->SourceComponent.Get())
+		else if(Context->ExecutionSource.Get())
 		{
-			bIsRecursive = Subgraph->Contains(Context->SourceComponent->GetGraph());
+			const UPCGGraph* CurrentSourceGraph = Context->ExecutionSource->GetExecutionState().GetGraph();
+			bIsRecursive = (Subgraph == CurrentSourceGraph || Subgraph->Contains(CurrentSourceGraph));
 		}
 	}
 
@@ -685,9 +760,7 @@ bool FPCGSubgraphElement::ExecuteInternal(FPCGContext* InContext) const
 
 		if (!Context->bScheduledSubgraph)
 		{
-			UPCGSubsystem* Subsystem = Context->SourceComponent.IsValid() ? Context->SourceComponent->GetSubsystem() : nullptr;
-
-			if (Subsystem && Subgraph)
+			if (Subgraph)
 			{
 				// Dispatch graph to execute with the given information we have
 				// using this node's task id as additional inputs
@@ -706,49 +779,27 @@ bool FPCGSubgraphElement::ExecuteInternal(FPCGContext* InContext) const
 				}
 
 				// Prepare the invocation stack - which is the stack up to this node, and then this node and the 'not-a-loop index' which we use to differentiate dynamic vs static subgraphs
-				FPCGStack InvocationStack = ensure(Context->Stack) ? *Context->Stack : FPCGStack();
+				const FPCGStack* Stack = Context->GetStack();
+				FPCGStack InvocationStack = ensure(Stack) ? *Stack : FPCGStack();
 				InvocationStack.GetStackFramesMutable().Emplace(Context->Node);
 				InvocationStack.GetStackFramesMutable().Emplace(INDEX_NONE); // not a loop index
 
 				// Higen is not allowed in dynamic subgraphs, entire subgraph is executed on the same grid as this subgraph node.
-				FPCGTaskId SubgraphTaskId = Subsystem->ScheduleGraph(
+				FPCGTaskId SubgraphTaskId = Context->ScheduleGraph(FPCGScheduleGraphParams(
 					Subgraph,
-					Context->SourceComponent.Get(),
+					Context->ExecutionSource.Get(),
 					MakeShared<FPCGInputForwardingElement>(PreSubgraphInputData),
 					MakeShared<FPCGInputForwardingElement>(SubgraphInputData),
 					/*Dependencies=*/{},
 					&InvocationStack,
-					/*bAllowHierarchicalGeneration=*/false);
+					/*bAllowHierarchicalGeneration=*/false));
 
 				if (SubgraphTaskId != InvalidPCGTaskId)
 				{
 					Context->SubgraphTaskIds.Add(SubgraphTaskId);
 					Context->bScheduledSubgraph = true;
 					Context->bIsPaused = true;
-					
-					// add a trivial task after the output task that wakes up this task
-					Subsystem->ScheduleGeneric(
-						[ContextHandle = Context->GetOrCreateHandle()]() // Normal execution: Wake up the current task
-						{
-							if (FPCGSubgraphContext* ContextPtr = FPCGContext::GetContextFromHandle<FPCGSubgraphContext>(ContextHandle))
-							{
-								ContextPtr->bIsPaused = false;
-							}					
-							return true;
-						}, 
-						[ContextHandle = Context->GetOrCreateHandle()]() // On Abort: Wake up and cancel the execution
-						{
-							if (FPCGSubgraphContext* ContextPtr = FPCGContext::GetContextFromHandle<FPCGSubgraphContext>(ContextHandle))
-							{
-								ContextPtr->bIsPaused = false;
-								ContextPtr->OutputData.bCancelExecution = true;
-								ContextPtr->SubgraphTaskIds.Reset();
-							}
-							return true;
-						},
-						Context->SourceComponent.Get(), 
-						Context->SubgraphTaskIds);
-
+					Context->DynamicDependencies.Add(SubgraphTaskId);
 					return false;
 				}
 				else
@@ -780,25 +831,16 @@ bool FPCGSubgraphElement::ExecuteInternal(FPCGContext* InContext) const
 		{
 			// when woken up, get the output data from the subgraph
 			// and copy it to the current context output data, and finally return true
-			UPCGSubsystem* Subsystem = Context->SourceComponent.IsValid() ? Context->SourceComponent->GetSubsystem() : nullptr;
-			if (Subsystem)
+			if (Context->SubgraphTaskIds.Num() > 0)
 			{
-				if (Context->SubgraphTaskIds.Num() > 0)
+				// This element does not support multiple results/dispatches. Note that this would be easy to fix;
+				// as we just can call the GetOutputData on a fresh data collection and merge it afterwards in the output data,
+				// but this is not needed here so we will keep the full assignment & benefit from the crc as well.
+				ensure(Context->SubgraphTaskIds.Num() == 1);
+				if (Context->GetOutputData(Context->SubgraphTaskIds[0], Context->OutputData))
 				{
-					// This element does not support multiple results/dispatches. Note that this would be easy to fix;
-					// as we just can call the GetOutputData on a fresh data collection and merge it afterwards in the output data,
-					// but this is not needed here so we will keep the full assignment & benefit from the crc as well.
-					ensure(Context->SubgraphTaskIds.Num() == 1);
-					if (Subsystem->GetOutputData(Context->SubgraphTaskIds[0], Context->OutputData))
-					{
-						Subsystem->ClearOutputData(Context->SubgraphTaskIds[0]);
-					}
+					Context->ClearOutputData(Context->SubgraphTaskIds[0]);
 				}
-			}
-			else
-			{
-				// Job cannot run, cancel
-				Context->OutputData.bCancelExecution = true;
 			}
 
 			return true;

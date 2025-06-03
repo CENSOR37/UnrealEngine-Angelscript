@@ -5,6 +5,7 @@
 #include "CoreTypes.h"
 #include "Misc/Crc.h"
 #include "Misc/Parse.h"
+#include "Math/MathFwd.h" // IWYU pragma: export
 #include "Math/UnrealMathUtility.h"
 #include "Containers/UnrealString.h"
 #include "Serialization/StructuredArchive.h"
@@ -49,7 +50,7 @@ struct TIntVector3
 	/**
 	 * Default constructor (no initialization).
 	 */
-	TIntVector3() = default;
+	[[nodiscard]] TIntVector3() = default;
 
 	/**
 	 * Creates and initializes a new instance with the specified coordinates.
@@ -58,7 +59,7 @@ struct TIntVector3
 	 * @param InY The y-coordinate.
 	 * @param InZ The z-coordinate.
 	 */
-	TIntVector3(IntType InX, IntType InY, IntType InZ)
+	[[nodiscard]] TIntVector3(IntType InX, IntType InY, IntType InZ)
 		: X(InX)
 		, Y(InY)
 		, Z(InZ)
@@ -70,10 +71,17 @@ struct TIntVector3
 	 *
 	 * @param InValue replicated to all components
 	 */
-	explicit TIntVector3(IntType InValue)
+	[[nodiscard]] explicit TIntVector3(IntType InValue)
 		: X(InValue)
 		, Y(InValue)
 		, Z(InValue)
+	{
+	}
+
+	[[nodiscard]] explicit TIntVector3(TIntVector4<IntType> Other)
+		: X(Other.X)
+		, Y(Other.Y)
+		, Z(Other.Z)
 	{
 	}
 
@@ -83,14 +91,14 @@ struct TIntVector3
 	 * @param InVector float vector converted to int
 	 */
 	template <typename FloatType>
-	explicit TIntVector3(TVector<FloatType> InVector);
+	[[nodiscard]] explicit TIntVector3(TVector<FloatType> InVector);
 
 	/**
 	 * Constructor
 	 *
 	 * @param EForceInit Force init enum
 	 */
-	explicit TIntVector3(EForceInit)
+	[[nodiscard]] explicit TIntVector3(EForceInit)
 		: X(0)
 		, Y(0)
 		, Z(0)
@@ -101,7 +109,7 @@ struct TIntVector3
 	 * Converts to another int type. Checks that the cast will succeed.
 	 */
 	template <typename OtherIntType>
-	explicit TIntVector3(TIntVector3<OtherIntType> Other)
+	[[nodiscard]] explicit TIntVector3(TIntVector3<OtherIntType> Other)
 		: X(IntCastChecked<IntType>(Other.X))
 		, Y(IntCastChecked<IntType>(Other.Y))
 		, Z(IntCastChecked<IntType>(Other.Z))
@@ -122,7 +130,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param ComponentIndex Index of vector component.
 	 * @return const reference to component.
 	 */
-	const IntType& operator()(int32 ComponentIndex) const
+	[[nodiscard]] const IntType& operator()(int32 ComponentIndex) const
 	{
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		return XYZ[ComponentIndex];
@@ -135,7 +143,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param ComponentIndex Index of vector component.
 	 * @return reference to component.
 	 */
-	IntType& operator()(int32 ComponentIndex)
+	[[nodiscard]] IntType& operator()(int32 ComponentIndex)
 	{
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		return XYZ[ComponentIndex];
@@ -148,7 +156,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param ComponentIndex Index of vector component.
 	 * @return const reference to component.
 	 */
-	const IntType& operator[](int32 ComponentIndex) const
+	[[nodiscard]] const IntType& operator[](int32 ComponentIndex) const
 	{
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		return XYZ[ComponentIndex];
@@ -161,7 +169,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param ComponentIndex Index of vector component.
 	 * @return reference to component.
 	 */
-	IntType& operator[](int32 ComponentIndex)
+	[[nodiscard]] IntType& operator[](int32 ComponentIndex)
 	{
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		return XYZ[ComponentIndex];
@@ -174,7 +182,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param Other The other int vector being compared.
 	 * @return true if the vectors are equal, false otherwise..
 	 */
-	bool operator==(const TIntVector3& Other) const
+	[[nodiscard]] bool operator==(const TIntVector3& Other) const
 	{
 		return X == Other.X && Y == Other.Y && Z == Other.Z;
 	}
@@ -185,7 +193,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param Other The other int vector being compared.
 	 * @return true if the vectors are not equal, false otherwise..
 	 */
-	bool operator!=(const TIntVector3& Other) const
+	[[nodiscard]] bool operator!=(const TIntVector3& Other) const
 	{
 		return X != Other.X || Y != Other.Y || Z != Other.Z;
 	}
@@ -286,7 +294,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param Other The vector to multiply with.
 	 * @return The result of multiplication.
 	 */
-	TIntVector3 operator*(const TIntVector3& Other) const
+	[[nodiscard]] TIntVector3 operator*(const TIntVector3& Other) const
 	{
 		return TIntVector3(*this) *= Other;
 	}
@@ -297,7 +305,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param Scale What to multiply the vector by.
 	 * @return A new scaled int vector.
 	 */
-	TIntVector3 operator*(IntType Scale) const
+	[[nodiscard]] TIntVector3 operator*(IntType Scale) const
 	{
 		return TIntVector3(*this) *= Scale;
 	}
@@ -308,7 +316,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param Divisor What to divide the vector by.
 	 * @return A new divided int vector.
 	 */
-	TIntVector3 operator/(IntType Divisor) const
+	[[nodiscard]] TIntVector3 operator/(IntType Divisor) const
 	{
 		return TIntVector3(*this) /= Divisor;
 	}
@@ -319,7 +327,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param Divisor What to divide the vector by.
 	 * @return A new remainder int vector.
 	 */
-	TIntVector3 operator%(IntType Divisor) const
+	[[nodiscard]] TIntVector3 operator%(IntType Divisor) const
 	{
 		return TIntVector3(*this) %= Divisor;
 	}
@@ -330,7 +338,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param Other The other vector to add to this.
 	 * @return A new combined int vector.
 	 */
-	TIntVector3 operator+(const TIntVector3& Other) const
+	[[nodiscard]] TIntVector3 operator+(const TIntVector3& Other) const
 	{
 		return TIntVector3(*this) += Other;
 	}
@@ -341,7 +349,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param Other The other vector to subtract from this.
 	 * @return A new subtracted int vector.
 	 */
-	TIntVector3 operator-(const TIntVector3& Other) const
+	[[nodiscard]] TIntVector3 operator-(const TIntVector3& Other) const
 	{
 		return TIntVector3(*this) -= Other;
 	}
@@ -352,7 +360,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param Shift The number of bits to shift.
 	 * @return A new shifted int vector.
 	 */
-	TIntVector3 operator>>(IntType Shift) const
+	[[nodiscard]] TIntVector3 operator>>(IntType Shift) const
 	{
 		return TIntVector3(X >> Shift, Y >> Shift, Z >> Shift);
 	}
@@ -363,7 +371,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param Shift The number of bits to shift.
 	 * @return A new shifted int vector.
 	 */
-	TIntVector3 operator<<(IntType Shift) const
+	[[nodiscard]] TIntVector3 operator<<(IntType Shift) const
 	{
 		return TIntVector3(X << Shift, Y << Shift, Z << Shift);
 	}
@@ -374,7 +382,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param Value Number to AND with the each component.
 	 * @return A new shifted int vector.
 	 */
-	TIntVector3 operator&(IntType Value) const
+	[[nodiscard]] TIntVector3 operator&(IntType Value) const
 	{
 		return TIntVector3(X & Value, Y & Value, Z & Value);
 	}
@@ -385,7 +393,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param Value Number to OR with the each component.
 	 * @return A new shifted int vector.
 	 */
-	TIntVector3 operator|(IntType Value) const
+	[[nodiscard]] TIntVector3 operator|(IntType Value) const
 	{
 		return TIntVector3(X | Value, Y | Value, Z | Value);
 	}
@@ -396,7 +404,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param Value Number to XOR with the each component.
 	 * @return A new shifted int vector.
 	 */
-	TIntVector3 operator^(IntType Value) const
+	[[nodiscard]] TIntVector3 operator^(IntType Value) const
 	{
 		return TIntVector3(X ^ Value, Y ^ Value, Z ^ Value);
 	}
@@ -405,7 +413,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * Is vector equal to zero.
 	 * @return is zero
 	*/
-	bool IsZero() const
+	[[nodiscard]] bool IsZero() const
 	{
 		return *this == ZeroValue;
 	}
@@ -415,7 +423,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 *
 	 * @return The maximum value in the vector.
 	 */
-	IntType GetMax() const
+	[[nodiscard]] IntType GetMax() const
 	{
 		return FMath::Max(FMath::Max(X, Y), Z);
 	}
@@ -425,7 +433,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 *
 	 * @return The maximum absolute value in the vector.
 	 */
-	IntType GetAbsMax() const
+	[[nodiscard]] IntType GetAbsMax() const
 	{
 		if constexpr (std::is_signed_v<IntType>)
 		{
@@ -442,7 +450,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 *
 	 * @return The minimum value in the vector.
 	 */
-	IntType GetMin() const
+	[[nodiscard]] IntType GetMin() const
 	{
 		return FMath::Min(FMath::Min(X, Y), Z);
 	}
@@ -452,7 +460,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 *
 	 * @return The minimum absolute value in the vector.
 	 */
-	IntType GetAbsMin() const
+	[[nodiscard]] IntType GetAbsMin() const
 	{
 		if constexpr (std::is_signed_v<IntType>)
 		{
@@ -470,7 +478,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param Other The other vector to compare against.
 	 * @return A vector where each component is the maximum value of the corresponding components of the two vectors.
 	 */
-	TIntVector3 ComponentMax(const TIntVector3& Other) const
+	[[nodiscard]] TIntVector3 ComponentMax(const TIntVector3& Other) const
 	{
 		return TIntVector3(
 			FMath::Max(X, Other.X),
@@ -484,7 +492,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param Other The other vector to compare against.
 	 * @return A vector where each component is the minimum value of the corresponding components of the two vectors.
 	 */
-	TIntVector3 ComponentMin(const TIntVector3& Other) const
+	[[nodiscard]] TIntVector3 ComponentMin(const TIntVector3& Other) const
 	{
 		return TIntVector3(
 			FMath::Min(X, Other.X),
@@ -497,7 +505,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 *
 	 * @return The distance of this vector from (0,0,0).
 	 */
-	IntType Size() const
+	[[nodiscard]] IntType Size() const
 	{
 		int64 LocalX64 = (int64)X;
 		int64 LocalY64 = (int64)Y;
@@ -546,7 +554,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 *
 	 * @return A string describing the vector.
 	 */
-	FString ToString() const
+	[[nodiscard]] FString ToString() const
 	{
 		FString Out;
 		AppendString(Out);
@@ -577,12 +585,12 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 * @param Divisor What to divide the int vector by.
 	 * @return A new divided int vector.
 	 */
-	static TIntVector3 DivideAndRoundUp(TIntVector3 Lhs, IntType Divisor)
+	[[nodiscard]] static TIntVector3 DivideAndRoundUp(TIntVector3 Lhs, IntType Divisor)
 	{
 		return TIntVector3(FMath::DivideAndRoundUp(Lhs.X, Divisor), FMath::DivideAndRoundUp(Lhs.Y, Divisor), FMath::DivideAndRoundUp(Lhs.Z, Divisor));
 	}
 
-	static TIntVector3 DivideAndRoundUp(TIntVector3 Lhs, TIntVector3 Divisor)
+	[[nodiscard]] static TIntVector3 DivideAndRoundUp(TIntVector3 Lhs, TIntVector3 Divisor)
 	{
 		return TIntVector3(FMath::DivideAndRoundUp(Lhs.X, Divisor.X), FMath::DivideAndRoundUp(Lhs.Y, Divisor.Y), FMath::DivideAndRoundUp(Lhs.Z, Divisor.Z));
 	}
@@ -592,7 +600,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	 *
 	 * @return Number of components vector has.
 	 */
-	static int32 Num()
+	[[nodiscard]] static int32 Num()
 	{
 		return 3;
 	}
@@ -623,7 +631,30 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		return true;
 	}
 
-	bool SerializeFromMismatchedTag(FName StructTag, FArchive& Ar);
+	bool SerializeFromMismatchedTag(FName StructTag, FArchive& Ar)
+	{
+		if constexpr (std::is_same_v<IntType, int32>)
+		{
+			return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, IntVector, Int32Vector, Int64Vector);
+		}
+		else if constexpr (std::is_same_v<IntType, int64>)
+		{
+			return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, IntVector, Int64Vector, Int32Vector);
+		}
+		else if constexpr (std::is_same_v<IntType, uint32>)
+		{
+			return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, UintVector, Uint32Vector, Uint64Vector);
+		}
+		else if constexpr (std::is_same_v<IntType, uint64>)
+		{
+			return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, UintVector, Uint64Vector, Uint32Vector);
+		}
+		else
+		{
+			static_assert(sizeof(IntType) == 0, "Unimplemented");
+			return false;
+		}
+	}
 };
 
 template <typename IntType>
@@ -678,6 +709,18 @@ struct TIntVector2
 	TIntVector2(EForceInit)
 		: X(0)
 		, Y(0)
+	{
+	}
+
+	TIntVector2(TIntPoint<IntType> Other)
+		: X(Other.X)
+		, Y(Other.Y)
+	{
+	}
+
+	explicit TIntVector2(TIntVector3<IntType> Other)
+		: X(Other.X)
+		, Y(Other.Y)
 	{
 	}
 
@@ -871,6 +914,61 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	TIntVector2 operator-(const TIntVector2& Other) const
 	{
 		return TIntVector2(*this) -= Other;
+	}
+
+	/**
+	 * Shifts all components to the right.
+	 *
+	 * @param Shift The number of bits to shift.
+	 * @return A new shifted int vector.
+	 */
+	TIntVector2 operator>>(IntType Shift) const
+	{
+		return TIntVector2(X >> Shift, Y >> Shift);
+	}
+
+	/**
+	 * Shifts all components to the left.
+	 *
+	 * @param Shift The number of bits to shift.
+	 * @return A new shifted int vector.
+	 */
+	TIntVector2 operator<<(IntType Shift) const
+	{
+		return TIntVector2(X << Shift, Y << Shift);
+	}
+
+	/**
+	 * Component-wise AND.
+	 *
+	 * @param Value Number to AND with the each component.
+	 * @return A new shifted int vector.
+	 */
+	TIntVector2 operator&(IntType Value) const
+	{
+		return TIntVector2(X & Value, Y & Value);
+	}
+
+	/**
+	 * Component-wise OR.
+	 *
+	 * @param Value Number to OR with the each component.
+	 * @return A new shifted int vector.
+	 */
+	TIntVector2 operator|(IntType Value) const
+	{
+		return TIntVector2(X | Value, Y | Value);
+	}
+
+	/**
+	 * Component-wise XOR.
+	 *
+	 * @param Value Number to XOR with the each component.
+	 * @return A new shifted int vector.
+	 */
+	TIntVector2 operator^(IntType Value) const
+	{
+		return TIntVector2(X ^ Value, Y ^ Value);
 	}
 
 	/**
@@ -1079,7 +1177,30 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		return true;
 	}
 
-	bool SerializeFromMismatchedTag(FName StructTag, FArchive& Ar);
+	bool SerializeFromMismatchedTag(FName StructTag, FArchive& Ar)
+	{
+		if constexpr (std::is_same_v<IntType, int32>)
+		{
+			return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, IntVector2, Int32Vector2, Int64Vector2);
+		}
+		else if constexpr (std::is_same_v<IntType, int64>)
+		{
+			return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, IntVector2, Int64Vector2, Int32Vector2);
+		}
+		else if constexpr (std::is_same_v<IntType, uint32>)
+		{
+			return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, UintVector2, Uint32Vector2, Uint64Vector2);
+		}
+		else if constexpr (std::is_same_v<IntType, uint64>)
+		{
+			return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, UintVector2, Uint64Vector2, Uint32Vector2);
+		}
+		else
+		{
+			static_assert(sizeof(IntType) == 0, "Unimplemented");
+			return false;
+		}
+	}
 };
 
 template <typename IntType>
@@ -1688,7 +1809,30 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		return true;
 	}
 
-	bool SerializeFromMismatchedTag(FName StructTag, FArchive& Ar);
+	bool SerializeFromMismatchedTag(FName StructTag, FArchive& Ar)
+	{
+		if constexpr (std::is_same_v<IntType, int32>)
+		{
+			return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, IntVector4, Int32Vector4, Int64Vector4);
+		}
+		else if constexpr (std::is_same_v<IntType, int64>)
+		{
+			return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, IntVector4, Int64Vector4, Int32Vector4);
+		}
+		else if constexpr (std::is_same_v<IntType, uint32>)
+		{
+			return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, UintVector4, Uint32Vector4, Uint64Vector4);
+		}
+		else if constexpr (std::is_same_v<IntType, uint64>)
+		{
+			return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, UintVector4, Uint64Vector4, Uint32Vector4);
+		}
+		else
+		{
+			static_assert(sizeof(IntType) == 0, "Unimplemented");
+			return false;
+		}
+	}
 };
 
 template <typename IntType>
@@ -1765,76 +1909,3 @@ template <> struct TIsUECoreVariant<FInt64Vector3> { enum { Value = true }; };
 template <> struct TIsUECoreVariant<FUint64Vector3> { enum { Value = true }; };
 template <> struct TIsUECoreVariant<FInt64Vector4> { enum { Value = true }; };
 template <> struct TIsUECoreVariant<FUint64Vector4> { enum { Value = true }; };
-
-
-template<>
-inline bool FInt32Vector2::SerializeFromMismatchedTag(FName StructTag, FArchive& Ar)
-{
-	return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, IntVector2, Int32Vector2, Int64Vector2);
-}
-
-template<>
-inline bool FInt64Vector2::SerializeFromMismatchedTag(FName StructTag, FArchive& Ar)
-{
-	return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, IntVector2, Int64Vector2, Int32Vector2);
-}
-
-template<>
-inline bool FUint32Vector2::SerializeFromMismatchedTag(FName StructTag, FArchive& Ar)
-{
-	return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, UintVector2, Uint32Vector2, Uint64Vector2);
-}
-
-template<>
-inline bool FUint64Vector2::SerializeFromMismatchedTag(FName StructTag, FArchive& Ar)
-{
-	return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, UintVector2, Uint64Vector2, Uint32Vector2);
-}
-
-template<>
-inline bool FInt32Vector3::SerializeFromMismatchedTag(FName StructTag, FArchive& Ar)
-{
-	return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, IntVector, Int32Vector, Int64Vector);
-}
-
-template<>
-inline bool FInt64Vector3::SerializeFromMismatchedTag(FName StructTag, FArchive& Ar)
-{
-	return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, IntVector, Int64Vector, Int32Vector);
-}
-
-template<>
-inline bool FUint32Vector3::SerializeFromMismatchedTag(FName StructTag, FArchive& Ar)
-{
-	return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, UintVector, Uint32Vector, Uint64Vector);
-}
-
-template<>
-inline bool FUint64Vector3::SerializeFromMismatchedTag(FName StructTag, FArchive& Ar)
-{
-	return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, UintVector, Uint64Vector, Uint32Vector);
-}
-
-template<>
-inline bool FInt32Vector4::SerializeFromMismatchedTag(FName StructTag, FArchive& Ar)
-{
-	return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, IntVector4, Int32Vector4, Int64Vector4);
-}
-
-template<>
-inline bool FInt64Vector4::SerializeFromMismatchedTag(FName StructTag, FArchive& Ar)
-{
-	return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, IntVector4, Int64Vector4, Int32Vector4);
-}
-
-template<>
-inline bool FUint32Vector4::SerializeFromMismatchedTag(FName StructTag, FArchive& Ar)
-{
-	return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, UintVector4, Uint32Vector4, Uint64Vector4);
-}
-
-template<>
-inline bool FUint64Vector4::SerializeFromMismatchedTag(FName StructTag, FArchive& Ar)
-{
-	return UE_SERIALIZE_VARIANT_FROM_MISMATCHED_TAG(Ar, UintVector4, Uint64Vector4, Uint32Vector4);
-}

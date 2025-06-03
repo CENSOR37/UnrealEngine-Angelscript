@@ -68,6 +68,8 @@ public:
 	CHAOS_API FManagedArrayCollection(FManagedArrayCollection&&);
 	CHAOS_API FManagedArrayCollection& operator=(FManagedArrayCollection&&);
 
+	CHAOS_API bool operator==(const FManagedArrayCollection& Other) const;  // Slow, required for comparing to a default collection during UPROPERTY serialization
+
 	static CHAOS_API int8 Invalid;
 	typedef EManagedArrayType EArrayType;
 	/**
@@ -434,6 +436,14 @@ public:
 	CHAOS_API TArray<FName> GroupNames() const;
 
 	/**
+	* Whether the collection is ampty ( no group / no attributes ) 
+	*/
+	bool IsEmpty() const
+	{
+		return GroupInfo.IsEmpty() && Map.IsEmpty();
+	}
+
+	/**
 	* Check for the existence of a attribute
 	* @param Name - The name of the attribute
 	* @param Group - The group that manages the attribute
@@ -576,6 +586,8 @@ public:
 	*/
 	CHAOS_API virtual void Serialize(Chaos::FChaosArchive& Ar);
 
+	CHAOS_API bool Serialize(FArchive& Ar);
+
 	/**
 	* Cycle Checking. 
 	* Search for TargetNode from the StartingNode. 
@@ -669,9 +681,7 @@ private:
 		bool bPersistent;
 		bool bExternalValue;	//External arrays have external memory management.
 
-		// TODO : save the thread on which the object has been created to call out when unsafe access is done ? 
-
-		TSharedPtr<FManagedArrayBase, ESPMode::NotThreadSafe> SharedManagedArray; // external arrays have this set this to null
+		TSharedPtr<FManagedArrayBase, ESPMode::ThreadSafe> SharedManagedArray; // external arrays have this set this to null
 		FManagedArrayBase* ManagedArray = nullptr;;
 
 	private:
@@ -841,6 +851,14 @@ protected:
 
 };
 
+template<> struct TStructOpsTypeTraits<FManagedArrayCollection> : public TStructOpsTypeTraitsBase2<FManagedArrayCollection>
+{
+	enum
+	{
+		WithSerializer = true,
+		WithIdenticalViaEquality = true  // Required for usage as a UPROPERTY, otherwise the reflection system won't see a difference with a default collection when serializing
+	};
+};
 
 /*
 *  FManagedArrayInterface

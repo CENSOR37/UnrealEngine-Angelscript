@@ -3,8 +3,19 @@
 #include "TedsOutlinerItem.h"
 
 #include "Elements/Columns/TypedElementLabelColumns.h"
+#include "Elements/Columns/TypedElementMiscColumns.h"
 #include "HAL/PlatformApplicationMisc.h"
 #include "TedsOutlinerImpl.h"
+
+#include "UObject/PropertyBagRepository.h"
+
+#include "Columns/TedsOutlinerColumns.h"
+#include "Elements/Columns/TypedElementCompatibilityColumns.h"
+#include "Elements/Common//EditorDataStorageFeatures.h"
+#include "Elements/Interfaces/TypedElementDataStorageInterface.h"
+
+
+#include "UObject/InstanceDataObjectUtils.h"
 
 #define LOCTEXT_NAMESPACE "TedsOutliner"
 
@@ -13,7 +24,7 @@ namespace UE::Editor::Outliner
 const FSceneOutlinerTreeItemType FTedsOutlinerTreeItem::Type(&ISceneOutlinerTreeItem::Type);
 
 FTedsOutlinerTreeItem::FTedsOutlinerTreeItem(const DataStorage::RowHandle& InRowHandle,
-	const TSharedRef<const FTedsOutlinerImpl>& InTedsOutlinerImpl)
+	const TWeakPtr<const FTedsOutlinerImpl>& InTedsOutlinerImpl)
 	: ISceneOutlinerTreeItem(Type)
 	, RowHandle(InRowHandle)
 	, TedsOutlinerImpl(InTedsOutlinerImpl)
@@ -33,38 +44,45 @@ FSceneOutlinerTreeItemID FTedsOutlinerTreeItem::GetID() const
 
 FString FTedsOutlinerTreeItem::GetDisplayString() const
 {
-	return TEXT("TEDS Item"); // TEDS-Outliner TODO: Used for searching by name, how to get this from TEDS
+	if (const TSharedPtr<const FTedsOutlinerImpl> TedsOutlinerImplPin = TedsOutlinerImpl.Pin())
+	{
+		if (const FTypedElementLabelColumn* LabelColumn = TedsOutlinerImplPin->GetStorage()->GetColumn<FTypedElementLabelColumn>(RowHandle))
+		{
+			return LabelColumn->Label;
+		}
+		if (const FNameColumn* NameColumn = TedsOutlinerImplPin->GetStorage()->GetColumn<FNameColumn>(RowHandle))
+		{
+			return NameColumn->Name.ToString();
+		}
+	}
+	
+
+	return TEXT("TEDS Item");
 }
 
 bool FTedsOutlinerTreeItem::CanInteract() const
 {
-	return true; // TEDS-Outliner TODO: check item constness from TEDS maybe?
+	return Flags.bInteractive;
 }
 
 TSharedRef<SWidget> FTedsOutlinerTreeItem::GenerateLabelWidget(ISceneOutliner& Outliner,
 	const STableRow<FSceneOutlinerTreeItemPtr>& InRow)
 {
-	return TedsOutlinerImpl->CreateLabelWidgetForItem(RowHandle, InRow);
+	return TedsOutlinerImpl.IsValid() ? TedsOutlinerImpl.Pin()->CreateLabelWidgetForItem(RowHandle, InRow, CanInteract()) : SNullWidget::NullWidget;
 }
 
 void FTedsOutlinerTreeItem::GenerateContextMenu(UToolMenu* Menu, SSceneOutliner& Outliner)
 {
-	FToolMenuSection& Section = Menu->AddSection("Copy", LOCTEXT("CopySection", "Copy"));
+	using namespace UE::Editor::DataStorage;
+	ICoreProvider* DataStorageInterface = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
 
-	Section.AddMenuEntry(
-		"CopyRowHandle",
-		LOCTEXT("CopyRowHandle_Title", "Copy row handle"),
-		LOCTEXT("CopyRowHandle_Tooltip", "Copy the row handle of this row to the clipboard."),
-		FSlateIcon(),
-		FUIAction(
-			FExecuteAction::CreateLambda([this]()
-			{
-				const FString ClipboardString(LexToString<FString>(RowHandle));
-				FPlatformApplicationMisc::ClipboardCopy(*ClipboardString);
-			}),
-			FCanExecuteAction()
-		)
-	);
+	if (FTedsOutlinerContextMenuColumn* Column = DataStorageInterface->GetColumn<FTedsOutlinerContextMenuColumn>(RowHandle))
+	{
+		if (Column->OnCreateContextMenu.IsBound())
+		{
+			Column->OnCreateContextMenu.Execute(Menu, Outliner);
+		}
+	}
 }
 
 DataStorage::RowHandle FTedsOutlinerTreeItem::GetRowHandle() const

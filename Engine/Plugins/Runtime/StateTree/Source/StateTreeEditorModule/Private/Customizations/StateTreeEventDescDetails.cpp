@@ -7,6 +7,7 @@
 #include "DetailLayoutBuilder.h"
 #include "IDetailChildrenBuilder.h"
 #include "IPropertyUtilities.h"
+#include "PropertyBindingExtension.h"
 #include "StateTreeBindingExtension.h"
 #include "StateTreeEditorStyle.h"
 #include "Styling/StyleColors.h"
@@ -94,7 +95,7 @@ public:
 		for (TFieldIterator<const FProperty> PropIt(Struct); PropIt; ++PropIt)
 		{
 			const FProperty& Property = **PropIt;
-			if (UE::StateTree::PropertyBinding::IsPropertyBindable(Property))
+			if (UE::PropertyBinding::IsPropertyBindable(Property))
 			{
 				ChildrenBuilder.AddCustomBuilder(MakeShared<FStateTreeEventPayloadDetails>(Property, VisitedStructs));
 			}
@@ -229,6 +230,10 @@ void FStateTreeEventDescDetails::CustomizeChildren(TSharedRef<IPropertyHandle> P
 	{
 		PropUtils->RequestForceRefresh(); 
 	}));
+
+	TSharedPtr<IPropertyHandle> ConsumeEventOnSelectProperty = PropertyHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FStateTreeEventDesc, bConsumeEventOnSelect));
+	check(ConsumeEventOnSelectProperty);
+	ChildBuilder.AddProperty(ConsumeEventOnSelectProperty.ToSharedRef());
 }
 
 #undef LOCTEXT_NAMESPACE

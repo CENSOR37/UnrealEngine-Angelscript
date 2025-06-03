@@ -10,8 +10,12 @@
 
 #include <type_traits>
 
-struct FAnimNextGraphInstancePtr;
+#define UE_API ANIMNEXTANIMGRAPH_API
+
 class FMemStack;
+struct FRigUnit_AnimNextRunAnimationGraph_v1;
+struct FRigUnit_AnimNextRunAnimationGraph_v2;
+struct FAnimNode_AnimNextGraph;
 
 namespace UE::AnimNext
 {
@@ -24,6 +28,50 @@ namespace UE::AnimNext
 		struct FUpdateEventBookkeepingEntry;
 		enum class FUpdateEventBookkeepingAction : uint8;
 	}
+
+	/**
+	* FUpdateGraphContext
+	*
+	* Data required to perform an UpdateGraph
+	*
+	*/
+	struct FUpdateGraphContext
+	{
+		FUpdateGraphContext() = delete;
+		FUpdateGraphContext(FAnimNextGraphInstance& InGraphInstance, float InDeltaTime)
+			: GraphInstance(InGraphInstance)
+			, DeltaTime(InDeltaTime)
+		{
+		}
+
+		void PushInputEvent(FAnimNextTraitEventPtr Event) { InputEventList.Push(MoveTemp(Event)); }
+
+		const FAnimNextGraphInstance& GetGraphInstance() const { return GraphInstance; }
+		FAnimNextGraphInstance& GetGraphInstance() { return GraphInstance; }
+
+		const FTraitEventList& GetInputEventList() const { return InputEventList; }
+		FTraitEventList& GetInputEventList() { return InputEventList; }
+
+		const FTraitEventList& GetOutputEventList() const { return OutputEventList; }
+		FTraitEventList& GetOutputEventList() { return OutputEventList; }
+
+		float GetDeltaTime() const { return DeltaTime; }
+
+	protected:
+		const TWeakObjectPtr<const USkeletalMeshComponent>& GetBindingObject() const { return BindingObject; }
+		void SetBindingObject(const TWeakObjectPtr<const USkeletalMeshComponent>& InBindingObject) { BindingObject = InBindingObject; }
+
+		FAnimNextGraphInstance& GraphInstance;
+		FTraitEventList InputEventList;
+		FTraitEventList OutputEventList;
+		float DeltaTime = 0.f;
+		TWeakObjectPtr<const USkeletalMeshComponent> BindingObject = nullptr;
+
+		friend ANIMNEXTANIMGRAPH_API void UpdateGraph(FUpdateGraphContext& UpdateGraphContext);
+		friend struct ::FRigUnit_AnimNextRunAnimationGraph_v1;
+		friend struct ::FRigUnit_AnimNextRunAnimationGraph_v2;
+		friend struct ::FAnimNode_AnimNextGraph;
+	};
 
 	/**
 	  * FTraitUpdateState
@@ -56,7 +104,7 @@ namespace UE::AnimNext
 		bool IsNewlyRelevant() const { return !!bIsNewlyRelevant; }
 
 		// Creates a new instance of the update state with the total weight scaled by the supplied weight
-		FTraitUpdateState WithWeight(float Weight) const
+		[[nodiscard]] FTraitUpdateState WithWeight(float Weight) const
 		{
 			FTraitUpdateState Result(*this);
 			Result.TotalWeight *= Weight;
@@ -64,7 +112,7 @@ namespace UE::AnimNext
 		}
 
 		// Creates a new instance of the update state with the total trajectory weight scaled by the supplied weight
-		FTraitUpdateState WithTrajectoryWeight(float Weight) const
+		[[nodiscard]] FTraitUpdateState WithTrajectoryWeight(float Weight) const
 		{
 			FTraitUpdateState Result(*this);
 			Result.TotalTrajectoryWeight *= Weight;
@@ -72,15 +120,23 @@ namespace UE::AnimNext
 		}
 
 		// Creates a new instance of the update state with the delta time scaled by the supplied scale factor
-		FTraitUpdateState WithTimeScale(float TimeScale) const
+		[[nodiscard]] FTraitUpdateState WithTimeScale(float TimeScale) const
 		{
 			FTraitUpdateState Result(*this);
 			Result.DeltaTime *= TimeScale;
 			return Result;
 		}
 
+		// Creates a new instance of the update state with the specified delta time
+		[[nodiscard]] FTraitUpdateState WithDeltaTime(float InDeltaTime) const
+		{
+			FTraitUpdateState Result(*this);
+			Result.DeltaTime = InDeltaTime;
+			return Result;
+		}
+
 		// Creates a new instance of the update state marking it as blending out
-		FTraitUpdateState AsBlendingOut(bool InIsBlendingOut = true) const
+		[[nodiscard]] FTraitUpdateState AsBlendingOut(bool InIsBlendingOut = true) const
 		{
 			FTraitUpdateState Result(*this);
 			Result.bIsBlendingOut = InIsBlendingOut;
@@ -88,7 +144,7 @@ namespace UE::AnimNext
 		}
 
 		// Creates a new instance of the update state marking it as newly relevant
-		FTraitUpdateState AsNewlyRelevant(bool InIsNewlyRelevant = true) const
+		[[nodiscard]] FTraitUpdateState AsNewlyRelevant(bool InIsNewlyRelevant = true) const
 		{
 			FTraitUpdateState Result(*this);
 			Result.bIsNewlyRelevant = InIsNewlyRelevant;
@@ -185,7 +241,7 @@ namespace UE::AnimNext
 		// The root node doesn't have a parent but we need a bookkeeping list regardless
 		Private::FUpdateEventBookkeepingList* RootParentBookkeepingEntryList = nullptr;
 
-		friend ANIMNEXTANIMGRAPH_API void UpdateGraph(const FAnimNextGraphInstancePtr& GraphInstance, float DeltaTime, FTraitEventList& InputEventList, FTraitEventList& OutputEventList);
+		friend ANIMNEXTANIMGRAPH_API void UpdateGraph(FUpdateGraphContext& UpdateGraphContext);
 		friend FUpdateTraversalQueue;
 	};
 
@@ -213,7 +269,7 @@ namespace UE::AnimNext
 		// emptied and pushed onto the update stack
 		Private::FUpdateEntry* QueuedUpdateStackHead = nullptr;
 
-		friend ANIMNEXTANIMGRAPH_API void UpdateGraph(const FAnimNextGraphInstancePtr& GraphInstance, float DeltaTime, FTraitEventList& InputEventList, FTraitEventList& OutputEventList);
+		friend ANIMNEXTANIMGRAPH_API void UpdateGraph(FUpdateGraphContext& UpdateGraphContext);
 		friend FUpdateTraversalContext;
 	};
 
@@ -227,22 +283,22 @@ namespace UE::AnimNext
 	 * all traits have had the chance to PreUpdate, the children will then evaluate and PostUpdate will
 	 * then be called afterwards on the original trait.
 	 */
-	struct ANIMNEXTANIMGRAPH_API IUpdate : ITraitInterface
+	struct IUpdate : ITraitInterface
 	{
-		DECLARE_ANIM_TRAIT_INTERFACE(IUpdate, 0x59d24dc5)
+		DECLARE_ANIM_TRAIT_INTERFACE(IUpdate)
 
 		// Called before the first update when a trait stack becomes relevant
-		virtual void OnBecomeRelevant(FUpdateTraversalContext& Context, const TTraitBinding<IUpdate>& Binding, const FTraitUpdateState& TraitState) const;
+		UE_API virtual void OnBecomeRelevant(FUpdateTraversalContext& Context, const TTraitBinding<IUpdate>& Binding, const FTraitUpdateState& TraitState) const;
 
 		// Called before a traits children are updated
-		virtual void PreUpdate(FUpdateTraversalContext& Context, const TTraitBinding<IUpdate>& Binding, const FTraitUpdateState& TraitState) const;
+		UE_API virtual void PreUpdate(FUpdateTraversalContext& Context, const TTraitBinding<IUpdate>& Binding, const FTraitUpdateState& TraitState) const;
 
 		// Called after a traits children have been updated
-		virtual void PostUpdate(FUpdateTraversalContext& Context, const TTraitBinding<IUpdate>& Binding, const FTraitUpdateState& TraitState) const;
+		UE_API virtual void PostUpdate(FUpdateTraversalContext& Context, const TTraitBinding<IUpdate>& Binding, const FTraitUpdateState& TraitState) const;
 	
 #if WITH_EDITOR
-		virtual const FText& GetDisplayName() const override;
-		virtual const FText& GetDisplayShortName() const override;
+		UE_API virtual const FText& GetDisplayName() const override;
+		UE_API virtual const FText& GetDisplayShortName() const override;
 #endif // WITH_EDITOR
 	};
 
@@ -258,16 +314,16 @@ namespace UE::AnimNext
 	 * If this interface is not implemented, the IHierarchy interface will be used to retrieve and queue
 	 * the children with the same update state as the owning trait.
 	 */
-	struct ANIMNEXTANIMGRAPH_API IUpdateTraversal : ITraitInterface
+	struct IUpdateTraversal : ITraitInterface
 	{
-		DECLARE_ANIM_TRAIT_INTERFACE(IUpdateTraversal, 0x256c21b1)
+		DECLARE_ANIM_TRAIT_INTERFACE(IUpdateTraversal)
 
 		// Called after PreUpdate to request that children be queued with the provided context
-		virtual void QueueChildrenForTraversal(FUpdateTraversalContext& Context, const TTraitBinding<IUpdateTraversal>& Binding, const FTraitUpdateState& TraitState, FUpdateTraversalQueue& TraversalQueue) const;
+		UE_API virtual void QueueChildrenForTraversal(FUpdateTraversalContext& Context, const TTraitBinding<IUpdateTraversal>& Binding, const FTraitUpdateState& TraitState, FUpdateTraversalQueue& TraversalQueue) const;
 
 #if WITH_EDITOR
-		virtual const FText& GetDisplayName() const override;
-		virtual const FText& GetDisplayShortName() const override;
+		UE_API virtual const FText& GetDisplayName() const override;
+		UE_API virtual const FText& GetDisplayShortName() const override;
 #endif // WITH_EDITOR
 	};
 
@@ -327,5 +383,7 @@ namespace UE::AnimNext
 	 *
 	 * @see IUpdate::PreUpdate, IUpdate::PostUpdate, IHierarchy::GetChildren
 	 */
-	ANIMNEXTANIMGRAPH_API void UpdateGraph(const FAnimNextGraphInstancePtr& GraphInstance, float DeltaTime, FTraitEventList& InputEventList, FTraitEventList& OutputEventList);
+	ANIMNEXTANIMGRAPH_API void UpdateGraph(FUpdateGraphContext& UpdateGraphContext);
 }
+
+#undef UE_API

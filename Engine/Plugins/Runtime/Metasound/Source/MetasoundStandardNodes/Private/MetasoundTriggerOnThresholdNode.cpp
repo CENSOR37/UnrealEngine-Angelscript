@@ -196,7 +196,7 @@ namespace Metasound
 			const FInputVertexInterfaceData& InputData = InParams.InputData;
 			const FOperatorSettings& Settings = InParams.OperatorSettings;
 
-			return InputData.GetOrConstructDataReadReference<FAudioBuffer>(METASOUND_GET_PARAM_NAME(InPin), Settings);
+			return InputData.GetOrCreateDefaultDataReadReference<FAudioBuffer>(METASOUND_GET_PARAM_NAME(InPin), Settings);
 		}
 	};
 
@@ -251,25 +251,8 @@ namespace Metasound
 		virtual void BindOutputs(FOutputVertexInterfaceData& InOutVertexData) override
 		{
 			using namespace TriggerOnThresholdVertexNames;
-			InOutVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(OutPin), FTriggerWriteRef(Out));
+			InOutVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(OutPin), Out);
 		}
-
-		virtual FDataReferenceCollection GetInputs() const override
-		{
-			// This should never be called. Bind(...) is called instead. This method
-			// exists as a stop-gap until the API can be deprecated and removed.
-			checkNoEntry();
-			return {};
-		}
-
-		virtual FDataReferenceCollection GetOutputs() const override
-		{
-			// This should never be called. Bind(...) is called instead. This method
-			// exists as a stop-gap until the API can be deprecated and removed.
-			checkNoEntry();
-			return {};
-		}
-
 		static const FVertexInterface DeclareVertexInterface()
 		{
 			return TTriggerOnThresholdHelper<ValueType, ThresholdType>::DeclareVertexInterface(DefaultThreshold);
@@ -334,14 +317,7 @@ namespace Metasound
 	constexpr int32 TTriggerOnThresholdOperator<int32, int32>::DefaultThreshold = 1;
 	
 	template <typename ValueType, typename ThresholdType>
-	class TTriggerOnThresholdNode : public FNodeFacade
-	{
-	public:
-		TTriggerOnThresholdNode(const FNodeInitData& InitData)
-			: FNodeFacade(InitData.InstanceName, InitData.InstanceID, TFacadeOperatorClass<TTriggerOnThresholdOperator<ValueType, ThresholdType>>())
-		{
-		}
-	};
+	using TTriggerOnThresholdNode = TNodeFacade<TTriggerOnThresholdOperator<ValueType, ThresholdType>>;
 
 	using FTriggerOnThresholdAudioNode = TTriggerOnThresholdNode<FAudioBuffer, float>;
 	METASOUND_REGISTER_NODE(FTriggerOnThresholdAudioNode);

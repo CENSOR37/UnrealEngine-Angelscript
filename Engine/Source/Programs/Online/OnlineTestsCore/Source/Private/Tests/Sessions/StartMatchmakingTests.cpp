@@ -9,7 +9,7 @@
 #define SESSIONS_TAG "[suite_sessions]"
 #define EG_SESSIONS_STARTMATCHMAKING_TAG SESSIONS_TAG "[startmatchmaking]"
 #define EG_SESSIONS_STARTMATCHMAKINGEOS_TAG SESSIONS_TAG "[startmatchmaking][.EOS]"
-#define EG_SESSIONS_STARTMATCHMAKINGEOSNULL_TAG SESSIONS_TAG "[startmatchmaking][.EOS][.NULL]"
+#define EG_SESSIONS_STARTMATCHMAKING_SKIP_TAG SESSIONS_TAG "[startmatchmaking][startmatchmakingskip]"
 #define SESSIONS_TEST_CASE(x, ...) ONLINE_TEST_CASE(x, SESSIONS_TAG __VA_ARGS__)
 
 SESSIONS_TEST_CASE("If I call StartMatchmaking with an invalid account id, I get an error", EG_SESSIONS_STARTMATCHMAKING_TAG)
@@ -139,8 +139,6 @@ SESSIONS_TEST_CASE("If I call StartMatchmaking with session override id less tha
 {
 	LOG_SCOPE_VERBOSITY_OVERRIDE(LogOnlineServices, ELogVerbosity::NoLogging);
 
-	DestroyCurrentServiceModule();
-
 	FAccountId AccountId;
 
 	FStartMatchmaking::Params OpFirstStartMatchmakingParams;
@@ -175,9 +173,7 @@ SESSIONS_TEST_CASE("If I call StartMatchmaking with session override id less tha
 
 SESSIONS_TEST_CASE("If I call StartMatchmaking with name already in use, I get an error", EG_SESSIONS_STARTMATCHMAKING_TAG)
 {
-	DestroyCurrentServiceModule();
-
-	int32 UserNumToLogin = 7;
+	int32 TestAccountIndex = 7;
 	FAccountId AccountId;
 
 	FCreateSession::Params OpCreateParams;
@@ -202,7 +198,7 @@ SESSIONS_TEST_CASE("If I call StartMatchmaking with name already in use, I get a
 	LeaveSessionHelperParams.OpParams->SessionName = TEXT("StartMatchmakingAlreadyInUseSessionName");
 	LeaveSessionHelperParams.OpParams->bDestroySession = true;
 
-	FTestPipeline& LoginPipeline = GetLoginPipeline(UserNumToLogin, { AccountId });
+	FTestPipeline& LoginPipeline = GetLoginPipeline(TestAccountIndex, { AccountId });
 
 	CreateSessionHelperParams.OpParams->LocalAccountId = AccountId;
 	StartMatchmakingHelperParams.OpParams->SessionCreationParameters.LocalAccountId = AccountId;
@@ -216,7 +212,7 @@ SESSIONS_TEST_CASE("If I call StartMatchmaking with name already in use, I get a
 	RunToCompletion();
 }
 
-SESSIONS_TEST_CASE("If I call StartMatchmaking with valid data, the operation will end with NotImplemented error for EOS and NULL", EG_SESSIONS_STARTMATCHMAKINGEOSNULL_TAG)
+SESSIONS_TEST_CASE("If I call StartMatchmaking with valid data, the operation will end with NotImplemented error for EOS and NULL", EG_SESSIONS_STARTMATCHMAKING_SKIP_TAG)
 {
 	FAccountId AccountId;
 

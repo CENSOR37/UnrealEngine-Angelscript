@@ -7,6 +7,7 @@
 
 #if WITH_EDITOR
 #include "ISettingsModule.h"
+#include "ITakeRecorderSourcesModule.h"
 #include "VCamUserSettings.h"
 #endif
 
@@ -20,12 +21,17 @@ namespace UE::VirtualCamera
 		// Loads widgets (ex. RadialSlider) that are potentially referenced by assets
 		FModuleManager::Get().LoadModuleChecked<FAdvancedWidgetsModule>("AdvancedWidgets");
 
-		FCoreDelegates::OnPostEngineInit.AddRaw(this, &FVirtualCameraModuleImpl::RegisterSettings);
+		FCoreDelegates::OnPostEngineInit.AddRaw(this, &FVirtualCameraModuleImpl::OnPostInitEngine);
 	}
 
 	void FVirtualCameraModuleImpl::ShutdownModule()
 	{
 		UnregisterSettings();
+	}
+
+	void FVirtualCameraModuleImpl::OnPostInitEngine()
+	{
+		RegisterSettings();
 	}
 
 	void FVirtualCameraModuleImpl::RegisterSettings()

@@ -31,6 +31,7 @@
 #include "ScopedTransaction.h"
 #include "DetailLayoutBuilder.h"
 #include "Widgets/SRigVMVariantTagWidget.h"
+#include "Editor/SRigConnectorTargetWidget.h"
 
 #define LOCTEXT_NAMESPACE "SModularRigTreeView"
 
@@ -44,14 +45,15 @@ FModularRigTreeElement::FModularRigTreeElement(const FString& InKey, TWeakPtr<SM
 	Key = InKey;
 	bIsPrimary = bInIsPrimary;
 
-	FString ShortNameStr = Key;
-	(void)URigHierarchy::SplitNameSpace(ShortNameStr, &ModulePath, &ShortNameStr);
+	FString ModuleNameString;
+	FString ConnectorNameString = Key;
+	(void)FRigHierarchyModulePath(ConnectorNameString).Split(&ModuleNameString, &ConnectorNameString);
 	if (bIsPrimary)
 	{
-		ModulePath = Key;
+		ModuleName = *Key;
 		if(const UModularRig* ModularRig = InTreeView.Pin()->GetRigTreeDelegates().GetModularRig())
 		{
-			if (const FRigModuleInstance* Module = ModularRig->FindModule(ModulePath))
+			if (const FRigModuleInstance* Module = ModularRig->FindModule(ModuleName))
 			{
 				if (const UControlRig* Rig = Module->GetRig())
 				{
@@ -65,10 +67,11 @@ FModularRigTreeElement::FModularRigTreeElement(const FString& InKey, TWeakPtr<SM
 	}
 	else
 	{
-		ConnectorName = ShortNameStr;
+		ConnectorName = ConnectorNameString;
+		ModuleName = *ModuleNameString;
 	}
 	
-	ShortName = *ShortNameStr;
+	ShortName = *ConnectorNameString;
 	
 	if(InTreeView.IsValid())
 	{
@@ -117,9 +120,9 @@ void SModularRigModelItem::Construct(const FArguments& InArgs, const TSharedRef<
 		return;
 	}
 
-	const FString& ModulePath = InRigTreeElement->ModulePath;
-	FString ConnectorPath = FString::Printf(TEXT("%s:%s"), *ModulePath, *InRigTreeElement->ConnectorName);
-	ConnectorKey = FRigElementKey(*ConnectorPath, ERigElementType::Connector);
+	const FString& ModuleName = InRigTreeElement->ModuleName.ToString();
+	const FRigHierarchyModulePath ConnectorModulePath(ModuleName, InRigTreeElement->ConnectorName);
+	ConnectorKey = FRigElementKey(ConnectorModulePath.GetPathFName(), ERigElementType::Connector);
 
 	SMultiColumnTableRow<TSharedPtr<FModularRigTreeElement>>::Construct(
 		SMultiColumnTableRow<TSharedPtr<FModularRigTreeElement>>::FArguments()
@@ -129,141 +132,11 @@ void SModularRigModelItem::Construct(const FArguments& InArgs, const TSharedRef<
 		.ShowWires(true), OwnerTable);
 }
 
-
-void SModularRigModelItem::PopulateConnectorTargetList(const FRigElementKey InConnectorKey)
+bool SModularRigModelItem::OnConnectorTargetChanged(TArray<FRigElementKey> InTargets, const FRigElementKey InConnectorKey)
 {
-	if (!WeakRigTreeElement.IsValid())
-	{
-		return;
-	}
-
-	if (const UModularRig* ModularRig = Delegates.GetModularRig())
-	{
-		if (URigHierarchy* Hierarchy = ModularRig->GetHierarchy())
-		{
-			if (Cast<FRigConnectorElement>(Hierarchy->Find(InConnectorKey)))
-			{
-				ConnectorComboBox->GetTreeView()->RefreshTreeView(true);
-
-				// set the focus to the search box so you can start typing right away
-				RegisterActiveTimer(0.f, FWidgetActiveTimerDelegate::CreateLambda([this](double,float)
-				{
-					FSlateApplication::Get().ForEachUser([this](FSlateUser& User)
-					{
-						User.SetFocus(ConnectorComboBox->GetSearchBox());
-					});
-					return EActiveTimerReturnType::Stop;
-				}));
-			}
-		}
-	}
-}
-
-void SModularRigModelItem::PopulateConnectorCurrentTarget(TSharedPtr<SVerticalBox> InListBox, const FRigElementKey& InConnectorKey, const FRigElementKey& InTargetKey, const FSlateBrush* InBrush, const FSlateColor& InColor, const FText& InTitle)
-{
-	static const FSlateBrush* RoundedBoxBrush = FControlRigEditorStyle::Get().GetBrush(TEXT("ControlRig.SpacePicker.RoundedRect"));
-
-	TAttribute<FSlateColor> TextColor = TAttribute<FSlateColor>::CreateLambda([this, InConnectorKey, InTargetKey]() -> FSlateColor
-	{
-		if(const UModularRig* ModularRig = Delegates.GetModularRig())
-		{
-			if(const URigHierarchy* Hierarchy = ModularRig->GetHierarchy())
-			{
-				if(!Hierarchy->Contains(InTargetKey))
-				{
-					if(!InTargetKey.IsValid())
-					{
-						if(const FRigConnectorElement* Connector = Hierarchy->Find<FRigConnectorElement>(InConnectorKey))
-						{
-							if(Connector->IsOptional())
-							{
-								return FSlateColor::UseForeground();
-							}
-						}
-					}
-					return FLinearColor::Red;
-				}
-			}
-		}
-		return FSlateColor::UseForeground();
-	});
-	
-	TSharedPtr<SHorizontalBox> RowBox, ButtonBox;
-	InListBox->AddSlot()
-	.AutoHeight()
-	.VAlign(VAlign_Top)
-	.HAlign(HAlign_Left)
-	.Padding(0.0, 0.0, 4.0, 0.0)
-	[
-		SNew(SHorizontalBox)
-		+ SHorizontalBox::Slot()
-		.AutoWidth()
-		.HAlign(HAlign_Left)
-		.Padding(0, 0, 0, 0)
-		[
-			SNew( SButton )
-			.ButtonStyle(FAppStyle::Get(), "SimpleButton")
-			.ContentPadding(FMargin(0.0))
-			.OnClicked_Lambda([this, InConnectorKey, InTargetKey]()
-			{
-				//Controller->ConnectConnectorToElement(InConnectorKey, InTargetKey, true, Info.GetModularRig()->GetModularRigSettings().bAutoResolve);
-				PopulateConnectorTargetList(InConnectorKey);
-				return FReply::Handled();
-			})
-			[
-				SAssignNew(RowBox, SHorizontalBox)
-				+ SHorizontalBox::Slot()
-				.AutoWidth()
-				.VAlign(VAlign_Center)
-				.HAlign(HAlign_Fill)
-				.Padding(0)
-				[
-					SNew(SBorder)
-					.Padding(FMargin(2.0, 2.0, 5.0, 2.0))
-					.BorderImage(RoundedBoxBrush)
-					.BorderBackgroundColor(FSlateColor(FLinearColor::Transparent))
-					.Content()
-					[
-						SAssignNew(ButtonBox, SHorizontalBox)
-						+ SHorizontalBox::Slot()
-						.AutoWidth()
-						.VAlign(VAlign_Center)
-						.HAlign(HAlign_Left)
-						.Padding(FMargin(0.f, 0.f, 3.f, 0.f))
-						[
-							SNew(SImage)
-							.Image(InBrush)
-							.ColorAndOpacity(InColor)
-						]
-
-						+ SHorizontalBox::Slot()
-						.AutoWidth()
-						.VAlign(VAlign_Center)
-						.HAlign(HAlign_Left)
-						.Padding(0)
-						[
-							SNew( STextBlock )
-							.Text( InTitle )
-							.Font( IDetailLayoutBuilder::GetDetailFont() )
-							.ColorAndOpacity(TextColor)
-						]
-					]
-				]
-			]
-		]
-	];
-}
-
-void SModularRigModelItem::OnConnectorTargetChanged(TSharedPtr<FRigTreeElement> Selection, ESelectInfo::Type SelectInfo, const FRigElementKey InConnectorKey)
-{
-	if (!Selection.IsValid() || SelectInfo == ESelectInfo::OnNavigation)
-	{
-		return;
-	}
-	
 	FScopedTransaction Transaction(LOCTEXT("ModuleHierarchyResolveConnector", "Resolve Connector"));
-	TSharedPtr<FRigTreeElement> NewSelection = Selection;
-	Delegates.HandleResolveConnector(InConnectorKey, NewSelection->Key);
+	Delegates.HandleResolveConnector(InConnectorKey, InTargets);
+	return false;
 }
 
 void SModularRigModelItem::OnNameCommitted(const FText& InText, ETextCommit::Type InCommitType) const
@@ -273,30 +146,31 @@ void SModularRigModelItem::OnNameCommitted(const FText& InText, ETextCommit::Typ
 	if (InCommitType == ETextCommit::OnEnter)
 	{
 		FString NewName = InText.ToString();
-		const FString OldKey = WeakRigTreeElement.Pin()->ModulePath;
+		const FName OldModuleName = WeakRigTreeElement.Pin()->ModuleName;
 
-		Delegates.HandleRenameElement(OldKey, *NewName);
+		Delegates.HandleRenameElement(OldModuleName, *NewName);
 	}
 }
 
 bool SModularRigModelItem::OnVerifyNameChanged(const FText& InText, FText& OutErrorMessage)
 {
 	const FName NewName = *InText.ToString();
-	const FString OldPath = WeakRigTreeElement.Pin()->ModulePath;
-	return Delegates.HandleVerifyElementNameChanged(OldPath, NewName, OutErrorMessage);
+	const FName OldModuleName = WeakRigTreeElement.Pin()->ModuleName;
+	return Delegates.HandleVerifyElementNameChanged(OldModuleName, NewName, OutErrorMessage);
 }
 
 TSharedRef<SWidget> SModularRigModelItem::GenerateWidgetForColumn(const FName& ColumnName)
 {
 	if(ColumnName == SModularRigTreeView::Column_Module)
 	{
+		static constexpr float TopPadding = 2.f;
+		
 		TSharedPtr< SInlineEditableTextBlock > InlineWidget;
-
 		TSharedRef<SWidget> Widget = SNew(SHorizontalBox)
 
 		+SHorizontalBox::Slot()
 		.AutoWidth()
-		.Padding(6, 0, 0, 0)
+		.Padding(6, TopPadding, 0, 0)
 		.VAlign(VAlign_Fill)
 		[
 			SNew(SExpanderArrow, SharedThis(this))
@@ -308,7 +182,7 @@ TSharedRef<SWidget> SModularRigModelItem::GenerateWidgetForColumn(const FName& C
 		.MaxWidth(25)
 		.HAlign(HAlign_Left)
 		.VAlign(VAlign_Center)
-		.Padding(FMargin(0.f, 0.f, 3.f, 0.f))
+		.Padding(FMargin(0.f, TopPadding, 3.f, 0.f))
 		[
 			SNew(SVerticalBox)
 			+SVerticalBox::Slot()
@@ -338,9 +212,11 @@ TSharedRef<SWidget> SModularRigModelItem::GenerateWidgetForColumn(const FName& C
 		+ SHorizontalBox::Slot()
 		.AutoWidth()
 		.VAlign(VAlign_Center)
+		.Padding(0, TopPadding, 0, 0)
 		[
 			SAssignNew(InlineWidget, SInlineEditableTextBlock)
 			.Text(this, &SModularRigModelItem::GetName, true)
+			.MaximumLength(NAME_SIZE-1)
 			.OnVerifyTextChanged(this, &SModularRigModelItem::OnVerifyNameChanged)
 			.OnTextCommitted(this, &SModularRigModelItem::OnNameCommitted)
 			.ToolTipText(this, &SModularRigModelItem::GetItemTooltip)
@@ -377,7 +253,7 @@ TSharedRef<SWidget> SModularRigModelItem::GenerateWidgetForColumn(const FName& C
 			
 				if (const UModularRig* ModularRig = Delegates.GetModularRig())
 				{
-					if (const FRigModuleInstance* Module = ModularRig->FindModule(WeakRigTreeElement.Pin()->ModulePath))
+					if (const FRigModuleInstance* Module = ModularRig->FindModule(WeakRigTreeElement.Pin()->ModuleName))
 					{
 						if (const UControlRigBlueprint* ModuleBlueprint = Cast<UControlRigBlueprint>(Module->GetRig()->GetClass()->ClassGeneratedBy))
 						{
@@ -401,7 +277,7 @@ TSharedRef<SWidget> SModularRigModelItem::GenerateWidgetForColumn(const FName& C
 			{
 				if (const UModularRig* ModularRig = Delegates.GetModularRig())
 				{
-					if (const FRigModuleInstance* Module = ModularRig->FindModule(WeakRigTreeElement.Pin()->ModulePath))
+					if (const FRigModuleInstance* Module = ModularRig->FindModule(WeakRigTreeElement.Pin()->ModuleName))
 					{
 						if (const UControlRigBlueprint* ModuleBlueprint = Cast<UControlRigBlueprint>(Module->GetRig()->GetClass()->ClassGeneratedBy))
 						{
@@ -410,12 +286,14 @@ TSharedRef<SWidget> SModularRigModelItem::GenerateWidgetForColumn(const FName& C
 								if (Tag.bMarksSubjectAsInvalid)
 								{
 									ToolTip.Add(FString::Printf(TEXT("%s: %s"), *Tag.Label, *Tag.ToolTip.ToString()));
+									ToolTip.Add(TEXT("Right click on the module to swap it to a newer variant.")); 
 								}
 							}
 						}
 					}
 				}
 			}
+
 			return FText::FromString(FString::Join(ToolTip, TEXT("\n")));
 		})
 		.Image_Lambda([this]() -> const FSlateBrush*
@@ -429,101 +307,33 @@ TSharedRef<SWidget> SModularRigModelItem::GenerateWidgetForColumn(const FName& C
 	}
 	if(ColumnName == SModularRigTreeView::Column_Connector)
 	{
-		TSharedPtr<SVerticalBox> ComboButtonBox;
+		bool bIsArrayConnector = false;
+		if (const UModularRig* ModularRig = Delegates.GetModularRig())
+		{
+			if (URigHierarchy* Hierarchy = ModularRig->GetHierarchy())
+			{
+				if (const FRigConnectorElement* ConnectorElement = Cast<FRigConnectorElement>(Hierarchy->Find(ConnectorKey)))
+				{
+					bIsArrayConnector = ConnectorElement->IsArrayConnector();
+				}
+			}
+		}
 
-		FRigTreeDelegates TreeDelegates;
-		TreeDelegates.OnGetHierarchy = FOnGetRigTreeHierarchy::CreateLambda([this]()
+		TSharedPtr<SVerticalBox> ComboButtonBox;
+		
+		FRigTreeDelegates RigTreeDelegates;
+		RigTreeDelegates.OnGetHierarchy = FOnGetRigTreeHierarchy::CreateLambda([this]()
 		{
 			return Delegates.GetModularRig()->GetHierarchy();
 		});
-		TreeDelegates.OnRigTreeIsItemVisible = FOnRigTreeIsItemVisible::CreateLambda([this](const FRigElementKey& InTarget)
-		{
-			if(!ConnectorMatches.IsSet() && WeakRigTreeElement.IsValid())
-			{
-				if (const UModularRig* ModularRig = Delegates.GetModularRig())
-				{
-					if (const FRigModuleInstance* Module = ModularRig->FindModule(WeakRigTreeElement.Pin()->ModulePath))
-					{
-						if (URigHierarchy* Hierarchy = ModularRig->GetHierarchy())
-						{
-							if (const FRigConnectorElement* ConnectorElement = Cast<FRigConnectorElement>(Hierarchy->Find(ConnectorKey)))
-							{
-								const UModularRigRuleManager* RuleManager = ModularRig->GetHierarchy()->GetRuleManager();
-								ConnectorMatches = RuleManager->FindMatches(ConnectorElement, Module, ModularRig->GetElementKeyRedirector());
-							}
-						}
-					}
-				}
-			}
 
-			if(ConnectorMatches.IsSet())
-			{
-				return ConnectorMatches.GetValue().ContainsMatch(InTarget); 
-			}
-			return true;
-		});
-		TreeDelegates.OnGetSelection.BindLambda([this]() -> TArray<FRigElementKey>
-		{
-			const FRigElementKeyRedirector Redirector = Delegates.GetModularRig()->GetElementKeyRedirector();
-			if (const FRigElementKey* Key = Redirector.FindExternalKey(ConnectorKey))
-			{
-				return {*Key};
-			}
-			return {};
-		});
-		TreeDelegates.OnSelectionChanged.BindSP(this, &SModularRigModelItem::OnConnectorTargetChanged, ConnectorKey);
-
-		TSharedRef<SWidget> Widget = SNew(SHorizontalBox)
-		+ SHorizontalBox::Slot()
-		.AutoWidth()
-		.HAlign(HAlign_Right)
-		.VAlign(VAlign_Center)
-		[
-			SNew( SComboButton )
-			.ContentPadding(3)
-			.MenuPlacement(MenuPlacement_BelowAnchor)
-			.OnComboBoxOpened(this, &SModularRigModelItem::PopulateConnectorTargetList, ConnectorKey)
-			.ButtonContent()
-			[
-				// Wrap in configurable box to restrain height/width of menu
-				SNew(SBox)
-				.MinDesiredWidth(200.0f)
-				.Padding(0, 0, 0, 0)
-				.HAlign(HAlign_Left)
-				[
-					SAssignNew(ComboButtonBox, SVerticalBox)
-				]
-			]
-			.MenuContent()
-			[
-				SNew(SBorder)
-				.Visibility(EVisibility::Visible)
-				.BorderImage(FAppStyle::GetBrush("Menu.Background"))
-				[
-					SAssignNew(ConnectorComboBox, SSearchableRigHierarchyTreeView)
-						.RigTreeDelegates(TreeDelegates)
-						.MaxHeight(300)
-				]
-			]
-		];
-
-		const UModularRig* ModularRig = Delegates.GetModularRig();
-		const FRigElementKeyRedirector& Redirector = ModularRig->GetElementKeyRedirector();
-		FRigElementKey CurrentTargetKey;
-		if (const FRigElementKey* Key = Redirector.FindExternalKey(ConnectorKey))
-		{
-			CurrentTargetKey = *Key;
-		}
-		TPair<const FSlateBrush*, FSlateColor> IconAndColor = SRigHierarchyItem::GetBrushForElementType(ModularRig->GetHierarchy(), CurrentTargetKey);
-
-		FText CurrentTargetShortName = FText::FromString(ModularRig->GetShortestDisplayPathForElement(CurrentTargetKey, false));
-		if(CurrentTargetShortName.IsEmpty())
-		{
-			CurrentTargetShortName = FText::FromName(CurrentTargetKey.Name);
-		}
-		PopulateConnectorCurrentTarget(ComboButtonBox, ConnectorKey, CurrentTargetKey, IconAndColor.Key, IconAndColor.Value, CurrentTargetShortName);
-
-		return Widget;
+		return SNew(SRigConnectorTargetWidget)
+			.Outer(const_cast<UModularRig*>(Delegates.GetModularRig()))
+			.ConnectorKey(ConnectorKey)
+			.IsArray(bIsArrayConnector)
+			.Targets(GetTargetKeys())
+			.OnSetTargetArray(FRigConnectorTargetWidget_SetTargetArray::CreateSP(this, &SModularRigModelItem::OnConnectorTargetChanged, ConnectorKey))
+			.RigTreeDelegates(RigTreeDelegates);
 	}
 	if(ColumnName == SModularRigTreeView::Column_Buttons)
 	{
@@ -581,7 +391,7 @@ TSharedRef<SWidget> SModularRigModelItem::GenerateWidgetForColumn(const FName& C
 					const TArray<FRigElementKey>& Selected = ModularRig->GetHierarchy()->GetSelectedKeys();
 					if (Selected.Num() > 0)
 					{
-						Delegates.HandleResolveConnector(ConnectorKey, Selected[0]);
+						Delegates.HandleResolveConnector(ConnectorKey, Selected);
 					}
 				}
 				return FReply::Handled();
@@ -618,9 +428,14 @@ TSharedRef<SWidget> SModularRigModelItem::GenerateWidgetForColumn(const FName& C
 				if (const UModularRig* ModularRig = Delegates.GetModularRig())
 				{
 					const FRigElementKeyRedirector& Redirector = ModularRig->GetElementKeyRedirector();
-					if (const FRigElementKey* TargetKey = Redirector.FindExternalKey(ConnectorKey))
+					if (const FRigElementKeyRedirector::FKeyArray* TargetKeys = Redirector.FindExternalKey(ConnectorKey))
 					{
-						ModularRig->GetHierarchy()->GetController()->SelectElement(*TargetKey, true, true);
+						bool bClearSelection = true;
+						for(const FRigElementKey& TargetKey : *TargetKeys)
+						{
+							ModularRig->GetHierarchy()->GetController()->SelectElement(TargetKey, true, bClearSelection);
+							bClearSelection = false;
+						}
 					}
 				}
 				return FReply::Handled();
@@ -648,7 +463,7 @@ FText SModularRigModelItem::GetName(bool bUseShortName) const
 	{
 		return (FText::FromName(WeakRigTreeElement.Pin()->ShortName));
 	}
-	return (FText::FromString(WeakRigTreeElement.Pin()->ModulePath));
+	return (FText::FromName(WeakRigTreeElement.Pin()->ModuleName));
 }
 
 FText SModularRigModelItem::GetItemTooltip() const
@@ -660,6 +475,24 @@ FText SModularRigModelItem::GetItemTooltip() const
 		return FText();
 	}
 	return FullName;
+}
+
+TArray<FRigElementKey> SModularRigModelItem::GetTargetKeys() const
+{
+	TArray<FRigElementKey> Result;
+	if (const UModularRig* ModularRig = Delegates.GetModularRig())
+	{
+		const FRigElementKeyRedirector ElementKeyRedirector = ModularRig->GetElementKeyRedirector();
+		if(const FRigElementKeyRedirector::FCachedKeyArray* Cache = ElementKeyRedirector.Find(ConnectorKey))
+		{
+			Result.Reserve(Cache->Num());
+			for(int32 Index = 0; Index < Cache->Num(); Index++)
+			{
+				Result.Add(Cache->operator[](Index).GetKey());
+			}
+		}
+	}
+	return Result;
 }
 
 //////////////////////////////////////////////////////////////
@@ -824,7 +657,7 @@ bool SModularRigTreeView::AddElement(FString InKey, FString InParentKey, bool bA
 		if(!FilterTextString.IsEmpty())
 		{
 			FString StringToSearch = InKey;
-			(void)URigHierarchy::SplitNameSpace(StringToSearch, nullptr, &StringToSearch);
+			(void)FRigHierarchyModulePath(StringToSearch).Split(nullptr, &StringToSearch);
 			
 			if(!StringToSearch.Contains(FilterTextString, ESearchCase::IgnoreCase))
 			{
@@ -832,12 +665,12 @@ bool SModularRigTreeView::AddElement(FString InKey, FString InParentKey, bool bA
 			}
 		}
 
-		TArray<FString> FilteredConnectors;
+		TArray<FRigHierarchyModulePath> FilteredConnectors;
 		if (const UModularRig* ModularRig = Delegates.GetModularRig())
 		{
 			const FModularRigModel& Model = ModularRig->GetModularRigModel();
 			
-			if (const FRigModuleInstance* Module = ModularRig->FindModule(ModulePath))
+			if (const FRigModuleInstance* Module = ModularRig->FindModule(*ModulePath))
 			{
 				if (const UControlRig* ModuleRig = Module->GetRig())
 				{
@@ -851,7 +684,7 @@ bool SModularRigTreeView::AddElement(FString InKey, FString InParentKey, bool bA
 							continue;
 						}
 
-						const FString Key = FString::Printf(TEXT("%s:%s"), *ModulePath, *Connector.Name);
+						const FRigHierarchyModulePath Key(ModulePath, Connector.Name);
 						bool bShouldFilterByConnectorType = true;
 
 						if(!FilterTextString.IsEmpty())
@@ -869,7 +702,15 @@ bool SModularRigTreeView::AddElement(FString InKey, FString InParentKey, bool bA
 
 						if(bShouldFilterByConnectorType)
 						{
-							const bool bIsConnected = Model.Connections.HasConnection(FRigElementKey(*Key, ERigElementType::Connector));
+							if(Delegates.ShouldAlwaysShowConnector(Key.GetPathFName()))
+							{
+								bShouldFilterByConnectorType = false;
+							}
+						}
+
+						if(bShouldFilterByConnectorType)
+						{
+							const bool bIsConnected = Model.Connections.HasConnection(FRigElementKey(Key.GetPathFName(), ERigElementType::Connector));
 							if(bIsConnected || !ShowUnresolvedConnectors.Get())
 							{
 								if(Connector.IsOptional())
@@ -934,33 +775,32 @@ bool SModularRigTreeView::AddElement(const FRigModuleInstance* InElement, bool b
 {
 	check(InElement);
 	
-	if (ElementMap.Contains(InElement->GetPath()))
+	if (ElementMap.Contains(InElement->Name.ToString()))
 	{
 		return false;
 	}
 
 	const UModularRig* ModularRig = Delegates.GetModularRig();
 
-	FString ElementPath = InElement->GetPath();
-	if(!AddElement(ElementPath, FString(), bApplyFilterText))
+	if(!AddElement(InElement->Name.ToString(), FString(), bApplyFilterText))
 	{
 		return false;
 	}
 
-	if (ElementMap.Contains(InElement->GetPath()))
+	if (ElementMap.Contains(InElement->Name.ToString()))
 	{
 		if(ModularRig)
 		{
-			FString ParentPath = ModularRig->GetParentPath(ElementPath);
-			if (!ParentPath.IsEmpty())
+			const FName ParentModuleName = ModularRig->GetParentModuleName(InElement->Name);
+			if (!ParentModuleName.IsNone())
 			{
-				if(const FRigModuleInstance* ParentElement = ModularRig->FindModule(ParentPath))
+				if(const FRigModuleInstance* ParentElement = ModularRig->FindModule(ParentModuleName))
 				{
 					AddElement(ParentElement, false);
 
-					if(ElementMap.Contains(ParentPath))
+					if(ElementMap.Contains(ParentModuleName.ToString()))
 					{
-						ReparentElement(ElementPath, ParentPath);
+						ReparentElement(InElement->Name.ToString(), ParentModuleName.ToString());
 					}
 				}
 			}
@@ -1033,7 +873,7 @@ bool SModularRigTreeView::ReparentElement(const FString InKey, const FString InP
 void SModularRigTreeView::RefreshTreeView(bool bRebuildContent)
 {
 	TMap<FString, bool> ExpansionState;
-	TArray<FString> Selection;
+	TArray<FName> Selection;
 
 	if(bRebuildContent)
 	{
@@ -1049,7 +889,7 @@ void SModularRigTreeView::RefreshTreeView(bool bRebuildContent)
 		ElementMap.Reset();
 		ParentMap.Reset();
 
-		Selection = GetSelectedKeys();
+		Selection = GetSelectedModuleNames();
 	}
 
 	if(bRebuildContent)
@@ -1108,9 +948,9 @@ void SModularRigTreeView::RefreshTreeView(bool bRebuildContent)
 		if(!Selection.IsEmpty())
 		{
 			TArray<TSharedPtr<FModularRigTreeElement>> SelectedElements;
-			for(const FString& SelectedPath : Selection)
+			for(const FName& SelectedModuleName : Selection)
 			{
-				if(const TSharedPtr<FModularRigTreeElement> ElementToSelect = FindElement(SelectedPath))
+				if(const TSharedPtr<FModularRigTreeElement> ElementToSelect = FindElement(SelectedModuleName.ToString()))
 				{
 					SelectedElements.Add(ElementToSelect);
 				}
@@ -1135,18 +975,18 @@ void SModularRigTreeView::HandleGetChildrenForTree(TSharedPtr<FModularRigTreeEle
 	OutChildren = InItem.Get()->Children;
 }
 
-TArray<FString> SModularRigTreeView::GetSelectedKeys() const
+TArray<FName> SModularRigTreeView::GetSelectedModuleNames() const
 {
-	TArray<FString> Keys;
+	TArray<FName> ModuleNames;
 	TArray<TSharedPtr<FModularRigTreeElement>> SelectedElements = GetSelectedItems();
 	for(const TSharedPtr<FModularRigTreeElement>& SelectedElement : SelectedElements)
 	{
 		if (SelectedElement.IsValid())
 		{
-			Keys.AddUnique(SelectedElement->ModulePath);
+			ModuleNames.AddUnique(SelectedElement->ModuleName);
 		}
 	}
-	return Keys;
+	return ModuleNames;
 }
 
 void SModularRigTreeView::SetSelection(const TArray<TSharedPtr<FModularRigTreeElement>>& InSelection) 
@@ -1188,11 +1028,11 @@ TPair<const FSlateBrush*, FSlateColor> FModularRigTreeElement::GetBrushAndColor(
 	FLinearColor Color = FSlateColor(EStyleColor::Foreground).GetColor(FWidgetStyle());
 	float Opacity = 1.f;
 
-	if (const FRigModuleInstance* ConnectorModule = InModularRig->FindModule(ModulePath))
+	if (const FRigModuleInstance* ConnectorModule = InModularRig->FindModule(ModuleName))
 	{
 		const FModularRigModel& Model = InModularRig->GetModularRigModel();
-		const FString ConnectorPath = FString::Printf(TEXT("%s:%s"), *ModulePath, *ConnectorName);
-		bool bIsConnected = Model.Connections.HasConnection(FRigElementKey(*ConnectorPath, ERigElementType::Connector));
+		const FRigHierarchyModulePath ConnectorPath(ModuleName.ToString(), ConnectorName);
+		bool bIsConnected = Model.Connections.HasConnection(FRigElementKey(ConnectorPath.GetPathFName(), ERigElementType::Connector));
 		bool bConnectionWarning = !bIsConnected;
 		
 		if (const UControlRig* ModuleRig = ConnectorModule->GetRig())

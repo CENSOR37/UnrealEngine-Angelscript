@@ -1,6 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "PoseSearchFeatureChannel_Group.h"
+#include "PoseSearch/PoseSearchFeatureChannel_Group.h"
 #include "PoseSearch/PoseSearchSchema.h"
 
 bool UPoseSearchFeatureChannel_GroupBase::Finalize(UPoseSearchSchema* Schema)
@@ -122,6 +122,10 @@ UE::PoseSearch::TLabelBuilder& UPoseSearchFeatureChannel_Group::GetLabel(UE::Pos
 	GetOuterLabel(LabelBuilder, LabelFormat);
 	AppendLabelSeparator(LabelBuilder, UE::PoseSearch::ELabelFormat::Full_Horizontal);
 	LabelBuilder.Append(TEXT("Group"));
+	if (DebugWeightGroupID != INDEX_NONE)
+	{
+		LabelBuilder.Appendf(TEXT("_%d"), DebugWeightGroupID);
+	}
 	return LabelBuilder;
 }
 #endif // WITH_EDITOR

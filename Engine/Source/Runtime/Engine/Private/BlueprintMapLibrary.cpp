@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Kismet/BlueprintMapLibrary.h"
+#include "Kismet/BlueprintPropertyHelpers.h"
 #include "Kismet/KismetArrayLibrary.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(BlueprintMapLibrary)
@@ -45,7 +46,7 @@ bool UBlueprintMapLibrary::GenericMap_Find(const void* TargetMap, const FMapProp
 			}
 			else
 			{
-				MapProperty->ValueProp->InitializeValue(OutValuePtr);
+				UE::BlueprintPropertyHelpers::ResetToDefault(OutValuePtr, MapProperty->ValueProp);
 			}
 		}
 		return FoundValuePtr != nullptr;
@@ -136,4 +137,42 @@ void UBlueprintMapLibrary::GenericMap_SetMapPropertyByName(UObject* OwnerObject,
 			MapProp->CopyValuesInternal(Dest, SrcMapAddr, 1);
 		}
 	}
+}
+
+void UBlueprintMapLibrary::GenericMap_GetKeyValueByIndex(const void* TargetMap, const FMapProperty* MapProperty, int32 Index, void* KeyPtr, void* ValuePtr)
+{
+	if (TargetMap)
+	{
+		FScriptMapHelper MapHelper(MapProperty, TargetMap);
+		const FProperty* KeyProp = MapProperty->KeyProp;
+		const FProperty* ValueProp = MapProperty->ValueProp;
+		const TScriptContainerIterator<FScriptMapHelper> Iterator = MapHelper.CreateIterator(Index);
+		
+		if (Iterator)
+		{
+			KeyProp->CopySingleValueToScriptVM(KeyPtr, MapHelper.GetKeyPtr(Iterator));
+			ValueProp->CopySingleValueToScriptVM(ValuePtr, MapHelper.GetValuePtr(Iterator));
+		}
+		else
+		{
+			FFrame::KismetExecutionMessage(*FString::Printf(TEXT("Attempted to access index %d from map '%s' of length %d in '%s'!"),
+				Index,
+				*MapProperty->GetName(),
+				MapHelper.Num(),
+				*MapProperty->GetOwnerVariant().GetPathName()),
+				ELogVerbosity::Warning,
+				FName(TEXT("GetOutOfBoundsWarning")));
+		}
+	}
+}
+
+int32 UBlueprintMapLibrary::GenericMap_GetLastIndex(const void* TargetMap, const FMapProperty* MapProperty)
+{
+	if (TargetMap)
+	{
+		FScriptMapHelper MapHelper(MapProperty, TargetMap);
+		return MapHelper.Num() - 1;
+	}
+
+	return 0;
 }

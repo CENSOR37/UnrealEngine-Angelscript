@@ -37,6 +37,9 @@ struct FAABBTreeCVars
 	static CHAOS_API float DynamicTreeBoundingBoxPadding;
 	static CHAOS_API FAutoConsoleVariableRef CVarDynamicTreeBoundingBoxPadding;
 
+	static CHAOS_API float DynamicTreeLeafEnlargePercent;
+	static CHAOS_API FAutoConsoleVariableRef CVarDynamicTreeLeafEnlargePercent;
+
 	static CHAOS_API int32 DynamicTreeLeafCapacity;
 	static CHAOS_API FAutoConsoleVariableRef CVarDynamicTreeLeafCapacity;
 
@@ -218,13 +221,18 @@ struct TBoundsWrapperHelper
 template <typename TPayloadType, typename T>
 struct TBoundsWrapperHelper<TPayloadType, T, true>
 {
-	void ComputeBounds(const TArray<TPayloadBoundsElement<TPayloadType, T>>& Elems)
+	void ComputeBounds(const TArray<TPayloadBoundsElement<TPayloadType, T>>& Elems, bool bDynamicTree)
 	{
 		Bounds = TAABB<T, 3>::EmptyAABB();
 
 		for (const auto& Elem : Elems)
 		{
 			Bounds.GrowToInclude(Elem.Bounds);
+		}
+		if (!Elems.IsEmpty() && bDynamicTree)
+		{
+			// Grow the aabb leaf of percentage of its size
+			Bounds.ThickenSymmetrically(Bounds.Extents() * FAABBTreeCVars::DynamicTreeLeafEnlargePercent*0.5);
 		}
 	}
 
@@ -237,7 +245,7 @@ private:
 template <typename TPayloadType, typename T>
 struct TBoundsWrapperHelper<TPayloadType, T, false>
 {
-	void ComputeBounds(const TArray<TPayloadBoundsElement<TPayloadType, T>>&)
+	void ComputeBounds(const TArray<TPayloadBoundsElement<TPayloadType, T>>&, bool bDynamicTree)
 	{
 	}
 
@@ -255,7 +263,7 @@ struct TAABBTreeLeafArray : public TBoundsWrapperHelper<TPayloadType, T, bComput
 	TAABBTreeLeafArray(const TArray<TPayloadBoundsElement<TPayloadType, T>>& InElems)
 		: Elems(InElems)
 	{
-		this->ComputeBounds(Elems);
+		this->ComputeBounds(Elems, false);
 	}
 
 	void GatherElements(TArray<TPayloadBoundsElement<TPayloadType, T>>& OutElements) const
@@ -274,9 +282,9 @@ struct TAABBTreeLeafArray : public TBoundsWrapperHelper<TPayloadType, T, bComput
 		return Elems.Num();
 	}
 
-	void RecomputeBounds()
+	void RecomputeBounds(bool bDynamicTree)
 	{
-		this->ComputeBounds(Elems);
+		this->ComputeBounds(Elems, bDynamicTree);
 	}
 
 	/** Check if the leaf is dirty (if one of the payload have been updated)
@@ -475,10 +483,22 @@ struct TAABBTreeLeafArray : public TBoundsWrapperHelper<TPayloadType, T, bComput
 		bDirtyLeaf = true;
 	}
 
+	void UpdateElementWithoutDirty(const TPayloadType& Payload, const TAABB<T, 3>& NewBounds)
+	{
+		for (int32 Idx = 0; Idx < Elems.Num(); ++Idx)
+		{
+			if (Elems[Idx].Payload == Payload)
+			{
+				Elems[Idx].Bounds = NewBounds;
+				UpdateElementHelper(Elems[Idx].Payload, Payload);
+				break;
+			}
+		}
+	}
+
 	void AddElement(const TPayloadBoundsElement<TPayloadType, T>& Element)
 	{
 		Elems.Add(Element);
-		this->ComputeBounds(Elems);
 		bDirtyLeaf = true;
 	}
 
@@ -1350,6 +1370,7 @@ public:
 			LeafIndex = Nodes[AllocatedNodeIdx].ChildrenNodes[0]; // This is already set when it was allocated for the first time
 			FElement NewElement{ Payload, NewBounds };
 			Leaves[LeafIndex].AddElement(NewElement);
+			Leaves[LeafIndex].RecomputeBounds(bDynamicTree);
 		}
 		else
 		{
@@ -1627,7 +1648,7 @@ public:
 		{
 			const int32 LeafIdx = Nodes[BestSibling].ChildrenNodes[0];
 			Leaves[LeafIdx].AddElement(TPayloadBoundsElement<TPayloadType, T>{Payload, NewBounds});
-			Leaves[LeafIdx].RecomputeBounds();
+			Leaves[LeafIdx].RecomputeBounds(bDynamicTree);
 			TAABB<T, 3> ExpandedBounds = Leaves[LeafIdx].GetBounds();
 			ExpandedBounds.Thicken(FAABBTreeCVars::DynamicTreeBoundingBoxPadding);
 			Nodes[BestSibling].ChildrenBounds[0] = ExpandedBounds;
@@ -1730,7 +1751,7 @@ public:
 		if (Leaves[LeafIdx].GetElementCount() > 1)
 		{
 			Leaves[LeafIdx].RemoveElement(Payload);
-			Leaves[LeafIdx].RecomputeBounds();
+			Leaves[LeafIdx].RecomputeBounds(bDynamicTree);
 			TAABB<T, 3> ExpandedBounds = Leaves[LeafIdx].GetBounds();
 			ExpandedBounds.Thicken(FAABBTreeCVars::DynamicTreeBoundingBoxPadding);
 			Nodes[LeafNodeIdx].ChildrenBounds[0] = ExpandedBounds;
@@ -1841,6 +1862,29 @@ public:
 		return false;
 	}
 
+	// Returns true if the payload's leaf need to be updated, false if the Payload can stay in the same leaf without changing the leaf size.
+	// In the case this function returns false, the payload's bounding volume will be updated. 
+	virtual bool NeedUpdateElement(const TPayloadType& Payload, const TAABB<T, 3>& NewBounds) override
+	{
+		ensure(bMutable);
+		FAABBTreePayloadInfo* PayloadInfo = PayloadToInfo.Find(Payload);
+		if (PayloadInfo && bDynamicTree)
+		{
+			if (PayloadInfo->LeafIdx != INDEX_NONE)
+			{
+				// The leaf node bounds can be larger than the actual leave bound
+				const TAABB<T, 3>& LeafNodeBounds = Nodes[PayloadInfo->NodeIdx].ChildrenBounds[0];
+				if (LeafNodeBounds.Contains(NewBounds.Min()) && LeafNodeBounds.Contains(NewBounds.Max()))
+				{
+					// We still need to update the constituent bounds, but the leaf won't change
+					Leaves[PayloadInfo->LeafIdx].UpdateElementWithoutDirty(Payload, NewBounds);
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
 	// Returns true if element was updated, or false when it was added instead
 	virtual bool UpdateElement(const TPayloadType& Payload, const TAABB<T, 3>& NewBounds, bool bInHasBounds) override
 	{
@@ -1860,22 +1904,29 @@ public:
 		if (bHasBounds && ValidateBounds(NewBounds) == false)
 		{
 			bHasBounds = false;
+			TSharedPtr<FString, ESPMode::ThreadSafe> DebugName;
 #if CHAOS_DEBUG_NAME			
 			if constexpr (std::is_same_v<TPayloadType, FAccelerationStructureHandle>)
 			{
-				if (const FGeometryParticleHandle* Particle = Payload.GetGeometryParticleHandle_PhysicsThread())
+				if (IsInPhysicsThreadContext())
 				{
-					const TSharedPtr<FString, ESPMode::ThreadSafe>& DebugName = Particle->DebugName();
-					if (IsInPhysicsThreadContext())
+					if (const FGeometryParticleHandle* Particle = Payload.GetGeometryParticleHandle_PhysicsThread())
 					{
-						FString DebugStr = DebugName ? *DebugName : TEXT("No Name");
-						UE_LOG(LogChaos, Warning, TEXT("AABBTree encountered invalid bounds input : %s"), *DebugStr);
+						DebugName = Particle->DebugName();
+					}
+				}
+				else
+				{
+					if (const FGeometryParticle* Particle = Payload.GetExternalGeometryParticle_ExternalThread())
+					{
+						DebugName = Particle->DebugName();
 					}
 				}
 			}
 #endif
-			UE_LOG(LogChaos, Warning, TEXT("AABBTree encountered invalid bounds input.Forcing element to global payload. Min: %s Max: %s"),
-				*NewBounds.Min().ToString(), *NewBounds.Max().ToString());
+			UE_LOG(LogChaos, Warning, TEXT("AABBTree encountered invalid bounds. Min: %s Max: %s Name: %s")
+				, *NewBounds.Min().ToString() , *NewBounds.Max().ToString()
+				, DebugName.IsValid() ? **DebugName : TEXT("<Unknown>"));
 		}
 
 		bool bElementExisted = true;
@@ -1897,7 +1948,6 @@ public:
 							{
 								// We still need to update the constituent bounds
 								Leaves[PayloadInfo->LeafIdx].UpdateElement(Payload, NewBounds, bHasBounds);
-								Leaves[PayloadInfo->LeafIdx].RecomputeBounds();
 								bModifyingTreeMultiThreadingFastCheck = false;
 								return bElementExisted;
 							}
@@ -1988,7 +2038,7 @@ public:
 							// We still need to update the constituent bounds
 							const int32 DirtyLeafIndex = DirtyElementTree->Nodes[DirtyElementIndex].ChildrenNodes[0]; // A Leaf node's first child is the leaf index
 							DirtyElementTree->Leaves[DirtyLeafIndex].UpdateElement(Payload, NewBounds, bHasBounds);
-							DirtyElementTree->Leaves[DirtyLeafIndex].RecomputeBounds();
+							DirtyElementTree->Leaves[DirtyLeafIndex].RecomputeBounds(bDynamicTree);
 						}
 						else
 						{

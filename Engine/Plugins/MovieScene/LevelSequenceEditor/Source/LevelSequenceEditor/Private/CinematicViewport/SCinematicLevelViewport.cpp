@@ -25,9 +25,94 @@
 #include "Widgets/Layout/SWidgetSwitcher.h"
 #include "Fonts/FontMeasure.h"
 #include "AssetEditorViewportLayout.h"
-
+#include "CinematicLevelViewportToolbarContext.h"
+#include "LevelSequenceEditorStyle.h"
+#include "Subsystems/PanelExtensionSubsystem.h"
+#include "ToolMenu.h"
+#include "ToolMenus.h"
+#include "ViewportToolbar/UnrealEdViewportToolbar.h"
 
 #define LOCTEXT_NAMESPACE "SCinematicLevelViewport"
+
+namespace UE::CinematicViewport::Private
+{
+void AddOverlayOptionsEntry(UToolMenu* InMenu)
+{
+	if (!InMenu)
+	{
+		return;
+	}
+
+	UCinematicLevelViewportToolbarContext* const Context = InMenu->FindContext<UCinematicLevelViewportToolbarContext>();
+	if (!Context)
+	{
+		return;
+	}
+
+	FToolMenuInsert InsertPosition("ViewportTypes", EToolMenuInsertType::After);
+	FToolMenuSection& Section = InMenu->AddSection(NAME_None, FText(), InsertPosition);
+	Section.AddSeparator(NAME_None);
+
+	TWeakPtr<SCinematicLevelViewport> CinematicLevelViewport = Context->CinematicLevelViewport;
+	TAttribute<FSlateIcon> IconAttribute = TAttribute<FSlateIcon>::CreateLambda(
+		[WeakViewport = CinematicLevelViewport]()
+		{
+			if (TSharedPtr<SCinematicLevelViewport> CinematicViewportPinned = WeakViewport.Pin())
+			{
+				if (const TSharedPtr<SFilmOverlay>& OverlayWidget = CinematicViewportPinned->GetOverlayWidget())
+				{
+					FName CurrentPrimaryOverlay = OverlayWidget->GetPrimaryFilmOverlay();
+					if (!CurrentPrimaryOverlay.IsNone())
+					{
+						// Combine strings to find the proper Icon
+						FName BrushName = FName("FilmOverlay." + CurrentPrimaryOverlay.ToString() + ".Small");
+						FSlateIcon Icon = FSlateIcon(FLevelSequenceEditorStyle::Get()->GetStyleSetName(), BrushName);
+						if (Icon.IsSet())
+						{
+							return Icon;
+						}
+					}
+				}
+			}
+
+			return FSlateIcon(FLevelSequenceEditorStyle::Get()->GetStyleSetName(), "FilmOverlay.Disabled.Small");
+		}
+	);
+
+	FToolMenuEntry Entry = Section.AddSubMenu(
+		"OverlayOptions",
+		LOCTEXT("OverlayOptionsLabel", "Film Overlay Options"),
+		LOCTEXT(
+			"OverlayOptionsTooltip",
+			"Displays a list of available film overlays to apply to this viewport."
+		),
+		FNewToolMenuDelegate::CreateLambda(
+			[CinematicLevelViewport](UToolMenu* Submenu) -> void
+			{
+				if (TSharedPtr<SCinematicLevelViewport> CinematicLevelViewportPinned = CinematicLevelViewport.Pin())
+				{
+					TSharedRef<SFilmOverlayOptions> FilmOverlayOptions =
+						SNew(SFilmOverlayOptions, CinematicLevelViewportPinned->GetOverlayWidget()).IsComboButton(false);
+
+					if (TSharedPtr<FUICommandList> CommandList = CinematicLevelViewportPinned->GetCommandList())
+					{
+						FilmOverlayOptions->BindCommands(CommandList.ToSharedRef());
+					}
+
+					Submenu->AddMenuEntry(
+						"FilmOverlay", FToolMenuEntry::InitWidget("FilmOverlay", FilmOverlayOptions, FText())
+					);
+				}
+			}
+		),
+		false,
+		IconAttribute
+	);
+
+	Entry.SetShowInToolbarTopLevel(true);
+	Section.AddEntry(Entry);
+}
+} // namespace UE::CinematicViewport::Private
 
 template<typename T>
 struct SNonThrottledSpinBox : SSpinBox<T>
@@ -133,15 +218,179 @@ private:
 
 class SCinematicPreviewViewport : public SLevelViewport
 {
+	static FName GetOldToolbarOverlayExtensionId()
+	{
+		return "LevelViewportToolBar.RightmostExtension";
+	}
+
 public:
+	virtual ~SCinematicPreviewViewport() override
+	{
+		// Unregistering extension from old toolbar
+		{
+			UPanelExtensionSubsystem* PanelExtensionSubsystem = GEditor->GetEditorSubsystem<UPanelExtensionSubsystem>();
+			if (!PanelExtensionSubsystem)
+			{
+				return;
+			}
+
+			if (!PanelExtensionSubsystem->IsPanelFactoryRegistered(OverlayPanelExtensionFactory.Identifier))
+			{
+				return;
+			}
+
+			PanelExtensionSubsystem->UnregisterPanelFactory(
+				OverlayPanelExtensionFactory.Identifier, GetOldToolbarOverlayExtensionId()
+			);
+		}
+	}
+
 	virtual const FSlateBrush* OnGetViewportBorderBrush() const override { return nullptr; }
 	virtual bool IsActorEditorContextVisible() const { return false; }
 	virtual EVisibility GetSelectedActorsCurrentLevelTextVisibility() const override { return EVisibility::Collapsed; }
 	virtual EVisibility GetViewportControlsVisibility() const override { return EVisibility::Collapsed; }
 
 	virtual TSharedPtr<SWidget> MakeViewportToolbar() { return nullptr; }
+	virtual TSharedPtr<SWidget> BuildViewportToolbar() override
+	{
+		return nullptr;
+	}
 
-	TSharedPtr<SWidget> MakeExternalViewportToolbar() { return SLevelViewport::MakeViewportToolbar(); }
+	// Used to add CinematicViewportContext to LevelViewport
+	virtual void ExtendToolbarContext(FToolMenuContext& InToolMenuContext) override
+	{
+		UCinematicLevelViewportToolbarContext* CinematicViewportContext =
+			NewObject<UCinematicLevelViewportToolbarContext>();
+
+		CinematicViewportContext->CinematicLevelViewport = CinematicLevelViewport;
+
+		InToolMenuContext.AddObject(CinematicViewportContext);
+	}
+
+	void SetCinematicLevelViewport(const TWeakPtr<SCinematicLevelViewport>& InCinematicLevelViewport)
+	{
+		CinematicLevelViewport = InCinematicLevelViewport;
+	}
+
+	void ExtendOldLevelToolbar()
+	{
+		if (!GEditor)
+		{
+			return;
+		}
+
+		auto CinematicLevelViewportPinned = CinematicLevelViewport.Pin();
+		if (!CinematicLevelViewportPinned)
+		{
+			return;
+		}
+
+		if (UPanelExtensionSubsystem* PanelExtensionSubsystem = GEditor->GetEditorSubsystem<UPanelExtensionSubsystem>())
+		{
+			OverlayPanelExtensionFactory.Identifier = "FilmOverlayOptions";
+			if (!PanelExtensionSubsystem->IsPanelFactoryRegistered(OverlayPanelExtensionFactory.Identifier))
+			{
+				OverlayPanelExtensionFactory.CreateExtensionWidget =
+					FPanelExtensionFactory::FCreateExtensionWidget::CreateLambda(
+						[OverlayWidgetWeak = CinematicLevelViewportPinned->GetOverlayWidget().ToWeakPtr(),
+						 CommandListWeak = CommandList.ToWeakPtr()](FWeakObjectPtr) -> TSharedRef<SWidget>
+						{
+							if (const TSharedPtr<SFilmOverlay> OverlayWidgetPinned = OverlayWidgetWeak.Pin())
+							{
+								TSharedRef<SFilmOverlayOptions> FilmOverlayOptions =
+									SNew(SFilmOverlayOptions, OverlayWidgetPinned);
+									
+								FilmOverlayOptions->SetVisibility(TAttribute<EVisibility>::CreateLambda([]
+								{
+									return UE::UnrealEd::ShowOldViewportToolbars() ? EVisibility::Visible : EVisibility::Collapsed;
+								}));
+
+								if (const TSharedPtr<FUICommandList> CommandListPinned = CommandListWeak.Pin())
+								{
+									FilmOverlayOptions->BindCommands(CommandListPinned.ToSharedRef());
+								}
+
+								return FilmOverlayOptions;
+							}
+
+							return SNullWidget::NullWidget;
+						}
+					);
+
+				PanelExtensionSubsystem->RegisterPanelFactory(
+					GetOldToolbarOverlayExtensionId(), OverlayPanelExtensionFactory
+				);
+			}
+		}
+	}
+
+	static void ExtendLevelToolbar()
+	{
+		if (UToolMenu* const Submenu = UToolMenus::Get()->ExtendMenu("LevelEditor.ViewportToolbar.Camera"))
+		{
+			Submenu->AddDynamicSection(
+				"CinematicCameraExtensionDynamicSection",
+				FNewToolMenuDelegate::CreateLambda(
+					[](UToolMenu* InDynamicMenu)
+					{
+						UE::CinematicViewport::Private::AddOverlayOptionsEntry(InDynamicMenu);
+					}
+				)
+			);
+		}
+	}
+
+	TSharedPtr<SWidget> MakeExternalViewportToolbar()
+	{
+		// Adding Film Overlay Options widget to both new and old toolbars
+		ExtendLevelToolbar();
+		ExtendOldLevelToolbar();
+
+		TSharedRef<SWidget> LegacyToolbar = SLevelViewport::MakeViewportToolbar().ToSharedRef();
+		TSharedRef<SWidget> Toolbar = SLevelViewport::BuildViewportToolbar().ToSharedRef();
+
+		// clang-format off
+		TSharedRef<SVerticalBox> ToolbarsWidget =
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				SNew(SBox)
+				.Visibility_Lambda(
+					[this]() -> EVisibility
+					{
+						return  UE::UnrealEd::ShowNewViewportToolbars() ? EVisibility::Visible: EVisibility::Collapsed;
+					}
+				)
+				[
+					Toolbar
+				]
+			]
+			+ SVerticalBox::Slot()
+			.MaxHeight(1.0f)
+			[
+				CreateViewportIndicatorWidget(
+					TAttribute<EVisibility>::CreateSP(this, &SCinematicPreviewViewport::OnGetCinematicViewportIndicatorVisibility)
+					).ToSharedRef()
+			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				SNew(SBox)
+				.Visibility_Lambda(
+					[this]() -> EVisibility
+					{
+						return  UE::UnrealEd::ShowOldViewportToolbars() ? EVisibility::Visible: EVisibility::Collapsed;
+					}
+				)
+				[
+					LegacyToolbar
+				]
+			];
+		// clang-format on
+
+		return ToolbarsWidget;
+	}
 
 	FSlateColor GetBorderColorAndOpacity() const
 	{
@@ -159,10 +408,20 @@ public:
 		return ViewportContentVisibility == EVisibility::Visible ? EVisibility::HitTestInvisible : ViewportContentVisibility;
 	}
 
+	virtual EVisibility OnGetFocusedViewportIndicatorVisibility() const override { return EVisibility::Collapsed; }
+
+	EVisibility OnGetCinematicViewportIndicatorVisibility() const
+	{
+		return SLevelViewport::OnGetFocusedViewportIndicatorVisibility();
+	}
+
 private:
 	bool bShowToolbar;
-};
 
+	TWeakPtr<SCinematicLevelViewport> CinematicLevelViewport;
+
+	FPanelExtensionFactory OverlayPanelExtensionFactory;
+};
 
 BEGIN_SLATE_FUNCTION_BUILD_OPTIMIZATION
 void SCinematicLevelViewport::Construct(const FArguments& InArgs)
@@ -182,8 +441,10 @@ void SCinematicLevelViewport::Construct(const FArguments& InArgs)
 		.LevelEditorViewportClient(ViewportClient)
 		.ParentLevelEditor(InArgs._ParentLevelEditor);
 
+	ViewportWidget->SetCinematicLevelViewport(SharedThis(this));
+
 	ViewportClient->SetViewportWidget(ViewportWidget);
-	
+
 	// Automatically engage game-view to hide editor only sprites. This needs to be done
 	// after the Viewport Client and Widget are constructed as they reset the view to defaults
 	// as part of their initialization.
@@ -195,7 +456,13 @@ void SCinematicLevelViewport::Construct(const FArguments& InArgs)
 
 	FLinearColor Gray(.3f, .3f, .3f, 1.f);
 
-	TSharedRef<SFilmOverlayOptions> FilmOverlayOptions = SNew(SFilmOverlayOptions);
+	CommandList = MakeShared<FUICommandList>();
+
+	// Ensure the commands are registered
+	FCinematicViewportCommands::Register();
+	FLevelSequenceEditorCommands::Register();
+
+	OverlayWidget = SNew(SFilmOverlay).Visibility(EVisibility::HitTestInvisible);
 
 	DecoratedTransportControls = SNew(SHorizontalBox)
 		+ SHorizontalBox::Slot()
@@ -247,6 +514,7 @@ void SCinematicLevelViewport::Construct(const FArguments& InArgs)
 			SNew(SSpacer)
 		];
 
+	// clang-format off
 	TSharedRef<SWidget> MainViewport = 	SNew(SBorder)
 		.BorderImage(FAppStyle::GetBrush("BlackBrush"))
 		.ForegroundColor(Gray)
@@ -255,7 +523,6 @@ void SCinematicLevelViewport::Construct(const FArguments& InArgs)
 			SNew(SVerticalBox)
 
 			+ SVerticalBox::Slot()
-			.Padding(5.f)
 			.AutoHeight()
 			[
 				SNew(SHorizontalBox)
@@ -264,12 +531,6 @@ void SCinematicLevelViewport::Construct(const FArguments& InArgs)
 				+ SHorizontalBox::Slot()
 				[
 					ViewportWidget->MakeExternalViewportToolbar().ToSharedRef()
-				]
-
-				+ SHorizontalBox::Slot()
-				.AutoWidth()
-				[
-					FilmOverlayOptions					
 				]
 
 				+ SHorizontalBox::Slot()
@@ -307,9 +568,7 @@ void SCinematicLevelViewport::Construct(const FArguments& InArgs)
 								ViewportWidget.ToSharedRef()
 							]
 
-							+ SOverlay::Slot()
-							[
-								FilmOverlayOptions->GetFilmOverlayWidget()
+								 + SOverlay::Slot()[OverlayWidget.ToSharedRef()
 							]
 						]
 					]
@@ -423,6 +682,7 @@ void SCinematicLevelViewport::Construct(const FArguments& InArgs)
 				]
 			]
 		];
+	// clang-format on
 
 	ChildSlot
 	[
@@ -448,14 +708,6 @@ void SCinematicLevelViewport::Construct(const FArguments& InArgs)
 		Setup(Toolkit);
 		return false;
 	});
-
-	CommandList = MakeShareable( new FUICommandList );
-
-	// Ensure the commands are registered
-	FCinematicViewportCommands::Register();
-	FLevelSequenceEditorCommands::Register();
-
-	FilmOverlayOptions->BindCommands(CommandList.ToSharedRef());
 }
 END_SLATE_FUNCTION_BUILD_OPTIMIZATION
 

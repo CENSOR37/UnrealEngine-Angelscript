@@ -38,6 +38,47 @@ ReturnType SimpleMeshPolygroupQuery(UDynamicMesh* Mesh, FGeometryScriptGroupLaye
 	return RetVal;
 }
 
+// Version of SimpleMeshPolygroupQuery that avoids initial full mesh pass to initialize FPolygroupSet, instead passing a simple lambda to access triangle polygroups
+template<typename ReturnType>
+ReturnType SimpleMeshPolygroupQuery(const UDynamicMesh* Mesh, FGeometryScriptGroupLayer ScriptGroupLayer, bool& bHasGroups, ReturnType DefaultValue,
+	TFunctionRef<ReturnType(const FDynamicMesh3& Mesh, TFunctionRef<int32(int32)> GetPolygroup)> QueryFunc)
+{
+	bHasGroups = false;
+	ReturnType RetVal = DefaultValue;
+	if (Mesh)
+	{
+		Mesh->ProcessMesh([ScriptGroupLayer, &bHasGroups, &RetVal, QueryFunc](const FDynamicMesh3& ReadMesh)
+		{
+			if (ScriptGroupLayer.bDefaultLayer)
+			{
+				if (ReadMesh.HasTriangleGroups())
+				{
+					bHasGroups = true;
+					RetVal = QueryFunc(ReadMesh, [&ReadMesh](int32 TID) -> int32 
+					{
+						return ReadMesh.GetTriangleGroup(TID); 
+					});
+				}
+			}
+			else
+			{
+				if (ReadMesh.HasAttributes())
+				{
+					if (const FDynamicMeshPolygroupAttribute* GroupLayer = ReadMesh.Attributes()->GetPolygroupLayer(ScriptGroupLayer.ExtendedLayerIndex))
+					{
+						bHasGroups = true;
+						RetVal = QueryFunc(ReadMesh, [GroupLayer](int32 TID) -> int32 
+						{
+							return GroupLayer->GetValue(TID); 
+						});
+					}
+				}
+			}
+		});
+	}
+	return RetVal;
+}
+
 
 
 
@@ -90,8 +131,79 @@ UDynamicMesh* UGeometryScriptLibrary_MeshPolygroupFunctions::SetNumExtendedPolyg
 	return TargetMesh;
 }
 
+UDynamicMesh* UGeometryScriptLibrary_MeshPolygroupFunctions::AddNamedPolygroupLayer(
+	UDynamicMesh* TargetMesh,
+	FName LayerName,
+	FGeometryScriptGroupLayer& GroupLayer,
+	bool& bAlreadyExisted,
+	UGeometryScriptDebug* Debug)
+{
+	if (TargetMesh == nullptr)
+	{
+		UE::Geometry::AppendError(Debug, EGeometryScriptErrorType::InvalidInputs, LOCTEXT("AddNamedPolygroupLayer_InvalidInput", "AddNamedPolygroupLayer: TargetMesh is Null"));
+		return TargetMesh;
+	}
 
+	TargetMesh->EditMesh([&GroupLayer, &bAlreadyExisted, LayerName](FDynamicMesh3& EditMesh)
+	{
+		if (EditMesh.HasAttributes() == false)
+		{
+			EditMesh.EnableAttributes();
+		}
+		const int32 InitialNumLayers = EditMesh.Attributes()->NumPolygroupLayers();
+		for (int32 LayerIdx = 0; LayerIdx < InitialNumLayers; ++LayerIdx)
+		{
+			if (EditMesh.Attributes()->GetPolygroupLayer(LayerIdx)->GetName() == LayerName)
+			{
+				GroupLayer.bDefaultLayer = false;
+				GroupLayer.ExtendedLayerIndex = LayerIdx;
+				return;
+			}
+		}
+		// layer not found -- add it
+		EditMesh.Attributes()->SetNumPolygroupLayers(InitialNumLayers + 1);
+		EditMesh.Attributes()->GetPolygroupLayer(InitialNumLayers)->SetName(LayerName);
+		GroupLayer.bDefaultLayer = false;
+		GroupLayer.ExtendedLayerIndex = InitialNumLayers;
+	}, EDynamicMeshChangeType::GeneralEdit, EDynamicMeshAttributeChangeFlags::Unknown, false);
 
+	return TargetMesh;
+}
+
+const UDynamicMesh* UGeometryScriptLibrary_MeshPolygroupFunctions::FindExtendedPolygroupLayerByName(
+	const UDynamicMesh* TargetMesh,
+	FName LayerName,
+	FGeometryScriptGroupLayer& GroupLayer,
+	EGeometryScriptSearchOutcomePins& Outcome,
+	UGeometryScriptDebug* Debug)
+{
+	Outcome = EGeometryScriptSearchOutcomePins::NotFound;
+	if (TargetMesh == nullptr)
+	{
+		UE::Geometry::AppendError(Debug, EGeometryScriptErrorType::InvalidInputs, LOCTEXT("FindExtendedPolygroupLayerByName_InvalidInput", "FindExtendedPolygroupLayerByName: TargetMesh is Null"));
+		return TargetMesh;
+	}
+
+	TargetMesh->ProcessMesh([&Outcome, &GroupLayer, LayerName](const FDynamicMesh3& EditMesh)
+	{
+		if (!EditMesh.HasAttributes())
+		{
+			return;
+		}
+		for (int32 LayerIndex = 0; LayerIndex < EditMesh.Attributes()->NumPolygroupLayers(); ++LayerIndex)
+		{
+			if (EditMesh.Attributes()->GetPolygroupLayer(LayerIndex)->GetName() == LayerName)
+			{
+				Outcome = EGeometryScriptSearchOutcomePins::Found;
+				GroupLayer.bDefaultLayer = false;
+				GroupLayer.ExtendedLayerIndex = LayerIndex;
+				return;
+			}
+		}
+	});
+
+	return TargetMesh;
+}
 
 UDynamicMesh* UGeometryScriptLibrary_MeshPolygroupFunctions::ClearPolygroups( 
 	UDynamicMesh* TargetMesh, 
@@ -443,6 +555,126 @@ UDynamicMesh* UGeometryScriptLibrary_MeshPolygroupFunctions::GetPolygroupIDsInMe
 }
 
 
+const UDynamicMesh* UGeometryScriptLibrary_MeshPolygroupFunctions::GetPolyGroupBoundingBox(
+	const UDynamicMesh* TargetMesh,
+	FGeometryScriptGroupLayer GroupLayer,
+	int32 GroupID,
+	FBox& Bounds)
+{
+	Bounds.Init();
+	bool bIsValidPolygroupLayer = false;
+	SimpleMeshPolygroupQuery<bool>(TargetMesh, GroupLayer, bIsValidPolygroupLayer, 0,
+		[GroupID, &Bounds](const FDynamicMesh3& Mesh, TFunctionRef<int32(int32)> GetGroup) -> bool
+		{
+			for (int32 TID : Mesh.TriangleIndicesItr())
+			{
+				if (GroupID == GetGroup(TID))
+				{
+					FVector3d A, B, C;
+					Mesh.GetTriVertices(TID, A, B, C);
+					Bounds += A;
+					Bounds += B;
+					Bounds += C;
+				}
+			}
+			return (bool)Bounds.IsValid;
+		});
+	return TargetMesh;
+}
+
+const UDynamicMesh* UGeometryScriptLibrary_MeshPolygroupFunctions::GetPolyGroupUVBoundingBox(
+	const UDynamicMesh* TargetMesh,
+	FGeometryScriptGroupLayer GroupLayer,
+	int32 GroupID,
+	int32 UVChannel,
+	FBox2D& Bounds)
+{
+	Bounds.Init();
+	bool bIsValidPolygroupLayer = false;
+	SimpleMeshPolygroupQuery<bool>(TargetMesh, GroupLayer, bIsValidPolygroupLayer, 0,
+		[GroupID, UVChannel, &Bounds](const FDynamicMesh3& Mesh, TFunctionRef<int32(int32)> GetGroup) -> bool
+		{
+			if (!Mesh.HasAttributes())
+			{
+				return false;
+			}
+			const FDynamicMeshUVOverlay* UVLayer = Mesh.Attributes()->GetUVLayer(UVChannel);
+			if (!UVLayer)
+			{
+				return false;
+			}
+
+			for (int32 TID : Mesh.TriangleIndicesItr())
+			{
+				if (GroupID == GetGroup(TID))
+				{
+					FIndex3i Els;
+					if (UVLayer->GetTriangleIfValid(TID, Els))
+					{
+						for (int32 SubIdx = 0; SubIdx < 3; ++SubIdx)
+						{
+							Bounds += (FVector2D)UVLayer->GetElement(Els[SubIdx]);
+						}
+					}
+				}
+			}
+			return Bounds.bIsValid;
+		});
+	return TargetMesh;
+}
+
+const UDynamicMesh* UGeometryScriptLibrary_MeshPolygroupFunctions::GetPolyGroupUVCentroid(
+	const UDynamicMesh* TargetMesh,
+	FGeometryScriptGroupLayer GroupLayer,
+	int32 GroupID,
+	int32 UVChannel,
+	FVector2D& Centroid,
+	bool& bIsValid)
+{
+	Centroid = FVector2D::Zero();
+	bool bIsValidPolygroupLayer = false;
+	bIsValid = SimpleMeshPolygroupQuery<bool>(TargetMesh, GroupLayer, bIsValidPolygroupLayer, 0,
+		[GroupID, UVChannel, &Centroid](const FDynamicMesh3& Mesh, TFunctionRef<int32(int32)> GetGroup) -> bool
+		{
+			if (!Mesh.HasAttributes())
+			{
+				return false;
+			}
+			const FDynamicMeshUVOverlay* UVLayer = Mesh.Attributes()->GetUVLayer(UVChannel);
+			if (!UVLayer)
+			{
+				return false;
+			}
+
+			double WtSum = 0.0;
+			FVector2D Sum = FVector2D::Zero();
+			for (int32 TID : Mesh.TriangleIndicesItr())
+			{
+				if (GroupID == GetGroup(TID))
+				{
+					FIndex3i Els;
+					if (UVLayer->GetTriangleIfValid(TID, Els))
+					{
+						FVector2f A = UVLayer->GetElement(Els.A), B = UVLayer->GetElement(Els.B), C = UVLayer->GetElement(Els.C);
+						FVector2D TriCenter = FVector2D(A + B + C) * (1.0 / 3.0);
+						double Wt = (double)VectorUtil::Area(A, B, C);
+						Sum += TriCenter * Wt;
+						WtSum += Wt;
+					}
+				}
+			}
+			if (WtSum > 0)
+			{
+				Centroid = Sum / WtSum;
+				return true;
+			}
+			else
+			{
+				return false;
+			}
+		});
+	return TargetMesh;
+}
 
 UDynamicMesh* UGeometryScriptLibrary_MeshPolygroupFunctions::GetTrianglesInPolygroup(
 	UDynamicMesh* TargetMesh,

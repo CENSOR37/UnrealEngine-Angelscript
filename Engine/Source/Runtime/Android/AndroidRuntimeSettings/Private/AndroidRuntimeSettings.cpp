@@ -21,7 +21,8 @@ DEFINE_LOG_CATEGORY(LogAndroidRuntimeSettings);
 UAndroidRuntimeSettings::UAndroidRuntimeSettings(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 	, Orientation(EAndroidScreenOrientation::Landscape)
-	, MaxAspectRatio(2.1f)
+	, MinAspectRatio(0.0f)
+	, MaxAspectRatio(2.4f)
 	, bAndroidVoiceEnabled(false)
 	, bPackageForMetaQuest(false)
 	, bEnableGooglePlaySupport(false)
@@ -45,6 +46,7 @@ UAndroidRuntimeSettings::UAndroidRuntimeSettings(const FObjectInitializer& Objec
 	, TextureFormatPriority_ETC2(0.2f)
 	, TextureFormatPriority_DXT(0.6f)
 	, TextureFormatPriority_ASTC(0.9f)
+	, bASTCUseRDO(false)
 	, bStreamLandscapeMeshLODs(false)
 {
 	bBuildForES31 = bBuildForES31 || !bSupportsVulkan;
@@ -137,7 +139,7 @@ void UAndroidRuntimeSettings::HandleMetaQuestSupport()
 		UE_LOG(LogAndroidRuntimeSettings, Display, TEXT("Support OpenGL ES3.2: %d."), bBuildForES31);
 
 		int32 SupportedDevicesTagIndex = ExtraApplicationSettings.Find("com.oculus.supportedDevices");
-		FString SupportedDevicesValue("quest|quest2|questpro|quest3");
+		FString SupportedDevicesValue("quest2|questpro|quest3");
 		int32 SupportedDevicesIndex = ExtraApplicationSettings.Find(SupportedDevicesValue);
 		// The supported devices tag is present but not up to date and does not contain all the currently supported devices.
 		bool bNeedtoUpdateDevices = (SupportedDevicesTagIndex != INDEX_NONE) && (SupportedDevicesIndex == INDEX_NONE);

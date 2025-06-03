@@ -386,6 +386,14 @@ public:
 	/** The priority used for concurrency calculations */
 	float GetConcurrencyPriority() const;
 
+	EVirtualizationMode GetVirtualizationMode() const;
+
+	/** Override the Virtualization settings set on Audio Component/Sound */
+	void OverrideVirtualizationMode(EVirtualizationMode Mode);
+
+	/** Stop using the Virtualization Mode Override */
+	void ClearVirtualizationModeOverride();
+
 	FAudioDevice* AudioDevice;
 
 	/** The concurrent groups that this sound is actively playing in. */
@@ -407,6 +415,10 @@ private:
 	TMap<UPTRINT, FWaveInstance*> WaveInstances;
 
 	TSharedPtr<Audio::IParameterTransmitter> InstanceTransmitter;
+
+	EVirtualizationMode VirtualizationModeOverride;
+
+	uint8 bEnableVirtualizationModeOverride: 1;
 
 public:
 	Audio::IParameterTransmitter* GetTransmitter()
@@ -588,7 +600,7 @@ public:
 	FDynamicParameter CurrentOcclusionVolumeAttenuation;
 
 	float SubtitlePriority;
-
+	
 	/** The product of the component priority and the USoundBase priority */
 	float Priority;
 
@@ -596,6 +608,9 @@ public:
 	// If negative, tracking is disabled for lifetime of ActiveSound */
 	float VolumeConcurrency;
 
+	/** The source's final mixed Modulation value, used to evaluate VolumeConcurrency */
+	float MaxSourceModulationValue;
+	
 	/** The time in seconds with which to check for occlusion from its closest listener */
 	float OcclusionCheckInterval;
 
@@ -739,6 +754,10 @@ public:
 	/* Removes given Modulators from the ActiveSound, if possible. */
 	ENGINE_API void RemoveModulationRouting(const TSet<TObjectPtr<USoundModulatorBase>>& NewModulators, EModulationDestination Destination);
 
+	/** Creates a copy of the modulation configuration for all WaveInstances on this ActiveSound.
+	 * Each element in the array corresponds to a Wave Instance's modulation settings, factoring in the routing settings on the wave instances. */
+	ENGINE_API TArray<TSet<TObjectPtr<USoundModulatorBase>>> GetEffectiveVolumeModulators() const;
+	
 	/* Determines which of the provided listeners is the closest to the sound */
 	ENGINE_API int32 FindClosestListener( const TArray<struct FListener>& InListeners ) const;
 
@@ -823,11 +842,11 @@ private:
 	/** Updates ramping concurrency volume scalars */
 	ENGINE_API void UpdateConcurrencyVolumeScalars(const float DeltaTime);
 
-	/** if OcclusionCheckInterval > 0.0, checks if the sound has become (un)occluded during playback
-	 * and calls eventOcclusionChanged() if so
-	 * primarily used for gameplay-relevant ambient sounds
-	 * CurrentLocation is the location of this component that will be used for playback
-	 * @param ListenerLocation location of the closest listener to the sound
+	/** if OcclusionCheckInterval >= 0.0, periodically checks if the sound has become (un)occluded during playback
+	 * When the interval is < 0.0, perform the initial occlusion check, but do not retest occlusion.
+	 * @param ListenerLocation - location of the closest listener to the sound
+	 * @param SoundLocation - location of the sound
+	 * @param AttenuationSettingsPtr - Attenuation settings used (subject to various overrides)
 	 */
 	ENGINE_API void CheckOcclusion(const FVector ListenerLocation, const FVector SoundLocation, const FSoundAttenuationSettings* AttenuationSettingsPtr);
 

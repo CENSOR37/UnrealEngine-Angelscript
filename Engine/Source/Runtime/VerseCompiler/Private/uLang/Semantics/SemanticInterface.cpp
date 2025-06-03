@@ -21,15 +21,23 @@ CInterface::CInterface(CInterface* PositiveInterface)
 {
 }
 
-CUTF8String CInterface::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable) const
+CUTF8String CInterface::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, TArray<const CFlowType*>& VisitedFlowTypes, bool bLinkable, ETypeStringFlag Flag) const
 {
     if (GetParentScope()->GetKind() != CScope::EKind::Function)
     {
-        return CNominalType::AsCodeRecursive(OuterPrecedence, VisitedFlowTypes, bLinkable);
+        return CNominalType::AsCodeRecursive(OuterPrecedence, VisitedFlowTypes, bLinkable, Flag);
     }
     CUTF8StringBuilder Builder;
-    CSymbol Name = GetParentScope()->GetScopeName();
-    Builder.Append(Name.AsStringView());
+    if (Flag == ETypeStringFlag::Qualified)
+    {
+        CUTF8String Name = GetQualifiedNameString(*GetParentScope()->ScopeAsDefinition());
+        Builder.Append(Name.AsCString());
+    }
+    else
+    {
+        CSymbol Name = GetParentScope()->GetScopeName();
+        Builder.Append(Name.AsStringView());
+    }
 
     Builder.Append('(');
 
@@ -60,7 +68,7 @@ CUTF8String CInterface::AsCodeRecursive(ETypeSyntaxPrecedence OuterPrecedence, T
         {
             Type = InstTypeVariable._NegativeType;
         }
-        Builder.Append(Type->AsCodeRecursive(ETypeSyntaxPrecedence::List, VisitedFlowTypes, bLinkable));
+        Builder.Append(Type->AsCodeRecursive(ETypeSyntaxPrecedence::List, VisitedFlowTypes, bLinkable, Flag));
     }
 
     Builder.Append(')');
@@ -155,6 +163,50 @@ bool CInterface::IsUnique() const
         }
     }
 
+    return false;
+}
+
+bool CInterface::HasCastableAttribute() const
+{
+    return _EffectAttributable.HasAttributeClass(GetProgram()._castableClass, GetProgram());
+}
+
+const CNominalType* CInterface::FindExplicitlyCastableBase() const
+{
+    if (HasCastableAttribute())
+    {
+        return this;
+    }
+
+    for (const CInterface* Interface : _SuperInterfaces)
+    {
+        if (const CNominalType* Result = Interface->FindExplicitlyCastableBase())
+        {
+            return Result;
+        }
+    }
+
+    return nullptr;
+}
+
+bool CInterface::HasFinalSuperBaseAttribute() const
+{
+    return _EffectAttributable.HasAttributeClass(GetProgram()._finalSuperBaseClass, GetProgram());
+}
+
+bool CInterface::IsInterface(const CInterface& Interface) const
+{
+    if (this == &Interface)
+    {
+        return true;
+    }
+    for (const CInterface* SuperInterface : _SuperInterfaces)
+    {
+        if (SuperInterface->IsInterface(Interface))
+        {
+            return true;
+        }
+    }
     return false;
 }
 

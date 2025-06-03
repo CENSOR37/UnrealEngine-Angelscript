@@ -58,6 +58,12 @@ static FAutoConsoleVariableRef CVarHairStrands_MotionVector_CheckViewID(TEXT("r.
 static int32 GStrandHairInterpolationForceSingleGuide = 1;
 static FAutoConsoleVariableRef CVarHairStrands_Interpolation_ForceSingleGuide(TEXT("r.HairStrands.Strands.Interpolation.ForceSingleGuide"), GStrandHairInterpolationForceSingleGuide, TEXT("Force to use a single guide during the interpolation. This allows to reduce the cost of interpolation, but can create clumpy looks."));
 
+static int32 GVarHairStrands_ScaleHairRadiusByTransform = 1;
+static FAutoConsoleVariableRef CVarHairStrands_ScaleHairRadiusByTransform(TEXT("r.HairStrands.Strands.ScaleHairRadiusByTransform"), GVarHairStrands_ScaleHairRadiusByTransform, TEXT("Scale hair strands radius by the instance's transform to make hair radius consistent with the instance scale."));
+
+static int32 GVarHairStrands_AddDeformerStrandsDisplacement = 0;
+static FAutoConsoleVariableRef CVarHairStrands_AddDeformerStrandsDisplacement(TEXT("r.HairStrands.Strands.AddDeformerStrandsDisplacement"), GVarHairStrands_AddDeformerStrandsDisplacement, TEXT("Add the deformer displacement to the current position. If set to 0 the deformer position will overwrite the deformed one"));
+
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 uint32 GetHairStrandsForceSingleGuideInterpolation()
@@ -273,6 +279,7 @@ void AddGroomCacheUpdatePass(
 	uint32 CurveCount,
 	float InterpolationFactor,
 	float InMaxHairRadius,
+	bool bHasAddedControlPoint,
 	FGroomCacheResources CacheResources0,
 	FGroomCacheResources CacheResources1,
 	FRDGBufferSRVRef InRestPositionBuffer,
@@ -305,7 +312,7 @@ void AddGroomCacheUpdatePass(
 	Parameters->InterpolationFactor = InterpolationFactor;
 	Parameters->MaxHairRadius = InMaxHairRadius;
 	Parameters->bHasRadiusData = CacheResources0.bHasRadiusData ? 1u : 0u;
-	Parameters->bHasAddedControlPoint = GetHairStrandsUsesTriangleStrips() ? 1u : 0u;
+	Parameters->bHasAddedControlPoint = bHasAddedControlPoint ? 1u : 0u;
 
 	const FIntVector DispatchCount = FIntVector(FMath::DivideAndRoundUp(PointCount, FGroomCacheUpdatePassCS::GetGroupSize()), 1, 1);
 	TShaderMapRef<FGroomCacheUpdatePassCS> ComputeShader(ShaderMap);
@@ -344,8 +351,10 @@ class FDeformGuideCS : public FGlobalShader
 		SHADER_PARAMETER_RDG_BUFFER_UAV(RWByteAddressBuffer, OutSimDeformedPositionBuffer)
 
 		SHADER_PARAMETER(uint32, SampleCount)
+		SHADER_PARAMETER(uint32, RBFLocalSpace)
 		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer, RestSamplePositionsBuffer)
 		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer, MeshSampleWeightsBuffer)
+		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer, DeformedSamplePositionsBuffer)
 
 		SHADER_PARAMETER_SRV(Buffer<float4>, BoneDeformedPositionBuffer)
 	END_SHADER_PARAMETER_STRUCT()
@@ -441,7 +450,10 @@ void AddDeformSimHairStrandsPass(
 					InternalDeformationType = InternalDeformationType_RBF;
 					Parameters->MeshSampleWeightsBuffer = RegisterAsSRV(GraphBuilder, DeformedLODDatas.GetMeshSampleWeightsBuffer(FHairStrandsLODDeformedRootResource::Current));
 					Parameters->RestSamplePositionsBuffer = RegisterAsSRV(GraphBuilder, RestLODDatas.RestSamplePositionsBuffer);
+					Parameters->DeformedSamplePositionsBuffer = RegisterAsSRV(GraphBuilder, DeformedLODDatas.GetDeformedSamplePositionsBuffer(FHairStrandsLODDeformedRootResource::Current));
 					Parameters->SampleCount = RestLODDatas.SampleCount;
+					Parameters->RBFLocalSpace = UE::Groom::IsRBFLocalSpaceEnabled();
+;
 				}
 			}
 		}
@@ -487,7 +499,7 @@ class FHairInterpolationCS : public FGlobalShader
 	class FDynamicGeometry : SHADER_PERMUTATION_INT("PERMUTATION_DYNAMIC_GEOMETRY", 4); /* These is actually 5 DynamicGeometry permutations, but PERMUTATION_DYNAMIC_GEOMETRY==4 is never used (experimental) */
 	class FSimulation : SHADER_PERMUTATION_BOOL("PERMUTATION_SIMULATION");
 	class FSingleGuide : SHADER_PERMUTATION_BOOL("PERMUTATION_USE_SINGLE_GUIDE");
-	class FDeformer : SHADER_PERMUTATION_BOOL("PERMUTATION_DEFORMER");
+	class FDeformer : SHADER_PERMUTATION_INT("PERMUTATION_DEFORMER", 3);
 	class FWaveOps : SHADER_PERMUTATION_BOOL("PERMUTATION_WAVEOPS");
 	using FPermutationDomain = TShaderPermutationDomain<FDynamicGeometry, FSimulation, FSingleGuide, FDeformer, FPointPerCurve, FWaveOps>;
 
@@ -646,7 +658,7 @@ void AddHairStrandsInterpolationPass(
 	{
 		ShaderPrint::SetParameters(GraphBuilder, *ShaderPrintData, Parameters->ShaderDrawParameters);
 	}
-
+	
 	const bool bSupportDynamicMesh = 
 		RenRestRootResources &&
 		RenRestRootResources->GetRootCount() > 0 && 
@@ -655,8 +667,9 @@ void AddHairStrandsInterpolationPass(
 		RenDeformedRootResources->IsValid(MeshLODIndex);
 
 	// Guides
+	// Guide interpolation with dynamic mesh geometry is now support with guide cache. It implicitly assumes that the guide-cache follows correctly the binding surface
 	bool bSupportGlobalInterpolation = false;
-	if (bSupportDynamicMesh && (Instance->Guides.bIsSimulationEnable || Instance->Guides.bHasGlobalInterpolation || Instance->Guides.bIsDeformationEnable)) // No need for Instance->Guides.bHasSimulationCache since it is incompatible with binding
+	if (bSupportDynamicMesh && (Instance->Guides.bIsSimulationEnable || Instance->Guides.bHasGlobalInterpolation || Instance->Guides.bIsDeformationEnable || Instance->Guides.bIsSimulationCacheEnable))
 	{
 		const FHairStrandsLODRestRootResource& Sim_RestLODDatas = *SimRestRootResources->GetLOD(MeshLODIndex);
 		const FHairStrandsLODDeformedRootResource& Sim_DeformedLODDatas = *SimDeformedRootResources->GetLOD(MeshLODIndex);
@@ -718,11 +731,14 @@ void AddHairStrandsInterpolationPass(
 	const bool bSingleGuidePermutation = bUseSingleGuide || GetHairStrandsForceSingleGuideInterpolation();
 	const bool bWaveOps = GRHISupportsWaveOperations && GRHIMinimumWaveSize <= 32 && GRHIMaximumWaveSize >= 32 && FHairInterpolationCS::DoesSupportsWaveOps(InPlatform, DispatchInfo.PointPerCurve) != ERHIFeatureSupport::Unsupported;
 
+	// Deformer type : 0 no deformer, 1 add deformer displacement, 2 overwrite deformed position with the deformer one
+	const int32 DeformerType = !bSupportDeformer ? 0 : GVarHairStrands_AddDeformerStrandsDisplacement ? 1 : 2;
+		
 	FHairInterpolationCS::FPermutationDomain PermutationVector;
 	PermutationVector.Set<FHairInterpolationCS::FDynamicGeometry>(DynamicGeometryType);
 	PermutationVector.Set<FHairInterpolationCS::FSimulation>(bHasLocalDeformation);
 	PermutationVector.Set<FHairInterpolationCS::FSingleGuide>(bSingleGuidePermutation);
-	PermutationVector.Set<FHairInterpolationCS::FDeformer>(bSupportDeformer);
+	PermutationVector.Set<FHairInterpolationCS::FDeformer>(DeformerType);
 	PermutationVector.Set<FHairInterpolationCS::FPointPerCurve>(DispatchInfo.PointPerCurve);
 	PermutationVector.Set<FHairInterpolationCS::FWaveOps>(bWaveOps);
 	TShaderMapRef<FHairInterpolationCS> ComputeShader(ShaderMap, PermutationVector);
@@ -990,7 +1006,8 @@ void AddHairCardsDeformationPass(
 	const FShaderPrintData* ShaderPrintData,
 	FHairGroupInstance* Instance,
 	const int32 HairLODIndex,
-	const int32 MeshLODIndex)
+	const int32 MeshLODIndex,
+	ERHIPipeline CardPositionExternalAccessPipeline)
 {
 	if (!Instance->Cards.IsValid(HairLODIndex))
 		return;
@@ -1096,8 +1113,9 @@ void AddHairCardsDeformationPass(
 		AddCopyBufferPass(GraphBuilder, CardsDeformedPositionBuffer_Prev.Buffer, CardsDeformedPositionBuffer_Curr.Buffer);
 	}
 
+	GraphBuilder.UseExternalAccessMode(CardsDeformedPositionBuffer_Curr.Buffer, ERHIAccess::SRVMask, CardPositionExternalAccessPipeline);
+
 	GraphBuilder.UseExternalAccessMode({
-		CardsDeformedPositionBuffer_Curr.Buffer,
 		CardsDeformedPositionBuffer_Prev.Buffer,
 		CardsDeformedNormalBuffer.Buffer
 	}, ERHIAccess::SRVMask);
@@ -1774,9 +1792,18 @@ FHairGroupPublicData::FVertexFactoryInput InternalComputeHairStrandsVertexInputD
 	bRaytracingGeometry = Instance->Strands.RenRaytracingResource != nullptr && EnumHasAnyFlags(Instance->Strands.ViewRayTracingMask, EHairViewRayTracingMask::RayTracing);
 #endif
 
+	// Scale hair radius based on the max. scaling factor from the instance's transform
+	float InstanceScale = 1.f;
+	if (GVarHairStrands_ScaleHairRadiusByTransform > 0)
+	{
+		const FVector3d S = Instance->LocalToWorld.GetScale3D();
+		InstanceScale = FMath::Max3(S.X, S.Y, S.Z);
+	}
+
 	OutVFInput.Strands.Common.RegisteredIndex = Instance->RegisteredIndex;
 	OutVFInput.Strands.Common.Radius = (GStrandHairWidth > 0 ? GStrandHairWidth : Instance->Strands.Modifier.HairWidth) * 0.5f;
 	OutVFInput.Strands.Common.Radius *= Instance->HairGroupPublicData->GetActiveStrandsRadiusScale();
+	OutVFInput.Strands.Common.Radius *= InstanceScale;
 	OutVFInput.Strands.Common.RootScale = Instance->Strands.Modifier.HairRootScale;
 	OutVFInput.Strands.Common.TipScale = Instance->Strands.Modifier.HairTipScale;
 	OutVFInput.Strands.Common.RaytracingRadiusScale = (GHairRaytracingRadiusScale > 0 ? GHairRaytracingRadiusScale : Instance->Strands.Modifier.HairRaytracingRadiusScale);
@@ -1786,13 +1813,17 @@ FHairGroupPublicData::FVertexFactoryInput InternalComputeHairStrandsVertexInputD
 	OutVFInput.Strands.Common.Flags |= Instance->Strands.Modifier.bScatterSceneLighting ? HAIR_FLAGS_SCATTER_SCENE_LIGHT : 0u;
 	OutVFInput.Strands.Common.Flags |= Instance->Strands.Modifier.bUseStableRasterization ? HAIR_FLAGS_STABLE_RASTER : 0u;
 	OutVFInput.Strands.Common.Flags |= bRaytracingGeometry ? HAIR_FLAGS_RAYTRACING_GEOMETRY : 0u;
-	OutVFInput.Strands.Common.Flags |= Instance->Debug.Proxy->Holdout() ? HAIR_FLAGS_HOLDOUT : 0u;
-	OutVFInput.Strands.Common.Flags |= Instance->Debug.Proxy->CastsContactShadow() ? HAIR_FLAGS_CAST_CONTACT_SHADOW : 0u;
+	OutVFInput.Strands.Common.Flags |= (Instance->Debug.Proxy && Instance->Debug.Proxy->Holdout()) ? HAIR_FLAGS_HOLDOUT : 0u;
+	OutVFInput.Strands.Common.Flags |= (Instance->Debug.Proxy && Instance->Debug.Proxy->CastsContactShadow()) ? HAIR_FLAGS_CAST_CONTACT_SHADOW : 0u;
 	OutVFInput.Strands.Common.RaytracingProceduralSplits = GetHairRaytracingProceduralSplits();
 	OutVFInput.Strands.Common.GroupIndex = Instance->Debug.GroupIndex;
 	OutVFInput.Strands.Common.GroupCount = Instance->Debug.GroupCount;
 	OutVFInput.Strands.Common.bSimulation = (Instance->Guides.bIsSimulationEnable || Instance->Guides.bIsSimulationCacheEnable) ? 1 : 0;
-	OutVFInput.Strands.Common.bSingleGuide = (Instance->Strands.InterpolationResource && (Instance->Strands.InterpolationResource->BulkData.Header.Flags & FHairStrandsInterpolationBulkData::DataFlags_HasSingleGuideData)) ? 1 : 0;
+	OutVFInput.Strands.Common.bSingleGuide = (Instance->Strands.InterpolationResource && (Instance->Strands.InterpolationResource->BulkData.Header.Flags & FHairStrandsInterpolationBulkData::DataFlags_HasSingleGuideData) != 0) ? 1 : 0;
+	OutVFInput.Strands.Common.bCurveRemapping = (Instance->Strands.RestResource && (Instance->Strands.RestResource->BulkData.Header.Flags & FHairStrandsBulkData::DataFlags_HasCurveMapping) != 0) ? 1 : 0;
+	OutVFInput.Strands.Common.bPointRemapping = (Instance->Strands.RestResource && (Instance->Strands.RestResource->BulkData.Header.Flags & FHairStrandsBulkData::DataFlags_HasPointMapping) != 0) ? 1 : 0;
+	OutVFInput.Strands.Common.SourcePointCount = bUseGuideAttributeOffsets ? Instance->Guides.RestResource->GetSourcePointCount() : Instance->Strands.RestResource->GetSourcePointCount();
+	OutVFInput.Strands.Common.SourceCurveCount = bUseGuideAttributeOffsets ? Instance->Guides.RestResource->GetSourceCurveCount() : Instance->Strands.RestResource->GetSourceCurveCount();
 
 	// Add local transform assignement here ...
 

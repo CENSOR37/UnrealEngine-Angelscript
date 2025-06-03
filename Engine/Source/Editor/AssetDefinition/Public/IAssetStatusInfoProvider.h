@@ -2,7 +2,7 @@
 
 #pragma once
 
-#if UE_CONTENTBROWSER_NEW_STYLE
+#include "AssetRegistry/AssetData.h"
 #include "Containers/UnrealString.h"
 
 class UPackage;
@@ -17,5 +17,7 @@ public:
 
 	/** Try to get the filename, return empty otherwise */
 	virtual FString TryGetFilename() const = 0;
+
+	/** Try to get the AssetData, return an empty FAssetData otherwise */
+	virtual FAssetData TryGetAssetData() const = 0;
 };
-#endif

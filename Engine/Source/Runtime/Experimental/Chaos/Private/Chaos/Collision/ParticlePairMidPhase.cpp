@@ -26,6 +26,7 @@ TRACE_DECLARE_INT_COUNTER_EXTERN(ChaosTraceCounter_MidPhase_NumShapePair);
 TRACE_DECLARE_INT_COUNTER_EXTERN(ChaosTraceCounter_MidPhase_NumGeneric);
 
 extern bool Chaos_Collision_NarrowPhase_AABBBoundsCheck;
+extern bool bChaosCCDResetTOIFix;
 
 // Enable for extended stats. Slow but useful for determining counts and relative costs of midphases
 #if 0
@@ -61,6 +62,15 @@ namespace Chaos
 		int32 Chaos_Collision_MidPhase_MaxShapePairs = 100;
 		FAutoConsoleVariableRef CVarChaos_Collision_EnableShapePairs(TEXT("p.Chaos.Collision.EnableShapePairs"), bChaos_Collision_MidPhase_EnableShapePairs, TEXT(""));
 		FAutoConsoleVariableRef CVarChaos_Collision_MaxShapePairs(TEXT("p.Chaos.Collision.MaxShapePairs"), Chaos_Collision_MidPhase_MaxShapePairs, TEXT(""));
+
+		// This should be enabled but it exposes a bug that must be fixed first: collisions with 
+		// invalid particle pointers are being activated causing a crash in CCDUtilities::ApplyCorrections
+		bool bChaosMidPhaseActivateWakingConstraints = true;
+		FAutoConsoleVariableRef CVarChaosMidPhaseActivateWakingConstraints(TEXT("p.Chaos.Bugs.ActivateWakingConstraints"), bChaosMidPhaseActivateWakingConstraints, TEXT(""));
+
+		// See FGenericParticlePairMidPhase::SetConvexOptimizationIsActive
+		bool bChaosMidPhaseModifierConvexOptimizerFix = true;
+		FAutoConsoleVariableRef CVarChaosMidPhaseModifierConvexOptimizerFix(TEXT("p.Chaos.Bugs.MidPhaseModifierConvexOptimizerFix"), bChaosMidPhaseModifierConvexOptimizerFix, TEXT(""));
 
 		extern int32 ChaosOneWayInteractionPairCollisionMode;
 
@@ -480,6 +490,10 @@ namespace Chaos
 			// Constraint may have been previously used with CCD enabled (e.g., a midphase modifier)
 			// so we need to make sure that the CCD flag is disabled
 			Constraint->SetCCDEnabled(false);
+			if (bChaosCCDResetTOIFix)
+			{
+				Constraint->ResetCCDTimeOfImpact();
+			}
 
 			// If the constraint was not used last frame, it needs to be reset, otherwise we will try to reuse
 			if (!bWasUpdatedLastTick || (Constraint->GetManifoldPoints().Num() == 0))
@@ -560,6 +574,10 @@ namespace Chaos
 			check(!Constraint->IsEnabled());
 			Constraint->SetCCDEnabled(true);
 			Constraint->SetCCDSweepEnabled(bEnableCCDSweep);
+			if (bChaosCCDResetTOIFix)
+			{
+				Constraint->ResetCCDTimeOfImpact();
+			}
 		}
 
 		if (!bEnableCCDSweep)
@@ -681,16 +699,25 @@ namespace Chaos
 	{
 		if (Constraint.IsValid() && IsUsedSince(SleepEpoch))
 		{
-			// We need to refresh the epoch so that the constraint state will be used as the previous
-			// state if the pair is still colliding in the next tick. However, we are not in the active 
-			// collisions array so reset the indices.
-			Constraint->GetContainerCookie().LastUsedEpoch = CurrentEpoch;
-			Constraint->GetContainerCookie().ConstraintIndex = INDEX_NONE;
-			Constraint->GetContainerCookie().CCDConstraintIndex = INDEX_NONE;
-			LastUsedEpoch = CurrentEpoch;
+			if (bChaosMidPhaseActivateWakingConstraints)
+			{
+				// Update the epoch and add to the active list
+				Constraint->ConcreteContainer()->GetConstraintAllocator().AddActiveConstraint(Constraint.Get());
+				LastUsedEpoch = Constraint->GetContainerCookie().LastUsedEpoch;
+			}
+			else
+			{
+				// We need to refresh the epoch so that the constraint state will be used as the previous
+				// state if the pair is still colliding in the next tick. However, we are not in the active 
+				// collisions array so reset the indices.
+				Constraint->GetContainerCookie().LastUsedEpoch = CurrentEpoch;
+				Constraint->GetContainerCookie().ConstraintIndex = INDEX_NONE;
+				Constraint->GetContainerCookie().CCDConstraintIndex = INDEX_NONE;
+				LastUsedEpoch = CurrentEpoch;
+			}
 
 			// We have skipped collision detection for this particle because it was asleep, so we need to update the transforms...
-			// NOTE: this relies on the shape world transforms being up-to-date. They are usually updated in Integarte which
+			// NOTE: this relies on the shape world transforms being up-to-date. They are usually updated in Integrate which
 			// is also skipped for sleeping particles, so they must be updated manually when waking partciles (see IslandManager)
 			Constraint->SetShapeWorldTransforms(Shape0->GetLeafWorldTransform(GetParticle0()), Shape1->GetLeafWorldTransform(GetParticle1()));
 		}
@@ -837,6 +864,7 @@ namespace Chaos
 		Flags.bIsSleeping = false;
 		Flags.bIsModified = false;
 		Flags.bIsConvexOptimizationActive = true;
+		Flags.bIsConvexOptimizationUsed = false;
 
 		ResetImpl();
 	}
@@ -1218,6 +1246,40 @@ namespace Chaos
 		NewConstraints.Empty();
 	}
 
+	void FGenericParticlePairMidPhase::SetConvexOptimizationIsActive(bool bSetConvexOptimizationIsActive, TFunctionRef<void(FPBDCollisionConstraint*)> OnDestroyingCollision)
+	{
+		Flags.bIsModified = true;
+		Flags.bIsConvexOptimizationActive = bSetConvexOptimizationIsActive;
+
+		// We need to reset collisions if we enable/disable use of the convex optimizer because we are switching 
+		// to a different set of collision shapes. This is necessary because the "key" used to identify a shape 
+		// would not be unique between the two sets of shapes so we would end up with mismatched collisions in the map.
+		// 
+		// NOTE: Collisions must be removed from the constraint graph before being destroyed. The caller is
+		// responsible for this because we don't know about the graph here (and shouldn't because the solver
+		// may not be using a graph).
+		// @todo(chaos): see if we can clean this up a bit?
+		// 
+		// NOTE: bIsConvexOptimizationActive can be changed in a modifier which gets reset every frame so we
+		// use bIsConvexOptimizationUsed to remember what we actually used rather than just resetting on change.
+		if (CVars::bChaosMidPhaseModifierConvexOptimizerFix)
+		{
+			if (Flags.bIsConvexOptimizationActive != Flags.bIsConvexOptimizationUsed)
+			{
+				// The caller should remove collisions from the graph here
+				for (TMap<uint64, FPBDCollisionConstraintPtr>::ElementType& KVP : Constraints)
+				{
+					FPBDCollisionConstraintPtr& Constraint = KVP.Value;
+					OnDestroyingCollision(Constraint.Get());
+				}
+
+				// NOTE: An assert here would indicate that the OnDestroyingCollisions callback did not 
+				// remove collisions from the constraint graph.
+				Constraints.Reset();
+			}
+		}
+	}
+
 	void FGenericParticlePairMidPhase::BuildDetectorsImpl()
 	{
 		check(Particle0->GetGeometry() != nullptr);
@@ -1248,6 +1310,15 @@ namespace Chaos
 			? ClusteredHandle1->ConvexOptimizer().Get()
 			: nullptr;
 
+		// bIsConvexOptimizationActive can be changed in a modifier which gets reset every frame so we
+		// need to remember what we actually used when generating collisions, so that we know if we
+		// have to destroy those collisions if it changes again (see SetConvexOptimizationIsActive)
+		// NOTE: We don't have to handle the case where bHasConvexOptimizer0 or bHasConvexOptimizer1
+		// changes because we already reset collisions whenever geometry is replaced or rebuilt.
+		const bool bHasConvexOptimizer0 = (ConvexOptimizer0 != nullptr) && ConvexOptimizer0->IsValid();
+		const bool bHasConvexOptimizer1 = (ConvexOptimizer1 != nullptr) && ConvexOptimizer1->IsValid();
+		Flags.bIsConvexOptimizationUsed = (bHasConvexOptimizer0 || bHasConvexOptimizer1);
+
 		// See if we have a BVH for either/both of the particles
 		const Private::FImplicitBVH* BVH0 = nullptr;
 		const Private::FImplicitBVH* BVH1 = nullptr;
@@ -1255,7 +1326,6 @@ namespace Chaos
 		{
 			if (const FImplicitObjectUnion* Union0 = Implicit0->template AsA<FImplicitObjectUnion>())
 			{
-				const bool bHasConvexOptimizer0 = (ConvexOptimizer0 != nullptr) && ConvexOptimizer0->IsValid();
 				if(!bHasConvexOptimizer0)
 				{
 					BVH0 = Union0->GetBVH();
@@ -1263,7 +1333,6 @@ namespace Chaos
 			}
 			if (const FImplicitObjectUnion* Union1 = Implicit1->template AsA<FImplicitObjectUnion>())
 			{
-				const bool bHasConvexOptimizer1 = (ConvexOptimizer1 != nullptr) && ConvexOptimizer1->IsValid();
 				if(!bHasConvexOptimizer1)
 				{
 					BVH1 = Union1->GetBVH();
@@ -1821,11 +1890,17 @@ namespace Chaos
 			// CCD may be temporarily disabled by the user (via a midphase modifier) or because we are moving slowly.
 			Constraint->SetCCDEnabled(Flags.bIsCCDActive);
 			Constraint->SetCCDSweepEnabled(bUseCCDSweep);
+			if (bChaosCCDResetTOIFix)
+			{
+				Constraint->ResetCCDTimeOfImpact();
+			}
 
 			// NOTE: Probe constraints are always active and we run collision detection for them at the end opf the frame
 			bool bIsActive = true;
 
-			if (!Constraint->IsProbe())
+			// We should test the original probe flag, because the modifier could have changed it at this point
+			// Reseting flag will occur only when constraint will be activated.
+			if (!Constraint->BoundsTestFlags.bIsProbe)
 			{
 				if (!bUseCCDSweep)
 				{
@@ -2003,7 +2078,7 @@ namespace Chaos
 		TArray<uint64, TMemStackAllocator<alignof(uint32)>> Pruned;
 		Pruned.Reserve(Constraints.Num());
 
-		for (auto& KVP : Constraints)
+		for (TMap<uint64, FPBDCollisionConstraintPtr>::ElementType& KVP : Constraints)
 		{
 			const uint64 CollisionKey = KVP.Key;
 			FPBDCollisionConstraintPtr& Constraint = KVP.Value;
@@ -2025,14 +2100,22 @@ namespace Chaos
 
 	void FGenericParticlePairMidPhase::WakeCollisionsImpl(const int32 CurrentEpoch)
 	{
-		for (auto& KVP : Constraints)
+		for (TMap<uint64, FPBDCollisionConstraintPtr>::ElementType& KVP : Constraints)
 		{
 			FPBDCollisionConstraintPtr& Constraint = KVP.Value;
 			if (Constraint->GetContainerCookie().LastUsedEpoch >= LastUsedEpoch)
 			{
-				Constraint->GetContainerCookie().LastUsedEpoch = CurrentEpoch;
-				Constraint->GetContainerCookie().ConstraintIndex = INDEX_NONE;
-				Constraint->GetContainerCookie().CCDConstraintIndex = INDEX_NONE;
+				if (bChaosMidPhaseActivateWakingConstraints)
+				{
+					// Update the epoch and add to the active list
+					Constraint->ConcreteContainer()->GetConstraintAllocator().AddActiveConstraint(Constraint.Get());
+				}
+				else
+				{
+					Constraint->GetContainerCookie().LastUsedEpoch = CurrentEpoch;
+					Constraint->GetContainerCookie().ConstraintIndex = INDEX_NONE;
+					Constraint->GetContainerCookie().CCDConstraintIndex = INDEX_NONE;
+				}
 			}
 		}
 	}
@@ -2168,11 +2251,11 @@ namespace Chaos
 		const FRigidTransform3 ShapeWorldTransform1 = FConstGenericParticleHandle(GetParticle1())->GetTransformPQ();
 
 		// Sphere distance culling
-		const FVec3 SphereWorldPos0 = ShapeWorldTransform0.TransformPositionNoScale(Sphere0.GetCenter());
-		const FVec3 SphereWorldPos1 = ShapeWorldTransform1.TransformPositionNoScale(Sphere1.GetCenter());
+		const FVec3 SphereWorldPos0 = ShapeWorldTransform0.TransformPositionNoScale(FVec3(Sphere0.GetCenterf()));
+		const FVec3 SphereWorldPos1 = ShapeWorldTransform1.TransformPositionNoScale(FVec3(Sphere1.GetCenterf()));
 		const FVec3 DR = SphereWorldPos0 - SphereWorldPos1;
 		const FReal DRLenSq = DR.SizeSquared();
-		const FReal CullSeparation = Sphere0.GetRadius() + Sphere1.GetRadius() + CullDistance;
+		const FReal CullSeparation = Sphere0.GetRadiusf() + Sphere1.GetRadiusf() + CullDistance;
 		if (DRLenSq > FMath::Square(CullSeparation))
 		{
 			return 0;
@@ -2228,9 +2311,17 @@ namespace Chaos
 	{
 		if (Constraint.IsValid() && (Constraint->GetContainerCookie().LastUsedEpoch >= LastUsedEpoch))
 		{
-			Constraint->GetContainerCookie().LastUsedEpoch = CurrentEpoch;
-			Constraint->GetContainerCookie().ConstraintIndex = INDEX_NONE;
-			Constraint->GetContainerCookie().CCDConstraintIndex = INDEX_NONE;
+			if (bChaosMidPhaseActivateWakingConstraints)
+			{
+				// Update the epoch and add to the active list
+				Constraint->ConcreteContainer()->GetConstraintAllocator().AddActiveConstraint(Constraint.Get());
+			}
+			else
+			{
+				Constraint->GetContainerCookie().LastUsedEpoch = CurrentEpoch;
+				Constraint->GetContainerCookie().ConstraintIndex = INDEX_NONE;
+				Constraint->GetContainerCookie().CCDConstraintIndex = INDEX_NONE;
+			}
 		}
 	}
 

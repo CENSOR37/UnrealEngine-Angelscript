@@ -5,7 +5,7 @@
 #include "Elements/Columns/TypedElementCompatibilityColumns.h"
 #include "Elements/Columns/TypedElementHiearchyColumns.h"
 #include "Elements/Columns/TypedElementMiscColumns.h"
-#include "Elements/Framework/TypedElementIndexHasher.h"
+#include "Elements/Common/TypedElementMapKey.h"
 #include "Elements/Framework/TypedElementQueryBuilder.h"
 #include "GameFramework/Actor.h"
 
@@ -20,7 +20,7 @@ namespace UE::Editor::DataStorage::Queries::Private
 		TEXT("Mirror parent information for actors to TEDS (only works when set on startup)"));
 };
 
-void UActorParentDataStorageFactory::RegisterQueries(IEditorDataStorageProvider& DataStorage)
+void UActorParentDataStorageFactory::RegisterQueries(UE::Editor::DataStorage::ICoreProvider& DataStorage)
 {
 	if(UE::Editor::DataStorage::Queries::Private::bAddParentColumnToActors)
 	{
@@ -29,8 +29,9 @@ void UActorParentDataStorageFactory::RegisterQueries(IEditorDataStorageProvider&
 	}
 }
 
-void UActorParentDataStorageFactory::RegisterAddParentColumn(IEditorDataStorageProvider& DataStorage) const
+void UActorParentDataStorageFactory::RegisterAddParentColumn(UE::Editor::DataStorage::ICoreProvider& DataStorage) const
 {
+	using namespace UE::Editor::DataStorage;
 	using namespace UE::Editor::DataStorage::Queries;
 	
 	DataStorage.RegisterQuery(
@@ -44,15 +45,15 @@ void UActorParentDataStorageFactory::RegisterAddParentColumn(IEditorDataStorageP
 				{
 					if (AActor* Parent = ActorInstance->GetAttachParentActor())
 					{
-						uint64 IdHash = GenerateIndexHash(Parent);
-						RowHandle ParentRow = Context.FindIndexedRow(IdHash);
+						FMapKeyView IdKey = FMapKeyView(Parent);
+						RowHandle ParentRow = Context.LookupMappedRow(IdKey);
 						if (Context.IsRowAvailable(ParentRow))
 						{
 							Context.AddColumn(Row, FTableRowParentColumn{ .Parent = ParentRow });
 						}
 						else
 						{
-							Context.AddColumn(Row, FUnresolvedTableRowParentColumn{ .ParentIdHash = IdHash });
+							Context.AddColumn(Row, FUnresolvedTableRowParentColumn{ .ParentIdKey = FMapKey(Parent)});
 						}
 					}
 				}
@@ -63,7 +64,7 @@ void UActorParentDataStorageFactory::RegisterAddParentColumn(IEditorDataStorageP
 		.Compile());
 }
 
-void UActorParentDataStorageFactory::RegisterUpdateOrRemoveParentColumn(IEditorDataStorageProvider& DataStorage) const
+void UActorParentDataStorageFactory::RegisterUpdateOrRemoveParentColumn(UE::Editor::DataStorage::ICoreProvider& DataStorage) const
 {
 	using namespace UE::Editor::DataStorage::Queries;
 	
@@ -78,8 +79,8 @@ void UActorParentDataStorageFactory::RegisterUpdateOrRemoveParentColumn(IEditorD
 				{
 					if (AActor* ParentActor = ActorInstance->GetAttachParentActor())
 					{
-						uint64 IdHash = GenerateIndexHash(ParentActor);
-						RowHandle ParentRow = Context.FindIndexedRow(IdHash);
+						FMapKeyView IdKey = FMapKeyView(ParentActor);
+						RowHandle ParentRow = Context.LookupMappedRow(IdKey);
 
 						if (Parent.Parent != ParentRow)
 						{
@@ -90,7 +91,7 @@ void UActorParentDataStorageFactory::RegisterUpdateOrRemoveParentColumn(IEditorD
 							else
 							{
 								Context.RemoveColumns<FTableRowParentColumn>(Row);
-								Context.AddColumn(Row, FUnresolvedTableRowParentColumn{ .ParentIdHash = IdHash });
+								Context.AddColumn(Row, FUnresolvedTableRowParentColumn{ .ParentIdKey = FMapKey(ParentActor)});
 							}
 						}
 						return;

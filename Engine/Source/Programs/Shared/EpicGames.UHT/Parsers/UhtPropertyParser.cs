@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Threading;
@@ -377,11 +378,6 @@ namespace EpicGames.UHT.Parsers
 		protected override string PGetMacroText => "invalid";
 
 		/// <summary>
-		/// Collection of type tokens 
-		/// </summary>
-		public ReadOnlyMemory<UhtToken> TypeTokens { get; set; }
-
-		/// <summary>
 		/// Property settings being parsed
 		/// </summary>
 		public UhtPropertySettings PropertySettings { get; set; }
@@ -390,10 +386,8 @@ namespace EpicGames.UHT.Parsers
 		/// Construct a new property to be resolved
 		/// </summary>
 		/// <param name="propertySettings">Property settings</param>
-		/// <param name="typeTokens">Type tokens</param>
-		public UhtPreResolveProperty(UhtPropertySettings propertySettings, ReadOnlyMemory<UhtToken> typeTokens) : base(propertySettings)
+		public UhtPreResolveProperty(UhtPropertySettings propertySettings) : base(propertySettings)
 		{
-			TypeTokens = typeTokens;
 			PropertySettings = propertySettings;
 		}
 
@@ -440,22 +434,27 @@ namespace EpicGames.UHT.Parsers
 		}
 	}
 
+	internal record struct UhtPropertyCategoryExtraContext(UhtPropertyCategory Category) : IUhtMessageExtraContext
+	{
+		#region IMessageExtraContext implementation
+		/// <inheritdoc/>
+		public IEnumerable<object?>? MessageExtraContext
+		{
+			get
+			{
+				Stack<object?> extraContext = new(1);
+				extraContext.Push(Category.GetHintText());
+				return extraContext;
+			}
+		}
+		#endregion
+	}
+
 	/// <summary>
 	/// Property parser
 	/// </summary>
-	public class UhtPropertyParser : IUhtMessageExtraContext
+	public static class UhtPropertyParser
 	{
-		private UhtPropertyCategory _category = UhtPropertyCategory.Member;
-		private UhtPropertyParseOptions _options;
-
-		// Scratch pad variables used by actions
-		private IUhtTokenReader? _currentTokenReader = null;
-		private List<UhtToken> _currentTypeTokens = new();
-		private int _currentTemplateDepth = 0;
-
-		// Actions/Delegates
-		private readonly UhtTokensUntilDelegate _gatherTypeTokensDelegate;
-
 		private static readonly Dictionary<StringView, UhtLayoutMacroType> s_layoutMacroTypes = new(new[]
 		{
 			UhtLayoutMacroType.Array.MacroNameAndValue(),
@@ -468,14 +467,6 @@ namespace EpicGames.UHT.Parsers
 		});
 
 		/// <summary>
-		/// Construct a new property parser
-		/// </summary>
-		public UhtPropertyParser()
-		{
-			_gatherTypeTokensDelegate = GatherTypeTokens;
-		}
-
-		/// <summary>
 		/// Parse the property
 		/// </summary>
 		/// <param name="topScope">Current parsing scope</param>
@@ -484,7 +475,7 @@ namespace EpicGames.UHT.Parsers
 		/// <param name="category">Property category</param>
 		/// <param name="propertyDelegate">Delegate to be invoked after property has been parsed</param>
 		/// <returns>The property parser</returns>
-		public UhtPropertyParser Parse(UhtParsingScope topScope, EPropertyFlags disallowPropertyFlags, UhtPropertyParseOptions options, UhtPropertyCategory category, UhtPropertyDelegate propertyDelegate)
+		public static void Parse(UhtParsingScope topScope, EPropertyFlags disallowPropertyFlags, UhtPropertyParseOptions options, UhtPropertyCategory category, UhtPropertyDelegate propertyDelegate)
 		{
 			// Initialize the property context
 			using UhtThreadBorrower<UhtPropertySpecifierContext> borrower = new(true);
@@ -501,76 +492,24 @@ namespace EpicGames.UHT.Parsers
 			specifierContext.SeenBlueprintReadOnlySpecifier = false;
 			specifierContext.SeenBlueprintGetterSpecifier = false;
 
-			// Initialize the settings
-			_options = options;
-			_category = category;
-			_currentTokenReader = topScope.TokenReader;
-			_currentTypeTokens = new List<UhtToken>();
-			_currentTemplateDepth = 0;
-
-			using UhtMessageContext tokenContext = new(this);
-			ParseInternal(topScope, specifierContext, propertyDelegate);
-			return this;
+			UhtPropertyCategoryExtraContext extraContext = new(category);
+			using UhtMessageContext tokenContext = new(extraContext);
+			ParseInternal(topScope, options, specifierContext, propertyDelegate);
 		}
-
-		#region IMessageExtraContext implementation
-		/// <inheritdoc/>
-		public IEnumerable<object?>? MessageExtraContext
-		{
-			get
-			{
-				Stack<object?> extraContext = new(1);
-				extraContext.Push(_category.GetHintText());
-				return extraContext;
-			}
-		}
-		#endregion
 
 		/// <summary>
 		/// Resolve the given property.  This method will resolve any immediate property during the parsing phase or 
 		/// resolve any previously parsed property to the final version.
 		/// </summary>
 		/// <param name="resolvePhase">Used to detect if the property is being parsed or resolved</param>
-		/// <param name="data">Character buffer for header file</param>
 		/// <param name="propertySettings">The property settings.</param>
-		/// <param name="typeTokens">The tokens that represent the type</param>
 		/// <returns></returns>
-		public static UhtProperty? ResolveProperty(UhtPropertyResolvePhase resolvePhase, UhtPropertySettings propertySettings, ReadOnlyMemory<char> data, ReadOnlyMemory<UhtToken> typeTokens)
+		private static UhtProperty? ResolveProperty(UhtPropertyResolvePhase resolvePhase, UhtPropertySettings propertySettings)
 		{
-			UhtSession session = propertySettings.Outer.Session;
-			IUhtTokenReader replayReader = UhtTokenReplayReader.GetThreadInstance(propertySettings.Outer, data, typeTokens, UhtTokenType.EndOfType);
-
-			// Loop through the tokens until we find a known property type or the start of a template argument list
-			for (int index = 0; index < typeTokens.Length; ++index)
-			{
-				if (typeTokens.Span[index].IsSymbol())
-				{
-					ReadOnlySpan<char> span = typeTokens.Span[index].Value.Span;
-					if (span.Length == 1 && (span[0] == '<' || span[0] == '>' || span[0] == ','))
-					{
-						break;
-					}
-				}
-				else if (typeTokens.Span[index].IsIdentifier())
-				{
-					UhtToken copy = typeTokens.Span[index];
-					session.Config!.RedirectTypeIdentifier(ref copy);
-					if (session.TryGetPropertyType(copy.Value, out UhtPropertyType propertyType))
-					{
-						if (resolvePhase == UhtPropertyResolvePhase.Resolving || propertyType.Options.HasAnyFlags(UhtPropertyTypeOptions.Immediate))
-						{
-							return ResolvePropertyType(resolvePhase, propertySettings, replayReader, propertyType, typeTokens.Span[index], false);
-						}
-					}
-				}
-			}
-
-			// Try the default processor.  We only use the default processor when trying to resolve something post parsing phase.
-			if (resolvePhase == UhtPropertyResolvePhase.Resolving)
-			{
-				return ResolvePropertyType(resolvePhase, propertySettings, replayReader, session.DefaultPropertyType, new UhtToken(), false);
-			}
-			return null;
+			Debug.Assert(propertySettings.TypeTokens.AllTokens.Length > 0);
+			using UhtTokenReplayReaderBorrower borrowedReader = new(propertySettings.Outer, propertySettings.Outer.HeaderFile.Data.Memory, propertySettings.TypeTokens.AllTokens, UhtTokenType.EndOfType);
+			UhtPropertyResolveArgs args = new(resolvePhase, propertySettings, borrowedReader.Reader);
+			return args.ResolveProperty();
 		}
 
 		private static readonly ThreadLocal<UhtPropertySettings> s_tlsPropertySettings = new(() => { return new UhtPropertySettings(); });
@@ -600,7 +539,7 @@ namespace EpicGames.UHT.Parsers
 				if (type.Children[index] is UhtPreResolveProperty property)
 				{
 					propertySettings.Reset(property, propertyOptions);
-					UhtProperty? resolved = UhtPropertyParser.ResolveProperty(UhtPropertyResolvePhase.Resolving, propertySettings, property.HeaderFile.Data.Memory, property.TypeTokens);
+					UhtProperty? resolved = ResolveProperty(UhtPropertyResolvePhase.Resolving, propertySettings);
 					if (resolved != null)
 					{
 						if (inSymbolTable && resolved != property)
@@ -614,81 +553,15 @@ namespace EpicGames.UHT.Parsers
 		}
 
 		/// <summary>
-		/// Parse a template parameter
+		/// Resolve the given property and finish parsing any postfix settings
 		/// </summary>
-		/// <param name="resolvePhase">Resolution phase</param>
-		/// <param name="parentPropertySettings">Parent property (container) settings</param>
-		/// <param name="paramName">Name of the template parameter</param>
-		/// <param name="tokenReader">Token type</param>
-		/// <returns>Parsed property</returns>
-		public static UhtProperty? ParseTemplateParam(UhtPropertyResolvePhase resolvePhase, UhtPropertySettings parentPropertySettings, StringView paramName, IUhtTokenReader tokenReader)
+		/// <param name="args">Arguments for the resolution process</param>
+		/// <param name="propertyType">Property type used to resolve the property</param>
+		/// <returns>Created property or null if it could not be resolved</returns>
+		/// <exception cref="UhtTokenException"></exception>
+		public static UhtProperty? ResolvePropertyType(UhtPropertyResolveArgs args, UhtPropertyType propertyType)
 		{
-			UhtSession session = parentPropertySettings.Outer.Session;
-
-			// Save the token reader state.  We need this to restore back to the start when invoking the resolve methods.
-			{
-				using UhtThreadBorrower<UhtPropertySpecifierContext> borrower = new(true);
-				UhtPropertySpecifierContext specifierContext = borrower.Instance;
-				specifierContext.Type = parentPropertySettings.Outer;
-				specifierContext.TokenReader = tokenReader;
-				specifierContext.AccessSpecifier = UhtAccessSpecifier.None;
-				specifierContext.MessageSite = tokenReader;
-				specifierContext.PropertySettings.Reset(parentPropertySettings, paramName.ToString(), tokenReader);
-				specifierContext.MetaData = specifierContext.PropertySettings.MetaData;
-				specifierContext.MetaNameIndex = UhtMetaData.IndexNone;
-				specifierContext.SeenEditSpecifier = false;
-				specifierContext.SeenBlueprintWriteSpecifier = false;
-				specifierContext.SeenBlueprintReadOnlySpecifier = false;
-				specifierContext.SeenBlueprintGetterSpecifier = false;
-
-				// Preparse any UPARAM 
-				PreParseTypeInternal(specifierContext, true);
-
-				// Save the state at this point
-				using UhtTokenSaveState saveState = new(tokenReader);
-
-				UhtPropertySettings propertySettings = specifierContext.PropertySettings;
-				UhtPropertyType propertyType = new();
-				while (!tokenReader.IsEOF)
-				{
-					UhtToken token = tokenReader.GetToken();
-
-					if (token.IsSymbol('<') || token.IsSymbol('>') || token.IsSymbol(','))
-					{
-						break;
-					}
-
-					if (!token.IsIdentifier())
-					{
-						continue;
-					}
-
-					UhtToken copy = token;
-					session.Config!.RedirectTypeIdentifier(ref copy);
-					if (session.TryGetPropertyType(copy.Value, out propertyType))
-					{
-						if (resolvePhase == UhtPropertyResolvePhase.Resolving || propertyType.Options.HasAnyFlags(UhtPropertyTypeOptions.Immediate))
-						{
-							saveState.RestoreState();
-							return ResolvePropertyType(resolvePhase, propertySettings, tokenReader, propertyType, token, true);
-						}
-					}
-				}
-
-				// Try the default processor.  We only use the default processor when trying to resolve something post parsing phase.
-				if (resolvePhase == UhtPropertyResolvePhase.Resolving)
-				{
-					saveState.RestoreState();
-					return ResolvePropertyType(resolvePhase, propertySettings, tokenReader, session.DefaultPropertyType, new UhtToken(), true);
-				}
-				return null;
-			}
-		}
-
-		private static UhtProperty? ResolvePropertyType(UhtPropertyResolvePhase resolvePhase,
-			UhtPropertySettings propertySettings, IUhtTokenReader tokenReader, UhtPropertyType propertyType, UhtToken matchedToken, bool isTemplate)
-		{
-			UhtProperty? outProperty = propertyType.Delegate(resolvePhase, propertySettings, tokenReader, matchedToken);
+			UhtProperty? outProperty = propertyType.Delegate(args);
 			if (outProperty == null)
 			{
 				return null;
@@ -697,7 +570,7 @@ namespace EpicGames.UHT.Parsers
 			// If this is a simple type, skip the type
 			if (propertyType.Options.HasAnyFlags(UhtPropertyTypeOptions.Simple))
 			{
-				if (!tokenReader.SkipExpectedType(matchedToken.Value, propertySettings.PropertyCategory == UhtPropertyCategory.Member))
+				if (!args.SkipExpectedType())
 				{
 					return null;
 				}
@@ -711,7 +584,7 @@ namespace EpicGames.UHT.Parsers
 				if (outerClass != null && outerClass.ClassFlags.HasAnyFlags(EClassFlags.Const))
 				{
 					// Eat a 'not quite truthful' const after the type; autogenerated for member variables of const classes.
-					if (tokenReader.TryOptional("const"))
+					if (args.TokenReader.TryOptional("const"))
 					{
 						outProperty.MetaData.Add(UhtNames.NativeConst, "");
 					}
@@ -719,7 +592,7 @@ namespace EpicGames.UHT.Parsers
 			}
 			else
 			{
-				if (tokenReader.TryOptional("const"))
+				if (args.TokenReader.TryOptional("const"))
 				{
 					outProperty.MetaData.Add(UhtNames.NativeConst, "");
 					outProperty.PropertyFlags |= EPropertyFlags.ConstParm;
@@ -727,13 +600,13 @@ namespace EpicGames.UHT.Parsers
 			}
 
 			// Check for unexpected '*'
-			if (tokenReader.TryOptional('*'))
+			if (args.TokenReader.TryOptional('*'))
 			{
-				tokenReader.LogError($"Inappropriate '*' on variable of type '{outProperty.GetUserFacingDecl()}', cannot have an exposed pointer to this type.");
+				args.TokenReader.LogError($"Inappropriate '*' on variable of type '{outProperty.GetUserFacingDecl()}', cannot have an exposed pointer to this type.");
 			}
 
 			// Arrays are passed by reference but are only implicitly so; setting it explicitly could cause a problem with replicated functions
-			if (tokenReader.TryOptional('&'))
+			if (args.TokenReader.TryOptional('&'))
 			{
 				switch (outProperty.PropertyCategory)
 				{
@@ -766,25 +639,25 @@ namespace EpicGames.UHT.Parsers
 				}
 			}
 
-			if (!isTemplate)
+			if (!args.IsTemplate)
 			{
-				if (!tokenReader.IsEOF)
+				if (!args.TokenReader.IsEOF)
 				{
-					throw new UhtTokenException(tokenReader, tokenReader.PeekToken(), "end of type declaration");
+					throw new UhtTokenException(args.TokenReader, args.TokenReader.PeekToken(), "end of type declaration");
 				}
 			}
 			else
 			{
-				ref UhtToken token = ref tokenReader.PeekToken();
+				ref UhtToken token = ref args.TokenReader.PeekToken();
 				if (!token.IsSymbol(',') && !token.IsSymbol('>'))
 				{
-					throw new UhtTokenException(tokenReader, tokenReader.PeekToken(), "end of type declaration");
+					throw new UhtTokenException(args.TokenReader, args.TokenReader.PeekToken(), "end of type declaration");
 				}
 			}
 			return outProperty;
 		}
 
-		private void ParseInternal(UhtParsingScope topScope, UhtPropertySpecifierContext specifierContext, UhtPropertyDelegate propertyDelegate)
+		private static void ParseInternal(UhtParsingScope topScope, UhtPropertyParseOptions options, UhtPropertySpecifierContext specifierContext, UhtPropertyDelegate propertyDelegate)
 		{
 			UhtPropertySettings propertySettings = specifierContext.PropertySettings;
 			IUhtTokenReader tokenReader = topScope.TokenReader;
@@ -815,14 +688,18 @@ namespace EpicGames.UHT.Parsers
 						tokenReader.LogError("UProperties should not be wrapped by WITH_EDITOR, use WITH_EDITORONLY_DATA instead.");
 					}
 				}
-				else if (compilerDirective.HasAnyFlags(UhtCompilerDirective.WithVerseVM))
+				if (compilerDirective.HasAnyFlags(UhtCompilerDirective.WithVerseVM))
 				{
 					propertySettings.DefineScope |= UhtDefineScope.VerseVM;
+				}
+				if (compilerDirective.HasAnyFlags(UhtCompilerDirective.WithTests))
+				{
+					propertySettings.DefineScope |= UhtDefineScope.Tests;
 				}
 			}
 
 			// Parse type information including UPARAM that might appear in template arguments
-			PreParseTypeInternal(specifierContext, false);
+			PreParseType(specifierContext, false);
 
 			// Swallow inline keywords
 			if (propertySettings.PropertyCategory == UhtPropertyCategory.Return)
@@ -836,7 +713,7 @@ namespace EpicGames.UHT.Parsers
 			// Handle MemoryLayout.h macros
 			bool hasWrapperBrackets = false;
 			UhtLayoutMacroType layoutMacroType = UhtLayoutMacroType.None;
-			if (_options.HasAnyFlags(UhtPropertyParseOptions.ParseLayoutMacro))
+			if (options.HasAnyFlags(UhtPropertyParseOptions.ParseLayoutMacro))
 			{
 				ref UhtToken layoutToken = ref tokenReader.PeekToken();
 				if (layoutToken.IsIdentifier())
@@ -868,10 +745,10 @@ namespace EpicGames.UHT.Parsers
 			tokenReader.Optional("mutable");
 
 			// Gather the type tokens and possibly the property name.
-			tokenReader.While(_gatherTypeTokensDelegate);
+			UhtTypeTokens typeTokens = UhtTypeTokens.Gather(tokenReader);
 
 			// Verify we at least have one type
-			if (_currentTypeTokens.Count < 1)
+			if (typeTokens.AllTokens.Length < 1)
 			{
 				throw new UhtException(tokenReader, $"{propertySettings.PropertyCategory.GetHintText()}: Missing variable type or name");
 			}
@@ -889,7 +766,7 @@ namespace EpicGames.UHT.Parsers
 				tokenReader.LogError($"Specified type modifiers not allowed here '{String.Join(" | ", extraFlags.ToStringList())}'");
 			}
 
-			if (_options.HasAnyFlags(UhtPropertyParseOptions.AddModuleRelativePath))
+			if (options.HasAnyFlags(UhtPropertyParseOptions.AddModuleRelativePath))
 			{
 				UhtParsingScope.AddModuleRelativePathToMetaData(propertySettings.MetaData, topScope.HeaderFile);
 			}
@@ -921,53 +798,31 @@ namespace EpicGames.UHT.Parsers
 					tokenReader.Require(')');
 				}
 
-				Finalize(topScope, specifierContext, ref nameToken, new ReadOnlyMemory<UhtToken>(_currentTypeTokens.ToArray()), layoutMacroType, propertyDelegate);
+				Finalize(topScope, options, specifierContext, ref nameToken, typeTokens, layoutMacroType, propertyDelegate);
 			}
-			else if (_options.HasAnyFlags(UhtPropertyParseOptions.List))
+			else if (options.HasAnyFlags(UhtPropertyParseOptions.List))
 			{
-				// Extract the property name from the types
-				if (_currentTypeTokens.Count < 2 || !_currentTypeTokens[^1].IsIdentifier())
-				{
-					throw new UhtException(tokenReader, $"{propertySettings.PropertyCategory.GetHintText()}: Expected name");
-				}
-				UhtToken nameToken = _currentTypeTokens[^1];
-				_currentTypeTokens.RemoveAt(_currentTypeTokens.Count - 1);
+				UhtToken nameToken = typeTokens.ExtractTrailingIdentifier(tokenReader, propertySettings);
 				CheckForOptionalParts(tokenReader, propertySettings, ref nameToken);
 
-				ReadOnlyMemory<UhtToken> typeTokens = new(_currentTypeTokens.ToArray());
+				Finalize(topScope, options, specifierContext, ref nameToken, typeTokens, layoutMacroType, propertyDelegate);
 
-				while (true)
+				// Check for unsupported comma delimited properties
+				if (tokenReader.TryOptional(','))
 				{
-					UhtProperty _ = Finalize(topScope, specifierContext, ref nameToken, typeTokens, layoutMacroType, propertyDelegate);
-
-					// If we have reached the end
-					if (!tokenReader.TryOptional(','))
-					{
-						break;
-					}
-
-					// While we could continue parsing, the old UHT would flag this as an error.
-					throw new UhtException(tokenReader, $"Comma delimited properties cannot be converted");
-
-					// we'll need any metadata tags we parsed later on when we call ConvertEOLCommentToTooltip() so the tags aren't clobbered
-					//SpecifierContext.PropertySettings.MetaData = Property.MetaData.Clone();
-					//SpecifierContext.PropertySettings.ResetTrailingSettings();
-
-					// Get the next property name
-					//NameToken = tokenReader.GetIdentifier();
-					//CheckForOptionalParts(SpecifierContext.PropertySettings, ref NameToken);
+					throw new UhtException(tokenReader, $"Comma delimited properties are not supported");
 				}
 			}
-			else if (_options.HasAnyFlags(UhtPropertyParseOptions.CommaSeparatedName))
+			else if (options.HasAnyFlags(UhtPropertyParseOptions.CommaSeparatedName))
 			{
 				tokenReader.Require(',');
 				UhtToken nameToken = tokenReader.GetIdentifier();
 				CheckForOptionalParts(tokenReader, propertySettings, ref nameToken);
-				Finalize(topScope, specifierContext, ref nameToken, new ReadOnlyMemory<UhtToken>(_currentTypeTokens.ToArray()), layoutMacroType, propertyDelegate);
+				Finalize(topScope, options, specifierContext, ref nameToken, typeTokens, layoutMacroType, propertyDelegate);
 			}
-			else if (_options.HasAnyFlags(UhtPropertyParseOptions.FunctionNameIncluded))
+			else if (options.HasAnyFlags(UhtPropertyParseOptions.FunctionNameIncluded))
 			{
-				UhtToken nameToken = _currentTypeTokens[^1];
+				UhtToken nameToken = typeTokens.AllTokens.Span[^1];
 				nameToken.Value = new StringView("Function");
 				if (CheckForOptionalParts(tokenReader, propertySettings, ref nameToken))
 				{
@@ -975,31 +830,21 @@ namespace EpicGames.UHT.Parsers
 				}
 				else
 				{
-					if (_currentTypeTokens.Count < 2 || !_currentTypeTokens[^1].IsIdentifier())
-					{
-						throw new UhtException(tokenReader, $"{propertySettings.PropertyCategory.GetHintText()}: Expected name");
-					}
-					nameToken = _currentTypeTokens[^1];
-					_currentTypeTokens.RemoveAt(_currentTypeTokens.Count - 1);
+					nameToken = typeTokens.ExtractTrailingIdentifier(tokenReader, propertySettings);
 				}
-				Finalize(topScope, specifierContext, ref nameToken, new ReadOnlyMemory<UhtToken>(_currentTypeTokens.ToArray()), layoutMacroType, propertyDelegate);
+				Finalize(topScope, options, specifierContext, ref nameToken, typeTokens, layoutMacroType, propertyDelegate);
 			}
-			else if (_options.HasAnyFlags(UhtPropertyParseOptions.NameIncluded))
+			else if (options.HasAnyFlags(UhtPropertyParseOptions.NameIncluded))
 			{
-				if (_currentTypeTokens.Count < 2 || !_currentTypeTokens[^1].IsIdentifier())
-				{
-					throw new UhtException(tokenReader, $"{propertySettings.PropertyCategory.GetHintText()}: Expected name");
-				}
-				UhtToken nameToken = _currentTypeTokens[^1];
-				_currentTypeTokens.RemoveAt(_currentTypeTokens.Count - 1);
+				UhtToken nameToken = typeTokens.ExtractTrailingIdentifier(tokenReader, propertySettings);
 				CheckForOptionalParts(tokenReader, propertySettings, ref nameToken);
-				Finalize(topScope, specifierContext, ref nameToken, new ReadOnlyMemory<UhtToken>(_currentTypeTokens.ToArray()), layoutMacroType, propertyDelegate);
+				Finalize(topScope, options, specifierContext, ref nameToken, typeTokens, layoutMacroType, propertyDelegate);
 			}
 			else
 			{
 				UhtToken nameToken = new();
 				CheckForOptionalParts(tokenReader, propertySettings, ref nameToken);
-				Finalize(topScope, specifierContext, ref nameToken, new ReadOnlyMemory<UhtToken>(_currentTypeTokens.ToArray()), layoutMacroType, propertyDelegate);
+				Finalize(topScope, options, specifierContext, ref nameToken, typeTokens, layoutMacroType, propertyDelegate);
 			}
 		}
 
@@ -1010,7 +855,7 @@ namespace EpicGames.UHT.Parsers
 		/// <param name="isTemplateArgument">If true, this is part of a template argument</param>
 		/// <exception cref="UhtIceException"></exception>
 		/// <exception cref="UhtException"></exception>
-		private static void PreParseTypeInternal(UhtPropertySpecifierContext specifierContext, bool isTemplateArgument)
+		public static void PreParseType(UhtPropertySpecifierContext specifierContext, bool isTemplateArgument)
 		{
 			UhtPropertySettings propertySettings = specifierContext.PropertySettings;
 			IUhtTokenReader tokenReader = specifierContext.TokenReader;
@@ -1099,22 +944,24 @@ namespace EpicGames.UHT.Parsers
 		/// Finish creating the property
 		/// </summary>
 		/// <param name="topScope">Top most scope being parsed</param>
+		/// <param name="options">Parsing options</param>
 		/// <param name="specifierContext">Context of the property being parsed</param>
 		/// <param name="nameToken">The name of the property</param>
 		/// <param name="typeTokens">Series of tokens that represent the type</param>
 		/// <param name="layoutMacroType">Optional layout macro type being parsed</param>
 		/// <param name="propertyDelegate">Delegate to invoke when processing has been completed</param>
 		/// <returns>The newly created property.  During the parsing phase, this will often be a temporary property if the type references engine types.</returns>
-		private UhtProperty Finalize(UhtParsingScope topScope, UhtPropertySpecifierContext specifierContext, ref UhtToken nameToken, 
-			ReadOnlyMemory<UhtToken> typeTokens, UhtLayoutMacroType layoutMacroType, UhtPropertyDelegate propertyDelegate)
+		private static UhtProperty Finalize(UhtParsingScope topScope, UhtPropertyParseOptions options, UhtPropertySpecifierContext specifierContext, ref UhtToken nameToken,
+			UhtTypeTokens typeTokens, UhtLayoutMacroType layoutMacroType, UhtPropertyDelegate propertyDelegate)
 		{
 			UhtPropertySettings propertySettings = specifierContext.PropertySettings;
+			propertySettings.TypeTokens = new(typeTokens, 0);
 			IUhtTokenReader tokenReader = specifierContext.TokenReader;
 
 			propertySettings.SourceName = propertySettings.PropertyCategory == UhtPropertyCategory.Return ? "ReturnValue" : nameToken.Value.ToString();
 
 			// Try to resolve the property using any immediate mode property types
-			UhtProperty newProperty = ResolveProperty(UhtPropertyResolvePhase.Parsing, propertySettings, propertySettings.Outer.HeaderFile.Data.Memory, typeTokens) ?? new UhtPreResolveProperty(propertySettings, typeTokens);
+			UhtProperty newProperty = ResolveProperty(UhtPropertyResolvePhase.Parsing, propertySettings) ?? new UhtPreResolveProperty(propertySettings);
 
 			// Force the category in non-engine projects
 			if (newProperty.PropertyCategory == UhtPropertyCategory.Member)
@@ -1192,7 +1039,7 @@ namespace EpicGames.UHT.Parsers
 			propertyDelegate(topScope, newProperty, ref nameToken, layoutMacroType);
 
 			// Void properties don't get added when they are the return value
-			if (newProperty.PropertyCategory != UhtPropertyCategory.Return || !_options.HasAnyFlags(UhtPropertyParseOptions.DontAddReturn))
+			if (newProperty.PropertyCategory != UhtPropertyCategory.Return || !options.HasAnyFlags(UhtPropertyParseOptions.DontAddReturn))
 			{
 				topScope.ScopeType.AddChild(newProperty);
 			}
@@ -1236,30 +1083,6 @@ namespace EpicGames.UHT.Parsers
 				throw new UhtException(tokenReader, $"{propertySettings.PropertyCategory.GetHintText()} {nameToken.Value}: Missing array dimensions or terminating '{terminator}'");
 			}
 		}
-
-		private bool GatherTypeTokens(ref UhtToken token)
-		{
-			if (_currentTemplateDepth == 0 && token.IsSymbol() && (token.IsValue(',') || token.IsValue('(') || token.IsValue(')') || 
-				token.IsValue(';') || token.IsValue('[') || token.IsValue(':') || token.IsValue('=') || token.IsValue('{')))
-			{
-				return false;
-			}
-
-			_currentTypeTokens.Add(token);
-			if (token.IsSymbol('<'))
-			{
-				++_currentTemplateDepth;
-			}
-			else if (token.IsSymbol('>'))
-			{
-				if (_currentTemplateDepth == 0)
-				{
-					throw new UhtTokenException(_currentTokenReader!, token, "',' or ')'");
-				}
-				--_currentTemplateDepth;
-			}
-			return true;
-		}
 	}
 
 	[UnrealHeaderTool]
@@ -1273,7 +1096,7 @@ namespace EpicGames.UHT.Parsers
 		private static UhtParseResult UPROPERTYKeyword(UhtParsingScope topScope, UhtParsingScope actionScope, ref UhtToken token)
 		{
 			UhtPropertyParseOptions options = UhtPropertyParseOptions.ParseLayoutMacro | UhtPropertyParseOptions.List | UhtPropertyParseOptions.AddModuleRelativePath;
-			topScope.HeaderParser.GetCachedPropertyParser().Parse(topScope, EPropertyFlags.ParmFlags, options, UhtPropertyCategory.Member, s_propertyDelegate);
+			UhtPropertyParser.Parse(topScope, EPropertyFlags.ParmFlags, options, UhtPropertyCategory.Member, s_propertyDelegate);
 			topScope.TokenReader.Require(';');
 
 			// C++ UHT TODO - Skip any extra ';'.  This can be removed if we remove UhtHeaderfileParser.ParserStatement generating errors
@@ -1310,15 +1133,83 @@ namespace EpicGames.UHT.Parsers
 	}
 
 	[UnrealHeaderTool]
+	static class UhtVerseTypeParser
+	{
+		[UhtPropertyType(Keyword = "TVal", Options = UhtPropertyTypeOptions.Immediate)]
+		[SuppressMessage("CodeQuality", "IDE0051:Remove unused private members", Justification = "Attribute accessed method")]
+		[SuppressMessage("Style", "IDE0060:Remove unused parameter", Justification = "Attribute accessed method")]
+		private static UhtProperty? TValType(UhtPropertyResolveArgs args)
+		{
+			if (!args.SkipExpectedType())
+			{
+				return null;
+			}
+
+			args.PropertySettings.PropertyExportFlags |= UhtPropertyExportFlags.TVal;
+			args.TokenReader.Require('<');
+			UhtProperty? inner = args.ParseWrappedType();
+			if (inner == null)
+			{
+				return null;
+			}
+			args.TokenReader.Require('>');
+			return inner;
+		}
+
+		[UhtPropertyType(Keyword = "verse::TPtr", Options = UhtPropertyTypeOptions.Immediate)]
+		[SuppressMessage("CodeQuality", "IDE0051:Remove unused private members", Justification = "Attribute accessed method")]
+		[SuppressMessage("Style", "IDE0060:Remove unused parameter", Justification = "Attribute accessed method")]
+		private static UhtProperty? VerseTPtrType(UhtPropertyResolveArgs args)
+		{
+			if (!args.SkipExpectedType())
+			{
+				return null;
+			}
+
+			args.PropertySettings.PropertyExportFlags |= UhtPropertyExportFlags.TPtr;
+			args.TokenReader.Require('<');
+			UhtProperty? inner = args.ParseWrappedType();
+			if (inner == null)
+			{
+				return null;
+			}
+			args.TokenReader.Require('>');
+			return inner;
+		}
+
+		[UhtPropertyType(Keyword = "TVerseTask", Options = UhtPropertyTypeOptions.Immediate)]
+		[SuppressMessage("CodeQuality", "IDE0051:Remove unused private members", Justification = "Attribute accessed method")]
+		[SuppressMessage("Style", "IDE0060:Remove unused parameter", Justification = "Attribute accessed method")]
+		private static UhtProperty? VerseTaskType(UhtPropertyResolveArgs args)
+		{
+			if (!args.SkipExpectedType())
+			{
+				return null;
+			}
+
+			args.PropertySettings.PropertyExportFlags |= UhtPropertyExportFlags.TVerseTask;
+			args.TokenReader.Require('<');
+			UhtProperty? inner = args.ParseWrappedType();
+			if (inner == null)
+			{
+				return null;
+			}
+			args.TokenReader.Require('>');
+			return inner;
+		}
+	}
+
+	[UnrealHeaderTool]
 	static class UhtDefaultPropertyParser
 	{
 		[UhtPropertyType(Options = UhtPropertyTypeOptions.Default)]
 		[SuppressMessage("CodeQuality", "IDE0051:Remove unused private members", Justification = "Attribute accessed method")]
 		[SuppressMessage("Style", "IDE0060:Remove unused parameter", Justification = "Attribute accessed method")]
-		private static UhtProperty? DefaultProperty(UhtPropertyResolvePhase resolvePhase, UhtPropertySettings propertySettings, IUhtTokenReader tokenReader, UhtToken matchedToken)
+		private static UhtProperty? DefaultProperty(UhtPropertyResolveArgs args)
 		{
 			UhtProperty? property;
-			UhtSession session = propertySettings.Outer.Session;
+			UhtPropertySettings propertySettings = args.PropertySettings;
+			IUhtTokenReader tokenReader = args.TokenReader;
 			int typeStartPos = tokenReader.PeekToken().InputStartPos;
 
 			bool gotConst = tokenReader.TryOptional("const");
@@ -1396,8 +1287,8 @@ namespace EpicGames.UHT.Parsers
 				tokenReader.Require('*');
 
 				// Optionally emit messages about native pointer members and swallow trailing 'const' after pointer properties
-				UhtObjectPropertyBase.ConditionalLogPointerUsage(propertySettings, session.Config!.EngineNativePointerMemberBehavior,
-					session.Config!.EnginePluginNativePointerMemberBehavior, session.Config!.NonEngineNativePointerMemberBehavior, "Native pointer", tokenReader, typeStartPos, "TObjectPtr");
+				args.ConditionalLogPointerUsage(args.Config.EngineNativePointerMemberBehavior, args.Config.EnginePluginNativePointerMemberBehavior,
+					args.Config.NonEngineNativePointerMemberBehavior, "Native pointer", typeStartPos, "TObjectPtr");
 
 				if (propertySettings.PropertyCategory == UhtPropertyCategory.Member)
 				{
@@ -1410,14 +1301,13 @@ namespace EpicGames.UHT.Parsers
 				{
 					property = new UhtInterfaceProperty(propertySettings, classObj);
 				}
-				else if (classObj.IsChildOf(session.UClass))
+				else if (classObj.IsChildOf(args.Session.UClass))
 				{
-					// UObject here specifies that there is no limiter
-					property = new UhtClassProperty(propertySettings, classObj, session.UObject);
+					property = new UhtClassProperty(propertySettings, UhtObjectCppForm.NativeClass, classObj);
 				}
 				else
 				{
-					property = new UhtObjectProperty(propertySettings, classObj);
+					property = new UhtObjectProperty(propertySettings, UhtObjectCppForm.NativeObject, classObj);
 				}
 			}
 			else

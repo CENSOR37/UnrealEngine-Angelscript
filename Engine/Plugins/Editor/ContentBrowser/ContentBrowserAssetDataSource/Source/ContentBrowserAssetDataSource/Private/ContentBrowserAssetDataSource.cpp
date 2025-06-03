@@ -11,7 +11,8 @@
 #include "AssetViewUtils.h"
 #include "CollectionManagerModule.h"
 #include "ContentBrowserAssetDataPayload.h"
-#include "ICollectionManager.h"
+#include "ContentBrowserUtils.h"
+#include "ICollectionContainer.h"
 #include "AssetViewUtils.h"
 #include "ContentBrowserItemPath.h"
 #include "UObject/GCObjectScopeGuard.h"
@@ -34,6 +35,7 @@
 #include "ContentBrowserMenuContexts.h"
 #include "Misc/Paths.h"
 #include "Widgets/Input/SButton.h"
+#include "SActionButton.h"
 #include "Subsystems/ImportSubsystem.h"
 #include "Widgets/Images/SImage.h"
 #include "Tasks/Task.h"
@@ -42,9 +44,6 @@
 #include "ToolMenuSection.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
-#if UE_CONTENTBROWSER_NEW_STYLE
-#include "SActionButton.h"
-#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ContentBrowserAssetDataSource)
 
@@ -88,9 +87,9 @@ enum class EContentBrowserFolderAttributes : uint8
 	HasAssets = 1 << 1,
 
 	/**
-	 * This folder has public content that will appear in the Content Browser view.
+	 * This folder has visible public content that will appear in the Content Browser view.
 	 */
-	HasPublicContent = 1 << 2,
+	HasVisiblePublicContent = 1 << 2,
 
 	/**
 	 * This folder has source (uncooked) content that will appear in the Content Browser view.
@@ -127,8 +126,8 @@ FStringBuilderBase& operator<<(FStringBuilderBase& Builder, EContentBrowserFolde
 			case EContentBrowserFolderAttributes::HasAssets:
 				Builder << TEXTVIEW("HasAssets");
 				break;
-			case EContentBrowserFolderAttributes::HasPublicContent:
-				Builder << TEXTVIEW("HasPublicContent");
+			case EContentBrowserFolderAttributes::HasVisiblePublicContent:
+				Builder << TEXTVIEW("HasVisiblePublicContent");
 				break;
 			case EContentBrowserFolderAttributes::HasSourceContent:
 				Builder << TEXTVIEW("HasSourceContent");
@@ -344,7 +343,10 @@ void UContentBrowserAssetDataSource::Shutdown()
 
 bool UContentBrowserAssetDataSource::PopulateAssetFilterInputParams(FAssetFilterInputParams& Params, UContentBrowserDataSource* DataSource, IAssetRegistry* InAssetRegistry, const FContentBrowserDataFilter& InFilter, FContentBrowserDataCompiledFilter& OutCompiledFilter, ICollectionManager* CollectionManager, FAssetDataSourceFilterCache* InFilterCache)
 {
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	Params.CollectionManager = CollectionManager;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
 	Params.AssetFilterCache = InFilterCache;
 
 	Params.bIncludeFolders = EnumHasAnyFlags(InFilter.ItemTypeFilter, EContentBrowserItemTypeFilter::IncludeFolders);
@@ -365,11 +367,6 @@ bool UContentBrowserAssetDataSource::PopulateAssetFilterInputParams(FAssetFilter
 	}
 
 	Params.CollectionFilter = InFilter.ExtraFilters.FindFilter<FContentBrowserDataCollectionFilter>();
-	// If no CollectionManager is given, but there is a collection filter, there will be no results
-	if (!CollectionManager && Params.CollectionFilter)
-	{
-		return false;
-	}
 
 	Params.ObjectFilter = InFilter.ExtraFilters.FindFilter<FContentBrowserDataObjectFilter>();
 	Params.PackageFilter = InFilter.ExtraFilters.FindFilter<FContentBrowserDataPackageFilter>();
@@ -553,7 +550,7 @@ bool UContentBrowserAssetDataSource::CreatePathFilter(FAssetFilterInputParams& P
 	return true;
 }
 
-bool UContentBrowserAssetDataSource::CreateAssetFilter(FAssetFilterInputParams& Params, FName InPath, const FContentBrowserDataFilter& InFilter, FContentBrowserDataCompiledFilter& OutCompiledFilter, FSubPathEnumerationFunc* GetSubPackagePathsFunc)
+bool UContentBrowserAssetDataSource::CreateAssetFilter(FAssetFilterInputParams& Params, FName InPath, const FContentBrowserDataFilter& InFilter, FContentBrowserDataCompiledFilter& OutCompiledFilter, FSubPathEnumerationFunc* GetSubPackagePathsFunc, FCollectionEnumerationFunc* GetCollectionObjectPathsFunc)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UContentBrowserAssetDataSource::CreateAssetFilter);
 
@@ -637,7 +634,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			if (Params.CollectionFilter)
 			{
 				TArray<FSoftObjectPath> ObjectPathsForCollections;
-				if (GetObjectPathsForCollections(Params.CollectionManager, Params.CollectionFilter->SelectedCollections, Params.CollectionFilter->bIncludeChildCollections, ObjectPathsForCollections) && ObjectPathsForCollections.Num() == 0)
+				if (GetObjectPathsForCollections(Params.CollectionFilter->Collections, Params.CollectionFilter->bIncludeChildCollections, GetCollectionObjectPathsFunc, ObjectPathsForCollections) &&
+					ObjectPathsForCollections.Num() == 0)
 				{
 					// If we had collections but they contained no objects then we can bail as nothing will pass the filter
 					return false;
@@ -1271,7 +1269,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			if (Params.CollectionFilter)
 			{
 				TArray<FSoftObjectPath> ObjectPathsForCollections;
-				if (GetObjectPathsForCollections(Params.CollectionManager, Params.CollectionFilter->SelectedCollections, Params.CollectionFilter->bIncludeChildCollections, ObjectPathsForCollections) && ObjectPathsForCollections.Num() == 0)
+				if (GetObjectPathsForCollections(Params.CollectionFilter->Collections, Params.CollectionFilter->bIncludeChildCollections, nullptr, ObjectPathsForCollections) &&
+					ObjectPathsForCollections.Num() == 0)
 				{
 					// If we had collections but they contained no objects then we can bail as nothing will pass the filter
 					return false;
@@ -2057,9 +2056,10 @@ void UContentBrowserAssetDataSource::EnumerateItemsMatchingFilter(const FContent
 		if (const FContentBrowserCompiledUnsupportedAssetDataFilter* UnsupportedAssetDataFilter = FilterList->FindFilter<FContentBrowserCompiledUnsupportedAssetDataFilter>())
 		{
 			const TSharedPtr<FPathPermissionList>& ShowPrivateContentPermissionList = IContentBrowserSingleton::Get().GetShowPrivateContentPermissionList();
+			const TSharedPtr<FPathPermissionList>& ShowEpicInternalContentPermissionList = IContentBrowserSingleton::Get().GetShowEpicInternalContentPermissionList();
 
 			// Using the show unsupported asset filter
-			AssetRegistry->EnumerateAssets(UnsupportedAssetDataFilter->InclusiveFilter, [this, &InSink, &AssetDataFilter, UnsupportedAssetDataFilter, &ShowPrivateContentPermissionList](const FAssetData& AssetData)
+			AssetRegistry->EnumerateAssets(UnsupportedAssetDataFilter->InclusiveFilter, [this, &InSink, &AssetDataFilter, UnsupportedAssetDataFilter, &ShowPrivateContentPermissionList, &ShowEpicInternalContentPermissionList](const FAssetData& AssetData)
 			{
 				if (ContentBrowserAssetData::IsPrimaryAsset(AssetData) && AssetData.GetOptionalOuterPathName().IsNone())
 				{
@@ -2067,9 +2067,19 @@ void UContentBrowserAssetDataSource::EnumerateItemsMatchingFilter(const FContent
 					if (bPassesExclusiveFilter)
 					{
 						// Exclude private assets that do not pass ShowPrivateContentPermissionList
-						if (AssetData.HasAnyPackageFlags(PKG_NotExternallyReferenceable))
+						if (AssetData.GetAssetAccessSpecifier() == EAssetAccessSpecifier::Private)
 						{
 							if (!ShowPrivateContentPermissionList->PassesStartsWithFilter(FNameBuilder(AssetData.PackageName)))
+							{
+								return true;
+							}
+						}
+
+						// Exclude Epic internal assets that do not pass ShowEpicInternalContentPermissionList or ShowPrivateContentPermissionList
+						if (AssetData.GetAssetAccessSpecifier() == EAssetAccessSpecifier::EpicInternal)
+						{
+							FNameBuilder PackageNameBuilder(AssetData.PackageName);
+							if (!(ShowEpicInternalContentPermissionList->PassesStartsWithFilter(PackageNameBuilder) || ShowPrivateContentPermissionList->PassesStartsWithFilter(PackageNameBuilder)))
 							{
 								return true;
 							}
@@ -2314,11 +2324,11 @@ bool UContentBrowserAssetDataSource::PrioritizeSearchPath(const FName InPath)
 	return true;
 }
 
-bool UContentBrowserAssetDataSource::IsFolderVisible(const FName InPath, const EContentBrowserIsFolderVisibleFlags InFlags, TOptional<FContentBrowserFolderContentsFilter> InContentsFilter)
+bool UContentBrowserAssetDataSource::IsFolderVisible(const FName InPath, const EContentBrowserIsFolderVisibleFlags InFlags, const FContentBrowserFolderContentsFilter& InContentsFilter)
 {
 	const TSharedPtr<FPathPermissionList>& ShowPrivateContentPermissionList = IContentBrowserSingleton::Get().GetShowPrivateContentPermissionList();
 
-	auto IsInternalFolderVisible = [this, InContentsFilter, &ShowPrivateContentPermissionList](FName InternalFolderPath) {
+	auto IsInternalFolderVisible = [this, &InContentsFilter, &ShowPrivateContentPermissionList](FName InternalFolderPath) {
 		const EContentBrowserFolderAttributes FolderAttributes = GetAssetFolderAttributes(InternalFolderPath);
 		if (EnumHasAnyFlags(FolderAttributes, EContentBrowserFolderAttributes::AlwaysVisible))
 		{
@@ -2328,7 +2338,7 @@ bool UContentBrowserAssetDataSource::IsFolderVisible(const FName InPath, const E
 		// Hide folders that only contain cooked private content
 		if (EnumHasAnyFlags(FolderAttributes, EContentBrowserFolderAttributes::HasAssets | EContentBrowserFolderAttributes::HasRedirectors))
 		{
-			if (!EnumHasAnyFlags(FolderAttributes, EContentBrowserFolderAttributes::HasPublicContent))
+			if (!EnumHasAnyFlags(FolderAttributes, EContentBrowserFolderAttributes::HasVisiblePublicContent))
 			{
 				FNameBuilder InternalFolderPathBuilder(InternalFolderPath);
 				if (!ShowPrivateContentPermissionList->PassesStartsWithFilter(InternalFolderPathBuilder))
@@ -2338,22 +2348,22 @@ bool UContentBrowserAssetDataSource::IsFolderVisible(const FName InPath, const E
 			}
 		}
 
-		if (InContentsFilter.IsSet())
+		if (EnumHasAnyFlags(InContentsFilter.ItemCategoryFilter, EContentBrowserItemCategoryFilter::IncludeAssets)
+			&& EnumHasAnyFlags(FolderAttributes, EContentBrowserFolderAttributes::HasAssets))
 		{
-			if (EnumHasAnyFlags(InContentsFilter->ItemCategoryFilter, EContentBrowserItemCategoryFilter::IncludeAssets)
-				&& EnumHasAnyFlags(FolderAttributes, EContentBrowserFolderAttributes::HasAssets))
-			{
-				return true;
-			}
-			if (EnumHasAnyFlags(InContentsFilter->ItemCategoryFilter, EContentBrowserItemCategoryFilter::IncludeRedirectors)
-				&& EnumHasAnyFlags(FolderAttributes, EContentBrowserFolderAttributes::HasRedirectors))
-			{
-				return true;
-			}
-			return false;
+			return true;
 		}
-
-		return true;
+		if (EnumHasAnyFlags(InContentsFilter.ItemCategoryFilter, EContentBrowserItemCategoryFilter::IncludeRedirectors)
+			&& EnumHasAnyFlags(FolderAttributes, EContentBrowserFolderAttributes::HasRedirectors))
+		{
+			return true;
+		}
+		if (InContentsFilter.HideFolderIfEmptyFilter)
+		{
+			FNameBuilder InternalFolderPathBuilder(InternalFolderPath);
+			return !HideFolderIfEmpty(*InContentsFilter.HideFolderIfEmptyFilter, InternalFolderPath, InternalFolderPathBuilder);
+		}
+		return false;
 	};
 
 	FName ConvertedPath;
@@ -2404,7 +2414,7 @@ bool UContentBrowserAssetDataSource::CanCreateFolder(const FName InPath, FText* 
 	return ContentBrowserAssetData::CanModifyPath(AssetTools, InternalPath, OutErrorMsg);
 }
 
-bool UContentBrowserAssetDataSource::CreateFolder(const FName InPath, FContentBrowserItemDataTemporaryContext& OutPendingItem)
+bool UContentBrowserAssetDataSource::CreateFolder(const FName InPath, const TSharedPtr<IContentBrowserHideFolderIfEmptyFilter>& HideFolderIfEmptyFilter, FContentBrowserItemDataTemporaryContext& OutPendingItem)
 {
 	const FString ParentPath = FPackageName::GetLongPackagePath(InPath.ToString());
 	FName InternalParentPath;
@@ -2428,7 +2438,14 @@ bool UContentBrowserAssetDataSource::CreateFolder(const FName InPath, FContentBr
 
 	OutPendingItem = FContentBrowserItemDataTemporaryContext(
 		MoveTemp(NewItemData),
-		FContentBrowserItemDataTemporaryContext::FOnValidateItem::CreateUObject(this, &UContentBrowserAssetDataSource::OnValidateItemName),
+		FContentBrowserItemDataTemporaryContext::FOnValidateItem::CreateLambda([DataSource = TWeakObjectPtr<UContentBrowserAssetDataSource>(this), HideFolderIfEmptyFilter](const FContentBrowserItemData& InItem, const FString& InProposedName, FText* OutErrorMsg)
+			{
+				if (UContentBrowserAssetDataSource* DataSourcePtr = DataSource.Get())
+				{
+					return DataSourcePtr->CanRenameItem(InItem, &InProposedName, HideFolderIfEmptyFilter.Get(), OutErrorMsg);
+				}
+				return false;
+			}),
 		FContentBrowserItemDataTemporaryContext::FOnFinalizeItem::CreateUObject(this, &UContentBrowserAssetDataSource::OnFinalizeCreateFolder)
 		);
 
@@ -2582,10 +2599,19 @@ bool UContentBrowserAssetDataSource::ConvertItemForFilter(FContentBrowserItemDat
 				if (!(AssetRegistry->IsAssetIncludedByFilter(AssetData, UnsupportedAssetDataFilter->ConvertIfFailInclusiveFilter) && (UnsupportedAssetDataFilter->ConvertIfFailExclusiveFilter.IsEmpty() || AssetRegistry->IsAssetExcludedByFilter(AssetData, UnsupportedAssetDataFilter->ConvertIfFailExclusiveFilter))) // Do we fail the supported filter?
 					&& (AssetRegistry->IsAssetIncludedByFilter(AssetData, UnsupportedAssetDataFilter->ShowInclusiveFilter) && (UnsupportedAssetDataFilter->ShowExclusiveFilter.IsEmpty() || AssetRegistry->IsAssetExcludedByFilter(AssetData, UnsupportedAssetDataFilter->ShowExclusiveFilter)))) // Do we pass the show filter for the unsupported asset?
 				{
-					// Exclude private assets that do not pass ShowPrivateContentPermissionList
-					if (AssetData.HasAnyPackageFlags(PKG_NotExternallyReferenceable))
+					const EAssetAccessSpecifier AssetAccessSpecifier = AssetData.GetAssetAccessSpecifier();
+					if (AssetAccessSpecifier == EAssetAccessSpecifier::Private)
 					{
+						// Exclude private assets that do not pass ShowPrivateContentPermissionList
 						if (!IContentBrowserSingleton::Get().GetShowPrivateContentPermissionList()->PassesStartsWithFilter(FNameBuilder(AssetData.PackageName)))
+						{
+							return false;
+						}
+					}
+					else if (AssetAccessSpecifier == EAssetAccessSpecifier::EpicInternal)
+					{
+						// Exclude EpicInternal assets that do not pass ShowEpicInternalContentPermissionList
+						if (!IContentBrowserSingleton::Get().GetShowEpicInternalContentPermissionList()->PassesStartsWithFilter(FNameBuilder(AssetData.PackageName)))
 						{
 							return false;
 						}
@@ -2757,19 +2783,38 @@ bool UContentBrowserAssetDataSource::CanPrivatizeItem(const FContentBrowserItemD
 	return ContentBrowserAssetData::CanPrivatizeItem(AssetTools, AssetRegistry, this, InItem, OutErrorMsg);
 }
 
-bool UContentBrowserAssetDataSource::PrivatizeItem(const FContentBrowserItemData& InItem)
+bool UContentBrowserAssetDataSource::PrivatizeItem(const FContentBrowserItemData& InItem, const EAssetAccessSpecifier InAssetAccessSpecifier)
 {
-	return ContentBrowserAssetData::PrivatizeItems(AssetTools, AssetRegistry, this, MakeArrayView(&InItem, 1));
+	return ContentBrowserAssetData::PrivatizeItems(AssetTools, AssetRegistry, this, MakeArrayView(&InItem, 1), InAssetAccessSpecifier);
 }
 
-bool UContentBrowserAssetDataSource::BulkPrivatizeItems(TArrayView<const FContentBrowserItemData> InItems)
+bool UContentBrowserAssetDataSource::BulkPrivatizeItems(TArrayView<const FContentBrowserItemData> InItems, const EAssetAccessSpecifier InAssetAccessSpecifier)
 {
-	return ContentBrowserAssetData::PrivatizeItems(AssetTools, AssetRegistry, this, InItems);
+	return ContentBrowserAssetData::PrivatizeItems(AssetTools, AssetRegistry, this, InItems, InAssetAccessSpecifier);
 }
 
-bool UContentBrowserAssetDataSource::CanRenameItem(const FContentBrowserItemData& InItem, const FString* InNewName, FText* OutErrorMsg)
+bool UContentBrowserAssetDataSource::CanRenameItem(const FContentBrowserItemData& InItem, const FString* InNewName, const IContentBrowserHideFolderIfEmptyFilter* HideFolderIfEmptyFilter, FText* OutErrorMsg)
 {
-	return ContentBrowserAssetData::CanRenameItem(AssetTools, this, InItem, InNewName, OutErrorMsg);
+	bool bCheckUniqueName = true;
+
+	if (InNewName != nullptr && HideFolderIfEmptyFilter != nullptr)
+	{
+		if (TSharedPtr<const FContentBrowserAssetFolderItemDataPayload> FolderPayload = GetAssetFolderItemPayload(InItem))
+		{
+			FString NewInternalPathString = FPaths::GetPath(FolderPayload->GetInternalPath().ToString()) / *InNewName;
+			FName NewInternalPath(NewInternalPathString);
+
+			const EContentBrowserFolderAttributes FolderAttributes = GetAssetFolderAttributes(NewInternalPath);
+			if (!EnumHasAnyFlags(FolderAttributes, EContentBrowserFolderAttributes::AlwaysVisible | EContentBrowserFolderAttributes::HasAssets | EContentBrowserFolderAttributes::HasRedirectors) &&
+				HideFolderIfEmpty(*HideFolderIfEmptyFilter, NewInternalPath, NewInternalPathString))
+			{
+				// We are renaming to an existing hidden folder name, disable the unique name check since it will fail.
+				bCheckUniqueName = false;
+			}
+		}
+	}
+
+	return ContentBrowserAssetData::CanRenameItem(AssetTools, this, InItem, bCheckUniqueName, InNewName, OutErrorMsg);
 }
 
 bool UContentBrowserAssetDataSource::RenameItem(const FContentBrowserItemData& InItem, const FString& InNewName, FContentBrowserItemData& OutNewItem)
@@ -2781,8 +2826,9 @@ bool UContentBrowserAssetDataSource::RenameItem(const FContentBrowserItemData& I
 		case EContentBrowserItemFlags::Type_Folder:
 			if (TSharedPtr<const FContentBrowserAssetFolderItemDataPayload> FolderPayload = GetAssetFolderItemPayload(InItem))
 			{
-				const FName NewFolderPath = *(FPaths::GetPath(FolderPayload->GetInternalPath().ToString()) / InNewName);
-				OutNewItem = CreateAssetFolderItem(NewFolderPath);
+				const FString NewFolderPath = FPaths::GetPath(FolderPayload->GetInternalPath().ToString()) / InNewName;
+				AssetViewUtils::OnAlwaysShowPath().Broadcast(NewFolderPath);
+				OutNewItem = CreateAssetFolderItem(FName(NewFolderPath));
 			}
 			break;
 
@@ -2837,6 +2883,13 @@ bool UContentBrowserAssetDataSource::CanCopyItem(const FContentBrowserItemData& 
 		return false;
 	}
 
+	// Destination must not be self (folder)
+	const FName VirtualPath = InItem.GetVirtualPath();
+	if (InDestPath == VirtualPath)
+	{
+		ContentBrowserAssetData::SetOptionalErrorMessage(OutErrorMsg, LOCTEXT("CopyError_ItemInsideItself", "Can't copy folder inside itself"));
+		return false;
+	}
 	return true;
 }
 
@@ -2904,6 +2957,29 @@ bool UContentBrowserAssetDataSource::CanMoveItem(const FContentBrowserItemData& 
 	// Moving has to be able to delete the original item
 	if (!ContentBrowserAssetData::CanModifyItem(AssetTools, this, InItem, OutErrorMsg))
 	{
+		return false;
+	}
+
+	// Destination must not be self (folder)
+	FName VirtualPath = InItem.GetVirtualPath();
+	if (InDestPath == VirtualPath)
+	{
+		ContentBrowserAssetData::SetOptionalErrorMessage(OutErrorMsg, LOCTEXT("MoveError_ItemInsideItself", "Can't move Item inside itself"));
+		return false;
+	}
+
+	// Cannot be moved to the same folder
+	FString VirtualPathAsString = VirtualPath.ToString();
+	int32 LastSlashIndex = INDEX_NONE;
+	VirtualPathAsString.FindLastChar('/', LastSlashIndex);
+	if (LastSlashIndex != INDEX_NONE)
+	{
+		VirtualPathAsString = VirtualPathAsString.Left(VirtualPathAsString.Len() - (VirtualPathAsString.Len() - LastSlashIndex));
+	}
+
+	if (InDestPath == FName(VirtualPathAsString))
+	{
+		ContentBrowserAssetData::SetOptionalErrorMessage(OutErrorMsg, LOCTEXT("MoveError_ItemInsideSamePath", "Can't move Item inside the same location"));
 		return false;
 	}
 
@@ -3129,15 +3205,28 @@ bool UContentBrowserAssetDataSource::IsKnownContentPath(const FName InPackagePat
 	return CurrentNode->NextNodes.Contains(TEXT('/'));
 }
 
-bool UContentBrowserAssetDataSource::GetObjectPathsForCollections(ICollectionManager* CollectionManager, TArrayView<const FCollectionNameType> InCollections, const bool bIncludeChildCollections, TArray<FSoftObjectPath>& OutObjectPaths)
+bool UContentBrowserAssetDataSource::GetObjectPathsForCollections(TArrayView<const FCollectionRef> InCollections, const bool bIncludeChildCollections, FCollectionEnumerationFunc* GetCollectionObjectPathsFunc, TArray<FSoftObjectPath>& OutObjectPaths)
 {
 	if (InCollections.Num() > 0)
 	{
 		const ECollectionRecursionFlags::Flags CollectionRecursionMode = bIncludeChildCollections ? ECollectionRecursionFlags::SelfAndChildren : ECollectionRecursionFlags::Self;
 		
-		for (const FCollectionNameType& CollectionNameType : InCollections)
+		for (const FCollectionRef& Collection : InCollections)
 		{
-			CollectionManager->GetObjectsInCollection(CollectionNameType.Name, CollectionNameType.Type, OutObjectPaths, CollectionRecursionMode);
+			if (Collection.Container)
+			{
+				if (GetCollectionObjectPathsFunc != nullptr)
+				{
+					(*GetCollectionObjectPathsFunc)(Collection, CollectionRecursionMode, [&OutObjectPaths](const FSoftObjectPath& ObjectPath)
+						{
+							OutObjectPaths.Add(ObjectPath);
+						});
+				}
+				else
+				{
+					Collection.Container->GetObjectsInCollection(Collection.Name, Collection.Type, OutObjectPaths, CollectionRecursionMode);
+				}
+			}
 		}
 
 		return true;
@@ -3396,7 +3485,18 @@ void UContentBrowserAssetDataSource::OnPathPopulated(const FAssetData& InAssetDa
 	EContentBrowserFolderAttributes FolderAttributes =
 		InAssetData.IsRedirector() ? EContentBrowserFolderAttributes::HasRedirectors : EContentBrowserFolderAttributes::HasAssets;
 	FolderAttributes |= (InAssetData.PackageFlags & PKG_Cooked ? EContentBrowserFolderAttributes::None : EContentBrowserFolderAttributes::HasSourceContent);
-	FolderAttributes |= (InAssetData.PackageFlags & PKG_NotExternallyReferenceable ? EContentBrowserFolderAttributes::None : EContentBrowserFolderAttributes::HasPublicContent);
+
+	if (InAssetData.GetAssetAccessSpecifier() == EAssetAccessSpecifier::EpicInternal)
+	{
+		if (IContentBrowserSingleton::Get().GetShowEpicInternalContentPermissionList()->PassesStartsWithFilter(FNameBuilder(InAssetData.PackageName)))
+		{
+			FolderAttributes |= EContentBrowserFolderAttributes::HasVisiblePublicContent;
+		}
+	}
+	else if (InAssetData.GetAssetAccessSpecifier() == EAssetAccessSpecifier::Public)
+	{
+		FolderAttributes |= EContentBrowserFolderAttributes::HasVisiblePublicContent;
+	}
 
 	OnPathPopulated(FNameBuilder(InAssetData.PackagePath), FolderAttributes);
 }
@@ -3550,6 +3650,28 @@ bool UContentBrowserAssetDataSource::ClearAssetFolderAttributes(const FName InPa
 	return false;
 }
 
+bool UContentBrowserAssetDataSource::HideFolderIfEmpty(const IContentBrowserHideFolderIfEmptyFilter& HideFolderIfEmptyFilter, FName Path, FStringView PathString) const
+{
+	if (!HideFolderIfEmptyFilter.HideFolderIfEmpty(Path, PathString))
+	{
+		return false;
+	}
+
+	// If any subpaths shouldn't be hidden, then Path should be visible.
+	bool bAnySubPathVisible = false;
+	AssetRegistry->EnumerateSubPaths(Path, [&HideFolderIfEmptyFilter, &bAnySubPathVisible](FName ChildPath)
+		{
+			FNameBuilder ChildPathBuilder(ChildPath);
+			if (!HideFolderIfEmptyFilter.HideFolderIfEmpty(ChildPath, ChildPathBuilder))
+			{
+				bAnySubPathVisible = true;
+				return false;
+			}
+			return true;
+		}, true);
+	return !bAnySubPathVisible;
+}
+
 void UContentBrowserAssetDataSource::PopulateAddNewContextMenu(UToolMenu* InMenu)
 {
 	const UContentBrowserDataMenuContext_AddNewMenu* ContextObject = InMenu->FindContext<UContentBrowserDataMenuContext_AddNewMenu>();
@@ -3591,58 +3713,62 @@ void UContentBrowserAssetDataSource::PopulateContentBrowserToolBar(UToolMenu* In
 	const UContentBrowserToolbarMenuContext* ContextObject = InMenu->FindContext<UContentBrowserToolbarMenuContext>();
 	checkf(ContextObject, TEXT("Required context UContentBrowserToolbarMenuContext was missing!"));
 
-#if UE_CONTENTBROWSER_NEW_STYLE
-	TSharedRef<SWidget> ImportButton =
-		SNew(SActionButton)
-		.ToolTipText(LOCTEXT("ImportTooltip", "Import assets from files to the currently selected folder"))
-		.OnClicked_UObject(this, &UContentBrowserAssetDataSource::OnImportClicked, ContextObject)
-		.IsEnabled_UObject(this, &UContentBrowserAssetDataSource::IsImportEnabled, ContextObject)
-		.Icon(FAppStyle::Get().GetBrush("Icons.Import"))
-		.Text(LOCTEXT("Import", "Import"));
-#else
-	TSharedRef<SWidget> ImportButton =
-		SNew(SButton)
-		.ButtonStyle(FAppStyle::Get(), "SimpleButton")
-		.ToolTipText(LOCTEXT("ImportTooltip", "Import assets from files to the currently selected folder"))
-		.ContentPadding(2)
-		.OnClicked_UObject(this, &UContentBrowserAssetDataSource::OnImportClicked, ContextObject)
-		.IsEnabled_UObject(this, &UContentBrowserAssetDataSource::IsImportEnabled, ContextObject)
-		[
-			SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot()
-			.AutoWidth()
-			.HAlign(HAlign_Center)
-			.VAlign(VAlign_Center)
+	TSharedPtr<SWidget> ImportButton = nullptr;
+
+	if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+	{
+		SAssignNew(ImportButton, SActionButton)
+			.ToolTipText(LOCTEXT("ImportTooltip", "Import assets from files to the currently selected folder"))
+			.OnClicked_UObject(this, &UContentBrowserAssetDataSource::OnImportClicked, ContextObject)
+			.IsEnabled_UObject(this, &UContentBrowserAssetDataSource::IsImportEnabled, ContextObject)
+			.Icon(FAppStyle::Get().GetBrush("Icons.Import"))
+			.Text(LOCTEXT("Import", "Import"));
+	}
+	else
+	{
+		SAssignNew(ImportButton, SButton)
+			.ButtonStyle(FAppStyle::Get(), "SimpleButton")
+			.ToolTipText(LOCTEXT("ImportTooltip", "Import assets from files to the currently selected folder"))
+			.ContentPadding(2)
+			.OnClicked_UObject(this, &UContentBrowserAssetDataSource::OnImportClicked, ContextObject)
+			.IsEnabled_UObject(this, &UContentBrowserAssetDataSource::IsImportEnabled, ContextObject)
 			[
-				SNew(SImage)
-				.Image(FAppStyle::Get().GetBrush("Icons.Import"))
-				.ColorAndOpacity(FSlateColor::UseForeground())
-			]
-			+ SHorizontalBox::Slot()
-			.Padding(FMargin(3, 0, 0, 0))
-			.VAlign(VAlign_Center)
-			.AutoWidth()
-			[
-				SNew(STextBlock)
-				.TextStyle(FAppStyle::Get(), "NormalText")
-				.Text(LOCTEXT("Import", "Import"))
-			]
-		];
-#endif
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.HAlign(HAlign_Center)
+				.VAlign(VAlign_Center)
+				[
+					SNew(SImage)
+					.Image(FAppStyle::Get().GetBrush("Icons.Import"))
+					.ColorAndOpacity(FSlateColor::UseForeground())
+				]
+				+ SHorizontalBox::Slot()
+				.Padding(FMargin(3, 0, 0, 0))
+				.VAlign(VAlign_Center)
+				.AutoWidth()
+				[
+					SNew(STextBlock)
+					.TextStyle(FAppStyle::Get(), "NormalText")
+					.Text(LOCTEXT("Import", "Import"))
+				]
+			];
+	}
 
 	FToolMenuSection& Section = InMenu->FindOrAddSection("New");
 
 	Section.AddSeparator(NAME_None);
 
-	Section.AddEntry(
+	FToolMenuEntry& ImportEntry = Section.AddEntry(
 		FToolMenuEntry::InitWidget(
 			"Import",
-			ImportButton,
+			ImportButton.ToSharedRef(),
 			FText::GetEmpty(),
 			true,
 			false
 		));
-	
+
+	ImportEntry.InsertPosition.Position = EToolMenuInsertType::Last;
 }
 
 void UContentBrowserAssetDataSource::PopulateAssetFolderContextMenu(UToolMenu* InMenu)
@@ -3735,11 +3861,14 @@ void UContentBrowserAssetDataSource::OnNewAssetRequested(const FName InPath, TWe
 		{
 			FEditorDelegates::OnNewAssetCreated.Broadcast(NewFactory);
 
-			FString DefaultAssetName;
-			FString PackageNameToUse;
-			AssetTools->CreateUniqueAssetName(InPath.ToString() / NewFactory->GetDefaultNewAssetName(), FString(), PackageNameToUse, DefaultAssetName);
+			const TOptional<FString> DefaultAssetName = AssetTools->GetDefaultAssetNameForClass(NewFactory->GetSupportedClass());
+			const FString BaseAssetName = DefaultAssetName.IsSet() ? DefaultAssetName.GetValue() : NewFactory->GetDefaultNewAssetName();
 
-			OnBeginCreateAsset(*DefaultAssetName, InPath, NewFactory->GetSupportedClass(), NewFactory, InOnBeginItemCreation);
+			FString UniqueAssetName;
+			FString PackageNameToUse;
+			AssetTools->CreateUniqueAssetName(InPath.ToString() / BaseAssetName, FString(), PackageNameToUse, UniqueAssetName);
+
+			OnBeginCreateAsset(*UniqueAssetName, InPath, NewFactory->GetSupportedClass(), NewFactory, InOnBeginItemCreation);
 		}
 	}
 }
@@ -3810,7 +3939,7 @@ void UContentBrowserAssetDataSource::OnBeginCreateAsset(const FName InDefaultAss
 
 bool UContentBrowserAssetDataSource::OnValidateItemName(const FContentBrowserItemData& InItem, const FString& InProposedName, FText* OutErrorMsg)
 {
-	return CanRenameItem(InItem, &InProposedName, OutErrorMsg);
+	return CanRenameItem(InItem, &InProposedName, nullptr, OutErrorMsg);
 }
 
 FReply UContentBrowserAssetDataSource::OnImportClicked(const UContentBrowserToolbarMenuContext* ContextObject)

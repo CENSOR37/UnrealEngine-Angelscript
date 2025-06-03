@@ -30,8 +30,14 @@
 #include "Misc/EmbeddedCommunication.h"
 #include "Misc/CoreDelegates.h"
 
+#if PLATFORM_VISIONOS && UE_USE_SWIFT_UI_MAIN
+#include "../Apple/SwiftMainBridge.h"
+#endif
+
 FEngineLoop GEngineLoop;
 FGameLaunchDaemonMessageHandler GCommandSystem;
+
+static FEvent* GSwiftTriggerEvent = FPlatformProcess::GetSynchEventFromPool();
 
 static int32 DisableAudioSuspendOnAudioInterruptCvar = 1;
 FAutoConsoleVariableRef CVarDisableAudioSuspendOnAudioInterrupt(
@@ -316,7 +322,11 @@ void FAppEntry::PreInit(IOSAppDelegate* AppDelegate, UIApplication* Application)
 
 #if !PLATFORM_TVOS
 	// reset badge count on launch
+	// Deprecated iOS17 - suppress warning if deployment target	> iOS17
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 	Application.applicationIconBadgeNumber = 0;
+#pragma clang diagnostic pop
 #endif
 	
 #endif
@@ -389,12 +399,17 @@ void FAppEntry::PlatformInit()
 
 	// wait until the GLView is fully initialized, so the RHI can be initialized
 	IOSAppDelegate* AppDelegate = [IOSAppDelegate GetDelegate];
-
+	
 #if UE_USE_SWIFT_UI_MAIN
-	while (!AppDelegate.SwiftLayer)
-	{
-		FPlatformProcess::Sleep(0.005f);
-	}
+#if PLATFORM_VISIONOS
+	// Read Immersive space settings and send them to swift where we will open the immersive space.
+	int ImmersiveStyle = 0;
+	GConfig->GetInt(TEXT("/Script/VisionOSRuntimeSettings.VisionOSRuntimeSettings"), TEXT("ImmersiveStyle"), ImmersiveStyle, GEngineIni);
+	int UpperLimbVisibility = 2;
+	GConfig->GetInt(TEXT("/Script/VisionOSRuntimeSettings.VisionOSRuntimeSettings"), TEXT("UpperLimbVisibility"), UpperLimbVisibility, GEngineIni);
+	UE::SwiftMainBridgeNS::ConfigureImmersiveSpace(ImmersiveStyle, UpperLimbVisibility);
+#endif //PLATFORM_VISIONOS
+	GSwiftTriggerEvent->Wait();
 #else
 	
 	while (!AppDelegate.IOSView || !AppDelegate.IOSView->bIsInitialized)
@@ -404,10 +419,10 @@ void FAppEntry::PlatformInit()
 		// processing occur here
 		FTSTicker::GetCoreTicker().Tick(0.005f);
 		FThreadManager::Get().Tick();
-#endif
+#endif //BUILD_EMBEDDED_APP
 		FPlatformProcess::Sleep(0.005f);
 	}
-#endif
+#endif //UE_USE_SWIFT_UI_MAIN
 	// Set GSystemResolution now that we have the size.
 	FDisplayMetrics DisplayMetrics;
 	FDisplayMetrics::RebuildDisplayMetrics(DisplayMetrics);
@@ -417,10 +432,43 @@ void FAppEntry::PlatformInit()
 
 extern TcpConsoleListener *ConsoleListener;
 
+static void ApplyIOSCompatConfigRules()
+{
+	TArray<FString> IOSCompatCVars;
+	if (GConfig->GetArray(TEXT("IOSCompatCVars"), TEXT("CVars"), IOSCompatCVars, GEngineIni))
+	{		
+		TSet<FString> AllowedCompatCVars(IOSCompatCVars);
+		for (const TTuple<FString, FString>& Pair : FPlatformMisc::GetConfigRuleVars())
+		{
+			const FString& Key = Pair.Key;
+			const FString& Value = Pair.Value;
+			static const TCHAR IOSCompat[] = TEXT("IOSCompat.");
+			if (Key.StartsWith(IOSCompat))
+			{
+				FString CVarName = Key.Mid(UE_ARRAY_COUNT(IOSCompat) - 1);
+				if (AllowedCompatCVars.Contains(CVarName))
+				{
+					auto* CVar = IConsoleManager::Get().FindConsoleVariable(*CVarName);
+					if (CVar)
+					{
+						// set with HF priority
+						// configrules are therefore higher priority than deviceprofiles. (e.g. -dpcvars)
+						CVar->Set(*Value, ECVF_SetByHotfix);
+						FPlatformMisc::LowLevelOutputDebugStringf(TEXT("Config rule compat Setting %s = %s"), *CVarName, *Value);
+					}
+				}
+			}
+		}
+	}
+}
+
+
 void FAppEntry::Init()
 {
 	SCOPED_BOOT_TIMING("FAppEntry::Init()");
 	
+	FDelegateHandle ConfigReadyHandle = FCoreDelegates::TSConfigReadyForUse().AddStatic(&ApplyIOSCompatConfigRules);
+
 	//extern TCHAR GCmdLine[16384];
 	GEngineLoop.PreInit(FCommandLine::Get());
 
@@ -589,12 +637,13 @@ int main(int argc, char *argv[])
 #endif
 
 
-#if UE_USE_SWIFT_UI_MAIN
+#include "Apple/LaunchCppToSwift.h"
 
-#include "UECppToSwift.h"
+#if PLATFORM_VISIONOS
 
-void FSwiftAppBootstrap::KickoffWithCompositingLayer(CP_OBJECT_cp_layer_renderer* Layer)
+void KickoffWithCompositingLayer(CP_OBJECT_cp_layer_renderer* Layer)
 {
+#if UE_USE_SWIFT_UI_MAIN
 	IOSAppDelegate* AppDelegate = [IOSAppDelegate GetDelegate];
     
     // Might need to cp_layer_renderer_configuration_set_layout here,  or in UESwift... in the future.
@@ -651,6 +700,23 @@ void FSwiftAppBootstrap::KickoffWithCompositingLayer(CP_OBJECT_cp_layer_renderer
 	FPlatformMisc::LowLevelOutputDebugStringf(TEXT("NumViews: %d, Full size = %f x %f\n"), NumViews, FirstViewport.size.width, FirstViewport.size.height);
 
 	AppDelegate.SwiftLayer = Layer;
+	
+	// unleash the bootup process
+	GSwiftTriggerEvent->Trigger();
+#endif
+}
+
+#else
+
+// swift may link to this even if we aren't using a Swift main
+void KickoffEngine()
+{
+#if UE_USE_SWIFT_UI_MAIN
+	FTaskTagScope::SetTagNone();
+
+	FPlatformMisc::LowLevelOutputDebugStringf(TEXT("Kicking off UE from Swift. Commandline: %s\n"), *GSavedCommandLine);
+	GSwiftTriggerEvent->Trigger();
+#endif	
 }
 
 #endif

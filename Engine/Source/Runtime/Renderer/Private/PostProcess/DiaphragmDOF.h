@@ -67,6 +67,17 @@ struct FPhysicalCocModel
 	// SqueezeFactor = VerticalFocalDistance / HorizontalFocalDistance
 	float Squeeze;
 
+	// Swirly bokeh Petzval lens effect
+	float Petzval;
+	float PetzvalFalloffPower;
+	FVector2f PetzvalExclusionBoxExtents;
+	float PetzvalExclusionBoxRadius;
+	float BarrelRadius;
+	float BarrelLength;
+
+	static const uint32 MaxMatteBoxFlags = 3;
+	TStaticArray<FMatteBoxFlag, MaxMatteBoxFlags> MatteBoxFlags;
+
 	// The maximum radius of depth blur.
 	float MaxDepthBlurRadius;
 	float DepthBlurExponent;
@@ -144,9 +155,27 @@ struct FBokehModel
 		float DiaphragmBladeCenterOffset;
 	} RoundedBlades;
 
+	float Squeeze;
 
 	/** Compile the model from a view. */
-	void Compile(const FViewInfo& View);
+	void Compile(const FViewInfo& View, const FPhysicalCocModel& CocModel);
+
+	bool operator==(const FBokehModel& Other) const
+	{
+		return BokehShape == Other.BokehShape
+			&& CocRadiusToCircumscribedRadius == Other.CocRadiusToCircumscribedRadius
+			&& CocRadiusToIncircleRadius == Other.CocRadiusToIncircleRadius
+			&& DiaphragmBladeCount == Other.DiaphragmBladeCount
+			&& DiaphragmRotation == Other.DiaphragmRotation
+			&& RoundedBlades.DiaphragmBladeRadius == Other.RoundedBlades.DiaphragmBladeRadius
+			&& RoundedBlades.DiaphragmBladeCenterOffset == Other.RoundedBlades.DiaphragmBladeCenterOffset
+			&& Squeeze == Other.Squeeze;
+	}
+
+	bool operator!=(const FBokehModel& Other) const
+	{
+		return !(*this == Other);
+	}
 };
 
 /** Returns whether DOF is supported. */
@@ -161,4 +190,26 @@ RENDERER_API bool AddPasses(
 	const FTranslucencyPassResources& TranslucencyViewResources,
 	FRDGTextureRef& OutputColor);
 
+
+BEGIN_SHADER_PARAMETER_STRUCT(FDOFCocModelShaderParameters, )
+	SHADER_PARAMETER(float, CocInfinityRadius)
+	SHADER_PARAMETER(float, CocInFocusRadius)
+	SHADER_PARAMETER_RDG_TEXTURE(Texture2D, DynamicRadiusOffsetLUT)
+	SHADER_PARAMETER_SAMPLER(SamplerState, DynamicRadiusOffsetLUTSampler)
+	SHADER_PARAMETER(uint32, bCocEnableDynamicRadiusOffset)
+	SHADER_PARAMETER(float, CocMinRadius)
+	SHADER_PARAMETER(float, CocMaxRadius)
+	SHADER_PARAMETER(float, CocSqueeze)
+	SHADER_PARAMETER(float, CocInvSqueeze)
+	SHADER_PARAMETER(float, DepthBlurRadius)
+	SHADER_PARAMETER(float, DepthBlurExponent)
+END_SHADER_PARAMETER_STRUCT()
+
+void SetCocModelParameters(
+	FRDGBuilder& GraphBuilder,
+	FDOFCocModelShaderParameters* OutParameters,
+	const FPhysicalCocModel& CocModel,
+	float CocRadiusBasis = 1.0f);
+
 } // namespace DiaphragmDOF
+

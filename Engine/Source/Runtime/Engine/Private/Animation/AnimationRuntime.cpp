@@ -19,7 +19,7 @@
 #include "Animation/MirrorDataTable.h"
 #include "Animation/SkeletonRemappingRegistry.h"
 #include "Animation/SkeletonRemapping.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 
 DEFINE_LOG_CATEGORY(LogAnimation);
 DEFINE_LOG_CATEGORY(LogRootMotion);
@@ -164,7 +164,7 @@ FORCEINLINE void BlendPose<ETransformBlendMode::Overwrite>(const FCompactPose& S
 #if INTEL_ISPC
 	if (bAnim_BlendPoseOverwrite_ISPC_Enabled)
 	{
-		UE_AUTORTFM_OPEN
+		UE_AUTORTFM_OPEN_NO_VALIDATION // Open writes are recorded
 		{
 			AutoRTFM::RecordOpenWrite(
 				ResultPose.GetMutableBones().GetData(),
@@ -192,7 +192,7 @@ FORCEINLINE void BlendPose<ETransformBlendMode::Accumulate>(const FCompactPose& 
 #if INTEL_ISPC
 	if (bAnim_BlendPoseAccumulate_ISPC_Enabled)
 	{
-		UE_AUTORTFM_OPEN
+		UE_AUTORTFM_OPEN_NO_VALIDATION // Open writes are recorded
 		{
 			AutoRTFM::RecordOpenWrite(
 				ResultPose.GetMutableBones().GetData(),
@@ -273,7 +273,7 @@ FORCEINLINE void BlendCurves(const TArrayView<const FBlendedCurve> SourceCurves,
 	}
 }
 
-FORCEINLINE void BlendCurves(const TArrayView<const FBlendedCurve* const> SourceCurves, const TArrayView<const float> SourceWeights, FBlendedCurve& OutCurve, ECurveBlendOption::Type BlendOption)
+void BlendCurves(const TArrayView<const FBlendedCurve* const> SourceCurves, const TArrayView<const float> SourceWeights, FBlendedCurve& OutCurve, ECurveBlendOption::Type BlendOption)
 {
 	if(SourceCurves.Num() > 0)
 	{
@@ -987,7 +987,7 @@ void FAnimationRuntime::LerpBoneTransforms(TArray<FTransform>& A, const TArray<F
 #if INTEL_ISPC
 	if (bAnim_LerpBoneTransforms_ISPC_Enabled)
 	{
-		UE_AUTORTFM_OPEN
+		UE_AUTORTFM_OPEN_NO_VALIDATION // Open writes are recorded
 		{
 			AutoRTFM::RecordOpenWrite(
 				A.GetData(),
@@ -1089,7 +1089,7 @@ void FAnimationRuntime::ConvertPoseToAdditive(FCompactPose& TargetPose, const FC
 #if INTEL_ISPC
 	if (bAnim_ConvertPoseToAdditive_ISPC_Enabled)
 	{
-		UE_AUTORTFM_OPEN
+		UE_AUTORTFM_OPEN_NO_VALIDATION // Open writes are recorded
 		{
 			AutoRTFM::RecordOpenWrite(
 				TargetPose.GetMutableBones().GetData(),
@@ -1120,7 +1120,7 @@ void FAnimationRuntime::ConvertPoseToMeshRotation(FCompactPose& LocalPose)
 #if INTEL_ISPC
 	if (bAnim_ConvertPoseToMeshRotation_ISPC_Enabled)
 	{
-		UE_AUTORTFM_OPEN
+		UE_AUTORTFM_OPEN_NO_VALIDATION // Open writes are recorded
 		{
 			AutoRTFM::RecordOpenWrite(
 				LocalPose.GetMutableBones().GetData(),
@@ -1151,7 +1151,7 @@ void FAnimationRuntime::ConvertMeshRotationPoseToLocalSpace(FCompactPose& Pose)
 #if INTEL_ISPC
 	if (bAnim_ConvertMeshRotationPoseToLocalSpace_ISPC_Enabled)
 	{
-		UE_AUTORTFM_OPEN
+		UE_AUTORTFM_OPEN_NO_VALIDATION // Open writes are recorded
 		{
 			AutoRTFM::RecordOpenWrite(
 				Pose.GetMutableBones().GetData(),
@@ -1213,6 +1213,19 @@ void FAnimationRuntime::AccumulateMeshSpaceRotationAdditiveToLocalPose(FAnimatio
 	AccumulateAdditivePose(BaseAnimationPoseData, MeshSpaceRotationAdditiveAnimationPoseData, Weight, EAdditiveAnimationType::AAT_RotationOffsetMeshSpace);
 }
 
+void FAnimationRuntime::AccumulateRootSpaceRotationAdditiveToLocalPose(FAnimationPoseData& BaseAnimationPoseData, const FAnimationPoseData& RootSpaceRotationAdditiveAnimationPoseData, float Weight)
+{
+	AccumulateRootSpaceAdditivePoseInternal(BaseAnimationPoseData.GetPose(), RootSpaceRotationAdditiveAnimationPoseData.GetPose(), Weight);
+
+	// if curve exists, accumulate with the weight, 
+	BaseAnimationPoseData.GetCurve().Accumulate(RootSpaceRotationAdditiveAnimationPoseData.GetCurve(), Weight);
+
+	UE::Anim::Attributes::AccumulateAttributes(RootSpaceRotationAdditiveAnimationPoseData.GetAttributes(), BaseAnimationPoseData.GetAttributes(), Weight, EAdditiveAnimationType::AAT_RotationOffsetMeshSpace);
+
+	// normalize
+	BaseAnimationPoseData.GetPose().NormalizeRotations();
+}
+
 void FAnimationRuntime::AccumulateAdditivePose(FAnimationPoseData& BaseAnimationPoseData, const FAnimationPoseData& AdditiveAnimationPoseData, float Weight, enum EAdditiveAnimationType AdditiveType)
 {
 	if (AdditiveType == AAT_RotationOffsetMeshSpace)
@@ -1243,7 +1256,7 @@ void FAnimationRuntime::AccumulateLocalSpaceAdditivePoseInternal(FCompactPose& B
 #if INTEL_ISPC
 			if (bAnim_AccumulateLocalSpaceAdditivePose_ISPC_Enabled)
 			{
-				UE_AUTORTFM_OPEN
+				UE_AUTORTFM_OPEN_NO_VALIDATION // Open writes are recorded
 				{
 					AutoRTFM::RecordOpenWrite(
 						BasePose.GetMutableBones().GetData(),
@@ -1292,6 +1305,29 @@ void FAnimationRuntime::AccumulateMeshSpaceRotationAdditiveToLocalPoseInternal(F
 
 		// Convert back to local space
 		FAnimationRuntime::ConvertMeshRotationPoseToLocalSpace(BasePose);
+	}
+}
+
+ENGINE_API void FAnimationRuntime::AccumulateRootSpaceAdditivePoseInternal(FCompactPose& BasePose, const FCompactPose& RootSpaceAdditivePose, float Weight)
+{
+	if (FAnimWeight::IsRelevant(Weight))
+	{		
+		// Cache off the Root Transform and Zero it Out
+		FCompactPoseBoneIndex BoneIndex(0);
+		FTransform RootTransform = BasePose[BoneIndex];
+		BasePose[BoneIndex] = FTransform::Identity;
+
+		// Convert base pose from local space to mesh space rotation.
+		FAnimationRuntime::ConvertPoseToMeshRotation(BasePose);
+
+		// Add MeshSpaceRotAdditive to it
+		FAnimationRuntime::AccumulateLocalSpaceAdditivePoseInternal(BasePose, RootSpaceAdditivePose, Weight);
+
+		// Convert back to local space
+		FAnimationRuntime::ConvertMeshRotationPoseToLocalSpace(BasePose);
+
+		// Restore the original Root Transform
+		BasePose[BoneIndex] = RootTransform;
 	}
 }
 
@@ -1865,8 +1901,9 @@ void FAnimationRuntime::BlendPosesPerBoneFilter(FCompactPose& BasePose, const TA
 
 	const bool bMeshSpaceRotationBlend = EnumHasAnyFlags(BlendFlags, EBlendPosesPerBoneFilterFlags::MeshSpaceRotation);
 	const bool bMeshSpaceScaleBlend = EnumHasAnyFlags(BlendFlags, EBlendPosesPerBoneFilterFlags::MeshSpaceScale);
+	const bool bRootSpaceRotationBlend = EnumHasAnyFlags(BlendFlags, EBlendPosesPerBoneFilterFlags::RootSpaceRotation);
 
-	if (bMeshSpaceRotationBlend)
+	if (bRootSpaceRotationBlend || bMeshSpaceRotationBlend)
 	{
 		SourceRotations.Reset();
 		SourceRotations.AddUninitialized(NumBones);
@@ -1929,13 +1966,119 @@ void FAnimationRuntime::BlendPosesPerBoneFilter(FCompactPose& BasePose, const TA
 
 	const FBoneContainer& BoneContainer = BasePose.GetBoneContainer();
 
+	if (bRootSpaceRotationBlend && bMeshSpaceScaleBlend)
+	{
+		for (const FCompactPoseBoneIndex BoneIndex : BasePose.ForEachBoneIndex())
+		{
+			const int32 PoseIndex = BoneBlendWeights[BoneIndex.GetInt()].SourceIndex;
+			const FCompactPoseBoneIndex ParentIndex = BoneContainer.GetParentBoneIndex(BoneIndex);
+
+			if (ParentIndex != INDEX_NONE)
+			{
+				AccumulateMeshSpaceRotation(PoseIndex, BoneIndex, SourceRotations[ParentIndex], TargetRotations[ParentIndex]);
+				AccumulateMeshSpaceScale(PoseIndex, BoneIndex, SourceScales[ParentIndex], TargetScales[ParentIndex]);
+			}
+			else
+			{
+				AccumulateMeshSpaceScale(PoseIndex, BoneIndex, FVector(1.0f), FVector(1.0f));
+				// Ignore the root bone for component-space calculation. This forces our rotations to be in root-space.
+				SourceRotations[BoneIndex] = FQuat::Identity;
+				TargetRotations[BoneIndex] = FQuat::Identity;
+			}
+
+			const FTransform& BaseAtom = BasePose[BoneIndex];
+			const FTransform& TargetAtom = BlendPoses[PoseIndex][BoneIndex];
+			FTransform BlendAtom;
+
+			const float BlendWeight = FMath::Clamp(BoneBlendWeights[BoneIndex.GetInt()].BlendWeight, 0.f, 1.f);
+			MaxPoseWeights[PoseIndex] = FMath::Max(MaxPoseWeights[PoseIndex], BlendWeight);
+
+			if (!FAnimWeight::IsRelevant(BlendWeight))
+			{
+				BlendAtom = BaseAtom;
+				BlendRotations[BoneIndex] = SourceRotations[BoneIndex];
+				BlendScales[BoneIndex] = SourceScales[BoneIndex];
+			}
+			else if (FAnimWeight::IsFullWeight(BlendWeight))
+			{
+				BlendAtom = TargetAtom;
+				BlendRotations[BoneIndex] = TargetRotations[BoneIndex];
+				BlendScales[BoneIndex] = TargetScales[BoneIndex];
+			}
+			else
+			{
+				BlendAtom = BaseAtom;
+				BlendAtom.BlendWith(TargetAtom, BlendWeight);
+				LerpMeshSpaceRotation(BoneIndex, BlendWeight);
+				LerpMeshSpaceScale(BoneIndex, BlendWeight);
+			}
+
+			if (ParentIndex != INDEX_NONE)
+			{
+				ConvertMeshToLocalSpaceRotation(BlendAtom, ParentIndex, BoneIndex);
+				ConvertMeshToLocalSpaceScale(BlendAtom, ParentIndex, BoneIndex);
+			}
+
+			OutPose[BoneIndex] = BlendAtom;
+		}
+	}
+	else if (bRootSpaceRotationBlend)
+	{
+		for (const FCompactPoseBoneIndex BoneIndex : BasePose.ForEachBoneIndex())
+		{
+			const int32 PoseIndex = BoneBlendWeights[BoneIndex.GetInt()].SourceIndex;
+			const FCompactPoseBoneIndex ParentIndex = BoneContainer.GetParentBoneIndex(BoneIndex);
+
+			if (ParentIndex != INDEX_NONE)
+			{
+				AccumulateMeshSpaceRotation(PoseIndex, BoneIndex, SourceRotations[ParentIndex], TargetRotations[ParentIndex]);
+			}
+			else
+			{
+				// Ignore the root bone for component-space calculation. This forces our rotations to be in root-space.
+				SourceRotations[BoneIndex] = FQuat::Identity;
+				TargetRotations[BoneIndex] = FQuat::Identity;
+			}
+
+			const FTransform& BaseAtom = BasePose[BoneIndex];
+			const FTransform& TargetAtom = BlendPoses[PoseIndex][BoneIndex];
+			FTransform BlendAtom;
+
+			const float BlendWeight = FMath::Clamp(BoneBlendWeights[BoneIndex.GetInt()].BlendWeight, 0.f, 1.f);
+			MaxPoseWeights[PoseIndex] = FMath::Max(MaxPoseWeights[PoseIndex], BlendWeight);
+
+			if (!FAnimWeight::IsRelevant(BlendWeight))
+			{
+				BlendAtom = BaseAtom;
+				BlendRotations[BoneIndex] = SourceRotations[BoneIndex];
+			}
+			else if (FAnimWeight::IsFullWeight(BlendWeight))
+			{
+				BlendAtom = TargetAtom;
+				BlendRotations[BoneIndex] = TargetRotations[BoneIndex];
+			}
+			else
+			{
+				BlendAtom = BaseAtom;
+				BlendAtom.BlendWith(TargetAtom, BlendWeight);
+				LerpMeshSpaceRotation(BoneIndex, BlendWeight);
+			}
+
+			if (ParentIndex != INDEX_NONE)
+			{
+				ConvertMeshToLocalSpaceRotation(BlendAtom, ParentIndex, BoneIndex);
+			}
+
+			OutPose[BoneIndex] = BlendAtom;
+		}
+	}
 	// blend poses with both mesh space rotation and scaling (we assume uniform scale)
-	if (bMeshSpaceRotationBlend && bMeshSpaceScaleBlend)
+	else if (bMeshSpaceRotationBlend && bMeshSpaceScaleBlend)
 	{
 #if INTEL_ISPC
 		if (bAnim_BlendPosesPerBoneFilter_ISPC_Enabled)
 		{
-			UE_AUTORTFM_OPEN
+			UE_AUTORTFM_OPEN_NO_VALIDATION // Open writes are recorded
 			{
 				AutoRTFM::RecordOpenWrite(
 					OutPose.GetMutableBones().GetData(),
@@ -2021,7 +2164,7 @@ void FAnimationRuntime::BlendPosesPerBoneFilter(FCompactPose& BasePose, const TA
 #if INTEL_ISPC
 		if (bAnim_BlendPosesPerBoneFilter_ISPC_Enabled)
 		{
-			UE_AUTORTFM_OPEN
+			UE_AUTORTFM_OPEN_NO_VALIDATION // Open writes are recorded
 			{
 				AutoRTFM::RecordOpenWrite(
 					OutPose.GetMutableBones().GetData(),
@@ -2098,7 +2241,7 @@ void FAnimationRuntime::BlendPosesPerBoneFilter(FCompactPose& BasePose, const TA
 #if INTEL_ISPC
 		if (bAnim_BlendPosesPerBoneFilter_ISPC_Enabled)
 		{
-			UE_AUTORTFM_OPEN
+			UE_AUTORTFM_OPEN_NO_VALIDATION // Open writes are recorded
 			{
 				AutoRTFM::RecordOpenWrite(
 					OutPose.GetMutableBones().GetData(),
@@ -2175,7 +2318,7 @@ void FAnimationRuntime::BlendPosesPerBoneFilter(FCompactPose& BasePose, const TA
 #if INTEL_ISPC
 		if (bAnim_BlendPosesPerBoneFilter_ISPC_Enabled)
 		{
-			UE_AUTORTFM_OPEN
+			UE_AUTORTFM_OPEN_NO_VALIDATION // Open writes are recorded
 			{
 				AutoRTFM::RecordOpenWrite(
 					OutPose.GetMutableBones().GetData(),
@@ -2739,6 +2882,20 @@ void FAnimationRuntime::RetargetBoneTransform(const USkeleton* SourceSkeleton, c
 	}
 }
 
+EBoneTranslationRetargetingMode::Type FAnimationRuntime::GetBoneTranslationRetargetingMode(const bool bUseSourceRetargetModes, const int32 SourceSkeletonBoneIndex, const int32 TargetSkeletonBoneIndex, const USkeleton* SourceSkeleton, const USkeleton* TargetSkeleton, const bool bDisableRetargeting)
+{
+	if (bUseSourceRetargetModes)
+	{
+		return (SourceSkeletonBoneIndex != INDEX_NONE) 
+			? SourceSkeleton->GetBoneTranslationRetargetingMode(SourceSkeletonBoneIndex, bDisableRetargeting) 
+			: TargetSkeleton->GetBoneTranslationRetargetingMode(TargetSkeletonBoneIndex, bDisableRetargeting);
+	}
+	else
+	{
+		return TargetSkeleton->GetBoneTranslationRetargetingMode(TargetSkeletonBoneIndex, bDisableRetargeting);
+	}
+}
+
 void FAnimationRuntime::RetargetBoneTransform(const USkeleton* SourceSkeleton, const FName& SourceName, const TArray<FTransform>& RetargetTransforms, FTransform& BoneTransform, const int32 SkeletonBoneIndex, const FCompactPoseBoneIndex& BoneIndex, const FBoneContainer& RequiredBones, const bool bIsBakedAdditive)
 {
 	check(!RetargetTransforms.IsEmpty());
@@ -2758,18 +2915,31 @@ void FAnimationRuntime::RetargetBoneTransform(const USkeleton* SourceSkeleton, c
 			SourceSkeletonBoneIndex = SkeletonRemapping.GetSourceSkeletonBoneIndex(TargetSkeletonBoneIndex);
 			BoneTransform = SkeletonRemapping.RetargetBoneTransformToTargetSkeleton(TargetSkeletonBoneIndex, BoneTransform);
 		}
-		
-		switch (TargetSkeleton->GetBoneTranslationRetargetingMode(TargetSkeletonBoneIndex, RequiredBones.GetDisableRetargeting()))
+
+		// Check what retarget mode to use for the translational retargeting for this specific bone.
+		const bool bUseSourceRetargetModes = TargetSkeleton->GetUseRetargetModesFromCompatibleSkeleton();
+		const EBoneTranslationRetargetingMode::Type RetargetMode = FAnimationRuntime::GetBoneTranslationRetargetingMode(
+			bUseSourceRetargetModes,
+			SourceSkeletonBoneIndex,
+			TargetSkeletonBoneIndex,
+			SourceSkeleton,
+			TargetSkeleton,
+			RequiredBones.GetDisableRetargeting());
+			
+		switch (RetargetMode)
 		{
 			case EBoneTranslationRetargetingMode::AnimationScaled:
 			{
 				// @todo - precache that in FBoneContainer when we have SkeletonIndex->TrackIndex mapping. So we can just apply scale right away.
-				const TArray<FTransform>& SkeletonRefPoseArray = RetargetTransforms;
-				const float SourceTranslationLength = SkeletonRefPoseArray[SourceSkeletonBoneIndex].GetTranslation().Size();
-				if (SourceTranslationLength > UE_KINDA_SMALL_NUMBER)
+				if (RetargetTransforms.IsValidIndex(SourceSkeletonBoneIndex))
 				{
-					const float TargetTranslationLength = RequiredBones.GetRefPoseTransform(BoneIndex).GetTranslation().Size();
-					BoneTransform.ScaleTranslation(TargetTranslationLength / SourceTranslationLength);
+					const TArray<FTransform>& SkeletonRefPoseArray = RetargetTransforms;
+					const float SourceTranslationLength = SkeletonRefPoseArray[SourceSkeletonBoneIndex].GetTranslation().Size();
+					if (SourceTranslationLength > UE_KINDA_SMALL_NUMBER)
+					{
+						const float TargetTranslationLength = RequiredBones.GetRefPoseTransform(BoneIndex).GetTranslation().Size();
+						BoneTransform.ScaleTranslation(TargetTranslationLength / SourceTranslationLength);
+					}
 				}
 				break;
 			}

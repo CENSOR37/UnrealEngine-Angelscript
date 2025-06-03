@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using EpicGame;
+using UnrealBuildBase;
 using Gauntlet;
 using Microsoft.Extensions.Logging;
 using Log = EpicGames.Core.Log;
@@ -30,8 +31,8 @@ namespace AutomatedPerfTest
 		/// <summary>
 		/// Name of the test, useful for identifying it later
 		/// </summary>
-		[AutoParamWithNames("AutomatedPerfTest.TestName")]
-		public string TestName = "";
+		[AutoParamWithNames("AutomatedPerfTest.TestID")]
+		public string TestID = "";
 		
 		/// <summary>
 		/// If set, will prepend platform name and use this device profile instead of the default
@@ -40,11 +41,11 @@ namespace AutomatedPerfTest
 		public string DeviceProfileOverride = "";
 		
 		/// <summary>
-		/// If we're running on the build machine
+		/// If data from the test should be gathered with Unreal Insights
 		/// </summary>
 		[AutoParamWithNames(false, "AutomatedPerfTest.DoInsightsTrace")]
 		public bool DoInsightsTrace;
-		
+
 		/// <summary>
 		/// Which trace channels to test with
 		/// </summary>
@@ -52,17 +53,47 @@ namespace AutomatedPerfTest
 		public string TraceChannels = "default,screenshot,stats";
 		
 		/// <summary>
-		/// If we're running on the build machine
+		/// If data from the test should be gathered with the CSV Profiler
 		/// </summary>
 		[AutoParamWithNames(false, "AutomatedPerfTest.DoCSVProfiler")]
 		public bool DoCSVProfiler;
 		
 		/// <summary>
-		/// If we're running on the build machine
+		/// If data from the test should be gathered with FPS Charts
 		/// </summary>
 		[AutoParamWithNames(false, "AutomatedPerfTest.DoFPSChart")]
 		public bool DoFPSChart;
-		
+
+		/// <summary>
+		/// Whether to run the test with -llm
+		/// </summary>
+		[AutoParamWithNames(false, "AutomatedPerfTest.DoLLM")]
+		public bool DoLLM;
+
+		/// <summary>
+		/// Whether to run GPU perf test, that is, dynres is fixed, while GPU async work gets reduced, serializing passes to be timed separately
+		/// </summary>
+		[AutoParamWithNames(false, "AutomatedPerfTest.DoGPUPerf")]
+		public bool DoGPUPerf;
+
+		/// <summary>
+		/// Whether to run GPU Reshape's instrumentation on the target
+		/// </summary>
+		[AutoParamWithNames(false, "AutomatedPerfTest.DoGPUReshape")]
+		public bool DoGPUReshape;
+
+		/// <summary>
+		/// Whether to lock dynamic resolution. This is applied automatically when GPUPerf test is run.
+		/// </summary>
+		[AutoParamWithNames(false,"AutomatedPerfTest.LockDynamicRes")]
+		public bool LockDynamicRes;
+
+		/// <summary>
+		/// Path where Perf Test artifacts (Logs, CSVs, Reports, Cache) will be stored. 
+		/// </summary>
+		[AutoParamWithNames("", "AutomatedPerfTest.PerfOutputPath")]
+		public string PerfOutputPath;
+
 		/// <summary>
 		/// Let BuildGraph tell us where we should output the Insights trace after running a test so that we know where to grab it from when we're done
 		/// </summary>
@@ -85,9 +116,45 @@ namespace AutomatedPerfTest
 		/// If true, will look for the shipping configuration of Unreal Insights in order to parse Insights trace files
 		/// This should be True unless you need to test an issue in parsing the Insights file itself.
 		/// </summary>
-		[AutoParamWithNames(true, "AutomatedPerfTest.UseShippingInsights")]
+		[AutoParamWithNames(false, "AutomatedPerfTest.UseShippingInsights")]
 		public bool UseShippingInsights;
+
+		/// <summary>
+		/// Used to find the report type and report graph xmls for generating local reports
+		/// Defaults to those provided in the AutomatedPerfTesting plugin
+		/// </summary>
+		[AutoParamWithNames("",  "AutomatedPerfTest.ReportConfigDir")]
+		public string ReportConfigDir;
 		
+		/// <summary>
+		/// Used to specify where performance reports should be saved
+		/// </summary>
+		[AutoParamWithNames("",  "AutomatedPerfTest.ReportPath")]
+		public string ReportPath;
+
+		/// <summary>
+		/// Specify whether this test requires additional debug memory
+		/// on target device. The allocation of this memory is entirely
+		/// dependent on the target device and may not be guaranteed.
+		/// </summary>
+		[AutoParamWithNames(false, "AutomatedPerfTest.UsePlatformExtraDebugMemory")]
+		public bool UsePlatformExtraDebugMemory;
+		
+		/// <summary>
+		/// If true, logs will not be considered when passing or failing
+		/// a test in Test builds. Useful if logging is disabled in Test
+		/// builds and we do not want to fail the test if no logs are 
+		/// found. 
+		/// </summary>
+		[AutoParamWithNames(false, "AutomatedPerfTest.IgnoreTestBuildLogging")]
+		public bool IgnoreTestBuildLogging;
+
+		/// <summary>
+		/// Used to specify a different test name in the CSV meta data, primarily used to distinguish between RHIs
+		/// </summary>
+		[AutoParamWithNames("", "AutomatedPerfTest.TestConfigName")]
+		public string TestConfigName = "";
+
 		public string DataSourceName;
 
 		/// <summary>
@@ -116,6 +183,15 @@ namespace AutomatedPerfTest
 			
 			return $"Automation.{ProjectName}.{dataSourceType}";
 		}
+
+		public override void ApplyToConfig(UnrealAppConfig AppConfig, UnrealSessionRole ConfigRole, IEnumerable<UnrealSessionRole> OtherRoles)
+		{
+			base.ApplyToConfig(AppConfig, ConfigRole, OtherRoles);
+
+			// Let the app know if we need to use extra debug memory before we 
+			// instantiate it. 
+			AppConfig.UsePlatformExtraDebugMemory = UsePlatformExtraDebugMemory;
+		}
 	}
 
 	public class AutomatedSequencePerfTestConfig : AutomatedPerfTestConfigBase
@@ -125,6 +201,15 @@ namespace AutomatedPerfTest
 		/// </summary>
 		[AutoParamWithNames("", "AutomatedPerfTest.SequencePerfTest.MapSequenceName")]
 		public string MapSequenceComboName;
+	}
+
+	public class AutomatedReplayPerfTestConfig : AutomatedPerfTestConfigBase
+	{
+		/// <summary>
+		/// Which replay to run the test on
+		/// </summary>
+		[AutoParamWithNames("", "AutomatedPerfTest.ReplayPerfTest.ReplayName")]
+		public string ReplayName;
 	}
 
 	public class AutomatedStaticCameraPerfTestConfig : AutomatedPerfTestConfigBase

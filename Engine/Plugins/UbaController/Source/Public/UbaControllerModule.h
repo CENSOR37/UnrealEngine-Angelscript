@@ -7,7 +7,7 @@
 class FUbaJobProcessor;
 struct FTaskCommandData;
 
-DECLARE_LOG_CATEGORY_EXTERN(LogUbaController, Log, Log);
+DECLARE_LOG_CATEGORY_EXTERN(LogUbaController, Log, All);
 
 class FUbaControllerModule : public IDistributedBuildController , public TSharedFromThis<FUbaControllerModule>
 {
@@ -24,21 +24,32 @@ public:
 	virtual void StartupModule() override final;
 	virtual void ShutdownModule() override final;
 	virtual void InitializeController() override final;
+	virtual bool SupportsLocalWorkers() override final;
 	virtual FString CreateUniqueFilePath() override final;
 	virtual TFuture<FDistributedBuildTaskResult> EnqueueTask(const FTaskCommandData& CommandData) override final;
-	virtual bool PollStats(FDistributedBuildStats& OutStats) override;
+	virtual bool PollStats(FDistributedBuildStats& OutStats) override final;
 
-	void ReportJobProcessed(const FTaskResponse& InTaskResponse, FTask* CompileTask);
+	void ReportJobProcessed(const FTaskResponse& InTaskResponse, FDistributedBuildTask* CompileTask);
 	void CleanWorkingDirectory() const;
 
 	const FString& GetRootWorkingDirectory() const { return RootWorkingDirectory; }
 	const FString& GetWorkingDirectory() const { return WorkingDirectory; }
 	const FString& GetDebugInfoPath() const { return DebugInfoPath; }
 
-	bool HasTasksDispatchedOrPending() const;
-
 	// Queue of tasks submitted by the engine, but not yet dispatched to the controller.
-	TQueue<FTask*, EQueueMode::Mpsc> PendingRequestedCompilationTasks;
+	TQueue<FDistributedBuildTask*, EQueueMode::Spsc> PendingRequestedCompilationTasks;
+
+	virtual void SetMaxLocalWorkers(int32 InMaxNumLocalWorkers) override final
+	{
+		MaxNumLocalWorkers = InMaxNumLocalWorkers;
+	}
+
+	inline int32 GetMaxNumLocalWorkers() const
+	{
+		return MaxNumLocalWorkers;
+	}
+
+	static FString GetTempDir();
 
 private:
 	void LoadDependencies();
@@ -53,6 +64,7 @@ private:
 
 	TAtomic<int32> NextFileID;
 	TAtomic<int32> NextTaskID;
+	TAtomic<int32> MaxNumLocalWorkers = -1;
 
 	TSharedPtr<FUbaJobProcessor> JobDispatcherThread;
 };

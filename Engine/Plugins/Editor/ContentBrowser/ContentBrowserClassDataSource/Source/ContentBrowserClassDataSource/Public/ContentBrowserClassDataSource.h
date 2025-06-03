@@ -11,7 +11,6 @@ class FContentBrowserClassFileItemDataPayload;
 class FContentBrowserClassFolderItemDataPayload;
 
 class IAssetTypeActions;
-class ICollectionManager;
 class UToolMenu;
 class FNativeClassHierarchy;
 struct FCollectionNameType;
@@ -47,7 +46,7 @@ public:
 
 	virtual bool EnumerateItemsForObjects(const TArrayView<UObject*> InObjects, TFunctionRef<bool(FContentBrowserItemData&&)> InCallback) override;
 
-	virtual bool IsFolderVisible(const FName InPath, const EContentBrowserIsFolderVisibleFlags InFlags, TOptional<FContentBrowserFolderContentsFilter> InContentsFilter) override;
+	virtual bool IsFolderVisible(const FName InPath, const EContentBrowserIsFolderVisibleFlags InFlags, const FContentBrowserFolderContentsFilter& InContentsFilter) override;
 
 	virtual bool DoesItemPassFilter(const FContentBrowserItemData& InItem, const FContentBrowserDataCompiledFilter& InFilter) override;
 
@@ -90,7 +89,7 @@ protected:
 private:
 	bool IsKnownClassPath(const FName InPackagePath) const;
 
-	bool GetClassPathsForCollections(TArrayView<const FCollectionNameType> InCollections, const bool bIncludeChildCollections, TArray<FTopLevelAssetPath>& OutClassPaths);
+	bool GetClassPathsForCollections(TArrayView<const FCollectionRef> InCollections, const bool bIncludeChildCollections, TArray<FTopLevelAssetPath>& OutClassPaths);
 
 	FContentBrowserItemData CreateClassFolderItem(const FName InFolderPath);
 
@@ -122,12 +121,4 @@ private:
 	FNativeClassHierarchyGetClassPathCache NativeClassHierarchyGetClassPathCache;
 
 	TSharedPtr<IAssetTypeActions> ClassTypeActions;
-
-	ICollectionManager* CollectionManager;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "ContentBrowserClassDataPayload.h"
-#include "ContentBrowserDataMenuContexts.h"
-#include "CoreMinimal.h"
-#endif

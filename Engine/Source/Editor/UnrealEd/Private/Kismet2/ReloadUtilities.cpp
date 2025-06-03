@@ -679,7 +679,7 @@ namespace UE::Reload::Private
 					REN_DoNotDirty | REN_DontCreateRedirectors | REN_NonTransactional | REN_SkipGeneratedClasses);
 
 				// Clear the class default object so it gets recreated.
-				Pair.Value.OldClass->ClassDefaultObject = nullptr;
+				Pair.Value.OldClass->SetDefaultObject(nullptr);
 			}
 		}
 
@@ -1000,19 +1000,19 @@ void FReload::NotifyChange(UPackage* New, UPackage* Old)
 		++PackageStats.New;
 	}
 
-	Packages.AddUnique(New);
+	Packages.Add(New);
 }
 
 namespace
 {
 	template<typename T>
-	void CollectPackages(TArray<UPackage*>& Packages, const TMap<T*, T*>& Reinstances)
+	void CollectPackages(TSet<UPackage*>& Packages, const TMap<T*, T*>& Reinstances)
 	{
 		for (const TPair<T*, T*>& Pair : Reinstances)
 		{
 			T* Old = Pair.Key;
 			T* New = Pair.Value;
-			Packages.AddUnique(New ? New->GetPackage() : Old->GetPackage());
+			Packages.Add(New ? New->GetPackage() : Old->GetPackage());
 		}
 	}
 }
@@ -1035,10 +1035,11 @@ void FReload::Reinstance()
 	}
 
 	// Remap all native functions (and gather scriptstructs)
+	UPackage* TransientPackage = GetTransientPackage();
 	TArray<UScriptStruct*> ScriptStructs;
 	for (FRawObjectIterator It; It; ++It)
 	{
-		if (UFunction* Function = Cast<UFunction>(static_cast<UObject*>(It->Object)))
+		if (UFunction* Function = Cast<UFunction>(static_cast<UObject*>(It->GetObject())))
 		{
 			if (FNativeFuncPtr NewFunction = FunctionRemap.FindRef(Function->GetNativeFunc()))
 			{
@@ -1046,10 +1047,15 @@ void FReload::Reinstance()
 				Function->SetNativeFunc(NewFunction);
 			}
 		} 
-		else if (UScriptStruct* ScriptStruct = Cast<UScriptStruct>(static_cast<UObject*>(It->Object)))
+		else if (UScriptStruct* ScriptStruct = Cast<UScriptStruct>(static_cast<UObject*>(It->GetObject())))
 		{
-			if (!ScriptStruct->HasAnyFlags(RF_ClassDefaultObject) && ScriptStruct->GetCppStructOps() && 
-				Packages.ContainsByPredicate([ScriptStruct](UPackage* Package) { return ScriptStruct->IsIn(Package); }))
+			// IMPORTANT: The order here is very important.  There is a chance that GetCppStructOps will fail for 
+			// types that are in a package we don't care about.  So we have to filter on the package first.
+			UPackage* ScriptStructPackage = ScriptStruct->GetPackage();
+			if (!ScriptStruct->HasAnyFlags(RF_ClassDefaultObject) &&
+				ScriptStructPackage != TransientPackage &&
+				Packages.Contains(ScriptStruct->GetPackage()) &&
+				ScriptStruct->GetCppStructOps())
 			{
 				ScriptStructs.Add(ScriptStruct);
 			}

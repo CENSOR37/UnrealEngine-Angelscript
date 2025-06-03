@@ -1,9 +1,11 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "SMassDebugger.h"
+#include "SMassBreakpointsView.h"
 #include "SMassProcessorsView.h"
 #include "SMassProcessingView.h"
 #include "SMassArchetypesView.h"
+#include "SMassEntitiesView.h"
 #include "MassDebuggerModel.h"
 #include "Engine/Engine.h"
 #include "CoreGlobals.h"
@@ -12,7 +14,6 @@
 #include "Widgets/Input/SComboBox.h"
 #if WITH_EDITOR
 #include "Editor.h"
-#include "UnrealEdMisc.h"
 #endif // WITH_EDITOR
 
 #define LOCTEXT_NAMESPACE "SMassDebugger"
@@ -32,9 +33,11 @@ void FMassDebuggerCommands::RegisterCommands()
 namespace UE::Mass::Debugger::Private
 {
 	const FName ToolbarTabId("Toolbar");
+	const FName BreakpointsTabId("Breakpoints");
 	const FName ProcessorsTabId("Processors");
 	const FName ProcessingGraphTabId("Processing Graphs");
 	const FName ArchetypesTabId("Archetypes");
+	const FName EntitiesTabId("Entities");
 
 	bool IsSupportedWorldType(const EWorldType::Type WorldType)
 	{
@@ -59,6 +62,7 @@ SMassDebugger::~SMassDebugger()
 #if WITH_MASSENTITY_DEBUG
 	FMassDebugger::OnEntityManagerInitialized.Remove(OnEntityManagerInitializedHandle);
 	FMassDebugger::OnEntityManagerDeinitialized.Remove(OnEntityManagerDeinitializedHandle);
+	FMassDebugger::OnProcessorProviderRegistered.Remove(OnProcessorProviderRegisteredHandle);
 #endif // WITH_MASSENTITY_DEBUG
 }
 
@@ -72,14 +76,8 @@ void SMassDebugger::Construct(const FArguments& InArgs, const TSharedRef<SDockTa
 	FUICommandList& ActionList = *CommandList;
 
 	ActionList.MapAction(Commands.RefreshData
-		, FExecuteAction::CreateLambda([this]() 
-		{
-				DebuggerModel->RefreshAll();
-		})
-		// check if there's any mass environment picked
-		, FCanExecuteAction::CreateLambda([this]()->bool { return true; })
-		, FIsActionChecked::CreateLambda([]()->bool { return false; })
-		, FIsActionButtonVisible::CreateLambda([this]()->bool { return true; }));
+		, FExecuteAction::CreateSP(this, &SMassDebugger::RefreshData)
+		, FCanExecuteAction::CreateSP(this, &SMassDebugger::CanRefreshData));
 
 	// Tab Spawners
 	TabManager = FGlobalTabmanager::Get()->NewTabManager(ConstructUnderMajorTab);
@@ -101,9 +99,43 @@ void SMassDebugger::Construct(const FArguments& InArgs, const TSharedRef<SDockTa
 		.SetDisplayName(LOCTEXT("ArchetypesTabTitle", "Archetypes"))
 		.SetGroup(AppMenuGroup);
 
+	TabManager->RegisterTabSpawner(BreakpointsTabId, FOnSpawnTab::CreateRaw(this, &SMassDebugger::SpawnBreakpointsTab))
+		.SetDisplayName(LOCTEXT("BreakpointsTabTitle", "Breakpoints"))
+		.SetGroup(AppMenuGroup);
+
+	TabManager->RegisterTabSpawner(EntitiesTabId, FOnSpawnTab::CreateRaw(this, &SMassDebugger::SpawnEntitiesTab))
+		.SetDisplayName(LOCTEXT("EntitiesTabTitle", "Entities"))
+		.SetGroup(AppMenuGroup);
 
 	// Default Layout
-	TSharedRef<FTabManager::FLayout> Layout = FTabManager::NewLayout("MassDebuggerLayout_v1.0")
+	TSharedRef<FTabManager::FLayout> Layout = CreateDefaultLayout();
+
+	Layout = FLayoutSaveRestore::LoadFromConfig(GEditorLayoutIni, Layout);
+
+	ChildSlot
+	[
+		TabManager->RestoreFrom(Layout, ConstructUnderWindow).ToSharedRef()
+	];
+
+	TabManager->SetOnPersistLayout(
+		FTabManager::FOnPersistLayout::CreateStatic(
+			[](const TSharedRef<FTabManager::FLayout>& InLayout)
+			{
+				if (InLayout->GetPrimaryArea().Pin().IsValid())
+				{
+					FLayoutSaveRestore::SaveToConfig(GEditorLayoutIni, InLayout);
+				}
+			}
+		)
+	);
+
+	DebuggerModel->DebuggerWindow = SharedThis(this).ToWeakPtr();
+}
+
+TSharedRef<FTabManager::FLayout> SMassDebugger::CreateDefaultLayout()
+{
+	using namespace UE::Mass::Debugger::Private;
+	TSharedRef<FTabManager::FLayout> Layout = FTabManager::NewLayout("MassDebuggerLayout_v1.2")
 		->AddArea
 		(
 			FTabManager::NewPrimaryArea()
@@ -120,39 +152,32 @@ void SMassDebugger::Construct(const FArguments& InArgs, const TSharedRef<SDockTa
 				->SetOrientation(Orient_Horizontal)
 				->Split
 				(
-					FTabManager::NewStack()
+					FTabManager::NewSplitter()
+					->SetOrientation(Orient_Vertical)
+					->Split
+					(
+						FTabManager::NewStack()
 						->AddTab(ProcessorsTabId, ETabState::OpenedTab)
 						->AddTab(ProcessingGraphTabId, ETabState::OpenedTab)
-						->AddTab(ArchetypesTabId, ETabState::OpenedTab)
 						->SetForegroundTab(ProcessorsTabId)
+					)
+					->Split
+					(
+						FTabManager::NewStack()
+						->AddTab(BreakpointsTabId, ETabState::OpenedTab)
+						->SetForegroundTab(BreakpointsTabId)
+					)
+				)
+				->Split
+				(
+					FTabManager::NewStack()
+					->AddTab(ArchetypesTabId, ETabState::OpenedTab)
+					->AddTab(EntitiesTabId, ETabState::OpenedTab)
+					->SetForegroundTab(ArchetypesTabId)
 				)
 			)
 		);
-
-	Layout = FLayoutSaveRestore::LoadFromConfig(GEditorLayoutIni, Layout);
-
-	ChildSlot
-		[
-			TabManager->RestoreFrom(Layout, ConstructUnderWindow).ToSharedRef()
-		];
-
-	TabManager->SetOnPersistLayout(
-		FTabManager::FOnPersistLayout::CreateStatic(
-			[](const TSharedRef<FTabManager::FLayout>& InLayout)
-			{
-#if WITH_EDITOR
-				if (FUnrealEdMisc::Get().IsSavingLayoutOnClosedAllowed() == false)
-				{
-					return;
-				}
-#endif // WITH_EDITOR
-				if (InLayout->GetPrimaryArea().Pin().IsValid())
-				{
-					FLayoutSaveRestore::SaveToConfig(GEditorLayoutIni, InLayout);
-				}
-			}
-		)
-	);
+	return Layout;
 }
 
 TSharedRef<SDockTab> SMassDebugger::SpawnToolbar(const FSpawnTabArgs& Args)
@@ -162,7 +187,19 @@ TSharedRef<SDockTab> SMassDebugger::SpawnToolbar(const FSpawnTabArgs& Args)
 		.ShouldAutosize(true);
 
 	FSlimHorizontalToolBarBuilder ToolBarBuilder(CommandList, FMultiBoxCustomization::None);
-	ToolBarBuilder.BeginSection("Debugger");
+	ToolBarBuilder.BeginSection(TEXT("Window"));
+	{
+		ToolBarBuilder.AddComboButton(
+			FUIAction()
+			, FOnGetContent::CreateSP(this, &SMassDebugger::GenerateWindowMenu)
+			, LOCTEXT("MassDebuggerWindowMenu_Label", "Window")
+			, LOCTEXT("MassWindowMenu_Tooltip", "Window options")
+			, FSlateIcon()
+			, false
+		);
+	}
+	ToolBarBuilder.EndSection();
+	ToolBarBuilder.BeginSection(TEXT("Debugger"));
 	{
 		ToolBarBuilder.AddToolBarButton(FMassDebuggerCommands::Get().RefreshData, NAME_None, LOCTEXT("RefreshData", "Refresh"), LOCTEXT("RefreshDebuggerTooltip", "Refreshes data cached by the debugger instance"));//, FSlateIcon(FLogVisualizerStyle::Get().GetStyleSetName(), TEXT("Toolbar.Update")));
 	}
@@ -200,14 +237,56 @@ TSharedRef<SDockTab> SMassDebugger::SpawnToolbar(const FSpawnTabArgs& Args)
 	return MajorTab;
 }
 
+TSharedRef<SWidget> SMassDebugger::GenerateWindowMenu()
+{
+	FMenuBuilder MenuBuilder(true, nullptr);
+
+	FUIAction ProcessorsUIAction(FExecuteAction::CreateSP(this, &SMassDebugger::ShowProcessorView));
+	FUIAction ArchetypesUIAction(FExecuteAction::CreateSP(this, &SMassDebugger::ShowArchetypesView));
+	FUIAction ProcessingGraphsUIAction(FExecuteAction::CreateSP(this, &SMassDebugger::ShowProcessingGraphsView));
+	FUIAction BreakpointsUIAction(FExecuteAction::CreateSP(this, &SMassDebugger::ShowBreakpointsView));
+	FUIAction EntitesUIAction(FExecuteAction::CreateSP(this, &SMassDebugger::ShowEntitesView));
+	FUIAction ResetLayoutUIAction(FExecuteAction::CreateSP(this, &SMassDebugger::ResetLayout));
+
+	MenuBuilder.BeginSection(TEXT("Tabs"));
+	MenuBuilder.AddMenuEntry(LOCTEXT("ProcessorsTabLabel", "Processors"), LOCTEXT("ProcessorsTabTooltip", "Show Processors Tab"), FSlateIcon(), ProcessorsUIAction);
+	MenuBuilder.AddMenuEntry(LOCTEXT("ArchetypesTabLabel", "Archetypes"), LOCTEXT("ArchtypesTabTooltip", "Show Archtypes Tab"), FSlateIcon(), ArchetypesUIAction);
+	MenuBuilder.AddMenuEntry(LOCTEXT("ProcessingGraphsTabLabel", "Processing Graphs"), LOCTEXT("ProcessingGraphsTabTooltip", "Show Processing Graphs Tab"), FSlateIcon(), ProcessingGraphsUIAction);
+	MenuBuilder.AddMenuEntry(LOCTEXT("BreakpointsTabLabel", "Breakpoints"), LOCTEXT("BreakpointsTabTooltip", "Show Breakpoints Tab"), FSlateIcon(), BreakpointsUIAction);
+	MenuBuilder.AddMenuEntry(LOCTEXT("EntitiesTabLabel", "Entities"), LOCTEXT("EntitiesTabTooltip", "Show Entities Tab"), FSlateIcon(), EntitesUIAction);
+	MenuBuilder.AddSeparator();
+	MenuBuilder.AddMenuEntry(LOCTEXT("ResetLayoutLabel", "Reset Layout"), LOCTEXT("ResetLayoutTooltip", "Reset the Mass Debugger Layout"), FSlateIcon(), ResetLayoutUIAction);
+
+	return MenuBuilder.MakeWidget();
+}
+
 void SMassDebugger::OnEntityManagerInitialized(const FMassEntityManager& EntityManager)
 {
 	const UWorld* World = EntityManager.GetWorld();
 	if (World && UE::Mass::Debugger::Private::IsSupportedWorldType(World->WorldType))
 	{
 		EnvironmentsList.Add(MakeShareable(new FMassDebuggerEnvironment(EntityManager.AsShared())));
+		if (EnvironmentComboBox.IsValid())
+		{
+			EnvironmentComboBox->RefreshOptions();
+		}
 	}
 }
+
+#if WITH_MASSENTITY_DEBUG
+void SMassDebugger::OnProcessorProviderRegistered(const FMassDebugger::FEnvironment& Environment)
+{
+	const int32 FoundIndex = EnvironmentsList.FindLastByPredicate([WeakManager = Environment.EntityManager](const TSharedPtr<FMassDebuggerEnvironment>& TestedEnvironment)
+	{
+		return TestedEnvironment->EntityManager == WeakManager;
+	});
+	
+	if (ensureMsgf(FoundIndex != INDEX_NONE, TEXT("We never expect OnProcessorProviderRegistered called for an Environment that has not been registered")))
+	{
+		EnvironmentsList[FoundIndex]->ProcessorProviders = Environment.ProcessorProviders;
+	}
+}
+#endif // WITH_MASSENTITY_DEBUG
 
 void SMassDebugger::OnEntityManagerDeinitialized(const FMassEntityManager& EntityManager)
 {
@@ -250,6 +329,10 @@ void SMassDebugger::OnEntityManagerDeinitialized(const FMassEntityManager& Entit
 			}
 		}
 	}
+	if (EnvironmentComboBox.IsValid())
+	{
+		EnvironmentComboBox->RefreshOptions();
+	}
 }
 
 void SMassDebugger::HandleEnvironmentChanged(TSharedPtr<FMassDebuggerEnvironment> Item, ESelectInfo::Type SelectInfo)
@@ -260,6 +343,7 @@ void SMassDebugger::HandleEnvironmentChanged(TSharedPtr<FMassDebuggerEnvironment
 
 void SMassDebugger::RebuildEnvironmentsList()
 {
+	EnvironmentsList.Reset();
 #if WITH_MASSENTITY_DEBUG
 	for (const FMassDebugger::FEnvironment& Environment : FMassDebugger::GetEnvironments())
 	{
@@ -269,6 +353,7 @@ void SMassDebugger::RebuildEnvironmentsList()
 			if (World == nullptr || UE::Mass::Debugger::Private::IsSupportedWorldType(World->WorldType))
 			{
 				EnvironmentsList.Add(MakeShareable(new FMassDebuggerEnvironment(EntityManagerPtr->AsShared())));
+				EnvironmentsList.Last()->ProcessorProviders = Environment.ProcessorProviders;
 			}
 		}
 	}
@@ -308,11 +393,90 @@ TSharedRef<SDockTab> SMassDebugger::SpawnArchetypesTab(const FSpawnTabArgs& Args
 	return MajorTab;
 }
 
+TSharedRef<SDockTab> SMassDebugger::SpawnBreakpointsTab(const FSpawnTabArgs& Args)
+{
+	const TSharedRef<SDockTab> MajorTab = SNew(SDockTab)
+		.TabRole(ETabRole::PanelTab);
+
+	TSharedPtr<SWidget> TabContent = SNew(SMassBreakpointsView, DebuggerModel);
+	MajorTab->SetContent(TabContent.ToSharedRef());
+
+	return MajorTab;
+}
+
+TSharedRef<SDockTab> SMassDebugger::SpawnEntitiesTab(const FSpawnTabArgs& Args)
+{
+	const TSharedRef<SDockTab> MajorTab = SNew(SDockTab)
+		.TabRole(ETabRole::PanelTab);
+
+	TSharedPtr<SWidget> TabContent = SNew(SMassEntitiesView, DebuggerModel, 0);
+	MajorTab->SetContent(TabContent.ToSharedRef());
+
+	return MajorTab;
+}
+
+bool SMassDebugger::CanRefreshData()
+{
+	return DebuggerModel->HasEnvironmentSelected();
+}
+
+void SMassDebugger::RefreshData()
+{
+	if (DebuggerModel->IsStale() && EnvironmentComboBox.IsValid() && EnvironmentComboLabel.IsValid())
+	{
+		EnvironmentComboBox->RefreshOptions();
+		EnvironmentComboLabel->SetText(LOCTEXT("PickEnvironment", "Pick Environment"));
+	}
+	DebuggerModel->RefreshAll();
+}
+
+void SMassDebugger::ShowProcessorView() const
+{
+	TabManager->TryInvokeTab(UE::Mass::Debugger::Private::ProcessorsTabId);
+}
+
+void SMassDebugger::ShowArchetypesView() const
+{
+	TabManager->TryInvokeTab(UE::Mass::Debugger::Private::ArchetypesTabId);
+}
+
+void SMassDebugger::ShowBreakpointsView() const
+{
+	TabManager->TryInvokeTab(UE::Mass::Debugger::Private::BreakpointsTabId);
+}
+
+void SMassDebugger::ShowProcessingGraphsView() const
+{
+	TabManager->TryInvokeTab(UE::Mass::Debugger::Private::ProcessingGraphTabId);
+}
+
+void SMassDebugger::ShowEntitesView() const
+{
+	TabManager->TryInvokeTab(UE::Mass::Debugger::Private::EntitiesTabId);
+}
+
+void SMassDebugger::ResetLayout()
+{
+	TSharedPtr<SWindow> Window = FSlateApplication::Get().FindWidgetWindow(AsShared());
+	if (Window.IsValid())
+	{
+		ChildSlot.DetachWidget();
+		ChildSlot.AttachWidget(TabManager->RestoreFrom(CreateDefaultLayout(), Window).ToSharedRef());
+	}
+}
+
+void SMassDebugger::ShowSelectedView() const
+{
+	
+}
+
+
 void SMassDebugger::BindDelegates()
 {
 #if WITH_MASSENTITY_DEBUG
 	OnEntityManagerInitializedHandle = FMassDebugger::OnEntityManagerInitialized.AddRaw(this, &SMassDebugger::OnEntityManagerInitialized);
 	OnEntityManagerDeinitializedHandle = FMassDebugger::OnEntityManagerDeinitialized.AddRaw(this, &SMassDebugger::OnEntityManagerDeinitialized);
+	OnProcessorProviderRegisteredHandle = FMassDebugger::OnProcessorProviderRegistered.AddRaw(this, &SMassDebugger::OnProcessorProviderRegistered);
 #endif // WITH_MASSENTITY_DEBUG
 }
 

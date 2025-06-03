@@ -8,6 +8,7 @@
 #include "Widgets/Notifications/SNotificationList.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
+#include "IMaterialEditor.h"
 #include "ToolMenus.h"
 #include "MaterialGraph/MaterialGraphSchema.h"
 
@@ -44,7 +45,6 @@
 #include "Materials/MaterialExpressionNamedReroute.h"
 #include "Materials/MaterialExpressionReroute.h"
 #include "Materials/MaterialExpressionCurveAtlasRowParameter.h"
-#include "Materials/MaterialExpressionExecBegin.h"
 #include "Materials/MaterialExpressionSubstrate.h"
 #include "Materials/MaterialFunction.h"
 #include "MaterialEditorUtilities.h"
@@ -53,7 +53,9 @@
 #include "GraphEditorSettings.h"
 #include "Framework/Commands/GenericCommands.h"
 #include "ScopedTransaction.h"
-#include "MaterialNodes/SGraphNodeMaterialBase.h"
+#include "Subsystems/AssetEditorSubsystem.h"
+#include "MaterialEditor/MaterialNodes/SGraphNodeMaterialBase.h"
+#include "SourceCodeNavigation.h"
 
 #define LOCTEXT_NAMESPACE "MaterialGraphNode"
 
@@ -158,7 +160,7 @@ bool UMaterialGraphNode::CanPasteHere(const UEdGraph* TargetGraph) const
 				bIsValidFunctionExpression = false;
 			}
 
-			if (bIsValidFunctionExpression && MaterialExpression && IsAllowedExpressionType(MaterialExpression->GetClass(), MaterialGraph->MaterialFunction != NULL))
+			if (bIsValidFunctionExpression && MaterialExpression && MaterialExpression->IsAllowedIn(MaterialGraph->GetMaterialOrFunction()))
 			{
 				return true;
 			}
@@ -284,10 +286,6 @@ FLinearColor UMaterialGraphNode::GetNodeTitleColor() const
 		// Previously FColor(255, 155, 0);
 		return Settings->ResultNodeTitleColor;
 	}
-	else if (MaterialExpression->HasExecInput())
-	{
-		return Settings->ExecutionPinTypeColor;
-	}
 	else if (const UMaterialExpressionNamedRerouteDeclaration* RerouteDeclaration = Cast<UMaterialExpressionNamedRerouteDeclaration>(MaterialExpression))
 	{
 		// If it's a declaration node, we simply get the color from it 
@@ -408,6 +406,7 @@ void UMaterialGraphNode::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeCo
 				if (MaterialExpression->IsA(UMaterialExpressionNamedRerouteDeclaration::StaticClass()))
 				{
 					NodeSection.AddMenuEntry(FMaterialEditorCommands::Get().SelectNamedRerouteUsages);
+					NodeSection.AddMenuEntry(FMaterialEditorCommands::Get().CreateRerouteUsageFromDeclaration);
 				}
 				if (MaterialExpression->IsA(UMaterialExpressionNamedRerouteUsage::StaticClass()))
 				{
@@ -492,6 +491,11 @@ void UMaterialGraphNode::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeCo
 		// Break all links
 		{
 			NodeSection.AddMenuEntry(FGraphEditorCommands::Get().BreakNodeLinks);
+
+			if (Context->Node->CanJumpToDefinition())
+			{
+				NodeSection.AddMenuEntry(FGraphEditorCommands::Get().GoToDefinition);
+			}
 		}
 
 		// Separate the above frequently used options from the below less frequently used common options
@@ -627,7 +631,7 @@ FName UMaterialGraphNode::GetShortenPinName(const FName PinName)
 	return InputName;
 }
 
-uint32 UMaterialGraphNode::GetPinMaterialType(const UEdGraphPin* Pin) const
+EMaterialValueType UMaterialGraphNode::GetPinMaterialValueType(const UEdGraphPin* Pin) const
 {
 	if (Pin->PinType.PinCategory == UMaterialGraphSchema::PC_Exec)
 	{
@@ -636,11 +640,11 @@ uint32 UMaterialGraphNode::GetPinMaterialType(const UEdGraphPin* Pin) const
 	
 	if (Pin->Direction == EGPD_Input)
 	{
-		return MaterialExpression->GetInputType(Pin->SourceIndex);
+		return MaterialExpression->GetInputValueType(Pin->SourceIndex);
 	}
 	else
 	{
-		return MaterialExpression->GetOutputType(Pin->SourceIndex);
+		return MaterialExpression->GetOutputValueType(Pin->SourceIndex);
 	}
 }
 
@@ -651,20 +655,30 @@ void UMaterialGraphNode::PinDefaultValueChanged(UEdGraphPin* Pin)
 
 TSharedPtr<SGraphNode> UMaterialGraphNode::CreateVisualWidget()
 {
-	return SNew(SGraphNodeMaterialBase, this);
+	// First check to see if CreateCustomGraphNodeWidget returns a valid widget
+	TSharedPtr<SGraphNode> OutGraphNode = MaterialExpression->CreateCustomGraphNodeWidget();
+	
+	// If CreateCustomGraphNodeWidget returned nullptr, create default SGraphNodeMaterialBase
+	if (!OutGraphNode)
+	{
+		OutGraphNode = SNew(SGraphNodeMaterialBase, this);
+	}
+
+	return OutGraphNode;
+}
+
+bool UMaterialGraphNode::CanJumpToDefinition() const
+{
+	return true;
+}
+
+void UMaterialGraphNode::JumpToDefinition() const
+{
+	FSourceCodeNavigation::NavigateToClass(MaterialExpression->GetClass());
 }
 
 void UMaterialGraphNode::CreateInputPins()
 {
-	if (MaterialExpression->HasExecInput())
-	{
-		UEdGraphPin* NewPin = CreatePin(EGPD_Input, UMaterialGraphSchema::PC_Exec, NAME_None, NAME_None);
-		NewPin->SourceIndex = 0;
-		// Makes sure pin has a name for lookup purposes but user will never see it
-		NewPin->PinName = CreateUniquePinName(TEXT("Input"));
-		NewPin->PinFriendlyName = SpaceText;
-	}
-
 	int32 InputIndex = 0;
 	while (FExpressionInput* Input = MaterialExpression->GetInput(InputIndex))
 	{
@@ -791,28 +805,6 @@ void UMaterialGraphNode::CreateOutputPins()
 			NewPin->PinFriendlyName = SpaceText;
 		}
 	}
-
-	TArray<FExpressionExecOutputEntry> ExecOutputs;
-	MaterialExpression->GetExecOutputs(ExecOutputs);
-	for (int32 Index = 0; Index < ExecOutputs.Num(); ++Index)
-	{
-		const FExpressionExecOutputEntry& Entry = ExecOutputs[Index];
-
-		FName OutputName;
-		if (MaterialExpression->bShowOutputNameOnPin)
-		{
-			OutputName = Entry.Name;
-		}
-
-		UEdGraphPin* NewPin = CreatePin(EGPD_Output, UMaterialGraphSchema::PC_Exec, NAME_None, OutputName);
-		NewPin->SourceIndex = Index;
-		if (NewPin->PinName.IsNone())
-		{
-			// Makes sure pin has a name for lookup purposes but user will never see it
-			NewPin->PinName = CreateUniquePinName(TEXT("Output"));
-			NewPin->PinFriendlyName = SpaceText;
-		}
-	}
 }
 
 void UMaterialGraphNode::PropagatePropertyChange()
@@ -850,6 +842,24 @@ void UMaterialGraphNode::PropagatePropertyChange()
 			CastedNode->PropagatePropertyChange();
 		}
 	}
+}
+
+void UMaterialGraphNode::ToggleNodePreview()
+{
+	if (!MaterialExpression->Material)
+	{
+		return;
+	}
+
+	UAssetEditorSubsystem* AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+	IAssetEditorInstance* FoundAssetEditor = AssetEditorSubsystem->FindEditorForAsset(MaterialExpression->Material, true);
+	if (!FoundAssetEditor)
+	{
+		return;
+	}
+
+	IMaterialEditor* MaterialEditor = static_cast<IMaterialEditor*>(FoundAssetEditor);
+	MaterialEditor->PreviewNode(this);
 }
 
 void UMaterialGraphNode::ResetMaterialExpressionOwner()

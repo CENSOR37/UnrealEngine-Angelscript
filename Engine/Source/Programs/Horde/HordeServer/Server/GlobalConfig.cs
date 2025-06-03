@@ -6,6 +6,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Security.Claims;
 using System.Text.Json.Serialization;
+using System.Threading.Tasks;
 using EpicGames.Core;
 using EpicGames.Horde.Acls;
 using HordeServer.Accounts;
@@ -104,7 +105,7 @@ namespace HordeServer.Server
 		/// <summary>
 		/// Called after the config file has been read
 		/// </summary>
-		public void PostLoad(ServerSettings serverSettings, IReadOnlyList<ILoadedPlugin> loadedPlugins, IEnumerable<IDefaultAclModifier> defaultAclModifiers)
+		public async Task PostLoadAsync(ServerSettings serverSettings, IReadOnlyList<ILoadedPlugin> loadedPlugins, IEnumerable<IDefaultAclModifier> defaultAclModifiers)
 		{
 			ServerSettings = serverSettings;
 			AclAction[] aclActions = AclConfig.GetActions(
@@ -129,10 +130,40 @@ namespace HordeServer.Server
 				}
 			}
 
-			PluginConfigOptions pluginConfigOptions = new PluginConfigOptions(VersionEnum, Plugins.Values, Acl);
-			foreach (IPluginConfig pluginConfig in Plugins.Values)
+			IReadOnlyCollection<IPluginConfig> pluginConfigs;
+			if (loadedPlugins.Count == 0)
 			{
-				pluginConfig.PostLoad(pluginConfigOptions);
+				pluginConfigs = Plugins.Values;
+			}
+			else
+			{
+				List<IPluginConfig> sortedPluginConfigs = [];
+				HashSet<PluginName> seen = [];
+				foreach (ILoadedPlugin loadedPlugin in PluginCollection.GetTopologicalSort(loadedPlugins))
+				{
+					sortedPluginConfigs.Add(Plugins[loadedPlugin.Name]);
+					seen.Add(loadedPlugin.Name);
+				}
+				// Add configs that do not have a plugin
+				foreach (KeyValuePair<PluginName, IPluginConfig> kvp in Plugins)
+				{
+					if (!seen.Contains(kvp.Key))
+					{
+						sortedPluginConfigs.Add(kvp.Value);
+					}
+				}
+				pluginConfigs = sortedPluginConfigs;
+			}
+
+			PluginConfigOptions pluginConfigOptions = new PluginConfigOptions(VersionEnum, Plugins.Values, Acl);
+			foreach (IPluginConfig pluginConfig in pluginConfigs)
+			{
+				await pluginConfig.PostLoadAsync(pluginConfigOptions);
+			}
+
+			foreach (ScheduledDowntime downtime in Downtime)
+			{
+				downtime.PostLoad();
 			}
 
 			_aclLookup.Clear();
@@ -234,7 +265,7 @@ namespace HordeServer.Server
 	}
 
 	/// <summary>
-	/// How frequently the maintence window repeats
+	/// How frequently the maintenance window repeats
 	/// </summary>
 	public enum ScheduledDowntimeFrequency
 	{
@@ -270,9 +301,41 @@ namespace HordeServer.Server
 		public DateTimeOffset FinishTime { get; set; }
 
 		/// <summary>
+		/// Duration of the maintenance window. An alternative to FinishTime.
+		/// </summary>
+		public TimeSpan? Duration { get; set; }
+
+		/// <summary>
+		/// The name of time zone to set the Coordinated Universal Time (UTC) offset for StartTime and FinishTime.
+		/// </summary>
+		public string? TimeZone { get; set; }
+
+		/// <summary>
 		/// Frequency that the window repeats
 		/// </summary>
 		public ScheduledDowntimeFrequency Frequency { get; set; } = ScheduledDowntimeFrequency.Once;
+
+		internal void PostLoad()
+		{
+			if (TimeZone != null)
+			{
+				TimeZoneInfo timeZoneInfo = TimeZoneInfo.FindSystemTimeZoneById(TimeZone);
+				TimeSpan offset = timeZoneInfo.GetUtcOffset(StartTime);
+				StartTime = new DateTimeOffset(StartTime.Year, StartTime.Month, StartTime.Day,
+					StartTime.Hour, StartTime.Minute, StartTime.Second, offset);
+				FinishTime = new DateTimeOffset(FinishTime.Year, FinishTime.Month, FinishTime.Day,
+					FinishTime.Hour, FinishTime.Minute, FinishTime.Second, offset);
+			}
+
+			if (Duration != null)
+			{
+				FinishTime = StartTime + Duration.Value;
+			}
+			else
+			{
+				Duration = FinishTime - StartTime;
+			}
+		}
 
 		/// <summary>
 		/// Gets the next scheduled downtime

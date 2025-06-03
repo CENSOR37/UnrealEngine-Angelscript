@@ -22,6 +22,7 @@
 #include "TransformTypes.h"
 #include "ToolDataVisualizer.h"
 #include "GroupTopology.h"
+#include "MeshVertexPaintTool.h"
 #include "DataflowEditorTools/DataflowEditorToolBuilder.h"
 
 #include "DataflowEditorWeightMapPaintTool.generated.h"
@@ -85,12 +86,6 @@ enum class EDataflowEditorWeightMapPaintInteractionType : uint8
 	LastValue UMETA(Hidden)
 };
 
-
-
-
-
-
-
 /** Mesh Sculpting Brush Types */
 UENUM()
 enum class EDataflowEditorWeightMapPaintBrushType : uint8
@@ -123,8 +118,6 @@ enum class EDataflowEditorWeightMapPaintVisibilityType : uint8
 	None,
 	Unoccluded
 };
-
-
 
 // TODO: Look at EditConditions for all these properties. Which ones make sense for which SubToolType?
 
@@ -169,7 +162,12 @@ public:
 		HideEditConditionToggle, EditConditionHides, EditCondition = "SubToolType == EDataflowEditorWeightMapPaintInteractionType::Gradient"))
 	double GradientLowValue = 0.0;
 
-
+	/** Area Mode specifies the shape of the brush and which triangles will be included relative to the cursor */
+	UPROPERTY(EditAnywhere, Category = Filters, meta = (DisplayName = "Brush Area Mode",
+		HideEditConditionToggle, EditConditionHides, EditCondition =
+		"SubToolType == EDataflowEditorWeightMapPaintInteractionType::Brush || SubToolType == EDataflowEditorWeightMapPaintInteractionType::Fill"))
+	EMeshVertexPaintBrushAreaType BrushAreaMode = EMeshVertexPaintBrushAreaType::Connected;
+	
 	/** The Region affected by the current operation will be bounded by edge angles larger than this threshold */
 	UPROPERTY(EditAnywhere, Category = Filters, meta = (UIMin = "0.0", ClampMin = "0.0", UIMax = "180.0", ClampMax = "180.0",
 		HideEditConditionToggle, EditConditionHides, EditCondition = 
@@ -198,10 +196,6 @@ public:
 
 };
 
-
-
-
-
 UENUM()
 enum class EDataflowEditorWeightMapPaintToolActions
 {
@@ -211,7 +205,6 @@ enum class EDataflowEditorWeightMapPaintToolActions
 	InvertCurrent,
 	InvertCurrentSurface
 };
-
 
 UCLASS()
 class DATAFLOWEDITOR_API UDataflowEditorMeshWeightMapPaintToolActions : public UInteractiveToolPropertySet
@@ -495,6 +488,9 @@ protected:
 	bool bHaveDynamicMeshToWeightConversion = false;
 	TArray<int32> DynamicMeshToWeight; 
 	TArray<TArray<int32>> WeightToDynamicMesh;
+
+	/** Setup weights used to store the initial values */
+	TArray<float> SetupWeights;
 
 protected:
 	virtual bool ShowWorkPlane() const override { return false; }

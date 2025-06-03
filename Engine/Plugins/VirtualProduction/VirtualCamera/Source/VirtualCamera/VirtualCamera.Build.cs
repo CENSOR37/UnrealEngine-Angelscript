@@ -55,6 +55,7 @@ public class VirtualCamera : ModuleRules
 				"EditorScriptingUtilities",
 				"LevelEditor",
 				"TakesCore",
+				"TakeRecorderSources",
 				"UnrealEd",
 				"VPUtilitiesEditor",
 			});

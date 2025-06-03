@@ -3,6 +3,8 @@
 #include "DlgDeltaTransform.h"
 #include "InputCoreTypes.h"
 #include "Input/Reply.h"
+#include "Math/MathFwd.h"
+#include "Misc/AxisDisplayInfo.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
 #include "Widgets/SCompoundWidget.h"
 #include "Widgets/SBoxPanel.h"
@@ -44,6 +46,8 @@ public:
 
 		DeltaTransform.Set(FVector::ZeroVector);
 
+		using SVectorEntryBox = SNumericVectorInputBox<FVector::FReal, FVector, 3>;
+
 		ChildSlot
 		[
 			SNew(SBorder)
@@ -66,11 +70,15 @@ public:
 						.FillWidth(1)
 						.VAlign( VAlign_Center )
 						[
-							SNew( SVectorInputBox )
+							SNew( SVectorEntryBox )
 							.X( this, &SDlgDeltaTransform::GetDeltaX )
 							.Y( this, &SDlgDeltaTransform::GetDeltaY )
 							.Z( this, &SDlgDeltaTransform::GetDeltaZ )
+							.XDisplayName(AxisDisplayInfo::GetAxisToolTip(EAxisList::Forward))
+							.YDisplayName(AxisDisplayInfo::GetAxisToolTip(EAxisList::Left))
+							.ZDisplayName(AxisDisplayInfo::GetAxisToolTip(EAxisList::Up))
 							.bColorAxisLabels( true )
+							.Swizzle(AxisDisplayInfo::GetTransformAxisSwizzle())
 							.AllowSpin( false )
 							.OnXCommitted( this, &SDlgDeltaTransform::OnSetDelta, 0 )
 							.OnYCommitted( this, &SDlgDeltaTransform::OnSetDelta, 1 )
@@ -173,9 +181,9 @@ private:
 			return X.IsSet() && Y.IsSet() && Z.IsSet();
 		}
 
-		TOptional<float> X;
-		TOptional<float> Y;
-		TOptional<float> Z;
+		TOptional<FVector::FReal> X;
+		TOptional<FVector::FReal> Y;
+		TOptional<FVector::FReal> Z;
 	};
 
 	/** 
@@ -190,30 +198,36 @@ private:
 
 		if (ButtonID == FDlgDeltaTransform::OK)
 		{
+			const bool bIsAxisDisplayLeftUpForward = AxisDisplayInfo::GetAxisDisplayCoordinateSystem() == EAxisList::LeftUpForward;
+
+			const FVector::FReal DeltaX = DeltaTransform.X.GetValue();
+			const FVector::FReal DeltaY = DeltaTransform.Y.GetValue();
+			const FVector::FReal DeltaZ = DeltaTransform.Z.GetValue();		
+
 			GUnrealEd->Exec( GEditor->GetEditorWorldContext().World(), 
 				*FString::Printf(TEXT("ELEMENT DELTAMOVE X=%.5f Y=%.5f Z=%.5f"), 
-				DeltaTransform.X.GetValue(), DeltaTransform.Y.GetValue(), DeltaTransform.Z.GetValue()) );
+				DeltaX, bIsAxisDisplayLeftUpForward ? -DeltaY : DeltaY, DeltaZ) );
 		}
 
 		return FReply::Handled();
 	}
 
-	TOptional<float> GetDeltaX() const
+	TOptional<FVector::FReal> GetDeltaX() const
 	{
 		return DeltaTransform.X;
 	}
 
-	TOptional<float> GetDeltaY() const
+	TOptional<FVector::FReal> GetDeltaY() const
 	{
 		return DeltaTransform.Y;
 	}
 
-	TOptional<float> GetDeltaZ() const
+	TOptional<FVector::FReal> GetDeltaZ() const
 	{
 		return DeltaTransform.Z;
 	}
 
-	void OnSetDelta( float NewValue, ETextCommit::Type CommitInfo, int32 Axis )
+	void OnSetDelta(FVector::FReal NewValue, ETextCommit::Type CommitInfo, int32 Axis )
 	{
 		switch (Axis)
 		{

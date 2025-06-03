@@ -47,7 +47,7 @@ void UMetaSoundBuilderBase::BeginDestroy()
 		if (IDocumentBuilderRegistry* BuilderRegistry = IDocumentBuilderRegistry::Get())
 		{
 			const FMetasoundFrontendClassName& MetaSoundClassName = Builder.GetConstDocumentChecked().RootGraph.Metadata.GetClassName();
-			BuilderRegistry->FinishBuilding(MetaSoundClassName);
+			BuilderRegistry->FinishBuilding(MetaSoundClassName, Builder.GetHintPath());
 		}
 
 		// The registry may have not been active or it was and the internal weak pointer record of this object no longer accessible.
@@ -88,7 +88,7 @@ FMetaSoundBuilderNodeOutputHandle UMetaSoundBuilderBase::AddGraphInputNode(FName
 
 			Description.InitDefault(MoveTemp(DefaultValue));
 
-			Node = Builder.AddGraphInput(Description);
+			Node = Builder.AddGraphInput(MoveTemp(Description));
 		}
 
 		if (Node)
@@ -133,7 +133,7 @@ FMetaSoundBuilderNodeInputHandle UMetaSoundBuilderBase::AddGraphOutputNode(FName
 			Description.NodeID = IDGenerator.CreateNodeID(Doc);
 			Description.VertexID = IDGenerator.CreateVertexID(Doc);
 			Description.AccessType = bIsConstructorOutput ? EMetasoundFrontendVertexAccessType::Value : EMetasoundFrontendVertexAccessType::Reference;
-			Node = Builder.AddGraphOutput(Description);
+			Node = Builder.AddGraphOutput(MoveTemp(Description));
 		}
 
 		if (Node)
@@ -170,6 +170,55 @@ void UMetaSoundBuilderBase::AddGraphPage(FName PageName, bool bDuplicateLastGrap
 	OutResult = EMetaSoundBuilderResult::Failed;
 }
 #endif // WITH_EDITORONLY_DATA
+
+void UMetaSoundBuilderBase::AddGraphVariable(FName Name, FName DataType, FMetasoundFrontendLiteral DefaultValue, EMetaSoundBuilderResult& OutResult)
+{
+	const FMetasoundFrontendVariable* Variable = Builder.AddGraphVariable(Name, DataType, &DefaultValue);
+	OutResult = Variable ? EMetaSoundBuilderResult::Succeeded : EMetaSoundBuilderResult::Failed;
+}
+
+FMetaSoundNodeHandle UMetaSoundBuilderBase::AddGraphVariableGetNode(FName Name, EMetaSoundBuilderResult& OutResult)
+{
+	OutResult = EMetaSoundBuilderResult::Failed;
+	FMetaSoundNodeHandle NodeHandle;
+	if (const FMetasoundFrontendNode* AccessorNode = Builder.AddGraphVariableAccessorNode(Name))
+	{
+		NodeHandle.NodeID = AccessorNode->GetID();
+		OutResult = EMetaSoundBuilderResult::Succeeded;
+	}
+
+	return NodeHandle;
+}
+
+FMetaSoundNodeHandle UMetaSoundBuilderBase::AddGraphVariableGetDelayedNode(FName Name, EMetaSoundBuilderResult& OutResult)
+{
+	using namespace Metasound;
+
+	OutResult = EMetaSoundBuilderResult::Failed;
+	FMetaSoundNodeHandle NodeHandle;
+	if (const FMetasoundFrontendNode* AccessorNode = Builder.AddGraphVariableDeferredAccessorNode(Name))
+	{
+		NodeHandle.NodeID = AccessorNode->GetID();
+		OutResult = EMetaSoundBuilderResult::Succeeded;
+	}
+
+	return NodeHandle;
+}
+
+FMetaSoundNodeHandle UMetaSoundBuilderBase::AddGraphVariableSetNode(FName Name, EMetaSoundBuilderResult& OutResult)
+{
+	using namespace Metasound;
+
+	OutResult = EMetaSoundBuilderResult::Failed;
+	FMetaSoundNodeHandle NodeHandle;
+	if (const FMetasoundFrontendNode* MutatorNode = Builder.AddGraphVariableMutatorNode(Name))
+	{
+		NodeHandle.NodeID = MutatorNode->GetID();
+		OutResult = EMetaSoundBuilderResult::Succeeded;
+	}
+
+	return NodeHandle;
+}
 
 void UMetaSoundBuilderBase::AddInterface(FName InterfaceName, EMetaSoundBuilderResult& OutResult)
 {
@@ -263,17 +312,18 @@ TScriptInterface<IMetaSoundDocumentInterface> UMetaSoundBuilderBase::Build(const
 
 void UMetaSoundBuilderBase::BuildAndOverwriteMetaSound(TScriptInterface<IMetaSoundDocumentInterface> ExistingMetaSound, bool bForceUniqueClassName)
 {
-	if (!ExistingMetaSound)
+	UObject* MetaSoundPtr = ExistingMetaSound.GetObject();
+	if (!MetaSoundPtr)
 	{
 		UE_LOG(LogMetaSound, Error, TEXT("Failed to build and overwrite MetaSound: No existing MetaSound supplied."));
 		return;
 	}
 
-	if (ExistingMetaSound.GetObject()->IsAsset())
+	if (MetaSoundPtr->IsAsset())
 	{
 		UE_LOG(LogMetaSound, Error, TEXT("Failed to build and overwrite MetaSound: Cannot overwrite serialized asset "
-			"(use 'BuildNewMetaSound' to create a new, transient MetaSound. Overwriting serialized asset is only supported at edit time via "
-			"UMetaSoundEditorSubsystem::BuildToAsset."));
+			"(use 'BuildNewMetaSound' to create a new, transient MetaSound. Overwriting serialized asset is only "
+			"supported at edit-time via UMetaSoundEditorSubsystem::BuildToAsset."));
 		return;
 	}
 
@@ -730,10 +780,27 @@ TArray<FMetaSoundNodeHandle> UMetaSoundBuilderBase::FindInterfaceOutputNodes(FNa
 
 FMetaSoundNodeHandle UMetaSoundBuilderBase::FindGraphInputNode(FName InputName, EMetaSoundBuilderResult& OutResult)
 {
-	if (const FMetasoundFrontendNode* GraphInputNode = Builder.FindGraphInputNode(InputName))
+	FMetaSoundBuilderNodeOutputHandle NodeOutputHandle;
+	FName DataTypeName;
+	return FindGraphInputNode(InputName, DataTypeName, NodeOutputHandle, OutResult);
+}
+
+FMetaSoundNodeHandle UMetaSoundBuilderBase::FindGraphInputNode(FName InputName, FName& DataTypeName, FMetaSoundBuilderNodeOutputHandle& NodeOutputHandle, EMetaSoundBuilderResult& OutResult)
+{
+	const FMetasoundFrontendNode* GraphInputNode = Builder.FindGraphInputNode(InputName);
+	const FMetasoundFrontendClassInput* ClassInput = Builder.FindGraphInput(InputName);
+
+	if (GraphInputNode && ClassInput)
 	{
 		OutResult = EMetaSoundBuilderResult::Succeeded;
-		return FMetaSoundNodeHandle { GraphInputNode->GetID() };
+		DataTypeName = ClassInput->TypeName;
+
+		check(!GraphInputNode->Interface.Outputs.IsEmpty())
+		const FMetasoundFrontendVertex& OutputVertex = GraphInputNode->Interface.Outputs[0];
+		const FGuid NodeID = GraphInputNode->GetID();
+		NodeOutputHandle.NodeID = NodeID;
+		NodeOutputHandle.VertexID = OutputVertex.VertexID;
+		return FMetaSoundNodeHandle { NodeID };
 	}
 
 	UE_LOG(LogMetaSound, Display, TEXT("Failed to find graph input by name '%s' with builder '%s'"), *InputName.ToString(), *GetName());
@@ -741,17 +808,34 @@ FMetaSoundNodeHandle UMetaSoundBuilderBase::FindGraphInputNode(FName InputName, 
 	return { };
 }
 
-FMetaSoundNodeHandle UMetaSoundBuilderBase::FindGraphOutputNode(FName OutputName, EMetaSoundBuilderResult& OutResult)
+FMetaSoundNodeHandle UMetaSoundBuilderBase::FindGraphOutputNode(FName OutputName, FName& DataTypeName, FMetaSoundBuilderNodeInputHandle& NodeInputHandle, EMetaSoundBuilderResult& OutResult)
 {
-	if (const FMetasoundFrontendNode* GraphOutputNode = Builder.FindGraphOutputNode(OutputName))
+	const FMetasoundFrontendNode* GraphOutputNode = Builder.FindGraphOutputNode(OutputName);
+	const FMetasoundFrontendClassOutput* ClassOutput = Builder.FindGraphOutput(OutputName);
+	if (GraphOutputNode && ClassOutput)
 	{
 		OutResult = EMetaSoundBuilderResult::Succeeded;
-		return FMetaSoundNodeHandle{ GraphOutputNode->GetID() };
+		DataTypeName = ClassOutput->TypeName;
+
+		check(!GraphOutputNode->Interface.Inputs.IsEmpty())
+		const FMetasoundFrontendVertex& InputVertex = GraphOutputNode->Interface.Inputs[0];
+		const FGuid NodeID = GraphOutputNode->GetID();
+		NodeInputHandle.NodeID = NodeID;
+		NodeInputHandle.VertexID = InputVertex.VertexID;
+
+		return FMetaSoundNodeHandle{ NodeID };
 	}
 
 	UE_LOG(LogMetaSound, Display, TEXT("Failed to find graph output by name '%s' with builder '%s'"), *OutputName.ToString(), *GetName());
 	OutResult = EMetaSoundBuilderResult::Failed;
 	return { };
+}
+
+FMetaSoundNodeHandle UMetaSoundBuilderBase::FindGraphOutputNode(FName OutputName, EMetaSoundBuilderResult& OutResult)
+{
+	FMetaSoundBuilderNodeInputHandle NodeInputHandle;
+	FName DataTypeName;
+	return FindGraphOutputNode(OutputName, DataTypeName, NodeInputHandle, OutResult);
 }
 
 #if WITH_EDITOR
@@ -781,6 +865,51 @@ Metasound::Frontend::FDocumentModifyDelegates& UMetaSoundBuilderBase::GetBuilder
 const FMetaSoundFrontendDocumentBuilder& UMetaSoundBuilderBase::GetConstBuilder() const
 {
 	return Builder;
+}
+
+FMetasoundFrontendLiteral UMetaSoundBuilderBase::GetGraphInputDefault(FName InputName, EMetaSoundBuilderResult& OutResult) const
+{
+	if (const FMetasoundFrontendLiteral* Default = Builder.GetGraphInputDefault(InputName))
+	{
+		OutResult = EMetaSoundBuilderResult::Succeeded;
+		return *Default;
+	}
+	OutResult = EMetaSoundBuilderResult::Failed;
+	return { };
+}
+
+FMetasoundFrontendLiteral UMetaSoundBuilderBase::GetGraphVariableDefault(FName VariableName, EMetaSoundBuilderResult& OutResult) const
+{
+	if (const FMetasoundFrontendLiteral* Default = Builder.GetGraphVariableDefault(VariableName))
+	{
+		OutResult = EMetaSoundBuilderResult::Succeeded;
+		return *Default;
+	}
+
+	OutResult = EMetaSoundBuilderResult::Failed;
+	return { };
+}
+
+TArray<FName> UMetaSoundBuilderBase::GetGraphInputNames(EMetaSoundBuilderResult& OutResult) const
+{
+	TArray<FName> GraphInputNames;
+	const FMetasoundFrontendGraphClass& RootGraph = Builder.GetConstDocumentChecked().RootGraph;
+	for (const FMetasoundFrontendClassInput& Input : RootGraph.GetDefaultInterface().Inputs)
+	{
+		GraphInputNames.Emplace(Input.Name);
+	}
+	return GraphInputNames;
+}
+
+TArray<FName> UMetaSoundBuilderBase::GetGraphOutputNames(EMetaSoundBuilderResult& OutResult) const
+{
+	TArray<FName> GraphOutputNames;
+	const FMetasoundFrontendGraphClass& RootGraph = Builder.GetConstDocumentChecked().RootGraph;
+	for (const FMetasoundFrontendClassOutput& Output : RootGraph.GetDefaultInterface().Outputs)
+	{
+		GraphOutputNames.Emplace(Output.Name);
+	}
+	return GraphOutputNames;
 }
 
 int32 UMetaSoundBuilderBase::GetLastTransactionRegistered() const
@@ -885,7 +1014,7 @@ void UMetaSoundBuilderBase::OnDependencyAdded(int32 Index)
 	const FMetasoundFrontendClass& NewDependency = Builder.GetConstDocumentChecked().Dependencies[Index];
 	if (NewDependency.Metadata.GetType() == EMetasoundFrontendClassType::External)
 	{
-		const FAssetKey AssetKey(NewDependency.Metadata);
+		const FMetaSoundAssetKey AssetKey(NewDependency.Metadata);
 		if (TScriptInterface<IMetaSoundDocumentInterface> DocInterface = IMetaSoundAssetManager::GetChecked().FindAssetAsDocumentInterface(AssetKey))
 		{
 			OnAssetReferenceAdded(DocInterface);
@@ -901,7 +1030,7 @@ void UMetaSoundBuilderBase::OnRemoveSwappingDependency(int32 Index, int32 LastIn
 	const FMetasoundFrontendClass& NewDependency = Builder.GetConstDocumentChecked().Dependencies[Index];
 	if (NewDependency.Metadata.GetType() == EMetasoundFrontendClassType::External)
 	{
-		const FAssetKey AssetKey(NewDependency.Metadata);
+		const FMetaSoundAssetKey AssetKey(NewDependency.Metadata);
 		if (TScriptInterface<IMetaSoundDocumentInterface> DocInterface = IMetaSoundAssetManager::GetChecked().FindAssetAsDocumentInterface(AssetKey))
 		{
 			OnRemovingAssetReference(DocInterface);
@@ -928,7 +1057,7 @@ void UMetaSoundBuilderBase::RegisterGraphIfOutstandingTransactions(UObject& InMe
 	{
 		UObject* RefMetaSound = Reference->GetOwningAsset();
 		check(RefMetaSound);
-		AssetManager.AddOrUpdateAsset(*RefMetaSound);
+		AssetManager.AddOrUpdateFromObject(*RefMetaSound);
 		RegisterGraphIfOutstandingTransactions(*RefMetaSound);
 	}
 
@@ -1001,6 +1130,22 @@ void UMetaSoundBuilderBase::RemoveGraphPage(FName Name, EMetaSoundBuilderResult&
 	OutResult = EMetaSoundBuilderResult::Failed;
 }
 #endif // WITH_EDITORONLY_DATA
+
+void UMetaSoundBuilderBase::RemoveGraphVariable(FName Name, EMetaSoundBuilderResult& OutResult)
+{
+	using namespace Metasound;
+
+	if (const FMetasoundFrontendVariable* Variable = Builder.FindGraphVariable(Name))
+	{
+		const bool bVariableRemoved = Builder.RemoveGraphVariable(Name);
+		OutResult = bVariableRemoved ? EMetaSoundBuilderResult::Succeeded : EMetaSoundBuilderResult::Failed;
+	}
+	else
+	{
+		UE_LOG(LogMetaSound, Warning, TEXT("RemoveGraphVariable Failed: Variable not found with name '%s'"), *Name.ToString());
+		OutResult = EMetaSoundBuilderResult::Failed;
+	}
+}
 
 void UMetaSoundBuilderBase::RemoveInterface(FName InterfaceName, EMetaSoundBuilderResult& OutResult)
 {

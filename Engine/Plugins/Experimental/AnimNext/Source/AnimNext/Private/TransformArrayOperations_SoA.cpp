@@ -11,6 +11,12 @@ DEFINE_STAT(STAT_AnimNext_BlendAccumulate_SoA);
 
 namespace UE::AnimNext
 {
+	void SetIdentity(const FTransformArraySoAView& Dest, bool bIsAdditive)
+	{
+		const int32 NumTransforms = Dest.Num();
+		SetIdentity(Dest, bIsAdditive, /*StartIndex=*/0, NumTransforms);
+	}
+
 	// A couple of performance notes:
 	//    * Types all use doubles
 	//    * Because we split transforms into 3 arrays, we pay 3x the range checks
@@ -41,9 +47,13 @@ namespace UE::AnimNext
 	//      The idea being to keep loops smaller to maximize overlap of instructions while waiting for long
 	//      latency instructions (cache miss in first batch, sqrt, div, etc).
 
-	void SetIdentity(const FTransformArraySoAView& Dest, bool bIsAdditive)
+	void SetIdentity(const FTransformArraySoAView& Dest, bool bIsAdditive, int32 StartIndex, int32 NumTransformsToSet)
 	{
-		const int32 NumTransforms = Dest.Num();
+		const int EndIndex = StartIndex + NumTransformsToSet;
+
+		check((StartIndex + NumTransformsToSet) <= Dest.Num());
+		check(StartIndex >= 0 && StartIndex <= Dest.Num());
+		check(EndIndex <= Dest.Num());
 
 		const FTransform& Identity = bIsAdditive ? TransformAdditiveIdentity : FTransform::Identity;
 
@@ -51,7 +61,7 @@ namespace UE::AnimNext
 		const FQuat IdentityRotation = Identity.GetRotation();
 		const FVector IdentityScale3D = Identity.GetScale3D();
 
-		for (int32 TransformIndex = 0; TransformIndex < NumTransforms; ++TransformIndex)
+		for (int32 TransformIndex = StartIndex; TransformIndex < EndIndex; ++TransformIndex)
 		{
 			Dest.Translations[TransformIndex] = IdentityTranslation;
 			Dest.Rotations[TransformIndex] = IdentityRotation;
@@ -66,15 +76,58 @@ namespace UE::AnimNext
 		const int32 NumTransforms = Dest.Num();
 		const int32 EndIndex = NumToCopy >= 0 ? (StartIndex + NumToCopy) : NumTransforms;
 
-		check(Source.Num() >= NumTransforms);
+		check((StartIndex + NumToCopy) <= NumTransforms);
 		check(StartIndex >= 0 && StartIndex <= NumTransforms);
 		check(EndIndex <= NumTransforms);
 
-		for (int32 TransformIndex = StartIndex; TransformIndex < EndIndex; ++TransformIndex)
+		const double* RESTRICT SrcRotationPtr = reinterpret_cast<const double*>(Source.Rotations.GetData()) + (StartIndex * 4);
+		const double* RESTRICT SrcRotationEndPtr = reinterpret_cast<const double*>(Source.Rotations.GetData()) + (EndIndex * 4);
+		double* RESTRICT DstRotationPtr = reinterpret_cast<double*>(Dest.Rotations.GetData()) + (StartIndex * 4);
+
+		// Our SoA buffer is contiguous
+		// Because the translations/scales have the same size (FVector), each entry is a fixed offset apart and we can use a single ptr/offset pair
+		const double* RESTRICT SrcTranslationPtr = reinterpret_cast<const double*>(Source.Translations.GetData());
+		double* RESTRICT DstTranslationPtr = reinterpret_cast<double*>(Dest.Translations.GetData());
+
+		const int64 SrcScaleOffset = reinterpret_cast<const double*>(Source.Scales3D.GetData()) - SrcTranslationPtr;
+		const int64 DstScaleOffset = reinterpret_cast<double*>(Dest.Scales3D.GetData()) - DstTranslationPtr;
+
+		SrcTranslationPtr += StartIndex * 3;
+		DstTranslationPtr += StartIndex * 3;
+
+		// Iterate until the last element
+		// Each translation/scale is 24 bytes (FVector) and everything is contiguous
+		// For all of these elements, we can use aligned 32-bytes load/stores for translation/scale
+		// since the next entry will simply overwrite the last 8 bytes we trashed
+		// We effectively copy 24 bytes each iteration for translation/scale and we overwrite
+		// the last 8 bytes of the next entry
+		const double* RESTRICT SrcRotationLastPtr = SrcRotationEndPtr - 4;
+		while (SrcRotationPtr < SrcRotationLastPtr)
 		{
-			Dest.Translations[TransformIndex] = Source.Translations[TransformIndex];
-			Dest.Rotations[TransformIndex] = Source.Rotations[TransformIndex];
-			Dest.Scales3D[TransformIndex] = Source.Scales3D[TransformIndex];
+			VectorRegister4Double Rotation = VectorLoadAligned(SrcRotationPtr);
+			VectorRegister4Double Translation = VectorLoadAligned(SrcTranslationPtr);
+			VectorRegister4Double Scale = VectorLoadAligned(SrcTranslationPtr + SrcScaleOffset);
+
+			VectorStoreAligned(Rotation, DstRotationPtr);
+			VectorStoreAligned(Translation, DstTranslationPtr);
+			VectorStoreAligned(Scale, DstTranslationPtr + DstScaleOffset);
+
+			SrcRotationPtr += 4;
+			SrcTranslationPtr += 3;
+			DstRotationPtr += 4;
+			DstTranslationPtr += 3;
+		}
+
+		// The last iteration is performed afterwards to avoid stomping past the end of our copy
+		if (SrcRotationPtr < SrcRotationEndPtr)
+		{
+			VectorRegister4Double Rotation = VectorLoadAligned(SrcRotationPtr);
+			VectorRegister4Double Translation = VectorLoadAligned(SrcTranslationPtr);
+			VectorRegister4Double Scale = VectorLoadAligned(SrcTranslationPtr + SrcScaleOffset);
+
+			VectorStoreAligned(Rotation, DstRotationPtr);
+			VectorStoreFloat3(Translation, DstTranslationPtr);
+			VectorStoreFloat3(Scale, DstTranslationPtr + DstScaleOffset);
 		}
 	}
 
@@ -87,6 +140,58 @@ namespace UE::AnimNext
 		for (int32 TransformIndex = 0; TransformIndex < NumTransforms; ++TransformIndex)
 		{
 			Input.Rotations[TransformIndex].Normalize();
+		}
+	}
+
+	void ConvertPoseLocalToMeshRotation(const FTransformArraySoAView& Input, const TArrayView<const FBoneIndexType>& LODBoneIndexToParentLODBoneIndexMap)
+	{
+		const int32 NumLODBoneIndexes = LODBoneIndexToParentLODBoneIndexMap.Num();
+
+		for (int32 LODBoneIndex = 1; LODBoneIndex < NumLODBoneIndexes; ++LODBoneIndex)
+		{
+			const FBoneIndexType ParentLODBoneIndex = LODBoneIndexToParentLODBoneIndexMap[LODBoneIndex];
+			const FQuat MeshSpaceRotation = Input[ParentLODBoneIndex].GetRotation() * Input[LODBoneIndex].GetRotation();
+			Input.Rotations[LODBoneIndex] = MeshSpaceRotation;
+		}
+	}
+
+	void ConvertPoseMeshToLocalRotation(const FTransformArraySoAView& Input, const TArrayView<const FBoneIndexType>& LODBoneIndexToParentLODBoneIndexMap)
+	{
+		const int32 NumLODBoneIndexes = LODBoneIndexToParentLODBoneIndexMap.Num();
+
+		for (int32 LODBoneIndex = NumLODBoneIndexes - 1; LODBoneIndex > 0; --LODBoneIndex)
+		{
+			const FBoneIndexType ParentLODBoneIndex = LODBoneIndexToParentLODBoneIndexMap[LODBoneIndex];
+			const FQuat LocalSpaceRotation = Input[ParentLODBoneIndex].GetRotation().Inverse() * Input[LODBoneIndex].GetRotation();
+			Input.Rotations[LODBoneIndex] = LocalSpaceRotation;
+		}
+	}
+
+	void ConvertPoseLocalToMeshRotationTranslation(const FTransformArraySoAView& Input, const TArrayView<const FBoneIndexType>& LODBoneIndexToParentLODBoneIndexMap)
+	{
+		const int32 NumLODBoneIndexes = LODBoneIndexToParentLODBoneIndexMap.Num();
+
+		for (int32 LODBoneIndex = 1; LODBoneIndex < NumLODBoneIndexes; ++LODBoneIndex)
+		{
+			const FBoneIndexType ParentLODBoneIndex = LODBoneIndexToParentLODBoneIndexMap[LODBoneIndex];
+			const FQuat MeshSpaceRotation = Input[ParentLODBoneIndex].GetRotation() * Input[LODBoneIndex].GetRotation();
+			const FVector MeshSpaceTranslation = Input[ParentLODBoneIndex].GetTranslation() + Input[ParentLODBoneIndex].GetRotation().RotateVector(Input[LODBoneIndex].GetTranslation());
+			Input.Rotations[LODBoneIndex] = MeshSpaceRotation;
+			Input.Translations[LODBoneIndex] = MeshSpaceTranslation;
+		}
+	}
+
+	void ConvertPoseMeshToLocalRotationTranslation(const FTransformArraySoAView& Input, const TArrayView<const FBoneIndexType>& LODBoneIndexToParentLODBoneIndexMap)
+	{
+		const int32 NumLODBoneIndexes = LODBoneIndexToParentLODBoneIndexMap.Num();
+
+		for (int32 LODBoneIndex = NumLODBoneIndexes - 1; LODBoneIndex > 0; --LODBoneIndex)
+		{
+			const FBoneIndexType ParentLODBoneIndex = LODBoneIndexToParentLODBoneIndexMap[LODBoneIndex];
+			const FQuat LocalSpaceRotation = Input[ParentLODBoneIndex].GetRotation().Inverse() * Input[LODBoneIndex].GetRotation();
+			Input.Rotations[LODBoneIndex] = LocalSpaceRotation;
+			Input.Translations[LODBoneIndex] -= Input[ParentLODBoneIndex].GetTranslation();
+			Input.Translations[LODBoneIndex] = Input[ParentLODBoneIndex].GetRotation().UnrotateVector(Input[LODBoneIndex].GetTranslation());
 		}
 	}
 
@@ -138,6 +243,18 @@ namespace UE::AnimNext
 			VectorStoreFloat3(VectorAdd(VectorLoadFloat3_W0(&Base.Translations[TransformIndex]), BlendedTranslation), &Base.Translations[TransformIndex]);
 			VectorStoreFloat3(VectorMultiply(VectorLoadFloat3_W0(&Base.Scales3D[TransformIndex]), VectorAdd(DefaultScale, BlendedScale3D)), &Base.Scales3D[TransformIndex]);
 		}
+	}
+
+	void BlendWithIdentityAndAccumulateMesh(
+		const FTransformArraySoAView& Base, const FTransformArraySoAConstView& Additive, 
+		const TArrayView<const FBoneIndexType>& LODBoneIndexToParentLODBoneIndexMap, const float BlendWeight)
+	{
+		// The additive blend is done in component space for rotations, but local for translation and scale
+		ConvertPoseLocalToMeshRotation(Base, LODBoneIndexToParentLODBoneIndexMap);
+
+		BlendWithIdentityAndAccumulate(Base, Additive, BlendWeight);
+
+		ConvertPoseMeshToLocalRotation(Base, LODBoneIndexToParentLODBoneIndexMap);
 	}
 
 	void BlendOverwriteWithScale(const FTransformArraySoAView& Dest, const FTransformArraySoAConstView& Source, const float ScaleWeight)
@@ -194,20 +311,35 @@ namespace UE::AnimNext
 
 	void BlendOverwritePerBoneWithScale(
 		const FTransformArraySoAView& Dest, const FTransformArraySoAConstView& Source,
-		const TArrayView<const int32>& LODBoneIndexToWeightIndexMap, const TArrayView<const float>& BoneWeights, const float DefaultScaleWeight)
+		const TArrayView<const int32>& LODBoneIndexToWeightIndexMap, const TArrayView<const float>& BoneWeights, const float DefaultScaleWeight, const bool bInvert)
 	{
 		const int32 NumTransforms = Source.Num();
 
 		check(Dest.Num() >= NumTransforms);
 
-		for (int32 LODBoneIndex = 0; LODBoneIndex < NumTransforms; ++LODBoneIndex)
+		if (bInvert)
 		{
-			const int32 PerBoneIndex = LODBoneIndexToWeightIndexMap[LODBoneIndex];
-			const float ScaleWeight = BoneWeights.IsValidIndex(PerBoneIndex) ? BoneWeights[PerBoneIndex] : DefaultScaleWeight;
+			for (int32 LODBoneIndex = 0; LODBoneIndex < NumTransforms; ++LODBoneIndex)
+			{
+				const int32 PerBoneIndex = LODBoneIndexToWeightIndexMap[LODBoneIndex];
+				const float ScaleWeight = BoneWeights.IsValidIndex(PerBoneIndex) ? (1.0f - BoneWeights[PerBoneIndex]) : DefaultScaleWeight;
 
-			Dest.Translations[LODBoneIndex] = Source.Translations[LODBoneIndex] * ScaleWeight;
-			Dest.Rotations[LODBoneIndex] = Source.Rotations[LODBoneIndex] * ScaleWeight;
-			Dest.Scales3D[LODBoneIndex] = Source.Scales3D[LODBoneIndex] * ScaleWeight;
+				Dest.Translations[LODBoneIndex] = Source.Translations[LODBoneIndex] * ScaleWeight;
+				Dest.Rotations[LODBoneIndex] = Source.Rotations[LODBoneIndex] * ScaleWeight;
+				Dest.Scales3D[LODBoneIndex] = Source.Scales3D[LODBoneIndex] * ScaleWeight;
+			}
+		}
+		else
+		{
+			for (int32 LODBoneIndex = 0; LODBoneIndex < NumTransforms; ++LODBoneIndex)
+			{
+				const int32 PerBoneIndex = LODBoneIndexToWeightIndexMap[LODBoneIndex];
+				const float ScaleWeight = BoneWeights.IsValidIndex(PerBoneIndex) ? BoneWeights[PerBoneIndex] : DefaultScaleWeight;
+
+				Dest.Translations[LODBoneIndex] = Source.Translations[LODBoneIndex] * ScaleWeight;
+				Dest.Rotations[LODBoneIndex] = Source.Rotations[LODBoneIndex] * ScaleWeight;
+				Dest.Scales3D[LODBoneIndex] = Source.Scales3D[LODBoneIndex] * ScaleWeight;
+			}
 		}
 	}
 

@@ -2,13 +2,14 @@
 
 #include "ImagePlateComponent.h"
 
+#include "UObject/ConstructorHelpers.h"
 #include "Engine/Texture.h"
 #include "PrimitiveViewRelevance.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "PrimitiveSceneProxy.h"
 #include "Engine/CollisionProfile.h"
 #include "RayTracingInstance.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "PrimitiveUniformShaderParametersBuilder.h"
 #include "Engine/Engine.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -20,6 +21,7 @@
 #include "SceneInterface.h"
 #include "StaticMeshResources.h"
 #include "Kismet/GameplayStatics.h"
+#include "RHIResourceUtils.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ImagePlateComponent)
 
@@ -39,15 +41,7 @@ namespace
 
 		virtual void InitRHI(FRHICommandListBase& RHICmdList) override
 		{
-			const uint32 Size = Indices.Num() * sizeof(uint16);
-
-			FRHIResourceCreateInfo CreateInfo(TEXT("FImagePlateIndexBuffer"));
-			IndexBufferRHI = RHICmdList.CreateBuffer(Size, BUF_Static | BUF_IndexBuffer, sizeof(uint16), ERHIAccess::VertexOrIndexBuffer, CreateInfo);
-
-			// Copy the index data into the index buffer.		
-			void* Buffer = RHICmdList.LockBuffer(IndexBufferRHI, 0, Size, RLM_WriteOnly);
-			FMemory::Memcpy(Buffer, Indices.GetData(), Size);
-			RHICmdList.UnlockBuffer(IndexBufferRHI);
+			IndexBufferRHI = UE::RHIResourceUtils::CreateIndexBufferFromArray(RHICmdList, TEXT("FImagePlateIndexBuffer"), EBufferUsageFlags::Static | EBufferUsageFlags::ShaderResource, MakeConstArrayView(Indices));
 		}
 	};
 
@@ -316,7 +310,7 @@ namespace
 }
 
 FImagePlateParameters::FImagePlateParameters()
-	: Material(LoadObject<UMaterialInterface>(nullptr, TEXT("/ImagePlate/DefaultImagePlateMaterial.DefaultImagePlateMaterial")))
+	: Material(nullptr)
 	, TextureParameterName("InputTexture")
 	, bFillScreen(true)
 	, FillScreenAmount(100, 100)
@@ -329,6 +323,9 @@ FImagePlateParameters::FImagePlateParameters()
 UImagePlateComponent::UImagePlateComponent(const FObjectInitializer& Init)
 	: Super(Init)
 {
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DefaultImagePlateMaterial(TEXT("/ImagePlate/DefaultImagePlateMaterial"));
+	Plate.Material = DefaultImagePlateMaterial.Object;
+
 	SetCollisionProfileName(UCollisionProfile::NoCollision_ProfileName);
 	bUseAsOccluder = false;
 	bTickInEditor = true;
@@ -378,6 +375,12 @@ void UImagePlateComponent::OnUpdateTransform(EUpdateTransformFlags UpdateTransfo
 void UImagePlateComponent::SetImagePlate(FImagePlateParameters NewPlate)
 {
 	Plate = NewPlate;
+
+	// Interpret a null material to mean the default material
+	if (!Plate.Material)
+	{
+		Plate.Material = GetDefault<UImagePlateComponent>()->Plate.Material;
+	}
 
 	UpdateMaterialParametersForMedia();
 }

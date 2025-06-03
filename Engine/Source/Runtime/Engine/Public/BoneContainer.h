@@ -255,13 +255,13 @@ public:
 
 	ENGINE_API FBoneContainer(const TArrayView<const FBoneIndexType>& InRequiredBoneIndexArray, const UE::Anim::FCurveFilterSettings& InCurveFilterSettings, UObject& InAsset);
 	
-	ENGINE_API void InitializeTo(const TArrayView<const FBoneIndexType>& InRequiredBoneIndexArray, const UE::Anim::FCurveFilterSettings& InCurveFilterSettings, UObject& InAsset);
+	ENGINE_API void InitializeTo(const TArrayView<const FBoneIndexType>& InRequiredBoneIndexArray, const UE::Anim::FCurveFilterSettings& InCurveFilterSettings, const UObject& InAsset);
 	
 	UE_DEPRECATED(5.3, "Please use the constructor that takes a FCurveFilterSettings.")
 	ENGINE_API FBoneContainer(const TArrayView<const FBoneIndexType>& InRequiredBoneIndexArray, const FCurveEvaluationOption& CurveEvalOption, UObject& InAsset);
 
 	UE_DEPRECATED(5.3, "Please use InitializeTo that takes a FCurveFilterSettings.")
-	ENGINE_API void InitializeTo(const TArrayView<const FBoneIndexType>& InRequiredBoneIndexArray, const FCurveEvaluationOption& CurveEvalOption, UObject& InAsset);
+	ENGINE_API void InitializeTo(const TArrayView<const FBoneIndexType>& InRequiredBoneIndexArray, const FCurveEvaluationOption& CurveEvalOption, const UObject& InAsset);
 
 	/** Resets the container and reclaims all allocated memory but preserve the serial number. */
 	ENGINE_API void Reset();
@@ -374,31 +374,19 @@ public:
 	{
 		const int32 CompactPoseBoneCount = GetCompactPoseNumBones();
 		OutTransforms.Reset(CompactPoseBoneCount);
-		if (RefPoseOverride.IsValid())
+		OutTransforms.SetNumUninitialized(CompactPoseBoneCount);
+		
+		const TArray<FTransform>& RefPoseTransforms = RefPoseOverride.IsValid() ? RefPoseOverride->RefBonePoses : RefSkeleton->GetRefBonePose();
+		for (int32 CompactBoneIndex = 0; CompactBoneIndex < CompactPoseBoneCount; ++CompactBoneIndex)
 		{
-			OutTransforms.Append(RefPoseOverride->RefBonePoses);
-		}
-		else
-		{
-			OutTransforms.SetNumUninitialized(CompactPoseBoneCount);
-			const TArray<FTransform>& RefPoseTransforms = RefSkeleton->GetRefBonePose();
-			for (int32 CompactBoneIndex = 0; CompactBoneIndex < CompactPoseBoneCount; ++CompactBoneIndex)
-			{
-				OutTransforms[CompactBoneIndex] = RefPoseTransforms[BoneIndicesArray[CompactBoneIndex]];
-			}
+			OutTransforms[CompactBoneIndex] = RefPoseTransforms[BoneIndicesArray[CompactBoneIndex]];
 		}
 	}
 	
 	const FTransform& GetRefPoseTransform(const FCompactPoseBoneIndex& BoneIndex) const
 	{
-		if (RefPoseOverride.IsValid())
-		{
-			return RefPoseOverride->RefBonePoses[BoneIndex.GetInt()];
-		}
-		else
-		{
-			return RefSkeleton->GetRefBonePose()[BoneIndicesArray[BoneIndex.GetInt()]];
-		}
+		const TArray<FTransform>& RefPoseTransforms = RefPoseOverride.IsValid() ? RefPoseOverride->RefBonePoses : RefSkeleton->GetRefBonePose();
+		return RefPoseTransforms[BoneIndicesArray[BoneIndex.GetInt()]];
 	}
 
 	/** Override skeleton ref pose. */

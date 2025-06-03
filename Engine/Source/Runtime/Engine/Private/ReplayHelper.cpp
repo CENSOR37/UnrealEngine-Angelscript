@@ -389,13 +389,9 @@ APlayerController* FReplayHelper::CreateSpectatorController(UNetConnection* Conn
 		NewDemoController->PlayerState->SetIsOnlyASpectator(true);
 	}
 
-	for (FActorIterator It(World.Get()); It; ++It)
+	if (TActorIterator<APlayerStart> It(World.Get()); It)
 	{
-		if (It->IsA(APlayerStart::StaticClass()))
-		{
-			NewDemoController->SetInitialLocationAndRotation(It->GetActorLocation(), It->GetActorRotation());
-			break;
-		}
+		NewDemoController->SetInitialLocationAndRotation(It->GetActorLocation(), It->GetActorRotation());
 	}
 
 	NewDemoController->SetReplicates(true);
@@ -629,24 +625,37 @@ void FReplayHelper::SaveCheckpoint(UNetConnection* Connection)
 				{
 					if (!bDeltaCheckpoint || NetworkObjectInfo->bDirtyForReplay)
 					{
+						const TWeakObjectPtr<AActor>& WeakActor = NetworkObjectInfo->WeakActor;
+
+						// If the actor isn't valid we can't safely access its properties nor serialize it.
+						if (!WeakActor.IsValid())
+						{
+							NetworkObjectInfo->bDirtyForReplay = false;
+							continue;
+						}
+
 						AActor* Actor = NetworkObjectInfo->Actor;
 
 						// check to see if it should replicate at all
-						bool bCheckpointActor = IsValid(Actor) && ((Actor->GetRemoteRole() != ROLE_None || Actor->GetTearOff()) && (Actor == Connection->PlayerController || Cast<APlayerController>(Actor) == nullptr));
+						bool bCheckpointActor = ((Actor->GetRemoteRole() != ROLE_None || Actor->GetTearOff()) && (Actor == Connection->PlayerController || Cast<APlayerController>(Actor) == nullptr));
 						
 						// now look for an open channel
-						bCheckpointActor = bCheckpointActor && ActorChannelMap.Contains(NetworkObjectInfo->Actor);
+						bCheckpointActor = bCheckpointActor && ActorChannelMap.Contains(WeakActor);
 
 						if (!bCheckpointActor)
 						{
 							// has it gone dormant?
-							bCheckpointActor = (NetworkObjectInfo->Actor->NetDormancy != DORM_Initial) &&  (NetworkObjectInfo->DormantConnections.Contains(Connection) || NetworkObjectInfo->RecentlyDormantConnections.Contains(Connection));
+							bCheckpointActor = (Actor->NetDormancy != DORM_Initial) &&  (NetworkObjectInfo->DormantConnections.Contains(Connection) || NetworkObjectInfo->RecentlyDormantConnections.Contains(Connection));
 						}
 						
 						if (bCheckpointActor)
 						{
-							ActorArray.Add({ NetworkObjectInfo->Actor, NetworkObjectInfo->Actor->GetOuter() });
+#if DO_CHECK && !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+							const ULevel* ActorLevel = Actor->GetLevel();
+							checkf(Actor->GetOuter() == ActorLevel, TEXT("Outer %p %s != Level %p %s. Actor %s"), Actor->GetOuter(), ToCStr(GetNameSafe(Actor->GetOuter())), ActorLevel, ToCStr(GetNameSafe(ActorLevel)), ToCStr(GetNameSafe(Actor)));
+#endif
 
+							ActorArray.Add({ WeakActor, Actor->GetOuter() });
 							NetworkObjectInfo->bDirtyForReplay = false;
 						}
 					}
@@ -666,10 +675,6 @@ void FReplayHelper::SaveCheckpoint(UNetConnection* Connection)
 			const UObject* CurrentLevelToIndex = ActorArray[CurrentIt].Level;
 			const FLevelStatus& LevelStatus = FindOrAddLevelStatus(*Cast<const ULevel>(CurrentLevelToIndex));
 
-#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
-			// Validate that we get the correct level
-			check(Cast<const ULevel>(CurrentLevelToIndex) == ActorArray[CurrentIt].Actor->GetLevel());
-#endif
 			while (CurrentIt < EndIt && (CurrentLevelToIndex == ActorArray[CurrentIt].Level))
 			{
 				int32 PendingIndex = CheckpointSaveContext.PendingCheckpointActors.Add({ ActorArray[CurrentIt].Actor, LevelStatus.LevelIndex });
@@ -1439,7 +1444,7 @@ void FReplayHelper::SaveExternalData(UNetConnection* Connection, FArchive& Ar)
 					if (!NetworkGUID.IsValid())
 					{
 						// try the lookup again, it may not have been registered when the data was added
-						NetworkGUID = Connection->Driver->GuidCache->NetGUIDLookup.FindRef(Object);
+						NetworkGUID = Connection->Driver->GetNetGuidCache()->NetGUIDLookup.FindRef(Object);
 					}
 
 					if (NetworkGUID.IsValid())
@@ -1504,7 +1509,7 @@ void FReplayHelper::CacheNetGuids(UNetConnection* Connection)
 		CheckpointSaveContext.NextAmortizedItem = 0;
 		CheckpointSaveContext.NumNetGuidsForRecording = 0;
 
-		for (auto It = Connection->Driver->GuidCache->ObjectLookup.CreateIterator(); It; ++It)
+		for (auto It = Connection->Driver->GetNetGuidCache()->ObjectLookup.CreateIterator(); It; ++It)
 		{
 			FNetworkGUID& NetworkGUID = It.Key();
 			FNetGuidCacheObject& CacheObject = It.Value();
@@ -1623,7 +1628,7 @@ bool FReplayHelper::SetExternalDataForObject(UNetConnection* Connection, UObject
 	check(Connection && Connection->Driver);
 
 	// It's fine if we don't find the guid, we may replicate the actor later this frame which will register it
-	FNetworkGUID NetworkGUID = Connection->Driver->GuidCache->NetGUIDLookup.FindRef(OwningObject);
+	FNetworkGUID NetworkGUID = Connection->Driver->GetNetGuidCache()->NetGUIDLookup.FindRef(OwningObject);
 
 	if (!ExternalDataMap.Contains(OwningObject))
 	{
@@ -2329,7 +2334,7 @@ void FReplayHelper::NotifyActorDestroyed(UNetConnection* Connection, AActor* Act
 	{
 		if (bDeltaCheckpoint)
 		{
-			FNetworkGUID NetGUID = Connection->Driver->GuidCache->NetGUIDLookup.FindRef(Actor);
+			FNetworkGUID NetGUID = Connection->Driver->GetNetGuidCache()->NetGUIDLookup.FindRef(Actor);
 			if (NetGUID.IsValid())
 			{
 				RecordingDeltaCheckpointData.DestroyedDynamicActors.Add(NetGUID);
@@ -2356,7 +2361,7 @@ void FReplayHelper::ResetDeltaCheckpointTracking(UNetConnection* Connection)
 			NetworkObjects.ResetReplayDirtyTracking();
 
 			// reset guid cache
-			if (FNetGUIDCache* GuidCache = Connection->Driver->GuidCache.Get())
+			if (FNetGUIDCache* GuidCache = Connection->Driver->GetNetGuidCache().Get())
 			{
 				GuidCache->ResetReplayDirtyTracking();
 			}

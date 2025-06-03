@@ -6,45 +6,56 @@
 #include "PlainPropsCtti.h"
 #include "PlainPropsIndex.h"
 #include "PlainPropsInternalBuild.h"
+#include "PlainPropsInternalDiff.h"
 #include "PlainPropsInternalFormat.h"
+#include "PlainPropsInternalParse.h"
+#include "PlainPropsInternalPrint.h"
+#include "PlainPropsInternalRead.h"
+#include "PlainPropsInternalTest.h"
+#include "PlainPropsDiff.h"
 #include "PlainPropsLoad.h"
 #include "PlainPropsRead.h"
 #include "PlainPropsSave.h"
+#include "PlainPropsVisualize.h"
 #include "PlainPropsWrite.h"
 #include "PlainPropsUeCoreBindings.h"
 #include "Algo/Compare.h"
+#include "Containers/StringConv.h"
 #include "Containers/StringView.h"
 #include "Containers/Map.h"
+#include "Logging/LogMacros.h"
 #include "Math/Transform.h"
 #include "Templates/UnrealTemplate.h"
 #include "Tests/TestHarnessAdapter.h"
 
+DEFINE_LOG_CATEGORY_STATIC(LogPlainPropsUeCoreTests, Log, All);
+
 namespace PlainProps::UE::Test
 {
 
-static TIdIndexer<FName>	GNames;
-static FDeclarations		GTypes(/* debug */ GNames);
-static FSchemaBindings		GSchemas(/* debug */ GNames);
-static FCustomBindings		GCustoms(/* debug */ GNames);
-static FCustomBindings		GDeltaCustoms(/* debug */ GNames, /* base*/ &GCustoms);
+static TIdIndexer<FName>		GNames;
+static FDebugIds				GDebug(GNames);
+static FDeclarations			GTypes(GDebug);
+static FSchemaBindings			GSchemas(GDebug);
+static FCustomBindingsBottom	GCustoms(GDebug);
+static FCustomBindingsOverlay	GDeltaCustoms(GCustoms);
 
-struct FIds
+struct FRuntimeIds
 {
-	static FNameId			IndexName(FAnsiStringView Name)				{ return GNames.MakeName(FName(Name)); }
-	static FMemberId		IndexMember(FAnsiStringView Name)			{ return GNames.NameMember(FName(Name)); }
-	static FTypenameId		IndexTypename(FAnsiStringView Name)			{ return GNames.MakeTypename(FName(Name)); }
-	static FScopeId			IndexScope(FAnsiStringView Name)			{ return GNames.MakeScope(FName(Name)); }
-	static FEnumSchemaId	IndexEnum(FTypeId Type)						{ return GNames.IndexEnum(Type); }
-	static FStructSchemaId	IndexStruct(FTypeId Type)					{ return GNames.IndexStruct(Type); }
-	static FIdIndexerBase&	GetIndexer()								{ return GNames; }
-	static const FDebugIds& GetDebug()									{ return GNames; }
+	static FNameId				IndexName(FAnsiStringView Name)		{ return GNames.MakeName(FName(Name)); }
+	static FMemberId			IndexMember(FAnsiStringView Name)	{ return GNames.NameMember(FName(Name)); }
+	static FConcreteTypenameId	IndexTypename(FAnsiStringView Name)	{ return GNames.NameType(FName(Name)); }
+	static FScopeId				IndexScope(FAnsiStringView Name)	{ return GNames.MakeScope(FName(Name)); }
+	static FEnumId				IndexEnum(FType Type)				{ return GNames.IndexEnum(Type); }
+	static FStructId			IndexStruct(FType Type)				{ return GNames.IndexStruct(Type); }
+	static FIdIndexerBase&		GetIndexer()						{ return GNames; }
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
 
 struct FDefaultRuntime
 {
-	using Ids = FIds;
+	using Ids = FRuntimeIds;
 	template<class T> using CustomBindings = TCustomBind<T>;
 
 	static FDeclarations&			GetTypes()			{ return GTypes; }
@@ -52,26 +63,7 @@ struct FDefaultRuntime
 	static FCustomBindings&			GetCustoms()		{ return GCustoms; }
 };
 
-
 ////////////////////////////////////////////////////////////////////////////////////////////////
-
-template<class T>
-struct TCustomDeltaBind
-{
-	using Type = void;
-};
-
-template <typename T, typename KeyFuncs, typename SetAllocator>
-struct TCustomDeltaBind<TSet<T, KeyFuncs, SetAllocator>>
-{
-	using Type = UE::TSetDeltaBinding<T, KeyFuncs, SetAllocator>;
-};
-
-//template <typename K, typename V, typename SetAllocator, typename KeyFuncs>
-//struct TCustomDeltaBind<TMap<K, V, SetAllocator, KeyFuncs>>
-//{
-//	using Type = UE::TMapDeltaBinding<K, V, SetAllocator, KeyFuncs>;
-//};
 
 struct FDeltaRuntime : FDefaultRuntime
 {
@@ -88,67 +80,27 @@ struct TScopedEnumDeclaration
 	using Ids = typename Runtime::Ids;
 	using Ctti = CttiOf<Enum>;
 
-	FEnumSchemaId Id;
+	FEnumId Id;
 	TScopedEnumDeclaration() : Id(DeclareNativeEnum<Ctti, Ids>(Runtime::GetTypes(), Mode)) {}
 	~TScopedEnumDeclaration() { Runtime::GetTypes().DropEnum(Id); }
 };
 
-template<class T, EMemberPresence Occupancy = EMemberPresence::AllowSparse, class Runtime = FDefaultRuntime>
-struct TScopedStructDeclaration
-{
-	using Ids = typename Runtime::Ids;
-
-	FStructSchemaId DeclId;
-
-	TScopedStructDeclaration()
-	: DeclId(DeclareNativeStruct<CttiOf<T>, Ids>(Runtime::GetTypes(), Occupancy))
-	{}
-
-	~TScopedStructDeclaration()
-	{
-		Runtime::GetTypes().DropStructRef(DeclId);
-	}
-
-	const FStructDeclaration& Get() const
-	{
-		return Runtime::GetTypes().Get(DeclId);
-	}
-};
-
-template<class T, EMemberPresence Occupancy = EMemberPresence::AllowSparse, class Runtime = FDefaultRuntime>
-struct TScopedStructBinding : TScopedStructDeclaration<T, Occupancy, Runtime>
-{
-	using Super = TScopedStructDeclaration<T, Occupancy, Runtime>;
-	using Ids = typename Runtime::Ids;
-	using Typename = TTypename<T>;
-
-	FStructSchemaId BindId;
-
-	TScopedStructBinding()
-	: BindId(IndexStructBindIdIfNeeded<Ids, Typename>(Super::DeclId))
-	{
-		BindNativeStruct<CttiOf<T>, Runtime>(Runtime::GetSchemas(), BindId, Super::DeclId);
-	}
-
-	~TScopedStructBinding()
-	{
-		Runtime::GetSchemas().DropStruct(BindId);
-	}
-};
+template<class T>
+using TScopedDefaultStructBinding = TScopedStructBinding<T, FDefaultRuntime>;
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
 
-// Maybe replace with macro, e.g. PP_DECLARE_CUSTOM_DENSE_STRUCT(FIds, FName, void, Idx)
+// Maybe replace with macro, e.g. PP_DECLARE_CUSTOM_DENSE_STRUCT(FRuntimeIds, FName, void, Idx)
 struct FNameDeclaration 
 {
-	FStructSchemaId		Id;
+	FDeclId				Id;
 	FMemberId			Idx;
 
-	FNameDeclaration(FTypeId Type = IndexStructName<FIds, ETypename::Decl, TTypename<FName>>())
-	: Id(FIds::IndexStruct(Type))
-	, Idx(FIds::IndexMember("Idx"))
+	FNameDeclaration(FType Type = IndexStructName<FRuntimeIds, ETypename::Decl, TTypename<FName>>())
+	: Id(FRuntimeIds::IndexStruct(Type))
+	, Idx(FRuntimeIds::IndexMember("Idx"))
 	{
-		GTypes.DeclareStruct(Id, Type, MakeArrayView(&Idx, 1), EMemberPresence::RequireAll);
+		GTypes.DeclareStruct(Id, Type, 123, MakeArrayView(&Idx, 1), EMemberPresence::RequireAll);
 	}
 
 	~FNameDeclaration()
@@ -157,12 +109,7 @@ struct FNameDeclaration
 	}
 };
 
-struct FTestCustomBinding : ICustomBinding
-{
-//	virtual FDualStructSchemaId GetId() const = 0;
-};
-
-struct FNameBinding : FTestCustomBinding
+struct FNameBinding final : ICustomBinding
 {
 	virtual void SaveCustom(FMemberBuilder& Dst, const void* Src, const void*, const FSaveContext& Ctx) override
 	{
@@ -170,20 +117,18 @@ struct FNameBinding : FTestCustomBinding
 		Dst.Add(Declaration.Idx, Idx.AsInteger());
 	}
 
-	virtual void LoadCustom(void* Dst, FStructView Src, ECustomLoadMethod, const FLoadBatch&) const override
+	virtual void LoadCustom(void* Dst, FStructLoadView Src, ECustomLoadMethod) const override
 	{
-		FSetElementId Idx = FSetElementId::FromInteger(FMemberReader(Src).GrabLeaf().AsS32());
+		FSetElementId Idx = FSetElementId::FromInteger(FMemberLoader(Src).GrabLeaf().AsS32());
 		*static_cast<FName*>(Dst) = Names.Get(Idx);
 	}
 
-	virtual bool DiffCustom(const void* StructA, const void* StructB) const override
+	virtual bool DiffCustom(const void* StructA, const void* StructB, const FBindContext&) const override
 	{
 		FName A = *static_cast<const FName*>(StructA);
 		FName B = *static_cast<const FName*>(StructB);
 		return A.IsEqual(B, ENameCase::CaseSensitive);
 	}
-
-//	virtual FDualStructSchemaId GetId() const override { return { Declaration.Id, Declaration.Id }; }
 
 	FNameDeclaration	Declaration;
 	TSet<FName>			Names;
@@ -201,34 +146,34 @@ public:
 	template<class T>
 	bool						SaveDelta(const T& Object, const T& Default);
 
-	TArray64<uint8>				Write() const;
+	TArray64<uint8>				Write(TArray<FStructId>* OutMemoryIds) const;
 
 private:
-	using IdBuiltStructPair = TPair<FStructSchemaId, FBuiltStruct*>;
+	using IdBuiltStructPair = TPair<FStructId, const FBuiltStruct*>;
 	TArray<IdBuiltStructPair>	SavedObjects;
 	FNameBinding				SavedNames;
-	FCustomBindings				Customs;
+	FCustomBindingsOverlay		Customs;
 	mutable FScratchAllocator	Scratch;
 };
 
-FBatchSaver::FBatchSaver(const FCustomBindings& CustomBase)
-: Customs(/* debug */ GNames, &CustomBase)
+FBatchSaver::FBatchSaver(const FCustomBindings& Underlay)
+: Customs(Underlay)
 {
-	Customs.BindStruct(SavedNames.Declaration.Id, SavedNames.Declaration.Id, SavedNames);
+	Customs.BindStruct(UpCast(SavedNames.Declaration.Id), SavedNames, GTypes.Get(SavedNames.Declaration.Id), {});
 }
 
 template<class T>
 void FBatchSaver::Save(T&& Object) 
 {
-	FDualStructSchemaId Id = IndexStructDualId<FIds, TTypename<std::remove_reference_t<T>>>();
-	SavedObjects.Emplace(Id.DeclId, SaveStruct(&Object, Id.BindId, {GTypes, GSchemas, Customs, Scratch}));
+	FBothStructId Id = IndexStructBothId<FRuntimeIds, TTypename<std::remove_reference_t<T>>>();
+	SavedObjects.Emplace(Id.DeclId, SaveStruct(&Object, Id.BindId, {{GTypes, GSchemas, Customs}, Scratch}));
 }
 
 template<class T>
 bool FBatchSaver::SaveDelta(const T& Object, const T& Default) 
 {
-	FDualStructSchemaId Id = IndexStructDualId<FIds, TTypename<std::remove_reference_t<T>>>();
-	if (FBuiltStruct* Delta = SaveStructDelta(&Object, &Default, Id.BindId, {GTypes, GSchemas, Customs, Scratch}))
+	FBothStructId Id = IndexStructBothId<FRuntimeIds, TTypename<std::remove_reference_t<T>>>();
+	if (const FBuiltStruct* Delta = SaveStructDeltaIfDiff(&Object, &Default, Id.BindId, {{GTypes, GSchemas, Customs}, Scratch}))
 	{
 		SavedObjects.Emplace(Id.DeclId, MoveTemp(Delta));
 		return true;
@@ -239,7 +184,7 @@ bool FBatchSaver::SaveDelta(const T& Object, const T& Default)
 template<typename ArrayType>
 void WriteNumAndArray(TArray64<uint8>& Out, const ArrayType& Items)
 {
-	WriteU32(Out, IntCastChecked<uint32>(Items.Num()));
+	WriteInt(Out, IntCastChecked<uint32>(Items.Num()));
 	WriteArray(Out, Items);
 }
 
@@ -252,35 +197,39 @@ TConstArrayView<T> GrabNumAndArray(/* in-out */ FByteReader& It)
 
 inline constexpr uint32 Magics[] = { 0xFEEDF00D, 0xABCD1234, 0xDADADAAA, 0x99887766, 0xF0F1F2F3 , 0x00112233};
 
-TArray64<uint8> FBatchSaver::Write() const
+TArray64<uint8> FBatchSaver::Write(TArray<FStructId>* OutMemoryIds) const
 {
+	ESchemaFormat Format = OutMemoryIds ? ESchemaFormat::InMemoryNames : ESchemaFormat::StableNames;
+
 	// Build partial schemas
 	const FStructBindIds BindIds(Customs, GSchemas);
-	FSchemasBuilder SchemaBuilders(GTypes, BindIds, Scratch);
+	FSchemasBuilder SchemaBuilders(GTypes, GNames, BindIds, Scratch, Format);
 	for (const IdBuiltStructPair& Object : SavedObjects)
 	{
 		SchemaBuilders.NoteStructAndMembers(Object.Key, *Object.Value);
 	}
-	FBuiltSchemas Schemas = SchemaBuilders.Build(); 
+	FBuiltSchemas Schemas = SchemaBuilders.Build();
+	if (OutMemoryIds)
+	{
+		*OutMemoryIds = ExtractRuntimeIds(Schemas);
+	}
 
 	// Filter out declared but unused names and ids
-	FWriter Writer(GNames, BindIds, Schemas, ESchemaFormat::StableNames);
+	FWriter Writer(GNames, BindIds, Schemas, Format);
 	TArray<FName> UsedNames;
-	for (uint32 Idx = 0, Num = GNames.NumNames(); Idx < Num; ++Idx)
+	UsedNames.Reserve(Writer.GetUsedNames().Num());
+	for (FNameId Name : Writer.GetUsedNames())
 	{
-		if (Writer.Uses({Idx}))
-		{
-			UsedNames.Add(GNames.ResolveName({Idx}));
-		}
+		UsedNames.Add(GNames.ResolveName(Name));
 	}
 	
 	// Write ids. Just copying in-memory FNames, a stable format might use SaveNameBatch().
 	TArray64<uint8> Out;
-	WriteU32(Out, Magics[0]);
+	WriteInt(Out, Magics[0]);
 	WriteNumAndArray(Out, TArrayView<const FName, int32>(UsedNames));
 
 	// Write schemas
-	WriteU32(Out, Magics[1]);
+	WriteInt(Out, Magics[1]);
 	WriteAlignmentPadding<uint32>(Out);
 	TArray64<uint8> Tmp;
 	Writer.WriteSchemas(/* Out */ Tmp);
@@ -288,11 +237,11 @@ TArray64<uint8> FBatchSaver::Write() const
 	Tmp.Reset();
 
 	// Write objects
-	WriteU32(Out, Magics[2]);
-	for (const TPair<FStructSchemaId, FBuiltStruct*>& Object : SavedObjects)
+	WriteInt(Out, Magics[2]);
+	for (const TPair<FStructId, const FBuiltStruct*>& Object : SavedObjects)
 	{
-		WriteU32(/* out */ Tmp, Magics[3]);
-		WriteU32(/* out */ Tmp, Writer.GetWriteId(Object.Key).Get().Idx);
+		WriteInt(/* out */ Tmp, Magics[3]);
+		WriteInt(/* out */ Tmp, Writer.GetWriteId(Object.Key).Get().Idx);
 		Writer.WriteMembers(/* out */ Tmp, Object.Key, *Object.Value);
 		WriteSkippableSlice(Out, Tmp);
 		Tmp.Reset();
@@ -300,13 +249,103 @@ TArray64<uint8> FBatchSaver::Write() const
 
 	// Write object terminator
 	WriteSkippableSlice(Out, TConstArrayView64<uint8>());
-	WriteU32(Out, Magics[4]);
+	WriteInt(Out, Magics[4]);
 	
 	// Write names
 	WriteNumAndArray(Out, SavedNames.Names.Array());
-	WriteU32(Out, Magics[5]);
+	WriteInt(Out, Magics[5]);
 		
 	return Out;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////
+
+class FStableNameBatchIds final : public FStableBatchIds
+{
+	TConstArrayView<FName> Names;
+public:
+	FStableNameBatchIds(FSchemaBatchId Batch, TConstArrayView<FName> InNames) : FStableBatchIds(Batch), Names(InNames) {}
+	using FStableBatchIds::AppendString;
+
+	virtual uint32				NumNames() const override							{ return static_cast<uint32>(Names.Num()); }
+	virtual void				AppendString(FUtf8Builder& Out, FNameId Name) const override { Names[Name.Idx].AppendString(Out); }
+};
+
+class FTranslationBatchIds final : public FBatchIds
+{
+	FIdBinding Binding;
+public:
+	using FBatchIds::Resolve;
+	using FBatchIds::AppendString;
+
+	FTranslationBatchIds(FSchemaBatchId Batch, FIdBinding&& InBinding) : FBatchIds(Batch), Binding(InBinding) {}
+
+	virtual uint32				NumNames() const override												{ return GNames.NumNames(); }
+	virtual void				AppendString(FUtf8Builder& Out, FNameId Name) const override			{ PlainProps::AppendString(Out, GNames.ResolveName(Name)); }
+	virtual void				AppendString(FUtf8Builder& Out, FTypenameId Typename) const override	{ GNames.AppendString(Out, Typename); }
+	virtual void				AppendString(FUtf8Builder& Out, FScopeId Scope) const override			{ GNames.AppendString(Out, Scope); }
+
+	virtual uint32				NumNestedScopes() const override					{ return static_cast<uint32>(Binding.NestedScopes.Num()); }
+	virtual uint32				NumParametricTypes() const override					{ return static_cast<uint32>(Binding.ParametricTypes.Num()); }
+	virtual FNestedScope		Resolve(FNestedScopeId Id) const override			{ return GNames.Resolve(Binding.Remap(Id)); }
+	virtual FParametricTypeView	Resolve(FParametricTypeId Id) const override		{ return GNames.Resolve(Binding.Remap(Id)); }
+};
+
+static void RoundtripText(const FBatchIds& BatchIds, TConstArrayView<FStructView> Objects, ESchemaFormat Format)
+{
+	// Print yaml
+	TUtf8StringBuilder<4096> Yaml;
+	PrintYamlBatch(Yaml, BatchIds, Objects);
+	FUtf8StringView YamlView = Yaml.ToView();
+
+	// Log yaml
+	auto Wide = StringCast<TCHAR>(YamlView.GetData(), YamlView.Len());
+	UE_LOG(LogPlainPropsUeCoreTests, Log, TEXT("Schemas with %s:\n%.*s"),
+		Format == ESchemaFormat::InMemoryNames ? TEXT("InMemoryNames") : TEXT("StableNames"),
+		Wide.Length(), Wide.Get());
+
+	// Parse yaml
+	TArray64<uint8> Data;
+	TArray<FStructView> ParsedObjects;
+	FSchemaBatchId ParsedBatch = ParseBatch(Data, ParsedObjects, YamlView);
+
+	if (Format == ESchemaFormat::StableNames)
+	{
+		// Diff schemas
+		CHECK_FALSE(DiffSchemas(BatchIds.GetBatchId(), ParsedBatch));
+
+		// Diff objects
+		CHECK(Objects.Num() == ParsedObjects.Num());
+		const int32 NumObjects = FMath::Min(Objects.Num(), ParsedObjects.Num());
+		for (int32 I = 0; I < NumObjects; ++I)
+		{
+			FStructView In = Objects[I];
+			FStructView Parsed = ParsedObjects[I];
+			FReadDiffPath DiffPath;
+			if (DiffStruct(In, Parsed, DiffPath))
+			{
+				TUtf8StringBuilder<256> Diff;
+				PrintDiff(Diff, BatchIds, DiffPath);
+				FAIL_CHECK(FString::Printf(TEXT("Diff in '%s' in Objects[%d]"), *Print(Diff.ToString()), I));
+			}
+		}
+	}
+
+	// Unmount parsed schemas
+	UnmountReadSchemas(ParsedBatch);
+}
+
+static void PrintLoadStruct(const FBatchIds& BatchIds, FStructView StructView, int32 LoadIdx)
+{
+	TUtf8StringBuilder<4096> YamlString;
+	{
+		FYamlBuilderPtr YamlBuilder = MakeYamlBuilder(YamlString);
+		FBatchPrinter Printer(*YamlBuilder, BatchIds);
+		Printer.PrintObjects({StructView});
+	}
+	FUtf8StringView YamlView = YamlString.ToView();
+	auto Wide = StringCast<TCHAR>(YamlView.GetData(), YamlView.Len());
+	UE_LOG(LogPlainPropsUeCoreTests, Log, TEXT("LoadStruct %d:\n%.*s"), LoadIdx, Wide.Length(), Wide.Get());
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
@@ -314,27 +353,43 @@ TArray64<uint8> FBatchSaver::Write() const
 class FBatchLoader
 {
 public:
-	FBatchLoader(FMemoryView Data, const FCustomBindings& CustomBase)
-	: Customs(/* debug */ GNames, &CustomBase)
+	FBatchLoader(FMemoryView Data, const FCustomBindings& Underlay, TConstArrayView<FStructId> InRuntimeIds)
+	: Customs(Underlay)
+	, Format(InRuntimeIds.IsEmpty() ? ESchemaFormat::StableNames : ESchemaFormat::InMemoryNames)
 	{
 		// Read ids
 		FByteReader It(Data);
 		CHECK(It.Grab<uint32>() == Magics[0]);
-		Ids = GrabNumAndArray<FName>(It);
-		CHECK(Ids.Num() != 0);
+		Names = GrabNumAndArray<FName>(It);
+		CHECK(Names.IsEmpty() != InRuntimeIds.IsEmpty());
 		
 		// Read schemas
 		CHECK(It.Grab<uint32>() == Magics[1]);
 		It.SkipAlignmentPadding<uint32>();
 		uint32 SchemasSize = It.Grab<uint32>();
-		const FSchemaBatch* SavedSchemas = ValidateSchemas(It.GrabSlice(SchemasSize));
+		FMemoryView	SavedSchemasView = It.GrabSlice(SchemasSize);
+		SavedSchemas = ValidateSchemas(SavedSchemasView);
 		CHECK(It.Grab<uint32>() == Magics[2]);
-		
-		// Bind saved ids to runtime ids, make new schemas with new ids and mount them
-		FIdTranslator RuntimeIds(GNames, Ids, *SavedSchemas);
-		FSchemaBatch* LoadSchemas = CreateTranslatedSchemas(*SavedSchemas, RuntimeIds.Translation);
-		FReadBatchId Batch = MountReadSchemas(LoadSchemas);
 
+
+		FSchemaBatchId Batch;
+		TOptional<FIdTranslator> RuntimeIds;
+		if (InRuntimeIds.IsEmpty())
+		{
+			// Bind saved ids to runtime ids, make new schemas with new ids and mount them
+			RuntimeIds.Emplace(GNames, Names, *SavedSchemas);
+			TranslatedSchemas = CreateTranslatedSchemas(*SavedSchemas, RuntimeIds->Translation);
+			Batch = MountReadSchemas(TranslatedSchemas);
+		}
+		else
+		{
+			// Mount saved schemas as is
+			Batch = MountReadSchemas(SavedSchemas);	
+
+			TArray<FStructId> ExpectedRuntimeIds = IndexRuntimeIds(*SavedSchemas, GNames);
+			check(EqualItems(ExpectedRuntimeIds, InRuntimeIds));
+		}
+		
 		// Read objects
 		while (uint64 NumBytes = It.GrabVarIntU())
 		{	
@@ -348,21 +403,57 @@ public:
 		CHECK(!Objects.IsEmpty());
 
 		// Read names and bind custom loader
-		Names.Names.Append(GrabNumAndArray<FName>(It));
-		Customs.BindStruct(Names.Declaration.Id, Names.Declaration.Id, Names);
+		NameBinding.Names.Append(GrabNumAndArray<FName>(It));
+		Customs.BindStruct(UpCast(NameBinding.Declaration.Id), NameBinding, GTypes.Get(NameBinding.Declaration.Id), {});
 		CHECK(It.Grab<uint32>() == Magics[5]);
 
 		// Finally create load plans
-		TConstArrayView<FStructSchemaId> LoadStructIds = RuntimeIds.Translation.GetStructIds(SavedSchemas->NumStructSchemas);
-		Plans = CreateLoadPlans(Batch, GTypes, Customs, GSchemas, LoadStructIds);
+		TConstArrayView<FStructId> LoadStructIds = RuntimeIds ? RuntimeIds->Translation.GetStructIds(SavedSchemas->NumStructSchemas) : InRuntimeIds;
+		Plans = CreateLoadPlans(Batch, GTypes, Customs, GSchemas, LoadStructIds, Format);
+
+		// Create BatchIds for the loading phase
+		if (RuntimeIds)
+		{
+			LoadBatchIds = MakeUnique<FTranslationBatchIds>(Batch, MoveTemp(RuntimeIds->Translation));
+		}
+		else
+		{
+			LoadBatchIds = MakeUnique<FMemoryBatchIds>(Batch, GNames);
+		}
 	}
 
 	~FBatchLoader()
 	{
 		CHECK(LoadIdx == Objects.Num()); // Test should load all saved objects
 		Plans.Reset();
-		const FSchemaBatch* LoadSchemas = UnmountReadSchemas(Objects[0].Schema.Batch);
-		DestroyTranslatedSchemas(LoadSchemas);
+		UnmountReadSchemas(Objects[0].Schema.Batch);
+		if (TranslatedSchemas)
+		{
+			DestroyTranslatedSchemas(TranslatedSchemas);
+		}
+	}
+
+	void RoundtripText() const
+	{
+		if (Format == ESchemaFormat::StableNames)
+		{
+			// Mount and use the saved schemas rather than the translated load schemas
+			// in order to verify that text roundtripping creates identical serialized ids.
+			FSchemaBatchId Batch = MountReadSchemas(SavedSchemas);
+			TArray<FStructView> StableObjects(Objects);
+			for (FStructView& Struct : StableObjects)
+			{
+				Struct.Schema.Batch = Batch;
+			}
+
+			FStableNameBatchIds StableBatchIds(Batch, Names);
+			PlainProps::UE::Test::RoundtripText(StableBatchIds, StableObjects, Format);
+			UnmountReadSchemas(Batch);
+		}
+		else
+		{
+			PlainProps::UE::Test::RoundtripText(*LoadBatchIds, Objects, Format);
+		}
 	}
 
 	template<class T>
@@ -384,31 +475,43 @@ public:
 	template<class T>
 	void LoadInto(T& Out)
 	{
-		FStructView In = Objects[LoadIdx++];
-		LoadStruct(reinterpret_cast<uint8*>(&Out), In, *Plans);
+		FStructView In = Objects[LoadIdx];
+		PrintLoadStruct(*LoadBatchIds, In, LoadIdx);
+		LoadStruct(&Out, In.Values, In.Schema.Id, *Plans);
+		++LoadIdx;
 	}
 
+	const FBatchIds&			GetBatchIds() { return *LoadBatchIds; }
+
 private:
-	TConstArrayView<FName>		Ids;
-	FNameBinding				Names;
-	FCustomBindings				Customs;
+	const FSchemaBatch*			SavedSchemas;
+	const FSchemaBatch*			TranslatedSchemas = nullptr;
+	TConstArrayView<FName>		Names;
+	FNameBinding				NameBinding;
+	TUniquePtr<FBatchIds>		LoadBatchIds;
+	FCustomBindingsOverlay		Customs;
 	FLoadBatchPtr				Plans;
 	TArray<FStructView>			Objects;
 	int32						LoadIdx = 0;
+	ESchemaFormat				Format;
 };
-
 
 static void Run(void (*Save)(FBatchSaver&), void (*Load)(FBatchLoader&), const FCustomBindings& Customs = GCustoms)
 {
-	TArray64<uint8> Data;
+	for (ESchemaFormat Format : {ESchemaFormat::StableNames, ESchemaFormat::InMemoryNames})
 	{
-		FBatchSaver Batch(Customs);
-		Save(Batch);
-		Data = Batch.Write();
-	}
+		TArray64<uint8> Data;
+		TArray<FStructId> RuntimeIds;
+		{
+			FBatchSaver Batch(Customs);
+			Save(Batch);
+			Data = Batch.Write(Format == ESchemaFormat::InMemoryNames ? &RuntimeIds : nullptr);
+		}
 
-	FBatchLoader Batch(MakeMemoryView(Data), Customs);
-	Load(Batch);
+		FBatchLoader Batch(MakeMemoryView(Data), Customs, MakeArrayView(RuntimeIds));
+		Batch.RoundtripText();
+		Load(Batch);
+	}
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -517,6 +620,44 @@ struct FNDC
 };
 PP_REFLECT_STRUCT(PlainProps::UE::Test, FNDC, void, X);
 
+struct FNDCBinding : ICustomBinding
+{
+	using Type = FNDC;
+	const FMemberId MemberIds[1];
+
+	template<class Ids>
+	FNDCBinding(TCustomInit<Ids>)
+	: MemberIds{Ids::IndexMember("X")}
+	{}
+
+	void Save(FMemberBuilder& Dst, const FNDC& Src, const FNDC*, const FSaveContext&) const
+	{
+		Dst.Add(MemberIds[0], Src.X);
+	}
+
+	void Load(FNDC& Dst, FStructLoadView Src, ECustomLoadMethod Method) const
+	{
+		int X = FMemberLoader(Src).GrabLeaf().AsS32();
+		if (Method == ECustomLoadMethod::Construct)
+		{
+			new (&Dst) FNDC { X };
+		}
+		else
+		{
+			Dst.X = X;
+		}
+	}
+
+	static bool Diff(FNDC A, FNDC B, const FBindContext&)
+	{
+		return !(A == B);
+	}
+};
+
+} namespace PlainProps {
+template<> struct TCustomBind<UE::Test::FNDC> {	using Type = UE::Test::FNDCBinding; };
+} namespace PlainProps::UE::Test {
+
 struct FSets
 {
 	TSet<char> Leaves;
@@ -526,27 +667,45 @@ struct FSets
 };
 PP_REFLECT_STRUCT(PlainProps::UE::Test, FSets, void, Leaves, Ranges, Structs, Strings);
 
+
 template<typename T>
-inline bool OrderEq(const TSet<T>& A, const TSet<T>& B)
+bool ContainsElem(const TSet<T>& Set, const T& Elem)
+{
+	return Set.Contains(Elem);
+}
+
+template<typename K, typename V>
+bool ContainsElem(const TMap<K,V>& Map, const TPair<K,V>& Elem)
+{
+	const auto* Value = Map.Find(Elem.Key);
+	return Value && *Value == Elem.Value;
+}
+
+enum ECompare { Order, Content };
+
+template<ECompare Cmp, typename ContainerType>
+inline bool Equals(const ContainerType& A, const ContainerType& B)
 {
 	if (A.Num() != B.Num())
 	{
 		return false;
 	}
 
-	for (typename TSet<T>::TConstIterator AIt(A), BIt(B); AIt; ++AIt, ++BIt)
+	typename ContainerType::TConstIterator ItB(B);
+	for (const auto& ElemA : A)
 	{
-		if (*AIt != *BIt)
+		if (Cmp == ECompare::Order ? ElemA != *ItB : !ContainsElem(B, ElemA))
 		{
 			return false;
 		}
+		++ItB;
 	}
 	return true;
 }
-
-inline bool operator==(const FSets& A, const FSets& B)
+template<ECompare Cmp>
+bool Same(const FSets& A, const FSets& B)
 {
-	return OrderEq(A.Leaves, B.Leaves) && OrderEq(A.Ranges, B.Ranges) && OrderEq(A.Structs, B.Structs) && OrderEq(A.Strings, B.Strings);
+	return Equals<Cmp>(A.Leaves, B.Leaves) && Equals<Cmp>(A.Ranges, B.Ranges) && Equals<Cmp>(A.Structs, B.Structs) && Equals<Cmp>(A.Strings, B.Strings);
 }
 
 struct FMaps
@@ -554,12 +713,14 @@ struct FMaps
 	TMap<bool, bool> Leaves;
 	TMap<int, TArray<char>> Ranges;
 	TMap<FInt, FNDC> Structs;
+	TMap<FString, FString> Strings; // ILeafRangeBinding
 };
-PP_REFLECT_STRUCT(PlainProps::UE::Test, FMaps, void, Leaves, Ranges, Structs);
+PP_REFLECT_STRUCT(PlainProps::UE::Test, FMaps, void, Leaves, Ranges, Structs, Strings);
 
-inline bool operator==(const FMaps& A, const FMaps& B)
+template<ECompare Cmp>
+bool Same(const FMaps& A, const FMaps& B)
 {
-	return LegacyCompareEqual(A.Leaves, B.Leaves) && LegacyCompareEqual(A.Ranges, B.Ranges) && LegacyCompareEqual(A.Structs, B.Structs);
+	return Equals<Cmp>(A.Leaves, B.Leaves) && Equals<Cmp>(A.Ranges, B.Ranges) && Equals<Cmp>(A.Structs, B.Structs) && Equals<Cmp>(A.Strings, B.Strings);
 }
 
 struct FIntAlias
@@ -592,19 +753,16 @@ template <> struct TTypename<PlainProps::UE::Test::FIntAlias>
 {
 	inline static constexpr std::string_view DeclName = "FInt";
 	inline static constexpr std::string_view BindName = "IntAlias";
-	inline static constexpr std::string_view Namespace;
 };
 template <> struct TTypename<PlainProps::UE::Test::FSame1>
 {
 	inline static constexpr std::string_view DeclName = "Same";
 	inline static constexpr std::string_view BindName = "Same1";
-	inline static constexpr std::string_view Namespace;
 };
 template <> struct TTypename<PlainProps::UE::Test::FSame2>
 {
 	inline static constexpr std::string_view DeclName = "Same";
 	inline static constexpr std::string_view BindName = "Same2";
-	inline static constexpr std::string_view Namespace;
 };
 
 } namespace PlainProps::UE::Test {
@@ -709,8 +867,6 @@ PP_REFLECT_STRUCT(PlainProps::UE::Test, FDelta, void, A, B, C, D, E);
 //{
 //	using Type = FObject*;
 //
-//	static constexpr EMemberPresence Occupancy = EMemberPresence::RequireAll;
-//
 //	static TConstArrayView<FMemberId> GetMemberIds()
 //	{
 //		static FMemberId Ids[] = {Ids::IndexMember("Type"), Ids::IndexMember("Id")};
@@ -776,9 +932,11 @@ TArray<T, TInlineAllocator<N>> MakeInlArray(const T* Str)
 
 TEST_CASE_NAMED(FPlainPropsUeCoreTest, "System::Core::Serialization::PlainProps::UE::Core", "[Core][PlainProps][SmokeFilter]")
 {
+	DbgVis::FIdScope _(GNames, "FName");
+
 	SECTION("Basic")
 	{
-		TScopedStructBinding<FInt> Int;
+		TScopedDefaultStructBinding<FInt> Int;
 		Run([](FBatchSaver& Batch)
 			{
 				Batch.Save(FInt{1234});
@@ -795,7 +953,7 @@ TEST_CASE_NAMED(FPlainPropsUeCoreTest, "System::Core::Serialization::PlainProps:
 		TScopedEnumDeclaration<EFlat2, EEnumMode::Flat> Flat2;
 		TScopedEnumDeclaration<EFlag1, EEnumMode::Flag> Flag1;
 		TScopedEnumDeclaration<EFlag2, EEnumMode::Flag> Flag2;
-		TScopedStructBinding<FEnums> Int;
+		TScopedDefaultStructBinding<FEnums> Int;
 		Run([](FBatchSaver& Batch)
 			{
 				Batch.Save(FEnums{EFlat1::A, EFlat2::A, EFlag1::A, EFlag2::A});
@@ -816,7 +974,7 @@ TEST_CASE_NAMED(FPlainPropsUeCoreTest, "System::Core::Serialization::PlainProps:
 
 	SECTION("TArray")
 	{
-		TScopedStructBinding<FLeafArrays> LeafArrays;
+		TScopedDefaultStructBinding<FLeafArrays> LeafArrays;
 		Run([](FBatchSaver& Batch)
 			{
 				Batch.Save(FLeafArrays{{}, {}});
@@ -836,8 +994,8 @@ TEST_CASE_NAMED(FPlainPropsUeCoreTest, "System::Core::Serialization::PlainProps:
 	SECTION("Nesting")
 	{
 		TScopedEnumDeclaration<EFlat1, EEnumMode::Flat> Flat1;
-		TScopedStructBinding<FLeafArrays> LeafArrays;
-		TScopedStructBinding<FComplexArrays> ComplexArrays;
+		TScopedDefaultStructBinding<FLeafArrays> LeafArrays;
+		TScopedDefaultStructBinding<FComplexArrays> ComplexArrays;
 		Run([](FBatchSaver& Batch)
 			{
 				Batch.Save(FComplexArrays{});
@@ -852,8 +1010,8 @@ TEST_CASE_NAMED(FPlainPropsUeCoreTest, "System::Core::Serialization::PlainProps:
 
 	SECTION("TUniquePtr")
 	{
-		TScopedStructBinding<FInt> Int;
-		TScopedStructBinding<FUniquePtrs> UniquePtrs;
+		TScopedDefaultStructBinding<FInt> Int;
+		TScopedDefaultStructBinding<FUniquePtrs> UniquePtrs;
 		Run([](FBatchSaver& Batch)
 			{
 				Batch.Save(FUniquePtrs{});
@@ -868,9 +1026,9 @@ TEST_CASE_NAMED(FPlainPropsUeCoreTest, "System::Core::Serialization::PlainProps:
 
 	SECTION("TOptional")
 	{
-		TScopedStructBinding<FNDC> NDC;
-		TScopedStructBinding<FNDCIntrusive> NDCI;
-		TScopedStructBinding<FOpts> Opts;
+		TScopedDefaultStructBinding<FNDC> NDC;
+		TScopedDefaultStructBinding<FNDCIntrusive> NDCI;
+		TScopedDefaultStructBinding<FOpts> Opts;
 		Run([](FBatchSaver& Batch)
 			{
 				Batch.Save(FOpts{});
@@ -887,7 +1045,7 @@ TEST_CASE_NAMED(FPlainPropsUeCoreTest, "System::Core::Serialization::PlainProps:
 
 	SECTION("FName")
 	{
-		TScopedStructBinding<FNames> Names;
+		TScopedDefaultStructBinding<FNames> Names;
 		Run([](FBatchSaver& Batch)
 			{
 				Batch.Save(FNames{ FName("A"), {FName("Y"), FName("A")} });
@@ -900,7 +1058,7 @@ TEST_CASE_NAMED(FPlainPropsUeCoreTest, "System::Core::Serialization::PlainProps:
 
 	SECTION("FString")
 	{
-		TScopedStructBinding<FStr> Str;
+		TScopedDefaultStructBinding<FStr> Str;
 		Run([](FBatchSaver& Batch)
 			{
 				Batch.Save(FStr{});
@@ -929,12 +1087,12 @@ TEST_CASE_NAMED(FPlainPropsUeCoreTest, "System::Core::Serialization::PlainProps:
 
 	SECTION("TypeErasure")
 	{
-		TScopedStructBinding<FSame1> Same1;
-		TScopedStructBinding<FSame2> Same2;	
-		TScopedStructBinding<FIntAlias> IntAlias;
-		TScopedStructBinding<TPair<FString, TArray<char8_t>>> X;
-		TScopedStructBinding<TPair<TArray<char>, TArray<char, TInlineAllocator<8>>>> Y;
-		TScopedStructBinding<FTypeErasure> TypeErasure;
+		TScopedDefaultStructBinding<FSame1> Same1;
+		TScopedDefaultStructBinding<FSame2> Same2;	
+		TScopedDefaultStructBinding<FIntAlias> IntAlias;
+		TScopedDefaultStructBinding<TPair<FString, TArray<char8_t>>> X;
+		TScopedDefaultStructBinding<TPair<TArray<char>, TArray<char, TInlineAllocator<8>>>> Y;
+		TScopedDefaultStructBinding<FTypeErasure> TypeErasure;
 
 		Run([](FBatchSaver& Batch)
 			{
@@ -950,8 +1108,8 @@ TEST_CASE_NAMED(FPlainPropsUeCoreTest, "System::Core::Serialization::PlainProps:
 
 	SECTION("TSet")
 	{
-		TScopedStructBinding<FInt> Int;
-		TScopedStructBinding<FSets> Sets;
+		TScopedDefaultStructBinding<FInt> Int;
+		TScopedDefaultStructBinding<FSets> Sets;
 		Run([](FBatchSaver& Batch)
 			{
 				Batch.Save(FSets{{'H','i'}, {{uint8(10)}, {}}, {{123}}});
@@ -969,39 +1127,42 @@ TEST_CASE_NAMED(FPlainPropsUeCoreTest, "System::Core::Serialization::PlainProps:
 			}, 
 			[](FBatchLoader& Batch)
 			{
-				CHECK(Batch.Load<FSets>() == FSets{{'H','i'}, {{uint8(10)}, {}}, {{123}}});
-				CHECK(FSets{{'a','b'}} != FSets{{'b','a'}});
-				CHECK(Batch.Load<FSets>() == FSets{{'a','b'}});
-				CHECK(Batch.Load<FSets>() == FSets{{'b','a'}});
-				CHECK(Batch.Load<FSets>() == FSets{{'z','a','?'}});
+				CHECK(Same<ECompare::Order>(Batch.Load<FSets>(), FSets{{'H','i'}, {{uint8(10)}, {}}, {{123}}}));
+				CHECK(!Same<ECompare::Order>(FSets{{'a','b'}}, FSets{{'b','a'}}));
+				CHECK(Same<ECompare::Order>(Batch.Load<FSets>(), FSets{{'a','b'}}));
+				CHECK(Same<ECompare::Order>(Batch.Load<FSets>(), FSets{{'b','a'}}));
+				CHECK(Same<ECompare::Order>(Batch.Load<FSets>(), FSets{{'z','a','?'}}));
 			});
 	}
 
 	SECTION("TMap")
 	{
-		TScopedStructBinding<FInt> Int;
-		TScopedStructBinding<FNDC> NDC;
-		TScopedStructBinding<FMaps> Maps;
-		TScopedStructBinding<TPair<bool, bool>> BoolBoolPair;
-		TScopedStructBinding<TPair<int, TArray<char>>> IntStringPair;
-		TScopedStructBinding<TPair<FInt, FNDC>> IntNDCPair;
+		TScopedDefaultStructBinding<FInt> Int;
+		TScopedDefaultStructBinding<FNDC> NDC;
+		TScopedDefaultStructBinding<FMaps> Maps;
+		// Todo: Recursive auto-bind mechanism?
+		TScopedDefaultStructBinding<TPair<bool, bool>> BoolBoolPair;
+		TScopedDefaultStructBinding<TPair<int, TArray<char>>> IntStringPair;
+		TScopedDefaultStructBinding<TPair<FInt, FNDC>> IntNDCPair;
+		TScopedDefaultStructBinding<TPair<FString, FString>> StrStrPair;
 		
 		Run([](FBatchSaver& Batch)
 			{
+				TPair<FString, FString> abc = {"a", "bc"};
 				Batch.Save(FMaps{});
-				Batch.Save(FMaps{{{true, true}, {false, false}}, {{5, {'h', 'i'}}}, {{{7}, FNDC{8}}}});
+				Batch.Save(FMaps{{{true, true}, {false, false}}, {{5, {'h', 'i'}}}, {{{7}, FNDC{8}}}, {{"a", "bc"}}});
 			}, 
 			[](FBatchLoader& Batch)
 			{
-				CHECK(Batch.Load<FMaps>() == FMaps{});
-				CHECK(Batch.Load<FMaps>() == FMaps{{{true, true}, {false, false}}, {{5, {'h', 'i'}}}, {{{7}, FNDC{8}}}});
+				CHECK(Same<ECompare::Order>(Batch.Load<FMaps>(), FMaps{}));
+				CHECK(Same<ECompare::Order>(Batch.Load<FMaps>(), FMaps{{{true, true}, {false, false}}, {{5, {'h', 'i'}}}, {{{7}, FNDC{8}}}, {{"a", "bc"}}}));
 			});
 	}
 
 	SECTION("Delta")
 	{
-		TScopedStructBinding<FInt> Int;
-		TScopedStructBinding<FDelta> Delta;
+		TScopedDefaultStructBinding<FInt> Int;
+		TScopedDefaultStructBinding<FDelta> Delta;
 		Run([](FBatchSaver& Batch)
 			{
 				FDelta Zero = {false, 0, {}, {}, {}};
@@ -1030,8 +1191,8 @@ TEST_CASE_NAMED(FPlainPropsUeCoreTest, "System::Core::Serialization::PlainProps:
 
 	SECTION("TSetDelta")
 	{
-		TScopedStructBinding<FInt> Int;
-		TScopedStructBinding<FSets, EMemberPresence::AllowSparse, FDeltaRuntime> Sets;
+		TScopedDefaultStructBinding<FInt> Int;
+		TScopedStructBinding<FSets, FDeltaRuntime> Sets;
 		Run([](FBatchSaver& Batch)
 			{
 				Batch.Save(FSets{});
@@ -1045,22 +1206,54 @@ TEST_CASE_NAMED(FPlainPropsUeCoreTest, "System::Core::Serialization::PlainProps:
 			}, 
 			[](FBatchLoader& Batch)
 			{
-				CHECK(Batch.Load<FSets>() == FSets{});
-				CHECK(Batch.Load<FSets>() == FSets{{'l'}, {{1}}, {{2}}, {"s"}});
+				CHECK(Same<ECompare::Content>(Batch.Load<FSets>(), FSets{}));
+				CHECK(Same<ECompare::Content>(Batch.Load<FSets>(), FSets{{'l'}, {{1}}, {{2}}, {"s"}}));
 				
 				const FSets Default = {{'a'}, {{1}}, {{1}}, {"a"}};
-				CHECK(Batch.Load<FSets>() == Default);
-				CHECK(Batch.Load(Default) == FSets{}); // Wipe
-				CHECK(Batch.Load(Default) == FSets{{'a'}, {{0,1,2}}, {{2}}, {}}); // Mixed changes
+				CHECK(Same<ECompare::Content>(Batch.Load<FSets>(), Default));
+				CHECK(Same<ECompare::Content>(Batch.Load(Default), FSets{})); // Wipe
+				CHECK(Same<ECompare::Content>(Batch.Load(Default), FSets{{'a'}, {{0,1,2}}, {{2}}, {}})); // Mixed changes
+			},
+			GDeltaCustoms);
+	}
+
+	SECTION("TMapDelta")
+	{
+		TScopedDefaultStructBinding<FInt> Int;
+		TScopedDefaultStructBinding<FNDC> NDC;
+		// Todo: Recursive auto-bind mechanism?
+		TScopedDefaultStructBinding<TPair<bool, bool>> BoolBoolPair;
+		TScopedDefaultStructBinding<TPair<int, TArray<char>>> IntStringPair;
+		TScopedDefaultStructBinding<TPair<FInt, FNDC>> IntNDCPair;
+		TScopedDefaultStructBinding<TPair<FString, FString>> StrStrPair;
+		TScopedStructBinding<FMaps, FDeltaRuntime> Maps;
+
+		Run([](FBatchSaver& Batch)
+			{
+				const FMaps Default = {{{true,true}}, {{1, {'a'}}},	{{{2}, FNDC{3}}},	{{"hi", "lo"}}};
+				const FMaps Changes = {{},	{{0,{'a'}}, {2,{'a'}}},	{{{2}, FNDC{4}}},	{{"hi", "hi"}}};
+				CHECK(!Batch.SaveDelta(FMaps{}, FMaps{}));
+				CHECK(Batch.SaveDelta(Default, FMaps{}));
+				CHECK(Batch.SaveDelta(FMaps{}, Default)); // Wipe defaults
+				CHECK(!Batch.SaveDelta(Default, Default));
+				CHECK(Batch.SaveDelta(Changes, Default));
+			}, 
+			[](FBatchLoader& Batch)
+			{
+				const FMaps Default = {{{true,true}}, {{1, {'a'}}},	{{{2}, FNDC{3}}},	{{"hi", "lo"}}};
+				const FMaps Changes = {{},	{{0,{'a'}}, {2,{'a'}}},	{{{2}, FNDC{4}}},	{{"hi", "hi"}}};
+				CHECK(Same<ECompare::Content>(Batch.Load<FMaps>(), Default));
+				CHECK(Same<ECompare::Content>(Batch.Load<FMaps>(), FMaps{})); // Wipe defaults
+				CHECK(Same<ECompare::Content>(Batch.Load(Default), Changes));
 			},
 			GDeltaCustoms);
 	}
 
 	SECTION("Transform")
 	{
-		TScopedStructBinding<FVector, EMemberPresence::RequireAll> Vector;
-		TScopedStructBinding<FQuat, EMemberPresence::RequireAll> Quat;
-		BindCustomStructOnce<FTransformBinding, FDefaultRuntime>();
+		TScopedDefaultStructBinding<FVector> Vector;
+		TScopedDefaultStructBinding<FQuat> Quat;
+		TScopedDefaultStructBinding<FTransform> Transform;
 
 		Run([](FBatchSaver& Batch)
 			{

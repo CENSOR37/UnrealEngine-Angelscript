@@ -4,8 +4,12 @@
 
 #include "GameFramework/PlayerInput.h"
 #include "InputAction.h"
+#include "GameplayTagContainer.h"
+#include "NativeGameplayTags.h"
 
 #include "EnhancedPlayerInput.generated.h"
+
+#define UE_API ENHANCEDINPUT_API
 
 class UInputModifier;
 class UInputTrigger;
@@ -18,6 +22,15 @@ class UEnhancedInputUserSettings;
 enum class ETriggerEventInternal : uint8;
 enum class EKeyEvent : uint8;
 class UInputMappingContext;
+
+namespace UE::EnhancedInput
+{
+	/**
+	 * The default input mode of Enhanced Input. Every Input Mapping Context will it's default filtering query set to
+	 * check for this exact tag. 
+	 */
+	ENHANCEDINPUT_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(InputMode_Default);
+};
 
 // ContinuouslyInjectedInputs Map is not managed.
 // Continuous input injections seem to be getting garbage collected and
@@ -58,11 +71,27 @@ struct FInjectedInputArray
 	TArray<FInjectedInput> Injected;
 };
 
+USTRUCT()
+struct FAppliedInputContextData
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	int32 Priority = 0;
+
+	/**
+	 * Used when RegistrationTrackingMode is set to CountRegistrations
+	 * This is how many times the IMC has been added minus how many times it has been removed. The IMC is unregistered when this hits 0.
+	 */
+	UPROPERTY()
+	int32 RegistrationCount = 0;
+};
+
 /**
 * UEnhancedPlayerInput : UPlayerInput extensions for enhanced player input system
 */
-UCLASS(config = Input, transient)
-class ENHANCEDINPUT_API UEnhancedPlayerInput : public UPlayerInput
+UCLASS(MinimalAPI, config = Input, transient)
+class UEnhancedPlayerInput : public UPlayerInput
 {
 	friend class IEnhancedInputSubsystemInterface;
 	friend class UEnhancedInputLibrary;
@@ -72,10 +101,10 @@ class ENHANCEDINPUT_API UEnhancedPlayerInput : public UPlayerInput
 
 public:
 
-	UEnhancedPlayerInput();
+	UE_API UEnhancedPlayerInput();
 
 	//~ Begin UPlayerInput interface
-	virtual void FlushPressedKeys() override;
+	UE_API virtual void FlushPressedKeys() override;
 	//~ End UPlayerInput interface
 
 	/**
@@ -86,29 +115,58 @@ public:
 	/** Retrieve the current value of an action for this player.
 	* Note: If the action is not currently triggering this will return a zero value of the appropriate value type, ignoring any ongoing inputs.
 	*/
-	FInputActionValue GetActionValue(TObjectPtr<const UInputAction> ForAction) const;
+	UE_API FInputActionValue GetActionValue(TObjectPtr<const UInputAction> ForAction) const;
 
 	// Input simulation via injection. Runs modifiers and triggers delegates as if the input had come through the underlying input system as FKeys. Applies action modifiers and triggers on top.
-	void InjectInputForAction(TObjectPtr<const UInputAction> Action, FInputActionValue RawValue, const TArray<UInputModifier*>& Modifiers = {}, const TArray<UInputTrigger*>& Triggers = {});
+	UE_API void InjectInputForAction(TObjectPtr<const UInputAction> Action, FInputActionValue RawValue, const TArray<UInputModifier*>& Modifiers = {}, const TArray<UInputTrigger*>& Triggers = {});
 
-	virtual bool InputKey(const FInputKeyParams& Params) override;
-	
-	// Applies modifiers and triggers without affecting keys read by the base input system
-	virtual void ProcessInputStack(const TArray<UInputComponent*>& InputComponentStack, const float DeltaTime, const bool bGamePaused) override;
+	UE_API virtual bool InputKey(const FInputKeyEventArgs& Params) override;
 
 	/** Returns the Time Dilation value that is currently effecting this input. */
-	float GetEffectiveTimeDilation() const;
+	UE_API float GetEffectiveTimeDilation() const;
+
+	/**
+	 * Returns a const ref to the current input mode. 
+	 */
+	UE_API const FGameplayTagContainer& GetCurrentInputMode() const;
+
+	/**
+	 * @return The name which should be used to save the input settings to.
+	 * By default, this will return InputSettingsSaveSlotName from the developer settings.
+	 */
+	UE_API virtual FString GetUserSettingsSaveFileName() const;
 	
 protected:
 
-	virtual void EvaluateKeyMapState(const float DeltaTime, const bool bGamePaused, OUT TArray<TPair<FKey, FKeyState*>>& KeysWithEvents) override;
-	virtual void EvaluateInputDelegates(const TArray<UInputComponent*>& InputComponentStack, const float DeltaTime, const bool bGamePaused, const TArray<TPair<FKey, FKeyState*>>& KeysWithEvents) override;
+	/**
+	 * Sets the current input mode to be the given NewMode.
+	 * 
+	 * This should only be called by the Enhanced Input subsystem interface, and followed up by a call to RequestRebuildControlMappings.
+	 */
+	UE_API void SetCurrentInputMode(const FGameplayTagContainer& NewMode);
+
+	/**
+	 * Returns a mutable reference to the current input mode
+	 *
+	 * This should only be called by the Enhanced Input subsystem interface, and followed up by a call to RequestRebuildControlMappings.
+	 */
+	UE_API FGameplayTagContainer& GetCurrentInputMode();
+
+	UE_API virtual void EvaluateKeyMapState(const float DeltaTime, const bool bGamePaused, OUT TArray<TPair<FKey, FKeyState*>>& KeysWithEvents) override;
+	UE_API virtual void EvaluateInputDelegates(const TArray<UInputComponent*>& InputComponentStack, const float DeltaTime, const bool bGamePaused, const TArray<TPair<FKey, FKeyState*>>& KeysWithEvents) override;
 	
 	// Causes key to be consumed if it is affecting an action.
-	virtual bool IsKeyHandledByAction(FKey Key) const override;
+	UE_API virtual bool IsKeyHandledByAction(FKey Key) const override;
 	
-	/** Note: Source reference only. Use EnhancedActionMappings for the actual mappings (with properly instanced triggers/modifiers) */
-	const TMap<TObjectPtr<const UInputMappingContext>, int32>& GetAppliedInputContexts() const { return AppliedInputContexts; }
+	/** Note: Source reference only. Use GetEnhancedActionMappings() for the actual mappings (with properly instanced triggers/modifiers) */
+	const TMap<TObjectPtr<const UInputMappingContext>, FAppliedInputContextData>& GetAppliedInputContextData() const { return AppliedInputContextData; }
+	UE_DEPRECATED(5.6, "GetAppliedInputContexts() is deprecated, use GetAppliedInputContextData() instead")
+	const TMap<TObjectPtr<const UInputMappingContext>, int32>& GetAppliedInputContexts() const
+	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		return AppliedInputContexts;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
 
 	/** This player's version of the Action Mappings */
 	const TArray<FEnhancedActionKeyMapping>& GetEnhancedActionMappings() const { return EnhancedActionMappings; }
@@ -116,30 +174,34 @@ protected:
 	/**
 	* Notifies that the given Input Actions are no longer mapped to any keys, and should have their state reset.
 	*/
-	void NotifyInputActionsUnmapped(const TSet<const UInputAction*>& RemovedInputActions);
+	UE_API void NotifyInputActionsUnmapped(const TSet<const UInputAction*>& RemovedInputActions);
 
 	/** Array of data that represents what keys should be consumed if an enhanced input action is in a specific triggered state */
 	UPROPERTY()
 	TMap<TObjectPtr<const UInputAction>, FKeyConsumptionOptions> KeyConsumptionData;
+	
+	/** Tracked action values. Queryable. */
+	UPROPERTY(Transient)
+	mutable TMap<TObjectPtr<const UInputAction>, FInputActionInstance> ActionInstanceData;
 
 private:
 
 	/** Add a player specific action mapping.
 	* Returns index into EnhancedActionMappings array.
 	*/
-	int32 AddMapping(const FEnhancedActionKeyMapping& Mapping);
-	void ClearAllMappings();
+	UE_API int32 AddMapping(const FEnhancedActionKeyMapping& Mapping);
+	UE_API void ClearAllMappings();
 
-	virtual void ConditionalBuildKeyMappings_Internal() const override;
+	UE_API virtual void ConditionalBuildKeyMappings_Internal() const override;
 
 	// Perform a first pass run of modifiers on an action instance
-	void InitializeMappingActionModifiers(const FEnhancedActionKeyMapping& Mapping);
+	UE_API void InitializeMappingActionModifiers(const FEnhancedActionKeyMapping& Mapping);
 
-	FInputActionValue ApplyModifiers(const TArray<UInputModifier*>& Modifiers, FInputActionValue RawValue, float DeltaTime) const;						// Pre-modified (raw) value
-	ETriggerEventInternal GetTriggerStateChangeEvent(ETriggerState LastTriggerState, ETriggerState NewTriggerState) const;
-	ETriggerEvent ConvertInternalTriggerEvent(ETriggerEventInternal Event) const;	// Collapse a detailed internal trigger event into a friendly representation
+	UE_API FInputActionValue ApplyModifiers(const TArray<UInputModifier*>& Modifiers, FInputActionValue RawValue, float DeltaTime) const;						// Pre-modified (raw) value
+	UE_API ETriggerEventInternal GetTriggerStateChangeEvent(ETriggerState LastTriggerState, ETriggerState NewTriggerState) const;
+	UE_API ETriggerEvent ConvertInternalTriggerEvent(ETriggerEventInternal Event) const;	// Collapse a detailed internal trigger event into a friendly representation
 
-	void ProcessActionMappingEvent(
+	UE_API void ProcessActionMappingEvent(
 		TObjectPtr<const UInputAction> Action,
 		float DeltaTime,
 		bool bGamePaused,
@@ -149,14 +211,21 @@ private:
 		const TArray<UInputTrigger*>& Triggers,
 		const bool bHasAlwaysTickTrigger = false);
 
-	FInputActionInstance& FindOrAddActionEventData(TObjectPtr<const UInputAction> Action) const;
+	UE_API FInputActionInstance& FindOrAddActionEventData(TObjectPtr<const UInputAction> Action) const;
 
 	template<typename T>
 	void GatherActionEventDataForActionMap(const T& ActionMap, TMap<TObjectPtr<const UInputAction>, FInputActionInstance>& FoundActionEventData) const;
 
-	/** Currently applied key mappings
+	/**
+	 * Currently applied key mappings
 	 * Note: Source reference only. Use EnhancedActionMappings for the actual mappings (with properly instanced triggers/modifiers)
-	 */
+	 *
+	 * These mapping contexts will only have their mappings processed if the current input mode
+	 * matches the query set on them.
+	*/
+	UPROPERTY(Transient)
+	TMap<TObjectPtr<const UInputMappingContext>, FAppliedInputContextData> AppliedInputContextData;
+	UE_DEPRECATED(5.6, "AppliedInputContexts is deprecated, use AppliedInputContextData instead")
 	UPROPERTY(Transient)
 	TMap<TObjectPtr<const UInputMappingContext>, int32> AppliedInputContexts;
 
@@ -164,12 +233,15 @@ private:
 	UPROPERTY(Transient)
 	TArray<FEnhancedActionKeyMapping> EnhancedActionMappings;
 
+	/**
+	 * The current input mode that is active on this player. If Input Mapping contexts have requirements
+	 * which this container does not meet, then their mappings will not be applied.
+	 */
+	UPROPERTY(Transient)
+	FGameplayTagContainer CurrentInputMode;
+
 	// Number of active binds by key
 	TMap<FKey, int32> EnhancedKeyBinds;
-
-	/** Tracked action values. Queryable. */
-	UPROPERTY(Transient)
-	mutable TMap<TObjectPtr<const UInputAction>, FInputActionInstance> ActionInstanceData;
 
 	/** Actions which had actuated events at the last call to ProcessInputStack (held/pressed/released) */
 	TSet<TObjectPtr<const UInputAction>> ActionsWithEventsThisTick;
@@ -239,7 +311,4 @@ private:
 	float RealTimeDeltaSeconds = 0.0f;
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "EnhancedActionKeyMapping.h"
-#endif
+#undef UE_API

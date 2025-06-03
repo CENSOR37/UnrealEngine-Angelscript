@@ -22,16 +22,19 @@ FComputeSocket::~FComputeSocket()
 {
 }
 
-TSharedPtr<FComputeChannel> FComputeSocket::CreateChannel(int ChannelId)
+TSharedPtr<FComputeChannel> FComputeSocket::CreateChannel(int ChannelId, bool Anonymous)
 {
+	FComputeBuffer::FParams Params;
+	Params.Anonymous = Anonymous;
+
 	FComputeBuffer RecvBuffer;
-	if (!RecvBuffer.CreateNew(FComputeBuffer::FParams()))
+	if (!RecvBuffer.CreateNew(Params))
 	{
 		return {};
 	}
 
 	FComputeBuffer SendBuffer;
-	if (!SendBuffer.CreateNew(FComputeBuffer::FParams()))
+	if (!SendBuffer.CreateNew(Params))
 	{
 		return {};
 	}
@@ -211,7 +214,7 @@ size_t FWorkerComputeSocket::ReadString(const unsigned char* Pos, char* OutText,
 	unsigned int TextLen;
 
 	size_t Len = ReadVarUInt(Pos, &TextLen);
-	FCStringAnsi::Strcpy(OutText, OutTextMaxLen, (const char*)Pos + Len);
+	FCStringAnsi::Strncpy(OutText, (const char*)Pos + Len, OutTextMaxLen);
 
 	return Len + TextLen;
 }
@@ -259,8 +262,8 @@ public:
 
 	struct FFrameHeader
 	{
-		int Channel;
-		int Size;
+		int32 Channel;
+		int32 Size;
 	};
 
 	TUniquePtr<FComputeTransport> Transport;
@@ -298,8 +301,14 @@ public:
 		}
 
 		Transport->Close();
-		RecvThread.join();
-		PingThread.join();
+
+		// Only join receive and ping threads if they started execution yet
+		if (RecvThread.joinable())
+		{
+			check(PingThread.joinable());
+			RecvThread.join();
+			PingThread.join();
+		}
 	}
 
 	virtual void StartCommunication()
@@ -340,7 +349,11 @@ public:
 		{
 			if (Header.Size >= 0)
 			{
-				ReadFrame(CachedWriters, Header.Channel, Header.Size);
+				if (!ReadFrame(CachedWriters, Header.Channel, Header.Size))
+				{
+					UE_LOG(LogHorde, Log, TEXT("Failed to read frame header (Channel %d, Size %d)"), Header.Channel, Header.Size);
+					return;
+				}
 			}
 			else if (Header.Size == (int)EControlMessageType::Detach)
 			{
@@ -348,7 +361,8 @@ public:
 			}
 			else
 			{
-				check(false);
+				UE_LOG(LogHorde, Warning, TEXT("Invalid frame header size received (%d)"), Header.Size);
+				return;
 			}
 		}
 	}

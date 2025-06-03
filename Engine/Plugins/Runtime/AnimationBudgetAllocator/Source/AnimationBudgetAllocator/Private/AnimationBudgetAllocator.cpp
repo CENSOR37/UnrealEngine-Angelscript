@@ -66,6 +66,7 @@ FAnimationBudgetAllocator::FAnimationBudgetAllocator(UWorld* InWorld)
 	, ReducedComponentWorkCounter(0)
 	, CurrentFrameOffset(0)
 	, bEnabled(false)
+	, bCurrentlyUpdating(false)
 	, bHasBegunPlay(InWorld->HasBegunPlay())
 {
 	FAnimationBudgetAllocator::bCachedEnabled = GAnimationBudgetEnabled == 1;
@@ -90,6 +91,7 @@ FAnimationBudgetAllocator::~FAnimationBudgetAllocator()
 	if(World)
 	{
 		World->OnWorldBeginPlay.Remove(OnWorldBeginPlayHandle);
+		World = nullptr;
 	}
 
 	FCoreUObjectDelegates::GetGarbageCollectStartedDelegate().Remove(GarbageCollectStartedHandle);
@@ -212,7 +214,12 @@ void FAnimationBudgetAllocator::QueueSortedComponentIndices(float InDeltaSeconds
 				Significance = InComponentData.Component->GetDefaultSignificance();
 			}
 			
-			SetComponentSignificance(InComponentData.Component, Significance);
+			SetComponentSignificance(InComponentData.Component,
+				Significance,
+				InComponentData.bAlwaysTick,
+				InComponentData.bTickEvenIfNotRendered,
+				InComponentData.bAllowReducedWork,
+				InComponentData.bNeverThrottle);
 		}
 	};
 
@@ -243,7 +250,8 @@ void FAnimationBudgetAllocator::QueueSortedComponentIndices(float InDeltaSeconds
 							InComponentData.bTickEvenIfNotRendered ||
 							InComponent->ShouldTickPose() ||
 							InComponent->ShouldUpdateTransform(false) ||	// We can force this to false, only used in WITH_EDITOR
-							InComponent->VisibilityBasedAnimTickOption == EVisibilityBasedAnimTickOption::AlwaysTickPose);
+							InComponent->VisibilityBasedAnimTickOption == EVisibilityBasedAnimTickOption::AlwaysTickPose ||
+							InComponent->VisibilityBasedAnimTickOption == EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones);
 				};
 
 				// Whether or not we will tick
@@ -300,6 +308,13 @@ void FAnimationBudgetAllocator::QueueSortedComponentIndices(float InDeltaSeconds
 	{
 		const FAnimBudgetAllocatorComponentData& ComponentData0 = AllComponentData[InIndex0];
 		const FAnimBudgetAllocatorComponentData& ComponentData1 = AllComponentData[InIndex1];
+
+		// prioritize component with always tick enabled
+		if (ComponentData0.bAlwaysTick != ComponentData1.bAlwaysTick)
+		{
+			return static_cast<bool>(ComponentData0.bAlwaysTick);
+		}
+
 		return ComponentData0.Significance > ComponentData1.Significance;
 	};
 
@@ -693,9 +708,9 @@ void FAnimationBudgetAllocator::Update(float DeltaSeconds)
 	SCOPE_CYCLE_COUNTER(STAT_AnimationBudgetAllocator_Update);
 	CSV_SCOPED_TIMING_STAT_EXCLUSIVE(AnimationBudgetAllocator);
 
-	FAnimationBudgetAllocator::bCachedEnabled = GAnimationBudgetEnabled == 1;
+	CheckAndPropagateUpdateStatusChange();
 
-	if (FAnimationBudgetAllocator::bCachedEnabled && bEnabled)
+	if (bCurrentlyUpdating)
 	{
 		check(IsInGameThread());
 
@@ -973,6 +988,20 @@ void FAnimationBudgetAllocator::UnregisterComponent(USkeletalMeshComponentBudget
 		InComponent->bEnableUpdateRateOptimizations = true;
 		InComponent->EnableExternalTickRateControl(false);
 		InComponent->SetAnimationBudgetAllocator(nullptr);
+
+		TickEnableHelper(InComponent, true);
+	}
+}
+
+void FAnimationBudgetAllocator::UnregisterAllComponents()
+{
+	for (int32 DataIndex = AllComponentData.Num() - 1; DataIndex >= 0; --DataIndex)
+	{
+		FAnimBudgetAllocatorComponentData& ComponentData = AllComponentData[DataIndex];
+		if (IsValid(ComponentData.Component))
+		{
+			UnregisterComponent(ComponentData.Component);
+		}
 	}
 }
 
@@ -1060,34 +1089,7 @@ void FAnimationBudgetAllocator::SetIsRunningReducedWork(USkeletalMeshComponentBu
 void FAnimationBudgetAllocator::SetEnabled(bool bInEnabled)
 {
 	bEnabled = bInEnabled;
-
-	if (bEnabled)
-	{
-		for(int32 DataIndex = 0; DataIndex < AllComponentData.Num(); ++DataIndex)
-		{
-			FAnimBudgetAllocatorComponentData& ComponentData = AllComponentData[DataIndex];
-			if(ComponentData.Component != nullptr)
-			{
-				ComponentData.Component->bEnableUpdateRateOptimizations = false;
-				ComponentData.Component->EnableExternalTickRateControl(true);
-			}
-		}
-	}
-	else
-	{
-		for(int32 DataIndex = 0; DataIndex < AllComponentData.Num(); ++DataIndex)
-		{
-			FAnimBudgetAllocatorComponentData& ComponentData = AllComponentData[DataIndex];
-			if(ComponentData.Component != nullptr)
-			{
-				ComponentData.Component->bEnableUpdateRateOptimizations = true;
-				ComponentData.Component->EnableExternalTickRateControl(false);
-
-				// Re-enable ticking in case the component was currently skipping
-				TickEnableHelper(ComponentData.Component, true);
-			}
-		}
-	}
+	CheckAndPropagateUpdateStatusChange();
 }
 
 bool FAnimationBudgetAllocator::GetEnabled() const
@@ -1112,6 +1114,45 @@ void FAnimationBudgetAllocator::ForceNextTickThisFrame(USkeletalMeshComponentBud
 		// set frameoffset so next tick will be on this frame
 		ComponentData.FrameOffset += (ComponentData.TickRate - ((GFrameCounter + ComponentData.FrameOffset) % ComponentData.TickRate));
 	}
+}
+
+void FAnimationBudgetAllocator::CheckAndPropagateUpdateStatusChange()
+{
+	FAnimationBudgetAllocator::bCachedEnabled = GAnimationBudgetEnabled == 1;
+	const bool bUpdatingThisTick = FAnimationBudgetAllocator::bCachedEnabled && bEnabled;
+
+	if (bUpdatingThisTick != bCurrentlyUpdating)
+	{
+		if (bUpdatingThisTick)
+		{
+			for (int32 DataIndex = 0; DataIndex < AllComponentData.Num(); ++DataIndex)
+			{
+				FAnimBudgetAllocatorComponentData& ComponentData = AllComponentData[DataIndex];
+				if (ComponentData.Component != nullptr)
+				{
+					ComponentData.Component->bEnableUpdateRateOptimizations = false;
+					ComponentData.Component->EnableExternalTickRateControl(true);
+				}
+			}
+		}
+		else
+		{
+			for (int32 DataIndex = 0; DataIndex < AllComponentData.Num(); ++DataIndex)
+			{
+				FAnimBudgetAllocatorComponentData& ComponentData = AllComponentData[DataIndex];
+				if (ComponentData.Component != nullptr)
+				{
+					ComponentData.Component->bEnableUpdateRateOptimizations = true;
+					ComponentData.Component->EnableExternalTickRateControl(false);
+
+					// Re-enable ticking in case the component was currently skipping
+					TickEnableHelper(ComponentData.Component, true);
+				}
+			}
+		}
+	}
+
+	bCurrentlyUpdating = bUpdatingThisTick;
 }
 
 void FAnimationBudgetAllocator::SetParametersFromCVars()

@@ -38,6 +38,7 @@ class FName;
 class FSlateRect;
 class FSourcesSearch;
 class FUICommandList;
+class ICollectionContainer;
 class ITableRow;
 class SHorizontalBox;
 class SWidget;
@@ -50,7 +51,9 @@ struct FSlateBrush;
 /**
  * The list view of collections.
  */
-class SCollectionView : public SCompoundWidget
+class SCollectionView
+	: public SCompoundWidget
+	, public IScrollableWidget
 {
 	friend class FCollectionContextMenu;
 public:
@@ -84,6 +87,9 @@ public:
 		/** If true, The tree search bar separator be displayed */
 		SLATE_ARGUMENT( bool, ShowSeparator )
 
+		/** The collection container to view */
+		SLATE_ARGUMENT (TSharedPtr<ICollectionContainer>, CollectionContainer )
+
 		/** Optional external search. Will hide and replace our internal search UI */
 		SLATE_ARGUMENT( TSharedPtr<FSourcesSearch>, ExternalSearch )
 
@@ -91,6 +97,9 @@ public:
 
 	/** Constructs this widget with InArgs */
 	void Construct( const FArguments& InArgs );
+
+	/** Returns true if there are no collections being presented in this widget. */
+	virtual bool IsEmpty() const;
 
 	/** Selects the specified collections */
 	void SetSelectedCollections(const TArray<FCollectionNameType>& CollectionsToSelect, const bool bEnsureVisible = true);
@@ -100,6 +109,9 @@ public:
 
 	/** Clears selection of all collections */
 	void ClearSelection();
+
+	/** Gets all the collection container this widget was constructed with */
+	const TSharedPtr<ICollectionContainer>& GetCollectionContainer() const;
 
 	/** Gets all the currently selected collections */
 	TArray<FCollectionNameType> GetSelectedCollections() const;
@@ -124,11 +136,17 @@ public:
 	virtual FReply OnDrop( const FGeometry& MyGeometry, const FDragDropEvent& DragDropEvent ) override;
 
 	/** Creates the menu for the save dynamic collection button */
-	void MakeSaveDynamicCollectionMenu(FText InQueryString, FSimpleDelegate OnSaveSearchClicked = FSimpleDelegate());
+	void MakeSaveDynamicCollectionMenu(FMenuBuilder& InMenuBuilder, FText InQueryString);
 
 	/** Creates the menu for the add collection button */
 	FReply OnAddCollectionClicked();
 	void MakeAddCollectionMenu(TSharedRef<SWidget> MenuParent);
+
+	//~ Begin IScrollableWidget
+	virtual FVector2D GetScrollDistance() override;
+	virtual FVector2D GetScrollDistanceRemaining() override;
+	virtual TSharedRef<SWidget> GetScrollWidget() override;
+	//~ End IScrollableWidget
 
 private:
 
@@ -183,6 +201,9 @@ private:
 
 	/** Returns the visibility of the collection tree header. Collapsed if the collection tree is docked */
 	EVisibility GetHeaderVisibility() const;
+
+	/** Returns the visibility of the add collection button */
+	EVisibility GetAddCollectionButtonVisibility() const;
 
 	/** Get the border of the collection tree */
 	const FSlateBrush* GetCollectionViewDropTargetBorder() const;
@@ -241,25 +262,25 @@ private:
 	bool CollectionVerifyRenameCommit(const TSharedPtr< FCollectionItem >& CollectionItem, const FString& NewName, const FSlateRect& MessageAnchor, FText& OutErrorMessage);
 
 	/** Handles an on collection created event */
-	void HandleCollectionCreated( const FCollectionNameType& Collection );
+	void HandleCollectionCreated( ICollectionContainer& InCollectionContainer, const FCollectionNameType& Collection );
 
 	/** Handles an on collection renamed event */
-	void HandleCollectionRenamed( const FCollectionNameType& OriginalCollection, const FCollectionNameType& NewCollection );
+	void HandleCollectionRenamed( ICollectionContainer& InCollectionContainer, const FCollectionNameType& OriginalCollection, const FCollectionNameType& NewCollection );
 
 	/** Handles an on collection reparented event */
-	void HandleCollectionReparented( const FCollectionNameType& Collection, const TOptional<FCollectionNameType>& OldParent, const TOptional<FCollectionNameType>& NewParent );
+	void HandleCollectionReparented( ICollectionContainer& InCollectionContainer, const FCollectionNameType& Collection, const TOptional<FCollectionNameType>& OldParent, const TOptional<FCollectionNameType>& NewParent );
 
 	/** Handles an on collection destroyed event */
-	void HandleCollectionDestroyed( const FCollectionNameType& Collection );
+	void HandleCollectionDestroyed( ICollectionContainer& InCollectionContainer, const FCollectionNameType& Collection );
 
 	/** Handles an on collection updated event */
-	void HandleCollectionUpdated( const FCollectionNameType& Collection );
+	void HandleCollectionUpdated( ICollectionContainer& InCollectionContainer, const FCollectionNameType& Collection );
 
 	/** Handles assets being added to a collection */
-	void HandleAssetsAddedToCollection( const FCollectionNameType& Collection, TConstArrayView<FSoftObjectPath> AssetsAdded );
+	void HandleAssetsAddedToCollection( ICollectionContainer& InCollectionContainer, const FCollectionNameType& Collection, TConstArrayView<FSoftObjectPath> AssetsAdded );
 
 	/** Handles assets being removed from a collection */
-	void HandleAssetsRemovedFromCollection( const FCollectionNameType& Collection, TConstArrayView<FSoftObjectPath> AssetsRemoved );
+	void HandleAssetsRemovedFromCollection( ICollectionContainer& InCollectionContainer, const FCollectionNameType& Collection, TConstArrayView<FSoftObjectPath> AssetsRemoved );
 
 	/** Handles the source control provider changing */
 	void HandleSourceControlProviderChanged(class ISourceControlProvider& OldProvider, class ISourceControlProvider& NewProvider);
@@ -282,8 +303,6 @@ private:
 	/** Get the active filter text */
 	FText GetCollectionsSearchFilterText() const;
 
-	/** Make the menu to save a search using the given delegate */
-	void MakeSaveSearchMenu(FMenuBuilder& InMenuBuilder, FSimpleDelegate OnSaveSearchClicked) const;
 private:
 
 	/** A helper class to manage PreventSelectionChangedDelegateCount by incrementing it when constructed (on the stack) and decrementing when destroyed */
@@ -305,6 +324,9 @@ private:
 	private:
 		TSharedRef<SCollectionView> CollectionView;
 	};
+
+	/** The collection container to view */
+	TSharedPtr<ICollectionContainer> CollectionContainer;
 
 	/** The collection search interface */
 	TSharedPtr<FSourcesSearch> SearchPtr;

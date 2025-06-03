@@ -19,8 +19,9 @@ public:
 
 	//~Begin UPCGSettings interface
 #if WITH_EDITOR
+	virtual bool DisplayExecuteOnGPUSetting() const override { return true; }
+	virtual void CreateKernels(FPCGGPUCompilationContext& InOutContext, UObject* InObjectOuter, TArray<UPCGComputeKernel*>& OutKernels, TArray<FPCGKernelEdge>& OutEdges) const override;
 	virtual void ApplyDeprecation(UPCGNode* InOutNode) override;
-
 	virtual FName GetDefaultNodeName() const override { return FName(TEXT("AttributePartition")); }
 	virtual FText GetDefaultNodeTitle() const override { return NSLOCTEXT("PCGMetadataPartitionSettings", "NodeTitle", "Attribute Partition"); }
 	virtual EPCGSettingsType GetType() const override { return EPCGSettingsType::Metadata; }
@@ -49,7 +50,7 @@ public:
 	bool bTokenizeOnWhiteSpace = false;
 
 	/** Assign an index partition as an extra attribute. */
-	UPROPERTY(EditAnywhere, Category = Settings, meta = (PCG_Overridable))
+	UPROPERTY(EditAnywhere, DisplayName = "Output Partition Index", Category = Settings, meta = (PCG_Overridable))
 	bool bAssignIndexPartition = false;
 
 	/** If we assign an index, we can also not partition (and only assign the partition index to the original data). */
@@ -75,4 +76,5 @@ class FPCGMetadataPartitionElement : public IPCGElement
 protected:
 	virtual bool ExecuteInternal(FPCGContext* Context) const override;
 	virtual EPCGElementExecutionLoopMode ExecutionLoopMode(const UPCGSettings* Settings) const override { return EPCGElementExecutionLoopMode::SinglePrimaryPin; }
+	virtual bool SupportsBasePointDataInputs(FPCGContext* InContext) const override { return true; }
 };

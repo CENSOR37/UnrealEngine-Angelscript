@@ -96,11 +96,24 @@ public:
 	 * the presentation or filtering */
 	class UEdGraphNode_Reference* RefilterGraph();
 
-	using FIsAssetIdentifierPassingSearchFilterCallback = TFunction<bool(const FAssetIdentifier&)>;
-	void SetIsAssetIdentifierPassingSearchFilterCallback(const TOptional<FIsAssetIdentifierPassingSearchFilterCallback>& InIsAssetIdentifierPassingSearchFilterCallback) { IsAssetIdentifierPassingSearchFilterCallback = InIsAssetIdentifierPassingSearchFilterCallback; }
+	UE_INTERNAL bool IsShowingContentVersePath() const { return bShowingContentVersePath; }
+	UE_INTERNAL void SetShowingContentVersePath(bool bInShowingContentVersePath);
+	UE_INTERNAL void UpdatePaths();
 
+	using FIsAssetIdentifierPassingSearchFilterCallback = TFunction<bool(const FAssetIdentifier&)>;
+	UE_DEPRECATED(5.7, "Call SetDoesAssetPassSearchFilterCallback instead.")
+	void SetIsAssetIdentifierPassingSearchFilterCallback(const TOptional<FIsAssetIdentifierPassingSearchFilterCallback>& InIsAssetIdentifierPassingSearchFilterCallback);
+
+	using FDoesAssetPassSearchFilterCallback = TFunction<bool(const FAssetIdentifier&, const FAssetData&)>;
+	void SetDoesAssetPassSearchFilterCallback(const FDoesAssetPassSearchFilterCallback& InDoesAssetPassSearchFilterCallback) { DoesAssetPassSearchFilterCallback = InDoesAssetPassSearchFilterCallback; }
+
+	UE_DEPRECATED(5.6, "Use the ICollectionContainer overload instead.")
 	FName GetCurrentCollectionFilter() const;
+	void GetCurrentCollectionFilter(ICollectionContainer*& OutCollectionContainer, FName& OutCollectionName) const;
+
+	UE_DEPRECATED(5.6, "Use the ICollectionContainer overload instead.")
 	void SetCurrentCollectionFilter(FName NewFilter);
+	void SetCurrentCollectionFilter(const TSharedPtr<ICollectionContainer>& CollectionContainer, FName CollectionName);
 
 	TArray<FName> GetCurrentPluginFilter() const;
 	void SetCurrentPluginFilter(TArray<FName> NewFilter);
@@ -121,6 +134,9 @@ public:
 	/** Refreshes the information of existing Referenced Properties Nodes */
 	void RefreshReferencedPropertiesNodes();
 
+	/** Closes (removes) the specified Referenced Properties Node */
+	void CloseReferencedPropertiesNode(UEdGraphNode_ReferencedProperties* InNode);
+
 private:
 
 	/**
@@ -131,6 +147,7 @@ private:
 	 */
 	TArray<FReferencingPropertyDescription> RetrieveReferencingProperties(UObject* InReferencer, UObject* InReferencedAsset);
 
+	TWeakPtr<SReferenceViewer> GetReferenceViewer() const;
 	void SetReferenceViewer(TSharedPtr<SReferenceViewer> InViewer);
 	UEdGraphNode_Reference* ConstructNodes(const TArray<FAssetIdentifier>& GraphRootIdentifiers, const FIntPoint& GraphRootOrigin);
 
@@ -183,7 +200,7 @@ private:
 	void GetSortedLinks(const TArray<FAssetIdentifier>& Identifiers, bool bReferencers, const FAssetManagerDependencyQuery& Query, TMap<FAssetIdentifier, EDependencyPinCategory>& OutLinks) const;
 	bool IsPackageIdentifierPassingFilter(const FAssetIdentifier& InAssetIdentifier) const;
 	bool IsPackageIdentifierPassingPluginFilter(const FAssetIdentifier& InAssetIdentifier) const;
-	bool IsAssetPassingSearchTextFilter(const FAssetIdentifier& InAssetIdentifier) const;
+	bool DoesAssetPassSearchTextFilter(const FAssetIdentifier& InAssetIdentifier, const FAssetData& InAssetData) const;
 
 	UEdGraphNode_Reference* FindPath(const FAssetIdentifier& RootId, const FAssetIdentifier& TargetId);
 	bool FindPath_Recursive(bool bInReferencers, const FAssetIdentifier& InAssetId, const FAssetIdentifier& Target, TMap<FAssetIdentifier, FReferenceNodeInfo>& InNodeInfos, TSet<FAssetIdentifier>& Visited);
@@ -199,13 +216,15 @@ private:
 	TArray<FAssetIdentifier> CurrentGraphRootIdentifiers;
 	FIntPoint CurrentGraphRootOrigin;
 
-	int32 MaxSearchBreadth;
-
 	/** Stores if the breadth limit was reached on the last refilter*/
 	bool bBreadthLimitReached;
 
+	/** Whether to show Verse paths */
+	bool bShowingContentVersePath;
+
 	/** Current collection filter. NAME_None for no filter */
-	FName CurrentCollectionFilter;
+	TSharedPtr<ICollectionContainer> CurrentCollectionFilterContainer;
+	FName CurrentCollectionFilterName;
 
 	/** Current plugin filter. Empty for no filter. */
 	TArray<FName> CurrentPluginFilter;
@@ -216,14 +235,11 @@ private:
 	/** A set of the unique class types referenced */
 	TSet<FTopLevelAssetPath> CurrentClasses;
 
-	/* This is a convenience toggle to switch between the old & new methods for computing & displaying the graph */
-	bool bUseNodeInfos;
-
 	/* Cached Reference Information used to quickly refilter */
 	TMap<FAssetIdentifier, FReferenceNodeInfo> ReferencerNodeInfos;
 	TMap<FAssetIdentifier, FReferenceNodeInfo> DependencyNodeInfos;
 
-	TOptional<FIsAssetIdentifierPassingSearchFilterCallback> IsAssetIdentifierPassingSearchFilterCallback;
+	FDoesAssetPassSearchFilterCallback DoesAssetPassSearchFilterCallback;
 
 	/** List of packages the current collection filter allows */
 	TSet<FName> CurrentCollectionPackages;
@@ -242,4 +258,5 @@ private:
 	TMap<uint32, TWeakObjectPtr<UEdGraphNode_ReferencedProperties>> ReferencedPropertiesNodes;
 
 	friend SReferenceViewer;
+	friend class UReferenceViewerSchema;
 };

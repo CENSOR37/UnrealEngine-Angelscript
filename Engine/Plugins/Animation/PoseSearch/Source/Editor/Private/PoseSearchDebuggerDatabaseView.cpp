@@ -2,19 +2,21 @@
 
 #include "PoseSearchDebuggerDatabaseView.h"
 #include "Algo/AllOf.h"
+#include "Animation/AnimationSettings.h"
 #include "Animation/AnimComposite.h"
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
-#include "StructUtils/InstancedStruct.h"
 #include "Internationalization/Regex.h"
-#include "PoseSearchDebuggerDatabaseRow.h"
-#include "PoseSearchDebuggerView.h"
-#include "PoseSearchDebuggerViewModel.h"
 #include "PoseSearch/PoseSearchDatabase.h"
 #include "PoseSearch/PoseSearchDerivedData.h"
 #include "PoseSearch/PoseSearchFeatureChannel.h"
 #include "PoseSearch/PoseSearchSchema.h"
+#include "PoseSearchDebuggerDatabaseRow.h"
+#include "PoseSearchDebuggerSettings.h"
+#include "PoseSearchDebuggerView.h"
+#include "PoseSearchDebuggerViewModel.h"
 #include "PoseSearchEditor.h"
+#include "StructUtils/InstancedStruct.h"
 #include "Trace/PoseSearchTraceProvider.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Layout/SScrollBar.h"
@@ -25,6 +27,17 @@
 
 namespace UE::PoseSearch
 {
+
+static FORCEINLINE float ArraySum(TConstArrayView<float> View, int32 StartIndex, int32 Offset)
+{
+	float Sum = 0.f;
+	const int32 EndIndex = StartIndex + Offset;
+	for (int32 i = StartIndex; i < EndIndex; ++i)
+	{
+		Sum += View[i];
+	}
+	return Sum;
+}
 
 class SCostBreakDownData
 {
@@ -136,16 +149,7 @@ private:
 		}
 	}
 
-	static float ArraySum(TConstArrayView<float> View, int32 StartIndex, int32 Offset)
-	{
-		float Sum = 0.f;
-		const int32 EndIndex = StartIndex + Offset;
-		for (int32 i = StartIndex; i < EndIndex; ++i)
-		{
-			Sum += View[i];
-		}
-		return Sum;
-	}
+	
 
 	struct FLabelToChannels
 	{
@@ -155,7 +159,7 @@ private:
 	TArray<FLabelToChannels> LabelToChannels;
 };
 
-static void AddUnfilteredDatabaseRow(const UPoseSearchDatabase* Database, 
+static void AddUnfilteredDatabaseRow(const UPoseSearchDatabase* Database, TConstArrayView<float> DynamicWeightsSqrt,
 	TArray<TSharedRef<FDebuggerDatabaseRowData>>& UnfilteredDatabaseRows, TSharedRef<FDebuggerDatabaseSharedData> SharedData,
 	int32 DbPoseIdx, EPoseCandidateFlags PoseCandidateFlags, TConstArrayView<uint32> PoseToPCAValuesVectorIndexes, const FPoseSearchCost& Cost = FPoseSearchCost())
 {
@@ -173,34 +177,26 @@ static void AddUnfilteredDatabaseRow(const UPoseSearchDatabase* Database,
 		Row->bMirrored = SearchIndexAsset->IsMirrored();
 
 		Row->CostVector.SetNum(Database->Schema->SchemaCardinality);
-		const TArray<float> PoseValues = SearchIndex.GetPoseValuesSafe(DbPoseIdx);
+		TArray<float> BufferUsedForReconstruction;
+		const TConstArrayView<float> PoseValues = SearchIndex.GetPoseValuesSafe(DbPoseIdx, BufferUsedForReconstruction);
 
 		// in case we modify the schema while PIE is paused and displaying the Pose Search Editor, we could end up with a stale State with a SharedData->QueryVector saved with the previous schema
 		// so the cardinality of SharedData->QueryVector and PoseValues don't match. In that case we just use PoseValues as query to have all costs set to zero
 		const bool bIsQueryVectorValid = SharedData->QueryVector.Num() == PoseValues.Num();
-		TConstArrayView<float> QueryVector = bIsQueryVectorValid ? TConstArrayView<float>(SharedData->QueryVector) : TConstArrayView<float>(PoseValues);
+		const TConstArrayView<float> QueryVector = bIsQueryVectorValid ? TConstArrayView<float>(SharedData->QueryVector) : TConstArrayView<float>(PoseValues);
 
-		CompareFeatureVectors(PoseValues, QueryVector, SearchIndex.WeightsSqrt, Row->CostVector);
+		CompareFeatureVectors(PoseValues, QueryVector, DynamicWeightsSqrt, Row->CostVector);
 
 		if (Cost.IsValid())
 		{
 			Row->PoseCost = Cost;
-
-			// @todo: perhaps reuse this code to recalculate Row->PoseCost instead of using Cost
-			//const FPoseSearchCost RecalculatedCost = SearchIndex.ComparePoses(DbPoseIdx, 0.f, PoseValues, QueryVector);
-			//if (Cost.GetTotalCost() != RecalculatedCost.GetTotalCost())
-			//{
-			//	UE_LOG(LogPoseSearchEditor, Error, TEXT("RecalculatedCost (%f) differs from Cost (%f) for Pose '%d'"), RecalculatedCost.GetTotalCost(), Cost.GetTotalCost(), DbPoseIdx);
-			//}
-		}
-		// is PoseValues padded at 16 bytes (and 16 bytes aligned by construction)?
-		else if (PoseValues.Num() % 4 == 0)
-		{
-			Row->PoseCost = SearchIndex.CompareAlignedPoses(DbPoseIdx, 0.f, PoseValues, QueryVector);
 		}
 		else
 		{
-			Row->PoseCost = SearchIndex.ComparePoses(DbPoseIdx, 0.f, PoseValues, QueryVector);
+			// @todo: gather ContinuingPoseCostAddend, ContinuingInteractionCostAddend properly to reconstruct the real FPoseSearchCost
+			const float ContinuingPoseCostAddend = 0.f;
+			const float ContinuingInteractionCostAddend = 0.f;
+			Row->PoseCost = FPoseSearchCost(ArraySum(Row->CostVector, 0, Database->Schema->SchemaCardinality), SearchIndex.PoseMetadata[DbPoseIdx].GetCostAddend(), ContinuingPoseCostAddend, ContinuingInteractionCostAddend);
 		}
 
 		if (!SharedData->PCAQueryVector.IsEmpty())
@@ -218,15 +214,19 @@ static void AddUnfilteredDatabaseRow(const UPoseSearchDatabase* Database,
 
 		if (const FPoseSearchDatabaseAnimationAssetBase* DatabaseAsset = Database->GetDatabaseAnimationAsset<FPoseSearchDatabaseAnimationAssetBase>(*SearchIndexAsset))
 		{
-			const float PlayLength = DatabaseAsset->GetPlayLength();
-			UObject* AnimationAsset = DatabaseAsset->GetAnimationAsset();
+			const FVector BlendParameters = SearchIndexAsset->GetBlendParameters();
+			const float PlayLength = DatabaseAsset->GetPlayLength(BlendParameters);
+			const UObject* AnimationAsset = DatabaseAsset->GetAnimationAsset();
 
 			Row->AssetName = DatabaseAsset->GetName();
 			Row->AssetPath = AnimationAsset ? AnimationAsset->GetPathName() : "";
 			Row->bLooping = DatabaseAsset->IsLooping();
-			Row->BlendParameters = SearchIndexAsset->GetBlendParameters();
-			Row->AnimFrame = DatabaseAsset->GetFrameAtTime(Time);
-			Row->AnimPercentage = FMath::IsNearlyZero(PlayLength) ? 0.f : Time / PlayLength;
+			Row->BlendParameters = BlendParameters;
+			
+			const float RealAssetTime = Database->GetRealAssetTime(DbPoseIdx);
+			const FFrameRate& DefaultFrameRate = UAnimationSettings::Get()->GetDefaultFrameRate();
+			Row->AnimFrame = DefaultFrameRate.AsFrameTime(RealAssetTime).RoundToFrame().Value;
+			Row->AnimPercentage = FMath::IsNearlyZero(PlayLength) ? 0.f : RealAssetTime / PlayLength;
 		}
 	}
 }
@@ -253,6 +253,7 @@ void SDebuggerDatabaseView::Update(const FTraceMotionMatchingStateMessage& State
 
 	bool bAddPCACost = false;
 	TArray<uint32> PoseToPCAValuesVectorIndexes;
+	TAlignedArray<float> DynamicWeightsSqrtBuffer;
 	for (const FTraceMotionMatchingStateDatabaseEntry& DbEntry : State.DatabaseEntries)
 	{
 		const UPoseSearchDatabase* Database = FTraceMotionMatchingStateMessage::GetObjectFromId<UPoseSearchDatabase>(DbEntry.DatabaseId);
@@ -272,16 +273,19 @@ void SDebuggerDatabaseView::Update(const FTraceMotionMatchingStateMessage& State
 			if (Database->PoseSearchMode == EPoseSearchMode::PCAKDTree && DbEntry.QueryVector.Num() == Database->Schema->SchemaCardinality)
 			{
 				SharedData->PCAQueryVector.SetNumZeroed(Database->GetNumberOfPrincipalComponents());
-				Database->GetSearchIndex().PCAProject(DbEntry.QueryVector, SharedData->PCAQueryVector);
-				bAddPCACost = true;
+				SearchIndex.PCAProject(DbEntry.QueryVector, SharedData->PCAQueryVector);
+				bAddPCACost = bIsVerbose;
 			}
+
+			DynamicWeightsSqrtBuffer.SetNumUninitialized(SearchIndex.WeightsSqrt.Num());
+			TConstArrayView<float> DynamicWeightsSqrt = Database->CalculateDynamicWeightsSqrt(DynamicWeightsSqrtBuffer);
 
 			for (const FTraceMotionMatchingStatePoseEntry& PoseEntry : DbEntry.PoseEntries)
 			{
-				AddUnfilteredDatabaseRow(Database, UnfilteredDatabaseRows, SharedData, PoseEntry.DbPoseIdx, PoseEntry.PoseCandidateFlags, PoseToPCAValuesVectorIndexes, PoseEntry.Cost);
+				AddUnfilteredDatabaseRow(Database, DynamicWeightsSqrt, UnfilteredDatabaseRows, SharedData, PoseEntry.DbPoseIdx, PoseEntry.PoseCandidateFlags, PoseToPCAValuesVectorIndexes, PoseEntry.Cost);
 			}
 
-			if (bShowAllPoses)
+			if (UPoseSearchDebuggerConfig::Get().bShowAllPoses)
 			{
 				bool bAddMissingPoseEntries = false;
 
@@ -302,7 +306,7 @@ void SDebuggerDatabaseView::Update(const FTraceMotionMatchingStateMessage& State
 					{
 						if (!PoseEntriesIdx.Find(DbPoseIdx))
 						{
-							AddUnfilteredDatabaseRow(Database, UnfilteredDatabaseRows, SharedData, DbPoseIdx, EPoseCandidateFlags::DiscardedBy_Search, PoseToPCAValuesVectorIndexes);
+							AddUnfilteredDatabaseRow(Database, DynamicWeightsSqrt, UnfilteredDatabaseRows, SharedData, DbPoseIdx, EPoseCandidateFlags::DiscardedBy_Search, PoseToPCAValuesVectorIndexes);
 						}
 					}
 				}
@@ -333,7 +337,7 @@ void SDebuggerDatabaseView::Update(const FTraceMotionMatchingStateMessage& State
 		{
 			if (EnumHasAnyFlags(UnfilteredRow->PoseCandidateFlags, EPoseCandidateFlags::AnyValidMask))
 			{
-				const float Cost = UnfilteredRow->PoseCost.GetTotalCost();
+				const float Cost = UnfilteredRow->PoseCost;
 				MinCost = FMath::Min(MinCost, Cost);
 				MaxCost = FMath::Max(MaxCost, Cost);
 
@@ -368,7 +372,7 @@ void SDebuggerDatabaseView::Update(const FTraceMotionMatchingStateMessage& State
 		{
 			if (EnumHasAnyFlags(UnfilteredRow->PoseCandidateFlags, EPoseCandidateFlags::AnyValidMask))
 			{
-				const float CostBlend = (UnfilteredRow->PoseCost.GetTotalCost() - MinCost) / DeltaCost;
+				const float CostBlend = (UnfilteredRow->PoseCost - MinCost) / DeltaCost;
 				UnfilteredRow->CostColor = BestScoreRowColor + (WorstScoreRowColor - BestScoreRowColor) * CostBlend;
 
 				const float PCACostBlend = (UnfilteredRow->PosePCACost - MinPCACost) / DeltaPCACost;
@@ -390,9 +394,10 @@ void SDebuggerDatabaseView::Update(const FTraceMotionMatchingStateMessage& State
 		}
 	}
 
-	if (bHasPCACostColumn != bAddPCACost || !CostBreakDownData.AreLabelsEqualTo(OldLabels))
+	if (bHasPCACostColumn != bAddPCACost || bWasVerbose != bIsVerbose || !CostBreakDownData.AreLabelsEqualTo(OldLabels))
 	{
 		bHasPCACostColumn = bAddPCACost;
+		bWasVerbose = bIsVerbose;
 
 		OldLabels = CostBreakDownData.GetLabels();
 
@@ -412,13 +417,23 @@ void SDebuggerDatabaseView::Update(const FTraceMotionMatchingStateMessage& State
 			AddColumn(MakeShared<FPCACost>(ColumnIdx++));
 		}
 
+		if (bIsVerbose)
+		{
+			AddColumn(MakeShared<FContinuingPoseCost>(ColumnIdx++));
+			AddColumn(MakeShared<FNotifyCost>(ColumnIdx++));
+			AddColumn(MakeShared<FContinuingInteractionCost>(ColumnIdx++));
+		}
+		else
+		{
+			AddColumn(MakeShared<FCostModifier>(ColumnIdx++));
+		}
+		
 		int32 LabelIdx = 0;
 		for (const FText& Label : CostBreakDownData.GetLabels())
 		{
 			AddColumn(MakeShared<FChannelBreakdownCostColumn>(ColumnIdx++, LabelIdx++, Label));
 		}
 
-		AddColumn(MakeShared<FCostModifier>(ColumnIdx++));
 		AddColumn(MakeShared<FFrame>(ColumnIdx++));
 		AddColumn(MakeShared<FTime>(ColumnIdx++));
 		AddColumn(MakeShared<FPercentage>(ColumnIdx++));
@@ -446,6 +461,18 @@ void SDebuggerDatabaseView::Update(const FTraceMotionMatchingStateMessage& State
 			return Column0->SortIndex < Column1->SortIndex;
 		});
 
+		// Compute columns widths
+		for (TPair<FName, TSharedRef<IColumn>>& ColumnPair : Columns)
+		{
+			ColumnPair.Value->Width = ColumnPair.Value->ComputeColumnWidth(UnfilteredDatabaseRows);
+
+			// Add spacing for sorting arrow
+			if (ColumnPair.Value->ColumnId == SortColumn && SortMode != EColumnSortMode::None)
+			{
+				ColumnPair.Value->Width += DebuggerDatabaseColumns::ColumnSortWidthPadding;
+			}
+		}
+		
 		// Add columns from map to header row
 		for (TPair<FName, TSharedRef<IColumn>>& ColumnPair : Columns)
 		{
@@ -457,18 +484,19 @@ void SDebuggerDatabaseView::Update(const FTraceMotionMatchingStateMessage& State
 					.DefaultTooltip(Column.GetLabelTooltip())
 					.SortMode(this, &SDebuggerDatabaseView::GetColumnSortMode, Column.ColumnId)
 					.OnSort(this, &SDebuggerDatabaseView::OnColumnSortModeChanged)
-					.FillWidth(this, &SDebuggerDatabaseView::GetColumnWidth, Column.ColumnId)
-					.VAlignCell(VAlign_Center)
+					.ManualWidth(this, &SDebuggerDatabaseView::GetColumnWidth, Column.ColumnId)
+					.OnWidthChanged(this, &SDebuggerDatabaseView::OnColumnWidthChanged, Column.ColumnId)
 					.VAlignHeader(VAlign_Center)
+					.VAlignCell(VAlign_Center)
 					.HAlignHeader(HAlign_Center)
 					.HAlignCell(HAlign_Fill)
 					.HeaderContent()
 					[
-						SNew( SBox )
+						SNew(SBox)
 						.VAlign( VAlign_Fill )
 						.HAlign( HAlign_Fill )
 						[
-							SNew( STextBlock )
+							SNew(STextBlock)
 							.TextStyle(FAppStyle::Get(), "SmallText")
 							.Text(Column.GetLabel())
 							.Margin(FMargin(5.f, 5.f, 5.f, 5.f))
@@ -478,9 +506,7 @@ void SDebuggerDatabaseView::Update(const FTraceMotionMatchingStateMessage& State
 
 				FilteredDatabaseView.HeaderRow->AddColumn(ColumnArgs);
 				ContinuingPoseView.HeaderRow->AddColumn(ColumnArgs);
-
-				// Every time the active column is changed, update the database column
-				ActiveView.HeaderRow->AddColumn(ColumnArgs.OnWidthChanged(this, &SDebuggerDatabaseView::OnColumnWidthChanged, Column.ColumnId));
+				ActiveView.HeaderRow->AddColumn(ColumnArgs);
 			}
 		}
 	}
@@ -511,10 +537,24 @@ float SDebuggerDatabaseView::GetColumnWidth(const FName ColumnId) const
 
 void SDebuggerDatabaseView::OnColumnSortModeChanged(const EColumnSortPriority::Type SortPriority, const FName & ColumnId, const EColumnSortMode::Type InSortMode)
 {
+	const bool bHasSortColumnChanged = SortColumn != ColumnId;
+	
+	// Restore previous sort column to its default width
+	if (bHasSortColumnChanged)
+	{
+		Columns[SortColumn]->Width -= DebuggerDatabaseColumns::ColumnSortWidthPadding;
+	}
+	
 	SortColumn = ColumnId;
 	SortMode = InSortMode;
 	SortDatabaseRows();
 	PopulateViewRows();
+
+	// Take into account sorting arrow for the column width
+	if (bHasSortColumnChanged && SortMode != EColumnSortMode::None)
+	{
+		Columns[SortColumn]->Width += DebuggerDatabaseColumns::ColumnSortWidthPadding;
+	}
 }
 
 void SDebuggerDatabaseView::OnColumnWidthChanged(const float NewWidth, FName ColumnId) const
@@ -530,7 +570,7 @@ void SDebuggerDatabaseView::OnFilterTextChanged(const FText& SearchText)
 
 void SDebuggerDatabaseView::OnShowAllPosesCheckboxChanged(ECheckBoxState State)
 {
-	bShowAllPoses = (State == ECheckBoxState::Checked);
+	UPoseSearchDebuggerConfig::Get().bShowAllPoses = State == ECheckBoxState::Checked;
 
 	if (TSharedPtr<SDebuggerView> DebuggerView = ParentDebuggerViewPtr.Pin())
 	{
@@ -546,41 +586,19 @@ void SDebuggerDatabaseView::OnShowAllPosesCheckboxChanged(ECheckBoxState State)
 
 void SDebuggerDatabaseView::OnShowOnlyBestAssetPoseCheckboxChanged(ECheckBoxState State)
 {
-	if (State == ECheckBoxState::Checked)
-	{
-		bShowOnlyBestAssetPose = true;
-	}
-	else
-	{
-		bShowOnlyBestAssetPose = false;
-	}
-
+	UPoseSearchDebuggerConfig::Get().bShowOnlyBestAssetPose = State == ECheckBoxState::Checked;
 	PopulateViewRows();
 }
 
 void SDebuggerDatabaseView::OnHideInvalidPosesCheckboxChanged(ECheckBoxState State)
 {
-	if (State == ECheckBoxState::Checked) 
-	{
-		bHideInvalidPoses = true;
-	}
-	else 
-	{
-		bHideInvalidPoses = false;
-	}
+	UPoseSearchDebuggerConfig::Get().bHideInvalidPoses = State == ECheckBoxState::Checked;
 	PopulateViewRows();
 }
 
 void SDebuggerDatabaseView::OnUseRegexCheckboxChanged(ECheckBoxState State)
 {
-	if (State == ECheckBoxState::Checked)
-	{
-		bUseRegex = true;
-	}
-	else
-	{
-		bUseRegex = false;
-	}
+	UPoseSearchDebuggerConfig::Get().bUseRegex = State == ECheckBoxState::Checked;
 	PopulateViewRows();
 }
 
@@ -628,7 +646,7 @@ void SDebuggerDatabaseView::PopulateViewRows()
 		FRegexPattern Pattern(FilterString);
 	
 		TSet<int32> BestAssetPoseIndex;
-		if (bShowOnlyBestAssetPose)
+		if (UPoseSearchDebuggerConfig::Get().bShowOnlyBestAssetPose)
 		{
 			TArray<int32> SortIndex;
 			SortIndex.SetNumUninitialized(UnfilteredDatabaseRowsNum);
@@ -643,24 +661,37 @@ void SDebuggerDatabaseView::PopulateViewRows()
 				const FDebuggerDatabaseRowData& RowDataA = UnfilteredDatabaseRows[IndexA].Get();
 				const FDebuggerDatabaseRowData& RowDataB = UnfilteredDatabaseRows[IndexB].Get();
 
+				if (RowDataA.SharedData->SourceDatabase != RowDataB.SharedData->SourceDatabase)
+				{
+					const int32 DatabasePathCompare = RowDataA.SharedData->DatabasePath.Compare(RowDataB.SharedData->DatabasePath);
+					if (DatabasePathCompare < 0)
+					{
+						return true;
+					}
+					const int32 DatabaseNameCompare = RowDataA.SharedData->DatabaseName.Compare(RowDataB.SharedData->DatabaseName);
+					return DatabaseNameCompare < 0;
+				}
+
 				if (RowDataA.DbAssetIdx == RowDataB.DbAssetIdx)
 				{
-					return RowDataA.PoseCost.GetTotalCost() < RowDataB.PoseCost.GetTotalCost();
+					return RowDataA.PoseCost < RowDataB.PoseCost;
 				}
 				return RowDataA.DbAssetIdx < RowDataB.DbAssetIdx;
 			});
 
 			// populating BestAssetPoseIndex only with the best pose index (lowest total cost) for each asset
 			int32 PreviousDbAssetIdx = INDEX_NONE;
+			TWeakObjectPtr<const UPoseSearchDatabase> PreviousSourceDatabase;
 			for (int32 i = 0; i < UnfilteredDatabaseRowsNum; ++i)
 			{
 				const FDebuggerDatabaseRowData& RowData = UnfilteredDatabaseRows[SortIndex[i]].Get();
-				if (PreviousDbAssetIdx != RowData.DbAssetIdx)
+				if (PreviousDbAssetIdx != RowData.DbAssetIdx || PreviousSourceDatabase != RowData.SharedData->SourceDatabase)
 				{
 					// adding only the best pose index for the RowData.DbAssetIdx asset to BestAssetPoseIndex 
 					// (the first we find by iterating over UnfilteredDatabaseRows[SortIndex[i]])
 					BestAssetPoseIndex.Add(RowData.PoseIdx);
 					PreviousDbAssetIdx = RowData.DbAssetIdx;
+					PreviousSourceDatabase = RowData.SharedData->SourceDatabase;
 				}
 			}
 		}
@@ -682,7 +713,7 @@ void SDebuggerDatabaseView::PopulateViewRows()
 				bTryAddToFilteredDatabaseViewRows = false;
 			}
 
-			if (bShowOnlyBestAssetPose)
+			if (UPoseSearchDebuggerConfig::Get().bShowOnlyBestAssetPose)
 			{
 				if (!BestAssetPoseIndex.Find(UnfilteredRow->PoseIdx))
 				{
@@ -693,11 +724,11 @@ void SDebuggerDatabaseView::PopulateViewRows()
 			if (bTryAddToFilteredDatabaseViewRows)
 			{
 				bool bPassesNameFilter = true;
-				if (bHideInvalidPoses && !EnumHasAnyFlags(UnfilteredRow->PoseCandidateFlags, EPoseCandidateFlags::AnyValidMask))
+				if (UPoseSearchDebuggerConfig::Get().bHideInvalidPoses && !EnumHasAnyFlags(UnfilteredRow->PoseCandidateFlags, EPoseCandidateFlags::AnyValidMask))
 				{
 					bPassesNameFilter = false;
 				}
-				else if (bUseRegex)
+				else if (UPoseSearchDebuggerConfig::Get().bUseRegex)
 				{
 					FRegexMatcher Matcher(Pattern, UnfilteredRow->AssetName);
 					bPassesNameFilter = Matcher.FindNext();
@@ -1082,6 +1113,10 @@ void SDebuggerDatabaseView::Construct(const FArguments& InArgs)
 					.Padding(10, 5, 10, 5)
 					[
 						SNew(SCheckBox)
+						.IsChecked_Lambda([this]
+						{
+							return UPoseSearchDebuggerConfig::Get().bShowAllPoses ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; 
+						})
 						.OnCheckStateChanged_Lambda([this](ECheckBoxState State)
 						{
 							   SDebuggerDatabaseView::OnShowAllPosesCheckboxChanged(State);
@@ -1096,6 +1131,10 @@ void SDebuggerDatabaseView::Construct(const FArguments& InArgs)
 					.Padding(10, 5, 10, 5)
 					[
 						SNew(SCheckBox)
+						.IsChecked_Lambda([this]
+						{
+							return UPoseSearchDebuggerConfig::Get().bShowOnlyBestAssetPose ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; 
+						})
 						.OnCheckStateChanged_Lambda([this](ECheckBoxState State)
 						{
 							SDebuggerDatabaseView::OnShowOnlyBestAssetPoseCheckboxChanged(State);
@@ -1110,6 +1149,10 @@ void SDebuggerDatabaseView::Construct(const FArguments& InArgs)
 					.Padding(10, 5, 10, 5)
 					[
 						SNew(SCheckBox)
+						.IsChecked_Lambda([this]
+						{
+							return UPoseSearchDebuggerConfig::Get().bHideInvalidPoses ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; 
+						})
 						.OnCheckStateChanged_Lambda([this](ECheckBoxState State)
 						{
 							   SDebuggerDatabaseView::OnHideInvalidPosesCheckboxChanged(State);
@@ -1124,14 +1167,18 @@ void SDebuggerDatabaseView::Construct(const FArguments& InArgs)
 					.Padding(10, 5, 10, 5)
 					[
 						SNew(SCheckBox)
+						.IsChecked_Lambda([this]
+						{
+							return UPoseSearchDebuggerConfig::Get().bUseRegex ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; 
+						})
 						.OnCheckStateChanged_Lambda([this](ECheckBoxState State)
 							{
 								SDebuggerDatabaseView::OnUseRegexCheckboxChanged(State);
 							})
-					[
-						SNew(STextBlock)
-						.Text(LOCTEXT("PoseSearchDebuggerUseRegexFlag", "Use Regex"))
-					]
+						[
+							SNew(STextBlock)
+							.Text(LOCTEXT("PoseSearchDebuggerUseRegexFlag", "Use Regex"))
+						]
 					]
 				]
 		
@@ -1187,6 +1234,7 @@ void SDebuggerDatabaseView::Construct(const FArguments& InArgs)
 	OldLabels.Reset();
 	Columns.Reset();
 	bHasPCACostColumn = false;
+	bWasVerbose = false;
 }
 
 } // namespace UE::PoseSearch

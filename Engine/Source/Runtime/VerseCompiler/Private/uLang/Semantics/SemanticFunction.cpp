@@ -14,7 +14,7 @@ namespace uLang
 // CFunction Methods
 //=======================================================================================
 
-CFunction::CFunction(int32_t Index, const CSymbol& FunctionName, CScope& EnclosingScope)
+CFunction::CFunction(const int32_t Index, const CSymbol& FunctionName, CScope& EnclosingScope)
     : CDefinition(StaticDefinitionKind, EnclosingScope, FunctionName)
     , CLogicalScope(CScope::EKind::Function, &EnclosingScope, EnclosingScope.GetProgram())
     , _Index(Index)
@@ -157,23 +157,11 @@ CUTF8String CFunction::GetDecoratedName(uint16_t StrFlags) const
 
     // we omit the full qualifier for async functions, at least for now, because
     // this gets included in the name of structures and gets overly verbose
-    if ((StrFlags & uint16_t(EFunctionStringFlag::Scoped_)) && !bIsAsync)
+    if ((StrFlags & uint16_t(EFunctionStringFlag::Qualified)) && !bIsAsync)
     {
-        if (StrFlags & uint16_t(EFunctionStringFlag::Qualified))
-        {
-            Builder.Append('(');
-        }
-
+        Builder.Append('(');
         Builder.Append(BaseCoercedOverriddenFunction->_EnclosingScope.GetScopePath('/', CScope::EPathMode::PrefixSeparator).ToStringView());
-
-        if (StrFlags & uint16_t(EFunctionStringFlag::Qualified))
-        {
-            Builder.Append(":)");
-        }
-        else if (StrFlags & uint16_t(EFunctionStringFlag::QualifiedDotted))
-        {
-            Builder.Append('.');
-        }
+        Builder.Append(":)");
     }
 
     Builder.Append(BaseCoercedOverriddenFunction->AsNameStringView());
@@ -182,11 +170,15 @@ CUTF8String CFunction::GetDecoratedName(uint16_t StrFlags) const
 
     const CFunctionType* Type = Signature.GetFunctionType();
 
+    ETypeStringFlag ParamFlag = (StrFlags & uint16_t(EFunctionStringFlag::QualifiedParams))?
+        ETypeStringFlag::Qualified:
+        ETypeStringFlag::Simple;
+
     auto AppendParams = [&]
     {
         Builder.Append('(');
-        Builder.Append(Type->GetParamsType().AsParamsCode().AsCString());
-        Type->BuildTypeVariableCode(Builder);
+        Builder.Append(Type->GetParamsType().AsParamsCode(ETypeSyntaxPrecedence::Min, ParamFlag).AsCString());
+        Type->BuildTypeVariableCode(Builder, ParamFlag);
         Builder.Append(')');
     };
 
@@ -215,6 +207,11 @@ CUTF8String CFunction::GetDecoratedName(uint16_t StrFlags) const
     return Builder.MoveToString();
 }
 
+CUTF8String CFunction::GetQualifier() const
+{
+    return _EnclosingScope.GetScopePath('/', CScope::EPathMode::PrefixSeparator);
+}
+
 bool CFunction::HasImplementation() const
 {
     return GetBodyIr() || IsNative();
@@ -223,6 +220,11 @@ bool CFunction::HasImplementation() const
 bool CFunction::IsNative() const
 {
     return HasAttributeClass(GetProgram()._nativeClass, GetProgram());
+}
+
+bool CFunction::IsConstructor() const
+{
+    return HasAttributeClass(GetProgram()._constructorClass, GetProgram());
 }
 
 // CDefinition interface.
@@ -243,4 +245,18 @@ CExprFunctionDefinition* CFunction::GetIrNode(bool bForce) const
 {
     return static_cast<CExprFunctionDefinition*>(CDefinition::GetIrNode(bForce));
 }
+
+bool CFunction::CanBeCalledFromPredicts() const
+{
+    for (const CFunction* Func = this; Func; Func = Func->_CoercedOriginalFunction)
+    {
+        if (Func->_Signature.GetFunctionType()->CanBeCalledFromPredicts())
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 }  // namespace uLang

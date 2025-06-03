@@ -244,10 +244,12 @@ void FRHICommandDispatchComputeShaderBundle::Execute(FRHICommandListBase& CmdLis
 	for (int32 DispatchIndex = 0; DispatchIndex < Dispatches.Num(); ++DispatchIndex)
 	{
 		FRHIShaderBundleComputeDispatch& Dispatch = Dispatches[DispatchIndex];
+#if !PLATFORM_USE_FALLBACK_PSO
 		if (Dispatch.RecordIndex != ~uint32(0u) && Dispatch.PipelineState)
 		{
 			Dispatch.RHIPipeline = ExecuteSetComputePipelineState(Dispatch.PipelineState);
 		}
+#endif
 	}
 	INTERNAL_DECORATOR_COMPUTE(RHIDispatchComputeShaderBundle)(ShaderBundle, RecordArgBuffer, SharedBindlessParameters, Dispatches, bEmulated);
 }
@@ -259,10 +261,12 @@ void FRHICommandDispatchGraphicsShaderBundle::Execute(FRHICommandListBase& CmdLi
 	for (int32 DispatchIndex = 0; DispatchIndex < Dispatches.Num(); ++DispatchIndex)
 	{
 		FRHIShaderBundleGraphicsDispatch& Dispatch = Dispatches[DispatchIndex];
-		if (Dispatch.RecordIndex != ~uint32(0u))
+#if !PLATFORM_USE_FALLBACK_PSO
+		if (Dispatch.RecordIndex != ~uint32(0u) && Dispatch.PipelineState)
 		{
 			Dispatch.RHIPipeline = ExecuteSetGraphicsPipelineState(Dispatch.PipelineState);
 		}
+#endif
 	}
 	INTERNAL_DECORATOR_COMPUTE(RHIDispatchGraphicsShaderBundle)(ShaderBundle, RecordArgBuffer, BundleState, SharedBindlessParameters, Dispatches, bEmulated);
 }
@@ -345,6 +349,12 @@ void FRHICommandSetDepthBounds::Execute(FRHICommandListBase& CmdList)
 	INTERNAL_DECORATOR(RHISetDepthBounds)(MinDepth, MaxDepth);
 }
 
+void FRHIGpuHangCommandListCorruption::Execute(FRHICommandListBase& CmdList)
+{
+	RHISTAT(GpuHangCommandListCorruption);
+	INTERNAL_DECORATOR(RHIGpuHangCommandListCorruption)();
+}
+
 void FRHICommandClearUAVFloat::Execute(FRHICommandListBase& CmdList)
 {
 	RHISTAT(ClearUAV);
@@ -372,6 +382,7 @@ void FRHICommandResummarizeHTile::Execute(FRHICommandListBase& CmdList)
 void FRHICommandBeginTransitions::Execute(FRHICommandListBase& CmdList)
 {
 	RHISTAT(BeginTransitions);
+
 	INTERNAL_DECORATOR_COMPUTE(RHIBeginTransitions)(Transitions);
 
 	for (const FRHITransition* Transition : Transitions)
@@ -383,6 +394,7 @@ void FRHICommandBeginTransitions::Execute(FRHICommandListBase& CmdList)
 void FRHICommandEndTransitions::Execute(FRHICommandListBase& CmdList)
 {
 	RHISTAT(EndTransitions);
+
 	INTERNAL_DECORATOR_COMPUTE(RHIEndTransitions)(Transitions);
 
 	for (const FRHITransition* Transition : Transitions)
@@ -398,9 +410,7 @@ void FRHICommandResourceTransition::Execute(FRHICommandListBase& CmdList)
 	INTERNAL_DECORATOR_COMPUTE(RHIBeginTransitions)(MakeArrayView((const FRHITransition**)&Transition, 1));
 	INTERNAL_DECORATOR_COMPUTE(RHIEndTransitions)(MakeArrayView((const FRHITransition**)&Transition, 1));
 
-	// Manual release. No need to free, the instance was allocated on the RHICmdList stack.
-	GDynamicRHI->RHIReleaseTransition(Transition);
-	Transition->~FRHITransition();
+	Transition->Cleanup();
 }
 
 void FRHICommandSetTrackedAccess::Execute(FRHICommandListBase& CmdList)
@@ -416,6 +426,12 @@ void FRHICommandSetAsyncComputeBudget::Execute(FRHICommandListBase& CmdList)
 {
 	RHISTAT(SetAsyncComputeBudget);
 	INTERNAL_DECORATOR_COMPUTE(RHISetAsyncComputeBudget)(Budget);
+}
+
+void FRHICommandSetComputeBudget::Execute(FRHICommandListBase& CmdList)
+{
+	RHISTAT(SetComputeBudget);
+	INTERNAL_DECORATOR(RHISetComputeBudget)(Budget);
 }
 
 void FRHICommandCopyToStagingBuffer::Execute(FRHICommandListBase& CmdList)
@@ -486,10 +502,10 @@ void FRHICommandBindAccelerationStructureMemory::Execute(FRHICommandListBase& Cm
 	INTERNAL_DECORATOR_COMPUTE(RHIBindAccelerationStructureMemory)(Scene, Buffer, BufferOffset);
 }
 
-void FRHICommandBuildAccelerationStructure::Execute(FRHICommandListBase& CmdList)
+void FRHICommandBuildSceneAccelerationStructures::Execute(FRHICommandListBase& CmdList)
 {
 	RHISTAT(BuildAccelerationStructure);
-	INTERNAL_DECORATOR_COMPUTE(RHIBuildAccelerationStructure)(SceneBuildParams);
+	INTERNAL_DECORATOR_COMPUTE(RHIBuildAccelerationStructures)(Params);
 }
 
 void FRHICommandCommitRayTracingBindings::Execute(FRHICommandListBase& CmdList)
@@ -507,7 +523,7 @@ void FRHICommandClearRayTracingBindings::Execute(FRHICommandListBase& CmdList)
 void FRHICommandCommitShaderBindingTable::Execute(FRHICommandListBase& CmdList)
 {
 	RHISTAT(CommitShaderBindingTable);
-	INTERNAL_DECORATOR(RHICommitShaderBindingTable)(SBT);
+	INTERNAL_DECORATOR(RHICommitShaderBindingTable)(SBT, InlineBindingDataBuffer);
 }
 
 void FRHICommandClearShaderBindingTable::Execute(FRHICommandListBase& CmdList)
@@ -538,11 +554,11 @@ void FRHICommandRayTraceDispatch::Execute(FRHICommandListBase& CmdList)
 
 	if (ArgumentBuffer)
 	{
-		INTERNAL_DECORATOR(RHIRayTraceDispatchIndirect)(RayTracingPipelineState, RayGenShader, SBT, GlobalResourceBindings, ArgumentBuffer, ArgumentOffset);
+		INTERNAL_DECORATOR_COMPUTE(RHIRayTraceDispatchIndirect)(RayTracingPipelineState, RayGenShader, SBT, GlobalResourceBindings, ArgumentBuffer, ArgumentOffset);
 	}
 	else
 	{
-		INTERNAL_DECORATOR(RHIRayTraceDispatch)(RayTracingPipelineState, RayGenShader, SBT, GlobalResourceBindings, Width, Height);
+		INTERNAL_DECORATOR_COMPUTE(RHIRayTraceDispatch)(RayTracingPipelineState, RayGenShader, SBT, GlobalResourceBindings, Width, Height);
 	}
 }
 

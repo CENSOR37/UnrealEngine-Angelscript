@@ -2,17 +2,16 @@
 
 #pragma once
 
-#include "GameplayCameras.h"
 #include "UObject/ObjectMacros.h"
 #include "Components/SceneComponent.h"
+#include "GameFramework/IGameplayCameraSystemHost.h"
 
 #include "GameplayCameraSystemComponent.generated.h"
 
 class APlayerController;
-class UBillboardComponent;
 class UCameraRigAsset;
 class UCanvas;
-class UGameplayCameraSystemHost;
+struct FCameraRigInstanceID;
 struct FMinimalViewInfo;
 
 namespace UE::Cameras
@@ -24,7 +23,9 @@ namespace UE::Cameras
  * A component that hosts a camera system.
  */
 UCLASS(BlueprintType, MinimalAPI, ClassGroup=Camera, HideCategories=(Mobility, Rendering, LOD))
-class UGameplayCameraSystemComponent : public USceneComponent
+class UGameplayCameraSystemComponent 
+	: public USceneComponent
+	, public IGameplayCameraSystemHost
 {
 	GENERATED_BODY()
 
@@ -34,47 +35,47 @@ public:
 
 	UGameplayCameraSystemComponent(const FObjectInitializer& ObjectInit);
 
-	/** Gets the camera system evaluator. */
-	GAMEPLAYCAMERAS_API TSharedPtr<FCameraSystemEvaluator> GetCameraSystemEvaluator(bool bEnsureIfNull = true);
-
 	/** Updates the camera system and returns the computed view. */
 	GAMEPLAYCAMERAS_API void GetCameraView(float DeltaTime, FMinimalViewInfo& DesiredView);
 
 	/** Sets this component's actor as the view target for the given player. */
 	UFUNCTION(BlueprintCallable, Category=Camera)
-	void ActivateCameraSystemForPlayerIndex(int32 PlayerIndex);
+	GAMEPLAYCAMERAS_API void ActivateCameraSystemForPlayerIndex(int32 PlayerIndex);
 
 	/** Sets this component's actor as the view target for the given player. */
 	UFUNCTION(BlueprintCallable, Category=Camera)
-	void ActivateCameraSystemForPlayerController(APlayerController* PlayerController);
+	GAMEPLAYCAMERAS_API void ActivateCameraSystemForPlayerController(APlayerController* PlayerController);
 
 	/** Returns whether this component's actor is set as the view target for the given player. */
 	UFUNCTION(BlueprintCallable, Category=Camera)
-	bool IsCameraSystemActiveForPlayController(APlayerController* PlayerController) const;
+	GAMEPLAYCAMERAS_API bool IsCameraSystemActiveForPlayController(APlayerController* PlayerController) const;
 
 	/** Removes this component's actor from being the view target. */
 	UFUNCTION(BlueprintCallable, Category=Camera)
-	void DeactivateCameraSystem(AActor* NextViewTarget = nullptr);
+	GAMEPLAYCAMERAS_API void DeactivateCameraSystem(AActor* NextViewTarget = nullptr);
 
 public:
 
-	// UActorComponent interface
+	UFUNCTION(BlueprintCallable, Category=Camera)
+	GAMEPLAYCAMERAS_API FCameraRigInstanceID StartGlobalCameraModifierRig(const UCameraRigAsset* CameraRig, int32 OrderKey = 0);
+
+	UFUNCTION(BlueprintCallable, Category=Camera)
+	GAMEPLAYCAMERAS_API FCameraRigInstanceID StartVisualCameraModifierRig(const UCameraRigAsset* CameraRig, int32 OrderKey = 0);
+
+	UFUNCTION(BlueprintCallable, Category=Camera)
+	GAMEPLAYCAMERAS_API void StopCameraModifierRig(FCameraRigInstanceID InstanceID, bool bImmediately = false);
+
+public:
+
+	// UActorComponent interface.
 	virtual void OnRegister() override;
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
-	virtual void OnComponentDestroyed(bool bDestroyingHierarchy) override;
 
-public:
-
-	// Internal API
-	void OnBecomeViewTarget();
-	void OnEndViewTarget();
+	// IGameplayCameraSystemHost interface.
+	virtual UObject* GetAsObject() { return this; }
 
 private:
-
-#if UE_GAMEPLAY_CAMERAS_DEBUG
-	void DebugDraw(UCanvas* Canvas, APlayerController* PlayController);
-#endif  // UE_GAMEPLAY_CAMERAS_DEBUG
 
 #if WITH_EDITOR
 	void CreateCameraSystemSpriteComponent();
@@ -97,26 +98,15 @@ public:
 	bool bSetPlayerControllerRotation = false;
 
 private:
-	
-	UPROPERTY()
-	TObjectPtr<UGameplayCameraSystemHost> CameraSystemHost;
 
-	UPROPERTY()
+	UPROPERTY(Transient)
 	TWeakObjectPtr<APlayerController> WeakPlayerController;
-
-#if UE_GAMEPLAY_CAMERAS_DEBUG
-	FDelegateHandle DebugDrawDelegateHandle;
-#endif  // UE_GAMEPLAY_CAMERAS_DEBUG
 
 #if WITH_EDITORONLY_DATA
 
 	/** Sprite scaling for the editor. */
 	UPROPERTY(transient)
 	float EditorSpriteTextureScale = 0.5f;
-
-	/** Sprite component for the editor. */
-	UPROPERTY()
-	TObjectPtr<UBillboardComponent> EditorSpriteComponent;
 
 #endif	// WITH_EDITORONLY_DATA
 };

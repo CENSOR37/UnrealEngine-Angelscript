@@ -729,6 +729,9 @@ FUserPlatform USocialUser::GetCurrentPlatform() const
 		const FOnlineUserPresence* PrimaryPresence = GetFriendPresenceInfo(ESocialSubsystem::Primary);
 		const FOnlineUserPresence* PlatformPresence = GetFriendPresenceInfo(ESocialSubsystem::Platform);
 
+// jniman: Switch and Switch2 must be differentiated from one another, but they have the same OSS, so some of these checks will return bad results and cannot be ran on these platforms
+// jntodo: this will need to get moved to a platform-specific uplugin once we have the time
+#if !((defined(PLATFORM_SWITCH) && PLATFORM_SWITCH) || (defined(PLATFORM_SWITCH2) && PLATFORM_SWITCH2))
 		if (PlatformPresence && PlatformPresence->bIsOnline && PlatformPresence->bIsPlayingThisGame)
 		{
 			// Platform friends that are playing the same game are on the local platform
@@ -744,7 +747,9 @@ FUserPlatform USocialUser::GetCurrentPlatform() const
 			// Not playing the same game on either account, but we have presence on the platform, so let that win regardless of whether the primary is valid
 			PlatformString = IOnlineSubsystem::GetLocalPlatformName();
 		}
-		else if (PrimaryPresence && PrimaryPresence->bIsOnline)
+		else 
+#endif //!PLATFORM_NINTENDO
+		if (PrimaryPresence && PrimaryPresence->bIsOnline)
 		{
 			// We have no platform presence, but we do have primary, so get the platform from that
 			PlatformString = PrimaryPresence->GetPlatform();
@@ -1003,16 +1008,16 @@ bool USocialUser::CanSendFriendInvite(ESocialSubsystem SubsystemType) const
 
 void USocialUser::JoinParty(const FOnlinePartyTypeId& PartyTypeId, const FName& JoinMethod) const
 {
-	const bool bHasSentInvite = HasSentPartyInvite(PartyTypeId);
+	IOnlinePartyJoinInfoConstPtr SentInvite = GetSentPartyInvite(PartyTypeId);
 
 	GetOwningToolkit().GetSocialManager().JoinParty(*this, PartyTypeId, USocialManager::FOnJoinPartyAttemptComplete(), JoinMethod);
 
 	// Regardless of the outcome, note that the invite was accepted (deletes it from the OSS party system)
-	if (bHasSentInvite)
+	if (SentInvite)
 	{
 		IOnlinePartyPtr PartyInterface = Online::GetPartyInterfaceChecked(GetWorld());
 		PartyInterface->ClearInvitations(*GetOwningToolkit().GetLocalUserNetId(ESocialSubsystem::Primary), *GetUserId(ESocialSubsystem::Primary), nullptr);
-		OnPartyInviteAcceptedInternal(PartyTypeId);
+		OnPartyInviteAcceptedInternal(PartyTypeId, *SentInvite);
 	}
 }
 
@@ -1152,9 +1157,9 @@ bool USocialUser::EndFriendship(ESocialSubsystem SocialSubsystem) const
 	return false;
 }
 
-FJoinPartyResult USocialUser::CheckPartyJoinability(const FOnlinePartyTypeId& PartyTypeId) const
+FJoinPartyResult USocialUser::CheckPartyJoinability(const FOnlinePartyTypeId& PartyTypeId, bool bCheckPlatformSession/*= true*/) const
 {
-	return GetOwningToolkit().GetSocialManager().ValidateJoinTarget(*this, PartyTypeId);
+	return GetOwningToolkit().GetSocialManager().ValidateJoinTarget(*this, PartyTypeId, bCheckPlatformSession);
 }
 
 bool USocialUser::ShowPlatformProfile()
@@ -1198,8 +1203,13 @@ void USocialUser::RequestToJoinParty(const FName& JoinMethod)
 {
 	IOnlinePartyPtr PartyInterface = Online::GetPartyInterfaceChecked(GetWorld());
 	FPartyInvitationRecipient Recipient(*GetUserId(ESocialSubsystem::Primary));
-	Recipient.PlatformData = JoinMethod.ToString();
-	PartyInterface->RequestToJoinParty(*GetOwningToolkit().GetLocalUserNetId(ESocialSubsystem::Primary), IOnlinePartySystem::GetPrimaryPartyTypeId(), Recipient, FOnRequestToJoinPartyComplete::CreateUObject(this, &USocialUser::HandlePartyRequestToJoinSent, JoinMethod));
+	Recipient.PlatformData = GetRequestToJoinMetadata(JoinMethod.ToString());
+	PartyInterface->RequestToJoinParty(*GetOwningToolkit().GetLocalUserNetId(ESocialSubsystem::Primary), IOnlinePartySystem::GetPrimaryPartyTypeId(), Recipient, FOnRequestToJoinPartyComplete::CreateUObject(this, &USocialUser::HandlePartyRequestToJoinSent, JoinMethod, Recipient.PlatformData));
+}
+
+FString USocialUser::GetRequestToJoinMetadata(const FString& ExistingMetadata)
+{
+	return ExistingMetadata;
 }
 
 void USocialUser::AcceptRequestToJoinParty() const
@@ -1221,7 +1231,7 @@ void USocialUser::DismissRequestToJoinParty() const
 	}
 }
 
-void USocialUser::HandlePartyRequestToJoinSent(const FUniqueNetId& LocalUserId, const FUniqueNetId& PartyLeaderId, const FDateTime& ExpiresAt, const ERequestToJoinPartyCompletionResult Result, FName JoinMethod)
+void USocialUser::HandlePartyRequestToJoinSent(const FUniqueNetId& LocalUserId, const FUniqueNetId& PartyLeaderId, const FDateTime& ExpiresAt, const ERequestToJoinPartyCompletionResult Result, FName JoinMethod, FString Metadata)
 {
 	UE_LOG(LogParty, VeryVerbose, TEXT("%s - User [%s] sent a join request to [%s] with result[%s]"), ANSI_TO_TCHAR(__FUNCTION__), *LocalUserId.ToDebugString(), *PartyLeaderId.ToDebugString(), ToString(Result));
 
@@ -1229,6 +1239,13 @@ void USocialUser::HandlePartyRequestToJoinSent(const FUniqueNetId& LocalUserId, 
 	{
 		GetOwningToolkit().OnPartyRequestToJoinSent().Broadcast(*this);
 	}
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	HandlePartyRequestToJoinSent(LocalUserId, PartyLeaderId, ExpiresAt, Result, JoinMethod);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+
+void USocialUser::HandlePartyRequestToJoinSent(const FUniqueNetId& LocalUserId, const FUniqueNetId& PartyLeaderId, const FDateTime& ExpiresAt, const ERequestToJoinPartyCompletionResult Result, FName JoinMethod)
+{
 }
 
 TSharedPtr<const IOnlinePartyJoinInfo> USocialUser::GetPartyJoinInfo(const FOnlinePartyTypeId& PartyTypeId) const
@@ -1271,6 +1288,18 @@ bool USocialUser::HasSentPartyInvite(const FOnlinePartyTypeId& PartyTypeId) cons
 		}
 	}
 	return false;
+}
+
+IOnlinePartyJoinInfoConstPtr USocialUser::GetSentPartyInvite(const FOnlinePartyTypeId& PartyTypeId) const
+{
+	for (const IOnlinePartyJoinInfoConstRef& Invite : ReceivedPartyInvites)
+	{
+		if (Invite->GetPartyTypeId() == PartyTypeId)
+		{
+			return Invite;
+		}
+	}
+	return nullptr;
 }
 
 FUniqueNetIdRepl USocialUser::GetUserId(ESocialSubsystem SubsystemType) const
@@ -1414,8 +1443,13 @@ void USocialUser::OnPresenceChangedInternal(ESocialSubsystem SubsystemType)
 	OnUserPresenceChanged().Broadcast(SubsystemType);
 }
 
-void USocialUser::OnPartyInviteAcceptedInternal(const FOnlinePartyTypeId& PartyTypeId) const
+void USocialUser::OnPartyInviteAcceptedInternal(const FOnlinePartyTypeId& PartyTypeId, const IOnlinePartyJoinInfo& Invite) const
 {
+	// Call deprecated method
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	OnPartyInviteAcceptedInternal(PartyTypeId);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
 	OnPartyInviteAccepted().Broadcast();
 }
 

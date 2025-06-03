@@ -58,31 +58,9 @@ void FVirtualizationOperation::ParseDefinition(const FString& InDefinition)
 
 bool FVirtualizationOperation::Activate()
 {
-	bIsValidSetup = FValidatorBase::Activate();
-	const FValidatorRunExecutableDefinition* TypedDefinition = GetTypedDefinition<FValidatorRunExecutableDefinition>();
-	static TArray<FString> ValidExtensions =
-	{
-#if PLATFORM_WINDOWS
-		TEXT(".exe"),
-		TEXT(".bat"),
-#elif PLATFORM_MAC
-		TEXT(".app"),
-		TEXT(".sh"),
-		TEXT(".command"),
-		TEXT(""),
-#elif PLATFORM_LINUX
-		TEXT(".sh"),
-		TEXT(""),
-#endif
-	};
-
-	bIsValidSetup = bIsValidSetup && !TypedDefinition->ExecutablePath.IsEmpty();
-
-	if(!ValidExtensions.Contains(FPaths::GetExtension(TypedDefinition->ExecutablePath, true)))
-	{
-		UE_LOG(LogSubmitTool, Error, TEXT("Task '%s' executable has an invalid extension for this platform: %s"), *ValidatorName, *TypedDefinition->ExecutablePath);
-		bIsValidSetup = false;
-	}
+	FVirtualizationToolDefinition* ModifyableDefinition = const_cast<FVirtualizationToolDefinition*>(GetTypedDefinition<FVirtualizationToolDefinition>());
+	ModifyableDefinition->bValidateExecutableExists = false;
+	bIsValidSetup = FValidatorRunExecutable::Activate();
 
 	return bIsValidSetup;
 }
@@ -279,7 +257,7 @@ void FVirtualizationOperation::Tick(float InDeltatime)
 			}
 			else
 			{
-				LogFailure(FString::Printf(TEXT("[%s] Failed to build Virtualization tool - %.1f(s)"), *ValidatorName, TotalCompileTime));
+				LogFailure(FString::Printf(TEXT("[%s] Failed to build Virtualization tool (error code %d) - %.1f(s)"), *ValidatorName, CompileResult, TotalCompileTime));
 				ErrorCode = EVirtualizationErrorCode::CompileFailed;
 				
 				ValidationFinished(false);

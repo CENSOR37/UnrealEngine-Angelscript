@@ -8,18 +8,27 @@
 #include "RigVMBlueprint.h"
 #include "UncookedOnlyUtils.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
+#include "Entries/AnimNextRigVMAssetEntry.h"
+#include "Variables/AnimNextProgrammaticVariable.h"
 #include "AnimNextRigVMAssetEditorData.generated.h"
 
 enum class ERigVMGraphNotifType : uint8;
-class UAnimNextRigVMAssetEntry;
 class UAnimNextRigVMAssetEditorData;
 class UAnimNextEdGraph;
 class UAnimNextDataInterfaceEntry;
+class UAnimNextWorkspaceEditorMode;
+struct FAnimNextRigVMAssetCompileContext;
+struct FAnimNextGetFunctionHeaderCompileContext;
+struct FAnimNextGetVariableCompileContext;
+struct FAnimNextGetGraphCompileContext;
+struct FAnimNextProcessGraphCompileContext;
 
 namespace UE::AnimNext::UncookedOnly
 {
+	struct FPublicVariablesImpl;
 	struct FUtils;
 	struct FUtilsPrivate;
+	class FScopedCompilerResults;
 }
 
 namespace UE::AnimNext::Editor
@@ -29,6 +38,8 @@ namespace UE::AnimNext::Editor
 	class SParameterPicker;
 	class SRigVMAssetViewRow;
 	class FVariableCustomization;
+	class FFindInAnimNextRigVMAssetResult;
+	class SFindInAnimNextRigVMAsset;
 	class FAnimNextEditorModule;
 	class FWorkspaceEditor;
 	class FAnimNextAssetItemDetails;
@@ -41,13 +52,19 @@ namespace UE::AnimNext::Editor
 	class SVariablesOutliner;
 	class SAddVariablesDialog;
 	class FVariableProxyCustomization;
+	class FAnimNextAnimGraphEditorModule;
+	class FCallFunctionSharedDataDetails;
+	class FAssetCompilationHandler;
 }
 
 namespace UE::AnimNext::Tests
 {
 	class FEditor_Graphs;
+	class FEditor_AnimGraph_Graphs;
 	class FEditor_Variables;
+	class FEditor_AnimGraph_Variables;
 	class FVariables;
+	class FVariables_UOLBindings;
 	class FDataInterfaceCompile;
 }
 
@@ -81,27 +98,23 @@ class UAnimNextRigVMAssetLibrary : public UBlueprintFunctionLibrary
 
 public:
 	/** Finds an entry in an AnimNext asset */
-	UFUNCTION(BlueprintCallable, Category = "AnimNext|Entries", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "UAF|Entries", meta=(ScriptMethod))
 	static ANIMNEXTUNCOOKEDONLY_API UAnimNextRigVMAssetEntry* FindEntry(UAnimNextRigVMAsset* InAsset, FName InName);
 
 	/** Removes an entry from an AnimNext asset */
-	UFUNCTION(BlueprintCallable, Category = "AnimNext|Entries", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "UAF|Entries", meta=(ScriptMethod))
 	static ANIMNEXTUNCOOKEDONLY_API bool RemoveEntry(UAnimNextRigVMAsset* InAsset, UAnimNextRigVMAssetEntry* InEntry, bool bSetupUndoRedo = true, bool bPrintPythonCommand = true);
 
 	/** Removes multiple entries from an AnimNext asset */
-	UFUNCTION(BlueprintCallable, Category = "AnimNext|Entries", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "UAF|Entries", meta=(ScriptMethod))
 	static ANIMNEXTUNCOOKEDONLY_API bool RemoveEntries(UAnimNextRigVMAsset* InAsset, const TArray<UAnimNextRigVMAssetEntry*>& InEntries, bool bSetupUndoRedo = true, bool bPrintPythonCommand = true);
 
 	/** Removes all entries from an AnimNext asset */
-	UFUNCTION(BlueprintCallable, Category = "AnimNext|Entries", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "UAF|Entries", meta=(ScriptMethod))
 	static ANIMNEXTUNCOOKEDONLY_API bool RemoveAllEntries(UAnimNextRigVMAsset* InAsset, bool bSetupUndoRedo = true, bool bPrintPythonCommand = true);
 
-	/** Adds an animation graph to an AnimNext asset */
-	UFUNCTION(BlueprintCallable, Category = "AnimNext|Entries", meta=(ScriptMethod))
-	static ANIMNEXTUNCOOKEDONLY_API UAnimNextAnimationGraphEntry* AddAnimationGraph(UAnimNextRigVMAsset* InAsset, FName InName, bool bSetupUndoRedo = true, bool bPrintPythonCommand = true);
-
 	/** Adds a parameter to an AnimNext asset */
-	UFUNCTION(BlueprintCallable, Category = "AnimNext|Entries", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "UAF|Entries", meta=(ScriptMethod))
 	static ANIMNEXTUNCOOKEDONLY_API UAnimNextVariableEntry* AddVariable(UAnimNextRigVMAsset* InAsset, FName InName, EPropertyBagPropertyType InValueType, EPropertyBagContainerType InContainerType = EPropertyBagContainerType::None, const UObject* InValueTypeObject = nullptr, const FString& InDefaultValue = TEXT(""), bool bSetupUndoRedo = true, bool bPrintPythonCommand = true);
 
 	/** Adds an event graph to an AnimNext asset */
@@ -109,8 +122,12 @@ public:
 	static ANIMNEXTUNCOOKEDONLY_API UAnimNextEventGraphEntry* AddEventGraph(UAnimNextRigVMAsset* InAsset, FName InName, UScriptStruct* InEventStruct, bool bSetupUndoRedo = true, bool bPrintPythonCommand = true);
 
 	/** Adds a data interface to an AnimNext asset */
-	UFUNCTION(BlueprintCallable, Category = "AnimNext|Entries", meta=(ScriptMethod))
+	UFUNCTION(BlueprintCallable, Category = "UAF|Entries", meta=(ScriptMethod))
 	static ANIMNEXTUNCOOKEDONLY_API UAnimNextDataInterfaceEntry* AddDataInterface(UAnimNextRigVMAsset* InAsset, UAnimNextDataInterface* InDataInterface, bool bSetupUndoRedo = true, bool bPrintPythonCommand = true);
+
+	/** Adds a function to an AnimNext asset */
+	UFUNCTION(BlueprintCallable, Category = "UAF|Entries", meta=(ScriptMethod))
+	static ANIMNEXTUNCOOKEDONLY_API URigVMLibraryNode* AddFunction(UAnimNextRigVMAsset* InAsset, FName InFunctionName, bool bInMutable, bool bSetupUndoRedo = true, bool bPrintPythonCommand = true);
 };
 
 /* Base class for all AnimNext editor data objects that use RigVM */
@@ -120,9 +137,6 @@ class ANIMNEXTUNCOOKEDONLY_API UAnimNextRigVMAssetEditorData : public UObject, p
 	GENERATED_BODY()
 
 public:
-	/** Adds an animation graph to this asset */
-	UAnimNextAnimationGraphEntry* AddAnimationGraph(FName InName, bool bSetupUndoRedo = true, bool bPrintPythonCommand = true);
-
 	/** Adds a parameter to this asset */
 	UAnimNextVariableEntry* AddVariable(FName InName, FAnimNextParamType InType, const FString& InDefaultValue = TEXT(""), bool bSetupUndoRedo = true, bool bPrintPythonCommand = true);
 
@@ -131,6 +145,23 @@ public:
 
 	/** Adds a data interface to this asset */
 	UAnimNextDataInterfaceEntry* AddDataInterface(UAnimNextDataInterface* InDataInterface, bool bSetupUndoRedo = true, bool bPrintPythonCommand = true);
+
+	/** Adds a function to this asset */
+	URigVMLibraryNode* AddFunction(FName InFunctionName, bool bInMutable, bool bInSetupUndoRedo = true, bool bPrintPythonCommand = true);
+
+	// Find an entry by name
+	UAnimNextRigVMAssetEntry* FindEntry(FName InName) const;
+
+	// Get the external packaging status of this asset
+	bool IsUsingExternalPackages() const { return bUsesExternalPackages; }
+
+#if WITH_EDITOR
+	// Switch the external packaging status of this asset
+	static void SetUseExternalPackages(TArrayView<UAnimNextRigVMAsset*> InAssets, bool bInUseExternalPackages);
+
+	// UI helper function
+	static FName GetUsesExternalPackagesPropertyName() { return GET_MEMBER_NAME_CHECKED(UAnimNextRigVMAssetEditorData, bUsesExternalPackages); }
+#endif
 
 	// Report an error to the user, typically used for scripting APIs
 	static void ReportError(const TCHAR* InMessage);
@@ -147,7 +178,12 @@ protected:
 	friend class UAnimNextEdGraph;
 	friend class UE::AnimNext::Tests::FEditor_Graphs;
 	friend class UE::AnimNext::Tests::FEditor_Variables;
+	friend class UE::AnimNext::Tests::FEditor_AnimGraph_Graphs;
+	friend class UE::AnimNext::Tests::FEditor_AnimGraph_Variables;
+	friend class UE::AnimNext::Editor::FFindInAnimNextRigVMAssetResult;
+	friend class UE::AnimNext::Editor::SFindInAnimNextRigVMAsset;
 	friend class UE::AnimNext::Tests::FVariables;
+	friend class UE::AnimNext::Tests::FVariables_UOLBindings;
 	friend class UE::AnimNext::Tests::FDataInterfaceCompile;
 	friend class UE::AnimNext::Editor::FVariableCustomization;
 	friend class UE::AnimNext::Editor::FAnimNextAssetItemDetails;
@@ -162,12 +198,19 @@ protected:
 	friend class UE::AnimNext::Editor::SAddVariablesDialog;
 	friend class UE::AnimNext::Editor::FVariableProxyCustomization;
 	friend class UAnimNextDataInterfaceEntry;
+	friend struct UE::AnimNext::UncookedOnly::FPublicVariablesImpl;
+	friend UE::AnimNext::Editor::FAnimNextAnimGraphEditorModule;
+	friend class UE::AnimNext::Editor::FCallFunctionSharedDataDetails;
+	friend UAnimNextWorkspaceEditorMode;
+	friend UE::AnimNext::UncookedOnly::FScopedCompilerResults;
+	friend UE::AnimNext::Editor::FAssetCompilationHandler;
+	friend class UAnimNextStateTreeTreeEditorData;
 
 	// UObject interface
 	virtual void Serialize(FArchive& Ar) override;
 	virtual void PostLoad() override;
+	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	virtual void PostTransacted(const FTransactionObjectEvent& TransactionEvent) override;
-	virtual void PostDuplicate(EDuplicateMode::Type DuplicateMode) override;
 	virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
 	virtual bool IsEditorOnly() const override { return true; }
 	virtual bool Rename(const TCHAR* NewName = nullptr, UObject* NewOuter = nullptr, ERenameFlags Flags = REN_None) override;	
@@ -175,6 +218,8 @@ protected:
 
 	void HandlePackageDone(const FEndLoadPackageContext& Context);
 	void HandlePackageDone();
+
+	virtual void GetAnimNextAssetRegistryTags(FAssetRegistryTagsContext& Context, FAnimNextAssetRegistryExports& OutExports) const {}
 
 	// IRigVMClientHost interface
 	virtual FString GetAssetName() const override { return GetName(); }
@@ -192,7 +237,7 @@ protected:
 	virtual void HandleRigVMGraphRemoved(const FRigVMClient* InClient, const FString& InNodePath) override;
 	virtual void HandleRigVMGraphRenamed(const FRigVMClient* InClient, const FString& InOldNodePath, const FString& InNewNodePath) override;
 	virtual void HandleConfigureRigVMController(const FRigVMClient* InClient, URigVMController* InControllerToConfigure) override;
-	virtual UObject* GetEditorObjectForRigVMGraph(URigVMGraph* InVMGraph) const override;
+	virtual UObject* GetEditorObjectForRigVMGraph(const URigVMGraph* InVMGraph) const override;
 	virtual URigVMGraph* GetRigVMGraphForEditorObject(UObject* InObject) const override;
 	virtual void RecompileVM() override;
 	virtual void RecompileVMIfRequired() override;
@@ -263,14 +308,41 @@ protected:
 	// Class to use when instantiating AssetUserData for the EditorData instance
 	virtual TSubclassOf<UAssetUserData> GetAssetUserDataClass() const;
 
+	// Override point called during initialization (PostLoad/PostDuplicate) used for setting up asset user data.
+	// By default this instantiates any asset user data that is missing according to GetAssetUserDataClass().
+	virtual void InitializeAssetUserData();
+
 	// Get all the kinds of entry for this asset
 	virtual TConstArrayView<TSubclassOf<UAnimNextRigVMAssetEntry>> GetEntryClasses() const PURE_VIRTUAL(UAnimNextRigVMAssetEditorData::GetEntryClasses, return {};)
 
 	// Override to allow assets to prevent certain entries being created
 	virtual bool CanAddNewEntry(TSubclassOf<UAnimNextRigVMAssetEntry> InClass) const { return true; }
 
-	// Allows this asset to generate graphs to be injected at compilation time
-	virtual void GetProgrammaticGraphs(const FRigVMCompileSettings& InSettings, TArray<URigVMGraph*>& OutGraphs) {}
+	////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+	// Begin Compilation overrides, in order of operation
+
+	// Compilation phase 1: Called before RigVM compilation to setup compiler settings and clean our outer asset of compiler-generated data
+	virtual void OnPreCompileAsset(FRigVMCompileSettings& InSettings) {}
+
+	// Compilation phase 2: Called before RigVM compilation to allow this asset to specify function headers that require generation, along with function generation metadata.
+	// While users may manually generate graphs using function headers, for convience we provide an autogeneration process for function headers requested here.
+	virtual void OnPreCompileGetProgrammaticFunctionHeaders(const FRigVMCompileSettings& InSettings, FAnimNextGetFunctionHeaderCompileContext& OutCompileContext) {}
+
+	// Compilation phase 3: Called before RigVM compilation to allow this asset to generate variables to be injected, separate method to allow programmatic graphs to use these vars
+	// These variables will be regenerated each compile, and are not saved between compiles
+	virtual void OnPreCompileGetProgrammaticVariables(const FRigVMCompileSettings& InSettings, FAnimNextGetVariableCompileContext& OutCompileContext) {}
+
+	// Compilation phase 4: Called before RigVM compilation to allow this asset to generate graphs to be injected
+	virtual void OnPreCompileGetProgrammaticGraphs(const FRigVMCompileSettings& InSettings, FAnimNextGetGraphCompileContext& OutCompileContext) {}
+
+	// Compilation phase 5: Called before RigVM compilation to allow this asset to process, transform or replace the graphs that will be compiled
+	virtual void OnPreCompileProcessGraphs(const FRigVMCompileSettings& InSettings, FAnimNextProcessGraphCompileContext& OutCompileContext) {}
+
+	// Compilation phase 6: Called after RigVM compilation to clean up/finish the compilation process
+	virtual void OnPostCompileCleanup(const FRigVMCompileSettings& InSettings) {}
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+	// End Compilation overrides
 
 	// Customization point for derived types to transform new asset entries
 	virtual void CustomizeNewAssetEntry(UAnimNextRigVMAssetEntry* InNewEntry) const {}
@@ -306,6 +378,19 @@ protected:
 				}
 			}
 		}
+	}
+
+	// Find the first entry of the specified type
+	template<typename EntryType>
+	EntryType* FindFirstEntryOfType() const
+	{
+		EntryType* FirstEntry = nullptr;
+		ForEachEntryOfType<EntryType>([&FirstEntry](EntryType* InEntry)
+		{
+			FirstEntry = InEntry;
+			return false;
+		});
+		return FirstEntry;
 	}
 
 	// Returns all nodes in all graphs of the specified class
@@ -353,9 +438,6 @@ protected:
 			}
 		}
 	}
-	
-	// Find an entry by name
-	UAnimNextRigVMAssetEntry* FindEntry(FName InName) const;
 
 	// Remove an entry from the asset
 	// @return true if the item was removed
@@ -385,21 +467,69 @@ protected:
 	// Checks all entries to see if any are public variables
 	bool HasPublicVariables() const;
 
+	// Gets any public variables that this asset has. Variables have no specified order.
+	// May recurse into implemented data interfaces, so public variables returned by this function may not be directly owned by this asset.
+	void GetPublicVariables(TArray<UAnimNextVariableEntry*>& OutPublicVariables) const;
+
+	// Gets any variables that this asset has. Variables have no specified order.
+	// May recurse into implemented data interfaces (for public variables only), so variables returned by this function may not be directly owned by this asset.
+	void GetAllVariables(TArray<UAnimNextVariableEntry*>& OutPublicVariables) const;
+
 	// Refresh the 'external' models for the RigVM client to reference
 	void RefreshExternalModels();
+
+	// Clear the error info for all EdGraphNodes
+	void ClearErrorInfoForAllEdGraphs();
 
 	// Handle compiler reporting
 	void HandleReportFromCompiler(EMessageSeverity::Type InSeverity, UObject* InSubject, const FString& InMessage);
 
-	/** All entries in this asset - not saved, either serialized or discovered at load time */
+	// Support extra references in GC
+	static void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
+
+	// Add a new entry to this asset, taking into account external packaging status
+	void AddEntryInternal(UAnimNextRigVMAssetEntry* InEntry);
+
+	// Remove an entry to this asset, taking into account external packaging status
+	void RemoveEntryInternal(UAnimNextRigVMAssetEntry* InEntry);
+
+	// Remove any programmatic graphs generated during compilation and consign them to the transient package
+	void RemoveProgrammaticGraphs(TArrayView<URigVMGraph*> InGraphs);
+
+	// Remove any transient graphs in the passed-in array (e.g. generated during compilation) and consign them to the transient package
+	void RemoveTransientGraphs(TArrayView<URigVMGraph*> InGraphs);
+
+	// Handle removing a notify
+	static void HandleRemoveNotify(UObject* InAsset, const FString& InFindString, bool bFindWholeWord, ESearchCase::Type InSearchCase);
+
+	// Handle replacing a notify
+	static void HandleReplaceNotify(UObject* InAsset, const FString& InFindString, const FString& InReplaceString, bool bFindWholeWord, ESearchCase::Type InSearchCase);
+
+	// Check whether this asset should be recompiled
+	bool IsDirtyForRecompilation() const;
+
+	/** All entries in this asset - not saved, discovered at load time and also contains InternalEntries */
 	UPROPERTY(transient)
 	TArray<TObjectPtr<UAnimNextRigVMAssetEntry>> Entries;
+
+	/** Internal entries in this asset */
+	UPROPERTY()
+	TArray<TObjectPtr<UAnimNextRigVMAssetEntry>> InternalEntries;
 
 	UPROPERTY()
 	FRigVMClient RigVMClient;
 
 	UPROPERTY()
 	FRigVMGraphFunctionStore GraphFunctionStore;
+
+	// The native C++ struct that is used to communicate with this asset
+	UE_DEPRECATED(5.6, "This property is deprecated. Please use NativeInterfaces instead")
+	UPROPERTY(meta = (ShowDisplayNames, MetaStruct = "/Script/AnimNext.AnimNextNativeDataInterface"))
+	TObjectPtr<const UScriptStruct> NativeInterface_DEPRECATED;
+
+	// The list of native C++ structs that are used to communicate with this asset
+	UPROPERTY(EditAnywhere, Category = "Native", meta = (ShowDisplayNames, MetaStruct = "/Script/AnimNext.AnimNextNativeDataInterface"))
+	TArray<TObjectPtr<const UScriptStruct>> NativeInterfaces;
 
 	UPROPERTY(EditAnywhere, Category = "User Interface")
 	FRigVMEdGraphDisplaySettings RigGraphDisplaySettings;
@@ -424,6 +554,9 @@ protected:
 
 	UPROPERTY(transient, DuplicateTransient)
 	bool bIsCompiling = false;
+
+	UPROPERTY(VisibleAnywhere, Category = "External Packages", AssetRegistrySearchable)
+	bool bUsesExternalPackages = true;
 
 	FOnRigVMCompiledEvent RigVMCompiledEvent;
 
@@ -451,10 +584,11 @@ protected:
 
 	bool bAutoRecompileVM = true;
 	bool bErrorsDuringCompilation = false;
+	bool bWarningsDuringCompilation = false;
 	bool bSuspendModelNotificationsForSelf = false;
 	bool bSuspendAllNotifications = false;
 	bool bCompileInDebugMode = false;
 	bool bSuspendPythonMessagesForRigVMClient = true;
 	bool bSuspendEditorDataNotifications = false;
-	
+	bool bSuspendCompilationNotifications = false;
 };

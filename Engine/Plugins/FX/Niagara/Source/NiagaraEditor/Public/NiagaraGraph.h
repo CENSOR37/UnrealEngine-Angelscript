@@ -8,15 +8,17 @@
 #include "NiagaraScript.h"
 #include "NiagaraScriptVariable.h"
 #include "NiagaraVariableMetaData.h"
+#include "StructUtils/InstancedStruct.h"
 #include "NiagaraGraph.generated.h"
 
 class UNiagaraNodeStaticSwitch;
 class UNiagaraParameterDefinitions;
 class UNiagaraScriptVariable;
-class UNiagaraHierarchyRoot;
-struct FSynchronizeWithParameterDefinitionsArgs;
+class UHierarchyRoot;
+struct FNiagaraCompileHashVisitorDebugInfo;
 struct FNiagaraScriptVariableData;
 struct FNiagaraStaticVariableSearchContext;
+struct FSynchronizeWithParameterDefinitionsArgs;
 
 /** This is the type of action that occurred on a given Niagara graph. Note that this should follow from EEdGraphActionType, leaving some slop for growth. */
 enum ENiagaraGraphActionType
@@ -178,18 +180,39 @@ struct FNiagaraFindInputNodeOptions
 	FGuid TargetScriptUsageId;
 };
 
+USTRUCT()
+struct FNiagaraParametersChangedData
+{
+	GENERATED_BODY()
+};
+
+USTRUCT()
+struct FNiagaraParameterCreatedData : public FNiagaraParametersChangedData
+{
+	GENERATED_BODY()
+
+	FNiagaraParameterCreatedData() = default;
+	explicit FNiagaraParameterCreatedData(UNiagaraScriptVariable* ScriptVariable) : NewScriptVariable(ScriptVariable) { }
+	
+	TWeakObjectPtr<const UNiagaraScriptVariable> NewScriptVariable;
+};
+
+USTRUCT()
+struct FNiagaraParameterRenamedData : public FNiagaraParametersChangedData
+{
+	GENERATED_BODY()
+	
+	TWeakObjectPtr<const UNiagaraScriptVariable> OldScriptVariable;
+	TWeakObjectPtr<const UNiagaraScriptVariable> NewScriptVariable;
+};
+
 UCLASS(MinimalAPI)
 class UNiagaraGraph : public UEdGraph
 {
 	GENERATED_BODY()
 
-public:
-	struct FParametersChangedData
-	{
-		const UNiagaraScriptVariable* ChangedParameter;
-	};
-	
-	DECLARE_MULTICAST_DELEGATE_OneParam(FOnParametersChanged, TOptional<FParametersChangedData>)
+public:		
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnParametersChanged, TOptional<TInstancedStruct<FNiagaraParametersChangedData>> ParametersChangedData)
 	DECLARE_MULTICAST_DELEGATE(FOnDataInterfaceChanged);
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnSubObjectSelectionChanged, const UObject*);
 	DECLARE_DELEGATE_RetVal_OneParam(TArray<UNiagaraParameterDefinitions*> /*AvailableParameterDefinitions*/, FOnGetParameterDefinitionsForDetailsCustomization, bool /*bSkipSubscribedParameterDefinitions*/)
@@ -236,7 +259,7 @@ public:
 	TArray<FNiagaraVariable> NIAGARAEDITOR_API FindStaticSwitchInputs(bool bReachableOnly = false, const TArray<FNiagaraVariable>& InStaticVars = TArray<FNiagaraVariable>()) const;
 
 	/** Get an in-order traversal of a graph by the specified target output script usage.*/
-	void BuildTraversal(TArray<class UNiagaraNode*>& OutNodesTraversed, ENiagaraScriptUsage TargetUsage, FGuid TargetUsageId, bool bEvaluateStaticSwitches = false) const;
+	NIAGARAEDITOR_API void BuildTraversal(TArray<class UNiagaraNode*>& OutNodesTraversed, ENiagaraScriptUsage TargetUsage, FGuid TargetUsageId, bool bEvaluateStaticSwitches = false) const;
 	static void BuildTraversal(TArray<class UNiagaraNode*>& OutNodesTraversed, UNiagaraNode* FinalNode, bool bEvaluateStaticSwitches = false);
 
 	/** Generates a list of unique input and output parameters for when this script is used as a function. */
@@ -319,7 +342,7 @@ public:
 	NIAGARAEDITOR_API const FScriptVariableMap& GetAllMetaData() const;
 	NIAGARAEDITOR_API FScriptVariableMap& GetAllMetaData();
 
-	NIAGARAEDITOR_API UNiagaraHierarchyRoot* GetScriptParameterHierarchyRoot() const { return ParameterHierarchyRoot; }
+	NIAGARAEDITOR_API UHierarchyRoot* GetScriptParameterHierarchyRoot() const { return ParameterHierarchyRoot; }
 
 	UNiagaraScriptVariable* GetScriptVariable(FNiagaraVariable Parameter) const;
 	NIAGARAEDITOR_API UNiagaraScriptVariable* GetScriptVariable(FName ParameterName) const;
@@ -531,7 +554,7 @@ private:
 	TMap<FNiagaraVariable, TObjectPtr<UNiagaraScriptVariable>> VariableToScriptVariable;
 
 	UPROPERTY()
-	TObjectPtr<UNiagaraHierarchyRoot> ParameterHierarchyRoot;
+	TObjectPtr<UHierarchyRoot> ParameterHierarchyRoot;
 	
 	/** A map of parameters in the graph to their referencers. */
 	UPROPERTY(Transient)

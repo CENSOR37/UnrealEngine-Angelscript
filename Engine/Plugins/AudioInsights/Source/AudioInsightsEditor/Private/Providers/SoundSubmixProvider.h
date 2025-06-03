@@ -2,8 +2,9 @@
 #pragma once
 
 #include "Delegates/Delegate.h"
+#include "Messages/SoundSubmixMessages.h"
+#include "ProfilingDebugging/TraceAuxiliary.h"
 #include "UObject/NameTypes.h"
-#include "Views/SoundSubmixAssetDashboardEntry.h"
 
 namespace UE::Audio::Insights
 {
@@ -17,10 +18,12 @@ namespace UE::Audio::Insights
 
 		virtual UE::Trace::IAnalyzer* ConstructAnalyzer(TraceServices::IAnalysisSession& InSession) override;
 		
-		DECLARE_MULTICAST_DELEGATE_OneParam(FOnSubmixAssetAdded, const TWeakObjectPtr<UObject> /*Asset*/);
+		void RequestEntriesUpdate();
+
+		DECLARE_MULTICAST_DELEGATE_OneParam(FOnSubmixAssetAdded, const uint32 /*SubmixId*/);
 		inline static FOnSubmixAssetAdded OnSubmixAssetAdded;
 
-		DECLARE_MULTICAST_DELEGATE_OneParam(FOnSubmixAssetRemoved, const TWeakObjectPtr<UObject> /*Asset*/);
+		DECLARE_MULTICAST_DELEGATE_OneParam(FOnSubmixAssetRemoved, const uint32 /*SubmixId*/);
 		inline static FOnSubmixAssetRemoved OnSubmixAssetRemoved;
 
 		DECLARE_MULTICAST_DELEGATE(FOnSubmixAssetListUpdated);
@@ -31,6 +34,7 @@ namespace UE::Audio::Insights
 		void OnAssetRemoved(const FAssetData& InAssetData);
 		void OnFilesLoaded();
 		void OnActiveAudioDeviceChanged();
+		void OnTraceStarted(FTraceAuxiliary::EConnectionType TraceType, const FString& TraceDestination);
 
 		void AddSubmixAsset(const FAssetData& InAssetData);
 		void RemoveSubmixAsset(const FAssetData& InAssetData);
@@ -40,7 +44,10 @@ namespace UE::Audio::Insights
 		virtual bool ProcessMessages() override;
 
 		bool bAreFilesLoaded = false;
+		bool bAssetEntriesNeedRefreshing  = false;
 
 		TArray<TSharedPtr<FSoundSubmixAssetDashboardEntry>> SubmixDataViewEntries;
+
+		FSoundSubmixMessages TraceMessages;
 	};
 } // namespace UE::Audio::Insights

@@ -7,6 +7,8 @@
 #include "CommonInputTypeEnum.h"
 #include "CommonUITypes.h"
 #include "CommonWidgetPaletteCategories.h"
+#include "Engine/LocalPlayer.h"
+#include "EnhancedInputSubsystems.h"
 #include "Input/UIActionBinding.h"
 #include "InputAction.h"
 #include "InputTriggers.h"
@@ -157,8 +159,8 @@ UCommonInputSubsystem* UCommonActionWidget::GetInputSubsystem() const
 {
 	// In the new system, we may be representing an action for any player, not necessarily the one that technically owns this action icon widget
 	// We want to be sure to use the LocalPlayer that the binding is actually for so we can display the icon that corresponds to their current input method
-	const UWidget* BoundWidget = DisplayedBindingHandle.GetBoundWidget();
-	const ULocalPlayer* BindingOwner = BoundWidget ? BoundWidget->GetOwningLocalPlayer() : GetOwningLocalPlayer();
+	const ULocalPlayer* BoundLocalPlayer = DisplayedBindingHandle.GetBoundLocalPlayer();
+	const ULocalPlayer* BindingOwner = BoundLocalPlayer ? BoundLocalPlayer : GetOwningLocalPlayer();
 	return UCommonInputSubsystem::Get(BindingOwner);
 }
 
@@ -181,7 +183,7 @@ FText UCommonActionWidget::GetDisplayText() const
 	}
 
 	const UCommonInputSubsystem* CommonInputSubsystem = GetInputSubsystem();
-	if (GetGameInstance() && ensure(CommonInputSubsystem))
+	if (GetGameInstance() && CommonInputSubsystem)
 	{
 		if (const FCommonInputActionDataBase* InputActionData = GetInputActionData())
 		{
@@ -225,7 +227,7 @@ bool UCommonActionWidget::IsHeldAction() const
 	{
 		for (const TObjectPtr<UInputTrigger>& Trigger : EnhancedInputAction->Triggers)
 		{
-			if (EnumHasAnyFlags(Trigger->GetSupportedTriggerEvents(), ETriggerEventsSupported::Ongoing))
+			if (Trigger != nullptr && EnumHasAnyFlags(Trigger->GetSupportedTriggerEvents(), ETriggerEventsSupported::Ongoing))
 			{
 				return true;
 			}
@@ -235,7 +237,7 @@ bool UCommonActionWidget::IsHeldAction() const
 	}
 
 	const UCommonInputSubsystem* CommonInputSubsystem = GetInputSubsystem();
-	if (GetGameInstance() && ensure(CommonInputSubsystem))
+	if (GetGameInstance() && CommonInputSubsystem)
 	{
 		if (const FCommonInputActionDataBase* InputActionData = GetInputActionData())
 		{
@@ -253,6 +255,11 @@ void UCommonActionWidget::SetEnhancedInputAction(UInputAction* InInputAction)
 	EnhancedInputAction = InInputAction;
 	InputActions.Reset();
 	UpdateActionWidget();
+}
+
+const UInputAction* UCommonActionWidget::GetEnhancedInputAction() const
+{
+	return EnhancedInputAction;
 }
 
 void UCommonActionWidget::SetInputAction(FDataTableRowHandle InputActionRow)
@@ -279,6 +286,7 @@ void UCommonActionWidget::SetInputActionBinding(FUIActionBindingHandle BindingHa
 		}
 		else
 		{
+			EnhancedInputAction = nullptr;
 			InputActions.Add(Binding->LegacyActionTableRow);
 		}
 
@@ -323,7 +331,7 @@ void UCommonActionWidget::UpdateActionWidget()
 	if (GetWorld())
 	{
 		const UCommonInputSubsystem* CommonInputSubsystem = GetInputSubsystem();
-		if (IsDesignTime() || (GetGameInstance() && ensure(CommonInputSubsystem) && CommonInputSubsystem->ShouldShowInputKeys()))
+		if (IsDesignTime() || (GetGameInstance() && CommonInputSubsystem && CommonInputSubsystem->ShouldShowInputKeys()))
 		{
 			if (ShouldUpdateActionWidgetIcon())
 			{
@@ -411,12 +419,34 @@ void UCommonActionWidget::ListenToInputMethodChanged(bool bListen)
 			CommonInputSubsystem->OnInputMethodChangedNative.AddUObject(this, &ThisClass::HandleInputMethodChanged);
 		}
 	}
+
+	if (CommonUI::IsEnhancedInputSupportEnabled())
+	{	
+		const ULocalPlayer* BoundLocalPlayer = DisplayedBindingHandle.GetBoundLocalPlayer();
+     	const ULocalPlayer* LocalPlayer = BoundLocalPlayer ? BoundLocalPlayer : GetOwningLocalPlayer();
+		if (UEnhancedInputLocalPlayerSubsystem* EnhancedInputLocalPlayerSubsystem = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(LocalPlayer))
+		{
+			if (bListen)
+			{
+				EnhancedInputLocalPlayerSubsystem->ControlMappingsRebuiltDelegate.AddUniqueDynamic(this, &UCommonActionWidget::OnEnhancedInputMappingsRebuilt);
+			}
+			else
+			{
+				EnhancedInputLocalPlayerSubsystem->ControlMappingsRebuiltDelegate.RemoveDynamic(this, &UCommonActionWidget::OnEnhancedInputMappingsRebuilt);
+			}
+		}
+	}
 }
 
 void UCommonActionWidget::HandleInputMethodChanged(ECommonInputType InInputType)
 {
 	UpdateActionWidget();
 	OnInputMethodChanged.Broadcast(InInputType==ECommonInputType::Gamepad);
+}
+
+void UCommonActionWidget::OnEnhancedInputMappingsRebuilt()
+{
+	UpdateActionWidget();
 }
 
 #if WITH_EDITOR

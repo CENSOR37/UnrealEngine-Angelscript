@@ -6,12 +6,16 @@
 #include "Filters/SequencerTrackFilterTextExpressionExtension.h"
 #include "Misc/TextFilterExpressionEvaluator.h"
 #include "MVVM/ViewModelPtr.h"
-#include "Filters/TextExpressions/SequencerTextFilterExpression_Keyed.h"
+#include "Filters/TextExpressions/SequencerTextFilterExpression_BindingName.h"
+#include "Filters/TextExpressions/SequencerTextFilterExpression_BindingType.h"
 #include "Filters/TextExpressions/SequencerTextFilterExpression_Condition.h"
 #include "Filters/TextExpressions/SequencerTextFilterExpression_ConditionClass.h"
 #include "Filters/TextExpressions/SequencerTextFilterExpression_ConditionFunc.h"
 #include "Filters/TextExpressions/SequencerTextFilterExpression_ConditionPasses.h"
+#include "Filters/TextExpressions/SequencerTextFilterExpression_CustomBinding.h"
+#include "Filters/TextExpressions/SequencerTextFilterExpression_EmptyBinding.h"
 #include "Filters/TextExpressions/SequencerTextFilterExpression_Group.h"
+#include "Filters/TextExpressions/SequencerTextFilterExpression_Keyed.h"
 #include "Filters/TextExpressions/SequencerTextFilterExpression_Level.h"
 #include "Filters/TextExpressions/SequencerTextFilterExpression_Locked.h"
 #include "Filters/TextExpressions/SequencerTextFilterExpression_Modified.h"
@@ -58,17 +62,21 @@ FSequencerTrackFilter_Text::FSequencerTrackFilter_Text(ISequencerTrackFilters& I
 	TextFilterExpressionContexts.Add(MakeShared<FSequencerTextFilterExpression_Muted>(InFilterInterface));
 	TextFilterExpressionContexts.Add(MakeShared<FSequencerTextFilterExpression_Soloed>(InFilterInterface));
 	TextFilterExpressionContexts.Add(MakeShared<FSequencerTextFilterExpression_Tag>(InFilterInterface));
+	TextFilterExpressionContexts.Add(MakeShared<FSequencerTextFilterExpression_BindingName>(InFilterInterface));
+	TextFilterExpressionContexts.Add(MakeShared<FSequencerTextFilterExpression_BindingType>(InFilterInterface));
+	TextFilterExpressionContexts.Add(MakeShared<FSequencerTextFilterExpression_CustomBinding>(InFilterInterface));
+	TextFilterExpressionContexts.Add(MakeShared<FSequencerTextFilterExpression_EmptyBinding>(InFilterInterface));
 
 	// Add global user-defined text expressions
 	for (TObjectIterator<USequencerTrackFilterTextExpressionExtension> ExtensionIt(RF_NoFlags); ExtensionIt; ++ExtensionIt)
 	{
 		const USequencerTrackFilterTextExpressionExtension* const PotentialExtension = *ExtensionIt;
-		if (IsValid(PotentialExtension)
+		if (PotentialExtension
 			&& PotentialExtension->HasAnyFlags(RF_ClassDefaultObject)
 			&& !PotentialExtension->GetClass()->HasAnyClassFlags(CLASS_Deprecated | CLASS_Abstract))
 		{
 			TArray<TSharedRef<FSequencerTextFilterExpressionContext>> ExtendedTextExpressions;
-			PotentialExtension->AddTrackFilterTextExpressionExtensions(FilterInterface, ExtendedTextExpressions);
+			PotentialExtension->AddTrackFilterTextExpressionExtensions(static_cast<ISequencerTrackFilters&>(FilterInterface), ExtendedTextExpressions);
 
 			for (const TSharedRef<FSequencerTextFilterExpressionContext>& TextExpression : ExtendedTextExpressions)
 			{
@@ -90,18 +98,20 @@ FText FSequencerTrackFilter_Text::GetToolTipText() const
 
 FString FSequencerTrackFilter_Text::GetName() const
 {
-	return TEXT("TextFilter");
+	return StaticName();
 }
 
 bool FSequencerTrackFilter_Text::PassesFilter(FSequencerTrackFilterType InItem) const
 {
-	FSequencerFilterData& FilterData = FilterInterface.GetFilterData();
-
 	for (const TSharedRef<FSequencerTextFilterExpressionContext>& TextFilterExpressionContext : TextFilterExpressionContexts)
 	{
-		UMovieSceneTrack* const TrackObject = FilterData.ResolveMovieSceneTrackObject(InItem);
-		TextFilterExpressionContext->SetFilterItem(InItem, TrackObject);
-		if (!TextFilterExpressionEvaluator.TestTextFilter(*TextFilterExpressionContext))
+		TextFilterExpressionContext->SetFilterItem(InItem);
+
+		const bool bPassedFilter = TextFilterExpressionEvaluator.TestTextFilter(*TextFilterExpressionContext);
+
+		TextFilterExpressionContext->SetFilterItem(nullptr);
+
+		if (!bPassedFilter)
 		{
 			return false;
 		}
@@ -133,12 +143,17 @@ void FSequencerTrackFilter_Text::SetRawFilterText(const FText& InFilterText)
 	}
 }
 
+const FTextFilterExpressionEvaluator& FSequencerTrackFilter_Text::GetTextFilterExpressionEvaluator() const
+{
+	return TextFilterExpressionEvaluator;
+}
+
 const TArray<TSharedRef<FSequencerTextFilterExpressionContext>>& FSequencerTrackFilter_Text::GetTextFilterExpressionContexts() const
 {
 	return TextFilterExpressionContexts;
 }
 
-bool FSequencerTrackFilter_Text::DoesTextFilterStringContainExpressionPair(const FSequencerTextFilterExpressionContext& InExpression) const
+bool FSequencerTrackFilter_Text::DoesTextFilterStringContainExpressionPair(const ISequencerTextFilterExpressionContext& InExpression) const
 {
 	const TArray<FExpressionToken>& ExpressionTokens = TextFilterExpressionEvaluator.GetFilterExpressionTokens();
 	const int32 ExpressionCount = ExpressionTokens.Num();

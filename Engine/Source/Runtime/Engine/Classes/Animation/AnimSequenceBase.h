@@ -99,18 +99,6 @@ public:
 	ENGINE_API void RenameNotifies(FName InOldName, FName InNewName);
 #endif
 	
-	/** 
-	 * Retrieves AnimNotifies given a StartTime and a DeltaTime.
-	 * Time will be advanced and support looping if bAllowLooping is true.
-	 * Supports playing backwards (DeltaTime<0).
-	 * Returns notifies between StartTime (exclusive) and StartTime+DeltaTime (inclusive)
-	 */
-	UE_DEPRECATED(4.19, "Use the GetAnimNotifies that takes FAnimNotifyEventReferences instead")
-	ENGINE_API void GetAnimNotifies(const float& StartTime, const float& DeltaTime, const bool bAllowLooping, TArray<const FAnimNotifyEvent *>& OutActiveNotifies) const;
-
-	UE_DEPRECATED(5.0, "Use the other GetAnimNotifies that takes FAnimNotifyContext instead")
-	ENGINE_API void GetAnimNotifies(const float& StartTime, const float& DeltaTime, const bool bAllowLooping, TArray<FAnimNotifyEventReference>& OutActiveNotifies) const;
-
 	/**
 	* Retrieves AnimNotifies given a StartTime and a DeltaTime.
 	* Time will be advanced and support looping if bAllowLooping is true.
@@ -119,17 +107,6 @@ public:
 	*/
 	ENGINE_API void GetAnimNotifies(const float& StartTime, const float& DeltaTime, FAnimNotifyContext& NotifyContext) const;
 
-	/** 
-	 * Retrieves AnimNotifies between two time positions. ]PreviousPosition, CurrentPosition]
-	 * Between PreviousPosition (exclusive) and CurrentPosition (inclusive).
-	 * Supports playing backwards (CurrentPosition<PreviousPosition).
-	 * Only supports contiguous range, does NOT support looping and wrapping over.
-	 */
-	UE_DEPRECATED(4.19, "Use the GetAnimNotifiesFromDeltaPositions that takes FAnimNotifyEventReferences instead")
-	ENGINE_API void GetAnimNotifiesFromDeltaPositions(const float& PreviousPosition, const float & CurrentPosition, TArray<const FAnimNotifyEvent *>& OutActiveNotifies) const;
-
-	UE_DEPRECATED(5.0, "Use the other GetAnimNotifiesFromDeltaPositions that takes FAnimNotifyContext instead")
-	ENGINE_API virtual void GetAnimNotifiesFromDeltaPositions(const float& PreviousPosition, const float & CurrentPosition, TArray<FAnimNotifyEventReference>& OutActiveNotifies) const;
 	/**
 	* Retrieves AnimNotifies between two time positions. ]PreviousPosition, CurrentPosition]
 	* Between PreviousPosition (exclusive) and CurrentPosition (inclusive).
@@ -139,23 +116,17 @@ public:
 	ENGINE_API virtual void GetAnimNotifiesFromDeltaPositions(const float& PreviousPosition, const float & CurrentPosition, FAnimNotifyContext& NotifyContext) const;
 
 	/** Evaluate curve data to Instance at the time of CurrentTime **/
-	ENGINE_API virtual void EvaluateCurveData(FBlendedCurve& OutCurve, float CurrentTime, bool bForceUseRawData = false) const;
-
-	UE_DEPRECATED(5.3, "Please use EvaluateCurveData that takes a FName.")
-	virtual float EvaluateCurveData(SmartName::UID_Type CurveUID, float CurrentTime, bool bForceUseRawData = false) const { return 0.0f; }
+	UE_DEPRECATED(5.6, "Please use EvaluateCurveData with FAnimExtractContext")
+	virtual void EvaluateCurveData(FBlendedCurve& OutCurve, float CurrentTime, bool bForceUseRawData = false) const { const FAnimExtractContext Context(static_cast<double>(CurrentTime)); EvaluateCurveData(OutCurve, Context, bForceUseRawData); }
+	ENGINE_API virtual void EvaluateCurveData(FBlendedCurve& OutCurve, const FAnimExtractContext& AnimExtractContext, bool bForceUseRawData = false) const;
 	
-	ENGINE_API virtual float EvaluateCurveData(FName CurveName, float CurrentTime, bool bForceUseRawData = false) const;
+	UE_DEPRECATED(5.6, "Please use EvaluateCurveData with FAnimExtractContext")
+	virtual float EvaluateCurveData(FName CurveName, float CurrentTime, bool bForceUseRawData = false) const { const FAnimExtractContext Context(static_cast<double>(CurrentTime)); return EvaluateCurveData(CurveName, Context, bForceUseRawData); }
+	ENGINE_API virtual float EvaluateCurveData(FName CurveName, const FAnimExtractContext& AnimExtractContext, bool bForceUseRawData = false) const;
 	
 	ENGINE_API virtual const FRawCurveTracks& GetCurveData() const;
-	
-	UE_DEPRECATED(5.3, "Please use HasCurveData that takes a FName.")
-	virtual bool HasCurveData(SmartName::UID_Type CurveUID, bool bForceUseRawData = false) const { return false; }
-	
+		
 	ENGINE_API virtual bool HasCurveData(FName CurveName, bool bForceUseRawData = false) const;
-
-	/** Return Number of Keys **/
-	UE_DEPRECATED(4.19, "Use GetNumberOfSampledKeys instead")
-	ENGINE_API virtual int32 GetNumberOfFrames() const;
 
 	/** Return the total number of keys sampled for this animation, including the T0 key **/
 	ENGINE_API virtual int32 GetNumberOfSampledKeys() const;
@@ -210,10 +181,7 @@ public:
 	* @param	OutPose				Pose object to fill
 	* @param	OutCurve			Curves to fill
 	* @param	ExtractionContext	Extraction Context (position, looping, root motion, etc.)
-	*/
-	UE_DEPRECATED(4.26, "Use other GetAnimationPose signature")
-	ENGINE_API virtual void GetAnimationPose(struct FCompactPose& OutPose, FBlendedCurve& OutCurve, const FAnimExtractContext& ExtractionContext) const;
-	
+	*/	
 	ENGINE_API virtual void GetAnimationPose(FAnimationPoseData& OutPoseData, const FAnimExtractContext& ExtractionContext) const
 		PURE_VIRTUAL(UAnimSequenceBase::GetAnimationPose, );
 	
@@ -221,33 +189,34 @@ public:
 
 	virtual bool HasRootMotion() const { return false; }
 
+	UE_DEPRECATED(5.6, "Please use ExtractRootMotion with FAnimExtractContext")
+	virtual FTransform ExtractRootMotion(float StartTime, float DeltaTime, bool bAllowLooping) const { const FAnimExtractContext Context(static_cast<double>(StartTime), true, FDeltaTimeRecord(DeltaTime), bAllowLooping); return ExtractRootMotion(Context); }
+
 	// Extract Root Motion transform from the animation
-	virtual FTransform ExtractRootMotion(float StartTime, float DeltaTime, bool bAllowLooping) const { return {}; }
+	virtual FTransform ExtractRootMotion(const FAnimExtractContext& ExtractionContext) const { return {}; }
+
+	UE_DEPRECATED(5.6, "Please use ExtractRootMotionFromRange with FAnimExtractContext")
+	virtual FTransform ExtractRootMotionFromRange(float StartTrackPosition, float EndTrackPosition) const { const FAnimExtractContext Context; return ExtractRootMotionFromRange(StartTrackPosition, EndTrackPosition, Context); }
 
 	// Extract Root Motion transform from a contiguous position range (no looping)
-	virtual FTransform ExtractRootMotionFromRange(float StartTrackPosition, float EndTrackPosition) const { return {}; }
+	virtual FTransform ExtractRootMotionFromRange(double StartTime, double EndTime, const FAnimExtractContext& ExtractionContext) const { return {}; }
+
+	UE_DEPRECATED(5.6, "Please use ExtractRootTrackTransform with FAnimExtractContext")
+	virtual FTransform ExtractRootTrackTransform(float Time, const FBoneContainer* RequiredBones) const { const FAnimExtractContext Context(static_cast<double>(Time)); return ExtractRootTrackTransform(Context, RequiredBones); }
 
 	// Extract the transform from the root track for the given animation position
-	virtual FTransform ExtractRootTrackTransform(float Time, const FBoneContainer* RequiredBones) const { return {}; }
+	virtual FTransform ExtractRootTrackTransform(const FAnimExtractContext& ExtractionContext, const FBoneContainer* RequiredBones) const { return {}; }
 
 	ENGINE_API virtual void Serialize(FArchive& Ar) override;
 
-	UE_DEPRECATED(5.0, "Use other AdvanceMarkerPhaseAsLeader signature")
-	virtual void AdvanceMarkerPhaseAsLeader(bool bLooping, float MoveDelta, const TArray<FName>& ValidMarkerNames, float& CurrentTime, FMarkerPair& PrevMarker, FMarkerPair& NextMarker, TArray<FPassedMarker>& MarkersPassed) const {AdvanceMarkerPhaseAsLeader(bLooping, MoveDelta, ValidMarkerNames, CurrentTime, PrevMarker, NextMarker, MarkersPassed, nullptr); }
 	virtual void AdvanceMarkerPhaseAsLeader(bool bLooping, float MoveDelta, const TArray<FName>& ValidMarkerNames, float& CurrentTime, FMarkerPair& PrevMarker, FMarkerPair& NextMarker, TArray<FPassedMarker>& MarkersPassed, const UMirrorDataTable* MirrorTable) const { check(false); /*Should never call this (either missing override or calling on unsupported asset */ }
 
-	UE_DEPRECATED(5.0, "Use other AdvanceMarkerPhaseAsFollower signature")
-	virtual void AdvanceMarkerPhaseAsFollower(const FMarkerTickContext& Context, float DeltaRemaining, bool bLooping, float& CurrentTime, FMarkerPair& PreviousMarker, FMarkerPair& NextMarker) const { AdvanceMarkerPhaseAsFollower(Context, DeltaRemaining, bLooping, CurrentTime, PreviousMarker, NextMarker, nullptr);}
 	virtual void AdvanceMarkerPhaseAsFollower(const FMarkerTickContext& Context, float DeltaRemaining, bool bLooping, float& CurrentTime, FMarkerPair& PreviousMarker, FMarkerPair& NextMarker, const UMirrorDataTable* MirrorTable) const { check(false); /*Should never call this (either missing override or calling on unsupported asset */ }
 	
 	virtual void GetMarkerIndicesForTime(float CurrentTime, bool bLooping, const TArray<FName>& ValidMarkerNames, FMarkerPair& OutPrevMarker, FMarkerPair& OutNextMarker) const { check(false); /*Should never call this (either missing override or calling on unsupported asset */ }
 
-	UE_DEPRECATED(5.0, "Use other GetMarkerSyncPositionfromMarkerIndicies signature")
-	virtual FMarkerSyncAnimPosition GetMarkerSyncPositionfromMarkerIndicies(int32 PrevMarker, int32 NextMarker, float CurrentTime) const { return UAnimSequenceBase::GetMarkerSyncPositionFromMarkerIndicies(PrevMarker, NextMarker, CurrentTime, nullptr); }
 	virtual FMarkerSyncAnimPosition GetMarkerSyncPositionFromMarkerIndicies(int32 PrevMarker, int32 NextMarker, float CurrentTime, const UMirrorDataTable* MirrorTable) const { check(false); return FMarkerSyncAnimPosition(); /*Should never call this (either missing override or calling on unsupported asset */ }
 
-	UE_DEPRECATED(5.0, "Use other GetMarkerIndicesForPosition signature")
-	virtual void GetMarkerIndicesForPosition(const FMarkerSyncAnimPosition& SyncPosition, bool bLooping, FMarkerPair& OutPrevMarker, FMarkerPair& OutNextMarker, float& CurrentTime) const { GetMarkerIndicesForPosition(SyncPosition, bLooping, OutPrevMarker, OutNextMarker, CurrentTime, nullptr); }
 	virtual void GetMarkerIndicesForPosition(const FMarkerSyncAnimPosition& SyncPosition, bool bLooping, FMarkerPair& OutPrevMarker, FMarkerPair& OutNextMarker, float& CurrentTime, const UMirrorDataTable* MirrorTable ) const { check(false); /*Should never call this (either missing override or calling on unsupported asset */ }
 	
 	virtual float GetFirstMatchingPosFromMarkerSyncPos(const FMarkerSyncAnimPosition& InMarkerSyncGroupPosition) const { return 0.f; }
@@ -272,7 +241,7 @@ public:
 
 	/** Registers a delegate to be called after notification has changed*/
 	ENGINE_API void RegisterOnNotifyChanged(const FOnNotifyChanged& Delegate);
-	ENGINE_API void UnregisterOnNotifyChanged(void* Unregister);
+	ENGINE_API void UnregisterOnNotifyChanged(FDelegateUserObject Unregister);
 	virtual bool IsValidToPlay() const { return true; }
 	// ideally this would be animsequcnebase, but we might have some issue with that. For now, just allow AnimSequence
 	virtual class UAnimSequence* GetAdditiveBasePose() const { return nullptr; }

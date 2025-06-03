@@ -132,13 +132,16 @@ void FIKRigEditMode::RenderBones(FPrimitiveDrawInterface* PDI)
 		return; 
 	}
 
-	// IKRig processor initialized and running?
-	const UIKRigProcessor* CurrentProcessor = Controller->GetIKRigProcessor();
-	if (!IsValid(CurrentProcessor))
+	// is the ik rig available?
+	const FIKRigProcessor* ProcessorPtr = Controller->GetIKRigProcessor();
+	if (!ProcessorPtr)
 	{
 		return;
 	}
-	if (!CurrentProcessor->IsInitialized())
+
+	// is the ik rig initialized?
+	const FIKRigProcessor& CurrentProcessor = *ProcessorPtr;
+	if (!CurrentProcessor.IsInitialized())
 	{
 		return;
 	}
@@ -155,7 +158,7 @@ void FIKRigEditMode::RenderBones(FPrimitiveDrawInterface* PDI)
 	WorldTransforms.AddUninitialized(NumBones);
 	for (int32 Index=0; Index<NumBones; ++Index)
 	{
-		RequiredBones[Index] = Index;
+		RequiredBones[Index] = static_cast<FBoneIndexType>(Index);
 		WorldTransforms[Index] = MeshComponent->GetBoneTransform(Index, ComponentTransform);
 	}
 	
@@ -208,7 +211,7 @@ void FIKRigEditMode::RenderBones(FPrimitiveDrawInterface* PDI)
 
 void FIKRigEditMode::GetBoneColors(
 	FIKRigEditorController* Controller,
-	const UIKRigProcessor* Processor,
+	const FIKRigProcessor& Processor,
 	const FReferenceSkeleton& RefSkeleton,
 	bool bUseMultiColorAsDefaultColor,
 	TArray<FLinearColor>& OutBoneColors) const
@@ -245,9 +248,9 @@ void FIKRigEditMode::GetBoneColors(
 			}
 
 			// record which bones in the skeleton are affected by this solver
-			const FIKRigSkeleton& Skeleton = Processor->GetSkeleton();
+			const FIKRigSkeleton& Skeleton = Processor.GetSkeleton();
 			const UIKRigController* AssetController = Controller->AssetController;
-			if(const UIKRigSolver* SelectedSolver = AssetController->GetSolverAtIndex(SelectedSolvers[0].Get()->IndexInStack))
+			if(const FIKRigSolverBase* SelectedSolver = AssetController->GetSolverAtIndex(SelectedSolvers[0].Get()->IndexInStack))
 			{
 				for (int32 BoneIndex=0; BoneIndex < Skeleton.BoneNames.Num(); ++BoneIndex)
 				{
@@ -269,7 +272,7 @@ void FIKRigEditMode::GetBoneColors(
 				return;
 			}
 
-			const FIKRigSkeleton& Skeleton = Processor->GetSkeleton();
+			const FIKRigSkeleton& Skeleton = Processor.GetSkeleton();
 			for (const FName& SelectedChainName : SelectedChainNames)
 			{
 				TSet<int32> OutChainBoneIndices;

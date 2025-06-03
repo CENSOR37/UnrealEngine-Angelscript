@@ -11,6 +11,8 @@
 #include "Containers/Ticker.h"
 #include "ScrollBox.generated.h"
 
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnScrollBoxFocusReceivedEvent);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnScrollBoxFocusLostEvent);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnUserScrolledEvent, float, CurrentOffset);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnScrollBarVisibilityChangedEvent, ESlateVisibility , NewVisibility);
 
@@ -30,6 +32,18 @@ private:
 	/** True to allow scrolling using touch input. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Getter="GetIsTouchScrollingEnabled", Setter="SetIsTouchScrollingEnabled", Category = "Scroll", meta = (AllowPrivateAccess = "true", DisplayAfter = "WheelScrollMultiplier"))
 	bool bEnableTouchScrolling = true;
+	
+	/** Option to pass touch input events to widgets behind the ScrollBox. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Getter = "GetConsumePointerInput", Setter = "SetConsumePointerInput", Category = "Scroll", meta = (AllowPrivateAccess = "true", DisplayAfter = "bEnableTouchScrolling"))
+	bool bConsumePointerInput = true;
+		
+	/** The virtual mouse wheel key for gamepad input */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Getter = "GetAnalogMouseWheelKey", Setter = "SetAnalogMouseWheelKey", Category = "Scroll", meta = (AllowPrivateAccess = "true", DisplayAfter = "bConsumePointerInput"))
+	FKey AnalogMouseWheelKey;
+
+	/** If true, scrollbox can receive focus. On gamepad, ensure AnalogMouseWheelKey is set to allow user interaction */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Getter = "GetIsFocusable", Setter = "SetIsFocusable", Category = "Scroll", meta = (AllowPrivateAccess = "true", DisplayAfter = "AnalogMouseWheelKey"))
+	bool bIsFocusable;
 
 public:
 
@@ -188,6 +202,12 @@ public:
 	UMG_API void SetIsTouchScrollingEnabled(bool bInEnableTouchScrolling);
 
 	UMG_API bool GetIsTouchScrollingEnabled() const;
+	
+	UFUNCTION(BlueprintCallable, Category = "Scroll")
+	UMG_API bool GetConsumePointerInput() const;
+
+	UFUNCTION(BlueprintCallable, Category = "Scroll")
+	UMG_API void SetConsumePointerInput(bool bInConsumePointerInput);
 
 	UFUNCTION(BlueprintCallable, Category = "Scroll")
 	UMG_API void SetScrollWhenFocusChanges(EScrollWhenFocusChanges NewScrollWhenFocusChanges);
@@ -217,6 +237,18 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Scroll")
 	UMG_API void EndInertialScrolling();
 
+	UFUNCTION(BlueprintCallable, Category = "Scroll")
+	UMG_API FKey GetAnalogMouseWheelKey() const;
+
+	UFUNCTION(BlueprintCallable, Category = "Scroll")
+	UMG_API void SetAnalogMouseWheelKey(FKey InMouseWheelKey);
+
+	UFUNCTION(BlueprintCallable, Category = "Scroll")
+	UMG_API bool GetIsFocusable() const;
+
+	UFUNCTION(BlueprintCallable, Category = "Scroll")
+	UMG_API void SetIsFocusable(bool bInIsFocusable);
+
 public:
 
 	/** Called when the scroll has changed */
@@ -226,6 +258,14 @@ public:
 	/** Called when the scrollbar visibility has changed */
 	UPROPERTY(BlueprintAssignable, Category = "Button|Event")
 	FOnScrollBarVisibilityChangedEvent OnScrollBarVisibilityChanged;
+
+	/** Called when the scroll has changed */
+	UPROPERTY(BlueprintAssignable, Category = "Scroll|Event")
+	FOnScrollBoxFocusReceivedEvent OnFocusReceived;
+
+	/** Called when the scroll has changed */
+	UPROPERTY(BlueprintAssignable, Category = "Scroll|Event")
+	FOnScrollBoxFocusLostEvent OnFocusLost;
 
 	/**
 	 * Updates the scroll offset of the scrollbox.
@@ -239,6 +279,17 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category="Widget")
 	UMG_API float GetScrollOffset() const;
+
+	/**
+	 * Gets the overscroll offset of the scrollbox in Slate Units.
+	 */
+	UFUNCTION(BlueprintCallable, Category="Widget")
+	UMG_API float GetOverscrollOffset() const;
+	/**
+	 * Gets the overscroll offset of the scrollbox in percentage from its view size.
+	 */
+	UFUNCTION(BlueprintCallable, Category="Widget")
+	UMG_API float GetOverscrollPercentage() const;
 
 	/** Gets the scroll offset of the bottom of the ScrollBox in Slate Units. */
 	UFUNCTION(BlueprintCallable, Category = "Widget")
@@ -262,6 +313,10 @@ public:
 	/** Scrolls the ScrollBox to the widget during the next layout pass. */
 	UFUNCTION(BlueprintCallable, Category="Widget")
 	UMG_API void ScrollWidgetIntoView(UWidget* WidgetToFind, bool AnimateScroll = true, EDescendantScrollDestination ScrollDestination = EDescendantScrollDestination::IntoView, float Padding = 0);
+
+	/** Returns true when the widget is currently inertial scrolling */
+	UFUNCTION(BlueprintPure, Category="Widget")
+	UMG_API bool GetIsScrolling() const;
 
 	//~ Begin UWidget Interface
 	UMG_API virtual void SynchronizeProperties() override;
@@ -296,6 +351,10 @@ protected:
 	UMG_API void SlateHandleUserScrolled(float CurrentOffset);
 
 	UMG_API void SlateHandleScrollBarVisibilityChanged(EVisibility NewVisibility);
+
+	UMG_API void SlateHandleFocusReceived();
+	
+	UMG_API void SlateHandleFocusLost();
 
 	// Initialize IsFocusable in the constructor before the SWidget is constructed.
 	UMG_API void InitBackPadScrolling(bool InBackPadScrolling);

@@ -6,6 +6,8 @@ TextureInstanceTask.cpp: Definitions of classes used for texture streaming.
 
 #include "Streaming/TextureInstanceTask.h"
 
+#include "Streaming/SimpleStreamableAssetManager.h"
+
 namespace RenderAssetInstanceTask {
 
 FRefreshVisibility::FRefreshVisibility(const FOnWorkDone& InOnWorkDoneDelegate)
@@ -176,12 +178,30 @@ void FDoWorkTask::ProcessTasks(TArray< TRefCountPtr<TTask> >& Tasks)
 void FDoWorkTask::DoWork()
 {
 	LLM_SCOPE(ELLMTag::Textures);
+	TRACE_CPUPROFILER_EVENT_SCOPE(RenderAssetInstanceTask);
+	
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(FSimpleStreamableAssetManager);
+		FSimpleStreamableAssetManager::Process();
+	}
 
 	// The order of execution is important in case other tasks need to sync.
-	ProcessTasks(RefreshFullTasks);
-	ProcessTasks(CreateViewWithUninitializedBoundsTasks);
-	ProcessTasks(RefreshVisibilityTasks);
-	ProcessTasks(NormalizeLightmapTexelFactorTasks);
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(RefreshFull);
+		ProcessTasks(RefreshFullTasks);
+	}
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(CreateViewWithUninitializedBounds);
+		ProcessTasks(CreateViewWithUninitializedBoundsTasks);
+	}
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(RefreshVisibility);
+		ProcessTasks(RefreshVisibilityTasks);
+	}
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(NormalizeLightmapTexelFactor);
+		ProcessTasks(NormalizeLightmapTexelFactorTasks);
+	}
 }
 
 } // namespace RenderAssetInstanceTask

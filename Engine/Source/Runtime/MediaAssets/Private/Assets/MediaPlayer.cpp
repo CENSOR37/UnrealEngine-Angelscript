@@ -37,6 +37,8 @@ FLazyName UMediaPlayer::MediaInfoNameSourceNumMips(TEXT("SourceNumMips"));
 FLazyName UMediaPlayer::MediaInfoNameSourceNumTiles(TEXT("SourceNumTiles"));
 FLazyName UMediaPlayer::MediaInfoNameStartTimecodeValue(TEXT("StartTimecodeValue"));
 FLazyName UMediaPlayer::MediaInfoNameStartTimecodeFrameRate(TEXT("StartTimecodeFrameRate"));
+FLazyName UMediaPlayer::MediaInfoNameKeyframeInterval(TEXT("KeyframeInterval"));
+
 
 /* UMediaPlayer structors
  *****************************************************************************/
@@ -381,7 +383,7 @@ UMediaTimeStampInfo* UMediaPlayer::GetTimeStamp() const
 	{
 		FMediaTimeStamp TimeStamp = PlayerFacade->GetTimeStamp();
 		TimeStampInfo->Time = TimeStamp.Time;
-		TimeStampInfo->SequenceIndex = TimeStamp.SequenceIndex;
+		TimeStampInfo->SequenceIndex = TimeStamp.GetIndexValue();
 	}
 	return TimeStampInfo;
 }
@@ -393,7 +395,7 @@ UMediaTimeStampInfo* UMediaPlayer::GetDisplayTimeStamp() const
 	{
 		FMediaTimeStamp TimeStamp = PlayerFacade->GetDisplayTimeStamp();
 		TimeStampInfo->Time = TimeStamp.Time;
-		TimeStampInfo->SequenceIndex = TimeStamp.SequenceIndex;
+		TimeStampInfo->SequenceIndex = TimeStamp.GetIndexValue();
 	}
 	return TimeStampInfo;
 }
@@ -796,6 +798,16 @@ bool UMediaPlayer::Seek(const FTimespan& Time)
 	return PlayerFacade->Seek(Time);
 }
 
+bool UMediaPlayer::Scrub(const FTimespan& Time)
+{
+	if (PlayerFacade->IsSeeking())
+	{
+		UE_LOG(LogMediaAssets, VeryVerbose, TEXT("%s.Scrub %s"), *GetFName().ToString(), *Time.ToString(TEXT("%h:%m:%s.%t")));
+		PlayerFacade->SetNextSeek(Time);
+		return true;	// todo: add a failed seek event?
+	}
+	return Seek(Time);
+}
 
 bool UMediaPlayer::SelectTrack(EMediaPlayerTrack TrackType, int32 TrackIndex)
 {
@@ -1196,6 +1208,14 @@ void UMediaPlayer::HandlePlayerMediaEvent(EMediaEvent Event)
 
 	case EMediaEvent::MetadataChanged:
 		OnMetadataChanged.Broadcast();
+		break;
+
+	case EMediaEvent::MediaBuffering:
+		OnBufferingStart.Broadcast();
+		break;
+
+	case EMediaEvent::MediaBufferingComplete:
+		OnBufferingCompleted.Broadcast();
 		break;
 	}
 }

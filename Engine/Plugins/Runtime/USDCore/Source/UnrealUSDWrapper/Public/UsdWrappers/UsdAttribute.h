@@ -78,6 +78,7 @@ namespace UE
 		FName GetName() const;
 		FName GetBaseName() const;
 		FName GetTypeName() const;
+		FString GetCPPTypeName() const;
 
 		bool GetTimeSamples(TArray<double>& Times) const;
 		size_t GetNumTimeSamples() const;
@@ -96,6 +97,8 @@ namespace UE
 
 		bool Clear() const;
 		bool ClearAtTime(double Time) const;
+
+		bool ClearConnections() const;
 
 		static bool GetUnionedTimeSamples(const TArray<UE::FUsdAttribute>& Attrs, TArray<double>& OutTimes);
 

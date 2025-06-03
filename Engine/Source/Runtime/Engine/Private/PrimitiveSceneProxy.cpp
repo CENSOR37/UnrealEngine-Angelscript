@@ -7,6 +7,7 @@
 #include "PrimitiveSceneProxy.h"
 #include "PrimitiveSceneProxyDesc.h"
 #include "PrimitiveViewRelevance.h"
+#include "SceneView.h"
 #include "UObject/Package.h"
 #include "LevelUtils.h"
 #include "Engine/Engine.h"
@@ -111,6 +112,21 @@ bool IsParallelGatherDynamicMeshElementsEnabled()
 		GSupportsParallelRenderingTasksWithSeparateRHIThread;
 }
 
+bool GParallelGatherDynamicRayTracingInstances = true;
+static FAutoConsoleVariableRef CVarParallelGatherDynamicRayTracingInstances(
+	TEXT("r.RayTracing.DynamicInstances.Parallel"),
+	GParallelGatherDynamicRayTracingInstances,
+	TEXT("Enables parallel processing of the gather dynamic ray tracing instances."),
+	ECVF_RenderThreadSafe
+);
+
+bool IsParallelGatherDynamicRayTracingInstancesEnabled()
+{
+	return GParallelGatherDynamicRayTracingInstances &&
+		// parallel GDRTI creates RHI resources on a task threads which is not supported by some RHIs (eg. OpenGL)
+		GSupportsParallelRenderingTasksWithSeparateRHIThread;
+}
+
 bool FPrimitiveSceneProxy::ShouldRenderCustomDepth() const
 {
 	return IsCustomDepthPassEnabled() && bRenderCustomDepth;
@@ -128,7 +144,7 @@ bool ShouldOptimizedWPOAffectNonNaniteShaderSelection()
 
 bool CacheShadowDepthsFromPrimitivesUsingWPO()
 {
-	return CVarCacheWPOPrimitives.GetValueOnAnyThread(true) != 0;
+	return CVarCacheWPOPrimitives.GetValueOnAnyThread() != 0;
 }
 
 bool SupportsCachingMeshDrawCommands(const FMeshBatch& MeshBatch)
@@ -305,10 +321,12 @@ void FPrimitiveSceneProxyDesc::InitializeFromPrimitiveComponent(const UPrimitive
 	bRenderCustomDepth = InComponent->bRenderCustomDepth;
 	bVisibleInSceneCaptureOnly = InComponent->bVisibleInSceneCaptureOnly;
 	bHiddenInSceneCapture = InComponent->bHiddenInSceneCapture;
+	bForceMipStreaming = InComponent->bForceMipStreaming;
 	bRayTracingFarField = InComponent->bRayTracingFarField;
 	bHoldout = InComponent->bHoldout;
 	bWantsEditorEffects = InComponent->bWantsEditorEffects;
 	bIsFirstPerson = InComponent->FirstPersonPrimitiveType == EFirstPersonPrimitiveType::FirstPerson;
+	bIsFirstPersonWorldSpaceRepresentation = InComponent->FirstPersonPrimitiveType == EFirstPersonPrimitiveType::WorldSpaceRepresentation;
 	
 	bIsVisible = InComponent->IsVisible();
 	bIsVisibleEditor = InComponent->GetVisibleFlag();
@@ -325,12 +343,12 @@ void FPrimitiveSceneProxyDesc::InitializeFromPrimitiveComponent(const UPrimitive
 		bIsOwnedByFoliage = FFoliageHelper::IsOwnedByFoliage(ActorOwner);
 #endif
 
-		if(bOnlyOwnerSee || bOwnerNoSee || bUseViewOwnerDepthPriorityGroup)
+		if(bOnlyOwnerSee || bOwnerNoSee || bUseViewOwnerDepthPriorityGroup || bIsFirstPersonWorldSpaceRepresentation)
 		{
 			// Make a list of the actors which directly or indirectly own the InComponent.
 			for(const AActor* CurrentOwner = ActorOwner;CurrentOwner;CurrentOwner = CurrentOwner->GetOwner())
 			{
-				ActorOwners.Add(CurrentOwner);
+				ActorOwners.Add(CurrentOwner->GetUniqueID());
 			}
 		}
 		
@@ -370,12 +388,18 @@ void FPrimitiveSceneProxyDesc::InitializeFromPrimitiveComponent(const UPrimitive
 	Component = const_cast<UPrimitiveComponent*>(InComponent); 
 	Owner = InComponent->GetOwner();
 
+	#if !WITH_STATE_STREAM
 	World = InComponent->GetWorld();
+	#endif
+
 	CustomPrimitiveData = &InComponent->GetCustomPrimitiveData();
 	Scene = InComponent->GetScene();
 	PrimitiveComponentInterface = InComponent->GetPrimitiveComponentInterface();
 	
-	FeatureLevel = Scene->GetFeatureLevel();
+	if (Scene)
+	{
+		FeatureLevel = Scene->GetFeatureLevel();
+	}
 
 #if WITH_EDITOR
 	HiddenEditorViews = InComponent->GetHiddenEditorViews();
@@ -438,6 +462,7 @@ FPrimitiveSceneProxy::FPrimitiveSceneProxy(const FPrimitiveSceneProxyDesc& InPro
 ,	bTreatAsBackgroundForOcclusion(InProxyDesc.bTreatAsBackgroundForOcclusion)
 ,	bSupportsParallelGDME(true)
 ,	bSinglePassGDME(false)
+,	bSupportsParallelGDRTI(true)
 ,	bVisibleInLumenScene(false)
 ,	bOpaqueOrMasked(true)
 ,	bCanSkipRedundantTransformUpdates(true)
@@ -451,6 +476,7 @@ FPrimitiveSceneProxy::FPrimitiveSceneProxy(const FPrimitiveSceneProxyDesc& InPro
 ,   bAffectDynamicIndirectLighting(InProxyDesc.bAffectDynamicIndirectLighting)
 ,	bAffectIndirectLightingWhileHidden(InProxyDesc.bAffectDynamicIndirectLighting && InProxyDesc.bAffectIndirectLightingWhileHidden)
 ,   bAffectDistanceFieldLighting(InProxyDesc.bAffectDistanceFieldLighting)
+,   bSupportsMaterialCache(false)
 ,	bCastStaticShadow(InProxyDesc.CastShadow && InProxyDesc.bCastStaticShadow)
 ,	ShadowCacheInvalidationBehavior(InProxyDesc.ShadowCacheInvalidationBehavior)
 ,	bCastVolumetricTranslucentShadow(InProxyDesc.bCastDynamicShadow && InProxyDesc.CastShadow && InProxyDesc.bCastVolumetricTranslucentShadow)
@@ -484,6 +510,8 @@ FPrimitiveSceneProxy::FPrimitiveSceneProxy(const FPrimitiveSceneProxyDesc& InPro
 ,	bAnyMaterialHasPixelAnimation(false)	
 ,	bSupportsDistanceFieldRepresentation(false)
 ,	bSupportsHeightfieldRepresentation(false)
+,	bIsLandscapeNaniteProxy(false)
+,	bCompatibleWithLumenCardSharing(false)
 ,	bSupportsSortedTriangles(false)
 ,	bShouldNotifyOnWorldAddRemove(false)
 ,	bWantsSelectionOutline(true)
@@ -494,6 +522,9 @@ FPrimitiveSceneProxy::FPrimitiveSceneProxy(const FPrimitiveSceneProxyDesc& InPro
 ,	bSplineMesh(false)
 ,	bSkinnedMesh(false)
 ,	bIsFirstPerson(InProxyDesc.bIsFirstPerson)
+,	bIsFirstPersonWorldSpaceRepresentation(InProxyDesc.bIsFirstPersonWorldSpaceRepresentation)
+,	bSupportsRuntimeVirtualTexture(false)
+,	bImplementsStreamableAssetGathering(false)
 ,	bUseAsOccluder(InProxyDesc.bUseAsOccluder)
 ,	bSelectable(InProxyDesc.bSelectable)
 ,	bHasPerInstanceHitProxies(InProxyDesc.bHasPerInstanceHitProxies)
@@ -503,6 +534,7 @@ FPrimitiveSceneProxy::FPrimitiveSceneProxy(const FPrimitiveSceneProxyDesc& InPro
 ,	bRenderCustomDepth(InProxyDesc.bRenderCustomDepth)
 ,	bVisibleInSceneCaptureOnly(InProxyDesc.bVisibleInSceneCaptureOnly)
 ,	bHiddenInSceneCapture(InProxyDesc.bHiddenInSceneCapture)
+,	bForceMipStreaming(InProxyDesc.bForceMipStreaming)
 ,	bRayTracingFarField(InProxyDesc.bRayTracingFarField)
 ,	CustomDepthStencilValue(InProxyDesc.CustomDepthStencilValue)
 ,	CustomDepthStencilWriteMask(FRendererStencilMaskEvaluation::ToStencilMask(InProxyDesc.CustomDepthStencilWriteMask))
@@ -522,7 +554,7 @@ FPrimitiveSceneProxy::FPrimitiveSceneProxy(const FPrimitiveSceneProxyDesc& InPro
 ,	PrimitiveSceneInfo(nullptr)
 ,	OwnerName(InProxyDesc.GetOwner() ? InProxyDesc.GetOwner()->GetFName() : NAME_None)
 ,	ResourceName(InResourceName)
-,	LevelName(InProxyDesc.GetComponentLevel() ? InProxyDesc.GetComponentLevel()->GetOutermost()->GetFName() : NAME_None)
+,	LevelName(InProxyDesc.GetLevel() ? InProxyDesc.GetLevel()->GetOutermost()->GetFName() : NAME_None)
 #if WITH_EDITOR
 // by default we are always drawn
 ,	HiddenEditorViews(0)
@@ -542,7 +574,7 @@ FPrimitiveSceneProxy::FPrimitiveSceneProxy(const FPrimitiveSceneProxyDesc& InPro
 	check(Scene);
 
 	// Initialize ForceHidden flag based on Level's visibility (only if Level bRequireFullVisibilityToRender is set)
-	if (ULevel* Level = InProxyDesc.GetComponentLevel())
+	if (ULevel* Level = InProxyDesc.GetLevel())
 	{
 		bShouldNotifyOnWorldAddRemove = Level->bRequireFullVisibilityToRender;
 		if (bShouldNotifyOnWorldAddRemove)
@@ -554,6 +586,10 @@ FPrimitiveSceneProxy::FPrimitiveSceneProxy(const FPrimitiveSceneProxyDesc& InPro
 		if (UPrimitiveComponent* PrimitiveComponent = Cast<UPrimitiveComponent>(InProxyDesc.Component))
 		{
 			SetPrimitiveColor(FActorPrimitiveColorHandler::Get().GetPrimitiveColor(PrimitiveComponent));
+		}
+		else
+		{
+			SetPrimitiveColor(FLinearColor::White);
 		}
 #endif
 	}
@@ -588,7 +624,7 @@ FPrimitiveSceneProxy::FPrimitiveSceneProxy(const FPrimitiveSceneProxyDesc& InPro
 			DrawInEditor &= !InProxyDesc.IsHiddenEd();
 		#endif
 
-		if(bOnlyOwnerSee || bOwnerNoSee || bUseViewOwnerDepthPriorityGroup)
+		if(bOnlyOwnerSee || bOwnerNoSee || bUseViewOwnerDepthPriorityGroup || bIsFirstPersonWorldSpaceRepresentation)
 		{
 			Owners = MoveTemp(InProxyDesc.ActorOwners);
 		}
@@ -604,12 +640,12 @@ FPrimitiveSceneProxy::FPrimitiveSceneProxy(const FPrimitiveSceneProxyDesc& InPro
 	// Setup the runtime virtual texture information
 	if (UseVirtualTexturing(GetScene().GetShaderPlatform()))
 	{
-		for (URuntimeVirtualTexture* VirtualTexture : InProxyDesc.GetRuntimeVirtualTextures())
+		for (URuntimeVirtualTexture* RuntimeVirtualTexture : InProxyDesc.GetRuntimeVirtualTextures())
 		{
-			if (VirtualTexture != nullptr)
+			if (RuntimeVirtualTexture != nullptr)
 			{
-				RuntimeVirtualTextures.Add(VirtualTexture);
-				RuntimeVirtualTextureMaterialTypes.AddUnique(VirtualTexture->GetMaterialType());
+				RuntimeVirtualTextures.Add(RuntimeVirtualTexture->GetUniqueID());
+				RuntimeVirtualTextureMaterialTypes.AddUnique(RuntimeVirtualTexture->GetMaterialType());
 			}
 		}
 	}
@@ -651,13 +687,10 @@ FPrimitiveSceneProxy::FPrimitiveSceneProxy(const FPrimitiveSceneProxyDesc& InPro
 		InProxyDesc.GetUsedMaterials(UsedMaterials);
 		for (const UMaterialInterface* MaterialInterface : UsedMaterials)
 		{
-			if (MaterialInterface)
+			if (MaterialInterface && MaterialInterface->IsUsingWorldPositionOffset_Concurrent(FeatureLevel))
 			{
-				if (MaterialInterface->GetRelevance_Concurrent(FeatureLevel).bUsesWorldPositionOffset)
-				{
-					bAnyMaterialHasWorldPositionOffset = true;
-					break;
-				}
+				bAnyMaterialHasWorldPositionOffset = true;
+				break;
 			}
 		}
 
@@ -696,13 +729,31 @@ FPrimitiveSceneProxy::FPrimitiveSceneProxy(const FPrimitiveSceneProxyDesc& InPro
 	}
 #endif
 
+	// FirstPerson primitives won't properly work with most shadow solutions, so just disable them here to give a smoother user experience out of the box.
+	// Such primitives are intended to be used in conjunction with FirstPersonWorldSpaceRepresentation primitives, which are used to cast shadow onto the scene.
+	// Self shadowing for FirstPerson primitives is solved with First Person Self Shadows, which are currently implemented with screen space ray marching.
+	// Note that bCastContactShadow and a few of the legacy shadow cast flags are not overridden here. This is intentional as there might be valid use cases for them in this context.
+	if (bIsFirstPerson)
+	{
+		bCastDynamicShadow = false;
+		bCastStaticShadow = false;
+		bCastVolumetricTranslucentShadow = false;
+		bCastFarShadow = false;
+	}
+	// FirstPersonWorldSpaceRepresentation primitives must have bOwnerNoSee=true and bCastHiddenShadow=false.
+	// This way, they are skipped by regular shadow rendering and can be picked up by the special first person
+	// shadow path in VSM. Raytraced shadows ignore these flags anyways, so this works for all cases.
+	else if (bIsFirstPersonWorldSpaceRepresentation)
+	{
+		bOwnerNoSee = true;
+		bCastHiddenShadow = false;
+	}
 }
 
-bool FPrimitiveSceneProxy::OnLevelAddedToWorld_RenderThread()
+void FPrimitiveSceneProxy::OnLevelAddedToWorld_RenderThread()
 {
 	check(bShouldNotifyOnWorldAddRemove);
 	SetForceHidden(false);
-	return false;
 }
 
 void FPrimitiveSceneProxy::OnLevelRemovedFromWorld_RenderThread()
@@ -790,7 +841,10 @@ void FPrimitiveSceneProxy::UpdateUniformBuffer(FRHICommandList& RHICmdList)
 		FPrimitiveUniformShaderParameters PrimitiveParams = Builder.Build();
 
 		check(UniformBuffer);
-		UniformBuffer.UpdateUniformBufferImmediate(RHICmdList, PrimitiveParams);
+		if (UniformBuffer.IsValid())
+		{
+			UniformBuffer.UpdateUniformBufferImmediate(RHICmdList, PrimitiveParams);
+		}
 	}
 }
 
@@ -849,7 +903,7 @@ void FPrimitiveSceneProxy::BuildUniformShaderParameters(FPrimitiveUniformShaderP
 			.VisibleInReflectionCaptures(IsVisibleInReflectionCaptures())
 			.VisibleInRealTimeSkyCaptures(IsVisibleInRealTimeSkyCaptures())
 			.VisibleInRayTracing(IsVisibleInRayTracing())
-			.VisibleInLumenScene(IsVisibleInLumenScene())
+			.VisibleInLumenScene(IsVisibleInLumenScene() || IsLandscapeNaniteProxy())
 			.VisibleInSceneCaptureOnly(IsVisibleInSceneCaptureOnly())
 			.HiddenInSceneCapture(IsHiddenInSceneCapture())
 			.ForceHidden(IsForceHidden())
@@ -861,7 +915,8 @@ void FPrimitiveSceneProxy::BuildUniformShaderParameters(FPrimitiveUniformShaderP
 			.RayTracingFarField(IsRayTracingFarField())
 			.RayTracingHasGroupId(GetRayTracingGroupId() != FPrimitiveSceneProxy::InvalidRayTracingGroupId)
 			.MeshPaintTextureDescriptor(GetMeshPaintTextureDescriptor())
-			.IsFirstPersonPrimitive(bIsFirstPerson);
+			.MaterialCacheTextureDescriptor(GetMaterialCacheTextureDescriptor())
+			.IsFirstPerson(IsFirstPerson());
 
 	if (PrimitiveSceneInfo != nullptr)
 	{
@@ -880,8 +935,9 @@ void FPrimitiveSceneProxy::BuildUniformShaderParameters(FPrimitiveUniformShaderP
 
 		uint32 NaniteResourceID = INDEX_NONE;
 		uint32 NaniteHierarchyOffset = INDEX_NONE;
+		uint32 NaniteAssemblyTransformOffset = INDEX_NONE;
 		uint32 NaniteImposterIndex = INDEX_NONE;
-		NaniteProxy->GetNaniteResourceInfo(NaniteResourceID, NaniteHierarchyOffset, NaniteImposterIndex);
+		NaniteProxy->GetNaniteResourceInfo(NaniteResourceID, NaniteHierarchyOffset, NaniteAssemblyTransformOffset, NaniteImposterIndex);
 		uint32 NaniteFilterFlags = uint32(NaniteProxy->GetFilterFlags());
 		uint32 NaniteRayTracingDataOffset = NaniteProxy->GetRayTracingDataOffset();
 		bool bReverseCulling = NaniteProxy->IsCullingReversedByComponent(); // needed because Nanite doesn't use raster state
@@ -890,6 +946,7 @@ void FPrimitiveSceneProxy::BuildUniformShaderParameters(FPrimitiveUniformShaderP
 		
 		Builder.NaniteResourceID(NaniteResourceID)
 			.NaniteHierarchyOffset(NaniteHierarchyOffset)
+			.NaniteAssemblyTransformOffset(NaniteAssemblyTransformOffset)
 			.NaniteImposterIndex(NaniteImposterIndex)
 			.NaniteFilterFlags(NaniteFilterFlags)
 			.NaniteRayTracingDataOffset(NaniteRayTracingDataOffset)
@@ -955,7 +1012,17 @@ void FPrimitiveSceneProxy::SetTransform(FRHICommandListBase& RHICmdList, const F
 void FPrimitiveSceneProxy::UpdateInstances_RenderThread(FRHICommandListBase& RHICmdList, const FBoxSphereBounds& InBounds, const FBoxSphereBounds& InLocalBounds, const FBoxSphereBounds& InStaticMeshBounds)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE_STR("FPrimitiveSceneProxy::UpdateInstances_RenderThread");
+	ensureMsgf(false, TEXT("Incorrect call to UpdateInstances_RenderThread, please update the code to call the correct version."));
+	// Update the cached bounds.
+	Bounds = InBounds;
+	LocalBounds = InLocalBounds;
 
+	bAlwaysHasVelocity = CVarVelocityForceOutput.GetValueOnAnyThread() ||  GetInstanceDataHeader().Flags.bHasPerInstanceDynamicData;
+}
+
+void FPrimitiveSceneProxy::UpdateInstances_RenderThread(FRHICommandListBase& RHICmdList, const FBoxSphereBounds& InBounds, const FBoxSphereBounds& InLocalBounds)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE_STR("FPrimitiveSceneProxy::UpdateInstances_RenderThread");
 	// Update the cached bounds.
 	Bounds = InBounds;
 	LocalBounds = InLocalBounds;
@@ -1024,6 +1091,11 @@ bool FPrimitiveSceneProxy::UseSingleSampleShadowFromStationaryLights() const
 bool FPrimitiveSceneProxy::IsInstanceDataGPUOnly() const
 {
 	return GetInstanceDataHeader().bInstanceDataIsGPUOnly;
+}
+
+bool FPrimitiveSceneProxy::UseEditorCompositing(const FSceneView* View) const
+{
+	return GIsEditor && bUseEditorCompositing && !View->bIsGameView;
 }
 
 #if ENABLE_DRAW_DEBUG
@@ -1140,6 +1212,26 @@ void FPrimitiveSceneProxy::SetCustomDepthEnabled_RenderThread(const bool bInRend
 }
 
 /**
+* Set the draw in game flag (RENDER THREAD)
+*
+* @param the new value
+*/
+void FPrimitiveSceneProxy::SetDrawnInGame_RenderThread(bool bInDrawInGame)
+{
+	check(IsInRenderingThread());
+	if (DrawInGame != bInDrawInGame)
+	{
+		DrawInGame = bInDrawInGame;
+
+		if (PrimitiveSceneInfo)
+		{
+			Scene->RequestUniformBufferUpdate(*PrimitiveSceneInfo);
+			Scene->RequestGPUSceneUpdate(*PrimitiveSceneInfo, EPrimitiveDirtyState::ChangedOther);	
+		}
+	}
+}
+
+/**
 * Set the custom depth stencil value
 *
 * @param the new value
@@ -1185,8 +1277,7 @@ void FPrimitiveSceneProxy::SetDrawDistance_RenderThread(float InMinDrawDistance,
 	MinDrawDistance = InMinDrawDistance;
 	MaxDrawDistance = InMaxDrawDistance > 0.0f ? InMaxDrawDistance : FLT_MAX;
 	// Modify max draw distance for main pass if we are using virtual texturing
-	const bool bUseVirtualTexture = RuntimeVirtualTextures.Num() > 0;
-	if (bUseVirtualTexture && InVirtualTextureMaxDrawDistance > 0.f)
+	if (WritesVirtualTexture() && InVirtualTextureMaxDrawDistance > 0.f)
 	{
 		MaxDrawDistance = FMath::Min(MaxDrawDistance, InVirtualTextureMaxDrawDistance);
 	}
@@ -1315,7 +1406,7 @@ void FPrimitiveSceneProxy::SetupInstanceSceneDataBuffers(const FInstanceSceneDat
 	InstanceSceneDataBuffersInternal = InInstanceSceneDataBuffers;
 }
 
-bool FPrimitiveSceneProxy::DrawInVirtualTextureOnly(bool bEditor) const
+bool FPrimitiveSceneProxy::DrawInRuntimeVirtualTextureOnly(bool bEditor) const
 {
 	if (bVirtualTextureMainPassDrawAlways)
 	{
@@ -1325,12 +1416,11 @@ bool FPrimitiveSceneProxy::DrawInVirtualTextureOnly(bool bEditor) const
 	{
 		return true;
 	}
-	// Conditional path tests the flags stored on scene virtual texture.
-	uint8 bHideMaskEditor, bHideMaskGame;
-	Scene->GetRuntimeVirtualTextureHidePrimitiveMask(bHideMaskEditor, bHideMaskGame);
-	const uint8 bHideMask = bEditor ? bHideMaskEditor : bHideMaskGame;
-	const uint8 RuntimeVirtualTextureMask = GetPrimitiveSceneInfo()->GetRuntimeVirtualTextureFlags().RuntimeVirtualTextureMask;
-	return (RuntimeVirtualTextureMask & bHideMask) != 0;
+	// Conditional path tests against the collected flags from all runtime virtual textures in the scene.
+ 	uint8 bHideMaskEditor, bHideMaskGame;
+ 	Scene->GetRuntimeVirtualTextureHidePrimitiveMask(bHideMaskEditor, bHideMaskGame);
+ 	const uint8 bHideMask = bEditor ? bHideMaskEditor : bHideMaskGame;
+ 	return bHideMask != 0;
 }
 
 void FPrimitiveSceneProxy::EnableGPUSceneSupportFlags()
@@ -1480,6 +1570,13 @@ void FPrimitiveSceneProxy::SetEvaluateWorldPositionOffset_GameThread(bool bEvalu
 	});
 }
 
+ESceneDepthPriorityGroup FPrimitiveSceneProxy::GetDepthPriorityGroup(const FSceneView* View) const
+{
+	return (bUseViewOwnerDepthPriorityGroup && IsOwnedBy(View->ViewActor)) ?
+		(ESceneDepthPriorityGroup)ViewOwnerDepthPriorityGroup :
+		(ESceneDepthPriorityGroup)StaticDepthPriorityGroup;
+}
+
 void FPrimitiveSceneProxy::SetCollisionEnabled_GameThread(const bool bNewEnabled)
 {
 	check(IsInGameThread());
@@ -1544,7 +1641,7 @@ bool FPrimitiveSceneProxy::IsShown(const FSceneView* View) const
 			return false;
 		}
 
-		if (DrawInVirtualTextureOnly(true) && !View->bIsVirtualTexture && !View->Family->EngineShowFlags.VirtualTexturePrimitives && !IsSelected())
+		if (DrawInRuntimeVirtualTextureOnly(true) && !View->bIsVirtualTexture && !View->Family->EngineShowFlags.VirtualTexturePrimitives && !IsSelected())
 		{
 			return false;
 		}
@@ -1562,12 +1659,12 @@ bool FPrimitiveSceneProxy::IsShown(const FSceneView* View) const
 			return false;
 		}
 
-		if (DrawInVirtualTextureOnly(false) && !View->bIsVirtualTexture)
+		if (DrawInRuntimeVirtualTextureOnly(false) && !View->bIsVirtualTexture)
 		{
 			return false;
 		}
 
-		const bool bOwnersContain = !Owners.IsEmpty() && Owners.Contains(View->ViewActor);
+		const bool bOwnersContain = View->ViewActor.IsPartOf(Owners);
 		if (bOnlyOwnerSee && !bOwnersContain)
 		{
 			return false;
@@ -1644,14 +1741,14 @@ bool FPrimitiveSceneProxy::IsShadowCast(const FSceneView* View) const
 			return false;
 		}
 
-		if (DrawInVirtualTextureOnly(View->Family->EngineShowFlags.Editor) && !View->bIsVirtualTexture)
+		if (DrawInRuntimeVirtualTextureOnly(View->Family->EngineShowFlags.Editor) && !View->bIsVirtualTexture)
 		{
 			return false;
 		}
 
 		// In the OwnerSee cases, we still want to respect hidden shadows...
 		// This assumes that bCastHiddenShadow trumps the owner see flags.
-		const bool bOwnersContain = Owners.Contains(View->ViewActor);
+		const bool bOwnersContain = View->ViewActor.IsPartOf(Owners);
 		if (bOnlyOwnerSee && !bOwnersContain)
 		{
 			return false;
@@ -1661,11 +1758,11 @@ bool FPrimitiveSceneProxy::IsShadowCast(const FSceneView* View) const
 		{
 			return false;
 		}
-	}
 
-	if (View->bIsSceneCapture && IsHiddenInSceneCapture())
-	{
-		return false;
+		if (View->bIsSceneCapture && IsHiddenInSceneCapture())
+		{
+			return false;
+		}
 	}
 
 	if (!View->bIsSceneCapture && IsVisibleInSceneCaptureOnly())
@@ -1682,11 +1779,13 @@ void FPrimitiveSceneProxy::UpdateVisibleInLumenScene()
 #if RHI_RAYTRACING
 	static const auto LumenUseHardwareRayTracingCVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.Lumen.HardwareRayTracing"));
 	static const auto LumenUseFarFieldCVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.LumenScene.FarField"));
+	static const auto LumenUseFarFieldOcclusionOnlyCVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.LumenScene.FarField.OcclusionOnly"));
 	bLumenUsesHardwareRayTracing = IsRayTracingEnabled()
 		&& (GRHISupportsRayTracingShaders || GRHISupportsInlineRayTracing)
 		&& LumenUseHardwareRayTracingCVar->GetValueOnAnyThread() != 0;
 #endif
 
+	bool bAffectsLumen = AffectsDynamicIndirectLighting();
 	bool bCanBeTraced = false;
 	if (bLumenUsesHardwareRayTracing)
 	{
@@ -1697,6 +1796,11 @@ void FPrimitiveSceneProxy::UpdateVisibleInLumenScene()
 				|| (IsRayTracingFarField() && LumenUseFarFieldCVar->GetValueOnAnyThread() != 0))
 			{
 				bCanBeTraced = true;
+			}
+
+			if (IsRayTracingFarField() && LumenUseFarFieldOcclusionOnlyCVar->GetValueOnAnyThread() != 0)
+			{
+				bAffectsLumen = false;
 			}
 		}
 #endif
@@ -1712,7 +1816,6 @@ void FPrimitiveSceneProxy::UpdateVisibleInLumenScene()
 		}
 	}
 
-	const bool bAffectsLumen = AffectsDynamicIndirectLighting();
 	bVisibleInLumenScene = bAffectsLumen && bCanBeTraced;
 }
 
@@ -1862,6 +1965,11 @@ ERayTracingPrimitiveFlags FPrimitiveSceneProxy::GetCachedRayTracingInstance(FRay
 		return ERayTracingPrimitiveFlags::UnsupportedProxyType;
 	}
 
+	if (!HasRayTracingRepresentation())
+	{
+		return ERayTracingPrimitiveFlags::Exclude;
+	}
+
 	if (!(IsVisibleInRayTracing() && ShouldRenderInMainPass() && (IsDrawnInGame() || AffectsIndirectLightingWhileHidden() || CastsHiddenShadow())) && !IsRayTracingFarField())
 	{
 		return ERayTracingPrimitiveFlags::Exclude;
@@ -1885,6 +1993,12 @@ ERayTracingPrimitiveFlags FPrimitiveSceneProxy::GetCachedRayTracingInstance(FRay
 
 	if (bIsLandscapeGrass && RayTracingLandscapeGrassCVar && RayTracingLandscapeGrassCVar->GetValueOnRenderThread() <= 0)
 	{
+		return ERayTracingPrimitiveFlags::Exclude;
+	}
+
+	if (IsFirstPerson())
+	{
+		// First person primitives are currently not supported in raytracing as this kind of geometry only makes sense from the camera's point of view.
 		return ERayTracingPrimitiveFlags::Exclude;
 	}
 

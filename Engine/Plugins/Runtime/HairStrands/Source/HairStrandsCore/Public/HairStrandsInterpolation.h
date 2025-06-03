@@ -10,14 +10,6 @@
 #include "HairStrandsInterface.h"
 #include "GroomResources.h"
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_3
-#include "CoreMinimal.h"
-#include "UObject/ObjectMacros.h"
-#include "Engine/EngineTypes.h"
-#include "RenderGraphResources.h"
-#include "Shader.h"
-#include "GroomDesc.h"
-#endif
 
 class FGlobalShaderMap;
 class FRDGBuilder;
@@ -85,6 +77,7 @@ void AddGroomCacheUpdatePass(
 	uint32 CurveCount,
 	float InterpolationFactor,
 	float InMaxHairRadius,
+	bool bAllowAddedControlPoint,
 	FGroomCacheResources CacheResources0,
 	FGroomCacheResources CacheResources1,
 	FRDGBufferSRVRef InRestPositionBuffer,
@@ -240,4 +233,5 @@ void AddHairCardsDeformationPass(
 	const FShaderPrintData* ShaderPrintData,
 	FHairGroupInstance* Instance,
 	const int32 HairLODIndex,
-	const int32 MeshLODIndex);
+	const int32 MeshLODIndex,
+	ERHIPipeline CardPositionExternalAccessPipeline);

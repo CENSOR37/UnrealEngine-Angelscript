@@ -118,7 +118,6 @@
 #include "Widgets/SBoxPanel.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "Async/Async.h"
-#include "StudioAnalytics.h"
 #include "UObject/SoftObjectPath.h"
 #include "IAssetViewport.h"
 #include "IPIEAuthorizer.h"
@@ -341,6 +340,19 @@ void UEditorEngine::EndPlayMap()
 			{
 				TeardownPlaySession(ThisContext);
 
+				// Destroy the PendingNetGame netdriver if it never finished connecting.
+				if (ThisContext.PendingNetGame && ThisContext.PendingNetGame->NetDriver)
+				{
+					if (ThisContext.PendingNetGame->NetDriver->ServerConnection)
+					{
+						CancelPending(ThisContext);
+					}
+					else
+					{
+						DestroyNamedNetDriver(ThisContext.PendingNetGame, ThisContext.PendingNetGame->NetDriver->NetDriverName);
+					}
+				}
+
 				ShutdownWorldNetDriver(ThisContext.World());
 			}
 
@@ -348,12 +360,17 @@ void UEditorEngine::EndPlayMap()
 			FName OnlineIdentifier = UOnlineEngineInterface::Get()->GetOnlineIdentifier(ThisContext);
 			if (UOnlineEngineInterface::Get()->DoesInstanceExist(OnlineIdentifier))
 			{
-				// Stop ticking and clean up, but do not destroy as we may be in a failed online delegate
-				UOnlineEngineInterface::Get()->ShutdownOnlineSubsystem(OnlineIdentifier);
 				OnlineIdentifiers.Add(OnlineIdentifier);
 			}
-		
-			// Remove world list after online has shutdown in case any async actions require the world context
+		}
+	}
+
+	// Only remove from list after all PIE worlds have been torn down, to prevent callbacks from trying to access removed worldcontexts
+	for (int32 WorldIdx = WorldList.Num() - 1; WorldIdx >= 0; --WorldIdx)
+	{
+		FWorldContext& ThisContext = WorldList[WorldIdx];
+		if (ThisContext.WorldType == EWorldType::PIE)
+		{
 			WorldList.RemoveAt(WorldIdx);
 		}
 	}
@@ -455,6 +472,7 @@ void UEditorEngine::EndPlayMap()
 			Object->MarkAsGarbage();
 		};
 		ForEachObjectWithOuter(*It, MarkObjectPendingKill, true, RF_NoFlags, EInternalObjectFlags::Garbage);
+		It->MarkAsGarbage();
 	}
 
 	// Flush any render commands and released accessed UTextures and materials to give them a chance to be collected.
@@ -493,6 +511,14 @@ void UEditorEngine::EndPlayMap()
 			{
 				LeakedObjectsSet.Add(ObjectPackage);
 			}
+		}
+	}
+
+	for (TObjectIterator<UGameInstance> It; It; ++It)
+	{
+		if (It->HasAnyInternalFlags(EInternalObjectFlags::Garbage))
+		{
+			LeakedObjectsSet.Add(*It);
 		}
 	}
 
@@ -676,6 +702,8 @@ void UEditorEngine::CleanupPIEOnlineSessions(TArray<FName> OnlineIdentifiers)
 {
 	for (FName& OnlineIdentifier : OnlineIdentifiers)
 	{
+		UOnlineEngineInterface::Get()->ShutdownOnlineSubsystem(OnlineIdentifier);
+
 		UE_LOG(LogPlayLevel, Display, TEXT("Destroying online subsystem %s"), *OnlineIdentifier.ToString());
 		UOnlineEngineInterface::Get()->DestroyOnlineSubsystem(OnlineIdentifier);
 	}
@@ -2111,6 +2139,7 @@ void UEditorEngine::ToggleBetweenPIEandSIE( bool bNewSession )
 				FVector ViewLocation;
 				FRotator ViewRotation;
 				SlatePlayInEditorSession.EditorPlayer.Get()->PlayerController->GetPlayerViewPoint( ViewLocation, ViewRotation );
+				ViewRotation.Roll = 0.0; // Clear roll since editor camera controls has no way to adjust roll
 				EditorViewportClient.SetViewLocation( ViewLocation );
 
 				if( EditorViewportClient.IsPerspective() )
@@ -2679,7 +2708,7 @@ void UEditorEngine::StartPlayInEditorSession(FRequestPlaySessionParams& InReques
 
 		FFormatNamedArguments Arguments;
 		Arguments.Add(TEXT("Package"), FText::FromString(FPackageName::GetLongPackageAssetName(WorldPackageName)));
-		Arguments.Add(TEXT("TimeStamp"), FText::AsDateTime(FDateTime::Now()));
+		Arguments.Add(TEXT("TimeStamp"), FText::AsDateTime(FDateTime::UtcNow()));
 
 		FText PIESessionLabel = InRequestParams.WorldType == EPlaySessionWorldType::SimulateInEditor ?
 			FText::Format(LOCTEXT("SIESessionLabel", "SIE session: {Package} ({TimeStamp})"), Arguments) :

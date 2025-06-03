@@ -99,8 +99,11 @@ public:
 	/* Hide parents on filter */
 	TSharedPtr< FUICommandInfo > HideParentsWhenFiltering;
 
-	/* Show short names */
-	TSharedPtr< FUICommandInfo > ShowShortNames;
+	/* Arrange the controls by modules in a modular rig */
+	TSharedPtr< FUICommandInfo > ArrangeByModules;
+
+	/* Flatten the modules in a modular rig */
+	TSharedPtr< FUICommandInfo > FlattenModules;
 
 	/* Show imported bones */
 	TSharedPtr< FUICommandInfo > ShowImportedBones;
@@ -114,14 +117,14 @@ public:
 	/* Show spaces */
 	TSharedPtr< FUICommandInfo > ShowNulls;
 
-	/* Show physics */
-	TSharedPtr< FUICommandInfo > ShowPhysics;
-
 	/* Show references */
 	TSharedPtr< FUICommandInfo > ShowReferences;
 
 	/* Show sockets */
 	TSharedPtr< FUICommandInfo > ShowSockets;
+
+	/* Show components */
+	TSharedPtr< FUICommandInfo > ShowComponents;
 
 	/** Toggle Shape Transform Edit*/
 	TSharedPtr< FUICommandInfo > ToggleControlShapeTransformEdit;
@@ -131,6 +134,9 @@ public:
 
 	/** Whether to tint the icons with the element color */
 	TSharedPtr< FUICommandInfo > ShowIconColors;
+
+	/* Scroll to selection when it changes */
+	TSharedPtr< FUICommandInfo > FocusOnSelection;
 
 	/**
 	 * Initialize commands

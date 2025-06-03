@@ -9,6 +9,7 @@ namespace UnrealBuildTool.Rules
 			PrivateDependencyModuleNames.AddRange(new string[] 
 			{
 				"StateTreeEditorModule",
+				"PropertyBindingUtils",
 				"RigVM",
 				"RigVMDeveloper"
 			});
@@ -25,7 +26,8 @@ namespace UnrealBuildTool.Rules
 					"AnimNext",
 					"AnimNextUncookedOnly",
 					"AnimNextStateTree",
-					"AnimNextAnimGraph"
+					"AnimNextAnimGraph",
+					"AnimNextAnimGraphUncookedOnly"
 				}
 			);
 		}

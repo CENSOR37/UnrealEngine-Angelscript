@@ -8,7 +8,12 @@
 #include "PCGPin.h"
 #include "Data/PCGPointData.h"
 #include "Elements/Metadata/PCGMetadataElementCommon.h"
+#include "Helpers/PCGPropertyHelpers.h"
+#include "Helpers/PCGSettingsHelpers.h"
+#include "Metadata/PCGMetadataTypesConstantStruct.h"
 #include "Metadata/Accessors/PCGAttributeAccessorHelpers.h"
+
+#include "Serialization/ArchiveCrc32.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PCGMetadataOpElementBase)
 
@@ -24,12 +29,29 @@ namespace PCGMetadataBase
 	TAutoConsoleVariable<int> CVarMetadataOperationChunkSize(
 		TEXT("pcg.MetadataOperationChunkSize"),
 		256,
-		TEXT("Metadata operations chunk size."));	
-	
+		TEXT("Metadata operations chunk size."));
+
 	TAutoConsoleVariable<bool> CVarMetadataOperationReserveValues(
 		TEXT("pcg.MetadataOperationReserveValues"),
 		true,
 		TEXT("Metadata operations reserve values."));
+
+	namespace Helpers
+	{
+		FName GetInputSourceName(const int32 Index)
+		{
+			static const TStaticArray<FName, UPCGMetadataSettingsBase::MaxNumberOfInputs> InputSourceNames = {TEXT("InputSource1"), TEXT("InputSource2"), TEXT("InputSource3"), TEXT("InputSource4")};
+			const bool bValidIndex = Index > INDEX_NONE && Index < InputSourceNames.Num();
+			return ensure(bValidIndex) ? InputSourceNames[Index] : NAME_None;
+		}
+
+		FName GetDefaultValuePropertyName(const int32 Index)
+		{
+			static const TStaticArray<FName, UPCGMetadataSettingsBase::MaxNumberOfInputs> InputDefaultValuePropertyNames = {TEXT("DefaultValue1"), TEXT("DefaultValue2"), TEXT("DefaultValue3"), TEXT("DefaultValue4")};
+			const bool bValidIndex = Index > INDEX_NONE && Index < InputDefaultValuePropertyNames.Num();
+			return ensure(bValidIndex) ? InputDefaultValuePropertyNames[Index] : NAME_None;
+		}
+	}
 }
 
 void UPCGMetadataSettingsBase::PostLoad()
@@ -47,10 +69,11 @@ void UPCGMetadataSettingsBase::PostLoad()
 
 EPCGDataType UPCGMetadataSettingsBase::GetInputPinType(uint32 Index) const
 {
-	const EPCGDataType FirstPinTypeUnion = GetTypeUnionOfIncidentEdges(GetInputPinLabel(Index));
+	const FName PinLabel = GetInputPinLabel(Index);
+	const EPCGDataType FirstPinTypeUnion = GetTypeUnionOfIncidentEdges(PinLabel);
 
-	// If the pin is not connected but support default value, treat it as a param
-	if (FirstPinTypeUnion == EPCGDataType::None && DoesInputSupportDefaultValue(Index))
+	// If the pin is not connected but supports default values, treat it as a param
+	if (FirstPinTypeUnion == EPCGDataType::None && IsPinDefaultValueActivated(PinLabel))
 	{
 		return EPCGDataType::Param;
 	}
@@ -74,7 +97,7 @@ TArray<FName> UPCGMetadataSettingsBase::GetOutputDataFromPinOptions() const
 	return AllOptions;
 }
 
-uint32 UPCGMetadataSettingsBase::GetInputPinIndex(FName InPinLabel) const
+uint32 UPCGMetadataSettingsBase::GetInputPinIndex(const FName InPinLabel) const
 {
 	if (InPinLabel != PCGMetadataSettingsBaseConstants::DefaultOutputDataFromPinName)
 	{
@@ -88,6 +111,30 @@ uint32 UPCGMetadataSettingsBase::GetInputPinIndex(FName InPinLabel) const
 	}
 
 	return static_cast<uint32>(INDEX_NONE);
+}
+
+bool UPCGMetadataSettingsBase::IsPinDefaultValueEnabled(const FName PinLabel) const
+{
+	return DefaultValuesAreEnabled() && (GetInputPinIndex(PinLabel) != INDEX_NONE) && PCGMetadataHelpers::MetadataTypeSupportsDefaultValues(GetPinDefaultValueType(PinLabel));
+}
+
+bool UPCGMetadataSettingsBase::IsPinDefaultValueActivated(const FName PinLabel) const
+{
+	if (!IsPinDefaultValueEnabled(PinLabel))
+	{
+		return false;
+	}
+
+	const uint32 PinIndex = GetInputPinIndex(PinLabel);
+	if (PinIndex != static_cast<uint32>(INDEX_NONE))
+	{
+		const FName PropertyName = PCGMetadataBase::Helpers::GetDefaultValuePropertyName(PinIndex);
+		return DefaultValues.IsPropertyActivated(PropertyName);
+	}
+	else
+	{
+		return false;
+	}
 }
 
 uint32 UPCGMetadataSettingsBase::GetInputPinToForward() const
@@ -109,6 +156,9 @@ uint32 UPCGMetadataSettingsBase::GetInputPinToForward() const
 		}
 		else
 		{
+			// Implementation note: here we use the pin type scope helper so that all type queries are cached in the scope of this call.
+			PCGSettingsHelpers::FPinTypeScopeHelper PinTypeHelper;
+
 			for (uint32 InputPinIndex = 0; InputPinIndex < OperandNum; ++InputPinIndex)
 			{
 				const EPCGDataType PinType = GetInputPinType(InputPinIndex);
@@ -123,6 +173,25 @@ uint32 UPCGMetadataSettingsBase::GetInputPinToForward() const
 	}
 
 	return InputPinToForward;
+}
+
+const UPCGParamData* UPCGMetadataSettingsBase::CreateDefaultValueParamData(FPCGContext* Context, const FName PinLabel) const
+{
+	const FName PropertyName = PCGMetadataBase::Helpers::GetDefaultValuePropertyName(GetInputPinIndex(PinLabel));
+
+	const UPCGParamData* Data = DefaultValues.CreateParamData(Context, PropertyName);
+
+	// Default Value Container did not have a value. Try getting the node's 'reset' default value.
+	if (!Data)
+	{
+		const TObjectPtr<UPCGParamData> NewParamData = FPCGContext::NewObject_AnyThread<UPCGParamData>(Context);
+		if (CreateInitialDefaultValueAttribute(PinLabel, NewParamData->Metadata))
+		{
+			Data = NewParamData;
+		}
+	}
+
+	return Data;
 }
 
 EPCGDataType UPCGMetadataSettingsBase::GetCurrentPinTypes(const UPCGPin* InPin) const
@@ -153,12 +222,10 @@ void UPCGMetadataSettingsBase::PostEditChangeProperty(FPropertyChangedEvent& Pro
 
 bool UPCGMetadataSettingsBase::CanEditChange(const FProperty* InProperty) const
 {
-	if (!Super::CanEditChange(InProperty))
-	{
-		return false;
-	}
-
-	return InProperty && ((InProperty->GetFName() != GET_MEMBER_NAME_CHECKED(UPCGMetadataSettingsBase, OutputDataFromPin)) || (GetOperandNum() != 1));
+	return InProperty
+		&& Super::CanEditChange(InProperty)
+		&& CanEditInputSource(InProperty, GetOperandNum())
+		&& ((InProperty->GetFName() != GET_MEMBER_NAME_CHECKED(UPCGMetadataSettingsBase, OutputDataFromPin)) || (GetOperandNum() != 1));
 }
 
 bool UPCGMetadataSettingsBase::GetPinExtraIcon(const UPCGPin* InPin, FName& OutExtraIcon, FText& OutTooltip) const
@@ -204,11 +271,150 @@ void UPCGMetadataSettingsBase::ApplyDeprecation(UPCGNode* InOutNode)
 
 	Super::ApplyDeprecation(InOutNode);
 }
+
+void UPCGMetadataSettingsBase::SetPinDefaultValue(const FName PinLabel, const FString& DefaultValue, const bool bCreateIfNeeded)
+{
+	const FName PropertyName = PCGMetadataBase::Helpers::GetDefaultValuePropertyName(GetInputPinIndex(PinLabel));
+	if (PropertyName != NAME_None)
+	{
+		Modify();
+
+		if (!DefaultValues.FindProperty(PropertyName) && bCreateIfNeeded)
+		{
+			const EPCGMetadataTypes Type = GetPinInitialDefaultValueType(PinLabel);
+			DefaultValues.CreateNewProperty(PropertyName, Type);
+		}
+
+		if (DefaultValues.SetPropertyValueFromString(PropertyName, DefaultValue))
+		{
+			OnSettingsChangedDelegate.Broadcast(this, EPCGChangeType::Node | EPCGChangeType::Edge);
+		}
+	}
+}
+
+void UPCGMetadataSettingsBase::ConvertPinDefaultValueMetadataType(const FName PinLabel, const EPCGMetadataTypes DataType)
+{
+	if (ensure(IsPinDefaultValueActivated(PinLabel)))
+	{
+		const FName PropertyName = PCGMetadataBase::Helpers::GetDefaultValuePropertyName(GetInputPinIndex(PinLabel));
+		if (PropertyName != NAME_None && IsPinDefaultValueMetadataTypeValid(PinLabel, DataType))
+		{
+			Modify();
+			DefaultValues.ConvertPropertyType(PropertyName, DataType);
+			OnSettingsChangedDelegate.Broadcast(this, EPCGChangeType::Node | EPCGChangeType::Edge);
+		}
+	}
+}
+
+void UPCGMetadataSettingsBase::SetPinDefaultValueIsActivated(const FName PinLabel, const bool bIsActivated, const bool bDirtySettings)
+{
+	if (ensure(IsPinDefaultValueEnabled(PinLabel)))
+	{
+		if (bDirtySettings)
+		{
+			Modify();
+		}
+
+		const FName PropertyName = PCGMetadataBase::Helpers::GetDefaultValuePropertyName(GetInputPinIndex(PinLabel));
+		const bool bPropertyChanged = DefaultValues.SetPropertyActivated(PropertyName, bIsActivated);
+		if (bPropertyChanged && bDirtySettings)
+		{
+			OnSettingsChangedDelegate.Broadcast(this, EPCGChangeType::Node | EPCGChangeType::Edge);
+		}
+	}
+}
 #endif // WITH_EDITOR
 
 bool UPCGMetadataSettingsBase::DoesPinSupportPassThrough(UPCGPin* InPin) const
 {
 	return InPin && !InPin->IsOutputPin() && GetInputPinIndex(InPin->Properties.Label) == GetInputPinToForward();
+}
+
+EPCGMetadataTypes UPCGMetadataSettingsBase::GetPinDefaultValueType(const FName PinLabel) const
+{
+	const FName PropertyName = PCGMetadataBase::Helpers::GetDefaultValuePropertyName(GetInputPinIndex(PinLabel));
+	if (PropertyName != NAME_None)
+	{
+		if (DefaultValues.FindProperty(PropertyName))
+		{
+			return DefaultValues.GetCurrentPropertyType(PropertyName);
+		}
+		else
+		{
+			return GetPinInitialDefaultValueType(PinLabel);
+		}
+	}
+
+	return EPCGMetadataTypes::Unknown;
+}
+
+bool UPCGMetadataSettingsBase::IsPinDefaultValueMetadataTypeValid(const FName PinLabel, EPCGMetadataTypes DataType) const
+{
+	bool bHasSpecialRequirement;
+	return IsSupportedInputType(static_cast<uint16>(DataType), GetInputPinIndex(PinLabel), bHasSpecialRequirement);
+}
+
+#if WITH_EDITOR
+void UPCGMetadataSettingsBase::ResetDefaultValues()
+{
+	DefaultValues.Reset();
+	OnSettingsChangedDelegate.Broadcast(this, EPCGChangeType::Settings | EPCGChangeType::Edge);
+}
+
+FString UPCGMetadataSettingsBase::GetPinDefaultValueAsString(const FName PinLabel) const
+{
+	if (ensure(IsPinDefaultValueActivated(PinLabel)))
+	{
+		const FName PropertyName = PCGMetadataBase::Helpers::GetDefaultValuePropertyName(GetInputPinIndex(PinLabel));
+		if (PropertyName != NAME_None)
+		{
+			if (DefaultValues.FindProperty(PropertyName))
+			{
+				return DefaultValues.GetPropertyValueAsString(PropertyName);
+			}
+			else
+			{
+				return GetPinInitialDefaultValueString(PinLabel);
+			}
+		}
+	}
+
+	return FString();
+}
+
+void UPCGMetadataSettingsBase::ResetDefaultValue(const FName PinLabel)
+{
+	const FName PropertyName = PCGMetadataBase::Helpers::GetDefaultValuePropertyName(GetInputPinIndex(PinLabel));
+	if (PropertyName != NAME_None && DefaultValues.FindProperty(PropertyName))
+	{
+		Modify();
+		const EPCGMetadataTypes CurrentType = DefaultValues.GetCurrentPropertyType(PropertyName);
+		DefaultValues.RemoveProperty(PropertyName);
+		DefaultValues.CreateNewProperty(PropertyName, CurrentType);
+	}
+}
+#endif // WITH_EDITOR
+
+EPCGMetadataTypes UPCGMetadataSettingsBase::GetPinInitialDefaultValueType(const FName PinLabel) const
+{
+	// All overrides should exist for clarity and robustness.
+#if WITH_EDITOR
+	ensure(false);
+	PCGLog::LogErrorOnGraph(FText::Format(LOCTEXT("GetPinInitialDefaultValueTypeNotOverridden", "GetPinInitialDefaultValueType not overridden by node: {0}"), FText::FromName(GetDefaultNodeName())));
+#endif // WITH_EDITOR
+
+	return EPCGMetadataTypes::Unknown;
+}
+
+bool UPCGMetadataSettingsBase::IsInputPinRequiredByExecution(const UPCGPin* InPin) const
+{
+	// If the default value is not activated, or the pin is connected, it becomes required.
+	return InPin && (!IsPinDefaultValueActivated(InPin->Properties.Label) || InPin->IsConnected());
+}
+
+void UPCGMetadataSettingsBase::AddDefaultValuesToCrc(FArchiveCrc32& Crc32) const
+{
+	const_cast<FPCGDefaultValueContainer&>(DefaultValues).SerializeCrc(Crc32);
 }
 
 TArray<FPCGPinProperties> UPCGMetadataSettingsBase::InputPinProperties() const
@@ -222,7 +428,7 @@ TArray<FPCGPinProperties> UPCGMetadataSettingsBase::InputPinProperties() const
 		{
 			FPCGPinProperties& PinProperty = PinProperties.Emplace_GetRef(PinLabel, EPCGDataType::Any);
 
-			const bool bSupportDefaultValue = DoesInputSupportDefaultValue(InputPinIndex);
+			const bool bSupportDefaultValue = DefaultValuesAreEnabled() && IsPinDefaultValueEnabled(PinLabel);
 			if (!bSupportDefaultValue)
 			{
 				PinProperty.SetRequiredPin();
@@ -253,7 +459,10 @@ TArray<FPCGPinProperties> UPCGMetadataSettingsBase::InputPinProperties() const
 
 			if (bSupportDefaultValue)
 			{
-				AllTooltips.Add(FText::Format(LOCTEXT("PinTooltipDefaultValue", "Pin is optional, will use default value if not connected ({0})"), FText::FromString(GetDefaultValueString(InputPinIndex))));
+				EPCGMetadataTypes TypeValue = GetPinDefaultValueType(PinLabel);
+				const UEnum* TypeEnum = StaticEnum<EPCGMetadataTypes>();
+				const FText TypeString = TypeEnum ? TypeEnum->GetDisplayNameTextByValue(static_cast<int64>(TypeValue)) : FText();
+				AllTooltips.Add(FText::Format(LOCTEXT("PinTooltipDefaultValue", "Pin is using default value of type: {0}"), TypeString));
 			}
 
 			if (!AllTooltips.IsEmpty())
@@ -283,10 +492,30 @@ TArray<FPCGPinProperties> UPCGMetadataSettingsBase::OutputPinProperties() const
 	return PinProperties;
 }
 
+#if WITH_EDITOR
+bool UPCGMetadataSettingsBase::CanEditInputSource(const FProperty* InProperty, const int32 NumSources) const
+{
+	check(InProperty && NumSources <= MaxNumberOfInputs);
+
+	for (int32 SourceIndex = 0; SourceIndex < NumSources; ++SourceIndex)
+	{
+		if (InProperty->GetFName() == PCGMetadataBase::Helpers::GetInputSourceName(SourceIndex)
+			|| InProperty->GetFName() == TEXT("InputSource"))
+		{
+			if (const UPCGNode* Node = Cast<UPCGNode>(GetOuter()))
+			{
+				return !IsPinDefaultValueActivated(GetInputPinLabel(SourceIndex)) || Node->IsInputPinConnected(GetInputPinLabel(SourceIndex));
+			}
+		}
+	}
+
+	return true;
+}
+#endif // WITH_EDITOR
+
 void FPCGMetadataElementBase::PassthroughInput(FPCGContext* Context, TArray<FPCGTaggedData>& Outputs, const int32 Index) const
 {
 	check(Context);
-
 	const UPCGMetadataSettingsBase* Settings = Context->GetInputSettings<UPCGMetadataSettingsBase>();
 	check(Settings);
 
@@ -314,9 +543,9 @@ namespace PCGMetadataOpPrivate
 	using ContextType = FPCGMetadataElementBase::ContextType;
 	using ExecStateType = FPCGMetadataElementBase::ExecStateType;
 
-	void CreateAccessor(const UPCGMetadataSettingsBase* Settings, const FPCGTaggedData& InputData, PCGMetadataOps::FOperationData& OperationData, const int32 Index)
+	void CreateAccessor(const FPCGAttributePropertyInputSelector& Selector, const FPCGTaggedData& InputData, PCGMetadataOps::FOperationData& OperationData, const int32 Index)
 	{
-		OperationData.InputSources[Index] = Settings->GetInputSource(Index).CopyAndFixLast(InputData.Data);
+		OperationData.InputSources[Index] = Selector.CopyAndFixLast(InputData.Data);
 		const FPCGAttributePropertyInputSelector& InputSource = OperationData.InputSources[Index];
 
 		OperationData.InputAccessors[Index] = PCGAttributeAccessorHelpers::CreateConstAccessor(InputData.Data, InputSource);
@@ -407,7 +636,7 @@ bool FPCGMetadataElementBase::PrepareDataInternal(FPCGContext* Context) const
 	const TArray<FPCGTaggedData> PrimaryInputs = Context->InputData.GetInputsByPin(PrimaryPinLabel);
 
 	// There are no inputs on the primary pin, so pass-through inputs if the primary pin is required
-	if (Settings->IsPrimaryInputPinRequired() && PrimaryInputs.IsEmpty())
+	if (!Settings->IsPinDefaultValueActivated(PrimaryPinLabel) && PrimaryInputs.IsEmpty())
 	{
 		return true;
 	}
@@ -421,7 +650,7 @@ bool FPCGMetadataElementBase::PrepareDataInternal(FPCGContext* Context) const
 		{
 			const int32 CurrentInputNum = Context->InputData.GetInputsByPin(Settings->GetInputPinLabel(i)).Num();
 
-			OperandInputNumMax = FMath::Max(OperandInputNumMax, CurrentInputNum);
+			OperandInputNumMax = FMath::Max(OperandInputNumMax, FMath::Max(1, CurrentInputNum));
 
 			// For the current input, no input (0) could be default value and we support N:1 and 1:N
 			if (CurrentInputNum > 1 && CurrentInputNum != OperandInputNumMax)
@@ -456,6 +685,7 @@ bool FPCGMetadataElementBase::PrepareDataInternal(FPCGContext* Context) const
 		auto NoOperation = [this, Context, IterationIndex, &Outputs]() { PassthroughInput(Context, Outputs, IterationIndex); return EPCGTimeSliceInitResult::NoOperation; };
 
 		const uint32 PrimaryPinIndex = Settings->GetInputPinToForward();
+		OutState.DefaultValueOverriddenPins.AddZeroed(OperandNum);
 
 		// Iterate over the inputs and validate
 		for (uint32 OperandPinIndex = 0; OperandPinIndex < OperandNum; ++OperandPinIndex)
@@ -465,12 +695,16 @@ bool FPCGMetadataElementBase::PrepareDataInternal(FPCGContext* Context) const
 			TArray<FPCGTaggedData> CurrentPinInputData = Context->InputData.GetInputsByPin(CurrentPinLabel);
 
 			// This only needs to be checked once
-			if (!bIsInputConnected && CurrentPinInputData.IsEmpty())
+			if (Settings->DefaultValuesAreEnabled() && !bIsInputConnected && CurrentPinInputData.IsEmpty() && Settings->IsPinDefaultValueActivated(CurrentPinLabel))
 			{
 				FPCGTaggedData& DefaultData = CurrentPinInputData.Emplace_GetRef();
 				DefaultData.Pin = CurrentPinLabel;
-				DefaultData.Data = Settings->CreateDefaultValueParam(Context, OperandPinIndex);
 
+				// @todo_pcg: Future optimizations/refactors - cache the param data on the settings, or use accessors on the default value struct, etc.
+				// Create from the Default Value Container if it exists
+				DefaultData.Data = Settings->CreateDefaultValueParamData(Context, CurrentPinLabel);
+
+				// Couldn't create a default value
 				if (!DefaultData.Data)
 				{
 					PCGE_LOG(Error, GraphAndLog, FText::Format(LOCTEXT("CantCreateDefaultValue", "Pin '{0}' supports default value but we could not create it."), FText::FromName(CurrentPinLabel)));
@@ -487,6 +721,8 @@ bool FPCGMetadataElementBase::PrepareDataInternal(FPCGContext* Context) const
 					{
 						DefaultParamMetadata->AddEntry();
 					}
+
+					OutState.DefaultValueOverriddenPins[OperandPinIndex] = true;
 				}
 			}
 
@@ -510,9 +746,9 @@ bool FPCGMetadataElementBase::PrepareDataInternal(FPCGContext* Context) const
 			InputTaggedData[OperandPinIndex] = CurrentPinInputData.Num() == 1 ? CurrentPinInputData[0] : MoveTemp(CurrentPinInputData[IterationIndex]);
 
 			// Check if we have any points
-			if (const UPCGPointData* PointInput = Cast<const UPCGPointData>(InputTaggedData[OperandPinIndex].Data))
+			if (const UPCGBasePointData* PointInput = Cast<const UPCGBasePointData>(InputTaggedData[OperandPinIndex].Data))
 			{
-				if (PointInput->GetPoints().IsEmpty())
+				if (PointInput->GetNumPoints() == 0)
 				{
 					// If we have no points, there is no operation
 					PCGE_LOG(Verbose, LogOnly, FText::Format(LOCTEXT("NoPointsForPin", "No points in point data provided on pin {0}"), FText::FromName(CurrentPinLabel)));
@@ -539,7 +775,9 @@ bool FPCGMetadataElementBase::PrepareDataInternal(FPCGContext* Context) const
 		const FPCGTaggedData& PrimaryPinData = InputTaggedData[PrimaryPinIndex];
 
 		// First create an accessor for the input to forward (it's our control data)
-		PCGMetadataOpPrivate::CreateAccessor(Settings, PrimaryPinData, OperationData, PrimaryPinIndex);
+		const FPCGAttributePropertyInputSelector PrimarySelector = !OutState.DefaultValueOverriddenPins[PrimaryPinIndex] ? Settings->GetInputSource(PrimaryPinIndex) : FPCGAttributePropertyInputSelector{};
+
+		PCGMetadataOpPrivate::CreateAccessor(PrimarySelector, PrimaryPinData, OperationData, PrimaryPinIndex);
 		if (!PCGMetadataOpPrivate::ValidateAccessor(Context, Settings, PrimaryPinData, OperationData, PrimaryPinIndex))
 		{
 			return EPCGTimeSliceInitResult::AbortExecution;
@@ -565,8 +803,9 @@ bool FPCGMetadataElementBase::PrepareDataInternal(FPCGContext* Context) const
 					return EPCGTimeSliceInitResult::AbortExecution;
 				}
 
-				PCGMetadataOpPrivate::CreateAccessor(Settings, InputTaggedData[Index], OperationData, Index);
+				const FPCGAttributePropertyInputSelector Selector = !OutState.DefaultValueOverriddenPins[Index] ? Settings->GetInputSource(Index) : FPCGAttributePropertyInputSelector{};
 
+				PCGMetadataOpPrivate::CreateAccessor(Selector, InputTaggedData[Index], OperationData, Index);
 				if (!PCGMetadataOpPrivate::ValidateAccessor(Context, Settings, InputTaggedData[Index], OperationData, Index))
 				{
 					return EPCGTimeSliceInitResult::AbortExecution;
@@ -652,9 +891,7 @@ bool FPCGMetadataElementBase::PrepareDataInternal(FPCGContext* Context) const
 
 			if (OutputTarget.IsBasicAttribute())
 			{
-				const FName OutputName = OutputTarget.GetName();
-
-				FPCGMetadataAttributeBase* OutputAttribute = PCGMetadataElementCommon::ClearOrCreateAttribute<AttributeType>(OutputData->MutableMetadata(), OutputName);
+				FPCGMetadataAttributeBase* OutputAttribute = PCGMetadataElementCommon::ClearOrCreateAttribute<AttributeType>(OutputData->MutableMetadata(), OutputTarget);
 				if (!OutputAttribute)
 				{
 					return false;
@@ -671,6 +908,14 @@ bool FPCGMetadataElementBase::PrepareDataInternal(FPCGContext* Context) const
 			if (OperationData.OutputAccessors[OutputIndex]->IsReadOnly())
 			{
 				PCGE_LOG(Error, GraphAndLog, FText::Format(LOCTEXT("OutputAccessorIsReadOnly", "Attribute/Property '{0}' is read only."), OutputTarget.GetDisplayText()));
+				return false;
+			}
+
+			if (OperationData.OutputAccessors[OutputIndex]->IsAttribute()
+				&& OperationData.NumberOfElementsToProcess > 1
+				&& !OutputData->ConstMetadata()->MetadataDomainSupportsMultiEntries(OutputData->GetMetadataDomainIDFromSelector(OutputTarget)))
+			{
+				PCGE_LOG(Error, GraphAndLog, FText::Format(LOCTEXT("OutputAccessorIsNotSupportingMultiEntries", "Output attribute '{0}' is on a domain that doesn't support multi entries, but we try to process multiple elements ({1}). It's invalid."), OutputTarget.GetDisplayText(), OperationData.NumberOfElementsToProcess));
 				return false;
 			}
 
@@ -750,8 +995,39 @@ bool FPCGMetadataElementBase::ExecuteInternal(FPCGContext* Context) const
 			return true;
 		}
 
-		return DoOperation(IterState);
+		const bool bIsDone = DoOperation(IterState);
+		
+		if (bIsDone)
+		{
+			// Make sure the async state is reset, otherwise it means the metadata op is not taking into account time-slicing correctly
+			ensureMsgf(!Context->AsyncState.bStarted,
+				TEXT("Metadata operation has not finish processing the previous data and is starting a new processing.\n"
+				"Make sure that the DoOperation is returning true only when the async processing is done."));
+		}
+
+		return bIsDone;
 	});
+}
+
+void FPCGMetadataElementBase::GetDependenciesCrc(const FPCGGetDependenciesCrcParams& InParams, FPCGCrc& OutCrc) const
+{
+	FPCGCrc Crc;
+	IPCGElement::GetDependenciesCrc(InParams, Crc);
+
+	// Add the default values to the crc
+	if (const UPCGMetadataSettingsBase* Settings = Cast<UPCGMetadataSettingsBase>(InParams.Settings))
+	{
+		FArchiveCrc32 Crc32;
+		/*
+		 * Implementation note: In theory, the default value behind connected pins should not factor into the Crc, but in practice,
+		 * it makes the code more obscure for a gain that might not even be meaningful.
+		 */
+		Crc32.SetIsSaving(true);
+		Settings->AddDefaultValuesToCrc(Crc32);
+		Crc.Combine(Crc32.GetCrc());
+	}
+
+	OutCrc = Crc;
 }
 
 #undef LOCTEXT_NAMESPACE

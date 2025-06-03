@@ -3,6 +3,7 @@
 
 #include "Misc/Timecode.h"
 #include "ImagePixelData.h"
+#include "ImageWriteTask.h"
 #include "Containers/UnrealString.h"
 #include "Engine/Scene.h"
 #include "Engine/EngineTypes.h"
@@ -573,6 +574,11 @@ public:
 	/** The current time of this shot that we're on in root space (for the Graph version. Tracks sub-frames too.) */
 	FFrameTime CurrentTimeInRoot;
 
+	/** The initial time in the root space for this shot when we started evaluating. Only assigned in the Graph version of MRQ. Effectively the same as CurrentTimeInRoot, but is immutable during the shot. */
+	FFrameTime InitialTimeInRoot;
+	/** The initial time in the shot time space for this shot when we started evaluating. Only assigned in the Graph version of MRQ. Effectively the same as CurrentTimeInRoot * OuterToInnerTransform, but is immutable during the shot. */
+	FFrameTime InitialTimeInShot;
+
 	/** Converts from the outermost space into the innermost space. Only works with linear transforms. */
 	FMovieSceneSequenceTransform OuterToInnerTransform;
 	
@@ -929,6 +935,16 @@ struct FMoviePipelineFilenameResolveParams
 struct FMoviePipelineRenderPassMetrics
 {
 public:
+	// Manual default constructors to avoid deprecation warnings/errors on EffectiveOutputResolution
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	FMoviePipelineRenderPassMetrics() = default;
+	~FMoviePipelineRenderPassMetrics() = default;
+	FMoviePipelineRenderPassMetrics(const FMoviePipelineRenderPassMetrics&) = default;
+	FMoviePipelineRenderPassMetrics(FMoviePipelineRenderPassMetrics&&) = default;
+	FMoviePipelineRenderPassMetrics& operator=(const FMoviePipelineRenderPassMetrics&) = default;
+	FMoviePipelineRenderPassMetrics& operator=(FMoviePipelineRenderPassMetrics&&) = default;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	
 	/** What FrameIndex should the FSceneView use for its internal index. Used to ensure samples have unique TAA/Raytracing/etc. sequences */
 	int32 FrameIndex;
 
@@ -975,8 +991,12 @@ public:
 	FIntPoint BackbufferSize;
 
 	/** Full Output image resolution for this shot. */
+	UE_DEPRECATED(5.6, "EffectiveOutputResolution is deprecated. Use OverscannedResolution instead")
 	FIntPoint EffectiveOutputResolution;
 
+	/** The overscanned resolution, computed by scaling the desired output resolution by any configured overscan */
+	FIntPoint OverscannedResolution;
+	
 	/** How big is an individual tile for this sample? This is the final target size divided by the number of tiles (without padding added) */
 	FIntPoint TileSize;
 
@@ -991,6 +1011,9 @@ public:
 	
 	/** Of the SpatialSampleCount, which index is this? */
 	int32 SpatialSampleIndex;
+
+	/** Offset to apply to random number generator seed. */
+	int32 SeedOffset;
 
 	/** How many temporal jitters will there be total for this particular output frame? */
 	int32 TemporalSampleCount;
@@ -1009,6 +1032,13 @@ public:
 
 	/** Whether to override the camera's overscan value when rendering */
 	bool bOverrideCameraOverscan;
+
+	/**
+	 * The rectangle to use to crop the image prior to compositing and output. Used to crop out overscan from appropriate formats, and will
+	 * generally have size equal to the originally requested resolution, whereas internal resolutions such as Backbuffer and Accumulator
+	 * resolutions will be scaled up to include overscan
+	 */
+	FIntRect CropRectangle;
 	
 	/** 
 	* The gamma space to apply accumulation in. During accumulation, pow(x,AccumulationGamma) is applied
@@ -1032,6 +1062,15 @@ public:
 	*/
 	float GlobalScreenPercentageFraction;
 
+	/**
+	* Whether the auto exposure pass is an omnidirectional cube capture pass, useful for panoramic rendering.  Only set for the actual exposure pass!
+	*/
+	bool bAutoExposureCubePass;
+
+	/**
+	* Transient value set when generating an autoexposure cube face.
+	*/
+	int8 AutoExposureCubeFace;
 
 	FMoviePipelineFrameOutputState OutputState;
 
@@ -1074,6 +1113,7 @@ namespace MoviePipeline
 		FMoviePipelinePassIdentifier PassIdentifier;
 		TUniquePtr<FImagePixelData> PixelData;
 	};
+
 
 }
 
@@ -1415,16 +1455,32 @@ template<typename PixelType> struct TAsyncCompositeImage;
 template<>
 struct TAsyncCompositeImage<FColor>
 {
-	TAsyncCompositeImage(TUniquePtr<FImagePixelData>&& InPixelData)
+	TAsyncCompositeImage(TUniquePtr<FImagePixelData>&& InPixelData, FIntPoint InOffset = FIntPoint())
 		: ImageToComposite(MoveTemp(InPixelData))
+		, Offset(InOffset)
 	{}
 
 	void operator()(FImagePixelData* PixelData)
 	{
 		check(PixelData->GetType() == EImagePixelType::Color);
 		check(ImageToComposite && ImageToComposite->GetType() == EImagePixelType::Color);
-		if (!ensureMsgf(ImageToComposite->GetSize() == PixelData->GetSize(), TEXT("Cannot composite images of different sizes! Source: (%d,%d) Target: (%d,%d)"),
-			ImageToComposite->GetSize().X, ImageToComposite->GetSize().Y, PixelData->GetSize().X, PixelData->GetSize().Y))
+
+		// Offset within source and destination images to start compositing from and to
+		const FIntPoint SrcOffset = FIntPoint(FMath::Max(-Offset.X, 0), FMath::Max(-Offset.Y, 0));
+		const FIntPoint DestOffset = FIntPoint(FMath::Max(Offset.X, 0), FMath::Max(Offset.Y, 0));
+		
+		const FIntPoint SrcSize = ImageToComposite->GetSize();
+		const FIntPoint DestSize = PixelData->GetSize();
+		
+		// The size of the region being composited
+		const FIntPoint CompositeSize = FIntPoint(
+			FMath::Min(SrcSize.X - SrcOffset.X, DestSize.X - DestOffset.X),
+			FMath::Min(SrcSize.Y - SrcOffset.Y, DestSize.Y - DestOffset.Y));
+
+		// If either dimension of our composite size is less than or equal to zero, it means that one or more axes of our source image is completely outside the bounds of
+		// the destination image when offset to the specified position, and can't be properly composited onto it
+		if (!ensureMsgf(CompositeSize.X > 0 && CompositeSize.Y > 0, TEXT("Source of size (%d,%d) does not overlap destination of size (%d,%d) when offset to (%d,%d)!"),
+			SrcSize.X, SrcSize.Y, DestSize.X, DestSize.Y, Offset.X, Offset.Y))
 		{
 			return;
 		}
@@ -1434,15 +1490,16 @@ struct TAsyncCompositeImage<FColor>
 		TImagePixelData<FColor>* DestColorData = static_cast<TImagePixelData<FColor>*>(PixelData);
 		TImagePixelData<FColor>* SrcColorData = static_cast<TImagePixelData<FColor>*>(ImageToComposite.Get());
 
-		ParallelFor(DestColorData->GetSize().Y,
+		ParallelFor(CompositeSize.Y,
 			[&](int32 ScanlineIndex = 0)
 			{
-				for (int64 ColumnIndex = 0; ColumnIndex < DestColorData->GetSize().X; ColumnIndex++)
+				for (int64 ColumnIndex = 0; ColumnIndex < CompositeSize.X; ColumnIndex++)
 				{
-					int64 DstIndex = int64(ScanlineIndex) * int64(DestColorData->GetSize().X) + int64(ColumnIndex);
-
+					int64 SrcIndex = (int64(ScanlineIndex) + int64(SrcOffset.Y)) * int64(SrcColorData->GetSize().X) + int64(ColumnIndex) + int64(SrcOffset.X);
+					int64 DstIndex = (int64(ScanlineIndex) + int64(DestOffset.Y)) * int64(DestColorData->GetSize().X) + int64(ColumnIndex) + int64(DestOffset.X);
+					
 					FColor& Dst = DestColorData->Pixels[DstIndex];
-					FColor& Src = SrcColorData->Pixels[DstIndex];
+					FColor& Src = SrcColorData->Pixels[SrcIndex];
 
 					if (Src.A == 255)
 					{
@@ -1508,35 +1565,61 @@ struct TAsyncCompositeImage<FColor>
 	}
 
 	TUniquePtr<FImagePixelData> ImageToComposite;
+	
+	/**
+	 * Amount in pixels from the destination's top left to offset the source when compositing onto the destination.
+	 * Can be negative, in which case a portion of the source's bottom right will be composited onto the destination's top left
+	 */
+	FIntPoint Offset;
 };
 
 template<>
 struct TAsyncCompositeImage<FFloat16Color>
 {
-	TAsyncCompositeImage(TUniquePtr<FImagePixelData>&& InPixelData)
+	TAsyncCompositeImage(TUniquePtr<FImagePixelData>&& InPixelData, FIntPoint InOffset = FIntPoint())
 		: ImageToComposite(MoveTemp(InPixelData))
+		, Offset(InOffset)
 	{}
 
 	void operator()(FImagePixelData* PixelData)
 	{
 		check(PixelData->GetType() == EImagePixelType::Float16);
 		check(ImageToComposite && ImageToComposite->GetType() == EImagePixelType::Color);
-		if (!ensureMsgf(ImageToComposite->GetSize() == PixelData->GetSize(), TEXT("Cannot composite images of different sizes! Source: (%d,%d) Target: (%d,%d)"),
-			ImageToComposite->GetSize().X, ImageToComposite->GetSize().Y, PixelData->GetSize().X, PixelData->GetSize().Y))
+		
+		// Offset within source and destination images to start compositing from and to
+        const FIntPoint SrcOffset = FIntPoint(FMath::Max(-Offset.X, 0), FMath::Max(-Offset.Y, 0));
+        const FIntPoint DestOffset = FIntPoint(FMath::Max(Offset.X, 0), FMath::Max(Offset.Y, 0));
+        
+        const FIntPoint SrcSize = ImageToComposite->GetSize();
+        const FIntPoint DestSize = PixelData->GetSize();
+        
+        // The size of the region being composited
+        const FIntPoint CompositeSize = FIntPoint(
+        	FMath::Min(SrcSize.X - SrcOffset.X, DestSize.X - DestOffset.X),
+        	FMath::Min(SrcSize.Y - SrcOffset.Y, DestSize.Y - DestOffset.Y));
+
+		// If either dimension of our composite size is less than or equal to zero, it means that one or more axes of our source image is completely outside the bounds of
+		// the destination image when offset to the specified position, and can't be properly composited onto it
+		if (!ensureMsgf(CompositeSize.X > 0 && CompositeSize.Y > 0, TEXT("Source of size (%d,%d) does not overlap destination of size (%d,%d) when offset to (%d,%d)!"),
+			SrcSize.X, SrcSize.Y, DestSize.X, DestSize.Y, Offset.X, Offset.Y))
 		{
 			return;
 		}
 
+		TRACE_CPUPROFILER_EVENT_SCOPE(MoviePipeline::TAsyncCompositeImageFFloat16Color);
+		
 		TImagePixelData<FFloat16Color>* DestColorData = static_cast<TImagePixelData<FFloat16Color>*>(PixelData);
 		TImagePixelData<FColor>* SrcColorData = static_cast<TImagePixelData<FColor>*>(ImageToComposite.Get());
-		ParallelFor(DestColorData->GetSize().Y,
+		ParallelFor(CompositeSize.Y,
 			[&](int32 ScanlineIndex = 0)
 			{
-				for (int64 ColumnIndex = 0; ColumnIndex < DestColorData->GetSize().X; ColumnIndex++)
+				for (int64 ColumnIndex = 0; ColumnIndex < CompositeSize.X; ColumnIndex++)
 				{
-					int64 DstIndex = int64(ScanlineIndex) * int64(DestColorData->GetSize().X) + int64(ColumnIndex);
+					int64 SrcIndex = (int64(ScanlineIndex) + int64(SrcOffset.Y)) * int64(SrcColorData->GetSize().X) + int64(ColumnIndex) + int64(SrcOffset.X);
+					int64 DstIndex = (int64(ScanlineIndex) + int64(DestOffset.Y)) * int64(DestColorData->GetSize().X) + int64(ColumnIndex) + int64(DestOffset.X);
+					
 					FFloat16Color& Dst = DestColorData->Pixels[DstIndex];
-					FColor& Src = SrcColorData->Pixels[DstIndex];
+					FColor& Src = SrcColorData->Pixels[SrcIndex];
 
 					float SourceAlpha = Src.A / 255.f;
 					FFloat16Color Out;
@@ -1550,36 +1633,62 @@ struct TAsyncCompositeImage<FFloat16Color>
 	}
 
 	TUniquePtr<FImagePixelData> ImageToComposite;
+	
+	/**
+	 * Amount in pixels from the destination's top left to offset the source when compositing onto the destination.
+	 * Can be negative, in which case a portion of the source's bottom right will be composited onto the destination's top left
+	 */
+	FIntPoint Offset;
 };
 
 template<>
 struct TAsyncCompositeImage<FLinearColor>
 {
-	TAsyncCompositeImage(TUniquePtr<FImagePixelData>&& InPixelData)
+	TAsyncCompositeImage(TUniquePtr<FImagePixelData>&& InPixelData, FIntPoint InOffset = FIntPoint())
 		: ImageToComposite(MoveTemp(InPixelData))
+		, Offset(InOffset)
 	{}
 
 	void operator()(FImagePixelData* PixelData)
 	{
 		check(PixelData->GetType() == EImagePixelType::Float32);
 		check(ImageToComposite && ImageToComposite->GetType() == EImagePixelType::Color);
-		if (!ensureMsgf(ImageToComposite->GetSize() == PixelData->GetSize(), TEXT("Cannot composite images of different sizes! Source: (%d,%d) Target: (%d,%d)"),
-			ImageToComposite->GetSize().X, ImageToComposite->GetSize().Y, PixelData->GetSize().X, PixelData->GetSize().Y))
+
+		// Offset within source and destination images to start compositing from and to
+		const FIntPoint SrcOffset = FIntPoint(FMath::Max(-Offset.X, 0), FMath::Max(-Offset.Y, 0));
+		const FIntPoint DestOffset = FIntPoint(FMath::Max(Offset.X, 0), FMath::Max(Offset.Y, 0));
+		
+		const FIntPoint SrcSize = ImageToComposite->GetSize();
+		const FIntPoint DestSize = PixelData->GetSize();
+		
+		// The size of the region being composited
+		const FIntPoint CompositeSize = FIntPoint(
+			FMath::Min(SrcSize.X - SrcOffset.X, DestSize.X - DestOffset.X),
+			FMath::Min(SrcSize.Y - SrcOffset.Y, DestSize.Y - DestOffset.Y));
+
+		// If either dimension of our composite size is less than or equal to zero, it means that one or more axes of our source image is completely outside the bounds of
+		// the destination image when offset to the specified position, and can't be properly composited onto it
+		if (!ensureMsgf(CompositeSize.X > 0 && CompositeSize.Y > 0, TEXT("Source of size (%d,%d) does not overlap destination of size (%d,%d) when offset to (%d,%d)!"),
+			SrcSize.X, SrcSize.Y, DestSize.X, DestSize.Y, Offset.X, Offset.Y))
 		{
 			return;
 		}
 
+		TRACE_CPUPROFILER_EVENT_SCOPE(MoviePipeline::TAsyncCompositeImageFLinearColor);
+		
 		TImagePixelData<FLinearColor>* DestColorData = static_cast<TImagePixelData<FLinearColor>*>(PixelData);
 		TImagePixelData<FColor>* SrcColorData = static_cast<TImagePixelData<FColor>*>(ImageToComposite.Get());
 
-		ParallelFor(DestColorData->GetSize().Y,
+		ParallelFor(CompositeSize.Y,
 			[&](int32 ScanlineIndex = 0)
 			{
-				for (int64 ColumnIndex = 0; ColumnIndex < DestColorData->GetSize().X; ColumnIndex++)
+				for (int64 ColumnIndex = 0; ColumnIndex < CompositeSize.X; ColumnIndex++)
 				{
-					int64 DstIndex = int64(ScanlineIndex) * int64(DestColorData->GetSize().X) + int64(ColumnIndex);
+					int64 SrcIndex = (int64(ScanlineIndex) + int64(SrcOffset.Y)) * int64(SrcColorData->GetSize().X) + int64(ColumnIndex) + int64(SrcOffset.X);
+					int64 DstIndex = (int64(ScanlineIndex) + int64(DestOffset.Y)) * int64(DestColorData->GetSize().X) + int64(ColumnIndex) + int64(DestOffset.X);
+					
 					FLinearColor& Dst = DestColorData->Pixels[DstIndex];
-					FColor& Src = SrcColorData->Pixels[DstIndex];
+					FColor& Src = SrcColorData->Pixels[SrcIndex];
 
 					float SourceAlpha = Src.A / 255.f;
 					FLinearColor Out;
@@ -1593,4 +1702,92 @@ struct TAsyncCompositeImage<FLinearColor>
 	}
 
 	TUniquePtr<FImagePixelData> ImageToComposite;
+	
+	/**
+	 * Amount in pixels from the destination's top left to offset the source when compositing onto the destination.
+	 * Can be negative, in which case a portion of the source's bottom right will be composited onto the destination's top left
+	 */
+	FIntPoint Offset;
+};
+
+template<typename PixelType>
+struct TAsyncCropImage
+{
+	TAsyncCropImage(FImageWriteTask* InParentWriteTask, const FIntRect& InCropRect)
+		: ParentWriteTask(InParentWriteTask)
+		, CropRect(InCropRect)
+	{ }
+
+	TAsyncCropImage(const FIntRect& InCropRect)
+		: ParentWriteTask(nullptr)
+		, CropRect(InCropRect)
+	{ }
+	
+	void operator()(FImagePixelData* PixelData)
+	{
+		// Perhaps a little unintuitively, crop region is allowed to be bigger than the original source image, in which case the output image will be scaled up
+		// to the size of the crop region and filled with zeros, while the source image is copied into the subregion it inhabits in the crop region.
+		// Still have to make sure there is some overlap between the crop region and the source image (it's not useful to return an entirely blank output)
+		const bool bIsValidCropRegion = CropRect.Max.X > 0 && CropRect.Max.Y > 0 && CropRect.Min.X < PixelData->GetSize().X && CropRect.Min.Y < PixelData->GetSize().Y;
+		if (!ensureMsgf(bIsValidCropRegion, TEXT("Crop rectangle (%d, %d) to (%d, %d) does not overlap any part of the source image of size (%d, %d)"),
+			CropRect.Min.X, CropRect.Min.Y, CropRect.Max.X, CropRect.Max.Y, PixelData->GetSize().X, PixelData->GetSize().Y))
+		{
+			return;
+		}
+
+		TRACE_CPUPROFILER_EVENT_SCOPE(MoviePipeline::TAsyncCropImage)
+		
+		// In the case where the crop region extends beyond the top-left corner of the source image, keep track of that offset so that
+		// we can read and write valid pixel locations from the source and destination images (e.g. normal crop only reads from the crop rect, but
+		// inflationary crop can only read from the top left of the source image even if the crop rect extends beyond it). SrcOffset is the top left
+		// of the rectangle we read from in the source image, and DestOffset is the top left of the rectangle we write to in the destination image
+		const FIntPoint SrcOffset = FIntPoint(FMath::Max(CropRect.Min.X, 0), FMath::Max(CropRect.Min.Y, 0));
+		const FIntPoint DestOffset = FIntPoint(FMath::Max(-CropRect.Min.X, 0), FMath::Max(-CropRect.Min.Y, 0));
+
+		// Allocate enough pixels for the crop region and fill them with zero values
+		TArray64<PixelType> DefaultPixels;
+		DefaultPixels.AddZeroed(CropRect.Size().X * CropRect.Size().Y);
+
+		TSharedRef<FImagePixelDataPayload> NewPayload = PixelData->GetPayload<FImagePixelDataPayload>()->Copy();
+		
+		TUniquePtr<FImagePixelData> CroppedImage = MakeUnique<TImagePixelData<PixelType>>(CropRect.Size(), MoveTemp(DefaultPixels), NewPayload);
+		TImagePixelData<PixelType>* DestColorData = static_cast<TImagePixelData<PixelType>*>(CroppedImage.Get());
+		TImagePixelData<PixelType>* SrcColorData = static_cast<TImagePixelData<PixelType>*>(PixelData);
+
+		// Find the size of the region that actually needs to be copied, which is the intersection of the source image and the crop rectangle.
+		// Start reading from the top left of the crop region, or if it extends beyond the source image, the source image top left, and continue
+		// to the bottom right corner of the crop rect or the source image, whichever is smaller
+		const FIntPoint Size = FIntPoint(
+			FMath::Min(CropRect.Max.X - SrcOffset.X, SrcColorData->GetSize().X),
+			FMath::Min(CropRect.Max.Y - SrcOffset.Y, SrcColorData->GetSize().Y));
+		
+		ParallelFor(Size.Y,
+			[&](int32 ScanlineIndex = 0)
+			{
+				int64 DstIndex = (int64(ScanlineIndex) + int64(DestOffset.Y)) * int64(DestColorData->GetSize().X) + int64(DestOffset.X);
+				int64 SrcIndex = (int64(ScanlineIndex) + int64(SrcOffset.Y)) * int64(SrcColorData->GetSize().X) + int64(SrcOffset.X);
+				
+				FMemory::Memcpy(&DestColorData->Pixels[DstIndex], &SrcColorData->Pixels[SrcIndex], Size.X * sizeof(PixelType));
+			});
+
+		// If we have a parent write task that is holding the image being processed, write to that. Otherwise,
+		// write to a local image that can be used by the caller
+		if (ParentWriteTask)
+		{
+			ParentWriteTask->PixelData = MoveTemp(CroppedImage);
+		}
+		else
+		{
+			OutCroppedImage = MoveTemp(CroppedImage);
+		}
+	}
+
+	/** The parent image write task using this image preprocessor. If not null, the cropped image will be written to the write task's pixel data */
+	FImageWriteTask* ParentWriteTask;
+
+	/** If the parent write task is null, the cropped image will be written to this pixel data instead */
+	TUniquePtr<FImagePixelData> OutCroppedImage;
+
+	/** the rectangle to crop the source image to */
+	FIntRect CropRect;
 };

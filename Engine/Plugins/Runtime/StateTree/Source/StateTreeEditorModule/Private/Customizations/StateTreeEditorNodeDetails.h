@@ -10,6 +10,7 @@ struct FObjectKey;
 struct FOptionalSize;
 
 class FDetailWidgetRow;
+class FStateTreeViewModel;
 class IDetailChildrenBuilder;
 class IPropertyHandle;
 class IPropertyUtilities;
@@ -25,7 +26,7 @@ class UStateTreeState;
 class UStateTreeEditorData;
 struct EVisibility;
 struct FStateTreeEditorNode;
-struct FStateTreePropertyPath;
+struct FPropertyBindingPath;
 enum class EStateTreeExpressionOperand : uint8;
 
 /**
@@ -44,6 +45,7 @@ public:
 	virtual void CustomizeChildren(TSharedRef<IPropertyHandle> StructPropertyHandle, IDetailChildrenBuilder& StructBuilder, IPropertyTypeCustomizationUtils& StructCustomizationUtils) override;
 
 private:
+	void MakeFlagsWidget();
 
 	bool ShouldResetToDefault(TSharedPtr<IPropertyHandle> PropertyHandle) const;
 	void ResetToDefault(TSharedPtr<IPropertyHandle> PropertyHandle);
@@ -59,6 +61,8 @@ private:
 	void SetIndent(const int32 Indent) const;
 	bool IsIndent(const int32 Indent) const;
 	
+	FSlateColor GetContentRowColor() const;
+
 	FText GetOperandText() const;
 	FSlateColor GetOperandColor() const;
 	TSharedRef<SWidget> OnGetOperandContent() const;
@@ -79,6 +83,7 @@ private:
 	EVisibility IsOperandVisible() const;
 	EVisibility AreIndentButtonsVisible() const;
 	EVisibility AreParensVisible() const;
+	EVisibility AreFlagsVisible() const;
 	
 	EVisibility IsIconVisible() const;
 	const FSlateBrush* GetIcon() const;
@@ -97,11 +102,17 @@ private:
 	bool HandleVerifyNameChanged(const FText& InText, FText& OutErrorMessage) const;
 	void HandleNameCommitted(const FText& NewLabel, ETextCommit::Type CommitType) const;
 
+	FReply HandleToggleCompletionTaskClicked();
+	FText GetToggleCompletionTaskTooltip() const;
+	FSlateColor GetToggleCompletionTaskColor() const;
+	const FSlateBrush* GetToggleCompletionTaskIcon() const;
+	EVisibility GetToggleCompletionTaskVisibility() const;
+
 	FText GetNodePickerTooltip() const;
 	void OnNodePicked(const UStruct* InStruct) const;
 
 	void OnIdentifierChanged(const UStateTree& StateTree);
-	void OnBindingChanged(const FStateTreePropertyPath& SourcePath, const FStateTreePropertyPath& TargetPath);
+	void OnBindingChanged(const FPropertyBindingPath& SourcePath, const FPropertyBindingPath& TargetPath);
 	void FindOuterObjects();
 
 	FReply OnBrowseToNodeBlueprint() const;
@@ -115,15 +126,18 @@ private:
 	void OnDeleteAllNodes() const;
 	void OnDuplicateNode() const;
 	void OnRenameNode() const;
+	void HandleAssetChanged();
 
-	UScriptStruct* BaseScriptStruct = nullptr;
-	UClass* BaseClass = nullptr;
+	TWeakObjectPtr<UScriptStruct> BaseScriptStruct;
+	TWeakObjectPtr<UClass> BaseClass;
 	TSharedPtr<SWidgetSwitcher> NameSwitcher;
 	TSharedPtr<SInlineEditableTextBlock> NameEdit;
 	TSharedPtr<SBorder> RowBorder; 
+	TSharedPtr<SBorder> FlagsContainer; 
 
-	UStateTreeEditorData* EditorData = nullptr;
-	UStateTree* StateTree = nullptr;
+	TWeakObjectPtr<UStateTreeEditorData> EditorData;
+	TWeakObjectPtr<UStateTree> StateTree;
+	TSharedPtr<FStateTreeViewModel> StateTreeViewModel;
 	
 	TSharedPtr<IPropertyUtilities> PropUtils;
 	TSharedPtr<IPropertyHandle> StructProperty;
@@ -136,4 +150,5 @@ private:
 	TSharedPtr<IPropertyHandle> OperandProperty;
 
 	FDelegateHandle OnBindingChangedHandle;
+	FDelegateHandle OnChangedAssetHandle;
 };

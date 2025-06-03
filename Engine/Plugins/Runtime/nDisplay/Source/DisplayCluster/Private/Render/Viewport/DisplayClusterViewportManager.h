@@ -37,6 +37,12 @@ public:
 
 	void Initialize();
 
+	/** 
+	* Must be called before the destructor.
+	* Because all subsystems connected to this class via WeakPtr will not work when we are in destructor.
+	*/
+	void Release();
+
 	/** Release all texture resources used for viewports.
 	* After that, the BeginNewFrame() function should be called for a new resource allocation.*/
 	void ReleaseTextures();
@@ -77,6 +83,15 @@ public:
 	virtual const IDisplayClusterViewportConfiguration& GetConfiguration() const override
 	{
 		return Configuration.Get();
+	}
+
+	virtual const TSharedRef<IDisplayClusterViewportConfiguration, ESPMode::ThreadSafe> GetConfigurationRef() override
+	{
+		return Configuration;
+	}
+	virtual const TSharedRef<const IDisplayClusterViewportConfiguration, ESPMode::ThreadSafe> GetConfigurationRef() const override
+	{
+		return Configuration;
 	}
 
 	virtual bool BeginNewFrame(FViewport* InViewport, FDisplayClusterRenderFrame& OutRenderFrame) override;
@@ -176,12 +191,18 @@ public:
 	bool ShouldRenderFinalColor() const;
 
 	/** Return nDisplay VE object. */
-	TSharedPtr<class FDisplayClusterViewportManagerViewExtension, ESPMode::ThreadSafe> GetViewportManagerViewExtension() const
+	const TSharedPtr<class FDisplayClusterViewportManagerViewExtension, ESPMode::ThreadSafe>& GetViewportManagerViewExtension() const
 	{ return ViewportManagerViewExtension; }
 
-	/** Returns true if any of the viewports are visible and should use the output RTT resources. */
-	bool ShouldUseOutputTargetableResources() const;
+	/** Return ViewPoint VE instance. */
+	const TSharedPtr<class FDisplayClusterViewportManagerViewPointExtension, ESPMode::ThreadSafe>& GetViewportManagerViewPointExtension() const
+	{ return ViewportManagerViewPointExtension; }
 
+	/** Set current view index for FDisplayClusterViewportManagerViewPointExtension */
+	void SetCurrentStereoViewIndexForViewPointExtension(const int32 InStereoViewIndex) const;
+
+	/** Returns true if at least one of the viewports are visible on the frame RTT. */
+	bool ShouldUseOutputFrameTargetableResources() const;
 	bool ShouldUseAdditionalFrameTargetableResource() const;
 	bool ShouldUseFullSizeFrameTargetableResource() const;
 
@@ -250,6 +271,9 @@ private:
 
 	// This VE is used to display frame information such as timecode and frame number.
 	TSharedPtr<class FDisplayClusterViewportFrameStatsViewExtension, ESPMode::ThreadSafe> FrameStatsViewExtension;
+
+	// This is a flag to check in the destructor that Release() has been called before.
+	bool bReleaseFunctionCalledBeforeDestructor = false;
 
 #if WITH_EDITOR
 	/** The handle for FCoreUObjectDelegates::GetPreGarbageCollectDelegate */

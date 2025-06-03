@@ -1,61 +1,56 @@
 # Copyright Epic Games, Inc. All Rights Reserved.
 
-import sys
 import flow.describe
 
 #-------------------------------------------------------------------------------
-fzf_linux = flow.describe.Tool()
-fzf_linux.version("0.54.3")
-fzf_linux.payload("https://github.com/junegunn/fzf/releases/download/v$VERSION/fzf-$VERSION-linux_amd64.tar.gz")
-fzf_linux.sha1("e46fcd29c453ee61be0d41ca22b7eefd944f91f6")
-fzf_linux.platform("linux")
-fzf_linux.bin("fzf")
-
-fzf_darwin_x64 = flow.describe.Tool()
-fzf_darwin_x64.version("0.54.3")
-fzf_darwin_x64.payload("https://github.com/junegunn/fzf/releases/download/v$VERSION/fzf-$VERSION-darwin_amd64.tar.gz")
-fzf_darwin_x64.sha1("3723b3445037bdaa302d1d365d4940beb4c283c8")
-fzf_darwin_x64.platform("darwin-amd64")
-fzf_darwin_x64.bin("fzf")
-
-fzf_darwin_arm = flow.describe.Tool()
-fzf_darwin_arm.version("0.54.3")
-fzf_darwin_arm.payload("https://github.com/junegunn/fzf/releases/download/v$VERSION/fzf-$VERSION-darwin_arm64.tar.gz")
-fzf_darwin_arm.sha1("c52657e62c095909fb1ac69e6d714eac3a10dc4c")
-fzf_darwin_arm.platform("darwin-arm64")
-fzf_darwin_arm.bin("fzf")
+fzf = flow.describe.Tool()
+fzf.version("0.56.3")
+if bundle := fzf.bundle(platform="linux"):
+    bundle.payload("https://github.com/junegunn/fzf/releases/download/v$VERSION/fzf-$VERSION-linux_amd64.tar.gz")
+    bundle.bin("fzf")
+    bundle.sha1("e8cc2ff14b0a39d1ba0c87e8f350557dcc56ac51")
+if bundle := fzf.bundle(platform="darwin-amd64"):
+    bundle.payload("https://github.com/junegunn/fzf/releases/download/v$VERSION/fzf-$VERSION-darwin_amd64.tar.gz")
+    bundle.bin("fzf")
+    bundle.sha1("40a234fa002071aab34e24b86a43bf93cf99e067")
+if bundle := fzf.bundle(platform="darwin-arm64"):
+    bundle.payload("https://github.com/junegunn/fzf/releases/download/v$VERSION/fzf-$VERSION-darwin_arm64.tar.gz")
+    bundle.bin("fzf")
+    bundle.sha1("59c4cb882cab45ee58586870a1a74022da43400c")
 
 
 
 #-------------------------------------------------------------------------------
-ripgrep_win32 = flow.describe.Tool()
-ripgrep_win32.version("14.1.0")
-ripgrep_win32.payload("https://github.com/BurntSushi/ripgrep/releases/download/$VERSION/ripgrep-$VERSION-x86_64-pc-windows-msvc.zip")
-ripgrep_win32.sha1("ba7820c05aeb49050d9242a109e422585c3fc767")
-ripgrep_win32.platform("win32")
-ripgrep_win32.bin("rg.exe")
-ripgrep_win32.source("https://github.com/BurntSushi/ripgrep/releases/latest", r"ripgrep-(\d+\.\d+\.\d+)-x86_64")
+ripgrep = flow.describe.Tool()
+ripgrep.version("14.1.0")
+ripgrep.source("https://github.com/BurntSushi/ripgrep/releases/latest", r"ripgrep-(\d+\.\d+\.\d+)-x86_64")
+if bundle := ripgrep.bundle(platform="win32"):
+    bundle.payload("https://github.com/BurntSushi/ripgrep/releases/download/$VERSION/ripgrep-$VERSION-x86_64-pc-windows-msvc.zip")
+    bundle.bin("rg.exe")
+    bundle.sha1("ba7820c05aeb49050d9242a109e422585c3fc767")
+if bundle := ripgrep.bundle(platform="linux"):
+    bundle.payload("https://github.com/BurntSushi/ripgrep/releases/download/$VERSION/ripgrep-$VERSION-x86_64-unknown-linux-musl.tar.gz")
+    bundle.bin("rg")
+    bundle.sha1("8267841999fa96f5a5a375ed518a24bebef6ca4c")
+if bundle := ripgrep.bundle(platform="darwin-amd64"):
+    bundle.payload("https://github.com/BurntSushi/ripgrep/releases/download/$VERSION/ripgrep-$VERSION-x86_64-apple-darwin.tar.gz")
+    bundle.bin("rg")
+    bundle.sha1("0d98d699f08c4eed18f4379734d4e1d973f59cde")
+if bundle := ripgrep.bundle(platform="darwin-arm64"):
+    bundle.payload("https://github.com/BurntSushi/ripgrep/releases/download/$VERSION/ripgrep-$VERSION-aarch64-apple-darwin.tar.gz")
+    bundle.bin("rg")
+    bundle.sha1("59d0d543a7e25831b29ebe2943da366d4c005d26")
 
-ripgrep_linux = flow.describe.Tool()
-ripgrep_linux.version("14.1.0")
-ripgrep_linux.payload("https://github.com/BurntSushi/ripgrep/releases/download/$VERSION/ripgrep-$VERSION-x86_64-unknown-linux-musl.tar.gz")
-ripgrep_linux.sha1("8267841999fa96f5a5a375ed518a24bebef6ca4c")
-ripgrep_linux.platform("linux")
-ripgrep_linux.bin("rg")
 
-ripgrep_darwin_x64 = flow.describe.Tool()
-ripgrep_darwin_x64.version("14.1.0")
-ripgrep_darwin_x64.payload("https://github.com/BurntSushi/ripgrep/releases/download/$VERSION/ripgrep-$VERSION-x86_64-apple-darwin.tar.gz")
-ripgrep_darwin_x64.sha1("0d98d699f08c4eed18f4379734d4e1d973f59cde")
-ripgrep_darwin_x64.platform("darwin-amd64")
-ripgrep_darwin_x64.bin("rg")
 
-ripgrep_darwin_arm = flow.describe.Tool()
-ripgrep_darwin_arm.version("14.1.0")
-ripgrep_darwin_arm.payload("https://github.com/BurntSushi/ripgrep/releases/download/$VERSION/ripgrep-$VERSION-aarch64-apple-darwin.tar.gz")
-ripgrep_darwin_arm.sha1("59d0d543a7e25831b29ebe2943da366d4c005d26")
-ripgrep_darwin_arm.platform("darwin-amd64")
-ripgrep_darwin_arm.bin("rg")
+#-------------------------------------------------------------------------------
+vswhere = flow.describe.Tool()
+vswhere.version("3.1.7")
+vswhere.payload("https://github.com/microsoft/vswhere/releases/download/$VERSION/vswhere.exe")
+vswhere.sha1("e3fa9b2db259d8875170717469779ea1280c8466")
+vswhere.platform("win32")
+vswhere.bin("vswhere.exe")
+vswhere.source("https://github.com/microsoft/vswhere/releases", r"(\d+\.\d+\.\d+)/vswhere.exe")
 
 
 
@@ -129,11 +124,6 @@ run_target.source("cmds/run.py", "Target")
 run_target.invoke("run", "target")
 
 #-------------------------------------------------------------------------------
-run_include_tool = flow.describe.Command()
-run_include_tool.source("cmds/run_include_tool.py", "RunIncludeTool")
-run_include_tool.invoke("run", "includetool")
-
-#-------------------------------------------------------------------------------
 kill = flow.describe.Command()
 kill.source("cmds/kill.py", "Kill")
 kill.invoke("kill")
@@ -161,6 +151,11 @@ ddc_auth.source("cmds/ddc.py", "Auth")
 ddc_auth.invoke("ddc", "auth")
 
 #-------------------------------------------------------------------------------
+get_cmd = flow.describe.Command()
+get_cmd.source("cmds/getbuild.py", "GetBuild")
+get_cmd.invoke("getbuild")
+
+#-------------------------------------------------------------------------------
 zen_start = flow.describe.Command()
 zen_start.source("cmds/zen.py", "Start")
 zen_start.invoke("zen", "start")
@@ -184,6 +179,14 @@ zen_version.invoke("zen", "version")
 zen_importsnapshot = flow.describe.Command()
 zen_importsnapshot.source("cmds/zen.py", "ImportSnapshot")
 zen_importsnapshot.invoke("zen", "importsnapshot")
+
+zen_createworkspace = flow.describe.Command()
+zen_createworkspace.source("cmds/zen.py", "CreateWorkspace")
+zen_createworkspace.invoke("zen", "createworkspace")
+
+zen_createshare = flow.describe.Command()
+zen_createshare.source("cmds/zen.py", "CreateShare")
+zen_createshare.invoke("zen", "createshare")
 
 #-------------------------------------------------------------------------------
 sln_generate = flow.describe.Command()
@@ -256,6 +259,48 @@ odsc_all.source("cmds/odsc.py", "All")
 odsc_all.invoke("cook", "odsc", "all")
 
 #-------------------------------------------------------------------------------
+gather = flow.describe.Command()
+gather.source("cmds/gather.py", "Gather")
+gather.invoke("ushell", "gather")
+
+#-------------------------------------------------------------------------------
+perf_test_sequence = flow.describe.Command()
+perf_test_sequence.source("cmds/perftest.py", "Sequence")
+perf_test_sequence.invoke("perf", "test", "sequence")
+
+perf_test_replay = flow.describe.Command()
+perf_test_replay.source("cmds/perftest.py", "Replay")
+perf_test_replay.invoke("perf", "test", "replay")
+
+perf_test_material = flow.describe.Command()
+perf_test_material.source("cmds/perftest.py", "Material")
+perf_test_material.invoke("perf", "test", "material")
+
+perf_test_camera = flow.describe.Command()
+perf_test_camera.source("cmds/perftest.py", "StaticCamera")
+perf_test_camera.invoke("perf", "test", "camera")
+
+#-------------------------------------------------------------------------------
+perf_insights = flow.describe.Command()
+perf_insights.source("cmds/insights.py", "Insights")
+perf_insights.invoke("perf", "insights")
+
+#-------------------------------------------------------------------------------
+snapshot_get_cmd = flow.describe.Command()
+snapshot_get_cmd.source("cmds/snapshot.py", "Find")
+snapshot_get_cmd.invoke("zen", "snapshot", "find")
+
+snapshot_find_cmd = flow.describe.Command()
+snapshot_find_cmd.source("cmds/snapshot.py", "Get")
+snapshot_find_cmd.invoke("zen", "snapshot", "get")
+
+snapshot_list_cmd = flow.describe.Command()
+snapshot_list_cmd.source("cmds/snapshot.py", "List")
+snapshot_list_cmd.invoke("zen", "snapshot", "list")
+
+
+
+#-------------------------------------------------------------------------------
 prompt = flow.describe.Command()
 prompt.source("prompt.py", "Prompt")
 prompt.invoke("prompt")
@@ -272,17 +317,6 @@ tips = flow.describe.Command()
 tips.source("tips.py", "Tips")
 tips.invoke("tip")
 tips.prefix("$")
-
-
-
-#-------------------------------------------------------------------------------
-vswhere = flow.describe.Tool()
-vswhere.version("3.1.7")
-vswhere.payload("https://github.com/microsoft/vswhere/releases/download/$VERSION/vswhere.exe")
-vswhere.sha1("e3fa9b2db259d8875170717469779ea1280c8466")
-vswhere.platform("win32")
-vswhere.bin("vswhere.exe")
-vswhere.source("https://github.com/microsoft/vswhere/releases", r"(\d+\.\d+\.\d+)/vswhere.exe")
 
 
 

@@ -44,10 +44,14 @@ public:
 	 */
 	virtual TArray<FName> GetEntriesUsingBrush(const FName BrushName) const = 0;
 
+	/**
+	 * Locates a widget style of a specified type and name.
+	 * Allows customization of whether a warning should be logged.
+	 * @return The found widget style or the default value.
+	 */
 	template< typename WidgetStyleType >            
-	const WidgetStyleType& GetWidgetStyle( FName PropertyName, const ANSICHAR* Specifier = nullptr, const WidgetStyleType* DefaultValue = nullptr ) const 
+	const WidgetStyleType& GetWidgetStyle( FName PropertyName, const ANSICHAR* Specifier, const WidgetStyleType* DefaultValue, bool bWarnIfNotFound ) const 
 	{
-		const bool bWarnIfNotFound = true;
 		const FSlateWidgetStyle* ExistingStyle = GetWidgetStyleInternal(WidgetStyleType::TypeName, Join( PropertyName, Specifier ), DefaultValue, bWarnIfNotFound);
 
 		if ( ExistingStyle == nullptr )
@@ -58,11 +62,34 @@ public:
 		return *static_cast< const WidgetStyleType* >( ExistingStyle );
 	}
 
+	/**
+	 * Locates a widget style of a specified type and name.
+	 * @param DefaultValue The value to use if a widget style could not be found. If null and no style could be found, a warning will be logged.
+	 * @return The found widget style or the default value.
+	 */
+	template< typename WidgetStyleType >
+    const WidgetStyleType& GetWidgetStyle( FName PropertyName, const ANSICHAR* Specifier = nullptr, const WidgetStyleType* DefaultValue = nullptr ) const
+    {
+    	return GetWidgetStyle< WidgetStyleType >( PropertyName, Specifier, DefaultValue, DefaultValue == nullptr );
+    }
+
 	template< typename WidgetStyleType >            
 	bool HasWidgetStyle( FName PropertyName, const ANSICHAR* Specifier = nullptr ) const
 	{
 		const bool bWarnIfNotFound = false;
 		return GetWidgetStyleInternal( WidgetStyleType::TypeName, Join( PropertyName, Specifier ), nullptr, bWarnIfNotFound) != nullptr;
+	}
+	
+	const FSlateWidgetStyle* GetWidgetStyle( const FName& WidgetStyleTypeName, FName PropertyName, const ANSICHAR* Specifier = nullptr, const FSlateWidgetStyle* DefaultValue = nullptr, bool bWarnIfNotFound = true ) const 
+	{
+		const FSlateWidgetStyle* ExistingStyle = GetWidgetStyleInternal(WidgetStyleTypeName, Join( PropertyName, Specifier ), DefaultValue, bWarnIfNotFound);
+
+		if ( ExistingStyle == nullptr )
+		{
+			return DefaultValue;
+		}
+
+		return ExistingStyle ? ExistingStyle : DefaultValue;
 	}
 
 	/**
@@ -81,7 +108,7 @@ public:
 	 *
 	 * @return a FVector2D property.
 	 */
-	virtual FVector2D GetVector(const FName PropertyName, const ANSICHAR* Specifier = nullptr, FVector2D DefaultValue = FStyleDefaults::GetVector2D(), const ISlateStyle* RequestingStyle = nullptr) const = 0;
+	virtual UE::Slate::FDeprecateVector2DResult GetVector(const FName PropertyName, const ANSICHAR* Specifier = nullptr, UE::Slate::FDeprecateVector2DParameter DefaultValue = FStyleDefaults::GetVector2D(), const ISlateStyle* RequestingStyle = nullptr) const = 0;
 
 	/**
 	 * @param PropertyName   Name of the property to get
@@ -165,6 +192,12 @@ public:
 	}
 
 	virtual TSet<FName> GetStyleKeys() const = 0;
+
+	virtual const TSet<FName>& GetWidgetStyleNames() const
+	{
+		static TSet<FName> Dummy;
+		return Dummy;
+	}
 protected:
 
 	/** 

@@ -41,6 +41,8 @@ public:
 	FAnimStateMachineNodeNameValidator(const UAnimGraphNode_StateMachineBase* InStateMachineNode)
 		: FStringSetNameValidator(FString())
 	{
+		Names.Add(TEXT("None"));
+
 		TArray<UAnimGraphNode_StateMachineBase*> Nodes;
 
 		UAnimationGraph* StateMachine = CastChecked<UAnimationGraph>(InStateMachineNode->GetOuter());
@@ -614,6 +616,13 @@ void UAnimGraphNode_StateMachineBase::OnProcessDuringCompilation(IAnimBlueprintC
 		{
 			UAnimStateTransitionNode* TransitionNode = *TransitionIt;
 
+			if (TransitionNode->bDisabled)
+			{
+				continue;
+			}
+
+			TransitionNode->BlendProfileWrapper.UpdateCachedBlendProfile();
+			
 			const int32 TransitionIndex = Oven.FindOrAddTransition(FMachineCreator::FUniqueTransition(TransitionNode, StateNode));
 			FAnimationTransitionBetweenStates& BakedTransition = Oven.GetMachine().Transitions[TransitionIndex];
 
@@ -623,7 +632,7 @@ void UAnimGraphNode_StateMachineBase::OnProcessDuringCompilation(IAnimBlueprintC
 			BakedTransition.InterruptNotify = OutCompiledData.FindOrAddNotify(TransitionNode->TransitionInterrupt);
 			BakedTransition.BlendMode = TransitionNode->BlendMode;
 			BakedTransition.CustomCurve = TransitionNode->CustomBlendCurve;
-			BakedTransition.BlendProfile = TransitionNode->BlendProfile;
+			BakedTransition.BlendProfile = TransitionNode->BlendProfileWrapper.GetBlendProfile();
 			BakedTransition.LogicType = TransitionNode->LogicType;
 
 			UAnimStateNodeBase* PreviousState = StateNode;

@@ -4,6 +4,7 @@
 
 #include "CoreTypes.h"
 #include "Engine/DeveloperSettings.h"
+#include "GameFramework/GameplayCamerasPlayerCameraManager.h"
 #include "UObject/ObjectMacros.h"
 #include "UObject/Object.h"
 
@@ -19,23 +20,23 @@ class UGameplayCamerasSettings : public UDeveloperSettings
 
 public:
 
-	/**
-	 * Automatically spawn a camera system actor when any gameplay camera activates and no camera system
-	 * is found on the player controller's camera manager, or as a view target. This camera system actor
-	 * will be spawned and set as the view target automatically.
-	 */
-	UPROPERTY(EditAnywhere, Config, Category="General")
-	bool bAutoSpawnCameraSystemActor = true;
+	UGameplayCamerasSettings(const FObjectInitializer& ObjectInitializer);	
+
+public:
 
 	/**
-	 * Whether the automatically spawned camera system actor should set the control rotation on the
-	 * associated player controller. This is useful if camera rigs are managing their own rotation, e.g.
-	 * by specifying input slots on boom arms instead of using the existing control rotation.
-	 * Do not mix handling control rotation via camera nodes, and handling control rotation by calling
-	 * methods like AddYawInput/AddPitchInput/AddRollInput, as this can lead to a feedback loop.
+	 * Build camera assets before using them in PIE, so that they automatically run with the
+	 * latest user edits.
 	 */
-	UPROPERTY(EditAnywhere, Config, Category="General", meta=(EditCondition="bAutoSpawnCameraSystemActor"))
-	bool bAutoSpawnCameraSystemActorSetsControlRotation = false;
+	UPROPERTY(EditAnywhere, Config, Category="General")
+	bool bAutoBuildInPIE = true;
+
+	/** 
+	 * The default view rotation handling mode to use when the game's player controller uses a
+	 * GameplayCamerasPlayerCameraManager instance as its camera manager.
+	 */
+	UPROPERTY(EditAnywhere, Config, Category="General")
+	EGameplayCamerasViewRotationMode DefaultViewRotationMode = EGameplayCamerasViewRotationMode::None;
 
 	/**
 	 * The number of camera rigs combined in one frame past which the camera system emits a warning.
@@ -60,10 +61,5 @@ public:
 	/** The distance below which any IK aiming operation is disabled. */
 	UPROPERTY(EditAnywhere, Config, Category="IK Aiming")
 	double DefaultIKAimingMinDistance = 100.0;  // 1m
-
-protected:
-
-	// UDeveloperSettings interface.
-	virtual FName GetCategoryName() const override;
 };
 

@@ -109,11 +109,13 @@
 #include "Materials/MaterialExpressionBounds.h"
 #include "LevelEditorDragDropHandler.h"
 #include "UnrealWidget.h"
-#include "EdModeInteractiveToolsContext.h"
+#include "Tools/EdModeInteractiveToolsContext.h"
 #include "GenericPlatform/GenericPlatformInputDeviceMapper.h"
 #include "Rendering/StaticLightingSystemInterface.h"
 #include "TextureResource.h"
+#include "EditorDragTools/EditorDragToolBehaviorTarget.h"
 #include "Subsystems/PlacementSubsystem.h"
+#include "Subsystems/EditorElementSubsystem.h"
 
 DEFINE_LOG_CATEGORY(LogEditorViewport);
 
@@ -305,18 +307,7 @@ TArray<FTypedElementHandle> FLevelEditorViewportClient::TryPlacingAssetObject(UL
 			ActorFactory = GEditor->FindActorFactoryForActorClass( ObjectClass );
 		}
 
-		// TODO: This path looks to be an ancient and unused one- AddActorFromSelection queries a seldom
-		// used separate object selection set, and replacing ObjToUse with whatever happens to be stored
-		// there (and only if ObjToUse happened to be an actor) does not make sense. This should be removed.
-		if ( ActorFactory != NULL )
-		{
-			AActor* Actor = FActorFactoryAssetProxy::AddActorFromSelection(ObjectClass, NULL, 
-				PlacementOptions.bSelectOutput, PlacementOptions.ObjectFlags, ActorFactory);
-			AddActorToPlaced(Actor);
-			bPlaced = (Actor != nullptr);
-		}
-
-		if (!bPlaced && ActorFactory != NULL )
+		if (ActorFactory != NULL )
 		{
 			UE::AssetPlacementUtil::FExtraPlaceAssetOptions OverridenPlacementOptions = PlacementOptions;
 			OverridenPlacementOptions.FactoryToUse = TScriptInterface<IAssetFactoryInterface>(ActorFactory);
@@ -812,7 +803,7 @@ UObject* FLevelEditorViewportClient::GetOrCreateMaterialFromTexture(UTexture* Un
 		UMaterialFactoryNew* MaterialFactory = NewObject<UMaterialFactoryNew>();
 
 		UMaterial* UnrealMaterial = (UMaterial*)MaterialFactory->FactoryCreateNew(
-			UMaterial::StaticClass(), Package, *MaterialFullName, RF_Standalone | RF_Public, NULL, GWarn);
+			UMaterial::StaticClass(), Package, *MaterialFullName, RF_Standalone | RF_Public | RF_Transactional, NULL, GWarn);
 
 		if (UnrealMaterial == nullptr)
 		{
@@ -1673,7 +1664,7 @@ void FLevelEditorViewportClient::DestroyDropPreviewElements()
 	// deleting preview actors in UUnrealEdEngine::DeleteActors skips explicit handle deregistration,
 	// and although it does still happen in the immediately triggered garbage cleanup, that feels
 	// potentially brittle.
-	if (IEditorDataStorageCompatibilityProvider* TedsCompat = GetMutableDataStorageFeature<IEditorDataStorageCompatibilityProvider>(CompatibilityFeatureName))
+	if (ICompatibilityProvider* TedsCompat = GetMutableDataStorageFeature<ICompatibilityProvider>(CompatibilityFeatureName))
 	{
 		DropPreviewElements->ForEachElement<ITypedElementObjectInterface>(
 			[this, TedsCompat](const TTypedElement<ITypedElementObjectInterface>& InElement)
@@ -2526,7 +2517,7 @@ FSceneView* FLevelEditorViewportClient::CalcSceneView(FSceneViewFamily* ViewFami
 
 	// set all other matching viewports to my location, if the LOD locking is enabled,
 	// unless another viewport already set me this frame (otherwise they fight)
-	if (GEditor->bEnableLODLocking)
+	if (GetDefault<ULevelEditorViewportSettings>()->bUseLODViewLocking)
 	{
 		for (FLevelEditorViewportClient* ViewportClient : GEditor->GetLevelViewportClients())
 		{
@@ -3022,20 +3013,7 @@ void FLevelEditorViewportClient::UpdateViewForLockedActor(float DeltaTime)
 		if (!ViewTransform.IsPlaying())
 		{
 			// Update transform
-			if (Actor->GetAttachParentActor() != NULL)
-			{
-				// Actor is parented, so use the actor to world matrix for translation and rotation information.
-				SetViewLocation(Actor->GetActorLocation());
-				SetViewRotation(Actor->GetActorRotation());
-			}
-			else if (Actor->GetRootComponent() != NULL)
-			{
-				// No attachment, so just use the relative location, so that we don't need to
-				// convert from a quaternion, which loses winding information.
-				SetViewLocation(Actor->GetRootComponent()->GetRelativeLocation());
-				SetViewRotation(Actor->GetRootComponent()->GetRelativeRotation());
-			}
-
+			bool bGotCameraView = false;
 			if (bLockedCameraView)
 			{
 				// If this is a camera actor, then inherit some other settings
@@ -3058,7 +3036,24 @@ void FLevelEditorViewportClient::UpdateViewForLockedActor(float DeltaTime)
 						AspectRatio = ControllingActorViewInfo.AspectRatio;
 						SetViewLocation(ControllingActorViewInfo.Location);
 						SetViewRotation(ControllingActorViewInfo.Rotation);
+						bGotCameraView = true;
 					}
+				}
+			}
+			if (!bGotCameraView)
+			{
+				if (Actor->GetAttachParentActor() != NULL)
+				{
+					// Actor is parented, so use the actor to world matrix for translation and rotation information.
+					SetViewLocation(Actor->GetActorLocation());
+					SetViewRotation(Actor->GetActorRotation());
+				}
+				else if (Actor->GetRootComponent() != NULL)
+				{
+					// No attachment, so just use the relative location, so that we don't need to
+					// convert from a quaternion, which loses winding information.
+					SetViewLocation(Actor->GetRootComponent()->GetRelativeLocation());
+					SetViewRotation(Actor->GetRootComponent()->GetRelativeRotation());
 				}
 			}
 
@@ -3258,8 +3253,11 @@ bool FLevelEditorViewportClient::InputWidgetDelta(FViewport* InViewport, EAxisLi
 				const bool RightMouseButtonDown = InViewport->KeyState(EKeys::RightMouseButton);
 				const bool MiddleMouseButtonDown = InViewport->KeyState(EKeys::MiddleMouseButton);
 
+				// Some functionality can be skipped if new gizmos and ITF drag tools are active
+				const bool bUseLegacyGizmoDragTools = !(UEditorInteractiveGizmoManager::UsesNewTRSGizmos() && UE::Editor::DragTools::UseEditorDragTools());
+
 				// If duplicate dragging . . .
-				if ( IsAltPressed() && (LeftMouseButtonDown || RightMouseButtonDown) )
+				if (IsAltPressed() && (LeftMouseButtonDown || RightMouseButtonDown) && bUseLegacyGizmoDragTools)
 				{
 					// The widget has been offset, so check if we should duplicate the selection.
 					if ( bDuplicateOnNextDrag )
@@ -3367,7 +3365,7 @@ bool FLevelEditorViewportClient::InputWidgetDelta(FViewport* InViewport, EAxisLi
 				ModeTools->PivotLocation += Drag;
 				ModeTools->SnappedLocation += Drag;
 
-				if( IsShiftPressed() )
+				if (IsShiftPressed() && !UEditorInteractiveGizmoManager::UsesNewTRSGizmos())
 				{
 					bApplyCameraSpeedScaleByDistance = false;
 					FVector CameraDelta( Drag );
@@ -3657,7 +3655,7 @@ void FLevelEditorViewportClient::TrackingStarted( const FInputEventState& InInpu
 		FTypedElementListConstRef ElementsToManipulate = GetElementsToManipulate();
 		TypedElementListObjectUtil::ForEachObject<ABrush>(ElementsToManipulate, [this](ABrush* InBrush)
 		{
-			bIsTrackingBrushModification = InBrush && !InBrush->IsVolumeBrush() && !FActorEditorUtils::IsABuilderBrush(InBrush);
+			bIsTrackingBrushModification = InBrush && InBrush->CanEverAffectBSP();
 			return !bIsTrackingBrushModification;
 		});
 	}
@@ -4006,7 +4004,7 @@ private:
 	FLevelEditorViewportClient* PrevCurrentLevelEditingViewportClient;
 };
 
-bool FLevelEditorViewportClient::InputAxis(FViewport* InViewport, FInputDeviceId DeviceId, FKey Key, float Delta, float DeltaTime, int32 NumSamples, bool bGamepad)
+bool FLevelEditorViewportClient::InputAxis(const FInputKeyEventArgs& Args)
 {
 	if (bDisableInput)
 	{
@@ -4015,14 +4013,14 @@ bool FLevelEditorViewportClient::InputAxis(FViewport* InViewport, FInputDeviceId
 
 	// Forward input axis events to the Editor World extension collection and give extensions an opportunity to consume input.
 	IPlatformInputDeviceMapper& DeviceMapper = IPlatformInputDeviceMapper::Get();
-	FPlatformUserId UserId = DeviceMapper.GetUserForInputDevice(DeviceId);
+	FPlatformUserId UserId = DeviceMapper.GetUserForInputDevice(Args.InputDevice);
 
 	int32 ControllerId;
-	if (DeviceMapper.RemapUserAndDeviceToControllerId(UserId, ControllerId, DeviceId))
+	if (DeviceMapper.RemapUserAndDeviceToControllerId(UserId, ControllerId, Args.InputDevice))
 	{
 		UEditorWorldExtensionCollection& ExtensionCollection = *GEditor->GetEditorWorldExtensionsManager()->GetEditorWorldExtensions(GetWorld());
 		
-		if (ExtensionCollection.InputAxis(this, InViewport, ControllerId, Key, Delta, DeltaTime))
+		if (ExtensionCollection.InputAxis(this, Args.Viewport, ControllerId, Args.Key, Args.AmountDepressed, Args.DeltaTime))
 		{
 			return true;
 		}
@@ -4032,7 +4030,7 @@ bool FLevelEditorViewportClient::InputAxis(FViewport* InViewport, FInputDeviceId
 
 	FScopedSetCurrentViewportClient( this );
 
-	return FEditorViewportClient::InputAxis(InViewport, DeviceId, Key, Delta, DeltaTime, NumSamples, bGamepad);
+	return FEditorViewportClient::InputAxis(Args);
 }
 
 
@@ -4236,41 +4234,8 @@ void FLevelEditorViewportClient::CacheElementsToManipulate(const bool bForceRefr
 
 	if (!bHasCachedElementsToManipulate)
 	{
-		const FTypedElementSelectionNormalizationOptions NormalizationOptions = FTypedElementSelectionNormalizationOptions()
-			.SetExpandGroups(true)
-			.SetFollowAttachment(true);
-
-		const UTypedElementSelectionSet* SelectionSet = GetSelectionSet();
-		SelectionSet->GetNormalizedSelection(NormalizationOptions, CachedElementsToManipulate);
-
-		const UE::Widget::EWidgetMode WidgetMode = GetWidgetMode();
-
-		// Remove any elements that cannot be moved
-		CachedElementsToManipulate->RemoveAll<ITypedElementWorldInterface>([this, WidgetMode](const TTypedElement<ITypedElementWorldInterface>& InWorldElement)
-		{
-			if (!InWorldElement.CanMoveElement(bIsSimulateInEditorViewport ? ETypedElementWorldType::Game : ETypedElementWorldType::Editor))
-			{
-				return true;
-			}
-
-			if (WidgetMode == UE::Widget::WM_Scale && !InWorldElement.CanScaleElement())
-			{
-				return true;
-			}
-
-			// This element must belong to the current viewport world
-			if (GEditor->PlayWorld)
-			{
-				const UWorld* CurrentWorld = InWorldElement.GetOwnerWorld();
-				const UWorld* RequiredWorld = bIsSimulateInEditorViewport ? GEditor->PlayWorld : GEditor->EditorWorld;
-				if (CurrentWorld != RequiredWorld)
-				{
-					return true;
-				}
-			}
-
-			return false;
-		});
+		CachedElementsToManipulate = UEditorElementSubsystem::GetEditorNormalizedSelectionSet(*GetSelectionSet());
+		UEditorElementSubsystem::GetEditorManipulableElements(CachedElementsToManipulate, GetWidgetMode(), bIsSimulateInEditorViewport ? GEditor->PlayWorld : GEditor->EditorWorld);
 
 		bHasCachedElementsToManipulate = true;
 	}
@@ -4317,11 +4282,47 @@ UTypedElementSelectionSet* FLevelEditorViewportClient::GetMutableSelectionSet() 
 
 void FLevelEditorViewportClient::MoveCameraToLockedActor()
 {
-	// If turned on, move cameras location/rotation to the selected actors
-	if( GetActiveActorLock().IsValid() )
+	// Do a slightly shorter version of the code in UpdateViewForLockedActor where we don't care about
+	// post-process settings.
+	const FLevelViewportActorLock& ActiveLock = ActorLocks.GetLock();
+	AActor* Actor = ActiveLock.GetLockedActor();
+	if (Actor)
 	{
-		SetViewLocation( GetActiveActorLock()->GetActorLocation() );
-		SetViewRotation( GetActiveActorLock()->GetActorRotation() );
+		bool bGotCameraView = false;
+		if (bLockedCameraView)
+		{
+			// If this is a camera actor, then inherit some other settings
+			UActorComponent* const ViewComponent = FindViewComponentForActor(Actor);
+			if (ViewComponent != nullptr)
+			{
+				FMinimalViewInfo ViewInfo;
+				if (ensure(ViewComponent->GetEditorPreviewInfo(0.f, ViewInfo)))
+				{
+					ViewFOV = ControllingActorViewInfo.FOV;
+					AspectRatio = ControllingActorViewInfo.AspectRatio;
+					SetViewLocation(ControllingActorViewInfo.Location);
+					SetViewRotation(ControllingActorViewInfo.Rotation);
+					bGotCameraView = true;
+				}
+			}
+		}
+		if (!bGotCameraView)
+		{
+			if (Actor->GetAttachParentActor() != NULL)
+			{
+				// Actor is parented, so use the actor to world matrix for translation and rotation information.
+				SetViewLocation(Actor->GetActorLocation());
+				SetViewRotation(Actor->GetActorRotation());
+			}
+			else if (Actor->GetRootComponent() != NULL)
+			{
+				// No attachment, so just use the relative location, so that we don't need to
+				// convert from a quaternion, which loses winding information.
+				SetViewLocation(Actor->GetRootComponent()->GetRelativeLocation());
+				SetViewRotation(Actor->GetRootComponent()->GetRelativeRotation());
+			}
+		}
+
 		Invalidate();
 	}
 }
@@ -5067,17 +5068,17 @@ void FLevelEditorViewportClient::Draw(const FSceneView* View,FPrimitiveDrawInter
 
 void FLevelEditorViewportClient::DrawBrushDetails(const FSceneView* View, FPrimitiveDrawInterface* PDI)
 {
+	// Draw translucent polygons on brushes and volumes
 	TRACE_CPUPROFILER_EVENT_SCOPE(FLevelEditorViewportClient::DrawBrushDetails);
 
-	// Draw translucent polygons on brushes and volumes
 	for (TActorIterator<ABrush> It(GetWorld()); It; ++It)
 	{
 		ABrush* Brush = *It;
 
 		// Brush->Brush is checked to safe from brushes that were created without having their brush members attached.
 		// Check whether it satisfies the ShowBrushMarkersPoly condition of being selected or whether bDisplayShadedVolume is true
-		if (Brush->Brush && (FActorEditorUtils::IsABuilderBrush(Brush) || Brush->IsVolumeBrush()) && 
-			(Brush->bDisplayShadedVolume || (GEditor->bShowBrushMarkerPolys && ModeTools->GetSelectedActors()->IsSelected(Brush))))
+		if (Brush->Brush && Brush->Brush->Polys && (FActorEditorUtils::IsABuilderBrush(Brush) || Brush->IsVolumeBrush()) && 
+			(Brush->bDisplayShadedVolume || (GetDefault<ULevelEditorViewportSettings>()->bShowBrushMarkerPolys && ModeTools->GetSelectedActors()->IsSelected(Brush))))
 		{
 			// Build a mesh by basically drawing the triangles of each 
 			FDynamicMeshBuilder MeshBuilder(View->GetFeatureLevel());

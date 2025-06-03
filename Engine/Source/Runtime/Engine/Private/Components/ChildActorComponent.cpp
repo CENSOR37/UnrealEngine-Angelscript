@@ -21,7 +21,7 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogChildActorComponent, Log, All);
 
-ENGINE_API int32 GExperimentalAllowPerInstanceChildActorProperties = 0;
+static int32 GExperimentalAllowPerInstanceChildActorProperties = 0;
 
 static FAutoConsoleVariableRef CVarExperimentalAllowPerInstanceChildActorProperties(
 	TEXT("cac.ExperimentalAllowPerInstanceChildActorProperties"),
@@ -29,6 +29,11 @@ static FAutoConsoleVariableRef CVarExperimentalAllowPerInstanceChildActorPropert
 	TEXT("[EXPERIMENTAL] If true, allows properties to be modified on a per-instance basis for child actors."),
 	ECVF_Default
 );
+
+bool UChildActorComponent::ExperimentalAllowPerInstanceChildActorProperties()
+{
+	return GExperimentalAllowPerInstanceChildActorProperties != 0;
+}
 
 UChildActorComponent::UChildActorComponent(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -39,6 +44,7 @@ UChildActorComponent::UChildActorComponent(const FObjectInitializer& ObjectIniti
 {
 	bAllowReregistration = false;
 	bChildActorIsTransient = false;
+	bSetOwner = false;
 
 #if WITH_EDITORONLY_DATA
 	EditorTreeViewVisualizationMode = EChildActorComponentTreeViewVisualizationMode::UseDefault;
@@ -369,7 +375,7 @@ FChildActorComponentInstanceData::FChildActorComponentInstanceData(const UChildA
 			ChildActorName = ChildActor->GetFName();
 		}
 
-		if (GExperimentalAllowPerInstanceChildActorProperties)
+		if (UChildActorComponent::ExperimentalAllowPerInstanceChildActorProperties())
 		{
 			ActorInstanceData = MakeShared<FActorInstanceData>(ChildActor);
 			// If it is empty dump it
@@ -620,7 +626,7 @@ void UChildActorComponent::PostLoad()
 		else
 		{
 			FActorParentComponentSetter::Set(ChildActor, this);
-			ChildActor->SetFlags(RF_TextExportTransient | RF_NonPIEDuplicateTransient);
+			ChildActor->SetFlags(RF_TextExportTransient | RF_DuplicateTransient);
 		}
 	}
 
@@ -650,25 +656,13 @@ bool UChildActorComponent::IsChildActorReplicated() const
 	return (bChildActorClassReplicated || bChildActorTemplateReplicated);
 }
 
-bool UChildActorComponent::IsBeingRemovedFromLevel() const
+bool UChildActorComponent::IsLevelBeingRemoved() const
 {
 	if (AActor* MyOwner = GetOwner())
 	{
 		if (ULevel* MyLevel = MyOwner->GetLevel())
 		{
-			if (MyLevel->bIsBeingRemoved)
-			{
-				return true;
-			}
-
-#if WITH_EDITOR
-			// In the editor, the child actor can already be removed from the world if the component owner was removed first
-			UWorld* MyWorld = MyLevel->GetWorld();
-			if (MyWorld && !MyWorld->IsGameWorld() && !MyLevel->Actors.Contains(ChildActor))
-			{
-				return true;
-			}
-#endif
+			return MyLevel->bIsBeingRemoved;
 		}
 	}
 
@@ -695,7 +689,7 @@ void UChildActorComponent::OnChildActorDestroyed(AActor* Actor)
 		return;
 	}
 
-	if (Actor && (Actor->HasAuthority() || !IsChildActorReplicated()) && !IsBeingRemovedFromLevel())
+	if (Actor && (Actor->HasAuthority() || !IsChildActorReplicated()) && !IsLevelBeingRemoved())
 	{
 		UWorld* World = Actor->GetWorld();
 		// World may be nullptr during shutdown
@@ -796,6 +790,11 @@ void UChildActorComponent::CreateChildActor(TFunction<void(AActor*)> CustomizerF
 				}
 
 				Params.OverrideParentComponent = this;
+
+				if (bSetOwner)
+				{
+					Params.Owner = MyOwner;
+				}
 				
 				if (bChildActorIsTransient || HasAllFlags(RF_Transient) || (MyOwner && MyOwner->HasAllFlags(RF_Transient)))
 				{
@@ -813,7 +812,7 @@ void UChildActorComponent::CreateChildActor(TFunction<void(AActor*)> CustomizerF
 				{
 					Params.Template = ChildActorTemplate;
 				}
-				Params.ObjectFlags |= (RF_TextExportTransient | RF_NonPIEDuplicateTransient);
+				Params.ObjectFlags |= (RF_TextExportTransient | RF_DuplicateTransient);
 				if (!HasAllFlags(RF_Transactional))
 				{
 					Params.ObjectFlags &= ~RF_Transactional;
@@ -918,7 +917,7 @@ void UChildActorComponent::DestroyChildActor()
 	// If the level is being removed then don't destroy the child actor so re-adding it doesn't
 	// need to create a new actor
 
-	if (ChildActor && (ChildActor->HasAuthority() || !IsChildActorReplicated()) && !IsBeingRemovedFromLevel())
+	if (ChildActor && (ChildActor->HasAuthority() || !IsChildActorReplicated()) && !IsLevelBeingRemoved())
 	{
 		QUICK_SCOPE_CYCLE_COUNTER(STAT_DestroyChildActor);
 
@@ -977,6 +976,11 @@ void UChildActorComponent::BeginPlay()
 
 bool UChildActorComponent::IsHLODRelevant() const
 {
+	if (!CanBeHLODRelevant(this))
+	{
+		return false;
+	}
+
 	const bool bIsHLODRelevant = ChildActor && ChildActor->IsHLODRelevant();
 	return bIsHLODRelevant;
 }

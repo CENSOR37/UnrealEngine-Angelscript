@@ -2,14 +2,13 @@
 
 #include "LODUtilities.h"
 
-#include "SkeletalMeshAttributes.h"
-
 #if WITH_EDITOR
 
 #include "Algo/Accumulate.h"
 #include "Animation/MorphTarget.h"
 #include "Animation/SkinWeightProfile.h"
 #include "Async/ParallelFor.h"
+#include "Async/TaskGraphInterfaces.h"
 #include "BoneWeights.h"
 #include "ClothingAsset.h"
 #include "ComponentReregisterContext.h"
@@ -24,13 +23,12 @@
 #include "Engine/Texture2D.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "GenericQuadTree.h"
-#include "HAL/ThreadSafeBool.h"
 #include "IMeshReductionManagerModule.h"
 #include "ImageCore.h"
 #include "ImageCoreUtils.h"
 #include "ImportUtils/SkelImport.h"
 #include "Interfaces/ITargetPlatform.h"
-#include "Interfaces/ITargetPlatformManagerModule.h"
+#include "Logging/StructuredLog.h"
 #include "MeshUtilities.h"
 #include "MeshUtilitiesCommon.h"
 #include "Misc/FeedbackContext.h"
@@ -41,8 +39,8 @@
 #include "Rendering/SkeletalMeshLODImporterData.h"
 #include "Rendering/SkeletalMeshLODModel.h"
 #include "Rendering/SkeletalMeshModel.h"
+#include "SkeletalMeshAttributes.h"
 #include "Tasks/Task.h"
-#include "Async/TaskGraphInterfaces.h"
 #include "UObject/GarbageCollection.h"
 #include "UObject/UObjectIterator.h"
 #include "Widgets/Notifications/SNotificationList.h"
@@ -185,7 +183,7 @@ void FLODUtilities::ProcessImportMeshInfluences(const int32 VertexCount, TArray<
 	if (Influences.Num() == 0)
 	{
 		// warn about no influences
-		UE_LOG(LogLODUtilities, Warning, TEXT("Warning skeletal mesh (%s) has no vertex influences"), *MeshName);
+		UE_LOG(LogLODUtilities, Display, TEXT("Warning skeletal mesh (%s) has no vertex influences"), *MeshName);
 		// add one for each wedge entry
 		Influences.AddUninitialized(VertexCount);
 		for (int32 VertexIdx = 0; VertexIdx < VertexCount; VertexIdx++)
@@ -1050,7 +1048,7 @@ bool PointInTriangle(const FVector3f& A, const FVector3f& B, const FVector3f& C,
 	return false;
 }
 
-FVector3f GetBaryCentric(const FVector3f& Point, const FVector3f& A, const FVector3f& B, const FVector3f& C)
+FVector3f GetBaryCentric(const FVector3f& Point, const FVector3f& A, const FVector3f& B, const FVector3f& C, const TCHAR* DebugContext)
 {
 	// Compute the normal of the triangle
 	const FVector3f TriNorm = (B - A) ^ (C - A);
@@ -1071,7 +1069,12 @@ FVector3f GetBaryCentric(const FVector3f& Point, const FVector3f& A, const FVect
 		}
 		return FVector3f(0.0f, 0.0f, 1.0f);
 	}
-	return (FVector3f)FMath::ComputeBaryCentric2D((FVector)Point, (FVector)A, (FVector)B, (FVector)C);
+	FVector ToRet(0, 0, 0);
+	if (!FMath::ComputeBarycentricTri((FVector)Point, (FVector)A, (FVector)B, (FVector)C, ToRet, UE_DOUBLE_SMALL_NUMBER))
+	{
+		UE_LOG(LogUnrealMath, Warning, TEXT("SkeletalMesh [%s]: Small triangle detected in FMath::ComputeBaryCentric2D(); can't compute valid barycentric coordinate."), DebugContext ? DebugContext : TEXT("Unknown Source"));
+	}
+	return (FVector3f)ToRet;
 }
 
 struct FTriangleElement
@@ -1170,7 +1173,7 @@ void ProjectTargetOnBase(const TArray<FSoftSkinVertex>& BaseVertices, const TArr
 		{
 			if(!bNoUVsMsgDisplayed)
 			{
-				UE_LOG(LogLODUtilities, Warning, TEXT("SkeletalMesh [%s] Remap morph target: Cannot remap morph target because source UVs are missings."), DebugContext ? DebugContext : TEXT("Unknown Source"));
+				UE_LOG(LogLODUtilities, Display, TEXT("SkeletalMesh [%s] Remap morph target: Cannot remap morph target because source UVs are missings."), DebugContext ? DebugContext : TEXT("Unknown Source"));
 				bNoUVsMsgDisplayed = true;
 			}
 			continue;
@@ -1291,7 +1294,7 @@ void ProjectTargetOnBase(const TArray<FSoftSkinVertex>& BaseVertices, const TArr
 				FTriangleElement& BestTriangle = Triangles[FoundIndexMatch];
 				//Found the surface area of the 3 barycentric triangles from the UVs
 				FVector3f BarycentricWeight;
-				BarycentricWeight = GetBaryCentric(FVector3f(FVector2f(TargetUV), 0.0f), FVector3f(BestTriangle.Vertices[0].UVs[0], 0.0f), FVector3f(BestTriangle.Vertices[1].UVs[0], 0.0f), FVector3f(BestTriangle.Vertices[2].UVs[0], 0.0f));	// LWC_TODO: Precision loss
+				BarycentricWeight = GetBaryCentric(FVector3f(FVector2f(TargetUV), 0.0f), FVector3f(BestTriangle.Vertices[0].UVs[0], 0.0f), FVector3f(BestTriangle.Vertices[1].UVs[0], 0.0f), FVector3f(BestTriangle.Vertices[2].UVs[0], 0.0f), DebugContext);	// LWC_TODO: Precision loss
 				//Fill the target match
 				for (int32 Corner = 0; Corner < 3; ++Corner)
 				{
@@ -1632,7 +1635,14 @@ void FLODUtilities::ApplyMorphTargetsToLOD(USkeletalMesh* SkeletalMesh, int32 So
 	CreateLODMorphTarget(SkeletalMesh, InlineReductionDataParameter, SourceLOD, DestinationLOD, PerMorphTargetBaseIndexToMorphTargetDelta, BaseMorphIndexToTargetIndexList, TargetVertices, TargetMatchData);
 }
 
-void FLODUtilities::SimplifySkeletalMeshLOD( USkeletalMesh* SkeletalMesh, int32 DesiredLOD, const ITargetPlatform* TargetPlatform, bool bRestoreClothing /*= false*/, FThreadSafeBool* OutNeedsPackageDirtied/*= nullptr*/)
+void FLODUtilities::SimplifySkeletalMeshLOD(
+	USkeletalMesh* SkeletalMesh,
+	int32 DesiredLOD,
+	const ITargetPlatform* TargetPlatform,
+	bool bRestoreClothing, 
+	TArray<FMorphTargetUpdateRequest>& OutMorphRequests,
+	std::atomic<bool>* OutNeedsPackageDirtied
+	)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FLODUtilities::SimplifySkeletalMeshLOD);
 
@@ -1762,11 +1772,11 @@ void FLODUtilities::SimplifySkeletalMeshLOD( USkeletalMesh* SkeletalMesh, int32 
 			//Apply morph to the new LOD. Force it if we reduce the base LOD, base LOD must apply the morph target
 			if (ReductionSettings.bRemapMorphTargets)
 			{
-				ApplyMorphTargetsToLOD(SkeletalMesh, ReductionSettings.BaseLOD, DesiredLOD, InlineReductionDataParameter);
+				OutMorphRequests.Emplace(SkeletalMesh, ReductionSettings.BaseLOD, DesiredLOD, MoveTemp(InlineReductionDataParameter));
 			}
 			else
 			{
-				ClearGeneratedMorphTarget(SkeletalMesh, DesiredLOD);
+				OutMorphRequests.Emplace(SkeletalMesh, DesiredLOD);
 			}
 
 			// Update the vertex attribute information in the LOD info.
@@ -1811,7 +1821,7 @@ void FLODUtilities::SimplifySkeletalMeshLOD( USkeletalMesh* SkeletalMesh, int32 
 	}
 }
 
-void FLODUtilities::SimplifySkeletalMeshLOD(FSkeletalMeshUpdateContext& UpdateContext, int32 DesiredLOD, const ITargetPlatform* TargetPlatform, bool bRestoreClothing /*= false*/, FThreadSafeBool* OutNeedsPackageDirtied/*= nullptr*/)
+void FLODUtilities::SimplifySkeletalMeshLOD(FSkeletalMeshUpdateContext& UpdateContext, int32 DesiredLOD, const ITargetPlatform* TargetPlatform, bool bRestoreClothing /*= false*/, std::atomic<bool>* OutNeedsPackageDirtied/*= nullptr*/)
 {
 	USkeletalMesh* SkeletalMesh = UpdateContext.SkeletalMesh;
 	IMeshReductionModule& ReductionModule = FModuleManager::Get().LoadModuleChecked<IMeshReductionModule>("MeshReductionInterface");
@@ -1819,7 +1829,13 @@ void FLODUtilities::SimplifySkeletalMeshLOD(FSkeletalMeshUpdateContext& UpdateCo
 
 	if (MeshReduction && MeshReduction->IsSupported() && SkeletalMesh)
 	{
-		SimplifySkeletalMeshLOD(SkeletalMesh, DesiredLOD, TargetPlatform, bRestoreClothing, OutNeedsPackageDirtied);
+		TArray<FMorphTargetUpdateRequest> MorphTargetUpdateRequests;
+		SimplifySkeletalMeshLOD(SkeletalMesh, DesiredLOD, TargetPlatform, bRestoreClothing, MorphTargetUpdateRequests, OutNeedsPackageDirtied);
+
+		for (FMorphTargetUpdateRequest& Request: MorphTargetUpdateRequests)
+		{
+			Request.Run();
+		}
 		
 		if (UpdateContext.OnLODChanged.IsBound())
 		{
@@ -2031,7 +2047,8 @@ void MatchVertexIndexUsingPosition(
 	, const FSkeletalMeshImportData& ImportDataSrc
 	, TSortedMap<uint32, VertexMatchNameSpace::FVertexMatchResult>& VertexIndexSrcToVertexIndexDestMatches
 	, const TArray<uint32>& VertexIndexToMatchWithPositions
-	, bool& bNoMatchMsgDone)
+	, bool& bNoMatchMsgDone
+	, const TCHAR* DebugContext)
 {
 	if (VertexIndexToMatchWithPositions.Num() <= 0)
 	{
@@ -2086,11 +2103,11 @@ void MatchVertexIndexUsingPosition(
 
 	//This lambda store a source vertex index -> source wedge index destination triangle.
 	//It use a barycentric function to determine the impact on the 3 corner of the triangle.
-	auto AddMatchTriangle = [&ImportDataDest, &TrianglesDest, &VertexIndexSrcToVertexIndexDestMatches](const FTriangleElement& BestTriangle, const FVector3f& Position, const uint32 VertexIndexSrc)
+	auto AddMatchTriangle = [&ImportDataDest, &TrianglesDest, &VertexIndexSrcToVertexIndexDestMatches, DebugContext](const FTriangleElement& BestTriangle, const FVector3f& Position, const uint32 VertexIndexSrc)
 	{
 		//Found the surface area of the 3 barycentric triangles from the UVs
 		FVector3f BarycentricWeight;
-		BarycentricWeight = GetBaryCentric(Position, BestTriangle.Vertices[0].Position, BestTriangle.Vertices[1].Position, BestTriangle.Vertices[2].Position);
+		BarycentricWeight = GetBaryCentric(Position, BestTriangle.Vertices[0].Position, BestTriangle.Vertices[1].Position, BestTriangle.Vertices[2].Position, DebugContext);
 		//Fill the match
 		VertexMatchNameSpace::FVertexMatchResult& VertexMatchDest = VertexIndexSrcToVertexIndexDestMatches.FindOrAdd(VertexIndexSrc);
 		for (int32 CornerIndex = 0; CornerIndex < 3; ++CornerIndex)
@@ -2278,156 +2295,16 @@ bool FLODUtilities::UpdateAlternateSkinWeights(
 }
 
 
-static void InfillMissingVertexSkinWeights(
-	const FSkeletalMeshImportData& InMesh,
-	const TArray<int32>& InMissingVertexes,
-	TArray<SkeletalMeshImportData::FRawBoneInfluence> &InOutInfluences
-	)
+static bool IsSameImportMeshStructure(const FSkeletalMeshImportData& MeshA, const FSkeletalMeshImportData& MeshB)
 {
-	// Create a map from influences to vertices.
-	TMultiMap<int32 /* Vertex */, int32 /* AlternateInfluencesIndex */> VertexToInfluenceMap;
-	VertexToInfluenceMap.Reserve(InOutInfluences.Num());
-	for (int32 InfluenceIndex = 0; InfluenceIndex < InOutInfluences.Num(); InfluenceIndex++)
-	{
-		VertexToInfluenceMap.Add(InOutInfluences[InfluenceIndex].VertexIndex, InfluenceIndex);
-	}
-
-	// Map from vertices to faces so we can track down neighbors. 
-	TMultiMap<int32 /* Vertex */, int32 /* Face */> VertexToFaceMap;
-	VertexToFaceMap.Reserve(InMesh.Wedges.Num() * 3);
-	for (int32 FaceIndex = 0; FaceIndex < InMesh.Faces.Num(); FaceIndex++)
-	{
-		for (int32 CornerIndex = 0; CornerIndex < 3; CornerIndex++)
-		{
-			const int32 WedgeIndex = InMesh.Faces[FaceIndex].WedgeIndex[CornerIndex];
-			VertexToFaceMap.Add(InMesh.Wedges[WedgeIndex].VertexIndex, FaceIndex);
-		}
-	}
-
-	// Compute neighborhood vertices for each unassigned point and assign them weights based on half the area of the triangle
-	// they belong to. We use this area for final weighting of influence contributions.
-	TArray<int32> Faces;
-	TMultiMap<int32 /* Vertex */, TPair<int32 /* NeighborVertex */, float /* NeighborArea */>> NeighborVertexesAndArea;
-
-	// We tally up the ratio of assigned influences for each unassigned vertex ranging from all neighbors have influences (1.0) to
-	// none have influences (0.0).
-	TArray<float> AssignedNeighborWeightRatio;
-	
-	for (int32 UnassignedVertex: InMissingVertexes)
-	{
-		Faces.Reset();
-		VertexToFaceMap.MultiFind(UnassignedVertex, Faces);
-		check(!Faces.IsEmpty());
-
-		TMap<int32, float> NeighborAndArea;
-
-		for (const int32 FaceIndex: Faces)
-		{
-			int32 VertexIndex[3];
-			
-			for (int32 CornerIndex = 0; CornerIndex < 3; CornerIndex++)
-			{
-				const int32 WedgeIndex  = InMesh.Faces[FaceIndex].WedgeIndex[CornerIndex];
-				VertexIndex[CornerIndex] = InMesh.Wedges[WedgeIndex].VertexIndex;
-			}
-
-			float Area = TriangleUtilities::ComputeTriangleArea(InMesh.Points[VertexIndex[0]], InMesh.Points[VertexIndex[1]], InMesh.Points[VertexIndex[2]]);
-			for (int32 CornerIndex = 0; CornerIndex < 3; CornerIndex++)
-			{
-				if (VertexIndex[CornerIndex] != UnassignedVertex)
-				{
-					NeighborAndArea.FindOrAdd(VertexIndex[CornerIndex], 0.0f) += Area / 2.0f;
-				}
-			}
-		}
-		int32 AssignedCount = 0;
-		for (const TPair<int32, float>& Item: NeighborAndArea)
-		{
-			NeighborVertexesAndArea.Add(UnassignedVertex, Item);
-
-			// Check if this neighbor has any influences computed already.
-			if (VertexToInfluenceMap.Contains(Item.Key))
-			{
-				AssignedCount++;
-			}
-		}
-		AssignedNeighborWeightRatio.Add(AssignedCount / static_cast<float>(NeighborAndArea.Num()));
-	}
-
-	// Order the unassigned vertices by how many counts are assigned. Start with the fully assigned ones first.
-	TSet<int32> UnassignedVertexQueue;
-	{
-		TArray<TPair<int32, float>> VertexWithRatio;
-		for (int32 Index = 0; Index < InMissingVertexes.Num(); Index++)
-		{
-			VertexWithRatio.Add({InMissingVertexes[Index], AssignedNeighborWeightRatio[Index]});
-		}
-		// Sort in descending order of ratio.
-		VertexWithRatio.Sort([](const TPair<int32, float>& A, const TPair<int32, float>& B) { return A.Value > B.Value; });
-
-		for (const TPair<int32, float>& Item: VertexWithRatio)
-		{
-			UnassignedVertexQueue.Add(Item.Key);
-		}
-	}
-
-	// Progressively try to resolve weights. If we end up with a set of points we can't resolve (e.g. islands, etc. we warn the user that some
-	// of their vertices will be mapped to root).
-	TArray<TPair<int32 /* NeighborVertex */, float /* NeighborArea */>> NeighborVertexAreaLookup;
-	TArray<int32> InfluenceIndexLookup;
-	while (!UnassignedVertexQueue.IsEmpty())
-	{
-		bool bPointRemoved = false;
-		for (int32 UnassignedVertex: UnassignedVertexQueue)
-		{
-			NeighborVertexAreaLookup.Reset();
-			NeighborVertexesAndArea.MultiFind(UnassignedVertex, NeighborVertexAreaLookup);
-
-			if (NeighborVertexAreaLookup.IsEmpty())
-			{
-				continue;
-			}
-
-			TMap</* BoneIndex */ int32, /* Weight */ float> VertexInfluences;
-			// Count up the influences that each neighbor has and weigh them by area.
-			for (const TPair<int32 /* NeighborVertex */, float /* NeighborArea */>& Item: NeighborVertexAreaLookup)
-			{
-				InfluenceIndexLookup.Reset();
-				VertexToInfluenceMap.MultiFind(Item.Key, InfluenceIndexLookup);
-
-				for (int32 InfluenceIndex: InfluenceIndexLookup)
-				{
-					const SkeletalMeshImportData::FRawBoneInfluence& Influence = InOutInfluences[InfluenceIndex];
-					VertexInfluences.FindOrAdd(Influence.BoneIndex, 0.0f) += Influence.Weight * Item.Value;
-				}
-			}
-
-			if (VertexInfluences.IsEmpty())
-			{
-				continue;
-			}
-
-			// Normalize the weights and add them to the list of alternate weights.
-			float SumWeight = Algo::Accumulate(VertexInfluences, 0.0f, [](float V, const TPair<int32, float>& Item) { return V + Item.Value; });
-
-			for (const TPair<int32, float>& Item: VertexInfluences)
-			{
-				VertexToInfluenceMap.Add(UnassignedVertex, InOutInfluences.Num());
-				InOutInfluences.Add({Item.Value / SumWeight, UnassignedVertex, Item.Key});
-			}
-
-			UnassignedVertexQueue.Remove(UnassignedVertex);
-			bPointRemoved = true;
-			break;
-		}
-
-		if (!bPointRemoved)
-		{
-			UE_LOG(LogLODUtilities, Warning, TEXT("Alternate skinning import: Some alternate skinning vertices could not be mapped onto the base mesh. These will be skinned to the root bone."));
-			break;
-		}
-	}
+	// This equivalency testing above will suffice and is only for sanity, since both of the import data objects
+	// passed in should have been generated from the same FMeshDescription (see FSkeletalMeshImportData::GetMeshDescription)
+	return MeshA.Points.Num() == MeshB.Points.Num() && 
+	       MeshA.Wedges.Num() == MeshB.Wedges.Num() &&
+		   MeshA.Faces.Num() == MeshB.Faces.Num() &&
+	       MeshA.RefBonesBinary.Num() == MeshB.RefBonesBinary.Num();
 }
+
 
 bool FLODUtilities::UpdateAlternateSkinWeights(
 	FSkeletalMeshLODModel& LODModelDest,
@@ -2438,367 +2315,31 @@ bool FLODUtilities::UpdateAlternateSkinWeights(
 	int32 LODIndexDest,
 	const IMeshUtilities::MeshBuildOptions& Options)
 {
-	//Ensure log message only once
-	bool bNoMatchMsgDone = false;
-	int32 PointNumberDest = ImportDataDest.Points.Num();
-	int32 VertexNumberDest = ImportDataDest.Points.Num();
-
 	int32 ProfileIndex = 0;
 	if (!ImportDataDest.AlternateInfluenceProfileNames.Find(ProfileNameDest.ToString(), ProfileIndex))
 	{
-		FFormatNamedArguments Args;
-		Args.Add(TEXT("SkeletalMeshName"), FText::FromString(SkeletalMeshDest->GetName()));
-		Args.Add(TEXT("ProfileName"), FText::FromName(ProfileNameDest));
-		Args.Add(TEXT("LODIndex"), LODIndexDest);
-
-		FText Message = FText::Format(NSLOCTEXT("FLODUtilities_UpdateAlternateSkinWeights", "AlternateDataNotAvailable", 
-			"Asset {SkeletalMeshName} LOD {LODIndex} failed to import skin weight profile {ProfileName}. The alternate skinning imported source data is not available."), 
-			Args);
-		UE_LOG(LogLODUtilities, Display, TEXT("%s"), *(Message.ToString()));
+		UE_LOGFMT(LogLODUtilities, Display, "Can't update alternative profile {ProfileName} on {SkeletalMesh} at LOD {0}. Profile doesn't exist.",
+			ProfileNameDest, SkeletalMeshDest->GetName(), LODIndexDest);
 		return false;
 	}
 
 	check(ImportDataDest.AlternateInfluences.IsValidIndex(ProfileIndex));
+	
 	//The data must be there and must be verified before getting here
 	const FSkeletalMeshImportData& ImportDataSrc = ImportDataDest.AlternateInfluences[ProfileIndex];
-	int32 PointNumberSrc = ImportDataSrc.Points.Num();
-	int32 VertexNumberSrc = ImportDataSrc.Points.Num();
-	int32 InfluenceNumberSrc = ImportDataSrc.Influences.Num();
 
-	if (PointNumberDest != PointNumberSrc)
+	// Double-check the mesh has the same structure.
+	if (!IsSameImportMeshStructure(ImportDataSrc, ImportDataDest))
 	{
-		FFormatNamedArguments Args;
-		Args.Add(TEXT("SkeletalMeshName"), FText::FromString(SkeletalMeshDest->GetName()));
-		Args.Add(TEXT("PointNumberSrc"), PointNumberSrc);
-		Args.Add(TEXT("PointNumberDest"), PointNumberDest);
-
-		FText Message = FText::Format(NSLOCTEXT("FLODUtilities_UpdateAlternateSkinWeights", "DifferentPointNumber", "Asset {SkeletalMeshName} failed to import skin weight profile the alternate skinning model has a different number of vertex. Alternate vertex count: {PointNumberSrc}, LOD vertex count: {PointNumberDest}"), Args);
-		UE_LOG(LogLODUtilities, Warning, TEXT("%s"), *(Message.ToString()));
+		UE_LOGFMT(LogLODUtilities, Warning, "Can't update alternative profile {ProfileName} on {SkeletalMesh} at LOD {0}. Profile source mesh and the base mesh are different.",
+			ProfileNameDest, SkeletalMeshDest->GetName(), LODIndexDest);
 		return false;
 	}
 
-	// Create a list of vertex Z/index pairs
-	TArray<FIndexAndZ> VertIndexAndZ;
-	VertIndexAndZ.Reserve(VertexNumberDest);
-	for (int32 VertexIndex = 0; VertexIndex < VertexNumberDest; ++VertexIndex)
-	{
-		new(VertIndexAndZ)FIndexAndZ(VertexIndex, ImportDataDest.Points[VertexIndex]);
-	}
-	// Project the vertices onto a diagonal, use that to quickly find vertices for
-	// closest point matching. 
-	VertIndexAndZ.Sort(FCompareIndexAndZ());
-
-	auto FindSimilarPosition = [&VertIndexAndZ, &ImportDataDest](const FVector3f& Position, TArray<int32>& PositionMatches, const float ComparisonThreshold)
-	{
-		PositionMatches.Reset();
-		const FIndexAndZ PositionZ = FIndexAndZ(0, Position);
-		
-		// Use binary search to narrow down the range that matches our search area.
-		FIndexAndZ ZBound;
-		ZBound.Z = PositionZ.Z - ComparisonThreshold;
-		const int32 StartRange = Algo::LowerBound(VertIndexAndZ, ZBound, FCompareIndexAndZ{});
-
-		ZBound.Z = PositionZ.Z + ComparisonThreshold;
-		const int32 EndRange = Algo::UpperBound(VertIndexAndZ, ZBound, FCompareIndexAndZ{});
-		
-		// Search for duplicates, quickly!
-		for (int32 Index = StartRange; Index < EndRange; Index++)
-		{
-			const FVector3f& PositionA = ImportDataDest.Points[VertIndexAndZ[Index].Index];
-			if (PointsEqual(PositionA, Position, ComparisonThreshold))
-			{
-				PositionMatches.Add(VertIndexAndZ[Index].Index);
-			}
-		}
-	};
-
-	//Create a map linking all similar Position of destination vertex index
-	TMap<FVector3f, TArray<uint32>> PositionToVertexIndexDest;
-	PositionToVertexIndexDest.Reserve(VertexNumberSrc);
-	for (int32 VertexIndex = 0; VertexIndex < VertexNumberDest; ++VertexIndex)
-	{
-		const FVector3f& Position = ImportDataDest.Points[VertexIndex];
-		TArray<uint32>& VertexIndexArray = PositionToVertexIndexDest.FindOrAdd(Position);
-		VertexIndexArray.Add(VertexIndex);
-	}
-
-	//Create a map to remap source bone index to destination bone index
-	TMap<int32, int32> RemapBoneIndexSrcToDest;
-	FillRemapBoneIndexSrcToDest(ImportDataSrc, ImportDataDest, RemapBoneIndexSrcToDest);
-
-	//Map to get the vertex index source to a destination vertex match
-	TSortedMap<uint32, VertexMatchNameSpace::FVertexMatchResult> VertexIndexSrcToVertexIndexDestMatches;
-	VertexIndexSrcToVertexIndexDestMatches.Reserve(VertexNumberSrc);
-	TArray<uint32> VertexIndexToMatchWithPositions;
-
-	TMultiMap<int32, int32> VertexToSrcWedgeMap;
-	TMultiMap<int32, int32> VertexToDestWedgeMap;
-
-	for (int32 WedgeIndex = 0; WedgeIndex < ImportDataSrc.Wedges.Num(); WedgeIndex++)
-	{
-		const SkeletalMeshImportData::FVertex& Wedge = ImportDataSrc.Wedges[WedgeIndex];
-		VertexToSrcWedgeMap.Add(Wedge.VertexIndex, WedgeIndex);
-	}
-	for (int32 WedgeIndex = 0; WedgeIndex < ImportDataDest.Wedges.Num(); WedgeIndex++)
-	{
-		const SkeletalMeshImportData::FVertex& Wedge = ImportDataDest.Wedges[WedgeIndex];
-		VertexToDestWedgeMap.Add(Wedge.VertexIndex, WedgeIndex);
-	}
-
-	TArray<int32> SrcWedgeIndexes;
-	TArray<int32> DestWedgeIndexes;
-
-	
-	// Match all source vertex with destination vertex
-	for (int32 VertexIndexSrc = 0; VertexIndexSrc < PointNumberSrc; ++VertexIndexSrc)
-	{
-		const FVector3f& PositionSrc = ImportDataSrc.Points[VertexIndexSrc];
-		
-		TArray<int32> SimilarDestinationVertex;
-		FindSimilarPosition(PositionSrc, SimilarDestinationVertex, KINDA_SMALL_NUMBER);
-
-		if (SimilarDestinationVertex.Num() == 0)
-		{
-			//Match with UV projection
-			VertexIndexToMatchWithPositions.Add(VertexIndexSrc);
-		}
-		else
-		{
-			//We have a direct match
-			VertexMatchNameSpace::FVertexMatchResult& VertexMatchDest = VertexIndexSrcToVertexIndexDestMatches.Add(VertexIndexSrc);
-
-			SrcWedgeIndexes.Reset();
-			VertexToSrcWedgeMap.MultiFind(VertexIndexSrc, SrcWedgeIndexes);
-
-			if (SrcWedgeIndexes.Num() > 0 && SimilarDestinationVertex.Num() > 1)
-			{
-				//Check if we have a point that is perfectly matching (position, UV, material and vertex color). Because normals and tangent are on the triangles we do not test those.
-				for (int32 MatchDestinationIndex = 0; MatchDestinationIndex < SimilarDestinationVertex.Num(); ++MatchDestinationIndex)
-				{
-					int32 VertexIndexDest = SimilarDestinationVertex[MatchDestinationIndex];
-					DestWedgeIndexes.Reset();
-					VertexToDestWedgeMap.MultiFind(VertexIndexDest, DestWedgeIndexes);
-					
-					for (int32 IndexDest = 0; IndexDest < DestWedgeIndexes.Num(); ++IndexDest)
-					{
-						int32 DestWedgeIndex = DestWedgeIndexes[IndexDest];
-						const SkeletalMeshImportData::FVertex& WedgeDest = ImportDataDest.Wedges[DestWedgeIndex];
-						for (int32 IndexSrc = 0; IndexSrc < SrcWedgeIndexes.Num(); ++IndexSrc)
-						{
-							int32 SrcWedgeIndex = SrcWedgeIndexes[IndexSrc];
-							const SkeletalMeshImportData::FVertex& WedgeSrc = ImportDataSrc.Wedges[SrcWedgeIndex];
-							//Wedge == operator test: material, vertex color and UVs
-							if (WedgeDest == WedgeSrc)
-							{
-								VertexMatchDest.VertexIndexes.Add(SimilarDestinationVertex[MatchDestinationIndex]);
-								VertexMatchDest.Ratios.Add(1.0f);
-								break;
-							}
-						}
-						if (VertexMatchDest.VertexIndexes.Num() > 0)
-						{
-							break;
-						}
-					}
-				}
-			}
-			//If there is no direct match, simply put everything
-			if (VertexMatchDest.VertexIndexes.Num() == 0)
-			{
-				for (int32 MatchDestinationIndex = 0; MatchDestinationIndex < SimilarDestinationVertex.Num(); ++MatchDestinationIndex)
-				{
-					VertexMatchDest.VertexIndexes.Add(SimilarDestinationVertex[MatchDestinationIndex]);
-					VertexMatchDest.Ratios.Add(1.0f / SimilarDestinationVertex.Num());
-				}
-			}
-		}
-	}
-	
-	//Find a match for all unmatched source vertex, unmatched vertex happen when the geometry is different between source and destination mesh
-	bool bAllSourceVertexAreMatch = VertexIndexToMatchWithPositions.Num() <= 0 && VertexIndexSrcToVertexIndexDestMatches.Num() == PointNumberSrc;
-	if (!bAllSourceVertexAreMatch)
-	{
-		MatchVertexIndexUsingPosition(ImportDataDest, ImportDataSrc, VertexIndexSrcToVertexIndexDestMatches, VertexIndexToMatchWithPositions, bNoMatchMsgDone);
-		//Make sure each vertex index source has a match, warn the user in case there is no match
-		for (int32 VertexIndexSource = 0; VertexIndexSource < VertexNumberSrc; ++VertexIndexSource)
-		{
-			if (!VertexIndexSrcToVertexIndexDestMatches.Contains(VertexIndexSource))
-			{
-				//Skip this vertex, its possible the skinning quality can be affected here
-				if (!bNoMatchMsgDone)
-				{
-					UE_LOG(LogLODUtilities, Warning, TEXT("Alternate skinning import: Cannot find a destination vertex index match for source vertex index. Alternate skinning quality will be lower."));
-					bNoMatchMsgDone = true;
-				}
-			}
-		}
-		bAllSourceVertexAreMatch = VertexIndexSrcToVertexIndexDestMatches.Num() == PointNumberSrc;
-	}
-	
-	
-	//Find the Destination to source match, to make sure all extra destination vertex get weighted properly in the alternate influences
-	TSortedMap<uint32, VertexMatchNameSpace::FVertexMatchResult> VertexIndexDestToVertexIndexSrcMatches;
-	if(!bAllSourceVertexAreMatch || PointNumberDest != PointNumberSrc)
-	{
-		VertexIndexDestToVertexIndexSrcMatches.Reserve(VertexNumberDest);
-		TArray<uint32> VertexIndexToMatch;
-		VertexIndexToMatch.Reserve(PointNumberDest);
-		for (int32 VertexIndexDest = 0; VertexIndexDest < PointNumberDest; ++VertexIndexDest)
-		{
-			VertexIndexToMatch.Add(VertexIndexDest);
-		}
-		MatchVertexIndexUsingPosition(ImportDataSrc, ImportDataDest, VertexIndexDestToVertexIndexSrcMatches, VertexIndexToMatch, bNoMatchMsgDone);
-	}
-
-	//We now iterate the source influence and create the alternate influence by using the matches between source and destination vertex
-	TArray<SkeletalMeshImportData::FRawBoneInfluence> AlternateInfluences;
-	AlternateInfluences.Empty(ImportDataSrc.Influences.Num());
-
-	TMap<uint32, TArray<int32>> SourceVertexIndexToAlternateInfluenceIndexMap;
-	SourceVertexIndexToAlternateInfluenceIndexMap.Reserve(InfluenceNumberSrc);
-	
-	for (int32 InfluenceIndexSrc = 0; InfluenceIndexSrc < InfluenceNumberSrc; ++InfluenceIndexSrc)
-	{
-		const SkeletalMeshImportData::FRawBoneInfluence& InfluenceSrc = ImportDataSrc.Influences[InfluenceIndexSrc];
-		int32 VertexIndexSource = InfluenceSrc.VertexIndex;
-		int32 BoneIndexSource = InfluenceSrc.BoneIndex;
-		//We need to remap the source bone index to have the matching target bone index
-		int32 BoneIndexDest = RemapBoneIndexSrcToDest[BoneIndexSource];
-		if (BoneIndexDest != INDEX_NONE)
-		{
-			//Find the match destination vertex index
-			VertexMatchNameSpace::FVertexMatchResult* SourceVertexMatch = VertexIndexSrcToVertexIndexDestMatches.Find(VertexIndexSource);
-			if (SourceVertexMatch == nullptr || SourceVertexMatch->VertexIndexes.Num() <= 0)
-			{
-				//No match skip this influence
-				continue;
-			}
-			TArray<int32>& AlternateInfluencesMap = SourceVertexIndexToAlternateInfluenceIndexMap.FindOrAdd(VertexIndexSource);
-			//No need to merge all vertexindex per bone, ProcessImportMeshInfluences will do this for us later
-			//So just add all of the entry we have.
-			for (int32 ImpactedIndex = 0; ImpactedIndex < SourceVertexMatch->VertexIndexes.Num(); ++ImpactedIndex)
-			{
-				uint32 VertexIndexDest = SourceVertexMatch->VertexIndexes[ImpactedIndex];
-				const float Ratio = SourceVertexMatch->Ratios[ImpactedIndex];
-
-				const float InfluenceWeight = InfluenceSrc.Weight* Ratio;
-				if (InfluenceWeight < UE::AnimationCore::BoneWeightThreshold)
-				{
-					continue;
-				}
-				
-				SkeletalMeshImportData::FRawBoneInfluence AlternateInfluence;
-				AlternateInfluence.BoneIndex = BoneIndexDest;
-				AlternateInfluence.VertexIndex = VertexIndexDest;
-				AlternateInfluence.Weight = InfluenceWeight;
-				int32 AlternateInfluencesIndex = AlternateInfluences.Add(AlternateInfluence);
-				AlternateInfluencesMap.Add(AlternateInfluencesIndex);
-			}
-		}
-	}
-
-	//In case the source geometry was not matching the destination we have to add influence for each extra destination vertex index
-	if (VertexIndexDestToVertexIndexSrcMatches.Num() > 0)
-	{
-		TArray<bool> DestinationVertexIndexMatched;
-		DestinationVertexIndexMatched.AddZeroed(PointNumberDest);
-
-		int32 InfluenceNumberDest = ImportDataDest.Influences.Num();
-		int32 AlternateInfluenceNumber = AlternateInfluences.Num();
-		
-		//We want to avoid making duplicate so we use a map where the key is the boneindex mix with the destination vertex index
-		TMap<uint64, int32> InfluenceKeyToInfluenceIndex;
-		InfluenceKeyToInfluenceIndex.Reserve(AlternateInfluenceNumber);
-		for (int32 AlternateInfluenceIndex = 0; AlternateInfluenceIndex < AlternateInfluenceNumber; ++AlternateInfluenceIndex)
-		{
-			SkeletalMeshImportData::FRawBoneInfluence& Influence = AlternateInfluences[AlternateInfluenceIndex];
-			DestinationVertexIndexMatched[Influence.VertexIndex] = true;
-			uint64 Key = ((uint64)(Influence.BoneIndex) << 32 & 0xFFFFFFFF00000000) | ((uint64)(Influence.VertexIndex) & 0x00000000FFFFFFFF);
-			InfluenceKeyToInfluenceIndex.Add(Key, AlternateInfluenceIndex);
-		}
-
-		for (int32 VertexIndexDestination = 0; VertexIndexDestination < VertexNumberDest; ++VertexIndexDestination)
-		{
-			//Skip if the vertex is already matched
-			if (DestinationVertexIndexMatched[VertexIndexDestination])
-			{
-				continue;
-			}
-			VertexMatchNameSpace::FVertexMatchResult* DestinationVertexMatch = VertexIndexDestToVertexIndexSrcMatches.Find(VertexIndexDestination);
-			if (DestinationVertexMatch == nullptr || DestinationVertexMatch->VertexIndexes.Num() <= 0)
-			{
-				//No match skip this influence
-				continue;
-			}
-			for (int32 ImpactedIndex = 0; ImpactedIndex < DestinationVertexMatch->VertexIndexes.Num(); ++ImpactedIndex)
-			{
-				uint32 VertexIndexSrc = DestinationVertexMatch->VertexIndexes[ImpactedIndex];
-				float Ratio = DestinationVertexMatch->Ratios[ImpactedIndex];
-				if (!FMath::IsNearlyZero(Ratio, KINDA_SMALL_NUMBER))
-				{
-					//Find src influence for this source vertex index
-					TArray<int32>* AlternateInfluencesMap = SourceVertexIndexToAlternateInfluenceIndexMap.Find(VertexIndexSrc);
-					if (AlternateInfluencesMap == nullptr)
-					{
-						continue;
-					}
-					for (int32 AlternateInfluencesMapIndex = 0; AlternateInfluencesMapIndex < (*AlternateInfluencesMap).Num(); ++AlternateInfluencesMapIndex)
-					{
-						int32 AlternateInfluenceIndex = (*AlternateInfluencesMap)[AlternateInfluencesMapIndex];
-						if (!AlternateInfluences.IsValidIndex(AlternateInfluenceIndex))
-						{
-							continue;
-						}
-						DestinationVertexIndexMatched[VertexIndexDestination] = true;
-						SkeletalMeshImportData::FRawBoneInfluence AlternateInfluence = AlternateInfluences[AlternateInfluenceIndex];
-						uint64 Key = ((uint64)(AlternateInfluence.BoneIndex) << 32 & 0xFFFFFFFF00000000) | ((uint64)(VertexIndexDestination) & 0x00000000FFFFFFFF);
-						if (!InfluenceKeyToInfluenceIndex.Contains(Key))
-						{
-							AlternateInfluence.VertexIndex = VertexIndexDestination;
-							InfluenceKeyToInfluenceIndex.Add(Key, AlternateInfluences.Add(AlternateInfluence));
-						}
-						else
-						{
-							int32& InfluenceIndex = InfluenceKeyToInfluenceIndex.FindOrAdd(Key);
-							SkeletalMeshImportData::FRawBoneInfluence& ExistAlternateInfluence = AlternateInfluences[InfluenceIndex];
-							if (ExistAlternateInfluence.Weight < AlternateInfluence.Weight)
-							{
-								ExistAlternateInfluence.Weight = AlternateInfluence.Weight;
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-	
-	// Check if there are any points that have no weight assignments after all is said and done. Attempt to average across neighbors to reconstruct
-	// those weights. Currently this relies on these points being completely surrounded by at least two points that have weights assigned to them.
-	TBitArray<> UnassignedVertexBitmask(false, ImportDataDest.Points.Num());
-	for (const SkeletalMeshImportData::FVertex& Wedge: ImportDataDest.Wedges)
-	{
-		UnassignedVertexBitmask[Wedge.VertexIndex] = true;
-	}
-	for (const SkeletalMeshImportData::FRawBoneInfluence& Influence: AlternateInfluences)
-	{
-		UnassignedVertexBitmask[Influence.VertexIndex] = false;
-	}
-
-	TArray<int32> UnassignedVertexes;
-	for (TConstSetBitIterator<> It(UnassignedVertexBitmask); It; ++It)
-	{
-		UnassignedVertexes.Add(It.GetIndex());
-	}
-
-	if (!UnassignedVertexes.IsEmpty())
-	{
-		InfillMissingVertexSkinWeights(ImportDataDest, UnassignedVertexes, AlternateInfluences);
-	}
-
 	//Sort and normalize weights for alternate influences
-	ProcessImportMeshInfluences(ImportDataDest.Wedges.Num(), AlternateInfluences, SkeletalMeshDest->GetPathName());
-
+	TArray<SkeletalMeshImportData::FRawBoneInfluence> AlternateInfluences{ImportDataSrc.Influences};
 	
+	ProcessImportMeshInfluences(ImportDataDest.Wedges.Num(), AlternateInfluences, SkeletalMeshDest->GetPathName());
 
 	//Store the remapped influence into the profile, the function SkeletalMeshTools::ChunkSkinnedVertices will use all profiles including this one to chunk the sections
 	FImportedSkinWeightProfileData& ImportedProfileData = LODModelDest.SkinWeightProfiles.Add(ProfileNameDest);
@@ -2816,7 +2357,6 @@ bool FLODUtilities::UpdateAlternateSkinWeights(
 	//
 	//////////////////////////////////////////////////////////////////////////
 
-	bool bBuildSuccess = true;
 	//Prepare the build data to rebuild the asset with the alternate influences
 	//The chunking can be different when we have alternate influences
 	//Grab the build data from ImportDataDest
@@ -2842,7 +2382,7 @@ bool FLODUtilities::UpdateAlternateSkinWeights(
 	AdjustImportDataFaceMaterialIndex(SkeletalMeshDest->GetMaterials(), ImportDataDest.Materials, LODFacesDest, LODIndexDest);
 
 	//Build the destination mesh with the Alternate influences, so the chunking is done properly.
-	bBuildSuccess = MeshUtilities.BuildSkeletalMesh(LODModelDest, SkeletalMeshDest->GetName(), RefSkeleton, LODInfluencesDest, LODWedgesDest, LODFacesDest, LODPointsDest, LODPointToRawMapDest, BuildOptions, &WarningMessages, &WarningNames);
+	bool bBuildSuccess = MeshUtilities.BuildSkeletalMesh(LODModelDest, SkeletalMeshDest->GetName(), RefSkeleton, LODInfluencesDest, LODWedgesDest, LODFacesDest, LODPointsDest, LODPointToRawMapDest, BuildOptions, &WarningMessages, &WarningNames);
 	//Re-Apply the user section changes, the UserSectionsData is map to original section and should match the builded LODModel
 	LODModelDest.SyncronizeUserSectionsDataArray();
 
@@ -3023,8 +2563,7 @@ void FLODUtilities::GenerateImportedSkinWeightProfileData(
 		
 		FSkelMeshSection& Section = LODModelDest.Sections[SectionIndex];
 		const TArray<FBoneIndexType>& SectionBoneMap = Section.BoneMap;
-		const int32 VertexIndex = LODModelDest.MeshToImportVertexMap[VertexInstanceIndex];
-		check(VertexIndex >= 0 && VertexIndex <= LODModelDest.MaxImportVertex);
+		const int32 VertexIndex = LODModelDest.GetRawPointIndices()[VertexInstanceIndex];
 		FRawSkinWeight& SkinWeight = SkinWeights.AddDefaulted_GetRef();
 
 		// get the bone weights for that vertex and sort them (mostly by weights here as VertIndex are similar)
@@ -3270,7 +2809,7 @@ void FLODUtilities::RegenerateDependentLODs(USkeletalMesh* SkeletalMesh, int32 L
 			}
 
 			//Reduce all dependent LODs
-			FThreadSafeBool bNeedsPackageDirtied(false);
+			std::atomic<bool> bNeedsPackageDirtied{false};
 			
 			//Adjust the InlineReductionCacheDatas before simplifying dependent LODs
 			if (SkeletalMesh->GetImportedModel()->InlineReductionCacheDatas.Num() < LODNumber)
@@ -3283,17 +2822,33 @@ void FLODUtilities::RegenerateDependentLODs(USkeletalMesh* SkeletalMesh, int32 L
 				SkeletalMesh->GetImportedModel()->InlineReductionCacheDatas.SetNum(LODNumber);
 			}
 
+			struct FSimplifyThreadContext
+			{
+				TArray<FMorphTargetUpdateRequest> MorphTargetUpdateRequests;
+			};
+
 			// Reduce LODs in parallel (reduction is multithread safe)
 			const bool bHasAccessToLockedProperties = !FSkinnedAssetAsyncBuildScope::ShouldWaitOnLockedProperties(SkeletalMesh);
-			ParallelFor(DependentLODs.Num(), [&DependentLODs, &SkeletalMesh, &bNeedsPackageDirtied, bHasAccessToLockedProperties, &TargetPlatform](int32 IterationIndex)
+			TArray<FSimplifyThreadContext> SimplifyThreadContexts;
+			ParallelForWithTaskContext(SimplifyThreadContexts, DependentLODs.Num(),
+				[&DependentLODs, &SkeletalMesh, &bNeedsPackageDirtied, bHasAccessToLockedProperties, &TargetPlatform](FSimplifyThreadContext& Context, int32 IterationIndex)
 			{
 				TUniquePtr<FSkinnedAssetAsyncBuildScope> AsyncBuildScope(bHasAccessToLockedProperties ? MakeUnique<FSkinnedAssetAsyncBuildScope>(SkeletalMesh) : nullptr);
 
 				check(DependentLODs.IsValidIndex(IterationIndex));
 				int32 DependentLODIndex = DependentLODs[IterationIndex];
 				check(SkeletalMesh->GetLODInfo(DependentLODIndex)); //We cannot add a LOD when reducing with multi thread, so check we already have one
-				FLODUtilities::SimplifySkeletalMeshLOD(SkeletalMesh, DependentLODIndex, TargetPlatform, false, &bNeedsPackageDirtied);
+				FLODUtilities::SimplifySkeletalMeshLOD(SkeletalMesh, DependentLODIndex, TargetPlatform, false, Context.MorphTargetUpdateRequests, &bNeedsPackageDirtied);
 			});
+
+			// Perform the morph target updates that we cannot do in a separate thread.
+			for (FSimplifyThreadContext& Context: SimplifyThreadContexts)
+			{
+				for (FMorphTargetUpdateRequest& Request: Context.MorphTargetUpdateRequests)
+				{
+					Request.Run();
+				}
+			}
 
 			if (bNeedsPackageDirtied && IsInGameThread())
 			{
@@ -3892,13 +3447,18 @@ static void BuildMorphTargetsInternal(
 
 		//Reset the morph target imported source filename
 		MorphTarget->SetCustomImportedSourceFilename(LODIndex, FString());
+		MorphTarget->SetGeneratedByEngine(LODIndex, false);
 		//Now set the imported source filename from the imported data
 		if (BaseLodInfo)
 		{
 			if (const FMorphTargetImportedSourceFileInfo* MorphTargetImportedSourceFileInfo = BaseLodInfo->ImportedMorphTargetSourceFilename.Find(MorphTarget->GetName()))
 			{
 				const FString& SourceFilename = MorphTargetImportedSourceFileInfo->GetSourceFilename();
-				if (!SourceFilename.IsEmpty())
+				if (MorphTargetImportedSourceFileInfo->IsGeneratedByEngine())
+				{
+					MorphTarget->SetGeneratedByEngine(LODIndex, true);
+				}
+				else if (!SourceFilename.IsEmpty())
 				{
 					MorphTarget->SetCustomImportedSourceFilename(LODIndex, *SourceFilename);
 				}
@@ -4054,7 +3614,8 @@ void FLODUtilities::BackupCustomImportedMorphTargetData(USkeletalMesh* SkeletalM
 
 bool FLODUtilities::RestoreCustomImportedMorphTargetData(USkeletalMesh* SkeletalMesh, const int32 LodIndex, FMeshDescription& LodMeshDescription, const TMap<FString, TArray<FMorphTargetLodBackupData>>& BackupImportedMorphTargetData)
 {
-	auto RemoveInvalidMorphTargetLOD = [SkeletalMesh, LodIndex](const FString& MorphTargetNameStr)
+	TMap<FString, FMorphTargetImportedSourceFileInfo> RemovedImportedMorphTargetInfo;
+	auto RemoveInvalidMorphTargetLOD = [SkeletalMesh, LodIndex, &RemovedImportedMorphTargetInfo](const FString& MorphTargetNameStr)
 		{
 			FName MorphTargetName(*MorphTargetNameStr);
 			if(UMorphTarget* MorphTarget = SkeletalMesh->FindMorphTarget(MorphTargetName))
@@ -4085,11 +3646,13 @@ bool FLODUtilities::RestoreCustomImportedMorphTargetData(USkeletalMesh* Skeletal
 			{
 				if (LodInfo->ImportedMorphTargetSourceFilename.Contains(MorphTargetNameStr))
 				{
+					FMorphTargetImportedSourceFileInfo& RemoveBackup = RemovedImportedMorphTargetInfo.FindOrAdd(MorphTargetNameStr);
+					RemoveBackup = LodInfo->ImportedMorphTargetSourceFilename.FindChecked(MorphTargetNameStr);
 					LodInfo->ImportedMorphTargetSourceFilename.Remove(MorphTargetNameStr);
 				}
 			}
 		};
-
+	
 	bool bIsMeshDescriptionModified = false;
 	for (const TPair<FString, TArray<FMorphTargetLodBackupData>>& ImportedMorphTargetPair : BackupImportedMorphTargetData)
 	{
@@ -4143,6 +3706,25 @@ bool FLODUtilities::RestoreCustomImportedMorphTargetData(USkeletalMesh* Skeletal
 				VertexInstanceNormalDeltas[VertexInstanceID] = MorphTargetLodData.MorphNormalDeltas[VertexInstanceIndex];
 			}
 		}
+	}
+	if (!GIsRunningUnattendedScript && !FApp::IsUnattended() && !RemovedImportedMorphTargetInfo.IsEmpty())
+	{
+		FTextBuilder ErrorMessage;
+		ErrorMessage.AppendLine(LOCTEXT("BadTopologyMorphRemoveMessage", "Morph target(s) removed because of topology changes:"));
+		ErrorMessage.Indent();
+		for (const TPair<FString, FMorphTargetImportedSourceFileInfo>& RemovedMorphTargetInfo : RemovedImportedMorphTargetInfo)
+		{
+			if (RemovedMorphTargetInfo.Value.IsGeneratedByEngine())
+			{
+				ErrorMessage.AppendLine(FText::Format(LOCTEXT("BadTopologyMorphRemoveMessagePerMorphGenerated", "{0} [LOD {1}] Generate by Engine tools"), FText::FromString(RemovedMorphTargetInfo.Key), FText::AsNumber(LodIndex)));
+			}
+			else
+			{
+				ErrorMessage.AppendLine(FText::Format(LOCTEXT("BadTopologyMorphRemoveMessagePerMorphCustomImport", "{0} [LOD {1}] SourceFile:{2}"), FText::FromString(RemovedMorphTargetInfo.Key), FText::AsNumber(LodIndex), FText::FromString(RemovedMorphTargetInfo.Value.GetSourceFilename())));
+			}
+		}
+		ErrorMessage.Unindent();
+		FMessageDialog::Open(EAppMsgType::Ok, ErrorMessage.ToText());
 	}
 
 	return bIsMeshDescriptionModified;
@@ -4461,14 +4043,36 @@ void FLODUtilities::MatchImportedMaterials(FLODUtilities::FSkeletalMeshMatchImpo
 		else
 		{
 			ExistLODModel.UserSectionsData.Reset();
+			TBitArray<> MatchedMaterial;
+			MatchedMaterial.Init(false, Materials.Num());
+			TSet<FName> MatchedUserSections;
+			MatchedUserSections.Reserve(NewUserSectionsDataMap.Num());
 			for (TPair<FName, FSkelMeshSourceSectionUserData> UserSectionsData : NewUserSectionsDataMap)
 			{
 				for (int32 MaterialIndex = 0; MaterialIndex < Materials.Num(); ++MaterialIndex)
 				{
 					if (Materials[MaterialIndex].ImportedMaterialSlotName == UserSectionsData.Key)
 					{
+						MatchedMaterial[MaterialIndex] = true;
+						MatchedUserSections.Add(UserSectionsData.Key);
 						ExistLODModel.UserSectionsData.Add(MaterialIndex, UserSectionsData.Value);
 						break;
+					}
+				}
+			}
+			//Add any missing user section data
+			for (TPair<FName, FSkelMeshSourceSectionUserData> UserSectionsData : NewUserSectionsDataMap)
+			{
+				if (!MatchedUserSections.Contains(UserSectionsData.Key))
+				{
+					for (int32 MaterialIndex = 0; MaterialIndex < Materials.Num(); ++MaterialIndex)
+					{
+						if (!MatchedMaterial[MaterialIndex])
+						{
+							MatchedMaterial[MaterialIndex] = true;
+							ExistLODModel.UserSectionsData.Add(MaterialIndex, UserSectionsData.Value);
+							break;
+						}
 					}
 				}
 			}
@@ -4504,6 +4108,13 @@ void FLODUtilities::ReorderMaterialSlotToBaseLod(USkeletalMesh* SkeletalMesh)
 	TArray<FSkeletalMaterial> ReorderMaterialArray;
 	ReorderMaterialArray.Reserve(Materials.Num());
 
+	//Unique imported material list for all lods
+	TArray<FName> AllLodSortedImportedMaterials;
+	AllLodSortedImportedMaterials.Reserve(Materials.Num());
+
+	TBitArray<> MatchedMaterials;
+	MatchedMaterials.Init(false, Materials.Num());
+
 	for (int32 LodIndex = 0; LodIndex < SkeletalMesh->GetLODNum(); ++LodIndex)
 	{
 		if (!SkeletalMesh->HasMeshDescription(LodIndex))
@@ -4522,33 +4133,71 @@ void FLODUtilities::ReorderMaterialSlotToBaseLod(USkeletalMesh* SkeletalMesh)
 		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		const TArray<SkeletalMeshImportData::FMaterial>& ImportedMaterials = LodImportData.Materials;
 
-		//Find remap index for this LOD matching materials
 		for (int32 ImportedMaterialIndex = 0; ImportedMaterialIndex < ImportedMaterials.Num(); ++ImportedMaterialIndex)
 		{
 			FName ImportedMaterialSlotName = FName(*ImportedMaterials[ImportedMaterialIndex].MaterialImportName);
-			for (int32 MaterialIndex = 0; MaterialIndex < Materials.Num(); ++MaterialIndex)
+			//add Unique Material
+			if (!AllLodSortedImportedMaterials.Contains(ImportedMaterialSlotName))
 			{
-				FName MaterialSlotName = Materials[MaterialIndex].ImportedMaterialSlotName;
-				if (MaterialSlotRemap[MaterialIndex] != INDEX_NONE)
+				AllLodSortedImportedMaterials.Add(ImportedMaterialSlotName);
+				//Make sure matched material is filled
+				for (int32 MaterialIndex = 0; MaterialIndex < Materials.Num(); ++MaterialIndex)
 				{
-					//If the name match say we found the match)
+					FName MaterialSlotName = Materials[MaterialIndex].ImportedMaterialSlotName;
 					if (MaterialSlotName == ImportedMaterialSlotName)
 					{
+						MatchedMaterials[MaterialIndex] = true;
 						break;
 					}
-					continue;
-				}
-				int32& RemapIndex = MaterialSlotRemap[MaterialIndex];
-
-				if (MaterialSlotName == ImportedMaterialSlotName)
-				{
-					RemapIndex = ReorderMaterialArray.Add(Materials[MaterialIndex]);
-					break;
 				}
 			}
 		}
 	}
-	//Custom LOD can add materials, so we add them at the end of the material slots
+
+	//Now fill the ReorderMaterialArray using the AllLodSortedImportedMaterials order
+	for (int32 ImportedMaterialIndex = 0; ImportedMaterialIndex < AllLodSortedImportedMaterials.Num(); ++ImportedMaterialIndex)
+	{
+		FName ImportedMaterialSlotName = AllLodSortedImportedMaterials[ImportedMaterialIndex];
+		int32 TargetMaterialIndex = INDEX_NONE;
+		for (int32 MaterialIndex = 0; MaterialIndex < Materials.Num(); ++MaterialIndex)
+		{
+			//If we have a match we should find back the material index and assign it to the target material index
+			if (MatchedMaterials[MaterialIndex])
+			{
+				FName MaterialSlotName = Materials[MaterialIndex].ImportedMaterialSlotName;
+				if (MaterialSlotName == ImportedMaterialSlotName)
+				{
+					TargetMaterialIndex = MaterialIndex;
+					break;
+				}
+			}
+		}
+		//If we have an unmatched imported material we use the next unmatched material in the original list
+		if (TargetMaterialIndex == INDEX_NONE)
+		{
+			for (int32 MaterialIndex = 0; MaterialIndex < Materials.Num(); ++MaterialIndex)
+			{
+				if (MatchedMaterials[MaterialIndex])
+				{
+					continue;
+				}
+				ensure(MaterialSlotRemap[MaterialIndex] == INDEX_NONE);
+				TargetMaterialIndex = MaterialIndex;
+				MatchedMaterials[MaterialIndex] = true;
+				break;
+			}
+		}
+		//We should have found a valid material index at this point
+		if (ensure(MaterialSlotRemap.IsValidIndex(TargetMaterialIndex)))
+		{
+			if (MaterialSlotRemap[TargetMaterialIndex] == INDEX_NONE)
+			{
+				MaterialSlotRemap[TargetMaterialIndex] = ReorderMaterialArray.Add(Materials[TargetMaterialIndex]);
+			}
+		}
+	}
+
+	//Unmatched material are appended to the end of the material slots
 	for (int32 MaterialIndex = 0; MaterialIndex < Materials.Num(); ++MaterialIndex)
 	{
 		if (MaterialSlotRemap[MaterialIndex] == INDEX_NONE)

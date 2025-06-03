@@ -3,6 +3,7 @@
 
 #include "LocalFogVolumeCommon.ush"
 #include "../Nanite/NaniteHZBCull.ush"
+#include "../HZB.ush"
 
 float4 LeftPlane;
 float4 RightPlane;
@@ -17,8 +18,6 @@ RWTexture2DArray<uint> LocalFogVolumeTileDataTextureUAV;
 
 RWBuffer<uint> TileDataBufferUAV;
 RWBuffer<uint> TileDrawIndirectBufferUAV;
-
-int4 HZBViewRect;
 
 #ifndef THREADGROUP_SIZE
 #error THREADGROUP_SIZE must be defined
@@ -143,6 +142,10 @@ void LocalFogVolumeTiledCullingCS(uint3 DispatchThreadId : SV_DispatchThreadID)
 			LFVCount++;
 		}
 	}
+	// Adding this for Android devices to guard against specific Adreno driver compilation issues.
+#if FEATURE_LEVEL == FEATURE_LEVEL_ES3_1
+	GroupMemoryBarrier();
+#endif
 
 	LocalFogVolumeTileDataTextureUAV[uint3(TileCoord, 0)] = LFVCount;
 

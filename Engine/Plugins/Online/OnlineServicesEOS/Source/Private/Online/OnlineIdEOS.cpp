@@ -127,12 +127,22 @@ FAccountId FOnlineAccountIdRegistryEOS::FromReplicationData(const TArray<uint8>&
 	return FindOrAddAccountId(EpicAccountId, ProductUserId);
 }
 
+
+FAccountId FOnlineAccountIdRegistryEOS::FindOrAddAccountId(const EOS_ProductUserId ProductUserId)
+{
+	checkNoEntry();
+
+	UE_LOG(LogTemp, Warning, TEXT("This method is not implemented in FOnlineAccountIdRegistryEOS, use FindOrAddAccountId(const EOS_EpicAccountId InEpicAccountId, const EOS_ProductUserId InProductUserId) instead."));
+
+	return FAccountId();
+}
+
 FAccountId FOnlineAccountIdRegistryEOS::FindAccountId(const EOS_ProductUserId ProductUserId) const
 {
 	FAccountId AccountId;
 	if (EOS_ProductUserId_IsValid(ProductUserId) == EOS_TRUE)
 	{
-		const FReadScopeLock ReadLock(Lock);
+		const UE::TReadScopeLock ReadLock(Lock);
 		if (const FAccountId* Found = ProductUserIdToAccountId.Find(ProductUserId))
 		{
 			AccountId = *Found;
@@ -151,7 +161,7 @@ FAccountId FOnlineAccountIdRegistryEOS::FindAccountId(const EOS_EpicAccountId Ep
 	FAccountId AccountId;
 	if (EOS_EpicAccountId_IsValid(EpicAccountId) == EOS_TRUE)
 	{
-		const FReadScopeLock ReadLock(Lock);
+		const UE::TReadScopeLock ReadLock(Lock);
 		if (const FAccountId* Found = EpicAccountIdToAccountId.Find(EpicAccountId))
 		{
 			AccountId = *Found;
@@ -164,7 +174,7 @@ FOnlineAccountIdDataEOS FOnlineAccountIdRegistryEOS::GetAccountIdData(const FAcc
 {
 	if (ValidateOnlineId(AccountId))
 	{
-		FReadScopeLock ScopeLock(Lock);
+		UE::TReadScopeLock ScopeLock(Lock);
 		return AccountIdData[AccountId.GetHandle() - 1];
 	}
 	return FOnlineAccountIdDataEOS();
@@ -216,14 +226,14 @@ FAccountId FOnlineAccountIdRegistryEOS::FindOrAddAccountId(const EOS_EpicAccount
 
 		{
 			// First take read lock and look for existing elements
-			const FReadScopeLock ReadLock(Lock);
+			const UE::TReadScopeLock ReadLock(Lock);
 			Result = FindExisting();
 		}
 
 		if(!Result.IsValid())
 		{
 			// Double-checked locking. If we didn't find an element, we take the write lock, and look again, in case another thread raced with us and added one.
-			const FWriteScopeLock WriteLock(Lock);
+			const UE::TWriteScopeLock WriteLock(Lock);
 			Result = FindExisting();
 
 			if (!Result.IsValid())
@@ -250,7 +260,7 @@ FAccountId FOnlineAccountIdRegistryEOS::FindOrAddAccountId(const EOS_EpicAccount
 		if (bUpdateEpicAccountId || bUpdateProductUserId)
 		{
 			// Finally, update any previously unset fields for which we now have a valid value.
-			const FWriteScopeLock WriteLock(Lock);
+			const UE::TWriteScopeLock WriteLock(Lock);
 			FOnlineAccountIdDataEOS& AccountIdDataToUpdate = AccountIdData[Result.GetHandle() -1];
 			if (bUpdateEpicAccountId)
 			{
@@ -270,7 +280,24 @@ FAccountId FOnlineAccountIdRegistryEOS::FindOrAddAccountId(const EOS_EpicAccount
 
 EOS_EpicAccountId GetEpicAccountId(const FAccountId& AccountId)
 {
-	return FOnlineAccountIdRegistryEOS::Get().GetAccountIdData(AccountId).EpicAccountId;
+	EOnlineServices ServicesType = AccountId.GetOnlineServicesType();
+
+	if (ServicesType == EOnlineServices::EpicAccount)
+	{
+		IOnlineAccountIdRegistry* Registry = FOnlineIdRegistryRegistry::Get().GetAccountIdRegistry(ServicesType);
+		check(Registry);
+
+		IOnlineAccountIdRegistryEpicAccount* EpicAccountRegistry = static_cast<IOnlineAccountIdRegistryEpicAccount*>(Registry);
+		check(EpicAccountRegistry);
+
+		return EpicAccountRegistry->GetEpicAccountId(AccountId);
+	}
+	else if (ServicesType == EOnlineServices::Epic)
+	{
+		return FOnlineAccountIdRegistryEOS::Get().GetAccountIdData(AccountId).EpicAccountId;
+	}
+
+	return nullptr;
 }
 
 EOS_EpicAccountId GetEpicAccountIdChecked(const FAccountId& AccountId)
@@ -282,12 +309,37 @@ EOS_EpicAccountId GetEpicAccountIdChecked(const FAccountId& AccountId)
 
 FAccountId FindAccountId(const EOS_EpicAccountId EpicAccountId)
 {
-	return FOnlineAccountIdRegistryEOS::Get().FindAccountId(EpicAccountId);
+	return FindAccountId(EOnlineServices::Epic, EpicAccountId);
+}
+
+FAccountId FindAccountId(EOnlineServices Services, const EOS_EpicAccountId EpicAccountId)
+{
+	if (Services == EOnlineServices::EpicAccount)
+	{
+		IOnlineAccountIdRegistry* Registry = FOnlineIdRegistryRegistry::Get().GetAccountIdRegistry(Services);
+		check(Registry);
+
+		IOnlineAccountIdRegistryEpicAccount* EpicAccountRegistry = static_cast<IOnlineAccountIdRegistryEpicAccount*>(Registry);
+		check(EpicAccountRegistry);
+
+		return EpicAccountRegistry->GetAccountId(EpicAccountId);
+	}
+	else if (Services == EOnlineServices::Epic)
+	{
+		return FOnlineAccountIdRegistryEOS::Get().FindAccountId(EpicAccountId);
+	}
+
+	return FAccountId();	
 }
 
 FAccountId FindAccountIdChecked(const EOS_EpicAccountId EpicAccountId)
 {
-	FAccountId Result = FindAccountId(EpicAccountId);
+	return FindAccountIdChecked(EOnlineServices::Epic, EpicAccountId);
+}
+
+FAccountId FindAccountIdChecked(EOnlineServices Services, const EOS_EpicAccountId EpicAccountId)
+{
+	FAccountId Result = FindAccountId(Services, EpicAccountId);
 	check(Result.IsValid());
 	return Result;
 }

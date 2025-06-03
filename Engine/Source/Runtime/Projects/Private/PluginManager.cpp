@@ -53,6 +53,14 @@ void SetCoreUObjectPluginManager(ICoreUObjectPluginManager& Handler)
 {
 	CoreUObjectPluginHandler = &Handler;
 }
+
+void CheckForDeprecatedPlugin(FPlugin& Plugin)
+{
+	if (const FString& DeprecatedEngineVersion = Plugin.GetDeprecatedEngineVersion(); !DeprecatedEngineVersion.IsEmpty())
+	{
+		UE_LOG(LogPluginManager, Display, TEXT("The Plugin %s has been marked deprecated for %s and will be removed soon. Please update your dependencies."), *Plugin.GetName(), *DeprecatedEngineVersion);
+	}
+}
 	
 TArray<FString> GetPluginPathsByEnv( const TCHAR* EnvVariable )
 {
@@ -212,7 +220,7 @@ namespace DiscoveredPluginMapUtils
 	static TSharedRef<FPlugin>& FindPluginInMap_Checked(FDiscoveredPluginMap& InMap, const FDiscoveredPluginMap::KeyType& Name)
 	{
 		TSharedRef<FPlugin>* PluginPtr = FindPluginInMap(InMap, Name);
-		check(PluginPtr != nullptr);
+		checkf(PluginPtr, TEXT("Cannot find plugin %s"), *Name);
 		return *PluginPtr;
 	}
 
@@ -1301,72 +1309,6 @@ public:
 	}
 };
 
-bool FPluginManager::IntegratePluginsIntoConfig(FConfigCacheIni& ConfigSystem, const TCHAR* EngineIniName, const TCHAR* PlatformName, const TCHAR* StagedPluginsFile)
-{
-	TArray<FString> PluginList;
-	if (!FFileHelper::LoadFileToStringArray(PluginList, StagedPluginsFile))
-	{
-		return false;
-	}
-
-	// track which plugins were staged and are in the binary config - so at runtime, we will still look at other 
-	TArray<FString> IntegratedPlugins;
-
-	// loop over each one
-	for (FString PluginFile : PluginList)
-	{
-		FPaths::MakeStandardFilename(PluginFile);
-
-		FPluginDescriptor Descriptor;
-		FText FailureReason;
-		if (Descriptor.Load(PluginFile, FailureReason))
-		{
-			// @todo: The type isn't quite right here
-			FPlugin Plugin(PluginFile, Descriptor, FPaths::IsUnderDirectory(PluginFile, FPaths::EngineDir()) ? EPluginType::Engine : EPluginType::Project);
-
-			// we perform Mod plugin processing at runtime
-			if (Plugin.GetType() == EPluginType::Mod)
-			{
-				continue;
-			}
-
-			// mark that we have processed this plugin, so runtime will not scan it again
-			IntegratedPlugins.Add(Plugin.Name);
-
-			FString PluginConfigDir = FPaths::GetPath(Plugin.FileName) / TEXT("Config/");
-
-			// override config cache entries with plugin configs (Engine.ini, Game.ini, etc in <PluginDir>\Config\)
-			TArray<FString> PluginConfigs;
-			IFileManager::Get().FindFiles(PluginConfigs, *PluginConfigDir, TEXT("ini"));
-			for (const FString& ConfigFile : PluginConfigs)
-			{
-				FString BaseConfigFile = *FPaths::GetBaseFilename(ConfigFile);
-
-				FConfigBranch* FoundBranch = ConfigSystem.FindBranch(*BaseConfigFile, TEXT(""));
-				if (FoundBranch != nullptr)
-				{
-					UE_LOG(LogPluginManager, Log, TEXT("Found config from plugin[%s] %s"), *Plugin.GetName(), *BaseConfigFile);
-
-					FoundBranch->AddDynamicLayerToHierarchy(FPaths::Combine(PluginConfigDir, ConfigFile));
-				}
-			}
-
-			if (Descriptor.bCanContainContent)
-			{
-				// we need to look up the section each time because other loops could add entries
-				FConfigFile* EngineConfigFile = ConfigSystem.FindConfigFile(EngineIniName);
-				EngineConfigFile->AddUniqueToSection(TEXT("Core.System"), "Paths", Plugin.GetContentDir());
-			}
-		}
-	}
-
-	// record in the config that the plugin inis have been inserted (so we can know at runtime if we have to load plugins or not)
-	FConfigFile* EngineConfigFile = ConfigSystem.FindConfigFile(EngineIniName);
-	EngineConfigFile->SetArray(TEXT("BinaryConfig"), TEXT("BinaryConfigPlugins"), IntegratedPlugins);
-
-	return true;
-}
-
 void FPluginManager::SetBinariesRootDirectories(const FString& InEngineBinariesRootDir, const FString& InProjectBinariesRootDir)
 {
 	EngineBinariesRootDir = InEngineBinariesRootDir;
@@ -1508,6 +1450,25 @@ bool FPluginManager::ConfigureEnabledPlugins()
 					FString PluginsListStr;
 					FParse::Value(FCommandLine::Get(), InListKey, PluginsListStr, false);
 					PluginsListStr.ParseIntoArray(PluginsList, TEXT(","));
+				}
+
+				TArray<FString> PluginListFilenames;
+				PluginsList.RemoveAll([&PluginListFilenames](const FString& ExceptPluginName)
+				{
+					if (ExceptPluginName.EndsWith(TEXT(".txt")))
+					{
+						PluginListFilenames.Add(ExceptPluginName);
+						return true;
+					}
+					return false;
+				});
+
+				for (const FString& PluginListFilename : PluginListFilenames) //-V1078
+				{
+					FFileHelper::LoadFileToStringWithLineVisitor(*PluginListFilename, [&PluginsList](FStringView Line)
+					{
+						PluginsList.Add(FString(Line));
+					});
 				}
 
 				TArray<FString> WildcardPluginsList;
@@ -1809,8 +1770,8 @@ bool FPluginManager::ConfigureEnabledPlugins()
 			// Mark all the plugins as enabled
 			SCOPED_BOOT_TIMING("MarkEnabledPlugins");
 
-
-#if !IS_MONOLITHIC
+			// Merged modular builds act as if they were monolithic as far as plugin discovery is concerned.
+#if !IS_MONOLITHIC && !UE_MERGED_MODULES
 			TMap<FString, FString> PluginToPhysicalFile;
 
 			// If EngineBinariesRootDir is set it means that we are loading binaries from somewhere else than our basedir.
@@ -1836,14 +1797,15 @@ bool FPluginManager::ConfigureEnabledPlugins()
 					PluginToPhysicalFile.Add(PluginName, FileName);
 				}
 			}
-#endif
+#endif // !IS_MONOLITHIC && !UE_MERGED_MODULES
 
 			for (TPair<FString, FPlugin*>& Pair : EnabledPlugins)
 			{
 				FPlugin& Plugin = *Pair.Value;
 
-#if !IS_MONOLITHIC
-				// Mount the binaries directory, and check the modules are valid
+#if !IS_MONOLITHIC && !UE_MERGED_MODULES
+				// Mount the binaries directory, and check the modules are valid.
+				// We do not run this process while using merged modular build, we'll keep acting as if the build was monolithic.
 				if (Plugin.Descriptor.Modules.Num() > 0)
 				{
 					const TCHAR* PluginFile = *Plugin.FileName;
@@ -1865,7 +1827,7 @@ bool FPluginManager::ConfigureEnabledPlugins()
 					UE_LOG(LogPluginManager, Display, TEXT("Skipping load of '%s'."), *Plugin.Name);
 					continue;
 				}
-#endif
+#endif // !IS_MONOLITHIC && !UE_MERGED_MODULES
 				if (!Plugin.GetDescriptor().bExplicitlyLoaded && Plugin.GetDescriptor().LocalizationTargets.Num() > 0)
 				{
 					PluginLocalizationUtils::GetLocalizationPathsForPlugin(Plugin, AdditionalLocResPaths);
@@ -1883,6 +1845,8 @@ bool FPluginManager::ConfigureEnabledPlugins()
 				PluginsEnabledForTarget.Add(Pair.Key);
 			}
 		}
+		// Initially this will be correct. PluginsEnabledForTarget will be updated with new mounts and this will stop including compiled plugins.
+		PluginsEnabledAtStartup.Append(PluginsEnabledForTarget);
 
 		// If we made it here, we have all the required plugins
 		bHaveAllRequiredPlugins = true;
@@ -1951,28 +1915,26 @@ bool FPluginManager::ConfigureEnabledPlugins()
 			FCriticalSection ConfigCS;
 			FCriticalSection PluginPakCS;
 			
-			struct FPendingConfigFile
-			{
-				FString PluginName;
-				FString PluginConfigDir;
-				FString PluginConfigFile;
-			};
-			FCriticalSection PendingConfigsCS;
-			TMap<FString, TArray<FPendingConfigFile>> PendingConfigs;
-
 			// Mount all the enabled plugins
 			FConfigModificationTracker ChangeTracker;
 			ChangeTracker.bTrackLoadedFiles = true;
 
+			TArray<FName> PluginNames;
+			PluginNames.Reserve(PluginsArray.Num());
+			
 			// walk over each plugin, and add the config files that are named for the plugin
 			// this is a separate loop so that a plugin can modify another plugin's configs in the second loop below
 			for (TSharedRef<FPlugin> PluginPtr : PluginsArray)
 			{
 				FPlugin& Plugin = *PluginPtr;
 				FName PluginName(*Plugin.Name);
+				PluginNames.Add(PluginName);
+				
 				UE_LOG(LogPluginManager, Log, TEXT("Mounting %s plugin %s"), *EnumToString(Plugin.Type), *Plugin.GetName());
 				UE_LOG(LogPluginManager, Verbose, TEXT("Plugin path: %s"), *Plugin.FileName);
-				
+
+				UE::PluginManager::Private::CheckForDeprecatedPlugin(Plugin);
+
 				// register this plugin, so it can be found right now, but also when loading other platforms, or when modifying it by other plugins
 				const bool bIncludePluginNameInBranchName = false;
 				FConfigCacheIni::RegisterPlugin(PluginName, Plugin.GetBaseDir(), Plugin.GetExtensionBaseDirs(), DynamicLayerPriority::Plugin, bIncludePluginNameInBranchName);
@@ -1982,16 +1944,15 @@ bool FPluginManager::ConfigureEnabledPlugins()
 				Context.ConfigFileTag = *Plugin.Name;
 				Context.Load(*Plugin.Name);
 			}
+			
+			// gang up dynamic layer adds as much as possible to reduce the amount of "CalcDiff" calls etc 
+			FConfigCacheIni::AddMultiplePluginsToAllBranches(PluginNames);
 
 			// walk over each plugin, modify existing ini's, mount the content, etc
-			ParallelFor(PluginsArray.Num(), [&PluginsArray, &ConfigCS, &PluginPakCS, &PendingConfigsCS, &PendingConfigs, &ConfigFilesPluginsCannotOverride, &ChangeTracker, this](int32 Index)
+			ParallelFor(PluginsArray.Num(), [&PluginsArray, &ConfigCS, &PluginPakCS, &ConfigFilesPluginsCannotOverride, &ChangeTracker, this](int32 Index)
 			{
 				FPlugin& Plugin = *PluginsArray[Index];
 				FName PluginName(*Plugin.Name);
-
-				// handle any overrides for Engine.ini, etc in the plugin
-				FConfigCacheIni::AddPluginToAllBranches(PluginName, &ChangeTracker);
-
 
 				// Build the list of content folders
 				if (Plugin.Descriptor.bCanContainContent)
@@ -2538,6 +2499,14 @@ bool FPluginManager::ConfigureEnabledPluginForTarget(const FPluginReferenceDescr
 		}
 #endif // IS_MONOLITHIC
 
+#if !UE_BUILD_SHIPPING
+		if (Reference.bOptional && !AllowedOptionalDependencies.IsEmpty() && !AllowedOptionalDependencies.Contains(Reference.Name))
+		{
+			UE_LOG(LogPluginManager, Verbose, TEXT("Ignored optional reference to '%s' plugin; plugin was not built by target."), *Reference.Name);
+			continue;
+		}
+#endif
+
 		// Add references to all its dependencies
 		for (const FPluginReferenceDescriptor& NextReference : Plugin.Descriptor.Plugins)
 		{
@@ -2572,7 +2541,7 @@ bool FPluginManager::ConfigureEnabledPluginForTarget(const FPluginReferenceDescr
 			// Allowed optional plugins are compiled enabled or enabled via the commandline. Ignore those that are not.
 			if (NextReference.bOptional && !AllowedOptionalDependencies.IsEmpty() && !AllowedOptionalDependencies.Contains(NextReference.Name))
 			{
-				UE_LOG(LogPluginManager, Display, TEXT("Ignored optional reference to '%s' plugin from '%s' plugin; plugin was not built by target."), *NextReference.Name, *Plugin.GetName());
+				UE_LOG(LogPluginManager, Verbose, TEXT("Ignored optional reference to '%s' plugin from '%s' plugin; plugin was not built by target."), *NextReference.Name, *Plugin.GetName());
 				continue;
 			}
 #endif
@@ -2868,7 +2837,10 @@ bool FPluginManager::LoadModulesForEnabledPlugins( const ELoadingPhase::Type Loa
 			}
 		}
 
-		// This is a workaround for crashes when delaying the loading of binaries when using pak files/iostore. Should be removed
+#if !UE_MERGED_MODULES
+
+		// This is a workaround for crashes when delaying the loading of binaries when using pak files/iostore. Should be removed.
+		// This is avoided while using merged modular build, as we don't want modules to be loaded except when we're certain to need them.
 		if (bPreloadedBinaries && LoadingPhase == ELoadingPhase::PostConfigInit)
 		{
 			UE_SCOPED_ENGINE_ACTIVITY("Preloading all plugin binaries");
@@ -2888,6 +2860,8 @@ bool FPluginManager::LoadModulesForEnabledPlugins( const ELoadingPhase::Type Loa
 				}
 			}
 		}
+
+#endif // !UE_MERGED_MODULES
 	}
 	// Some phases such as ELoadingPhase::PreEarlyLoadingScreen are potentially called multiple times,
 	// but we do not return to an earlier phase after calling LoadModulesForEnabledPlugins on a later phase
@@ -3118,7 +3092,7 @@ TArray<TSharedRef<IPlugin>> FPluginManager::GetEnabledPluginsWithVerse() const
 	{
 		const TSharedRef<FPlugin>& PluginRef = DiscoveredPluginMapUtils::ResolvePluginFromMapVal(PluginPair.Value);
 		const FPlugin& Plugin = *PluginRef;
-		if (Plugin.IsEnabled() && Plugin.CanContainVerse() && Plugin.IsMounted())
+		if (Plugin.IsEnabled() && (Plugin.CanContainVerse() || (Plugin.CanContainContent() && Plugin.GetDescriptor().bEnableVerseAssetReflection)) && Plugin.IsMounted())
 		{
 			Plugins.Add(PluginRef);
 		}
@@ -3153,6 +3127,12 @@ TArray<TSharedRef<IPlugin>> FPluginManager::GetDiscoveredPlugins()
 	}
 
 	return Plugins;
+}
+
+const TSet<FString>& FPluginManager::GetPluginsEnabledAtStartup() const
+{
+	ensureMsgf(!PluginsEnabledAtStartup.IsEmpty(), TEXT("ConfigureEnabledPlugins hasn't been called yet."));
+	return PluginsEnabledAtStartup;
 }
 
 #if WITH_EDITOR
@@ -3291,7 +3271,7 @@ bool FPluginManager::MountExplicitlyLoadedPlugin_FromDescriptor(const FPluginRef
 	return TryMountExplicitlyLoadedPluginVersion(DescribedPlugin);
 }
 
-bool FPluginManager::MountExplicitlyLoadedPluginLocalizationData(const FString& PluginName)
+bool FPluginManager::MountExplicitlyLoadedPluginLocalizationData(const FString& PluginName, TUniqueFunction<void(bool bLoadedLocalization, const FString& PluginName)>&& Notification)
 {
 	TSharedPtr<FPlugin> Plugin = FindPluginInstance(PluginName);
 
@@ -3300,6 +3280,10 @@ bool FPluginManager::MountExplicitlyLoadedPluginLocalizationData(const FString& 
 	{
 		// Does not exist or is not mounted
 		UE_LOG(LogPluginManager, Error, TEXT("Cannot mount plugin localization for '%s' as the plugin is unknown or not mounted. Did you forget to call MountExplicitlyLoadedPlugin?"), *PluginName);
+		if (Notification)
+		{
+			Notification(false, PluginName);
+		}
 		return false;
 	}
 
@@ -3307,6 +3291,10 @@ bool FPluginManager::MountExplicitlyLoadedPluginLocalizationData(const FString& 
 	{
 		// Not supported
 		UE_LOG(LogPluginManager, Warning, TEXT("Cannot mount plugin localization for '%s' as the plugin isn't explicitly loaded."), *PluginName);
+		if (Notification)
+		{
+			Notification(false, PluginName);
+		}
 		return false;
 	}
 
@@ -3315,6 +3303,10 @@ bool FPluginManager::MountExplicitlyLoadedPluginLocalizationData(const FString& 
 		// Already loaded
 		UE_LOG(LogPluginManager, Verbose, TEXT("Ignoring request to mount plugin localization for '%s' as it was already referenced (ref-count: %d -> %d)."), *PluginName, Plugin->ExplicitlyLoadedLocalizationDataMountedRefCount, Plugin->ExplicitlyLoadedLocalizationDataMountedRefCount + 1);
 		++Plugin->ExplicitlyLoadedLocalizationDataMountedRefCount;
+		if (Notification)
+		{
+			Notification(false, PluginName);
+		}
 		return false;
 	}
 
@@ -3322,6 +3314,10 @@ bool FPluginManager::MountExplicitlyLoadedPluginLocalizationData(const FString& 
 	{
 		// Nothing to load
 		UE_LOG(LogPluginManager, Verbose, TEXT("Ignoring request to mount plugin localization for '%s' as the plugin has no localization targets defined."), *PluginName);
+		if (Notification)
+		{
+			Notification(false, PluginName);
+		}
 		return false;
 	}
 
@@ -3331,11 +3327,21 @@ bool FPluginManager::MountExplicitlyLoadedPluginLocalizationData(const FString& 
 	// Notify that additional localization data should be loaded
 	TArray<FString> AdditionalLocResPaths;
 	PluginLocalizationUtils::GetLocalizationPathsForPlugin(*Plugin, AdditionalLocResPaths);
-	FTextLocalizationManager::Get().HandleLocalizationTargetsMounted(AdditionalLocResPaths);
+	if (Notification)
+	{
+		FTextLocalizationManager::Get().HandleLocalizationTargetsMounted(AdditionalLocResPaths, [PluginName, Notification = MoveTemp(Notification)]()
+		{
+			Notification(true, PluginName);
+		});
+	}
+	else
+	{
+		FTextLocalizationManager::Get().HandleLocalizationTargetsMounted(AdditionalLocResPaths);
+	}
 	return true;
 }
 
-bool FPluginManager::UnmountExplicitlyLoadedPluginLocalizationData(const FString& PluginName)
+bool FPluginManager::UnmountExplicitlyLoadedPluginLocalizationData(const FString& PluginName, TUniqueFunction<void(bool bUnloadedLocalization, const FString& PluginName)>&& Notification)
 {
 	TSharedPtr<FPlugin> Plugin = FindPluginInstance(PluginName);
 
@@ -3344,6 +3350,10 @@ bool FPluginManager::UnmountExplicitlyLoadedPluginLocalizationData(const FString
 	{
 		// Does not exist or is not mounted
 		UE_LOG(LogPluginManager, Error, TEXT("Cannot unmount plugin localization for '%s' as the plugin is unknown or not mounted. Did you forget to call MountExplicitlyLoadedPlugin?"), *PluginName);
+		if (Notification)
+		{
+			Notification(false, PluginName);
+		}
 		return false;
 	}
 
@@ -3351,6 +3361,10 @@ bool FPluginManager::UnmountExplicitlyLoadedPluginLocalizationData(const FString
 	{
 		// Not supported
 		UE_LOG(LogPluginManager, Warning, TEXT("Cannot unmount plugin localization for '%s' as the plugin isn't explicitly loaded."), *PluginName);
+		if (Notification)
+		{
+			Notification(false, PluginName);
+		}
 		return false;
 	}
 
@@ -3359,6 +3373,10 @@ bool FPluginManager::UnmountExplicitlyLoadedPluginLocalizationData(const FString
 		// Not possible to unload yet
 		UE_LOG(LogPluginManager, Verbose, TEXT("Ignoring request to unmount plugin localization for '%s' as it is still referenced (ref-count: %d -> %d)."), *PluginName, Plugin->ExplicitlyLoadedLocalizationDataMountedRefCount, Plugin->ExplicitlyLoadedLocalizationDataMountedRefCount - 1);
 		--Plugin->ExplicitlyLoadedLocalizationDataMountedRefCount;
+		if (Notification)
+		{
+			Notification(false, PluginName);
+		}
 		return false;
 	}
 
@@ -3366,6 +3384,10 @@ bool FPluginManager::UnmountExplicitlyLoadedPluginLocalizationData(const FString
 	{
 		// Already unloaded
 		UE_LOG(LogPluginManager, Verbose, TEXT("Ignoring request to unmount plugin localization for '%s' as the localization data was not mounted."), *PluginName);
+		if (Notification)
+		{
+			Notification(false, PluginName);
+		}
 		return false;
 	}
 
@@ -3373,6 +3395,10 @@ bool FPluginManager::UnmountExplicitlyLoadedPluginLocalizationData(const FString
 	{
 		// Nothing to load
 		UE_LOG(LogPluginManager, Verbose, TEXT("Ignoring request to unmount plugin localization for '%s' as the plugin has no localization targets defined."), *PluginName);
+		if (Notification)
+		{
+			Notification(false, PluginName);
+		}
 		return false;
 	}
 
@@ -3380,6 +3406,10 @@ bool FPluginManager::UnmountExplicitlyLoadedPluginLocalizationData(const FString
 	{
 		// Exiting; unloading will be handled by the engine shutdown
 		UE_LOG(LogPluginManager, Verbose, TEXT("Ignoring request to unmount plugin localization for '%s' as the engine is exiting."), *PluginName);
+		if (Notification)
+		{
+			Notification(false, PluginName);
+		}
 		return false;
 	}
 
@@ -3389,7 +3419,17 @@ bool FPluginManager::UnmountExplicitlyLoadedPluginLocalizationData(const FString
 	// Notify that additional localization data should be unloaded
 	TArray<FString> AdditionalLocResPaths;
 	PluginLocalizationUtils::GetLocalizationPathsForPlugin(*Plugin, AdditionalLocResPaths);
-	FTextLocalizationManager::Get().HandleLocalizationTargetsUnmounted(AdditionalLocResPaths);
+	if (Notification)
+	{
+		FTextLocalizationManager::Get().HandleLocalizationTargetsUnmounted(AdditionalLocResPaths, [PluginName, Notification = MoveTemp(Notification)]()
+		{
+			Notification(true, PluginName);
+		});
+	}
+	else
+	{
+		FTextLocalizationManager::Get().HandleLocalizationTargetsUnmounted(AdditionalLocResPaths);
+	}
 	return true;
 }
 
@@ -3438,6 +3478,8 @@ void FPluginManager::MountPluginFromExternalSource(const TSharedRef<FPlugin>& Pl
 	Plugin->bEnabled = true;
 	PluginsEnabledForTarget.Add(Plugin->GetName());
 
+	UE::PluginManager::Private::CheckForDeprecatedPlugin(*Plugin);
+	
 	// Mount the plugin content directory
 	const bool bHasContentOrVerse = (Plugin->CanContainContent() || Plugin->CanContainVerse()) && ensure(RegisterMountPointDelegate.IsBound());
 	if (bHasContentOrVerse)
@@ -3659,32 +3701,36 @@ FName FPluginManager::PackageNameFromModuleName(FName ModuleName)
 	return Result;
 }
 
-bool FPluginManager::TrySplitVersePath(const UE::Core::FVersePath& VersePath, FName& OutPackageName, FString& OutLeafPath)
+void FPluginManager::EnumerateVersePathMountPoints(const UE::Core::FVersePath& VersePath, TFunctionRef<bool(FStringView /*MountedAssetPath*/, FStringView /*LeafPath*/)> Callback)
 {
 	// Can't do anything with an empty vpath
 	if (!VersePath.IsValid())
 	{
-		return false;
+		return;
 	}
 
-	FStringView VersePathView = VersePath.AsStringView();
+	const FStringView VersePathView = VersePath.AsStringView();
 
 	for (const TPair<FString, TArray<TSharedRef<FPlugin>>>& NamePluginPair : AllPlugins)
 	{
 		const TSharedRef<FPlugin>& Plugin = DiscoveredPluginMapUtils::ResolvePluginFromMapVal(NamePluginPair.Value);
 
-		const FPluginDescriptor& PluginDescriptor = Plugin->Descriptor;
-		if (!PluginDescriptor.VersePath.IsEmpty() && VersePathView.StartsWith(PluginDescriptor.VersePath + TEXT('/')))
+		if (Plugin->IsMounted() && !Plugin->GetVersePath().IsEmpty())
 		{
-			VersePathView.RightChopInline(PluginDescriptor.VersePath.Len());
-
-			OutPackageName = *Plugin->Name;
-			OutLeafPath = VersePathView;
-			return true;
+			UE::Core::FVersePath PluginVersePath;
+			if (UE::Core::FVersePath::TryMake(PluginVersePath, Plugin->GetVersePath()))
+			{
+				FStringView LeafPath;
+				if (PluginVersePath.IsBaseOf(VersePath, &LeafPath))
+				{
+					if (!Callback(Plugin->GetMountedAssetPath(), LeafPath))
+					{
+						break;
+					}
+				}
+			}
 		}
 	}
-
-	return false;
 }
 
 #if WITH_EDITOR

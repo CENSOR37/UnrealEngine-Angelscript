@@ -26,10 +26,10 @@ class UMaterialExpressionAntialiasedTextureMask : public UMaterialExpressionText
 	GENERATED_UCLASS_BODY()
 
 	UPROPERTY(EditAnywhere, Category=MaterialExpressionAntialiasedTextureMask, meta=(UIMin = "0.0", UIMax = "1.0", ClampMin = "0.0", ClampMax = "1.0"))
-	float Threshold;
+	float Threshold = 0.5f;
 
 	UPROPERTY(EditAnywhere, Category=MaterialExpressionAntialiasedTextureMask)
-	TEnumAsByte<enum ETextureColorChannel> Channel;
+	TEnumAsByte<enum ETextureColorChannel> Channel = TCC_Alpha;
 
 #if WITH_EDITOR
 	//~ Begin UMaterialExpressionTextureSampleParameter Interface
@@ -40,7 +40,6 @@ class UMaterialExpressionAntialiasedTextureMask : public UMaterialExpressionText
 	//~ Begin UMaterialExpression Interface
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-	virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
 	//~ End UMaterialExpression Interface
 #endif // WITH_EDITOR
 };

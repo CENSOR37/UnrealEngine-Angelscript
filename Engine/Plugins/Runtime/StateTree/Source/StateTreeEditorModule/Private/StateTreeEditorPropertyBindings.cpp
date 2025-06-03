@@ -19,299 +19,159 @@ UStateTreeEditorPropertyBindingsOwner::UStateTreeEditorPropertyBindingsOwner(con
 
 //////////////////////////////////////////////////////////////////////////
 
-void FStateTreeEditorPropertyBindings::SetBindingsOwner(gsl::not_null<TScriptInterface<IStateTreeEditorPropertyBindingsOwner>> InBindingsOwner)
+FPropertyBindingPath FStateTreeEditorPropertyBindings::AddFunctionBinding(const UScriptStruct* InPropertyFunctionNodeStruct, TConstArrayView<FPropertyBindingPathSegment> InSourcePathSegments, const FPropertyBindingPath& TargetPath)
 {
-	BindingsOwner = InBindingsOwner;
-}
-
-void FStateTreeEditorPropertyBindings::AddPropertyBinding(const FStateTreePropertyPath& SourcePath, const FStateTreePropertyPath& TargetPath)
-{
-	RemovePropertyBindings(TargetPath, ESearchMode::Exact);
-
-	FStateTreePropertyPathBinding Binding(SourcePath, TargetPath);
-
-	// If we have bindings owner, update property path segments to capture property IDs, etc.
-	if (BindingsOwner)
-	{
-		FStateTreeDataView SourceDataView;
-		if (BindingsOwner->GetDataViewByID(Binding.GetSourcePath().GetStructID(), SourceDataView))
-		{
-			Binding.GetMutableSourcePath().UpdateSegmentsFromValue(SourceDataView);
-		}
-		FStateTreeDataView TargetDataView;
-		if (BindingsOwner->GetDataViewByID(Binding.GetTargetPath().GetStructID(), TargetDataView))
-		{
-			Binding.GetMutableTargetPath().UpdateSegmentsFromValue(TargetDataView);
-		}
-	}
-	
-	PropertyBindings.Add(Binding);
-}
-
-FStateTreePropertyPath FStateTreeEditorPropertyBindings::AddFunctionPropertyBinding(const UScriptStruct* PropertyFunctionNodeStruct, TConstArrayView<FStateTreePropertyPathSegment> SourcePathSegments, const FStateTreePropertyPath& TargetPath)
-{
-	check(PropertyFunctionNodeStruct->IsChildOf<FStateTreePropertyFunctionBase>());
+	check(InPropertyFunctionNodeStruct->IsChildOf<FStateTreePropertyFunctionBase>());
 
 	FInstancedStruct PropertyFunctionNode(FStateTreeEditorNode::StaticStruct());
 	FStateTreeEditorNode& PropertyFunction = PropertyFunctionNode.GetMutable<FStateTreeEditorNode>();
 	const FGuid NodeID = FGuid::NewGuid();
 	PropertyFunction.ID = NodeID;
-	PropertyFunction.Node.InitializeAs(PropertyFunctionNodeStruct);
+	PropertyFunction.Node.InitializeAs(InPropertyFunctionNodeStruct);
 	const FStateTreePropertyFunctionBase& Function = PropertyFunction.Node.Get<FStateTreePropertyFunctionBase>();
 	if (const UScriptStruct* InstanceType = Cast<const UScriptStruct>(Function.GetInstanceDataType()))
 	{
 		PropertyFunction.Instance.InitializeAs(InstanceType);
 	}
 
-	RemovePropertyBindings(TargetPath, ESearchMode::Exact);
-	FStateTreePropertyPath SourcePath = FStateTreePropertyPath(NodeID, SourcePathSegments);
+	Super::RemoveBindings(TargetPath, ESearchMode::Exact);
+	FPropertyBindingPath SourcePath = FPropertyBindingPath(NodeID, InSourcePathSegments);
 	PropertyBindings.Emplace(MoveTemp(PropertyFunctionNode), SourcePath, TargetPath);
 	return SourcePath;
 }
 
-void FStateTreeEditorPropertyBindings::AddPropertyBinding(const FStateTreePropertyPathBinding& Binding)
+FPropertyBindingBinding* FStateTreeEditorPropertyBindings::AddBindingInternal(const FPropertyBindingPath& InSourcePath
+	, const FPropertyBindingPath& InTargetPath)
 {
-	RemovePropertyBindings(Binding.GetTargetPath(), ESearchMode::Exact);
-	PropertyBindings.Add(Binding);
+	return &PropertyBindings.Emplace_GetRef(InSourcePath, InTargetPath);
 }
 
-void FStateTreeEditorPropertyBindings::RemovePropertyBindings(const FStateTreePropertyPath& TargetPath, ESearchMode SearchMode)
+void FStateTreeEditorPropertyBindings::CopyBindingsInternal(const FGuid InFromStructID, const FGuid InToStructID)
 {
-	if (SearchMode == ESearchMode::Exact)
+	// Find the StructID and copy the binding. If we find functions, then copy the function and copy the functions binding recursively.
+	TArray<TTuple<FGuid, FGuid>, TInlineAllocator<8>> TargetIDs;
+	TargetIDs.Emplace(InFromStructID, InToStructID);
+
+	for (int32 Index = 0; Index < TargetIDs.Num(); ++Index)
 	{
-		PropertyBindings.RemoveAllSwap([&TargetPath](const FStateTreePropertyPathBinding& Binding)
-			{
-				return Binding.GetTargetPath() == TargetPath;
-			});
-	}
-	else
-	{
-		PropertyBindings.RemoveAllSwap([&TargetPath](const FStateTreePropertyPathBinding& Binding)
-			{
-				return Binding.GetTargetPath().Includes(TargetPath);
-			});
-	}
-}
+		const FGuid& FromStructID = TargetIDs[Index].Get<0>();
+		const FGuid& ToStructID = TargetIDs[Index].Get<1>();
 
-void FStateTreeEditorPropertyBindings::CopyBindings(const FGuid FromStructID, const FGuid ToStructID)
-{
-	// Copy all bindings that target "FromStructID" and retarget them to "ToStructID".
-	TArray<FStateTreePropertyPathBinding> NewBindings;
-	for (const FStateTreePropertyPathBinding& Binding : PropertyBindings)
-	{
-		if (Binding.GetTargetPath().GetStructID() == FromStructID)
-		{
-			NewBindings.Emplace(Binding.GetSourcePath(), FStateTreePropertyPath(ToStructID, Binding.GetTargetPath().GetSegments()));
-		}
-	}
-
-	PropertyBindings.Append(NewBindings);
-}
-
-bool FStateTreeEditorPropertyBindings::HasPropertyBinding(const FStateTreePropertyPath& TargetPath, ESearchMode RemoveMode) const
-{
-	if (RemoveMode == ESearchMode::Exact)
-	{
-		return PropertyBindings.ContainsByPredicate([&TargetPath](const FStateTreePropertyPathBinding& Binding)
+		TArray<TTuple<const UScriptStruct*, FPropertyBindingPath, FPropertyBindingPath>, TInlineAllocator<8>> FunctionBindingsToCopy;
+		CopyBindingsImplementation(FromStructID, ToStructID, [ToStructID, &FunctionBindingsToCopy](const FPropertyBindingBinding& Binding)
 			{
-				return Binding.GetTargetPath() == TargetPath;
-			});
-	}
-	else
-	{
-		return PropertyBindings.ContainsByPredicate([&TargetPath](const FStateTreePropertyPathBinding& Binding)
-			{
-				return Binding.GetTargetPath().Includes(TargetPath);
-			});
-	}
-}
-
-const FStateTreePropertyPathBinding* FStateTreeEditorPropertyBindings::FindPropertyBinding(const FStateTreePropertyPath& TargetPath, ESearchMode RemoveMode) const
-{
-	if (RemoveMode == ESearchMode::Exact)
-	{
-		return PropertyBindings.FindByPredicate([&TargetPath](const FStateTreePropertyPathBinding& Binding)
-			{
-				return Binding.GetTargetPath() == TargetPath;
-			});
-	}
-	else
-	{
-		return PropertyBindings.FindByPredicate([&TargetPath](const FStateTreePropertyPathBinding& Binding)
-			{
-				return Binding.GetTargetPath().Includes(TargetPath);
-			});
-	}
-}
-
-const FStateTreePropertyPath* FStateTreeEditorPropertyBindings::GetPropertyBindingSource(const FStateTreePropertyPath& TargetPath) const
-{
-	const FStateTreePropertyPathBinding* Binding = PropertyBindings.FindByPredicate([&TargetPath](const FStateTreePropertyPathBinding& Binding)
-		{
-			return Binding.GetTargetPath() == TargetPath;
-		});
-	return Binding ? &Binding->GetSourcePath() : nullptr;
-}
-
-void FStateTreeEditorPropertyBindings::GetPropertyBindingsFor(const FGuid StructID, TArray<const FStateTreePropertyPathBinding*>& OutBindings) const
-{
-	for (const FStateTreePropertyPathBinding& Binding : PropertyBindings)
-	{
-		if (Binding.GetSourcePath().GetStructID().IsValid() && Binding.GetTargetPath().GetStructID() == StructID)
-		{
-			OutBindings.Add(&Binding);
-		}
-	}
-}
-
-void FStateTreeEditorPropertyBindings::RemoveUnusedBindings(const TMap<FGuid, const FStateTreeDataView>& ValidStructs)
-{
-	PropertyBindings.RemoveAllSwap([ValidStructs](FStateTreePropertyPathBinding& Binding)
-		{
-			// Remove binding if it's target struct has been removed
-			if (!ValidStructs.Contains(Binding.GetTargetPath().GetStructID()))
-			{
-				// Remove
-				return true;
-			}
-
-			// Target path should always have at least one segment (copy bind directly on a target struct/object). 
-			if (Binding.GetTargetPath().IsPathEmpty())
-			{
-				return true;
-			}
-
-			// Remove binding if path containing instanced indirections (e.g. instance struct or object) cannot be resolved.
-			// TODO: Try to use core redirect to find new name.
-			{
-				const FStateTreeDataView* SourceValue = ValidStructs.Find(Binding.GetSourcePath().GetStructID());
-				if (SourceValue && SourceValue->IsValid())
+				const bool bIsFunctionBinding = Binding.GetPropertyFunctionNode().IsValid();
+				if (bIsFunctionBinding)
 				{
-					FString Error;
-					TArray<FStateTreePropertyPathIndirection> Indirections;
-					if (!Binding.GetSourcePath().ResolveIndirectionsWithValue(*SourceValue, Indirections, &Error))
+					const FStateTreeEditorNode* EditorNode = Binding.GetPropertyFunctionNode().GetPtr<const FStateTreeEditorNode>();
+					if (ensure(EditorNode))
 					{
-						UE_LOG(LogStateTree, Verbose, TEXT("Removing binding to %s because binding source path cannot be resolved: %s"),
-							*Binding.GetSourcePath().ToString(), *Error); // Error contains the target path.
-
-						// Remove
-						return true;
+						FunctionBindingsToCopy.Emplace(EditorNode->Node.GetScriptStruct(), Binding.GetSourcePath(), FPropertyBindingPath(ToStructID, Binding.GetTargetPath().GetSegments()));
 					}
 				}
-			}
-			
-			{
-				const FStateTreeDataView TargetValue = ValidStructs.FindChecked(Binding.GetTargetPath().GetStructID());
-				FString Error;
-				TArray<FStateTreePropertyPathIndirection> Indirections;
-				if (!Binding.GetTargetPath().ResolveIndirectionsWithValue(TargetValue, Indirections, &Error))
-				{
-					UE_LOG(LogStateTree, Verbose, TEXT("Removing binding to %s because binding target path cannot be resolved: %s"),
-						*Binding.GetSourcePath().ToString(), *Error); // Error contains the target path.
+				return !bIsFunctionBinding;
+			});
 
-					// Remove
-					return true;
-				}
-			}
-
-			return false;
-		});
-}
-
-bool FStateTreeEditorPropertyBindings::ContainsAnyStruct(const TSet<const UStruct*>& Structs)
-{
-	auto PathContainsStruct = [&Structs](const FStateTreePropertyPath& PropertyPath)
-	{
-		for (const FStateTreePropertyPathSegment& Segment : PropertyPath.GetSegments())
+		// Copy all functions bindings that target "FromStructID" and retarget them to "ToStructID".
+		for (const TTuple<const UScriptStruct*, FPropertyBindingPath, FPropertyBindingPath>& FunctionBindingToCopy : FunctionBindingsToCopy)
 		{
-			if (Structs.Contains(Segment.GetInstanceStruct()))
-			{
-				return true;
-			}
-		}
-		return false;
-	};
-	
-	for (FStateTreePropertyPathBinding& PropertyPathBinding : PropertyBindings)
-	{
-		if (PathContainsStruct(PropertyPathBinding.GetSourcePath()))
-		{
-			return true;
-		}
-		if (PathContainsStruct(PropertyPathBinding.GetTargetPath()))
-		{
-			return true;
+			const FGuid NewID = AddFunctionBinding(FunctionBindingToCopy.Get<0>(), FunctionBindingToCopy.Get<1>().GetSegments(), FunctionBindingToCopy.Get<2>()).GetStructID();
+			// Adds the new function binding to the list of copy bindings to look for.
+			TargetIDs.AddUnique(TTuple<FGuid, FGuid>{FunctionBindingToCopy.Get<1>().GetStructID(), NewID});
 		}
 	}
-	
-	return false;
 }
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-void FStateTreeEditorPropertyBindings::AddPropertyBinding(const FStateTreeEditorPropertyPath& SourcePath, const FStateTreeEditorPropertyPath& TargetPath)
+void FStateTreeEditorPropertyBindings::RemoveBindingsInternal(TFunctionRef<bool(FPropertyBindingBinding&)> InPredicate)
 {
-	AddPropertyBinding(UE::StateTree::Private::ConvertEditorPath(SourcePath), UE::StateTree::Private::ConvertEditorPath(TargetPath));
+	PropertyBindings.RemoveAllSwap(InPredicate);
 }
 
-void FStateTreeEditorPropertyBindings::RemovePropertyBindings(const FStateTreeEditorPropertyPath& TargetPath)
+bool FStateTreeEditorPropertyBindings::HasBindingInternal(TFunctionRef<bool(const FPropertyBindingBinding&)> InPredicate) const
 {
-	RemovePropertyBindings(UE::StateTree::Private::ConvertEditorPath(TargetPath), ESearchMode::Exact);
+	return PropertyBindings.ContainsByPredicate(InPredicate);
 }
 
-bool FStateTreeEditorPropertyBindings::HasPropertyBinding(const FStateTreeEditorPropertyPath& TargetPath) const
+const FPropertyBindingBinding* FStateTreeEditorPropertyBindings::FindBindingInternal(TFunctionRef<bool(const FPropertyBindingBinding&)> InPredicate) const
 {
-	return HasPropertyBinding(UE::StateTree::Private::ConvertEditorPath(TargetPath), ESearchMode::Exact);
+	return PropertyBindings.FindByPredicate(InPredicate);
 }
 
-const FStateTreeEditorPropertyPath* FStateTreeEditorPropertyBindings::GetPropertyBindingSource(const FStateTreeEditorPropertyPath& TargetPath) const
+void FStateTreeEditorPropertyBindings::ForEachBinding(TFunctionRef<void(const FPropertyBindingBinding& Binding)> InFunction) const
 {
-	static FStateTreeEditorPropertyPath Dummy;
-	const FStateTreePropertyPath* SourcePath = GetPropertyBindingSource(UE::StateTree::Private::ConvertEditorPath(TargetPath));
-	if (SourcePath != nullptr)
+	for (const FStateTreePropertyPathBinding& Binding : PropertyBindings)
 	{
-		Dummy = UE::StateTree::Private::ConvertEditorPath(*SourcePath);
-		return &Dummy;
+		InFunction(Binding);
 	}
+}
+
+void FStateTreeEditorPropertyBindings::ForEachBinding(const FPropertyBindingIndex16 InBegin, const FPropertyBindingIndex16 InEnd
+	, const TFunctionRef<void(const FPropertyBindingBinding& Binding, const int32 BindingIndex)> InFunction) const
+{
+	ensureMsgf(InBegin.IsValid() && InEnd.IsValid(), TEXT("%hs expects valid indices."), __FUNCTION__);
+
+	for (int32 BindingIndex = InBegin.Get(); BindingIndex < InEnd.Get(); ++BindingIndex)
+	{
+		InFunction(PropertyBindings[BindingIndex], BindingIndex);
+	}
+}
+
+void FStateTreeEditorPropertyBindings::ForEachMutableBinding(TFunctionRef<void(FPropertyBindingBinding& Binding)> InFunction)
+{
+	for (FStateTreePropertyPathBinding& Binding : PropertyBindings)
+	{
+		InFunction(Binding);
+	}
+}
+
+void FStateTreeEditorPropertyBindings::VisitBindings(TFunctionRef<EVisitResult(const FPropertyBindingBinding& Binding)> InFunction) const
+{
+	for (const FStateTreePropertyPathBinding& Binding : PropertyBindings)
+	{
+		if (InFunction(Binding) == EVisitResult::Break)
+		{
+			break;
+		}
+	}
+}
+
+void FStateTreeEditorPropertyBindings::VisitMutableBindings(TFunctionRef<EVisitResult(FPropertyBindingBinding& Binding)> InFunction)
+{
+	for (FStateTreePropertyPathBinding& Binding : PropertyBindings)
+	{
+		if (InFunction(Binding) == EVisitResult::Break)
+		{
+			break;
+		}
+	}
+}
+
+const FPropertyBindingBindableStructDescriptor* FStateTreeEditorPropertyBindings::GetBindableStructDescriptorFromHandle(
+	FConstStructView InSourceHandleView) const
+{
+	// This is not used for Editor operation and handled at runtime in FStateTreePropertyBindings
 	return nullptr;
 }
 
+int32 FStateTreeEditorPropertyBindings::GetNumBindableStructDescriptors() const
+{
+	// This is not used for Editor operation and handled at runtime in FStateTreePropertyBindings
+	return 0;
+}
+
+int32 FStateTreeEditorPropertyBindings::GetNumBindings() const
+{
+	return PropertyBindings.Num();
+}
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 void FStateTreeEditorPropertyBindings::GetPropertyBindingsFor(const FGuid StructID, TArray<FStateTreePropertyPathBinding>& OutBindings) const
 {
-	TArray<const FStateTreePropertyPathBinding*> NodeBindings;
-	GetPropertyBindingsFor(StructID, NodeBindings);
-	Algo::Transform(NodeBindings, OutBindings, [](const FStateTreePropertyPathBinding* BindingPtr) { return *BindingPtr; });
+	TArray<const FPropertyBindingBinding*> NodeBindings;
+	FPropertyBindingBindingCollection::GetBindingsFor(StructID, NodeBindings);
+	Algo::Transform(NodeBindings, OutBindings, [](const FPropertyBindingBinding* BindingPtr) { return *static_cast<const FStateTreePropertyPathBinding*>(BindingPtr); });
 }
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
-void FStateTreeEditorPropertyBindings::RemoveUnusedBindings(const TMap<FGuid, const UStruct*>& ValidStructs)
-{
-	PropertyBindings.RemoveAllSwap([ValidStructs](const FStateTreePropertyPathBinding& Binding)
-		{
-			// Remove binding if it's target struct has been removed
-			if (!ValidStructs.Contains(Binding.GetTargetPath().GetStructID()))
-			{
-				return true;
-			}
-
-			// Target path should always have at least one segment (copy bind directly on a target struct/object). 
-			if (Binding.GetTargetPath().IsPathEmpty())
-			{
-				return true;
-			}
-		
-			// Remove binding if path containing instanced indirections (e.g. instance struct or object) cannot be resolved.
-			// TODO: Try to use core redirect to find new name.
-			const UStruct* Struct = ValidStructs.FindChecked(Binding.GetTargetPath().GetStructID());
-			TArray<FStateTreePropertyPathIndirection> Indirections;
-			if (!Binding.GetTargetPath().ResolveIndirections(Struct, Indirections))
-			{
-				// Remove
-				return true;
-			}
-
-			return false;
-		});
-}
 
 
 //////////////////////////////////////////////////////////////////////////
@@ -321,16 +181,16 @@ FStateTreeBindingLookup::FStateTreeBindingLookup(const IStateTreeEditorPropertyB
 {
 }
 
-const FStateTreePropertyPath* FStateTreeBindingLookup::GetPropertyBindingSource(const FStateTreePropertyPath& InTargetPath) const
+const FPropertyBindingPath* FStateTreeBindingLookup::GetPropertyBindingSource(const FPropertyBindingPath& InTargetPath) const
 {
 	check(BindingOwner);
 	const FStateTreeEditorPropertyBindings* EditorBindings = BindingOwner->GetPropertyEditorBindings();
 	check(EditorBindings);
 
-	return EditorBindings->GetPropertyBindingSource(InTargetPath);
+	return static_cast<const FPropertyBindingPath*>(EditorBindings->FPropertyBindingBindingCollection::GetBindingSource(InTargetPath));
 }
 
-FText FStateTreeBindingLookup::GetPropertyPathDisplayName(const FStateTreePropertyPath& InPath, EStateTreeNodeFormatting Formatting) const
+FText FStateTreeBindingLookup::GetPropertyPathDisplayName(const FPropertyBindingPath& InPath, EStateTreeNodeFormatting Formatting) const
 {
 	check(BindingOwner);
 	const FStateTreeEditorPropertyBindings* EditorBindings = BindingOwner->GetPropertyEditorBindings();
@@ -341,7 +201,7 @@ FText FStateTreeBindingLookup::GetPropertyPathDisplayName(const FStateTreeProper
 
 	// If path's struct is a PropertyFunction, let it override a display name.
 	{
-		const FStateTreePropertyPathBinding* BindingToPath = EditorBindings->GetBindings().FindByPredicate([&InPath](const FStateTreePropertyPathBinding& Binding)
+		const FPropertyBindingBinding* BindingToPath = EditorBindings->GetBindings().FindByPredicate([&InPath](const FPropertyBindingBinding& Binding)
 		{
 			return Binding.GetSourcePath() == InPath;
 		});
@@ -373,10 +233,10 @@ FText FStateTreeBindingLookup::GetPropertyPathDisplayName(const FStateTreeProper
 	
 		if (StructName.IsEmpty())
 		{
-			FStateTreeBindableStructDesc Struct;
-			if (BindingOwner->GetStructByID(InPath.GetStructID(), Struct))
+			TInstancedStruct<FPropertyBindingBindableStructDescriptor> Struct;
+			if (static_cast<const IPropertyBindingBindingCollectionOwner*>(BindingOwner)->GetBindableStructByID(InPath.GetStructID(), Struct))
 			{
-				StructName = Struct.Name.ToString();
+				StructName = Struct.Get().Name.ToString();
 			}
 		}
 	}
@@ -390,14 +250,14 @@ FText FStateTreeBindingLookup::GetPropertyPathDisplayName(const FStateTreeProper
 	return FText::FromString(Result);
 }
 
-FText FStateTreeBindingLookup::GetBindingSourceDisplayName(const FStateTreePropertyPath& InTargetPath, EStateTreeNodeFormatting Formatting) const
+FText FStateTreeBindingLookup::GetBindingSourceDisplayName(const FPropertyBindingPath& InTargetPath, EStateTreeNodeFormatting Formatting) const
 {
 	check(BindingOwner);
 	const FStateTreeEditorPropertyBindings* EditorBindings = BindingOwner->GetPropertyEditorBindings();
 	check(EditorBindings);
 
 	// Check if the target property is bound, if so, return binding description.
-	if (const FStateTreePropertyPath* SourcePath = GetPropertyBindingSource(InTargetPath))
+	if (const FPropertyBindingPath* SourcePath = GetPropertyBindingSource(InTargetPath))
 	{
 		return GetPropertyPathDisplayName(*SourcePath, Formatting);
 	}
@@ -407,14 +267,14 @@ FText FStateTreeBindingLookup::GetBindingSourceDisplayName(const FStateTreePrope
 	const FProperty* TargetProperty = nullptr;
 	EStateTreePropertyUsage Usage = EStateTreePropertyUsage::Invalid;
 	
-	FStateTreeBindableStructDesc TargetStructDesc;
-	if (BindingOwner->GetStructByID(InTargetPath.GetStructID(), TargetStructDesc))
+	TInstancedStruct<FPropertyBindingBindableStructDescriptor> TargetStructDesc;
+	if (static_cast<const IPropertyBindingBindingCollectionOwner*>(BindingOwner)->GetBindableStructByID(InTargetPath.GetStructID(), TargetStructDesc))
 	{
-		TArray<FStateTreePropertyPathIndirection> Indirection;
-		if (InTargetPath.ResolveIndirections(TargetStructDesc.Struct, Indirection)
+		TArray<FPropertyBindingPathIndirection> Indirection;
+		if (InTargetPath.ResolveIndirections(TargetStructDesc.Get().Struct, Indirection)
 			&& Indirection.Num() > 0)
 		{
-			const FStateTreePropertyPathIndirection& Leaf = Indirection.Last(); 
+			const FPropertyBindingPathIndirection& Leaf = Indirection.Last();
 			TargetProperty = Leaf.GetProperty();
 			if (TargetProperty)
 			{
@@ -449,18 +309,18 @@ FText FStateTreeBindingLookup::GetBindingSourceDisplayName(const FStateTreePrope
 	return FText::GetEmpty();
 }
 
-const FProperty* FStateTreeBindingLookup::GetPropertyPathLeafProperty(const FStateTreePropertyPath& InPath) const
+const FProperty* FStateTreeBindingLookup::GetPropertyPathLeafProperty(const FPropertyBindingPath& InPath) const
 {
 	check(BindingOwner);
 	const FStateTreeEditorPropertyBindings* EditorBindings = BindingOwner->GetPropertyEditorBindings();
 	check(EditorBindings);
 
 	const FProperty* Result = nullptr;
-	FStateTreeBindableStructDesc Struct;
-	if (BindingOwner->GetStructByID(InPath.GetStructID(), Struct))
+	TInstancedStruct<FPropertyBindingBindableStructDescriptor> Struct;
+	if (static_cast<const IPropertyBindingBindingCollectionOwner*>(BindingOwner)->GetBindableStructByID(InPath.GetStructID(), Struct))
 	{
-		TArray<FStateTreePropertyPathIndirection> Indirection;
-		if (InPath.ResolveIndirections(Struct.Struct, Indirection) && Indirection.Num() > 0)
+		TArray<FPropertyBindingPathIndirection> Indirection;
+		if (InPath.ResolveIndirections(Struct.Get().Struct, Indirection) && Indirection.Num() > 0)
 		{
 			return Indirection.Last().GetProperty();
 		}

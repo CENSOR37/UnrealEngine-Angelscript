@@ -7,17 +7,18 @@
 #include "NiagaraTypes.h"
 #include "NiagaraParameterCollection.h"
 #include "NiagaraSimulationTaskPriority.h"
+#include "NiagaraSystemEmitterState.h"
 #include "NiagaraSystemInstance.h"
 #include "NiagaraSystemGpuComputeProxy.h"
 #include "NiagaraConstants.h"
 #include "NiagaraStats.h"
-#include "Async/ParallelFor.h"
 #include "NiagaraComponent.h"
 #include "NiagaraWorldManager.h"
 #include "NiagaraGpuComputeDispatchInterface.h"
 #include "NiagaraGPUSystemTick.h"
 #include "NiagaraCrashReporterHandler.h"
 
+#include "Misc/LargeWorldRenderPosition.h"
 
 // Niagara Async Ticking Sequence
 // - NiagaraSystemSimulation::Tick_GameThread
@@ -91,10 +92,21 @@ static FAutoConsoleVariableRef CVarNiagaraSystemSimulationTaskStallTimeout(
 );
 
 static int32 GNiagaraSystemSimulationTickBatchSize = NiagaraSystemTickBatchSize;
-static FAutoConsoleVariableRef CVarParallelSystemInstanceTickBatchSize(
+static FAutoConsoleVariableRef CVarNiagaraSystemSimulationTickBatchSize(
 	TEXT("fx.Niagara.SystemSimulation.TickBatchSize"),
 	GNiagaraSystemSimulationTickBatchSize,
 	TEXT("The number of system instances to process per async task. \n"),
+	ECVF_Default
+);
+
+static int32 GNiagaraSystemSimulationTickBatchMode = 1;
+static FAutoConsoleVariableRef CVarNiagaraSystemSimulationTickBatchMode(
+	TEXT("fx.Niagara.SystemSimulation.TickBatchMode"),
+	GNiagaraSystemSimulationTickBatchMode,
+	TEXT("Controls what we do with each batch of instances in a simulation")
+	TEXT("0 - Spawn tasks for all batches.")
+	TEXT("1 - Spawn tasks for all but the final batch.")
+	TEXT("2 - Run all instance inline with the main simulation task."),
 	ECVF_Default
 );
 
@@ -292,7 +304,7 @@ struct FNiagaraSystemSimulationTickConcurrentTask
 	FNiagaraSystemSimulationTickConcurrentTask(FNiagaraSystemSimulationTickContext InContext, FGraphEventRef& CompletionGraphEvent)
 		: Context(InContext)
 	{
-		TaskThread = NiagaraSimulationTaskPriority::GetTickGroupPriority(Context.Owner->GetTickGroup());
+		TaskThread = NiagaraSimulationTaskPriority::GetTickGroupPriority(Context.Owner->GetTickGroup(), Context.System->AsyncWorkCanOverlapTickGroups());
 		CompletionTask = TGraphTask<FNiagaraSystemSimulationAllWorkCompleteTask>::CreateTask(nullptr, ENamedThreads::GameThread).ConstructAndHold(Context.CompletionEvents);
 		CompletionGraphEvent = CompletionTask->GetCompletionEvent();
 	}
@@ -307,6 +319,7 @@ struct FNiagaraSystemSimulationTickConcurrentTask
 #if NIAGARA_SYSTEMSIMULATION_DEBUGGING
 		NiagaraSystemSimulationLocal::DebugDelayConcurrentTask();
 #endif
+		CSV_SCOPED_TIMING_STAT_EXCLUSIVE(Effects);
 
 		Context.Owner->Tick_Concurrent(Context);
 		CompletionTask->Unlock();
@@ -339,6 +352,7 @@ struct FNiagaraSystemSimulationSpawnConcurrentTask
 #if NIAGARA_SYSTEMSIMULATION_DEBUGGING
 		NiagaraSystemSimulationLocal::DebugDelayConcurrentTask();
 #endif
+		CSV_SCOPED_TIMING_STAT_EXCLUSIVE(Effects);
 
 		Context.BeforeInstancesTickGraphEvents.Add(MyCompletionGraphEvent);
 		Context.Owner->Spawn_Concurrent(Context);
@@ -360,7 +374,7 @@ struct FNiagaraSystemInstanceTickConcurrentTask
 		, Batch(InBatch)
 		, WorldContext(InWorldContext)
 	{
-		TaskThread = NiagaraSimulationTaskPriority::GetTickGroupPriority(SystemSimulation->GetTickGroup());
+		TaskThread = NiagaraSimulationTaskPriority::GetTickGroupPriority(SystemSimulation->GetTickGroup(), SystemSimulation->GetSystem()->AsyncWorkCanOverlapTickGroups());
 	}
 
 	FORCEINLINE TStatId GetStatId() const { RETURN_QUICK_DECLARE_CYCLE_STAT(FNiagaraSystemInstanceTickConcurrentTask, STATGROUP_TaskGraphTasks); }
@@ -762,6 +776,12 @@ void FNiagaraSystemSimulation::TransferInstance(FNiagaraSystemInstance* Instance
 			AddToInstanceList(Instance, ENiagaraSystemInstanceState::PendingSpawn);
 			break;
 
+		case ENiagaraSystemInstanceState::PendingSpawnPaused:
+			SourceSimulation->RemoveFromInstanceList(Instance);
+			Instance->SystemSimulation = this->AsShared();
+			AddToInstanceList(Instance, ENiagaraSystemInstanceState::PendingSpawnPaused);
+			break;
+
 		// Should never get here!
 		case ENiagaraSystemInstanceState::Spawning:
 			UE_LOG(LogNiagara, Fatal, TEXT("Attempting to transfer an instance that is in the spawning state"));
@@ -791,6 +811,9 @@ void FNiagaraSystemSimulation::TransferInstance(FNiagaraSystemInstance* Instance
 			check(Instance->SystemInstanceIndex == NewDataSetIndex);
 			break;
 		}
+
+		default:
+			checkNoEntry();
 	}
 
 	if (!bBindingsInitialized)
@@ -994,16 +1017,16 @@ void FNiagaraSystemSimulation::SetInstanceState(FNiagaraSystemInstance* Instance
 	}
 }
 
-void FNiagaraSystemSimulation::AddSystemToTickBatch(FNiagaraSystemInstance* Instance, FNiagaraSystemSimulationTickContext& Context)
+void FNiagaraSystemSimulation::AddSystemToTickBatch(FNiagaraSystemSimulationTickContext& Context, FNiagaraSystemInstance* Instance, bool bIsLastInstance)
 {
 	Context.TickBatch.Add(Instance);
-	if (Context.TickBatch.Num() == GNiagaraSystemSimulationTickBatchSize)
+	if (bIsLastInstance || Context.TickBatch.Num() >= GNiagaraSystemSimulationTickBatchSize)
 	{
-		FlushTickBatch(Context);
+		FlushTickBatch(Context, bIsLastInstance);
 	}
 }
 
-void FNiagaraSystemSimulation::FlushTickBatch(FNiagaraSystemSimulationTickContext& Context)
+void FNiagaraSystemSimulation::FlushTickBatch(FNiagaraSystemSimulationTickContext& Context, bool bIsLastInstance)
 {
 	if (Context.TickBatch.Num() == 0)
 	{
@@ -1013,8 +1036,17 @@ void FNiagaraSystemSimulation::FlushTickBatch(FNiagaraSystemSimulationTickContex
 	// If we are running async create tasks to execute
 	if ( Context.IsRunningAsync() )
 	{
+		// We execute the instance tick immediately if...
+		// - We don't have a system script (stateless path)
+		// - Mode is set to run last batch inlin
+		// - Mode is set to run all in line
+		const bool bExecuteInstanceTickImmediate =
+			(bRunUpdateScript == false) ||
+			((GNiagaraSystemSimulationTickBatchMode == 1) && bIsLastInstance) ||
+			(GNiagaraSystemSimulationTickBatchMode == 2);
+
 		FGraphEventArray FinalizePrereqArray;
-		if (bRunUpdateScript == false)
+		if (bExecuteInstanceTickImmediate)
 		{
 			for (FNiagaraSystemInstance* Inst : Context.TickBatch)
 			{
@@ -1100,6 +1132,48 @@ void FNiagaraSystemSimulation::Tick_GameThread(float DeltaSeconds, const FGraphE
 	}
 }
 
+void FNiagaraSystemSimulation::MultiTick_GameThread(int32 TicksToProcess, float DeltaSecondsPerTick, float MaxSimTime, const FGraphEventRef& MyCompletionGraphEvent)
+{
+	if (DeltaSecondsPerTick <= 0 || TicksToProcess <= 0)
+	{
+		return;
+	}
+
+	TickInfo.UsesFixedTick = true;
+	TickInfo.EngineTick = TicksToProcess * DeltaSecondsPerTick;
+	TickInfo.SystemTick = DeltaSecondsPerTick;
+	TickInfo.TickCount = TicksToProcess;
+	TickInfo.TickNumber = -1;
+	TickInfo.TimeStepFraction = 0;
+	
+	const bool bUseMaxSimTime = MaxSimTime > 0.0f;
+	const double EndMaxSimTime = bUseMaxSimTime ? FPlatformTime::Seconds() + MaxSimTime : 0.0f;
+		
+	for (int i = 0; i < TicksToProcess; i++)
+	{
+		TickInfo.TickNumber = i;
+		TickInfo.TimeStepFraction = 1.0f * (i + 1) / TicksToProcess;
+
+		//TODO: allow passing in MyCompletionGraphEvent to tick off the game thread here
+		Tick_GameThread_Internal(DeltaSecondsPerTick, nullptr);
+
+		if (System->HasFixedTickDelta())
+		{
+			FixedDeltaTickAge += DeltaSecondsPerTick;
+		}
+
+		// This limits the amount of time we will consume seeking forward
+		if (bUseMaxSimTime)
+		{
+			const double CurrentTime = FPlatformTime::Seconds();
+			if ( CurrentTime >= EndMaxSimTime )
+			{
+				break;
+			}
+		}
+	}
+}
+
 void FNiagaraSystemSimulation::Tick_GameThread_Internal(float DeltaSeconds, const FGraphEventRef& MyCompletionGraphEvent)
 {
 	TArray<FNiagaraSystemInstance*>& SystemInstances = GetSystemInstances(ENiagaraSystemInstanceState::Running);
@@ -1123,9 +1197,7 @@ void FNiagaraSystemSimulation::Tick_GameThread_Internal(float DeltaSeconds, cons
 	// Work may not be complete if we back to back tick the GameThread without sending EOF updates
 	WaitForInstancesTickComplete();
 
-	SCOPE_CYCLE_COUNTER(STAT_NiagaraOverview_GT);
 	SCOPE_CYCLE_COUNTER(STAT_NiagaraSystemSim_TickGT);
-	CSV_SCOPED_TIMING_STAT_EXCLUSIVE(Effects);
 	LLM_SCOPE(ELLMTag::Niagara);
 	FScopeCycleCounterUObject AdditionalScope(GetSystem(), GET_STATID(STAT_NiagaraOverview_GT_CNC));
 
@@ -1212,14 +1284,11 @@ void FNiagaraSystemSimulation::Tick_GameThread_Internal(float DeltaSeconds, cons
 				{
 					if ( Instance->GetRequestedExecutionState() == ENiagaraExecutionState::Active && Instance->GetActualExecutionState() == ENiagaraExecutionState::Active)
 					{
-						if (UFXSystemComponent::RequiresLWCTileRecache(Instance->GetLWCTile(), SceneComponent->GetComponentLocation()))
+						const FVector ComponentLocation = SceneComponent->GetComponentLocation();
+						if (UFXSystemComponent::RequiresLWCTileRecache(Instance->GetLWCTile(), ComponentLocation))
 						{
-							//-OPT: For safety we reset everything, but if everything is local space we may not need to, or we could rebase.
-							if (Instance->GetTickCount() > 1)
-							{
-								UE_LOG(LogNiagara, Warning, TEXT("NiagaraComponent(%s - %s) required LWC tile recache and was reset."), *GetFullNameSafe(SceneComponent), *GetFullNameSafe(System));
-							}
-							Instance->Reset(FNiagaraSystemInstance::EResetMode::ResetAll);
+							const FVector3f ActorTile = FLargeWorldRenderScalar::GetTileFor(ComponentLocation);
+							Instance->UpdateLWCTile(ActorTile, MainDataSet);
 						}
 					}
 				}
@@ -1674,8 +1743,6 @@ void FNiagaraSystemSimulation::WaitForInstancesTickComplete(bool bEnsureComplete
 void FNiagaraSystemSimulation::Tick_Concurrent(FNiagaraSystemSimulationTickContext& Context)
 {
 	SCOPE_CYCLE_COUNTER(STAT_NiagaraSystemSim_TickCNC);
-	SCOPE_CYCLE_COUNTER(STAT_NiagaraOverview_GT_CNC);
-	CSV_SCOPED_TIMING_STAT_EXCLUSIVE(Effects);
 	LLM_SCOPE(ELLMTag::Niagara);
 
 	FScopeCycleCounterUObject AdditionalScope(Context.System, GET_STATID(STAT_NiagaraOverview_GT_CNC));
@@ -1743,7 +1810,8 @@ void FNiagaraSystemSimulation::Tick_Concurrent(FNiagaraSystemSimulationTickConte
 			}
 		}
 
-		for ( int32 i=0; i < Context.Instances.Num(); ++i )
+
+		for ( int32 i=0; i < NumInstances; ++i )
 		{
 			FNiagaraSystemInstance* SystemInstance = Context.Instances[i];
 
@@ -1755,9 +1823,8 @@ void FNiagaraSystemSimulation::Tick_Concurrent(FNiagaraSystemSimulationTickConte
 
 			SystemInstance->TickSystemState();
 
-			AddSystemToTickBatch(SystemInstance, Context);
+			AddSystemToTickBatch(Context, SystemInstance, i == NumInstances - 1);
 		}
-		FlushTickBatch(Context);
 	}
 	else
 	{
@@ -1777,11 +1844,12 @@ void FNiagaraSystemSimulation::Tick_Concurrent(FNiagaraSystemSimulationTickConte
 
 		TransferSystemSimResults(Context);
 
-		for (FNiagaraSystemInstance* Instance : Context.Instances)
+		const int32 NumInstances = Context.Instances.Num();
+		for (int32 i = 0; i < NumInstances; ++i)
 		{
-			AddSystemToTickBatch(Instance, Context);
+			FNiagaraSystemInstance* SystemInstance = Context.Instances[i];
+			AddSystemToTickBatch(Context, SystemInstance, i == NumInstances - 1);
 		}
-		FlushTickBatch(Context);
 	}
 
 	// When not running async we can finalize straight away
@@ -1848,8 +1916,6 @@ void FNiagaraSystemSimulation::PrepareForSystemSimulate(FNiagaraSystemSimulation
 	UpdateInstanceParameterDataSet.Allocate(NumInstances);
 
 	check(System != nullptr);
-	TConstArrayView<FNiagaraDataSetAccessor<ENiagaraExecutionState>> EmitterExecutionStateAccessors = System->GetEmitterExecutionStateAccessors();
-
 	//Tick instance parameters and transfer any needed into the system simulation dataset.
 	auto TransferInstanceParameters = [&](int32 SystemIndex)
 	{
@@ -1866,20 +1932,12 @@ void FNiagaraSystemSimulation::PrepareForSystemSimulate(FNiagaraSystemSimulation
 
 		//TODO: Find good way to check that we're not using any instance parameter data interfaces in the system scripts here.
 		//In that case we need to solo and will never get here.
-
-		TArrayView<FNiagaraEmitterInstanceRef> Emitters = Inst->GetEmitters();
-		for (int32 EmitterIdx = 0; EmitterIdx < Emitters.Num(); ++EmitterIdx)
-		{
-			FNiagaraEmitterInstance& EmitterInst = Emitters[EmitterIdx].Get();
-			if ( EmitterExecutionStateAccessors.IsValidIndex(EmitterIdx) )
-			{
-				EmitterExecutionStateAccessors[EmitterIdx].GetWriter(Context.DataSet).SetSafe(SystemIndex, EmitterInst.GetExecutionState());
-			}
-		}
 	};
 
-	//This can go wide if we have a very large number of instances.
-	ParallelFor(Context.Instances.Num(), TransferInstanceParameters, true);
+	for (int32 i = 0; i < Context.Instances.Num(); ++i)
+	{
+		TransferInstanceParameters(i);
+	}
 
 	SpawnInstanceParameterDataSet.GetDestinationDataChecked().SetNumInstances(NumInstances);
 	UpdateInstanceParameterDataSet.GetDestinationDataChecked().SetNumInstances(NumInstances);

@@ -11,9 +11,12 @@
 #include "RenderUtils.h"
 #include "OpenGLDrv.h"
 #include "OpenGLDrvPrivate.h"
+#include "HAL/LowLevelMemStats.h"
 #include "HAL/LowLevelMemTracker.h"
+#include "ProfilingDebugging/AssetMetadataTrace.h"
 #include "Engine/Texture.h"
 #include "RHICoreStats.h"
+#include "RHICoreTexture.h"
 
 #if PLATFORM_ANDROID
 #include "ThirdParty/Android/detex/AndroidETC.h"
@@ -328,6 +331,69 @@ FOpenGLTexture::FOpenGLTexture(FOpenGLTextureCreateDesc const& CreateDesc, GLuin
 	, bMultisampleRenderbuffer(CreateDesc.bMultisampleRenderbuffer)
 {}
 
+#if PLATFORM_ANDROID
+// Constructor for external hardware buffer.
+FOpenGLTexture::FOpenGLTexture(FRHICommandListBase& RHICmdList, FOpenGLTextureCreateDesc const& CreateDesc, 
+	const AHardwareBuffer_Desc& HardwareBufferDesc, AHardwareBuffer* HardwareBuffer)
+	: FRHITexture(CreateDesc)
+	, Target(CreateDesc.Target)
+	, Attachment(CreateDesc.Attachment)
+	, MemorySize(CreateDesc.MemorySize)
+	, bIsPowerOfTwo(CreateDesc.bIsPowerOfTwo)
+	, bCanCreateAsEvicted(CreateDesc.bCanCreateAsEvicted)
+	, bStreamable(CreateDesc.bStreamable)
+	, bCubemap(CreateDesc.bCubemap)
+	, bArrayTexture(CreateDesc.bArrayTexture)
+	, bDepthStencil(CreateDesc.bDepthStencil)
+	, bAlias(false)
+	, bMultisampleRenderbuffer(CreateDesc.bMultisampleRenderbuffer)
+	, HardwareBufferImage(nullptr)
+{
+	SCOPE_CYCLE_COUNTER(STAT_OpenGLCreateTextureTime);
+
+	RHICmdList.EnqueueLambda([this, HardwareBuffer](FRHICommandListBase& CmdList)
+		{
+			check(IsInRHIThread());
+
+			VERIFY_GL_SCOPE();
+			QUICK_SCOPE_CYCLE_COUNTER(STAT_FRHICommandUpdateDecoderExternaTexture_Execute);
+
+			ensure(eglGetNativeClientBufferANDROID_p != nullptr);
+			ensure(eglCreateImageKHR_p != nullptr);
+			ensure(eglDestroyImageKHR_p != nullptr);
+			ensure(glEGLImageTargetTexture2DOES_p != nullptr);
+
+			// Ext. EGL_ANDROID_get_native_client_buffer
+			EGLClientBuffer NativeClientBuffer = eglGetNativeClientBufferANDROID_p(HardwareBuffer);
+			if (NativeClientBuffer == nullptr)
+			{
+				UE_LOG(LogRHI, Warning, TEXT("eglGetNativeClientBufferANDROID - Could not get native client buffer!"));
+				return;
+			}
+
+			// Ext. EGL_ANDROID_image_native_buffer
+			EGLImageKHR EglImage = eglCreateImageKHR_p(eglGetCurrentDisplay(), EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, NativeClientBuffer, nullptr);
+			if (EglImage == nullptr)
+			{
+				UE_LOG(LogRHI, Warning, TEXT("eglCreateImageKHR - Could not create EGLimage from native client buffer! B=0x%x E=0x%x"), NativeClientBuffer, eglGetError());
+				return;
+			}
+
+			this->HardwareBufferImage = EglImage;
+
+			glEGLImageTargetTexture2DOES_p(GL_TEXTURE_EXTERNAL_OES, this->HardwareBufferImage);
+			check(eglGetError() == EGL_SUCCESS);
+			check(glGetError() == 0);
+
+			// Bind the RHI texture's GL texture to the external image we got data about now...
+			glBindTexture(GL_TEXTURE_EXTERNAL_OES, *reinterpret_cast<int32*>(this->GetNativeResource()));
+			check(glGetError() == 0);
+		});
+
+	UpdateTextureStats(this, true);
+}
+#endif//PLATFORM_ANDROID
+
 // Standard constructor.
 FOpenGLTexture::FOpenGLTexture(FRHICommandListBase& RHICmdList, FOpenGLTextureCreateDesc const& CreateDesc)
 	: FRHITexture        (CreateDesc)
@@ -414,6 +480,13 @@ void FOpenGLTexture::DeleteGLResource()
 	VERIFY_GL_SCOPE();
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_OpenGLDeleteGLTextureTime);
 
+#if PLATFORM_ANDROID
+	if (HardwareBufferImage != nullptr)
+	{
+		eglDestroyImageKHR_p(eglGetCurrentDisplay(), HardwareBufferImage);
+	}
+#endif //PLATFORM_ANDROID
+
 	if (Resource != 0)
 	{
 		switch (Target)
@@ -444,6 +517,8 @@ void FOpenGLTexture::DeleteGLResource()
 			break;
 		}
 	}
+
+	Resource = GL_NONE;
 }
 
 static inline bool IsAstcLdrRGBAFormat(GLenum Format)
@@ -533,10 +608,8 @@ void FOpenGLDynamicRHI::InitializeGLTextureInternal(FOpenGLTexture* Texture, voi
 	
 	const bool bMultiviewMSAADepthTarget = (Texture->bDepthStencil && Desc.NumSamples > 1 && Desc.Dimension == ETextureDimension::Texture2DArray);
 
-	FOpenGLContextState& ContextState = GetContextStateForCurrentContext();
-
 	// Make sure PBO is disabled
-	CachedBindPixelUnpackBuffer(ContextState, 0);
+	CachedBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
 
 	bool bAllocatedStorage = false;
 	if (Texture->bMultisampleRenderbuffer)
@@ -548,7 +621,7 @@ void FOpenGLDynamicRHI::InitializeGLTextureInternal(FOpenGLTexture* Texture, voi
 	else
 	{
 		// Use a texture stage that's not likely to be used for draws, to avoid waiting
-		CachedSetupTextureStage(ContextState, FOpenGL::GetMaxCombinedTextureImageUnits() - 1, Target, TextureID, 0, Desc.NumMips);
+		CachedSetupTextureStage(FOpenGL::GetMaxCombinedTextureImageUnits() - 1, Target, TextureID, 0, Desc.NumMips);
 
 		if((GLFormat.bBGRA && !EnumHasAnyFlags(Desc.Flags, TexCreate_RenderTargetable)) 
 #if !PLATFORM_ANDROID
@@ -784,31 +857,34 @@ void FOpenGLDynamicRHI::InitializeGLTextureInternal(FOpenGLTexture* Texture, voi
 }
 
 
-void FOpenGLTexture::Resolve(uint32 MipIndex,uint32 ArrayIndex)
+void FOpenGLDynamicRHI::ResolveTexture(FOpenGLTexture* Texture, uint32 MipIndex,uint32 ArrayIndex)
 {
 	VERIFY_GL_SCOPE();
-	check(!GetTexture2D() || GetNumSamples() == 1);
+	check(!Texture->GetTexture2D() || Texture->GetNumSamples() == 1);
 	
 	// Calculate the dimensions of the mip-map.
-	EPixelFormat PixelFormat = this->GetFormat();
+	EPixelFormat PixelFormat = Texture->GetFormat();
 	const uint32 BlockSizeX = GPixelFormats[PixelFormat].BlockSizeX;
 	const uint32 BlockSizeY = GPixelFormats[PixelFormat].BlockSizeY;
 	const uint32 BlockBytes = GPixelFormats[PixelFormat].BlockBytes;
-	const uint32 MipSizeX = FMath::Max(this->GetSizeX() >> MipIndex,BlockSizeX);
-	const uint32 MipSizeY = FMath::Max(this->GetSizeY() >> MipIndex,BlockSizeY);
+	const uint32 MipSizeX = FMath::Max(Texture->GetSizeX() >> MipIndex, BlockSizeX);
+	const uint32 MipSizeY = FMath::Max(Texture->GetSizeY() >> MipIndex, BlockSizeY);
 	uint32 NumBlocksX = (MipSizeX + BlockSizeX - 1) / BlockSizeX;
 	uint32 NumBlocksY = (MipSizeY + BlockSizeY - 1) / BlockSizeY;
 	const uint32 MipBytes = NumBlocksX * NumBlocksY * BlockBytes;
 	
-	const int32 BufferIndex = MipIndex * (bCubemap ? 6 : 1) * this->GetEffectiveSizeZ() + ArrayIndex;
+	const int32 BufferIndex = MipIndex * (Texture->bCubemap ? 6 : 1) * Texture->GetEffectiveSizeZ() + ArrayIndex;
 	
 	// Standard path with a PBO mirroring ever slice of a texture to allow multiple simulataneous maps
-	if (!IsValidRef(PixelBuffers[BufferIndex]))
+	if (!IsValidRef(Texture->PixelBuffers[BufferIndex]))
 	{
-		PixelBuffers[BufferIndex] = new FOpenGLPixelBuffer(nullptr, GL_PIXEL_UNPACK_BUFFER, FRHIBufferDesc(MipBytes, 0, BUF_Dynamic), nullptr);
+		const FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::Create(TEXT("PixelBuffer"), MipBytes, 0, EBufferUsageFlags::Dynamic);
+
+		Texture->PixelBuffers[BufferIndex] = new FOpenGLPixelBuffer(nullptr, GL_PIXEL_UNPACK_BUFFER, CreateDesc, nullptr);
 	}
 	
-	TRefCountPtr<FOpenGLPixelBuffer> PixelBuffer = PixelBuffers[BufferIndex];
+	TRefCountPtr<FOpenGLPixelBuffer> PixelBuffer = Texture->PixelBuffers[BufferIndex];
 	check(PixelBuffer->GetSize() == MipBytes);
 	check(!PixelBuffer->IsLocked());
 	
@@ -816,17 +892,15 @@ void FOpenGLTexture::Resolve(uint32 MipIndex,uint32 ArrayIndex)
 	// This may be further optimized by caching information if surface content was changed since last lock.
 	
 	const FOpenGLTextureFormat& GLFormat = GOpenGLTextureFormats[PixelFormat];
-	const bool bSRGB = EnumHasAnyFlags(this->GetFlags(), TexCreate_SRGB);
+	const bool bSRGB = EnumHasAnyFlags(Texture->GetFlags(), TexCreate_SRGB);
 	
 	// Use a texture stage that's not likely to be used for draws, to avoid waiting
-	FOpenGLContextState& ContextState = FOpenGLDynamicRHI::Get().GetContextStateForCurrentContext();
-
-	FOpenGLDynamicRHI::Get().CachedSetupTextureStage(ContextState, FOpenGL::GetMaxCombinedTextureImageUnits() - 1, Target, this->GetResource(), -1, this->GetNumMips());
+	CachedSetupTextureStage(FOpenGL::GetMaxCombinedTextureImageUnits() - 1, Texture->Target, Texture->GetResource(), -1, Texture->GetNumMips());
 	
 	glBindBuffer( GL_PIXEL_PACK_BUFFER, PixelBuffer->Resource );
 
 	{
-		if (GetDesc().IsTextureArray() || GetDesc().IsTexture3D())
+		if (Texture->GetDesc().IsTextureArray() || Texture->GetDesc().IsTexture3D())
 		{
 			// apparently it's not possible to retrieve compressed image from GL_TEXTURE_2D_ARRAY in OpenGL for compressed images
 			// and for uncompressed ones it's not possible to specify the image index
@@ -837,15 +911,16 @@ void FOpenGLTexture::Resolve(uint32 MipIndex,uint32 ArrayIndex)
 			if (GLFormat.bCompressed)
 			{
 				FOpenGL::GetCompressedTexImage(
-											   bCubemap ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + ArrayIndex : Target,
-											   MipIndex,
-											   0);	// offset into PBO
+					Texture->bCubemap
+						? GL_TEXTURE_CUBE_MAP_POSITIVE_X + ArrayIndex
+						: Texture->Target,
+					MipIndex,
+					0);	// offset into PBO
 			}
 			else
 			{
 				// Get framebuffer for texture
-				FOpenGLTexture* Texture = this;
-				GLuint SourceFramebuffer = FOpenGLDynamicRHI::Get().GetOpenGLFramebuffer(1, &Texture, (bCubemap ? &ArrayIndex : nullptr), &MipIndex, nullptr);
+				GLuint SourceFramebuffer = GetOpenGLFramebuffer(1, &Texture, (Texture->bCubemap ? &ArrayIndex : nullptr), &MipIndex, nullptr);
 				// Bind the framebuffer
 				glBindFramebuffer(UGL_READ_FRAMEBUFFER, SourceFramebuffer);
 				FOpenGL::ReadBuffer(GL_COLOR_ATTACHMENT0);
@@ -854,12 +929,12 @@ void FOpenGLTexture::Resolve(uint32 MipIndex,uint32 ArrayIndex)
 				glReadPixels(0, 0, MipSizeX, MipSizeY, GLFormat.Format, GLFormat.Type, 0);
 				glPixelStorei(GL_PACK_ALIGNMENT, 4);
 
-				FOpenGLDynamicRHI::Get().GetContextStateForCurrentContext().Framebuffer = (GLuint)-1;
+				ContextState.Framebuffer = (GLuint)-1;
 			}
 		}
 	}
 	
-	glBindBuffer( GL_PIXEL_PACK_BUFFER, 0 );
+	glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
 	
 	// No need to restore texture stage; leave it like this,
 	// and the next draw will take care of cleaning it up; or
@@ -959,12 +1034,20 @@ void* FOpenGLTexture::Lock(uint32 InMipIndex,uint32 ArrayIndex,EResourceLockMode
 	}
 	else
 	{
+		if(LockMode != RLM_ReadOnly)
+		{
+			// if we modify an active but evictable texture then just make it non-evictable, this is to avoid keeping the cpu backup copies in sync.
+			RemoveEvictionData();
+		}
+
 		// Standard path with a PBO mirroring ever slice of a texture to allow multiple simulataneous maps
 		bool bBufferExists = true;
 		if (!IsValidRef(PixelBuffers[BufferIndex]))
 		{
 			bBufferExists = false;
-			PixelBuffers[BufferIndex] = new FOpenGLPixelBuffer(nullptr, GL_PIXEL_UNPACK_BUFFER, FRHIBufferDesc(MipBytes, 0, BUF_Dynamic), nullptr);
+			const FRHIBufferCreateDesc CreateDesc =
+				FRHIBufferCreateDesc::Create(TEXT("PixelBuffer"), MipBytes, 0, EBufferUsageFlags::Dynamic);
+			PixelBuffers[BufferIndex] = new FOpenGLPixelBuffer(nullptr, GL_PIXEL_UNPACK_BUFFER, CreateDesc, nullptr);
 		}
 
 		TRefCountPtr<FOpenGLPixelBuffer> PixelBuffer = PixelBuffers[BufferIndex];
@@ -976,7 +1059,7 @@ void* FOpenGLTexture::Lock(uint32 InMipIndex,uint32 ArrayIndex,EResourceLockMode
 
 		if (LockMode != RLM_WriteOnly && !bCPUTexResolved)
 		{
-			Resolve(InMipIndex, ArrayIndex);
+			FOpenGLDynamicRHI::Get().ResolveTexture(this, InMipIndex, ArrayIndex);
 		}
 
 		result = PixelBuffer->Lock(0, PixelBuffer->GetSize(), LockMode == RLM_ReadOnly, LockMode != RLM_ReadOnly);
@@ -1068,10 +1151,9 @@ void FOpenGLTexture::Unlock(uint32 MipIndex,uint32 ArrayIndex)
 		check(this->GetSizeZ() == 0);
 
 		// Use a texture stage that's not likely to be used for draws, to avoid waiting
-		FOpenGLContextState& ContextState = FOpenGLDynamicRHI::Get().GetContextStateForCurrentContext();
-		FOpenGLDynamicRHI::Get().CachedSetupTextureStage(ContextState, FOpenGL::GetMaxCombinedTextureImageUnits() - 1, Target, GetResource(), -1, this->GetNumMips());
+		FOpenGLDynamicRHI::Get().CachedSetupTextureStage(FOpenGL::GetMaxCombinedTextureImageUnits() - 1, Target, GetResource(), -1, this->GetNumMips());
 
-		CachedBindPixelUnpackBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+		FOpenGLDynamicRHI::Get().CachedBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
 
 		// get the source data and size
 		uint16* floatData = (uint16*)PixelBuffer->GetLockedBuffer();
@@ -1114,7 +1196,7 @@ void FOpenGLTexture::Unlock(uint32 MipIndex,uint32 ArrayIndex)
 		// and the next draw will take care of cleaning it up; or
 		// next operation that needs the stage will switch something else in on it.
 
-		CachedBindPixelUnpackBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+		FOpenGLDynamicRHI::Get().CachedBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
 
 		return;
 	}
@@ -1129,8 +1211,7 @@ void FOpenGLTexture::Unlock(uint32 MipIndex,uint32 ArrayIndex)
 	if (!PixelBuffer->IsLockReadOnly())
 	{
 		// Use a texture stage that's not likely to be used for draws, to avoid waiting
-		FOpenGLContextState& ContextState = FOpenGLDynamicRHI::Get().GetContextStateForCurrentContext();
-		FOpenGLDynamicRHI::Get().CachedSetupTextureStage(ContextState, FOpenGL::GetMaxCombinedTextureImageUnits() - 1, Target, GetResource(), -1, this->GetNumMips());
+		FOpenGLDynamicRHI::Get().CachedSetupTextureStage(FOpenGL::GetMaxCombinedTextureImageUnits() - 1, Target, GetResource(), -1, this->GetNumMips());
 
 		if (GetDesc().IsTextureArray() || GetDesc().IsTexture3D())
 		{
@@ -1181,7 +1262,7 @@ void FOpenGLTexture::Unlock(uint32 MipIndex,uint32 ArrayIndex)
 	// and the next draw will take care of cleaning it up; or
 	// next operation that needs the stage will switch something else in on it.
 
-	CachedBindPixelUnpackBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+	FOpenGLDynamicRHI::Get().CachedBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
 }
 
 
@@ -1214,7 +1295,7 @@ void FOpenGLTexture::RestoreEvictedGLResource(bool bAttemptToRetainMips)
 	const bool bSRGB = EnumHasAnyFlags(this->GetFlags(), TexCreate_SRGB);
 	checkf(EvictionParamsPtr->MipImageData.Num() == this->GetNumMips(), TEXT("EvictionParamsPtr->MipImageData.Num() =%d, this->GetNumMips() = %d"), EvictionParamsPtr->MipImageData.Num(), this->GetNumMips());
 
-	CachedBindPixelUnpackBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+	FOpenGLDynamicRHI::Get().CachedBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
 
 	for (int i = EvictionParamsPtr->MipImageData.Num() - 1; i >= 0; i--)
 	{
@@ -1232,17 +1313,18 @@ void FOpenGLTexture::RestoreEvictedGLResource(bool bAttemptToRetainMips)
 		? DeferTextureCreationKeepLowerMipCount
 		: 0;
 
+	// keep the mips for streamable textures
+	EvictionParamsPtr->ReleaseMipData(RetainMips);
+
 	if (CanBeEvicted())
 	{
 		if (FTextureEvictionLRU::Get().Add(this) == false)
 		{
 			// could not store this in the LRU. Deleting all backup mips, as this texture will never be evicted.
-			RetainMips = 0;
+			EvictionParamsPtr->ReleaseMipData(0);
 		}
 	}
 
-	// keep the mips for streamable textures
-	EvictionParamsPtr->ReleaseMipData(RetainMips);
 #if GLDEBUG_LABELS_ENABLED
 	FAnsiCharArray& TextureDebugName = EvictionParamsPtr->GetDebugLabelName();
 	if(TextureDebugName.Num())
@@ -1325,6 +1407,18 @@ bool FOpenGLTexture::CanBeEvicted()
 	return bRet;
 }
 
+void FOpenGLTexture::RemoveEvictionData()
+{
+	if (EvictionParamsPtr.IsValid() && CanBeEvicted())
+	{
+		// Make sure the GL resource is created before removing the MIP data.
+		TryRestoreGLResource();
+
+		EvictionParamsPtr->ReleaseMipData(0);
+		FTextureEvictionLRU::Get().Remove(this);
+	}
+}
+
 void FOpenGLTexture::CloneViaCopyImage(FOpenGLTexture* Src, uint32 InNumMips, int32 SrcOffset, int32 DstOffset)
 {
 	VERIFY_GL_SCOPE();
@@ -1379,6 +1473,9 @@ void FOpenGLTexture::CloneViaCopyImage(FOpenGLTexture* Src, uint32 InNumMips, in
 
 FTextureRHIRef FOpenGLDynamicRHI::RHICreateTexture(FRHICommandListBase& RHICmdList, const FRHITextureCreateDesc& CreateDesc)
 {
+	LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH_FNAME(CreateDesc.OwnerName, ELLMTagSet::Assets);
+	LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH_FNAME(CreateDesc.GetTraceClassName(), ELLMTagSet::AssetClasses);
+	UE_TRACE_METADATA_SCOPE_ASSET_FNAME(CreateDesc.DebugName, CreateDesc.GetTraceClassName(), CreateDesc.OwnerName);
 	return new FOpenGLTexture(RHICmdList, CreateDesc);
 }
 
@@ -1392,13 +1489,14 @@ FTextureRHIRef FOpenGLDynamicRHI::RHIAsyncCreateTexture2D(uint32 SizeX, uint32 S
 void FOpenGLDynamicRHI::RHIGenerateMips(FRHITexture* TextureRHI)
 {
 	VERIFY_GL_SCOPE();
+#if (RHI_NEW_GPU_PROFILER == 0)
 	RegisterGPUWork(0);
+#endif
 
-	FOpenGLContextState& ContextState = GetContextStateForCurrentContext();
 	FOpenGLTexture* Texture = ResourceCast(TextureRHI);
 	// Setup the texture on a disused unit
 	// need to figure out how to setup mips properly in no views case
-	CachedSetupTextureStage(ContextState, FOpenGL::GetMaxCombinedTextureImageUnits() - 1, Texture->Target, Texture->GetResource(), -1, Texture->GetNumMips());
+	CachedSetupTextureStage(FOpenGL::GetMaxCombinedTextureImageUnits() - 1, Texture->Target, Texture->GetResource(), -1, Texture->GetNumMips());
 	FOpenGL::GenerateMipmap(Texture->Target);
 }
 
@@ -1443,6 +1541,11 @@ FTextureRHIRef FOpenGLDynamicRHI::RHIAsyncReallocateTexture2D(FRHITexture* Textu
 		RHIGetDefaultResourceState(Desc.Flags, false),
 		TEXT("RHIAsyncReallocateTexture2D")
 	);
+	CreateDesc.SetOwnerName(OldTexture->GetOwnerName());
+
+	LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH_FNAME(CreateDesc.OwnerName, ELLMTagSet::Assets);
+	LLM_SCOPE_DYNAMIC_STAT_OBJECTPATH_FNAME(CreateDesc.GetTraceClassName(), ELLMTagSet::AssetClasses);
+	UE_TRACE_METADATA_SCOPE_ASSET_FNAME(CreateDesc.DebugName, CreateDesc.GetTraceClassName(), CreateDesc.OwnerName);
 
 	FOpenGLTexture* NewTexture = new FOpenGLTexture(RHICmdList, CreateDesc);
 
@@ -1463,59 +1566,6 @@ FTextureRHIRef FOpenGLDynamicRHI::RHIAsyncReallocateTexture2D(FRHITexture* Textu
 	return NewTexture;
 }
 
-/**
- * Returns the status of an ongoing or completed texture reallocation:
- *	TexRealloc_Succeeded	- The texture is ok, reallocation is not in progress.
- *	TexRealloc_Failed		- The texture is bad, reallocation is not in progress.
- *	TexRealloc_InProgress	- The texture is currently being reallocated async.
- *
- * @param Texture2D		- Texture to check the reallocation status for
- * @return				- Current reallocation status
- */
-ETextureReallocationStatus FOpenGLDynamicRHI::RHIFinalizeAsyncReallocateTexture2D(FRHITexture* Texture2D, bool bBlockUntilCompleted )
-{
-	return TexRealloc_Succeeded;
-}
-
-/**
- * Cancels an async reallocation for the specified texture.
- * This should be called for the new texture, not the original.
- *
- * @param Texture				Texture to cancel
- * @param bBlockUntilCompleted	If true, blocks until the cancellation is fully completed
- * @return						Reallocation status
- */
-ETextureReallocationStatus FOpenGLDynamicRHI::RHICancelAsyncReallocateTexture2D(FRHITexture* Texture2D, bool bBlockUntilCompleted )
-{
-	return TexRealloc_Succeeded;
-}
-
-void* FOpenGLDynamicRHI::RHILockTexture2D(FRHITexture* TextureRHI,uint32 MipIndex,EResourceLockMode LockMode,uint32& DestStride,bool bLockWithinMiptail, uint64* OutLockedByteCount)
-{
-	FOpenGLTexture* Texture = ResourceCast(TextureRHI);
-	if (OutLockedByteCount)
-	{
-		*OutLockedByteCount = Texture->GetLockSize(MipIndex, 0, LockMode, DestStride);
-	}
-
-	return Texture->Lock(MipIndex, 0, LockMode, DestStride);
-}
-
-void FOpenGLDynamicRHI::RHIUnlockTexture2D(FRHITexture* TextureRHI, uint32 MipIndex, bool bLockWithinMiptail)
-{
-	ResourceCast(TextureRHI)->Unlock(MipIndex, 0);
-}
-
-void* FOpenGLDynamicRHI::RHILockTexture2DArray(FRHITexture* TextureRHI, uint32 TextureIndex, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail)
-{
-	return ResourceCast(TextureRHI)->Lock(MipIndex, TextureIndex, LockMode, DestStride);
-}
-
-void FOpenGLDynamicRHI::RHIUnlockTexture2DArray(FRHITexture* TextureRHI, uint32 TextureIndex, uint32 MipIndex, bool bLockWithinMiptail)
-{
-	ResourceCast(TextureRHI)->Unlock(MipIndex, TextureIndex);
-}
-
 void FOpenGLDynamicRHI::RHIUpdateTexture2D(FRHICommandListBase& RHICmdList, FRHITexture* TextureRHI, uint32 MipIndex, const FUpdateTextureRegion2D& UpdateRegion, uint32 SourcePitch, const uint8* SourceData)
 {
 	const FPixelFormatInfo& FormatInfo = GPixelFormats[TextureRHI->GetFormat()];
@@ -1532,7 +1582,7 @@ void FOpenGLDynamicRHI::RHIUpdateTexture2D(FRHICommandListBase& RHICmdList, FRHI
 	const uint32 WidthInBlocks  = FMath::DivideAndRoundUp<uint32>(UpdateRegion.Width,  FormatInfo.BlockSizeX);
 	const uint32 HeightInBlocks = FMath::DivideAndRoundUp<uint32>(UpdateRegion.Height, FormatInfo.BlockSizeY);
 
-	const void* UpdateMemory = SourceData + FormatInfo.BlockBytes * SrcXInBlocks + SourcePitch * SrcYInBlocks * FormatInfo.BlockSizeY;
+	const void* UpdateMemory = SourceData + FormatInfo.BlockBytes * SrcXInBlocks + SourcePitch * SrcYInBlocks;
 	uint32 UpdatePitch = SourcePitch;
 
 	const bool bNeedStagingMemory = RHICmdList.IsTopOfPipe();
@@ -1568,9 +1618,8 @@ void FOpenGLDynamicRHI::RHIUpdateTexture2D(FRHICommandListBase& RHICmdList, FRHI
 		const FOpenGLTextureFormat& GLFormat = GOpenGLTextureFormats[PixelFormat];
 
 		// Use a texture stage that's not likely to be used for draws, to avoid waiting
-		FOpenGLContextState& ContextState = GetContextStateForCurrentContext();
-		CachedSetupTextureStage(ContextState, FOpenGL::GetMaxCombinedTextureImageUnits() - 1, Texture->Target, Texture->GetResource(), 0, Texture->GetNumMips());
-		CachedBindPixelUnpackBuffer(ContextState, 0);
+		CachedSetupTextureStage(FOpenGL::GetMaxCombinedTextureImageUnits() - 1, Texture->Target, Texture->GetResource(), 0, Texture->GetNumMips());
+		CachedBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
 
 		glPixelStorei(GL_UNPACK_ROW_LENGTH, UpdatePitch / FormatInfo.BlockBytes);
 		glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -1631,9 +1680,8 @@ void FOpenGLDynamicRHI::RHIUpdateTexture3D(FRHICommandListBase& RHICmdList, FRHI
 		FOpenGLTexture* Texture = ResourceCast(TextureRHI);
 
 		// Use a texture stage that's not likely to be used for draws, to avoid waiting
-		FOpenGLContextState& ContextState = GetContextStateForCurrentContext();
-		CachedSetupTextureStage(ContextState, FOpenGL::GetMaxCombinedTextureImageUnits() - 1, Texture->Target, Texture->GetResource(), 0, Texture->GetNumMips());
-		CachedBindPixelUnpackBuffer(ContextState, 0);
+		CachedSetupTextureStage(FOpenGL::GetMaxCombinedTextureImageUnits() - 1, Texture->Target, Texture->GetResource(), 0, Texture->GetNumMips());
+		CachedBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
 
 		EPixelFormat PixelFormat = Texture->GetFormat();
 		const FOpenGLTextureFormat& GLFormat = GOpenGLTextureFormats[PixelFormat];
@@ -1699,8 +1747,7 @@ void FOpenGLDynamicRHI::InvalidateTextureResourceInCache(GLuint Resource)
 			}
 		}
 	};
-	InvalidateContextTextureResources(SharedContextState.Textures);
-	InvalidateContextTextureResources(RenderingContextState.Textures);
+	InvalidateContextTextureResources(ContextState.Textures);
 	InvalidateContextTextureResources(PendingState.Textures);
 	
 	TextureMipLimits.Remove(Resource);
@@ -1714,20 +1761,14 @@ void FOpenGLDynamicRHI::InvalidateTextureResourceInCache(GLuint Resource)
 void FOpenGLDynamicRHI::InvalidateUAVResourceInCache(GLuint Resource)
 {
 	VERIFY_GL_SCOPE();
-	int32 NumUAVs = RenderingContextState.UAVs.Num();
+	int32 NumUAVs = ContextState.UAVs.Num();
 	
 	for (int32 UAVIndex = 0; UAVIndex < NumUAVs; ++UAVIndex)
 	{
-		if (SharedContextState.UAVs[UAVIndex].Resource == Resource)
+		if (ContextState.UAVs[UAVIndex].Resource == Resource)
 		{
-			SharedContextState.UAVs[UAVIndex].Format = GL_NONE;
-			SharedContextState.UAVs[UAVIndex].Resource = 0;
-		}
-
-		if (RenderingContextState.UAVs[UAVIndex].Resource == Resource)
-		{
-			RenderingContextState.UAVs[UAVIndex].Format = GL_NONE;
-			RenderingContextState.UAVs[UAVIndex].Resource = 0;
+			ContextState.UAVs[UAVIndex].Format = GL_NONE;
+			ContextState.UAVs[UAVIndex].Resource = 0;
 		}
 
 		if (PendingState.UAVs[UAVIndex].Resource == Resource)
@@ -1741,15 +1782,6 @@ void FOpenGLDynamicRHI::InvalidateUAVResourceInCache(GLuint Resource)
 /*-----------------------------------------------------------------------------
 	Cubemap texture support.
 -----------------------------------------------------------------------------*/
-void* FOpenGLDynamicRHI::RHILockTextureCubeFace(FRHITexture* TextureCubeRHI, uint32 FaceIndex, uint32 ArrayIndex, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail)
-{
-	return ResourceCast(TextureCubeRHI)->Lock(MipIndex, FaceIndex + 6 * ArrayIndex, LockMode, DestStride);
-}
-
-void FOpenGLDynamicRHI::RHIUnlockTextureCubeFace(FRHITexture* TextureCubeRHI, uint32 FaceIndex, uint32 ArrayIndex, uint32 MipIndex, bool bLockWithinMiptail)
-{
-	ResourceCast(TextureCubeRHI)->Unlock(MipIndex, FaceIndex + ArrayIndex * 6);
-}
 
 void FOpenGLDynamicRHI::RHIBindDebugLabelName(FRHICommandListBase& RHICmdList, FRHITexture* TextureRHI, const TCHAR* Name)
 {
@@ -1777,7 +1809,9 @@ void FOpenGLDynamicRHI::RHICopyTexture(FRHITexture* SourceTextureRHI, FRHITextur
 	VERIFY_GL_SCOPE();
 	FOpenGLTexture* SourceTexture = ResourceCast(SourceTextureRHI);
 	FOpenGLTexture* DestTexture = ResourceCast(DestTextureRHI);
-
+	
+	//since the texture will be modified we cannot use the eviction data.
+	DestTexture->RemoveEvictionData();
 
 	GLsizei Width, Height, Depth;
 
@@ -1874,6 +1908,31 @@ FTextureRHIRef FOpenGLDynamicRHI::RHICreateTexture2DFromResource(EPixelFormat Fo
 	return new FOpenGLTexture(Desc, Resource);
 }
 
+#if PLATFORM_ANDROID
+FTextureRHIRef FOpenGLDynamicRHI::RHICreateTexture2DFromAndroidHardwareBuffer(FRHICommandListBase& RHICmdList, AHardwareBuffer* HardwareBuffer)
+{
+	check(HardwareBuffer);
+
+	AHardwareBuffer_Desc HardwareBufferDesc;
+	AHardwareBuffer_describe(HardwareBuffer, &HardwareBufferDesc);
+	check((HardwareBufferDesc.usage & AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE) != 0);
+	
+	// OpenGL driver will auto convert the color space for YUV (tested 420 and P010).
+	// But we should test with different video formats to identify what is not supported.
+	// UE_LOG(LogRHI, Log, TEXT("[Media] hardware buffer format: 0x%x"), HardwareBufferDesc.format & 0xff);
+
+	// Temp for avoiding a checking failure of PF_Unknown in FRHITextureDesc::Validate()
+	EPixelFormat PixelFormat = PF_R8G8B8A8;
+
+	const FRHITextureCreateDesc Desc =
+		FRHITextureCreateDesc::Create2D(TEXT("OpenGLTexture2DFromAndroidHardwareBuffer"), HardwareBufferDesc.width, HardwareBufferDesc.height, PixelFormat)
+		.SetFlags(ETextureCreateFlags::External)
+		.DetermineInititialState();
+
+	return new FOpenGLTexture(RHICmdList, Desc, HardwareBufferDesc, HardwareBuffer);
+}
+#endif //PLATFORM_ANDROID
+
 FTextureRHIRef FOpenGLDynamicRHI::RHICreateTexture2DArrayFromResource(EPixelFormat Format, uint32 SizeX, uint32 SizeY, uint32 ArraySize, uint32 NumMips, uint32 NumSamples, uint32 NumSamplesTileMem, const FClearValueBinding& ClearValueBinding, GLuint Resource, ETextureCreateFlags TexCreateFlags)
 {
 	const FRHITextureCreateDesc Desc =
@@ -1921,174 +1980,65 @@ FTextureRHIRef FOpenGLDynamicRHI::RHICreateAliasedTexture(FTextureRHIRef& Source
 	return new FOpenGLTexture(*ResourceCast(SourceTexture), *Name, FOpenGLTexture::AliasResource);
 }
 
-void* FOpenGLDynamicRHI::LockTexture2D_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail, bool bNeedsDefaultRHIFlush, uint64* OutLockedByteCount)
+FRHILockTextureResult FOpenGLDynamicRHI::RHILockTexture(FRHICommandListImmediate& RHICmdList, const FRHILockTextureArgs& Arguments)
 {
 	check(IsInRenderingThread());
-	check(LockMode != EResourceLockMode::RLM_WriteOnly_NoOverwrite);
-	void* Result;
-	uint32 MipBytes = 0;
-	if (LockMode != RLM_WriteOnly)
+	check(Arguments.LockMode != EResourceLockMode::RLM_WriteOnly_NoOverwrite);
+
+	FOpenGLTexture* Texture = ResourceCast(Arguments.Texture);
+	const uint32 ArrayIndex = UE::RHICore::GetLockArrayIndex(Texture->GetDesc(), Arguments);
+
+	FRHILockTextureResult Result;
+
+	if (Arguments.LockMode == RLM_ReadOnly)
 	{
-		RHICmdList.EnqueueLambda([this, &Result, Texture, MipIndex, LockMode, &DestStride, bLockWithinMiptail, OutLockedByteCount](FRHICommandListImmediate&)
+		RHICmdList.EnqueueLambda([this, &Result, Texture, MipIndex = Arguments.MipIndex, ArrayIndex](FRHICommandListImmediate&)
 		{
-			Result = this->RHILockTexture2D(Texture, MipIndex, LockMode, DestStride, bLockWithinMiptail, OutLockedByteCount);
+			Result.Data = Texture->Lock(MipIndex, ArrayIndex, RLM_ReadOnly, Result.Stride);
 		});
+
 		RHITHREAD_GLTRACE_BLOCKING;
 		RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThread);
-		MipBytes = ResourceCast(Texture)->GetLockSize(MipIndex, 0, LockMode, DestStride);
+		Result.ByteCount = Texture->GetLockSize(Arguments.MipIndex, ArrayIndex, RLM_ReadOnly, Result.Stride);
 	}
 	else
 	{
-		MipBytes = ResourceCast(Texture)->GetLockSize(MipIndex, 0, LockMode, DestStride);
-		Result = FMemory::Malloc(MipBytes, 16);
-	}
-	check(Result);
-
-	if (OutLockedByteCount)
-	{
-		*OutLockedByteCount = MipBytes;
+		Result.ByteCount = Texture->GetLockSize(Arguments.MipIndex, 0, RLM_WriteOnly, Result.Stride);
+		Result.Data = FMemory::Malloc(Result.ByteCount, 16);
 	}
 
-	GLLockTracker.Lock(Texture, Result, 0, MipIndex, DestStride, MipBytes, LockMode);
+	check(Result.Data);
+	GLLockTracker.Lock(Texture, Result.Data, ArrayIndex, Arguments.MipIndex, Result.Stride, Result.ByteCount, Arguments.LockMode);
 	return Result;
 }
 
-void FOpenGLDynamicRHI::UnlockTexture2D_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 MipIndex, bool bLockWithinMiptail, bool bNeedsDefaultRHIFlush)
+void FOpenGLDynamicRHI::RHIUnlockTexture(FRHICommandListImmediate& RHICmdList, const FRHILockTextureArgs& Arguments)
 {
 	check(IsInRenderingThread());
-	FTextureLockTracker::FLockParams Params = GLLockTracker.Unlock(Texture, 0, MipIndex);
-	if (Params.LockMode != RLM_WriteOnly)
+
+	FOpenGLTexture* Texture = ResourceCast(Arguments.Texture);
+	const uint32 ArrayIndex = UE::RHICore::GetLockArrayIndex(Texture->GetDesc(), Arguments);
+
+	FTextureLockTracker::FLockParams Params = GLLockTracker.Unlock(Texture, ArrayIndex, Arguments.MipIndex);
+	if (Params.LockMode == RLM_ReadOnly)
 	{
-		GLLockTracker.TotalMemoryOutstanding = 0;
-		RHICmdList.EnqueueLambda([this, Texture, MipIndex, bLockWithinMiptail](FRHICommandListImmediate&)
+		RHICmdList.EnqueueLambda([this, Texture, MipIndex = Arguments.MipIndex, ArrayIndex](FRHICommandListImmediate&)
 		{
-			this->RHIUnlockTexture2D(Texture, MipIndex, bLockWithinMiptail);
+			Texture->Unlock(MipIndex, ArrayIndex);
 		});
 	}
 	else
 	{
-		RHICmdList.EnqueueLambda([this, Params, Texture, MipIndex, bLockWithinMiptail](FRHICommandListImmediate&)
+		RHICmdList.EnqueueLambda([this, Params, Texture, MipIndex = Arguments.MipIndex, ArrayIndex](FRHICommandListImmediate&)
 		{
-			uint32 DestStride;
-			uint64 LockedByteCount = ~0ULL;
-			uint8* TexMem = (uint8*)this->RHILockTexture2D(Texture, MipIndex, Params.LockMode, DestStride, bLockWithinMiptail, &LockedByteCount);
-			check(LockedByteCount != ~0ULL);
-			uint8* BuffMem = (uint8*)Params.Buffer;
+			uint32 DestStride = 0;
+			void* DestinationMemory = Texture->Lock(MipIndex, ArrayIndex, RLM_WriteOnly, DestStride);
 			check(DestStride == Params.Stride);
-			check(LockedByteCount >= Params.BufferSize);
-			FMemory::Memcpy(TexMem, BuffMem, Params.BufferSize);
+
+			FMemory::Memcpy(DestinationMemory, Params.Buffer, Params.BufferSize);
 			FMemory::Free(Params.Buffer);
-			this->RHIUnlockTexture2D(Texture, MipIndex, bLockWithinMiptail);
-		});
-	}
-}
 
-void* FOpenGLDynamicRHI::RHILockTextureCubeFace_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 FaceIndex, uint32 ArrayIndex, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail)
-{
-	check(IsInRenderingThread());
-	check(LockMode != EResourceLockMode::RLM_WriteOnly_NoOverwrite);
-	void* Result;
-	uint32 MipBytes = 0;
-	if (LockMode != RLM_WriteOnly)
-	{
-		RHICmdList.EnqueueLambda([this, &Result, Texture, FaceIndex, ArrayIndex, MipIndex, LockMode, &DestStride, bLockWithinMiptail](FRHICommandListImmediate&)
-		{
-			Result = this->RHILockTextureCubeFace(Texture, FaceIndex, ArrayIndex, MipIndex, LockMode, DestStride, bLockWithinMiptail);
-		});
-		RHITHREAD_GLTRACE_BLOCKING;
-		RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThread);
-		MipBytes = ResourceCast(Texture)->GetLockSize(MipIndex, 0, LockMode, DestStride);
-	}
-	else
-	{
-		MipBytes = ResourceCast(Texture)->GetLockSize(MipIndex, 0, LockMode, DestStride);
-		Result = FMemory::Malloc(MipBytes, 16);
-	}
-	check(Result);
-	GLLockTracker.Lock(Texture, Result, ArrayIndex, MipIndex, DestStride, MipBytes, LockMode);
-	return Result;
-}
-
-void FOpenGLDynamicRHI::RHIUnlockTextureCubeFace_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 FaceIndex, uint32 ArrayIndex, uint32 MipIndex, bool bLockWithinMiptail)
-{
-	check(IsInRenderingThread());
-
-	FTextureLockTracker::FLockParams Params = GLLockTracker.Unlock(Texture, ArrayIndex, MipIndex);
-	if (Params.LockMode != RLM_WriteOnly)
-	{
-		GLLockTracker.TotalMemoryOutstanding = 0;
-		RHICmdList.EnqueueLambda([this, Texture, FaceIndex, ArrayIndex, MipIndex, bLockWithinMiptail](FRHICommandListImmediate&)
-		{
-			this->RHIUnlockTextureCubeFace(Texture, FaceIndex, ArrayIndex, MipIndex, bLockWithinMiptail);
-		});
-	}
-	else
-	{
-		RHICmdList.EnqueueLambda([this, Params, Texture, FaceIndex, ArrayIndex, MipIndex, bLockWithinMiptail](FRHICommandListImmediate&)
-		{
-			uint32 DestStride;
-			uint8* TexMem = (uint8*)this->RHILockTextureCubeFace(Texture, FaceIndex, ArrayIndex, MipIndex, RLM_WriteOnly, DestStride, bLockWithinMiptail);
-			uint8* BuffMem = (uint8*)Params.Buffer;
-			check(DestStride == Params.Stride);
-			FMemory::Memcpy(TexMem, BuffMem, Params.BufferSize);
-			FMemory::Free(Params.Buffer);
-			this->RHIUnlockTextureCubeFace(Texture, FaceIndex, ArrayIndex, MipIndex, bLockWithinMiptail);
-		});
-	}
-}
-
-void* FOpenGLDynamicRHI::LockTexture2DArray_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 ArrayIndex, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail)
-{
-	check(IsInRenderingThread());
-	check(LockMode != EResourceLockMode::RLM_WriteOnly_NoOverwrite);
-	void* Result;
-	uint32 MipBytes = 0;
-
-	if (LockMode != RLM_WriteOnly)
-	{
-		RHICmdList.EnqueueLambda([this, &Result, Texture, ArrayIndex, MipIndex, LockMode, &DestStride, bLockWithinMiptail](FRHICommandListImmediate&)
-		{
-			Result = this->RHILockTexture2DArray(Texture, ArrayIndex, MipIndex, LockMode, DestStride, bLockWithinMiptail);
-		});
-		RHITHREAD_GLTRACE_BLOCKING;
-		RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThread);
-
-		MipBytes = ResourceCast(Texture)->GetLockSize(MipIndex, ArrayIndex, LockMode, DestStride);
-	}
-	else
-	{
-		MipBytes = ResourceCast(Texture)->GetLockSize(MipIndex, ArrayIndex, LockMode, DestStride);
-		Result = FMemory::Malloc(MipBytes, 16);
-	}
-	check(Result);
-
-	GLLockTracker.Lock(Texture, Result, ArrayIndex, MipIndex, DestStride, MipBytes, LockMode);
-	return Result;
-}
-
-void FOpenGLDynamicRHI::UnlockTexture2DArray_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 ArrayIndex, uint32 MipIndex, bool bLockWithinMiptail)
-{
-	check(IsInRenderingThread());
-	FTextureLockTracker::FLockParams Params = GLLockTracker.Unlock(Texture, ArrayIndex, MipIndex);
-	if (Params.LockMode != RLM_WriteOnly)
-	{
-		GLLockTracker.TotalMemoryOutstanding = 0;
-		RHICmdList.EnqueueLambda([this, Texture, ArrayIndex, MipIndex, bLockWithinMiptail](FRHICommandListImmediate&)
-		{
-			this->RHIUnlockTexture2DArray(Texture, ArrayIndex, MipIndex, bLockWithinMiptail);
-		});
-	}
-	else
-	{
-		RHICmdList.EnqueueLambda([this, Params, Texture, ArrayIndex, MipIndex, bLockWithinMiptail](FRHICommandListImmediate&)
-		{
-			uint32 DestStride;
-			uint8* TexMem = (uint8*)this->RHILockTexture2DArray(Texture, ArrayIndex, MipIndex, Params.LockMode, DestStride, bLockWithinMiptail);
-			uint8* BuffMem = (uint8*)Params.Buffer;
-			check(DestStride == Params.Stride);
-			FMemory::Memcpy(TexMem, BuffMem, Params.BufferSize);
-			FMemory::Free(Params.Buffer);
-			this->RHIUnlockTexture2DArray(Texture, ArrayIndex, MipIndex, bLockWithinMiptail);
+			Texture->Unlock(MipIndex, ArrayIndex);
 		});
 	}
 }

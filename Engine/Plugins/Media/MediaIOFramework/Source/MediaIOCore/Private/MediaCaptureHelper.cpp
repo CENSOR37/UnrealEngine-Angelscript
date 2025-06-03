@@ -39,7 +39,17 @@ bool FMediaCaptureHelper::AreInputsValid(const UE::MediaCaptureData::FCaptureFra
 		return false;
 	}
 
-	if (Args.MediaCapture->DesiredCaptureOptions.ResizeMethod != EMediaCaptureResizeMethod::ResizeInRenderPass)
+	if (Args.MediaCapture->DesiredCaptureOptions.ResizeMethod == EMediaCaptureResizeMethod::ResizeInCapturePass &&
+		Args.MediaCapture->GetConversionOperation() != EMediaCaptureConversionOperation::CUSTOM)
+	{
+		UE_LOG(LogMediaIOCore, Error, TEXT("The capture will stop for '%s'. The resize method of ResizeInCapturePass expects GetConversionOperation() to return EMediaCaptureConversionOperation::CUSTOM")
+			, *Args.MediaCapture->MediaOutputName);
+
+		return false;	
+	}
+
+	if (Args.MediaCapture->DesiredCaptureOptions.ResizeMethod != EMediaCaptureResizeMethod::ResizeInRenderPass && 
+		Args.MediaCapture->DesiredCaptureOptions.ResizeMethod != EMediaCaptureResizeMethod::ResizeInCapturePass)
 	{
 		bool bFoundSizeMismatch = false;
 		FIntPoint RequestSize = FIntPoint::ZeroValue;
@@ -190,27 +200,38 @@ void FMediaCaptureHelper::ExecuteSyncPointPass(FRHICommandListImmediate& RHICmdL
 {
 	if (CapturingFrame && CapturingFrame->bMediaCaptureActive)
 	{
-		// Get available sync handler to create a sync point
-		TSharedPtr<UMediaCapture::FMediaCaptureSyncData> SyncDataPtr = MediaCapture->GetAvailableSyncHandler();
-		if (ensure(SyncDataPtr))
+		if (MediaCapture->ShouldCaptureRHIResource())
 		{
-			// This will happen after the conversion pass has completed
-			RHICmdList.WriteGPUFence(SyncDataPtr->RHIFence);
-			SyncDataPtr->bIsBusy = true;
+			MediaCapture->UnlockDMATexture_RenderThread(CapturingFrame->GetTextureResource());
 
-			// Queue capture data and our thread will wait (poll) and continue the process of providing a new texture
-			{
-				UE::MediaCaptureData::FPendingCaptureData NewCaptureData;
-				NewCaptureData.SyncHandler = SyncDataPtr;
-				NewCaptureData.CapturingFrame = CapturingFrame;
-				MediaCapture->SyncPointWatcher->QueuePendingCapture(MoveTemp(NewCaptureData));
-			}
+			UE::MediaCaptureData::FPendingCaptureData NewCaptureData;
+			NewCaptureData.CapturingFrame = CapturingFrame;
+			MediaCapture->SyncPointWatcher->QueuePendingCapture(MoveTemp(NewCaptureData));
 		}
 		else
 		{
-			UE_LOG(LogMediaIOCore, Error, TEXT(
-				"GetAvailableSyncHandler of MediaCapture '%s' failed to provide a fence, the captured buffers may not become available anymore."),
-				*MediaCapture->MediaOutputName);
+			// Get available sync handler to create a sync point
+			TSharedPtr<UMediaCapture::FMediaCaptureSyncData> SyncDataPtr = MediaCapture->GetAvailableSyncHandler();
+			if (ensure(SyncDataPtr))
+			{
+				// This will happen after the conversion pass has completed
+				RHICmdList.WriteGPUFence(SyncDataPtr->RHIFence);
+				SyncDataPtr->bIsBusy = true;
+
+				// Queue capture data and our thread will wait (poll) and continue the process of providing a new texture
+				{
+					UE::MediaCaptureData::FPendingCaptureData NewCaptureData;
+					NewCaptureData.SyncHandler = SyncDataPtr;
+					NewCaptureData.CapturingFrame = CapturingFrame;
+					MediaCapture->SyncPointWatcher->QueuePendingCapture(MoveTemp(NewCaptureData));
+				}
+			}
+			else
+			{
+				UE_LOG(LogMediaIOCore, Error, TEXT(
+					"GetAvailableSyncHandler of MediaCapture '%s' failed to provide a fence, the captured buffers may not become available anymore."),
+					*MediaCapture->MediaOutputName);
+			}
 		}
 	}
 }
@@ -299,11 +320,6 @@ void FMediaCaptureHelper::OnReadbackComplete(UMediaCapture* MediaCapture, TShare
 			{
 				if (ReadyFrame->IsTextureResource())
 				{
-					{
-						TRACE_CPUPROFILER_EVENT_SCOPE(UMediaCapture::UnlockDMATexture_RenderThread);
-						MediaCapture->UnlockDMATexture_RenderThread(ReadyFrame->GetTextureResource());
-					}
-
 					TRACE_CPUPROFILER_EVENT_SCOPE(UMediaCapture::RHIResourceCaptured);
 					TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*FString::Printf(TEXT("MediaCapture Output Frame %d"), ReadyFrame->CaptureBaseData.SourceFrameNumberRenderThread % 10));
 					SCOPE_CYCLE_COUNTER(STAT_MediaCaptureHelper_RenderThread_RHI_CaptureCallback)

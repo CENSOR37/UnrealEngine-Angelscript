@@ -2,6 +2,10 @@
 
 #include "ChaosVDRuntimeModule.h"
 
+#include "Modules/ModuleManager.h"
+
+#if WITH_CHAOS_VISUAL_DEBUGGER
+
 #include "Containers/Array.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformProcess.h"
@@ -15,6 +19,8 @@
 #include "Misc/ScopedSlowTask.h"
 #endif
 
+#include "ChaosVDRecordingDetails.h"
+#include "Misc/App.h"
 #include "Modules/ModuleManager.h"
 #include "ProfilingDebugging/TraceAuxiliary.h"
 
@@ -29,7 +35,10 @@ FAutoConsoleCommand ChaosVDStartRecordingCommand(
 	TEXT("Turn on the recording of debugging data"),
 	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
 	{
-		FChaosVDRuntimeModule::Get().StartRecording(Args);
+		UE_AUTORTFM_ONCOMMIT(Args)
+		{
+			FChaosVDRuntimeModule::Get().StartRecording(Args);
+		};
 	})
 );
 
@@ -38,7 +47,10 @@ FAutoConsoleCommand StopVDStartRecordingCommand(
 	TEXT("Turn off the recording of debugging data"),
 	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
 	{
-		FChaosVDRuntimeModule::Get().StopRecording();
+		UE_AUTORTFM_ONCOMMIT(Args)
+		{
+			FChaosVDRuntimeModule::Get().StopRecording();
+		};
 	})
 );
 
@@ -56,7 +68,7 @@ FChaosVDRecordingStateChangedDelegate FChaosVDRuntimeModule::RecordingStartedDel
 FChaosVDRecordingStateChangedDelegate FChaosVDRuntimeModule::RecordingStopDelegate = FChaosVDRecordingStateChangedDelegate();
 FChaosVDRecordingStartFailedDelegate FChaosVDRuntimeModule::RecordingStartFailedDelegate = FChaosVDRecordingStartFailedDelegate();
 FChaosVDCaptureRequestDelegate FChaosVDRuntimeModule::PerformFullCaptureDelegate = FChaosVDCaptureRequestDelegate();
-FRWLock FChaosVDRuntimeModule::DelegatesRWLock = FRWLock();
+FTransactionallySafeRWLock FChaosVDRuntimeModule::DelegatesRWLock = FTransactionallySafeRWLock();
 
 FChaosVDRuntimeModule& FChaosVDRuntimeModule::Get()
 {
@@ -106,12 +118,32 @@ void FChaosVDRuntimeModule::ShutdownModule()
 
 int32 FChaosVDRuntimeModule::GenerateUniqueID()
 {
-	return LastGeneratedID.Increment();
+	int32 NewID = 0;
+	UE_AUTORTFM_OPEN
+	{
+		NewID = LastGeneratedID++;
+	};
+
+	return NewID;
 }
 
 FString FChaosVDRuntimeModule::GetLastRecordingFileNamePath() const
 {
 	return LastRecordingFileNamePath;
+}
+
+FChaosVDTraceDetails FChaosVDRuntimeModule::GetCurrentTraceSessionDetails() const
+{
+	FChaosVDTraceDetails Details;
+	if (bool bIsConnected = FTraceAuxiliary::IsConnected(Details.SessionGuid, Details.TraceGuid))
+	{
+		Details.TraceTarget = FTraceAuxiliary::GetTraceDestinationString();
+		Details.Mode = FTraceAuxiliary::GetConnectionType() == FTraceAuxiliary::EConnectionType::File ? EChaosVDRecordingMode::File : EChaosVDRecordingMode::Live;
+		Details.bIsConnected = bIsConnected;
+		return Details;
+	}
+
+	return Details;
 }
 
 void FChaosVDRuntimeModule::StopTrace()
@@ -122,13 +154,15 @@ void FChaosVDRuntimeModule::StopTrace()
 
 void FChaosVDRuntimeModule::GenerateRecordingFileName(FString& OutFileName)
 {
-	OutFileName = TEXT("ChaosVD-") + FDateTime::Now().ToString(TEXT("%Y%m%d_%H%M%S.utrace"));
+	FStringFormatOrderedArguments NameArgs { FString(FApp::GetProjectName()), LexToString(FApp::GetBuildTargetType()), FDateTime::Now().ToString(TEXT("%Y%m%d_%H%M%S")) };
+	
+	OutFileName = FString::Format(TEXT("ChaosVD-{0}-{1}-{2}.utrace"), NameArgs);
 }
 
 bool FChaosVDRuntimeModule::RequestFullCapture(float DeltaTime)
 {
 	// Full capture intervals are clamped to be no lower than 1 sec
-	FReadScopeLock ReadLock (DelegatesRWLock);
+	UE::TReadScopeLock ReadLock (DelegatesRWLock);
 	PerformFullCaptureDelegate.Broadcast(EChaosVDFullCaptureFlags::Particles);
 	return true;
 }
@@ -192,15 +226,21 @@ void FChaosVDRuntimeModule::StartRecording(TConstArrayView<FString> Args)
 		bIsRecording = FTraceAuxiliary::Start(FTraceAuxiliary::EConnectionType::File, *LastRecordingFileNamePath, nullptr, &TracingOptions);
 
 		LastRecordingFileNamePath = bIsRecording ? FTraceAuxiliary::GetTraceDestinationString() : TEXT("");
+		
+		CurrentRecordingMode = EChaosVDRecordingMode::File;
 	}
 	else if(Args[0] == TEXT("Server"))
 	{
 		const FString Target = Args.IsValidIndex(1) ? Args[1] : TEXT("127.0.0.1");
 
+		LastRecordingFileNamePath = Target;
+
 		bIsRecording = FTraceAuxiliary::Start(
 		FTraceAuxiliary::EConnectionType::Network,
 		*Target,
 		nullptr, &TracingOptions);
+		
+		CurrentRecordingMode = EChaosVDRecordingMode::Live;
 	}
 	else
 	{
@@ -213,7 +253,7 @@ void FChaosVDRuntimeModule::StartRecording(TConstArrayView<FString> Args)
 	if (ensure(bIsRecording))
 	{
 		{
-			FReadScopeLock ReadLock(DelegatesRWLock);
+			UE::TReadScopeLock ReadLock(DelegatesRWLock);
 			RecordingStartedDelegate.Broadcast();
 		}
 		
@@ -238,9 +278,11 @@ void FChaosVDRuntimeModule::StartRecording(TConstArrayView<FString> Args)
 #endif
 
 		{
-			FReadScopeLock ReadLock(DelegatesRWLock);
+			UE::TReadScopeLock ReadLock(DelegatesRWLock);
 			RecordingStartFailedDelegate.Broadcast(FailureReason);
-		}	
+		}
+
+		CurrentRecordingMode = EChaosVDRecordingMode::Invalid;
 	}
 }
 
@@ -272,14 +314,14 @@ void FChaosVDRuntimeModule::StopRecording()
 		FTSTicker::GetCoreTicker().RemoveTicker(RecordingTimerHandle);
 		RecordingTimerHandle.Reset();
 	}
-
-	{
-		FReadScopeLock ReadLock(DelegatesRWLock);
-		RecordingStopDelegate.Broadcast();
-	}
-
+	
 	bIsRecording = false;
 	AccumulatedRecordingTime = 0.0f;
+
+	{
+		UE::TReadScopeLock ReadLock(DelegatesRWLock);
+		RecordingStopDelegate.Broadcast();
+	}
 }
 
 void FChaosVDRuntimeModule::HandleTraceStopRequest(FTraceAuxiliary::EConnectionType TraceType, const FString& TraceDestination)
@@ -381,4 +423,9 @@ void FChaosVDRuntimeModule::EnableRequiredTraceChannels()
 #endif
 }
 
-#undef LOCTEXT_NAMESPACE 
+#undef LOCTEXT_NAMESPACE
+#else
+
+IMPLEMENT_MODULE(FDefaultModuleImpl, ChaosVDRuntime);
+
+#endif

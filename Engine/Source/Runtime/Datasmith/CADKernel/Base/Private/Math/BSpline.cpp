@@ -22,9 +22,9 @@ namespace BSpline
 
 // DeBoor Valeurs B-Spline
 void DeBoorValeursBSpline(const int32 degre, const double* const knot, const int32 segment, const int32 ndim, const int32 derivee, const double u, double* const pole_aux, double* const grad_aux, double* const lap_aux, double* const valeur, double* const Gradient, double* const Laplacian);
-void InsertKnot(TArray<double>& vn, TArray<FPoint>& poles, TArray<double>& weights, double u, double* newU = nullptr);
-void Blossom(int32 degre, const TArray<FPoint>& poles, const TArray<double>& vecteurNodal, const TArray<double>& poids, int32 seg, TArray<double>& params, FPoint& pnt, double& weight);
-void DuplicateNurbsCurveWithHigherDegree(int32 degre, const TArray<FPoint>& poles, const TArray<double>& nodalVector, const TArray<double>& weights, TArray<FPoint>& newPoles, TArray<double>& newNodalVector, TArray<double>& newWeights);
+void InsertKnot(TArray<double>& vn, TArray<FVector>& poles, TArray<double>& weights, double u, double* newU = nullptr);
+void Blossom(int32 degre, const TArray<FVector>& poles, const TArray<double>& vecteurNodal, const TArray<double>& poids, int32 seg, TArray<double>& params, FVector& pnt, double& weight);
+void DuplicateNurbsCurveWithHigherDegree(int32 degre, const TArray<FVector>& poles, const TArray<double>& nodalVector, const TArray<double>& weights, TArray<FVector>& newPoles, TArray<double>& newNodalVector, TArray<double>& newWeights);
 
 #define DEGRE_MAX_POLY 9
 namespace
@@ -272,148 +272,7 @@ void Interpolate1DBSpline(
 /*******************************fin fonction************************************/
 void InterpolerBSpline2D(const FNURBSSurface& Nurbs, FGrid& Grid)
 {
-	/*
-		//Nurbs.Display(TEXT("Nurbs");
-
-		// pour chaque Reseau U, on calcule les poles Pj(U),
-		// PointUCurveIndexVArray[CoordinateU][IndexV] point(CoordinateU) calculé sur la courbe Pole[IndexV]
-		// Les courbes Nurbs defini par les reseaux PointUCurveIndexVArray[CoordinateU] vont permettre de calculer les points finaux
-		TArray<TArray<FPointH>> PointUCurveIndexVArray;
-		PointUCurveIndexVArray.SetNum(Grid.GetNumU());
-		for (TArray<FPointH>& PointUCurveIndexV : PointUCurveIndexVArray)
-		{
-			PointUCurveIndexV.SetNum(Nurbs.GetPoleNumV());
-		}
-
-		// pour chaque Reseau Pj(U), on calcule les points P(UV)
-		//TBSplineData<FPointH> Data(FMath::Max(Nurbs.GetUDegree(), Nurbs.GetVDegree()) + 1);
-
-		//FTimePoint StartTime2 = FChrono::Now();
-		//TBSplineData<FPointH> Data2(FMath::Max(Nurbs.GetUDegree() , Grid.GetNumV()) + 1);
-		//FChrono::PrintClockElapse(LOG, "    ", "Alloc", FChrono::Elapse(StartTime2), ETimeUnit::NanoSeconds);
-
-		//FTimePoint StartTime = FChrono::Now();
-		TBSplineData<FPointH> Data(FMath::Max(Grid.GetNumU(), Grid.GetNumV()) + 1, FMath::Max(Nurbs.GetPoleNumU(), Nurbs.GetPoleNumV()) + 1);
-		//auto Stop = FChrono::Elapse(StartTime);
-		//FChrono::PrintClockElapse(LOG, "    ", "Alloc", Stop, ETimeUnit::NanoSeconds);
-
-		{
-			FPointH OutGradient;
-			TBSplineSurface<FPointH> Surface(Nurbs.GetPoleNumU(), Nurbs.GetUDegree(), Nurbs.GetNodalVectorU(), Nurbs.GetHomogeneousPoles());
-			//string Message = "Iteration IndexV " + Utils::ToString(IndexV);
-			Surface.Display(TEXT("in"));
-			Wait();
-			Data.SegmentIndex = 0;
-			for (int32 CoordinateU = 0; CoordinateU <Grid.GetNumU(); ++CoordinateU)
-			{
-				InterpolerPointBSpline1D(Surface, Data, Grid.GetUCoordinates()[CoordinateU], PointUCurveIndexVArray[CoordinateU]);
-			}
-		}
-
-		TBSplineSurface<FPointH> OutSurface(Nurbs.GetPoleNumV(), Nurbs.GetVDegree(), Nurbs.GetNodalVectorV(), PointUCurveIndexVArray);
-		OutSurface.Display(TEXT("Hello"));
-		Wait();
-
-		return;
-		//{
-		//TBSplineSurface<FPointH> OutSurface(Nurbs.GetPoleNumV(), Nurbs.GetVDegree(), Nurbs.GetVNodalVector(), PointUCurveIndexVArray);
-		//	FPointH OutGradient;
-		//	TBSplineSurface<FPointH> InSurface(Nurbs.GetPoleNumV(), Nurbs.GetVDegree(), Nurbs.GetVNodalVector(), Nurbs.GetHomogeneousPoles());
-		//	for (int32 IndexU = 0, Index = 0; IndexU <Grid.GetNumU(); ++IndexU)
-		//	{
-		//		InSurface.SetPoles(PointUCurveIndexVArray[IndexU].GetData() + Index);
-		//		//string Message = "Iteration IndexU " + Utils::ToString(IndexU);
-		//		//Curve.Display(Message);
-		//		Data.SegmentIndex = 0;
-		//		for (int32 CoordinateV = 0; CoordinateV <Grid.GetNumV(); ++CoordinateV)
-		//		{
-		//			FPointH Point;
-		//			InterpolerPointBSpline1D(InSurface, Data, Grid.GetVCoordinates()[CoordinateV], Point);
-		//			//Grid.Get3DPoints()[CoordinateV*Grid.GetNumU() + IndexU] = Point;
-		//		}
-		//	}
-		//}
-		*/
 }
-
-#ifdef UNDEF
-void InterpolerPointBSpline1D(const TBSplineSurface<FPointH>& Surface, TBSplineData<FPointH>& Data, double Coordinate, TArray<FPointH>& OutPoints)
-{
-	int32 StartIndex = Surface.Degre;
-	int32 EndIndex = Surface.PoleNum;
-
-	// Check the coordinate
-	if (Coordinate < Surface.NodalVector[StartIndex])
-	{
-		Coordinate = Surface.NodalVector[StartIndex];
-	}
-
-	if (Coordinate > Surface.NodalVector[EndIndex])
-	{
-		Coordinate = Surface.NodalVector[EndIndex];
-	}
-
-	// find the segment
-	double CoordinateTmp = Coordinate + SMALL_NUMBER_SQUARE;
-
-	int32 SegmentIndex = Data.SegmentIndex;
-	while (CoordinateTmp < Surface.NodalVector[SegmentIndex] && CoordinateTmp < Surface.NodalVector[SegmentIndex + 1])
-	{
-		SegmentIndex--;
-	}
-	for (; SegmentIndex <EndIndex - 1 && CoordinateTmp > Surface.NodalVector[SegmentIndex + 1]; ++SegmentIndex);
-	Data.SegmentIndex = SegmentIndex;
-
-	// compute the point
-	DeBoorValeursBSpline(Surface, Data, Coordinate, OutPoints);
-}
-
-void DeBoorValeursBSpline(const TBSplineSurface<FPointH>& Surface, TBSplineData<FPointH>& Data, const double Coordinate, TArray<FPointH>& OutPoints)
-{
-	const TArray<TArray<FPointH>>* CurrentSurfacePoles = &Surface.Poles;
-	TArray<TArray<FPointH>>* IterationSurfacePoles = &Data.IterativePoles1;
-
-
-	for (int32 IndexK = 1; IndexK <= Surface.Degre; IndexK++)
-	{
-		for (int32 Index = Data.SegmentIndex - Surface.Degre + IndexK; Index <= Data.SegmentIndex; Index++)
-		{
-			double Alpha = 0;
-			double Beta = 1;
-			double DeltaU = Surface.NodalVector[Index + Surface.Degre + 1 - IndexK] - Surface.NodalVector[Index];
-			if (DeltaU > 1.e-13)
-			{
-				DeltaU = 1 / DeltaU;
-				Alpha = (Coordinate - Surface.NodalVector[Index]) * DeltaU;
-				Beta = (Surface.NodalVector[Index + Surface.Degre + 1 - IndexK] - Coordinate) * DeltaU;
-				// Beta = 1 - Alpha ???
-			}
-
-			// Calcul du point courant
-			auto IterationPoles = IterationSurfacePoles->begin();
-			for (const auto& CurrentPoles : *CurrentSurfacePoles)
-			{
-				(*IterationPoles)[Index] = CurrentPoles[Index] * Alpha + CurrentPoles[Index - 1] * Beta;
-				++IterationPoles;
-			}
-		}
-
-		CurrentSurfacePoles = IterationSurfacePoles;
-		IterationSurfacePoles = (&Data.IterativePoles1 == IterationSurfacePoles) ? &Data.IterativePoles2 : &Data.IterativePoles1;
-	}
-
-	for (int32 Index = 0; Index < Surface.Poles.Num(); ++Index)
-	{
-		OutPoints[Index] = (*CurrentSurfacePoles)[Index][Data.SegmentIndex];
-	}
-
-	//Open3DDebugSession(TEXT("Result " + Utils::ToString(Coordinate));
-	//DisplayPoint(OutPoint);
-	//Close3DDebugSession();
-
-	//OutGradient =* IterationNewGradient;
-}
-#endif
 
 /******************************description fonction*****************************/
 /* Auteur:						 - Fichier: bspline.c										*/
@@ -735,7 +594,7 @@ void EvaluatePoint(const FNURBSCurve& Nurbs, double Coordinate, FCurvePoint& Out
 	}
 	else
 	{
-		OutPoint.Point.Set(ValueH);
+		OutPoint.Point.Set(ValueH[0], ValueH[1], ValueH[2]);
 	}
 
 	if (DerivativeOrder > 0)
@@ -748,7 +607,7 @@ void EvaluatePoint(const FNURBSCurve& Nurbs, double Coordinate, FCurvePoint& Out
 		}
 		else
 		{
-			OutPoint.Gradient.Set(GradientH);
+			OutPoint.Gradient.Set(GradientH[0], GradientH[1], GradientH[2]);
 		}
 
 		if (DerivativeOrder > 1)
@@ -761,7 +620,7 @@ void EvaluatePoint(const FNURBSCurve& Nurbs, double Coordinate, FCurvePoint& Out
 			}
 			else
 			{
-				OutPoint.Laplacian.Set(LaplacianH);
+				OutPoint.Laplacian.Set(LaplacianH[0], LaplacianH[1], LaplacianH[2]);
 			}
 		}
 	}
@@ -780,37 +639,41 @@ void Evaluate2DPoint(const FNURBSCurve& Nurbs, double Coordinate, FCurvePoint2D&
 	int32 PoleDimension = Nurbs.GetDimension() + (Nurbs.IsRational() ? 1 : 0);
 	BSpline::Interpolate1DBSpline(Nurbs.GetDegree(), Nurbs.GetPoleCount(), Nurbs.GetNodalVector().GetData(), PoleDimension, Nurbs.GetHPoles().GetData(), 1, &Coordinate, DerivativeOrder, ValueH, GradientH, LaplacianH);
 
+	const double InvWeight = 1. / ValueH[2];
+
 	if (Nurbs.IsRational())
 	{
-		OutPoint.Point.Set(ValueH[0] / ValueH[2], ValueH[1] / ValueH[2]);
+		OutPoint.Point.Set(ValueH[0] * InvWeight, ValueH[1] * InvWeight);
 	}
 	else
 	{
-		OutPoint.Point.Set(ValueH);
+		OutPoint.Point.Set(ValueH[0], ValueH[1]);
 	}
 
 	if (DerivativeOrder > 0)
 	{
 		if (Nurbs.IsRational())
 		{
-			OutPoint.Gradient.U = (GradientH[0] - GradientH[2] * ValueH[0] / ValueH[2]) / ValueH[2];
-			OutPoint.Gradient.V = (GradientH[1] - GradientH[2] * ValueH[1] / ValueH[2]) / ValueH[2];
+			OutPoint.Gradient.X = (GradientH[0] - GradientH[2] * ValueH[0] * InvWeight) * InvWeight;
+			OutPoint.Gradient.Y = (GradientH[1] - GradientH[2] * ValueH[1] * InvWeight) * InvWeight;
 		}
 		else
 		{
-			OutPoint.Gradient.Set(GradientH);
+			OutPoint.Gradient.Set(GradientH[0], GradientH[1]);
 		}
 
 		if (DerivativeOrder > 1)
 		{
 			if (Nurbs.IsRational())
 			{
-				OutPoint.Laplacian.U = (LaplacianH[0] * ValueH[2] - LaplacianH[2] * ValueH[0] - 2.0 * GradientH[2] * (GradientH[0] - GradientH[2] * ValueH[0] / ValueH[2])) / (ValueH[2] * ValueH[2]);
-				OutPoint.Laplacian.V = (LaplacianH[1] * ValueH[2] - LaplacianH[2] * ValueH[1] - 2.0 * GradientH[2] * (GradientH[1] - GradientH[2] * ValueH[1] / ValueH[2])) / (ValueH[2] * ValueH[2]);
+				const double InvWeightSquared = InvWeight * InvWeight;
+
+				OutPoint.Laplacian.X = (LaplacianH[0] * ValueH[2] - LaplacianH[2] * ValueH[0] - 2.0 * GradientH[2] * (GradientH[0] - GradientH[2] * ValueH[0] * InvWeight)) * InvWeightSquared;
+				OutPoint.Laplacian.Y = (LaplacianH[1] * ValueH[2] - LaplacianH[2] * ValueH[1] - 2.0 * GradientH[2] * (GradientH[1] - GradientH[2] * ValueH[1] * InvWeight)) * InvWeightSquared;
 			}
 			else
 			{
-				OutPoint.Laplacian.Set(LaplacianH);
+				OutPoint.Laplacian.Set(LaplacianH[0], LaplacianH[1]);
 			}
 		}
 	}
@@ -822,7 +685,7 @@ TSharedPtr<FNURBSCurve> DuplicateNurbsCurveWithHigherDegree(int32 Degre, const F
 	return TSharedPtr<FNURBSCurve>();
 
 #ifdef UETOOL_5046_WIP
-	TArray<FPoint> NewPoles;
+	TArray<FVector> NewPoles;
 	TArray<double> NewNodalVector;
 	TArray<double> NewWeights;
 
@@ -836,7 +699,7 @@ TSharedPtr<FNURBSCurve> DuplicateNurbsCurveWithHigherDegree(int32 Degre, const F
 }
 
 
-void EvaluatePoint(const FNURBSSurface& Nurbs, const FPoint2D& InPoint2D, FSurfacicPoint& OutPoint3D, int32 InDerivativeOrder)
+void EvaluatePoint(const FNURBSSurface& Nurbs, const FVector2d& InPoint2D, FSurfacicPoint& OutPoint3D, int32 InDerivativeOrder)
 {
 	double Point4[4];
 	double GradientU[4];
@@ -847,7 +710,7 @@ void EvaluatePoint(const FNURBSSurface& Nurbs, const FPoint2D& InPoint2D, FSurfa
 
 	BSpline::Interpolate2DBSpline(Nurbs.GetDegree(EIso::IsoU), Nurbs.GetDegree(EIso::IsoV), Nurbs.GetPoleCount(EIso::IsoU), Nurbs.GetPoleCount(EIso::IsoV),
 		Nurbs.GetNodalVector(EIso::IsoU).GetData(), Nurbs.GetNodalVector(EIso::IsoV).GetData(), Nurbs.IsRational() ? 4 : 3, Nurbs.GetHPoles().GetData(),
-		1, &InPoint2D.U, 1, &InPoint2D.V, InDerivativeOrder, Point4, GradientU, GradientV, LaplacianU, LaplacianV, LaplacianUV);
+		1, &InPoint2D.X, 1, &InPoint2D.Y, InDerivativeOrder, Point4, GradientU, GradientV, LaplacianU, LaplacianV, LaplacianUV);
 
 	OutPoint3D.DerivativeOrder = InDerivativeOrder;
 
@@ -890,19 +753,19 @@ void EvaluatePoint(const FNURBSSurface& Nurbs, const FPoint2D& InPoint2D, FSurfa
 	}
 	else
 	{
-		OutPoint3D.Point.Set(Point4);
+		OutPoint3D.Point.Set(Point4[0], Point4[1], Point4[2]);
 
 		if (InDerivativeOrder > 0)
 		{
-			OutPoint3D.GradientU.Set(GradientU);
-			OutPoint3D.GradientV.Set(GradientV);
-		}
+			OutPoint3D.GradientU.Set(GradientU[0], GradientU[1], GradientU[2]);
+			OutPoint3D.GradientV.Set(GradientV[0], GradientV[1], GradientV[2]);
 
-		if (InDerivativeOrder > 1)
-		{
-			OutPoint3D.LaplacianU.Set(LaplacianU);
-			OutPoint3D.LaplacianV.Set(LaplacianU);
-			OutPoint3D.LaplacianUV.Set(LaplacianUV);
+			if (InDerivativeOrder > 1)
+			{
+				OutPoint3D.LaplacianU.Set(LaplacianU[0], LaplacianU[1], LaplacianU[2]);
+				OutPoint3D.LaplacianV.Set(LaplacianV[0], LaplacianV[1], LaplacianV[2]);
+				OutPoint3D.LaplacianUV.Set(LaplacianUV[0], LaplacianUV[1], LaplacianUV[2]);
+			}
 		}
 	}
 }
@@ -950,7 +813,7 @@ void EvaluatePointGrid(const FNURBSSurface& Nurbs, const FCoordinateGrid& Coords
 	}
 	else
 	{
-		memcpy(OutPoints.Points3D.GetData(), HPoints.GetData(), PointCount * sizeof(FPoint));
+		memcpy(OutPoints.Points3D.GetData(), HPoints.GetData(), PointCount * sizeof(FVector));
 	}
 
 	if (bComputeNormals)
@@ -959,8 +822,8 @@ void EvaluatePointGrid(const FNURBSSurface& Nurbs, const FCoordinateGrid& Coords
 
 		if (Nurbs.IsRational())
 		{
-			FPoint DeltaU;
-			FPoint DeltaV;
+			FVector DeltaU;
+			FVector DeltaV;
 			for (int32 Index = 0; Index < PointCount; Index++)
 			{
 				double* HPoint = HPoints.GetData() + Index * 4;
@@ -976,17 +839,19 @@ void EvaluatePointGrid(const FNURBSSurface& Nurbs, const FCoordinateGrid& Coords
 				DeltaV.Y = (VGradient[1] * HPoint[3] - HPoint[1] * VGradient[3]) / SquarePointH;
 				DeltaV.Z = (VGradient[2] * HPoint[3] - HPoint[2] * VGradient[3]) / SquarePointH;
 
-				OutPoints.Normals[Index] = DeltaU ^ DeltaV;
+				OutPoints.Normals[Index] = (FVector3f)(DeltaU ^ DeltaV);
 			}
 		}
 		else
 		{
-			for (int32 Index = 0; Index < PointCount; Index++)
+			double* UGradientsPtr = UGradients.GetData();
+			double* VGradientsPtr = VGradients.GetData();
+			for (int32 Index = 0; Index < PointCount; Index++, UGradientsPtr += 3, VGradientsPtr += 3)
 			{
-				FPoint UGradient = UGradients.GetData() + Index * 3;
-				FPoint VGradient = VGradients.GetData() + Index * 3;
+				const FVector UGradient(UGradientsPtr[0], UGradientsPtr[1], UGradientsPtr[2]);
+				const FVector VGradient(VGradientsPtr[0], VGradientsPtr[1], VGradientsPtr[2]);
 
-				OutPoints.Normals[Index] = UGradient ^ VGradient;
+				OutPoints.Normals[Index] = (FVector3f)(UGradient ^ VGradient);
 			}
 		}
 
@@ -1512,8 +1377,8 @@ void SampleNodalVector(double UMin, double UMax, TArray<double>& nodalVector, in
 	TabU->Add(UMax);
 }
 
-void DuplicateNurbsCurveWithHigherDegree(int32 degre, const TArray<FPoint>& poles, const TArray<double>& nodalVector, const TArray<double>& weights,
-	TArray<FPoint>& newPoles, TArray<double>& newNodalVector, TArray<double>& newWeights)
+void DuplicateNurbsCurveWithHigherDegree(int32 degre, const TArray<FVector>& poles, const TArray<double>& nodalVector, const TArray<double>& weights,
+	TArray<FVector>& newPoles, TArray<double>& newNodalVector, TArray<double>& newWeights)
 {
 	//Count number of polynomial segments and
 	//create new knot vector
@@ -1576,7 +1441,7 @@ void DuplicateNurbsCurveWithHigherDegree(int32 degre, const TArray<FPoint>& pole
 				}
 			}
 
-			TArray<FPoint> poles_;
+			TArray<FVector> poles_;
 			poles_.SetNum(newN);
 			TArray<double> weightsTmp;
 			weightsTmp.SetNum(newN);
@@ -1585,7 +1450,7 @@ void DuplicateNurbsCurveWithHigherDegree(int32 degre, const TArray<FPoint>& pole
 				Blossom(degre, poles, nodalVector, weights, seg, params[k], poles_[k], weightsTmp[k]);
 			}
 
-			FPoint pole(0, 0, 0);
+			FVector pole(0, 0, 0);
 			double w = 0;
 			for (int32 k = 0; k < newN; k++)
 			{
@@ -1639,12 +1504,12 @@ void insertKnotInKnots(TArray<double>& vn, double u, double* newU = nullptr)
 	Swap(vn, newKnots);
 }
 
-void InsertKnot(TArray<double>& vn, TArray<FPoint>& poles, TArray<double>& weights, double u, double* newU)
+void InsertKnot(TArray<double>& vn, TArray<FVector>& poles, TArray<double>& weights, double u, double* newU)
 {
 	int32 i = 0;
 
 	int32 n = (int32)vn.Num() - (int32)poles.Num() + 1; //Degree
-	TArray<FPoint> newPoles;
+	TArray<FVector> newPoles;
 	TArray<double> newWeights;
 
 	newPoles.Reserve(poles.Num() + vn.Num());
@@ -1662,7 +1527,7 @@ void InsertKnot(TArray<double>& vn, TArray<FPoint>& poles, TArray<double>& weigh
 			double c1 = ((vn[i + n] - u) / (vn[i + n] - vn[i]));
 			double c2 = ((u - vn[i]) / (vn[i + n] - vn[i]));
 			double w = w1 * c1 + w2 * c2;
-			FPoint p((poles[i][0] * w1 * c1 + poles[i + 1][0] * w2 * c2) / w,
+			FVector p((poles[i][0] * w1 * c1 + poles[i + 1][0] * w2 * c2) / w,
 				(poles[i][1] * w1 * c1 + poles[i + 1][1] * w2 * c2) / w,
 				(poles[i][2] * w1 * c1 + poles[i + 1][2] * w2 * c2) / w);
 			newPoles.Add(p);
@@ -1682,7 +1547,7 @@ void InsertKnot(TArray<double>& vn, TArray<FPoint>& poles, TArray<double>& weigh
 	insertKnotInKnots(vn, u, newU);
 }
 
-void insertKnotVInPatch(double v, int32 nbTime, TArray<double>& knotsV, TArray<TArray<FPoint>>& poles, TArray<TArray<double>>& weights)
+void insertKnotVInPatch(double v, int32 nbTime, TArray<double>& knotsV, TArray<TArray<FVector>>& poles, TArray<TArray<double>>& weights)
 {
 	TArray<double> knotsTmp;
 	int32 nbCurveV = (int32)poles.Num();
@@ -1697,18 +1562,18 @@ void insertKnotVInPatch(double v, int32 nbTime, TArray<double>& knotsV, TArray<T
 	knotsV = knotsTmp;
 }
 
-void insertKnotUInPatch(double u, int32 nbTime, TArray<double>& knotsU, TArray<TArray<FPoint>>& poles, TArray<TArray<double>>& weights)
+void insertKnotUInPatch(double u, int32 nbTime, TArray<double>& knotsU, TArray<TArray<FVector>>& poles, TArray<TArray<double>>& weights)
 {
 	int32 nbCurveU = (int32)poles[0].Num();
 	int32 nbPoleCurveU = (int32)poles.Num();
 	int32 i, j;
-	TArray<FPoint> polesCurveU;
+	TArray<FVector> polesCurveU;
 	TArray<double> weightsCurveU;
 	TArray<double> knotsTmp;
 
 	for (j = 0; j < nbTime; j++)
 	{
-		TArray<FPoint>& SubPoles = poles.Emplace_GetRef();
+		TArray<FVector>& SubPoles = poles.Emplace_GetRef();
 		SubPoles.SetNum(nbCurveU);
 		TArray<double>& SubWeights = weights.Emplace_GetRef();
 		SubWeights.Reserve(nbCurveU);
@@ -1739,7 +1604,7 @@ void insertKnotUInPatch(double u, int32 nbTime, TArray<double>& knotsU, TArray<T
 	knotsU = knotsTmp;
 }
 
-void rebound(TArray<double>& knots, TArray<FPoint>& poles, TArray<double>& weights, double u1, double u2)
+void rebound(TArray<double>& knots, TArray<FVector>& poles, TArray<double>& weights, double u1, double u2)
 {
 	// TD 21/09/2016 : corrige un crash à l'import de certaines pièces
 	if (u1 > u2)
@@ -1773,7 +1638,7 @@ void rebound(TArray<double>& knots, TArray<FPoint>& poles, TArray<double>& weigh
 	//Now trim the NURBS around these abscissas
 	TArray<double> tKnots;
 	tKnots.Append(knots.GetData() + u1Ind, u2Ind + 1 - u1Ind);
-	TArray<FPoint> tPoles;
+	TArray<FVector> tPoles;
 	tPoles.Append(poles.GetData() + u1Ind, u2Ind + 1 - u1Ind);
 	TArray<double> tWeights;
 	tWeights.Append(weights.GetData() + u1Ind, u2Ind + 1 - u1Ind);
@@ -1829,7 +1694,7 @@ TArray<double> homogeniseCurveKnots(TArray<TArray<double>>& cbKnots, double uMin
 	return knots;
 }
 
-void Blossom(int32 degre, const TArray<FPoint>& poles, const TArray<double>& nodalVector, const TArray<double>& weights, int32 seg, TArray<double>& params, FPoint& pnt, double& weight)
+void Blossom(int32 degre, const TArray<FVector>& poles, const TArray<double>& nodalVector, const TArray<double>& weights, int32 seg, TArray<double>& params, FVector& pnt, double& weight)
 {
 	int32 n = degre;
 	int32 i = 0;
@@ -1847,7 +1712,7 @@ void Blossom(int32 degre, const TArray<FPoint>& poles, const TArray<double>& nod
 	//	d(5,0) d(5,1) d(5,2) d(5,3)
 	//So with firstPole=2, recursion[4-firstPole][1]=d(4,1);
 
-	TArray<TArray<FPoint>> recursion;
+	TArray<TArray<FVector>> recursion;
 	recursion.SetNum(n + 1);	//We have n+1 lines
 	for (i = 0; i < n + 1; i++)
 	{
@@ -1910,7 +1775,7 @@ void Blossom(int32 degre, const TArray<FPoint>& poles, const TArray<double>& nod
 			//line goes from line to n
 			//Evaluate intermediate pole.
 			double dt = (endParam[l - 0][c - 1] - startParam[l - 1][c - 1]);
-			FPoint pole;
+			FVector pole;
 			double div = (params[c - 1] - startParam[l - 1][c - 1]) / dt;
 			pole[0] = recursion[l - 1][c - 1][0] * 1.0 + (-recursion[l - 1][c - 1][0] + recursion[l][c - 1][0]) * div;
 			pole[1] = recursion[l - 1][c - 1][1] * 1.0 + (-recursion[l - 1][c - 1][1] + recursion[l][c - 1][1]) * div;

@@ -28,6 +28,7 @@
 #include "MetasoundReceiveNode.h"
 #include "MetasoundTrigger.h"
 #include "MetasoundUObjectRegistry.h"
+#include "UObject/AssetRegistryTagsContext.h"
 #include "UObject/ObjectSaveContext.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(Metasound)
@@ -65,6 +66,11 @@ UMetaSoundPatch::UMetaSoundPatch(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 	, FMetasoundAssetBase()
 {
+	// Default Root Graph uses static ID to distinguish between a default constructed document
+	// (invalid ID) and CDO.  A MetaSoundSource asset should only be constructed using the Document
+	// Builder API to avoid ID collisions, but underlying UObjects must always be deterministically
+	// generated using NewObject for serialization (and for CDOs).
+	RootMetaSoundDocument.RootGraph.ID = FGuid(0x4d657461, 0x536f756e, 0x64506174, 0x63680000);
 }
 
 Metasound::Frontend::FDocumentAccessPtr UMetaSoundPatch::GetDocumentAccessPtr()
@@ -116,7 +122,8 @@ void UMetaSoundPatch::PreDuplicate(FObjectDuplicationParameters& DupParams)
 void UMetaSoundPatch::PostDuplicate(EDuplicateMode::Type InDuplicateMode)
 {
 	Super::PostDuplicate(InDuplicateMode);
-	Metasound::Engine::FAssetHelper::PostDuplicate(this, InDuplicateMode, AssetClassID);
+
+	Metasound::Engine::FAssetHelper::PostDuplicate(this, InDuplicateMode);
 }
 
 void UMetaSoundPatch::PostEditUndo()
@@ -178,14 +185,13 @@ FText UMetaSoundPatch::GetDisplayName() const
 	FString TypeName = UMetaSoundPatch::StaticClass()->GetName();
 	return FMetasoundAssetBase::GetDisplayName(MoveTemp(TypeName));
 }
-
-
-void UMetaSoundPatch::SetRegistryAssetClassInfo(const Metasound::Frontend::FNodeClassInfo& InNodeInfo)
-{
-	Metasound::Engine::FAssetHelper::SetMetaSoundRegistryAssetClassInfo(*this, InNodeInfo);
-}
 #endif // WITH_EDITORONLY_DATA
 
+void UMetaSoundPatch::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
+{
+	Super::GetAssetRegistryTags(Context);
+	Metasound::Engine::FAssetHelper::GetAssetRegistryTags(this, Context);
+}
 
 FTopLevelAssetPath UMetaSoundPatch::GetAssetPathChecked() const
 {
@@ -199,9 +205,9 @@ void UMetaSoundPatch::PostLoad()
 }
 
 #if WITH_EDITOR
-void UMetaSoundPatch::SetReferencedAssetClasses(TSet<Metasound::Frontend::IMetaSoundAssetManager::FAssetInfo>&& InAssetClasses)
+void UMetaSoundPatch::SetReferencedAssets(TSet<Metasound::Frontend::IMetaSoundAssetManager::FAssetRef>&& InAssetRefs)
 {
-	Metasound::Engine::FAssetHelper::SetReferencedAssetClasses(*this, MoveTemp(InAssetClasses));
+	Metasound::Engine::FAssetHelper::SetReferencedAssets(*this, MoveTemp(InAssetRefs));
 }
 #endif
 

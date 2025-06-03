@@ -13,6 +13,7 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "String/RemoveFrom.h"
+#include "ShaderCompilerDefinitions.h"
 #include "ShaderPreprocessor.h"
 #include "ShaderPreprocessTypes.h"
 #include "ShaderSymbolExport.h"
@@ -515,7 +516,6 @@ bool UE::ShaderCompilerCommon::RemoveDeadCode(FShaderSource& InOutPreprocessedSh
 	           |  UE::ShaderMinifier::EMinifyShaderFlags::OutputStats;  // Output a comment detailing how many blocks of each type (functions/structs/etc.) were emitted
 #endif
 
-#if SHADER_SOURCE_ANSI
 	TArray<FShaderSource::FStringType> ConvertedRequiredSymbols;
 	TArray<FShaderSource::FViewType> RequiredSymbolViews;
 	for (FStringView InSymbol : InRequiredSymbols)
@@ -524,9 +524,6 @@ bool UE::ShaderCompilerCommon::RemoveDeadCode(FShaderSource& InOutPreprocessedSh
 		ConvertedString.Append(InSymbol);
 		RequiredSymbolViews.Add(FShaderSource::FViewType(ConvertedString));
 	}
-#else
-	TConstArrayView<FStringView> RequiredSymbolViews = InRequiredSymbols;
-#endif
 
 	UE::ShaderMinifier::FMinifiedShader Minified  = UE::ShaderMinifier::Minify(InOutPreprocessedShaderSource, RequiredSymbolViews,
 		  UE::ShaderMinifier::EMinifyShaderFlags::OutputCommentLines // Preserve comments that were left after preprocessing
@@ -1331,7 +1328,7 @@ void CleanupUniformBufferCode(const FShaderCompilerEnvironment& Environment, FSh
 	UniformBufferSpans.Reserve(Environment.UniformBufferMap.Num());
 	memset(UniformBuffersByLength, 0xff, sizeof(UniformBuffersByLength));
 
-	FShaderSource::FViewType UniformBufferStructIdentifier = SHADER_SOURCE_VIEWLITERAL("UniformBuffer");
+	FShaderSource::FViewType UniformBufferStructIdentifier = ANSITEXTVIEW("UniformBuffer");
 
 	FShaderSource::CharType* SourceStart = PreprocessedShaderSource.GetData();
 	FShaderSource::CharType* SearchPtr = SourceStart;
@@ -1860,7 +1857,7 @@ void CompileShaderOffline(const FShaderCompilerInput& Input,
 					FString StatsOutput = CompilerCommand + FString("\n") + StdOut;
 					const int32 StatsLen = StatsOutput.Len();
 					TSharedPtr<ANSICHAR> ShaderStats = MakeShareable(new ANSICHAR[StatsLen + 1]);
-					FCStringAnsi::Strcpy(ShaderStats.Get(), StatsLen + 1, TCHAR_TO_ANSI(*StatsOutput));
+					FCStringAnsi::Strncpy(ShaderStats.Get(), TCHAR_TO_ANSI(*StatsOutput), StatsLen + 1);
 					ArOutput->Serialize((void*)ShaderStats.Get(), StatsLen);
 					delete ArOutput;
 				}
@@ -2047,9 +2044,7 @@ namespace UE::ShaderCompilerCommon
 		FShaderPreprocessOutput& PreprocessOutput,
 		const FShaderCompilerInput& Input,
 		const FShaderCompilerEnvironment& Environment,
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		const FShaderCompilerDefinitions& AdditionalDefines
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FBaseShaderFormat_PreprocessShader);
@@ -2092,6 +2087,16 @@ namespace UE::ShaderCompilerCommon
 		return bSuccess;
 	}
 
+	bool ExecuteShaderPreprocessingSteps(
+		FShaderPreprocessOutput& PreprocessOutput,
+		const FShaderCompilerInput& Input,
+		const FShaderCompilerEnvironment& Environment
+	)
+	{
+		// overloaded function rather than defaulting definitions parameter to avoid including internal header in public header
+		return ExecuteShaderPreprocessingSteps(PreprocessOutput, Input, Environment, FShaderCompilerDefinitions());
+	}
+
 	FString FDebugShaderDataOptions::GetDebugShaderPath(const FShaderCompilerInput& Input, const TCHAR* Suffix) const
 	{
 		return GetDebugFileName(Input, *this, OverrideBaseFilename, Suffix);
@@ -2113,7 +2118,7 @@ namespace UE::ShaderCompilerCommon
 		DumpExtendedDebugShaderData(Input, PreprocessOutput, Output);
 	}
 
-	void DumpDebugShaderData(const FShaderCompilerInput& Input, FStringView PreprocessedSource, const FDebugShaderDataOptions& Options, const TCHAR* Suffix)
+	static void DumpDebugShaderDataInternal(const FShaderCompilerInput& Input, FStringView PreprocessedSource, const FDebugShaderDataOptions& Options, const TCHAR* Suffix)
 	{
 		if (!Input.DumpDebugInfoEnabled())
 		{
@@ -2127,6 +2132,25 @@ namespace UE::ShaderCompilerCommon
 		{
 			FFileHelper::SaveStringToFile(CreateShaderCompilerWorkerDirectCommandLine(Input, Options, Suffix), *GetDebugFileName(Input, Options, TEXT("DirectCompile.txt")));
 		}
+	}
+
+	void DumpDebugShaderData(const FShaderCompilerInput& Input, const FString& PreprocessedSource, const FDebugShaderDataOptions& Options)
+	{
+		DumpDebugShaderDataInternal(Input, PreprocessedSource, Options, nullptr);
+	}
+
+
+	void FBaseShaderFormat::OutputDebugDataMinimal(const FShaderCompilerInput& Input) const
+	{
+		const FStringView FailedSourceStr = TEXTVIEW(R"(
+// Preprocessing failed for shader; defines used can be seen above.
+// DirectCompile cmdline as given at the bottom of the file can be used to inspect the contents of the compilation environment.)");
+
+		FDebugShaderDataOptions Options;
+		Options.bSourceOnly = true;
+		// Invoking this with bSourceOnly=true will dump only a .usf file; given that we don't have preprocessed source
+		// we use the FailedSourceStr to indicate what value such a file can provide.
+		DumpDebugShaderDataInternal(Input, FailedSourceStr, Options, nullptr);
 	}
 
 	void DumpExtendedDebugShaderData(
@@ -2152,7 +2176,7 @@ namespace UE::ShaderCompilerCommon
 		// if no modifications to source are made in the compile step, output just the single usf which is the unstripped version compatible with launching
 		// SCW in directcompile mode (the stripped version is less useful for debugging via this mechanism, so is only output in "detailed source" mode)
 		// if modifications were made, this is output as an additional artifact, appending "_DirectCompile" to the path to indicate that it can be used as such.
-		DumpDebugShaderData(Input, PreprocessOutput.GetUnstrippedSourceView(), Options, bHasModifiedSource ? TEXT("_DirectCompile") : nullptr);
+		DumpDebugShaderDataInternal(Input, PreprocessOutput.GetUnstrippedSourceView(), Options, bHasModifiedSource ? TEXT("_DirectCompile") : nullptr);
 
 		if (EnumHasAnyFlags(Input.DebugInfoFlags, EShaderDebugInfoFlags::ShaderCodePlatformHashes))
 		{
@@ -2375,172 +2399,6 @@ void DumpDebugShaderDisassembledDxil(const FShaderCompilerInput& Input, void* In
 
 namespace CrossCompiler
 {
-	FString CreateResourceTableFromEnvironment(const FShaderCompilerEnvironment& Environment)
-	{
-		FString Line = TEXT("\n#if 0 /*BEGIN_RESOURCE_TABLES*/\n");
-		for (auto Pair : Environment.UniformBufferMap)
-		{
-			Line += FString::Printf(TEXT("%s, %d\n"), *Pair.Key, Pair.Value.LayoutHash);
-		}
-		Line += TEXT("NULL, 0\n");
-		for (const FUniformResourceEntry& Entry : Environment.ResourceTableMap.Resources)
-		{
-			Line += FString::Printf(TEXT("%s, %s, %d, %d\n"), Entry.UniformBufferMemberName, *FString(Entry.GetUniformBufferName()), Entry.Type, Entry.ResourceIndex);
-		}
-		Line += TEXT("NULL, NULL, 0, 0\n");
-
-		Line += TEXT("#endif /*END_RESOURCE_TABLES*/\n");
-		return Line;
-	}
-
-	void CreateEnvironmentFromResourceTable(const FString& String, FShaderCompilerEnvironment& OutEnvironment)
-	{
-		FString Prolog = TEXT("#if 0 /*BEGIN_RESOURCE_TABLES*/");
-		int32 FoundBegin = String.Find(Prolog, ESearchCase::CaseSensitive);
-		if (FoundBegin == INDEX_NONE)
-		{
-			return;
-		}
-		int32 FoundEnd = String.Find(TEXT("#endif /*END_RESOURCE_TABLES*/"), ESearchCase::CaseSensitive, ESearchDir::FromStart, FoundBegin);
-		if (FoundEnd == INDEX_NONE)
-		{
-			return;
-		}
-
-		// +1 for EOL
-		const TCHAR* Ptr = &String[FoundBegin + 1 + Prolog.Len()];
-		while (*Ptr == '\r' || *Ptr == '\n')
-		{
-			++Ptr;
-		}
-		const TCHAR* PtrEnd = &String[FoundEnd];
-		while (Ptr < PtrEnd)
-		{
-			FString UB;
-			if (!CrossCompiler::ParseIdentifier(Ptr, UB))
-			{
-				return;
-			}
-			if (!CrossCompiler::Match(Ptr, TEXT(", ")))
-			{
-				return;
-			}
-			int32 Hash;
-			if (!CrossCompiler::ParseSignedNumber(Ptr, Hash))
-			{
-				return;
-			}
-			// Optional \r
-			CrossCompiler::Match(Ptr, '\r');
-			if (!CrossCompiler::Match(Ptr, '\n'))
-			{
-				return;
-			}
-
-			if (UB == TEXT("NULL") && Hash == 0)
-			{
-				break;
-			}
-
-			FUniformBufferEntry& UniformBufferEntry = OutEnvironment.UniformBufferMap.FindOrAdd(UB);
-			UniformBufferEntry.LayoutHash = (uint32)Hash;
-
-			if (!UniformBufferEntry.MemberNameBuffer)
-			{
-				TArray<TCHAR>* MemberNameBuffer = new TArray<TCHAR>();
-				UniformBufferEntry.MemberNameBuffer = MakeShareable(MemberNameBuffer);
-			}
-		}
-
-		// Need to iterate through Uniform Buffer Map to add strings to correct MemberNameBuffer storage
-		auto UniformBufferMapIt = OutEnvironment.UniformBufferMap.begin();
-		
-		// If we exit parse early due to error, we still want to fixup the string names for the members we found,
-		// so the partial data isn't corrupt.
-		struct FFixupOnExit
-		{
-			FFixupOnExit(FShaderCompilerEnvironment& OutEnvironment) : Environment(OutEnvironment) {}
-			~FFixupOnExit()
-			{
-				Environment.ResourceTableMap.FixupOnLoad(Environment.UniformBufferMap);
-			}
-			
-			FShaderCompilerEnvironment& Environment;
-		};
-		FFixupOnExit FixupOnExit(OutEnvironment);
-
-		while (Ptr < PtrEnd)
-		{
-			FString Name;
-			if (!CrossCompiler::ParseIdentifier(Ptr, Name))
-			{
-				return;
-			}
-			if (!CrossCompiler::Match(Ptr, TEXT(", ")))
-			{
-				return;
-			}
-			FString UB;
-			if (!CrossCompiler::ParseIdentifier(Ptr, UB))
-			{
-				return;
-			}
-			if (!CrossCompiler::Match(Ptr, TEXT(", ")))
-			{
-				return;
-			}
-			int32 Type;
-			if (!CrossCompiler::ParseSignedNumber(Ptr, Type))
-			{
-				return;
-			}
-			if (!CrossCompiler::Match(Ptr, TEXT(", ")))
-			{
-				return;
-			}
-			int32 ResourceIndex;
-			if (!CrossCompiler::ParseSignedNumber(Ptr, ResourceIndex))
-			{
-				return;
-			}
-			// Optional
-			CrossCompiler::Match(Ptr, '\r');
-			if (!CrossCompiler::Match(Ptr, '\n'))
-			{
-				return;
-			}
-
-			if (Name == TEXT("NULL") && UB == TEXT("NULL") && Type == 0 && ResourceIndex == 0)
-			{
-				break;
-			}
-
-			// Advance the uniform buffer map if this is a different UB name
-			while (UniformBufferMapIt.Key() != UB)
-			{
-				++UniformBufferMapIt;
-				if (UniformBufferMapIt == OutEnvironment.UniformBufferMap.end())
-				{
-					return;
-				}
-			}
-
-			// Append the Name we parsed to the member name buffer
-			TArray<TCHAR>& Buffer = *UniformBufferMapIt.Value().MemberNameBuffer.Get();
-			uint32 MemberNameLength = Name.Len();
-			
-			Buffer.Append(*Name, MemberNameLength + 1);
-
-			// The member name field of the entries is initialized at the end of parsing by the FixupOnLoad call from FFixupOnExit, so we can set it to nullptr here
-			OutEnvironment.ResourceTableMap.Resources.Add({
-				nullptr,
-				(uint8)UB.Len(),
-				(uint8)Type,
-				(uint16)ResourceIndex
-			});
-		}
-	}
-
 	/**
 	 * Parse an error emitted by the HLSL cross-compiler.
 	 * @param OutErrors - Array into which compiler errors may be added.

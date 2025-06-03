@@ -18,6 +18,7 @@
 #include "GroomVisualizationData.h"
 #include "HairStrandsDefinitions.h"
 #include "CachedGeometry.h"
+#include "Serialization/BulkData.h"
 
 class UTexture2D;
 class FSceneInterface;
@@ -56,6 +57,10 @@ BEGIN_SHADER_PARAMETER_STRUCT(FHairStrandsInstanceCommonParameters, RENDERER_API
 	SHADER_PARAMETER(uint32, Flags)
 	SHADER_PARAMETER(uint32, bSimulation)
 	SHADER_PARAMETER(uint32, bSingleGuide)
+	SHADER_PARAMETER(uint32, bPointRemapping)
+	SHADER_PARAMETER(uint32, bCurveRemapping)
+	SHADER_PARAMETER(uint32, SourcePointCount)
+	SHADER_PARAMETER(uint32, SourceCurveCount)
 	SHADER_PARAMETER(FVector3f, PositionOffset)
 	SHADER_PARAMETER(FVector3f, PrevPositionOffset)
 	SHADER_PARAMETER(FMatrix44f, LocalToWorldPrimitiveTransform)
@@ -71,6 +76,8 @@ BEGIN_SHADER_PARAMETER_STRUCT(FHairStrandsInstanceResourceParameters, RENDERER_A
 	SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, PointToCurveBuffer)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, CurveAttributeBuffer)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, PointAttributeBuffer)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, CurveMappingBuffer)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(ByteAddressBuffer, PointMappingBuffer)
 END_SHADER_PARAMETER_STRUCT()
 
 // Instance prev. resources (RDG)
@@ -305,6 +312,8 @@ public:
 			FRDGImportedBuffer PositionOffsetBuffer;
 			FRDGImportedBuffer PrevPositionOffsetBuffer;
 			FRDGImportedBuffer CurveBuffer;
+			FRDGImportedBuffer CurveMappingBuffer;
+			FRDGImportedBuffer PointMappingBuffer;
 
 			FRDGExternalBuffer PositionBufferExternal;
 			FRDGExternalBuffer PrevPositionBufferExternal;
@@ -315,6 +324,8 @@ public:
 			FRDGExternalBuffer PositionOffsetBufferExternal;
 			FRDGExternalBuffer PrevPositionOffsetBufferExternal;
 			FRDGExternalBuffer CurveBufferExternal;
+			FRDGExternalBuffer CurveMappingBufferExternal;
+			FRDGExternalBuffer PointMappingBufferExternal;
 
 			FShaderResourceViewRHIRef PositionBufferRHISRV				= nullptr;
 			FShaderResourceViewRHIRef PrevPositionBufferRHISRV			= nullptr;
@@ -325,6 +336,8 @@ public:
 			FShaderResourceViewRHIRef PositionOffsetBufferRHISRV		= nullptr;
 			FShaderResourceViewRHIRef PrevPositionOffsetBufferRHISRV	= nullptr;
 			FShaderResourceViewRHIRef CurveBufferRHISRV					= nullptr;
+			FShaderResourceViewRHIRef CurveMappingBufferRHISRV			= nullptr;
+			FShaderResourceViewRHIRef PointMappingBufferRHISRV			= nullptr;
 
 			FHairStrandsInstanceCommonParameters Common; 
 		} Strands;
@@ -387,6 +400,9 @@ public:
 
 	TArray<EHairBindingType> BindingTypes;
 
+	// The minimum mesh LOD that this data can support
+	int32 BindingMinMeshLOD = -1;
+
 	// Data change every frame by the groom proxy based on views data
 	float MeshLODIndex = -1;
 	float LODIndex = -1;		// Current LOD used for all views
@@ -417,14 +433,16 @@ public:
 // Resources are indexed by hair instance's registered index
 struct FHairTransientResources
 {
-	FORCEINLINE uint32 GetClusterOffset(uint32 InRegisterIndex) const { check(ClusterAABBOffetAndCounts.IsValidIndex(InRegisterIndex)); return ClusterAABBOffetAndCounts[InRegisterIndex].X; }
-	FORCEINLINE uint32 GetClusterCount(uint32 InRegisterIndex)  const { check(ClusterAABBOffetAndCounts.IsValidIndex(InRegisterIndex)); return ClusterAABBOffetAndCounts[InRegisterIndex].Y; }
+	FORCEINLINE uint32 GetClusterOffset(uint32 InRegisterIndex) const { return ClusterAABBOffetAndCounts.IsValidIndex(InRegisterIndex) ? ClusterAABBOffetAndCounts[InRegisterIndex].X : 0u; }
+	FORCEINLINE uint32 GetClusterCount(uint32 InRegisterIndex)  const { return ClusterAABBOffetAndCounts.IsValidIndex(InRegisterIndex) ? ClusterAABBOffetAndCounts[InRegisterIndex].Y : 0u; }
 	FORCEINLINE bool IsClusterAABBValid(uint32 InRegisterIndex) const { return GetClusterCount(InRegisterIndex) > 0; }
 
 	// Group AABB
 	TBitArray<> bIsGroupAABBValid;
 	FRDGBufferRef    GroupAABBBuffer = nullptr;
 	FRDGBufferSRVRef GroupAABBSRV = nullptr;
+	FVector3d TranslatedWorldOffsetView0 = FVector3d::ZeroVector; // View[0]'s Translated World Offset, as all ClusterAABB & GroupAABB are expressed relative to this
+	FVector3f GetTranslatedWorldOffsetCorrection(const FViewInfo& View) const;
 
 	// Cluster AABB
 	TArray<FUintVector2> ClusterAABBOffetAndCounts;
@@ -439,6 +457,39 @@ struct FHairTransientResources
 	TArray<FCachedGeometry> SimMeshDatas;
 	TArray<FCachedGeometry> RenMeshDatas;
 	const FCachedGeometry& GetMeshLODData(uint32 InRegisteredIndex, bool bSim) const { if (bSim) { check(SimMeshDatas.IsValidIndex(InRegisteredIndex)); return SimMeshDatas[InRegisteredIndex]; } else {check(RenMeshDatas.IsValidIndex(InRegisteredIndex)); return RenMeshDatas[InRegisteredIndex];} }
+};
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+// FHairInstanceCullingResults
+
+enum class EHairInstanceVisibilityType : uint8
+{
+	NotVisible = 0,
+	StrandsPrimaryView = 1,
+	StrandsShadowView = 2,
+	CardsOrMeshesPrimaryView = 3,
+	CardsOrMeshesShadowView = 4,
+	Count
+};
+
+struct FHairInstanceCullingResults
+{
+	// List of instances visible in any views. 
+	// This is used to know what instance needs to run interpolation
+	FHairStrandsInstances VisibleInAnyViews_Strands; // Primary & Shadow
+	FHairStrandsInstances VisibleInAnyViews_CardsOrMeshes_Primary;
+	FHairStrandsInstances VisibleInAnyViews_CardsOrMeshes_Shadow;
+
+	// Visibility per instance per view 
+	// Store up to 8 view culling result per uint
+	TArray<uint32> InstancesVisibilityType;
+
+	void InitVisibility(uint32 InstanceCount);
+	void Add(const FViewInfo& View, const FHairStrandsInstance& Instance, EHairInstanceVisibilityType Flag);
+	bool IsVisibleInAnyViews(const FHairStrandsInstance& Instance) const;
+	bool Is(const FViewInfo& View, const FHairStrandsInstance& Instance, EHairInstanceVisibilityType Flag) const;
+	EHairInstanceVisibilityType Is(const FViewInfo& View, const FHairStrandsInstance& Instance) const;
+	RENDERER_API EHairInstanceVisibilityType Is(const FSceneView& View, const FHairStrandsInstance& Instance) const;
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -511,17 +562,8 @@ enum class EHairStrandsBookmark : uint8
 	ProcessCardsAndMeshesInterpolation_ShadowView,
 	ProcessStrandsInterpolation,
 	ProcessDebug,
-	ProcessEndOfFrame
-};
-
-enum class EHairInstanceVisibilityType : uint8
-{
-	NotVisible = 0,
-	StrandsPrimaryView = 1,
-	StrandsShadowView = 2,
-	CardsOrMeshesPrimaryView = 3,
-	CardsOrMeshesShadowView = 4,
-	Count
+	ProcessEndOfFrame,
+	ProcessGuideDeformation
 };
 
 struct FHairStrandsBookmarkParameters
@@ -532,13 +574,10 @@ struct FHairStrandsBookmarkParameters
 	uint32 ViewUniqueID = ~0; // View 0
 	FIntRect ViewRect; // View 0
 
-	FHairStrandsInstances VisibleStrands; // Primary & Shadow
-	FHairStrandsInstances VisibleCardsOrMeshes_Primary;
-	FHairStrandsInstances VisibleCardsOrMeshes_Shadow;
+	FHairInstanceCullingResults CullingResults;
 	FHairTransientResources* TransientResources = nullptr;
 
 	FHairStrandsInstances* Instances = nullptr;
-	TArray<EHairInstanceVisibilityType> InstancesVisibilityType;
 	const FSceneView* View = nullptr;// // View 0
 	FSceneInterface* Scene = nullptr;
 	TArray<const FSceneView*> AllViews;
@@ -550,3 +589,31 @@ struct FHairStrandsBookmarkParameters
 
 typedef void (*THairStrandsBookmarkFunction)(FRDGBuilder* GraphBuilder, EHairStrandsBookmark Bookmark, FHairStrandsBookmarkParameters& Parameters);
 RENDERER_API void RegisterBookmarkFunction(THairStrandsBookmarkFunction Bookmark);
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+// Render Curve (Experimental)
+
+struct FRenderCurveResourceData
+{
+	struct FHeader
+	{
+		FGuid Id;
+		uint32 ClusterCount = 0;
+		uint32 MaxClusterStrideInBytes = 0;
+	} Header;
+
+	struct FData
+	{
+		FByteBulkData BulkData;
+	} Data;
+
+	void Serialize(FArchive& Ar, UObject* Owner)
+	{
+		Ar << Header.Id;
+		Ar << Header.ClusterCount;
+		Ar << Header.MaxClusterStrideInBytes;
+		Data.BulkData.Serialize(Ar, Owner, 0/*ChunkIndex*/, false /*bAttemptFileMapping*/);
+	}
+};
+
+RENDERER_API bool IsRenderCurveEnabled();

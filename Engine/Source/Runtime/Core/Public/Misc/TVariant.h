@@ -50,7 +50,7 @@ class TVariant final
 
 public:
 	/** Default initialize the TVariant to the first type in the parameter pack */
-	TVariant()
+	[[nodiscard]] TVariant()
 	{
 		static_assert(std::is_constructible_v<T>, "To default-initialize a TVariant, the first type in the parameter pack must be default constructible. Use FEmptyVariantState as the first type if none of the other types can be listed first.");
 		::new((void*)&UE::Core::Private::CastToStorage(*this).Storage) T();
@@ -58,25 +58,29 @@ public:
 	}
 
 	/** Perform in-place construction of a type into the variant */
-	template <typename U, typename... TArgs>
-	explicit TVariant(TInPlaceType<U>&&, TArgs&&... Args)
+	template <
+		typename U,
+		typename... ArgTypes
+		UE_REQUIRES(std::is_constructible_v<U, ArgTypes...>)
+	>
+	[[nodiscard]] explicit TVariant(TInPlaceType<U>&&, ArgTypes&&... Args)
 	{
 		constexpr SIZE_T Index = UE::Core::Private::TParameterPackTypeIndex<U, T, Ts...>::Value;
 		static_assert(Index != (SIZE_T)-1, "The TVariant is not declared to hold the type being constructed");
 
-		::new((void*)&UE::Core::Private::CastToStorage(*this).Storage) U(Forward<TArgs>(Args)...);
+		::new((void*)&UE::Core::Private::CastToStorage(*this).Storage) U(Forward<ArgTypes>(Args)...);
 		TypeIndex = (uint8)Index;
 	}
 
 	/** Copy construct the variant from another variant of the same type */
-	TVariant(const TVariant& Other)
+	[[nodiscard]] TVariant(const TVariant& Other)
 	{
 		TypeIndex = Other.TypeIndex;
 		UE::Core::Private::TCopyConstructorLookup<T, Ts...>::Construct(TypeIndex, &UE::Core::Private::CastToStorage(*this).Storage, &UE::Core::Private::CastToStorage(Other).Storage);
 	}
 
 	/** Move construct the variant from another variant of the same type */
-	TVariant(TVariant&& Other)
+	[[nodiscard]] TVariant(TVariant&& Other)
 	{
 		TypeIndex = Other.TypeIndex;
 		UE::Core::Private::TMoveConstructorLookup<T, Ts...>::Construct(TypeIndex, &UE::Core::Private::CastToStorage(*this).Storage, &UE::Core::Private::CastToStorage(Other).Storage);
@@ -121,7 +125,7 @@ public:
 
 	/** Determine if the variant holds the specific type */
 	template <typename U>
-	bool IsType() const
+	[[nodiscard]] bool IsType() const
 	{
 		static_assert(UE::Core::Private::TParameterPackTypeIndex<U, T, Ts...>::Value != (SIZE_T)-1, "The TVariant is not declared to hold the type passed to IsType<>");
 		return UE::Core::Private::TIsType<U, T, Ts...>::IsSame(TypeIndex);
@@ -129,7 +133,7 @@ public:
 
 	/** Get a reference to the held value. Bad things can happen if this is called on a variant that does not hold the type asked for */
 	template <typename U>
-	U& Get()
+	[[nodiscard]] U& Get() UE_LIFETIMEBOUND
 	{
 		constexpr SIZE_T Index = UE::Core::Private::TParameterPackTypeIndex<U, T, Ts...>::Value;
 		static_assert(Index != (SIZE_T)-1, "The TVariant is not declared to hold the type passed to Get<>");
@@ -142,15 +146,22 @@ public:
 
 	/** Get a reference to the held value. Bad things can happen if this is called on a variant that does not hold the type asked for */
 	template <typename U>
-	const U& Get() const
+	[[nodiscard]] const U& Get() const UE_LIFETIMEBOUND
 	{
 		// Temporarily remove the const qualifier so we can implement Get in one location.
 		return const_cast<TVariant*>(this)->template Get<U>();
 	}
 
+	/** Get a reference to the held value if set, otherwise the DefaultValue */
+	template <typename U>
+	const U& Get(const TIdentity_T<U>& DefaultValue UE_LIFETIMEBOUND) const UE_LIFETIMEBOUND
+	{
+		return IsType<U>() ? Get<U>() : DefaultValue;
+	}
+
 	/** Get a pointer to the held value if the held type is the same as the one specified */
 	template <typename U>
-	U* TryGet()
+	[[nodiscard]] U* TryGet() UE_LIFETIMEBOUND
 	{
 		constexpr SIZE_T Index = UE::Core::Private::TParameterPackTypeIndex<U, T, Ts...>::Value;
 		static_assert(Index != (SIZE_T)-1, "The TVariant is not declared to hold the type passed to TryGet<>");
@@ -161,7 +172,7 @@ public:
 
 	/** Get a pointer to the held value if the held type is the same as the one specified */
 	template <typename U>
-	const U* TryGet() const
+	[[nodiscard]] const U* TryGet() const UE_LIFETIMEBOUND
 	{
 		// Temporarily remove the const qualifier so we can implement TryGet in one location.
 		return const_cast<TVariant*>(this)->template TryGet<U>();
@@ -182,20 +193,24 @@ public:
 	}
 
 	/** Set a specifically-typed value into the variant using in-place construction */
-	template <typename U, typename... TArgs>
-	void Emplace(TArgs&&... Args)
+	template <
+		typename U,
+		typename... ArgTypes
+		UE_REQUIRES(std::is_constructible_v<U, ArgTypes...>)
+	>
+	void Emplace(ArgTypes&&... Args)
 	{
 		constexpr SIZE_T Index = UE::Core::Private::TParameterPackTypeIndex<U, T, Ts...>::Value;
 		static_assert(Index != (SIZE_T)-1, "The TVariant is not declared to hold the type passed to Emplace<>");
 
 		UE::Core::Private::TDestructorLookup<T, Ts...>::Destruct(TypeIndex, &UE::Core::Private::CastToStorage(*this).Storage);
-		::new((void*)&UE::Core::Private::CastToStorage(*this).Storage) U(Forward<TArgs>(Args)...);
+		::new((void*)&UE::Core::Private::CastToStorage(*this).Storage) U(Forward<ArgTypes>(Args)...);
 		TypeIndex = (uint8)Index;
 	}
 
 	/** Lookup the index of a type in the template parameter pack at compile time. */
 	template <typename U>
-	static constexpr SIZE_T IndexOfType()
+	[[nodiscard]] static constexpr SIZE_T IndexOfType()
 	{
 		constexpr SIZE_T Index = UE::Core::Private::TParameterPackTypeIndex<U, T, Ts...>::Value;
 		static_assert(Index != (SIZE_T)-1, "The TVariant is not declared to hold the type passed to IndexOfType<>");
@@ -203,7 +218,7 @@ public:
 	}
 
 	/** Returns the currently held type's index into the template parameter pack */
-	SIZE_T GetIndex() const
+	[[nodiscard]] SIZE_T GetIndex() const
 	{
 		return (SIZE_T)TypeIndex;
 	}

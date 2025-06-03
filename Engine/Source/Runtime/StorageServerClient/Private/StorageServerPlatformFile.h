@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "GenericPlatform/GenericPlatformFile.h"
 #include "Containers/StringView.h"
+#include "Containers/DirectoryTree.h"
 #include "IO/IoDispatcher.h"
 #include "IStorageServerPlatformFile.h"
 
@@ -96,7 +97,7 @@ public:
 	virtual bool IterateDirectory(const TCHAR* Directory, FDirectoryVisitor& Visitor) override;
 	virtual bool IterateDirectoryRecursively(const TCHAR* Directory, FDirectoryVisitor& Visitor) override;
 	virtual bool IterateDirectoryStat(const TCHAR* Directory, FDirectoryStatVisitor& Visitor) override;
-	virtual IMappedFileHandle* OpenMapped(const TCHAR* Filename) override;
+	virtual FOpenMappedResult OpenMappedEx(const TCHAR* Filename, EOpenReadFlags OpenOptions = EOpenReadFlags::None, int64 MaximumSize = 0) override;
 	virtual FString GetFilenameOnDisk(const TCHAR* Filename) override;
 	virtual bool DeleteFile(const TCHAR* Filename) override;
 	virtual bool MoveFile(const TCHAR* To, const TCHAR* From) override;
@@ -106,6 +107,7 @@ public:
 	virtual bool CreateDirectory(const TCHAR* Directory) override;
 	virtual bool DeleteDirectory(const TCHAR* Directory) override;
 	virtual FString ConvertToAbsolutePathForExternalAppForRead(const TCHAR* Filename) override;
+	virtual FString ConvertToAbsolutePathForExternalAppForWrite(const TCHAR* Filename) override;
 	virtual bool SendMessageToServer(const TCHAR* Message, IPlatformFile::IFileServerMessageHandler* Handler) override;
 
 	FStringView GetHostAddr() const override;
@@ -125,10 +127,13 @@ public:
 	}
 private:
 	friend class FStorageServerFileHandle;
+	template<typename ParentVisitorClass, typename DataType> friend class FUniqueDirectoryStatVisitor;
+
 
 	void InitializeConnection();
 	bool IsNonServerFilenameAllowed(FStringView InFilename);
 	bool IsAssumedImmutableTimeStampFilename(FStringView InFilename) const;
+	bool IsEngineStartupPrecachableFilename(FStringView InFilename) const;
 	bool MakeStorageServerPath(const TCHAR* LocalFilenameOrDirectory, FStringBuilderBase& OutPath) const;
 	bool MakeLocalPath(const TCHAR* ServerFilenameOrDirectory, FStringBuilderBase& OutPath) const;
 	IFileHandle* InternalOpenFile(const FIoChunkId& FileChunkId, int64 RawSize, const TCHAR* LocalFilename);
@@ -144,6 +149,7 @@ private:
 	FString CustomProjectStorePath;
 	TSet<FName> ExcludedNonServerExtensions;
 	TSet<FName> AssumedImmutableTimeStampExtensions;
+	TSet<FName> EngineStartupPrecacheExtensions;
 	IPlatformFile* LowerLevel = nullptr;
 	FStringView ServerEngineDirView = FStringView(TEXT("/{engine}/"));
 	FStringView ServerProjectDirView = FStringView(TEXT("/{project}/"));
@@ -155,6 +161,10 @@ private:
 	FString ServerProject;
 	FString ServerPlatform;
 	FString BaseURI;
+	FString AbsProjectDir;
+	FString AbsEngineDir;
+	FString WorkspaceSharePath;
+	TDirectoryTree<FString> RemapDirectoriesTree;
 	mutable TArray<FString> HostAddrs;
 	mutable uint16 HostPort = 8558;
 	bool bAllowPackageIo = true;

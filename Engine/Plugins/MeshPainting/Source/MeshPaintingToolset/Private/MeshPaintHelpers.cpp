@@ -9,6 +9,7 @@
 #include "Engine/SkinnedAssetCommon.h"
 #include "Engine/Texture2D.h"
 #include "IMeshPaintComponentAdapter.h"
+#include "InteractiveTool.h"
 #include "MeshPaintAdapterFactory.h"
 #include "MeshVertexPaintingTool.h"
 #include "Rendering/SkeletalMeshLODModel.h"
@@ -1097,7 +1098,7 @@ int32 UMeshPaintingSubsystem::GetNumberOfLODs(const UMeshComponent* MeshComponen
 	return NumLODs;
 }
 
-int32 UMeshPaintingSubsystem::GetNumberOfUVs(const UMeshComponent* MeshComponent, int32 LODIndex)
+int32 UMeshPaintingSubsystem::GetNumberOfUVs(const UMeshComponent* MeshComponent, int32 LODIndex) const
 {
 	int32 NumUVs = 0;
 
@@ -1613,6 +1614,9 @@ void UMeshPaintingSubsystem::UpdatePaintSupportState()
 	bSelectionSupportsTextureColorPaint = false;
 	bSelectionSupportsTextureAssetPaint = false;
 
+	TArray<FPaintableTexture> CommonPaintableTextures;
+	bool bCommonPaintableTexturesInitialized = false;
+
 	for (TWeakObjectPtr<UMeshComponent> MeshComponentWeak : SelectedMeshComponents)
 	{
 		if (UMeshComponent* MeshComponent = MeshComponentWeak.Get())
@@ -1647,13 +1651,36 @@ void UMeshPaintingSubsystem::UpdatePaintSupportState()
 						bSelectionSupportsTextureColorPaint |= bSupportsTextureColorPaint && PaintableTexture.bIsMeshTexture;
 						bSelectionSupportsTextureAssetPaint |= bSupportsTextureAssetPaint && !PaintableTexture.bIsMeshTexture;
 					}
+
+					if (bSupportsTextureAssetPaint)
+					{
+						// Fill CommonPaintableTextures array with textures that are in present in ALL components.
+						if (!bCommonPaintableTexturesInitialized)
+						{
+							CommonPaintableTextures = MoveTemp(PaintableTextures);
+							bCommonPaintableTexturesInitialized = true;
+						}
+						else
+						{
+							TArray<FPaintableTexture> NewCommonPaintableTextures;
+							for (FPaintableTexture const& PaintableTexture : PaintableTextures)
+							{
+								if (CommonPaintableTextures.Contains(PaintableTexture))
+								{
+									NewCommonPaintableTextures.Add(PaintableTexture);
+								}
+							}
+							CommonPaintableTextures = MoveTemp(NewCommonPaintableTextures);
+						}
+					}
 				}
 			}
 		}
 	}
 
-	// Texture Asset painting only supports single component select.
-	bSelectionSupportsTextureAssetPaint &= SelectedMeshComponents.Num() == 1;
+	// Texture Asset painting requires some texture that is common to all selected components.
+	CommonPaintableTextures.RemoveAll([](FPaintableTexture const& PaintableTexture) { return PaintableTexture.bIsMeshTexture; });
+	bSelectionSupportsTextureAssetPaint &= CommonPaintableTextures.Num() > 0;
 }
 
 TArray<FPerComponentVertexColorData> UMeshPaintingSubsystem::GetCopiedColorsByComponent() const
@@ -1704,13 +1731,76 @@ void UMeshPaintingSubsystem::CacheSelectionData(const int32 PaintLODIndex, const
 	bNeedsRecache = false;
 }
 
-int32 UMeshPaintingSubsystem::GetMaxUVIndexToPaint() const
+FIntPoint UMeshPaintingSubsystem::GetMinMaxUVChannelsToPaint() const
 {
-	if (PaintableComponents.Num() == 1 && PaintableComponents[0].IsValid())
+	// For multiple selection take the value from the component with fewest UV channels.
+	int32 MinNumUVs = INDEX_NONE;
+	int32 MaxNumUVs = INDEX_NONE;
+	for (TWeakObjectPtr<UMeshComponent> PaintableComponent : PaintableComponents)
 	{
-		return GEngine->GetEngineSubsystem<UMeshPaintingSubsystem>()->GetNumberOfUVs(PaintableComponents[0].Get(), 0) - 1;
+		if (UMeshComponent* MeshComponent = PaintableComponent.Get())
+		{
+			const int32 NumUVs = GetNumberOfUVs(MeshComponent, 0);
+			MinNumUVs = MinNumUVs == INDEX_NONE ? NumUVs : FMath::Min(MinNumUVs, NumUVs);
+			MaxNumUVs = MaxNumUVs == INDEX_NONE ? NumUVs : FMath::Max(MaxNumUVs, NumUVs);
+		}
 	}
 
-	return 0;
+	MinNumUVs = MinNumUVs == INDEX_NONE ? 0 : MinNumUVs;
+	MaxNumUVs = MaxNumUVs == INDEX_NONE ? 0 : MaxNumUVs;
+	return FIntPoint(MinNumUVs, MaxNumUVs);
 }
 
+TCHAR const* FMeshPaintToolSettingHelpers::GetCacheIdentifier()
+{
+	return TEXT("MeshPaint");
+}
+
+void FMeshPaintToolSettingHelpers::SavePropertiesForClassHeirachy(UInteractiveTool* InTool, UInteractiveToolPropertySet* InProperties)
+{
+	// Properties are saved in a cache on the class CDO. 
+	// So we need to iterate the class structure and save for each class in the hierachy.
+	// That way classes that share a base class will both use the same cache for their shared properties.
+	// Specifically we keep the same base class brush settings when switching between the different painting tools.
+	const FString CacheIdentifier(GetCacheIdentifier());
+	InProperties->SaveProperties(InTool, CacheIdentifier);
+
+	UEngine::FCopyPropertiesForUnrelatedObjectsParams Params;
+	Params.bOnlyHandleDirectSubObjects = true;
+
+	UClass* Class = InProperties->GetClass();
+	if (Class != UInteractiveToolPropertySet::StaticClass())
+	{
+		Class = Class->GetSuperClass();
+		while (Class != UInteractiveToolPropertySet::StaticClass())
+		{
+			UInteractiveToolPropertySet* Properties = NewObject<UInteractiveToolPropertySet>(GetTransientPackage(), Class);
+			UEngine::CopyPropertiesForUnrelatedObjects(InProperties, Properties, Params);
+			Properties->SaveProperties(InTool, CacheIdentifier);
+			Class = Class->GetSuperClass();
+		}
+	}
+}
+
+void FMeshPaintToolSettingHelpers::RestorePropertiesForClassHeirachy(UInteractiveTool* InTool, UInteractiveToolPropertySet* InProperties)
+{
+	// Restore from leaf class down the hierachy, with each base class overriding what was written before.
+	const FString CacheIdentifier(GetCacheIdentifier());
+	InProperties->RestoreProperties(InTool, CacheIdentifier);
+
+	UEngine::FCopyPropertiesForUnrelatedObjectsParams Params;
+	Params.bOnlyHandleDirectSubObjects = true;
+
+	UClass* Class = InProperties->GetClass();
+	if (Class != UInteractiveToolPropertySet::StaticClass())
+	{
+		Class = Class->GetSuperClass();
+		while (Class != UInteractiveToolPropertySet::StaticClass())
+		{
+			UInteractiveToolPropertySet* Properties = NewObject<UInteractiveToolPropertySet>(GetTransientPackage(), Class);
+			Properties->RestoreProperties(InTool, CacheIdentifier);
+			UEngine::CopyPropertiesForUnrelatedObjects(Properties, InProperties, Params);
+			Class = Class->GetSuperClass();
+		}
+	}
+}

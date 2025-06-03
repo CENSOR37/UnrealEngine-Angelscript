@@ -198,16 +198,13 @@ namespace UnrealBuildTool
 		public bool IsLTOEnabled(ReadOnlyTargetRules Target)
 		{
 			// Force LTO on if using PGO, or if specified in the target rules.
-			if (Target.bAllowLTCG || Target.bPGOOptimize || Target.bPGOProfile)
-			{
-				return true;
-			}
-
-			return false;
+			return Target.bAllowLTCG || Target.bPGOOptimize || Target.bPGOProfile;
 		}
 
 		public override void ValidateTarget(TargetRules Target)
 		{
+			base.ValidateTarget(Target);
+
 			if (!String.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CLANG_STATIC_ANALYZER_MODE")))
 			{
 				Target.StaticAnalyzer = StaticAnalyzer.Default;
@@ -227,6 +224,10 @@ namespace UnrealBuildTool
 
 				// Clang static analysis requires non unity builds
 				Target.bUseUnityBuild = false;
+				if (Target.bStaticAnalyzerIncludeGenerated)
+				{
+					Target.bAlwaysUseUnityForGeneratedFiles = false;
+				}
 			}
 
 			// Editor target types get overwritten in UEBuildTarget.cs so lets avoid adding this here. ResetTarget is called with
@@ -282,6 +283,16 @@ namespace UnrealBuildTool
 
 			// Disable chaining PCHs for the moment because it is crashing clang
 			Target.bChainPCHs = false;
+
+			if (Target.StaticAllocator == StaticAllocatorType.None)
+			{
+				// default to FMallocBinned2 as it uses less Virtual Memory Areas
+				Target.StaticAllocator = StaticAllocatorType.Binned2;
+			}
+			if (Target.LinuxPlatform.bEnableAddressSanitizer || Target.LinuxPlatform.bEnableThreadSanitizer || Target.LinuxPlatform.bEnableMemorySanitizer)
+			{
+				Target.StaticAllocator = StaticAllocatorType.Ansi;
+			}
 		}
 
 		public override bool CanUseXGE()
@@ -656,7 +667,8 @@ namespace UnrealBuildTool
 			{
 				Options |= ClangToolChainOptions.EnableLinkTimeOptimization;
 
-				if (Target.bPreferThinLTO)
+				// Prefer Thin LTO for PGO builds, even if it's not explicitly specified
+				if (Target.bPreferThinLTO || Target.bPGOOptimize || Target.bPGOProfile)
 				{
 					Options |= ClangToolChainOptions.EnableThinLTO;
 				}

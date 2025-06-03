@@ -4,6 +4,7 @@
 
 #include "AssetDataGathererPrivate.h"
 #include "AssetRegistryPrivate.h"
+#include "AssetRegistry/AssetRegistryTelemetry.h"
 #include "Compression/CompressedBuffer.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
@@ -15,6 +16,7 @@
 #include "Serialization/Archive.h"
 #include "Serialization/LargeMemoryWriter.h"
 #include "Serialization/MemoryReader.h"
+#include "TelemetryRouter.h"
 #include "Templates/UniquePtr.h"
 
 FArchive& operator<<(FArchive& Ar, FFileJournalFileHandle& H)
@@ -33,7 +35,7 @@ namespace UE::AssetDataGather::Private
 
 FString FAssetDataDiscoveryCache::GetCacheFileName() const
 {
-	return FPaths::Combine(GPreloadSettings.GetAssetRegistryCacheRootFolder(),
+	return FPaths::Combine(GGatherSettings.GetAssetRegistryCacheRootFolder(),
 		TEXT("CachedAssetRegistryDiscovery.bin"));
 }
 
@@ -46,9 +48,9 @@ void FAssetDataDiscoveryCache::LoadAndUpdateCache()
 	TRACE_CPUPROFILER_EVENT_SCOPE(AssetDataGatherLoadDiscoveryCache);
 	bInitialized = true;
 
-	WriteEnabled = GPreloadSettings.IsDiscoveryCacheWriteEnabled();
+	WriteEnabled = GGatherSettings.IsDiscoveryCacheWriteEnabled();
 	CachedVolumes.Empty();
-	if (!GPreloadSettings.IsDiscoveryCacheReadEnabled() && WriteEnabled == EFeatureEnabled::Never)
+	if (!GGatherSettings.IsDiscoveryCacheReadEnabled() && WriteEnabled == EFeatureEnabled::Never)
 	{
 		return;
 	}
@@ -63,22 +65,43 @@ void FAssetDataDiscoveryCache::LoadAndUpdateCache()
 		TestLatestJournalEntry, &TestError);
 	bool bPlatformSupported = TestResult == EFileJournalResult::Success;
 
-	bool bInvalidateEnabled = GPreloadSettings.IsDiscoveryCacheInvalidateEnabled();
-	bool bReadEnabled = GPreloadSettings.IsDiscoveryCacheReadEnabled() && (bPlatformSupported || !bInvalidateEnabled);
+	if (bPlatformSupported)
+	{
+		// Do a quick test if can grab data from the journal file which does a similar call in IterateDirectory
+		// If it fails we are very likely going to fail to iterate using journal files, so lets disable the cache
+		FFileJournalData TestData = PlatformFile.FileJournalGetFileData(*FPaths::ConvertRelativePathToFull(ProjectDir), &TestError);
+		if (!TestData.bIsValid)
+		{
+			bPlatformSupported = false;
+
+			UE::Telemetry::AssetRegistry::FFileJournalErrorTelemetry Telemetry;
+			Telemetry.Directory = FPaths::ConvertRelativePathToFull(ProjectDir);
+			Telemetry.ErrorString = TestError;
+			FTelemetryRouter::Get().ProvideTelemetry(Telemetry);
+		}
+	}
+
+	bool bInvalidateEnabled = GGatherSettings.IsDiscoveryCacheInvalidateEnabled();
+	bool bReadEnabled = GGatherSettings.IsDiscoveryCacheReadEnabled() && (bPlatformSupported || !bInvalidateEnabled);
 	// Precalculate IfPlatformSupported -> Never if we already know the project doesn't support it
 	if (WriteEnabled == EFeatureEnabled::IfPlatformSupported && !bPlatformSupported)
 	{
 		WriteEnabled = EFeatureEnabled::Never;
 	}
 
-	if ((!bReadEnabled && GPreloadSettings.IsDiscoveryCacheReadEnabled()) ||
-		(WriteEnabled == EFeatureEnabled::Never && GPreloadSettings.IsDiscoveryCacheWriteEnabled() != EFeatureEnabled::Never))
+	if ((!bReadEnabled && GGatherSettings.IsDiscoveryCacheReadEnabled()) ||
+		(WriteEnabled == EFeatureEnabled::Never && GGatherSettings.IsDiscoveryCacheWriteEnabled() != EFeatureEnabled::Never))
 	{
 		const TCHAR* MissingOperation = (!bReadEnabled && WriteEnabled == EFeatureEnabled::Never) ? TEXT("read or written") :
 			(!bReadEnabled ? TEXT("read") : TEXT("written"));
 		UE_LOG(LogAssetRegistry, Display,
 			TEXT("PlatformFileJournal is not available on volume '%s' of project directory '%s', so AssetDiscovery cache will not be %s. Unavailability reason:\n\t%s"),
 			*TestVolumeName, *FPaths::ConvertRelativePathToFull(ProjectDir), MissingOperation, *TestError);
+
+		UE::Telemetry::AssetRegistry::FFileJournalErrorTelemetry Telemetry;
+		Telemetry.Directory = FPaths::ConvertRelativePathToFull(ProjectDir);
+		Telemetry.ErrorString = TestError;
+		FTelemetryRouter::Get().ProvideTelemetry(Telemetry);
 	}
 
 	if (!bReadEnabled)
@@ -123,6 +146,11 @@ void FAssetDataDiscoveryCache::LoadAndUpdateCache()
 			UE_LOG(LogAssetRegistry, Warning,
 				TEXT("PlatformFileJournal is not available on volume '%s'. AssetRegistry discovery of files on this volume will be uncached. Unavailability reason:\n\t%s"),
 				*VolumeName, *VolumeInfo.LastError);
+
+			UE::Telemetry::AssetRegistry::FFileJournalErrorTelemetry MissingJournalTelemetry;
+			MissingJournalTelemetry.Directory = VolumeName;
+			MissingJournalTelemetry.ErrorString = VolumeInfo.LastError;
+			FTelemetryRouter::Get().ProvideTelemetry(MissingJournalTelemetry);
 		}
 		else
 		{
@@ -135,17 +163,31 @@ void FAssetDataDiscoveryCache::LoadAndUpdateCache()
 				bReadModifiedSucceeded = true;
 				break;
 			case EFileJournalResult::JournalWrapped:
-				UE_LOG(LogAssetRegistry, Warning,
+			{
+				UE_LOG(LogAssetRegistry, Display,
 					TEXT("PlatformFileJournal journal has wrapped for volume '%s'. AssetRegistry discovery of files on this volume will be uncached. Notes on wrapping:")
 					TEXT("\r\n%s"),
 					*VolumeName, *VolumeInfo.LastError);
+
+				UE::Telemetry::AssetRegistry::FFileJournalWrappedTelemetry WrappedJournalTelemetry;
+				WrappedJournalTelemetry.VolumeName = VolumeName;
+				WrappedJournalTelemetry.JournalMaximumSize = VolumeInfo.JournalMaximumSize;
+				FTelemetryRouter::Get().ProvideTelemetry(WrappedJournalTelemetry);
 				break;
+			}
 			default:
+			{
 				UE_LOG(LogAssetRegistry, Warning,
 					TEXT("PlatformFileJournal is not available for volume '%s'. AssetRegistry discovery of files on this volume will be uncached. Unavailability reason:")
 					TEXT("\n\t%s"),
 					*VolumeName, *VolumeInfo.LastError);
+
+				UE::Telemetry::AssetRegistry::FFileJournalErrorTelemetry MissingJournalTelemetry;
+				MissingJournalTelemetry.Directory = VolumeName;
+				MissingJournalTelemetry.ErrorString = VolumeInfo.LastError;
+				FTelemetryRouter::Get().ProvideTelemetry(MissingJournalTelemetry);
 				break;
+			}
 			}
 		}
 
@@ -299,8 +341,8 @@ void FAssetDataDiscoveryCache::Shutdown()
 	}
 	while (!ScanQueueDirHandles.IsEmpty())
 	{
-		TPair<FString, FFileJournalFileHandle> Pair;
-		ScanQueueDirHandles.Dequeue(Pair);
+		FDiscoveredSubDirData SubDirData;
+		ScanQueueDirHandles.Dequeue(SubDirData);
 	}
 }
 
@@ -367,23 +409,74 @@ FCachedDirScanDir* FAssetDataDiscoveryCache::FindDir(FStringView Path, FCachedVo
 	return Volume->FindDir(Path);
 }
 
+bool FindOrAddIsReparsePointRecursive(FStringView DirName, FCachedVolumeInfo& Volume, bool& bOutAdded)
+{
+	bOutAdded = false;
+	if (DirName.IsEmpty())
+	{
+		return false;
+	}
+
+	// We must use a pointer here since re-assigning to Existing later as a value will invoke 
+	// copy assignment on a potentially invalid type
+	FCachedDirScanDir* Existing = &Volume.FindOrAddDir(DirName, bOutAdded);
+
+	if (!Existing->bIsInsideReparsePoint.IsSet())
+	{
+		// Usually bIsReparsePoint is already set because we calculated it when we encountered this directory in the directory scan of its parent directory.
+		// But for top-level directories or directories that were found to be modified by the journal, we did not already encounter it.
+		// Calculate it now manually if it is not already set.
+		if (!Existing->bIsReparsePoint.IsSet())
+		{
+			IPlatformFile& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
+			Existing->bIsReparsePoint = PlatformFile.IsSymlink(DirName.GetData()) == ESymlinkResult::Symlink;
+		}
+
+		// Base case for when we have found a reparse point, end the recursion and set true for all our previous calls
+		if (Existing->bIsReparsePoint.GetValue())
+		{
+			Existing->bIsInsideReparsePoint = true;
+			return true;
+		}
+
+		bool bAddedDuringRecursion = false;
+		bool bIsInsideReparsePoint = FindOrAddIsReparsePointRecursive(FPaths::GetPath(DirName.GetData()), Volume, bAddedDuringRecursion);
+		// If we added a new entry, then we may have invalidated Existing and need to fetch it again
+		if (bAddedDuringRecursion)
+		{
+			bOutAdded = true;
+			Existing = Volume.FindDir(DirName);
+		}
+		Existing->bIsInsideReparsePoint = bIsInsideReparsePoint;
+	}
+
+	return Existing->bIsInsideReparsePoint.GetValue();
+}
+
+bool FAssetDataDiscoveryCache::FindOrAddIsReparsePoint(FStringView DirName, FCachedVolumeInfo& Volume)
+{
+	bool bOutAdded = false;
+	return FindOrAddIsReparsePointRecursive(DirName, Volume, bOutAdded);
+}
+
 void FAssetDataDiscoveryCache::QueueConsume()
 {
 	if (WriteEnabled == EFeatureEnabled::Never)
 	{
 		return;
 	}
-	TPair<FString, FFileJournalFileHandle> HandlePair;
-	while (ScanQueueDirHandles.Dequeue(HandlePair))
+	FDiscoveredSubDirData SubDirData;
+	while (ScanQueueDirHandles.Dequeue(SubDirData))
 	{
-		FString& DirName = HandlePair.Key;
+		FString& DirName = SubDirData.DirNameAbsPath;
 		FCachedVolumeInfo& Volume = FindOrAddVolume(DirName);
 		if (!Volume.bJournalAvailable && WriteEnabled != EFeatureEnabled::Always)
 		{
 			continue;
 		}
 		FCachedDirScanDir& Existing = Volume.FindOrAddDir(DirName);
-		Existing.JournalHandle = MoveTemp(HandlePair.Value);
+		Existing.JournalHandle = MoveTemp(SubDirData.JournalHandle);
+		Existing.bIsReparsePoint = SubDirData.bIsReparsePoint;
 	}
 
 	TPair<FString, FCachedDirScanDir> ScanDirPair;
@@ -392,6 +485,10 @@ void FAssetDataDiscoveryCache::QueueConsume()
 		FString& DirName = ScanDirPair.Key;
 		FCachedDirScanDir& ScanDir = ScanDirPair.Value;
 		FCachedVolumeInfo& Volume = FindOrAddVolume(DirName);
+		if (FindOrAddIsReparsePoint(DirName, Volume))
+		{
+			continue;
+		}
 		if (!Volume.bJournalAvailable && WriteEnabled != EFeatureEnabled::Always)
 		{
 			continue;
@@ -428,6 +525,10 @@ void FAssetDataDiscoveryCache::QueueConsume()
 			}
 		}
 
+		// These values get set in FindOrAddIsReparsePoint, make sure they dont get lost here
+		ScanDir.bIsReparsePoint = Existing.bIsReparsePoint;
+		ScanDir.bIsInsideReparsePoint = Existing.bIsInsideReparsePoint;
+
 		Existing = MoveTemp(ScanDir);
 		Existing.bCacheValid = true;
 	}
@@ -442,13 +543,13 @@ void FAssetDataDiscoveryCache::QueueAdd(FString DirName, FCachedDirScanDir DirDa
 	ScanQueueDirFullDatas.Enqueue(TPair<FString, FCachedDirScanDir>(MoveTemp(DirName), MoveTemp(DirData)));
 }
 
-void FAssetDataDiscoveryCache::QueueAdd(FString DirName, FFileJournalFileHandle JournalHandle)
+void FAssetDataDiscoveryCache::QueueAdd(FString DirName, FFileJournalFileHandle JournalHandle, bool bIsReparsePoint)
 {
 	if (WriteEnabled == EFeatureEnabled::Never)
 	{
 		return;
 	}
-	ScanQueueDirHandles.Enqueue(TPair<FString, FFileJournalFileHandle>(MoveTemp(DirName), MoveTemp(JournalHandle)));
+	ScanQueueDirHandles.Enqueue(FDiscoveredSubDirData{MoveTemp(DirName), MoveTemp(JournalHandle), bIsReparsePoint});
 }
 
 void FCachedVolumeInfo::ConditionalConstruct(const FString& InVolumeName)
@@ -471,6 +572,7 @@ void FCachedVolumeInfo::InitializePlatformData()
 	if (VolumeName.IsEmpty() || VolumeName == GEmptyVolumeName)
 	{
 		bJournalAvailable = false;
+		JournalMaximumSize = 0;
 		JournalIdOnDisk = FileJournalIdInvalid;
 		NextJournalEntryOnDisk = FileJournalEntryHandleInvalid;
 		JournalId = FileJournalIdInvalid;
@@ -481,6 +583,7 @@ void FCachedVolumeInfo::InitializePlatformData()
 		EFileJournalResult Result = FPlatformFileManager::Get().GetPlatformFile().FileJournalGetLatestEntry(
 			*VolumeName, JournalIdOnDisk, NextJournalEntryOnDisk, &LastError);
 		bJournalAvailable = Result == EFileJournalResult::Success;
+		JournalMaximumSize = bJournalAvailable ? FPlatformFileManager::Get().GetPlatformFile().FileJournalGetMaximumSize(*VolumeName) : 0;
 		if (NextJournalEntryToScan == FileJournalEntryHandleInvalid)
 		{
 			JournalId = JournalIdOnDisk;
@@ -489,13 +592,20 @@ void FCachedVolumeInfo::InitializePlatformData()
 	}
 }
 
-FCachedDirScanDir& FCachedVolumeInfo::FindOrAddDir(FStringView Path)
+FCachedDirScanDir& FCachedVolumeInfo::FindOrAddDir(FStringView InPath)
 {
-	uint32 PathHash = GetTypeHash(Path);
-	FCachedDirScanDir* ScanDir = Dirs.FindByHash(PathHash, Path);
-	if (!ScanDir)
+	bool bAdded = false;
+	return FindOrAddDir(InPath, bAdded);
+}
+
+FCachedDirScanDir& FCachedVolumeInfo::FindOrAddDir(FStringView InPath, bool& bOutAdded)
+{
+	uint32 PathHash = GetTypeHash(InPath);
+	FCachedDirScanDir* ScanDir = Dirs.FindByHash(PathHash, InPath);
+	bOutAdded = ScanDir == nullptr;
+	if (bOutAdded)
 	{
-		ScanDir = &Dirs.FindOrAddByHash(PathHash, FString(Path));
+		ScanDir = &Dirs.AddByHash(PathHash, FString(InPath));
 	}
 	return *ScanDir;
 }

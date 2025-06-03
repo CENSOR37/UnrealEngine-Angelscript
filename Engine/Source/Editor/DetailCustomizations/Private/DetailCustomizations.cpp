@@ -46,6 +46,7 @@
 #include "Customizations/MathStructProxyCustomizations.h"
 #include "Customizations/SlateBrushCustomization.h"
 #include "Customizations/SlateFontInfoCustomization.h"
+#include "Customizations/VectorStructCustomization.h"
 #include "DataTableCategoryCustomization.h"
 #include "DataTableCustomization.h"
 #include "DateTimeStructCustomization.h"
@@ -77,8 +78,6 @@
 #include "Internationalization/Internationalization.h"
 #include "IntervalStructCustomization.h"
 #include "KeyStructCustomization.h"
-#include "LandscapeProxyUIDetails.h"
-#include "LandscapeUIDetails.h"
 #include "LevelSequenceActorDetails.h"
 #include "LevelSequenceBurnInOptionsCustomization.h"
 #include "LightComponentDetails.h"
@@ -158,10 +157,8 @@
 #include "TimespanStructCustomization.h"
 #include "UObject/UnrealNames.h"
 #include "Vector4StructCustomization.h"
-#include "VectorStructCustomization.h"
 #include "WindowsTargetSettingsDetails.h"
 #include "WorldSettingsDetails.h"
-#include "LandscapeGrassTypeDetails.h"
 
 struct FPerPlatformBool;
 struct FPerPlatformFloat;
@@ -495,10 +492,6 @@ void FDetailCustomizationsModule::RegisterObjectCustomizations()
 
 	RegisterCustomClassLayout("MotionControllerComponent", FOnGetDetailCustomizationInstance::CreateStatic(&FMotionControllerDetails::MakeInstance));
 
-	RegisterCustomClassLayout("Landscape", FOnGetDetailCustomizationInstance::CreateStatic(&FLandscapeUIDetails::MakeInstance));
-	RegisterCustomClassLayout("LandscapeProxy", FOnGetDetailCustomizationInstance::CreateStatic(&FLandscapeProxyUIDetails::MakeInstance));
-	RegisterCustomClassLayout("LandscapeGrassType", FOnGetDetailCustomizationInstance::CreateStatic(&FLandscapeGrassTypeDetails::MakeInstance));
-
 	RegisterCustomClassLayout("BoundsCopyComponent", FOnGetDetailCustomizationInstance::CreateStatic(&FBoundsCopyComponentDetailsCustomization::MakeInstance));
 
 	RegisterCustomClassLayout("SoundNodeDistanceCrossFade", FOnGetDetailCustomizationInstance::CreateStatic(&FCrossFadeCustomization::MakeInstance));
@@ -541,6 +534,18 @@ void FDetailCustomizationsModule::RegisterSectionMappings()
 			Section->AddCategory("Data Layers");
 			Section->AddCategory("HLOD");
 		}
+
+		{
+			TSharedRef<FPropertySection> Section = PropertyModule.FindOrCreateSection("Actor", "Audio", LOCTEXT("Audio", "Audio"));
+			Section->AddCategory("Audio");
+			Section->AddCategory("Sound");
+			Section->AddCategory("Sounds");
+			Section->AddCategory("MetaSound");
+			Section->AddCategory("MetaSounds");
+			Section->AddCategory("SFX");
+			Section->AddCategory("Music");
+			Section->AddCategory("VO");
+		}
 	}
 
 	// Pawn
@@ -559,6 +564,18 @@ void FDetailCustomizationsModule::RegisterSectionMappings()
 			Section->AddCategory("Asset User Data");
 			Section->AddCategory("Cooking");
 			Section->AddCategory("Tags");
+		}
+
+		{
+			TSharedRef<FPropertySection> Section = PropertyModule.FindOrCreateSection("ActorComponent", "Audio", LOCTEXT("Audio", "Audio"));
+			Section->AddCategory("Audio");
+			Section->AddCategory("Sound");
+			Section->AddCategory("Sounds");
+			Section->AddCategory("MetaSound");
+			Section->AddCategory("MetaSounds");
+			Section->AddCategory("SFX");
+			Section->AddCategory("Music");
+			Section->AddCategory("VO");
 		}
 	}
 
@@ -850,8 +867,37 @@ void FDetailCustomizationsModule::RegisterSectionMappings()
 		{
 			TSharedRef<FPropertySection> Section = PropertyModule.FindOrCreateSection("PostProcessVolume", "General", LOCTEXT("General", "General"));
 			Section->AddCategory("PostProcessVolumeSettings");
-			Section->AddCategory("Rendering Features");
 			Section->RemoveCategory("Brush Settings");
+		}
+		{
+			TSharedRef<FPropertySection> Section = PropertyModule.FindOrCreateSection("PostProcessVolume", "Rendering", LOCTEXT("Rendering", "Rendering"));
+			Section->AddCategory("Rendering Features");
+			Section->RemoveCategory("Path Tracing");
+		}
+		{
+			TSharedRef<FPropertySection> Section = PropertyModule.FindOrCreateSection("PostProcessVolume", "ColorGrading", LOCTEXT("ColorGrading", "Color Grading"));
+			Section->AddCategory("Color Grading");
+		}
+		{
+			TSharedRef<FPropertySection> Section = PropertyModule.FindOrCreateSection("PostProcessVolume", "Film", LOCTEXT("Film", "Film"));
+			Section->AddCategory("Film");
+			Section->AddCategory("Film Grain");
+		}
+		{
+			TSharedRef<FPropertySection> Section = PropertyModule.FindOrCreateSection("PostProcessVolume", "GlobalIllumination", LOCTEXT("GlobalIllumination", "Global Illumination"));
+			Section->AddCategory("Global Illumination");
+		}
+		{
+			TSharedRef<FPropertySection> Section = PropertyModule.FindOrCreateSection("PostProcessVolume", "Lens", LOCTEXT("Lens", "Lens"));
+			Section->AddCategory("Lens");
+		}
+		{
+			TSharedRef<FPropertySection> Section = PropertyModule.FindOrCreateSection("PostProcessVolume", "PathTracing", LOCTEXT("PathTracing", "Path Tracing"));
+			Section->AddCategory("Path Tracing");
+		}
+		{
+			TSharedRef<FPropertySection> Section = PropertyModule.FindOrCreateSection("PostProcessVolume", "Reflections", LOCTEXT("Reflections", "Reflections"));
+			Section->AddCategory("Reflections");
 		}
 	}
 
@@ -866,6 +912,35 @@ void FDetailCustomizationsModule::RegisterSectionMappings()
 		{
 			TSharedRef<FPropertySection> Section = PropertyModule.FindOrCreateSection("RuntimeVirtualTextureComponent", "General", LOCTEXT("General", "General"));
 			Section->AddCategory("Volume Bounds");
+		}
+	}
+
+	// CameraComponent
+	{
+		{
+			TSharedRef<FPropertySection> Section = PropertyModule.FindOrCreateSection("CameraComponent", "CameraOptions", LOCTEXT("CameraOptions", "Camera Options"));
+			Section->AddCategory("Camera Options");
+		}
+		{
+			TSharedRef<FPropertySection> Section = PropertyModule.FindOrCreateSection("CameraComponent", "Camera", LOCTEXT("Camera", "Camera"));
+			Section->AddCategory("Camera Settings");
+			Section->AddCategory("Camera");
+		}
+		{
+			TSharedRef<FPropertySection> Section = PropertyModule.FindOrCreateSection("CameraComponent", "PostProcess", LOCTEXT("PostProcess", "Post Process"));
+			Section->AddCategory("Post Process");
+		}
+	}
+
+	// Cinematic Camera
+	{
+		{
+			TSharedRef<FPropertySection> Section = PropertyModule.FindOrCreateSection("CineCameraActor", "CurrentCameraSettings", LOCTEXT("CurrentCameraSettings", "Current Camera Settings"));
+			Section->AddCategory("Current Camera Settings");
+		}
+		{
+			TSharedRef<FPropertySection> Section = PropertyModule.FindOrCreateSection("CineCameraComponent", "CurrentCameraSettings", LOCTEXT("CurrentCameraSettings", "Current Camera Settings"));
+			Section->AddCategory("Current Camera Settings");
 		}
 	}
 }

@@ -48,7 +48,7 @@ public:
 	virtual void BroadcastNotifyChanged() override;
 	virtual void GetCompatibleAnimSequences(TArray<struct FAssetData>& OutAssets) override;
 	virtual void RenameSocket(const FName OldSocketName, const FName NewSocketName, USkeletalMesh* InSkeletalMesh) override;
-	virtual void SetSocketParent(const FName& SocketName, const FName& NewParentName, USkeletalMesh* InSkeletalMesh) override;
+	virtual void SetSocketParent(const FName& SocketName, const FName& NewParentName, USkeletalMesh* InSkeletalMesh, bool bKeepAbsoluteLocation) override;
 	virtual bool DoesSocketAlreadyExist(const class USkeletalMeshSocket* InSocket, const FText& InSocketName, ESocketParentType SocketParentType, USkeletalMesh* InSkeletalMesh) const override;
 	virtual bool DoesVirtualBoneAlreadyExist(const FString& InVBName) const override;
 	virtual void RenameVirtualBone(const FName OriginalName, const FName InVBName) override;
@@ -70,7 +70,7 @@ public:
 	virtual void DeleteSlotGroup(const FName& InGroupName) override;
 	virtual void RenameSlotName(const FName InOldSlotName, const FName InNewSlotName) override;
 	virtual void RegisterOnNotifiesChanged(const FSimpleMulticastDelegate::FDelegate& InDelegate) override;
-	virtual void UnregisterOnNotifiesChanged(void* Thing) override;
+	virtual void UnregisterOnNotifiesChanged(FDelegateUserObject Thing) override;
 	virtual FDelegateHandle RegisterOnSlotsChanged(const FSimpleMulticastDelegate::FDelegate& InOnSlotsChanged) override;
 	virtual void UnregisterOnSlotsChanged(FDelegateHandle InHandle) override;
 	virtual void SetBoneTranslationRetargetingMode(FName InBoneName, EBoneTranslationRetargetingMode::Type NewRetargetingMode) override;
@@ -140,7 +140,7 @@ public:
 	void RegisterOnSkeletonHierarchyChanged(const USkeleton::FOnSkeletonHierarchyChanged& InDelegate);
 
 	/** Unregister for skeleton changes */
-	void UnregisterOnSkeletonHierarchyChanged(void* Thing);
+	void UnregisterOnSkeletonHierarchyChanged(FDelegateUserObject Thing);
 
 	/** Wrap USkeleton::RecreateBoneTree */
 	void RecreateBoneTree(USkeletalMesh* NewPreviewMesh);

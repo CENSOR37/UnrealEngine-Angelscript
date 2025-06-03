@@ -4,7 +4,7 @@
 
 #include "MuCO/CustomizableObject.h"
 #include "MuCO/CustomizableObjectInstance.h"
-#include "MuCO/CustomizableObjectSystem.h"
+#include "MuCO/CustomizableObjectInstancePrivate.h"
 #include "MuCOE/CustomizableObjectInstanceBakingUtils.h"
 
 
@@ -25,7 +25,9 @@ void UCustomizableObjectInstanceBaker::BakeInstance(UCustomizableObjectInstance*
 		FinishBakingOperation(false, nullptr);
 		return;
 	}
-	InstanceToBake = InTargetInstance;
+
+	// We clone the InTargetInstance to ensure that the baked it is not open in a COI editor.
+	InstanceToBake = InTargetInstance->Clone();
 	
 	if (Configuration.OutputPath.IsEmpty())
 	{
@@ -49,7 +51,7 @@ void UCustomizableObjectInstanceBaker::UpdateInstance()
 	UpdateDelegate.AddUObject(this, &UCustomizableObjectInstanceBaker::OnInstanceUpdate);
 	
 	// Once the update finishes successfully the baking operation will engage
-	UpdateInstanceForBaking(*InstanceToBake, UpdateDelegate);
+	ScheduleInstanceUpdateForBaking(*InstanceToBake, UpdateDelegate);
 }
 
 
@@ -58,7 +60,7 @@ void UCustomizableObjectInstanceBaker::OnInstanceUpdate(const FUpdateContext& Re
 	const EUpdateResult InstanceUpdateResult = Result.UpdateResult;
 	UE_LOG(LogMutable, Display, TEXT("Instance finished update with state : %s."), *UEnum::GetValueAsString(InstanceUpdateResult));
 	
-	if (UCustomizableObjectSystem::IsUpdateResultValid(InstanceUpdateResult))
+	if (InstanceToBake->GetPrivate()->SkeletalMeshStatus == ESkeletalMeshStatus::Success)
 	{
 		Bake();
 	}
@@ -98,7 +100,7 @@ void UCustomizableObjectInstanceBaker::Bake() const
 	TArray<FBakedResourceData> SavedPackagesData;
 	{
 		// Display a list with the paths of the assets saved
-		UE_LOG(LogMutable, Log, TEXT("Saved asets (%d) :"), SavedPackages.Num());
+		UE_LOG(LogMutable, Log, TEXT("Saved assets (%d) :"), SavedPackages.Num());
 		SavedPackagesData.Reserve(SavedPackages.Num());
 		for (const TPair<EPackageSaveResolutionType, UPackage*>& SavedPackagePair : SavedPackages)
 		{
@@ -118,7 +120,7 @@ void UCustomizableObjectInstanceBaker::Bake() const
 	}
 
 	// Report that the baking operation has been completed
-	UE_LOG(LogMutable, Display, TEXT("Finsishing COI baking procedure."));
+	UE_LOG(LogMutable, Display, TEXT("Finishing COI baking procedure."));
 	FinishBakingOperation(bBakeWasSuccessful, &SavedPackagesData);
 	
 	// Reset the GIsRunningUnattendedScript flag 

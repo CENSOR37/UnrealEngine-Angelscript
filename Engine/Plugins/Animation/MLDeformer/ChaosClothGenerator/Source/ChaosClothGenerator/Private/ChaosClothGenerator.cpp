@@ -740,7 +740,7 @@ namespace UE::Chaos::ClothGenerator
 		for(int32 Index = 0; Index < Num; ++Index)
 		{
 			UClothGeneratorComponent* const CopyComponent = NewObject<UClothGeneratorComponent>();
-			CopyComponent->SetClothAsset(&Asset);
+			CopyComponent->SetAsset(&Asset);
 			CopyComponent->RegisterComponentWithWorld(World);
 	
 			USkinnedMeshComponent* const PoseComponent = CopyComponent->LeaderPoseComponent.Get() ? CopyComponent->LeaderPoseComponent.Get() : CopyComponent;
@@ -870,7 +870,7 @@ namespace UE::Chaos::ClothGenerator
 		const TArray<FTransform> Transforms = GetBoneTransforms(TaskComponent, AnimFrame);
 		TaskComponent.Pose(Transforms);
 		TaskComponent.ForceNextUpdateTeleportAndReset();
-		DataGenerationProxy.FillSimulationContext(TimeStep);
+		DataGenerationProxy.PreProcess_Internal(TimeStep);
 		DataGenerationProxy.InitializeConfigs();
 		bool bCancelled = false;
 		for (int32 Step = 0; Step < NumSteps; ++Step)
@@ -888,7 +888,7 @@ namespace UE::Chaos::ClothGenerator
 				if (Step == 0 && NumSteps > 1)
 				{
 					TaskComponent.ResetTeleportMode();
-					DataGenerationProxy.FillSimulationContext(TimeStep);	
+					DataGenerationProxy.PreProcess_Internal(TimeStep);
 				}
 	
 				if (SaveType == ESaveType::EveryStep)
@@ -933,7 +933,7 @@ namespace UE::Chaos::ClothGenerator
 		const double Time = FMath::Clamp(AnimationSequence->GetSamplingFrameRate().AsSeconds(Frame), 0., (double)AnimationSequence->GetPlayLength());
 		FAnimExtractContext ExtractionContext(Time);
 	
-		UChaosClothAsset* const ClothAsset = InClothComponent.GetClothAsset();
+		UChaosClothAsset* const ClothAsset = Cast<UChaosClothAsset>(InClothComponent.GetAsset());
 		const FReferenceSkeleton* const ReferenceSkeleton = ClothAsset ? &ClothAsset->GetRefSkeleton() : nullptr;
 		USkeleton* const Skeleton = ClothAsset ? ClothAsset->GetSkeleton() : nullptr;
 		const int32 NumBones = ReferenceSkeleton ? ReferenceSkeleton->GetNum() : 0;
@@ -963,7 +963,7 @@ namespace UE::Chaos::ClothGenerator
 		FAnimationPoseData AnimationPoseData(OutPose, OutCurve, TempAttributes);
 		AnimationSequence->GetAnimationPose(AnimationPoseData, ExtractionContext);
 
-		const FTransform RootTransform = AnimationSequence->ExtractRootTrackTransform(Time, nullptr);
+		const FTransform RootTransform = AnimationSequence->ExtractRootTrackTransform(FAnimExtractContext(Time), nullptr);
 
 		TArray<FTransform> BoneTransforms;
 		BoneTransforms.SetNumZeroed(NumBones);

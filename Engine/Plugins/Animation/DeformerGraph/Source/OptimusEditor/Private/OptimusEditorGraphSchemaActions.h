@@ -7,6 +7,7 @@
 
 #include "OptimusComputeDataInterface.h"
 #include "OptimusDataType.h"
+#include "OptimusFunctionNodeGraph.h"
 #include "OptimusFunctionNodeGraphHeader.h"
 
 #include "OptimusEditorGraphSchemaActions.generated.h"
@@ -47,7 +48,7 @@ struct FOptimusGraphSchemaAction_NewNode :
 	FName GetTypeId() const override { return StaticGetTypeId(); }
 
 	// FEdGraphSchemaAction overrides
-	UEdGraphNode* PerformAction(class UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2D Location, bool bSelectNewNode = true) override;
+	UEdGraphNode* PerformAction(class UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2f& Location, bool bSelectNewNode = true) override;
 };
 
 USTRUCT()
@@ -66,7 +67,7 @@ struct FOptimusGraphSchemaAction_NewConstantValueNode :
 	FName GetTypeId() const override { return StaticGetTypeId(); }
 
 	// FEdGraphSchemaAction overrides
-	UEdGraphNode* PerformAction(class UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2D Location, bool bSelectNewNode = true) override;
+	UEdGraphNode* PerformAction(class UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2f& Location, bool bSelectNewNode = true) override;
 };
 
 USTRUCT()
@@ -85,7 +86,7 @@ struct FOptimusGraphSchemaAction_NewDataInterfaceNode :
 	FName GetTypeId() const override { return StaticGetTypeId(); }
 
 	// FEdGraphSchemaAction overrides
-	UEdGraphNode* PerformAction(class UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2D Location, bool bInSelectNewNode = true) override;
+	UEdGraphNode* PerformAction(class UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2f& Location, bool bInSelectNewNode = true) override;
 };
 
 
@@ -101,7 +102,23 @@ struct FOptimusGraphSchemaAction_NewLoopTerminalNodes : public FEdGraphSchemaAct
 	FName GetTypeId() const override { return StaticGetTypeId(); }
 
 	// FEdGraphSchemaAction overrides
-	UEdGraphNode* PerformAction(class UEdGraph* InParentGraph, UEdGraphPin* FromPin, const FVector2D Location, bool bInSelectNewNode = true) override;
+	UEdGraphNode* PerformAction(class UEdGraph* InParentGraph, UEdGraphPin* FromPin, const FVector2f& Location, bool bInSelectNewNode = true) override;
+};
+
+USTRUCT()
+struct FOptimusGraphSchemaAction_NewCommentNode : public FEdGraphSchemaAction
+{
+	GENERATED_BODY()
+
+	// Inherit the base class's constructors
+	using FEdGraphSchemaAction::FEdGraphSchemaAction;
+	
+	static FName StaticGetTypeId() { static FName Type("FOptimusGraphSchemaAction_CommentNode"); return Type; }
+	FName GetTypeId() const override { return StaticGetTypeId(); }
+
+	// FEdGraphSchemaAction overrides
+	using FEdGraphSchemaAction::PerformAction;
+	UEdGraphNode* PerformAction(class UEdGraph* InParentGraph, UEdGraphPin* FromPin, const FVector2f& Location, bool bInSelectNewNode = true) override;
 };
 
 USTRUCT()
@@ -113,13 +130,15 @@ struct FOptimusGraphSchemaAction_NewFunctionReferenceNode:
 	// Inherit the base class's constructors
 	using FEdGraphSchemaAction::FEdGraphSchemaAction;
 
-	TSoftObjectPtr<UOptimusFunctionNodeGraph> GraphPath;
+	TSoftObjectPtr<UOptimusDeformer> AssetPath;
+
+	FGuid FunctionGraphGuid;
 
 	static FName StaticGetTypeId() { static FName Type("FOptimusGraphSchemaAction_NewFunctionReferenceNode"); return Type; }
 	FName GetTypeId() const override { return StaticGetTypeId(); }
 
 	// FEdGraphSchemaAction overrides
-	UEdGraphNode* PerformAction(class UEdGraph* InParentGraph, UEdGraphPin* InFromPin, const FVector2D InLocation, bool bInSelectNewNode = true) override;
+	UEdGraphNode* PerformAction(class UEdGraph* InParentGraph, UEdGraphPin* InFromPin, const FVector2f& InLocation, bool bInSelectNewNode = true) override;
 };
 
 /// Reference to a UOptimusNodeGraph.

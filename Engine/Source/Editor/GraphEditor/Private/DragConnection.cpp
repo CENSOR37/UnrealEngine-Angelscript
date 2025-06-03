@@ -5,6 +5,7 @@
 
 #include "Containers/EnumAsByte.h"
 #include "Containers/Set.h"
+#include "EdGraphSchema_K2.h"
 #include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphNode.h"
 #include "EdGraph/EdGraphPin.h"
@@ -52,7 +53,7 @@ void FDragConnection::OnDrop(bool bDropWasHandled, const FPointerEvent& MouseEve
 
 void FDragConnection::OnDragged(const class FDragDropEvent& DragDropEvent)
 {
-	FVector2D TargetPosition = DragDropEvent.GetScreenSpacePosition();
+	FVector2f TargetPosition = DragDropEvent.GetScreenSpacePosition();
 
 	// Reposition the info window wrt to the drag
 	CursorDecoratorWindow->MoveWindowTo(DragDropEvent.GetScreenSpacePosition() + DecoratorAdjust);
@@ -79,13 +80,28 @@ void FDragConnection::HoverTargetChanged()
 
 				// Determine what the schema thinks
 				FPinConnectionResponse Response;
+				const UEdGraphSchema* Schema = GraphObj->GetSchema();
 				switch (DragMode)
 				{
 				case EDragMode::CreateConnection:
-					Response = GraphObj->GetSchema()->CanCreateConnection( StartingPinObj, TargetPinObj );
+					Response = Schema->CanCreateConnection( StartingPinObj, TargetPinObj );
+					if( Response.Response == CONNECT_RESPONSE_DISALLOW && 
+						Schema->ShouldShowPanelContextMenuForIncompatibleConnections())
+					{
+						// override the response, these pins aren't compatible but in this context
+						// we can show the panel context menu listing compatible nodes:
+						Response = FPinConnectionResponse(
+							CONNECT_RESPONSE_MAKE_WITH_CONVERSION_NODE, 
+							FString::Printf(
+								TEXT("Search for Nodes matching %s (%s) and %s (%s)"), 
+								*UEdGraphSchema_K2::TypeToText(StartingPinObj->PinType).ToString(), 
+								LexToString(StartingPinObj->Direction), 
+								*UEdGraphSchema_K2::TypeToText(TargetPinObj->PinType).ToString(), 
+								LexToString(TargetPinObj->Direction)));
+					}
 					break;
 				case EDragMode::RelinkConnection:
-					Response = GraphObj->GetSchema()->CanRelinkConnectionToPin(StartingPinObj, TargetPinObj);
+					Response = Schema->CanRelinkConnectionToPin(StartingPinObj, TargetPinObj);
 					break;
 				}
 
@@ -248,7 +264,7 @@ FDragConnection::FDragConnection(const TSharedRef<SGraphPanel>& GraphPanelIn, co
 			const UEdGraphPin* PinObj = FDraggedPinTable::TConstIterator(DraggedPinsIn)->GetPinObj(*GraphPanelIn);
 			if (PinObj && PinObj->Direction == EGPD_Input)
 			{
-				DecoratorAdjust *= FVector2D(-1.0f, 1.0f);
+				DecoratorAdjust *= FVector2f(-1.0f, 1.0f);
 			}
 		}
 
@@ -266,7 +282,7 @@ FDragConnection::FDragConnection(const TSharedRef<SGraphPanel>& GraphPanelIn, co
 			const UEdGraphPin* PinObj = SourcePinHandle.GetPinObj(*GraphPanel.Get());
 			if (PinObj && PinObj->Direction == EGPD_Input)
 			{
-				DecoratorAdjust *= FVector2D(-1.0f, 1.0f);
+				DecoratorAdjust *= FVector2f(-1.0f, 1.0f);
 			}
 		}
 
@@ -276,10 +292,11 @@ FDragConnection::FDragConnection(const TSharedRef<SGraphPanel>& GraphPanelIn, co
 	}
 }
 
-FReply FDragConnection::DroppedOnPin(FVector2D ScreenPosition, FVector2D GraphPosition)
+FReply FDragConnection::DroppedOnPin(const FVector2f& ScreenPosition, const FVector2f& GraphPosition)
 {
 	bool bError = false;
 	TSet<FEdGraphNodeHandle> NodeList;
+	const UEdGraphSchema* Schema = nullptr;
 
 	switch (DragMode)
 	{
@@ -307,7 +324,8 @@ FReply FDragConnection::DroppedOnPin(FVector2D ScreenPosition, FVector2D GraphPo
 				const UEdGraph* MyGraphObj = PinA.GetGraph();
 
 				// the pin may change during the creation of the link
-				if (MyGraphObj->GetSchema()->TryCreateConnection(PinA.GetPin(), PinB.GetPin()))
+				Schema = MyGraphObj->GetSchema();
+				if (Schema->TryCreateConnection(PinA.GetPin(), PinB.GetPin()))
 				{
 					if (PinA.GetPin() && !PinA.GetPin()->IsPendingKill())
 					{
@@ -345,8 +363,9 @@ FReply FDragConnection::DroppedOnPin(FVector2D ScreenPosition, FVector2D GraphPo
 			{
 				const FScopedTransaction Transaction(NSLOCTEXT("UnrealEd", "GraphEd_RelinkConnection", "Relink Connection"));
 
+				Schema = Graph->GetSchema();
 				const TArray<UEdGraphNode*> SelectedGraphNodes = GraphPanel->GetSelectedGraphNodes();
-				bError = !Graph->GetSchema()->TryRelinkConnectionTarget(SourceGraphPinHandle.GetPin(), TargetGraphPin, HoveredGraphPinHandle.GetPin(), SelectedGraphNodes);				if (!bError)
+				bError = !Schema->TryRelinkConnectionTarget(SourceGraphPinHandle.GetPin(), TargetGraphPin, HoveredGraphPinHandle.GetPin(), SelectedGraphNodes);				if (!bError)
 				{
 					// Send all nodes that received a new pin connection a notification
 					TArray<FEdGraphPinHandle> ModifiedGraphPinHandles = { SourceGraphPinHandle, TargetGraphPinHandle, HoveredGraphPinHandle };
@@ -374,6 +393,35 @@ FReply FDragConnection::DroppedOnPin(FVector2D ScreenPosition, FVector2D GraphPo
 		}
 	}
 
+	if( Schema && Schema->ShouldShowPanelContextMenuForIncompatibleConnections() && 
+		NodeList.IsEmpty())
+	{
+		// no connections made, lets show a list of compatible nodes if any:	
+		TArray<UEdGraphPin*> PinObjects;
+		ValidateGraphPinList(/*out*/ PinObjects); // this gathers source pins for the drag operation
+		if(UEdGraphPin* CurrentHoveredPin = GetHoveredPin())
+		{
+			if(PinObjects.Contains(CurrentHoveredPin))
+			{
+				PinObjects.Reset(); // user dropped a pin on itself, ignore
+			}
+			else
+			{
+				PinObjects.Add(CurrentHoveredPin);
+			}
+		}
+
+		if(PinObjects.Num() > 0 )
+		{
+			TSharedPtr<SWidget> WidgetToFocus = GraphPanel->SummonContextMenu(
+				ScreenPosition, GraphPosition, nullptr, nullptr, PinObjects);		
+			if (WidgetToFocus.IsValid())
+			{
+				return FReply::Handled().SetUserFocus(WidgetToFocus.ToSharedRef(), EFocusCause::SetDirectly);
+			}
+		}
+	}
+
 	if (bError)
 	{
 		return FReply::Unhandled();
@@ -382,7 +430,7 @@ FReply FDragConnection::DroppedOnPin(FVector2D ScreenPosition, FVector2D GraphPo
 	return FReply::Handled();
 }
 
-FReply FDragConnection::DroppedOnNode(FVector2D ScreenPosition, FVector2D GraphPosition)
+FReply FDragConnection::DroppedOnNode(const FVector2f& ScreenPosition, const FVector2f& GraphPosition)
 {
 	if (DragMode != EDragMode::CreateConnection)
 	{
@@ -441,7 +489,7 @@ FReply FDragConnection::DroppedOnNode(FVector2D ScreenPosition, FVector2D GraphP
 	return bHandledPinDropOnNode? FReply::Handled() : FReply::Unhandled();
 }
 
-FReply FDragConnection::DroppedOnPanel( const TSharedRef< SWidget >& Panel, FVector2D ScreenPosition, FVector2D GraphPosition, UEdGraph& Graph)
+FReply FDragConnection::DroppedOnPanel( const TSharedRef< SWidget >& Panel, const FVector2f& ScreenPosition, const FVector2f& GraphPosition, UEdGraph& Graph)
 {
 	if (DragMode != EDragMode::CreateConnection)
 	{

@@ -3,7 +3,7 @@
 #pragma once
 
 #include "HAL/CriticalSection.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 #include "Templates/SharedPointer.h"
 
 #if UE_AUTORTFM
@@ -27,52 +27,15 @@
 // modifications we should make.
 struct FTransactionallySafeCriticalSectionDefinition final
 {
-	// Always open because the constructor arguments will create the underlying critical section.
-	UE_AUTORTFM_ALWAYS_OPEN
 	FTransactionallySafeCriticalSectionDefinition() : State(MakeShared<FState>())
 	{
-		if (AutoRTFM::IsTransactional())
-		{
-			const AutoRTFM::EContextStatus Status = AutoRTFM::Close([this]
-				{
-					AutoRTFM::PushOnAbortHandler(this, [this]
-						{
-							this->~FTransactionallySafeCriticalSectionDefinition();
-						});
-				});
-
-			ensure(AutoRTFM::EContextStatus::OnTrack == Status);
-		}
-	}
-
-	~FTransactionallySafeCriticalSectionDefinition()
-	{
-		if (AutoRTFM::IsTransactional())
-		{
-			const AutoRTFM::EContextStatus Status = AutoRTFM::Close([this]
-				{
-					AutoRTFM::PopOnAbortHandler(this);
-
-					// We explicitly copy the state here for the case that `this` was stack
-					// allocated and has already died before the on-commit is hit.
-					AutoRTFM::OnCommit([State = this->State]
-						{
-							ensure(0 == State->TransactionalLockCount);
-						});
-				});
-
-			ensure(AutoRTFM::EContextStatus::OnTrack == Status);
-		}
-		
-		// As the State was constructed in the open, it must be released in the open.
-		AutoRTFM::Open([&] { State = nullptr; });
 	}
 
 	void Lock()
 	{
 		if (AutoRTFM::IsTransactional() || AutoRTFM::IsCommittingOrAborting())
 		{
-			AutoRTFM::Open([this]
+			UE_AUTORTFM_OPEN
 				{
 					// The transactional system which can increment TransactionalLockCount
 					// is always single-threaded, thus this is safe to check without atomicity.
@@ -82,7 +45,7 @@ struct FTransactionallySafeCriticalSectionDefinition final
 					}
 
 					State->TransactionalLockCount += 1;
-				});
+				};
 
 			// We explicitly copy the state here for the case that `this` was stack
 			// allocated and has already died before the on-abort is hit.
@@ -137,6 +100,17 @@ private:
 	{
 		FCriticalSection CriticalSection;
 		uint32 TransactionalLockCount = 0;
+
+		// Constructor is always open because FCriticalSection is not transactionally safe.
+		UE_AUTORTFM_ALWAYS_OPEN
+		FState() = default;
+		
+		// Destructor is always open because FCriticalSection is not transactionally safe.
+		UE_AUTORTFM_ALWAYS_OPEN
+		~FState()
+		{
+			ensure(0 == TransactionalLockCount);
+		}
 	};
 
 	TSharedPtr<FState> State;

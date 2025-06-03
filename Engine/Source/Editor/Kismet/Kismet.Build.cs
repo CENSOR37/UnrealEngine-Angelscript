@@ -60,10 +60,13 @@ public class Kismet : ModuleRules
 				"SubobjectEditor",
 				"SubobjectDataInterface",
 				"ToolWidgets",
-				"TraceLog"
+				"TraceLog",
 			}
 			);
 
+		// we only 'need' live coding so that we can clear cached 
+		// native visibility information when a live coding event 
+		// occurs:
 		if (Target.bWithLiveCoding)
 		{
 			PrivateDependencyModuleNames.Add("LiveCoding");
@@ -80,11 +83,13 @@ public class Kismet : ModuleRules
 
 		// Circular references that need to be cleaned up
 		CircularlyReferencedDependentModules.AddRange(
-			new string[] {
+			[
 				"BlueprintGraph",
 				"UMGEditor",
-				"Merge"
-            }
-        ); 
+				"Merge",
+				"KismetCompiler",
+				"SubobjectEditor",
+			]
+		); 
 	}
 }

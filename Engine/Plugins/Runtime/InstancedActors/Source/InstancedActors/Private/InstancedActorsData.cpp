@@ -160,6 +160,13 @@ namespace UE::InstancedActors
 			bEnableReleasingEntityTemplatesAndExemplarActors,
 			TEXT("If enabled (default) instanced actors will release created entity templates and exemplar actors from central systems. Allows resources that are no longer in use to be garbage collected."),
 			ECVF_Default);
+
+		bool bCanHydrateLogicEnabled = true;
+		FAutoConsoleVariableRef CVarCanHydrateLogicEnabled(
+			TEXT("IA.EnableCanHydrateLogic"),
+			bCanHydrateLogicEnabled,
+			TEXT("Toggles special handling of instanced marked as non-hydrating via settings (MaxActorDistance ==0)"),
+			ECVF_Default);
 	} // CVars
 
 	namespace Helpers
@@ -184,7 +191,7 @@ namespace UE::InstancedActors
 			AActor* ExemplarActor = Actor.Get();
 			check(ExemplarActor);
 	
-			InstancedActorsSubsystem.UnregisterExemplarActorClass(ExemplarActor->GetClass());
+			InstancedActorsSubsystem->UnregisterExemplarActorClass(ExemplarActor->GetClass());
 
 			ExemplarActor->Destroy();
 		}
@@ -240,6 +247,18 @@ void UInstancedActorsData::Initialize()
 			}
 		}
 	}
+	
+	CombinedTags = AdditionalTags.GetTags();
+
+	// Allow settings to combine its tags with AdditionalTags
+	// @todo: resolve ambiguity with how the "overrides" should work with GameplayTags. The override flag is used both to solve inheritance-based
+	// priority overriding of values, and to denote that a logical override will apply to IAD behavior. However, the end-result use case of
+	// GameplayTags for IADs is to merge the settings-based tags with those that may have been baked into the IAD (i.e., AdditionalTags).
+	// We may need to add a "merge" functionality to settings that would work for GameplayTags
+	if (Settings && Settings->bOverride_GameplayTags)
+	{
+		CombinedTags.AppendTags(Settings->GameplayTags);
+	}
 
 	// Get or create exemplar actor to derive entities from
 	check(!ExemplarActorData.IsValid());
@@ -252,6 +271,8 @@ void UInstancedActorsData::Initialize()
 	FInstancedActorsVisualizationDesc DefaultVisualiation = InstancedActorSubsystem.CreateVisualDescriptionFromActor(*ExemplarActor);
 	const uint8 VisualizationIndex = AddVisualization(DefaultVisualiation);
 	check(VisualizationIndex == 0);
+
+	bCanHydrate = (UE::InstancedActors::CVars::bCanHydrateLogicEnabled == false) || (Settings == nullptr) || Settings->MaxActorDistance > 0;
 
 	// Create entity template
 	CreateEntityTemplate(*ExemplarActor);
@@ -267,6 +288,8 @@ void UInstancedActorsData::Deinitialize()
 
 		ExemplarActorData.Reset();
 	}
+
+	CachedSetReplicatedActorRequests.Empty();
 }
 
 void UInstancedActorsData::CreateEntityTemplate(const AActor& ExemplarActor)
@@ -281,7 +304,7 @@ void UInstancedActorsData::CreateEntityTemplate(const AActor& ExemplarActor)
 	UMassDistanceLODCollectorTrait* LODCollectorTrait = NewObject<UMassDistanceLODCollectorTrait>(this);
 	EntityConfig.AddTrait(*LODCollectorTrait);
 
-	UInstancedActorsVisualizationTrait* VisTrait = NewObject<UInstancedActorsVisualizationTrait>(this, GET_INSTANCEDACTORS_CONFIG_VALUE(GetStationaryVisualizationTraitClass()));
+	UMassStationaryDistanceVisualizationTrait* VisTrait = NewObject<UMassStationaryDistanceVisualizationTrait>(this, GET_INSTANCEDACTORS_CONFIG_VALUE(GetStationaryVisualizationTraitClass()));
 	if (UInstancedActorsVisualizationTrait* InstancedActorsVisTrait = Cast<UInstancedActorsVisualizationTrait>(VisTrait))
 	{
 		InstancedActorsVisTrait->InitializeFromInstanceData(*this);
@@ -289,8 +312,11 @@ void UInstancedActorsData::CreateEntityTemplate(const AActor& ExemplarActor)
 	EntityConfig.AddTrait(*VisTrait);
 
 	// Allow UInstancedActorsComponent's to extend entity config
-	ExemplarActor.ForEachComponent<UInstancedActorsComponent>(/*bIncludeFromChildActors*/ false, [this, &MassEntityManager](const UInstancedActorsComponent* InstancedActorComponent)
-		{ InstancedActorComponent->ModifyMassEntityConfig(MassEntityManager, this, EntityConfig); });
+	ExemplarActor.ForEachComponent<UInstancedActorsComponent>(/*bIncludeFromChildActors*/ false
+		, [this, &MassEntityManager](const UInstancedActorsComponent* InstancedActorComponent)
+		{
+			InstancedActorComponent->ModifyMassEntityConfig(MassEntityManager, this, EntityConfig);
+		});
 
 	const FMassEntityTemplate& BaseEntityTemplate = EntityConfig.GetOrCreateEntityTemplate(*World);
 
@@ -307,6 +333,7 @@ void UInstancedActorsData::CreateEntityTemplate(const AActor& ExemplarActor)
 
 	UMassSpawnerSubsystem* MassSpawnerSubsystem = UWorld::GetSubsystem<UMassSpawnerSubsystem>(GetWorld());
 	FMassEntityTemplateRegistry& TemplateRegistry = MassSpawnerSubsystem->GetMutableTemplateRegistryInstance();
+	// @todo we should have GUID per IAD and use it here.
 	const TSharedRef<FMassEntityTemplate>& FinalizedTemplate = TemplateRegistry.FindOrAddTemplate(FMassEntityTemplateIDFactory::Make(FGuid::NewGuid()), MoveTemp(ModifiedTemplate));
 	EntityTemplateID = FinalizedTemplate->GetTemplateID();
 }
@@ -324,6 +351,10 @@ void UInstancedActorsData::ReleaseEntityTemplate()
 	check(World);
 
 	EntityConfig.DestroyEntityTemplate(*World);
+
+	UMassSpawnerSubsystem* MassSpawnerSubsystem = UWorld::GetSubsystem<UMassSpawnerSubsystem>(World);
+	FMassEntityTemplateRegistry& TemplateRegistry = MassSpawnerSubsystem->GetMutableTemplateRegistryInstance();
+	TemplateRegistry.DestroyTemplate(EntityTemplateID);
 }
 
 void UInstancedActorsData::SpawnEntities()
@@ -384,6 +415,17 @@ void UInstancedActorsData::SpawnEntities()
 			InstancedActorSubsystem->UpdateAndResetTickTime(SharedInstancedActorDataStruct);
 		}
 	}
+
+	// only once we spawned entities we can apply the "SetReplicatedActor" that came in before this InstancedActorData was ready to receive them.
+	for (const FSetReplicatedActorRequests& Request : CachedSetReplicatedActorRequests)
+	{
+		if (AActor* Actor = Request.Actor.Get())
+		{
+			SetReplicatedActor(Request.InstanceIndex, *Actor);
+		}
+	}
+	// we can afford to release the memory, since this array is only ever expected to be used at IAD's boot up
+	CachedSetReplicatedActorRequests.Empty();
 }
 
 void UInstancedActorsData::DespawnEntities()
@@ -413,7 +455,7 @@ void UInstancedActorsData::DespawnEntities()
 	InstanceTransforms.SetNumZeroed(NumInstances);
 	NumValidInstances = 0;
 
-	FMassEntityQuery InstancedActorLocationQuery;
+	FMassEntityQuery InstancedActorLocationQuery(MassEntityManager.AsShared());
 	InstancedActorLocationQuery.AddRequirement<FInstancedActorsFragment>(EMassFragmentAccess::ReadOnly);
 	InstancedActorLocationQuery.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly);
 
@@ -423,18 +465,17 @@ void UInstancedActorsData::DespawnEntities()
 	FMassExecutionContext ExecutionContext(MassEntityManager);
 	for (FMassArchetypeEntityCollection& Collection : EntityCollectionsToDestroy)
 	{
-		InstancedActorLocationQuery.ForEachEntityChunk(Collection, MassEntityManager, ExecutionContext, [this, &WorldToLocalTranslation, &ManagerTransform](FMassExecutionContext& Context)
+		InstancedActorLocationQuery.ForEachEntityChunk(Collection, ExecutionContext, [this, &WorldToLocalTranslation, &ManagerTransform](FMassExecutionContext& Context)
 			{
-				int32 NumEntities = Context.GetNumEntities();
 				TConstArrayView<FInstancedActorsFragment> InstancedActorFragments = Context.GetFragmentView<FInstancedActorsFragment>();
 				TConstArrayView<FTransformFragment> TransformsList = Context.GetFragmentView<FTransformFragment>();
 				check(TransformsList.GetTypeSize() == sizeof(FTransform));
 
 				// Re-build InstanceTransforms, being careful to put transforms back into the right index it was created from
-				for (int32 Index = 0; Index < NumEntities; ++Index)
+				for (FMassExecutionContext::FEntityIterator EntityIt = Context.CreateEntityIterator(); EntityIt; ++EntityIt)
 				{
-					FInstancedActorsInstanceIndex InstanceIndex = InstancedActorFragments[Index].InstanceIndex;
-					InstanceTransforms[InstanceIndex.GetIndex()] = TransformsList[Index].GetTransform();
+					FInstancedActorsInstanceIndex InstanceIndex = InstancedActorFragments[EntityIt].InstanceIndex;
+					InstanceTransforms[InstanceIndex.GetIndex()] = TransformsList[EntityIt].GetTransform();
 
 					checkf(UE::InstancedActors::Helpers::IsValidInstanceTransform(InstanceTransforms[InstanceIndex.GetIndex()]), TEXT("Found Mass entity with unexpected Scale 0 'invalid' transform"));
 
@@ -477,7 +518,7 @@ void UInstancedActorsData::DespawnEntities()
 
 	FInstancedActorsDataSharedFragment ManagerFragment;
 	ManagerFragment.InstanceData = this;
-	FSharedStruct SharedFragmentInstance = MassEntityManager.GetOrCreateSharedFragment<FInstancedActorsDataSharedFragment>(ManagerFragment);
+	FSharedStruct SharedFragmentInstance = MassEntityManager.GetOrCreateSharedFragment(ManagerFragment);
 
 	FInstancedActorsDataSharedFragment* AsSharedManagerFragment = SharedFragmentInstance.GetPtr<FInstancedActorsDataSharedFragment>();
 	if (ensure(AsSharedManagerFragment) && AsSharedManagerFragment->InstanceData == this)
@@ -765,6 +806,18 @@ void UInstancedActorsData::PostLoad()
 {
 	Super::PostLoad();
 
+	SetupLoadedInstances();
+}
+
+void UInstancedActorsData::SetupLoadedInstances()
+{
+	if (bHasSetupLoadedInstances)
+	{
+		return;
+	}
+	
+	bHasSetupLoadedInstances = true;
+	
 	NumInstances = InstanceTransforms.Num();
 
 	// Cache asset bounds
@@ -817,6 +870,8 @@ void UInstancedActorsData::PostLoad()
 
 	// Prepare instance delta list for replication and persistence
 	InstanceDeltas.Initialize(*this);
+
+	AdditionalTags.CalcHash();
 }
 
 void UInstancedActorsData::UpdateCullDistance()
@@ -1225,6 +1280,13 @@ void UInstancedActorsData::SetReplicatedActor(FInstancedActorsInstanceIndex Inst
 {
 	checkf(!ReplicatedActor.HasAuthority(), TEXT("SetReplicatedActor must only be called on clients where we explictly connect actor to entities via UInstancedActorsComponent::OnRep_InstanceHandle"));
 
+	if (HasSpawnedEntities() == false)
+	{	
+		// we need to cache the request to apply it once we have spawned the entities
+		CachedSetReplicatedActorRequests.Emplace(Instance, &ReplicatedActor);
+		return;
+	}
+
 	if (!ensure(Entities.IsValidIndex(Instance.GetIndex())))
 	{
 		return;
@@ -1440,13 +1502,18 @@ void UInstancedActorsData::InitializeVisualization(uint8 AllocatedVisualizationI
 	}
 }
 
-uint8 UInstancedActorsData::AddVisualization(const FInstancedActorsVisualizationDesc& VisualizationDesc)
+uint8 UInstancedActorsData::AddVisualization(FInstancedActorsVisualizationDesc& InOutVisualizationDesc)
 {
 	// Reuse free or create new InstanceVisualizations entry
 	uint8 NewVisualizationIndex = AllocateVisualization();
 
+	if (ExemplarActorData.IsValid() && ExemplarActorData->Actor)
+	{
+		GetManagerChecked().GetInstancedActorSubsystemChecked().ModifyVisualDescriptionForActor(TNotNull<AActor*>(ExemplarActorData->Actor.Get()), InOutVisualizationDesc);
+	}
+
 	// Init new visualization
-	InitializeVisualization(NewVisualizationIndex, VisualizationDesc);
+	InitializeVisualization(NewVisualizationIndex, InOutVisualizationDesc);
 
 	return NewVisualizationIndex;
 }
@@ -1474,8 +1541,10 @@ uint8 UInstancedActorsData::AddVisualizationAsync(const FInstancedActorsSoftVisu
 		check(InstanceVisualizations.IsValidIndex(ReservedVisualizationIndex));
 		FInstancedActorsVisualizationInfo& ReservedVisualization = InstanceVisualizations[ReservedVisualizationIndex];
 
+		TWeakObjectPtr<UInstancedActorsSubsystem> WeakInstancedActorsSubsystem = GetManagerChecked().GetInstancedActorSubsystem();
+
 		// Async load assets and complete initialization when load completes
-		ReservedVisualization.AssetLoadHandle = UAssetManager::Get().GetStreamableManager().RequestAsyncLoad(VisualizationAssetsToLoad, FStreamableDelegate::CreateWeakLambda(this, [this, SoftVisualizationDesc, ReservedVisualizationIndex]()
+		ReservedVisualization.AssetLoadHandle = UAssetManager::Get().GetStreamableManager().RequestAsyncLoad(VisualizationAssetsToLoad, FStreamableDelegate::CreateWeakLambda(this, [this, SoftVisualizationDesc, ReservedVisualizationIndex, WeakInstancedActorsSubsystem]()
 			{
 				// Check visualization is still allocated
 				if (!ensure(InstanceVisualizations.IsValidIndex(ReservedVisualizationIndex)))
@@ -1491,6 +1560,11 @@ uint8 UInstancedActorsData::AddVisualizationAsync(const FInstancedActorsSoftVisu
 
 				// Resolve hard visualization description
 				FInstancedActorsVisualizationDesc VisualizationDesc(SoftVisualizationDesc);
+
+				if (WeakInstancedActorsSubsystem.IsValid() && ExemplarActorData.IsValid() && ExemplarActorData->Actor)
+				{
+					WeakInstancedActorsSubsystem->ModifyVisualDescriptionForActor(TNotNull<AActor*>(ExemplarActorData->Actor.Get()), VisualizationDesc);
+				}
 
 				// Init reserved visualization
 				InitializeVisualization(ReservedVisualizationIndex, VisualizationDesc);
@@ -1734,7 +1808,8 @@ int32 UInstancedActorsData::GetEntityIndexFromCollisionIndex(const UInstancedSta
 		const int32 ISMComponentIndex = IAVisualization.ISMComponents.Find(const_cast<UInstancedStaticMeshComponent*>(&ISMComponent));
 		if (ISMComponentIndex != INDEX_NONE)
 		{
-			const FMassISMCSharedData* RelevantISMCData = RepresentationSubsystem->GetISMCSharedDataForDescriptionIndex(IAVisualization.MassStaticMeshDescHandle.ToIndex());
+			// We can't use GetISMCSharedDataForDescriptionIndex() with the MassStaticMeshDescHandle, since it corresponds to a given FStaticMeshInstanceVisualizationDesc, not its owned ISMC data
+			const FMassISMCSharedData* RelevantISMCData = RepresentationSubsystem->GetISMCSharedDataForInstancedStaticMesh(&ISMComponent);
 
 			ensureMsgf(RelevantISMCData && RelevantISMCData->GetISMComponent() == &ISMComponent, TEXT("We never expect to hit this ensure. Failing the test indicates serious mis-setup."));
 

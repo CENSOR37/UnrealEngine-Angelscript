@@ -33,9 +33,6 @@
 #include "RHIDefinitions.h"
 #include "RHIMemoryLayout.h"
 #include "RenderResource.h"
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "RenderingThread.h"
-#endif
 #include "RenderDeferredCleanup.h"
 #include "Serialization/Archive.h"
 #include "Serialization/ArchiveProxy.h"
@@ -45,7 +42,7 @@
 #include "ShaderParameterMetadata.h"
 #include "ShaderParameters.h"
 #include "ShaderPermutation.h"
-#include "ShaderSerialization.h"
+#include "ShaderPermutationUtils.h"
 #include "Templates/RefCounting.h"
 #include "Templates/TypeHash.h"
 #include "Templates/UniquePtr.h"
@@ -66,6 +63,7 @@ class ITargetPlatform;
 class FCbFieldView;
 class FCbWriter;
 class FComputeKernelShaderType;
+class FNNERuntimeIREEShaderType;
 class FGlobalShaderType;
 class FMaterialShaderType;
 class FMemoryImageWriter;
@@ -84,7 +82,9 @@ class FShaderType;
 class FVertexFactoryType;
 class FRHIShaderBindingLayout;
 struct FShaderCompiledShaderInitializerType;
+struct FShaderCompileJobKey;
 struct FShaderCompilerOutput;
+struct FShaderSerializeContext;
 using FShaderMapAssetPaths = TSet<FName>; // Copied from ShaderCodeLibrary.h
 
 /** Define a shader permutation uniquely according to its type, and permutation id.*/
@@ -344,7 +344,7 @@ public:
 	inline int32 GetNumRefs() const { return NumRefs.load(std::memory_order_relaxed); }
 
 	// FRenderResource interface.
-	RENDERCORE_API virtual void ReleaseRHI();
+	RENDERCORE_API virtual void ReleaseRHI() override;
 
 	inline int32 GetNumShaders() const
 	{
@@ -360,6 +360,8 @@ public:
 	{
 		return RHIShaders[ShaderIndex].load(std::memory_order_acquire) != nullptr;
 	}
+
+	virtual uint32 GetShaderSizeBytes(int32 ShaderIndex) const;
 
 	virtual void PreloadShader(int32 ShaderIndex, FGraphEventArray& OutCompletionEvents)
 	{
@@ -415,21 +417,25 @@ public:
 
 #if RHI_RAYTRACING
 
-	UE_DEPRECATED(5.1, "GetRayTracingMaterialLibrary is deprecated. Use GetRayTracingHitGroupLibrary instead.")
-	static void GetRayTracingMaterialLibrary(TArray<FRHIRayTracingShader*>& RayTracingMaterials, FRHIRayTracingShader* DefaultShader)
+	UE_DEPRECATED(5.6, "GetRayTracingHitGroupLibrary needs current EShaderPlatform")
+	static void GetRayTracingHitGroupLibrary(TArray<FRHIRayTracingShader*>& RayTracingHitGroupShaders, FRHIRayTracingShader* DefaultShader)
 	{
-		GetRayTracingHitGroupLibrary(RayTracingMaterials, DefaultShader);
+		GetRayTracingHitGroupLibrary(GMaxRHIShaderPlatform, RayTracingHitGroupShaders, DefaultShader);
+	}
+	UE_DEPRECATED(5.6, "GetRayTracingCallableShaderLibrary needs current EShaderPlatform")
+	static void GetRayTracingCallableShaderLibrary(TArray<FRHIRayTracingShader*>& RayTracingCallableShaders, FRHIRayTracingShader* DefaultShader)
+	{
+		GetRayTracingCallableShaderLibrary(GMaxRHIShaderPlatform, RayTracingCallableShaders, DefaultShader);
+	}
+	UE_DEPRECATED(5.6, "GetRayTracingMissShaderLibrary needs current EShaderPlatform")
+	static void GetRayTracingMissShaderLibrary(TArray<FRHIRayTracingShader*>& RayTracingMissShaders, FRHIRayTracingShader* DefaultShader)
+	{
+		GetRayTracingMissShaderLibrary(GMaxRHIShaderPlatform, RayTracingMissShaders, DefaultShader);
 	}
 
-	UE_DEPRECATED(5.1, "GetRayTracingMaterialLibraryIndex is deprecated. Use GetRayTracingHitGroupLibraryIndex instead.")
-	inline uint32 GetRayTracingMaterialLibraryIndex(int32 ShaderIndex)
-	{
-		return GetRayTracingHitGroupLibraryIndex(ShaderIndex);
-	}
-
-	static RENDERCORE_API void GetRayTracingHitGroupLibrary(TArray<FRHIRayTracingShader*>& RayTracingHitGroupShaders, FRHIRayTracingShader* DefaultShader);
-	static RENDERCORE_API void GetRayTracingCallableShaderLibrary(TArray<FRHIRayTracingShader*>& RayTracingCallableShaders, FRHIRayTracingShader* DefaultShader);
-	static RENDERCORE_API void GetRayTracingMissShaderLibrary(TArray<FRHIRayTracingShader*>& RayTracingMissShaders, FRHIRayTracingShader* DefaultShader);
+	static RENDERCORE_API void GetRayTracingHitGroupLibrary(EShaderPlatform ShaderPlatform, TArray<FRHIRayTracingShader*>& RayTracingHitGroupShaders, FRHIRayTracingShader* DefaultShader);
+	static RENDERCORE_API void GetRayTracingCallableShaderLibrary(EShaderPlatform ShaderPlatform, TArray<FRHIRayTracingShader*>& RayTracingCallableShaders, FRHIRayTracingShader* DefaultShader);
+	static RENDERCORE_API void GetRayTracingMissShaderLibrary(EShaderPlatform ShaderPlatform, TArray<FRHIRayTracingShader*>& RayTracingMissShaders, FRHIRayTracingShader* DefaultShader);
 
 	inline uint32 GetRayTracingHitGroupLibraryIndex(int32 ShaderIndex)
 	{
@@ -526,7 +532,15 @@ public:
 #if WITH_EDITORONLY_DATA
 	struct FShaderEditorOnlyDataEntry
 	{
+		UE_DEPRECATED(5.6, "Use SymbolBuffer")
 		TArray<uint8> PlatformDebugData;
+
+		// Sets the symbols for this entry to the given buffer if either unset or the hash of the new buffer is "less" than the hash of the stored buffer.
+		// This is done purely for determinism's sake (we always want to store the same copy of symbols in the editoronly data for any given shader bytecode).
+		void ConditionalSetSymbolBuffer(FCompressedBuffer InSymbols);
+	
+		uint64 SymbolHash = 0u; // Used only to ensure the copy of symbols saved is stable for determinism's sake; does not need to be serialized.
+		FCompressedBuffer SymbolBuffer;
 
 		/** This field contains a debug string stored in a ShaderSymbols.info file when using r.Shaders.SymbolInfo=1
 		*   Used to facilitate reverse lookup of a shader from a platform shader hash when no full shader symbol 
@@ -538,14 +552,28 @@ public:
 		 *  the same code, all warnings for each unique source will be reported).
 		 *  Does not contain errors since if there were any errors, this object wouldn't exist. */
 		TArray<FString> CompilerWarnings;
+		
+		/** An array of the hash of all FShaderType names which generate this particular shader (i.e. the return value
+		 * of FShaderType::GetHashedName().GetHash()). */
+		TArray<uint64> ShaderTypeHashes;
 
 		/** Generic, data-driven key/value pairs of statistics. */
 		TArray<FGenericShaderStat> ShaderStatistics;
 
 		friend FArchive& operator<<(FArchive& Ar, FShaderEditorOnlyDataEntry& Entry)
 		{
-			return Ar << Entry.PlatformDebugData << Entry.DebugInfo << Entry.CompilerWarnings << Entry.ShaderStatistics;
+			return Ar << Entry.DebugInfo << Entry.CompilerWarnings << Entry.ShaderTypeHashes << Entry.ShaderStatistics;
 		}
+
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		// Explicitly-defaulted copy/move ctors & assignment operators are needed temporarily due to deprecation
+		// of PlatformDebugData field. These can be removed once the deprecation window for said field ends.
+		FShaderEditorOnlyDataEntry() = default;
+		FShaderEditorOnlyDataEntry(FShaderEditorOnlyDataEntry&&) = default;
+		FShaderEditorOnlyDataEntry(const FShaderEditorOnlyDataEntry&) = default;
+		FShaderEditorOnlyDataEntry& operator=(FShaderEditorOnlyDataEntry&&) = default;
+		FShaderEditorOnlyDataEntry& operator=(const FShaderEditorOnlyDataEntry&) = default;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	};
 #endif // WITH_EDITORONLY_DATA
 
@@ -556,12 +584,7 @@ public:
 	RENDERCORE_API void Finalize();
 
 	UE_DEPRECATED(5.5, "Use overload accepting an FShaderSerializeContext object")
-		void Serialize(FArchive& Ar, bool bLoadingCooked)
-	{
-		FShaderSerializeContext Ctx(Ar);
-		Ctx.bLoadingCooked = bLoadingCooked;
-		Serialize(Ctx);
-	}
+	RENDERCORE_API void Serialize(FArchive& Ar, bool bLoadingCooked);
 
 	RENDERCORE_API void Serialize(FShaderSerializeContext& Ctx);
 #if WITH_EDITORONLY_DATA
@@ -570,13 +593,16 @@ public:
 
 	RENDERCORE_API uint32 GetSizeBytes() const;
 
-	RENDERCORE_API void AddShaderCompilerOutput(const FShaderCompilerOutput& Output, const FString& DebugName = FString(), FString DebugInfo = FString());
+	UE_DEPRECATED(5.6, "AddShaderCompilerOutput now accepts an FShaderCompileJobKey instead of DebugName")
+	inline void AddShaderCompilerOutput(const FShaderCompilerOutput& Output, const FString& DebugName = FString(), FString DebugInfo = FString()) {}
+
+	RENDERCORE_API void AddShaderCompilerOutput(const FShaderCompilerOutput& Output, const FShaderCompileJobKey& Key, FString DebugInfo = FString());
 
 	int32 FindShaderIndex(const FSHAHash& InHash) const;
 
 #if WITH_EDITORONLY_DATA
-	void AddEditorOnlyData(int32 Index, const FString& DebugName, TConstArrayView<uint8> InPlatformDebugData, TConstArrayView<FShaderCompilerError> InCompilerWarnings, const TArray<FGenericShaderStat>& ShaderStatistics, const FString& DebugInfo = FString());
-	void UpdateEditorOnlyData(int32 Index, const FString& DebugName, TConstArrayView<FShaderCompilerError> InCompilerWarnings, const FString& DebugInfo);
+	void AddEditorOnlyData(int32 Index, const FString& DebugName, uint64 ShaderTypeHash, FCompressedBuffer InSymbols, TConstArrayView<FShaderCompilerError> InCompilerWarnings, const TArray<FGenericShaderStat>& ShaderStatistics, const FString& DebugInfo = FString());
+	void UpdateEditorOnlyData(int32 Index, const FString& DebugName, uint64 ShaderTypeHash, FCompressedBuffer InSymbols, TConstArrayView<FShaderCompilerError> InCompilerWarnings, const FString& DebugInfo);
 
 	RENDERCORE_API void LogShaderCompilerWarnings();
 #endif
@@ -616,8 +642,10 @@ public:
 	// FShaderMapResource interface
 	RENDERCORE_API virtual FSHAHash GetShaderHash(int32 ShaderIndex) override;
 	RENDERCORE_API virtual FRHIShader* CreateRHIShaderOrCrash(int32 ShaderIndex, bool bRequired) override;
-	RENDERCORE_API virtual FString GetFriendlyName() const override { return TEXT("InlineCode"); }
+	virtual FString GetFriendlyName() const override { return TEXT("InlineCode"); }
 	virtual uint32 GetSizeBytes() const override;
+
+	virtual uint32 GetShaderSizeBytes(int32 ShaderIndex) const override;
 
 	TRefCountPtr<FShaderMapResourceCode> Code;
 };
@@ -638,82 +666,6 @@ public:
 };
 
 /** Encapsulates information about a shader's serialization behavior, used to detect when C++ serialization changes to auto-recompile. */
-
-class UE_DEPRECATED(5.4, "FSerializationHistory is no longer used and will be removed") FSerializationHistory 
-{
-public: 
-
-	/** Token stream stored as uint32's.  Each token is 4 bits, with a 0 meaning there's an associated 32 bit value in FullLengths. */
-	TArray<uint32> TokenBits;
-
-	/** Number of tokens in TokenBits. */
-	int32 NumTokens;
-
-	/** Full size length entries. One of these are used for every token with a value of 0. */
-	TArray<uint32> FullLengths;
-
-	FSerializationHistory() :
-		NumTokens(0)
-	{}
-
-	FORCEINLINE void AddValue(uint32 InValue)
-	{
-		const int32 UIntIndex = NumTokens / 8; 
-
-		if (UIntIndex >= TokenBits.Num())
-		{
-			// Add another uint32 if needed
-			TokenBits.AddZeroed();
-		}
-
-		uint8 Token;
-
-		// Anything that does not fit in 4 bits needs to go into FullLengths, with a special token value of 0
-		// InValue == 0 also should go into FullLengths, because its Token value is also 0
-		if (InValue > 7 || InValue == 0)
-		{
-			Token = 0;
-			FullLengths.Add(InValue);
-		}
-		else
-		{
-			Token = (uint8)InValue;
-		}
-
-		const uint32 Shift = (NumTokens % 8) * 4;
-		// Add the new token bits into the existing uint32
-		TokenBits[UIntIndex] = TokenBits[UIntIndex] | (Token << Shift);
-		NumTokens++;
-	}
-
-	FORCEINLINE uint8 GetToken(int32 Index) const
-	{
-		checkSlow(Index < NumTokens);
-		const int32 UIntIndex = Index / 8; 
-		checkSlow(UIntIndex < TokenBits.Num());
-		const uint32 Shift = (Index % 8) * 4;
-		const uint8 Token = (TokenBits[UIntIndex] >> Shift) & 0xF;
-		return Token;
-	}
-
-	void AppendKeyString(FString& KeyString) const
-	{
-		KeyString += FString::FromInt(NumTokens);
-		KeyString += BytesToHex((uint8*)TokenBits.GetData(), TokenBits.Num() * TokenBits.GetTypeSize());
-		KeyString += BytesToHex((uint8*)FullLengths.GetData(), FullLengths.Num() * FullLengths.GetTypeSize());
-	}
-
-	inline bool operator==(const FSerializationHistory& Other) const
-	{
-		return TokenBits == Other.TokenBits && NumTokens == Other.NumTokens && FullLengths == Other.FullLengths;
-	}
-
-	friend FArchive& operator<<(FArchive& Ar,class FSerializationHistory& Ref)
-	{
-		Ar << Ref.TokenBits << Ref.NumTokens << Ref.FullLengths;
-		return Ar;
-	}
-};
 
 class FShaderKey
 {
@@ -868,14 +820,6 @@ inline int16 GetParameterIndex(const FShaderParameterBindings::FResourceParamete
 inline int16 GetParameterIndex(const FShaderParameterBindings::FBindlessResourceParameter& Parameter) { return Parameter.GlobalConstantOffset; }
 inline int16 GetParameterIndex(const FShaderParameterBindings::FParameterStructReference& Parameter) { return Parameter.BufferIndex; }
 
-// Flags that can specialize shader permutations compiled for specific platforms
-enum class EShaderPermutationFlags : uint32
-{
-	None = 0u,
-	HasEditorOnlyData = (1u << 0),
-};
-ENUM_CLASS_FLAGS(EShaderPermutationFlags);
-
 enum class EShaderPermutationPrecacheRequest : uint8
 {
 	Precached,			//< Permutation should be precached because it can be used at runtime
@@ -883,26 +827,10 @@ enum class EShaderPermutationPrecacheRequest : uint8
 	NotUsed,			//< Permutation is not used with current cvar/configuration/feature level
 };
 
+/** Get the shader permutation flags associated with a platform layout. */
 RENDERCORE_API EShaderPermutationFlags GetShaderPermutationFlags(const FPlatformTypeLayoutParameters& LayoutParams);
-
-struct FShaderPermutationParameters
-{
-	// Shader platform to compile to.
-	const EShaderPlatform Platform;
-
-	// Unique permutation identifier of the material shader type.
-	const int32 PermutationId;
-
-	// Flags that describe the permutation
-	const EShaderPermutationFlags Flags;
-
-	// Default to include editor-only shaders, to maintain backwards-compatibility
-	explicit FShaderPermutationParameters(EShaderPlatform InPlatform, int32 InPermutationId = 0, EShaderPermutationFlags InFlags = EShaderPermutationFlags::HasEditorOnlyData)
-		: Platform(InPlatform)
-		, PermutationId(InPermutationId)
-		, Flags(InFlags)
-	{}
-};
+/** Set global additional flags that are always added in GetShaderPermutationFlags(). Expected to be called once at startup. */
+RENDERCORE_API void SetAdditionalShaderPermutationFlags(EShaderPermutationFlags AdditionalFlags);
 
 namespace Freeze
 {
@@ -954,6 +882,10 @@ public:
 	/** Can be overridden by FShader subclasses to determine whether compilation is valid. */
 	static bool ValidateCompiledResult(EShaderPlatform InPlatform, const FShaderParameterMap& InParameterMap, TArray<FString>& OutError) { return true; }
 
+	/** Can be overridden by FShader subclasses to set a custom job priority (EShaderCompileJobPriority)
+		or EShaderCompileJobPriority::None to ignore custom priority. This can only increase priority. */
+	static EShaderCompileJobPriority GetOverrideJobPriority() { return EShaderCompileJobPriority::None; }
+
 	/** Can be overriden by FShader subclasses to specify which raytracing payload should be used. This method is only called for raytracing shaders. */
 	static ERayTracingPayloadType GetRayTracingPayloadType(const int32 PermutationId) { return static_cast<ERayTracingPayloadType>(0); }
 
@@ -980,9 +912,9 @@ public:
 	inline EShaderFrequency GetFrequency() const { return Target.GetFrequency(); }
 	inline const FShaderTarget GetTarget() const { return Target; }
 	inline bool IsFrozen() const { return Type.IsFrozen(); }
-	inline uint32 GetNumInstructions() const { return NumInstructions; }
 
 #if WITH_EDITORONLY_DATA
+	inline uint32 GetNumInstructions() const { return NumInstructions; }
 	inline uint32 GetNumTextureSamplers() const { return NumTextureSamplers; }
 	inline uint32 GetCodeSize() const { return CodeSize; }
 	inline void SetNumInstructions(uint32 Value) { NumInstructions = Value; }
@@ -993,8 +925,10 @@ public:
 		return DummyStatMap;
 	}
 #else
+	inline uint32 GetNumInstructions() const { return 0u; }
 	inline uint32 GetNumTextureSamplers() const { return 0u; }
 	inline uint32 GetCodeSize() const { return 0u; }
+	inline void SetNumInstructions(uint32 Value) { }
 #endif
 
 	/** Finds an automatically bound uniform buffer matching the given uniform buffer type if one exists, or returns an unbound parameter. */
@@ -1091,7 +1025,7 @@ private:
 	LAYOUT_FIELD(int32, ResourceIndex);
 
 	/** The number of instructions the shader takes to execute. */
-	LAYOUT_FIELD(uint32, NumInstructions);
+	LAYOUT_FIELD_EDITORONLY(uint32, NumInstructions);
 
 	/** Truncated version of OutputHash, intended for sorting. Not suitable for unique shader identification. */
 	LAYOUT_FIELD(uint32, SortKey);
@@ -1225,7 +1159,7 @@ public:
 		if (ShaderContent)
 		{
 			const EShaderFrequency Frequency = ShaderContent->GetFrequency();
-			checkSlow(Frequency == SF_WorkGraphRoot || Frequency == SF_WorkGraphComputeNode);
+			checkSlow(IsWorkGraphShaderFrequency(Frequency));
 			RHIShader = static_cast<FRHIWorkGraphShader*>(GetRHIShaderBase(Frequency));
 		}
 		return RHIShader;
@@ -1308,6 +1242,15 @@ private:
 template<typename ShaderType>
 using TShaderRef = TShaderRefBase<ShaderType, FShaderMapPointerTable>;
 
+#define SHADER_TYPE_LIST \
+	SHADER_TYPE_ENTRY(Global), \
+	SHADER_TYPE_ENTRY(Material), \
+	SHADER_TYPE_ENTRY(MeshMaterial), \
+	SHADER_TYPE_ENTRY(Niagara), \
+	SHADER_TYPE_ENTRY(OCIO), \
+	SHADER_TYPE_ENTRY(ComputeKernel), \
+	SHADER_TYPE_ENTRY(NNERuntimeIREE),
+
 /**
  * An object which is used to serialize/deserialize, compile, and cache a particular shader class.
  *
@@ -1317,16 +1260,13 @@ using TShaderRef = TShaderRefBase<ShaderType, FShaderMapPointerTable>;
 class FShaderType
 {
 public:
+#define SHADER_TYPE_ENTRY(Name) Name
 	enum class EShaderTypeForDynamicCast : uint32
 	{
-		Global,
-		Material,
-		MeshMaterial,
-		Niagara,
-		OCIO,
-		ComputeKernel,
+		SHADER_TYPE_LIST
 		NumShaderTypes,
 	};
+#undef SHADER_TYPE_ENTRY
 
 	/**
 	 * Derived FShaderTypes should derive from this class to pass params to FShader constructor
@@ -1346,13 +1286,16 @@ public:
 #if WITH_EDITOR
 	typedef void (*ModifyCompilationEnvironmentType)(const FShaderPermutationParameters&, FShaderCompilerEnvironment&);
 	typedef bool (*ValidateCompiledResultType)(EShaderPlatform, const FShaderParameterMap&, TArray<FString>&);
+	typedef EShaderCompileJobPriority(*GetOverrideJobPriorityType)();
+	typedef void (*GetPermutationIdStringType)(int32 PermutationId, FString&, bool);
 #endif // WITH_EDITOR
 
 	/** @return The global shader factory list. */
 	static RENDERCORE_API TLinkedList<FShaderType*>*& GetTypeList();
 
 	static RENDERCORE_API FShaderType* GetShaderTypeByName(const TCHAR* Name);
-	static RENDERCORE_API TArray<const FShaderType*> GetShaderTypesByFilename(const TCHAR* Filename);
+	static RENDERCORE_API TArray<const FShaderType*> GetShaderTypesByFilename(const TCHAR* Filename, bool bSearchAsRegexFilter = false);
+	static RENDERCORE_API TArray<const FShaderType*> GetShaderTypesByFilenameFilter(const TFunction<bool(const TCHAR*)>& InFilenameFilter);
 
 	/** @return The global shader name to type map */
 	static RENDERCORE_API TMap<FHashedName, FShaderType*>& GetNameToTypeMap();
@@ -1383,9 +1326,14 @@ public:
 #if WITH_EDITOR
 		ModifyCompilationEnvironmentType InModifyCompilationEnvironmentRef,
 		ValidateCompiledResultType InValidateCompiledResultRef,
+		GetOverrideJobPriorityType InGetOverrideJobPriorityRef,
 #endif // WITH_EDITOR
 		uint32 InTypeSize,
 		const FShaderParametersMetadata* InRootParametersMetadata
+#if WITH_EDITOR
+		, GetPermutationIdStringType InGetPermutationIdStringRef = nullptr
+#endif
+
 	);
 
 	RENDERCORE_API virtual ~FShaderType();
@@ -1408,6 +1356,16 @@ public:
 	* @param OutError - List for appending validation errors.
 	*/
 	RENDERCORE_API bool ValidateCompiledResult(EShaderPlatform Platform, const FShaderParameterMap& ParameterMap, TArray<FString>& OutError) const;
+
+	/** Returns a custom compile job priority or EShaderCompileJobPriority::None to ignore the customization. */
+	RENDERCORE_API EShaderCompileJobPriority GetOverrideJobPriority() const;
+
+	/**
+	 * Returns a string representation for the specified permutation Id.
+	 * @param PermutationId Zero based index in the half-open range [0, GetPermutationCount()).
+	 * @param bFullNames Specifies whether the full shader defines are meant to be included. If false, a short form is returned as comma-separated integers.
+	 */
+	RENDERCORE_API FString GetPermutationIdString(int32 PermutationId, bool bFullNames) const;
 #endif // WITH_EDITOR
 
 	RENDERCORE_API ERayTracingPayloadType GetRayTracingPayloadType(const int32 PermutationId) const;
@@ -1472,6 +1430,14 @@ public:
 	FORCEINLINE FComputeKernelShaderType* GetComputeKernelShaderType()
 	{
 		return (ShaderTypeForDynamicCast == EShaderTypeForDynamicCast::ComputeKernel) ? reinterpret_cast<FComputeKernelShaderType*>(this) : nullptr;
+	}
+	FORCEINLINE const FNNERuntimeIREEShaderType* GetNNERuntimeIREEShaderType() const
+	{
+		return (ShaderTypeForDynamicCast == EShaderTypeForDynamicCast::NNERuntimeIREE) ? reinterpret_cast<const FNNERuntimeIREEShaderType*>(this) : nullptr;
+	}
+	FORCEINLINE FNNERuntimeIREEShaderType* GetNNERuntimeIREEShaderType()
+	{
+		return (ShaderTypeForDynamicCast == EShaderTypeForDynamicCast::NNERuntimeIREE) ? reinterpret_cast<FNNERuntimeIREEShaderType*>(this) : nullptr;
 	}
 
 	FORCEINLINE const FGlobalShaderType* AsGlobalShaderType() const
@@ -1609,6 +1575,8 @@ private:
 #if WITH_EDITOR
 	ModifyCompilationEnvironmentType ModifyCompilationEnvironmentRef;
 	ValidateCompiledResultType ValidateCompiledResultRef;
+	GetOverrideJobPriorityType GetOverrideJobPriorityRef;
+	GetPermutationIdStringType GetPermutationIdStringRef;
 #endif
 	const FShaderParametersMetadata* const RootParametersMetadata;
 
@@ -1629,6 +1597,19 @@ protected:
 	TSet<const FShaderParametersMetadata*> ReferencedUniformBuffers;
 #endif // WITH_EDITOR
 };
+
+inline FString LexToString(FShaderType::EShaderTypeForDynamicCast ShaderType)
+{
+#define SHADER_TYPE_ENTRY(Name) TEXT(#Name)
+	static const TCHAR* TypeStrings[] =
+	{
+		SHADER_TYPE_LIST
+	};
+#undef SHADER_TYPE_ENTRY
+	checkf(ShaderType < FShaderType::EShaderTypeForDynamicCast::NumShaderTypes, TEXT("Invalid shader type"));
+	static_assert((sizeof(TypeStrings) / sizeof(TCHAR*)) == (int)FShaderType::EShaderTypeForDynamicCast::NumShaderTypes);
+	return TypeStrings[static_cast<uint32>(ShaderType)];
+}
 
 /**
  * Registers a shader type in various systems. Should be created as a static field/global.
@@ -1690,6 +1671,11 @@ struct FShaderCompiledShaderInitializerType
 			const typename ShaderClass::FPermutationDomain PermutationVector(Parameters.PermutationId); \
 			PermutationVector.ModifyCompilationEnvironment(OutEnvironment); \
 			ShaderClass::ModifyCompilationEnvironment(static_cast<const typename ShaderClass::FPermutationParameters&>(Parameters), OutEnvironment); \
+		} \
+		static void GetPermutationIdStringImpl(int32 PermutationId, FString& OutString, bool bFullNames) \
+		{ \
+			const typename ShaderClass::FPermutationDomain PermutationVector(PermutationId); \
+			UE::ShaderPermutationUtils::FormatPermutationDomain(PermutationVector, OutString, bFullNames, nullptr); \
 		}
 #else
 	#define SHADER_DECLARE_EDITOR_VTABLE(ShaderClass)
@@ -1738,11 +1724,20 @@ struct FShaderCompiledShaderInitializerType
 	public:
 
 #if WITH_EDITOR
+
 #define SHADER_TYPE_EDITOR_VTABLE(ShaderClass) \
 	, ShaderClass::ModifyCompilationEnvironmentImpl \
-	, ShaderClass::ValidateCompiledResult
+	, ShaderClass::ValidateCompiledResult \
+	, ShaderClass::GetOverrideJobPriority
+
+#define SHADER_TYPE_EDITOR_PERMUTATION_METADATA(ShaderClass) \
+	, ShaderClass::GetPermutationIdStringImpl
+
 #else
+
 #define SHADER_TYPE_EDITOR_VTABLE(ShaderClass)
+#define SHADER_TYPE_EDITOR_PERMUTATION_METADATA(ShaderClass)
+
 #endif
 
 #define SHADER_TYPE_VTABLE(ShaderClass) \
@@ -1771,6 +1766,7 @@ struct FShaderCompiledShaderInitializerType
 			SHADER_TYPE_VTABLE(ShaderClass), \
 			sizeof(ShaderClass), \
 			ShaderClass::GetRootParametersMetadata() \
+			SHADER_TYPE_EDITOR_PERMUTATION_METADATA(ShaderClass) \
 		); \
 		return StaticType; \
 	} \
@@ -1792,6 +1788,7 @@ struct FShaderCompiledShaderInitializerType
 			SHADER_TYPE_VTABLE(ShaderClass), \
 			sizeof(ShaderClass), \
 			ShaderClass::GetRootParametersMetadata() \
+			SHADER_TYPE_EDITOR_PERMUTATION_METADATA(ShaderClass) \
 		); \
 		return StaticType; \
 	} \
@@ -1813,6 +1810,7 @@ struct FShaderCompiledShaderInitializerType
 			SHADER_TYPE_VTABLE(ShaderClass), \
 			sizeof(ShaderClass), \
 			ShaderClass::GetRootParametersMetadata() \
+			SHADER_TYPE_EDITOR_PERMUTATION_METADATA(ShaderClass) \
 		); \
 		return StaticType; \
 	} \
@@ -1836,6 +1834,7 @@ struct FShaderCompiledShaderInitializerType
 			SHADER_TYPE_VTABLE(ShaderClass), \
 			sizeof(ShaderClass), \
 			ShaderClass::GetRootParametersMetadata() \
+			SHADER_TYPE_EDITOR_PERMUTATION_METADATA(ShaderClass) \
 		); \
 		return StaticType; \
 	} \
@@ -1857,10 +1856,105 @@ struct FShaderCompiledShaderInitializerType
 			SHADER_TYPE_VTABLE(ShaderClass), \
 			sizeof(ShaderClass), \
 			ShaderClass::GetRootParametersMetadata() \
+			SHADER_TYPE_EDITOR_PERMUTATION_METADATA(ShaderClass) \
 		); \
 		return StaticType; \
 	} \
 	TemplatePrefix FShaderTypeRegistration ShaderClass::ShaderTypeRegistration{TFunctionRef<::FShaderType&()>{ShaderClass::GetStaticType}};
+
+#if WITH_EDITOR
+
+#define IMPLEMENT_SHADER_TYPE_CONSTRUCTOR(ShaderClass, InShaderTypeForDynamicCast, InShaderClassUserFriendlyName) \
+	ShaderClass( \
+		FTypeLayoutDesc& InTypeLayout, \
+		const TCHAR* InName, \
+		const TCHAR* InSourceFilename, \
+		const TCHAR* InFunctionName, \
+		uint32 InFrequency, \
+		int32 InTotalPermutationCount, \
+		ConstructSerializedType InConstructSerializedRef, \
+		ConstructCompiledType InConstructCompiledRef, \
+		ShouldCompilePermutationType InShouldCompilePermutationRef, \
+		ShouldPrecachePermutationType InShouldPrecachePermutationRef, \
+		GetRayTracingPayloadTypeType InGetRayTracingPayloadTypeRef, \
+		GetShaderBindingLayoutType InGetShaderBindingLayoutTypeRef, \
+		ModifyCompilationEnvironmentType InModifyCompilationEnvironmentRef, \
+		ValidateCompiledResultType InValidateCompiledResultRef, \
+		GetOverrideJobPriorityType InGetOverrideJobPriorityRef, \
+		uint32 InTypeSize, \
+		const FShaderParametersMetadata* InRootParametersMetadata = nullptr, \
+		GetPermutationIdStringType InGetPermutationIdStringRef = nullptr \
+		): \
+		FShaderType( \
+			InShaderTypeForDynamicCast, \
+			InTypeLayout, \
+			InName, \
+			InSourceFilename, \
+			InFunctionName, \
+			InFrequency, \
+			InTotalPermutationCount, \
+			InConstructSerializedRef, \
+			InConstructCompiledRef, \
+			InShouldCompilePermutationRef, \
+			InShouldPrecachePermutationRef, \
+			InGetRayTracingPayloadTypeRef, \
+			InGetShaderBindingLayoutTypeRef, \
+			InModifyCompilationEnvironmentRef, \
+			InValidateCompiledResultRef, \
+			InGetOverrideJobPriorityRef, \
+			InTypeSize, \
+			InRootParametersMetadata, \
+			InGetPermutationIdStringRef \
+		) \
+	{ \
+		checkf(FPaths::GetExtension(InSourceFilename) == TEXT("usf"), \
+			TEXT("Incorrect virtual shader path extension for %s '%s': Only .usf files should be compiled."), \
+			InShaderClassUserFriendlyName, InSourceFilename); \
+	}
+
+#else
+
+#define IMPLEMENT_SHADER_TYPE_CONSTRUCTOR(ShaderClass, InShaderTypeForDynamicCast, InShaderClassUserFriendlyName) \
+	ShaderClass( \
+		FTypeLayoutDesc& InTypeLayout, \
+		const TCHAR* InName, \
+		const TCHAR* InSourceFilename, \
+		const TCHAR* InFunctionName, \
+		uint32 InFrequency, \
+		int32 InTotalPermutationCount, \
+		ConstructSerializedType InConstructSerializedRef, \
+		ConstructCompiledType InConstructCompiledRef, \
+		ShouldCompilePermutationType InShouldCompilePermutationRef, \
+		ShouldPrecachePermutationType InShouldPrecachePermutationRef, \
+		GetRayTracingPayloadTypeType InGetRayTracingPayloadTypeRef, \
+		GetShaderBindingLayoutType InGetShaderBindingLayoutTypeRef, \
+		uint32 InTypeSize, \
+		const FShaderParametersMetadata* InRootParametersMetadata = nullptr \
+		): \
+		FShaderType( \
+			InShaderTypeForDynamicCast, \
+			InTypeLayout, \
+			InName, \
+			InSourceFilename, \
+			InFunctionName, \
+			InFrequency, \
+			InTotalPermutationCount, \
+			InConstructSerializedRef, \
+			InConstructCompiledRef, \
+			InShouldCompilePermutationRef, \
+			InShouldPrecachePermutationRef, \
+			InGetRayTracingPayloadTypeRef, \
+			InGetShaderBindingLayoutTypeRef, \
+			InTypeSize, \
+			InRootParametersMetadata \
+		) \
+	{ \
+		checkf(FPaths::GetExtension(InSourceFilename) == TEXT("usf"), \
+			TEXT("Incorrect virtual shader path extension for %s '%s': Only .usf files should be compiled."), \
+			InShaderClassUserFriendlyName, InSourceFilename); \
+	}
+
+#endif // WITH_EDITOR
 
 // Binding of a set of shader stages in a single pipeline
 class FShaderPipelineType
@@ -1906,7 +2000,8 @@ public:
 	/** Initialize static members, this must be called before any shader types are created. */
 	static RENDERCORE_API void Initialize();
 
-	static RENDERCORE_API TArray<const FShaderPipelineType*> GetShaderPipelineTypesByFilename(const TCHAR* Filename);
+	static RENDERCORE_API TArray<const FShaderPipelineType*> GetShaderPipelineTypesByFilename(const TCHAR* Filename, bool bSearchAsRegexFilter = false);
+	static RENDERCORE_API TArray<const FShaderPipelineType*> GetShaderPipelineTypesByFilenameFilter(const TFunction<bool(const TCHAR*)>& InFilenameFilter);
 
 	/** Serializes a shader type reference by name. */
 	RENDERCORE_API friend FArchive& operator<<(FArchive& Ar, const FShaderPipelineType*& Ref);
@@ -2240,6 +2335,8 @@ private:
 	const FShaderMapBase* ShaderMap;
 };
 
+DECLARE_DELEGATE_EightParams(FShaderListReport, const TCHAR*, const TCHAR*, const TCHAR*, const TCHAR*, uint32, uint32, const TCHAR*, void*);
+
 /** A collection of shaders of different types */
 class FShaderMapContent
 {
@@ -2328,6 +2425,10 @@ public:
 
 	RENDERCORE_API void RemoveShaderPipelineType(const FShaderPipelineType* ShaderPipelineType);
 
+#if !UE_BUILD_SHIPPING
+	RENDERCORE_API void DumpShaderList(const FShaderMapBase& InShaderMap, FShaderListReport& Out) const;
+#endif // !UE_BUILD_SHIPPING
+
 	/** Builds a list of the shaders in a shader map. */
 	RENDERCORE_API void GetShaderList(const FShaderMapBase& InShaderMap, const FSHAHash& InMaterialShaderMapHash, TMap<FShaderId, TShaderRef<FShader>>& OutShaders) const;
 
@@ -2345,7 +2446,7 @@ public:
 	RENDERCORE_API void SaveShaderStableKeys(const FShaderMapBase& InShaderMap, EShaderPlatform TargetShaderPlatform, const struct FStableShaderKeyAndValue& SaveKeyVal);
 
 	UE_DEPRECATED(5.5, "GetShaderStatistics which returns a reference to the stat map is deprecated. Please use the function that returns a non-ref.")
-	RENDERCORE_API const FShader::FShaderStatisticMap GetShaderStatisticsMapForShader(const FShaderMapBase& InShaderMap, FShaderType* ShaderType) const
+	const FShader::FShaderStatisticMap GetShaderStatisticsMapForShader(const FShaderMapBase& InShaderMap, FShaderType* ShaderType) const
 	{
 		static FShader::FShaderStatisticMap DummyStatMap;
 		return DummyStatMap;
@@ -2425,8 +2526,15 @@ public:
 		return Content.Object;
 	}
 	/** Builds a list of the shaders in a shader map. Key is FShaderType::TypeName */
-	RENDERCORE_API virtual void GetShaderList(TMap<FHashedName, TShaderRef<FShader>>& OutShaders) const = 0;
-	RENDERCORE_API virtual void GetShaderPipelineList(TArray<FShaderPipelineRef>& OutShaderPipelines) const = 0;
+	virtual void GetShaderList(TMap<FHashedName, TShaderRef<FShader>>& OutShaders) const = 0;
+	virtual void GetShaderPipelineList(TArray<FShaderPipelineRef>& OutShaderPipelines) const = 0;
+	
+#if !UE_BUILD_SHIPPING
+	virtual void DumpShaderList(FShaderListReport& Out) const
+	{
+		GetContent()->DumpShaderList(*this, Out);
+	}
+#endif // !UE_BUILD_SHIPPING
 
 	inline EShaderPlatform GetShaderPlatform() const { return Content.Object ? Content.Object->GetShaderPlatform() : SP_NumPlatforms; }
 	inline uint32 GetFrozenContentSize() const { return Content.FrozenSize; }
@@ -2436,13 +2544,7 @@ public:
 	RENDERCORE_API void FinalizeContent();
 	RENDERCORE_API void UnfreezeContent();
 	UE_DEPRECATED(5.5, "Please use overload accepting an FShaderSerializeContext. Note that inlining of shader code into runtime shadermaps is no longer supported. If you rely on this please reach out to the UE rendering team.")
-	RENDERCORE_API bool Serialize(FArchive& Ar, bool bInlineShaderResources, bool bLoadingCooked, bool bInlineShaderCode = false, const FName& SerializingAsset = NAME_None)
-	{
-		FShaderSerializeContext Ctx(Ar);
-		Ctx.bLoadingCooked = bLoadingCooked;
-		Ctx.SerializingAsset = SerializingAsset;
-		return Serialize(Ctx);
-	}
+	RENDERCORE_API bool Serialize(FArchive& Ar, bool bInlineShaderResources, bool bLoadingCooked, bool bInlineShaderCode = false, const FName& SerializingAsset = NAME_None);
 
 	RENDERCORE_API bool Serialize(FShaderSerializeContext& Ctx);
 
@@ -2589,51 +2691,6 @@ public:
 	TOptionalShaderMapRef(const typename ShaderType::ShaderMapType* ShaderIndex):
 		TShaderRef<ShaderType>(TShaderRef<ShaderType>::Cast(ShaderIndex->GetShader(&ShaderType::GetStaticType()))) // gcc3 needs the template quantifier so it knows the < is not a less-than
 	{}
-};
-
-/** Tracks state when traversing a FSerializationHistory. */
-class UE_DEPRECATED(5.4, "FSerializationHistoryTraversalState is no longer used and will be removed") FSerializationHistoryTraversalState
-{
-public:
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	FSerializationHistoryTraversalState(const FSerializationHistory& InHistory)
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	{}
-
-	/** Gets the length value from NextTokenIndex + Offset into history. */
-	uint32 GetValue(int32 Offset)
-	{
-		return 0;
-	}
-
-	FORCEINLINE void StepForward()
-	{
-	}
-
-	void StepBackward()
-	{
-	}
-};
-
-/** Archive used when saving shaders, which generates data used to detect serialization mismatches on load. */
-class UE_DEPRECATED(5.4, "FShaderSaveArchive is no longer used and will be removed") FShaderSaveArchive final : public FArchiveProxy
-{
-public:
-
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	FShaderSaveArchive(FArchive& Archive, FSerializationHistory& InHistory) : 
-		FArchiveProxy(Archive)
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	{
-	}
-
-	virtual ~FShaderSaveArchive()
-	{
-	}
-
-	virtual void Serialize( void* V, int64 Length )
-	{
-	}
 };
 
 /**

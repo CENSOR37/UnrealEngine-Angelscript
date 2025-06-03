@@ -11,6 +11,8 @@ UWorldPartitionRuntimeCellData::UWorldPartitionRuntimeCellData(const FObjectInit
 	, bCachedWasRequestedByBlockingSource(false)
 	, CachedMinSquareDistanceToBlockingSource(MAX_dbl)
 	, CachedMinBlockOnSlowStreamingRatio(MAX_flt)
+	, CachedMinSquareDistanceToSource(MAX_dbl)
+	, CachedMinSlowStreamingRatio(MAX_flt)
 	, CachedMinSpatialSortingPriority(MAX_dbl)
 	, CachedSourceInfoEpoch(MIN_int32)
 	, ContentBounds(ForceInit)
@@ -42,12 +44,19 @@ void UWorldPartitionRuntimeCellData::ResetStreamingSourceInfo(const FWorldPartit
 	bCachedWasRequestedByBlockingSource = false;
 	CachedMinSquareDistanceToBlockingSource = MAX_dbl;
 	CachedMinBlockOnSlowStreamingRatio = MAX_flt;
+	CachedMinSquareDistanceToSource = MAX_dbl;
+	CachedMinSlowStreamingRatio = MAX_flt;
 	CachedMinSpatialSortingPriority = MAX_dbl;
 	CachedSourceInfoEpoch = Context.GetUpdateStreamingStateEpoch();
 }
 
-DECLARE_CYCLE_STAT(TEXT("Append Streaming Source Info"), STAT_WorldPartitionAppendStreamingSourceInfo, STATGROUP_WorldPartition);
+DECLARE_CYCLE_STAT_WITH_FLAGS(TEXT("Append Streaming Source Info"), STAT_WorldPartitionAppendStreamingSourceInfo, STATGROUP_WorldPartition, EStatFlags::Verbose);
 void UWorldPartitionRuntimeCellData::AppendStreamingSourceInfo(const FWorldPartitionStreamingSource& Source, const FSphericalSector& SourceShape, const FWorldPartitionStreamingContext& Context) const
+{
+	AppendStreamingSourceInfo(Source, SourceShape, Context, false);
+}
+
+void UWorldPartitionRuntimeCellData::AppendStreamingSourceInfo(const FWorldPartitionStreamingSource& Source, const FSphericalSector& SourceShape, const FWorldPartitionStreamingContext& Context, bool bBlockOnSlowLoading) const
 {
 	SCOPE_CYCLE_COUNTER(STAT_WorldPartitionAppendStreamingSourceInfo);
 
@@ -67,7 +76,7 @@ void UWorldPartitionRuntimeCellData::AppendStreamingSourceInfo(const FWorldParti
 
 	CachedMinSourcePriority = FMath::Min((uint8)Source.Priority, CachedMinSourcePriority);
 
-	if (Source.bBlockOnSlowLoading)
+	if (bBlockOnSlowLoading && Source.bBlockOnSlowLoading)
 	{
 		bCachedWasRequestedByBlockingSource = true;
 
@@ -76,6 +85,11 @@ void UWorldPartitionRuntimeCellData::AppendStreamingSourceInfo(const FWorldParti
 		const double BlockOnSlowStreamingRatio = FMath::Sqrt(CachedMinSquareDistanceToBlockingSource) / SourceShape.GetRadius();
 		CachedMinBlockOnSlowStreamingRatio = FMath::Min(CachedMinBlockOnSlowStreamingRatio, BlockOnSlowStreamingRatio);
 	}
+
+	CachedMinSquareDistanceToSource = FMath::Min(CellToSourceSquareDistance, CachedMinSquareDistanceToSource);
+
+	const double SlowStreamingRatio = FMath::Sqrt(CachedMinSquareDistanceToSource) / SourceShape.GetRadius();
+	CachedMinSlowStreamingRatio = FMath::Min(CachedMinSlowStreamingRatio, SlowStreamingRatio);
 
 	// Compute square distance from cell to source ratio
 	const double SoureDistanceRatio = FMath::Clamp(ContentBounds.ComputeSquaredDistanceToPoint(SourceShape.GetCenter()) / FMath::Square(SourceShape.GetRadius()), 0.0f, 1.0f);

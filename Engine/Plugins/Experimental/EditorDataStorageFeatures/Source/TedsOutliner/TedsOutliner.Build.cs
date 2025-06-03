@@ -6,6 +6,9 @@ public class TedsOutliner : ModuleRules
 {
 	public TedsOutliner(ReadOnlyTargetRules Target) : base(Target)
 	{
+		// Enable truncation warnings in this module
+		CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Warning;
+
 		PCHUsage = ModuleRules.PCHUsageMode.UseExplicitOrSharedPCHs;
 
 		if (Target.bBuildEditor)
@@ -32,8 +35,11 @@ public class TedsOutliner : ModuleRules
 					"UnrealEd", // FEditorUndoClient used by SSceneOutliner
 					"ToolMenus",
 					"ApplicationCore",
+					"TedsAlerts",
 					"TedsTableViewer",
-					"ToolWidgets"
+					"ToolWidgets",
+					"InputCore",
+					"LevelEditor"
 				});
 
 			DynamicallyLoadedModuleNames.AddRange(new string[] {});

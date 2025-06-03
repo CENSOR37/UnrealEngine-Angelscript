@@ -1,8 +1,52 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "PCGCommon.h"
+#include "PCGComponent.h"
 #include "PCGSubsystem.h"
 #include "PCGWorldActor.h"
+
+#include "EngineDefines.h" // For UE_ENABLE_DEBUG_DRAWING
+
+namespace PCGLog
+{
+	FString GetComponentOwnerName(const UPCGComponent* InComponent, bool bUseLabel, FString InDefaultName)
+	{
+		if (InComponent && InComponent->GetOwner())
+		{
+			if (IsRunningCommandlet())
+			{
+				return InComponent->GetOwner()->GetPathName();
+			}
+			else if(bUseLabel)
+			{
+				return InComponent->GetOwner()->GetActorNameOrLabel();
+			}
+			else
+			{
+				return InComponent->GetOwner()->GetName();
+			}
+		}
+
+		return InDefaultName;
+	}
+
+	FString GetExecutionSourceName(const IPCGGraphExecutionSource* InExecutionSource, bool bUseLabel, FString InDefaultSource)
+	{
+		const UPCGComponent* PCGComponent = Cast<UPCGComponent>(InExecutionSource);
+		if (PCGComponent)
+		{
+			return GetComponentOwnerName(PCGComponent, bUseLabel, InDefaultSource);
+		}
+		else if (InExecutionSource)
+		{
+			return InExecutionSource->GetExecutionState().GetDebugName();
+		}
+		else
+		{
+			return InDefaultSource;
+		}
+	}
+}
 
 namespace PCGFeatureSwitches
 {
@@ -54,7 +98,24 @@ namespace PCGSystemSwitches
 		TEXT("pcg.DirtyLoadAsPreviewOnLoad"),
 		false,
 		TEXT("Enables dirtying on load for load as preview components.\nTurning off this option will require to force generate or apply a change before this component is regenerated."));
+
+	TAutoConsoleVariable<bool> CVarForceDynamicGraphDispatch(
+		TEXT("pcg.GraphCompilation.ForceDynamicDispatch"),
+		false,
+		TEXT("Forces all subgraph executions to be dynamic. Performance warning, also requires to flush all compiled graphs."));
 #endif
+
+	TAutoConsoleVariable<bool> CVarReleaseTransientResourcesEarly(
+		TEXT("pcg.ReleaseTransientResourcesEarly"),
+		true,
+		TEXT("Aggressively release transient (esp. GPU) data when possible."));
+
+#if UE_ENABLE_DEBUG_DRAWING 
+	TAutoConsoleVariable<bool> CVarPCGDebugDrawGeneratedCells(
+		TEXT("pcg.GraphExecution.DebugDrawGeneratedCells"),
+		false,
+		TEXT("Draws debug boxes around any cell that is executing, colored by grid level, and in PIE/standalone labels grid size and coords."));
+#endif // UE_ENABLE_DEBUG_DRAWING 
 }
 
 namespace PCGHiGenGrid
@@ -191,6 +252,20 @@ namespace PCGPinIdHelpers
 	}
 }
 
+namespace PCGPointCustomPropertyNames
+{
+	bool IsCustomPropertyName(FName Name)
+	{
+		return Name == PCGPointCustomPropertyNames::ExtentsName ||
+			Name == PCGPointCustomPropertyNames::LocalCenterName ||
+			Name == PCGPointCustomPropertyNames::PositionName ||
+			Name == PCGPointCustomPropertyNames::RotationName ||
+			Name == PCGPointCustomPropertyNames::ScaleName ||
+			Name == PCGPointCustomPropertyNames::LocalSizeName ||
+			Name == PCGPointCustomPropertyNames::ScaledLocalSizeName;
+	}
+}
+
 namespace PCGQualityHelpers
 {
 	FName GetQualityPinLabel()
@@ -221,4 +296,20 @@ namespace PCGQualityHelpers
 
 		return SelectedPinLabel;
 	}
+}
+
+FPCGStackHandle::FPCGStackHandle(TSharedPtr<const FPCGStackContext> InStackContext, int32 InStackIndex)
+	: StackContext(InStackContext)
+	, StackIndex(InStackIndex)
+{
+}
+
+bool FPCGStackHandle::IsValid() const
+{
+	return StackContext && StackIndex >= 0 && StackIndex < StackContext->GetNumStacks();
+}
+
+const FPCGStack* FPCGStackHandle::GetStack() const
+{
+	return IsValid() ? StackContext->GetStack(StackIndex) : nullptr;
 }

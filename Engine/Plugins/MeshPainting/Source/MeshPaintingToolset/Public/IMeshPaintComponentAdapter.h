@@ -52,6 +52,9 @@ public:
 	/** Whether or not this adapter supports vertex painting */
 	virtual bool SupportsVertexPaint() const = 0;
 
+	/** Returns the number of UV channels for the current LOD index in the Mesh. */
+	virtual int32 GetNumUVChannels() const = 0;
+
 	/** Returns the result of tracing a line on the component represented by this adapter */
 	virtual bool LineTraceComponent(struct FHitResult& OutHit, const FVector Start, const FVector End, const struct FCollisionQueryParams& Params) const = 0;	
 	
@@ -134,7 +137,3 @@ namespace UE::MeshPaintingToolset
 		FDefaultTextureOverride& operator=(FDefaultTextureOverride&& InOther);
 	};
 }
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

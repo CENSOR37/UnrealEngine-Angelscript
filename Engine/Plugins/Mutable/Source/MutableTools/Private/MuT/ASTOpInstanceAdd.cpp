@@ -2,19 +2,18 @@
 
 #include "MuT/ASTOpInstanceAdd.h"
 
-#include "Misc/AssertionMacros.h"
+#include "MuT/ASTOpConditional.h"
+#include "MuT/CodeOptimiser.h"
 #include "MuR/ModelPrivate.h"
 #include "MuR/ParametersPrivate.h"
 #include "MuR/RefCounted.h"
 #include "MuR/Types.h"
-#include "MuT/CodeOptimiser.h"
+#include "Misc/AssertionMacros.h"
 
 
 namespace mu
 {
 
-
-	//-------------------------------------------------------------------------------------------------
 	ASTOpInstanceAdd::ASTOpInstanceAdd()
 		: instance(this)
 		, value(this)
@@ -22,7 +21,6 @@ namespace mu
 	}
 
 
-	//-------------------------------------------------------------------------------------------------
 	ASTOpInstanceAdd::~ASTOpInstanceAdd()
 	{
 		// Explicit call needed to avoid recursive destruction
@@ -30,7 +28,6 @@ namespace mu
 	}
 
 
-	//-------------------------------------------------------------------------------------------------
 	bool ASTOpInstanceAdd::IsEqual(const ASTOp& otherUntyped) const
 	{
 		if (otherUntyped.GetOpType()==GetOpType())
@@ -48,7 +45,6 @@ namespace mu
 	}
 
 
-	//-------------------------------------------------------------------------------------------------
 	mu::Ptr<ASTOp> ASTOpInstanceAdd::Clone(MapChildFuncRef mapChild) const
 	{
 		Ptr<ASTOpInstanceAdd> n = new ASTOpInstanceAdd();
@@ -63,7 +59,6 @@ namespace mu
 	}
 
 
-	//-------------------------------------------------------------------------------------------------
 	uint64 ASTOpInstanceAdd::Hash() const
 	{
 		uint64 res = std::hash<size_t>()(size_t(type));
@@ -73,19 +68,18 @@ namespace mu
 	}
 
 
-	//-------------------------------------------------------------------------------------------------
 	void ASTOpInstanceAdd::Assert()
 	{
 		switch (type)
 		{
-		case OP_TYPE::IN_ADDMESH:
-		case OP_TYPE::IN_ADDIMAGE:
-		case OP_TYPE::IN_ADDVECTOR:
-		case OP_TYPE::IN_ADDSCALAR:
-		case OP_TYPE::IN_ADDSTRING:
-		case OP_TYPE::IN_ADDSURFACE:
-		case OP_TYPE::IN_ADDCOMPONENT:
-		case OP_TYPE::IN_ADDLOD:
+		case EOpType::IN_ADDMESH:
+		case EOpType::IN_ADDIMAGE:
+		case EOpType::IN_ADDVECTOR:
+		case EOpType::IN_ADDSCALAR:
+		case EOpType::IN_ADDSTRING:
+		case EOpType::IN_ADDSURFACE:
+		case EOpType::IN_ADDCOMPONENT:
+		case EOpType::IN_ADDLOD:
 			break;
 		default:
 			// Unexpected type
@@ -97,7 +91,6 @@ namespace mu
 	}
 
 
-	//-------------------------------------------------------------------------------------------------
 	void ASTOpInstanceAdd::ForEachChild(const TFunctionRef<void(ASTChild&)> f)
 	{
 		f(instance);
@@ -105,24 +98,23 @@ namespace mu
 	}
 
 
-	//-------------------------------------------------------------------------------------------------
 	void ASTOpInstanceAdd::Link(FProgram& program, FLinkerOptions*)
 	{
 		// Already linked?
 		if (!linkedAddress)
 		{
-			OP::InstanceAddArgs args;
-			FMemory::Memzero(&args, sizeof(args));
-			args.id = id;
-			args.ExternalId = ExternalId;
-			args.SharedSurfaceId = SharedSurfaceId;
-			args.name = program.AddConstant(name);
+			OP::InstanceAddArgs Args;
+			FMemory::Memzero(Args);
+			Args.id = id;
+			Args.ExternalId = ExternalId;
+			Args.SharedSurfaceId = SharedSurfaceId;
+			Args.name = program.AddConstant(name);
 
-			if (instance) args.instance = instance->linkedAddress;
-			if (value) args.value = value->linkedAddress;
+			if (instance) Args.instance = instance->linkedAddress;
+			if (value) Args.value = value->linkedAddress;
 
-			if (type == OP_TYPE::IN_ADDIMAGE ||
-				type == OP_TYPE::IN_ADDMESH)
+			if (type == EOpType::IN_ADDIMAGE ||
+				type == EOpType::IN_ADDMESH)
 			{
 				// Find out relevant parameters. \todo: this may be optimised by reusing partial
 				// values in a LINK_CONTEXT or similar
@@ -130,12 +122,12 @@ namespace mu
 				visitor.Run(value.child());
 
 				TArray<uint16> params;
-				for (const FString& paramName : visitor.m_params)
+				for (const FString& paramName : visitor.Parameters)
 				{
-					for (int32 i = 0; i < program.m_parameters.Num(); ++i)
+					for (int32 i = 0; i < program.Parameters.Num(); ++i)
 					{
-						const auto& param = program.m_parameters[i];
-						if (param.m_name == paramName)
+						const auto& param = program.Parameters[i];
+						if (param.Name == paramName)
 						{
 							params.Add(uint16(i));
 							break;
@@ -145,25 +137,107 @@ namespace mu
 
 				params.Sort();
 
-				auto it = program.m_parameterLists.Find(params);
+				auto it = program.ParameterLists.Find(params);
 
 				if (it != INDEX_NONE)
 				{
-					args.relevantParametersListIndex = it;
+					Args.relevantParametersListIndex = it;
 				}
 				else
 				{
-					args.relevantParametersListIndex = uint32_t(program.m_parameterLists.Num());
-					program.m_parameterLists.Add(params);
+					Args.relevantParametersListIndex = uint32_t(program.ParameterLists.Num());
+					program.ParameterLists.Add(params);
 				}
 			}
 
-			linkedAddress = (OP::ADDRESS)program.m_opAddress.Num();
-			program.m_opAddress.Add((uint32_t)program.m_byteCode.Num());
-			AppendCode(program.m_byteCode, type);
-			AppendCode(program.m_byteCode, args);
+			linkedAddress = (OP::ADDRESS)program.OpAddress.Num();
+			program.OpAddress.Add((uint32_t)program.ByteCode.Num());
+			AppendCode(program.ByteCode, type);
+			AppendCode(program.ByteCode, Args);
 		}
 
 	}
+
+
+	Ptr<ASTOp> ASTOpInstanceAdd::OptimiseSink(const FModelOptimizationOptions& options, FOptimizeSinkContext& context) const
+	{
+		Ptr<ASTOp> at;
+
+		switch (type)
+		{
+
+		case EOpType::IN_ADDMESH:
+		{
+			Ptr<ASTOp> ValueAt = value.child();
+			if (!ValueAt)
+			{
+				break;
+			}
+
+			EOpType ValueType = ValueAt->GetOpType();
+			switch (ValueType)
+			{
+
+			// We want to move the conditional up the op graph because this way the mesh root operation
+			// can easily match other mesh root operations in the program. This is important because this operation
+			// address is used for caching, and avoiding duplicate mesh work with multi-components.
+			case EOpType::ME_CONDITIONAL:
+			{
+				const ASTOpConditional* TypedValue = static_cast<const ASTOpConditional*>(ValueAt.get());
+
+				bool bCanSink = !instance.child();
+
+				const ASTOpConditional* TypedSource = nullptr;
+				if (instance.child() && instance.child()->GetOpType() == EOpType::IN_CONDITIONAL)
+				{
+					TypedSource = static_cast<const ASTOpConditional*>(instance.child().get());
+					if (TypedSource->condition == TypedValue->condition)
+					{
+						bCanSink = true;
+					}
+				}
+
+				if (bCanSink)
+				{
+					Ptr<ASTOpConditional> NewOp = mu::Clone<ASTOpConditional>(ValueAt);
+					NewOp->type = EOpType::IN_CONDITIONAL;
+
+					Ptr<ASTOpInstanceAdd> TrueOp = mu::Clone<ASTOpInstanceAdd>(this);
+					TrueOp->instance = TypedSource ? TypedSource->yes.child() : nullptr; 
+					TrueOp->value = TypedValue->yes.child();
+					NewOp->yes = TrueOp;
+
+					Ptr<ASTOpInstanceAdd> FalseOp = mu::Clone<ASTOpInstanceAdd>(this);
+					FalseOp->instance = TypedSource ? TypedSource->no.child() : nullptr; 
+					FalseOp->value = TypedValue->no.child();
+					NewOp->no = FalseOp;
+
+					at = NewOp;
+				}
+				break;
+			}
+
+			// I don't think we have switches at this point but if we did, it would be interesting to optimize
+			// for the same reasons 
+			case EOpType::ME_SWITCH:
+			{
+				// TODO
+				break;
+			}
+
+			default:
+				break;
+			}
+
+			break;
+		}
+
+		default:
+			break;
+		}
+
+		return at;
+	}
+
 
 }

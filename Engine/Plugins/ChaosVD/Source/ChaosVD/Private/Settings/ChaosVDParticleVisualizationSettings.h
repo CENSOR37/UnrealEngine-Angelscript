@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "ChaosVDCoreSettings.h"
+#include "Settings/ChaosVDCoreSettings.h"
 #include "Chaos/ImplicitObject.h"
 #include "UObject/Object.h"
 #include "ChaosVDParticleVisualizationSettings.generated.h"
@@ -41,7 +41,11 @@ enum class EChaosVDParticleDataVisualizationFlags : uint32
 	ClusterConnectivityEdge	= 1 << 6,
 	CenterOfMass	= 1 << 7,
 	DrawDataOnlyForSelectedParticle	= 1 << 8,
-	EnableDraw	= 1 << 9,
+	
+	Bounds = 1 << 10,
+	InflatedBounds = 1 << 11,
+
+	EnableDraw	= 1 << 9
 };
 ENUM_CLASS_FLAGS(EChaosVDParticleDataVisualizationFlags);
 
@@ -233,7 +237,7 @@ class UChaosVDParticleVisualizationDebugDrawSettings : public UChaosVDVisualizat
 	GENERATED_BODY()
 public:
 
-	UPROPERTY(EditAnywhere, Category=DebugDraw)
+	UPROPERTY(config, EditAnywhere, Category=DebugDraw)
 	bool bShowDebugText = false;
 
 	/** The depth priority used for while drawing contact data. Can be World or Foreground (with this one the shapes will be drawn on top of the geometry and be always visible) */
@@ -258,7 +262,7 @@ public:
 
 	/** Scale to apply to the Linear Impulse vector before draw it. Unit is g.m/s */
 	UPROPERTY(config, EditAnywhere, Category=DebugDraw)
-	float LinearImpulseScale = 0.001;
+	float LinearImpulseScale = 0.001f;
 
 	/** Scale to apply to the Angular Impulse vector before draw it. Unit is g.m2/s */
 	UPROPERTY(config, EditAnywhere, Category=DebugDraw)
@@ -268,6 +272,14 @@ public:
 	UPROPERTY(config, EditAnywhere, Category=DebugDraw)
 	float CenterOfMassRadius = 10.0f;
 
+	/** Should a triangle mesh's BVH draw. */
+	UPROPERTY(config, EditAnywhere, Category=DebugDraw)
+	bool bDrawTriMeshBVH = false;
+
+	/** What depth of a triangle mesh's BVH to draw. Level '-1' means draw everything. */
+	UPROPERTY(config, EditAnywhere, Category=DebugDraw, meta = (EditCondition = "bDrawTriMeshBVH", EditConditionHides))
+	int TriMeshBVHDrawLevel = 0;
+
 	UPROPERTY(config, EditAnywhere, Category=DebugDraw)
 	FChaosParticleDataDebugDrawColors ColorSettings;
 
@@ -276,6 +288,8 @@ public:
 	static void SetDataDebugDrawVisualizationFlags(EChaosVDParticleDataVisualizationFlags Flags);
 
 	static EChaosVDParticleDataVisualizationFlags GetDataDebugDrawVisualizationFlags();
+
+	virtual bool CanVisualizationFlagBeChangedByUI(uint32 Flag) override;
 
 private:
 	/** Set of flags to enable/disable visualization of specific particle data as debug draw */
@@ -291,8 +305,6 @@ public:
 
 	static void SetGeometryVisualizationFlags(EChaosVDGeometryVisibilityFlags Flags);
 	static EChaosVDGeometryVisibilityFlags GetGeometryVisualizationFlags();
-
-private:
 
 	/** Set of flags to enable/disable visibility of specific types of geometry/particles */
 	UPROPERTY(config, meta = (Bitmask, BitmaskEnum = "/Script/ChaosVD.EChaosVDGeometryVisibilityFlags"))

@@ -20,6 +20,7 @@
 #include "Modules/ModuleManager.h"
 #include "StandaloneRenderer.h"
 #include "Styling/AppStyle.h"
+#include "Stats/StatsSystem.h"
 #include "Widgets/Docking/SDockTab.h"
 
 // TraceInsightsCore
@@ -74,6 +75,11 @@ void FUserInterfaceCommand::Run(bool bFrontendMode, const FString& TraceFileToOp
 {
 	// Crank up a normal Slate application using the platform's standalone renderer.
 	FSlateApplication::InitializeAsStandaloneApplication(GetStandardStandaloneRenderer());
+
+#if WITH_LIVE_CODING
+	FPlatformMisc::SetUBTTargetName(TEXT("UnrealInsights"));
+	FModuleManager::Get().LoadModule("LiveCoding");
+#endif
 
 	// Load required modules.
 	FModuleManager::Get().LoadModuleChecked("TraceInsightsCore");
@@ -150,7 +156,7 @@ void FUserInterfaceCommand::Run(bool bFrontendMode, const FString& TraceFileToOp
 		DeltaTime =  CurrentTime - LastTime;
 		LastTime = CurrentTime;
 
-		FStats::AdvanceFrame(false);
+		UE::Stats::FStats::AdvanceFrame(false);
 
 		FCoreDelegates::OnEndFrame.Broadcast();
 		GLog->FlushThreadedLogs();
@@ -299,6 +305,7 @@ void FUserInterfaceCommand::InitializeSlateApplication(bool bFrontendMode, const
 			TraceInsightsFrontendModule.RunAutomationTests(AutomationTests);
 		}
 	}
+	UE_LOG(LogInit, Display, TEXT("Insights slate application initialized successfully."));
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

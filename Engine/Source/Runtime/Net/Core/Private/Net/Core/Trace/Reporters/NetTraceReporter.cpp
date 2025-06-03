@@ -17,45 +17,53 @@ NETCORE_API UE_TRACE_CHANNEL_EXTERN(NetChannel)
 UE_TRACE_CHANNEL_DEFINE(NetChannel)
 
 // We always output this event first to make sure we have a version number for backwards compatibility
-UE_TRACE_EVENT_BEGIN(NetTrace, InitEvent, NoSync|Important)
+UE_TRACE_EVENT_BEGIN(NetTrace, InitEvent)
 	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
 	UE_TRACE_EVENT_FIELD(uint32, NetTraceVersion)
 	UE_TRACE_EVENT_FIELD(uint32, NetTraceReporterVersion)
 UE_TRACE_EVENT_END()
 
 // Trace a name
-UE_TRACE_EVENT_BEGIN(NetTrace, NameEvent, NoSync|Important)
-	UE_TRACE_EVENT_FIELD(uint16, NameId)
+UE_TRACE_EVENT_BEGIN(NetTrace, NameEvent)
+	UE_TRACE_EVENT_FIELD(uint32, NameId)
 	UE_TRACE_EVENT_FIELD(UE::Trace::AnsiString, Name)
 UE_TRACE_EVENT_END()
 
-UE_TRACE_EVENT_BEGIN(NetTrace, ObjectCreatedEvent, NoSync|Important)	
+UE_TRACE_EVENT_BEGIN(NetTrace, ObjectCreatedEvent)	
 	UE_TRACE_EVENT_FIELD(uint64, TypeId)
 	UE_TRACE_EVENT_FIELD(uint64, ObjectId)
 	UE_TRACE_EVENT_FIELD(uint32, OwnerId)
-	UE_TRACE_EVENT_FIELD(uint16, NameId)
+	UE_TRACE_EVENT_FIELD(uint32, NameId)
 	UE_TRACE_EVENT_FIELD(uint8, GameInstanceId)
 UE_TRACE_EVENT_END()
 
-UE_TRACE_EVENT_BEGIN(NetTrace, ObjectDestroyedEvent, NoSync|Important)
+UE_TRACE_EVENT_BEGIN(NetTrace, ObjectExistsEvent)	
+	UE_TRACE_EVENT_FIELD(uint64, TypeId)
+	UE_TRACE_EVENT_FIELD(uint64, ObjectId)
+	UE_TRACE_EVENT_FIELD(uint32, OwnerId)
+	UE_TRACE_EVENT_FIELD(uint32, NameId)
+	UE_TRACE_EVENT_FIELD(uint8, GameInstanceId)
+UE_TRACE_EVENT_END()
+
+UE_TRACE_EVENT_BEGIN(NetTrace, ObjectDestroyedEvent)
 	UE_TRACE_EVENT_FIELD(uint64, ObjectId)
 	UE_TRACE_EVENT_FIELD(uint8, GameInstanceId)
 UE_TRACE_EVENT_END()
 
 // What else do we want to know? should we maybe call this a connectionEvent instead?
-UE_TRACE_EVENT_BEGIN(NetTrace, ConnectionCreatedEvent, NoSync|Important)
+UE_TRACE_EVENT_BEGIN(NetTrace, ConnectionCreatedEvent)
 	UE_TRACE_EVENT_FIELD(uint16, ConnectionId)
 	UE_TRACE_EVENT_FIELD(uint8, GameInstanceId)
 UE_TRACE_EVENT_END()
 
-UE_TRACE_EVENT_BEGIN(NetTrace, ConnectionStateUpdatedEvent, NoSync|Important)
+UE_TRACE_EVENT_BEGIN(NetTrace, ConnectionStateUpdatedEvent)
 	UE_TRACE_EVENT_FIELD(uint16, ConnectionId)
 	UE_TRACE_EVENT_FIELD(uint8, GameInstanceId)
 	UE_TRACE_EVENT_FIELD(uint8, ConnectionStateValue)
 UE_TRACE_EVENT_END()
 
 // Provides additional information about connection after it is created
-UE_TRACE_EVENT_BEGIN(NetTrace, ConnectionUpdatedEvent, NoSync|Important)
+UE_TRACE_EVENT_BEGIN(NetTrace, ConnectionUpdatedEvent)
 	UE_TRACE_EVENT_FIELD(uint16, ConnectionId)
 	UE_TRACE_EVENT_FIELD(uint8, GameInstanceId)
 	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, Name)
@@ -63,7 +71,7 @@ UE_TRACE_EVENT_BEGIN(NetTrace, ConnectionUpdatedEvent, NoSync|Important)
 UE_TRACE_EVENT_END()
 
 // Add close reason?
-UE_TRACE_EVENT_BEGIN(NetTrace, ConnectionClosedEvent, NoSync|Important)
+UE_TRACE_EVENT_BEGIN(NetTrace, ConnectionClosedEvent)
 	UE_TRACE_EVENT_FIELD(uint16, ConnectionId)
 	UE_TRACE_EVENT_FIELD(uint8, GameInstanceId)
 UE_TRACE_EVENT_END()
@@ -71,7 +79,7 @@ UE_TRACE_EVENT_END()
 // StatsCounterEvent
 UE_TRACE_EVENT_BEGIN(NetTrace, PacketStatsCounterEvent)
 	UE_TRACE_EVENT_FIELD(uint32, StatsValue)
-	UE_TRACE_EVENT_FIELD(uint16, NameId)
+	UE_TRACE_EVENT_FIELD(uint32, NameId)
 	UE_TRACE_EVENT_FIELD(uint16, ConnectionId)
 	UE_TRACE_EVENT_FIELD(uint8, GameInstanceId)
 UE_TRACE_EVENT_END()
@@ -79,19 +87,19 @@ UE_TRACE_EVENT_END()
 UE_TRACE_EVENT_BEGIN(NetTrace, FrameStatsCounterEvent)
 	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
 	UE_TRACE_EVENT_FIELD(uint32, StatsValue)
-	UE_TRACE_EVENT_FIELD(uint16, NameId)
+	UE_TRACE_EVENT_FIELD(uint32, NameId)
 	UE_TRACE_EVENT_FIELD(uint8, GameInstanceId)
 UE_TRACE_EVENT_END()
 
 // Provides additional information about game instance
-UE_TRACE_EVENT_BEGIN(NetTrace, InstanceUpdatedEvent, NoSync|Important)
+UE_TRACE_EVENT_BEGIN(NetTrace, InstanceUpdatedEvent)
 	UE_TRACE_EVENT_FIELD(uint8, GameInstanceId)
 	UE_TRACE_EVENT_FIELD(bool, bIsServer)
 	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, Name)
 UE_TRACE_EVENT_END()
 
 // rename 
-UE_TRACE_EVENT_BEGIN(NetTrace, InstanceDestroyedEvent, NoSync|Important)
+UE_TRACE_EVENT_BEGIN(NetTrace, InstanceDestroyedEvent)
 	UE_TRACE_EVENT_FIELD(uint8, GameInstanceId)
 UE_TRACE_EVENT_END()
 
@@ -121,6 +129,31 @@ UE_TRACE_EVENT_BEGIN(NetTrace, PacketDroppedEvent)
 	UE_TRACE_EVENT_FIELD(uint8, PacketType)
 UE_TRACE_EVENT_END()
 
+UE_TRACE_EVENT_BEGIN(NetTrace, ObjectPolledEvent)
+	UE_TRACE_EVENT_FIELD(uint64, ObjectId)
+	UE_TRACE_EVENT_FIELD(uint64, Cycles)
+	UE_TRACE_EVENT_FIELD(bool, bIsWaste)
+	UE_TRACE_EVENT_FIELD(uint8, GameInstanceId)
+UE_TRACE_EVENT_END()
+
+UE_TRACE_EVENT_BEGIN(NetTrace, ObjectQuantizedEvent)
+	UE_TRACE_EVENT_FIELD(uint64, ObjectId)
+	UE_TRACE_EVENT_FIELD(uint64, Cycles)
+	UE_TRACE_EVENT_FIELD(uint8, GameInstanceId)
+UE_TRACE_EVENT_END()
+
+UE_TRACE_EVENT_BEGIN(NetTrace, ObjectWrittenEvent)
+	UE_TRACE_EVENT_FIELD(uint64, ObjectId)
+	UE_TRACE_EVENT_FIELD(uint64, Cycles)
+	UE_TRACE_EVENT_FIELD(uint8, GameInstanceId)
+UE_TRACE_EVENT_END()
+
+UE_TRACE_EVENT_BEGIN(NetTrace, SubObjectEvent)
+	UE_TRACE_EVENT_FIELD(uint64, ParentObjectId)
+	UE_TRACE_EVENT_FIELD(uint64, SubObjectId)
+	UE_TRACE_EVENT_FIELD(uint8, GameInstanceId)
+UE_TRACE_EVENT_END()
+
 void FNetTraceReporter::ReportInitEvent(uint32 NetTraceVersion)
 {
 	UE_TRACE_LOG(NetTrace, InitEvent, NetChannel)
@@ -131,11 +164,10 @@ void FNetTraceReporter::ReportInitEvent(uint32 NetTraceVersion)
 
 void FNetTraceReporter::ReportInstanceUpdated(uint32 GameInstanceId, bool bIsServer, const TCHAR* Name)
 {
-	int32 NameLen = FCString::Strlen(Name);
-	UE_TRACE_LOG(NetTrace, InstanceUpdatedEvent, NetChannel, NameLen * sizeof(TCHAR))
+	UE_TRACE_LOG(NetTrace, InstanceUpdatedEvent, NetChannel)
 		<< InstanceUpdatedEvent.GameInstanceId((uint8)GameInstanceId)
 		<< InstanceUpdatedEvent.bIsServer(bIsServer)
-		<< InstanceUpdatedEvent.Name(Name, NameLen);
+		<< InstanceUpdatedEvent.Name(Name);
 }
 
 void FNetTraceReporter::ReportInstanceDestroyed(uint32 GameInstanceId)
@@ -144,11 +176,11 @@ void FNetTraceReporter::ReportInstanceDestroyed(uint32 GameInstanceId)
 		<< InstanceDestroyedEvent.GameInstanceId((uint8)GameInstanceId);
 }
 
-void FNetTraceReporter::ReportAnsiName(UE::Net::FNetDebugNameId NameId, uint32 NameLen, const char* Name)
+void FNetTraceReporter::ReportAnsiName(UE::Net::FNetDebugNameId NameId, uint32 NameSize, const char* Name)
 {
-	UE_TRACE_LOG(NetTrace, NameEvent, NetChannel, NameLen)
+	UE_TRACE_LOG(NetTrace, NameEvent, NetChannel)
 		<< NameEvent.NameId(NameId)
-		<< NameEvent.Name(Name, NameLen);
+		<< NameEvent.Name(Name, NameSize);
 }
 
 void FNetTraceReporter::ReportPacketDropped(const FNetTracePacketInfo& PacketInfo)
@@ -304,13 +336,11 @@ void FNetTraceReporter::ReportConnectionStateUpdated(uint32 GameInstanceId, uint
 
 void FNetTraceReporter::ReportConnectionUpdated(uint32 GameInstanceId, uint32 ConnectionId, const TCHAR* AddressString, const TCHAR* OwningActor)
 {
-	int32 AddressLen = FCString::Strlen(AddressString);
-	int32 OwningActorLen = FCString::Strlen(OwningActor);
-	UE_TRACE_LOG(NetTrace, ConnectionUpdatedEvent, NetChannel, (AddressLen + OwningActorLen) * sizeof(TCHAR))
+	UE_TRACE_LOG(NetTrace, ConnectionUpdatedEvent, NetChannel)
 		<< ConnectionUpdatedEvent.GameInstanceId((uint8)GameInstanceId)
 		<< ConnectionUpdatedEvent.ConnectionId((uint16)ConnectionId)
-		<< ConnectionUpdatedEvent.Name(OwningActor, OwningActorLen)
-		<< ConnectionUpdatedEvent.Address(AddressString, AddressLen);
+		<< ConnectionUpdatedEvent.Name(OwningActor)
+		<< ConnectionUpdatedEvent.Address(AddressString);
 }
 
 void FNetTraceReporter::ReportConnectionClosed(uint32 GameInstanceId, uint32 ConnectionId)
@@ -348,11 +378,54 @@ void FNetTraceReporter::ReportObjectCreated(uint32 GameInstanceId, uint64 NetObj
 		<< ObjectCreatedEvent.GameInstanceId((uint8)GameInstanceId);
 }
 
+void FNetTraceReporter::ReportObjectExists(uint32 GameInstanceId, uint64 NetObjectId, UE::Net::FNetDebugNameId NameId, uint64 TypeIdentifier, uint32 OwnerId)
+{
+	UE_TRACE_LOG(NetTrace, ObjectExistsEvent, NetChannel)
+		<< ObjectExistsEvent.TypeId(TypeIdentifier)
+		<< ObjectExistsEvent.ObjectId(NetObjectId)
+		<< ObjectExistsEvent.OwnerId(OwnerId)
+		<< ObjectExistsEvent.NameId(NameId)
+		<< ObjectExistsEvent.GameInstanceId((uint8)GameInstanceId);
+}
+
 void FNetTraceReporter::ReportObjectDestroyed(uint32 GameInstanceId, uint64 NetObjectId)
 {
 	UE_TRACE_LOG(NetTrace, ObjectDestroyedEvent, NetChannel)
 		<< ObjectDestroyedEvent.ObjectId(NetObjectId)
 		<< ObjectDestroyedEvent.GameInstanceId((uint8)GameInstanceId);
+}
+
+void FNetTraceReporter::ReportObjectPolled(uint32 GameInstanceId, uint64 NetObjectId, uint64 Cycles, bool bIsWaste)
+{
+	UE_TRACE_LOG(NetTrace, ObjectPolledEvent, NetChannel)
+		<< ObjectPolledEvent.ObjectId(NetObjectId)
+		<< ObjectPolledEvent.Cycles(Cycles)
+		<< ObjectPolledEvent.bIsWaste(bIsWaste)
+		<< ObjectPolledEvent.GameInstanceId((uint8)GameInstanceId);
+}
+
+void FNetTraceReporter::ReportObjectQuantized(uint32 GameInstanceId, uint64 NetObjectId, uint64 Cycles)
+{
+	UE_TRACE_LOG(NetTrace, ObjectQuantizedEvent, NetChannel)
+		<< ObjectQuantizedEvent.ObjectId(NetObjectId)
+		<< ObjectQuantizedEvent.Cycles(Cycles)
+		<< ObjectQuantizedEvent.GameInstanceId((uint8)GameInstanceId);
+}
+
+void FNetTraceReporter::ReportObjectWritten(uint32 GameInstanceId, uint64 NetObjectId, uint64 Cycles)
+{
+	UE_TRACE_LOG(NetTrace, ObjectWrittenEvent, NetChannel)
+		<< ObjectWrittenEvent.ObjectId(NetObjectId)
+		<< ObjectWrittenEvent.Cycles(Cycles)
+		<< ObjectWrittenEvent.GameInstanceId((uint8)GameInstanceId);
+}
+
+void FNetTraceReporter::ReportSubObject(uint32 GameInstanceId, uint64 ParentObjectId, uint64 SubObjectId)
+{
+	UE_TRACE_LOG(NetTrace, SubObjectEvent, NetChannel)
+		<< SubObjectEvent.ParentObjectId(ParentObjectId)
+		<< SubObjectEvent.SubObjectId(SubObjectId)
+		<< SubObjectEvent.GameInstanceId((uint8)GameInstanceId);
 }
 
 #endif

@@ -24,7 +24,9 @@ public class SlateReflector : ModuleRules
 				"AssetRegistry",
                 "MessageLog",
 				"ToolWidgets",
-				"DesktopPlatform"
+				"DesktopPlatform",
+				"ImageCore",
+				"ImageWrapper"
             }
 		);
 
@@ -94,7 +96,7 @@ public class SlateReflector : ModuleRules
 			PrecompileForTargets = PrecompileTargetsType.Any;
 		}
 
-		UnsafeTypeCastWarningLevel = WarningLevel.Error;
+		CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Error;
 
 		bDisableAutoRTFMInstrumentation = true;
 	}

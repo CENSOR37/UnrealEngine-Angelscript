@@ -33,6 +33,9 @@ namespace UE::Audio::Insights
 		static const FText PreviewDeviceDisplayName = LOCTEXT("AudioDashboard_PreviewDevice", "[Preview Audio]");
 		static const FText DashboardWorldSelectDescription = LOCTEXT("AudioDashboard_SelectWorldDescription", "Select world(s) to monitor (worlds may share audio output).");
 
+		static const FText OnlyTraceAudioChannelsName = LOCTEXT("AudioDashboard_OnlyTraceAudioChannelsDisplayName", "Only trace audio channels during PIE:");
+		static const FText OnlyTraceAudioChannelsDescription = LOCTEXT("AudioDashboard_OnlyTraceAudioChannelsDescription", "Disable all non-command line trace channels apart from Audio, Audio Mixer and CPU during PIE. This will reduce the file sizes of trace sessions while using Audio Insights.");
+
 		FText GetDebugNameFromDeviceId(::Audio::FDeviceId InDeviceId)
 		{
 			FString WorldName;
@@ -62,46 +65,7 @@ namespace UE::Audio::Insights
 	{
 		if (InDeviceId != INDEX_NONE)
 		{
-			if (bStartWithPIE)
-			{
-				const IAudioInsightsTraceModule& TraceModule = FAudioInsightsEditorModule::GetChecked().GetTraceModule();
-				TraceModule.StartTraceAnalysis();
-
-				const TObjectPtr<const UAudioInsightsEditorSettings> AudioInsightsEditorSettings = GetDefault<UAudioInsightsEditorSettings>();
-
-				// We don't want to set ActiveDeviceId if bWorldFilterDefaultsToFirstClient is true and more than 2 PIE clients are running
-				if (AudioInsightsEditorSettings == nullptr ||
-					(AudioInsightsEditorSettings && !AudioInsightsEditorSettings->bWorldFilterDefaultsToFirstClient) ||
-					AudioDeviceIds.Num() < 2)
-				{
-					ActiveDeviceId = InDeviceId;
-				}
-			}
-		}
-
-		RefreshDeviceSelector();
-	}
-
-	void FEditorDashboardFactory::OnPIEStarted(bool bSimulating)
-	{
-		if (bStartWithPIE)
-		{
-			const IAudioInsightsTraceModule& TraceModule = FAudioInsightsEditorModule::GetChecked().GetTraceModule();
-			TraceModule.StartTraceAnalysis();
-		}
-	}
-
-	void FEditorDashboardFactory::OnPostPIEStarted(bool bSimulating)
-	{
-		OnActiveAudioDeviceChanged.Broadcast();
-	}
-
-	void FEditorDashboardFactory::OnPIEStopped(bool bSimulating)
-	{
-		if (bStopWithPIE)
-		{
-			const IAudioInsightsTraceModule& TraceModule = FAudioInsightsEditorModule::GetChecked().GetTraceModule();
-			TraceModule.StopTraceAnalysis();
+			StartTraceAnalysis(InWorld, InDeviceId);
 		}
 
 		RefreshDeviceSelector();
@@ -110,6 +74,25 @@ namespace UE::Audio::Insights
 	void FEditorDashboardFactory::OnWorldUnregisteredFromAudioDevice(const UWorld* InWorld, ::Audio::FDeviceId InDeviceId)
 	{
 		RefreshDeviceSelector();
+	}
+
+	void FEditorDashboardFactory::OnPIEStarted(bool bSimulating)
+	{
+		IAudioInsightsTraceModule& TraceModule = FAudioInsightsEditorModule::GetChecked().GetTraceModule();
+		TraceModule.StartTraceAnalysis(bOnlyTraceAudioChannels);
+	}
+
+	void FEditorDashboardFactory::OnPIEStopped(bool bSimulating)
+	{
+		IAudioInsightsTraceModule& TraceModule = FAudioInsightsEditorModule::GetChecked().GetTraceModule();
+		TraceModule.StopTraceAnalysis();
+
+		RefreshDeviceSelector();
+	}
+
+	void FEditorDashboardFactory::OnDeviceCreated(::Audio::FDeviceId InDeviceId)
+	{
+		OnActiveAudioDeviceChanged.Broadcast();
 	}
 
 	void FEditorDashboardFactory::OnDeviceDestroyed(::Audio::FDeviceId InDeviceId)
@@ -174,6 +157,12 @@ namespace UE::Audio::Insights
 			OnWorldUnregisteredFromAudioDeviceHandle.Reset();
 		}
 
+		if (OnDeviceCreatedHandle.IsValid())
+		{
+			FAudioDeviceManagerDelegates::OnAudioDeviceCreated.Remove(OnDeviceCreatedHandle);
+			OnDeviceCreatedHandle.Reset();
+		}
+
 		if (OnDeviceDestroyedHandle.IsValid())
 		{
 			FAudioDeviceManagerDelegates::OnAudioDeviceDestroyed.Remove(OnDeviceDestroyedHandle);
@@ -184,12 +173,6 @@ namespace UE::Audio::Insights
 		{
 			FEditorDelegates::PreBeginPIE.Remove(OnPIEStartedHandle);
 			OnPIEStartedHandle.Reset();
-		}
-
-		if (OnPostPIEStartedHandle.IsValid())
-		{
-			FEditorDelegates::PostPIEStarted.Remove(OnPostPIEStartedHandle);
-			OnPostPIEStartedHandle.Reset();
 		}
 
 		if (OnPIEStoppedHandle.IsValid())
@@ -226,6 +209,12 @@ namespace UE::Audio::Insights
 		RegisterTabSpawners();
 		RefreshDeviceSelector();
 
+		if (FAudioDeviceManager* DeviceManager = FAudioDeviceManager::Get();
+			DeviceManager && GEditor && GEditor->PlayWorld)
+		{
+			StartTraceAnalysis(GEditor->PlayWorld, DeviceManager->GetActiveAudioDevice()->DeviceID);
+		}
+
 		const TSharedRef<FTabManager::FLayout> TabLayout = LoadLayoutFromConfig();
 
 		const TSharedRef<SWidget> TabContent = SNew(SVerticalBox)
@@ -247,16 +236,33 @@ namespace UE::Audio::Insights
 			]
 			+ SVerticalBox::Slot()
 			[
-				DashboardTabManager->RestoreFrom(TabLayout, TSharedPtr<SWindow>()).ToSharedRef()
+				DashboardTabManager->RestoreFrom(TabLayout, Args.GetOwnerWindow()).ToSharedRef()
 			];
 
 		DockTab->SetContent(TabContent);
 
 		DockTab->SetOnTabClosed(SDockTab::FOnTabClosedCallback::CreateLambda([this](TSharedRef<SDockTab> TabClosed)
 		{
+			// If we are still in PIE, make sure we stop tracing for Audio Insights
+			if (FAudioDeviceManager* DeviceManager = FAudioDeviceManager::Get();
+				DeviceManager && GEditor && GEditor->PlayWorld)
+			{
+				IAudioInsightsTraceModule& TraceModule = FAudioInsightsEditorModule::GetChecked().GetTraceModule();
+				TraceModule.StopTraceAnalysis();
+			}
+
 			ResetDelegates();
 			UnregisterTabSpawners();
 			SaveLayoutToConfig();
+
+			for (const auto& KVP : DashboardViewFactories)
+			{
+				if (TSharedPtr<SDockTab> DashboardTab = DashboardTabManager->FindExistingLiveTab(KVP.Key))
+				{
+					// Explicitly close each dashboard tab. This will give a chance for it to close any undocked sub-managed tabs of its own:
+					DashboardTab->RequestCloseTab();
+				}
+			}
 
 			DashboardTabManager->CloseAllAreas();
 
@@ -320,8 +326,7 @@ namespace UE::Audio::Insights
 										InvokedOutputMeterTab.IsValid() && DashboardViewFactories[FactoryName].IsValid())
 									{
 										if (const EDefaultDashboardTabStack DefaultTabStack = DashboardViewFactories[FactoryName]->GetDefaultTabStack();
-											DefaultTabStack == EDefaultDashboardTabStack::AudioMeter ||
-											DefaultTabStack == EDefaultDashboardTabStack::Oscilloscope)
+											DefaultTabStack == EDefaultDashboardTabStack::AudioAnalyzerRack)
 										{
 											InvokedOutputMeterTab->SetParentDockTabStackTabWellHidden(true);
 										}
@@ -358,6 +363,26 @@ namespace UE::Audio::Insights
 					{
 						if (DashboardTabManager)
 						{
+							for (const auto& KVP : DashboardViewFactories)
+							{
+								// Try and get the dashboard tab:
+								TSharedPtr<SDockTab> DashboardTab = DashboardTabManager->FindExistingLiveTab(KVP.Key);
+								if (!DashboardTab.IsValid())
+								{
+									DashboardTab = DashboardTabManager->TryInvokeTab(KVP.Key);
+								}
+
+								if (DashboardTab.IsValid())
+								{
+									if (TSharedPtr<FTabManager> SubTabManager = FGlobalTabmanager::Get()->GetTabManagerForMajorTab(DashboardTab))
+									{
+										// There is a sub tab manager for this dashbaord tab; clear its persisted areas:
+										SubTabManager->CloseAllAreas();
+										SubTabManager->SavePersistentLayout();
+									}
+								}
+							}
+
 							if (TSharedPtr<SDockTab> OwnerTab = DashboardTabManager->GetOwnerTab())
 							{
 								// Wipe all the persisted areas and close tab
@@ -418,7 +443,7 @@ namespace UE::Audio::Insights
 				.Padding(2.0f, 0.0f)
 				[
 					SNew(STextBlock)
-					.Text(LOCTEXT("StartOnPIE_DisplayName", "Start with PIE:"))
+					.Text(OnlyTraceAudioChannelsName)
 					.Font(IPropertyTypeCustomizationUtils::GetRegularFont())
 				]
 				+ SHorizontalBox::Slot()
@@ -428,28 +453,15 @@ namespace UE::Audio::Insights
 				.Padding(2.0f, 0.0f)
 				[
 					SNew(SCheckBox)
-					.IsChecked_Lambda([this]() { return bStartWithPIE ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
-					.OnCheckStateChanged_Lambda([this](ECheckBoxState NewState) { bStartWithPIE = NewState == ECheckBoxState::Checked; })
-				]
-				+ SHorizontalBox::Slot()
-				.HAlign(HAlign_Right)
-				.VAlign(VAlign_Center)
-				.AutoWidth()
-				.Padding(2.0f, 0.0f)
-				[
-					SNew(STextBlock)
-					.Text(LOCTEXT("StopOnPIE_DisplayName", "Stop with PIE:"))
-					.Font(IPropertyTypeCustomizationUtils::GetRegularFont())
-				]
-				+ SHorizontalBox::Slot()
-				.HAlign(HAlign_Left)
-				.VAlign(VAlign_Center)
-				.AutoWidth()
-				.Padding(2.0f, 0.0f)
-				[
-					SNew(SCheckBox)
-					.IsChecked_Lambda([this]() { return bStopWithPIE ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
-					.OnCheckStateChanged_Lambda([this](ECheckBoxState NewState) { bStopWithPIE = NewState == ECheckBoxState::Checked; })
+					.ToolTipText(OnlyTraceAudioChannelsDescription)
+					.IsChecked_Lambda([this]() { return bOnlyTraceAudioChannels ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
+					.OnCheckStateChanged_Lambda([this](ECheckBoxState NewState) 
+					{ 
+						bOnlyTraceAudioChannels = NewState == ECheckBoxState::Checked;
+
+						IAudioInsightsTraceModule& TraceModule = FAudioInsightsEditorModule::GetChecked().GetTraceModule();
+						TraceModule.OnOnlyTraceAudioChannelsStateChanged(bOnlyTraceAudioChannels);
+					})
 				]
 				+ SHorizontalBox::Slot()
 				.HAlign(HAlign_Right)
@@ -499,6 +511,25 @@ namespace UE::Audio::Insights
 			];
 	}
 
+	void FEditorDashboardFactory::StartTraceAnalysis(const TObjectPtr<const UWorld> InWorld, const ::Audio::FDeviceId InDeviceId)
+	{
+		if (InWorld && InWorld->IsGameWorld())
+		{
+			IAudioInsightsTraceModule& TraceModule = FAudioInsightsEditorModule::GetChecked().GetTraceModule();
+			TraceModule.StartTraceAnalysis(bOnlyTraceAudioChannels);
+
+			const TObjectPtr<const UAudioInsightsEditorSettings> AudioInsightsEditorSettings = GetDefault<UAudioInsightsEditorSettings>();
+
+			// We don't want to set ActiveDeviceId if bWorldFilterDefaultsToFirstClient is true and more than 2 PIE clients are running
+			if (AudioInsightsEditorSettings == nullptr ||
+				(AudioInsightsEditorSettings && !AudioInsightsEditorSettings->bWorldFilterDefaultsToFirstClient) ||
+				AudioDeviceIds.Num() < 2)
+			{
+				ActiveDeviceId = InDeviceId;
+			}
+		}
+	}
+
 	void FEditorDashboardFactory::InitDelegates()
 	{
 		if (!OnWorldRegisteredToAudioDeviceHandle.IsValid())
@@ -511,6 +542,11 @@ namespace UE::Audio::Insights
 			OnWorldUnregisteredFromAudioDeviceHandle = FAudioDeviceWorldDelegates::OnWorldUnregisteredWithAudioDevice.AddSP(this, &FEditorDashboardFactory::OnWorldUnregisteredFromAudioDevice);
 		}
 
+		if (!OnDeviceCreatedHandle.IsValid())
+		{
+			OnDeviceCreatedHandle = FAudioDeviceManagerDelegates::OnAudioDeviceCreated.AddSP(this, &FEditorDashboardFactory::OnDeviceCreated);
+		}
+
 		if (!OnDeviceDestroyedHandle.IsValid())
 		{
 			OnDeviceDestroyedHandle = FAudioDeviceManagerDelegates::OnAudioDeviceDestroyed.AddSP(this, &FEditorDashboardFactory::OnDeviceDestroyed);
@@ -519,11 +555,6 @@ namespace UE::Audio::Insights
 		if (!OnPIEStartedHandle.IsValid())
 		{
 			OnPIEStartedHandle = FEditorDelegates::PreBeginPIE.AddSP(this, &FEditorDashboardFactory::OnPIEStarted);
-		}
-
-		if (!OnPostPIEStartedHandle.IsValid())
-		{
-			OnPostPIEStartedHandle = FEditorDelegates::PostPIEStarted.AddSP(this, &FEditorDashboardFactory::OnPostPIEStarted);
 		}
 
 		if (!OnPIEStoppedHandle.IsValid())
@@ -540,8 +571,7 @@ namespace UE::Audio::Insights
 		TSharedRef<FTabManager::FStack> LogTabStack = FTabManager::NewStack();
 		TSharedRef<FTabManager::FStack> AnalysisTabStack = FTabManager::NewStack();
 		TSharedRef<FTabManager::FStack> AudioMetersTabStack = FTabManager::NewStack();
-		TSharedRef<FTabManager::FStack> AudioMeterTabStack = FTabManager::NewStack();
-		TSharedRef<FTabManager::FStack> OscilloscopeTabStack = FTabManager::NewStack();
+		TSharedRef<FTabManager::FStack> AudioAnalyzerRackTabStack = FTabManager::NewStack()->SetHideTabWell(true)->SetSizeCoefficient(0.15f);
 
 		for (const auto& KVP : DashboardViewFactories)
 		{
@@ -575,15 +605,9 @@ namespace UE::Audio::Insights
 				}
 				break;
 
-				case EDefaultDashboardTabStack::AudioMeter:
+				case EDefaultDashboardTabStack::AudioAnalyzerRack:
 				{
-					AudioMeterTabStack->AddTab(FactoryName, ETabState::OpenedTab);
-				}
-				break;
-
-				case EDefaultDashboardTabStack::Oscilloscope:
-				{
-					OscilloscopeTabStack->AddTab(FactoryName, ETabState::OpenedTab);
+					AudioAnalyzerRackTabStack->AddTab(FactoryName, ETabState::OpenedTab);
 				}
 				break;
 
@@ -592,9 +616,9 @@ namespace UE::Audio::Insights
 			}
 		}
 
-		AnalysisTabStack->SetForegroundTab(FName("MixerSources"));
+		AnalysisTabStack->SetForegroundTab(FName("Sounds"));
 
-		return FTabManager::NewLayout("AudioDashboard_Editor_Layout_v1")
+		return FTabManager::NewLayout("AudioDashboard_Editor_Layout_v2")
 		->AddArea
 		(
 			FTabManager::NewPrimaryArea()
@@ -650,23 +674,7 @@ namespace UE::Audio::Insights
 				// Right column
 				->Split
 				(
-					// Top
-					FTabManager::NewSplitter()
-					->SetOrientation(Orient_Vertical)
-					->SetSizeCoefficient(0.15f) // Column width
-					->Split
-					(
-						AudioMeterTabStack
-						->SetSizeCoefficient(0.7f)
-						->SetHideTabWell(true)
-					)
-					// Bottom
-					->Split
-					(
-						OscilloscopeTabStack
-						->SetSizeCoefficient(0.3f)
-						->SetHideTabWell(true)
-					)
+					AudioAnalyzerRackTabStack
 				)
 			)
 		);
@@ -685,13 +693,14 @@ namespace UE::Audio::Insights
 
 			DashboardTabManager->RegisterTabSpawner(FactoryName, FOnSpawnTab::CreateLambda([this, Factory](const FSpawnTabArgs& Args)
 			{
-				TSharedPtr<SWidget> DashboardView = Factory->MakeWidget();
-				return SNew(SDockTab)
+				TSharedRef<SDockTab> DockTab = SNew(SDockTab)
 					.Clipping(EWidgetClipping::ClipToBounds)
-					.Label(Factory->GetDisplayName())
-					[
-						DashboardView->AsShared()
-					];
+					.Label(Factory->GetDisplayName());
+
+				TSharedRef<SWidget> DashboardView = Factory->MakeWidget(DockTab, Args);
+				DockTab->SetContent(DashboardView);
+
+				return DockTab;
 			}))
 			.SetDisplayName(Factory->GetDisplayName())
 			.SetGroup(DashboardWorkspace->AsShared())

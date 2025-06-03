@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "StaticCameraTests/AutomatedStaticCameraPerfTestBase.h"
 #include "TimerManager.h"
@@ -6,6 +6,7 @@
 #include "AutomatedPerfTesting.h"
 #include "Camera/CameraActor.h"
 #include "Misc/CommandLine.h"
+#include "ProfilingDebugging/CsvProfiler.h"
 
 UAutomatedStaticCameraPerfTestProjectSettings::UAutomatedStaticCameraPerfTestProjectSettings(const FObjectInitializer& Initializer)
 	: Super(Initializer)
@@ -13,7 +14,7 @@ UAutomatedStaticCameraPerfTestProjectSettings::UAutomatedStaticCameraPerfTestPro
 	, WarmUpTime(5.0)
 	, SoakTime(5.0)
 	, CooldownTime(1.0)
-	, CSVOutputMode(EAutomatedPerfTestCSVOutputMode::Separate)
+	, CSVOutputMode(EAutomatedPerfTestCSVOutputMode::Granular)
 {
 
 }
@@ -93,7 +94,37 @@ void UAutomatedStaticCameraPerfTestBase::RunTest()
 
 FString UAutomatedStaticCameraPerfTestBase::GetTestID()
 {
-	return Super::GetTestID() + "_StaticCamera_" + GetCurrentMap();
+	return Super::GetTestID() + "_StaticCamera";
+}
+
+FString UAutomatedStaticCameraPerfTestBase::GetCSVFilename()
+{
+	if (GetCurrentMap() != CurrentMapPath.GetAssetName())
+	{
+		UE_LOG(LogAutomatedPerfTest, Warning, TEXT("Current Map is not the expected path. Current: %s, Expected: %s"), *GetCurrentMap(), *CurrentMapPath.GetAssetName());
+	}
+	
+	return GetTestID() + "_" + GetCurrentMap();
+}
+
+bool UAutomatedStaticCameraPerfTestBase::TryStartCSVProfiler(FString CSVFileName)
+{
+#if CSV_PROFILER
+	if(FCsvProfiler* const CsvProfiler = FCsvProfiler::Get())
+	{
+		if (GetCSVOutputMode() != EAutomatedPerfTestCSVOutputMode::Single)
+		{
+			CsvProfiler->SetMetadata(TEXT("MapName"), *CurrentMapName);
+		}
+		if (GetCSVOutputMode() == EAutomatedPerfTestCSVOutputMode::Granular)
+		{
+			CsvProfiler->SetMetadata(TEXT("CameraName"), *GetCurrentCameraRegionName());
+		}
+		return Super::TryStartCSVProfiler(CSVFileName);
+	}
+#endif
+	UE_LOG(LogAutomatedPerfTest, Warning, TEXT("CSVProfiler Start requested, but not available."))
+	return false;
 }
 
 void UAutomatedStaticCameraPerfTestBase::SetUpNextCamera()
@@ -293,7 +324,10 @@ void UAutomatedStaticCameraPerfTestBase::UnbindAllDelegates()
 {
 	Super::UnbindAllDelegates();
 	
-	GetWorld()->GetTimerManager().ClearAllTimersForObject(this);
+	if (UWorld* const World = GetWorld())
+	{
+		World->GetTimerManager().ClearAllTimersForObject(this);
+	}
 
 	CurrentCamera = nullptr;
 	CamerasToTest.Empty();

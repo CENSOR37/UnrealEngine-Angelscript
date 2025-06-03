@@ -9,6 +9,7 @@
 #include "TextureLODSettings.generated.h"
 
 class UTexture;
+enum class EVTProducerPriority : uint8;
 
 /** LOD settings for a single texture group. */
 USTRUCT()
@@ -48,6 +49,9 @@ struct FTextureLODGroup
 	UPROPERTY()
 	int32 LODBias_Smallest = -1;
 	
+	UPROPERTY()
+	int32 LODBias_VT = 0;
+
 	/** Number of mip-levels that can be streamed. -1 means all mips can stream.	*/
 	UPROPERTY()
 	int32 NumStreamedMips = -1;
@@ -93,6 +97,7 @@ struct FTextureLODGroup
 	UPROPERTY()
 	uint8 DuplicateNonOptionalMips : 1 = false;
 	
+	/** If true textures with CookPlatformTilingSettings set to TCPTS_FromTextureGroup will not be tiled during cook. They will be tiled when uploaded to the GPU if necessary */
 	UPROPERTY()
 	uint8 CookPlatformTilingDisabled : 1 = false;
 
@@ -111,8 +116,8 @@ struct FTextureLODGroup
 	UPROPERTY()
 	int32 VirtualTextureTileSizeBias = 0;
 
-
-	/** If true textures with CookPlatformTilingSettings set to TCPTS_FromTextureGroup will not be tiled during cook. They will be tiled when uploaded to the GPU if necessary */
+	UPROPERTY()
+	EVTProducerPriority VirtualTextureStreamingPriority;
 
 	/** Allows us to override max anisotropy. If unspecified, uses r.MaxAnisotropy */
 	UPROPERTY()
@@ -231,4 +236,17 @@ public:
 	/** Array of LOD settings with entries per group. */
 	UPROPERTY(EditAnywhere, config, Category="Texture LOD Settings")
 	TArray<FTextureLODGroup> TextureLODGroups;
+
+#if ALLOW_OTHER_PLATFORM_CONFIG
+public:
+	ENGINE_API void SetPreviewTextureGroupRedirect(UTextureLODSettings* InPreviewTextureGroupRedirect);
+
+	UTextureLODSettings* GetPreviewTextureGroupRedirect() const
+	{
+		return PreviewTextureGroupRedirect;
+	}
+
+private:
+	UTextureLODSettings* PreviewTextureGroupRedirect;
+#endif
 };

@@ -54,7 +54,7 @@ public:
 	FScopedTimeToLog(FString, class FOutputDevice* output = nullptr) {};
 };
 #endif
-#include "../../Core/Public/Containers/LockFreeList.h"
+#include "Containers/LockFreeList.h"
 
 #if PLATFORM_ANDROID && USE_ANDROID_FILE
 // TODO:
@@ -307,7 +307,8 @@ public:
 
 		if (UE::Vulkan::CanMemoryMapChunkedPSOCache())
 		{
-			MappedCacheFile = TUniquePtr<IMappedFileHandle>(FPlatformFileManager::Get().GetPlatformFile().OpenMapped(*FullCachePath));
+			FOpenMappedResult Result = FPlatformFileManager::Get().GetPlatformFile().OpenMappedEx(*FullCachePath);
+			MappedCacheFile = Result.HasError() ? nullptr : Result.StealValue();
 			UpdateMapping(LastValidOffset);
 		}
 
@@ -349,7 +350,7 @@ public:
 		}
 		else
 		{
-			UE_LOG(LogVulkanRHI, Log, TEXT("FVulkanChunkedPipelineCacheManager: deleted oversized cache (%d, %d)"), Stats.FileSize , (UE::Vulkan::GMaxTotalCacheSizeMb * 1024 * 1024));
+			UE_LOG(LogVulkanRHI, Log, TEXT("FVulkanChunkedPipelineCacheManager: deleted oversized cache (%" INT64_FMT ", %d)"), Stats.FileSize , (UE::Vulkan::GMaxTotalCacheSizeMb * 1024 * 1024));
 		}
 
 		// prepare the output handle.
@@ -364,7 +365,8 @@ public:
 
 		if (UE::Vulkan::CanMemoryMapChunkedPSOCache() && !MappedCacheFile.IsValid())
 		{
-			MappedCacheFile = TUniquePtr<IMappedFileHandle>(FPlatformFileManager::Get().GetPlatformFile().OpenMapped(*FullCachePath));
+			FOpenMappedResult Result = FPlatformFileManager::Get().GetPlatformFile().OpenMappedEx(*FullCachePath);
+			MappedCacheFile = Result.HasError() ? nullptr : Result.StealValue();
 		}
 
 		return bWriteSuccess;
@@ -617,7 +619,7 @@ public:
 	{
 		FRWScopeLock PipelineLock(PipelineCacheObjLock, SLT_ReadOnly);
 		FRWScopeLock Lock(CacheStateLock, SLT_ReadOnly); // take the cache readlock, 
-		UE_LOG(LogVulkanRHI, Log, TEXT("FVulkanChunkedPipelineCacheManager: %s Cache name %s num PSOs %d (%d unique), cache size %d, last used %d, resident %d, state %d"), *LogInfo, *BinaryCacheFileInfo.Filename, TotalNumPSOs.Load(EMemoryOrder::Relaxed), TotalNumUniquePSOs.Load(EMemoryOrder::Relaxed), CacheSize, LastUsedFrame.load(), CacheState != ECacheState::FinalizedEvicted, (int)CacheState);
+		UE_LOG(LogVulkanRHI, Log, TEXT("FVulkanChunkedPipelineCacheManager: %s Cache name %s num PSOs %d (%d unique), cache size %d, last used %llu, resident %d, state %d"), *LogInfo, *BinaryCacheFileInfo.Filename, TotalNumPSOs.Load(EMemoryOrder::Relaxed), TotalNumUniquePSOs.Load(EMemoryOrder::Relaxed), CacheSize, LastUsedFrame.load(), CacheState != ECacheState::FinalizedEvicted, (int)CacheState);
 	}
 
 	bool CanBeEvicted() const
@@ -1163,9 +1165,9 @@ private:
 
 		// unload oldest
 		FVulkanPipelineCacheChunkLRUNode* CurrentNode = CacheChunkLRU.GetTail();
-		for (int32 UnloadCount = 0; CurrentNode && UnloadCount < MaxToUnloadPerTick && CurrentResidentSize > TargetResidentCacheSizeBytes; UnloadCount++)
+		for (int32 UnloadCount = 0; CurrentNode && UnloadCount < MaxToUnloadPerTick && CurrentResidentSize > TargetResidentCacheSizeBytes;)
 		{
-			FVulkanPipelineCacheChunkLRUNode* NextNode = CurrentNode->GetNextNode();
+			FVulkanPipelineCacheChunkLRUNode* NextNode = CurrentNode->GetPrevNode();
 
 			UE::Vulkan::FPipelineCacheChunkKey ChunkKey = CurrentNode->GetValue();
 			FVulkanPipelineCacheChunk* FoundCacheChunk = CacheChunksMap.FindChecked(ChunkKey).Get();

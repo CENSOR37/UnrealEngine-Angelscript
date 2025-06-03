@@ -16,7 +16,14 @@
 #include "LODSyncInterface.h"
 #include "BoneContainer.h"
 #include "ClothingSystemRuntimeTypes.h"
-#include "Animation/SkinWeightProfile.h"
+#include "StateStream/SkinnedMeshStateStreamHandle.h"
+#include "Async/RecursiveMutex.h"
+#include "Misc/ScopeLock.h"
+
+#if WITH_EDITORONLY_DATA
+#include "Animation/MeshDeformerGeometryReadback.h"
+#endif // WITH_EDITORONLY_DATA
+
 #include "SkinnedMeshComponent.generated.h"
 
 enum class ESkinCacheUsage : uint8;
@@ -24,6 +31,7 @@ enum class EPreviousBoneTransformUpdateMode;
 class FPrimitiveSceneProxy;
 class FColorVertexBuffer;
 class FSkinWeightVertexBuffer;
+class FSkeletalMeshObject;
 class FSkeletalMeshRenderData;
 class FSkeletalMeshLODRenderData;
 struct FSkelMeshRenderSection;
@@ -36,6 +44,7 @@ class USkinnedAsset;
 struct FExternalMorphSet;
 struct FExternalMorphWeightData;
 struct FSkinWeightProfileStack;
+struct FMeshDescription;
 
 namespace Nanite
 {
@@ -245,7 +254,7 @@ using FExternalMorphSets = TMap<int32, TSharedPtr<FExternalMorphSet>>;
  * @see USkeletalMeshComponent
 */
 UCLASS(hidecategories=Object, config=Engine, editinlinenew, abstract, MinimalAPI)
-class USkinnedMeshComponent : public UMeshComponent, public ILODSyncInterface
+class USkinnedMeshComponent : public UMeshComponent, public ILODSyncInterface, public IClothSimulationDataProvider
 {
 	GENERATED_UCLASS_BODY()
 
@@ -295,7 +304,7 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Deformer", meta = (InlineEditConditionToggle))
 	bool bSetMeshDeformer = false;
 
-	/** The mesh deformer to use. If no mesh deformer is set from here or the SkeletalMesh, then we fall back to the fixed function deformation, unless AlwaysUseMeshDeformer is turned on. */
+	/** The mesh deformer to use. Set to None to disable the deformer on the SkeletalMesh. If no deformer is set from here or the SkeletalMesh, we fall back to the fixed function deformation, unless AlwaysUseMeshDeformer is on. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Deformer", meta = (editcondition = "bSetMeshDeformer"))
 	TObjectPtr<UMeshDeformer> MeshDeformer;
 
@@ -322,14 +331,19 @@ protected:
 	/** Object containing state for the bound MeshDeformer. */
 	UPROPERTY(Transient)
 	FMeshDeformerInstanceSet MeshDeformerInstances;
+public:
+	const FMeshDeformerInstanceSet& GetMeshDeformerInstances() const { return MeshDeformerInstances; }
 
+	TObjectPtr<UMeshDeformer> GetComponentMeshDeformer() const { return MeshDeformer; }
 private:
 	/** Initializes the MeshDeformerInstances property */
 	void CreateMeshDeformerInstances(const FMeshDeformerSet& DeformerSet);
+	/** Release resource contents of MeshDeformerInstances */
+	void ReleaseMeshDeformerInstances();
 
 public:
 	UFUNCTION(BlueprintPure, Category = "Components|SkinnedMesh")
-	UMeshDeformerInstance* GetMeshDeformerInstance() const;
+	ENGINE_API UMeshDeformerInstance* GetMeshDeformerInstance() const;
 
 	/** 
 	 * Gets the MeshDeformer for the given LOD.
@@ -341,8 +355,21 @@ public:
 	ENGINE_API UMeshDeformerInstance* GetMeshDeformerInstanceForLOD(int32 LODIndex) const;
 
 	/** Max LOD at which to update or apply the MeshDeformer. */
-	ENGINE_API int32 GetMeshDeformerMaxLOD() const;
+	ENGINE_API virtual int32 GetMeshDeformerMaxLOD() const;
 
+#if WITH_EDITORONLY_DATA
+private:
+	TArray<TUniquePtr<FMeshDeformerGeometryReadbackRequest>> GeometryReadbackRequests;
+public:
+	/**
+	 * Readback the render geometry async, a FMeshDescription will be generated on a background thread for additional operation
+	 * Note: currently it only supports mesh deformed by a MeshDeformer
+	 */
+	ENGINE_API bool RequestReadbackRenderGeometry(TUniquePtr<FMeshDeformerGeometryReadbackRequest> InRequest);
+#endif // WITH_EDITORONLY_DATA
+	
+public:
+	
 	/** const getters for previous transform idea */
 	const TArray<uint8>& GetPreviousBoneVisibilityStates() const
 	{
@@ -392,6 +419,10 @@ private:
 
 	/** Temporary array of of component-space bone matrices, update each frame and used for rendering the mesh. */
 	TArray<FTransform> ComponentSpaceTransformsArray[2];
+
+#if WITH_STATE_STREAM_ACTOR
+	FSkinnedMeshHandle MeshHandle;
+#endif
 
 protected:
 	/** Array of bone visibilities (containing one of the values in EBoneVisibilityStatus for each bone).  A bone is only visible if it is *exactly* 1 (BVS_Visible) */
@@ -545,6 +576,14 @@ public:
 	 * Returns true if the component has valid Nanite render data.
 	 */
 	ENGINE_API virtual bool HasValidNaniteData() const;
+
+
+#if WITH_EDITOR
+	/**
+	 * Called by the asset compilers (FAnimBankCompilingManager / FSkinnedAssetCompilingManager) when done to allow render state to be created.
+	 */
+	virtual void PostAssetCompilation() {};
+#endif
 
 #if UE_ENABLE_DEBUG_DRAWING
 	/** Get whether to draw this mesh's debug skeleton */
@@ -702,6 +741,9 @@ protected:
 	/** Record of the tick rate we are using when externally controlled */
 	uint8 ExternalTickRate;
 
+	/** The highest streaming LOD index clamp among components with SyncAttachParentLOD enabled in the attachment tree */
+	uint8 MaxFirstLODIdxInAttachmentTree;
+
 protected:
 	/** used to cache previous bone transform or not */
 	uint8 bHasValidBoneTransform:1;
@@ -788,15 +830,16 @@ public:
 	/** 
 	 * Whether to use the capsule representation (when present) from a skeletal mesh's ShadowPhysicsAsset for direct shadowing from lights.
 	 * This type of shadowing is approximate but handles extremely wide area shadowing well.  The softness of the shadow depends on the light's LightSourceAngle / SourceRadius.
-	 * This flag will force bCastInsetShadow to be enabled.
+	 * This flag will force bCastInsetShadow to be enabled. This flag is only used if CastShadow is true and if FirstPersonPrimitiveType is not set to FirstPerson.
 	 */
-	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadOnly, Category=Lighting, meta=(EditCondition="CastShadow", DisplayName = "Capsule Direct Shadow"))
+	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadOnly, Category=Lighting, meta=(EditCondition="CastShadow && (FirstPersonPrimitiveType != EFirstPersonPrimitiveType::FirstPerson)", DisplayName = "Capsule Direct Shadow"))
 	uint8 bCastCapsuleDirectShadow:1;
 
 	/** 
 	 * Whether to use the capsule representation (when present) from a skeletal mesh's ShadowPhysicsAsset for shadowing indirect lighting (from lightmaps or skylight).
+	 * This flag is only used if CastShadow is true and if FirstPersonPrimitiveType is not set to FirstPerson.
 	 */
-	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadOnly, Category=Lighting, meta=(EditCondition="CastShadow", DisplayName = "Capsule Indirect Shadow"))
+	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadOnly, Category=Lighting, meta=(EditCondition="CastShadow && (FirstPersonPrimitiveType != EFirstPersonPrimitiveType::FirstPerson)", DisplayName = "Capsule Indirect Shadow"))
 	uint8 bCastCapsuleIndirectShadow:1;
 
 	/** Whether or not to CPU skin this component, requires render data refresh after changing */
@@ -840,6 +883,10 @@ public:
 	uint8 bIgnoreMasterPoseComponentLOD : 1;
 #endif // WITH_EDITORONLY_DATA
 
+	/** Enable dynamic sort mesh's triangles to remove ordering issue when rendered with a translucent material */
+	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadOnly, Category = Lighting, meta = (UIMin = "0", UIMax = "1", DisplayName = "Sort Triangles"))
+	uint8 bSortTriangles : 1;
+
 protected:
 	/** Are we using double buffered ComponentSpaceTransforms */
 	uint8 bDoubleBufferedComponentSpaceTransforms : 1;
@@ -881,6 +928,9 @@ protected:
 	UPROPERTY(Transient)
 	uint8 bFollowerShouldTickPose : 1;
 
+	/** Whether this component currently has any attachments that are driven by sockets */
+	uint8 bHasSocketAttachments : 1;
+
 #if UE_ENABLE_DEBUG_DRAWING
 private:
 	/** Whether to draw this mesh's debug skeleton (regardless of showflags) */
@@ -918,6 +968,9 @@ public:
 	/** Manually enable/disable animation evaluation rate limiting */
 	void EnableExternalEvaluationRateLimiting(bool bInEnable) { bExternalEvaluationRateLimited = bInEnable; }
 
+	/** Retrieve the mesh object currently assigned to this component */
+	const FSkeletalMeshObject* GetMeshObject() const { return MeshObject; }
+
 	/** 
 	 * Controls how dark the capsule indirect shadow can be.
 	 */
@@ -925,22 +978,22 @@ public:
 	float CapsuleIndirectShadowMinVisibility;
 
 	/** Object responsible for sending bone transforms, morph target state etc. to render thread. */
-	class FSkeletalMeshObject*	MeshObject;
+	FSkeletalMeshObject*	MeshObject;
 
 	/** Supports user-defined FSkeletalMeshObjects */
-	class FSkeletalMeshObject* (*MeshObjectFactory)(void* UserData, USkinnedMeshComponent* InMeshComponent, FSkeletalMeshRenderData* InSkelMeshRenderData, ERHIFeatureLevel::Type InFeatureLevel);
+	FSkeletalMeshObject* (*MeshObjectFactory)(void* UserData, USkinnedMeshComponent* InMeshComponent, FSkeletalMeshRenderData* InSkelMeshRenderData, ERHIFeatureLevel::Type InFeatureLevel);
 
 	/** Passed into MeshObjectFactory */
 	void* MeshObjectFactoryUserData;
 
 	/** Previous copy of MeshObject set during recreate of the render state */
-	class FSkeletalMeshObject* PreviousMeshObject;
+	FSkeletalMeshObject* PreviousMeshObject;
 
 	/** Gets the skeletal mesh resource used for rendering the component. */
 	ENGINE_API FSkeletalMeshRenderData* GetSkeletalMeshRenderData() const;
 
 	/** Override this function to pass on cloth simulation data (or any deformable using the cloth pipeline) to the skeletal renderer. */
-	ENGINE_API virtual void GetUpdateClothSimulationData_AnyThread(TMap<int32, FClothSimulData>& OutClothSimulData, FMatrix& OutLocalToWorld, float& OutClothBlendWeight);
+	ENGINE_API virtual void GetUpdateClothSimulationData_AnyThread(TMap<int32, FClothSimulData>& OutClothSimulData, FMatrix& OutLocalToWorld, float& OutClothBlendWeight) const override;
 
 	/** 
 	 * Override the Physics Asset of the mesh. It uses SkeletalMesh.PhysicsAsset, but if you'd like to override use this function
@@ -952,7 +1005,7 @@ public:
 	ENGINE_API virtual void SetPhysicsAsset(class UPhysicsAsset* NewPhysicsAsset, bool bForceReInit = false);
 
 	/** Get the number of LODs on this component */
-	UFUNCTION(BlueprintCallable, Category = "Components|SkinnedMesh")
+	UFUNCTION(BlueprintCallable, Category = "Components|SkinnedMesh", meta=(ScriptName="GetNumLods;GetNumLODs"))
 	ENGINE_API int32 GetNumLODs() const;
 
 	/**
@@ -1186,6 +1239,7 @@ public:
 #if WITH_EDITOR
 	ENGINE_API virtual bool CanEditChange(const FProperty* InProperty) const override;
 	ENGINE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	ENGINE_API virtual EDataValidationResult IsDataValid(class FDataValidationContext& Context) const override;
 #endif // WITH_EDITOR
 
 protected:
@@ -1213,6 +1267,8 @@ public:
 	ENGINE_API virtual bool HasAnySockets() const override;
 	ENGINE_API virtual void QuerySupportedSockets(TArray<FComponentSocketDescription>& OutSockets) const override;
 	ENGINE_API virtual bool UpdateOverlapsImpl(const TOverlapArrayView* PendingOverlaps=nullptr, bool bDoNotifies=true, const TOverlapArrayView* OverlapsAtEndLocation=nullptr) override;
+	ENGINE_API virtual void OnChildAttached(USceneComponent* ChildComponent) override;
+	ENGINE_API virtual void OnChildDetached(USceneComponent* ChildComponent) override;
 	//~ End USceneComponent Interface
 
 	//~ Begin UPrimitiveComponent Interface
@@ -1277,6 +1333,9 @@ public:
 
 #endif // WITH_EDITOR
 
+	/** Returns true if skinned meshes are allowed to be rendered as Nanite when enabled on the mesh. */
+	static ENGINE_API bool ShouldRenderNaniteSkinnedMeshes();
+
 	/** Function returns whether Nanite should be used to render and skin this mesh. */
 	ENGINE_API virtual bool ShouldNaniteSkin();
 
@@ -1286,7 +1345,7 @@ public:
 	 *
 	 * @return true if should CPU skin. false otherwise
 	 */
-	ENGINE_API virtual bool ShouldCPUSkin();
+	ENGINE_API virtual bool ShouldCPUSkin() const;
 
 	/**
 	 * Getter for bCPUSkinning member variable
@@ -1309,7 +1368,7 @@ public:
 	 * 
 	 * @param MeshObject - Mesh Object owned by this component
 	 */
-	virtual void PostInitMeshObject(class FSkeletalMeshObject*) {}
+	virtual void PostInitMeshObject(FSkeletalMeshObject*) {}
 
 	/**
 	* Simple, CPU evaluation of a vertex's skinned position (returned in component space)
@@ -1480,6 +1539,9 @@ protected:
 	/** Helper function for UpdateLODStatus, called with a valid index for InLeaderPoseComponentPredictedLODLevel when updating LOD status for follower components */
 	ENGINE_API bool UpdateLODStatus_Internal(int32 InLeaderPoseComponentPredictedLODLevel, bool bRequestedByLeaderPoseComponent = false);
 
+	/** Traverse the attachment tree and compute the highest streaming LOD index clamp among components with SyncAttachParentLOD enabled */
+	uint8 ComputeMaxFirstLODIdxInAttachmentTree() const;
+
 public:
 	/**
 	 * Tick Pose, this function ticks and do whatever it needs to do in this frame, should be called before RefreshBoneTransforms
@@ -1553,7 +1615,11 @@ public:
 	 * Checks/updates material usage on proxy based on current morph target usage
 	 */
 	ENGINE_API void UpdateMorphMaterialUsageOnProxy();
-	
+
+	/**
+	 * Toggles whether this skinned mesh component can issue duplicate transform updates
+	 */
+	ENGINE_API void AllowDuplicateTransformUpdates(bool bAllow);
 
 	/** Access ComponentSpaceTransforms for reading */
 	const TArray<FTransform>& GetComponentSpaceTransforms() const 
@@ -1618,7 +1684,20 @@ public:
 	*/
 	ENGINE_API virtual bool ShouldUpdateTransform(bool bLODHasChanged) const;
 
+	class FRenderStateLockScope
+	{
+	public:
+		FRenderStateLockScope(USkinnedMeshComponent* InComponent)
+			: Lock(InComponent->RenderStateLock)
+		{}
+
+	private:
+		UE::TScopeLock<UE::FRecursiveMutex> Lock;
+	};
+
 protected:
+	friend class FRenderStateLockScope;
+	UE::FRecursiveMutex RenderStateLock;
 
 	/** Flip the editable space base buffer */
 	ENGINE_API void FlipEditableSpaceBases();
@@ -1721,7 +1800,16 @@ protected:
 
 	/** Get the default overlay material max draw distance */
 	ENGINE_API virtual float GetDefaultOverlayMaterialMaxDrawDistance() const override;
+	
+	/*
+	 * Get all default LOD sections overlay materials used by a mesh.
+	 * The implementer must add all LOD sections and set them to null if there is no value.
+	 * We need all sections in case they are all active we wont add the global mesh MaterialOverlay in GetUseMaterials or GetMaterialRelevance.
+	 */
+	ENGINE_API virtual void GetDefaultMaterialSlotsOverlayMaterial(TArray<TObjectPtr<UMaterialInterface>>& OutMaterialSlotOverlayMaterials) const override;
 
+	void UpdateCachedSocketAttachmentFlag();
+	
 public:
 	/** 
 	 * Refresh Follower Components if exists
@@ -1758,6 +1846,9 @@ public:
 	ENGINE_API void AddSocketOverride(FName SourceSocketName, FName OverrideSocketName, bool bWarnHasOverrided = true);
 	ENGINE_API void RemoveSocketOverrides(FName SourceSocketName);
 	ENGINE_API void RemoveAllSocketOverrides();
+
+	/** @return true if this component has any attach children that are attached via sockets */
+	ENGINE_API bool HasAnyAttachedSockets() const;
 
 	/** 
 	 * Get Bone Matrix from index
@@ -2041,6 +2132,7 @@ public:
 	static ENGINE_API void HandleFeatureLevelChanged(ERHIFeatureLevel::Type InFeatureLevel, TWeakObjectPtr<UWorld> InWorld);
 #endif
 
+	friend class FSkinnedMeshComponentHelper;
 	friend class FRenderStateRecreator;
 	friend class FSkeletalMeshStreamOut;
 	friend struct UE::Anim::FSkinnedMeshComponentExtensions;
@@ -2152,3 +2244,7 @@ FVector3f GetTypedSkinnedVertexPosition(
 	const int32 VertIndex,
 	const TArray<FMatrix44f> & RefToLocals = TArray<FMatrix44f>()
 );
+
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "Animation/SkinWeightProfile.h"
+#endif

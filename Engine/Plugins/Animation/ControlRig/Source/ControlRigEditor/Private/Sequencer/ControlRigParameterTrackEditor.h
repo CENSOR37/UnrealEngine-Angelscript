@@ -40,6 +40,11 @@ class ISequencer;
 class UMovieSceneTrack;
 class IStructureDetailsView;
 
+namespace UE::MovieScene
+{
+	struct FControlRigParameterValues;
+}
+
 //////////////////////////////////////////////////////////////
 /// SCollapseControlsWidget
 ///////////////////////////////////////////////////////////
@@ -104,6 +109,7 @@ public:
 public:
 
 	// ISequencerTrackEditor interface
+	virtual FText GetDisplayName() const override;
 	virtual void OnInitialize() override;
 	virtual void OnRelease() override;
 	virtual void BuildObjectBindingContextMenu(FMenuBuilder& MenuBuilder, const TArray<FGuid>& ObjectBindings, const UClass* ObjectClass) override;
@@ -119,6 +125,7 @@ public:
 	virtual void ObjectImplicitlyRemoved(UObject* InObject)  override;
 	virtual void BuildTrackContextMenu(FMenuBuilder& MenuBuilder, UMovieSceneTrack* InTrack) override;
 	virtual bool HandleAssetAdded(UObject* Asset, const FGuid& TargetObjectGuid) override;
+	virtual void ProcessKeyOperation(FFrameNumber InKeyTime, const UE::Sequencer::FKeyOperation& Operation, ISequencer& InSequencer, TArray<UE::Sequencer::FAddKeyResult>* OutResults) override;
 
 	//IMovieSceneToolsAnimationBakeHelper
 	virtual void PostEvaluation(UMovieScene* MovieScene, FFrameNumber Frame);
@@ -129,6 +136,9 @@ public:
 	virtual void PostRedo(bool bSuccess) override { PostUndo(bSuccess); }
 
 private:
+
+	void ProcessKeyOperation(UObject* ObjectToKey, UMovieSceneControlRigParameterTrack* Track, TArrayView<const UE::Sequencer::FKeySectionOperation> SectionsToKey, ISequencer& InSequencer, FFrameNumber KeyTime, TArray<UE::Sequencer::FAddKeyResult>* OutResults);
+	UE::MovieScene::FControlRigParameterValues GetRecomposedControlValues(UMovieSceneControlRigParameterTrack* Track, UMovieSceneControlRigParameterSection* Section, FFrameNumber KeyTime);
 
 	void HandleAddTrackSubMenu(FMenuBuilder& MenuBuilder, TArray<FGuid> ObjectBindings, UMovieSceneTrack* Track);
 
@@ -164,6 +174,9 @@ private:
 
 	/** Delegate for when track immediately changes, so we need to do an interaction edit for things like fk/ik*/
 	void OnChannelChanged(const FMovieSceneChannelMetaData* MetaData, UMovieSceneSection* InSection);
+
+	/** Delegate for when bindings changed, anim layers need to get updated*/
+	void OnMovieSceneBindingsChanged();
 
 	/** Delegate for difference focused movie scene sequence*/
 	void OnActivateSequenceChanged(FMovieSceneSequenceIDRef ID);
@@ -250,6 +263,47 @@ private:
 	/** Convert an absolute control rit to a layered control rig */
 	void ConvertIsLayered(UMovieSceneControlRigParameterTrack* Track);
 
+	
+	/** Change rig settings and recreates the rig using the new settings */
+	void RecreateControlRigWithNewSettings(UMovieSceneControlRigParameterTrack* Track);
+	
+	bool CanRecreateControlRigWithNewSettings(UMovieSceneControlRigParameterTrack* Track);
+
+	void CreateAndShowRigSettingsWindow(UMovieSceneControlRigParameterTrack* Track);
+	
+private:
+
+	struct FRecreateRigOperator : TSharedFromThis<FRecreateRigOperator>
+	{
+		FInstancedPropertyBag SettingsForNewControlRig;
+		
+		TWeakPtr<FControlRigParameterTrackEditor> WeakTrackEditor;
+		TWeakObjectPtr<UMovieSceneControlRigParameterTrack> WeakTrack;
+		TWeakObjectPtr<UControlRig> WeakControlRig;
+		
+		TWeakPtr<SWindow> WeakWindow;
+		TWeakPtr<IStructureDetailsView> WeakDetailsView;
+
+		void Start(
+			const TSharedRef<FControlRigParameterTrackEditor>& InTrackEditor,
+			UMovieSceneControlRigParameterTrack* InTrack
+			);
+		
+		~FRecreateRigOperator();
+		
+		bool IsValid();
+		void Abort();
+		void OnRigSettingsWindowClosed(const TSharedRef<SWindow>& Window);
+		void RefreshSettingsFromControlRig();
+		void OnPostControlRigForwardSolve_AnyThread(UControlRig*, const FName&);
+		void OnRigSettingsChanged( const FPropertyChangedEvent& InEvent);
+		bool IsEditingObject(UObject* InRigToCheck);
+	};
+
+	TSharedPtr<FRecreateRigOperator> RecreateRigOperator;
+	
+	void ResetRecreateRigOperatorIfNeeded(TSharedRef<FControlRigParameterTrackEditor::FRecreateRigOperator> InRequestingOperator);
+public:
 	/** Set Up EditMode for Specified Control Rig*/
 	void SetUpEditModeIfNeeded(UControlRig* ControlRig);
 
@@ -290,11 +344,12 @@ public:
 	static bool CollapseAllLayers(TSharedPtr<ISequencer>& SequencerPtr, UMovieSceneTrack* OwnerTrack, const FBakingAnimationKeySettings& InSettings);
 
 	//** Function to load animation into a section, returns true if successful
-	static bool LoadAnimationIntoSection(TSharedPtr<ISequencer>& SequencerPtr,  UAnimSequence* AnimSequence, USkeletalMeshComponent* SkelMeshComp,
-		FFrameNumber StartFrame, bool bReduceKeys, const FSmartReduceParams& ReduceParams, bool bResetControls, UMovieSceneControlRigParameterSection* ParamSection);
+	static bool LoadAnimationIntoSection(const TSharedPtr<ISequencer>& InSequencer,  UAnimSequence* AnimSequence, USkeletalMeshComponent* SkelMeshComp,
+		FFrameNumber StartFrame, bool bReduceKeys, const FSmartReduceParams& ReduceParams, bool bResetControls,const TOptional<TRange<FFrameNumber>> &InFrameRamge,
+		bool bOntoSelectedControls, UMovieSceneControlRigParameterSection* ParamSection);
 
 	//** Function to smart reduce all keys on all constraints based on the parameters
-	static void SmartReduce(TSharedPtr<ISequencer>& SequencerPtr, const FSmartReduceParams& InParams, UMovieSceneControlRigParameterSection* InSection);
+	static void SmartReduce(const TSharedPtr<ISequencer>& InSequencer, const FSmartReduceParams& InParams, UMovieSceneSection* InSection);
 
 	/** Adds the constraint to sequencer and create the bindings if needed. Note that ControlRig Track auto-generation is disabled in this function. */
 	static void AddConstraintToSequencer(const TSharedPtr<ISequencer>& InSequencer, UTickableTransformConstraint* InConstraint);
@@ -305,6 +360,7 @@ private:
 	FDelegateHandle OnActivateSequenceChangedHandle;
 	FDelegateHandle CurveChangedHandle;
 	FDelegateHandle OnChannelChangedHandle;
+	FDelegateHandle OnMovieSceneBindingsChangeHandle;
 	FDelegateHandle OnMovieSceneChannelChangedHandle;
 	FDelegateHandle OnActorAddedToSequencerHandle;
 
@@ -397,16 +453,16 @@ public:
 	virtual bool RequestDeleteKeyArea(const TArray<FName>& KeyAreaNamePath) override;
 protected:
 	/** Add Sub Menu */
-	void AddAnimationSubMenuForFK(FMenuBuilder& MenuBuilder, FGuid ObjectBinding, USkeleton* Skeleton, UMovieSceneControlRigParameterSection* Section);
+	void LoadAnimationIntoSection(FMenuBuilder& MenuBuilder, FGuid ObjectBinding, USkeleton* Skeleton, UMovieSceneControlRigParameterSection* Section);
 
 	/** Animation sub menu filter function */
-	bool ShouldFilterAssetForFK(const FAssetData& AssetData);
+	bool ShouldFilterAsset(const FAssetData& AssetData);
 
 	/** Animation asset selected */
-	void OnAnimationAssetSelectedForFK(const FAssetData& AssetData,FGuid ObjectBinding, UMovieSceneControlRigParameterSection* Section);
+	void OnAnimationAssetSelected(const FAssetData& AssetData,FGuid ObjectBinding, UMovieSceneControlRigParameterSection* Section);
 
 	/** Animation asset enter pressed */
-	void OnAnimationAssetEnterPressedForFK(const TArray<FAssetData>& AssetData, FGuid ObjectBinding, UMovieSceneControlRigParameterSection* Section);
+	void OnAnimationAssetEnterPressed(const TArray<FAssetData>& AssetData, FGuid ObjectBinding, UMovieSceneControlRigParameterSection* Section);
 
 	/** Select controls channels from selected pressed*/
 	void ShowSelectedControlsChannels();

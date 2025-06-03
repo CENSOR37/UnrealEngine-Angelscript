@@ -81,6 +81,42 @@ namespace ICVFXTest
 		public float ViewportScreenPercentage;
 
 		/// <summary>
+		/// Should run fullscreen
+		/// </summary>
+		[AutoParamWithNames(false, "ICVFXTest.Fullscreen")]
+		public bool Fullscreen;
+
+		/// <summary>
+		/// Should run offscreen
+		/// </summary>
+		[AutoParamWithNames(false, "ICVFXTest.Offscreen")]
+		public bool Offscreen;
+
+		/// <summary>
+		/// Window X location
+		/// </summary>
+		[AutoParamWithNames(0, "ICVFXTest.WndLocX")]
+		public int WndLocX;
+
+		/// <summary>
+		/// Window Y location
+		/// </summary>
+		[AutoParamWithNames(0, "ICVFXTest.WndLocY")]
+		public int WndLocY;
+
+		/// <summary>
+		/// Window X size (width)
+		/// </summary>
+		[AutoParamWithNames(1920, "ICVFXTest.WndResX")]
+		public int WndResX;
+
+		/// <summary>
+		/// Window Y size (height)
+		/// </summary>
+		[AutoParamWithNames(1080, "ICVFXTest.WndResY")]
+		public int WndResY;
+
+		/// <summary>
 		/// Whether to use Lumen or not.
 		/// </summary>
 		[AutoParamWithNames(false, "ICVFXTest.Lumen")]
@@ -103,6 +139,12 @@ namespace ICVFXTest
 		/// </summary>
 		[AutoParamWithNames(1, "ICVFXTest.MaxGPUCount")]
 		public int MaxGPUCount;
+
+		/// <summary>
+		/// Report type
+		/// </summary>
+		[AutoParamWithNames("ICVFXTest.SummaryReportType")]
+		public string SummaryReportType;
 
 		/// <summary>
 		/// Path to the exported ndisplay config to use for testing.
@@ -136,7 +178,13 @@ namespace ICVFXTest
 		/// </summary>
 		[AutoParamWithNames("ICVFXTest.TraceRootFolder")]
 		public string TraceRootFolder;
-		
+
+		/// <summary>
+		/// Force file name to use for a trace file. If not specified, the default one will be generated.
+		/// </summary>
+		[AutoParamWithNames("ICVFXTest.TraceFileName")]
+		public string TraceFileName;
+
 		/// <summary>
 		///  Path to the folder where perf cache data should be stored.
 		/// </summary>

@@ -17,7 +17,7 @@ UMassStationaryISMRepresentationFragmentDestructor::UMassStationaryISMRepresenta
 	bRequiresGameThreadExecution = true; // not sure about this
 }
 
-void UMassStationaryISMRepresentationFragmentDestructor::ConfigureQueries()
+void UMassStationaryISMRepresentationFragmentDestructor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	EntityQuery.AddRequirement<FMassRepresentationFragment>(EMassFragmentAccess::ReadWrite);
 	EntityQuery.AddConstSharedRequirement<FMassRepresentationParameters>();
@@ -27,7 +27,7 @@ void UMassStationaryISMRepresentationFragmentDestructor::ConfigureQueries()
 
 void UMassStationaryISMRepresentationFragmentDestructor::Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context)
 {
-	EntityQuery.ForEachEntityChunk(EntityManager, Context, [this](FMassExecutionContext& Context)
+	EntityQuery.ForEachEntityChunk(Context, [this](FMassExecutionContext& Context)
 	{
 		UMassRepresentationSubsystem* RepresentationSubsystem = Context.GetMutableSharedFragment<FMassRepresentationSubsystemSharedFragment>().RepresentationSubsystem;
 		check(RepresentationSubsystem);
@@ -35,16 +35,15 @@ void UMassStationaryISMRepresentationFragmentDestructor::Execute(FMassEntityMana
 
 		const TArrayView<FMassRepresentationFragment> RepresentationList = Context.GetMutableFragmentView<FMassRepresentationFragment>();
 
-		const int32 NumEntities = Context.GetNumEntities();
-		for (int32 EntityIdx = 0; EntityIdx < NumEntities; ++EntityIdx)
+		for (FMassExecutionContext::FEntityIterator EntityIt = Context.CreateEntityIterator(); EntityIt; ++EntityIt)
 		{
-			FMassRepresentationFragment& Representation = RepresentationList[EntityIdx];
+			FMassRepresentationFragment& Representation = RepresentationList[EntityIt];
 			if (Representation.CurrentRepresentation == EMassRepresentationType::StaticMeshInstance)
 			{
 				FMassInstancedStaticMeshInfo& ISMInfo = ISMInfosView[Representation.StaticMeshDescHandle.ToIndex()];
 				if (FMassLODSignificanceRange* OldRange = ISMInfo.GetLODSignificanceRange(Representation.PrevLODSignificance))
 				{
-					const FMassEntityHandle EntityHandle = Context.GetEntity(EntityIdx);
+					const FMassEntityHandle EntityHandle = Context.GetEntity(EntityIt);
 					if (OldRange)
 					{
 						OldRange->RemoveInstance(EntityHandle);

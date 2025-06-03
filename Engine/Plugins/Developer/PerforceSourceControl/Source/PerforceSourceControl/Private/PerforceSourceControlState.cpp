@@ -269,19 +269,21 @@ bool FPerforceSourceControlState::CanCheckout() const
 	bool bCanDoCheckout = false;
 
 	const bool bIsInP4NotCheckedOut = State == EPerforceState::ReadOnly;
+	const bool bIsOpenForBranch = State == EPerforceState::Branched;
 	if (!bBinary && !bExclusiveCheckout)
 	{
 		// Notice that we don't care whether we're up to date. User can perform textual
 		// merge via P4V:
 		const bool bIsCheckedOutElseWhere = State == EPerforceState::CheckedOutOther;
 		bCanDoCheckout =	bIsInP4NotCheckedOut ||
-							bIsCheckedOutElseWhere;
+							bIsCheckedOutElseWhere ||
+							bIsOpenForBranch;
 	}
 	else
 	{
 		// For assets that are either binary or textual but marked for exclusive checkout
 		// we only want to permit check out when we are at head:
-		bCanDoCheckout = bIsInP4NotCheckedOut && IsCurrent();
+		bCanDoCheckout = (bIsInP4NotCheckedOut || bIsOpenForBranch) && IsCurrent();
 	}
 
 	return bCanDoCheckout;

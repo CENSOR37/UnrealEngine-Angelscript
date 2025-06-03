@@ -9,62 +9,67 @@
 
 #include "WaterMovementUtils.generated.h"
 
+#define UE_API MOVER_API
+
 struct FProposedMove;
 
 // Input parameters for ComputeControlledWaterMove()
 USTRUCT(BlueprintType)
-struct MOVER_API FWaterMoveParams
+struct FWaterMoveParams
 {
 	GENERATED_BODY()
 
-	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Mover)
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Mover)
 	EMoveInputType MoveInputType = EMoveInputType::DirectionalIntent;
 
-	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Mover)
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Mover)
 	FVector MoveInput = FVector::ZeroVector;
 
-	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Mover)
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Mover)
 	FRotator OrientationIntent = FRotator::ZeroRotator;
 
-	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Mover)
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Mover)
 	FVector PriorVelocity = FVector::ZeroVector;
 
-	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Mover)
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Mover)
 	FRotator PriorOrientation = FRotator::ZeroRotator;
 
-	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Mover)
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Mover)
 	float MaxSpeed = 800.f;
 
-	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Mover)
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Mover)
 	float Acceleration = 4000.f;
 
-	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Mover)
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Mover)
 	float Deceleration = 8000.f;
 
-	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Mover)
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Mover)
 	float Friction = 0.f;
 
-	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Mover)
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Mover)
 	float TurningRate = 500.f;
 
-	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Mover)
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Mover)
 	float TurningBoost = 8.f;
 
-	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Mover)
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Mover)
 	float DeltaSeconds = 0.f;
 	
-	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Mover)
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Mover)
 	FVector MoveAcceleration = FVector::ZeroVector;
 
-	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Mover)
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Mover)
 	float MoveSpeed = 0.f;
+	
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Mover)
+	FQuat WorldToGravityQuat = FQuat::Identity;
 };
 
 // Data about the water volume and its interaction with the pawn used in calculating swimming movement
 USTRUCT(BlueprintType)
-struct MOVER_API FWaterFlowSplineData
+struct FWaterFlowSplineData
 {
-	GENERATED_USTRUCT_BODY()
+	GENERATED_BODY()
 	
 	FWaterFlowSplineData()
 	{
@@ -113,9 +118,9 @@ struct MOVER_API FWaterFlowSplineData
 
 /** Data about the overlapping volume typically used for swimming */
 USTRUCT(BlueprintType)
-struct MOVER_API FWaterCheckResult
+struct FWaterCheckResult
 {
-	GENERATED_USTRUCT_BODY()
+	GENERATED_BODY()
 	
 	/** True if the hit found a valid swimmable volume. */
 	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = CharacterVolume)
@@ -152,43 +157,45 @@ public:
 
 // Input parameters for Updating WaterSplineData
 USTRUCT(BlueprintType)
-struct MOVER_API FUpdateWaterSplineDataParams
+struct FUpdateWaterSplineDataParams
 {
 	GENERATED_BODY()
 
-	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Mover)
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Mover)
 	float TargetImmersionDepth = 0.f;
 	
-	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Mover)
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Mover)
 	float WaterVelocityDepthForMax = 0.f;
 	
-	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Mover)
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Mover)
 	float WaterVelocityMinMultiplier = 0.f;
 
-	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Mover)
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Mover)
 	FVector PlayerVelocity = FVector::ZeroVector;
 	
-	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Mover)
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Mover)
 	FVector PlayerLocation = FVector::ZeroVector;
 
-	UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = Mover)
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Mover)
 	float CapsuleHalfHeight = 0.f;	
 };
 
 /**
  * WaterMovementUtils: a collection of stateless static BP-accessible functions for a variety of water movement-related operations
  */
-UCLASS()
-class MOVER_API UWaterMovementUtils : public UBlueprintFunctionLibrary
+UCLASS(MinimalAPI)
+class UWaterMovementUtils : public UBlueprintFunctionLibrary
 {
 	GENERATED_BODY()
 
 public:
 	/** Generate a new movement based on move/orientation intents and the prior state for the swimming move */
 	UFUNCTION(BlueprintCallable, Category = Mover)
-	static FProposedMove ComputeControlledWaterMove(const FWaterMoveParams& InParams);
+	static UE_API FProposedMove ComputeControlledWaterMove(const FWaterMoveParams& InParams);
 	
 	/** Updates the water spline data used in calculated swimming movement */
 	UFUNCTION(BlueprintCallable, Category=Mover)
-	static void UpdateWaterSplineData(const FUpdateWaterSplineDataParams& UpdateWaterSplineDataParams, FWaterCheckResult& OutWaterResult);
+	static UE_API void UpdateWaterSplineData(const FUpdateWaterSplineDataParams& UpdateWaterSplineDataParams, UPARAM(ref) FWaterCheckResult& WaterCheckResult);
 };
+
+#undef UE_API

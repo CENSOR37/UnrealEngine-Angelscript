@@ -59,9 +59,6 @@ private:
 
 	TUniquePtr<IPlatformCryptoDecryptor> Decryptor;
 	TUniquePtr<IPlatformCryptoEncryptor> Encryptor;
-	
-	// Avoid per packet allocations
-	TArray<uint8> Ciphertext;
 
 	// IV used for encryption
 	TStaticArray<uint8, IVSizeInBytes> OutIV;
@@ -71,8 +68,8 @@ private:
 	/** Fault handler for AESGCM-specific errors, that may trigger NetConnection Close */
 	FAESGCMFaultHandler AESGCMFaultHandler;
 
-	TArray<uint8> Decrypt(const TArrayView<const uint8> InCiphertext, const TArrayView<const uint8> IV, const TArrayView<const uint8> AuthTag, EPlatformCryptoResult& DecryptResult);
-	TArray<uint8> Encrypt(const TArrayView<const uint8> InPlaintext, const TArrayView<const uint8> IV, TArrayView<uint8> OutAuthTag, EPlatformCryptoResult& EncryptResult);
+	EPlatformCryptoResult Decrypt(TArrayView<uint8> OutPlainText, const TArrayView<const uint8> InCiphertext, const TArrayView<const uint8> IV, const TArrayView<const uint8> AuthTag);
+	EPlatformCryptoResult Encrypt(TArrayView<uint8> OutCipherText, const TArrayView<const uint8> InPlaintext, const TArrayView<const uint8> IV, TArrayView<uint8> OutAuthTag);
 };
 
 
@@ -85,8 +82,3 @@ public:
 	/* Creates an instance of this component */
 	virtual TSharedPtr<HandlerComponent> CreateComponentInstance(FString& Options) override;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "IPlatformCrypto.h"
-#endif

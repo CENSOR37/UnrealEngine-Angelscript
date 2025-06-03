@@ -5,6 +5,7 @@
 #include "UObject/Class.h"
 #include "UObject/Object.h"
 #include "EntitySystem/MovieScenePropertyBinding.h"
+#include "EntitySystem/MovieSceneInitialValueSystem.h"
 #include "MovieSceneCommonHelpers.h"
 
 
@@ -198,7 +199,7 @@ TOptional<FResolvedProperty> FPropertyRegistry::ResolveProperty(UObject* Object,
 
 	// None of the above optimized paths can apply to this property (probably because it has a setter function or because it is within a compound property), so we must use the slow property bindings
 	TSharedPtr<FTrackInstancePropertyBindings> SlowBindings = MakeShared<FTrackInstancePropertyBindings>(PropertyBinding.PropertyName, PropertyBinding.PropertyPath.ToString());
-	if (SlowBindings->GetProperty(*Object) == nullptr)
+	if (!SlowBindings->HasValidBinding(*Object))
 	{
 		UE_LOG(LogMovieSceneECS, Warning, TEXT("Unable to resolve property '%s' from '%s' instance '%s'"), *PropertyBinding.PropertyPath.ToString(), *Object->GetClass()->GetName(), *Object->GetName());
 		return TOptional<FResolvedProperty>();
@@ -207,6 +208,20 @@ TOptional<FResolvedProperty> FPropertyRegistry::ResolveProperty(UObject* Object,
 	return FResolvedProperty(TInPlaceType<TSharedPtr<FTrackInstancePropertyBindings>>(), SlowBindings);
 }
 
+
+void FPropertyDefinition::SetupInitialValueProcessor() const
+{
+	if (InitialValueType)
+	{
+		TSharedPtr<IInitialValueProcessor> InitialValueProcessor = Handler->MakeInitialValueProcessor(*this);
+		if (InitialValueProcessor)
+		{
+			FEntityComponentFilter Filter;
+			InitialValueProcessor->PopulateFilter(Filter);
+			UMovieSceneInitialValueSystem::RegisterProcessor(InitialValueType, MoveTemp(InitialValueProcessor), MoveTemp(Filter));
+		}
+	}
+}
 
 } // namespace MovieScene
 } // namespace UE

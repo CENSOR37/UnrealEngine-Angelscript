@@ -4,6 +4,7 @@
 
 #include "Misc/Build.h"
 #include "Misc/LargeWorldCoordinates.h"
+#include <type_traits>
 
 // define all other platforms to be zero
 //@port Define the platform here to be zero when compiling for other platforms
@@ -64,9 +65,6 @@
 #endif
 #if !defined(PLATFORM_MICROSOFT)
 	#define PLATFORM_MICROSOFT 0
-#endif
-#if !defined(PLATFORM_HOLOLENS)
-#define PLATFORM_HOLOLENS 0
 #endif
 
 // Platform specific compiler pre-setup.
@@ -133,7 +131,7 @@
 // Include main platform setup header (XXX/XXXPlatform.h)
 //---------------------------------------------------------
 
-#include COMPILED_PLATFORM_HEADER(Platform.h)
+#include COMPILED_PLATFORM_HEADER(Platform.h) // IWYU pragma: export
 
 //------------------------------------------------------------------
 // Finalize define setup
@@ -233,8 +231,13 @@
 #ifndef UE_VALIDATE_FORMAT_STRINGS
 	#define UE_VALIDATE_FORMAT_STRINGS 0
 #endif
+// Does vswprintf want %ls instead of %s when displaying wide strings?
 #ifndef PLATFORM_USE_LS_SPEC_FOR_WIDECHAR
 	#define PLATFORM_USE_LS_SPEC_FOR_WIDECHAR	1
+#endif
+// Does vsprintf want %s instead of %hs when displaying narrow strings?
+#ifndef PLATFORM_USE_S_SPEC_FOR_NARROWCHAR_IN_VSPRINTF
+	#define PLATFORM_USE_S_SPEC_FOR_NARROWCHAR_IN_VSPRINTF	0
 #endif
 #ifndef PLATFORM_USE_SYSTEM_VSWPRINTF
 	#define PLATFORM_USE_SYSTEM_VSWPRINTF		1
@@ -312,9 +315,6 @@
 #ifndef PLATFORM_SUPPORTS_TEXTURE_STREAMING
 	#define PLATFORM_SUPPORTS_TEXTURE_STREAMING	1
 #endif
-#ifndef PLATFORM_SUPPORTS_VIRTUAL_TEXTURE_STREAMING
-	#define PLATFORM_SUPPORTS_VIRTUAL_TEXTURE_STREAMING	0
-#endif
 #ifndef PLATFORM_SUPPORTS_VIRTUAL_TEXTURES
 	#define PLATFORM_SUPPORTS_VIRTUAL_TEXTURES		0
 #endif
@@ -380,6 +380,10 @@
 
 #ifndef PLATFORM_SUPPORTS_MESH_SHADERS
 	#define PLATFORM_SUPPORTS_MESH_SHADERS 0
+#endif
+
+#ifndef PLATFORM_SUPPORTS_WORKGRAPH_SHADERS
+	#define PLATFORM_SUPPORTS_WORKGRAPH_SHADERS 0
 #endif
 
 #ifndef PLATFORM_SUPPORTS_BINDLESS_RENDERING
@@ -498,10 +502,6 @@
 	#define PLATFORM_USE_FULL_TASK_GRAPH						1
 #endif
 
-#ifndef PLATFORM_USES_ANSI_MALLOC
-	#define PLATFORM_USES_ANSI_MALLOC							1
-#endif
-
 #ifndef PLATFORM_USE_ANSI_POSIX_MALLOC
 	#define PLATFORM_USE_ANSI_POSIX_MALLOC						0
 #endif
@@ -516,6 +516,10 @@
 
 #ifndef PLATFORM_IS_ANSI_MALLOC_THREADSAFE
 	#define PLATFORM_IS_ANSI_MALLOC_THREADSAFE					0
+#endif
+
+#ifndef PLATFORM_SUPPORTS_ASYMMETRIC_FENCES
+	#define PLATFORM_SUPPORTS_ASYMMETRIC_FENCES					0
 #endif
 
 #ifndef PLATFORM_SUPPORTS_OPUS_CODEC
@@ -629,6 +633,11 @@
 #ifndef PLATFORM_WRITES_ARE_SLOW
 	#define PLATFORM_WRITES_ARE_SLOW 0
 #endif
+
+#ifndef PLATFORM_FORCE_UE_LOCK_USAGE
+	#define PLATFORM_FORCE_UE_LOCK_USAGE 0
+#endif
+
 
 // deprecated, do not use
 #define PLATFORM_HAS_THREADSAFE_RHIGetRenderQueryResult	#
@@ -760,6 +769,11 @@
 	#define UE_LIFETIMEBOUND
 #endif
 
+/* Tag a function or variable to omit debug info for this symbol */
+#ifndef UE_NODEBUG
+	#define UE_NODEBUG
+#endif
+
 /* Annotate functions that allocate new memory to ensure the compiler can optimize them accordingly.
    The arguments to this macro specify the 1-based arguments of the annotated function that specify the size of the allocation. */
 #ifndef UE_ALLOCATION_FUNCTION
@@ -784,7 +798,7 @@
 
 /** Branch prediction hints */
 #ifndef LIKELY						/* Hints compiler that expression is likely to be true, much softer than UE_ASSUME - allows (penalized by worse performance) expression to be false */
-	#if ( defined(__clang__) || defined(__GNUC__) ) && (PLATFORM_UNIX)	// effect of these on non-Linux platform has not been analyzed as of 2016-03-21
+	#if ( defined(__clang__) || defined(__GNUC__) ) 
 		#define LIKELY(x)			__builtin_expect(!!(x), 1)
 	#else
 		// the additional "!!" is added to silence "warning: equality comparison with exteraneous parenthese" messages on android
@@ -793,7 +807,7 @@
 #endif
 
 #ifndef UNLIKELY					/* Hints compiler that expression is unlikely to be true, allows (penalized by worse performance) expression to be true */
-	#if ( defined(__clang__) || defined(__GNUC__) ) && (PLATFORM_UNIX)	// effect of these on non-Linux platform has not been analyzed as of 2016-03-21
+	#if ( defined(__clang__) || defined(__GNUC__) ) 
 		#define UNLIKELY(x)			__builtin_expect(!!(x), 0)
 	#else
 		// the additional "!!" is added to silence "warning: equality comparison with exteraneous parenthese" messages on android
@@ -965,7 +979,7 @@ int32 main(int32 ArgC, ANSICHAR* Utf8ArgV[]) \
 	{ \
 		FUTF8ToTCHAR ConvertFromUtf8(Utf8ArgV[a]); \
 		ArgV[a] = new TCHAR[ConvertFromUtf8.Length() + 1]; \
-		FCString::Strcpy(ArgV[a], ConvertFromUtf8.Length() + 1, ConvertFromUtf8.Get()); \
+		FCString::Strncpy(ArgV[a], ConvertFromUtf8.Get(), ConvertFromUtf8.Length() + 1); \
 	} \
 	int32 Result = tchar_main(ArgC, ArgV); \
 	for (int32 a = 0; a < ArgC; a++) \
@@ -987,6 +1001,17 @@ int32 tchar_main(int32 ArgC, TCHAR* ArgV[])
 
 #ifndef UE_FORCE_CRASH
 	#define UE_FORCE_CRASH() UE_FORCE_CRASH_AT_OFFSET(3)
+#endif
+
+#ifndef UE_WORKAROUND_CLANG_SVE_LTO_BUGS
+#	define UE_WORKAROUND_CLANG_SVE_LTO_BUGS 0
+#endif
+
+// workaround for LTO generating invalid SVE code that crashes clang
+#if UE_WORKAROUND_CLANG_SVE_LTO_BUGS
+#	define UE_NO_PROFILE_SVE_BUG UE_NO_PROFILE_ATTRIBUTE
+#else
+#	define UE_NO_PROFILE_SVE_BUG
 #endif
 
 //--------------------------------------------------------------------------------------------
@@ -1065,7 +1090,7 @@ typedef FPlatformTypes::CHAR16		UCS2CHAR;
 /// A 16-bit character containing a UTF16 (Unicode, 16-bit, variable-width) code unit.
 typedef FPlatformTypes::CHAR16		UTF16CHAR;
 /// A 32-bit character containing a UTF32 (Unicode, 32-bit, fixed-width) code unit.
-typedef FPlatformTypes::CHAR32		UTF32CHAR;
+typedef FPlatformTypes::UTF32CHAR	UTF32CHAR;
 
 /// An unsigned integer the same size as a pointer
 typedef FPlatformTypes::UPTRINT UPTRINT;
@@ -1176,7 +1201,7 @@ namespace TypeTests
 }
 
 // Platform specific compiler setup.
-#include COMPILED_PLATFORM_HEADER(PlatformCompilerSetup.h)
+#include COMPILED_PLATFORM_HEADER(PlatformCompilerSetup.h)// IWYU pragma: export
 
 
 #define UTF8TEXT_PASTE(x)  u8 ## x
@@ -1197,15 +1222,76 @@ namespace TypeTests
 	#define TEXT(x) TEXT_PASTE(x)
 #endif
 
+// UE_UTF8TEXT_IS_CONSTEXPR is only enabled because FormatStringSanTests.cpp needs to use UTF8TEXT in static_asserts.
+// It is not enabled in general because of a concern for compile times and PDB sizes.  This can be removed when we can guarantee C++20 and
+// when UTF8CHAR == char8_t and UTF8TEXT simply prepends u8 to the literal.
+#if WITH_LOW_LEVEL_TESTS && defined(__cpp_nontype_template_args)
+	#ifdef __clang__
+		// Clang supports the necessary language features to support this in C++20, but hasn't updated the version
+		// number of the feature test macro due to unrelated deficiencies, so we just assume we can enable it under C++20 in general:
+		//
+		// https://github.com/llvm/llvm-project/issues/54297#issuecomment-1408671519
+		#define UE_UTF8TEXT_IS_CONSTEXPR (__cplusplus >= 202002L)
+	#else
+		#define UE_UTF8TEXT_IS_CONSTEXPR (__cpp_nontype_template_args >= 201911L)
+	#endif
+#else
+	#define UE_UTF8TEXT_IS_CONSTEXPR 0
+#endif
+
 namespace UE::Core::Private
 {
+#if UE_UTF8TEXT_IS_CONSTEXPR
+	template <SIZE_T N = 1>
+	struct TUtf8StringLiteral
+	{
+#if defined(__cpp_char8_t)
+		using Utf8CharLiteralType = char8_t;
+#else
+		using Utf8CharLiteralType = char;
+#endif
+
+		constexpr TUtf8StringLiteral(const Utf8CharLiteralType(&InArray)[N])
+		{
+			for (SIZE_T Index = 0; Index != N; ++Index)
+			{
+				Array[Index] = (UTF8CHAR)InArray[Index];
+			}
+		}
+
+		constexpr TUtf8StringLiteral(unsigned long long Val)
+		{
+			Array[0] = (UTF8CHAR)Val;
+		}
+
+		UTF8CHAR Array[N];
+	};
+
+	template <typename ArgType, TUtf8StringLiteral Literal, typename ArraySelector = void>
+	struct TUtf8StringLiteralStatic
+	{
+		static constexpr auto StaticLiteral = Literal;
+		static constexpr const auto& Value = Literal.Array;
+	};
+	template <typename ArgType, TUtf8StringLiteral Literal>
+	struct TUtf8StringLiteralStatic<ArgType, Literal, std::enable_if_t<!std::is_array_v<std::remove_reference_t<ArgType>>>>
+	{
+		static constexpr auto StaticLiteral = Literal;
+		static constexpr auto Value = Literal.Array[0];
+	};
+
+	#define UTF8TEXT(x) (UE::Core::Private::TUtf8StringLiteralStatic<decltype(x), UTF8TEXT_PASTE(x)>::Value)
+#else
 	// Can't be constexpr because it involves casts
 	template <SIZE_T N>
 	FORCEINLINE auto ToUTF8Literal(const char(&Array)[N]) -> const UTF8CHAR(&)[N]
 	{
 		return (const UTF8CHAR(&)[N])Array;
 	}
-
+	FORCEINLINE constexpr UTF8CHAR ToUTF8Literal(unsigned long long Ch)
+	{
+		return (UTF8CHAR)Ch;
+	}
 #if defined(__cpp_char8_t)
 	// Can't be constexpr because it involves casts
 	template <SIZE_T N>
@@ -1215,10 +1301,8 @@ namespace UE::Core::Private
 	}
 #endif
 
-	FORCEINLINE constexpr UTF8CHAR ToUTF8Literal(unsigned long long Ch)
-	{
-		return (UTF8CHAR)Ch;
-	}
+	#define UTF8TEXT(x) (UE::Core::Private::ToUTF8Literal(UTF8TEXT_PASTE(x)))
+#endif
 
 	template <typename CharType>
 	void CharTextStaticAssert()
@@ -1227,7 +1311,6 @@ namespace UE::Core::Private
 	}
 }
 
-#define UTF8TEXT(x) (UE::Core::Private::ToUTF8Literal(UTF8TEXT_PASTE(x)))
 #define UTF16TEXT(x) UTF16TEXT_PASTE(x)
 #define WIDETEXT(str) WIDETEXT_PASTE(str)
 

@@ -46,9 +46,6 @@
 #include "WorldPartition/ActorDescContainerInstance.h"
 #include "WorldPartition/WorldPartitionActorDescInstance.h"
 #include "Subsystems/ActorEditorContextSubsystem.h"
-#include "ISourceControlModule.h"
-#include "ISourceControlProvider.h"
-#include "SourceControlOperations.h"
 #include "EditorLevelUtils.h"
 #include "EditorViewportCommands.h"
 #include "Misc/ScopedSlowTask.h"
@@ -279,7 +276,8 @@ FActorBrowsingMode::FActorBrowsingMode(SSceneOutliner* InSceneOutliner, TWeakObj
 		}), FSceneOutlinerFilter::EDefaultBehaviour::Pass));
 
 	bAlwaysFrameSelection = LocalSettings.bAlwaysFrameSelection;
-
+	bCollapseOutlinerTreeOnNewSelection = LocalSettings.bCollapseOutlinerTreeOnNewSelection;
+	
 	Rebuild();
 }
 
@@ -565,6 +563,18 @@ void FActorBrowsingMode::InitializeViewMenuExtender(TSharedPtr<FExtender> Extend
 			EUserInterfaceActionType::ToggleButton
 		);
 
+		MenuBuilder.AddMenuEntry(
+			LOCTEXT("CollapseOutlinerTreeOnNewSelectionLabel", "Collapse Hierarchy on Viewport Selection"),
+			LOCTEXT("CollapseOutlinerTreeOnNewSelectionTooltip", "When enabled, all items except the one that was just selected are collapsed."),
+			FSlateIcon(),
+			FUIAction(
+				FExecuteAction::CreateRaw(this, &FActorBrowsingMode::OnToggleCollapseOutlinerTreeOnNewSelection),
+				FCanExecuteAction(),
+				FIsActionChecked::CreateRaw(this, &FActorBrowsingMode::CollapseOutlinerTreeOnNewSelection)
+			),
+			NAME_None,
+			EUserInterfaceActionType::ToggleButton
+		);
 
 		MenuBuilder.EndSection();
 
@@ -1248,6 +1258,21 @@ bool FActorBrowsingMode::ShouldUpdateContentWhileInPIEFocused() const
 	return bShouldUpdateContentWhileInPIEFocused;
 }
 
+void FActorBrowsingMode::OnToggleCollapseOutlinerTreeOnNewSelection()
+{
+	if (FActorBrowsingModeConfig* Settings = GetMutableConfig())
+	{
+		Settings->bCollapseOutlinerTreeOnNewSelection = !Settings->bCollapseOutlinerTreeOnNewSelection;
+		bCollapseOutlinerTreeOnNewSelection = Settings->bCollapseOutlinerTreeOnNewSelection;
+		SaveConfig();
+	}
+}
+
+bool FActorBrowsingMode::CollapseOutlinerTreeOnNewSelection() const
+{
+	return bCollapseOutlinerTreeOnNewSelection;
+}
+
 void FActorBrowsingMode::OnFilterTextCommited(FSceneOutlinerItemSelection& Selection, ETextCommit::Type CommitType)
 {
 	// Start batching selection changes
@@ -1355,22 +1380,9 @@ bool FActorBrowsingMode::CanPaste() const
 
 bool FActorBrowsingMode::HasErrors() const
 {
-	if (RepresentingWorld.IsValid() && !bRepresentingWorldGameWorld && bRepresentingWorldPartitionedWorld)
+	if (RepresentingWorld.IsValid() && !bRepresentingWorldGameWorld && bRepresentingWorldPartitionedWorld && WorldPartitionEditorModule)
 	{
-		if (UWorldPartition* const WorldPartition = RepresentingWorld->GetWorldPartition())
-		{
-			bool bHasErrors = 0;
-
-			WorldPartition->ForEachActorDescContainerInstance([&bHasErrors](UActorDescContainerInstance* ActorDescContainerInstance)
-			{
-				if (ActorDescContainerInstance->GetContainer()->HasInvalidActors())
-				{
-					bHasErrors = true;
-				}
-			});
-
-			return bHasErrors;
-		}
+		return WorldPartitionEditorModule->HasErrors(RepresentingWorld.Get());
 	}
 
 	return false;
@@ -1383,81 +1395,9 @@ FText FActorBrowsingMode::GetErrorsText() const
 
 void FActorBrowsingMode::RepairErrors() const
 {
-	if (RepresentingWorld.IsValid() && !bRepresentingWorldGameWorld && bRepresentingWorldPartitionedWorld)
+	if (RepresentingWorld.IsValid() && !bRepresentingWorldGameWorld && bRepresentingWorldPartitionedWorld && WorldPartitionEditorModule)
 	{
-		if (UWorldPartition* const WorldPartition = RepresentingWorld->GetWorldPartition())
-		{
-			ISourceControlModule& SourceControlModule = ISourceControlModule::Get();
-			ISourceControlProvider& SourceControlProvider = SourceControlModule.GetProvider();
-
-			TArray<FAssetData> InvalidActorAssets;
-			WorldPartition->ForEachActorDescContainerInstance([&InvalidActorAssets](UActorDescContainerInstance* ActorDescContainerInstance)
-			{
-				for (const FAssetData& InvalidActor : ActorDescContainerInstance->GetContainer()->GetInvalidActors())
-				{
-					InvalidActorAssets.Add(InvalidActor);
-				}
-				ActorDescContainerInstance->GetContainer()->ClearInvalidActors();
-			});
-
-			TArray<FString> ActorFilesToDelete;
-			TArray<FString> ActorFilesToRevert;
-			{
-				FScopedSlowTask SlowTask(InvalidActorAssets.Num(), LOCTEXT("UpdatingSourceControlStatus", "Updating source control status..."));
-				SlowTask.MakeDialogDelayed(1.0f);
-
-				for (const FAssetData& InvalidActorAsset : InvalidActorAssets)
-				{
-					FPackagePath PackagePath;
-					if (FPackagePath::TryFromPackageName(InvalidActorAsset.PackageName, PackagePath))
-					{
-						const FString ActorFile = PackagePath.GetLocalFullPath();
-						FSourceControlStatePtr SCState = SourceControlProvider.GetState(ActorFile, EStateCacheUsage::ForceUpdate);
-
-						if (SCState.IsValid() && SCState->IsSourceControlled())
-						{
-							if (SCState->IsAdded())
-							{
-								ActorFilesToRevert.Add(ActorFile);
-							}
-							else
-							{
-								if (SCState->IsCheckedOut())
-								{
-									ActorFilesToRevert.Add(ActorFile);
-								}
-
-								ActorFilesToDelete.Add(ActorFile);
-							}
-						}
-						else
-						{
-							IFileManager::Get().Delete(*ActorFile, false, true);
-						}
-					}
-
-					SlowTask.EnterProgressFrame(1);
-				}
-			}
-
-			if (ActorFilesToRevert.Num() || ActorFilesToDelete.Num())
-			{
-				FScopedSlowTask SlowTask(ActorFilesToRevert.Num() + ActorFilesToDelete.Num(), LOCTEXT("DeletingFiles", "Deleting files..."));
-				SlowTask.MakeDialogDelayed(1.0f);
-
-				if (ActorFilesToRevert.Num())
-				{
-					SourceControlProvider.Execute(ISourceControlOperation::Create<FRevert>(), ActorFilesToRevert);
-					SlowTask.EnterProgressFrame(ActorFilesToRevert.Num());
-				}
-	
-				if (ActorFilesToDelete.Num())
-				{
-					SourceControlProvider.Execute(ISourceControlOperation::Create<FDelete>(), ActorFilesToDelete);
-					SlowTask.EnterProgressFrame(ActorFilesToDelete.Num());
-				}
-			}
-		}
+		WorldPartitionEditorModule->RepairErrors(RepresentingWorld.Get());
 	}
 }
 
@@ -1553,23 +1493,35 @@ void FActorBrowsingMode::SynchronizeSelectedActorDescs()
 
 FFolder FActorBrowsingMode::CreateNewFolder()
 {
-	const FScopedTransaction Transaction(LOCTEXT("UndoAction_CreateFolder", "Create Folder"));
-	TArray<FFolder> SelectedFolders = SceneOutliner->GetSelection().GetData<FFolder>(SceneOutliner::FFolderPathSelector());
-	const FFolder NewFolderName = FActorFolders::Get().GetDefaultFolderForSelection(*RepresentingWorld, &SelectedFolders);
-	FActorFolders::Get().CreateFolderContainingSelection(*RepresentingWorld, NewFolderName);
+	if (TStrongObjectPtr<UWorld> World = RepresentingWorld.Pin())
+	{
+		const FScopedTransaction Transaction(LOCTEXT("UndoAction_CreateFolder", "Create Folder"));
+		TArray<FFolder> SelectedFolders = SceneOutliner->GetSelection().GetData<FFolder>(SceneOutliner::FFolderPathSelector());
+		const FFolder NewFolderName = FActorFolders::Get().GetDefaultFolderForSelection(*World, &SelectedFolders);
+		FActorFolders::Get().CreateFolderContainingSelection(*World, NewFolderName);
+		return NewFolderName;
+	}
 
-	return NewFolderName;
+	return FFolder();
 }
 
 FFolder FActorBrowsingMode::GetFolder(const FFolder& ParentPath, const FName& LeafName)
 {
 	// Return a unique folder under the provided parent path & root object and using the provided leaf name
-	return FActorFolders::Get().GetFolderName(*RepresentingWorld, ParentPath, LeafName);
+	if (TStrongObjectPtr<UWorld> World = RepresentingWorld.Pin())
+	{
+		return FActorFolders::Get().GetFolderName(*World, ParentPath, LeafName);
+	}
+	return FFolder();
 }
 
 bool FActorBrowsingMode::CreateFolder(const FFolder& NewPath)
 {
-	return FActorFolders::Get().CreateFolder(*RepresentingWorld, NewPath);
+	if (TStrongObjectPtr<UWorld> World = RepresentingWorld.Pin())
+	{
+		return FActorFolders::Get().CreateFolder(*World, NewPath);
+	}
+	return false;
 }
 
 bool FActorBrowsingMode::ReparentItemToFolder(const FFolder& FolderPath, const FSceneOutlinerTreeItemPtr& Item)

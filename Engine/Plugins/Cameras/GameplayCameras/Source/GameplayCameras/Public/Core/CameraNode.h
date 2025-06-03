@@ -10,20 +10,32 @@
 
 #include "CameraNode.generated.h"
 
+#define UE_API GAMEPLAYCAMERAS_API
+
 namespace UE::Cameras
 {
 	class FCameraBuildLog;
-	struct FCameraRigBuildContext;
+	struct FCameraObjectBuildContext;
 }
 
 /** View on a camera node's children. */
 using FCameraNodeChildrenView = UE::Cameras::TObjectChildrenView<TObjectPtr<UCameraNode>>;
 
 /**
+ * Flags describing the needs of a camera node.
+ */
+enum class ECameraNodeFlags
+{
+	None = 0,
+	CustomGetChildren = 1 << 0
+};
+ENUM_CLASS_FLAGS(ECameraNodeFlags)
+
+/**
  * The base class for a camera node.
  */
-UCLASS(Abstract, DefaultToInstanced, EditInlineNew, meta=(CameraNodeCategories="Miscellaneous"))
-class GAMEPLAYCAMERAS_API UCameraNode 
+UCLASS(MinimalAPI, Abstract, DefaultToInstanced, EditInlineNew, meta=(CameraNodeCategories="Miscellaneous"))
+class UCameraNode 
 	: public UObject
 	, public IObjectTreeGraphObject
 {
@@ -32,20 +44,28 @@ class GAMEPLAYCAMERAS_API UCameraNode
 public:
 	
 	using FCameraBuildLog = UE::Cameras::FCameraBuildLog;
-	using FCameraRigBuildContext = UE::Cameras::FCameraRigBuildContext;
+	using FCameraObjectBuildContext = UE::Cameras::FCameraObjectBuildContext;
 	using FCameraNodeEvaluatorBuilder = UE::Cameras::FCameraNodeEvaluatorBuilder;
 
 	/** Get the list of children under this node. */
-	FCameraNodeChildrenView GetChildren();
+	UE_API FCameraNodeChildrenView GetChildren();
 
 	/** Optional build step executed at the beginning of the build process. */
-	void PreBuild(FCameraBuildLog& BuildLog);
+	UE_API void PreBuild(FCameraBuildLog& BuildLog);
 
 	/** Gets optional info about this node's required allocations at runtime. */
-	void Build(FCameraRigBuildContext& BuildContext);
+	UE_API void Build(FCameraObjectBuildContext& BuildContext);
 
 	/** Builds the evaluator for this node. */
-	FCameraNodeEvaluatorPtr BuildEvaluator(FCameraNodeEvaluatorBuilder& Builder) const;
+	UE_API FCameraNodeEvaluatorPtr BuildEvaluator(FCameraNodeEvaluatorBuilder& Builder) const;
+
+protected:
+
+	/** Adds the given flags to this node. */
+	void AddNodeFlags(ECameraNodeFlags InFlags) { PrivateFlags |= InFlags; }
+
+	/** Sets the flags for this node. */
+	void SetNodeFlags(ECameraNodeFlags InFlags) { PrivateFlags = InFlags; }
 
 protected:
 
@@ -56,7 +76,7 @@ protected:
 	virtual void OnPreBuild(FCameraBuildLog& BuildLog) {}
 
 	/** Gets optional info about this node's required allocations at runtime. */
-	virtual void OnBuild(FCameraRigBuildContext& BuildContext) {}
+	virtual void OnBuild(FCameraObjectBuildContext& BuildContext) {}
 
 	/** Builds the evaluator for this node. */
 	virtual FCameraNodeEvaluatorPtr OnBuildEvaluator(FCameraNodeEvaluatorBuilder& Builder) const { return nullptr; }
@@ -64,15 +84,15 @@ protected:
 protected:
 
 	// UObject interface.
-	virtual void PostLoad() override;
+	UE_API virtual void PostLoad() override;
 
 	// IObjectTreeGraphObject interface.
 #if WITH_EDITOR
-	virtual void GetGraphNodePosition(FName InGraphName, int32& NodePosX, int32& NodePosY) const override;
-	virtual void OnGraphNodeMoved(FName InGraphName, int32 NodePosX, int32 NodePosY, bool bMarkDirty) override;
+	UE_API virtual void GetGraphNodePosition(FName InGraphName, int32& NodePosX, int32& NodePosY) const override;
+	UE_API virtual void OnGraphNodeMoved(FName InGraphName, int32 NodePosX, int32 NodePosY, bool bMarkDirty) override;
 	virtual EObjectTreeGraphObjectSupportFlags GetSupportFlags(FName InGraphName) const override { return EObjectTreeGraphObjectSupportFlags::CommentText; }
-	virtual const FString& GetGraphNodeCommentText(FName InGraphName) const override;
-	virtual void OnUpdateGraphNodeCommentText(FName InGraphName, const FString& NewComment) override;
+	UE_API virtual const FString& GetGraphNodeCommentText(FName InGraphName) const override;
+	UE_API virtual void OnUpdateGraphNodeCommentText(FName InGraphName, const FString& NewComment) override;
 #endif
 
 public:
@@ -83,6 +103,8 @@ public:
 
 #if WITH_EDITORONLY_DATA
 
+public:
+
 	/** Position of the camera node in the node graph editor. */
 	UPROPERTY()
 	FIntVector2 GraphNodePos = FIntVector2::ZeroValue;
@@ -91,6 +113,7 @@ public:
 	UPROPERTY()
 	FString GraphNodeComment;
 
+private:
 
 	// Deprecated properties.
 
@@ -100,5 +123,11 @@ public:
 	int32 GraphNodePosY_DEPRECATED = 0;
 
 #endif  // WITH_EDITORONLY_DATA
+
+private:
+
+	/** Flags on this camera node. */
+	ECameraNodeFlags PrivateFlags = ECameraNodeFlags::None;
 };
 
+#undef UE_API

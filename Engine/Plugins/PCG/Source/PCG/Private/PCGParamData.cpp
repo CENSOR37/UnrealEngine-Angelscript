@@ -17,14 +17,18 @@ UPCGParamData::UPCGParamData(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
 	Metadata = ObjectInitializer.CreateDefaultSubobject<UPCGMetadata>(this, TEXT("Metadata"));
+	for (const FPCGMetadataDomainID& MetadataLevel : UPCGParamData::GetAllSupportedMetadataDomainIDs())
+	{
+		Metadata->SetupDomain(MetadataLevel, MetadataLevel == UPCGParamData::GetDefaultMetadataDomainID());
+	}
 }
 
 void UPCGParamData::AddToCrc(FArchiveCrc32& Ar, bool bFullDataCrc) const
 {
 	Super::AddToCrc(Ar, bFullDataCrc);
 
-	uint32 UniqueTypeID = StaticClass()->GetDefaultObject()->GetUniqueID();
-	Ar << UniqueTypeID;
+	FString ClassName = StaticClass()->GetPathName();
+	Ar << ClassName;
 
 	if (Metadata)
 	{
@@ -147,8 +151,40 @@ UPCGParamData* UPCGParamData::DuplicateData(FPCGContext* Context, bool bInitiali
 	if (bInitializeMetadata)
 	{
 		check(NewParamData && NewParamData->Metadata);
-		NewParamData->Metadata->InitializeAsCopy(Metadata);
+		NewParamData->Metadata->InitializeAsCopy(FPCGMetadataInitializeParams(Metadata));
 	}
 
 	return NewParamData;
+}
+
+FPCGMetadataDomainID UPCGParamData::GetMetadataDomainIDFromSelector(const FPCGAttributePropertySelector& InSelector) const
+{
+	const FName DomainName = InSelector.GetDomainName();
+	if (DomainName == PCGParamDataConstants::ElementsDomainName)
+	{
+		return PCGMetadataDomainID::Elements;
+	}
+	else
+	{
+		return Super::GetMetadataDomainIDFromSelector(InSelector);
+	}
+}
+
+bool UPCGParamData::MetadataDomainSupportsParenting(const FPCGMetadataDomainID& InDomainID) const
+{
+	// Param data doesn't support parenting.
+	return false;
+}
+
+bool UPCGParamData::SetDomainFromDomainID(const FPCGMetadataDomainID& InDomainID, FPCGAttributePropertySelector& InOutSelector) const
+{
+	if (InDomainID == PCGMetadataDomainID::Elements)
+	{
+		InOutSelector.SetDomainName(PCGParamDataConstants::ElementsDomainName, /*bResetExtraNames=*/false);
+		return true;
+	}
+	else
+	{
+		return Super::SetDomainFromDomainID(InDomainID, InOutSelector);
+	}
 }

@@ -16,6 +16,7 @@
 #include "Engine/LevelScriptActor.h"
 #include "Engine/CullDistanceVolume.h"
 #include "Engine/SimpleConstructionScript.h"
+#include "ScopedSuspendRerunConstructionScripts.h"
 
 #if WITH_EDITOR
 #include "Editor.h"
@@ -188,7 +189,7 @@ void AActor::DestroyConstructedComponents()
 				if (Component->CreationMethod == EComponentCreationMethod::Native && Component->HasAnyFlags(RF_DefaultSubObject))
 				{
 					UObject* ComponentArchetype = Component->GetArchetype();
-					if (ComponentArchetype == ComponentArchetype->GetClass()->ClassDefaultObject)
+					if (ComponentArchetype == ComponentArchetype->GetClass()->GetDefaultObject(false))
 					{
 						bDestroyComponent = true;
 					}
@@ -242,6 +243,13 @@ bool AActor::HasNonTrivialUserConstructionScript() const
 #if WITH_EDITOR
 void AActor::RerunConstructionScripts()
 {
+	if (FScopedSuspendRerunConstructionScripts::IsSuspended())
+	{
+		// Queue this actor for a deferred rerun
+		FScopedSuspendRerunConstructionScripts::DeferRerun(this);
+		return;
+	}
+
 	checkf(!HasAnyFlags(RF_ClassDefaultObject), TEXT("RerunConstructionScripts should never be called on a CDO as it can mutate the transient data on the CDO which then propagates to instances!"));
 
 	FEditorScriptExecutionGuard ScriptGuard;
@@ -784,7 +792,9 @@ namespace
 
 bool AActor::ExecuteConstruction(const FTransform& Transform, const FRotationConversionCache* TransformRotationCache, const FComponentInstanceDataCache* InstanceDataCache, bool bIsDefaultTransform, ESpawnActorScaleMethod TransformScaleMethod)
 {
-	check(IsValid(this));
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	check(IsThisNotNull(this, "AActor::ExecuteConstruction") && IsValidChecked(this));
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	check(!HasAnyFlags(RF_BeginDestroyed|RF_FinishDestroyed));
 
 #if WITH_EDITOR
@@ -883,7 +893,7 @@ bool AActor::ExecuteConstruction(const FTransform& Transform, const FRotationCon
 			for (UActorComponent* ActorComponent : PostSCSComponents)
 			{
 				// Limit registration to components that are known to have been created during SCS execution
-				if (!ActorComponent->IsRegistered() && ActorComponent->bAutoRegister && IsValidChecked(ActorComponent) && GetWorld()->bIsWorldInitialized
+				if (!ActorComponent->IsRegistered() && ActorComponent->bAutoRegister && IsValidChecked(ActorComponent) && (GetWorld()->bIsWorldInitialized || bHasRegisteredAllComponents)
 					&& (ActorComponent->CreationMethod == EComponentCreationMethod::SimpleConstructionScript || !PreSCSComponents.Contains(ActorComponent)))
 				{
 					USimpleConstructionScript::RegisterInstancedComponent(ActorComponent);
@@ -1166,6 +1176,12 @@ UActorComponent* AActor::CreateComponentFromTemplateData(const FBlueprintCookedC
 		FBlueprintComponentInstanceDataLoader ComponentInstanceDataLoader(TemplateData->GetCachedPropertyData(), TemplateData->GetCachedPropertyList());
 		NewActorComp->Serialize(ComponentInstanceDataLoader);
 
+		// Instance any subobject values initialized from template data.
+		if (NewActorComp->GetClass()->HasAnyClassFlags(CLASS_HasInstancedReference))
+		{
+			NewActorComp->InstanceSubobjectTemplates();
+		}
+
 		// Handle tasks that would normally occur post-duplication w/ SDO.
 		NewActorComp->PostDuplicate(EDuplicateMode::Normal);
 		{
@@ -1403,5 +1419,4 @@ void AActor::PostCreateBlueprintComponent(UActorComponent* NewActorComp)
 		}
 	}
 }
-
 

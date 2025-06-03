@@ -6,6 +6,8 @@
 #include "MoveLibrary/MovementUtilsTypes.h"
 #include "LayeredMove.generated.h"
 
+#define UE_API MOVER_API
+
 class UMovementMixer;
 struct FMoverTickStartData;
 struct FMoverTimeStep;
@@ -30,21 +32,15 @@ enum class ELayeredMoveFinishVelocityMode : uint8
 USTRUCT(BlueprintType)
 struct FLayeredMoveFinishVelocitySettings
 {
-	GENERATED_USTRUCT_BODY()
+	GENERATED_BODY()
 
 	FLayeredMoveFinishVelocitySettings()
-		: FinishVelocityMode(ELayeredMoveFinishVelocityMode::MaintainLastRootMotionVelocity)
-		, SetVelocity(FVector::ZeroVector)
+		: SetVelocity(FVector::ZeroVector)
 		, ClampVelocity(0.f)
+		, FinishVelocityMode(ELayeredMoveFinishVelocityMode::MaintainLastRootMotionVelocity)
 	{}
-	
-	virtual ~FLayeredMoveFinishVelocitySettings() {};
 
-	virtual void NetSerialize(FArchive& Ar);
-	
-	// What mode we want to happen when a Layered Move ends, see @ELayeredMoveFinishVelocityMode
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Mover)
-	ELayeredMoveFinishVelocityMode FinishVelocityMode;
+	void NetSerialize(FArchive& Ar);
 	
 	// Velocity that the actor will use if Mode == SetVelocity
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Mover)
@@ -53,6 +49,10 @@ struct FLayeredMoveFinishVelocitySettings
 	// Actor's Velocity will be clamped to this value if Mode == ClampVelocity
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Mover)
 	float ClampVelocity;
+	
+	// What mode we want to happen when a Layered Move ends, see @ELayeredMoveFinishVelocityMode
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Mover)
+	ELayeredMoveFinishVelocityMode FinishVelocityMode;
 };
 
 /** 
@@ -69,11 +69,11 @@ struct FLayeredMoveFinishVelocitySettings
 
 // Base class for all layered moves
 USTRUCT(BlueprintInternalUseOnly)
-struct MOVER_API FLayeredMoveBase
+struct FLayeredMoveBase
 {
-	GENERATED_USTRUCT_BODY()
+	GENERATED_BODY()
 
-	FLayeredMoveBase();
+	UE_API FLayeredMoveBase();
 	virtual ~FLayeredMoveBase() {}
 
 	// Determines how this object's movement contribution should be mixed with others
@@ -84,7 +84,10 @@ struct MOVER_API FLayeredMoveBase
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Mover)
 	uint8 Priority;
 	
-	// This move will expire after a set amount of time if > 0. If 0, it will be ticked only once, regardless of time step. It will need to be manually ended if < 0. 
+	/**
+	 * This move will expire after a set amount of time if > 0. If 0, it will be ticked only once, regardless of time step. It will need to be manually ended if < 0.
+	 * Note: If changed after starting to a value beneath the current lifetime of the move, it will immediately finish (so if your move finishes early, setting this to 0 is equivalent to returning true from IsFinished())
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Mover)
 	float DurationMs;
 
@@ -100,7 +103,7 @@ struct MOVER_API FLayeredMoveBase
 	 * Check Layered Move for a gameplay tag.
 	 *
 	 * @param TagToFind			Tag to check on the Mover systems
-	 * @param bExactMatch		If true, the tag has to be exactly present, if false then TagToFind will include it's parent tags while matching
+	 * @param bExactMatch		If true, the tag has to be exactly present, if false then TagToFind will include its parent tags while matching
 	 * 
 	 * @return True if the TagToFind was found
 	 */
@@ -110,32 +113,42 @@ struct MOVER_API FLayeredMoveBase
 	}
 	
 	// Kicks off this move, allowing any initialization to occur.
-	void StartMove(const UMoverComponent* MoverComp, UMoverBlackboard* SimBlackboard, float CurrentSimTimeMs);
+	UE_API void StartMove(const UMoverComponent* MoverComp, UMoverBlackboard* SimBlackboard, float CurrentSimTimeMs);
+	// Async version of the above
+	UE_API void StartMove_Async(UMoverBlackboard* SimBlackboard, float CurrentSimTimeMs);
 
 	// Called when this layered move starts.
 	virtual void OnStart(const UMoverComponent* MoverComp, UMoverBlackboard* SimBlackboard) {}
+	// Async version of the above
+	virtual void OnStart_Async(UMoverBlackboard* SimBlackboard) {}
 
 	// TODO: consider whether MoverComp should just be part of FMoverTickStartData
 	// Generate a movement that will be combined with other sources
 	virtual bool GenerateMove(const FMoverTickStartData& StartState, const FMoverTimeStep& TimeStep, const UMoverComponent* MoverComp, UMoverBlackboard* SimBlackboard, FProposedMove& OutProposedMove) { return false; }
+	// Async version of the above
+	UE_API virtual bool GenerateMove_Async(const FMoverTickStartData& StartState, const FMoverTimeStep& TimeStep, UMoverBlackboard* SimBlackboard, FProposedMove& OutProposedMove);
 
 	// Runtime query whether this move is finished and can be destroyed. The default implementation is based on DurationMs.
-	virtual bool IsFinished(float CurrentSimTimeMs) const;
+	UE_API virtual bool IsFinished(float CurrentSimTimeMs) const;
 
 	// Ends this move, allowing any cleanup to occur.
-	void EndMove(const UMoverComponent* MoverComp, UMoverBlackboard* SimBlackboard, float CurrentSimTimeMs);
+	UE_API void EndMove(const UMoverComponent* MoverComp, UMoverBlackboard* SimBlackboard, float CurrentSimTimeMs);
+	// Async version of the above
+	UE_API void EndMove_Async(UMoverBlackboard* SimBlackboard, float CurrentSimTimeMs);
 	
 	// Called when this layered move ends.
 	virtual void OnEnd(const UMoverComponent* MoverComp, UMoverBlackboard* SimBlackboard, float CurrentSimTimeMs) {}
+	// Async version of the above
+	virtual void OnEnd_Async(UMoverBlackboard* SimBlackboard, float CurrentSimTimeMs) {}
 
 	// @return newly allocated copy of this FLayeredMoveBase. Must be overridden by child classes
-	virtual FLayeredMoveBase* Clone() const;
+	UE_API virtual FLayeredMoveBase* Clone() const;
 
-	virtual void NetSerialize(FArchive& Ar);
+	UE_API virtual void NetSerialize(FArchive& Ar);
 
-	virtual UScriptStruct* GetScriptStruct() const;
+	UE_API virtual UScriptStruct* GetScriptStruct() const;
 
-	virtual FString ToSimpleString() const;
+	UE_API virtual FString ToSimpleString() const;
 
 	virtual void AddReferencedObjects(class FReferenceCollector& Collector) {}
 };
@@ -153,19 +166,11 @@ struct TStructOpsTypeTraits< FLayeredMoveBase > : public TStructOpsTypeTraitsBas
 
 // A collection of layered moves affecting a movable actor
 USTRUCT(BlueprintType)
-struct MOVER_API FLayeredMoveGroup
+struct FLayeredMoveGroup
 {
-	GENERATED_USTRUCT_BODY()
+	GENERATED_BODY()
 
-	FLayeredMoveGroup();
-	virtual ~FLayeredMoveGroup() {}
-
-	/**
-	 * If true ResidualVelocity will be the next velocity used for this actor
-	 * Note: This is set automatically when a layered move has ended based off of end velocity settings - it is not meant to be set by the user see @FLayeredMoveFinishVelocitySettings
-	 */
-	UPROPERTY(NotReplicated, VisibleAnywhere, BlueprintReadOnly, Category = Mover)
-	bool bApplyResidualVelocity;
+	UE_API FLayeredMoveGroup();
 	
 	/**
 	 * If bApplyResidualVelocity is true this actors velocity will be set to this.
@@ -173,6 +178,82 @@ struct MOVER_API FLayeredMoveGroup
      */
 	UPROPERTY(NotReplicated, VisibleAnywhere, BlueprintReadOnly, Category = Mover)
 	FVector ResidualVelocity;
+	
+	UE_API void QueueLayeredMove(TSharedPtr<FLayeredMoveBase> Move);
+
+	bool HasAnyMoves() const { return (!ActiveLayeredMoves.IsEmpty() || !QueuedLayeredMoves.IsEmpty()); }
+
+	/** @return True if there is at least one layered move of MoveType that's either active or queued */
+	template <typename MoveType UE_REQUIRES(std::is_base_of_v<FLayeredMoveBase, MoveType>)>
+	bool HasMove() const
+	{
+		return FindActiveMove<MoveType>() || FindQueuedMove<MoveType>();
+	}
+
+	// Generates active layered move list (by calling FlushMoveArrays) and returns the an array of all currently active layered moves
+	UE_API TArray<TSharedPtr<FLayeredMoveBase>> GenerateActiveMoves(const FMoverTimeStep& TimeStep, const UMoverComponent* MoverComp, UMoverBlackboard* SimBlackboard);
+	UE_API TArray<TSharedPtr<FLayeredMoveBase>> GenerateActiveMoves_Async(const FMoverTimeStep& TimeStep, UMoverBlackboard* SimBlackboard);
+
+	/** Serialize all moves and their states for this group */
+	UE_API void NetSerialize(FArchive& Ar, uint8 MaxNumMovesToSerialize = MAX_uint8);
+
+	/** Copy operator - deep copy so it can be used for archiving/saving off moves */
+	UE_API FLayeredMoveGroup& operator=(const FLayeredMoveGroup& Other);
+
+	/** Comparison operator - needs matching LayeredMoves along with identical states in those structs */
+	UE_API bool operator==(const FLayeredMoveGroup& Other) const;
+
+	/** Comparison operator */
+	UE_API bool operator!=(const FLayeredMoveGroup& Other) const;
+
+	/** Exposes references to GC system */
+	UE_API void AddStructReferencedObjects(FReferenceCollector& Collector) const;
+
+	/** Get a simplified string representation of this group. Typically for debugging. */
+	UE_API FString ToSimpleString() const;
+
+	const TArray<TSharedPtr<FLayeredMoveBase>>& GetActiveMoves() const { return ActiveLayeredMoves; }
+	const TArray<TSharedPtr<FLayeredMoveBase>>& GetQueuedMoves() const { return QueuedLayeredMoves; }
+
+	/** Returns the first active layered move of the specified type, if one exists */
+	template <typename MoveType UE_REQUIRES(std::is_base_of_v<FLayeredMoveBase, MoveType>)>
+	const MoveType* FindActiveMove() const
+	{
+		return static_cast<const MoveType*>(FindActiveMove(MoveType::StaticStruct()));
+	}
+	UE_API const FLayeredMoveBase* FindActiveMove(const UScriptStruct* LayeredMoveStructType) const;
+
+	/** Returns the first queued layered move of the specified type, if one exists */
+	template <typename MoveType UE_REQUIRES(std::is_base_of_v<FLayeredMoveBase, MoveType>)>
+	const MoveType* FindQueuedMove() const
+	{
+		return static_cast<const MoveType*>(FindQueuedMove(MoveType::StaticStruct()));
+	}
+	UE_API const FLayeredMoveBase* FindQueuedMove(const UScriptStruct* LayeredMoveStructType) const;
+	
+	// Resets residual velocity related settings
+	UE_API void ResetResidualVelocity();
+
+	// Resets residual velocity and clears active and queued moves
+	UE_API void Reset();
+
+protected:
+	// Clears out any finished or invalid active moves and adds any queued moves to the active moves
+	UE_API void FlushMoveArrays(const UMoverComponent* MoverComp, UMoverBlackboard* SimBlackboard, float CurrentSimTimeMs, bool bIsAsync);
+
+	// Helper function for gathering any residual velocity settings from layered moves that just ended
+	UE_API void GatherResidualVelocitySettings(const TSharedPtr<FLayeredMoveBase>& Move, bool& bResidualVelocityOverriden, bool& bClampVelocityOverriden);
+	
+	/** Helper function for serializing array of root motion sources */
+	static UE_API void NetSerializeLayeredMovesArray(FArchive& Ar, TArray< TSharedPtr<FLayeredMoveBase> >& LayeredMovesArray, uint8 MaxNumLayeredMovesToSerialize = MAX_uint8);
+
+	/** Layered moves currently active in this group */
+	TArray< TSharedPtr<FLayeredMoveBase> > ActiveLayeredMoves;
+
+	/** Moves that are queued to become active next sim frame */
+	TArray< TSharedPtr<FLayeredMoveBase> > QueuedLayeredMoves;
+
+public:
 
 	/**
 	 * Clamps an actors velocity to this value when a layered move ends. This expects Value >= 0.
@@ -180,56 +261,13 @@ struct MOVER_API FLayeredMoveGroup
 	 */
 	UPROPERTY(NotReplicated, VisibleAnywhere, BlueprintReadOnly, Category = Mover)
 	float ResidualClamping;
-	
-	void QueueLayeredMove(TSharedPtr<FLayeredMoveBase> Move);
 
-	bool HasAnyMoves() const { return (!ActiveLayeredMoves.IsEmpty() || !QueuedLayeredMoves.IsEmpty()); }
-
-	// Generates active layered move list (by calling FlushMoveArrays) and returns the an array of all currently active layered moves
-	TArray<TSharedPtr<FLayeredMoveBase>> GenerateActiveMoves(const FMoverTimeStep& TimeStep, const UMoverComponent* MoverComp, UMoverBlackboard* SimBlackboard);
-
-	/** Serialize all moves and their states for this group */
-	void NetSerialize(FArchive& Ar, uint8 MaxNumMovesToSerialize = MAX_uint8);
-
-	/** Copy operator - deep copy so it can be used for archiving/saving off moves */
-	FLayeredMoveGroup& operator=(const FLayeredMoveGroup& Other);
-
-	/** Comparison operator - needs matching LayeredMoves along with identical states in those structs */
-	bool operator==(const FLayeredMoveGroup& Other) const;
-
-	/** Comparison operator */
-	bool operator!=(const FLayeredMoveGroup& Other) const;
-
-	/** Exposes references to GC system */
-	void AddStructReferencedObjects(FReferenceCollector& Collector) const;
-
-	/** Get a simplified string representation of this group. Typically for debugging. */
-	FString ToSimpleString() const;
-
-	/** Const access to active moves */
-	TArray<TSharedPtr<FLayeredMoveBase>>::TConstIterator GetActiveMovesIterator() const;
-	
-	/** Const access to queued moves */
-	TArray<TSharedPtr<FLayeredMoveBase>>::TConstIterator GetQueuedMovesIterator() const;
-
-	// Resets residual velocity related settings
-	void ResetResidualVelocity();
-
-protected:
-	// Clears out any finished or invalid active moves and adds any queued moves to the active moves
-	void FlushMoveArrays(const UMoverComponent* MoverComp, UMoverBlackboard* SimBlackboard, float CurrentSimTimeMs);
-
-	// Helper function for gathering any residual velocity settings from layered moves that just ended
-	void GatherResidualVelocitySettings(const TSharedPtr<FLayeredMoveBase>& Move, bool& bResidualVelocityOverriden, bool& bClampVelocityOverriden);
-	
-	/** Helper function for serializing array of root motion sources */
-	static void NetSerializeLayeredMovesArray(FArchive& Ar, TArray< TSharedPtr<FLayeredMoveBase> >& LayeredMovesArray, uint8 MaxNumLayeredMovesToSerialize = MAX_uint8);
-
-	/** Layered moves currently active in this group */
-	TArray< TSharedPtr<FLayeredMoveBase> > ActiveLayeredMoves;
-
-	/** Moves that are queued to become active next sim frame */
-	TArray< TSharedPtr<FLayeredMoveBase> > QueuedLayeredMoves;
+	/**
+	 * If true ResidualVelocity will be the next velocity used for this actor
+	 * Note: This is set automatically when a layered move has ended based off of end velocity settings - it is not meant to be set by the user see @FLayeredMoveFinishVelocitySettings
+	 */
+	UPROPERTY(NotReplicated, VisibleAnywhere, BlueprintReadOnly, Category = Mover)
+	bool bApplyResidualVelocity;
 };
 
 template<>
@@ -243,3 +281,5 @@ struct TStructOpsTypeTraits<FLayeredMoveGroup> : public TStructOpsTypeTraitsBase
 		WithAddStructReferencedObjects = true,
 	};
 };
+
+#undef UE_API

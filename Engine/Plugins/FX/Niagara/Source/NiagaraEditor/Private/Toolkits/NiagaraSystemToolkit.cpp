@@ -8,6 +8,7 @@
 #include "NiagaraEmitterHandle.h"
 #include "NiagaraObjectSelection.h"
 #include "UObject/Linker.h"
+#include "UObject/UObjectIterator.h"
 #include "ViewModels/NiagaraSystemViewModel.h"
 #include "ViewModels/NiagaraEmitterHandleViewModel.h"
 #include "ViewModels/NiagaraEmitterViewModel.h"
@@ -70,8 +71,6 @@ DECLARE_CYCLE_STAT(TEXT("Niagara - SystemToolkit - OnApply"), STAT_NiagaraEditor
 
 const FName FNiagaraSystemToolkit::DefaultModeName(TEXT("Default"));
 const FName FNiagaraSystemToolkit::ScalabilityModeName(TEXT("Scalability"));
-
-IConsoleVariable* FNiagaraSystemToolkit::VmStatEnabledVar = IConsoleManager::Get().FindConsoleVariable(TEXT("vm.DetailedVMScriptStats"));
 
 static int32 GbLogNiagaraSystemChanges = 0;
 static FAutoConsoleVariableRef CVarLogNiagaraSystemChanges(
@@ -146,6 +145,7 @@ void FNiagaraSystemToolkit::InitializeWithSystem(const EToolkitMode::Type Mode, 
 	SystemOptions.EditMode = ENiagaraSystemViewModelEditMode::SystemAsset;
 	SystemOptions.OnGetSequencerAddMenuContent.BindSP(this, &FNiagaraSystemToolkit::GetSequencerAddMenuContent);
 	SystemOptions.MessageLogGuid = InSystem.GetAssetGuid();
+	SystemOptions.bCompileForEdit = IsStatPerformanceChecked() ? IsProfileInEditMode() : true;
 
 	SystemViewModel = MakeShared<FNiagaraSystemViewModel>();
 	SystemViewModel->Initialize(*System, SystemOptions);
@@ -204,7 +204,7 @@ void FNiagaraSystemToolkit::InitializeRapidIterationParameters(const FVersionedN
 		ScriptDependencyMap.Add(EmitterData->SpawnScriptProps.Script, EmitterData->GetGPUComputeScript());
 		ScriptDependencyMap.Add(EmitterData->UpdateScriptProps.Script, EmitterData->GetGPUComputeScript());
 	} 
-	else if (EmitterData->bInterpolatedSpawning)
+	else if (EmitterData->UsesInterpolatedSpawning())
 	{
 		ScriptDependencyMap.Add(EmitterData->UpdateScriptProps.Script, EmitterData->SpawnScriptProps.Script);
 	}
@@ -433,6 +433,11 @@ void FNiagaraSystemToolkit::SetupCommands()
         FNiagaraEditorCommands::Get().ClearStatPerformance,
         FExecuteAction::CreateSP(this, &FNiagaraSystemToolkit::ClearStatPerformance));
 	GetToolkitCommands()->MapAction(
+		FNiagaraEditorCommands::Get().ToggleProfileInEditMode,
+		FExecuteAction::CreateSP(this, &FNiagaraSystemToolkit::ToggleProfileInEditMode),
+		FCanExecuteAction(),
+		FIsActionChecked::CreateSP(this, &FNiagaraSystemToolkit::IsProfileInEditMode));
+	GetToolkitCommands()->MapAction(
         FNiagaraEditorCommands::Get().ToggleStatPerformanceGPU,
         FExecuteAction::CreateSP(this, &FNiagaraSystemToolkit::ToggleStatPerformanceGPU),
         FCanExecuteAction(),
@@ -538,6 +543,14 @@ void FNiagaraSystemToolkit::SetupCommands()
 		{
 			SystemViewModel->IsolateSelectedEmitters();
 		}),
+		FCanExecuteAction());
+
+	GetToolkitCommands()->MapAction(
+		FNiagaraEditorCommands::Get().EnableSelectedEmitters,
+		FExecuteAction::CreateLambda([this]()
+			{
+				SystemViewModel->EnableSelectedEmitters();
+			}),
 		FCanExecuteAction());
 
 	GetToolkitCommands()->MapAction(
@@ -718,6 +731,7 @@ TSharedRef<SWidget> FNiagaraSystemToolkit::GenerateStatConfigMenuContent(TShared
 	FMenuBuilder MenuBuilder(bShouldCloseWindowAfterMenuSelection, InCommandList);
 
 	MenuBuilder.AddMenuEntry(FNiagaraEditorCommands::Get().ClearStatPerformance);
+	MenuBuilder.AddMenuEntry(FNiagaraEditorCommands::Get().ToggleProfileInEditMode);
 	MenuBuilder.AddMenuSeparator();
 	MenuBuilder.AddMenuEntry(FNiagaraEditorCommands::Get().ToggleStatPerformanceGPU);
 	MenuBuilder.AddMenuSeparator();
@@ -1008,7 +1022,7 @@ void FNiagaraSystemToolkit::OnToggleBoundsSetFixedBounds_System()
 bool FNiagaraSystemToolkit::SupportsStatPerformance() const
 {
 #if STATS
-	return SystemViewModel->GetSystem().SupportsStatScopedPerformanceMode();
+	return SystemViewModel->GetSystem().GetPerformanceStateScopeMode() != ENiagaraPerformanceStateScopeMode::None;
 #else
 	return false;
 #endif
@@ -1025,10 +1039,13 @@ void FNiagaraSystemToolkit::ClearStatPerformance()
 
 void FNiagaraSystemToolkit::ToggleStatPerformance()
 {
-	bool IsEnabled = IsStatPerformanceChecked();
-	if (VmStatEnabledVar)
+	const bool IsEnabled = IsStatPerformanceChecked();
+	if (SystemViewModel.IsValid())
 	{
-		VmStatEnabledVar->Set(!IsEnabled);
+		SystemViewModel->SetPerformanceStatsEnabled(!IsEnabled);
+
+		const bool bCompileForEdit = !IsEnabled ? bProfileInEditMode : true;
+		SystemViewModel->SetCompileForEdit(bCompileForEdit);
 	}
 	if (IsStatPerformanceGPUChecked() == IsEnabled)
 	{
@@ -1078,7 +1095,7 @@ bool FNiagaraSystemToolkit::IsStatPerformanceModeAbsolute()
 
 bool FNiagaraSystemToolkit::IsStatPerformanceChecked()
 {
-	return VmStatEnabledVar ? VmStatEnabledVar->GetBool() : false;
+	return SystemViewModel.IsValid() ? SystemViewModel->IsPerformanceStatsEnabled() : false;
 }
 
 void FNiagaraSystemToolkit::ToggleStatPerformanceGPU()
@@ -1100,6 +1117,21 @@ bool FNiagaraSystemToolkit::IsStatPerformanceGPUChecked()
 	}
 #endif
 	return false;
+}
+
+void FNiagaraSystemToolkit::ToggleProfileInEditMode()
+{
+	bProfileInEditMode = !bProfileInEditMode;
+
+	if (SystemViewModel.IsValid() && IsStatPerformanceChecked())
+	{
+		SystemViewModel->SetCompileForEdit(bProfileInEditMode);
+	}
+}
+
+bool FNiagaraSystemToolkit::IsProfileInEditMode() const
+{
+	return bProfileInEditMode;
 }
 
 void FNiagaraSystemToolkit::UpdateOriginalEmitter()
@@ -1380,7 +1412,6 @@ bool FNiagaraSystemToolkit::OnRequestClose(EAssetEditorCloseReason InCloseReason
 			break;
 		case EAppReturnType::Cancel:
 			return false;
-			break;
 		}
 	}
 

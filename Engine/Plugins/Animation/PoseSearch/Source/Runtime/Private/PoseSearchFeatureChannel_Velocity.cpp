@@ -1,6 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "PoseSearchFeatureChannel_Velocity.h"
+#include "PoseSearch/PoseSearchFeatureChannel_Velocity.h"
 #include "Engine/BlueprintGeneratedClass.h"
 #include "PoseSearch/PoseSearchAssetIndexer.h"
 #include "PoseSearch/PoseSearchAssetSampler.h"
@@ -8,7 +8,7 @@
 #include "PoseSearch/PoseSearchDatabase.h"
 #include "PoseSearch/PoseSearchHistory.h"
 #include "PoseSearch/PoseSearchSchema.h"
-#include "PoseSearchFeatureChannel_Position.h"
+#include "PoseSearch/PoseSearchFeatureChannel_Position.h"
 
 #if WITH_EDITOR
 #include "PropertyHandle.h"
@@ -21,14 +21,16 @@ UPoseSearchFeatureChannel_Velocity::UPoseSearchFeatureChannel_Velocity()
 
 bool UPoseSearchFeatureChannel_Velocity::Finalize(UPoseSearchSchema* Schema)
 {
+	using namespace UE::PoseSearch;
+
 	ChannelDataOffset = Schema->SchemaCardinality;
 	ChannelCardinality = UE::PoseSearch::FFeatureVectorHelper::GetVectorCardinality(ComponentStripping);
 	Schema->SchemaCardinality += ChannelCardinality;
 
-	SchemaBoneIdx = Schema->AddBoneReference(Bone, SampleRole);
-	SchemaOriginBoneIdx = Schema->AddBoneReference(OriginBone, OriginRole);
+	SchemaBoneIdx = Schema->AddBoneReference(Bone, SampleRole, bDefaultWithRootBone);
+	SchemaOriginBoneIdx = Schema->AddBoneReference(OriginBone, OriginRole, bDefaultWithRootBone);
 
-	return SchemaBoneIdx >= 0 && SchemaOriginBoneIdx >= 0;
+	return SchemaBoneIdx != InvalidSchemaBoneIdx && SchemaOriginBoneIdx != InvalidSchemaBoneIdx;
 }
 
 void UPoseSearchFeatureChannel_Velocity::AddDependentChannels(UPoseSearchSchema* Schema) const
@@ -47,13 +49,21 @@ void UPoseSearchFeatureChannel_Velocity::BuildQuery(UE::PoseSearch::FSearchConte
 	const bool bIsRootBone = SchemaBoneIdx == RootSchemaBoneIdx;
 	if (bUseBlueprintQueryOverride)
 	{
-		const FVector LinearVelocityWorld = BP_GetWorldVelocity(SearchContext.GetAnimInstance(SampleRole));
-		FVector LinearVelocity = SearchContext.GetSampleVelocity(SampleTimeOffset, OriginTimeOffset, SchemaBoneIdx, SchemaOriginBoneIdx, SampleRole, OriginRole, bUseCharacterSpaceVelocities, EPermutationTimeType::UseSampleTime, &LinearVelocityWorld);
-		if (bNormalize)
+		if (const UAnimInstance* AnimInstance = Cast<UAnimInstance>(SearchContext.GetContext(SampleRole)->GetFirstObjectParam()))
 		{
-			LinearVelocity = LinearVelocity.GetClampedToMaxSize(1.f);
+			const FVector LinearVelocityWorld = BP_GetWorldVelocity(AnimInstance);
+			FVector LinearVelocity = SearchContext.GetSampleVelocity(SampleTimeOffset, OriginTimeOffset, SchemaBoneIdx, SchemaOriginBoneIdx, SampleRole, OriginRole, bUseCharacterSpaceVelocities, EPermutationTimeType::UseSampleTime, &LinearVelocityWorld);
+			if (bNormalize)
+			{
+				LinearVelocity = LinearVelocity.GetClampedToMaxSize(1.f);
+			}
+			FFeatureVectorHelper::EncodeVector(SearchContext.EditFeatureVector(), ChannelDataOffset, LinearVelocity, ComponentStripping, false);
 		}
-		FFeatureVectorHelper::EncodeVector(SearchContext.EditFeatureVector(), ChannelDataOffset, LinearVelocity, ComponentStripping, false);
+		else
+		{
+			// @todo: support non UAnimInstance anim contexts for AnimNext
+			UE_LOG(LogPoseSearch, Warning, TEXT("UPoseSearchFeatureChannel_Velocity::BuildQuery - unsupported null UAnimInstance: WIP support for AnimNext!"));
+		}
 		return;
 	}
 	
@@ -135,25 +145,28 @@ void UPoseSearchFeatureChannel_Velocity::DebugDraw(const UE::PoseSearch::FDebugD
 {
 	using namespace UE::PoseSearch;
 
-	FColor Color;
+	if (DrawParams.IsAnyWeightRelevant(this))
+	{
+		FColor Color;
 #if WITH_EDITORONLY_DATA
-	Color = DebugColor.ToFColor(true);
+		Color = DebugColor.ToFColor(true);
 #else // WITH_EDITORONLY_DATA
-	Color = FLinearColor::Green.ToFColor(true);
+		Color = FLinearColor::Green.ToFColor(true);
 #endif // WITH_EDITORONLY_DATA
 
-	const float LinearVelocityScale = bNormalize ? 15.f : 0.08f;
+		const float LinearVelocityScale = bNormalize ? 15.f : 0.08f;
 
-	float PermutationSampleTimeOffset = 0.f;
-	float PermutationOriginTimeOffset = 0.f;
-	UPoseSearchFeatureChannel::GetPermutationTimeOffsets(PermutationTimeType, DrawParams.ExtractPermutationTime(PoseVector), PermutationSampleTimeOffset, PermutationOriginTimeOffset);
-	const EPermutationTimeType SamplePermutationTimeType = PermutationTimeType == EPermutationTimeType::UsePermutationTime ? EPermutationTimeType::UseSampleToPermutationTime : EPermutationTimeType::UseSampleTime;
-	
-	const FVector FeaturesVector = FFeatureVectorHelper::DecodeVector(PoseVector, ChannelDataOffset, ComponentStripping);
-	const FVector LinearVelocity = DrawParams.ExtractRotation(PoseVector, SampleTimeOffset, RootSchemaBoneIdx, SampleRole, SamplePermutationTimeType, SamplingAttributeId, PermutationSampleTimeOffset).RotateVector(FeaturesVector);
-	const FVector BonePos = DrawParams.ExtractPosition(PoseVector, SampleTimeOffset, SchemaBoneIdx, SampleRole, SamplePermutationTimeType, SamplingAttributeId, PermutationSampleTimeOffset);
+		float PermutationSampleTimeOffset = 0.f;
+		float PermutationOriginTimeOffset = 0.f;
+		UPoseSearchFeatureChannel::GetPermutationTimeOffsets(PermutationTimeType, DrawParams.ExtractPermutationTime(PoseVector), PermutationSampleTimeOffset, PermutationOriginTimeOffset);
+		const EPermutationTimeType SamplePermutationTimeType = PermutationTimeType == EPermutationTimeType::UsePermutationTime ? EPermutationTimeType::UseSampleToPermutationTime : EPermutationTimeType::UseSampleTime;
 
-	DrawParams.DrawLine(BonePos, BonePos + LinearVelocity * LinearVelocityScale, Color);
+		const FVector FeaturesVector = FFeatureVectorHelper::DecodeVector(PoseVector, ChannelDataOffset, ComponentStripping);
+		const FVector LinearVelocity = DrawParams.ExtractRotation(PoseVector, SampleTimeOffset, RootSchemaBoneIdx, SampleRole, SamplePermutationTimeType, SamplingAttributeId, PermutationSampleTimeOffset).RotateVector(FeaturesVector);
+		const FVector BonePos = DrawParams.ExtractPosition(PoseVector, SampleTimeOffset, SchemaBoneIdx, SampleRole, SamplePermutationTimeType, SamplingAttributeId, PermutationSampleTimeOffset);
+
+		DrawParams.DrawLine(BonePos, BonePos + LinearVelocity * LinearVelocityScale, Color);
+	}
 }
 #endif // ENABLE_DRAW_DEBUG
 
@@ -218,16 +231,11 @@ UE::PoseSearch::TLabelBuilder& UPoseSearchFeatureChannel_Velocity::GetLabel(UE::
 		LabelBuilder.Append(TEXT("_"));
 		LabelBuilder.Append(Schema->GetBoneReferences(SampleRole)[SchemaBoneIdx].BoneName.ToString());
 	}
-
-	if (PermutationTimeType == EPermutationTimeType::UsePermutationTime)
+	else if (SchemaBoneIdx == TrajectorySchemaBoneIdx)
 	{
-		LabelBuilder.Append(TEXT("_PT"));
+		LabelBuilder.Append(TEXT("_Trj"));
 	}
-	else if (PermutationTimeType == EPermutationTimeType::UseSampleToPermutationTime)
-	{
-		LabelBuilder.Append(TEXT("_SPT"));
-	}
-
+	
 	if (SampleRole != DefaultRole)
 	{
 		LabelBuilder.Append(TEXT("["));
@@ -240,12 +248,25 @@ UE::PoseSearch::TLabelBuilder& UPoseSearchFeatureChannel_Velocity::GetLabel(UE::
 		LabelBuilder.Append(TEXT("_"));
 		LabelBuilder.Append(Schema->GetBoneReferences(OriginRole)[SchemaOriginBoneIdx].BoneName.ToString());
 	}
-
+	else if (SchemaOriginBoneIdx == TrajectorySchemaBoneIdx)
+	{
+		LabelBuilder.Append(TEXT("_Trj"));
+	}
+	
 	if (OriginRole != DefaultRole)
 	{
 		LabelBuilder.Append(TEXT("["));
 		LabelBuilder.Append(OriginRole.ToString());
 		LabelBuilder.Append(TEXT("]"));
+	}
+
+	if (PermutationTimeType == EPermutationTimeType::UsePermutationTime)
+	{
+		LabelBuilder.Append(TEXT("_PT"));
+	}
+	else if (PermutationTimeType == EPermutationTimeType::UseSampleToPermutationTime)
+	{
+		LabelBuilder.Append(TEXT("_SPT"));
 	}
 
 	AppendLabelSeparator(LabelBuilder, LabelFormat, true);
@@ -266,9 +287,16 @@ USkeleton* UPoseSearchFeatureChannel_Velocity::GetSkeleton(bool& bInvalidSkeleto
 	if (const UPoseSearchSchema* Schema = GetSchema())
 	{
 		bInvalidSkeletonIsError = false;
-		if (PropertyHandle && PropertyHandle->GetProperty()->GetFName() == GET_MEMBER_NAME_CHECKED(UPoseSearchFeatureChannel_Velocity, OriginBone))
+		if (PropertyHandle)
 		{
-			return Schema->GetSkeleton(OriginRole);
+			if (PropertyHandle->GetProperty()->GetFName() == GET_MEMBER_NAME_CHECKED(UPoseSearchFeatureChannel_Velocity, Bone))
+			{
+				return Schema->GetSkeleton(SampleRole);
+			}
+			if (PropertyHandle->GetProperty()->GetFName() == GET_MEMBER_NAME_CHECKED(UPoseSearchFeatureChannel_Velocity, OriginBone))
+			{
+				return Schema->GetSkeleton(OriginRole);
+			}
 		}
 	}
 

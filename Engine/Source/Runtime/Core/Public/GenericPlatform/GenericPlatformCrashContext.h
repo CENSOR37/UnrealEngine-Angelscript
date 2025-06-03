@@ -273,6 +273,9 @@ struct FSharedCrashContext
 	// Count and offset into dynamic buffer to comma separated key=value data for  game information
 	uint32					GameDataNum;
 	uint32					GameDataOffset;
+	// Count and offset into dynamic buffer to comma separated file list
+	uint32					FilePathsNum;
+	uint32					FilePathsOffset;
 	// Fixed size dynamic buffer
 	TCHAR					DynamicData[CR_MAX_DYNAMIC_BUFFER_CHARS];
 
@@ -398,12 +401,15 @@ public:
 	CORE_API static const TCHAR* const CrashConfigPurgeDays;
 	CORE_API static const TCHAR* const CrashGUIDRootPrefix;
 
+	CORE_API static const TCHAR* const CrashReportOptionalAttachmentsDirName;
+
 	CORE_API static const TCHAR* const CrashContextExtension;
 	CORE_API static const TCHAR* const RuntimePropertiesTag;
 	CORE_API static const TCHAR* const DeploymentNameTag;
 	CORE_API static const TCHAR* const PlatformPropertiesTag;
 	CORE_API static const TCHAR* const EngineDataTag;
 	CORE_API static const TCHAR* const GameDataTag;
+	CORE_API static const TCHAR* const RequestDataTag;
 	CORE_API static const TCHAR* const GameNameTag;
 	CORE_API static const TCHAR* const EnabledPluginsTag;
 	CORE_API static const TCHAR* const UEMinidumpName;
@@ -454,7 +460,7 @@ public:
 	CORE_API static void Initialize();
 
 	/** Initialized crash context, using a crash context (e.g. shared from another process). */
-	CORE_API static void InitializeFromContext(const FSessionContext& Context, const TCHAR* EnabledPlugins, const TCHAR* EngineData, const TCHAR* GameData, const FGPUBreadcrumbsSharedContext* GPUBreadcrumbs);
+	CORE_API static void InitializeFromContext(const FSessionContext& Context, const TCHAR* EnabledPlugins, const TCHAR* EngineData, const TCHAR* GameData, const TCHAR* FilePathData, const FGPUBreadcrumbsSharedContext* GPUBreadcrumbs);
 
 	/** Get the current cached session context */
 	CORE_API static const FSessionContext& GetCachedSessionContext();
@@ -629,6 +635,9 @@ public:
 	/** Adds a plugin descriptor string to the enabled plugins list in the crash context */
 	CORE_API static void AddPlugin(const FString& PluginDesc);
 
+	/** Adds a file to bundle with the crash report */
+	CORE_API static void AddFile(const FString& AbsoluteSourcePath);
+
 	/** Flushes the logs. In the case of in memory logs is used on this configuration, dumps them to file. Returns the name of the file */
 	CORE_API static FString DumpLog(const FString& CrashFolderAbsolute);
 
@@ -736,11 +745,18 @@ public:
 		{
 		// Verse runtime errors only halt the Verse runtime itself; they do not result in a crash.
 		// Certain runtime errors may be recoverable from in the future.
-		case ECrashContextType::VerseRuntimeError: [[fallthrough]];
+		case ECrashContextType::VerseRuntimeError:
 		case ECrashContextType::Ensure:
-			return true;
 		case ECrashContextType::Stall:
 			return true;
+
+		case ECrashContextType::Crash:
+		case ECrashContextType::Assert:
+		case ECrashContextType::GPUCrash:
+		case ECrashContextType::Hang:
+		case ECrashContextType::OutOfMemory:
+		case ECrashContextType::AbnormalShutdown:
+		case ECrashContextType::Max:
 		default:
 			return false;
 		}
@@ -785,6 +801,9 @@ protected:
 
 	/** Get arbitrary game data from the crash context */
 	CORE_API static const FString* GetGameData(const FString& Key);
+
+	/** Generate a new crash guid base string. */
+	CORE_API static FString GenerateNewCrashGuidBase();
 
 private:
 

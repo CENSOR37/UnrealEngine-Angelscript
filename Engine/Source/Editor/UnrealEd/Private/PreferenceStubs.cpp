@@ -44,6 +44,7 @@ UPhysicsAssetEditorOptions::UPhysicsAssetEditorOptions(const FObjectInitializer&
 
 	bShowConstraintsAsPoints = false;
 	bDrawViolatedLimits = false;
+	bHideCenterOfMassForKinematicBodies = false;
 	bSimulationFloorCollisionEnabled = true;
 	COMRenderSize = 1.0f;
 	ConstraintDrawSize = 1.0f;
@@ -63,6 +64,7 @@ UPhysicsAssetEditorOptions::UPhysicsAssetEditorOptions(const FObjectInitializer&
 	bHideSimulatedBodies = false;
 	bHideKinematicBodies = false;
 	bHideBodyMass = true;
+	bCreateConstraintsWhenCreatingBodiesFromSkeletonTree = true;
 	bResetClothWhenSimulating = false;
 }
 
@@ -84,7 +86,7 @@ UMaterialStatsOptions::UMaterialStatsOptions(const FObjectInitializer& ObjectIni
 #if PLATFORM_WINDOWS
 	bPlatformUsed[SP_PCD3D_ES3_1] = 1;
 #elif PLATFORM_MAC
-	bPlatformUsed[SP_METAL] = 1;
+	bPlatformUsed[SP_METAL_ES3_1_IOS] = 1;
 #elif PLATFORM_LINUX
 	bPlatformUsed[SP_VULKAN_PCES3_1] = 1;
 #endif

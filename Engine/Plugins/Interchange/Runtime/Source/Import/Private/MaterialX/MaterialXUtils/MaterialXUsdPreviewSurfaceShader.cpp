@@ -20,7 +20,7 @@ TSharedRef<FMaterialXBase> FMaterialXUsdPreviewSurfaceShader::MakeInstance(UInte
 	return Result;
 }
 
-void FMaterialXUsdPreviewSurfaceShader::Translate(MaterialX::NodePtr UsdPreviewSurfaceNode)
+UInterchangeBaseNode* FMaterialXUsdPreviewSurfaceShader::Translate(MaterialX::NodePtr UsdPreviewSurfaceNode)
 {
 	this->SurfaceShaderNode = UsdPreviewSurfaceNode;
 
@@ -68,5 +68,20 @@ void FMaterialXUsdPreviewSurfaceShader::Translate(MaterialX::NodePtr UsdPreviewS
 			ShaderGraphNode->SetCustomBlendMode(EBlendMode::BLEND_TranslucentColoredTransmittance);
 		}
 	}
+
+	return UsdPreviewSurfaceShaderNode;
+}
+
+mx::InputPtr FMaterialXUsdPreviewSurfaceShader::GetInputNormal(mx::NodePtr UsdPreviewSurfaceNode, const char*& InputNormal) const
+{
+	InputNormal = mx::UsdPreviewSurface::Input::Normal;
+	mx::InputPtr Input = UsdPreviewSurfaceNode->getActiveInput(InputNormal);
+	
+	if (!Input)
+	{
+		Input = UsdPreviewSurfaceNode->getNodeDef(mx::EMPTY_STRING, true)->getActiveInput(InputNormal);
+	}
+
+	return Input;
 }
 #endif

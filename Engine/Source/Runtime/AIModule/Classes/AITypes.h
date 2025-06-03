@@ -25,13 +25,13 @@ DECLARE_CYCLE_STAT_EXTERN(TEXT("Overall AI Time"), STAT_AI_Overall, STATGROUP_AI
 
 namespace FAISystem
 {
-	inline static const FRotator InvalidRotation = FRotator(FLT_MAX);
-	inline static const FQuat InvalidOrientation = FQuat(FLT_MAX, FLT_MAX, FLT_MAX, FLT_MAX);
-	inline static const FVector InvalidLocation = FVector(FLT_MAX);
-	inline static const FVector InvalidDirection = FVector::ZeroVector; 
-	inline static const float InvalidRange = -1.f;
-	inline static const float InfiniteInterval = -FLT_MAX;
-	inline static const uint32 InvalidUnsignedID = uint32(INDEX_NONE);
+	extern AIMODULE_API const FRotator InvalidRotation;
+	extern AIMODULE_API const FQuat InvalidOrientation;
+	inline constexpr FVector InvalidLocation = FVector(FLT_MAX, UE::Math::TVectorConstInit{});
+	inline constexpr FVector InvalidDirection = FVector(0, UE::Math::TVectorConstInit{});
+	constexpr float InvalidRange = -1.f;
+	constexpr float InfiniteInterval = -FLT_MAX;
+	constexpr uint32 InvalidUnsignedID = uint32(INDEX_NONE);
 
 	FORCEINLINE bool IsValidLocation(const FVector& TestLocation)
 	{
@@ -105,9 +105,9 @@ namespace EAIForceParam
 
 namespace FAIMoveFlag
 {
-	static const bool StopOnOverlap = true;
-	static const bool UsePathfinding = true;
-	static const bool IgnorePathfinding = false;
+	constexpr bool StopOnOverlap = true;
+	constexpr bool UsePathfinding = true;
+	constexpr bool IgnorePathfinding = false;
 }
 
 namespace EAILogicResuming
@@ -116,49 +116,6 @@ namespace EAILogicResuming
 	{
 		Continue,
 		RestartedInstead,
-	};
-}
-
-UENUM()
-namespace EPawnActionAbortState
-{
-	enum Type : int
-	{
-		NeverStarted,
-		NotBeingAborted,
-		/** This means waiting for child to abort before aborting self. */
-		MarkPendingAbort,
-		LatentAbortInProgress,
-		AbortDone,
-
-		MAX UMETA(Hidden)
-	};
-}
-
-UENUM()
-namespace EPawnActionResult
-{
-	enum Type : int
-	{
-		NotStarted,
-		InProgress,
-		Success,
-		Failed,
-		Aborted
-	};
-}
-
-UENUM()
-namespace EPawnActionEventType
-{
-	enum Type : int
-	{
-		Invalid,
-		FailedToStart,
-		InstantAbort,
-		FinishedAborting,
-		FinishedExecution,
-		Push,
 	};
 }
 
@@ -184,7 +141,7 @@ namespace EAIRequestPriority
 
 namespace EAIRequestPriority
 {
-	static const int32 Lowest = EAIRequestPriority::Logic;
+	constexpr int32 Lowest = EAIRequestPriority::Logic;
 };
 
 UENUM()
@@ -278,11 +235,12 @@ protected:
 		return Counter;
 	}
 
-	FAIGenericID(typename TCounter::Type InIndex)
+	explicit FAIGenericID(typename TCounter::Type InIndex)
 		: Index(InIndex)
 	{}
 
 public:
+
 	FAIGenericID(const FAIGenericID& Other)
 		: Index(Other.Index)
 	{}
@@ -299,8 +257,13 @@ public:
 
 	static FAIGenericID GetNextID() { return FAIGenericID(GetCounter().GetNextAvailableID()); }
 
+	UE_DEPRECATED(5.6, "AIGenericId is not convertible to its base type anymore.")
 	operator typename TCounter::Type() const { return Index; }
+
 	bool IsValid() const { return Index != InvalidID().Index; }
+
+	bool operator==(const FAIGenericID Other) const { return Index == Other.Index; }
+	bool operator!=(const FAIGenericID Other) const { return Index != Other.Index; }
 
 	static uint32 GetSize() { return GetCounter().GetSize(); }
 
@@ -337,9 +300,9 @@ typedef FAINamedID<FAIResCounter> FAIResourceID;
 //////////////////////////////////////////////////////////////////////////
 struct FAIResourcesSet
 {
-	static const uint32 NoResources = 0;
-	static const uint32 AllResources = uint32(-1);
-	static const uint8 MaxFlags = 32;
+	static constexpr uint32 NoResources = 0;
+	static constexpr uint32 AllResources = uint32(-1);
+	static constexpr uint8 MaxFlags = 32;
 private:
 	uint32 Flags;
 public:
@@ -441,8 +404,8 @@ struct FAIRequestID
 	GENERATED_USTRUCT_BODY()
 		
 private:
-	static const uint32 AnyRequestID = 0;
-	static const uint32 InvalidRequestID = uint32(-1);
+	static constexpr uint32 AnyRequestID = 0;
+	static constexpr uint32 InvalidRequestID = uint32(-1);
 
 	UPROPERTY()
 	uint32 RequestID;
@@ -549,7 +512,7 @@ struct FAIMoveRequest
 	const FCustomMoveSharedPtr& GetUserData() const { return UserData; }
 	int32 GetUserFlags() const { return UserFlags; }
 
-	AIMODULE_API const bool ShouldStartFromPreviousPath() const { return bStartFromPreviousPath; }
+	const bool ShouldStartFromPreviousPath() const { return bStartFromPreviousPath; }
 	AIMODULE_API void SetGoalActor(const AActor* InGoalActor);
 	AIMODULE_API void SetGoalLocation(const FVector& InGoalLocation);
 

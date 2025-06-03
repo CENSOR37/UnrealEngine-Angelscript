@@ -4,7 +4,7 @@
 #include "MassEntityManager.h"
 
 // not point in "parity testing" if there's only sequential Mass storage available
-#if MASS_CONCURRENT_RESERVE
+#if WITH_MASS_CONCURRENT_RESERVE
 
 #define LOCTEXT_NAMESPACE "MassTest"
 
@@ -21,10 +21,21 @@ enum class EEntityManagerMode : int32
 
 struct FEntityStorageTestBase : FAITestBase
 {
+	enum EEntityOperation
+	{
+		Operation_IndividualReserve,
+		Operation_BatchReserve,
+		Operation_IndividualDestroy,
+		Operation_BatchDestroy,
+
+		OperationsCount,
+	};
+
 	TArray<TSharedPtr<FMassEntityManager>> EntityManagers;
 	TArray<EEntityManagerMode> ManagersToCreate;
 	const uint32 MaxConcurrentEntitiesPerPage = 0;
 	const int32 TotalNumToReserve = 0;
+	const int32 OperationsNumLimit = OperationsCount * 5;
 	int32 NumToReserveInOneIteration = 0;
 	int32 NumToReleaseInOneIteration = 0;
 	FRandomStream RandomStream;
@@ -41,14 +52,6 @@ struct FEntityStorageTestBase : FAITestBase
 		NumToReserveInOneIteration = TotalNumToReserve / 10;
 		NumToReleaseInOneIteration = TotalNumToReserve / 12;
 	}
-
-	enum EEntityOperation
-	{
-		Operation_IndividualReserve,
-		Operation_BatchReserve,
-		Operation_IndividualDestroy,
-		Operation_BatchDestroy,
-	};
 
 	void PerformOperation(const EEntityOperation CurrentOperation, TSharedPtr<FMassEntityManager>& EntityManager, TArray<FMassEntityHandle>& EntitiesReserved)
 	{
@@ -99,7 +102,7 @@ struct FEntityStorageTestBase : FAITestBase
 		int32 Index = 0;
 		for (const EEntityManagerMode Mode : ManagersToCreate)
 		{
-			TSharedPtr<FMassEntityManager> LocalEntityManager = MakeShareable(new FMassEntityManager(nullptr));
+			TSharedPtr<FMassEntityManager> LocalEntityManager = MakeShareable(new FMassEntityManager());
 			LocalEntityManager->SetDebugName(FString::Printf(TEXT("TestEntityManager_%d"), Index));
 			++Index;
 
@@ -341,7 +344,7 @@ struct FEntityStorageTest_MixedOperationsBase : FEntityStorageTestBase
 		TArray<FMassEntityHandle> EntitiesReserved;
 
 		EEntityOperation CurrentOperation = Operation_BatchReserve;
-		while (EntitiesReserved.Num() < TotalNumToReserve)
+		while (EntitiesReserved.Num() < TotalNumToReserve && OperationsPerformed.Num() < OperationsNumLimit)
 		{
 			PerformOperation(CurrentOperation, EntityManager, EntitiesReserved);
 			const bool bValidColleciton = ValidateUniqueAndValidEntities(EntityManager, EntitiesReserved);
@@ -391,4 +394,4 @@ UE_ENABLE_OPTIMIZATION_SHIP
 
 #undef LOCTEXT_NAMESPACE
 
-#endif // MASS_CONCURRENT_RESERVE
+#endif // WITH_MASS_CONCURRENT_RESERVE

@@ -11,7 +11,7 @@
 #include "Widgets/Views/SListView.h"
 #include "Framework/Commands/UICommandList.h"
 
-class UIKRigSolver;
+struct FIKRigSolverBase;
 class FIKRigEditorController;
 class SIKRigSolverStack;
 class FIKRigEditorToolkit;
@@ -60,7 +60,7 @@ public:
 	bool IsSolverEnabled() const;
 
 private:
-	UIKRigSolver* GetSolver(const bool bFromAsset) const;
+	const FIKRigSolverBase* GetSolver(const bool bFromAsset) const;
 	TWeakPtr<FSolverStackElement> StackElement;
 	TWeakPtr<SIKRigSolverStack> SolverStack;
 };
@@ -74,9 +74,13 @@ public:
 	TWeakPtr<FSolverStackElement> Element;
 };
 
+struct FIKRigSolverMetaData
+{
+	UScriptStruct* ScriptStruct;
+	FText NiceName;
+};
 
 typedef SListView< TSharedPtr<FSolverStackElement> > SSolverStackListViewType;
-
 class SIKRigSolverStack : public SCompoundWidget, public FEditorUndoClient
 {
 public:
@@ -103,9 +107,13 @@ private:
 	void BuildAddNewMenu(FMenuBuilder& MenuBuilder);
 	bool IsAddSolverEnabled() const;
 	/** END solver stack menu */
+
+	/** all type info about all available solver types (cached at startup) */
+	TArray<FIKRigSolverMetaData> AllSolversMetaData;
+	void CacheSolverMetaData();
 	
 	/** menu command callback for adding a new solver */
-	void AddNewSolver(UClass* Class);
+	void AddNewSolver(UScriptStruct* SolverType);
 	/** delete solver from stack */
 	void DeleteSolver(TSharedPtr<FSolverStackElement> SolverToDelete);
 	/** when a solver is selected on in the stack view */

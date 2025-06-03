@@ -17,9 +17,11 @@
 
 DEFINE_STAT(STAT_AnimNext_Task_RigLogic);
 
-FAnimNextRigLogicTask FAnimNextRigLogicTask::Make()
+FAnimNextRigLogicTask FAnimNextRigLogicTask::Make(UE::AnimNext::FRigLogicTrait::FInstanceData* InstanceData)
 {
-	return {};
+	FAnimNextRigLogicTask Result;
+	Result.TraitInstanceData = InstanceData;
+	return Result;
 }
 
 void FAnimNextRigLogicTask::Execute(UE::AnimNext::FEvaluationVM& VM) const
@@ -36,48 +38,57 @@ void FAnimNextRigLogicTask::Execute(UE::AnimNext::FEvaluationVM& VM) const
 
 	// Lazy-init instance data.
 	FRigLogicAnimNextModule& Module = FModuleManager::GetModuleChecked<FRigLogicAnimNextModule>("RigLogicAnimNext");
-	TSharedPtr<UE::AnimNext::FRigLogicAnimNextInstanceData> NewInstanceData = Module.DataPool.RequestData(Keyframe->Pose.RefPose);
+	TSharedPtr<UE::AnimNext::FRigLogicAnimNextInstanceData> PoolInstanceData = Module.DataPool.RequestData(Keyframe->Pose.RefPose);
 
-	FRigInstance* RigInstance = NewInstanceData->RigInstance.Get();
-	const FSharedRigRuntimeContext* RigRuntimeContext = NewInstanceData->CachedRigRuntimeContext.Get();
-	const FDNAIndexMapping* DNAIndexMapping = NewInstanceData->CachedDNAIndexMapping.Get();
-	if (RigInstance && RigRuntimeContext && DNAIndexMapping)
+	const FSharedRigRuntimeContext* RigRuntimeContext = PoolInstanceData->CachedRigRuntimeContext.Get();
+	if (RigRuntimeContext)
 	{
-		if (const FRigLogic* RigLogic = RigRuntimeContext->RigLogic.Get())
+		if (!TraitInstanceData->RigInstance)
 		{
-			// 1. Feed input curves to RigLogic.
-			FBlendedCurve& Curves = Keyframe->Curves;
-			const TArrayView<const float> NeutralJointValues = NewInstanceData->CachedRigRuntimeContext->RigLogic->GetNeutralJointValues();
+			TraitInstanceData->RigInstance = TUniquePtr<FRigInstance>(new FRigInstance(RigRuntimeContext->RigLogic.Get()));
+		}
+		FRigInstance* RigInstance = TraitInstanceData->RigInstance.Get();
 
-			UpdateControlCurves(RigInstance,
-				Curves,
-				DNAIndexMapping->ControlAttributeCurves,
-				DNAIndexMapping->NeuralNetworkMaskCurves,
-				NeutralJointValues,
-				NewInstanceData->SparseDriverJointsToControlAttributesMap,
-				NewInstanceData->DenseDriverJointsToControlAttributesMap,
-				Keyframe->Pose);
+		const FDNAIndexMapping* DNAIndexMapping = PoolInstanceData->CachedDNAIndexMapping.Get();
+		if (RigInstance && RigRuntimeContext && DNAIndexMapping)
+		{
+			if (const FRigLogic* RigLogic = RigRuntimeContext->RigLogic.Get())
+			{
+				const int32 LODLevel = FMath::Clamp(Keyframe->Pose.LODLevel, 0, (int32)PoolInstanceData->NumLODs - 1);
 
-			// 2. Evaluate RigLogic.
-			const int32 LODLevel = Keyframe->Pose.LODLevel;
-			RigInstance->SetLOD(LODLevel);
-			RigLogic->Calculate(RigInstance);
+				// 1. Feed input curves to RigLogic.
+				FBlendedCurve& Curves = Keyframe->Curves;
+				const TArrayView<const float> NeutralJointValues = PoolInstanceData->CachedRigRuntimeContext->RigLogic->GetNeutralJointValues();
 
-			// 3. Update AnimNext bone transforms and curves with RigLogic output.
-			TArrayView<const uint16> VariableJointIndices = NewInstanceData->CachedRigRuntimeContext->VariableJointIndicesPerLOD[LODLevel].Values;
-			const TArrayView<const UE::AnimNext::FRigLogicBoneMapping> RigLogicIndexToMeshIndexMapping = NewInstanceData->RigLogicToSkeletonBoneIndexMappingPerLOD[LODLevel];
-			UpdateJoints(RigLogicIndexToMeshIndexMapping,
-				VariableJointIndices,
-				NeutralJointValues,
-				RigInstance->GetJointOutputs(),
-				Keyframe->Pose);
+				UpdateControlCurves(RigInstance,
+					Curves,
+					DNAIndexMapping->ControlAttributeCurves,
+					DNAIndexMapping->NeuralNetworkMaskCurves,
+					NeutralJointValues,
+					PoolInstanceData->SparseDriverJointsToControlAttributesMapPerLOD[LODLevel],
+					PoolInstanceData->DenseDriverJointsToControlAttributesMapPerLOD[LODLevel],
+					Keyframe->Pose);
 
-			UpdateBlendShapeCurves(DNAIndexMapping->MorphTargetCurvesPerLOD[LODLevel], RigInstance->GetBlendShapeOutputs(), Curves);
-			UpdateAnimMapCurves(DNAIndexMapping->MaskMultiplierCurvesPerLOD[LODLevel], RigInstance->GetAnimatedMapOutputs(), Curves);
+				// 2. Evaluate RigLogic.
+				RigInstance->SetLOD(LODLevel);
+				RigLogic->Calculate(RigInstance);
+
+				// 3. Update AnimNext bone transforms and curves with RigLogic output.
+				TArrayView<const uint16> VariableJointIndices = RigRuntimeContext->VariableJointIndicesPerLOD[LODLevel].Values;
+				const TArrayView<const UE::AnimNext::FRigLogicBoneMapping> RigLogicIndexToMeshIndexMapping = PoolInstanceData->RigLogicToSkeletonBoneIndexMappingPerLOD[LODLevel];
+				UpdateJoints(RigLogicIndexToMeshIndexMapping,
+					VariableJointIndices,
+					NeutralJointValues,
+					RigInstance->GetJointOutputs(),
+					Keyframe->Pose);
+
+				UpdateBlendShapeCurves(DNAIndexMapping->MorphTargetCurvesPerLOD[LODLevel], RigInstance->GetBlendShapeOutputs(), Curves);
+				UpdateAnimMapCurves(DNAIndexMapping->MaskMultiplierCurvesPerLOD[LODLevel], RigInstance->GetAnimatedMapOutputs(), Curves);
+			}
 		}
 	}
 
-	Module.DataPool.FreeData(Keyframe->Pose.RefPose->SkeletalMesh, NewInstanceData);
+	Module.DataPool.FreeData(Keyframe->Pose.RefPose->SkeletalMesh, PoolInstanceData);
 
 	// Push our result back
 	VM.PushValue(UE::AnimNext::KEYFRAME_STACK_NAME, MoveTemp(Keyframe));
@@ -121,10 +132,7 @@ void FAnimNextRigLogicTask::UpdateControlCurves(FRigInstance* InRigInstance,
 	for (int32 MappingIndex = 0; MappingIndex < SparseDriverJointsToControlAttributesMap.Num(); ++MappingIndex)
 	{
 		const UE::AnimNext::FPoseBoneControlAttributeMapping& Mapping = SparseDriverJointsToControlAttributesMap[MappingIndex];
-		const int32 SkeletonBoneIndex = Mapping.SkeletonBoneIndex;
-
-		// Translate from skeleton bone to LOD pose bone index as the LOD pose bone indices might vary across the skel mesh instances.
-		const int32 PoseBoneIndex = SkeletonIndexToPoseIndex[SkeletonBoneIndex];
+		const int32 PoseBoneIndex = Mapping.PoseBoneIndex;
 
 		const UE::AnimNext::FTransformSoAAdapterConst TransformAdapter = InputPose.LocalTransforms[PoseBoneIndex];
 
@@ -158,11 +166,8 @@ void FAnimNextRigLogicTask::UpdateControlCurves(FRigInstance* InRigInstance,
 	// The dense mapping is guaranteed to supply all quaternion attributes, so NO checks for each attribute mapping are present
 	for (int32 MappingIndex = 0; MappingIndex < DenseDriverJointsToControlAttributesMap.Num(); ++MappingIndex)
 	{
-		const UE::AnimNext::FPoseBoneControlAttributeMapping& Mapping = SparseDriverJointsToControlAttributesMap[MappingIndex];
-		const int32 SkeletonBoneIndex = Mapping.SkeletonBoneIndex;
-
-		// Translate from skeleton bone to LOD pose bone index as the LOD pose bone indices might vary across the skel mesh instances.
-		const int32 PoseBoneIndex = SkeletonIndexToPoseIndex[SkeletonBoneIndex];
+		const UE::AnimNext::FPoseBoneControlAttributeMapping& Mapping = DenseDriverJointsToControlAttributesMap[MappingIndex];
+		const int32 PoseBoneIndex = Mapping.PoseBoneIndex;
 
 		const UE::AnimNext::FTransformSoAAdapterConst TransformAdapter = InputPose.LocalTransforms[PoseBoneIndex];
 
@@ -204,14 +209,12 @@ void FAnimNextRigLogicTask::UpdateJoints(const TArrayView<const UE::AnimNext::FR
 
 	const float* N = NeutralJointValues.GetData();
 	const float* D = DeltaJointValues.GetData();
+
 	for (const UE::AnimNext::FRigLogicBoneMapping& Mapping : RigLogicIndexToMeshIndexMapping)
 	{
 		const uint16 RigLogicJointIndex = Mapping.RigLogicJointIndex;
-		const int32 SkeletonBoneIndex = Mapping.SkeletonBoneIndex;
+		const int32 PoseBoneIndex = Mapping.PoseBoneIndex;
 		const uint16 AttrIndex = RigLogicJointIndex * ATTR_COUNT_PER_JOINT;
-
-		// Translate from skeleton bone to LOD pose bone index as the LOD pose bone indices might vary across the skel mesh instances.
-		const int32 PoseBoneIndex = SkeletonIndexToPoseIndex[SkeletonBoneIndex];
 
 		UE::AnimNext::FTransformSoAAdapter TransformAdapter = OutputPose.LocalTransforms[PoseBoneIndex];
 

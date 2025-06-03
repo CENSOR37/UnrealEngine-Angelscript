@@ -17,7 +17,11 @@ DEFINE_LOG_CATEGORY_STATIC(LogChaosVisualDebugger, Log, All);
 // versions of Windows will transparently load default OS-provided D3D12 library.
 #if USE_D3D12_REDIST
 extern "C" { _declspec(dllexport) extern const UINT D3D12SDKVersion = 614; } // D3D12_SDK_VERSION
-extern "C" { _declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\"; }
+#if defined(_M_ARM64)
+	extern "C" { _declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\arm64\\"; }
+#else
+	extern "C" { _declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\x64\\"; }
+#endif // _M_ARM64
 #endif // USE_D3D12_REDIST
 
 int32 RunChaosVisualDebugger(const TCHAR* CommandLine)
@@ -42,13 +46,13 @@ int32 RunChaosVisualDebugger(const TCHAR* CommandLine)
 	FQueuedThreadPool::OverrideStackSize = 256 * 1024;
 
 	const FText AppName = NSLOCTEXT("ChaosVisualDebugger", "ChaosVisualDebuggerSplashText", "Chaos Visual Debugger");
-	FPlatformSplash::SetSplashText(SplashTextType::GameName, *AppName.ToString());
+	FPlatformSplash::SetSplashText(SplashTextType::GameName, AppName);
 
 	FString Command;
 	const bool bIsRunningCommand = FParse::Value(CommandLine, TEXT("-RUN="), Command);
 
 	const FString CommandLineString = CommandLine;
-	const FString FinalCommandLine = bIsRunningCommand ? CommandLine : CommandLineString + TEXT(" EDITOR");
+	const FString FinalCommandLine = bIsRunningCommand ? CommandLine : CommandLineString + TEXT(" EDITOR -messaging");
 
 	// start up the main loop
 	const int32 Result = GEngineLoop.PreInit(*FinalCommandLine);
@@ -74,9 +78,6 @@ int32 RunChaosVisualDebugger(const TCHAR* CommandLine)
 			GEngineLoop.Tick();
 		}
 	}
-
-	// Make sure all rendering thread work is done before we attempt to exit the program
-	FFrameEndSync::Sync(true);
 
 	GEngineLoop.Exit();
 

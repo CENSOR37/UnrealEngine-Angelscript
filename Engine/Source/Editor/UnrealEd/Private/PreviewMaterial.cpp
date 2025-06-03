@@ -37,6 +37,7 @@
 #include "MaterialPropertyHelpers.h"
 #include "MaterialStatsCommon.h"
 #include "MaterialDomain.h"
+#include "RenderUtils.h"
 
 /**
  * Class for rendering the material on the preview mesh in the Material Editor
@@ -221,6 +222,10 @@ public:
 				bShaderTypeMatches = true;
 			}
 			else if (FCString::Stristr(ShaderType->GetName(), TEXT("FLumenCard")))
+			{
+				bShaderTypeMatches = true;
+			}
+			else if (FCString::Stristr(ShaderType->GetName(), TEXT("FLumenFrontLayerTranslucencyGBuffer")))
 			{
 				bShaderTypeMatches = true;
 			}
@@ -583,6 +588,14 @@ void UMaterialEditorInstanceConstant::PostEditChangeProperty(FPropertyChangedEve
 			{
 				RegenerateArrays();
 			}
+		}
+		else if (bIsFunctionPreviewMaterial)
+		{
+			// If a property changed and we are editing a material function instance
+			// we should dirty the function and apply the parameter changes to the source material
+			// This way you get live previews and updates of the thumbnails.
+			bIsFunctionInstanceDirty = true;
+			ApplySourceFunctionChanges();
 		}
 
 		CopyToSourceInstance(bLayersParameterChanged);
@@ -979,6 +992,9 @@ void UMaterialEditorInstanceConstant::CopyToSourceInstance(const bool bForceStat
 		SourceInstance->bOverrideSubsurfaceProfile = bOverrideSubsurfaceProfile;
 		SourceInstance->SubsurfaceProfile = SubsurfaceProfile;
 
+		SourceInstance->bOverrideSpecularProfile = bOverrideSpecularProfile;
+		SourceInstance->SpecularProfileOverride = SpecularProfile;
+
 		// Update object references and parameter names.
 		SourceInstance->UpdateParameterNames();
 		VisibleExpressions.Empty();
@@ -1149,6 +1165,10 @@ void UMaterialEditorInstanceConstant::CopyBasePropertiesFromParent()
 	{
 		BasePropertyOverrides.bCastDynamicShadowAsMasked = SourceInstance->GetCastDynamicShadowAsMasked();
 	}
+	if (!BasePropertyOverrides.bOverride_CompatibleWithLumenCardSharing)
+	{
+		BasePropertyOverrides.bCompatibleWithLumenCardSharing = SourceInstance->IsCompatibleWithLumenCardSharing();
+	}
 
 	// Copy the Lightmass settings...
 	// The lightmass functions (GetCastShadowAsMasked, etc.) check if the value is overridden and returns the current value if so, otherwise returns the parent value
@@ -1164,6 +1184,15 @@ void UMaterialEditorInstanceConstant::CopyBasePropertiesFromParent()
 	bOverrideSubsurfaceProfile = SourceInstance->bOverrideSubsurfaceProfile;
 	// Copy the subsurface profile. GetSubsurfaceProfile_Internal() will return either the overridden profile or one from a parent
 	SubsurfaceProfile = SourceInstance->GetSubsurfaceProfile_Internal();
+
+	if (Substrate::IsSubstrateEnabled())
+	{
+		bOverrideSpecularProfile = SourceInstance->bOverrideSpecularProfile;
+		if (SourceInstance->NumSpecularProfile_Internal() > 0)
+		{
+			SpecularProfile = SourceInstance->GetSpecularProfileOverride_Internal();
+		}
+	}
 
 	// Post process blendable location and priority overrides
 	PostProcessOverrides.bOverrideBlendableLocation = SourceInstance->bOverrideBlendableLocation;

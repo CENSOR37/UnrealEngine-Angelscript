@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from enum import IntEnum, IntFlag, auto, unique
 import os
 import random
 import socket
 import threading
+import weakref
+
+from enum import IntEnum, IntFlag, auto, unique
 from typing import Optional, Type, Dict, OrderedDict, TYPE_CHECKING
 
 from PySide6 import QtCore
@@ -16,7 +18,7 @@ import pythonosc.udp_client
 
 from switchboard import config_osc as osc
 from switchboard import recording
-from switchboard.config import CONFIG, BoolSetting, AddressSetting
+from switchboard.config import CONFIG, BoolSetting, AddressSetting, Setting
 from switchboard.switchboard_logging import LOGGER
 
 if TYPE_CHECKING:
@@ -53,7 +55,7 @@ class DeviceQtHandler(QtCore.QObject):
     signal_device_client_disconnected = QtCore.Signal(object)
     signal_device_project_changelist_changed = QtCore.Signal(object)
     signal_device_engine_changelist_changed = QtCore.Signal(object)
-    signal_device_built_engine_changelist_changed = QtCore.Signal(object)
+    signal_device_built_changelist_changed = QtCore.Signal(object)
     signal_device_sync_failed = QtCore.Signal(object)
     signal_device_is_recording_device_changed = QtCore.Signal(object, int)
 
@@ -90,8 +92,10 @@ class Device(QtCore.QObject):
         self.device_qt_handler = DeviceQtHandler()
         self.autojoin_mu_server = False
         self.setting_address = AddressSetting('address', 'Address', address, category="Network Settings")
+
+        weak_self = weakref.ref(self)
         self.setting_address.signal_setting_changed.connect(
-            lambda: self._check_recreate_osc_client())
+            lambda: weak_self() and weak_self()._check_recreate_osc_client())
 
         # override any setting that was passed via kwargs
         for setting in self.setting_overrides():
@@ -101,7 +105,6 @@ class Device(QtCore.QObject):
 
         self._project_changelist: Optional[int] = None
         self._engine_changelist: Optional[int] = None
-        self._built_engine_changelist: Optional[int] = None
 
         self._status = DeviceStatus.DISCONNECTED
 
@@ -120,15 +123,24 @@ class Device(QtCore.QObject):
         self.widget: DeviceWidget = None  # Constructed during init()
 
     def init(self, widget_class, icons):
-        self.widget = widget_class(
-            self.name, self.device_hash, self.address, icons)
-        self.widget.signal_device_name_changed.connect(
-            self.on_device_name_changed)
-        self.widget.signal_address_changed.connect(
-            self.on_address_changed)
-        self.setting_address.signal_setting_changed.connect(
-            lambda _, new_address, widget=self.widget:
-                widget.on_address_changed(new_address))
+
+        self.widget = widget_class(self.name, self.device_hash, self.address, icons)
+
+        self.widget.signal_device_name_changed.connect(self.on_device_name_changed)
+        self.widget.signal_address_changed.connect(self.on_address_changed)
+
+        # weakref to void an unintended strong reference that can prevent garbage collection
+
+        self_weak_ref = weakref.ref(self)
+
+        def on_address_changed_weak(old_address, new_address):
+            self_instance = self_weak_ref()
+            if self_instance is not None and self_instance.widget is not None:
+                self_instance.widget.on_address_changed(new_address)
+
+        self.setting_address.signal_setting_changed.connect(on_address_changed_weak)
+
+        self.disable_override_style_on_device_only_settings()
 
         # Let the CONFIG class know what settings/properties this device has
         # so it can save the config file on changes.
@@ -145,6 +157,16 @@ class Device(QtCore.QObject):
     def on_address_changed(self, new_address):
         if self.address != new_address:
             self.address = new_address
+
+    def disable_override_style_on_device_only_settings(self):
+        ''' If a given setting does not exist in the plugin settings, then there is
+        no point in supporting override highlights. If we don't do this, we may get
+        override highlights on device instance properties that don't have a plugin
+        value.
+        '''
+        for setting in self.device_settings():
+            if setting.attr_name not in self.plugin_settings():
+                setting.allow_override_style = False
 
     @property
     def device_type(self):
@@ -170,11 +192,11 @@ class Device(QtCore.QObject):
             csetting.reset()
 
     @classmethod
-    def plugin_settings(cls):
+    def plugin_settings(cls) -> list[Setting]:
         # settings that are shared by all devices of a plugin
         return list(cls.csettings.values())
 
-    def device_settings(self):
+    def device_settings(self) -> list[Setting]:
         # settings that are specific to an instance of the device
         return [self.setting_address]
 
@@ -257,17 +279,6 @@ class Device(QtCore.QObject):
         self._engine_changelist = value
         self.device_qt_handler.signal_device_engine_changelist_changed.emit(
             self)
-
-    @property
-    def built_engine_changelist(self):
-        return self._built_engine_changelist
-
-    @built_engine_changelist.setter
-    def built_engine_changelist(self, value: Optional[int]):
-        self._built_engine_changelist = value
-        self.device_qt_handler.signal_device_built_engine_changelist_changed.emit(
-            self
-        )
 
     @property
     def device_osc_port(self) -> int:

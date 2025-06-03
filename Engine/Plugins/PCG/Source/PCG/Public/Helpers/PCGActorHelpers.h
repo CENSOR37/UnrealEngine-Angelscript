@@ -2,27 +2,36 @@
 
 #pragma once
 
+#include "PCGCrc.h"
 #include "Elements/PCGSplineMeshParams.h"
 #include "MeshSelectors/PCGISMDescriptor.h"
-
+#include "MeshSelectors/PCGSkinnedMeshDescriptor.h"
 #include "Engine/EngineTypes.h"
 #include "Engine/SplineMeshComponentDescriptor.h"
 #include "Engine/World.h"
+#include "Animation/AnimBank.h"
 #include "ISMPartition/ISMComponentDescriptor.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
 #include "Templates/SubclassOf.h"
 
 #include "PCGActorHelpers.generated.h"
 
+#define UE_API PCG_API
+
 class AActor;
+struct FPCGContext;
 class UActorComponent;
 class UDataLayerInstance;
+class UHLODLayer;
 class UInstancedStaticMeshComponent;
+class UInstancedSkinnedMeshComponent;
 class ULevel;
 class UMaterialInterface;
 class USplineMeshComponent;
 class UPCGComponent;
 class UPCGManagedISMComponent;
+class UPCGManagedISKMComponent;
+class UPCGManagedSkinnedMeshComponent;
 class UPCGManagedSplineMeshComponent;
 class UStaticMesh;
 class UWorld;
@@ -47,7 +56,10 @@ struct FPCGISMComponentBuilderParams
 
 	FPCGSoftISMComponentDescriptor Descriptor;
 	int32 NumCustomDataFloats = 0;
+	FPCGCrc SettingsCrc;
+	FPCGCrc DataCrc;
 	bool bAllowDescriptorChanges = true;
+	bool bTransient = false;
 
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	explicit FPCGISMComponentBuilderParams(const FPCGISMCBuilderParameters& Params)
@@ -64,10 +76,28 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	inline bool operator==(const FPCGISMComponentBuilderParams& Other) const { return Descriptor == Other.Descriptor && NumCustomDataFloats == Other.NumCustomDataFloats && bAllowDescriptorChanges == Other.bAllowDescriptorChanges; }
 };
 
+struct FPCGSkinnedMeshComponentBuilderParams
+{
+	FPCGSkinnedMeshComponentBuilderParams() = default;
+
+	FPCGSoftSkinnedMeshComponentDescriptor Descriptor;
+	int32 NumCustomDataFloats = 0;
+	FPCGCrc SettingsCrc;
+	bool bTransient = false;
+
+	friend inline uint32 GetTypeHash(const FPCGSkinnedMeshComponentBuilderParams& Key)
+	{
+		return HashCombine(GetTypeHash(Key.Descriptor), 1 + Key.NumCustomDataFloats);
+	}
+
+	inline bool operator==(const FPCGSkinnedMeshComponentBuilderParams& Other) const { return Descriptor == Other.Descriptor && NumCustomDataFloats == Other.NumCustomDataFloats; }
+};
+
 struct FPCGSplineMeshComponentBuilderParameters
 {
 	FSplineMeshComponentDescriptor Descriptor;
 	FPCGSplineMeshParams SplineMeshParams;
+	FPCGCrc SettingsCrc;
 
 	friend inline uint32 GetTypeHash(const FPCGSplineMeshComponentBuilderParameters& Key)
 	{
@@ -77,22 +107,33 @@ struct FPCGSplineMeshComponentBuilderParameters
 	inline bool operator==(const FPCGSplineMeshComponentBuilderParameters& Other) const { return Descriptor == Other.Descriptor && SplineMeshParams == Other.SplineMeshParams; }
 };
 
-UCLASS(BlueprintType)
-class PCG_API UPCGActorHelpers : public UBlueprintFunctionLibrary
+UCLASS(MinimalAPI, BlueprintType)
+class UPCGActorHelpers : public UBlueprintFunctionLibrary
 {
 	GENERATED_BODY()
 
 public:
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
+UE_API PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	static UInstancedStaticMeshComponent* GetOrCreateISMC(AActor* InTargetActor, UPCGComponent* SourceComponent, uint64 SettingsUID, const FPCGISMCBuilderParameters& Params);
-	static UPCGManagedISMComponent* GetOrCreateManagedISMC(AActor* InTargetActor, UPCGComponent* SourceComponent, uint64 SettingsUID, const FPCGISMCBuilderParameters& Params);
+	static UE_API UPCGManagedISMComponent* GetOrCreateManagedISMC(AActor* InTargetActor, UPCGComponent* SourceComponent, uint64 SettingsUID, const FPCGISMCBuilderParameters& Params);
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
-	static UInstancedStaticMeshComponent* GetOrCreateISMC(AActor* InTargetActor, UPCGComponent* SourceComponent, uint64 SettingsUID, const FPCGISMComponentBuilderParams& Params);
-	static UPCGManagedISMComponent* GetOrCreateManagedISMC(AActor* InTargetActor, UPCGComponent* SourceComponent, uint64 SettingsUID, const FPCGISMComponentBuilderParams& Params);
-	static USplineMeshComponent* GetOrCreateSplineMeshComponent(AActor* InTargetActor, UPCGComponent* SourceComponent, uint64 SettingsUID, const FPCGSplineMeshComponentBuilderParameters& Params);
-	static UPCGManagedSplineMeshComponent* GetOrCreateManagedSplineMeshComponent(AActor* InTargetActor, UPCGComponent* SourceComponent, uint64 SettingsUID, const FPCGSplineMeshComponentBuilderParameters& Params);
-	static bool DeleteActors(UWorld* World, const TArray<TSoftObjectPtr<AActor>>& ActorsToDelete);
+	UE_DEPRECATED(5.6, "Use signature with no SettingsUID. Make sure to fill Params.SettingsCRC to enable component reuse.")
+	static UE_API UInstancedStaticMeshComponent* GetOrCreateISMC(AActor* InTargetActor, UPCGComponent* SourceComponent, uint64 SettingsUID, const FPCGISMComponentBuilderParams& Params);
+	UE_DEPRECATED(5.6, "Use signature with no SettingsUID. Make sure to fill Params.SettingsCRC to enable component reuse.")	
+	static UE_API UPCGManagedISMComponent* GetOrCreateManagedISMC(AActor* InTargetActor, UPCGComponent* SourceComponent, uint64 SettingsUID, const FPCGISMComponentBuilderParams& Params);
+	UE_DEPRECATED(5.6, "Use signature with no SettingsUID. Make sure to fill Params.SettingsCRC to enable component reuse.")
+	static UE_API USplineMeshComponent* GetOrCreateSplineMeshComponent(AActor* InTargetActor, UPCGComponent* SourceComponent, uint64 SettingsUID, const FPCGSplineMeshComponentBuilderParameters& Params);
+	UE_DEPRECATED(5.6, "Use signature with no SettingsUID. Make sure to fill Params.SettingsCRC to enable component reuse.")
+	static UE_API UPCGManagedSplineMeshComponent* GetOrCreateManagedSplineMeshComponent(AActor* InTargetActor, UPCGComponent* SourceComponent, uint64 SettingsUID, const FPCGSplineMeshComponentBuilderParameters& Params);
+	
+	static UE_API UInstancedStaticMeshComponent* GetOrCreateISMC(AActor* InTargetActor, UPCGComponent* SourceComponent, const FPCGISMComponentBuilderParams& Params, FPCGContext* OptionalContext = nullptr);
+	static UE_API UPCGManagedISMComponent* GetOrCreateManagedISMC(AActor* InTargetActor, UPCGComponent* SourceComponent, const FPCGISMComponentBuilderParams& Params, FPCGContext* OptionalContext = nullptr);
+	static UE_API UPCGManagedISKMComponent* GetOrCreateManagedABMC(AActor* InTargetActor, UPCGComponent* SourceComponent, const FPCGSkinnedMeshComponentBuilderParams& Params, FPCGContext* OptionalContext = nullptr);
+	static UE_API USplineMeshComponent* GetOrCreateSplineMeshComponent(AActor* InTargetActor, UPCGComponent* SourceComponent, const FPCGSplineMeshComponentBuilderParameters& Params, FPCGContext* OptionalContext = nullptr);
+	static UE_API UPCGManagedSplineMeshComponent* GetOrCreateManagedSplineMeshComponent(AActor* InTargetActor, UPCGComponent* SourceComponent, const FPCGSplineMeshComponentBuilderParameters& Params, FPCGContext* OptionalContext = nullptr);
+
+	static UE_API bool DeleteActors(UWorld* World, const TArray<TSoftObjectPtr<AActor>>& ActorsToDelete);
 
 	template <typename T, typename = typename std::enable_if_t<std::is_base_of_v<AActor, T>>>
 	inline static void ForEachActorInLevel(ULevel* Level, TFunctionRef<bool(AActor*)> Callback)
@@ -106,7 +147,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	* @param ActorClass class of AActor to pass to the callback
 	* @param Callback Function to call with the found actor. Needs to return a bool, to indicate if it needs to continue (true = yes)
 	*/
-	static void ForEachActorInLevel(ULevel* Level, TSubclassOf<AActor> ActorClass, TFunctionRef<bool(AActor*)> Callback);
+	static UE_API void ForEachActorInLevel(ULevel* Level, TSubclassOf<AActor> ActorClass, TFunctionRef<bool(AActor*)> Callback);
 
 	template <typename T, typename = typename std::enable_if_t<std::is_base_of_v<AActor, T>>>
 	inline static void ForEachActorInWorld(UWorld* World, TFunctionRef<bool(AActor*)> Callback)
@@ -120,7 +161,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	* @param ActorClass class of AActor to pass to the callback
 	* @param Callback Function to call with the found actor. Needs to return a bool, to indicate if it needs to continue (true = yes)
 	*/
-	static void ForEachActorInWorld(UWorld* World, TSubclassOf<AActor> ActorClass, TFunctionRef<bool(AActor*)> Callback);
+	static UE_API void ForEachActorInWorld(UWorld* World, TSubclassOf<AActor> ActorClass, TFunctionRef<bool(AActor*)> Callback);
 
 	/**
 	* Spawn a new actor of type T and attach it to the parent (if not null)
@@ -145,7 +186,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	* @param Transform The transform for the new actor
 	* @param Parent Optional parent to attach to.
 	*/
-	static AActor* SpawnDefaultActor(UWorld* World, ULevel* Level, TSubclassOf<AActor> ActorClass, FName BaseName, const FTransform& Transform, AActor* Parent = nullptr);
+	static UE_API AActor* SpawnDefaultActor(UWorld* World, ULevel* Level, TSubclassOf<AActor> ActorClass, FName BaseName, const FTransform& Transform, AActor* Parent = nullptr);
 
 	/**
 	* Spawn a new actor and attach it to the parent (if not null)
@@ -156,7 +197,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	* @param SpawnParams The spawn parameters
 	* @param Parent Optional parent to attach to.
 	*/
-	static AActor* SpawnDefaultActor(UWorld* World, ULevel* Level, TSubclassOf<AActor> ActorClass, const FTransform& Transform, const FActorSpawnParameters& SpawnParams, AActor* Parent = nullptr);
+	static UE_API AActor* SpawnDefaultActor(UWorld* World, ULevel* Level, TSubclassOf<AActor> ActorClass, const FTransform& Transform, const FActorSpawnParameters& SpawnParams, AActor* Parent = nullptr);
 
 	/**
 	* Struct containing all parameters needed to spawn the actor
@@ -174,7 +215,9 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		FActorSpawnParameters SpawnParams;
 		AActor* Parent = nullptr;
 		bool bForceStaticMobility = true;
+		bool bIsPreviewActor = false;
 #if WITH_EDITOR
+		UHLODLayer* HLODLayer = nullptr;
 		TArray<const UDataLayerInstance*> DataLayerInstances;
 #endif
 	};
@@ -183,10 +226,24 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	* Spawn a new actor
 	* @param Params struct containing all the parameters needed to spawn the actor
 	*/
-	static AActor* SpawnDefaultActor(const FSpawnDefaultActorParams& Params);
+	static UE_API AActor* SpawnDefaultActor(const FSpawnDefaultActorParams& Params);
 	
 	/**
 	 * Return the grid cell coordinates on the PCG partition grid given a position and the grid size.
 	 */
-	static FIntVector GetCellCoord(FVector InPosition, int InGridSize, bool bUse2DGrid);
+	static UE_API FIntVector GetCellCoord(FVector InPosition, int InGridSize, bool bUse2DGrid);
+
+	/**
+	 * Return the center of the PCG partition grid cell given a position and the grid size.
+	 */
+	static UE_API FVector GetCellCenter(const FVector& InPosition, uint32 InGridSize, bool bUse2DGrid);
+
+	/** Extract the tags and the actor reference of the given actor and hash it. Useful for CRC dependencies that depends on the tags or the instance of the actor.*/
+	static UE_API int ComputeHashFromActorTagsAndReference(const AActor* InActor, const bool bIncludeTags, const bool bIncludeActorReference);
+
+#if WITH_EDITOR
+	static UPackage* CreatePreviewPackage(ULevel* InLevel, const FString& InActorName);
+#endif
 };
+
+#undef UE_API

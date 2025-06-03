@@ -21,7 +21,7 @@
 #include "ScenePrivate.h"
 #include "SceneTextureReductions.h"
 #include "PixelShaderUtils.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "SimpleMeshDrawCommandPass.h"
 
 DECLARE_GPU_STAT(HairStrandsVisibility);
@@ -2997,15 +2997,8 @@ static void AddHairOnlyHZBPass(
 	FRDGTextureRef& OutClosestHZBTexture,
 	FRDGTextureRef& OutFurthestHZBTexture)
 {
-	const FVector2D ViewportUVToHZBBufferUV(
-		float(View.ViewRect.Width()) / float(2 * View.HZBMipmap0Size.X),
-		float(View.ViewRect.Height()) / float(2 * View.HZBMipmap0Size.Y));
-
-	OutHZBUvFactorAndInvFactor = FVector4f(
-		ViewportUVToHZBBufferUV.X,
-		ViewportUVToHZBBufferUV.Y,
-		1.0f / ViewportUVToHZBBufferUV.X,
-		1.0f / ViewportUVToHZBBufferUV.Y);
+	FHZBParameters HZBParameters = GetHZBParameters(GraphBuilder, View, EHZBType::FurthestHZB);
+	OutHZBUvFactorAndInvFactor = HZBParameters.HZBUvFactorAndInvFactor;
 
 	BuildHZB(
 		GraphBuilder,
@@ -3216,6 +3209,8 @@ void GetHairStrandsInstanceResources(FRDGBuilder& GraphBuilder, const FViewInfo&
 		OutResources.PointToCurveBuffer		= Register(GraphBuilder, VFInput.Strands.PointToCurveBufferExternal, ERDGImportedBufferFlags::CreateSRV).SRV;
 		OutResources.CurveAttributeBuffer	= Register(GraphBuilder, VFInput.Strands.CurveAttributeBufferExternal, ERDGImportedBufferFlags::CreateSRV).SRV;
 		OutResources.PointAttributeBuffer	= Register(GraphBuilder, VFInput.Strands.PointAttributeBufferExternal, ERDGImportedBufferFlags::CreateSRV).SRV;
+		OutResources.CurveMappingBuffer		= Register(GraphBuilder, VFInput.Strands.CurveMappingBufferExternal, ERDGImportedBufferFlags::CreateSRV).SRV;
+		OutResources.PointMappingBuffer		= Register(GraphBuilder, VFInput.Strands.PointMappingBufferExternal, ERDGImportedBufferFlags::CreateSRV).SRV;
 	}
 	else
 	{
@@ -3225,6 +3220,8 @@ void GetHairStrandsInstanceResources(FRDGBuilder& GraphBuilder, const FViewInfo&
 		OutResources.PointToCurveBuffer		= VFInput.Strands.PointToCurveBuffer.SRV;
 		OutResources.CurveAttributeBuffer	= VFInput.Strands.CurveAttributeBuffer.SRV;
 		OutResources.PointAttributeBuffer	= VFInput.Strands.PointAttributeBuffer.SRV;
+		OutResources.CurveMappingBuffer 	= VFInput.Strands.CurveMappingBuffer.SRV;
+		OutResources.PointMappingBuffer 	= VFInput.Strands.PointMappingBuffer.SRV;
 	}
 }
 
@@ -4399,7 +4396,10 @@ void DrawHitProxies(
 	// Proxy rendering is only supported/compatible with MSAA-visibility rendering. 
 	// PPLL is not supported, but it is supposed to be used only for final render.
 	const EHairVisibilityRenderMode RenderMode = GetHairVisibilityRenderMode(View.GetShaderPlatform());
-	if (RenderMode != HairVisibilityRenderMode_MSAA_Visibility && RenderMode != HairVisibilityRenderMode_ComputeRaster && RenderMode != HairVisibilityRenderMode_ComputeRasterForward)
+	if (RenderMode != HairVisibilityRenderMode_MSAA_Visibility && 
+		RenderMode != HairVisibilityRenderMode_PPLL && 
+		RenderMode != HairVisibilityRenderMode_ComputeRaster && 
+		RenderMode != HairVisibilityRenderMode_ComputeRasterForward)
 	{
 		return;
 	}
@@ -4408,8 +4408,8 @@ void DrawHitProxies(
 	// Geometry won't be updated for proxy view
 	const FIntPoint Resolution = HitProxyTexture->Desc.Extent;
 	FHairStrandsViewData HairStrandsViewData;
-	TArray<EHairInstanceVisibilityType> EmptyInstancesVisibilityType;
-	CreateHairStrandsMacroGroups(GraphBuilder, &Scene, View, EmptyInstancesVisibilityType, HairStrandsViewData, false /*bBuildGPUAABB*/);
+	FHairInstanceCullingResults EmptyCullingResults;
+	CreateHairStrandsMacroGroups(GraphBuilder, &Scene, View, EmptyCullingResults, HairStrandsViewData, false /*bBuildGPUAABB*/);
 
 	// We don't compute the transmittance texture as there is no need for picking.
 	FRDGTextureRef DummyTransmittanceTexture = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(Resolution, PF_R32_FLOAT, FClearValueBinding::White, ETextureCreateFlags::ShaderResource | ETextureCreateFlags::UAV), TEXT("Hair.DummyTransmittanceTextureForHitProxyId"));
@@ -4504,6 +4504,43 @@ void DrawHitProxies(
 
 		AddHairVisibilityControlPointIdCompactionPass(
 			false, // bUsePPLL
+			GraphBuilder,
+			View,
+			SceneDepthTexture,
+			MacroGroupDatas,
+			NodeGroupSize,
+			TileData,
+			PassParameters,
+			NodeCounter,
+			VisNodeIndex,
+			VisNodeData,
+			VisNodeCoord,
+			CoverageTexture,
+			IndirectArgsBuffer,
+			OutMaxNodeCount);
+	}
+	else if (RenderMode == HairVisibilityRenderMode_PPLL)
+	{
+		// Linked list generation pass
+		FRDGTextureRef PPLLNodeCounterTexture;
+		FRDGTextureRef PPLLNodeIndexTexture;
+		FRDGBufferRef PPLLNodeDataBuffer;
+		AddHairVisibilityPPLLPass(GraphBuilder, &Scene, &View, MacroGroupDatas, Resolution, InstanceCullingManager, SceneDepthTexture, PPLLNodeCounterTexture, PPLLNodeIndexTexture, PPLLNodeDataBuffer);
+
+		// Generate Tile data
+		check(PPLLNodeIndexTexture)
+		TileData = AddHairStrandsGenerateTilesPass(GraphBuilder, View, PPLLNodeIndexTexture);
+
+		// Linked list sorting pass and compaction into common representation
+		FHairVisibilityControlPointIdCompactionCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FHairVisibilityControlPointIdCompactionCS::FParameters>();
+		PassParameters->PPLLCounter  = PPLLNodeCounterTexture;
+		PassParameters->PPLLNodeIndex= PPLLNodeIndexTexture;
+		PassParameters->PPLLNodeData = GraphBuilder.CreateSRV(PPLLNodeDataBuffer);
+		PassParameters->ViewTransmittanceTexture = nullptr;
+
+		FRDGTextureRef ResolveMaskTexture = nullptr;
+		AddHairVisibilityControlPointIdCompactionPass(
+			true, // bUsePPLL
 			GraphBuilder,
 			View,
 			SceneDepthTexture,
@@ -5185,6 +5222,7 @@ void RenderHairStrandsVisibilityBuffer(
 					VisibilityData.NodeIndex = CompactNodeIndex;
 					VisibilityData.CoverageTexture = CoverageTexture;
 					VisibilityData.HairOnlyDepthTexture = HairOnlyDepthTexture;
+					VisibilityData.NodeVisData = CompactNodeVis;
 					VisibilityData.NodeData = CompactNodeData;
 					VisibilityData.NodeCoord = CompactNodeCoord;
 					VisibilityData.NodeIndirectArg = IndirectArgsBuffer;

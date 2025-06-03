@@ -5,19 +5,21 @@
 #include "Async/Async.h"
 #include "Clients/LiveLinkHubProvider.h"
 #include "Clients/LiveLinkHubUEClientInfo.h"
+#include "Engine/SystemTimeTimecodeProvider.h"
 #include "Features/IModularFeatures.h"
 #include "Framework/Application/SlateApplication.h"
 #include "LiveLinkClient.h"
 #include "LiveLinkHubModule.h"
 #include "LiveLinkHubSessionData.h"
+#include "LiveLinkTimecodeProvider.h"
 #include "LiveLinkTypes.h"
 #include "LiveLinkVirtualSubject.h"
 #include "Misc/ScopeLock.h"
 #include "Modules/ModuleManager.h"
+#include "Settings/LiveLinkHubTimeAndSyncSettings.h"
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/UObjectGlobals.h"
-
 
 #define LOCTEXT_NAMESPACE "LiveLinkHubSession"
 
@@ -38,23 +40,20 @@ public:
 	/** Remove a client from this session. Note: Must be called from game thread. */
 	virtual void RemoveClient(const FLiveLinkHubClientId& Client) = 0;
 
+	/** Remove all clients from this session. Note: Must be called from game thread. */
+	virtual void RemoveAllClients() = 0;
+
 	/** Returns whether a client is in this session. */
 	virtual bool IsClientInSession(const FLiveLinkHubClientId& Client) = 0;
 
 	/** Get the list of clients in this session (The list of clients that can receive data from the hub) */
 	virtual TArray<FLiveLinkHubClientId> GetSessionClients() const = 0;
 
-	/** Returns whether livelinkhub should be used as a timecode source for connected clients. */
-	virtual bool ShouldUseLiveLinkHubAsTimecodeSource() const = 0;
+	/** Get the topology mode for this instance. */
+	virtual ELiveLinkTopologyMode GetTopologyMode() const = 0;
 
-	/** Set whether livelinkhub should be used as a timecode source for connected clients.  */
-	virtual void SetUseLiveLinkHubAsTimecodeSource(bool bUseLiveLinkHubAsTimecodeSource) = 0;
-
-	/** Get the timecode settings for the current session. */
-	virtual FLiveLinkHubTimecodeSettings GetTimecodeSettings() const = 0;
-
-	/** Set the timecode settings for the current session. */
-	virtual void SetTimecodeSettings(const FLiveLinkHubTimecodeSettings& TimecodeSettings) const = 0;
+	/** Set the topology mode for this instance. */
+	virtual void SetTopologyMode(ELiveLinkTopologyMode Mode) = 0;
 };
 
 class FLiveLinkHubSession : public ILiveLinkHubSession, public TSharedFromThis<FLiveLinkHubSession>
@@ -93,9 +92,16 @@ public:
 					CachedSessionClients.Add(Client);
 				}
 
-				if (ShouldUseLiveLinkHubAsTimecodeSource())
+				const ULiveLinkHubTimeAndSyncSettings* Settings = GetDefault<ULiveLinkHubTimeAndSyncSettings>();
+
+				if (Settings->bUseLiveLinkHubAsTimecodeSource)
 				{
-					LiveLinkProvider->UpdateTimecodeSettings(GetTimecodeSettings(), Client);
+					LiveLinkProvider->UpdateTimecodeSettings(Settings->TimecodeSettings, Client);
+				}
+
+				if (Settings->bUseLiveLinkHubAsCustomTimeStepSource)
+				{
+					LiveLinkProvider->UpdateCustomTimeStepSettings(Settings->CustomTimeStepSettings, Client);
 				}
 			}
 		}
@@ -110,6 +116,8 @@ public:
 		if (TSharedPtr<FLiveLinkHubProvider> LiveLinkProvider = FModuleManager::Get().GetModuleChecked<FLiveLinkHubModule>("LiveLinkHub").GetLiveLinkProvider())
 		{
 			LiveLinkProvider->ResetTimecodeSettings(Client);
+			LiveLinkProvider->ResetCustomTimeStepSettings(Client);
+			LiveLinkProvider->DisconnectClient(Client);
 		}
 
 		{
@@ -120,39 +128,69 @@ public:
 		OnClientRemovedFromSessionDelegate.Broadcast(Client);
 	}
 
+	virtual void RemoveAllClients() override
+	{
+		check(IsInGameThread());
+
+		TSharedPtr<FLiveLinkHubProvider> LiveLinkProvider = FLiveLinkHub::Get()->GetLiveLinkProvider();
+
+		TSet<FLiveLinkHubClientId> Clients;
+		{
+			FReadScopeLock Locker(SessionDataLock);
+			Clients = CachedSessionClients;
+		}
+
+		if (LiveLinkProvider)
+		{
+			for (const FLiveLinkHubClientId& ClientId : Clients)
+			{
+				LiveLinkProvider->ResetTimecodeSettings(ClientId);
+				LiveLinkProvider->ResetCustomTimeStepSettings(ClientId);
+				LiveLinkProvider->DisconnectClient(ClientId);
+			}
+		}
+
+		{
+			FWriteScopeLock Locker(SessionDataLock);
+			CachedSessionClients.Reset();
+		}
+
+		for (const FLiveLinkHubClientId& ClientId : Clients)
+		{
+			OnClientRemovedFromSessionDelegate.Broadcast(ClientId);
+		}
+	}
+
 	virtual bool IsClientInSession(const FLiveLinkHubClientId& Client) override
 	{
 		FReadScopeLock Locker(SessionDataLock);
 		return CachedSessionClients.Contains(Client);
 	}
 
-	virtual bool ShouldUseLiveLinkHubAsTimecodeSource() const override
+	virtual ELiveLinkTopologyMode GetTopologyMode() const override
 	{
 		FReadScopeLock Locker(SessionDataLock);
-		return SessionData->bUseLiveLinkHubAsTimecodeSource;
+		return SessionData->TopologyMode;
 	}
 
-	virtual void SetUseLiveLinkHubAsTimecodeSource(bool bUseLiveLinkHubAsTimecodeSource) override
+	virtual void SetTopologyMode(ELiveLinkTopologyMode Mode) override
 	{
-		FWriteScopeLock Locker(SessionDataLock);
-		SessionData->bUseLiveLinkHubAsTimecodeSource = bUseLiveLinkHubAsTimecodeSource;
-	}
+		{
+			FWriteScopeLock Locker(SessionDataLock);
+			SessionData->TopologyMode = Mode;
+		}
 
-	virtual FLiveLinkHubTimecodeSettings GetTimecodeSettings() const override
-	{
-		FReadScopeLock Locker(SessionDataLock);
-		return SessionData->TimecodeSettings;
-	}
+		RemoveAllClients();
 
-	virtual void SetTimecodeSettings(const FLiveLinkHubTimecodeSettings& TimecodeSettings) const override
-	{
-		FWriteScopeLock Locker(SessionDataLock);
-		SessionData->TimecodeSettings = TimecodeSettings;
+		if (const TSharedPtr<FLiveLinkHubProvider> LiveLinkProvider = FLiveLinkHub::Get()->GetLiveLinkProvider())
+		{
+			LiveLinkProvider->PostUpdateTopologyMode(Mode);
+		}
 	}
 
 	void AddRestoredClient(FLiveLinkHubUEClientInfo& InOutRestoredClientInfo)
 	{
-		if (const TSharedPtr<FLiveLinkHubProvider> LiveLinkProvider = FModuleManager::Get().GetModuleChecked<FLiveLinkHubModule>("LiveLinkHub").GetLiveLinkProvider())
+		if (const TSharedPtr<FLiveLinkHubProvider> LiveLinkProvider = FLiveLinkHub::Get()->GetLiveLinkProvider())
 		{
 			LiveLinkProvider->AddRestoredClient(InOutRestoredClientInfo);
 

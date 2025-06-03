@@ -42,6 +42,7 @@ namespace
 
 FGenericErrorReport::FGenericErrorReport(const FString& Directory)
 	: ReportDirectory(Directory)
+	, OptionalAttachmentsDirectory(FPaths::Combine(Directory, FGenericCrashContext::CrashReportOptionalAttachmentsDirName))
 	, bValidCallstack(true)
 {
 	auto FilenamesVisitor = MakeDirectoryVisitor([this](const TCHAR* FilenameOrDirectory, bool bIsDirectory) {
@@ -51,7 +52,17 @@ FGenericErrorReport::FGenericErrorReport(const FString& Directory)
 		}
 		return true;
 	});
+
+	auto OptionalFilenamesVisitor = MakeDirectoryVisitor([this](const TCHAR* FilenameOrDirectory, bool bIsDirectory) {
+		if (!bIsDirectory)
+		{
+			OptionalAttachmentsFilenames.Push(FPaths::GetCleanFilename(FilenameOrDirectory));
+		}
+		return true;
+	});
+
 	FPlatformFileManager::Get().GetPlatformFile().IterateDirectory(*ReportDirectory, FilenamesVisitor);
+	FPlatformFileManager::Get().GetPlatformFile().IterateDirectory(*OptionalAttachmentsDirectory, OptionalFilenamesVisitor);
 }
 
 bool FGenericErrorReport::SetUserComment(const FText& UserComment)
@@ -205,6 +216,8 @@ void FGenericErrorReport::SetPrimaryCrashProperties( FPrimaryCrashProperties& ou
 			FSHA1::HashBuffer(*StringToHash, StringToHash.Len() * sizeof(FString::ElementType), PCallStackHash.Hash);
 			out_PrimaryCrashProperties.PCallStackHashProperty = PCallStackHash.ToString();
 		}
+		
+		out_PrimaryCrashProperties.Threads = Helper->CrashInfo.Threads;
 		out_PrimaryCrashProperties.Modules = Helper->CrashInfo.ModuleNames;
 		out_PrimaryCrashProperties.SourceContext = Helper->CrashInfo.SourceContext;
 
@@ -232,6 +245,17 @@ TArray<FString> FGenericErrorReport::GetFilesToUpload() const
 	for (const auto& Filename: ReportFilenames)
 	{
 		FilesToUpload.Push(ReportDirectory / Filename);
+	}
+	return FilesToUpload;
+}
+
+TArray<FString> FGenericErrorReport::GetOptionalAttachmentsToUpload() const
+{
+	TArray<FString> FilesToUpload;
+
+	for (const auto& Filename : OptionalAttachmentsFilenames)
+	{
+		FilesToUpload.Push(OptionalAttachmentsDirectory / Filename);
 	}
 	return FilesToUpload;
 }

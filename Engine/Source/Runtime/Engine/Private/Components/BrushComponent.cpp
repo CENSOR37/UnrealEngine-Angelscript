@@ -8,6 +8,7 @@
 #include "BodySetupEnums.h"
 #include "PrimitiveSceneProxy.h"
 #include "SceneInterface.h"
+#include "SceneView.h"
 #include "UObject/Package.h"
 #include "PrimitiveViewRelevance.h"
 #include "PrimitiveSceneProxy.h"
@@ -21,7 +22,7 @@
 #include "Engine/LevelStreaming.h"
 #include "LevelUtils.h"
 #include "ActorEditorUtils.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "DynamicMeshBuilder.h"
 
@@ -59,22 +60,29 @@ public:
 	{
 		if(NumEdges)
 		{
-			FRHIResourceCreateInfo CreateInfo(TEXT("FModelWireIndexBuffer"));
-			IndexBufferRHI = RHICmdList.CreateIndexBuffer(sizeof(uint16),NumEdges * 2 * sizeof(uint16),BUF_Static, CreateInfo);
+			const FRHIBufferCreateDesc Desc =
+				FRHIBufferCreateDesc::CreateIndex<uint16>(TEXT("FModelWireIndexBuffer"), NumEdges * 2)
+				.AddUsage(EBufferUsageFlags::Static)
+				.SetInitActionInitializer()
+				.DetermineInitialState();
 
-			uint16* DestIndex = (uint16*)RHICmdList.LockBuffer(IndexBufferRHI,0,NumEdges * 2 * sizeof(uint16),RLM_WriteOnly);
+			TRHIBufferInitializer<uint16> Initializer = RHICmdList.CreateBufferInitializer(Desc);
+
+			size_t WritingIndex = 0;
 			uint16 BaseIndex = 0;
 			for(int32 PolyIndex = 0;PolyIndex < Polys.Num();PolyIndex++)
 			{
 				FPoly&	Poly = Polys[PolyIndex];
-				for(int32 VertexIndex = 0;VertexIndex < Poly.Vertices.Num();VertexIndex++)
+				for(int32 VertexIndex = 0; VertexIndex < Poly.Vertices.Num(); VertexIndex++)
 				{
-					*DestIndex++ = BaseIndex + VertexIndex;
-					*DestIndex++ = BaseIndex + ((VertexIndex + 1) % Poly.Vertices.Num());
+					Initializer[WritingIndex + 0] = BaseIndex + VertexIndex;
+					Initializer[WritingIndex + 1] = BaseIndex + ((VertexIndex + 1) % Poly.Vertices.Num());
+
+					WritingIndex += 2;
 				}
 				BaseIndex += Poly.Vertices.Num();
 			}
-			RHICmdList.UnlockBuffer(IndexBufferRHI);
+			IndexBufferRHI = Initializer.Finalize();
 		}
 	}
 
@@ -523,38 +531,24 @@ void UBrushComponent::PostEditChangeProperty(FPropertyChangedEvent& PropertyChan
 {
 	if (const ABrush* BrushOwner = Cast<ABrush>(GetOwner()))
 	{
-		if (!BrushOwner->IsVolumeBrush())
+		// todo: see if we can optimize to only rebuild BSP only once when all the Brushes finished changing. 
+		if (BrushOwner->CanEverAffectBSP())
 		{
-			if (!BrushOwner->IsStaticBrush())
+			// if the brush changes from static to non-static or vice versa, we need to update the BSP
+			if (PropertyChangedEvent.Property && PropertyChangedEvent.Property->GetFName() == GET_MEMBER_NAME_CHECKED(UBrushComponent, Mobility))
 			{
-				if (PropertyChangedEvent.Property && PropertyChangedEvent.Property->GetFName() == GET_MEMBER_NAME_CHECKED(UBrushComponent, Mobility))
-				{
-					// This is to cover a case when the user changes the non-volume brush from static type to non-static type(i.e. changes its mobility)
-					// The previously registered static navigation data for BSP didn't get updated and this component's part was staying there
-					ConditionalRebuildAlteredBSP();
-				}
+				ConditionalRebuildAlteredBSP();
+			}
+
+			// For brush, the flag also affects navigation data export via BSP
+			if (PropertyChangedEvent.Property && PropertyChangedEvent.Property->GetFName() == GET_MEMBER_NAME_CHECKED(UBrushComponent, bCanEverAffectNavigation))
+			{
+				ConditionalRebuildAlteredBSP();
 			}
 		}
 	}
 
 	Super::PostEditChangeProperty(PropertyChangedEvent);
-}
-
-void UBrushComponent::OnRegister()
-{
-	Super::OnRegister();
-
-	if (const ABrush* BrushOwner = Cast<ABrush>(GetOwner()))
-	{
-		// Volume Brush and Non-Static Brush's Geometric Data will be exported via registering the component
-		// which is handled in UPrimitiveComponent::OnRegister
-		if (!BrushOwner->IsVolumeBrush() && BrushOwner->IsStaticBrush())
-		{
-			// Not checking NavRelavency is intentional to cover cases when it changes from being Nav Relevant to Nav Irrelevant,
-			// we need to update the registered static Navigation Data for BSP and remove this component's part.
-			ConditionalRebuildAlteredBSP();
-		}
-	}
 }
 
 void UBrushComponent::ConditionalRebuildAlteredBSP() const

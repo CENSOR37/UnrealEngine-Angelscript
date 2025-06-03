@@ -52,6 +52,8 @@
 #include "Components/DisplayClusterStageGeometryComponent.h"
 #include "Components/DisplayClusterStageIsosphereComponent.h"
 #include "Components/LineBatchComponent.h"
+
+#include "CompositeCoreSubsystem.h"
 #include "UObject/Package.h"
 
 namespace UE::DisplayCluster::RootActor
@@ -302,6 +304,9 @@ void ADisplayClusterRootActor::RemoveViewportManager()
 {
 	if (ViewportManagerPtr.IsValid())
 	{
+		// This function must be called before destructor.
+		ViewportManagerPtr->Release();
+
 		// Immediately release the viewport manager with resources
 		ViewportManagerPtr.Reset();
 	}
@@ -849,6 +854,12 @@ void ADisplayClusterRootActor::InitializeRootActor()
 	// where the instanced media settings may be incorrectly considered dirty and therefore
 	// not propagated from the template to the instance.
 	UE::DisplayCluster::RootActor::PropagateMediaSettingsFromDefault(this);
+
+	// At this point, the DCRA components have been re-created and these changes should be reflected in the ViewportManager.
+	if (IDisplayClusterViewportManager* ViewportManager = GetViewportManager())
+	{
+		ViewportManager->GetConfiguration().ReleaseConfiguration();
+	}
 }
 
 void ADisplayClusterRootActor::UpdateProceduralMeshComponentData(const UProceduralMeshComponent* InProceduralMeshComponent)
@@ -876,6 +887,17 @@ void ADisplayClusterRootActor::SetPreviewEnablePostProcess(const bool bNewPrevie
 #endif // WITH_EDITOR
 }
 
+void ADisplayClusterRootActor::SetPreviewEnableHoldoutComposite(const bool bNewPreviewEnableHoldoutComposite)
+{
+#if WITH_EDITOR
+	if (bNewPreviewEnableHoldoutComposite != bPreviewEnableHoldoutComposite)
+	{
+		bPreviewEnableHoldoutComposite = bNewPreviewEnableHoldoutComposite;
+
+		ResetEntireClusterPreviewRendering();
+	}
+#endif // WITH_EDITOR
+}
 
 bool ADisplayClusterRootActor::BuildHierarchy()
 {
@@ -1243,6 +1265,22 @@ void ADisplayClusterRootActor::TickPreviewRenderer()
 		NewPreviewSettings.bPreviewEnable = false;
 	}
 
+	// To use the `HoldoutComposite` plugin, a post-process is required
+	if (!NewPreviewSettings.bPreviewEnablePostProcess)
+	{
+		NewPreviewSettings.bPreviewEnableHoldoutComposite = false;
+	}
+
+	// The HoldoutComposite plugin requires special project settings.
+	if (NewPreviewSettings.bPreviewEnableHoldoutComposite
+	&& !UCompositeCoreSubsystem::IsProjectSettingsValid())
+	{
+		NewPreviewSettings.bPreviewEnableHoldoutComposite = false;
+
+		// In this particular case, also disable the postprocess.
+		NewPreviewSettings.bPreviewEnablePostProcess = false;
+	}
+
 #if WITH_EDITOR
 	// The StageIsosphereComponent can only be seen if DCRA preview is enabled.
 	const bool bShowStageIsosphere = NewPreviewSettings.bPreviewEnable && bPreviewStageGeometryMesh;
@@ -1299,6 +1337,8 @@ FDisplayClusterViewport_PreviewSettings ADisplayClusterRootActor::GetPreviewSett
 
 	OutPreviewSettings.bEnablePreviewTechvis     = bEnablePreviewTechvis;
 	OutPreviewSettings.bPreviewEnablePostProcess = bPreviewEnablePostProcess;
+	OutPreviewSettings.bPreviewEnableOCIO        = bPreviewEnableOCIO;
+
 	OutPreviewSettings.bPreviewEnableOverlayMaterial = bPreviewEnableOverlayMaterial;
 
 	OutPreviewSettings.bPreviewICVFXFrustums           = bPreviewICVFXFrustums;
@@ -1315,6 +1355,9 @@ FDisplayClusterViewport_PreviewSettings ADisplayClusterRootActor::GetPreviewSett
 
 	OutPreviewSettings.bPreviewInGameEnable        = bPreviewInGameEnable;
 	OutPreviewSettings.bPreviewInGameRenderFrustum = bPreviewInGameRenderFrustum;
+
+	OutPreviewSettings.bPreviewEnableHoldoutComposite = bPreviewEnableHoldoutComposite;
+	OutPreviewSettings.bPreviewEnableTSR = bPreviewEnableTSR;
 
 	return OutPreviewSettings;
 }
@@ -1590,6 +1633,9 @@ void ADisplayClusterRootActor::OverrideRootActorProperties(const FDisplayCluster
 	OVERRIDE_PROPERTY(bPreviewEnable);
 	OVERRIDE_PROPERTY(PreviewRenderTargetRatioMult);
 	OVERRIDE_PROPERTY(bPreviewEnablePostProcess);
+	OVERRIDE_PROPERTY(bPreviewEnableOCIO);
+	OVERRIDE_PROPERTY(bPreviewEnableHoldoutComposite);
+	OVERRIDE_PROPERTY(bPreviewEnableTSR);
 	OVERRIDE_PROPERTY(bPreviewEnableOverlayMaterial);
 	OVERRIDE_PROPERTY(bEnablePreviewTechvis);
 	OVERRIDE_PROPERTY(bEnablePreviewMesh);

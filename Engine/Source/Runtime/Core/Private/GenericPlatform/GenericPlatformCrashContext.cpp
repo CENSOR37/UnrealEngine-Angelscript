@@ -236,12 +236,15 @@ const TCHAR* const FGenericCrashContext::ConfigSectionName = TEXT("CrashReportCl
 const TCHAR* const FGenericCrashContext::CrashConfigPurgeDays = TEXT("CrashConfigPurgeDays");
 const TCHAR* const FGenericCrashContext::CrashGUIDRootPrefix = TEXT("UECC-");
 
+const TCHAR* const FGenericCrashContext::CrashReportOptionalAttachmentsDirName = TEXT("OptionalAttachments");
+
 const TCHAR* const FGenericCrashContext::CrashContextExtension = TEXT(".runtime-xml");
 const TCHAR* const FGenericCrashContext::RuntimePropertiesTag = TEXT( "RuntimeProperties" );
 const TCHAR* const FGenericCrashContext::DeploymentNameTag = TEXT( "DeploymentName" );
 const TCHAR* const FGenericCrashContext::PlatformPropertiesTag = TEXT( "PlatformProperties" );
 const TCHAR* const FGenericCrashContext::EngineDataTag = TEXT( "EngineData" );
 const TCHAR* const FGenericCrashContext::GameDataTag = TEXT( "GameData" );
+const TCHAR* const FGenericCrashContext::RequestDataTag = TEXT( "RequestData" );
 const TCHAR* const FGenericCrashContext::GameNameTag = TEXT( "GameName" );
 const TCHAR* const FGenericCrashContext::EnabledPluginsTag = TEXT("EnabledPlugins");
 const TCHAR* const FGenericCrashContext::CrashVersionTag = TEXT("CrashVersion");
@@ -303,18 +306,32 @@ FAdditionalCrashContextDelegate FGenericCrashContext::AdditionalCrashContextDele
 
 namespace NCached
 {
+	static FCriticalSection CriticalSection;
+	
 	static FSessionContext Session;
 	static FUserSettingsContext UserSettings;
 	static TArray<FString> EnabledPluginsList;
 	static TMap<FString, FString> EngineData;
 	static TMap<FString, FString> GameData;
 	static TOptional<FGPUBreadcrumbCrashData> GPUBreadcrumbs;
+	static TArray<FString> FilePaths;
 
 	template <size_t CharCount, typename CharType>
 	void Set(CharType(&Dest)[CharCount], const CharType* pSrc)
 	{
 		TCString<CharType>::Strncpy(Dest, pSrc, CharCount);
 	}
+}
+
+
+FString FGenericCrashContext::GenerateNewCrashGuidBase()
+{
+	const FGuid Guid = FGuid::NewGuid();
+	const FString IniPlatformName(FPlatformProperties::IniPlatformName());
+	const FString GuidRoot = FString::Printf(TEXT("%s%s-%s"), CrashGUIDRootPrefix, *IniPlatformName, *Guid.ToString(EGuidFormats::Digits));
+	NCached::Set(NCached::Session.CrashGUIDRoot, *GuidRoot);
+
+	return GuidRoot;
 }
 
 void FGenericCrashContext::Initialize()
@@ -353,7 +370,7 @@ void FGenericCrashContext::Initialize()
 	NCached::Set(NCached::Session.SymbolsLabel, *Symbols);
 	if (Symbols.Len() >= UE_ARRAY_COUNT(NCached::Session.SymbolsLabel))
 	{
-		UE_LOG(LogInit, Error, TEXT("Symbols label too long (%d) for field size(%d), truncated. This may cause problems with crash report symbolication."),
+		UE_LOG(LogInit, Error, TEXT("Symbols label too long (%d) for field size(%" SIZE_T_FMT "), truncated. This may cause problems with crash report symbolication."),
 			Symbols.Len(), UE_ARRAY_COUNT(NCached::Session.SymbolsLabel));
 	}
 
@@ -410,12 +427,8 @@ void FGenericCrashContext::Initialize()
 	}
 
 	// Create a unique base guid for bug report ids
-	const FGuid Guid = FGuid::NewGuid();
-	const FString IniPlatformName(FPlatformProperties::IniPlatformName());
-	const FString CrashGUIDRoot = FString::Printf(TEXT("%s%s-%s"), CrashGUIDRootPrefix, *IniPlatformName, *Guid.ToString(EGuidFormats::Digits));
-	NCached::Set(NCached::Session.CrashGUIDRoot, *CrashGUIDRoot);
-	UE_LOG(LogInit, Log, TEXT("Session CrashGUID >====================================================\n         Session CrashGUID >   %s\n         Session CrashGUID >===================================================="), *CrashGUIDRoot);
-
+	const FString GuidRoot = GenerateNewCrashGuidBase();
+	UE_LOG(LogInit, Log, TEXT("Session CrashGUID >====================================================\n         Session CrashGUID >   %s\n         Session CrashGUID >===================================================="), *GuidRoot);
 	if (FInternationalization::IsAvailable())
 	{
 		FInternationalization& Internationalization = FInternationalization::Get();
@@ -489,6 +502,10 @@ void FGenericCrashContext::Initialize()
 			UE_LOG(LogCrashContext, VeryVerbose, TEXT("Updating forked child Session ProcessID: %u -> %u"), NCached::Session.ProcessId, FPlatformProcess::GetCurrentProcessId());
 
 			NCached::Session.ProcessId = FPlatformProcess::GetCurrentProcessId();
+
+			// Generate a new unique CrashGuidBase for this child
+			const FString GuidRoot = GenerateNewCrashGuidBase();
+			UE_LOG(LogInit, Log, TEXT("Session CrashGUID >====================================================\n                                       Session CrashGUID >   %s\n                                       Session CrashGUID >===================================================="), *GuidRoot);			
 			SerializeTempCrashContextToFile();
 		}
 	});
@@ -517,7 +534,7 @@ void FGenericCrashContext::Initialize()
 const TCHAR* CR_PAIR_DELIM = TEXT("\x01");
 const TCHAR* CR_PAIR_EQ = TEXT("\x02");
 
-void FGenericCrashContext::InitializeFromContext(const FSessionContext& Session, const TCHAR* EnabledPluginsStr, const TCHAR* EngineDataStr, const TCHAR* GameDataStr, const FGPUBreadcrumbsSharedContext* GPUBreadcrumbs)
+void FGenericCrashContext::InitializeFromContext(const FSessionContext& Session, const TCHAR* EnabledPluginsStr, const TCHAR* EngineDataStr, const TCHAR* GameDataStr, const TCHAR* FilePathData, const FGPUBreadcrumbsSharedContext* GPUBreadcrumbs)
 {
 	static const TCHAR* TokenDelim[] = { CR_PAIR_DELIM, CR_PAIR_EQ };
 
@@ -567,6 +584,17 @@ void FGenericCrashContext::InitializeFromContext(const FSessionContext& Session,
 		}
 	}
 
+	if (FilePathData)
+	{
+		TArray<FString> Tokens;
+		FString(FilePathData).ParseIntoArray(Tokens, TokenDelim, 2, true);
+
+		for (FString& Token : Tokens)
+		{
+			NCached::FilePaths.Add(Token);
+		}
+	}
+
 	if (GPUBreadcrumbs && GPUBreadcrumbs->NumQueues > 0)
 	{
 		SetGPUBreadcrumbs(GPUBreadcrumbsFromSharedContext(*GPUBreadcrumbs));
@@ -593,51 +621,52 @@ void FGenericCrashContext::CopySharedCrashContext(FSharedCrashContext& Dst)
 	//Copy the session
 	FMemory::Memcpy(Dst.SessionContext, NCached::Session);
 	FMemory::Memcpy(Dst.UserSettings, NCached::UserSettings);
-	FMemory::Memset(Dst.DynamicData, 0);
 
-	TCHAR* DynamicDataStart = &Dst.DynamicData[0];
-	TCHAR* DynamicDataPtr = DynamicDataStart;
+	FStringBuilderBase DynamicDataBuilder;
+	DynamicDataBuilder.Reserve(CR_MAX_DYNAMIC_BUFFER_CHARS);
 
-	// -1 to allow space for null terminator
-	#define CR_DYNAMIC_BUFFER_REMAIN uint32((CR_MAX_DYNAMIC_BUFFER_CHARS) - (DynamicDataPtr-DynamicDataStart) - 1)
-
+	Dst.EnabledPluginsOffset = (uint32)DynamicDataBuilder.Len();
 #if UE_CRASH_REPORTER_WITH_LOADED_PLUGINS
-	Dst.EnabledPluginsOffset = (uint32)(DynamicDataPtr - DynamicDataStart);
 	Dst.EnabledPluginsNum = NCached::EnabledPluginsList.Num();
 	for (const FString& Plugin : NCached::EnabledPluginsList)
 	{
-		FCString::Strncat(DynamicDataPtr, *Plugin, CR_DYNAMIC_BUFFER_REMAIN);
-		FCString::Strncat(DynamicDataPtr, CR_PAIR_DELIM, CR_DYNAMIC_BUFFER_REMAIN);
+		DynamicDataBuilder.Append(Plugin);
+		DynamicDataBuilder.Append(CR_PAIR_DELIM);
 	}
-	DynamicDataPtr += FCString::Strlen(DynamicDataPtr) + 1;
 #else
-	Dst.EnabledPluginsOffset = (uint32)(DynamicDataPtr - DynamicDataStart);
 	Dst.EnabledPluginsNum = 0;
 #endif
 
-	Dst.EngineDataOffset = (uint32)(DynamicDataPtr - DynamicDataStart);
+	Dst.EngineDataOffset = (uint32)DynamicDataBuilder.Len();
 	Dst.EngineDataNum = NCached::EngineData.Num();
 	for (const TPair<FString, FString>& Pair : NCached::EngineData)
 	{
-		FCString::Strncat(DynamicDataPtr, *Pair.Key, CR_DYNAMIC_BUFFER_REMAIN);
-		FCString::Strncat(DynamicDataPtr, CR_PAIR_EQ, CR_DYNAMIC_BUFFER_REMAIN);
-		FCString::Strncat(DynamicDataPtr, *Pair.Value, CR_DYNAMIC_BUFFER_REMAIN);
-		FCString::Strncat(DynamicDataPtr, CR_PAIR_DELIM, CR_DYNAMIC_BUFFER_REMAIN);
+		DynamicDataBuilder.Append(Pair.Key);
+		DynamicDataBuilder.Append(CR_PAIR_EQ);
+		DynamicDataBuilder.Append(Pair.Value);
+		DynamicDataBuilder.Append(CR_PAIR_DELIM);
 	}
-	DynamicDataPtr += FCString::Strlen(DynamicDataPtr) + 1;
 
-	Dst.GameDataOffset = (uint32)(DynamicDataPtr - DynamicDataStart);
+	Dst.GameDataOffset = (uint32)DynamicDataBuilder.Len();
 	Dst.GameDataNum = NCached::GameData.Num();
 	for (const TPair<FString, FString>& Pair : NCached::GameData)
 	{
-		FCString::Strncat(DynamicDataPtr, *Pair.Key, CR_DYNAMIC_BUFFER_REMAIN);
-		FCString::Strncat(DynamicDataPtr, CR_PAIR_EQ, CR_DYNAMIC_BUFFER_REMAIN);
-		FCString::Strncat(DynamicDataPtr, *Pair.Value, CR_DYNAMIC_BUFFER_REMAIN);
-		FCString::Strncat(DynamicDataPtr, CR_PAIR_DELIM, CR_DYNAMIC_BUFFER_REMAIN);
+		DynamicDataBuilder.Append(Pair.Key);
+		DynamicDataBuilder.Append(CR_PAIR_EQ);
+		DynamicDataBuilder.Append(Pair.Value);
+		DynamicDataBuilder.Append(CR_PAIR_DELIM);
 	}
-	DynamicDataPtr += FCString::Strlen(DynamicDataPtr) + 1;
 
-	#undef CR_DYNAMIC_BUFFER_REMAIN
+	Dst.FilePathsOffset = (uint32)DynamicDataBuilder.Len();
+	Dst.FilePathsNum = NCached::FilePaths.Num();
+	for (const FString& FilePath : NCached::FilePaths)
+	{
+		DynamicDataBuilder.Append(FilePath);
+		DynamicDataBuilder.Append(CR_PAIR_DELIM);
+	}
+
+	FCString::Strncpy(Dst.DynamicData, DynamicDataBuilder.ToString(), CR_MAX_DYNAMIC_BUFFER_CHARS - 1);
+	Dst.DynamicData[CR_MAX_DYNAMIC_BUFFER_CHARS - 1] = 0;
 
 	// Copy GPU breadcrumbs.
 	if (NCached::GPUBreadcrumbs.IsSet())
@@ -845,6 +874,22 @@ void FGenericCrashContext::SerializeTempCrashContextToFile()
 
 	SerializeSessionContext(SessionBuffer);
 	SerializeUserSettings(SessionBuffer);
+	
+	// Add the engine data
+	BeginSection(SessionBuffer, EngineDataTag);
+	for (const TPair<FString, FString>& Pair : NCached::EngineData)
+	{
+		AddCrashPropertyInternal(SessionBuffer, *Pair.Key, *Pair.Value);
+	}
+	EndSection(SessionBuffer, EngineDataTag);
+
+	// Add the game data
+	BeginSection(SessionBuffer, GameDataTag);
+	for (const TPair<FString, FString>& Pair : NCached::GameData)
+	{
+		AddCrashPropertyInternal(SessionBuffer, *Pair.Key, *Pair.Value);
+	}
+	EndSection(SessionBuffer, GameDataTag);
 
 	AddFooter(SessionBuffer);
 
@@ -1511,6 +1556,12 @@ void FGenericCrashContext::AddPlugin(const FString& PluginDesc)
 	NCached::EnabledPluginsList.Add(PluginDesc);
 }
 
+void FGenericCrashContext::AddFile(const FString& AbsoluteSourcePath)
+{
+	FScopeLock Lock(&NCached::CriticalSection);
+	NCached::FilePaths.Add(AbsoluteSourcePath);
+}
+
 FString FGenericCrashContext::DumpLog(const FString& CrashFolderAbsolute)
 {
 	// Copy log
@@ -1688,7 +1739,19 @@ void FGenericCrashContext::CopyPlatformSpecificFiles(const TCHAR* OutputDirector
 		IFileManager::Get().Copy(*CrashConfigDstAbsolute, CrashConfigSrcPath);	// best effort, so don't care about result: couldn't copy -> tough, no config
 	}
 
-	
+	for (const FString& AbsoluteSource : NCached::FilePaths)
+	{
+		if (IFileManager::Get().FileExists(*AbsoluteSource))
+		{
+			const FString AbsoluteDest = FPaths::Combine(OutputDirectory, FPaths::GetCleanFilename(AbsoluteSource));
+
+			// Try to move file, may fail due to any number of reasons
+			if (!IFileManager::Get().Move(*AbsoluteDest, *AbsoluteSource))
+			{
+				UE_LOG(LogCrashContext, Error, TEXT("Error moving crash context file '%s' to '%s'"), *AbsoluteSource, *AbsoluteDest);
+			}
+		}
+	}
 }
 
 #if WITH_ADDITIONAL_CRASH_CONTEXTS

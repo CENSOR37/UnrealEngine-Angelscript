@@ -9,6 +9,8 @@
 #include "UObject/LinkerPlaceholderExportObject.h"
 #include "UObject/LinkerPlaceholderClass.h"
 #include "UObject/PropertyHelper.h"
+#include "UObject/RemoteObjectTransfer.h"
+#include "UObject/CoreNet.h"
 
 /*-----------------------------------------------------------------------------
 	FObjectProperty.
@@ -40,11 +42,6 @@ FString FObjectProperty::GetCPPTypeCustom(FString* ExtendedTypeText, uint32 CPPE
 		return FString::Printf(TEXT("TObjectPtr<%s>"), *InnerNativeTypeName);
 	}
 	return FString::Printf(TEXT("%s*"), *InnerNativeTypeName);
-}
-
-FString FObjectProperty::GetCPPTypeForwardDeclaration() const
-{
-	return FString::Printf(TEXT("class %s%s;"), PropertyClass->GetPrefixCPP(), *PropertyClass->GetName());
 }
 
 FString FObjectProperty::GetCPPMacroType( FString& ExtendedTypeText ) const
@@ -91,7 +88,7 @@ EConvertFromTypeResult FObjectProperty::ConvertFromType(const FPropertyTag& Tag,
 		SetPropertyValue_InContainer(Data, PreviousValueObj, Tag.ArrayIndex);
 
 		// Validate the type is proper
-		CheckValidObject(GetPropertyValuePtr_InContainer(Data, Tag.ArrayIndex), PreviousValueObj);
+		CheckValidObject(GetPropertyValuePtr_InContainer(Data, Tag.ArrayIndex), PreviousValueObj, Defaults);
 
 		return EConvertFromTypeResult::Converted;
 	}
@@ -107,7 +104,7 @@ EConvertFromTypeResult FObjectProperty::ConvertFromType(const FPropertyTag& Tag,
 		}
 
 		SetPropertyValue_InContainer(Data, ObjectValue, Tag.ArrayIndex);
-		CheckValidObject(GetPropertyValuePtr_InContainer(Data, Tag.ArrayIndex), ObjectValue);
+		CheckValidObject(GetPropertyValuePtr_InContainer(Data, Tag.ArrayIndex), ObjectValue, Defaults);
 		return EConvertFromTypeResult::Converted;
 	}
 
@@ -167,7 +164,7 @@ void FObjectProperty::SerializeItem(FStructuredArchive::FSlot Slot, void* Value,
 	if (UnderlyingArchive.IsObjectReferenceCollector())
 	{
 		TObjectPtr<UObject> CurrentValue = *ObjectPtr;
-#if UE_WITH_OBJECT_HANDLE_LATE_RESOLVE
+#if UE_WITH_OBJECT_HANDLE_LATE_RESOLVE || UE_WITH_REMOTE_OBJECT_HANDLE
 		if (HasAnyPropertyFlags(CPF_TObjectPtr))
 		{
 			FObjectPtr* Ptr = (FObjectPtr*)ObjectPtr;
@@ -180,16 +177,16 @@ void FObjectProperty::SerializeItem(FStructuredArchive::FSlot Slot, void* Value,
 			Slot << (*ObjectPtr);
 		}
 #if !(UE_BUILD_TEST || UE_BUILD_SHIPPING) 
-		if (!UnderlyingArchive.IsSaving())
+		if (!UnderlyingArchive.IsSaving() && !UnderlyingArchive.HasAnyPortFlags(PPF_AvoidRemoteObjectMigration))
 		{
-			CheckValidObject(Value, CurrentValue);
+			CheckValidObject(Value, CurrentValue, Defaults);
 		}
 #endif
 	}
 	else
 	{
-#if UE_WITH_OBJECT_HANDLE_LATE_RESOLVE
-		if (HasAnyPropertyFlags(CPF_TObjectPtr))
+#if UE_WITH_OBJECT_HANDLE_LATE_RESOLVE || UE_WITH_REMOTE_OBJECT_HANDLE
+		if (HasAnyPropertyFlags(CPF_TObjectPtr) || UnderlyingArchive.HasAnyPortFlags(PPF_AvoidRemoteObjectMigration))
 		{
 			FObjectHandle OriginalHandle = ObjectPtr->GetHandle();
 			Slot << *ObjectPtr;
@@ -223,8 +220,11 @@ void FObjectProperty::SerializeItem(FStructuredArchive::FSlot Slot, void* Value,
 				//        to accommodate this (as it depends on finding itself as the set value)
 #endif // USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
 
-				TObjectPtr<UObject> CurrentValue(*ObjectPtr);
-				CheckValidObject(Value, CurrentValue);
+				if (!UnderlyingArchive.IsSaving())
+				{
+					TObjectPtr<UObject> CurrentValue(*ObjectPtr);
+					CheckValidObject(Value, CurrentValue, Defaults);
+				}
 			}
 		}
 		else
@@ -239,12 +239,12 @@ void FObjectProperty::SerializeItem(FStructuredArchive::FSlot Slot, void* Value,
 			TObjectPtr<UObject> CurrentValuePtr = GetObjectPtrPropertyValue(Value);
 			check(CurrentValuePtr.IsResolved());
 			UObject* CurrentValue = UE::CoreUObject::Private::ReadObjectHandlePointerNoCheck(CurrentValuePtr.GetHandle());
-			PostSerializeObjectItem(UnderlyingArchive, Value, CurrentValue, ObjectValue, EObjectPropertyOptions::None);
+			PostSerializeObjectItem(UnderlyingArchive, Value, CurrentValue, ObjectValue, EObjectPropertyOptions::None, Defaults);
 		}
 	}
 }
 
-void FObjectProperty::PostSerializeObjectItem(FArchive& SerializingArchive, void* Value, UObject* CurrentValue, UObject* ObjectValue, EObjectPropertyOptions Options /*= EObjectPropertyOptions::None*/) const
+void FObjectProperty::PostSerializeObjectItem(FArchive& SerializingArchive, void* Value, UObject* CurrentValue, UObject* ObjectValue, EObjectPropertyOptions Options /*= EObjectPropertyOptions::None*/, const void* Defaults /*= nullptr*/) const
 {
 	// Make sure non-nullable properties don't end up with null values.
 	if (!(Options & EObjectPropertyOptions::AllowNullValuesOnNonNullableProperty) &&
@@ -260,9 +260,14 @@ void FObjectProperty::PostSerializeObjectItem(FArchive& SerializingArchive, void
 		using UE::CoreUObject::Private::GetNonNullableBehavior;
 
 		ENonNullableBehavior NonNullableBehavior = GetNonNullableBehavior();
+		FString DefaultValueFailureReason;
 		if (NonNullableBehavior == ENonNullableBehavior::CreateDefaultObjectIfPossible)
 		{
-			DefaultValue = ConstructDefaultObjectValueIfNecessary(CurrentValue);
+			DefaultValue = ConstructDefaultObjectValueIfNecessary(CurrentValue, &DefaultValueFailureReason, Defaults);
+			if (!DefaultValueFailureReason.IsEmpty())
+			{
+				DefaultValueFailureReason.InsertAt(0, TEXT(" as "));
+			}
 		}
 
 		if (DefaultValue)
@@ -277,17 +282,19 @@ void FObjectProperty::PostSerializeObjectItem(FArchive& SerializingArchive, void
 		else if (NonNullableBehavior == ENonNullableBehavior::LogWarning)
 		{
 			UE_LOG(LogProperty, Warning,
-				TEXT("Failed to serialize value for non-nullable property %s (previously: %s). Reference will be nulled - will cause a runtime error if accessed."),
+				TEXT("Failed to serialize value for non-nullable property %s (previously: %s). Reference will be nulled%s - will cause a runtime error if accessed."),
 				*GetFullNameSafe(CurrentValue),
-				*GetFullName()
+				*GetFullName(),
+				*DefaultValueFailureReason
 			);
 		}
 		else
 		{
 			UE_LOG(LogProperty, Error,
-				TEXT("Failed to serialize value for non-nullable property %s (previously: %s). Reference will be nulled - will cause a runtime error if accessed."),
+				TEXT("Failed to serialize value for non-nullable property %s (previously: %s). Reference will be nulled%s - will cause a runtime error if accessed."),
 				*GetFullNameSafe(CurrentValue),
-				*GetFullName()
+				*GetFullName(),
+				*DefaultValueFailureReason
 			);
 		}
 
@@ -321,9 +328,34 @@ void FObjectProperty::PostSerializeObjectItem(FArchive& SerializingArchive, void
 		//        to accommodate this (as it depends on finding itself as the set value)
 #endif // USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
 
-		CheckValidObject(Value, ObjectValue);
+		if (!SerializingArchive.IsSaving())
+		{
+			CheckValidObject(Value, ObjectValue, Defaults);
+		}
 	}
 }
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+bool FObjectProperty::NetSerializeItem(FArchive& Ar, UPackageMap* Map, void* Data, TArray<uint8>* MetaData) const
+{
+	const bool bUseRemoteObjectReference = Map && Map->IsUsingRemoteObjectReferences() && HasAnyPropertyFlags(CPF_TObjectPtr);
+	if (bUseRemoteObjectReference)
+	{
+		TObjectPtr<UObject>* ObjectPtr = GetPropertyValuePtr(Data);
+
+		FRemoteObjectReference RemoteReference(*ObjectPtr);
+		bool bResult = false;
+		RemoteReference.NetSerialize(Ar, Map, bResult);
+
+		if (Ar.IsLoading())
+		{
+			*ObjectPtr = TObjectPtr<UObject>(RemoteReference.ToObjectPtr());
+		}
+		return bResult;
+	}
+	return Super::NetSerializeItem(Ar, Map, Data, MetaData);
+}
+#endif // UE_WITH_REMOTE_OBJECT_HANDLE
 
 const TCHAR* FObjectProperty::ImportText_Internal(const TCHAR* Buffer, void* ContainerOrPropertyPtr, EPropertyPointerType PropertyPointerType, UObject* OwnerObject, int32 PortFlags, FOutputDevice* ErrorText) const
 {
@@ -436,7 +468,7 @@ void FObjectProperty::CopyCompleteValueFromScriptVM_InContainer(void* OutContain
 
 void FObjectProperty::CopyValuesInternal(void* Dest, void const* Src, int32 Count) const
 {
-#if UE_WITH_OBJECT_HANDLE_LATE_RESOLVE
+#if UE_WITH_OBJECT_HANDLE_LATE_RESOLVE || UE_WITH_REMOTE_OBJECT_HANDLE
 	if (HasAllPropertyFlags(CPF_TObjectPtr))
 	{
 		for (int32 Index = 0; Index < Count; Index++)

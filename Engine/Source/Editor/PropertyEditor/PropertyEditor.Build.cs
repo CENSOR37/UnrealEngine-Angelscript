@@ -44,6 +44,7 @@ public class PropertyEditor : ModuleRules
 				"ConfigEditor",
                 "SceneOutliner",
 				"DesktopPlatform",
+				"Projects",
 				"PropertyPath",
 				"ToolWidgets",
 				"WidgetRegistration",
@@ -51,6 +52,15 @@ public class PropertyEditor : ModuleRules
 				"ToolMenus"
 			}
         );
+
+		if (Target.WithAutomationTests)
+		{
+			PrivateDependencyModuleNames.AddRange(
+				new string[] {
+					"CQTest",
+				}
+			);
+		}
 
 		DynamicallyLoadedModuleNames.AddRange(
 			new string[] {

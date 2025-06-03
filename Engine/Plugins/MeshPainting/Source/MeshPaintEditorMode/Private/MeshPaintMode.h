@@ -44,6 +44,7 @@ public:
 	static UMeshTextureColorPaintingToolProperties* GetTextureColorToolProperties();
 	static UMeshTextureAssetPaintingToolProperties* GetTextureAssetToolProperties();
 	static UMeshPaintMode* GetMeshPaintMode();
+	static FName GetValidPaletteName(const FName InName);
 
 	static FName MeshPaintMode_VertexColor;
 	static FName MeshPaintMode_VertexWeights;
@@ -74,6 +75,7 @@ protected:
 	virtual void OnToolStarted(UInteractiveToolManager* Manager, UInteractiveTool* Tool) override;
 	virtual void OnToolEnded(UInteractiveToolManager* Manager, UInteractiveTool* Tool) override;
 	virtual void ActorSelectionChangeNotify() override;
+	virtual void ElementSelectionChangeNotify() override;
 	virtual void ActorPropChangeNotify() override;
 	virtual void ActivateDefaultTool() override;
 	virtual void UpdateOnPaletteChange(FName NewPalette);
@@ -140,6 +142,10 @@ protected:
 	bool CanCycleMeshLODs() const;
 	void CycleTextures(int32 Direction);
 	bool CanCycleTextures() const;
+	void ChangeBrushRadius(int32 Direction);
+	void ChangeBrushStrength(int32 Direction);
+	void ChangeBrushFalloff(int32 Direction);
+	bool CanChangeBrush() const;
 	// End command bindings
 
 protected:

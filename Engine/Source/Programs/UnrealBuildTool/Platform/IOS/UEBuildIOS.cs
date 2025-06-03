@@ -145,6 +145,30 @@ namespace UnrealBuildTool
 		/// </summary>
 		[CommandLine("-EnableUBSan")]
 		public bool bEnableUndefinedBehaviorSanitizer = false;
+
+		/// <summary>
+		/// Constructor
+		/// </summary>
+		public IOSTargetRules()
+		{
+			string? AddressSanitizer = Environment.GetEnvironmentVariable("ENABLE_ADDRESS_SANITIZER");
+			if (AddressSanitizer != null && AddressSanitizer == "YES")
+			{
+				bEnableAddressSanitizer = true;
+			}
+
+			string? ThreadSanitizer = Environment.GetEnvironmentVariable("ENABLE_THREAD_SANITIZER");
+			if (ThreadSanitizer != null && ThreadSanitizer == "YES")
+			{
+				bEnableThreadSanitizer = true;
+			}
+
+			string? UndefSanitizerMode = Environment.GetEnvironmentVariable("ENABLE_UNDEFINED_BEHAVIOR_SANITIZER");
+			if (UndefSanitizerMode != null && UndefSanitizerMode == "YES")
+			{
+				bEnableUndefinedBehaviorSanitizer = true;
+			}
+		}
 	}
 
 	/// <summary>
@@ -198,7 +222,6 @@ namespace UnrealBuildTool
 		public bool bEnableThreadSanitizer => Inner.bEnableThreadSanitizer;
 
 		public bool bEnableUndefinedBehaviorSanitizer => Inner.bEnableUndefinedBehaviorSanitizer;
-
 #pragma warning restore CS1591
 		#endregion
 	}
@@ -369,18 +392,34 @@ namespace UnrealBuildTool
 			{
 				switch (MinimumIOSVersion)
 				{
-					case "IOS_Minimum":
 					case "IOS_15":
 						return "15.0";
 					case "IOS_16":
 						return "16.0";
 					case "IOS_17":
 						return "17.0";
+					case "IOS_18":
+						return "18.0";
+					case "IOS_Minimum":
 					default:
-						return "15.0";
+						if (String.IsNullOrEmpty(MinimumIOSVersion) || MinimumIOSVersion.StartsWith("IOS_"))
+						{
+							return UEBuildPlatformSDK.GetSDKForPlatform("IOS")!.GetSoftwareInfo()!.Min!;
+						}
+						else
+						{
+							// Assume the user is overriding the defaults, ie: "17.4.1"
+							return MinimumIOSVersion;
+						}
 				}
 			}
 		}
+
+		/// <summary>
+		/// Enables iOS 16 dynamic linker workaround
+		/// </summary>
+		[ConfigFile(ConfigHierarchyType.Engine, "/Script/IOSRuntimeSettings.IOSRuntimeSettings", "bEnableIOS16DynLinkerBugWAR")]
+		public readonly bool bEnableIOS16DynLinkerBugWAR = false;
 
 		/// <summary>
 		/// which devices the game is allowed to run on
@@ -719,6 +758,8 @@ namespace UnrealBuildTool
 
 		public override void ValidateTarget(TargetRules Target)
 		{
+			base.ValidateTarget(Target);
+
 			if (!String.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CLANG_STATIC_ANALYZER_MODE")))
 			{
 				Target.StaticAnalyzer = StaticAnalyzer.Default;
@@ -738,6 +779,10 @@ namespace UnrealBuildTool
 
 				// Clang static analysis requires non unity builds
 				Target.bUseUnityBuild = false;
+				if (Target.bStaticAnalyzerIncludeGenerated)
+				{
+					Target.bAlwaysUseUnityForGeneratedFiles = false;
+				}
 			}
 
 			// we assume now we are building with IOS8 or later
@@ -768,11 +813,21 @@ namespace UnrealBuildTool
 			}
 
 			Target.bCheckSystemHeadersForModification = false;
+
+			if (Target.StaticAllocator == StaticAllocatorType.None)
+			{
+				// Prefer MB2 as MB3 requires extended virtual address space entitlement
+				Target.StaticAllocator = StaticAllocatorType.Binned2;
+			}
+			if (Target.IOSPlatform.bEnableAddressSanitizer)
+			{
+				Target.StaticAllocator = StaticAllocatorType.Ansi;
+			}
 		}
 
-		public override void ValidateModule(UEBuildModule Module, ReadOnlyTargetRules Target)
+		public override void ValidateModule(UEBuildModule Module, ReadOnlyTargetRules Target, ILogger Logger)
 		{
-			base.ValidateModule(Module, Target);
+			base.ValidateModule(Module, Target, Logger);
 
 			// @todo temporarily disabling due to VisionOS rquiring newer Xcode than this will allow - we may remove this entirely
 #if false
@@ -1122,6 +1177,13 @@ namespace UnrealBuildTool
 
 				// needed for Metal layer
 				Rules.PublicFrameworks.Add("QuartzCore");
+
+				IOSProjectSettings ProjectSettings = ((IOSPlatform)UEBuildPlatform.GetBuildPlatform(Target.Platform)).ReadProjectSettings(Target.ProjectFile);
+				if (ProjectSettings.bEnableIOS16DynLinkerBugWAR &&
+					Target.Platform == UnrealTargetPlatform.IOS)
+				{
+					Rules.PublicDependencyModuleNames.Add("Interpose");
+				}
 			}
 		}
 
@@ -1143,6 +1205,8 @@ namespace UnrealBuildTool
 		/// <param name="LinkEnvironment">The link environment for this target</param>
 		public override void SetUpEnvironment(ReadOnlyTargetRules Target, CppCompileEnvironment CompileEnvironment, LinkEnvironment LinkEnvironment)
 		{
+			base.SetUpEnvironment(Target, CompileEnvironment, LinkEnvironment);
+
 			IOSProjectSettings ProjectSettings = ((IOSPlatform)UEBuildPlatform.GetBuildPlatform(Target.Platform)).ReadProjectSettings(Target.ProjectFile);
 			if (!ProjectFileGenerator.bGenerateProjectFiles)
 			{
@@ -1155,8 +1219,6 @@ namespace UnrealBuildTool
 			{
 				CompileEnvironment.Definitions.Add("UE_PLATFORM_IOS_ONLY=1");
 			}
-
-			CompileEnvironment.Definitions.Add("PLATFORM_APPLE=1");
 
 			CompileEnvironment.Definitions.Add("WITH_TTS=0");
 			CompileEnvironment.Definitions.Add("WITH_SPEECH_RECOGNITION=0");

@@ -2,7 +2,6 @@
 
 #include "Tasks/MassZoneGraphFindEscapeTarget.h"
 #include "StateTreeExecutionContext.h"
-#include "MassStateTreeSubsystem.h"
 #include "ZoneGraphSubsystem.h"
 #include "ZoneGraphAnnotationSubsystem.h"
 #include "MassZoneGraphNavigationFragments.h"
@@ -12,6 +11,7 @@
 #include "ZoneGraphSettings.h"
 #include "StateTreeLinker.h"
 #include "MassDebugger.h"
+#include "MassStateTreeDependency.h"
 
 
 FMassZoneGraphFindEscapeTarget::FMassZoneGraphFindEscapeTarget()
@@ -25,6 +25,13 @@ bool FMassZoneGraphFindEscapeTarget::Link(FStateTreeLinker& Linker)
 	Linker.LinkExternalData(ZoneGraphAnnotationSubsystemHandle);
 
 	return true;
+}
+
+void FMassZoneGraphFindEscapeTarget::GetDependencies(UE::MassBehavior::FStateTreeDependencyBuilder& Builder) const
+{
+	Builder.AddReadOnly(LocationHandle);
+	Builder.AddReadOnly(ZoneGraphSubsystemHandle);
+	Builder.AddReadOnly(ZoneGraphAnnotationSubsystemHandle);
 }
 
 EStateTreeRunStatus FMassZoneGraphFindEscapeTarget::EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const
@@ -80,7 +87,10 @@ EStateTreeRunStatus FMassZoneGraphFindEscapeTarget::EnterState(FStateTreeExecuti
 
 	if (EscapeSpan.ExitLaneIndex == INDEX_NONE)
 	{
-		MASSBEHAVIOR_LOG(Warning, TEXT("Invalid flee exit lane."));
+		// @todo: Verbosity of this message was downgraded from 'Warning' to 'Log' until we have time to investigate.
+		// MASSBEHAVIOR_LOG now outputs to the debug log in addition to the visual logger and some sample
+		// projects (e.g., CitySample) might spam.
+		MASSBEHAVIOR_LOG(Log, TEXT("Invalid flee exit lane."));
 		return EStateTreeRunStatus::Failed;
 	}
 	

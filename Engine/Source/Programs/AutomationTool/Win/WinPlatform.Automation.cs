@@ -17,6 +17,7 @@ using System.Reflection.PortableExecutable;
 using Microsoft.Extensions.Logging;
 
 using static AutomationTool.CommandUtils;
+using System.Xml.Linq;
 
 public class Win64Platform : Platform
 {
@@ -120,14 +121,38 @@ public class Win64Platform : Platform
 		// Stage the bootstrap executable
 		if (!Params.NoBootstrapExe)
 		{
-			foreach(StageTarget Target in SC.StageTargets)
+			// one bootstrap per configuration, per target
+			foreach (UnrealTargetConfiguration Configuration in SC.StageTargetConfigurations)
 			{
-				BuildProduct Executable = Target.Receipt.BuildProducts.FirstOrDefault(x => x.Type == BuildProductType.Executable);
-				if(Executable != null)
+				foreach (string TargetName in SC.StageTargets.Select( T => T.Receipt.TargetName ).Distinct())
 				{
-					// only create bootstraps for executables
-					List<StagedFileReference> StagedFiles = SC.FilesToStage.NonUFSFiles.Where(x => x.Value == Executable.Path).Select(x => x.Key).ToList();
-					if (StagedFiles.Count > 0 && Executable.Path.HasExtension(".exe"))
+					Dictionary<UnrealArch,StagedFileReference> RemappedStagedFiles = [];
+					BuildProduct PrimaryExecutable = null;
+					StageTarget? PrimaryTarget = null;
+
+					// collected the staged executable files for each staged architecture
+					foreach (StageTarget Target in SC.StageTargets.Where( T => T.Receipt.Configuration == Configuration && T.Receipt.TargetName == TargetName))
+					{
+						BuildProduct Executable = Target.Receipt.BuildProducts.FirstOrDefault(x => x.Type == BuildProductType.Executable);
+						if (Executable != null)
+						{
+							// only create bootstraps for executables
+							List<StagedFileReference> StagedFiles = SC.FilesToStage.NonUFSFiles.Where(x => x.Value == Executable.Path).Select(x => x.Key).ToList();
+							if (StagedFiles.Count > 0 && Executable.Path.HasExtension(".exe"))
+							{
+								UnrealArch Architecture = Target.Receipt.Architectures.SingleArchitecture;
+								RemappedStagedFiles[Architecture] = DeploymentContext.ApplyDirectoryRemap(SC, StagedFiles.First());
+
+								if (PrimaryExecutable == null || Architecture.bIsX64) // prefer x64 for the BootstrapExeName because it is undecorated
+								{
+									PrimaryExecutable = Executable;
+									PrimaryTarget = Target;
+								}
+							}
+						}
+					}
+					
+					if (RemappedStagedFiles.Any())
 					{
 						string BootstrapArguments = "";
 						if (!ShouldStageCommandLine(Params, SC))
@@ -145,21 +170,24 @@ public class Win64Platform : Platform
 						string BootstrapExeName;
 						if(SC.StageTargetConfigurations.Count > 1)
 						{
-							BootstrapExeName = Executable.Path.GetFileName();
+							BootstrapExeName = PrimaryExecutable.Path.GetFileName();
 						}
 						else if(Params.IsCodeBasedProject)
 						{
-							BootstrapExeName = Target.Receipt.TargetName + ".exe";
+							BootstrapExeName = PrimaryTarget.Value.Receipt.TargetName + ".exe";
 						}
 						else
 						{
 							BootstrapExeName = SC.ShortProjectName + ".exe";
 						}
 
-						foreach (StagedFileReference StagePath in StagedFiles)
+						if (RemappedStagedFiles.Count == 1)
 						{
-							StagedFileReference RemappedStagePath = DeploymentContext.ApplyDirectoryRemap(SC, StagePath);
-							StageBootstrapExecutable(SC, BootstrapExeName, Executable.Path, RemappedStagePath, BootstrapArguments);
+							StageBootstrapExecutable(SC, BootstrapExeName, PrimaryExecutable.Path, RemappedStagedFiles.Values.First(), BootstrapArguments);
+						}
+						else
+						{
+							StageBootstrapExecutable(SC, BootstrapExeName, PrimaryExecutable.Path, null, BootstrapArguments, RemappedStagedFiles);
 						}
 					}
 				}
@@ -168,12 +196,17 @@ public class Win64Platform : Platform
 
 		if (Params.Prereqs)
 		{
-			SC.StageFile(StagedFileType.NonUFS, FileReference.Combine(SC.EngineRoot, "Extras", "Redist", "en-us", "UEPrereqSetup_x64.exe"));
+			//SC.StageFile(StagedFileType.NonUFS, FileReference.Combine(SC.EngineRoot, "Extras", "Redist", "en-us", "UEPrereqSetup_x64.exe"));
+			SC.StageFile(StagedFileType.NonUFS, FileReference.Combine(SC.EngineRoot, "Extras", "Redist", "en-us", "vc_redist.x64.exe"));
+			SC.StageFile(StagedFileType.NonUFS, FileReference.Combine(SC.EngineRoot, "Extras", "Redist", "en-us", "vc_redist.arm64.exe")); // always staging arm64 redist in case we are run on an arm64 device in emulation mode
 		}
 
 		if (!string.IsNullOrWhiteSpace(Params.AppLocalDirectory))
 		{
-			StageAppLocalDependencies(Params, SC, "Win64");
+			foreach (UnrealArch Architecture in SC.StageTargets.Select( T => T.Receipt.Architectures.SingleArchitecture ).Distinct() )
+			{
+				StageAppLocalDependencies(Params, SC, "Win64", Architecture);
+			}
 		}
 	}
 
@@ -187,7 +220,7 @@ public class Win64Platform : Platform
 		CommandUtils.CopyFile(SourceFile.FullName, LocalFile);
 	}
 
-	void StageBootstrapExecutable(DeploymentContext SC, string ExeName, FileReference TargetFile, StagedFileReference StagedRelativeTargetPath, string StagedArguments)
+	void StageBootstrapExecutable(DeploymentContext SC, string ExeName, FileReference TargetFile, StagedFileReference StagedRelativeTargetPath, string StagedArguments, Dictionary<UnrealArch,StagedFileReference> PerArchitectureStagedRelativeTargetPath = null)
 	{
 		UnrealTargetPlatform BootstrapPlatform = (BootstrapExePlatform ?? SC.StageTargetPlatform.PlatformType);
 		FileReference InputFile = FileReference.Combine(SC.LocalRoot, "Engine", "Binaries", BootstrapPlatform.ToString(), String.Format("BootstrapPackagedGame-{0}-Shipping.exe", BootstrapPlatform));
@@ -222,9 +255,38 @@ public class Win64Platform : Platform
 					const int IconResourceId = 101;
 					if(GroupIcon != null) Update.SetIcons(IconResourceId, GroupIcon);
 
-					const int ExecFileResourceId = 201;
-					Update.SetData(ExecFileResourceId, ResourceType.RawData, Encoding.Unicode.GetBytes(StagedRelativeTargetPath.ToString().Replace('/', '\\') + "\0"));
+					if (PerArchitectureStagedRelativeTargetPath == null)
+					{
+						const int ExecFileResourceId = 201;
+						Update.SetData(ExecFileResourceId, ResourceType.RawData, Encoding.Unicode.GetBytes(StagedRelativeTargetPath.ToString().Replace('/', '\\') + "\0"));
+					}
+					else
+					{
+						foreach (KeyValuePair<UnrealArch,StagedFileReference> ExtraTargetPath in PerArchitectureStagedRelativeTargetPath)
+						{
+							if (ExtraTargetPath.Key == UnrealArch.X64)
+							{
+								const int ExecFileResourceId_X64 = 201;
+								Update.SetData(ExecFileResourceId_X64, ResourceType.RawData, Encoding.Unicode.GetBytes(ExtraTargetPath.Value.ToString().Replace('/', '\\') + "\0"));
+							}
+							else if (ExtraTargetPath.Key == UnrealArch.Arm64)
+							{
+								const int ExecFileResourceId_ARM64 = 203;
+								Update.SetData(ExecFileResourceId_ARM64, ResourceType.RawData, Encoding.Unicode.GetBytes(ExtraTargetPath.Value.ToString().Replace('/', '\\') + "\0"));
 
+							}
+							else if (ExtraTargetPath.Key == UnrealArch.Arm64ec)
+							{
+								const int ExecFileResourceId_ARM64EC = 204;
+								Update.SetData(ExecFileResourceId_ARM64EC, ResourceType.RawData, Encoding.Unicode.GetBytes(ExtraTargetPath.Value.ToString().Replace('/', '\\') + "\0"));
+							}
+							else
+							{
+								throw new AutomationException("Unexpected architecture {arch} for bootstrap executable", ExtraTargetPath.Key);
+							}
+						}
+					}
+					
 					const int ExecArgsResourceId = 202;
 					Update.SetData(ExecArgsResourceId, ResourceType.RawData, Encoding.Unicode.GetBytes(StagedArguments + "\0"));
 				}
@@ -359,7 +421,7 @@ public class Win64Platform : Platform
 		return true;
 	}
 
-	public void StageAppLocalDependencies(ProjectParams Params, DeploymentContext SC, string SourcePlatformDir)
+	public void StageAppLocalDependencies(ProjectParams Params, DeploymentContext SC, string SourcePlatformDir, UnrealArch Architecture)
 	{
 		Dictionary<string, string> PathVariables = new Dictionary<string, string>();
 		PathVariables["EngineDir"] = SC.EngineRoot.FullName;
@@ -370,12 +432,21 @@ public class Win64Platform : Platform
 		foreach (string AppLocalDirectory in AppLocalDirectories)
 		{
 			string ExpandedAppLocalDir = Utils.ExpandVariables(AppLocalDirectory, PathVariables);
+			string ArchitectureDir = Architecture.WindowsToolChain;
 
-			DirectoryReference BaseAppLocalDependenciesPath = Path.IsPathRooted(ExpandedAppLocalDir) ? new DirectoryReference(CombinePaths(ExpandedAppLocalDir, SourcePlatformDir)) : DirectoryReference.Combine(SC.ProjectRoot, ExpandedAppLocalDir, SourcePlatformDir);
+			DirectoryReference BaseAppLocalDependenciesPath = Path.IsPathRooted(ExpandedAppLocalDir) ? new DirectoryReference(CombinePaths(ExpandedAppLocalDir, SourcePlatformDir, ArchitectureDir)) : DirectoryReference.Combine(SC.ProjectRoot, ExpandedAppLocalDir, SourcePlatformDir, ArchitectureDir);
+			if (!DirectoryReference.Exists(BaseAppLocalDependenciesPath))
+			{
+				BaseAppLocalDependenciesPath = BaseAppLocalDependenciesPath.ParentDirectory!; // no architecture subfolder - must be user-supplied dependency folder in need of upgrade
+				if (DirectoryReference.Exists(BaseAppLocalDependenciesPath))
+				{
+					Logger.LogWarning("{path} should have {arch} subfolder with the redist DLLs inside. Falling back to use {path} directly", BaseAppLocalDependenciesPath, Architecture, BaseAppLocalDependenciesPath);
+				}
+			}
 			if (DirectoryReference.Exists(BaseAppLocalDependenciesPath))
 			{
-				StageAppLocalDependenciesToDir(SC, BaseAppLocalDependenciesPath, StagedDirectoryReference.Combine("Engine", "Binaries", PlatformType.ToString()));
-				StageAppLocalDependenciesToDir(SC, BaseAppLocalDependenciesPath, StagedDirectoryReference.Combine(SC.RelativeProjectRootForStage, "Binaries", PlatformType.ToString()));
+				StageAppLocalDependenciesToDir(SC, BaseAppLocalDependenciesPath, Architecture, StagedDirectoryReference.Combine("Engine", "Binaries", PlatformType.ToString()));
+				StageAppLocalDependenciesToDir(SC, BaseAppLocalDependenciesPath, Architecture, StagedDirectoryReference.Combine(SC.RelativeProjectRootForStage, "Binaries", PlatformType.ToString()));
 			}
 			else
 			{
@@ -384,22 +455,82 @@ public class Win64Platform : Platform
 		}
 	}
 
-	static void StageAppLocalDependenciesToDir(DeploymentContext SC, DirectoryReference BaseAppLocalDependenciesPath, StagedDirectoryReference StagedBinariesDir)
+	static void StageAppLocalDependenciesToDir(DeploymentContext SC, DirectoryReference BaseAppLocalDependenciesPath, UnrealArch Architecture, StagedDirectoryReference StagedBinariesDir)
 	{
+		// x64 DLL dependencies are placed directly in StagedBinariesDir
+		bool bUseArchitectureSubdirectory = !Architecture.bIsX64;
+
+		string AssemblyName = Architecture.ToString().ToLower();
+		StagedDirectoryReference StagedArchitectureBinariesDir = bUseArchitectureSubdirectory ? StagedDirectoryReference.Combine(StagedBinariesDir, AssemblyName) : StagedBinariesDir;
+
 		// Check if there are any executables being staged in this directory. Usually we only need to stage runtime dependencies next to the executable, but we may be staging
 		// other engine executables too (eg. CEF)
 		List<StagedFileReference> FilesInTargetDir = SC.FilesToStage.NonUFSFiles.Keys.Where(x => x.IsUnderDirectory(StagedBinariesDir) && (x.HasExtension(".exe") || x.HasExtension(".dll"))).ToList();
 		if(FilesInTargetDir.Count > 0)
 		{
-			Logger.LogInformation("Copying AppLocal dependencies from {BaseAppLocalDependenciesPath} to {StagedBinariesDir}", BaseAppLocalDependenciesPath, StagedBinariesDir);
+			Logger.LogInformation("Copying AppLocal dependencies from {BaseAppLocalDependenciesPath} to {StagedArchitectureBinariesDir}", BaseAppLocalDependenciesPath, StagedArchitectureBinariesDir);
 
 			// Stage files in subdirs
 			foreach (DirectoryReference DependencyDirectory in DirectoryReference.EnumerateDirectories(BaseAppLocalDependenciesPath))
 			{	
-				SC.StageFiles(StagedFileType.NonUFS, DependencyDirectory, StageFilesSearch.AllDirectories, StagedBinariesDir);
+				SC.StageFiles(StagedFileType.NonUFS, DependencyDirectory, StageFilesSearch.AllDirectories, StagedArchitectureBinariesDir);
 			}
 		}
 	}
+
+
+	public void UpdateStagedSxSManifest( DeploymentContext SC, UnrealArch Architecture, StagedDirectoryReference StagedBinariesDir)
+	{
+		// x64 doesn't need SxS manifest - DLL dependencies are placed directly in StagedBinariesDir
+		if (Architecture.bIsX64)
+		{
+			return;
+		}
+
+		// try to update the staged SxS manifest
+		string AssemblyName = Architecture.ToString().ToLower();
+		DirectoryReference ArchitectureDir = DirectoryReference.Combine( SC.StageDirectory, StagedBinariesDir.Name, AssemblyName );
+		FileReference ManifestFile = FileReference.Combine(ArchitectureDir, AssemblyName + ".manifest");
+		if (FileReference.Exists(ManifestFile))
+		{
+			try
+			{
+				XDocument XmlManifest = XDocument.Load(ManifestFile.FullName);
+				if (XmlManifest.Root != null && XmlManifest.Root.Name.LocalName == "assembly")
+				{
+					XNamespace XmlNs = XmlManifest.Root.Name.Namespace;
+
+					// remove all existing file elements & add the new ones (this ensures that stale items from the Binaries folder are not included)
+					XmlManifest.Root.Elements(XmlNs+"file").ToList().ForEach( X => X.Remove() );
+					foreach (FileReference DLLFile in DirectoryReference.EnumerateFiles(ArchitectureDir, "*.dll"))
+					{
+						string DLLName = DLLFile.MakeRelativeTo(ArchitectureDir);
+						XmlManifest.Root.Add( new XElement(XmlNs+"file", new XAttribute("name", DLLName ) ) );
+					}
+
+					XmlManifest.Save(ManifestFile.FullName);
+				}
+			}
+			catch(Exception e)
+			{
+				Logger.LogWarning("Could not update SxS manifest {name} : {msg}", ManifestFile.GetFileName(), e.Message);
+			}
+		}
+	}
+
+
+	public override void PostStagingFileCopy(ProjectParams Params, DeploymentContext SC)
+	{
+		base.PostStagingFileCopy(Params, SC);
+
+		// refresh the architecture SxS manifests if they are in use
+		foreach (UnrealArch Architecture in SC.StageTargets.Select( Target => Target.Receipt.Architectures.SingleArchitecture ).Distinct())
+		{
+			UpdateStagedSxSManifest(SC, Architecture, StagedDirectoryReference.Combine("Engine", "Binaries", PlatformType.ToString()));
+			UpdateStagedSxSManifest(SC, Architecture, StagedDirectoryReference.Combine(SC.RelativeProjectRootForStage, "Binaries", PlatformType.ToString()));
+		}
+	}
+
 
     /// <summary>
     /// Try to get the symstore.exe path from the given Windows SDK version

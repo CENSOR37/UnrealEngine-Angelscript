@@ -8,9 +8,11 @@
 #include "Delegates/Delegate.h"
 #include "MaterialTypes.h"
 #include "Containers/ArrayView.h"
+#include "Containers/StaticArray.h"
 #include "UObject/ObjectMacros.h"
 #include "UObject/Object.h"
 #include "Misc/Guid.h"
+#include "Misc/Optional.h"
 #include "Templates/UniquePtr.h"
 #include "Templates/SharedPointer.h"
 #include "Engine/EngineTypes.h"
@@ -20,12 +22,12 @@
 #include "SceneTypes.h"
 #include "Engine/BlendableInterface.h"
 #include "Materials/MaterialLayersFunctions.h"
-#include "Materials/MaterialIRModule.h"
 #include "Interfaces/Interface_AssetUserData.h"
 #include "MaterialSceneTextureId.h"
 #include "Materials/MaterialRelevance.h"
 #include "MaterialRecursionGuard.h"
 #include "MaterialShaderPrecompileMode.h"
+#include "MeshUVChannelInfo.h"
 #include "RHIFeatureLevel.h"
 #include "PSOPrecache.h"
 #include "StaticParameterSet.h"
@@ -54,7 +56,6 @@ class FMaterialCachedData;
 struct FMaterialCachedExpressionData;
 struct FMaterialCachedExpressionEditorOnlyData;
 #if WITH_EDITOR
-class FMaterialCachedHLSLTree;
 struct FMaterialResourceForCooking;
 #endif
 #if WITH_EDITORONLY_DATA
@@ -91,6 +92,8 @@ enum EMaterialUsage : int
 	MATUSAGE_Nanite,
 	MATUSAGE_VolumetricCloud,
 	MATUSAGE_HeterogeneousVolumes,
+	MATUSAGE_MaterialCache,
+	MATUSAGE_StaticMesh,
 
 	MATUSAGE_MAX,
 };
@@ -226,6 +229,43 @@ struct FMaterialAnalysisResult
 
 	/** Whether any vertex data is used */
 	bool bRequiresVertexData = false;
+
+	/** If material translation was success, valid in AnalyzeMaterialTranslationOutput */
+	bool bTranslationSuccess = false;
+
+	/** Estimated amount of VS samplers used */
+	uint16 EstimatedNumTextureSamplesVS = 0;
+
+	/** Estimated amount of PS samplers used */
+	uint16 EstimatedNumTextureSamplesPS = 0;
+};
+
+USTRUCT()
+struct FTextureSamplingInfo
+{
+	GENERATED_BODY()
+
+	FTextureSamplingInfo(UTexture* InTexture = nullptr)
+		: bIsValid(false)
+		, Texture(InTexture)
+		, ChannelMinSamplingScale(InPlace, UE_MAX_FLT)
+	{}
+
+	bool bIsValid;
+	
+	UPROPERTY()
+	TObjectPtr<UTexture> Texture;
+
+	TStaticArray<float, MAX_TEXCOORDS> ChannelMinSamplingScale;
+};
+
+USTRUCT()
+struct FMaterialCachedTexturesSamplingInfo
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	TArray<FTextureSamplingInfo> TextureSamplingInfos;
 };
 
 UCLASS(Optional)
@@ -262,7 +302,6 @@ protected:
 	TObjectPtr<UMaterialInterfaceEditorOnlyData> EditorOnlyData;
 
 	ENGINE_API virtual const UClass* GetEditorOnlyDataClass() const;
-	ENGINE_API UMaterialInterfaceEditorOnlyData* CreateEditorOnlyData();
 
 public:
 	virtual UMaterialInterfaceEditorOnlyData* GetEditorOnlyData() { return EditorOnlyData; }
@@ -271,6 +310,14 @@ public:
 #endif // WITH_EDITORONLY_DATA
 
 public:
+#if !WITH_EDITOR
+	const FMaterialCachedTexturesSamplingInfo* GetCachedTexturesSamplingInfo() const
+	{
+		return CachedTexturesSamplingInfo.GetPtrOrNull();
+	}
+	ENGINE_API virtual FTextureSamplingInfo CalculateTexturesSamplingInfo(UTexture* Texture);
+#endif
+
 	/** SubsurfaceProfile, for Screen Space Subsurface Scattering.. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Material, meta = (DisplayName = "Subsurface Profile"))
 	TObjectPtr<class USubsurfaceProfile> SubsurfaceProfile;
@@ -302,7 +349,6 @@ protected:
 	UPROPERTY(EditAnywhere, Category=Lightmass)
 	struct FLightmassMaterialInterfaceSettings LightmassSettings;
 
-protected:
 #if WITH_EDITORONLY_DATA
 	/** Because of redirector, the texture names need to be resorted at each load in case they changed. */
 	UPROPERTY(transient)
@@ -318,6 +364,15 @@ protected:
 	/** Array of user data stored with the asset */
 	UPROPERTY(EditAnywhere, AdvancedDisplay, Instanced, Category = Material)
 	TArray<TObjectPtr<UAssetUserData>> AssetUserData;
+
+#if !WITH_EDITOR
+	ENGINE_API void CacheTexturesSamplingInfo();
+	ENGINE_API virtual bool CanCacheTexturesSamplingInfo() const;
+#endif
+
+	/** Pre-cached texture sampling information used for texture streaming (calculated on load) **/
+	UPROPERTY(Transient)
+	TOptional<FMaterialCachedTexturesSamplingInfo> CachedTexturesSamplingInfo;
 
 private:
 	/** Feature levels to force to compile. */
@@ -398,8 +453,6 @@ public:
 #if WITH_EDITOR
 	ENGINE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	ENGINE_API virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
-	UE_DEPRECATED(5.4, "Implement the version that takes FAssetRegistryTagsContext instead.")
-	ENGINE_API virtual void GetAssetRegistryTags(TArray<FAssetRegistryTag>& OutTags) const override;
 #endif // WITH_EDITOR
 #if WITH_EDITOR
 	static ENGINE_API void AppendToClassSchema(FAppendToClassSchemaContext& Context);
@@ -439,13 +492,8 @@ public:
 
 	ENGINE_API virtual const FMaterialCachedExpressionData& GetCachedExpressionData(TMicRecursionGuard RecursionGuard = TMicRecursionGuard()) const;
 
-#if WITH_EDITOR
-	ENGINE_API virtual const FMaterialCachedHLSLTree& GetCachedHLSLTree(TMicRecursionGuard RecursionGuard = TMicRecursionGuard()) const;
-#endif
-
 	ENGINE_API bool IsUsingNewHLSLGenerator() const;
 	ENGINE_API bool IsUsingNewTranslatorPrototype() const;
-	ENGINE_API bool IsUsingControlFlow() const;
 
 	ENGINE_API const FSubstrateCompilationConfig& GetSubstrateCompilationConfig() const;
 	ENGINE_API void SetSubstrateCompilationConfig(FSubstrateCompilationConfig& SubstrateCompilationConfig);
@@ -535,16 +583,7 @@ public:
 	 * Handles updating dependent MI's and cached uniform expressions.
 	 */
 	virtual void OverrideNumericParameterDefault(EMaterialParameterType Type, const FHashedMaterialParameterInfo& ParameterInfo, const UE::Shader::FValue& Value, bool bOverride, ERHIFeatureLevel::Type FeatureLevel) PURE_VIRTUAL(UMaterialInterface::OverrideNumericParameterDefault, return;);
-	/**
-	 * DEPRECATED: Returns default value of the given parameter
-	 */
-	UE_DEPRECATED(4.19, "This function is deprecated. Use GetScalarParameterDefaultValue instead.")
-	virtual float GetScalarParameterDefault(const FHashedMaterialParameterInfo& ParameterInfo, ERHIFeatureLevel::Type FeatureLevel)
-	{
-		float Value;
-		GetScalarParameterDefaultValue(ParameterInfo, Value);
-		return Value;
-	};
+
 	/**
 	 * Checks if the material can be used with the given usage flag.  
 	 * If the flag isn't set in the editor, it will be set and the material will be recompiled with it.
@@ -638,6 +677,11 @@ public:
 	* @return					True if successful
 	*/
 	ENGINE_API bool GetStaticComponentMaskParameterValue(const FHashedMaterialParameterInfo& ParameterInfo, bool& R, bool& G, bool& B, bool& A, FGuid& OutExpressionGuid, bool bOveriddenOnly = false) const;
+
+	/**
+	 * Update layers functions RuntimeGraphCache for compiling (primarily for Preview Materials)
+	 */
+	ENGINE_API virtual void SyncLayersRuntimeGraphCache(FMaterialLayersFunctions* OverrideLayers) PURE_VIRTUAL(UMaterialInterface::SyncLayersRuntimeGraphCache);
 #endif // WITH_EDITORONLY_DATA
 
 #if WITH_EDITOR
@@ -715,6 +759,9 @@ public:
 	ENGINE_API FMaterialRelevance GetRelevance(ERHIFeatureLevel::Type InFeatureLevel) const;
 	/** @return The material's relevance, from concurrent render thread updates. */
 	ENGINE_API FMaterialRelevance GetRelevance_Concurrent(ERHIFeatureLevel::Type InFeatureLevel) const;
+
+	/** @return The material's relevance bUsesWorldPositionOffset, from concurrent render thread updates. */
+	ENGINE_API bool IsUsingWorldPositionOffset_Concurrent(ERHIFeatureLevel::Type InFeatureLevel) const;
 
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 	/**
@@ -938,6 +985,7 @@ public:
 	ENGINE_API virtual bool IsDitheredLODTransition() const;
 	ENGINE_API virtual bool IsTranslucencyWritingCustomDepth() const;
 	ENGINE_API virtual bool IsTranslucencyWritingVelocity() const;
+	ENGINE_API virtual bool IsTranslucencyVelocityFromDepth() const;
 	ENGINE_API virtual bool IsTranslucencyWritingFrontLayerTransparency() const;
 	ENGINE_API virtual bool IsMasked() const;
 	ENGINE_API virtual bool IsDeferredDecal() const;
@@ -960,9 +1008,12 @@ public:
 	ENGINE_API virtual USubsurfaceProfile* GetSubsurfaceProfileOverride_Internal() const;
 	ENGINE_API virtual uint32 NumSpecularProfile_Internal() const;
 	ENGINE_API virtual USpecularProfile* GetSpecularProfile_Internal(uint32 Index) const;
+	ENGINE_API virtual USpecularProfile* GetSpecularProfileOverride_Internal() const;
 	ENGINE_API virtual UNeuralProfile* GetNeuralProfile_Internal() const;
 	ENGINE_API virtual bool CastsRayTracedShadows() const;
 	ENGINE_API virtual bool IsTessellationEnabled() const;
+	ENGINE_API virtual bool HasSubstrateRoughnessTracking() const;
+	ENGINE_API virtual bool IsCompatibleWithLumenCardSharing() const;
 
 	/**
 	 * Force the streaming system to disregard the normal logic for the specified duration and
@@ -1028,6 +1079,7 @@ public:
 
 #if WITH_EDITOR
 	virtual void CacheGivenTypesForCooking(EShaderPlatform Platform, ERHIFeatureLevel::Type FeatureLevel, EMaterialQualityLevel::Type QualityLevel, const TArray<const FVertexFactoryType*>& VFTypes, const TArray<const FShaderPipelineType*> PipelineTypes, const TArray<const FShaderType*>& ShaderTypes) {}
+	virtual void AppendCompileStateDebugInfo(FStringBuilderBase& OutDebugInfo) const {}
 #endif
 
 	/** @brief Checks to see if this material has all its shaders cached.
@@ -1043,7 +1095,7 @@ public:
 	virtual bool IsComplete() const { return true; }
 
 #if WITH_EDITOR
-	ENGINE_API virtual bool IsCompiling() const { return false; };
+	virtual bool IsCompiling() const { return false; };
 #else
 	FORCEINLINE bool IsCompiling() const { return false; }
 #endif
@@ -1127,6 +1179,9 @@ public:
 	/** Return insight on what (e.g. texture coordinates, vertex data, etc) is used in the shader graph compiled by a callback */
 	ENGINE_API void AnalyzeMaterialCompilationInCallback(TFunctionRef<void (FMaterialCompiler*)> InCompilationCallback, FMaterialAnalysisResult& OutResult);
 
+	/** Return insight on errors or warnings generated during translation */
+	ENGINE_API void AnalyzeMaterialTranslationOutput(FMaterialResource* MaterialResource, EShaderPlatform ShaderPlatform, FMaterialAnalysisResult& OutResult);
+
 #if WITH_EDITOR
 	/** Checks to see if the given property references the texture */
 	ENGINE_API bool IsTextureReferencedByProperty(EMaterialProperty InProperty, const UTexture* InTexture);
@@ -1172,10 +1227,10 @@ public:
 	*/
 	ENGINE_API virtual float GetTextureDensity(FName TextureName, const struct FMeshUVChannelInfo& UVChannelData) const;
 
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS // Suppress compiler warning on override of deprecated function
-	UE_DEPRECATED(5.0, "Use version that takes FObjectPreSaveContext instead.")
-	ENGINE_API virtual void PreSave(const class ITargetPlatform* TargetPlatform) override;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+#if !WITH_EDITOR
+	ENGINE_API float GetTextureDensityWithCache(const FTextureSamplingInfo& TextureSamplingInfo, const FMeshUVChannelInfo& UVChannelData) const;
+#endif
+
 	ENGINE_API virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
 
 	/**
@@ -1200,7 +1255,7 @@ public:
 #endif // WITH_EDITOR
 
 	/** Filter out ShadingModels field to a shader platform settings */
-	static void FilterOutPlatformShadingModels(EShaderPlatform Platform, FMaterialShadingModelField& ShadingModels);
+	ENGINE_API static void FilterOutPlatformShadingModels(EShaderPlatform Platform, FMaterialShadingModelField& ShadingModels);
 	
 #if WITH_EDITOR
 	TUniquePtr<FMaterialInsights> MaterialInsight;
@@ -1222,10 +1277,6 @@ protected:
 	 */
 	TUniquePtr<FMaterialCachedExpressionData> CachedExpressionData;
 
-#if WITH_EDITOR
-	TUniquePtr<FMaterialCachedHLSLTree> CachedHLSLTree;
-#endif // WITH_EDITOR
-
 private:
 	/**
 	 * Post loads all default materials.
@@ -1238,6 +1289,13 @@ private:
 	static UEnum* SamplerTypeEnum;
 
 #if WITH_EDITOR
+public:
+	/**
+	 *	Set the bMarkAsEditorStreamingPool on all textures used by this MaterialInterface.
+	 *	@param bInMarkAsEditorStreamingPool		Whether textures should only be counted for the Editor pool stats.
+	 */
+	ENGINE_API void SetMarkTextureAsEditorStreamingPool(bool bInMarkAsEditorStreamingPool);
+
 protected:
 	mutable TOptional<FStaticParameterSet> CachedStaticParameterValues;
 	mutable uint8 AllowCachingStaticParameterValuesCounter = 0;
@@ -1276,3 +1334,7 @@ ENGINE_API FMaterialResource* FindOrCreateMaterialResource(TArray<FMaterialResou
 	UMaterialInstance* OwnerMaterialInstance,
 	ERHIFeatureLevel::Type InFeatureLevel,
 	EMaterialQualityLevel::Type QualityLevel);
+
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "Materials/MaterialIRModule.h"
+#endif

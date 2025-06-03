@@ -167,7 +167,7 @@ namespace UE::MVVM
 			{
 				return GetUObject() == B.GetObject();
 			}
-			return GetUScriptStructData() == B.GetScriptStructData();
+			return GetUScriptStructData() == B.GetUScriptStructData();
 		}
 
 		template<bool bOtherConst>
@@ -178,13 +178,13 @@ namespace UE::MVVM
 
 		friend int32 GetTypeHash(const TObjectVariant<bConst>& Variant)
 		{
-			if (Variant.IsObject())
+			if (Variant.IsUObject())
 			{
-				return GetTypeHash(Variant.GetObject());
+				return GetTypeHash(Variant.GetUObject());
 			}
-			if (Variant.IsScriptStruct())
+			if (Variant.IsUScriptStruct())
 			{
-				return GetTypeHash(Variant.GetScriptStructData());
+				return GetTypeHash(Variant.GetUScriptStructData());
 			}
 			return 0;
 		}
@@ -228,7 +228,3 @@ namespace UE::MVVM
 	};
 
 } //namespace
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

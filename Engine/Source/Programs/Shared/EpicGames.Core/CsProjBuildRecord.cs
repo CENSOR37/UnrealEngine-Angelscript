@@ -36,7 +36,7 @@ namespace EpicGames.Core
 		/// <summary>
 		/// Version number making it possible to quickly invalidate written records.
 		/// </summary>
-		public static readonly int CurrentVersion = 5;
+		public static readonly int CurrentVersion = 6;
 
 		/// <summary>
 		/// Version number for this record
@@ -63,17 +63,12 @@ namespace EpicGames.Core
 		/// <summary>
 		/// Paths to referenced projects and the target build time in that project
 		/// </summary>
-		public List<CsProjBuildRecordRef> ProjectReferencesAndTimes { get; set; } = new List<CsProjBuildRecordRef>();
+		public List<CsProjBuildRecordRef> ProjectReferencesAndTimes { get; set; } = [];
 
 		/// <summary>
-		/// file dependencies from non-glob sources
+		/// file dependencies. Any globs are resolved
 		/// </summary>
-		public HashSet<string> Dependencies { get; set; } = new HashSet<string>();
-
-		/// <summary>
-		/// file dependencies from globs
-		/// </summary>
-		public HashSet<string> GlobbedDependencies { get; set; } = new HashSet<string>();
+		public HashSet<string> Dependencies { get; set; } = [];
 
 		/// <summary>
 		/// A glob pattern
@@ -104,7 +99,7 @@ namespace EpicGames.Core
 		/// <summary>
 		/// List of globs
 		/// </summary>
-		public List<Glob> Globs { get; set; } = new List<Glob>();
+		public List<Glob> Globs { get; set; } = [];
 	}
 
 	/// <summary>

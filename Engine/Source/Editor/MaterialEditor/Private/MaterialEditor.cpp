@@ -53,9 +53,11 @@
 #include "MaterialCachedData.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "Algo/ForEach.h"
+#include "MaterialEditorSettings.h"
 
 #include "Materials/MaterialExpressionBreakMaterialAttributes.h"
 #include "Materials/MaterialExpressionCollectionParameter.h"
+#include "Materials/MaterialExpressionCollectionTransform.h"
 #include "Materials/MaterialExpressionComment.h"
 #include "Materials/MaterialExpressionComposite.h"
 #include "Materials/MaterialExpressionComponentMask.h"
@@ -127,7 +129,7 @@
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Logging/TokenizedMessage.h"
 #include "EdGraphUtilities.h"
-#include "SNodePanel.h"
+#include "SGraphPanel.h"
 #include "MaterialEditorUtilities.h"
 #include "SMaterialPalette.h"
 #include "FindInMaterial.h"
@@ -163,12 +165,12 @@
 #include "MaterialEditorTabs.h"
 #include "MaterialEditorModes.h"
 #include "Materials/MaterialExpression.h"
-#include "MaterialCachedHLSLTree.h"
 #include "SMaterialEditorSubstrateWidget.h"
-#include "SGraphSubstrateMaterial.h"
+#include "MaterialEditor/SGraphSubstrateMaterial.h"
 
 #include "SMaterialParametersOverviewWidget.h"
 #include "SMaterialEditorCustomPrimitiveDataWidget.h"
+#include "SMaterialExpressionsOverviewWidget.h"
 #include "IPropertyRowGenerator.h"
 #include "LandscapeMaterialInstanceConstant.h"
 #include "Widgets/Layout/SScrollBox.h"
@@ -179,8 +181,7 @@
 #include "MaterialEditorContext.h"
 #include "UObject/MetaData.h"
 #include "ToolMenus.h"
-
-
+#include "ViewportToolbar/UnrealEdViewportToolbar.h"
 
 #define LOCTEXT_NAMESPACE "MaterialEditor"
 
@@ -196,12 +197,7 @@ static TAutoConsoleVariable<int32> CVarMaterialEdMaxDerivedMaterialInstances(
 	TEXT("r.MaterialEditor.MaxDerivedMaterialInstances"),
 	-1,
 	TEXT("Limits amount of derived material instance shown in platform stats. Use negative number to disable the limit. Material editor must be re-opened if changed at runtime."));
-
-TAutoConsoleVariable<bool> CVarMaterialEdAllowIgnoringCompilationErrors(
-	TEXT("r.MaterialEditor.AllowIgnoringCompilationErrors"),
-	true,
-	TEXT("Allow ignoring compilation errors of platform shaders and derived materials."));
-
+ 
 static void InvalidateSubstrateConversionVersion(UMaterial* Material)
 {
 	// The material has been updated, invalid the AutoConversion version
@@ -212,6 +208,33 @@ static void InvalidateSubstrateConversionVersion(UMaterial* Material)
 			WritableEditorOnly->ResetSubstrateConversionVersion();
 		}
 	}
+}
+
+static bool IsSubstrateAutoConvertedAndNotSaved(const UMaterial* Material)
+{
+	if (Substrate::IsSubstrateEnabled())
+	{
+		if (const UMaterialEditorOnlyData* EditorOnly = Material->GetEditorOnlyData())
+		{
+			return EditorOnly->IsSubstrateAutoConverted() && EditorOnly->bIsSubsutrateAutoConvertedAndNotSaved;
+		}
+	}
+	return false;
+}
+
+static bool MarkSubstrateAutoConversionSaved(UMaterial* Material)
+{
+	if (Substrate::IsSubstrateEnabled())
+	{
+		if (UMaterialEditorOnlyData* EditorOnly = Material->GetEditorOnlyData())
+		{
+			if (EditorOnly->IsSubstrateAutoConverted() && EditorOnly->bIsSubsutrateAutoConvertedAndNotSaved)
+			{
+				EditorOnly->bIsSubsutrateAutoConvertedAndNotSaved = false;
+			}
+		}
+	}
+	return false;
 }
 
 ///////////////////////////
@@ -241,21 +264,8 @@ FMatExpressionPreview::FMatExpressionPreview(UMaterialExpression* InExpression)
 	SetQualityLevelProperties(GMaxRHIFeatureLevel);
 
 	UMaterial* BaseMaterial = InExpression->Material;
-	if (BaseMaterial->IsUsingNewHLSLGenerator() && !IsUsingNewMaterialTranslatorPrototype())
-	{
-		FMaterialCachedHLSLTree* LocalTree = new FMaterialCachedHLSLTree();
-		LocalTree->GenerateTree(BaseMaterial, nullptr, InExpression);
-		CachedHLSLTree.Reset(LocalTree);
-
-		FMaterialCachedExpressionData* LocalCachedData = new FMaterialCachedExpressionData();
-		LocalCachedData->UpdateForCachedHLSLTree(*LocalTree, nullptr, BaseMaterial);
-		CachedExpressionData.Reset(LocalCachedData);
-	}
-	else
-	{
-		ReferencedTextures = InExpression->Material->GetReferencedTextures();
-		ReferencedTextureCollections = InExpression->Material->GetReferencedTextureCollections();
-	}
+	ReferencedTextures = InExpression->Material->GetReferencedTextures();
+	ReferencedTextureCollections = InExpression->Material->GetReferencedTextureCollections();
 }
 
 FMatExpressionPreview::~FMatExpressionPreview()
@@ -396,6 +406,15 @@ void FMatExpressionPreview::NotifyCompilationFinished()
 	FMaterialRenderProxy::CacheUniformExpressions_GameThread(true);
 }
 
+bool FMatExpressionPreview::IsUsingNewHLSLGenerator() const
+{
+	if (Expression.IsValid() && Expression->Material)
+	{
+		return Expression->Material->IsUsingNewHLSLGenerator();
+	}
+	return false;
+}
+
 TArrayView<const TObjectPtr<UObject>> FMatExpressionPreview::GetReferencedTextures() const
 {
 	if (CachedExpressionData)
@@ -418,29 +437,6 @@ TConstArrayView<TObjectPtr<UTextureCollection>> FMatExpressionPreview::GetRefere
 
 	// Legacy path
 	return MakeArrayView(ReferencedTextureCollections);
-}
-
-const FMaterialCachedHLSLTree* FMatExpressionPreview::GetCachedHLSLTree() const
-{
-	return CachedHLSLTree.Get();
-}
-
-bool FMatExpressionPreview::IsUsingControlFlow() const
-{
-	if (Expression.IsValid() && Expression->Material)
-	{
-		return Expression->Material->IsUsingControlFlow();
-	}
-	return false;
-}
-
-bool FMatExpressionPreview::IsUsingNewHLSLGenerator() const
-{
-	if (Expression.IsValid() && Expression->Material)
-	{
-		return Expression->Material->IsUsingNewHLSLGenerator();
-	}
-	return false;
 }
 
 bool FMatExpressionPreview::CheckInValidStateForCompilation(FMaterialCompiler* Compiler) const
@@ -504,6 +500,11 @@ void FMaterialEditor::RegisterToolbarTab(const TSharedRef<class FTabManager>& In
 		.SetGroup(WorkspaceMenuCategoryRef)
 		.SetIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), "Kismet.Tabs.Palette"));	// SUBSTRATE_TODO a Substrate icon
 
+	InTabManager->RegisterTabSpawner(FMaterialEditorTabs::MaterialOverviewTabId, FOnSpawnTab::CreateSP(this, &FMaterialEditor::SpawnTab_MaterialExpressionsOverview))
+		.SetDisplayName(LOCTEXT("MaterialOverviewTab", "Overview"))
+		.SetGroup(WorkspaceMenuCategoryRef)
+		.SetIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), "LevelEditor.Tabs.Details"));
+
 	MaterialStatsManager->RegisterTabs();
 
 	OnRegisterTabSpawners().Broadcast(InTabManager);
@@ -528,6 +529,7 @@ void FMaterialEditor::UnregisterTabSpawners(const TSharedRef<class FTabManager>&
 	InTabManager->UnregisterTabSpawner(FMaterialEditorTabs::CustomPrimitiveTabId);
 	InTabManager->UnregisterTabSpawner(FMaterialEditorTabs::LayerPropertiesTabId);
 	InTabManager->UnregisterTabSpawner(FMaterialEditorTabs::SubstrateTabId);
+	InTabManager->UnregisterTabSpawner(FMaterialEditorTabs::MaterialOverviewTabId);
 
 	MaterialStatsManager->UnregisterTabs();
 
@@ -572,13 +574,14 @@ void FMaterialEditor::InitEditorForMaterialFunction(UMaterialFunction* InMateria
 	ExpressionPreviewMaterial = NULL;
 
 	// Create a temporary material to preview the material function
-	Material = NewObject<UMaterial>(); 
+	Material = NewObject<UMaterial>(GetTransientPackage(), NAME_None, RF_Transactional);
 	{
 		FArchiveUObject DummyArchive;
 		// Hack: serialize the new material with an archive that does nothing so that its material resources are created
 		Material->Serialize(DummyArchive);
 	}
 	Material->SetShadingModel(MSM_Unlit);
+	Material->MaterialDomain = InMaterialFunction->PreviewMaterialDomain;
 
 	// Propagate all object flags except for RF_Standalone, otherwise the preview material function won't GC once
 	// the material editor releases the reference.
@@ -602,7 +605,7 @@ void FMaterialEditor::InitMaterialEditor( const EToolkitMode::Type Mode, const T
 
 	GEditor->RegisterForUndo(this);
 
-	MaterialStatsManager = FMaterialStatsUtils::CreateMaterialStats(this, true, CVarMaterialEdAllowIgnoringCompilationErrors.GetValueOnGameThread());
+	MaterialStatsManager = FMaterialStatsUtils::CreateMaterialStats(this, true, GetDefault<UMaterialEditorSettings>()->bAllowIgnoringCompilationErrors);
 	MaterialStatsManager->SetMaterialsDisplayNames({OriginalMaterial->GetName()});
 	MaterialStatsManager->GetOldStatsListing()->OnMessageTokenClicked().AddSP(this, &FMaterialEditor::OnMessageLogLinkActivated);
 
@@ -727,7 +730,6 @@ void FMaterialEditor::InitMaterialEditor( const EToolkitMode::Type Mode, const T
 		MaterialFunction->EditorMaterial = Material;
 
 		Material->AssignExpressionCollection(MaterialFunction->GetExpressionCollection());
-		Material->bEnableExecWire = MaterialFunction->IsUsingControlFlow();
 		Material->bEnableNewHLSLGenerator = MaterialFunction->IsUsingNewHLSLGenerator();
 
 		// Ensure there are no null entries
@@ -777,8 +779,7 @@ void FMaterialEditor::InitMaterialEditor( const EToolkitMode::Type Mode, const T
 				// We can check the usage here and add the appropriate inputs too (e.g. Layer==1MA, Blend==2MA)
 				if (MaterialFunction->GetMaterialFunctionUsage() == EMaterialFunctionUsage::MaterialLayer)
 				{
-#if ENABLE_MATERIAL_LAYER_PROTOTYPE
-					if (Substrate::IsSubstrateEnabled())
+					if (Substrate::IsMaterialLayeringSupportEnabled())
 					{
 						UMaterialExpression* Input = CreateNewMaterialExpression(UMaterialExpressionFunctionInput::StaticClass(), FVector2D(-800, 300), false, true);
 						if (Input)
@@ -805,7 +806,6 @@ void FMaterialEditor::InitMaterialEditor( const EToolkitMode::Type Mode, const T
 
 					}
 					else
-#endif //ENABLE_MATERIAL_LAYER_PROTOTYPE
 					{
 						UMaterialExpression* Input = CreateNewMaterialExpression(UMaterialExpressionFunctionInput::StaticClass(), FVector2D(-350, 300), false, true);
 						if (Input)
@@ -830,8 +830,7 @@ void FMaterialEditor::InitMaterialEditor( const EToolkitMode::Type Mode, const T
 				}
 				else if (MaterialFunction->GetMaterialFunctionUsage() == EMaterialFunctionUsage::MaterialLayerBlend)
 				{
-#if ENABLE_MATERIAL_LAYER_PROTOTYPE
-					if (Substrate::IsSubstrateEnabled())
+					if (Substrate::IsMaterialLayeringSupportEnabled())
 					{
 						{
 							UMaterialExpression* InputBottom = CreateNewMaterialExpression(UMaterialExpressionFunctionInput::StaticClass(), FVector2D(-1100, 200), false, true);
@@ -856,10 +855,10 @@ void FMaterialEditor::InitMaterialEditor( const EToolkitMode::Type Mode, const T
 
 							if(InputTop && InputBottom && GetDefault<UEditorExperimentalSettings>()->bExampleLayersAndBlends)
 							{
-								static TObjectPtr<UMaterialFunction> DefaultBlendFunction = FindObject<UMaterialFunction>(nullptr, DEFAULT_MATERIALLAYERBLEND_PATH);
+								static TObjectPtr<UMaterialFunction> DefaultBlendFunction = FindObject<UMaterialFunction>(nullptr, DEFAULT_SUBSTRATE_MATERIALLAYERBLEND_PATH);
 								if (!DefaultBlendFunction)
 								{
-									DefaultBlendFunction = LoadObject<UMaterialFunction>(nullptr, DEFAULT_MATERIALLAYERBLEND_PATH);
+									DefaultBlendFunction = LoadObject<UMaterialFunction>(nullptr, DEFAULT_SUBSTRATE_MATERIALLAYERBLEND_PATH);
 								}
 							
 								if (DefaultBlendFunction)
@@ -902,17 +901,17 @@ void FMaterialEditor::InitMaterialEditor( const EToolkitMode::Type Mode, const T
 									UMaterialExpressionSetMaterialAttributes* SetMaterialAttributes = Cast<UMaterialExpressionSetMaterialAttributes>(CreateNewMaterialExpression(UMaterialExpressionSetMaterialAttributes::StaticClass(), FVector2D(-75, 300), false, true));
 									UMaterialExpression* HorizontalMixingNode = CreateNewMaterialExpression(UMaterialExpressionSubstrateHorizontalMixing::StaticClass(), FVector2D(-350, 200), false, true);
 									UMaterialExpressionGetMaterialAttributes* GetBottomMaterialAttributes = Cast<UMaterialExpressionGetMaterialAttributes>(CreateNewMaterialExpression(UMaterialExpressionGetMaterialAttributes::StaticClass(), FVector2D(-750, 200), false, true));
-									int32 BottomFrontMaterialIndex = GetBottomMaterialAttributes->CreateOrGetOutputAttribute(MP_FrontMaterial);
+									int32 BottomFrontMaterialIndex = GetBottomMaterialAttributes ? GetBottomMaterialAttributes->CreateOrGetOutputAttribute(MP_FrontMaterial) : INDEX_NONE;
 
 									UMaterialExpression* LegacyBlendNode = CreateNewMaterialExpression(UMaterialExpressionBlendMaterialAttributes::StaticClass(), FVector2D(-350, 400), false, true);
 									UMaterialExpressionGetMaterialAttributes* GetTopMaterialAttributes = Cast< UMaterialExpressionGetMaterialAttributes>(CreateNewMaterialExpression(UMaterialExpressionGetMaterialAttributes::StaticClass(), FVector2D(-750, 400), false, true));
-									int32 TopFrontMaterialIndex = GetTopMaterialAttributes->CreateOrGetOutputAttribute(MP_FrontMaterial);
+									int32 TopFrontMaterialIndex = GetTopMaterialAttributes ? GetTopMaterialAttributes->CreateOrGetOutputAttribute(MP_FrontMaterial) : INDEX_NONE;
 
 									if (SetMaterialAttributes 
 										&& HorizontalMixingNode 
-										&& GetBottomMaterialAttributes && BottomFrontMaterialIndex > 0 
+										&& BottomFrontMaterialIndex > 0 
 										&& LegacyBlendNode 
-										&& GetTopMaterialAttributes && TopFrontMaterialIndex > 0)
+										&& TopFrontMaterialIndex > 0)
 									{
 										const FString FrontMaterialName = FMaterialAttributeDefinitionMap::GetAttributeName(MP_FrontMaterial);
 										const FString MaterialAttributesName = FMaterialAttributeDefinitionMap::GetAttributeName(MP_MaterialAttributes);
@@ -936,7 +935,6 @@ void FMaterialEditor::InitMaterialEditor( const EToolkitMode::Type Mode, const T
 						}
 					}
 					else
-#endif //ENABLE_MATERIAL_LAYER_PROTOTYPE
 					{
 						// "Top layer" should be below "bottom layer" on the graph, to align with B on blend nodes
 						UMaterialExpression* InputTop = CreateNewMaterialExpression(UMaterialExpressionFunctionInput::StaticClass(), FVector2D(-300, 400), false, true);
@@ -1002,8 +1000,6 @@ void FMaterialEditor::InitMaterialEditor( const EToolkitMode::Type Mode, const T
 				SetPreviewExpression(FirstOutput);
 			}
 		}
-
-		//Material->CreateExecutionFlowExpressions();
 	}
 
 	// Store the name of this material (for the tutorial widget meta)
@@ -1022,8 +1018,11 @@ void FMaterialEditor::InitMaterialEditor( const EToolkitMode::Type Mode, const T
 	if (Generator.IsValid() && MaterialEditorInstance)
 	{
 		UpdateGenerator();
-
 	}
+
+	// Register for pre/post world cleanup
+	OnWorldCleanupDelegateHandle = FWorldDelegates::OnWorldCleanup.AddSP(this, &FMaterialEditor::OnWorldCleanup);
+	OnPostWorldCleanupDelegateHandle = FWorldDelegates::OnPostWorldCleanup.AddSP(this, &FMaterialEditor::OnPostWorldCleanup);
 
 	if (OriginalMaterial->bUsedAsSpecialEngineMaterial)
 	{
@@ -1053,12 +1052,11 @@ void FMaterialEditor::UpdateGenerator()
 		TArray<UObject*> Objects;
 		Objects.Add(MaterialEditorInstance);
 		Generator->SetObjects(Objects);
-#if ENABLE_MATERIAL_LAYER_PROTOTYPE
+
 		if (MaterialLayersFunctionsInstance.IsValid())
 		{
 		 	MaterialLayersFunctionsInstance->SetEditorInstance(MaterialEditorInstance);
 		}
-#endif
 	}
 }
 
@@ -1098,6 +1096,23 @@ FMaterialEditor::FMaterialEditor()
 FMaterialEditor::~FMaterialEditor()
 {
 	bDestructing = true;
+
+	if(Material != nullptr)
+	{
+		Material->SetMarkTextureAsEditorStreamingPool(false);
+	}
+
+	if (OnWorldCleanupDelegateHandle.IsValid())
+	{
+		FWorldDelegates::OnWorldCleanup.Remove(OnWorldCleanupDelegateHandle);
+		OnWorldCleanupDelegateHandle.Reset();
+	}
+
+	if (OnPostWorldCleanupDelegateHandle.IsValid())
+	{
+		FWorldDelegates::OnPostWorldCleanup.Remove(OnPostWorldCleanupDelegateHandle);
+		OnPostWorldCleanupDelegateHandle.Reset();
+	}
 
 	// Notify other editors if this material editor has a post process named output, which may affect their preview
 	NotifyUserSceneTextureLoadOrUnload();
@@ -1752,11 +1767,18 @@ void FMaterialEditor::CreateInternalWidgets()
 		LayoutLayerExpressionParameterDetails
 		);
 
-	FOnGetDetailCustomizationInstance LayoutCollectionParameterDetails = FOnGetDetailCustomizationInstance::CreateStatic(&FMaterialExpressionCollectionParameterDetails::MakeInstance);
+	FOnGetDetailCustomizationInstance LayoutCollectionParameterDetails = FOnGetDetailCustomizationInstance::CreateStatic(&FMaterialExpressionCollectionParameterDetails::MakeInstance, true);
 
 	MaterialDetailsView->RegisterInstancedCustomPropertyLayout( 
 		UMaterialExpressionCollectionParameter::StaticClass(), 
 		LayoutCollectionParameterDetails
+		);
+
+	FOnGetDetailCustomizationInstance LayoutCollectionTransformDetails = FOnGetDetailCustomizationInstance::CreateStatic(&FMaterialExpressionCollectionParameterDetails::MakeInstance, false);
+
+	MaterialDetailsView->RegisterInstancedCustomPropertyLayout(
+		UMaterialExpressionCollectionTransform::StaticClass(),
+		LayoutCollectionTransformDetails
 		);
 
 	FOnGetDetailCustomizationInstance LayoutCompositeDetails = FOnGetDetailCustomizationInstance::CreateStatic(&FMaterialExpressionCompositeDetails::MakeInstance);
@@ -1787,20 +1809,31 @@ void FMaterialEditor::CreateInternalWidgets()
 
 	MaterialParametersOverviewWidget = SNew(SMaterialParametersOverviewPanel)
 		.InMaterialEditorInstance(MaterialEditorInstance)
-		.InGenerator(Generator);
+		.InGenerator(Generator)
+		.SelectMaterialNode(this, &FMaterialEditor::JumpToNodeByGuid);
+
 	Generator->OnFinishedChangingProperties().AddSP(this, &FMaterialEditor::OnFinishedChangingParametersFromOverview);
 	Generator->OnRowsRefreshed().AddSP(this, &FMaterialEditor::GeneratorRowsRefreshed);
 	MaterialCustomPrimitiveDataWidget = SNew(SMaterialCustomPrimitiveDataPanel, MaterialEditorInstance);
 
-#if ENABLE_MATERIAL_LAYER_PROTOTYPE
-	MaterialLayersFunctionsInstance = SNew(SMaterialLayersFunctionsInstanceWrapper)
+	MaterialExpressionsOverviewWidget = SNew(SMaterialExpressionsOverviewPanel)
 		.InMaterialEditorInstance(MaterialEditorInstance)
-		.InGenerator(Generator);
-#else
-	MaterialLayersFunctionsInstance = SNew(SMaterialLayersFunctionsMaterialWrapper)
+		.InGenerator(Generator)
+		.InMaterialDetailsView(MaterialDetailsView);
+
+	if(Substrate::IsMaterialLayeringSupportEnabled())
+	{
+		MaterialLayersFunctionsInstance = SNew(SMaterialLayersFunctionsInstanceWrapper)
 			.InMaterialEditorInstance(MaterialEditorInstance)
 			.InGenerator(Generator);
-#endif
+	}
+	else
+	{
+		MaterialLayersFunctionsInstance = SNew(SMaterialLayersFunctionsMaterialWrapper)
+			.InMaterialEditorInstance(MaterialEditorInstance)
+			.InGenerator(Generator);
+	}
+
 	Palette = SNew(SMaterialPalette, SharedThis(this));
 
 	FMessageLogModule& MessageLogModule = FModuleManager::LoadModuleChecked<FMessageLogModule>("MessageLog");
@@ -1874,9 +1907,10 @@ void FMaterialEditor::OnFinishedChangingProperties(const FPropertyChangedEvent& 
 		{
 			RefreshExpressionPreviews(true);
 		}
+
 		RefreshPreviewViewport();
 		UpdatePreviewMaterial();
-		MaterialCustomPrimitiveDataWidget->UpdateEditorInstance(MaterialEditorInstance);
+		SetEditorInstanceForWidgets();
 	}
 }
 
@@ -1912,12 +1946,10 @@ void FMaterialEditor::OnChangeBreadCrumbGraph(UEdGraph* InGraph)
 void FMaterialEditor::GeneratorRowsRefreshed()
 {
 	MaterialParametersOverviewWidget->Refresh();
-#ifndef ENABLE_MATERIAL_LAYER_PROTOTYPE
-	if (MaterialLayersFunctionsInstance)
+	if (!Substrate::IsMaterialLayeringSupportEnabled() && MaterialLayersFunctionsInstance)
 	{
 		MaterialLayersFunctionsInstance->Refresh();
 	}
-#endif
 }
 
 FName FMaterialEditor::GetToolkitFName() const
@@ -2267,10 +2299,33 @@ void FMaterialEditor::SaveAsset_Execute()
 {
 	UE_LOG(LogMaterialEditor, Log, TEXT("Saving and Compiling material %s"), *GetEditingObjects()[0]->GetName());
 
+	// When Substrate is enabled, warns user about backward compatibility issue when a material is auto-converted 
+	// and is about to be saved
+	const bool bSaveSubstrateAutoConversion = OriginalMaterial && Substrate::IsSubstrateEnabled() && IsSubstrateAutoConvertedAndNotSaved(OriginalMaterial);
+	if (bSaveSubstrateAutoConversion)
+	{
+		// Find out the user wants to do with this dirty material
+		EAppReturnType::Type YesNoCancelReply = FMessageDialog::Open(EAppMsgType::YesNoCancel,
+			FText::Format(
+			NSLOCTEXT("UnrealEd", "Prompt_MaterialEditorSaveAsset", "This material has been automatically converted to be compatible with Substrate.\nSaving this material will make is no longer works when Substrate is disabled.\nWould you like to apply the changes of the modified material to the original material?\n\n{0}\n\n(Selecting 'No' will cause all changes to be lost!)"),
+			FText::FromString(OriginalMaterialObject->GetPathName())));
+
+		// Skip saving the asset, based on user's choice
+		if (YesNoCancelReply != EAppReturnType::Yes)
+		{
+			return;
+		}
+	}
+
 	const bool bUpdateSucceeded = (bMaterialDirty ? UpdateOriginalMaterial() : true);
 
 	if (bUpdateSucceeded)
 	{
+		if (bSaveSubstrateAutoConversion)
+		{
+			MarkSubstrateAutoConversionSaved(OriginalMaterial);
+		}
+
 		IMaterialEditor::SaveAsset_Execute();
 	}
 }
@@ -2361,6 +2416,23 @@ void FMaterialEditor::AddGraphEditorPinActionsToContextMenu(FToolMenuSection& In
 		);
 	}
 
+	// Delete Pin
+	{
+		FToolUIAction DeletePinAction;
+		DeletePinAction.ExecuteAction = FToolMenuExecuteAction::CreateSP(this, &FMaterialEditor::OnDeletePin);
+		DeletePinAction.IsActionVisibleDelegate = FToolMenuIsActionButtonVisible::CreateSP(this, &FMaterialEditor::OnCanDeletePin);
+
+		TSharedPtr<FUICommandInfo> DeletePinCommand = FMaterialEditorCommands::Get().DeletePin;
+		InSection.AddMenuEntry(
+			DeletePinCommand->GetCommandName(),
+			DeletePinCommand->GetLabel(),
+			DeletePinCommand->GetDescription(),
+			DeletePinCommand->GetIcon(),
+			DeletePinAction
+		);
+	}
+
+	// Substrate Pin Actions
 	{
 		auto AddSubstrateContextualMenu = [&](TSharedPtr<FUICommandInfo> CreateNodeCommand, ESubstrateNodeForPin SubstrateNodeForPin)
 		{
@@ -2380,6 +2452,7 @@ void FMaterialEditor::AddGraphEditorPinActionsToContextMenu(FToolMenuSection& In
 		AddSubstrateContextualMenu(FMaterialEditorCommands::Get().CreateHorizontalMixNode, ESubstrateNodeForPin::HorizontalMix);
 		AddSubstrateContextualMenu(FMaterialEditorCommands::Get().CreateVerticalLayerNode, ESubstrateNodeForPin::VerticalLayer);
 		AddSubstrateContextualMenu(FMaterialEditorCommands::Get().CreateWeightNode, ESubstrateNodeForPin::Weight);
+		AddSubstrateContextualMenu(FMaterialEditorCommands::Get().CreateSelectNode, ESubstrateNodeForPin::Select);
 	}
 }
 
@@ -2413,151 +2486,12 @@ bool FMaterialEditor::MatchesContext(const FTransactionContext& InContext, const
 	return false;
 }
 
-void FMaterialEditor::DrawMaterialInfoStrings(
-	FCanvas* Canvas, 
-	const UMaterial* Material, 
-	const FMaterialResource* MaterialResource, 
-	const TArray<FString>& CompileErrors, 
-	int32 &DrawPositionY,
-	bool bDrawInstructions,
-	bool bGeneratedNewShaders)
-{
-	check(Material && MaterialResource);
-
-	ERHIFeatureLevel::Type FeatureLevel = MaterialResource->GetFeatureLevel();
-	FString FeatureLevelName;
-	GetFeatureLevelName(FeatureLevel,FeatureLevelName);
-
-	// The font to use when displaying info strings
-	UFont* FontToUse = GEngine->GetTinyFont();
-	const int32 SpacingBetweenLines = 13;
-
-	if (bDrawInstructions)
-	{
-		// Display any errors and messages in the upper left corner of the viewport.
-		TArray<FMaterialStatsUtils::FShaderInstructionsInfo> Descriptions;
-		FMaterialStatsUtils::GetRepresentativeInstructionCounts(Descriptions, MaterialResource);
-
-		for (int32 InstructionIndex = 0; InstructionIndex < Descriptions.Num(); InstructionIndex++)
-		{
-			FString InstructionCountString = FString::Printf(TEXT("%s: %u instructions\nStats: %s"), *Descriptions[InstructionIndex].ShaderDescription, Descriptions[InstructionIndex].InstructionCount, *Descriptions[InstructionIndex].ShaderStatisticsString);
-			Canvas->DrawShadowedString(5, DrawPositionY, *InstructionCountString, FontToUse, FLinearColor(1, 1, 0));
-			DrawPositionY += SpacingBetweenLines;
-		}
-
-		// Display the number of texture samplers and samplers used by the material.
-		const int32 SamplersUsed = MaterialResource->GetSamplerUsage();
-
-		if (SamplersUsed >= 0)
-		{
-			int32 MaxSamplers = GetExpectedFeatureLevelMaxTextureSamplers(MaterialResource->GetFeatureLevel());
-
-			Canvas->DrawShadowedString(
-				5,
-				DrawPositionY,
-				*FString::Printf(TEXT("%s samplers: %u/%u"), FeatureLevel <= ERHIFeatureLevel::ES3_1 ? TEXT("Mobile texture") : TEXT("Texture"), SamplersUsed, MaxSamplers),
-				FontToUse,
-				SamplersUsed > MaxSamplers ? FLinearColor(1,0,0) : FLinearColor(1,1,0)
-				);
-			DrawPositionY += SpacingBetweenLines;
-		}
-
-		uint32 NumVSTextureSamples = 0, NumPSTextureSamples = 0;
-		MaterialResource->GetEstimatedNumTextureSamples(NumVSTextureSamples, NumPSTextureSamples);
-
-		if (NumVSTextureSamples > 0 || NumPSTextureSamples > 0)
-		{
-			Canvas->DrawShadowedString(
-				5,
-				DrawPositionY,
-				*FString::Printf(TEXT("Texture Lookups (Est.): VS(%u), PS(%u)"), NumVSTextureSamples, NumPSTextureSamples),
-				FontToUse,
-				FLinearColor(1,1,0)
-				);
-			DrawPositionY += SpacingBetweenLines;
-		}
-
-		uint32 NumVirtualTextureLookups = MaterialResource->GetEstimatedNumVirtualTextureLookups();
-		if (NumVirtualTextureLookups > 0)
-		{
-			Canvas->DrawShadowedString(
-				5,
-				DrawPositionY,
-				*FString::Printf(TEXT("Virtual Texture Lookups (Est.): %u"), NumVirtualTextureLookups),
-				FontToUse,
-				FLinearColor(1, 1, 0)
-			);
-			DrawPositionY += SpacingBetweenLines;
-		}
-
-		const uint32 NumVirtualTextureStacks = MaterialResource->GetNumVirtualTextureStacks();
-		if (NumVirtualTextureStacks > 0)
-		{
-			Canvas->DrawShadowedString(
-				5,
-				DrawPositionY,
-				*FString::Printf(TEXT("Virtual Texture Stacks: %u"), NumVirtualTextureStacks),
-				FontToUse,
-				FLinearColor(1, 1, 0)
-			);
-			DrawPositionY += SpacingBetweenLines;
-		}
-
-		FMaterialResource::FLWCUsagesArray LWCFuncUsagesVS;
-		FMaterialResource::FLWCUsagesArray LWCFuncUsagesPS;
-		FMaterialResource::FLWCUsagesArray LWCFuncUsagesCS;
-		MaterialResource->GetEstimatedLWCFuncUsages(LWCFuncUsagesVS, LWCFuncUsagesPS, LWCFuncUsagesCS);
-		for (int KindIndex = 0; KindIndex < (int)ELWCFunctionKind::Max; ++KindIndex)
-		{
-			int Usages = LWCFuncUsagesVS[KindIndex] + LWCFuncUsagesPS[KindIndex] + LWCFuncUsagesCS[KindIndex];
-			if (Usages > 0)
-			{
-				Canvas->DrawShadowedString(
-					5,
-					DrawPositionY,
-					*FString::Printf(
-						TEXT("LWC %s usages (Est.): %u (VS), %u (PS), %u (CS)"), 
-						*UEnum::GetDisplayValueAsText((ELWCFunctionKind)KindIndex).ToString(), 
-						LWCFuncUsagesVS[KindIndex],
-						LWCFuncUsagesPS[KindIndex],
-						LWCFuncUsagesCS[KindIndex]),
-					FontToUse,
-					FLinearColor(1,1,0)
-				);
-				DrawPositionY += SpacingBetweenLines;
-			}
-		}
-
-		if (bGeneratedNewShaders)
-		{
-			int32 NumShaders = 0;
-			int32 NumPipelines = 0;
-			if(FMaterialShaderMap* ShaderMap = MaterialResource->GetGameThreadShaderMap())
-			{
-				ShaderMap->CountNumShaders(NumShaders, NumPipelines);
-			}
-
-			if (NumShaders)
-			{
-				FString ShaderCountString = FString::Printf(TEXT("Num shaders added: %i"), NumShaders);
-				Canvas->DrawShadowedString(5, DrawPositionY, *ShaderCountString, FontToUse, FLinearColor(1, 0.8, 0));
-				DrawPositionY += SpacingBetweenLines;
-			}
-		}
-	}
-
-	for(int32 ErrorIndex = 0; ErrorIndex < CompileErrors.Num(); ErrorIndex++)
-	{
-		Canvas->DrawShadowedString(5, DrawPositionY, *FString::Printf(TEXT("[%s] %s"), *FeatureLevelName, *CompileErrors[ErrorIndex]), FontToUse, FLinearColor(1, 0, 0));
-		DrawPositionY += SpacingBetweenLines;
-	}
-}
-
 void FMaterialEditor::DrawMessages( FViewport* InViewport, FCanvas* Canvas )
 {
 	if( PreviewExpression != NULL )
 	{
-		Canvas->PushAbsoluteTransform( FTranslationMatrix(FVector(0.0f, 30.0f,0.0f) ) );
+		float VerticalOffset = UE::UnrealEd::ShowOldViewportToolbars() ? 36.0f : 0.0f;
+		Canvas->PushAbsoluteTransform( FTranslationMatrix(FVector(0.0f, VerticalOffset,0.0f) ) );
 
 		// The message to display in the viewport.
 		FString Name = FString::Printf( TEXT("Previewing: %s"), *PreviewExpression->GetName() );
@@ -2637,10 +2571,10 @@ void FMaterialEditor::RecenterEditor()
 	else
 	{
 		// Get current view location so that we don't change the zoom amount
-		FVector2D CurrLocation;
+		FVector2f CurrLocation;
 		float CurrZoomLevel;
 		FocusedGraphEd->GetViewLocation(CurrLocation, CurrZoomLevel);
-		FocusedGraphEd->SetViewLocation(FVector2D::ZeroVector, CurrZoomLevel);
+		FocusedGraphEd->SetViewLocation(FVector2f::ZeroVector, CurrZoomLevel);
 	}
 }
 
@@ -2784,7 +2718,6 @@ void FMaterialEditor::UpdatePreviewMaterial( bool bForce )
 		// The preview material's expressions array must stay up to date before recompiling 
 		// So that RebuildMaterialFunctionInfo will see all the nested material functions that may need to be updated
 		ExpressionPreviewMaterial->AssignExpressionCollection(Material->GetExpressionCollection());
-		ExpressionPreviewMaterial->bEnableExecWire = Material->IsUsingControlFlow();
 		ExpressionPreviewMaterial->bEnableNewHLSLGenerator = Material->IsUsingNewHLSLGenerator();
 
 		if (MaterialFunction)
@@ -2953,7 +2886,7 @@ bool FMaterialEditor::UpdateOriginalMaterial()
 		MaterialFunction->ThumbnailInfo = NULL;
 
 		// Cache any metadata
-		const TMap<FName, FString>* MetaData = UMetaData::GetMapForObject(MaterialFunction->ParentFunction);
+		const TMap<FName, FString>* MetaData = FMetaData::GetMapForObject(MaterialFunction->ParentFunction);
 
 		// overwrite the original material function in place by constructing a new one with the same name
 		MaterialFunction->ParentFunction = (UMaterialFunction*)StaticDuplicateObject(
@@ -2970,8 +2903,8 @@ bool FMaterialEditor::UpdateOriginalMaterial()
 		// Restore the metadata
 		if (MetaData)
 		{
-			UMetaData* PackageMetaData = MaterialFunction->ParentFunction->GetOutermost()->GetMetaData();
-			PackageMetaData->SetObjectValues(MaterialFunction->ParentFunction, *MetaData);
+			FMetaData& PackageMetaData = MaterialFunction->ParentFunction->GetPackage()->GetMetaData();
+			PackageMetaData.SetObjectValues(MaterialFunction->ParentFunction, *MetaData);
 		}
 
 		// Restore RF_Standalone on the original material function, as it had been removed from the preview material so that it could be GC'd.
@@ -3025,7 +2958,7 @@ bool FMaterialEditor::UpdateOriginalMaterial()
 		Material->ThumbnailInfo = NULL;
 
 		// Cache any metadata
-		const TMap<FName, FString>* MetaData = UMetaData::GetMapForObject(OriginalMaterial);
+		const TMap<FName, FString>* MetaData = FMetaData::GetMapForObject(OriginalMaterial);
 
 		// A bit hacky, but disable material compilation in post load when we duplicate the material.
 		UMaterial::ForceNoCompilationInPostLoad(true);
@@ -3049,8 +2982,8 @@ bool FMaterialEditor::UpdateOriginalMaterial()
 		// Restore the metadata
 		if (MetaData)
 		{
-			UMetaData* PackageMetaData = OriginalMaterial->GetOutermost()->GetMetaData();
-			PackageMetaData->SetObjectValues(OriginalMaterial, *MetaData);
+			FMetaData& PackageMetaData = OriginalMaterial->GetPackage()->GetMetaData();
+			PackageMetaData.SetObjectValues(OriginalMaterial, *MetaData);
 		}
 
 		// Change the original material object to the new original material
@@ -3144,11 +3077,7 @@ void FMaterialEditor::UpdateMaterialinfoList_Old()
 			int32 NumOutputs = 0;
 			// For Material Layers
 
-			if (MaterialFunction->GetMaterialFunctionUsage() == EMaterialFunctionUsage::MaterialLayer
-#if ENABLE_MATERIAL_LAYER_PROTOTYPE
-			&& !Substrate::IsSubstrateEnabled()
-#endif
-			)
+			if (!Substrate::IsMaterialLayeringSupportEnabled() && MaterialFunction->GetMaterialFunctionUsage() == EMaterialFunctionUsage::MaterialLayer)
 			{
 				// Material layers must have a single MA input and output only
 				for (UMaterialExpression* Expression : MaterialFunction->GetExpressions())
@@ -3184,11 +3113,7 @@ void FMaterialEditor::UpdateMaterialinfoList_Old()
 					FailingExpression.Add(nullptr);
 				}
 			}
-			else if (MaterialFunction->GetMaterialFunctionUsage() == EMaterialFunctionUsage::MaterialLayerBlend
-#if ENABLE_MATERIAL_LAYER_PROTOTYPE
-			&& !Substrate::IsSubstrateEnabled()
-#endif
-			)
+			else if (!Substrate::IsMaterialLayeringSupportEnabled() && MaterialFunction->GetMaterialFunctionUsage() == EMaterialFunctionUsage::MaterialLayerBlend)
 			{
 				// Material layer blends can have two MA inputs and single MA output only
 				for (UMaterialExpression* Expression : MaterialFunction->GetExpressions())
@@ -3283,10 +3208,10 @@ void FMaterialEditor::UpdateMaterialinfoList_Old()
 
 			for (int32 InstructionIndex = 0; InstructionIndex < Results.Num(); InstructionIndex++)
 			{
-					FString InstructionCountString = FString::Printf(TEXT("%s: %u instructions\nStats: %s"), *Results[InstructionIndex].ShaderDescription, Results[InstructionIndex].InstructionCount, *Results[InstructionIndex].ShaderStatisticsString);
+				FString InstructionCountString = FString::Printf(TEXT("%s: %u instructions\nStats: %s"), *Results[InstructionIndex].ShaderDescription, Results[InstructionIndex].InstructionCount, *Results[InstructionIndex].ShaderStatisticsString);
 				if (bBuiltinStats)
 				{
-						InstructionCountString += FString::Printf(TEXT(" - Built-in instructions: %u\nStats: %s"), EmptyMaterialResults[InstructionIndex].InstructionCount, *EmptyMaterialResults[InstructionIndex].ShaderStatisticsString);
+					InstructionCountString += FString::Printf(TEXT(" - Built-in instructions: %u\nStats: %s"), EmptyMaterialResults[InstructionIndex].InstructionCount, *EmptyMaterialResults[InstructionIndex].ShaderStatisticsString);
 				}
 				TempMaterialInfoList.Add(MakeShareable(new FMaterialInfo(InstructionCountString, FLinearColor::Yellow)));
 				TSharedRef<FTokenizedMessage> Line = FTokenizedMessage::Create(EMessageSeverity::Info);
@@ -3809,6 +3734,10 @@ void FMaterialEditor::BindCommands()
 	ToolkitCommands->MapAction(
 		Commands.SelectNamedRerouteUsages,
 		FExecuteAction::CreateSP(this, &FMaterialEditor::OnSelectNamedRerouteUsages));
+
+	ToolkitCommands->MapAction(
+		Commands.CreateRerouteUsageFromDeclaration,
+		FExecuteAction::CreateSP(this, &FMaterialEditor::OnCreateRerouteUsageFromDeclaration));
 	
 	ToolkitCommands->MapAction(
 		Commands.ConvertRerouteToNamedReroute,
@@ -4736,27 +4665,72 @@ void FMaterialEditor::OnSelectNamedRerouteUsages()
 	if (TSharedPtr<SGraphEditor> FocusedGraphEd = FocusedGraphEdPtr.Pin())
 	{
 		const FGraphPanelSelectionSet SelectedNodes = FocusedGraphEd->GetSelectedNodes();
-	if (SelectedNodes.Num() == 1)
-	{
-			FocusedGraphEd->ClearSelectionSet();
-		for (FGraphPanelSelectionSet::TConstIterator NodeIt(SelectedNodes); NodeIt; ++NodeIt)
+		if (SelectedNodes.Num() == 1)
 		{
-			UMaterialGraphNode* GraphNode = Cast<UMaterialGraphNode>(*NodeIt);
-			if (GraphNode)
+			FocusedGraphEd->ClearSelectionSet();
+			for (FGraphPanelSelectionSet::TConstIterator NodeIt(SelectedNodes); NodeIt; ++NodeIt)
 			{
-				UMaterialExpression* CurrentSelectedExpression = GraphNode->MaterialExpression;
-				UMaterialExpressionNamedRerouteDeclaration* Declaration = Cast<UMaterialExpressionNamedRerouteDeclaration>(CurrentSelectedExpression);
-				for(UMaterialExpression* Expression : Material->GetExpressions())
+				UMaterialGraphNode* GraphNode = Cast<UMaterialGraphNode>(*NodeIt);
+				if (GraphNode)
 				{
-					auto* Usage = Cast<UMaterialExpressionNamedRerouteUsage>(Expression);
-					if (Usage && Usage->Declaration == Declaration)
+					TArray<UEdGraphNode*> FoundGraphNodes;
+
+					UMaterialExpression* CurrentSelectedExpression = GraphNode->MaterialExpression;
+					UMaterialExpressionNamedRerouteDeclaration* Declaration = Cast<UMaterialExpressionNamedRerouteDeclaration>(CurrentSelectedExpression);
+					for(UMaterialExpression* Expression : Material->GetExpressions())
 					{
-						UEdGraphNode* UsageGraphNode = Usage->GraphNode;
-						if (UsageGraphNode)
+						auto* Usage = Cast<UMaterialExpressionNamedRerouteUsage>(Expression);
+						if (Usage && Usage->Declaration == Declaration)
 						{
-								FocusedGraphEd->SetNodeSelection(UsageGraphNode, true);
+							UEdGraphNode* UsageGraphNode = Usage->GraphNode;
+							if (UsageGraphNode)
+							{
+								FoundGraphNodes.Add(UsageGraphNode);
 							}
 						}
+					}
+					
+					if (FoundGraphNodes.Num())
+					{
+						// Spawn the tab in case the user doesn't have it open
+						TabManager->TryInvokeTab(FMaterialEditorTabs::FindTabId);
+
+						FindResults->PopulateSearchItems(FoundGraphNodes);
+						FindResults->FocusForUse();
+					}
+				}
+			}
+		}
+	}
+}
+
+void FMaterialEditor::OnCreateRerouteUsageFromDeclaration()
+{
+	if (TSharedPtr<SGraphEditor> FocusedGraphEd = FocusedGraphEdPtr.Pin())
+	{
+		const FGraphPanelSelectionSet SelectedNodes = FocusedGraphEd->GetSelectedNodes();
+		if (SelectedNodes.Num() == 1)
+		{
+			FocusedGraphEd->ClearSelectionSet();
+			for (FGraphPanelSelectionSet::TConstIterator NodeIt(SelectedNodes); NodeIt; ++NodeIt)
+			{
+				UMaterialGraphNode* GraphNode = Cast<UMaterialGraphNode>(*NodeIt);
+				if (GraphNode)
+				{
+					UMaterialExpression* CurrentSelectedExpression = GraphNode->MaterialExpression;
+					UMaterialExpressionNamedRerouteDeclaration* Declaration = Cast<UMaterialExpressionNamedRerouteDeclaration>(CurrentSelectedExpression);
+
+					if (Declaration)
+					{
+						UMaterialExpressionNamedRerouteUsage* RerouteUsage = Cast<UMaterialExpressionNamedRerouteUsage>(FMaterialEditorUtilities::CreateNewMaterialExpression(
+							GraphNode->GetGraph(),
+							UMaterialExpressionNamedRerouteUsage::StaticClass(),
+							FVector2D(GraphNode->NodePosX + 150, GraphNode->NodePosY),
+							true,
+							false));
+
+						RerouteUsage->Declaration = Declaration;
+						RerouteUsage->DeclarationGuid = Declaration->VariableGuid;
 					}
 				}
 			}
@@ -4925,18 +4899,32 @@ void FMaterialEditor::OnPreviewNode()
 	{
 		for (FGraphPanelSelectionSet::TConstIterator NodeIt(SelectedNodes); NodeIt; ++NodeIt)
 		{
-			UMaterialGraphNode* GraphNode = Cast<UMaterialGraphNode>(*NodeIt);
-			if (GraphNode)
+			if (UMaterialGraphNode* GraphNode = Cast<UMaterialGraphNode>(*NodeIt))
 			{
-				if (TSharedPtr<SGraphEditor> FocusedGraphEd = FocusedGraphEdPtr.Pin())
-				{
-					FocusedGraphEd->NotifyGraphChanged();
-				}
-				
-				SetPreviewExpression(GraphNode->MaterialExpression);
+				PreviewNode(GraphNode);
 			}
 		}
 	}
+}
+
+void FMaterialEditor::OnPreviewHoveredNode()
+{
+	if (TSharedPtr<SGraphEditor> FocusedGraphEd = FocusedGraphEdPtr.Pin())
+	{
+		if (SGraphPanel* GraphPanel = FocusedGraphEd->GetGraphPanel())
+		{
+			PreviewNode(Cast<UMaterialGraphNode>(GraphPanel->GetCurrentHoveredNode()));
+		}
+	}
+}
+
+void FMaterialEditor::PreviewNode(UMaterialGraphNode* InGraphNode)
+{  
+	if (TSharedPtr<SGraphEditor> FocusedGraphEd = FocusedGraphEdPtr.Pin())
+	{
+		FocusedGraphEd->NotifyGraphChanged();
+	}
+	SetPreviewExpression(InGraphNode ? InGraphNode->MaterialExpression : nullptr);
 }
 
 void FMaterialEditor::OnToggleRealtimePreview()
@@ -5086,7 +5074,7 @@ void FMaterialEditor::OnCreateComment()
 {
 	if (TSharedPtr<SGraphEditor> FocusedGraphEd = FocusedGraphEdPtr.Pin())
 	{
-		CreateNewMaterialExpressionComment(FocusedGraphEd->GetPasteLocation());
+		CreateNewMaterialExpressionComment(FocusedGraphEd->GetPasteLocation2f());
 	}
 }
 
@@ -5094,7 +5082,7 @@ void FMaterialEditor::OnCreateComponentMaskNode()
 {
 	if (TSharedPtr<SGraphEditor> FocusedGraphEd = FocusedGraphEdPtr.Pin())
 	{
-		CreateNewMaterialExpression(UMaterialExpressionComponentMask::StaticClass(), FocusedGraphEd->GetPasteLocation(), true, false);
+		CreateNewMaterialExpression(UMaterialExpressionComponentMask::StaticClass(), FocusedGraphEd->GetPasteLocation2f(), true, false);
 	}
 }
 
@@ -5188,7 +5176,7 @@ UClass* FMaterialEditor::GetOnPromoteToParameterClass(const UEdGraphPin* TargetP
 
 			if (InputName == TargetPinName)
 			{
-				switch (OtherPinNode->MaterialExpression->GetInputType(It.Index))
+				switch (OtherPinNode->MaterialExpression->GetInputValueType(It.Index))
 				{
 					case MCT_Float1:
 					case MCT_Float: return UMaterialExpressionScalarParameter::StaticClass();
@@ -5234,8 +5222,8 @@ void FMaterialEditor::OnPromoteToParameter(const FToolMenuContext& InMenuContext
 		GraphObj->Modify();
 
 		// Set position of new node to be close to node we clicked on
-		FVector2D NewNodePos;
-		NewNodePos.X = PinNode->NodePosX - 100;
+		FVector2f NewNodePos;
+		NewNodePos.X = PinNode->NodePosX - 100.0f;
 		NewNodePos.Y = PinNode->NodePosY;
 
 		UMaterialGraphNode* MaterialNode = Cast<UMaterialGraphNode>(Action.PerformAction(GraphObj, const_cast<UEdGraphPin*>(TargetPin), NewNodePos));
@@ -5248,8 +5236,51 @@ void FMaterialEditor::OnPromoteToParameter(const FToolMenuContext& InMenuContext
 	}
 	if (MaterialEditorInstance != nullptr)
 	{
-		MaterialCustomPrimitiveDataWidget->UpdateEditorInstance(MaterialEditorInstance);
+		SetEditorInstanceForWidgets();
 	}
+}
+
+bool FMaterialEditor::OnCanResetToDefault(const FToolMenuContext& InMenuContext) const
+{
+	UGraphNodeContextMenuContext* NodeContext = InMenuContext.FindContext<UGraphNodeContextMenuContext>();
+	if (!NodeContext)
+	{
+		return false;
+	}
+	const UEdGraphPin* TargetPin = NodeContext->Pin;
+	const UMaterialGraphNode_Root* RootPinNode = Cast<UMaterialGraphNode_Root>(TargetPin->GetOwningNode());
+	if (RootPinNode != nullptr)
+	{
+		const UMaterialGraph* MaterialGraph = CastChecked<UMaterialGraph>(RootPinNode->GetGraph());
+		const FMaterialInputInfo& MaterialInput = MaterialGraph->MaterialInputs[TargetPin->SourceIndex];
+		const EMaterialProperty PropertyId = MaterialInput.GetProperty();
+		switch (PropertyId)
+		{
+			case MP_BaseColor:				
+			case MP_Opacity:				
+			case MP_Metallic:				
+			case MP_Specular:				
+			case MP_Roughness:				
+			case MP_Anisotropy:				
+			case MP_CustomData0:			
+			case MP_CustomData1:			
+			case MP_AmbientOcclusion:		
+			case MP_Refraction:				
+			case MP_OpacityMask:			
+			case MP_SurfaceThickness:		
+			case MP_Displacement:			
+			case MP_WorldPositionOffset:	
+			case MP_EmissiveColor:			
+			case MP_SubsurfaceColor:		
+			case MP_Normal:					
+			case MP_Tangent:				
+				return true;
+				
+			default:
+				return false;
+		}
+	}
+	return false;
 }
 
 void FMaterialEditor::OnResetToDefault(const FToolMenuContext& InMenuContext) const
@@ -5272,7 +5303,7 @@ void FMaterialEditor::OnResetToDefault(const FToolMenuContext& InMenuContext) co
 		switch (PropertyId)
 		{
 			case MP_BaseColor:
-				EditorOnlyData->BaseColor.Constant = FColor(128, 128, 128);
+				EditorOnlyData->BaseColor.Constant = FLinearColor::Gray;
 				TargetPin->GetSchema()->TrySetDefaultValue(*TargetPin, EditorOnlyData->BaseColor.GetDefaultValue());
 				break;
 
@@ -5342,12 +5373,12 @@ void FMaterialEditor::OnResetToDefault(const FToolMenuContext& InMenuContext) co
 				break;
 			
 			case MP_EmissiveColor:
-				EditorOnlyData->EmissiveColor.Constant = FLinearColor(FMaterialAttributeDefinitionMap::GetDefaultValue(MP_EmissiveColor)).ToFColorSRGB();
+				EditorOnlyData->EmissiveColor.Constant = FLinearColor(FMaterialAttributeDefinitionMap::GetDefaultValue(MP_EmissiveColor));
 				TargetPin->GetSchema()->TrySetDefaultValue(*TargetPin, EditorOnlyData->EmissiveColor.GetDefaultValue());
 				break;
 			
 			case MP_SubsurfaceColor:
-				EditorOnlyData->SubsurfaceColor.Constant = FLinearColor(FMaterialAttributeDefinitionMap::GetDefaultValue(MP_SubsurfaceColor)).ToFColorSRGB(); 
+				EditorOnlyData->SubsurfaceColor.Constant = FLinearColor(FMaterialAttributeDefinitionMap::GetDefaultValue(MP_SubsurfaceColor)); 
 				TargetPin->GetSchema()->TrySetDefaultValue(*TargetPin, EditorOnlyData->SubsurfaceColor.GetDefaultValue());
 				break;
 			
@@ -5368,48 +5399,38 @@ void FMaterialEditor::OnResetToDefault(const FToolMenuContext& InMenuContext) co
 	}
 }
 
-bool FMaterialEditor::OnCanResetToDefault(const FToolMenuContext& InMenuContext) const
+bool FMaterialEditor::OnCanDeletePin(const FToolMenuContext& InMenuContext) const
 {
-	UGraphNodeContextMenuContext* NodeContext = InMenuContext.FindContext<UGraphNodeContextMenuContext>();
-	if (!NodeContext)
+	if (UGraphNodeContextMenuContext* NodeContext = InMenuContext.FindContext<UGraphNodeContextMenuContext>())
 	{
-		return false;
-	}
-	const UEdGraphPin* TargetPin = NodeContext->Pin;
-	const UMaterialGraphNode_Root* RootPinNode = Cast<UMaterialGraphNode_Root>(TargetPin->GetOwningNode());
-	if (RootPinNode != nullptr)
-	{
-		const UMaterialGraph* MaterialGraph = CastChecked<UMaterialGraph>(RootPinNode->GetGraph());
-		const FMaterialInputInfo& MaterialInput = MaterialGraph->MaterialInputs[TargetPin->SourceIndex];
-		const EMaterialProperty PropertyId = MaterialInput.GetProperty();
-		UMaterialEditorOnlyData* EditorOnlyData = Material->GetEditorOnlyData();
-		switch (PropertyId)
+		if (UEdGraphPin* TargetPin = const_cast<UEdGraphPin*>(NodeContext->Pin))
 		{
-			case MP_BaseColor:				
-			case MP_Opacity:				
-			case MP_Metallic:				
-			case MP_Specular:				
-			case MP_Roughness:				
-			case MP_Anisotropy:				
-			case MP_CustomData0:			
-			case MP_CustomData1:			
-			case MP_AmbientOcclusion:		
-			case MP_Refraction:				
-			case MP_OpacityMask:			
-			case MP_SurfaceThickness:		
-			case MP_Displacement:			
-			case MP_WorldPositionOffset:	
-			case MP_EmissiveColor:			
-			case MP_SubsurfaceColor:		
-			case MP_Normal:					
-			case MP_Tangent:				
-				return true;
-				
-			default:
-				return false;
+			UMaterialGraphNode* MaterialGraphNode = Cast<UMaterialGraphNode>(TargetPin->GetOwningNode());
+			if (MaterialGraphNode && MaterialGraphNode->MaterialExpression)
+			{
+				return MaterialGraphNode->MaterialExpression->CanDeletePin(TargetPin->Direction, TargetPin->SourceIndex);
+			}
 		}
 	}
+
 	return false;
+}
+
+void FMaterialEditor::OnDeletePin(const FToolMenuContext& InMenuContext) const
+{
+	if (UGraphNodeContextMenuContext* NodeContext = InMenuContext.FindContext<UGraphNodeContextMenuContext>())
+	{
+		if (UEdGraphPin* TargetPin = const_cast<UEdGraphPin*>(NodeContext->Pin))
+		{
+			UMaterialGraphNode* MaterialGraphNode = Cast<UMaterialGraphNode>(TargetPin->GetOwningNode());
+			if (MaterialGraphNode && MaterialGraphNode->MaterialExpression)
+			{
+				const FScopedTransaction Transaction(LOCTEXT("DeletePin", "Delete Pin"));
+				MaterialGraphNode->MaterialExpression->Modify();
+				MaterialGraphNode->MaterialExpression->DeletePin(TargetPin->Direction, TargetPin->SourceIndex);
+			}
+		}
+	}
 }
 
 bool FMaterialEditor::OnCanPromoteToParameter(const FToolMenuContext& InMenuContext) const
@@ -5450,6 +5471,10 @@ void FMaterialEditor::OnCreateSubstrateNodeForPin(const FToolMenuContext& InMenu
 	{
 		Action.MaterialExpressionClass = UMaterialExpressionSubstrateWeight::StaticClass();
 	}
+	else if (NodeForPin == ESubstrateNodeForPin::Select)
+	{
+		Action.MaterialExpressionClass = UMaterialExpressionSubstrateSelect::StaticClass();
+	}
 
 	check(PinNode);
 	UEdGraph* GraphObj = PinNode->GetGraph();
@@ -5459,7 +5484,7 @@ void FMaterialEditor::OnCreateSubstrateNodeForPin(const FToolMenuContext& InMenu
 	GraphObj->Modify();
 
 	// Set position of new node to be close to node we clicked on
-	FVector2D NewNodePos;
+	FVector2f NewNodePos;
 	NewNodePos.X = PinNode->NodePosX + (bTargetPinIsInput ? -300 : 300);
 	NewNodePos.Y = PinNode->NodePosY;
 
@@ -5486,7 +5511,7 @@ void FMaterialEditor::OnCreateSubstrateNodeForPin(const FToolMenuContext& InMenu
 
 	if (MaterialEditorInstance != nullptr)
 	{
-		MaterialCustomPrimitiveDataWidget->UpdateEditorInstance(MaterialEditorInstance);
+		SetEditorInstanceForWidgets();
 	}
 }
 
@@ -5516,17 +5541,14 @@ FString FMaterialEditor::GetDocLinkForSelectedNode()
 	FGraphPanelSelectionSet SelectedNodes = GetSelectedNodes();
 	if (SelectedNodes.Num() == 1)
 	{
-		for (UObject* ObjectInSelection : SelectedNodes)
+		UObject* ObjectInSelection = *SelectedNodes.begin();
+		if (ObjectInSelection != NULL)
 		{
-			if (ObjectInSelection != NULL)
-			{
-				UMaterialGraphNode* SelectedGraphNode = Cast<UMaterialGraphNode>(ObjectInSelection);
-				FString DocLink = SelectedGraphNode->GetDocumentationLink();
-				FString DocExcerpt = SelectedGraphNode->GetDocumentationExcerptName();
+			UMaterialGraphNode* SelectedGraphNode = Cast<UMaterialGraphNode>(ObjectInSelection);
+			FString DocLink = SelectedGraphNode->GetDocumentationLink();
+			FString DocExcerpt = SelectedGraphNode->GetDocumentationExcerptName();
 
-				DocumentationLink = FEditorClassUtils::GetDocumentationLinkFromExcerpt(DocLink, DocExcerpt);
-			}
-			break;
+			DocumentationLink = FEditorClassUtils::GetDocumentationLinkFromExcerpt(DocLink, DocExcerpt);
 		}
 	}
 
@@ -5540,17 +5562,14 @@ FString FMaterialEditor::GetDocLinkBaseUrlForSelectedNode()
 	FGraphPanelSelectionSet SelectedNodes = GetSelectedNodes();
 	if (SelectedNodes.Num() == 1)
 	{
-		for (UObject* ObjectInSelection : SelectedNodes)
+		UObject* ObjectInSelection = *SelectedNodes.begin();
+		if (ObjectInSelection != NULL)
 		{
-			if (ObjectInSelection != NULL)
-			{
-				UMaterialGraphNode* SelectedGraphNode = Cast<UMaterialGraphNode>(ObjectInSelection);
-				FString DocLink = SelectedGraphNode->GetDocumentationLink();
-				FString DocExcerpt = SelectedGraphNode->GetDocumentationExcerptName();
+			UMaterialGraphNode* SelectedGraphNode = Cast<UMaterialGraphNode>(ObjectInSelection);
+			FString DocLink = SelectedGraphNode->GetDocumentationLink();
+			FString DocExcerpt = SelectedGraphNode->GetDocumentationExcerptName();
 
-				DocumentationLinkBaseUrl = FEditorClassUtils::GetDocumentationLinkBaseUrlFromExcerpt(DocLink, DocExcerpt);
-			}
-			break;
+			DocumentationLinkBaseUrl = FEditorClassUtils::GetDocumentationLinkBaseUrlFromExcerpt(DocLink, DocExcerpt);
 		}
 	}
 
@@ -5571,6 +5590,27 @@ bool FMaterialEditor::CanGoToDocumentation()
 {
 	FString DocumentationLink = GetDocLinkForSelectedNode();
 	return !DocumentationLink.IsEmpty();
+}
+
+void FMaterialEditor::OnGoToDefinition()
+{
+	if (UMaterialGraphNode* Node = GetFirstSelectedGraphNode())
+	{
+		if (Node->CanJumpToDefinition())
+		{
+			Node->JumpToDefinition();
+		}
+	}
+}
+
+bool FMaterialEditor::CanGoToDefinition() const
+{
+	if (UMaterialGraphNode* Node = GetFirstSelectedGraphNode())
+	{
+		return Node->CanJumpToDefinition();
+	}
+
+	return false;
 }
 
 void FMaterialEditor::RenameAssetFromRegistry(const FAssetData& InAddedAssetData, const FString& InNewName)
@@ -5628,6 +5668,10 @@ void FMaterialEditor::SetNumericParameterDefaultOnDependentMaterials(EMaterialPa
 	}
 	else
 	{
+		// When a parameter changes...
+		// Update the preview material.
+		MaterialsToOverride.Add(Material);
+		// The original Material we are editing.
 		MaterialsToOverride.Add(OriginalMaterial);
 	}
 
@@ -5839,10 +5883,27 @@ TSharedRef<SDockTab> FMaterialEditor::SpawnTab_Substrate(const FSpawnTabArgs& Ar
 	return SubstrateTab;
 }
 
+TSharedRef<SDockTab> FMaterialEditor::SpawnTab_MaterialExpressionsOverview(const FSpawnTabArgs& Args)
+{
+	check(Args.GetTabId() == FMaterialEditorTabs::MaterialOverviewTabId);
+
+	TSharedRef<SDockTab> SpawnedTab = SNew(SDockTab)
+		.Label(LOCTEXT("MaterialOverviewTabTitle", "Nodes Overview"))
+		[
+			SNew(SBox)
+			[
+				MaterialExpressionsOverviewWidget.ToSharedRef()
+			]
+		];
+
+	return SpawnedTab;
+}
+
 void FMaterialEditor::SetPreviewExpression(UMaterialExpression* NewPreviewExpression)
 {
 	UMaterialExpressionFunctionOutput* FunctionOutput = Cast<UMaterialExpressionFunctionOutput>(NewPreviewExpression);
 
+	// If the NewPreviewExpression is null or the same as existing, stop previewing
 	if (!NewPreviewExpression || PreviewExpression == NewPreviewExpression)
 	{
 		if (FunctionOutput)
@@ -5850,21 +5911,27 @@ void FMaterialEditor::SetPreviewExpression(UMaterialExpression* NewPreviewExpres
 			FunctionOutput->bLastPreviewed = false;
 		}
 		// If we are already previewing the selected expression toggle previewing off
-		PreviewExpression = NULL;
-		ExpressionPreviewMaterial->GetExpressionCollection().Empty();
-		SetPreviewMaterial( Material );
+		PreviewExpression = nullptr;
+
+		if (ExpressionPreviewMaterial)
+		{
+			ExpressionPreviewMaterial->GetExpressionCollection().Empty();
+		}
+		
+		// Set Preview Material to the material we're working on
+		SetPreviewMaterial(Material);
+		
 		// Recompile the preview material to get changes that might have been made during previewing
 		UpdatePreviewMaterial();
 	}
 	else
 	{
-		if( ExpressionPreviewMaterial == NULL )
+		if (ExpressionPreviewMaterial == nullptr)
 		{
 			// Create the expression preview material if it hasnt already been created
-			ExpressionPreviewMaterial = NewObject<UPreviewMaterial>(GetTransientPackage(), NAME_None, RF_Public);
+			ExpressionPreviewMaterial = NewObject<UPreviewMaterial>(GetTransientPackage(), NAME_None, RF_Public | RF_Transactional);
 			ExpressionPreviewMaterial->bIsPreviewMaterial = true;
 			ExpressionPreviewMaterial->bEnableNewHLSLGenerator = Material->IsUsingNewHLSLGenerator();
-			ExpressionPreviewMaterial->bEnableExecWire = Material->IsUsingControlFlow();
 			if (Material->IsUIMaterial())
 			{
 				ExpressionPreviewMaterial->MaterialDomain = MD_UI;
@@ -5950,12 +6017,12 @@ void FMaterialEditor::CloseDocumentTab(const UObject* DocumentID)
 
 UMaterialExpression* FMaterialEditor::CreateNewMaterialExpression(UClass* NewExpressionClass, const FVector2D& NodePos, bool bAutoSelect, bool bAutoAssignResource, const UEdGraph* Graph)
 {
-	check( NewExpressionClass->IsChildOf(UMaterialExpression::StaticClass()) );
+	UMaterialExpression* DefaultExpression = CastChecked<UMaterialExpression>(NewExpressionClass->GetDefaultObject());
 	TSharedPtr<SGraphEditor> FocusedGraphEd = FocusedGraphEdPtr.Pin();
 	UMaterialGraph* ExpressionGraph = Graph ? ToRawPtr(CastChecked<UMaterialGraph>(const_cast<UEdGraph*>(Graph))) : ToRawPtr(Material->MaterialGraph); 
 	ExpressionGraph->Modify();
 
-	if (!IsAllowedExpressionType(NewExpressionClass, MaterialFunction != NULL))
+	if (!DefaultExpression->IsAllowedIn(OriginalMaterialObject))
 	{
 		UE_LOG(LogMaterialEditor, Warning, TEXT("Trying to create a disallowed material expression of type %s."), *NewExpressionClass->GetName());
 		return NULL;
@@ -5986,6 +6053,10 @@ UMaterialExpression* FMaterialEditor::CreateNewMaterialExpression(UClass* NewExp
 		if (NewExpression)
 		{
 			ExpressionGraph->AddExpression(NewExpression, bAutoSelect);
+
+			NewExpression->GraphNode->SnapToGrid(SNodePanel::GetSnapGridSize());
+			NewExpression->MaterialExpressionEditorX = NewExpression->GraphNode->NodePosX;
+			NewExpression->MaterialExpressionEditorY = NewExpression->GraphNode->NodePosY;
 
 			// Select the new node.
 			if ( bAutoSelect && FocusedGraphEd )
@@ -6116,6 +6187,10 @@ UMaterialExpressionComment* FMaterialEditor::CreateNewMaterialExpressionComment(
 
 		ExpressionGraph->AddComment(NewComment, true);
 
+		NewComment->GraphNode->SnapToGrid(SNodePanel::GetSnapGridSize());
+		NewComment->MaterialExpressionEditorX = NewComment->GraphNode->NodePosX;
+		NewComment->MaterialExpressionEditorY = NewComment->GraphNode->NodePosY;
+
 		// Select the new comment.
 		if (FocusedGraphEd)
 		{
@@ -6185,11 +6260,16 @@ void FMaterialEditor::JumpToExpression(UMaterialExpression* Expression)
 		ExpressionNode = GraphExpression ? ToRawPtr((*GraphExpression)->GraphNode) : nullptr;
 	}
 
-	JumpToNode(ExpressionNode);
+	if (ExpressionNode)
+	{
+		JumpToNode(ExpressionNode);
+	}
 }
 
 void FMaterialEditor::ModifyMaterial()
 {
+	Material->MaterialGraph->Modify();
+	
 	Material->Modify();
 	Material->GetEditorOnlyData()->Modify();
 
@@ -6344,13 +6424,13 @@ void FMaterialEditor::DeleteSelectedDuplicatableNodes()
 	}
 }
 
-void FMaterialEditor::DeleteNodesInternal(const TArray<class UEdGraphNode*>& NodesToDelete, bool& bHaveExpressionsToDelete, bool& bPreviewExpressionDeleted)
+void FMaterialEditor::DeleteNodesInternal(const TArray<class UEdGraphNode*>& NodesToDelete, bool& bHaveExpressionsToDelete, bool& bPreviewExpressionDeleted, bool bForceDeletion)
 {
 	ModifyMaterial();
 
 	for (int32 Index = 0; Index < NodesToDelete.Num(); ++Index)
 	{
-		if (NodesToDelete[Index]->CanUserDeleteNode())
+		if (bForceDeletion || NodesToDelete[Index]->CanUserDeleteNode())
 		{
 			if (UMaterialGraphNode* GraphNode = Cast<UMaterialGraphNode>(NodesToDelete[Index]))
 			{
@@ -6385,7 +6465,7 @@ void FMaterialEditor::DeleteNodesInternal(const TArray<class UEdGraphNode*>& Nod
 
 					// Remove all subgraph nodes, note that composites remove their subgraph in DestroyNode
 					const TArray<UEdGraphNode*> SubgraphNodesToDelete = CompositeNode->BoundGraph->Nodes;
-					DeleteNodesInternal(SubgraphNodesToDelete, bHaveExpressionsToDelete, bPreviewExpressionDeleted);
+					DeleteNodesInternal(SubgraphNodesToDelete, bHaveExpressionsToDelete, bPreviewExpressionDeleted, true);
 				}
 				if(MaterialExpression)
 				{
@@ -6408,6 +6488,8 @@ void FMaterialEditor::DeleteNodesInternal(const TArray<class UEdGraphNode*>& Nod
 			FBlueprintEditorUtils::RemoveNode(NULL, NodesToDelete[Index], true);
 		}
 	}
+
+	SetEditorInstanceForWidgets();
 }
 
 void FMaterialEditor::CopySelectedNodes()
@@ -6475,7 +6557,7 @@ void FMaterialEditor::PasteNodes()
 {
 	if (TSharedPtr<SGraphEditor> FocusedGraphEd = FocusedGraphEdPtr.Pin())
 	{
-		PasteNodesHere(FocusedGraphEd->GetPasteLocation(), FocusedGraphEd->GetCurrentGraph());
+		PasteNodesHere(FocusedGraphEd->GetPasteLocation2f(), FocusedGraphEd->GetCurrentGraph());
 	}
 }
 
@@ -6726,9 +6808,9 @@ void FMaterialEditor::CreateDerivedMaterialInstancesPreviews()
 	TArray<FString> DisplayNames;
 	DisplayNames.Push(OriginalMaterial->GetName());
 
-	if (MaterialStatsManager->GetProvideDerivedMIFlag())
+	const int32 MaxCount = CVarMaterialEdMaxDerivedMaterialInstances.GetValueOnGameThread();
+	if (MaterialStatsManager->GetProvideDerivedMIFlag() && MaxCount != 0)
 	{
-		const int32 MaxCount = CVarMaterialEdMaxDerivedMaterialInstances.GetValueOnGameThread();
 		// TODO consider a mode where we load all MaterialChildList also
 
 		for (TObjectIterator<UMaterialInstance> It(/*AdditionalExclusionFlags = */RF_ClassDefaultObject, /*bIncludeDerivedClasses = */true, /*InInternalExclusionFlags = */EInternalObjectFlags::Garbage); It; ++It)
@@ -6829,6 +6911,20 @@ void FMaterialEditor::CreateDerivedMaterialInstancesPreviews()
 	}
 
 	MaterialStatsManager->SetMaterialsDisplayNames(DisplayNames);
+}
+
+UMaterialGraphNode* FMaterialEditor::GetFirstSelectedGraphNode() const
+{
+	const FGraphPanelSelectionSet SelectedNodes = GetSelectedNodes();
+	for (FGraphPanelSelectionSet::TConstIterator NodeIt(SelectedNodes); NodeIt; ++NodeIt)
+	{
+		if (UMaterialGraphNode* GraphNode = Cast<UMaterialGraphNode>(*NodeIt))
+		{
+			return GraphNode;
+		}
+	}
+
+	return nullptr;
 }
 
 void FMaterialEditor::UpdateMaterialAfterGraphChange()
@@ -7273,16 +7369,11 @@ void FMaterialEditor::PostUndo(bool bSuccess)
 {
 	if (bSuccess)
 	{	
-		if (MaterialFunction)
-		{
-			Material->AssignExpressionCollection(MaterialFunction->GetExpressionCollection());
-		}
-
 		if (TSharedPtr<SGraphEditor> FocusedGraphEd = FocusedGraphEdPtr.Pin())
 		{
 			FocusedGraphEd->ClearSelectionSet();
 		}
-		
+
 		// After an undo operation, objects material expressions reference have their back-references to the material expressions
 		// cleared (the serializer sets it to null). Loop through all material expressions in the material and fix-up these secondary references.
 		for (UMaterialExpression* MaterialExpression : Material->GetExpressions())
@@ -7323,6 +7414,8 @@ void FMaterialEditor::PostUndo(bool bSuccess)
 			FocusedGraphEdPtr.Pin()->NotifyGraphChanged();
 		}
 
+		SetEditorInstanceForWidgets();
+
 		SetMaterialDirty();
 
 		UpdateGenerator();
@@ -7344,7 +7437,7 @@ void FMaterialEditor::NotifyPostChange( const FPropertyChangedEvent& PropertyCha
 
 	if ( PropertyThatChanged )
 	{
-		MaterialCustomPrimitiveDataWidget->UpdateEditorInstance(MaterialEditorInstance);
+		SetEditorInstanceForWidgets();
 
 		const FName NameOfPropertyThatChanged( *PropertyThatChanged->GetName() );
 		if ((NameOfPropertyThatChanged == GET_MEMBER_NAME_CHECKED(UMaterialInterface, PreviewMesh)) ||
@@ -7357,13 +7450,15 @@ void FMaterialEditor::NotifyPostChange( const FPropertyChangedEvent& PropertyCha
 				SetPreviewAsset(GUnrealEd->GetThumbnailManager()->EditorSphere);
 			}
 		}
-		else if (NameOfPropertyThatChanged == GET_MEMBER_NAME_CHECKED(UMaterial, bEnableExecWire))
-		{
-			Material->MaterialGraph->RebuildGraph();
-		}
 		else if( NameOfPropertyThatChanged == GET_MEMBER_NAME_CHECKED(UMaterial, MaterialDomain) ||
-				 NameOfPropertyThatChanged == GET_MEMBER_NAME_CHECKED(UMaterial, ShadingModel))
+				 NameOfPropertyThatChanged == GET_MEMBER_NAME_CHECKED(UMaterial, ShadingModel) ||
+				 NameOfPropertyThatChanged == GET_MEMBER_NAME_CHECKED(UMaterialFunction, PreviewMaterialDomain))
 		{
+			if (MaterialFunction)
+			{
+				Material->MaterialDomain = MaterialFunction->PreviewMaterialDomain;
+			}
+			
 			Material->MaterialGraph->RebuildGraph();
 			TArray<TWeakObjectPtr<UObject>> SelectedObjects = MaterialDetailsView->GetSelectedObjects();
 			MaterialDetailsView->SetObjects( SelectedObjects, true );
@@ -7635,7 +7730,7 @@ void FMaterialEditor::OnColorPickerCommitted(FLinearColor LinearColor, TWeakObje
 		}
 
 		RefreshExpressionPreviews();
-		MaterialCustomPrimitiveDataWidget->UpdateEditorInstance(MaterialEditorInstance);
+		SetEditorInstanceForWidgets();
 	}
 }
 
@@ -7725,6 +7820,10 @@ TSharedRef<SGraphEditor> FMaterialEditor::CreateGraphEditorWidget(TSharedRef<cla
 			FExecuteAction::CreateSP(this, &FMaterialEditor::OnSelectNamedRerouteUsages)
 			);
 
+		GraphEditorCommands->MapAction( FMaterialEditorCommands::Get().CreateRerouteUsageFromDeclaration,
+			FExecuteAction::CreateSP(this, &FMaterialEditor::OnCreateRerouteUsageFromDeclaration)
+			);
+
 		GraphEditorCommands->MapAction( FMaterialEditorCommands::Get().ConvertRerouteToNamedReroute,
 			FExecuteAction::CreateSP(this, &FMaterialEditor::OnConvertRerouteToNamedReroute)
 			);
@@ -7740,6 +7839,10 @@ TSharedRef<SGraphEditor> FMaterialEditor::CreateGraphEditorWidget(TSharedRef<cla
 		GraphEditorCommands->MapAction( FMaterialEditorCommands::Get().StartPreviewNode,
 			FExecuteAction::CreateSP(this, &FMaterialEditor::OnPreviewNode)
 			);
+
+		GraphEditorCommands->MapAction( FMaterialEditorCommands::Get().PreviewHoveredNode,
+			FExecuteAction::CreateSP(this, &FMaterialEditor::OnPreviewHoveredNode)
+		);
 
 		GraphEditorCommands->MapAction( FMaterialEditorCommands::Get().EnableRealtimePreviewNode,
 			FExecuteAction::CreateSP(this, &FMaterialEditor::OnToggleRealtimePreview)
@@ -7772,6 +7875,11 @@ TSharedRef<SGraphEditor> FMaterialEditor::CreateGraphEditorWidget(TSharedRef<cla
 		GraphEditorCommands->MapAction( FMaterialEditorCommands::Get().CreateComponentMaskNode,
 			FExecuteAction::CreateSP(this, &FMaterialEditor::OnCreateComponentMaskNode)
 			);
+
+		GraphEditorCommands->MapAction(FGraphEditorCommands::Get().GoToDefinition,
+									   FExecuteAction::CreateSP(this, &FMaterialEditor::OnGoToDefinition),
+									   FCanExecuteAction::CreateSP(this, &FMaterialEditor::CanGoToDefinition)
+									   );
 
 		GraphEditorCommands->MapAction(FGraphEditorCommands::Get().GoToDocumentation,
 			FExecuteAction::CreateSP(this, &FMaterialEditor::OnGoToDocumentation),
@@ -7840,7 +7948,7 @@ TSharedRef<SGraphEditor> FMaterialEditor::CreateGraphEditorWidget(TSharedRef<cla
 	InEvents.OnNodeDoubleClicked = FSingleNodeEvent::CreateSP(this, &FMaterialEditor::OnNodeDoubleClicked);
 	InEvents.OnTextCommitted = FOnNodeTextCommitted::CreateSP(this, &FMaterialEditor::OnNodeTitleCommitted);
 	InEvents.OnVerifyTextCommit = FOnNodeVerifyTextCommit::CreateSP(this, &FMaterialEditor::OnVerifyNodeTextCommit);
-	InEvents.OnSpawnNodeByShortcut = SGraphEditor::FOnSpawnNodeByShortcut::CreateSP(this, &FMaterialEditor::OnSpawnGraphNodeByShortcut, static_cast<UEdGraph*>(InGraph));
+	InEvents.OnSpawnNodeByShortcutAtLocation = SGraphEditor::FOnSpawnNodeByShortcutAtLocation::CreateSP(this, &FMaterialEditor::OnSpawnGraphNodeByShortcut, static_cast<UEdGraph*>(InGraph));
 
 	// Create the title bar widget
 	TSharedPtr<SWidget> TitleBarWidget = SNew(SMaterialEditorTitleBar)
@@ -8029,6 +8137,25 @@ void FMaterialEditor::CleanUnusedExpressions()
 	}
 }
 
+void FMaterialEditor::OnWorldCleanup(UWorld* World, bool bSessionEnded, bool bCleanupResources)
+{
+	// no-op if there are no derived materials used
+	if (DerivedMaterialInstances.Num() == 0 && OriginalDerivedMaterialInstances.Num() == 0)
+	{
+		return;
+	}
+
+	DerivedMaterialInstances.Empty();
+	OriginalDerivedMaterialInstances.Empty();
+	// will free all referenced resources via FMaterial::DeleteMaterialsOnRenderThread
+	MaterialStatsManager->SetMaterial(bStatsFromPreviewMaterial ? Material : OriginalMaterial, {});
+}
+
+void FMaterialEditor::OnPostWorldCleanup(UWorld* World, bool bSessionEnded, bool bCleanupResources)
+{
+	MaterialStatsManager->SignalMaterialChanged();
+}
+
 bool FMaterialEditor::CheckExpressionRemovalWarnings(const TArray<UEdGraphNode*>& NodesToRemove)
 {
 	FString FunctionWarningString;
@@ -8113,6 +8240,107 @@ void FMaterialEditor::AddSelectedExpressionToFavorites()
 	}
 }
 
+void FMaterialEditor::SetEditorInstanceForWidgets() const
+{
+	MaterialCustomPrimitiveDataWidget->SetEditorInstance(MaterialEditorInstance);
+	MaterialExpressionsOverviewWidget->SetEditorInstance(MaterialEditorInstance);
+}
+
+void FMaterialEditor::JumpToNodeByGuid(const FGuid& InGuid)
+{
+	if (!InGuid.IsValid() || !IsValid(Material))
+	{
+		return;
+	}
+
+	UMaterialExpression* Expression = Material->FindExpressionByGUID<UMaterialExpression>(InGuid);
+
+	if (!Expression)
+	{
+		return;
+	}
+
+	// A parameter with a valid opened graph node can be jumped to straight away.
+	if (IsValid(Expression->GraphNode))
+	{
+		JumpToExpression(Expression);
+		return;
+	}
+
+	if (!GEngine)
+	{
+		return;
+	}
+
+	UMaterial* ParentMaterial = Cast<UMaterial>(Expression->GetOuter());
+	UMaterialFunction* ParentFunction = Cast<UMaterialFunction>(Expression->GetOuter());
+	UObject* AssetToOpen = nullptr;
+
+	if (ParentMaterial && ParentMaterial != OriginalMaterial)
+	{
+		AssetToOpen = ParentMaterial;
+	}
+	else if (ParentFunction && ParentFunction != MaterialFunction)
+	{
+		AssetToOpen = ParentFunction;
+	}
+
+	if (!AssetToOpen)
+	{
+		return;
+	}
+		
+	UAssetEditorSubsystem* AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+
+	if (!AssetEditorSubsystem)
+	{
+		return;
+	}
+
+	IAssetEditorInstance* CurrentInstance = AssetEditorSubsystem->FindEditorForAsset(AssetToOpen, /* Focus */ true);
+
+	if (!CurrentInstance || CurrentInstance->GetEditorName() != GetEditorName())
+	{
+		IMaterialEditorModule& MaterialEditorModule = FModuleManager::LoadModuleChecked<IMaterialEditorModule>("MaterialEditor");
+
+		if (ParentMaterial)
+		{
+			if (TSharedPtr<IMaterialEditor> NewEditor = MaterialEditorModule.CreateMaterialEditor(EToolkitMode::Standalone, nullptr, ParentMaterial))
+			{
+				CurrentInstance = NewEditor.Get();
+			}
+		}
+		else if (ParentFunction)
+		{
+			if (TSharedPtr<IMaterialEditor> NewEditor = MaterialEditorModule.CreateMaterialEditor(EToolkitMode::Standalone, nullptr, ParentFunction))
+			{
+				CurrentInstance = NewEditor.Get();
+			}
+		}
+
+		if (!CurrentInstance)
+		{
+			return;
+		}
+	}
+
+	// We've ensured that this is a valid cast by checking GetEditorName()
+	IMaterialEditor* MaterialAssetEditor = static_cast<IMaterialEditor*>(CurrentInstance);
+	UMaterial* PreviewMaterial = Cast<UMaterial>(MaterialAssetEditor->GetMaterialInterface());
+
+	if (!PreviewMaterial)
+	{
+		return;
+	}
+
+	Expression = PreviewMaterial->FindExpressionByGUID<UMaterialExpression>(InGuid);
+
+	if (Expression)
+	{
+		MaterialAssetEditor->JumpToExpression(Expression);
+	}
+}
+
 void FMaterialEditor::UpdateDetailView()
 {
 	GetDetailView()->InvalidateCachedState();
@@ -8174,11 +8402,7 @@ void FMaterialEditor::OnNodeDoubleClicked(class UEdGraphNode* Node)
 {
 	UMaterialGraphNode* GraphNode = Cast<UMaterialGraphNode>(Node);
 
-	if (Node && Node->CanJumpToDefinition())
-	{
-		Node->JumpToDefinition();
-	}
-	else if (GraphNode && GraphNode->MaterialExpression)
+	if (GraphNode && GraphNode->MaterialExpression)
 	{
 		TOptional<FLinearColor> InitialColor;
 		bool bCanEditAlpha = true;
@@ -8220,6 +8444,7 @@ void FMaterialEditor::OnNodeDoubleClicked(class UEdGraphNode* Node)
 		UMaterialExpressionTextureSampleParameter* TextureParameterExpression = Cast<UMaterialExpressionTextureSampleParameter>(GraphNode->MaterialExpression);
 		UMaterialExpressionMaterialFunctionCall* FunctionExpression = Cast<UMaterialExpressionMaterialFunctionCall>(GraphNode->MaterialExpression);
 		UMaterialExpressionCollectionParameter* CollectionParameter = Cast<UMaterialExpressionCollectionParameter>(GraphNode->MaterialExpression);
+		UMaterialExpressionCollectionTransform* CollectionTransform = Cast<UMaterialExpressionCollectionTransform>(GraphNode->MaterialExpression);
 
 		TArray<UObject*> ObjectsToView;
 		UObject* ObjectToEdit = NULL;
@@ -8240,6 +8465,10 @@ void FMaterialEditor::OnNodeDoubleClicked(class UEdGraphNode* Node)
 		{
 			ObjectToEdit = CollectionParameter->Collection;
 		}
+		else if (CollectionTransform && CollectionTransform->Collection)
+		{
+			ObjectToEdit = CollectionTransform->Collection;
+		}
 
 		if (ObjectsToView.Num() > 0)
 		{
@@ -8258,6 +8487,19 @@ void FMaterialEditor::OnNodeDoubleClicked(class UEdGraphNode* Node)
 		else if (GraphNode->MaterialExpression->IsA<UMaterialExpressionNamedRerouteUsage>())
 		{
 			OnSelectNamedRerouteDeclaration();
+		}
+		else if (GraphNode->MaterialExpression->IsA<UMaterialExpressionComposite>())
+		{
+			if (UMaterialGraphNode_Composite* CompositeGraphNode = Cast<UMaterialGraphNode_Composite>(GraphNode))
+			{
+				if (CompositeGraphNode->GetJumpTargetForDoubleClick())
+				{
+					if (UObject* HyperlinkTarget = CompositeGraphNode->GetJumpTargetForDoubleClick())
+					{
+						FMaterialEditorUtilities::BringFocusAttentionOnObject(HyperlinkTarget);
+					}
+				}
+			}
 		}
 	}
 }
@@ -8316,7 +8558,7 @@ void FMaterialEditor::OnNodeTitleCommitted(const FText& NewText, ETextCommit::Ty
 		NodeBeingChanged->Modify();
 		NodeBeingChanged->OnRenameNode(NewName);
 		UpdateGenerator();
-		MaterialCustomPrimitiveDataWidget->UpdateEditorInstance(MaterialEditorInstance);
+		SetEditorInstanceForWidgets();
 	}
 }
 
@@ -8337,7 +8579,7 @@ bool FMaterialEditor::OnVerifyNodeTextCommit(const FText& NewText, UEdGraphNode*
 	return bValid;
 }
 
-FReply FMaterialEditor::OnSpawnGraphNodeByShortcut(FInputChord InChord, const FVector2D& InPosition, UEdGraph* InGraph)
+FReply FMaterialEditor::OnSpawnGraphNodeByShortcut(FInputChord InChord, const FVector2f& InPosition, UEdGraph* InGraph)
 {
 	UEdGraph* Graph = InGraph;
 	if (FMaterialEditorSpawnNodeCommands::IsRegistered())

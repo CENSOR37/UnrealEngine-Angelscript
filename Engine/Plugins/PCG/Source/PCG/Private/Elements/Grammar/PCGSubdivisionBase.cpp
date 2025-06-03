@@ -4,7 +4,7 @@
 
 #include "PCGContext.h"
 #include "PCGParamData.h"
-#include "Data/PCGPointData.h"
+#include "Data/PCGBasePointData.h"
 #include "Elements/Metadata/PCGMetadataElementCommon.h"
 #include "Grammar/PCGGrammarParser.h"
 #include "Helpers/PCGPropertyHelpers.h"
@@ -126,13 +126,14 @@ PCGGrammar::FTokenizedGrammar FPCGSubdivisionBaseElement::GetTokenizedGrammar(FP
 	{
 		const FPCGAttributePropertyInputSelector Selector = InSettings->GrammarSelection.GrammarAttribute.CopyAndFixLast(InputData);
 		const TUniquePtr<const IPCGAttributeAccessor> Accessor = PCGAttributeAccessorHelpers::CreateConstAccessor(InputData, Selector);
-		if (!Accessor)
+		const TUniquePtr<const IPCGAttributeAccessorKeys> Keys = PCGAttributeAccessorHelpers::CreateConstKeys(InputData, Selector);
+		if (!Accessor || !Keys)
 		{
 			PCGLog::Metadata::LogFailToCreateAccessorError(Selector, InContext);
 			return {};
 		}
 
-		if (!Accessor->Get(Grammar, FPCGAttributeAccessorKeysEntries(PCGInvalidEntryKey), EPCGAttributeAccessorFlags::AllowBroadcastAndConstructible))
+		if (!Accessor->Get(Grammar, *Keys, EPCGAttributeAccessorFlags::AllowBroadcastAndConstructible))
 		{
 			PCGLog::Metadata::LogFailToGetAttributeError<FString>(Selector, Accessor.Get(), InContext);
 			return {};
@@ -272,7 +273,7 @@ PCGGrammar::FTokenizedGrammar PCGSubdivisionBase::GetTokenizedGrammar(FPCGContex
 	return TokenizedGrammar;
 }
 
-TMap<FString, PCGGrammar::FTokenizedGrammar> FPCGSubdivisionBaseElement::GetTokenizedGrammarForPoints(FPCGContext* InContext, const UPCGPointData* InputData, const UPCGSubdivisionBaseSettings* InSettings, const FModuleInfoMap& InModulesInfo, double& OutMinSize) const
+TMap<FString, PCGGrammar::FTokenizedGrammar> FPCGSubdivisionBaseElement::GetTokenizedGrammarForPoints(FPCGContext* InContext, const UPCGBasePointData* InputData, const UPCGSubdivisionBaseSettings* InSettings, const FModuleInfoMap& InModulesInfo, double& OutMinSize) const
 {
 	TMap<FString, PCGGrammar::FTokenizedGrammar> Result;
 
@@ -377,7 +378,7 @@ bool FPCGSubdivisionBaseElement::MatchAndSetAttributes(const TArray<FPCGTaggedDa
 			continue;
 		}
 
-		if (UPCGPointData* OutPointData = Cast<UPCGPointData>(OutData))
+		if (UPCGBasePointData* OutPointData = Cast<UPCGBasePointData>(OutData))
 		{
 			TArray<const FPCGMetadataAttributeBase*> InAttributes;
 			TArray<FPCGMetadataAttributeBase*> OutAttributes;
@@ -404,9 +405,11 @@ bool FPCGSubdivisionBaseElement::MatchAndSetAttributes(const TArray<FPCGTaggedDa
 				OutAttributes.Add(OutputMetadata->CopyAttribute(InAttributes.Last(), AttributeName, /*bKeepParent=*/false, /*bCopyEntries=*/false, /*bCopyValues=*/true));
 			}
 
-			for (const FPCGPoint& OutPoint : OutPointData->GetPoints())
+			// @todo_pcg: potential optimization GetValuesFromItemKeys / SetValuesFromValueKeys
+			TPCGValueRange<int64> MetadataEntryRange = OutPointData->GetMetadataEntryValueRange(/*bAllocate=*/true);
+			for (int32 Index = 0; Index < OutPointData->GetNumPoints(); ++Index)
 			{
-				const FName Symbol = OutSymbolAttribute->GetValueFromItemKey(OutPoint.MetadataEntry);
+				const FName Symbol = OutSymbolAttribute->GetValueFromItemKey(MetadataEntryRange[Index]);
 
 				if (!SymbolToEntryKeyMapping.Contains(Symbol))
 				{
@@ -423,7 +426,7 @@ bool FPCGSubdivisionBaseElement::MatchAndSetAttributes(const TArray<FPCGTaggedDa
 				for (int32 i = 0; i < InAttributes.Num(); ++i)
 				{
 					PCGMetadataValueKey InputValueKey = InAttributes[i]->GetValueKey(InputEntryKey);
-					OutAttributes[i]->SetValueFromValueKey(OutPoint.MetadataEntry, InputValueKey);
+					OutAttributes[i]->SetValueFromValueKey(MetadataEntryRange[Index], InputValueKey);
 				}
 			}
 		}

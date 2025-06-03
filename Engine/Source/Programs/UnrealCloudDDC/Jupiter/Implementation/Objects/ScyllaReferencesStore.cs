@@ -141,11 +141,11 @@ namespace Jupiter.Implementation
 			return new RefRecord(new NamespaceId(o.Namespace!), new BucketId(o.Bucket!), new RefId(o.Name!), o.LastAccessTime, o.InlinePayload, o.PayloadHash!.AsBlobIdentifier(), o.IsFinalized!.Value);
 		}
 
-		public async Task PutAsync(NamespaceId ns, BucketId bucket, RefId name, BlobId blobHash, byte[] blob, bool isFinalized, CancellationToken cancellationToken)
+		public async Task PutAsync(NamespaceId ns, BucketId bucket, RefId name, BlobId blobHash, byte[] blob, bool isFinalized, bool allowOverwrite = false, CancellationToken cancellationToken = default)
 		{
 			using TelemetrySpan scope = _tracer.BuildScyllaSpan("scylla.put").SetAttribute("resource.name", $"{ns}.{bucket}.{name}");
 
-			// add the bucket in parallel with inserting the actual object
+			// add the bucket in parallel with the actual object
 			Task addBucketTask = AddBucketAsync(ns, bucket);
 
 			int? ttl = null;
@@ -158,7 +158,37 @@ namespace Jupiter.Implementation
 
 			Task? insertLastAccess = gcMethod == NamespacePolicy.StoragePoolGCMethod.LastAccess ? _mapper.InsertAsync<ScyllaObjectLastAccess>(new ScyllaObjectLastAccess(ns, bucket, name, DateTime.Now)) : null;
 
-			await _mapper.InsertAsync<ScyllaObject>(new ScyllaObject(ns, bucket, name, blob, blobHash, isFinalized), ttl: ttl, insertNulls: false);
+			bool allowOverwrites = policy.AllowOverwritesOfRefs || allowOverwrite;
+			if (!allowOverwrites)
+			{
+				bool insertRef = false;
+				try
+				{
+					RefRecord oldRecord = await GetAsync(ns, bucket, name, IReferencesStore.FieldFlags.IncludePayload, IReferencesStore.OperationFlags.None, cancellationToken);
+
+					if (!oldRecord.BlobIdentifier.Equals(blobHash))
+					{
+						// blob was not the same, e.g. we attempted to change the value, this is not allowed
+						throw new RefAlreadyExistsException(ns, bucket, name, oldRecord);
+					}
+					
+					// new record is the same as the old, this is fine there is no need to write anything
+				}
+				catch (RefNotFoundException)
+				{
+					insertRef = true;
+				}
+
+				if (insertRef)
+				{
+					await _mapper.InsertAsync<ScyllaObject>(new ScyllaObject(ns, bucket, name, blob, blobHash, isFinalized), ttl: ttl, insertNulls: false);
+				}
+			}
+			else
+			{
+				// if we allow overwrites we do the insert without the "if not exists" check which is much faster
+				await _mapper.InsertAsync<ScyllaObject>(new ScyllaObject(ns, bucket, name, blob, blobHash, isFinalized), ttl: ttl, insertNulls: false);
+			}
 
 			if (insertLastAccess != null)
 			{
@@ -548,6 +578,16 @@ namespace Jupiter.Implementation
 			await _mapper.DeleteAsync<ScyllaBucket>(new ScyllaBucket(ns, bucket));
 
 			return deletedCount;
+		}
+
+		public async Task UpdateTTL(NamespaceId ns, BucketId bucket, RefId key, uint ttl, CancellationToken cancellationToken = default)
+		{
+			using TelemetrySpan scope = _tracer.BuildScyllaSpan("scylla.update_ttl");
+			ScyllaObject? o = await _mapper.SingleOrDefaultAsync<ScyllaObject>("WHERE namespace=? AND bucket=? AND name=?", ns.ToString(), bucket.ToString(), key.ToString());
+			if (o != null)
+			{
+				await _mapper.InsertAsync<ScyllaObject>(o, false, (int)ttl);
+			}
 		}
 
 		private async Task AddBucketAsync(NamespaceId ns, BucketId bucket)

@@ -24,6 +24,9 @@ using Microsoft.Extensions.Logging;
 
 using static AutomationTool.CommandUtils;
 using System.Text.Json.Serialization;
+using System.Text.Json.Nodes;
+using AutomationUtils;
+using System.Net;
 
 namespace AutomationScripts
 {
@@ -64,8 +67,11 @@ namespace AutomationScripts
 				if (index != -1)
 				{
 					index++;
-					string Number = FileName.Substring(index, FileName.Length - index);
-					AppendOrder = Convert.ToInt32(Number);
+					string Suffix = FileName.Substring(index, FileName.Length - index);
+					if (int.TryParse(Suffix, out int Order))
+					{
+						AppendOrder = Order;
+					}
 				}
 
 				if(OrderType == OrderFileType.Cooker && AppendOrder == -1)
@@ -220,6 +226,23 @@ namespace AutomationScripts
 		}
 
 		/// <summary>
+		/// returns a hash set containing file extensions that will not be encrypted within pak files
+		/// or null if no settings could be found.
+		/// </summary>
+		private static HashSet<string> GetFileExtensionsToSkipEncryption(ConfigHierarchy PlatformGameConfig)
+		{
+			if (PlatformGameConfig != null)
+			{
+				List<string> FileExtensionsToSkipEncryptionList = null;
+				PlatformGameConfig.GetArray("/Script/UnrealEd.ProjectPackagingSettings", "FileExtensionsToSkipEncryptionInPak", out FileExtensionsToSkipEncryptionList);
+				HashSet<string> FileExtensionsToSkipEncryption = (FileExtensionsToSkipEncryptionList is not null) ? new HashSet<string>(FileExtensionsToSkipEncryptionList) : null;
+				return FileExtensionsToSkipEncryption;
+			}
+
+			return null;
+		}
+
+		/// <summary>
 		/// Writes a pak response file to disk
 		/// </summary>
 		/// <param name="Filename"></param>
@@ -228,7 +251,7 @@ namespace AutomationScripts
 		/// <param name="RehydrateAssets"></param>
 		/// <param name="CryptoSettings"></param>
 		/// <param name="bForceFullEncryption"></param>
-		private static void WritePakResponseFile(string Filename, Dictionary<string, string> ResponseFile, bool Compressed, bool RehydrateAssets, EncryptionAndSigning.CryptoSettings CryptoSettings, bool bForceFullEncryption, HashSet<string> FileExtensionsToSkipCompression)
+		private static void WritePakResponseFile(string Filename, Dictionary<string, string> ResponseFile, bool Compressed, bool RehydrateAssets, EncryptionAndSigning.CryptoSettings CryptoSettings, bool bForceFullEncryption, HashSet<string> FileExtensionsToSkipCompression, HashSet<string> FileExtensionsToSkipEncryption)
 		{
 			using (var Writer = new StreamWriter(Filename, false, new System.Text.UTF8Encoding(true)))
 			{
@@ -252,7 +275,8 @@ namespace AutomationScripts
 						Line += " -rehydrate";
 					}
 
-					if (CryptoSettings != null)
+					bool bSkipEncryption = FileExtensionsToSkipEncryption != null && FileExtensionsToSkipEncryption.Contains(Path.GetExtension(Entry.Key));
+					if (CryptoSettings != null && !bSkipEncryption)
 					{
 						bool bEncryptFile = bForceFullEncryption || CryptoSettings.bEnablePakFullAssetEncryption;
 						bEncryptFile = bEncryptFile || (CryptoSettings.bEnablePakUAssetEncryption && Extension.Contains(".uasset"));
@@ -320,7 +344,7 @@ namespace AutomationScripts
 			return CmdLine.ToString();
 		}
 
-		static private string GetPakFileSpecificUnrealPakArguments(Dictionary<string, string> UnrealPakResponseFile, FileReference OutputLocation, string AdditionalOptions, bool Compressed, bool RehydrateAssets,  EncryptionAndSigning.CryptoSettings CryptoSettings, String PatchSourceContentPath, string EncryptionKeyGuid, HashSet<string> FileExtensionsToSkipCompression)
+		static private string GetPakFileSpecificUnrealPakArguments(Dictionary<string, string> UnrealPakResponseFile, FileReference OutputLocation, string AdditionalOptions, bool Compressed, bool RehydrateAssets,  EncryptionAndSigning.CryptoSettings CryptoSettings, String PatchSourceContentPath, string EncryptionKeyGuid, HashSet<string> FileExtensionsToSkipCompression, HashSet<string> FileExtensionsToSkipEncryption)
 		{
 			StringBuilder CmdLine = new StringBuilder(MakePathSafeToUseWithCommandLine(OutputLocation.FullName));
 
@@ -331,7 +355,7 @@ namespace AutomationScripts
 			string ResponseFilesPath = CombinePaths(CmdEnv.EngineSavedFolder, "ResponseFiles");
 			InternalUtils.SafeCreateDirectory(ResponseFilesPath);
 			string UnrealPakResponseFileName = CombinePaths(ResponseFilesPath, "PakList_" + PakName + ".txt");
-			WritePakResponseFile(UnrealPakResponseFileName, UnrealPakResponseFile, Compressed, RehydrateAssets, CryptoSettings, bForceEncryption, FileExtensionsToSkipCompression);
+			WritePakResponseFile(UnrealPakResponseFileName, UnrealPakResponseFile, Compressed, RehydrateAssets, CryptoSettings, bForceEncryption, FileExtensionsToSkipCompression, FileExtensionsToSkipEncryption);
 			CmdLine.AppendFormat(" -create={0}", CommandUtils.MakePathSafeToUseWithCommandLine(UnrealPakResponseFileName));
 
 			if (!String.IsNullOrEmpty(PatchSourceContentPath))
@@ -363,9 +387,10 @@ namespace AutomationScripts
 		{
 			bool RehydrateAssets = false;
 			HashSet<string> FileExtensionsToSkipCompression = null;
+			HashSet<string> FileExtensionsToSkipEncryption = null;
 
 			StringBuilder CmdLine = new StringBuilder();
-			CmdLine.Append(GetPakFileSpecificUnrealPakArguments(UnrealPakResponseFile, OutputLocation, "", Compressed, RehydrateAssets, CryptoSettings, PatchSourceContentPath, EncryptionKeyGuid, FileExtensionsToSkipCompression));
+			CmdLine.Append(GetPakFileSpecificUnrealPakArguments(UnrealPakResponseFile, OutputLocation, "", Compressed, RehydrateAssets, CryptoSettings, PatchSourceContentPath, EncryptionKeyGuid, FileExtensionsToSkipCompression, FileExtensionsToSkipEncryption));
 			CmdLine.Append(" ");
 			CmdLine.Append(GetCommonUnrealPakArguments(PakOrderFileLocations, AdditionalOptions, CryptoSettings, CryptoKeysCacheFilename, SecondaryPakOrderFileLocations, bUnattended));
 			return CmdLine.ToString();
@@ -384,7 +409,8 @@ namespace AutomationScripts
 			string PatchSourceContentPath,
 			bool bGenerateDiffPatch,
 			bool bIsDLC,
-			HashSet<string> FileExtensionsToSkipCompression)
+			HashSet<string> FileExtensionsToSkipCompression,
+			HashSet<string> FileExtensionsToSkipEncryption)
 		{
 			StringBuilder CmdLine = new StringBuilder();
 			CmdLine.AppendFormat("-Output={0}", MakePathSafeToUseWithCommandLine(Path.ChangeExtension(PakOutputLocation.FullName, ".utoc")));
@@ -415,7 +441,7 @@ namespace AutomationScripts
 			string ResponseFilesPath = CombinePaths(CmdEnv.EngineSavedFolder, "ResponseFiles");
 			InternalUtils.SafeCreateDirectory(ResponseFilesPath);
 			string UnrealPakResponseFileName = CombinePaths(ResponseFilesPath, "PakListIoStore_" + ContainerName + ".txt");
-			WritePakResponseFile(UnrealPakResponseFileName, UnrealPakResponseFile, bCompressed, RehydrateAssets, CryptoSettings, bForceEncryption, FileExtensionsToSkipCompression);
+			WritePakResponseFile(UnrealPakResponseFileName, UnrealPakResponseFile, bCompressed, RehydrateAssets, CryptoSettings, bForceEncryption, FileExtensionsToSkipCompression, FileExtensionsToSkipEncryption);
 			CmdLine.AppendFormat(" -ResponseFile={0}", CommandUtils.MakePathSafeToUseWithCommandLine(UnrealPakResponseFileName));
 
 			if (CryptoSettings != null && CryptoSettings.bDataCryptoRequired)
@@ -898,7 +924,10 @@ namespace AutomationScripts
 			for (; ; )
 			{
 				HttpClient HttpClient = new HttpClient();
-				using var Request = new HttpRequestMessage(HttpMethod.Get, string.Format("http://{0}:{1}/prj/{2}/oplog/{3}/entries", Host, Port, ProjectId, OplogId));
+				string Uri = string.Format("http://{0}:{1}/prj/{2}/oplog/{3}/entries", Host, Port, ProjectId, OplogId);
+				Uri += "?trim_by_referencedset=true";
+
+				using var Request = new HttpRequestMessage(HttpMethod.Get, Uri);
 				Request.Headers.Add("Accept", "application/x-ue-cb");
 				try
 				{
@@ -950,6 +979,7 @@ namespace AutomationScripts
 					{
 						string RelativeFilename = PackageDataField["clientpath"].AsString();
 						if (RelativeFilename.EndsWith(".bin") || RelativeFilename.EndsWith(".ushaderbytecode") ||
+							RelativeFilename.EndsWith(".metallib") || RelativeFilename.EndsWith(".metalmap") ||
 							(RelativeFilename.EndsWith(".txt") && RelativeFilename.Contains("/Metadata/ChunkManifest/"))
 							)
 						{
@@ -994,6 +1024,7 @@ namespace AutomationScripts
 				Options.ReadCommentHandling = JsonCommentHandling.Skip;
 				Options.PropertyNameCaseInsensitive = true;
 				Options.Converters.Add(new JsonStringEnumConverter());
+				Options.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull;
 				ProjectStoreData ParsedProjectStore = JsonSerializer.Deserialize<ProjectStoreData>(ProjectStoreBytes, Options)!;
 
 				if ((ParsedProjectStore != null) && (ParsedProjectStore.ZenServer != null))
@@ -1012,44 +1043,116 @@ namespace AutomationScripts
 			{
 				SC.PackageStoreData = new PackageStoreData();
 				SC.PackageStoreData.ManifestFullPath = PackageStoreManifestFile.FullName;
-
-				byte[] ManifestData = File.ReadAllBytes(PackageStoreManifestFile.FullName);
-				CbObject ManifestObject = new CbField(ManifestData).AsObject();
-				CbObject ZenServerObject = ManifestObject["zenserver"].AsObject();
-				if (ZenServerObject != CbObject.Empty)
-				{
-					Logger.LogInformation("Reading oplog from Zen...");
-					string Host = "localhost";
-					bool IsLocalHost = true;
-					int Port = 8558;
-					string ProjectId = ZenServerObject["projectid"].AsString();
-					string OplogId = ZenServerObject["oplogid"].AsString();
-					bool bAutoLaunch = false;
-					CbObject SettingsObject = ZenServerObject["settings"].AsObject();
-					if (SettingsObject != CbObject.Empty)
-					{
-						bAutoLaunch = SettingsObject["bAutoLaunch"].AsBool();
-						CbObject AutoLaunchSettingsObject = SettingsObject["AutoLaunchSettings"].AsObject();
-						if (AutoLaunchSettingsObject != CbObject.Empty)
-						{
-							Port = AutoLaunchSettingsObject["DesiredPort"].AsInt16();
-						}
-						CbObject ConnectExistingSettingsObject = SettingsObject["ConnectExistingSettings"].AsObject();
-						if (ConnectExistingSettingsObject != CbObject.Empty)
-						{
-							Host = ConnectExistingSettingsObject["HostName"].AsString();
-							IsLocalHost = Host == "localhost" || Host == "127.0.0.1" || Host == "::1";
-							Port = ConnectExistingSettingsObject["Port"].AsInt16();
-						}
-					}
-
-					SC.PackageStoreData.ZenServerStore = new ZenServerStoreData { HostName = Host, HostPort = Port, ProjectId = ProjectId, OplogId = OplogId, IsLocalHost = IsLocalHost };
-					SC.PackageStoreData.ZenCookedFiles = ReadZenCookedFilesFromZenServer(Host, Port, ProjectId, OplogId, Params, SC, bAutoLaunch, "PackageStoreManifest", PackageStoreManifestFile.FullName);
-				}
 				return;
 			}
 
 			throw new AutomationException(String.Format("A package store manifest or project store is required when staging to IoStore. Expected to find {0} or {1}. Ensure that cooking was successful.", PackageStoreManifestFile.FullName, ProjectStoreFile.FullName));
+		}
+
+		private static FileReference UpdateProjectStore(ProjectParams Params, DeploymentContext SC, FileReference SourceProjectStorePath)
+		{
+			if (!EpicGames.Core.JsonObject.TryRead(SourceProjectStorePath, out EpicGames.Core.JsonObject ProjectStore))
+			{
+				return SourceProjectStorePath;
+			}
+
+			FileReference UpdatedProjectStorePath = FileReference.Combine(SC.ProjectRoot, "Intermediate", "Staging", SC.StageTargetPlatform.PlatformType.ToString(),
+				"updated_" + SourceProjectStorePath.GetFileName());
+			if (FileReference.Exists(UpdatedProjectStorePath) && !InternalUtils.SafeDeleteFile(UpdatedProjectStorePath.FullName))
+			{
+				return SourceProjectStorePath;
+			}
+
+			if (!InternalUtils.SafeCreateDirectory(UpdatedProjectStorePath.Directory.FullName))
+			{
+				return SourceProjectStorePath;
+			}
+
+			if (ZenUtils.ShouldSetupPakStreaming(Params, SC))
+			{
+				AppendWorkspaceToProjectStore(SC, ProjectStore);
+			}
+			else if (SC.RemapDirectories.Any())
+			{
+				MakeProjectStoreWithRemappings(SC, ProjectStore);
+			}
+			File.WriteAllText(UpdatedProjectStorePath.FullName, ProjectStore.ToJsonString());
+
+			return UpdatedProjectStorePath;
+		}
+
+		private static void AppendWorkspaceToProjectStore(DeploymentContext SC, EpicGames.Core.JsonObject ProjectStore)
+		{
+			if (!ProjectStore.TryGetObjectField("zenserver", out EpicGames.Core.JsonObject ZenServerObject))
+			{
+				return;
+			}
+
+			if (!ZenServerObject.TryGetStringField("HostName", out string HostName) || !ZenServerObject.TryGetIntegerField("HostPort", out int HostPort))
+			{
+				return;
+			}
+
+			ZenRunContext ZenServerContext = ZenRunContext.DiscoverServerContext();
+			if (ZenServerContext == null)
+			{
+				return;
+			}
+
+			DirectoryReference StageBaseDir = DirectoryReference.Combine(SC.ProjectRoot, "Saved", "StagedBuilds");
+			ZenWorkspace BaseWorkspace = ZenServerContext.FindWorkspaceForDir(StageBaseDir);
+			DirectoryReference ShareDir = DirectoryReference.Combine(StageBaseDir, SC.FinalCookPlatform);
+			if (BaseWorkspace == null)
+			{
+				return;
+			}
+
+			ZenWorkspaceShare WorkspaceShare = ZenServerContext.FindShareForDir(ShareDir);
+			if (WorkspaceShare != null)
+			{
+				DirectoryReference SharePath = DirectoryReference.Combine(StageBaseDir, WorkspaceShare.share_path);
+				ZenServerObject.AddOrSetFieldValue("workspaceid", BaseWorkspace.id);
+				ZenServerObject.AddOrSetFieldValue("shareid", WorkspaceShare.id);
+				ZenServerObject.AddOrSetFieldValue("workspacesharepath", ShareDir.ToString());
+				ZenServerObject.AddOrSetFieldValue("operatingmode", ZenOperatingMode.Filesystem);
+			}
+
+			ProjectStore.AddOrSetFieldValue("zenserver", ZenServerObject);
+		}
+
+		/// <summary>
+		/// Updates project store json data with a new field containing the stage RemapDirectories, allowing StorageServer to apply these when requesting files
+		/// </summary>
+		private static void MakeProjectStoreWithRemappings(DeploymentContext SC, EpicGames.Core.JsonObject ProjectStore)
+		{
+			string MakeStorageServerPath(StagedDirectoryReference Source)
+			{
+				string Result = Source.ToString();
+				string[] PathFragments = Result.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
+				if (PathFragments.Length > 0)
+				{
+					if (PathFragments[0].Equals("Engine", StringComparison.InvariantCultureIgnoreCase))
+					{
+						PathFragments[0] = "{engine}";
+					}
+					else if (PathFragments[0].Equals(SC.ShortProjectName, StringComparison.InvariantCultureIgnoreCase))
+					{
+						PathFragments[0] = "{project}";
+					}
+					Result = '/' + string.Join('/', PathFragments) + '/';
+				}
+				return Result;
+			}
+
+			List<EpicGames.Core.JsonObject> JsonRemapDirectories = [];
+			foreach (Tuple<StagedDirectoryReference, StagedDirectoryReference> RemapDirectory in SC.RemapDirectories)
+			{
+				EpicGames.Core.JsonObject JsonRemapDirectory = new();
+				JsonRemapDirectory.AddOrSetFieldValue("from", MakeStorageServerPath(RemapDirectory.Item1));
+				JsonRemapDirectory.AddOrSetFieldValue("to", MakeStorageServerPath(RemapDirectory.Item2));
+				JsonRemapDirectories.Add(JsonRemapDirectory);
+			}
+			ProjectStore.AddOrSetFieldValue("remapDirectories", JsonRemapDirectories.ToArray());
 		}
 
 		private static StagedFileType? GetStagingTypeForCookedFile(FileReference File)
@@ -1058,12 +1161,6 @@ namespace AutomationScripts
 			if (File.HasExtension(".json"))
 			{
 				return null;
-			}
-
-			// metallib files cannot *currently* be staged as UFS as the Metal API needs to mmap them from files on disk in order to function efficiently
-			if (File.HasExtension(".metallib"))
-			{
-				return StagedFileType.NonUFS;
 			}
 
 			// Cannot stage
@@ -1161,6 +1258,99 @@ namespace AutomationScripts
 			return true;
 		}
 
+		private static async Task<byte[]> ReadChunkId(HttpClient Client, ZenServerStoreData StoreData, IoHash ChunkId)
+		{
+			using var Request = new HttpRequestMessage(HttpMethod.Get, string.Format("http://{0}:{1}/prj/{2}/oplog/{3}/{4}", StoreData.HostName, StoreData.HostPort, StoreData.ProjectId, StoreData.OplogId, ChunkId));
+			Request.Headers.Add("Accept", "application/octet-stream");
+			return await Client.Send(Request).Content.ReadAsByteArrayAsync();
+		}
+
+		private static FileReference ZenCookedFileToFileReference(ProjectParams Params, DeploymentContext SC, ZenCookedFile CookedFile, HttpClient Client, List<Task> TaskList, HashSet<string> TemporaryNonUFSFiles)
+		{
+			FileReference CookedFileReference = new FileReference(CookedFile.Filename);
+
+			if (CookedFile.ChunkId != IoHash.Zero)
+			{
+				StagedFileType? CookedFileStageType = GetStagingTypeForCookedFile(CookedFileReference);
+				if (CookedFileStageType.HasValue && (CookedFileStageType.Value == StagedFileType.NonUFS) && Params.UsePak(SC.StageTargetPlatform))
+				{
+					if (!FileReference.Exists(CookedFileReference))
+					{
+						Task NewTask = Task.Run( async () =>
+							{
+								InternalUtils.SafeCreateDirectory(CookedFileReference.Directory.FullName, true);
+								InternalUtils.SafeWriteAllBytes(CookedFile.Filename, await ReadChunkId(Client, SC.PackageStoreData.ZenServerStore, CookedFile.ChunkId));
+							});
+						TaskList.Add(NewTask);
+					}
+					TemporaryNonUFSFiles.Add(CookedFile.Filename);
+				}
+			}
+
+			return CookedFileReference;
+		}
+
+		private static void SynchronizeTemporaryNonUFSFiles(DeploymentContext SC, HashSet<string> TemporaryNonUFSFiles)
+		{
+			FileReference TemporaryNonUFSFilesManifest = FileReference.Combine(SC.MetadataDir, "TemporaryNonUFSFiles.txt");
+			List<string> OnDiskTemporaryNonUFSFiles = new List<string>();
+			if (InternalUtils.SafeFileExists(TemporaryNonUFSFilesManifest.FullName))
+			{
+				OnDiskTemporaryNonUFSFiles = new List<string>(InternalUtils.SafeReadAllLines(TemporaryNonUFSFilesManifest.FullName));
+				InternalUtils.SafeDeleteFile(TemporaryNonUFSFilesManifest.FullName);
+			}
+			foreach (string OnDiskFilename in OnDiskTemporaryNonUFSFiles)
+			{
+				if (!TemporaryNonUFSFiles.Contains(OnDiskFilename))
+				{
+					FileReference OnDiskReference = new FileReference(OnDiskFilename);
+					StagedFileReference ExistingStagedFile = new StagedFileReference(OnDiskReference.MakeRelativeTo(SC.PlatformCookDir));
+					SC.FilesToStage.NonUFSFiles.Remove(ExistingStagedFile);
+					InternalUtils.SafeDeleteFile(OnDiskFilename);
+				}
+			}
+			if (TemporaryNonUFSFiles.Any())
+			{
+				InternalUtils.SafeCreateDirectory(TemporaryNonUFSFilesManifest.Directory.FullName);
+				InternalUtils.SafeWriteAllLines(TemporaryNonUFSFilesManifest.FullName, TemporaryNonUFSFiles.ToArray());
+			}
+		}
+
+		private static List<FileReference> DiscoverCookedFiles(ProjectParams Params, DeploymentContext SC, bool bAlwaysFullyScanCookDir)
+		{
+			List<FileReference> CookedFiles = new List<FileReference>();
+
+			// When cooking to Zen get the list of cooked package files
+			HashSet<string> TemporaryNonUFSFiles = new HashSet<string>();
+			LoadPackageStoreData(Params, SC);
+			bool bReadZenCookedFiles = (SC.PackageStoreData != null && SC.PackageStoreData.ZenCookedFiles != null);
+			if (bReadZenCookedFiles)
+			{
+				if (!bAlwaysFullyScanCookDir && DirectoryReference.Exists(SC.PlatformCookDir))
+				{
+					CookedFiles.AddRange(DirectoryReference.EnumerateFiles(SC.PlatformCookDir, "*.projectstore", SearchOption.TopDirectoryOnly).ToList());
+				}
+				HttpClient Client = new HttpClient();
+				List<Task> TaskList = new List<Task>();
+				foreach (ZenCookedFile CookedFile in SC.PackageStoreData.ZenCookedFiles)
+				{
+					CookedFiles.Add(ZenCookedFileToFileReference(Params, SC, CookedFile, Client, TaskList, TemporaryNonUFSFiles));
+				}
+				Task.WaitAll(TaskList.ToArray());
+			}
+			SynchronizeTemporaryNonUFSFiles(SC, TemporaryNonUFSFiles);
+
+			if (bAlwaysFullyScanCookDir || !bReadZenCookedFiles)
+			{
+				if (DirectoryReference.Exists(SC.PlatformCookDir))
+				{
+					CookedFiles.AddRange(DirectoryReference.EnumerateFiles(SC.PlatformCookDir, "*", SearchOption.AllDirectories).ToList());
+				}
+			}
+
+			return CookedFiles;
+		}
+
 		public static void CreateStagingManifest(ProjectParams Params, DeploymentContext SC)
 		{
 			if (!Params.Stage)
@@ -1242,29 +1432,7 @@ namespace AutomationScripts
 				}
 
 				// Stage all the cooked data, this is the same rule as normal stage except we may skip Engine
-				List<FileReference> CookedFiles = new List<FileReference>();
-
-				// When cooking to Zen get the list of cooked package files
-				LoadPackageStoreData(Params, SC);
-				if (SC.PackageStoreData != null && SC.PackageStoreData.ZenCookedFiles != null)
-				{
-					if (DirectoryReference.Exists(SC.PlatformCookDir))
-					{
-						CookedFiles.AddRange(DirectoryReference.EnumerateFiles(SC.PlatformCookDir, "*.projectstore", SearchOption.TopDirectoryOnly).ToList());
-					}
-					foreach (ZenCookedFile CookedFile in SC.PackageStoreData.ZenCookedFiles)
-					{
-						CookedFiles.Add(new FileReference(CookedFile.Filename));
-					}
-				}
-				else
-				{
-
-					if (DirectoryReference.Exists(SC.PlatformCookDir))
-					{
-						CookedFiles.AddRange(DirectoryReference.EnumerateFiles(SC.PlatformCookDir, "*", SearchOption.AllDirectories).ToList());
-					}
-				}
+				List<FileReference> CookedFiles = DiscoverCookedFiles(Params, SC, /* bAlwaysFullyScanCookDir */ false);
 
 				foreach (FileReference CookedFile in CookedFiles)
 				{
@@ -1421,6 +1589,7 @@ namespace AutomationScripts
 
 					StageConfigFiles(SC, DirectoryReference.Combine(SC.ProjectRoot, "Config"), null);
 
+					bool bStageVerseSourceFiles = false;
 					if (SC.DedicatedServer)
 					{
 						var ToRestoreRestrictedFolder = SC.RestrictedFolderNames;
@@ -1439,6 +1608,9 @@ namespace AutomationScripts
 						}
 
 						SC.RestrictedFolderNames = ToRestoreRestrictedFolder;
+
+						// Stage Verse source files?
+						PlatformGameConfig.GetBool("/Script/UnrealEd.ProjectPackagingSettings", "bIncludeVerseSourceFilesForServer", out bStageVerseSourceFiles);
 					}
 
 					// Stage platform extension config files
@@ -1449,6 +1621,9 @@ namespace AutomationScripts
 
 					// Stage plugin config files
 					List<KeyValuePair<StagedFileReference, FileReference>> StagedPlugins = SC.FilesToStage.UFSFiles.Where(x => x.Value.HasExtension(".uplugin")).ToList();
+					List<KeyValuePair<StagedFileReference, FileReference>> GlobalConfigCache = SC.FilesToStage.UFSFiles.Where(x => x.Value.HasExtension(".ini")).ToList();
+					Dictionary<StagedFileReference, List<KeyValuePair<StagedFileReference, FileReference>>> PluginConfigCache = new();
+
 					List<PluginInfo> AvailablePlugins = new List<PluginInfo>();
 					if (StagedPlugins.Count > 0 && PlatformExtensionsToStage.Count > 0)
 					{
@@ -1457,11 +1632,29 @@ namespace AutomationScripts
 					}
 					foreach (KeyValuePair<StagedFileReference, FileReference> StagedPlugin in StagedPlugins)
 					{
-						//PluginDescriptor Descriptor = PluginDescriptor.FromFile(StagedPlugin.Value);
+						PluginDescriptor Descriptor = PluginDescriptor.FromFile(StagedPlugin.Value);
+						bool bTrackConfigs = ShouldCreateBinaryConfig(Params, SC) && !Descriptor.bIsPluginExtension;
+
+						// always insert an entry, even if no configs are found, this tells runtime that there are no 
+						// configs for this plugin, and not to look (we still may look on disk for downloaded plugins, etc)
+						if (bTrackConfigs)
+						{
+							PluginConfigCache.Add(StagedPlugin.Key, new List<KeyValuePair<StagedFileReference, FileReference>> ());
+						}
+
 						DirectoryReference PluginConfigDirectory = DirectoryReference.Combine(StagedPlugin.Value.Directory, "Config");
 						if (DirectoryReference.Exists(PluginConfigDirectory))
 						{
 							SC.StageFiles(StagedFileType.UFS, PluginConfigDirectory, "*.ini", StageFilesSearch.AllDirectories);
+
+							// extensions will be added in the child loop below
+							if (bTrackConfigs)
+							{
+								// add any staged files we just added, to the ini cache (not easy to get the staged files list that we just added)
+								IEnumerable<KeyValuePair<StagedFileReference, FileReference>> PluginConfigs = SC.FilesToStage.UFSFiles
+									.Where(x => x.Value.HasExtension(".ini") && x.Key.IsUnderDirectory(StagedPlugin.Key.Directory));
+								PluginConfigCache[StagedPlugin.Key].AddRange(PluginConfigs);
+							}
 						}
 
 						// look in platform extension locations of this plugin for config files
@@ -1480,8 +1673,46 @@ namespace AutomationScripts
 										if (DirectoryReference.Exists(PlatformConfigDirectory))
 										{
 											// stage info Plugin/Config/PlatformName/
-											SC.StageFiles(StagedFileType.UFS, PlatformConfigDirectory, "*.ini", StageFilesSearch.AllDirectories, StagedDirectoryReference.Combine(StagedPlugin.Key.Directory, "Config", PlatformExtensionToStage));
+											StagedDirectoryReference StagedExtensionDir = StagedDirectoryReference.Combine(StagedPlugin.Key.Directory, "Config", PlatformExtensionToStage);
+											SC.StageFiles(StagedFileType.UFS, PlatformConfigDirectory, "*.ini", StageFilesSearch.AllDirectories, StagedExtensionDir);
+
+											if (bTrackConfigs)
+											{
+												// add any staged files we just added, to the ini cache (not easy to get the staged files list that we just added)
+												IEnumerable<KeyValuePair<StagedFileReference, FileReference>> PluginConfigs = SC.FilesToStage.UFSFiles
+													.Where(x => x.Value.HasExtension(".ini") && x.Key.IsUnderDirectory(StagedExtensionDir));
+												PluginConfigCache[StagedPlugin.Key].AddRange(PluginConfigs);
+											}
 										}
+									}
+								}
+							}
+						}
+
+						// Stage Verse source files?
+						if (bStageVerseSourceFiles)
+						{
+							DirectoryReference PluginContentDirectory = DirectoryReference.Combine(StagedPlugin.Value.Directory, "Content");
+							if (DirectoryReference.Exists(PluginContentDirectory))
+							{
+								// Include Verse source files from the Content folder
+								StagedDirectoryReference StagedContentDirecory = StagedDirectoryReference.Combine(StagedPlugin.Key.Directory, "Content");
+								SC.StageFiles(StagedFileType.NonUFS, PluginContentDirectory, "*.verse", StageFilesSearch.AllDirectories, StagedContentDirecory);
+								SC.StageFiles(StagedFileType.NonUFS, PluginContentDirectory, "*.vmodule", StageFilesSearch.AllDirectories, StagedContentDirecory);
+							}
+
+							// Also include Verse source files of C++ modules
+							DirectoryReference PluginSourceDirectory = DirectoryReference.Combine(StagedPlugin.Value.Directory, "Source");
+							if (DirectoryReference.Exists(PluginSourceDirectory))
+							{
+								foreach (FileReference BuildCsFile in DirectoryReference.EnumerateFiles(PluginSourceDirectory, "*.Build.cs", SearchOption.AllDirectories))
+								{
+									DirectoryReference MaybeVerseDirectory = DirectoryReference.Combine(DirectoryReference.FromFile(BuildCsFile), "Verse");
+									if (DirectoryReference.Exists(MaybeVerseDirectory))
+									{
+										string RelativeVerseDirectory = MaybeVerseDirectory.MakeRelativeTo(StagedPlugin.Value.Directory);
+										StagedDirectoryReference StagedVerseDirecory = StagedDirectoryReference.Combine(StagedPlugin.Key.Directory, RelativeVerseDirectory);
+										SC.StageFiles(StagedFileType.NonUFS, MaybeVerseDirectory, "*.*", StageFilesSearch.AllDirectories, StagedVerseDirecory);
 									}
 								}
 							}
@@ -1606,17 +1837,7 @@ namespace AutomationScripts
 					// Stage all the cooked data. Currently not filtering this by restricted folders, since we shouldn't mask invalid references by filtering them out.
 					if (DirectoryReference.Exists(SC.PlatformCookDir))
 					{
-						List<FileReference> CookedFiles = DirectoryReference.EnumerateFiles(SC.PlatformCookDir, "*", SearchOption.AllDirectories).ToList();
-
-						// When cooking to Zen get the list of cooked package files
-						LoadPackageStoreData(Params, SC);
-						if (SC.PackageStoreData != null && SC.PackageStoreData.ZenCookedFiles != null)
-						{
-							foreach (ZenCookedFile CookedFile in SC.PackageStoreData.ZenCookedFiles)
-							{
-								CookedFiles.Add(new FileReference(CookedFile.Filename));
-							}
-						}
+						List<FileReference> CookedFiles = DiscoverCookedFiles(Params, SC, /* bAlwaysFullyScanCookDir */ true);
 
 						foreach (FileReference CookedFile in CookedFiles)
 						{
@@ -1634,9 +1855,13 @@ namespace AutomationScripts
 
 							if (CookedFile.HasExtension(".projectstore"))
 							{
-								if (!Params.UsePak(SC.StageTargetPlatform))
+								if (!Params.UsePak(SC.StageTargetPlatform) || ZenUtils.ShouldSetupPakStreaming(Params, SC))
 								{
-									SC.StageFile(StagedFileType.NonUFS, CookedFile, new StagedFileReference(CookedFile.MakeRelativeTo(SC.PlatformCookDir)));
+									FileReference SrcCookedFile = FileReference.Combine(SC.ProjectRoot, "Intermediate", "Staging", SC.StageTargetPlatform.PlatformType.ToString(), "updated_" + CookedFile.GetFileName());
+
+									SrcCookedFile = UpdateProjectStore(Params, SC, CookedFile);
+
+									SC.StageFile(StagedFileType.NonUFS, SrcCookedFile, new StagedFileReference(CookedFile.MakeRelativeTo(SC.PlatformCookDir)));
 								}
 								continue;
 							}
@@ -1745,22 +1970,30 @@ namespace AutomationScripts
 					// data from a previous run, but still want to stage executables, etc. SkipPak indicates we _would_ have made a 
 					// pak file, but we aren't this time, so we can assume the binary config is already inside the .pak file (and
 					// the UnrealEditor.exe may not even exist if we are making a target-code-only build on top of existing build)
-					if (Params.GenerateOptimizationData && !Params.SkipPak)
+					if (ShouldCreateBinaryConfig(Params, SC) && !Params.SkipPak)
 					{
+						List<string> ConfigCacheInputFileContents = new List<string>();
+
+						// get the configs that aren't in a plugin
+						var GlobalConfigs = GlobalConfigCache.Where(x => !PluginConfigCache.Any(y => y.Value.Any(z => z.Key == x.Key)));
+						ConfigCacheInputFileContents.AddRange(GlobalConfigs.Select(x => $"  {x.Value}|{x.Key}"));
+
 						// get the list of plugins that need to be processed
-						List<string> PluginFilesForTarget = new List<string>();
-						foreach (KeyValuePair<StagedFileReference, FileReference> StagedPlugin in StagedPlugins)
+						foreach (KeyValuePair<StagedFileReference, List<KeyValuePair<StagedFileReference, FileReference>>> ConfigInfo in PluginConfigCache)
 						{
-							PluginFilesForTarget.Add(StagedPlugin.Value.FullName);
+							// store the plugin name (not path) and any configs it may have had staged
+							ConfigCacheInputFileContents.Add(Path.GetFileNameWithoutExtension(ConfigInfo.Key.Name));
+							ConfigCacheInputFileContents.AddRange(ConfigInfo.Value.Select(x => $"  {x.Value}|{x.Key}"));
 						}
-						FileReference PluginListFile = FileReference.Combine(SC.ProjectRoot, "Intermediate", "Config", "PluginList.txt");
-						DirectoryReference.CreateDirectory(PluginListFile.Directory);
-						File.WriteAllLines(PluginListFile.FullName, PluginFilesForTarget.ToArray());
+
+						FileReference ConfigCacheInputFile = FileReference.Combine(SC.ProjectRoot, "Intermediate", "Config", "ConfigCacheInput.txt");
+						DirectoryReference.CreateDirectory(ConfigCacheInputFile.Directory);
+						File.WriteAllLines(ConfigCacheInputFile.FullName, ConfigCacheInputFileContents.ToArray());
 
 						// run the commandlet to generate a binary file
 						String TargetPlatformName = ThisPlatform.GetCookPlatform(Params.DedicatedServer, Params.Client);
 						FileReference OutputFile = FileReference.Combine(SC.ProjectRoot, "Intermediate", "Config", TargetPlatformName, "BinaryConfig.ini");
-						String UnrealPakParams = String.Format("MakeBinaryConfig -Project=\"{0}\" -Platform={1} -OutputFile=\"{2}\" -StagedPluginsFile=\"{3}\"", SC.RawProjectPath, ConfigHierarchy.GetIniPlatformName(ThisPlatform.IniPlatformType), OutputFile.FullName, PluginListFile.FullName);
+						String UnrealPakParams = String.Format("MakeBinaryConfig -Project=\"{0}\" -Platform={1} -OutputFile=\"{2}\" -StagedPluginsFile=\"{3}\"", SC.RawProjectPath, ConfigHierarchy.GetIniPlatformName(ThisPlatform.IniPlatformType), OutputFile.FullName, ConfigCacheInputFile.FullName);
 
 						RunUnrealPak(Params.RawProjectPath, UnrealPakParams, "MakeBinaryConfig");
 
@@ -1816,7 +2049,7 @@ namespace AutomationScripts
 				// Generate a plugin manifest if we're using a pak file and not creating a mod. Mods can be enumerated independently by users copying them into the Mods directory.
 				if (Params.HasDLCName)
 				{
-					CreatePluginManifest(SC, SC.FilesToStage.UFSFiles, StagedFileType.UFS, Params.DLCFile.GetFileNameWithoutAnyExtensions());
+					CreatePluginManifest(SC, Params.DLCPakPluginFile ? SC.FilesToStage.UFSFiles : SC.FilesToStage.NonUFSFiles, Params.DLCPakPluginFile ? StagedFileType.UFS : StagedFileType.NonUFS, Params.DLCFile.GetFileNameWithoutAnyExtensions());
 				}
 				else
 				{
@@ -2526,7 +2759,7 @@ namespace AutomationScripts
 					continue;
 				}
 
-				//LogInformation("Building PakFileRules for Section {0}", SectionName);
+				// LogInformation("Building PakFileRules for Section {0}", SectionName);
 
 				bool bOnlyChunkedBuilds = false;
 				if (!PakRulesConfig.TryGetValue(SectionName, "bOnlyChunkedBuilds", out bOnlyChunkedBuilds))
@@ -2667,6 +2900,8 @@ namespace AutomationScripts
 					PakRules.Filter = new FileFilter();
 					PakRules.ExactFileMatches = new HashSet<string>();
 
+					Logger.LogDebug("Using pakFileRule {0} number of overriden files {1}", PakRules.Name, FilesEnumberable.Count);
+
 					if (PakRules.bUseExactFilePathMatch)
 					{
 						PakRules.ExactFileMatches.UnionWith(FilesEnumberable);
@@ -2677,6 +2912,10 @@ namespace AutomationScripts
 					}
 
 					RulesList.Add(PakRules);
+				}
+				else 
+				{
+					Logger.LogDebug("No files found for pakfilerule {0}", PakRules.Name);
 				}
 			}
 
@@ -2767,11 +3006,7 @@ namespace AutomationScripts
 						}
 
 						bOverrideChunkAssignment = true;
-						if (PakRules.OverridePaks != null && !PakRules.bOnDemand)
-						{
-							Logger.LogInformation("Overridding chunk assignment {Arg0} to {Arg1}, this can cause broken references", StagingFile.Key, string.Join(", ", PakRules.OverridePaks));
-						}
-						else if (bExcludeFromPaks)
+						if (bExcludeFromPaks)
 						{
 							Logger.LogInformation("Removing {Arg0} from pak despite chunk assignment, this can cause broken references", StagingFile.Key);
 						}
@@ -2845,13 +3080,58 @@ namespace AutomationScripts
 				UnrealPakResponseFile.Remove(FileToRemove);
 			}
 
-			EncryptionAndSigning.CryptoSettings PakCryptoSettings = EncryptionAndSigning.ParseCryptoSettings(DirectoryReference.FromFile(Params.RawProjectPath), SC.StageTargetPlatform.IniPlatformType, Log.Logger);
-			FileReference CryptoKeysCacheFilename = FileReference.Combine(SC.MetadataDir, "Crypto.json");
-			PakCryptoSettings.Save(CryptoKeysCacheFilename);
+			EncryptionAndSigning.CryptoSettings PakCryptoSettings = Params.DLCOverrideCryptoSettings;
+			if (PakCryptoSettings == null)
+			{
+			 	PakCryptoSettings = EncryptionAndSigning.ParseCryptoSettings(DirectoryReference.FromFile(Params.RawProjectPath), SC.StageTargetPlatform.IniPlatformType, Log.Logger);
+			}
 
 			List<CreatePakParams> PakInputs = new List<CreatePakParams>();
-			PakInputs.Add(new CreatePakParams(SC.ShortProjectName, UnrealPakResponseFile, Params.Compressed, Params.RehydrateAssets, null));
-			CreatePaks(Params, SC, PakInputs, PakCryptoSettings, CryptoKeysCacheFilename);
+			PakInputs.Add(new CreatePakParams(SC.ShortProjectName, UnrealPakResponseFile, Params.Compressed, Params.RehydrateAssets, Params.DLCOverrideEncryptionKeyGuid));
+			CreatePaks(Params, SC, PakInputs, PakCryptoSettings);
+		}
+
+		private static void PrepareZenWorkspaceEnv(ProjectParams Params, DeploymentContext SC)
+		{
+			if (!ZenUtils.ShouldSetupPakStreaming(Params, SC))
+			{
+				return;
+			}
+
+			Logger.LogInformation("Preparing zen workspace environment.");
+
+			ZenUtils.ZenLaunch(SC.RawProjectPath);
+
+			ZenRunContext ZenServerContext = ZenRunContext.DiscoverServerContext();
+			if (ZenServerContext == null)
+			{
+				return;
+			}
+
+			FileReference ZenMarkerFile = FileReference.Combine(SC.PlatformCookDir, "ue.projectstore");
+			System.IO.FileInfo ProjectStoreFileInfo = ZenMarkerFile.ToFileInfo();
+			if (!ProjectStoreFileInfo.Exists)
+			{
+				return;
+			}
+
+			byte[] MarkerFileData = FileReference.ReadAllBytes(ZenMarkerFile);
+			JsonSerializerOptions JsonOptions = new();
+			JsonOptions.AllowTrailingCommas = true;
+			JsonOptions.ReadCommentHandling = JsonCommentHandling.Skip;
+			JsonOptions.PropertyNameCaseInsensitive = true;
+			JsonOptions.Converters.Add(new JsonStringEnumConverter());
+			ProjectStoreData ExtractedProjectStore = JsonSerializer.Deserialize<ProjectStoreData>(MarkerFileData, JsonOptions);
+
+			if (ExtractedProjectStore != null && ExtractedProjectStore.ZenServer != null)
+			{
+				ExtractedProjectStore.ZenServer.OperatingMode = ZenOperatingMode.Stream;
+
+				if (ShouldCreatePak(Params))
+				{
+					ZenWorkspaceShare WorkspaceShare = ZenServerContext.CreateWorkspaceAndShare(SC.StageDirectory);
+				}
+			}
 		}
 
 		/// <summary>
@@ -3157,8 +3437,7 @@ namespace AutomationScripts
 		/// <param name="SC"></param>
 		/// <param name="PakParamsList"></param>
 		/// <param name="CryptoSettings"></param>
-		/// <param name="CryptoKeysCacheFilename"></param>
-		private static void CreatePaks(ProjectParams Params, DeploymentContext SC, List<CreatePakParams> PakParamsList, EncryptionAndSigning.CryptoSettings CryptoSettings, FileReference CryptoKeysCacheFilename)
+		private static void CreatePaks(ProjectParams Params, DeploymentContext SC, List<CreatePakParams> PakParamsList, EncryptionAndSigning.CryptoSettings CryptoSettings)
 		{
 			bool? bCustomDeploymentNeedsDiffPak = SC.CustomDeployment?.GetPlatformPatchesWithDiffPak(Params, SC);
 			bool bShouldCreateIoStoreContainerFiles = ShouldCreateIoStoreContainerFiles(Params, SC);
@@ -3180,6 +3459,9 @@ namespace AutomationScripts
 					SC.CustomConfig,
 					Params.ConfigOverrideParams.ToArray());
 
+			ConfigHierarchy PlatformEngineConfig;
+			bool bHasPlatformEngineConfig = Params.EngineConfigs.TryGetValue(SC.StageTargetPlatform.PlatformType, out PlatformEngineConfig);
+
 			// in standard runs, ProjectPackagingSettings/bCompressed is read by the program invoking this script
 			//	and used to pass "-compressed" on the command line
 			// so typically "-compressed" == ProjectPackagingSettings/bCompressed
@@ -3192,6 +3474,7 @@ namespace AutomationScripts
 			PlatformGameConfig.GetBool("/Script/UnrealEd.ProjectPackagingSettings", "bForceUseProjectCompressionFormatIgnoreHardwareOverride", out bForceUseProjectCompressionFormatIgnoreHardwareOverride);
 
 			HashSet<string> FileExtensionsToSkipCompressionInPaks = GetFileExtensionsToSkipCompression(PlatformGameConfig);
+			HashSet<string> FileExtensionsToSkipEncryptionInPaks = GetFileExtensionsToSkipEncryption(PlatformGameConfig);
 
 			string HardwareCompressionFormat = null;
 			if ( ! bForceUseProjectCompressionFormatIgnoreHardwareOverride )
@@ -3265,6 +3548,33 @@ namespace AutomationScripts
 					PakParams.bCompressed = Params.Compressed;
 				}
 				bAnyCompressed = bAnyCompressed || PakParams.bCompressed;
+			}
+
+			// Only consider enabling the OnDemand override if we are NOT forcing uncompressed data but compression has not been
+			// enabled by the normal means.
+
+			string OnDemandCompressionFormat;
+			PlatformEngineConfig.GetString("Ias", "CompressionFormatOverride", out OnDemandCompressionFormat);
+			
+			if (!Params.ForceUncompressed && !Params.Compressed && !string.IsNullOrWhiteSpace(OnDemandCompressionFormat))
+			{
+				bool bHasOnDemandContainers = false;
+				foreach (CreatePakParams PakParams in PakParamsList)
+				{
+					if (PakParams.bOnDemand)
+					{
+						PakParams.bCompressed = true;
+						bHasOnDemandContainers = true;
+					}
+				}
+
+				if (bHasOnDemandContainers)
+				{
+					bAnyCompressed = true;
+					CompressionFormats = OnDemandCompressionFormat;
+					Logger.LogInformation("Overriding to CompressionFormatOverride = {IasCompressionFormat}", OnDemandCompressionFormat);
+					// Note that the compression method will still be set by ini:Game:[/Script/UnrealEd.ProjectPackagingSettings]:PackageCompressionMethod
+				}
 			}
 
 			if (bAnyCompressed && !string.IsNullOrWhiteSpace(CompressionFormats))
@@ -3407,9 +3717,6 @@ namespace AutomationScripts
 				}
 			}
 
-			ConfigHierarchy PlatformEngineConfig;
-			bool bHasPlatformEngineConfig = false;
-			bHasPlatformEngineConfig = Params.EngineConfigs.TryGetValue(SC.StageTargetPlatform.PlatformType, out PlatformEngineConfig);
 			string BulkOption = "";
 			if (bHasPlatformEngineConfig)
 			{
@@ -3481,7 +3788,7 @@ namespace AutomationScripts
 						}
 					}
 
-					OrderFileSpecs.Add(new OrderFileSpec { FileNamePattern = FilePattern, OrderType = OrderFile.OrderFileType.Custom, Required = FilePattern.Contains("*") == false, Priority = Priority });
+					OrderFileSpecs.Add(new OrderFileSpec { FileNamePattern = FilePattern, OrderType = OrderFile.OrderFileType.Custom, Required = false, Priority = Priority });
 				}
 			}
 
@@ -3827,7 +4134,8 @@ namespace AutomationScripts
 								ContainerPatchSourcePath,
 								bGenerateDiffPatch,
 								Params.HasDLCName,
-								FileExtensionsToSkipCompressionInPaks));
+								FileExtensionsToSkipCompressionInPaks,
+								FileExtensionsToSkipEncryptionInPaks));
 						}
 
 						if (!PakParams.bStageLoose)
@@ -3847,7 +4155,8 @@ namespace AutomationScripts
 								Params.SkipEncryption ? null : CryptoSettings,
 								PatchSourceContentPath,
 								Params.SkipEncryption ? "" : PakParams.EncryptionKeyGuid,
-								FileExtensionsToSkipCompressionInPaks));
+								FileExtensionsToSkipCompressionInPaks,
+								FileExtensionsToSkipEncryptionInPaks));
 						}
 						LogNames.Add(OutputLocation.GetFileNameWithoutExtension());
 					}
@@ -3855,6 +4164,11 @@ namespace AutomationScripts
 
 				Outputs.Add(Tuple.Create(OutputLocation, OutputRelativeLocation, PatchSourceContentPath));
 			}
+
+			// save out the crypto settings to the Metadata folder; UnrealPak/IasTool uses it immediately, but
+			// there seem to be other things in the build that potentially rely on a copy living there
+			FileReference CryptoKeysCacheFilename = FileReference.Combine(SC.MetadataDir, "Crypto.json");
+			CryptoSettings.Save(CryptoKeysCacheFilename);
 
 			// Actually execute UnrealPak
 			if (PakCommands.Count > 0)
@@ -4015,10 +4329,29 @@ namespace AutomationScripts
 					}
 				}
 
+				if (PlatformGameConfig.GetString("/Script/UnrealEd.ProjectPackagingSettings", "FallbackOrdering", out string FallbackOrdering))
+				{
+					AdditionalArgs += " -FallbackOrdering="+FallbackOrdering;
+				}
+
+				bool bAlphaSortClusterPackageLists = false;
+				if (PlatformGameConfig.GetBool("/Script/UnrealEd.ProjectPackagingSettings", "bAlphaSortClusterPackageLists", out bAlphaSortClusterPackageLists) && bAlphaSortClusterPackageLists )
+				{	
+					AdditionalArgs += " -AlphaSortClusterPackageLists";
+				}
+				
 
 				AdditionalArgs += " " + Params.AdditionalIoStoreOptions;
 
 				RunIoStore(Params, SC, IoStoreCommandsFileName, FinalOrderFiles, AdditionalArgs);
+			}
+
+			// When the ApplyIoStoreOnDemand flag is present then we need to make sure that ondemand data is uploaded.
+			// If no upload target has been specified we will default to using the local zen server which is the equivalent
+			// of providing '-Upload=LocalZen' as a commandline arg.
+			if (Params.ApplyIoStoreOnDemand && string.IsNullOrWhiteSpace(Params.Upload))
+			{
+				Params.Upload = "localzen";
 			}
 
 			if (!string.IsNullOrWhiteSpace(Params.Upload))
@@ -4076,10 +4409,9 @@ namespace AutomationScripts
 						UploadArgs.Append(" " + Params.AdditionalPakOptions);
 					}
 
-					FileReference CryptoKeysFilename = FileReference.Combine(SC.MetadataDir, "Crypto.json");
-					if (FileExists_NoExceptions(CryptoKeysFilename.FullName))
+					if (CryptoKeysCacheFilename != null)
 					{
-						UploadArgs.Append(string.Format(" -CryptoKeys=\"{0}\"", CryptoKeysFilename.FullName));
+						UploadArgs.Append(string.Format(" -CryptoKeys=\"{0}\"", CryptoKeysCacheFilename.FullName));
 					}
 				}
 				else
@@ -4632,8 +4964,6 @@ namespace AutomationScripts
 
 			// Parse and cache crypto settings from INI file
 			EncryptionAndSigning.CryptoSettings PakCryptoSettings = EncryptionAndSigning.ParseCryptoSettings(DirectoryReference.FromFile(Params.RawProjectPath), SC.StageTargetPlatform.IniPlatformType, Log.Logger);
-			FileReference CryptoKeysCacheFilename = FileReference.Combine(SC.MetadataDir, "Crypto.json");
-			PakCryptoSettings.Save(CryptoKeysCacheFilename);
 
 			// We still want to have a list of all files to stage. We will use the chunk manifests
 			// to put the files from staging manifest into the right chunk
@@ -4766,6 +5096,9 @@ namespace AutomationScripts
 					ChunkNameToDefinition.TryAdd(Chunk.ChunkName, Chunk);
 				}
 
+				var RuleNameToFilenames = new Dictionary<string, List<string>>();
+				var SyncObject = new object();
+
 				Parallel.ForEach(StagingManifestResponseFile, StagingFile =>
 				{
 					bool bAddedToChunk = false;
@@ -4798,6 +5131,21 @@ namespace AutomationScripts
 
 					// Now run through the pak rules which may override things
 					PakFileRules? MatchingRule = ApplyPakFileRules(PakRulesList, StagingFile, PakList, ChunkNameToDefinition, out bExcludeFromPaks);
+
+					// Save PAK rules and filenames that might break references
+					if (MatchingRule.HasValue && MatchingRule.Value.bOverrideChunkManifest)
+					{
+						lock (SyncObject)
+						{
+							List<String> Filenames;
+							if (!RuleNameToFilenames.TryGetValue(MatchingRule.Value.Name, out Filenames))
+							{
+								Filenames = new List<String>();
+								RuleNameToFilenames.Add(MatchingRule.Value.Name, Filenames);
+							}
+							Filenames.Add(OriginalFilename);
+						}
+					}
 
 					bool bStageLoose = MatchingRule.HasValue && MatchingRule.Value.bStageLoose;
 					if (bStageLoose)
@@ -4894,6 +5242,39 @@ namespace AutomationScripts
 				{
 					ChunkDefinitions.Add(OptionalChunkIt.Value);
 				}
+
+				// Save a debug file with Pak rules and filenames that might brake references 
+				if (RuleNameToFilenames.Count > 0)
+				{
+					foreach (KeyValuePair<String, List<String>> KeyValue in RuleNameToFilenames)
+					{
+						List<String> Filenames = KeyValue.Value;
+						Logger.LogInformation("Pak rule '{Arg0}' with {Arg1} matching files, overrides chunk manifest and might cause broken references", KeyValue.Key, Filenames.Count);
+					}
+
+					String ChunkManifestOverrideDirectoryPath = Path.Combine(CmdEnv.EngineSavedFolder, "Logs");
+					String FilePath = Path.Combine(ChunkManifestOverrideDirectoryPath, "ChunkManifestOverride_DebugFiles.txt");
+					Logger.LogInformation("Saving chunk manifest override debug information to '{Arg0}'", FilePath);
+
+					InternalUtils.SafeCreateDirectory(ChunkManifestOverrideDirectoryPath);
+					using (var Writer = new StreamWriter(FilePath, false, new System.Text.UTF8Encoding(true)))
+					{
+						foreach (KeyValuePair<String, List<String>> KeyValue in RuleNameToFilenames)
+						{							
+							PakFileRules Rule = PakRulesList.First(PakFileRules => PakFileRules.Name == KeyValue.Key);
+							List<String> Filenames = KeyValue.Value;
+							Writer.WriteLine(String.Format("[{0}]", Rule.Name));
+							String Overrides = Rule.OverridePaks != null ? string.Join(",", Rule.OverridePaks) : string.Empty;
+							Writer.WriteLine(String.Format("OverridePaks: {0}", Overrides));
+							Writer.WriteLine(String.Format("ExcludeFromPaks: {0}", Rule.bExcludeFromPaks ? "True" : "False"));
+							foreach (var Filename in Filenames)
+							{
+								Writer.WriteLine(Filename);
+							}
+							Writer.WriteLine("");
+						}
+					}
+				}
 			}
 
 			// chunk downloader pak file is a minimal pak file which contains no content.  It can be provided with as a minimal download so that the game can download all the content from another source.
@@ -4976,7 +5357,7 @@ namespace AutomationScripts
 				}
 			}
 
-			CreatePaks(Params, SC, PakInputs, PakCryptoSettings, CryptoKeysCacheFilename);
+			CreatePaks(Params, SC, PakInputs, PakCryptoSettings);
 
 			String ChunkLayerFilename = CombinePaths(GetChunkManifestPath(Params, SC), GetChunkPakLayerListName());
 			String OutputChunkLayerFilename = Path.Combine(SC.ProjectRoot.FullName, "Build", SC.FinalCookPlatform, "ChunkLayerInfo", GetChunkPakLayerListName());
@@ -5073,6 +5454,20 @@ namespace AutomationScripts
 			}
 
 			return ChunkManifestPath;
+		}
+
+		private static bool ShouldCreateBinaryConfig(ProjectParams Params, DeploymentContext SC)
+		{
+			if (Params.GenerateOptimizationData)
+			{
+				return true;
+			}
+
+			// check the project settings if not set
+			ConfigHierarchy PlatformGameConfig = ConfigCache.ReadHierarchy(ConfigHierarchyType.Game, DirectoryReference.FromFile(Params.RawProjectPath), SC.StageTargetPlatform.IniPlatformType, SC.CustomConfig);
+			bool bMakeBinaryConfig;
+			PlatformGameConfig.GetBool("/Script/UnrealEd.ProjectPackagingSettings", "bMakeBinaryConfig", out bMakeBinaryConfig);
+			return bMakeBinaryConfig;
 		}
 
 		private static bool ShouldCreateIoStoreContainerFiles(ProjectParams Params, DeploymentContext SC)
@@ -5508,6 +5903,29 @@ namespace AutomationScripts
 		//@todo move this
 		public static List<DeploymentContext> CreateDeploymentContext(ProjectParams Params, bool InDedicatedServer, bool DoCleanStage = false)
 		{
+			static IEnumerable<Tuple<string, UnrealTargetConfiguration, UnrealArchitectures>> ExpandDeploymentArchitectures(string Target, UnrealTargetConfiguration Configuration, UnrealArchitectures Architectures, UnrealTargetPlatform Platform )
+			{
+				List<Tuple<string, UnrealTargetConfiguration, UnrealArchitectures>> Result = new();
+
+				UnrealArchitectureConfig ArchConfig = UnrealArchitectureConfig.ForPlatform(Platform);
+				if (ArchConfig.Mode == UnrealArchitectureMode.OneTargetPerArchitecture && Architectures != null && Architectures.bIsMultiArch)
+				{
+					foreach (UnrealArch Architecture in Architectures.Architectures)
+					{
+						Result.Add( new(Target, Configuration, new(Architecture)));
+					}
+				}
+				else
+				{
+					Result.Add( new(Target, Configuration, Architectures));
+				}
+					
+				return Result;
+			};
+
+
+
+
 			ParamList<string> ListToProcess;
 			if (Params.IsProgramTarget)
 			{
@@ -5523,31 +5941,6 @@ namespace AutomationScripts
 			} 
 			var ConfigsToProcess = InDedicatedServer && (Params.Cook || Params.CookOnTheFly) ? Params.ServerConfigsToBuild : Params.ClientConfigsToBuild;
 
-			List<Tuple<string, UnrealTargetConfiguration, UnrealArchitectures>> TargetAndConfigPairs = new();
-
-			foreach (var Target in ListToProcess)
-			{
-				// If we are staging a client and have been asked to include editor targets, we currently only want to
-				// include a single Development editor target. Ideally, we should have shipping editor configs and then
-				// just include the requested configs for all targets
-				if (Params.HasEditorTargets && Params.EditorTargets.Contains(Target))
-				{
-					TargetAndConfigPairs.Add(new Tuple<string, UnrealTargetConfiguration, UnrealArchitectures>(Target, UnrealTargetConfiguration.Development, Params.EditorArchitecture));
-				}
-				else if (Params.HasProgramTargets && Params.ProgramTargets.Contains(Target))
-				{
-					TargetAndConfigPairs.Add(new Tuple<string, UnrealTargetConfiguration, UnrealArchitectures>(Target, UnrealTargetConfiguration.Development, Params.ProgramArchitecture));
-				}
-				else
-				{
-					UnrealArchitectures Arches = InDedicatedServer ? Params.ServerArchitecture : Params.ClientArchitecture;
-					foreach (var Config in ConfigsToProcess)
-					{
-						TargetAndConfigPairs.Add(new Tuple<string, UnrealTargetConfiguration, UnrealArchitectures>(Target, Config, Arches));
-					}
-				}
-			}
-
 			List<TargetPlatformDescriptor> PlatformsToStage = Params.ClientTargetPlatforms;
 			if (InDedicatedServer && (Params.Cook || Params.CookOnTheFly))
 			{
@@ -5557,6 +5950,31 @@ namespace AutomationScripts
 			List<DeploymentContext> DeploymentContexts = new List<DeploymentContext>();
 			foreach (var StagePlatform in PlatformsToStage)
 			{
+				List<Tuple<string, UnrealTargetConfiguration, UnrealArchitectures>> TargetAndConfigPairs = new();
+				foreach (var Target in ListToProcess)
+				{
+					// If we are staging a client and have been asked to include editor targets, we currently only want to
+					// include a single Development editor target. Ideally, we should have shipping editor configs and then
+					// just include the requested configs for all targets
+					if (Params.HasEditorTargets && Params.EditorTargets.Contains(Target))
+					{
+						TargetAndConfigPairs.AddRange( ExpandDeploymentArchitectures(Target, UnrealTargetConfiguration.Development, Params.EditorArchitecture, StagePlatform.Type ));
+					}
+					else if (Params.HasProgramTargets && Params.ProgramTargets.Contains(Target))
+					{
+						TargetAndConfigPairs.AddRange( ExpandDeploymentArchitectures(Target, UnrealTargetConfiguration.Development, Params.ProgramArchitecture, StagePlatform.Type ));
+					}
+					else
+					{
+						UnrealArchitectures Arches = InDedicatedServer ? Params.ServerArchitecture : Params.ClientArchitecture;
+						foreach (var Config in ConfigsToProcess)
+						{
+							TargetAndConfigPairs.AddRange( ExpandDeploymentArchitectures(Target, Config, Arches, StagePlatform.Type ));
+						}
+					}
+				}
+
+
 				// Get the platform to get cooked data from, may differ from the stage platform
 				TargetPlatformDescriptor CookedDataPlatform = Params.GetCookedDataPlatformForClientTarget(StagePlatform);
 
@@ -5575,7 +5993,20 @@ namespace AutomationScripts
 					string Exe = Target;
 					if (Config != UnrealTargetConfiguration.Development)
 					{
-						Exe = Target + "-" + PlatformName + "-" + Config.ToString();
+						string Separator = "-";
+
+						// We need to account for the decorated separator, rather than hardcoding the full file pattern
+						foreach (var ProjectTarget in Params.ProjectTargets)
+						{
+							if (Target == ProjectTarget.TargetName && Params.UseMergedModules)
+							{
+								TargetRules ValidatedRules = ProjectTarget.Rules;
+								TargetRules.ValidateMergedTarget(ValidatedRules, StagePlatform.Type);
+								Separator = ValidatedRules.DecoratedSeparator;
+								break;
+							}
+						}
+						Exe = Target + Separator + PlatformName + Separator + Config.ToString();
 					}
 
 					// append the architecture part if needed
@@ -5724,7 +6155,7 @@ namespace AutomationScripts
 		private static void SetupCustomStageCopyHandler(ProjectParams Params, DeploymentContext SC)
 		{
 			string CustomStageCopyHandlerName = null;
-			ConfigHierarchy GameIni = ConfigCache.ReadHierarchy(ConfigHierarchyType.Game, Params.RawProjectPath.Directory, SC.StageTargetPlatform.PlatformType, SC.CustomConfig);
+			ConfigHierarchy GameIni = ConfigCache.ReadHierarchy(ConfigHierarchyType.Game, Params.RawProjectPath.Directory, SC.StageTargetPlatform.PlatformType, SC.CustomConfig, Params.AdditionalPakOptions.Split());
 			GameIni.GetString("/Script/UnrealEd.ProjectPackagingSettings", "CustomStageCopyHandler", out CustomStageCopyHandlerName);
 
 			if (!string.IsNullOrEmpty(CustomStageCopyHandlerName))
@@ -5762,6 +6193,7 @@ namespace AutomationScripts
 
 						// write out the commandline file now so it can go into the manifest
 						WriteStageCommandline(Params, SC);
+						PrepareZenWorkspaceEnv(Params, SC);
 						CreateStagingManifest(Params, SC);
 						CleanStagingDirectory(Params, SC);
 					}

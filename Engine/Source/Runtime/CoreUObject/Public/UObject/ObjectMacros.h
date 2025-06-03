@@ -37,7 +37,7 @@ typedef	uint64 ScriptPointerType;
 #define USTRUCT_ISCHILDOF_STRUCTARRAY 2 // stores an array of parents per struct and uses this to compare - faster than 1 and thread-safe but can have issues with BP reinstancing and hot reload
 
 // USTRUCT_FAST_ISCHILDOF_IMPL sets which implementation of IsChildOf to use.
-#if UE_EDITOR
+#if WITH_EDITOR
 	// On editor, we use the outerwalk implementation because BP reinstancing and hot reload
 	// mess up the struct array
 	#define USTRUCT_FAST_ISCHILDOF_IMPL USTRUCT_ISCHILDOF_OUTERWALK
@@ -88,16 +88,16 @@ enum ESaveFlags
 	SAVE_NoError					= 0x00000001,	///< Don't generate errors on save
 	SAVE_FromAutosave				= 0x00000002,   ///< Used to indicate this save was initiated automatically
 	SAVE_KeepDirty					= 0x00000004,	///< Do not clear the dirty flag when saving
-	SAVE_KeepGUID					= 0x00000008,	///< Keep the same guid, used to save cooked packages
+	SAVE_KeepGUID UE_DEPRECATED(5.6, "KeepPackageGUIDOnSave is no longer supported, because package save no longer records arbitrary guids but instead records a hash of the package's bytes - PackageSavedHash.") = 0x00000008,
 	SAVE_Async						= 0x00000010,	///< Save to a memory writer, then actually write to disk async
 	SAVE_Unversioned_Native			= 0x00000020,	///< Save all versions as zero. Upon load this is changed to the current version. This is only reasonable to use with full cooked builds for distribution.
 	SAVE_CutdownPackage				= 0x00000040,	///< Saving cutdown packages in a temp location WITHOUT renaming the package.
 	SAVE_KeepEditorOnlyCookedPackages = 0x00000080,  ///< Keep packages which are marked as editor only even though we are cooking
 	SAVE_Concurrent					= 0x00000100,	///< We are save packages in multiple threads at once and should not call non-threadsafe functions or rely on globals. GIsSavingPackage should be set and PreSave/Postsave functions should be called before/after the entire concurrent save.
-	SAVE_DiffOnly UE_DEPRECATED(5.0, "Diffing is now done using FDiffPackageWriter.") = 0x00000200,	
-	SAVE_DiffCallstack UE_DEPRECATED(5.0, "Diffing is now done using FDiffPackageWriter.") = 0x00000400,
-	SAVE_ComputeHash UE_DEPRECATED(5.1, "Add EWriteOptions::ComputeHash directly to CommitPackage options") = 0x00000800,	///< Compute the MD5 hash of the cooked data, as well as the per iostore chunk FIoHash.
-	SAVE_CompareLinker				= 0x00001000,	///< Return the linker save to compare against another
+//	SAVE_Unused						= 0x00000200,
+//	SAVE_Unused						= 0x00000400,
+//	SAVE_Unused						= 0x00000800,
+	SAVE_CompareLinker UE_DEPRECATED(5.6, "Comparing Linkers is no longer used. Contact Epic if you need this functionality.") = 0x00001000,
 	SAVE_BulkDataByReference		= 0x00002000,	///< When saving to a different file than the package's LoadedPath, point bulkdata in the new file to be loaded from the original file.
 	SAVE_Unversioned_Properties		= 0x00004000,	///< Properties are saved without property name information, and are saved/loaded in the order of the current binary.
 													///This is only reasonable to use with full cooked builds for distribution, or with a domain that selects the payload matching a given version externally.
@@ -128,14 +128,14 @@ enum EPackageFlags
 	PKG_Cooked						= 0x00000200,	///< Package is cooked
 	PKG_ContainsNoAsset				= 0x00000400,	///< Package doesn't contain any asset object (although asset tags can be present)
 	PKG_NotExternallyReferenceable  = 0x00000800,   ///< Objects in this package cannot be referenced in a different plugin or mount point (i.e /Game -> /Engine)
-//	PKG_Unused						= 0x00001000,
+	PKG_AccessSpecifierEpicInternal = 0x00001000,	///< Objects in this package can only be referenced in a different plugin or mount point by Epic
 	PKG_UnversionedProperties		= 0x00002000,   ///< Uses unversioned property serialization instead of versioned tagged property serialization
 	PKG_ContainsMapData				= 0x00004000,   ///< Contains map data (UObjects only referenced by a single ULevel) but is stored in a different package
 	PKG_IsSaving					= 0x00008000,	///< Temporarily set on a package while it is being saved.
 	PKG_Compiling					= 0x00010000,	///< package is currently being compiled
 	PKG_ContainsMap					= 0x00020000,	///< Set if the package contains a ULevel/ UWorld object
 	PKG_RequiresLocalizationGather	= 0x00040000,	///< Set if the package contains any data to be gathered by localization
-//	PKG_Unused						= 0x00080000,
+	PKG_LoadUncooked				= 0x00080000,	///< This package must be loaded uncooked from IoStore/ZenStore (set only when cooking, to communicate to zenstore via the PackageStoreOptimizer)
 	PKG_PlayInEditor				= 0x00100000,	///< Set if the package was created for the purpose of PIE
 	PKG_ContainsScript				= 0x00200000,	///< Package is allowed to contain UClass objects
 	PKG_DisallowExport				= 0x00400000,	///< Editor should not export asset in this package
@@ -204,8 +204,8 @@ enum EClassFlags
 	CLASS_ProjectUserConfig	  = 0x00000040u,
 	/** Class is a native class - native interfaces will have CLASS_Native set, but not RF_MarkAsNative */
 	CLASS_Native			  = 0x00000080u,
-	/** Don't export to C++ header. */
-	CLASS_NoExport UE_DEPRECATED(5.1, "CLASS_NoExport should no longer be used. It is no longer being set by engine code.") = 0x00000100u,
+	/** Instances of this class can migrate to another server even if loaded from disk. */
+	CLASS_MigratingAsset	  = 0x00000100u,
 	/** Do not allow users to create in the editor. */
 	CLASS_NotPlaceable        = 0x00000200u,
 	/** Handle object configuration on a per-object basis, rather than per-class. */
@@ -266,7 +266,7 @@ enum EClassFlags
 ENUM_CLASS_FLAGS(EClassFlags);
 
 /** Flags to inherit from base class */
-#define CLASS_Inherit ((EClassFlags)(CLASS_Transient | CLASS_Optional | CLASS_DefaultConfig | CLASS_Config | CLASS_PerObjectConfig | CLASS_ConfigDoNotCheckDefaults | CLASS_NotPlaceable \
+#define CLASS_Inherit ((EClassFlags)(CLASS_Transient | CLASS_Optional | CLASS_DefaultConfig | CLASS_Config | CLASS_PerObjectConfig | CLASS_ConfigDoNotCheckDefaults | CLASS_MigratingAsset | CLASS_NotPlaceable \
 						| CLASS_Const | CLASS_HasInstancedReference | CLASS_Deprecated | CLASS_DefaultToInstanced | CLASS_GlobalUserConfig | CLASS_ProjectUserConfig | CLASS_PerPlatformConfig | CLASS_NeedsDeferredDependencyLoading))
 
 /** These flags will be cleared by the compiler when the class is parsed during script compilation */
@@ -289,6 +289,7 @@ ENUM_CLASS_FLAGS(EClassFlags);
 	CLASS_Transient | \
 	CLASS_Optional | \
 	CLASS_Native | \
+	CLASS_MigratingAsset | \
 	CLASS_NotPlaceable | \
 	CLASS_PerObjectConfig | \
 	CLASS_PerPlatformConfig | \
@@ -370,16 +371,21 @@ enum EClassCastFlags : uint64
 	CASTCLASS_FMapProperty					= 0x0000400000000000,
 	CASTCLASS_FSetProperty					= 0x0000800000000000,
 	CASTCLASS_FEnumProperty					= 0x0001000000000000,
-	CASTCLASS_USparseDelegateFunction			= 0x0002000000000000,
+	CASTCLASS_USparseDelegateFunction		= 0x0002000000000000,
 	CASTCLASS_FMulticastInlineDelegateProperty	= 0x0004000000000000,
 	CASTCLASS_FMulticastSparseDelegateProperty	= 0x0008000000000000,
 	CASTCLASS_FFieldPathProperty			= 0x0010000000000000,
+	//										= 0x0020000000000000,
+	//										= 0x0040000000000000,
 	CASTCLASS_FLargeWorldCoordinatesRealProperty = 0x0080000000000000,
 	CASTCLASS_FOptionalProperty				= 0x0100000000000000,
 	CASTCLASS_FVValueProperty				= 0x0200000000000000,
 	CASTCLASS_FVRestValueProperty			= 0x0400000000000000,
+	CASTCLASS_FVerseStringProperty			= 0x0800000000000000,
 	CASTCLASS_FUtf8StrProperty				= 0x1000000000000000,
 	CASTCLASS_FAnsiStrProperty				= 0x2000000000000000,
+	CASTCLASS_FVCellProperty				= 0x4000000000000000,
+	//										= 0x8000000000000000,
 };
 
 #define CASTCLASS_AllFlags ((EClassCastFlags)0xFFFFFFFFFFFFFFFF)
@@ -419,13 +425,13 @@ enum EPropertyFlags : uint64
 	CPF_EditConst   					= 0x0000000000020000,	///< Property is uneditable in the editor.
 	CPF_GlobalConfig					= 0x0000000000040000,	///< Load config from base class, not subclass.
 	CPF_InstancedReference				= 0x0000000000080000,	///< Property is a component references.
-	//CPF_								= 0x0000000000100000,	///<
+	CPF_ExperimentalExternalObjects		= 0x0000000000100000,	///< Property saves objects in separate files, breaks hard links and reload them based on discovery.
 	CPF_DuplicateTransient				= 0x0000000000200000,	///< Property should always be reset to the default value during any type of duplication (copy/paste, binary duplication, etc.)
 	//CPF_								= 0x0000000000400000,	///< 
 	//CPF_    							= 0x0000000000800000,	///< 
 	CPF_SaveGame						= 0x0000000001000000,	///< Property should be serialized for save games, this is only checked for game-specific archives with ArIsSaveGame
 	CPF_NoClear							= 0x0000000002000000,	///< Hide clear button.
-	//CPF_  							= 0x0000000004000000,	///<
+	CPF_Virtual							= 0x0000000004000000,	///< Property is defined on an interface and does not include a useful Offset_Internal.
 	CPF_ReferenceParm					= 0x0000000008000000,	///< Value is passed by reference; CPF_OutParam and CPF_Param should also be set.
 	CPF_BlueprintAssignable				= 0x0000000010000000,	///< MC Delegates only.  Property should be exposed for assigning in blueprint code
 	CPF_Deprecated  					= 0x0000000020000000,	///< Property is deprecated.  Read it from an archive, but don't save it.
@@ -459,7 +465,7 @@ enum EPropertyFlags : uint64
 	CPF_ExperimentalOverridableLogic	= 0x0200000000000000,	///< ****Experimental*** Property will use different logic to serialize knowing what changes are done against its default use the overridable information provided by the overridable manager on the object
 	CPF_ExperimentalAlwaysOverriden		= 0x0400000000000000,	///< ****Experimental*** Property should never inherit from the parent when using overridable serialization
 	CPF_ExperimentalNeverOverriden		= 0x0800000000000000,	///< ****Experimental*** Property should never be overridden when using overridable serialization
-	CPF_AllowSelfReference				= 0x1000000000000000,	///< Enables the intancing graph self referencing logic, delgates and verse function are already using this
+	CPF_AllowSelfReference				= 0x1000000000000000,	///< Enables the instancing graph self referencing logic, delegates and verse function are already using this
 };
 
 /** All Native Access Specifier flags */
@@ -554,7 +560,7 @@ enum EObjectFlags
 	// The group of flags tracks the stages of the lifetime of a uobject
 	RF_NeedInitialization		=0x00000200,	///< This object has not completed its initialization process. Cleared when ~FObjectInitializer completes
 	RF_NeedLoad					=0x00000400,	///< During load, indicates object needs loading.
-	RF_KeepForCooker			=0x00000800,	///< Keep this object during garbage collection because it's still being used by the cooker
+	RF_KeepForCooker UE_DEPRECATED(5.6, "This flag is now obsolete as the functionality is unnecessary.")			=0x00000800,	///< Keep this object during garbage collection because it's still being used by the cooker
 	RF_NeedPostLoad				=0x00001000,	///< Object needs to be postloaded.
 	RF_NeedPostLoadSubobjects	=0x00002000,	///< During load, indicates that the object still needs to instance subobjects and fixup serialized component references
 	RF_NewerVersionExists		=0x00004000,	///< Object has been consigned to oblivion due to its owner package being reloaded, and a newer version currently exists
@@ -571,7 +577,7 @@ enum EObjectFlags
 	RF_DuplicateTransient		=0x00800000,	///< Object should not be included in any type of duplication (copy/paste, binary duplication, etc.)
 	RF_StrongRefOnFrame			=0x01000000,	///< References to this object from persistent function frame are handled as strong ones.
 	RF_NonPIEDuplicateTransient	=0x02000000,	///< Object should not be included for duplication unless it's being duplicated for a PIE session
-	// RF_Dynamic				=0x04000000,	///< Was removed along with bp nativization
+	RF_ImmutableDefaultObject	=0x04000000,	///< Hidden version of the class default object that cannot and will never be mutated
 	RF_WillBeLoaded				=0x08000000,	///< This object was constructed during load and will be loaded shortly
 	RF_HasExternalPackage		=0x10000000,	///< This object has an external package assigned and should look it up when getting the outermost package
 	// RF_Unused				=0x20000000,
@@ -614,10 +620,15 @@ enum class EInternalObjectFlags : int32
 {
 	None = 0,
 
-	ReachabilityFlag0 = 1 << 0, ///< One of the flags used by Garbage Collector to determine UObject's reachability state
-	ReachabilityFlag1 = 1 << 1, ///< One of the flags used by Garbage Collector to determine UObject's reachability state
-	ReachabilityFlag2 = 1 << 2, ///< One of the flags used by Garbage Collector to determine UObject's reachability state
+	// NOTE that the minimum flag bit index is currently 14. See EInternalObjectFlags_MinFlagBitIndex and UE_ENABLE_FUOBJECT_ITEM_PACKING in UObjectArray.h
 
+	ReachabilityFlag0 = 1 << 14, ///< One of the flags used by Garbage Collector to determine UObject's reachability state
+	ReachabilityFlag1 = 1 << 15, ///< One of the flags used by Garbage Collector to determine UObject's reachability state
+	ReachabilityFlag2 = 1 << 16, ///< One of the flags used by Garbage Collector to determine UObject's reachability state
+
+	AutoRTFMConstructionAborted = 1 << 17, //< Object was constructed in an AutoRTFM transaction that has been aborted
+	Remote = 1 << 18, //< Object is no longer owned by this process
+	RemoteReference = 1 << 19, //< Object referenced by remote process
 	LoaderImport = 1 << 20, ///< Object is ready to be imported by another package during loading
 	Garbage = 1 << 21, ///< Garbage from logical point of view and should not be referenced. This flag is mirrored in EObjectFlags as RF_Garbage for performance
 	AsyncLoadingPhase1 = 1 << 22, ///< Object is being asynchronously loaded.
@@ -634,13 +645,13 @@ enum class EInternalObjectFlags : int32
 	// !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 	// DO NOT ADD composite flags to EInternalObjectFlags. Debugger visualisations have trouble displaying composite flag values as text.
 	// !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-	AsyncLoading UE_DEPRECATED(5.5, "Use EInternalObjectFlags_AsyncLoading instead.") = AsyncLoadingPhase1 | AsyncLoadingPhase2
 };
 ENUM_CLASS_FLAGS(EInternalObjectFlags);
 
 //~ Make sure these macros are up to date!
+#define EInternalObjectFlags_MinFlagBitIndex 14
 #define EInternalObjectFlags_GarbageCollectionKeepFlags (EInternalObjectFlags::Native | EInternalObjectFlags::Async | EInternalObjectFlags::AsyncLoadingPhase1 | EInternalObjectFlags::AsyncLoadingPhase2 | EInternalObjectFlags::LoaderImport | EInternalObjectFlags::RefCounted)
-#define EInternalObjectFlags_AllFlags (EInternalObjectFlags::ReachabilityFlag0 | EInternalObjectFlags::ReachabilityFlag1 | EInternalObjectFlags::ReachabilityFlag2 | EInternalObjectFlags::LoaderImport | EInternalObjectFlags::Garbage | EInternalObjectFlags::ReachableInCluster | EInternalObjectFlags::ClusterRoot | EInternalObjectFlags::Native | EInternalObjectFlags::RefCounted | EInternalObjectFlags::Async | EInternalObjectFlags::AsyncLoadingPhase1 | EInternalObjectFlags::AsyncLoadingPhase2 | EInternalObjectFlags::RootSet | EInternalObjectFlags::PendingConstruction | (EInternalObjectFlags::Unreachable))
+#define EInternalObjectFlags_AllFlags (EInternalObjectFlags::ReachabilityFlag0 | EInternalObjectFlags::ReachabilityFlag1 | EInternalObjectFlags::ReachabilityFlag2 | EInternalObjectFlags::AutoRTFMConstructionAborted | EInternalObjectFlags::Remote | EInternalObjectFlags::RemoteReference | EInternalObjectFlags::LoaderImport | EInternalObjectFlags::Garbage | EInternalObjectFlags::ReachableInCluster | EInternalObjectFlags::ClusterRoot | EInternalObjectFlags::Native | EInternalObjectFlags::RefCounted | EInternalObjectFlags::Async | EInternalObjectFlags::AsyncLoadingPhase1 | EInternalObjectFlags::AsyncLoadingPhase2 | EInternalObjectFlags::RootSet | EInternalObjectFlags::PendingConstruction | (EInternalObjectFlags::Unreachable))
 #define EInternalObjectFlags_RootFlags (EInternalObjectFlags::RootSet | EInternalObjectFlags_GarbageCollectionKeepFlags)
 #define EInternalObjectFlags_ReachabilityFlags (EInternalObjectFlags::ReachabilityFlag0 | EInternalObjectFlags::ReachabilityFlag1 | EInternalObjectFlags::ReachabilityFlag2 | EInternalObjectFlags::Unreachable)
 #define EInternalObjectFlags_AsyncLoading (EInternalObjectFlags::AsyncLoadingPhase1 | EInternalObjectFlags::AsyncLoadingPhase2)
@@ -738,8 +749,10 @@ struct FReferencerInformationList
 
 #if UE_BUILD_DOCS || defined(__INTELLISENSE__ )
 #define UCLASS(...)
+#define VINTERFACES(...)
 #else
 #define UCLASS(...) BODY_MACRO_COMBINE(CURRENT_FILE_ID,_,__LINE__,_PROLOG)
+#define VINTERFACES(...) BODY_MACRO_COMBINE(CURRENT_FILE_ID,_,__LINE__,_VINTERFACES)
 #endif
 
 #define UINTERFACE(...) UCLASS()
@@ -945,7 +958,7 @@ namespace UF
 		/// Only valid when used in conjunction with Client, Server, or NetMulticast
 		Unreliable,
 
-		/// This function fulfills a contract of producing no side effects, and additionally implies BlueprintCallable.
+		/// This function will not have visible exec pins by default. Implies BlueprintCallable.
 		BlueprintPure,
 
 		/// This function can be called from blueprint code and should be exposed to the user of blueprint editing tools.
@@ -1279,7 +1292,7 @@ namespace UM
 		/// [PropertyMetadata] Used for SoftObjectPtr/SoftObjectPath properties. Comma separated list of Bundle names used inside PrimaryDataAssets to specify which bundles this reference is part of
 		AssetBundles,
 
-		/// [PropertyMetadata] Used for Subclass and SoftClass properties.  Indicates whether only blueprint classes should be shown in the class picker.
+		/// [PropertyMetadata] Used for Subclass and SoftClass properties.  Indicates whether the class picker should only show classes that can be used as a base for blueprints.
 		BlueprintBaseOnly,
 
 		/// [PropertyMetadata] Property defaults are generated by the Blueprint compiler and will not be copied when CopyPropertiesForUnrelatedObjects is called post-compile.
@@ -1404,6 +1417,9 @@ namespace UM
 		/// [PropertyMetadata] Used for Subclass and SoftClass properties. Indicates the selected class must implement a specific interface
 		MustImplement,
 
+		/// [PropertyMetadata] Used for object properties. Indicates the selected object must be of a class which implements a specific interface
+		ObjectMustImplement,
+
 		/// [PropertyMetadata] Used for numeric properties. Stipulates that the value must be a multiple of the metadata value.
 		Multiple,
 
@@ -1509,6 +1525,12 @@ namespace UM
 		/// bool FuncName(const FAssetData& AssetData) const;
 		GetAssetFilter,
 		
+		/// [PropertyMetadata] Causes classes to be filtered through a static UFunction, e.g. meta=(GetClassFilter="FuncName"). The UFunction should return true to exclude the class.
+		///
+		/// UFUNCTION()
+		/// bool FuncName(const UClass* Class) const;
+		GetClassFilter,
+		
 		/// [PropertyMetadata] Get allowed classes through a UFunction, e.g. meta=(GetAllowedClasses="FuncName").
 		///
 		/// UFUNCTION()
@@ -1523,6 +1545,9 @@ namespace UM
 
 		/// [PropertyMetadata] Used for edit inline UObject* properties, enables detail class customization for instanced UObject properties.
 		AllowEditInlineCustomization,
+
+		/// [PropertyMetadata] Forcibly hide the asset picker for the pin corresponding to the property.
+		// HidePinAssetPicker, (Commented out so as to avoid duplicate name with version in the Function section, but still show in the property section)
 	};
 
 	// Metadata usable in UPROPERTY for customizing the behavior of Persona and UMG
@@ -1571,8 +1596,10 @@ namespace UM
 		/// This also allows for inline editing of the default value on some types (take FRotator for instance). Only valid for inputs.
 		AutoCreateRefTerm,
 
+		HideAssetPicker UE_DEPRECATED(5.6, "Use HidePinAssetPicker instead."),
+
 		/// [FunctionMetadata] Forcibly hide the asset picker for pins matching any parameter names in this piece of metadata.
-		HideAssetPicker,
+		HidePinAssetPicker,
 
 		/// [FunctionMetadata] This function is an internal implementation detail, used to implement another function or node.  It is never directly exposed in a graph.
 		BlueprintInternalUseOnly,
@@ -1767,11 +1794,14 @@ namespace UM
 	Class declaration macros.
 -----------------------------------------------------------------------------*/
 
-#define DECLARE_CLASS( TClass, TSuperClass, TStaticFlags, TStaticCastFlags, TPackage, TRequiredAPI  ) \
+#define DECLARE_CLASS( TClass, TSuperClass, TStaticFlags, TStaticCastFlags, TPackage, TRequiredAPI ) \
+	TRequiredAPI static UClass* GetPrivateStaticClass(); \
+	DECLARE_CLASS2(TClass, TSuperClass, TStaticFlags, TStaticCastFlags, TPackage, GetPrivateStaticClass )
+
+#define DECLARE_CLASS2( TClass, TSuperClass, TStaticFlags, TStaticCastFlags, TPackage, TPrivateAccessor ) \
 private: \
     TClass& operator=(TClass&&);   \
     TClass& operator=(const TClass&);   \
-	TRequiredAPI static UClass* GetPrivateStaticClass(); \
 public: \
 	/** Bitwise union of #EClassFlags pertaining to this class.*/ \
 	static constexpr EClassFlags StaticClassFlags=EClassFlags(TStaticFlags); \
@@ -1782,7 +1812,7 @@ public: \
 	/** Returns a UClass object representing this class at runtime */ \
 	inline static UClass* StaticClass() \
 	{ \
-		return GetPrivateStaticClass(); \
+		return TPrivateAccessor(); \
 	} \
 	/** Returns the package this class belongs in */ \
 	inline static const TCHAR* StaticPackage() \
@@ -1862,19 +1892,24 @@ public: \
 	static void StaticRegisterNatives##TClass() {} \
 	DECLARE_SERIALIZER(TClass) \
 	DEFINE_DEFAULT_OBJECT_INITIALIZER_CONSTRUCTOR_CALL(TClass) \
+	static void IntrinsicClassInit(UClass* Class); \
 	static UObject* __VTableCtorCaller(FVTableHelper& Helper) \
 	{ \
 		return new (EC_InternalUseOnlyConstructor, (UObject*)GetTransientPackage(), NAME_None, RF_NeedLoad | RF_ClassDefaultObject | RF_TagGarbageTemp) TClass(Helper); \
 	}
 
 #define DECLARE_CLASS_INTRINSIC(TClass,TSuperClass,TStaticFlags,TPackage) \
-	DECLARE_CLASS(TClass,TSuperClass,TStaticFlags|CLASS_Intrinsic,CASTCLASS_None,TPackage,NO_API ) \
+	DECLARE_CLASS_INTRINSIC_API(TClass,TSuperClass,TStaticFlags,TPackage, NO_API)
+
+#define DECLARE_CLASS_INTRINSIC_API(TClass,TSuperClass,TStaticFlags,TPackage, TRequiredAPI) \
+	DECLARE_CLASS(TClass,TSuperClass,TStaticFlags|CLASS_Intrinsic,CASTCLASS_None,TPackage,TRequiredAPI) \
 	RELAY_CONSTRUCTOR(TClass, TSuperClass) \
 	/** DO NOT USE. This constructor is for internal usage only for hot-reload purposes. */ \
 	TClass(FVTableHelper& Helper) : Super(Helper) {}; \
 	static void StaticRegisterNatives##TClass() {} \
 	DECLARE_SERIALIZER(TClass) \
 	DEFINE_DEFAULT_OBJECT_INITIALIZER_CONSTRUCTOR_CALL(TClass) \
+	static void IntrinsicClassInit(UClass* Class); \
 	static UObject* __VTableCtorCaller(FVTableHelper& Helper) \
 	{ \
 		return new (EC_InternalUseOnlyConstructor, (UObject*)GetTransientPackage(), NAME_None, RF_NeedLoad | RF_ClassDefaultObject | RF_TagGarbageTemp) TClass(Helper); \
@@ -1885,6 +1920,7 @@ public: \
 	static void StaticRegisterNatives##TClass() {} \
 	DECLARE_SERIALIZER(TClass) \
 	DEFINE_DEFAULT_OBJECT_INITIALIZER_CONSTRUCTOR_CALL(TClass) \
+	static void IntrinsicClassInit(UClass* Class); \
 	static UObject* __VTableCtorCaller(FVTableHelper& Helper) \
 	{ \
 		return new (EC_InternalUseOnlyConstructor, (UObject*)GetTransientPackage(), NAME_None, RF_NeedLoad | RF_ClassDefaultObject | RF_TagGarbageTemp) TClass(Helper); \
@@ -1894,10 +1930,11 @@ public: \
 	DECLARE_CLASS(TClass,TSuperClass,TStaticFlags|CLASS_Intrinsic,TStaticCastFlags,TPackage,TRequiredAPI ) \
 	RELAY_CONSTRUCTOR(TClass, TSuperClass) \
 	/** DO NOT USE. This constructor is for internal usage only for hot-reload purposes. */ \
-	TRequiredAPI TClass(FVTableHelper& Helper) : Super(Helper) {}; \
+	TClass(FVTableHelper& Helper) : Super(Helper) {}; \
 	static void StaticRegisterNatives##TClass() {} \
 	DECLARE_SERIALIZER(TClass) \
 	DEFINE_DEFAULT_OBJECT_INITIALIZER_CONSTRUCTOR_CALL(TClass) \
+	static void IntrinsicClassInit(UClass* Class); \
 	static UObject* __VTableCtorCaller(FVTableHelper& Helper) \
 	{ \
 		return new (EC_InternalUseOnlyConstructor, (UObject*)GetTransientPackage(), NAME_None, RF_NeedLoad | RF_ClassDefaultObject | RF_TagGarbageTemp) TClass(Helper); \
@@ -1908,6 +1945,7 @@ public: \
 	static void StaticRegisterNatives##TClass() {} \
 	DECLARE_SERIALIZER(TClass) \
 	DEFINE_DEFAULT_OBJECT_INITIALIZER_CONSTRUCTOR_CALL(TClass) \
+	static void IntrinsicClassInit(UClass* Class); \
 	static UObject* __VTableCtorCaller(FVTableHelper& Helper) \
 	{ \
 		return new (EC_InternalUseOnlyConstructor, (UObject*)GetTransientPackage(), NAME_None, RF_NeedLoad | RF_ClassDefaultObject | RF_TagGarbageTemp) TClass(Helper); \
@@ -1916,7 +1954,7 @@ public: \
 #define DECLARE_CASTED_CLASS_INTRINSIC_NO_CTOR( TClass, TSuperClass, TStaticFlags, TPackage, TStaticCastFlags, TRequiredAPI ) \
 	DECLARE_CASTED_CLASS_INTRINSIC_NO_CTOR_NO_VTABLE_CTOR( TClass, TSuperClass, TStaticFlags, TPackage, TStaticCastFlags, TRequiredAPI ) \
 	/** DO NOT USE. This constructor is for internal usage only for hot-reload purposes. */ \
-	TRequiredAPI TClass(FVTableHelper& Helper) : Super(Helper) {}; \
+	TClass(FVTableHelper& Helper) : Super(Helper) {}; \
 
 
 #define DECLARE_CASTED_CLASS_INTRINSIC( TClass, TSuperClass, TStaticFlags, TPackage, TStaticCastFlags ) \
@@ -2069,7 +2107,7 @@ private:
 };
 
 // Implement the GetPrivateStaticClass and the registration info but do not auto register the class.  
-// This is primarily used by UnrealHeaderTool
+// This is no longer used by UnrealHeaderTool
 #define IMPLEMENT_CLASS_NO_AUTO_REGISTRATION(TClass) \
 	FClassRegistrationInfo Z_Registration_Info_UClass_##TClass; \
 	UClass* TClass::GetPrivateStaticClass() \
@@ -2116,11 +2154,15 @@ private:
 			UClass* Class = TClass::StaticClass(); \
 			UObjectForceRegistration(Class); \
 			check(Class->GetSuperClass() == SuperClass); \
-			InitCode \
+			TClass::IntrinsicClassInit(Class); \
 			Class->StaticLink(); \
 			return Class; \
 		} \
 	}; \
+	void TClass::IntrinsicClassInit(UClass* Class) \
+	{ \
+		InitCode \
+	} \
 	UClass* Z_Construct_UClass_##TClass() \
 	{ \
 		if (!Z_Registration_Info_UClass_##TClass.OuterSingleton) \
@@ -2245,6 +2287,12 @@ public:
 	virtual void Restore() const=0;
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
+#ifndef VALIDATE_CLASS_REPS
+#define VALIDATE_CLASS_REPS DO_CHECK
+#endif
+
+#if VALIDATE_CLASS_REPS
+#define DECLARE_VALIDATE_GENERATED_REP_ENUMS( API ) API virtual void ValidateGeneratedRepEnums(const TArray<struct FRepRecord>& ClassReps) const override;
+#else
+#define DECLARE_VALIDATE_GENERATED_REP_ENUMS( API )
 #endif

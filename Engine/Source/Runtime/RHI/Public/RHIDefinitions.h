@@ -13,16 +13,23 @@
 #include "Misc/EnumClassFlags.h"
 #include "ProfilingDebugging/CsvProfilerConfig.h" // TODO Move defines into RHIDefinitions
 #include "UObject/NameTypes.h"
+#include "Experimental/ConcurrentLinearAllocator.h"
 
 #ifndef USE_STATIC_SHADER_PLATFORM_ENUMS
 #define USE_STATIC_SHADER_PLATFORM_ENUMS 0
 #endif
+
+/** RHI Logging. */
+RHI_API DECLARE_LOG_CATEGORY_EXTERN(LogRHI, Log, VeryVerbose);
 
 /** Alignment of the shader parameters struct is required to be 16-byte boundaries. */
 #define SHADER_PARAMETER_STRUCT_ALIGNMENT 16
 
 /** The alignment in bytes between elements of array shader parameters. */
 #define SHADER_PARAMETER_ARRAY_ELEMENT_ALIGNMENT 16
+
+/** The alignment in bytes for rhi buffers. */
+#define RHI_RAW_VIEW_ALIGNMENT 16
 
 // RHICreateUniformBuffer assumes C++ constant layout matches the shader layout when extracting float constants, yet the C++ struct contains pointers.  
 // Enforce a min size of 64 bits on pointer types in uniform buffer structs to guarantee layout matching between languages.
@@ -37,6 +44,16 @@ static_assert(sizeof(void*) <= SHADER_PARAMETER_POINTER_ALIGNMENT, "The alignmen
 #ifndef USE_STATIC_SHADER_PLATFORM_INFO
 #define USE_STATIC_SHADER_PLATFORM_INFO 0
 #endif
+
+
+#ifndef RHI_USE_RESOURCE_DEBUG_NAME
+#if (UE_BUILD_SHIPPING || UE_BUILD_TEST)
+	#define RHI_USE_RESOURCE_DEBUG_NAME	0
+#else
+	#define RHI_USE_RESOURCE_DEBUG_NAME	1
+#endif
+#endif
+
 
 #ifndef RHI_RAYTRACING
 #define RHI_RAYTRACING 0
@@ -57,6 +74,9 @@ static_assert(sizeof(void*) <= SHADER_PARAMETER_POINTER_ALIGNMENT, "The alignmen
 class FDebugName
 {
 public:
+	// Buffer size required for any null-terminated FDebugName string, i.e. [name] '_' [digits] '\0'
+	static constexpr uint32 StringBufferSize = FName::StringBufferSize + 1 + 10;
+
 	RHI_API FDebugName();
 	RHI_API FDebugName(FName InName);
 	RHI_API FDebugName(FName InName, int32 InNumber);
@@ -64,12 +84,43 @@ public:
 	RHI_API FDebugName& operator=(FName Other);
 
 	RHI_API FString ToString() const;
-	RHI_API uint32 ToString(TCHAR* Out, uint32 OutSize) const;
 
-	template<int N>
+	UE_DEPRECATED(5.6,
+		"FDebugName::ToString(TCHAR* Out, uint32 OutSize) is dangerous and can lead to buffer overflow if the provided "
+		"buffer is smaller than FDebugName::StringBufferSize, even if the OutSize parameter indicates the buffer is "
+		"smaller than this value. Use the templated ToString() or ToStringTruncate() functions to format the name "
+		"string into a pre-allocated array, or use the allocating ToString() function that returns an FString.")
+	uint32 ToString(TCHAR* Out, uint32 OutSize) const
+	{
+		check(OutSize >= StringBufferSize);
+		return ToStringInternal(Out, OutSize);
+	}
+
+	/**
+	 * Converts the FDebugName to a string buffer, avoiding dynamic allocations.
+	 * Returns the length of the string, excluding the null terminator.
+	 */
+	template <uint32 N>
 	uint32 ToString(TCHAR(&Out)[N]) const
 	{
-		return ToString(Out, N);
+		UE_STATIC_DEPRECATE(5.6, N < StringBufferSize,
+			"FDebugName::ToString(TCHAR (&Out)[N]) requires a buffer of size of at least FDebugName::StringBufferSize. "
+			"Use ToStringTruncate() if a smaller buffer is required and it is safe for the returned string to be truncated.");
+
+		return ToStringInternal(Out, N);
+	}
+
+	/**
+	 * Converts the FDebugName to a string buffer, avoiding dynamic allocations. Truncates the name if it does not fit in the specified output buffer.
+	 * Use a buffer size of at least FDebugName::StringBufferSize to avoid truncation.
+	 *
+	 * Returns the length of the (possibly truncated) string, excluding the null terminator.
+	 */
+	template <uint32 N>
+	uint32 ToStringTruncate(TCHAR(&Out)[N]) const
+	{
+		static_assert(N > 0, "Out buffer must have at least one element.");
+		return ToStringInternal(Out, N);
 	}
 
 	bool IsNone() const { return Name.IsNone() && Number == NAME_NO_NUMBER_INTERNAL; }
@@ -78,6 +129,8 @@ public:
 private:
 	FName Name;
 	uint32 Number;
+
+	RHI_API uint32 ToStringInternal(TCHAR* Out, uint32 OutSize) const;
 };
 
 enum class ERHIInterfaceType
@@ -217,7 +270,10 @@ enum
 static_assert(MaxSimultaneousRenderTargets <= (1 << MaxSimultaneousRenderTargets_NumBits), "MaxSimultaneousRenderTargets will not fit on MaxSimultaneousRenderTargets_NumBits");
 
 /** The number of UAVs that may be simultaneously bound to a shader. */
-enum { MaxSimultaneousUAVs = 8 };
+enum
+{
+	MaxSimultaneousUAVs UE_DEPRECATED(5.6, "Do not use MaxSimultaneousUAVs, this is now device reported by GRHIGlobals.MaxSimultaneousUAVs") = 8
+};
 
 enum class ERHIZBuffer
 {
@@ -540,7 +596,12 @@ inline bool IsResourceBindingTypeSRV(EShaderCodeResourceBindingType Type)
 	case EShaderCodeResourceBindingType::RWStructuredBuffer:
 	case EShaderCodeResourceBindingType::RWBuffer:
 	case EShaderCodeResourceBindingType::RasterizerOrderedTexture2D:
+	case EShaderCodeResourceBindingType::SamplerState:
+	case EShaderCodeResourceBindingType::TextureMetadata:
+	case EShaderCodeResourceBindingType::RWTextureMetadata:
 		return false;
+	case EShaderCodeResourceBindingType::MAX:
+	case EShaderCodeResourceBindingType::Invalid:
 	default:
 		ensureMsgf(0, TEXT("Missing or invalid SRV or UAV Type"));
 	}
@@ -1029,7 +1090,7 @@ enum class ETextureCreateFlags : uint64
     NoTiling                          = 1ull << 6,
     // Texture will be used for video decode
     VideoDecode                       = 1ull << 7,
-    // Texture that may be updated every frame
+	// Texture expected to be updated by the CPU every frame, caches staging buffers on D3D12 to potentially improve performance and save memory
     Dynamic                           = 1ull << 8,
     // Texture will be used as a render pass attachment that will be read from
     InputAttachmentRead               = 1ull << 9,
@@ -1105,6 +1166,10 @@ enum class ETextureCreateFlags : uint64
 
 	/** Textures marked with this are meant to be immediately evicted after creation for intentionally crashing the GPU with a page fault. */
 	Invalid                           = 1ull << 40,
+
+	// Allow lossy framebuffer compression if supported by the GPU
+	LossyCompression                  = 1ull << 41,
+	LossyCompressionLowBitrate        = 1ull << 42
 };
 ENUM_CLASS_FLAGS(ETextureCreateFlags);
 
@@ -1148,6 +1213,8 @@ ENUM_CLASS_FLAGS(ETextureCreateFlags);
 #define TexCreate_ReservedResource               ETextureCreateFlags::ReservedResource
 #define TexCreate_ImmediateCommit                ETextureCreateFlags::ImmediateCommit
 #define TexCreate_Invalid                        ETextureCreateFlags::Invalid
+#define TexCreate_LossyCompression               ETextureCreateFlags::LossyCompression
+#define TexCreate_LossyCompressionLowBitrate     ETextureCreateFlags::LossyCompressionLowBitrate
 
 enum EAsyncComputePriority
 {
@@ -1241,6 +1308,18 @@ enum class EAsyncComputeBudget
 	EAll_4,				//Async compute can use the entire GPU.
 };
 
+/**
+* Hint to control how to balance GPU resources between graphics and synchronous compute workloads.
+* On some platforms, compute shaders may run with higher occupancy when they don't need to share resources with graphics.
+* Compute-heavy mode may prevent async compute queue workloads from running concurrently with main queue work.
+*/
+enum class ESyncComputeBudget
+{
+	Default,		// Use default behavior chosen by the current RHI
+	Balanced,		// Balance GPU resources to allow overlapped graphics and compute shader execution
+	ComputeHeavy,	// Give more of the GPU resources to run synchronous compute workloads
+};
+
 enum class ERHIDescriptorHeapType : uint8
 {
 	Standard,
@@ -1318,19 +1397,25 @@ enum class ERHITransitionCreateFlags
 	// so should use a partial flush rather than a fence as this is more optimal.
 	NoSplit = 1 << 1,
 
-	BeginSimpleMode
+	// Indicates that the transition is allowed to happen during a RenderPass
+	AllowDuringRenderPass = 1 << 2,
+
+	// This is an advanced mode that allows issuing a transition using a single pipeline as the previous pipelines in a transition
+	// for a resource that was previously transitioned to ERHIPipeline::All. It assumes that a manual fence was issued to synchronize
+	// the prior async compute work. It also assumes that tracked access for a resource (using SetTrackedAccess) is up to date.
+	AllowDecayPipelines = 1 << 3
 };
+
 ENUM_CLASS_FLAGS(ERHITransitionCreateFlags);
 
-enum class EResourceTransitionFlags
+enum class EResourceTransitionFlags : uint8
 {
 	None                = 0,
 
 	MaintainCompression = 1 << 0, // Specifies that the transition should not decompress the resource, allowing us to read a compressed resource directly in its compressed state.
-	Discard				= 1 << 1, // Specifies that the data in the resource should be discarded during the transition - used for transient resource acquire when the resource will be fully overwritten
-	Clear				= 1 << 2, // Specifies that the data in the resource should be cleared during the transition - used for transient resource acquire when the resource might not be fully overwritten
+	IgnoreAfterState    = 1 << 1, // The transition will be patched for Unknown if needed but the After State will be ignored by the tracker
 
-	Last = Clear,
+	Last = IgnoreAfterState,
 	Mask = (Last << 1) - 1
 };
 ENUM_CLASS_FLAGS(EResourceTransitionFlags);
@@ -1342,9 +1427,10 @@ enum class ERequestedGPUCrash : uint8
 	Type_PageFault = 1 << 1,
 	Type_PlatformBreak = 1 << 2,
 	Type_Assert = 1 << 3,
+	Type_CmdListCorruption = 1 << 4,
 
-	Queue_Direct = 1 << 4,
-	Queue_Compute = 1 << 5,
+	Queue_Direct = 1 << 5,
+	Queue_Compute = 1 << 6,
 };
 ENUM_CLASS_FLAGS(ERequestedGPUCrash);
 
@@ -1440,6 +1526,8 @@ inline EGpuVendorId RHIConvertToGpuVendorId(uint32 VendorId)
 		return EGpuVendorId::NotQueried;
 
 	case EGpuVendorId::Amd:
+	case EGpuVendorId::Kazan:
+	case EGpuVendorId::Codeplay:
 	case EGpuVendorId::Mesa:
 	case EGpuVendorId::ImgTec:
 	case EGpuVendorId::Nvidia:
@@ -1447,20 +1535,40 @@ inline EGpuVendorId RHIConvertToGpuVendorId(uint32 VendorId)
 	case EGpuVendorId::Broadcom:
 	case EGpuVendorId::Qualcomm:
 	case EGpuVendorId::Intel:
+	case EGpuVendorId::Apple:
+	case EGpuVendorId::Vivante:
+	case EGpuVendorId::VeriSilicon:
 	case EGpuVendorId::SamsungAMD:
 	case EGpuVendorId::Microsoft:
 		return (EGpuVendorId)VendorId;
 
+	case EGpuVendorId::Unknown:
 	default:
-		break;
+		return EGpuVendorId::Unknown;
 	}
-
-	return EGpuVendorId::Unknown;
 }
 
 inline bool IsGeometryPipelineShaderFrequency(EShaderFrequency Frequency)
 {
-	return Frequency == SF_Mesh || Frequency == SF_Amplification;
+	switch (Frequency)
+	{
+	case SF_Mesh:
+	case SF_Amplification:
+		return true;
+	case SF_Vertex:
+	case SF_Pixel:
+	case SF_Geometry:
+	case SF_Compute:
+	case SF_RayGen:
+	case SF_RayMiss:
+	case SF_RayHitGroup:
+	case SF_RayCallable:
+	case SF_WorkGraphRoot:
+	case SF_WorkGraphComputeNode:
+	case SF_NumFrequencies:
+	default:
+		return false;
+	}
 }
 
 inline bool IsRayTracingShaderFrequency(EShaderFrequency Frequency)
@@ -1472,6 +1580,15 @@ inline bool IsRayTracingShaderFrequency(EShaderFrequency Frequency)
 	case SF_RayHitGroup:
 	case SF_RayCallable:
 		return true;
+	case SF_Vertex:
+	case SF_Mesh:
+	case SF_Amplification:
+	case SF_Pixel:
+	case SF_Geometry:
+	case SF_Compute:
+	case SF_WorkGraphRoot:
+	case SF_WorkGraphComputeNode:
+	case SF_NumFrequencies:
 	default:
 		return false;
 	}
@@ -1484,6 +1601,17 @@ inline bool IsWorkGraphShaderFrequency(EShaderFrequency Frequency)
 	case SF_WorkGraphRoot:
 	case SF_WorkGraphComputeNode:
 		return true;
+	case SF_Vertex:
+	case SF_Mesh:
+	case SF_Amplification:
+	case SF_Pixel:
+	case SF_Geometry:
+	case SF_Compute:
+	case SF_RayGen:
+	case SF_RayMiss:
+	case SF_RayHitGroup:
+	case SF_RayCallable:
+	case SF_NumFrequencies:
 	default:
 		return false;
 	}

@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using EpicGames.UBA.Impl;
 
 namespace EpicGames.UBA
 {
@@ -58,11 +59,6 @@ namespace EpicGames.UBA
 		public ProcessPriorityClass Priority { get; set; }
 
 		/// <summary>
-		/// Threshold in which to report output stats
-		/// </summary>
-		public uint OutputStatsThresholdMs { get; set; }
-
-		/// <summary>
 		/// If input should be tracked
 		/// </summary>
 		public bool TrackInputs { get; set; }
@@ -76,6 +72,11 @@ namespace EpicGames.UBA
 		/// Arbitary user data to pass along with the process
 		/// </summary>
 		public object? UserData { get; set; }
+
+		/// <summary>
+		/// RootsHandle for process used to convert paths
+		/// </summary>
+		public ulong RootsHandle { get; set; }
 	}
 
 	/// <summary>
@@ -98,51 +99,38 @@ namespace EpicGames.UBA
 	/// <summary>
 	/// Event args for exited event
 	/// </summary>
-	public class ExitedEventArgs : EventArgs
+	/// <param name="process">The process to pull data from</param>
+	public class ExitedEventArgs(IProcess process) : EventArgs
 	{
 		/// <summary>
 		/// Process exit code
 		/// </summary>
-		public int ExitCode { get; init; }
+		public int ExitCode { get; } = process.ExitCode;
 
 		/// <summary>
 		/// The remote host that ran the process, if run remotely
 		/// </summary>
-		public string? ExecutingHost { get; init; }
+		public string? ExecutingHost { get; } = process.ExecutingHost;
 
 		/// <summary>
 		/// Captured output lines
 		/// </summary>
-		public List<string> LogLines { get; init; }
+		public List<string> LogLines { get; } = process.LogLines;
 
 		/// <summary>
 		/// Total time spent for the processor
 		/// </summary>
-		public TimeSpan TotalProcessorTime { get; init; }
+		public TimeSpan TotalProcessorTime { get; } = process.TotalProcessorTime;
 
 		/// <summary>
 		/// Total wall time spent
 		/// </summary>
-		public TimeSpan TotalWallTime { get; init; }
+		public TimeSpan TotalWallTime { get; } = process.TotalWallTime;
 
 		/// <summary>
 		/// Total wall time spent
 		/// </summary>
-		public object? UserData { get; init; }
-
-		/// <summary>
-		/// Constructor
-		/// </summary>
-		/// <param name="process">The process to pull data from</param>
-		public ExitedEventArgs(IProcess process)
-		{
-			ExitCode = process.ExitCode;
-			ExecutingHost = process.ExecutingHost;
-			LogLines = process.LogLines;
-			TotalProcessorTime = process.TotalProcessorTime;
-			TotalWallTime = process.TotalWallTime;
-			UserData = process.UserData;
-		}
+		public object? UserData { get; } = process.UserData;
 	}
 
 	/// <summary>

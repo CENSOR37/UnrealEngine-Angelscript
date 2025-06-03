@@ -17,7 +17,8 @@ namespace UnrealBuildTool.Rules
 					"Projects",
 					"RenderCore",
 					"RHI",
-					"PCG"
+					"PCG",
+					"ModelingOperators"
 				});
 
 			PrivateDependencyModuleNames.AddRange(
@@ -34,6 +35,7 @@ namespace UnrealBuildTool.Rules
 				PrivateDependencyModuleNames.AddRange(
 					new string[]
 					{
+						"AdvancedPreviewScene",
 						"UnrealEd",
 						"PCGEditor"
 					}

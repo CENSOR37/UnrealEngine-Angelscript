@@ -1,14 +1,20 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "TakeMetaData.h"
+
+#include "Editor.h"
+#include "Engine/Engine.h"
+#include "Engine/Level.h"
+#include "ITakeRecorderNamingTokensModule.h"
+#include "NamingTokenData.h"
+#include "NamingTokens/TakeRecorderNamingTokensContext.h"
+#include "NamingTokensEngineSubsystem.h"
 #include "TakePreset.h"
+#include "TakesCoreBlueprintLibrary.h"
+#include "TakesCoreLog.h"
 #include "UObject/AssetRegistryTagsContext.h"
 #include "UObject/Package.h"
-#include "TakesCoreBlueprintLibrary.h"
-#include "ObjectTools.h"
-#include "Engine/Level.h"
-#include "Editor.h"
-#include "MovieSceneToolsProjectSettings.h"
+#include "Utils/NamingTokenUtils.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(TakeMetaData)
 
@@ -27,7 +33,10 @@ UTakeMetaData::UTakeMetaData(const FObjectInitializer& ObjInit)
 	TakeNumber = 1;
 	bIsLocked = false;
 	bFrameRateFromTimecode = true;
-	FrameRate = FApp::GetTimecodeFrameRate();
+	if (FApp::GetCurrentFrameTime())
+	{
+		FrameRate = FApp::GetTimecodeFrameRate();
+	}
 }
 
 UTakeMetaData* UTakeMetaData::GetConfigInstance()
@@ -44,6 +53,57 @@ UTakeMetaData* UTakeMetaData::CreateFromDefaults(UObject* Outer, FName Name)
 	}
 
 	return CastChecked<UTakeMetaData>(StaticDuplicateObject(GetConfigInstance(), Outer, Name, RF_NoFlags));
+}
+
+namespace UE::TakeRecorder::MetaDataHelpers::Private
+{
+	/** A copy of the last metadata. */
+	static TStrongObjectPtr<UTakeMetaData>& GetLastMetaData()
+	{
+		static TStrongObjectPtr<UTakeMetaData> CachedMetaData;
+		return CachedMetaData;
+	}
+
+	/** Weak reference to the current metadata. */
+	static TWeakObjectPtr<UTakeMetaData>& GetCurrentWeakMetaData()
+	{
+		static TWeakObjectPtr<UTakeMetaData> CachedWeakMetaData;
+		return CachedWeakMetaData;
+	}
+
+	/** Updates the cached metadata. */
+	static void UpdateCachedMetaData(UTakeMetaData* NewMetaData)
+	{
+		if (NewMetaData)
+		{
+			GetCurrentWeakMetaData() = NewMetaData;
+			GetLastMetaData().Reset();
+		}
+		else
+		{
+			// We want to copy the metadata object so the original can be cleaned up if the level sequence needs to be removed.
+			UTakeMetaData* MetaDataCopy = GetCurrentWeakMetaData().IsValid() ?
+				DuplicateObject(GetCurrentWeakMetaData().Get(), GetTransientPackage()) : nullptr;
+			GetLastMetaData().Reset(MetaDataCopy);
+		}
+	}
+}
+
+UTakeMetaData* UTakeMetaData::GetMostRecentMetaData()
+{
+	using namespace UE::TakeRecorder::MetaDataHelpers::Private;
+	if (UTakeMetaData* CurrentMetaData = GetCurrentWeakMetaData().Get())
+	{
+		return CurrentMetaData;
+	}
+
+	return GetLastMetaData().Get();
+}
+
+void UTakeMetaData::SetMostRecentMetaData(UTakeMetaData* InMetaData)
+{
+	using namespace UE::TakeRecorder::MetaDataHelpers::Private;
+	UpdateCachedMetaData(InMetaData);
 }
 
 bool UTakeMetaData::Recorded() const
@@ -66,35 +126,49 @@ void UTakeMetaData::Unlock()
 	bIsLocked = false;
 }
 
-FString UTakeMetaData::GenerateAssetPath(const FString& PathFormatString) const
+FString UTakeMetaData::GenerateAssetPath(const FString& PathFormatString, UTakeRecorderNamingTokensContext* InContext) const
 {
-	FDateTime LocaleNow = FDateTime::Now();
-	FDateTime TimestampToUse = Timestamp == FDateTime(0) ? LocaleNow : Timestamp;
+	const FNamingTokenResultData Result = ProcessTokens(FText::FromString(PathFormatString), InContext);
+	return Result.EvaluatedText.ToString();
+}
 
-	FString MapName;
-
-#if WITH_EDITOR
-	if (GIsEditor)
+bool UTakeMetaData::TryGenerateRootAssetPath(const FString& PathFormatString, FString& OutGeneratedAssetPath,
+	FText* OutErrorMessage, UTakeRecorderNamingTokensContext* InContext) const
+{
+	const FString TakeNameToken = TEXT("takeName");
+	if (UE::NamingTokens::Utils::IsTokenInString(TakeNameToken, PathFormatString))
 	{
-		MapName = FPackageName::GetShortFName(GEditor->GetEditorWorldContext().World()->PersistentLevel->GetOutermost()->GetFName()).GetPlainNameString();
+		if (OutErrorMessage)
+		{
+			*OutErrorMessage =
+				FText::Format(NSLOCTEXT("TakeMetaData", "ErrorGenerateRootAssetPath_InvalidToken",
+					"Token '{0}' cannot be present in this asset path {1}."),
+					FText::FromString(TakeNameToken), FText::FromString(PathFormatString));
+		}
+		return false;
 	}
-#endif
 
-	const UMovieSceneToolsProjectSettings* ProjectSettings = GetDefault<UMovieSceneToolsProjectSettings>();
-	const int32 TakeNumDigits = ProjectSettings->TakeNumDigits;
+	OutGeneratedAssetPath = GenerateAssetPath(PathFormatString, InContext);
+	return true;
+}
 
-	TMap<FString, FStringFormatArg> FormatArgs;
-	FormatArgs.Add(TEXT("day"),    FString::Printf(TEXT("%02i"), TimestampToUse.GetDay()));
-	FormatArgs.Add(TEXT("month"),  FString::Printf(TEXT("%02i"), TimestampToUse.GetMonth()));
-	FormatArgs.Add(TEXT("year"),   FString::Printf(TEXT("%04i"), TimestampToUse.GetYear()));
-	FormatArgs.Add(TEXT("hour"),   FString::Printf(TEXT("%02i"), TimestampToUse.GetHour()));
-	FormatArgs.Add(TEXT("minute"), FString::Printf(TEXT("%02i"), TimestampToUse.GetMinute()));
-	FormatArgs.Add(TEXT("second"), FString::Printf(TEXT("%02i"), TimestampToUse.GetSecond()));
-	FormatArgs.Add(TEXT("take"),   FString::Printf(TEXT("%0*d"), TakeNumDigits, TakeNumber));
-	FormatArgs.Add(TEXT("slate"),  *Slate);
-	FormatArgs.Add(TEXT("map"),    *MapName);
+FNamingTokenResultData UTakeMetaData::ProcessTokens(const FText& InText, UTakeRecorderNamingTokensContext* InContext) const
+{
+	if (!ensure(GEngine))
+	{
+		return FNamingTokenResultData();
+	}
 
-	return FString::Format(*PathFormatString, FormatArgs);
+	if (!InContext)
+	{
+		InContext = NewObject<UTakeRecorderNamingTokensContext>();
+	}
+	InContext->TakeMetaData = this;
+
+	FNamingTokenFilterArgs NamingTokenFilters;
+	NamingTokenFilters.AdditionalNamespacesToInclude = { ITakeRecorderNamingTokensModule::GetTakeRecorderNamespace() };
+	return GEngine->GetEngineSubsystem<UNamingTokensEngineSubsystem>()->EvaluateTokenText(InText,
+		NamingTokenFilters, { InContext });
 }
 
 const FString& UTakeMetaData::GetSlate() const
@@ -178,6 +252,7 @@ void UTakeMetaData::SetSlate(FString InSlate, bool bEmitChanged)
 		if (bEmitChanged)
 		{
 			UTakesCoreBlueprintLibrary::OnTakeRecorderSlateChanged(Slate);
+			OnTakeSlateChanged().Broadcast(Slate, this);
 		}
 	}
 }
@@ -191,6 +266,7 @@ void UTakeMetaData::SetTakeNumber(int32 InTakeNumber, bool bEmitChanged)
 		if (bEmitChanged)
 		{
 			UTakesCoreBlueprintLibrary::OnTakeRecorderTakeNumberChanged(TakeNumber);
+			OnTakeNumberChanged().Broadcast(TakeNumber, this);
 		}
 	}
 }
@@ -269,6 +345,17 @@ void UTakeMetaData::SetFrameRateFromTimecode(bool InFromTimecode)
 	}
 }
 
+UTakeMetaData::FOnTakeSlateChanged& UTakeMetaData::OnTakeSlateChanged()
+{
+	static FOnTakeSlateChanged OnSlateChanged;
+	return OnSlateChanged;
+}
+
+UTakeMetaData::FOnTakeNumberChanged& UTakeMetaData::OnTakeNumberChanged()
+{
+	static FOnTakeNumberChanged OnTakeNumberChanged;
+	return OnTakeNumberChanged;
+}
 
 void UTakeMetaData::ExtendAssetRegistryTags(FAssetRegistryTagsContext Context) const
 {

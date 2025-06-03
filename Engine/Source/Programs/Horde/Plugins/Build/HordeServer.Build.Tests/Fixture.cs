@@ -79,7 +79,7 @@ namespace HordeServer.Tests
 
 			GlobalConfig globalConfig = new GlobalConfig();
 			globalConfig.Plugins.AddBuildConfig(buildConfig);
-			globalConfig.PostLoad(serverSettings, pluginCollection.LoadedPlugins, Array.Empty<IDefaultAclModifier>());
+			await globalConfig.PostLoadAsync(serverSettings, pluginCollection.LoadedPlugins, Array.Empty<IDefaultAclModifier>());
 			configService.OverrideConfig(globalConfig);
 
 			StreamId = streamId;
@@ -112,7 +112,7 @@ namespace HordeServer.Tests
 			Job2 = (await jobService.GetJobAsync(Job2.Id))!;
 
 			Agent1Name = "testAgent1";
-			Agent1 = await agentService.CreateAgentAsync(new CreateAgentOptions(new AgentId(Agent1Name), false, ""));
+			Agent1 = await agentService.CreateAgentAsync(new CreateAgentOptions(new AgentId(Agent1Name), AgentMode.Dedicated, false, ""));
 		}
 	}
 

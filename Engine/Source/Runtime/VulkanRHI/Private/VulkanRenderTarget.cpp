@@ -35,13 +35,6 @@ static FAutoConsoleVariableRef CVarVulkanIgnoreCPUReads(
 	ECVF_Default
 	);
 
-TAutoConsoleVariable<int32> GSubmitOcclusionBatchCmdBufferCVar(
-	TEXT("r.Vulkan.SubmitOcclusionBatchCmdBuffer"),
-	1,
-	TEXT("1 to submit the cmd buffer after end occlusion query batch (default)"),
-	ECVF_RenderThreadSafe
-);
-
 static FCriticalSection GStagingMapLock;
 static TMap<FVulkanTexture*, VulkanRHI::FStagingBuffer*> GPendingLockedStagingBuffers;
 
@@ -70,7 +63,7 @@ FVulkanRenderPass* FVulkanCommandListContext::PrepareRenderPassForPSOCreation(co
 FVulkanRenderPass* FVulkanCommandListContext::PrepareRenderPassForPSOCreation(const FVulkanRenderTargetLayout& RTLayout)
 {
 	FVulkanRenderPass* RenderPass = nullptr;
-	RenderPass = Device->GetRenderPassManager().GetOrCreateRenderPass(RTLayout);
+	RenderPass = Device.GetRenderPassManager().GetOrCreateRenderPass(RTLayout);
 	return RenderPass;
 }
 
@@ -163,7 +156,6 @@ void FVulkanDynamicRHI::RHIReadSurfaceData(FRHITexture* TextureRHI, FIntRect Rec
 
 	FVulkanTexture& Surface = *ResourceCast(TextureRHI);
 
-	Device->PrepareForCPURead();
 
 	// Figure out the size of the buffer required to hold the requested pixels
 	const uint32 PixelByteSize = VulkanRHI::GetNumBitsPerPixel(Surface.StorageFormat) / 8;
@@ -176,15 +168,15 @@ void FVulkanDynamicRHI::RHIReadSurfaceData(FRHITexture* TextureRHI, FIntRect Rec
 	const uint32 MipSizeY = FMath::Max(Desc.Extent.Y >> MipLevel, 1);
 	checkf((Rect.Max.X <= (int32)MipSizeX) && (Rect.Max.Y <= (int32)MipSizeY), TEXT("The specified Rect [%dx%d] extends beyond this Mip [%dx%d]."), Rect.Max.X, Rect.Max.Y, MipSizeX, MipSizeY);
 
-	FVulkanCommandListContext& ImmediateContext = Device->GetImmediateContext();
-
+	FRHICommandListImmediate& RHICmdList = FRHICommandListImmediate::Get();
 	VulkanRHI::FStagingBuffer* StagingBuffer = nullptr;
-	FVulkanCmdBuffer* CmdBuffer = nullptr;
 	const bool bCPUReadback = EnumHasAllFlags(Surface.GetDesc().Flags, TexCreate_CPUReadback);
+
 	if (!bCPUReadback) //this function supports reading back arbitrary rendertargets, so if its not a cpu readback surface, we do a copy.
 	{
-		CmdBuffer = ImmediateContext.GetCommandBufferManager()->GetUploadCmdBuffer();
 		StagingBuffer = Device->GetStagingManager().AcquireBuffer(BufferSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+		ensure(StagingBuffer->GetSize() >= BufferSize);
+
 		VkBufferImageCopy CopyRegion;
 		FMemory::Memzero(CopyRegion);
 		// Leave bufferRowLength/bufferImageHeight at 0 for tightly packed
@@ -198,29 +190,20 @@ void FVulkanDynamicRHI::RHIReadSurfaceData(FRHITexture* TextureRHI, FIntRect Rec
 		CopyRegion.imageExtent.height = DestHeight;
 		CopyRegion.imageExtent.depth = 1;
 
-		const VkImageLayout PreviousLayout = FVulkanLayoutManager::SetExpectedLayout(CmdBuffer, Surface, ERHIAccess::CopySrc);
-
-		VulkanRHI::vkCmdCopyImageToBuffer(CmdBuffer->GetHandle(), Surface.Image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, StagingBuffer->GetHandle(), 1, &CopyRegion);
-
-		FVulkanPipelineBarrier AfterBarrier;
-		if ((PreviousLayout != VK_IMAGE_LAYOUT_UNDEFINED) && (PreviousLayout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL))
+		RHICmdList.EnqueueLambda([CopyRegion, StagingBuffer, &Surface](FRHICommandListBase& ExecutingCmdList)
 		{
-			AfterBarrier.AddImageLayoutTransition(Surface.Image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, PreviousLayout, FVulkanPipelineBarrier::MakeSubresourceRange(Surface.GetFullAspectMask()));
-		}
-		else
-		{
-			CmdBuffer->GetLayoutManager().SetFullLayout(Surface, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-		}
-		ensure(StagingBuffer->GetSize() >= BufferSize);
+			FVulkanCommandListContext& Context = FVulkanCommandListContext::Get(ExecutingCmdList);
+			FVulkanCommandBuffer& CommandBuffer = Context.GetCommandBuffer();
+			VulkanRHI::vkCmdCopyImageToBuffer(CommandBuffer.GetHandle(), Surface.Image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, StagingBuffer->GetHandle(), 1, &CopyRegion);
 
-		AfterBarrier.AddMemoryBarrier(VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT);
-		AfterBarrier.Execute(CmdBuffer);
-
-		// Force upload
-		ImmediateContext.GetCommandBufferManager()->SubmitUploadCmdBuffer();
+			FVulkanPipelineBarrier AfterBarrier;
+			AfterBarrier.AddMemoryBarrier(VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT);
+			AfterBarrier.Execute(&CommandBuffer);
+		});
 	}
 
-	Device->WaitUntilIdle();
+	// We need to execute the command list so we can read the data from the map below
+	RHICmdList.SubmitAndBlockUntilGPUIdle();
 
 	uint8* In;
 	uint32 SrcPitch;
@@ -243,10 +226,8 @@ void FVulkanDynamicRHI::RHIReadSurfaceData(FRHITexture* TextureRHI, FIntRect Rec
 
 	if (!bCPUReadback)
 	{
-		Device->GetStagingManager().ReleaseBuffer(CmdBuffer, StagingBuffer);
+		Device->GetStagingManager().ReleaseBuffer(nullptr, StagingBuffer);
 	}
-
-	ImmediateContext.GetCommandBufferManager()->PrepareForNewActiveCommandBuffer();
 }
 
 void FVulkanDynamicRHI::RHIReadSurfaceData(FRHITexture* TextureRHI, FIntRect Rect, TArray<FLinearColor>& OutData, FReadSurfaceDataFlags InFlags)
@@ -266,22 +247,18 @@ void FVulkanDynamicRHI::RHIMapStagingSurface(FRHITexture* TextureRHI, FRHIGPUFen
 
 	if (FenceRHI && !FenceRHI->Poll())
 	{
-		FRHICommandListExecutor::GetImmediateCommandList().ImmediateFlush(EImmediateFlushType::FlushRHIThread);
-		Device->SubmitCommandsAndFlushGPU();
+		FRHICommandListImmediate& RHICmdList = FRHICommandListImmediate::Get();
+		RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThread);
 
 		// SubmitCommandsAndFlushGPU might update fence state if it was tied to a previously submitted command buffer.
 		// Its state will have been updated from Submitted to NeedReset, and would assert in WaitForCmdBuffer (which is not needed in such a case)
-		if (!FenceRHI->Poll())
-		{
-			FVulkanGPUFence* Fence = ResourceCast(FenceRHI);
-			Device->GetImmediateContext().GetCommandBufferManager()->WaitForCmdBuffer(Fence->GetCmdBuffer());
-		}
+		FenceRHI->Wait(RHICmdList, FRHIGPUMask::All());
 	}
 	else
 	{
-		if(GVulkanFlushOnMapStaging)
+		if (GVulkanFlushOnMapStaging)
 		{
-			FRHICommandListExecutor::GetImmediateCommandList().ImmediateFlush(EImmediateFlushType::FlushRHIThread);
+			FRHICommandListImmediate::Get().ImmediateFlush(EImmediateFlushType::FlushRHIThread);
 			Device->WaitUntilIdle();
 		}
 	}
@@ -300,60 +277,46 @@ void FVulkanDynamicRHI::RHIUnmapStagingSurface(FRHITexture* TextureRHI, uint32 G
 
 void FVulkanDynamicRHI::RHIReadSurfaceFloatData(FRHITexture* TextureRHI, FIntRect Rect, TArray<FFloat16Color>& OutData, ECubeFace CubeFace, int32 ArrayIndex, int32 MipIndex)
 {
-	auto DoCopyFloat = [](FVulkanDevice* InDevice, FVulkanCmdBuffer* InCmdBuffer, const FVulkanTexture& Surface, uint32 InMipIndex, uint32 SrcBaseArrayLayer, FIntRect InRect, TArray<FFloat16Color>& OutputData)
+	auto DoCopyFloat = [](FVulkanDevice* InDevice, const FVulkanTexture& VulkanTexture, uint32 InMipIndex, uint32 SrcBaseArrayLayer, FIntRect InRect, TArray<FFloat16Color>& OutputData)
 	{
-		ensure(Surface.StorageFormat == VK_FORMAT_R16G16B16A16_SFLOAT);
+		ensure(VulkanTexture.StorageFormat == VK_FORMAT_R16G16B16A16_SFLOAT);
 
-		const FRHITextureDesc& Desc = Surface.GetDesc();
+		const FRHITextureDesc& Desc = VulkanTexture.GetDesc();
 
 		const uint32 NumPixels = (Desc.Extent.X >> InMipIndex) * (Desc.Extent.Y >> InMipIndex);
 		const uint32 Size = NumPixels * sizeof(FFloat16Color);
 		VulkanRHI::FStagingBuffer* StagingBuffer = InDevice->GetStagingManager().AcquireBuffer(Size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
 
-		FVulkanPipelineBarrier AfterBarrier;
-		if (GIgnoreCPUReads == 0)
-		{
-			VkBufferImageCopy CopyRegion;
-			FMemory::Memzero(CopyRegion);
-			//Region.bufferOffset = 0;
-			CopyRegion.bufferRowLength = FMath::Max(1, Desc.Extent.X >> InMipIndex);
-			CopyRegion.bufferImageHeight = FMath::Max(1, Desc.Extent.Y >> InMipIndex);
-			CopyRegion.imageSubresource.aspectMask = Surface.GetFullAspectMask();
-			CopyRegion.imageSubresource.mipLevel = InMipIndex;
-			CopyRegion.imageSubresource.baseArrayLayer = SrcBaseArrayLayer;
-			CopyRegion.imageSubresource.layerCount = 1;
-			CopyRegion.imageExtent.width = FMath::Max(1, Desc.Extent.X >> InMipIndex);
-			CopyRegion.imageExtent.height = FMath::Max(1, Desc.Extent.Y >> InMipIndex);
-			CopyRegion.imageExtent.depth = 1;
-
-			const VkImageLayout OriginalLayout = FVulkanLayoutManager::SetExpectedLayout(InCmdBuffer, Surface, ERHIAccess::CopySrc);
-
-			VulkanRHI::vkCmdCopyImageToBuffer(InCmdBuffer->GetHandle(), Surface.Image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, StagingBuffer->GetHandle(), 1, &CopyRegion);
-
-			if ((OriginalLayout != VK_IMAGE_LAYOUT_UNDEFINED) && (OriginalLayout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL))
-			{
-				const VkImageSubresourceRange ImageSubresource = FVulkanPipelineBarrier::MakeSubresourceRange(Surface.GetFullAspectMask());
-				AfterBarrier.AddImageLayoutTransition(Surface.Image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, OriginalLayout, ImageSubresource);
-			}
-			else
-			{
-				InCmdBuffer->GetLayoutManager().SetFullLayout(Surface, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-			}
-		}
-		else
-		{
-			VulkanRHI::vkCmdFillBuffer(InCmdBuffer->GetHandle(), StagingBuffer->GetHandle(), 0, Size, (FFloat16(1.0).Encoded << 16) + FFloat16(1.0).Encoded);
-		}
-
 		// the staging buffer size may be bigger then the size due to alignment, etc. but it must not be smaller!
 		ensure(StagingBuffer->GetSize() >= Size);
 
-		AfterBarrier.AddMemoryBarrier(VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT);
-		AfterBarrier.Execute(InCmdBuffer);
+		VkBufferImageCopy CopyRegion;
+		FMemory::Memzero(CopyRegion);
+		//Region.bufferOffset = 0;
+		CopyRegion.bufferRowLength = FMath::Max(1, Desc.Extent.X >> InMipIndex);
+		CopyRegion.bufferImageHeight = FMath::Max(1, Desc.Extent.Y >> InMipIndex);
+		CopyRegion.imageSubresource.aspectMask = VulkanTexture.GetFullAspectMask();
+		CopyRegion.imageSubresource.mipLevel = InMipIndex;
+		CopyRegion.imageSubresource.baseArrayLayer = SrcBaseArrayLayer;
+		CopyRegion.imageSubresource.layerCount = 1;
+		CopyRegion.imageExtent.width = FMath::Max(1, Desc.Extent.X >> InMipIndex);
+		CopyRegion.imageExtent.height = FMath::Max(1, Desc.Extent.Y >> InMipIndex);
+		CopyRegion.imageExtent.depth = 1;
 
-		// Force upload
-		InDevice->GetImmediateContext().GetCommandBufferManager()->SubmitUploadCmdBuffer();
-		InDevice->WaitUntilIdle();
+		FRHICommandListImmediate& RHICmdList = FRHICommandListImmediate::Get();
+		RHICmdList.EnqueueLambda([CopyRegion, StagingBuffer, &VulkanTexture](FRHICommandListBase& ExecutingCmdList)
+		{
+			FVulkanCommandListContext& Context = FVulkanCommandListContext::Get(ExecutingCmdList);
+			FVulkanCommandBuffer& CommandBuffer = Context.GetCommandBuffer();
+			VulkanRHI::vkCmdCopyImageToBuffer(CommandBuffer.GetHandle(), VulkanTexture.Image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, StagingBuffer->GetHandle(), 1, &CopyRegion);
+
+			FVulkanPipelineBarrier AfterBarrier;
+			AfterBarrier.AddMemoryBarrier(VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT);
+			AfterBarrier.Execute(&CommandBuffer);
+		});
+
+		// We need to execute the command list so we can read the data from the map below
+		RHICmdList.SubmitAndBlockUntilGPUIdle();
 
 		StagingBuffer->InvalidateMappedMemory();
 
@@ -362,21 +325,23 @@ void FVulkanDynamicRHI::RHIReadSurfaceFloatData(FRHITexture* TextureRHI, FIntRec
 		OutputData.SetNumUninitialized(OutWidth * OutHeight);
 		uint32 OutIndex = 0;
 		FFloat16Color* Dest = OutputData.GetData();
+		void* MappedPointer = StagingBuffer->GetMappedPointer();
 		for (int32 Row = InRect.Min.Y; Row < InRect.Max.Y; ++Row)
 		{
-			FFloat16Color* Src = (FFloat16Color*)StagingBuffer->GetMappedPointer() + Row * (Desc.Extent.X >> InMipIndex) + InRect.Min.X;
+			FFloat16Color* Src = (FFloat16Color*)MappedPointer + Row * (Desc.Extent.X >> InMipIndex) + InRect.Min.X;
 			for (int32 Col = InRect.Min.X; Col < InRect.Max.X; ++Col)
 			{
 				OutputData[OutIndex++] = *Src++;
 			}
 		}
-		InDevice->GetStagingManager().ReleaseBuffer(InCmdBuffer, StagingBuffer);
+
+		InDevice->GetStagingManager().ReleaseBuffer(nullptr, StagingBuffer);
 	};
 
 	FVulkanTexture& Surface = *ResourceCast(TextureRHI);
 	const FRHITextureDesc& Desc = Surface.GetDesc();
 
-	if (GIgnoreCPUReads == 1)
+	if (GIgnoreCPUReads)
 	{
 		// Debug: Fill with CPU
 		uint32 NumPixels = 0;
@@ -402,26 +367,22 @@ void FVulkanDynamicRHI::RHIReadSurfaceFloatData(FRHITexture* TextureRHI, FIntRec
 	}
 	else
 	{
-		Device->PrepareForCPURead();
-
-		FVulkanCmdBuffer* CmdBuffer = Device->GetImmediateContext().GetCommandBufferManager()->GetUploadCmdBuffer();
 		switch (TextureRHI->GetDesc().Dimension)
 		{
 			case ETextureDimension::TextureCubeArray:
 			case ETextureDimension::TextureCube:
-				DoCopyFloat(Device, CmdBuffer, Surface, MipIndex, CubeFace + 6 * ArrayIndex, Rect, OutData);
+				DoCopyFloat(Device, Surface, MipIndex, CubeFace + 6 * ArrayIndex, Rect, OutData);
 				break;
 
 			case ETextureDimension::Texture2DArray:
 			case ETextureDimension::Texture2D:
-				DoCopyFloat(Device, CmdBuffer, Surface, MipIndex, ArrayIndex, Rect, OutData);
+				DoCopyFloat(Device, Surface, MipIndex, ArrayIndex, Rect, OutData);
 				break;
 
 			default:
 				checkNoEntry();
 				break;
 		}
-		Device->GetImmediateContext().GetCommandBufferManager()->PrepareForNewActiveCommandBuffer();
 	}
 }
 
@@ -439,67 +400,49 @@ void FVulkanDynamicRHI::RHIRead3DSurfaceFloatData(FRHITexture* TextureRHI, FIntR
 	// Allocate the output buffer.
 	OutData.SetNumUninitialized(Size);
 
-	if (GIgnoreCPUReads == 1)
+	if (GIgnoreCPUReads)
 	{
 		// Debug: Fill with CPU
 		FMemory::Memzero(OutData.GetData(), Size * sizeof(FFloat16Color));
 		return;
 	}
 
-	Device->PrepareForCPURead();
-	FVulkanCmdBuffer* CmdBuffer = Device->GetImmediateContext().GetCommandBufferManager()->GetUploadCmdBuffer();
-
 	ensure(Surface.StorageFormat == VK_FORMAT_R16G16B16A16_SFLOAT);
 
 	VulkanRHI::FStagingBuffer* StagingBuffer = Device->GetStagingManager().AcquireBuffer(Size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
-
-	FVulkanPipelineBarrier AfterBarrier;
-	if (GIgnoreCPUReads == 0)
-	{
-		VkBufferImageCopy CopyRegion;
-		FMemory::Memzero(CopyRegion);
-		//Region.bufferOffset = 0;
-		CopyRegion.bufferRowLength = Desc.Extent.X;
-		CopyRegion.bufferImageHeight = Desc.Extent.Y;
-		CopyRegion.imageSubresource.aspectMask = Surface.GetFullAspectMask();
-		//CopyRegion.imageSubresource.mipLevel = 0;
-		//CopyRegion.imageSubresource.baseArrayLayer = 0;
-		CopyRegion.imageSubresource.layerCount = 1;
-		CopyRegion.imageOffset.x = InRect.Min.X;
-		CopyRegion.imageOffset.y = InRect.Min.Y;
-		CopyRegion.imageOffset.z = ZMinMax.X;
-		CopyRegion.imageExtent.width = SizeX;
-		CopyRegion.imageExtent.height = SizeY;
-		CopyRegion.imageExtent.depth = SizeZ;
-
-		//#todo-rco: Multithreaded!
-		const VkImageLayout OriginalLayout = FVulkanLayoutManager::SetExpectedLayout(CmdBuffer, Surface, ERHIAccess::CopySrc);
-
-		VulkanRHI::vkCmdCopyImageToBuffer(CmdBuffer->GetHandle(), Surface.Image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, StagingBuffer->GetHandle(), 1, &CopyRegion);
-
-		if ((OriginalLayout != VK_IMAGE_LAYOUT_UNDEFINED) && (OriginalLayout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL))
-		{
-			AfterBarrier.AddImageLayoutTransition(Surface.Image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, OriginalLayout, FVulkanPipelineBarrier::MakeSubresourceRange(Surface.GetFullAspectMask()));
-		}
-		else
-		{
-			CmdBuffer->GetLayoutManager().SetFullLayout(Surface, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-		}
-	}
-	else
-	{
-		VulkanRHI::vkCmdFillBuffer(CmdBuffer->GetHandle(), StagingBuffer->GetHandle(), 0, Size, (FFloat16(1.0).Encoded << 16) + FFloat16(1.0).Encoded);
-	}
-
 	// the staging buffer size may be bigger then the size due to alignment, etc. but it must not be smaller!
 	ensure(StagingBuffer->GetSize() >= Size);
 
-	AfterBarrier.AddMemoryBarrier(VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT);
-	AfterBarrier.Execute(CmdBuffer);
+	VkBufferImageCopy CopyRegion;
+	FMemory::Memzero(CopyRegion);
+	//Region.bufferOffset = 0;
+	CopyRegion.bufferRowLength = Desc.Extent.X;
+	CopyRegion.bufferImageHeight = Desc.Extent.Y;
+	CopyRegion.imageSubresource.aspectMask = Surface.GetFullAspectMask();
+	//CopyRegion.imageSubresource.mipLevel = 0;
+	//CopyRegion.imageSubresource.baseArrayLayer = 0;
+	CopyRegion.imageSubresource.layerCount = 1;
+	CopyRegion.imageOffset.x = InRect.Min.X;
+	CopyRegion.imageOffset.y = InRect.Min.Y;
+	CopyRegion.imageOffset.z = ZMinMax.X;
+	CopyRegion.imageExtent.width = SizeX;
+	CopyRegion.imageExtent.height = SizeY;
+	CopyRegion.imageExtent.depth = SizeZ;
 
-	// Force upload
-	Device->GetImmediateContext().GetCommandBufferManager()->SubmitUploadCmdBuffer();
-	Device->WaitUntilIdle();
+	FRHICommandListImmediate& RHICmdList = FRHICommandListImmediate::Get();
+	RHICmdList.EnqueueLambda([CopyRegion, StagingBuffer, &Surface](FRHICommandListBase& ExecutingCmdList)
+	{
+		FVulkanCommandListContext& Context = FVulkanCommandListContext::Get(ExecutingCmdList);
+		FVulkanCommandBuffer& CommandBuffer = Context.GetCommandBuffer();
+		VulkanRHI::vkCmdCopyImageToBuffer(CommandBuffer.GetHandle(), Surface.Image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, StagingBuffer->GetHandle(), 1, &CopyRegion);
+
+		FVulkanPipelineBarrier AfterBarrier;
+		AfterBarrier.AddMemoryBarrier(VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT);
+		AfterBarrier.Execute(&CommandBuffer);
+	});
+
+	// We need to execute the command list so we can read the data from the map below
+	RHICmdList.SubmitAndBlockUntilGPUIdle();
 
 	StagingBuffer->InvalidateMappedMemory();
 
@@ -518,13 +461,12 @@ void FVulkanDynamicRHI::RHIRead3DSurfaceFloatData(FRHITexture* TextureRHI, FIntR
 	FFloat16Color* End = OutData.GetData() + OutData.Num();
 	checkf(Dest <= End, TEXT("Memory overwrite! Calculated total size %d: SizeX %d SizeY %d SizeZ %d; InRect(%d, %d, %d, %d) InZ(%d, %d)"),
 		Size, SizeX, SizeY, SizeZ, InRect.Min.X, InRect.Min.Y, InRect.Max.X, InRect.Max.Y, ZMinMax.X, ZMinMax.Y);
-	Device->GetStagingManager().ReleaseBuffer(CmdBuffer, StagingBuffer);
-	Device->GetImmediateContext().GetCommandBufferManager()->PrepareForNewActiveCommandBuffer();
+	Device->GetStagingManager().ReleaseBuffer(nullptr, StagingBuffer);
 }
 
 VkFormat FVulkanCommandListContext::GetSwapchainImageFormat() const
 {
-	TArray<FVulkanViewport*>& viewports = RHI->GetViewports();
+	TArray<FVulkanViewport*>& viewports = FVulkanDynamicRHI::Get().GetViewports();
 	if (viewports.Num() == 0)
 	{
 		return VK_FORMAT_UNDEFINED;
@@ -535,7 +477,7 @@ VkFormat FVulkanCommandListContext::GetSwapchainImageFormat() const
 
 FVulkanSwapChain* FVulkanCommandListContext::GetSwapChain() const
 {
-	TArray<FVulkanViewport*>& viewports = RHI->GetViewports();
+	TArray<FVulkanViewport*>& viewports = FVulkanDynamicRHI::Get().GetViewports();
 	uint32 numViewports = viewports.Num();
 
 	if (viewports.Num() == 0)
@@ -548,7 +490,7 @@ FVulkanSwapChain* FVulkanCommandListContext::GetSwapChain() const
 
 bool FVulkanCommandListContext::IsSwapchainImage(FRHITexture* InTexture) const
 {
-	TArray<FVulkanViewport*>& Viewports = RHI->GetViewports();
+	TArray<FVulkanViewport*>& Viewports = FVulkanDynamicRHI::Get().GetViewports();
 	uint32 NumViewports = Viewports.Num();
 
 	for (uint32 i = 0; i < NumViewports; i++)
@@ -569,25 +511,14 @@ bool FVulkanCommandListContext::IsSwapchainImage(FRHITexture* InTexture) const
 
 void FVulkanCommandListContext::RHIBeginRenderPass(const FRHIRenderPassInfo& InInfo, const TCHAR* InName)
 {
-	FVulkanCmdBuffer* CmdBuffer = CommandBufferManager->GetActiveCmdBuffer();
-
-	if (GVulkanSubmitAfterEveryEndRenderPass)
-	{
-		CommandBufferManager->SubmitActiveCmdBuffer();
-		CommandBufferManager->PrepareForNewActiveCommandBuffer();
-		CmdBuffer = CommandBufferManager->GetActiveCmdBuffer();
-	}
-	else if (SafePointSubmit())
-	{
-		CmdBuffer = CommandBufferManager->GetActiveCmdBuffer();
-	}
-
 	RenderPassInfo = InInfo;
 
 	if (InInfo.NumOcclusionQueries > 0)
 	{
-		BeginOcclusionQueryBatch(CmdBuffer, InInfo.NumOcclusionQueries);
+		BeginOcclusionQueryBatch(InInfo.NumOcclusionQueries);
 	}
+
+	const bool bNeedsAllPlanes = Device.NeedsAllPlanes();
 
 	FRHITexture* DSTexture = InInfo.DepthStencilRenderTarget.DepthStencilTarget;
 	VkImageLayout CurrentDepthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -597,84 +528,53 @@ void FVulkanCommandListContext::RHIBeginRenderPass(const FRHIRenderPassInfo& InI
 		FVulkanTexture& VulkanTexture = *ResourceCast(DSTexture);
 		const VkImageAspectFlags AspectFlags = VulkanTexture.GetFullAspectMask();
 
-		if (GetDevice()->SupportsParallelRendering())
+		const FExclusiveDepthStencil ExclusiveDepthStencil = InInfo.DepthStencilRenderTarget.ExclusiveDepthStencil;
+		if (VKHasAnyFlags(AspectFlags, VK_IMAGE_ASPECT_DEPTH_BIT))
 		{
-			const FExclusiveDepthStencil ExclusiveDepthStencil = InInfo.DepthStencilRenderTarget.ExclusiveDepthStencil;
-			if (VKHasAnyFlags(AspectFlags, VK_IMAGE_ASPECT_DEPTH_BIT))
+			if (ExclusiveDepthStencil.IsDepthWrite())
 			{
-				if (ExclusiveDepthStencil.IsDepthWrite())
-				{
-					CurrentDepthLayout = VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL;
-				}
-				else
-				{
-					// todo-jn: temporarily use tracking illegally because sometimes depth is left in ATTACHMENT_OPTIMAL for Read passes
-					CurrentDepthLayout = CmdBuffer->GetLayoutManager().GetDepthStencilHint(VulkanTexture, VK_IMAGE_ASPECT_DEPTH_BIT);
-					if (CurrentDepthLayout == VK_IMAGE_LAYOUT_UNDEFINED)
-					{
-						CurrentDepthLayout = GetQueue()->GetLayoutManager().GetDepthStencilHint(VulkanTexture, VK_IMAGE_ASPECT_DEPTH_BIT);
-						if (CurrentDepthLayout == VK_IMAGE_LAYOUT_UNDEFINED)
-						{
-							if (ExclusiveDepthStencil.IsDepthRead())
-							{
-								CurrentDepthLayout = VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL;
-							}
-							else
-							{
-								UE_LOG(LogVulkanRHI, Warning, TEXT("Render pass [%s] used an unknown depth state!"), InName ? InName : TEXT("unknown"));
-							}
-						}
-					}
-				}
+				CurrentDepthLayout = VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL;
 			}
-
-			if (VKHasAnyFlags(AspectFlags, VK_IMAGE_ASPECT_STENCIL_BIT))
+			else if (ExclusiveDepthStencil.IsDepthRead())
 			{
-				if (ExclusiveDepthStencil.IsStencilWrite())
-				{
-					CurrentStencilLayout = VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL;
-				}
-				else if (ExclusiveDepthStencil.IsStencilRead())
-				{
-					CurrentStencilLayout = VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL;
-				}
-				else
-				{
-					// todo-jn: temporarily use tracking illegally because stencil is no-op so we can't know expected layout
-					CurrentStencilLayout = CmdBuffer->GetLayoutManager().GetDepthStencilHint(VulkanTexture, VK_IMAGE_ASPECT_STENCIL_BIT);
-					if (CurrentStencilLayout == VK_IMAGE_LAYOUT_UNDEFINED)
-					{
-						CurrentStencilLayout = GetQueue()->GetLayoutManager().GetDepthStencilHint(VulkanTexture, VK_IMAGE_ASPECT_STENCIL_BIT);
-						// If the layout is still UNDEFINED, FVulkanRenderTargetLayout will force it into a known state
-					}
-				}
+				CurrentDepthLayout = VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL;
+			}
+			else if (bNeedsAllPlanes)
+			{
+				CurrentDepthLayout = FVulkanPipelineBarrier::GetDepthOrStencilLayout(VulkanTexture.AllPlanesTrackedAccess[0]);
 			}
 		}
-		else
+
+		if (VKHasAnyFlags(AspectFlags, VK_IMAGE_ASPECT_STENCIL_BIT))
 		{
-			const FVulkanImageLayout* FullLayout = CmdBuffer->GetLayoutManager().GetFullLayout(VulkanTexture);
-			check(FullLayout);
-			if (VKHasAnyFlags(AspectFlags, VK_IMAGE_ASPECT_DEPTH_BIT))
+			if (ExclusiveDepthStencil.IsStencilWrite())
 			{
-				CurrentDepthLayout = FullLayout->GetSubresLayout(0, 0, VK_IMAGE_ASPECT_DEPTH_BIT);
+				CurrentStencilLayout = VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL;
 			}
-			if (VKHasAnyFlags(AspectFlags, VK_IMAGE_ASPECT_STENCIL_BIT))
+			else if (ExclusiveDepthStencil.IsStencilRead())
 			{
-				CurrentStencilLayout = FullLayout->GetSubresLayout(0, 0, VK_IMAGE_ASPECT_STENCIL_BIT);
+				CurrentStencilLayout = VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL;
+			}
+			else if (bNeedsAllPlanes)
+			{
+				CurrentStencilLayout = FVulkanPipelineBarrier::GetDepthOrStencilLayout(VulkanTexture.AllPlanesTrackedAccess[1]);
 			}
 		}
 	}
 
-	FVulkanRenderTargetLayout RTLayout(*Device, InInfo, CurrentDepthLayout, CurrentStencilLayout);
+	FVulkanRenderTargetLayout RTLayout(Device, InInfo, CurrentDepthLayout, CurrentStencilLayout);
 	check(RTLayout.GetExtent2D().width != 0 && RTLayout.GetExtent2D().height != 0);
 
-	FVulkanRenderPass* RenderPass = Device->GetRenderPassManager().GetOrCreateRenderPass(RTLayout);
+	FVulkanRenderPass* RenderPass = Device.GetRenderPassManager().GetOrCreateRenderPass(RTLayout);
 	FRHISetRenderTargetsInfo RTInfo;
 	InInfo.ConvertToRenderTargetsInfo(RTInfo);
 
-	FVulkanFramebuffer* Framebuffer = Device->GetRenderPassManager().GetOrCreateFramebuffer(RTInfo, RTLayout, RenderPass);
+	FVulkanFramebuffer* Framebuffer = Device.GetRenderPassManager().GetOrCreateFramebuffer(RTInfo, RTLayout, RenderPass);
 	checkf(RenderPass != nullptr && Framebuffer != nullptr, TEXT("RenderPass not started! Bad combination of values? Depth %p #Color %d Color0 %p"), (void*)InInfo.DepthStencilRenderTarget.DepthStencilTarget, InInfo.GetNumColorRenderTargets(), (void*)InInfo.ColorRenderTargets[0].RenderTarget);
-	Device->GetRenderPassManager().BeginRenderPass(*this, *Device, CmdBuffer, InInfo, RTLayout, RenderPass, Framebuffer);
+
+	const bool bIsParallelRenderPass = (CurrentParallelRenderPassInfo != nullptr);
+	FVulkanBeginRenderPassInfo BeginRenderPassInfo{*RenderPass, *Framebuffer, bIsParallelRenderPass};
+	Device.GetRenderPassManager().BeginRenderPass(*this, InInfo, RTLayout, BeginRenderPassInfo);
 
 	check(!CurrentRenderPass);
 	CurrentRenderPass = RenderPass;
@@ -683,33 +583,25 @@ void FVulkanCommandListContext::RHIBeginRenderPass(const FRHIRenderPassInfo& InI
 
 void FVulkanCommandListContext::RHIEndRenderPass()
 {
-	const bool bHasOcclusionQueries = (RenderPassInfo.NumOcclusionQueries > 0);
-	FVulkanCmdBuffer* CmdBuffer = CommandBufferManager->GetActiveCmdBuffer();
+	Device.GetRenderPassManager().EndRenderPass(*this);
 
+	const bool bHasOcclusionQueries = (RenderPassInfo.NumOcclusionQueries > 0);
 	if (bHasOcclusionQueries)
 	{
-		EndOcclusionQueryBatch(CmdBuffer);
+		// Force the syncs points to be signaled right after the render pass containing the queries
+		FlushPendingSyncPoints();
 	}
-	
-	Device->GetRenderPassManager().EndRenderPass(CmdBuffer);
 
 	check(CurrentRenderPass);
 	CurrentRenderPass = nullptr;
-
-	// Sync point for passes with occlusion queries
-	if (bHasOcclusionQueries && GSubmitOcclusionBatchCmdBufferCVar.GetValueOnAnyThread())
-	{
-		RequestSubmitCurrentCommands();
-		SafePointSubmit();
-	}
 }
 
 void FVulkanCommandListContext::RHINextSubpass()
 {
 	check(CurrentRenderPass);
-	FVulkanCmdBuffer* CmdBuffer = CommandBufferManager->GetActiveCmdBuffer();
-	VkCommandBuffer Cmd = CmdBuffer->GetHandle();
-	VulkanRHI::vkCmdNextSubpass(Cmd, VK_SUBPASS_CONTENTS_INLINE);
+	FVulkanCommandBuffer& CommandBuffer = GetCommandBuffer();
+	VkCommandBuffer CommandBufferHandle = CommandBuffer.GetHandle();
+	VulkanRHI::vkCmdNextSubpass(CommandBufferHandle, VK_SUBPASS_CONTENTS_INLINE);
 }
 
 // Need a separate struct so we can memzero/remove dependencies on reference counts
@@ -1105,13 +997,13 @@ FVulkanRenderTargetLayout::FVulkanRenderTargetLayout(FVulkanDevice& InDevice, co
 			ensure(CurrDesc.stencilStoreOp == VK_ATTACHMENT_STORE_OP_DONT_CARE);
 		}
 
-		FExclusiveDepthStencil ExclusiveDepthStencil = RPInfo.DepthStencilRenderTarget.ExclusiveDepthStencil;
-		if (FVulkanPlatform::RequiresDepthWriteOnStencilClear() &&
-			RPInfo.DepthStencilRenderTarget.Action == EDepthStencilTargetActions::LoadDepthClearStencil_StoreDepthStencil)
+		if (FVulkanPlatform::RequiresDepthStencilFullWrite() &&
+			Texture->GetFullAspectMask() == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) &&
+			(CurrDesc.storeOp == VK_ATTACHMENT_STORE_OP_STORE || CurrDesc.stencilStoreOp == VK_ATTACHMENT_STORE_OP_STORE))
 		{
-			ExclusiveDepthStencil = FExclusiveDepthStencil::DepthWrite_StencilWrite;
-			CurrentDepthLayout = VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL;
-			CurrentStencilLayout = VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL;
+			// Workaround for old mali drivers: writing not all of the image aspects to compressed render-target could cause gpu-hang
+			CurrDesc.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+			CurrDesc.stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
 		}
 
 		// If the initial != final we need to change the FullHashInfo and use FinalLayout
@@ -1384,7 +1276,7 @@ FVulkanRenderTargetLayout::FVulkanRenderTargetLayout(const FGraphicsPipelineStat
 		bHasDepthStencil = true;
 	}
 
-	if (Initializer.bHasFragmentDensityAttachment && Initializer.bAllowVariableRateShading)
+	if (Initializer.bHasFragmentDensityAttachment)
 	{
 		VkAttachmentDescription& CurrDesc = Desc[NumAttachmentDescriptions];
 		FMemory::Memzero(CurrDesc);

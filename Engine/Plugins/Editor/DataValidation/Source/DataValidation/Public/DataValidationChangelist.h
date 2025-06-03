@@ -30,7 +30,7 @@ public:
 	/** Initializes from an already-queried changelist state */
 	void Initialize(FSourceControlChangelistStateRef InChangelistState);
 
-	static void GatherDependencies(const FName& InPackageName, TSet<FName>& OutDependencies);
+	static void GatherDependencies(const FName& InPackageName, TSet<TPair<FName, FName>>& OutDependencies);
 	static FString GetPrettyPackageName(const FName& InPackageName);
 
 	/** Changelist to validate - may be null if this was constructed from a list of files */
@@ -46,9 +46,3 @@ public:
 	
 	FText Description;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "EditorSubsystem.h"
-#include "Engine/EngineTypes.h"
-#include "UObject/Interface.h"
-#endif

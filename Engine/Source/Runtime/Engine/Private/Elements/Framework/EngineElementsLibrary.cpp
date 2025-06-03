@@ -382,7 +382,7 @@ void UEngineElementsLibrary::DestroyActorElement(const AActor* InActor, TTypedEl
 void UEngineElementsLibrary::RegisterActorElement(const AActor* InActor)
 {
 	using namespace UE::Editor::DataStorage;
-	IEditorDataStorageCompatibilityProvider* Storage = GetMutableDataStorageFeature<IEditorDataStorageCompatibilityProvider>(CompatibilityFeatureName);
+	ICompatibilityProvider* Storage = GetMutableDataStorageFeature<ICompatibilityProvider>(CompatibilityFeatureName);
 	if (Storage)
 	{
 		Storage->AddCompatibleObject(const_cast<AActor*>(InActor));
@@ -392,7 +392,7 @@ void UEngineElementsLibrary::RegisterActorElement(const AActor* InActor)
 void UEngineElementsLibrary::UnregisterActorElement(const AActor* InActor)
 {
 	using namespace UE::Editor::DataStorage;
-	if (IEditorDataStorageCompatibilityProvider* Storage = GetMutableDataStorageFeature<IEditorDataStorageCompatibilityProvider>(CompatibilityFeatureName))
+	if (ICompatibilityProvider* Storage = GetMutableDataStorageFeature<ICompatibilityProvider>(CompatibilityFeatureName))
 	{
 		Storage->RemoveCompatibleObject(const_cast<AActor*>(InActor));
 	}
@@ -401,7 +401,10 @@ void UEngineElementsLibrary::UnregisterActorElement(const AActor* InActor)
 #if WITH_EDITOR
 void UEngineElementsLibrary::CreateEditorActorElement(const AActor* Actor)
 {
-	EngineElementsLibraryUtil::CreateEditorTypedElement<AActor, FActorElementData>(Actor, GActorElementOwnerStore, &UEngineElementsLibrary::CreateActorElement);
+	if (Actor->GetLevel())
+	{
+		EngineElementsLibraryUtil::CreateEditorTypedElement<AActor, FActorElementData>(Actor, GActorElementOwnerStore, &UEngineElementsLibrary::CreateActorElement);
+	}
 }
 
 void UEngineElementsLibrary::DestroyEditorActorElement(const AActor* Actor)

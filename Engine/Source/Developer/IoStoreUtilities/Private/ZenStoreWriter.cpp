@@ -10,6 +10,7 @@
 #include "Containers/Queue.h"
 #include "GenericPlatform/GenericPlatformFile.h"
 #include "HAL/FileManager.h"
+#include "HAL/IConsoleManager.h"
 #include "HAL/PlatformFileManager.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "IO/IoDispatcher.h"
@@ -30,6 +31,7 @@
 #include "Serialization/JsonWriter.h"
 #include "Serialization/LargeMemoryWriter.h" 
 #include "SocketSubsystem.h"
+#include "UObject/ICookInfo.h"
 #include "UObject/SavePackage.h"
 #include "ZenCookArtifactReader.h"
 #include "ZenFileSystemManifest.h"
@@ -38,6 +40,49 @@
 DEFINE_LOG_CATEGORY_STATIC(LogZenStoreWriter, Log, All);
 
 using namespace UE;
+
+static FString GZenStoreWriterProjectIdOverride;
+static FAutoConsoleVariableRef CVar_ZenStoreWriterProjectIdOverride(
+	TEXT("ZenStoreWriter.ProjectIdOverride"),
+	GZenStoreWriterProjectIdOverride,
+	TEXT("Overrides the project ID otherwise taken from FApp/-DLCNAME. Format; '[<ParentId>/]ProjectId'")
+);
+
+static void GetZenStoreProjectId(FString& ProjectId, FString& ParentId)
+{
+	ParentId.Reset();
+
+	if (GZenStoreWriterProjectIdOverride.IsEmpty())
+	{
+		FString DLCName;
+		FParse::Value(FCommandLine::Get(), TEXT("DLCNAME="), DLCName);
+		DLCName.ToLowerInline();
+
+		ProjectId = FApp::GetZenStoreProjectId(DLCName);
+		if (!DLCName.IsEmpty())
+		{
+			ParentId = FApp::GetZenStoreProjectId();
+		}
+
+		return;
+	}
+
+	FStringView Override = GZenStoreWriterProjectIdOverride;
+
+	int32 SlashIndex;
+	if (!Override.FindChar('/', SlashIndex))
+	{
+		ProjectId = Override;
+		return;
+	}
+
+	ProjectId = Override.Left(SlashIndex);
+	check(!ProjectId.IsEmpty());
+
+	Override = Override.Mid(SlashIndex + 1);
+	check(!Override.IsEmpty());
+	ParentId = Override;
+}
 
 // Note that this is destructive - we yank out the buffer memory from the 
 // IoBuffer into the FSharedBuffer
@@ -153,7 +198,7 @@ void FZenStoreWriter::StaticInit()
 		return;
 	}
 
-	ReservedOplogKeys.Append({ UTF8TEXT("files"), UTF8TEXT("key"), UTF8TEXT("package"), UTF8TEXT("packagestoreentry") });
+	ReservedOplogKeys.Append({ UTF8TEXT("files"), UTF8TEXT("key"), UTF8TEXT("packagedata"), UTF8TEXT("bulkdata"), UTF8TEXT("packagestoreentry") });
 	Algo::Sort(ReservedOplogKeys, [](const UTF8CHAR* A, const UTF8CHAR* B)
 		{
 			return FUtf8StringView(A).Compare(FUtf8StringView(B), ESearchCase::IgnoreCase) < 0;
@@ -164,7 +209,7 @@ FZenStoreWriter::FZenStoreWriter(
 	const FString& InOutputPath, 
 	const FString& InMetadataDirectoryPath, 
 	const ITargetPlatform* InTargetPlatform,
-	TSharedRef<FZenCookArtifactReader> InCookArtifactReader
+	TSharedRef<ICookArtifactReader> InCookArtifactReader
 )
 	: CookArtifactReader(InCookArtifactReader)
 	, TargetPlatform(*InTargetPlatform)
@@ -178,16 +223,9 @@ FZenStoreWriter::FZenStoreWriter(
 {
 	StaticInit();
 
-	FString DLCName;
-	FParse::Value(FCommandLine::Get(), TEXT("DLCNAME="), DLCName);
-	DLCName.ToLowerInline();
-	ProjectId = FApp::GetZenStoreProjectId(DLCName);
 	FString ParentProjectId;
-	if (!DLCName.IsEmpty())
-	{
-		ParentProjectId = FApp::GetZenStoreProjectId();
-	}
-	
+	GetZenStoreProjectId(ProjectId, ParentProjectId);
+
 	if (FParse::Value(FCommandLine::Get(), TEXT("-ZenStorePlatform="), OplogId) == false)
 	{
 		OplogId = InTargetPlatform->PlatformName();
@@ -390,7 +428,7 @@ void FZenStoreWriter::WriteAdditionalFile(const FAdditionalFileInfo& Info, const
 		return FCompressedBuffer::Compress(FSharedBuffer::MakeView(FileData.GetView()), Compressor, CompressionLevel);
 	});
 
-	const FZenFileSystemManifest::FManifestEntry& ManifestEntry = ZenFileSystemManifest->CreateManifestEntry(Info.Filename);
+	const FZenFileSystemManifestEntry& ManifestEntry = ZenFileSystemManifest->CreateManifestEntry(Info.Filename);
 	FileEntry.Info					= Info;
 	FileEntry.Info.ChunkId			= ManifestEntry.FileChunkId;
 	FileEntry.ZenManifestServerPath = ManifestEntry.ServerPath;
@@ -432,6 +470,9 @@ void FZenStoreWriter::Initialize(const FCookInfo& Info)
 		bool CleanBuild = Info.bFullBuild && !Info.bWorkerOnSharedSandbox;
 		if (CleanBuild)
 		{
+			bool bOplogDeleted = HttpClient->TryDeleteOplog(ProjectId, OplogId);
+			UE_CLOG(!bOplogDeleted, LogZenStoreWriter, Fatal, TEXT("Failed to delete oplog on the ZenServer"));
+
 			UE_LOG(LogZenStoreWriter, Display, TEXT("Deleting %s..."), *OutputPath);
 			const bool bRequireExists = false;
 			const bool bTree = true;
@@ -441,7 +482,7 @@ void FZenStoreWriter::Initialize(const FCookInfo& Info)
 		FString OplogLifetimeMarkerPath = OutputPath / TEXT("ue.projectstore");
 		TUniquePtr<FArchive> OplogMarker(IFileManager::Get().CreateFileWriter(*OplogLifetimeMarkerPath));
 
-		bool bOplogEstablished = HttpClient->TryCreateOplog(ProjectId, OplogId, OplogLifetimeMarkerPath, CleanBuild);
+		bool bOplogEstablished = HttpClient->TryCreateOplog(ProjectId, OplogId, OplogLifetimeMarkerPath);
 
 		if (bOplogEstablished && OplogMarker)
 		{
@@ -467,6 +508,39 @@ void FZenStoreWriter::Initialize(const FCookInfo& Info)
 						{
 							Writer->WriteValue(Address->ToString(false));
 						}
+						FString MachineHostName;
+						if (SocketSubsystem->GetHostName(MachineHostName))
+						{
+							// Try to acquire FQDN
+							FAddressInfoResult GAIRequest = SocketSubsystem->GetAddressInfo(*MachineHostName, nullptr, EAddressInfoFlags::AllResultsWithMapping | EAddressInfoFlags::OnlyUsableAddresses | EAddressInfoFlags::AllResults | EAddressInfoFlags::FQDomainName, NAME_None);
+							if (GAIRequest.ReturnCode == SE_NO_ERROR && !GAIRequest.CanonicalNameResult.IsEmpty())
+							{
+								MachineHostName = GAIRequest.CanonicalNameResult;
+							}
+
+							Writer->WriteValue(TEXT("hostname://") + MachineHostName);
+						}
+#if PLATFORM_MAC
+						// Store the Bonjour hostname when on a mac so that the client can attempt to connect via USB.
+						// This is done since the "Link Local" IP of the USB connection changes everytime
+						// the cable is plugged in, so there is no stable IP to save.
+						bool bAppleTarget = TargetPlatformFName == TEXT("IOS") || TargetPlatformFName == TEXT("TVOS");
+						if (bAppleTarget)
+						{
+							FString MacBonjourName = FPlatformMisc::GetBonjourName();
+							
+							// If there is no Bonjour name, fallback to the mac's hostname
+							if (MacBonjourName.IsEmpty())
+							{
+								MacBonjourName = FPlatformProcess::ComputerName();
+							}
+							
+							if (!MacBonjourName.IsEmpty())
+							{
+								Writer->WriteValue(TEXT("macserver://") + MacBonjourName);
+							}
+						}
+#endif
 						Writer->WriteArrayEnd();
 					}
 				}
@@ -491,7 +565,8 @@ void FZenStoreWriter::Initialize(const FCookInfo& Info)
 		{
 			UE_LOG(LogZenStoreWriter, Display, TEXT("Fetching oplog..."), *ProjectId, *OplogId);
 
-			TFuture<FIoStatus> FutureOplogStatus = HttpClient->GetOplog().Next([this](TIoStatusOr<FCbObject> OplogStatus)
+			TFuture<FIoStatus> FutureOplogStatus = HttpClient->GetOplog(false /* bTrimByReferencedSet*/)
+				.Next([this](TIoStatusOr<FCbObject> OplogStatus)
 				{
 					if (!OplogStatus.IsOk())
 					{
@@ -502,6 +577,7 @@ void FZenStoreWriter::Initialize(const FCookInfo& Info)
 
 					if (Oplog["entries"])
 					{
+						FWriteScopeLock _(EntriesLock);
 						for (FCbField& OplogEntry : Oplog["entries"].AsArray())
 						{
 							FCbObject OplogObj = OplogEntry.AsObject();
@@ -602,20 +678,8 @@ void FZenStoreWriter::BeginCook(const FCookInfo& Info)
 
 	if (CookMode == ICookedPackageWriter::FCookInfo::CookOnTheFlyMode)
 	{
-		FCbPackage Pkg;
-		FCbWriter PackageObj;
-		
-		PackageObj.BeginObject();
-		PackageObj << "key" << "CookOnTheFly";
-
-		CreateProjectMetaData(Pkg, PackageObj);
-
-		PackageObj.EndObject();
-		FCbObject Obj = PackageObj.Save().AsObject();
-
-		Pkg.SetObject(Obj);
-
-		TIoStatusOr<uint64> Status = HttpClient->AppendOp(Pkg);
+		ZenFileSystemManifest->Generate();
+		TIoStatusOr<uint64> Status = HttpClient->AppendOp(CreateProjectMetaDataOpPackage("CookOnTheFly"));
 		UE_CLOG(!Status.IsOk(), LogZenStoreWriter, Fatal, TEXT("Failed to append OpLog"));
 	}
 
@@ -648,21 +712,16 @@ void FZenStoreWriter::EndCook(const FCookInfo& Info)
 
 	if (!Info.bWorkerOnSharedSandbox)
 	{
-		FCbPackage Pkg;
-		FCbWriter PackageObj;
-	
-		PackageObj.BeginObject();
-		PackageObj << "key" << "EndCook";
-
-		CreateProjectMetaData(Pkg, PackageObj);
-
-		PackageObj.EndObject();
-		FCbObject Obj = PackageObj.Save().AsObject();
-
-		Pkg.SetObject(Obj);
-
-		TIoStatusOr<uint64> Status = HttpClient->EndBuildPass(Pkg);
-		UE_CLOG(!Status.IsOk(), LogZenStoreWriter, Fatal, TEXT("Failed to append OpLog and end the build pass"));
+		ZenFileSystemManifest->Generate();
+		if (FCbPackage ReferencedSetPackage = CreateReferencedSetOpPackage())
+		{
+			TIoStatusOr<uint64> Status = HttpClient->AppendOp(MoveTemp(ReferencedSetPackage));
+			UE_CLOG(!Status.IsOk(), LogZenStoreWriter, Fatal, TEXT("Failed to append ReferencedSetOp"));
+		}
+		{
+			TIoStatusOr<uint64> Status = HttpClient->EndBuildPass(CreateProjectMetaDataOpPackage("EndCook"));
+			UE_CLOG(!Status.IsOk(), LogZenStoreWriter, Fatal, TEXT("Failed to append OpLog and end the build pass"));
+		}
 	}
 
 	UE_LOG(LogZenStoreWriter, Display, TEXT("Output:\t%d Public runtime script objects"), PackageStoreOptimizer->GetTotalScriptObjectCount());
@@ -704,7 +763,7 @@ bool FZenStoreWriter::IsReservedOplogKey(FUtf8StringView Key)
 
 void FZenStoreWriter::CommitPackage(FCommitPackageInfo&& Info)
 {
-	if (Info.Status == ECommitStatus::Canceled)
+	if (Info.Status == ECommitStatus::Canceled || Info.Status == ECommitStatus::NotCommitted)
 	{
 		RemovePendingPackage(Info.PackageName);
 		return;
@@ -727,8 +786,7 @@ void FZenStoreWriter::CommitPackage(FCommitPackageInfo&& Info)
 		if (Info.Status == ECommitStatus::Success)
 		{
 			// Only record hashes for successful saves. A single package can be saved unsuccessfully multiple times
-			// during a cook if its rejected for being only referenced by editor-only references and we keep finding
-			// new references to it.
+			// during a cook if it keeps timing out.
 			TRefCountPtr<FPackageHashes>& ExistingPackageHashes = AllPackageHashes.FindOrAdd(Info.PackageName);
 			// This looks weird but we've found the _TRefCountPtr_, not the FPackageHashes. When newly assigned
 			// it will be an empty pointer, which is what we want.
@@ -767,21 +825,26 @@ void FZenStoreWriter::CommitPackageInternal(FZenCommitInfo&& ZenCommitInfo)
 
 	IPackageStoreWriter::FCommitEventArgs CommitEventArgs;
 
-	CommitEventArgs.PlatformName	= TargetPlatformFName;
-	CommitEventArgs.PackageName		= CommitInfo.PackageName;
-	CommitEventArgs.EntryIndex		= INDEX_NONE;
-	
-	const bool bComputeHash			= EnumHasAnyFlags(CommitInfo.WriteOptions, EWriteOptions::ComputeHash);
-	const bool bWritePackage		= EnumHasAnyFlags(CommitInfo.WriteOptions, EWriteOptions::Write);
+	CommitEventArgs.PlatformName = TargetPlatformFName;
+	CommitEventArgs.PackageName = CommitInfo.PackageName;
+	CommitEventArgs.EntryIndex = INDEX_NONE;
 
-	if (CommitInfo.Status == ECommitStatus::Success && bWritePackage)
+	const bool bWriteHashFlag = EnumHasAnyFlags(CommitInfo.WriteOptions, EWriteOptions::ComputeHash);
+	const bool bWriteOp = EnumHasAnyFlags(CommitInfo.WriteOptions, EWriteOptions::Write);
+	const bool bComputeHash = bWriteHashFlag && CommitInfo.Status == ECommitStatus::Success;
+	const bool bComputeValidPackage = bWriteOp && CommitInfo.Status == ECommitStatus::Success;
+
+	if (bWriteOp)
 	{
-		checkf(!PackageState->PackageData.IsEmpty(), TEXT("CommitPackage called with bSucceeded but without first calling WritePackageData"))
 		checkf(EnumHasAllFlags(CommitInfo.WriteOptions, EWriteOptions::Write), TEXT("Partial EWriteOptions::Write options are not yet implemented."));
 		checkf(!EnumHasAnyFlags(CommitInfo.WriteOptions, EWriteOptions::SaveForDiff), TEXT("-diffonly -savefordiff is not yet implemented."));
 
 		FPackageStoreEntryResource PackageStoreEntry;
+
+		if (bComputeValidPackage)
 		{
+			checkf(!PackageState->PackageData.IsEmpty(), TEXT("CommitPackage called with bSucceeded but without first calling WritePackageData"));
+
 			FPackageDataEntry* PkgData = nullptr;
 			FPackageDataEntry* OptionalSegmentPkgData = nullptr;
 			for (FPackageDataEntry& PackageDataEntry : PackageState->PackageData)
@@ -798,37 +861,23 @@ void FZenStoreWriter::CommitPackageInternal(FZenCommitInfo&& ZenCommitInfo)
 					OptionalSegmentPkgData = &PackageDataEntry;
 				}
 			}
-			PackageStoreEntry = PackageStoreOptimizer->CreatePackageStoreEntry(PkgData->OptimizedPackage.Get(), OptionalSegmentPkgData ? OptionalSegmentPkgData->OptimizedPackage.Get() : nullptr);
-
-			FWriteScopeLock _(EntriesLock);
-			CommitEventArgs.EntryIndex = PackageNameToIndex.FindOrAdd(CommitInfo.PackageName, PackageStoreEntries.Num());
-			if (CommitEventArgs.EntryIndex == PackageStoreEntries.Num())
-			{
-				PackageStoreEntries.Emplace();
-				CookedPackagesInfo.Emplace();
-			}
-			PackageStoreEntries[CommitEventArgs.EntryIndex] = PackageStoreEntry;
+			PackageStoreEntry = PackageStoreOptimizer->CreatePackageStoreEntry(
+				PkgData->OptimizedPackage.Get(),
+				OptionalSegmentPkgData ? OptionalSegmentPkgData->OptimizedPackage.Get() : nullptr);
 		}
-		
-		if (EntryCreatedEvent.IsBound())
+		else
 		{
-			IPackageStoreWriter::FEntryCreatedEventArgs EntryCreatedEventArgs
-			{
-				TargetPlatformFName,
-				PackageStoreEntry
-			};
-			EntryCreatedEvent.Broadcast(EntryCreatedEventArgs);
+			const bool bHasCookError = CommitInfo.Status == ECommitStatus::Error;
+			PackageStoreEntry = FPackageStoreEntryResource::CreateEmptyPackage(
+				CommitInfo.PackageName, bHasCookError);
 		}
-		
+
 		FMD5 PkgHashGen;
 		FCbPackage OplogEntry;
 		// Commit attachments
-		FOplogCookInfo& CookInfo = CookedPackagesInfo[CommitEventArgs.EntryIndex];
-		CookInfo.bUpToDate = true;
-
 		const int32 NumAttachments = CommitInfo.Attachments.Num();
+		TArray<FOplogCookInfo::FAttachment> CookInfoAttachments;
 		TArray<FCbAttachment, TInlineAllocator<2>> CbAttachments;
-		CookInfo.Attachments.Empty(NumAttachments);
 
 		if (NumAttachments)
 		{
@@ -846,7 +895,7 @@ void FZenStoreWriter::CommitPackageInternal(FZenCommitInfo&& ZenCommitInfo)
 			});
 			
 			CbAttachments.Reserve(NumAttachments);
-			CookInfo.Attachments.Reserve(NumAttachments);
+			CookInfoAttachments.Reserve(NumAttachments);
 			
 			for (const FCommitAttachmentInfo* AttachmentInfo : SortedAttachments)
 			{
@@ -854,7 +903,7 @@ void FZenStoreWriter::CommitPackageInternal(FZenCommitInfo&& ZenCommitInfo)
 				const FCbAttachment& CbAttachment = CbAttachments.Add_GetRef(CreateAttachment(AttachmentInfo->Value.GetBuffer().ToShared()));
 				OplogEntry.AddAttachment(CbAttachment);
 				
-				CookInfo.Attachments.Add(FOplogCookInfo::FAttachment
+				CookInfoAttachments.Add(FOplogCookInfo::FAttachment
 				{
 					UE::FZenStoreHttpClient::FindOrAddAttachmentId(AttachmentInfo->Key), CbAttachment.GetHash()
 				});
@@ -868,7 +917,7 @@ void FZenStoreWriter::CommitPackageInternal(FZenCommitInfo&& ZenCommitInfo)
 		PackageNameKey.ToLowerInline();
 		OplogEntryDesc << "key" << PackageNameKey;
 		OplogEntryDesc << "packagestoreentry" << PackageStoreEntry;
-		
+
 		auto AppendFileNameAndRegionsToOplog = [this, &OplogEntryDesc](const FString& LooseFilePath, const TArray<FFileRegion>& FileRegions)
 		{
 			FStringView RelativePathView;
@@ -887,46 +936,55 @@ void FZenStoreWriter::CommitPackageInternal(FZenCommitInfo&& ZenCommitInfo)
 			}
 		};
 
-		OplogEntryDesc.BeginArray("packagedata");
-		
-		for (FPackageDataEntry& PkgData : PackageState->PackageData)
+		if (bComputeValidPackage && PackageState->PackageData.Num())
 		{
-			if (bComputeHash)
+			OplogEntryDesc.BeginArray("packagedata");
+
+			for (FPackageDataEntry& PkgData : PackageState->PackageData)
 			{
-				PackageState->PackageHashes->ChunkHashes.Add(PkgData.Info.ChunkId, PkgData.CompressedPayload.Get().GetRawHash());
+				FCompressedBuffer Payload = PkgData.CompressedPayload.Get();
+				if (bComputeHash)
+				{
+					PackageState->PackageHashes->ChunkHashes.Add(PkgData.Info.ChunkId, Payload.GetRawHash());
+				}
+
+				FCbAttachment PkgDataAttachment = FCbAttachment(Payload);
+				PkgHashGen.Update(PkgDataAttachment.GetHash().GetBytes(), sizeof(FIoHash::ByteArray));
+				OplogEntry.AddAttachment(PkgDataAttachment);
+
+				OplogEntryDesc.BeginObject();
+				OplogEntryDesc << "id" << PkgData.ChunkId;
+				OplogEntryDesc << "size" << Payload.GetCompressedSize();
+				OplogEntryDesc << "rawsize" << Payload.GetRawSize();
+				OplogEntryDesc << "data" << PkgDataAttachment;
+				AppendFileNameAndRegionsToOplog(PkgData.Info.LooseFilePath, PkgData.FileRegions);
+				OplogEntryDesc.EndObject();
 			}
 
-			FCbAttachment PkgDataAttachment = FCbAttachment(PkgData.CompressedPayload.Get());
-			PkgHashGen.Update(PkgDataAttachment.GetHash().GetBytes(), sizeof(FIoHash::ByteArray));
-			OplogEntry.AddAttachment(PkgDataAttachment);
-
-			OplogEntryDesc.BeginObject();
-			OplogEntryDesc << "id" << PkgData.ChunkId;
-			OplogEntryDesc << "data" << PkgDataAttachment;
-			AppendFileNameAndRegionsToOplog(PkgData.Info.LooseFilePath, PkgData.FileRegions);
-			OplogEntryDesc.EndObject();
+			OplogEntryDesc.EndArray();
 		}
 
-		OplogEntryDesc.EndArray();
-
-		if (PackageState->BulkData.Num())
+		if (bComputeValidPackage && PackageState->BulkData.Num())
 		{
 			OplogEntryDesc.BeginArray("bulkdata");
 
 			for (FBulkDataEntry& Bulk : PackageState->BulkData)
 			{
+				FCompressedBuffer Payload = Bulk.CompressedPayload.Get();
 				if (bComputeHash)
 				{
-					PackageState->PackageHashes->ChunkHashes.Add(Bulk.Info.ChunkId, Bulk.CompressedPayload.Get().GetRawHash());
+					PackageState->PackageHashes->ChunkHashes.Add(Bulk.Info.ChunkId, Payload.GetRawHash());
 				}
 
-				FCbAttachment BulkAttachment(Bulk.CompressedPayload.Get());
+				FCbAttachment BulkAttachment(Payload);
 				PkgHashGen.Update(BulkAttachment.GetHash().GetBytes(), sizeof(FIoHash::ByteArray));
 				OplogEntry.AddAttachment(BulkAttachment);
 
 				OplogEntryDesc.BeginObject();
 				OplogEntryDesc << "id" << Bulk.ChunkId;
 				OplogEntryDesc << "type" << LexToString(Bulk.Info.BulkDataType);
+				OplogEntryDesc << "size" << Payload.GetCompressedSize();
+				OplogEntryDesc << "rawsize" << Payload.GetRawSize();
 				OplogEntryDesc << "data" << BulkAttachment;
 				AppendFileNameAndRegionsToOplog(Bulk.Info.LooseFilePath, Bulk.FileRegions);
 				OplogEntryDesc.EndObject();
@@ -935,7 +993,7 @@ void FZenStoreWriter::CommitPackageInternal(FZenCommitInfo&& ZenCommitInfo)
 			OplogEntryDesc.EndArray();
 		}
 
-		if (PackageState->FileData.Num())
+		if (bComputeValidPackage && PackageState->FileData.Num())
 		{
 			OplogEntryDesc.BeginArray("files");
 
@@ -954,7 +1012,7 @@ void FZenStoreWriter::CommitPackageInternal(FZenCommitInfo&& ZenCommitInfo)
 				OplogEntryDesc << "id" << ToObjectId(File.Info.ChunkId);
 				// ZenServer treats the hash stored in "data" as mutually exlusive with the string stored in "serverpath".
 				// We must write data as a zero hash (or exclude it entirely) if we want to be able to get the serverpath from ZenServer later.
-				// This is relevant to iterative cooks which will obtain the filesystem manifest contents from ZenServer.
+				// This is relevant to incremental cooks which will obtain the filesystem manifest contents from ZenServer.
 				OplogEntryDesc << "data" << FIoHash::Zero;
 				OplogEntryDesc << "serverpath" << File.ZenManifestServerPath;
 				OplogEntryDesc << "clientpath" << File.ZenManifestClientPath;
@@ -979,17 +1037,43 @@ void FZenStoreWriter::CommitPackageInternal(FZenCommitInfo&& ZenCommitInfo)
 		for (int32 Index = 0; Index < NumAttachments; ++Index)
 		{
 			FCbAttachment& CbAttachment = CbAttachments[Index];
-			FOplogCookInfo::FAttachment& CookInfoAttachment = CookInfo.Attachments[Index];
+			FOplogCookInfo::FAttachment& CookInfoAttachment = CookInfoAttachments[Index];
 			OplogEntryDesc << CookInfoAttachment.Key << CbAttachment;
 		}
 
 		OplogEntryDesc.EndObject();
 		OplogEntry.SetObject(OplogEntryDesc.Save().AsObject());
-		
+
+		if (bComputeValidPackage && EntryCreatedEvent.IsBound())
+		{
+			IPackageStoreWriter::FEntryCreatedEventArgs EntryCreatedEventArgs
+			{
+				TargetPlatformFName,
+				PackageStoreEntry
+			};
+			EntryCreatedEvent.Broadcast(EntryCreatedEventArgs);
+		}
+
+		{
+			FWriteScopeLock _(EntriesLock);
+			CommitEventArgs.EntryIndex = PackageNameToIndex.FindOrAdd(
+				CommitInfo.PackageName, PackageStoreEntries.Num());
+			if (CommitEventArgs.EntryIndex == PackageStoreEntries.Num())
+			{
+				PackageStoreEntries.Emplace();
+				CookedPackagesInfo.Emplace();
+			}
+			PackageStoreEntries[CommitEventArgs.EntryIndex] = MoveTemp(PackageStoreEntry);
+
+			FOplogCookInfo& CookInfo = CookedPackagesInfo[CommitEventArgs.EntryIndex];
+			CookInfo.bUpToDate = true;
+			CookInfo.Attachments = MoveTemp(CookInfoAttachments);
+		}
+
 		TIoStatusOr<uint64> Status = HttpClient->AppendOp(MoveTemp(OplogEntry));
 		UE_CLOG(!Status.IsOk(), LogZenStoreWriter, Error, TEXT("Failed to commit oplog entry '%s' to Zen"), *CommitInfo.PackageName.ToString());
 	}
-	else if (CommitInfo.Status == ECommitStatus::Success && bComputeHash)
+	else if (bComputeHash)
 	{
 		checkf(!PackageState->PackageData.IsEmpty(), TEXT("CommitPackage called with bSucceeded but without first calling WritePackageData"));
 		
@@ -1021,7 +1105,7 @@ void FZenStoreWriter::CommitPackageInternal(FZenCommitInfo&& ZenCommitInfo)
 		PackageState->PackageHashes->PackageHash.Set(PkgHashGen);
 	}
 
-	if (bWritePackage)
+	if (bWriteOp)
 	{
 		BroadcastCommit(CommitEventArgs);
 	}
@@ -1059,36 +1143,37 @@ TUniquePtr<FAssetRegistryState> FZenStoreWriter::LoadPreviousAssetRegistry()
 	PreviousState->Load(*Reader);
 
 	TSet<FName> RemoveSet;
-	const TMap<FName, const FAssetPackageData*>& PreviousStatePackages = PreviousState->GetAssetPackageDataMap(); 
-	for (const TPair<FName, const FAssetPackageData*>& Pair : PreviousStatePackages)
+	TArray<FName> RemoveArray;
+	const TMap<FName, const FAssetPackageData*>& PreviousStatePackages = PreviousState->GetAssetPackageDataMap();
 	{
-		FName PackageName = Pair.Key;
-		if (Pair.Value->DiskSize < 0)
+		FReadScopeLock _(EntriesLock);
+		for (const TPair<FName, const FAssetPackageData*>& Pair : PreviousStatePackages)
 		{
-			// Keep the FailedSave previous cook packages; some of them (NeverCookPlaceholders) are not expected to exist
-			// in the package store
-			continue;
-		}
-		if (PackageNameToIndex.Find(PackageName))
-		{
-			continue;
-		}
-		{
+			FName PackageName = Pair.Key;
+			if (Pair.Value->DiskSize < 0)
+			{
+				// Keep the FailedSave previous cook packages; some of them (NeverCookPlaceholders) are not expected to exist
+				// in the package store
+				continue;
+			}
+			if (PackageNameToIndex.Find(PackageName))
+			{
+				continue;
+			}
 			RemoveSet.Add(PackageName);
 		}
-	}
-	if (RemoveSet.Num())
-	{
-		PreviousState->PruneAssetData(TSet<FName>(), RemoveSet, FAssetRegistrySerializationOptions());
-	}
-
-	TArray<FName> RemoveArray;
-	for (TPair<FName, int32>& Pair : PackageNameToIndex)
-	{
-		FName PackageName = Pair.Key;
-		if (!PreviousStatePackages.Find(PackageName))
+		if (RemoveSet.Num())
 		{
-			RemoveArray.Add(PackageName);
+			PreviousState->PruneAssetData(TSet<FName>(), RemoveSet, FAssetRegistrySerializationOptions());
+		}
+
+		for (TPair<FName, int32>& Pair : PackageNameToIndex)
+		{
+			FName PackageName = Pair.Key;
+			if (!PreviousStatePackages.Find(PackageName))
+			{
+				RemoveArray.Add(PackageName);
+			}
 		}
 	}
 	if (RemoveArray.Num())
@@ -1101,35 +1186,41 @@ TUniquePtr<FAssetRegistryState> FZenStoreWriter::LoadPreviousAssetRegistry()
 
 FCbObject FZenStoreWriter::GetOplogAttachment(FName PackageName, FUtf8StringView AttachmentKey)
 {
-	const int32* Idx = PackageNameToIndex.Find(PackageName);
-	if (!Idx)
+	FIoHash AttachmentHash;
 	{
-		return FCbObject();
-	}
+		FReadScopeLock _(EntriesLock);
 
-	const UTF8CHAR* AttachmentId = UE::FZenStoreHttpClient::FindAttachmentId(AttachmentKey);
-	if (!AttachmentId)
-	{
-		return FCbObject();
-	}
-	FUtf8StringView AttachmentIdView(AttachmentId);
-
-	const FOplogCookInfo& CookInfo = CookedPackagesInfo[*Idx];
-	int32 AttachmentIndex = Algo::LowerBound(CookInfo.Attachments, AttachmentIdView,
-		[](const FOplogCookInfo::FAttachment& Existing, FUtf8StringView AttachmentIdView)
+		const int32* Idx = PackageNameToIndex.Find(PackageName);
+		if (!Idx)
 		{
-			return FUtf8StringView(Existing.Key).Compare(AttachmentIdView, ESearchCase::IgnoreCase) < 0;
-		});
-	if (AttachmentIndex == CookInfo.Attachments.Num())
-	{
-		return FCbObject();
+			return FCbObject();
+		}
+
+		const UTF8CHAR* AttachmentId = UE::FZenStoreHttpClient::FindAttachmentId(AttachmentKey);
+		if (!AttachmentId)
+		{
+			return FCbObject();
+		}
+		FUtf8StringView AttachmentIdView(AttachmentId);
+
+		const FOplogCookInfo& CookInfo = CookedPackagesInfo[*Idx];
+		int32 AttachmentIndex = Algo::LowerBound(CookInfo.Attachments, AttachmentIdView,
+			[](const FOplogCookInfo::FAttachment& Existing, FUtf8StringView AttachmentIdView)
+			{
+				return FUtf8StringView(Existing.Key).Compare(AttachmentIdView, ESearchCase::IgnoreCase) < 0;
+			});
+		if (AttachmentIndex == CookInfo.Attachments.Num())
+		{
+			return FCbObject();
+		}
+		const FOplogCookInfo::FAttachment& Existing = CookInfo.Attachments[AttachmentIndex];
+		if (!FUtf8StringView(Existing.Key).Equals(AttachmentIdView, ESearchCase::IgnoreCase))
+		{
+			return FCbObject();
+		}
+		AttachmentHash = Existing.Hash;
 	}
-	const FOplogCookInfo::FAttachment& Existing = CookInfo.Attachments[AttachmentIndex];
-	if (!FUtf8StringView(Existing.Key).Equals(AttachmentIdView, ESearchCase::IgnoreCase))
-	{
-		return FCbObject();
-	}
-	TIoStatusOr<FIoBuffer> BufferResult = HttpClient->ReadOpLogAttachment(WriteToString<48>(Existing.Hash));
+	TIoStatusOr<FIoBuffer> BufferResult = HttpClient->ReadChunk(AttachmentHash);
 	if (!BufferResult.IsOk())
 	{
 		return FCbObject();
@@ -1144,8 +1235,146 @@ FCbObject FZenStoreWriter::GetOplogAttachment(FName PackageName, FUtf8StringView
 	return FCbObject(SharedBuffer);
 }
 
+void FZenStoreWriter::GetOplogAttachments(TArrayView<FName> PackageNames,
+	TArrayView<FUtf8StringView> AttachmentKeys,
+	TUniqueFunction<void(FName PackageName, FUtf8StringView AttachmentKey, FCbObject&& Attachment)>&& Callback)
+{
+	const int MaximumHashCount = PackageNames.Num() * AttachmentKeys.Num();
+	TArray<FIoHash> AttachmentHashes;
+	AttachmentHashes.Reserve(MaximumHashCount);
+	struct FAttachmentHashParam
+	{
+		FName PackageName;
+		FUtf8StringView AttachmentKey;
+
+		FAttachmentHashParam(const FName& InPackageName, FUtf8StringView InAttachmentKey)
+		: PackageName(InPackageName), AttachmentKey(InAttachmentKey)
+		{
+		}
+	};
+	TMultiMap<FIoHash, FAttachmentHashParam> AttachmentHashParams;
+	AttachmentHashParams.Reserve(MaximumHashCount);
+
+	TArray<FAttachmentHashParam> InvalidAttachmentHashParams;
+	InvalidAttachmentHashParams.Reserve(MaximumHashCount);
+
+	TArray<const UTF8CHAR*, TInlineAllocator<2>> AttachmentIds;
+	for (FUtf8StringView AttachmentKey : AttachmentKeys)
+	{
+		AttachmentIds.Add(UE::FZenStoreHttpClient::FindAttachmentId(AttachmentKey));
+	}
+
+	{
+		FReadScopeLock _(EntriesLock);
+
+		for (FName PackageName : PackageNames)
+		{
+			const int32* Idx = PackageNameToIndex.Find(PackageName);
+
+			for (int32 InputAttachmentIndex = 0; InputAttachmentIndex < AttachmentKeys.Num(); ++InputAttachmentIndex)
+			{
+				FUtf8StringView AttachmentKey = AttachmentKeys[InputAttachmentIndex];
+				const UTF8CHAR* AttachmentId = AttachmentIds[InputAttachmentIndex];
+
+				FIoHash AttachmentHash;
+				ON_SCOPE_EXIT
+				{
+					if (AttachmentHash.IsZero())
+					{
+						InvalidAttachmentHashParams.Emplace(PackageName, AttachmentKey);
+					}
+					else
+					{
+						AttachmentHashes.Add(AttachmentHash);
+						AttachmentHashParams.Emplace(AttachmentHash, FAttachmentHashParam{PackageName, AttachmentKey});
+					}
+				};
+
+				if (!Idx || !AttachmentId)
+				{
+					continue;
+				}
+
+				FUtf8StringView AttachmentIdView(AttachmentId);
+
+				const FOplogCookInfo& CookInfo = CookedPackagesInfo[*Idx];
+				int32 AttachmentIndex = Algo::LowerBound(CookInfo.Attachments, AttachmentIdView,
+					[](const FOplogCookInfo::FAttachment& Existing, FUtf8StringView AttachmentIdView)
+					{
+						return FUtf8StringView(Existing.Key).Compare(AttachmentIdView, ESearchCase::IgnoreCase) < 0;
+					});
+				if (AttachmentIndex == CookInfo.Attachments.Num())
+				{
+					continue;
+				}
+				const FOplogCookInfo::FAttachment& Existing = CookInfo.Attachments[AttachmentIndex];
+				if (!FUtf8StringView(Existing.Key).Equals(AttachmentIdView, ESearchCase::IgnoreCase))
+				{
+					continue;
+				}
+				AttachmentHash = Existing.Hash;
+			}
+		}
+	}
+
+	// Invoke the callback for all invalid attachment hashes
+	for (FAttachmentHashParam& InvalidAttachmentHashParam : InvalidAttachmentHashParams)
+	{
+		Callback(InvalidAttachmentHashParam.PackageName, InvalidAttachmentHashParam.AttachmentKey, FCbObject());
+	}
+	
+	if (AttachmentHashes.IsEmpty())
+	{
+		return;
+	}
+
+	HttpClient->ReadChunksAsync(AttachmentHashes, [Callback = MoveTemp(Callback), AttachmentHashParams = MoveTemp(AttachmentHashParams)](const FIoHash& RawHash, TIoStatusOr<FIoBuffer> Result)
+	{
+		for (auto It(AttachmentHashParams.CreateConstKeyIterator(RawHash)); It; ++It)
+		{
+			const FAttachmentHashParam& Param = It.Value();
+			if (!Result.IsOk())
+			{
+				Callback(Param.PackageName, Param.AttachmentKey, FCbObject());
+				continue;
+			}
+
+			FIoBuffer Buffer = Result.ConsumeValueOrDie();
+			if (Buffer.DataSize() == 0)
+			{
+				Callback(Param.PackageName, Param.AttachmentKey, FCbObject());
+				continue;
+			}
+			FSharedBuffer SharedBuffer = IoBufferToSharedBuffer(Buffer);
+			Callback(Param.PackageName, Param.AttachmentKey, FCbObject(SharedBuffer));
+		}
+	});
+}
+
+IPackageWriter::ECommitStatus FZenStoreWriter::GetCommitStatus(FName PackageName)
+{
+	FReadScopeLock _(EntriesLock);
+
+	const int32* Idx = PackageNameToIndex.Find(PackageName);
+	if (!Idx)
+	{
+		return ECommitStatus::NotCommitted;
+	}
+	if (PackageStoreEntries[*Idx].HasPackageData())
+	{
+		return ECommitStatus::Success;
+	}
+	if (!PackageStoreEntries[*Idx].HasPackageData())
+	{
+		return ECommitStatus::NothingToCook;
+	}
+	return ECommitStatus::Error;
+}
+
 void FZenStoreWriter::RemoveCookedPackages(TArrayView<const FName> PackageNamesToRemove)
 {
+	FWriteScopeLock _(EntriesLock);
+
 	TSet<int32> PackageIndicesToKeep;
 	for (int32 Idx = 0, Num = PackageStoreEntries.Num(); Idx < Num; ++Idx)
 	{
@@ -1186,17 +1415,19 @@ void FZenStoreWriter::RemoveCookedPackages(TArrayView<const FName> PackageNamesT
 
 void FZenStoreWriter::RemoveCookedPackages()
 {
+	FWriteScopeLock _(EntriesLock);
+
 	PackageStoreEntries.Empty();
 	CookedPackagesInfo.Empty();
 	PackageNameToIndex.Empty();
 }
 
-void FZenStoreWriter::UpdatePackageModificationStatus(FName PackageName, bool bIterativelyUnmodified,
-	bool& bInOutShouldIterativelySkip)
+void FZenStoreWriter::UpdatePackageModificationStatus(FName PackageName, bool bIncrementallyUnmodified,
+	bool& bInOutShouldIncrementallySkip)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FZenStoreWriter::UpdatePackageModificationStatus);
 
-	if (!bIterativelyUnmodified)
+	if (!bIncrementallyUnmodified)
 	{
 		return;
 	}
@@ -1372,62 +1603,59 @@ FZenStoreWriter::FPendingPackageState& FZenStoreWriter::AddPendingPackage(const 
 	return *Package;
 }
 
+FCbPackage FZenStoreWriter::CreateReferencedSetOpPackage()
+{
+#if WITH_EDITOR
+	TOptional<FZenFileSystemManifestEntry> ReferencedSet = ZenFileSystemManifest->GetReferencedSet();
+	if (!ReferencedSet)
+	{
+		return FCbPackage();
+	}
+	FCbPackage Pkg;
+	FCbWriter PackageObj;
+
+	PackageObj.BeginObject();
+	PackageObj << "key" << UE::Cook::GetReferencedSetOpName();
+	PackageObj.BeginArray("files");
+	WriteManifestEntryToPackageWriter(Pkg, PackageObj, *ReferencedSet);
+	PackageObj.EndArray();
+	PackageObj.EndObject();
+	FCbObject Obj = PackageObj.Save().AsObject();
+
+	Pkg.SetObject(Obj);
+	return Pkg;
+#else // else !WITH_EDITOR
+	return FCbPackage();
+#endif
+}
+
+FCbPackage FZenStoreWriter::CreateProjectMetaDataOpPackage(const ANSICHAR* MetadataOplogKeyName)
+{
+	FCbPackage Pkg;
+	FCbWriter PackageObj;
+
+	PackageObj.BeginObject();
+	PackageObj << "key" << MetadataOplogKeyName;
+	CreateProjectMetaData(Pkg, PackageObj);
+	PackageObj.EndObject();
+
+	Pkg.SetObject(PackageObj.Save().AsObject());
+	return Pkg;
+}
+
 void FZenStoreWriter::CreateProjectMetaData(FCbPackage& Pkg, FCbWriter& PackageObj)
 {
 	// File Manifest
 	{
-		// Only append new file entries to the Oplog
-		
-		int32 NumEntries = ZenFileSystemManifest->NumEntries();
-		const int32 NumNewEntries = ZenFileSystemManifest->Generate();
-
-		if (NumNewEntries > 0)
+		if (ZenFileSystemManifest->NumEntries() > 0)
 		{
-			TArrayView<FZenFileSystemManifest::FManifestEntry const> Entries = ZenFileSystemManifest->ManifestEntries();
-			TArrayView<FZenFileSystemManifest::FManifestEntry const> NewEntries = Entries.Slice(NumEntries, NumNewEntries);
-			
+			TArrayView<FZenFileSystemManifestEntry const> Entries = ZenFileSystemManifest->ManifestEntries();
+
 			PackageObj.BeginArray("files");
-
-			for (const FZenFileSystemManifest::FManifestEntry& NewEntry : NewEntries)
+			for (const FZenFileSystemManifestEntry& NewEntry : Entries)
 			{
-				FCbObjectId FileOid = ToObjectId(NewEntry.FileChunkId);
-
-				if (IsLocalConnection)
-				{
-					PackageObj.BeginObject();
-					PackageObj << "id" << FileOid;
-					PackageObj << "data" << FIoHash::Zero;
-					PackageObj << "serverpath" << NewEntry.ServerPath;
-					PackageObj << "clientpath" << NewEntry.ClientPath;
-					PackageObj.EndObject();
-				}
-				else
-				{
-					const FString AbsPath = ZenFileSystemManifest->ServerRootPath() / NewEntry.ServerPath;
-					TUniquePtr<FArchive> Reader(IFileManager::Get().CreateFileReader(*AbsPath, 0));
-					if (Reader)
-					{
-						int64 TotalSize = Reader->TotalSize();
-						if (TotalSize > 0)
-						{
-							FIoBuffer FileBuffer(TotalSize);
-							Reader->Serialize(FileBuffer.GetData(), TotalSize);
-							bool Success = Reader->Close();
-							FCbAttachment FileAttachment = CreateAttachment(MoveTemp(FileBuffer));
-
-							PackageObj.BeginObject();
-							PackageObj << "id" << FileOid;
-							PackageObj << "data" << FileAttachment;
-							PackageObj << "serverpath" << NewEntry.ServerPath;
-							PackageObj << "clientpath" << NewEntry.ClientPath;
-							PackageObj.EndObject();
-
-							Pkg.AddAttachment(FileAttachment);
-						}
-					}
-				}
+				WriteManifestEntryToPackageWriter(Pkg, PackageObj, NewEntry);
 			}
-
 			PackageObj.EndArray();
 		}
 
@@ -1457,6 +1685,47 @@ void FZenStoreWriter::CreateProjectMetaData(FCbPackage& Pkg, FCbWriter& PackageO
 	}
 }
 
+void FZenStoreWriter::WriteManifestEntryToPackageWriter(FCbPackage& Pkg, FCbWriter& PackageObj,
+	const FZenFileSystemManifestEntry& Entry) const
+{
+	FCbObjectId FileOid = ToObjectId(Entry.FileChunkId);
+
+	if (IsLocalConnection)
+	{
+		PackageObj.BeginObject();
+		PackageObj << "id" << FileOid;
+		PackageObj << "data" << FIoHash::Zero;
+		PackageObj << "serverpath" << Entry.ServerPath;
+		PackageObj << "clientpath" << Entry.ClientPath;
+		PackageObj.EndObject();
+	}
+	else
+	{
+		const FString AbsPath = ZenFileSystemManifest->ServerRootPath() / Entry.ServerPath;
+		TUniquePtr<FArchive> Reader(IFileManager::Get().CreateFileReader(*AbsPath, 0));
+		if (Reader)
+		{
+			int64 TotalSize = Reader->TotalSize();
+			if (TotalSize > 0)
+			{
+				FIoBuffer FileBuffer(TotalSize);
+				Reader->Serialize(FileBuffer.GetData(), TotalSize);
+				bool Success = Reader->Close();
+				FCbAttachment FileAttachment = CreateAttachment(MoveTemp(FileBuffer));
+
+				PackageObj.BeginObject();
+				PackageObj << "id" << FileOid;
+				PackageObj << "data" << FileAttachment;
+				PackageObj << "serverpath" << Entry.ServerPath;
+				PackageObj << "clientpath" << Entry.ClientPath;
+				PackageObj.EndObject();
+
+				Pkg.AddAttachment(FileAttachment);
+			}
+		}
+	}
+}
+
 void FZenStoreWriter::BroadcastCommit(IPackageStoreWriter::FCommitEventArgs& EventArgs)
 {
 	FScopeLock CommitEventLock(&CommitEventCriticalSection);
@@ -1483,7 +1752,7 @@ void FZenStoreWriter::BroadcastMarkUpToDate(IPackageStoreWriter::FMarkUpToDateEv
 	}
 }
 
-FCbAttachment FZenStoreWriter::CreateAttachment(FSharedBuffer AttachmentData)
+FCbAttachment FZenStoreWriter::CreateAttachment(FSharedBuffer AttachmentData) const
 {
 	check(AttachmentData.GetSize() > 0);
 	FCompressedBuffer CompressedBuffer = FCompressedBuffer::Compress(AttachmentData, Compressor, CompressionLevel);
@@ -1491,7 +1760,7 @@ FCbAttachment FZenStoreWriter::CreateAttachment(FSharedBuffer AttachmentData)
 	return FCbAttachment(CompressedBuffer);
 }
 
-FCbAttachment FZenStoreWriter::CreateAttachment(FIoBuffer AttachmentData)
+FCbAttachment FZenStoreWriter::CreateAttachment(FIoBuffer AttachmentData) const
 {
 	return CreateAttachment(IoBufferToSharedBuffer(AttachmentData));
 }

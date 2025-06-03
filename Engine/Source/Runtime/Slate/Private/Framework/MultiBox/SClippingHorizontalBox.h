@@ -3,9 +3,10 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Widgets/DeclarativeSyntaxSupport.h"
-#include "Styling/CoreStyle.h"
+#include "Framework/MultiBox/MultiBoxDefs.h"
 #include "Framework/SlateDelegates.h"
+#include "Styling/CoreStyle.h"
+#include "Widgets/DeclarativeSyntaxSupport.h"
 #include "Widgets/SBoxPanel.h"
 
 class FArrangedChildren;
@@ -13,18 +14,48 @@ class FPaintArgs;
 class FSlateWindowElementList;
 class SComboButton;
 
+DECLARE_DELEGATE_RetVal_OneParam(FMenuEntryResizeParams, FOnGetWidgetResizeParams, const TSharedRef<SWidget>&);
+
+namespace UE::Slate
+{
+
+struct FClippingInfo
+{
+	TSharedPtr<SWidget> Widget;
+	FMenuEntryResizeParams ResizeParams;
+	double X = 0.0;
+	double Width = 0.0;
+	bool bIsStretchable = false;
+	bool bAppearsInOverflow = false;
+	bool bWasClipped = false;
+};
+
+void PrioritizedResize(
+	float InAllottedWidth,
+	float InWrapButtonWidth,
+	const FMargin& InWrapButtonPadding,
+	int32 InWrapButtonIndex,
+	TArray<FClippingInfo>& InOutClippingInfos,
+	TOptional<float>& OutWrapButtonX
+);
+
+}; // namespace UE::Slate
+
 /** Specialized control for handling the clipping of toolbars and menubars */
 class SClippingHorizontalBox : public SHorizontalBox
 {
 public:
 	SLATE_BEGIN_ARGS(SClippingHorizontalBox) 
-		: _StyleSet(&FCoreStyle::Get())
+		: _AllowWrapButton(true)
+		, _StyleSet(&FCoreStyle::Get())
 		, _StyleName(NAME_None)
 		, _IsFocusable(true) { }
+		SLATE_ARGUMENT(TOptional<bool>, AllowWrapButton)
 		SLATE_ARGUMENT(FOnGetContent, OnWrapButtonClicked)
 		SLATE_ARGUMENT(const ISlateStyle*, StyleSet)
 		SLATE_ARGUMENT(FName, StyleName)
 		SLATE_ARGUMENT(bool, IsFocusable)
+		SLATE_ARGUMENT(FOnGetWidgetResizeParams, OnGetWidgetResizeParams)
 	SLATE_END_ARGS()
 
 	/** SWidget interface */
@@ -40,36 +71,37 @@ public:
 	/** Adds the wrap button */
 	void AddWrapButton();
 
-	/** Returns to index of the first clipped child/block */
-	int32 GetClippedIndex() { return ClippedIdx; }
+	TArray<TWeakPtr<SWidget>> GetClippedWidgets() const
+	{
+		return ClippedWidgets;
+	}
 
 private:
 	void OnWrapButtonOpenChanged(bool bIsOpen);
 	EActiveTimerReturnType UpdateWrapButtonStatus(double CurrentTime, float DeltaTime);
 
-private:
 	/** The button that is displayed when a toolbar or menubar is clipped */
 	TSharedPtr<SComboButton> WrapButton;
+
+	/** Whether or not to (ever) produce a wrap button */
+	bool bAllowWrapButton = true;
 
 	/** Callback for when the wrap button is clicked */
 	FOnGetContent OnWrapButtonClicked;
 
-	/** Index of the first clipped child/block */
-	mutable int32 ClippedIdx;
-
-	mutable int32 LastClippedIdx;
-
-	/** Number of clipped children not including the wrap button */
-	mutable int32 NumClippedChildren;
-
 	TSharedPtr<FActiveTimerHandle> WrapButtonOpenTimer;
 
 	/** Can the wrap button be focused? */
-	bool bIsFocusable;
+	bool bIsFocusable = true;
 
 	float WrapButtonWidth = 0.0f; // Fixed width, initialized after button creation
+	int32 WrapButtonIndex = -1; // 0 is left-most index, -1 is right-most index (Python style).
 
 	/** The style to use */
-	const ISlateStyle* StyleSet;
+	const ISlateStyle* StyleSet = nullptr;
 	FName StyleName;
+
+	FOnGetWidgetResizeParams OnGetWidgetResizeParams;
+
+	mutable TArray<TWeakPtr<SWidget>> ClippedWidgets;
 };

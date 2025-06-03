@@ -4,6 +4,7 @@
 
 #include "IKRigObjectVersion.h"
 #include "Engine/SkeletalMesh.h"
+#include "Rig/Solvers/IKRigSolverBase.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(IKRigDefinition)
 
@@ -256,10 +257,10 @@ void UIKRigEffectorGoal::ResetTransformToDefault(
 #endif
 
 void FRetargetDefinition::AddBoneChain(
-	const FName ChainName,
-	const FName StartBone,
-	const FName EndBone,
-	const FName GoalName)
+	const FName& ChainName,
+	const FName& StartBone,
+	const FName& EndBone,
+	const FName& GoalName)
 {
 	if (FBoneChain* Chain = GetEditableBoneChainByName(ChainName))
 	{
@@ -306,6 +307,62 @@ void UIKRigDefinition::PostLoad()
 	
 	// very early versions of the asset may not have been set as standalone
 	SetFlags(RF_Standalone);
+
+	// validate the input FInstancedStruct is a valid subclass of FIKRigSolverVase
+	auto DerivesFromBaseSolverType = [](const FInstancedStruct& InConvertedSolver)
+	{
+		if (!InConvertedSolver.IsValid())
+		{
+			return false;
+		}
+		
+		bool bIsDerivedFromBase = false;
+		UStruct* CurrentSuperStruct = InConvertedSolver.GetScriptStruct()->GetSuperStruct();
+		while (CurrentSuperStruct)
+		{
+			if (CurrentSuperStruct == FIKRigSolverBase::StaticStruct())
+			{
+				bIsDerivedFromBase = true;
+				break;
+			}
+			CurrentSuperStruct = CurrentSuperStruct->GetSuperStruct();
+		}
+		
+		return bIsDerivedFromBase;
+	};
+	
+	// convert old UObject-based solver stack to new struct-based types
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	for (TObjectPtr<UIKRigSolver> Solver : Solvers_DEPRECATED)
+	{
+		if (Solver == nullptr)
+		{
+			continue;
+		}
+		
+		FInstancedStruct ConvertedSolver;
+		Solver->ConvertToInstancedStruct(ConvertedSolver);
+		if (DerivesFromBaseSolverType(ConvertedSolver))
+		{
+			SolverStack.Add(ConvertedSolver);
+		}
+		else
+		{
+			UE_LOG(LogTemp, Warning, TEXT("IK Rig: unable to load old UObject based solver type. Conversion failed for type:  %s"), *Solver->GetName());
+		}
+	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	
+	// clean out null solvers
+	SolverStack.RemoveAll([](const FInstancedStruct& InSolver)
+	{
+		return !InSolver.IsValid();
+	});
+}
+
+const TArray<FInstancedStruct>& UIKRigDefinition::GetSolverStructs() const
+{
+	return SolverStack;
 }
 
 const FBoneChain* UIKRigDefinition::GetRetargetChainByName(FName ChainName) const
@@ -319,6 +376,16 @@ const FBoneChain* UIKRigDefinition::GetRetargetChainByName(FName ChainName) cons
 	}
 	
 	return nullptr;
+}
+
+TArray<FName> UIKRigDefinition::GetRetargetChainNames() const
+{
+	TArray<FName> OutChainNames;
+	for (const FBoneChain& Chain : RetargetDefinition.BoneChains)
+	{
+		OutChainNames.Add(Chain.ChainName);
+	}
+	return MoveTemp(OutChainNames);
 }
 
 /** IInterface_PreviewMeshProvider interface */

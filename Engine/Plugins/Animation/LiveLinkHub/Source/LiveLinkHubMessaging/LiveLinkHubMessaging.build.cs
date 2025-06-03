@@ -9,6 +9,7 @@ namespace UnrealBuildTool.Rules
 			PublicDependencyModuleNames.AddRange(
 			new string[]
 			{
+				"TimeManagement",
 				"LiveLinkMessageBusFramework"
 			});
 
@@ -20,6 +21,7 @@ namespace UnrealBuildTool.Rules
 				"Engine",
 				"LiveLink",
 				"LiveLinkInterface",
+				"Messaging",
 				"SlateCore",
 			});
 

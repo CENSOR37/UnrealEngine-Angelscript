@@ -9,6 +9,7 @@
 #include "PhysicsEngine/SphereElem.h"
 #include "SceneManagement.h"
 #include "PrimitiveSceneProxy.h"
+#include "SceneView.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(SphereComponent)
 
@@ -199,8 +200,8 @@ FPrimitiveSceneProxy* USphereComponent::CreateSceneProxy()
 
 FCollisionShape USphereComponent::GetCollisionShape(float Inflation) const
 {
-	const float Radius = FMath::Max(0.f, GetScaledSphereRadius() + Inflation);
-	return FCollisionShape::MakeSphere(Radius);
+	const float Radius = GetScaledSphereRadius();
+	return FCollisionShape::MakeSphere(Radius).Inflate(Inflation);
 }
 
 bool USphereComponent::AreSymmetricRotations(const FQuat& A, const FQuat& B, const FVector& Scale3D) const

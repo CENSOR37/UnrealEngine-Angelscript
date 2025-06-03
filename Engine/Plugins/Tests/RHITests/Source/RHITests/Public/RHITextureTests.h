@@ -7,6 +7,8 @@
 #include "Math/PackedVector.h"
 #include "RHIGPUReadback.h"
 
+#include "RHISurfaceDataConversion.h"
+
 //UE_DISABLE_OPTIMIZATION
 
 class FRHITextureTests
@@ -25,7 +27,11 @@ public:
 			// Test clear whole resource to zero
 			for (uint32 Mip = 0; Mip < TextureRHI->GetNumMips(); ++Mip)
 			{
-				FUnorderedAccessViewRHIRef MipUAV = RHICmdList.CreateUnorderedAccessView(TextureRHI, Mip);
+				FUnorderedAccessViewRHIRef MipUAV = RHICmdList.CreateUnorderedAccessView(
+					TextureRHI, 
+					FRHIViewDesc::CreateTextureUAV()
+						.SetDimensionFromTexture(TextureRHI)
+						.SetMipLevel(Mip));
 
 				ValueType ZerosValue;
 				FMemory::Memset(&ZerosValue, 0, sizeof(ZerosValue));
@@ -77,7 +83,11 @@ public:
 			// Clear the selected mip index to the provided value
 			
 			RHICmdList.Transition(FRHITransitionInfo(TextureRHI, ERHIAccess::CopySrc, ERHIAccess::UAVCompute));
-			FUnorderedAccessViewRHIRef SpecificMipUAV = RHICmdList.CreateUnorderedAccessView(TextureRHI, MipIndex);
+			FUnorderedAccessViewRHIRef SpecificMipUAV = RHICmdList.CreateUnorderedAccessView(
+				TextureRHI, 
+				FRHIViewDesc::CreateTextureUAV()
+					.SetDimensionFromTexture(TextureRHI)
+					.SetMipLevel(MipIndex));
 			(RHICmdList.*ClearPtr)(SpecificMipUAV, ClearValue);
 
 			RHICmdList.Transition(FRHITransitionInfo(TextureRHI, ERHIAccess::UAVCompute, ERHIAccess::CopySrc));
@@ -261,8 +271,12 @@ public:
 
 			if (Texture && SRVFormat != PF_Unknown)
 			{
-				FRHITextureSRVCreateInfo ViewInfo(0, 1, SRVFormat);
-				FShaderResourceViewRHIRef SRV = RHICmdList.CreateShaderResourceView(Texture, ViewInfo);
+				FShaderResourceViewRHIRef SRV = RHICmdList.CreateShaderResourceView(
+					Texture, 
+					FRHIViewDesc::CreateTextureSRV()
+						.SetDimensionFromTexture(Texture)
+						.SetFormat(SRVFormat)
+						.SetMipRange(0, 1));
 				bResult = (SRV != nullptr);
 			}
 
@@ -411,6 +425,7 @@ public:
 
 	typedef FDataSource< uint8,			1, true >	FDataSource8x1;
 	typedef FDataSource< uint8,			2, true >	FDataSource8x2;
+	typedef FDataSource< uint8,			3, true >	FDataSource8x3;
 	typedef FDataSource< uint8,			4, true >	FDataSource8x4;
 	typedef FDataSource< uint16,		1, true >	FDataSource16x1;
 	typedef FDataSource< uint16,		2, true >	FDataSource16x2;
@@ -528,11 +543,14 @@ public:
 		}
 		else if (UpdateType == ETextureUpdateType::TextureFromBuffer)
 		{
-			FRHIResourceCreateInfo CreateInfo(TEXT("SourceUpdateBuffer"));
-			TRefCountPtr<FRHIBuffer> Buffer = RHICmdList.CreateBuffer(SourceSize, EBufferUsageFlags::ShaderResource | EBufferUsageFlags::Static | EBufferUsageFlags::KeepCPUAccessible, SourceType::ElementSize, ERHIAccess::SRVCompute, CreateInfo);
-			void* Data = RHICmdList.LockBuffer(Buffer, 0, SourceSize, RLM_WriteOnly);
-			FMemory::Memcpy(Data, SourceData, SourceSize);
-			RHICmdList.UnlockBuffer(Buffer);
+			const FRHIBufferCreateDesc CreateDesc =
+				FRHIBufferCreateDesc::Create(TEXT("SourceUpdateBuffer"), SourceSize, SourceType::ElementSize, EBufferUsageFlags::ShaderResource | EBufferUsageFlags::Static | EBufferUsageFlags::KeepCPUAccessible)
+				.SetInitialState(ERHIAccess::SRVCompute)
+				.SetInitActionInitializer();
+
+			FRHIBufferInitializer Initializer = RHICmdList.CreateBufferInitializer(CreateDesc);
+			Initializer.WriteData(SourceData, SourceSize);
+			FBufferRHIRef Buffer = Initializer.Finalize();
 
 			RHICmdList.UpdateFromBufferTexture2D(Texture, 0, Region, SourcePitch, Buffer, 0);
 		}
@@ -744,6 +762,9 @@ public:
 				break;
 			case PF_R8G8_UINT:
 				RUN_TEST(Test_UpdateTexture_Impl<FDataSource8x2UInt>(RHICmdList, Format, UpdateType));
+				break;
+			case PF_R8G8B8:
+				RUN_TEST(Test_UpdateTexture_Impl<FDataSource8x3>(RHICmdList, Format, UpdateType));
 				break;
 			case PF_B8G8R8A8:
 			case PF_R8G8B8A8:
@@ -1356,9 +1377,124 @@ public:
 					return CheckTestData(Data, Width * sizeof(uint32), PatternSize, FIntPoint::ZeroValue, PatternSize, FIntPoint::ZeroValue, ImageIndex);
 				}));
 			}
+
+			// Read surface data
+			{
+				#define TO_FRHIR10G10B10A2(r, g, b, a) {(uint32)((r * 1023.0f) + 0.5f), (uint32)((g * 1023.0f) + 0.5f), (uint32)((b * 1023.0f) + 0.5f), (uint32)((a * 3.0f) + 0.5f)}
+				const TCHAR* TestName = TEXT("Read Surface Data");
+				const FIntPoint Extent(16, 16);
+				const FIntRect ReadRegion(5, 3, 13, 11);
+				const int32 PaletteSize = 30;
+				const FRHIR10G10B10A2 Palette[PaletteSize] = {
+					TO_FRHIR10G10B10A2(0.2f, 0.4f, 0.6f, 1.0f),
+					TO_FRHIR10G10B10A2(0.6f, 0.8f, 1.0f, 1.0f),
+					TO_FRHIR10G10B10A2(0.6f, 0.6f, 0.2f, 1.0f),
+					TO_FRHIR10G10B10A2(0.4f, 0.4f, 0.6f, 1.0f),
+					TO_FRHIR10G10B10A2(0.8f, 0.6f, 0.2f, 1.0f),
+					TO_FRHIR10G10B10A2(0.0f, 0.4f, 0.4f, 1.0f),
+					TO_FRHIR10G10B10A2(0.2f, 0.6f, 1.0f, 1.0f),
+					TO_FRHIR10G10B10A2(0.6f, 0.2f, 0.0f, 1.0f),
+					TO_FRHIR10G10B10A2(0.8f, 0.8f, 0.6f, 1.0f),
+					TO_FRHIR10G10B10A2(0.4f, 0.4f, 0.4f, 1.0f),
+					TO_FRHIR10G10B10A2(1.0f, 0.8f, 0.4f, 1.0f),
+					TO_FRHIR10G10B10A2(0.4f, 0.6f, 0.8f, 1.0f),
+					TO_FRHIR10G10B10A2(0.4f, 0.2f, 0.4f, 1.0f),
+					TO_FRHIR10G10B10A2(0.6f, 0.6f, 0.8f, 1.0f),
+					TO_FRHIR10G10B10A2(0.8f, 0.8f, 0.8f, 1.0f),
+					TO_FRHIR10G10B10A2(0.4f, 0.6f, 0.6f, 1.0f),
+					TO_FRHIR10G10B10A2(0.8f, 0.8f, 0.4f, 1.0f),
+					TO_FRHIR10G10B10A2(0.8f, 0.4f, 0.0f, 1.0f),
+					TO_FRHIR10G10B10A2(0.6f, 0.6f, 1.0f, 1.0f),
+					TO_FRHIR10G10B10A2(0.0f, 0.4f, 0.8f, 1.0f),
+					TO_FRHIR10G10B10A2(0.6f, 0.8f, 0.8f, 1.0f),
+					TO_FRHIR10G10B10A2(0.6f, 0.6f, 0.6f, 1.0f),
+					TO_FRHIR10G10B10A2(1.0f, 0.8f, 0.0f, 1.0f),
+					TO_FRHIR10G10B10A2(0.0f, 0.6f, 0.6f, 1.0f),
+					TO_FRHIR10G10B10A2(0.6f, 0.8f, 0.2f, 1.0f),
+					TO_FRHIR10G10B10A2(1.0f, 0.6f, 0.0f, 1.0f),
+					TO_FRHIR10G10B10A2(0.6f, 0.6f, 0.4f, 1.0f),
+					TO_FRHIR10G10B10A2(0.4f, 0.8f, 0.8f, 1.0f),
+					TO_FRHIR10G10B10A2(0.2f, 0.6f, 0.4f, 1.0f),
+					TO_FRHIR10G10B10A2(0.8f, 0.8f, 0.2f, 1.0f),
+				};
+
+				const FRHITextureCreateDesc SourceDesc =
+					FRHITextureCreateDesc::Create2D(TestName)
+					.SetExtent(Extent.X, Extent.Y)
+					.SetFormat(PF_A2B10G10R10);
+
+				FTextureRHIRef SourceTexture = RHICreateTexture(SourceDesc);
+
+				uint32 Stride = 0;
+				void* Data = RHICmdList.LockTexture2D(SourceTexture, 0, RLM_WriteOnly, Stride, false);
+				for (int32 Y = 0; Y < Extent.Y; Y++)
+				{
+					FRHIR10G10B10A2* Ptr = (FRHIR10G10B10A2*)((uint8*)Data + (Y * Stride));
+					for (int32 X = 0; X < Extent.X; X++)
+					{
+						const int32 SurfaceIndex = (Y * Extent.X) + X;
+						const int32 PaletteIndex = SurfaceIndex % PaletteSize;
+						*Ptr++ = Palette[PaletteIndex];
+					}
+				}
+				RHICmdList.UnlockTexture2D(SourceTexture, 0, false);
+
+				RHICmdList.SubmitCommandsAndFlushGPU();
+
+				TArray<FColor> OutData;
+				FReadSurfaceDataFlags Flags;
+				Flags.SetLinearToGamma(false);
+				GDynamicRHI->RHIReadSurfaceData(SourceTexture, ReadRegion, OutData, Flags);
+
+				const auto ValidateRHIReadSurfaceData = [&]()
+				{
+					FString SampleStr;
+					TArray<TTuple<int, int, FRHIR10G10B10A2, FRHIR10G10B10A2>> InvalidSamples;
+					for (int32 Y = ReadRegion.Min.Y; Y < ReadRegion.Max.Y; Y++)
+					{
+						for (int32 X = ReadRegion.Min.X; X < ReadRegion.Max.X; X++)
+						{
+							const int32 SurfaceIndex = (Y * Extent.X) + X;
+							const int32 PaletteIndex = SurfaceIndex % PaletteSize;
+							const int32 ReadIndex = ((Y - ReadRegion.Min.Y) * ReadRegion.Width()) + (X - ReadRegion.Min.X);
+							const FRHIR10G10B10A2 Expected = Palette[PaletteIndex];
+							const FRHIR10G10B10A2 Sample = TO_FRHIR10G10B10A2(((float)OutData[ReadIndex].R / 255.0f), ((float)OutData[ReadIndex].G / 255.0f), ((float)OutData[ReadIndex].B / 255.0f), ((float)OutData[ReadIndex].A / 255.0f));
+							if (Sample.R != Expected.R || Sample.G != Expected.G || Sample.B != Expected.B || Sample.A != Expected.A)
+							{
+								SampleStr.Append(TEXT("X"));
+								InvalidSamples.Add(MakeTuple(X, Y, Sample, Expected));
+							}
+							else
+							{
+								SampleStr.Append(TEXT("."));
+							}
+						}
+						SampleStr.Append(TEXT("\n"));
+					}
+
+					if (InvalidSamples.Num())
+					{
+						UE_LOG(LogRHIUnitTestCommandlet, Display, TEXT("Test failed. \"%s\""), TestName);
+						UE_LOG(LogRHIUnitTestCommandlet, Display, TEXT("%s results:\n%s"), TestName, *SampleStr);
+						for (const auto& InvalidSample : InvalidSamples)
+						{
+							UE_LOG(LogRHIUnitTestCommandlet, Display, TEXT("[%2d, %2d]: [%d, %d, %d, %d] != [%d, %d, %d, %d]"),
+								InvalidSample.Get<0>(), InvalidSample.Get<1>(),
+								InvalidSample.Get<2>().R, InvalidSample.Get<2>().G, InvalidSample.Get<2>().B, InvalidSample.Get<2>().A,
+								InvalidSample.Get<3>().R, InvalidSample.Get<3>().G, InvalidSample.Get<3>().B, InvalidSample.Get<3>().A);
+						}
+						return false;
+					}
+					UE_LOG(LogRHIUnitTestCommandlet, Display, TEXT("Test passed. \"%s\""), TestName);
+					return true;
+				};
+
+				RUN_TEST(ValidateRHIReadSurfaceData());
+			}
 		}
 
 		return bResult;
+		#undef TO_FRHIR10G10B10A2
 	}
 	
 	static bool Test_MultipleLockTexture2D(FRHICommandListImmediate& RHICmdList)

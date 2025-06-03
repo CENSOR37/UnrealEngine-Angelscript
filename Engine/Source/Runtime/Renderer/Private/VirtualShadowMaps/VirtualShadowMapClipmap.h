@@ -19,6 +19,26 @@ class FVirtualShadowMapArray;
 class FVirtualShadowMapArrayCacheManager;
 class FVirtualShadowMapPerLightCacheEntry;
 
+bool IsVirtualShadowMapDirectionalReceiverMaskEnabled();
+
+class FVirtualShadowMapClipmapConfig
+{
+public:
+	static FVirtualShadowMapClipmapConfig GetGlobal();
+
+	int32 FirstLevel = 8;
+	int32 LastLevel = 18;
+	int32 FirstCoarseLevel = -1;
+	int32 LastCoarseLevel = -1;
+	uint32 ShadowTypeId = 0u;
+	float ResolutionLodBias = 0.0f;
+	float ResolutionLodBiasMoving = 0.0f;
+	bool bForceInvalidate = false;
+	bool bIsFirstPersonShadow = false;
+	bool bCullDynamicTightly = false;
+	bool bUseReceiverMask = false;
+};
+
 class FVirtualShadowMapClipmap : FRefCountedObject
 {
 public:	
@@ -28,10 +48,17 @@ public:
 		const FViewMatrices& CameraViewMatrices,
 		FIntPoint CameraViewRectSize,
 		const FViewInfo* InDependentView,
-		float LightMobilityFactor
+		float LightMobilityFactor,
+		const FVirtualShadowMapClipmapConfig& Config = FVirtualShadowMapClipmapConfig::GetGlobal()
 	);
 
 	FViewMatrices GetViewMatrices(int32 ClipmapIndex) const;
+
+	FVector2f GetDynamicDepthCullRange(int32 ClipmapIndex) const
+	{
+		check(ClipmapIndex >= 0 && ClipmapIndex < LevelData.Num());
+		return LevelData[ClipmapIndex].DynamicDepthCullRange;
+	}
 
 	int32 GetVirtualShadowMapId(int32 ClipmapIndex = 0) const
 	{
@@ -76,6 +103,8 @@ public:
 		return WorldOrigin;
 	}
 
+	static float GetLevelRadius(float AbsoluteLevel);
+
 	// Returns the max radius the clipmap is guaranteed to cover (i.e. the radius of the last clipmap level)
 	// Note that this is not a conservative radius of the level projection, which is snapped
 	float GetMaxRadius() const;
@@ -83,11 +112,6 @@ public:
 	FConvexVolume GetViewFrustumBounds() const { return ViewFrustumBounds; }
 
 	const FViewInfo* GetDependentView() const { return DependentView; }
-
-	static int32 GetFirstLevel();
-	// Returns a mask with one bit per level of which coarse pages to mark (based on cvars)
-	// Bits relative to FirstLevel (i.e. in terms of ClipmapIndex, not ClipmapLevel)	
-	static uint32 GetCoarsePageClipmapIndexMask();
 
 	/**
 	 * Called when a primitive passes CPU-culling, note that this applies to non-nanite primitives only. Not thread safe in general.
@@ -101,9 +125,16 @@ public:
 
 	TSharedPtr<FVirtualShadowMapPerLightCacheEntry>& GetCacheEntry() { return PerLightCacheEntry; }
 
+	/**
+	 * Whether the clipmap is for casting shadow of FirstPersonWorldSpaceRepresentation primitives onto the scene.
+	 */
+	bool IsFirstPersonShadow() const { return Config.bIsFirstPersonShadow; }
+
 private:
 	FVirtualShadowMapProjectionShaderData ComputeProjectionShaderData(int32 ClipmapIndex) const;
 	void ComputeBoundingVolumes(const FVector CameraOrigin);
+
+	FVirtualShadowMapClipmapConfig Config;
 
 	const FLightSceneInfo& LightSceneInfo;
 
@@ -127,7 +158,6 @@ private:
 
 	int32 FirstLevel;
 	float ResolutionLodBias;
-	float MaxRadius;
 
 	struct FLevelData
 	{
@@ -138,6 +168,7 @@ private:
 		//Offset from LastLevel-snapped WorldCenter to clipmap corner, in level radii
 		FIntPoint RelativeCornerOffset;
 		double WPODistanceDisableThresholdSquared;
+		FVector2f DynamicDepthCullRange;
 	};
 	TArray< FLevelData, TInlineAllocator<32> > LevelData;
 

@@ -2,15 +2,18 @@
 
 #include "ControlRigComponent.h"
 #include "Engine/SkeletalMesh.h"
+#include "MeshElementCollector.h"
+#include "SceneView.h"
 #include "Units/Execution/RigUnit_BeginExecution.h"
 #include "Units/Execution/RigUnit_InverseExecution.h"
 #include "Units/Execution/RigUnit_Hierarchy.h"
+#include "Misc/ScopeLock.h"
 
 #include "SkeletalDebugRendering.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "AnimCustomInstanceHelper.h"
 #include "ControlRigObjectBinding.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "Math/ControlRigMathLibrary.h"
 #include "ControlRig.h"
 
@@ -32,6 +35,14 @@ FControlRigAnimInstanceProxy* FControlRigComponentMappedElement::GetAnimProxyOnG
 	return nullptr;
 }
 
+
+TAutoConsoleVariable<bool> CVarControlRigDisableTickDependencyCheck(
+	TEXT("ControlRig.DisableTickDependencyCheck"),
+	false,
+	TEXT("Disables tick dependency checking, which prevents cycles. Use carefully.\n")
+	);
+
+
 ////////////////////////////////////////////////////////////////////////////////////////
 
 #if WITH_EDITOR
@@ -45,7 +56,7 @@ struct FSkeletalMeshToMap
 	TArray<FControlRigComponentMappedCurve> Curves;
 };
 
-FCriticalSection gPendingSkeletalMeshesLock;
+FTransactionallySafeCriticalSection gPendingSkeletalMeshesLock;
 TMap<TWeakObjectPtr<UControlRigComponent>, TArray<FSkeletalMeshToMap> > gPendingSkeletalMeshes;
 
 UControlRigComponent::UControlRigComponent(const FObjectInitializer& ObjectInitializer)
@@ -103,7 +114,7 @@ void UControlRigComponent::BeginDestroy()
 {
 	Super::BeginDestroy();
 
-	FScopeLock Lock(&gPendingSkeletalMeshesLock);
+	UE::TScopeLock Lock(gPendingSkeletalMeshesLock);
 	gPendingSkeletalMeshes.Remove(this);
 }
 
@@ -130,7 +141,7 @@ void UControlRigComponent::OnRegister()
 	ControlRig = nullptr;
 
 	{
-		FScopeLock Lock(&gPendingSkeletalMeshesLock);
+		UE::TScopeLock Lock(gPendingSkeletalMeshesLock);
 		gPendingSkeletalMeshes.FindOrAdd(this);
 	}
 
@@ -187,7 +198,7 @@ void UControlRigComponent::OnUnregister()
 	}
 	else
 	{
-		FScopeLock Lock(&gPendingSkeletalMeshesLock);
+		UE::TScopeLock Lock(gPendingSkeletalMeshesLock);
 		gPendingSkeletalMeshes.Remove(this);
 	}
 
@@ -209,7 +220,7 @@ void UControlRigComponent::TickComponent(float DeltaTime, enum ELevelTick TickTy
 
 	if (UControlRig* CR = SetupControlRigIfRequired())
 	{
-		FScopeLock Lock(&gPendingSkeletalMeshesLock);
+		UE::TScopeLock Lock(gPendingSkeletalMeshesLock);
 		TArray<FSkeletalMeshToMap>* PendingSkeletalMeshes = gPendingSkeletalMeshes.Find(this);
 
 		if (PendingSkeletalMeshes != nullptr && PendingSkeletalMeshes->Num() > 0)
@@ -360,6 +371,8 @@ void UControlRigComponent::Initialize()
 	ValidateMappingData();
 
 #if WITH_EDITOR
+	TickDependencyErrorMessages.Reset();
+
 	if (bUpdateInEditor)
 	{
 		FEditorScriptExecutionGuard AllowScripts;
@@ -391,7 +404,9 @@ void UControlRigComponent::Initialize()
 	// also need to make sure all components driving the control rig component tick before
 	// the control rig component ticks
 	TMap<TObjectPtr<USceneComponent>, EControlRigComponentMapDirection> MappedComponents;
+#if WITH_EDITOR
 	TSet<TObjectPtr<USceneComponent>> MappedComponentsWithErrors;
+#endif
 	for (const FControlRigComponentMappedElement& MappedElement : MappedElements)
 	{
 		if (MappedElement.SceneComponent)
@@ -401,21 +416,50 @@ void UControlRigComponent::Initialize()
 				if (*Direction != MappedElement.Direction)
 				{
 					// elements from the same component should not be mapped to both input and output
+#if WITH_EDITOR
 					MappedComponentsWithErrors.Add(MappedElement.SceneComponent);
+#endif
 					continue;
 				}
 			}
 
 			// input elements should tick before ControlRig updates
 			// output elements should tick after ControlRig updates
+#if WITH_EDITOR
+			FString TickDependencyErrorMessage;
+			FString* TickDependencyErrorMessagePtr = &TickDependencyErrorMessage;
+#else
+			static FString* TickDependencyErrorMessagePtr = nullptr;
+#endif
 			if (MappedElement.Direction == EControlRigComponentMapDirection::Output)
 			{
-				MappedElement.SceneComponent->AddTickPrerequisiteComponent(this);
+				if(AllowsTickDependency(MappedElement.SceneComponent, this, TickDependencyErrorMessagePtr))
+				{
+					MappedElement.SceneComponent->AddTickPrerequisiteComponent(this);
+				}
 			}
 			else
 			{
-				AddTickPrerequisiteComponent(MappedElement.SceneComponent);
+				if(AllowsTickDependency(this, MappedElement.SceneComponent, TickDependencyErrorMessagePtr))
+				{
+					AddTickPrerequisiteComponent(MappedElement.SceneComponent);
+				}
 			}
+
+#if WITH_EDITOR
+			if(!TickDependencyErrorMessage.IsEmpty())
+			{
+				// only throw the error message if the user has picked a particular component to set up the dependency for
+				if(!MappedElement.ComponentReference.ComponentProperty.IsNone() || MappedElement.ComponentReference.OtherActor.IsValid())
+				{
+					if(!TickDependencyErrorMessages.Contains(TickDependencyErrorMessage))
+					{
+						UE_LOG(LogControlRig, Warning, TEXT("%s"), *TickDependencyErrorMessage);
+						TickDependencyErrorMessages.Add(TickDependencyErrorMessage);
+					}
+				}
+			}
+#endif
 
 			MappedComponents.Add(MappedElement.SceneComponent) = MappedElement.Direction;
 			
@@ -428,6 +472,7 @@ void UControlRigComponent::Initialize()
 		}
 	}
 
+#if WITH_EDITOR
 	for (const TObjectPtr<USceneComponent>& ErrorComponent : MappedComponentsWithErrors)
 	{
 		FString Message = FString::Printf(
@@ -435,6 +480,7 @@ void UControlRigComponent::Initialize()
 					" because it creates ambiguity when inferring tick order."), *ErrorComponent.GetName());
 		UE_LOG(LogControlRig, Warning, TEXT("%s: %s"), *GetPathName(), *Message);
 	}
+#endif
 }
 
 void UControlRigComponent::Update(float DeltaTime)
@@ -497,9 +543,8 @@ void UControlRigComponent::Update(float DeltaTime)
 				{
 					// Necessary for FStackAttributeContainer that uses a FAnimStackAllocator (TMemStackAllocator) which allocates from FMemStack.
 					// When allocating memory from FMemStack we need to explicitly use FMemMark to ensure items are freed when the scope exits. 
-					FMemMark Mark(FMemStack::Get());
-					TempAttributeContainer = MakeUnique<UE::Anim::FStackAttributeContainer>();
-					UControlRig::FAnimAttributeContainerPtrScope AttributeScope(CR, *TempAttributeContainer);
+					TempAttributeContainer.Empty();
+					UControlRig::FAnimAttributeContainerPtrScope AttributeScope(CR, TempAttributeContainer);
 				
 					CR->Evaluate_AnyThread();
 				}
@@ -656,7 +701,7 @@ void UControlRigComponent::AddMappedSkeletalMesh(USkeletalMeshComponent* Skeleta
 		PendingMesh.Bones = Bones;
 		PendingMesh.Curves = Curves;
 
-		FScopeLock Lock(&gPendingSkeletalMeshesLock);
+		UE::TScopeLock Lock(gPendingSkeletalMeshesLock);
 		TArray<FSkeletalMeshToMap>& PendingSkeletalMeshes = gPendingSkeletalMeshes.FindOrAdd(this);
 		PendingSkeletalMeshes.Add(PendingMesh);
 		return;
@@ -1596,7 +1641,7 @@ void UControlRigComponent::TransferOutputs()
 
 						if (Proxy)
 						{
-							Proxy->StoredAttributes.CopyFrom(*TempAttributeContainer);
+							Proxy->StoredAttributes.CopyFrom(TempAttributeContainer);
 						}	
 					}
 				}
@@ -1704,7 +1749,7 @@ void UControlRigComponent::TransferOutputs()
 
 			if (Proxy)
 			{
-				Proxy->StoredAttributes.CopyFrom(*TempAttributeContainer);
+				Proxy->StoredAttributes.CopyFrom(TempAttributeContainer);
 			}			
 		}
 
@@ -2025,6 +2070,205 @@ void UControlRigComponent::ReportError(const FString& InMessage)
 		EditorNotifications.Add(InMessage, NotificationPtr);
 	}
 #endif
+}
+
+bool UControlRigComponent::HasTickDependency(const UObject* InDependent, const UObject* InDependency, FString* OutErrorMessage)
+{
+	TSet<const UObject*> Visited;
+	return HasTickDependency_Impl(InDependent, InDependency, Visited, OutErrorMessage);
+}
+
+bool UControlRigComponent::HasTickDependency_Impl(const UObject* InDependent, const UObject* InDependency, TSet<const UObject*>& InOutVisited, FString* OutErrorMessage)
+{
+	if(InDependent == InDependency)
+	{
+		return true;
+	}
+
+	// avoid cycles / infinite recursion
+	if(InOutVisited.Contains(InDependent))
+	{
+		return false;
+	}
+	InOutVisited.Add(InDependent);
+	
+	if(const USceneComponent* DependencyComponent = Cast<USceneComponent>(InDependency))
+	{
+		if(const USceneComponent* DependentComponent = Cast<USceneComponent>(InDependent))
+		{
+			if(const AActor* DependencyActor = DependencyComponent->GetOwner())
+			{
+				if(const AActor* DependentActor = DependentComponent->GetOwner())
+				{
+					if(const USceneComponent* DependentParentComponent = DependentComponent->GetAttachParent())
+					{
+						if(HasTickDependency_Impl(DependentParentComponent, InDependency, InOutVisited, OutErrorMessage))
+						{
+#if WITH_EDITOR
+							if(DependencyActor == DependentActor)
+							{
+								if(DependentParentComponent == InDependency)
+								{
+									if(OutErrorMessage)
+									{
+										if(!OutErrorMessage->IsEmpty())
+										{
+											*OutErrorMessage += TEXT("\n");
+										}
+										static constexpr TCHAR Format[] = TEXT("The dependency '%s' is a parent component of dependent '%s'.");
+										*OutErrorMessage += FString::Printf(Format, *InDependency->GetPathName(), *InDependent->GetPathName());
+									}
+								}
+							}
+#endif
+							return true;
+						}
+					}
+				}
+			}
+		}
+		else if(const AActor* DependencyActor = Cast<AActor>(InDependency))
+		{
+			if(DependencyActor->GetComponents().Contains(DependentComponent))
+			{
+#if WITH_EDITOR
+				if(OutErrorMessage)
+				{
+					if(!OutErrorMessage->IsEmpty())
+					{
+						*OutErrorMessage += TEXT("\n");
+					}
+					static constexpr TCHAR Format[] = TEXT("The actor '%s' owns dependent component '%s'.");
+					*OutErrorMessage += FString::Printf(Format, *DependencyActor->GetPathName(), *InDependent->GetPathName());
+				}
+#endif
+				return true;
+			}
+		}
+	}
+
+	// iterate all existing tick dependency components
+	if(const UActorComponent* DependentActorComponent = Cast<UActorComponent>(InDependent))
+	{
+		const TArray<struct FTickPrerequisite>& Prerequisites = DependentActorComponent->PrimaryComponentTick.GetPrerequisites();
+		for(const struct FTickPrerequisite& Prerequisite : Prerequisites)
+		{
+			if(Prerequisite.PrerequisiteObject.IsValid())
+			{
+				if(const UObject* TickDependency = Prerequisite.PrerequisiteObject.Get())
+				{
+					if(TickDependency == InDependency)
+					{
+#if WITH_EDITOR
+						if(OutErrorMessage)
+						{
+							if(!OutErrorMessage->IsEmpty())
+							{
+								*OutErrorMessage += TEXT("\n");
+							}
+							static constexpr TCHAR Format[] = TEXT("The dependency '%s' is a prerequisite of dependent'%s'.");
+							*OutErrorMessage += FString::Printf(Format, *InDependency->GetPathName(), *InDependent->GetPathName());
+						}
+#endif
+						return true;
+					}
+					
+					if(HasTickDependency_Impl(TickDependency, InDependency, InOutVisited, OutErrorMessage))
+					{
+#if WITH_EDITOR
+						if(OutErrorMessage)
+						{
+							if(!OutErrorMessage->IsEmpty())
+							{
+								*OutErrorMessage += TEXT("\n");
+							}
+							static constexpr TCHAR Format[] = TEXT("The dependency '%s' is a indirect prerequisite of dependent '%s'.");
+							*OutErrorMessage += FString::Printf(Format, *InDependency->GetPathName(), *InDependent->GetPathName());
+						}
+#endif
+						return true;
+					}
+				}
+			}
+		}
+	}
+	
+	return false;
+}
+
+bool UControlRigComponent::AllowsTickDependency(const UObject* InDependent, const UObject* InDependency, FString* OutErrorMessage)
+{
+	if (CVarControlRigDisableTickDependencyCheck.GetValueOnAnyThread())
+	{
+		return true;
+	}
+	
+	if(InDependent == InDependency)
+	{
+#if WITH_EDITOR
+		if(OutErrorMessage)
+		{
+			if(!OutErrorMessage->IsEmpty())
+			{
+				*OutErrorMessage += TEXT("\n");
+			}
+			static constexpr TCHAR Format[] = TEXT("The dependency and dependent '%s' are identical.");
+			*OutErrorMessage += FString::Printf(Format, *InDependent->GetPathName());
+		}
+#endif
+		return false;
+	}
+	
+	// don't allow to depend on an inner
+	if(InDependency->IsInOuter(InDependent))
+	{
+#if WITH_EDITOR
+		if(OutErrorMessage)
+		{
+			if(!OutErrorMessage->IsEmpty())
+			{
+				*OutErrorMessage += TEXT("\n");
+			}
+			static constexpr TCHAR Format[] = TEXT("The dependency '%s' is within the dependent '%s'.");
+			*OutErrorMessage += FString::Printf(Format, *InDependency->GetPathName(), *InDependent->GetPathName());
+		}
+#endif
+		return false;
+	}
+	
+	if(HasTickDependency(InDependent, InDependency, OutErrorMessage))
+	{
+#if WITH_EDITOR
+		if(OutErrorMessage)
+		{
+			if(!OutErrorMessage->IsEmpty())
+			{
+				*OutErrorMessage += TEXT("\n");
+			}
+			static constexpr TCHAR Format[] = TEXT("The dependent '%s' already depends on dependency '%s'.");
+			*OutErrorMessage += FString::Printf(Format, *InDependent->GetPathName(), *InDependency->GetPathName());
+		}
+#endif
+		return false;
+	}
+	
+	if(HasTickDependency(InDependency, InDependent, OutErrorMessage))
+	{
+#if WITH_EDITOR
+		if(OutErrorMessage)
+		{
+			if(!OutErrorMessage->IsEmpty())
+			{
+				*OutErrorMessage += TEXT("\n");
+			}
+			static constexpr TCHAR Format[] = TEXT("The dependency '%s' depends on dependent '%s'. This would cause a cycle.");
+			*OutErrorMessage += FString::Printf(Format, *InDependency->GetPathName(), *InDependent->GetPathName());
+		}
+#endif
+		return false;
+	}
+
+	return true;
 }
 
 FControlRigSceneProxy::FControlRigSceneProxy(const UControlRigComponent* InComponent)

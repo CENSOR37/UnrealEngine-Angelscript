@@ -26,7 +26,7 @@ SAnimCurvePicker::~SAnimCurvePicker()
 
 void SAnimCurvePicker::Construct(const FArguments& InArgs, const USkeleton* InSkeleton)
 {
-	OnCurvePicked = InArgs._OnCurvePicked;
+	OnCurvesPicked = InArgs._OnCurvesPicked;
 	IsCurveNameMarkedForExclusion = InArgs._IsCurveNameMarkedForExclusion;
 	Skeleton = InSkeleton;
 	bShowOtherSkeletonCurves = false;
@@ -36,9 +36,15 @@ void SAnimCurvePicker::Construct(const FArguments& InArgs, const USkeleton* InSk
 	.OnTextChanged(this, &SAnimCurvePicker::HandleFilterTextChanged);
 
 	SAssignNew(NameListView, SListView<TSharedPtr<FName>>)
-	.SelectionMode(ESelectionMode::Single)
+	.SelectionMode(InArgs._bEnableMultiselect ? ESelectionMode::Multi : ESelectionMode::Single)
+	.OnSelectionChanged_Lambda([this, InArgs](TSharedPtr<FName> InNameItem, ESelectInfo::Type SelectInfo)
+	{
+		if (InNameItem && !InArgs._bEnableMultiselect)
+		{
+			OnCurvesPicked.ExecuteIfBound(TArray<FName>{ *InNameItem });
+		}
+	})
 	.ListItemsSource(&CurveNames)
-	.OnSelectionChanged(this, &SAnimCurvePicker::HandleSelectionChanged)
 	.OnGenerateRow(this, &SAnimCurvePicker::HandleGenerateRow);
 
 	const float HorizontalPadding = 8.0f;
@@ -116,22 +122,40 @@ void SAnimCurvePicker::Construct(const FArguments& InArgs, const USkeleton* InSk
 				]
 			];
 	}
-	
-	RefreshListItems();
-}
 
-void SAnimCurvePicker::HandleSelectionChanged(TSharedPtr<FName> InItem, ESelectInfo::Type InSelectionType)
-{
-	// When the user is navigating, do not act upon the selection change
-	if (InSelectionType == ESelectInfo::OnNavigation)
+	if (InArgs._bEnableMultiselect)
 	{
-		return;
+		VerticalBox->AddSlot()
+			.AutoHeight()
+			.Padding(HorizontalPadding, VerticalPadding)
+			[
+				SNew(SButton)
+					.ButtonStyle(FAppStyle::Get(), "PrimaryButton")
+					.Text(LOCTEXT("ConfirmButton", "Confirm"))
+					.IsEnabled_Lambda([this]()
+					{
+						return NameListView->GetNumItemsSelected() > 0;
+					})
+					.OnClicked_Lambda([this]()
+					{
+						TArray<TSharedPtr<FName>> SelectionPtrs;
+						NameListView->GetSelectedItems(SelectionPtrs);
+						check(SelectionPtrs.Num() > 0);
+
+						TArray<FName> Selection;
+						for (TSharedPtr<FName> Selected : SelectionPtrs)
+						{
+							Selection.Add(*Selected);
+						}
+
+						OnCurvesPicked.ExecuteIfBound(Selection);
+					
+						return FReply::Handled();
+					})
+			];
 	}
-	
-	if (InItem.IsValid())
-	{
-		OnCurvePicked.ExecuteIfBound(*InItem);
-	}
+
+	RefreshListItems();
 }
 
 TSharedRef<ITableRow> SAnimCurvePicker::HandleGenerateRow(TSharedPtr<FName> InItem, const TSharedRef<STableViewBase>& InOwnerTable)

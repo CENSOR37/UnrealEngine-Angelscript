@@ -8,6 +8,7 @@
 #include "MoverComponent.h"
 #include "DefaultMovementSet/Settings/CommonLegacyMovementSettings.h"
 #include "MoverLog.h"
+#include "MoveLibrary/MovementUtils.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(SwimmingMode)
 
@@ -20,7 +21,7 @@ USwimmingMode::USwimmingMode(const FObjectInitializer& ObjectInitializer)
 	GameplayTags.AddTag(Mover_IsSwimming);
 }
 
-void USwimmingMode::OnGenerateMove(const FMoverTickStartData& StartState, const FMoverTimeStep& TimeStep, FProposedMove& OutProposedMove) const
+void USwimmingMode::GenerateMove_Implementation(const FMoverTickStartData& StartState, const FMoverTimeStep& TimeStep, FProposedMove& OutProposedMove) const
 {
 	const UMoverComponent* MoverComp = GetMoverComponent();
 	const FCharacterDefaultInputs* CharacterInputs = StartState.InputCmd.InputCollection.FindDataByType<FCharacterDefaultInputs>();
@@ -34,17 +35,9 @@ void USwimmingMode::OnGenerateMove(const FMoverTickStartData& StartState, const 
 	
 	const float CapsuleHalfHeight = MoverComp->GetOwner()->GetSimpleCollisionHalfHeight();
 
-	if (SimBlackboard && SimBlackboard->TryGet(CommonBlackboard::LastWaterResult, LastWaterResult) && LastWaterResult.IsSwimmableVolume())
+	if (SimBlackboard)
 	{
-		FUpdateWaterSplineDataParams Params;
-		Params.TargetImmersionDepth = CommonLegacySettings->SwimmingIdealImmersionDepth;
-		Params.WaterVelocityDepthForMax = SurfaceSwimmingWaterControlSettings.WaterVelocityDepthForMax;
-		Params.WaterVelocityMinMultiplier = SurfaceSwimmingWaterControlSettings.WaterVelocityMinMultiplier;
-		Params.PlayerVelocity = StartingSyncState->GetVelocity_WorldSpace();
-		Params.CapsuleHalfHeight = CapsuleHalfHeight;
-		Params.PlayerLocation = StartingSyncState->GetLocation_WorldSpace();
-		
-		UWaterMovementUtils::UpdateWaterSplineData(Params, LastWaterResult);
+		SimBlackboard->TryGet(CommonBlackboard::LastWaterResult, LastWaterResult);
 	}
 	
 	FVector Velocity = StartingSyncState->GetVelocity_WorldSpace();
@@ -54,12 +47,13 @@ void USwimmingMode::OnGenerateMove(const FMoverTickStartData& StartState, const 
 		const FWaterFlowSplineData& WaterData = LastWaterResult.WaterSplineData;
 		
 		const float ReciprocalCapsuleHeight = 0.5f / CapsuleHalfHeight;
+		const float ReciprocalOriginalCapsuleHeight = 0.5f / OriginalCapsuleHalfHeight;
 		const FVector CapsuleLocation = StartingSyncState->GetLocation_WorldSpace();
 
 		const float ImmersionDepth = WaterData.ImmersionDepth + CapsuleHalfHeight;
 		const float ImmersionPercent = FMath::Clamp(ImmersionDepth * ReciprocalCapsuleHeight, UE_KINDA_SMALL_NUMBER, 1.f);
-		const float IdealDepth = CommonLegacySettings->SwimmingIdealImmersionDepth;
-		const float IdealImmersionPercent = FMath::Clamp(IdealDepth * ReciprocalCapsuleHeight, UE_KINDA_SMALL_NUMBER, 1.f);
+		const float IdealDepth = CommonLegacySettings->SwimmingIdealImmersionDepth + CapsuleHalfHeight;
+		const float IdealImmersionPercent = FMath::Clamp(IdealDepth * ReciprocalOriginalCapsuleHeight, UE_KINDA_SMALL_NUMBER, 1.f);
 
 		const float GravityForce = GetMoverComponent()->GetGravityAcceleration().Z;
 
@@ -131,6 +125,8 @@ void USwimmingMode::OnGenerateMove(const FMoverTickStartData& StartState, const 
 		{
 			IntendedOrientation_WorldSpace = CharacterInputs->GetOrientationIntentDir_WorldSpace().ToOrientationRotator();
 		}
+
+		IntendedOrientation_WorldSpace = UMovementUtils::ApplyGravityToOrientationIntent(IntendedOrientation_WorldSpace, MoverComp->GetWorldToGravityTransform(), CommonLegacySettings->bShouldRemainVertical);
 		
 		FWaterMoveParams Params;
 		if (CharacterInputs)
@@ -142,7 +138,7 @@ void USwimmingMode::OnGenerateMove(const FMoverTickStartData& StartState, const 
 		}
 		else
 		{
-			Params.MoveInputType = EMoveInputType::Invalid;
+			Params.MoveInputType = EMoveInputType::None;
 			Params.MoveInput = FVector::ZeroVector;
 		}
 		Params.OrientationIntent = IntendedOrientation_WorldSpace;
@@ -156,6 +152,7 @@ void USwimmingMode::OnGenerateMove(const FMoverTickStartData& StartState, const 
 		Params.DeltaSeconds = DeltaSeconds;
 		Params.MoveSpeed = WaterSpeed;
 		Params.MoveAcceleration = WaterAcceleration;
+		Params.WorldToGravityQuat = MoverComp->GetWorldToGravityTransform();
 
 		// Calculate the move
 		OutProposedMove = UWaterMovementUtils::ComputeControlledWaterMove(Params);
@@ -165,7 +162,7 @@ void USwimmingMode::OnGenerateMove(const FMoverTickStartData& StartState, const 
 	}
 }
 
-void USwimmingMode::OnSimulationTick(const FSimulationTickParams& Params, FMoverTickEndData& OutputState)
+void USwimmingMode::SimulationTick_Implementation(const FSimulationTickParams& Params, FMoverTickEndData& OutputState)
 {
 	// TODO Har
 }
@@ -174,7 +171,11 @@ void USwimmingMode::OnRegistered(const FName ModeName)
 {
 	Super::OnRegistered(ModeName);
 
-	CommonLegacySettings = GetMoverComponent()->FindSharedSettings<UCommonLegacyMovementSettings>();
+	if (UMoverComponent* MoverComp = GetMoverComponent())
+	{
+		CommonLegacySettings = MoverComp->FindSharedSettings<UCommonLegacyMovementSettings>();
+		OriginalCapsuleHalfHeight = MoverComp->GetOwner()->GetSimpleCollisionHalfHeight();
+	}
 	ensureMsgf(CommonLegacySettings, TEXT("Failed to find instance of CommonLegacyMovementSettings on %s. Movement may not function properly."), *GetPathNameSafe(this));
 }
 

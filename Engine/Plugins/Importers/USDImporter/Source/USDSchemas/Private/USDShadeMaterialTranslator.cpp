@@ -3,9 +3,10 @@
 #include "USDShadeMaterialTranslator.h"
 
 #include "MeshTranslationImpl.h"
+#include "Objects/USDPrimLinkCache.h"
 #include "USDAssetUserData.h"
 #include "USDClassesModule.h"
-#include "USDLog.h"
+#include "USDErrorUtils.h"
 #include "USDMemory.h"
 #include "USDObjectUtils.h"
 #include "USDPrimConversion.h"
@@ -13,7 +14,6 @@
 #include "USDShadeConversion.h"
 #include "USDTranslatorUtils.h"
 #include "USDTypesConversion.h"
-
 #include "UsdWrappers/SdfPath.h"
 
 #include "EditorFramework/AssetImportData.h"
@@ -31,6 +31,8 @@
 #include "pxr/usd/usdShade/material.h"
 #include "pxr/usd/usdShade/tokens.h"
 #include "USDIncludesEnd.h"
+
+#define LOCTEXT_NAMESPACE "USDShadeMaterialTranslator"
 
 namespace UE::UsdShadeTranslator::Private
 {
@@ -53,7 +55,7 @@ namespace UE::UsdShadeTranslator::Private
 				continue;
 			}
 
-			UE_LOG(LogUsd, Log, TEXT("Upgrading texture '%s' to VT as it is used by a material that must be VT"), *Texture->GetName());
+			USD_LOG_INFO(TEXT("Upgrading texture '%s' to VT as it is used by a material that must be VT"), *Texture->GetName());
 			FPropertyChangedEvent PropertyChangeEvent(
 				UTexture::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UTexture, VirtualTextureStreaming))
 			);
@@ -114,9 +116,7 @@ namespace UE::UsdShadeTranslator::Private
 							Options = (FMaterialUpdateContext::EOptions::Type)(Options & ~FMaterialUpdateContext::EOptions::RecreateRenderStates);
 						}
 
-						UE_LOG(
-							LogUsd,
-							Log,
+						USD_LOG_INFO(
 							TEXT("Upgrading material instance '%s' to having a VT reference as texture '%s' requires it"),
 							*MaterialInstance->GetName(),
 							*Texture->GetName()
@@ -257,7 +257,8 @@ namespace UE::UsdShadeTranslator::Private
 			&Settings->ReferencePreviewSurfaceVTMaterial,
 			&Settings->ReferencePreviewSurfaceTranslucentVTMaterial,
 			&Settings->ReferencePreviewSurfaceTwoSidedVTMaterial,
-			&Settings->ReferencePreviewSurfaceTranslucentTwoSidedVTMaterial};
+			&Settings->ReferencePreviewSurfaceTranslucentTwoSidedVTMaterial
+		};
 
 		for (const FSoftObjectPath* ReferencePath : ReferenceMaterials)
 		{
@@ -287,12 +288,6 @@ void FUsdShadeMaterialTranslator::CreateAssets()
 	{
 		if (!Context->UsdInfoCache->IsMaterialUsed(PrimPath))
 		{
-			UE_LOG(
-				LogUsd,
-				Verbose,
-				TEXT("Skipping creating assets for material prim '%s' as it is not currently bound by any prim."),
-				*PrimPath.GetString()
-			);
 			return;
 		}
 	}
@@ -308,26 +303,14 @@ void FUsdShadeMaterialTranslator::CreateAssets()
 		TOptional<FString> UnrealMaterial = UsdUtils::GetUnrealSurfaceOutput(ShadeMaterial.GetPrim());
 		if (UnrealMaterial.IsSet())
 		{
-			UE_LOG(
-				LogUsd,
-				Log,
-				TEXT(
-					"Skipping generation of assets for material prim '%s' as all prims that bind this material will use its referenced Unreal material '%s' instead."
-				),
-				*PrimPath.GetString(),
-				*UnrealMaterial.GetValue()
-			);
-
 			UObject* Object = FSoftObjectPath(UnrealMaterial.GetValue()).TryLoad();
 			if (!Object)
 			{
-				UE_LOG(
-					LogUsd,
-					Warning,
-					TEXT("Failed to find the Unreal material '%s' referenced by material prim '%s'."),
-					*UnrealMaterial.GetValue(),
-					*PrimPath.GetString()
-				);
+				USD_LOG_USERWARNING(FText::Format(
+					LOCTEXT("MissingUnrealMaterial", "Failed to find the Unreal material '{0}' referenced by material prim '{1}'."),
+					FText::FromString(UnrealMaterial.GetValue()),
+					FText::FromString(PrimPath.GetString())
+				));
 			}
 
 			return;
@@ -404,7 +387,6 @@ void FUsdShadeMaterialTranslator::CreateAssets()
 			// Our VT material only has VT texture samplers, so *all* of its textures must be VT
 			if (VTTextures.Num() && NonVTTextures.Num())
 			{
-				UE_LOG(LogUsd, Log, TEXT("Upgrading textures used by material instance '%s' to VT as the material must be VT"), *MIC->GetName());
 				UE::UsdShadeTranslator::Private::UpgradeMaterialsAndTexturesToVT(NonVTTextures, Context);
 			}
 
@@ -522,7 +504,6 @@ void FUsdShadeMaterialTranslator::CreateAssets()
 			// Our VT material only has VT texture samplers, so *all* of its textures must be VT
 			if (VTTextures.Num() && NonVTTextures.Num())
 			{
-				UE_LOG(LogUsd, Log, TEXT("Upgrading textures used by material instance '%s' to VT as the material must be VT"), *MI->GetName());
 				UE::UsdShadeTranslator::Private::UpgradeMaterialsAndTexturesToVT(NonVTTextures, Context);
 			}
 
@@ -666,5 +647,7 @@ TSet<UE::FSdfPath> FUsdShadeMaterialTranslator::CollectAuxiliaryPrims() const
 	}
 	return Result;
 }
+
+#undef LOCTEXT_NAMESPACE
 
 #endif	  // #if USE_USD_SDK

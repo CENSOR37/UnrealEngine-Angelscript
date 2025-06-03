@@ -3,6 +3,7 @@
 #include "Engine/BlueprintGeneratedClass.h"
 
 #include "Containers/RingBuffer.h"
+#include "Containers/VersePath.h"
 #include "Blueprint/BlueprintSupport.h"
 #include "HAL/IConsoleManager.h"
 #include "EngineLogs.h"
@@ -31,7 +32,7 @@
 #include "UObject/SparseClassDataUtils.h"
 #include "UObject/UE5MainStreamObjectVersion.h"
 #include "GenericPlatform/GenericPlatformCrashContext.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 #include "Serialization/AsyncPackageLoader.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(BlueprintGeneratedClass)
@@ -44,6 +45,7 @@
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "WorldPartition/WorldPartitionActorDescUtils.h"
 #include "UObject/CookedMetaData.h"
+#include "UObject/PropertyBagRepository.h"
 #include "UObject/UObjectGlobals.h"
 extern UNREALED_API class UEditorEngine* GEditor;
 #else
@@ -400,6 +402,7 @@ UBlueprintGeneratedClass::UBlueprintGeneratedClass(const FObjectInitializer& Obj
 {
 	NumReplicatedProperties = 0;
 	bHasCookedComponentInstancingData = false;
+	bSupportsDynamicInstancedReference = false;
 	bCustomPropertyListForPostConstructionInitialized = false;
 #if WITH_EDITORONLY_DATA
 	bIsSparseClassDataSerializable = false;
@@ -436,7 +439,7 @@ void UBlueprintGeneratedClass::PostLoad()
 			return;
 		}
 
-		UObject* ClassCDO = ClassDefaultObject;
+		UObject* ClassCDO = GetDefaultObject(false);
 
 		// Go through the CDO of the class, and make sure we don't have any legacy components that aren't instanced hanging on.
 		struct FCheckIfComponentChildHelper
@@ -513,10 +516,10 @@ void UBlueprintGeneratedClass::InitializeFieldNotifies()
 {
 	//Initialize the interface with the computed FieldNotifies
 	FieldNotifiesStartBitNumber = 0;
-	if (FieldNotifies.Num() && ImplementsInterface(UNotifyFieldValueChanged::StaticClass()) && ensure(ClassDefaultObject))
+	if (FieldNotifies.Num() && ImplementsInterface(UNotifyFieldValueChanged::StaticClass()) && ensure(GetDefaultObject(false)))
 	{
 		int32 NumberOfField = 0;
-		TScriptInterface<INotifyFieldValueChanged>(ClassDefaultObject)->GetFieldNotificationDescriptor().ForEachField(this, [&NumberOfField](::UE::FieldNotification::FFieldId FielId)
+		TScriptInterface<INotifyFieldValueChanged>(GetDefaultObject(false))->GetFieldNotificationDescriptor().ForEachField(this, [&NumberOfField](::UE::FieldNotification::FFieldId FielId)
 			{
 				++NumberOfField;
 				return true;
@@ -599,7 +602,7 @@ void UBlueprintGeneratedClass::GetAssetRegistryTags(FAssetRegistryTagsContext Co
 	 */
 	if (GIsSavingPackage && !IsRunningCookCommandlet())
 	{
-		if (AActor* BlueprintCDO = Cast<AActor>(ClassDefaultObject))
+		if (AActor* BlueprintCDO = Cast<AActor>(GetDefaultObject(false)))
 		{
 			if (UPackage* BlueprintCDOPackage = BlueprintCDO->GetPackage())
 			{
@@ -650,7 +653,7 @@ void UBlueprintGeneratedClass::ThreadedPostLoadAssetRegistryTagsOverride(FPostLo
 FPrimaryAssetId UBlueprintGeneratedClass::GetPrimaryAssetId() const
 {
 	FPrimaryAssetId AssetId;
-	if (!ClassDefaultObject)
+	if (!GetDefaultObject(false))
 	{
 		// All UBlueprintGeneratedClass objects should have a pointer to their generated ClassDefaultObject, except for the
 		// CDO itself of the UBlueprintGeneratedClass class.
@@ -658,7 +661,7 @@ FPrimaryAssetId UBlueprintGeneratedClass::GetPrimaryAssetId() const
 		return AssetId;
 	}
 
-	AssetId = ClassDefaultObject->GetPrimaryAssetId();
+	AssetId = GetDefaultObject(false)->GetPrimaryAssetId();
 
 	/*
 	if (!AssetId.IsValid())
@@ -726,7 +729,7 @@ void UBlueprintGeneratedClass::SerializeDefaultObject(UObject* Object, FStructur
 
 #if WITH_EDITOR
 	using namespace UE::Runtime::Engine::Private;
-	if (UnderlyingArchive.IsSaving() && !UnderlyingArchive.IsObjectReferenceCollector() && Object == ClassDefaultObject)
+	if (UnderlyingArchive.IsSaving() && !UnderlyingArchive.IsObjectReferenceCollector() && Object == GetDefaultObject(false))
 	{
 		// Validate/fix up default subobjects prior to saving the CDO.
 		FBlueprintGeneratedClassUtils::ValidateDefaultSubobjects(Object);
@@ -735,7 +738,7 @@ void UBlueprintGeneratedClass::SerializeDefaultObject(UObject* Object, FStructur
 
 	Super::SerializeDefaultObject(Object, Slot);
 
-	if (UnderlyingArchive.IsLoading() && !UnderlyingArchive.IsObjectReferenceCollector() && Object == ClassDefaultObject)
+	if (UnderlyingArchive.IsLoading() && !UnderlyingArchive.IsObjectReferenceCollector() && Object == GetDefaultObject(false))
 	{
 #if WITH_EDITOR
 		// Validate/fix up default subobjects after serializing the CDO (e.g. fix up any unexpected NULL refs).
@@ -887,14 +890,14 @@ void UBlueprintGeneratedClass::SerializeDefaultObject(UObject* Object, FStructur
 		if (!GetPackage()->HasAnyPackageFlags(PKG_Cooked))
 		{
 			PrepareToConformSparseClassData(GetSparseClassDataArchetypeStruct());
-			if(ClassDefaultObject)
+			if(UObject* CDO = GetDefaultObject(false))
 			{
 				// conform immediately, so that child types can correct delta serialize their
 				// sparse data - we can't check RF_LoadCompleted because it is going to be set by the 
 				// preload call that is causing SerializeDefaultObject to run, but Super::SerializeDefaultObject
 				// has run...
-				ConformSparseClassData(ClassDefaultObject);
-				ClassDefaultObject->MoveDataToSparseClassDataStruct();
+				ConformSparseClassData(CDO);
+				CDO->MoveDataToSparseClassDataStruct();
 			}
 		}
 #endif
@@ -907,7 +910,7 @@ void UBlueprintGeneratedClass::PostLoadDefaultObject(UObject* Object)
 
 	Super::PostLoadDefaultObject(Object);
 
-	if (Object == ClassDefaultObject)
+	if (Object == GetDefaultObject(false))
 	{
 		// Rebuild the custom property list used in post-construct initialization logic. Note that PostLoad() may have altered some serialized properties.
 		UpdateCustomPropertyListForPostConstruction();
@@ -915,7 +918,7 @@ void UBlueprintGeneratedClass::PostLoadDefaultObject(UObject* Object)
 		// Restore any property values from config file
 		if (HasAnyClassFlags(CLASS_Config))
 		{
-			ClassDefaultObject->LoadConfig();
+			GetDefaultObject(false)->LoadConfig();
 		}
 	}
 
@@ -935,6 +938,11 @@ void UBlueprintGeneratedClass::PostLoadDefaultObject(UObject* Object)
 }
 
 #if WITH_EDITOR
+void UBlueprintGeneratedClass::ReinitializeObjectAfterCompile(UObject* Object) const
+{
+	HandleReinitializeObjectAfterCompile(Object);
+}
+
 void UBlueprintGeneratedClass::PrepareToConformSparseClassData(UScriptStruct* SparseClassDataArchetypeStruct)
 {
 	checkf(SparseClassDataPendingConformStruct.IsExplicitlyNull() && SparseClassDataPendingConform == nullptr, TEXT("PrepareToConformSparseClassData was called while data was already pending conform!"));
@@ -1200,11 +1208,11 @@ void UBlueprintGeneratedClass::UpdateCustomPropertyListForPostConstruction()
 	// Find the first native antecedent. All non-native decendant properties are attached to the PostConstructLink chain (see UStruct::Link), so we only need to worry about properties owned by native super classes here.
 	if (UClass* SuperClass = FBlueprintGeneratedClassUtils::FindFirstNativeClassInHierarchy(GetSuperClass()))
 	{
-		check(ClassDefaultObject != nullptr);
+		check(GetDefaultObject(false) != nullptr);
 
 		// Recursively gather native class-owned property values that differ from defaults.
 		FCustomPropertyListNode* PropertyList = nullptr;
-		BuildCustomPropertyListForPostConstruction(PropertyList, SuperClass, (uint8*)ClassDefaultObject.Get(), (uint8*)SuperClass->GetDefaultObject(false));
+		BuildCustomPropertyListForPostConstruction(PropertyList, SuperClass, (uint8*)GetDefaultObject(false), (uint8*)SuperClass->GetDefaultObject(false));
 	}
 
 	bCustomPropertyListForPostConstructionInitialized = true;
@@ -1487,13 +1495,20 @@ UObject* UBlueprintGeneratedClass::FindArchetype(const UClass* ArchetypeClass, c
 			}
 			else if (UInheritableComponentHandler* ICH = Class->GetInheritableComponentHandler())
 			{
-				if (GEventDrivenLoaderEnabled && EVENT_DRIVEN_ASYNC_LOAD_ACTIVE_AT_RUNTIME)
+				if (ICH->HasAnyFlags(RF_NeedLoad))
 				{
-					if (ICH->HasAnyFlags(RF_NeedLoad))
+					if (GEventDrivenLoaderEnabled && EVENT_DRIVEN_ASYNC_LOAD_ACTIVE_AT_RUNTIME)
 					{
 						UE_LOG(LogClass, Fatal, TEXT("%s had RF_NeedLoad when searching for an archetype of %s named %s"), *GetFullNameSafe(ICH), *GetFullNameSafe(ArchetypeClass), *ArchetypeName.ToString());
 					}
+					else
+					{
+						// EDL will ensure we have preloaded all subobjects for our class before loading other exports use this archetype however that isn't guaranteed with
+						// the other loader paths so we must preload here to avoid creating exports with an uninitialized archetype.
+						ICH->PreloadAll();
+					}
 				}
+
 				// This would find either an SCS component template override (for which the archetype
 				// name will match the SCS variable name), or an old AddComponent node template override
 				// (for which the archetype name will match the override record's component template name).
@@ -2094,7 +2109,7 @@ bool UBlueprintGeneratedClass::NeedsLoadForServer() const
 		{
 			return false;
 		}
-		if (ensure(ClassDefaultObject) && !ClassDefaultObject->NeedsLoadForServer())
+		if (ensure(GetDefaultObject(false)) && !GetDefaultObject(false)->NeedsLoadForServer())
 		{
 			return false;
 		}
@@ -2115,7 +2130,7 @@ bool UBlueprintGeneratedClass::NeedsLoadForClient() const
 		{
 			return false;
 		}
-		if (ensure(ClassDefaultObject) && !ClassDefaultObject->NeedsLoadForClient())
+		if (ensure(GetDefaultObject(false)) && !GetDefaultObject(false)->NeedsLoadForClient())
 		{
 			return false;
 		}
@@ -2139,10 +2154,10 @@ UClass* UBlueprintGeneratedClass::RegenerateClass(UClass* ClassToRegenerate, UOb
 {
 	if (HasAnyFlags(RF_BeingRegenerated))
 	{
-		if (ensure(ClassDefaultObject))
+		if (ensure(GetDefaultObject(false)))
 		{
 			UBlueprint::ForceLoadMembers(this);
-			UBlueprint::ForceLoadMembers(ClassDefaultObject);
+			UBlueprint::ForceLoadMembers(GetDefaultObject(false));
 		}
 
 		if (SimpleConstructionScript)
@@ -2254,6 +2269,15 @@ void UBlueprintGeneratedClass::PostSaveRoot(FObjectPostSaveRootContext ObjectSav
 
 bool UBlueprintGeneratedClass::IsAsset() const
 {
+#if WITH_EDITOR
+	// Don't include placeholder types that were created for missing type imports on load.
+	// These allow exports to be serialized to avoid data loss, but should not be an asset.
+	if (UE::FPropertyBagRepository::IsPropertyBagPlaceholderType(this))
+	{
+		return false;
+	}
+#endif
+
 	// UClass::IsAsset returns false; override that to return true for BlueprintGeneratedClasses,
 	// but only if the instance satisfies the regular definition of an asset (RF_Public, not transient, etc)
 	// and only if it is the active BPGC matching the Blueprint
@@ -2522,6 +2546,25 @@ ENGINE_API int32 IncrementUberGraphSerialNumber()
 }
 #endif//VALIDATE_UBER_GRAPH_PERSISTENT_FRAME
 
+UE::Core::FVersePath UBlueprintGeneratedClass::GetVersePath() const
+{
+	FTopLevelAssetPath AssetPath(this);
+
+	FNameBuilder AssetNameBuilder;
+	AssetPath.GetAssetName().ToString(AssetNameBuilder);
+
+	FStringView AssetName = AssetNameBuilder.ToView();
+	if (AssetName.EndsWith(TEXT("_C"), ESearchCase::CaseSensitive))
+	{
+		// The asset digest declaration name is just the blueprint name.
+		AssetName.LeftChopInline(2);
+
+		AssetPath.TrySetPath(AssetPath.GetPackageName(), FName(AssetName));
+	}
+
+	return FPackageName::GetVersePath(AssetPath);
+}
+
 void UBlueprintGeneratedClass::Serialize(FArchive& Ar)
 {
 #if VALIDATE_UBER_GRAPH_PERSISTENT_FRAME
@@ -2589,7 +2632,7 @@ void UBlueprintGeneratedClass::Serialize(FArchive& Ar)
 				// Ignore native imports; we don't need to mark them for cooking
 				continue;
 			}
-			FSoftObjectPath PackageSoftPath(PackageName, NAME_None, FString());
+			FSoftObjectPath PackageSoftPath(FTopLevelAssetPath(PackageName, NAME_None));
 			Ar << PackageSoftPath;
 		}
 	}
@@ -2845,6 +2888,11 @@ bool UBlueprintGeneratedClass::ArePropertyGuidsAvailable() const
 	return false;
 }
 
+bool UBlueprintGeneratedClass::SupportsDynamicInstancedReference() const
+{
+	return bSupportsDynamicInstancedReference;
+}
+
 FName UBlueprintGeneratedClass::FindPropertyNameFromGuid(const FGuid& PropertyGuid) const
 {
 	// Check parent first as it may have renamed a property since this class was last saved
@@ -2988,7 +3036,7 @@ bool FBlueprintDebugData::IsValid() const
 	return DebugNodeLineNumbers.Num() > 0;
 }
 
-UEdGraphNode* FBlueprintDebugData::FindSourceNodeFromCodeLocation(UFunction* Function, int32 CodeOffset, bool bAllowImpreciseHit) const
+UEdGraphNode* FBlueprintDebugData::FindSourceNodeFromCodeLocation(const UFunction* Function, int32 CodeOffset, bool bAllowImpreciseHit) const
 {
 	if (const FDebuggingInfoForSingleFunction* pFuncInfo = PerFunctionLineNumbers.Find(Function))
 	{

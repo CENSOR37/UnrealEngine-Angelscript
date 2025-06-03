@@ -72,7 +72,7 @@ TSharedRef<IPropertyTypeCustomization> FMovieSceneConditionCustomization::MakeIn
 	return Instance;
 }
 
-TSharedRef<IPropertyTypeCustomization> FMovieSceneConditionCustomization::MakeInstance(UMovieSceneSequence* InMovieSceneSequence, const TWeakPtr<ISequencer> Sequencer)
+TSharedRef<IPropertyTypeCustomization> FMovieSceneConditionCustomization::MakeInstance(TWeakObjectPtr<UMovieSceneSequence> InMovieSceneSequence, const TWeakPtr<ISequencer> Sequencer)
 {
 	TSharedRef<FMovieSceneConditionCustomization> Instance = MakeShared<FMovieSceneConditionCustomization>();
 	Instance->Sequence = InMovieSceneSequence;
@@ -83,6 +83,13 @@ TSharedRef<IPropertyTypeCustomization> FMovieSceneConditionCustomization::MakeIn
 void FMovieSceneConditionCustomization::CustomizeHeader(TSharedRef<IPropertyHandle> InPropertyHandle, FDetailWidgetRow& HeaderRow, IPropertyTypeCustomizationUtils& CustomizationUtils)
 {
 	ConditionContainerPropertyHandle = InPropertyHandle;
+
+	if (!Sequencer.IsValid())
+	{
+		ConditionContainerPropertyHandle->MarkHiddenByCustomization();
+		return;
+	}
+
 	ConditionPropertyHandle = InPropertyHandle->GetChildHandle(GET_MEMBER_NAME_CHECKED(FMovieSceneConditionContainer, Condition));
 
 	if (!Sequence.IsValid())
@@ -95,10 +102,14 @@ void FMovieSceneConditionCustomization::CustomizeHeader(TSharedRef<IPropertyHand
 		Track = GetCommonTrack();
 	}
 
+	TStrongObjectPtr<UMovieSceneSequence> SequencePtr = Sequence.Pin();
+	TStrongObjectPtr<UMovieSceneTrack> TrackPtr = Track.Pin();
+	TSharedPtr<ISequencer> SequencerPtr = Sequencer.Pin();
+
 	// If conditions not allowed, hide condition property functionality
-	if (!Sequence.IsValid() 
-	|| !Sequence->GetMovieScene()->IsConditionClassAllowed(UMovieSceneCondition::StaticClass()) 
-	|| (Track.IsValid() && Sequencer.IsValid() && !Sequencer.Pin()->TrackSupportsConditions(Track.Get())))
+	if (!SequencePtr.IsValid()
+	|| !SequencePtr->GetMovieScene()->IsConditionClassAllowed(UMovieSceneCondition::StaticClass())
+	|| (TrackPtr.IsValid() && SequencerPtr.IsValid() && !SequencerPtr->TrackSupportsConditions(TrackPtr.Get())))
 	{
 		ConditionContainerPropertyHandle->MarkHiddenByCustomization();
 		return;
@@ -161,6 +172,11 @@ void FMovieSceneConditionCustomization::CustomizeHeader(TSharedRef<IPropertyHand
 
 void FMovieSceneConditionCustomization::CustomizeChildren(TSharedRef<IPropertyHandle> InPropertyHandle, IDetailChildrenBuilder& ChildBuilder, IPropertyTypeCustomizationUtils& CustomizationUtils)
 {
+	if (!Sequencer.IsValid())
+	{
+		return;
+	}
+
 	// If conditions not allowed, hide condition property functionality
 	if (!Sequence.IsValid() || !Sequence->GetMovieScene()->IsConditionClassAllowed(UMovieSceneCondition::StaticClass()) || (Track.IsValid() && !Track->SupportsConditions()))
 	{
@@ -173,7 +189,7 @@ void FMovieSceneConditionCustomization::CustomizeChildren(TSharedRef<IPropertyHa
 	//IDetailCategoryBuilder& NewCategory = LayoutBuilder.EditCategory(TEXT("Condition"), FText::GetEmpty(), ECategoryPriority::TypeSpecific);
 
 	// Hold onto a reference to the details view to prevent it from being destroyed immediately when the menu goes away. 
-	DetailsView = StaticCastSharedPtr<IDetailsView>(LayoutBuilder.GetDetailsView()->AsShared().ToSharedPtr());
+	DetailsView = LayoutBuilder.GetDetailsViewSharedPtr();
 
 	// Customize and display the inner children of the Condition property itself as the children here.
 

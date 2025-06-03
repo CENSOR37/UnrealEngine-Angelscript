@@ -7,22 +7,22 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 
-namespace EpicGames.UBA
+namespace EpicGames.UBA.Impl
 {
 	internal class SessionServerCreateInfoImpl : ISessionServerCreateInfo
 	{
-		IntPtr _handle = IntPtr.Zero;
+		nint _handle = IntPtr.Zero;
 		readonly IStorageServer _storage;
 		readonly IServer _client;
 		readonly ILogger _logger;
 
 		#region DllImport
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern IntPtr SessionServerCreateInfo_Create(IntPtr storage, IntPtr client, IntPtr logger, string rootDir, string traceOutputFile,
-			bool disableCustomAllocator, bool launchVisualizer, bool resetCas, bool writeToDisk, bool detailedTrace, bool allowWaitOnMem, bool allowKillOnMem, bool storeObjFilesCompressed);
+		static extern nint SessionServerCreateInfo_Create(nint storage, nint client, nint logger, string rootDir, string traceOutputFile,
+			byte disableCustomAllocator, byte launchVisualizer, byte resetCas, byte writeToDisk, byte detailedTrace, byte allowWaitOnMem, byte allowKillOnMem, byte storeObjFilesCompressed);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern void SessionServerCreateInfo_Destroy(IntPtr server);
+		static extern void SessionServerCreateInfo_Destroy(nint server);
 		#endregion
 
 		public SessionServerCreateInfoImpl(IStorageServer storage, IServer client, ILogger logger, SessionServerCreateInfo info)
@@ -30,7 +30,7 @@ namespace EpicGames.UBA
 			_storage = storage;
 			_client = client;
 			_logger = logger;
-			_handle = SessionServerCreateInfo_Create(_storage.GetHandle(), _client.GetHandle(), _logger.GetHandle(), info.RootDirectory, info.TraceOutputFile, info.DisableCustomAllocator, info.LaunchVisualizer, info.ResetCas, info.WriteToDisk, info.DetailedTrace, info.AllowWaitOnMem, info.AllowKillOnMem, info.StoreObjFilesCompressed);
+			_handle = SessionServerCreateInfo_Create(_storage.GetHandle(), _client.GetHandle(), _logger.GetHandle(), info.RootDirectory, info.TraceOutputFile, (byte)(info.DisableCustomAllocator?1:0), (byte)(info.LaunchVisualizer?1:0), (byte)(info.ResetCas?1:0), (byte)(info.WriteToDisk?1:0), (byte)(info.DetailedTrace?1:0), (byte)(info.AllowWaitOnMem?1:0), (byte)(info.AllowKillOnMem?1:0), (byte)(info.StoreObjFilesCompressed?1:0));
 		}
 
 		#region IDisposable
@@ -57,16 +57,16 @@ namespace EpicGames.UBA
 		#endregion
 
 		#region ISessionServerCreateInfo
-		public IntPtr GetHandle() => _handle;
+		public nint GetHandle() => _handle;
 		#endregion
 	}
 
 	internal class SessionServerImpl : ISessionServer
 	{
-		delegate void RemoteProcessSlotAvailableCallback();
-		delegate void RemoteProcessReturnedCallback(IntPtr handle);
+		delegate void RemoteProcessSlotAvailableCallback(nint userData, byte isCrossArchitecture);
+		delegate void RemoteProcessReturnedCallback(nint handle);
 
-		IntPtr _handle = IntPtr.Zero;
+		nint _handle = IntPtr.Zero;
 		readonly ISessionServerCreateInfo _info;
 		readonly RemoteProcessSlotAvailableCallback _remoteProcessSlotAvailableCallbackDelegate;
 		readonly RemoteProcessReturnedCallback _remoteProcessReturnedCallbackDelegate;
@@ -74,55 +74,64 @@ namespace EpicGames.UBA
 
 		#region DllImport
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern IntPtr SessionServer_Create(IntPtr info, byte[] environment, uint environmentSize);
+		static extern nint SessionServer_Create(nint info, byte[] environment, uint environmentSize);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern void SessionServer_SetRemoteProcessAvailable(IntPtr server, RemoteProcessSlotAvailableCallback func);
+		static extern void SessionServer_SetRemoteProcessAvailable(nint server, RemoteProcessSlotAvailableCallback func, nint userData);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern void SessionServer_SetRemoteProcessReturned(IntPtr server, RemoteProcessReturnedCallback func);
+		static extern void SessionServer_SetRemoteProcessReturned(nint server, RemoteProcessReturnedCallback func);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern void SessionServer_RefreshDirectory(IntPtr server, string directory);
+		static extern void SessionServer_RefreshDirectory(nint server, string directory);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern void SessionServer_RegisterNewFile(IntPtr server, string filename);
+		static extern void SessionServer_RegisterNewFile(nint server, string filename);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern uint SessionServer_BeginExternalProcess(IntPtr server, string description);
+		static extern byte SessionServer_RegisterVirtualFile(nint server, string filename, string sourceFile, ulong sourceOffset, ulong sourceSize);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern void SessionServer_EndExternalProcess(IntPtr server, uint id, uint exitCode);
+		static extern uint SessionServer_BeginExternalProcess(nint server, string description);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern void SessionServer_UpdateProgress(IntPtr server, uint processesTotal, uint processesDone, uint errorCount);
+		static extern void SessionServer_EndExternalProcess(nint server, uint id, uint exitCode);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern void SessionServer_UpdateStatus(IntPtr server, uint statusRow, uint statusColumn, string statusText, byte statusType, string? statusLink);
+		static extern void SessionServer_UpdateProgress(nint server, uint processesTotal, uint processesDone, uint errorCount);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern IntPtr SessionServer_RunProcess(IntPtr server, IntPtr info, bool async, bool enableDetour);
+		static extern void SessionServer_UpdateStatus(nint server, uint statusRow, uint statusColumn, string statusText, byte statusType, string? statusLink);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern IntPtr SessionServer_RunProcessRemote(IntPtr server, IntPtr info, float weight, byte[]? knownInputs, uint knownInputsCount);
+		static extern nint SessionServer_RunProcess(nint server, nint info, bool async, bool enableDetour);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern void SessionServer_SetMaxRemoteProcessCount(IntPtr server, uint count);
+		static extern nint SessionServer_RunProcessRemote(nint server, nint info, float weight, byte[]? knownInputs, uint knownInputsCount, bool allowCrossArchitecture);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern void SessionServer_DisableRemoteExecution(IntPtr server);
+		static extern ulong SessionServer_RegisterRoots(nint server, byte[] rootsData, uint rootsDataSize);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern void SessionServer_SetCustomCasKeyFromTrackedInputs(IntPtr server, IntPtr process, string filename, string workingdir);
+		static extern void SessionServer_SetMaxRemoteProcessCount(nint server, uint count);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern void SessionServer_PrintSummary(IntPtr server);
+		static extern void SessionServer_DisableRemoteExecution(nint server);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern void SessionServer_CancelAll(IntPtr server);
+		static extern void SessionServer_SetCustomCasKeyFromTrackedInputs(nint server, nint process, string filename, string workingdir);
 
 		[DllImport("UbaHost", CharSet = CharSet.Auto)]
-		static extern void SessionServer_Destroy(IntPtr server);
+		static extern void SessionServer_RegisterCrossArchitectureMapping(nint server, string from, string to);
+
+		[DllImport("UbaHost", CharSet = CharSet.Auto)]
+		static extern void SessionServer_PrintSummary(nint server);
+
+		[DllImport("UbaHost", CharSet = CharSet.Auto)]
+		static extern void SessionServer_CancelAll(nint server);
+
+		[DllImport("UbaHost", CharSet = CharSet.Auto)]
+		static extern void SessionServer_Destroy(nint server);
 		#endregion
 
 		public SessionServerImpl(ISessionServerCreateInfo info)
@@ -147,8 +156,13 @@ namespace EpicGames.UBA
 			}
 
 			_handle = SessionServer_Create(_info.GetHandle(), environmentMemory.GetBuffer(), (uint)environmentMemory.Position);
-			SessionServer_SetRemoteProcessAvailable(_handle, _remoteProcessSlotAvailableCallbackDelegate);
+			SessionServer_SetRemoteProcessAvailable(_handle, _remoteProcessSlotAvailableCallbackDelegate, 0);
 			SessionServer_SetRemoteProcessReturned(_handle, _remoteProcessReturnedCallbackDelegate);
+
+			foreach (KeyValuePair<string, string> kv in Utils.CrossArchitecturePaths)
+			{
+				SessionServer_RegisterCrossArchitectureMapping(_handle, kv.Key, kv.Value);
+			}
 		}
 
 		#region IDisposable
@@ -175,7 +189,7 @@ namespace EpicGames.UBA
 		#endregion
 
 		#region ISessionServer
-		public IntPtr GetHandle() => _handle;
+		public nint GetHandle() => _handle;
 
 		public event ISessionServer.RemoteProcessSlotAvailableEventHandler? RemoteProcessSlotAvailable;
 
@@ -184,19 +198,21 @@ namespace EpicGames.UBA
 		public IProcess RunProcess(ProcessStartInfo info, bool async, IProcess.ExitedEventHandler? exitedEventHandler, bool enableDetour)
 		{
 			IProcessStartInfo startInfo = IProcessStartInfo.CreateProcessStartInfo(info, exitedEventHandler != null);
-			IntPtr processPtr = SessionServer_RunProcess(_handle, startInfo.GetHandle(), async, enableDetour);
+			nint processPtr = SessionServer_RunProcess(_handle, startInfo.GetHandle(), async, enableDetour);
 			IProcess process = IProcess.CreateProcess(processPtr, startInfo, exitedEventHandler, info.UserData);
 			return process;
 		}
 
-		public IProcess RunProcessRemote(ProcessStartInfo info, IProcess.ExitedEventHandler? exitedEventHandler, double weight, byte[]? knownInputs, uint knownInputsCount)
+		public IProcess RunProcessRemote(ProcessStartInfo info, IProcess.ExitedEventHandler? exitedEventHandler, double weight, byte[]? knownInputs, uint knownInputsCount, bool canExecuteCrossArchitecture)
 		{
 			IProcessStartInfo startInfo = IProcessStartInfo.CreateProcessStartInfo(info, exitedEventHandler != null);
-			IntPtr processPtr = SessionServer_RunProcessRemote(_handle, startInfo.GetHandle(), (float)weight, knownInputs, knownInputsCount);
+			nint processPtr = SessionServer_RunProcessRemote(_handle, startInfo.GetHandle(), (float)weight, knownInputs, knownInputsCount, canExecuteCrossArchitecture);
 			IProcess process = IProcess.CreateProcess(processPtr, startInfo, exitedEventHandler, info.UserData);
 			_remoteProcesses.AddOrUpdate(process.Hash, process, (k, v) => process);
 			return process;
 		}
+
+		public ulong RegisterRoots(byte[] rootsData, uint rootsDataSize) => SessionServer_RegisterRoots(_handle, rootsData, rootsDataSize);
 
 		public void DisableRemoteExecution() => SessionServer_DisableRemoteExecution(_handle);
 
@@ -205,6 +221,7 @@ namespace EpicGames.UBA
 		public void RefreshDirectories(params string[] directories) => Array.ForEach(directories, (directory) => SessionServer_RefreshDirectory(_handle, directory));
 
 		public void RegisterNewFiles(params string[] files) => Array.ForEach(files, (file) => SessionServer_RegisterNewFile(_handle, file));
+		public bool RegisterVirtualFile(string name, string sourceFile, ulong sourceOffset, ulong sourceSize) => SessionServer_RegisterVirtualFile(_handle, name, sourceFile, sourceOffset, sourceSize) != 0;
 
 		public uint BeginExternalProcess(string description) => SessionServer_BeginExternalProcess(_handle, description);
 
@@ -217,16 +234,16 @@ namespace EpicGames.UBA
 		public void SetCustomCasKeyFromTrackedInputs(string file, string workingDirectory, IProcess process) => SessionServer_SetCustomCasKeyFromTrackedInputs(_handle, process.GetHandle(), file, workingDirectory);
 
 		public void PrintSummary() => SessionServer_PrintSummary(_handle);
-		
+
 		public void CancelAll() => SessionServer_CancelAll(_handle);
 		#endregion
 
-		void RaiseRemoteProcessSlotAvailable()
+		void RaiseRemoteProcessSlotAvailable(nint userData, byte isCrossArchitecture)
 		{
-			RemoteProcessSlotAvailable?.Invoke(this, new RemoteProcessSlotAvailableEventArgs());
+			RemoteProcessSlotAvailable?.Invoke(this, new RemoteProcessSlotAvailableEventArgs(isCrossArchitecture != 0));
 		}
 
-		void RaiseRemoteProcessReturned(IntPtr handle)
+		void RaiseRemoteProcessReturned(nint handle)
 		{
 			IProcess? process = null;
 			try

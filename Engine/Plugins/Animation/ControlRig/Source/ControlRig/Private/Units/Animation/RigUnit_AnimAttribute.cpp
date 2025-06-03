@@ -288,9 +288,6 @@ FString FRigDispatch_AnimAttributeBase::GetNodeTitle(const FRigVMTemplateTypeMap
 		if(ValueTypeIndex != RigVMTypeUtils::TypeIndex::WildCard &&
 			ValueTypeIndex != RigVMTypeUtils::TypeIndex::WildCardArray)
 		{
-			static constexpr TCHAR GetFormat[] = TEXT("Get %s Animation Attribute");
-			static constexpr TCHAR SetFormat[] = TEXT("Set %s Animation Attribute");
-
 			const FRigVMTemplateArgumentType& ValueType = FRigVMRegistry::Get().GetType(ValueTypeIndex);
 			FString ValueName;
 
@@ -304,7 +301,7 @@ FString FRigDispatch_AnimAttributeBase::GetNodeTitle(const FRigVMTemplateTypeMap
 				ValueName = ValueName.Left(1).ToUpper() + ValueName.Mid(1);
 			}
 
-			return FString::Printf(IsSet() ? SetFormat : GetFormat, *ValueName); 
+			return FString::Printf(TEXT("%s %s Animation Attribute"), IsSet() ? TEXT("Set") : TEXT("Get"), *ValueName);
 		}
 	}
 	return FRigDispatchFactory::GetNodeTitle(InTypes);	
@@ -389,7 +386,7 @@ FRigVMTemplateTypeMap FRigDispatch_GetAnimAttribute::OnNewArgumentType(const FNa
 	// similar pattern to FRigVMDispatch_ArrayGetAtIndex::OnNewArgumentType
 	// we used to need the if check below to avoid double registration for both default and value arguments, but since CL 29742624
 	// only the primary argument is used to add new permutations and thus this check becomes optional.
-	// primary argument is defined as the first argument that uses category, see FRigVMTemplate::UpdateArgumentTypes(), and in this case
+	// primary argument is defined as the first argument that uses category, see FRigVMTemplate::UpdateAllArgumentTypesSlow(), and in this case
 	// default is the first argument instead of the value
 	
 	if (ensure(InArgumentName == DefaultArgName))

@@ -3,11 +3,13 @@
 #include "Compatibility/SceneOutlinerTedsBridge.h"
 
 #include "ActorTreeItem.h"
+#include "Columns/TedsOutlinerColumns.h"
 #include "Elements/Columns/TypedElementLabelColumns.h"
 #include "Elements/Columns/TypedElementMiscColumns.h"
 #include "Elements/Columns/TypedElementPackageColumns.h"
 #include "Elements/Columns/TypedElementTransformColumns.h"
 #include "Elements/Columns/TypedElementTypeInfoColumns.h"
+#include "Elements/Columns/TypedElementVisibilityColumns.h"
 #include "Elements/Common/EditorDataStorageFeatures.h"
 #include "Elements/Framework/TypedElementQueryBuilder.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
@@ -27,6 +29,7 @@
 #include "Elements/Interfaces/Capabilities/TypedElementUiTextCapability.h"
 #include "TedsOutlinerItem.h"
 #include "Modules/ModuleManager.h"
+#include "Widgets/Docking/SDockTab.h"
 
 #define LOCTEXT_NAMESPACE "SceneOutlinerTedsBridge"
 
@@ -37,12 +40,10 @@ FAutoConsoleCommand BindColumnsToSceneOutlinerConsoleCommand(
 	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
 		{
 			using namespace UE::Editor::DataStorage::Queries;
-			
-		    const FName WidgetPurposes[] = {TEXT("SceneOutliner.Cell"), TEXT("General.Cell")};
 
-			if (IEditorDataStorageProvider* DataStorage = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName))
+			if (ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName))
 			{
-				static UE::Editor::DataStorage::QueryHandle Queries[] =
+				static QueryHandle Queries[] =
 				{
 					DataStorage->RegisterQuery(Select().ReadWrite<FTypedElementLabelColumn>().Compile()),
 					DataStorage->RegisterQuery(Select().ReadOnly<FTypedElementLocalTransformColumn>().Compile()),
@@ -69,9 +70,9 @@ FAutoConsoleCommand BindColumnsToSceneOutlinerConsoleCommand(
 						if (Args[0].IsNumeric())
 						{
 							int32 QueryIndex = FCString::Atoi(*Args[0]);
-							if (QueryIndex < sizeof(Queries) / sizeof(UE::Editor::DataStorage::QueryHandle))
+							if (QueryIndex < sizeof(Queries) / sizeof(QueryHandle))
 							{
-								Binder.AssignQuery(Queries[QueryIndex], SceneOutliner, WidgetPurposes);
+								Binder.AssignQuery(Queries[QueryIndex], SceneOutliner);
 								return;
 							}
 						}
@@ -87,7 +88,7 @@ FAutoConsoleCommand BindColumnsToSceneOutlinerConsoleCommand(
 								if (!Arg.IsEmpty() && Arg[0] == '/' && Path.TrySetPath(Arg))
 								{
 									const UScriptStruct* ColumnType = TypeOptional(Path);
-									if (ColumnType && ColumnType->IsChildOf(UE::Editor::DataStorage::FColumn::StaticStruct()))
+									if (ColumnType && ColumnType->IsChildOf(FColumn::StaticStruct()))
 									{
 										Query.ReadOnly(ColumnType);
 										++AdditionCount;
@@ -96,18 +97,18 @@ FAutoConsoleCommand BindColumnsToSceneOutlinerConsoleCommand(
 							}
 							if (AdditionCount > 0)
 							{
-								static UE::Editor::DataStorage::QueryHandle CustomQuery = UE::Editor::DataStorage::InvalidQueryHandle;
-								if (CustomQuery != UE::Editor::DataStorage::InvalidQueryHandle)
+								static QueryHandle CustomQuery = InvalidQueryHandle;
+								if (CustomQuery != InvalidQueryHandle)
 								{
 									DataStorage->UnregisterQuery(CustomQuery);
 								}
 								CustomQuery = DataStorage->RegisterQuery(Query.Compile());
-								Binder.AssignQuery(CustomQuery, SceneOutliner, WidgetPurposes);
+								Binder.AssignQuery(CustomQuery, SceneOutliner);
 								return;
 							}
 						}
 					}
-					Binder.AssignQuery(UE::Editor::DataStorage::InvalidQueryHandle, SceneOutliner, WidgetPurposes);
+					Binder.AssignQuery(InvalidQueryHandle, SceneOutliner);
 				}
 			}
 		}));
@@ -118,12 +119,14 @@ public:
 	~FSceneOutlinerTedsBridge();
 
 	void Initialize(
-		IEditorDataStorageProvider& InStorage,
-		IEditorDataStorageUiProvider& InStorageUi,
-		IEditorDataStorageCompatibilityProvider& InStorageCompatibility,
+		UE::Editor::DataStorage::ICoreProvider& InStorage,
+		UE::Editor::DataStorage::IUiProvider& InStorageUi,
+		UE::Editor::DataStorage::ICompatibilityProvider& InStorageCompatibility,
 		const TSharedPtr<ISceneOutliner>& InOutliner);
-
-	void AssignQuery(UE::Editor::DataStorage::QueryHandle Query, const TConstArrayView<FName> CellWidgetPurposes);
+	
+	void AssignQuery(UE::Editor::DataStorage::QueryHandle Query,
+		const UE::Editor::DataStorage::IUiProvider::FPurposeID& CellWidgetPurpose, const UE::Editor::DataStorage::IUiProvider::FPurposeID& HeaderWidgetPurpose);
+	
 	void RegisterDealiaser(const FTreeItemIDDealiaser& InDealiaser);
 	FTreeItemIDDealiaser GetDealiaser();
 	
@@ -132,11 +135,11 @@ private:
 
 	TArray<FName> AddedColumns;
 	TWeakPtr<ISceneOutliner> Outliner;
-	IEditorDataStorageProvider* Storage{ nullptr };
-	IEditorDataStorageUiProvider* StorageUi{ nullptr };
-	IEditorDataStorageCompatibilityProvider* StorageCompatibility{ nullptr };
+	UE::Editor::DataStorage::ICoreProvider* Storage{ nullptr };
+	UE::Editor::DataStorage::IUiProvider* StorageUi{ nullptr };
+	UE::Editor::DataStorage::ICompatibilityProvider* StorageCompatibility{ nullptr };
 	FTreeItemIDDealiaser Dealiaser;
-	TArray<FName> CellWidgetPurposes;
+	UE::Editor::DataStorage::IUiProvider::FPurposeID CellWidgetPurpose;
 };
 
 class FOutlinerColumn : public ISceneOutlinerColumn
@@ -144,9 +147,9 @@ class FOutlinerColumn : public ISceneOutlinerColumn
 public:
 	FOutlinerColumn(
 		UE::Editor::DataStorage::QueryHandle InQuery,
-		IEditorDataStorageProvider& InStorage, 
-		IEditorDataStorageUiProvider& InStorageUi, 
-		IEditorDataStorageCompatibilityProvider& InStorageCompatibility,
+		UE::Editor::DataStorage::ICoreProvider& InStorage, 
+		UE::Editor::DataStorage::IUiProvider& InStorageUi, 
+		UE::Editor::DataStorage::ICompatibilityProvider& InStorageCompatibility,
 		FName InNameId, 
 		TArray<TWeakObjectPtr<const UScriptStruct>> InColumnTypes,
 		TSharedPtr<FTypedElementWidgetConstructor> InHeaderWidgetConstructor,
@@ -183,16 +186,20 @@ public:
 		return NameId;
 	}
 
-	virtual void Tick(double InCurrentTime, float InDeltaTime)
+	virtual void Tick(double InCurrentTime, float InDeltaTime) override
 	{
 		TableViewerColumnImpl->Tick();
+		if (FallbackColumn)
+		{
+			FallbackColumn->Tick(InCurrentTime, InDeltaTime);
+		}
 	}
 
 	bool IsRowVisible(const UE::Editor::DataStorage::RowHandle InRowHandle) const
 	{
 		TSharedPtr<ISceneOutliner> OutlinerPinned = OwningOutliner.Pin();
 
-		if(!OutlinerPinned)
+		if (!OutlinerPinned)
 		{
 			return false;
 		}
@@ -201,15 +208,15 @@ public:
 		FSceneOutlinerTreeItemPtr Item = OutlinerPinned->GetTreeItem(InRowHandle);
 
 		// If it doesn't exist, this could be a legacy item that uses something other than the row id as the ID, so check if we have a dealiaser
-		if(!Item)
+		if (!Item)
 		{
-			if(Dealiaser.IsBound())
+			if (Dealiaser.IsBound())
 			{
 				Item = OutlinerPinned->GetTreeItem(Dealiaser.Execute(InRowHandle));
 			}
 		}
 
-		if(!Item)
+		if (!Item)
 		{
 			return false;
 		}
@@ -226,7 +233,7 @@ public:
 	// TODO: Sorting is currently handled through the fallback column if it exists because we have no way to sort columns through TEDS
 	virtual void SortItems(TArray<FSceneOutlinerTreeItemPtr>& RootItems, const EColumnSortMode::Type SortMode) const override
 	{
-		if(FallbackColumn)
+		if (FallbackColumn)
 		{
 			FallbackColumn->SortItems(RootItems, SortMode);
 		}
@@ -241,7 +248,7 @@ public:
 	{
 		TSharedPtr<ISceneOutliner> OutlinerPinned = OwningOutliner.Pin();
 
-		if(!OutlinerPinned)
+		if (!OutlinerPinned)
 		{
 			return;
 		}
@@ -265,33 +272,37 @@ public:
 		using namespace UE::Editor::DataStorage;
 		using namespace UE::Editor::Outliner;
 		
-		RowHandle RowHandle = InvalidRowHandle;
+		RowHandle TargetRowHandle = InvalidRowHandle;
 
 		TSharedPtr<SWidget> RowWidget;
 
-		if(const FTedsOutlinerTreeItem* TedsItem = TreeItem->CastTo<FTedsOutlinerTreeItem>())
+		if (const FTedsOutlinerTreeItem* TedsItem = TreeItem->CastTo<FTedsOutlinerTreeItem>())
 		{
-			RowHandle = TedsItem->GetRowHandle();
+			TargetRowHandle = TedsItem->GetRowHandle();
 			
 		}
 		else if (const FActorTreeItem* ActorItem = TreeItem->CastTo<FActorTreeItem>())
 		{
 			if (AActor* Actor = ActorItem->Actor.Get())
 			{
-				RowHandle = StorageCompatibility.FindRowWithCompatibleObject(Actor);
+				TargetRowHandle = StorageCompatibility.FindRowWithCompatibleObject(Actor);
 			}
 		}
-		else if(FallbackColumn)
+		else if (FallbackColumn)
 		{
 			RowWidget = FallbackColumn->ConstructRowWidget(TreeItem, Row);
 		}
 
-		if(Storage.IsRowAssigned(RowHandle))
+		if(Storage.IsRowAssigned(TargetRowHandle))
 		{
-			RowWidget = TableViewerColumnImpl->ConstructRowWidget(RowHandle);
+			RowWidget = TableViewerColumnImpl->ConstructRowWidget(TargetRowHandle,
+				[&](UE::Editor::DataStorage::ICoreProvider& DataStorage, const RowHandle& WidgetRow)
+				{
+					DataStorage.AddColumn(WidgetRow, FTedsOutlinerColumn{ .Outliner = OwningOutliner });
+				});
 		}
 
-		if(RowWidget)
+		if (RowWidget)
 		{
 			SetHighlightText(*RowWidget);
 			return RowWidget.ToSharedRef();
@@ -303,7 +314,7 @@ public:
 	virtual void PopulateSearchStrings( const ISceneOutlinerTreeItem& Item, TArray< FString >& OutSearchStrings ) const override
 	{
 		// TODO: We don't currently have a way to convert TEDS widgets into searchable strings, but we can rely on the fallback column if it exists
-		if(FallbackColumn)
+		if (FallbackColumn)
 		{
 			FallbackColumn->PopulateSearchStrings(Item, OutSearchStrings);
 		}
@@ -312,9 +323,9 @@ public:
 	// The table viewer implementation that we internally use to create our widgets
 	TUniquePtr<UE::Editor::DataStorage::FTedsTableViewerColumn> TableViewerColumnImpl;
 	
-	IEditorDataStorageProvider& Storage;
-	IEditorDataStorageUiProvider& StorageUi;
-	IEditorDataStorageCompatibilityProvider& StorageCompatibility;
+	UE::Editor::DataStorage::ICoreProvider& Storage;
+	UE::Editor::DataStorage::IUiProvider& StorageUi;
+	UE::Editor::DataStorage::ICompatibilityProvider& StorageCompatibility;
 	UE::Editor::DataStorage::QueryHandle QueryHandle;
 	UE::Editor::DataStorage::FMetaData MetaData;
 	FName NameId;
@@ -330,26 +341,32 @@ public:
 // USceneOutlinerTedsBridgeFactory
 // 
 
-void USceneOutlinerTedsBridgeFactory::RegisterWidgetPurposes(IEditorDataStorageUiProvider& DataStorageUi) const
+void USceneOutlinerTedsBridgeFactory::RegisterWidgetPurposes(UE::Editor::DataStorage::IUiProvider& DataStorageUi) const
 {
-	using PurposeType = IEditorDataStorageUiProvider::EPurposeType;
+	UE::Editor::DataStorage::IUiProvider::FPurposeID GeneralRowLabelPurposeID =
+		UE::Editor::DataStorage::IUiProvider::FPurposeInfo("General", "RowLabel", NAME_None).GeneratePurposeID();
 
-	DataStorageUi.RegisterWidgetPurpose(FSceneOutlinerTedsQueryBinder::HeaderWidgetPurpose, PurposeType::UniqueByNameAndColumn,
-		LOCTEXT("HeaderWidgetPurpose", "Widgets for headers in any Scene Outliner for specific columns or column combinations."));
-	DataStorageUi.RegisterWidgetPurpose(FSceneOutlinerTedsQueryBinder::DefaultHeaderWidgetPurpose, PurposeType::UniqueByName,
-		LOCTEXT("DefaultHeaderWidgetPurpose", "The default widget to use in headers for the Scene Outliner."));
+	UE::Editor::DataStorage::IUiProvider::FPurposeID GeneralHeaderPurposeID =
+		UE::Editor::DataStorage::IUiProvider::FPurposeInfo("General", "Header", NAME_None).GeneratePurposeID();
+
+	DataStorageUi.RegisterWidgetPurpose(
+		UE::Editor::DataStorage::IUiProvider::FPurposeInfo("SceneOutliner", "Header", NAME_None,
+			UE::Editor::DataStorage::IUiProvider::EPurposeType::UniqueByNameAndColumn,
+			LOCTEXT("HeaderWidgetPurpose", "Widgets for headers in any Scene Outliner for specific columns or column combinations."),
+			GeneralHeaderPurposeID));
 	
-	DataStorageUi.RegisterWidgetPurpose(FSceneOutlinerTedsQueryBinder::CellWidgetPurpose, PurposeType::UniqueByNameAndColumn,
-		LOCTEXT("CellWidgetPurpose", "Widgets for cells in any Scene Outliner for specific columns or column combinations."));
-	DataStorageUi.RegisterWidgetPurpose(FSceneOutlinerTedsQueryBinder::DefaultCellWidgetPurpose, PurposeType::UniqueByName,
-		LOCTEXT("DefaultCellWidgetPurpose", "The default widget to use in cells for the Scene Outliner."));
-
-	DataStorageUi.RegisterWidgetPurpose(FSceneOutlinerTedsQueryBinder::ItemLabelCellWidgetPurpose, PurposeType::UniqueByNameAndColumn,
-		LOCTEXT("ItemCellWidgetPurpose", "Widgets for cells in any Scene Outliner that are specific to the Item label column."));
-	DataStorageUi.RegisterWidgetPurpose(FSceneOutlinerTedsQueryBinder::DefaultItemLabelCellWidgetPurpose, PurposeType::UniqueByName,
-		LOCTEXT("DefaultItemCellWidgetPurpose", "The default widget to use in cells for the Scene Outliner specific to the Item label column."));
+	DataStorageUi.RegisterWidgetPurpose(
+		UE::Editor::DataStorage::IUiProvider::FPurposeInfo("SceneOutliner", "Cell", NAME_None,
+			UE::Editor::DataStorage::IUiProvider::EPurposeType::UniqueByNameAndColumn,
+			LOCTEXT("CellWidgetPurpose", "Widgets for cells in any Scene Outliner for specific columns or column combinations."),
+			DataStorageUi.GetGeneralWidgetPurposeID()));
 
 
+	DataStorageUi.RegisterWidgetPurpose(
+		UE::Editor::DataStorage::IUiProvider::FPurposeInfo("SceneOutliner", "RowLabel", NAME_None,
+			UE::Editor::DataStorage::IUiProvider::EPurposeType::UniqueByNameAndColumn,
+			LOCTEXT("ItemCellWidgetPurpose", "Widgets for cells in any Scene Outliner that are specific to the Item label column."),
+			GeneralRowLabelPurposeID));
 }
 
 
@@ -360,18 +377,15 @@ void USceneOutlinerTedsBridgeFactory::RegisterWidgetPurposes(IEditorDataStorageU
 
 const FName FSceneOutlinerTedsQueryBinder::CellWidgetTableName(TEXT("Editor_SceneOutlinerCellWidgetTable"));
 const FName FSceneOutlinerTedsQueryBinder::HeaderWidgetPurpose(TEXT("SceneOutliner.Header"));
-const FName FSceneOutlinerTedsQueryBinder::DefaultHeaderWidgetPurpose(TEXT("SceneOutliner.Header.Default"));
 const FName FSceneOutlinerTedsQueryBinder::CellWidgetPurpose(TEXT("SceneOutliner.Cell"));
-const FName FSceneOutlinerTedsQueryBinder::DefaultCellWidgetPurpose(TEXT("SceneOutliner.Cell.Default"));
 const FName FSceneOutlinerTedsQueryBinder::ItemLabelCellWidgetPurpose(TEXT("SceneOutliner.RowLabel"));
-const FName FSceneOutlinerTedsQueryBinder::DefaultItemLabelCellWidgetPurpose(TEXT("SceneOutliner.RowLabel.Default"));
 
 FSceneOutlinerTedsQueryBinder::FSceneOutlinerTedsQueryBinder()
 {
 	using namespace UE::Editor::DataStorage;
-	Storage = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName);
-	StorageUi = GetMutableDataStorageFeature<IEditorDataStorageUiProvider>(UiFeatureName);
-	StorageCompatibility = GetMutableDataStorageFeature<IEditorDataStorageCompatibilityProvider>(CompatibilityFeatureName);
+	Storage = GetMutableDataStorageFeature<UE::Editor::DataStorage::ICoreProvider>(StorageFeatureName);
+	StorageUi = GetMutableDataStorageFeature<UE::Editor::DataStorage::IUiProvider>(UiFeatureName);
+	StorageCompatibility = GetMutableDataStorageFeature<UE::Editor::DataStorage::ICompatibilityProvider>(CompatibilityFeatureName);
 
 	SetupDefaultColumnMapping();
 }
@@ -380,6 +394,7 @@ void FSceneOutlinerTedsQueryBinder::SetupDefaultColumnMapping()
 {
 	// Map the type column from the TEDS to the default Outliner type column, so we can show type info for objects not in TEDS
 	TEDSToOutlinerDefaultColumnMapping.Add(FTypedElementClassTypeInfoColumn::StaticStruct(), FSceneOutlinerBuiltInColumnTypes::ActorInfo());
+	TEDSToOutlinerDefaultColumnMapping.Add(FVisibleInEditorColumn::StaticStruct(), FSceneOutlinerBuiltInColumnTypes::Gutter());
 }
 
 FName FSceneOutlinerTedsQueryBinder::FindOutlinerColumnFromTEDSColumns(TConstArrayView<TWeakObjectPtr<const UScriptStruct>> TEDSColumns) const
@@ -387,13 +402,30 @@ FName FSceneOutlinerTedsQueryBinder::FindOutlinerColumnFromTEDSColumns(TConstArr
 	// Currently, the algorithm naively looks through the mapping and returns the first match
 	for(const TWeakObjectPtr<const UScriptStruct>& Column : TEDSColumns)
 	{
-		if(const FName* FoundDefaultColumn = TEDSToOutlinerDefaultColumnMapping.Find(Column))
+		if (const FName* FoundDefaultColumn = TEDSToOutlinerDefaultColumnMapping.Find(Column))
 		{
 			return *FoundDefaultColumn;
 		}
 	}
 
 	return FName();
+}
+
+void FSceneOutlinerTedsQueryBinder::RefreshLevelEditorOutliners() const
+{
+	FLevelEditorModule& LevelEditorModule = FModuleManager::GetModuleChecked<FLevelEditorModule>("LevelEditor");
+	TSharedPtr<FTabManager> LevelEditorTabManager = LevelEditorModule.GetLevelEditorTabManager();
+
+	static const FName TabIDS[] = { LevelEditorTabIds::LevelEditorSceneOutliner, LevelEditorTabIds::LevelEditorSceneOutliner2, LevelEditorTabIds::LevelEditorSceneOutliner3, LevelEditorTabIds::LevelEditorSceneOutliner4 };
+
+	for (const FName& TabID : TabIDS)
+	{
+		if (LevelEditorTabManager->FindExistingLiveTab(TabID).IsValid())
+		{
+			LevelEditorTabManager->TryInvokeTab(TabID)->RequestCloseTab();
+			LevelEditorTabManager->TryInvokeTab(TabID);
+		}
+	}
 }
 
 FSceneOutlinerTedsQueryBinder& FSceneOutlinerTedsQueryBinder::GetInstance()
@@ -419,12 +451,26 @@ TSharedPtr<FSceneOutlinerTedsBridge>* FSceneOutlinerTedsQueryBinder::FindQueryMa
 	return SceneOutliners.Find(Outliner);
 }
 
-void FSceneOutlinerTedsQueryBinder::AssignQuery(UE::Editor::DataStorage::QueryHandle Query, const TSharedPtr<ISceneOutliner>& Outliner, TConstArrayView<FName> CellWidgetPurposes)
+
+void FSceneOutlinerTedsQueryBinder::AssignQuery(UE::Editor::DataStorage::QueryHandle Query, const TSharedPtr<ISceneOutliner>& Outliner,
+	const UE::Editor::DataStorage::IUiProvider::FPurposeID& InWidgetPurpose, const UE::Editor::DataStorage::IUiProvider::FPurposeID& InHeaderPurpose)
 {
 	CleanupStaleOutliners();
 
 	TSharedPtr<FSceneOutlinerTedsBridge>* QueryMapping = FindOrAddQueryMapping(Outliner);
-	(*QueryMapping)->AssignQuery(Query, CellWidgetPurposes);
+	(*QueryMapping)->AssignQuery(Query, InWidgetPurpose, InHeaderPurpose);
+}
+
+void FSceneOutlinerTedsQueryBinder::AssignQuery(UE::Editor::DataStorage::QueryHandle Query, const TSharedPtr<ISceneOutliner>& Outliner)
+{
+	UE::Editor::DataStorage::IUiProvider::FPurposeID CellPurpose =
+		UE::Editor::DataStorage::IUiProvider::FPurposeInfo("SceneOutliner", "Cell", NAME_None).GeneratePurposeID();
+	
+	UE::Editor::DataStorage::IUiProvider::FPurposeID HeaderPurpose =
+		UE::Editor::DataStorage::IUiProvider::FPurposeInfo("SceneOutliner", "Header", NAME_None).GeneratePurposeID();
+
+	AssignQuery(Query, Outliner, CellPurpose, HeaderPurpose);
+
 }
 
 void FSceneOutlinerTedsQueryBinder::RegisterTreeItemIDDealiaser(const TSharedPtr<ISceneOutliner>& Outliner, const FTreeItemIDDealiaser& InDealiaser)
@@ -437,7 +483,7 @@ FTreeItemIDDealiaser FSceneOutlinerTedsQueryBinder::GetTreeItemIDDealiaser(const
 {
 	TSharedPtr<FSceneOutlinerTedsBridge>* QueryMapping = FindQueryMapping(Widget);
 
-	if(QueryMapping)
+	if (QueryMapping)
 	{
 		return (*QueryMapping)->GetDealiaser();
 	}
@@ -450,7 +496,7 @@ void FSceneOutlinerTedsQueryBinder::CleanupStaleOutliners()
 	for (TMap<TWeakPtr<ISceneOutliner>, TSharedPtr<FSceneOutlinerTedsBridge>>::TIterator It(SceneOutliners); It; ++It)
 	{
 		// Remove any query mappings where the target Outliner doesn't exist anymore
-		if(!It.Key().IsValid())
+		if (!It.Key().IsValid())
 		{
 			It.RemoveCurrent();
 		}
@@ -471,9 +517,9 @@ FSceneOutlinerTedsBridge::~FSceneOutlinerTedsBridge()
 }
 
 void FSceneOutlinerTedsBridge::Initialize(
-	IEditorDataStorageProvider& InStorage,
-	IEditorDataStorageUiProvider& InStorageUi,
-	IEditorDataStorageCompatibilityProvider& InStorageCompatibility,
+	UE::Editor::DataStorage::ICoreProvider& InStorage,
+	UE::Editor::DataStorage::IUiProvider& InStorageUi,
+	UE::Editor::DataStorage::ICompatibilityProvider& InStorageCompatibility,
 	const TSharedPtr<ISceneOutliner>& InOutliner)
 {
 	Storage = &InStorage;
@@ -493,22 +539,24 @@ FTreeItemIDDealiaser FSceneOutlinerTedsBridge::GetDealiaser()
 }
 
 
-void FSceneOutlinerTedsBridge::AssignQuery(UE::Editor::DataStorage::QueryHandle Query, const TConstArrayView<FName> InCellWidgetPurposes)
+void FSceneOutlinerTedsBridge::AssignQuery(UE::Editor::DataStorage::QueryHandle Query,
+	const UE::Editor::DataStorage::IUiProvider::FPurposeID& InCellWidgetPurposes, const UE::Editor::DataStorage::IUiProvider::FPurposeID& HeaderWidgetPurpose)
 {
-	using MatchApproach = IEditorDataStorageUiProvider::EMatchApproach;
-	constexpr int32 DefaultPriorityIndex = 100;
+	using MatchApproach = UE::Editor::DataStorage::IUiProvider::EMatchApproach;
+	constexpr uint8 DefaultPriorityIndex = 100;
 	FSceneOutlinerTedsQueryBinder& Binder = FSceneOutlinerTedsQueryBinder::GetInstance();
-	CellWidgetPurposes = InCellWidgetPurposes;
-
+	CellWidgetPurpose = InCellWidgetPurposes;
 
 	if (TSharedPtr<ISceneOutliner> OutlinerPinned = Outliner.Pin())
 	{
-		const IEditorDataStorageProvider::FQueryDescription& Description = Storage->GetQueryDescription(Query);
+		const UE::Editor::DataStorage::FQueryDescription& Description = Storage->GetQueryDescription(Query);
 		UE::Editor::DataStorage::FQueryMetaDataView MetaDataView(Description);
-
+		UE::Editor::DataStorage::RowHandle CellPurposeRow = StorageUi->FindPurpose(CellWidgetPurpose);
+		UE::Editor::DataStorage::RowHandle HeaderPurposeRow = StorageUi->FindPurpose(HeaderWidgetPurpose);
+		
 		ClearColumns(*OutlinerPinned);
 
-		if (Description.Action == IEditorDataStorageProvider::FQueryDescription::EActionType::Select)
+		if (Description.Action == UE::Editor::DataStorage::FQueryDescription::EActionType::Select)
 		{
 			int32 SelectionCount = Description.SelectionTypes.Num();
 			AddedColumns.Reset(SelectionCount);
@@ -516,7 +564,7 @@ void FSceneOutlinerTedsBridge::AssignQuery(UE::Editor::DataStorage::QueryHandle 
 			TArray<TWeakObjectPtr<const UScriptStruct>> ColumnTypes = UE::Editor::DataStorage::TableViewerUtils::CreateVerifiedColumnTypeArray(Description.SelectionTypes);
 
 			int32 IndexOffset = 0;
-			auto ColumnConstructor = [this, Query, MetaDataView, &IndexOffset, &OutlinerPinned, Binder](
+			auto ColumnConstructor = [this, Query, MetaDataView, &IndexOffset, &OutlinerPinned, Binder, HeaderPurposeRow](
 				TUniquePtr<FTypedElementWidgetConstructor> Constructor, TConstArrayView<TWeakObjectPtr<const UScriptStruct>> ColumnTypes)
 				{
 					TSharedPtr<FTypedElementWidgetConstructor> CellConstructor(Constructor.Release());
@@ -527,85 +575,39 @@ void FSceneOutlinerTedsBridge::AssignQuery(UE::Editor::DataStorage::QueryHandle 
 				 	 */
 					FName FallbackColumn = Binder.FindOutlinerColumnFromTEDSColumns(ColumnTypes);
 					const FSceneOutlinerColumnInfo* FallbackColumnInfo = OutlinerPinned->GetSharedData().ColumnMap.Find(FallbackColumn);
-					int32 ColumnPriority = FallbackColumnInfo ? FallbackColumnInfo->PriorityIndex : DefaultPriorityIndex + IndexOffset;
+					uint8 ColumnPriority = FallbackColumnInfo ? FallbackColumnInfo->PriorityIndex : static_cast<uint8>(FMath::Clamp(DefaultPriorityIndex + static_cast<uint8>(FMath::Clamp(IndexOffset, 0, 255)), 0, 255));
 
 					OutlinerPinned->RemoveColumn(FallbackColumn);
 
 					FName NameId = UE::Editor::DataStorage::TableViewerUtils::FindLongestMatchingName(ColumnTypes, IndexOffset);
+					FText DisplayName = CellConstructor.Get()->CreateWidgetDisplayNameText(Storage);
 					AddedColumns.Add(NameId);
 					OutlinerPinned->AddColumn(NameId,
-						FSceneOutlinerColumnInfo(ESceneOutlinerColumnVisibility::Visible, ColumnPriority,
+						FSceneOutlinerColumnInfo(
+							ESceneOutlinerColumnVisibility::Visible, 
+							ColumnPriority,
 							FCreateSceneOutlinerColumn::CreateLambda(
-								[this, Query, MetaDataView, NameId, &ColumnTypes, CellConstructor, &OutlinerPinned, FallbackColumn](ISceneOutliner&)
+								[this, Query, MetaDataView, NameId, &ColumnTypes, CellConstructor, &OutlinerPinned, FallbackColumn, HeaderPurposeRow](ISceneOutliner&)
 								{
 									TSharedPtr<FTypedElementWidgetConstructor> HeaderConstructor = 
-										UE::Editor::DataStorage::TableViewerUtils::CreateHeaderWidgetConstructor(*StorageUi, MetaDataView, ColumnTypes, CellWidgetPurposes);
+										UE::Editor::DataStorage::TableViewerUtils::CreateHeaderWidgetConstructor(*StorageUi, MetaDataView, ColumnTypes, HeaderPurposeRow);
 									return MakeShared<FOutlinerColumn>(
 										Query, *Storage, *StorageUi, *StorageCompatibility, NameId,
 										TArray<TWeakObjectPtr<const UScriptStruct>>(ColumnTypes.GetData(), ColumnTypes.Num()), 
 										MoveTemp(HeaderConstructor), CellConstructor, FallbackColumn, OutlinerPinned, Dealiaser);
 
-								})
+								}),
+							true,
+							TOptional<float>(),
+							DisplayName
 						)
 					);
 					++IndexOffset;
 					return true;
 				};
 
-			for(const FName& WidgetPurpose : CellWidgetPurposes)
-			{
-				StorageUi->CreateWidgetConstructors(WidgetPurpose, MatchApproach::LongestMatch, ColumnTypes, 
+			StorageUi->CreateWidgetConstructors(CellPurposeRow, MatchApproach::LongestMatch, ColumnTypes, 
 				MetaDataView, ColumnConstructor);
-			}
-
-			for (TWeakObjectPtr<const UScriptStruct>& ColumnType : ColumnTypes)
-			{
-				FName FallbackColumn = Binder.FindOutlinerColumnFromTEDSColumns({ColumnType});
-
-				auto AssignWidgetToColumn = [this, Query, MetaDataView, ColumnType, &IndexOffset, &OutlinerPinned, FallbackColumn](
-					TUniquePtr<FTypedElementWidgetConstructor> Constructor, TConstArrayView<TWeakObjectPtr<const UScriptStruct>>)
-				{
-					TSharedPtr<FTypedElementWidgetConstructor> CellConstructor(Constructor.Release());
-					FName NameId = FName(ColumnType->GetDisplayNameText().ToString());
-					AddedColumns.Add(NameId);
-					OutlinerPinned->AddColumn(NameId,
-						FSceneOutlinerColumnInfo(ESceneOutlinerColumnVisibility::Visible, DefaultPriorityIndex + IndexOffset,
-							FCreateSceneOutlinerColumn::CreateLambda(
-								[this, Query, MetaDataView, NameId, ColumnType, CellConstructor, &OutlinerPinned, FallbackColumn](ISceneOutliner&)
-								{
-									TArray<TWeakObjectPtr<const UScriptStruct>> ColumnTypesStored;
-									ColumnTypesStored.Add(ColumnType);
-									TSharedPtr<FTypedElementWidgetConstructor> HeaderConstructor =
-										UE::Editor::DataStorage::TableViewerUtils::CreateHeaderWidgetConstructor(*StorageUi, MetaDataView, { ColumnType }, CellWidgetPurposes);
-									return MakeShared<FOutlinerColumn>(
-										Query, *Storage, *StorageUi, *StorageCompatibility, NameId, MoveTemp(ColumnTypesStored),
-										HeaderConstructor, CellConstructor, FallbackColumn, OutlinerPinned, Dealiaser);
-
-								})
-						)
-					);
-					++IndexOffset;
-					return false;
-				};
-
-				const int32 BeforeIndexOffset = IndexOffset;
-				for(const FName& WidgetPurpose : CellWidgetPurposes)
-				{
-					const FName DefaultWidgetPurpose(WidgetPurpose.ToString() + TEXT(".Default"));
-
-					StorageUi->CreateWidgetConstructors(DefaultWidgetPurpose, MetaDataView, AssignWidgetToColumn);
-					
-					if (BeforeIndexOffset != IndexOffset)
-					{
-						break;
-					}
-				}
-
-				if (BeforeIndexOffset == IndexOffset)
-				{
-					++IndexOffset;
-				}
-			}
 		}
 	}
 }

@@ -18,12 +18,14 @@ namespace UE::Cook { class IMPCollector; }
 namespace UE::Cook { struct FAbortPackagesMessage; }
 namespace UE::Cook { struct FAssignPackagesMessage; }
 namespace UE::Cook { struct FDirectorConnectionInfo; }
+namespace UE::Cook { struct FDirectorEventMessage; }
 namespace UE::Cook { struct FDiscoveredPackageReplication; }
 namespace UE::Cook { struct FHeartbeatMessage; }
 namespace UE::Cook { struct FInitialConfigMessage; }
 namespace UE::Cook { struct FGenerationHelper; }
 namespace UE::Cook { struct FGeneratorEventMessage; }
 namespace UE::Cook { struct FPackageRemoteResult; }
+namespace UE::Cook { struct FReplicatedLogData; }
 namespace UE::Cook { struct FRetractionRequestMessage; }
 
 namespace UE::Cook
@@ -63,12 +65,14 @@ public:
 	void SetHasRunFinished(bool Value) { bHasRunFinished = Value; }
 
 	/** Queue a message to the server that the Package was cook-suppressed. Will be sent during Tick. */
-	void ReportDemoteToIdle(const FPackageData& PackageData, ESuppressCookReason Reason);
+	void ReportDemotion(const FPackageData& PackageData, ESuppressCookReason Reason);
 	/** Queue a message to the server that the Package was saved. Will be sent during Tick. */
 	void ReportPromoteToSaveComplete(FPackageData& PackageData);
 	/** Queue a message to the server that a package was discovered as needed in the cook. Will be sent during Tick. */
 	void ReportDiscoveredPackage(const FPackageData& PackageData, const FInstigator& Instigator,
 		FDiscoveredPlatformSet&& ReachablePlatforms, FGenerationHelper* ParentGenerationHelper, EUrgency Urgency);
+	void ReportLogMessage(const FReplicatedLogData& LogData);
+
 	/**
 	 * Queue a message to the server that a PackageGenerator queued its generated packages for cooking, and will
 	 * keep itself in memory until it receives an EGeneratorEvent::QueuedGeneratedPackagesFencePassed.
@@ -121,19 +125,21 @@ private:
 	/** Send this into the given state. Update any state-dependent variables. */
 	void SendToState(EConnectStatus TargetStatus);
 	void LogInvalidMessage(const TCHAR* MessageTypeName);
+	void UpdateSocketSendDiagnostics(UE::CompactBinaryTCP::EConnectionStatus Status);
 	/** Send packages assigned from the server into the request state. */
 	void AssignPackages(FAssignPackagesMessage& Message);
 	/** Tick the registered collectors, or the single given collector if non-null. */
 	void TickCollectors(FTickStackData& StackData, bool bFlush, IMPCollector* SingleCollector = nullptr);
 	/** Helper for ReportDemote/ReportPromote: Collect IMPCollectors and asynchronously add the message to pending. */
 	void ReportPackageMessage(FName PackageName, TUniquePtr<FPackageRemoteResult>&& ResultOwner);
-	
+
 	void HandleAbortPackagesMessage(FMPCollectorClientMessageContext& Context, bool bReadSuccessful,
 		FAbortPackagesMessage&& Message);
 	void HandleRetractionMessage(FMPCollectorClientMessageContext& Context, bool bReadSuccessful,
 		FRetractionRequestMessage&& Message);
 	void HandleHeartbeatMessage(FMPCollectorClientMessageContext& Context, bool bReadSuccessful,
 		FHeartbeatMessage&& Message);
+	void HandleDirectorMessage(FDirectorEventMessage&& GeneratorMessage);
 	void HandleGeneratorMessage(FGeneratorEventMessage&& GeneratorMessage);
 
 private:
@@ -168,6 +174,8 @@ private:
 	FSocket* ServerSocket = nullptr;
 	double ConnectStartTimeSeconds = 0.;
 	double NextTickCollectorsTimeSeconds = 0.;
+	double LastTimeOfCompleteSocketStatusSeconds = 0.;
+	double LastTimeOfWarningOfSocketStatusSeconds = 0.;
 	EConnectStatus ConnectStatus = EConnectStatus::Uninitialized;
 	ECookMode::Type DirectorCookMode = ECookMode::CookByTheBook;
 	bool bHasRunFinished = false;

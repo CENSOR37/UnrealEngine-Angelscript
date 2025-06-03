@@ -3,7 +3,7 @@
 #include "IPersonaEditorModeManager.h"
 
 #include "ContextObjectStore.h"
-#include "EdModeInteractiveToolsContext.h"
+#include "Tools/EdModeInteractiveToolsContext.h"
 #include "SEditorViewport.h"
 #include "Slate/SceneViewport.h"
 #include "Framework/Application/SlateApplication.h"
@@ -60,8 +60,10 @@ void UPersonaEditorModeManagerContext::SetFocusInViewport()
 
 IPersonaEditorModeManager::IPersonaEditorModeManager() : FAssetEditorModeManager()
 {
-	UContextObjectStore* ContextObjectStore = GetInteractiveToolsContext()->ContextObjectStore;
+	UModeManagerInteractiveToolsContext* ToolsContext = GetInteractiveToolsContext();
+	UContextObjectStore* ContextObjectStore = ToolsContext->ContextObjectStore;
 	ContextObjectStore->AddContextObject(PersonaModeManagerContext.Get());
+	ToolsContext->SetDragToolsEnabled(true);
 }
 
 IPersonaEditorModeManager::~IPersonaEditorModeManager()

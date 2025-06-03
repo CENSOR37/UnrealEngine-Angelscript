@@ -15,9 +15,20 @@
 #include "VisualLogger/VisualLogger.h"
 #include "StateTreePropertyFunctionBase.h"
 
+namespace UE::GameplayStateTree::Private
+{
+	static FLazyName Name_Actor = "Actor";
+
+	FAutoConsoleVariable CVarDefaultScheduledTickAllowed(
+		TEXT("StateTree.Component.DefaultScheduledTickAllowed"),
+		true,
+		TEXT("By default, allow execution context to sleep and the tick delayed.")
+	);
+}
+
 UStateTreeComponentSchema::UStateTreeComponentSchema()
 	: ContextActorClass(AActor::StaticClass())
-	, ContextDataDescs({{ FName("Actor"), AActor::StaticClass(), FGuid(0x1D971B00, 0x28884FDE, 0xB5436802, 0x36984FD5) }})
+	, ContextDataDescs({{ UE::GameplayStateTree::Private::Name_Actor, AActor::StaticClass(), FGuid(0x1D971B00, 0x28884FDE, 0xB5436802, 0x36984FD5) }})
 {
 }
 
@@ -42,6 +53,20 @@ bool UStateTreeComponentSchema::IsExternalItemAllowed(const UStruct& InStruct) c
 			|| InStruct.IsChildOf(UWorldSubsystem::StaticClass());
 }
 
+bool UStateTreeComponentSchema::IsScheduledTickAllowed() const
+{
+	switch (ScheduledTickPolicy)
+	{
+	case EStateTreeComponentSchemaScheduledTickPolicy::Default:
+	default:
+		return UE::GameplayStateTree::Private::CVarDefaultScheduledTickAllowed->GetBool();
+	case EStateTreeComponentSchemaScheduledTickPolicy::Denied:
+		return false;
+	case EStateTreeComponentSchemaScheduledTickPolicy::Allowed:
+		return true;
+	}
+}
+
 TConstArrayView<FStateTreeExternalDataDesc> UStateTreeComponentSchema::GetContextDataDescs() const
 {
 	return ContextDataDescs;
@@ -50,7 +75,7 @@ TConstArrayView<FStateTreeExternalDataDesc> UStateTreeComponentSchema::GetContex
 void UStateTreeComponentSchema::PostLoad()
 {
 	Super::PostLoad();
-	GetContextActorDataDesc().Struct = ContextActorClass.Get();
+	GetContextActorDataDesc().Struct = ContextActorClass.Get() ? ContextActorClass.Get() : AActor::StaticClass();
 }
 
 #if WITH_EDITOR
@@ -65,26 +90,41 @@ void UStateTreeComponentSchema::PostEditChangeChainProperty(FPropertyChangedChai
 		if (Property->GetOwnerClass() == UStateTreeComponentSchema::StaticClass()
 			&& Property->GetFName() == GET_MEMBER_NAME_CHECKED(UStateTreeComponentSchema, ContextActorClass))
 		{
-			GetContextActorDataDesc().Struct = ContextActorClass.Get();
+			GetContextActorDataDesc().Struct = ContextActorClass.Get() ? ContextActorClass.Get() : AActor::StaticClass();
 		}
 	}
 }
 #endif
 
-bool UStateTreeComponentSchema::SetContextRequirements(UBrainComponent& BrainComponent, FStateTreeExecutionContext& Context, bool bLogErrors /*= false*/)
-{
-	if (!Context.IsValid())
-	{
-		return false;
-	}
+UStateTreeComponentSchema::FContextDataSetter::FContextDataSetter(TNotNull<const UBrainComponent*> InBrainComponent, FStateTreeExecutionContext& InContext)
+	: BrainComponent(InBrainComponent)
+	, ExecutionContext(InContext)
+{}
 
+bool UStateTreeComponentSchema::FContextDataSetter::SetContextDataByName(FName Name, FStateTreeDataView DataView)
+{
+	return ExecutionContext.IsValid() ? ExecutionContext.SetContextDataByName(Name, DataView) : false;
+}
+
+TNotNull<const UStateTree*> UStateTreeComponentSchema::FContextDataSetter::GetStateTree() const
+{
+	return ExecutionContext.GetStateTree();
+}
+
+TNotNull<const UStateTreeComponentSchema*> UStateTreeComponentSchema::FContextDataSetter::GetSchema() const
+{
+	return Cast<UStateTreeComponentSchema>(ExecutionContext.GetStateTree()->GetSchema());
+}
+
+void UStateTreeComponentSchema::SetContextData(FContextDataSetter& ContextDataSetter, bool bLogErrors) const
+{
 	// Make sure the actor matches one required.
 	AActor* ContextActor = nullptr;
-	const UStateTreeComponentSchema* Schema = Cast<UStateTreeComponentSchema>(Context.GetStateTree()->GetSchema());
+	const UStateTreeComponentSchema* Schema = ContextDataSetter.GetSchema();
 	if (Schema)
 	{
-		AAIController* AIOwner = BrainComponent.GetAIOwner();
-		if (AAIController* OwnerController = (AIOwner != nullptr) ? AIOwner : Cast<AAIController>(BrainComponent.GetOwner()))
+		AAIController* AIOwner = ContextDataSetter.GetComponent()->GetAIOwner();
+		if (AAIController* OwnerController = (AIOwner != nullptr) ? AIOwner : Cast<AAIController>(ContextDataSetter.GetComponent()->GetOwner()))
 		{
 			if (OwnerController && OwnerController->IsA(Schema->GetContextActorClass()))
 			{
@@ -93,7 +133,7 @@ bool UStateTreeComponentSchema::SetContextRequirements(UBrainComponent& BrainCom
 		}
 		if (ContextActor == nullptr)
 		{
-			if (AActor* OwnerActor = (AIOwner != nullptr) ? AIOwner->GetPawn() : BrainComponent.GetOwner())
+			if (AActor* OwnerActor = (AIOwner != nullptr) ? AIOwner->GetPawn() : ContextDataSetter.GetComponent()->GetOwner())
 			{
 				if (OwnerActor && OwnerActor->IsA(Schema->GetContextActorClass()))
 				{
@@ -103,16 +143,27 @@ bool UStateTreeComponentSchema::SetContextRequirements(UBrainComponent& BrainCom
 		}
 		if (ContextActor == nullptr && bLogErrors)
 		{
-			UE_VLOG(BrainComponent.GetOwner(), LogStateTree, Error, TEXT("%s: Could not find context actor of type %s. StateTree will not update."), ANSI_TO_TCHAR(__FUNCTION__), *GetNameSafe(Schema->GetContextActorClass()));
+			UE_VLOG(ContextDataSetter.GetComponent()->GetOwner(), LogStateTree, Error, TEXT("%s: Could not find context actor of type %s. StateTree will not update."), ANSI_TO_TCHAR(__FUNCTION__), *GetNameSafe(Schema->GetContextActorClass()));
 		}
 	}
 	else if (bLogErrors)
 	{
-		UE_VLOG(BrainComponent.GetOwner(), LogStateTree, Error, TEXT("%s: Expected StateTree asset to contain StateTreeComponentSchema. StateTree will not update."), ANSI_TO_TCHAR(__FUNCTION__));
+		UE_VLOG(ContextDataSetter.GetComponent()->GetOwner(), LogStateTree, Error, TEXT("%s: Expected StateTree asset to contain StateTreeComponentSchema. StateTree will not update."), ANSI_TO_TCHAR(__FUNCTION__));
 	}
 
-	const FName ActorName(TEXT("Actor"));
-	Context.SetContextDataByName(ActorName, FStateTreeDataView(ContextActor));
+	const FName ActorName = UE::GameplayStateTree::Private::Name_Actor;
+	ContextDataSetter.SetContextDataByName(ActorName, FStateTreeDataView(ContextActor));
+}
+
+bool UStateTreeComponentSchema::SetContextRequirements(UBrainComponent& BrainComponent, FStateTreeExecutionContext& Context, bool bLogErrors /*= false*/)
+{
+	if (!Context.IsValid())
+	{
+		return false;
+	}
+
+	FContextDataSetter ContextDataSetter = FContextDataSetter(&BrainComponent, Context);
+	ContextDataSetter.GetSchema()->SetContextData(ContextDataSetter, bLogErrors);
 
 	bool bResult = Context.AreContextDataViewsValid();
 	if (!bResult && bLogErrors)
@@ -125,20 +176,25 @@ bool UStateTreeComponentSchema::SetContextRequirements(UBrainComponent& BrainCom
 
 bool UStateTreeComponentSchema::CollectExternalData(const FStateTreeExecutionContext& Context, const UStateTree* StateTree, TArrayView<const FStateTreeExternalDataDesc> ExternalDataDescs, TArrayView<FStateTreeDataView> OutDataViews)
 {
+	checkf(ExternalDataDescs.Num() == OutDataViews.Num(), TEXT("The execution context failed to fill OutDataViews with empty values."));
+
 	const UWorld* World = Context.GetWorld();
 	if (World == nullptr)
 	{
+		UE_VLOG(Context.GetOwner(), LogStateTree, Error, TEXT("%hs: External data can't find the world ('%s' using StateTree '%s')."),
+			__FUNCTION__, *GetNameSafe(Context.GetOwner()), *GetFullNameSafe(Context.GetStateTree()));
 		return false;
 	}
-
-	check(ExternalDataDescs.Num() == OutDataViews.Num());
 
 	AActor* Owner = Cast<AActor>(Context.GetOwner());
 	if (!Owner)
 	{
+		UE_VLOG(Context.GetOwner(), LogStateTree, Error, TEXT("%hs: The external data owner is invalid ('%s' using StateTree '%s')."),
+			__FUNCTION__, *GetNameSafe(Context.GetOwner()), *GetFullNameSafe(Context.GetStateTree()));
 		return false;
 	}
 
+	int32 IssuesFoundCounter = 0;
 	AAIController* AIOwner = Cast<AAIController>(Owner);
 	for (int32 Index = 0; Index < ExternalDataDescs.Num(); Index++)
 	{
@@ -149,29 +205,39 @@ bool UStateTreeComponentSchema::CollectExternalData(const FStateTreeExecutionCon
 			{
 				UWorldSubsystem* Subsystem = World->GetSubsystemBase(Cast<UClass>(const_cast<UStruct*>(ItemDesc.Struct.Get())));
 				OutDataViews[Index] = FStateTreeDataView(Subsystem);
+				UE_CVLOG(Subsystem == nullptr, Context.GetOwner(), LogStateTree, Error, TEXT("StateTree %s: Could not find required subsystem %s"), *GetNameSafe(Context.GetStateTree()), *GetNameSafe(ItemDesc.Struct));
+				IssuesFoundCounter += Subsystem != nullptr ? 0 : 1;
 			}
 			else if (ItemDesc.Struct->IsChildOf(UActorComponent::StaticClass()))
 			{
 				UActorComponent* Component = Owner->FindComponentByClass(Cast<UClass>(const_cast<UStruct*>(ItemDesc.Struct.Get())));
 				OutDataViews[Index] = FStateTreeDataView(Component);
+				UE_CVLOG(Component == nullptr, Context.GetOwner(), LogStateTree, Error, TEXT("StateTree %s: Could not find required component %s"), *GetNameSafe(Context.GetStateTree()), *GetNameSafe(ItemDesc.Struct));
+				IssuesFoundCounter += Component != nullptr ? 0 : 1;
 			}
 			else if (ItemDesc.Struct->IsChildOf(APawn::StaticClass()))
 			{
-				APawn* OwnerPawn = (AIOwner != nullptr) ? AIOwner->GetPawn() : Cast<APawn>(Owner);
+				APawn* OwnerPawn = (AIOwner != nullptr) ? AIOwner->GetPawn().Get() : Cast<APawn>(Owner);
+				UE_CVLOG(OwnerPawn == nullptr, Context.GetOwner(), LogStateTree, Error, TEXT("StateTree %s: Could not find required pawn %s"), *GetNameSafe(Context.GetStateTree()), *GetNameSafe(ItemDesc.Struct));
 				OutDataViews[Index] = FStateTreeDataView(OwnerPawn);
+				IssuesFoundCounter += OwnerPawn != nullptr ? 0 : 1;
 			}
 			else if (ItemDesc.Struct->IsChildOf(AAIController::StaticClass()))
 			{
 				AAIController* OwnerController = AIOwner;
+				UE_CVLOG(OwnerController == nullptr, Context.GetOwner(), LogStateTree, Error, TEXT("StateTree %s: Could not find required controller %s"), *GetNameSafe(Context.GetStateTree()), *GetNameSafe(ItemDesc.Struct));
 				OutDataViews[Index] = FStateTreeDataView(OwnerController);
+				IssuesFoundCounter += OwnerController != nullptr ? 0 : 1;
 			}
 			else if (ItemDesc.Struct->IsChildOf(AActor::StaticClass()))
 			{
 				AActor* OwnerActor = (AIOwner != nullptr) ? AIOwner->GetPawn() : Owner;
+				UE_CVLOG(OwnerActor == nullptr, Context.GetOwner(), LogStateTree, Error, TEXT("StateTree %s: Could not find required actor %s"), *GetNameSafe(Context.GetStateTree()), *GetNameSafe(ItemDesc.Struct));
 				OutDataViews[Index] = FStateTreeDataView(OwnerActor);
+				IssuesFoundCounter += OwnerActor != nullptr ? 0 : 1;
 			}
 		}
 	}
 
-	return true;
+	return IssuesFoundCounter == 0;
 }

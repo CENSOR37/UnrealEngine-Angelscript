@@ -2,24 +2,18 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text;
 using System.IO;
 using System.Diagnostics;
-using System.Net.NetworkInformation;
+using System.Text.Json;
 using System.Threading;
 using AutomationTool;
 using UnrealBuildTool;
 using Ionic.Zip;
 using EpicGames.Core;
 using UnrealBuildBase;
-using AutomationUtils.Automation;
 using System.Text.RegularExpressions;
 using AutomationScripts;
-using System.Drawing;
-using System.Security.Policy;
 using Microsoft.Extensions.Logging;
-
-using static AutomationTool.CommandUtils;
 
 public class AndroidPlatform : Platform
 {
@@ -271,7 +265,38 @@ public class AndroidPlatform : Platform
 		int ExitCode = TurnkeyContext.RunExternalCommand(Command, Params, bRequiresPrivilegeElevation: false, bUnattended, bCreateWindow: true);
 		return ExitCode == 0;
 	}
+	
+	public override bool PostSDKSetup(ITurnkeyContext TurnkeyContext, bool bUnattended)
+	{
+		FileReference EmulatorConfigFile = FileReference.Combine(Unreal.EngineDirectory, "Platforms", "Android", "Config", "AndroidEmulator.json");
+		
+		if (!FileReference.Exists(EmulatorConfigFile))
+		{
+			EmulatorConfigFile = FileReference.Combine(Unreal.EngineDirectory, "Config", "Android", "AndroidEmulator.json");
+			
+			if (!FileReference.Exists(EmulatorConfigFile))
+			{
+				return true;
+			}
+		}
 
+		Dictionary<string, string> EmulatorConfig = JsonSerializer.Deserialize<Dictionary<string, string>>(FileReference.ReadAllText(EmulatorConfigFile), new JsonSerializerOptions
+		{
+			AllowTrailingCommas = true,
+			ReadCommentHandling = JsonCommentHandling.Skip
+		});
+		
+		string CommandExtension = HostPlatform.Platform == UnrealTargetPlatform.Win64 ? "bat" : HostPlatform.Platform == UnrealTargetPlatform.Mac ? "command" : "sh";
+		
+		// run the SetupAndroidEmulator in the engine, not coming from a normal FileSource
+		string Command = $"$(EngineDir)/Extras/Android/SetupAndroidEmulator.{CommandExtension}";
+		string Params = $"{EmulatorConfig["AvdDevice"]} {EmulatorConfig["DeviceApiVersion"]} {EmulatorConfig["DeviceDataSize"]} {EmulatorConfig["DeviceRamSize"]} -noninteractive";
+		
+		// because this may bring up a license acceptance message that needs the user to respond, so we make a new window
+		int ExitCode = TurnkeyContext.RunExternalCommand(Command, Params, bRequiresPrivilegeElevation: false, bUnattended, bCreateWindow: true);
+
+		return ExitCode == 0;
+	}
 
 	private static string GetAndroidStudioExe()
 	{
@@ -318,7 +343,7 @@ public class AndroidPlatform : Platform
 		if (OperatingSystem.IsLinux())
 		{
 			string UserHome = Environment.GetEnvironmentVariable("HOME");
-			string AndroidSdkPath = Path.Combine(UserHome, "Android", "Sdk");
+			string AndroidSdkPath = Path.Combine(UserHome, "Android", "sdk");
 
 			return AndroidSdkPath;
 		}
@@ -348,7 +373,7 @@ public class AndroidPlatform : Platform
 			}
 
 			string UserHome = Environment.GetEnvironmentVariable("HOME");
-			string AndroidSdkPath = Path.Combine(UserHome, "Library", "Android", "Sdk");
+			string AndroidSdkPath = Path.Combine(UserHome, "Library", "Android", "sdk");
 
 			return AndroidSdkPath;
 		}
@@ -356,7 +381,7 @@ public class AndroidPlatform : Platform
 		Debug.Assert(OperatingSystem.IsWindows());
 
 		string DefaultSdkDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Android", "Sdk");
-		string RegValue = Microsoft.Win32.Registry.GetValue("HKEY_LOCAL_MACHINE\\SOFTWARE\\Android", "SdkPath", null) as string;
+		string RegValue = Microsoft.Win32.Registry.GetValue("HKEY_LOCAL_MACHINE\\SOFTWARE\\Android Studio", "SdkPath", null) as string;
 		return RegValue == null ? DefaultSdkDir : RegValue;
 	}
 
@@ -509,6 +534,11 @@ public class AndroidPlatform : Platform
 
 		return bHaveAndroidStudio;
 	}
+
+	static string GetAvdHomePath()
+	{
+		return Environment.GetEnvironmentVariable("ANDROID_AVD_HOME") ?? Path.Combine(Environment.GetEnvironmentVariable("ANDROID_EMULATOR_HOME") ?? Environment.GetEnvironmentVariable("ANDROID_USER_HOME") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".android"), "avd");
+	}
 	
 	public override DeviceInfo[] GetDevices()
 	{
@@ -539,8 +569,32 @@ public class AndroidPlatform : Platform
 		}
 		return Devices.ToArray();
 	}
-
-
+	
+	public override DeviceInfo GetDeviceByName(string DeviceName)
+	{
+		if (DeviceName.StartsWith("avd-"))
+		{
+			return Directory.EnumerateFiles(GetAvdHomePath(), "*.ini").Select(Filename =>
+			{
+				string AvdName = "avd-" + Path.GetFileNameWithoutExtension(Filename);
+				string Target = GetIniValue(Filename, "target");
+				const string TargetPrefix = "android-";
+				string SdkVersion = Target.StartsWith(TargetPrefix) ? Target[TargetPrefix.Length..] : "";
+			
+				return new DeviceInfo(TargetPlatformType)
+				{
+					Id = AvdName,
+					Name = AvdName,
+					bCanConnect = true,
+					SoftwareVersion = SdkVersion.Length > 0 ? SdkVersion : null
+				};
+			}).FirstOrDefault(Device => string.Compare(Device.Id, DeviceName, true) == 0);
+		}
+		else
+		{
+			return base.GetDeviceByName(DeviceName);
+		}
+	}
 
 	private static string GetSONameWithoutArchitecture(ProjectParams Params, string DecoratedExeName)
 	{
@@ -780,7 +834,7 @@ public class AndroidPlatform : Platform
 
 	public static string GetStorageQueryCommand(bool bForcePC = false)
     {
-		if (!bForcePC && !RuntimePlatform.IsWindows)
+		if (!bForcePC && !OperatingSystem.IsWindows())
 		{
 			return "shell 'echo $EXTERNAL_STORAGE'";
 		}
@@ -950,10 +1004,8 @@ public class AndroidPlatform : Platform
 
 	private bool BuildWithHiddenSymbolVisibility(DeploymentContext SC)
 	{
-		UnrealTargetConfiguration TargetConfiguration = SC.StageTargetConfigurations[0];
 		ConfigHierarchy Ini = ConfigCache.ReadHierarchy(ConfigHierarchyType.Engine, DirectoryReference.FromFile(SC.RawProjectPath), SC.StageTargetPlatform.PlatformType);
-		bool bBuild = false;
-		return TargetConfiguration == UnrealTargetConfiguration.Shipping && (Ini.GetBool("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "bBuildWithHiddenSymbolVisibility", out bBuild) && bBuild);
+		return Ini.GetBool("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "bBuildWithHiddenSymbolVisibility", out bool bBuild) && bBuild;
 	}
 
 	private bool GetSaveSymbols(DeploymentContext SC)
@@ -1494,13 +1546,14 @@ public class AndroidPlatform : Platform
 				}
 
 				string SymbolizeBatchName = GetFinalBatchName(ApkName, SC, false, EBatchType.Symbolize, Target);
-				if(bBuildWithHiddenSymbolVisibility || bSaveSymbols)
+				// Deprecated check of bBuildWithHiddenSymbolVisibility. Remove in 5.8+
+				if (bBuildWithHiddenSymbolVisibility || bSaveSymbols)
 				{
 					string[] UniversalSymbolizeBatchLines = GenerateSymbolizeBatchFile(Params, PackageName, ApkName, SC, Architecture, bIsPC);
 					File.WriteAllText(SymbolizeBatchName, string.Join(LineEnding, UniversalSymbolizeBatchLines) + LineEnding);
 				}
 
-				if (!RuntimePlatform.IsWindows)
+				if (!OperatingSystem.IsWindows())
 				{
 					if (bHaveAPK)
 					{
@@ -1514,6 +1567,7 @@ public class AndroidPlatform : Platform
 					{
 						CommandUtils.FixUnixFilePermissions(UniversalBatchName);
 					}
+					// Deprecated check of bBuildWithHiddenSymbolVisibility. Remove in 5.8+
 					if (bBuildWithHiddenSymbolVisibility || bSaveSymbols)
 					{
 						CommandUtils.FixUnixFilePermissions(SymbolizeBatchName);
@@ -1636,7 +1690,6 @@ public class AndroidPlatform : Platform
 					{
 						string AFSOverflowName = string.Format("^overflow{0}obb", Overflow.OverflowIndex);
 						OverflowInstallCommands.Add(Overflow.bNoOverflowInstall ? AFSCommand + " deletefile '" + AFSOverflowName + "'" : AFSCommand + " push " + Path.GetFileName(Overflow.OverflowName) + " '" + AFSOverflowName + "'");
-						OverflowInstallCommands.Add("if \"%ERRORLEVEL%\" NEQ \"0\" goto Error");
 					}
 				}
 			}
@@ -1647,7 +1700,6 @@ public class AndroidPlatform : Platform
 					foreach (OverflowBatchInstallInfo Overflow in OverflowInfo)
 					{
 						OverflowInstallCommands.Add(Overflow.bNoOverflowInstall ? "\t$ADB $DEVICE shell 'rm -r $EXTERNAL_STORAGE/" + Overflow.DeviceOverflowName + "'" : "\t$ADB $DEVICE push " + Path.GetFileName(Overflow.OverflowName) + " " + TargetAndroidTemp + Overflow.DeviceOverflowName);
-						OverflowInstallCommands.Add("if \"%ERRORLEVEL%\" NEQ \"0\" goto Error");
 					}
 				}
 			}
@@ -2057,6 +2109,7 @@ public class AndroidPlatform : Platform
                 throw new AutomationException(ExitCode.Error_ObbNotFound, "ARCHIVE FAILED - {0} was not found", ObbName);
 			}
 
+			// Deprecated check of bBuildWithHiddenSymbolVisibility. Remove in 5.8+
 			if (bBuildWithHiddenSymbolVisibility || bSaveSymbols)
 			{
 				string SymbolizedSODirectory = GetFinalSymbolizedSODirectory(ApkName, SC, Architecture);
@@ -2143,6 +2196,7 @@ public class AndroidPlatform : Platform
 					SC.ArchiveFiles(Path.GetDirectoryName(UniversalBatchName), Path.GetFileName(UniversalBatchName));
 				}
 
+				// Deprecated check of bBuildWithHiddenSymbolVisibility. Remove in 5.8+
 				if (bBuildWithHiddenSymbolVisibility || bSaveSymbols)
 				{
 					string SymbolizeBatchName = GetFinalBatchName(ApkName, SC, false, EBatchType.Symbolize, Target);
@@ -2250,7 +2304,7 @@ public class AndroidPlatform : Platform
 
 	private static IProcessResult RunAdbCommand(string SerialNumber, string Args, string Input = null, ERunOptions Options = ERunOptions.Default, bool bShouldLogCommand = false)
 	{
-		string AdbCommand = Environment.ExpandEnvironmentVariables("%ANDROID_HOME%/platform-tools/adb" + (RuntimePlatform.IsWindows ? ".exe" : ""));
+		string AdbCommand = Environment.ExpandEnvironmentVariables("%ANDROID_HOME%/platform-tools/adb" + (OperatingSystem.IsWindows() ? ".exe" : ""));
 		if (Options.HasFlag(ERunOptions.AllowSpew) || Options.HasFlag(ERunOptions.SpewIsVerbose))
 		{
 			LastSpewFilename = "";
@@ -2261,7 +2315,7 @@ public class AndroidPlatform : Platform
 
 	private string RunAndLogAdbCommand(ProjectParams Params, string SerialNumber, string Args, out int SuccessCode)
 	{
-		string AdbCommand = Environment.ExpandEnvironmentVariables("%ANDROID_HOME%/platform-tools/adb" + (RuntimePlatform.IsWindows ? ".exe" : ""));
+		string AdbCommand = Environment.ExpandEnvironmentVariables("%ANDROID_HOME%/platform-tools/adb" + (OperatingSystem.IsWindows() ? ".exe" : ""));
 		LastSpewFilename = "";
 		return RunAndLog(CmdEnv, AdbCommand, GetAdbCommandLine(SerialNumber, Args), out SuccessCode, SpewFilterCallback: new ProcessResult.SpewFilterCallbackType(ADBSpewFilter));
 	}
@@ -2432,6 +2486,8 @@ public class AndroidPlatform : Platform
 
 	public override bool RetrieveDeployedManifests(ProjectParams Params, DeploymentContext SC, string DeviceName, out List<string> UFSManifests, out List<string> NonUFSManifests)
 	{
+		DeviceName = GetSerialNumber(DeviceName);
+		
 		bool bAFSEnablePlugin;
 		string AFSToken;
 		bool bIsShipping;
@@ -2527,7 +2583,7 @@ public class AndroidPlatform : Platform
 		AndroidFileClient.OptimalADB adb = new AndroidFileClient.OptimalADB();
 		int AllowOverflowOBBLimit = AllowOverflowOBBFiles(SC);
 
-		foreach (var DeviceName in Params.DeviceNames)
+		foreach (string DeviceName in Params.DeviceNames.Select(DeviceName => GetSerialNumber(DeviceName)))
 		{
 			UnrealArch? DeviceArchitecture = GetBestDeviceArchitecture(Params, DeviceName);
 			string ApkName = GetFinalApkName(Params, SC.StageExecutables[0], true, DeviceArchitecture);
@@ -3139,8 +3195,8 @@ public class AndroidPlatform : Platform
 		bool bDontBundleLibrariesInAPK = GetDontBundleLibrariesInAPK(Params, SC, true);
 		int AllowOverflowOBBLimit = AllowOverflowOBBFiles(SC);
 
-		foreach (var DeviceName in Params.DeviceNames)
-        {
+		foreach (string DeviceName in Params.DeviceNames.Select(DeviceName => GetSerialNumber(DeviceName)))
+		{
             UnrealArch? DeviceArchitecture = GetBestDeviceArchitecture(Params, DeviceName);
             string ApkName = GetFinalApkName(Params, SC.StageExecutables[0], true, DeviceArchitecture);
             string FinalSOName = GetSOName(Params, SC.StageExecutables[0], DeviceArchitecture);
@@ -3946,7 +4002,7 @@ public class AndroidPlatform : Platform
 		uint BestVersion = 0;
 		foreach (string CandidateDir in Subdirs)
 		{
-			string AaptFilename = Path.Combine(CandidateDir, RuntimePlatform.IsWindows ? "aapt.exe" : "aapt");
+			string AaptFilename = Path.Combine(CandidateDir, OperatingSystem.IsWindows() ? "aapt.exe" : "aapt");
 			uint RevisionValue = 0;
 
 			if (File.Exists(AaptFilename))
@@ -3986,6 +4042,97 @@ public class AndroidPlatform : Platform
 
 		return CachedAaptPath;
 	}
+	
+	static string GetIniValue(string Path, string Key)
+	{
+		try
+		{
+			using StreamReader Reader = File.OpenText(Path);
+					
+			for (;;)
+			{
+				string Line = Reader.ReadLine();
+
+				if (Line == null)
+				{
+					break;
+				}
+
+				string[] Parts = Line.Split('=', 2);
+
+				if (Parts[0].Trim() == Key)
+				{
+					return Parts[1].Trim();
+				}
+			}
+		}
+		catch
+		{
+		}
+
+		return null;
+	}
+
+	static string GetSerialNumber(string DeviceName)
+	{
+		if (DeviceName.StartsWith("avd-"))
+		{
+			string AvdName = DeviceName[4..];
+
+			(string, string) QuerySerialNumber()
+			{
+				return RunAdbCommand(null, "devices", null, ERunOptions.AppMustExist).Output.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries).Skip(1).Where(Line => Line.StartsWith("emulator-")).Select(Line => Line.Split('\t', 2)).Where(Parts =>
+				{
+					IProcessResult Result = RunAdbCommand(Parts[0], "emu avd name", null, ERunOptions.AppMustExist);
+					return Result.bExitCodeSuccess && Result.Output[0..Result.Output.IndexOf(Environment.NewLine, StringComparison.Ordinal)] == AvdName;
+				}).Select(Parts => (Parts[0], Parts[1])).FirstOrDefault();
+			}
+
+			(string SerialNumber, string Status) = QuerySerialNumber();
+
+			if (SerialNumber == null)
+			{
+				using Process Process = Process.Start(new ProcessStartInfo(Environment.ExpandEnvironmentVariables("%ANDROID_HOME%/emulator/emulator"), ["-avd", AvdName])	{ UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden })!;
+				
+				for (uint RetryCount = 60;; --RetryCount)
+				{
+					bool bExited = Process.WaitForExit(1000);
+						
+					(SerialNumber, Status) = QuerySerialNumber();
+
+					if (bExited || SerialNumber != null || RetryCount == 0)
+					{
+						break;
+					}
+				}
+			}
+			
+			string QueryStatus()
+			{
+				return RunAdbCommand(null, "devices", null, ERunOptions.AppMustExist).Output.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries).Skip(1).Select(Line => Line.Split('\t', 2)).Where(Parts => Parts[0] == SerialNumber).Select(Parts => Parts[1]).FirstOrDefault();
+			}
+			
+			for (uint RetryCount = 60; Status != "device"; --RetryCount)
+			{
+				Logger.LogInformation("Device status for '{DeviceName}': {Status}", DeviceName, Status);
+			
+				if (string.IsNullOrEmpty(Status) || RetryCount == 0)
+				{
+					throw new AutomationException(ExitCode.Error_UnknownLaunchFailure, "Unable to run because couldn't connect to device '{0}'", DeviceName);
+				}
+				
+				Thread.Sleep(1000);
+
+				Status = QueryStatus();
+			}
+
+			return SerialNumber;
+		}
+		else
+		{
+			return DeviceName;
+		}
+	}
 
 	private UnrealArch? GetBestDeviceArchitecture(ProjectParams Params, string DeviceName)
 	{
@@ -3997,7 +4144,7 @@ public class AndroidPlatform : Platform
 		}
 
 		// @todo get TargetName?
-		UnrealArchitectures AppArchitectures = UnrealArchitectureConfig.ForPlatform(UnrealTargetPlatform.Android).ActiveArchitectures(Params.RawProjectPath, null);
+		UnrealArchitectures AppArchitectures = Params.ClientArchitecture ?? UnrealArchitectureConfig.ForPlatform(UnrealTargetPlatform.Android).ActiveArchitectures(Params.RawProjectPath, null);
 
 		// ask the device
 		IProcessResult ABIResult = RunAdbCommand(Params, DeviceName, " shell getprop ro.product.cpu.abi", null, ERunOptions.AppMustExist);
@@ -4086,7 +4233,7 @@ public class AndroidPlatform : Platform
 		string LogPath = Path.Combine(Params.BaseStageDirectory, "Android\\logs");
 		Directory.CreateDirectory(LogPath);
 
-		foreach (string DeviceName in Params.DeviceNames)
+		foreach (string DeviceName in Params.DeviceNames.Select(DeviceName => GetSerialNumber(DeviceName)))
 		{
 			//get the package name and save that
 			UnrealArch? DeviceArchitecture = GetBestDeviceArchitecture(Params, DeviceName);
@@ -4276,4 +4423,16 @@ public class AndroidPlatformASTC : AndroidPlatform
     {
         return new TargetPlatformDescriptor(TargetPlatformType, "ASTC");
     }
+}
+
+public class AndroidPlatformOpenXR : AndroidPlatform
+{
+	public override string GetCookPlatform(bool bDedicatedServer, bool bIsClientOnly)
+	{
+		return bIsClientOnly ? "Android_OpenXRClient" : "Android_OpenXR";
+	}
+	public override TargetPlatformDescriptor GetTargetPlatformDescriptor()
+	{
+		return new TargetPlatformDescriptor(TargetPlatformType, "OpenXR");
+	}
 }

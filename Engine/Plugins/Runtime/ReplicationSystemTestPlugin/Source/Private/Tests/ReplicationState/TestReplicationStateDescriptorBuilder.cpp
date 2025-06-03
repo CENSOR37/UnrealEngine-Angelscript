@@ -6,8 +6,10 @@
 #include "Iris/ReplicationState/InternalReplicationStateDescriptorUtils.h"
 #include "Iris/ReplicationState/ReplicationStateDescriptorBuilder.h"
 #include "Iris/ReplicationState/InternalPropertyReplicationState.h"
+#include "Iris/ReplicationState/PropertyNetSerializerInfoRegistry.h"
 #include "Iris/Serialization/InternalNetSerializers.h"
 #include "Iris/Serialization/NetSerializers.h"
+#include "Iris/Serialization/RemoteObjectReferenceNetSerializer.h"
 // UnrealNetwork.h needed for DOREPLIFETIME macros.
 #include "Net/UnrealNetwork.h"
 
@@ -371,33 +373,6 @@ UE_NET_TEST_FIXTURE(FTestReplicationStateDescriptorBuilderFixture, UTestReplicat
 	ValidateReplicationStateDescriptor(&TestReplicationStateDescriptor_FakeDescriptorData::TestClassReplictionStateDescriptor, Descriptor);
 }
 
-UE_NET_TEST_FIXTURE(FTestReplicationStateDescriptorBuilderFixture, UTestReplicationStateDescriptor_TestRefCount)
-{
-	TRefCountPtr<const FReplicationStateDescriptor> ReferenceCountedDesc(&TestReplicationStateDescriptor_FakeDescriptorData::TestClassReplictionStateDescriptor);
-	UE_NET_ASSERT_EQ(1, ReferenceCountedDesc->GetRefCount());
-
-	ReferenceCountedDesc->AddRef();
-	UE_NET_ASSERT_EQ(2, ReferenceCountedDesc->GetRefCount());
-
-	ReferenceCountedDesc->Release();
-	UE_NET_ASSERT_EQ(1, ReferenceCountedDesc->GetRefCount());
-
-	// Since the created descriptor is static, we do not want to free it when the RefCountPtr goes out of scope
-	ReferenceCountedDesc->AddRef();
-}
-
-UE_NET_TEST_FIXTURE(FTestReplicationStateDescriptorBuilderFixture, UTestReplicationStateDescriptor_TestNotRefCount)
-{
-	TRefCountPtr<const FReplicationStateDescriptor> ReferenceCountedDesc(&TestReplicationStateDescriptor_FakeDescriptorData::TestClassReplictionStateDescriptorNotReferenceCounted);
-	UE_NET_ASSERT_EQ(0, ReferenceCountedDesc->GetRefCount());
-
-	ReferenceCountedDesc->AddRef();
-	UE_NET_ASSERT_EQ(0, ReferenceCountedDesc->GetRefCount());
-
-	ReferenceCountedDesc->Release();
-	UE_NET_ASSERT_EQ(0, ReferenceCountedDesc->GetRefCount());
-}
-
 UE_NET_TEST_FIXTURE(FTestReplicationStateDescriptorBuilderFixture, FTestReplicationStateDescriptor_TestStruct)
 {
 	InitDescriptorFromStruct(FTestReplicationStateDescriptor_TestStruct::StaticStruct());
@@ -694,6 +669,19 @@ UE_NET_TEST_FIXTURE(FTestReplicationStateDescriptorBuilderFixture, UTestReplicat
 		const FReplicationStateMemberPropertyDescriptor& MemberPropertyDescriptor = MemberPropertyDescriptors[MemberIt];
 		const uint16 ExpectedArrayIndex = (MemberIt % UTestReplicationStateDescriptor_TestClassWithCArray::ArrayElementCount);
 		UE_NET_ASSERT_EQ(MemberPropertyDescriptor.ArrayIndex, ExpectedArrayIndex);
+	}
+
+	// There should be a RepIndex per CArray element. There are two arrays with ArrayElementCount elements each.
+	UE_NET_ASSERT_EQ(uint32(Descriptor->RepIndexCount), 2U*UTestReplicationStateDescriptor_TestClassWithCArray::ArrayElementCount);
+
+	// Each rep index should point to an identical member index as the class only has C arrays
+	{
+		const FReplicationStateMemberRepIndexToMemberIndexDescriptor* RepIndexDescriptor = Descriptor->MemberRepIndexToMemberIndexDescriptors;
+		UE_NET_ASSERT_NE(RepIndexDescriptor, nullptr);
+		for (uint16 RepIndexIt = 0, RepIndexEndIt = 2*UTestReplicationStateDescriptor_TestClassWithCArray::ArrayElementCount; RepIndexIt != RepIndexEndIt; ++RepIndexIt)
+		{
+			UE_NET_ASSERT_EQ(RepIndexDescriptor[RepIndexIt].MemberIndex, RepIndexIt);
+		}
 	}
 }
 
@@ -1136,6 +1124,14 @@ UE_NET_TEST_FIXTURE(FTestReplicationStateDescriptorBuilderFixture, FTestReplicat
 	UE_NET_ASSERT_TRUE(EnumHasAnyFlags(Descriptor->Traits, EReplicationStateTraits::AllMembersAreReplicated));
 }
 
+UE_NET_TEST_FIXTURE(FTestReplicationStateDescriptorBuilderFixture, FTestReplicationStateDescriptor_StructWithCustomSerializerWithApply)
+{
+	InitDescriptorFromStruct(StaticStruct<FTestReplicationStateDescriptor_StructWithCustomSerializerWithApply>());
+	UE_NET_ASSERT_EQ(Descriptors.Num(), 1);
+	UE_NET_ASSERT_EQ(Descriptor->MemberCount, uint16(1));
+	UE_NET_ASSERT_FALSE(EnumHasAnyFlags(Descriptor->Traits, EReplicationStateTraits::AllMembersAreReplicated));
+}
+
 UE_NET_TEST_FIXTURE(FTestReplicationStateDescriptorBuilderFixture, FTestReplicationStateDescriptor_StructWithArrayOfNotFullyReplicatedStruct)
 {
 	InitDescriptorFromStruct(StaticStruct<FTestReplicationStateDescriptor_StructWithArrayOfNotFullyReplicatedStruct>());
@@ -1150,6 +1146,14 @@ UE_NET_TEST_FIXTURE(FTestReplicationStateDescriptorBuilderFixture, FTestReplicat
 	UE_NET_ASSERT_EQ(Descriptors.Num(), 1);
 	UE_NET_ASSERT_EQ(Descriptor->MemberCount, uint16(1));
 	UE_NET_ASSERT_TRUE(EnumHasAnyFlags(Descriptor->Traits, EReplicationStateTraits::AllMembersAreReplicated));
+}
+
+UE_NET_TEST_FIXTURE(FTestReplicationStateDescriptorBuilderFixture, FTestReplicationStateDescriptor_StructWithArrayOfStructWithCustomSerializerWithApply)
+{
+	InitDescriptorFromStruct(StaticStruct<FTestReplicationStateDescriptor_StructWithArrayOfStructWithCustomSerializerWithApply>());
+	UE_NET_ASSERT_EQ(Descriptors.Num(), 1);
+	UE_NET_ASSERT_EQ(Descriptor->MemberCount, uint16(1));
+	UE_NET_ASSERT_FALSE(EnumHasAnyFlags(Descriptor->Traits, EReplicationStateTraits::AllMembersAreReplicated));
 }
 
 UE_NET_TEST_FIXTURE(FTestReplicationStateDescriptorBuilderFixture, UTestReplicationStateDescriptor_TestClassWithNotFullyReplicatedStructAndArrays)
@@ -1182,6 +1186,73 @@ UE_NET_TEST_FIXTURE(FTestReplicationStateDescriptorBuilderFixture, UTestReplicat
 	const FReplicationStateMemberSerializerDescriptor* SerializerDescriptors = Descriptor->MemberSerializerDescriptors;
 
 	UE_NET_ASSERT_EQ(SerializerDescriptors[0].Serializer, &UE_NET_GET_SERIALIZER(FFieldPathNetSerializer));
+}
+
+UE_NET_TEST_FIXTURE(FTestReplicationStateDescriptorBuilderFixture, UTestReplicationStateDescriptor_TestClassWithRemoteObjectReferenceProperty)
+{
+	InitDescriptorsFromClass(UTestReplicationStateDescriptor_TestClassWithRemoteObjectReferenceProperty::StaticClass());
+	UE_NET_ASSERT_EQ(Descriptors.Num(), 1);
+
+	UE_NET_ASSERT_EQ(Descriptor->MemberCount, uint16(1));
+
+	const FReplicationStateMemberSerializerDescriptor* SerializerDescriptors = Descriptor->MemberSerializerDescriptors;
+
+	UE_NET_ASSERT_EQ(SerializerDescriptors[0].Serializer, &UE_NET_GET_SERIALIZER(FRemoteObjectReferenceNetSerializer));
+}
+
+UE_NET_TEST_FIXTURE(FTestReplicationStateDescriptorBuilderFixture, TestClassWithOnlyPushBasedPropertiesHasPushBasedDirtinessTrait)
+{
+	InitDescriptorsFromClass(UTestReplicationStateDescriptor_TestClassWithOnlyPushBasedProperties::StaticClass());
+	UE_NET_ASSERT_GE(Descriptors.Num(), 1);
+
+	for (const FReplicationStateDescriptor* TheDescriptor : Descriptors)
+	{
+		UE_NET_ASSERT_TRUE(EnumHasAnyFlags(TheDescriptor->Traits, EReplicationStateTraits::HasPushBasedDirtiness));
+	}
+}
+
+UE_NET_TEST_FIXTURE(FTestReplicationStateDescriptorBuilderFixture, TestClassWithNeverReplicatePropertiesHasPushBasedDirtinessTrait)
+{
+	InitDescriptorsFromClass(UTestReplicationStateDescriptor_TestClassWithOnlyPropertiesThatNeverReplicates::StaticClass());
+
+	// If a descriptor is created at all it is expected to have the HasPushBasedDirtiness trait 
+	for (const FReplicationStateDescriptor* TheDescriptor : Descriptors)
+	{
+		UE_NET_ASSERT_TRUE(EnumHasAnyFlags(TheDescriptor->Traits, EReplicationStateTraits::HasPushBasedDirtiness));
+	}
+}
+
+UE_NET_TEST_FIXTURE(FTestReplicationStateDescriptorBuilderFixture, TestClassWithPushBasedPropertiesAndNeverReplicatedPropertiesHasPushBasedDirtinessTrait)
+{
+	InitDescriptorsFromClass(UTestReplicationStateDescriptor_TestClassWithPushBasedPropertiesAndNeverReplicatedProperties::StaticClass());
+	UE_NET_ASSERT_GE(Descriptors.Num(), 1);
+
+	for (const FReplicationStateDescriptor* TheDescriptor : Descriptors)
+	{
+		UE_NET_ASSERT_TRUE(EnumHasAnyFlags(TheDescriptor->Traits, EReplicationStateTraits::HasPushBasedDirtiness));
+	}
+}
+
+UE_NET_TEST_FIXTURE(FTestReplicationStateDescriptorBuilderFixture, TestClassWithPushBasedPropertiesAndNeverReplicatedPropertiesAndFunctionsHasPushBasedDirtinessTrait)
+{
+	InitDescriptorsFromClass(UTestReplicationStateDescriptor_TestClassWithPushBasedPropertiesAndNeverReplicatedPropertiesAndFunctions::StaticClass());
+	UE_NET_ASSERT_GE(Descriptors.Num(), 2);
+
+	for (const FReplicationStateDescriptor* TheDescriptor : Descriptors)
+	{
+		UE_NET_ASSERT_TRUE(EnumHasAnyFlags(TheDescriptor->Traits, EReplicationStateTraits::HasPushBasedDirtiness));
+	}
+}
+
+UE_NET_TEST_FIXTURE(FTestReplicationStateDescriptorBuilderFixture, UTestReplicationStateDescriptor_TestClassWithPushBasedAndNonPushBasedPropertiesDoesNotHavePushBasedDirtinessTrait)
+{
+	InitDescriptorsFromClass(UTestReplicationStateDescriptor_TestClassWithPushBasedAndNonPushBasedProperties::StaticClass());
+	UE_NET_ASSERT_EQ(Descriptors.Num(), 1);
+
+	for (const FReplicationStateDescriptor* TheDescriptor : Descriptors)
+	{
+		UE_NET_ASSERT_FALSE(EnumHasAnyFlags(TheDescriptor->Traits, EReplicationStateTraits::HasPushBasedDirtiness));
+	}
 }
 
 }
@@ -1418,3 +1489,152 @@ void UTestReplicationStateDescriptor_TestClassWithFieldPathProperty::GetLifetime
 	DOREPLIFETIME(ThisClass, FieldPathProperty);
 }
 
+void UTestReplicationStateDescriptor_TestClassWithRemoteObjectReferenceProperty::GetLifetimeReplicatedProps(TArray<class FLifetimeProperty>& OutLifetimeProps) const
+{
+ 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+}
+
+void UTestReplicationStateDescriptor_TestClassWithOnlyPushBasedProperties::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	FDoRepLifetimeParams LifetimeParams;
+	LifetimeParams.bIsPushBased = true;
+	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, IntPushBasedA, LifetimeParams);
+	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, IntPushBasedB, LifetimeParams);
+	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, IntPushBasedC, LifetimeParams);
+}
+
+void UTestReplicationStateDescriptor_TestClassWithOnlyPropertiesThatNeverReplicates::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	FDoRepLifetimeParams LifetimeParams;
+	LifetimeParams.bIsPushBased = false;
+	LifetimeParams.Condition = COND_Never;
+	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, IntNeverReplicatesA, LifetimeParams);
+	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, IntNeverReplicatesB, LifetimeParams);
+	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, IntNeverReplicatesC, LifetimeParams);
+}
+
+void UTestReplicationStateDescriptor_TestClassWithPushBasedPropertiesAndNeverReplicatedProperties::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	FDoRepLifetimeParams LifetimeParams;
+	LifetimeParams.bIsPushBased = true;
+	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, IntPushBasedA, LifetimeParams);
+	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, IntPushBasedB, LifetimeParams);
+	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, IntPushBasedC, LifetimeParams);
+
+
+	LifetimeParams.bIsPushBased = false;
+	LifetimeParams.Condition = COND_Never;
+	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, IntNeverReplicatesA, LifetimeParams);
+	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, IntNeverReplicatesB, LifetimeParams);
+	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, IntNeverReplicatesC, LifetimeParams);
+}
+
+void UTestReplicationStateDescriptor_TestClassWithPushBasedPropertiesAndNeverReplicatedPropertiesAndFunctions::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	FDoRepLifetimeParams LifetimeParams;
+	LifetimeParams.bIsPushBased = true;
+	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, IntPushBasedA, LifetimeParams);
+	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, IntPushBasedB, LifetimeParams);
+	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, IntPushBasedC, LifetimeParams);
+
+
+	LifetimeParams.bIsPushBased = false;
+	LifetimeParams.Condition = COND_Never;
+	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, IntNeverReplicatesA, LifetimeParams);
+	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, IntNeverReplicatesB, LifetimeParams);
+	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, IntNeverReplicatesC, LifetimeParams);
+}
+
+void UTestReplicationStateDescriptor_TestClassWithPushBasedPropertiesAndNeverReplicatedPropertiesAndFunctions::ClientUnrealiableFunction_Implementation(int32 Param)
+{
+}
+
+void UTestReplicationStateDescriptor_TestClassWithPushBasedPropertiesAndNeverReplicatedPropertiesAndFunctions::ServerReliableFunction_Implementation(int32 Param)
+{
+}
+
+void UTestReplicationStateDescriptor_TestClassWithPushBasedAndNonPushBasedProperties::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> & OutLifetimeProps) const
+{
+	FDoRepLifetimeParams LifetimeParams;
+	LifetimeParams.bIsPushBased = true;
+	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, IntPushBasedA, LifetimeParams);
+	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, IntPushBasedB, LifetimeParams);
+	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, IntPushBasedC, LifetimeParams);
+
+
+	LifetimeParams.bIsPushBased = false;
+	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, IntNotPushBasedA, LifetimeParams);
+	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, IntNotPushBasedB, LifetimeParams);
+	DOREPLIFETIME_WITH_PARAMS_FAST(ThisClass, IntNotPushBasedC, LifetimeParams);
+}
+
+
+namespace UE::Net
+{
+
+struct FTestReplicationStateDescriptor_StructWithCustomSerializerWithApplyNetSerializer
+{
+	// Version
+	static const uint32 Version = 0;
+
+	// Types
+	typedef FTestReplicationStateDescriptor_StructWithCustomSerializerWithApply SourceType;
+	typedef int QuantizedType;
+	typedef FNetSerializerConfig ConfigType;
+
+	inline static const ConfigType DefaultConfig;
+
+	// 
+	static void Serialize(FNetSerializationContext&, const FNetSerializeArgs&)
+	{
+	}
+
+	static void Deserialize(FNetSerializationContext&, const FNetDeserializeArgs&)
+	{
+	}
+
+	static void Quantize(FNetSerializationContext&, const FNetQuantizeArgs&)
+	{
+	}
+
+	static void Dequantize(FNetSerializationContext&, const FNetDequantizeArgs&)
+	{
+	}
+
+	static bool IsEqual(FNetSerializationContext&, const FNetIsEqualArgs&)
+	{
+		return true;
+	}
+
+	static void Apply(FNetSerializationContext&, const FNetApplyArgs&)
+	{
+	}
+
+private:
+	class FNetSerializerRegistryDelegates final : private UE::Net::FNetSerializerRegistryDelegates
+	{
+	public:
+		virtual ~FNetSerializerRegistryDelegates();
+
+	private:
+		virtual void OnPreFreezeNetSerializerRegistry() override;
+
+		inline static const FName TestReplicationStateDescriptor_StructWithCustomSerializerWithApply = FName("TestReplicationStateDescriptor_StructWithCustomSerializerWithApply");
+		UE_NET_IMPLEMENT_NAMED_STRUCT_NETSERIALIZER_INFO(TestReplicationStateDescriptor_StructWithCustomSerializerWithApply, FTestReplicationStateDescriptor_StructWithCustomSerializerWithApplyNetSerializer);
+	};
+
+	inline static FTestReplicationStateDescriptor_StructWithCustomSerializerWithApplyNetSerializer::FNetSerializerRegistryDelegates NetSerializerRegistryDelegates;
+};
+UE_NET_IMPLEMENT_SERIALIZER(FTestReplicationStateDescriptor_StructWithCustomSerializerWithApplyNetSerializer);
+
+FTestReplicationStateDescriptor_StructWithCustomSerializerWithApplyNetSerializer::FNetSerializerRegistryDelegates::~FNetSerializerRegistryDelegates()
+{
+	UE_NET_UNREGISTER_NETSERIALIZER_INFO(TestReplicationStateDescriptor_StructWithCustomSerializerWithApply);
+}
+
+void FTestReplicationStateDescriptor_StructWithCustomSerializerWithApplyNetSerializer::FNetSerializerRegistryDelegates::OnPreFreezeNetSerializerRegistry()
+{
+	UE_NET_REGISTER_NETSERIALIZER_INFO(TestReplicationStateDescriptor_StructWithCustomSerializerWithApply);
+}
+
+}

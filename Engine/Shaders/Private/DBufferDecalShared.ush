@@ -97,7 +97,7 @@ void ConvertToMetalness(
 }
 
 // @param BufferUV - UV space in the DBuffer textures
-FSubstrateDBuffer GetDBufferData(float2 BufferUV, uint RTMaskBit, uint EyeIndex)
+FSubstrateDBuffer SubstrateGetDBufferData(float2 BufferUV, uint RTMaskBit, uint EyeIndex)
 {
 	// SUBSTRATE_TODO: Add support MOBILE_MULTI_VIEW and INSTANCED_STEREO on mobile (using EyeIndex)
 
@@ -124,9 +124,9 @@ FSubstrateDBuffer GetDBufferData(float2 BufferUV, uint RTMaskBit, uint EyeIndex)
 	return SubstrateUnpackDBuffer(DBufferA, DBufferB, DBufferC);
 }
 
-FSubstrateDBuffer GetDBufferData(float2 BufferUV, uint RTMaskBit)
+FSubstrateDBuffer SubstrateGetDBufferData(float2 BufferUV, uint RTMaskBit)
 {
-	return GetDBufferData(BufferUV, RTMaskBit, 0 /*EyeIndex*/);
+	return SubstrateGetDBufferData(BufferUV, RTMaskBit, 0 /*EyeIndex*/);
 }
 
 // Define how DBuffer is applied onto existing layers:
@@ -233,7 +233,7 @@ void ApplyDBufferData(in FSubstrateDBuffer SubstrateDBufferData, inout FSubstrat
 						BSDF.TmpMFP = BSDF.TmpMFP * SubstrateDBufferData.OneMinusCoverage_BaseColor;
 						if (SubstrateDBufferData.OneMinusCoverage_BaseColor == 0.0f)
 						{
-							BSDF_SETSSSTYPE(BSDF, SSS_TYPE_INVALID);
+							BSDF_SETSSSTYPE(BSDF, SSS_TYPE_NONE);
 						}
 					}
 				#endif
@@ -303,9 +303,11 @@ void ApplyDBufferData(in FSubstrateDBuffer SubstrateDBufferData, inout FSubstrat
 					SubstrateDecalHeader.SubstrateConvertFromDBuffer(LocalSubstrateDBufferData, SubstrateDecalData);
 
 					// Parameters blend attributes
-					const float Coverage = SubstrateDecalData.Layers[l].BSDFs[i].Coverage;
-					const float DummyNoV = 1;
-					BSDF = SubstrateVerticalLayeringParameterBlending(SubstrateDecalData.Layers[l].BSDFs[i], BSDF, BasisIndex, DummyNoV);
+					// SUBSTRATE_TODO BasisIndex is not defined... This is an experimental mode that will need revisiting when the time is right.
+					FSubstrateData SubstrateDataForBSDF;
+					SubstrateDataForBSDF.InlinedBSDF = BSDF;
+					const float DummyNoV = 1.0f;
+					BSDF = SubstrateVerticalLayeringParameterBlendingForDecal(SubstrateDecalData.Layers[l].BSDFs[i], SubstrateDataForBSDF, BasisIndex, DummyNoV, DummyNoV).InlinedBSDF; 
 				}
 				#endif // SUBSTRATE_DBUFFER_BLENDING_MODE
 				break;
@@ -355,7 +357,9 @@ void ApplyDBufferData(in FSubstrateDBuffer SubstrateDBufferData, inout FSubstrat
 	}
 }
 #endif // MATERIAL_IS_SUBSTRATE
-#else // SUBSTRATE_ENABLED
+
+#endif // SUBSTRATE_ENABLED
+
 struct FDBufferData
 {
 	// 0..1, premultiplied with ColorOpacity
@@ -432,7 +436,7 @@ FDBufferData GetDBufferData(float2 BufferUV, uint RTMaskBit, uint EyeIndex)
 	BRANCH
 	if (RTMaskBit & 0x1)
 	{
-	#if ((INSTANCED_STEREO && MOBILE_MULTI_VIEW) || MOBILE_MULTI_VIEW) && SHADING_PATH_MOBILE
+	#if MOBILE_MULTI_VIEW && SHADING_PATH_MOBILE
 		DBufferA = Texture2DArraySampleLevel(OpaqueBasePassDBufferATextureArray, OpaqueBasePassDBufferATextureSampler, float3(BufferUV.xy, EyeIndex), 0);
 	#else
 		DBufferA = Texture2DSampleLevel(OpaqueBasePassDBufferATexture, OpaqueBasePassDBufferATextureSampler, BufferUV, 0);
@@ -442,7 +446,7 @@ FDBufferData GetDBufferData(float2 BufferUV, uint RTMaskBit, uint EyeIndex)
 	BRANCH
 	if (RTMaskBit & 0x2)
 	{
-	#if ((INSTANCED_STEREO && MOBILE_MULTI_VIEW) || MOBILE_MULTI_VIEW) && SHADING_PATH_MOBILE
+	#if MOBILE_MULTI_VIEW && SHADING_PATH_MOBILE
 		DBufferB = Texture2DArraySampleLevel(OpaqueBasePassDBufferBTextureArray, OpaqueBasePassDBufferBTextureSampler, float3(BufferUV.xy, EyeIndex), 0);
 	#else
 		DBufferB = Texture2DSampleLevel(OpaqueBasePassDBufferBTexture, OpaqueBasePassDBufferBTextureSampler, BufferUV, 0);
@@ -452,7 +456,7 @@ FDBufferData GetDBufferData(float2 BufferUV, uint RTMaskBit, uint EyeIndex)
 	BRANCH
 	if (RTMaskBit & 0x4)
 	{
-	#if ((INSTANCED_STEREO && MOBILE_MULTI_VIEW) || MOBILE_MULTI_VIEW) && SHADING_PATH_MOBILE
+	#if MOBILE_MULTI_VIEW && SHADING_PATH_MOBILE
 		DBufferC = Texture2DArraySampleLevel(OpaqueBasePassDBufferCTextureArray, OpaqueBasePassDBufferCTextureSampler, float3(BufferUV.xy, EyeIndex), 0);
 	#else
 		DBufferC = Texture2DSampleLevel(OpaqueBasePassDBufferCTexture, OpaqueBasePassDBufferCTextureSampler, BufferUV, 0);
@@ -508,4 +512,3 @@ void ApplyDBufferData(
 	Specular = Specular * DBufferData.RoughnessOpacity + DBufferData.PreMulSpecular;
 #endif
 }
-#endif // SUBSTRATE_ENABLED

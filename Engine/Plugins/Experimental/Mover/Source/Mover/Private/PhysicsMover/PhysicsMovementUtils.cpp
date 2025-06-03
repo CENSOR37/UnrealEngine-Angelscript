@@ -47,6 +47,8 @@ void UPhysicsMovementUtils::FloorSweep_Internal(
 		ResponseParams.CollisionResponse.SetResponse(ECC_Destructible, ECR_Block);
 		ResponseParams.CollisionResponse.SetResponse(ECC_PhysicsBody, ECR_Block);
 
+		UpdatedPrimitive->InitSweepCollisionParams(QueryParams, ResponseParams);
+
 		TArray<FHitResult> Hits;
 
 		const float DeltaPosVertLength = DeltaPos.Dot(UpDir);
@@ -76,7 +78,7 @@ void UPhysicsMovementUtils::FloorSweep_Internal(
 
 		if (OutHit.bBlockingHit)
 		{
-			bool bWalkable = UFloorQueryUtils::IsHitSurfaceWalkable(OutHit, MaxWalkSlopeCosine);
+			bool bWalkable = UFloorQueryUtils::IsHitSurfaceWalkable(OutHit, UpDir, MaxWalkSlopeCosine);
 
 #if PHYSICSDRIVENMOTION_DEBUG_DRAW
 			if (GPhysicsDrivenMotionDebugParams.DebugDrawGroundQueries)
@@ -90,6 +92,14 @@ void UPhysicsMovementUtils::FloorSweep_Internal(
 			OutFloorResult.bWalkableFloor = bWalkable;
 			OutFloorResult.FloorDist = UpDir.Dot(Location - OutHit.ImpactPoint);
 			OutFloorResult.HitResult = OutHit;
+
+			if (UPrimitiveComponent* GroundComp = OutHit.GetComponent())
+			{
+				if (UPrimitiveComponent* RootComp = Cast<UPrimitiveComponent>(GroundComp->GetAttachmentRoot()))
+				{
+					OutFloorResult.HitResult.Component = RootComp;
+				}
+			}
 		}
 		else
 		{
@@ -101,17 +111,28 @@ void UPhysicsMovementUtils::FloorSweep_Internal(
 	}
 }
 
-const Chaos::FPBDRigidParticleHandle* UPhysicsMovementUtils::GetRigidParticleHandleFromHitResult(const FHitResult& HitResult)
+Chaos::FPBDRigidParticleHandle* UPhysicsMovementUtils::GetRigidParticleHandleFromHitResult(const FHitResult& HitResult)
 {
 	if (IPhysicsComponent* PhysicsComp = Cast<IPhysicsComponent>(HitResult.Component))
 	{
 		if (Chaos::FPhysicsObjectHandle PhysicsObject = PhysicsComp->GetPhysicsObjectById(HitResult.Item))
 		{
 			Chaos::FReadPhysicsObjectInterface_Internal Interface = Chaos::FPhysicsObjectInternalInterface::GetRead();
-			if (const Chaos::FGeometryParticleHandle* Particle = Interface.GetParticle(PhysicsObject))
-			{
-				return Particle->CastToRigidParticle();
-			}
+			return Interface.GetRigidParticle(PhysicsObject);
+		}
+	}
+
+	return nullptr;
+}
+
+Chaos::FPBDRigidParticleHandle* UPhysicsMovementUtils::GetRigidParticleHandleFromComponent(UPrimitiveComponent* PrimComp)
+{
+	if (IPhysicsComponent* PhysComp = Cast<IPhysicsComponent>(PrimComp))
+	{
+		if (Chaos::FPhysicsObject* PhysicsObject = PhysComp->GetPhysicsObjectByName(NAME_None))
+		{
+			Chaos::FReadPhysicsObjectInterface_Internal Interface = Chaos::FPhysicsObjectInternalInterface::GetRead();
+			return Interface.GetRigidParticle(PhysicsObject);
 		}
 	}
 
@@ -123,7 +144,8 @@ FVector UPhysicsMovementUtils::ComputeGroundVelocityFromHitResult(const FVector&
 	FVector GroundVelocity = FVector::ZeroVector;
 	if (const Chaos::FPBDRigidParticleHandle* Rigid = GetRigidParticleHandleFromHitResult(FloorHit))
 	{
-		FVector Offset = CharacterPosition - Rigid->GetX();
+		Chaos::FRigidTransform3 ComTransform = Rigid->GetTransformXRCom();
+		FVector Offset = CharacterPosition - ComTransform.GetLocation();
 		Offset -= Offset.ProjectOnToNormal(FloorHit.ImpactNormal);
 		GroundVelocity = Rigid->GetV() + Rigid->GetW().Cross(Offset);
 	}
@@ -135,7 +157,8 @@ FVector UPhysicsMovementUtils::ComputeIntegratedGroundVelocityFromHitResult(cons
 	FVector GroundVelocity = FVector::ZeroVector;
 	if (const Chaos::FPBDRigidParticleHandle* Rigid = GetRigidParticleHandleFromHitResult(FloorHit))
 	{
-		FVector Offset = CharacterPosition - Rigid->GetX();
+		Chaos::FRigidTransform3 ComTransform = Rigid->GetTransformXRCom();
+		FVector Offset = CharacterPosition - ComTransform.GetLocation();
 		Offset -= Offset.ProjectOnToNormal(FloorHit.ImpactNormal);
 		GroundVelocity = Rigid->GetV() + Rigid->GetW().Cross(Offset);
 

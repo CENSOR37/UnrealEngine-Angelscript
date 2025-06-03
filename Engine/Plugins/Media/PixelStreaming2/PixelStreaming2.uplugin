@@ -30,6 +30,20 @@
 			"TargetDenyList": [ ]
 		},
 		{
+			"Name": "PixelStreaming2Settings",
+			"Type": "Runtime",
+			"LoadingPhase": "PreDefault",
+			"PlatformAllowList": [ "Win64", "Linux", "Mac" ],
+			"TargetDenyList": [ ]
+		},
+		{
+			"Name": "PixelStreaming2RTC",
+			"Type": "Runtime",
+			"LoadingPhase": "PreDefault",
+			"PlatformAllowList": [ "Win64", "Linux", "Mac" ],
+			"TargetDenyList": [ ]
+		},
+		{
 			"Name": "PixelStreaming2Servers",
 			"Type": "Runtime",
 			"LoadingPhase": "PostConfigInit",

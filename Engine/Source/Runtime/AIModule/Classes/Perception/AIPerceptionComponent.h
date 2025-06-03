@@ -397,11 +397,12 @@ public:
 
 	/**
 	 * Notifies all bound delegates that the perception info has been forgotten for a given target.
-	 * The notification get broadcast when all stimuli of a given target expire. Note that this
-	 * functionality requires the the actor forgetting must be enabled via AIPerceptionSystem.bForgetStaleActors.
+	 * The notification gets broadcast when all stimuli of a given target expire or the target was explicitly forgotten.
+	 * @note The target forgetting functionality must be enabled through the AIPerceptionSystem.bForgetStaleActors flag from Project Settings.
 	 *
 	 * @param	SourceActor	Actor associated to the stimulus (can not be null)
 	 * @param	Stimulus	Updated stimulus
+	 * @see ForgetActor, ForgetAll
 	 */
 	UPROPERTY(BlueprintAssignable)
 	FActorPerceptionForgetUpdatedDelegate OnTargetPerceptionForgotten;
@@ -444,7 +445,15 @@ protected:
 	AIMODULE_API void RemoveDeadData();
 
 	/** Updates the stimulus entry in StimulusStore, if NewStimulus is more recent or stronger */
-	AIMODULE_API virtual void RefreshStimulus(FAIStimulus& StimulusStore, const FAIStimulus& NewStimulus);
+	UE_DEPRECATED(5.6, "RefreshStimulus is deprecated. Use ConditionallyStoreSuccessfulStimulus() instead.")
+	AIMODULE_API virtual void RefreshStimulus(FAIStimulus& StimulusStore, const FAIStimulus& NewStimulus) final;
+
+	/**
+	 * Updates the stimulus entry in StimulusStore, if NewStimulus is more recent or stronger
+	 * @return whether the detected change in stimulus values should be considered a "perception change"
+	 *		(and, in consequence, emit appropriate notifications) - defaults to `false`
+	 */
+	AIMODULE_API virtual bool ConditionallyStoreSuccessfulStimulus(FAIStimulus& StimulusStore, const FAIStimulus& NewStimulus);
 
 	/** @note no need to call super implementation, it's there just for some validity checking */
 	AIMODULE_API virtual void HandleExpiredStimulus(FAIStimulus& StimulusStore);

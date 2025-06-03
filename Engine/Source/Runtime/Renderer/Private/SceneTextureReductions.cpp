@@ -38,6 +38,9 @@ class FHZBBuildPS : public FGlobalShader
 	DECLARE_GLOBAL_SHADER(FHZBBuildPS);
 	SHADER_USE_PARAMETER_STRUCT(FHZBBuildPS, FGlobalShader)
 
+	class FDimUseMipIndex : SHADER_PERMUTATION_BOOL("DIM_USE_MIPINDEX");
+	using FPermutationDomain = TShaderPermutationDomain<FDimUseMipIndex>;
+
 	BEGIN_SHADER_PARAMETER_STRUCT( FParameters, )
 		SHADER_PARAMETER_STRUCT_INCLUDE(FSharedHZBParameters, Shared)
 		SHADER_PARAMETER(int32, SourceMipIndex)
@@ -157,10 +160,24 @@ void BuildHZB(
 
 	int32 MaxMipBatchSize = bUseCompute ? FHZBBuildCS::kMaxMipBatchSize : 1;
 
+
+	int32 MaxMipBatchSizeFirstPass = MaxMipBatchSize;
+
+	// Avoid overflowing MaxSimultaneousUAVs by reducing the number of levels in the first pass (the only one that writes both near/far textures at once)
+	if (bUseCompute && bReduceClosestDepth && OutFroxelViewData != nullptr && GRHIGlobals.MaxSimultaneousUAVs < 10)
+	{
+		// 6 UAVs for the ouput mip levels + 2 from the froxel builder
+		MaxMipBatchSizeFirstPass = 3;
+	}
+
 	auto ReduceMips = [&](
 		FRDGTextureSRVRef ParentTextureMip, FIntPoint SrcSize,
-		int32 StartDestMip, FVector4f DispatchThreadIdToBufferUV, FVector2D InputViewportMaxBound,
-		FIntVector4 PixelViewPortMinMax, bool bOutputClosest, bool bOutputFurthest, bool bProduceFroxelData)
+		int32 MipBatchSize,
+		int32 StartDestMip, 
+		FVector4f DispatchThreadIdToBufferUV, 
+		FVector2D InputViewportMaxBound,
+		FIntVector4 PixelViewPortMinMax, 
+		bool bOutputClosest, bool bOutputFurthest, bool bProduceFroxelData)
 	{
 
 		FSharedHZBParameters ShaderParameters;
@@ -176,7 +193,7 @@ void BuildHZB(
 
 		if (bUseCompute)
 		{
-			int32 EndDestMip = FMath::Min(StartDestMip + FHZBBuildCS::kMaxMipBatchSize, NumMips);
+			int32 EndDestMip = FMath::Min(StartDestMip + MipBatchSize, NumMips);
 
 			FHZBBuildCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FHZBBuildCS::FParameters>();
 			PassParameters->Shared = ShaderParameters;
@@ -257,11 +274,15 @@ void BuildHZB(
 
 			FHZBBuildPS::FParameters* PassParameters = GraphBuilder.AllocParameters<FHZBBuildPS::FParameters>();
 			PassParameters->Shared = ShaderParameters;
-			PassParameters->SourceMipIndex = GRHISupportsTextureViews ? 0 : StartDestMip - 1;
+			PassParameters->SourceMipIndex = GRHISupportsTextureViews ? 0 : FMath::Max(0, StartDestMip - 1);
 			PassParameters->RenderTargets[0] = FRenderTargetBinding(FurthestHZBTexture, ERenderTargetLoadAction::ENoAction, StartDestMip);
 
+			FHZBBuildPS::FPermutationDomain PermutationVector;
+			// Use fallback with sampling specific HZB mip index if RHI does not support texture views (OpenGL)
+			PermutationVector.Set<FHZBBuildPS::FDimUseMipIndex>(GRHISupportsTextureViews ? false : true);
+
 			FGlobalShaderMap* GlobalShaderMap = GetGlobalShaderMap(FeatureLevel);
-			TShaderMapRef<FHZBBuildPS> PixelShader(GlobalShaderMap);
+			TShaderMapRef<FHZBBuildPS> PixelShader(GlobalShaderMap, PermutationVector);
 
 			FPixelShaderUtils::AddFullscreenPass(
 				GraphBuilder,
@@ -293,13 +314,14 @@ void BuildHZB(
 
 		ReduceMips(
 			ParentTextureMip, SrcSize,
-			/* StartDestMip = */ 0, DispatchThreadIdToBufferUV, InputViewportMaxBound, PixelViewPortMinMax,
+			MaxMipBatchSizeFirstPass, /* StartDestMip = */ 0, 
+			DispatchThreadIdToBufferUV, InputViewportMaxBound, PixelViewPortMinMax,
 			/* bOutputClosest = */ bReduceClosestDepth, /* bOutputFurthest = */ true,
 			OutFroxelViewData != nullptr);
 	}
 
 	// Reduce the next mips
-	for (int32 StartDestMip = MaxMipBatchSize; StartDestMip < NumMips; StartDestMip += MaxMipBatchSize)
+	for (int32 StartDestMip = MaxMipBatchSizeFirstPass; StartDestMip < NumMips; StartDestMip += MaxMipBatchSize)
 	{
 		FIntPoint SrcSize = FIntPoint::DivideAndRoundUp(HZBSize, 1 << int32(StartDestMip - 1));
 
@@ -315,7 +337,8 @@ void BuildHZB(
 		{
 			FRDGTextureSRVRef ParentTextureMip = GraphBuilder.CreateSRV(GRHISupportsTextureViews ? FRDGTextureSRVDesc::CreateForMipLevel(FurthestHZBTexture, StartDestMip - 1) : FRDGTextureSRVDesc::Create(FurthestHZBTexture));
 			ReduceMips(ParentTextureMip, SrcSize,
-				StartDestMip, DispatchThreadIdToBufferUV, InputViewportMaxBound, PixelViewPortMinMax,
+				MaxMipBatchSize, StartDestMip, 
+				DispatchThreadIdToBufferUV, InputViewportMaxBound, PixelViewPortMinMax,
 				/* bOutputClosest = */ false, /* bOutputFurthest = */ true, false);
 		}
 
@@ -324,7 +347,8 @@ void BuildHZB(
 			check(ClosestHZBTexture)
 			FRDGTextureSRVRef ParentTextureMip = GraphBuilder.CreateSRV(GRHISupportsTextureViews ? FRDGTextureSRVDesc::CreateForMipLevel(ClosestHZBTexture, StartDestMip - 1) : FRDGTextureSRVDesc::Create(ClosestHZBTexture));
 			ReduceMips(ParentTextureMip, SrcSize,
-				StartDestMip, DispatchThreadIdToBufferUV, InputViewportMaxBound, PixelViewPortMinMax,
+				MaxMipBatchSize, StartDestMip, 
+				DispatchThreadIdToBufferUV, InputViewportMaxBound, PixelViewPortMinMax,
 				/* bOutputClosest = */ true, /* bOutputFurthest = */ false, false);
 		}
 	}

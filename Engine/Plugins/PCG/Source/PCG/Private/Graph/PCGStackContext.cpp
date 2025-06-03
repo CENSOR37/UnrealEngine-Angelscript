@@ -68,42 +68,45 @@ bool FPCGStack::CreateStackFramePath(FString& OutString, const UPCGNode* InNode,
 		}
 	};
 
-	for (const FPCGStackFrame& Frame : StackFrames)
+	if (StackFrames.Num() > 0)
 	{
-		if (Frame.Object.IsValid())
+		FGCScopeGuard Guard;
+		for (const FPCGStackFrame& Frame : StackFrames)
 		{
-			AddPathSeparator();
-			const UObject* Object = Frame.Object.Get();
+			if (const UObject* Object = Frame.GetObject_NoGuard())
+			{
+				AddPathSeparator();
 
-			if (!Object)
-			{
-				// If any object does not resolve, cannot build the string
-				return false;
-			}
+				if (!Object)
+				{
+					// If any object does not resolve, cannot build the string
+					return false;
+				}
 
-			if (Object->IsA<UPCGComponent>())
-			{
-				StringBuilder << TEXT("COMPONENT:") << Object->GetFullName();
+				if (Object->IsA<UPCGComponent>())
+				{
+					StringBuilder << TEXT("COMPONENT:") << Object->GetFullName();
+				}
+				else if (Object->IsA<UPCGGraph>())
+				{
+					StringBuilder << TEXT("GRAPH:") << Object->GetFullName();
+				}
+				else if (Object->IsA<UPCGNode>())
+				{
+					StringBuilder << TEXT("NODE:") << Object->GetFName();
+				}
+				else
+				{
+					// Unrecognized type, should not happen
+					ensure(false);
+					StringBuilder << TEXT("UNRECOGNIZED:") << Object->GetFullName();
+				}
 			}
-			else if (Object->IsA<UPCGGraph>())
+			else if (Frame.LoopIndex != -1)
 			{
-				StringBuilder << TEXT("GRAPH:") << Object->GetFullName();
+				AddPathSeparator();
+				StringBuilder << TEXT("LOOP:") << FString::FromInt(Frame.LoopIndex);
 			}
-			else if (Object->IsA<UPCGNode>())
-			{
-				StringBuilder << TEXT("NODE:") << Object->GetFName();
-			}
-			else
-			{
-				// Unrecognized type, should not happen
-				ensure(false);
-				StringBuilder << TEXT("UNRECOGNIZED:") << Object->GetFullName();
-			}
-		}
-		else if (Frame.LoopIndex != -1)
-		{
-			AddPathSeparator();
-			StringBuilder << TEXT("LOOP:") << FString::FromInt(Frame.LoopIndex);
 		}
 	}
 
@@ -126,9 +129,16 @@ bool FPCGStack::CreateStackFramePath(FString& OutString, const UPCGNode* InNode,
 uint32 FPCGStack::GetNumGraphLevels() const
 {
 	uint32 GraphCount = 0;
-	for (const FPCGStackFrame& Frame : StackFrames)
+	if (StackFrames.Num() > 0)
 	{
-		GraphCount += (Frame.Object.IsValid() && Frame.Object->IsA<UPCGGraph>()) ? 1 : 0;
+		FGCScopeGuard Guard;
+		for (const FPCGStackFrame& Frame : StackFrames)
+		{
+			if (const UObject* FrameObject = Frame.GetObject_NoGuard<UPCGGraph>())
+			{
+				++GraphCount;
+			}
+		}
 	}
 
 	return GraphCount;
@@ -143,6 +153,12 @@ bool FPCGStack::BeginsWith(const FPCGStack& Other) const
 
 	for (int32 StackIndex = 0; StackIndex < Other.GetStackFrames().Num(); ++StackIndex)
 	{
+		// Test hash first which is a lot faster (hash is cached) than testing for equality
+		if (GetTypeHash(Other.GetStackFrames()[StackIndex]) != GetTypeHash(GetStackFrames()[StackIndex]))
+		{
+			return false;
+		}
+
 		if (Other.GetStackFrames()[StackIndex] != GetStackFrames()[StackIndex])
 		{
 			return false;
@@ -154,21 +170,25 @@ bool FPCGStack::BeginsWith(const FPCGStack& Other) const
 
 const UPCGComponent* FPCGStack::GetRootComponent() const
 {
-	return StackFrames.IsEmpty() ? nullptr : Cast<const UPCGComponent>(StackFrames[0].Object.Get());
+	return StackFrames.IsEmpty() ? nullptr : StackFrames[0].GetObject_AnyThread<UPCGComponent>();
 }
 
 const UPCGGraph* FPCGStack::GetRootGraph(int32* OutRootFrameIndex) const
 {
-	for (int StackIndex = 0; StackIndex < GetStackFrames().Num(); ++StackIndex)
+	if (GetStackFrames().Num() > 0)
 	{
-		if (const UPCGGraph* Graph = Cast<const UPCGGraph>(StackFrames[StackIndex].Object.Get()))
+		FGCScopeGuard Guard;
+		for (int StackIndex = 0; StackIndex < GetStackFrames().Num(); ++StackIndex)
 		{
-			if (OutRootFrameIndex)
+			if (const UPCGGraph* Graph = StackFrames[StackIndex].GetObject_NoGuard<UPCGGraph>())
 			{
-				*OutRootFrameIndex = StackIndex;
-			}
+				if (OutRootFrameIndex)
+				{
+					*OutRootFrameIndex = StackIndex;
+				}
 
-			return Graph;
+				return Graph;
+			}
 		}
 	}
 
@@ -177,11 +197,15 @@ const UPCGGraph* FPCGStack::GetRootGraph(int32* OutRootFrameIndex) const
 
 const UPCGGraph* FPCGStack::GetGraphForCurrentFrame() const
 {
-	for (int StackIndex = GetStackFrames().Num() - 1; StackIndex >= 0; --StackIndex)
+	if (GetStackFrames().Num() > 0)
 	{
-		if (const UPCGGraph* Graph = Cast<const UPCGGraph>(StackFrames[StackIndex].Object.Get()))
+		FGCScopeGuard Guard;
+		for (int StackIndex = GetStackFrames().Num() - 1; StackIndex >= 0; --StackIndex)
 		{
-			return Graph;
+			if (const UPCGGraph* Graph = StackFrames[StackIndex].GetObject_AnyThread<UPCGGraph>())
+			{
+				return Graph;
+			}
 		}
 	}
 
@@ -196,54 +220,53 @@ const UPCGGraph* FPCGStack::GetNearestDynamicSubgraphForCurrentFrame() const
 	{
 		if (StackFrames[StackIndex - 1].IsLoopIndexFrame())
 		{
-			return Cast<UPCGGraph>(StackFrames[StackIndex].Object.Get());
+			return StackFrames[StackIndex].GetObject_AnyThread<UPCGGraph>();
 		}
 	}
 
 	return nullptr;
 }
 
+const UPCGGraph* FPCGStack::GetNearestNonInlinedGraphForCurrentFrame() const
+{
+	const UPCGGraph* NearestDynamicSubgraph = GetNearestDynamicSubgraphForCurrentFrame();
+	return NearestDynamicSubgraph ? NearestDynamicSubgraph : GetRootGraph();
+}
+
 const UPCGNode* FPCGStack::GetCurrentFrameNode() const
 {
-	return StackFrames.IsEmpty() ? nullptr : Cast<const UPCGNode>(StackFrames.Last().Object.Get());
+	return StackFrames.IsEmpty() ? nullptr : StackFrames.Last().GetObject_AnyThread<UPCGNode>();
+}
+
+const UPCGNode* FPCGStack::GetNodeForCurrentFrame() const
+{
+	if (GetStackFrames().Num() > 0)
+	{
+		FGCScopeGuard Guard;
+		for (int StackIndex = GetStackFrames().Num() - 1; StackIndex >= 0; --StackIndex)
+		{
+			if (const UPCGNode* Node = StackFrames[StackIndex].GetObject_AnyThread<UPCGNode>())
+			{
+				return Node;
+			}
+		}
+	}
+
+	return nullptr;
 }
 
 bool FPCGStack::HasObject(const UObject* InObject) const
 {
-	return !!Algo::FindByPredicate(StackFrames, [InObject](const FPCGStackFrame& Frame)
+	if (GetStackFrames().IsEmpty())
 	{
-		return Frame.Object == InObject;
-	});
-}
-
-bool FPCGStack::ReplaceRoot(const TMap<UObject*, UObject*>& ReplacementMap)
-{
-	if (!StackFrames.IsEmpty())
-	{
-		UObject* NewStackRoot = ReplacementMap.FindRef(StackFrames[0].Object.Get());
-
-		// If the stack frame was marked as garbage, NewStackRoot will be nullptr, but we still match against the object ptr hash.
-		if (!NewStackRoot)
-		{
-			for (const TPair<UObject*, UObject*>& Pair : ReplacementMap)
-			{
-				// TODO: If we ever have a replacement where the name changed, this won't work.
-				// We might need to have a serialization pointer (soft) and an execution pointer (weak).
-				if (Pair.Key && Pair.Value && StackFrames[0].Object == Pair.Value)
-				{
-					NewStackRoot = Pair.Value;
-				}
-			}
-		}
-
-		if (NewStackRoot)
-		{
-			StackFrames[0].SetObject(NewStackRoot);
-			return true;
-		}
+		return false;
 	}
 
-	return false;
+	FGCScopeGuard Guard;
+	return !!Algo::FindByPredicate(StackFrames, [InObject](const FPCGStackFrame& Frame)
+	{
+		return Frame.GetObject_NoGuard() == InObject;
+	});
 }
 
 bool FPCGStack::operator==(const FPCGStack& Other) const
@@ -284,6 +307,25 @@ FPCGCrc FPCGStack::GetCrc() const
 	}
 
 	return FPCGCrc(Ar.GetCrc());
+}
+
+FPCGStackContext::FPCGStackContext(const FPCGStackContext& InStackContext, const FPCGStack& InCommonParentStack)
+{
+	const TArray<FPCGStackFrame>& ParentFrames = InCommonParentStack.StackFrames;
+	const int ParentStackFrameCount = ParentFrames.Num();
+
+	const TArray<FPCGStack>& InStacks = InStackContext.Stacks;
+
+	Stacks.SetNum(InStacks.Num());
+	for(int StackIndex = 0; StackIndex < Stacks.Num(); ++StackIndex)
+	{
+		FPCGStack& Stack = Stacks[StackIndex];
+		const FPCGStack& InStack = InStacks[StackIndex];
+
+		Stack.StackFrames.Reserve(InStack.StackFrames.Num() + ParentStackFrameCount);
+		Stack.StackFrames.Append(ParentFrames);
+		Stack.StackFrames.Append(InStack.StackFrames);
+	}
 }
 
 int32 FPCGStackContext::PushFrame(const UObject* InFrameObject)

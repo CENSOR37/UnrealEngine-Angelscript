@@ -11,12 +11,6 @@
 
 #define LOCTEXT_NAMESPACE "PCGDynamicMeshManagedComponent"
 
-void UPCGDynamicMeshManagedComponent::ForgetComponent()
-{
-	Super::ForgetComponent();
-	CachedRawComponentPtr = nullptr;
-}
-
 void UPCGDynamicMeshManagedComponent::MarkAsReused()
 {
 	Super::MarkAsReused();
@@ -40,27 +34,13 @@ void UPCGDynamicMeshManagedComponent::MarkAsReused()
 
 UDynamicMeshComponent* UPCGDynamicMeshManagedComponent::GetComponent() const
 {
-	if (!CachedRawComponentPtr)
-	{
-		UDynamicMeshComponent* GeneratedComponentPtr = Cast<UDynamicMeshComponent>(GeneratedComponent.Get());
-
-		// Implementation note:
-		// There is no surefire way to make sure that we can use the raw pointer UNLESS it is from the same owner
-		if (GeneratedComponentPtr && Cast<UPCGComponent>(GetOuter()) && GeneratedComponentPtr->GetOwner() == Cast<UPCGComponent>(GetOuter())->GetOwner())
-		{
-			CachedRawComponentPtr = GeneratedComponentPtr;
-		}
-
-		return GeneratedComponentPtr;
-	}
-
-	return CachedRawComponentPtr;
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGDynamicMeshManagedComponent::GetComponent);
+	return Cast<UDynamicMeshComponent>(GeneratedComponent.Get());
 }
 
 void UPCGDynamicMeshManagedComponent::SetComponent(UDynamicMeshComponent* InComponent)
 {
 	GeneratedComponent = InComponent;
-	CachedRawComponentPtr = InComponent;
 }
 
 UPCGDynamicMeshManagedComponent* PCGDynamicMeshManagedComponent::GetOrCreateDynamicMeshManagedComponent(FPCGContext* Context, const UPCGSettingsInterface* SettingsInterface, const UPCGDynamicMeshData* InMeshData, AActor* TargetActor, TOptional<EPCGEditorDirtyMode> OptionalDirtyModeOverride)
@@ -73,7 +53,7 @@ UPCGDynamicMeshManagedComponent* PCGDynamicMeshManagedComponent::GetOrCreateDyna
 		return nullptr;
 	}
 
-	UPCGComponent* SourceComponent = Context->SourceComponent.Get();
+	UPCGComponent* SourceComponent = Cast<UPCGComponent>(Context->ExecutionSource.Get());
 	if (!SourceComponent || !SettingsInterface)
 	{
 		return nullptr;
@@ -82,7 +62,7 @@ UPCGDynamicMeshManagedComponent* PCGDynamicMeshManagedComponent::GetOrCreateDyna
 	const FPCGCrc CRC = InMeshData->GetOrComputeCrc(/*bFullDataCrc=*/true);
 
 	UPCGDynamicMeshManagedComponent* ExistingResource = nullptr;
-	SourceComponent->ForEachManagedResource([&ExistingResource, &CRC](UPCGManagedResource* Resource)
+	SourceComponent->ForEachManagedResource([&ExistingResource, &CRC, TargetActor](UPCGManagedResource* Resource)
 	{
 		// If we already found a valid resource, just skip until the end.
 		if (ExistingResource)
@@ -98,7 +78,12 @@ UPCGDynamicMeshManagedComponent* PCGDynamicMeshManagedComponent::GetOrCreateDyna
 		
 		if (DynMeshResource->GetDataUID() == CRC.GetValue() && DynMeshResource->CanBeUsed())
 		{
-			ExistingResource = DynMeshResource;
+			UDynamicMeshComponent* Component = DynMeshResource->GetComponent();
+			// Make sure the component is valid and on the right target actor.
+			if (Component && Component->GetOwner() == TargetActor)
+			{
+				ExistingResource = DynMeshResource;
+			}
 		}
 	});
 
@@ -132,7 +117,10 @@ UPCGDynamicMeshManagedComponent* PCGDynamicMeshManagedComponent::GetOrCreateDyna
 		TargetActor->AddInstanceComponent(DynMeshComponent);
 
 		// Mimicking Static mesh managed resources
-		DynMeshComponent->AttachToComponent(TargetActor->GetRootComponent(), FAttachmentTransformRules(EAttachmentRule::KeepRelative, EAttachmentRule::KeepWorld, EAttachmentRule::KeepWorld, false));
+		if (!DynMeshComponent->AttachToComponent(TargetActor->GetRootComponent(), FAttachmentTransformRules(EAttachmentRule::KeepRelative, EAttachmentRule::KeepWorld, EAttachmentRule::KeepWorld, false)))
+		{
+			PCGLog::Component::LogComponentAttachmentFailedWarning(Context);
+		}
 		
 		ExistingResource->SetComponent(DynMeshComponent);
 	}

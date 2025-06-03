@@ -1,5 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+#include "AutoRTFM.h"
+#include "AutoRTFMTesting.h"
 #include "CoreMinimal.h"
 #include "Misc/EventPool.h"
 #include "Misc/LazySingleton.h"
@@ -33,6 +35,11 @@ public:
 
 CATCH_REGISTER_LISTENER(FListener)
 
+void AutoRTFM::Testing::AssertionFailure(const char* Expression, const char* File, int Line)
+{
+	FAIL(File << ":" << Line << ": " << Expression);
+}
+
 // Checks for memory leaks. Returns true if no leaks were found, otherwise all
 // leaks are printed to stderr and false is returned.
 bool CheckNoMemoryLeaks();
@@ -49,15 +56,24 @@ int RunTests(int ArgC, const char* ArgV[])
 
 	Catch::Session Session;
 
-	bool NoRetry = false;
-	bool RetryNestedToo = false;
+	bool bNoRetry = false;
+	bool bRetryNestedToo = false;
+	bool bEnableBenchmarks = false;
 
 	Session.cli(Session.cli()
-		| Catch::Clara::Opt(NoRetry)["--no-retry"]
-		| Catch::Clara::Opt(RetryNestedToo)["--retry-nested-too"]);
+		| Catch::Clara::Opt(bNoRetry)["--no-retry"]
+		| Catch::Clara::Opt(bRetryNestedToo)["--retry-nested-too"]
+		| Catch::Clara::Opt(bEnableBenchmarks)["--enable-benchmarks"]);
 
 	{
 		const int Result = Session.applyCommandLine(ArgC, ArgV);
+
+		if (!bEnableBenchmarks)
+		{
+			constexpr int FakeArgC = 2;
+			const char* const FakeArgV[FakeArgC] = { ArgV[0], "--skip-benchmarks" };
+			Session.applyCommandLine(FakeArgC, FakeArgV);
+		}
 
 		if (0 != Result)
 		{
@@ -65,11 +81,15 @@ int RunTests(int ArgC, const char* ArgV[])
 		}
 	}
 
-	if (RetryNestedToo)
+	const TCHAR* CommandLine = TEXT("-Multiprocess -LogCmds=\"LogCsvProfiler off, LogStreaming off, LogUObjectGlobals off, LogPackageName off, LogAutoRTFM warning\" -AsyncLoadingThread");
+	GEngineLoop.PreInit(CommandLine); // Note: Initializes AutoRTFM
+	GLog->SetCurrentThreadAsPrimaryThread();
+
+	if (bRetryNestedToo)
 	{
 		AutoRTFM::ForTheRuntime::SetRetryTransaction(AutoRTFM::ForTheRuntime::EAutoRTFMRetryTransactionState::RetryNestedToo);
 	}
-	else if (NoRetry)
+	else if (bNoRetry)
 	{
 		AutoRTFM::ForTheRuntime::SetRetryTransaction(AutoRTFM::ForTheRuntime::EAutoRTFMRetryTransactionState::NoRetry);
 	}
@@ -79,15 +99,20 @@ int RunTests(int ArgC, const char* ArgV[])
 		AutoRTFM::ForTheRuntime::SetRetryTransaction(AutoRTFM::ForTheRuntime::EAutoRTFMRetryTransactionState::RetryNonNested);
 	}
 
-	const TCHAR* CommandLine = TEXT("-Multiprocess");
-	GEngineLoop.PreInit(CommandLine);
-	FModuleManager::Get().StartProcessingNewlyLoadedObjects();
-
 	// Enable AutoRTFM.
-	AutoRTFM::ForTheRuntime::SetAutoRTFMRuntime(AutoRTFM::ForTheRuntime::EAutoRTFMEnabledState::AutoRTFM_Enabled);
+	AutoRTFM::ForTheRuntime::SetAutoRTFMRuntime(AutoRTFM::ForTheRuntime::EAutoRTFMEnabledState::AutoRTFM_EnabledByDefault);
 
-	// We don't want to trigger ensure's on abort because we are going to test that.
-	AutoRTFM::ForTheRuntime::SetEnsureOnAbortByLanguage(false);
+	// By default, crash on an internal abort to keep testing honest.
+	AutoRTFM::ForTheRuntime::SetInternalAbortAction(AutoRTFM::ForTheRuntime::EAutoRTFMInternalAbortActionState::Crash);
+
+	// Unexpected memory validation errors should be full assertions, without validation throttling.
+	AutoRTFM::ForTheRuntime::SetMemoryValidationLevel(AutoRTFM::EMemoryValidationLevel::Error);
+	AutoRTFM::ForTheRuntime::SetMemoryValidationThrottlingEnabled(false);
+
+	// Don't print memory validation stats.
+	AutoRTFM::ForTheRuntime::SetMemoryValidationStatisticsEnabled(false);
+
+	FModuleManager::Get().StartProcessingNewlyLoadedObjects();
 
 	int Result = Session.run();
 

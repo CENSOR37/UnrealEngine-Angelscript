@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "Misc/TransactionallySafeRWLock.h"
 #include "NiagaraDataInterfaceRW.h"
 #include "NiagaraCommon.h"
 #include "NiagaraShared.h"
@@ -24,6 +25,7 @@ struct FNDIArraySimCacheDataFrame;
 	void SetVariantArrayData(TConstArrayView<TFromArrayType> InArrayData); \
 	template<typename TFromArrayType> \
 	void SetVariantArrayValue(int Index, const TFromArrayType& Value, bool bSizeToFit); \
+	const TArray<TYPENAME>& GetArrayReference() const { return MEMBERNAME; } \
 	TArray<TYPENAME>& GetArrayReference() { return MEMBERNAME; }
 
 #if WITH_EDITORONLY_DATA
@@ -38,6 +40,7 @@ struct FNDIArraySimCacheDataFrame;
 		void SetVariantArrayData(TConstArrayView<TFromArrayType> InArrayData); \
 		template<typename TFromArrayType> \
 		void SetVariantArrayValue(int Index, const TFromArrayType& Value, bool bSizeToFit); \
+		const TArray<TYPENAME>& GetArrayReference() const { return Internal##MEMBERNAME; } \
 		TArray<TYPENAME>& GetArrayReference() { return Internal##MEMBERNAME; }
 #else
 	#define NDIARRAY_GENERATE_BODY_LWC(CLASSNAME, TYPENAME, MEMBERNAME) NDIARRAY_GENERATE_BODY(CLASSNAME, TYPENAME, Internal##MEMBERNAME)
@@ -120,16 +123,20 @@ public:
 	//UNiagaraDataInterface Interface
 
 	//~ INiagaraSimCacheCustomStorageInterface interface BEGIN
-	virtual UObject* SimCacheBeginWrite(UObject* SimCache, FNiagaraSystemInstance* NiagaraSystemInstance, const void* OptionalPerInstanceData, FNiagaraSimCacheFeedbackContext& FeedbackContext) const override;
-	virtual bool SimCacheWriteFrame(UObject* StorageObject, int FrameIndex, FNiagaraSystemInstance* SystemInstance, const void* OptionalPerInstanceData, FNiagaraSimCacheFeedbackContext& FeedbackContext) const override;
+	NIAGARA_API virtual UObject* SimCacheBeginWrite(UObject* SimCache, FNiagaraSystemInstance* NiagaraSystemInstance, const void* OptionalPerInstanceData, FNiagaraSimCacheFeedbackContext& FeedbackContext) const override;
+	NIAGARA_API virtual bool SimCacheWriteFrame(UObject* StorageObject, int FrameIndex, FNiagaraSystemInstance* SystemInstance, const void* OptionalPerInstanceData, FNiagaraSimCacheFeedbackContext& FeedbackContext) const override;
 	//virtual bool SimCacheEndWrite(UObject* StorageObject) const override;
-	virtual bool SimCacheReadFrame(UObject* StorageObject, int FrameA, int FrameB, float Interp, FNiagaraSystemInstance* SystemInstance, void* OptionalPerInstanceData) override;
-	virtual bool SimCacheCompareFrame(const UObject* LhsStorageObject, const UObject* RhsStorageObject, int FrameIndex, TOptional<float> Tolerance, FString& OutErrors) const override;
+	NIAGARA_API virtual bool SimCacheReadFrame(const FNiagaraSimCacheDataInterfaceReadContext& ReadContext) override;
+	NIAGARA_API virtual bool SimCacheCompareFrame(const UObject* LhsStorageObject, const UObject* RhsStorageObject, int FrameIndex, TOptional<float> Tolerance, FString& OutErrors) const override;
 	//~ INiagaraSimCacheCustomStorageInterface interface END
 	NIAGARA_API FString SimCacheVisualizerRead(const UNDIArraySimCacheData* CacheData, const FNDIArraySimCacheDataFrame& FrameData, int Element) const;
 
+#if WITH_EDITOR
+	NIAGARA_API void CreateAndSetVariant(UNiagaraComponent* NiagaraComponent, FName OverrideName, TFunction<void(UNiagaraDataInterfaceArray*)> SetDataDelegate);
+#endif
+
 	/** ReadWrite lock to ensure safe access to the underlying array. */
-	FRWLock ArrayRWGuard;
+	FTransactionallySafeRWLock ArrayRWGuard;
 
 	/** How to do we want to synchronize modifications to the array data. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, AdvancedDisplay, Category="Array")
@@ -173,5 +180,8 @@ public:
 	TArray<uint8> BufferData;
 
 	// Internal use only
-	int32 FindOrAddData(TConstArrayView<uint8> ArrayData);
+	NIAGARA_API int32 FindOrAddData(TConstArrayView<uint8> ArrayData);
+
+protected:
+	UE::FMutex FindOrAddGuard;
 };

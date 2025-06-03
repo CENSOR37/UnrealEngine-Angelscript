@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include "Logging/LogMacros.h"
+
 #include "Net/Core/NetBitArray.h"
 #include "Net/Core/DirtyNetObjectTracker/GlobalDirtyNetObjectTracker.h"
 
@@ -15,6 +17,17 @@ namespace UE::Net::Private
 	
 	typedef uint32 FInternalNetRefIndex;
 }
+
+#ifndef UE_NET_DIRTYOBJECTTRACKER_LOG_COMPILE_VERBOSITY
+// Don't compile verbose logs in Shipping builds	
+#if UE_BUILD_SHIPPING
+#	define UE_NET_DIRTYOBJECTTRACKER_LOG_COMPILE_VERBOSITY Log
+#else
+#	define UE_NET_DIRTYOBJECTTRACKER_LOG_COMPILE_VERBOSITY All
+#endif
+#endif
+
+IRISCORE_API DECLARE_LOG_CATEGORY_EXTERN(LogIrisDirtyTracker, Log, UE_NET_DIRTYOBJECTTRACKER_LOG_COMPILE_VERBOSITY);
 
 namespace UE::Net::Private
 {
@@ -84,7 +97,17 @@ private:
 
 	void MarkNetObjectDirty(FInternalNetRefIndex NetObjectIndex);
 	void ForceNetUpdate(FInternalNetRefIndex NetObjectIndex);
-	void GrabAndApplyGlobalDirtyObjectList();
+	void ApplyGlobalDirtyObjectList();
+
+	/**
+	 * Applies the dirty state from the global dirty object tracker.
+	 * Then if this is the only poller of global dirty state, resets the global dirty state.
+	 * If there are multiple pollers of global dirty state (multiple replication systems),
+	 * the global state can't be reset until all pollers have gathered it. So we set the
+	 * bShouldResetPolledGlobalDirtyTracker flag which will attempt another reset in ReconcilePolledList,
+	 * which is called in PostSendUpdate after other pollers have had a chance to gather.
+	 */
+	void ApplyAndTryResetGlobalDirtyObjectList();
 
 	/** Can only be accessed via FDirtyObjectsAccessor */
 	FNetBitArrayView GetDirtyNetObjectsThisFrame();
@@ -111,7 +134,7 @@ private:
 	bool bShouldResetPolledGlobalDirtyTracker = false;
 
 #if UE_NET_THREAD_SAFETY_CHECK
-	std::atomic_bool bIsExternalAccessAllowed = false;
+	bool bIsExternalAccessAllowed = false;
 #endif
 
 #if UE_NET_IRIS_CSV_STATS

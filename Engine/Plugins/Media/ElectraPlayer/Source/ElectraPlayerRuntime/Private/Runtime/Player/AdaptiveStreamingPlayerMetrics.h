@@ -4,6 +4,7 @@
 
 #include "PlayerCore.h"
 #include "StreamTypes.h"
+#include "MediaURLType.h"
 #include "InfoLog.h"
 #include "Player/AdaptiveStreamingPlayerABR_State.h"
 #include "Player/Playlist.h"
@@ -19,18 +20,34 @@ namespace Metrics
 	{
 		Undefined,
 		Init,
-		Media
+		Media,
+		Sideloaded,
+		PlaylistElement
 	};
 	static const TCHAR * const GetSegmentTypeString(ESegmentType SegmentType)
 	{
 		switch(SegmentType)
 		{
 			case ESegmentType::Undefined:
+			{
 				return TEXT("Undefined");
+			}
 			case ESegmentType::Init:
+			{
 				return TEXT("Init");
+			}
 			case ESegmentType::Media:
+			{
 				return TEXT("Media");
+			}
+			case ESegmentType::Sideloaded:
+			{
+				return TEXT("Sideloaded");
+			}
+			case ESegmentType::PlaylistElement:
+			{
+				return TEXT("Playlist element");
+			}
 		}
 		return TEXT("n/a");
 	}
@@ -95,23 +112,15 @@ namespace Metrics
 
 	struct FPlaylistDownloadStats
 	{
-		FPlaylistDownloadStats()
-		{
-			ListType	   = Playlist::EListType::Master;
-			LoadType	   = Playlist::ELoadType::Initial;
-			HTTPStatusCode = 0;
-			RetryNumber    = 0;
-			bWasSuccessful = false;
-		}
-
-		FString					URL;
-		//FString				CDN;							// do not have this yet
-		FString					FailureReason;					//!< Human readable failure reason. Only for display purposes.
-		Playlist::EListType		ListType;
-		Playlist::ELoadType		LoadType;
-		int32					HTTPStatusCode;					//!< HTTP status code (0 if not connected to server yet)
-		int32					RetryNumber;
-		bool					bWasSuccessful;
+		FMediaURL				Url;
+		FString					FailureReason;						// Human readable failure reason. Only for display purposes.
+		Playlist::EListType		ListType = Playlist::EListType::Main;
+		Playlist::ELoadType		LoadType = Playlist::ELoadType::Initial;
+		int32					HTTPStatusCode = 0;					// HTTP status code (0 if not connected to server yet)
+		int32					RetryNumber = 0;
+		bool					bWasSuccessful = false;
+		bool					bDidTimeout = false;
+		bool					bWasAborted = false;
 	};
 
 	struct FSegmentDownloadStats
@@ -130,14 +139,14 @@ namespace Metrics
 		// Inputs from stream request
 		EStreamType StreamType;					//!< Type of stream
 		ESegmentType SegmentType;				//!< Type of segment (init or media)
-		FString URL;							//!< Effective URL used to download from
+		FMediaURL URL;							//!< Effective URL used to download from
 		FString Range;							//!< Range used to download
-		FString CDN;							//!< CDN
 		FString MediaAssetID;
 		FString AdaptationSetID;
 		FString RepresentationID;
 		double PresentationTime;				//!< Presentation time on media timeline
 		double Duration;						//!< Duration of segment as specified in manifest
+		int64 SteeringID;						//!< ID from the content steering handler for this request.
 		int32 Bitrate;							//!< Stream bitrate as specified in manifest
 		int32 QualityIndex;						//!< Quality index of this segment
 		int32 HighestQualityIndex;				//!< The highest quality index that could be had.
@@ -175,12 +184,12 @@ namespace Metrics
 			SegmentType = ESegmentType::Undefined;
 			URL.Empty();
 			Range.Empty();
-			CDN.Empty();
 			MediaAssetID.Empty();
 			AdaptationSetID.Empty();
 			RepresentationID.Empty();
 			PresentationTime = 0.0;
 			Duration = 0.0;
+			SteeringID = 0;
 			Bitrate = 0;
 			QualityIndex = 0;
 			HighestQualityIndex = 0;
@@ -261,9 +270,9 @@ public:
 	virtual void ReportOpenSource(const FString& URL) = 0;
 
 	/**
-	 * Called when the source's master playlist has beed loaded successfully.
+	 * Called when the source's main playlist has beed loaded successfully.
 	 */
-	virtual void ReportReceivedMasterPlaylist(const FString& EffectiveURL) = 0;
+	virtual void ReportReceivedMainPlaylist(const FString& EffectiveURL) = 0;
 
 	/**
 	 * Called when the dependent child playlists have been loaded successfully.

@@ -168,26 +168,25 @@ void VerifyAllLodSkeletalMeshModelIntegrity(USkinnedAsset* Owner)
 	for (int32 LODIndex = 0; LODIndex < SkelMeshModel->LODModels.Num(); LODIndex++)
 	{
 		FSkeletalMeshLODModel* LODModel = &(SkelMeshModel->LODModels[LODIndex]);
-		int32 SectionsVerticeNum = 0;
+		int32 SectionsVertexNum = 0;
 		int32 SectionsTriangleNum = 0;
 		for (const FSkelMeshSection& Section : LODModel->Sections)
 		{
-			SectionsVerticeNum += Section.GetNumVertices();
-			SectionsTriangleNum += Section.NumTriangles;
-			int32 LastSectionIndexBuffer = Section.BaseIndex + (Section.NumTriangles * 3);
-			if (Section.NumTriangles > 0)
+			if (Section.NumTriangles == 0)
 			{
-				//Remove 1 if we have at least one triangle
-				LastSectionIndexBuffer--;
+				continue; // don't validate index/vertex buffer for empty sections
 			}
 
+			SectionsVertexNum += Section.GetNumVertices();
+			SectionsTriangleNum += Section.NumTriangles;
+			int32 LastSectionIndexBuffer = Section.BaseIndex + (Section.NumTriangles * 3) - 1;
 			if (LODModel->IndexBuffer.IsValidIndex(LastSectionIndexBuffer))
 			{
 				uint32 FirstSectionIndexBufferValue = LODModel->IndexBuffer[Section.BaseIndex];
 				uint32 LastSectionIndexBufferValue = LODModel->IndexBuffer[LastSectionIndexBuffer];
 				if (FirstSectionIndexBufferValue < Section.BaseVertexIndex || LastSectionIndexBufferValue >= Section.BaseVertexIndex + Section.GetNumVertices())
 				{
-					UE_ASSET_LOG(LogSkeletalMesh, Error, Owner, TEXT("The source model is corrupted! Section triangle refer to a vertex not in the section. LOD %d"), LODIndex);
+					UE_ASSET_LOG(LogSkeletalMesh, Error, Owner, TEXT("The source model is corrupted! Section triangle refers to a vertex not in the section. LOD %d"), LODIndex);
 				}
 			}
 			else
@@ -196,9 +195,9 @@ void VerifyAllLodSkeletalMeshModelIntegrity(USkinnedAsset* Owner)
 			}
 		}
 
-		if (LODModel->NumVertices != SectionsVerticeNum)
+		if (LODModel->NumVertices != SectionsVertexNum)
 		{
-			UE_ASSET_LOG(LogSkeletalMesh, Error, Owner, TEXT("The source model is corrupted! Total sections vertice count is different from source model vertice count. LOD %d"), LODIndex);
+			UE_ASSET_LOG(LogSkeletalMesh, Error, Owner, TEXT("The source model is corrupted! Total sections vertex count is different from source model vertex count. LOD %d"), LODIndex);
 		}
 		if ((LODModel->IndexBuffer.Num() / 3) != SectionsTriangleNum)
 		{
@@ -313,7 +312,7 @@ void FSkeletalMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, USkin
 
 			for (int32 LODIndex = 0; LODIndex < SkelMeshModel->LODModels.Num(); LODIndex++)
 			{
-				Owner->BuildLODModel(TargetPlatform, LODIndex);
+				Owner->BuildLODModel(*this, TargetPlatform, LODIndex);
 
 				const FSkeletalMeshLODModel* LODModel = &(SkelMeshModel->LODModels[LODIndex]);
 				const FSkeletalMeshLODInfo* LODInfo = Owner->GetLODInfo(LODIndex);
@@ -348,8 +347,8 @@ void FSkeletalMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, USkin
 				}
 				FSkeletalMeshLODRenderData::FBuildSettings BuildSettings;
 				BuildSettings.BuildFlags = VertexBufferBuildFlags;
-				BuildSettings.bBuildHalfEdgeBuffers = LODInfo->bBuildHalfEdgeBuffers;
-				
+				BuildSettings.bBuildHalfEdgeBuffers = Owner->HasHalfEdgeBuffer(LODIndex); 
+
 				LODData->BuildFromLODModel(LODModel, LODInfo->VertexAttributes, BuildSettings);
 			}
 
@@ -681,6 +680,104 @@ void FSkeletalMeshRenderData::ReleaseResources()
 
 		bInitialized = false;
 	}
+}
+
+void FSkeletalMeshRenderData::InitStaticRayTracingGeometry(int32 LODIndex)
+{
+#if RHI_RAYTRACING
+	FSkeletalMeshLODRenderData& LODData = LODRenderData[LODIndex];
+
+	if (LODData.NumReferencingStaticSkeletalMeshObjects == 0)
+	{
+		FPositionVertexBuffer* PositionVertexBufferPtr = &LODData.StaticVertexBuffers.PositionVertexBuffer;
+		FRawStaticIndexBuffer16or32Interface* IndexBufferPtr = LODData.MultiSizeIndexContainer.GetIndexBuffer();
+
+		uint32 TrianglesCount = 0;
+		for (int32 SectionIndex = 0; SectionIndex < LODData.RenderSections.Num(); SectionIndex++)
+		{
+			const FSkelMeshRenderSection& Section = LODData.RenderSections[SectionIndex];
+			TrianglesCount += Section.NumTriangles;
+		}
+
+		TArray<FSkelMeshRenderSection>* RenderSections = &LODData.RenderSections;
+		ENQUEUE_RENDER_COMMAND(InitSkeletalRenderStaticRayTracingGeometry)(UE::RenderCommandPipe::SkeletalMesh,
+			[PositionVertexBufferPtr, IndexBufferPtr, TrianglesCount, RenderSections,
+			LODIndex = LODIndex,
+			SkelMeshRenderData = this,
+			&RayTracingGeometry = LODData.StaticRayTracingGeometry,
+			&SourceRayTracingGeometry = LODData.SourceRayTracingGeometry,
+			&bReferencedByStaticSkeletalMeshObjects_RenderThread = LODData.bReferencedByStaticSkeletalMeshObjects_RenderThread](FRHICommandList& RHICmdList)
+			{
+				FRayTracingGeometryInitializer Initializer;
+				static const FName DebugName("FSkeletalMeshLODRenderData_Static");
+				static int32 DebugNumber = 0;
+				Initializer.DebugName = FDebugName(DebugName, DebugNumber++);
+				Initializer.IndexBuffer = IndexBufferPtr->IndexBufferRHI;
+				Initializer.TotalPrimitiveCount = TrianglesCount;
+				Initializer.GeometryType = RTGT_Triangles;
+				Initializer.bFastBuild = false;
+
+				TArray<FRayTracingGeometrySegment> GeometrySections;
+				GeometrySections.Reserve(RenderSections->Num());
+
+				for (const FSkelMeshRenderSection& Section : *RenderSections)
+				{
+					FRayTracingGeometrySegment Segment;
+					Segment.VertexBuffer = PositionVertexBufferPtr->VertexBufferRHI;
+					Segment.VertexBufferElementType = VET_Float3;
+					Segment.VertexBufferOffset = 0;
+					Segment.VertexBufferStride = PositionVertexBufferPtr->GetStride();
+					Segment.MaxVertices = PositionVertexBufferPtr->GetNumVertices();
+					Segment.FirstPrimitive = Section.BaseIndex / 3;
+					Segment.NumPrimitives = Section.NumTriangles;
+					Segment.bEnabled = !Section.bDisabled && Section.bVisibleInRayTracing;
+					GeometrySections.Add(Segment);
+				}
+				Initializer.Segments = GeometrySections;
+
+				if (LODIndex < SkelMeshRenderData->CurrentFirstLODIdx) // According to GetMeshElementsConditionallySelectable(), non-resident LODs should just be skipped
+				{
+					Initializer.Type = ERayTracingGeometryInitializerType::StreamingDestination;
+				}
+
+				Initializer.SourceGeometry = SourceRayTracingGeometry.GetRHI();
+
+				RayTracingGeometry.GroupHandle = SkelMeshRenderData->RayTracingGeometryGroupHandle;
+				RayTracingGeometry.LODIndex = LODIndex;
+
+				RayTracingGeometry.SetInitializer(Initializer);
+				RayTracingGeometry.InitResource(RHICmdList);
+
+				bReferencedByStaticSkeletalMeshObjects_RenderThread = true;
+			}
+		);
+	}
+
+	LODData.NumReferencingStaticSkeletalMeshObjects++;
+#endif // RHI_RAYTRACING
+}
+
+void FSkeletalMeshRenderData::ReleaseStaticRayTracingGeometry(int32 LODIndex)
+{
+#if RHI_RAYTRACING
+	FSkeletalMeshLODRenderData& LODData = LODRenderData[LODIndex];
+
+	if (LODData.NumReferencingStaticSkeletalMeshObjects > 0)
+	{
+		LODData.NumReferencingStaticSkeletalMeshObjects--;
+
+		if (LODData.NumReferencingStaticSkeletalMeshObjects == 0)
+		{
+			ENQUEUE_RENDER_COMMAND(ResetStaticRayTracingGeometryFlag)(UE::RenderCommandPipe::SkeletalMesh,
+				[&bReferencedByStaticSkeletalMeshObjects_RenderThread = LODData.bReferencedByStaticSkeletalMeshObjects_RenderThread]
+				{
+					bReferencedByStaticSkeletalMeshObjects_RenderThread = false;
+				});
+
+			BeginReleaseResource(&LODData.StaticRayTracingGeometry, &UE::RenderCommandPipe::SkeletalMesh);
+		}
+	}
+#endif // RHI_RAYTRACING
 }
 
 uint32 FSkeletalMeshRenderData::GetNumBoneInfluences(int32 MinLODIndex) const

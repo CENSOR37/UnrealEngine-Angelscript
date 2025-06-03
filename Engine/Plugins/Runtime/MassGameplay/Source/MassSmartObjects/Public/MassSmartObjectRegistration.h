@@ -11,14 +11,14 @@ class USmartObjectDefinition;
 
 /** Mass Tag applied on entities with FFSmartObjectRegistrationFragment that need to create smart objects */
 USTRUCT()
-struct MASSSMARTOBJECTS_API FMassInActiveSmartObjectsRangeTag : public FMassTag
+struct FMassInActiveSmartObjectsRangeTag : public FMassTag
 {
 	GENERATED_BODY()
 };
 
 /** Mass Fragment storing the handle associated to the created smart object */
 USTRUCT()
-struct MASSSMARTOBJECTS_API FSmartObjectRegistrationFragment : public FMassFragment
+struct FSmartObjectRegistrationFragment : public FMassFragment
 {
 	GENERATED_BODY()
 
@@ -43,7 +43,7 @@ public:
 	UMassSmartObjectInitializerBase();
 
 protected:
-	virtual void ConfigureQueries() override;
+	virtual void ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) override;
 	virtual void Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context) override;
 
 	FMassEntityQuery EntityQuery;
@@ -64,7 +64,7 @@ public:
 	UMassSmartObjectDeinitializerBase();
 
 protected:
-	virtual void ConfigureQueries() override;
+	virtual void ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) override;
 	virtual void Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context) override;
 
 	FMassEntityQuery EntityQuery;
@@ -134,8 +134,8 @@ public:
 	UMassActiveSmartObjectSignalProcessor();
 
 protected:
-	virtual void ConfigureQueries() override;
-	virtual void Initialize(UObject& Owner) override;
+	virtual void ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) override;
+	virtual void InitializeInternal(UObject& Owner, const TSharedRef<FMassEntityManager>& EntityManager) override;
 	virtual void SignalEntities(FMassEntityManager& EntityManager, FMassExecutionContext& Context, FMassSignalNameLookup& /*Unused*/) override;
 
 private:

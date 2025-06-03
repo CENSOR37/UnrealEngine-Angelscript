@@ -6,7 +6,6 @@
 namespace UE::CADKernel
 {
 class FModelMesh;
-class FPoint;
 class FTopologicalEntity;
 class FTopologicalFace;
 
@@ -58,7 +57,7 @@ public:
 
 	void InverseOrientation();
 
-	void GetNodeIdToCoordinates(TMap<int32, const FPoint*>& NodeIdToCoordinates) const;
+	void GetNodeIdToCoordinates(TMap<int32, const FVector*>& NodeIdToCoordinates) const;
 
 };
 }

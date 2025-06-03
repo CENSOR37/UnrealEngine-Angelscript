@@ -21,9 +21,11 @@ namespace UE::Editor::DataStorage::Private
 	static const UStruct* GetTypeInfo(const TWeakObjectPtr<const UScriptStruct>& TypeInfo) { return TypeInfo.Get(); }
 	static const UStruct* GetTypeInfo(const TObjectPtr<const UClass>& TypeInfo) { return TypeInfo; }
 	static const UStruct* GetTypeInfo(const TObjectPtr<const UScriptStruct>& TypeInfo) { return TypeInfo; }
+	static const UStruct* GetTypeInfo(const UClass* TypeInfo) { return TypeInfo; }
+	static const UStruct* GetTypeInfo(const UScriptStruct* TypeInfo) { return TypeInfo; }
 
 	template<typename TypeInfoType>
-	void PrintObjectTypeInformation(IEditorDataStorageProvider* DataStorage, FString Message, FOutputDevice& Output)
+	void PrintObjectTypeInformation(ICoreProvider* DataStorage, FString Message, FOutputDevice& Output)
 	{
 		using namespace UE::Editor::DataStorage::Queries;
 
@@ -65,7 +67,7 @@ namespace UE::Editor::DataStorage::Private
 	{
 		using namespace UE::Editor::DataStorage::Queries;
 
-		if (IEditorDataStorageProvider* DataStorage = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName))
+		if (ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName))
 		{
 			static QueryHandle LabelQuery = [DataStorage]
 			{
@@ -136,7 +138,7 @@ FAutoConsoleCommandWithOutputDevice PrintObjectTypeInformationConsoleCommand(
 
 			TRACE_CPUPROFILER_EVENT_SCOPE(TEDS.Debug.PrintObjectTypeInfo);
 
-			if (IEditorDataStorageProvider* DataStorage = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName))
+			if (ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName))
 			{
 				FString Message;
 				Output.Log(TEXT("The Typed Elements Data Storage has the types:"));
@@ -189,17 +191,17 @@ FAutoConsoleCommandWithOutputDevice ListExtensionsConsoleCommand(
 				Message += TEXT('\n');
 			};
 
-			if (const IEditorDataStorageProvider* DataStorage = GetDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName))
+			if (const ICoreProvider* DataStorage = GetDataStorageFeature<ICoreProvider>(StorageFeatureName))
 			{
 				Message = TEXT("Data Storage Extensions: \n");
 				DataStorage->ListExtensions(RecordExtensions);
 			}
-			if (const IEditorDataStorageCompatibilityProvider* DataStorageCompat = GetDataStorageFeature<IEditorDataStorageCompatibilityProvider>(CompatibilityFeatureName))
+			if (const ICompatibilityProvider* DataStorageCompat = GetDataStorageFeature<ICompatibilityProvider>(CompatibilityFeatureName))
 			{
 				Message += TEXT("Data Storage Compatibility Extensions: \n");
 				DataStorageCompat->ListExtensions(RecordExtensions);
 			}
-			if (const IEditorDataStorageUiProvider* DataStorageUi = GetDataStorageFeature<IEditorDataStorageUiProvider>(UiFeatureName))
+			if (const IUiProvider* DataStorageUi = GetDataStorageFeature<IUiProvider>(UiFeatureName))
 			{
 				Message += TEXT("Data Storage UI Extensions: \n");
 				DataStorageUi->ListExtensions(RecordExtensions);
@@ -217,7 +219,7 @@ static FAutoConsoleCommand CVarCreateRow(
 	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
 	{
 		using namespace UE::Editor::DataStorage;
-		IEditorDataStorageProvider* DataStorage = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName);
+		ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
 		static TableHandle Table = DataStorage->RegisterTable<FTestColumnA>(FName(TEXT("Debug.CreateRow Table")));
 
 		const RowHandle RowHandle = DataStorage->AddRow(Table);
@@ -231,7 +233,7 @@ static FAutoConsoleCommand CVarAddDynamicColumnTag(
 	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
 	{
 		using namespace UE::Editor::DataStorage;
-		IEditorDataStorageProvider* DataStorage = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName);
+		ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
 		
 		if (Args.Num() != 2)
 		{
@@ -254,7 +256,7 @@ static FAutoConsoleCommand CVarAddDynamicColumn(
 	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
 	{
 		using namespace UE::Editor::DataStorage;
-		IEditorDataStorageProvider* DataStorage = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName);
+		ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
 		
 		if (Args.Num() != 2)
 		{
@@ -286,7 +288,7 @@ static FAutoConsoleCommand CVarRemoveDynamicColumn(
 	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
 	{
 		using namespace UE::Editor::DataStorage;
-		IEditorDataStorageProvider* DataStorage = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName);
+		ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
 		
 		if (Args.Num() != 2)
 		{
@@ -309,7 +311,7 @@ static FAutoConsoleCommand CVarAddToDynamicColumn(
 	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
 	{
 		using namespace UE::Editor::DataStorage;
-		IEditorDataStorageProvider* DataStorage = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName);
+		ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
 		
 		if (Args.Num() < 3 || Args.Num() > 4)
 		{
@@ -320,7 +322,7 @@ static FAutoConsoleCommand CVarAddToDynamicColumn(
 		const uint64 RowAsU64 = FCString::Strtoui64(*Args[0], nullptr, 10);
 		const RowHandle Row = RowAsU64;
 		const FName TagId = FName(*Args[1]);
-		const uint64 Value = FCString::Strtoui64(*Args[2], nullptr, 10);
+		const int32 Value = FCString::Strtoi(*Args[2], nullptr, 10);
 		const uint64 MethodId = Args.Num() >= 4 ? FCString::Strtoui64(*Args[3], nullptr, 10) : 0;
 
 		// Two methods
@@ -362,7 +364,7 @@ static FAutoConsoleCommand CVarPrintDynamicColumn(
 	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
 	{
 		using namespace UE::Editor::DataStorage;
-		IEditorDataStorageProvider* DataStorage = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName);
+		ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
 		
 		if (Args.Num() != 2)
 		{
@@ -418,7 +420,7 @@ static FAutoConsoleCommand CVarPrintDynamicColumnWithQuery(
 			return;
 		}
 		
-		IEditorDataStorageProvider* DataStorage = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName);
+		ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
 		
 		const FName Identifier(*Args[0]);
 
@@ -478,7 +480,7 @@ static FAutoConsoleCommand CVarCountDynamicTagWithQuery(
 			return;
 		}
 				
-		IEditorDataStorageProvider* DataStorage = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName);
+		ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
 				
 		const FName Identifier(*Args[0]);
 
@@ -502,30 +504,36 @@ static FAutoConsoleCommand CVarCountDynamicTagWithQuery(
 	}),
 	ECVF_Default);
 
+
+static TArray<UE::Editor::DataStorage::QueryHandle> DynamicColumnQueries;
 /**
  * Registers an activatable query which will run against rows that have the FTestDynamicTag::<Identifier> column
  */
 static FAutoConsoleCommand CVarRegisterListDynamicColumnQuery(
 	TEXT("TEDS.Debug.DynamicColumn.RegisterListDynamicColumnQuery"),
-	TEXT("Argument: Identifier ActivationGroup\n"),
+	TEXT("Argument: ActivationGroup [Identifier]\n"),
 	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
 	{
 		using namespace UE::Editor::DataStorage::Queries;
 				
 		// Print column using query
-		if (Args.Num() != 2)
+		if (Args.Num() < 1 || Args.Num() > 2)
 		{
-			UE_LOG(LogEditorDataStorage, Error, TEXT("Invalid number of arguments. Identifier ActivationGroup"));
+			UE_LOG(LogEditorDataStorage, Error, TEXT("Invalid number of arguments. ActivationGroup [Identifer]"));
 			return;
 		}
 				
-		IEditorDataStorageProvider* DataStorage = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName);
-				
-		const FName Identifier(*Args[0]);
-		const FName ActivationGroup(*Args[1]);
+		ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
+		
+		const FName ActivationGroup(*Args[0]);
+		FName Identifier;
+		if (Args.Num() == 2)
+		{
+			Identifier = *Args[1];
+		}
 
 		// Lists the rows processed that have 
-		DataStorage->RegisterQuery(
+		QueryHandle Handle = DataStorage->RegisterQuery(
 			Select(
 				TEXT("ProcessDynamicTagColumns"),
 				FProcessor(EQueryTickPhase::FrameEnd, DataStorage->GetQueryTickGroupName(EQueryTickGroups::Default))
@@ -535,14 +543,35 @@ static FAutoConsoleCommand CVarRegisterListDynamicColumnQuery(
 					auto RowView = MakeConstArrayView(Rows, Context.GetRowCount());
 					for (RowHandle Row : RowView)
 					{
-						UE_LOG(LogEditorDataStorage, Warning, TEXT("- '%llu'\n"), Row);
+						UE_LOG(LogEditorDataStorage, Log, TEXT("- '%llu'\n"), Row);
 					}
 				})
-			.Where()
-				.All<FTestDynamicTag>(Identifier)
+			.Where(TColumn<FTestDynamicTag>(Identifier))
 			.Compile());
 
-		UE_LOG(LogEditorDataStorage, Warning, TEXT("Query registered for Dynamic Column FTestDynamicTag::%s with activation group '%s'"), *Identifier.ToString(), *ActivationGroup.ToString());
+		DynamicColumnQueries.Add(Handle);
+
+		UE_LOG(LogEditorDataStorage, Log, TEXT("Query registered for Dynamic Column FTestDynamicTag::%s with activation group '%s'"), *Identifier.ToString(), *ActivationGroup.ToString());
+	}),
+	ECVF_Default);
+
+/**
+ * Registers an activatable query which will run against rows that have the FTestDynamicTag::<Identifier> column
+ */
+static FAutoConsoleCommand CVarUnRegisterListDynamicColumnQueries(
+	TEXT("TEDS.Debug.DynamicColumn.UnregisterListDynamicColumnQueries"),
+	TEXT(""),
+	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+	{
+		using namespace UE::Editor::DataStorage;
+		ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(UE::Editor::DataStorage::StorageFeatureName);
+
+		for (UE::Editor::DataStorage::QueryHandle& Handle : DynamicColumnQueries)
+		{
+			DataStorage->UnregisterQuery(Handle);
+		}
+		DynamicColumnQueries.Empty();
+		
 	}),
 	ECVF_Default);
 
@@ -559,7 +588,7 @@ static FAutoConsoleCommand CVarActivateListDynamicColumnQuery(
 		}
 
 		using namespace UE::Editor::DataStorage;
-		IEditorDataStorageProvider* DataStorage = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName);
+		ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
 		
 		const FName ActivationGroup(*Args[0]);
 
@@ -573,7 +602,7 @@ static FAutoConsoleCommand CVarAddValueTag(
 	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
 	{
 		using namespace UE::Editor::DataStorage;
-		IEditorDataStorageProvider* DataStorage = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName);
+		ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
 
 		if (Args.Num() != 3)
 		{
@@ -608,7 +637,7 @@ static FAutoConsoleCommand CVarRemoveValueTag(
 	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
 	{
 		using namespace UE::Editor::DataStorage;
-		IEditorDataStorageProvider* DataStorage = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName);
+		ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
 
 		if (Args.Num() != 2)
 		{
@@ -640,7 +669,7 @@ static FAutoConsoleCommand CVarMatchValueTag(
 	{
 		using namespace UE::Editor::DataStorage::Queries;
 		
-		IEditorDataStorageProvider* DataStorage = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName);
+		ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
 
 		if (Args.Num() < 1 || Args.Num() > 2)
 		{
@@ -694,7 +723,7 @@ static FAutoConsoleCommand CVarAddValueTagFromEnum(
 	{
 		using namespace UE::Editor::DataStorage;
 
-		IEditorDataStorageProvider* DataStorage = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName);
+		ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
 
 		if (Args.Num() < 1 || Args.Num() > 2)
 		{
@@ -732,7 +761,7 @@ static FAutoConsoleCommand CVarRemoveValueTagFromEnum(
 	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
 	{
 		using namespace UE::Editor::DataStorage;
-		IEditorDataStorageProvider* DataStorage = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName);
+		ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
 
 		if (Args.Num() != 1)
 		{
@@ -754,7 +783,7 @@ static FAutoConsoleCommand CVarMatchValueTagFromEnum(
 	{
 		using namespace UE::Editor::DataStorage::Queries;
 		
-		IEditorDataStorageProvider* DataStorage = GetMutableDataStorageFeature<IEditorDataStorageProvider>(StorageFeatureName);
+		ICoreProvider* DataStorage = GetMutableDataStorageFeature<ICoreProvider>(StorageFeatureName);
 
 		if (Args.Num() > 1)
 		{

@@ -202,6 +202,15 @@ public:
 	bool IsStopped() const;
 
 	/**
+	 * Checks whether playback is "GoTo'ing".
+	 *
+	 * @return true if playback is gotoing, false otherwise.
+	 * @see IsPaused, IsPlaying, Stop
+	 */
+	UFUNCTION(BlueprintCallable, Category="Media|BinkMediaPlayer")
+	bool IsGotoing() const;
+
+	/**
 	 * Opens the specified media URL.
 	 *
 	 * @param NewUrl The URL to open.
@@ -462,7 +471,7 @@ public:
 	bool Open(const FString& Url);
 	void Close();
 	bool IsReady() const { return bnk != NULL; }
-	void UpdateTexture(FRHICommandListImmediate &RHICmdList, FTextureRHIRef ref, void *nativePtr, int width, int height, bool isEditor, bool tonemap, int output_nits, float alpha, bool srgb_decode, bool is_hdr);
+	void UpdateTexture(const UTexture* tex, FRHICommandListImmediate &RHICmdList, FTextureRHIRef ref, void *nativePtr, int width, int height, bool isEditor, bool tonemap, int output_nits, float alpha, bool srgb_decode, bool is_hdr);
 
 	FIntPoint GetDimensions() const;
 	float GetFrameRate() const;

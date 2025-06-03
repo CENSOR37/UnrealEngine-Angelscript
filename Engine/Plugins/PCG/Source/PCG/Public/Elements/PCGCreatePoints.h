@@ -29,6 +29,9 @@ public:
 
 	//~Begin UObject interface
 	virtual void PostLoad() override;
+#if WITH_EDITOR
+	virtual void PostEditChangeChainProperty(struct FPropertyChangedChainEvent& PropertyChangedEvent) override;
+#endif // WITH_EDITOR
 	//~End UObject interface
 
 	//~Begin UPCGSettings interface
@@ -66,9 +69,15 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	bool bCullPointsOutsideVolume = false;
 };
 
+namespace PCGCreatePointsHelper
+{
+	UPCGData* GetDependenciesData(IPCGGraphExecutionSource* InExecutionSource, EPCGCoordinateSpace InCoordinateSpace, bool bInCullPointsOutsideVolume);
+}
+
 class FPCGCreatePointsElement : public IPCGElement
 {
 public:
+	virtual void GetDependenciesCrc(const FPCGGetDependenciesCrcParams& InParams, FPCGCrc& OutCrc) const override;
 	virtual bool IsCacheable(const UPCGSettings* InSettings) const override;
 	virtual bool ShouldComputeFullOutputDataCrc(FPCGContext* Context) const override { return true; }
 

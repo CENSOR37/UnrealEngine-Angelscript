@@ -80,17 +80,23 @@ class UMaterialExpressionPinBase : public UMaterialExpression
 	virtual TArrayView<FExpressionInput*> GetInputsView() override;
 	virtual FExpressionInput* GetInput(int32 InputIndex) override;
 	virtual FName GetInputName(int32 InputIndex) const override;
-	virtual uint32 GetInputType(int32 InputIndex) override;
-	virtual uint32 GetOutputType(int32 OutputIndex) override;
+	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
+	virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
 	virtual bool IsExpressionConnected(FExpressionInput* Input, int32 OutputIndex) override;
 	virtual void ConnectExpression(FExpressionInput* Input, int32 OutputIndex) override;
 
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
+#endif // WITH_EDITOR
+
+	virtual bool IsAllowedIn(const UObject* MaterialOrFunction) const override { return false; }
 	//~ End UMaterialExpression Interface
 
+#if WITH_EDITOR
 	//~ Begin UObject Interface.
 	virtual bool Modify(bool bAlwaysMarkDirty = true) override;
 	//~ End UObject Interface.
+
+	virtual bool CanUserDeleteExpression() const override;
 
 private:
 	/** Used to remove reroute expressions from the material after we remove them. */

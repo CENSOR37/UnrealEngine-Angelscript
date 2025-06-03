@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "Online/OnlineServicesCommon.h"
+#include "Online/OnlineServicesEpicCommon.h"
 
 #if defined(EOS_PLATFORM_BASE_FILE_NAME)
 #include EOS_PLATFORM_BASE_FILE_NAME
@@ -17,29 +17,31 @@ using IEOSPlatformHandlePtr = TSharedPtr<class IEOSPlatformHandle>;
 
 namespace UE::Online {
 
-class ONLINESERVICESEOSGS_API FOnlineServicesEOSGS : public FOnlineServicesCommon
+using IPlayerReportsPtr = TSharedPtr<class IPlayerReports>;
+using IPlayerSanctionsPtr = TSharedPtr<class IPlayerSanctions>;
+
+class FOnlineServicesEOSGS : public FOnlineServicesEpicCommon
 {
 public:
-	using Super = FOnlineServicesCommon;
+	using Super = FOnlineServicesEpicCommon;
 
-	FOnlineServicesEOSGS(FName InstanceName, FName InstanceConfigName);
+	ONLINESERVICESEOSGS_API FOnlineServicesEOSGS(FName InstanceName, FName InstanceConfigName);
 	virtual ~FOnlineServicesEOSGS() = default;
 
-	virtual void Init() override;
-	virtual void Destroy() override;
-	virtual void RegisterComponents() override;
-	virtual TOnlineResult<FGetResolvedConnectString> GetResolvedConnectString(FGetResolvedConnectString::Params&& Params) override;
+	ONLINESERVICESEOSGS_API virtual bool PreInit() override;
+	ONLINESERVICESEOSGS_API virtual void Destroy() override;
+	ONLINESERVICESEOSGS_API virtual void RegisterComponents() override;
+	ONLINESERVICESEOSGS_API virtual TOnlineResult<FGetResolvedConnectString> GetResolvedConnectString(FGetResolvedConnectString::Params&& Params) override;
 	virtual EOnlineServices GetServicesProvider() const override { return EOnlineServices::Epic; }
 
-	IEOSPlatformHandlePtr GetEOSPlatformHandle() const { return EOSPlatformHandle; }
+	ONLINESERVICESEOSGS_API IPlayerReportsPtr GetPlayerReportsInterface();
+	ONLINESERVICESEOSGS_API IPlayerSanctionsPtr GetPlayerSanctionsInterface(); 
 
 	UE_DEPRECATED(5.5, "Please call GetServiceConfigNameStatic instead")
 	static const TCHAR* GetConfigNameStatic() { return GetServiceConfigNameStatic(); }
 	static const TCHAR* GetServiceConfigNameStatic() { return TEXT("EOS"); }
-protected:
-	IEOSPlatformHandlePtr EOSPlatformHandle;
 
-	void WarnIfEncryptionKeyMissing(const FString& InterfaceName) const;
+protected:
 
 #if WITH_ENGINE
 	TSharedPtr<FSocketSubsystemEOS, ESPMode::ThreadSafe> SocketSubsystem;

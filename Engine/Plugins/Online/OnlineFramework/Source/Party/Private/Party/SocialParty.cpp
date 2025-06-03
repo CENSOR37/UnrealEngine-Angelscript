@@ -303,6 +303,11 @@ ESocialPartyInviteFailureReason USocialParty::CanInviteUserInternal(const USocia
 	return ESocialPartyInviteFailureReason::Success;
 }
 
+FString USocialParty::GetInviteMetadata(const FString& ExistingMetadata)
+{
+	return ExistingMetadata;
+}
+
 bool USocialParty::IsInviteRateLimited(const USocialUser& User, ESocialSubsystem SubsystemType) const
 {
 	const FUniqueNetIdRepl UserId = User.GetUserId(SubsystemType);
@@ -320,6 +325,7 @@ bool USocialParty::IsInviteRateLimited(const USocialUser& User, ESocialSubsystem
 
 bool USocialParty::TryInviteUser(const USocialUser& UserToInvite, const ESocialPartyInviteMethod InviteMethod, const FString& MetaData)
 {
+	const FString InviteMetadata = GetInviteMetadata(MetaData);	
 	bool bSentInvite = false;
 	ESocialPartyInviteFailureReason CanInviteResult = CanInviteUserInternal(UserToInvite, InviteMethod);
 	if (CanInviteResult == ESocialPartyInviteFailureReason::Success)
@@ -369,23 +375,23 @@ bool USocialParty::TryInviteUser(const USocialUser& UserToInvite, const ESocialP
 				}
 			}
 			ESocialPartyInviteFailureReason FailureReason = bSentPlatformInvite ? ESocialPartyInviteFailureReason::Success : ESocialPartyInviteFailureReason::PlatformInviteFailed;
-			OnInviteSentInternal(ESocialSubsystem::Platform, UserToInvite, bSentPlatformInvite, FailureReason, InviteMethod);
+			OnInviteSentInternal(ESocialSubsystem::Platform, UserToInvite, bSentPlatformInvite, FailureReason, InviteMethod, InviteMetadata);
 			bSentInvite |= bSentPlatformInvite;
 		}
 		if ((!bSentInvite || bMustSendPrimaryInvite) && PerformingPlayer && UserPrimaryId.IsValid() && !IsInviteRateLimited(UserToInvite, ESocialSubsystem::Primary))
 		{
 			// Primary subsystem invites can be sent directly to the user via the party interface
-			const FPartyInvitationRecipient Recipient(*UserPrimaryId, MetaData);
+			const FPartyInvitationRecipient Recipient(*UserPrimaryId, InviteMetadata);
 			const IOnlinePartyPtr PartyInterface = Online::GetPartyInterfaceChecked(GetWorld());
 			const bool bSentPrimaryInvite = PartyInterface->SendInvitation(*PerformingPlayer->GetPreferredUniqueNetId(), GetPartyId(), Recipient);
 			ESocialPartyInviteFailureReason FailureReason = bSentPrimaryInvite ? ESocialPartyInviteFailureReason::Success : ESocialPartyInviteFailureReason::PartyInviteFailed;
-			OnInviteSentInternal(ESocialSubsystem::Primary, UserToInvite, bSentPrimaryInvite, FailureReason, InviteMethod);
+			OnInviteSentInternal(ESocialSubsystem::Primary, UserToInvite, bSentPrimaryInvite, FailureReason, InviteMethod, InviteMetadata);
 			bSentInvite |= bSentPrimaryInvite;
 		}
 	}
 	else
 	{
-		OnInviteSentInternal(ESocialSubsystem::MAX, UserToInvite, false, CanInviteResult, InviteMethod);
+		OnInviteSentInternal(ESocialSubsystem::MAX, UserToInvite, false, CanInviteResult, InviteMethod, InviteMetadata);
 	}
 	return bSentInvite;
 }
@@ -471,6 +477,11 @@ void USocialParty::InitializeParty(const TSharedRef<const FOnlineParty>& InOssPa
 
 		UE_LOG(LogParty, VeryVerbose, TEXT("New party [%s] created"), *ToDebugString());
 	}
+}
+
+bool USocialParty::AllowJoinInProgressToMember()
+{
+	return false;
 }
 
 void USocialParty::InitializePartyInternal()
@@ -664,7 +675,7 @@ void USocialParty::OnLeftPartyInternal(EMemberExitedReason Reason)
 	OnPartyLeft().Broadcast(Reason);
 }
 
-void USocialParty::OnInviteSentInternal(ESocialSubsystem SubsystemType, const USocialUser& InvitedUser, bool bWasSuccessful, const ESocialPartyInviteFailureReason FailureReason, const ESocialPartyInviteMethod InviteMethod)
+void USocialParty::OnInviteSentInternal(ESocialSubsystem SubsystemType, const USocialUser& InvitedUser, bool bWasSuccessful, const ESocialPartyInviteFailureReason FailureReason, const ESocialPartyInviteMethod InviteMethod, const FString& MetaData)
 {
 	// If the invite is successful, save the current timestamp to stop invites to this user 
 	// for a while (defined in PlatformUserInviteCooldown/PrimaryUserInviteCooldown)
@@ -680,8 +691,11 @@ void USocialParty::OnInviteSentInternal(ESocialSubsystem SubsystemType, const US
 	
 	OnInviteSent().Broadcast(InvitedUser);
 
-	// Call the deprecated method after the current OnInviteSentInternal
+	// Call the deprecated methods after the current OnInviteSentInternal
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	OnInviteSentInternal(SubsystemType, InvitedUser, bWasSuccessful, FailureReason, InviteMethod);
 	OnInviteSentInternal(SubsystemType, InvitedUser, bWasSuccessful);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 UPartyMember* USocialParty::GetOrCreatePartyMember(const FUniqueNetId& MemberId)
@@ -1108,6 +1122,7 @@ void USocialParty::HandlePartyLeft(const FUniqueNetId& LocalUserId, const FOnlin
 
 void USocialParty::HandlePartyMemberExited(const FUniqueNetId& LocalUserId, const FOnlinePartyId& PartyId, const FUniqueNetId& MemberId, EMemberExitedReason ExitReason)
 {
+	QUICK_SCOPE_CYCLE_COUNTER(STAT_USocialParty_HandlePartyMemberExited);
 	if (PartyId == GetPartyId())
 	{
 		if (TObjectPtr<UPartyMember>* FoundPartyMember = PartyMembersById.Find(MemberId.AsShared()))
@@ -1127,7 +1142,10 @@ void USocialParty::HandlePartyMemberExited(const FUniqueNetId& LocalUserId, cons
 				UPartyMember& LeftMember = **FoundPartyMember;
 				PartyMembersById.Remove(FUniqueNetIdRepl(MemberId.AsShared()));
 
-				OnPartyMemberLeft().Broadcast(&LeftMember, ExitReason);
+				{
+					QUICK_SCOPE_CYCLE_COUNTER(STAT_USocialParty_HandlePartyMemberExited_Delegates);
+					OnPartyMemberLeft().Broadcast(&LeftMember, ExitReason);
+				}
 
 				TOptional<FString> SessionType = FPartyPlatformSessionManager::GetOssPartySessionType(LeftMember.GetPlatformOssName());
 				if (SessionType)
@@ -1477,8 +1495,12 @@ void USocialParty::HandlePartyStateChanged(const FUniqueNetId& LocalUserId, cons
 
 void USocialParty::ConnectToReservationBeacon()
 {
+	QUICK_SCOPE_CYCLE_COUNTER(STAT_SocialParty_ConnectToReservationBeacon);
+
+	const bool bJIPRequiresLeaderApproval = !AllowJoinInProgressToMember();
+
 	APartyBeaconClient* LocalReservationBeaconClient = ReservationBeaconClient.Get();
-	if (IsLocalPlayerPartyLeader() && !LocalReservationBeaconClient)
+	if ((IsLocalPlayerPartyLeader() || !bJIPRequiresLeaderApproval) && !LocalReservationBeaconClient)
 	{
 		FPendingMemberApproval NextApproval;
 		if (PendingApprovals.Peek(NextApproval))
@@ -1532,7 +1554,8 @@ void USocialParty::ConnectToReservationBeacon()
 									}
 								}
 
-								bStartedConnection = ReservationBeaconClient->RequestReservationUpdate(URL, Session->GetSessionIdStr(), GetPartyLeader()->GetPrimaryNetId(), ReservationAsArray, NextApproval.bIsPlayerRemoval);
+								const FUniqueNetIdRepl ReservationLeaderId = AllowJoinInProgressToMember() ? OwningLocalUserId : GetPartyLeader()->GetPrimaryNetId();
+								bStartedConnection = ReservationBeaconClient->RequestReservationUpdate(URL, Session->GetSessionIdStr(), ReservationLeaderId, ReservationAsArray, NextApproval.bIsPlayerRemoval);
 							}
 						}
 					}
@@ -1633,7 +1656,9 @@ void USocialParty::PumpApprovalQueue()
 					NewPlayerRes.bAllowCrossplay = true;
 				}
 			}
-			LocalReservationBeaconClient->RequestReservationUpdate(GetPartyLeader()->GetPrimaryNetId(), PlayersToAdd);
+
+			const FUniqueNetIdRepl ReservationLeaderId = AllowJoinInProgressToMember() ? OwningLocalUserId : GetPartyLeader()->GetPrimaryNetId();
+			LocalReservationBeaconClient->RequestReservationUpdate(ReservationLeaderId, PlayersToAdd);
 		}
 		else
 		{
@@ -1917,14 +1942,10 @@ void USocialParty::JoinSessionCompleteAnalytics(const FSessionId& SessionId, con
 
 void USocialParty::RequestJoinInProgress(const UPartyMember& TargetMember, const FOnRequestJoinInProgressComplete& CompletionDelegate)
 {
-	// Only allow one join attempt at a time
-	if (RequestJoinInProgressComplete.IsSet())
+	// When a join-in-progress attempt is already in progress, cancel the previous attempt before creating a new one.
+	if (IsJoinInProgeressRequestActive())
 	{
-		UE_LOG(LogParty, Warning, TEXT("RequestJoinInProgress: Request already in progress"));
-		GetWorld()->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateLambda([CompletionDelegate]() {
-			CompletionDelegate.ExecuteIfBound(EPartyJoinDenialReason::Busy);
-		}));
-		return;
+		CancelJoinInProgressRequest();
 	}
 
 	RequestJoinInProgressComplete = CompletionDelegate;
@@ -1938,14 +1959,38 @@ void USocialParty::RequestJoinInProgress(const UPartyMember& TargetMember, const
 		if (RequestingMember && ensure(RequestingMember->IsLocalPlayer()))
 		{
 			RequestingMember->GetMutableRepData().SetJoinInProgressDataRequest(Request);
-		}	
+		}
 	}
 	RunJoinInProgressTimer();
 }
 
+void USocialParty::CancelJoinInProgressRequest()
+{
+	if (IsJoinInProgeressRequestActive())
+	{
+		UE_LOG(LogParty, Log, TEXT("RequestJoinInProgress: Canceling join-in-progress request."));
+
+		FPartyMemberJoinInProgressRequest EmptyRequest;
+		for (UPartyMember* RequestingMember : GetLocalPartyMembersForJoinInProgress())
+		{
+			if (RequestingMember && ensure(RequestingMember->IsLocalPlayer()))
+			{
+				RequestingMember->GetMutableRepData().SetJoinInProgressDataRequest(EmptyRequest);
+			}
+		}
+
+		CallJoinInProgressComplete(EPartyJoinDenialReason::JoinAttemptAborted);
+	}
+}
+
+bool USocialParty::IsJoinInProgeressRequestActive() const
+{
+	return RequestJoinInProgressComplete.IsSet();
+}
+
 void USocialParty::HandleJoinInProgressDataRequestChanged(const FPartyMemberJoinInProgressRequest& Request, UPartyMember* Member)
 {
-	if (Request.Time == 0 || !IsLocalPlayerPartyLeader())
+	if (Request.Time == 0 || !(AllowJoinInProgressToMember() || IsLocalPlayerPartyLeader()))
 	{
 		// Ignore if this is not an active request or if we're not the party leader.
 		return;

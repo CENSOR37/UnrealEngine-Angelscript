@@ -6,7 +6,9 @@
 #include "Framework/Views/TableViewMetadata.h"
 #include "MuCOE/SMutableMeshViewport.h"
 #include "MuCOE/SMutableSkeletonViewer.h"
+#include "MuCO/CustomizableObject.h"
 #include "MuT/TypeInfo.h"
+#include "MuR/MeshPrivate.h"
 #include "PropertyCustomizationHelpers.h"
 #include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Views/SListView.h"
@@ -198,7 +200,7 @@ void SMutableMeshViewer::Construct(const FArguments& InArgs)
 }
 
 
-void SMutableMeshViewer::SetMesh(const mu::MeshPtrConst& InMesh)
+void SMutableMeshViewer::SetMesh(const TSharedPtr<const mu::FMesh>& InMesh)
 {
 	if (InMesh != MutableMesh)
 	{
@@ -217,7 +219,7 @@ void SMutableMeshViewer::SetMesh(const mu::MeshPtrConst& InMesh)
 			OnMeshChanged();
 
 			// Skeleton slate viewer update
-			if (mu::SkeletonPtrConst MutableSkeleton = MutableMesh->GetSkeleton())
+			if (TSharedPtr<const mu::FSkeleton> MutableSkeleton = MutableMesh->GetSkeleton())
 			{
 				MutableSkeletonViewer->SetSkeleton(MutableSkeleton);
 
@@ -227,6 +229,10 @@ void SMutableMeshViewer::SetMesh(const mu::MeshPtrConst& InMesh)
 			{
 				MutableSkeletonViewer->SetVisibility(EVisibility::Hidden);
 			}
+
+			FString DebugLog;
+			MutableMesh->Log(DebugLog, 8);
+			UE_LOG(LogMutable, Warning, TEXT("[%s]"), *DebugLog);
 		}
 
 		MeshViewport->SetMesh(MutableMesh);
@@ -492,7 +498,79 @@ TSharedRef<SWidget> SMutableMeshViewer::GenerateDataTableSlates()
 					.OnGenerateRow(this, &SMutableMeshViewer::GenerateTagRow)
 				]
 			// ---------------------------------
+
+			// UVs
+			+SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				SNew(STextBlock).
+					Text(LOCTEXT("UVs", "UVs"))
+			]
+
+			+ SVerticalBox::Slot()
+			.Padding(IndentationSpace, AfterTitleSpacing)
+			.AutoHeight()
+			.MinHeight(300.0f)
+			[
+				SAssignNew(LayoutGridWidget, SCustomizableObjectLayoutGrid)
+					.Mode(ELGM_Show)
+					.GridSize(this, &SMutableMeshViewer::GetGridSize)
+					.Blocks(this, &SMutableMeshViewer::GetBlocks)
+					.UVLayout(this, &SMutableMeshViewer::GetUVs)
+			]
+			// ---------------------------------
 		];
+}
+
+
+FIntPoint SMutableMeshViewer::GetGridSize() const
+{
+	// TODO
+	return FIntPoint(8,8);
+}
+
+
+TArray<FCustomizableObjectLayoutBlock> SMutableMeshViewer::GetBlocks() const
+{
+	TArray<FCustomizableObjectLayoutBlock> Blocks;
+
+	// TODO
+	return Blocks;
+}
+
+
+TArray<FVector2f> SMutableMeshViewer::GetUVs() const
+{
+	TArray<FVector2f> Lines;
+
+	if (MutableMesh && !MutableMesh->VertexBuffers.IsDescriptor())
+	{
+		int32 NumFaces = MutableMesh->GetFaceCount();
+		Lines.Reserve(NumFaces*6);
+
+		// TODO
+		int32 UVIndex = 0;
+
+		mu::UntypedMeshBufferIteratorConst ItIndices(MutableMesh->IndexBuffers, mu::EMeshBufferSemantic::VertexIndex, 0);
+		mu::UntypedMeshBufferIteratorConst It(MutableMesh->VertexBuffers, mu::EMeshBufferSemantic::TexCoords, UVIndex);
+		for (int32 FaceIndex=0; FaceIndex<NumFaces; ++FaceIndex)
+		{
+			uint32 V0 = (ItIndices + FaceIndex * 3 + 0).GetAsUINT32();
+			uint32 V1 = (ItIndices + FaceIndex * 3 + 1).GetAsUINT32();
+			uint32 V2 = (ItIndices + FaceIndex * 3 + 2).GetAsUINT32();
+
+			Lines.Add((It + V0).GetAsVec2f());
+			Lines.Add((It + V1).GetAsVec2f());
+
+			Lines.Add((It + V1).GetAsVec2f());
+			Lines.Add((It + V2).GetAsVec2f());
+
+			Lines.Add((It + V2).GetAsVec2f());
+			Lines.Add((It + V0).GetAsVec2f());
+		}
+	}
+
+	return Lines;
 }
 
 
@@ -590,7 +668,7 @@ TSharedRef<SWidget> SMutableMeshViewer::GenerateBufferChannelsListView(
 
 void SMutableMeshViewer::OnMeshChanged()
 {
-	// Cache the data accessible from the mu::Mesh to be later used by the UI
+	// Cache the data accessible from the mu::FMesh to be later used by the UI
 	FillTargetBufferSetDataArray(MutableMesh->GetVertexBuffers(), VertexBuffers, VertexBuffersSlateView);
 	FillTargetBufferSetDataArray(MutableMesh->GetIndexBuffers(), IndexBuffers, IndexBuffersSlateView);
 
@@ -637,8 +715,8 @@ void SMutableMeshViewer::FillTargetBufferSetDataArray(const mu::FMeshBufferSet& 
 		{
 			TSharedPtr<FBufferChannelElement> NewChannelDefinition = MakeShareable(new FBufferChannelElement());
 
-			mu::EMeshBufferSemantic BufferChannelSemantic = mu::EMeshBufferSemantic::MBS_NONE;
-			mu::EMeshBufferFormat BufferFormat = mu::EMeshBufferFormat::MBF_NONE;
+			mu::EMeshBufferSemantic BufferChannelSemantic = mu::EMeshBufferSemantic::None;
+			mu::EMeshBufferFormat BufferFormat = mu::EMeshBufferFormat::None;
 			int32 BufferComponentCount = 0;
 			int32 SemanticIndex = -1;
 

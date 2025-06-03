@@ -83,6 +83,11 @@ namespace Metasound
 	{
 		using namespace DirectedGraphAlgo;
 
+		const int32 NumNodes = InOperatorState->NodeOrder.Num();
+		ExecuteStack.Reserve(NumNodes);
+		PostExecuteStack.Reserve(NumNodes);
+		ResetStack.Reserve(NumNodes);
+
 		// Append operators in order.
 		for (const INode* Node: InOperatorState->NodeOrder)
 		{
@@ -91,8 +96,17 @@ namespace Metasound
 			// simply uses the pointer address as the ID and does not access the 
 			// actual underlying INode. 
 			const FOperatorID OperatorID = GetOperatorID(Node);
-			AppendOperator(MoveTemp(InOperatorState->OperatorMap[OperatorID].Operator));
+
+			FGraphOperatorData::FOperatorInfo* OperatorInfo = InOperatorState->OperatorMap.Find(OperatorID);
+			if (ensureMsgf(OperatorInfo, TEXT("Encountered possible corrupt operator data")))
+			{
+				AppendOperator(MoveTemp(OperatorInfo->Operator));
+			}
 		}
+
+		ExecuteStack.Shrink();
+		PostExecuteStack.Shrink();
+		ResetStack.Shrink();
 
 		// Copy over vertex data
 		SetVertexInterfaceData(MoveTemp(InOperatorState->VertexData));
@@ -131,7 +145,7 @@ namespace Metasound
 
 	void FGraphOperator::SetVertexInterfaceData(FVertexInterfaceData&& InVertexData)
 	{
-		VertexData = InVertexData;
+		VertexData = MoveTemp(InVertexData);
 	}
 
 	void FGraphOperator::BindInputs(FInputVertexInterfaceData& InInputVertexData)

@@ -2,7 +2,7 @@
 
 import os
 import pathlib
-from typing import Dict, Optional
+from typing import Dict, Optional, Callable
 
 from PySide6 import QtCore
 from PySide6 import QtGui
@@ -28,10 +28,69 @@ COLLAPSE_ALL_TEXT = "Collapse all"
 EXPAND_ALL_TEXT = "Expand all"
 
 
+class CreateUISearchUpdater:
+    ''' Updates the search based on the progress of the settings batch manager
+    that does the work enqueued via its create_ui method.
+    '''
+
+    MIN_SETTINGS_ADDED_PER_UPDATE = 50
+
+    def __init__(
+            self,
+            batch_completed_signal: QtCore.Signal,
+            search_settings_fn: Callable):
+        '''
+        Initializes the search updater that subscribes to the batch manager's signal.
+
+        Args:
+            batch_completed_signal (int, bool): 
+                Progress signal emitted by the batch manager.
+                The first argument (int) is how many settings were added in this batch.
+                The second argument (bool) is True if there is still work pending.
+            search_settings_fn : The function to call to update the search.
+        '''
+        if batch_completed_signal is None:
+            raise ValueError("batch_manager cannot be None")
+
+        if search_settings_fn is None:
+            raise ValueError("search_settings_fn cannot be None")
+
+        self.search_settings_fn = search_settings_fn
+        self.batch_completed_signal = batch_completed_signal
+        self.settings_added_since_last_search_update = 0
+
+        # Connect the batch manager's signal to the search update function
+        self.batch_completed_signal.connect(self.update_search_results)
+
+    def update_search_results(self, settings_added: int, has_pending_work: bool):
+        '''
+        Updates the search results incrementally as new settings are added.
+        Signature matches batch_completed_signal.
+
+        Args:
+            settings_added : Number of settings added during the batch.
+            has_pending_work : True if there is more pending work, False otherwise.
+        '''
+
+        self.settings_added_since_last_search_update += settings_added
+
+        if not has_pending_work or self.settings_added_since_last_search_update > self.MIN_SETTINGS_ADDED_PER_UPDATE:
+            # Reset the count
+            self.settings_added_since_last_search_update = 0
+
+            # Trigger the search
+            self.search_settings_fn()  # None is not allowed by our constructor.
+
+    def __del__(self):
+        if self.batch_completed_signal and self.update_search_results:
+            self.batch_completed_signal.disconnect(self.update_search_results)    
+
+
 class SettingsDialog(QtCore.QObject):
-    def __init__(self, settings: UserSettings, config: Config):
+    def __init__(self, settings: UserSettings, in_config: Config):
         super().__init__()
         self.plugin_widgets = {}
+        self.config = in_config
 
         # Set the UI object
         self.ui = QtWidgets.QDialog()
@@ -39,24 +98,31 @@ class SettingsDialog(QtCore.QObject):
         dialog_layout = QtWidgets.QVBoxLayout(self.ui)
         dialog_layout.setContentsMargins(2, 2, 2, 2)
         self.ui.setWindowTitle("Settings")
-        self.ui.finished.connect(
-            lambda result, config=config:
-                self._on_finished(result, config)
-        )
+        self.ui.finished.connect(self._on_finished)
 
         self._create_search_area(dialog_layout)
         self.general_settings_list = [
             self._create_config_path_settings(),
-            self._create_switchboard_settings(settings, config),
-            self._create_project_settings(config),
-            self._create_multi_user_server_settings(config)
+            self._create_switchboard_settings(settings, self.config),
+            self._create_project_settings(self.config),
+            self._create_multi_user_server_settings(self.config)
         ]
 
         self._create_tab_widget(dialog_layout)
 
         self.settings_search = SettingsSearch([self.ui.all_settings_scroll_area, self.ui.general_settings_scroll_area])
-        self.ui.searchBar.textChanged.connect(
-            self._on_search_text_edited)
+        self.ui.searchBar.textChanged.connect(self._on_search_text_edited)
+
+        # Because the batch manager will be incrementally adding setting widgets, we need to keep updating
+        # the search results until it is done.
+
+        def update_search_fn():
+            '''Helper function to only conduct the search when needed'''
+            if len(self.ui.searchBar.text()) > 0:
+                self._search_settings_again()
+
+        batch_completed_signal = Setting.get_create_ui_batch_manager().signal_batch_completed
+        self.search_updater = CreateUISearchUpdater(batch_completed_signal, update_search_fn)
 
     def select_all_tab(self):
         self._on_tab_changed(0)
@@ -104,8 +170,8 @@ class SettingsDialog(QtCore.QObject):
         self._search_settings_again()
         return
 
-    def _on_finished(self, result: int, config: Config):
-        config.P4_ENABLED.signal_setting_changed.disconnect(self._on_source_control_setting_changed)
+    def _on_finished(self, result: int):
+        self.config.P4_ENABLED.signal_setting_changed.disconnect(self._on_source_control_setting_changed)
 
         # Currently, the only way to dismiss the settings dialog is by using
         # the close button as opposed to ok/cancel buttons, so we intercept the
@@ -114,8 +180,7 @@ class SettingsDialog(QtCore.QObject):
         if (self._changed_config_path in self._config_paths
                 and self._changed_config_path != self._current_config_path):
             # Show the confirmation dialog using a relative path to the config.
-            rel_config_path = config.get_relative_config_path(
-                self._changed_config_path)
+            rel_config_path = config.CONFIG_MGR.get_relative_config_path(self._changed_config_path)
             reply = QtWidgets.QMessageBox.question(
                 self.ui, 'Confirm Overwrite',
                 ('Are you sure you would like to change the config path and '
@@ -126,6 +191,9 @@ class SettingsDialog(QtCore.QObject):
                 # Clear the changed config path so that the dialog returns the
                 # originally specified path when queried via config_path().
                 self._changed_config_path = None
+
+        # Null the search updater to break any potential circular references.
+        self.search_updater = None
 
     def _search_settings_again(self):
         self._on_search_text_edited(self.ui.searchBar.text())
@@ -197,49 +265,55 @@ class SettingsDialog(QtCore.QObject):
         layout.addWidget(self.ui.config_path_line_edit)
 
         # Store the current config paths so we can warn about overwriting an existing config.
-        self._config_paths = config.list_config_paths()
+        self._config_paths = config.CONFIG_MGR.list_config_paths()
         self.set_config_path(SETTINGS.CONFIG)
 
         return self.ui.config_path_layout
 
-    def _create_switchboard_settings(self, settings: UserSettings, config: Config):
+    def _create_switchboard_settings(self, settings: UserSettings, in_config: Config):
         self.ui.switchboard_settings_group = CollapsibleGroupBox()
         self.ui.switchboard_settings_group.setTitle("Switchboard")
-        layout = QtWidgets.QFormLayout(self.ui.switchboard_settings_group)
+        layout = QtWidgets.QVBoxLayout(self.ui.switchboard_settings_group)
 
-        settings.ADDRESS.create_ui(form_layout=layout)
-        settings.TRANSPORT_PATH.create_ui(form_layout=layout)
-        config.LISTENER_EXE.create_ui(form_layout=layout)
-        config.SBLHELPER_EXE.create_ui(form_layout=layout)
+        settings_dict = {
+            "address": settings.ADDRESS,
+            "transport_path": settings.TRANSPORT_PATH,
+            "listener_exe": in_config.LISTENER_EXE,
+            "sblhelper_exe": in_config.SBLHELPER_EXE,
+        }
+
+        self.ui.switchboard_settings_sub_group = QtWidgets.QGroupBox()
+        form_layout = QtWidgets.QFormLayout(self.ui.switchboard_settings_sub_group)
+        layout.addWidget(self.ui.switchboard_settings_sub_group)
+        self._create_settings_section(settings_dict, form_layout)
 
         return self.ui.switchboard_settings_group
 
-    def _create_project_settings(self, config: Config):
+    def _create_project_settings(self, in_config: Config):
         self.ui.project_settings_group = CollapsibleGroupBox()
         self.ui.project_settings_group.setTitle("Project Settings")
         layout = QtWidgets.QVBoxLayout(self.ui.project_settings_group)
 
-        project_settings_root = QtWidgets.QWidget()
-        form_layout = QtWidgets.QFormLayout(project_settings_root)
-        self._create_settings_section(config.basic_project_settings, form_layout)
-        layout.addWidget(project_settings_root)
-
-        # Sub settings
-        self._create_osc_settings(config, layout)
-        self._create_source_control_settings(config, layout)
+        self._create_basic_settings(in_config, layout)
+        self._create_osc_settings(in_config, layout)
+        self._create_source_control_settings(in_config, layout)
 
         return self.ui.project_settings_group
 
-    def _create_osc_settings(self, config: Config, layout: QtWidgets.QFormLayout):
-        self.ui.osc_settings_group = QtWidgets.QGroupBox()
-        self.ui.osc_settings_group.setTitle("OSC")
+    def _create_basic_settings(self, in_config: Config, layout: QtWidgets.QFormLayout):
+        self.ui.basic_settings_group = QtWidgets.QGroupBox()
+        form_layout = QtWidgets.QFormLayout(self.ui.basic_settings_group)
+        layout.addWidget(self.ui.basic_settings_group)
+        self._create_settings_section(in_config.basic_project_settings, form_layout)
+
+    def _create_osc_settings(self, in_config: Config, layout: QtWidgets.QFormLayout):
+        self.ui.osc_settings_group = QtWidgets.QGroupBox("OSC")
         form_layout = QtWidgets.QFormLayout(self.ui.osc_settings_group)
         layout.addWidget(self.ui.osc_settings_group)
-        self._create_settings_section(config.osc_settings, form_layout)
+        self._create_settings_section(in_config.osc_settings, form_layout)
 
-    def _create_source_control_settings(self, config: Config, layout: QtWidgets.QFormLayout):
-        self.ui.source_control_settings_group = QtWidgets.QGroupBox()
-        self.ui.source_control_settings_group.setTitle("Source Control")
+    def _create_source_control_settings(self, in_config: Config, layout: QtWidgets.QFormLayout):
+        self.ui.source_control_settings_group = QtWidgets.QGroupBox("Source Control")
         self.ui.source_control_settings_group.setCheckable(True)
         self.ui.source_control_settings_group.setStyleSheet(
             'QGroupBox::indicator:checked:hover {image: url(:icons/images/check_box_checked_hovered.png);}'
@@ -251,10 +325,13 @@ class SettingsDialog(QtCore.QObject):
         layout.addWidget(self.ui.source_control_settings_group)
 
         # Source control setting UI is fully enabled / disabled depending on P4_ENABLED
-        self.ui.source_control_settings_group.setChecked(config.P4_ENABLED.get_value())
+        self.ui.source_control_settings_group.setChecked(in_config.P4_ENABLED.get_value())
         self.ui.source_control_settings_group.toggled.connect(self._on_group_source_control_changed)
-        config.P4_ENABLED.signal_setting_changed.connect(self._on_source_control_setting_changed)
-        settings_to_show = {key: setting for (key, setting) in config.source_control_settings.items() if setting != config.P4_ENABLED}
+        in_config.P4_ENABLED.signal_setting_changed.connect(self._on_source_control_setting_changed)
+        settings_to_show = {
+            key: setting for (key, setting) in in_config.source_control_settings.items()
+            if setting != in_config.P4_ENABLED
+        }
 
         self._create_settings_section(settings_to_show, form_layout)
 
@@ -265,12 +342,16 @@ class SettingsDialog(QtCore.QObject):
     def _on_source_control_setting_changed(self, old_value: bool, new_value: bool):
         self.ui.source_control_settings_group.setChecked(new_value)
 
-    def _create_multi_user_server_settings(self, config: Config):
+    def _create_multi_user_server_settings(self, in_config: Config):
         self.ui.multi_user_settings = CollapsibleGroupBox()
         self.ui.multi_user_settings.setTitle("Multi User Server")
-        form_layout = QtWidgets.QFormLayout(self.ui.multi_user_settings)
+        layout = QtWidgets.QVBoxLayout(self.ui.multi_user_settings)
 
-        self._create_settings_section(config.mu_settings, form_layout)
+        self.ui.multi_user_settings_sub_group = QtWidgets.QGroupBox()
+        form_layout = QtWidgets.QFormLayout(self.ui.multi_user_settings_sub_group)
+        layout.addWidget(self.ui.multi_user_settings_sub_group)
+        self._create_settings_section(in_config.mu_settings, form_layout)
+
         return self.ui.multi_user_settings
 
     def _create_settings_section(self, dict: Dict[str, Setting], layout: QtWidgets.QFormLayout):
@@ -329,7 +410,8 @@ class SettingsDialog(QtCore.QObject):
         else:
             # prefer relative path when possible
             try:
-                config_path_str = str(config.get_relative_config_path(config_path).with_suffix(''))
+                config_path_str = str(
+                    config.CONFIG_MGR.get_relative_config_path(config_path).with_suffix(''))
             except ValueError:
                 config_path_str = str(config_path)
 
@@ -342,7 +424,7 @@ class SettingsDialog(QtCore.QObject):
             self.ui.config_path_line_edit, "input_error", False)
 
         try:
-            config_path = config.get_absolute_config_path(config_path_str)
+            config_path = config.CONFIG_MGR.get_absolute_config_path(config_path_str)
         except Exception as e:
             sb_widgets.set_qt_property(
                 self.ui.config_path_line_edit, "input_error", True)
@@ -356,15 +438,22 @@ class SettingsDialog(QtCore.QObject):
     def add_plugin_settings_widgets_to_layout(
             self,
             plugin_cls: Device,
-            plugin_settings,
+            plugin_settings: list[Setting],
             layout: QtWidgets.QLayout,
             stylevariant: str = '',
-            device_name: Optional[str] = None):
+            device_name: Optional[str] = None,
+            instance_settings: list[Setting] | None = None,
+    ):
         ''' Organizes plugin_settings into categories group boxes and adds them to the given layout'''
 
-        scategories = {}
+        if instance_settings is None:
+            instance_settings = []
 
-        for setting in plugin_settings:
+        all_settings = instance_settings + plugin_settings
+
+        scategories: dict[str, list[Setting]] = {}
+
+        for setting in all_settings:
 
             # Don't create categories for hidden properties, or you might end up with an empty category
             if not setting.show_ui:
@@ -398,7 +487,9 @@ class SettingsDialog(QtCore.QObject):
 
             # Add widgets for each setting in this category
             for setting in settings:
-                setting.create_ui(form_layout=scategory_layout, override_device_name=device_name)
+                # Instance settings don't specify override_device_name
+                override_device_name = device_name if setting in plugin_settings else None
+                setting.create_ui(form_layout=scategory_layout, override_device_name=override_device_name)
 
             # Add the category group box to the main plugin layout
             layout.addWidget(scategory_group_box)
@@ -408,8 +499,8 @@ class SettingsDialog(QtCore.QObject):
         self,
         plugin_name: str,
         plugin_cls: Device,
-        plugin_settings,
-        device_settings
+        plugin_settings: list[Setting],
+        device_settings: list[tuple[str, list[Setting], list[Setting]]]
     ):
 
         any_device_settings = (
@@ -466,16 +557,14 @@ class SettingsDialog(QtCore.QObject):
             layout = QtWidgets.QVBoxLayout()
             group_box.layout().addLayout(layout)
 
-            # Merge instance settings and class overrides to avoid repeating
-            # category group boxes under the same device instance.
-            instance_settings = settings + overrides
-
             self.add_plugin_settings_widgets_to_layout(
                 plugin_cls=plugin_cls,
-                plugin_settings=instance_settings,
+                plugin_settings=overrides,
                 layout=layout,
                 stylevariant='device_override',
-                device_name=device_name)
+                device_name=device_name,
+                instance_settings=settings,
+            )
 
         # Pull all widgets up so they do not attempt to divide space among themselves when filtered by search
         plugin_group_box.layout().addItem(

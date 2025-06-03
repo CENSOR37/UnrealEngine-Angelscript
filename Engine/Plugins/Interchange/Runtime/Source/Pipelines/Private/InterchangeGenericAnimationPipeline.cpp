@@ -14,6 +14,7 @@
 #include "InterchangeHelper.h"
 #include "InterchangeMeshNode.h"
 #include "InterchangePipelineLog.h"
+#include "InterchangePipelineObjectVersion.h"
 #include "InterchangeSceneNode.h"
 #include "InterchangeSkeletalMeshFactoryNode.h"
 #include "InterchangeSkeletalMeshLodDataNode.h"
@@ -137,6 +138,92 @@ namespace UE::Interchange::Private
 		}
 		constexpr bool bIsJointFalse = false;
 		UE::Interchange::SanitizeName(DisplayString, bIsJointFalse);
+	}
+
+	//Check Compatibility: (as in does the animation target the skeleton at all)
+	bool DoesSkeletalAnimationTargetSkeleton(const UInterchangeBaseNodeContainer* BaseNodeContainer, const UInterchangeSkeletalAnimationTrackNode& TrackNode, USkeleton* Skeleton)
+	{
+		//Check if the animation is targeting any of the joints on said skeleton:
+		TMap<FString, FString> SceneNodeAnimationPayloadKeyUids;
+		TMap<FString, uint8> SceneNodeAnimationPayloadKeyTypes;
+		TrackNode.GetSceneNodeAnimationPayloadKeys(SceneNodeAnimationPayloadKeyUids, SceneNodeAnimationPayloadKeyTypes);
+
+		TSet<FString> SceneNodeUIDs;
+		SceneNodeAnimationPayloadKeyUids.GetKeys(SceneNodeUIDs);
+		const FReferenceSkeleton& SkeletonRef = Skeleton->GetReferenceSkeleton();
+
+		bool bSkeletonCompatible = false;
+
+		for (const FString& SceneNodeUID : SceneNodeUIDs)
+		{
+			if (const UInterchangeSceneNode* SceneNode = Cast<UInterchangeSceneNode>(BaseNodeContainer->GetNode(SceneNodeUID)))
+			{
+				FString DisplayName = SceneNode->GetDisplayLabel();
+				int32 BoneIndex = SkeletonRef.FindBoneIndex(*DisplayName);
+				if (BoneIndex != INDEX_NONE)
+				{
+					bSkeletonCompatible = true;
+					break;
+				}
+			}
+		}
+
+		if (!bSkeletonCompatible)
+		{
+			USkeletalMesh* PreviewMesh = Skeleton->GetPreviewMesh();
+			const TArray<TObjectPtr<UMorphTarget>>& SkeletalMeshMorphTargets = PreviewMesh->GetMorphTargets();
+			TSet<FString> MorphTargetNames;
+			for (const TObjectPtr<UMorphTarget>& MorphTarget : SkeletalMeshMorphTargets)
+			{
+				if (MorphTarget)
+				{
+					MorphTargetNames.Add(MorphTarget->GetName());
+				}
+			}
+
+			TMap<FString, FString> MorphTargetNodeAnimationPayloadKeyUids;
+			TMap<FString, uint8> MorphTargetNodeAnimationPayloadKeyTypes;
+			TrackNode.GetMorphTargetNodeAnimationPayloadKeys(MorphTargetNodeAnimationPayloadKeyUids, MorphTargetNodeAnimationPayloadKeyTypes);
+
+			TSet<FString> MorphTargetNodeUIDs;
+			MorphTargetNodeAnimationPayloadKeyUids.GetKeys(MorphTargetNodeUIDs);
+
+			for (const FString& MorphTargetNodeUID : MorphTargetNodeUIDs)
+			{
+				if (const UInterchangeMeshNode* MeshNode = Cast<UInterchangeMeshNode>(BaseNodeContainer->GetNode(MorphTargetNodeUID)))
+				{
+					FString MorphTargetName = MeshNode->GetDisplayLabel();
+					if (MorphTargetNames.Contains(MorphTargetName))
+					{
+						bSkeletonCompatible = true;
+						break;
+					}
+				}
+			}
+
+			if (!bSkeletonCompatible)
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+}
+
+void UInterchangeGenericAnimationPipeline::Serialize(FArchive& Ar)
+{
+	Ar.UsingCustomVersion(FFortniteMainInterchangePipelineObjectVersion::GUID);
+
+	Super::Serialize(Ar);
+
+	//If we load an old pipeline, we must transfer the value of the bAddCurveMetadataToSkeleton hold by 
+	if (Ar.IsLoading() && Ar.CustomVer(FFortniteMainInterchangePipelineObjectVersion::GUID) < FFortniteMainInterchangePipelineObjectVersion::InterchangeAddCurveMetadataToSkeletonPropertyMove)
+	{
+		if (ensure(CommonSkeletalMeshesAndAnimationsProperties.IsValid()))
+		{
+			CommonSkeletalMeshesAndAnimationsProperties->bAddCurveMetadataToSkeleton = bAddCurveMetadataToSkeleton_DEPRECATED;
+		}
 	}
 }
 
@@ -308,7 +395,7 @@ void UInterchangeGenericAnimationPipeline::ExecutePipeline(UInterchangeBaseNodeC
 		{
 			UInterchangeSkeletalAnimationTrackNode* SkeletalAnimationNode = NewObject< UInterchangeSkeletalAnimationTrackNode >(BaseNodeContainer);
 			FString SkeletalAnimationNodeUid = UE::Interchange::Private::ConvertedFromRigidAnimationPrefixIdentifier + SceneNode->GetUniqueID();
-			SkeletalAnimationNode->InitializeNode(SkeletalAnimationNodeUid, SceneNode->GetDisplayLabel(), EInterchangeNodeContainerType::TranslatedAsset);
+			BaseNodeContainer->SetupNode(SkeletalAnimationNode, SkeletalAnimationNodeUid, SceneNode->GetDisplayLabel(), EInterchangeNodeContainerType::TranslatedAsset);
 
 			SkeletalAnimationNode->SetCustomAnimationSampleRate(30.f);
 			SkeletalAnimationNode->SetCustomAnimationStartTime(0);
@@ -326,8 +413,6 @@ void UInterchangeGenericAnimationPipeline::ExecutePipeline(UInterchangeBaseNodeC
 				//add the payload key:
 				SkeletalAnimationNode->SetAnimationPayloadKeyForMorphTargetNodeUid(MorphTargetCurveWeight.Key, PayloadUid, EInterchangeAnimationPayLoadType::MORPHTARGETCURVEWEIGHTINSTANCE);
 			}
-
-			BaseNodeContainer->AddNode(SkeletalAnimationNode);
 
 			SceneNode->SetCustomAnimationAssetUidToPlay(SkeletalAnimationNodeUid);
 		}
@@ -394,8 +479,8 @@ void UInterchangeGenericAnimationPipeline::ExecutePipeline(UInterchangeBaseNodeC
 			}
 
 			UInterchangeSkeletalAnimationTrackNode* SkeletalAnimationNode = NewObject< UInterchangeSkeletalAnimationTrackNode >(BaseNodeContainer);
-			FString SkeletalAnimationNodeUid = "\\SkeletalAnimation\\ConvertedFromRigidAnimation\\" + TrackSetNode->GetUniqueID();
-			SkeletalAnimationNode->InitializeNode(SkeletalAnimationNodeUid, TrackSetNode->GetDisplayLabel(), EInterchangeNodeContainerType::TranslatedAsset);
+			FString SkeletalAnimationNodeUid = UE::Interchange::Private::ConvertedFromRigidAnimationPrefixIdentifier + TrackSetNode->GetUniqueID();
+			BaseNodeContainer->SetupNode(SkeletalAnimationNode, SkeletalAnimationNodeUid, TrackSetNode->GetDisplayLabel(), EInterchangeNodeContainerType::TranslatedAsset);
 
 			bool bCustomSkeletonNodeUidSet = false;
 
@@ -460,10 +545,10 @@ void UInterchangeGenericAnimationPipeline::ExecutePipeline(UInterchangeBaseNodeC
 				}
 			}
 
-			if (bCustomSkeletonNodeUidSet)
+			if (!bCustomSkeletonNodeUidSet)
 			{
 				//if no SkeletonNodeUid can be set, then the conversion failed and should not be added to the BaseNodeContainer.
-				BaseNodeContainer->AddNode(SkeletalAnimationNode);
+				BaseNodeContainer->RemoveNode(SkeletalAnimationNode->GetUniqueID());
 			}
 		}
 	}
@@ -517,7 +602,7 @@ void UInterchangeGenericAnimationPipeline::CreateLevelSequenceFactoryNode(UInter
 
 	UInterchangeLevelSequenceFactoryNode* FactoryNode = NewObject<UInterchangeLevelSequenceFactoryNode>(BaseNodeContainer, NAME_None);
 
-	FactoryNode->InitializeNode(FactoryNodeUid, TranslatedNode.GetDisplayLabel(), EInterchangeNodeContainerType::FactoryData);
+	BaseNodeContainer->SetupNode(FactoryNode, FactoryNodeUid, TranslatedNode.GetDisplayLabel(), EInterchangeNodeContainerType::FactoryData);
 	FactoryNode->SetEnabled(true);
 
 	TArray<FString> AnimationTrackUids;
@@ -562,8 +647,6 @@ void UInterchangeGenericAnimationPipeline::CreateLevelSequenceFactoryNode(UInter
 
 	FactoryNode->AddTargetNodeUid(TranslatedNode.GetUniqueID());
 	TranslatedNode.AddTargetNodeUid(FactoryNode->GetUniqueID());
-
-	BaseNodeContainer->AddNode(FactoryNode);
 }
 
 void UInterchangeGenericAnimationPipeline::CreateAnimSequenceFactoryNode(UInterchangeSkeletalAnimationTrackNode& TrackNode)
@@ -575,6 +658,7 @@ void UInterchangeGenericAnimationPipeline::CreateAnimSequenceFactoryNode(UInterc
 		return;
 	}
 	const bool bImportOnlyAnimation = CommonSkeletalMeshesAndAnimationsProperties->bImportOnlyAnimations;
+	const bool bAddCurveMetadataToSkeleton = CommonSkeletalMeshesAndAnimationsProperties->bAddCurveMetadataToSkeleton;
 
 	const UInterchangeSkeletonFactoryNode* SkeletonFactoryNode = nullptr;
 	const UInterchangeSkeletalMeshFactoryNode* SkeletalMeshFactoryNode = nullptr;
@@ -586,7 +670,8 @@ void UInterchangeGenericAnimationPipeline::CreateAnimSequenceFactoryNode(UInterc
 
 	//If we import anim only and we do not have meshes and skeleton. We need to create a skeleton factory node
 	//base on the specified skeleton
-	if(bImportOnlyAnimation && !SkeletonFactoryNode && CommonSkeletalMeshesAndAnimationsProperties->Skeleton.IsValid())
+	bool bSkeletonCompatible = true;
+	if (bImportOnlyAnimation && !SkeletonFactoryNode && CommonSkeletalMeshesAndAnimationsProperties->Skeleton.IsValid())
 	{
 		TWeakObjectPtr<USkeleton> Skeleton = CommonSkeletalMeshesAndAnimationsProperties->Skeleton;
 		TPair<int32, FString> SkeletonRootNodeUidAndBoneIndex = TPair<int32, FString>(INDEX_NONE, FString());
@@ -617,6 +702,17 @@ void UInterchangeGenericAnimationPipeline::CreateAnimSequenceFactoryNode(UInterc
 		{
 			//Create a skeleton node from all the joint in the translated nodes
 			SkeletonFactoryNode = CommonSkeletalMeshesAndAnimationsProperties->CreateSkeletonFactoryNode(BaseNodeContainer, SkeletonRootUid);
+		}
+		
+		bSkeletonCompatible = UE::Interchange::Private::DoesSkeletalAnimationTargetSkeleton(BaseNodeContainer, TrackNode, CommonSkeletalMeshesAndAnimationsProperties->Skeleton.Get());
+		if (!bSkeletonCompatible)
+		{
+			UInterchangeResultDisplay_Generic* Message = AddMessage<UInterchangeResultDisplay_Generic>();
+			Message->Text = FText::Format(NSLOCTEXT("UInterchangeGenericAnimationPipeline", "IncompatibleSkeleton", "Incompatible skeleton {0} when importing AnimSequence {1}."),
+				FText::FromString(CommonSkeletalMeshesAndAnimationsProperties->Skeleton->GetName()),
+				FText::FromString(TrackNode.GetDisplayLabel()));
+
+			return;
 		}
 	}
 
@@ -664,8 +760,7 @@ void UInterchangeGenericAnimationPipeline::CreateAnimSequenceFactoryNode(UInterc
 		//Some format don't fill the animation range data we fall back on the trackNode
 		if (AnimationRange == EInterchangeAnimationRange::Timeline)
 		{
-			//Temporary 5.5.2: This should be replace by an API in UInterchangeSkeletalAnimationTrackNode after the hotfix is done
-			bTimeRangeIsValid = TrackNode.GetDoubleAttribute(TEXT("SourceTimelineAnimationStartTime"), StartTime) && TrackNode.GetDoubleAttribute(TEXT("SourceTimelineAnimationStopTime"), StopTime);
+			bTimeRangeIsValid = TrackNode.GetCustomSourceTimelineAnimationStartTime(StartTime) && TrackNode.GetCustomSourceTimelineAnimationStopTime(StopTime);
 		}
 		else if (AnimationRange == EInterchangeAnimationRange::SetRange)
 		{
@@ -734,7 +829,7 @@ void UInterchangeGenericAnimationPipeline::CreateAnimSequenceFactoryNode(UInterc
 				Message->SourceAssetName = SourceDatas[0]->GetFilename();
 				Message->DestinationAssetName = TrackNode.GetDisplayLabel();
 				Message->AssetType = UAnimSequence::StaticClass();
-				Message->Text = FText::Format(NSLOCTEXT("UInterchangeGenericAnimationPipeline", "WrongSequenceLength", "Animation length {0} is not compatible with import frame-rate {1} (sub frame {2}). The animation has to be frame-border aligned."),
+				Message->Text = FText::Format(NSLOCTEXT("UInterchangeGenericAnimationPipeline", "WrongSequenceLength", "Animation length {0} is not compatible with import frame-rate {1} (sub frame {2}). The animation has to be frame-border aligned if the 'Snap to Closest Frame Boundary' pipeline option is disabled."),
 					FText::AsNumber(SequenceLength), FrameRate.ToPrettyText(), FText::AsNumber(SubFrame));
 				//Skip this anim sequence factory node
 				return;
@@ -749,7 +844,7 @@ void UInterchangeGenericAnimationPipeline::CreateAnimSequenceFactoryNode(UInterc
 	FString DisplayString = TrackNode.GetDisplayLabel();
 	UE::Interchange::Private::RenameAnimSequenceLikeLegacyFbx(DisplayString, TrackNode, SourceDatas, GetMostPipelineOuter(), BaseNodeContainer);
 
-	AnimSequenceFactoryNode->InitializeAnimSequenceNode(AnimSequenceUid, DisplayString);
+	AnimSequenceFactoryNode->InitializeAnimSequenceNode(AnimSequenceUid, DisplayString, BaseNodeContainer);
 
 	if (SkeletonFactoryNode)
 	{
@@ -796,7 +891,10 @@ void UInterchangeGenericAnimationPipeline::CreateAnimSequenceFactoryNode(UInterc
 		// NOTE: Could this be added as an array of FString attributes on the UInterchangeSkeletalAnimationTrackNode
 #if WITH_EDITOR
 		//Iterate all joints to set the meta data value in the anim sequence factory node
-		BaseNodeContainer->ComputeChildrenCache();
+		
+		//Note: We shouldn't be able to get to this point without the ChildrenCache already set, so there is no need to call ComputeChildrenCache.
+		// (Also trying to avoid recreating the ChildrenCache for every AnimSequenceFactoryNode creation call.)
+
 		UE::Interchange::Private::FSkeletonHelper::RecursiveAddSkeletonMetaDataValues(BaseNodeContainer, AnimSequenceFactoryNode, RootJointUid);
 #endif //WITH_EDITOR
 
@@ -822,15 +920,33 @@ void UInterchangeGenericAnimationPipeline::CreateAnimSequenceFactoryNode(UInterc
 								AttributeInfo.Type == EAttributeTypes::Double;
 
 							const bool bForceImportBoneCustomAttribute = CustomAttributeNamesToImport.Contains(AttributeInfo.Name);
-							//Material attribute curve
-							if (!bImportAllAttributesOnBone && bDecimalType && !bForceImportBoneCustomAttribute)
+							
+							EInterchangeAnimationPayLoadType AnimationPayloadType = EInterchangeAnimationPayLoadType::NONE;
+							if (SceneNode->GetAnimationCurveTypeForCurveName(AttributeInfo.Name, AnimationPayloadType))
 							{
-								AnimSequenceFactoryNode->SetAnimatedAttributeCurveName(AttributeInfo.Name);
+								if (AnimationPayloadType == EInterchangeAnimationPayLoadType::CURVE)
+								{
+									AnimSequenceFactoryNode->SetAnimatedAttributeCurveName(AttributeInfo.Name);
+								}
+								else if (AnimationPayloadType == EInterchangeAnimationPayLoadType::STEPCURVE)
+								{
+									AnimSequenceFactoryNode->SetAnimatedAttributeStepCurveName(AttributeInfo.Name);
+								}
 							}
-							else if (bForceImportBoneCustomAttribute || bImportAllAttributesOnBone)
+							else
 							{
-								AnimSequenceFactoryNode->SetAnimatedAttributeStepCurveName(AttributeInfo.Name);
+								//Material attribute curve
+								if (!bImportAllAttributesOnBone && bDecimalType && !bForceImportBoneCustomAttribute)
+								{
+									AnimSequenceFactoryNode->SetAnimatedAttributeCurveName(AttributeInfo.Name);
+								}
+								else if (bForceImportBoneCustomAttribute || bImportAllAttributesOnBone)
+								{
+									AnimSequenceFactoryNode->SetAnimatedAttributeStepCurveName(AttributeInfo.Name);
+								}
 							}
+
+							
 						}
 					}
 				}
@@ -861,11 +977,14 @@ void UInterchangeGenericAnimationPipeline::CreateAnimSequenceFactoryNode(UInterc
 
 	if (CommonSkeletalMeshesAndAnimationsProperties->Skeleton.IsValid())
 	{
-		bool bSkeletonCompatible = true;
-
 		//TODO: support skeleton helper in runtime
 #if WITH_EDITOR
-		bSkeletonCompatible = UE::Interchange::Private::FSkeletonHelper::IsCompatibleSkeleton(CommonSkeletalMeshesAndAnimationsProperties->Skeleton.Get(), RootJointUid, BaseNodeContainer, CommonSkeletalMeshesAndAnimationsProperties->bConvertStaticsWithMorphTargetsToSkeletals || CommonMeshesProperties->ForceAllMeshAsType == EInterchangeForceMeshType::IFMT_SkeletalMesh);
+		bSkeletonCompatible = bSkeletonCompatible && UE::Interchange::Private::FSkeletonHelper::IsCompatibleSkeleton(CommonSkeletalMeshesAndAnimationsProperties->Skeleton.Get()
+			, RootJointUid
+			, BaseNodeContainer
+			, CommonSkeletalMeshesAndAnimationsProperties->bConvertStaticsWithMorphTargetsToSkeletals || CommonMeshesProperties->ForceAllMeshAsType == EInterchangeForceMeshType::IFMT_SkeletalMesh
+			, false /*bCheckForIdenticalSkeleton*/
+			, CommonMeshesProperties->bImportSockets);
 #endif
 		if (bSkeletonCompatible)
 		{
@@ -899,6 +1018,4 @@ void UInterchangeGenericAnimationPipeline::CreateAnimSequenceFactoryNode(UInterc
 
 	AnimSequenceFactoryNode->AddTargetNodeUid(TrackNode.GetUniqueID());
 	TrackNode.AddTargetNodeUid(AnimSequenceFactoryNode->GetUniqueID());
-
-	BaseNodeContainer->AddNode(AnimSequenceFactoryNode);
 }

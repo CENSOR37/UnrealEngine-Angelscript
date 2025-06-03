@@ -28,11 +28,22 @@
 #define VIRTUAL_SHADOW_MAP 0
 #endif
 
+#ifndef MATERIAL_ENABLE_TRANSLUCENT_LOCAL_LIGHT_SHADOW
+#define MATERIAL_ENABLE_TRANSLUCENT_LOCAL_LIGHT_SHADOW 0
+#endif
+#ifndef MATERIAL_ENABLE_TRANSLUCENT_HIGH_QUALITY_LOCAL_LIGHT_SHADOW
+#define MATERIAL_ENABLE_TRANSLUCENT_HIGH_QUALITY_LOCAL_LIGHT_SHADOW 0
+#endif
+#ifndef MATERIAL_ENABLE_TRANSLUCENT_HIGH_QUALITY_DIRECTIONAL_LIGHT_SHADOW
+#define MATERIAL_ENABLE_TRANSLUCENT_HIGH_QUALITY_DIRECTIONAL_LIGHT_SHADOW 0
+#endif
+
 #if VIRTUAL_SHADOW_MAP
 #include "VirtualShadowMaps/VirtualShadowMapProjectionCommon.ush"
-#if SUPPORT_VSM_FOWARD_QUALITY > 0
+#if SUPPORT_VSM_FOWARD_QUALITY > 0 || MATERIAL_ENABLE_TRANSLUCENT_HIGH_QUALITY_LOCAL_LIGHT_SHADOW || MATERIAL_ENABLE_TRANSLUCENT_HIGH_QUALITY_DIRECTIONAL_LIGHT_SHADOW
 #include "VirtualShadowMaps/VirtualShadowMapProjectionFilter.ush"
 #include "VirtualShadowMaps/VirtualShadowMapProjectionDirectional.ush"
+#include "VirtualShadowMaps/VirtualShadowMapProjectionSpot.ush"
 #endif // SUPPORT_VSM_FOWARD_QUALITY
 #endif // VIRTUAL_SHADOW_MAP
 
@@ -148,7 +159,7 @@ FDeferredLightingSplit GetForwardDirectLightingSplit(
 
 	uint LightingChannelMask = GetPrimitive_LightingChannelMask(PrimitiveId);
 
-	const FDirectionalLightData DirectionalLightData = GetDirectionalLightData(EyeIndex);
+	const FDirectionalLightData DirectionalLightData = GetDirectionalLightData();
 
 	BRANCH
 	if (DirectionalLightData.HasDirectionalLight
@@ -193,9 +204,9 @@ FDeferredLightingSplit GetForwardDirectLightingSplit(
 			
 			#if VIRTUAL_SHADOW_MAP
 			BRANCH
-			if ( !bSkipDirLightVirtualShadowMapEvaluation && ForwardLightData.DirectionalLightVSM != INDEX_NONE )
+			if ( !bSkipDirLightVirtualShadowMapEvaluation && ForwardLightStruct.DirectionalLightVSM != INDEX_NONE )
 			{
-				#if SUPPORT_VSM_FOWARD_QUALITY == 1
+				#if SUPPORT_VSM_FOWARD_QUALITY == 1 || MATERIAL_ENABLE_TRANSLUCENT_HIGH_QUALITY_DIRECTIONAL_LIGHT_SHADOW
 				{
 					const FLightShaderParameters DirectionalLight = ConvertToLightShaderParameters(LightData);
 
@@ -203,7 +214,7 @@ FDeferredLightingSplit GetForwardDirectLightingSplit(
 					float SMRTRayOffset = ScreenRayLengthWorld;
 
 					FVirtualShadowMapSampleResult VirtualShadowMapSample = TraceDirectional(
-						ForwardLightData.DirectionalLightVSM,
+						ForwardLightStruct.DirectionalLightVSM,
 						DirectionalLight,
 						PixelPos,
 						GBufferData.Depth,
@@ -218,7 +229,7 @@ FDeferredLightingSplit GetForwardDirectLightingSplit(
 				}
 				#else
 				{
-					FVirtualShadowMapSampleResult VirtualShadowMapSample = SampleVirtualShadowMapDirectional( ForwardLightData.DirectionalLightVSM, TranslatedWorldPosition );
+					FVirtualShadowMapSampleResult VirtualShadowMapSample = SampleVirtualShadowMapDirectional( ForwardLightStruct.DirectionalLightVSM, TranslatedWorldPosition );
 					DynamicShadowFactor *= VirtualShadowMapSample.ShadowFactor;
 				}
 				#endif
@@ -259,19 +270,19 @@ FDeferredLightingSplit GetForwardDirectLightingSplit(
 
 #if !DISABLE_FORWARD_LOCAL_LIGHTS
 
-	const FCulledLightsGridHeader CulledLightsGridHeader = GetCulledLightsGridHeader(GridIndex, EyeIndex);
+	const FCulledLightsGridHeader CulledLightsGridHeader = GetCulledLightsGridHeader(GridIndex);
 
 	
-	// Limit max to ForwardLightData.NumLocalLights.
+	// Limit max to ForwardLightStruct.NumLocalLights.
 	// This prevents GPU hangs when the PS tries to read from uninitialized NumCulledLightsGrid buffer
-	const uint NumLightsInGridCell = min(CulledLightsGridHeader.NumLights, GetMaxLightsPerCell(EyeIndex));
+	const uint NumLightsInGridCell = min(CulledLightsGridHeader.NumLights, GetMaxLightsPerCell());
 
 	LOOP
 	for (uint GridLightListIndex = 0; GridLightListIndex < NumLightsInGridCell; GridLightListIndex++)
 	{
 		half4 PreviewShadowMapChannelMask = 1;
 		uint  LocalLightingChannelMask = LIGHTING_CHANNEL_MASK;
-		const FLocalLightData LocalLight = GetLocalLightData(CulledLightsGridHeader.DataStartIndex + GridLightListIndex, EyeIndex);
+		const FLocalLightData LocalLight = GetLocalLightDataFromGrid(CulledLightsGridHeader.DataStartIndex + GridLightListIndex, EyeIndex);
 		
 	#if MATERIALBLENDING_ANY_TRANSLUCENT
 		if(UnpackAffectsTranslucentLighting(LocalLight) == 0)
@@ -296,6 +307,45 @@ FDeferredLightingSplit GetForwardDirectLightingSplit(
 
 		float DynamicShadowing = dot(PreviewShadowMapChannelMask, DynamicShadowFactors);
 		float4 LightAttenuation = float4(1, 1, DynamicShadowing.x, DynamicShadowing.x);
+
+		#if VIRTUAL_SHADOW_MAP && (SUPPORT_SHADOWED_LOCAL_LIGHT_ON_FORWARD_LIT_TRANSLUCENT || MATERIAL_ENABLE_TRANSLUCENT_LOCAL_LIGHT_SHADOW)
+		BRANCH
+		if (LocalLight.Internal.VirtualShadowMapId != INDEX_NONE)
+		{
+			float DynamicShadowFactor = 1.f;
+			LightData.ShadowedBits = 1;
+			#if SUPPORT_VSM_FOWARD_QUALITY == 1 || MATERIAL_ENABLE_TRANSLUCENT_HIGH_QUALITY_LOCAL_LIGHT_SHADOW
+			{
+				const FLightShaderParameters LocalLightShaderParameters = ConvertToLightShaderParameters(LightData);
+
+				const float ScreenRayLengthWorld = VirtualShadowMap.ScreenRayLength * View.ClipToView[1][1] * GBufferData.Depth;
+				float SMRTRayOffset = ScreenRayLengthWorld;
+
+				FVirtualShadowMapSampleResult VirtualShadowMapSample = TraceLocalLight(
+					LocalLight.Internal.VirtualShadowMapId,
+					LocalLightShaderParameters,
+					PixelPos,
+					GBufferData.Depth,
+					TranslatedWorldPosition,
+					SMRTRayOffset,
+					Dither,
+					GBufferData.WorldNormal);
+
+				FilterVirtualShadowMapSampleResult(PixelPos, VirtualShadowMapSample);
+
+				DynamicShadowFactor *= VirtualShadowMapSample.ShadowFactor;
+			}
+			#else
+			{
+				FVirtualShadowMapSampleResult VirtualShadowMapSample = SampleVirtualShadowMapLocal(LocalLight.Internal.VirtualShadowMapId, TranslatedWorldPosition);
+				DynamicShadowFactor *= VirtualShadowMapSample.ShadowFactor;
+			}
+			#endif
+
+			LightAttenuation = DynamicShadowFactor;
+		}
+		#endif
+
 		float SurfaceShadow = 1.0f;
 		FDeferredLightingSplit NewLighting = GetDynamicLightingSplit(TranslatedWorldPosition, -CameraVector, GBufferData, 1, LightData, LightAttenuation, Dither, uint2(0,0), SurfaceShadow);
 
@@ -310,7 +360,7 @@ FDeferredLightingSplit GetForwardDirectLightingSplit(
 #endif
 
 	// Zero out direct lighting if show flag is disabled
-	if (ForwardLightData.DirectLightingShowFlag == 0)
+	if (ForwardLightStruct.DirectLightingShowFlag == 0)
 	{
 		DirectLighting.DiffuseLighting = 0.0f;
 		DirectLighting.SpecularLighting = 0.0f;
@@ -325,7 +375,7 @@ float3 GetForwardDirectLightingForVertexLighting(uint GridIndex, float3 Translat
 	// Using white for diffuse color, real diffuse color will be incorporated per-pixel
 	float3 DiffuseColor = 1.0f;
 
-	const FDirectionalLightData DirectionalLightData = GetDirectionalLightData(EyeIndex);
+	const FDirectionalLightData DirectionalLightData = GetDirectionalLightData();
 
 	BRANCH
 	if (DirectionalLightData.HasDirectionalLight)
@@ -353,16 +403,16 @@ float3 GetForwardDirectLightingForVertexLighting(uint GridIndex, float3 Translat
 		DirectLighting += LightColor * (NoL * ShadowFactor) * DiffuseLighting;
 	}
 	
-	const FCulledLightsGridHeader CulledLightsGridHeader = GetCulledLightsGridHeader(GridIndex, EyeIndex);
+	const FCulledLightsGridHeader CulledLightsGridHeader = GetCulledLightsGridHeader(GridIndex);
 
-	// Limit max to ForwardLightData.NumLocalLights.
+	// Limit max to ForwardLightStruct.NumLocalLights.
 	// This prevents GPU hangs when the PS tries to read from uninitialized NumCulledLightsGrid buffer
-	const uint NumLightsInGridCell = min(CulledLightsGridHeader.NumLights, GetMaxLightsPerCell(EyeIndex));
+	const uint NumLightsInGridCell = min(CulledLightsGridHeader.NumLights, GetMaxLightsPerCell());
 
 	LOOP
 	for (uint GridLightListIndex = 0; GridLightListIndex < NumLightsInGridCell; GridLightListIndex++)
 	{
-		const FLocalLightData LocalLight = GetLocalLightData(CulledLightsGridHeader.DataStartIndex + GridLightListIndex, EyeIndex);
+		const FLocalLightData LocalLight = GetLocalLightDataFromGrid(CulledLightsGridHeader.DataStartIndex + GridLightListIndex, EyeIndex);
 		const FSimpleDeferredLightData LightData = ConvertToSimpleLight(LocalLight);
 
 		// No specular for vertex lighting
@@ -373,7 +423,7 @@ float3 GetForwardDirectLightingForVertexLighting(uint GridIndex, float3 Translat
 	}
 
 	// Zero out direct lighting if show flag is disabled
-	if (ForwardLightData.DirectLightingShowFlag == 0)
+	if (ForwardLightStruct.DirectLightingShowFlag == 0)
 	{
 		DirectLighting = 0.0f;
 	}
@@ -401,7 +451,7 @@ uint MortonCode( uint x )
 #define REFLECTION_COMPOSITE_HAS_SPHERE_CAPTURES 1
 #include "ReflectionEnvironmentComposite.ush"
 
-half3 GetImageBasedReflectionSpecular(FMaterialPixelParameters MaterialParameters, float3 RayDirection, half Roughness, half IndirectIrradiance, uint GridIndex, int SingleCaptureIndex, uint EyeIndex)
+half3 GetImageBasedReflectionSpecular(FMaterialPixelParameters MaterialParameters, float3 RayDirection, half Roughness, half IndirectIrradiance, uint GridIndex, int SingleCaptureIndex)
 {
 	float3 SpecularIBL;
 	bool bUseLumenFrontLayerReflection = false;
@@ -430,13 +480,13 @@ half3 GetImageBasedReflectionSpecular(FMaterialPixelParameters MaterialParameter
 	else if (LumenRadianceCacheCoverage.bValid)
 	{
 		float ConeHalfAngle = 0;
-		SpecularIBL = SampleRadianceCacheInterpolated(LumenRadianceCacheCoverage, WSHackToFloat(GetWorldPosition(MaterialParameters)), RayDirection, ConeHalfAngle);
+		SpecularIBL = SampleRadianceCacheInterpolated(LumenRadianceCacheCoverage, WSHackToFloat(GetWorldPosition(MaterialParameters)), RayDirection, ConeHalfAngle, /*RandomScalarForStochasticInterpolation*/ 0.5f).Radiance;
 	}
 	// Fallback to unshadowed skylight if no valid Radiance Cache
 	else
 #endif
 	{
-		FCulledReflectionCapturesGridHeader CulledReflectionCapturesGridHeader = GetCulledReflectionCapturesGridHeader(GridIndex, EyeIndex);
+		FCulledReflectionCapturesGridHeader CulledReflectionCapturesGridHeader = GetCulledReflectionCapturesGridHeader(GridIndex);
 
 		const bool bCompositeSkylight = true;
 		SpecularIBL = CompositeReflectionCapturesAndSkylightTWS(
@@ -450,8 +500,7 @@ half3 GetImageBasedReflectionSpecular(FMaterialPixelParameters MaterialParameter
 			CulledReflectionCapturesGridHeader.NumReflectionCaptures, 
 			CulledReflectionCapturesGridHeader.DataStartIndex, 
 			SingleCaptureIndex,
-			bCompositeSkylight,
-			EyeIndex);
+			bCompositeSkylight);
 	}
 
 #if MATERIAL_SSR && !FORWARD_SHADING
@@ -514,7 +563,7 @@ half3 GetImageBasedReflectionSpecular(FMaterialPixelParameters MaterialParameter
 	return SpecularLighting;
 }
 
-half3 GetImageBasedReflectionLighting(FMaterialPixelParameters MaterialParameters, half Roughness, half3 SpecularColor, half IndirectIrradiance, uint GridIndex, int SingleCaptureIndex, uint EyeIndex)
+half3 GetImageBasedReflectionLighting(FMaterialPixelParameters MaterialParameters, half Roughness, half3 SpecularColor, half IndirectIrradiance, uint GridIndex, int SingleCaptureIndex)
 {
 	float3 N = MaterialParameters.WorldNormal;
 	float3 V = MaterialParameters.CameraVector;
@@ -522,7 +571,7 @@ half3 GetImageBasedReflectionLighting(FMaterialPixelParameters MaterialParameter
 	float3 RayDirection = 2 * dot(V, N) * N - V;
 	half NoV = saturate(dot(N, V));
 
-	const float3 SpecularLighting = GetImageBasedReflectionSpecular(MaterialParameters, RayDirection, Roughness, IndirectIrradiance, GridIndex, SingleCaptureIndex, EyeIndex);
+	const float3 SpecularLighting = GetImageBasedReflectionSpecular(MaterialParameters, RayDirection, Roughness, IndirectIrradiance, GridIndex, SingleCaptureIndex);
 		
 #if MATERIAL_USE_PREINTEGRATED_GF
 	SpecularColor = EnvBRDF(SpecularColor, Roughness, NoV);
@@ -530,9 +579,4 @@ half3 GetImageBasedReflectionLighting(FMaterialPixelParameters MaterialParameter
 	SpecularColor = EnvBRDFApprox(SpecularColor, Roughness, NoV);
 #endif
 	return SpecularLighting * SpecularColor;
-}
-
-half3 GetImageBasedReflectionLighting(FMaterialPixelParameters MaterialParameters, half Roughness, half3 SpecularColor, half IndirectIrradiance, uint GridIndex, int SingleCaptureIndex)
-{
-	return GetImageBasedReflectionLighting(MaterialParameters, Roughness, SpecularColor, IndirectIrradiance, GridIndex, SingleCaptureIndex, 0);
 }

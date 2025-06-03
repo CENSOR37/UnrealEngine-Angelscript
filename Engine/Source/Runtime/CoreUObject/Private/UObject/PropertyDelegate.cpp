@@ -43,7 +43,7 @@ void FDelegateProperty::PostDuplicate(const FField& InField)
 	Super::PostDuplicate(InField);
 }
 
-void FDelegateProperty::InstanceSubobjects(void* Data, void const* DefaultData, UObject* InOwner, FObjectInstancingGraph* InstanceGraph )
+void FDelegateProperty::InstanceSubobjects(void* Data, void const* DefaultData, TNotNull<UObject*> InOwner, FObjectInstancingGraph* InstanceGraph )
 {
 	for( int32 i=0; i<ArrayDim; i++ )
 	{
@@ -131,11 +131,6 @@ FString FDelegateProperty::GetCPPType( FString* ExtendedTypeText/*=NULL*/, uint3
 		}
 	}
 	return FString(TEXT("F")) + UnmangledFunctionName;
-}
-
-FString FDelegateProperty::GetCPPTypeForwardDeclaration() const
-{
-	return FString();
 }
 
 void FDelegateProperty::ExportText_Internal( FString& ValueStr, const void* PropertyValueOrContainer, EPropertyPointerType PropertyPointerType, const void* DefaultValue, UObject* Parent, int32 PortFlags, UObject* ExportRootScope ) const

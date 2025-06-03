@@ -13,7 +13,6 @@
 #include "Elements/Columns/TypedElementPackageColumns.h"
 #include "Elements/Columns/TypedElementTransformColumns.h"
 #include "Elements/Columns/TypedElementTypeInfoColumns.h"
-#include "Elements/Framework/TypedElementIndexHasher.h"
 #include "Elements/Framework/TypedElementQueryBuilder.h"
 #include "HAL/IConsoleManager.h"
 #include "Logging/LogMacros.h"
@@ -89,6 +88,8 @@ void UEditorDataStorageCompatibility::Initialize(UEditorDataStorage* InStorage)
 	// Used to get all the worlds and register the actor create/destroy handles on them.
 	PostWorldInitializationDelegateHandle = FWorldDelegates::OnPostWorldInitialization.AddUObject(this, &UEditorDataStorageCompatibility::OnPostWorldInitialization);
 	PreWorldFinishDestroyDelegateHandle = FWorldDelegates::OnPreWorldFinishDestroy.AddUObject(this, &UEditorDataStorageCompatibility::OnPreWorldFinishDestroy);
+
+	ActorOuterChangedDelegateHandle = GEngine->OnLevelActorOuterChanged().AddUObject(this, &UEditorDataStorageCompatibility::OnActorOuterChanged);
 }
 
 void UEditorDataStorageCompatibility::Deinitialize()
@@ -101,6 +102,8 @@ void UEditorDataStorageCompatibility::Deinitialize()
 	{
 		It.Key->RemoveOnActorDestroyedHandler(It.Value);
 	}
+
+	GEngine->OnLevelActorOuterChanged().RemoveAll(this);
 
 	FWorldDelegates::OnPreWorldFinishDestroy.Remove(PreWorldFinishDestroyDelegateHandle);
 	FWorldDelegates::OnPostWorldInitialization.Remove(PostWorldInitializationDelegateHandle);
@@ -131,7 +134,7 @@ void UEditorDataStorageCompatibility::RegisterDealiaserCallback(ObjectToRowDeali
 }
 
 void UEditorDataStorageCompatibility::RegisterTypeTableAssociation(
-	TObjectPtr<UStruct> TypeInfo, UE::Editor::DataStorage::TableHandle Table)
+	TWeakObjectPtr<UStruct> TypeInfo, UE::Editor::DataStorage::TableHandle Table)
 {
 	using namespace UE::Editor::DataStorage;
 	
@@ -217,7 +220,8 @@ UE::Editor::DataStorage::RowHandle UEditorDataStorageCompatibility::AddCompatibl
 	return bCanAddObject ? AddCompatibleObjectExplicitTransactionable<true>(Object) : UE::Editor::DataStorage::InvalidRowHandle;
 }
 
-UE::Editor::DataStorage::RowHandle UEditorDataStorageCompatibility::AddCompatibleObjectExplicit(void* Object, TWeakObjectPtr<UScriptStruct> TypeInfo)
+
+UE::Editor::DataStorage::RowHandle UEditorDataStorageCompatibility::AddCompatibleObjectExplicit(void* Object, TWeakObjectPtr<const UScriptStruct> TypeInfo)
 {
 	using namespace UE::Editor::DataStorage;
 	
@@ -228,7 +232,7 @@ UE::Editor::DataStorage::RowHandle UEditorDataStorageCompatibility::AddCompatibl
 	if (!Storage->IsRowAvailable(Result))
 	{
 		Result = Storage->ReserveRow();
-		Storage->IndexRow(GenerateIndexHash(Object), Result);
+		Storage->MapRow(FMapKey(Object), Result);
 		if (Private::bUseCommandBuffer)
 		{
 			QueuedCommands.AddCommand(FAddCompatibleExternalObject{ .Object = Object, .TypeInfo = TypeInfo, .Row = Result });
@@ -260,8 +264,7 @@ void UEditorDataStorageCompatibility::RemoveCompatibleObjectExplicit(void* Objec
 	{
 		FScopedExclusiveLock Lock(EGlobalLockScope::Public);
 
-		IndexHash Hash = GenerateIndexHash(Object);
-		RowHandle Row = Storage->FindIndexedRow(Hash);
+		RowHandle Row = Storage->LookupMappedRow(FMapKeyView(Object));
 		if (Storage->IsRowAvailable(Row))
 		{
 			const FTypedElementScriptStructTypeInfoColumn* TypeInfoColumn = Storage->GetColumn<FTypedElementScriptStructTypeInfoColumn>(Row);
@@ -282,7 +285,7 @@ UE::Editor::DataStorage::RowHandle UEditorDataStorageCompatibility::FindRowWithC
 	{
 		FScopedSharedLock Lock(EGlobalLockScope::Public);
 
-		RowHandle Row = Storage->FindIndexedRow(GenerateIndexHash(Object));
+		RowHandle Row = Storage->LookupMappedRow(FMapKeyView(Object));
 		return Storage->IsRowAvailable(Row) ? Row : DealiasObject(Object);
 	}
 	return InvalidRowHandle;
@@ -294,7 +297,7 @@ UE::Editor::DataStorage::RowHandle UEditorDataStorageCompatibility::FindRowWithC
 
 	using namespace UE::Editor::DataStorage;
 
-	return (Object && Storage && Storage->IsAvailable()) ? Storage->FindIndexedRow(GenerateIndexHash(Object)) : InvalidRowHandle;
+	return (Object && Storage && Storage->IsAvailable()) ? Storage->LookupMappedRow(FMapKeyView(Object)) : InvalidRowHandle;
 }
 
 bool UEditorDataStorageCompatibility::SupportsExtension(FName Extension) const
@@ -347,7 +350,7 @@ void UEditorDataStorageCompatibility::Reset()
 void UEditorDataStorageCompatibility::CreateStandardArchetypes()
 {
 	// Thread-safe as this is only called from a function that has an exclusive lock.
-
+	using namespace UE::Editor::DataStorage;
 	StandardActorTable = Storage->RegisterTable(TTypedElementColumnTypeList<
 			FTypedElementUObjectColumn, FTypedElementUObjectIdColumn, FTypedElementClassTypeInfoColumn,
 			FTypedElementLabelColumn, FTypedElementLabelHashColumn, FTypedElementActorTag,
@@ -401,7 +404,7 @@ bool UEditorDataStorageCompatibility::ShouldAddObject(const UObject* Object) con
 	FScopedSharedLock Lock(EGlobalLockScope::Public);
 
 	bool Include = true;
-	if (!Storage->IsRowAvailable(Storage->FindIndexedRow(GenerateIndexHash(Object))))
+	if (!Storage->IsRowAvailable(Storage->LookupMappedRow(FMapKeyView(Object))))
 	{
 		const ObjectRegistrationFilter* Filter = ObjectRegistrationFilters.GetData();
 		const ObjectRegistrationFilter* FilterEnd = Filter + ObjectRegistrationFilters.Num();
@@ -442,7 +445,7 @@ UE::Editor::DataStorage::RowHandle UEditorDataStorageCompatibility::AddCompatibl
 	if (!Storage->IsRowAvailable(Result))
 	{
 		Result = Storage->ReserveRow();
-		Storage->IndexRow(GenerateIndexHash(Object), Result);
+		Storage->MapRow(FMapKey(Object), Result);
 		if (Private::bUseCommandBuffer)
 		{
 			QueuedCommands.AddCommand(FAddCompatibleUObject{ .Object = Object, .Row = Result });
@@ -485,9 +488,7 @@ void UEditorDataStorageCompatibility::RemoveCompatibleObjectExplicitTransactiona
 	// non-buffered to reduce the additional locks/unlocks while the buffered version doesn't need any locking beyond the
 	// shared lock FindIndexedRow does. Not adding an exclusive here means some additional lock/unlocking but doesn't make
 	// the code thread unsafe.
-	IndexHash Hash = GenerateIndexHash(Object);
-	RowHandle Row = Storage->FindIndexedRow(Hash);
-
+	RowHandle Row = Storage->LookupMappedRow(FMapKeyView(Object));
 	if (Storage->IsRowAvailable(Row))
 	{
 		RemoveCompatibleObjectExplicitTransactionable<bEnableTransactions>(Object, Row);
@@ -649,9 +650,9 @@ void UEditorDataStorageCompatibility::FPendingTypeInformationUpdate::Process(UEd
 			[this](IDirectQueryContext& Context, FTypedElementScriptStructTypeInfoColumn& Type)
 			{
 				if (TOptional<TWeakObjectPtr<UObject>> NewObject = 
-					ProcessResolveTypeRecursively(reinterpret_cast<TWeakObjectPtr<UScriptStruct>&>(Type.TypeInfo)); NewObject.IsSet())
+					ProcessResolveTypeRecursively(reinterpret_cast<TWeakObjectPtr<const UScriptStruct>&>(Type.TypeInfo)); NewObject.IsSet())
 				{
-					Type.TypeInfo = Cast<UScriptStruct>(*NewObject);
+					Type.TypeInfo = Cast<const UScriptStruct>(*NewObject);
 					checkf(Type.TypeInfo.IsValid(),
 						TEXT("Type info column in data storage has been re-instanced to an object without struct type information"));
 				}
@@ -662,7 +663,7 @@ void UEditorDataStorageCompatibility::FPendingTypeInformationUpdate::Process(UEd
 			{
 				if (TOptional<TWeakObjectPtr<UObject>> NewObject = ProcessResolveTypeRecursively(Entry.TypeInfo); NewObject.IsSet())
 				{
-					Entry.TypeInfo = Cast<UScriptStruct>(*NewObject);
+					Entry.TypeInfo = Cast<const UScriptStruct>(*NewObject);
 					checkf(Entry.TypeInfo.Get(),
 						TEXT("Type info pending processing in data storage has been re-instanced to an object without struct type information"));
 				}
@@ -673,7 +674,7 @@ void UEditorDataStorageCompatibility::FPendingTypeInformationUpdate::Process(UEd
 }
 
 TOptional<TWeakObjectPtr<UObject>> UEditorDataStorageCompatibility::FPendingTypeInformationUpdate::ProcessResolveTypeRecursively(
-	const TWeakObjectPtr<UObject>& Target)
+	const TWeakObjectPtr<const UObject>& Target)
 {
 	// Thread-safety guaranteed because this is a private function that only gets called from functions that called inside a mutex.
 
@@ -728,7 +729,7 @@ void UEditorDataStorageCompatibility::PendingRegistration<AddressType>::ForEachA
 }
 
 template<typename AddressType>
-void UEditorDataStorageCompatibility::PendingRegistration<AddressType>::ProcessEntries(IEditorDataStorageProvider& StorageInterface,
+void UEditorDataStorageCompatibility::PendingRegistration<AddressType>::ProcessEntries(UE::Editor::DataStorage::ICoreProvider& StorageInterface,
 	UEditorDataStorageCompatibility& Compatibility, const TFunctionRef<void(UE::Editor::DataStorage::RowHandle, const AddressType&)>& SetupRowCallback)
 {
 	// Thread-safe as it's only called from functions that already lock using.
@@ -897,7 +898,7 @@ void UEditorDataStorageCompatibility::TickPendingUObjectRegistration()
 		UObjectsPendingRegistration.ProcessEntries(*Storage, *this,
 			[this](UE::Editor::DataStorage::RowHandle Row, const TWeakObjectPtr<UObject>& Object)
 			{
-				IEditorDataStorageProvider* Interface = Storage;
+				UE::Editor::DataStorage::ICoreProvider* Interface = Storage;
 				Interface->AddColumn(Row, FTypedElementUObjectColumn{ .Object = Object });
 				Interface->AddColumn(Row, FTypedElementUObjectIdColumn
 					{ 
@@ -927,7 +928,7 @@ void UEditorDataStorageCompatibility::TickPendingExternalObjectRegistration()
 		ExternalObjectsPendingRegistration.ProcessEntries(*Storage, *this,
 			[this](UE::Editor::DataStorage::RowHandle Row, const ExternalObjectRegistration& Object)
 			{
-				IEditorDataStorageProvider* Interface = Storage;
+				UE::Editor::DataStorage::ICoreProvider* Interface = Storage;
 				Interface->AddColumn(Row, FTypedElementExternalObjectColumn{ .Object = Object.Object });
 				Interface->AddColumn(Row, FTypedElementScriptStructTypeInfoColumn{ .TypeInfo = Object.TypeInfo });
 				// Make sure the new row is tagged for update.
@@ -1117,13 +1118,13 @@ void UEditorDataStorageCompatibility::OnPostGcUnreachableAnalysis()
 				[this](RowHandle Row, const FTypedElementUObjectIdColumn& ObjectId)
 				{
 					FUObjectItem* Description = GUObjectArray.IndexToObject(ObjectId.Id);
-					if (ensureMsgf(Description && Description->SerialNumber == ObjectId.SerialNumber,
+					if (ensureMsgf(Description && Description->GetSerialNumber() == ObjectId.SerialNumber,
 						TEXT("The UObject found in TEDS no longer exists. TEDS was likely not informed in an earlier GC pass.")))
 						// Unable to provide additional information such as the UObject's name as the UObject will not be valid.
 					{
 						if (Description->HasAnyFlags(EInternalObjectFlags::Garbage | EInternalObjectFlags::Unreachable))
 						{
-							if (UObject* Object = static_cast<UObject*>(Description->Object)) // No need to delete if this isn't a full UObject.
+							if (UObject* Object = static_cast<UObject*>(Description->GetObject())) // No need to delete if this isn't a full UObject.
 							{
 								QueuedCommands.AddCommand(FRemoveCompatibleUObject{ .Object = Object, .ObjectRow = Row });
 							}
@@ -1141,7 +1142,7 @@ void UEditorDataStorageCompatibility::OnPostGcUnreachableAnalysis()
 				[&DeletedObjects](RowHandle Row, const FTypedElementUObjectIdColumn& ObjectId)
 				{
 					FUObjectItem* Description = GUObjectArray.IndexToObject(ObjectId.Id);
-					if (ensureMsgf(Description && Description->SerialNumber == ObjectId.SerialNumber,
+					if (ensureMsgf(Description && Description->GetSerialNumber() == ObjectId.SerialNumber,
 						TEXT("The UObject found in TEDS no longer exists. TEDS was likely not informed in an earlier GC pass.")))
 						// Unable to provide additional information such as the UObject's name as the UObject will not be valid.
 					{
@@ -1154,7 +1155,7 @@ void UEditorDataStorageCompatibility::OnPostGcUnreachableAnalysis()
 
 			for (TPair<FUObjectItem*, RowHandle>& ObjectItem : DeletedObjects)
 			{
-				if (UObject* Object = static_cast<UObject*>(ObjectItem.Key->Object)) // No need to delete if this isn't a full UObject.
+				if (UObject* Object = static_cast<UObject*>(ObjectItem.Key->GetObject())) // No need to delete if this isn't a full UObject.
 				{
 					RemoveCompatibleObjectExplicitTransactionable<false>(Object, ObjectItem.Value);
 				}
@@ -1191,6 +1192,19 @@ void UEditorDataStorageCompatibility::OnActorDestroyed(AActor* Actor)
 {
 	// The only function called is already thread safe.
 	RemoveCompatibleObjectExplicit(Actor);
+}
+
+void UEditorDataStorageCompatibility::OnActorOuterChanged(AActor* Actor, UObject* Outer)
+{
+	// We only want to register actors outer'd to a level in TEDS - so if the outer changes we add/remove the object based on that status
+	if (Actor->GetLevel())
+	{
+		AddCompatibleObjectExplicit(Actor);
+	}
+	else
+	{
+		RemoveCompatibleObjectExplicit(Actor);
+	}
 }
 
 SIZE_T GetTypeHash(const UEditorDataStorageCompatibility::FSyncTagInfo& Column)
@@ -1265,7 +1279,7 @@ void UEditorDataStorageCompatibility::FRegistrationCommandChange::Revert(UObject
 	if (UObject* TargetRetrieved = TargetObject.Get(/*bEvenIfPendingKill=*/ true))
 	{
 		UEditorDataStorageCompatibility* DataStorageCompat = Owner.Get(); 
-		IEditorDataStorageProvider* DataStorage = DataStorageCompat->Storage;
+		ICoreProvider* DataStorage = DataStorageCompat->Storage;
 			
 		RowHandle ObjectRow = DataStorageCompat->FindRowWithCompatibleObjectExplicit(TargetRetrieved);
 		if (DataStorage->IsRowAvailable(ObjectRow))
@@ -1301,7 +1315,7 @@ UEditorDataStorageCompatibility::FDeregistrationCommandChange::FDeregistrationCo
 {
 	using namespace UE::Editor::DataStorage;
 
-	IEditorDataStorageProvider* DataStorage = InOwner->Storage;
+	ICoreProvider* DataStorage = InOwner->Storage;
 
 	RowHandle ObjectRow = InOwner->FindRowWithCompatibleObjectExplicit(InTargetObject);
 	if (DataStorage->IsRowAvailable(ObjectRow))

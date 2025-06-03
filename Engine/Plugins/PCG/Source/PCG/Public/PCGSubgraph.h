@@ -10,38 +10,40 @@
 
 #include "PCGSubgraph.generated.h"
 
+#define UE_API PCG_API
+
 namespace PCGBaseSubgraphConstants
 {
 	static const FString UserParameterTagData = TEXT("PCGUserParametersTagData");
 }
 
-UCLASS(Abstract)
-class PCG_API UPCGBaseSubgraphSettings : public UPCGSettings
+UCLASS(MinimalAPI, Abstract)
+class UPCGBaseSubgraphSettings : public UPCGSettings
 {
 	GENERATED_BODY()
 public:
-	UPCGGraph* GetSubgraph() const;
+	UE_API UPCGGraph* GetSubgraph() const;
 	virtual UPCGGraphInterface* GetSubgraphInterface() const { return nullptr; }
 
 	/** Returns true if the subgraphs nodes were not inlined into the parent graphs tasks during compilation. */
 	virtual bool IsDynamicGraph() const { return false; }
 
 	// Use this method from the outside to set the subgraph, as it will connect editor callbacks
-	virtual void SetSubgraph(UPCGGraphInterface* InGraph);
+	UE_API virtual void SetSubgraph(UPCGGraphInterface* InGraph);
 
 protected:
 	//~Begin UObject interface implementation
-	virtual void PostLoad() override;
-	virtual void BeginDestroy() override;
-	virtual void PostDuplicate(bool bDuplicateForPIE) override;
-	virtual void PostEditImport() override;
-	virtual void PostInitProperties() override;
+	UE_API virtual void PostLoad() override;
+	UE_API virtual void BeginDestroy() override;
+	UE_API virtual void PostDuplicate(bool bDuplicateForPIE) override;
+	UE_API virtual void PostEditImport() override;
+	UE_API virtual void PostInitProperties() override;
 
 #if WITH_EDITOR
-	virtual void PreEditUndo() override;
-	virtual void PostEditUndo() override;
-	virtual void PreEditChange(FProperty* PropertyAboutToChange) override;
-	virtual void PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent) override;
+	UE_API virtual void PreEditUndo() override;
+	UE_API virtual void PostEditUndo() override;
+	UE_API virtual void PreEditChange(FProperty* PropertyAboutToChange) override;
+	UE_API virtual void PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent) override;
 #endif
 	//~End UObject interface implementation
 
@@ -55,76 +57,81 @@ public:
 
 protected:
 #if WITH_EDITOR
-	virtual void GetStaticTrackedKeys(FPCGSelectionKeyToSettingsMap& OutKeysToSettings, TArray<TObjectPtr<const UPCGGraph>>& OutVisitedGraphs) const override;
+	UE_API virtual void GetStaticTrackedKeys(FPCGSelectionKeyToSettingsMap& OutKeysToSettings, TArray<TObjectPtr<const UPCGGraph>>& OutVisitedGraphs) const override;
 	virtual bool CanDynamicallyTrackKeys() const override { return true; }
-	virtual EPCGChangeType GetChangeTypeForProperty(const FName& InPropertyName) const override;
+	UE_API virtual EPCGChangeType GetChangeTypeForProperty(const FName& InPropertyName) const override;
 #endif
 
-	TArray<FPCGPinProperties> InputPinProperties() const override;
-	TArray<FPCGPinProperties> OutputPinProperties() const override;
+	UE_API TArray<FPCGPinProperties> InputPinProperties() const override;
+	UE_API TArray<FPCGPinProperties> OutputPinProperties() const override;
 	//~End UPCGSettings interface
 
 	virtual void SetSubgraphInternal(UPCGGraphInterface* InGraph) {}
 
 #if WITH_EDITOR
-	void SetupCallbacks();
-	void TeardownCallbacks();
+	UE_API void SetupCallbacks();
+	UE_API void TeardownCallbacks();
 
-	void OnSubgraphChanged(UPCGGraphInterface* InGraph, EPCGChangeType ChangeType);
+	UE_API void OnSubgraphChanged(UPCGGraphInterface* InGraph, EPCGChangeType ChangeType);
 #endif
 
 protected:
 	// Overrides
-	virtual void FixingOverridableParamPropertyClass(FPCGSettingsOverridableParam& Param) const;
+	UE_API virtual void FixingOverridableParamPropertyClass(FPCGSettingsOverridableParam& Param) const;
 #if WITH_EDITOR
-	virtual TArray<FPCGSettingsOverridableParam> GatherOverridableParams() const override;
+	UE_API virtual TArray<FPCGSettingsOverridableParam> GatherOverridableParams() const override;
 #endif // WITH_EDITOR
 };
 
-UCLASS(BlueprintType, ClassGroup=(Procedural))
-class PCG_API UPCGSubgraphSettings : public UPCGBaseSubgraphSettings
+UCLASS(MinimalAPI, BlueprintType, ClassGroup=(Procedural))
+class UPCGSubgraphSettings : public UPCGBaseSubgraphSettings
 {
 	GENERATED_BODY()
 
 public:
-	UPCGSubgraphSettings(const FObjectInitializer& InObjectInitializer);
+	UE_API UPCGSubgraphSettings(const FObjectInitializer& InObjectInitializer);
 
 protected:
 	//~Begin UObject interface implementation
-	virtual void PostLoad() override;
+	UE_API virtual void PostLoad() override;
 #if WITH_EDITOR
-	virtual void PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent) override;
+	UE_API virtual void PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent) override;
 #endif
 	//~End UObject interface implementation
 
 public:
 	//~UPCGSettings interface implementation
-	virtual UPCGNode* CreateNode() const override;
+	UE_API virtual UPCGNode* CreateNode() const override;
 
 #if WITH_EDITOR
 	virtual FName GetDefaultNodeName() const override { return FName(TEXT("Subgraph")); }
 	virtual FText GetDefaultNodeTitle() const override { return NSLOCTEXT("PCGSubgraphSettings", "NodeTitle", "Subgraph"); }
-	virtual FLinearColor GetNodeTitleColor() const override;
+	UE_API virtual FLinearColor GetNodeTitleColor() const override;
 	virtual EPCGSettingsType GetType() const override { return EPCGSettingsType::Subgraph; }
-	virtual UObject* GetJumpTargetForDoubleClick() const override;
+	UE_API virtual UObject* GetJumpTargetForDoubleClick() const override;
 	virtual bool GetPinExtraIcon(const UPCGPin* InPin, FName& OutExtraIcon, FText& OutTooltip) const override { return false; }
 #endif
 
-	virtual FString GetAdditionalTitleInformation() const override;
+	UE_API virtual FString GetAdditionalTitleInformation() const override;
 
 protected:
 #if WITH_EDITOR
-	virtual EPCGChangeType GetChangeTypeForProperty(const FName& InPropertyName) const override;
+	UE_API virtual EPCGChangeType GetChangeTypeForProperty(const FName& InPropertyName) const override;
 #endif
-	virtual FPCGElementPtr CreateElement() const override;
+	UE_API virtual FPCGElementPtr CreateElement() const override;
 	//~End UPCGSettings interface implementation
 
 	//~Begin UPCGBaseSubgraphSettings interface
 public:
-	virtual UPCGGraphInterface* GetSubgraphInterface() const override;
-	virtual bool IsDynamicGraph() const override;
+	UE_API virtual UPCGGraphInterface* GetSubgraphInterface() const override;
+	UE_API virtual bool IsDynamicGraph() const override;
+
+	/** Used to filter the subgraph list based on the graph configuration. */
+	UFUNCTION()
+	UE_API bool SubgraphAssetFilter(const FAssetData& AssetData) const;
+
 protected:
-	virtual void SetSubgraphInternal(UPCGGraphInterface* InGraph) override;
+	UE_API virtual void SetSubgraphInternal(UPCGGraphInterface* InGraph) override;
 	//~End UPCGBaseSubgraphSettings interface
 
 public:
@@ -140,13 +147,13 @@ public:
 #endif // WITH_EDITORONLY_DATA
 };
 
-UCLASS(Abstract)
-class PCG_API UPCGBaseSubgraphNode : public UPCGNode
+UCLASS(MinimalAPI, Abstract)
+class UPCGBaseSubgraphNode : public UPCGNode
 {
 	GENERATED_BODY()
 
 public:
-	TObjectPtr<UPCGGraph> GetSubgraph() const;
+	UE_API TObjectPtr<UPCGGraph> GetSubgraph() const;
 	virtual TObjectPtr<UPCGGraphInterface> GetSubgraphInterface() const { return nullptr; }
 };
 
@@ -184,7 +191,7 @@ protected:
 class FPCGSubgraphElement : public IPCGElement
 {
 public:
-	virtual FPCGContext* Initialize(const FPCGDataCollection& InputData, TWeakObjectPtr<UPCGComponent> SourceComponent, const UPCGNode* Node) override;
+	virtual FPCGContext* Initialize(const FPCGInitializeElementParams& InParams) override;
 	virtual bool IsCacheable(const UPCGSettings* InSettings) const override { return false; }
 
 protected:
@@ -192,13 +199,15 @@ protected:
 	virtual bool IsPassthrough(const UPCGSettings* InSettings) const override;
 	void PrepareSubgraphData(const UPCGSubgraphSettings* Settings, FPCGSubgraphContext* Context, const FPCGDataCollection& InputData, FPCGDataCollection& OutputData) const;
 	void PrepareSubgraphUserParameters(const UPCGSubgraphSettings* Settings, FPCGSubgraphContext* Context, FPCGDataCollection& OutputData) const;
+	virtual bool SupportsGPUResidentData(FPCGContext* InContext) const override { return true; }
+	virtual bool SupportsBasePointDataInputs(FPCGContext* InContext) const { return true; }
 };
 
 // Implementation note: this node forwards data, but does not keep that data alive. This is the responsibility of the corresponding FPCGSubgraphContext
 class FPCGInputForwardingElement : public IPCGElement
 {
 public:
-	explicit FPCGInputForwardingElement(const FPCGDataCollection& InputToForward);
+	PCG_API explicit FPCGInputForwardingElement(const FPCGDataCollection& InputToForward);
 
 	// Since this class is stateful because it owns a FPCGDataCollection it can't be cached unless it implements a proper GetDependenciesCrc.
 	// For now since it only forwards its input, we just disable the caching.
@@ -207,7 +216,12 @@ public:
 	// Should not verify if outputs are used multiples times, as we are just outputting the input collection we have.
 	virtual bool ShouldVerifyIfOutputsAreUsedMultipleTimes(const UPCGSettings* InSettings) const override { return false; }
 protected:
-	virtual bool ExecuteInternal(FPCGContext* Context) const override;
+	PCG_API virtual bool ExecuteInternal(FPCGContext* Context) const override;
 	virtual bool IsPassthrough(const UPCGSettings* InSettings) const override { return true; }
+	virtual bool SupportsGPUResidentData(FPCGContext* InContext) const override { return true; }
+	virtual bool SupportsBasePointDataInputs(FPCGContext* InContext) const { return true; }
+
 	FPCGDataCollection Input;
 };
+
+#undef UE_API

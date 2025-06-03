@@ -2,6 +2,9 @@
 
 #include "LearningRandom.h"
 
+#include "LearningFrameSet.h"
+#include "LearningFrameRangeSet.h"
+
 #if UE_LEARNING_ISPC
 #include "Learning.ispc.generated.h"
 #endif
@@ -142,7 +145,7 @@ namespace UE::Learning::Random
 		TLearningArrayView<1, uint32> Output,
 		const uint32 State)
 	{
-		UE_LEARNING_TRACE_CPUPROFILER_EVENT_SCOPE(Learning::Random::IntArray);
+		TRACE_CPUPROFILER_EVENT_SCOPE(Learning::Random::IntArray);
 
 		const int32 ElementNum = Output.Num();
 
@@ -164,7 +167,7 @@ namespace UE::Learning::Random
 		const uint32 State,
 		const FIndexSet Indices)
 	{
-		UE_LEARNING_TRACE_CPUPROFILER_EVENT_SCOPE(Learning::Random::IntArray);
+		TRACE_CPUPROFILER_EVENT_SCOPE(Learning::Random::IntArray);
 
 		if (Indices.IsSlice() && Indices.Num() > 4)
 		{
@@ -185,7 +188,7 @@ namespace UE::Learning::Random
 		TLearningArrayView<1, float> Output,
 		const uint32 State)
 	{
-		UE_LEARNING_TRACE_CPUPROFILER_EVENT_SCOPE(Learning::Random::FloatArray);
+		TRACE_CPUPROFILER_EVENT_SCOPE(Learning::Random::FloatArray);
 
 		const int32 ElementNum = Output.Num();
 
@@ -208,7 +211,7 @@ namespace UE::Learning::Random
 		const float Min,
 		const float Max)
 	{
-		UE_LEARNING_TRACE_CPUPROFILER_EVENT_SCOPE(Learning::Random::UniformArray);
+		TRACE_CPUPROFILER_EVENT_SCOPE(Learning::Random::UniformArray);
 
 		const int32 ElementNum = Output.Num();
 
@@ -233,7 +236,7 @@ namespace UE::Learning::Random
 		const float Mean,
 		const float Std)
 	{
-		UE_LEARNING_TRACE_CPUPROFILER_EVENT_SCOPE(Learning::Random::GaussianArray);
+		TRACE_CPUPROFILER_EVENT_SCOPE(Learning::Random::GaussianArray);
 
 		const int32 ElementNum = Output.Num();
 
@@ -252,6 +255,23 @@ namespace UE::Learning::Random
 #endif
 	}
 
+	void ClippedGaussianArray(
+		TLearningArrayView<1, float> Output,
+		const uint32 State,
+		const float Mean,
+		const float Std,
+		const float Clip)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(Learning::Random::ClippedGaussianArray);
+
+		const int32 ElementNum = Output.Num();
+
+		for (int32 ElementIdx = 0; ElementIdx < ElementNum; ElementIdx++)
+		{
+			Output[ElementIdx] = ClippedGaussian(State ^ 0x11a760f7 ^ Int(ElementIdx ^ 0x1dfc9b77), Mean, Std, Clip);
+		}
+	}
+
 	void PlanarClippedGaussianArray(
 		TLearningArrayView<1, FVector> Output,
 		const uint32 State,
@@ -261,7 +281,7 @@ namespace UE::Learning::Random
 		const FVector Axis0,
 		const FVector Axis1)
 	{
-		UE_LEARNING_TRACE_CPUPROFILER_EVENT_SCOPE(Learning::Random::PlanarClippedGaussianArray);
+		TRACE_CPUPROFILER_EVENT_SCOPE(Learning::Random::PlanarClippedGaussianArray);
 
 		const int32 ElementNum = Output.Num();
 
@@ -277,7 +297,7 @@ namespace UE::Learning::Random
 		const FVector Axis0,
 		const FVector Axis1)
 	{
-		UE_LEARNING_TRACE_CPUPROFILER_EVENT_SCOPE(Learning::Random::PlanarDirectionArray);
+		TRACE_CPUPROFILER_EVENT_SCOPE(Learning::Random::PlanarDirectionArray);
 
 		const int32 ElementNum = Output.Num();
 
@@ -294,7 +314,7 @@ namespace UE::Learning::Random
 		const TLearningArrayView<1, const float> LogStd,
 		const float Scale)
 	{
-		UE_LEARNING_TRACE_CPUPROFILER_EVENT_SCOPE(Learning::Random::DistributionIndependantNormal);
+		TRACE_CPUPROFILER_EVENT_SCOPE(Learning::Random::DistributionIndependantNormal);
 
 		const int32 ElementNum = Output.Num();
 
@@ -324,13 +344,56 @@ namespace UE::Learning::Random
 #endif
 	}
 
+	void DistributionIndependantNormalMasked(
+		TLearningArrayView<1, float> Output,
+		const uint32 State,
+		const TLearningArrayView<1, const float> Mean,
+		const TLearningArrayView<1, const float> LogStd,
+		const TLearningArrayView<1, const bool> Masked,
+		const TLearningArrayView<1, const float> MaskedValues,
+		const float Scale)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(Learning::Random::DistributionIndependantNormalMasked);
+
+		const int32 ElementNum = Output.Num();
+
+#if UE_LEARNING_ISPC
+		ispc::LearningRandomDistributionIndependantNormalMasked(
+			Output.GetData(),
+			Mean.GetData(),
+			LogStd.GetData(),
+			Masked.GetData(),
+			MaskedValues.GetData(),
+			ElementNum,
+			State,
+			Scale);
+#else
+		if (Scale < UE_SMALL_NUMBER)
+		{
+			for (int32 ElementIdx = 0; ElementIdx < ElementNum; ElementIdx++)
+			{
+				Output[ElementIdx] = Masked[ElementIdx] ? MaskedValues[ElementIdx] : Mean[ElementIdx];
+			}
+		}
+		else
+		{
+			for (int32 ElementIdx = 0; ElementIdx < ElementNum; ElementIdx++)
+			{
+				Output[ElementIdx] = Masked[ElementIdx] ? MaskedValues[ElementIdx] : Gaussian(State ^ 0x0a006c6b ^ Int(ElementIdx ^ 0x6fe1d121), Mean[ElementIdx], Scale * FMath::Exp(FMath::Min(LogStd[ElementIdx], 10.0f)));
+			}
+		}
+#endif
+	}
+
 	void DistributionMultinoulli(
 		TLearningArrayView<1, float> Output,
 		const uint32 State,
 		const TLearningArrayView<1, const float> Logits,
 		const float Scale)
 	{
-		UE_LEARNING_TRACE_CPUPROFILER_EVENT_SCOPE(Learning::Random::DistributionMultinoulli);
+		TRACE_CPUPROFILER_EVENT_SCOPE(Learning::Random::DistributionMultinoulli);
+
+		check(Output.Num() == Logits.Num());
 
 		const int32 ElementNum = Output.Num();
 		if (ElementNum == 0)
@@ -338,7 +401,7 @@ namespace UE::Learning::Random
 			return;
 		}
 
-		float MaxValue = -FLT_MAX;
+		float MaxValue = -UE_MAX_FLT;
 		uint32 MaxIdx = INDEX_NONE;
 
 		if (Scale < UE_SMALL_NUMBER)
@@ -366,7 +429,62 @@ namespace UE::Learning::Random
 			}
 		}
 
-		UE_LEARNING_CHECK(MaxIdx != INDEX_NONE);
+		check(MaxIdx != INDEX_NONE);
+
+		Array::Zero(Output);
+		Output[MaxIdx] = 1.0f;
+	}
+
+	void DistributionMultinoulliMasked(
+		TLearningArrayView<1, float> Output,
+		const uint32 State,
+		const TLearningArrayView<1, const float> Logits,
+		const TLearningArrayView<1, const bool> Masked,
+		const float Scale)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(Learning::Random::DistributionMultinoulliMasked);
+
+		check(Output.Num() == Logits.Num());
+		check(Logits.Num() == Masked.Num());
+
+		const int32 ElementNum = Output.Num();
+		if (ElementNum == 0)
+		{
+			return;
+		}
+
+		float MaxValue = -UE_MAX_FLT;
+		uint32 MaxIdx = INDEX_NONE;
+
+		if (Scale < UE_SMALL_NUMBER)
+		{
+			for (int32 ElementIdx = 0; ElementIdx < ElementNum; ElementIdx++)
+			{
+				if (!Masked[ElementIdx] && Logits[ElementIdx] > MaxValue)
+				{
+					MaxValue = Logits[ElementIdx];
+					MaxIdx = ElementIdx;
+				}
+			}
+		}
+		else
+		{
+			for (int32 ElementIdx = 0; ElementIdx < ElementNum; ElementIdx++)
+			{
+				if (!Masked[ElementIdx])
+				{
+					const float ElementValue = Logits[ElementIdx] / Scale - FMath::Loge(-FMath::Loge(Uniform(State ^ 0x93575b09 ^ Int(ElementIdx ^ 0xa0c6ac79))));
+
+					if (ElementValue > MaxValue)
+					{
+						MaxValue = ElementValue;
+						MaxIdx = ElementIdx;
+					}
+				}
+			}
+		}
+
+		check(MaxIdx != INDEX_NONE);
 
 		Array::Zero(Output);
 		Output[MaxIdx] = 1.0f;
@@ -378,7 +496,9 @@ namespace UE::Learning::Random
 		const TLearningArrayView<1, const float> Logits,
 		const float Scale)
 	{
-		UE_LEARNING_TRACE_CPUPROFILER_EVENT_SCOPE(Learning::Random::DistributionBernoulli);
+		TRACE_CPUPROFILER_EVENT_SCOPE(Learning::Random::DistributionBernoulli);
+
+		check(Output.Num() == Logits.Num());
 
 		const int32 ElementNum = Output.Num();
 
@@ -405,6 +525,72 @@ namespace UE::Learning::Random
 			}
 		}
 #endif
+	}
+
+
+	void DistributionBernoulliMasked(
+		TLearningArrayView<1, float> Output,
+		const uint32 State,
+		const TLearningArrayView<1, const float> Logits,
+		const TLearningArrayView<1, const bool> Masked,
+		const float Scale)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(Learning::Random::DistributionBernoulliMasked);
+
+		check(Output.Num() == Logits.Num());
+		check(Logits.Num() == Masked.Num());
+
+		const int32 ElementNum = Output.Num();
+
+#if UE_LEARNING_ISPC
+		ispc::LearningRandomDistributionBernoulliMasked(
+			Output.GetData(),
+			Logits.GetData(),
+			Masked.GetData(),
+			ElementNum,
+			State,
+			Scale);
+#else
+		if (Scale < UE_SMALL_NUMBER)
+		{
+			for (int32 ElementIdx = 0; ElementIdx < ElementNum; ElementIdx++)
+			{
+				Output[ElementIdx] = !Masked[ElementIdx] && Logits[ElementIdx] > 0.0f ? 1.0f : 0.0f;
+			}
+		}
+		else
+		{
+			for (int32 ElementIdx = 0; ElementIdx < ElementNum; ElementIdx++)
+			{
+				Output[ElementIdx] = !Masked[ElementIdx] && Sigmoid(Logits[ElementIdx] / Scale) > Uniform(State ^ 0x8c992b7f ^ Int(ElementIdx ^ 0x1953d0fc)) ? 1.0f : 0.0f;
+			}
+		}
+#endif
+	}
+
+	void FrameInFrameSet(
+		int32& OutEntryIdx,
+		int32& OutFrameIdx,
+		const FFrameSet& FrameSet,
+		const uint32 State)
+	{
+		const int32 TotalFrameNum = FrameSet.GetTotalFrameNum();
+		const int32 FrameOffset = IntInRange(0x26810f69 ^ State, 0, TotalFrameNum - 1);
+		const bool bFound = FrameSet.FindOffset(OutEntryIdx, OutFrameIdx, FrameOffset);
+		check(bFound);
+	}
+
+	void FrameInFrameRangeSet(
+		int32& OutEntryIdx,
+		int32& OutRangeIdx,
+		int32& OutRangeFrame,
+		const FFrameRangeSet& FrameRangeSet,
+		const uint32 State)
+	{
+		const int32 TotalFrameNum = FrameRangeSet.GetTotalFrameNum();
+		const int32 FrameOffset = IntInRange(0x76ad14bb ^ State, 0, TotalFrameNum - 1);
+		const bool bFound = FrameRangeSet.FindOffset(OutEntryIdx, OutRangeIdx, OutRangeFrame, FrameOffset);
+		check(bFound);
 	}
 
 	////////////
@@ -558,6 +744,17 @@ namespace UE::Learning::Random
 		GaussianArray(Output, State ^ 0xf2381309, Mean, Std);
 	}
 
+	void SampleClippedGaussianArray(
+		TLearningArrayView<1, float> Output,
+		uint32& State,
+		const float Mean,
+		const float Std,
+		const float Clip)
+	{
+		State = Int(State ^ 0xb96fa3cf);
+		ClippedGaussianArray(Output, State ^ 0xfc1bc4a9, Mean, Std, Clip);
+	}
+
 	void SamplePlanarClippedGaussianArray(
 		TLearningArrayView<1, FVector> Output,
 		uint32& State,
@@ -597,6 +794,26 @@ namespace UE::Learning::Random
 			Scale);
 	}
 
+	void SampleDistributionIndependantNormalMasked(
+		TLearningArrayView<1, float> Output,
+		uint32& State,
+		const TLearningArrayView<1, const float> Mean,
+		const TLearningArrayView<1, const float> LogStd,
+		const TLearningArrayView<1, const bool> Masked,
+		const TLearningArrayView<1, const float> MaskedValues,
+		const float Scale)
+	{
+		State = Int(State ^ 0xc58f03a8);
+		DistributionIndependantNormalMasked(
+			Output,
+			State,
+			Mean,
+			LogStd,
+			Masked,
+			MaskedValues,
+			Scale);
+	}
+
 	void SampleDistributionMultinoulli(
 		TLearningArrayView<1, float> Output,
 		uint32& State,
@@ -608,6 +825,22 @@ namespace UE::Learning::Random
 			Output,
 			State,
 			Logits,
+			Scale);
+	}
+
+	void SampleDistributionMultinoulliMasked(
+		TLearningArrayView<1, float> Output,
+		uint32& State,
+		const TLearningArrayView<1, const float> Logits,
+		const TLearningArrayView<1, const bool> Masked,
+		const float Scale)
+	{
+		State = Int(State ^ 0xb744ea38);
+		DistributionMultinoulliMasked(
+			Output,
+			State,
+			Logits,
+			Masked,
 			Scale);
 	}
 
@@ -625,4 +858,50 @@ namespace UE::Learning::Random
 			Scale);
 	}
 
+	void SampleDistributionBernoulliMasked(
+		TLearningArrayView<1, float> Output,
+		uint32& State,
+		const TLearningArrayView<1, const float> Logits,
+		const TLearningArrayView<1, const bool> Masked,
+		const float Scale)
+	{
+		State = Int(State ^ 0x21610d4a);
+		DistributionBernoulliMasked(
+			Output,
+			State,
+			Logits,
+			Masked,
+			Scale);
+	}
+
+
+	void SampleFrameInFrameSet(
+		int32& OutEntryIdx,
+		int32& OutFrameIdx,
+		uint32& State,
+		const FFrameSet& FrameSet)
+	{
+		State = Int(State ^ 0xfbfed01a);
+		FrameInFrameSet(
+			OutEntryIdx,
+			OutFrameIdx,
+			FrameSet,
+			State ^ 0xef6c39f5);
+	}
+
+	void SampleFrameInFrameRangeSet(
+		int32& OutEntryIdx,
+		int32& OutRangeIdx,
+		int32& OutRangeFrame,
+		uint32& State,
+		const FFrameRangeSet& FrameRangeSet)
+	{
+		State = Int(State ^ 0x54f54418);
+		FrameInFrameRangeSet(
+			OutEntryIdx,
+			OutRangeIdx,
+			OutRangeFrame,
+			FrameRangeSet,
+			State ^ 0xec5ae556);
+	}
 }

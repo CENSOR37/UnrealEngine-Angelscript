@@ -2,6 +2,7 @@
 
 #include "Data/PCGCollisionShapeData.h"
 
+#include "Data/PCGPointArrayData.h"
 #include "Data/PCGPointData.h"
 #include "Data/PCGSpatialData.h"
 #include "Elements/PCGVolumeSampler.h"
@@ -47,8 +48,8 @@ void UPCGCollisionShapeData::AddToCrc(FArchiveCrc32& Ar, bool bFullDataCrc) cons
 
 	// Implementation note: no metadata at this point yet.
 
-	uint32 UniqueTypeID = StaticClass()->GetDefaultObject()->GetUniqueID();
-	Ar << UniqueTypeID;
+	FString ClassName = StaticClass()->GetPathName();
+	Ar << ClassName;
 
 	Ar << const_cast<FTransform&>(Transform);
 
@@ -94,15 +95,27 @@ bool UPCGCollisionShapeData::SamplePoint(const FTransform& InTransform, const FB
 
 const UPCGPointData* UPCGCollisionShapeData::CreatePointData(FPCGContext* Context) const
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGShapeData::CreatePointData);
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGCollisionShapeData::CreatePointData);
 
+	return CastChecked<UPCGPointData>(CreateBasePointData(Context, UPCGPointData::StaticClass()), ECastCheckedType::NullAllowed);
+}
+
+const UPCGPointArrayData* UPCGCollisionShapeData::CreatePointArrayData(FPCGContext* Context, const FBox& InBounds) const
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGCollisionShapeData::CreatePointArrayData);
+
+	return CastChecked<UPCGPointArrayData>(CreateBasePointData(Context, UPCGPointArrayData::StaticClass()), ECastCheckedType::NullAllowed);
+}
+
+const UPCGBasePointData* UPCGCollisionShapeData::CreateBasePointData(FPCGContext* Context, TSubclassOf<UPCGBasePointData> PointDataClass) const
+{
 	const PCGVolumeSampler::FVolumeSamplerParams SamplerParams;
 
-	const UPCGPointData* Data = PCGVolumeSampler::SampleVolume(Context, SamplerParams, this);
+	const UPCGBasePointData* Data = PCGVolumeSampler::SampleVolume(Context, PointDataClass, SamplerParams, this);
 
 	if (Data)
 	{
-		UE_LOG(LogPCG, Verbose, TEXT("Shape extracted %d points"), Data->GetPoints().Num());
+		UE_LOG(LogPCG, Verbose, TEXT("Shape extracted %d points"), Data->GetNumPoints());
 	}
 
 	return Data;

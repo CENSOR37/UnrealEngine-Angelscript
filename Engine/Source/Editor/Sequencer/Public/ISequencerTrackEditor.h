@@ -10,6 +10,7 @@
 #include "ISequencerSection.h"
 #include "MovieSceneTrack.h"
 #include "SequencerKeyParams.h"
+#include "SequencerAddKeyOperation.h"
 #include "Sections/MovieScene3DTransformSection.h"
 #include "MVVM/Extensions/IOutlinerExtension.h"
 #include "MVVM/ViewModelPtr.h"
@@ -102,14 +103,18 @@ class ISequencerTrackEditor
 {
 public:
 
+	/** The display name text to use in the UX. Currently only used for sorting. */
+	virtual FText GetDisplayName() const = 0;
+
 	/**
 	 * Add keys for the following sections based on an external value if possible
 	 *
 	 * @param InKeyTime   The time at which to add keys
 	 * @param Operation   Structure containing all the sections and channels to key
 	 * @param InSequencer The sequencer UI that is applying the key operation
+	 * @param OutResults  The key handles that were added with this operation
 	 */
-	virtual void ProcessKeyOperation(FFrameNumber InKeyTime, const UE::Sequencer::FKeyOperation& Operation, ISequencer& InSequencer) { Operation.ApplyDefault(InKeyTime, InSequencer); }
+	virtual void ProcessKeyOperation(FFrameNumber InKeyTime, const UE::Sequencer::FKeyOperation& Operation, ISequencer& InSequencer, TArray<UE::Sequencer::FAddKeyResult>* OutResults = nullptr) { Operation.ApplyDefault(InKeyTime, InSequencer, OutResults); }
 
 	/**
 	 * Add a new track to the sequence.
@@ -122,6 +127,13 @@ public:
 	 * @param SequencerCommandBindings The command bindings to map to.
 	*/
 	virtual void BindCommands(TSharedRef<FUICommandList> SequencerCommandBindings) = 0;
+
+	/**
+	 * Builds up the sequencer's "Add Track" menu. for menu items pinned to the top
+	 *
+	 * @param MenuBuilder The menu builder to change.
+	 */
+	virtual void BuildPinnedAddTrackMenu(FMenuBuilder& MenuBuilder) = 0;
 
 	/**
 	 * Builds up the sequencer's "Add Track" menu.
@@ -172,9 +184,8 @@ public:
 	 */
 	virtual void BuildObjectBindingContextMenu(FMenuBuilder& MenuBuilder, const TArray<FGuid>& ObjectBindings, const UClass* ObjectClass) {}
 
-
 	/**
-	 * Builds an edit widget for the outliner nodes which represent tracks which are edited by this editor.
+	 * Builds a widget for the add column for outliner nodes which represent tracks which are edited by this editor.
 	 * @param ObjectBinding The object binding associated with the track being edited by this editor.
 	 * @param Track The track being edited by this editor.
 	 * @param Params Parameter struct containing data relevant to the edit widget
@@ -182,6 +193,14 @@ public:
 	 */
 	virtual TSharedPtr<SWidget> BuildOutlinerEditWidget(const FGuid& ObjectBinding, UMovieSceneTrack* Track, const FBuildEditWidgetParams& Params) = 0;
 
+	/**
+	 * Builds a widget for the edit column for outliner nodes which represent tracks which are edited by this editor.
+	 * @param ObjectBinding The object binding associated with the track being edited by this editor.
+	 * @param Track The track being edited by this editor.
+	 * @param Params Parameter struct containing data relevant to the edit widget
+	 * @returns The the widget to display in the outliner, or an empty shared ptr if not widget is to be displayed.
+	 */
+	virtual TSharedPtr<SWidget> BuildOutlinerEditColumnWidget(const FGuid& ObjectBinding, UMovieSceneTrack* Track, const FBuildEditWidgetParams& Params) = 0;
 
 	/**
 	 * Builds an outliner column widget for the outliner nodes which represent tracks which are edited by this editor.

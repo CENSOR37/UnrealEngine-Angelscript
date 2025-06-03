@@ -2,7 +2,7 @@
 
 package com.epicgames.unreal;
 
-import java.util.ArrayList;
+import java.util.LinkedList;
 import java.util.List;
 
 import android.annotation.SuppressLint;
@@ -43,13 +43,31 @@ public class SplashActivity extends Activity
 	@Override
 	protected void onCreate(Bundle savedInstanceState)
 	{
+		// check if already running
+		if (!isTaskRoot())
+		{
+			Intent intent = getIntent();
+			// see if foregrounded by launcher main action (like from home screen icon)
+			if (intent.hasCategory(Intent.CATEGORY_LAUNCHER) && intent.getAction() != null && intent.getAction().equals(Intent.ACTION_MAIN))
+			{
+				super.onCreate(savedInstanceState);
+
+				// leave previous top activity at top instead of forcing GameActivity
+				finish();
+				return;
+			}
+		}
+
+		// trigger library loading
+		com.epicgames.unreal.GameApplication.startLoadLibraries();
+
 		super.onCreate(savedInstanceState);
+
 		packageName = getPackageName();
 		pm = getPackageManager();
 
 		boolean ShouldHideUI = false;
 		boolean UseDisplayCutout = false;
-		boolean IsShipping = false;
 		boolean UseExternalFilesDir = false;
 		try {
 			ApplicationInfo ai = pm.getApplicationInfo(packageName, PackageManager.GET_META_DATA);
@@ -62,11 +80,6 @@ public class SplashActivity extends Activity
 			if(bundle.containsKey("com.epicgames.unreal.GameActivity.bUseDisplayCutout"))
 			{
 				UseDisplayCutout = bundle.getBoolean("com.epicgames.unreal.GameActivity.bUseDisplayCutout");
-			}
-			if (bundle.containsKey("com.epicgames.unreal.GameActivity.BuildConfiguration"))
-			{
-				String Configuration = bundle.getString("com.epicgames.unreal.GameActivity.BuildConfiguration");
-				IsShipping = Configuration.equals("Shipping");
 			}
 			if (bundle.containsKey("com.epicgames.unreal.GameActivity.bUseExternalFilesDir"))
             {
@@ -198,8 +211,15 @@ public class SplashActivity extends Activity
 			GameActivityIntent.setAction(intentAction);
 		}
 
+		// pass the data if available
+		Uri intentData = intentFromActivity.getData();
+		if (intentData != null)
+		{
+			GameActivityIntent.setData(intentData);
+		}
+
 		// make a list of ungranted dangerous permissions in manifest required at start of GameActivity and request any we still need
-		ArrayList<String> ungrantedPermissions = getUngrantedPermissions(this, getDangerousPermissions(pm, packageName), permissionsRequiredAtStart);
+		LinkedList<String> ungrantedPermissions = getUngrantedPermissions(this, getDangerousPermissions(pm, packageName), permissionsRequiredAtStart);
 		if (ungrantedPermissions.size() > 0)
 		{
 			ActivityCompat.requestPermissions(this, ungrantedPermissions.toArray(new String[ungrantedPermissions.size()]), PERMISSION_REQUEST_CODE);
@@ -234,7 +254,7 @@ public class SplashActivity extends Activity
 	private String[] filterRequiredPermissions(String permissions)
 	{
 		String manufacturer = android.os.Build.MANUFACTURER;
-		ArrayList<String> keptPermissions = new ArrayList<>();
+		LinkedList<String> keptPermissions = new LinkedList<>();
 		String[] requiredPermissions = permissions.split(",");
 		for (String required : requiredPermissions)
 		{
@@ -350,9 +370,9 @@ public class SplashActivity extends Activity
 		return keptPermissions.toArray(new String[keptPermissions.size()]);
 	}
 
-	public ArrayList<String> getUngrantedPermissions(Context context, ArrayList<String> dangerousPermissions, String[] requiredPermissions)
+	public LinkedList<String> getUngrantedPermissions(Context context, LinkedList<String> dangerousPermissions, String[] requiredPermissions)
 	{
-		ArrayList<String> ungrantedPermissions = new ArrayList<>();
+		LinkedList<String> ungrantedPermissions = new LinkedList<>();
 		if (dangerousPermissions.size() > 0)
 		{
 			for (String required : requiredPermissions)
@@ -369,10 +389,10 @@ public class SplashActivity extends Activity
 		return ungrantedPermissions;
 	}
 
-	public ArrayList<String> getDangerousPermissions(PackageManager pm, String packageName)
+	public LinkedList<String> getDangerousPermissions(PackageManager pm, String packageName)
 	{
 		int targetSdkVersion = 0;
-		ArrayList<String> dangerousPermissions = new ArrayList<>();
+		LinkedList<String> dangerousPermissions = new LinkedList<>();
 		try 
 		{
 			PackageInfo packageInfo = pm.getPackageInfo(packageName, 0);
@@ -470,7 +490,7 @@ public class SplashActivity extends Activity
 						@Override
 						public void onClick(DialogInterface dialog, int id) {
 							dialog.dismiss();
-							ArrayList<String> ungrantedPermissions = getUngrantedPermissions(SplashActivity.this, getDangerousPermissions(pm, packageName), permissionsRequiredAtStart);
+							LinkedList<String> ungrantedPermissions = getUngrantedPermissions(SplashActivity.this, getDangerousPermissions(pm, packageName), permissionsRequiredAtStart);
 							if (ungrantedPermissions.size() > 0)
 							{
 								ActivityCompat.requestPermissions(SplashActivity.this, ungrantedPermissions.toArray(new String[ungrantedPermissions.size()]), PERMISSION_REQUEST_CODE);

@@ -3,12 +3,14 @@
 #pragma once
 
 #include "Compilation/MovieSceneSegmentCompiler.h"
+#include "IMovieSceneTrackVirtualAPI.h"
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
 #include "CoreMinimal.h"
 #include "CoreTypes.h"
 #include "Evaluation/Blending/MovieSceneBlendType.h"
 #include "Evaluation/MovieSceneEvaluationField.h"
+#include "Decorations/MovieSceneDecorationContainer.h"
 #include "HAL/Platform.h"
 #include "Internationalization/Text.h"
 #include "Math/Color.h"
@@ -171,7 +173,7 @@ struct FMovieSceneLabelParams
 
 /* Metadata tied to a track row. */
 USTRUCT()
-struct MOVIESCENE_API FMovieSceneTrackRowMetadata
+struct FMovieSceneTrackRowMetadata
 {
 	GENERATED_BODY()
 	
@@ -180,12 +182,27 @@ struct MOVIESCENE_API FMovieSceneTrackRowMetadata
 	FMovieSceneConditionContainer ConditionContainer;
 };
 
+
+// Disable some VS warnings that are emitted by Add/RemoveSection functions hiding the
+//    private virtual methods in IMovieSceneTrackVirtualAPI
+#if PLATFORM_COMPILER_CLANG
+	#pragma clang diagnostic push
+	#pragma clang diagnostic ignored "-Woverloaded-virtual"
+#elif PLATFORM_MICROSOFT
+	#pragma warning(push)
+	#pragma warning(disable:4263)
+	#pragma warning(disable:4264)
+#else
+	static_assert(false, "Unexpected compiler detected");
+#endif
+
 /**
  * Base class for a track in a Movie Scene
  */
 UCLASS(abstract, DefaultToInstanced, MinimalAPI, BlueprintType)
 class UMovieSceneTrack
-	: public UMovieSceneSignedObject
+	: public UMovieSceneDecorationContainerObject
+	, public IMovieSceneTrackVirtualAPI
 {
 	GENERATED_BODY()
 
@@ -235,12 +252,19 @@ public:
 	 */
 	MOVIESCENE_API virtual void UpdateEasing();
 
+
+	void OnAddedToMovieScene(UMovieScene* MovieScene);
+	void OnRemovedFromMovieScene();
+
 protected:
 
 	//~ UObject interface
 	MOVIESCENE_API virtual void PostInitProperties() override;
 	MOVIESCENE_API virtual void PostLoad() override;
 	MOVIESCENE_API virtual bool IsPostLoadThreadSafe() const override;
+
+	MOVIESCENE_API virtual void OnDecorationAdded(UObject* NewDecoration) override;
+	MOVIESCENE_API virtual void OnDecorationRemoved(UObject* Decoration) override;
 
 	/** Intentionally not a UPROPERTY so this isn't serialized */
 	FMovieSceneBlendTypeField SupportedBlendTypes;
@@ -252,6 +276,18 @@ protected:
 	/** Which rows have been disabled via mute/solo */
 	UPROPERTY()
 	TArray<int32> RowsDisabled;
+
+#if WITH_EDITORONLY_DATA
+
+	/** Whether evaluation of this track has been disabled locally (not serialized with the asset) */
+	UPROPERTY(Transient)
+	bool bIsLocalEvalDisabled;
+
+	/** Which rows have been disabled locally (not serialized with the asset) */
+	UPROPERTY(Transient)
+	TArray<int32> LocalRowsDisabled;
+
+#endif
 
 public:
 
@@ -307,6 +343,14 @@ private:
 	{
 	}
 
+	virtual void OnAddedToMovieSceneImpl(UMovieScene* InMovieScene)
+	{
+	}
+
+	virtual void OnRemovedFromMovieSceneImpl()
+	{
+	}
+
 private:
 
 	void UpdateEvaluationTree();
@@ -349,8 +393,8 @@ public:
 	virtual void RemoveAllAnimationData() { }
 
 	/**
-	* @return Whether or not this track supports multiple row indices.
-	*/
+	 * @return Whether or not this track supports multiple row indices.
+	 */
 	virtual bool SupportsMultipleRows() const
 	{
 		return SupportedBlendTypes.Num() != 0;
@@ -362,13 +406,13 @@ public:
 	}
 
 	/** Set This Section as the one to key. If track doesn't support layered blends then don't implement
-	* @param InSection		Section that we want to key
-	*/
+	 * @param InSection		Section that we want to key
+	 */
 	 virtual void SetSectionToKey(UMovieSceneSection* InSection) {};
 
 	/** Get the section we want to key. If track doesn't support layered blends it will return nulltpr.
-	* @return The section to key if one exists
-	*/
+	 * @return The section to key if one exists
+	 */
 	 virtual UMovieSceneSection* GetSectionToKey() const { return nullptr; }
 
 	/** Gets the greatest row index of all the sections owned by this track. */
@@ -378,36 +422,52 @@ public:
 	 * Updates the row indices of sections owned by this track so that all row indices which are used are consecutive with no gaps. 
 	 * @return Whether or not fixes were made. 
 	 */
-	MOVIESCENE_API bool FixRowIndices();
+	MOVIESCENE_API virtual bool FixRowIndices();
 
 	/** Called when row indices have been fixed up */
 	MOVIESCENE_API virtual void OnRowIndicesChanged(const TMap<int32, int32>& NewToOldRowIndices);
 
 	/**
-	* @return Whether evaluation of this track should be disabled due to mute/solo settings
-	*/
-	bool IsEvalDisabled() const { return bIsEvalDisabled; }
-	MOVIESCENE_API bool IsRowEvalDisabled(int32 RowIndex) const;
+	 * @return Whether evaluation of this track should be disabled due to deactive setting
+	 */
+	MOVIESCENE_API bool IsEvalDisabled(const bool bInCheckLocal = true) const;
+	MOVIESCENE_API bool IsRowEvalDisabled(const int32 InRowIndex, const bool bInCheckLocal = true) const;
 
 	/**
-	* Called by Sequencer to set whether evaluation of this track should be disabled due to mute/solo settings
-	*/
-	void SetEvalDisabled(bool bEvalDisabled) { bIsEvalDisabled = bEvalDisabled; }
-	MOVIESCENE_API void SetRowEvalDisabled(bool bEvalDisabled, int32 RowIndex);
+	 * Called by Sequencer to set whether evaluation of this track should be disabled due to deactive setting
+	 */
+	void SetEvalDisabled(const bool bInEvalDisabled) { bIsEvalDisabled = bInEvalDisabled; }
+	MOVIESCENE_API void SetRowEvalDisabled(const bool bInEvalDisabled, const int32 InRowIndex);
+
+#if WITH_EDITOR
+
+	/**
+	 * @return Whether evaluation of this track should be disabled due to local muting/soloing (not serialized with the asset)
+	 */
+	bool IsLocalEvalDisabled() const { return bIsLocalEvalDisabled; }
+	MOVIESCENE_API bool IsLocalRowEvalDisabled(const int32 InRowIndex) const;
+
+	/**
+	 * Called by Sequencer to set whether evaluation of this track should be disabled due to local muting/soloing (not serialized with the asset)
+	 */
+	void SetLocalEvalDisabled(const bool bInEvalDisabled) { bIsLocalEvalDisabled = bInEvalDisabled; }
+	MOVIESCENE_API void SetLocalRowEvalDisabled(const bool bInEvalDisabled, int32 InRowIndex);
+
+#endif
 
 	/*
-	* Returns a pointer to optional track row metadata at the given RowIndex, or nullptr if none exists.
-	*/
+	 * Returns a pointer to optional track row metadata at the given RowIndex, or nullptr if none exists.
+	 */
 	MOVIESCENE_API const FMovieSceneTrackRowMetadata* FindTrackRowMetadata(int32 RowIndex) const;
 
 	/*
-	* Returns a pointer to optional track row metadata at the given RowIndex, or nullptr if none exists;
-	*/
+	 * Returns a pointer to optional track row metadata at the given RowIndex, or nullptr if none exists;
+	 */
 	MOVIESCENE_API FMovieSceneTrackRowMetadata* FindTrackRowMetadata(int32 RowIndex);
 
 	/*
-	* Returns a pointer to optional track row metadata at the given RowIndex, or nullptr if none exists;
-	*/
+	 * Returns a pointer to optional track row metadata at the given RowIndex, or nullptr if none exists;
+	 */
 	MOVIESCENE_API FMovieSceneTrackRowMetadata& FindOrAddTrackRowMetadata(int32 RowIndex);
 
 public:
@@ -420,13 +480,40 @@ public:
 	 */
 	virtual bool SupportsType(TSubclassOf<UMovieSceneSection> SectionClass) const PURE_VIRTUAL(UMovieSceneTrack::SupportsType, return false;);
 
+	// Parameter structs that only exist to differentiate overloads from IMovieSceneTrackVirtualAPI
+	struct FSectionParameter
+	{
+		FSectionParameter(UMovieSceneSection& InSection) : Section(&InSection) {};
+		UMovieSceneSection* Section;
+	};
+	struct FSectionIndexParameter
+	{
+		FSectionIndexParameter(int32 InSectionIndex) : SectionIndex(InSectionIndex) {};
+		int32 SectionIndex;
+	};
+
 	/**
 	 * Add a section to this track.
 	 *
 	 * @param Section The section to add.
 	 */
-	virtual void AddSection(UMovieSceneSection& Section) PURE_VIRTUAL(UMovieSceneTrack::AddSection,);
+	MOVIESCENE_API void AddSection(FSectionParameter Section);
 
+	/**
+	 * Removes a section from this track.
+	 *
+	 * @param Section The section to remove.
+	 */
+	MOVIESCENE_API void RemoveSection(FSectionParameter Section);
+
+	/**
+	 * Removes a section from this track at a particular index
+	 *
+	 * @param SectionIndex The section index to remove.
+	 */
+	MOVIESCENE_API void RemoveSectionAt(FSectionIndexParameter SectionIndex);
+
+public:
 	/**
 	 * Generates a new section suitable for use with this track.
 	 *
@@ -449,19 +536,17 @@ public:
 	 */
 	virtual bool HasSection(const UMovieSceneSection& Section) const PURE_VIRTUAL(UMovieSceneTrack::HasSection, return false;);
 
-	/**
-	 * Removes a section from this track.
-	 *
-	 * @param Section The section to remove.
-	 */
-	virtual void RemoveSection(UMovieSceneSection& Section) PURE_VIRTUAL(UMovieSceneTrack::RemoveSection, );
+private:
 
-	/**
-	 * Removes a section from this track at a particular index
-	 *
-	 * @param SectionIndex The section index to remove.
-	 */
-	virtual void RemoveSectionAt(int32 SectionIndex) PURE_VIRTUAL(UMovieSceneTrack::RemoveSectionAt, );
+	virtual void OnSectionAddedImpl(UMovieSceneSection* Section)
+	{
+	}
+
+	virtual void OnSectionRemovedImpl(UMovieSceneSection* Section)
+	{
+	}
+
+public:
 
 #if WITH_EDITOR
 
@@ -607,3 +692,9 @@ public:
 
 	#endif
 };
+
+#if PLATFORM_COMPILER_CLANG
+	#pragma clang diagnostic pop
+#elif PLATFORM_MICROSOFT
+	#pragma warning(pop)
+#endif

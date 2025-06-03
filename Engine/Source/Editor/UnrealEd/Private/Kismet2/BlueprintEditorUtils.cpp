@@ -97,7 +97,6 @@
 #include "Kismet2/StructureEditorUtils.h"
 #include "ScopedTransaction.h"
 #include "ClassViewerFilter.h"
-#include "InstancedReferenceSubobjectHelper.h"
 #include "NodeDependingOnEnumInterface.h"
 
 #include "BlueprintEditorModule.h"
@@ -900,39 +899,10 @@ void FBlueprintEditorUtils::PreloadConstructionScript(USimpleConstructionScript*
 
 void FBlueprintEditorUtils::PatchNewCDOIntoLinker(UObject* CDO, FLinkerLoad* Linker, int32 ExportIndex, FUObjectSerializeContext* InLoadContext)
 {
-	if( (CDO != nullptr) && (Linker != nullptr) && (ExportIndex != INDEX_NONE) && Linker->ExportMap.Num() != 0 )
+	if (CDO != nullptr && Linker != nullptr)
 	{
-		// Get rid of the old thing that was in its place
-		UObject* OldCDO = Linker->ExportMap[ExportIndex].Object;
-		if( OldCDO != nullptr )
-		{
-			EObjectFlags OldObjectFlags = OldCDO->GetFlags();
-			OldCDO->ClearFlags(RF_NeedLoad|RF_NeedPostLoad|RF_NeedPostLoadSubobjects);
-			OldCDO->SetLinker(nullptr, INDEX_NONE);
-			
-			// Copy flags from the old CDO.
-			CDO->SetFlags(OldObjectFlags);
-
-			FUObjectSerializeContext* LoadContext = InLoadContext ? InLoadContext : FUObjectThreadContext::Get().GetSerializeContext();
-
-			// Make sure the new CDO gets PostLoad called on it, so either add it to ObjLoaded list, or replace it if already present.
-			if (LoadContext && !LoadContext->PRIVATE_PatchNewObjectIntoExport(OldCDO, CDO))
-			{
-				if (OldObjectFlags & RF_NeedPostLoad)
-				{
-					LoadContext->AddLoadedObject(CDO);
-				}
-			}
-		}
-
-		// Patch the new CDO in, and update the Export.Object
-		CDO->SetLinker(Linker, ExportIndex);
-		Linker->ExportMap[ExportIndex].Object = CDO;
-
-		PatchCDOSubobjectsIntoExport(OldCDO, CDO);
-
-		// This was set to true when the trash class was invalidated, but now we have a valid object
-		Linker->ExportMap[ExportIndex].bExportLoadFailed = false;
+		Linker->PRIVATE_PatchNewObjectIntoExport(ExportIndex, CDO, InLoadContext);
+		CDO->CheckDefaultSubobjects();
 	}
 }
 
@@ -946,6 +916,11 @@ UClass* FBlueprintEditorUtils::FindFirstNativeClass(UClass* Class)
 		}
 	}
 	return Class;
+}
+
+const UClass* FBlueprintEditorUtils::FindFirstNativeClass(const UClass* Class)
+{
+	return FindFirstNativeClass(const_cast<UClass*>(Class));
 }
 
 bool FBlueprintEditorUtils::IsNativeSignature(const UFunction* Fn)
@@ -1077,8 +1052,6 @@ struct FRegenerationHelper
 			}
 		}
 
-		UBlueprint::ForceLoadMetaData(Struct);
-
 		const int32 OldPropertiesSize = Struct->GetPropertiesSize();
 		for (UField* Field = Struct->Children; Field; Field = Field->Next)
 		{
@@ -1181,7 +1154,7 @@ struct FRegenerationHelper
 				UBlueprint::ForceLoadMembers(InterfaceBlueprint);
 				if (InterfaceBlueprint->HasAnyFlags(RF_BeingRegenerated))
 				{
-					InterfaceBlueprint->RegenerateClass(InterfaceClass, InterfaceClass->ClassDefaultObject);
+					InterfaceBlueprint->RegenerateClass(InterfaceClass, InterfaceClass->GetDefaultObject(false));
 				}
 			}
 		}
@@ -1479,108 +1452,51 @@ void FBlueprintEditorUtils::RecreateClassMetaData(UBlueprint* Blueprint, UClass*
 
 void FBlueprintEditorUtils::PatchCDOSubobjectsIntoExport(UObject* PreviousCDO, UObject* NewCDO)
 {
-	if (PreviousCDO && NewCDO)
+	struct PatchCDOSubobjectsIntoExport_Impl
 	{
-		struct PatchCDOSubobjectsIntoExport_Impl
+		static void PatchSubObjects(UObject* OldObj, UObject* NewObj)
 		{
-			static void PatchSubObjects(UObject* OldObj, UObject* NewObj, TSet<UObject*>& AlreadyPatched)
+			// Find all subobjects outered to the old object.
+			TArray<UObject*> OldSubObjects;
+			constexpr bool bIncludeNestedObjects = false;
+			GetObjectsWithOuter(OldObj, OldSubObjects, bIncludeNestedObjects);
+
+			// Exit now if we don't have any subobjects to process.
+			if (OldSubObjects.Num() == 0)
 			{
-				TArray<UObject*> OldSubObjects;
-				GetObjectsWithOuter(OldObj, OldSubObjects, /*bIncludeNestedSubObjects =*/false);
-				UPackage* Package= OldObj->GetPackage();
-				checkf(Package, TEXT("Expecting a package for this object"));
+				return;
+			}
 
-				// Exit now if we don't have any subobjects to process.
-				if (OldSubObjects.Num() == 0)
+			// Build a lookup table for subobjects outered to the new object.
+			TMap<FName, UObject*> NewSubObjLookupTable;
+			NewSubObjLookupTable.Reserve(OldSubObjects.Num());
+			ForEachObjectWithOuter(NewObj, [&NewSubObjLookupTable](UObject* NewSubObj)
+			{
+				NewSubObjLookupTable.Add(NewSubObj->GetFName(), NewSubObj);
+			},
+				bIncludeNestedObjects);
+
+			// For each subobject that's outered to the old object, find the corresponding new subobject that matches its name and patch it into the export table.
+			// This includes any editinline subobjects that are instanced at edit time; the outer object (e.g. CDO) may not have a matching archetype in that case.
+			for (UObject* OldSubObj : OldSubObjects)
+			{
+				if (UObject** NewSubObjPtr = NewSubObjLookupTable.Find(OldSubObj->GetFName()))
 				{
-					return;
+					UObject* NewSubObj = *NewSubObjPtr;
+					FLinkerLoad::PRIVATE_PatchNewObjectIntoExport(OldSubObj, NewSubObj);
 				}
-
-				// Used to keep track of subobjects that are patched through an explicitly instanced reference property.
-				TSet<UObject*> PatchedAsInstancedReferenceSet;
-				PatchedAsInstancedReferenceSet.Reserve(OldSubObjects.Num());
-
-				// If the old object's class has explicitly instanced reference properties, the subobject values they contain will be different on the new object
-				// that's replacing it (because they've been re-instanced), so here we patch up the linker's export table to reference the re-instanced ones instead.
-				const UClass* OldObjClass = OldObj->GetClass();
-				if (OldObjClass && OldObjClass->HasAnyClassFlags(CLASS_HasInstancedReference))
+				else
 				{
-					// Get the list of subobjects assigned to an explicitly instanced reference property (including containers) for the old object.
-					TSet<FInstancedSubObjRef> OldInstancedSubObjRefs;
-					FFindInstancedReferenceSubobjectHelper::GetInstancedSubObjects(OldObj, OldInstancedSubObjRefs);
-
-					// Resolve new instances through the new object and patch them into the linker's export table.
-					for (const FInstancedSubObjRef& OldInstancedSubObjRef : OldInstancedSubObjRefs)
-					{
-						// For non null subobject, make sure they are in the same package, otherwise it will move them and this is not what we want.
-						if (UObject* OldSubObj = OldInstancedSubObjRef.SubObjInstance; OldSubObj && OldSubObj->IsInPackage(Package))
-						{
-							if (UObject* NewSubObj = OldInstancedSubObjRef.PropertyPath.Resolve(NewObj))
-							{
-								FLinkerLoad::PRIVATE_PatchNewObjectIntoExport(OldSubObj, NewSubObj);
-
-								bool bAlreadyPatched;
-								AlreadyPatched.Add(OldSubObj, &bAlreadyPatched);
-								if (!bAlreadyPatched)
-								{
-									// Recursively find and patch any instances nested within the current subobject.
-									PatchSubObjects(OldSubObj, NewSubObj, AlreadyPatched);
-								}
-
-								// Track the old instanced reference so we don't attempt to patch it again below.
-								PatchedAsInstancedReferenceSet.Add(OldSubObj);
-							}
-						}
-					}
-				}
-
-				TMap<FName, UObject*> NewSubObjLookupTable;
-				bool bIsNewSubObjLookupTableInitialized = false;
-
-				// Subobject instances not handled above include those assigned to reference properties for which the object type implicitly defaults
-				// to being instanced (e.g. UActorComponent derivatives) and instances not directly assigned to an instanced object reference property.
-				// Here we iterate over those remaining instances, look for a match in the new object, and patch those along with any nested instances.
-				for (UObject* OldSubObj : OldSubObjects)
-				{
-					if (!PatchedAsInstancedReferenceSet.Contains(OldSubObj))
-					{
-						if (!bIsNewSubObjLookupTableInitialized)
-						{
-							NewSubObjLookupTable.Reserve(OldSubObjects.Num());
-							ForEachObjectWithOuter(NewObj, [&NewSubObjLookupTable](UObject* NewSubObj)
-							{
-								if (NewSubObj != nullptr)
-								{
-									NewSubObjLookupTable.Add(NewSubObj->GetFName(), NewSubObj);
-								}
-							}, /*bIncludeNestedSubObjects =*/false);
-
-							bIsNewSubObjLookupTableInitialized = true;
-						}
-
-						if (UObject** NewSubObjPtr = NewSubObjLookupTable.Find(OldSubObj->GetFName()))
-						{
-							UObject* NewSubObj = *NewSubObjPtr;
-							if (OldSubObj->IsDefaultSubobject() && NewSubObj->IsDefaultSubobject())
-							{
-								FLinkerLoad::PRIVATE_PatchNewObjectIntoExport(OldSubObj, NewSubObj);
-							}
-
-							PatchSubObjects(OldSubObj, NewSubObj, AlreadyPatched);
-						}
-						// Matches check in FPackageHarvester::ProcessImport. Invalidate these objects
-						// to avoid generation of implicit dependencies
-						else if (OldSubObj->HasAnyFlags(RF_DefaultSubObject | RF_ArchetypeObject))
-						{
-							FLinkerLoad::InvalidateExport(OldSubObj);
-						}
-					}
+					// Invalidate any existing entry in the export table to avoid generation of implicit dependencies.
+					FLinkerLoad::InvalidateExport(OldSubObj);
 				}
 			}
-		};
+		}
+	};
 
-		TSet<UObject*> AlreadyPatched; 
-		PatchCDOSubobjectsIntoExport_Impl::PatchSubObjects(PreviousCDO, NewCDO, AlreadyPatched);
+	if (PreviousCDO && NewCDO)
+	{
+		PatchCDOSubobjectsIntoExport_Impl::PatchSubObjects(PreviousCDO, NewCDO);
 		NewCDO->CheckDefaultSubobjects();
 	}
 }
@@ -2057,7 +1973,20 @@ bool FBlueprintEditorUtils::ShouldRegenerateBlueprint(UBlueprint* Blueprint)
 
 bool FBlueprintEditorUtils::IsCompileOnLoadDisabled(UBlueprint* Blueprint)
 {
-	bool bCompilationDisabled = false;
+	bool bCompilationDisabled = !Blueprint->bRecompileOnLoad;
+	if(bCompilationDisabled)
+	{
+		// bRecompileOnLoad has been unused for awhile, warn once about its use,
+		// in case it is unintentional or the user has forgotten they've disabled
+		// it:
+		static bool bHasWarned = false;
+		if(!bHasWarned)
+		{
+			bHasWarned = true;
+			UE_LOG(LogBlueprint, Warning, 
+				TEXT("Blueprints are loading but RecompileOnLoad is disabled - no bytecode will be available unless SkipByteCodeSerialization is disabled"));
+		}
+	}
 	if(Blueprint->GetLinker())
 	{
 		bCompilationDisabled = (Blueprint->GetLinker()->LoadFlags & LOAD_DisableCompileOnLoad) != LOAD_None;
@@ -2066,7 +1995,7 @@ bool FBlueprintEditorUtils::IsCompileOnLoadDisabled(UBlueprint* Blueprint)
 	// it's already cooked, if will already be up to date (likely they shouldn't exist, but in case they do we need to make them work)
 	if (Blueprint->GetOutermost()->bIsCookedForEditor)
 	{
-		return true;
+		bCompilationDisabled = true;
 	}
 	return bCompilationDisabled;
 }
@@ -4501,7 +4430,7 @@ UEdGraph* FBlueprintEditorUtils::GetDelegateSignatureGraphByName(UBlueprint* Blu
 void FBlueprintEditorUtils::GetHiddenPinsForFunction(UEdGraph const* Graph, UFunction const* Function, TSet<FName>& HiddenPins, TSet<FName>* OutInternalPins)
 {
 	check(Function != nullptr);
-	TMap<FName, FString>* MetaData = UMetaData::GetMapForObject(Function);	
+	TMap<FName, FString>* MetaData = FMetaData::GetMapForObject(Function);	
 	if (MetaData != nullptr)
 	{
 		for (TMap<FName, FString>::TConstIterator It(*MetaData); It; ++It)
@@ -4632,7 +4561,7 @@ void FBlueprintEditorUtils::ValidateEditorOnlyNodes(const UK2Node* Node, FCompil
 
 	const UBlueprint* BP = Node->GetBlueprint();
 	const UClass* NodeClass = Node->GetClass();
-	const UPackage* NodeCDOPackage = NodeClass->ClassDefaultObject ? NodeClass->ClassDefaultObject->GetOutermost() : nullptr;
+	const UPackage* NodeCDOPackage = NodeClass->GetDefaultObject(false) ? NodeClass->GetDefaultObject(false)->GetOutermost() : nullptr;
 	
 	if(NodeCDOPackage && BP)
 	{
@@ -6516,7 +6445,20 @@ bool FBlueprintEditorUtils::ImplementNewInterface(UBlueprint* Blueprint, FTopLev
 	for( TFieldIterator<UFunction> FunctionIter(InterfaceClass, EFieldIteratorFlags::IncludeSuper); FunctionIter; ++FunctionIter )
 	{
 		UFunction* Function = *FunctionIter;
-		const bool bIsAnimFunction = Function->HasMetaData(FBlueprintMetadata::MD_AnimBlueprintFunction) && Blueprint->IsA<UAnimBlueprint>();
+		const bool bIsAnimFunction = Function->HasMetaData(FBlueprintMetadata::MD_AnimBlueprintFunction);
+		if(bIsAnimFunction && !Blueprint->IsA<UAnimBlueprint>())
+		{
+			bAllFunctionsAdded = false;
+			ShowNotification(
+				FText::Format(
+					LOCTEXT("AddedAnimFunctionToNonAnimBlueprint", "Blueprint '{0}' is not an animation blueprint and therefore cannot implement interface '{1}'"),
+					FText::FromString(Blueprint->GetName()),
+					FText::FromString(InterfaceClassPathName.ToString())
+				),
+				EMessageSeverity::Error
+			);
+			break;
+		}
 		if( (UEdGraphSchema_K2::CanKismetOverrideFunction(Function) && !UEdGraphSchema_K2::FunctionCanBePlacedAsEvent(Function)) || 
 			bIsAnimFunction)
 		{
@@ -8176,8 +8118,16 @@ bool FBlueprintEditorUtils::FindReferencesToActorFromLevelScript(ULevelScriptBlu
 
 void FBlueprintEditorUtils::ReplaceAllActorRefrences(ULevelScriptBlueprint* InLevelScriptBlueprint, AActor* InOldActor, AActor* InNewActor)
 {
-	InLevelScriptBlueprint->Modify();
-	FBlueprintEditorUtils::MarkBlueprintAsModified(InLevelScriptBlueprint);
+	bool bBlueprintModified = false;
+	auto BlueprintModify = [&bBlueprintModified, InLevelScriptBlueprint]()
+	{
+		if (!bBlueprintModified)
+		{
+			InLevelScriptBlueprint->Modify();
+			FBlueprintEditorUtils::MarkBlueprintAsModified(InLevelScriptBlueprint);
+			bBlueprintModified = true;
+		}
+	};
 
 	// Literal nodes are the common "get" type nodes and need to be updated with the new object reference
 	TArray< UK2Node_Literal* > LiteralNodes;
@@ -8187,6 +8137,7 @@ void FBlueprintEditorUtils::ReplaceAllActorRefrences(ULevelScriptBlueprint* InLe
 	{
 		if(LiteralNode->GetObjectRef() == InOldActor)
 		{
+			BlueprintModify();
 			LiteralNode->Modify();
 			LiteralNode->SetObjectRef(InNewActor);
 			LiteralNode->ReconstructNode();
@@ -8201,6 +8152,7 @@ void FBlueprintEditorUtils::ReplaceAllActorRefrences(ULevelScriptBlueprint* InLe
 	{
 		if(ActorEventNode->GetReferencedLevelActor() == InOldActor)
 		{
+			BlueprintModify();
 			ActorEventNode->Modify();
 			ActorEventNode->EventOwner = InNewActor;
 			ActorEventNode->ReconstructNode();
@@ -9866,43 +9818,37 @@ bool FBlueprintEditorUtils::CheckIfGraphHasLatentFunctions(UEdGraph* InGraph)
 
 				for( const UEdGraphNode* Node : InGraphToCheck->Nodes )
 				{
-					if(const UK2Node_CallFunction* CallFunctionNode = Cast<UK2Node_CallFunction>(Node))
+					// BP graphs can sometimes have non-UK2Nodes (eg: UEdGraphNode_Comment)
+					const UK2Node* K2Node = Cast<UK2Node>(Node);
+					if (K2Node)
 					{
-						// Check any function call nodes to see if they are latent.
-						UFunction* TargetFunction = CallFunctionNode->GetTargetFunction();
-						if (TargetFunction && TargetFunction->HasMetaData(FBlueprintMetadata::MD_Latent))
+						if (K2Node->IsLatentForMacros())
 						{
 							TunnelNode->MetaData.HasLatentFunctions = 1;
 							return true;
 						}
-					}
-					else if(const UK2Node_BaseAsyncTask* BaseAsyncNode = Cast<UK2Node_BaseAsyncTask>(Node))
-					{
-						// Async tasks are latent nodes
-						TunnelNode->MetaData.HasLatentFunctions = 1;
-						return true;
-					}
-					else if(const UK2Node_MacroInstance* MacroInstanceNode = Cast<UK2Node_MacroInstance>(Node))
-					{
-						// Any macro graphs that haven't already been checked need to be checked for latent function calls
-						if(InspectedGraphList.Find(MacroInstanceNode->GetMacroGraph()) == INDEX_NONE)
+						else if (const UK2Node_MacroInstance* MacroInstanceNode = Cast<UK2Node_MacroInstance>(K2Node))
 						{
-							if(CheckIfGraphHasLatentFunctions(MacroInstanceNode->GetMacroGraph(), InspectedGraphList))
+							// Any macro graphs that haven't already been checked need to be checked for latent function calls
+							if (InspectedGraphList.Find(MacroInstanceNode->GetMacroGraph()) == INDEX_NONE)
 							{
-								TunnelNode->MetaData.HasLatentFunctions = 1;
-								return true;
+								if (CheckIfGraphHasLatentFunctions(MacroInstanceNode->GetMacroGraph(), InspectedGraphList))
+								{
+									TunnelNode->MetaData.HasLatentFunctions = 1;
+									return true;
+								}
 							}
 						}
-					}
-					else if(const UK2Node_Composite* CompositeNode = Cast<UK2Node_Composite>(Node))
-					{
-						// Any collapsed graphs that haven't already been checked need to be checked for latent function calls
-						if(InspectedGraphList.Find(CompositeNode->BoundGraph) == INDEX_NONE)
+						else if (const UK2Node_Composite* CompositeNode = Cast<UK2Node_Composite>(K2Node))
 						{
-							if(CheckIfGraphHasLatentFunctions(CompositeNode->BoundGraph, InspectedGraphList))
+							// Any collapsed graphs that haven't already been checked need to be checked for latent function calls
+							if (InspectedGraphList.Find(CompositeNode->BoundGraph) == INDEX_NONE)
 							{
-								TunnelNode->MetaData.HasLatentFunctions = 1;
-								return true;
+								if (CheckIfGraphHasLatentFunctions(CompositeNode->BoundGraph, InspectedGraphList))
+								{
+									TunnelNode->MetaData.HasLatentFunctions = 1;
+									return true;
+								}
 							}
 						}
 					}
@@ -10469,8 +10415,6 @@ void FBlueprintEditorUtils::UpdateScriptStructsInNodes(const TMap<UScriptStruct*
 		return;
 	}
 
-	Structs.Find(nullptr);
-
 	FindOrUpdateNodes<UScriptStruct, false>(InOnNodeFoundOrUpdated, [&Structs] (UScriptStruct* ScriptStruct)
 		{
 			UScriptStruct* const* Found = Structs.Find(ScriptStruct);
@@ -10638,133 +10582,6 @@ bool FBlueprintEditorUtils::HasFunctionBlueprintThreadSafeMetaData(const UFuncti
 	}
 	
 	return false;
-}
-
-bool FBlueprintEditorUtils::HasRestrictedNodes(const UBlueprint* BP, TArray<UEdGraphNode*>* OutRestrictedNodes /* = nullptr */)
-{
-	if (!BP)
-	{
-		return false;
-	}
-
-	UBlueprintEditorSettings* BlueprintEditorSettings = GetMutableDefault<UBlueprintEditorSettings>();
-	check(BlueprintEditorSettings);
-
-	// No need to continue if we're not restricting anything.
-	if (!BlueprintEditorSettings->HasClassFiltering()
-		&& !BlueprintEditorSettings->GetFunctionPermissions().HasFiltering())
-	{
-		return false;
-	}
-
-	if (OutRestrictedNodes)
-	{
-		OutRestrictedNodes->Reset();
-	}
-
-	// Check for any disallowed node types.
-	auto IsRestrictedNodeType = [BlueprintEditorSettings](const UEdGraphNode* InNode) -> bool
-	{
-		return !BlueprintEditorSettings->IsClassAllowed(InNode->GetClass());
-	};
-
-	// Check for any disallowed event graph implementations. The event node is considered restricted in this case.
-	auto IsRestrictedEventGraph = [BP, BlueprintEditorSettings](const UEdGraphNode* InNode) -> bool
-	{
-		const UK2Node_Event* EventNode = Cast<UK2Node_Event>(InNode);
-		return EventNode && !BlueprintEditorSettings->IsFunctionAllowed(BP, EventNode->EventReference.GetMemberName());
-	};
-
-	// Check for any disallowed function override graphs. Its entry node is considered to be restricted in this case.
-	auto IsRestrictedFunctionGraph = [BP, BlueprintEditorSettings](const UEdGraphNode* InNode) -> bool
-	{
-		const UK2Node_FunctionEntry* EntryNode = Cast<UK2Node_FunctionEntry>(InNode);
-		return EntryNode && !BlueprintEditorSettings->IsFunctionAllowed(BP, EntryNode->FunctionReference.GetMemberName());
-	};
-
-	TArray<UEdGraphNode*> AllNodes;
-	GetAllNodesOfClass(BP, AllNodes);
-	for (UEdGraphNode* Node : AllNodes)
-	{
-		if (!Node)
-		{
-			continue;
-		}
-
-		if (IsRestrictedNodeType(Node)
-			|| IsRestrictedEventGraph(Node)
-			|| IsRestrictedFunctionGraph(Node))
-		{
-			if (OutRestrictedNodes)
-			{
-				OutRestrictedNodes->Add(Node);
-			}
-			else
-			{
-				// We found a restricted node and/or graph entry point, so we can return immediately since we're not populating the output list.
-				return true;
-			}
-		}
-	}
-
-	if (OutRestrictedNodes && OutRestrictedNodes->Num() > 0)
-	{
-		return true;
-	}
-
-	return false;
-}
-
-void FBlueprintEditorUtils::SanitizeRestrictedContent(UBlueprint* BP)
-{
-	TArray<UEdGraphNode*> RestrictedNodes;
-	if (HasRestrictedNodes(BP, &RestrictedNodes))
-	{
-		// Remove any restricted nodes and/or graphs (note: in restricted mode, it is implied that
-		// restricted items are not also user-facing, so any removals here should be opaque to users).
-		TSet<UEdGraph*> NodeSubgraphs;
-		TSet<UEdGraph*> GraphsToRemove;
-		for (UEdGraphNode* Node : RestrictedNodes)
-		{
-			// If we've already handled the node's graph/subgraph, no need to remove it again here.
-			const UEdGraph* NodeGraph = Node->GetGraph();
-			if (GraphsToRemove.Contains(NodeGraph)
-				|| NodeSubgraphs.Contains(NodeGraph))
-			{
-				continue;
-			}
-
-			// Remove the entire graph if this node represents an entry point for an event/function.
-			if (Node->IsA<UK2Node_Event>()
-				|| Node->IsA<UK2Node_FunctionEntry>())
-			{
-				GraphsToRemove.Add(Node->GetGraph());
-			}
-			else
-			{
-				// This may remove a subset of restricted nodes, so keep track of removed subgraphs.
-				NodeSubgraphs.Append(Node->GetSubGraphs());
-
-				// Defer updating the skeleton class since we're going to do a full recompile below.
-				RemoveNode(BP, Node, /*bDontRecompile =*/ true);
-
-				// Exclude any subgraphs that were not removed above from the set that we're tracking.
-				for (UEdGraph* SubGraph : Node->GetSubGraphs())
-				{
-					NodeSubgraphs.Remove(SubGraph);
-				}
-			}
-		}
-
-		// Note: On removal, graphs will be renamed and outered to the package containing the Blueprint.
-		for (UEdGraph* Graph : GraphsToRemove)
-		{
-			RemoveGraph(BP, Graph, EGraphRemoveFlags::MarkTransient);
-		}
-
-		// Do a full recompile to bring everything back up-to-date and to sanitize any generated bytecode.
-		FKismetEditorUtilities::CompileBlueprint(BP, EBlueprintCompileOptions::SkipGarbageCollection);
-	}
 }
 
 bool FBlueprintEditorUtils::ShouldOpenWithDataOnlyEditor(const UBlueprint* Blueprint)

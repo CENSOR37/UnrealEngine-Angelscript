@@ -48,6 +48,9 @@ FMediaTrackEditor::FMediaTrackEditor(TSharedRef<ISequencer> InSequencer)
 {
 	ThumbnailPool = MakeShared<FTrackEditorThumbnailPool>(InSequencer);
 	InSequencer->OnMovieSceneDataChanged().AddRaw(this, &FMediaTrackEditor::OnSequencerDataChanged);
+
+	IMediaAssetsModule& MediaAssetsModule = FModuleManager::Get().LoadModuleChecked<IMediaAssetsModule>("MediaAssets");
+	OnMediaPlateStateChangedHandle = MediaAssetsModule.RegisterOnMediaStateChangedEvent(IMediaAssetsModule::FMediaStateChangedDelegate::FDelegate::CreateRaw(this, &FMediaTrackEditor::OnMediaPlateStateChanged));
 }
 
 
@@ -58,11 +61,19 @@ FMediaTrackEditor::~FMediaTrackEditor()
 	{
 		SequencerPtr->OnMovieSceneDataChanged().RemoveAll(this);
 	}
+	
+	IMediaAssetsModule& MediaAssetsModule = FModuleManager::Get().LoadModuleChecked<IMediaAssetsModule>("MediaAssets");
+	MediaAssetsModule.UnregisterOnMediaStateChangedEvent(OnMediaPlateStateChangedHandle);
 }
 
 
 /* FMovieSceneTrackEditor interface
  *****************************************************************************/
+
+FText FMediaTrackEditor::GetDisplayName() const
+{
+	return LOCTEXT("MediaTrackEditor_DisplayName", "Media");
+}
 
 UMovieSceneTrack* FMediaTrackEditor::AddTrack(UMovieScene* FocusedMovieScene, const FGuid& ObjectHandle, TSubclassOf<class UMovieSceneTrack> TrackClass, FName UniqueTypeName)
 {
@@ -106,6 +117,7 @@ TSharedPtr<SWidget> FMediaTrackEditor::BuildOutlinerEditWidget(const FGuid& Obje
 			AssetPickerConfig.OnAssetEnterPressed = FOnAssetEnterPressed::CreateRaw(this, &FMediaTrackEditor::AddNewSectionEnterPressed, MediaTrack);
 			AssetPickerConfig.bAllowNullSelection = false;
 			AssetPickerConfig.bAddFilterUI = true;
+			AssetPickerConfig.bShowTypeInColumnView = false;
 			AssetPickerConfig.InitialAssetViewType = EAssetViewType::List;
 			AssetPickerConfig.Filter.bRecursiveClasses = true;
 			AssetPickerConfig.Filter.ClassPaths.Add(UMediaSource::StaticClass()->GetClassPathName());
@@ -377,7 +389,7 @@ void FMediaTrackEditor::OnSequencerDataChanged(EMovieSceneDataChangeType DataCha
 void FMediaTrackEditor::UpdateMediaTrackBinding(UMovieSceneMediaTrack* MediaTrack, const FMovieSceneBinding& Binding)
 {
 	// Get object from the binding.
-	FGuid ObjectHandle = Binding.GetObjectGuid();
+	const FGuid ObjectHandle = Binding.GetObjectGuid();
 	const TSharedPtr<ISequencer> SequencerPtr = GetSequencer();
 	UObject* BoundObject = SequencerPtr.IsValid() ?
 		SequencerPtr->FindSpawnedObjectOrTemplate(ObjectHandle) : nullptr;
@@ -392,7 +404,7 @@ void FMediaTrackEditor::UpdateMediaTrackBinding(UMovieSceneMediaTrack* MediaTrac
 			MediaAssetsModule->GetPlayerFromObject(BoundObject, PlayerProxy);
 		}
 	}
-	bool bHasPlayerProxy = PlayerProxy != nullptr;
+	const bool bHasPlayerProxy = PlayerProxy != nullptr;
 
 	// Update all sections.
 	const TArray<UMovieSceneSection*> Sections = MediaTrack->GetAllSections();
@@ -402,6 +414,36 @@ void FMediaTrackEditor::UpdateMediaTrackBinding(UMovieSceneMediaTrack* MediaTrac
 		if (MediaSection != nullptr)
 		{
 			MediaSection->bHasMediaPlayerProxy = bHasPlayerProxy;
+		}
+	}
+}
+
+void FMediaTrackEditor::OnMediaPlateStateChanged(const TArray<FString>& InActorsPathNames, uint8 InEnumState, bool bRemoteBroadcast)
+{
+	// Ignore remote events.
+	if (bRemoteBroadcast)
+	{
+		return;
+	}
+
+	const TSharedPtr<ISequencer> SequencerPtr = GetSequencer();
+	const UMovieSceneSequence* MovieSequence = SequencerPtr ? SequencerPtr->GetFocusedMovieSceneSequence() : nullptr;
+	const UMovieScene* MovieScene = MovieSequence ? MovieSequence->GetMovieScene() : nullptr;
+	if (!MovieScene)
+	{
+		return;
+	}
+
+	for (const FMovieSceneBinding& Binding : MovieScene->GetBindings())
+	{
+		FGuid ObjectHandle = Binding.GetObjectGuid();
+		if (const UObject* BoundObject = SequencerPtr->FindSpawnedObjectOrTemplate(ObjectHandle))
+		{
+			if (InActorsPathNames.Contains(BoundObject->GetPathName()))
+			{
+				SequencerPtr->RequestEvaluate();
+				break;
+			}
 		}
 	}
 }

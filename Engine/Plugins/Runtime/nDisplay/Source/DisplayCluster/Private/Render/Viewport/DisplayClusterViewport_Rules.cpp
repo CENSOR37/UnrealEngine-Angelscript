@@ -30,7 +30,7 @@
 #include "IDisplayClusterCallbacks.h"
 
 #include "EngineUtils.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "SceneView.h"
 #include "UnrealClient.h"
 
@@ -43,6 +43,57 @@
 #include "Misc/DisplayClusterGlobals.h"
 #include "Misc/DisplayClusterLog.h"
 #include "Misc/Parse.h"
+
+/** Auxiliary enumeration for CVar “DC.LumenPerView”. */
+enum class EDisplayClusterLumenPerView : uint8
+{
+	// Disabled
+	Disabled = 0,
+
+	// Use only in Cluster.
+	UseOnlyInCluster,
+
+	// Use in both Cluster and Preview.
+	UseEverywhere,
+
+	// Use only in Preview.
+	UseOnlyInPreview,
+
+	// Use only for Inner Frustum in Cluster.
+	UseOnlyForICVXFCameraInCluster,
+
+	MAX = UseOnlyForICVXFCameraInCluster
+};
+
+int32 GDisplayClusterLumenPerView = (uint8)EDisplayClusterLumenPerView::UseOnlyInCluster;
+static FAutoConsoleVariableRef CVarDisplayClusterLumenPerView(
+	TEXT("DC.LumenPerView"),
+	GDisplayClusterLumenPerView,
+	TEXT("Separate Lumen scene cache allocated for each View. (Default = 1)\n")
+	TEXT("Reduces artifacts where views affect one another, at a cost in GPU memory.\n")
+	TEXT(" 0 - Disabled.\n")
+	TEXT(" 1 - Use only in Cluster.\n")
+	TEXT(" 2 - Use in both Cluster and Preview.\n")
+	TEXT(" 3 - Use only in Preview.\n")
+	TEXT(" 4 - Use only for Inner Frustum in Cluster.\n"),
+	ECVF_RenderThreadSafe
+);
+
+int32 GDisplayClusterPreviewEnableViewState = 1;
+static FAutoConsoleVariableRef CVarDisplayClusterPreviewEnableViewState(
+	TEXT("nDisplay.preview.EnableViewState"),
+	GDisplayClusterPreviewEnableViewState,
+	TEXT("Enable view state for preview (0 - disable).\n"),
+	ECVF_RenderThreadSafe
+);
+
+int32 GDisplayClusterPreviewEnableConfiguratorViewState = 0;
+static FAutoConsoleVariableRef CVarDisplayClusterPreviewEnableConfiguratorViewState(
+	TEXT("nDisplay.preview.EnableConfiguratorViewState"),
+	GDisplayClusterPreviewEnableConfiguratorViewState,
+	TEXT("Enable view state for preview in Configurator window (0 - disable).\n"),
+	ECVF_RenderThreadSafe
+);
 
 
 ///////////////////////////////////////////////////////////////////////////////////////
@@ -170,6 +221,17 @@ bool FDisplayClusterViewport::IsUsedByMedia() const
 	return RenderSettings.HasAnyMediaStates(EDisplayClusterViewportMediaState::Input | EDisplayClusterViewportMediaState::Capture);
 }
 
+bool FDisplayClusterViewport::ShouldApplyMaxTextureConstraints() const
+{
+	if (IsUsedByMedia())
+	{
+		// Do not apply this restriction to a viewport that uses media.
+		return false;
+	}
+
+	return true;
+}
+
 bool FDisplayClusterViewport::IsRenderEnabledByMedia() const
 {
 	// Use this function to disable rendering of this viewport.
@@ -254,29 +316,11 @@ bool FDisplayClusterViewport::CanSplitIntoTiles() const
 	return true;
 }
 
-bool FDisplayClusterViewport::ShouldUseRenderTargetResource() const
+bool FDisplayClusterViewport::IsResourceUsedImpl(const EDisplayClusterViewportResource InResourceType) const
 {
 	if (RenderSettings.bSkipRendering)
 	{
-		// When rendering is skipped, the RTT resources are not used.
-		// For example this feature is used when the ICVFX camera uses full-frame chromakey colour,
-		// thereby eliminating the ICVFX camera's viewport rendering resources for optimization.
-		return false;
-	}
-
-	if (IsExternalRendering())
-	{
-		return false;
-	}
-
-	return true;
-}
-
-bool FDisplayClusterViewport::ShouldUseInternalResources() const
-{
-	if (RenderSettings.bSkipRendering)
-	{
-		// When rendering is skipped, internal resources are not used.
+		// When rendering is skipped, the resources isn't used
 		// For example this feature is used when the ICVFX camera uses full-frame chromakey colour,
 		// thereby eliminating the ICVFX camera's viewport rendering resources for optimization.
 		return false;
@@ -286,70 +330,115 @@ bool FDisplayClusterViewport::ShouldUseInternalResources() const
 	{
 		// The tiled viewport does not use internal resources.
 		// Since rendering results are copied between RTTs.
-		return false;
+		if (InResourceType != EDisplayClusterViewportResource::RenderTargets)
+		{
+			return false;
+		}
 	}
 
+	if (InResourceType == EDisplayClusterViewportResource::RenderTargets)
+	{
+		// When external rendering is used, this means that the RTT is a reference, not a texture.
+		if (IsExternalRendering())
+		{
+			return false;
+		}
+	}
 
 	if (RenderSettings.IsViewportOverridden())
 	{
 		switch (RenderSettings.GetViewportOverrideMode())
 		{
+		// Override all resources
 		case EDisplayClusterViewportOverrideMode::All:
+			switch (InResourceType)
+			{
+			case EDisplayClusterViewportResource::RenderTargets:
+			case EDisplayClusterViewportResource::InputShaderResources:
+			case EDisplayClusterViewportResource::MipsShaderResources:
+			case EDisplayClusterViewportResource::AdditionalTargetableResources:
+				return false;
+
+			default:
+				break;
+			}
+			break;
+
+		// Override all internal resources except the texture for warpblend
+		case EDisplayClusterViewportOverrideMode::InternalViewportResources:
+			switch (InResourceType)
+			{
+			case EDisplayClusterViewportResource::RenderTargets:
+			case EDisplayClusterViewportResource::InputShaderResources:
+			case EDisplayClusterViewportResource::MipsShaderResources:
+				return false;
+
+			default:
+				break;
+			}
+			break;
+
+		case EDisplayClusterViewportOverrideMode::InternalRTT:
 			// When all resources in a viewport are overridden from another viewport.
-			return false;
+			if (InResourceType == EDisplayClusterViewportResource::RenderTargets)
+			{
+				return false;
+			}
+			break;
 
 		default:
 			break;
 		}
 	}
 
-	return true;
-}
-
-bool FDisplayClusterViewport::ShouldUseAdditionalTargetableResource() const
-{
-	check(IsInGameThread());
-
-	// PostRender Blur require additional RTT for shader
-	if (PostRenderSettings.PostprocessBlur.IsEnabled())
+	// These are exceptions to the rules, for each case we must return true or false:
+	switch (InResourceType)
 	{
-		return true;
-	}
-
-	// Supoport projection policy additional resource
-	if (ProjectionPolicy.IsValid() && ProjectionPolicy->ShouldUseAdditionalTargetableResource())
-	{
-		return true;
-	}
-
-	return false;
-}
-
-bool FDisplayClusterViewport::ShouldUseOutputTargetableResources() const
-{
-	// Do not create output RTTs for internal viewport
-	if (IsInternalViewport())
-	{
-		return false;
-	}
-
-	// Only if this viewport is enabled and visible on the final frame.
-	return RenderSettings.bEnable && RenderSettings.bVisible;
-}
-
-bool FDisplayClusterViewport::ShouldUseAdditionalFrameTargetableResource() const
-{
-	if (ShouldUseOutputTargetableResources())
-	{
-		// OutputFrameTargetableResources must be used for AdditionalFrameTargetableResource
-		if (ViewportRemap.IsUsed())
+	case EDisplayClusterViewportResource::AdditionalTargetableResources:
+		// Supoport projection policy additional resource
+		if (ProjectionPolicy.IsValid() && ProjectionPolicy->ShouldUseAdditionalTargetableResource(this))
 		{
 			return true;
 		}
+
+		return false;
+
+		// Return true if this viewport requires to use any of output resources (OutputPreviewTargetableResources or OutputFrameTargetableResources)
+	case EDisplayClusterViewportResource::OutputPreviewTargetableResources:
+	case EDisplayClusterViewportResource::OutputFrameTargetableResources:
+		// Only if this viewport is enabled and visible on the final frame.
+		return RenderSettings.bEnable && RenderSettings.bVisible;
+
+	default:
+		break;
 	}
 
-	return false;
+	return true;
 }
+
+bool FDisplayClusterViewport::IsResourceUsed(const EDisplayClusterViewportResource InResourceType) const
+{
+	switch (InResourceType)
+	{
+	case EDisplayClusterViewportResource::AdditionalFrameTargetableResources:
+		// OutputFrameTargetableResources must be used for AdditionalFrameTargetableResource
+		if (IsResourceUsedImpl(EDisplayClusterViewportResource::OutputFrameTargetableResources))
+		{
+			// viewport remap requires AdditionalFrameTargetableResources.
+			// should be reviewed in the future.
+			if (ViewportRemap.IsUsed())
+			{
+				return true;
+			}
+		}
+		return false;
+
+	default:
+		break;
+	}
+
+	return IsResourceUsedImpl(InResourceType);
+};
 
 bool FDisplayClusterViewport::ShouldUseFullSizeFrameTargetableResource() const
 {
@@ -359,6 +448,96 @@ bool FDisplayClusterViewport::ShouldUseFullSizeFrameTargetableResource() const
 	}
 
 	return false;
+}
+
+bool FDisplayClusterViewport::ShouldFreezeRender() const
+{
+	// Freeze preview rendering for all viewport
+	if (Configuration->GetRenderFrameSettings().IsPreviewFreezeRender())
+	{
+		return true;
+	}
+
+	// ICVFX: Freeze only some viewports
+	if (const FDisplayClusterConfigurationICVFX_StageSettings* StageSettings = Configuration->GetStageSettings())
+	{	
+		if (StageSettings->bFreezeRenderOuterViewports)
+		{
+			// Freeze rendering for outer viewports
+			if (!IsInternalViewport())
+			{
+				return true;
+			}
+
+			// Enable\Disable freeze rendering for lightcards when outer viewports rendering also freezed. This will impact performance.
+			if (!StageSettings->Lightcard.bIgnoreOuterViewportsFreezingForLightcards
+				&& EnumHasAnyFlags(RenderSettingsICVFX.RuntimeFlags, EDisplayClusterViewportRuntimeICVFXFlags::Lightcard | EDisplayClusterViewportRuntimeICVFXFlags::UVLightcard))
+			{
+				return true;
+			}
+		}
+	}
+	
+	return false;
+}
+
+bool FDisplayClusterViewport::ShouldUseViewStates() const
+{
+	// RenderMode rules
+	switch (Configuration->GetRenderFrameSettings().RenderMode)
+	{
+		// Cluster node rendering
+	case EDisplayClusterRenderFrameMode::Mono:
+	case EDisplayClusterRenderFrameMode::Stereo:
+	case EDisplayClusterRenderFrameMode::SideBySide:
+	case EDisplayClusterRenderFrameMode::TopBottom:
+		// These modes use ViewState from ULocalPLayer, outside of nDisplay.
+		return false;
+
+		// MRQ rendering
+	case EDisplayClusterRenderFrameMode::MRQ_Mono:
+		// These modes use ViewState from MRQ, outside of nDisplay.
+		return false;
+
+	// Preview-In-Scene
+	case EDisplayClusterRenderFrameMode::PreviewProxyHitInScene:
+	case EDisplayClusterRenderFrameMode::PreviewInScene:
+		if (GDisplayClusterPreviewEnableViewState == 0)
+		{
+			return false;
+		}
+
+		// Disable ViewState for the preview inside the Configurator.
+		if (GDisplayClusterPreviewEnableConfiguratorViewState == 0 && Configuration->IsCurrentWorldHasAnyType(EWorldType::EditorPreview))
+		{
+			return false;
+		}
+
+		break;
+
+		// PIE
+	case EDisplayClusterRenderFrameMode::PIE_Mono:
+	case EDisplayClusterRenderFrameMode::PIE_SideBySide:
+	case EDisplayClusterRenderFrameMode::PIE_TopBottom:
+		// We don't have any rules for PIE rendering
+		break;
+
+
+	default:
+		return false;
+	}
+
+	// Viewport type rules
+	switch (RenderSettings.CaptureMode)
+	{
+	case EDisplayClusterViewportCaptureMode::Chromakey:
+		return false;
+
+	default:
+		break;
+	}
+
+	return true;
 }
 
 bool FDisplayClusterViewport::IsOpenColorIOEquals(const FDisplayClusterViewport& InViewport) const
@@ -443,4 +622,76 @@ uint8 FDisplayClusterViewport::GetPriority() const
 	}
 
 	return OutOrder;
+}
+
+bool FDisplayClusterViewport::ShouldUseLumenPerView() const
+{
+	switch (RenderSettings.CaptureMode)
+	{
+	case EDisplayClusterViewportCaptureMode::Chromakey:
+	case EDisplayClusterViewportCaptureMode::Lightcard:
+		// This type of viewport does not use Lumen
+		return false;
+
+	default:
+		break;
+	}
+
+	const EDisplayClusterLumenPerView LumenPerViewMode = (EDisplayClusterLumenPerView)FMath::Clamp(
+		GDisplayClusterLumenPerView, 0, (uint8)EDisplayClusterLumenPerView::MAX);
+
+	switch (LumenPerViewMode)
+	{
+	// Use only in Cluster.
+	case EDisplayClusterLumenPerView::UseOnlyInCluster:
+		return !Configuration->IsPreviewRendering();
+
+	// Use only in Preview.
+	case EDisplayClusterLumenPerView::UseOnlyInPreview:
+		return Configuration->IsPreviewRendering();
+
+	// Use only for Inner Frustum in Cluster.
+	case EDisplayClusterLumenPerView::UseOnlyForICVXFCameraInCluster:
+		if (Configuration->IsPreviewRendering())
+		{
+			// Not a cluster
+			return false;
+		}
+
+		// Full-frame In-Camera viewport
+		if (EnumHasAnyFlags(RenderSettingsICVFX.RuntimeFlags, EDisplayClusterViewportRuntimeICVFXFlags::InCamera))
+		{
+			return true;
+		}
+
+		// Tile In-Camera viewport
+		if (RenderSettings.TileSettings.GetType() == EDisplayClusterViewportTileType::Tile)
+		{
+			if (FDisplayClusterViewportManager* ViewportManager = Configuration->GetViewportManagerImpl())
+			{
+				TSharedPtr<FDisplayClusterViewport, ESPMode::ThreadSafe> SourceViewport =
+					ViewportManager->ImplFindViewport(RenderSettings.TileSettings.GetSourceViewportId());
+
+				if (SourceViewport.IsValid())
+				{
+					if (EnumHasAnyFlags(SourceViewport->RenderSettingsICVFX.RuntimeFlags, EDisplayClusterViewportRuntimeICVFXFlags::InCamera))
+					{
+						return true;
+					}
+				}
+			}
+		}
+		
+		// Other viewports
+		return false;
+
+	// Use in both Cluster and Preview.
+	case EDisplayClusterLumenPerView::UseEverywhere:
+		return true;
+
+	default:
+		break;
+	}
+
+	return false;
 }

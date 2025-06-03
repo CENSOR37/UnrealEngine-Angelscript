@@ -59,6 +59,16 @@ struct FMaterialInputInfo
 			return false;
 		}
 
+		const bool bSubstrateEnabled = Substrate::IsSubstrateEnabled();
+		const bool bSubstrateHiddenMaterialConversion = Substrate::IsHiddenMaterialAssetConversionEnabled();
+		const bool bFrontMaterialConnected = Material->HasSubstrateFrontMaterialConnected();
+		const bool bShowAsSubstrate = bSubstrateEnabled && (!bSubstrateHiddenMaterialConversion || bFrontMaterialConnected);
+
+		if (!bSubstrateEnabled && Property == MP_FrontMaterial)
+		{
+			return false;
+		}
+
 		if (Material->bUseMaterialAttributes && !bIgnoreMaterialAttributes)
 		{
 			// On the root node both MaterialAttributes and FrontMaterial are visible when Substrate is enabled. 
@@ -67,7 +77,11 @@ struct FMaterialInputInfo
 		}
 		else if( Material->IsUIMaterial() )
 		{
-			if (Substrate::IsSubstrateEnabled())
+			if (bSubstrateEnabled && bSubstrateHiddenMaterialConversion && Property == MP_FrontMaterial)
+			{
+				return true; // If hidden conversion, always enable FrontMaterial in case we want to plug a Substrate material in there.
+			}
+			if (bShowAsSubstrate)
 			{
 				if (Property == MP_FrontMaterial || Property == MP_Opacity || Property == MP_OpacityMask || Property == MP_WorldPositionOffset)
 				{
@@ -101,6 +115,21 @@ struct FMaterialInputInfo
 			{
 				return (Property - MP_CustomizedUVs0) < Material->NumCustomizedUVs;
 			}
+
+			if (bShowAsSubstrate)
+			{
+				// The only properties visible when Substrate is enable and FrontMaterial pin is plugged.
+				return Property == MP_Opacity
+					|| Property == MP_OpacityMask
+					|| Property == MP_WorldPositionOffset
+					|| Property == MP_AmbientOcclusion
+					|| Property == MP_Refraction
+					|| Property == MP_PixelDepthOffset
+					|| Property == MP_FrontMaterial
+					|| Property == MP_SurfaceThickness
+					|| Property == MP_Displacement;
+			}
+
 
 			return true;
 		}
@@ -227,6 +256,8 @@ public:
 	UNREALED_API void GetUnusedExpressions(TArray<class UEdGraphNode*>& UnusedNodes) const;
 
 	UNREALED_API void UpdatePinTypes();
+
+	inline UObject* GetMaterialOrFunction() const { return MaterialFunction ? (UObject*)MaterialFunction : Material; }
 
 private:
 	/**

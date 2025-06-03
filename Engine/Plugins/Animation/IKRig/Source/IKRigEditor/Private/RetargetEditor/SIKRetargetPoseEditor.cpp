@@ -16,12 +16,14 @@ void SIKRetargetPoseEditor::Construct(
 	TSharedRef<FIKRetargetEditorController> InEditorController)
 {
 	EditorController = InEditorController;
-
+	
 	// the editor controller
 	FIKRetargetEditorController* Controller = EditorController.Pin().Get();
 
 	// the commands for the menus
 	TSharedPtr<FUICommandList> Commands = Controller->Editor.Pin()->GetToolkitCommands();
+
+	RefreshPoseNames();
 	
 	ChildSlot
 	[
@@ -47,8 +49,12 @@ void SIKRetargetPoseEditor::Construct(
 			+SHorizontalBox::Slot()
 			.AutoWidth()
 			[
-				SAssignNew(PoseListComboBox, SComboBox<TSharedPtr<FName>>)
+				SNew(SComboBox<TSharedPtr<FName>>)
 				.OptionsSource(&PoseNames)
+				.OnComboBoxOpening_Lambda([this]()
+				{
+					RefreshPoseNames();
+				})
 				.OnGenerateWidget_Lambda([](TSharedPtr<FName> InItem)
 				{
 					return SNew(STextBlock).Text(FText::FromName(*InItem.Get()));
@@ -89,7 +95,7 @@ void SIKRetargetPoseEditor::Construct(
 	];
 }
 
-void SIKRetargetPoseEditor::Refresh()
+void SIKRetargetPoseEditor::RefreshPoseNames()
 {
 	// get the retarget poses from the editor controller
 	const FIKRetargetEditorController* Controller = EditorController.Pin().Get();
@@ -166,17 +172,62 @@ TSharedRef<SWidget> SIKRetargetPoseEditor::GenerateEditMenuContent(TSharedPtr<FU
 {
 	FMenuBuilder MenuBuilder(true, Commands);
 
-	MenuBuilder.AddMenuEntry(FIKRetargetCommands::Get().AutoAlignAllBones);
-	MenuBuilder.AddSeparator();
-	
+	static TArray<TSharedPtr<ERetargetAutoAlignMethod>> AlignModes =
+	{
+		MakeShared<ERetargetAutoAlignMethod>(ERetargetAutoAlignMethod::ChainToChain),
+		MakeShared<ERetargetAutoAlignMethod>(ERetargetAutoAlignMethod::LocalRotationAxes),
+		MakeShared<ERetargetAutoAlignMethod>(ERetargetAutoAlignMethod::GlobalRotationAxes),
+		MakeShared<ERetargetAutoAlignMethod>(ERetargetAutoAlignMethod::MeshToMesh),
+	};
+
+	static auto ToDisplayText = [](ERetargetAutoAlignMethod Type)
+	{
+		switch (Type)
+		{
+		case ERetargetAutoAlignMethod::ChainToChain: return LOCTEXT("DirectionTypeLabel", "Direction");
+		case ERetargetAutoAlignMethod::LocalRotationAxes: return LOCTEXT("LocalAxisTypeLabel", "Local Rotation Axes");
+		case ERetargetAutoAlignMethod::GlobalRotationAxes: return LOCTEXT("GlobalAxisTypeLabel", "Global Rotation Axes");
+		case ERetargetAutoAlignMethod::MeshToMesh: return LOCTEXT("MeshTypeLabel", "Mesh");
+		default: return FText::GetEmpty();
+		}
+	};
+
+	MenuBuilder.BeginSection("AlignBonesHeader", LOCTEXT("AlignBonesHeader", "Auto-Align Bones"));
+	MenuBuilder.AddMenuEntry(FIKRetargetCommands::Get().AlignAllBones);
 	MenuBuilder.AddMenuEntry(FIKRetargetCommands::Get().AlignSelected);
 	MenuBuilder.AddMenuEntry(FIKRetargetCommands::Get().AlignSelectedAndChildren);
-	MenuBuilder.AddSeparator();
-	
-	MenuBuilder.AddMenuEntry(FIKRetargetCommands::Get().AlignSelectedUsingMesh);
-	MenuBuilder.AddSeparator();
-	
+	MenuBuilder.AddWidget(
+		SNew(SBox)
+		[
+			SNew(SComboBox<TSharedPtr<ERetargetAutoAlignMethod>>)
+			.OptionsSource(&AlignModes)
+			.ToolTipText(LOCTEXT("PoseAlignmentTooltipText",
+				"Direction: aligns the direction of the bone to match that of the equivalent bone in the other skeleton. Uses the chain hierarchy to define a direction vector. \n"
+				"Local Rotation Axes: aligns the local axes of the bone to match those of the equivalent bone in the other skeleton. May produce nonsensical results on skeletons with different rotation axes.\n"
+				"Global Rotation Axes: aligns the global axes of the bone to match those of the equivalent bone in the other skeleton. May produce nonsensical results on skeletons with different rotation axes.\n"
+				"Mesh: Generates a direction vector for the bone based on the principle axis of the vertices weighted to the bone."))
+			.OnGenerateWidget_Lambda([](TSharedPtr<ERetargetAutoAlignMethod> InOption)
+			{
+				return SNew(STextBlock).Text(ToDisplayText(*InOption));
+			})
+			.OnSelectionChanged_Lambda([this](TSharedPtr<ERetargetAutoAlignMethod> NewSelection, ESelectInfo::Type SelectInfo)
+			{
+				EditorController.Pin()->CurrentPoseAlignmentMode = *NewSelection;
+			})
+			[
+				SNew(STextBlock)
+				.Text_Lambda([this]()
+				{
+					return ToDisplayText(EditorController.Pin()->CurrentPoseAlignmentMode);
+				})
+			]
+		]
+		, LOCTEXT("AlignModes_TitleText", "Alignment Method"), true /*noindent*/);
+	MenuBuilder.EndSection();
+
+	MenuBuilder.BeginSection("RootTranslationHeader", LOCTEXT("RootTranslationHeader", "Root Translation"));
 	MenuBuilder.AddMenuEntry(FIKRetargetCommands::Get().SnapCharacterToGround);
+	MenuBuilder.EndSection();
 
 	return MenuBuilder.MakeWidget();
 }

@@ -3,10 +3,11 @@
 #pragma once
 
 #include "BoneContainer.h"
-#include "IKRigLogger.h"
 #include "UObject/Object.h"
+#include "StructUtils/InstancedStruct.h"
 #include "Interfaces/Interface_PreviewMeshProvider.h"
 #include "IKRigSkeleton.h"
+#include "Rig/Solvers/IKRigSolverBase.h"
 #if WITH_EDITOR
 #include "SAdvancedTransformInputBox.h"
 #endif
@@ -17,7 +18,7 @@ class IPropertyHandle;
 class UIKRigSolver;
 
 #if WITH_EDITORONLY_DATA
-UENUM(BlueprintType)
+UENUM()
 enum class EIKRigGoalPreviewMode : uint8
 {
 	Additive		UMETA(DisplayName = "Additive"),
@@ -34,8 +35,8 @@ namespace EIKRigTransformType
 }
 #endif
 
-UCLASS(BlueprintType)
-class IKRIG_API UIKRigEffectorGoal : public UObject
+UCLASS(MinimalAPI, BlueprintType)
+class UIKRigEffectorGoal : public UObject
 {
 	GENERATED_BODY()
 
@@ -103,14 +104,14 @@ public:
 
 #if WITH_EDITOR
 
-	TOptional<FTransform::FReal> GetNumericValue(
+	IKRIG_API TOptional<FTransform::FReal> GetNumericValue(
 		ESlateTransformComponent::Type Component,
 		ESlateRotationRepresentation::Type Representation,
 		ESlateTransformSubComponent::Type SubComponent,
 		EIKRigTransformType::Type TransformType
 	) const;
 
-	TTuple<FTransform, FTransform> PrepareNumericValueChanged(
+	IKRIG_API TTuple<FTransform, FTransform> PrepareNumericValueChanged(
 		ESlateTransformComponent::Type Component,
 		ESlateRotationRepresentation::Type Representation,
 		ESlateTransformSubComponent::Type SubComponent,
@@ -118,19 +119,19 @@ public:
 		EIKRigTransformType::Type TransformType
 	) const;
 
-	void SetTransform( const FTransform& InTransform, EIKRigTransformType::Type InTransformType);
+	IKRIG_API void SetTransform( const FTransform& InTransform, EIKRigTransformType::Type InTransformType);
 
-	void OnCopyToClipboard(ESlateTransformComponent::Type Component, EIKRigTransformType::Type TransformType) const;
-	void OnPasteFromClipboard(ESlateTransformComponent::Type Component, EIKRigTransformType::Type TransformType);
+	IKRIG_API void OnCopyToClipboard(ESlateTransformComponent::Type Component, EIKRigTransformType::Type TransformType) const;
+	IKRIG_API void OnPasteFromClipboard(ESlateTransformComponent::Type Component, EIKRigTransformType::Type TransformType);
 
-	bool TransformDiffersFromDefault(ESlateTransformComponent::Type Component, TSharedPtr<IPropertyHandle> PropertyHandle) const;
-	void ResetTransformToDefault(ESlateTransformComponent::Type Component, TSharedPtr<IPropertyHandle> PropertyHandle);
+	IKRIG_API bool TransformDiffersFromDefault(ESlateTransformComponent::Type Component, TSharedPtr<IPropertyHandle> PropertyHandle) const;
+	IKRIG_API void ResetTransformToDefault(ESlateTransformComponent::Type Component, TSharedPtr<IPropertyHandle> PropertyHandle);
 	
 #endif
 };
 
 USTRUCT(BlueprintType)
-struct IKRIG_API FBoneChain
+struct FBoneChain
 {
 	GENERATED_BODY()
 
@@ -160,8 +161,8 @@ struct IKRIG_API FBoneChain
 	FName IKGoalName;
 };
 
-USTRUCT(Blueprintable)
-struct IKRIG_API FRetargetDefinition
+USTRUCT(BlueprintType)
+struct FRetargetDefinition
 {
 	GENERATED_BODY()
 
@@ -172,17 +173,17 @@ struct IKRIG_API FRetargetDefinition
 	TArray<FBoneChain> BoneChains;
 
 	// add a bone chain from start bone to end bone and store it in this retarget definition
-	void AddBoneChain(
-		const FName ChainName,
-		const FName StartBone,
-		const FName EndBone,
-		const FName GoalName = NAME_None);
+	IKRIG_API void AddBoneChain(
+		const FName& ChainName,
+		const FName& StartBone,
+		const FName& EndBone,
+		const FName& GoalName = NAME_None);
 	
-	FBoneChain* GetEditableBoneChainByName(FName ChainName);
+	IKRIG_API FBoneChain* GetEditableBoneChainByName(FName ChainName);
 };
 
-UCLASS(Blueprintable)
-class IKRIG_API UIKRigDefinition : public UObject, public IInterface_PreviewMeshProvider
+UCLASS(MinimalAPI, BlueprintType)
+class UIKRigDefinition : public UObject, public IInterface_PreviewMeshProvider
 {
 	GENERATED_BODY()
 
@@ -200,32 +201,35 @@ public:
 	/** runtime, read-only access to array of Goals, all modifications must go through UIKRigController */
 	const TArray<UIKRigEffectorGoal*>& GetGoalArray() const { return Goals; };
 
-	/** runtime, read-only access to array of Solvers, all modifications must go through UIKRigController */
-	const TArray<UIKRigSolver*>& GetSolverArray() const { return Solvers; };
+	/** runtime, read-only access to array of Solvers structs, all modifications must go through UIKRigController */
+	IKRIG_API const TArray<FInstancedStruct>& GetSolverStructs() const;
 
 	/** runtime, read-only access to Retarget Definition, all modifications must go through UIKRigController */
 	const TArray<FBoneChain>& GetRetargetChains() const { return RetargetDefinition.BoneChains; };
 
-	/** runtime, read-only access to Retarget Root, all modifications must go through UIKRigController */
-	const FName& GetRetargetRoot() const { return RetargetDefinition.RootBone; };
+	/** runtime, read-only access to Pelvis, all modifications must go through UIKRigController */
+	const FName& GetPelvis() const { return RetargetDefinition.RootBone; };
 
 	/** runtime, read-only access to read a bone chain, all modifications must go through UIKRigController */
-	const FBoneChain* GetRetargetChainByName(FName ChainName) const;
+	IKRIG_API const FBoneChain* GetRetargetChainByName(FName ChainName) const;
+
+	/** get a list of the retarget chains contained in this IK Rig */
+	IKRIG_API TArray<FName> GetRetargetChainNames() const;
 
 	/** UObject */
-	virtual void PostDuplicate(bool bDuplicateForPIE) override;
-	virtual void Serialize(FArchive& Ar) override;
-	virtual void PostLoad() override;
+	IKRIG_API virtual void PostDuplicate(bool bDuplicateForPIE) override;
+	IKRIG_API virtual void Serialize(FArchive& Ar) override;
+	IKRIG_API virtual void PostLoad() override;
 	/** END UObject */
 	
 	/** IInterface_PreviewMeshProvider interface */
-	virtual void SetPreviewMesh(USkeletalMesh* PreviewMesh, bool bMarkAsDirty = true) override;
-	virtual USkeletalMesh* GetPreviewMesh() const override;
+	IKRIG_API virtual void SetPreviewMesh(USkeletalMesh* PreviewMesh, bool bMarkAsDirty = true) override;
+	IKRIG_API virtual USkeletalMesh* GetPreviewMesh() const override;
 	/** END IInterface_PreviewMeshProvider interface */
 
 #if WITH_EDITOR
 	/* Get name of Preview Mesh property */
-	static const FName GetPreviewMeshPropertyName();
+	static IKRIG_API const FName GetPreviewMeshPropertyName();
 #endif
 
 #if WITH_EDITORONLY_DATA
@@ -259,14 +263,19 @@ private:
 	/** goals, used as effectors by solvers that support them */
 	UPROPERTY()
 	TArray<TObjectPtr<UIKRigEffectorGoal>> Goals;
-	
+
 	/** polymorphic stack of solvers, executed in serial fashion where output of prior solve is input to the next */
-	UPROPERTY(instanced)
-	TArray<TObjectPtr<UIKRigSolver>> Solvers;
+	UPROPERTY(meta = (ExcludeBaseStruct, BaseStruct = "/Script/IKRig.IKRigSolverBase"))
+	TArray<FInstancedStruct> SolverStack;
 
 	/** bone chains for IK Retargeter */
 	UPROPERTY()
 	FRetargetDefinition RetargetDefinition;
 
 	friend class UIKRigController;
+
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS 
+	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "The pre 5.6 stack of UObject based solvers. Use SolverStack instead."))
+	TArray<TObjectPtr<UIKRigSolver>> Solvers_DEPRECATED;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS 
 };

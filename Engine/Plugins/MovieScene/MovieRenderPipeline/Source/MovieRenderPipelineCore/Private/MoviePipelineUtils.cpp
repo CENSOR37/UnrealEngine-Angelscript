@@ -26,6 +26,7 @@
 #include "LevelSequence.h"
 #include "MovieRenderPipelineCoreModule.h"
 #include "Math/Halton.h"
+#include "Misc/EngineVersion.h"
 #include "Misc/Paths.h"
 #include "Misc/FrameRate.h"
 #include "MoviePipelineQueue.h"
@@ -42,6 +43,13 @@
 #include "ChaosClothAsset/ClothComponent.h"
 #include "ChaosClothAsset/ClothAssetInteractor.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Graph/Nodes/MovieGraphSubgraphNode.h"
+
+static TAutoConsoleVariable<bool> CVarMoviePipelineAlphaOutputOverride(
+	TEXT("MoviePipeline.AlphaOutputOverride"),
+	true,
+	TEXT("Always overrides the \"Alpha Output\" renderer project setting by controlling r.PostProcessing.PropagateAlpha during movie pipeline renders.\n"),
+	ECVF_Default);
 
 namespace UE
 {
@@ -113,32 +121,39 @@ namespace UE
 		}
 	
 		/**
+		* This defaults to the project setting, and then
+		* uses the one specified by the setting if overriden.
+		*/
+		EAntiAliasingMethod GetEffectiveAntiAliasingMethod(bool bOverride, EAntiAliasingMethod OverrideMethod)
+		{
+			if (bOverride)
+			{
+				return OverrideMethod;
+			}
+			else
+			{
+				IConsoleVariable* AntiAliasingCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.AntiAliasingMethod"));
+				if (AntiAliasingCVar)
+				{
+					int32 Value = AntiAliasingCVar->GetInt();
+					if (Value >= 0 && Value < AAM_MAX)
+					{
+						return (EAntiAliasingMethod)Value;
+					}
+				}
+			}
+
+			return EAntiAliasingMethod::AAM_None;
+		}
+
+		/**
 		* Returns the anti-aliasing setting that we should use. This defaults to the project setting, and then
 		* uses the one specified by the setting if overriden.
 		*/
 		EAntiAliasingMethod GetEffectiveAntiAliasingMethod(const UMoviePipelineAntiAliasingSetting* InSetting)
 		{
-			EAntiAliasingMethod AntiAliasingMethod = EAntiAliasingMethod::AAM_None;
-
-			IConsoleVariable* AntiAliasingCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.AntiAliasingMethod"));
-			if (AntiAliasingCVar)
-			{
-				int32 Value = AntiAliasingCVar->GetInt();
-				if (Value >= 0 && Value < AAM_MAX)
-				{
-					AntiAliasingMethod = (EAntiAliasingMethod)Value;
-				}
-			}
-
-			if (InSetting)
-			{
-				if (InSetting->bOverrideAntiAliasing)
-				{
-					AntiAliasingMethod = InSetting->AntiAliasingMethod;
-				}
-			}
-
-			return AntiAliasingMethod;
+			check(InSetting);
+			return GetEffectiveAntiAliasingMethod(InSetting->bOverrideAntiAliasing, InSetting->AntiAliasingMethod);
 		}
 
 		uint64 GetRendererFrameCount()
@@ -180,7 +195,7 @@ namespace UE
 				View->DiffuseOverrideParameter = FVector4f(0.f, 0.f, 0.f, 0.f);
 				View->SpecularOverrideParameter = FVector4f(1, 1, 1, 0.0f);
 				View->NormalOverrideParameter = FVector4f(0, 0, 1, 0.0f);
-				View->RoughnessOverrideParameter = FVector2D(0.0f, 0.0f);
+				View->RoughnessOverrideParameter = FVector2f(0.0f, 0.0f);
 			}
 	
 			if (!View->Family->EngineShowFlags.Diffuse)
@@ -191,6 +206,16 @@ namespace UE
 			if (!View->Family->EngineShowFlags.Specular)
 			{
 				View->SpecularOverrideParameter = FVector4f(0.f, 0.f, 0.f, 0.f);
+			}
+
+			if (!View->Family->EngineShowFlags.MaterialNormal)
+			{
+				View->NormalOverrideParameter = FVector4f(0.0f, 0.0f, 1.0f, 0.0f);
+			}
+
+			if (!View->Family->EngineShowFlags.MaterialAmbientOcclusion)
+			{
+				View->AmbientOcclusionOverrideParameter = FVector2f(1.0f, 0.0f);
 			}
 	
 			static const FName BufferVisualizationMode(TEXT("WorldNormal"));
@@ -235,6 +260,118 @@ namespace MoviePipeline
 		InOutFileMetadata.Add(TEXT("unreal/shotName"), ShotName);
 	}
 
+	TObjectPtr<UMovieJobVariableAssignmentContainer> GetOrCreateJobVariableAssignmentsForGraph(const UMovieGraphConfig* InGraph, TArray<TObjectPtr<UMovieJobVariableAssignmentContainer>>& InVariableAssignments, UObject* InAssignmentsOwner)
+	{
+		for (TObjectPtr<UMovieJobVariableAssignmentContainer>& VariableAssignment : InVariableAssignments)
+		{
+			const TSoftObjectPtr<UMovieGraphConfig> SoftGraphConfig = VariableAssignment->GetGraphConfig();
+			if (SoftGraphConfig.Get() == InGraph)
+			{
+#if WITH_EDITOR
+				VariableAssignment->UpdateGraphVariableOverrides();
+#endif
+				
+				return VariableAssignment;
+			}
+		}
+
+		// Create the variable assignments container if it wasn't found
+		TObjectPtr<UMovieJobVariableAssignmentContainer> NewVariableAssignments = NewObject<UMovieJobVariableAssignmentContainer>(InAssignmentsOwner);
+		InVariableAssignments.Add(NewVariableAssignments);
+		NewVariableAssignments->SetGraphConfig(const_cast<UMovieGraphConfig*>(InGraph));
+
+#if WITH_EDITOR
+		NewVariableAssignments->UpdateGraphVariableOverrides();
+#endif
+	
+		return NewVariableAssignments;
+	}
+
+	void RefreshVariableAssignments(UMovieGraphConfig* InRootGraph, TArray<TObjectPtr<UMovieJobVariableAssignmentContainer>>& InVariableAssignments, UObject* InAssignmentsOwner)
+	{
+		TSet<UMovieGraphConfig*> AllGraphs;
+		
+		if (InRootGraph)
+		{
+			AllGraphs = {InRootGraph};
+			InRootGraph->GetAllContainedSubgraphs(AllGraphs);
+		}
+	
+		// Add/update variable assignments for the graph on the job and all of its subgraphs
+		for (const UMovieGraphConfig* Graph : AllGraphs)
+		{
+			GetOrCreateJobVariableAssignmentsForGraph(Graph, InVariableAssignments, InAssignmentsOwner);
+		}
+
+		// Remove any stale variable assignments for graphs/subgraphs which are no longer part of the job
+		InVariableAssignments.RemoveAll([&AllGraphs](const TObjectPtr<UMovieJobVariableAssignmentContainer>& VariableAssignment)
+		{
+			return !AllGraphs.Contains(VariableAssignment->GetGraphConfig().LoadSynchronous());
+		});
+	}
+
+	UMovieGraphConfig* DuplicateConfigRecursive(UMovieGraphConfig* InGraphToDuplicate, TMap<TObjectPtr<UMovieGraphConfig>, TObjectPtr<UMovieGraphConfig>>& OutDuplicatedGraphs)
+	{
+		UMovieGraphConfig* DuplicateConfig;
+
+		// Duplicate the graph. If the graph has been duplicated already, don't re-duplicate it, but continue updating variable assignments.
+		if (OutDuplicatedGraphs.Contains(InGraphToDuplicate))
+		{
+			DuplicateConfig = OutDuplicatedGraphs[InGraphToDuplicate];
+		}
+		else
+		{
+			// The transient package is used because graphs don't belong to the executor job usually (they belong to an asset package)
+			FObjectDuplicationParameters GraphDuplicationParams(InGraphToDuplicate, GetTransientPackage());
+			GraphDuplicationParams.DestName = FName(FString::Format(TEXT("{0}_Duplicate"), {InGraphToDuplicate->GetFName().ToString()}));
+			GraphDuplicationParams.FlagMask = RF_AllFlags & ~(RF_Standalone | RF_Transactional);
+			GraphDuplicationParams.ApplyFlags = RF_Transient;
+			DuplicateConfig = Cast<UMovieGraphConfig>(StaticDuplicateObjectEx(GraphDuplicationParams));
+			
+			OutDuplicatedGraphs.Add(InGraphToDuplicate, DuplicateConfig);
+		}
+
+		// Duplicate sub-graphs also.
+		for (const TObjectPtr<UMovieGraphNode>& Node : DuplicateConfig->GetNodes())
+		{
+			UMovieGraphSubgraphNode* SubgraphNode = Cast<UMovieGraphSubgraphNode>(Node);
+			if (!SubgraphNode)
+			{
+				continue;
+			}
+
+			// Only duplicate if the subgraph node has a graph asset assigned to it.
+			if (UMovieGraphConfig* SubgraphConfig = SubgraphNode->GetSubgraphAsset())
+			{
+				// Don't recurse into this graph if it was already duplicated. Check BOTH the keys (the original graph) AND value (the duplicated graph)
+				// to prevent recursion. Checking the key ensures that we only duplicate if this graph has never been encountered. Checking the value
+				// ensures that we don't re-duplicate a graph that has already been duplicated (the subgraph node was already updated).
+				bool bHasBeenDuplicated = false;
+				for (const TPair<TObjectPtr<UMovieGraphConfig>, TObjectPtr<UMovieGraphConfig>>& DuplicateMapping : OutDuplicatedGraphs)
+				{
+					if ((DuplicateMapping.Key == SubgraphConfig) || (DuplicateMapping.Value == SubgraphConfig))
+					{
+						bHasBeenDuplicated = true;
+						break;
+					}
+				}
+				
+				if (!bHasBeenDuplicated)
+				{
+					DuplicateConfigRecursive(SubgraphConfig, OutDuplicatedGraphs);
+				}
+
+				// Update the subgraph node to use the duplicated graph. This should always be done, even if the graph was already duplicated (since
+				// a graph can be included as a subgraph in multiple locations).
+				if (const TObjectPtr<UMovieGraphConfig>* DuplicatedGraph = OutDuplicatedGraphs.Find(SubgraphConfig))
+				{
+					SubgraphNode->SetSubGraphAsset(*DuplicatedGraph);
+				}
+			}
+		}
+		
+		return DuplicateConfig;
+	}
 }
 
 //namespace UE
@@ -720,6 +857,11 @@ namespace UE
 		DECLARE_CYCLE_STAT(TEXT("STAT_MoviePipeline_HardwareMetadata"), STAT_HardwareMetadata, STATGROUP_MoviePipeline);
 		DECLARE_CYCLE_STAT(TEXT("STAT_MoviePipeline_ClothAdjust"), STAT_ClothSubstepAdjust, STATGROUP_MoviePipeline);
 
+		bool GetAlphaOutputOverride()
+		{
+			return CVarMoviePipelineAlphaOutputOverride.GetValueOnAnyThread();
+		}
+
 		void ConformOutputFormatStringToken(FString& InOutFilenameFormatString, const FStringView InToken, const FName& InNodeName, const FName& InBranchName)
 		{
 			static const FString FrameNumberIdentifiers[] = { TEXT("{frame_number}"), TEXT("{frame_number_shot}"), TEXT("{frame_number_rel}"), TEXT("{frame_number_shot_rel}") };
@@ -951,6 +1093,12 @@ namespace UE
 			InFileMetadata.Add(TEXT("unreal/jobComment"), JobComment);
 		}
 
+		void GetDiagnosticMetadata(TMap<FString, FString>& InFileMetadata, const bool bIsGraph)
+		{
+			InFileMetadata.Add(TEXT("unreal/build"), FEngineVersion::Current().ToString());
+			InFileMetadata.Add(TEXT("unreal/usesGraph"), LexToString(bIsGraph));
+		}
+
 		void GetCachedGPUDriverInfo(TMap<FString, FString>& InFileMetadata)
 		{
 			static TMap<FString, FString> CachedInfo;
@@ -1116,7 +1264,7 @@ namespace UE
 			InOutView->OverridePostProcessSettings(InViewInfo.PostProcessSettings, InViewInfo.PostProcessBlendWeight);
 		}
 
-		void SetSkeletalMeshClothSubSteps(const int32 InSubdivisionCount, UWorld* InWorld, TMap<TWeakObjectPtr<UObject>, TArray<::MoviePipeline::FClothSimSettingsCache>> InClothSimCache)
+		void SetSkeletalMeshClothSubSteps(const int32 InSubdivisionCount, UWorld* InWorld, TMap<TWeakObjectPtr<UObject>, TArray<::MoviePipeline::FClothSimSettingsCache>>& InClothSimCache)
 		{
 			SCOPE_CYCLE_COUNTER(STAT_ClothSubstepAdjust);
 			for (TActorIterator<AActor> ActorIt(InWorld); ActorIt; ++ActorIt)
@@ -1191,7 +1339,7 @@ namespace UE
 			}
 		}
 
-		void RestoreSkeletalMeshClothSubSteps(TMap<TWeakObjectPtr<UObject>, TArray<::MoviePipeline::FClothSimSettingsCache>> InClothSimCache)
+		void RestoreSkeletalMeshClothSubSteps(const TMap<TWeakObjectPtr<UObject>, TArray<::MoviePipeline::FClothSimSettingsCache>>& InClothSimCache)
 		{
 			for (const TPair<TWeakObjectPtr<UObject>, TArray<::MoviePipeline::FClothSimSettingsCache>>& Pair : InClothSimCache)
 			{
@@ -1226,7 +1374,9 @@ namespace UE
 
 			if (InPrimaryConfig && InPipelineExecutorShot)
 			{
+				const UMoviePipelineOutputSetting* OutputSettings = InPrimaryConfig->FindSetting<UMoviePipelineOutputSetting>();
 				const UMoviePipelineHighResSetting* HighResSettings = Cast<const UMoviePipelineHighResSetting>(UMoviePipelineBlueprintLibrary::FindOrGetDefaultSettingForShot(UMoviePipelineHighResSetting::StaticClass(), InPrimaryConfig, InPipelineExecutorShot));
+				check(OutputSettings);
 				check(HighResSettings);
 
 				FIntPoint BackbufferResolution = FIntPoint(FMath::CeilToInt((float)InEffectiveOutputResolution.X / (float)OutRenderPassMetrics.OriginalTileCounts.X), FMath::CeilToInt((float)InEffectiveOutputResolution.Y / (float)OutRenderPassMetrics.OriginalTileCounts.Y));
@@ -1240,8 +1390,20 @@ namespace UE
 				OutRenderPassMetrics.ProjectionMatrixJitterAmount = FVector2D((float)(OutRenderPassMetrics.SpatialShiftX) * 2.0f / BackbufferResolution.X, (float)OutRenderPassMetrics.SpatialShiftY * -2.0f / BackbufferResolution.Y);
 
 				OutRenderPassMetrics.BackbufferSize = BackbufferResolution;
+				PRAGMA_DISABLE_DEPRECATION_WARNINGS
 				OutRenderPassMetrics.EffectiveOutputResolution = InEffectiveOutputResolution;
+				PRAGMA_ENABLE_DEPRECATION_WARNINGS
+				OutRenderPassMetrics.OverscannedResolution = InEffectiveOutputResolution;
 
+
+				FIntRect CropRect;
+
+				// Overscan is symmetrical, so this difference is always evenly divisible by 2.
+				CropRect.Min = (InEffectiveOutputResolution - OutputSettings->OutputResolution) / 2;
+				CropRect.Max = CropRect.Min + OutputSettings->OutputResolution;
+
+				OutRenderPassMetrics.CropRectangle = CropRect;
+				
 				{
 					OutRenderPassMetrics.OverlappedPad = FIntPoint(FMath::CeilToInt(TileResolution.X * HighResSettings->OverlapRatio),
 						FMath::CeilToInt(TileResolution.Y * HighResSettings->OverlapRatio));
@@ -1266,5 +1428,80 @@ namespace UE
 
 			return FVector2f(HaltonOffsetX-0.5, HaltonOffsetY-0.5);
 		}
+
+		FIntPoint ScaleResolutionByOverscan(const float OverscanPercentage, const FIntPoint& InOutputResolution)
+		{
+			const float ClampedOverscanPercentage = FMath::Clamp(OverscanPercentage, 0.0f, 1.0f);
+			FIntPoint EffectiveResolution(InOutputResolution);
+			if (ClampedOverscanPercentage > 0.f)
+			{
+				const float Scale = 1.f + ClampedOverscanPercentage;
+				EffectiveResolution.X = FMath::CeilToInt(static_cast<float>(EffectiveResolution.X) * Scale);
+				EffectiveResolution.Y = FMath::CeilToInt(static_cast<float>(EffectiveResolution.Y) * Scale);
+			}
+
+			return EffectiveResolution;
+		}
+		
+		namespace Panoramic
+		{
+			TArray<float> DistributeValuesInInterval(float InMin, float InMax, int32 InNumDivisions, bool bInInclusiveMax)
+			{
+				TArray<float> Results;
+				Results.Reserve(bInInclusiveMax);
+
+				float Delta = (InMax - InMin) / static_cast<float>(FMath::Max(bInInclusiveMax ? InNumDivisions - 1 : InNumDivisions, 1));
+				float CurrentValue = InMin;
+				for (int32 Index = 0; Index < InNumDivisions; Index++)
+				{
+					Results.Add(CurrentValue);
+
+					CurrentValue += Delta;
+				}
+
+				return Results;
+			};
+
+			void GetCameraOrientationForStereo(FVector& OutLocation, FRotator& OutRotation, FRotator& OutLocalRotation, const UE::MoviePipeline::FPanoramicPane& InPane, const int32 InStereoIndex, const bool bInPrevPosition)
+			{
+				// ToDo: This 110 (-55, 55) comes from TwinMotion who uses a hard-coded number of v-steps, may need adjusting.
+				const TArray<float> PitchValues = DistributeValuesInInterval(-55, 55, InPane.NumVerticalSteps, /*Inclusive Max*/true);
+				const TArray<float> YawValues = DistributeValuesInInterval(0, 360, InPane.NumHorizontalSteps, /*Inclusive Max*/false);
+
+				const float HorizontalRotationDeg = YawValues[InPane.HorizontalStepIndex];
+				const float VerticalRotationDeg = PitchValues[InPane.VerticalStepIndex];
+
+				const FQuat HorizontalRotQuat = FQuat(FVector::UnitZ(), FMath::DegreesToRadians(HorizontalRotationDeg));
+				const FQuat VerticalRotQuat = FQuat(FVector::UnitY(), FMath::DegreesToRadians(VerticalRotationDeg));
+
+				const FRotator SourceRot = bInPrevPosition ? InPane.PrevOriginalCameraRotation : InPane.OriginalCameraRotation;
+				FQuat RotationResult = FQuat(SourceRot) * HorizontalRotQuat * VerticalRotQuat;
+				OutRotation = FRotator(RotationResult);
+				OutLocalRotation = FRotator(HorizontalRotQuat * VerticalRotQuat);
+
+				// If not using stereo rendering then the eye is just the camera location
+				if (InStereoIndex < 0)
+				{
+					OutLocation = bInPrevPosition ? InPane.PrevOriginalCameraLocation : InPane.OriginalCameraLocation;
+				}
+				else
+				{
+					check(InStereoIndex == 0 || InStereoIndex == 1);
+
+					float EyeOffset = InStereoIndex == 0 ? (-InPane.EyeSeparation / 2.f) : (InPane.EyeSeparation / 2.f);
+					OutLocation = bInPrevPosition ? InPane.PrevOriginalCameraLocation : InPane.OriginalCameraLocation;
+
+					// Translate the eye either left or right of the target rotation.
+					OutLocation += RotationResult.RotateVector(FVector(0.f, EyeOffset, 0.f));
+				}
+			}
+
+			// Cube capture is arranged in 3x2 square tiles, rounded down to a multiple of 8 pixels.
+			int32 ComputeAutoExposureCubeCaptureSize(FIntPoint Resolution)
+			{
+				return AlignDown(FMath::Min(Resolution.X / 3, Resolution.Y / 2), 8);
+			}
+		}
+
 	}
 }

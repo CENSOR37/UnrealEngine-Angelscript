@@ -35,10 +35,12 @@
 #include "GeometryCollection/Facades/CollectionKinematicBindingFacade.h"
 #include "GeometryCollection/Facades/CollectionVertexBoneWeightsFacade.h"
 #include "GeometryCollection/Facades/CollectionPositionTargetFacade.h"
+#include "GeometryCollection/Facades/CollectionCollisionFacade.h"
 #include "GeometryCollection/Facades/CollectionConstraintOverrideFacade.h"
 #include "GeometryCollection/Facades/CollectionMeshFacade.h"
 #include "GeometryCollection/Facades/CollectionMuscleActivationFacade.h"
 #include "GeometryCollection/Facades/CollectionTetrahedralFacade.h"
+#include "GeometryCollection/Facades/CollectionVolumeConstraintFacade.h"
 #include "Misc/FileHelper.h"
 #include "HAL/PlatformFileManager.h"
 #include "HAL/IConsoleManager.h"
@@ -57,12 +59,14 @@ DECLARE_CYCLE_STAT(TEXT("Chaos.Deformable.Solver.PullOutputPackage"), STAT_Chaos
 DECLARE_CYCLE_STAT(TEXT("Chaos.Deformable.Solver.PushOutputPackage"), STAT_ChaosDeformableSolver_PushOutputPackage, STATGROUP_Chaos);
 DECLARE_CYCLE_STAT(TEXT("Chaos.Deformable.Solver.PullInputPackage"), STAT_ChaosDeformableSolver_PullInputPackage, STATGROUP_Chaos);
 DECLARE_CYCLE_STAT(TEXT("Chaos.Deformable.Solver.PushInputPackage"), STAT_ChaosDeformableSolver_PushInputPackage, STATGROUP_Chaos);
+DECLARE_CYCLE_STAT(TEXT("Chaos.Deformable.Solver.PullRestartPackage"), STAT_ChaosDeformableSolver_PullRestartPackage, STATGROUP_Chaos);
+DECLARE_CYCLE_STAT(TEXT("Chaos.Deformable.Solver.PushRestartPackage"), STAT_ChaosDeformableSolver_PushRestartPackage, STATGROUP_Chaos);
 DECLARE_CYCLE_STAT(TEXT("Chaos.Deformable.Solver.InitializeSimulationObjects"), STAT_ChaosDeformableSolver_InitializeSimulationObjects, STATGROUP_Chaos);
 DECLARE_CYCLE_STAT(TEXT("Chaos.Deformable.Solver.InitializeSimulationObject"), STAT_ChaosDeformableSolver_InitializeSimulationObject, STATGROUP_Chaos);
 DECLARE_CYCLE_STAT(TEXT("Chaos.Deformable.Solver.InitializeDeformableParticles"), STAT_ChaosDeformableSolver_InitializeDeformableParticles, STATGROUP_Chaos);
 DECLARE_CYCLE_STAT(TEXT("Chaos.Deformable.Solver.InitializeKinematicParticles"), STAT_ChaosDeformableSolver_InitializeKinematicParticles, STATGROUP_Chaos);
 DECLARE_CYCLE_STAT(TEXT("Chaos.Deformable.Solver.InitializeTetrahedralOrTriangleConstraint"), STAT_ChaosDeformableSolver_InitializeTetrahedralOrTriangleConstraint, STATGROUP_Chaos);
-DECLARE_CYCLE_STAT(TEXT("Chaos.Deformable.Solver.InitializeGidBasedConstraints"), STAT_ChaosDeformableSolver_InitializeGidBasedConstraints, STATGROUP_Chaos);
+DECLARE_CYCLE_STAT(TEXT("Chaos.Deformable.Solver.InitializeGridBasedConstraints"), STAT_ChaosDeformableSolver_InitializeGridBasedConstraints, STATGROUP_Chaos);
 DECLARE_CYCLE_STAT(TEXT("Chaos.Deformable.Solver.InitializeWeakConstraints"), STAT_ChaosDeformableSolver_InitializeWeakConstraints, STATGROUP_Chaos);
 DECLARE_CYCLE_STAT(TEXT("Chaos.Deformable.Solver.InitializeKinematicConstraint"), STAT_ChaosDeformableSolver_InitializeKinematicConstraint, STATGROUP_Chaos);
 DECLARE_CYCLE_STAT(TEXT("Chaos.Deformable.Solver.InitializeCollisionBodies"), STAT_ChaosDeformableSolver_InitializeCollisionBodies, STATGROUP_Chaos);
@@ -93,6 +97,7 @@ namespace Chaos::Softs
 	FDeformableXPBDCorotatedParams GDeformableXPBDCorotatedParams;
 	FAutoConsoleVariableRef CVarDeformableXPBDCorotatedBatchSize(TEXT("p.Chaos.Deformable.XPBDBatchSize"), GDeformableXPBDCorotatedParams.XPBDCorotatedBatchSize, TEXT("Batch size for physics parallel for. [def: 5]"));
 	FAutoConsoleVariableRef CVarDeformableXPBDCorotatedBatchThreshold(TEXT("p.Chaos.Deformable.XPBDBatchThreshold"), GDeformableXPBDCorotatedParams.XPBDCorotatedBatchThreshold, TEXT("Batch threshold for physics parallel for. [def: 5]"));
+	FAutoConsoleVariableRef CVarDeformableXPBDCorotatedBatchNumLogExtremeParticle(TEXT("p.Chaos.Deformable.NumLogExtremeParticle"), GDeformableXPBDCorotatedParams.NumLogExtremeParticle, TEXT("Number of most deformed particles logged. [def: 0]"));
 
 	FDeformableXPBDWeakConstraintParams GDeformableXPBDWeakConstraintParams;
 	FAutoConsoleVariableRef CVarDeformableXPBDWeakConstraintLineWidth(TEXT("p.Chaos.Deformable.XPBDWeakConstraintLineWidth"), GDeformableXPBDWeakConstraintParams.DebugLineWidth, TEXT("Line width for visualizing the double bindings in XPBD weak constraints. [def: 5]"));
@@ -103,13 +108,14 @@ namespace Chaos::Softs
 	FCriticalSection FDeformableSolver::RemovalMutex;
 	FCriticalSection FDeformableSolver::PackageOutputMutex;
 	FCriticalSection FDeformableSolver::PackageInputMutex;
+	FCriticalSection FDeformableSolver::PackageRestartMutex;
 	FCriticalSection FDeformableSolver::SolverEnabledMutex;
 
 	int32 GSParallelMax = 100;
 	FAutoConsoleVariableRef CVarDeformableGSParrelMax(TEXT("p.Chaos.Deformable.GSParallelMax"), GSParallelMax, TEXT("Minimal number of particles to process in parallel for Gauss Seidel constraints. [def: 100]"));
 
-	float MaxDxRatio = .01f;
-	FAutoConsoleVariableRef CVarDeformableGSMaxDxRatio(TEXT("p.Chaos.Deformable.GSMaxDxRatio"), MaxDxRatio, TEXT("Max size for dx in each iteration for Gauss Seidel constraints. [def: .01]"));
+	float MaxDxRatio = 1.f;
+	FAutoConsoleVariableRef CVarDeformableGSMaxDxRatio(TEXT("p.Chaos.Deformable.GSMaxDxRatio"), MaxDxRatio, TEXT("Max size for dx in each iteration for Gauss Seidel constraints. [def: 1]"));
 
 	FDeformableSolver::FDeformableSolver(FDeformableSolverProperties InProp)
 		: CurrentInputPackage(TUniquePtr < FDeformablePackage >(nullptr))
@@ -146,7 +152,7 @@ namespace Chaos::Softs
 			Property.NumSolverIterations, (FSolverReal)0.,
 			/*SelfCollisionsThickness = */(FSolverReal)0.,
 			/*CoefficientOfFriction = */(FSolverReal)0.,
-			/*FSolverReal Damping = */Property.Damping,
+			/*FSolverReal Damping = */(FSolverReal)0.,
 			/*FSolverReal LocalDamping = */(FSolverReal)0.,
 			Property.bDoQuasistatics, 
 			true));
@@ -161,7 +167,7 @@ namespace Chaos::Softs
 		{
 			ParticleComponentIndex.Reset(new TArray<int32>());
 			SurfaceTriangleMesh.Reset(new Chaos::FTriangleMesh());
-			SurfaceVertices.Reset(new TArray<int32>);
+			SurfaceCollisionVertices.Reset(new TArray<int32>);
 		}
 		if (Property.bUseGridBasedConstraints)
 		{
@@ -180,8 +186,10 @@ namespace Chaos::Softs
 			GSWeakConstraints.Reset(new FGaussSeidelWeakConstraints<FSolverReal, FSolverParticles>({}, {}, {}, {}, {}, GDeformableXPBDWeakConstraintParams));
 			GSDynamicWeakConstraints.Reset(new FGaussSeidelDynamicWeakConstraints<FSolverReal, FSolverParticles>(GDeformableXPBDWeakConstraintParams));
 			GSSphereRepulsionConstraints.Reset(new FGaussSeidelSphereRepulsionConstraints<FSolverReal, FSolverParticles>(Property.SphereRepulsionRadius, Property.SphereRepulsionStiffness, Evolution->Particles(), GDeformableXPBDWeakConstraintParams));
+			GSVolumeConstraints.Reset(new FGaussSeidelUnilateralTetConstraints<Softs::FSolverReal, Softs::FSolverParticles>(Evolution->Particles(), {}, {}));
+			MuscleIndexOffset.Empty();
+			MuscleActivationConstraints.Reset(new FMuscleActivationConstraints<FSolverReal, FSolverParticles>());
 		}
-		MuscleActivationConstraints.Reset(new FMuscleActivationConstraints<FSolverReal, FSolverParticles>());
 		AllUnconstrainedSurfaceElementsCorotatedCod.Reset(new TArray<Chaos::TVec3<int32>>());
 		AllUnconstrainedSurfaceElementsSkin.Reset(new TArray<Chaos::TVec3<int32>>());
 
@@ -202,16 +210,65 @@ namespace Chaos::Softs
 		}
 	}
 
+	void FDeformableSolver::LoadRestartData()
+	{
+		// pull CurrentRestartPackage. This is after UDeformableSolverComponent::ReadRestartData() that pushes it.
+		UpdateProxyRestartPackages();
+		// update evolution particles
+		UpdateRestartParticlePositions();
+	}
+
+	void FDeformableSolver::UpdateProxyRestartPackages()
+	{
+		TUniquePtr < FDeformablePackage > TailPackage = PullRestartPackage();
+		while (TailPackage)
+		{
+			CurrentRestartPackage = TUniquePtr < FDeformablePackage >(TailPackage.Release());
+			TailPackage = PullRestartPackage();
+		}
+	}
+
+	void FDeformableSolver::UpdateRestartParticlePositions()
+	{
+		for (const TPair<FThreadingProxy::FKey, TUniquePtr<FThreadingProxy>>& Entry : Proxies)
+		{
+			const FThreadingProxy::FKey& Owner = Entry.Key;
+			if (const FFleshThreadingProxy* Proxy = Entry.Value->As<FFleshThreadingProxy>())
+			{
+				if (this->CurrentRestartPackage)
+				{
+					if (FFleshThreadingProxy::FFleshRestartBuffer* FleshRestartBuffer =
+						this->CurrentRestartPackage->ObjectMap.Contains(Owner) ?
+						this->CurrentRestartPackage->ObjectMap[Owner]->As<FFleshThreadingProxy::FFleshRestartBuffer>() :
+						nullptr)
+					{
+						if (const TManagedArray<FVector3f>* DynamicVertex = FleshRestartBuffer->Dynamic.FindAttribute<FVector3f>("Vertex", FGeometryCollection::VerticesGroup))
+						{
+							const Chaos::FRange& Range = Proxy->GetSolverParticleRange();
+							for (int32 i = Range.Start; i < Range.Start + Range.Count; ++i)
+							{
+								Evolution->Particles().SetX(i, (*DynamicVertex)[i]);
+							}							
+						} // if has DynamicVertex
+					} // if flesh input buffer
+				} // if CurrentRestartPackage
+			}
+		} // for all proxies
+	}
 	void FDeformableSolver::Simulate(FSolverReal DeltaTime)
 	{
 		PERF_SCOPE(STAT_ChaosDeformableSolver_Simulate);
-
 		if (Property.NumSolverIterations)
 		{
 			RemoveSimulationObjects();
 			UpdateProxyInputPackages();
 			InitializeSimulationObjects();
 			InitializeSimulationSpace();
+			if (bPendingRestart)
+			{
+				LoadRestartData();
+				bPendingRestart = false;
+			}
 			AdvanceDt(DeltaTime);
 			DebugDrawSimulationData();
 		}
@@ -234,7 +291,7 @@ namespace Chaos::Softs
 						GeometryCollection::Facades::FConstraintOverrideTargetFacade CnstrTargets(FleshInputBuffer->SimulationCollection);
 						if (CnstrTargets.IsValid() && CnstrTargets.Num())
 						{
-							const FIntVector2& Range = Proxy->GetSolverParticleRange();
+							const Chaos::FRange& Range = Proxy->GetSolverParticleRange();
 							const FSolverReal CurrentRatio = FSolverReal(this->Iteration) / FSolverReal(this->Property.NumSolverSubSteps);
 							const FTransform WorldToSim = Proxy->GetCurrentPointsTransform();
 
@@ -244,7 +301,7 @@ namespace Chaos::Softs
 								for (int32 i = 0; i < CnstrTargets.Num(); i++)
 								{
 									int32 LocalIndex = CnstrTargets.GetIndex(i);
-									int32 ParticleIndex = Range[0] + LocalIndex;
+									int32 ParticleIndex = Range.Start + LocalIndex;
 									// Set particle kinematic state to kinematic, saving prior state.
 									TransientConstraintBuffer.Add(
 										TPair<int32, TTuple<float, float, FVector3f>>(
@@ -265,7 +322,7 @@ namespace Chaos::Softs
 							for (int32 i = 0; i < CnstrTargets.Num(); i++)
 							{
 								int32 LocalIndex = CnstrTargets.GetIndex(i);
-								int32 ParticleIndex = Range[0] + LocalIndex;
+								int32 ParticleIndex = Range.Start + LocalIndex;
 
 								const FVector3f& WorldSpaceTarget = CnstrTargets.GetPosition(i);
 								FVector3f SimSpaceTarget = ToSingle(WorldToSim.TransformPosition(ToDouble(WorldSpaceTarget)));
@@ -285,7 +342,7 @@ namespace Chaos::Softs
 								for (int32 i = 0; i < CnstrTargets.Num(); i++)
 								{
 									int32 LocalIndex = CnstrTargets.GetIndex(i);
-									int32 ParticleIndex = Range[0] + LocalIndex;
+									int32 ParticleIndex = Range.Start + LocalIndex;
 									Chaos::FDebugDrawQueue::GetInstance().DrawDebugPoint(ToDouble(Evolution->Particles().GetX(ParticleIndex)), FColor::Orange, false, -1.0f, 0, GDeformableDebugParams.ParticleRadius);
 								}
 							}
@@ -366,9 +423,7 @@ namespace Chaos::Softs
 					if (Property.bUseGaussSeidelConstraints)
 					{
 						InitializeGaussSeidelConstraintVariables();
-					}
-					if (Property.bDoMuscleActivation)
-					{
+						// TODO(flesh): Support muscle activation with XPBD, use an array for GSConstraints
 						InitializeMuscleActivationVariables();
 					}
 				}
@@ -416,7 +471,7 @@ namespace Chaos::Softs
 					InitializeWeakConstraint(*Proxy);
 					InitializeMuscleActivation(*Proxy);
 					InitializeTetrahedralOrTriangleConstraint(*Proxy);
-					InitializeGidBasedConstraints(*Proxy);
+					InitializeGridBasedConstraints(*Proxy);
 					InitializeGaussSeidelConstraints(*Proxy);
 				}
 			}
@@ -556,7 +611,7 @@ namespace Chaos::Softs
 		PERF_SCOPE(STAT_ChaosDeformableSolver_InitializeKinematicParticles);
 
 		const FManagedArrayCollection& Rest = Proxy.GetRestCollection();
-		const FIntVector2& Range = Proxy.GetSolverParticleRange();
+		const Chaos::FRange& Range = Proxy.GetSolverParticleRange();
 
 		if (Property.bEnableKinematics)
 		{
@@ -565,7 +620,7 @@ namespace Chaos::Softs
 			{
 				if (VertexBoneWeightsFacade.IsKinematicVertex(VertexIdx))
 				{
-					int32 ParticleIndex = Range[0] + VertexIdx;
+					int32 ParticleIndex = Range.Start + VertexIdx;
 					Evolution->Particles().InvM(ParticleIndex) = 0.f;
 					Evolution->Particles().PAndInvM(ParticleIndex).InvM = 0.f;
 				}
@@ -589,14 +644,14 @@ namespace Chaos::Softs
 
 					for (int32 vdx : BoundVerts)
 					{
-						if (!VertexBoneWeightsFacade.IsKinematicVertex(vdx))
+						if (vdx >= 0 && !VertexBoneWeightsFacade.IsKinematicVertex(vdx))
 						{
 							if (!bHavePrintedLog)
 							{
 								bHavePrintedLog = true;
 								UE_LOG(LogChaosDeformableSolver, Warning, TEXT("Detected deprecated kinematic initialization, reevaluate input asset"));
 							}
-							int32 ParticleIndex = Range[0] + vdx;
+							int32 ParticleIndex = Range.Start + vdx;
 							Evolution->Particles().InvM(ParticleIndex) = 0.f;
 							Evolution->Particles().PAndInvM(ParticleIndex).InvM = 0.f;
 						}
@@ -612,28 +667,30 @@ namespace Chaos::Softs
 		PERF_SCOPE(STAT_ChaosDeformableSolver_InitializeWeakConstraints);
 
 		const FManagedArrayCollection& Rest = Proxy.GetRestCollection();
-		const FIntVector2& Range = Proxy.GetSolverParticleRange();
+		const Chaos::FRange& Range = Proxy.GetSolverParticleRange();
 		if (Property.bEnablePositionTargets)
 		{
 			typedef GeometryCollection::Facades::FPositionTargetFacade FPositionTargets;
 			FPositionTargets PositionTargets(Rest);
-
-			TSet<int32> ConstrainedVertices;
 
 			TArray<TArray<int32>> PositionTargetIndices;
 			TArray<TArray<FSolverReal>> PositionTargetWeights;
 			TArray<TArray<int32>> PositionTargetSecondIndices;
 			TArray<TArray<FSolverReal>> PositionTargetSecondWeights;
 			TArray<FSolverReal> PositionTargetStiffness;
-
-			PositionTargetIndices.SetNum(PositionTargets.NumPositionTargets());
-			PositionTargetWeights.SetNum(PositionTargets.NumPositionTargets());
-			PositionTargetSecondIndices.SetNum(PositionTargets.NumPositionTargets());
-			PositionTargetSecondWeights.SetNum(PositionTargets.NumPositionTargets());
-			PositionTargetStiffness.SetNum(PositionTargets.NumPositionTargets());
+			TArray<bool> PositionTargetIsAnisotrpic;
+			TArray<bool> PositionTargetIsZeroRestLength;
+			int32 NumPositionTargets = PositionTargets.NumPositionTargets();
+			PositionTargetIndices.SetNum(NumPositionTargets);
+			PositionTargetWeights.SetNum(NumPositionTargets);
+			PositionTargetSecondIndices.SetNum(NumPositionTargets);
+			PositionTargetSecondWeights.SetNum(NumPositionTargets);
+			PositionTargetStiffness.SetNum(NumPositionTargets);
+			PositionTargetIsAnisotrpic.SetNum(NumPositionTargets);
+			PositionTargetIsZeroRestLength.SetNum(NumPositionTargets);
 
 			// Read in position target info
-			for (int i = PositionTargets.NumPositionTargets() - 1; i >= 0; i--)
+			for (int i = NumPositionTargets - 1; i >= 0; i--)
 			{
 				GeometryCollection::Facades::FPositionTargetsData DataPackage = PositionTargets.GetPositionTarget(i);
 				PositionTargetIndices[i] = DataPackage.SourceIndex;
@@ -641,6 +698,8 @@ namespace Chaos::Softs
 				PositionTargetSecondIndices[i] = DataPackage.TargetIndex;
 				PositionTargetSecondWeights[i] = DataPackage.TargetWeights;
 				PositionTargetStiffness[i] = DataPackage.Stiffness;
+				PositionTargetIsAnisotrpic[i] = DataPackage.bIsAnisotropic;
+				PositionTargetIsZeroRestLength[i] = DataPackage.bIsZeroRestLength;
 			}
 
 			if (Property.bUseGaussSeidelConstraints)
@@ -649,14 +708,16 @@ namespace Chaos::Softs
 				{
 					for (int32 j = 0; j < PositionTargetIndices[i].Num(); j++)
 					{
-						PositionTargetIndices[i][j] += Range[0];
+						PositionTargetIndices[i][j] += Range.Start;
 					}
 					for (int32 j = 0; j < PositionTargetSecondIndices[i].Num(); j++)
 					{
-						PositionTargetSecondIndices[i][j] += Range[0];
+						PositionTargetSecondIndices[i][j] += Range.Start;
 					}
 				}
-				GSWeakConstraints->AddExtraConstraints(PositionTargetIndices, PositionTargetWeights, PositionTargetStiffness, PositionTargetSecondIndices, PositionTargetSecondWeights);
+				GSWeakConstraints->AddExtraConstraints(PositionTargetIndices, PositionTargetWeights, 
+					PositionTargetStiffness, PositionTargetSecondIndices, PositionTargetSecondWeights, 
+					PositionTargetIsAnisotrpic, PositionTargetIsZeroRestLength);
 			} 
 			else
 			{
@@ -681,6 +742,28 @@ namespace Chaos::Softs
 
 				WeakConstraints.Add(TUniquePtr<FXPBDWeakConstraints<FSolverReal, FSolverParticles>>(WeakConstraint));
 			}
+		}
+
+		//initialize volume constraint
+		GeometryCollection::Facades::FVolumeConstraintFacade VolumeConstraint(Rest);
+		int32 NumConstraints = VolumeConstraint.NumVolumeConstraints();
+		TArray<TVector<int32, 4>> InConstraints;
+		TArray<FSolverReal> InVolumes;
+		TArray<FSolverReal> InStiffnessArray;
+		InConstraints.SetNumUninitialized(NumConstraints);
+		InStiffnessArray.SetNumUninitialized(NumConstraints);
+		for (int32 ConstraintIdx = 0; ConstraintIdx < NumConstraints; ++ConstraintIdx)
+		{
+			for (int32 LocalIdx = 0; LocalIdx < 4; ++LocalIdx)
+			{
+				InConstraints[ConstraintIdx][LocalIdx] = VolumeConstraint.GetVolumeIndex(ConstraintIdx)[LocalIdx];
+			}
+			InStiffnessArray[ConstraintIdx] = VolumeConstraint.GetStiffness(ConstraintIdx);
+		}
+		GSVolumeConstraints.Reset(new FGaussSeidelUnilateralTetConstraints<Softs::FSolverReal, Softs::FSolverParticles>(Evolution->Particles(), MoveTemp(InConstraints), MoveTemp(InStiffnessArray)));
+		if (GSVolumeConstraints->NumConstraints() && !Property.bUseGaussSeidelConstraints)
+		{
+			UE_LOG(LogChaosDeformableSolver, Error, TEXT("Error: must check [Use Gauss Seidel constraints] for volume constraints."));
 		}
 	}
 
@@ -710,7 +793,7 @@ namespace Chaos::Softs
 							if (!Proxy.CollisionBodies.Contains(AddBody.Key))
 							{
 								int32 Index = Evolution->AddCollisionParticle(INDEX_NONE, true);
-								int32 ViewIndex = Evolution->CollisionParticlesActiveView().GetRanges().Num() - 1;
+								int32 ViewIndex = Evolution->CollisionParticlesActiveView().GetNumRanges() - 1;
 								Evolution->CollisionParticles().SetX(Index, AddBody.Transform.GetTranslation());
 								Evolution->CollisionParticles().SetR(Index, AddBody.Transform.GetRotation());
 								Chaos::FImplicitObjectPtr UniquePtr(AddBody.Shapes); AddBody.Shapes = nullptr;
@@ -812,11 +895,11 @@ namespace Chaos::Softs
 							FFleshThreadingProxy* TargetProxy = Proxies[AddConstraints.Get<1>()]->As<FFleshThreadingProxy>();
 							if (SourceProxy && TargetProxy)
 							{
-								FIntVector2 SampleRange = SourceProxy->GetSolverParticleRange();
-								TConstArrayView<Softs::FSolverVec3> Samples(&Evolution->Particles().GetX(SampleRange[0]), SampleRange[1]);
+								Chaos::FRange SampleRange = SourceProxy->GetSolverParticleRange();
+								TConstArrayView<Softs::FSolverVec3> Samples(&Evolution->Particles().GetX(SampleRange.Start), SampleRange.Count);
 
-								FIntVector2 TargetRange = TargetProxy->GetSolverParticleRange();
-								TConstArrayView<Softs::FSolverVec3> TetVertices(&Evolution->Particles().GetX(TargetRange[0]), TargetRange[1]);
+								Chaos::FRange TargetRange = TargetProxy->GetSolverParticleRange();
+								TConstArrayView<Softs::FSolverVec3> TetVertices(&Evolution->Particles().GetX(TargetRange.Start), TargetRange.Count);
 
 								const GeometryCollection::Facades::FTetrahedralFacade Geom(TargetProxy->GetRestCollection());
 								TArray<GeometryCollection::Facades::TetrahedralParticleEmbedding> Intersections;
@@ -848,7 +931,7 @@ namespace Chaos::Softs
 		auto ChaosVert = [](FVector3d V) { return Chaos::FVec3(V.X, V.Y, V.Z); };
 		auto DoubleVert = [](FVector3f V) { return FVector3d(V.X, V.Y, V.Z); };
 
-		const FIntVector2& Range = Proxy.GetSolverParticleRange();
+		const Chaos::FRange& Range = Proxy.GetSolverParticleRange();
 		const FManagedArrayCollection& Rest = Proxy.GetRestCollection();
 		const TManagedArray<FIntVector4>& Tetrahedron = Rest.GetAttribute<FIntVector4>("Tetrahedron", "Tetrahedral");
 		if (uint32 NumElements = Tetrahedron.Num())
@@ -856,7 +939,7 @@ namespace Chaos::Softs
 			const Chaos::Softs::FSolverParticles& P = Evolution->Particles();
 			for (uint32 edx = 0; edx < NumElements; ++edx)
 			{
-				auto T = ChaosTet(Tetrahedron[edx], Range[0]);
+				auto T = ChaosTet(Tetrahedron[edx], Range.Start);
 				Chaos::FDebugDrawQueue::GetInstance().DrawDebugPoint(
 					DoubleVert(P.GetX(T[0])), FColor::Blue, false, -1.0f, 0, GDeformableDebugParams.ParticleRadius);
 			}
@@ -874,7 +957,7 @@ namespace Chaos::Softs
 		auto ChaosTet = [](FIntVector4 V, int32 dp) { return Chaos::TVec4<int32>(dp + V.X, dp + V.Y, dp + V.Z, dp + V.W); };
 
 		TArray<FSolverReal> StiffnessWithMultiplier;
-		const FIntVector2& Range = Proxy.GetSolverParticleRange();
+		const Chaos::FRange& Range = Proxy.GetSolverParticleRange();
 		if (Rest.HasAttributes({ FManagedArrayCollection::TManagedType<FSolverReal>("Stiffness", FGeometryCollection::VerticesGroup) }))
 		{
 			uint32 NumParticles = Rest.NumElements(FGeometryCollection::VerticesGroup);
@@ -884,7 +967,7 @@ namespace Chaos::Softs
 			FSolverReal IncompressibilityMultiplier = 1.f;
 			FSolverReal InflationMultiplier = 1.f;
 
-			if (const UObject* Owner = this->MObjects[Range[0]]) {
+			if (const UObject* Owner = this->MObjects[Range.Start]) {
 				FFleshThreadingProxy::FFleshInputBuffer* FleshInputBuffer = nullptr;
 				if (this->CurrentInputPackage->ObjectMap.Contains(Owner))
 				{
@@ -913,7 +996,7 @@ namespace Chaos::Softs
 			Elements.SetNum(NumElements);
 			for (uint32 edx = 0; edx < NumElements; ++edx)
 			{
-				Elements[edx] = ChaosTet(Tetrahedron[edx], Range[0]);
+				Elements[edx] = ChaosTet(Tetrahedron[edx], Range.Start);
 			}
 
 			if (Property.bUseGridBasedConstraints)
@@ -922,7 +1005,7 @@ namespace Chaos::Softs
 				AllElements->SetNum(ElementsOffset + NumElements);
 				for (uint32 edx = 0; edx < NumElements; ++edx)
 				{
-					(*AllElements)[edx + ElementsOffset] = ChaosTet(Tetrahedron[edx], Range[0]);
+					(*AllElements)[edx + ElementsOffset] = ChaosTet(Tetrahedron[edx], Range.Start);
 				}
 
 			}
@@ -936,7 +1019,7 @@ namespace Chaos::Softs
 				FSolverReal IncompressibilityMultiplier = 1.f;
 				FSolverReal InflationMultiplier = 1.f;
 
-				if (const UObject* Owner = this->MObjects[Range[0]]) {
+				if (const UObject* Owner = this->MObjects[Range.Start]) {
 					FFleshThreadingProxy::FFleshInputBuffer* FleshInputBuffer = nullptr;
 					if (this->CurrentInputPackage->ObjectMap.Contains(Owner))
 					{
@@ -950,7 +1033,7 @@ namespace Chaos::Softs
 				}
 				const TManagedArray<FSolverReal>* StiffnessArray = Rest.FindAttribute<FSolverReal>("Stiffness", FGeometryCollection::VerticesGroup);
 				TArray<FSolverReal> TetStiffness;
-				TetStiffness.Init(Property.EMesh, Elements.Num());
+				TetStiffness.Init(0.f, Elements.Num());
 				if (StiffnessArray)
 				{
 					for (int32 edx = 0; edx < Elements.Num(); edx++)
@@ -1064,7 +1147,7 @@ namespace Chaos::Softs
 
 		}
 
-		FIntVector2 AllUnconstrainedSurfaceElementsSkinRange(INDEX_NONE), AllUnconstrainedSurfaceElementsCorotatedCodRange(INDEX_NONE);
+		Chaos::FRange AllUnconstrainedSurfaceElementsSkinRange(INDEX_NONE, INDEX_NONE), AllUnconstrainedSurfaceElementsCorotatedCodRange(INDEX_NONE, INDEX_NONE);
 
 		if (const TManagedArray<int32>* TriangleMeshIndices = Rest.FindAttribute<int32>("ObjectIndices", "TriangleMesh"))
 		{
@@ -1078,10 +1161,10 @@ namespace Chaos::Softs
 						{
 							if (const TManagedArray<int32>* VertexCounts = Rest.FindAttribute<int32>("VertexCount", FGeometryCollection::GeometryGroup))
 							{
-								AllUnconstrainedSurfaceElementsCorotatedCodRange[0] =  AllUnconstrainedSurfaceElementsCorotatedCod->Num();
-								AllUnconstrainedSurfaceElementsSkinRange[0] =  AllUnconstrainedSurfaceElementsSkin->Num();
-								AllUnconstrainedSurfaceElementsCorotatedCodRange[1] = 0;
-								AllUnconstrainedSurfaceElementsSkinRange[1] = 0;
+								AllUnconstrainedSurfaceElementsCorotatedCodRange.Start =  AllUnconstrainedSurfaceElementsCorotatedCod->Num();
+								AllUnconstrainedSurfaceElementsSkinRange.Start =  AllUnconstrainedSurfaceElementsSkin->Num();
+								AllUnconstrainedSurfaceElementsCorotatedCodRange.Count = 0;
+								AllUnconstrainedSurfaceElementsSkinRange.Count = 0;
 								if (const TManagedArray<bool>* bUseSkinConstraints = Rest.FindAttribute<bool>("SkinConstraints", "TriangleMesh"))
 								{
 									for (int32 i = 0; i < TriangleMeshIndices->Num(); i++)
@@ -1097,10 +1180,10 @@ namespace Chaos::Softs
 											{
 												for (int32 j = 0; j < 3; j++)
 												{
-													(*AllUnconstrainedSurfaceElementsSkin)[e - FaceStartIndex + SurfaceOffset][j] = (*Indices)[e][j] + Range[0];
+													(*AllUnconstrainedSurfaceElementsSkin)[e - FaceStartIndex + SurfaceOffset][j] = (*Indices)[e][j] + Range.Start;
 												}
 											}
-											AllUnconstrainedSurfaceElementsSkinRange[1] += FaceNum;
+											AllUnconstrainedSurfaceElementsSkinRange.Count += FaceNum;
 										}
 										else
 										{
@@ -1110,10 +1193,10 @@ namespace Chaos::Softs
 											{
 												for (int32 j = 0; j < 3; j++)
 												{
-													(*AllUnconstrainedSurfaceElementsCorotatedCod)[e - FaceStartIndex + SurfaceOffset][j] = (*Indices)[e][j] + Range[0];
+													(*AllUnconstrainedSurfaceElementsCorotatedCod)[e - FaceStartIndex + SurfaceOffset][j] = (*Indices)[e][j] + Range.Start;
 												}
 											}
-											AllUnconstrainedSurfaceElementsCorotatedCodRange[1] += FaceNum;
+											AllUnconstrainedSurfaceElementsCorotatedCodRange.Count += FaceNum;
 										}
 									}
 								}
@@ -1130,10 +1213,10 @@ namespace Chaos::Softs
 										{
 											for (int32 j = 0; j < 3; j++)
 											{
-												(*AllUnconstrainedSurfaceElementsCorotatedCod)[e - FaceStartIndex + SurfaceOffset][j] = (*Indices)[e][j] + Range[0];
+												(*AllUnconstrainedSurfaceElementsCorotatedCod)[e - FaceStartIndex + SurfaceOffset][j] = (*Indices)[e][j] + Range.Start;
 											}
 										}
-										AllUnconstrainedSurfaceElementsCorotatedCodRange[1] += FaceNum;
+										AllUnconstrainedSurfaceElementsCorotatedCodRange.Count += FaceNum;
 									}
 								}
 							}
@@ -1144,51 +1227,51 @@ namespace Chaos::Softs
 		}
 		if (AllCorotatedCodEMeshArray)
 		{
-			if (AllUnconstrainedSurfaceElementsCorotatedCodRange[1] > 0 )
+			if (AllUnconstrainedSurfaceElementsCorotatedCodRange.Count > 0 )
 			{
-				AllCorotatedCodEMeshArray->SetNum(AllCorotatedCodEMeshArray->Num() + AllUnconstrainedSurfaceElementsCorotatedCodRange[1]);
-				for (int32 i = AllUnconstrainedSurfaceElementsCorotatedCodRange[0]; i < AllUnconstrainedSurfaceElementsCorotatedCodRange[0] + AllUnconstrainedSurfaceElementsCorotatedCodRange[1]; i++)
+				AllCorotatedCodEMeshArray->SetNum(AllCorotatedCodEMeshArray->Num() + AllUnconstrainedSurfaceElementsCorotatedCodRange.Count);
+				for (int32 i = AllUnconstrainedSurfaceElementsCorotatedCodRange.Start; i < AllUnconstrainedSurfaceElementsCorotatedCodRange.Start + AllUnconstrainedSurfaceElementsCorotatedCodRange.Count; i++)
 				{
-					(*AllCorotatedCodEMeshArray)[i] = Property.EMesh;
+					(*AllCorotatedCodEMeshArray)[i] = 0.f;
 				}
 			}
 		}
 		if (AllSkinEMeshArray)
 		{
-			if (AllUnconstrainedSurfaceElementsSkinRange[1] > 0)
+			if (AllUnconstrainedSurfaceElementsSkinRange.Count > 0)
 			{
-				AllSkinEMeshArray->SetNum(AllSkinEMeshArray->Num() + AllUnconstrainedSurfaceElementsSkinRange[1]);
-				for (int32 i = AllUnconstrainedSurfaceElementsSkinRange[0]; i < AllUnconstrainedSurfaceElementsSkinRange[0] + AllUnconstrainedSurfaceElementsSkinRange[1]; i++)
+				AllSkinEMeshArray->SetNum(AllSkinEMeshArray->Num() + AllUnconstrainedSurfaceElementsSkinRange.Count);
+				for (int32 i = AllUnconstrainedSurfaceElementsSkinRange.Start; i < AllUnconstrainedSurfaceElementsSkinRange.Start + AllUnconstrainedSurfaceElementsSkinRange.Count; i++)
 				{
-					(*AllSkinEMeshArray)[i] = Property.EMesh;
+					(*AllSkinEMeshArray)[i] = 0.f;
 				}
 			}
 		}
 		if (StiffnessWithMultiplier.Num() > 0)
 		{
-			if (AllUnconstrainedSurfaceElementsCorotatedCodRange[1] > 0 && AllCorotatedCodEMeshArray)
+			if (AllUnconstrainedSurfaceElementsCorotatedCodRange.Count > 0 && AllCorotatedCodEMeshArray)
 			{
-				for (int32 i = AllUnconstrainedSurfaceElementsCorotatedCodRange[0]; i < AllUnconstrainedSurfaceElementsCorotatedCodRange[0] + AllUnconstrainedSurfaceElementsCorotatedCodRange[1]; i++)
+				for (int32 i = AllUnconstrainedSurfaceElementsCorotatedCodRange.Start; i < AllUnconstrainedSurfaceElementsCorotatedCodRange.Start + AllUnconstrainedSurfaceElementsCorotatedCodRange.Count; i++)
 				{
-					(*AllCorotatedCodEMeshArray)[i] = (StiffnessWithMultiplier[(*AllUnconstrainedSurfaceElementsCorotatedCod)[i][0] - Range[0]] + StiffnessWithMultiplier[(*AllUnconstrainedSurfaceElementsCorotatedCod)[i][1] - Range[0]]
-									+ StiffnessWithMultiplier[(*AllUnconstrainedSurfaceElementsCorotatedCod)[i][2] - Range[0]]) / 3.f;
+					(*AllCorotatedCodEMeshArray)[i] = (StiffnessWithMultiplier[(*AllUnconstrainedSurfaceElementsCorotatedCod)[i][0] - Range.Start] + StiffnessWithMultiplier[(*AllUnconstrainedSurfaceElementsCorotatedCod)[i][1] - Range.Start]
+									+ StiffnessWithMultiplier[(*AllUnconstrainedSurfaceElementsCorotatedCod)[i][2] - Range.Start]) / 3.f;
 				}
 			}
-			if (AllSkinEMeshArray && AllUnconstrainedSurfaceElementsSkinRange[1] > 0)
+			if (AllSkinEMeshArray && AllUnconstrainedSurfaceElementsSkinRange.Count > 0)
 			{
-				for (int32 i = AllUnconstrainedSurfaceElementsSkinRange[0]; i < AllUnconstrainedSurfaceElementsSkinRange[0] + AllUnconstrainedSurfaceElementsSkinRange[1]; i++)
+				for (int32 i = AllUnconstrainedSurfaceElementsSkinRange.Start; i < AllUnconstrainedSurfaceElementsSkinRange.Start + AllUnconstrainedSurfaceElementsSkinRange.Count; i++)
 				{
-					(*AllSkinEMeshArray)[i] = (StiffnessWithMultiplier[(*AllUnconstrainedSurfaceElementsSkin)[i][0] - Range[0]] + StiffnessWithMultiplier[(*AllUnconstrainedSurfaceElementsSkin)[i][1] - Range[0]]
-									+ StiffnessWithMultiplier[(*AllUnconstrainedSurfaceElementsSkin)[i][2] - Range[0]]) / 3.f;
+					(*AllSkinEMeshArray)[i] = (StiffnessWithMultiplier[(*AllUnconstrainedSurfaceElementsSkin)[i][0] - Range.Start] + StiffnessWithMultiplier[(*AllUnconstrainedSurfaceElementsSkin)[i][1] - Range.Start]
+									+ StiffnessWithMultiplier[(*AllUnconstrainedSurfaceElementsSkin)[i][2] - Range.Start]) / 3.f;
 				}
 			}
 		}
 	}
 
 
-	void FDeformableSolver::InitializeGidBasedConstraints(FFleshThreadingProxy& Proxy)
+	void FDeformableSolver::InitializeGridBasedConstraints(FFleshThreadingProxy& Proxy)
 	{
-		PERF_SCOPE(STAT_ChaosDeformableSolver_InitializeGidBasedConstraints);
+		PERF_SCOPE(STAT_ChaosDeformableSolver_InitializeGridBasedConstraints);
 
 		if (Property.bUseGridBasedConstraints)
 		{
@@ -1199,13 +1282,13 @@ namespace Chaos::Softs
 
 			if (uint32 NumElements = Tetrahedron.Num())
 			{
-				const FIntVector2& Range = Proxy.GetSolverParticleRange();
+				const Chaos::FRange& Range = Proxy.GetSolverParticleRange();
 
 				int32 ElementsOffset = AllElements->Num();
 				AllElements->SetNum(ElementsOffset + NumElements);
 				for (uint32 edx = 0; edx < NumElements; ++edx)
 				{
-					(*AllElements)[edx + ElementsOffset] = ChaosTet(Tetrahedron[edx], Range[0]);
+					(*AllElements)[edx + ElementsOffset] = ChaosTet(Tetrahedron[edx], Range.Start);
 				}
 			}
 		}
@@ -1228,17 +1311,17 @@ namespace Chaos::Softs
 
 			if (uint32 NumElements = Tetrahedron.Num())
 			{
-				const FIntVector2& Range = Proxy.GetSolverParticleRange();
+				const Chaos::FRange& Range = Proxy.GetSolverParticleRange();
 
 				int32 ElementsOffset = AllElements->Num();
 				AllElements->SetNum(ElementsOffset + NumElements);
 				for (uint32 edx = 0; edx < NumElements; ++edx)
 				{
-					(*AllElements)[edx + ElementsOffset] = ChaosTet(Tetrahedron[edx], Range[0]);
+					(*AllElements)[edx + ElementsOffset] = ChaosTet(Tetrahedron[edx], Range.Start);
 				}
 				if (uint32 NumIncident = IncidentElementsPointer->Num())
 				{
-					int32 IncidentOffSet = Range[0];
+					int32 IncidentOffSet = Range.Start;
 					AllIncidentElements->SetNum(IncidentOffSet + NumIncident); 
 					AllIncidentElementsLocal->SetNum(IncidentOffSet + NumIncident);
 					for (uint32 i = 0; i < NumIncident; ++i)
@@ -1258,7 +1341,7 @@ namespace Chaos::Softs
 
 	void FDeformableSolver::InitializeKinematicConstraint()
 	{
-		auto MKineticUpdate = [this](FSolverParticles& MParticles, const FSolverReal Dt, const FSolverReal MTime, const int32 Index)
+		auto MKinematicUpdate = [this](FSolverParticles& MParticles, const FSolverReal Dt, const FSolverReal MTime, const int32 Index)
 		{
 			PERF_SCOPE(STAT_ChaosDeformableSolver_InitializeKinematicConstraint);
 
@@ -1277,7 +1360,7 @@ namespace Chaos::Softs
 						if (!Proxy->GetIsCached())
 						{
 							FTransform GlobalTransform = Proxy->GetCurrentPointsTransform();
-							const FIntVector2& Range = Proxy->GetSolverParticleRange();
+							const Chaos::FRange& Range = Proxy->GetSolverParticleRange();
 							const FManagedArrayCollection& Rest = Proxy->GetRestCollection();
 
 							if (Rest.FindAttributeTyped<FVector3f>("Vertex", FGeometryCollection::VerticesGroup))
@@ -1286,7 +1369,7 @@ namespace Chaos::Softs
 								// @todo(chaos) : reduce conversions
 								auto ChaosVert = [](FVector3f V) { return Chaos::FVec3(V.X, V.Y, V.Z); };
 								auto ChaosVertfloat = [](FVector3f V) { return Chaos::TVector<FSolverReal, 3>(V.X, V.Y, V.Z); };
-								auto SolverParticleToObjectVertexIndex = [&](int32 SolverParticleIndex) {return SolverParticleIndex - Range[0]; };
+								auto SolverParticleToObjectVertexIndex = [&](int32 SolverParticleIndex) {return SolverParticleIndex - Range.Start; };
 
 								FFleshThreadingProxy::FFleshInputBuffer* FleshInputBuffer = nullptr;
 								if (this->CurrentInputPackage && this->CurrentInputPackage->ObjectMap.Contains(Owner))
@@ -1330,7 +1413,7 @@ namespace Chaos::Softs
 
 														// @todo(flesh) : Add the pre-cached component space rest transforms to the rest collection. 
 														// see  UFleshComponent::NewDeformableData for how its pulled from the SkeletalMesh
-														FVec3 LocalPoint = FleshInputBuffer->RestTransforms[BoneIndices[i]].InverseTransformPosition(ChaosVert(Vertex[Index - Range[0]]));
+														FVec3 LocalPoint = FleshInputBuffer->RestTransforms[BoneIndices[i]].InverseTransformPosition(ChaosVert(Vertex[Index - Range.Start]));
 														FVec3 ComponentPointAtT = FleshInputBuffer->Transforms[BoneIndices[i]].TransformPosition(LocalPoint);
 
 														if (PreviousFleshBuffer)
@@ -1350,9 +1433,9 @@ namespace Chaos::Softs
 										}
 									}
 								}
-								if (!bParticleTouched && ensure(Vertex.IsValidIndex(Index - Range[0])))
+								if (!bParticleTouched && ensure(Vertex.IsValidIndex(Index - Range.Start)))
 								{
-									MParticles.SetX(Index, GlobalTransform.TransformPosition(ChaosVert(Vertex[Index - Range[0]])));
+									MParticles.SetX(Index, GlobalTransform.TransformPosition(ChaosVert(Vertex[Index - Range.Start])));
 									MParticles.PAndInvM(Index).P = MParticles.GetX(Index);
 								}
 							}
@@ -1375,7 +1458,7 @@ namespace Chaos::Softs
 
 
 		};
-		Evolution->SetKinematicUpdateFunction(MKineticUpdate);
+		Evolution->SetKinematicUpdateFunction(MKinematicUpdate);
 	}
 
 	void FDeformableSolver::InitializeSelfCollisionVariables()
@@ -1399,16 +1482,34 @@ namespace Chaos::Softs
 						{
 							int32 SurfaceOffset = SurfaceElements->Num();
 							SurfaceElements->SetNum(SurfaceOffset + Indices->Num());
+							TArray<int32> SurfaceVertices;
 							for (int32 i = 0; i < Indices->Num(); i++)
 							{
 								for (int32 j = 0; j < 3; j++)
 								{
 									(*SurfaceElements)[i + SurfaceOffset][j] = VertexOffset + (*Indices)[i][j];
+									SurfaceVertices.Add(VertexOffset + (*Indices)[i][j]);
 								}
 							}
+							TSet<int32> UniqueSurfaceVertices(SurfaceVertices);
+							GeometryCollection::Facades::FCollisionFacade CollisionFacade(*Rest);
+							if (CollisionFacade.IsValid()) //Collision vertices are specified
+							{
+								for (int32 SurfaceVertexIdx: UniqueSurfaceVertices)
+								{
+									if (CollisionFacade.IsCollisionEnabled(SurfaceVertexIdx - VertexOffset))
+									{
+										SurfaceCollisionVertices->Add(SurfaceVertexIdx);
+									}
+								}
+							}
+							else
+							{
+								SurfaceCollisionVertices->Append(UniqueSurfaceVertices.Array());
+							}
 						}
-						VertexOffset += Vertex->Num();
 
+						VertexOffset += Vertex->Num();
 						
 						if (!Property.bDoInComponentSpringCollision || Property.bDoSphereRepulsion) //Component-Component collisions or sphere repulsion
 						{
@@ -1439,7 +1540,6 @@ namespace Chaos::Softs
 		}
 
 		SurfaceTriangleMesh->Init(*SurfaceElements);
-		SurfaceTriangleMesh->GetVertexSetAsArray(*SurfaceVertices);
 
 		VertexOffset = 0;
 
@@ -1515,11 +1615,11 @@ namespace Chaos::Softs
 			int32 NRadius = Property.NRingExcluded;
 			SurfaceTriangleMesh->GetPointToNeighborsMap();
 			SurfaceTriangleMesh->GetPointToTriangleMap(); //Initialize Maps before parallel
-			ParticleTriangleExclusionMap.Reserve(SurfaceVertices->Num());
-			PhysicsParallelFor(SurfaceVertices->Num(),
+			ParticleTriangleExclusionMap.Reserve(SurfaceCollisionVertices->Num());
+			PhysicsParallelFor(SurfaceCollisionVertices->Num(),
 				[this, &NRadius](int32 i)
 				{
-					int32 VertexId = (*SurfaceVertices)[i];
+					int32 VertexId = (*SurfaceCollisionVertices)[i];
 					TSet<int32>& TriangleSet = ParticleTriangleExclusionMap.FindOrAdd(VertexId);
 					TSet<int32> NRing;
 					if (NRadius > 1)
@@ -1635,29 +1735,6 @@ namespace Chaos::Softs
 			{
 				this->GSNeohookeanConstraints->AddHyperelasticResidualAndHessian(Particles, ElementIndex, ElementIndexLocal, Dt, ParticleResidual, ParticleHessian);
 			};
-			
-			
-			if (Property.bEnablePositionTargets)
-			{
-				TArray<TArray<int32>> ParticlesPerColor;
-				GSWeakConstraints->ComputeInitialWCData(Evolution->Particles());
-
-				TArray<TArray<int32>> StaticIncidentElements, StaticIncidentElementsLocal;
-				TArray<TArray<int32>> StaticConstraints = GSWeakConstraints->GetStaticConstraintArrays(StaticIncidentElements, StaticIncidentElementsLocal);
-				GSMainConstraint->AddStaticConstraints(StaticConstraints, StaticIncidentElements, StaticIncidentElementsLocal);
-
-				int32 StaticIndex1 = GSMainConstraint->AddStaticConstraintResidualAndHessianRange(1);
-				GSMainConstraint->StaticConstraintResidualAndHessian()[StaticIndex1] = [this](const FSolverParticles& Particles, const int32 ConstraintIndex, const int32 ConstraintIndexLocal, const FSolverReal Dt, TVec3<FSolverReal>& ParticleResidual, Chaos::PMatrix<FSolverReal, 3, 3>& ParticleHessian)
-				{
-					this->GSWeakConstraints->AddWCResidualAndHessian(Particles, ConstraintIndex, ConstraintIndexLocal, Dt, ParticleResidual, ParticleHessian);
-				};
-
-				int32 PerNodeIndex = GSMainConstraint->AddPerNodeHessianRange(1);
-				GSMainConstraint->PerNodeHessian()[PerNodeIndex] = [this](const int32 p, const FSolverReal Dt, Chaos::PMatrix<FSolverReal, 3, 3>& ParticleHessian)
-				{
-					this->GSWeakConstraints->AddWCHessian(p, Dt, ParticleHessian);
-				};
-			}
 		} 
 		else
 		{
@@ -1688,30 +1765,42 @@ namespace Chaos::Softs
 				{
 					this->GSCorotatedConstraints->AddHyperelasticResidualAndHessian(Particles, ElementIndex, ElementIndexLocal, Dt, ParticleResidual, ParticleHessian);
 				};
+		}
 
+		if (Property.bEnablePositionTargets)
+		{
+			GSWeakConstraints->ComputeInitialWCData(Evolution->Particles());
 
-			if (Property.bEnablePositionTargets)
-			{
-				TArray<TArray<int32>> ParticlesPerColor;
-				GSWeakConstraints->ComputeInitialWCData(Evolution->Particles());
+			TArray<TArray<int32>> StaticIncidentElements, StaticIncidentElementsLocal;
+			const TArray<TArray<int32>>& StaticConstraints = GSWeakConstraints->GetStaticConstraintArrays(StaticIncidentElements, StaticIncidentElementsLocal);
+			GSMainConstraint->AddStaticConstraints(StaticConstraints, StaticIncidentElements, StaticIncidentElementsLocal);
 
-				TArray<TArray<int32>> StaticIncidentElements, StaticIncidentElementsLocal;
-				TArray<TArray<int32>> StaticConstraints = GSWeakConstraints->GetStaticConstraintArrays(StaticIncidentElements, StaticIncidentElementsLocal);
-				GSMainConstraint->AddStaticConstraints(StaticConstraints, StaticIncidentElements, StaticIncidentElementsLocal);
+			const int32 StaticIndex1 = GSMainConstraint->AddStaticConstraintResidualAndHessianRange(1);
+			GSMainConstraint->StaticConstraintResidualAndHessian()[StaticIndex1] = [this](const FSolverParticles& Particles, const int32 ConstraintIndex, const int32 ConstraintIndexLocal, const FSolverReal Dt, TVec3<FSolverReal>& ParticleResidual, Chaos::PMatrix<FSolverReal, 3, 3>& ParticleHessian)
+				{
+					this->GSWeakConstraints->AddWCResidual(Particles, ConstraintIndex, ConstraintIndexLocal, Dt, ParticleResidual, ParticleHessian);
+				};
 
-				int32 StaticIndex1 = GSMainConstraint->AddStaticConstraintResidualAndHessianRange(1);
-				GSMainConstraint->StaticConstraintResidualAndHessian()[StaticIndex1] = [this](const FSolverParticles& Particles, const int32 ConstraintIndex, const int32 ConstraintIndexLocal, const FSolverReal Dt, TVec3<FSolverReal>& ParticleResidual, Chaos::PMatrix<FSolverReal, 3, 3>& ParticleHessian)
-					{
-						this->GSWeakConstraints->AddWCResidualAndHessian(Particles, ConstraintIndex, ConstraintIndexLocal, Dt, ParticleResidual, ParticleHessian);
-					};
+			int32 PerNodeIndex = GSMainConstraint->AddPerNodeHessianRange(1);
+			GSMainConstraint->PerNodeHessian()[PerNodeIndex] = [this](const int32 p, const FSolverReal Dt, Chaos::PMatrix<FSolverReal, 3, 3>& ParticleHessian)
+				{
+					this->GSWeakConstraints->AddWCHessian(p, Dt, ParticleHessian);
+				};
+		}
 
-				int32 PerNodeIndex = GSMainConstraint->AddPerNodeHessianRange(1);
-				GSMainConstraint->PerNodeHessian()[PerNodeIndex] = [this](const int32 p, const FSolverReal Dt, Chaos::PMatrix<FSolverReal, 3, 3>& ParticleHessian)
-					{
-						this->GSWeakConstraints->AddWCHessian(p, Dt, ParticleHessian);
-					};
+		if (GSVolumeConstraints->NumConstraints())
+		{
+			TArray<TArray<int32>> StaticIncidentElements, StaticIncidentElementsLocal;
+			const TArray<TArray<int32>> StaticConstraints = GSVolumeConstraints->GetStaticConstraintArrays(StaticIncidentElements, StaticIncidentElementsLocal);
+			GSMainConstraint->AddStaticConstraints(StaticConstraints, StaticIncidentElements, StaticIncidentElementsLocal);
 
-			}
+			const int32 StaticIndex1 = GSMainConstraint->AddStaticConstraintResidualAndHessianRange(1);
+			GSMainConstraint->StaticConstraintResidualAndHessian()[StaticIndex1] = [this](const FSolverParticles& Particles, const int32 ConstraintIndex, const int32 ConstraintIndexLocal, const FSolverReal Dt, TVec3<FSolverReal>& ParticleResidual, Chaos::PMatrix<FSolverReal, 3, 3>& ParticleHessian)
+				{
+					this->GSVolumeConstraints->AddResidualAndHessian(
+						Evolution->Particles(),
+						ConstraintIndex, ConstraintIndexLocal, Dt, ParticleResidual, ParticleHessian);
+				};
 		}
 
 		GSMainConstraint->InitStaticColor(Evolution->Particles(), &(Evolution->ParticlesActiveView()));
@@ -1731,7 +1820,7 @@ namespace Chaos::Softs
 			int32 DynamicIndex = GSMainConstraint->AddDynamicConstraintResidualAndHessianRange(1);
 			GSMainConstraint->DynamicConstraintResidualAndHessian()[DynamicIndex] = [this](const FSolverParticles& Particles, const int32 ConstraintIndex, const int32 ConstraintIndexLocal, const FSolverReal Dt, TVec3<FSolverReal>& ParticleResidual, Chaos::PMatrix<FSolverReal, 3, 3>& ParticleHessian)
 			{
-				this->GSDynamicWeakConstraints->AddWCResidualAndHessian(Particles, ConstraintIndex, ConstraintIndexLocal, Dt, ParticleResidual, ParticleHessian);
+				this->GSDynamicWeakConstraints->AddWCResidual(Particles, ConstraintIndex, ConstraintIndexLocal, Dt, ParticleResidual, ParticleHessian);
 			};
 
 			int32 PerNodeIndex = GSMainConstraint->AddPerNodeHessianRange(1);
@@ -1751,7 +1840,7 @@ namespace Chaos::Softs
 					if (this->bDynamicConstraintIsUpdated)
 					{
 						TArray<TArray<int32>> WCDynamicIncidentElements,WCDynamicIncidentElementsLocal;
-						TArray<TArray<int32>> DynamicConstraints = GSDynamicWeakConstraints->GetStaticConstraintArrays(WCDynamicIncidentElements, WCDynamicIncidentElementsLocal);
+						const TArray<TArray<int32>>& DynamicConstraints = GSDynamicWeakConstraints->GetStaticConstraintArrays(WCDynamicIncidentElements, WCDynamicIncidentElementsLocal);
 						GSMainConstraint->ResetDynamicConstraints();
 						GSMainConstraint->AddDynamicConstraints(DynamicConstraints, WCDynamicIncidentElements, WCDynamicIncidentElementsLocal, true);
 						this->GSMainConstraint->InitDynamicColor(InParticles);
@@ -1764,7 +1853,7 @@ namespace Chaos::Softs
 			int32 TransientIndex = GSMainConstraint->AddTransientConstraintResidualAndHessianRange(1);
 			GSMainConstraint->TransientConstraintResidualAndHessian()[TransientIndex] = [this](const FSolverParticles& Particles, const int32 ConstraintIndex, const int32 ConstraintIndexLocal, const FSolverReal Dt, TVec3<FSolverReal>& ParticleResidual, Chaos::PMatrix<FSolverReal, 3, 3>& ParticleHessian)
 				{
-					this->GSWeakConstraints->AddWCResidualAndHessian(Particles, ConstraintIndex + this->GSWeakConstraints->InitialWCSize, ConstraintIndexLocal, Dt, ParticleResidual, ParticleHessian);
+					this->GSWeakConstraints->AddWCResidual(Particles, ConstraintIndex + this->GSWeakConstraints->InitialWCSize, ConstraintIndexLocal, Dt, ParticleResidual, ParticleHessian);
 				};
 
 			if (!Property.bEnablePositionTargets)
@@ -1783,11 +1872,11 @@ namespace Chaos::Softs
 					this->TriangleMeshCollisions->InitFlesh(InParticles, Property.SpringCollisionSearchRadius, this->Property.bCollideWithFullMesh);
 					if (Property.bDoInComponentSpringCollision)
 					{
-						this->GSWeakConstraints->CollisionDetectionSpatialHashInComponent(this->Evolution->Particles(), *SurfaceVertices, *SurfaceTriangleMesh, ParticleTriangleExclusionMap, TriangleMeshCollisions->GetDynamicSpatialHash(), Property.SpringCollisionSearchRadius, Property.SpringCollisionStiffness, Property.bAllowSliding);
+						this->GSWeakConstraints->CollisionDetectionSpatialHashInComponent(this->Evolution->Particles(), *SurfaceCollisionVertices, *SurfaceTriangleMesh, ParticleTriangleExclusionMap, TriangleMeshCollisions->GetDynamicSpatialHash(), Property.SpringCollisionSearchRadius, Property.SpringCollisionStiffness, Property.bAllowSliding);
 					}
 					else
 					{
-						this->GSWeakConstraints->CollisionDetectionSpatialHash(this->Evolution->Particles(), *SurfaceVertices, *SurfaceTriangleMesh, *ParticleComponentIndex, TriangleMeshCollisions->GetDynamicSpatialHash(), Property.SpringCollisionSearchRadius, Property.SpringCollisionStiffness, Property.bAllowSliding);
+						this->GSWeakConstraints->CollisionDetectionSpatialHash(this->Evolution->Particles(), *SurfaceCollisionVertices, *SurfaceTriangleMesh, *ParticleComponentIndex, TriangleMeshCollisions->GetDynamicSpatialHash(), Property.SpringCollisionSearchRadius, Property.SpringCollisionStiffness, Property.bAllowSliding);
 					}
 					TArray<TArray<int32>> WCCollisionConstraints, WCCollisionIncidentElements, WCCollisionIncidentElementsLocal;
 					this->GSWeakConstraints->ComputeCollisionWCDataSimplified(WCCollisionConstraints, WCCollisionIncidentElements, WCCollisionIncidentElementsLocal);
@@ -1803,11 +1892,9 @@ namespace Chaos::Softs
 			Evolution->ConstraintInits()[InitIndex] 
 				= [this](FSolverParticles& InParticles, const FSolverReal Dt)
 				{
-					this->GSSphereRepulsionConstraints->UpdateSphereRepulsionConstraints(this->Evolution->Particles(), *SurfaceVertices, *ParticleComponentIndex);
+					this->GSSphereRepulsionConstraints->UpdateSphereRepulsionConstraints(this->Evolution->Particles(), *SurfaceCollisionVertices, *ParticleComponentIndex);
 					TArray<TArray<int32>> SphereRepulsionConstraints, SphereRepulsionIncidentElements, SphereRepulsionIncidentElementsLocal;
 					this->GSSphereRepulsionConstraints->ReturnSphereRepulsionConstraints(SphereRepulsionConstraints, SphereRepulsionIncidentElements, SphereRepulsionIncidentElementsLocal);
-					//this->GSMainConstraint->AddDynamicConstraints(SphereRepulsionConstraints, SphereRepulsionIncidentElements, SphereRepulsionIncidentElementsLocal);
-					//this->GSMainConstraint->InitDynamicColor(InParticles);
 					this->GSMainConstraint->AddTransientConstraints(SphereRepulsionConstraints, SphereRepulsionIncidentElements, SphereRepulsionIncidentElementsLocal);
 					this->GSMainConstraint->InitTransientColor(InParticles);
 					this->GSSphereRepulsionConstraints->Init(InParticles, Dt);
@@ -1830,45 +1917,113 @@ namespace Chaos::Softs
 					};
 			}
 		}
+		if (Property.bEnableGravity && Property.bDoQuasistatics) // Quasistatic PBD evolution does not apply gravity, add here
+		{
+			// @todo(flesh): Each proxy may have different sim spaces and therefore different gravity directions
+			const uint32 GroupId = 0;
+			FSolverVec3 GravityDir = Evolution->GetGravity(GroupId);
+			GSMainConstraint->AddExternalAcceleration(GravityDir);
+		}
 	}
 
 	void FDeformableSolver::InitializeMuscleActivationVariables()
 	{
+		// Apply muscle activation lambda
 		int32 InitIndex = Evolution->AddConstraintInitRange(1, true);
 		Evolution->ConstraintInits()[InitIndex] = [this](FSolverParticles& InParticles, const FSolverReal Dt)
 		{
-			this->MuscleActivationConstraints->UpdateLengthBasedMuscleActivation(InParticles);
-			if (Property.bUseGaussSeidelConstraints)
+			if (Property.bDoLengthBasedMuscleActivation)
 			{
-				if (Property.bUseGSNeohookean)
+				this->MuscleActivationConstraints->UpdateLengthBasedMuscleActivation(InParticles);
+			}
+			if (Property.bOverrideMuscleActivationWithAnimatedCurves)
+			{
+				//Override muscle activation with curve data
+				for (const TPair<FThreadingProxy::FKey, TUniquePtr<FThreadingProxy>>& ProxyElem : Proxies)
 				{
-					this->MuscleActivationConstraints->ApplyMuscleActivation(*this->GSNeohookeanConstraints);
+					if (const FFleshThreadingProxy* Proxy = ProxyElem.Value->As<FFleshThreadingProxy>())
+					{
+						if (const UObject* Owner = Proxy->GetOwner())
+						{
+							if (!Proxy->GetIsCached() && MuscleIndexOffset.Contains(Owner))
+							{
+								if (this->CurrentInputPackage && this->CurrentInputPackage->ObjectMap.Contains(Owner))
+								{
+									if (FFleshThreadingProxy::FFleshInputBuffer* FleshInputBuffer = this->CurrentInputPackage->ObjectMap[Owner]->As<FFleshThreadingProxy::FFleshInputBuffer>())
+									{
+										const TArray<int32>& MuscleIndices = FleshInputBuffer->MuscleIndices;
+										const TArray<float>& MuscleActivations = FleshInputBuffer->MuscleActivation;
+										if (ensure(MuscleIndices.Num() == MuscleActivations.Num()))
+										{
+											const int32 Offset = MuscleIndexOffset[Owner];
+											for (int32 Idx = 0; Idx < MuscleIndices.Num(); ++Idx)
+											{
+												this->MuscleActivationConstraints->SetMuscleActivation(Offset + MuscleIndices[Idx], MuscleActivations[Idx]);
+											}
+											if (this->PreviousInputPackage && this->PreviousInputPackage->ObjectMap.Contains(Owner))
+											{
+												if (FFleshThreadingProxy::FFleshInputBuffer* PreviousFleshBuffer = this->PreviousInputPackage->ObjectMap[Owner]->As<FFleshThreadingProxy::FFleshInputBuffer>())
+												{
+													FSolverReal CurrentRatio = FSolverReal(this->Iteration) / FSolverReal(this->Property.NumSolverSubSteps);
+													const TArray<int32>& PrevMuscleIndices = PreviousFleshBuffer->MuscleIndices;
+													const TArray<float>& PrevMuscleActivations = PreviousFleshBuffer->MuscleActivation;
+													for (int32 Idx = 0; Idx < PrevMuscleIndices.Num(); ++Idx)
+													{
+														const int32 MuscleGlobalIdx = Offset + PrevMuscleIndices[Idx];
+														const float CurrentMuscleActivation = this->MuscleActivationConstraints->GetMuscleActivation(MuscleGlobalIdx);
+														this->MuscleActivationConstraints->SetMuscleActivation(MuscleGlobalIdx,
+															CurrentRatio * CurrentMuscleActivation + (1 - CurrentRatio) * PrevMuscleActivations[Idx]);
+													}
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					}
 				}
-				else
-				{
-					this->MuscleActivationConstraints->ApplyMuscleActivation(*this->GSCorotatedConstraints);
-				}
+			}
+
+			if (Property.bUseGSNeohookean)
+			{
+				this->MuscleActivationConstraints->ApplyMuscleActivation(*this->GSNeohookeanConstraints);
 			}
 			else
 			{
-				this->MuscleActivationConstraints->ApplyMuscleActivation(*this->CorotatedConstraints[0]);
+				this->MuscleActivationConstraints->ApplyMuscleActivation(*this->GSCorotatedConstraints);
 			}
 		};
+
+		//Adjust muscle rest volume
+		if (MuscleActivationConstraints && MuscleActivationConstraints->NumMuscles())
+		{
+			if (Property.bUseGSNeohookean)
+			{
+				MuscleActivationConstraints->ApplyInflationVolumeScale(*GSNeohookeanConstraints);
+			}
+			else
+			{
+				MuscleActivationConstraints->ApplyInflationVolumeScale(*GSCorotatedConstraints);
+			}
+		}
 	}
 
 	void FDeformableSolver::InitializeMuscleActivation(FFleshThreadingProxy& Proxy)
 	{
 		PERF_SCOPE(STAT_ChaosDeformableSolver_InitializeMuscleActivation);
-		if (Property.bDoMuscleActivation)
+		//Grab MuscleActivationElements, OriginInsertion, FiberDirectionMatrix
+		const FManagedArrayCollection& Rest = Proxy.GetRestCollection();
+		GeometryCollection::Facades::FMuscleActivationFacade MuscleActivationFacade(Rest);
+		if (MuscleActivationFacade.IsValid())
 		{
-			//Grab MuscleActivationElements, OriginInsertion, FiberDirectionMatrix
-			const FManagedArrayCollection& Rest = Proxy.GetRestCollection();
-			GeometryCollection::Facades::FMuscleActivationFacade MuscleActivationFacade(Rest);
-			if (MuscleActivationFacade.IsValid())
+			if (AllElements)
 			{
-				int32 VertexOffset = Proxy.GetSolverParticleRange()[0];
+				int32 VertexOffset = Proxy.GetSolverParticleRange().Start;
+				// Only supports Gauss Seidel for now because we are using AllElements
 				int32 ElementOffset = AllElements->Num(); //InitializeMuscleActivation has to go before adding tetrahedrons
-				MuscleActivationConstraints->AddMuscles(MuscleActivationFacade, VertexOffset, ElementOffset);
+				MuscleIndexOffset.Add(Proxy.GetOwner(), MuscleActivationConstraints->NumMuscles());
+				MuscleActivationConstraints->AddMuscles(Evolution->Particles(), MuscleActivationFacade, VertexOffset, ElementOffset);
 			}
 		}
 	}
@@ -1897,7 +2052,7 @@ namespace Chaos::Softs
 
 				if(FleshProxyA && FleshProxyB)
 				{
-					return FleshProxyA->GetSolverParticleRange()[0] < FleshProxyB->GetSolverParticleRange()[0];
+					return FleshProxyA->GetSolverParticleRange().Start < FleshProxyB->GetSolverParticleRange().Start;
 				}
 				return true;
 			});
@@ -1909,11 +2064,11 @@ namespace Chaos::Softs
 				{
 					if (Proxy->CanSimulate())
 					{
-						FIntVector2 Indices = Proxy->GetSolverParticleRange();
-						if (Indices[1] > 0)
+						Chaos::FRange Indices = Proxy->GetSolverParticleRange();
+						if (Indices.Count > 0)
 						{
-							Proxies.FindAndRemoveChecked(MObjects[Indices[0]]);
-							Evolution->Particles().RemoveAt(Indices[0], Indices[1]);
+							Proxies.FindAndRemoveChecked(MObjects[Indices.Start]);
+							Evolution->Particles().RemoveAt(Indices.Start, Indices.Count);
 						}
 					}
 				}
@@ -1932,10 +2087,10 @@ namespace Chaos::Softs
 						{
 							if (FFleshThreadingProxy* MovedProxy = Proxies[CurrentObject]->As<FFleshThreadingProxy>())
 							{
-								FIntVector2 Range = MovedProxy->GetSolverParticleRange();
-								MovedProxy->SetSolverParticleRange(Index, Range[1]);
-								int32 Offset = Evolution->AddParticleRange(Range[1]);
-								//ensure(Offset == Range[0]);
+								Chaos::FRange Range = MovedProxy->GetSolverParticleRange();
+								MovedProxy->SetSolverParticleRange(Range.Start, Range.Count);
+								int32 Offset = Evolution->AddParticleRange(Range.Count);
+								//ensure(Offset == Range.Start);
 							}
 						}
 					}
@@ -1949,7 +2104,7 @@ namespace Chaos::Softs
 				{
 					InitializeMuscleActivation(*Proxy);
 					InitializeTetrahedralOrTriangleConstraint(*Proxy);
-					InitializeGidBasedConstraints(*Proxy);
+					InitializeGridBasedConstraints(*Proxy);
 					InitializeGaussSeidelConstraints(*Proxy);
 				}
 			}
@@ -1989,13 +2144,13 @@ namespace Chaos::Softs
 		}
 
 
-		int32 NumIterations = FMath::Clamp<int32>(Property.NumSolverSubSteps, 0, INT_MAX);
-		if (bEnableSolver && NumIterations)
+		int32 NumSubsteps = FMath::Clamp<int32>(Property.NumSolverSubSteps, 0, INT_MAX);
+		if (bEnableSolver && NumSubsteps)
 		{
-			FSolverReal SubDeltaTime = DeltaTime / (FSolverReal)NumIterations;
+			FSolverReal SubDeltaTime = DeltaTime / (FSolverReal)NumSubsteps;
 			if (!FMath::IsNearlyZero(SubDeltaTime))
 			{
-				for (int i = 0; i < NumIterations; ++i)
+				for (int i = 0; i < NumSubsteps; ++i)
 				{
 					Iteration = i+1;
 					Update(SubDeltaTime);
@@ -2071,6 +2226,27 @@ namespace Chaos::Softs
 		if (BufferedInputPackages.Num())
 			return BufferedInputPackages.Pop();
 		return TUniquePtr<FDeformablePackage>(nullptr);
+	}
+
+	void FDeformableSolver::PushRestartPackage(int32 InFrame, FDeformableDataMap&& InPackage)
+	{
+		PERF_SCOPE(STAT_ChaosDeformableSolver_PushRestartPackage);
+		FScopeLock Lock(&PackageRestartMutex);
+		TRACE_CPUPROFILER_EVENT_SCOPE(ChaosDeformableSolver_PushRestartPackage);
+		BufferedRestartPackages.Push(TUniquePtr< FDeformablePackage >(new FDeformablePackage(InFrame, MoveTemp(InPackage))));
+		bPendingRestart = true;
+	}
+
+	TUniquePtr<FDeformablePackage> FDeformableSolver::PullRestartPackage()
+	{
+		PERF_SCOPE(STAT_ChaosDeformableSolver_PullRestartPackage);
+		FScopeLock Lock(&PackageRestartMutex);
+		TRACE_CPUPROFILER_EVENT_SCOPE(ChaosDeformableSolver_PullRestartPackage);
+		if (BufferedRestartPackages.Num())
+		{
+			return BufferedRestartPackages.Pop();
+		}
+		return {};
 	}
 
 	void FDeformableSolver::UpdateProxyInputPackages()
@@ -2176,8 +2352,8 @@ namespace Chaos::Softs
 
 		if (FFleshThreadingProxy* Proxy = InProxy.As<FFleshThreadingProxy>())
 		{
-			const FIntVector2& Range = Proxy->GetSolverParticleRange();
-			if (0 <= Range[0])
+			const Chaos::FRange& Range = Proxy->GetSolverParticleRange();
+			if (0 <= Range.Start)
 			{
 				// @todo(chaos) : reduce conversions
 				auto UEVertd = [](Chaos::FVec3 V) { return FVector3d(V.X, V.Y, V.Z); };
@@ -2185,7 +2361,7 @@ namespace Chaos::Softs
 
 				TManagedArray<FVector3f>& Position = Proxy->GetDynamicCollection().ModifyAttribute<FVector3f>("Vertex", FGeometryCollection::VerticesGroup);
 
-				if((Position.Num() + Range[0]) <= (int32)(Evolution->Particles().Size()))
+				if((Position.Num() + Range.Start) <= (int32)(Evolution->Particles().Size()))
 				{
 					// The final transform gets us from whatever the simulation space is,
 					// to component space.
@@ -2194,7 +2370,7 @@ namespace Chaos::Softs
 					{
 						for (int32 vdx = 0; vdx < Position.Num(); vdx++)
 						{
-							const Chaos::FVec3f& Pos = Evolution->Particles().GetX(vdx + Range[0]);
+							const Chaos::FVec3f& Pos = Evolution->Particles().GetX(vdx + Range.Start);
 							FVector PosD = UEVertd(Pos);
 							Position[vdx] = UEVertf(FinalXf.TransformPosition(PosD));
 						}
@@ -2203,7 +2379,7 @@ namespace Chaos::Softs
 					{
 						for (int32 vdx = 0; vdx < Position.Num(); vdx++)
 						{
-							Position[vdx] = UEVertf(UEVertd(Evolution->Particles().GetX(vdx + Range[0])));
+							Position[vdx] = UEVertf(UEVertd(Evolution->Particles().GetX(vdx + Range.Start)));
 						}
 					}
 				}
@@ -2237,8 +2413,9 @@ namespace Chaos::Softs
 								if (GeomType == ImplicitObjectType::Sphere)
 								{
 									const FSphere& SphereGeometry = Geometry->GetObjectChecked<FSphere>();
-									FVector Center = ToFVector(CollisionParticles.GetX(Index)) + SphereGeometry.GetCenter();
-									FReal Radius = SphereGeometry.GetRadius();
+									FVector Center = ToFVector(CollisionParticles.GetX(Index)) + FVector(SphereGeometry.GetCenterf());
+
+									FReal Radius = SphereGeometry.GetRadiusf();
 									Chaos::FDebugDrawQueue::GetInstance().DrawDebugSphere(Center, Radius, 12, FColor::Red, false, -1.0f, 0, 1.f);
 								}
 								else if (GeomType == ImplicitObjectType::Box)
@@ -2266,6 +2443,82 @@ namespace Chaos::Softs
 						}
 					}
 				});
+		}
+
+		// p.Chaos.Deformable.NumLogExtremeParticle 
+		if (Property.bUseGaussSeidelConstraints && GDeformableXPBDCorotatedParams.NumLogExtremeParticle > 0)
+		{
+			auto RestPosition = [this](int32 VertIdx, FVector3f& OutPosition)
+				{
+					if (const UObject* Owner = this->MObjects[VertIdx])
+					{
+						if (const FFleshThreadingProxy* Proxy = Proxies[Owner]->As<FFleshThreadingProxy>())
+						{
+							const FManagedArrayCollection& Rest = Proxy->GetRestCollection();
+							const Chaos::FRange& Range = Proxy->GetSolverParticleRange();
+							if (const TManagedArray<FVector3f>* Vertex = Rest.FindAttributeTyped<FVector3f>("Vertex", FGeometryCollection::VerticesGroup))
+							{
+								OutPosition = (*Vertex)[VertIdx - Range.Start];
+								return true;
+							}
+						}
+					}
+					return false;
+				};
+			TArray<float> DistRatio;
+			DistRatio.Init(0, AllIncidentElements->Num());
+			TArray<int32> DistIndices;
+			DistIndices.SetNum(AllIncidentElements->Num());
+			for (int32 VertIdx = 0; VertIdx < AllIncidentElements->Num(); ++VertIdx)
+			{
+				DistIndices[VertIdx] = VertIdx;
+				FVector3f VertPosition;
+				if (!RestPosition(VertIdx, VertPosition))
+				{
+					continue;
+				}
+
+				TSet<int32> Neighbors;
+				for (int32 IncidentIdx = 0; IncidentIdx < (*AllIncidentElements)[VertIdx].Num(); ++IncidentIdx)
+				{
+					for (int32 LocalTetIdx = 0; LocalTetIdx < 4; ++LocalTetIdx)
+					{
+						int32 Neighbor = (*AllElements)[(*AllIncidentElements)[VertIdx][IncidentIdx]][LocalTetIdx];
+						if (Neighbor != VertIdx)
+						{
+							Neighbors.Add(Neighbor);
+						}
+					}
+				}
+
+				float TotalDist = 0;
+				float TotalRest = 0;
+				for (int32 NeighborIdx : Neighbors)
+				{
+					FVector3f NeighborPosition;
+					if (!RestPosition(NeighborIdx, NeighborPosition))
+					{
+						continue;
+					}
+					//Particles().X is already updated after AdvanceDt
+					float Dist = (Evolution->Particles().GetX(VertIdx) - Evolution->Particles().GetX(NeighborIdx)).Size();
+					TotalDist += Dist;
+					float Rest = (VertPosition - NeighborPosition).Size();
+					TotalRest += Rest;
+				}
+				if (TotalRest > UE_SMALL_NUMBER)
+				{
+					DistRatio[VertIdx] = TotalDist / TotalRest;
+				}
+			}
+			DistIndices.Sort([&DistRatio](int32 A, int32 B)
+				{
+					return DistRatio[A] > DistRatio[B]; // Descending order
+				});
+			for (int32 i = 0; i < FMath::Min(GDeformableXPBDCorotatedParams.NumLogExtremeParticle, DistIndices.Num()); ++i)
+			{
+				UE_LOG(LogChaosDeformableSolver, Warning, TEXT("Particle index %d has average deformation ratio %f"), DistIndices[i], DistRatio[DistIndices[i]]);
+			}
 		}
 #endif
 	}

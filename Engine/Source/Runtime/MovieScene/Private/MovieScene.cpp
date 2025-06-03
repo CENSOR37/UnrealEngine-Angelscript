@@ -13,8 +13,10 @@
 #include "CommonFrameRates.h"
 #include "EventHandlers/ISequenceDataEventHandler.h"
 #include "Misc/FrameRate.h"
+#include "Decorations/IMovieSceneDecoration.h"
 #include "UObject/ObjectSaveContext.h"
 #include "UObject/UObjectHash.h"
+#include "MovieSceneClock.h"
 #include "UObject/FortniteMainBranchObjectVersion.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MovieScene)
@@ -129,6 +131,14 @@ void UMovieScene::PostLoad()
 	SortMarkedFrames();
 
 #if WITH_EDITORONLY_DATA
+
+	if (!CustomClockSourcePath_DEPRECATED.IsNull())
+	{
+		UMovieSceneExternalClock* ExternalClock = NewObject<UMovieSceneExternalClock>(this);
+		ExternalClock->CustomClockSourcePath = CustomClockSourcePath_DEPRECATED;
+		SetCustomClock(ExternalClock);
+	}
+
 	for (FMovieSceneMarkedFrame& MarkedFrame : MarkedFrames)
 	{
 		const FLinearColor DefaultDeprecatedColor(0.f, 1.f, 1.f, 0.4f);
@@ -251,6 +261,14 @@ void UMovieScene::Serialize( FArchive& Ar )
 			ObjectBindings.Sort();
 		}
 	}
+
+#if WITH_EDITORONLY_DATA
+	if (Ar.IsSaving())
+	{
+		MuteNodes_DEPRECATED.Empty();
+		SoloNodes_DEPRECATED.Empty();
+	}
+#endif
 }
 
 #if WITH_EDITOR
@@ -304,11 +322,20 @@ void UMovieScene::AddSpawnable(const FMovieSceneSpawnable& InNewSpawnable, const
 	InsertSorted(Spawnables, MoveTemp(NewSpawnable));
 
 	FMovieSceneBinding NewBinding = InNewBinding;
-	for (auto Track : NewBinding.GetTracks())
+	for (UMovieSceneTrack* Track : NewBinding.GetTracks())
 	{
-		Track->Rename(nullptr, this, REN_DontCreateRedirectors);
+		if (!Track->IsIn(this))
+		{
+			FName NewName = MakeUniqueObjectName(this, Track->GetClass(), *Track->GetName());
+			Track->Rename(*NewName.ToString(), this, REN_DontCreateRedirectors);
+		}
 	}
 	int32 NewBindingIndex = InsertSorted(ObjectBindings, MoveTemp(NewBinding));
+
+	for (UMovieSceneTrack* Track : ObjectBindings[NewBindingIndex].GetTracks())
+	{
+		Track->OnAddedToMovieScene(this);
+	}
 
 	EventHandlers.Trigger(&UE::MovieScene::ISequenceDataEventHandler::OnBindingAdded, ObjectBindings[NewBindingIndex]);
 }
@@ -384,12 +411,21 @@ void UMovieScene::AddPossessable(const FMovieScenePossessable& InNewPossessable,
 	InsertSorted(Possessables, MoveTemp(NewPossessable));
 
 	FMovieSceneBinding NewBinding = InNewBinding;
-	for (auto Track : NewBinding.GetTracks())
+	for (UMovieSceneTrack* Track : NewBinding.GetTracks())
 	{
-		Track->Rename(nullptr, this, REN_DontCreateRedirectors);
+		if (!Track->IsIn(this))
+		{
+			FName NewName = MakeUniqueObjectName(this, Track->GetClass(), *Track->GetName());
+			Track->Rename(*NewName.ToString(), this, REN_DontCreateRedirectors);
+		}
 	}
 	int32 NewBindingIndex = InsertSorted(ObjectBindings, MoveTemp(NewBinding));
 	check(ObjectBindings.IsValidIndex(NewBindingIndex));
+
+	for (UMovieSceneTrack* Track : ObjectBindings[NewBindingIndex].GetTracks())
+	{
+		Track->OnAddedToMovieScene(this);
+	}
 
 	EventHandlers.Trigger(&UE::MovieScene::ISequenceDataEventHandler::OnBindingAdded, ObjectBindings[NewBindingIndex]);
 }
@@ -521,6 +557,16 @@ FText UMovieScene::GetObjectDisplayName(const FGuid& ObjectId)
 	return FText::GetEmpty();
 }
 
+
+void UMovieScene::SetTickResolutionDirectly(FFrameRate InTickResolution)
+{
+	FFrameRate PreviousTickResolution = TickResolution;
+	TickResolution = InTickResolution;
+	if (CustomClock)
+	{
+		CustomClock->HandleTickResolutionChange(PreviousTickResolution, TickResolution);
+	}
+}
 
 void UMovieScene::AddNewBindingTag(const FName& NewTag)
 {
@@ -1146,6 +1192,8 @@ bool UMovieScene::RemoveTrack(UMovieSceneTrack& Track)
 	{
 		Modify();
 
+		Track.OnRemovedFromMovieScene();
+
 		const bool bRemoved = Tracks.RemoveSingle(&Track) != 0;
 		if (bRemoved)
 		{
@@ -1223,6 +1271,7 @@ UMovieSceneTrack* UMovieScene::AddTrack( TSubclassOf<UMovieSceneTrack> TrackClas
 	UMovieSceneTrack* CreatedType = NewObject<UMovieSceneTrack>(this, TrackClass, NAME_None, RF_Transactional);
 	Tracks.Add( CreatedType );
 
+	CreatedType->OnAddedToMovieScene(this);
 	EventHandlers.Trigger(&UE::MovieScene::ISequenceDataEventHandler::OnTrackAdded, CreatedType);
 
 	return CreatedType;
@@ -1244,6 +1293,7 @@ bool UMovieScene::AddGivenTrack(UMovieSceneTrack* InTrack)
 		Tracks.Add(InTrack);
 		InTrack->Rename(nullptr, this, REN_DontCreateRedirectors);
 
+		InTrack->OnAddedToMovieScene(this);
 		EventHandlers.Trigger(&UE::MovieScene::ISequenceDataEventHandler::OnTrackAdded, InTrack);
 
 		return true;
@@ -1280,6 +1330,7 @@ UMovieSceneTrack* UMovieScene::AddCameraCutTrack( TSubclassOf<UMovieSceneTrack> 
 		Modify();
 		CameraCutTrack = NewObject<UMovieSceneTrack>(this, TrackClass, NAME_None, RF_Transactional);
 
+		CameraCutTrack->OnAddedToMovieScene(this);
 		EventHandlers.Trigger(&UE::MovieScene::ISequenceDataEventHandler::OnTrackAdded, CameraCutTrack);
 	}
 
@@ -1322,6 +1373,7 @@ void UMovieScene::SetCameraCutTrack(UMovieSceneTrack* InTrack)
 		EventHandlers.Trigger(&UE::MovieScene::ISequenceDataEventHandler::OnTrackRemoved, OldCameraCutTrack);
 	}
 
+	CameraCutTrack->OnAddedToMovieScene(this);
 	EventHandlers.Trigger(&UE::MovieScene::ISequenceDataEventHandler::OnTrackAdded, CameraCutTrack);
 }
 
@@ -1517,6 +1569,24 @@ void UMovieScene::PreSave(FObjectPreSaveContext ObjectSaveContext)
 #endif
 }
 
+void UMovieScene::OnDecorationAdded(UObject* NewDecoration)
+{
+	if (IMovieSceneDecoration* DecorationInterface = Cast<IMovieSceneDecoration>(NewDecoration))
+	{
+		DecorationInterface->OnDecorationAdded(this);
+	}
+
+	EventHandlers.Trigger(&UE::MovieScene::ISequenceDataEventHandler::OnDecorationAdded, NewDecoration);
+}
+
+void UMovieScene::OnDecorationRemoved(UObject* Decoration)
+{
+	if (IMovieSceneDecoration* DecorationInterface = Cast<IMovieSceneDecoration>(Decoration))
+	{
+		DecorationInterface->OnDecorationRemoved();
+	}
+	EventHandlers.Trigger(&UE::MovieScene::ISequenceDataEventHandler::OnDecorationRemoved, Decoration);
+}
 
 /* UMovieScene implementation
  *****************************************************************************/
@@ -1529,6 +1599,10 @@ void UMovieScene::RemoveBinding(const FGuid& Guid)
 	int32 Index = IndexOfBinding(Guid);
 	if (Index != INDEX_NONE)
 	{
+		for (UMovieSceneTrack* Track : ObjectBindings[Index].GetTracks())
+		{
+			Track->OnRemovedFromMovieScene();
+		}
 		ObjectBindings.RemoveAt(Index);
 	}
 }
@@ -1581,9 +1655,13 @@ void UMovieScene::ReplaceBinding(const FGuid& BindingToReplaceGuid, const FMovie
 	{
 		*Binding = NewBinding;
 		// We also need to change the track's owners to be the MovieScene.
-		for (auto Track : Binding->GetTracks())
+		for (UMovieSceneTrack* Track : Binding->GetTracks())
 		{
-			Track->Rename(nullptr, this, REN_DontCreateRedirectors);
+			if (!Track->IsIn(this))
+			{
+				FName NewName = MakeUniqueObjectName(this, Track->GetClass(), *Track->GetName());
+				Track->Rename(*NewName.ToString(), this, REN_DontCreateRedirectors);
+			}
 		}
 
 		EventHandlers.Trigger(&UE::MovieScene::ISequenceDataEventHandler::OnBindingRemoved, BindingToReplaceGuid);
@@ -1697,9 +1775,47 @@ const FMovieSceneBinding* UMovieScene::FindBinding(const FGuid& ForGuid) const
 	return nullptr;
 }
 
+void UMovieScene::SetClockSource(EUpdateClockSource InNewClockSource)
+{
+	if (ClockSource != InNewClockSource)
+	{
+		ClockSource = InNewClockSource;
+		EventHandlers.Trigger(&UE::MovieScene::ISequenceDataEventHandler::OnClockChanged, InNewClockSource, CustomClock);
+	}
+}
+
+void UMovieScene::SetClockSource(UObject* InNewClockSource)
+{
+	UMovieSceneExternalClock* Clock = NewObject<UMovieSceneExternalClock>(this);
+	Clock->CustomClockSourcePath = InNewClockSource;
+
+	ClockSource = EUpdateClockSource::Custom;
+	CustomClock = Clock;
+}
+
+void UMovieScene::SetCustomClock(UMovieSceneClock* InNewClockSource)
+{
+	if (ClockSource == EUpdateClockSource::Custom && CustomClock == InNewClockSource)
+	{
+		return;
+	}
+
+	ClockSource = EUpdateClockSource::Custom;
+	if (!InNewClockSource->IsIn(this))
+	{
+		InNewClockSource = DuplicateObject<UMovieSceneClock>(InNewClockSource, this);
+	}
+	CustomClock = InNewClockSource;
+	EventHandlers.Trigger(&UE::MovieScene::ISequenceDataEventHandler::OnClockChanged, EUpdateClockSource::Custom, CustomClock);
+}
+
 TSharedPtr<FMovieSceneTimeController> UMovieScene::MakeCustomTimeController(UObject* PlaybackContext)
 {
-	return MakeShared<FMovieSceneTimeController_Custom>(CustomClockSourcePath, PlaybackContext);
+	if (CustomClock != nullptr && ClockSource == EUpdateClockSource::Custom)
+	{
+		return CustomClock->MakeTimeController(PlaybackContext);
+	}
+	return nullptr;
 }
 
 FMovieSceneTimecodeSource UMovieScene::GetEarliestTimecodeSource() const

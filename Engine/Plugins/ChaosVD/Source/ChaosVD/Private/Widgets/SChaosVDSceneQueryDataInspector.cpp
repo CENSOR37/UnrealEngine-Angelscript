@@ -3,13 +3,12 @@
 #include "Widgets/SChaosVDSceneQueryDataInspector.h"
 
 #include "ChaosVDModule.h"
-#include "ChaosVDParticleActor.h"
 #include "ChaosVDScene.h"
 #include "EditorModeManager.h"
 #include "EditorViewportClient.h"
 #include "IStructureDetailsView.h"
 #include "PropertyEditorModule.h"
-#include "SChaosVDMainTab.h"
+#include "Widgets/SChaosVDMainTab.h"
 #include "Actors/ChaosVDSolverInfoActor.h"
 #include "Components/ChaosVDSceneQueryDataComponent.h"
 #include "Modules/ModuleManager.h"
@@ -18,6 +17,7 @@
 #include "Widgets/SChaosVDNameListPicker.h"
 #include "Widgets/SChaosVDTimelineWidget.h"
 #include "Widgets/SChaosVDWarningMessageBox.h"
+#include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SScrollBox.h"
@@ -191,28 +191,8 @@ TSharedRef<SWidget> SChaosVDSceneQueryDataInspector::GenerateQueryDetailsPanelSe
 				SNew(SVerticalBox)
 				.Visibility_Raw(this, &SChaosVDSceneQueryDataInspector::GetSQVisitDetailsSectionVisibility)
 				+SVerticalBox::Slot()
-				.FillHeight(0.9f)
 				[
 					SceneQueryHitDataDetailsView->GetWidget().ToSharedRef()
-				]
-				+SVerticalBox::Slot()
-				.AutoHeight()
-				.Padding(0.0f,InnerDetailsPanelsVerticalPadding,0.0f,InnerDetailsPanelsVerticalPadding)
-				[
-					SNew(SUniformGridPanel)
-					.SlotPadding(FAppStyle::GetMargin("StandardDialog.SlotPadding"))
-					.MinDesiredSlotWidth(FAppStyle::GetFloat("StandardDialog.MinDesiredSlotWidth"))
-					.MinDesiredSlotHeight(FAppStyle::GetFloat("StandardDialog.MinDesiredSlotHeight"))
-					+SUniformGridPanel::Slot(0, 0)
-					[
-						SNew(SButton)
-						.HAlign(HAlign_Center)
-						.VAlign(VAlign_Center)
-						.ContentPadding(FAppStyle::GetMargin("StandardDialog.ContentPadding"))
-						.IsEnabled_Raw(this, &SChaosVDSceneQueryDataInspector::GetSelectParticleHitStateEnable)
-						.Text_Raw(this, &SChaosVDSceneQueryDataInspector::GetSelectParticleText)
-						.OnClicked(this, &SChaosVDSceneQueryDataInspector::SelectParticleForCurrentQueryData)
-					]
 				]
 			];
 }
@@ -227,22 +207,53 @@ TSharedRef<SWidget> SChaosVDSceneQueryDataInspector::GenerateVisitStepControls()
 				.Visibility_Raw(this, &SChaosVDSceneQueryDataInspector::GetQueryStepPlaybackControlsVisibility)
 				+SVerticalBox::Slot()
 				.AutoHeight()
-				.Padding(0.0f, 2.0f, 0.0f, 2.0f)
 				[
-					SNew(STextBlock)
-					.Justification(ETextJustify::Center)
-					.Text_Raw(this, &SChaosVDSceneQueryDataInspector::GetSQVisitsStepsText)
+					SNew(SBorder)
+					.BorderImage(FAppStyle::Get().GetBrush("DetailsView.CategoryTop"))
+					.BorderBackgroundColor(FLinearColor::White)
+					[
+						SNew(SBox)
+						.VAlign(VAlign_Center)
+						.MinDesiredHeight(26.0f)
+						[
+							SNew(STextBlock)
+							.Justification(ETextJustify::Center)
+							.Text_Raw(this, &SChaosVDSceneQueryDataInspector::GetSQVisitsStepsText)
+							.Font(FAppStyle::GetFontStyle("DetailsView.CategoryFontStyle"))
+							.TextStyle(FAppStyle::Get(), "DetailsView.CategoryTextStyle")
+						]
+					]
 				]
 				+SVerticalBox::Slot()
+				.Padding(0.0f, 6.0f, 0.0f, 2.0f)
+				.AutoHeight()
 				[
-					SAssignNew(QueryStepsTimelineWidget, SChaosVDTimelineWidget)
-					.ButtonVisibilityFlags(EChaosVDTimelineElementIDFlags::AllManualStepping)
-					.IsEnabled_Raw(this, &SChaosVDSceneQueryDataInspector::GetSQVisitStepsEnabled)
-					.OnFrameChanged_Raw(this, &SChaosVDSceneQueryDataInspector::HandleQueryStepSelectionUpdated)
-					.OnButtonClicked(this, &SChaosVDSceneQueryDataInspector::HandleSQVisitTimelineInput)
-					.MinFrames_Raw(this, &SChaosVDSceneQueryDataInspector::GetCurrentMinSQVisitIndex)
-					.MaxFrames_Raw(this, &SChaosVDSceneQueryDataInspector::GetCurrentMaxSQVisitIndex)
-					.CurrentFrame_Raw(this, &SChaosVDSceneQueryDataInspector::GetCurrentSQVisitIndex)
+					SNew(SHorizontalBox)
+					+SHorizontalBox::Slot()
+					.FillWidth(0.9)
+					[
+						SAssignNew(QueryStepsTimelineWidget, SChaosVDTimelineWidget)
+						.ButtonVisibilityFlags(EChaosVDTimelineElementIDFlags::AllManualStepping)
+						.IsEnabled_Raw(this, &SChaosVDSceneQueryDataInspector::GetSQVisitStepsEnabled)
+						.OnFrameChanged_Raw(this, &SChaosVDSceneQueryDataInspector::HandleQueryStepSelectionUpdated)
+						.OnButtonClicked(this, &SChaosVDSceneQueryDataInspector::HandleSQVisitTimelineInput)
+						.MinFrames_Raw(this, &SChaosVDSceneQueryDataInspector::GetCurrentMinSQVisitIndex)
+						.MaxFrames_Raw(this, &SChaosVDSceneQueryDataInspector::GetCurrentMaxSQVisitIndex)
+						.CurrentFrame_Raw(this, &SChaosVDSceneQueryDataInspector::GetCurrentSQVisitIndex)
+					]
+					+SHorizontalBox::Slot()
+					.AutoWidth()
+					[
+						SNew(SButton)
+						.OnClicked_Raw(this, &SChaosVDSceneQueryDataInspector::SelectParticleForCurrentQueryData)
+						.ToolTipText(LOCTEXT("SelectSQVisitToolTip","Selects the current visited particle and collision shape"))
+						[
+							SNew(SImage)
+							.Image(FAppStyle::GetBrush("GenericCommands.SelectAll"))
+							.DesiredSizeOverride(FVector2D(16.0f,16.0f))
+							.ColorAndOpacity(FSlateColor::UseForeground())
+						]
+					]
 				]
 			];
 }
@@ -251,41 +262,18 @@ TSharedRef<SWidget> SChaosVDSceneQueryDataInspector::GenerateQueryTagInfoRow()
 {
 	return SNew(SBorder)
 			.Padding(0.5f)
-			.BorderImage(FAppStyle::Get().GetBrush("DetailsView.CategoryMiddle"))
-			.BorderBackgroundColor(FAppStyle::Get().GetSlateColor("Colors.Panel"))
-			.Padding(0)
+			.BorderImage(FAppStyle::Get().GetBrush("DetailsView.CategoryTop"))
+			.BorderBackgroundColor(FLinearColor::White)
 			[
 				SNew(SBox)
+				.MinDesiredHeight(26.0f)
+				.VAlign(VAlign_Center)
 				.Padding(2.0f)
 				[
-					SNew(SSplitter)
-					.Style(FAppStyle::Get(), "DetailsView.Splitter")
-					.PhysicalSplitterHandleSize(1.5f)
-					.HitDetectionSplitterHandleSize(5.0f)
-					+SSplitter::Slot()
-					.Value(0.2)
-					[
-						SNew(SBox)
-						.VAlign(VAlign_Center)
-						.Padding(1.0)
-						.VAlign(VAlign_Center)
-						[
-							SNew(STextBlock)
-							.Text(LOCTEXT("SceneQueriesNameLabel", "Query Tag" ))
-							.Font(FAppStyle::GetFontStyle("PropertyWindow.NormalFont"))
-						]	
-					]
-					+SSplitter::Slot()
-					[
-						SNew(SBox)
-						.VAlign(VAlign_Center)
-						.Padding(1.0)
-						[
-							SNew(STextBlock)
-							.Text_Raw(this, &SChaosVDSceneQueryDataInspector::GetQueryBeingInspectedTag)
-							.Font(FAppStyle::GetFontStyle("PropertyWindow.NormalFont"))
-						]
-					]
+					SNew(STextBlock)
+					.Text_Raw(this, &SChaosVDSceneQueryDataInspector::GetQueryBeingInspectedTag)
+					.Font(FAppStyle::GetFontStyle("DetailsView.CategoryFontStyle"))
+					.TextStyle(FAppStyle::Get(), "DetailsView.CategoryTextStyle")
 				]
 			];
 }
@@ -313,6 +301,12 @@ void SChaosVDSceneQueryDataInspector::SetQueryDataToInspect(const TSharedPtr<FCh
 				const TSharedPtr<FStructOnScope> SQVisitDataDataView = MakeShared<FStructOnScope>(FChaosVDQueryVisitStep::StaticStruct(), reinterpret_cast<uint8*>(&QueryDataToInspect->SQVisitData[SelectionContext->SQVisitIndex]));
 				SceneQueryHitDataDetailsView->SetStructureData(SQVisitDataDataView);
 				QueryDataToInspect->CurrentVisitIndex = SelectionContext->SQVisitIndex;
+
+				FReply SelectionResponse = SelectParticleForCurrentQueryData();
+				if (!SelectionResponse.IsEventHandled())
+				{
+					UE_LOG(LogChaosVDEditor, Warning, TEXT("[%hs] Failed to auto select visited particle"), __func__);
+				}
 			}
 		}
 
@@ -397,6 +391,12 @@ void SChaosVDSceneQueryDataInspector::HandleQueryStepSelectionUpdated(int32 NewS
 	FScopedSQInspectorSilencedSelectionEvents IgnoreSelectionEventsScope(*this);
 	SelectionObject->SelectData(NewSelection);
 
+	FReply SelectionResponse = SelectParticleForCurrentQueryData();
+	if (!SelectionResponse.IsEventHandled())
+	{
+		UE_LOG(LogChaosVDEditor, Warning, TEXT("[%hs] Failed to auto select visited particle"), __func__);
+	}
+
 	if (const TSharedPtr<FEditorModeTools> EditorModeToolsPtr = EditorModeToolsWeakPtr.Pin())
 	{
 		// We need to request a re-draw to make sure the debug draw view and selection outline is updated
@@ -410,19 +410,13 @@ void SChaosVDSceneQueryDataInspector::HandleQueryStepSelectionUpdated(int32 NewS
 FText SChaosVDSceneQueryDataInspector::GetQueryBeingInspectedTag() const
 {
 	const TSharedPtr<FChaosVDQueryDataWrapper> QueryDataBeingInspected = CurrentSceneQueryBeingInspectedHandle->GetDataAsShared<FChaosVDQueryDataWrapper>();
-	return FText::AsCultureInvariant(QueryDataBeingInspected ? QueryDataBeingInspected->CollisionQueryParams.TraceTag.ToString() : TEXT("None"));
-}
-
-FText SChaosVDSceneQueryDataInspector::GetSelectParticleText() const
-{
-	return LOCTEXT("SelectVisitedParticleHit", "Select Visited Particle Shape");
+	const FText QueryTag = FText::AsCultureInvariant(QueryDataBeingInspected ? QueryDataBeingInspected->CollisionQueryParams.TraceTag.ToString() : TEXT("None"));
+	return FText::Format(FTextFormat(LOCTEXT("SceneQueriesNameLabel", "Query Tag | {0}")), QueryTag);
 }
 
 FText SChaosVDSceneQueryDataInspector::GetSQVisitsStepsText() const
 {
-	const TSharedPtr<FChaosVDQueryDataWrapper> QueryDataBeingInspected = CurrentSceneQueryBeingInspectedHandle->GetDataAsShared<FChaosVDQueryDataWrapper>();
-	const int32 AvailableSQVisitDataNum = QueryDataBeingInspected ? QueryDataBeingInspected->SQVisitData.Num() : 0;
-	return FText::Format(FTextFormat(LOCTEXT("SQVisitStepsPlaybackControlsTitle", "Recorded SQ Visits Available {0}")), AvailableSQVisitDataNum);
+	return LOCTEXT("SQVisitStepsPlaybackControlsTitle", "Visited Particle Shapes");
 }
 
 FReply SChaosVDSceneQueryDataInspector::SelectParticleForCurrentQueryData() const
@@ -440,19 +434,19 @@ FReply SChaosVDSceneQueryDataInspector::SelectParticleForCurrentQueryData() cons
 		return FReply::Handled();
 	}
 
-	if (AChaosVDParticleActor* ParticleActor = ScenePtr->GetParticleActor(QueryDataBeingInspected->WorldSolverID, QueryDataBeingInspected->SQVisitData[QueryDataBeingInspected->CurrentVisitIndex].ParticleIndex))
+	if (TSharedPtr<FChaosVDSceneParticle> ParticleActor = ScenePtr->GetParticleInstance(QueryDataBeingInspected->WorldSolverID, QueryDataBeingInspected->SQVisitData[QueryDataBeingInspected->CurrentVisitIndex].ParticleIndex))
 	{
 		const int32 ShapeInstanceIndexToSelect = QueryDataBeingInspected->SQVisitData[QueryDataBeingInspected->CurrentVisitIndex].ShapeIndex;
 
 		// TODO : This will not work properly when the visited shape was a Union within a union
 		// CVD currently doesn't support multi selection, so we can't easily select all mesh instances that represent a union within a union
 		// We need to revisit this when multi selection support is added. Jira for tracking UE-212733
-		const TConstArrayView<TSharedPtr<FChaosVDMeshDataInstanceHandle>> AvailableMeshInstances = ParticleActor->GetMeshInstances();
-		for (const TSharedPtr<FChaosVDMeshDataInstanceHandle>& MeshInstance : AvailableMeshInstances)
+		const TConstArrayView<TSharedRef<FChaosVDInstancedMeshData>> AvailableMeshInstances = ParticleActor->GetMeshInstances();
+		for (const TSharedRef<FChaosVDInstancedMeshData>& MeshInstance : AvailableMeshInstances)
 		{
 			if (MeshInstance->GetState().ImplicitObjectInfo.ShapeInstanceIndex == ShapeInstanceIndexToSelect)
 			{
-				Chaos::VisualDebugger::SelectParticleWithGeometryInstance(ScenePtr.ToSharedRef(), ParticleActor, MeshInstance);
+				Chaos::VisualDebugger::SelectParticleWithGeometryInstance(ScenePtr.ToSharedRef(), ParticleActor.Get(), MeshInstance);
 				break;
 			}
 		}
@@ -564,12 +558,12 @@ void SChaosVDSceneQueryDataInspector::HandleSubQueryNameSelected(TSharedPtr<FNam
 
 void SChaosVDSceneQueryDataInspector::ClearInspector()
 {
-	if (SceneQueryDataDetailsView)
+	if (SceneQueryDataDetailsView && SceneQueryDataDetailsView->GetStructureProvider())
 	{
 		SceneQueryDataDetailsView->SetStructureData(nullptr);
 	}
 
-	if (SceneQueryHitDataDetailsView)
+	if (SceneQueryHitDataDetailsView && SceneQueryHitDataDetailsView->GetStructureProvider())
 	{
 		SceneQueryHitDataDetailsView->SetStructureData(nullptr);
 	}

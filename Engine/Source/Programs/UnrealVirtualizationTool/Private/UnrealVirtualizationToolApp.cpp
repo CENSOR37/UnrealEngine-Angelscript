@@ -107,81 +107,6 @@ void CreateChildProcessFilePath(const FGuid& Id, FStringView Extension, FStringB
 	CreateChildProcessFilePath(WriteToString<40>(Id), Extension, OutPath);
 }
 
-
-/**
- * This class can be used to prevent log messages from other systems being logged with the Display verbosity.
- * In practical terms this means as long as the class is alive, only LogVirtualizationTool messages will
- * be logged to the display meaning the user will have less information to deal with.
- */
-class FOverrideOutputDevice final : public FFeedbackContextAnsi
-{
-public:
-	FOverrideOutputDevice()
-	{
-		OriginalLog = GWarn;
-		GWarn = this;
-	}
-
-	virtual ~FOverrideOutputDevice()
-	{
-		GWarn = OriginalLog;
-	}
-
-	virtual void Serialize(const TCHAR* V, ELogVerbosity::Type Verbosity, const FName& Category) override
-	{
-		Serialize(V, Verbosity, Category, -1.0);
-	}
-
-	virtual void Serialize(const TCHAR* V, ELogVerbosity::Type Verbosity, const FName& Category, double Time) override
-	{
-#if !NO_LOGGING
-		if (ShouldFilterMessage(Verbosity, Category))
-		{
-			Verbosity = ELogVerbosity::Log;
-		}
-#endif // !NO_LOGGING
-
-		FFeedbackContextAnsi::Serialize(V, Verbosity, Category, Time);
-	}
-
-	virtual void SerializeRecord(const UE::FLogRecord& Record) override
-	{
-#if !NO_LOGGING
-		if (ShouldFilterMessage(Record.GetVerbosity(), Record.GetCategory()))
-		{
-			UE::FLogRecord LocalRecord = Record;
-			LocalRecord.SetVerbosity(ELogVerbosity::Log);
-			return FFeedbackContextAnsi::SerializeRecord(LocalRecord);
-		}
-#endif // !NO_LOGGING
-
-		FFeedbackContextAnsi::SerializeRecord(Record);
-	}
-
-private:
-
-	bool ShouldFilterMessage(ELogVerbosity::Type Verbosity, const FName& Category)
-	{
-#if !NO_LOGGING
-		// We only want 'LogVirtualizationTool' messages in display
-		if (Verbosity == ELogVerbosity::Display && Category != LogVirtualizationTool.GetCategoryName())
-		{
-			return true;
-		}
-
-		// Suppress errors from our reporting systems
-		if (Verbosity == ELogVerbosity::Error && Category == LogOutputDevice.GetCategoryName())
-		{
-			return true;
-		}
-#endif //  !NO_LOGGING
-
-		return false;
-	}
-
-	FFeedbackContext* OriginalLog;
-};
-
 } // namespace
 
 namespace UE::Virtualization
@@ -230,7 +155,7 @@ EInitResult FUnrealVirtualizationToolApp::Initialize()
 	{
 		TArray<FString> Packages = CurrentCommand->GetPackages();
 
-		UE_LOG(LogVirtualizationTool, Display, TEXT("\tFound '%d' package file(s)"), Packages.Num());
+		UE_LOG(LogVirtualizationTool, Display, TEXT("\tFound %d package file(s)"), Packages.Num());
 
 		if (!TrySortFilesByProject(Packages))
 		{
@@ -447,13 +372,7 @@ EInitResult FUnrealVirtualizationToolApp::TryParseGlobalOptions(const TCHAR* Cmd
 
 	if (FParse::Param(CmdLine, TEXT("MinimalLogging")))
 	{
-		OutputDeviceOverride = MakeUnique<FOverrideOutputDevice>();
-
-		AddGlobalOption(TEXT("-MinimalLogging"));	
-	}
-	else
-	{
-		OutputDeviceOverride.Reset();
+		AddGlobalOption(TEXT("-MinimalLogging"));
 	}
 
 	// Now add commandline switches used in UnrealVirtualizationToolMain (probably should be doing this setup work there)
@@ -515,7 +434,7 @@ bool FUnrealVirtualizationToolApp::TrySortFilesByProject(const TArray<FString>& 
 		FString ProjectFilePath;
 		FString PluginFilePath;
 
-		if (TryFindProject(PackagePath, ProjectFilePath, PluginFilePath))
+		if (Utils::TryFindProject(PackagePath, TEXT(".uproject"), ProjectFilePath, PluginFilePath))
 		{
 			FProject& Project = FindOrAddProject(MoveTemp(ProjectFilePath));
 			if (PluginFilePath.IsEmpty())
@@ -529,81 +448,21 @@ bool FUnrealVirtualizationToolApp::TrySortFilesByProject(const TArray<FString>& 
 		}
 	}
 
-	UE_LOG(LogVirtualizationTool, Display, TEXT("\tThe package files are associated with '%d' projects(s)"), Projects.Num());
+	UE_LOG(LogVirtualizationTool, Display, TEXT("\tFound the following project(s):"));
+
+	int32 TotalPackagesAssigned = 0;
+	for (const FProject& Project : Projects)
+	{
+		TotalPackagesAssigned += Project.GetNumPackages();
+		UE_LOGFMT(LogVirtualizationTool, Display, "\t\t{ProjectName}: {NumPackages} package(s)", Project.GetProjectName(), Project.GetNumPackages());
+	}
+
+	if (TotalPackagesAssigned != Packages.Num())
+	{
+		UE_LOG(LogVirtualizationTool, Display, TEXT("\tCould not find a project for %d package(s) which will be ignored"), Packages.Num() - TotalPackagesAssigned);
+	}
 
 	return true;
-}
-
-bool FUnrealVirtualizationToolApp::TryFindProject(const FString& PackagePath, FString& ProjectFilePath, FString& PluginFilePath) const
-{
-	TRACE_CPUPROFILER_EVENT_SCOPE(TryFindProject);
-
-	// TODO: This could be heavily optimized by caching known project files
-
-	int32 ContentIndex = PackagePath.Find(TEXT("/content/"), ESearchCase::IgnoreCase, ESearchDir::FromEnd);
-
-	// Early out if there is not a single content directory in the path
-	if (ContentIndex == INDEX_NONE)
-	{
-		UE_LOG(LogVirtualizationTool, Warning, TEXT("'%s' is not under a content directory"), *PackagePath);
-		return false;
-	}
-
-	while (ContentIndex != INDEX_NONE)
-	{
-		// Assume that the project directory is the parent of the /content/ directory
-		FString ProjectDirectory = PackagePath.Left(ContentIndex);
-		FString PluginDirectory;
-		
-		TArray<FString> ProjectFile;
-		TArray<FString> PluginFile;
-
-		IFileManager::Get().FindFiles(ProjectFile, *ProjectDirectory, TEXT(".uproject"));
-
-		if (ProjectFile.IsEmpty())
-		{
-			// If there was no project file, the package could be in a plugin, so lets check for that
-			PluginDirectory = ProjectDirectory;
-			IFileManager::Get().FindFiles(PluginFile, *PluginDirectory, TEXT(".uplugin"));
-
-			if (PluginFile.Num() == 1)
-			{
-				PluginFilePath = PluginDirectory / PluginFile[0];
-
-				// We have a valid plugin file, so we should be able to find a /plugins/ directory which will be just below the project directory
-				const int32 PluginIndex = PluginDirectory.Find(TEXT("/plugins/"), ESearchCase::IgnoreCase, ESearchDir::FromEnd);
-				if (PluginIndex != INDEX_NONE)
-				{
-					// We found the plugin root directory so the one above it should be the project directory
-					ProjectDirectory = PluginDirectory.Left(PluginIndex);
-					IFileManager::Get().FindFiles(ProjectFile, *ProjectDirectory, TEXT(".uproject"));
-				}
-			}
-			else if (PluginFile.Num() > 1)
-			{
-				UE_LOG(LogVirtualizationTool, Warning, TEXT("Found multiple .uplugin files for '%s' at '%s'"), *PackagePath, *PluginDirectory);
-				return false;
-			}
-		}
-
-		if (ProjectFile.Num() == 1)
-		{
-			ProjectFilePath = ProjectDirectory / ProjectFile[0];
-			return true;
-		}
-		else if (!ProjectFile.IsEmpty())
-		{
-			UE_LOG(LogVirtualizationTool, Warning, TEXT("Found multiple .uproject files for '%s' at '%s'"), *PackagePath, *ProjectDirectory);
-			return false;
-		}
-		
-		// Could be more than one content directory in the path so lets keep looking
-		ContentIndex = PackagePath.Find(TEXT("/content/"), ESearchCase::IgnoreCase, ESearchDir::FromEnd, ContentIndex);
-	}
-	
-	// We found one or more content directories but none of them contained a project file
-	UE_LOG(LogVirtualizationTool, Warning, TEXT("Failed to find project file for '%s'"), *PackagePath);
-	return false;
 }
 
 FProject& FUnrealVirtualizationToolApp::FindOrAddProject(FString&& ProjectFilePath)

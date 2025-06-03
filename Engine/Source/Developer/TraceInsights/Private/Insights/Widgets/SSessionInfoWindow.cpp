@@ -569,13 +569,16 @@ FText SSessionInfoWindow::GetStatusText() const
 	InsightsManager->UpdateSessionDuration();
 
 	FNumberFormattingOptions FormattingOptions;
+	FormattingOptions.MinimumFractionalDigits = 1;
 	FormattingOptions.MaximumFractionalDigits = 1;
 
 	const int32 NumDigits = InsightsManager->IsAnalysisComplete() ? 2 : 0;
 
 	using namespace UE::Insights;
 	FText Status = FText::Format(LOCTEXT("StatusFmt", "{0}\nSession Duration: {1}\nAnalyzed in {2} at {3}X speed."),
-		InsightsManager->IsAnalysisComplete() ? FText::FromString(FString(TEXT("ANALYSIS COMPLETED."))) : FText::FromString(FString(TEXT("ANALYZING..."))),
+		InsightsManager->IsAnalysisComplete() ?
+			LOCTEXT("Status_AnalysisCompleted", "ANALYSIS COMPLETED.") :
+			LOCTEXT("Status_Analyzing", "ANALYZING..."),
 		FText::FromString(FormatTimeAuto(InsightsManager->GetSessionDuration(), NumDigits)),
 		FText::FromString(FormatTimeAuto(InsightsManager->GetAnalysisDuration(), NumDigits)),
 		FText::AsNumber(InsightsManager->GetAnalysisSpeedFactor(), &FormattingOptions));

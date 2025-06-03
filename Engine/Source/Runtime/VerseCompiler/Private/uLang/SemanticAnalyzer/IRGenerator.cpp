@@ -16,7 +16,6 @@
 #include "uLang/Common/Containers/SharedPointer.h"
 #include "uLang/Common/Containers/UniquePointer.h"
 #include "uLang/Diagnostics/Glitch.h"
-#include "uLang/SemanticAnalyzer/IRGenerator.h"
 #include "uLang/Semantics/Expression.h"
 #include "uLang/Semantics/ScopedAccessLevelType.h"
 #include "uLang/Semantics/SemanticClass.h"
@@ -174,10 +173,18 @@ public:
     
     TSRef<CAstProject> Gen(const CAstProject& AstNode)
     {
+        bool bCreateBuiltInPackage = _TargetVM == SBuildParams::EWhichVM::VerseVM;
+
         TGuardValue<const Vst::Node*> MappedVstNodeGuard(_MappedVstNode, AstNode.GetMappedVstNode());
         TSRef<CAstProject> IrNode = NewIrNode<CAstProject>(AstNode._Name);
-        IrNode->ReserveCompilationUnits(AstNode.OrderedCompilationUnits().Num());
+        IrNode->ReserveCompilationUnits(int32_t(bCreateBuiltInPackage) + AstNode.OrderedCompilationUnits().Num());
 
+        if (bCreateBuiltInPackage)
+        {
+            TSRef<CAstCompilationUnit> CompilationUnit = NewIrNode<CAstCompilationUnit>();
+            CompilationUnit->AppendPackage(GenPackage(*_Program._BuiltInPackage, CompilationUnit));
+            IrNode->AppendCompilationUnit(Move(CompilationUnit));
+        }
         for (TSRef<CAstCompilationUnit> CompilationUnit : AstNode.OrderedCompilationUnits())
         {
             IrNode->AppendCompilationUnit(GenCompilationUnit(*CompilationUnit));
@@ -248,6 +255,7 @@ private:
         {
             ULANG_ASSERTF(IrPart->GetAstPackage() == &AstNode, "All parent module parts of a module part must belong to the same package.");
             IrPart->SetIrPackage(IrNode.Get());
+            IrPart->GetModule()->SetIrPackage(IrNode.Get()); // Only needed for the first one
         }
 
         for (const CAstPackage* Dependency : AstNode._Dependencies)
@@ -257,6 +265,7 @@ private:
             IrNode->_Dependencies.Add(IrDependency);
         }
 
+        TGuardValue<CScope*> ScopeGuard(_Scope, IrNode->_RootModule);
         InitIrMemberDefinitions(*IrNode, AstNode);
         return IrNode;
     }
@@ -746,7 +755,7 @@ private:
 
         const CTypeBase* SourceType = Value->GetResultType(*_SemanticProgram);
         ULANG_ENSUREF(SourceType != nullptr,
-            "FORT-592189 - Null encountered in type coersion - Value: (0x%X) \"%s\" Result: \"%s\"",
+            "FORT-592189 - Null encountered in type coercion - Value: (0x%X) \"%s\" Result: \"%s\"",
             Value->GetNodeType(),
             Value->GetErrorDesc().AsCString(),
             ResultType->AsCode().AsCString());
@@ -757,7 +766,7 @@ private:
             AppendGlitch(
                 *Value,
                 EDiagnostic::ErrSemantic_Internal,
-                CUTF8String("Internal Error: null encountered in type coersion"));
+                CUTF8String("Internal Error: null encountered in type coercion"));
 
             return nullptr;
             // END HACK
@@ -846,6 +855,22 @@ private:
                 TSRef<CExpressionBase> CoercedValue = NewIrNode<CExprMakeNamed>(ResultNamedType.GetName());
                 CoercedValue->IrSetResultType(ResultType);
                 return Move(CoercedValue);
+            }
+            else if (ResultNormalType.IsA<CRationalType>() && SourceNormalType.IsA<CIntType>())
+            {
+                TSRef<CExprInvocation> MakeRationalFromInt = NewIrNode<CExprInvocation>(Move(Value));
+
+                const CFunction* MakeRationalFromIntFunction = _Program._MakeRationalFromInt;
+                const CFunctionType* MakeRationalFromIntFunctionType = SemanticTypeUtils::Instantiate(MakeRationalFromIntFunction->_Signature.GetFunctionType());
+                MakeRationalFromInt->SetCallee(TSRef<CExprIdentifierFunction>::New(*MakeRationalFromIntFunction, MakeRationalFromIntFunctionType));
+
+                bool bConstrained = SemanticTypeUtils::Constrain(SourceType, &MakeRationalFromIntFunctionType->GetParamsType());
+                ULANG_ASSERTF(
+                    bConstrained,
+                    "`DivArgumentType` must be a subtype of `DivFunctionType->GetParamsType()`");
+                MakeRationalFromInt->SetResolvedCalleeType(MakeRationalFromIntFunctionType);
+                MakeRationalFromInt->SetResultType(&MakeRationalFromIntFunctionType->GetReturnType());
+                return Move(MakeRationalFromInt);
             }
             else if (ResultNormalType.GetKind() == SourceNormalType.GetKind())
             {
@@ -1110,7 +1135,7 @@ private:
     {
         const CFunctionType* Type = Function._Signature.GetFunctionType();
         TSRef<CFunction> CoercedFunction = Scope.CreateFunction(MakeGeneratedName(CoercedFunctionName));
-        CoercedFunction->MarkCoercion();
+        CoercedFunction->MarkCoercion(Function);
         CSymbol ArgumentName = _Program.GetSymbols()->AddChecked("Argument", true);
         TSRef<CDataDefinition> ArgumentDefinition = CoercedFunction->CreateDataDefinition(ArgumentName);
         SSignature CoercedSignature(CoercedType, {ArgumentDefinition.Get()});
@@ -1229,6 +1254,10 @@ private:
             return true;
         }
         else if (ResultType.IsA<CTupleType>() && SourceType.GetKind() != Cases<ETypeKind::Unknown, ETypeKind::Tuple>)
+        {
+            return true;
+        }
+        else if (ResultType.IsA<CRationalType>() && SourceType.IsA<CIntType>())
         {
             return true;
         }
@@ -1426,7 +1455,7 @@ private:
     TSRef<CExprType>GenType(CExprType& AstNode)
     {
         TSRef<CExpressionBase> AbstractValue = AstNode._AbstractValue;
-        // We don't want to gen the abstract value because it could be in an incosistent state for `type{ _X:int where ... }` and it's not needed for lowering to BP bytecode.
+        // We don't want to gen the abstract value because it could be in an inconsistent state for `type{ _X:int where ... }` and it's not needed for lowering to BP bytecode.
         TSRef<CExprType> IrNode = NewIrNode<CExprType>(Move(AbstractValue), *AstNode.GetTypeType());
         return IrNode;
     }
@@ -1644,7 +1673,7 @@ private:
             {
                 TSRef<CExprInvocation> IrNode = NewIrNode<CExprInvocation>(
                     AstNode._CallsiteBracketStyle,
-                    Move(IrCallee),
+                    IrCallee, // Don't move IrCallee since if the ResultType coercion fails, we'll use it below.
                     Move(CoercedIrArgument.AsRef()));
                 IrNode->SetResolvedCalleeType(AstNode.GetResolvedCalleeType());
                 IrNode->SetResultType(&PrototypeCalleeType->GetReturnType());
@@ -1906,6 +1935,7 @@ private:
     {
         TSRef<CExprSubtype> IrNode = NewIrNode<CExprSubtype>(GenNode(*AstNode.GetInnerTypeAst()));
         IrNode->_TypeType = AstNode._TypeType;
+        IrNode->_bRequiresCastable = AstNode._bRequiresCastable;
         return IrNode;
     }
 
@@ -2085,6 +2115,9 @@ private:
         TGuardValue<CScope*> ScopeGuard(_Scope, AstNode._AssociatedScope.Get());
         ULANG_ASSERT(_Scope);
 
+        CAstPackage* ScopePackage = _Scope->GetPackage();
+        ULANG_ASSERT(ScopePackage);
+				
         TSRef<CExprCodeBlock> IrNode = NewIrNode<CExprCodeBlock>(2);
         TSRef<CExprCodeBlock> CurrentBlock = IrNode;
         bool bOutermost = true;
@@ -2102,7 +2135,7 @@ private:
                 For->_bGenerateResult = bGenerateResult;
                 if (bOutermost)
                 {
-                    For->_bCanFail = AstNode.CanFail();
+                  For->_bCanFail = AstNode.CanFail(ScopePackage);
                 }
                 bOutermost = false;
                 bGenerateResult = false;
@@ -2251,8 +2284,8 @@ private:
             for (TSRef<CExpressionBase> Member : AstNode._Members)
             {
                 TSPtr<CExprEnumLiteral> EnumValue = Member.As<CExprEnumLiteral>();
-                if (EnumValue->_Enumerator->_Value < std::numeric_limits<uint8_t>::min() 
-                    || EnumValue->_Enumerator->_Value > std::numeric_limits<uint8_t>::max())
+                if (EnumValue->_Enumerator->_IntValue < std::numeric_limits<uint8_t>::min() 
+                    || EnumValue->_Enumerator->_IntValue > std::numeric_limits<uint8_t>::max())
                 {
                     AppendGlitch(*EnumValue,
                         EDiagnostic::ErrSemantic_Unsupported,
@@ -2272,6 +2305,18 @@ private:
         return IrNode;
     }
 
+    uLang::CScope* GetModuleScopeForBindings(uLang::CScope* Scope)
+    {
+        for (; Scope; Scope = Scope->GetParentScope())
+        {
+            if (Scope->GetKind() == uLang::Cases<uLang::CScope::EKind::Module, uLang::CScope::EKind::ModulePart>)
+            {
+                return Scope;
+            }
+        }
+        return nullptr;
+    }
+
     TSRef<CExprInterfaceDefinition> GenInterfaceDefinition(CExprInterfaceDefinition& AstNode)
     {
         ULANG_ASSERTF(AstNode._Interface.GetAstNode() == &AstNode, "Not this node!");
@@ -2284,6 +2329,45 @@ private:
         TArray<TSRef<CExpressionBase>> Members = GenNodes(AstNode.Members());
         IrNode->SetMembers(Move(Members));
         AstNode._Interface.SetIrNode(IrNode);
+   
+        CInterface& SemanticInterface = AstNode._Interface;
+
+        // If data member has value then add a new definition to enclosing definition, this is true even if this is an external unit. 
+        // i := interface { V:t = e }
+        // =>
+        // V_def:t = e
+        // i := interface { V:t = V_def }
+        // This transformation is only okay for effect-free e, but we already has that restriction due to the use of CDO.
+        uLang::CScope* EnclosingScope = GetModuleScopeForBindings(&SemanticInterface._EnclosingScope);
+        for (uLang::CDataDefinition* DataMember : SemanticInterface.GetDefinitionsOfKind<uLang::CDataDefinition>())
+        {
+            // No override of data members in interfaces, due to semantics
+            if (DataMember->GetOverriddenDefinition() != nullptr)
+            {
+                continue;
+            }
+
+            // don't generate a property for data members that have getters/setters
+            if (DataMember->_OptionalAccessors)
+            {
+                continue;
+            }
+
+            // Create definition for init value of property, if any
+            if (DataMember->HasInitializer())
+            {
+                ULANG_ASSERT(EnclosingScope);
+                uLang::CSymbol NewName = _SemanticProgram->GetSymbols()->AddChecked(uLang::CUTF8String("%s_def", GetQualifiedNameString(*DataMember).AsCString()), true);
+                uLang::TSRef<uLang::CDataDefinition> DefaultDataDefinition = EnclosingScope->CreateDataDefinition(NewName, DataMember->GetType());
+                DefaultDataDefinition->SetHasInitializer();
+                uLang::CExprDefinition* DataIrNode = DataMember->GetIrNode();
+                DefaultDataDefinition->SetIrNode(DataIrNode);
+                // Create a default value for the data member in the interface
+                uLang::TSRef<uLang::CExprIdentifierData> DefaultValue = uLang::TSRef<uLang::CExprIdentifierData>::New(*_SemanticProgram, *DefaultDataDefinition);
+                DataMember->DefaultValue = DefaultValue;
+            }
+        }
+
         return IrNode;
     }
 
@@ -2490,6 +2574,12 @@ private:
         TSRef<CExprProfileBlock> IrNode = NewIrNode<CExprProfileBlock>();
         IrNode->SetExpr(GenNode(AstNode.Expr()));
         IrNode->_UserTag = GenNode(AstNode._UserTag.Get());
+
+#if WITH_VERSE_BPVM
+        // Cache some tracking structure types for the profiling system
+        IrNode->_ProfileLocusType = GetProgram()->GetProfileLocusType();
+        IrNode->_ProfileDataType = GetProgram()->GetProfileDataType();
+#endif
 
         return IrNode;
     }

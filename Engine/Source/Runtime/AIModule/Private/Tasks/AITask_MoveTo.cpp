@@ -56,6 +56,7 @@ UAITask_MoveTo* UAITask_MoveTo::AIMoveTo(AAIController* Controller, FVector InGo
 		if (Controller)
 		{
 			MoveReq.SetNavigationFilter(Controller->GetDefaultNavigationFilterClass());
+			MoveReq.SetCanStrafe(Controller->bAllowStrafe);
 		}
 
 		MyTask->SetUp(Controller, MoveReq);
@@ -103,6 +104,11 @@ void UAITask_MoveTo::FinishMoveTask(EPathFollowingResult::Type InResult)
 	else
 	{
 		OnMoveFinished.Broadcast(InResult, OwnerController);
+	}
+
+	if (OnMoveTaskFinished.IsBound())
+	{
+		OnMoveTaskFinished.Broadcast(InResult, OwnerController);
 	}
 }
 

@@ -8,6 +8,7 @@
 #include "Framework/Application/SlateApplication.h"
 #include "ObjectEditorUtils.h"
 #include "PhysicsAssetEditor.h"
+#include "PhysicsAssetEditorSelection.h"
 #include "PhysicsAssetEditorSharedData.h"
 #include "PhysicsAssetEditorSkeletalMeshComponent.h"
 #include "PhysicsEngine/BodySetup.h"
@@ -19,6 +20,35 @@
 
 #define LOCTEXT_NAMESPACE "PhysicsAssetBodyDetailsCustomization"
 
+// File Scope Utility Functions //
+
+void OnPhysicsTypePropertyChanged(TSharedPtr<IPropertyHandle> PropertyHandle, FPhysicsAssetEditorSharedData* const SharedData)
+{
+	if (SharedData)
+	{
+		SharedData->BroadcastHierarchyChanged(); // Refresh Skeleton Tree
+	}
+}
+
+void OnGeometryPropertyPreChange(TSharedPtr<IPropertyHandle> PropertyHandle, FPhysicsAssetEditorSharedData* const SharedData)
+{
+	if (SharedData)
+	{
+ 		SharedData->RecordSelectedCoM();
+	}
+}
+
+void OnGeometryPropertyChanged(TSharedPtr<IPropertyHandle> PropertyHandle, FPhysicsAssetEditorSharedData* const SharedData)
+{
+	if (SharedData)
+	{
+		SharedData->PostManipulationUpdateCoM();
+		SharedData->RefreshPhysicsAssetChange(SharedData->PhysicsAsset, false);
+	}
+}
+
+// class FPhysicsAssetEditorBodySetupDetailsCustomization //
+
 TSharedRef<IDetailCustomization> FPhysicsAssetEditorBodySetupDetailsCustomization::MakeInstance()
 {
 	return MakeShared<FPhysicsAssetEditorBodySetupDetailsCustomization>();
@@ -26,14 +56,12 @@ TSharedRef<IDetailCustomization> FPhysicsAssetEditorBodySetupDetailsCustomizatio
 
 FPhysicsAssetEditorBodySetupDetailsCustomization::FPhysicsAssetEditorBodySetupDetailsCustomization()
 : SharedData(nullptr)
-, BodyIndex(INDEX_NONE)
 {}
 
 void FPhysicsAssetEditorBodySetupDetailsCustomization::CustomizeDetails(IDetailLayoutBuilder& DetailLayout)
 {
 	const UPhysicsAsset* PhysicsAsset = nullptr;
-	BodyIndex = INDEX_NONE;
-
+	
 	// Find the physics asset that owns the BodySetup that is to be customized.
 	{
 		TArray< TWeakObjectPtr<UObject> > ObjectsToBeCustomized;
@@ -46,12 +74,7 @@ void FPhysicsAssetEditorBodySetupDetailsCustomization::CustomizeDetails(IDetailL
 				if (USkeletalBodySetup* const SkeletalBodySetup = Cast<USkeletalBodySetup>(ObjectPtr.Get()))
 				{
 					PhysicsAsset = Cast<UPhysicsAsset>(SkeletalBodySetup->GetOuter());
-
-					if (PhysicsAsset)
-					{
-						BodyIndex = PhysicsAsset->FindBodyIndex(SkeletalBodySetup->BoneName);
-						break;
-					}
+					break;
 				}
 			}
 		}
@@ -66,8 +89,23 @@ void FPhysicsAssetEditorBodySetupDetailsCustomization::CustomizeDetails(IDetailL
 			break;
 		}
 	}
-	
+
 	FBodySetupDetails::CustomizeDetails(DetailLayout);
+
+	{
+		FPhysicsAssetEditorSharedData* const PhysicsAssetSharedData = SharedData;
+
+		if (TSharedPtr<IPropertyHandle> PropertyHandle = DetailLayout.GetProperty(GET_MEMBER_NAME_CHECKED(UBodySetup, PhysicsType), UBodySetupCore::StaticClass()))
+		{
+			PropertyHandle->SetOnPropertyValueChanged(FSimpleDelegate::CreateLambda([PropertyHandle, PhysicsAssetSharedData]() { OnPhysicsTypePropertyChanged(PropertyHandle, PhysicsAssetSharedData); }));
+		}
+
+		if (TSharedPtr<IPropertyHandle> PropertyHandle = DetailLayout.GetProperty(GET_MEMBER_NAME_CHECKED(UBodySetup, AggGeom)))
+		{
+			PropertyHandle->SetOnChildPropertyValuePreChange(FSimpleDelegate::CreateLambda([PropertyHandle, PhysicsAssetSharedData]() { OnGeometryPropertyPreChange(PropertyHandle, PhysicsAssetSharedData); }));
+			PropertyHandle->SetOnChildPropertyValueChanged(FSimpleDelegate::CreateLambda([PropertyHandle, PhysicsAssetSharedData]() { OnGeometryPropertyChanged(PropertyHandle, PhysicsAssetSharedData); }));
+		}
+	}
 }
 
 void FPhysicsAssetEditorBodySetupDetailsCustomization::CustomizeCoMNudge(IDetailLayoutBuilder& DetailBuilder, TSharedRef<IPropertyHandle> BodyInstanceHandler)
@@ -122,9 +160,9 @@ void FPhysicsAssetEditorBodySetupDetailsCustomization::CustomizeCoMNudge(IDetail
 							[
 								SNew(SImage)
 									.ColorAndOpacity(FSlateColor::UseForeground())
-									.Image_Lambda([this, Axis, WorldSpaceIcon, LocalSpaceIcon]() { return (this->IsCOMFixedInComponentSpace(Axis)) ? WorldSpaceIcon.GetIcon() : LocalSpaceIcon.GetIcon(); })
+									.Image_Lambda([this, Axis, WorldSpaceIcon, LocalSpaceIcon]() { return (this->IsCOMAxisFixedInComponentSpace(Axis)) ? WorldSpaceIcon.GetIcon() : LocalSpaceIcon.GetIcon(); })
 									.ToolTipText_Lambda([this, Axis]()
-										{ return (this->IsCOMFixedInComponentSpace(Axis))
+										{ return (this->IsCOMAxisFixedInComponentSpace(Axis))
 										? LOCTEXT("ToolTipDeactivateCOMFixedInComponentSpace", "Center of Mass position is currently fixed in component space on this axis. When the physics body is moved the CoM offset will automatically update to maintain the current position. This will only have an effect in the editor. Click to toggle this behavior (Shift + Click to toggle all axis).")
 										: LOCTEXT("ToolTipActivateCOMFixedInComponentSpace", "Center of Mass position is currently fixed in local space on this axis. When the physics body is moved the CoM offset will move with it to maintain the current position relative to the body. This will only have an effect in the editor. Click to toggle this behavior (Shift + Click to toggle all axis)."); })
 							]
@@ -168,35 +206,46 @@ void FPhysicsAssetEditorBodySetupDetailsCustomization::CustomizeCoMNudge(IDetail
 
 FReply FPhysicsAssetEditorBodySetupDetailsCustomization::ToggleFixCOMInComponentSpace(const EAxis::Type Axis)
 {
-	if (SharedData)
+	const bool bIsCOMFixed = IsCOMAxisFixedInComponentSpace(Axis);
+
+	if (FSlateApplication::Get().GetModifierKeys().IsShiftDown())
 	{
-		const bool bIsCOMFixed = SharedData->IsCoMAxisFixedInComponentSpace(BodyIndex, Axis);
-
-		if (FSlateApplication::Get().GetModifierKeys().IsShiftDown())
-		{
-			SharedData->SetCoMAxisFixedInComponentSpace(BodyIndex, EAxis::X, !bIsCOMFixed);
-			SharedData->SetCoMAxisFixedInComponentSpace(BodyIndex, EAxis::Y, !bIsCOMFixed);
-			SharedData->SetCoMAxisFixedInComponentSpace(BodyIndex, EAxis::Z, !bIsCOMFixed);
-		}
-		else
-		{
-			SharedData->SetCoMAxisFixedInComponentSpace(BodyIndex, Axis, !bIsCOMFixed);
-		}
+		SetCoMAxisFixedInComponentSpace(EAxis::X, !bIsCOMFixed);
+		SetCoMAxisFixedInComponentSpace(EAxis::Y, !bIsCOMFixed);
+		SetCoMAxisFixedInComponentSpace(EAxis::Z, !bIsCOMFixed);
 	}
-
+	else
+	{
+		SetCoMAxisFixedInComponentSpace(Axis, !bIsCOMFixed);
+	}
+	
 	return FReply::Handled();
 }
 
-bool FPhysicsAssetEditorBodySetupDetailsCustomization::IsCOMFixedInComponentSpace(const EAxis::Type Axis) const
+bool FPhysicsAssetEditorBodySetupDetailsCustomization::IsCOMAxisFixedInComponentSpace(const EAxis::Type Axis) const
 {
-	bool bIsCOMFixed = false;
+	bool bIsCOMFixed = true;
 
 	if (SharedData)
 	{
-		bIsCOMFixed = SharedData->IsCoMAxisFixedInComponentSpace(BodyIndex, Axis);;
+		for (const FPhysicsAssetEditorSharedData::FSelection& SelectedBody : SharedData->UniqueSelectionReferencingBodies())
+		{
+			bIsCOMFixed &= SharedData->IsCoMAxisFixedInComponentSpace(SelectedBody.Index, Axis);
+		}
 	}
 
 	return bIsCOMFixed;
+}
+
+void FPhysicsAssetEditorBodySetupDetailsCustomization::SetCoMAxisFixedInComponentSpace(const EAxis::Type Axis, const bool bCOMFixed) const
+{
+	if (SharedData)
+	{
+		for (const FPhysicsAssetEditorSharedData::FSelection& SelectedBody : SharedData->UniqueSelectionReferencingBodies())
+		{
+			SharedData->SetCoMAxisFixedInComponentSpace(SelectedBody.Index, Axis, bCOMFixed);
+		}
+	}
 }
 
 #undef LOCTEXT_NAMESPACE

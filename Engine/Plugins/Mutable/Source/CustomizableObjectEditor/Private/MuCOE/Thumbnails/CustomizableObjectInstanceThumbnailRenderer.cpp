@@ -67,12 +67,12 @@ void UCustomizableObjectInstanceThumbnailRenderer::Draw(UObject* Object, int32 X
 			// Use default compilation options?
 			FCompilationOptions Options;
 
-			FCustomizableObjectCompiler Compiler;
+			TSharedRef<FCustomizableObjectCompiler> Compiler = MakeShared<FCustomizableObjectCompiler>();
 			// Compiler.Compile(CustomizableObjectInstance->CustomizableObject, Options, false); // TODO Can not be sync!
 		}
 
 		// The compilation might fail because the graph is not valid or incomplete, so it has to be checked again
-		if (CustomizableObject->GetRefSkeletalMesh() && CustomizableObject->IsCompiled()) // TODO MultiComp
+		if (CustomizableObject->IsCompiled()) // TODO MultiComp
 		{
 			CustomizableObjectInstance->SetObject(CustomizableObject);
 			

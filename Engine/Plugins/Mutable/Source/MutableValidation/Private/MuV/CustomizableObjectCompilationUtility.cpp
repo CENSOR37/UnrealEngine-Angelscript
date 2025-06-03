@@ -2,6 +2,7 @@
 
 #include "CustomizableObjectCompilationUtility.h"
 
+#include "ICustomizableObjectEditorModulePrivate.h"
 #include "ScopedLogSection.h"
 #include "Commandlets/Commandlet.h"
 #include "MuCO/CustomizableObject.h"
@@ -10,17 +11,17 @@
 #include "MuCO/CustomizableObjectCompilerTypes.h"
 #include "MuCO/ICustomizableObjectEditorModule.h"
 #include "Interfaces/ITargetPlatform.h"
+#include "MuCOE/CompileRequest.h"
 #include "MuCOE/CustomizableObjectEditorFunctionLibrary.h"
+#include "HAL/FileManager.h"
 
 
-
-bool FCustomizableObjectCompilationUtility::CompileCustomizableObject(UCustomizableObject* InCustomizableObject, const bool bShouldLogMutableLogs /* = true */, const FCompilationOptions* InCompilationOptionsOverride  /* nullptr */)
+bool FCustomizableObjectCompilationUtility::CompileCustomizableObject(UCustomizableObject& InCustomizableObject, const bool bShouldLogMutableLogs /* = true */, const FCompilationOptions* InCompilationOptionsOverride  /* nullptr */)
 {
 	LLM_SCOPE_BYNAME(TEXT("FCustomizableObjectCompilationUtility/Compile"));
 	const FScopedLogSection CompilationSection (EMutableLogSection::Compilation);	
-	check(InCustomizableObject);
 	
-	CustomizableObject = TStrongObjectPtr(InCustomizableObject);
+	CustomizableObject = TStrongObjectPtr(&InCustomizableObject);
 	
 	// Handle the overriding of the compilation configuration of the CO ------------------------------------------------------------------------------
 	
@@ -34,7 +35,7 @@ bool FCustomizableObjectCompilationUtility::CompileCustomizableObject(UCustomiza
 	}
 	else
 	{
-		CompilationOptions = InCustomizableObject->GetPrivate()->GetCompileOptions();
+		CompilationOptions = CustomizableObject->GetPrivate()->GetCompileOptions();
 		UE_LOG(LogMutable,Display,TEXT("Compiling CO using it's own compilation options."));
 	}
 
@@ -42,7 +43,7 @@ bool FCustomizableObjectCompilationUtility::CompileCustomizableObject(UCustomiza
 	// Mutable is able to run without one but we want to be explicit in the context of testing.
 	if (!CompilationOptions.TargetPlatform)
 	{
-		UE_LOG(LogMutable, Error, TEXT("The compilation of the %s model could not be started : No explicit platform was provided."), *InCustomizableObject->GetName());
+		UE_LOG(LogMutable, Error, TEXT("The compilation of the %s model could not be started : No explicit platform was provided."), *CustomizableObject->GetName());
 		return false;
 	}
 
@@ -59,6 +60,22 @@ bool FCustomizableObjectCompilationUtility::CompileCustomizableObject(UCustomiza
 		UE_LOG(LogMutable, Log, TEXT("(int) model_package_data_bytes_limit_bytes : %llu "), CompilationOptions.PackagedDataBytesLimit);
 	}
 
+	// Delete data from previous compilations just to be sure it does not affect the new compilation operation
+	IFileManager& FileManager = IFileManager::Get();
+	const FString CompiledDataDirectory = GetCompiledDataFolderPath();
+	if (CustomizableObject->IsCompiled() && FileManager.DirectoryExists(*CompiledDataDirectory))
+	{
+		UE_LOG(LogMutable,Display,TEXT("Deleting old mutable compiled data from '%s'..."), *CompiledDataDirectory);
+		if ( !FileManager.DeleteDirectory( *CompiledDataDirectory, false, true) )
+		{
+			UE_LOG(LogMutable,Warning,TEXT("Failed to delete old compiled data directory '%s'. This could affect the compilation of the CO."), *CompiledDataDirectory);
+		}
+		else
+		{
+			UE_LOG(LogMutable, Display, TEXT("Directory deleted successfully"));
+		}
+	}
+	
 	// Compilation completed successfully
 	bool bCompilationSuccess = false;
 	
@@ -89,9 +106,12 @@ bool FCustomizableObjectCompilationUtility::CompileCustomizableObject(UCustomiza
 		mu::FGlobalMemoryCounter::Zero();
 		
 		UE_LOG(LogMutable,Display,TEXT("Compiling Customizable Object..."));
-		TSharedRef<FCompilationRequest> CompileRequest = MakeShared<FCompilationRequest>(*InCustomizableObject, true);
-		CompileRequest->GetCompileOptions() = CompilationOptions;
-		ICustomizableObjectEditorModule::GetChecked().CompileCustomizableObject(CompileRequest);
+		
+		TSharedRef<FCompilationRequest> CompileRequest = MakeShared<FCompilationRequest>(*CustomizableObject);
+		CompileRequest->bSilentCompilation = false;
+		CompileRequest->Options = CompilationOptions;
+		
+		ICustomizableObjectEditorModulePrivate::GetChecked().EnqueueCompileRequest(CompileRequest);
 		
 		// Wait while the compilation takes place
 		const double CompilationStartSeconds = FPlatformTime::Seconds();
@@ -128,7 +148,7 @@ bool FCustomizableObjectCompilationUtility::CompileCustomizableObject(UCustomiza
 
 		// Report the time we took to run the compilation
 		const double CompilationEndSeconds = FPlatformTime::Seconds() - CompilationStartSeconds;
-		UE_LOG(LogMutable, Display, TEXT("The compilation of the %s CO model took %f seconds."), *InCustomizableObject->GetName(), CompilationEndSeconds);
+		UE_LOG(LogMutable, Display, TEXT("The compilation of the %s CO model took %f seconds."), *CustomizableObject->GetName(), CompilationEndSeconds);
 		if (bShouldLogMutableLogs)
 		{
 			UE_LOG(LogMutable, Log, TEXT("(double) model_compile_time_ms : %f "), CompilationEndSeconds * 1000);

@@ -452,6 +452,14 @@ struct FScreenPassViewInfo
 		, bHMDHiddenAreaMaskActive(View.bHMDHiddenAreaMaskActive)
 	{
 	}
+
+	FScreenPassViewInfo(const FSceneView& View, const uint32 OverrideInstanceCount)
+		: FeatureLevel(View.FeatureLevel)
+		, StereoViewIndex(View.StereoViewIndex)
+		, InstanceCount(OverrideInstanceCount)
+		, bHMDHiddenAreaMaskActive(View.bHMDHiddenAreaMaskActive)
+	{
+	}
 };
 
 RENDERER_API void DrawScreenPass_PostSetup(
@@ -745,8 +753,11 @@ enum class EDownsampleDepthFilter
 	// Produces a checkerboarded selection of min and max depth values
 	Checkerboard,
 
-	// Procuce a color texture where R=min and G=max DeviceZ
-	MinAndMaxDepth
+	// Produces a color texture where R=min and G=max DeviceZ
+	MinAndMaxDepth,
+
+	// Produces a color texture where R=min and G=max DeviceZ from a color texture containing R=min and G=max DeviceZ
+	MinAndMaxDepthFromMinAndMaxDepth
 };
 
 RENDERER_API void AddDownsampleDepthPass(

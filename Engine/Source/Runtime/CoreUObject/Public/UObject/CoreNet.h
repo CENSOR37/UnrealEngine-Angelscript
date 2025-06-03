@@ -30,7 +30,7 @@
 class FArchive;
 class FName;
 class FNetTraceCollector;
-// Forward declarations
+class FGuidReferences;
 class FOutBunch;
 class FOutputDevice;
 class FProperty;
@@ -232,6 +232,7 @@ class UPackageMap : public UObject
 	virtual UObject*		GetObjectFromNetGUID( const FNetworkGUID& NetGUID, const bool bIgnoreMustBeMapped ) { return NULL; }
 	virtual FNetworkGUID	GetNetGUIDFromObject( const UObject* InObject) const { return FNetworkGUID(); }
 	virtual bool			IsGUIDBroken( const FNetworkGUID& NetGUID, const bool bMustBeRegistered ) const { return false; }
+	virtual bool			IsUsingRemoteObjectReferences() const { return false; }
 
 	COREUOBJECT_API virtual void Serialize(FArchive& Ar) override;
 
@@ -514,7 +515,7 @@ class INetSerializeCB
 {
 protected:
 
-	using FGuidReferencesMap = TMap<int32, class FGuidReferences>;
+	using FGuidReferencesMap = TMap<int32, FGuidReferences>;
 
 public:
 
@@ -694,6 +695,11 @@ struct FNetDeltaSerializeInfo
 
 	/** Whether or not we support FFastArraySerializer::FastArrayDeltaSerialize_DeltaSerializeStructs */
 	bool bSupportsFastArrayDeltaStructSerialization = false;
+	
+#if UE_SUPPORT_FOR_ACTOR_TICK_DISABLE
+	/** Whether or not FFastArraySerializer will call user provided client-side callbacks (e.g. PreReplicatedRemove()). */
+	bool bCallFastArrayClientCallbacks = true;
+#endif
 
 	/**
 	 * Whether or the connection is completely reliable.
@@ -724,7 +730,7 @@ struct FNetDeltaSerializeInfo
 	/** When non-null, this indicates the given Guid has become unmapped and any references to it should be updated. */
 	const FNetworkGUID* MoveGuidToUnmapped = nullptr;
 
-	uint16 CustomDeltaIndex = INDEX_NONE;
+	uint16 CustomDeltaIndex = uint16(INDEX_NONE);
 
 	// Debugging variables
 	FString DebugName;
@@ -795,7 +801,3 @@ enum { LAN_BEACON_MAX_PACKET_SIZE = 1024 }; // MTU for the connection
 COREUOBJECT_API void			RPC_ResetLastFailedReason();
 COREUOBJECT_API void			RPC_ValidateFailed( const TCHAR* Reason );
 COREUOBJECT_API const TCHAR *	RPC_GetLastFailedReason();
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

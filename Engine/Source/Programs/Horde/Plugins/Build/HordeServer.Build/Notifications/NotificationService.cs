@@ -165,6 +165,7 @@ namespace HordeServer.Notifications
 			_backgroundTask = new BackgroundTask(ExecuteAsync);
 
 			issueService.OnIssueUpdated += NotifyIssueUpdated;
+			jobService.OnJobAborted += NotifyJobAborted;
 			jobService.OnJobStepComplete += NotifyJobStepComplete;
 			jobService.OnJobScheduled += NotifyJobScheduled;
 			jobService.OnLabelUpdate += NotifyLabelUpdate;
@@ -193,6 +194,7 @@ namespace HordeServer.Notifications
 		public async ValueTask DisposeAsync()
 		{
 			_issueService.OnIssueUpdated -= NotifyIssueUpdated;
+			_jobService.OnJobAborted -= NotifyJobAborted;
 			_jobService.OnJobStepComplete -= NotifyJobStepComplete;
 			_jobService.OnJobScheduled += NotifyJobScheduled;
 			_jobService.OnLabelUpdate -= NotifyLabelUpdate;
@@ -232,6 +234,18 @@ namespace HordeServer.Notifications
 			}
 
 			return trigger.Subscriptions.FirstOrDefault(x => x.UserId == userId.Value);
+		}
+
+		/// <inheritdoc/>
+		public void NotifyJobAborted(IJob job, IGraph graph)
+		{
+			// Enqueue job complete notifications if needed
+			if (job.GetState() == JobState.Complete && job.AbortedByUserId is not null)
+			{
+				_logger.LogInformation("Queuing job notifications for {JobId}", job.Id);
+				EnqueueTask(ctx => SendJobNotificationsAsync(job, graph, ctx));
+				EnqueueTask(ctx => RecordJobCompleteMetricsAsync(job, ctx));
+			}
 		}
 
 		/// <inheritdoc/>
@@ -565,10 +579,17 @@ namespace HordeServer.Notifications
 				_jobDurationHistogram.Record(duration.TotalSeconds, tags);
 			}
 
-			JobStepOutcome jobOutcome = job.Batches.SelectMany(x => x.Steps).Min(x => x.Outcome);
-			DateTime? startTime = job.Batches.Select(x => x.StartTimeUtc).Min();
-			DateTime? finishTime = job.Batches.Select(x => x.FinishTimeUtc).Max();
-			RecordMetric("job", jobOutcome, startTime, finishTime);
+			try
+			{
+				JobStepOutcome jobOutcome = job.Batches.SelectMany(x => x.Steps).Min(x => x.Outcome);
+				DateTime? startTime = job.Batches.Select(x => x.StartTimeUtc).Min();
+				DateTime? finishTime = job.Batches.Select(x => x.FinishTimeUtc).Max();
+				RecordMetric("job", jobOutcome, startTime, finishTime);
+			}
+			catch (Exception e)
+			{
+				_logger.LogWarning(e, "Failed to Record job metric for {JobId}", job.Id);
+			}
 
 			// TODO: record metrics for individual steps
 			// foreach (IJobStepBatch Batch in Job.Batches)
@@ -648,45 +669,30 @@ namespace HordeServer.Notifications
 
 			// If this is not a success notification and the author isn't in the list to notify, add them manually if this is the outcome has gotten worse.
 			int failures = job.Batches.Sum(x => x.Steps.Count(y => y.Outcome == JobStepOutcome.Failure));
+			int warnings = job.Batches.Sum(x => x.Steps.Count(y => y.Outcome == JobStepOutcome.Warnings));
 			bool firstFailure = step.Outcome == JobStepOutcome.Failure && failures == 1;
-			bool firstWarning = step.Outcome == JobStepOutcome.Warnings && failures == 0 && job.Batches.Sum(x => x.Steps.Count(y => y.Outcome == JobStepOutcome.Warnings)) == 1;
-			if (job.StartedByUserId.HasValue && !usersToNotify.Any(x => x.Id == job.StartedByUserId) && (firstFailure || firstWarning))
+			bool firstWarning = step.Outcome == JobStepOutcome.Warnings && failures == 0 && warnings == 1;
+			if (job.StartedByUserId.HasValue && !usersToNotify.Any(x => x.Id == job.StartedByUserId))
 			{
-				_logger.LogInformation("Author {AuthorUserId} is not in notify list but step outcome is {JobStepOutcome}, adding them to the list...", job.StartedByUserId, step.Outcome);
-				IUser? authorUser = await _userCollection.GetUserAsync(job.StartedByUserId.Value, cancellationToken);
-				if (authorUser != null)
-				{
-					List<IUser> newUsersToNotify = usersToNotify.ToList();
-					newUsersToNotify.Add(authorUser);
-					usersToNotify = newUsersToNotify;
+				if (firstFailure || firstWarning)
+				{					
+					IUser? authorUser = await _userCollection.GetUserAsync(job.StartedByUserId.Value, cancellationToken);
+					if (authorUser != null)
+					{
+						_logger.LogInformation("Author {AuthorUserId} is not in notify list but step outcome is {JobStepOutcome}, adding them to the list...", job.StartedByUserId, step.Outcome);
+						List<IUser> newUsersToNotify = usersToNotify.ToList();
+						newUsersToNotify.Add(authorUser);
+						usersToNotify = newUsersToNotify;
+					}
+					else
+					{
+						_logger.LogWarning("Author {AuthorUserId} is not in notify list, step outcome is {JobStepOutcome}, though unable to find in user collection", job.StartedByUserId, step.Outcome);
+					}
 				}
-			}
-
-			if (usersToNotify.Count == 0)
-			{
-				_logger.LogInformation("No users to notify for step {JobId}:{BatchId}:{StepId}", job.Id, batchId, stepId);
-				return;
-			}
-
-			if (step.LogId == null)
-			{
-				_logger.LogError("Step does not have a log file");
-				return;
-			}
-
-			ILog? log = await _logCollection.GetAsync(step.LogId.Value, cancellationToken);
-			if (log == null)
-			{
-				_logger.LogError("Step does not have a log file");
-				return;
-			}
-
-			List<ILogAnchor> jobStepEvents = await log.GetAnchorsAsync(cancellationToken: cancellationToken);
-			List<ILogEventData> jobStepEventData = new List<ILogEventData>();
-			foreach (ILogAnchor logEvent in jobStepEvents)
-			{
-				ILogEventData eventData = await logEvent.GetDataAsync(cancellationToken);
-				jobStepEventData.Add(eventData);
+				else
+				{
+					_logger.LogInformation("Author {AuthorUserId} is not in notify list, step outcome is {JobStepOutcome}, not adding to list with failure count: {JobStepFailures} and warning count: {JobStepWarnings}...", job.StartedByUserId, step.Outcome, failures, warnings);
+				}
 			}
 
 			List<IUser> filteredUsersToNotify = new List<IUser>();
@@ -702,7 +708,68 @@ namespace HordeServer.Notifications
 				filteredUsersToNotify.Add(slackUser);
 			}
 
-			EnqueueTasks((sink, ctx) => sink.NotifyJobStepCompleteAsync(filteredUsersToNotify, job, batch, step, node, jobStepEventData, ctx));
+			// Fetch our event data which is mandatory for a completed step, but optional for canceled steps
+			ILog? log = null;
+			List<ILogEventData> jobStepEventData = new List<ILogEventData>();
+			if (step.LogId is not null)
+			{
+				log = await _logCollection.GetAsync(step.LogId.Value, cancellationToken);
+				if (log is not null)
+				{
+					List<ILogAnchor> jobStepEvents = await log.GetAnchorsAsync(cancellationToken: cancellationToken);
+					foreach (ILogAnchor logEvent in jobStepEvents)
+					{
+						ILogEventData eventData = await logEvent.GetDataAsync(cancellationToken);
+						jobStepEventData.Add(eventData);
+					}
+				}
+			}
+
+			// Treat a canceled job step separately from a completed step as we may have different logic for each
+			if (step.State == JobStepState.Aborted)
+			{
+				if (filteredUsersToNotify.Count == 0)
+				{
+					_logger.LogInformation("No users to notify for step {JobId}:{BatchId}:{StepId}", job.Id, batchId, stepId);
+				}
+				else
+				{
+					EnqueueTasks((sink, ctx) => sink.NotifyJobStepAbortedAsync(filteredUsersToNotify, job, batch, step, node, jobStepEventData, ctx));
+				}
+
+				if (job.PreflightCommitId is null)
+				{
+					EnqueueTasks((sink, ctx) => sink.NotifyJobStepAbortedAsync(null, job, batch, step, node, jobStepEventData, ctx));
+				}
+			}
+			else
+			{
+				if (step.LogId == null)
+				{
+					_logger.LogError("Step does not have a log file");
+					return;
+				}
+
+				if (log == null)
+				{
+					_logger.LogError("Step does not have a log file");
+					return;
+				}
+
+				if (filteredUsersToNotify.Count == 0)
+				{
+					_logger.LogInformation("No users to notify for step {JobId}:{BatchId}:{StepId}", job.Id, batchId, stepId);
+				}
+				else
+				{
+					EnqueueTasks((sink, ctx) => sink.NotifyJobStepCompleteAsync(filteredUsersToNotify, job, batch, step, node, jobStepEventData, ctx));
+				}
+
+				if (job.PreflightCommitId is null)
+				{
+					EnqueueTasks((sink, ctx) => sink.NotifyJobStepCompleteAsync(null, job, batch, step, node, jobStepEventData, ctx));
+				}
+			}
 
 			_logger.LogDebug("Finished sending notifications for step {JobId}:{BatchId}:{StepId}", job.Id, batchId, stepId);
 		}

@@ -45,6 +45,7 @@
 #include "JsonObjectConverter.h"
 #include "Interfaces/IAnalyticsProvider.h"
 #include "ScopedTransaction.h"
+#include "ThumbnailRendering/ThumbnailManager.h"
 #include "UObject/UObjectGlobals.h"
 #include "Widgets/Input/SFilePathPicker.h"
 #include "Widgets/Input/STextComboBox.h"
@@ -79,6 +80,13 @@ static FAutoConsoleVariableRef CVarIsNaniteStaticMeshSettingsInitiallyCollapsed(
 	TEXT("If the Nanite Settings are initially collapsed in the details panel in the Static Mesh Editor Tool."),
 	ECVF_ReadOnly
 );
+
+static bool GEnableStaticMeshMaterialSlotOverlayMaterialUI = false;
+static FAutoConsoleVariableRef CCvarEnableStaticMeshMaterialSlotOverlayMaterialUI(
+	TEXT("StaticMesh.FeatureFlags.UI.ShowMaterialSlotOverlayMaterial"),
+	GEnableStaticMeshMaterialSlotOverlayMaterialUI,
+	TEXT("Whether Static mesh editor show material overlay per material slot UI."),
+	ECVF_Default);
 
 /**
  * Window for Nanite settings.
@@ -210,6 +218,18 @@ void FStaticMeshDetails::CustomizeDetails( class IDetailLayoutBuilder& DetailBui
 
 	NaniteSettings = MakeShareable(new FNaniteStaticMeshLayout(StaticMeshEditor));
 	NaniteSettings->AddToDetailsPanel(DetailBuilder);
+
+	TSharedPtr<IPropertyHandle> SupportRayTracingProperty = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UStaticMesh, bSupportRayTracing));
+
+	// Hide the existing RayTracingProxySettings property so we can use the customization instead
+	TSharedRef<IPropertyHandle> RayTracingProxySettingsProperty = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UStaticMesh, RayTracingProxySettings));
+	RayTracingProxySettingsProperty->MarkHiddenByCustomization();
+
+	RayTracingProxySettings = MakeShareable(new FRayTracingProxySettingsLayout(StaticMeshEditor));
+	
+	IDetailCategoryBuilder& RayTracingCategory = DetailBuilder.EditCategory("RayTracing");
+	RayTracingCategory.AddProperty(SupportRayTracingProperty); // need to manually add bSupportRayTracing so it shows up first 
+	RayTracingCategory.AddCustomBuilder(RayTracingProxySettings.ToSharedRef());
 
 	TSharedRef<IPropertyHandle> BodyProp = DetailBuilder.GetProperty(UStaticMesh::GetBodySetupName());
 	BodyProp->MarkHiddenByCustomization();
@@ -2769,6 +2789,7 @@ void FMeshMaterialsLayout::AddToCategory(IDetailCategoryBuilder& CategoryBuilder
 	MaterialListDelegates.OnMaterialChanged.BindSP(this, &FMeshMaterialsLayout::OnMaterialChanged);
 	MaterialListDelegates.OnGenerateCustomMaterialWidgets.BindSP(this, &FMeshMaterialsLayout::OnGenerateWidgetsForMaterial);
 	MaterialListDelegates.OnGenerateCustomNameWidgets.BindSP(this, &FMeshMaterialsLayout::OnGenerateNameWidgetsForMaterial);
+	MaterialListDelegates.OnGenerateExtraBottomWidget.BindSP(this, &FMeshMaterialsLayout::OnGenerateMaterialListExtraBottomWidget);
 	MaterialListDelegates.OnMaterialListDirty.BindSP(this, &FMeshMaterialsLayout::OnMaterialListDirty);
 	MaterialListDelegates.OnResetMaterialToDefaultClicked.BindSP(this, &FMeshMaterialsLayout::OnResetMaterialToDefaultClicked);
 
@@ -2830,6 +2851,7 @@ void FMeshMaterialsLayout::OnPasteMaterialList()
 			if (GetStaticMesh().GetStaticMaterials().IsValidIndex(MaterialIndex))
 			{
 				GetStaticMesh().GetStaticMaterials()[MaterialIndex].MaterialInterface = TempMaterials[MaterialIndex].MaterialInterface;
+				GetStaticMesh().GetStaticMaterials()[MaterialIndex].OverlayMaterialInterface = TempMaterials[MaterialIndex].OverlayMaterialInterface;
 			}
 		}
 
@@ -2890,6 +2912,7 @@ void FMeshMaterialsLayout::OnPasteMaterialItem(int32 CurrentSlot)
 			FStaticMaterial TmpStaticMaterial;
 			FJsonObjectConverter::JsonObjectToUStruct(RootJsonObject.ToSharedRef(), FStaticMaterial::StaticStruct(), &TmpStaticMaterial, 0, 0);
 			GetStaticMesh().GetStaticMaterials()[CurrentSlot].MaterialInterface = TmpStaticMaterial.MaterialInterface;
+			GetStaticMesh().GetStaticMaterials()[CurrentSlot].OverlayMaterialInterface = TmpStaticMaterial.OverlayMaterialInterface;
 		}
 
 		CallPostEditChange(Property);
@@ -3012,6 +3035,100 @@ TSharedRef<SWidget> FMeshMaterialsLayout::OnGenerateNameWidgetsForMaterial(UMate
 				.Text(LOCTEXT("Isolate", "Isolate"))
 			]
 		];
+}
+
+TSharedRef<SWidget> FMeshMaterialsLayout::OnGenerateMaterialListExtraBottomWidget(UMaterialInterface* Material, int32 SlotIndex)
+{
+	UStaticMesh& StaticMesh = GetStaticMesh();
+	if (!StaticMesh.GetStaticMaterials().IsValidIndex(SlotIndex))
+	{
+		return SNullWidget::NullWidget;
+	}
+	TSharedRef<SVerticalBox> VerticalWidget = SNew(SVerticalBox);
+	const FStaticMaterial& StaticlMaterial = StaticMesh.GetStaticMaterials()[SlotIndex];
+	if (GEnableStaticMeshMaterialSlotOverlayMaterialUI || StaticlMaterial.OverlayMaterialInterface)
+	{
+		VerticalWidget->AddSlot()
+			.AutoHeight()
+			.Padding(0, 2, 0, 0)
+			[
+				SNew(SHorizontalBox)
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					.VAlign(VAlign_Center)
+					[
+						SNew(SBox)
+							.HAlign(HAlign_Right)
+							[
+								SNew(STextBlock)
+									.Font(IDetailLayoutBuilder::GetDetailFont())
+									.Text(LOCTEXT("OverlayMaterial", "Overlay Material"))
+							]
+					]
+					+ SHorizontalBox::Slot()
+					.FillWidth(1.0f)
+					.Padding(5, 0, 0, 0)
+					[
+						SNew(SObjectPropertyEntryBox)
+							.ObjectPath_Lambda([this, SlotIndex]()
+								{
+									UStaticMesh& StaticMesh = GetStaticMesh();
+									UMaterialInterface* OverlayMaterial = nullptr;
+									if (StaticMesh.GetStaticMaterials().IsValidIndex(SlotIndex))
+									{
+										OverlayMaterial = StaticMesh.GetStaticMaterials()[SlotIndex].OverlayMaterialInterface;
+									}
+									if (OverlayMaterial)
+									{
+										return OverlayMaterial->GetPathName();
+									}
+									return FString();
+								})
+							.AllowClear(true)
+							.AllowedClass(UMaterialInterface::StaticClass())
+							.OnObjectChanged_Lambda([this, SlotIndex](const FAssetData& AssetData)
+								{
+									UMaterialInterface* MaterialInterface = AssetData.IsValid() ? Cast<UMaterialInterface>(AssetData.GetAsset()) : nullptr;
+									OnMaterialSlotOverlayMaterialChanged(MaterialInterface, SlotIndex);
+								})
+							.ThumbnailPool(UThumbnailManager::Get().GetSharedThumbnailPool())
+							.DisplayCompactSize(true)
+					]
+			];
+	}
+
+	return VerticalWidget;
+}
+
+void FMeshMaterialsLayout::OnMaterialSlotOverlayMaterialChanged(UMaterialInterface* NewOverlayMaterial, int32 SlotIndex)
+{
+	UStaticMesh& StaticMesh = GetStaticMesh();
+	if (!StaticMesh.GetStaticMaterials().IsValidIndex(SlotIndex))
+	{
+		return;
+	}
+	FStaticMaterial& StaticlMaterial = StaticMesh.GetStaticMaterials()[SlotIndex];
+
+	if (StaticlMaterial.OverlayMaterialInterface == NewOverlayMaterial)
+	{
+		//Nothing change
+		return;
+	}
+
+	//Make a transactional change
+	{
+		FScopedTransaction ScopeTransaction(LOCTEXT("StaticMeshSetMaterialSlotOverlayMaterialTransaction", "Staticmesh editor: Set Overlay Material For Material Slot"));
+
+		FProperty* ChangedProperty = NULL;
+		ChangedProperty = FindFProperty<FProperty>(UStaticMesh::StaticClass(), "StaticMaterials");
+		check(ChangedProperty);
+		StaticMesh.PreEditChange(ChangedProperty);
+
+		StaticlMaterial.OverlayMaterialInterface = NewOverlayMaterial;
+
+		FPropertyChangedEvent PropertyUpdateStruct(ChangedProperty);
+		StaticMesh.PostEditChangeProperty(PropertyUpdateStruct);
+	}
 }
 
 ECheckBoxState FMeshMaterialsLayout::IsMaterialHighlighted(int32 SlotIndex) const
@@ -5225,6 +5342,377 @@ bool FLevelOfDetailSettingsLayout::IsNaniteEnabled() const
 	UStaticMesh* StaticMesh = StaticMeshEditor.GetStaticMesh();
 	check(StaticMesh != nullptr);
 	return StaticMesh->IsNaniteEnabled();
+}
+
+/////////////////////////////////
+// FRayTracingProxySettingsLayout
+/////////////////////////////////
+
+FRayTracingProxySettingsLayout::FRayTracingProxySettingsLayout(FStaticMeshEditor& InStaticMeshEditor)
+	: StaticMeshEditor(InStaticMeshEditor)
+{
+	const UStaticMesh* StaticMesh = StaticMeshEditor.GetStaticMesh();
+	check(StaticMesh);
+	RayTracingProxySettings = StaticMesh->RayTracingProxySettings;
+}
+
+FRayTracingProxySettingsLayout::~FRayTracingProxySettingsLayout()
+{
+}
+
+const FMeshRayTracingProxySettings& FRayTracingProxySettingsLayout::GetSettings() const
+{
+	return RayTracingProxySettings;
+}
+
+void FRayTracingProxySettingsLayout::UpdateSettings(const FMeshRayTracingProxySettings& InSettings)
+{
+	checkf(!ShouldGenerateRayTracingProxiesByDefault() || RayTracingProxySettings.bEnabled == InSettings.bEnabled,
+		TEXT("RayTracingProxySettings.bEnabled shouldn't be modified when ray tracing proxies are enabled by default."));
+
+	RayTracingProxySettings = InSettings;
+}
+
+bool FRayTracingProxySettingsLayout::IsApplyNeeded() const
+{
+	UStaticMesh* StaticMesh = StaticMeshEditor.GetStaticMesh();
+	check(StaticMesh);
+	return StaticMesh->RayTracingProxySettings != RayTracingProxySettings;
+}
+
+void FRayTracingProxySettingsLayout::ApplyChanges()
+{
+	UStaticMesh* StaticMesh = StaticMeshEditor.GetStaticMesh();
+	check(StaticMesh);
+
+	checkf(!ShouldGenerateRayTracingProxiesByDefault() || StaticMesh->RayTracingProxySettings.bEnabled == RayTracingProxySettings.bEnabled,
+		TEXT("RayTracingProxySettings.bEnabled shouldn't be modified when ray tracing proxies are enabled by default."));
+
+	{
+		FFormatNamedArguments Args;
+		Args.Add(TEXT("StaticMeshName"), FText::FromString(StaticMesh->GetName()));
+		FScopedSlowTask SlowTask(0, FText::Format(LOCTEXT("ApplyRayTracingChanges", "Applying changes to {StaticMeshName}..."), Args), true);
+		SlowTask.MakeDialog();
+
+		StaticMesh->Modify();
+		StaticMesh->RayTracingProxySettings = RayTracingProxySettings;
+
+		FProperty* ChangedProperty = FindFProperty<FProperty>(UStaticMesh::StaticClass(), GET_MEMBER_NAME_CHECKED(UStaticMesh, RayTracingProxySettings));
+		FPropertyChangedEvent Event(ChangedProperty);
+		StaticMesh->PostEditChangeProperty(Event);
+	}
+
+
+	StaticMeshEditor.RefreshTool();
+}
+
+FReply FRayTracingProxySettingsLayout::OnApply()
+{
+	ApplyChanges();
+	return FReply::Handled();
+}
+
+ECheckBoxState FRayTracingProxySettingsLayout::IsEnabledChecked() const
+{
+	if (ShouldGenerateRayTracingProxiesByDefault())
+	{
+		return ShouldEnable() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+	}
+
+	UStaticMesh* StaticMesh = StaticMeshEditor.GetStaticMesh();
+	return RayTracingProxySettings.bEnabled ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+}
+
+void FRayTracingProxySettingsLayout::OnEnabledChanged(ECheckBoxState NewState)
+{
+	checkf(!ShouldGenerateRayTracingProxiesByDefault(), TEXT("RayTracingProxySettings.bEnabled shouldn't be modified when ray tracing proxies are enabled by default."));
+	RayTracingProxySettings.bEnabled = NewState == ECheckBoxState::Checked ? true : false;
+}
+
+float FRayTracingProxySettingsLayout::GetFallbackPercentTriangles() const
+{
+	return RayTracingProxySettings.FallbackPercentTriangles * 100.0f; // Display fraction as percentage.
+}
+
+void FRayTracingProxySettingsLayout::OnFallbackPercentTrianglesChanged(float NewValue)
+{
+	RayTracingProxySettings.FallbackPercentTriangles = NewValue * 0.01f;
+}
+
+void FRayTracingProxySettingsLayout::OnFallbackPercentTrianglesCommitted(float NewValue, ETextCommit::Type TextCommitType)
+{
+	if (FEngineAnalytics::IsAvailable())
+	{
+		FEngineAnalytics::GetProvider().RecordEvent(TEXT("Editor.Usage.StaticMesh.RayTracingProxySettings"), TEXT("FallbackPercentTriangles"), FString::Printf(TEXT("%.1f"), NewValue));
+	}
+	OnFallbackPercentTrianglesChanged(NewValue);
+}
+
+float FRayTracingProxySettingsLayout::GetFallbackRelativeError() const
+{
+	return RayTracingProxySettings.FallbackRelativeError;
+}
+
+void FRayTracingProxySettingsLayout::OnFallbackRelativeErrorChanged(float NewValue)
+{
+	RayTracingProxySettings.FallbackRelativeError = NewValue;
+}
+
+void FRayTracingProxySettingsLayout::OnFallbackRelativeErrorCommitted(float NewValue, ETextCommit::Type TextCommitType)
+{
+	if (FEngineAnalytics::IsAvailable())
+	{
+		FEngineAnalytics::GetProvider().RecordEvent(TEXT("Editor.Usage.StaticMesh.RayTracingProxySettings"), TEXT("FallbackRelativeError"), FString::Printf(TEXT("%.1f"), NewValue));
+	}
+	OnFallbackRelativeErrorChanged(NewValue);
+}
+
+float FRayTracingProxySettingsLayout::GetLOD1PercentTriangles() const
+{
+	return RayTracingProxySettings.LOD1PercentTriangles * 100.0f; // Display fraction as percentage.
+}
+
+void FRayTracingProxySettingsLayout::OnLOD1PercentTrianglesChanged(float NewValue)
+{
+	RayTracingProxySettings.LOD1PercentTriangles = NewValue * 0.01f;
+}
+
+void FRayTracingProxySettingsLayout::OnLOD1PercentTrianglesCommitted(float NewValue, ETextCommit::Type TextCommitType)
+{
+	if (FEngineAnalytics::IsAvailable())
+	{
+		FEngineAnalytics::GetProvider().RecordEvent(TEXT("Editor.Usage.StaticMesh.RayTracingProxySettings"), TEXT("LOD1PercentTriangles"), FString::Printf(TEXT("%.1f"), NewValue));
+	}
+	OnLOD1PercentTrianglesChanged(NewValue);
+}
+
+float FRayTracingProxySettingsLayout::GetFoliageOverOcclusionBias() const
+{
+	return RayTracingProxySettings.FoliageOverOcclusionBias;
+}
+
+void FRayTracingProxySettingsLayout::OnFoliageOverOcclusionBiasChanged(float NewValue)
+{
+	RayTracingProxySettings.FoliageOverOcclusionBias = NewValue;
+}
+
+void FRayTracingProxySettingsLayout::OnFoliageOverOcclusionBiasCommitted(float NewValue, ETextCommit::Type TextCommitType)
+{
+	if (FEngineAnalytics::IsAvailable())
+	{
+		FEngineAnalytics::GetProvider().RecordEvent(TEXT("Editor.Usage.StaticMesh.RayTracingProxySettings"), TEXT("FoliageOverOcclusionBias"), FString::Printf(TEXT("%.2f"), NewValue));
+	}
+	OnFoliageOverOcclusionBiasChanged(NewValue);
+}
+
+void FRayTracingProxySettingsLayout::GenerateHeaderRowContent(FDetailWidgetRow& NodeRow)
+{
+	NodeRow.NameContent()
+	[
+		SNew(STextBlock)
+		.Text(LOCTEXT("RayTracingProxySettings", "Ray Tracing Proxy Settings"))
+		.Font(IDetailLayoutBuilder::GetDetailFont())
+	];
+}
+
+bool FRayTracingProxySettingsLayout::ShouldEnable() const
+{
+	const UStaticMesh* StaticMesh = StaticMeshEditor.GetStaticMesh();
+	return StaticMesh && StaticMesh->bSupportRayTracing && StaticMesh->NaniteSettings.bEnabled;
+}
+
+bool FRayTracingProxySettingsLayout::CanToggleEnabled() const
+{
+	// can only toggle ray tracing proxy checkbox is the project setting is not enabling it by default
+	return ShouldEnable() && !ShouldGenerateRayTracingProxiesByDefault();
+}
+
+
+void FRayTracingProxySettingsLayout::GenerateChildContent(IDetailChildrenBuilder& ChildrenBuilder)
+{
+	TAttribute<bool> CanToggleEnabledAttr = TAttribute<bool>::Create(TAttribute<bool>::FGetter::CreateRaw(this, &FRayTracingProxySettingsLayout::CanToggleEnabled));
+
+	TSharedPtr<SCheckBox> RayTracingProxyEnabledCheck;
+	{
+		FText EnabledRayTracingSupportTooltipText = LOCTEXT("EnabledRayTracingSupportTooltip", "Use dedicated ray tracing proxy mesh instead of reusing the Nanite Fallback Mesh.");
+
+		if (!ShouldEnable())
+		{
+			const FText ExtraTooltipText = LOCTEXT("EnabledRayTracingSupportNaniteOnlyTooltip", "(Currently only supported for Nanite meshes).");
+			EnabledRayTracingSupportTooltipText = FText::Format(FText::FromString("{0}\n{1}"), EnabledRayTracingSupportTooltipText, ExtraTooltipText);
+		}
+		else if (ShouldGenerateRayTracingProxiesByDefault())
+		{
+			const FText ExtraTooltipText = LOCTEXT("EnabledRayTracingSupportProjectOverrideTooltip", "(This setting is being overriden by the project setting \"Generate Ray Tracing Proxies\").");
+			EnabledRayTracingSupportTooltipText = FText::Format(FText::FromString("{0}\n{1}"), EnabledRayTracingSupportTooltipText, ExtraTooltipText);
+		}
+
+		ChildrenBuilder.AddCustomRow(LOCTEXT("Enabled", "Enabled"))
+		.RowTag("EnabledRayTracingSupport")
+		.NameContent()
+		[
+			SNew(STextBlock)
+			.Font(IDetailLayoutBuilder::GetDetailFont())
+			.Text(LOCTEXT("EnabledRayTracingSupport", "Enable Ray Tracing Proxy Support"))
+			.ToolTipText(EnabledRayTracingSupportTooltipText)
+		]
+		.ValueContent()
+		[
+			SAssignNew(RayTracingProxyEnabledCheck, SCheckBox)
+			.IsChecked(this, &FRayTracingProxySettingsLayout::IsEnabledChecked)
+			.OnCheckStateChanged(this, &FRayTracingProxySettingsLayout::OnEnabledChanged)
+		]
+		.IsEnabled(CanToggleEnabledAttr);
+	}
+
+	TAttribute<bool> RayTracingProxyEnabledAttr = TAttribute<bool>::Create(TAttribute<bool>::FGetter::CreateLambda(
+		[this, RayTracingProxyEnabledCheck]()
+		{
+			return ShouldEnable() && RayTracingProxyEnabledCheck->IsChecked();
+		}));
+
+	{
+		TSharedRef<FStructOnScope> TempStruct = MakeShared<FStructOnScope>(FMeshRayTracingProxySettings::StaticStruct());
+		FMeshRayTracingProxySettings::StaticStruct()->CopyScriptStruct(TempStruct->GetStructMemory(), &RayTracingProxySettings, 1);
+		IDetailPropertyRow* PropertyRow = ChildrenBuilder.AddExternalStructureProperty(TempStruct, GET_MEMBER_NAME_CHECKED(FMeshRayTracingProxySettings, FallbackTarget));
+		PropertyRow->GetPropertyHandle()->SetOnPropertyValueChanged(FSimpleDelegate::CreateLambda(
+			[this, TempStruct]
+			{
+				FMeshRayTracingProxySettings* TempStruct2 = (FMeshRayTracingProxySettings*)TempStruct->GetStructMemory();
+				RayTracingProxySettings.FallbackTarget = TempStruct2->FallbackTarget;
+			}
+		));
+		PropertyRow->GetPropertyHandle()->SetOnChildPropertyValueChanged(FSimpleDelegate::CreateLambda(
+			[this, TempStruct]
+			{
+				FMeshRayTracingProxySettings* TempStruct2 = (FMeshRayTracingProxySettings*)TempStruct->GetStructMemory();
+				RayTracingProxySettings.FallbackTarget = TempStruct2->FallbackTarget;
+			}
+		));
+		PropertyRow->IsEnabled(RayTracingProxyEnabledAttr);
+	}
+
+	{
+		ChildrenBuilder.AddCustomRow(LOCTEXT("FallbackTrianglePercent", "Fallback Triangle Percent"))
+		.RowTag("FallbackTrianglePercent")
+		.IsEnabled(RayTracingProxyEnabledAttr)
+		.NameContent()
+		[
+			SNew(STextBlock)
+			.Font(IDetailLayoutBuilder::GetDetailFont())
+			.Text(LOCTEXT("FallbackTrianglePercent", "Fallback Triangle Percent"))
+			.ToolTipText(LOCTEXT("FallbackTrianglePercentTooltip", "Reduce until no more than this percentage of triangles remain when generating a fallback\nmesh that will be used anywhere the full detail Nanite data can't,\nincluding platforms that don't support Nanite rendering."))
+		]
+		.ValueContent()
+		.VAlign(VAlign_Center)
+		[
+			SNew(SSpinBox<float>)
+			.Font(IDetailLayoutBuilder::GetDetailFont())
+			.MinValue(0.0f)
+			.MaxValue(100.0f)
+			.Value(this, &FRayTracingProxySettingsLayout::GetFallbackPercentTriangles)
+			.OnValueChanged(this, &FRayTracingProxySettingsLayout::OnFallbackPercentTrianglesChanged)
+			.OnValueCommitted(this, &FRayTracingProxySettingsLayout::OnFallbackPercentTrianglesCommitted)
+		]
+		.Visibility(TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateLambda([this]()
+		{
+			return RayTracingProxySettings.FallbackTarget == ENaniteFallbackTarget::PercentTriangles ? EVisibility::Visible : EVisibility::Hidden;
+		})));
+	}
+
+	{
+		ChildrenBuilder.AddCustomRow(LOCTEXT("FallbackRelativeError", "Fallback Relative Error"))
+		.RowTag("FallbackRelativeError")
+		.IsEnabled(RayTracingProxyEnabledAttr)
+		.NameContent()
+		[
+			SNew(STextBlock)
+			.Font(IDetailLayoutBuilder::GetDetailFont())
+			.Text(LOCTEXT("FallbackRelativeError", "Fallback Relative Error"))
+			.ToolTipText(LOCTEXT("FallbackRelativeErrorTooltip", "Reduce until at least this amount of error is reached relative to its size\nwhen generating a fallback mesh that will be used anywhere the full detail Nanite data can't,\nincluding platforms that don't support Nanite rendering."))
+		]
+		.ValueContent()
+		.VAlign(VAlign_Center)
+		[
+			SNew(SSpinBox<float>)
+			.Font(IDetailLayoutBuilder::GetDetailFont())
+			.MinValue(0.0f)
+			.Value(this, &FRayTracingProxySettingsLayout::GetFallbackRelativeError)
+			.OnValueChanged(this, &FRayTracingProxySettingsLayout::OnFallbackRelativeErrorChanged)
+			.OnValueCommitted(this, &FRayTracingProxySettingsLayout::OnFallbackRelativeErrorCommitted)
+		]
+		.Visibility(TAttribute<EVisibility>::Create(TAttribute<EVisibility>::FGetter::CreateLambda([this]()
+		{
+			return RayTracingProxySettings.FallbackTarget == ENaniteFallbackTarget::RelativeError ? EVisibility::Visible : EVisibility::Hidden;
+		})));
+	}
+
+	{
+		ChildrenBuilder.AddCustomRow(LOCTEXT("LOD1PercentTriangles", "LOD1 Percent Triangles"))
+		.RowTag("LOD1PercentTriangles")
+		.IsEnabled(RayTracingProxyEnabledAttr)
+		.NameContent()
+		[
+			SNew(STextBlock)
+			.Font(IDetailLayoutBuilder::GetDetailFont())
+			.Text(LOCTEXT("LOD1PercentTriangles", "LOD1 Percent Triangles"))
+			.ToolTipText(LOCTEXT("LOD1PercentTrianglesTooltip", "Percentage of triangles to keep in ray tracing proxy LOD 1."))
+		]
+		.ValueContent()
+		.VAlign(VAlign_Center)
+		[
+			SNew(SSpinBox<float>)
+			.Font(IDetailLayoutBuilder::GetDetailFont())
+			.MinValue(0.0f)
+			.MaxValue(100.0f)
+			.Value(this, &FRayTracingProxySettingsLayout::GetLOD1PercentTriangles)
+			.OnValueChanged(this, &FRayTracingProxySettingsLayout::OnLOD1PercentTrianglesChanged)
+			.OnValueCommitted(this, &FRayTracingProxySettingsLayout::OnLOD1PercentTrianglesCommitted)
+		];
+	}
+
+	{
+		ChildrenBuilder.AddCustomRow(LOCTEXT("FoliageOverOcclusionBias", "Foliage OverOcclusion Bias"))
+		.RowTag("FoliageOverOcclusionBias")
+		.IsEnabled(RayTracingProxyEnabledAttr)
+		.NameContent()
+		[
+			SNew(STextBlock)
+			.Font(IDetailLayoutBuilder::GetDetailFont())
+			.Text(LOCTEXT("FoliageOverOcclusionBias", "Foliage OverOcclusion Bias"))
+			.ToolTipText(LOCTEXT("FoliageOverOcclusionBiasTooltip", "A bias to reduce foliage over occlusion in Lumen GI. 0: no adjustment, 1: full strength."))
+		]
+		.ValueContent()
+		.VAlign(VAlign_Center)
+		[
+			SNew(SSpinBox<float>)
+			.Font(IDetailLayoutBuilder::GetDetailFont())
+			.MinValue(0.0f)
+			.MaxValue(0.9f)
+			.Value(this, &FRayTracingProxySettingsLayout::GetFoliageOverOcclusionBias)
+			.OnValueChanged(this, &FRayTracingProxySettingsLayout::OnFoliageOverOcclusionBiasChanged)
+			.OnValueCommitted(this, &FRayTracingProxySettingsLayout::OnFoliageOverOcclusionBiasCommitted)
+		];
+	}
+
+	{
+		ChildrenBuilder.AddCustomRow(LOCTEXT("ApplyChanges", "Apply Changes"))
+		.RowTag("ApplyChanges")
+		.ValueContent()
+		.HAlign(HAlign_Left)
+		[
+			SNew(SButton)
+			.OnClicked(this, &FRayTracingProxySettingsLayout::OnApply)
+			.IsEnabled(this, &FRayTracingProxySettingsLayout::IsApplyNeeded)
+			.VAlign(VAlign_Center)
+			.HAlign(HAlign_Center)
+			[
+				SNew(STextBlock)
+				.Text(LOCTEXT("ApplyChanges", "Apply Changes"))
+				.Font(IDetailLayoutBuilder::GetDetailFont())
+			]
+		];
+	}
 }
 
 #undef LOCTEXT_NAMESPACE

@@ -2,9 +2,12 @@
 
 #pragma once
 
+#include "Helpers/PCGPointHelpers.h"
 
 #include "Math/Box.h"
 #include "PCGPoint.generated.h"
+
+#define UE_API PCG_API
 
 class IPCGAttributeAccessor;
 
@@ -24,21 +27,18 @@ enum class EPCGPointProperties : uint8
 	LocalCenter UMETA(Tooltip = "The local center location of the point's volume, halfway between the minimum and maximum bounds."),
 	Seed UMETA(Tooltip = "Used to seed random processes during various operations."),
 	LocalSize UMETA(Tooltip = "The difference between the maximum and minimum bounds of the point."),
-	ScaledLocalSize UMETA(Tooltip = "The difference between the maximum and minimum bounds of the point, after only the scale has been applied.")
+	ScaledLocalSize UMETA(Tooltip = "The difference between the maximum and minimum bounds of the point, after only the scale has been applied."),
+
+	Invalid = 255 UMETA(Hidden)
 };
 
 USTRUCT(BlueprintType)
-struct PCG_API FPCGPoint
+struct FPCGPoint
 {
 	GENERATED_BODY()
 public:
 	FPCGPoint() = default;
-	FPCGPoint(const FTransform& InTransform, float InDensity, int32 InSeed);
-
-	FBox GetLocalBounds() const;
-	FBox GetLocalDensityBounds() const;
-	void SetLocalBounds(const FBox& InBounds);
-	FBoxSphereBounds GetDensityBounds() const;
+	UE_API FPCGPoint(const FTransform& InTransform, float InDensity, int32 InSeed);
 
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Properties)
 	FTransform Transform;
@@ -64,38 +64,78 @@ public:
 	UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Category = "Properties|Metadata")
 	int64 MetadataEntry = -1;
 
-	FVector GetExtents() const { return (BoundsMax - BoundsMin) / 2.0; }
+	FBox GetLocalBounds() const
+	{
+		return PCGPointHelpers::GetLocalBounds(BoundsMin, BoundsMax);
+	}
+
+	FBox GetLocalDensityBounds() const
+	{
+		return PCGPointHelpers::GetLocalDensityBounds(Steepness, BoundsMin, BoundsMax);
+	}
+
+	void SetLocalBounds(const FBox& InBounds)
+	{
+		PCGPointHelpers::SetLocalBounds(InBounds, BoundsMin, BoundsMax);
+	}
+
+	FBoxSphereBounds GetDensityBounds() const
+	{
+		return PCGPointHelpers::GetDensityBounds(Transform, Steepness, BoundsMin, BoundsMax);
+	}
+
+	FVector GetExtents() const 
+	{ 
+		return PCGPointHelpers::GetExtents(BoundsMin, BoundsMax);
+	}
+
 	void SetExtents(const FVector& InExtents)
 	{
-		const FVector Center = GetLocalCenter();
-		BoundsMin = Center - InExtents;
-		BoundsMax = Center + InExtents;
+		PCGPointHelpers::SetExtents(InExtents, BoundsMin, BoundsMax);
 	}
 
-	FVector GetScaledExtents() const { return GetExtents() * Transform.GetScale3D(); }
+	FVector GetScaledExtents() const 
+	{ 
+		return PCGPointHelpers::GetScaledExtents(Transform, BoundsMin, BoundsMax);
+	}
 
-	FVector GetLocalCenter() const { return (BoundsMax + BoundsMin) / 2.0; }
+	FVector GetLocalCenter() const 
+	{ 
+		return PCGPointHelpers::GetLocalCenter(BoundsMin, BoundsMax);
+	}
+	
 	void SetLocalCenter(const FVector& InCenter)
 	{
-		const FVector Delta = InCenter - GetLocalCenter();
-		BoundsMin += Delta;
-		BoundsMax += Delta;
+		PCGPointHelpers::SetLocalCenter(InCenter, BoundsMin, BoundsMax);
 	}
 
-	FVector GetLocalSize() const { return BoundsMax - BoundsMin; }
-	FVector GetScaledLocalSize() const { return GetLocalSize() * Transform.GetScale3D(); }
+	FVector GetLocalSize() const 
+	{ 
+		return PCGPointHelpers::GetLocalSize(BoundsMin, BoundsMax);
+	}
+	
+	FVector GetScaledLocalSize() const 
+	{ 
+		return PCGPointHelpers::GetScaledLocalSize(Transform, BoundsMin, BoundsMax);
+	}
 
-	void ApplyScaleToBounds();
+	void ApplyScaleToBounds()
+	{
+		PCGPointHelpers::ApplyScaleToBounds(Transform, BoundsMin, BoundsMax);
+	}
 
-	void ResetPointCenter(const FVector& BoundsRatio);
+	void ResetPointCenter(const FVector& BoundsRatio)
+	{
+		PCGPointHelpers::ResetPointCenter(BoundsRatio, Transform, BoundsMin, BoundsMax);
+	}
 
 	using PointCustomPropertyGetter = TFunction<bool(const FPCGPoint&, void*)>;
 	using PointCustomPropertySetter = TFunction<bool(FPCGPoint&, const void*)>;
 
-	static bool HasCustomPropertyGetterSetter(FName Name);
-	static TUniquePtr<IPCGAttributeAccessor> CreateCustomPropertyAccessor(FName Name);
+	static UE_API bool HasCustomPropertyGetterSetter(FName Name);
+	static UE_API TUniquePtr<IPCGAttributeAccessor> CreateCustomPropertyAccessor(FName Name);
 
-	bool Serialize(FStructuredArchive::FSlot Slot);
+	UE_API bool Serialize(FStructuredArchive::FSlot Slot);
 };
 
 template<>
@@ -105,4 +145,7 @@ struct TStructOpsTypeTraits<FPCGPoint> : public TStructOpsTypeTraitsBase2<FPCGPo
 	{
 		WithStructuredSerializer = true,
 	};
+	static constexpr EPropertyObjectReferenceType WithSerializerObjectReferences = EPropertyObjectReferenceType::None;
 };
+
+#undef UE_API

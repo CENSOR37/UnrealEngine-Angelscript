@@ -8,7 +8,9 @@
 
 namespace uLang
 {
+class CClassDefinition;
 class CDefinition;
+class CInterface;
 class CScope;
 class CTypeBase;
 struct SAccessLevel;
@@ -33,6 +35,7 @@ struct SAccessibilityScope
     const CTypeBase* _SuperType{ nullptr };
 
     bool IsUniversal() const       { return _Kind == SAccessibilityScope::EKind::Universal; }
+    bool IsEpicInternal() const { return _Kind == SAccessibilityScope::EKind::EpicInternal; }
 
     bool IsVisibleInDigest(SDigestScope DigestScope) const
     {
@@ -57,5 +60,8 @@ private:
 
 VERSECOMPILER_API SAccessibilityScope GetAccessibilityScope(const CDefinition& Definition, const SAccessLevel& InitialAccessLevel);
 VERSECOMPILER_API SAccessibilityScope GetAccessibilityScope(const CDefinition& Definition);
+
+VERSECOMPILER_API SAccessibilityScope GetConstructorAccessibilityScope(const CClassDefinition& Class);
+VERSECOMPILER_API SAccessibilityScope GetConstructorAccessibilityScope(const CInterface& Interface);
 
 } // namespace uLang

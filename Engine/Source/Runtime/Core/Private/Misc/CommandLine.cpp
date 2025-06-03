@@ -18,11 +18,24 @@ TCHAR FCommandLine::CmdLine[FCommandLine::MaxCommandLineSize] = {};
 TCHAR FCommandLine::OriginalCmdLine[FCommandLine::MaxCommandLineSize] = {};
 TCHAR FCommandLine::LoggingCmdLine[FCommandLine::MaxCommandLineSize] = {};
 TCHAR FCommandLine::LoggingOriginalCmdLine[FCommandLine::MaxCommandLineSize] = {};
+TMap<FString, FCommandLine::FRegisteredArgData> FCommandLine::RegisteredArgs;
 
-FString& FCommandLine::GetSubprocessCommandLine_Internal()
+class FInitializedCommandlinesArray : public TArray<FString>
 {
-	static FString SubprocessCommandLine = TEXT(" -Multiprocess");
-	return SubprocessCommandLine;
+public:
+	FInitializedCommandlinesArray()
+	{
+		SetNum((int)ECommandLineArgumentFlags::AllContexts);
+		this->operator[]((int)ECommandLineArgumentFlags::AllContexts - 1) = TEXT(" -Multiprocess");
+	}
+};
+
+FString& FCommandLine::GetSubprocessCommandLine_Internal(ECommandLineArgumentFlags ContextFlags)
+{
+	static FInitializedCommandlinesArray SubprocessCommandLines;
+	int Index = (int)(ContextFlags & ECommandLineArgumentFlags::AllContexts) - 1;
+	check(Index >= 0);
+	return SubprocessCommandLines[Index];
 }
 
 bool FCommandLine::IsInitialized()
@@ -79,22 +92,44 @@ bool FCommandLine::Set(const TCHAR* NewCommandLine)
 
 	FCString::Strncpy( CmdLine, NewCommandLine, UE_ARRAY_COUNT(CmdLine) );
 	FCString::Strncpy(LoggingCmdLine, NewCommandLine, UE_ARRAY_COUNT(LoggingCmdLine));
+
 	// If configured as part of the build, strip out any unapproved args
 	ApplyCommandLineAllowList();
 
 	bIsInitialized = true;
 	CmdLineVersion++;
 
+	// Check that the command line doesn't exceed our internal storage limit
+	int NewCommandLineLength = FCString::Strlen(NewCommandLine);
+	if (NewCommandLineLength >= UE_ARRAY_COUNT(CmdLine))
+	{
+		FText ErrorMessage = FText::Format(NSLOCTEXT("Engine", "CmdLineTooLong", "Error: Command-line exceeds internal storage limit.\nLength = {0}\nLimit={1}"),
+			NewCommandLineLength, int32(UE_ARRAY_COUNT(CmdLine)-1));
+#if !UE_BUILD_SHIPPING
+		// We can't call FApp::IsUnattended, because command line setting can be called before FApp::IsUnattended can read from the command line
+		if (!FParse::Param(FCommandLine::Get(), TEXT("UNATTENDED")))
+		{
+			FMessageDialog::Open(EAppMsgType::Ok, ErrorMessage);
+			return false;
+		}
+#endif
+		UE_LOG(LogInit, Fatal, TEXT("%s"), *ErrorMessage.ToString());
+	}
+
 	// Check for the '-' that normal ones get converted to in Outlook. It's important to do it AFTER the command line is initialized
 	if (StringHasBadDashes(NewCommandLine))
 	{
-		FText ErrorMessage = FText::Format(NSLOCTEXT("Engine", "ComdLineHasInvalidChar", "Error: Command-line contains an invalid '-' character, likely pasted from an email.\nCmdline = {0}"), FText::FromString(NewCommandLine));
+		FText ErrorMessage = FText::Format(NSLOCTEXT("Engine", "CmdLineHasInvalidChar", "Error: Command-line contains an invalid '-' character, likely pasted from an email.\nCmdline = {0}"),
+			FText::FromString(NewCommandLine));
 #if !UE_BUILD_SHIPPING
-		FMessageDialog::Open(EAppMsgType::Ok, ErrorMessage);
-		return false;
-#else
-		UE_LOG(LogInit, Fatal, TEXT("%s"), *ErrorMessage.ToString());
+		// We can't call FApp::IsUnattended, because command line setting can be called before FApp::IsUnattended can read from the command line
+		if (!FParse::Param(FCommandLine::Get(), TEXT("UNATTENDED")))
+		{
+			FMessageDialog::Open(EAppMsgType::Ok, ErrorMessage);
+			return false;
+		}
 #endif
+		UE_LOG(LogInit, Fatal, TEXT("%s"), *ErrorMessage.ToString());
 	}
 
 	return true;
@@ -102,7 +137,7 @@ bool FCommandLine::Set(const TCHAR* NewCommandLine)
 
 void FCommandLine::Append(const TCHAR* AppendString)
 {
-	FCString::Strncat( CmdLine, AppendString, UE_ARRAY_COUNT(CmdLine) );
+	FCString::StrncatTruncateDest( CmdLine, UE_ARRAY_COUNT(CmdLine), AppendString );
 	CmdLineVersion++;
 	// If configured as part of the build, strip out any unapproved args
 	ApplyCommandLineAllowList();
@@ -315,9 +350,21 @@ void FCommandLine::BuildCommandLineAllowList(TCHAR* CommandLine, uint32 ArrayCou
 }
 #endif
 
-void FCommandLine::AddToSubprocessCommandline( const TCHAR* Param )
+void FCommandLine::RegisterArgument(FStringView Name, ECommandLineArgumentFlags Flags, FStringView Description)
 {
-	FString& SubprocessCommandLine = GetSubprocessCommandLine_Internal();
+	if ((Flags & ECommandLineArgumentFlags::AllContexts) == ECommandLineArgumentFlags::None)
+	{
+		return;
+	}
+
+	FRegisteredArgData& RegisteredArg = RegisteredArgs.FindOrAdd(FString(Name));
+	RegisteredArg.Flags |= Flags;
+	RegisteredArg.Description = Description;
+}
+
+void FCommandLine::AddToSubprocessCommandLine_Internal(const TCHAR* Param, ECommandLineArgumentFlags ApplicationContextFlags)
+{
+	FString& SubprocessCommandLine = GetSubprocessCommandLine_Internal(ApplicationContextFlags);
 
 	check( Param != NULL );
 	if (Param[0] != ' ')
@@ -327,9 +374,78 @@ void FCommandLine::AddToSubprocessCommandline( const TCHAR* Param )
 	SubprocessCommandLine += Param;
 }
 
+void FCommandLine::AddToSubprocessCommandline( const TCHAR* Param )
+{
+	AddToSubprocessCommandLine_Internal(Param, ECommandLineArgumentFlags::AllContexts);
+}
+
+void FCommandLine::AddToSubprocessCommandLine( const TCHAR* Param, ECommandLineArgumentFlags ApplicationContextFlags )
+{
+	if ((ApplicationContextFlags & ECommandLineArgumentFlags::AllContexts) == ECommandLineArgumentFlags::None)
+	{
+		return;
+	}
+
+	AddToSubprocessCommandLine_Internal(Param, ApplicationContextFlags);
+}
+
 const FString& FCommandLine::GetSubprocessCommandline()
 {
-	return GetSubprocessCommandLine_Internal();
+	// Get exclusively the arguments that are applied to an AllContexts run
+	return GetSubprocessCommandLine_Internal(ECommandLineArgumentFlags::AllContexts);
+}
+
+void FCommandLine::BuildSubprocessCommandLine(ECommandLineArgumentFlags ApplicationContextFlags, bool bOnlyInherited, FStringBuilderBase& OutCommandline)
+{
+	if ((ApplicationContextFlags & ECommandLineArgumentFlags::AllContexts) == ECommandLineArgumentFlags::None)
+	{
+		return;
+	}
+
+	if (!bOnlyInherited)
+	{
+		// Append all explicitly supplied subprocess arguments
+		for (int ContextPermutation = 1; ContextPermutation < (int)ECommandLineArgumentFlags::AllContexts; ++ContextPermutation)
+		{
+			if (ContextPermutation & (int)ApplicationContextFlags)
+			{
+				OutCommandline.Append(GetSubprocessCommandLine_Internal((ECommandLineArgumentFlags)ContextPermutation));
+			}
+		}
+		OutCommandline.Append(GetSubprocessCommandLine_Internal(ECommandLineArgumentFlags::AllContexts));
+	}
+
+	// Append all inherited arguments
+	const TCHAR* Stream = Get();
+	FString NextToken;
+	while (FParse::Token(Stream, NextToken, false))
+	{
+		if (NextToken.StartsWith(TEXT("-")))
+		{
+			FStringView NextTokenView(NextToken);
+			NextTokenView.RightChopInline(1); //Chop the leading dash from the view
+			for (const TPair<FString, FRegisteredArgData>& RegisteredArg : RegisteredArgs)
+			{
+				if ((RegisteredArg.Value.Flags & ECommandLineArgumentFlags::Inherit) != ECommandLineArgumentFlags::Inherit)
+				{
+					continue;
+				}
+
+				if (((RegisteredArg.Value.Flags & ApplicationContextFlags) != ECommandLineArgumentFlags::None) && NextTokenView.StartsWith(RegisteredArg.Key))
+				{
+					if ((NextTokenView.Len() == RegisteredArg.Key.Len()) || (NextTokenView[RegisteredArg.Key.Len()] == TCHAR('=')))
+					{
+						if (OutCommandline.Len() != 0)
+						{
+							OutCommandline.AppendChar(TCHAR(' '));
+						}
+						OutCommandline.Append(NextToken);
+						break;
+					}
+				}
+			}
+		}
+	}
 }
 
 /** 

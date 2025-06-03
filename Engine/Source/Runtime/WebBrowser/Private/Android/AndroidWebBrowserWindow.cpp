@@ -30,12 +30,14 @@ FAndroidWebBrowserWindow::FAndroidWebBrowserWindow(FString InUrl, TOptional<FStr
 	, bUseTransparency(InUseTransparency)
 	, DocumentState(EWebBrowserDocumentState::NoDocument)
 	, ErrorCode(0)
-	, Scripting(new FMobileJSScripting(bInJSBindingToLoweringEnabled))
 	, AndroidWindowSize(FIntPoint(1024, 768))
 	, bIsDisabled(false)
 	, bIsVisible(true)
 	, bTickedLastFrame(true)
 {
+	bool bInjectJSOnPageStarted = false;
+	GConfig->GetBool(TEXT("Browser"), TEXT("bInjectJSOnPageStarted"), bInjectJSOnPageStarted, GEngineIni);
+	Scripting = MakeShared<FMobileJSScripting>(bInJSBindingToLoweringEnabled, bInjectJSOnPageStarted);
 	// Deal with optional texture resolution override
 	FString WebViewTextureSize;
 	if (GConfig->GetString(TEXT("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings"), TEXT("WebViewTextureSize"), WebViewTextureSize, GEngineIni))
@@ -307,19 +309,28 @@ void FAndroidWebBrowserWindow::NotifyDocumentError(const FString& InCurrentUrl, 
 
 void FAndroidWebBrowserWindow::NotifyDocumentLoadingStateChange(const FString& InCurrentUrl, bool IsLoading)
 {
+	// This method may called several times with IsLoading = false (one time for each frame in the page)
 	// Ignore a load completed notification if there was an error.
 	// For load started, reset any errors from previous page load.
-	if (IsLoading || DocumentState != EWebBrowserDocumentState::Error)
+	bool bIsNotError = DocumentState != EWebBrowserDocumentState::Error;
+	if (IsLoading || bIsNotError)
 	{
-		if(!CurrentUrl.Equals(InCurrentUrl, ESearchCase::CaseSensitive))
+		if (!CurrentUrl.Equals(InCurrentUrl, ESearchCase::CaseSensitive))
 		{
 			CurrentUrl = InCurrentUrl;
 			UrlChangedEvent.Broadcast(CurrentUrl);
 		}
 
-		if(!IsLoading && !InCurrentUrl.StartsWith("javascript:"))
+		if (bIsNotError && !InCurrentUrl.StartsWith("javascript:"))
 		{
-			Scripting->PageLoaded(SharedThis(this));
+			if (IsLoading)
+			{
+				Scripting->PageStarted(SharedThis(this));
+			}
+			else
+			{
+				Scripting->PageLoaded(SharedThis(this));
+			}
 		}
 		ErrorCode = 0;
 		DocumentState = IsLoading
@@ -343,6 +354,11 @@ TSharedPtr<SWindow> FAndroidWebBrowserWindow::GetParentWindow() const
 void FAndroidWebBrowserWindow::SetParentWindow(TSharedPtr<SWindow> Window)
 {
 	ParentWindow = Window;
+}
+
+void FAndroidWebBrowserWindow::ShowFloatingCloseButton(bool bShow, bool bDraggable)
+{
+	BrowserWidget->ShowFloatingCloseButton(bShow, bDraggable);
 }
 
 void FAndroidWebBrowserWindow::ExecuteJavascript(const FString& Script)
@@ -395,6 +411,14 @@ void FAndroidWebBrowserWindow::SetTickLastFrame()
 bool FAndroidWebBrowserWindow::IsVisible()
 {
 	return bIsVisible;
+}
+
+void FAndroidWebBrowserWindow::FloatingCloseButtonPressed()
+{
+	if (OnFloatingCloseButtonPressed().IsBound())
+	{
+		OnFloatingCloseButtonPressed().Execute();
+	}
 }
 
 #endif // USE_ANDROID_JNI

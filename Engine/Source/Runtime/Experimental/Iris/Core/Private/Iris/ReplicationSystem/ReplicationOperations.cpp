@@ -5,6 +5,7 @@
 #include "Iris/Core/IrisLog.h"
 #include "Net/Core/NetBitArray.h"
 #include "Iris/ReplicationState/ReplicationStateUtil.h"
+#include "Iris/ReplicationState/InternalPropertyReplicationState.h"
 #include "Iris/ReplicationState/InternalReplicationStateDescriptorUtils.h"
 #include "Iris/ReplicationSystem/ObjectReferenceCache.h"
 #include "Iris/ReplicationSystem/ReplicationFragment.h"
@@ -26,6 +27,7 @@
 #include "Net/Core/Trace/NetDebugName.h"
 #include "DequantizeAndApplyHelper.h"
 #include "HAL/IConsoleManager.h"
+#include "HAL/UnrealMemory.h"
 #include "UObject/CoreNetTypes.h"
 
 #include "CoreTypes.h"
@@ -661,6 +663,11 @@ void FReplicationStateOperations::DeserializeDeltaWithMask(FNetSerializationCont
 	}
 }
 
+void FReplicationStateOperations::ApplyStruct(FNetSerializationContext& Context, uint8* RESTRICT DstExternalBuffer, const uint8* RESTRICT SrcExternalBuffer, const FReplicationStateDescriptor* Descriptor)
+{
+	Private::InternalApplyStructProperty(Descriptor, DstExternalBuffer, SrcExternalBuffer);
+}
+
 bool FReplicationInstanceOperations::PollAndCopyPropertyData(const FReplicationInstanceProtocol* InstanceProtocol, EReplicationFragmentTraits ExcludeTraits, EReplicationFragmentPollFlags PollOptions)
 {
 	bool bIsStateDirty = false;
@@ -877,7 +884,7 @@ void FReplicationInstanceOperations::OutputInternalStateToString(FNetSerializati
 		if (!EnumHasAnyFlags(CurrentFragment->GetTraits(), EReplicationFragmentTraits::HasPersistentTargetStateBuffer))
 		{
 			// Allocate buffer for temporary state and construct the external state
-			uint8* StateBuffer = (uint8*)GMalloc->Malloc(CurrentDescriptor->ExternalSize, CurrentDescriptor->ExternalAlignment);
+			uint8* StateBuffer = (uint8*)FMemory::Malloc(CurrentDescriptor->ExternalSize, CurrentDescriptor->ExternalAlignment);
 			CurrentDescriptor->ConstructReplicationState(StateBuffer, CurrentDescriptor);
 	
 			// Dequantize state data
@@ -890,7 +897,7 @@ void FReplicationInstanceOperations::OutputInternalStateToString(FNetSerializati
 
 			// Free buffer
 			CurrentDescriptor->DestructReplicationState(StateBuffer, CurrentDescriptor);
-			GMalloc->Free(StateBuffer);
+			FMemory::Free(StateBuffer);
 		}
 		else
 		{
@@ -943,7 +950,7 @@ void FReplicationInstanceOperations::OutputInternalDefaultStateToString(FNetSeri
 		if (!EnumHasAnyFlags(CurrentFragment->GetTraits(), EReplicationFragmentTraits::HasPersistentTargetStateBuffer))
 		{
 			// Allocate buffer for temporary state and construct the external state
-			uint8* StateBuffer = (uint8*)GMalloc->Malloc(CurrentDescriptor->ExternalSize, CurrentDescriptor->ExternalAlignment);
+			uint8* StateBuffer = (uint8*)FMemory::Malloc(CurrentDescriptor->ExternalSize, CurrentDescriptor->ExternalAlignment);
 			CurrentDescriptor->ConstructReplicationState(StateBuffer, CurrentDescriptor);
 
 			// Dequantize state data
@@ -956,7 +963,7 @@ void FReplicationInstanceOperations::OutputInternalDefaultStateToString(FNetSeri
 
 			// Free buffer
 			CurrentDescriptor->DestructReplicationState(StateBuffer, CurrentDescriptor);
-			GMalloc->Free(StateBuffer);
+			FMemory::Free(StateBuffer);
 		}
 		else
 		{
@@ -1385,6 +1392,14 @@ bool FReplicationProtocolOperations::IsEqualQuantizedState(FNetSerializationCont
 	}
 
 	return true;
+}
+
+void ResetLifetimeConditionDebugNames()
+{
+	for (FNetDebugName& Name : Private::s_LifetimeConditionDebugNames)
+	{
+		Name.DebugNameId = 0;
+	}
 }
 
 }

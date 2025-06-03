@@ -14,6 +14,7 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeCopyMaterial.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeSkeletalMesh.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeStaticMesh.h"
+#include "MuCOE/Nodes/CustomizableObjectNodeStaticString.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeTable.h"
 #include "MuCOE/Nodes/SCustomizableObjectNodeMaterial.h"
 #include "ObjectEditorUtils.h"
@@ -23,6 +24,7 @@
 #include "MuCOE/CustomizableObjectEditorLogger.h"
 #include "MuCOE/CustomizableObjectEditorUtilities.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeExternalPin.h"
+#include "MuCOE/CustomizableObjectMacroLibrary/CustomizableObjectMacroLibrary.h"
 
 class SGraphNode;
 class SWidget;
@@ -103,7 +105,7 @@ bool UCustomizableObjectNodeMaterialRemapPinsByName::HasSavedPinData(const UCust
 
 bool UCustomizableObjectNodeMaterialPinDataImage::IsDefault() const
 {
-	const UCustomizableObjectNodeMaterialPinDataImage* Default = Cast<UCustomizableObjectNodeMaterialPinDataImage>(GetClass()->ClassDefaultObject);
+	const UCustomizableObjectNodeMaterialPinDataImage* Default = Cast<UCustomizableObjectNodeMaterialPinDataImage>(GetClass()->GetDefaultObject(false));
 
 	return PinMode == Default->PinMode &&
 		UVLayoutMode == Default->UVLayoutMode &&
@@ -327,12 +329,21 @@ void UCustomizableObjectNodeMaterial::AllocateDefaultPins(UCustomizableObjectNod
 	}
 	
 	{
-		const FString PinFriendlyName = TEXT("Table Material");
+		const FString PinFriendlyName = UEdGraphSchema_CustomizableObject::GetPinCategoryFriendlyName(Schema->PC_MaterialAsset).ToString();
 		const FString PinName = PinFriendlyName + FString(TEXT("_Input_Pin"));
 		UEdGraphPin* TableMaterialPin = CustomCreatePin(EGPD_Input, Schema->PC_MaterialAsset, FName(*PinName));
 		TableMaterialPin->PinFriendlyName = FText::FromString(PinFriendlyName);
 		TableMaterialPin->bDefaultValueIsIgnored = true;
 		TableMaterialPin->PinToolTip = "Pin for a Material from a Table Node";
+	}
+
+	{
+		const FString PinFriendlyName = "Enable Tags";
+		const FString PinName = PinFriendlyName + FString(TEXT("_Input_Pin"));
+		UEdGraphPin* TagsPin = CustomCreatePin(EGPD_Input, Schema->PC_String, FName(PinName), true);
+		TagsPin->PinFriendlyName = FText::FromString(PinFriendlyName);
+		TagsPin->PinToolTip = "List of Tags that this node will Enable";
+		EnableTagsPinRef = TagsPin;
 	}
 
 	for (const EMaterialParameterType Type : ParameterTypes)
@@ -381,6 +392,11 @@ void UCustomizableObjectNodeMaterial::BackwardsCompatibleFixup(int32 Customizabl
 	
 	if (CustomizableObjectCustomVersion == FCustomizableObjectCustomVersion::AutomaticNodeMaterial)
 	{
+		if (Material)
+		{
+			ConditionalPostLoadReference(*Material); // Make sure the Material has been fully loaded.
+		}
+		
 		for (const FCustomizableObjectNodeMaterialImage& Image : Images_DEPRECATED)
 		{
 			const FString OldPinName = (Image.LayerIndex == -1 ? Image.Name : Image.PinName) + FString(TEXT("_Input_Image"));
@@ -569,11 +585,21 @@ void UCustomizableObjectNodeMaterial::BackwardsCompatibleFixup(int32 Customizabl
 	
 	if (CustomizableObjectCustomVersion == FCustomizableObjectCustomVersion::NodeMaterialAddTablePin)
 	{
+		if (Material)
+		{
+			ConditionalPostLoadReference(*Material); // Make sure the Material has been fully loaded.
+		}
+		
 		Super::ReconstructNode();
 	}
 
 	if (CustomizableObjectCustomVersion == FCustomizableObjectCustomVersion::AddedTableMaterialSwitch)
 	{
+		if (Material)
+		{
+			ConditionalPostLoadReference(*Material); // Make sure the Material has been fully loaded.
+		}
+		
 		UMaterialInstance* DefaultPinValue = nullptr;
 
 		if (const UEdGraphPin* MaterialAssetPin = GetMaterialAssetPin())
@@ -658,6 +684,10 @@ void UCustomizableObjectNodeMaterial::BackwardsCompatibleFixup(int32 Customizabl
 					{
 						PinData.PinMode = EPinMode::Mutable;
 					}
+					else if (PinData.PinMode == EPinMode::Passthrough)
+					{
+						PinData.PinMode = EPinMode::Mutable;
+					}
 				}
 				else if (LinkedPin->PinType.PinCategory == UEdGraphSchema_CustomizableObject::PC_PassThroughImage)
 				{
@@ -665,6 +695,10 @@ void UCustomizableObjectNodeMaterial::BackwardsCompatibleFixup(int32 Customizabl
 
 					if (PinData.PinMode == EPinMode::Default &&
 						TextureParametersMode == ENodePinMode::Mutable)
+					{
+						PinData.PinMode = EPinMode::Passthrough;
+					}
+					else if (PinData.PinMode == EPinMode::Mutable)
 					{
 						PinData.PinMode = EPinMode::Passthrough;
 					}
@@ -684,6 +718,8 @@ void UCustomizableObjectNodeMaterial::BackwardsCompatibleFixup(int32 Customizabl
 	{
 		if (Material && Material->GetCachedExpressionData().bHasMaterialLayers)
 		{
+			ConditionalPostLoadReference(*Material); // Make sure the Material has been fully loaded.
+			
 			// Needed since we can not get the layer index of repeated parameters
 			Super::ReconstructNode();
 		}
@@ -725,7 +761,34 @@ void UCustomizableObjectNodeMaterial::BackwardsCompatibleFixup(int32 Customizabl
 			MaterialPin->PinName = FName(PinName);
 			MaterialPin->PinFriendlyName = FText::FromString(PinFriendlyName);
 		}
+	}
 
+	if (CustomizableObjectCustomVersion == FCustomizableObjectCustomVersion::UpdatedNodesPinName)
+	{
+		const FString ExpectedPinFriendlyName = "Table Material";
+		const FString ExpectedPinName = ExpectedPinFriendlyName + FString(TEXT("_Input_Pin"));	
+		
+		if (UEdGraphPin* FoundPin = FindPin(ExpectedPinName,EGPD_Input))
+		{
+			const FString TargetPinFriendlyName = "Material";
+			const FString TargetPinName = TargetPinFriendlyName + FString(TEXT("_Input_Pin"));
+			
+			FoundPin->PinFriendlyName = FText::FromString(TargetPinFriendlyName);
+			FoundPin->PinName = FName(TargetPinName);
+		}
+	}
+
+	if (CustomizableObjectCustomVersion == FCustomizableObjectCustomVersion::EnableMutableMacrosNewVersion)
+	{
+		if (!EnableTagsPinRef.Get())
+		{
+			const FString PinFriendlyName = "Enable Tags";
+			const FString PinName = PinFriendlyName + FString(TEXT("_Input_Pin"));
+			UEdGraphPin* TagsPin = CustomCreatePin(EGPD_Input, UEdGraphSchema_CustomizableObject::PC_String, FName(PinName), true);
+			TagsPin->PinFriendlyName = FText::FromString(PinFriendlyName);
+			TagsPin->PinToolTip = "List of Tags that this node will Enable";
+			EnableTagsPinRef = TagsPin;
+		}
 	}
 }
 
@@ -735,17 +798,6 @@ void UCustomizableObjectNodeMaterial::Serialize(FArchive& Ar)
 	Super::Serialize(Ar);
 
 	Ar.UsingCustomVersion(FCustomizableObjectCustomVersion::GUID);
-}
-
-
-void UCustomizableObjectNodeMaterial::PostLoad()
-{
-	Super::PostLoad();
-	
-	if (Material)
-	{
-		ConditionalPostLoadReference(*Material); // Make sure the Material has been fully loaded.
-	}
 }
 
 
@@ -781,13 +833,6 @@ FText UCustomizableObjectNodeMaterial::GetNodeTitle(ENodeTitleType::Type TitleTy
 
 		return FText::Format(LOCTEXT("MeshSection_Title", "{MeshSectionName}\nMesh Section"), Args);
 	}
-}
-
-
-FLinearColor UCustomizableObjectNodeMaterial::GetNodeTitleColor() const
-{
-	const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
-	return Schema->GetPinTypeColor(Schema->PC_Material);
 }
 
 
@@ -839,8 +884,8 @@ UEdGraphPin* UCustomizableObjectNodeMaterial::GetMeshPin() const
 
 UEdGraphPin* UCustomizableObjectNodeMaterial::GetMaterialAssetPin() const
 {
-	FString PinFriendlyName = TEXT("Table Material");
-	FString PinName = PinFriendlyName + FString(TEXT("_Input_Pin"));
+	const FString PinFriendlyName = UEdGraphSchema_CustomizableObject::GetPinCategoryFriendlyName(UEdGraphSchema_CustomizableObject::PC_MaterialAsset).ToString();
+	const FString PinName = PinFriendlyName + FString(TEXT("_Input_Pin"));
 
 	UEdGraphPin* Pin = FindPin(PinName);
 
@@ -850,8 +895,14 @@ UEdGraphPin* UCustomizableObjectNodeMaterial::GetMaterialAssetPin() const
 	}
 	else
 	{
-		return FindPin(TEXT("Table Material"));
+		return FindPin(PinFriendlyName);
 	}
+}
+
+
+UEdGraphPin* UCustomizableObjectNodeMaterial::GetEnableTagsPin() const
+{
+	return EnableTagsPinRef.Get();
 }
 
 
@@ -961,7 +1012,9 @@ int32 UCustomizableObjectNodeMaterial::GetImageUVLayout(const int32 ImageIndex) 
 	const int32 UVIndex = GetImageUVLayoutFromMaterial(ImageIndex);
 	if (UVIndex == -1)
 	{
-		FCustomizableObjectEditorLogger::CreateLog(LOCTEXT("UVLayoutMaterialError", "Could not deduce the UV Layout Index from the UMaterial. Nodes connected to the Texture Sample UVs pin are supported."))
+		const FText ParamName = FText::FromName(GetParameterName(EMaterialParameterType::Texture, ImageIndex));
+		const FText Msg = FText::Format(LOCTEXT("UVLayoutMaterialError", "Could not deduce the UV Layout Index in [{0}]. Use [Index] UV Layout Mode or, in the UMaterial, remove any nodes connected to the [UVs] pin in [{0}] node ."), ParamName);
+		FCustomizableObjectEditorLogger::CreateLog(Msg)
 			.Severity(EMessageSeverity::Warning)
 			.Context(*this)
 			.Log();
@@ -1210,7 +1263,43 @@ bool UCustomizableObjectNodeMaterial::IsReuseMaterialBetweenLODs() const
 }
 
 
-TArray<FString>* UCustomizableObjectNodeMaterial::GetEnableTags()
+TArray<FString> UCustomizableObjectNodeMaterial::GetEnableTags(TArray<const UCustomizableObjectNodeMacroInstance*>* MacroContext)
+{
+	// Getting tags from linked pin
+	const UEdGraphPin* EnableTagsPin = GetEnableTagsPin();
+
+	if (!EnableTagsPin)
+	{
+		return Tags;
+	}
+
+	const TArray<UEdGraphPin*> ConnectedPins = FollowInputPinArray(*EnableTagsPin);
+
+	if (ConnectedPins.Num())
+	{
+		TArray<FString> OutTags;
+
+		for (const UEdGraphPin* StringPin : ConnectedPins)
+		{
+			const UEdGraphPin* SourceStringPin = GraphTraversal::FindIOPinSourceThroughMacroContext(*StringPin, MacroContext);
+
+			if (SourceStringPin)
+			{
+				if (const UCustomizableObjectNodeStaticString* StringNode = Cast<UCustomizableObjectNodeStaticString>(SourceStringPin->GetOwningNode()))
+				{
+					OutTags.AddUnique(StringNode->Value);
+				}
+			}
+		}
+
+		return OutTags;
+	}
+
+	return Tags;
+}
+
+
+TArray<FString>* UCustomizableObjectNodeMaterial::GetEnableTagsArray()
 {
 	return &Tags;
 }
@@ -1475,35 +1564,6 @@ void UCustomizableObjectNodeMaterial::MeshPostEditChangeProperty(FPostEditChange
 		else if (UCustomizableObjectNode* MeshNode = Cast<UCustomizableObjectNode>(Parameters.Node))
 		{
 			MeshNode->PostEditChangePropertyDelegate.RemoveDynamic(this, &UCustomizableObjectNodeMaterial::MeshPostEditChangeProperty);
-		}
-	}
-}
-
-
-void UCustomizableObjectNodeMaterial::BreakExistingConnectionsPostConnection(UEdGraphPin* InputPin, UEdGraphPin* OutputPin)
-{
-	if (OutputPin->GetOwningNode() == this) // Case: NodeMaterial (OutputPin) --> (InputPin) Other Node
-	{
-		// Allow multiple NodeCopyMaterial nodes to be connected
-		if (InputPin->GetOwningNode()->IsA(UCustomizableObjectNodeCopyMaterial::StaticClass()))
-		{
-			return;
-		}
-
-		// Remove the previous NodeMaterial
-		UEdGraphPin* RemovePin = nullptr;
-
-		for (UEdGraphPin* Pin : OutputPin->LinkedTo)
-		{
-			if (Pin != InputPin && !Pin->GetOwningNode()->IsA(UCustomizableObjectNodeCopyMaterial::StaticClass())) {
-				RemovePin = Pin;
-				break;
-			}
-		}
-
-		if (RemovePin)
-		{
-			GetSchema()->BreakSinglePinLink(OutputPin, RemovePin); // Can not be called inside the range for loop.
 		}
 	}
 }

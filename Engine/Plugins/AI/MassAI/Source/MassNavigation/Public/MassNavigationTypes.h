@@ -2,9 +2,11 @@
 
 #pragma once
 
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "MassEntityTypes.h"
 #include "MassCommonTypes.h"
 #include "RandomSequence.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "MassNavigationTypes.generated.h"
 
 MASSNAVIGATION_API DECLARE_LOG_CATEGORY_EXTERN(LogMassNavigation, Warning, All);
@@ -26,4 +28,23 @@ enum class EMassMovementAction : uint8
 	Stand,		// Stop and stand.
 	Move,		// Move or keep on moving.
 	Animate,	// Animation has control over the transform
+};
+
+/** Target location used by tasks */
+USTRUCT()
+struct FMassTargetLocation
+{
+	GENERATED_BODY()
+
+	void Reset()
+	{
+		EndOfPathPosition.Reset();
+		EndOfPathIntent = EMassMovementAction::Move;
+	}
+	
+	/** Optional end of path location. */
+	TOptional<FVector> EndOfPathPosition;
+
+	/** Movement intent at the end of the path */
+	EMassMovementAction EndOfPathIntent = EMassMovementAction::Move;
 };

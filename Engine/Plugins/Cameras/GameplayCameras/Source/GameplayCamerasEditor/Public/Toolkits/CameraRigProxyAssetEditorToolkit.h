@@ -26,13 +26,17 @@ public:
 	FCameraRigProxyAssetEditorToolkit(UCameraRigProxyAssetEditor* InOwningAssetEditor);
 	~FCameraRigProxyAssetEditorToolkit();
 
+	void SetCameraRigProxyAsset(UCameraRigProxyAsset* InCameraRigProxyAsset);
+
 protected:
 
 	// FBaseAssetToolkit interface
 	virtual void RegisterTabSpawners(const TSharedRef<class FTabManager>& TabManager) override;
 	virtual void UnregisterTabSpawners(const TSharedRef<FTabManager>& InTabManager) override;
 	virtual void CreateWidgets() override;
+	virtual void RegisterToolbar() override;
 	virtual void PostInitAssetEditor() override;
+	virtual void PostRegenerateMenusAndToolbars() override;
 
 	// IToolkit interface
 	virtual FText GetBaseToolkitName() const override;

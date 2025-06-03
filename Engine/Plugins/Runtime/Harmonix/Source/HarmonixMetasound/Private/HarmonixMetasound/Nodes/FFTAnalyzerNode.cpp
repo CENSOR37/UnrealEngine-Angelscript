@@ -138,7 +138,7 @@ namespace HarmonixMetasound
 			{
 				InputData.GetOrCreateDefaultDataReadReference<bool>(
 					Inputs::EnableName, InParams.OperatorSettings),
-				InputData.GetOrConstructDataReadReference<FAudioBuffer>(
+				InputData.GetOrCreateDefaultDataReadReference<FAudioBuffer>(
 					METASOUND_GET_PARAM_NAME(Inputs::Audio), InParams.OperatorSettings),
 				InputData.GetOrCreateDefaultDataReadReference<int32>(
 					METASOUND_GET_PARAM_NAME(Inputs::FFTSize), InParams.OperatorSettings),
@@ -265,14 +265,7 @@ namespace HarmonixMetasound
 		int32 SampleRate = 0;
 	};
 
-	class FFFTAnalyzerNode final : public FNodeFacade
-	{
-	public:
-		explicit FFFTAnalyzerNode(const FNodeInitData& InitData)
-			: FNodeFacade(InitData.InstanceName, InitData.InstanceID, TFacadeOperatorClass<FFFTAnalyzerOperator>())
-		{}
-	};
-
+	using FFFTAnalyzerNode = Metasound::TNodeFacade<FFFTAnalyzerOperator>;
 	METASOUND_REGISTER_NODE(FFFTAnalyzerNode);
 }
 

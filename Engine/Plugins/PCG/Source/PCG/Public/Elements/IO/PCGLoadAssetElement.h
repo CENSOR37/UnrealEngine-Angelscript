@@ -6,23 +6,26 @@
 #include "PCGDataAsset.h"
 #include "PCGSettings.h"
 #include "Elements/PCGLoadObjectsContext.h"
+#include "Helpers/PCGTagHelpers.h"
 
 struct FAssetData;
 
 #include "PCGLoadAssetElement.generated.h"
 
+#define UE_API PCG_API
+
 /** Loader/Executor of PCG data assets */
-UCLASS(BlueprintType, ClassGroup = (Procedural))
-class PCG_API UPCGLoadDataAssetSettings : public UPCGSettings
+UCLASS(MinimalAPI, BlueprintType, ClassGroup = (Procedural))
+class UPCGLoadDataAssetSettings : public UPCGSettings
 {
 	GENERATED_BODY()
 
 public:
-	UPCGLoadDataAssetSettings();
+	UE_API UPCGLoadDataAssetSettings();
 
 	//~UObject interface implementation
 #if WITH_EDITOR
-	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 #endif
 	//~End UObject interface implementation
 
@@ -33,29 +36,29 @@ public:
 	virtual FText GetNodeTooltipText() const override { return AssetDescription; }
 	virtual FLinearColor GetNodeTitleColor() const override { return AssetColor; }
 	virtual EPCGSettingsType GetType() const override { return EPCGSettingsType::InputOutput; }
-	virtual void GetStaticTrackedKeys(FPCGSelectionKeyToSettingsMap& OutKeysToSettings, TArray<TObjectPtr<const UPCGGraph>>& OutVisitedGraphs) const override;
+	UE_API virtual void GetStaticTrackedKeys(FPCGSelectionKeyToSettingsMap& OutKeysToSettings, TArray<TObjectPtr<const UPCGGraph>>& OutVisitedGraphs) const override;
 	virtual bool CanDynamicallyTrackKeys() const override { return true; }
 #endif // WITH_EDITOR
 
 	virtual bool HasDynamicPins() const override { return true; }
 	virtual bool HasFlippedTitleLines() const override { return true; }
-	virtual FString GetAdditionalTitleInformation() const override;
-	virtual EPCGDataType GetCurrentPinTypes(const UPCGPin* InPin) const;
+	UE_API virtual FString GetAdditionalTitleInformation() const override;
+	UE_API virtual EPCGDataType GetCurrentPinTypes(const UPCGPin* InPin) const;
 
 protected:
-	virtual FPCGElementPtr CreateElement() const override;
+	UE_API virtual FPCGElementPtr CreateElement() const override;
 #if WITH_EDITOR
-	virtual EPCGChangeType GetChangeTypeForProperty(const FName& InPropertyName) const override;
+	UE_API virtual EPCGChangeType GetChangeTypeForProperty(const FName& InPropertyName) const override;
 #endif
 	// TODO tracking if data is stored in external asset
 
-	virtual TArray<FPCGPinProperties> InputPinProperties() const override;
+	UE_API virtual TArray<FPCGPinProperties> InputPinProperties() const override;
 	virtual TArray<FPCGPinProperties> OutputPinProperties() const override { return Pins; }
 	// ~End UPCGSettings interface
 
 public:
-	virtual void SetFromAsset(const FAssetData& InAsset);
-	virtual void UpdateFromData();
+	UE_API virtual void SetFromAsset(const FAssetData& InAsset);
+	UE_API virtual void UpdateFromData();
 
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Data, meta = (PCG_Overridable))
 	TSoftObjectPtr<UPCGDataAsset> Asset;
@@ -89,6 +92,17 @@ public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta = (EditCondition = "bLoadFromInput", EditConditionHides))
 	FName DataIndexTag = NAME_None;
 
+	// Exposes an attribute set pin to override defaults of the loaded data assets.
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings)
+	bool bSetDefaultAttributeOverridesFromInput = false;
+
+	// List of Tag:Value default value overrides to apply on the loaded data assets.
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta = (Tooltip="Tag:Value default overrides to be applied to the loaded data.", EditCondition = "!bSetDefaultAttributeOverridesFromInput", EditConditionHides))
+	TArray<FString> DefaultAttributeOverrides;
+
+	UPROPERTY(meta = (Tooltip="Overridable-only value to set multiple tags from a single string. If provided, the entries in the Default Value Overrides will be ignored.", PCG_Overridable))
+	FString CommaSeparatedDefaultAttributeOverrides;
+
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta = (Tooltip="Warns if asset is null or couldn't be loaded"))
 	bool bWarnIfNoAsset = true;
 
@@ -101,15 +115,24 @@ public:
 	bool bSynchronousLoad = false;
 };
 
-struct FPCGLoadDataAssetContext : public FPCGLoadObjectsFromPathContext {};
+struct FPCGLoadDataAssetContext : public FPCGLoadObjectsFromPathContext 
+{
+	TArray<TObjectPtr<const UPCGParamData>> DefaultProviders;
+	TArray<PCG::Private::FParseTagResult> DefaultValueTags;
 
-class PCG_API FPCGLoadDataAssetElement : public IPCGElementWithCustomContext<FPCGLoadDataAssetContext>
+	bool bDefaultsMatchInput = false;
+	bool bShouldApplyDefaults = false;
+};
+
+class FPCGLoadDataAssetElement : public IPCGElementWithCustomContext<FPCGLoadDataAssetContext>
 {
 public:
 	// Loading needs to be done on the main thread and accessing objects outside of PCG might not be thread safe, so taking the safe approach
 	virtual bool CanExecuteOnlyOnMainThread(FPCGContext* Context) const override { return true; }
 
 protected:
-	virtual bool PrepareDataInternal(FPCGContext* Context) const override;
-	virtual bool ExecuteInternal(FPCGContext* Context) const override;
+	UE_API virtual bool PrepareDataInternal(FPCGContext* Context) const override;
+	UE_API virtual bool ExecuteInternal(FPCGContext* Context) const override;
 };
+
+#undef UE_API

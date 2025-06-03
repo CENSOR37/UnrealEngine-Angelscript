@@ -5,6 +5,10 @@
 =============================================================================*/
 
 
+// Change this to force recompilation of all volumetric cloud material shaders
+#pragma message("UESHADERMETADATA_VERSION 849A6B91-7442-4D77-AA37-77C896193CD5")
+
+
 #include "Common.ush"
 #include "SceneTexturesCommon.ush"
 #include "/Engine/Shared/EnvironmentComponentsFlags.h"
@@ -160,14 +164,6 @@ float4 GetScreenTranslatedWorldPos(float4 SVPos, float DeviceZ)
 	DeviceZ = max(0.000000000001, DeviceZ);	// TODO: investigate why SvPositionToWorld returns bad values when DeviceZ is far=0 when using inverted z
 #endif
 	return float4(SvPositionToTranslatedWorld(float4(SVPos.xy, DeviceZ, 1.0)), 1.0);
-}
-
-float3 GetScreenWorldDir(in float4 SVPos)
-{
-	float2 ScreenPosition = SvPositionToScreenPosition(SVPos).xy;
-	const float Depth = 1000000.0f;
-	float4 TranslatedWorldPos = mul(float4(GetScreenPositionForProjectionType(ScreenPosition, Depth), Depth, 1), View.ScreenToTranslatedWorld);
-	return GetCameraVectorFromTranslatedWorldPosition(TranslatedWorldPos.xyz);
 }
 
 // This is the world position of the camera. It is also force to be at the top of the virutal planet surface. 
@@ -835,7 +831,7 @@ float4 PrepareOutput(float3 PreExposedLuminance, float3 Transmittance = float3(1
 	if(bPropagateAlphaNonReflection > 0)
 	{
 #if SUPPORT_PRIMITIVE_ALPHA_HOLDOUT
-		LuminanceAlpha.rgb	= IsSkyAtmosphereHoldout(View.EnvironmentComponentsFlags) ? 0.0f : LuminanceAlpha.rgb;
+		LuminanceAlpha.rgb	= (IsSkyAtmosphereHoldout(View.EnvironmentComponentsFlags) && View.bPrimitiveAlphaHoldoutEnabled) ? 0.0f : LuminanceAlpha.rgb;
 #endif
 		LuminanceAlpha.a	= 1 - GreyScaleTransmittance;
 	}
@@ -852,7 +848,7 @@ void UpdateVisibleSkyAlpha(in float DeviceZ, inout float4 OutLuminance)
 	// Output fully opaque alpha if looking through outer space, if atmosphere is not in holdout.
 	bool bOutputFullyOpaque = (bPropagateAlphaNonReflection > 0) && (DeviceZ == FarDepthValue);
 #if SUPPORT_PRIMITIVE_ALPHA_HOLDOUT
-	bOutputFullyOpaque &= !IsSkyAtmosphereHoldout(View.EnvironmentComponentsFlags);	
+	bOutputFullyOpaque &= !IsSkyAtmosphereHoldout(View.EnvironmentComponentsFlags) || !View.bPrimitiveAlphaHoldoutEnabled;
 #endif
 
 	FLATTEN
@@ -1050,7 +1046,8 @@ void RenderSkyAtmosphereRayMarchingPS(
 		SVPos, WorldPos, WorldDir,
 		Ground, Sampling, DeviceZ, MieRayPhase,
 		View.AtmosphereLightDirection[0].xyz, View.AtmosphereLightDirection[1].xyz, 
-		View.AtmosphereLightIlluminanceOuterSpace[0].rgb, View.AtmosphereLightIlluminanceOuterSpace[1].rgb,
+		View.AtmosphereLightIlluminanceOuterSpace[0].rgb * SkyAtmosphere.SkyAndAerialPerspectiveLuminanceFactor, 
+		View.AtmosphereLightIlluminanceOuterSpace[1].rgb * SkyAtmosphere.SkyAndAerialPerspectiveLuminanceFactor,
 		AerialPespectiveViewDistanceScale);
 
 	PreExposedL += ss.L * LuminanceScale;
@@ -1333,7 +1330,8 @@ void RenderSkyViewLutCS(uint3 ThreadId : SV_DispatchThreadID)
 		float4(PixPos, 0.0f, 1.0f), WorldPos, WorldDir,
 		Ground, Sampling, DeviceZ, MieRayPhase,
 		AtmosphereLightDirection0, AtmosphereLightDirection1,
-		View.AtmosphereLightIlluminanceOuterSpace[0].rgb, View.AtmosphereLightIlluminanceOuterSpace[1].rgb,
+		View.AtmosphereLightIlluminanceOuterSpace[0].rgb * SkyAtmosphere.SkyAndAerialPerspectiveLuminanceFactor,
+		View.AtmosphereLightIlluminanceOuterSpace[1].rgb * SkyAtmosphere.SkyAndAerialPerspectiveLuminanceFactor,
 		AerialPespectiveViewDistanceScale);
 
 	const float Transmittance = dot(ss.Transmittance, float3(1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f));
@@ -1392,7 +1390,8 @@ void RenderDistantSkyLightLutCS(uint3 ThreadId : SV_DispatchThreadID)
 		float4(PixPos, 0.0f, 1.0f), SamplePos, SampleDir,
 		Ground, Sampling, DeviceZ, MieRayPhase,
 		AtmosphereLightDirection0.xyz, AtmosphereLightDirection1.xyz, 
-		AtmosphereLightIlluminanceOuterSpace0.rgb, AtmosphereLightIlluminanceOuterSpace1.rgb,
+		AtmosphereLightIlluminanceOuterSpace0.rgb * SkyAtmosphere.SkyAndAerialPerspectiveLuminanceFactor,
+		AtmosphereLightIlluminanceOuterSpace1.rgb * SkyAtmosphere.SkyAndAerialPerspectiveLuminanceFactor,
 		AerialPespectiveViewDistanceScale);
 
 	GroupSkyLuminanceSamples[LinearIndex] = ss.L * SkyAtmosphere.SkyLuminanceFactor;
@@ -1616,7 +1615,8 @@ void RenderCameraAerialPerspectiveVolumeCS(uint3 ThreadId : SV_DispatchThreadID)
 		float4(PixPos, 0.0f, 1.0f), RayStartWorldPos, WorldDir,
 		Ground, Sampling, DeviceZ, MieRayPhase,
 		View.AtmosphereLightDirection[0].xyz, View.AtmosphereLightDirection[1].xyz, 
-		View.AtmosphereLightIlluminanceOuterSpace[0].rgb, View.AtmosphereLightIlluminanceOuterSpace[1].rgb,
+		View.AtmosphereLightIlluminanceOuterSpace[0].rgb * SkyAtmosphere.SkyAndAerialPerspectiveLuminanceFactor,
+		View.AtmosphereLightIlluminanceOuterSpace[1].rgb * SkyAtmosphere.SkyAndAerialPerspectiveLuminanceFactor,
 		AerialPespectiveViewDistanceScale,
 		tMaxMax);
 
@@ -1704,7 +1704,8 @@ void RenderSkyAtmosphereDebugPS(
 				SVPos, WorldPos, WorldDir,
 				Ground, Sampling, DeviceZ, MieRayPhase,
 				View.AtmosphereLightDirection[0].xyz, NullLightDirection, 
-				View.AtmosphereLightIlluminanceOuterSpace[0].rgb, NullLightIlluminance,
+				View.AtmosphereLightIlluminanceOuterSpace[0].rgb * SkyAtmosphere.SkyAndAerialPerspectiveLuminanceFactor, 
+				NullLightIlluminance,
 				AerialPespectiveViewDistanceScale);
 			OutLuminance = float4(SimpleTonemap(SS.L), 0.0f);
 			return;
@@ -1744,7 +1745,8 @@ void RenderSkyAtmosphereDebugPS(
 			SVPos, WorldPos, WorldDir,
 			Ground, Sampling, DeviceZ, MieRayPhase,
 			LightDir, NullLightDirection, 
-			View.AtmosphereLightIlluminanceOuterSpace[0].rgb, NullLightIlluminance,
+			View.AtmosphereLightIlluminanceOuterSpace[0].rgb * SkyAtmosphere.SkyAndAerialPerspectiveLuminanceFactor, 
+			NullLightIlluminance,
 			AerialPespectiveViewDistanceScale);
 
 		OutLuminance = float4(SimpleTonemap(SS.L), 0.0f);

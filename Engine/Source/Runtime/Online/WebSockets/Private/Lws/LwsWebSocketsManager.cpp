@@ -15,6 +15,7 @@
 #include "HAL/PlatformTime.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/LowLevelMemTracker.h"
+#include "Misc/CommandLine.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/CoreDelegates.h"
 #include "Misc/Fork.h"
@@ -39,6 +40,19 @@ namespace {
 	};
 }
 
+namespace UE::LwsWebSocketsManager
+{
+	// We declare these explicitly rather than just casting in case the enum changes in future
+	const int32 ThreadPriorities[] =
+	{
+		EThreadPriority::TPri_Lowest,
+		EThreadPriority::TPri_BelowNormal,
+		EThreadPriority::TPri_SlightlyBelowNormal,
+		EThreadPriority::TPri_Normal,
+		EThreadPriority::TPri_AboveNormal
+	};
+}
+
 static void LwsLog(int Level, const char* LogLine);
 
 // FLwsWebSocketsManager
@@ -50,14 +64,6 @@ FLwsWebSocketsManager::FLwsWebSocketsManager()
 	LwsContext(nullptr)
 	, Thread(nullptr)
 {
-	ThreadTargetFrameTimeInSeconds = 1.0f / 30.0f; // 30Hz
-	GConfig->GetDouble(TEXT("WebSockets.LibWebSockets"), TEXT("ThreadTargetFrameTimeInSeconds"), ThreadTargetFrameTimeInSeconds, GEngineIni);
-
-	ThreadMinimumSleepTimeInSeconds = 0.0f;
-	GConfig->GetDouble(TEXT("WebSockets.LibWebSockets"), TEXT("ThreadMinimumSleepTimeInSeconds"), ThreadMinimumSleepTimeInSeconds, GEngineIni);
-
-	GConfig->GetBool(TEXT("LwsWebSocket"), TEXT("bDisableDomainAllowlist"), bDisableDomainAllowlist, GEngineIni);
-	GConfig->GetBool(TEXT("LwsWebSocket"), TEXT("bDisableCertValidation"), bDisableCertValidation, GEngineIni);
 }
 
 FLwsWebSocketsManager& FLwsWebSocketsManager::Get()
@@ -67,8 +73,71 @@ FLwsWebSocketsManager& FLwsWebSocketsManager::Get()
 	return *Manager;
 }
 
+void FLwsWebSocketsManager::UpdateConfigs()
+{
+	const bool bWasPollingService = bPollService;
+	GConfig->GetBool(TEXT("WebSockets.LibWebSockets"), TEXT("bPollService"), bPollService, GEngineIni);
+	GConfig->GetInt(TEXT("WebSockets.LibWebSockets"), TEXT("ServiceTimeoutMs"), ServiceTimeoutMs, GEngineIni);
+	GConfig->GetDouble(TEXT("WebSockets.LibWebSockets"), TEXT("ThreadTargetFrameTimeInSeconds"), ThreadTargetFrameTimeInSeconds, GEngineIni);
+	GConfig->GetDouble(TEXT("WebSockets.LibWebSockets"), TEXT("ThreadMinimumSleepTimeInSeconds"), ThreadMinimumSleepTimeInSeconds, GEngineIni);
+	
+	GConfig->GetBool(TEXT("LwsWebSocket"), TEXT("bDisableDomainAllowlist"), bDisableDomainAllowlist, GEngineIni);
+	
+	GConfig->GetBool(TEXT("LwsWebSocket"), TEXT("bDisableCertValidation"), bDisableCertValidation, GEngineIni);
+
+#if !UE_BUILD_SHIPPING
+	// Allow -lws-insecure= to override ini flags
+	FParse::Bool(FCommandLine::Get(), TEXT("lws-insecure="), bDisableCertValidation);
+#endif
+
+	// Check if it's supported on platform
+#if !UE_WEBSOCKETS_PLATFORM_SUPPORT_EVENT_LOOP
+	if (!bPollService)
+	{
+		UE_LOG(LogWebSockets, Warning, TEXT("FLwsWebSocketsManager::UpdateConfigs: Service polling disabled by config while it's not supported on platform. Forcing service polling to avoid blocking service call"));
+		bPollService = true;
+	}
+#endif
+
+	// Check blocking service calls are supported if requested
+	if (!bPollService)
+	{
+		// Ensure multi-threading is supported otherwise 
+		const bool bSupportsMultithreading = FPlatformProcess::SupportsMultithreading() || FForkProcessHelper::IsForkedMultithreadInstance();
+		if (!bSupportsMultithreading)
+		{
+			UE_LOG(LogWebSockets, Warning, TEXT("FLwsWebSocketsManager::UpdateConfigs: Service polling disabled by config in single threaded environment. Forcing service polling to avoid blocking service call"));
+			bPollService = true;
+		}
+	}
+	
+	if (bWasPollingService != bPollService)
+	{
+		if (bPollService)
+		{
+			UE_LOG(LogWebSockets, Log, TEXT("FLwsWebSocketsManager::UpdateConfigs: Service polling enabled by config"));
+
+			if (LwsContext)
+			{
+				// Cancel blocking service call in FLwsWebSocketsManager::Tick to allow sleep, service, sleep polling loop to start in
+				// FLwsWebSocketsManager::Run   
+				lws_cancel_service(LwsContext);
+			}
+		}
+		else
+		{
+			UE_LOG(LogWebSockets, Log, TEXT("FLwsWebSocketsManager::UpdateConfigs: Service polling disabled by config"));
+		}
+	}
+}
+
 void FLwsWebSocketsManager::InitWebSockets(TArrayView<const FString> Protocols)
 {
+	UE_LOG(LogWebSockets, Log, TEXT("FLwsWebSocketsManager::InitWebSockets"));
+	
+	// Pull initial config values. UpdateConfigs may be called again later 
+	UpdateConfigs();
+	
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_FLwsWebSocketsManager_InitWebSockets);
 	check(!Thread && LwsProtocols.Num() == 0);
 
@@ -79,7 +148,7 @@ void FLwsWebSocketsManager::InitWebSockets(TArrayView<const FString> Protocols)
 
 		// We need to hold on to the converted strings
 		ANSICHAR* Converted = static_cast<ANSICHAR*>(FMemory::Malloc(ConvertName.Length() + 1));
-		FCStringAnsi::Strcpy(Converted, ConvertName.Length(), (const ANSICHAR*)ConvertName.Get());
+		FCStringAnsi::Strncpy(Converted, (const ANSICHAR*)ConvertName.Get(), ConvertName.Length() + 1);
 		lws_protocols LwsProtocol;
 		FMemory::Memset(&LwsProtocol, 0, sizeof(LwsProtocol));
 		LwsProtocol.name = Converted;
@@ -159,9 +228,16 @@ void FLwsWebSocketsManager::InitWebSockets(TArrayView<const FString> Protocols)
 		return;
 	}
 	
+	ExitRequest.Set(false);
 	int32 ThreadStackSize = 128 * 1024;
 	GConfig->GetInt(TEXT("WebSockets.LibWebSockets"), TEXT("ThreadStackSize"), ThreadStackSize, GEngineIni);
-	Thread = FForkProcessHelper::CreateForkableThread(this, TEXT("LibwebsocketsThread"), 128 * 1024, TPri_BelowNormal, FPlatformAffinity::GetNoAffinityMask());
+
+	int32 ThreadPriorityIndex = 1; // TPri_BelowNormal
+	GConfig->GetInt(TEXT("WebSockets.LibWebSockets"), TEXT("ThreadPriority"), ThreadPriorityIndex, GEngineIni);
+
+	const EThreadPriority ThreadPriority = static_cast<EThreadPriority>(UE::LwsWebSocketsManager::ThreadPriorities[FMath::Clamp(ThreadPriorityIndex, 0, UE_ARRAY_COUNT(UE::LwsWebSocketsManager::ThreadPriorities) - 1)]);
+
+	Thread = FForkProcessHelper::CreateForkableThread(this, TEXT("LibwebsocketsThread"), 128 * 1024, ThreadPriority, FPlatformAffinity::GetNoAffinityMask());
 	if (!Thread)
 	{
 		UE_LOG(LogWebSockets, Error, TEXT("FLwsWebSocketsManager failed to initialize thread!"));
@@ -173,15 +249,49 @@ void FLwsWebSocketsManager::InitWebSockets(TArrayView<const FString> Protocols)
 	// Setup our game thread tick
 	FTickerDelegate TickDelegate = FTickerDelegate::CreateRaw(this, &FLwsWebSocketsManager::GameThreadTick);
 	TickHandle = FTSBackgroundableTicker::GetCoreTicker().AddTicker(TickDelegate, 0.0f);
+
+	// If we get forked, we may want to enable / disable service polling
+	if (FForkProcessHelper::IsForkRequested())
+	{
+		if (!OnChildEndFramePostForkHandle.IsValid())
+		{
+			OnChildEndFramePostForkHandle = FCoreDelegates::OnChildEndFramePostFork.AddLambda([this, ProtocolsCopy = TArray<FString>(Protocols)]()
+				{
+					// We save a copy of the delegate handle and then reset the original (which stops this lambda from being invalidated)
+					FDelegateHandle SavedOnChildEndFramePostForkHandle = OnChildEndFramePostForkHandle;
+					OnChildEndFramePostForkHandle.Reset();
+
+					ShutdownWebSockets();
+
+					// Now we restore the original delegate handle before we reinitialize to prevent it from duplicating this lambda
+					OnChildEndFramePostForkHandle = SavedOnChildEndFramePostForkHandle;
+
+					InitWebSockets(ProtocolsCopy);
+				});
+		}
+	}
 }
 
 void FLwsWebSocketsManager::ShutdownWebSockets()
 {
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_FLwsWebSocketsManager_ShutdownWebSockets);
+	
 	if (TickHandle.IsValid())
 	{
 		FTSBackgroundableTicker::GetCoreTicker().RemoveTicker(TickHandle);
 		TickHandle.Reset();
+	}
+
+	if (OnChildEndFramePostForkHandle.IsValid())
+	{
+		FCoreDelegates::OnChildEndFramePostFork.Remove(OnChildEndFramePostForkHandle);
+		OnChildEndFramePostForkHandle.Reset();
+	}
+
+	if (LwsContext)
+	{
+		// Cancel service which may be blocking the HTTP thread, before we attempt the kill Thread below 
+		lws_cancel_service(LwsContext);
 	}
 
 	if (Thread)
@@ -193,11 +303,6 @@ void FLwsWebSocketsManager::ShutdownWebSockets()
 
 	if (LwsContext)
 	{
-		if (!Sockets.IsEmpty())
-		{
-			lws_cancel_service(LwsContext);
-		}
-
 		lws_context_destroy(LwsContext);
 		LwsContext = nullptr;
 	}
@@ -239,10 +344,13 @@ uint32 FLwsWebSocketsManager::Run()
 		double BeginTime = FPlatformTime::Seconds();
 		Tick();
 		double EndTime = FPlatformTime::Seconds();
-
 		double TotalTime = EndTime - BeginTime;
-		double SleepTime = FMath::Max(ThreadTargetFrameTimeInSeconds - TotalTime, ThreadMinimumSleepTimeInSeconds);
-		FPlatformProcess::SleepNoStats(SleepTime);
+
+		if (bPollService)
+		{
+			double SleepTime = FMath::Max(ThreadTargetFrameTimeInSeconds - TotalTime, ThreadMinimumSleepTimeInSeconds);
+			FPlatformProcess::SleepNoStats(SleepTime);
+		}
 	}
 
 	return 0;
@@ -392,7 +500,7 @@ void FLwsWebSocketsManager::Tick()
 	}
 	if (LwsContext)
 	{
-		lws_service(LwsContext, 0);
+		lws_service(LwsContext, bPollService ? 0 : ServiceTimeoutMs);
 	}
 	for (FLwsWebSocket* Socket : SocketsDestroyedDuringService)
 	{
@@ -422,6 +530,18 @@ void FLwsWebSocketsManager::StartProcessingWebSocket(FLwsWebSocket* Socket)
 {
 	Sockets.Emplace(Socket->AsShared());
 	SocketsToStart.Enqueue(Socket);
+	WakeService();
+}
+
+void FLwsWebSocketsManager::WakeService()
+{
+	if (bPollService)
+	{
+		return;
+	}
+	
+	// Safe to call from other threads
+	lws_cancel_service(LwsContext);
 }
 
 bool FLwsWebSocketsManager::GameThreadTick(float DeltaTime)

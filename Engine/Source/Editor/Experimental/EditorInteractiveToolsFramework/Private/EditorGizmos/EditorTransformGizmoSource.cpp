@@ -65,22 +65,32 @@ float UEditorTransformGizmoSource::GetGizmoScale() const
 	return GetModeTools().GetWidgetScale();
 }
 
-bool UEditorTransformGizmoSource::GetVisible() const
+bool UEditorTransformGizmoSource::GetVisible(const EViewportContext InViewportContext) const
 {
-	if (const FEditorViewportClient* ViewportClient = GetViewportClient()) 
+	if (const FEditorViewportClient* ViewportClient = GetViewportClient(InViewportContext)) 
 	{
 		if (!ViewportClient->GetShowWidget())
 		{
 			return false;
 		}
-		return CanInteract();
+
+		if (InViewportContext == EViewportContext::Hovered)
+		{
+			const bool bEngineShowFlagsModeWidget = ViewportClient->EngineShowFlags.ModeWidgets && !ViewportClient->EngineShowFlags.Game;
+			if (!bEngineShowFlagsModeWidget)
+			{
+				return false;
+			}
+		}
+		
+		return CanInteract(InViewportContext);
 	}
 	return false;
 }
 
-bool UEditorTransformGizmoSource::CanInteract() const
+bool UEditorTransformGizmoSource::CanInteract(const EViewportContext InViewportContext) const
 {
-	if (const FEditorViewportClient* ViewportClient = GetViewportClient())
+	if (const FEditorViewportClient* ViewportClient = GetViewportClient(InViewportContext))
 	{
 		const FEditorModeTools& ModeTools = GetModeTools();
 		if (ModeTools.GetShowWidget() && ModeTools.UsesTransformWidget())
@@ -107,6 +117,12 @@ EGizmoTransformScaleType UEditorTransformGizmoSource::GetScaleType() const
 	return EGizmoTransformScaleType::Default;
 }
 
+const FRotationContext& UEditorTransformGizmoSource::GetRotationContext() const
+{
+	static const FRotationContext DefaultContext;
+	return WeakContext.IsValid() ? WeakContext->RotationContext : DefaultContext;
+}
+
 UEditorTransformGizmoSource* UEditorTransformGizmoSource::CreateNew(UObject* Outer, const UEditorTransformGizmoContextObject* InContext)
 {
 	UEditorTransformGizmoSource* NewSource = NewObject<UEditorTransformGizmoSource>(Outer);
@@ -123,7 +139,14 @@ const FEditorModeTools& UEditorTransformGizmoSource::GetModeTools() const
 	return GLevelEditorModeTools();
 }
 
-const FEditorViewportClient* UEditorTransformGizmoSource::GetViewportClient() const
+const FEditorViewportClient* UEditorTransformGizmoSource::GetViewportClient(const EViewportContext InViewportContext) const
 {
+	if (InViewportContext == EViewportContext::Hovered)
+	{
+		if (FEditorViewportClient* Hovered = GetModeTools().GetHoveredViewportClient())
+		{
+			return Hovered;
+		}
+	}
 	return GetModeTools().GetFocusedViewportClient();
 }

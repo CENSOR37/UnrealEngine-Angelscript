@@ -1,6 +1,6 @@
 ﻿// Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "GraphEditorSchemaActions.h"
+#include "Common/GraphEditorSchemaActions.h"
 #include "EditorUtils.h"
 #include "AnimNextEdGraph.h"
 #include "AnimNextEdGraphNode.h"
@@ -8,14 +8,31 @@
 #include "Editor.h"
 #include "Module/AnimNextModule_EditorData.h"
 #include "RigVMModel/Nodes/RigVMUnitNode.h"
-#include "Settings/ControlRigSettings.h"
-#include "Units/RigUnit.h"
 #include "EdGraphSchema_K2.h"
 #include "GraphEditor.h"
+#include "Framework/MultiBox/MultiBoxBuilder.h"
+#include "Framework/Application/SlateApplication.h"
+#include "AnimNextUnitNode.h"
+#include "Editor/RigVMEditorStyle.h"
+
 
 #define LOCTEXT_NAMESPACE "AnimNextSchemaActions"
 
-UEdGraphNode* FAnimNextSchemaAction_RigUnit::PerformAction(UEdGraph* ParentGraph, TArray<UEdGraphPin*>& FromPins, const FVector2D Location, bool bSelectNewNode)
+// *** Base Schema Action ***
+
+const FSlateBrush* FAnimNextSchemaAction::GetIconBrush() const
+{
+	return FRigVMEditorStyle::Get().GetBrush("RigVM.Unit");
+}
+
+const FLinearColor& FAnimNextSchemaAction::GetIconColor() const
+{
+	return FLinearColor::White;
+}
+
+// *** Rig Unit ***
+
+UEdGraphNode* FAnimNextSchemaAction_RigUnit::PerformAction(UEdGraph* ParentGraph, TArray<UEdGraphPin*>& FromPins, const FVector2f& Location, bool bSelectNewNode)
 {
 	IRigVMClientHost* Host = ParentGraph->GetImplementingOuter<IRigVMClientHost>();
 	URigVMEdGraphNode* NewNode = nullptr;
@@ -35,49 +52,38 @@ UEdGraphNode* FAnimNextSchemaAction_RigUnit::PerformAction(UEdGraph* ParentGraph
 		Controller->OpenUndoBracket(FString::Printf(TEXT("Add '%s' Node"), *Name.ToString()));
 
 		FRigVMUnitNodeCreatedContext& UnitNodeCreatedContext = Controller->GetUnitNodeCreatedContext();
-		FRigVMUnitNodeCreatedContext::FScope ReasonScope(UnitNodeCreatedContext, ERigVMNodeCreatedReason::NodeSpawner);
+		FRigVMUnitNodeCreatedContext::FScope ReasonScope(UnitNodeCreatedContext, ERigVMNodeCreatedReason::NodeSpawner, Host);
 
-		if (URigVMUnitNode* ModelNode = Controller->AddUnitNode(StructTemplate, FRigVMStruct::ExecuteName, Location, Name.ToString(), true, false))
+		if (URigVMUnitNode* ModelNode = Controller->AddUnitNode(StructTemplate, NodeClass, FRigVMStruct::ExecuteName, FDeprecateSlateVector2D(Location), Name.ToString(), true, true))
 		{
 			NewNode = Cast<URigVMEdGraphNode>(EdGraph->FindNodeForModelNodeName(ModelNode->GetFName()));
 			check(NewNode);
 
 			if (NewNode)
 			{
-				if(FromPin)
+				if (FromPin)
 				{
 					NewNode->AutowireNewNode(FromPin);
 				}
 
-				Controller->ClearNodeSelection(true);
-				Controller->SelectNode(ModelNode, true, true);
-			}
-
-#if WITH_EDITORONLY_DATA
-
-			// @TODO: switch over to custom settings here
-			const FControlRigSettingsPerPinBool* ExpansionMapPtr = UControlRigEditorSettings::Get()->RigUnitPinExpansion.Find(ModelNode->GetScriptStruct()->GetName());
-			if (ExpansionMapPtr)
-			{
-				const FControlRigSettingsPerPinBool& ExpansionMap = *ExpansionMapPtr;
-
-				for (const TPair<FString, bool>& Pair : ExpansionMap.Values)
-				{
-					FString PinPath = FString::Printf(TEXT("%s.%s"), *ModelNode->GetName(), *Pair.Key);
-					Controller->SetPinExpansion(PinPath, Pair.Value, true);
-				}
+				Controller->ClearNodeSelection(true, true);
+				Controller->SelectNode(ModelNode, true, true, true);
 			}
 		}
-#endif
-		
 		Controller->CloseUndoBracket();
 	}
 
 	return NewNode;
 }
 
+// *** Dispatch Factory ***
 
-UEdGraphNode* FAnimNextSchemaAction_DispatchFactory::PerformAction(UEdGraph* ParentGraph, TArray<UEdGraphPin*>& FromPins, const FVector2D Location, bool bSelectNewNode)
+const FSlateBrush* FAnimNextSchemaAction_DispatchFactory::GetIconBrush() const
+{
+	return FRigVMEditorStyle::Get().GetBrush("RigVM.Template");
+}
+
+UEdGraphNode* FAnimNextSchemaAction_DispatchFactory::PerformAction(UEdGraph* ParentGraph, TArray<UEdGraphPin*>& FromPins, const FVector2f& Location, bool bSelectNewNode)
 {
 	IRigVMClientHost* Host = ParentGraph->GetImplementingOuter<IRigVMClientHost>();
 	if(Host == nullptr)
@@ -112,7 +118,7 @@ UEdGraphNode* FAnimNextSchemaAction_DispatchFactory::PerformAction(UEdGraph* Par
 
 	Controller->OpenUndoBracket(FString::Printf(TEXT("Add '%s' Node"), *Name.ToString()));
 
-	if (URigVMTemplateNode* ModelNode = Controller->AddTemplateNode(Notation, Location, Name.ToString(), true, false))
+	if (URigVMTemplateNode* ModelNode = Controller->AddTemplateNode(Notation, FDeprecateSlateVector2D(Location), Name.ToString(), true, true))
 	{
 		NewNode = Cast<URigVMEdGraphNode>(EdGraph->FindNodeForModelNodeName(ModelNode->GetFName()));
 
@@ -123,8 +129,8 @@ UEdGraphNode* FAnimNextSchemaAction_DispatchFactory::PerformAction(UEdGraph* Par
 				NewNode->AutowireNewNode(FromPin);
 			}
 
-			Controller->ClearNodeSelection(true);
-			Controller->SelectNode(ModelNode, true, true);
+			Controller->ClearNodeSelection(true, true);
+			Controller->SelectNode(ModelNode, true, true, true);
 		}
 
 		Controller->CloseUndoBracket();
@@ -137,10 +143,19 @@ UEdGraphNode* FAnimNextSchemaAction_DispatchFactory::PerformAction(UEdGraph* Par
 	return NewNode;
 }
 
-FAnimNextSchemaAction_Variable::FAnimNextSchemaAction_Variable(const FRigVMExternalVariable& InExternalVariable, bool bInIsGetter)
-	: ExternalVariable(InExternalVariable)
-	, bIsGetter(bInIsGetter)
+// *** Variable ***
+
+FAnimNextSchemaAction_Variable::FAnimNextSchemaAction_Variable(FName InName, const FAnimNextParamType& InType, const EVariableAccessorChoice InVariableAccessorChoice)
+	: Name(InName)
+	, VariableAccessorChoice(InVariableAccessorChoice)
 {
+	if(InType.IsObjectType())
+	{
+		ObjectPath = InType.GetValueTypeObject()->GetPathName();
+	}
+
+	TypeName = InType.ToRigVMTemplateArgument().GetBaseCPPType();
+
 	static const FText VariablesCategory = LOCTEXT("Variables", "Variables");
 	static const FTextFormat GetVariableFormat = LOCTEXT("GetVariableFormat", "Get {0}");
 	static const FTextFormat SetVariableFormat = LOCTEXT("SetVariableFormat", "Set {0}");
@@ -148,95 +163,153 @@ FAnimNextSchemaAction_Variable::FAnimNextSchemaAction_Variable(const FRigVMExter
 	FText MenuDesc;
 	FText ToolTip;
 
-	if(bInIsGetter)
+	if(InVariableAccessorChoice == EVariableAccessorChoice::Get)
 	{
-		MenuDesc = FText::Format(GetVariableFormat, FText::FromName(ExternalVariable.Name));
-		ToolTip = FText::FromString(FString::Printf(TEXT("Get the value of variable %s"), *ExternalVariable.Name.ToString()));
+		MenuDesc = FText::Format(GetVariableFormat, FText::FromName(Name));
+		ToolTip = FText::FromString(FString::Printf(TEXT("Get the value of variable %s"), *Name.ToString()));
+	}
+	else if (InVariableAccessorChoice == EVariableAccessorChoice::Set)
+	{
+		MenuDesc = FText::Format(SetVariableFormat, FText::FromName(Name));
+		ToolTip = FText::FromString(FString::Printf(TEXT("Set the value of variable %s"), *Name.ToString()));
 	}
 	else
 	{
-		MenuDesc = FText::Format(SetVariableFormat, FText::FromName(ExternalVariable.Name));
-		ToolTip = FText::FromString(FString::Printf(TEXT("Set the value of variable %s"), *ExternalVariable.Name.ToString()));
+		MenuDesc = FText::FromName(Name);
 	}
 
 	UpdateSearchData(MenuDesc, ToolTip, VariablesCategory, FText::GetEmpty());
 
-	FEdGraphPinType PinType = RigVMTypeUtils::PinTypeFromExternalVariable(ExternalVariable);
+	FEdGraphPinType PinType = UE::AnimNext::UncookedOnly::FUtils::GetPinTypeFromParamType(InType);
 	VariableColor = GetDefault<UEdGraphSchema_K2>()->GetPinTypeColor(PinType);
 }
 
-UEdGraphNode* FAnimNextSchemaAction_Variable::PerformAction(UEdGraph* ParentGraph, TArray<UEdGraphPin*>& FromPins, const FVector2D Location, bool bSelectNewNode)
+const FSlateBrush* FAnimNextSchemaAction_Variable::GetIconBrush() const
 {
-	IRigVMClientHost* Host = ParentGraph->GetImplementingOuter<IRigVMClientHost>();
-	if(Host == nullptr)
+	return  FAppStyle::GetBrush(TEXT("Kismet.VariableList.TypeIcon"));
+}
+
+const FLinearColor& FAnimNextSchemaAction_Variable::GetIconColor() const
+{
+	return VariableColor;
+}
+
+UEdGraphNode* FAnimNextSchemaAction_Variable::PerformAction(UEdGraph* ParentGraph, TArray<UEdGraphPin*>& FromPins, const FVector2f& Location, bool bSelectNewNode)
+{
+	const auto AddNodeLambda = [](UEdGraph* ParentGraph, FName InName, const FString& InTypeName, const FString& InObjectPath, const FVector2f& Location, const bool bIsGetter) -> URigVMEdGraphNode*
 	{
-		return nullptr;
-	}
-
-	URigVMEdGraph* EdGraph = Cast<URigVMEdGraph>(ParentGraph);
-	if(EdGraph == nullptr)
-	{
-		return nullptr;
-	}
-
-	URigVMEdGraphNode* NewNode = nullptr;
-
-	FString ObjectPath;
-	if (ExternalVariable.TypeObject)
-	{
-		ObjectPath = ExternalVariable.TypeObject->GetPathName();
-	}
-
-	FString TypeName = ExternalVariable.TypeName.ToString();
-	if (ExternalVariable.bIsArray)
-	{
-		TypeName = FString::Printf(TEXT("TArray<%s>"), *TypeName);
-	}
-
-	FString NodeName;
-
-	URigVMController* Controller = Host->GetRigVMClient()->GetController(ParentGraph);
-	Controller->OpenUndoBracket(TEXT("Add Variable"));
-
-	if (URigVMNode* ModelNode = Controller->AddVariableNodeFromObjectPath(ExternalVariable.Name, TypeName, ObjectPath, bIsGetter, FString(), Location, NodeName, true, true))
-	{
-		for (UEdGraphNode* Node : ParentGraph->Nodes)
+		IRigVMClientHost* Host = ParentGraph->GetImplementingOuter<IRigVMClientHost>();
+		if(Host == nullptr)
 		{
-			if (URigVMEdGraphNode* RigNode = Cast<URigVMEdGraphNode>(Node))
+			return nullptr;
+		}
+
+		URigVMEdGraph* EdGraph = Cast<URigVMEdGraph>(ParentGraph);
+		if(EdGraph == nullptr)
+		{
+			return nullptr;
+		}
+
+		URigVMEdGraphNode* NewNode = nullptr;
+
+		FString NodeName;
+
+		URigVMController* Controller = Host->GetRigVMClient()->GetController(ParentGraph);
+		Controller->OpenUndoBracket(TEXT("Add Variable"));
+
+		if (URigVMNode* ModelNode = Controller->AddVariableNodeFromObjectPath(InName, InTypeName, InObjectPath, bIsGetter, FString(), FDeprecateSlateVector2D(Location), NodeName, true, true))
+		{
+			for (UEdGraphNode* Node : ParentGraph->Nodes)
 			{
-				if (RigNode->GetModelNodeName() == ModelNode->GetFName())
+				if (URigVMEdGraphNode* RigNode = Cast<URigVMEdGraphNode>(Node))
 				{
-					NewNode = RigNode;
-					break;
+					if (RigNode->GetModelNodeName() == ModelNode->GetFName())
+					{
+						NewNode = RigNode;
+						break;
+					}
 				}
 			}
+
+			if (NewNode)
+			{
+				Controller->ClearNodeSelection(true, true);
+				Controller->SelectNode(ModelNode, true, true, true);
+			}
+			Controller->CloseUndoBracket();
+		}
+		else
+		{
+			Controller->CancelUndoBracket();
 		}
 
-		if (NewNode)
-		{
-			Controller->ClearNodeSelection(true);
-			Controller->SelectNode(ModelNode, true, true);
-		}
-		Controller->CloseUndoBracket();
+		return NewNode;
+	};
+
+	if (VariableAccessorChoice == EVariableAccessorChoice::Deferred)
+	{
+		FMenuBuilder MenuBuilder(true, NULL);
+		const FText SectionText = FText::FromString(FString::Printf(TEXT("Variable %s"), *Name.ToString()));
+
+		MenuBuilder.BeginSection("VariableDropped", SectionText);
+
+		MenuBuilder.AddMenuEntry(
+			FText::FromString(FString::Printf(TEXT("Get %s"), *Name.ToString())),
+			FText::FromString(FString::Printf(TEXT("Adds a getter node for variable %s"), *Name.ToString())),
+			FSlateIcon(),
+			FUIAction(
+				FExecuteAction::CreateLambda([AddNodeLambda, ParentGraph, Location, Name = Name, TypeName = TypeName, ObjectPath = ObjectPath]
+				{
+					AddNodeLambda(ParentGraph, Name, TypeName, ObjectPath, Location, true);
+				}),
+				FCanExecuteAction()
+			)
+		);
+
+		MenuBuilder.AddMenuEntry(
+			FText::FromString(FString::Printf(TEXT("Set %s"), *Name.ToString())),
+			FText::FromString(FString::Printf(TEXT("Adds a setter node for variable %s"), *Name.ToString())),
+			FSlateIcon(),
+			FUIAction(
+				FExecuteAction::CreateLambda([AddNodeLambda, ParentGraph, Location, Name = Name, TypeName = TypeName, ObjectPath = ObjectPath]
+				{
+					AddNodeLambda(ParentGraph, Name, TypeName, ObjectPath, Location, false);
+				}),
+				FCanExecuteAction()
+			)
+		);
+
+		MenuBuilder.EndSection();
+
+		FSlateApplication::Get().PushMenu(
+			FSlateApplication::Get().GetInteractiveTopLevelWindows()[0],
+			FWidgetPath(),
+			MenuBuilder.MakeWidget(),
+			FSlateApplication::Get().GetCursorPos(),
+			FPopupTransitionEffect(FPopupTransitionEffect::ContextMenu)
+		);
+
+		return nullptr;
 	}
 	else
 	{
-		Controller->CancelUndoBracket();
+		const bool bIsGetter = VariableAccessorChoice == EVariableAccessorChoice::Get;
+		return AddNodeLambda(ParentGraph, Name, TypeName, ObjectPath, Location, bIsGetter);
 	}
-
-	return NewNode;
 }
+
+// *** Add Comment ***
 
 FAnimNextSchemaAction_AddComment::FAnimNextSchemaAction_AddComment()
 	: FAnimNextSchemaAction(FText(), LOCTEXT("AddComment", "Add Comment..."), LOCTEXT("AddCommentTooltip", "Create a resizable comment box."))
 {
 }
 
-UEdGraphNode* FAnimNextSchemaAction_AddComment::PerformAction(UEdGraph* ParentGraph, TArray<UEdGraphPin*>& FromPins, const FVector2D Location, bool bSelectNewNode/* = true*/)
+UEdGraphNode* FAnimNextSchemaAction_AddComment::PerformAction(UEdGraph* ParentGraph, TArray<UEdGraphPin*>& FromPins, const FVector2f& Location, bool bSelectNewNode/* = true*/)
 {
 	UEdGraphNode_Comment* const CommentTemplate = NewObject<UEdGraphNode_Comment>();
 
-	FVector2D SpawnLocation = Location;
+	FVector2f SpawnLocation = Location;
 	FSlateRect Bounds;
 
 	TSharedPtr<SGraphEditor> GraphEditorPtr = SGraphEditor::FindGraphEditorForGraph(ParentGraph);
@@ -248,6 +321,11 @@ UEdGraphNode* FAnimNextSchemaAction_AddComment::PerformAction(UEdGraph* ParentGr
 	}
 
 	return FEdGraphSchemaAction_NewNode::SpawnNodeFromTemplate<UEdGraphNode_Comment>(ParentGraph, CommentTemplate, SpawnLocation, bSelectNewNode);
+}
+
+const FSlateBrush* FAnimNextSchemaAction_AddComment::GetIconBrush() const
+{
+	return FAppStyle::Get().GetBrush("Icons.Comment");
 }
 
 // *** Graph Function ***
@@ -273,7 +351,7 @@ const FSlateBrush* FAnimNextSchemaAction_Function::GetIconBrush() const
 	return FAppStyle::GetBrush("GraphEditor.Function_16x");
 }
 
-UEdGraphNode* FAnimNextSchemaAction_Function::PerformAction(UEdGraph* ParentGraph, TArray<UEdGraphPin*>& FromPins, const FVector2D Location, bool bSelectNewNode)
+UEdGraphNode* FAnimNextSchemaAction_Function::PerformAction(UEdGraph* ParentGraph, TArray<UEdGraphPin*>& FromPins, const FVector2f& Location, bool bSelectNewNode)
 {
 	IRigVMClientHost* Host = ParentGraph->GetImplementingOuter<IRigVMClientHost>();
 	URigVMEdGraphNode* NewNode = nullptr;
@@ -292,15 +370,15 @@ UEdGraphNode* FAnimNextSchemaAction_Function::PerformAction(UEdGraph* ParentGrap
 
 		Controller->OpenUndoBracket(FString::Printf(TEXT("Add '%s' Node"), *Name.ToString()));
 
-		if (URigVMFunctionReferenceNode* ModelNode = Controller->AddFunctionReferenceNodeFromDescription(ReferencedPublicFunctionHeader, Location, Name.ToString(), true, true))
+		if (URigVMFunctionReferenceNode* ModelNode = Controller->AddFunctionReferenceNodeFromDescription(ReferencedPublicFunctionHeader, FDeprecateSlateVector2D(Location), Name.ToString(), true, true))
 		{
 			NewNode = Cast<URigVMEdGraphNode>(EdGraph->FindNodeForModelNodeName(ModelNode->GetFName()));
 			check(NewNode);
 
 			if (NewNode)
 			{
-				Controller->ClearNodeSelection(true);
-				Controller->SelectNode(ModelNode, true, true);
+				Controller->ClearNodeSelection(true, true);
+				Controller->SelectNode(ModelNode, true, true, true);
 			}
 			Controller->CloseUndoBracket();
 		}

@@ -8,7 +8,9 @@
 
 #include "ObjectTrace.h"
 
-#include "Misc/TransactionallySafeScopeLock.h"
+#include "Misc/Optional.h"
+#include "Misc/ScopeLock.h"
+#include "Misc/TransactionallySafeCriticalSection.h"
 
 struct ENGINE_API FTraceFilterObjectAnnotation
 {
@@ -31,7 +33,6 @@ DEFINE_LOG_CATEGORY_STATIC(TraceFiltering, Display, Display);
 class FTraceUObjectAnnotation : public FUObjectArray::FUObjectDeleteListener
 {
 public:
-
 	virtual void NotifyUObjectDeleted(const UObjectBase* Object, int32 Index) override
 	{
 		RemoveAnnotation(Object);
@@ -43,7 +44,7 @@ public:
 		GUObjectArray.RemoveUObjectDeleteListener(this);
 	}
 
-	FTraceUObjectAnnotation() : AnnotationCacheKey(nullptr)
+	FTraceUObjectAnnotation()
 	{
 		// default constructor is required to be default annotation
 		check(AnnotationCacheValue.IsDefault());
@@ -58,7 +59,7 @@ private:
 	void AddAnnotationInternal(const UObjectBase* Object, const FTraceFilterObjectAnnotation& Annotation)
 	{
 		check(Object);
-		FTransactionallySafeScopeLock ScopeLock(&AnnotationMapCritical);
+		UE::TScopeLock ScopeLock(AnnotationMapCritical);
 		AnnotationCacheKey = Object;
 		AnnotationCacheValue = Annotation;
 		if (AnnotationCacheValue.IsDefault())
@@ -90,7 +91,7 @@ public:
 
 	void RemoveAnnotation(const UObjectBase* Object)
 	{
-		FTransactionallySafeScopeLock ScopeLock(&AnnotationMapCritical);
+		UE::TScopeLock ScopeLock(AnnotationMapCritical);
 		check(Object);
 		
 		AnnotationCacheKey = Object;
@@ -106,9 +107,9 @@ public:
 
 	void RemoveAllAnnotations()
 	{
-		FTransactionallySafeScopeLock ScopeLock(&AnnotationMapCritical);
+		UE::TScopeLock ScopeLock(AnnotationMapCritical);
 
-		AnnotationCacheKey = NULL;
+		AnnotationCacheKey = nullptr;
 		AnnotationCacheValue = FTraceFilterObjectAnnotation();
 		const bool bHadElements = (AnnotationMap.Num() > 0);
 		AnnotationMap.Empty();
@@ -121,7 +122,7 @@ public:
 
 	FORCEINLINE FTraceFilterObjectAnnotation GetAnnotation(const UObjectBase* Object)
 	{
-		FTransactionallySafeScopeLock ScopeLock(&AnnotationMapCritical);
+		UE::TScopeLock ScopeLock(AnnotationMapCritical);
 
 		check(Object);
 		
@@ -148,17 +149,17 @@ public:
 
 	void Lock()
 	{
-		UniqueScopeLock = MakeUnique<FTransactionallySafeScopeLock>(&AnnotationMapCritical);
+		AnnotationMapScopeLock.Emplace(AnnotationMapCritical);
 	}
 
 	void Unlock()
 	{		
-		UniqueScopeLock.Reset();
+		AnnotationMapScopeLock.Reset();
 	}
 
 	bool IsLocked()
 	{
-		return UniqueScopeLock.IsValid();
+		return AnnotationMapScopeLock.IsSet();
 	}
 
 	virtual SIZE_T GetAllocatedSize() const override
@@ -170,9 +171,9 @@ private:
 	TMap<const UObjectBase*, FTraceFilterObjectAnnotation> AnnotationMap;
 	FTransactionallySafeCriticalSection AnnotationMapCritical;
 
-	TUniquePtr<FTransactionallySafeScopeLock> UniqueScopeLock;
+	TOptional<UE::TScopeLock<FTransactionallySafeCriticalSection>> AnnotationMapScopeLock;
 
-	const UObjectBase* AnnotationCacheKey;
+	const UObjectBase* AnnotationCacheKey = nullptr;
 	FTraceFilterObjectAnnotation AnnotationCacheValue;
 };
 
@@ -277,16 +278,13 @@ FAutoConsoleCommand FlushFilterStateCommand(TEXT("TraceFilter.FlushState"), TEXT
 template<bool bForceThreadSafe>
 bool FTraceFilter::IsObjectTraceable(const UObject* InObject)
 {
-	return AutoRTFM::Open([&]
-		{
-			if constexpr (!bForceThreadSafe)
-			{
-				check(GObjectFilterAnnotations.IsLocked());
-			}
+	if constexpr (!bForceThreadSafe)
+	{
+		check(GObjectFilterAnnotations.IsLocked());
+	}
 
-			// Object not found in the AnnotationMap means that it is at the default value, which is bIsTraceable == true
-			return GObjectFilterAnnotations.GetAnnotationMap().Find(InObject) == nullptr;
-		});
+	// Object not found in the AnnotationMap means that it is at the default value, which is bIsTraceable == true
+	return GObjectFilterAnnotations.GetAnnotationMap().Find(InObject) == nullptr;
 }
 
 template bool FTraceFilter::IsObjectTraceable</*bForceThreadSafe = */ false>(const UObject* InObject);
@@ -295,41 +293,33 @@ template bool FTraceFilter::IsObjectTraceable</*bForceThreadSafe = */ true>(cons
 template<bool bForceThreadSafe>
 void FTraceFilter::SetObjectIsTraceable(const UObject* InObject, bool bIsTraceable)
 {
-	AutoRTFM::Open([&]
+	ensure(InObject);
+
+	if constexpr (bForceThreadSafe)
 	{
-		ensure(InObject);
+		FTraceFilterObjectAnnotation Annotation;
+		Annotation.bIsTraceable = bIsTraceable;
+		GObjectFilterAnnotations.AddAnnotation(InObject, Annotation);
 
-		if constexpr (bForceThreadSafe)
+		if (bIsTraceable)
 		{
-			FTraceFilterObjectAnnotation Annotation;
-			Annotation.bIsTraceable = bIsTraceable;
-			GObjectFilterAnnotations.AddAnnotation(InObject, Annotation);
-
-			if (bIsTraceable)
-			{
-				TRACE_OBJECT(InObject);
-			}
+			TRACE_OBJECT(InObject);
+		}
+	}
+	else
+	{
+		check(GObjectFilterAnnotations.IsLocked());
+		TMap<const UObjectBase*, FTraceFilterObjectAnnotation>& AnnotationMap = GObjectFilterAnnotations.GetAnnotationMap();
+		if (!bIsTraceable)
+		{
+			AnnotationMap.FindOrAdd(InObject).bIsTraceable = false;
 		}
 		else
 		{
-			check(GObjectFilterAnnotations.IsLocked());
-			TMap<const UObjectBase*, FTraceFilterObjectAnnotation>& AnnotationMap = GObjectFilterAnnotations.GetAnnotationMap();
-			if (!bIsTraceable)
-			{
-				AnnotationMap.FindOrAdd(InObject).bIsTraceable = false;
-			}
-			else
-			{
-				AnnotationMap.Remove(InObject);
-				TRACE_OBJECT(InObject);
-			}
+			AnnotationMap.Remove(InObject);
+			TRACE_OBJECT(InObject);
 		}
-	});
-
-AutoRTFM::OnAbort([InObject, bIsTraceable]
-	{
-		SetObjectIsTraceable(InObject, !bIsTraceable);
-	});
+	}
 }
 
 template void FTraceFilter::SetObjectIsTraceable</*bForceThreadSafe = */ true>(const UObject* InObject, bool bIsTraceable);

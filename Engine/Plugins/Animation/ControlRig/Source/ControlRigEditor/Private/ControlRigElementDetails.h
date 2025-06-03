@@ -134,6 +134,37 @@ protected:
 	TSharedPtr<SRigElementKeyWidget> RigElementKeyWidget;
 };
 
+class FRigComponentKeyDetails : public IPropertyTypeCustomization
+{
+public:
+
+	static TSharedRef<IPropertyTypeCustomization> MakeInstance()
+	{
+		return MakeShareable(new FRigComponentKeyDetails);
+	}
+
+	/** IPropertyTypeCustomization interface */
+	virtual void CustomizeHeader(TSharedRef<class IPropertyHandle> InStructPropertyHandle, class FDetailWidgetRow& HeaderRow, IPropertyTypeCustomizationUtils& StructCustomizationUtils) override;
+	virtual void CustomizeChildren(TSharedRef<class IPropertyHandle> InStructPropertyHandle, class IDetailChildrenBuilder& StructBuilder, IPropertyTypeCustomizationUtils& StructCustomizationUtils) override;
+
+protected:
+
+	FRigElementKey GetElementKey() const;
+	FString GetComponentName() const;
+	void SetComponentName(FString InName);
+	void OnComponentNameChanged(TSharedPtr<FString> InItem, ESelectInfo::Type InSelectionInfo);
+	FText GetComponentNameAsText() const;
+	void UpdateComponentNameList();
+	
+	TSharedPtr<IPropertyHandle> ElementKeyHandle;
+	TSharedPtr<IPropertyHandle> NameHandle;
+	UControlRigBlueprint* BlueprintBeingCustomized;
+	
+	TArray<TSharedPtr<FString>> ComponentNameList;
+	TSharedPtr<SSearchableComboBox> SearchableComboBox;
+
+};
+
 UENUM()
 enum class ERigElementDetailsTransformComponent : uint8
 {
@@ -308,12 +339,21 @@ public:
 
 protected:
 
+	void CustomizeComponents(IDetailLayoutBuilder& DetailBuilder);
 	void CustomizeMetadata(IDetailLayoutBuilder& DetailBuilder);
 
 	TArray<FPerElementInfo> PerElementInfos;
 	FDelegateHandle MetadataHandle;
 	TArray<FControlRigInteractionScope*> InteractionScopes;
-	
+
+	struct FSharedComponent
+	{
+		FRigComponentHandle Handle;
+		const UScriptStruct* ScriptStruct = nullptr;
+		bool bIsProcedural = false;
+	};
+	TArray<FSharedComponent> SharedComponents;
+
 	TSharedPtr<SButton> SelectParentElementButton;
 };
 
@@ -671,6 +711,7 @@ private:
 			 .OnToggleChanged(OnToggleChanged)
 			 .UndeterminedString(NSLOCTEXT("FRigControlElementDetails", "MultipleValues", "Multiple Values"))
 			 .IsEnabled(bIsEnabled)
+			 .PreventThrottling(true)
 		]
 		.CopyAction(FUIAction(
 		FExecuteAction::CreateLambda([ValueType, Keys, Hierarchy]()
@@ -827,6 +868,17 @@ public:
 	virtual void CustomizeDetails(IDetailLayoutBuilder& DetailBuilder) override;
 
 	void CustomizeSettings(IDetailLayoutBuilder& DetailBuilder);
+	void CustomizeConnectorTargets(IDetailLayoutBuilder& DetailBuilder);
+
+private:
+
+	TOptional<EConnectorType> GetConnectorType() const;
+	TOptional<bool> GetIsConnectorArray() const;
+	bool IsArrayEnabled() const;
+	bool OnTargetsChanged(TArray<FRigElementKey> InTargets);
+
+	TSharedPtr<IPropertyHandle> ConnectorTypeHandle;
+	TSharedPtr<IPropertyHandle> IsArrayHandle;
 };
 
 class FRigSocketElementDetails : public FRigNullElementDetails
@@ -881,22 +933,16 @@ protected:
 	TAttribute<bool> EnabledAttribute;
 };
 
-class FRigPhysicsElementDetails : public FRigTransformElementDetails
+class FRigBaseComponentDetails : public IDetailCustomization
 {
 public:
 
-	// Makes a new instance of this detail layout class for a specific detail view requesting it
+	/** Makes a new instance of this detail layout class for a specific detail view requesting it */
 	static TSharedRef<IDetailCustomization> MakeInstance()
 	{
-		return MakeShareable(new FRigPhysicsElementDetails);
+		return MakeShareable(new FRigBaseComponentDetails);
 	}
 
 	/** IDetailCustomization interface */
 	virtual void CustomizeDetails(IDetailLayoutBuilder& DetailBuilder) override;
-
-	void CustomizeSettings(IDetailLayoutBuilder& DetailBuilder);
-
-private:
-
-	FText GetSolverNameText() const;
 };

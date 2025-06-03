@@ -2,12 +2,11 @@
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 #include "VerseVM/VVMFunction.h"
-#include "VerseVM/Inline/VVMAbstractVisitorInline.h"
 #include "VerseVM/Inline/VVMCellInline.h"
-#include "VerseVM/Inline/VVMMarkStackVisitorInline.h"
 #include "VerseVM/Inline/VVMValueObjectInline.h"
 #include "VerseVM/VVMCppClassInfo.h"
 #include "VerseVM/VVMProcedure.h"
+#include "VerseVM/VVMTextPrinting.h"
 #include "VerseVM/VVMValuePrinting.h"
 
 namespace Verse
@@ -19,41 +18,52 @@ TGlobalTrivialEmergentTypePtr<&VFunction::StaticCppClassInfo> VFunction::GlobalT
 template <typename TVisitor>
 void VFunction::VisitReferencesImpl(TVisitor& Visitor)
 {
-	Visitor.VisitFunction(Procedure->Name->AsStringView(), [this, &Visitor] {
-		Visitor.Visit(Procedure, TEXT("Procedure"));
-		Visitor.Visit(Self, TEXT("Self"));
-		Visitor.Visit(ParentScope, TEXT("ParentScope"));
-	});
+	Visitor.Visit(Procedure, TEXT("Procedure"));
+	Visitor.Visit(Self, TEXT("Self"));
+	Visitor.Visit(ParentScope, TEXT("ParentScope"));
 }
 
-void VFunction::ToStringImpl(FStringBuilderBase& Builder, FAllocationContext Context, const FCellFormatter& Formatter)
+void VFunction::AppendToStringImpl(FUtf8StringBuilderBase& Builder, FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth)
 {
-	Builder.Append(TEXT("Procedure="));
-	Formatter.Append(Builder, Context, *Procedure);
-	if (Self)
+	if (IsCellFormat(Format))
 	{
-		Builder.Append(TEXT(", Self="));
-		// NOTE: (yiliang.siew) `Self` should always be a class object instance, which should be a `VValueObject` or a `UObject`.
-		// If no `Self` is present, it should be a `VFalse`.
-		VValue SelfValue = Self.Get();
-		if (SelfValue.IsCell())
+		Builder.Append(TEXT("Procedure="));
+		Procedure->AppendToString(Builder, Context, Format, RecursionDepth + 1);
+		if (Self)
 		{
-			Formatter.Append(Builder, Context, SelfValue.AsCell());
+			Builder.Append(TEXT(", Self="));
+			// NOTE: (yiliang.siew) `Self` should always be a class object instance, which should be a `VValueObject` or a `UObject`.
+			// If no `Self` is present, it should be a `VFalse`.
+			VValue SelfValue = Self.Get();
+			SelfValue.AppendToString(Builder, Context, Format, RecursionDepth + 1);
 		}
-		else if (SelfValue.IsUObject())
+		if (ParentScope)
 		{
-			Builder.Appendf(TEXT("%s"), *SelfValue.AsUObject()->GetName());
-		}
-		else
-		{
-			V_DIE("Invalid type of `Self` object encountered!");
+			Builder.Append(TEXT(", ParentScope="));
+			ParentScope->AppendToString(Builder, Context, Format, RecursionDepth + 1);
 		}
 	}
-	if (ParentScope)
+	else
 	{
-		Builder.Append(TEXT(", ParentScope="));
-		Formatter.Append(Builder, Context, *ParentScope);
+		Builder.Append(Format == EValueStringFormat::JSON ? UTF8TEXT("\"") : UTF8TEXT(""));
+		Builder << Procedure->Name->AsStringView();
+		Builder.Append(Format == EValueStringFormat::JSON ? UTF8TEXT("\"") : UTF8TEXT(""));
 	}
+}
+
+void VFunction::SerializeLayout(FAllocationContext Context, VFunction*& This, FStructuredArchiveVisitor& Visitor)
+{
+	if (Visitor.IsLoading())
+	{
+		This = new (Context.AllocateFastCell(sizeof(VFunction))) VFunction(Context, nullptr, VValue(), nullptr);
+	}
+}
+
+void VFunction::SerializeImpl(FAllocationContext Context, FStructuredArchiveVisitor& Visitor)
+{
+	Visitor.Visit(Procedure, TEXT("Procedure"));
+	Visitor.Visit(Self, TEXT("Self"));
+	Visitor.Visit(ParentScope, TEXT("ParentScope"));
 }
 
 bool VFunction::HasSelf() const

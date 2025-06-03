@@ -20,6 +20,8 @@
 #include "Factories/PhysicalMaterialMaskFactory.h"
 #include "Engine/BlueprintGeneratedClass.h"
 #include "Misc/ScopedSlowTask.h"
+#include "UObject/EnumProperty.h"
+#include "UObject/TextProperty.h"
 #include "UObject/UObjectIterator.h"
 #include "EngineUtils.h"
 #include "Misc/MessageDialog.h"
@@ -178,7 +180,9 @@ FEditorDelegates::FOnViewAssetIdentifiers				FEditorDelegates::OnOpenAssetAudit;
 FEditorDelegates::FOnViewAssetIdentifiers				FEditorDelegates::OnEditAssetIdentifiers;
 FEditorDelegates::FOnRestartRequested					FEditorDelegates::OnRestartRequested;
 FEditorDelegates::FOnEditorBoot							FEditorDelegates::OnEditorBoot;
+FEditorDelegates::FOnEditorLoadDefaultStartupMap		FEditorDelegates::OnEditorLoadDefaultStartupMap;
 FEditorDelegates::FOnEditorInitialized					FEditorDelegates::OnEditorInitialized;
+FSimpleMulticastDelegate								FEditorDelegates::OnEditorPreExit;
 FEditorDelegates::FOnExternalContentResolved			FEditorDelegates::OnExternalContentResolved;
 
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
@@ -1349,7 +1353,7 @@ namespace EditorUtilities
 								else
 								{
 									TargetComponent = nullptr;
-								}								
+								}
 							}
 						}
 					}
@@ -1361,7 +1365,7 @@ namespace EditorUtilities
 	}
 
 
-	UActorComponent* FindMatchingComponentInstance( UActorComponent* SourceComponent, AActor* TargetActor )
+	UActorComponent* FindMatchingComponentInstance(UActorComponent* SourceComponent, AActor* TargetActor)
 	{
 		UActorComponent* MatchingComponent = NULL;
 		int32 StartIndex = 0;
@@ -1370,119 +1374,163 @@ namespace EditorUtilities
 		{
 			TInlineComponentArray<UActorComponent*> TargetComponents;
 			TargetActor->GetComponents(TargetComponents);
-			MatchingComponent = FindMatchingComponentInstance( SourceComponent, TargetActor, TargetComponents, StartIndex );
+			MatchingComponent = FindMatchingComponentInstance(SourceComponent, TargetActor, TargetComponents, StartIndex);
 		}
 
 		return MatchingComponent;
 	}
-
-
-	void CopySinglePropertyRecursive(const void* const InSourcePtr, void* const InTargetPtr, UObject* const InTargetObject, FProperty* const InProperty)
+	
+	void CopySingleProperty(const UObject* const InSourceObject, UObject* const InTargetObject, FProperty* const InProperty)
 	{
-		// Properties that are *object* properties are tricky
-		// Sometimes the object will be a reference to a PIE-world object, and copying that reference back to an actor CDO asset is not a good idea
-		// If the property is referencing an actor or actor component in the PIE world, then we can try and fix that reference up to the equivalent
-		// from the editor world; otherwise we have to skip it
-		bool bNeedsGenericCopy = true;
-		if( FObjectPropertyBase* const ObjectProperty = CastField<FObjectPropertyBase>(InProperty) )
-		{
-			const int32 PropertyArrayDim = InProperty->ArrayDim;
-			for (int32 ArrayIndex = 0; ArrayIndex < PropertyArrayDim; ArrayIndex++)
-			{
-				UObject* const SourceObjectPropertyValue = ObjectProperty->GetObjectPropertyValue_InContainer(InSourcePtr, ArrayIndex);
-				if (SourceObjectPropertyValue && SourceObjectPropertyValue->GetOutermost()->HasAnyPackageFlags(PKG_PlayInEditor))
-				{
-					// Not all the code paths below actually copy the object, but even if they don't we need to claim that they
-					// did, as copying a reference to an object in a PIE world leads to crashes
-					bNeedsGenericCopy = false;
+		// Copy the property. Go through all child properties to find UObject.
+		//If the UObject is a PIE object, then replace it with a valid object.
+		//If the object is replaced, then rehash the set/map that contained that object.
 
-					// REFERENCE an existing actor in the editor world from a REFERENCE in the PIE world
-					if (SourceObjectPropertyValue->IsA(AActor::StaticClass()))
+		TArray<FPropertyVisitorPath> PropertiesToRehash;
+		auto VisitPred = [InTargetObject, &PropertiesToRehash](const FPropertyVisitorContext& Context) -> EPropertyVisitorControlFlow
+			{
+				const FPropertyVisitorPath& Path = Context.Path;
+				const FPropertyVisitorData& Data = Context.Data;
+				const FProperty* Property = Path.Top().Property;
+				const void* SourcePtr = Data.PropertyData;
+				void* TargetPtr = Path.GetPropertyDataPtr(InTargetObject);
+				check(TargetPtr);
+
+				EPropertyVisitorControlFlow Result = EPropertyVisitorControlFlow::StepInto;
+				bool bCopyPropertyValue = Path.Num() == 1;
+				// If the property is referencing an actor or actor component in the PIE world, then we can try and fix that reference up to the equivalent
+				// from the editor world; otherwise we have to skip it
+				if (const FObjectPropertyBase* const ObjectProperty = CastField<FObjectPropertyBase>(Property))
+				{
+					bool bObjectValueChanged = false;
+
+					UObject* const SourceObjectPropertyValue = ObjectProperty->GetObjectPropertyValue(SourcePtr);
+					if (SourceObjectPropertyValue && SourceObjectPropertyValue->GetOutermost()->HasAnyPackageFlags(PKG_PlayInEditor))
 					{
-						// We can try and fix-up an actor reference from the PIE world to instead be the version from the persistent world
-						AActor* const EditorWorldActor = GetEditorWorldCounterpartActor(Cast<AActor>(SourceObjectPropertyValue));
-						if (EditorWorldActor)
+						// Don't copy any PIE object.
+
+						// REFERENCE an existing actor in the editor world from a REFERENCE in the PIE world
+						if (SourceObjectPropertyValue->IsA(AActor::StaticClass()))
 						{
-							ObjectProperty->SetObjectPropertyValue_InContainer(InTargetPtr, EditorWorldActor, ArrayIndex);
+							// We can try and fix-up an actor reference from the PIE world to instead be the version from the persistent world
+							AActor* const EditorWorldActor = GetEditorWorldCounterpartActor(Cast<AActor>(SourceObjectPropertyValue));
+							if (EditorWorldActor)
+							{
+								ObjectProperty->SetObjectPropertyValue(TargetPtr, EditorWorldActor);
+								bObjectValueChanged = true;
+							}
+						}
+						// REFERENCE an existing actor component in the editor world from a REFERENCE in the PIE world
+						else if (SourceObjectPropertyValue->IsA(UActorComponent::StaticClass()) && InTargetObject->IsA(AActor::StaticClass()))
+						{
+							AActor* const TargetActor = Cast<AActor>(InTargetObject);
+							TInlineComponentArray<UActorComponent*> TargetComponents;
+							TargetActor->GetComponents(TargetComponents);
+
+							// We can try and fix-up an actor component reference from the PIE world to instead be the version from the persistent world
+							int32 TargetComponentIndex = 0;
+							UActorComponent* const EditorWorldComponent = FindMatchingComponentInstance(Cast<UActorComponent>(SourceObjectPropertyValue), TargetActor, TargetComponents, TargetComponentIndex);
+							if (EditorWorldComponent)
+							{
+								ObjectProperty->SetObjectPropertyValue(TargetPtr, EditorWorldComponent);
+								bObjectValueChanged = true;
+							}
 						}
 					}
-					// REFERENCE an existing actor component in the editor world from a REFERENCE in the PIE world
-					else if (SourceObjectPropertyValue->IsA(UActorComponent::StaticClass()) && InTargetObject->IsA(AActor::StaticClass()))
-					{
-						AActor* const TargetActor = Cast<AActor>(InTargetObject);
-						TInlineComponentArray<UActorComponent*> TargetComponents;
-						TargetActor->GetComponents(TargetComponents);
 
-						// We can try and fix-up an actor component reference from the PIE world to instead be the version from the persistent world
-						int32 TargetComponentIndex = 0;
-						UActorComponent* const EditorWorldComponent = FindMatchingComponentInstance(Cast<UActorComponent>(SourceObjectPropertyValue), TargetActor, TargetComponents, TargetComponentIndex);
-						if (EditorWorldComponent)
+					// TSet and TMap needs to rehash if modified.
+					// TObjectPtr should not be used for keys (use FObjectKey instead).
+					// TSoftObjectPtr are valid keys and could be modified above.
+					if (bObjectValueChanged)
+					{
+						bCopyPropertyValue = false;
+						const TArray<FPropertyVisitorInfo>& Infos = Path.GetPath();
+						for (int32 Index = Infos.Num() - 1; Index >= 0; --Index)
 						{
-							ObjectProperty->SetObjectPropertyValue_InContainer(InTargetPtr, EditorWorldComponent, ArrayIndex);
+							if (CastField<FSetProperty>(Infos[Index].Property)
+								|| CastField<FMapProperty>(Infos[Index].Property))
+							{
+								PropertiesToRehash.AddUnique(FPropertyVisitorPath(MakeArrayView(Infos.GetData(), Index+1)));
+							}
 						}
 					}
+
+					Result = EPropertyVisitorControlFlow::StepOver;
 				}
-			}
-		}
-		else if (FStructProperty* const StructProperty = CastField<FStructProperty>(InProperty))
-		{
-			// Ensure that the target struct is initialized before copying fields from the source.
-			StructProperty->InitializeValue_InContainer(InTargetPtr);
-
-			const int32 PropertyArrayDim = InProperty->ArrayDim;
-			for (int32 ArrayIndex = 0; ArrayIndex < PropertyArrayDim; ArrayIndex++)
-			{
-				const void* const SourcePtr = StructProperty->ContainerPtrToValuePtr<void>(InSourcePtr, ArrayIndex);
-				void* const TargetPtr = StructProperty->ContainerPtrToValuePtr<void>(InTargetPtr, ArrayIndex);
-
-				for (TFieldIterator<FProperty> It(StructProperty->Struct); It; ++It)
+				
+				if (bCopyPropertyValue)
 				{
-					FProperty* const InnerProperty = *It;
-					CopySinglePropertyRecursive(SourcePtr, TargetPtr, InTargetObject, InnerProperty);
+					// For all the other property types. Only copy if first level.
+					Property->CopyCompleteValue(TargetPtr, SourcePtr);
 				}
-			}
 
-			bNeedsGenericCopy = false;
-		}
-		else if (FArrayProperty* const ArrayProperty = CastField<FArrayProperty>(InProperty))
+				// As an optimization skip over container's of int/double/... only step into property that can contains UObject.
+				auto CanPropertyContainsObject = [](const FProperty* Property)
+					{
+						const bool bPropertyCannotContainsObject = CastField<FNumericProperty>(Property)
+							|| CastField<FBoolProperty>(Property)
+							|| CastField<FEnumProperty>(Property)
+							|| CastField<FNameProperty>(Property)
+							|| CastField<FStrProperty>(Property)
+							|| CastField<FTextProperty>(Property)
+							|| CastField<FDelegateProperty>(Property)
+							|| CastField<FMulticastDelegateProperty>(Property);
+						return !bPropertyCannotContainsObject;
+					};
+				if (const FSetProperty* const SetProperty = CastField<FSetProperty>(Property))
+				{
+					if (!CanPropertyContainsObject(SetProperty->ElementProp))
+					{
+						Result = EPropertyVisitorControlFlow::StepOver;
+					}
+				}
+				else if (const FMapProperty* const MapProperty = CastField<FMapProperty>(Property))
+				{
+					if (!CanPropertyContainsObject(MapProperty->KeyProp)
+						&& !CanPropertyContainsObject(MapProperty->ValueProp))
+					{
+						Result = EPropertyVisitorControlFlow::StepOver;
+					}
+				}
+				else if (const FArrayProperty* const ArrayProperty = CastField<FArrayProperty>(Property))
+				{
+					if (!CanPropertyContainsObject(ArrayProperty->Inner))
+					{
+						Result = EPropertyVisitorControlFlow::StepOver;
+					}
+				}
+
+				return Result;
+			};
+
+		UStruct* PropertyOwner = InProperty->GetOwnerStruct();
+		check(PropertyOwner);
+		FPropertyVisitorPath Path;
+		void* SourceObjectPtr = const_cast<UObject*>(InSourceObject);
+		FPropertyVisitorData Data(SourceObjectPtr, /*ParentStructData*/nullptr);
+		FPropertyVisitorContext Context(Path, Data);
+		PropertyVisitorHelpers::VisitProperty(PropertyOwner, InProperty, Context, VisitPred);
+
+		// Rehash TSet and TMap in reverse order in case one contains the other.
+		for (int32 Index = PropertiesToRehash.Num() - 1; Index >= 0; --Index)
 		{
-			check(InProperty->ArrayDim == 1);
-			FScriptArrayHelper SourceArrayHelper(ArrayProperty, ArrayProperty->ContainerPtrToValuePtr<void>(InSourcePtr));
-			FScriptArrayHelper TargetArrayHelper(ArrayProperty, ArrayProperty->ContainerPtrToValuePtr<void>(InTargetPtr));
-
-			FProperty* InnerProperty = ArrayProperty->Inner;
-			int32 Num = SourceArrayHelper.Num();
-
-			// here we emulate FArrayProperty::CopyValuesInternal()
-			if (!(InnerProperty->PropertyFlags & CPF_IsPlainOldData))
+			const FPropertyVisitorPath& PathToRehash = PropertiesToRehash[Index];
+			const FProperty* Property = PathToRehash.Top().Property;
+			void* TargetPtr = PathToRehash.GetPropertyDataPtr(InTargetObject);
+			if (const FSetProperty* const SetProperty = CastField<FSetProperty>(Property))
 			{
-				TargetArrayHelper.EmptyAndAddValues(Num);
+				FScriptSetHelper SetHelper(SetProperty, TargetPtr);
+				SetHelper.Rehash();
 			}
 			else
 			{
-				TargetArrayHelper.EmptyAndAddUninitializedValues(Num);
+				const FMapProperty* const MapProperty = CastFieldChecked<FMapProperty>(Property);
+				FScriptMapHelper MapHelper(MapProperty, TargetPtr);
+				MapHelper.Rehash();
 			}
-			
-			for (int32 Index = 0; Index < Num; Index++)
-			{
-				CopySinglePropertyRecursive(SourceArrayHelper.GetRawPtr(Index), TargetArrayHelper.GetRawPtr(Index), InTargetObject, InnerProperty);
-			}
-
-			bNeedsGenericCopy = false;
-		}
-		
-		// Handle copying properties that either aren't an object, or aren't part of the PIE world
-		if( bNeedsGenericCopy )
-		{
-			InProperty->CopyCompleteValue_InContainer(InTargetPtr, InSourcePtr);
 		}
 	}
-
-	void CopySingleProperty(const UObject* const InSourceObject, UObject* const InTargetObject, FProperty* const InProperty)
-	{
-		CopySinglePropertyRecursive(InSourceObject, InTargetObject, InTargetObject, InProperty);
-	}
-
+	
 	int32 CopyActorProperties( AActor* SourceActor, AActor* TargetActor, const FCopyOptions& Options )
 	{
 		check( SourceActor != nullptr && TargetActor != nullptr );
@@ -1643,6 +1691,10 @@ namespace EditorUtilities
 		{
 			UActorComponent* SourceComponent = ComponentPair.Key;
 			UActorComponent* TargetComponent = ComponentPair.Value;
+			if (!IsValid(TargetComponent)) // The Target Component might not be valid if the component list has been regenerated (see AActor::PostEditChangeProperty)
+			{
+				TargetComponent = FindMatchingComponentInstance(SourceComponent, TargetActor);
+			}
 
 			UClass* ComponentClass = SourceComponent->GetClass();
 			check( ComponentClass == TargetComponent->GetClass() );
@@ -1765,6 +1817,12 @@ namespace EditorUtilities
 							{
 								FPropertyChangedEvent PropertyChangedEvent( Property );
 								TargetActor->PostEditChangeProperty( PropertyChangedEvent );
+								// When simulating, a call to AActor::PostEditChangeProperty will reset and reconstruct the Actor's component array
+								// which will make the TargetComponent invalid, so we need to update the variable to point to the newly created one
+								if (!IsValid(TargetComponent))
+								{
+									TargetComponent = FindMatchingComponentInstance(SourceComponent, TargetActor);
+								}
 							}
 
 							if( Options.Flags & ECopyOptions::PropagateChangesToArchetypeInstances )

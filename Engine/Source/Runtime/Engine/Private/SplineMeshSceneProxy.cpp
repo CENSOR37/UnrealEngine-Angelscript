@@ -10,6 +10,7 @@
 #include "StaticMeshResources.h"
 #include "RayTracingInstance.h"
 #include "SceneInterface.h"
+#include "SplineMeshSceneProxyDesc.h"
 
 IMPLEMENT_TYPE_LAYOUT(FSplineMeshVertexFactoryShaderParameters);
 
@@ -18,6 +19,10 @@ static TAutoConsoleVariable<int32> CVarRayTracingSplineMeshes(
 	1,
 	TEXT("Include splines meshes in ray tracing effects (default = 1 (spline meshes enabled in ray tracing))"));
 
+static TAutoConsoleVariable<int32> CVarRayTracingSplineMeshesForceUpdate(
+	TEXT("r.RayTracing.Geometry.SplineMeshes.ForceUpdate"),
+	0,
+	TEXT("Forces ray tracing geometry for spline meshes to be updated every frame"));
 
 bool FSplineMeshVertexFactory::ShouldCompilePermutation(const FVertexFactoryShaderPermutationParameters& Parameters)
 {
@@ -44,7 +49,11 @@ void FSplineMeshVertexFactory::GetPSOPrecacheVertexFetchElements(EVertexInputStr
 }
 
 FSplineMeshSceneProxy::FSplineMeshSceneProxy(USplineMeshComponent* InComponent) :
-	FStaticMeshSceneProxy(InComponent, false)
+	FSplineMeshSceneProxy(FStaticMeshSceneProxyDesc(InComponent), FSplineMeshSceneProxyDesc(InComponent))
+{}
+
+FSplineMeshSceneProxy::FSplineMeshSceneProxy(const FStaticMeshSceneProxyDesc& InMeshDesc, const FSplineMeshSceneProxyDesc& InSplineDesc) :
+	FStaticMeshSceneProxy(InMeshDesc, false)
 {
 	bSupportsDistanceFieldRepresentation = false;
 
@@ -55,8 +64,8 @@ FSplineMeshSceneProxy::FSplineMeshSceneProxy(USplineMeshComponent* InComponent) 
 	bVisibleInLumenScene = false;
 
 #if RHI_RAYTRACING
+	bHasRayTracingRepresentation = true;
 	bDynamicRayTracingGeometry = true;
-	bNeedsDynamicRayTracingGeometries = true;
 #endif
 
 	// make sure all the materials are okay to be rendered as a spline mesh
@@ -72,7 +81,7 @@ FSplineMeshSceneProxy::FSplineMeshSceneProxy(USplineMeshComponent* InComponent) 
 	}
 
 	// Copy spline params from component
-	SplineParams = InComponent->CalculateShaderParams();
+	SplineParams = InSplineDesc.CalculateShaderParams();
 
 	// If we're using GPU Scene, we place the spline mesh parameters in the instance data buffer, with the
 	// exception of mobile platforms that are unable to pull this data from the structured buffer in the VS
@@ -85,12 +94,23 @@ FSplineMeshSceneProxy::FSplineMeshSceneProxy(USplineMeshComponent* InComponent) 
 
 	for (int32 LODIndex = 0; LODIndex < LODs.Num(); LODIndex++)
 	{
-		InComponent->InitVertexFactory(LODIndex, nullptr); // we always need this one for shadows etc
-		if (InComponent->LODData.IsValidIndex(LODIndex) && InComponent->LODData[LODIndex].OverrideVertexColors)
+		FSplineMeshSceneProxyDesc::InitVertexFactory(InMeshDesc.GetStaticMesh(), FeatureLevel, LODIndex, nullptr); // we always need this one for shadows etc
+		if (InMeshDesc.LODData.IsValidIndex(LODIndex) && InMeshDesc.LODData[LODIndex].OverrideVertexColors)
 		{
-			InComponent->InitVertexFactory(LODIndex, InComponent->LODData[LODIndex].OverrideVertexColors);
+			FSplineMeshSceneProxyDesc::InitVertexFactory(InMeshDesc.GetStaticMesh(), FeatureLevel, LODIndex, InMeshDesc.LODData[LODIndex].OverrideVertexColors);
 		}
 	}
+
+#if RHI_RAYTRACING
+	if (bSupportRayTracing)
+	{
+		const int32 NumRayTracingLods = InMeshDesc.GetStaticMesh() && !InMeshDesc.GetStaticMesh()->GetRenderData()->RayTracingProxy->bUsingRenderingLODs ? InMeshDesc.GetStaticMesh()->GetRenderData()->RayTracingProxy->LODs.Num() : 0;
+		for (int32 LODIndex = 0; LODIndex < NumRayTracingLods; LODIndex++)
+		{
+			FSplineMeshSceneProxyDesc::InitRayTracingProxyVertexFactory(InMeshDesc.GetStaticMesh(), FeatureLevel, LODIndex, nullptr);
+		}
+	}
+#endif
 }
 
 SIZE_T FSplineMeshSceneProxy::GetTypeHash() const
@@ -165,6 +185,7 @@ void FSplineMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingInstanceCol
 {
 	if (CVarRayTracingSplineMeshes.GetValueOnRenderThread() == 0  || !bSupportRayTracing)
 	{
+		// TODO: Exclude proxy during ray tracing primitive gather instead of doing this early out here.
 		return;
 	}
 
@@ -218,7 +239,24 @@ void FSplineMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingInstanceCol
 	RayTracingInstance.InstanceTransformsView = MakeArrayView(&ThisLocalToWorld, 1);
 	RayTracingInstance.MaterialsView = MakeArrayView(CachedRayTracingMaterials);
 
-	if (RenderData->LODVertexFactories[LODIndex].VertexFactory.GetType()->SupportsRayTracingDynamicGeometry())
+	const bool bAlwaysUpdate = bAnyMaterialHasWorldPositionOffset || (CVarRayTracingSplineMeshesForceUpdate.GetValueOnRenderThread() != 0);
+	const bool bNeedsUpdate = bAlwaysUpdate
+		|| bUpdateRayTracingGeometry
+		|| (!bAlwaysUpdate && Geometry.DynamicGeometrySharedBufferGenerationID != FRayTracingGeometry::NonSharedVertexBuffers) // was using shared VB but won't use it anymore so update once
+		|| !Geometry.IsValid()
+		|| Geometry.IsEvicted()
+		|| Geometry.GetRequiresBuild();
+
+	FRWBuffer* VertexBuffer = &RayTracingDynamicVertexBuffer;
+
+	if (bAlwaysUpdate)
+	{
+		// if updating every frame release memory and use shared VB
+		VertexBuffer->Release();
+		VertexBuffer = nullptr;
+	}
+
+	if (bNeedsUpdate && RenderData->LODVertexFactories[LODIndex].VertexFactory.GetType()->SupportsRayTracingDynamicGeometry())
 	{
 		Collector.AddRayTracingGeometryUpdate(
 			FRayTracingDynamicGeometryUpdateParams
@@ -229,10 +267,12 @@ void FSplineMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingInstanceCol
 				uint32((SIZE_T)LODModel.GetNumVertices() * sizeof(FVector3f)),
 				Geometry.Initializer.TotalPrimitiveCount,
 				&Geometry,
-				nullptr /* VertexBuffer */,
+				VertexBuffer,
 				true
 			}
 		);
+
+		bUpdateRayTracingGeometry = false;
 	}
 
 	check(CachedRayTracingMaterials.Num() == RayTracingInstance.GetMaterials().Num());
@@ -273,7 +313,11 @@ bool FSplineMeshSceneInstanceDataBuffers::Update(const FSplineMeshShaderParams& 
 }
 
 FNaniteSplineMeshSceneProxy::FNaniteSplineMeshSceneProxy(const Nanite::FMaterialAudit& NaniteMaterials, USplineMeshComponent* InComponent) :
-	Nanite::FSceneProxy(NaniteMaterials, InComponent)
+	FNaniteSplineMeshSceneProxy(NaniteMaterials, FStaticMeshSceneProxyDesc(InComponent), FSplineMeshSceneProxyDesc(InComponent))
+{}
+
+FNaniteSplineMeshSceneProxy::FNaniteSplineMeshSceneProxy(const Nanite::FMaterialAudit& NaniteMaterials, const FStaticMeshSceneProxyDesc& InMeshDesc, const FSplineMeshSceneProxyDesc& InSplineDesc) :
+	Nanite::FSceneProxy(NaniteMaterials, InMeshDesc)
 {
 	bSupportsDistanceFieldRepresentation = false;
 	
@@ -302,23 +346,31 @@ FNaniteSplineMeshSceneProxy::FNaniteSplineMeshSceneProxy(const Nanite::FMaterial
 	}
 
 	// Copy spline params from component
-	SplineParams = InComponent->CalculateShaderParams();
+	SplineParams = InSplineDesc.CalculateShaderParams();
 	SplineMeshInstanceData.Setup(SplineParams);
 	SetupInstanceSceneDataBuffers(&SplineMeshInstanceData);
 
 #if RHI_RAYTRACING
-	bNeedsDynamicRayTracingGeometries = true;
-
-	// We only need to init vertex factories for Nanite spline meshes if they can be ray traced
-	if (IsRayTracingAllowed())
+	if (bSupportRayTracing)
 	{
+		bHasRayTracingRepresentation = true;
+		bDynamicRayTracingGeometry = true;
+
+		// We only need to init vertex factories for Nanite spline meshes if they can be ray traced
+		const ERHIFeatureLevel::Type FeatureLevel = GetScene().GetFeatureLevel();
 		for (int32 LODIndex = 0; LODIndex < RenderData->LODResources.Num(); LODIndex++)
 		{
-			InComponent->InitVertexFactory(LODIndex, nullptr); // we always need this one for shadows etc
-			if (InComponent->LODData.IsValidIndex(LODIndex) && InComponent->LODData[LODIndex].OverrideVertexColors)
+			FSplineMeshSceneProxyDesc::InitVertexFactory(InMeshDesc.GetStaticMesh(), FeatureLevel, LODIndex, nullptr); // we always need this one for shadows etc
+			if (InMeshDesc.LODData.IsValidIndex(LODIndex) && InMeshDesc.LODData[LODIndex].OverrideVertexColors)
 			{
-				InComponent->InitVertexFactory(LODIndex, InComponent->LODData[LODIndex].OverrideVertexColors);
+				FSplineMeshSceneProxyDesc::InitVertexFactory(InMeshDesc.GetStaticMesh(), FeatureLevel, LODIndex, InMeshDesc.LODData[LODIndex].OverrideVertexColors);
 			}
+		}
+
+		const int32 NumRayTracingLods = InMeshDesc.GetStaticMesh() && !InMeshDesc.GetStaticMesh()->GetRenderData()->RayTracingProxy->bUsingRenderingLODs ? InMeshDesc.GetStaticMesh()->GetRenderData()->RayTracingProxy->LODs.Num() : 0;
+		for (int32 LODIndex = 0; LODIndex < NumRayTracingLods; LODIndex++)
+		{
+			FSplineMeshSceneProxyDesc::InitRayTracingProxyVertexFactory(InMeshDesc.GetStaticMesh(), FeatureLevel, LODIndex, nullptr);
 		}
 	}
 #endif
@@ -341,12 +393,6 @@ void FNaniteSplineMeshSceneProxy::OnTransformChanged(FRHICommandListBase& RHICmd
 
 #if RHI_RAYTRACING
 
-ERayTracingPrimitiveFlags FNaniteSplineMeshSceneProxy::GetCachedRayTracingInstance(FRayTracingInstance& OutRayTracingInstance)
-{
-	// Skip Nanite implementation and return to default implementation
-	return FPrimitiveSceneProxy::GetCachedRayTracingInstance(OutRayTracingInstance);
-}
-
 void FNaniteSplineMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingInstanceCollector& Collector)
 {
 	if (CVarRayTracingSplineMeshes.GetValueOnRenderThread() == 0)
@@ -354,7 +400,21 @@ void FNaniteSplineMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingInsta
 		return;
 	}
 
-	return Nanite::FSceneProxy::GetDynamicRayTracingInstances(Collector);
+	const bool bAlwaysUpdate = CombinedMaterialRelevance.bUsesWorldPositionOffset || (CVarRayTracingSplineMeshesForceUpdate.GetValueOnRenderThread() != 0);
+
+	FRWBuffer* DynamicVertexBuffer = &RayTracingDynamicVertexBuffer;
+	if (bAlwaysUpdate)
+	{
+		// if updating every frame release memory and use shared VB
+		DynamicVertexBuffer->Release();
+		DynamicVertexBuffer = nullptr;
+	}	
+
+	bUpdateRayTracingGeometry |= bAlwaysUpdate;
+
+	Nanite::FSceneProxy::GetDynamicRayTracingInstances_Internal(Collector, DynamicVertexBuffer, bUpdateRayTracingGeometry);
+
+	bUpdateRayTracingGeometry = false;
 }
 
 void FNaniteSplineMeshSceneProxy::SetupFallbackRayTracingMaterials(int32 LODIndex, TArray<FMeshBatch>& OutMaterials) const
@@ -362,7 +422,7 @@ void FNaniteSplineMeshSceneProxy::SetupFallbackRayTracingMaterials(int32 LODInde
 	Nanite::FSceneProxy::SetupFallbackRayTracingMaterials(LODIndex, OutMaterials);
 
 	// set up the vertex factories
-	const FStaticMeshVertexFactories& VFs = RenderData->LODVertexFactories[LODIndex];
+	const FStaticMeshVertexFactories& VFs = (*RenderData->RayTracingProxy->LODVertexFactories)[LODIndex];
 	for (auto& MeshBatch : OutMaterials)
 	{
 		MeshBatch.VertexFactory = MeshBatch.Elements[0].bUserDataIsColorVertexBuffer ? VFs.SplineVertexFactoryOverrideColorVertexBuffer : VFs.SplineVertexFactory;

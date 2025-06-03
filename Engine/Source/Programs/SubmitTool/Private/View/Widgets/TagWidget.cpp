@@ -115,6 +115,7 @@ void STagWidget::Construct(const FArguments& InArgs)
 					return FLinearColor::White;
 			}})
 			.Text_Lambda([this](){ return FText::FromString(FString::Printf(TEXT("%s%s"), *this->Tag->Definition.TagLabel, Tag->GetCurrentValidationConfig(ModelInterface->GetDepotFilesInCL()).bIsMandatory ? TEXT(" *") : TEXT(""))); })
+			.ToolTipText(FText::FromString(Tag->Definition.ToolTip))
 			.Font(FAppStyle::Get().GetFontStyle("SmallFont"))
 		]
 	];
@@ -156,7 +157,7 @@ void STagWidget::Construct(const FArguments& InArgs)
 			SNew(SEditableTextBox)
 			.MinDesiredWidth(256)
 			.OnTextCommitted_Lambda([this](const FText& Text, ETextCommit::Type CommitType) { if(CommitType != ETextCommit::OnEnter) {
-				if(Tag->Definition.TagLabel.Equals("Preflight", ESearchCase::IgnoreCase))
+				if(Tag->Definition.InputSubType.Equals("Preflight", ESearchCase::IgnoreCase))
 				{
 					ModelInterface->RefreshPreflightInformation();
 				}
@@ -164,14 +165,14 @@ void STagWidget::Construct(const FArguments& InArgs)
 			}})
 			.Text_Lambda([&tag = Tag] {return FText::FromString(tag->GetValuesText()); })
 			.OnTextChanged(this, &STagWidget::OnTextChanged)
-			.IsEnabled_Lambda([]()->bool { return FModelInterface::GetInputEnabled(); })
+			.IsReadOnly_Lambda([] { return !FModelInterface::GetInputEnabled(); })
 		];
 	}
 
 	// optionally add the perforce users input
 	if (this->Tag->Definition.InputType.Equals("PerforceUser", ESearchCase::IgnoreCase))
-	{	
-		if (this->Tag->Definition.InputSubType.Equals("Swarm", ESearchCase::IgnoreCase))
+	{
+		if (this->Tag->Definition.InputSubType.Equals("SwarmApproved", ESearchCase::IgnoreCase))
 		{
 			HorizontalBox->AddSlot()
 				.Padding(3, 0, 0, 0)
@@ -203,7 +204,9 @@ void STagWidget::Construct(const FArguments& InArgs)
 								]
 						]
 				];
-
+		}
+		else if (this->Tag->Definition.InputSubType.Equals("Swarm", ESearchCase::IgnoreCase))
+		{
 			HorizontalBox->AddSlot()
 				.Padding(3, 0, 0, 0)
 				.AutoWidth()
@@ -663,7 +666,6 @@ void STagWidget::OnCheckboxChangedEvent(ECheckBoxState newState)
 	}
 
 	ModelInterface->ValidateCLDescription();
-	ExternalDelegate.ExecuteIfBound(newState);
 }
 
 void STagWidget::OnTextChanged(const FText& InText)
@@ -697,7 +699,7 @@ FReply STagWidget::OnSwarmClick()
 	}
 	else
 	{
-		ModelInterface->RequestSwarmReview();
+		ModelInterface->RequestSwarmReview(Tag->GetValues());
 	}
 
 	return FReply::Handled();

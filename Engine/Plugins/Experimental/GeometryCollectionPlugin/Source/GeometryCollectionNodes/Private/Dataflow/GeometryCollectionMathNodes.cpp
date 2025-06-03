@@ -4,7 +4,6 @@
 #include "Math/BasicMathExpressionEvaluator.h"
 #include "Dataflow/DataflowCore.h"
 
-
 #include UE_INLINE_GENERATED_CPP_BY_NAME(GeometryCollectionMathNodes)
 
 namespace UE::Dataflow
@@ -12,8 +11,6 @@ namespace UE::Dataflow
 
 	void GeometryCollectionMathNodes()
 	{
-		static const FLinearColor CDefaultNodeBodyTintColor = FLinearColor(0.f, 0.f, 0.f, 0.5f);
-
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FAddDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FSubtractDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FMultiplyDataflowNode);
@@ -71,9 +68,6 @@ namespace UE::Dataflow
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FOneMinusDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FFloatMathExpressionDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FMathExpressionDataflowNode);
-
-		// Math
-		DATAFLOW_NODE_REGISTER_CREATION_FACTORY_NODE_COLORS_BY_CATEGORY("Math", FLinearColor(0.f, 0.4f, 0.8f), CDefaultNodeBodyTintColor);
 	}
 }
 
@@ -124,8 +118,12 @@ void FSafeDivideDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FD
 		if (InFloatB != 0.f)
 		{
 			Result = InFloatA / InFloatB;
+			SetValue(Context, Result, &ReturnValue);
 		}
-		SetValue(Context, Result, &ReturnValue);
+		else
+		{
+			SetError(Context, &ReturnValue, TEXT("Division by zero error"));
+		}
 	}
 }
 
@@ -450,17 +448,14 @@ void FLogeDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflo
 
 void FLerpDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
 {
-	if (Out->IsA<float>(&ReturnValue))
+	if (Out->IsA(&ReturnValue))
 	{
-		const float InA = GetValue<float>(Context, &A, A);
-		const float InB = GetValue<float>(Context, &B, B);
-		const float InAlpha = GetValue<float>(Context, &Alpha, Alpha);
+		const float InA = GetValue(Context, &A, A);
+		const float InB = GetValue(Context, &B, B);
+		const float InAlpha = GetValue(Context, &Alpha, Alpha);
 
 		float Result = InA;
-		if (InB > InA)
-		{
-			Result = FMath::Lerp(InA, InB, InAlpha);
-		}
+		Result = FMath::Lerp(InA, InB, InAlpha);
 		SetValue(Context, Result, &ReturnValue);
 	}
 }

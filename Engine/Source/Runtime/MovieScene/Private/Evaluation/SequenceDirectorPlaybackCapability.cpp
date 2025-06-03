@@ -10,7 +10,7 @@
 namespace UE::MovieScene
 {
 
-TPlaybackCapabilityID<FSequenceDirectorPlaybackCapability> FSequenceDirectorPlaybackCapability::ID = TPlaybackCapabilityID<FSequenceDirectorPlaybackCapability>::Register();
+UE_DEFINE_MOVIESCENE_PLAYBACK_CAPABILITY(FSequenceDirectorPlaybackCapability)
 
 FString FSequenceDirectorPlaybackCapability::FDirectorInstanceCache::GetReferencerName() const
 {
@@ -31,6 +31,11 @@ void FSequenceDirectorPlaybackCapability::ResetDirectorInstances()
 	{
 		Cache->DirectorInstances.Reset();
 	}
+}
+
+void FSequenceDirectorPlaybackCapability::InvalidateCachedData(UMovieSceneEntitySystemLinker* Linker)
+{
+	ResetDirectorInstances();
 }
 
 UObject* FSequenceDirectorPlaybackCapability::GetOrCreateDirectorInstance(TSharedRef<const FSharedPlaybackState> SharedPlaybackState, FMovieSceneSequenceIDRef SequenceID)

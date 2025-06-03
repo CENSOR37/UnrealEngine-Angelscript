@@ -278,6 +278,41 @@ void FMetalDynamicRHI::RHIReadSurfaceData(FRHITexture* TextureRHI, FIntRect Rect
 	}
 }
 
+#if PLATFORM_IOS
+void FMetalDynamicRHI::RHIReadSurfaceDataDirect(FRHITexture* TextureRHI, FIntRect Rect, TArray<FColor>& OutData)
+{   
+	if (!ensure(TextureRHI)) return;
+
+	FMetalSurface* Surface = GetMetalSurfaceFromRHITexture(TextureRHI);
+
+	// allocate output space
+	const uint32 SizeX = Rect.Width();
+	const uint32 SizeY = Rect.Height();
+	OutData.SetNumUninitialized(SizeX * SizeY);
+
+	MTLTexturePtr Texture = Surface->Texture;
+    if(!Texture && EnumHasAnyFlags(Surface->GetDesc().Flags, TexCreate_Presentable))
+    {
+        Texture = Surface->GetCurrentTexture();
+    }
+	
+    if(!Texture)
+    {
+		OutData.Empty();
+
+		UE_LOG(LogRHI, Error, TEXT("Trying to read from an uninitialised texture."));
+		
+        return;
+    }
+
+	const uint32 Stride = GPixelFormats[Surface->GetDesc().Format].BlockBytes * SizeX;
+	const uint32 BytesPerImage = Stride * SizeY;
+
+	MTL::Region Region(Rect.Min.X, Rect.Min.Y, SizeX, SizeY);
+	Texture->getBytes(OutData.GetData(), Stride, BytesPerImage, Region, 0, 0);
+}
+#endif // PLATFORM_IOS
+
 void FMetalDynamicRHI::RHIMapStagingSurface(FRHITexture* TextureRHI, FRHIGPUFence* FenceRHI, void*& OutData, int32& OutWidth, int32& OutHeight, uint32 GPUIndex)
 {
     MTL_SCOPED_AUTORELEASE_POOL;
@@ -287,16 +322,16 @@ void FMetalDynamicRHI::RHIMapStagingSurface(FRHITexture* TextureRHI, FRHIGPUFenc
 	
 	if (FenceRHI && !FenceRHI->Poll())
 	{
-		ResourceCast(FenceRHI)->WaitCPU();
+		ResourceCast(FenceRHI)->Wait(RHICmdList, FRHIGPUMask::FromIndex(GPUIndex));
 	}
 	
 	FMetalSurface* Surface = GetMetalSurfaceFromRHITexture(TextureRHI);
-    
-	uint32 Stride = 0;
+
+	FRHILockTextureResult Result = Surface->Lock(FRHILockTextureArgs::Lock2D(Surface, 0, RLM_ReadOnly, false), false);
+
 	OutWidth = Surface->GetSizeX();
 	OutHeight = Surface->GetSizeY();
-		
-	OutData = Surface->Lock(0, 0, RLM_ReadOnly, Stride);
+	OutData = Result.Data;
 }
 
 void FMetalDynamicRHI::RHIUnmapStagingSurface(FRHITexture* TextureRHI, uint32 GPUIndex)
@@ -304,7 +339,7 @@ void FMetalDynamicRHI::RHIUnmapStagingSurface(FRHITexture* TextureRHI, uint32 GP
     MTL_SCOPED_AUTORELEASE_POOL;
     
     FMetalSurface* Surface = GetMetalSurfaceFromRHITexture(TextureRHI);
-    Surface->Unlock(0, 0, false);
+    Surface->Unlock(FRHILockTextureArgs::Lock2D(Surface, 0, RLM_ReadOnly, false));
 }
 
 void FMetalDynamicRHI::RHIReadSurfaceFloatData(FRHITexture* TextureRHI, FIntRect Rect, TArray<FFloat16Color>& OutData, ECubeFace CubeFace,int32 ArrayIndex,int32 MipIndex)

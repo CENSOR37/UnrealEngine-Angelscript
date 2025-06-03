@@ -51,7 +51,7 @@ namespace UnrealBuildTool
 			"abstract", "assert", "boolean", "break", "byte", "case", "catch", "char", "class", "const", "continue", "default", "do",
 			"double", "else", "enum", "extends", "final", "finally", "float", "for", "goto", "if", "implements", "import", "instanceof",
 			"int", "interface", "long", "native", "new", "package", "private", "protected", "public", "return", "short", "static",
-			"strictfp", "super", "switch", "sychronized", "this", "throw", "throws", "transient", "try", "void", "volatile", "while",
+			"strictfp", "super", "switch", "synchronized", "this", "throw", "throws", "transient", "try", "void", "volatile", "while",
 			"false", "null", "true"
 		};
 
@@ -124,7 +124,7 @@ namespace UnrealBuildTool
 		{
 			this.Architectures = Architectures;
 
-			List<string> NDKArches = Architectures.Architectures.Select(x => GetNDKArch(x)).ToList();
+			List<(string UEArch, string NativeArch)> Archs = Architectures.Architectures.Select(x => (x.ToString(), GetNDKArch(x))).ToList();
 
 			// check if certain plugins are enabled
 			ARCorePluginEnabled = false;
@@ -165,7 +165,7 @@ namespace UnrealBuildTool
 				}
 			}
 
-			UPL = new UnrealPluginLanguage(ProjectFile, inPluginExtraData, NDKArches, ManifestXMLNamespaces, UnrealTargetPlatform.Android, Logger);
+			UPL = new UnrealPluginLanguage(ProjectFile, inPluginExtraData, Archs, ManifestXMLNamespaces, UnrealTargetPlatform.Android, Logger);
 			UPLHashCode = UPL.GetUPLHash();
 			//			APL.SetTrace();
 		}
@@ -354,7 +354,7 @@ namespace UnrealBuildTool
 				// valid directories will have a source.properties with the Pkg.Revision (there is no guarantee we can use the directory name as revision)
 				foreach (string CandidateDir in Subdirs)
 				{
-					string AaptFilename = Path.Combine(CandidateDir, RuntimePlatform.IsWindows ? "aapt.exe" : "aapt");
+					string AaptFilename = Path.Combine(CandidateDir, OperatingSystem.IsWindows() ? "aapt.exe" : "aapt");
 					string RevisionString = "";
 					uint RevisionValue = 0;
 
@@ -475,7 +475,7 @@ namespace UnrealBuildTool
 			return OculusMobileDevices;
 		}
 
-		public bool IsPackagingForMetaQuest(ConfigHierarchy? Ini = null)
+		public bool IsPackagingForMetaQuest(string CookFlavor, ConfigHierarchy? Ini = null)
 		{
 			// make a new one if one wasn't passed in
 			Ini ??= GetConfigCacheIni(ConfigHierarchyType.Engine);
@@ -485,7 +485,7 @@ namespace UnrealBuildTool
 
 			bool result = Ini.GetBool("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "bPackageForMetaQuest", out bool bPackageForMetaQuest);
 
-			return (result && bPackageForMetaQuest) || bTargetOculusDevices;
+			return (result && bPackageForMetaQuest) || bTargetOculusDevices || CookFlavor == "_OpenXR";
 		}
 
 		public bool DisableVerifyOBBOnStartUp(ConfigHierarchy? Ini = null)
@@ -561,11 +561,7 @@ namespace UnrealBuildTool
 				string DestFilename = Path.Combine(DestDir, Utils.MakePathRelativeTo(Filename, SourceDir)).Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
 
 				// make the subdirectory if needed
-				string DestSubdir = Path.GetDirectoryName(DestFilename)!;
-				if (!Directory.Exists(DestSubdir))
-				{
-					Directory.CreateDirectory(DestSubdir);
-				}
+				Directory.CreateDirectory(Path.GetDirectoryName(DestFilename)!);
 
 				// some files are handled specially
 				string Ext = Path.GetExtension(Filename);
@@ -727,7 +723,8 @@ namespace UnrealBuildTool
 					{
 						bNeedCopy = true;
 					}
-					else if (File.GetLastWriteTimeUtc(DestFilename) < File.GetLastWriteTimeUtc(SourceFilename))
+					// Allow 1s slop in case one of the files is on a FAT volume, and the other is not
+					else if (Math.Abs((File.GetLastWriteTimeUtc(SourceFilename) - File.GetLastWriteTimeUtc(DestFilename)).TotalSeconds) > 1)
 					{
 						// destination file older than source
 						bNeedCopy = true;
@@ -817,12 +814,10 @@ namespace UnrealBuildTool
 						// delete it so can copy over it
 						SafeDeleteFile(DestFilename);
 					}
-
-					// make the subdirectory if needed
-					string DestSubdir = Path.GetDirectoryName(DestFilename)!;
-					if (!Directory.Exists(DestSubdir))
+					else
 					{
-						Directory.CreateDirectory(DestSubdir);
+						// make the subdirectory if needed
+						Directory.CreateDirectory(Path.GetDirectoryName(DestFilename)!);
 					}
 
 					// copy it
@@ -948,27 +943,22 @@ namespace UnrealBuildTool
 				bool bUseChangeListAsStoreVersion = false;
 				Ini.GetBool("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "bUseChangeListAsStoreVersion", out bUseChangeListAsStoreVersion);
 
-				bool IsBuildMachine = Unreal.IsBuildMachine();
-				// override store version with changelist if enabled and is build machine
-				if (bUseChangeListAsStoreVersion && IsBuildMachine)
+				// override store version with changelist if enabled
+				if (bUseChangeListAsStoreVersion)
 				{
 					// make sure changelist is cached (clear unused warning)
 					string EngineVersion = ReadEngineVersion();
-					if (EngineVersion == null)
-					{
-						throw new BuildException("No engine version!");
-					}
 
 					int Changelist = 0;
-					if (Int32.TryParse(EngineChangelist, out Changelist))
+					if (EngineVersion == null || !(Int32.TryParse(EngineChangelist, out Changelist)) || Changelist == 0)
 					{
-						if (Changelist != 0)
-						{
+						throw new BuildException("AndroidRuntimeSettings.bUseChangeListAsStoreVersion is enabled but no valid Engine version changelist was found!");
+					}
+
 							StoreVersion = Changelist;
 						}
-					}
-				}
 
+				bool IsBuildMachine = Unreal.IsBuildMachine();
 				Logger.LogInformation("GotStoreVersion found v{StoreVersion}. (bUseChangeListAsStoreVersion={UseChangeListAsStoreVersion} IsBuildMachine={IsBuildMachine} EngineChangeList={EngineChangeList})", StoreVersion, bUseChangeListAsStoreVersion, IsBuildMachine, EngineChangelist);
 
 				CachedStoreVersion = StoreVersion;
@@ -1306,6 +1296,49 @@ namespace UnrealBuildTool
 			Utils.RunLocalProcessAndLogOutput(StartInfo, Logger);
 		}
 
+		private List<string> GetSODependencies(string SOFilename, UnrealArch UnrealArch)
+		{
+			List<string> DependencyList = new List<string>();
+			string ReadElfExecutable = AndroidToolChain.GetReadElfExecutablePath(UnrealArch);
+			string? Output = Utils.RunLocalProcessAndReturnStdOut(ReadElfExecutable, "--dynamic \"" + SOFilename + "\"");
+			if (Output != null)
+			{
+				// ex:   0x0000000000000001 (NEEDED)         Shared library: [libGLESv3.so]
+				int ScanStart = 0;
+				int SharedIndex = Output.IndexOf("Shared library: [", ScanStart);
+				while (SharedIndex >= 0)
+				{
+					ScanStart = SharedIndex + 17;
+					int EndIndex = Output.IndexOf(']', ScanStart);
+					if (EndIndex > 0)
+					{
+						string SharedLib = Output.Substring(ScanStart, EndIndex - ScanStart);
+
+						// strip off lib (not needed for System.loadLibrary()
+						if (SharedLib.StartsWith("lib"))
+						{
+							SharedLib = SharedLib.Substring(3);
+						}
+						// strip off .so (not needed for System.loadLibrary()
+						if (SharedLib.EndsWith(".so"))
+						{
+							SharedLib = SharedLib.Substring(0, SharedLib.Length - 3);
+						}
+
+						DependencyList.Add(SharedLib);
+					}
+					else
+					{
+						// Unpaired [, break due to unexpected result
+						break;
+					}
+					ScanStart = EndIndex + 1;
+					SharedIndex = Output.IndexOf("Shared library: [", ScanStart);
+				}
+			}
+			return DependencyList;
+		}
+
 		private static void CopySO(string FinalName, string SourceName)
 		{
 			// check to see if file is newer than last time we copied
@@ -1330,11 +1363,11 @@ namespace UnrealBuildTool
 
 		private static string GetPlatformNDKHostName()
 		{
-			if (RuntimePlatform.IsLinux)
+			if (OperatingSystem.IsLinux())
 			{
 				return "linux-x86_64";
 			}
-			else if (RuntimePlatform.IsMac)
+			else if (OperatingSystem.IsMacOS())
 			{
 				return "darwin-x86_64";
 			}
@@ -2043,7 +2076,7 @@ namespace UnrealBuildTool
 		}
 
 		private string GetAllBuildSettings(AndroidToolChain ToolChain, UnrealPluginLanguage UPL, bool bForDistribution, bool bMakeSeparateApks, bool bPackageDataInsideApk,
-			bool bDisableVerifyOBBOnStartUp, bool bUseExternalFilesDir, bool bDontBundleLibrariesInAPK, string TemplatesHashCode)
+			bool bDisableVerifyOBBOnStartUp, bool bUseExternalFilesDir, bool bDontBundleLibrariesInAPK, bool bUsesZenStreaming, string TemplatesHashCode)
 		{
 			// make the settings string - this will be char by char compared against last time
 			StringBuilder CurrentSettings = new StringBuilder();
@@ -2060,6 +2093,7 @@ namespace UnrealBuildTool
 			CurrentSettings.AppendLine(String.Format("UPLHashCode={0}", UPLHashCode));
 			CurrentSettings.AppendLine(String.Format("TemplatesHashCode={0}", TemplatesHashCode));
 			CurrentSettings.AppendLine(String.Format("bDontBundleLibrariesInAPK={0}", bDontBundleLibrariesInAPK));
+			CurrentSettings.AppendLine(String.Format("bUsesZenStreaming={0}", bUsesZenStreaming));
 
 			// all AndroidRuntimeSettings ini settings in here
 			ConfigHierarchy Ini = GetConfigCacheIni(ConfigHierarchyType.Engine);
@@ -2416,12 +2450,12 @@ namespace UnrealBuildTool
 			}
 		}
 
-		private void PickSplashScreenOrientation(string UnrealBuildPath, bool bNeedPortrait, bool bNeedLandscape)
+		private void PickSplashScreenOrientation(string CookFlavor, string UnrealBuildPath, bool bNeedPortrait, bool bNeedLandscape)
 		{
 			ConfigHierarchy Ini = GetConfigCacheIni(ConfigHierarchyType.Engine);
 			bool bShowLaunchImage = false;
 			Ini.GetBool("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "bShowLaunchImage", out bShowLaunchImage);
-			bool bPackageForMetaQuest = IsPackagingForMetaQuest(Ini);
+			bool bPackageForMetaQuest = IsPackagingForMetaQuest(CookFlavor, Ini);
 
 			//override the parameters if we are not showing a launch image or are packaging for Meta Quest
 			if (bPackageForMetaQuest || !bShowLaunchImage)
@@ -2457,6 +2491,7 @@ namespace UnrealBuildTool
 						SafeDeleteFile(OculusSplashTargetPath);
 						MakeDirectoryIfRequired(OculusSplashTargetPath);
 						File.Copy(LandscapeFilename, OculusSplashTargetPath, true);
+						File.SetLastWriteTimeUtc(OculusSplashTargetPath, File.GetLastWriteTimeUtc(LandscapeFilename));
 						Logger.LogInformation("Copying {0} to {1} for Oculus splash", LandscapeFilename, OculusSplashTargetPath);
 					}
 				}
@@ -2644,7 +2679,7 @@ namespace UnrealBuildTool
 			return EngineMajorVersion + "." + EngineMinorVersion + "." + EnginePatchVersion;
 		}
 
-		private string GenerateManifest(AndroidToolChain ToolChain, string ProjectName, TargetType InTargetType, string EngineDirectory, bool bIsForDistribution, bool bPackageDataInsideApk, string GameBuildFilesPath, bool bHasOBBFiles, bool bDisableVerifyOBBOnStartUp, UnrealArch UnrealArch, string CookFlavor, bool bUseExternalFilesDir, string Configuration, int SDKLevelInt, bool bIsEmbedded, bool bEnableBundle)
+		private string GenerateManifest(AndroidToolChain ToolChain, string ProjectName, TargetType InTargetType, string EngineDirectory, bool bIsForDistribution, bool bPackageDataInsideApk, string GameBuildFilesPath, bool bHasOBBFiles, bool bDisableVerifyOBBOnStartUp, UnrealArch UnrealArch, string CookFlavor, bool bUseExternalFilesDir, string Configuration, int SDKLevelInt, bool bIsEmbedded, bool bEnableBundle, bool bUsesZenStreaming)
 		{
 			// Read the engine version
 			string EngineVersion = ReadEngineVersion();
@@ -2668,10 +2703,15 @@ namespace UnrealBuildTool
 			string VersionDisplayName = GetVersionDisplayName(bIsEmbedded);
 			string DepthBufferPreference;
 			Ini.GetString("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "DepthBufferPreference", out DepthBufferPreference);
+			float MinAspectRatioValue;
+			if (!Ini.TryGetValue("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "MinAspectRatio", out MinAspectRatioValue))
+			{
+				MinAspectRatioValue = 0.0f;
+			}
 			float MaxAspectRatioValue;
 			if (!Ini.TryGetValue("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "MaxAspectRatio", out MaxAspectRatioValue))
 			{
-				MaxAspectRatioValue = 2.1f;
+				MaxAspectRatioValue = 2.4f;
 			}
 			string Orientation = ConvertOrientationIniValue(GetOrientation(Arch));
 			bool EnableFullScreen;
@@ -2696,7 +2736,7 @@ namespace UnrealBuildTool
 			Ini.GetString("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "ExtraApplicationSettings", out ExtraApplicationSettings);
 			List<string>? ExtraPermissions;
 			Ini.GetArray("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "ExtraPermissions", out ExtraPermissions);
-			bool bPackageForMetaQuest = IsPackagingForMetaQuest(Ini);
+			bool bPackageForMetaQuest = IsPackagingForMetaQuest(CookFlavor, Ini);
 			bool bEnableIAP = false;
 			Ini.GetBool("OnlineSubsystemGooglePlay.Store", "bSupportsInAppPurchasing", out bEnableIAP);
 			bool bShowLaunchImage = false;
@@ -2743,6 +2783,9 @@ namespace UnrealBuildTool
 
 			bool bEnableMulticastSupport = false;
 			Ini.GetBool("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "bEnableMulticastSupport", out bEnableMulticastSupport);
+
+			bool bASISEnabled = false;
+			Ini.GetBool("/Script/AndroidSingleInstanceServiceEditor.AndroidSingleInstanceServiceRuntimeSettings", "bEnableASISPlugin", out bASISEnabled);
 
 			// only apply density to configChanges if using android-24 or higher and minimum sdk is 17
 			bool bAddDensity = (SDKLevelInt >= 24) && (MinSDKVersion >= 17);
@@ -2803,6 +2846,7 @@ namespace UnrealBuildTool
 						bDXTEnabled = true;
 						break;
 					case "_ASTC":
+					case "_OpenXR":
 						bASTCEnabled = true;
 						break;
 					default:
@@ -2876,6 +2920,18 @@ namespace UnrealBuildTool
 				// work around scoped storage for non-distribution for SDK 29; add to ExtraApplicationNodeTags if you need it for distribution
 				Text.AppendLine("\t				android:requestLegacyExternalStorage=\"true\"");
 			}
+
+			// Max supported aspect ratio
+			string MaxAspectRatioString = MaxAspectRatioValue.ToString("f", System.Globalization.CultureInfo.InvariantCulture);
+			if (TargetSDKVersion >= 29)
+			{
+				if(MinAspectRatioValue > 0.0)
+				{
+					string MinAspectRatioString = MinAspectRatioValue.ToString("f", System.Globalization.CultureInfo.InvariantCulture);
+					Text.AppendLine(String.Format("\t\t\tandroid:minAspectRatio=\"{0}\"", MinAspectRatioString));
+				}
+				Text.AppendLine(String.Format("\t\t\tandroid:maxAspectRatio=\"{0}\"", MaxAspectRatioString));
+			}
 			Text.AppendLine("\t             android:hasCode=\"true\">");
 			if (bShowLaunchImage)
 			{
@@ -2891,10 +2947,13 @@ namespace UnrealBuildTool
 				}
 				Text.AppendLine(String.Format("\t\t          android:screenOrientation=\"{0}\"", Orientation));
 				Text.AppendLine(String.Format("\t\t          android:debuggable=\"{0}\">", bIsForDistribution ? "false" : "true"));
-				Text.AppendLine("\t\t\t<intent-filter>");
-				Text.AppendLine("\t\t\t\t<action android:name=\"android.intent.action.MAIN\" />");
-				Text.AppendLine(String.Format("\t\t\t\t<category android:name=\"android.intent.category.LAUNCHER\" />"));
-				Text.AppendLine("\t\t\t</intent-filter>");
+				if (!bASISEnabled)
+				{
+					Text.AppendLine("\t\t\t<intent-filter>");
+					Text.AppendLine("\t\t\t\t<action android:name=\"android.intent.action.MAIN\" />");
+					Text.AppendLine(String.Format("\t\t\t\t<category android:name=\"android.intent.category.LAUNCHER\" />"));
+					Text.AppendLine("\t\t\t</intent-filter>");
+				}
 				Text.AppendLine("\t\t</activity>");
 				Text.AppendLine("\t\t<activity android:name=\"com.epicgames.unreal.GameActivity\"");
 				Text.AppendLine("\t\t          android:exported=\"true\"");
@@ -2928,11 +2987,19 @@ namespace UnrealBuildTool
 			}
 			Text.AppendLine(String.Format("\t\t          android:debuggable=\"{0}\">", bIsForDistribution ? "false" : "true"));
 			Text.AppendLine("\t\t\t<meta-data android:name=\"android.app.lib_name\" android:value=\"Unreal\"/>");
-			if (!bShowLaunchImage)
+			bool bNeedMainIntent = !bShowLaunchImage && !bASISEnabled;
+			if (bNeedMainIntent || bUsesZenStreaming)
 			{
 				Text.AppendLine("\t\t\t<intent-filter>");
-				Text.AppendLine("\t\t\t\t<action android:name=\"android.intent.action.MAIN\" />");
-				Text.AppendLine(String.Format("\t\t\t\t<category android:name=\"android.intent.category.LAUNCHER\" />"));
+				if (bNeedMainIntent)
+				{
+					Text.AppendLine("\t\t\t\t<action android:name=\"android.intent.action.MAIN\" />");
+					Text.AppendLine(String.Format("\t\t\t\t<category android:name=\"android.intent.category.LAUNCHER\" />"));
+				}
+				if (bUsesZenStreaming)
+				{
+					Text.AppendLine("\t\t\t\t<action android:name=\"com.epicgames.unreal.Zen.StreamingEnabled\" />");
+				}
 				Text.AppendLine("\t\t\t</intent-filter>");
 			}
 			if (!String.IsNullOrEmpty(ExtraActivitySettings))
@@ -3069,8 +3136,6 @@ namespace UnrealBuildTool
 			Text.AppendLine("\t\t\t</intent-filter>");
 			Text.AppendLine("\t\t</receiver>");
 
-			// Max supported aspect ratio
-			string MaxAspectRatioString = MaxAspectRatioValue.ToString("f", System.Globalization.CultureInfo.InvariantCulture);
 			Text.AppendLine(String.Format("\t\t<meta-data android:name=\"android.max_aspect\" android:value=\"{0}\" />", MaxAspectRatioString));
 
 			Text.AppendLine("\t</application>");
@@ -3093,6 +3158,13 @@ namespace UnrealBuildTool
 				{
 					// needed for virtual keyboard to work on MetaQuest
 					Text.AppendLine("\t<uses-feature android:name=\"oculus.software.overlay_keyboard\" android:required=\"false\"/>");
+
+					// need for hand tracking on MetaQuest
+					Text.AppendLine("\t<uses-feature android:name=\"oculus.software.handtracking\" android:required=\"false\"/>");
+					Text.AppendLine("\t<uses-permission android:name=\"com.oculus.permission.HAND_TRACKING\"/>");
+
+					// need for passthrough on MetaQuest
+					Text.AppendLine("\t<uses-feature android:name=\"com.oculus.feature.PASSTHROUGH\" android:required=\"false\" />");
 				}
 
 				Text.AppendLine("\t<uses-feature android:glEsVersion=\"" + AndroidToolChain.GetGLESVersion(bBuildForES31) + "\" android:required=\"true\" />");
@@ -3197,6 +3269,7 @@ namespace UnrealBuildTool
 				throw new BuildException("AndroidManifest.xml is invalid {0}\n{1}", e, Text.ToString());
 			}
 
+			UPL!.SetGlobalContextVariable("CompileSDK", SDKLevelInt.ToString());
 			UPL!.ProcessPluginNode(Arch, "androidManifestUpdates", "", ref XDoc);
 			return XDoc.ToString();
 		}
@@ -3332,14 +3405,14 @@ namespace UnrealBuildTool
 		private bool FilesAreDifferent(string SourceFilename, string DestFilename)
 		{
 			// source must exist
-			FileInfo SourceInfo = new FileInfo(SourceFilename);
+			FileInfo SourceInfo = new(SourceFilename);
 			if (!SourceInfo.Exists)
 			{
 				throw new BuildException("Can't make an APK without file [{0}]", SourceFilename);
 			}
 
 			// different if destination doesn't exist
-			FileInfo DestInfo = new FileInfo(DestFilename);
+			FileInfo DestInfo = new(DestFilename);
 			if (!DestInfo.Exists)
 			{
 				return true;
@@ -3352,8 +3425,8 @@ namespace UnrealBuildTool
 			}
 
 			// validate timestamps
-			TimeSpan Diff = DestInfo.LastWriteTimeUtc - SourceInfo.LastWriteTimeUtc;
-			if (Diff.TotalSeconds < -1 || Diff.TotalSeconds > 1)
+			// Allow 1s slop in case one of the files is on a FAT volume, and the other is not
+			if (Math.Abs((SourceInfo.LastWriteTimeUtc - DestInfo.LastWriteTimeUtc).TotalSeconds) > 1)
 			{
 				return true;
 			}
@@ -3886,7 +3959,7 @@ namespace UnrealBuildTool
 
 		private void CreateGradlePropertiesFiles(AndroidToolChain ToolChain, UnrealArch Arch, int MinSDKVersion, int TargetSDKVersion, string CompileSDKVersion, string BuildToolsVersion, string PackageName,
 			string? DestApkName, string NDKArch, string UnrealBuildFilesPath, string GameBuildFilesPath, string UnrealBuildGradleAppPath, string UnrealBuildPath, string UnrealBuildGradlePath,
-			bool bForDistribution, bool bIsEmbedded, List<string> OBBFiles)
+			bool bForDistribution, bool bIsEmbedded, List<string> OBBFiles, bool bJavaPerfettoMarkers)
 		{
 			// Create gradle.properties
 			StringBuilder GradleProperties = new StringBuilder();
@@ -3916,6 +3989,7 @@ namespace UnrealBuildTool
 			int NDKVersionIndex = NDKPath.LastIndexOf("/");
 			string NDKVersion = NDKVersionIndex > 0 ? NDKPath.Substring(NDKVersionIndex + 1) : DEFAULT_NDK_VERSION;
 			GradleProperties.AppendLine(String.Format("NDK_VERSION={0}", NDKVersion));
+			GradleProperties.AppendLine(String.Format("NDK_PATH={0}", NDKPath));
 
 			if (DestApkName != null)
 			{
@@ -4127,8 +4201,16 @@ namespace UnrealBuildTool
 			GradleBuildAdditionsContent.AppendLine("\t}");
 			GradleBuildAdditionsContent.AppendLine("}");
 
+			String BuildGradleAdditionsDefault = "";
+			if (bJavaPerfettoMarkers)
+			{
+				BuildGradleAdditionsDefault = @"
+dependencies.implementation('androidx.tracing:tracing:1.2.0')
+";
+			}
+
 			// Add any UPL app buildGradleAdditions
-			GradleBuildAdditionsContent.Append(UPL.ProcessPluginNode(NDKArch, "buildGradleAdditions", ""));
+			GradleBuildAdditionsContent.Append(UPL.ProcessPluginNode(NDKArch, "buildGradleAdditions", BuildGradleAdditionsDefault));
 
 			string GradleBuildAdditionsFilename = Path.Combine(UnrealBuildGradleAppPath, "buildAdditions.gradle");
 			File.WriteAllText(GradleBuildAdditionsFilename, GradleBuildAdditionsContent.ToString());
@@ -4196,6 +4278,19 @@ namespace UnrealBuildTool
 		private bool GetDontBundleLibrariesInAPK(UnrealTargetConfiguration Configuration, bool bIsArchive, bool bIsFromUAT, bool bVerbose = false)
 		{
 			return GetDontBundleLibrariesInAPK(ProjectFile, ForceDontBundleLibrariesInAPK, Configuration, bIsArchive, bFromMSBuild, bIsFromUAT, bVerbose ? Logger : null);
+		}
+
+		private bool GetJavaPerfettoMarkers(ConfigHierarchy Ini, UnrealTargetConfiguration Configuration, bool bDistribution)
+		{
+			// Ship for distribution should not include markers
+			if (bDistribution && Configuration == UnrealTargetConfiguration.Shipping)
+			{
+				return false;
+			}
+
+			bool bJavaPerfettoMarkers = false;
+			Ini.GetBool("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "bJavaPerfettoMarkers", out bJavaPerfettoMarkers);
+			return bJavaPerfettoMarkers;
 		}
 
 		// Architecture remapping
@@ -4281,13 +4376,14 @@ namespace UnrealBuildTool
 
 			bool bIsBuildMachine = Unreal.IsBuildMachine();
 
+			bool bJavaPerfettoMarkers = GetJavaPerfettoMarkers(Ini, Configuration, bForDistribution);
+
 			// do this here so we'll stop early if there is a problem with the SDK API level (cached so later calls will return the same)
 			string SDKAPILevel = GetSdkApiLevel(ToolChain);
-			int SDKLevelInt = GetApiLevelInt(SDKAPILevel);
 			string BuildToolsVersion = GetBuildToolsVersion();
 
 			// cache some tools paths
-			//string NDKBuildPath = Environment.ExpandEnvironmentVariables("%NDKROOT%/ndk-build" + (RuntimePlatform.IsWindows ? ".cmd" : ""));
+			//string NDKBuildPath = Environment.ExpandEnvironmentVariables("%NDKROOT%/ndk-build" + (OperatingSystem.IsWindows() ? ".cmd" : ""));
 			//bool HasNDKPath = File.Exists(NDKBuildPath);
 
 			// set up some directory info
@@ -4303,16 +4399,8 @@ namespace UnrealBuildTool
 			string GameBuildFilesPath_NR = Path.Combine(Path.Combine(ProjectDirectory, "Restricted", "NoRedist"), "Build", "Android");
 			string GameBuildFilesPath_LA = Path.Combine(Path.Combine(ProjectDirectory, "Restricted", "LimitedAccess"), "Build", "Android");
 
-			// get a list of unique NDK architectures enabled for build
-			List<string> NDKArches = new List<string>();
-			foreach (UnrealArch Arch in Architectures.Architectures)
-			{
-				string NDKArch = GetNDKArch(Arch);
-				if (!NDKArches.Contains(NDKArch))
-				{
-					NDKArches.Add(NDKArch);
-				}
-			}
+			// get a list of unique architectures enabled for build
+			List<(UnrealArch UEArch, string NativeArch)> Archs = Architectures.Architectures.Select(x => (x, GetNDKArch(x))).ToList();
 
 			// force create from scratch if on build machine
 			bool bCreateFromScratch = bIsBuildMachine;
@@ -4397,9 +4485,10 @@ namespace UnrealBuildTool
 
 			// Template generated files
 			string JavaTemplateSourceDir = GetUnrealTemplateJavaSourceDir(EngineDirectory);
-			IEnumerable<TemplateFile> templates = from template in Directory.EnumerateFiles(JavaTemplateSourceDir, "*.template")
+			// LINQ query is subsequently used multiple times, so must copy results
+			TemplateFile[] templates = (from template in Directory.EnumerateFiles(JavaTemplateSourceDir, "*.template")
 												  let RealName = Path.GetFileNameWithoutExtension(template)
-												  select new TemplateFile(SourceFile: template, DestinationFile: GetUnrealTemplateJavaDestination(TemplateDestinationBase, RealName));
+												  select new TemplateFile(SourceFile: template, DestinationFile: GetUnrealTemplateJavaDestination(TemplateDestinationBase, RealName))).ToArray();
 
 			// Generate the OBB and Shim files here
 			string ObbFileLocation = ProjectDirectory + "/Saved/StagedBuilds/Android" + CookFlavor + ".obb";
@@ -4429,9 +4518,9 @@ namespace UnrealBuildTool
 			});
 
 			// Sometimes old files get left behind if things change, so we'll do a clean up pass
-			foreach (string NDKArch in NDKArches)
+			foreach ((UnrealArch UnrealArch, string _) in Archs)
 			{
-				string UnrealBuildPath = Path.Combine(IntermediateAndroidPath, GetUnrealArch(NDKArch).ToString());
+				string UnrealBuildPath = Path.Combine(IntermediateAndroidPath, UnrealArch.ToString());
 
 				string CleanUpBaseDir = Path.Combine(ProjectDirectory, "Build", "Android", "src");
 				string ImmediateBaseDir = Path.Combine(UnrealBuildPath, "src");
@@ -4517,9 +4606,12 @@ namespace UnrealBuildTool
 
 			bool bDontBundleLibrariesInAPK = GetDontBundleLibrariesInAPK(Configuration, bIsArchive, bIsFromUAT, bVerbose: !bIsFromUAT);
 
+			string ZenProjectStoreFileName = Path.Combine(Path.GetDirectoryName(ObbFileLocation)!, Path.GetFileNameWithoutExtension(ObbFileLocation), "ue.projectstore");
+			bool bUsesZenStreaming = File.Exists(ZenProjectStoreFileName);
+
 			// check to see if any "meta information" is newer than last time we build
 			string TemplatesHashCode = GenerateTemplatesHashCode(EngineDirectory);
-			string CurrentBuildSettings = GetAllBuildSettings(ToolChain, UPL!, bForDistribution, bMakeSeparateApks, bPackageDataInsideApk, bDisableVerifyOBBOnStartUp, bUseExternalFilesDir, bDontBundleLibrariesInAPK, TemplatesHashCode);
+			string CurrentBuildSettings = GetAllBuildSettings(ToolChain, UPL!, bForDistribution, bMakeSeparateApks, bPackageDataInsideApk, bDisableVerifyOBBOnStartUp, bUseExternalFilesDir, bDontBundleLibrariesInAPK, bUsesZenStreaming, TemplatesHashCode);
 			string BuildSettingsCacheFile = Path.Combine(IntermediateAndroidPath, "UEBuildSettings.txt");
 
 			// do we match previous build settings?
@@ -4527,7 +4619,7 @@ namespace UnrealBuildTool
 
 			// get application name and whether it changed, needing to force repackage
 			string? ApplicationDisplayName;
-			if (CheckApplicationName(Path.Combine(IntermediateAndroidPath, ArchRemapping[NDKArches[0]]), ProjectName, out ApplicationDisplayName))
+			if (CheckApplicationName(Path.Combine(IntermediateAndroidPath, ArchRemapping[Archs[0].NativeArch]), ProjectName, out ApplicationDisplayName))
 			{
 				bBuildSettingsMatch = false;
 				Logger.LogInformation("Application display name is different than last build, forcing repackage.");
@@ -4580,26 +4672,70 @@ namespace UnrealBuildTool
 			}
 
 			// Initialize UPL contexts for each architecture enabled
-			UPL.Init(NDKArches, bForDistribution, EngineDirectory, IntermediateAndroidPath, ProjectDirectory, Configuration.ToString(), bSkipGradleBuild, bPerArchBuildDir: true, ArchRemapping: ArchRemapping);
 			UPL.SetGlobalContextVariable("AndroidPackageName", PackageName);
+			UPL.SetGlobalContextVariable("CookFlavor", CookFlavor);
+			UPL.Init(Archs.Select(x => x.NativeArch), bForDistribution, EngineDirectory, IntermediateAndroidPath, ProjectDirectory, Configuration.ToString(), bSkipGradleBuild, bPerArchBuildDir: true, ArchRemapping: ArchRemapping);
+			
 
-			IEnumerable<Tuple<UnrealArch, string>>? BuildList = null;
+			Dictionary<string, int> NDKArchToCompileSDK = new Dictionary<string, int>();
+			foreach ((UnrealArch _, string NDKArch) in Archs)
+			{
+				// check if any plugins want to increase the required compile SDK version
+				string CompileSDKVersion = SDKAPILevel.Replace("android-", "");
+				string CompileSDKMin = UPL.ProcessPluginNode(NDKArch, "minimumSDKAPI", "");
+				int CompileSDKVersionInt = MinimumSDKLevel;
+				Int32.TryParse(CompileSDKVersion, out CompileSDKVersionInt);
+				if (!String.IsNullOrEmpty(CompileSDKMin))
+				{
+					if (!Int32.TryParse(CompileSDKVersion, out CompileSDKVersionInt))
+					{
+						CompileSDKVersionInt = MinimumSDKLevel;
+					}
+					bool bUpdatedCompileSDK = false;
+					string[] CompileSDKLines = CompileSDKMin.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.None);
+					foreach (string CompileLine in CompileSDKLines)
+					{
+						//string VersionString = CompileLine.Replace("android-", "");
+						int VersionInt;
+						if (Int32.TryParse(CompileLine, out VersionInt))
+						{
+							if (VersionInt > CompileSDKVersionInt)
+							{
+								CompileSDKVersionInt = VersionInt;
+								bUpdatedCompileSDK = true;
+							}
+						}
+					}
+					if (bUpdatedCompileSDK)
+					{
+						CompileSDKVersion = CompileSDKVersionInt.ToString();
+						Logger.LogInformation("Building Java with SDK API Level 'android-{CompileSDKVersion}' for arch {NDKArch} due to enabled plugin requirements", CompileSDKVersion, NDKArch);
+					}
+				}
+				NDKArchToCompileSDK.Add(NDKArch, CompileSDKVersionInt);
+			}
+
+			Tuple<UnrealArch, string>[] BuildList;
 
 			bool bRequiresOBB = RequiresOBB(bDisallowPackagingDataInApk, ObbFileLocation);
 			if (!bBuildSettingsMatch)
 			{
-				BuildList = from Arch in Architectures.Architectures
-							let manifest = GenerateManifest(ToolChain, ProjectName, InTargetType, EngineDirectory, bForDistribution, bPackageDataInsideApk, GameBuildFilesPath, bRequiresOBB, bDisableVerifyOBBOnStartUp, Arch, CookFlavor, bUseExternalFilesDir, Configuration.ToString(), SDKLevelInt, bSkipGradleBuild, bEnableBundle)
-							select Tuple.Create(Arch, manifest);
+				// LINQ query is subsequently used multiple times, so must copy results
+				BuildList = (from Arch in Architectures.Architectures
+							let CompileSDKLevelForArch = NDKArchToCompileSDK[GetNDKArch(Arch)]
+							let manifest = GenerateManifest(ToolChain, ProjectName, InTargetType, EngineDirectory, bForDistribution, bPackageDataInsideApk, GameBuildFilesPath, bRequiresOBB, bDisableVerifyOBBOnStartUp, Arch, CookFlavor, bUseExternalFilesDir, Configuration.ToString(), CompileSDKLevelForArch, bSkipGradleBuild, bEnableBundle, bUsesZenStreaming)
+							select Tuple.Create(Arch, manifest)).ToArray();
 			}
 			else
 			{
-				BuildList = from Arch in Architectures.Architectures
+				// LINQ query is subsequently used multiple times, so must copy results
+				BuildList = (from Arch in Architectures.Architectures
+							let CompileSDKLevelForArch = NDKArchToCompileSDK[GetNDKArch(Arch)]
 							let manifestFile = Path.Combine(IntermediateAndroidPath, Arch + "_AndroidManifest.xml")
-							let manifest = GenerateManifest(ToolChain, ProjectName, InTargetType, EngineDirectory, bForDistribution, bPackageDataInsideApk, GameBuildFilesPath, bRequiresOBB, bDisableVerifyOBBOnStartUp, Arch, CookFlavor, bUseExternalFilesDir, Configuration.ToString(), SDKLevelInt, bSkipGradleBuild, bEnableBundle)
+							let manifest = GenerateManifest(ToolChain, ProjectName, InTargetType, EngineDirectory, bForDistribution, bPackageDataInsideApk, GameBuildFilesPath, bRequiresOBB, bDisableVerifyOBBOnStartUp, Arch, CookFlavor, bUseExternalFilesDir, Configuration.ToString(), CompileSDKLevelForArch, bSkipGradleBuild, bEnableBundle, bUsesZenStreaming)
 							let OldManifest = File.Exists(manifestFile) ? File.ReadAllText(manifestFile) : ""
 							where manifest != OldManifest
-							select Tuple.Create(Arch, manifest);
+							select Tuple.Create(Arch, manifest)).ToArray();
 			}
 
 			List<string> LLDBExtraSymbolsDirectories = new();
@@ -4607,10 +4743,8 @@ namespace UnrealBuildTool
 			// Need to do stripping here because .apk will stay the same during iteration
 			if (bDontBundleLibrariesInAPK)
 			{
-				foreach (string NDKArch in NDKArches)
+				foreach ((UnrealArch Arch, string _) in Archs)
 				{
-					UnrealArch Arch = GetUnrealArch(NDKArch);
-
 					string SOName = AndroidToolChain.InlineArchName(OutputPath, Arch);
 					if (!File.Exists(SOName))
 					{
@@ -4624,52 +4758,17 @@ namespace UnrealBuildTool
 					// otherwise it will try to download libUnreal.so and fail due to adb pull not having permissions to access it.
 					// Newer lldb has "platform.plugin.remote-android.package-name" in lldb to avoid that.
 					string LLDBExtraSymbolsDirectory = Path.Combine(IntermediateAndroidPath, "LLDBSymbolsLibs", Arch.ToString().ToLower());
-					if (!Directory.Exists(LLDBExtraSymbolsDirectory))
-					{
-						Directory.CreateDirectory(LLDBExtraSymbolsDirectory);
-					}
 
-					string LLDBExtraSymbolsFile = Path.Combine(LLDBExtraSymbolsDirectory, "libUnreal.so");
-					bool LLDBExtraSymbolsFileIsPresent = File.Exists(LLDBExtraSymbolsFile);
+					Directory.CreateDirectory(LLDBExtraSymbolsDirectory);
 
-					string LLDBExtraSymbolsFileIsSymlinkMarkerFile = LLDBExtraSymbolsFile + ".isSymLink";
-					bool LLDBExtraSymbolsFileIsSymlink = File.Exists(LLDBExtraSymbolsFileIsSymlinkMarkerFile);
-
-					if (LLDBExtraSymbolsFileIsSymlink)
-					{
-						// There is no easy way to check to which location a hardlink is pointing to,
-						// so to ensure we have the correct redirections let's remove the link first.
-						SafeDeleteFile(LLDBExtraSymbolsFile);
-					}
-
-					// try to create symlink again if we already know that file was a symlink or it's our first time and file doesn't exist yet
-					if ((LLDBExtraSymbolsFileIsSymlink || !LLDBExtraSymbolsFileIsPresent) && Utils.TryCreateSymlink(LLDBExtraSymbolsFile, SOName, Logger))
-					{
-						if (!LLDBExtraSymbolsFileIsSymlink)
-						{
-							// it's our first time creating a symlink, so create a marker file as well
-							File.Create(LLDBExtraSymbolsFileIsSymlinkMarkerFile).Close();
-						}
-					}
-					else
-					{
-						// copy the file if we couldn't create a symlink or file exists without the marker 
-						Logger.LogWarning("Failed to create symlink '{Path}' -> '{PathToTarget}', copying the file instead", LLDBExtraSymbolsFile, SOName);
-						CopyIfDifferent(SOName, LLDBExtraSymbolsFile, false, false);
-
-						// delete the marker if it was present
-						if (LLDBExtraSymbolsFileIsSymlink)
-						{
-							SafeDeleteFile(LLDBExtraSymbolsFileIsSymlinkMarkerFile);
-						}
-					}
+					Utils.LinkOrCopyIfDifferent(Path.Combine(LLDBExtraSymbolsDirectory, "libUnreal.so"), SOName);
 
 					LLDBExtraSymbolsDirectories.Add(LLDBExtraSymbolsDirectory);
 				}
 			}
 
 			// Now we have to spin over all the arch/gpu combinations to make sure they all match
-			int BuildListComboTotal = BuildList.Count();
+			int BuildListComboTotal = BuildList.Length;
 			if (BuildListComboTotal == 0)
 			{
 				Logger.LogInformation("Output .apk file(s) are up to date (dependencies and build settings are up to date)");
@@ -4723,7 +4822,7 @@ namespace UnrealBuildTool
 						}
 
 						string FinalSOName = Path.Combine(JNIDirectory, "libUnreal.so");
-						if (!CopyIfDifferent(SourceSOName, FinalSOName, false, false))
+						if (!Utils.LinkOrCopyIfDifferent(FinalSOName, SourceSOName))
 						{
 							Logger.LogInformation("{FinalSOName} unchanged, skipping repackage of {DestApkName}", FinalSOName, DestApkName);
 							BuildListComboRemaining--;
@@ -4805,11 +4904,11 @@ namespace UnrealBuildTool
 
 					// sign the APK
 					string BuildToolsPath = Path.Combine(Environment.ExpandEnvironmentVariables("%ANDROID_HOME%"), "Build-Tools", BuildToolsVersion);
-					string APKSignerExecutable = Path.Combine(BuildToolsPath, "apksigner" + (RuntimePlatform.IsWindows ? ".bat" : ""));
+					string APKSignerExecutable = Path.Combine(BuildToolsPath, "apksigner" + (OperatingSystem.IsWindows() ? ".bat" : ""));
 
 					ProcessStartInfo StartInfo = new ProcessStartInfo();
 					StartInfo.WorkingDirectory = IntermediateAndroidPath;
-					if (RuntimePlatform.IsWindows)
+					if (OperatingSystem.IsWindows())
 					{
 						StartInfo.FileName = "cmd.exe";
 						StartInfo.ArgumentList.Add("/c");
@@ -4859,20 +4958,19 @@ namespace UnrealBuildTool
 					}
 
 					// copy .so with symbols if requested
-					bool bBuildWithHiddenSymbolVisibility = false;
-					bool bSaveSymbols = false;
-					Ini.GetBool("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "bBuildWithHiddenSymbolVisibility", out bBuildWithHiddenSymbolVisibility);
-					Ini.GetBool("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "bSaveSymbols", out bSaveSymbols);
-					if (bSaveSymbols || (Configuration == UnrealTargetConfiguration.Shipping && bBuildWithHiddenSymbolVisibility))
+					Ini.GetBool("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "bBuildWithHiddenSymbolVisibility", out bool bBuildWithHiddenSymbolVisibility);
+					Ini.GetBool("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "bSaveSymbols", out bool bSaveSymbols);
+					// Deprecated check of bBuildWithHiddenSymbolVisibility. Remove in 5.8+
+					if (bBuildWithHiddenSymbolVisibility || bSaveSymbols)
 					{
 						// Copy .so with symbols to 
 						int StoreVersion = GetStoreVersion(bEnableBundle ? null : Arch);
 						string SymbolSODirectory = Path.Combine(DestApkDirectory, ProjectName + "_Symbols_v" + StoreVersion + "/" + ProjectName + Arch);
-						string SymbolifiedSOPath = Path.Combine(SymbolSODirectory, Path.GetFileName(SourceSOName));
+						string SymbolifiedSOPath = Path.Combine(SymbolSODirectory, "libUnreal.so");
 						MakeDirectoryIfRequired(SymbolifiedSOPath);
 						Logger.LogInformation("Writing symbols to {SymbolifiedSOPath}", SymbolifiedSOPath);
 
-						File.Copy(SourceSOName, SymbolifiedSOPath, true);
+						Utils.HardLinkOrCopyIfDifferent(SymbolifiedSOPath, SourceSOName);
 					}
 
 					BuildListComboRemaining--;
@@ -4910,6 +5008,11 @@ namespace UnrealBuildTool
 				UnrealArch Arch = build.Item1;
 				string Manifest = build.Item2;
 				string NDKArch = GetNDKArch(Arch);
+
+				int CompileSDKLevelForArch = NDKArchToCompileSDK[NDKArch];
+				string CompileSDKVersion = CompileSDKLevelForArch.ToString();
+
+				UPL.SetGlobalContextVariable("CompileSDK", CompileSDKVersion);
 
 				Logger.LogInformation("\n===={Time}====PREPARING NATIVE CODE====={Arch}============================================================", DateTime.Now.ToString(), Arch);
 
@@ -4986,7 +5089,7 @@ namespace UnrealBuildTool
 				ParseFilterFile(Path.Combine(UnrealBuildPath, "GradleFilter.txt"));
 
 				//Generate Gradle AAR dependencies
-				GenerateGradleAARImports(EngineDirectory, UnrealBuildPath, NDKArches);
+				GenerateGradleAARImports(EngineDirectory, UnrealBuildPath, Archs.Select(x => x.NativeArch));
 
 				//Now validate GooglePlay app_id if enabled
 				ValidateGooglePlay(UnrealBuildPath);
@@ -4994,10 +5097,10 @@ namespace UnrealBuildTool
 				//determine which orientation requirements this app has
 				bool bNeedLandscape = false;
 				bool bNeedPortrait = false;
-				DetermineScreenOrientationRequirements(NDKArches[0], out bNeedPortrait, out bNeedLandscape);
+				DetermineScreenOrientationRequirements(Archs[0].NativeArch, out bNeedPortrait, out bNeedLandscape);
 
 				//Now keep the splash screen images matching orientation requested
-				PickSplashScreenOrientation(UnrealBuildPath, bNeedPortrait, bNeedLandscape);
+				PickSplashScreenOrientation(CookFlavor, UnrealBuildPath, bNeedPortrait, bNeedLandscape);
 
 				//Similarly, keep only the downloader screen image matching the orientation requested
 				PickDownloaderScreenOrientation(UnrealBuildPath, bNeedPortrait, bNeedLandscape);
@@ -5005,13 +5108,13 @@ namespace UnrealBuildTool
 				// use Gradle for compile/package
 				string UnrealBuildGradleAppPath = Path.Combine(UnrealBuildGradlePath, "app");
 				string UnrealBuildGradleMainPath = Path.Combine(UnrealBuildGradleAppPath, "src", "main");
-				string CompileSDKVersion = SDKAPILevel.Replace("android-", "");
 
 				// Write the manifest to the correct locations (cache and real)
-				string ManifestFile = Path.Combine(IntermediateAndroidPath, Arch + "_AndroidManifest.xml");
-				File.WriteAllText(ManifestFile, Manifest);
-				ManifestFile = Path.Combine(UnrealBuildPath, "AndroidManifest.xml");
-				File.WriteAllText(ManifestFile, Manifest);
+				File.WriteAllText(Path.Combine(IntermediateAndroidPath, Arch + "_AndroidManifest.xml"), Manifest);
+				File.WriteAllText(Path.Combine(UnrealBuildPath, "AndroidManifest.xml"), Manifest);
+
+				// Check if included SplashActivity in AndroidManifest
+				bool bHasSplashActivity = Manifest.Contains("com.epicgames.unreal.SplashActivity");
 
 				// copy prebuild plugin files
 				UPL.ProcessPluginNode(NDKArch, "prebuildCopies", "");
@@ -5023,12 +5126,8 @@ namespace UnrealBuildTool
 				UnrealOBBDataFileName = GetUnrealJavaOBBDataFileName(Path.Combine(UnrealBuildPath, "src", PackageName.Replace('.', Path.DirectorySeparatorChar)));
 				WriteJavaOBBDataFile(UnrealOBBDataFileName, PackageName, RequiredOBBFiles, CookFlavor, bPackageDataInsideApk, Arch);
 
-				// update GameActivity.java and GameApplication.java if out of date
-				UpdateGameActivity(Arch, NDKArch, EngineDirectory, UnrealBuildPath, bDontBundleLibrariesInAPK);
-				UpdateGameApplication(Arch, NDKArch, EngineDirectory, UnrealBuildPath);
-
 				// we don't actually need the SO for the bSkipGradleBuild case
-				string? FinalSOName = null;
+				string? SourceSOName = null;
 				string DestApkDirectory = Path.Combine(ProjectDirectory, "Binaries", "Android");
 				// If OutputPath is not at the same level with DestApkDirectory, then the target was built with binary subfolder
 				string? OutputDirectory = Path.GetDirectoryName(OutputPath);
@@ -5043,19 +5142,19 @@ namespace UnrealBuildTool
 				string? DestApkName = null;
 				if (bSkipGradleBuild)
 				{
-					FinalSOName = OutputPath;
-					if (!File.Exists(FinalSOName))
+					SourceSOName = OutputPath;
+					if (!File.Exists(SourceSOName))
 					{
-						Logger.LogWarning("Did not find compiled .so [{FinalSOName}]", FinalSOName);
+						Logger.LogWarning("Did not find compiled .so [{SourceSOName}]", SourceSOName);
 					}
 				}
 				else if (bDontBundleLibrariesInAPK)
 				{
-					FinalSOName = AndroidToolChain.InlineArchName(OutputPath, Arch);
-					string FinalSONameStripped = Path.Combine(Path.GetDirectoryName(FinalSOName)!, Path.GetFileNameWithoutExtension(FinalSOName) + "-stripped" + Path.GetExtension(FinalSOName));
-					if (!File.Exists(FinalSONameStripped))
+					SourceSOName = AndroidToolChain.InlineArchName(OutputPath, Arch);
+					string SourceSONameStripped = Path.Combine(Path.GetDirectoryName(SourceSOName)!, Path.GetFileNameWithoutExtension(SourceSOName) + "-stripped" + Path.GetExtension(SourceSOName));
+					if (!File.Exists(SourceSONameStripped))
 					{
-						Logger.LogWarning("Did not find compiled .so [{FinalSONameStripped}]", FinalSONameStripped);
+						Logger.LogWarning("Did not find compiled .so [{FinalSONameStripped}]", SourceSONameStripped);
 					}
 
 					string ApkFilename = Path.GetFileNameWithoutExtension(OutputPath).Replace("UnrealGame", ProjectName);
@@ -5077,9 +5176,9 @@ namespace UnrealBuildTool
 					string AFSExecutable = Path.Combine(Unreal.EngineDirectory.ToString(), @"Binaries/DotNET/Android/UnrealAndroidFileTool", GetAFSExecutable(UnrealTargetPlatform.Win64, Logger));
 					string AFSArguments = $"-p {PackageName}{AFSToken}";
 
-					string? SOPushScriptLocation = Path.GetDirectoryName(FinalSOName)!;
+					string? SOPushScriptLocation = Path.GetDirectoryName(SourceSOName)!;
 
-					string FinalSONameStrippedRelative = Path.GetRelativePath(SOPushScriptLocation, FinalSONameStripped);
+					string FinalSONameStrippedRelative = Path.GetRelativePath(SOPushScriptLocation, SourceSONameStripped);
 
 					// MakeApk will not be called in bDontBundleLibrariesInAPK mode, so we need to run stripping outside of it
 					string SOPushScript = @$"
@@ -5115,7 +5214,7 @@ if ""%ERRORLEVEL%"" NEQ ""0"" (exit /b %ERRORLEVEL%)
 popd
 ";
 					// name is also used in the AGDE project, see AndroidProjectGenerator.cs
-					string SOPushScriptName = Path.Combine(Path.GetDirectoryName(FinalSOName)!, "Push_" + Path.GetFileNameWithoutExtension(FinalSOName) + "_so.bat");
+					string SOPushScriptName = Path.Combine(Path.GetDirectoryName(SourceSOName)!, "Push_" + Path.GetFileNameWithoutExtension(SourceSOName) + "_so.bat");
 					File.WriteAllText(SOPushScriptName, SOPushScript);
 
 					// Remove libUnreal.so from gradle project if any
@@ -5125,7 +5224,7 @@ popd
 				}
 				else
 				{
-					string SourceSOName = AndroidToolChain.InlineArchName(OutputPath, Arch);
+					SourceSOName = AndroidToolChain.InlineArchName(OutputPath, Arch);
 					// if the source binary was UnrealGame, replace it with the new project name, when re-packaging a binary only build
 					string ApkFilename = Path.GetFileNameWithoutExtension(OutputPath).Replace("UnrealGame", ProjectName);
 					DestApkName = Path.Combine(DestApkDirectory, ApkFilename + ".apk");
@@ -5146,29 +5245,23 @@ popd
 					string SOPushScriptName = Path.Combine(Path.GetDirectoryName(DestApkName)!, "Push_" + Path.GetFileNameWithoutExtension(DestApkName) + "_so.bat");
 					SafeDeleteFile(SOPushScriptName);
 
-					string JniDir = UnrealBuildPath + "/jni/" + NDKArch;
-					FinalSOName = JniDir + "/libUnreal.so";
-
 					// clear out libs directory like ndk-build would have
 					string LibsDir = Path.Combine(UnrealBuildPath, "libs");
 					DeleteDirectory(LibsDir, Logger);
-					MakeDirectoryIfRequired(LibsDir);
+					Directory.CreateDirectory(LibsDir);
 
-					// check to see if libUnreal.so needs to be copied
-					if (BuildListComboTotal > 1 || FilesAreDifferent(SourceSOName, FinalSOName))
-					{
-						Logger.LogInformation("\nCopying new .so {SourceSOName} file to jni folder...", SourceSOName);
+					string JniDir = Path.Combine(UnrealBuildPath, "jni", NDKArch);
 						Directory.CreateDirectory(JniDir);
-						// copy the binary to the standard .so location
-						File.Copy(SourceSOName, FinalSOName, true);
-						File.SetLastWriteTimeUtc(FinalSOName, File.GetLastWriteTimeUtc(SourceSOName));
-					}
+					Utils.LinkOrCopyIfDifferent(Path.Combine(JniDir, "libUnreal.so"), SourceSOName);
 
-					// remove any read only flags
-					FileInfo DestFileInfo = new FileInfo(FinalSOName);
-					DestFileInfo.Attributes &= ~FileAttributes.ReadOnly;
-					File.SetLastWriteTimeUtc(FinalSOName, File.GetLastWriteTimeUtc(SourceSOName));
+					string JniLibsDir = Path.Combine(UnrealBuildGradleMainPath, "jniLibs", NDKArch);
+					Directory.CreateDirectory(JniLibsDir);
+					Utils.LinkOrCopyIfDifferent(Path.Combine(JniLibsDir, "libUnreal.so"), SourceSOName);
 				}
+
+				// update GameActivity.java and GameApplication.java if out of date
+				UpdateGameActivity(Arch, NDKArch, EngineDirectory, UnrealBuildPath, bDontBundleLibrariesInAPK, bJavaPerfettoMarkers, Configuration, bHasSplashActivity);
+				UpdateGameApplication(Arch, NDKArch, EngineDirectory, UnrealBuildPath, bJavaPerfettoMarkers, Configuration, SourceSOName);
 
 				bool bSkipLibCpp = false;
 				Ini.GetBool("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "bSkipLibCpp", out bSkipLibCpp);
@@ -5204,39 +5297,6 @@ popd
 
 				Logger.LogInformation("\n===={Time}====PERFORMING FINAL APK PACKAGE OPERATION====={Arch}===========================================", DateTime.Now.ToString(), Arch);
 
-				// check if any plugins want to increase the required compile SDK version
-				string CompileSDKMin = UPL.ProcessPluginNode(NDKArch, "minimumSDKAPI", "");
-				if (!String.IsNullOrEmpty(CompileSDKMin))
-				{
-					int CompileSDKVersionInt;
-					if (!Int32.TryParse(CompileSDKVersion, out CompileSDKVersionInt))
-					{
-						CompileSDKVersionInt = MinimumSDKLevel;
-					}
-
-					bool bUpdatedCompileSDK = false;
-					string[] CompileSDKLines = CompileSDKMin.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.None);
-					foreach (string CompileLine in CompileSDKLines)
-					{
-						//string VersionString = CompileLine.Replace("android-", "");
-						int VersionInt;
-						if (Int32.TryParse(CompileLine, out VersionInt))
-						{
-							if (VersionInt > CompileSDKVersionInt)
-							{
-								CompileSDKVersionInt = VersionInt;
-								bUpdatedCompileSDK = true;
-							}
-						}
-					}
-
-					if (bUpdatedCompileSDK)
-					{
-						CompileSDKVersion = CompileSDKVersionInt.ToString();
-						Logger.LogInformation("Building Java with SDK API Level 'android-{CompileSDKVersion}' due to enabled plugin requirements", CompileSDKVersion);
-					}
-				}
-
 				// stage files into gradle app directory
 				string GradleManifest = Path.Combine(UnrealBuildGradleMainPath, "AndroidManifest.xml");
 				MakeDirectoryIfRequired(GradleManifest);
@@ -5247,7 +5307,7 @@ popd
 				{
 					default:
 					case "arm64-v8a":
-						Excludes = new string[] { "armeabi-v7a", "x86", "x86-64" };
+						Excludes = new string[] { "armeabi-v7a", "x86", "x86_64" };
 						break;
 
 					case "x86_64":
@@ -5287,12 +5347,12 @@ popd
 				File.WriteAllText(LocalPropertiesFilename, LocalProperties.ToString());
 
 				CreateGradlePropertiesFiles(ToolChain, Arch, MinSDKVersion, TargetSDKVersion, CompileSDKVersion, BuildToolsVersion, PackageName, DestApkName, NDKArch,
-					UnrealBuildFilesPath, GameBuildFilesPath, UnrealBuildGradleAppPath, UnrealBuildPath, UnrealBuildGradlePath, bForDistribution, bSkipGradleBuild, RequiredOBBFiles);
+					UnrealBuildFilesPath, GameBuildFilesPath, UnrealBuildGradleAppPath, UnrealBuildPath, UnrealBuildGradlePath, bForDistribution, bSkipGradleBuild, RequiredOBBFiles, bJavaPerfettoMarkers);
 
 				if (!bSkipGradleBuild)
 				{
 					string GradleScriptPath = Path.Combine(UnrealBuildGradlePath, "gradlew");
-					if (!RuntimePlatform.IsWindows)
+					if (!OperatingSystem.IsWindows())
 					{
 						// fix permissions for Mac/Linux
 						RunCommandLineProgramWithException(UnrealBuildGradlePath, "/bin/sh", String.Format("-c 'chmod 0755 \"{0}\"'", GradleScriptPath.Replace("'", "'\"'\"'")), Logger, "Fix gradlew permissions");
@@ -5325,7 +5385,7 @@ popd
 
 							// For build machine, get a list of current java.exe tasks already running to ignore for cleanup
 							List<int> PreviousJavaProcesses = new List<int>();
-							if (bIsBuildMachine && RuntimePlatform.IsWindows)
+							if (bIsBuildMachine && OperatingSystem.IsWindows())
 							{
 								string Output;
 								int ExitCode = RunCommandLineProgramAndReturnResultOutput(UnrealBuildGradlePath, "cmd.exe", "/c tasklist.exe /NH /FI \"imagename eq java.exe\"", Logger, out Output, "Collecting existing java.exe processes");
@@ -5348,9 +5408,9 @@ popd
 							}
 
 							// Use gradle to build the .apk file
-							string ShellExecutable = RuntimePlatform.IsWindows ? "cmd.exe" : "/bin/sh";
-							string ShellParametersBegin = RuntimePlatform.IsWindows ? "/c " : "-c '";
-							string ShellParametersEnd = RuntimePlatform.IsWindows ? "" : "'";
+							string ShellExecutable = OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh";
+							string ShellParametersBegin = OperatingSystem.IsWindows() ? "/c " : "-c '";
+							string ShellParametersEnd = OperatingSystem.IsWindows() ? "" : "'";
 							RunCommandLineProgramWithExceptionAndFiltering(UnrealBuildGradlePath, ShellExecutable, ShellParametersBegin + "\"" + GradleScriptPath + "\" " + GradleOptions + ShellParametersEnd, Logger, "Making .apk with Gradle...");
 
 							if (!String.IsNullOrEmpty(GradleSecondCallOptions))
@@ -5365,7 +5425,7 @@ popd
 								//RunCommandLineProgramWithException(UnrealBuildGradlePath, ShellExecutable, ShellParametersBegin + "\"" + GradleScriptPath + "\" " + GradleOptions + ShellParametersEnd, "Listing all tasks...");
 
 								// on Windows sometimes minifyReleaseWithR8 is keeping a lock on classes.dex so kill java.exe not previously running
-								if (RuntimePlatform.IsWindows)
+								if (OperatingSystem.IsWindows())
 								{
 									string Output;
 									int ExitCode = RunCommandLineProgramAndReturnResultOutput(UnrealBuildGradlePath, "cmd.exe", "/c tasklist.exe /NH /FI \"imagename eq java.exe\"", Logger, out Output, "Collecting existing java.exe processes");
@@ -5405,22 +5465,20 @@ popd
 					}
 				}
 
-				bool bBuildWithHiddenSymbolVisibility = false;
-				bool bSaveSymbols = false;
-
-				Ini.GetBool("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "bBuildWithHiddenSymbolVisibility", out bBuildWithHiddenSymbolVisibility);
-				Ini.GetBool("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "bSaveSymbols", out bSaveSymbols);
+				Ini.GetBool("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "bBuildWithHiddenSymbolVisibility", out bool bBuildWithHiddenSymbolVisibility);
+				Ini.GetBool("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "bSaveSymbols", out bool bSaveSymbols);
+				// Deprecated check of bBuildWithHiddenSymbolVisibility and forced bSaveSymbols = true. Remove in 5.8+
 				bSaveSymbols = true;
-				if (bSaveSymbols || (Configuration == UnrealTargetConfiguration.Shipping && bBuildWithHiddenSymbolVisibility))
+				if (bBuildWithHiddenSymbolVisibility || bSaveSymbols)
 				{
 					// Copy .so with symbols to 
 					int StoreVersion = GetStoreVersion(bEnableBundle ? null : Arch);
 					string SymbolSODirectory = Path.Combine(DestApkDirectory, ProjectName + "_Symbols_v" + StoreVersion, ProjectName + Arch);
-					string SymbolifiedSOPath = Path.Combine(SymbolSODirectory, Path.GetFileName(FinalSOName));
+					string SymbolifiedSOPath = Path.Combine(SymbolSODirectory, "libUnreal.so");
 					MakeDirectoryIfRequired(SymbolifiedSOPath);
 					Logger.LogInformation("Writing symbols to {SymbolifiedSOPath}", SymbolifiedSOPath);
 
-					File.Copy(FinalSOName, SymbolifiedSOPath, true);
+					Utils.HardLinkOrCopyIfDifferent(SymbolifiedSOPath, SourceSOName);
 				}
 			}
 
@@ -5439,6 +5497,7 @@ popd
 				Directory.CreateDirectory(UnrealGradleDest);
 
 				string ABIFilter = "";
+				string[] JavaSrcRootComponents = { "app", "src", "main" };
 
 				// loop through and merge the different architecture gradle directories
 				foreach (Tuple<UnrealArch, string> build in BuildList)
@@ -5468,10 +5527,32 @@ popd
 
 						// skip the build directories
 						string Workname = Filename.Replace("\\", "/");
-						string DirectoryName = Path.GetDirectoryName(Filename)!.Substring(UnrealBuildGradlePathLength);
-						if (DirectoryName.Contains("build") || Workname.Contains("/."))
+						if (Workname.Contains("/."))
 						{
 							continue;
+						}
+
+						string DirectoryName = Path.GetDirectoryName(Filename)!.Substring(UnrealBuildGradlePathLength);
+						string[] DirectoryNameComponents = DirectoryName.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
+						int BuildDirIndex = Array.IndexOf(DirectoryNameComponents, "build");
+						// if a build directory exists
+						if (BuildDirIndex >= 0)
+						{
+							// get the directory component index where app/src/main (JavaSrcRootComponents) begins
+							int JavaSrcRootIndex = Array.IndexOf(DirectoryNameComponents, JavaSrcRootComponents[0]);
+							for (int c = 1; c < JavaSrcRootComponents.Length && JavaSrcRootIndex >= 0; ++c)
+							{
+								int NextComponentIndex = Array.IndexOf(DirectoryNameComponents, JavaSrcRootComponents[c]);
+								if (NextComponentIndex != JavaSrcRootIndex + c)
+								{
+									JavaSrcRootIndex = -1;
+								}
+							}
+							// if the said build directory is not beneath the Java src root
+							if (JavaSrcRootIndex == -1 || BuildDirIndex < JavaSrcRootIndex)
+							{
+								continue;
+							}
 						}
 
 						// if destination doesn't exist, just copy it
@@ -5676,7 +5757,7 @@ popd
 
 				if (bCombinedBundleOK)
 				{
-					string NDKArch = NDKArches[0];
+					string NDKArch = Archs[0].NativeArch;
 
 					string UnrealBuildGradlePath = UnrealGradleDest;
 
@@ -5694,7 +5775,7 @@ popd
 
 					// update manifest to use versionCode properly
 					string BaseStoreVersion = GetStoreVersion(null).ToString();
-					string ManifestFilename = Path.Combine(UnrealBuildGradlePath, "app", "src", "main", "AndroidManifest.xml");
+					string ManifestFilename = Path.Combine(UnrealBuildGradlePath, Path.Combine(JavaSrcRootComponents), "AndroidManifest.xml");
 					string[] ManifestContents = File.ReadAllLines(ManifestFilename);
 					for (int Index = 0; Index < ManifestContents.Length; Index++)
 					{
@@ -5726,7 +5807,7 @@ popd
 					File.WriteAllText(GradlePropertiesFilename, GradlePropertiesContent);
 
 					string GradleScriptPath = Path.Combine(UnrealBuildGradlePath, "gradlew");
-					if (!RuntimePlatform.IsWindows)
+					if (!OperatingSystem.IsWindows())
 					{
 						// fix permissions for Mac/Linux
 						RunCommandLineProgramWithException(UnrealBuildGradlePath, "/bin/sh", String.Format("-c 'chmod 0755 \"{0}\"'", GradleScriptPath.Replace("'", "'\"'\"'")), Logger, "Fix gradlew permissions");
@@ -5753,9 +5834,9 @@ popd
 					//Directory.CreateDirectory(Path.GetDirectoryName(DestApkName));
 
 					// Use gradle to build the .apk file
-					string ShellExecutable = RuntimePlatform.IsWindows ? "cmd.exe" : "/bin/sh";
-					string ShellParametersBegin = RuntimePlatform.IsWindows ? "/c " : "-c '";
-					string ShellParametersEnd = RuntimePlatform.IsWindows ? "" : "'";
+					string ShellExecutable = OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh";
+					string ShellParametersBegin = OperatingSystem.IsWindows() ? "/c " : "-c '";
+					string ShellParametersEnd = OperatingSystem.IsWindows() ? "" : "'";
 					RunCommandLineProgramWithExceptionAndFiltering(UnrealBuildGradlePath, ShellExecutable, ShellParametersBegin + "\"" + GradleScriptPath + "\" " + GradleOptions + ShellParametersEnd, Logger, "Making .aab with Gradle...");
 
 					if (!String.IsNullOrEmpty(GradleSecondCallOptions))
@@ -5788,7 +5869,7 @@ popd
 						string UnrealBuildGradlePath = Path.Combine(UnrealBuildPath, "gradle");
 
 						string GradleScriptPath = Path.Combine(UnrealBuildGradlePath, "gradlew");
-						if (!RuntimePlatform.IsWindows)
+						if (!OperatingSystem.IsWindows())
 						{
 							// fix permissions for Mac/Linux
 							RunCommandLineProgramWithException(UnrealBuildGradlePath, "/bin/sh", String.Format("-c 'chmod 0755 \"{0}\"'", GradleScriptPath.Replace("'", "'\"'\"'")), Logger, "Fix gradlew permissions");
@@ -5815,9 +5896,9 @@ popd
 						//Directory.CreateDirectory(Path.GetDirectoryName(DestApkName));
 
 						// Use gradle to build the .apk file
-						string ShellExecutable = RuntimePlatform.IsWindows ? "cmd.exe" : "/bin/sh";
-						string ShellParametersBegin = RuntimePlatform.IsWindows ? "/c " : "-c '";
-						string ShellParametersEnd = RuntimePlatform.IsWindows ? "" : "'";
+						string ShellExecutable = OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh";
+						string ShellParametersBegin = OperatingSystem.IsWindows() ? "/c " : "-c '";
+						string ShellParametersEnd = OperatingSystem.IsWindows() ? "" : "'";
 						RunCommandLineProgramWithExceptionAndFiltering(UnrealBuildGradlePath, ShellExecutable, ShellParametersBegin + "\"" + GradleScriptPath + "\" " + GradleOptions + ShellParametersEnd, Logger, "Making .aab with Gradle...");
 
 						if (!String.IsNullOrEmpty(GradleSecondCallOptions))
@@ -6060,7 +6141,8 @@ popd
 			return "empty";
 		}
 
-		private void UpdateGameActivity(UnrealArch UnrealArch, string NDKArch, string EngineDir, string UnrealBuildPath, bool bDontBundleLibrariesInAPK)
+		private void UpdateGameActivity(UnrealArch UnrealArch, string NDKArch, string EngineDir, string UnrealBuildPath, bool bDontBundleLibrariesInAPK,
+				bool bJavaPerfettoMarkers, UnrealTargetConfiguration Configuration, bool bHasSplashActivity)
 		{
 			string SourceFilename = Path.Combine(EngineDir, "Build", "Android", "Java", "src", "com", "epicgames", "unreal", "GameActivity.java.template");
 			string DestFilename = Path.Combine(UnrealBuildPath, "src", "com", "epicgames", "unreal", "GameActivity.java");
@@ -6143,6 +6225,11 @@ import java.util.Collection;
 					break;
 			}
 
+			if (bJavaPerfettoMarkers)
+			{
+				GameActivityImportAdditionsDefault += "import androidx.tracing.Trace;\n";
+			}
+
 			Dictionary<string, string> Replacements = new Dictionary<string, string>{
 				{ "//$${gameActivityMemStatAdditions}$$", UPL.ProcessPluginNode(NDKArch, "gameActivityMemStatAdditions", "")},
 				{ "//$${gameActivityImportAdditions}$$", UPL.ProcessPluginNode(NDKArch, "gameActivityImportAdditions", GameActivityImportAdditionsDefault)},
@@ -6150,6 +6237,10 @@ import java.util.Collection;
 				{ "//$${gameActivityImplementsAdditions}$$", UPL.ProcessPluginNode(NDKArch, "gameActivityImplementsAdditions", "")},
 				{ "//$${gameActivityClassAdditions}$$", UPL.ProcessPluginNode(NDKArch, "gameActivityClassAdditions", GameActivityClassAdditionsDefault)},
 				{ "//$${gameActivityReadMetadataAdditions}$$", UPL.ProcessPluginNode(NDKArch, "gameActivityReadMetadataAdditions", "")},
+				{ "//$${gameActivityOnCreateBeforeProcessSystemInfoAdditions}$$", UPL.ProcessPluginNode(NDKArch, "gameActivityOnCreateBeforeProcessSystemInfoAdditions", "")},
+				{ "//$${gameActivityProcessSystemInfoThreadBeforeConfigRulesAdditions}$$", UPL.ProcessPluginNode(NDKArch, "gameActivityProcessSystemInfoThreadBeforeConfigRulesAdditions", "")},
+				{ "//$${gameActivityProcessSystemInfoThreadAfterConfigRulesAdditions}$$", UPL.ProcessPluginNode(NDKArch, "gameActivityProcessSystemInfoThreadAfterConfigRulesAdditions", "")},
+				{ "//$${gameActivityOnCreateBeforeLoadLibrariesAdditions}$$", UPL.ProcessPluginNode(NDKArch, "gameActivityOnCreateBeforeLoadLibrariesAdditions", "")},
 				{ "//$${gameActivityOnCreateBeginningAdditions}$$", UPL.ProcessPluginNode(NDKArch, "gameActivityOnCreateBeginningAdditions", "")},
 				{ "//$${gameActivityOnCreateAdditions}$$", UPL.ProcessPluginNode(NDKArch, "gameActivityOnCreateAdditions", "")},
 				{ "//$${gameActivityOnCreateFinalAdditions}$$", UPL.ProcessPluginNode(NDKArch, "gameActivityOnCreateFinalAdditions", "")},
@@ -6163,6 +6254,7 @@ import java.util.Collection;
 				{ "//$${gameActivityOnRequestPermissionsResultAdditions}$$", UPL.ProcessPluginNode(NDKArch, "gameActivityOnRequestPermissionsResultAdditions", "")},
 				{ "//$${gameActivityOnPauseAdditions}$$", UPL.ProcessPluginNode(NDKArch, "gameActivityOnPauseAdditions", "")},
 				{ "//$${gameActivityOnResumeAdditions}$$", UPL.ProcessPluginNode(NDKArch, "gameActivityOnResumeAdditions", "")},
+				{ "//$${gameActivityOnTopResumeActivityAdditions}$$", UPL.ProcessPluginNode(NDKArch, "gameActivityOnTopResumeActivityAdditions", "")},
 				{ "//$${gameActivityOnNewIntentAdditions}$$", UPL.ProcessPluginNode(NDKArch, "gameActivityOnNewIntentAdditions", "")},
   				{ "//$${gameActivityOnActivityResultAdditions}$$", UPL.ProcessPluginNode(NDKArch, "gameActivityOnActivityResultAdditions", "")},
   				{ "//$${gameActivityPreConfigRulesParseAdditions}$$", UPL.ProcessPluginNode(NDKArch, "gameActivityPreConfigRulesParseAdditions", "")},
@@ -6184,6 +6276,8 @@ import java.util.Collection;
 				{ "//$${soLoadUnreal}$$", UPL.ProcessPluginNode(NDKArch, "soLoadUnreal", LoadUnrealDefault)},
 				{ "//$${soLoadLibrary}$$", UPL.ProcessPluginNode(NDKArch, "soLoadLibrary", LoadLibraryDefaults)},
 				{ "$${gameActivitySuperClass}$$", SuperClassDefault},
+				{ "$${gameActivityIsShippingConfig}$$", Configuration == UnrealTargetConfiguration.Shipping ? "true" : "false"},
+				{ "$${gameActivityHasSplashActivity}$$", bHasSplashActivity ? "true" : "false"},
 			};
 
 			string[] TemplateSrc = File.ReadAllLines(SourceFilename);
@@ -6194,18 +6288,61 @@ import java.util.Collection;
 			{
 				string SrcLine = TemplateSrc[LineIndex];
 				bool Changed = false;
-				foreach (KeyValuePair<string, string> KVP in Replacements)
+
+				if (!bJavaPerfettoMarkers)
 				{
-					if (SrcLine.Contains(KVP.Key))
+					if (SrcLine.StartsWith("Trace."))
 					{
-						SrcLine = SrcLine.Replace(KVP.Key, KVP.Value);
+						TemplateSrc[LineIndex] = "";
 						Changed = true;
+						TemplateChanged = true;
 					}
 				}
-				if (Changed)
+
+				if (!Changed)
 				{
-					TemplateSrc[LineIndex] = SrcLine;
-					TemplateChanged = true;
+					foreach (KeyValuePair<string, string> KVP in Replacements)
+					{
+						if (SrcLine.Contains(KVP.Key))
+						{
+							if (bJavaPerfettoMarkers)
+							{
+								SrcLine = SrcLine.Replace(KVP.Key, KVP.Value);
+							}
+							else
+							{
+								int TraceStartIndex = KVP.Value.IndexOf("Trace.");
+								if (TraceStartIndex == 0 || (TraceStartIndex > 0 && KVP.Value[TraceStartIndex - 1] == '\n'))
+								{
+									String Addition = KVP.Value;
+									do
+									{
+										int TraceEndIndex = Addition.IndexOf("\n", TraceStartIndex);
+										if (TraceEndIndex < 0)
+										{
+											Addition = Addition.Substring(0, TraceStartIndex);
+										}
+										else
+										{
+											Addition = Addition.Substring(0, TraceStartIndex) + Addition.Substring(TraceEndIndex + 1);
+										}
+										TraceStartIndex = Addition.IndexOf("Trace.", TraceStartIndex);
+									} while (TraceStartIndex >= 0);
+									SrcLine = SrcLine.Replace(KVP.Key, Addition);
+								}
+								else
+								{
+									SrcLine = SrcLine.Replace(KVP.Key, KVP.Value);
+								}
+							}
+							Changed = true;
+						}
+					}
+					if (Changed)
+					{
+						TemplateSrc[LineIndex] = SrcLine;
+						TemplateChanged = true;
+					}
 				}
 			}
 
@@ -6223,19 +6360,46 @@ import java.util.Collection;
 			}
 		}
 
-		private void UpdateGameApplication(UnrealArch UnrealArch, string NDKArch, string EngineDir, string UnrealBuildPath)
+		private void UpdateGameApplication(UnrealArch UnrealArch, string NDKArch, string EngineDir, string UnrealBuildPath,
+				bool bJavaPerfettoMarkers, UnrealTargetConfiguration Configuration, string SOName)
 		{
 			string SourceFilename = Path.Combine(EngineDir, "Build", "Android", "Java", "src", "com", "epicgames", "unreal", "GameApplication.java.template");
 			string DestFilename = Path.Combine(UnrealBuildPath, "src", "com", "epicgames", "unreal", "GameApplication.java");
 
+			string GameApplicationImportAdditionsDefault = "";
+			if (bJavaPerfettoMarkers)
+			{
+				GameApplicationImportAdditionsDefault += "import androidx.tracing.Trace;\n";
+			}
+
+			// add dependencies to early load during SplashActivity (optional)
+			List<string> UnrealDependencies = GetSODependencies(SOName, UnrealArch);
+			string GameApplicationEarlyLoad = "";
+			if (UnrealDependencies.Count > 0)
+			{
+				// Make sure these are first then release the lock
+				UnrealDependencies.Remove("GLESv3");
+				UnrealDependencies.Remove("EGL");
+				GameApplicationEarlyLoad += $"Trace.beginSection(\"GLESv3\");\n\t\t\tSystem.loadLibrary(\"GLESv3\");\nTrace.endSection();\n";
+				GameApplicationEarlyLoad += $"Trace.beginSection(\"EGL\");\n\t\t\tSystem.loadLibrary(\"EGL\");\nTrace.endSection();\n";
+				GameApplicationEarlyLoad += $"\t\t\tProcessSystemInfoLock.unlock();\n";
+
+				foreach (string SharedLibrary in UnrealDependencies)
+				{
+					GameApplicationEarlyLoad += $"Trace.beginSection(\"{SharedLibrary}\");\n\t\t\tSystem.loadLibrary(\"{SharedLibrary}\");\nTrace.endSection();\n";
+				}
+			}
+
 			Dictionary<string, string> Replacements = new Dictionary<string, string>{
-				{ "//$${gameApplicationImportAdditions}$$", UPL!.ProcessPluginNode(NDKArch, "gameApplicationImportAdditions", "")},
+				{ "//$${gameApplicationImportAdditions}$$", UPL!.ProcessPluginNode(NDKArch, "gameApplicationImportAdditions", GameApplicationImportAdditionsDefault)},
 				{ "//$${gameApplicationOnCreateAdditions}$$", UPL.ProcessPluginNode(NDKArch, "gameApplicationOnCreateAdditions", "")},
 				{ "//$${gameApplicationAttachBaseContextAdditions}$$", UPL.ProcessPluginNode(NDKArch, "gameApplicationAttachBaseContextAdditions", "")},
 				{ "//$${gameApplicationOnLowMemoryAdditions}$$", UPL.ProcessPluginNode(NDKArch, "gameApplicationOnLowMemoryAdditions", "")},
 				{ "//$${gameApplicationOnTrimMemoryAdditions}$$", UPL.ProcessPluginNode(NDKArch, "gameApplicationOnTrimMemoryAdditions", "")},
 				{ "//$${gameApplicationOnConfigurationChangedAdditions}$$", UPL.ProcessPluginNode(NDKArch, "gameApplicationOnConfigurationChangedAdditions", "")},
 				{ "//$${gameApplicationClassAdditions}$$", UPL.ProcessPluginNode(NDKArch, "gameApplicationClassAdditions", "")},
+				{ "$${gameApplicationIsShippingConfig}$$", Configuration == UnrealTargetConfiguration.Shipping ? "true" : "false"},
+				{ "//$${gameApplicationEarlyLoadAdditions}$$", GameApplicationEarlyLoad},
 			};
 
 			string[] TemplateSrc = File.ReadAllLines(SourceFilename);
@@ -6246,18 +6410,61 @@ import java.util.Collection;
 			{
 				string SrcLine = TemplateSrc[LineIndex];
 				bool Changed = false;
-				foreach (KeyValuePair<string, string> KVP in Replacements)
+
+				if (!bJavaPerfettoMarkers)
 				{
-					if (SrcLine.Contains(KVP.Key))
+					if (SrcLine.StartsWith("Trace."))
 					{
-						SrcLine = SrcLine.Replace(KVP.Key, KVP.Value);
+						TemplateSrc[LineIndex] = "";
 						Changed = true;
+						TemplateChanged = true;
 					}
 				}
-				if (Changed)
+
+				if (!Changed)
 				{
-					TemplateSrc[LineIndex] = SrcLine;
-					TemplateChanged = true;
+					foreach (KeyValuePair<string, string> KVP in Replacements)
+					{
+						if (SrcLine.Contains(KVP.Key))
+						{
+							if (bJavaPerfettoMarkers)
+							{
+								SrcLine = SrcLine.Replace(KVP.Key, KVP.Value);
+							}
+							else
+							{
+								int TraceStartIndex = KVP.Value.IndexOf("Trace.");
+								if (TraceStartIndex == 0 || (TraceStartIndex > 0 && KVP.Value[TraceStartIndex - 1] == '\n'))
+								{
+									String Addition = KVP.Value;
+									do
+									{
+										int TraceEndIndex = Addition.IndexOf("\n", TraceStartIndex);
+										if (TraceEndIndex < 0)
+										{
+											Addition = Addition.Substring(0, TraceStartIndex);
+										}
+										else
+										{
+											Addition = Addition.Substring(0, TraceStartIndex) + Addition.Substring(TraceEndIndex + 1);
+										}
+										TraceStartIndex = Addition.IndexOf("Trace.", TraceStartIndex);
+									} while (TraceStartIndex >= 0);
+									SrcLine = SrcLine.Replace(KVP.Key, Addition);
+								}
+								else
+								{
+									SrcLine = SrcLine.Replace(KVP.Key, KVP.Value);
+								}
+							}
+							Changed = true;
+						}
+					}
+					if (Changed)
+					{
+						TemplateSrc[LineIndex] = SrcLine;
+						TemplateChanged = true;
+					}
 				}
 			}
 
@@ -6313,7 +6520,7 @@ import java.util.Collection;
 			}
 		}
 
-		private AndroidAARHandler CreateAARHandler(string EngineDir, string UnrealBuildPath, List<string> NDKArches, bool HandleDependencies = true)
+		private AndroidAARHandler CreateAARHandler(string EngineDir, string UnrealBuildPath, IEnumerable<string> NDKArches, bool HandleDependencies = true)
 		{
 			AndroidAARHandler AARHandler = new AndroidAARHandler();
 			string ImportList = "";
@@ -6418,10 +6625,10 @@ import java.util.Collection;
 				StringBuilder BuildGradleContent = new StringBuilder();
 				BuildGradleContent.AppendLine("apply plugin: 'com.android.library'");
 				BuildGradleContent.AppendLine("android {");
-				BuildGradleContent.AppendLine("\tndkVersion = NDK_VERSION");
-				BuildGradleContent.AppendLine("\tndkPath = System.getenv(\"NDKROOT\")");
-				BuildGradleContent.AppendLine("\tcompileSdkVersion = COMPILE_SDK_VERSION.toInteger()");
-				BuildGradleContent.AppendLine("\tbuildToolsVersion = BUILD_TOOLS_VERSION");
+				BuildGradleContent.AppendLine("\tndkVersion NDK_VERSION");
+				BuildGradleContent.AppendLine("\tndkPath NDK_PATH");
+				BuildGradleContent.AppendLine("\tcompileSdk COMPILE_SDK_VERSION.toInteger()");
+				BuildGradleContent.AppendLine("\tbuildToolsVersion BUILD_TOOLS_VERSION");
 				BuildGradleContent.AppendLine("\tdefaultConfig {");
 
 				// Try to get the SDK target from the AndroidManifest.xml
@@ -6496,11 +6703,11 @@ import java.util.Collection;
 				}
 				if (!String.IsNullOrEmpty(MinSdkVersion))
 				{
-					BuildGradleContent.AppendLine(String.Format("\t\tminSdkVersion = {0}", MinSdkVersion));
+					BuildGradleContent.AppendLine(String.Format("\t\tminSdkVersion {0}", MinSdkVersion));
 				}
 				if (!String.IsNullOrEmpty(TargetSdkVersion))
 				{
-					BuildGradleContent.AppendLine(String.Format("\t\ttargetSdkVersion = {0}", TargetSdkVersion));
+					BuildGradleContent.AppendLine(String.Format("\t\ttargetSdkVersion {0}", TargetSdkVersion));
 				}
 				BuildGradleContent.AppendLine("\t}");
 				BuildGradleContent.AppendLine("}");
@@ -6540,7 +6747,7 @@ import java.util.Collection;
 			File.WriteAllText(ProjectsGradleFilename, ProjectDependencyContent.ToString());
 		}
 
-		private void GenerateGradleAARImports(string EngineDir, string UnrealBuildPath, List<string> NDKArches)
+		private void GenerateGradleAARImports(string EngineDir, string UnrealBuildPath, IEnumerable<string> NDKArches)
 		{
 			AndroidAARHandler AARHandler = CreateAARHandler(EngineDir, UnrealBuildPath, NDKArches, false);
 			StringBuilder AARImportsContent = new StringBuilder();

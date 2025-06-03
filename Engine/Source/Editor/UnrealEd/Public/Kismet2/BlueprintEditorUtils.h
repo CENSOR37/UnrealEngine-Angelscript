@@ -214,9 +214,7 @@ public:
 	 */
 	static UNREALED_API void LinkExternalDependencies(UBlueprint* Blueprint);
 
-	/**
-	 * Replace subobjects of CDO in linker
-	 */
+	UE_DEPRECATED(5.6, "Use FLinkerLoad::PRIVATE_PatchNewObjectIntoExport instead, which handles the subobjects. And note the comment on that function: both this deprecated function and the LinkerLoad function are coupled to the linker in complicated ways and should only be used in cases of blueprint reinstancing.")
 	static UNREALED_API void PatchCDOSubobjectsIntoExport(UObject* PreviousCDO, UObject* NewCDO);
 
 	/** Recreates class meta data */
@@ -291,6 +289,7 @@ public:
 	/**
 	 * Whether or not the blueprint should regenerate its class on load or not.  This prevents macros and other BP types not marked for reconstruction from being recompiled all the time
 	 */
+	UE_DEPRECATED(5.6, "Replace with IsCompileOnLoadDisabled, ShouldRegenerateBlueprint handles reentrancy which is no longer possible.")
 	static UNREALED_API bool ShouldRegenerateBlueprint(UBlueprint* Blueprint);
 
 	/** Returns true if compilation for the given blueprint has been disabled */
@@ -687,6 +686,7 @@ public:
 
 	/** return find first native class in the hierarchy */
 	static UNREALED_API UClass* FindFirstNativeClass(UClass* Class);
+	static UNREALED_API const UClass* FindFirstNativeClass(const UClass* Class);
 
 	/** returns true if this blueprints signature (inc. visibility) was determined by UHT, rather than the blueprint compiler */
 	static UNREALED_API bool IsNativeSignature(const UFunction* Fn);
@@ -1973,21 +1973,6 @@ public:
 	 * been validated for thread safe use in a blueprint.
 	 */
 	static UNREALED_API bool HasFunctionBlueprintThreadSafeMetaData(const UFunction* InFunction);
-
-	/**
-	 * Returns true if the given Blueprint is found to contain one or more nodes that are disallowed (restricted) within
-	 * the current editor mode context.
-	 * 
-	 * @param OutRestrictedNodes	(Optional) If non-NULL, will be populated with references to any nodes that are restricted.
-	 */
-	static UNREALED_API bool HasRestrictedNodes(const UBlueprint* BP, TArray<UEdGraphNode*>* OutRestrictedNodes = nullptr);
-
-	/**
-	 * Checks the given Blueprint for any restricted content within the current editor context and sanitizes it away.
-	 * 
-	 * Note: If any restricted content is removed, this will also recompile the Blueprint.
-	 */
-	static UNREALED_API void SanitizeRestrictedContent(UBlueprint* BP);
 
 public:
 	static UNREALED_API bool ShouldOpenWithDataOnlyEditor(const UBlueprint* Blueprint);

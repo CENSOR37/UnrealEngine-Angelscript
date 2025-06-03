@@ -4,7 +4,7 @@ namespace UnrealBuildTool.Rules
 {
 	public class DataflowNodes : ModuleRules
 	{
-        public DataflowNodes(ReadOnlyTargetRules Target) : base(Target)
+		public DataflowNodes(ReadOnlyTargetRules Target) : base(Target)
 		{
 			PublicDependencyModuleNames.AddRange(
 				new string[]
@@ -16,9 +16,24 @@ namespace UnrealBuildTool.Rules
 					"DataflowCore",
 					"DataflowEngine",
 					"DataflowEnginePlugin",
-					"Engine"
+					"DataflowAssetTools",
+					"Engine",
+					"MeshConversion",
+					"MeshDescription",
+					"SkeletalMeshDescription",
+					"GeometryCore"
 				}
 			);
+
+			if (Target.Type == TargetType.Editor)
+			{
+				PrivateDependencyModuleNames.AddRange(
+					new string[]
+					{
+						"SkeletalMeshUtilitiesCommon"
+					}
+				);
+			}
 		}
 	}
 }

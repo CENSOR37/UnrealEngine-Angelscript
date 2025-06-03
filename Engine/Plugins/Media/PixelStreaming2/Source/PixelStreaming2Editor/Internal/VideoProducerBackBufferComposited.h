@@ -23,11 +23,13 @@ namespace UE::EditorPixelStreaming2
 
 		virtual FString ToString() override;
 
+		virtual bool IsFrameAlreadyCopied() override { return true; }
+
 		DECLARE_MULTICAST_DELEGATE_OneParam(FOnFrameSizeChanged, TWeakPtr<FIntRect>);
 		FOnFrameSizeChanged OnFrameSizeChanged;
 
 	private:
-		// Our class to keep window and texture information. Use of this struct prevents SWindow propeties being updated composition as well
+		// Our class to keep window and texture information. Use of this struct prevents SWindow properties being updated composition as well
 		// as preventing deletion of our staging textures pre composition
 		class FTexturedWindow
 		{
@@ -56,7 +58,7 @@ namespace UE::EditorPixelStreaming2
 
 	private:
 		FVideoProducerBackBufferComposited();
-		void CompositeWindows();
+		void CompositeWindows(TSharedPtr<FVideoProducerUserData> UserData);
 
 		void OnBackBufferReady(SWindow& SlateWindow, const FTextureRHIRef& FrameBuffer);
 		void OnPreTick(float DeltaTime);

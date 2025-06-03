@@ -1,8 +1,14 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "PhysicsAssetEditorSharedData.h"
+#include "Animation/MirrorDataTable.h"
+#include "Chaos/GeometryQueries.h"
+#include "Chaos/Box.h"
+#include "Chaos/Capsule.h"
+#include "Chaos/Sphere.h"
 #include "PhysicsAssetEditorPhysicsHandleComponent.h"
 #include "PhysicsAssetRenderUtils.h"
+#include "PhysicsAssetEditorSelection.h"
 #include "PhysicsEngine/RigidBodyIndexPair.h"
 #include "Math/Axis.h"
 #include "Misc/MessageDialog.h"
@@ -53,43 +59,182 @@ namespace SharedDataConstants
 	const FString BodyType = TEXT("SkeletalBodySetup");
 }
 
-bool SetSelected(TArray<FPhysicsAssetEditorSharedData::FSelection>& SelectedElements, const TArray<FPhysicsAssetEditorSharedData::FSelection>& DeltaElements, const bool bSelected)
+// File Scope Utility Functions //
+
+/** Returns the Editor Body Flag bit mask that indicates if the supplied axis has been fixed in component space */
+int32 FindCoMAxisEditorBodyFlag(const EAxis::Type InAxis)
 {
-	if (DeltaElements.Num() == 0)
-	{
-		return false;
-	}
-
-	if (bSelected)
-	{
-		for (const FPhysicsAssetEditorSharedData::FSelection& Element : DeltaElements)
-		{
-			SelectedElements.AddUnique(Element);
-		}
-	}
-	else
-	{
-		for (const FPhysicsAssetEditorSharedData::FSelection& Element : DeltaElements)
-		{
-			SelectedElements.Remove(Element);
-		}
-	}
-
-	return true;
+	return int32(1) << (InAxis - EAxis::X); // Ensure that X axis is represented by bit 0.
 }
 
-bool SetSelected(TArray<FPhysicsAssetEditorSharedData::FSelection>& SelectedElements, const TArray<int32>& DeltaElementIndexs, const bool bSelected)
+namespace
 {
-	TArray<FPhysicsAssetEditorSharedData::FSelection> DeltaElements;
-	DeltaElements.Reserve(DeltaElementIndexs.Num());
-
-	for (const int32 ElementIndex : DeltaElementIndexs)
+	template <typename TShapeElem>
+	void SetSelectedBodiesPrimitivesHelper(const int32 BodyIndex, const TArray<TShapeElem>& ShapeElems, TArray<FPhysicsAssetEditorSharedData::FSelection>& SelectedElems, const TFunction<bool(const TArray<FPhysicsAssetEditorSharedData::FSelection>&, const int32 BodyIndex, const FKShapeElem&)>& Predicate)
 	{
-		DeltaElements.Add(FPhysicsAssetEditorSharedData::FSelection(ElementIndex, EAggCollisionShape::Unknown, INDEX_NONE));
+		for (int32 PrimitiveIndex = 0; PrimitiveIndex < ShapeElems.Num(); ++PrimitiveIndex)
+		{
+			const TShapeElem& ShapeElem = ShapeElems[PrimitiveIndex];
+			if (Predicate(SelectedElems, BodyIndex, ShapeElem))
+			{
+				SelectedElems.Add(MakePrimitiveSelection(BodyIndex, ShapeElem.GetShapeType(), PrimitiveIndex));
+			}
+		}
+	}
+}
+
+TArray<FPhysicsAssetEditorSharedData::FSelection> CreateBodyPrimitivesSelection(TObjectPtr<UPhysicsAsset> PhysicsAsset, const TArray<int32>& BodiesIndices, const TFunction<bool(const TArray<FPhysicsAssetEditorSharedData::FSelection>&, const int32 BodyIndex, const FKShapeElem&)>& Predicate)
+{
+	TArray<FPhysicsAssetEditorSharedData::FSelection> NewSelection;
+	for (const int32 BodyIndex : BodiesIndices)
+	{
+		UBodySetup* BodySetup = PhysicsAsset->SkeletalBodySetups[BodyIndex];
+		check(BodySetup);
+
+		const FKAggregateGeom& AggGeom = BodySetup->AggGeom;
+		SetSelectedBodiesPrimitivesHelper(BodyIndex, AggGeom.SphereElems, NewSelection, Predicate);
+		SetSelectedBodiesPrimitivesHelper(BodyIndex, AggGeom.BoxElems, NewSelection, Predicate);
+		SetSelectedBodiesPrimitivesHelper(BodyIndex, AggGeom.SphylElems, NewSelection, Predicate);
+		SetSelectedBodiesPrimitivesHelper(BodyIndex, AggGeom.ConvexElems, NewSelection, Predicate);
+		SetSelectedBodiesPrimitivesHelper(BodyIndex, AggGeom.TaperedCapsuleElems, NewSelection, Predicate);
+		SetSelectedBodiesPrimitivesHelper(BodyIndex, AggGeom.LevelSetElems, NewSelection, Predicate);
+		SetSelectedBodiesPrimitivesHelper(BodyIndex, AggGeom.SkinnedLevelSetElems, NewSelection, Predicate);
+		SetSelectedBodiesPrimitivesHelper(BodyIndex, AggGeom.MLLevelSetElems, NewSelection, Predicate);
+		SetSelectedBodiesPrimitivesHelper(BodyIndex, AggGeom.SkinnedTriangleMeshElems, NewSelection, Predicate);
 	}
 
-	return SetSelected(SelectedElements, DeltaElements, bSelected);
+	return NewSelection;
 }
+
+// Pass each unique pair of values (excluding those containing the same value twice) in the supplied collection to the supplied function object.
+template<typename CollectionType, typename FunctionObjectType>
+void ForEachUniquePair(CollectionType&& Collection, const FunctionObjectType & FunctionObject)
+{
+	using IteratorType = typename std::remove_reference<CollectionType>::type::TConstIterator;
+
+	for (IteratorType OuterItr = Collection.CreateConstIterator(); OuterItr; ++OuterItr)
+	{
+		IteratorType InnerItr = OuterItr;
+		
+		++InnerItr;
+
+		for (; InnerItr; ++InnerItr)
+		{
+			FunctionObject(*OuterItr, *InnerItr);
+		}
+	}
+}
+
+template<typename CollectionType>
+bool SelectionContainsIndex(CollectionType&& Collection, const int32 InIndex)
+{
+	return Algo::FindByPredicate(Collection, [InIndex](const FPhysicsAssetEditorSharedData::FSelection& InSelection) // Predicate returns true if the index is already in the selection.
+		{
+			return InSelection.Index == InIndex; 
+		}
+	) != nullptr;
+}
+
+Chaos::TSphere<Chaos::FReal, 3> ConvertPrimitiveToImplicitObject(const FKSphereElem& Elem)
+{
+	return Chaos::TSphere<Chaos::FReal, 3>(FVector::Zero(), Elem.Radius);
+}
+
+Chaos::FCapsule ConvertPrimitiveToImplicitObject(const FKSphylElem& Elem)
+{
+	// FKSphylElem : Axis of Capsule is along the z-axis of the transform.
+	// FCapsule : Requires two end points for construction.
+	
+	const FVector HalfAxis = FVector::ZAxisVector * Elem.Length * 0.5f;
+	return Chaos::FCapsule(-HalfAxis, HalfAxis, Elem.Radius);
+}
+
+Chaos::TBox<Chaos::FReal, 3> ConvertPrimitiveToImplicitObject(const FKBoxElem& Elem)
+{
+	const FVector HalfExtents = FVector(Elem.X, Elem.Y, Elem.Z) * 0.5f;
+	return Chaos::TBox<Chaos::FReal, 3>(-HalfExtents, HalfExtents);
+}
+
+// Returns true if the two supplied primitive shapes overlap.
+template< typename PrimitiveAType, typename PrimitiveBType > bool DoPrimitivesOverlap(const PrimitiveAType& PrimitiveA, const Chaos::FRigidTransform3& BoneTMA, const PrimitiveBType& PrimitiveB, const Chaos::FRigidTransform3& BoneTMB)
+{
+	auto ImplicitObjectA = ConvertPrimitiveToImplicitObject(PrimitiveA);
+	auto ImplicitObjectB = ConvertPrimitiveToImplicitObject(PrimitiveB);
+
+	const FTransform PrimitiveTMA = PrimitiveA.GetTransform() * BoneTMA;
+	const FTransform PrimitiveTMB = PrimitiveB.GetTransform() * BoneTMB;
+
+	return Chaos::Utilities::CastHelper(ImplicitObjectA, PrimitiveTMA, [ImplicitObjectB, PrimitiveTMB](const auto& Downcast, const auto& FullGeomTransform) 
+		{
+			return Chaos::OverlapQuery(ImplicitObjectB, PrimitiveTMB, Downcast, FullGeomTransform, /*Thickness=*/0); 
+		});
+
+	// TODO: Add support for FKTaperedCapsuleElem - currently unsupported by Chaos::OverlapQuery / CastHelper
+}
+
+// Applies an operator to all primitives in the supplied geometry that could be included in an RBAN simulation.
+template< typename OperationType > void ForEachRBANPrimitive(FKAggregateGeom& AggregateGeometry, OperationType& Operation)
+{
+	for (FKSphereElem& Elem : AggregateGeometry.SphereElems)
+	{
+		Operation(Elem);
+	}
+
+	for (FKBoxElem& Elem : AggregateGeometry.BoxElems)
+	{
+		Operation(Elem);
+	}
+
+	for (FKSphylElem& Elem : AggregateGeometry.SphylElems)
+	{
+		Operation(Elem);
+	}
+
+	// TODO: Add support for FKTaperedCapsuleElem
+}
+
+// Returns true if any of the primitives in either supplied body overlap.
+bool DoBodiesOverlap(TObjectPtr<USkeletalBodySetup> BodyA, TObjectPtr<USkeletalBodySetup> BodyB, TObjectPtr<UPhysicsAsset> PhysicsAsset, TObjectPtr<UPhysicsAssetEditorSkeletalMeshComponent> EditorSkelComp)
+{
+	bool bIsOverlapping = false;
+
+	if (EditorSkelComp)
+	{
+		if (const USkeletalMesh* const EditorSkelMesh = PhysicsAsset->GetPreviewMesh())
+		{
+			// Test each geometry object in Body A against each geometry object in Body B - return true if any overlap.
+
+			const FName BoneNameA = BodyA->BoneName;
+			const int32 BoneIndexA = EditorSkelMesh->GetRefSkeleton().FindBoneIndex(BoneNameA);
+			const Chaos::FRigidTransform3 BoneTMA(EditorSkelComp->GetBoneTransform(BoneIndexA).ToMatrixWithScale());
+
+			const FName BoneNameB = BodyB->BoneName;
+			const int32 BoneIndexB = EditorSkelMesh->GetRefSkeleton().FindBoneIndex(BoneNameB);
+			const Chaos::FRigidTransform3 BoneTMB(EditorSkelComp->GetBoneTransform(BoneIndexB).ToMatrixWithScale());
+
+			auto PrimativeOverlapOuter = [&BoneTMA, &BodyB, &BoneTMB, &bIsOverlapping](const auto PrimitiveA)
+				{
+					auto PrimativeOverlapInner = [&PrimitiveA, &BoneTMA, &BoneTMB, &bIsOverlapping](const auto PrimitiveB)
+						{
+							bIsOverlapping |= DoPrimitivesOverlap(PrimitiveA, BoneTMA, PrimitiveB, BoneTMB);
+						};
+
+					ForEachRBANPrimitive(BodyB->AggGeom, PrimativeOverlapInner); // For each geometry object in Body B
+				};
+
+			ForEachRBANPrimitive(BodyA->AggGeom, PrimativeOverlapOuter); // For each geometry object in Body A
+		}
+	}
+
+	return bIsOverlapping;
+}
+
+bool IsBodyPairCollisionEnabled(TObjectPtr<UPhysicsAsset> PhysicsAsset, const int32 BodyAIndex, const int32 BodyBIndex)
+{
+	return !PhysicsAsset->CollisionDisableTable.Find(FRigidBodyIndexPair(BodyAIndex, BodyBIndex));
+}
+
+// class FScopedBulkSelection //
 
 FScopedBulkSelection::FScopedBulkSelection(TSharedPtr<FPhysicsAssetEditorSharedData> InSharedData)
 	: SharedData(InSharedData)
@@ -102,28 +247,6 @@ FScopedBulkSelection::~FScopedBulkSelection()
 	SharedData->bSuspendSelectionBroadcast = false;
 	SharedData->BroadcastSelectionChanged();
 }
-
-// struct FBodyData //
-
-FBodyData::FBodyData()
-: CoMAxisFixedInComponentSpaceFlags(0)
-{}
-
-bool FBodyData::IsCoMAxisFixedInComponentSpace(const EAxis::Type InAxis) const
-{
-	return CoMAxisFixedInComponentSpaceFlags & GetBitFlag(InAxis);
-}
-
-void FBodyData::SetCoMAxisFixedInComponentSpace(const EAxis::Type InAxis, const bool bValue)
-{
-	CoMAxisFixedInComponentSpaceFlags = (bValue) ? CoMAxisFixedInComponentSpaceFlags | GetBitFlag(InAxis) : CoMAxisFixedInComponentSpaceFlags & ~GetBitFlag(InAxis);
-}
-
-int32 FBodyData::GetBitFlag(const EAxis::Type InAxis) const
-{
-	return int32(1) << InAxis;
-}
-
 
 // class FPhysicsAssetEditorSharedData //
 
@@ -150,8 +273,11 @@ FPhysicsAssetEditorSharedData::FPhysicsAssetEditorSharedData()
 	// Construct sim options.
 	EditorOptions = NewObject<UPhysicsAssetEditorOptions>(GetTransientPackage(), MakeUniqueObjectName(GetTransientPackage(), UPhysicsAssetEditorOptions::StaticClass(), FName(TEXT("EditorOptions"))), RF_Transactional);
 	check(EditorOptions);
-
 	EditorOptions->LoadConfig();
+
+	// Construct selection manager.
+	SelectedObjects = NewObject<UPhysicsAssetEditorSelection>(GetTransientPackage(), MakeUniqueObjectName(GetTransientPackage(), UPhysicsAssetEditorSelection::StaticClass(), FName(TEXT("PhysicsAssetEditorSelectedObjects"))), RF_Transactional);
+	check(SelectedObjects);
 }
 
 FPhysicsAssetEditorSharedData::~FPhysicsAssetEditorSharedData()
@@ -244,7 +370,7 @@ void FPhysicsAssetEditorSharedData::Initialize(const TSharedRef<IPersonaPreviewS
 		}
 	}
 
-	EditorBodyData.SetNum(PhysicsAsset->SkeletalBodySetups.Num(), EAllowShrinking::Yes);
+	PhysicsAsset->EditorBodyFlags.SetNum(PhysicsAsset->SkeletalBodySetups.Num(), EAllowShrinking::Yes);
 
 	// Support undo/redo
 	PhysicsAsset->SetFlags(RF_Transactional);
@@ -258,7 +384,7 @@ void FPhysicsAssetEditorSharedData::BroadcastSelectionChanged()
 {
 	if (!bSuspendSelectionBroadcast)
 	{
-		SelectionChangedEvent.Broadcast(SelectedBodies, SelectedConstraints, SelectedCoMs);
+		SelectionChangedEvent.Broadcast(SelectedObjects->SelectedElements());
 	}
 }
 
@@ -376,13 +502,16 @@ bool FPhysicsAssetEditorSharedData::GetShowCom() const
 
 FVector FPhysicsAssetEditorSharedData::GetCOMRenderPosition(const int32 BodyIndex) const
 {
-	if (bManipulating) 
+	if (IsManipulating())
 	{
-		if (const FSelection* const SelectedCoM = SelectedCoMs.FindByPredicate([BodyIndex](const FSelection& Element) { return Element.Index == BodyIndex; }))
+		if (SelectionContainsIndex(SelectedCoMs(), BodyIndex))
 		{
-			// Return the Selection objects CoM position when manipulating as that is the one we're actually updating with the 
-			// manipulator widget (as updating the CoM in the physics body proper is complicated).
-			return SelectedCoM->CoMPosition;
+			if (const FVector* const ManipulatedCoMPosition = FindManipulatedBodyCoMPosition(BodyIndex))
+			{
+				// Return the Selection objects CoM position when manipulating as that is the one we're actually updating with the 
+				// manipulator widget (as updating the CoM in the physics body proper is complicated).
+				return *ManipulatedCoMPosition;
+			}
 		}
 	}
 
@@ -399,9 +528,9 @@ FVector FPhysicsAssetEditorSharedData::GetCOMRenderPosition(const int32 BodyInde
 
 bool FPhysicsAssetEditorSharedData::IsCoMAxisFixedInComponentSpace(const int32 BodyIndex, const EAxis::Type InAxis) const
 {
-	if (EditorBodyData.IsValidIndex(BodyIndex))
+	if (PhysicsAsset && PhysicsAsset->EditorBodyFlags.IsValidIndex(BodyIndex))
 	{
-		return EditorBodyData[BodyIndex].IsCoMAxisFixedInComponentSpace(InAxis);
+		return PhysicsAsset->EditorBodyFlags[BodyIndex] & FindCoMAxisEditorBodyFlag(InAxis);
 	}
 
 	return false;
@@ -409,9 +538,84 @@ bool FPhysicsAssetEditorSharedData::IsCoMAxisFixedInComponentSpace(const int32 B
 
 void FPhysicsAssetEditorSharedData::SetCoMAxisFixedInComponentSpace(const int32 BodyIndex, const EAxis::Type InAxis, const bool bValue)
 {
-	if (EditorBodyData.IsValidIndex(BodyIndex))
+	if (PhysicsAsset && PhysicsAsset->EditorBodyFlags.IsValidIndex(BodyIndex))
 	{
-		return EditorBodyData[BodyIndex].SetCoMAxisFixedInComponentSpace(InAxis, bValue);
+		int32& BodyFlags = PhysicsAsset->EditorBodyFlags[BodyIndex];
+		BodyFlags = (bValue) ? BodyFlags | FindCoMAxisEditorBodyFlag(InAxis) : BodyFlags & ~FindCoMAxisEditorBodyFlag(InAxis);
+	}
+}
+
+FVector FPhysicsAssetEditorSharedData::CalculateCoMNudgeForWorldSpacePosition(const int32 BodyIndex, const FVector& CoMPositionWorldSpace) const
+{
+	FVector	CalculatedCoMOffset = FVector::ZeroVector;
+
+	if (EditorSkelComp && EditorSkelComp->Bodies.IsValidIndex(BodyIndex))
+	{
+		if (FBodyInstance* const EditorBodyInstance = EditorSkelComp->Bodies[BodyIndex])
+		{
+			const int32 BoneIndex = EditorSkelComp->GetBoneIndex(PhysicsAsset->SkeletalBodySetups[BodyIndex]->BoneName);
+			const FTransform BoneTM = EditorSkelComp->GetBoneTransform(BoneIndex);
+			const FVector CoMWithoutNudge = EditorBodyInstance->GetMassSpaceLocal().GetTranslation() - EditorBodyInstance->COMNudge;
+			CalculatedCoMOffset = BoneTM.InverseTransformPosition(CoMPositionWorldSpace) - CoMWithoutNudge;
+		}
+	}
+
+	return CalculatedCoMOffset;
+}
+
+void FPhysicsAssetEditorSharedData::RecordSelectedCoM()
+{
+	if (EditorSkelComp)
+	{
+		ManipulatedBodyCoMPositionMap.Reset();
+
+		for (const FSelection& SelectedObject : SelectedObjects->UniqueSelectedElementsOfType(FSelection::Body | FSelection::Primitive | FSelection::CenterOfMass))
+		{
+			ManipulatedBodyCoMPositionMap.FindOrAdd(SelectedObject.GetIndex()) = EditorSkelComp->Bodies[SelectedObject.GetIndex()]->GetCOMPosition();
+		}
+	}
+}
+
+void FPhysicsAssetEditorSharedData::PostManipulationUpdateCoM()
+{
+	// Update CoM nudge to compensate for any change in body transform on any axis that is fixed in component space.		
+	for (const FSelection& SelectedObject : SelectedObjects->UniqueSelectedElementsOfType(FSelection::Body | FSelection::Primitive | FSelection::CenterOfMass))
+	{
+		const int32 BodyIndex = SelectedObject.GetIndex();
+		const FBodyInstance* const EditorBodyInstance = EditorSkelComp->Bodies[BodyIndex];
+		const FVector* const ManipulationCoMPosition = FindManipulatedBodyCoMPosition(BodyIndex);
+
+		if (ManipulationCoMPosition) // Expect to find a valid cached CoM position for any selected CoM marker or primitive undergoing manipulation.
+		{
+			if (SelectedObject.HasType(FSelection::CenterOfMass)) // Directly selected CoM markers have priority over their owning bodies for determining CoM manipulation behavior.
+			{
+				const FVector CalculatedCoMOffset = CalculateCoMNudgeForWorldSpacePosition(BodyIndex, *ManipulationCoMPosition);
+				PhysicsAsset->SkeletalBodySetups[BodyIndex]->DefaultInstance.COMNudge = CalculatedCoMOffset;
+			}
+			else if (IsCoMAxisFixedInComponentSpace(BodyIndex, EAxis::X) || IsCoMAxisFixedInComponentSpace(BodyIndex, EAxis::Y) || IsCoMAxisFixedInComponentSpace(BodyIndex, EAxis::Z))
+			{
+				const FVector CoMOffset = EditorBodyInstance->COMNudge;
+				FVector	CalculatedCoMOffset = CalculateCoMNudgeForWorldSpacePosition(BodyIndex, *ManipulationCoMPosition);
+
+				// Only apply lock to the specified Axis in bone space.
+				if (!IsCoMAxisFixedInComponentSpace(BodyIndex, EAxis::X)) { CalculatedCoMOffset.X = CoMOffset.X; }
+				if (!IsCoMAxisFixedInComponentSpace(BodyIndex, EAxis::Y)) { CalculatedCoMOffset.Y = CoMOffset.Y; }
+				if (!IsCoMAxisFixedInComponentSpace(BodyIndex, EAxis::Z)) { CalculatedCoMOffset.Z = CoMOffset.Z; }
+
+				PhysicsAsset->SkeletalBodySetups[BodyIndex]->DefaultInstance.COMNudge = CalculatedCoMOffset;
+			}
+		}
+	}
+}
+
+void FPhysicsAssetEditorSharedData::UpdateCoM()
+{
+	if (bShouldUpdatedSelectedCoMs) // < This calculation must be delayed by a frame s.t. changes to the physics state have been propagated to the physics bodies.
+	{
+		PostManipulationUpdateCoM();
+		RefreshPhysicsAssetChange(PhysicsAsset, false);
+		ManipulatedBodyCoMPositionMap.Reset();
+		bShouldUpdatedSelectedCoMs = false;
 	}
 }
 
@@ -460,6 +664,28 @@ struct FMirrorInfo
 	}
 };
 
+template<typename GeometryElementType> void MirrorPrimitives(TArray< GeometryElementType >& PrimitiveCollection)
+{
+	static const FQuat ArtistMirrorConvention(1, 0, 0, 0);	//used to be (0 0 1 0)
+															// how Epic Maya artists rig the right and left orientation differently.  todo: perhaps move to cvar W
+	
+	for (GeometryElementType& Primitive : PrimitiveCollection)
+	{
+		Primitive.Rotation = (Primitive.Rotation.Quaternion() * ArtistMirrorConvention).Rotator();
+		Primitive.Center = -Primitive.Center;
+		Primitive.SetName(UMirrorDataTable::GetSettingsMirrorName(Primitive.GetName()));
+	}
+}
+
+template<> void MirrorPrimitives<FKSphereElem>(TArray< FKSphereElem >& PrimitiveCollection)
+{
+	for (FKSphereElem& Primitive : PrimitiveCollection)
+	{
+		Primitive.Center = -Primitive.Center;
+		Primitive.SetName(UMirrorDataTable::GetSettingsMirrorName(Primitive.GetName()));
+	}
+}
+
 void FPhysicsAssetEditorSharedData::Mirror()
 {
 	USkeletalMesh* EditorSkelMesh = PhysicsAsset->GetPreviewMesh();
@@ -467,9 +693,9 @@ void FPhysicsAssetEditorSharedData::Mirror()
 	{
 		// Build list of all bodies and constraints to be mirrored
 		TArray<FMirrorInfo> MirrorInfos;
-		MirrorInfos.Reserve(SelectedBodies.Num() + SelectedConstraints.Num());
+		MirrorInfos.Reserve(UniqueSelectionReferencingBodies().Num() + SelectedConstraints().Num());
 
-		for (const FSelection& Selection : SelectedBodies)
+		for (const FSelection& Selection : UniqueSelectionReferencingBodies())
 		{
 			MirrorInfos.AddDefaulted();
 			FMirrorInfo & MirrorInfo = MirrorInfos[MirrorInfos.Num() - 1];
@@ -491,7 +717,7 @@ void FPhysicsAssetEditorSharedData::Mirror()
 			}
 		}
 
-		for (const FSelection& Selection : SelectedConstraints)
+		for (const FSelection& Selection : SelectedConstraints())
 		{
 			MirrorInfos.AddDefaulted();
 			FMirrorInfo & MirrorInfo = MirrorInfos[MirrorInfos.Num() - 1];
@@ -509,43 +735,29 @@ void FPhysicsAssetEditorSharedData::Mirror()
 			{
 				UBodySetup * SrcBody = PhysicsAsset->SkeletalBodySetups[MirrorInfo.BodyIndex];
 				const FScopedTransaction Transaction(NSLOCTEXT("PhysicsAssetEditor", "MirrorBody", "MirrorBody"));
-				MakeNewBody(MirrorBoneIndex, false);
+				MakeOrRecreateBody(MirrorBoneIndex, false);
 
-				int32 MirrorBodyIndex = PhysicsAsset->FindControllingBodyIndex(EditorSkelMesh, MirrorBoneIndex);
+				const int MirrorBodyIndex = PhysicsAsset->FindControllingBodyIndex(EditorSkelMesh, MirrorBoneIndex);
+				check(MirrorBodyIndex != INDEX_NONE);
 
-				UBodySetup * DestBody = PhysicsAsset->SkeletalBodySetups[MirrorBodyIndex];
+				UBodySetup* const DestBody = PhysicsAsset->SkeletalBodySetups[MirrorBodyIndex];
 				DestBody->Modify();
 				DestBody->CopyBodyPropertiesFrom(SrcBody);
-				
-				FQuat ArtistMirrorConvention(1,0,0,0);   //used to be (0 0 1 0)
-														 // how Epic Maya artists rig the right and left orientation differently.  todo: perhaps move to cvar W
 
-				for (FKSphylElem& Sphyl : DestBody->AggGeom.SphylElems)
-				{
-					Sphyl.Rotation	= (Sphyl.Rotation.Quaternion()*ArtistMirrorConvention).Rotator();
-					Sphyl.Center = -Sphyl.Center;
-				}
-				for (FKBoxElem& Box : DestBody->AggGeom.BoxElems)
-				{
-					Box.Rotation	= (Box.Rotation.Quaternion()*ArtistMirrorConvention).Rotator();
-					Box.Center		= -Box.Center;
-				}
-				for (FKSphereElem& Sphere : DestBody->AggGeom.SphereElems)
-				{
-					Sphere.Center = -Sphere.Center;
-				}
-				for (FKTaperedCapsuleElem& TaperedCapsule : DestBody->AggGeom.TaperedCapsuleElems)
-				{
-					TaperedCapsule.Rotation	= (TaperedCapsule.Rotation.Quaternion()*ArtistMirrorConvention).Rotator();
-					TaperedCapsule.Center	= -TaperedCapsule.Center;
-				}
-				int32 MirrorConstraintIndex = PhysicsAsset->FindConstraintIndex(DestBody->BoneName);
+				MirrorPrimitives(DestBody->AggGeom.SphylElems);
+				MirrorPrimitives(DestBody->AggGeom.BoxElems);
+				MirrorPrimitives(DestBody->AggGeom.SphereElems);
+				MirrorPrimitives(DestBody->AggGeom.TaperedCapsuleElems);
+
+				const int32 MirrorConstraintIndex = PhysicsAsset->FindConstraintIndex(DestBody->BoneName);
 				if(PhysicsAsset->ConstraintSetup.IsValidIndex(MirrorConstraintIndex) && PhysicsAsset->ConstraintSetup.IsValidIndex(MirrorInfo.ConstraintIndex))
 				{
 					UPhysicsConstraintTemplate * FromConstraint = PhysicsAsset->ConstraintSetup[MirrorInfo.ConstraintIndex];
 					UPhysicsConstraintTemplate * ToConstraint = PhysicsAsset->ConstraintSetup[MirrorConstraintIndex];
 					CopyConstraintProperties(FromConstraint, ToConstraint);
 				}
+
+				UpdateOverlappingBodyPairs(MirrorBodyIndex);
 			}
 		}
 
@@ -691,28 +903,22 @@ void FPhysicsAssetEditorSharedData::HitBone(int32 BodyIndex, EAggCollisionShape:
 {
 	if (!bRunningSimulation)
 	{
-		FPhysicsAssetEditorSharedData::FSelection Selection(BodyIndex, PrimType, PrimIndex);
-
-		if (EditorSkelComp && EditorSkelComp->Bodies.IsValidIndex(BodyIndex))
-		{
-			Selection.CoMPosition = EditorSkelComp->Bodies[BodyIndex]->GetCOMPosition();
-		}
+		FPhysicsAssetEditorSharedData::FSelection Selection = MakePrimitiveSelection(BodyIndex, PrimType, PrimIndex);
 
 		if(bGroupSelect)
 		{
 			if(IsBodySelected(Selection))
 			{
-				SetSelectedBody(Selection, false);
+				ModifySelectedPrimitives(Selection, false);
 			}
 			else
 			{
-				SetSelectedBody(Selection, true);
+				ModifySelectedPrimitives(Selection, true);
 			}
 		}
 		else
 		{
-			ClearSelectedBody();
-			SetSelectedBody(Selection, true);
+			SetSelectedPrimitives(Selection);
 		}
 	}
 }
@@ -721,28 +927,22 @@ void FPhysicsAssetEditorSharedData::HitCoM(const int32 BodyIndex, const bool bGr
 {
 	if (!bRunningSimulation)
 	{
-		FPhysicsAssetEditorSharedData::FSelection Selection(BodyIndex, EAggCollisionShape::Unknown, INDEX_NONE);
-
-		if (EditorSkelComp && EditorSkelComp->Bodies.IsValidIndex(BodyIndex))
-		{
-			Selection.CoMPosition = EditorSkelComp->Bodies[BodyIndex]->GetCOMPosition();
-		}
+		const FPhysicsAssetEditorSharedData::FSelection Selection = MakeCoMSelection(BodyIndex);
 
 		if (bGroupSelect)
 		{
 			if (IsCoMSelected(BodyIndex))
 			{
-				SetSelectedCoM(Selection, false);
+				ModifySelectedCoMs(Selection, false);
 			}
 			else
 			{
-				SetSelectedCoM(Selection, true);
+				ModifySelectedCoMs(Selection, true);
 			}
 		}
 		else
 		{
-			ClearSelectedCoMs();
-			SetSelectedCoM(Selection, true);
+			SetSelectedCoMs(Selection);
 		}
 	}
 }
@@ -755,17 +955,17 @@ void FPhysicsAssetEditorSharedData::HitConstraint(int32 ConstraintIndex, bool bG
 		{
 			if(IsConstraintSelected(ConstraintIndex))
 			{
-				SetSelectedConstraint(ConstraintIndex, false);
+				ModifySelectedConstraints(ConstraintIndex, false);
 			}
 			else
 			{
-				SetSelectedConstraint(ConstraintIndex, true);
+				ModifySelectedConstraints(ConstraintIndex, true);
 			}
 		}
 		else
 		{
 			ClearSelectedConstraints();
-			SetSelectedConstraint(ConstraintIndex, true);
+			ModifySelectedConstraints(ConstraintIndex, true);
 		}
 	}
 }
@@ -799,21 +999,9 @@ void FPhysicsAssetEditorSharedData::RefreshPhysicsAssetChange(const UPhysicsAsse
 			UpdateClothPhysics();
 		}
 		EnableSimulation(false);
+
+		InitializeOverlappingBodyPairs();
 	}
-}
-
-void FPhysicsAssetEditorSharedData::SetSelectedBodyAnyPrimitive(int32 BodyIndex, bool bSelected)
-{
-	SetSelectedBodiesAnyPrimitive({ BodyIndex }, bSelected);
-}
-
-void FPhysicsAssetEditorSharedData::SetSelectedBodiesAnyPrimitive(const TArray<int32>& BodiesIndices, bool bSelected)
-{
-	SetSelectedBodiesPrimitives(BodiesIndices, bSelected, [](const TArray<FSelection>& CurrentSelection, const int32 BodyIndex, const FKShapeElem& Primitive)
-	{
-		// Select the first primitive in the supplied body. 
-		return !CurrentSelection.ContainsByPredicate([BodyIndex](const FSelection& InSelection) {return InSelection.Index == BodyIndex; }); // Predicate returns true if the supplied body index is not already in the current selection.
-	});
 }
 
 void FPhysicsAssetEditorSharedData::SetSelectedBodiesAllPrimitive(const TArray<int32>& BodiesIndices, bool bSelected)
@@ -834,22 +1022,6 @@ void FPhysicsAssetEditorSharedData::SetSelectedBodiesPrimitivesWithCollisionType
 	});
 }
 
-namespace
-{
-	template <typename TShapeElem>
-	void SetSelectedBodiesPrimitivesHelper(const int32 BodyIndex, const TArray<TShapeElem>& ShapeElems, TArray<FPhysicsAssetEditorSharedData::FSelection>& SelectedElems, const TFunction<bool(const TArray<FPhysicsAssetEditorSharedData::FSelection>&, const int32 BodyIndex, const FKShapeElem&)>& Predicate)
-	{
-		for (int32 PrimitiveIndex = 0; PrimitiveIndex < ShapeElems.Num(); ++PrimitiveIndex)
-		{
-			const TShapeElem& ShapeElem = ShapeElems[PrimitiveIndex];
-			if (Predicate(SelectedElems, BodyIndex, ShapeElem))
-			{
-				SelectedElems.Add(FPhysicsAssetEditorSharedData::FSelection(BodyIndex, ShapeElem.GetShapeType(), PrimitiveIndex));
-			}
-		}
-	}
-}
-
 void FPhysicsAssetEditorSharedData::SetSelectedBodiesPrimitives(const TArray<int32>& BodiesIndices, bool bSelected, const TFunction<bool(const TArray<FSelection>&, const int32 BodyIndex, const FKShapeElem&)>& Predicate)
 {
 	if (BodiesIndices.Num() == 0)
@@ -863,30 +1035,136 @@ void FPhysicsAssetEditorSharedData::SetSelectedBodiesPrimitives(const TArray<int
 		return;
 	}
 
-	TArray<FSelection> NewSelection;
-	for (const int32 BodyIndex : BodiesIndices)
-	{
-		UBodySetup* BodySetup = PhysicsAsset->SkeletalBodySetups[BodyIndex];
-		check(BodySetup);
+	ModifySelectedBodies(CreateBodyPrimitivesSelection(PhysicsAsset, BodiesIndices, Predicate), bSelected);
+}
 
-		const FKAggregateGeom& AggGeom = BodySetup->AggGeom;
-		SetSelectedBodiesPrimitivesHelper(BodyIndex, AggGeom.SphereElems, NewSelection, Predicate);
-		SetSelectedBodiesPrimitivesHelper(BodyIndex, AggGeom.BoxElems, NewSelection, Predicate);
-		SetSelectedBodiesPrimitivesHelper(BodyIndex, AggGeom.SphylElems, NewSelection, Predicate);
-		SetSelectedBodiesPrimitivesHelper(BodyIndex, AggGeom.ConvexElems, NewSelection, Predicate);
-		SetSelectedBodiesPrimitivesHelper(BodyIndex, AggGeom.TaperedCapsuleElems, NewSelection, Predicate);
-	}
+FPhysicsAssetEditorSharedData::SelectionFilterRange FPhysicsAssetEditorSharedData::SelectedBodies() const
+{ 
+	return SelectedObjects->SelectedElementsOfType(FSelection::Body);
+}
 
-	SetSelectedBodies(NewSelection, bSelected);
+FPhysicsAssetEditorSharedData::SelectionFilterRange FPhysicsAssetEditorSharedData::SelectedCoMs() const
+{ 
+	return SelectedObjects->SelectedElementsOfType(FSelection::CenterOfMass);
+}
+
+FPhysicsAssetEditorSharedData::SelectionFilterRange FPhysicsAssetEditorSharedData::SelectedConstraints() const
+{
+	return SelectedObjects->SelectedElementsOfType(FSelection::Constraint);
+}
+
+FPhysicsAssetEditorSharedData::SelectionFilterRange FPhysicsAssetEditorSharedData::SelectedPrimitives() const
+{
+	return SelectedObjects->SelectedElementsOfType(FSelection::Primitive);
+}
+
+FPhysicsAssetEditorSharedData::SelectionFilterRange FPhysicsAssetEditorSharedData::SelectedBodiesAndPrimitives() const
+{
+	return SelectedObjects->SelectedElementsOfType(FSelection::Body | FSelection::Primitive);
+}
+
+
+
+FPhysicsAssetEditorSharedData::SelectionUniqueRange FPhysicsAssetEditorSharedData::UniqueSelectionReferencingBodies() const
+{
+	return SelectedObjects->UniqueSelectedElementsOfType(FSelection::Body | FSelection::Primitive);
+}
+
+const UPhysicsAssetEditorSelection* FPhysicsAssetEditorSharedData::GetSelectedObjects() const
+{
+	return SelectedObjects;
+}
+
+const FPhysicsAssetEditorSharedData::FSelection* FPhysicsAssetEditorSharedData::GetSelectedBodyOrPrimitive() const
+{
+	return SelectedObjects->GetLastSelectedOfType(FSelection::Body | FSelection::Primitive);
+}
+
+const FPhysicsAssetEditorSharedData::FSelection* FPhysicsAssetEditorSharedData::GetSelectedBody() const
+{
+	return SelectedObjects->GetLastSelectedOfType(FSelection::Body);
+}
+
+const FPhysicsAssetEditorSharedData::FSelection* FPhysicsAssetEditorSharedData::GetSelectedCoM() const
+{
+	return SelectedObjects->GetLastSelectedOfType(FSelection::CenterOfMass);
+}
+
+const FPhysicsAssetEditorSharedData::FSelection* FPhysicsAssetEditorSharedData::GetSelectedConstraint() const
+{
+	return SelectedObjects->GetLastSelectedOfType(FSelection::Constraint);
+}
+
+const FPhysicsAssetEditorSharedData::FSelection* FPhysicsAssetEditorSharedData::GetSelectedPrimitive() const
+{
+	return SelectedObjects->GetLastSelectedOfType(FSelection::Primitive);
+}
+
+void FPhysicsAssetEditorSharedData::SetGroupSelectionActive(const bool bIsActive)
+{
+	bIsGroupSelectionActive = bIsActive;
+}
+
+bool FPhysicsAssetEditorSharedData::IsGroupSelectionActive() const
+{
+	return bIsGroupSelectionActive;
+}
+
+void FPhysicsAssetEditorSharedData::ModifySelected(const TArray<FSelection>& InSelectedElements, const bool bSelected)
+{
+	ModifySelectionInternal([this, InSelectedElements, bSelected]() -> bool { return SelectedObjects->ModifySelected(InSelectedElements, bSelected); });
+}
+
+void FPhysicsAssetEditorSharedData::SetSelected(const TArray<FSelection>& InSelectedElements)
+{
+	ModifySelectionInternal([this, InSelectedElements]() -> bool { return SelectedObjects->SetSelected(InSelectedElements); });
+}
+
+bool FPhysicsAssetEditorSharedData::IsSelected(const FSelection& InSelection) const
+{
+	return SelectedObjects->SelectedElements().Contains(InSelection);
 }
 
 void FPhysicsAssetEditorSharedData::ClearSelected()
 {
-	SelectedBodies.Empty();
-	SelectedCoMs.Empty();
-	SelectedConstraints.Empty();
+	SelectedObjects->ClearSelection();
 
 	BroadcastSelectionChanged();
+	UpdateNoCollisionBodies();
+}
+
+void FPhysicsAssetEditorSharedData::ClearSelectedPrimitives()
+{
+	if (InsideSelChange)
+	{
+		return;
+	}
+
+	ClearSelected();
+
+	++InsideSelChange;
+	BroadcastPreviewChanged();
+	--InsideSelChange;
+}
+
+void FPhysicsAssetEditorSharedData::ModifySelectedPrimitives(const FSelection& InSelectedElement, const bool bSelected)
+{
+	ModifySelected(TArray<FSelection>{ InSelectedElement }, bSelected);
+}
+
+void FPhysicsAssetEditorSharedData::ModifySelectedPrimitives(const TArray<FSelection>& InSelectedElements, const bool bSelected)
+{
+	ModifySelected(InSelectedElements, bSelected);
+}
+
+void FPhysicsAssetEditorSharedData::SetSelectedPrimitives(const FSelection& InSelectedElement)
+{
+	SetSelected(TArray<FSelection>{ InSelectedElement });
+}
+
+void FPhysicsAssetEditorSharedData::SetSelectedPrimitives(const TArray<FSelection>& InSelectedElements)
+{
+	SetSelected(InSelectedElements); // TODO - should only clear and set selected primitives, not bodies etc
 }
 
 void FPhysicsAssetEditorSharedData::ClearSelectedCoMs()
@@ -903,26 +1181,29 @@ void FPhysicsAssetEditorSharedData::ClearSelectedCoMs()
 	--InsideSelChange;
 }
 
-void FPhysicsAssetEditorSharedData::SetSelectedCoM(const FSelection& InSelectedElement, const bool bSelected)
+void FPhysicsAssetEditorSharedData::ModifySelectedCoMs(const FSelection& InSelectedElement, const bool bSelected)
 {
-	SetSelectedCoMs({ InSelectedElement }, bSelected);
+	ModifySelected(TArray<FSelection>{ InSelectedElement }, bSelected);
 }
 
-void FPhysicsAssetEditorSharedData::SetSelectedCoMs(const TArray<FSelection>& InSelectedElements, const bool bSelected)
+void FPhysicsAssetEditorSharedData::ModifySelectedCoMs(const TArray<FSelection>& InSelectedElements, const bool bSelected)
 {
-	if (!InsideSelChange && SetSelected(SelectedCoMs, InSelectedElements, bSelected))
-	{
-		BroadcastSelectionChanged();
+	ModifySelected(InSelectedElements, bSelected);
+}
 
-		++InsideSelChange;
-		BroadcastPreviewChanged();
-		--InsideSelChange;
-	}	
+void FPhysicsAssetEditorSharedData::SetSelectedCoMs(const FSelection& InSelectedElement)
+{
+	SetSelected(TArray<FSelection>{ InSelectedElement });
+}
+
+void FPhysicsAssetEditorSharedData::SetSelectedCoMs(const TArray<FSelection>& InSelectedElements)
+{
+	SetSelected(InSelectedElements);
 }
 
 bool FPhysicsAssetEditorSharedData::IsCoMSelected(const int32 BodyIndex) const
 {
-	return SelectedCoMs.ContainsByPredicate([BodyIndex](const FSelection& Element) { return Element.Index == BodyIndex; });
+	return SelectionContainsIndex(SelectedCoMs(), BodyIndex);
 }
 
 void FPhysicsAssetEditorSharedData::ClearSelectedBody()
@@ -930,46 +1211,65 @@ void FPhysicsAssetEditorSharedData::ClearSelectedBody()
 	ClearSelected();
 }
 
-void FPhysicsAssetEditorSharedData::SetSelectedBody(const FSelection& Body, bool bSelected)
+void FPhysicsAssetEditorSharedData::ModifySelectedBodies(const FSelection& Body, bool bSelected)
 {
-	SetSelectedBodies({ Body }, bSelected);
+	ModifySelected(TArray<FSelection>{ Body }, bSelected);
 }
 
-void FPhysicsAssetEditorSharedData::SetSelectedBodies(const TArray<FSelection>& Bodies, bool bSelected)
+void FPhysicsAssetEditorSharedData::ModifySelectedBodies(const TArray<FSelection>& InSelectedElements, bool bSelected)
 {
-	if (!InsideSelChange && SetSelected(SelectedBodies, Bodies, bSelected))
-	{
-		BroadcastSelectionChanged();
+	ModifySelected(InSelectedElements, bSelected);
+}
 
-		if (!GetSelectedBody())
-		{
-			return;
-		}
+void FPhysicsAssetEditorSharedData::SetSelectedBodies(const FSelection& InSelectedElement)
+{
+	SetSelected(TArray<FSelection>{ InSelectedElement });
+}
 
-		UpdateNoCollisionBodies();
-		++InsideSelChange;
-		BroadcastPreviewChanged();
-		--InsideSelChange;
-	}
+void FPhysicsAssetEditorSharedData::SetSelectedBodies(const TArray<FSelection>& InSelectedElements)
+{
+	SetSelected(InSelectedElements);
+}
+
+void FPhysicsAssetEditorSharedData::ModifySelectedBodies(const int32 BodyIndex, const bool bSelected)
+{
+	ModifySelected(TArray<FSelection>{ MakeBodySelection(PhysicsAsset, BodyIndex) }, bSelected);
+}
+
+void FPhysicsAssetEditorSharedData::ModifySelectedBodies(const TArray<int32>& BodiesIndices, const bool bSelected)
+{
+	ModifySelected(MakeBodySelection(PhysicsAsset, BodiesIndices), bSelected);
+}
+
+void FPhysicsAssetEditorSharedData::SetSelectedBodies(const int32 BodyIndex)
+{
+	SetSelected(TArray<FSelection>{ MakeBodySelection(PhysicsAsset, BodyIndex) });
+}
+
+void FPhysicsAssetEditorSharedData::SetSelectedBodies(const TArray<int32>& BodiesIndices)
+{
+	SetSelected(MakeBodySelection(PhysicsAsset, BodiesIndices));
 }
 
 bool FPhysicsAssetEditorSharedData::IsBodySelected(const FSelection& Body) const
 {
-	return SelectedBodies.Contains(Body);
+	return Body.HasType(FPhysicsAssetEditorSelectedElement::Body) && SelectedObjects->SelectedElements().Contains(Body); // TODO - should this be implemented with the following fn ?
 }
 
 bool FPhysicsAssetEditorSharedData::IsBodySelected(const int32 BodyIndex) const
 {
-	return SelectedBodies.ContainsByPredicate([BodyIndex](const FSelection& SelectedBody) { return SelectedBody.Index == BodyIndex; });
+	return Algo::FindByPredicate(SelectedObjects->SelectedElements(), [BodyIndex](const FSelection& Element) 
+		{ 
+			return Element.HasType(FPhysicsAssetEditorSelectedElement::Body | FPhysicsAssetEditorSelectedElement::Primitive) && (Element.Index == BodyIndex);
+		}) != nullptr;
 }
 
 void FPhysicsAssetEditorSharedData::ToggleSelectionType(bool bIgnoreUserConstraints)
 {
 	TSet<int32> NewSelectedBodies; 
-	for (const FSelection& Selection : SelectedConstraints)
+	for (const FSelection& Selection : SelectedConstraints())
 	{
-		UPhysicsConstraintTemplate* ConstraintTemplate = PhysicsAsset->ConstraintSetup[Selection.Index];
-		FConstraintInstance & DefaultInstance = ConstraintTemplate->DefaultInstance;
+		const UPhysicsConstraintTemplate* const ConstraintTemplate = PhysicsAsset->ConstraintSetup[Selection.Index];
 
 		for (int32 BodyIdx = 0; BodyIdx < PhysicsAsset->SkeletalBodySetups.Num(); ++BodyIdx)
 		{
@@ -986,8 +1286,8 @@ void FPhysicsAssetEditorSharedData::ToggleSelectionType(bool bIgnoreUserConstrai
 		}
 	}
 
-	TSet<int32> NewSelectedConstraints; //We could have multiple shapes selected which would cause us to add and remove the same constraint.
-	for (const FSelection& Selection : SelectedBodies)
+	TSet<int32> NewSelectedConstraints; // Use a set here because we could have multiple shapes selected which would cause us to add and remove the same constraint.
+	for (const FSelection& Selection : UniqueSelectionReferencingBodies())
 	{
 		UBodySetup* BodySetup = PhysicsAsset->SkeletalBodySetups[Selection.Index];
 		for(int32 ConstraintIdx = 0; ConstraintIdx < PhysicsAsset->ConstraintSetup.Num(); ++ConstraintIdx)
@@ -1013,7 +1313,7 @@ void FPhysicsAssetEditorSharedData::ToggleSelectionType(bool bIgnoreUserConstrai
 	ClearSelectedConstraints();
 
 	SetSelectedBodiesAllPrimitive(NewSelectedBodies.Array(), true);
-	SetSelectedConstraints(NewSelectedConstraints.Array(), true);
+	ModifySelectedConstraints(NewSelectedConstraints.Array(), true);
 }
 
 void FPhysicsAssetEditorSharedData::ToggleShowSelected()
@@ -1021,7 +1321,7 @@ void FPhysicsAssetEditorSharedData::ToggleShowSelected()
 	bool bAllSelectedVisible = true;
 	if (bAllSelectedVisible)
 	{
-		for (const FSelection& Selection : SelectedConstraints)
+		for (const FSelection& Selection : SelectedConstraints())
 		{
 			if (IsConstraintHidden(Selection.Index))
 			{
@@ -1032,7 +1332,7 @@ void FPhysicsAssetEditorSharedData::ToggleShowSelected()
 	}
 	if (bAllSelectedVisible)
 	{
-		for (const FSelection& Selection : SelectedBodies)
+		for (const FSelection& Selection : UniqueSelectionReferencingBodies())
 		{
 			if (IsBodyHidden(Selection.Index))
 			{
@@ -1058,7 +1358,7 @@ void FPhysicsAssetEditorSharedData::ToggleShowOnlySelected()
 	bool bAllSelectedVisible = true;
 	if (bAllSelectedVisible)
 	{
-		for (const FSelection& Selection : SelectedConstraints)
+		for (const FSelection& Selection : SelectedConstraints())
 		{
 			if (IsConstraintHidden(Selection.Index))
 			{
@@ -1069,7 +1369,7 @@ void FPhysicsAssetEditorSharedData::ToggleShowOnlySelected()
 	}
 	if (bAllSelectedVisible)
 	{
-		for (const FSelection& Selection : SelectedBodies)
+		for (const FSelection& Selection : UniqueSelectionReferencingBodies())
 		{
 			if (IsBodyHidden(Selection.Index))
 			{
@@ -1084,7 +1384,7 @@ void FPhysicsAssetEditorSharedData::ToggleShowOnlySelected()
 		for (int32 ConstraintIndex = 0; ConstraintIndex < PhysicsAsset->ConstraintSetup.Num(); ++ConstraintIndex)
 		{
 			// Look at unselected constraints
-			if (!SelectedConstraints.ContainsByPredicate([ConstraintIndex](FSelection& V) { return V.Index == ConstraintIndex; } ))
+			if (!SelectionContainsIndex(SelectedConstraints(), ConstraintIndex))
 			{
 				// Is it hidden?
 				if (!IsConstraintHidden(ConstraintIndex))
@@ -1100,7 +1400,7 @@ void FPhysicsAssetEditorSharedData::ToggleShowOnlySelected()
 		for (int32 BodyIndex = 0; BodyIndex < PhysicsAsset->SkeletalBodySetups.Num(); ++BodyIndex)
 		{
 			// Look at unselected bodies
-			if (!SelectedBodies.ContainsByPredicate([BodyIndex](FSelection& V) { return V.Index == BodyIndex; }))
+			if (!IsBodySelected(BodyIndex))
 			{
 				// Is it hidden?
 				if (!IsBodyHidden(BodyIndex))
@@ -1207,11 +1507,11 @@ void FPhysicsAssetEditorSharedData::HideAll()
 
 void FPhysicsAssetEditorSharedData::ShowSelected()
 {
-	for (const FSelection& Selection : SelectedConstraints)
+	for (const FSelection& Selection : SelectedConstraints())
 	{
 		ShowConstraint(Selection.Index);
 	}
-	for (const FSelection& Selection : SelectedBodies)
+	for (const FSelection& Selection : UniqueSelectionReferencingBodies())
 	{
 		ShowBody(Selection.Index);
 	}
@@ -1219,11 +1519,11 @@ void FPhysicsAssetEditorSharedData::ShowSelected()
 
 void FPhysicsAssetEditorSharedData::HideSelected()
 {
-	for (const FSelection& Selection : SelectedConstraints)
+	for (const FSelection& Selection : SelectedConstraints())
 	{
 		HideConstraint(Selection.Index);
 	}
-	for (const FSelection& Selection : SelectedBodies)
+	for (const FSelection& Selection : UniqueSelectionReferencingBodies())
 	{
 		HideBody(Selection.Index);
 	}
@@ -1250,7 +1550,7 @@ void FPhysicsAssetEditorSharedData::ToggleShowOnlyColliding()
 	FPhysicsAssetRenderSettings* const PhysicsAssetRenderSettings = GetRenderSettings();
 	
 	// only works if one only body is selected
-	if (!bIsShowingColliding && PhysicsAssetRenderSettings && (SelectedBodies.Num() == 1))
+	if (!bIsShowingColliding && PhysicsAssetRenderSettings && (UniqueSelectionReferencingBodies().Num() == 1))
 	{	
 		// NoCollisionBodies already contains the non colliding bodies from the one selection
 		PhysicsAssetRenderSettings->SetHiddenBodies(NoCollisionBodies);
@@ -1279,13 +1579,13 @@ void FPhysicsAssetEditorSharedData::ToggleShowOnlyConstrained()
 	HideAllBodies();
 
 	// add  the current selection of bodies
-	for (const FSelection& SelectedBody : SelectedBodies)
+	for (const FSelection& Selection : UniqueSelectionReferencingBodies())
 	{
-		ShowBody(SelectedBody.Index);
+		ShowBody(Selection.Index);
 	}
 
 	// collect connected bodies from the selected constraints
-	for (const FSelection& Selection : SelectedConstraints)
+	for (const FSelection& Selection : SelectedConstraints())
 	{
 		UPhysicsConstraintTemplate* ConstraintTemplate = PhysicsAsset->ConstraintSetup[Selection.Index];
 		FConstraintInstance& DefaultInstance = ConstraintTemplate->DefaultInstance;
@@ -1304,7 +1604,7 @@ void FPhysicsAssetEditorSharedData::ToggleShowOnlyConstrained()
 	}
 
 	// collect connected bodies from the selected bodies
-	for (const FSelection& Selection : SelectedBodies)
+	for (const FSelection& Selection : UniqueSelectionReferencingBodies())
 	{
 		UBodySetup* BodySetup = PhysicsAsset->SkeletalBodySetups[Selection.Index];
 		for (int32 ConstraintIdx = 0; ConstraintIdx < PhysicsAsset->ConstraintSetup.Num(); ++ConstraintIdx)
@@ -1335,6 +1635,13 @@ void FPhysicsAssetEditorSharedData::UpdateNoCollisionBodies()
 {
 	NoCollisionBodies.Empty();
 
+	int32 SelectedBodyIndex = INDEX_NONE;
+
+	if (const FPhysicsAssetEditorSharedData::FSelection* const SelectedBodyOrPrimitive = GetSelectedBodyOrPrimitive())
+	{
+		SelectedBodyIndex = SelectedBodyOrPrimitive->Index;
+	}
+
 	// Query disable table with selected body and every other body.
 	for (int32 i = 0; i <PhysicsAsset->SkeletalBodySetups.Num(); ++i)
 	{
@@ -1342,21 +1649,23 @@ void FPhysicsAssetEditorSharedData::UpdateNoCollisionBodies()
 		{
 			continue;
 		}
-		// Add any bodies with bNoCollision
-		if (PhysicsAsset->SkeletalBodySetups[i]->DefaultInstance.GetCollisionEnabled() == ECollisionEnabled::NoCollision)
+
+		if ((SelectedBodyIndex == INDEX_NONE) || (PhysicsAsset->SkeletalBodySetups[i]->DefaultInstance.GetCollisionEnabled() == ECollisionEnabled::NoCollision))
 		{
+			// Add all bodies if non are selected.
+			// Add any bodies with bNoCollision
 			NoCollisionBodies.Add(i);
 		}
-		else if (GetSelectedBody() && i != GetSelectedBody()->Index)
+		else if (i != SelectedBodyIndex)
 		{
-			if (!ensure(PhysicsAsset->SkeletalBodySetups[GetSelectedBody()->Index]))
+			if (!ensure(PhysicsAsset->SkeletalBodySetups[SelectedBodyIndex]))
 			{
 				continue;
 			}
 			// Add this body if it has disabled collision with selected.
-			FRigidBodyIndexPair Key(i, GetSelectedBody()->Index);
+			FRigidBodyIndexPair Key(i, SelectedBodyIndex);
 
-			if (PhysicsAsset->SkeletalBodySetups[GetSelectedBody()->Index]->DefaultInstance.GetCollisionEnabled() == ECollisionEnabled::NoCollision ||
+			if (PhysicsAsset->SkeletalBodySetups[SelectedBodyIndex]->DefaultInstance.GetCollisionEnabled() == ECollisionEnabled::NoCollision ||
 				PhysicsAsset->CollisionDisableTable.Find(Key))
 			{
 				NoCollisionBodies.Add(i);
@@ -1379,128 +1688,118 @@ void FPhysicsAssetEditorSharedData::ClearSelectedConstraints()
 	--InsideSelChange;
 }
 
-void FPhysicsAssetEditorSharedData::SetSelectedConstraint(int32 ConstraintIndex, bool bSelected)
+void FPhysicsAssetEditorSharedData::ModifySelectedConstraints(const int32 ConstraintIndex, const bool bSelected)
 {
-	SetSelectedConstraints({ ConstraintIndex }, bSelected);
+	ModifySelectedConstraints(TArray<int32>{ ConstraintIndex }, bSelected);
 }
 
-void FPhysicsAssetEditorSharedData::SetSelectedConstraints(const TArray<int32> ConstraintsIndices, bool bSelected)
+void FPhysicsAssetEditorSharedData::ModifySelectedConstraints(const TArray<int32>& ConstraintsIndices, const bool bSelected)
 {
-	if (!InsideSelChange && SetSelected(SelectedConstraints, ConstraintsIndices, bSelected))
-	{
-		BroadcastSelectionChanged();
-
-		++InsideSelChange;
-		BroadcastPreviewChanged();
-		--InsideSelChange;
-	}
+	ModifySelected(MakeConstraintSelection(ConstraintsIndices), bSelected);
 }
 
-bool FPhysicsAssetEditorSharedData::IsConstraintSelected(int32 ConstraintIndex) const
+void FPhysicsAssetEditorSharedData::SetSelectedConstraints(const TArray<int32>& ConstraintsIndices)
 {
-	FSelection Constraint(ConstraintIndex, EAggCollisionShape::Unknown, INDEX_NONE);
-	return SelectedConstraints.Contains(Constraint);
+	SetSelected(MakeConstraintSelection(ConstraintsIndices));
 }
 
-void FPhysicsAssetEditorSharedData::SetCollisionBetweenSelected(bool bEnableCollision)
+bool FPhysicsAssetEditorSharedData::IsConstraintSelected(const int32 ConstraintIndex) const
 {
-	if (bRunningSimulation || SelectedBodies.Num() == 0)
+	return SelectedObjects->SelectedElements().Contains(MakeConstraintSelection(ConstraintIndex));
+}
+
+void FPhysicsAssetEditorSharedData::SetCollisionBetweenSelected(const bool bEnableCollision)
+{
+	if (bRunningSimulation || UniqueSelectionReferencingBodies().IsEmpty())
 	{
 		return;
 	}
 
 	PhysicsAsset->Modify();
 
-	for(int32 i=0; i<SelectedBodies.Num(); ++i)
-	{
-		for(int32 j=i+1; j<SelectedBodies.Num(); ++j)
+	ForEachUniquePair(UniqueSelectionReferencingBodies(), [PhysicsAsset = PhysicsAsset, bEnableCollision](const FSelection& Lhs, const FSelection& Rhs)
 		{
-			if(bEnableCollision)
+			if (bEnableCollision)
 			{
-				PhysicsAsset->EnableCollision(SelectedBodies[i].Index, SelectedBodies[j].Index);
-			}else
-			{
-				PhysicsAsset->DisableCollision(SelectedBodies[i].Index, SelectedBodies[j].Index);
+				PhysicsAsset->EnableCollision(Lhs.Index, Rhs.Index);
 			}
-
-		}
-	}
-
+			else
+			{
+				PhysicsAsset->DisableCollision(Lhs.Index, Rhs.Index);
+			}
+		});
 
 	UpdateNoCollisionBodies();
-	
 	RefreshPhysicsAssetChange(PhysicsAsset);
-
+	InitializeOverlappingBodyPairs();
 	BroadcastPreviewChanged();
 }
 
 bool FPhysicsAssetEditorSharedData::CanSetCollisionBetweenSelected(bool bEnableCollision) const
 {
-	if (bRunningSimulation || SelectedBodies.Num() == 0)
+	if (bRunningSimulation || UniqueSelectionReferencingBodies().IsEmpty())
 	{
 		return false;
 	}
 
-	for(int32 i=0; i<SelectedBodies.Num(); ++i)
-	{
-		for(int32 j=i+1; j<SelectedBodies.Num(); ++j)
-		{
-			if(PhysicsAsset->IsCollisionEnabled(SelectedBodies[i].Index, SelectedBodies[j].Index) != bEnableCollision)
-			{
-				return true;
-			}
-		}
-	}
+	bool bResult = false;
 
-	return false;
+	ForEachUniquePair(UniqueSelectionReferencingBodies(), [PhysicsAsset = PhysicsAsset, bEnableCollision, &bResult](const FSelection& Lhs, const FSelection& Rhs)
+		{
+			if (PhysicsAsset->IsCollisionEnabled(Lhs.Index, Rhs.Index) != bEnableCollision)
+			{
+				bResult = true;
+			}
+		});
+
+	return bResult;
 }
 
 void FPhysicsAssetEditorSharedData::SetCollisionBetweenSelectedAndAll(bool bEnableCollision)
 {
-	if (bRunningSimulation || SelectedBodies.Num() == 0)
+	FPhysicsAssetEditorSharedData::SelectionUniqueRange SelectedRange = UniqueSelectionReferencingBodies();
+
+	if (bRunningSimulation || SelectedRange.IsEmpty())
 	{
 		return;
 	}
 
 	PhysicsAsset->Modify();
 
-	for(int32 i=0; i<SelectedBodies.Num(); ++i)
+	for(const FSelection& Selection : SelectedRange)
 	{
 		for(int32 j = 0; j < PhysicsAsset->SkeletalBodySetups.Num(); ++j)
 		{
 			if(bEnableCollision)
 			{
-				PhysicsAsset->EnableCollision(SelectedBodies[i].Index, j);
+				PhysicsAsset->EnableCollision(Selection.Index, j);
 			}
 			else
 			{
-				PhysicsAsset->DisableCollision(SelectedBodies[i].Index, j);
+				PhysicsAsset->DisableCollision(Selection.Index, j);
 			}
 
 		}
 	}
 
 	UpdateNoCollisionBodies();
-
 	RefreshPhysicsAssetChange(PhysicsAsset);
-
+	InitializeOverlappingBodyPairs();
 	BroadcastPreviewChanged();
 }
 
 bool FPhysicsAssetEditorSharedData::CanSetCollisionBetweenSelectedAndAll(bool bEnableCollision) const
 {
-	if (bRunningSimulation || SelectedBodies.Num() == 0)
+	if (!bRunningSimulation)
 	{
-		return false;
-	}
-
-	for(int32 i=0; i<SelectedBodies.Num(); ++i)
-	{
-		for(int32 j = 0; j < PhysicsAsset->SkeletalBodySetups.Num(); ++j)
+		for (const FSelection& SelectedBody : UniqueSelectionReferencingBodies())
 		{
-			if(PhysicsAsset->IsCollisionEnabled(SelectedBodies[i].Index, j) != bEnableCollision)
+			for (int32 j = 0; j < PhysicsAsset->SkeletalBodySetups.Num(); ++j)
 			{
-				return true;
+				if (PhysicsAsset->IsCollisionEnabled(SelectedBody.Index, j) != bEnableCollision)
+				{
+					return true;
+				}
 			}
 		}
 	}
@@ -1529,8 +1828,9 @@ void FPhysicsAssetEditorSharedData::SetCollisionBetween(int32 Body1Index, int32 
 		}
 
 		UpdateNoCollisionBodies();
-	
 		RefreshPhysicsAssetChange(PhysicsAsset);
+		UpdateOverlappingBodyPairs(Body1Index);
+		UpdateOverlappingBodyPairs(Body2Index);
 	}
 
 	BroadcastPreviewChanged();
@@ -1545,9 +1845,9 @@ void FPhysicsAssetEditorSharedData::SetPrimitiveCollision(ECollisionEnabled::Typ
 
 	PhysicsAsset->Modify();
 
-	for (FSelection SelectedBody : SelectedBodies)
+	for (const FSelection& SelectedBody : UniqueSelectionReferencingBodies())
 	{
-		PhysicsAsset->SetPrimitiveCollision(SelectedBody.Index, SelectedBody.PrimitiveType, SelectedBody.PrimitiveIndex, CollisionEnabled);
+		PhysicsAsset->SetPrimitiveCollision(SelectedBody.GetIndex(), SelectedBody.GetPrimitiveType(), SelectedBody.GetPrimitiveIndex(), CollisionEnabled);
 	}
 
 	BroadcastPreviewChanged();
@@ -1555,7 +1855,7 @@ void FPhysicsAssetEditorSharedData::SetPrimitiveCollision(ECollisionEnabled::Typ
 
 bool FPhysicsAssetEditorSharedData::CanSetPrimitiveCollision(ECollisionEnabled::Type CollisionEnabled) const
 {
-	if (bRunningSimulation || SelectedBodies.Num() == 0)
+	if (bRunningSimulation || UniqueSelectionReferencingBodies().IsEmpty())
 	{
 		return false;
 	}
@@ -1565,9 +1865,9 @@ bool FPhysicsAssetEditorSharedData::CanSetPrimitiveCollision(ECollisionEnabled::
 
 bool FPhysicsAssetEditorSharedData::GetIsPrimitiveCollisionEnabled(ECollisionEnabled::Type CollisionEnabled) const
 {
-	for (const FSelection& SelectedBody : SelectedBodies)
+	for (const FSelection& Selection : SelectedPrimitives())
 	{
-		if (PhysicsAsset->GetPrimitiveCollision(SelectedBody.Index, SelectedBody.PrimitiveType, SelectedBody.PrimitiveIndex) == CollisionEnabled)
+		if (PhysicsAsset->GetPrimitiveCollision(Selection.GetIndex(), Selection.GetPrimitiveType(), Selection.GetPrimitiveIndex()) == CollisionEnabled)
 		{
 			return true;
 		}
@@ -1578,9 +1878,9 @@ bool FPhysicsAssetEditorSharedData::GetIsPrimitiveCollisionEnabled(ECollisionEna
 
 void FPhysicsAssetEditorSharedData::SetPrimitiveContributeToMass(bool bContributeToMass)
 {
-	for (const FSelection& SelectedBody : SelectedBodies)
+	for (const FSelection& Selection : SelectedPrimitives())
 	{
-		PhysicsAsset->SetPrimitiveContributeToMass(SelectedBody.Index, SelectedBody.PrimitiveType, SelectedBody.PrimitiveIndex, bContributeToMass);
+		PhysicsAsset->SetPrimitiveContributeToMass(Selection.Index, Selection.GetPrimitiveType(), Selection.PrimitiveIndex, bContributeToMass);
 	}
 }
 
@@ -1591,9 +1891,9 @@ bool FPhysicsAssetEditorSharedData::CanSetPrimitiveContributeToMass() const
 
 bool FPhysicsAssetEditorSharedData::GetPrimitiveContributeToMass() const
 {
-	for (const FSelection& SelectedBody : SelectedBodies)
+	for (const FSelection& Selection : SelectedPrimitives())
 	{
-		if (PhysicsAsset->GetPrimitiveContributeToMass(SelectedBody.Index, SelectedBody.PrimitiveType, SelectedBody.PrimitiveIndex))
+		if (PhysicsAsset->GetPrimitiveContributeToMass(Selection.Index, Selection.GetPrimitiveType(), Selection.PrimitiveIndex))
 		{
 			return true;
 		}
@@ -1602,7 +1902,7 @@ bool FPhysicsAssetEditorSharedData::GetPrimitiveContributeToMass() const
 	return false;
 }
 
-static EAggCollisionShape::Type ConvertPhysicsAssetGeomTypeToAggCollisionShapeType(EPhysAssetFitGeomType PhysicsAssetGeomType)
+EAggCollisionShape::Type ConvertPhysicsAssetGeomTypeToAggCollisionShapeType(EPhysAssetFitGeomType PhysicsAssetGeomType)
 {
 	switch (PhysicsAssetGeomType)
 	{
@@ -1613,9 +1913,30 @@ static EAggCollisionShape::Type ConvertPhysicsAssetGeomTypeToAggCollisionShapeTy
 	case EPhysAssetFitGeomType::EFG_SingleConvexHull:	return EAggCollisionShape::Type::Convex;
 	case EPhysAssetFitGeomType::EFG_MultiConvexHull:	return EAggCollisionShape::Type::Convex;
 	case EPhysAssetFitGeomType::EFG_LevelSet:			return EAggCollisionShape::Type::LevelSet;
+	case EPhysAssetFitGeomType::EFG_SkinnedLevelSet:	return EAggCollisionShape::Type::SkinnedLevelSet;
+	case EPhysAssetFitGeomType::EFG_MLLevelSet:			return EAggCollisionShape::Type::MLLevelSet;
+	case EPhysAssetFitGeomType::EFG_SkinnedTriangleMesh:return EAggCollisionShape::Type::SkinnedTriangleMesh;
 	default:											return EAggCollisionShape::Type::Unknown;
 	}
 }
+
+EPhysAssetFitGeomType ConvertAggCollisionShapeTypeToPhysicsAssetGeomType(const EAggCollisionShape::Type AggCollisionShapeType)
+{
+	switch (AggCollisionShapeType)
+	{
+	case EAggCollisionShape::Type::Box:					return EPhysAssetFitGeomType::EFG_Box;
+	case EAggCollisionShape::Type::Sphyl:				return EPhysAssetFitGeomType::EFG_Sphyl;
+	case EAggCollisionShape::Type::Sphere:				return EPhysAssetFitGeomType::EFG_Sphere;
+	case EAggCollisionShape::Type::TaperedCapsule:		return EPhysAssetFitGeomType::EFG_TaperedCapsule;
+	case EAggCollisionShape::Type::Convex:				return EPhysAssetFitGeomType::EFG_SingleConvexHull;
+	case EAggCollisionShape::Type::LevelSet:			return EPhysAssetFitGeomType::EFG_LevelSet;
+	case EAggCollisionShape::Type::SkinnedLevelSet:		return EPhysAssetFitGeomType::EFG_SkinnedLevelSet;
+	case EAggCollisionShape::Type::MLLevelSet:			return EPhysAssetFitGeomType::EFG_MLLevelSet;
+	case EAggCollisionShape::Type::SkinnedTriangleMesh:	return EPhysAssetFitGeomType::EFG_SkinnedTriangleMesh;
+	default:											return EPhysAssetFitGeomType(INDEX_NONE);
+	}
+}
+
 
 void FPhysicsAssetEditorSharedData::AutoNameAllPrimitives(int32 BodyIndex, EPhysAssetFitGeomType PrimitiveType)
 {
@@ -1649,6 +1970,18 @@ void FPhysicsAssetEditorSharedData::AutoNameAllPrimitives(int32 BodyIndex, EAggC
 		case EAggCollisionShape::TaperedCapsule:
 			PrimitiveCount = BodySetup->AggGeom.TaperedCapsuleElems.Num();
 			break;
+		case EAggCollisionShape::LevelSet:
+			PrimitiveCount = BodySetup->AggGeom.LevelSetElems.Num();
+			break;
+		case EAggCollisionShape::SkinnedLevelSet:
+			PrimitiveCount = BodySetup->AggGeom.SkinnedLevelSetElems.Num();
+			break;
+		case EAggCollisionShape::MLLevelSet:
+			PrimitiveCount = BodySetup->AggGeom.MLLevelSetElems.Num();
+			break;
+		case EAggCollisionShape::SkinnedTriangleMesh:
+			PrimitiveCount = BodySetup->AggGeom.SkinnedTriangleMeshElems.Num();
+			break;
 		}
 
 		for (int32 PrimitiveIndex = 0; PrimitiveIndex < PrimitiveCount; PrimitiveIndex++)
@@ -1667,73 +2000,64 @@ void FPhysicsAssetEditorSharedData::AutoNamePrimitive(int32 BodyIndex, EAggColli
 
 	if (UBodySetup* BodySetup = PhysicsAsset->SkeletalBodySetups[BodyIndex])
 	{
+		auto SetElementName = [BodySetup, PrimitiveType, &PrimitiveIndex](auto& GeometryCollection, const TCHAR* NamePostfixText)
+			{
+				if (PrimitiveIndex == INDEX_NONE)
+				{
+					PrimitiveIndex = GeometryCollection.Num() - 1;
+				}
+				if (GeometryCollection.IsValidIndex(PrimitiveIndex))
+				{
+					FName PrimitiveName(FString::Printf(TEXT("%s_%s"), *BodySetup->BoneName.ToString(), NamePostfixText));
+					GeometryCollection[PrimitiveIndex].SetName(PrimitiveName);
+				}
+			};
+
 		if (PrimitiveType == EAggCollisionShape::Sphere)
 		{
-			if (PrimitiveIndex == INDEX_NONE)
-			{
-				PrimitiveIndex = BodySetup->AggGeom.SphereElems.Num() - 1;
-			}
-			if (BodySetup->AggGeom.SphereElems.IsValidIndex(PrimitiveIndex))
-			{
-				FName PrimitiveName(FString::Printf(TEXT("%s_sphere"), *BodySetup->BoneName.ToString()));
-				BodySetup->AggGeom.SphereElems[PrimitiveIndex].SetName(PrimitiveName);
-			}
+			SetElementName(BodySetup->AggGeom.SphereElems, TEXT("sphere"));
 		}
 		else if (PrimitiveType == EAggCollisionShape::Box)
 		{
-			if (PrimitiveIndex == INDEX_NONE)
-			{
-				PrimitiveIndex = BodySetup->AggGeom.BoxElems.Num() - 1;
-			}
-			if (BodySetup->AggGeom.BoxElems.IsValidIndex(PrimitiveIndex))
-			{
-				FName PrimitiveName(FString::Printf(TEXT("%s_box"), *BodySetup->BoneName.ToString()));
-				BodySetup->AggGeom.BoxElems[PrimitiveIndex].SetName(PrimitiveName);
-			}
+			SetElementName(BodySetup->AggGeom.BoxElems, TEXT("box"));
 		}
 		else if (PrimitiveType == EAggCollisionShape::Sphyl)
 		{
-			if (PrimitiveIndex == INDEX_NONE)
-			{
-				PrimitiveIndex = BodySetup->AggGeom.SphylElems.Num() - 1;
-			}
-			if (BodySetup->AggGeom.SphylElems.IsValidIndex(PrimitiveIndex))
-			{
-				FName PrimitiveName(FString::Printf(TEXT("%s_capsule"), *BodySetup->BoneName.ToString()));
-				BodySetup->AggGeom.SphylElems[PrimitiveIndex].SetName(PrimitiveName);
-			}
+			SetElementName(BodySetup->AggGeom.SphylElems, TEXT("capsule"));
 		}
 		else if (PrimitiveType == EAggCollisionShape::Convex)
 		{
-			if (PrimitiveIndex == INDEX_NONE)
-			{
-				PrimitiveIndex = BodySetup->AggGeom.ConvexElems.Num() - 1;
-			}
-			if (BodySetup->AggGeom.ConvexElems.IsValidIndex(PrimitiveIndex))
-			{
-				FName PrimitiveName(FString::Printf(TEXT("%s_convex"), *BodySetup->BoneName.ToString()));
-				BodySetup->AggGeom.ConvexElems[PrimitiveIndex].SetName(PrimitiveName);
-			}
+			SetElementName(BodySetup->AggGeom.ConvexElems, TEXT("convex"));
 		}
 		else if (PrimitiveType == EAggCollisionShape::TaperedCapsule)
 		{
-			if (PrimitiveIndex == INDEX_NONE)
-			{
-				PrimitiveIndex = BodySetup->AggGeom.TaperedCapsuleElems.Num() - 1;
-			}
-			if (BodySetup->AggGeom.TaperedCapsuleElems.IsValidIndex(PrimitiveIndex))
-			{
-				FName PrimitiveName(FString::Printf(TEXT("%s_tapered_capsule"), *BodySetup->BoneName.ToString()));
-				BodySetup->AggGeom.TaperedCapsuleElems[PrimitiveIndex].SetName(PrimitiveName);
-			}
+			SetElementName(BodySetup->AggGeom.TaperedCapsuleElems, TEXT("tapered_capsule"));
+		}
+		else if (PrimitiveType == EAggCollisionShape::LevelSet)
+		{
+			SetElementName(BodySetup->AggGeom.LevelSetElems, TEXT("level_set"));
+		}
+		else if (PrimitiveType == EAggCollisionShape::SkinnedLevelSet)
+		{
+			SetElementName(BodySetup->AggGeom.SkinnedLevelSetElems, TEXT("skinned_level_set"));
+		}
+		else if (PrimitiveType == EAggCollisionShape::MLLevelSet)
+		{
+			SetElementName(BodySetup->AggGeom.MLLevelSetElems, TEXT("ml_level_set"));
+		}
+		else if (PrimitiveType == EAggCollisionShape::SkinnedTriangleMesh)
+		{
+			SetElementName(BodySetup->AggGeom.SkinnedTriangleMeshElems, TEXT("skinned_triangle_mesh"));
 		}
 	}
 }
 
-void FPhysicsAssetEditorSharedData::CopySelectedBodiesAndConstraintsToClipboard(int32& OutNumCopiedBodies, int32& OutNumCopiedConstraints)
+void FPhysicsAssetEditorSharedData::CopySelectedBodiesAndConstraintsToClipboard(int32& OutNumCopiedBodies, int32& OutNumCopiedConstraints, int32& OutNumCopiedDisabledCollisionPairs)
 {
 	OutNumCopiedBodies = 0;
 	OutNumCopiedConstraints = 0;
+	OutNumCopiedDisabledCollisionPairs = 0;
+
 	if (PhysicsAsset)
 	{
 		// Clear the mark state for saving.
@@ -1742,21 +2066,22 @@ void FPhysicsAssetEditorSharedData::CopySelectedBodiesAndConstraintsToClipboard(
 		FStringOutputDevice Archive;
 		const FExportObjectInnerContext Context;
 
+		TSet<int32> ExportedBodyIndices;
+
 		// export bodies first 
 		{
 			OutNumCopiedBodies = 0;
-			TSet<int32> ExportedBodyIndices;
 
 			// Export each of the selected nodes
-			for (const FSelection& SelectedBody : SelectedBodies)
+			for (const FSelection& Selection : UniqueSelectionReferencingBodies())
 			{
 				// selected bodies contain the primitives, so abody can be stored multiple time for each of its primitive
 				// we need to make sure we process it only once
-				if (!ExportedBodyIndices.Contains(SelectedBody.Index))
+				if (!ExportedBodyIndices.Contains(Selection.Index))
 				{
-					ExportedBodyIndices.Add(SelectedBody.Index);
+					ExportedBodyIndices.Add(Selection.Index);
 
-					if (USkeletalBodySetup* BodySetup = PhysicsAsset->SkeletalBodySetups[SelectedBody.Index])
+					if (USkeletalBodySetup* BodySetup = PhysicsAsset->SkeletalBodySetups[Selection.Index])
 					{						
 						UExporter::ExportToOutputDevice(&Context, BodySetup, NULL, Archive, TEXT("copy"), 0, PPF_ExportsNotFullyQualified | PPF_Copy | PPF_Delimited, false);
 						++OutNumCopiedBodies;
@@ -1771,9 +2096,9 @@ void FPhysicsAssetEditorSharedData::CopySelectedBodiesAndConstraintsToClipboard(
 			TSet<int32> ExportedConstraintIndices;
 
 			// Export each of the selected nodes
-			for (const FSelection& SelectedConstraint : SelectedConstraints)
+			for (const FSelection& SelectedConstraint : SelectedConstraints())
 			{
-				// selected bodies contain the primitives, so abody can be stored multiple time for each of its primitive
+				// selected bodies contain the primitives, so a body can be stored multiple time for each of its primitive
 				// we need to make sure we process it only once
 				if (!ExportedConstraintIndices.Contains(SelectedConstraint.Index))
 				{
@@ -1786,6 +2111,32 @@ void FPhysicsAssetEditorSharedData::CopySelectedBodiesAndConstraintsToClipboard(
 					}
 				}
 			}
+		}
+
+		// export collision relationships
+		{
+			auto ExportCollisionRelationships = [this, &Context, &Archive, &OutNumCopiedDisabledCollisionPairs](const int32 BodyIndexA, const int32 BodyIndexB)
+				{
+					if (!PhysicsAsset->IsCollisionEnabled(BodyIndexA, BodyIndexB))
+					{
+						const USkeletalBodySetup* const BodySetupA = PhysicsAsset->SkeletalBodySetups[BodyIndexA];
+						const USkeletalBodySetup* const BodySetupB = PhysicsAsset->SkeletalBodySetups[BodyIndexB];
+
+						check(BodySetupA);
+						check(BodySetupB);
+
+						if (BodySetupA && BodySetupB)
+						{
+							UPhysicsAssetCollisionPair* const CollisionPair = NewObject<UPhysicsAssetCollisionPair>();
+
+							CollisionPair->Set(BodySetupA->BoneName, BodySetupB->BoneName);
+							UExporter::ExportToOutputDevice(&Context, CollisionPair, NULL, Archive, TEXT("copy"), 0, PPF_ExportsNotFullyQualified | PPF_Copy | PPF_Delimited, false);
+							++OutNumCopiedDisabledCollisionPairs;
+						}
+					}
+				};
+
+			ForEachUniquePair(ExportedBodyIndices, ExportCollisionRelationships);
 		}
 
 		// save to clipboard as text 
@@ -1805,7 +2156,7 @@ public:
 	// FCustomizableTextObjectFactory implementation
 	virtual bool CanCreateClass(UClass* InObjectClass, bool& bOmitSubObjs) const override
 	{
-		return (InObjectClass->IsChildOf<USkeletalBodySetup>() || InObjectClass->IsChildOf<UPhysicsConstraintTemplate>());
+		return (InObjectClass->IsChildOf<USkeletalBodySetup>() || InObjectClass->IsChildOf<UPhysicsConstraintTemplate>() || InObjectClass->IsChildOf<UPhysicsAssetCollisionPair>());
 	}
 
 	virtual void ProcessConstructedObject(UObject* NewObject) override
@@ -1819,11 +2170,16 @@ public:
 		{
 			NewConstraintTemplates.Add(Cast<UPhysicsConstraintTemplate>(NewObject));
 		}
+		else if (NewObject->IsA<UPhysicsAssetCollisionPair>())
+		{
+			NewDisabledCollisionPairs.Add(Cast<UPhysicsAssetCollisionPair>(NewObject));
+		}
 	}
 
 public:
 	TArray<USkeletalBodySetup*> NewBodySetups;
 	TArray<UPhysicsConstraintTemplate*> NewConstraintTemplates;
+	TArray<UPhysicsAssetCollisionPair*> NewDisabledCollisionPairs;
 };
 
 bool FPhysicsAssetEditorSharedData::CanPasteBodiesAndConstraintsFromClipboard() const
@@ -1834,10 +2190,12 @@ bool FPhysicsAssetEditorSharedData::CanPasteBodiesAndConstraintsFromClipboard() 
 	return Factory.CanCreateObjectsFromText(TextToImport);
 }
 
-void FPhysicsAssetEditorSharedData::PasteBodiesAndConstraintsFromClipboard(int32& OutNumPastedBodies, int32& OutNumPastedConstraints)
+void FPhysicsAssetEditorSharedData::PasteBodiesAndConstraintsFromClipboard(int32& OutNumPastedBodies, int32& OutNumPastedConstraints, int32& OutNumPastedDisabledCollisionPairs)
 {
 	OutNumPastedBodies = 0;
 	OutNumPastedConstraints = 0;
+	OutNumPastedDisabledCollisionPairs = 0;
+
 	if (PhysicsAsset)
 	{
 		FString TextToImport;
@@ -1848,14 +2206,16 @@ void FPhysicsAssetEditorSharedData::PasteBodiesAndConstraintsFromClipboard(int32
 			UPackage* TempPackage = NewObject<UPackage>(nullptr, TEXT("/Engine/Editor/PhysicsAssetEditor/Transient"), RF_Transient);
 			TempPackage->AddToRoot();
 			{
+				TArray<int32> PastedBodyIndices;
+
 				// Turn the text buffer into objects
 				FSkeletalBodyAndConstraintSetupObjectTextFactory  Factory;
 				Factory.ProcessBuffer(TempPackage, RF_Transactional, TextToImport);
 
 				// transaction block 
-				if (Factory.NewBodySetups.Num() > 0 || Factory.NewConstraintTemplates.Num() > 0)
+				if (Factory.NewBodySetups.Num() > 0 || Factory.NewConstraintTemplates.Num() > 0 || Factory.NewDisabledCollisionPairs.Num() > 0)
 				{
-					const FScopedTransaction Transaction(NSLOCTEXT("PhysicsAssetEditor", "PasteBodiesAndConstraintsFromClipboard", "Paste Bodies And Constraints From Clipboard"));
+					const FScopedTransaction Transaction(NSLOCTEXT("PhysicsAssetEditor", "PasteBodiesAndConstraintsFromClipboard", "Paste Bodies, Constraints And Disabled Collision Pairs From Clipboard"));
 
 					PhysicsAsset->Modify();
 
@@ -1863,7 +2223,7 @@ void FPhysicsAssetEditorSharedData::PasteBodiesAndConstraintsFromClipboard(int32
 					OutNumPastedBodies = 0;
 					for (USkeletalBodySetup* PastedBodySetup : Factory.NewBodySetups)
 					{
-						// doe sthis bone exist in the target physics asset?
+						// does this bone exist in the target physics asset?
 						int32 BodyIndex = PhysicsAsset->FindBodyIndex(PastedBodySetup->BoneName);
 						if (BodyIndex == INDEX_NONE)
 						{
@@ -1880,6 +2240,8 @@ void FPhysicsAssetEditorSharedData::PasteBodiesAndConstraintsFromClipboard(int32
 								TargetBodySetup->Modify();
 								TargetBodySetup->CopyBodyPropertiesFrom(PastedBodySetup);
 								++OutNumPastedBodies;
+
+								PastedBodyIndices.Add(BodyIndex);
 							}
 						}
 					}
@@ -1926,6 +2288,25 @@ void FPhysicsAssetEditorSharedData::PasteBodiesAndConstraintsFromClipboard(int32
 							}
 						}
 					}
+
+					// Enable collisions between all pasted bodies.
+					ForEachUniquePair(PastedBodyIndices, [this](const int32 BodyIndexA, const int32 BodyIndexB)
+						{ 
+							PhysicsAsset->EnableCollision(BodyIndexA, BodyIndexB); 
+						});
+
+					// Disable collisions between pasted bodies as specified by pasted disabled collision pairs.
+					for (UPhysicsAssetCollisionPair* const CollisionPair : Factory.NewDisabledCollisionPairs)
+					{
+						const int32 BodyIndexA = PhysicsAsset->FindBodyIndex(CollisionPair->BoneNameA);
+						const int32 BodyIndexB = PhysicsAsset->FindBodyIndex(CollisionPair->BoneNameB);
+
+						if ((BodyIndexA != INDEX_NONE) && (BodyIndexB != INDEX_NONE))
+						{
+							PhysicsAsset->DisableCollision(BodyIndexA, BodyIndexB);
+							++OutNumPastedDisabledCollisionPairs;
+						}
+					}
 				}
 			}
 			// Remove the temp package from the root now that it has served its purpose
@@ -1939,7 +2320,6 @@ void FPhysicsAssetEditorSharedData::PasteBodiesAndConstraintsFromClipboard(int32
 		}
 	}
 }
-
 void FPhysicsAssetEditorSharedData::CopySelectedShapesToClipboard(int32& OutNumCopiedShapes, int32& OutNumBodiesCopiedFrom)
 {
 	OutNumCopiedShapes = 0;
@@ -1954,13 +2334,13 @@ void FPhysicsAssetEditorSharedData::CopySelectedShapesToClipboard(int32& OutNumC
 		NewBodySetup->AddToRoot();
 		{
 			TSet<int32> SelectedBodyIndices;
-			for (const FSelection& SelectedBody : SelectedBodies)
+			for (const FSelection& Selection : SelectedPrimitives())
 			{
-				if (const USkeletalBodySetup* OldBodySetup = PhysicsAsset->SkeletalBodySetups[SelectedBody.Index])
+				if (const USkeletalBodySetup* OldBodySetup = PhysicsAsset->SkeletalBodySetups[Selection.Index])
 				{
-					if (NewBodySetup->AddCollisionElemFrom(OldBodySetup->AggGeom, SelectedBody.PrimitiveType, SelectedBody.PrimitiveIndex))
+					if (NewBodySetup->AddCollisionElemFrom(OldBodySetup->AggGeom, Selection.GetPrimitiveType(), Selection.GetPrimitiveIndex()))
 					{
-						SelectedBodyIndices.Add(SelectedBody.Index);
+						SelectedBodyIndices.Add(Selection.Index);
 						++OutNumCopiedShapes;
 					}
 				}
@@ -2009,17 +2389,17 @@ void FPhysicsAssetEditorSharedData::PasteShapesFromClipboard(int32& OutNumPasted
 				Factory.ProcessBuffer(TempPackage, RF_Transactional, TextToImport);
 
 				// Paste copied shapes into each of the selected bodies
-				if (Factory.NewBodySetups.Num() > 0 && SelectedBodies.Num() > 0)
+				if (Factory.NewBodySetups.Num() > 0 && !UniqueSelectionReferencingBodies().IsEmpty())
 				{
 					const FScopedTransaction Transaction(NSLOCTEXT("PhysicsAssetEditor", "PasteShapesFromClipboard", "Paste Shapes From Clipboard"));
 
 					// We have to track which bodies we've pasted into, because they might appear multiple times
-					// (for separate primitive shapes) in the SelectedBodies list.
+					// (for separate primitive shapes) in the SelectedObjects->SelectedBodies() list.
 					TSet<int32> PastedBodyIndices;
 					for (const UBodySetup* NewBodySetup : Factory.NewBodySetups)
 					{
 						OutNumPastedShapes += NewBodySetup->AggGeom.GetElementCount();
-						for (const FSelection& SelectedBody : SelectedBodies)
+						for (const FSelection& SelectedBody : UniqueSelectionReferencingBodies())
 						{
 							if (!PastedBodyIndices.Contains(SelectedBody.Index))
 							{
@@ -2047,8 +2427,8 @@ void FPhysicsAssetEditorSharedData::PasteShapesFromClipboard(int32& OutNumPasted
 
 void FPhysicsAssetEditorSharedData::CopyBodyProperties()
 {
-	check(SelectedBodies.Num() == 1);
-	CopyToClipboard(SharedDataConstants::BodyType, PhysicsAsset->SkeletalBodySetups[GetSelectedBody()->Index]);
+	check(UniqueSelectionReferencingBodies().Num() == 1);
+	CopyToClipboard(SharedDataConstants::BodyType, PhysicsAsset->SkeletalBodySetups[GetSelectedBodyOrPrimitive()->Index]);
 }
 
 void FPhysicsAssetEditorSharedData::PasteBodyProperties()
@@ -2076,15 +2456,15 @@ void FPhysicsAssetEditorSharedData::PasteBodyProperties()
 		return;
 	}
 
-	if(SelectedBodies.Num() > 0)
+	if(!UniqueSelectionReferencingBodies().IsEmpty())
 	{
 		const FScopedTransaction Transaction( NSLOCTEXT("PhysicsAssetEditor", "PasteBodyProperties", "Paste Body Properties") );
 
 		PhysicsAsset->Modify();
 
-		for(int32 i=0; i<SelectedBodies.Num(); ++i)
+		for (const FSelection& Selection : UniqueSelectionReferencingBodies())
 		{
-			UBodySetup* ToBodySetup = PhysicsAsset->SkeletalBodySetups[SelectedBodies[i].Index];
+			UBodySetup* const ToBodySetup = PhysicsAsset->SkeletalBodySetups[Selection.Index];
 			ToBodySetup->Modify();
 			ToBodySetup->CopyBodyPropertiesFrom(CopiedBodySetup);
 		}
@@ -2096,8 +2476,8 @@ void FPhysicsAssetEditorSharedData::PasteBodyProperties()
 
 void FPhysicsAssetEditorSharedData::CopyBodyName()
 {
-	check(SelectedBodies.Num() == 1);
-	FPlatformApplicationMisc::ClipboardCopy(*PhysicsAsset->SkeletalBodySetups[GetSelectedBody()->Index]->BoneName.ToString());
+	check(UniqueSelectionReferencingBodies().Num() == 1);
+	FPlatformApplicationMisc::ClipboardCopy(*PhysicsAsset->SkeletalBodySetups[GetSelectedBodyOrPrimitive()->Index]->BoneName.ToString());
 }
 
 bool FPhysicsAssetEditorSharedData::WeldSelectedBodies(bool bWeld /* = true */)
@@ -2108,7 +2488,7 @@ bool FPhysicsAssetEditorSharedData::WeldSelectedBodies(bool bWeld /* = true */)
 		return false;
 	}
 
-	if(SelectedBodies.Num() <= 1)
+	if(UniqueSelectionReferencingBodies().Num() <= 1)
 	{
 		return false;
 	}
@@ -2123,21 +2503,27 @@ bool FPhysicsAssetEditorSharedData::WeldSelectedBodies(bool bWeld /* = true */)
 	int BodyIndex0 = 0;
 	int BodyIndex1 = INDEX_NONE;
 
-	for(int32 i=1; i<SelectedBodies.Num(); ++i)
+	for(int SelectedIndex = 0, SelectedCount = SelectedObjects->Num(); SelectedIndex < SelectedCount; ++SelectedIndex)
 	{
-		if(SelectedBodies[BodyIndex0].Index == SelectedBodies[i].Index)
-		{
-			continue;
-		}
+		const FSelection& SelectedElement = SelectedObjects->GetSelectedAt(SelectedIndex);
 
-		if(BodyIndex1== INDEX_NONE)
+		if (SelectedElement.HasType(FPhysicsAssetEditorSelectedElement::Body))
 		{
-			BodyIndex1 = i;
-		}else
-		{
-			if(SelectedBodies[BodyIndex1].Index != SelectedBodies[i].Index)
+			if (SelectedObjects->GetSelectedAt(BodyIndex0).Index == SelectedElement.Index)
 			{
-				return false;
+				continue;
+			}
+
+			if (BodyIndex1 == INDEX_NONE)
+			{
+				BodyIndex1 = SelectedIndex;
+			}
+			else
+			{
+				if (SelectedObjects->GetSelectedAt(BodyIndex1).Index != SelectedElement.Index)
+				{
+					return false;
+				}
 			}
 		}
 	}
@@ -2148,8 +2534,11 @@ bool FPhysicsAssetEditorSharedData::WeldSelectedBodies(bool bWeld /* = true */)
 		return false;
 	}
 
-	const FSelection& Body0 = SelectedBodies[BodyIndex0];
-	const FSelection& Body1 = SelectedBodies[BodyIndex1];
+	check(SelectedObjects->IsValidIndex(BodyIndex0));
+	check(SelectedObjects->IsValidIndex(BodyIndex1));
+
+	const FSelection& Body0 = SelectedObjects->GetSelectedAt(BodyIndex0);
+	const FSelection& Body1 = SelectedObjects->GetSelectedAt(BodyIndex1);
 
 	FName Bone0Name = PhysicsAsset->SkeletalBodySetups[Body0.Index]->BoneName;
 	int32 Bone0Index = EditorSkelMesh->GetRefSkeleton().FindBoneIndex(Bone0Name);
@@ -2170,28 +2559,28 @@ bool FPhysicsAssetEditorSharedData::WeldSelectedBodies(bool bWeld /* = true */)
 	int32 ParentPrimitiveIndex = INDEX_NONE;
 	int32 ChildPrimitiveIndex = INDEX_NONE;
 
-	if (PhysicsAsset->FindControllingBodyIndex(EditorSkelMesh, Bone1ParentIndex) == Body0.Index)
+	if (PhysicsAsset->FindControllingBodyIndex(EditorSkelMesh, Bone1ParentIndex) == Body0.GetIndex())
 	{
-		ParentBodyIndex = Body0.Index;
+		ParentBodyIndex = Body0.GetIndex();
 		ParentBoneName = Bone0Name;
-		ChildBodyIndex = Body1.Index;
-		ParentPrimitiveType = Body0.PrimitiveType;
-		ChildPrimitiveType = Body1.PrimitiveType;
-		ParentPrimitiveIndex = Body0.PrimitiveIndex;
+		ChildBodyIndex = Body1.GetIndex();
+		ParentPrimitiveType = Body0.GetPrimitiveType();
+		ChildPrimitiveType = Body1.GetPrimitiveType();
+		ParentPrimitiveIndex = Body0.GetPrimitiveIndex();
 		//Child geoms get appended so just add it. This is kind of a hack but this whole indexing scheme needs to be rewritten anyway
-		ChildPrimitiveIndex = Body1.PrimitiveIndex + PhysicsAsset->SkeletalBodySetups[Body0.Index]->AggGeom.GetElementCount(ChildPrimitiveType);
+		ChildPrimitiveIndex = Body1.GetPrimitiveIndex() + PhysicsAsset->SkeletalBodySetups[Body0.Index]->AggGeom.GetElementCount(ChildPrimitiveType);
 
 		bCanWeld = true;
-	}else if(PhysicsAsset->FindControllingBodyIndex(EditorSkelMesh, Bone0ParentIndex) == Body1.Index)
+	}else if(PhysicsAsset->FindControllingBodyIndex(EditorSkelMesh, Bone0ParentIndex) == Body1.GetIndex())
 	{
-		ParentBodyIndex = Body1.Index;
+		ParentBodyIndex = Body1.GetIndex();
 		ParentBoneName = Bone1Name;
-		ChildBodyIndex = Body0.Index;
-		ParentPrimitiveType = Body1.PrimitiveType;
-		ChildPrimitiveType = Body0.PrimitiveType;
-		ParentPrimitiveIndex = Body1.PrimitiveIndex;
+		ChildBodyIndex = Body0.GetIndex();
+		ParentPrimitiveType = Body1.GetPrimitiveType();
+		ChildPrimitiveType = Body0.GetPrimitiveType();
+		ParentPrimitiveIndex = Body1.GetPrimitiveIndex();
 		//Child geoms get appended so just add it. This is kind of a hack but this whole indexing scheme needs to be rewritten anyway
-		ChildPrimitiveIndex = Body0.PrimitiveIndex + PhysicsAsset->SkeletalBodySetups[Body1.Index]->AggGeom.GetElementCount(ChildPrimitiveType);
+		ChildPrimitiveIndex = Body0.GetPrimitiveIndex() + PhysicsAsset->SkeletalBodySetups[Body1.GetIndex()]->AggGeom.GetElementCount(ChildPrimitiveType);
 
 		bCanWeld = true;
 	}
@@ -2232,21 +2621,31 @@ bool FPhysicsAssetEditorSharedData::WeldSelectedBodies(bool bWeld /* = true */)
 	// update the tree
 	BroadcastHierarchyChanged();
 
-	// Just to be safe - deselect any selected constraints
-	ClearSelectedConstraints();
-	ClearSelectedBody(); // Previous selection is invalid because child no longer has same index.
+	const int32 BodyIndex = PhysicsAsset->FindBodyIndex(ParentBoneName);
 
-	int32 BodyIndex = PhysicsAsset->FindBodyIndex(ParentBoneName);
-	FSelection SelectionParent(BodyIndex, ParentPrimitiveType, ParentPrimitiveIndex);
-	SetSelectedBody(SelectionParent, true); // This redraws the viewport as well...
-
-	FSelection SelectionChild(BodyIndex, ChildPrimitiveType, ChildPrimitiveIndex);
-	SetSelectedBody(SelectionChild, true); // This redraws the viewport as well...
+	// Previous selection is invalid because child no longer has same index. Just to be safe - deselect any selected bodies or constraints
+	SetSelectedPrimitives({ MakePrimitiveSelection(BodyIndex, ParentPrimitiveType, ParentPrimitiveIndex), MakePrimitiveSelection(BodyIndex, ChildPrimitiveType, ChildPrimitiveIndex) }); // This redraws the viewport as well...	
 
 	RefreshPhysicsAssetChange(PhysicsAsset);
 	return true;
 }
 
+bool FPhysicsAssetEditorSharedData::ModifySelectionInternal(TFunctionRef<bool(void)> SelectionOperation)
+{
+	if (!InsideSelChange && SelectionOperation())
+	{
+		BroadcastSelectionChanged();
+		UpdateNoCollisionBodies();
+
+		++InsideSelChange;
+		BroadcastPreviewChanged();
+		--InsideSelChange;
+
+		return true;
+	}
+
+	return false;
+}
 
 void FPhysicsAssetEditorSharedData::InitConstraintSetup(UPhysicsConstraintTemplate* ConstraintSetup, int32 ChildBodyIndex, int32 ParentBodyIndex)
 {
@@ -2269,7 +2668,48 @@ void FPhysicsAssetEditorSharedData::InitConstraintSetup(UPhysicsConstraintTempla
 	SetCollisionBetween(ChildBodyIndex, ParentBodyIndex, false);
 }
 
+void FPhysicsAssetEditorSharedData::RecreateBody(const int32 NewBoneIndex, const bool bAutoSelect)
+{
+	RecreateBody(GetDefault<UPhysicsAssetGenerationSettings>()->CreateParams, NewBoneIndex, bAutoSelect);
+}
+
+void FPhysicsAssetEditorSharedData::RecreateBody(const FPhysAssetCreateParams& BodyData, const int32 BoneIndex, const bool bAutoSelect)
+{
+	USkeletalMesh* EditorSkelMesh = PhysicsAsset->GetPreviewMesh();
+	if (EditorSkelMesh == nullptr)
+	{
+		return;
+	}
+	
+	PhysicsAsset->Modify();
+
+	const FName BoneName = EditorSkelMesh->GetRefSkeleton().GetBoneName(BoneIndex);
+	const int32 BodyIndex = PhysicsAsset->FindBodyIndex(BoneName);
+
+	check(BodyIndex != INDEX_NONE);
+	if (BodyIndex != INDEX_NONE)
+	{
+		FPhysicsAssetUtils::RecreateBody(PhysicsAsset, BoneName, BodyData, BodyIndex); // Create a new physics body setup at the same index as the original body setup.
+
+		BroadcastHierarchyChanged();
+
+		if (bAutoSelect)
+		{
+			ModifySelectedBodies(BodyIndex, true);
+		}
+
+		RefreshPhysicsAssetChange(PhysicsAsset);
+	}
+
+	RefreshPhysicsAssetChange(PhysicsAsset);
+}
+
 void FPhysicsAssetEditorSharedData::MakeNewBody(int32 NewBoneIndex, bool bAutoSelect)
+{
+	MakeNewBody(GetDefault<UPhysicsAssetGenerationSettings>()->CreateParams, NewBoneIndex, bAutoSelect);
+}
+
+void FPhysicsAssetEditorSharedData::MakeNewBody(const FPhysAssetCreateParams& NewBodyData, const int32 NewBoneIndex, const bool bAutoSelect)
 {
 	USkeletalMesh* EditorSkelMesh = PhysicsAsset->GetPreviewMesh();
 	if(EditorSkelMesh == nullptr)
@@ -2289,8 +2729,6 @@ void FPhysicsAssetEditorSharedData::MakeNewBody(int32 NewBoneIndex, bool bAutoSe
 
 	// Find body that currently controls this bone.
 	int32 ParentBodyIndex = PhysicsAsset->FindControllingBodyIndex(EditorSkelMesh, NewBoneIndex);
-
-	const FPhysAssetCreateParams& NewBodyData = GetDefault<UPhysicsAssetGenerationSettings>()->CreateParams;
 
 	// Create the physics body.
 	NewBodyIndex = FPhysicsAssetUtils::CreateNewBody(PhysicsAsset, NewBoneName, NewBodyData);
@@ -2318,8 +2756,8 @@ void FPhysicsAssetEditorSharedData::MakeNewBody(int32 NewBoneIndex, bool bAutoSe
 
 	// name the new created primitives
 	AutoNameAllPrimitives(NewBodyIndex, NewBodyData.GeomType);
-
-	const bool bCanCreateConstraints = FPhysicsAssetUtils::CanCreateConstraints();
+	
+	const bool bCreateConstraints = NewBodyData.bCreateConstraints && FPhysicsAssetUtils::CanCreateConstraints();
 
 	// Check if the bone of the new body has any physical children bones
 	for (int32 i = 0; i < EditorSkelMesh->GetRefSkeleton().GetRawBoneNum(); ++i)
@@ -2347,7 +2785,7 @@ void FPhysicsAssetEditorSharedData::MakeNewBody(int32 NewBoneIndex, bool bAutoSe
 				// We are currently doing the latter...
 				if (ConstraintIndex == INDEX_NONE)
 				{
-					if (bCanCreateConstraints)
+					if (bCreateConstraints)
 					{
 						ConstraintIndex = FPhysicsAssetUtils::CreateNewConstraint(PhysicsAsset, ChildBody->BoneName);
 						check(ConstraintIndex != INDEX_NONE);
@@ -2394,7 +2832,7 @@ void FPhysicsAssetEditorSharedData::MakeNewBody(int32 NewBoneIndex, bool bAutoSe
 	}
 
 	// If we have a physics parent, create a joint to it.
-	if (ParentBodyIndex != INDEX_NONE && bCanCreateConstraints)
+	if (ParentBodyIndex != INDEX_NONE && bCreateConstraints)
 	{
 		const int32 NewConstraintIndex = FPhysicsAssetUtils::CreateNewConstraint(PhysicsAsset, NewBoneName);
 		UPhysicsConstraintTemplate* ConstraintSetup = PhysicsAsset->ConstraintSetup[ NewConstraintIndex ];
@@ -2408,11 +2846,28 @@ void FPhysicsAssetEditorSharedData::MakeNewBody(int32 NewBoneIndex, bool bAutoSe
 
 	if (bAutoSelect)
 	{
-		SetSelectedBodyAnyPrimitive(NewBodyIndex, true);
+		ModifySelectedBodies(NewBodyIndex, true);
 	}
 	
 
 	RefreshPhysicsAssetChange(PhysicsAsset);
+}
+
+void FPhysicsAssetEditorSharedData::MakeOrRecreateBody(const int32 NewBoneIndex, const bool bAutoSelect)
+{
+	if (const USkeletalMesh* const EditorSkelMesh = PhysicsAsset->GetPreviewMesh())
+	{
+		const FName NewBoneName = EditorSkelMesh->GetRefSkeleton().GetBoneName(NewBoneIndex);
+
+		if (PhysicsAsset->FindBodyIndex(NewBoneName) != INDEX_NONE)
+		{
+			RecreateBody(NewBoneIndex, bAutoSelect); // Create a new body at the same index as the one being replaced. This ensures that all references to this body via index remain valid.
+		}
+		else
+		{
+			MakeNewBody(NewBoneIndex, bAutoSelect); // Create a new body.
+		}
+	}
 }
 
 FString FPhysicsAssetEditorSharedData::MakeUniqueNewConstraintName()
@@ -2454,8 +2909,7 @@ void FPhysicsAssetEditorSharedData::MakeNewConstraints(int32 ParentBodyIndex, co
 		}
 	}
 
-	ClearSelectedConstraints();
-	SetSelectedConstraints(NewlyCreatedConstraints, true);
+	SetSelectedConstraints(NewlyCreatedConstraints);
 
 	// update the tree
 	BroadcastHierarchyChanged();
@@ -2506,7 +2960,7 @@ void FPhysicsAssetEditorSharedData::SnapConstraintToBone(FConstraintInstance& Co
 
 void FPhysicsAssetEditorSharedData::CopyConstraintProperties()
 {
-	check(SelectedConstraints.Num() == 1);
+	check(SelectedConstraints().Num() == 1);
 	CopyToClipboard(SharedDataConstants::ConstraintType, PhysicsAsset->ConstraintSetup[GetSelectedConstraint()->Index]);
 }
 
@@ -2520,15 +2974,17 @@ void FPhysicsAssetEditorSharedData::PasteConstraintProperties()
 		return;
 	}
 
-	const UPhysicsConstraintTemplate* FromConstraintSetup = Cast<UPhysicsConstraintTemplate>(SourceConstraint);
+	const UPhysicsConstraintTemplate* const FromConstraintSetup = Cast<UPhysicsConstraintTemplate>(SourceConstraint);
 
-	if(FromConstraintSetup && SelectedConstraints.Num() > 0)
+	FPhysicsAssetEditorSharedData::SelectionFilterRange SelectedConstraintRange = SelectedConstraints();
+
+	if(FromConstraintSetup && !SelectedConstraintRange.IsEmpty())
 	{
 		const FScopedTransaction Transaction(NSLOCTEXT("PhysicsAssetEditor", "PasteConstraintProperties", "Paste Constraint Properties"));
 
-		for(int32 i=0; i<SelectedConstraints.Num(); ++i)
+		for (const FSelection& SelectedConstraint : SelectedConstraintRange)
 		{
-			UPhysicsConstraintTemplate* ToConstraintSetup = PhysicsAsset->ConstraintSetup[SelectedConstraints[i].Index];
+			UPhysicsConstraintTemplate* const ToConstraintSetup = PhysicsAsset->ConstraintSetup[SelectedConstraint.Index];
 			CopyConstraintProperties(FromConstraintSetup, ToConstraintSetup, /*bKeepOriginalRotation=*/true);
 		}
 	}
@@ -2548,13 +3004,13 @@ void FPhysicsAssetEditorSharedData::CycleCurrentConstraintOrientation()
 {
 	const FScopedTransaction Transaction( LOCTEXT("CycleCurrentConstraintOrientation", "Cycle Current Constraint Orientation") );
 
-	for(int32 i=0; i<SelectedConstraints.Num(); ++i)
+	for (const FSelection& SelectedConstraint : SelectedConstraints())
 	{
-		UPhysicsConstraintTemplate* ConstraintTemplate = PhysicsAsset->ConstraintSetup[SelectedConstraints[i].Index];
+		UPhysicsConstraintTemplate* ConstraintTemplate = PhysicsAsset->ConstraintSetup[SelectedConstraint.Index];
 		ConstraintTemplate->Modify();
 		FMatrix ConstraintTransform = ConstraintTemplate->DefaultInstance.GetRefFrame(EConstraintFrame::Frame2).ToMatrixWithScale();
-		FTransform WParentFrame = GetConstraintWorldTM(&SelectedConstraints[i], EConstraintFrame::Frame2);
-		FTransform WChildFrame = GetConstraintWorldTM(&SelectedConstraints[i], EConstraintFrame::Frame1);
+		FTransform WParentFrame = GetConstraintWorldTM(&SelectedConstraint, EConstraintFrame::Frame2);
+		FTransform WChildFrame = GetConstraintWorldTM(&SelectedConstraint, EConstraintFrame::Frame1);
 		FTransform RelativeTransform = WChildFrame * WParentFrame.Inverse();
 
 		CycleMatrixRows(&ConstraintTransform);
@@ -2568,11 +3024,11 @@ void FPhysicsAssetEditorSharedData::CycleCurrentConstraintActive()
 {
 	const FScopedTransaction Transaction( LOCTEXT("CycleCurrentConstraintActive", "Cycle Current Constraint Active") );
 
-	for(int32 i=0; i<SelectedConstraints.Num(); ++i)
+	for (const FSelection& SelectedConstraint : SelectedConstraints())
 	{
-		UPhysicsConstraintTemplate* ConstraintTemplate = PhysicsAsset->ConstraintSetup[SelectedConstraints[i].Index];
+		UPhysicsConstraintTemplate* const ConstraintTemplate = PhysicsAsset->ConstraintSetup[SelectedConstraint.Index];
 		ConstraintTemplate->Modify();
-		FConstraintInstance & DefaultInstance = ConstraintTemplate->DefaultInstance;
+		FConstraintInstance& DefaultInstance = ConstraintTemplate->DefaultInstance;
 
 		if(DefaultInstance.GetAngularSwing1Motion() != ACM_Limited && DefaultInstance.GetAngularSwing2Motion() != ACM_Limited)
 		{
@@ -2599,9 +3055,9 @@ void FPhysicsAssetEditorSharedData::ToggleConstraint(EPhysicsAssetEditorConstrai
 {
 	const FScopedTransaction Transaction( LOCTEXT("ToggleConstraintTypeLock", "Toggle Constraint Type Lock") );
 
-	for(int32 i=0; i<SelectedConstraints.Num(); ++i)
+	for (const FSelection& SelectedConstraint : SelectedConstraints())
 	{
-		UPhysicsConstraintTemplate* ConstraintTemplate = PhysicsAsset->ConstraintSetup[GetSelectedConstraint()->Index];
+		UPhysicsConstraintTemplate* const ConstraintTemplate = PhysicsAsset->ConstraintSetup[SelectedConstraint.Index];
 		ConstraintTemplate->Modify();
 		FConstraintInstance & DefaultInstance = ConstraintTemplate->DefaultInstance;
 
@@ -2625,10 +3081,10 @@ bool FPhysicsAssetEditorSharedData::IsAngularConstraintLocked(EPhysicsAssetEdito
 	bool bLocked = false;
 	bool bSame = false;
 
-	for(int32 i = 0; i < SelectedConstraints.Num(); ++i)
+	for (const FSelection& SelectedConstraint : SelectedConstraints())
 	{
-		UPhysicsConstraintTemplate* ConstraintTemplate = PhysicsAsset->ConstraintSetup[GetSelectedConstraint()->Index];
-		FConstraintInstance & DefaultInstance = ConstraintTemplate->DefaultInstance;
+		const UPhysicsConstraintTemplate* const ConstraintTemplate = PhysicsAsset->ConstraintSetup[SelectedConstraint.Index];
+		const FConstraintInstance& DefaultInstance = ConstraintTemplate->DefaultInstance;
 
 		if(Constraint == PCT_Swing1)
 		{
@@ -2646,7 +3102,6 @@ bool FPhysicsAssetEditorSharedData::IsAngularConstraintLocked(EPhysicsAssetEdito
 
 	return bLocked;
 }
-
 
 void FPhysicsAssetEditorSharedData::DeleteBody(int32 DelBodyIndex, bool bRefreshComponent)
 {
@@ -2724,6 +3179,37 @@ void FPhysicsAssetEditorSharedData::DeleteBody(int32 DelBodyIndex, bool bRefresh
 	}
 }
 
+void FPhysicsAssetEditorSharedData::DeleteCurrentSelection()
+{
+	DeleteCurrentBody();
+	DeleteCurrentPrim();
+	DeleteCurrentConstraint();
+}
+
+void FPhysicsAssetEditorSharedData::DeleteCurrentBody()
+{
+	// Delete any directly selected bodies and all their primitives.
+	TArray<FSelection> DirectSelectedBodies = SelectedBodies().ToArray();
+
+	if (!DirectSelectedBodies.IsEmpty())
+	{
+		// Remove target body indexes from the selection.
+		ModifySelectedBodies(DirectSelectedBodies, false);
+
+		// Sort by body index - highest first - as body indexes greater than the deleted index in the physics asset will be modified by each deletion.
+		Algo::SortBy(DirectSelectedBodies, &FSelection::Index, TGreater<>());
+
+		// Delete target bodies.
+		for (const FSelection& Selection : DirectSelectedBodies)
+		{
+			DeleteBody(Selection.Index, false);
+		}
+
+		RefreshPhysicsAssetChange(PhysicsAsset);
+		BroadcastHierarchyChanged();
+	}
+}
+
 void FPhysicsAssetEditorSharedData::DeleteCurrentPrim()
 {
 	if (bRunningSimulation)
@@ -2731,7 +3217,7 @@ void FPhysicsAssetEditorSharedData::DeleteCurrentPrim()
 		return;
 	}
 
-	if (!GetSelectedBody())
+	if (!GetSelectedBodyOrPrimitive())
 	{
 		return;
 	}
@@ -2743,24 +3229,31 @@ void FPhysicsAssetEditorSharedData::DeleteCurrentPrim()
 	//We need to do this first because deleting will modify our selection
 	TMap<UBodySetup *, TArray<FSelection>> BodySelectionMap;
 	TArray<UBodySetup*> BodySetups;
-	for(int32 i=0; i<SelectedBodies.Num(); ++i)
+	for (const FSelection& SelectedPrimitive : SelectedPrimitives())
 	{
-		UBodySetup* BodySetup = PhysicsAsset->SkeletalBodySetups[SelectedBodies[i].Index];
-		BodySelectionMap.FindOrAdd(BodySetup).Add(SelectedBodies[i]);
+		UBodySetup* const BodySetup = PhysicsAsset->SkeletalBodySetups[SelectedPrimitive.Index];
+		BodySelectionMap.FindOrAdd(BodySetup).Add(SelectedPrimitive);
 	}
 
 	const FScopedTransaction Transaction( NSLOCTEXT("UnrealEd", "DeletePrimitive", "Delete Primitive") );
 
-	for (TMap<UBodySetup*, TArray<FSelection> >::TConstIterator It(BodySelectionMap); It; ++It)
+	for (TMap<UBodySetup*, TArray<FSelection> >::TIterator It(BodySelectionMap); It; ++It)
 	{
 		UBodySetup * BodySetup = It.Key();
-		const TArray<FSelection> & SelectedPrimitives = It.Value();
+		TArray<FSelection>& SelectedPrimitives = It.Value();
+
+		// Sort selected primitives by primitive index to ensure we update element indexes correctly as we modify the geometry arrays.
+		SelectedPrimitives.Sort([](const FSelection& LhsElement, const FSelection& RhsElement) -> bool { return LhsElement.GetPrimitiveIndex() < RhsElement.GetPrimitiveIndex(); });
 
 		int32 SphereDeletedCount = 0;
 		int32 BoxDeletedCount = 0;
 		int32 SphylDeletedCount = 0;
 		int32 ConvexDeletedCount = 0;
 		int32 TaperedCapsuleDeletedCount = 0;
+		int32 LevelSetDeletedCount = 0;
+		int32 SkinnedLevelSetDeletedCount = 0;
+		int32 MLLevelSetDeletedCount = 0;
+		int32 SkinnedTriangleMeshDeletedCount = 0;
 
 		for (int32 i = 0; i < SelectedPrimitives.Num(); ++i)
 		{
@@ -2769,27 +3262,43 @@ void FPhysicsAssetEditorSharedData::DeleteCurrentPrim()
 
 			BodySetup->Modify();
 
-			if (SelectedBody.PrimitiveType == EAggCollisionShape::Sphere)
+			if (SelectedBody.GetPrimitiveType() == EAggCollisionShape::Sphere)
 			{
 				BodySetup->AggGeom.SphereElems.RemoveAt(SelectedBody.PrimitiveIndex - (SphereDeletedCount++));
 			}
-			else if (SelectedBody.PrimitiveType == EAggCollisionShape::Box)
+			else if (SelectedBody.GetPrimitiveType() == EAggCollisionShape::Box)
 			{
 				BodySetup->AggGeom.BoxElems.RemoveAt(SelectedBody.PrimitiveIndex - (BoxDeletedCount++));
 			}
-			else if (SelectedBody.PrimitiveType == EAggCollisionShape::Sphyl)
+			else if (SelectedBody.GetPrimitiveType() == EAggCollisionShape::Sphyl)
 			{
 				BodySetup->AggGeom.SphylElems.RemoveAt(SelectedBody.PrimitiveIndex - (SphylDeletedCount++));
 			}
-			else if (SelectedBody.PrimitiveType == EAggCollisionShape::Convex)
+			else if (SelectedBody.GetPrimitiveType() == EAggCollisionShape::Convex)
 			{
 				BodySetup->AggGeom.ConvexElems.RemoveAt(SelectedBody.PrimitiveIndex - (ConvexDeletedCount++));
 				// Need to invalidate GUID in this case as cooked data must be updated
 				BodySetup->InvalidatePhysicsData();
 			}
-			else if (SelectedBody.PrimitiveType == EAggCollisionShape::TaperedCapsule)
+			else if (SelectedBody.GetPrimitiveType() == EAggCollisionShape::TaperedCapsule)
 			{
 				BodySetup->AggGeom.TaperedCapsuleElems.RemoveAt(SelectedBody.PrimitiveIndex - (TaperedCapsuleDeletedCount++));
+			}
+			else if (SelectedBody.GetPrimitiveType() == EAggCollisionShape::LevelSet)
+			{
+				BodySetup->AggGeom.LevelSetElems.RemoveAt(SelectedBody.PrimitiveIndex - (LevelSetDeletedCount++));
+			}
+			else if (SelectedBody.GetPrimitiveType() == EAggCollisionShape::SkinnedLevelSet)
+			{
+				BodySetup->AggGeom.SkinnedLevelSetElems.RemoveAt(SelectedBody.PrimitiveIndex - (SkinnedLevelSetDeletedCount++));
+			}
+			else if (SelectedBody.GetPrimitiveType() == EAggCollisionShape::MLLevelSet)
+			{
+				BodySetup->AggGeom.MLLevelSetElems.RemoveAt(SelectedBody.PrimitiveIndex - (MLLevelSetDeletedCount++));
+			}
+			else if (SelectedBody.GetPrimitiveType() == EAggCollisionShape::SkinnedTriangleMesh)
+			{
+				BodySetup->AggGeom.SkinnedTriangleMeshElems.RemoveAt(SelectedBody.PrimitiveIndex - (SkinnedTriangleMeshDeletedCount++));
 			}
 
 			// If this bone has no more geometry - remove it totally.
@@ -2878,10 +3387,11 @@ void FPhysicsAssetEditorSharedData::DeleteCurrentConstraint()
 
 	//Save indices before delete because delete modifies our Selected array
 	TArray<int32> Indices;
-	for(int32 i=0; i<SelectedConstraints.Num(); ++i)
+
+	for (const FSelection& SelectedConstraint : SelectedConstraints())
 	{
-		ConditionalClearClipboard(SharedDataConstants::ConstraintType, PhysicsAsset->ConstraintSetup[SelectedConstraints[i].Index]);
-		Indices.Add(SelectedConstraints[i].Index);
+		ConditionalClearClipboard(SharedDataConstants::ConstraintType, PhysicsAsset->ConstraintSetup[SelectedConstraint.Index]);
+		Indices.Add(SelectedConstraint.Index);
 	}
 
 	Indices.Sort();
@@ -2902,7 +3412,7 @@ void FPhysicsAssetEditorSharedData::DeleteCurrentConstraint()
 void FPhysicsAssetEditorSharedData::ToggleSimulation()
 {
 	// don't start simulation if there are no bodies or if we are manipulating a body
-	if (PhysicsAsset->SkeletalBodySetups.Num() == 0 || bManipulating)
+	if (PhysicsAsset->SkeletalBodySetups.Num() == 0 || IsManipulating())
 	{
 		return;  
 	}
@@ -2981,7 +3491,7 @@ void FPhysicsAssetEditorSharedData::EnableSimulation(bool bEnableSimulation)
 		// Stop any animation and clear node when stopping simulation.
 		PhysicalAnimationComponent->SetSkeletalMeshComponent(nullptr);
 
-		// Undo ends up recreating the anim script instance, so we need to remove it here (otherwise the AnimNode_RigidBody similation starts when we undo)
+		// Undo ends up recreating the anim script instance, so we need to remove it here (otherwise the AnimNode_RigidBody simulation starts when we undo)
 		EditorSkelComp->ClearAnimScriptInstance();
 
 		EditorSkelComp->SetPhysicsBlendWeight(0.f);
@@ -3000,6 +3510,7 @@ void FPhysicsAssetEditorSharedData::EnableSimulation(bool bEnableSimulation)
 			EditorSkelComp->EnablePreview(true, PreviewAnimationAsset);
 		}
 
+		BroadcastHierarchyChanged();
 		BroadcastPreviewChanged();
 	}
 
@@ -3110,27 +3621,29 @@ TSharedRef<SWidget> FPhysicsAssetEditorSharedData::CreateGenerateBodiesWidget(co
 
 void FPhysicsAssetEditorSharedData::PostUndo()
 {
+	// The selection can become invalid if the creation of an object that is selected is undone etc - try to detect that here and clear selection if it is the case.
+
 	bool bInvalidSelection = false;
 
-	for (int32 BodyIndex = 0; BodyIndex < SelectedBodies.Num() && bInvalidSelection == false; ++BodyIndex)
+	for(UPhysicsAssetEditorSelection::Iterator Itr = SelectedBodiesAndPrimitives().CreateConstIterator(); Itr && !bInvalidSelection; ++Itr)
 	{
-		const FSelection& Selection = SelectedBodies[BodyIndex];
-		if (PhysicsAsset->SkeletalBodySetups.Num() <= Selection.Index)
+		const FSelection& Selection = *Itr;
+
+		if (PhysicsAsset->SkeletalBodySetups.Num() <= Selection.GetIndex())
 		{
 			bInvalidSelection = true;
 		}
 		else
-		{
-			
-			if (UBodySetup * BodySetup = PhysicsAsset->SkeletalBodySetups[Selection.Index])
+		{		
+			if (UBodySetup * BodySetup = PhysicsAsset->SkeletalBodySetups[Selection.GetIndex()])
 			{
-				switch (Selection.PrimitiveType)
+				switch (Selection.GetPrimitiveType())
 				{
-				case EAggCollisionShape::Box: bInvalidSelection = BodySetup->AggGeom.BoxElems.Num() <= Selection.PrimitiveIndex ? true : bInvalidSelection; break;
-				case EAggCollisionShape::Convex: bInvalidSelection = BodySetup->AggGeom.ConvexElems.Num() <= Selection.PrimitiveIndex ? true : bInvalidSelection; break;
-				case EAggCollisionShape::Sphere: bInvalidSelection = BodySetup->AggGeom.SphereElems.Num() <= Selection.PrimitiveIndex ? true : bInvalidSelection; break;
-				case EAggCollisionShape::Sphyl: bInvalidSelection = BodySetup->AggGeom.SphylElems.Num() <= Selection.PrimitiveIndex ? true : bInvalidSelection; break;
-				case EAggCollisionShape::TaperedCapsule: bInvalidSelection = BodySetup->AggGeom.TaperedCapsuleElems.Num() <= Selection.PrimitiveIndex ? true : bInvalidSelection; break;
+				case EAggCollisionShape::Box: bInvalidSelection = BodySetup->AggGeom.BoxElems.Num() <= Selection.GetPrimitiveIndex() ? true : bInvalidSelection; break;
+				case EAggCollisionShape::Convex: bInvalidSelection = BodySetup->AggGeom.ConvexElems.Num() <= Selection.GetPrimitiveIndex() ? true : bInvalidSelection; break;
+				case EAggCollisionShape::Sphere: bInvalidSelection = BodySetup->AggGeom.SphereElems.Num() <= Selection.GetPrimitiveIndex() ? true : bInvalidSelection; break;
+				case EAggCollisionShape::Sphyl: bInvalidSelection = BodySetup->AggGeom.SphylElems.Num() <= Selection.GetPrimitiveIndex() ? true : bInvalidSelection; break;
+				case EAggCollisionShape::TaperedCapsule: bInvalidSelection = BodySetup->AggGeom.TaperedCapsuleElems.Num() <= Selection.GetPrimitiveIndex() ? true : bInvalidSelection; break;
 				default: bInvalidSelection = true;
 				}
 			}
@@ -3141,9 +3654,9 @@ void FPhysicsAssetEditorSharedData::PostUndo()
 		}
 	}
 
-	for (int32 ConstraintIndex = 0; ConstraintIndex < SelectedConstraints.Num() && bInvalidSelection == false; ++ConstraintIndex)
+	for(UPhysicsAssetEditorSelection::Iterator Itr = SelectedConstraints().CreateConstIterator(); Itr && (bInvalidSelection == false); ++Itr)
 	{
-		const FSelection& Selection = SelectedConstraints[ConstraintIndex];
+		const FSelection& Selection = *Itr;
 		if (PhysicsAsset->ConstraintSetup.Num() <= Selection.Index)
 		{
 			bInvalidSelection = true;
@@ -3153,12 +3666,13 @@ void FPhysicsAssetEditorSharedData::PostUndo()
 	if (bInvalidSelection)
 	{
 		// Clear selection before we undo. We don't transact the editor itself - don't want to have something selected that is then removed.
-		ClearSelectedBody();
-		ClearSelectedConstraints();
+		SelectedObjects->ClearSelectionWithoutTransaction(FSelection::Body | FSelection::Constraint);
 	}
 
 	BroadcastPreviewChanged();
 	BroadcastHierarchyChanged();
+	BroadcastSelectionChanged();
+	InitializeOverlappingBodyPairs();
 }
 
 void FPhysicsAssetEditorSharedData::Redo()
@@ -3176,6 +3690,7 @@ void FPhysicsAssetEditorSharedData::Redo()
 
 	BroadcastPreviewChanged();
 	BroadcastHierarchyChanged();
+	BroadcastSelectionChanged();
 }
 
 void FPhysicsAssetEditorSharedData::AddReferencedObjects(FReferenceCollector& Collector)
@@ -3185,6 +3700,7 @@ void FPhysicsAssetEditorSharedData::AddReferencedObjects(FReferenceCollector& Co
 	Collector.AddReferencedObject(PhysicalAnimationComponent);
 	Collector.AddReferencedObject(EditorOptions);
 	Collector.AddReferencedObject(MouseHandle);
+	Collector.AddReferencedObject(SelectedObjects);
 
 	if (PreviewScene != nullptr)
 	{
@@ -3215,9 +3731,117 @@ void FPhysicsAssetEditorSharedData::UpdateClothPhysics()
 	}
 }
 
+FVector FPhysicsAssetEditorSharedData::GetSelectedCoMPosition()
+{
+	if (const FSelection* const SelectedCoM = GetSelectedCoM())
+	{
+		if (const FVector* const ManipulatedBodyCoMPosition = FindManipulatedBodyCoMPosition(SelectedCoM->Index))
+		{
+			// return the CoM position from the FSelection object because the physics body's CoM position will only be updated at the end of manipulation.
+			return *ManipulatedBodyCoMPosition;
+		}
+		else
+		{
+			return EditorSkelComp->Bodies[SelectedCoM->Index]->GetCOMPosition();
+		}
+	}
+
+	return FVector::ZeroVector;
+}
+
+
 FPhysicsAssetRenderSettings* FPhysicsAssetEditorSharedData::GetRenderSettings() const
 {
 	return UPhysicsAssetRenderUtilities::GetSettings(PhysicsAsset);
+}
+
+void FPhysicsAssetEditorSharedData::BeginManipulation()
+{
+	RecordSelectedCoM();
+
+	bManipulating = true;
+}
+
+void FPhysicsAssetEditorSharedData::EndManipulation()
+{
+	bManipulating = false;
+	bShouldUpdatedSelectedCoMs = true;
+
+	RefreshPhysicsAssetChange(PhysicsAsset, false);
+}
+
+void FPhysicsAssetEditorSharedData::FindOverlappingBodyPairs(const int32 InBodyIndex, TArray<TPair<int32, int32>>& OutCollidingBodyPairs)
+{
+	if (PhysicsAsset->SkeletalBodySetups.IsValidIndex(InBodyIndex) && (PhysicsAsset->SkeletalBodySetups[InBodyIndex]->DefaultInstance.GetCollisionEnabled() != ECollisionEnabled::NoCollision))
+	{
+		auto CreateCollisionPair = [](const int32 IndexA, const int32 IndexB)
+			{
+				return (IndexA < IndexB) ? TPair<int32, int32>(IndexA, IndexB) : TPair<int32, int32>(IndexB, IndexA);
+			};
+
+		for (int32 BodyIndex = 0, BodyCount = PhysicsAsset->SkeletalBodySetups.Num(); BodyIndex < BodyCount; ++BodyIndex)
+		{
+			if (BodyIndex != InBodyIndex)
+			{
+				if (IsBodyPairCollisionEnabled(PhysicsAsset, InBodyIndex, BodyIndex) && DoBodiesOverlap(PhysicsAsset->SkeletalBodySetups[InBodyIndex], PhysicsAsset->SkeletalBodySetups[BodyIndex], PhysicsAsset, EditorSkelComp))
+				{
+					OutCollidingBodyPairs.AddUnique(CreateCollisionPair(BodyIndex, InBodyIndex));
+				}
+			}
+		}
+	}
+}
+
+void FPhysicsAssetEditorSharedData::RemoveOverlappingBodyPairs(const int32 InBodyIndex, TArray<TPair<int32, int32>>& OutCollidingBodyPairs)
+{
+	auto PairContainsIndex = [InBodyIndex](const TPair<int32, int32>& Element)
+		{
+			return (Element.Key == InBodyIndex) || (Element.Value == InBodyIndex);
+		};
+
+	OutCollidingBodyPairs.RemoveAll(PairContainsIndex);
+}
+
+void FPhysicsAssetEditorSharedData::InitializeOverlappingBodyPairs()
+{
+	OverlappingCollidingBodyPairs.Reset();
+	
+	for (int32 BodyIndex = 0, BodyCount = PhysicsAsset->SkeletalBodySetups.Num(); BodyIndex < BodyCount; ++BodyIndex)
+	{
+		FindOverlappingBodyPairs(BodyIndex, OverlappingCollidingBodyPairs);
+	}
+}
+
+void FPhysicsAssetEditorSharedData::UpdateOverlappingBodyPairs(const int32 InBodyIndex)
+{
+	RemoveOverlappingBodyPairs(InBodyIndex, OverlappingCollidingBodyPairs);
+	FindOverlappingBodyPairs(InBodyIndex, OverlappingCollidingBodyPairs);
+}
+
+bool FPhysicsAssetEditorSharedData::IsBodyOverlapping(const int32 InBodyIndex) const
+{
+	auto PairContainsIndex = [InBodyIndex](const TPair<int32, int32>& Element) // TODO - avoid duplication
+		{
+			return (Element.Key == InBodyIndex) || (Element.Value == InBodyIndex);
+		};
+
+	return Algo::FindByPredicate(OverlappingCollidingBodyPairs, PairContainsIndex) != nullptr;
+}
+
+bool FPhysicsAssetEditorSharedData::ShouldShowBodyOverlappingHighlight(const int32 InBodyIndex) const
+{
+	return IsHighlightingOverlapingBodies() && IsBodyOverlapping(InBodyIndex);
+}
+
+void FPhysicsAssetEditorSharedData::ToggleHighlightOverlapingBodies()
+{
+	EditorOptions->bHighlightOverlapingBodies = ~EditorOptions->bHighlightOverlapingBodies;
+	EditorOptions->SaveConfig();
+}
+
+bool FPhysicsAssetEditorSharedData::IsHighlightingOverlapingBodies() const
+{
+	return EditorOptions->bHighlightOverlapingBodies;
 }
 
 

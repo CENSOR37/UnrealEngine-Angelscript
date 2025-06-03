@@ -4,7 +4,9 @@
 #include "MassEntityManager.h"
 #include "MassExecutor.h"
 #include "MassExecutionContext.h"
+#include "MassProcessingContext.h"
 #include "Engine/World.h"
+#include "MassProcessingContext.h"
 
 
 UE_DISABLE_OPTIMIZATION_SHIP
@@ -54,10 +56,35 @@ UMassTestProcessorBase::UMassTestProcessorBase()
 	ExecutionFlags = int32(EProcessorExecutionFlags::All);
 
 	ForEachEntityChunkExecutionFunction = [](FMassExecutionContext& Context) {};
-	ExecutionFunction = [this](FMassEntityManager& InEntitySubsystem, FMassExecutionContext& Context) 
+
+	SetUseParallelForEachEntityChunk(false);
+}
+
+void UMassTestProcessorBase::SetUseParallelForEachEntityChunk(bool bEnable)
+{
+	if (bEnable)
 	{
-		EntityQuery.ForEachEntityChunk(InEntitySubsystem, Context, ForEachEntityChunkExecutionFunction);
-	};
+		ExecutionFunction = [this](FMassEntityManager& InEntityManager, FMassExecutionContext& Context) 
+		{
+			EntityQuery.ParallelForEachEntityChunk(Context, ForEachEntityChunkExecutionFunction, FMassEntityQuery::EParallelExecutionFlags::Force);
+		};
+	}
+	else
+	{
+		ExecutionFunction = [this](FMassEntityManager& InEntityManager, FMassExecutionContext& Context) 
+		{
+			EntityQuery.ForEachEntityChunk(Context, ForEachEntityChunkExecutionFunction);
+		};
+	}
+}
+
+void UMassTestProcessorBase::TestExecute(TSharedPtr<FMassEntityManager>& EntityManager)
+{
+	check(EntityManager);
+	UMassTestProcessorBase* This = this;
+	TArrayView<UMassProcessor* const> ProcessorView = MakeArrayView(reinterpret_cast<UMassProcessor**>(&This), 1);
+	FMassProcessingContext ProcessingContext(EntityManager, /*DeltaSeconds=*/0.f);
+	UE::Mass::Executor::RunProcessorsView(ProcessorView, ProcessingContext); 
 }
 
 void UMassTestProcessorBase::Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context)
@@ -65,17 +92,17 @@ void UMassTestProcessorBase::Execute(FMassEntityManager& EntityManager, FMassExe
 	ExecutionFunction(EntityManager, Context);
 }
 
-UMassTestProcessor_Floats::UMassTestProcessor_Floats()
+void UMassTestProcessor_Floats::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	EntityQuery.AddRequirement<FTestFragment_Float>(EMassFragmentAccess::ReadWrite);
 }
 
-UMassTestProcessor_Ints::UMassTestProcessor_Ints()
+void UMassTestProcessor_Ints::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	EntityQuery.AddRequirement<FTestFragment_Int>(EMassFragmentAccess::ReadWrite);
 }
 
-UMassTestProcessor_FloatsInts::UMassTestProcessor_FloatsInts()
+void UMassTestProcessor_FloatsInts::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	EntityQuery.AddRequirement<FTestFragment_Float>(EMassFragmentAccess::ReadWrite);
 	EntityQuery.AddRequirement<FTestFragment_Int>(EMassFragmentAccess::ReadWrite);
@@ -89,6 +116,11 @@ UMassTestProcessor_FloatsInts::UMassTestProcessor_FloatsInts()
 #endif // WITH_EDITORONLY_DATA
 	 bAutoRegisterWithProcessingPhases = false;
 	 ExecutionFlags = int32(EProcessorExecutionFlags::All);
+ }
+
+ UMassTestProcessorAutoExecuteQuery::UMassTestProcessorAutoExecuteQuery()
+ {
+	 bAutoRegisterWithProcessingPhases = false;
  }
 
 //----------------------------------------------------------------------//

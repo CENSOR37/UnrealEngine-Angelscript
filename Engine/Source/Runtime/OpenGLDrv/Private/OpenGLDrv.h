@@ -30,12 +30,6 @@
 
 #define FOpenGLCachedUniformBuffer_Invalid 0xFFFFFFFF
 
-class FOpenGLDynamicRHI;
-class FResourceBulkDataInterface;
-struct FOpenGLResourceBinder;
-struct Rect;
-enum EOpenGLCurrentContext : int8;
-
 template<class T> struct TOpenGLResourceTraits;
 
 #if (RHI_NEW_GPU_PROFILER == 0)
@@ -263,8 +257,6 @@ public:
 
 	friend class FOpenGLViewport;
 
-	static EOpenGLCurrentContext GetCurrentContext();
-
 	/** Initialization constructor. */
 	FOpenGLDynamicRHI();
 
@@ -276,11 +268,15 @@ public:
 	virtual int32 RHIGetGLMinorVersion() const final override;
 	virtual bool RHISupportsFramebufferSRGBEnable() const final override;
 	virtual FTextureRHIRef RHICreateTexture2DFromResource(EPixelFormat Format, uint32 SizeX, uint32 SizeY, uint32 NumMips, uint32 NumSamples, uint32 NumSamplesTileMem, const FClearValueBinding& ClearValueBinding, GLuint Resource, ETextureCreateFlags Flags) final override;
+#if PLATFORM_ANDROID
+	virtual FTextureRHIRef RHICreateTexture2DFromAndroidHardwareBuffer(FRHICommandListBase& RHICmdList, AHardwareBuffer* HardwareBuffer) override;
+#endif //PLATFORM_ANDROID
+
 	virtual FTextureRHIRef RHICreateTexture2DArrayFromResource(EPixelFormat Format, uint32 SizeX, uint32 SizeY, uint32 ArraySize, uint32 NumMips, uint32 NumSamples, uint32 NumSamplesTileMem, const FClearValueBinding& ClearValueBinding, GLuint Resource, ETextureCreateFlags Flags) final override;
 	virtual FTextureRHIRef RHICreateTextureCubeFromResource(EPixelFormat Format, uint32 Size, bool bArray, uint32 ArraySize, uint32 NumMips, uint32 NumSamples, uint32 NumSamplesTileMem, const FClearValueBinding& ClearValueBinding, GLuint Resource, ETextureCreateFlags Flags) final override;
 	virtual GLuint RHIGetResource(FRHITexture* InTexture) const final override;
 	virtual bool RHIIsValidTexture(GLuint InTexture) const final override;
-	virtual void RHISetExternalGPUTime(uint32 InExternalGPUTime) final override;
+	virtual void RHISetExternalGPUTime(uint64 InExternalGPUTime) final override;
 
 #if PLATFORM_ANDROID
 	virtual EGLDisplay RHIGetEGLDisplay() const final override;
@@ -340,10 +336,15 @@ public:
 
 	virtual FUniformBufferRHIRef RHICreateUniformBuffer(const void* Contents, const FRHIUniformBufferLayout* Layout, EUniformBufferUsage Usage, EUniformBufferValidation Validation) final override;
 	virtual void RHIUpdateUniformBuffer(FRHICommandListBase& RHICmdList, FRHIUniformBuffer* UniformBufferRHI, const void* Contents) final override;
-	virtual FBufferRHIRef RHICreateBuffer(FRHICommandListBase& RHICmdList, FRHIBufferDesc const& Desc, ERHIAccess ResourceState, FRHIResourceCreateInfo& CreateInfo) final override;
+
+	[[nodiscard]] virtual FRHIBufferInitializer RHICreateBufferInitializer(FRHICommandListBase& RHICmdList, const FRHIBufferCreateDesc& CreateDesc) final override;
+
 	virtual void RHIReplaceResources(FRHICommandListBase& RHICmdList, TArray<FRHIResourceReplaceInfo>&& ReplaceInfos) final override;
 	virtual void* LockBuffer_BottomOfPipe(FRHICommandListBase& RHICmdList, FRHIBuffer* Buffer, uint32 Offset, uint32 Size, EResourceLockMode LockMode) final override;
 	virtual void UnlockBuffer_BottomOfPipe(FRHICommandListBase& RHICmdList, FRHIBuffer* Buffer) final override;
+#if ENABLE_LOW_LEVEL_MEM_TRACKER || UE_MEMORY_TRACE_ENABLED
+	virtual void RHIUpdateAllocationTags(FRHICommandListBase& RHICmdList, FRHIBuffer* Buffer) final override;
+#endif
 	virtual FRHICalcTextureSizeResult RHICalcTexturePlatformSize(FRHITextureDesc const& Desc, uint32 FirstMipIndex) final override;
 	virtual void RHIGetTextureMemoryStats(FTextureMemoryStats& OutStats) final override;
 	virtual bool RHIGetTextureMemoryVisualizeData(FColor* TextureData,int32 SizeX,int32 SizeY,int32 Pitch,int32 PixelSize) final override;
@@ -352,16 +353,12 @@ public:
 	virtual void RHIGenerateMips(FRHITexture* Texture) final override;
 	virtual uint32 RHIComputeMemorySize(FRHITexture* TextureRHI) final override;
 	virtual FTextureRHIRef RHIAsyncReallocateTexture2D(FRHITexture* Texture2D, int32 NewMipCount, int32 NewSizeX, int32 NewSizeY, FThreadSafeCounter* RequestStatus) final override;
-	virtual ETextureReallocationStatus RHIFinalizeAsyncReallocateTexture2D(FRHITexture* Texture2D, bool bBlockUntilCompleted) final override;
-	virtual ETextureReallocationStatus RHICancelAsyncReallocateTexture2D(FRHITexture* Texture2D, bool bBlockUntilCompleted) final override;
-	virtual void* RHILockTexture2D(FRHITexture* Texture, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail, uint64* OutLockedByteCount = nullptr) final override;
-	virtual void RHIUnlockTexture2D(FRHITexture* Texture, uint32 MipIndex, bool bLockWithinMiptail) final override;
-	virtual void* RHILockTexture2DArray(FRHITexture* Texture, uint32 TextureIndex, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail) final override;
-	virtual void RHIUnlockTexture2DArray(FRHITexture* Texture, uint32 TextureIndex, uint32 MipIndex, bool bLockWithinMiptail) final override;
+
+	virtual FRHILockTextureResult RHILockTexture(FRHICommandListImmediate& RHICmdList, const FRHILockTextureArgs& Arguments) final override;
+	virtual void RHIUnlockTexture(FRHICommandListImmediate& RHICmdList, const FRHILockTextureArgs& Arguments) final override;
+
 	virtual void RHIUpdateTexture2D(FRHICommandListBase& RHICmdList, FRHITexture* Texture, uint32 MipIndex, const struct FUpdateTextureRegion2D& UpdateRegion, uint32 SourcePitch, const uint8* SourceData) final override;
 	virtual void RHIUpdateTexture3D(FRHICommandListBase& RHICmdList, FRHITexture* Texture, uint32 MipIndex, const struct FUpdateTextureRegion3D& UpdateRegion, uint32 SourceRowPitch, uint32 SourceDepthPitch, const uint8* SourceData) final override;
-	virtual void* RHILockTextureCubeFace(FRHITexture* Texture, uint32 FaceIndex, uint32 ArrayIndex, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail) final override;
-	virtual void RHIUnlockTextureCubeFace(FRHITexture* Texture, uint32 FaceIndex, uint32 ArrayIndex, uint32 MipIndex, bool bLockWithinMiptail) final override;
 	virtual void RHIBindDebugLabelName(FRHICommandListBase& RHICmdList, FRHITexture* Texture, const TCHAR* Name) final override;
 	virtual void RHIReadSurfaceData(FRHITexture* Texture,FIntRect Rect,TArray<FColor>& OutData,FReadSurfaceDataFlags InFlags) final override;
 	virtual void RHIReadSurfaceData(FRHITexture* Texture, FIntRect Rect, TArray<FLinearColor>& OutData, FReadSurfaceDataFlags InFlags) final override;
@@ -378,7 +375,6 @@ public:
 	virtual void RHIAcquireThreadOwnership() final override;
 	virtual void RHIReleaseThreadOwnership() final override;
 	virtual void RHIFlushResources() final override;
-	virtual uint32 RHIGetGPUFrameCycles(uint32 GPUIndex = 0) final override;
 	virtual FViewportRHIRef RHICreateViewport(void* WindowHandle, uint32 SizeX, uint32 SizeY, bool bIsFullscreen, EPixelFormat PreferredPixelFormat) final override;
 	virtual void RHIResizeViewport(FRHIViewport* Viewport, uint32 SizeX, uint32 SizeY, bool bIsFullscreen) final override;
 	virtual EPixelFormat RHIPreferredPixelFormatHint(EPixelFormat PreferredPixelFormat) final override;
@@ -458,6 +454,7 @@ public:
 
 	// Inline copy
 	virtual void RHICopyToStagingBuffer(FRHIBuffer* SourceBufferRHI, FRHIStagingBuffer* DestinationStagingBufferRHI, uint32 InOffset, uint32 InNumBytes) final override;
+	virtual void RHIWriteGPUFence_TopOfPipe(FRHICommandListBase& RHICmdList, FRHIGPUFence* FenceRHI) final override;
 	virtual void RHIWriteGPUFence(FRHIGPUFence* FenceRHI) final override;
 	virtual void* RHILockStagingBuffer(FRHIStagingBuffer* StagingBuffer, FRHIGPUFence* Fence, uint32 Offset, uint32 SizeRHI) final override;
 	virtual void RHIUnlockStagingBuffer(FRHIStagingBuffer* StagingBuffer) final override;
@@ -483,14 +480,13 @@ public:
 	void Cleanup();
 
 	void PurgeFramebufferFromCaches(GLuint Framebuffer);
-	void OnBufferDeletion(GLuint VertexBufferResource);
-	void OnPixelBufferDeletion(GLuint PixelBufferResource);
-	void OnUniformBufferDeletion(GLuint UniformBufferResource,uint32 AllocatedSize,bool bStreamDraw);
+	void OnBufferDeletion(GLenum Type, GLuint BufferResource);
 	void OnProgramDeletion(GLint ProgramResource);
 	void InvalidateTextureResourceInCache(GLuint Resource);
 	void InvalidateUAVResourceInCache(GLuint Resource);
+
 	/** Set a resource on texture target of a specific real OpenGL stage. Goes through cache to eliminate redundant calls. */
-	FORCEINLINE void CachedSetupTextureStage(FOpenGLContextState& ContextState, GLint TextureIndex, GLenum Target, GLuint Resource, GLint BaseMip, GLint NumMips)
+	FORCEINLINE void CachedSetupTextureStage(GLint TextureIndex, GLenum Target, GLuint Resource, GLint BaseMip, GLint NumMips)
 	{
 		FTextureStage& TextureState = ContextState.Textures[TextureIndex];
 		const bool bSameTarget = (TextureState.Target == Target);
@@ -501,69 +497,67 @@ public:
 			// Nothing changed, no need to update
 			return;
 		}
-		CachedSetupTextureStageInner(ContextState, TextureIndex, Target, Resource, BaseMip, NumMips);
+
+		CachedSetupTextureStageInner(TextureIndex, Target, Resource, BaseMip, NumMips);
 	}
 
-	void CachedSetupTextureStageInner(FOpenGLContextState& ContextState, GLint TextureIndex, GLenum Target, GLuint Resource, GLint BaseMip, GLint NumMips);
-	void CachedSetupUAVStage(FOpenGLContextState& ContextState, GLint UAVIndex, GLenum Format, GLuint Resource, bool bLayered, GLint Layer, GLenum Access);
+	void CachedSetupTextureStageInner(GLint TextureIndex, GLenum Target, GLuint Resource, GLint BaseMip, GLint NumMips);
+	void CachedSetupUAVStage(GLint UAVIndex, GLenum Format, GLuint Resource, bool bLayered, GLint Layer, GLenum Access, GLint Level);
 	void UpdateSRV(FOpenGLShaderResourceView* SRV);
-	FOpenGLContextState& GetContextStateForCurrentContext();
 
-	FORCEINLINE void CachedBindArrayBuffer( FOpenGLContextState& ContextState, GLuint Buffer )
+	void CachedBindUniformBuffer(GLuint Buffer)
 	{
-		VERIFY_GL_SCOPE();
-		if( ContextState.ArrayBufferBound != Buffer )
-		{
-			glBindBuffer( GL_ARRAY_BUFFER, Buffer );
-			ContextState.ArrayBufferBound = Buffer;
-		}
-	}
+		check(FOpenGL::SupportsUniformBuffers());
 
-	void CachedBindElementArrayBuffer( FOpenGLContextState& ContextState, GLuint Buffer )
-	{
 		VERIFY_GL_SCOPE();
-		if( ContextState.ElementArrayBufferBound != Buffer )
+		if (ContextState.UniformBufferBound != Buffer)
 		{
-			glBindBuffer( GL_ELEMENT_ARRAY_BUFFER, Buffer );
-			ContextState.ElementArrayBufferBound = Buffer;
-		}
-	}
-	
-	FORCEINLINE void CachedBindStorageBuffer( FOpenGLContextState& ContextState, GLuint Buffer )
-	{
-		VERIFY_GL_SCOPE();
-		if( ContextState.StorageBufferBound != Buffer )
-		{
-			glBindBuffer( GL_SHADER_STORAGE_BUFFER, Buffer );
-			ContextState.StorageBufferBound = Buffer;
-		}
-	}
-
-	void CachedBindPixelUnpackBuffer( FOpenGLContextState& ContextState, GLuint Buffer )
-	{
-		VERIFY_GL_SCOPE();
-
-		if( ContextState.PixelUnpackBufferBound != Buffer )
-		{
-			glBindBuffer( GL_PIXEL_UNPACK_BUFFER, Buffer );
-			ContextState.PixelUnpackBufferBound = Buffer;
-		}
-	}
-
-	void CachedBindUniformBuffer( FOpenGLContextState& ContextState, GLuint Buffer )
-	{
-		VERIFY_GL_SCOPE();
-		check(IsInRenderingThread()||IsInRHIThread());
-		if( ContextState.UniformBufferBound != Buffer )
-		{
-			glBindBuffer( GL_UNIFORM_BUFFER, Buffer );
+			glBindBuffer(GL_UNIFORM_BUFFER, Buffer);
 			ContextState.UniformBufferBound = Buffer;
 		}
 	}
 
-	bool IsUniformBufferBound( FOpenGLContextState& ContextState, GLuint Buffer ) const
+	void CachedBindBuffer(GLenum Type, GLuint Buffer)
 	{
-		return ( ContextState.UniformBufferBound == Buffer );
+		VERIFY_GL_SCOPE();
+		switch (Type)
+		{
+		case GL_ARRAY_BUFFER:
+			if (ContextState.ArrayBufferBound != Buffer)
+			{
+				glBindBuffer(GL_ARRAY_BUFFER, Buffer);
+				ContextState.ArrayBufferBound = Buffer;
+			}
+			break;
+
+		case GL_ELEMENT_ARRAY_BUFFER:
+			if (ContextState.ElementArrayBufferBound != Buffer)
+			{
+				glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, Buffer);
+				ContextState.ElementArrayBufferBound = Buffer;
+			}
+			break;
+
+		case GL_SHADER_STORAGE_BUFFER:
+			if (ContextState.StorageBufferBound != Buffer)
+			{
+				glBindBuffer(GL_SHADER_STORAGE_BUFFER, Buffer);
+				ContextState.StorageBufferBound = Buffer;
+			}
+			break;
+
+		case GL_PIXEL_UNPACK_BUFFER:
+			if (ContextState.PixelUnpackBufferBound != Buffer)
+			{
+				glBindBuffer(GL_PIXEL_UNPACK_BUFFER, Buffer);
+				ContextState.PixelUnpackBufferBound = Buffer;
+			}
+			break;
+
+		default:
+			checkNoEntry();
+			break;
+		}
 	}
 
 	FOpenGLSamplerState* GetPointSamplerState() const { return (FOpenGLSamplerState*)PointSamplerState.GetReference(); }
@@ -605,12 +599,9 @@ public:
 			}
 		};
 		TArray<FLockParams, TInlineAllocator<16> > OutstandingLocks;
-		uint32 TotalMemoryOutstanding;
 
 		FTextureLockTracker()
-		{
-			TotalMemoryOutstanding = 0;
-		}
+		{}
 
 		FORCEINLINE_DEBUGGABLE void Lock(void* RHIBuffer, void* Buffer, uint32 ArrayIndex, uint32 MipIndex, uint32 Stride, uint32 SizeRHI, EResourceLockMode LockMode)
 		{
@@ -621,7 +612,6 @@ public:
 			}
 //#endif
 			OutstandingLocks.Add(FLockParams(RHIBuffer, Buffer, ArrayIndex, MipIndex, Stride, SizeRHI, LockMode));
-			TotalMemoryOutstanding += SizeRHI;
 		}
 
 		FORCEINLINE_DEBUGGABLE FLockParams Unlock(void* RHIBuffer, uint32 ArrayIndex, uint32 MipIndex)
@@ -633,7 +623,6 @@ public:
 				{
 					FLockParams Result = OutstandingLocks[Index];
 					OutstandingLocks.RemoveAtSwap(Index, EAllowShrinking::No);
-					TotalMemoryOutstanding -= Result.BufferSize;
 					return Result;
 				}
 			}
@@ -642,24 +631,7 @@ public:
 		}
 	};
 
-	virtual void* LockTexture2D_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail, bool bNeedsDefaultRHIFlush, uint64* OutLockedByteCount = nullptr) final override;
-	virtual void UnlockTexture2D_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 MipIndex, bool bLockWithinMiptail, bool bNeedsDefaultRHIFlush) final override;
-	virtual void* RHILockTextureCubeFace_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 FaceIndex, uint32 ArrayIndex, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail) final override;
-	virtual void RHIUnlockTextureCubeFace_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 FaceIndex, uint32 ArrayIndex, uint32 MipIndex, bool bLockWithinMiptail) final override;
-	virtual void* LockTexture2DArray_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 ArrayIndex, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail) final override;
-	virtual void UnlockTexture2DArray_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 ArrayIndex, uint32 MipIndex, bool bLockWithinMiptail) final override;
-
 	virtual FTextureRHIRef AsyncReallocateTexture2D_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture2D, int32 NewMipCount, int32 NewSizeX, int32 NewSizeY, FThreadSafeCounter* RequestStatus) final override;
-
-	virtual ETextureReallocationStatus FinalizeAsyncReallocateTexture2D_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture2D, bool bBlockUntilCompleted) final override
-	{
-		return this->RHIFinalizeAsyncReallocateTexture2D(Texture2D, bBlockUntilCompleted);
-	}
-
-	virtual ETextureReallocationStatus CancelAsyncReallocateTexture2D_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture2D, bool bBlockUntilCompleted) final override
-	{
-		return this->RHICancelAsyncReallocateTexture2D(Texture2D, bBlockUntilCompleted);
-	}
 
 	virtual FSamplerStateRHIRef RHICreateSamplerState(const FSamplerStateInitializerRHI& Initializer) final override;
 
@@ -689,8 +661,10 @@ public:
 	virtual void RHIPostExternalCommandsReset() final override;
 
 	GLuint GetOpenGLFramebuffer(uint32 NumSimultaneousRenderTargets, FOpenGLTexture** RenderTargets, const uint32* ArrayIndices, const uint32* MipmapLevels, FOpenGLTexture* DepthStencilTarget);
-	GLuint GetOpenGLFramebuffer(uint32 NumSimultaneousRenderTargets, FOpenGLTexture** RenderTargets, const uint32* ArrayIndices, const uint32* MipmapLevels, FOpenGLTexture* DepthStencilTarget, int32 NumRenderingSamples);
+	GLuint GetOpenGLFramebuffer(uint32 NumSimultaneousRenderTargets, FOpenGLTexture** RenderTargets, const uint32* ArrayIndices, const uint32* MipmapLevels, FOpenGLTexture* DepthStencilTarget, FExclusiveDepthStencil DepthStencilAccess, int32 NumRenderingSamples);
 	
+	void ResolveTexture(FOpenGLTexture* Texture, uint32 MipIndex, uint32 ArrayIndex);
+
 private:
 	FBoundShaderStateRHIRef RHICreateBoundShaderState_Internal(FRHIVertexDeclaration* VertexDeclaration, FRHIVertexShader* VertexShader, FRHIPixelShader* PixelShader, FRHIGeometryShader* GeometryShader, bool FromPSOFileCache);
 
@@ -708,17 +682,12 @@ private:
 	TRefCountPtr<FOpenGLViewport>		DrawingViewport;
 	bool								bRevertToSharedContextAfterDrawingViewport = false;
 
-	bool								bIsRenderingContextAcquired = false;
-
 	EPrimitiveType						PrimitiveType = PT_Num;
 
 	/** A history of the most recently used bound shader states, used to keep transient bound shader states from being recreated for each use. */
 	TGlobalResource< TBoundShaderStateHistory<10000> > BoundShaderStateHistory;
 
-	/** Per-context state caching */
-	FOpenGLContextState	SharedContextState;
-	FOpenGLContextState	RenderingContextState;
-	FOpenGLContextState* CachedContextState = nullptr;
+	FOpenGLContextState	ContextState;
 
 	template <typename TRHIShader>
 	void ApplyStaticUniformBuffers(TRHIShader* Shader);
@@ -733,14 +702,18 @@ private:
 
 #if RHI_NEW_GPU_PROFILER
 
-	void RegisterGPUWork(uint32 NumPrimitives = 0, uint32 NumVertices = 0)
-	{
-		checkNoEntry(); // @todo - new gpu profiler
-	}
+	friend class FOpenGLRenderQuery;
 
-	void RegisterGPUDispatch(FIntVector GroupCount)
+	FOpenGLProfiler Profiler;
+	
+	void FlushProfilerStats()
 	{
-		checkNoEntry(); // @todo - new gpu profiler
+		// Flush accumulated draw stats
+		if (Profiler.bEnabled && StatEvent)
+		{
+			Profiler.EmplaceEvent<UE::RHI::GPUProfiler::FEvent::FStats>() = StatEvent;
+			StatEvent = {};
+		}
 	}
 
 #else
@@ -764,16 +737,19 @@ private:
 
 	void InitializeStateResources();
 
-	void SetupVertexArrays(FOpenGLContextState& ContextCache, uint32 BaseVertexIndex, FOpenGLStream* Streams, uint32 NumStreams, uint32 MaxVertices);
+	void SetupVertexArrays(uint32 BaseVertexIndex, FOpenGLStream* Streams, uint32 NumStreams, uint32 MaxVertices);
+
+	void SetupDraw(FOpenGLBuffer* IndexBuffer, uint32 BaseVertexIndex, uint32 MaxVertices);
+	void SetupDispatch();
 
 	/** needs to be called before each draw call */
-	void BindPendingFramebuffer( FOpenGLContextState& ContextState );
-	void BindPendingShaderState( FOpenGLContextState& ContextState );
-	void BindPendingComputeShaderState( FOpenGLContextState& ContextState, FOpenGLComputeShader* ComputeShader );
-	void UpdateRasterizerStateInOpenGLContext( FOpenGLContextState& ContextState );
-	void UpdateDepthStencilStateInOpenGLContext( FOpenGLContextState& ContextState );
-	void UpdateScissorRectInOpenGLContext( FOpenGLContextState& ContextState );
-	void UpdateViewportInOpenGLContext( FOpenGLContextState& ContextState );
+	void BindPendingFramebuffer();
+	void BindPendingShaderState();
+	void BindPendingComputeShaderState(FOpenGLComputeShader* ComputeShader);
+	void UpdateRasterizerStateInOpenGLContext();
+	void UpdateDepthStencilStateInOpenGLContext();
+	void UpdateScissorRectInOpenGLContext();
+	void UpdateViewportInOpenGLContext();
 	
 	template <class ShaderType> void SetResourcesFromTables(ShaderType* Shader);
 	FORCEINLINE void CommitGraphicsResourceTables()
@@ -787,37 +763,60 @@ private:
 	void CommitComputeResourceTables(FOpenGLComputeShader* ComputeShader);
 	void CommitNonComputeShaderConstants();
 	void CommitComputeShaderConstants(FOpenGLComputeShader* ComputeShader);
-	void SetPendingBlendStateForActiveRenderTargets( FOpenGLContextState& ContextState );
+	void SetPendingBlendStateForActiveRenderTargets();
 	
-	void SetupTexturesForDraw( FOpenGLContextState& ContextState);
 	template <typename StateType>
-	void SetupTexturesForDraw( FOpenGLContextState& ContextState, const StateType& ShaderState, int32 MaxTexturesNeeded);
+	void SetupTexturesForDraw(const StateType& ShaderState, int32 MaxTexturesNeeded);
+	void SetupTexturesForDraw();
 
-	void SetupUAVsForDraw(FOpenGLContextState& ContextState);
-	void SetupUAVsForCompute(FOpenGLContextState& ContextState, const FOpenGLComputeShader* ComputeShader);
-	void SetupUAVsForProgram(FOpenGLContextState& ContextState, const TBitArray<>& NeededBits, int32 MaxUAVUnitUsed);
+	void SetupUAVsForDraw();
+	void SetupUAVsForCompute(const FOpenGLComputeShader* ComputeShader);
+	void SetupUAVsForProgram(const TBitArray<>& NeededBits, int32 MaxUAVUnitUsed);
 
 	void RHIClearMRT(const bool* bClearColorArray, int32 NumClearColors, const FLinearColor* ColorArray, bool bClearDepth, float Depth, bool bClearStencil, uint32 Stencil);
 
 public:
 	/** Remember what RHI user wants set on a specific OpenGL texture stage, translating from Stage and TextureIndex for stage pair. */
 	void InternalSetShaderTexture(FOpenGLTexture* Texture, FOpenGLShaderResourceView* SRV, GLint TextureIndex, GLenum Target, GLuint Resource, int NumMips, int LimitMip);
-	void InternalSetShaderImageUAV(GLint UAVIndex, GLenum Format, GLuint Resource, bool bLayered, GLint Layer, GLenum Access);
+	void InternalSetShaderImageUAV(GLint UAVIndex, GLenum Format, GLuint Resource, bool bLayered, GLint Layer, GLenum Access, GLint Level);
 	void InternalSetShaderBufferUAV(GLint UAVIndex, GLuint Resource);
 	void InternalSetSamplerStates(GLint TextureIndex, FOpenGLSamplerState* SamplerState);
 	void InitializeGLTextureInternal(FOpenGLTexture* Texture, void const* BulkDataPtr, uint64 BulkDataSize);
+
+	void ClearCachedAttributeState(int32 PositionAttrib, int32 TexCoordsAttrib);
+
 private:
 
-	void ApplyTextureStage(FOpenGLContextState& ContextState, GLint TextureIndex, const FTextureStage& TextureStage, FOpenGLSamplerState* SamplerState);
+	void ApplyTextureStage(GLint TextureIndex, const FTextureStage& TextureStage, FOpenGLSamplerState* SamplerState);
 
-	void ReadSurfaceDataRaw(FOpenGLContextState& ContextState, FRHITexture* TextureRHI,FIntRect Rect,TArray<uint8>& OutData, FReadSurfaceDataFlags InFlags);
+	void ReadSurfaceDataRaw(FRHITexture* TextureRHI, FIntRect Rect, TArray<uint8>& OutData, FReadSurfaceDataFlags InFlags);
 
-	void BindUniformBufferBase(FOpenGLContextState& ContextState, int32 NumUniformBuffers, FRHIUniformBuffer** BoundUniformBuffers, uint32* DynamicOffsets, uint32 FirstUniformBuffer, bool ForceUpdate);
+	void BindUniformBufferBase(int32 NumUniformBuffers, FRHIUniformBuffer** BoundUniformBuffers, uint32* DynamicOffsets, uint32 FirstUniformBuffer, bool ForceUpdate);
 
-	void ClearCurrentFramebufferWithCurrentScissor(FOpenGLContextState& ContextState, int8 ClearType, int32 NumClearColors, const bool* bClearColorArray, const FLinearColor* ClearColorArray, float Depth, uint32 Stencil);
+	void ClearCurrentFramebufferWithCurrentScissor(int8 ClearType, int32 NumClearColors, const bool* bClearColorArray, const FLinearColor* ClearColorArray, float Depth, uint32 Stencil);
 
 	FTextureLockTracker GLLockTracker;
 
+	class FOpenGLFenceKick
+	{
+	public:
+		FOpenGLFenceKick(FOpenGLDynamicRHI* RHI)
+			: RHI(*RHI)
+		{}
+		~FOpenGLFenceKick();
+
+		void OnDrawCall();
+		void Reset();
+
+	private:
+		void InsertKick();
+
+		TArray<UGLsync> Syncs;
+		int32 DrawCounter = 0;
+		GLuint LastSeenFramebuffer = 0;
+
+		FOpenGLDynamicRHI& RHI;
+	} KickHint { this };
 };
 
 PRAGMA_ENABLE_DEPRECATION_WARNINGS

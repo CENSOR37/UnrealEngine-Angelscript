@@ -21,19 +21,19 @@
 #endif
 #endif
 
-enum ETraceCounterType
+enum ETraceCounterType : uint8
 {
 	TraceCounterType_Int = 0,
 	TraceCounterType_Float = 1,
 };
 
-enum ETraceCounterDisplayHint
+enum ETraceCounterDisplayHint : uint8
 {
 	TraceCounterDisplayHint_None = 0,
 	TraceCounterDisplayHint_Memory = 1,
 };
 
-enum ETraceCounterNameType
+enum ETraceCounterNameType : uint8
 {
 	TraceCounterNameType_Static = 0, // TCounter is allowed to keep a pointer to InCounterName string
 	TraceCounterNameType_Dynamic = 0x10, // TCounter needs to copy the InCounterName string
@@ -64,30 +64,30 @@ struct FCountersTrace
 			: Value(0)
 			, CounterName(InCounterName) // assumes that InCounterName is a static string
 			, CounterId(0)
-			, CounterDisplayHint(InCounterDisplayHint)
+			, CounterFlags(uint8(InCounterDisplayHint))
 		{
-			CounterId = OutputInitCounter(InCounterName, CounterType, CounterDisplayHint);
+			CounterId = OutputInitCounter(InCounterName, CounterType, InCounterDisplayHint);
 		}
 
 		TCounter(ETraceCounterNameType InCounterNameType, const TCHAR* InCounterName, ETraceCounterDisplayHint InCounterDisplayHint)
 			: Value(0)
 			, CounterName(InCounterName)
 			, CounterId(0)
-			, CounterDisplayHint(InCounterDisplayHint)
+			, CounterFlags(uint8(InCounterDisplayHint))
 		{
-			CounterId = OutputInitCounter(InCounterName, CounterType, CounterDisplayHint);
+			CounterId = OutputInitCounter(InCounterName, CounterType, InCounterDisplayHint);
 
 			if (CounterId == 0 && InCounterNameType == TraceCounterNameType_Dynamic)
 			{
 				// Store counter name for late init. Needs a copy as InCounterName pointer might not be valid later.
 				CounterName = AllocAndCopyCounterName(InCounterName);
-				CounterDisplayHint = ETraceCounterDisplayHint(uint8(CounterDisplayHint) | uint8(TraceCounterNameType_AllocNameCopy));
+				CounterFlags |= uint8(TraceCounterNameType_AllocNameCopy);
 			}
 		}
 
 		~TCounter()
 		{
-			if (uint8(CounterDisplayHint) & uint8(TraceCounterNameType_AllocNameCopy))
+			if (CounterFlags & uint8(TraceCounterNameType_AllocNameCopy))
 			{
 				FreeCounterName(CounterName);
 			}
@@ -98,7 +98,7 @@ struct FCountersTrace
 			uint32 OldId = CounterId.load();
 			if (!OldId)
 			{
-				uint32 NewId = OutputInitCounter(CounterName, CounterType, ETraceCounterDisplayHint(uint8(CounterDisplayHint) & 0xF));
+				uint32 NewId = OutputInitCounter(CounterName, CounterType, ETraceCounterDisplayHint(CounterFlags & 0xF));
 				CounterId.compare_exchange_weak(OldId, NewId);
 			}
 		}
@@ -121,6 +121,29 @@ struct FCountersTrace
 			}
 		}
 
+		void SetIfDifferent(ValueType InValue)
+		{
+			if (Value != InValue)
+			{
+				Value = InValue;
+				if (UE_TRACE_CHANNELEXPR_IS_ENABLED(CountersChannel))
+				{
+					LateInit();
+					OutputSetValue(uint16(CounterId), Value);
+				}
+			}
+		}
+
+		void SetAlways(ValueType InValue)
+		{
+			Value = InValue;
+			if (UE_TRACE_CHANNELEXPR_IS_ENABLED(CountersChannel))
+			{
+				LateInit();
+				OutputSetValue(uint16(CounterId), Value);
+			}
+		}
+
 		void Add(ValueType InValue)
 		{
 			if (bUnchecked || InValue != 0)
@@ -134,6 +157,29 @@ struct FCountersTrace
 			}
 		}
 
+		void AddIfNotZero(ValueType InValue)
+		{
+			if (InValue != 0)
+			{
+				Value += InValue;
+				if (UE_TRACE_CHANNELEXPR_IS_ENABLED(CountersChannel))
+				{
+					LateInit();
+					OutputSetValue(uint16(CounterId), Value);
+				}
+			}
+		}
+
+		void AddAlways(ValueType InValue)
+		{
+			Value += InValue;
+			if (UE_TRACE_CHANNELEXPR_IS_ENABLED(CountersChannel))
+			{
+				LateInit();
+				OutputSetValue(uint16(CounterId), Value);
+			}
+		}
+
 		void Subtract(ValueType InValue)
 		{
 			if (bUnchecked || InValue != 0)
@@ -144,6 +190,29 @@ struct FCountersTrace
 					LateInit();
 					OutputSetValue(uint16(CounterId), Value);
 				}
+			}
+		}
+
+		void SubtractIfNotZero(ValueType InValue)
+		{
+			if (InValue != 0)
+			{
+				Value -= InValue;
+				if (UE_TRACE_CHANNELEXPR_IS_ENABLED(CountersChannel))
+				{
+					LateInit();
+					OutputSetValue(uint16(CounterId), Value);
+				}
+			}
+		}
+
+		void SubtractAlways(ValueType InValue)
+		{
+			Value -= InValue;
+			if (UE_TRACE_CHANNELEXPR_IS_ENABLED(CountersChannel))
+			{
+				LateInit();
+				OutputSetValue(uint16(CounterId), Value);
 			}
 		}
 
@@ -171,7 +240,7 @@ struct FCountersTrace
 		StoredType Value;
 		const TCHAR* CounterName;
 		std::atomic<uint32> CounterId;
-		ETraceCounterDisplayHint CounterDisplayHint;
+		uint8 CounterFlags; // stores a combination of ETraceCounterDisplayHint and ETraceCounterNameType flags
 	};
 
 	using FCounterInt = TCounter<int64, TraceCounterType_Int>;
@@ -313,8 +382,13 @@ struct FCountersTrace
 //////////////////////////////////////////////////
 // Counter Operations
 
+// A value that does not change will be traced (or not) depending on how the counter is created.
+
 #define TRACE_COUNTER_SET(CounterName, Value) \
 	PREPROCESSOR_JOIN(__GTraceCounter, CounterName).Set(Value);
+
+#define TRACE_COUNTER_GET(CounterName) \
+	PREPROCESSOR_JOIN(__GTraceCounter, CounterName).Get();
 
 #define TRACE_COUNTER_ADD(CounterName, Value) \
 	PREPROCESSOR_JOIN(__GTraceCounter, CounterName).Add(Value);
@@ -327,6 +401,30 @@ struct FCountersTrace
 
 #define TRACE_COUNTER_DECREMENT(CounterName) \
 	PREPROCESSOR_JOIN(__GTraceCounter, CounterName).Decrement();
+
+// _IF_DIFFERENT / _IF_NOT_ZERO
+// It will not trace a value that doesn't change (no matter how the counter was created).
+
+#define TRACE_COUNTER_SET_IF_DIFFERENT(CounterName, Value) \
+	PREPROCESSOR_JOIN(__GTraceCounter, CounterName).SetIfDifferent(Value);
+
+#define TRACE_COUNTER_ADD_IF_NOT_ZERO(CounterName, Value) \
+	PREPROCESSOR_JOIN(__GTraceCounter, CounterName).AddIfNotZero(Value);
+
+#define TRACE_COUNTER_SUBTRACT_IF_NOT_ZERO(CounterName, Value) \
+	PREPROCESSOR_JOIN(__GTraceCounter, CounterName).SubtractIfNotZero(Value);
+
+// _ALWAYS
+// It will trace even if value doesn't change (no matter how the counter was created).
+
+#define TRACE_COUNTER_SET_ALWAYS(CounterName, Value) \
+	PREPROCESSOR_JOIN(__GTraceCounter, CounterName).SetAlways(Value);
+
+#define TRACE_COUNTER_ADD_ALWAYS(CounterName, Value) \
+	PREPROCESSOR_JOIN(__GTraceCounter, CounterName).AddAlways(Value);
+
+#define TRACE_COUNTER_SUBTRACT_ALWAYS(CounterName, Value) \
+	PREPROCESSOR_JOIN(__GTraceCounter, CounterName).SubtractAlways(Value);
 
 #else // COUNTERSTRACE_ENABLED
 
@@ -373,9 +471,18 @@ struct FCountersTrace
 #define TRACE_DECLARE_UNCHECKED_ATOMIC_MEMORY_COUNTER_EXTERN(CounterName)
 
 #define TRACE_COUNTER_SET(CounterName, Value)
+#define TRACE_COUNTER_GET(CounterName) {}
 #define TRACE_COUNTER_ADD(CounterName, Value)
 #define TRACE_COUNTER_SUBTRACT(CounterName, Value)
 #define TRACE_COUNTER_INCREMENT(CounterName)
 #define TRACE_COUNTER_DECREMENT(CounterName)
+
+#define TRACE_COUNTER_SET_IF_DIFFERENT(CounterName, Value)
+#define TRACE_COUNTER_ADD_IF_NOT_ZERO(CounterName, Value)
+#define TRACE_COUNTER_SUBTRACT_IF_NOT_ZERO(CounterName, Value)
+
+#define TRACE_COUNTER_SET_ALWAYS(CounterName, Value)
+#define TRACE_COUNTER_ADD_ALWAYS(CounterName, Value)
+#define TRACE_COUNTER_SUBTRACT_ALWAYS(CounterName, Value)
 
 #endif // COUNTERSTRACE_ENABLED

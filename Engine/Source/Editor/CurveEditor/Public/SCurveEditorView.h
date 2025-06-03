@@ -30,7 +30,7 @@ class SRetainerWidget;
 class SCurveEditorView;
 
 enum class ECurveEditorAxisOrientation : uint8;
-
+namespace UE::CurveEditor { class FCurveDrawParamsCache; }
 
 /**
  * Identifier for a specific axis on a view. These identifiers are transient and should not be stored externally.
@@ -139,6 +139,9 @@ public:
 	 * The resulting struct defines the transformation from this view's widget pixel space to the curve input/output space
 	 */
 	FCurveEditorScreenSpace GetCurveSpace(FCurveModelID CurveID) const;
+
+	/** @return The transform used to translate view space (absolute key coordinates) to the curve space (e.g. 0-1 range in normalized view). */
+	FTransform2d GetViewToCurveTransform(FCurveModelID CurveID) const;
 
 	/**
 	 * Retrieve the horizontal screen-space information for the specified axis
@@ -254,6 +257,9 @@ public:
 	/** Frame the view horizontall by the input and output bounds, peformaing any custom clipping as needed */
 	virtual void FrameHorizontal(double InInputMin, double InInputMax, FCurveEditorViewAxisID AxisID = FCurveEditorViewAxisID());
 
+	/** Returns the cure editor associated with this view, or nullptr if the view is not specific to a curve editor */
+	TSharedPtr<FCurveEditor> GetCurveEditor() const;
+
 public:
 
 	/**
@@ -275,6 +281,20 @@ public:
 	 */
 	virtual bool GetCurveWithinWidgetRange(const FSlateRect& WidgetRectangle, TArray<FCurvePointHandle>* OutPoints) const
 	{ return false; }
+
+	/**
+	 * Tries to retrieve all curve points that overlap the rectangle.
+	 * If no points are found, selects the overlapping curves instead.
+	 *
+	 * @param WidgetRectangle  The rectangle to hit test against. May not hit points that would exist outside of the view's visible bounds.
+	 * @param OutPoints        (required) pointer to an array to populate with overlapping points
+	 * 
+	 * @return Whether anything was selected.
+	 */
+	bool GetPointsThenCurveWithinWidgetRange(const FSlateRect& WidgetRectangle, TArray<FCurvePointHandle>* OutPoints) const
+	{
+		return GetPointsWithinWidgetRange(WidgetRectangle, OutPoints) || GetCurveWithinWidgetRange(WidgetRectangle, OutPoints);
+	}
 
 	/**
 	 * Retrieve the id of the hovered curve
@@ -313,16 +333,20 @@ public:
 	virtual void GetGridLinesX(TSharedRef<const FCurveEditor> CurveEditor, TArray<float>& MajorGridLines, TArray<float>& MinorGridLines, TArray<FText>* MajorGridLabels = nullptr) const {}
 	virtual void GetGridLinesY(TSharedRef<const FCurveEditor> CurveEditor, TArray<float>& MajorGridLines, TArray<float>& MinorGridLines, TArray<FText>* MajorGridLabels = nullptr) const {}
 
-protected:
-
-	/** Gets info about the curves being drawn. Converts actual curves into an abstract series of lines/points/handles/etc. */
-	void GetCurveDrawParams(TArray<FCurveDrawParams>& OutDrawParams);
-
-	/** Get it for just one curve*/
-	void GetCurveDrawParam(TSharedPtr<FCurveEditor>& CurveEditor, const FCurveModelID& ModelID, FCurveModel* CurveModel, FCurveDrawParams& OutDrawParam) const;
-
 	/** Request a new render from the retainer widget */
 	void RefreshRetainer();
+
+	/** Update the custom axes if necessary */
+	void UpdateCustomAxes();
+
+protected:
+	/** Gets info about the curves being drawn. Converts actual curves into an abstract series of lines/points/handles/etc. */
+	UE_DEPRECATED(5.6, "Instead use the CurveDrawParamsCache, use FCurveDrawParamsCache::GetCurveDrawParamsSynchronous to get Curve Draw Parms as with this function.")
+	void GetCurveDrawParams(TArray<FCurveDrawParams>& OutDrawParams);
+
+	/** Gets curve draw params  get the cache by calling a single curve */
+	UE_DEPRECATED(5.6, "Instead use GetCurveDrawParamsCache, use FCurveDrawParamsCache::GetCurveDrawParamSynchronous to get Curve Draw Parm as with this function.")
+	void GetCurveDrawParam(TSharedPtr<FCurveEditor>& CurveEditor, const FCurveModelID& ModelID, FCurveModel* CurveModel, FCurveDrawParams& OutDrawParam) const;
 
 	/** Update all the curve view transforms from curve models */
 	void UpdateCurveViewTransformsFromModels();
@@ -341,9 +365,6 @@ private:
 
 	/** Add a curve from this view */
 	void RemoveCurve(FCurveModelID CurveID);
-
-	/** Update the custom axes if necessary */
-	void UpdateCustomAxes();
 
 public:
 
@@ -429,20 +450,28 @@ protected:
 	}
 
 	/** Flag enum signifying how the curve cache has changed since it was last generated
-	Note for a data change it may only effect certain data(curves) not every drawn curve*/
-	enum class ECurveCacheFlags : uint8
+	Note for a data change it may only effect certain data(curves) not every drawn curve*/	
+	enum class UE_DEPRECATED(5.6, "Instead use the CurveDrawParamsCache,  call FCurveDrawParamsCache::ECurveCacheFlags to get a corresponding type.") ECurveCacheFlags : uint8
 	{
 		CheckCurves = 0,       // The cache may be valid need to check each curve to see if they are still valid
 		All = 1 << 0,		   // Get all
 	};
+
 	/** Curve cache flags that change based upon data or view getting modified*/
+	UE_DEPRECATED(5.6, "Instead use the CurveDrawParamsCache, call FCurveDrawParamsCache::GetCurveCacheFlags to get current flags. Use FCurveDrawParamsCache::Update to update them.")
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	ECurveCacheFlags CurveCacheFlags;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/** Curve draw parameters that are re-generated on tick if the cache has changed. We generate them once and then they're used in multiple places per frame. */
+	UE_DEPRECATED(5.5, "Instead use the CurveDrawParamsCache, call GetCurveDrawParamsSynchronous.")
 	TArray<FCurveDrawParams> CachedDrawParams;
 
+	/** Cache for curve draw params */
+	TSharedPtr<UE::CurveEditor::FCurveDrawParamsCache> CurveDrawParamsCache;
+
 	/** Set of Cached values we need to check each tick to see if we need to redo cache*/
-	struct FCachedValuesToCheck
+	struct UE_DEPRECATED(5.6, "Instead use the CurveDrawParamsCache, call FCurveDrawParamsCache::FCachedCurveEditorData to get a corresponding type.") FCachedValuesToCheck
 	{
 		/** Serial number cached from FCurveEditor::GetActiveCurvesSerialNumber() on tick */
 		uint32 CachedActiveCurvesSerialNumber;
@@ -460,7 +489,10 @@ protected:
 		FVector2D CachedGeometrySize;
 	};
 
+	UE_DEPRECATED(5.6, "Instead use the CurveDrawParamsCache, use FCurveDrawParamsCache::GetCurveEditorData to get cached values. Use FCurveDrawParamsCache::Update to update them.")
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	FCachedValuesToCheck CachedValues;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/** Possible pointer to a retainer widget that we may need to force update*/
 	TSharedPtr<SRetainerWidget> RetainerWidget;

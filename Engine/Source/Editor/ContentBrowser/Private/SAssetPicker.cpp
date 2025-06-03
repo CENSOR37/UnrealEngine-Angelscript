@@ -2,9 +2,11 @@
 
 #include "SAssetPicker.h"
 
+#include "Algo/Transform.h"
 #include "AssetRegistry/AssetData.h"
 #include "AssetTextFilter.h"
 #include "AssetThumbnail.h"
+#include "CollectionManagerModule.h"
 #include "CollectionManagerTypes.h"
 #include "ContentBrowserDataFilter.h"
 #include "ContentBrowserItem.h"
@@ -80,12 +82,27 @@ void SAssetPicker::Construct( const FArguments& InArgs )
 	bPendingFocusNextFrame = InArgs._AssetPickerConfig.bFocusSearchBoxWhenOpened;
 	DefaultFilterMenuExpansion = InArgs._AssetPickerConfig.DefaultFilterMenuExpansion;
 	SaveSettingsName = InArgs._AssetPickerConfig.SaveSettingsName;
+	FilterBarSaveSettingsNameOverride = InArgs._AssetPickerConfig.FilterBarSaveSettingsNameOverride;
 	OnFolderEnteredDelegate = InArgs._AssetPickerConfig.OnFolderEntered;
 	OnGetAssetContextMenu = InArgs._AssetPickerConfig.OnGetAssetContextMenu;
 	OnGetFolderContextMenu = InArgs._AssetPickerConfig.OnGetFolderContextMenu;
 	
 	// Break up the incoming filter into a sources data and backend filter.
-	CurrentSourcesData = FSourcesData(InArgs._AssetPickerConfig.Filter.PackagePaths, InArgs._AssetPickerConfig.Collections);
+	TArray<FCollectionRef> CollectionsFilter = InArgs._AssetPickerConfig.CollectionsFilter;
+
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	if (CollectionsFilter.IsEmpty() && !InArgs._AssetPickerConfig.Collections.IsEmpty())
+	{
+		// Fall back to the Collections field for backwards compatibility.
+		CollectionsFilter.Reserve(InArgs._AssetPickerConfig.Collections.Num());
+		Algo::Transform(
+			InArgs._AssetPickerConfig.Collections,
+			CollectionsFilter,
+			[](const FCollectionNameType& Collection) { return FCollectionRef(FCollectionManagerModule::GetModule().Get().GetProjectCollectionContainer(), Collection); });
+	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	CurrentContentSources = FAssetViewContentSources(InArgs._AssetPickerConfig.Filter.PackagePaths, MoveTemp(CollectionsFilter));
 	CurrentBackendFilter = InArgs._AssetPickerConfig.Filter;
 	CurrentBackendFilter.PackagePaths.Reset();
 
@@ -104,7 +121,7 @@ void SAssetPicker::Construct( const FArguments& InArgs )
 
 	for (auto DelegateIt = InArgs._AssetPickerConfig.GetCurrentSelectionDelegates.CreateConstIterator(); DelegateIt; ++DelegateIt)
 	{
-		if ((*DelegateIt) != NULL)
+		if ((*DelegateIt) != nullptr)
 		{
 			(**DelegateIt) = FGetCurrentSelectionDelegate::CreateSP(this, &SAssetPicker::GetCurrentSelection);
 		}
@@ -112,7 +129,7 @@ void SAssetPicker::Construct( const FArguments& InArgs )
 
 	for(auto DelegateIt = InArgs._AssetPickerConfig.SyncToAssetsDelegates.CreateConstIterator(); DelegateIt; ++DelegateIt)
 	{
-		if((*DelegateIt) != NULL)
+		if((*DelegateIt) != nullptr)
 		{
 			(**DelegateIt) = FSyncToAssetsDelegate::CreateSP(this, &SAssetPicker::SyncToAssets);
 		}
@@ -120,7 +137,7 @@ void SAssetPicker::Construct( const FArguments& InArgs )
 
 	for (auto DelegateIt = InArgs._AssetPickerConfig.SetFilterDelegates.CreateConstIterator(); DelegateIt; ++DelegateIt)
 	{
-		if ((*DelegateIt) != NULL)
+		if ((*DelegateIt) != nullptr)
 		{
 			(**DelegateIt) = FSetARFilterDelegate::CreateSP(this, &SAssetPicker::SetNewBackendFilter);
 		}
@@ -128,7 +145,7 @@ void SAssetPicker::Construct( const FArguments& InArgs )
 
 	for (auto DelegateIt = InArgs._AssetPickerConfig.RefreshAssetViewDelegates.CreateConstIterator(); DelegateIt; ++DelegateIt)
 	{
-		if ((*DelegateIt) != NULL)
+		if ((*DelegateIt) != nullptr)
 		{
 			(**DelegateIt) = FRefreshAssetViewDelegate::CreateSP(this, &SAssetPicker::RefreshAssetView);
 		}
@@ -209,7 +226,7 @@ void SAssetPicker::Construct( const FArguments& InArgs )
 			.OnFilterChanged(this, &SAssetPicker::OnFilterChanged)
 			.FrontendFilters(FrontendFilters)
 			.InitialClassFilters(FilterClassList)
-			.FilterBarIdentifier(FName(SaveSettingsName))
+			.FilterBarIdentifier(FName(FilterBarSaveSettingsNameOverride.Get(SaveSettingsName)))
 			.ExtraFrontendFilters(InArgs._AssetPickerConfig.ExtraFrontendFilters)
 			.DefaultMenuExpansionCategory(ConvertAssetTypeCategoryToAssetCategoryPath(DefaultFilterMenuExpansion).Get(EAssetCategoryPaths::Basic))
 			.OnExtendAddFilterMenu(InArgs._AssetPickerConfig.OnExtendAddFilterMenu)
@@ -273,13 +290,13 @@ void SAssetPicker::Construct( const FArguments& InArgs )
 		];
 
 		// Use the 'other developer' filter from the filter list widget. 
-		OtherDevelopersFilter = StaticCastSharedPtr<FFilter_HideOtherDevelopers>(FilterListPtr->GetFrontendFilter(TEXT("HideOtherDevelopersBackend")));
+		HideOtherDevelopersFilter = StaticCastSharedPtr<FFilter_HideOtherDevelopers>(FilterListPtr->GetFrontendFilter(TEXT("HideOtherDevelopersBackend")));
 	}
 	else
 	{
 		// Filter UI is off, but the 'other developer' filter is a built-in feature.
-		OtherDevelopersFilter = MakeShared<FFilter_HideOtherDevelopers>(nullptr, FName(SaveSettingsName));
-		OtherDevelopersFilter->SetActiveInCollection(OtherDevelopersFilter.ToSharedRef(), false, *FrontendFilters);
+		HideOtherDevelopersFilter = MakeShared<FFilter_HideOtherDevelopers>(nullptr, FName(SaveSettingsName));
+		HideOtherDevelopersFilter->SetActiveInCollection(HideOtherDevelopersFilter.ToSharedRef(), false, *FrontendFilters);
 	}
 
 	// Make game-specific filter
@@ -315,7 +332,7 @@ void SAssetPicker::Construct( const FArguments& InArgs )
 	{
 		TextFilter = MakeShared<FAssetTextFilter>();
 	}
-	
+
 	// clang-format off
 	VerticalBox->AddSlot()
 	.FillHeight(1.f)
@@ -334,8 +351,8 @@ void SAssetPicker::Construct( const FArguments& InArgs )
 		.OnAssetToolTipClosing(InArgs._AssetPickerConfig.OnAssetToolTipClosing)
 		.FrontendFilters(FrontendFilters)
 		.TextFilter(TextFilter)
-		.ShowRedirectors_Lambda([this]() { return ContentBrowserUtils::ShouldShowRedirectors(FilterListPtr); })
-		.InitialSourcesData(CurrentSourcesData)
+		.ShowRedirectors(InArgs._AssetPickerConfig.bAddFilterUI ? ContentBrowserUtils::ShouldShowRedirectors(FilterListPtr) : false)
+		.InitialContentSources(CurrentContentSources)
 		.InitialBackendFilter(CurrentBackendFilter)
 		.InitialViewType(InArgs._AssetPickerConfig.InitialAssetViewType)
 		.InitialAssetSelection(InArgs._AssetPickerConfig.InitialAssetSelection)
@@ -360,6 +377,7 @@ void SAssetPicker::Construct( const FArguments& InArgs )
 		.AssetShowWarningText( InArgs._AssetPickerConfig.AssetShowWarningText)
 		.AllowFocusOnSync(false)	// Stop the asset view from stealing focus (we're in control of that)
 		.HiddenColumnNames(InArgs._AssetPickerConfig.HiddenColumnNames)
+		.ListHiddenColumnNames(InArgs._AssetPickerConfig.ListHiddenColumnNames)
 		.CustomColumns(InArgs._AssetPickerConfig.CustomColumns)
 		.OnSearchOptionsChanged(this, &SAssetPicker::HandleSearchSettingsChanged)
 		.InitialThumbnailSize(InArgs._AssetPickerConfig.InitialThumbnailSize)
@@ -466,10 +484,9 @@ FReply SAssetPicker::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InK
 
 void SAssetPicker::FolderEntered(const FString& FolderPath)
 {
-	CurrentSourcesData.VirtualPaths.Reset();
-	CurrentSourcesData.VirtualPaths.Add(FName(*FolderPath));
+	CurrentContentSources.SetVirtualPath(FName(*FolderPath));
 
-	AssetViewPtr->SetSourcesData(CurrentSourcesData);
+	AssetViewPtr->SetContentSources(CurrentContentSources);
 
 	OnFolderEnteredDelegate.ExecuteIfBound(FolderPath);
 }
@@ -519,10 +536,10 @@ void SAssetPicker::OnSearchBoxCommitted(const FText& InSearchText, ETextCommit::
 
 void SAssetPicker::SetNewBackendFilter(const FARFilter& NewFilter)
 {
-	CurrentSourcesData.VirtualPaths = NewFilter.PackagePaths;
+	CurrentContentSources.SetVirtualPaths(NewFilter.PackagePaths);
 	if(AssetViewPtr.IsValid())
 	{
-		AssetViewPtr->SetSourcesData(CurrentSourcesData);
+		AssetViewPtr->SetContentSources(CurrentContentSources);
 	}
 
 	CurrentBackendFilter = NewFilter;
@@ -548,7 +565,7 @@ void SAssetPicker::OnFilterChanged()
 	}
 	else if (!IsShowingOtherDevelopersContent())
 	{
-		CustomPermissionLists.Add(OtherDevelopersFilter->GetPathPermissionList());
+		CustomPermissionLists.Add(HideOtherDevelopersFilter->GetPathPermissionList());
 	}
 
 	Filter.Append(CurrentBackendFilter);
@@ -642,6 +659,28 @@ void SAssetPicker::SyncToAssets(const TArray<FAssetData>& AssetDataList)
 	AssetViewPtr->SyncToLegacy(AssetDataList, TArray<FString>());
 }
 
+void SAssetPicker::SyncToItems(TArrayView<const FContentBrowserItem> ItemsToSync, const bool bAllowImplicitSync, const bool bDisableFiltersThatHideAssets)
+{
+	if (bDisableFiltersThatHideAssets)
+	{
+		if (FilterListPtr)
+		{
+			FilterListPtr->DisableFiltersThatHideItems(ItemsToSync);
+		}
+		
+		if (SearchBoxPtr)
+		{
+			SetSearchBoxText(FText::GetEmpty());
+            SearchBoxPtr->SetText(FText::GetEmpty());
+            SearchBoxPtr->SetError(FText::GetEmpty());	
+		}
+	}
+	if (AssetViewPtr)
+	{
+		AssetViewPtr->SyncToItems(ItemsToSync, bAllowImplicitSync);
+	}
+}
+
 TArray< FAssetData > SAssetPicker::GetCurrentSelection()
 {
 	return AssetViewPtr->GetSelectedAssets();
@@ -663,18 +702,19 @@ bool SAssetPicker::IsShowingOtherDevelopersContent() const
 {
 	if (FilterListPtr.IsValid())
 	{
-		return !FilterListPtr->IsFrontendFilterActive(OtherDevelopersFilter);
+		// OtherDevelopersFilter is an inverse filter, so if it is active we are not showing other developers content
+		return FilterListPtr->IsFrontendFilterActive(HideOtherDevelopersFilter);
 	}
 	else
 	{
 		for (int32 i=0; i < FrontendFilters->Num(); ++i)
 		{
-			if (FrontendFilters->GetFilterAtIndex(i) == OtherDevelopersFilter)
+			if (FrontendFilters->GetFilterAtIndex(i) == HideOtherDevelopersFilter)
 			{
-				return true;
+				return false;
 			}
 		}
-		return false;
+		return true;
 	}
 }
 
@@ -696,26 +736,28 @@ void SAssetPicker::HandleShowOtherDevelopersCheckStateChanged( ECheckBoxState In
 	if (FilterListPtr) // Filter UI enabled?
 	{
 		// Pin+activate or unpin+deactivate the filter. A widget is pinned on the filter UI. It allows the user to activate/deactive the filter independently of the 'checked' state.
-		FilterListPtr->SetFrontendFilterCheckState(OtherDevelopersFilter, InCheckboxState);
+		FilterListPtr->SetFrontendFilterCheckState(HideOtherDevelopersFilter, InCheckboxState);
 	}
 	else
 	{
 		if (InCheckboxState == ECheckBoxState::Checked)
 		{
-			OtherDevelopersFilter->SetActiveInCollection(OtherDevelopersFilter.ToSharedRef(), /* do show other developers content*/ false, *FrontendFilters);
+			HideOtherDevelopersFilter->SetActiveInCollection(HideOtherDevelopersFilter.ToSharedRef(), /* do show other developers content*/ false, *FrontendFilters);
 		}
 		else
 		{
-			OtherDevelopersFilter->SetActiveInCollection(OtherDevelopersFilter.ToSharedRef(), /* do not show other developers content*/ true, *FrontendFilters);
+			HideOtherDevelopersFilter->SetActiveInCollection(HideOtherDevelopersFilter.ToSharedRef(), /* do not show other developers content*/ true, *FrontendFilters);
 		}
 	}
+
+	OnFilterChanged();
 }
 
 ECheckBoxState SAssetPicker::GetShowOtherDevelopersCheckState() const
 {
 	if (FilterListPtr) // Filter UI enabled?
 	{
-		return FilterListPtr->GetFrontendFilterCheckState(OtherDevelopersFilter); // Tells whether the 'other developer' filter is pinned on the filter UI. (The filter itself may be active or not).
+		return FilterListPtr->GetFrontendFilterCheckState(HideOtherDevelopersFilter); // Tells whether the 'other developer' filter is pinned on the filter UI. (The filter itself may be active or not).
 	}
 	else
 	{

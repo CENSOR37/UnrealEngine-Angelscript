@@ -9,31 +9,237 @@
 #include "VulkanResources.h"
 #include "VulkanRHIPrivate.h"
 #include "VulkanGPUProfiler.h"
+#include "VulkanSubmission.h"
 
-class FVulkanCommandBufferManager;
 class FVulkanDevice;
 class FVulkanDynamicRHI;
-class FVulkanOcclusionQueryPool;
 class FVulkanPendingGfxState;
 class FVulkanPendingComputeState;
 class FVulkanQueue;
 class FVulkanSwapChain;
 
 
-class FVulkanCommandListContext : public IRHICommandContext
+enum class EVulkanFlushFlags
+{
+	None = 0,
+
+	// Block the calling thread until the submission thread has dispatched all work.
+	WaitForSubmission = 1,
+
+	// Both the calling thread until the GPU has signaled completion of all dispatched work.
+	WaitForCompletion = 2
+};
+ENUM_CLASS_FLAGS(EVulkanFlushFlags)
+
+
+struct FVulkanParallelRenderPassInfo
+{
+	VkRenderPass RenderPassHandle = VK_NULL_HANDLE;
+	TArray<FVulkanPayload*> SecondaryPayloads;
+};
+
+
+class FVulkanContextCommon
+{
+protected:
+	// Phases are used to track where we are at in filling the current payload.
+	// Phases always move forward in the order declared here, never backwards.
+	// Always use GetPayload(EPhase) to fetch the payload for the phase you want,
+	// it will take care of creating a new payload when necessary.
+	enum class EPhase
+	{
+		Wait,
+		Execute,
+		Signal
+	};
+
+public:
+	FVulkanContextCommon(FVulkanDevice& InDevice, FVulkanQueue& InQueue, EVulkanCommandBufferType InCommandBufferType);
+	virtual ~FVulkanContextCommon();
+
+	FVulkanPayload& GetPayload(EPhase Phase)
+	{
+		if (Payloads.Num() == 0 || Phase < CurrentPhase)
+		{
+			NewPayload();
+		}
+
+		CurrentPhase = Phase;
+		return *Payloads.Last();
+	}
+
+	// NOTE: This call is getting phased out, use GetCommandBuffer()
+	FVulkanCommandBuffer* GetActiveCmdBuffer()
+	{
+		return &GetCommandBuffer();
+	}
+
+	FVulkanCommandBuffer& GetCommandBuffer()
+	{
+		FVulkanPayload& Payload = GetPayload(EPhase::Execute);
+		checkSlow(Payload.SignalSemaphores.Num() == 0);
+
+		if (Payload.CommandBuffers.Num() == 0)
+		{
+			PrepareNewCommandBuffer(Payload);
+		}
+
+		return *Payload.CommandBuffers.Last();
+	}
+
+	void AddWaitSemaphore(VkPipelineStageFlags InWaitFlags, VulkanRHI::FSemaphore* InWaitSemaphore)
+	{
+		AddWaitSemaphores(InWaitFlags, MakeArrayView<VulkanRHI::FSemaphore*>(&InWaitSemaphore, 1));
+	}
+	void AddWaitSemaphores(VkPipelineStageFlags InWaitFlags, TArrayView<VulkanRHI::FSemaphore*> InWaitSemaphores)
+	{
+		if (InWaitSemaphores.Num())
+		{
+			FVulkanPayload& Payload = GetPayload(EPhase::Wait);
+			checkSlow((Payload.CommandBuffers.Num() == 0) && (Payload.SignalSemaphores.Num() == 0));
+
+			Payload.WaitFlags.Reserve(Payload.WaitFlags.Num() + InWaitSemaphores.Num());
+			for (int32 Index = 0; Index < InWaitSemaphores.Num(); ++Index)
+			{
+				InWaitSemaphores[Index]->AddRef();
+				Payload.WaitFlags.Add(InWaitFlags);
+			}
+			Payload.WaitSemaphores.Append(InWaitSemaphores);
+		}
+	}
+
+	void AddSignalSemaphore(VulkanRHI::FSemaphore* InSignalSemaphore)
+	{
+		AddSignalSemaphores(MakeArrayView<VulkanRHI::FSemaphore*>(&InSignalSemaphore, 1));
+	}
+	void AddSignalSemaphores(TArrayView<VulkanRHI::FSemaphore*> InSignalSemaphores)
+	{
+		if (InSignalSemaphores.Num())
+		{
+			FVulkanPayload& Payload = GetPayload(EPhase::Signal);
+			Payload.SignalSemaphores.Append(InSignalSemaphores);
+		}
+	}
+
+	// Complete recording of the current command list set, and appends the resulting
+	// payloads to the given array. Resets the context so new commands can be recorded.
+	virtual void Finalize(TArray<FVulkanPayload*>& OutPayloads);
+
+	VkCommandPool GetHandle() const
+	{
+		return Pool.GetHandle();
+	}
+
+	void FreeUnusedCmdBuffers(bool bTrimMemory);
+
+	// Should only ne used when we are certain there are no other pending contexts (like UploadContext)
+	void FlushCommands(EVulkanFlushFlags FlushFlags = EVulkanFlushFlags::None);
+
+	// Public immutable references, access them directly
+	FVulkanDevice& Device;
+	FVulkanQueue& Queue;
+
+	// Add a provided sync point that will be signaled at the end of the current payload's accumulated work
+	void SignalSyncPoint(const FVulkanSyncPointRef& InSync)
+	{
+		FVulkanPayload& Payload = GetPayload(EPhase::Signal);
+		Payload.SyncPoints.Add(InSync);
+	}
+
+	// Add provided sync points that will be appended next time a payload reaches the Signal phase
+	void AddPendingSyncPoint(const FVulkanSyncPointRef& InSyncs)
+	{
+		PendingSyncPoints.Add(InSyncs);
+	}
+
+	// Add an event to be signaled with the current payload is submitted (does not alter phase)
+	void AddSubmissionEvent(FGraphEventRef& InEvent)
+	{
+		FVulkanPayload& Payload = GetPayload(CurrentPhase);
+		Payload.SubmissionEvents.Add(InEvent);
+	}
+
+	// Force pending syncs to be sent to a payload
+	void FlushPendingSyncPoints()
+	{
+		if (PendingSyncPoints.Num())
+		{
+			FVulkanPayload& Payload = GetPayload(EPhase::Signal);
+			Payload.SyncPoints.Append(PendingSyncPoints);
+			PendingSyncPoints.Empty();
+		}
+	}
+
+	// Returns a single sync point for the context that will be inserted when it is finalized
+	FVulkanSyncPoint* GetContextSyncPoint()
+	{
+		if (!ContextSyncPoint)
+		{
+			ContextSyncPoint = CreateVulkanSyncPoint();
+		}
+		return ContextSyncPoint;
+	}
+
+	TArray<FVulkanQueryPool*>& GetQueryPoolArray(EVulkanQueryPoolType Type)
+	{
+		FVulkanPayload& Payload = GetPayload(EPhase::Execute);
+		return Payload.QueryPools[(int32)Type];
+	}
+
+	FVulkanQueryPool* GetCurrentTimestampQueryPool()
+	{
+		return GetCurrentTimestampQueryPool(GetPayload(EPhase::Execute));
+	}
+
+	virtual FVulkanParallelRenderPassInfo* GetParallelRenderPassInfo()
+	{
+		return nullptr;
+	}
+
+	virtual void FlushProfilerStats() { /* do nothing */ }
+
+private:
+	FVulkanQueryPool* GetCurrentTimestampQueryPool(FVulkanPayload& Payload);
+	void PrepareNewCommandBuffer(FVulkanPayload& Payload);
+	void NewPayload();
+	void EndPayload();
+
+	FVulkanCommandBufferPool& Pool;
+
+	TArray<FVulkanPayload*> Payloads;
+	EPhase CurrentPhase = EPhase::Wait;
+
+	// Sync points signaled at the next Signal phase (will not force a phase change) or when context is finalized
+	TArray<FVulkanSyncPointRef> PendingSyncPoints;
+
+	// Sync point signaled when the current context is finalized
+	FVulkanSyncPointRef ContextSyncPoint;
+};
+
+
+
+class FVulkanCommandListContext : public FVulkanContextCommon, public IRHICommandContext
 {
 public:
-	FVulkanCommandListContext(FVulkanDynamicRHI* InRHI, FVulkanDevice* InDevice, FVulkanQueue* InQueue, FVulkanCommandListContext* InImmediate);
+	FVulkanCommandListContext(FVulkanDevice& InDevice, ERHIPipeline InPipeline, FVulkanCommandListContext* InImmediate);
 	virtual ~FVulkanCommandListContext();
 
-	static inline FVulkanCommandListContext& GetVulkanContext(IRHICommandContext& CmdContext)
+	// Constructor for parallel render contexts that use secondary command buffers
+	FVulkanCommandListContext(FVulkanDevice& InDevice, FVulkanCommandListContext* InImmediate, FVulkanParallelRenderPassInfo* InParallelRenderPassInfo);
+
+	static inline FVulkanCommandListContext& Get(FRHICommandListBase& RHICmdList)
 	{
-		return static_cast<FVulkanCommandListContext&>(CmdContext.GetLowestLevelContext());
+		return static_cast<FVulkanCommandListContext&>(RHICmdList.GetContext().GetLowestLevelContext());
 	}
 
 	inline bool IsImmediate() const
 	{
 		return Immediate == nullptr;
+	}
+
+	virtual ERHIPipeline GetPipeline() const override
+	{
+		return RHIPipeline;
 	}
 
 	template <class ShaderType> void SetResourcesFromTables(const ShaderType* RESTRICT);
@@ -97,7 +303,17 @@ public:
 	virtual void RHIBeginRenderQuery(FRHIRenderQuery* RenderQuery) final override;
 	virtual void RHIEndRenderQuery(FRHIRenderQuery* RenderQuery) final override;
 
-#if (RHI_NEW_GPU_PROFILER == 0)
+#if RHI_NEW_GPU_PROFILER
+	virtual void FlushProfilerStats() override
+	{
+		// Flush accumulated draw stats (if breadcrumbs are available to attach them to)
+		if (StatEvent && bSupportsBreadcrumbs)
+		{
+			GetCommandBuffer().EmplaceProfilerEvent<UE::RHI::GPUProfiler::FEvent::FStats>() = StatEvent;
+			StatEvent = {};
+		}
+	}
+#else
 	virtual void RHICalibrateTimers(FRHITimestampCalibrationQuery* CalibrationQuery) final override;
 #endif
 
@@ -108,13 +324,16 @@ public:
 	virtual void RHIEndRenderPass() final override;
 	virtual void RHINextSubpass() final override;
 
+	virtual void RHIBeginParallelRenderPass(TSharedPtr<FRHIParallelRenderPassInfo> InInfo, const TCHAR* InName) final override;
+	virtual void RHIEndParallelRenderPass() final override;
+
 	virtual void RHIClearRayTracingBindings(FRHIRayTracingScene* Scene) final override;
 	virtual void RHICommitRayTracingBindings(FRHIRayTracingScene* Scene) final override;
 	virtual void RHIClearShaderBindingTable(FRHIShaderBindingTable* SBT) final override;
-	virtual void RHICommitShaderBindingTable(FRHIShaderBindingTable* SBT) final override;
+	virtual void RHICommitShaderBindingTable(FRHIShaderBindingTable* SBT, FRHIBuffer* InlineBindingDataBuffer) final override;
 	virtual void RHIBindAccelerationStructureMemory(FRHIRayTracingScene* Scene, FRHIBuffer* Buffer, uint32 BufferOffset) final override;
-	virtual void RHIBuildAccelerationStructures(const TArrayView<const FRayTracingGeometryBuildParams> Params, const FRHIBufferRange& ScratchBufferRange) final override;
-	virtual void RHIBuildAccelerationStructure(const FRayTracingSceneBuildParams& SceneBuildParams) final override;
+	virtual void RHIBuildAccelerationStructures(TConstArrayView<FRayTracingGeometryBuildParams> Params, const FRHIBufferRange& ScratchBufferRange) final override;
+	virtual void RHIBuildAccelerationStructures(TConstArrayView<FRayTracingSceneBuildParams> Params) final override;
 
 	virtual void RHIRayTraceDispatch(FRHIRayTracingPipelineState* RayTracingPipelineState, FRHIRayTracingShader* RayGenShader,
 		FRHIShaderBindingTable* SBT, const FRayTracingShaderBindings& GlobalResourceBindings,
@@ -127,16 +346,6 @@ public:
 		FRHIRayTracingPipelineState* Pipeline,
 		uint32 NumBindings, const FRayTracingLocalShaderBindings* Bindings,
 		ERayTracingBindingType BindingType) final override;
-
-	inline FVulkanCommandBufferManager* GetCommandBufferManager()
-	{
-		return CommandBufferManager;
-	}
-
-	inline VulkanRHI::FTempBlockAllocator& GetTempBlockAllocator()
-	{
-		return *TempBlockAllocator;
-	}
 
 	inline FVulkanPendingGfxState* GetPendingGfxState()
 	{
@@ -156,12 +365,6 @@ public:
 		}
 	}
 
-	inline void NotifyDeletedImage(VkImage Image)
-	{
-		CommandBufferManager->NotifyDeletedImage(Image);
-		Queue->NotifyDeletedImage(Image);
-	}
-
 	inline FVulkanRenderPass* GetCurrentRenderPass()
 	{
 		return CurrentRenderPass;
@@ -172,66 +375,48 @@ public:
 		return CurrentFramebuffer;
 	}
 
-	inline uint64 GetFrameCounter() const
-	{
-		return FrameCounter;
-	}
-
-	inline FVulkanQueue* GetQueue()
-	{
-		return Queue;
-	}
-
-	void WriteBeginTimestamp(FVulkanCmdBuffer* CmdBuffer);
-	void WriteEndTimestamp(FVulkanCmdBuffer* CmdBuffer);
-
 #if (RHI_NEW_GPU_PROFILER == 0)
-	void ReadAndCalculateGPUFrameTime();
-	
 	inline FVulkanGPUProfiler& GetGPUProfiler()
 	{
 		return GpuProfiler;
 	}
 #endif
 
-	inline FVulkanDevice* GetDevice() const
-	{
-		return Device;
-	}
-
 	void BeginRecursiveCommand()
 	{
 		// Nothing to do
 	}
 
-	void EndRenderQueryInternal(FVulkanCmdBuffer* CmdBuffer, FVulkanRenderQuery* Query);
-
 	void ReleasePendingState();
 
+	FVulkanQueryPool* GetCurrentOcclusionQueryPool();
+
+	virtual FVulkanParallelRenderPassInfo* GetParallelRenderPassInfo()
+	{
+		return CurrentParallelRenderPassInfo;
+	}
+	
+	void SetParallelRenderPassInfo(FVulkanParallelRenderPassInfo* ParallelRenderPassInfo)
+	{
+		CurrentParallelRenderPassInfo = ParallelRenderPassInfo;
+	}
+
 protected:
-	FVulkanDynamicRHI* RHI;
 	FVulkanCommandListContext* Immediate;
-	FVulkanDevice* Device;
-	FVulkanQueue* Queue;
-	bool bSubmitAtNextSafePoint;
-	bool bUniformBufferUploadRenderPassDirty = true;
+	const ERHIPipeline RHIPipeline;
+	const bool bSupportsBreadcrumbs;
 
-	void BeginOcclusionQueryBatch(FVulkanCmdBuffer* CmdBuffer, uint32 NumQueriesInBatch);
-	void EndOcclusionQueryBatch(FVulkanCmdBuffer* CmdBuffer);
-
-	VulkanRHI::FTempBlockAllocator* TempBlockAllocator = nullptr;
+	void BeginOcclusionQueryBatch(uint32 NumQueriesInBatch);
 
 	TArray<FString> EventStack;
-
-	FVulkanCommandBufferManager* CommandBufferManager;
 
 	FVulkanRenderPass* CurrentRenderPass = nullptr;
 	FVulkanFramebuffer* CurrentFramebuffer = nullptr;
 
-	FVulkanOcclusionQueryPool* CurrentOcclusionQueryPool = nullptr;
+	FVulkanParallelRenderPassInfo* CurrentParallelRenderPassInfo = nullptr;
 
-	FVulkanPendingGfxState* PendingGfxState;
-	FVulkanPendingComputeState* PendingComputeState;
+	FVulkanPendingGfxState* PendingGfxState = nullptr;
+	FVulkanPendingComputeState* PendingComputeState = nullptr;
 
 	// Match the D3D12 maximum of 16 constant buffers per shader stage.
 	enum { MAX_UNIFORM_BUFFERS_PER_SHADER_STAGE = 16 };
@@ -242,10 +427,7 @@ protected:
 	// Bit array to track which uniform buffers have changed since the last draw call.
 	uint16 DirtyUniformBuffers[SF_NumStandardFrequencies] = {};
 
-	void PrepareForCPURead();
-	void RequestSubmitCurrentCommands();
-
-	void InternalClearMRT(FVulkanCmdBuffer* CmdBuffer, bool bClearColor, int32 NumClearColors, const FLinearColor* ColorArray, bool bClearDepth, float Depth, bool bClearStencil, uint32 Stencil);
+	void InternalClearMRT(FVulkanCommandBuffer& CommandBuffer, bool bClearColor, int32 NumClearColors, const FLinearColor* ColorArray, bool bClearDepth, float Depth, bool bClearStencil, uint32 Stencil);
 
 public:
 	bool IsSwapchainImage(FRHITexture* InTexture) const;
@@ -258,70 +440,56 @@ public:
 private:
 	void RHIClearMRT(bool bClearColor, int32 NumClearColors, const FLinearColor* ColorArray, bool bClearDepth, float Depth, bool bClearStencil, uint32 Stencil);
 
-	inline bool SafePointSubmit()
-	{
-		if (bSubmitAtNextSafePoint)
-		{
-			InternalSubmitActiveCmdBuffer();
-			bSubmitAtNextSafePoint = false;
-			return true;
-		}
-
-		return false;
-	}
-
-	void InternalSubmitActiveCmdBuffer();
-
 	friend class FVulkanDevice;
 	friend class FVulkanDynamicRHI;
 
-	// Number of times EndFrame() has been called on this context
-	uint64 FrameCounter;
-
-#if RHI_NEW_GPU_PROFILER
-	void RegisterGPUWork(uint32 NumPrimitives = 0, uint32 NumVertices = 0)	{ checkNoEntry(); } // @todo - new gpu profiler
-	void RegisterGPUDispatch(FIntVector GroupCount)	                        { checkNoEntry(); } // @todo - new gpu profiler
-#else
+#if (RHI_NEW_GPU_PROFILER == 0)
 	void RegisterGPUWork(uint32 NumPrimitives = 0, uint32 NumVertices = 0)	{ GpuProfiler.RegisterGPUWork(NumPrimitives, NumVertices); }
 	void RegisterGPUDispatch(FIntVector GroupCount)	                        { GpuProfiler.RegisterGPUDispatch(GroupCount); }
 
 	FVulkanGPUProfiler GpuProfiler;
-	FVulkanGPUTiming* FrameTiming;
+	FVulkanGPUTiming* FrameTiming = nullptr;
 #endif
 
 	template <typename TRHIShader>
 	void ApplyStaticUniformBuffers(TRHIShader* Shader);
 
 	TArray<FRHIUniformBuffer*> GlobalUniformBuffers;
-
-	friend struct FVulkanCommandContextContainer;
 };
 
 class FVulkanCommandListContextImmediate : public FVulkanCommandListContext
 {
 public:
-	FVulkanCommandListContextImmediate(FVulkanDynamicRHI* InRHI, FVulkanDevice* InDevice, FVulkanQueue* InQueue);
+	static inline FVulkanCommandListContextImmediate& Get(FRHICommandListBase& RHICmdList)
+	{
+		return static_cast<FVulkanCommandListContextImmediate&>(RHICmdList.GetContext().GetLowestLevelContext());
+	}
+
+	FVulkanCommandListContextImmediate(FVulkanDevice& InDevice);
 };
 
-#if 0 // @todo: RHI command list refactor - todo
-struct FVulkanCommandContextContainer : public IRHICommandContextContainer, public VulkanRHI::FDeviceChild
+class FVulkanUploadContext : public FVulkanContextCommon, public IRHIUploadContext
 {
-	FVulkanCommandListContext* CmdContext;
+public:
 
-	FVulkanCommandContextContainer(FVulkanDevice* InDevice);
+	static inline FVulkanUploadContext& Get(FRHICommandListBase& RHICmdList)
+	{
+		return static_cast<FVulkanUploadContext&>(RHICmdList.GetUploadContext());
+	}
 
-	virtual IRHICommandContext* GetContext() override final;
-	virtual void FinishContext() override final;
-	virtual void SubmitAndFreeContextContainer(int32 Index, int32 Num) override final;
+	FVulkanUploadContext(FVulkanDevice& Device, FVulkanQueue& InQueue);
+	virtual ~FVulkanUploadContext();
 
-	/** Custom new/delete with recycling */
-	void* operator new(size_t Size);
-	void operator delete(void* RawMemory);
-
-private:
-	friend class FVulkanDevice;
+	static TLockFreePointerListUnordered<FVulkanUploadContext, PLATFORM_CACHE_LINE_SIZE> Pool;
+	static void DestroyPool();
 };
-#endif
+
+template<>
+struct TVulkanResourceTraits<IRHIUploadContext>
+{
+	typedef FVulkanUploadContext TConcreteType;
+};
+
 
 struct FVulkanContextArray : public TRHIPipelineArray<FVulkanCommandListContext*>
 {

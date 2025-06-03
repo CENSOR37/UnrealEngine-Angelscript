@@ -49,7 +49,7 @@ bool ULearningNeuralNetworkData::LoadFromSnapshot(const TArrayView<const uint8> 
 		return false;
 	}
 
-	int32 Offset = 0;
+	int64 Offset = 0;
 	
 	int32 MagicNumber = 0;
 	UE::Learning::DeserializeFromBytes(Offset, InBytes, MagicNumber);
@@ -79,7 +79,7 @@ bool ULearningNeuralNetworkData::LoadFromSnapshot(const TArrayView<const uint8> 
 
 void ULearningNeuralNetworkData::SaveToSnapshot(TArrayView<uint8> OutBytes) const
 {
-	int32 Offset = 0;
+	int64 Offset = 0;
 	UE::Learning::SerializeToBytes(Offset, OutBytes, UE::Learning::NeuralNetwork::Private::MagicNumber);
 	UE::Learning::SerializeToBytes(Offset, OutBytes, UE::Learning::NeuralNetwork::Private::VersionNumber);
 	UE::Learning::SerializeToBytes(Offset, OutBytes, InputSize);
@@ -126,6 +126,11 @@ int32 ULearningNeuralNetworkData::GetCompatibilityHash() const
 	return CompatibilityHash;
 }
 
+int32 ULearningNeuralNetworkData::GetContentHash() const
+{
+	return ContentHash;
+}
+
 void ULearningNeuralNetworkData::UpdateNetwork()
 {
 	if (FileData.Num() > 0)
@@ -152,6 +157,10 @@ void ULearningNeuralNetworkData::UpdateNetwork()
 		{
 			UpdatedModel = RuntimeCPU->CreateModelCPU(ModelData);
 		}
+
+		// Compute the content hash
+
+		ContentHash = CityHash32((const char*)FileData.GetData(), FileData.Num());
 
 		// If we are not in the editor we can now clear the FileData and FileType since these will be
 		// using additional memory and we are not going to save this asset and so don't require them.
@@ -249,7 +258,7 @@ namespace UE::Learning
 
 	void FNeuralNetworkInference::ReloadModelInstances(NNE::IModelCPU& InModel, const int32 InInputSize, const int32 InOutputSize)
 	{
-		UE_LEARNING_TRACE_CPUPROFILER_EVENT_SCOPE(Learning::FNeuralNetworkInference::ReloadModelInstances);
+		TRACE_CPUPROFILER_EVENT_SCOPE(Learning::FNeuralNetworkInference::ReloadModelInstances);
 
 		InputSize = InInputSize;
 		OutputSize = InOutputSize;
@@ -293,15 +302,15 @@ namespace UE::Learning
 
 	void FNeuralNetworkInference::Evaluate(TLearningArrayView<2, float> Output, const TLearningArrayView<2, const float> Input)
 	{
-		UE_LEARNING_TRACE_CPUPROFILER_EVENT_SCOPE(Learning::FNeuralNetworkInference::Evaluate);
+		TRACE_CPUPROFILER_EVENT_SCOPE(Learning::FNeuralNetworkInference::Evaluate);
 
-		UE_LEARNING_CHECK(Output.Num<0>() == Input.Num<0>());
-		UE_LEARNING_CHECK(Input.Num<1>() == InputSize);
-		UE_LEARNING_CHECK(Output.Num<1>() == OutputSize);
+		check(Output.Num<0>() == Input.Num<0>());
+		check(Input.Num<1>() == InputSize);
+		check(Output.Num<1>() == OutputSize);
 
 		const int32 BatchSize = Output.Num<0>();
 
-		UE_LEARNING_CHECK(BatchSize <= MaxBatchSize);
+		check(BatchSize <= MaxBatchSize);
 
 		if (BatchSize == 0) { return; }
 
@@ -313,7 +322,7 @@ namespace UE::Learning
 			const int32 InferenceInstanceBatchSize = FMath::DivideAndRoundUp(BatchSize, IdealInferenceInstanceNum);
 			const int32 InferenceInstanceNum = FMath::DivideAndRoundUp(BatchSize, InferenceInstanceBatchSize);
 
-			UE_LEARNING_CHECK(InferenceInstanceNum <= ModelInstances.Num());
+			check(InferenceInstanceNum <= ModelInstances.Num());
 
 			ParallelFor(InferenceInstanceNum, [this, Input, Output, BatchSize, InferenceInstanceBatchSize](int32 InferenceInstanceIdx)
 			{
@@ -396,8 +405,8 @@ namespace UE::Learning
 	{
 		if (NeuralNetwork != NewNeuralNetwork)
 		{
-			UE_LEARNING_CHECK(NeuralNetwork->GetInputSize() == NewNeuralNetwork->GetInputSize());
-			UE_LEARNING_CHECK(NeuralNetwork->GetOutputSize() == NewNeuralNetwork->GetOutputSize());
+			check(NeuralNetwork->GetInputSize() == NewNeuralNetwork->GetInputSize());
+			check(NeuralNetwork->GetOutputSize() == NewNeuralNetwork->GetOutputSize());
 			NeuralNetwork = NewNeuralNetwork;
 			NeuralNetworkInference = NeuralNetwork->CreateInferenceObject(MaxInstanceNum, InferenceSettings);
 		}

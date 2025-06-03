@@ -2,13 +2,17 @@
 
 #pragma once
 
-#include "MassProcessingTypes.h"
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "MassEntityManager.h"
-#include "MassCommonTypes.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "MassTranslator.h"
 #include "Templates/SharedPointer.h"
 #include "Misc/Guid.h"
 #include "Hash/CityHash.h"
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "MassCommonTypes.h"
+#include "MassProcessingTypes.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "MassEntityTemplate.generated.h"
 
 
@@ -16,11 +20,15 @@ class UMassEntityTraitBase;
 struct FMassEntityView;
 struct FMassEntityTemplateIDFactory;
 struct FMassEntityTemplate;
-
+struct FMassEntityManager;
+namespace UE::Mass
+{
+	struct FEntityBuilder;
+}
 
 //ID of the template an entity is using
 USTRUCT()
-struct MASSSPAWNER_API FMassEntityTemplateID
+struct FMassEntityTemplateID
 {
 	GENERATED_BODY()
 
@@ -69,9 +77,12 @@ public:
 		return GetTypeHash(TemplateID.TotalHash);
 	}
 
-	bool IsValid() const { return (TotalHash != InvalidHash); }
+	bool IsValid() const
+	{
+		return (TotalHash != InvalidHash);
+	}
 
-	FString ToString() const;
+	MASSSPAWNER_API FString ToString() const;
 
 protected:
 	UPROPERTY(VisibleAnywhere, Category="Mass")
@@ -94,37 +105,37 @@ private:
  * FMassEntityTemplate the data will become immutable. 
  */
 USTRUCT()
-struct MASSSPAWNER_API FMassEntityTemplateData
+struct FMassEntityTemplateData
 {
 	GENERATED_BODY()
 
 	typedef TFunction<void(UObject& /*Owner*/, FMassEntityView& /*EntityView*/, const EMassTranslationDirection /*CurrentDirection*/)> FObjectFragmentInitializerFunction;
 
 	FMassEntityTemplateData() = default;
-	explicit FMassEntityTemplateData(const FMassEntityTemplate& InFinalizedTemplate);
+	MASSSPAWNER_API explicit FMassEntityTemplateData(const FMassEntityTemplate& InFinalizedTemplate);
 
-	bool IsEmpty() const { return Composition.IsEmpty(); }
+	bool IsEmpty() const;
 
-	TConstArrayView<FObjectFragmentInitializerFunction> GetObjectFragmentInitializers() const { return ObjectInitializers; }
-	const FString& GetTemplateName() const { return TemplateName; }
-	const FMassArchetypeCompositionDescriptor& GetCompositionDescriptor() const { return Composition; }
-	const FMassArchetypeSharedFragmentValues& GetSharedFragmentValues() const { return SharedFragmentValues; }
-	TConstArrayView<FInstancedStruct> GetInitialFragmentValues() const { return InitialFragmentValues; }
+	TConstArrayView<FObjectFragmentInitializerFunction> GetObjectFragmentInitializers() const;
+	const FString& GetTemplateName() const;
+	const FMassArchetypeCompositionDescriptor& GetCompositionDescriptor() const;
+	const FMassArchetypeSharedFragmentValues& GetSharedFragmentValues() const;
+	TConstArrayView<FInstancedStruct> GetInitialFragmentValues() const;
 
-	TArray<FMassEntityTemplateData::FObjectFragmentInitializerFunction>& GetMutableObjectFragmentInitializers() { return ObjectInitializers; }
+	TArray<FMassEntityTemplateData::FObjectFragmentInitializerFunction>& GetMutableObjectFragmentInitializers();
 
-	void SetTemplateName(const FString& Name) { TemplateName = Name; }
+	void SetTemplateName(const FString& Name);
 	
 	template<typename T>
 	void AddFragment()
 	{
-		static_assert(TIsDerivedFrom<T, FMassFragment>::IsDerived, "Given struct doesn't represent a valid fragment type. Make sure to inherit from FMassFragment or one of its child-types.");
+		static_assert(UE::Mass::CFragment<T>, "Given struct doesn't represent a valid fragment type. Make sure to inherit from FMassFragment or one of its child-types.");
 		Composition.Fragments.Add<T>();
 	}
 
 	void AddFragment(const UScriptStruct& FragmentType)
 	{
-		checkf(FragmentType.IsChildOf(FMassFragment::StaticStruct()), TEXT("Given struct doesn't represent a valid fragment type. Make sure to inherit from FMassFragment or one of its child-types."));
+		checkf(UE::Mass::IsA<FMassFragment>(&FragmentType), TEXT("Given struct doesn't represent a valid fragment type. Make sure to inherit from FMassFragment or one of its child-types."));
 		Composition.Fragments.Add(FragmentType);
 	}
 
@@ -132,7 +143,7 @@ struct MASSSPAWNER_API FMassEntityTemplateData
 	void AddFragment(FConstStructView Fragment)
 	{
 		const UScriptStruct* FragmentType = Fragment.GetScriptStruct();
-		checkf(FragmentType && FragmentType->IsChildOf(FMassFragment::StaticStruct()), TEXT("Given struct doesn't represent a valid fragment type. Make sure to inherit from FMassFragment or one of its child-types."));
+		checkf(UE::Mass::IsA<FMassFragment>(FragmentType), TEXT("Given struct doesn't represent a valid fragment type. Make sure to inherit from FMassFragment or one of its child-types."));
 		if (!Composition.Fragments.Contains(*FragmentType))
 		{
 			Composition.Fragments.Add(*FragmentType);
@@ -147,7 +158,7 @@ struct MASSSPAWNER_API FMassEntityTemplateData
 	template<typename T>
 	T& AddFragment_GetRef()
 	{
-		static_assert(TIsDerivedFrom<T, FMassFragment>::IsDerived, "Given struct doesn't represent a valid fragment type. Make sure to inherit from FMassFragment or one of its child-types.");
+		static_assert(UE::Mass::CFragment<T>, "Given struct doesn't represent a valid fragment type. Make sure to inherit from FMassFragment or one of its child-types.");
 		if (!Composition.Fragments.Contains<T>())
 		{
 			Composition.Fragments.Add<T>();
@@ -164,7 +175,7 @@ struct MASSSPAWNER_API FMassEntityTemplateData
 	template<typename T>
 	T* GetMutableFragment()
 	{
-		static_assert(TIsDerivedFrom<T, FMassFragment>::IsDerived, "Given struct doesn't represent a valid fragment type. Make sure to inherit from FMassFragment or one of its child-types.");
+		static_assert(UE::Mass::CFragment<T>, "Given struct doesn't represent a valid fragment type. Make sure to inherit from FMassFragment or one of its child-types.");
 		FInstancedStruct* Fragment = InitialFragmentValues.FindByPredicate(FStructTypeEqualOperator(T::StaticStruct()));
 		return Fragment ? &Fragment->template GetMutable<T>() : (T*)nullptr;
 	}
@@ -172,48 +183,48 @@ struct MASSSPAWNER_API FMassEntityTemplateData
 	template<typename T>
 	void AddTag()
 	{
-		static_assert(TIsDerivedFrom<T, FMassTag>::IsDerived, "Given struct doesn't represent a valid mass tag type. Make sure to inherit from FMassTag or one of its child-types.");
+		static_assert(UE::Mass::CTag<T>, "Given struct doesn't represent a valid mass tag type. Make sure to inherit from FMassTag or one of its child-types.");
 		Composition.Tags.Add<T>();
 	}
 	
 	void AddTag(const UScriptStruct& TagType)
 	{
-		checkf(TagType.IsChildOf(FMassTag::StaticStruct()), TEXT("Given struct doesn't represent a valid mass tag type. Make sure to inherit from FMassTag or one of its child-types."));
+		checkf(UE::Mass::IsA<FMassTag>(&TagType), TEXT("Given struct doesn't represent a valid mass tag type. Make sure to inherit from FMassTag or one of its child-types."));
 		Composition.Tags.Add(TagType);
 	}
 
 	template<typename T>
 	void RemoveTag()
 	{
-		static_assert(TIsDerivedFrom<T, FMassTag>::IsDerived, "Given struct doesn't represent a valid mass tag type. Make sure to inherit from FMassTag or one of its child-types.");
+		static_assert(UE::Mass::CTag<T>, "Given struct doesn't represent a valid mass tag type. Make sure to inherit from FMassTag or one of its child-types.");
 		Composition.Tags.Remove<T>();
 	}
 
 	void RemoveTag(const UScriptStruct& TagType)
 	{
-		checkf(TagType.IsChildOf(FMassTag::StaticStruct()), TEXT("Given struct doesn't represent a valid mass tag type. Make sure to inherit from FMassTag or one of its child-types."));
+		checkf(UE::Mass::IsA<FMassTag>(&TagType), TEXT("Given struct doesn't represent a valid mass tag type. Make sure to inherit from FMassTag or one of its child-types."));
 		Composition.Tags.Remove(TagType);
 	}
 
-	const FMassTagBitSet& GetTags() const { return Composition.Tags; }
-	FMassTagBitSet& GetMutableTags() { return Composition.Tags; }
+	const FMassTagBitSet& GetTags() const;
+	FMassTagBitSet& GetMutableTags();
 
 	template<typename T>
 	void AddChunkFragment()
 	{
-		static_assert(TIsDerivedFrom<T, FMassChunkFragment>::IsDerived, "Given struct doesn't represent a valid chunk fragment type. Make sure to inherit from FMassChunkFragment or one of its child-types.");
+		static_assert(UE::Mass::CChunkFragment<T>, "Given struct doesn't represent a valid chunk fragment type. Make sure to inherit from FMassChunkFragment or one of its child-types.");
 		Composition.ChunkFragments.Add<T>();
 	}
 
 	void AddConstSharedFragment(const FConstSharedStruct& SharedFragment)
 	{
 		const UScriptStruct* FragmentType = SharedFragment.GetScriptStruct();
-		if(ensureMsgf(FragmentType && FragmentType->IsChildOf(FMassConstSharedFragment::StaticStruct()), TEXT("Given struct doesn't represent a valid const shared fragment type. Make sure to inherit from FMassConstSharedFragment or one of its child-types.")))
+		if(ensureMsgf(UE::Mass::IsA<FMassConstSharedFragment>(FragmentType), TEXT("Given struct doesn't represent a valid const shared fragment type. Make sure to inherit from FMassConstSharedFragment or one of its child-types.")))
 		{
 			if (!Composition.ConstSharedFragments.Contains(*FragmentType))
 			{
 				Composition.ConstSharedFragments.Add(*FragmentType);
-				SharedFragmentValues.AddConstSharedFragment(SharedFragment);
+				SharedFragmentValues.Add(SharedFragment);
 			}
 #if DO_ENSURE
 			else
@@ -229,12 +240,12 @@ struct MASSSPAWNER_API FMassEntityTemplateData
 	void AddSharedFragment(const FSharedStruct& SharedFragment)
 	{
 		const UScriptStruct* FragmentType = SharedFragment.GetScriptStruct();
-		if(ensureMsgf(FragmentType && FragmentType->IsChildOf(FMassSharedFragment::StaticStruct()), TEXT("Given struct doesn't represent a valid shared fragment type. Make sure to inherit from FMassSharedFragment or one of its child-types.")))
+		if(ensureMsgf(UE::Mass::IsA<FMassSharedFragment>(FragmentType), TEXT("Given struct doesn't represent a valid shared fragment type. Make sure to inherit from FMassSharedFragment or one of its child-types.")))
 		{
 			if (!Composition.SharedFragments.Contains(*FragmentType))
 			{
 				Composition.SharedFragments.Add(*FragmentType);
-				SharedFragmentValues.AddSharedFragment(SharedFragment);
+				SharedFragmentValues.Add(SharedFragment);
 			}
 	#if DO_ENSURE
 			else
@@ -299,9 +310,11 @@ struct MASSSPAWNER_API FMassEntityTemplateData
 
 	/** Compares contents of two archetypes (this and Other). Returns whether both are equivalent.
 	 *  @Note that the function can be slow, depending on how elaborate the template is. This function is meant for debugging purposes. */
-	bool SlowIsEquivalent(const FMassEntityTemplateData& Other) const;
+	MASSSPAWNER_API bool SlowIsEquivalent(const FMassEntityTemplateData& Other) const;
 
-	FMassArchetypeCreationParams& GetArchetypeCreationParams() { return CreationParams; }
+	FMassArchetypeCreationParams& GetArchetypeCreationParams();
+
+	MASSSPAWNER_API UE::Mass::FEntityBuilder CreateEntityBuilder(const TSharedRef<FMassEntityManager>& InEntityManager) const;
 	
 protected:
 	FMassArchetypeCompositionDescriptor Composition;
@@ -323,38 +336,39 @@ protected:
  * Designed to never be changed. If a change is needed a copy of the hosted FMassEntityTemplateData needs to be made and 
  * used to create another finalized FMassEntityTemplate (via FMassEntityTemplateManager).
  */
-struct MASSSPAWNER_API FMassEntityTemplate final : public TSharedFromThis<FMassEntityTemplate> 
+struct FMassEntityTemplate final : public TSharedFromThis<FMassEntityTemplate> 
 {
 	friend TSharedFromThis<FMassEntityTemplate>;
 
 	FMassEntityTemplate() = default;
-	FMassEntityTemplate(const FMassEntityTemplateData& InData, FMassEntityManager& EntityManager, FMassEntityTemplateID InTemplateID);
-	FMassEntityTemplate(FMassEntityTemplateData&& InData, FMassEntityManager& EntityManager, FMassEntityTemplateID InTemplateID);
+	MASSSPAWNER_API FMassEntityTemplate(const FMassEntityTemplateData& InData, FMassEntityManager& EntityManager, FMassEntityTemplateID InTemplateID);
+	MASSSPAWNER_API FMassEntityTemplate(FMassEntityTemplateData&& InData, FMassEntityManager& EntityManager, FMassEntityTemplateID InTemplateID);
 
 	/** InArchetype is expected to be valid. The function will crash-check it. */
-	void SetArchetype(const FMassArchetypeHandle& InArchetype);
-	const FMassArchetypeHandle& GetArchetype() const { return Archetype; }
+	MASSSPAWNER_API void SetArchetype(const FMassArchetypeHandle& InArchetype);
+	const FMassArchetypeHandle& GetArchetype() const;
 
-	bool IsValid() const { return Archetype.IsValid(); }
+	bool IsValid() const;
 
-	void SetTemplateID(FMassEntityTemplateID InTemplateID) { TemplateID = InTemplateID; }
-	FMassEntityTemplateID GetTemplateID() const { return TemplateID; }
+	void SetTemplateID(FMassEntityTemplateID InTemplateID);
+	FMassEntityTemplateID GetTemplateID() const;
 
-	FString DebugGetDescription(FMassEntityManager* EntityManager = nullptr) const;
-	FString DebugGetArchetypeDescription(FMassEntityManager& EntityManager) const;
+	MASSSPAWNER_API FString DebugGetDescription(FMassEntityManager* EntityManager = nullptr) const;
+	MASSSPAWNER_API FString DebugGetArchetypeDescription(FMassEntityManager& EntityManager) const;
 
-	static TSharedRef<FMassEntityTemplate> MakeFinalTemplate(FMassEntityManager& EntityManager, FMassEntityTemplateData&& TempTemplateData, FMassEntityTemplateID InTemplateID);
+	static MASSSPAWNER_API TSharedRef<FMassEntityTemplate> MakeFinalTemplate(FMassEntityManager& EntityManager, FMassEntityTemplateData&& TempTemplateData, FMassEntityTemplateID InTemplateID);
 
 	//-----------------------------------------------------------------------------
 	// FMassEntityTemplateData getters
 	//-----------------------------------------------------------------------------
-	FORCEINLINE TConstArrayView<FMassEntityTemplateData::FObjectFragmentInitializerFunction> GetObjectFragmentInitializers() const { return TemplateData.GetObjectFragmentInitializers(); }
-	FORCEINLINE const FString& GetTemplateName() const { return TemplateData.GetTemplateName(); }
-	FORCEINLINE const FMassArchetypeCompositionDescriptor& GetCompositionDescriptor() const { return TemplateData.GetCompositionDescriptor(); }
-	FORCEINLINE const FMassArchetypeSharedFragmentValues& GetSharedFragmentValues() const { return TemplateData.GetSharedFragmentValues(); }
-	FORCEINLINE TConstArrayView<FInstancedStruct> GetInitialFragmentValues() const { return TemplateData.GetInitialFragmentValues(); }
+	TConstArrayView<FMassEntityTemplateData::FObjectFragmentInitializerFunction> GetObjectFragmentInitializers() const;
+	const FString& GetTemplateName() const;
+	const FMassArchetypeCompositionDescriptor& GetCompositionDescriptor() const;
+	const FMassArchetypeSharedFragmentValues& GetSharedFragmentValues() const;
+	TConstArrayView<FInstancedStruct> GetInitialFragmentValues() const;
+	const FMassEntityTemplateData& GetTemplateData() const;
 
-	const FMassEntityTemplateData& GetTemplateData() const { return TemplateData; }
+	MASSSPAWNER_API UE::Mass::FEntityBuilder CreateEntityBuilder(const TSharedRef<FMassEntityManager>& InEntityManager) const;
 
 private:
 	FMassEntityTemplateData TemplateData;
@@ -363,8 +377,119 @@ private:
 };
 
 
-struct MASSSPAWNER_API FMassEntityTemplateIDFactory
+struct FMassEntityTemplateIDFactory
 {
-	static FMassEntityTemplateID Make(const FGuid& ConfigGuid);
-	static FMassEntityTemplateID MakeFlavor(const FMassEntityTemplateID& SourceTemplateID, const int32 Flavor);
+	static MASSSPAWNER_API FMassEntityTemplateID Make(const FGuid& ConfigGuid);
+	static MASSSPAWNER_API FMassEntityTemplateID MakeFlavor(const FMassEntityTemplateID& SourceTemplateID, const int32 Flavor);
 };
+
+
+//-----------------------------------------------------------------------------
+// INLINES
+//-----------------------------------------------------------------------------
+
+inline bool FMassEntityTemplateData::IsEmpty() const
+{
+	return Composition.IsEmpty(); 
+}
+
+inline TConstArrayView<FMassEntityTemplateData::FObjectFragmentInitializerFunction> FMassEntityTemplateData::GetObjectFragmentInitializers() const
+{ 
+	return ObjectInitializers; 
+}
+
+inline const FString& FMassEntityTemplateData::GetTemplateName() const
+{ 
+	return TemplateName; 
+}
+
+inline const FMassArchetypeCompositionDescriptor& FMassEntityTemplateData::GetCompositionDescriptor() const
+{ 
+	return Composition; 
+}
+
+inline const FMassArchetypeSharedFragmentValues& FMassEntityTemplateData::GetSharedFragmentValues() const
+{ 
+	return SharedFragmentValues; 
+}
+
+inline TConstArrayView<FInstancedStruct> FMassEntityTemplateData::GetInitialFragmentValues() const
+{ 
+	return InitialFragmentValues; 
+}
+
+inline TArray<FMassEntityTemplateData::FObjectFragmentInitializerFunction>& FMassEntityTemplateData::GetMutableObjectFragmentInitializers()
+{ 
+	return ObjectInitializers; 
+}
+
+inline void FMassEntityTemplateData::SetTemplateName(const FString& Name)
+{
+	TemplateName = Name; 
+}
+
+inline const FMassTagBitSet& FMassEntityTemplateData::GetTags() const
+{
+	return Composition.Tags;
+}
+
+inline FMassTagBitSet& FMassEntityTemplateData::GetMutableTags()
+{
+	return Composition.Tags;
+}
+
+inline FMassArchetypeCreationParams& FMassEntityTemplateData::GetArchetypeCreationParams()
+{
+	return CreationParams;
+}
+
+inline const FMassArchetypeHandle& FMassEntityTemplate::GetArchetype() const
+{
+	return Archetype;
+}
+
+inline bool FMassEntityTemplate::IsValid() const
+{
+	return Archetype.IsValid();
+}
+
+inline void FMassEntityTemplate::SetTemplateID(FMassEntityTemplateID InTemplateID)
+{
+	TemplateID = InTemplateID;
+}
+
+inline FMassEntityTemplateID FMassEntityTemplate::GetTemplateID() const
+{
+	return TemplateID;
+}
+
+inline TConstArrayView<FMassEntityTemplateData::FObjectFragmentInitializerFunction> FMassEntityTemplate::GetObjectFragmentInitializers() const
+{
+	return TemplateData.GetObjectFragmentInitializers();
+}
+
+inline const FString& FMassEntityTemplate::GetTemplateName() const
+{
+	return TemplateData.GetTemplateName();
+}
+
+inline const FMassArchetypeCompositionDescriptor& FMassEntityTemplate::GetCompositionDescriptor() const
+{
+	return TemplateData.GetCompositionDescriptor();
+}
+
+inline const FMassArchetypeSharedFragmentValues& FMassEntityTemplate::GetSharedFragmentValues() const
+{
+	return TemplateData.GetSharedFragmentValues();
+}
+
+inline TConstArrayView<FInstancedStruct> FMassEntityTemplate::GetInitialFragmentValues() const
+{
+	return TemplateData.GetInitialFragmentValues();
+}
+
+inline const FMassEntityTemplateData& FMassEntityTemplate::GetTemplateData() const
+{
+	return TemplateData;
+}
+

@@ -54,7 +54,7 @@
   #endif
 #endif
 
-#if SUBSTRATE_ENABLED && SUBSTRATE_OPAQUE_ROUGH_REFRACTION_ENABLED
+#if SUBTRATE_GBUFFER_FORMAT==1 && SUBSTRATE_OPAQUE_ROUGH_REFRACTION_ENABLED
 RWTexture2D<float3> OutOpaqueRoughRefractionSceneColor;
 RWTexture2D<float3> OutSubSurfaceSceneColor;
 #endif
@@ -154,6 +154,12 @@ struct FShadingOcclusion
 	float3 DiffuseOcclusion;
 };
 
+#if DIM_SCREEN_BENT_NORMAL_MODE == 2
+	Texture2DArray<uint> ShortRangeAOTexture;
+#else
+	Texture2DArray<UNORM float> ShortRangeAOTexture;
+#endif
+
 FShadingOcclusion GetShadingOcclusion(uint2 InPixelPos, uint InBSDFIndex, float3 V, float3 N, float Roughness, float3 DiffuseColor, float InAO)
 {
 	FShadingOcclusion Out = (FShadingOcclusion)0;
@@ -161,10 +167,14 @@ FShadingOcclusion GetShadingOcclusion(uint2 InPixelPos, uint InBSDFIndex, float3
 	Out.DiffuseOcclusion = 1;
 
 #if DIM_APPLY_DIFFUSE_INDIRECT == DIM_APPLY_DIFFUSE_INDIRECT_SCREEN_PROBE_GATHER
-
-  #if DIM_SCREEN_BENT_NORMAL
-	const float3 BentNormal = ScreenBentNormal[uint3(InPixelPos, InBSDFIndex)].xyz * 2 - 1;
+  #if DIM_SCREEN_BENT_NORMAL_MODE == 2
+	const float3 BentNormal = UnpackScreenBentNormal(ShortRangeAOTexture[uint3(InPixelPos, InBSDFIndex)]);
 	const float AO = length(BentNormal);
+	Out.SpecularOcclusion = CalculateSpecularOcclusion(N, Roughness, AO, V, BentNormal);
+	Out.DiffuseOcclusion = DistantIlluminationRescale(min(DiffuseColor, LumenMaxAOMultibounceAlbedo), AO);
+  #elif DIM_SCREEN_BENT_NORMAL_MODE == 1
+	const float3 BentNormal = N;
+	const float AO = ShortRangeAOTexture[uint3(InPixelPos, InBSDFIndex)];
 	Out.SpecularOcclusion = CalculateSpecularOcclusion(N, Roughness, AO, V, BentNormal);
 	Out.DiffuseOcclusion = DistantIlluminationRescale(min(DiffuseColor, LumenMaxAOMultibounceAlbedo), AO);
   #else
@@ -189,13 +199,7 @@ float3 AddContrastAndSpecularScale(float3 In)
 float3 MixSpecularAndRoughReflections(float InRoughness, bool bHasBackfaceDiffuse, float4 SpecularReflections, float3 RoughReflections)
 {
 	const float FadeAlpha = LumenCombineReflectionsAlpha(InRoughness, bHasBackfaceDiffuse);
-
-	#if SUPPORT_LUMEN_DIRECT_LIGHTING
-	// (1 - FadeAlpha) applied during Lumen rough specular integration to allow direct lighting specular which shouldn't be lerped out
-	float3 Lighting = RoughReflections;
-	#else
-	float3 Lighting = RoughReflections * (1 - FadeAlpha);
-	#endif
+	float3 Lighting = bLumenReflectionInputIsSSR ? RoughReflections : RoughReflections * (1 - FadeAlpha);
 
 	if (bLumenReflectionInputIsSSR > 0)
 	{
@@ -243,7 +247,7 @@ float GetSSSCheckerboadSpecularScale(uint2 PixelPos, bool bNeedsSeparateLightAcc
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Lumen diffuse evaluation for Substrate material.
 
-#if SUBSTRATE_ENABLED
+#if SUBTRATE_GBUFFER_FORMAT==1
 FSubstrateDeferredLighting SubstrateIndirectLighting(
 	uint2 PixelPos,
 	FSubstrateMaterialContainer MaterialBuffer,
@@ -266,7 +270,7 @@ FSubstrateDeferredLighting SubstrateIndirectLighting(
 	#if DIM_APPLY_DIFFUSE_INDIRECT == DIM_APPLY_DIFFUSE_INDIRECT_SCREEN_PROBE_GATHER
 		const float3 InDiffuseLighting			= DiffuseIndirect_Lumen_0.Load(FetchCoord).rgb;
 		const float3 InRoughSpecularLighting	= DiffuseIndirect_Lumen_2.Load(FetchCoord).rgb;
-		const float4 InSpecularLighting			= DiffuseIndirect_Lumen_3.Load(FetchCoord).rgba;
+		const float4 InSpecularLighting			= bLumenReflectionInputIsSSR ? InputSpecularLighting : DiffuseIndirect_Lumen_3.Load(FetchCoord).rgba;
 	#else
 		const float3 InDiffuseLighting			= InputDiffuseLighting;
 		const float3 InRoughSpecularLighting	= InputSpecularLighting.xyz;
@@ -324,7 +328,7 @@ FSubstrateDeferredLighting SubstrateIndirectLighting(
 
 	return Out;
 }
-#endif // SUBSTRATE_ENABLED
+#endif // SUBTRATE_GBUFFER_FORMAT==1
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -485,7 +489,7 @@ void MainPS(
 			}
 			#endif
 
-			#if SUBSTRATE_ENABLED
+			#if SUBTRATE_GBUFFER_FORMAT==1
 			{
 				FSubstrateAddressing SubstrateAddressing = GetSubstratePixelDataByteOffset(PixelPos, uint2(View.BufferSizeAndInvSize.xy), Substrate.MaxBytesPerPixel);
 				FSubstratePixelHeader SubstratePixelHeader = UnpackSubstrateHeaderIn(Substrate.MaterialTextureArray, SubstrateAddressing, Substrate.TopLayerTexture);
@@ -509,7 +513,7 @@ void MainPS(
 				#endif
 				}
 			}
-			#else // SUBSTRATE_ENABLED
+			#else // SUBTRATE_GBUFFER_FORMAT==1
 			{
 			FGBufferData GBuffer = Material.GBufferData;
 
@@ -592,11 +596,11 @@ void MainPS(
 				#endif
 			}
 			}
-			#endif // SUBSTRATE_ENABLED
+			#endif // SUBTRATE_GBUFFER_FORMAT==1
 		}
 
 		// Accumulate lighting into the final buffers
-	#if !SUBSTRATE_ENABLED
+	#if SUBTRATE_GBUFFER_FORMAT==0
 		IndirectLighting.Specular *= GetSSSCheckerboadSpecularScale(PixelPos, Material.bNeedsSeparateLightAccumulation);
 		FLightAccumulator LightAccumulator = (FLightAccumulator)0;
 		LightAccumulator_Add(
@@ -606,7 +610,7 @@ void MainPS(
 			1.0f,
 			Material.bNeedsSeparateLightAccumulation);
 		OutAddColor = LightAccumulator_GetResult(LightAccumulator);
-	#endif // !SUBSTRATE_ENABLED
+	#endif // SUBTRATE_GBUFFER_FORMAT==0
 
 	}
 	#endif

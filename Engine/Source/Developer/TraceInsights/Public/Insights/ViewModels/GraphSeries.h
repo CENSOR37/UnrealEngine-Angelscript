@@ -2,16 +2,24 @@
 
 #pragma once
 
+#include "CoreTypes.h"
 #include "Containers/Array.h"
 #include "Containers/UnrealString.h"
-#include "CoreMinimal.h"
 #include "HAL/PlatformMath.h"
-#include "Insights/ViewModels/GraphTrackEvent.h"
 #include "Internationalization/Text.h"
 #include "Math/Color.h"
 #include "Math/UnrealMathUtility.h"
 #include "Math/Vector2D.h"
 #include "Misc/AssertionMacros.h"
+
+// TraceInsightsCore
+#include "InsightsCore/Common/SimpleRtti.h"
+
+// TraceInsights
+#include "Insights/ViewModels/BaseTimingTrack.h"
+#include "Insights/ViewModels/GraphTrackEvent.h"
+
+#include <limits>
 
 class FTimingTrackViewport;
 struct FGraphSeriesEvent;
@@ -69,6 +77,8 @@ class TRACEINSIGHTS_API FGraphSeries
 	friend class FGraphTrack;
 	friend class FGraphTrackBuilder;
 
+	INSIGHTS_DECLARE_RTTI_BASE(FGraphSeries)
+
 public:
 	struct FBox
 	{
@@ -99,21 +109,31 @@ public:
 	void ClearDirtyFlag() { bIsDirty = false; }
 
 	const FLinearColor& GetColor() const { return Color; }
+	const FLinearColor& GetFillColor() const { return FillColor; }
 	const FLinearColor& GetBorderColor() const { return BorderColor; }
 
-	void SetColor(FLinearColor InColor, FLinearColor InBorderColor)
+	void SetColor(const FLinearColor& InColor)
 	{
 		Color = InColor;
-		BorderColor = InBorderColor;
-		FillColor = InColor;
-		FillColor.A = 0.5f;
+		FillColor = InColor.CopyWithNewOpacity(0.1f);
+		BorderColor = FLinearColor(FMath::Min(InColor.R + 0.4f, 1.0f),
+								   FMath::Min(InColor.G + 0.4f, 1.0f),
+								   FMath::Min(InColor.B + 0.4f, 1.0f),
+								   InColor.A);
 	}
 
-	void SetColor(FLinearColor InColor, FLinearColor InBorderColor, FLinearColor InFillColor)
+	void SetColor(const FLinearColor& InColor, const FLinearColor& InBorderColor)
 	{
 		Color = InColor;
+		FillColor = InColor.CopyWithNewOpacity(0.5f);
 		BorderColor = InBorderColor;
+	}
+
+	void SetColor(const FLinearColor& InColor, const FLinearColor& InBorderColor, const FLinearColor& InFillColor)
+	{
+		Color = InColor;
 		FillColor = InFillColor;
+		BorderColor = InBorderColor;
 	}
 
 	bool HasEventDuration() const { return bHasEventDuration; }
@@ -124,9 +144,21 @@ public:
 	void DisableAutoZoom() { bAutoZoom = false; }
 
 	bool IsAutoZoomDirty() const { return bIsAutoZoomDirty; }
+	void SetAutoZoomDirty() { bIsAutoZoomDirty = true; }
+	void ResetAutoZoomDirty() { bIsAutoZoomDirty = false; }
 
 	bool IsUsingSharedViewport() const { return bUseSharedViewport; }
 	void EnableSharedViewport() { bUseSharedViewport = true; }
+
+	virtual bool HasHighThresholdValue() const { return false; }
+	virtual double GetHighThresholdValue() const { return +std::numeric_limits<double>::infinity(); }
+	virtual void SetHighThresholdValue(double InValue) {}
+	virtual void ResetHighThresholdValue() {}
+
+	virtual bool HasLowThresholdValue() const { return false; }
+	virtual double GetLowThresholdValue() const { return -std::numeric_limits<double>::infinity(); }
+	virtual void SetLowThresholdValue(double InValue) {}
+	virtual void ResetLowThresholdValue() {}
 
 	//////////////////////////////////////////////////
 
@@ -197,20 +229,20 @@ private:
 	FText Name;
 	FText Description;
 
-	bool bIsVisible;
-	bool bIsDirty;
+	bool bIsVisible = true;
+	bool bIsDirty = false;
 
-	bool bHasEventDuration;
+	bool bHasEventDuration = true;
 
-	bool bAutoZoom;
-	bool bIsAutoZoomDirty;
+	bool bAutoZoom = false;
+	bool bIsAutoZoomDirty = false;
 
-	bool bUseSharedViewport;
+	bool bUseSharedViewport = false;
 	FGraphValueViewport ValueViewport;
 
-	FLinearColor Color;
-	FLinearColor FillColor;
-	FLinearColor BorderColor;
+	FLinearColor Color       = FLinearColor(0.0f, 0.5f, 1.0f, 1.0f);
+	FLinearColor FillColor   = FLinearColor(0.0f, 0.5f, 1.0f, 1.0f);
+	FLinearColor BorderColor = FLinearColor(0.3f, 0.8f, 1.0f, 1.0f);
 
 protected:
 	TArray<FGraphSeriesEvent> Events; // reduced list of events; used to identify an event at a certain screen position (ex.: the event hovered by mouse)

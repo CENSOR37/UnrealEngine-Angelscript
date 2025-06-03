@@ -12,6 +12,7 @@
 #include "RHIStaticStates.h"
 #include "ShaderParameterStruct.h"
 #include "TextureResource.h"
+#include "VirtualTextureEnum.h"
 #include "VirtualTexturing.h"
 #include "VT/VirtualTextureBuildSettings.h"
 
@@ -58,6 +59,7 @@ namespace VirtualTextureAdapter
 	/** Final copy to output RDG parameters. */
 	BEGIN_SHADER_PARAMETER_STRUCT(FCopyToOutputParameters, )
 		RDG_TEXTURE_ACCESS(Input, ERHIAccess::CopySrc)
+		RDG_TEXTURE_ACCESS(Output, ERHIAccess::CopyDest)
 	END_SHADER_PARAMETER_STRUCT()
 
 
@@ -90,7 +92,6 @@ namespace VirtualTextureAdapter
 	static void RenderTile(
 		FRDGBuilder& GraphBuilder, 
 		FShaderResourceViewRHIRef& InSourceSRV,
-		FRHITexture* InDestTexture, 
 		IPooledRenderTarget* InDestRenderTarget, 
 		EPixelFormat InSourceFormat,
 		EPixelFormat InIntermediateFormat,
@@ -118,7 +119,7 @@ namespace VirtualTextureAdapter
 		const uint32 FinalTexelCountY = InDestRect.Max.Y - InDestRect.Min.Y;
 
 		const bool bSourceSrgb = InSourceSRV->GetDesc().Texture.SRV.GetViewInfo(InSourceSRV->GetTexture()).bSRGB;
-		const bool bDestSrgb = EnumHasAnyFlags(InDestTexture->GetDesc().Flags, ETextureCreateFlags::SRGB);
+		const bool bDestSrgb = EnumHasAnyFlags(InDestRenderTarget->GetRHI()->GetDesc().Flags, ETextureCreateFlags::SRGB);
 		const ETextureCreateFlags TextureCreateFlagsSrgb = bSourceSrgb ? ETextureCreateFlags::SRGB : ETextureCreateFlags::None;
 		const bool bFinalPassConvertToSrgb = !bSourceSrgb && bDestSrgb;
 
@@ -270,11 +271,14 @@ namespace VirtualTextureAdapter
 		// Final copy if we didn't already directly write to the physical texture.
 		if (!bIsDone)
 		{
+			FRDGTextureRef LastOutput = CurrentOutput;
+			CurrentOutput = GraphBuilder.RegisterExternalTexture(InDestRenderTarget, ERDGTextureFlags::None);
+
 			FRHICopyTextureInfo CopyInfo;
 			CopyInfo.DestPosition = FIntVector(InDestRect.Min.X, InDestRect.Min.Y, 0);
 			CopyInfo.Size = FIntVector(FinalTexelCountX, FinalTexelCountY, 0);
 
-			const bool bUseSourceTextureA = CurrentOutput == nullptr;
+			const bool bUseSourceTextureA = LastOutput == nullptr;
 			if (bUseSourceTextureA)
 			{
 				// Copying directly from the source.
@@ -294,21 +298,19 @@ namespace VirtualTextureAdapter
 			}
 
 			FCopyToOutputParameters* Parameters = GraphBuilder.AllocParameters<FCopyToOutputParameters>();
-			Parameters->Input = CurrentOutput;
+			Parameters->Input = LastOutput;
+			Parameters->Output = CurrentOutput;
 
 			GraphBuilder.AddPass(
 				RDG_EVENT_NAME("VirtualTextureAdapterCopyToOutput"),
 				Parameters,
 				ERDGPassFlags::Copy | ERDGPassFlags::NeverCull,
-				[bUseSourceTextureA, InputTextureA = InSourceSRV, InputTextureB = CurrentOutput, OutputTexture = InDestTexture, CopyInfo](FRDGAsyncTask, FRHICommandList& RHICmdList)
-				{
-					FRHITexture* InputTexture = bUseSourceTextureA ? InputTextureA->GetTexture() : InputTextureB->GetRHI();
-
-					RHICmdList.Transition(FRHITransitionInfo(OutputTexture, ERHIAccess::SRVMask, ERHIAccess::CopyDest));
-					RHICmdList.CopyTexture(InputTexture, OutputTexture, CopyInfo);
-					RHICmdList.Transition(FRHITransitionInfo(OutputTexture, ERHIAccess::CopyDest, ERHIAccess::SRVMask));
-				});
-		}
+				[bUseSourceTextureA, InputTextureA = InSourceSRV, InputTextureB = LastOutput, OutputTexture = CurrentOutput, CopyInfo](FRDGAsyncTask, FRHICommandList& RHICmdList)
+			{
+				FRHITexture* InputTexture = bUseSourceTextureA ? InputTextureA->GetTexture() : InputTextureB->GetRHI();
+				RHICmdList.CopyTexture(InputTexture, OutputTexture->GetRHI(), CopyInfo);
+			});
+ 		}
 	}
 }
 
@@ -328,7 +330,11 @@ public:
 		SourceSRVs.Reserve(SourceTexture->GetNumMips());
 		for (uint32 MipIndex = 0; MipIndex < SourceTexture->GetNumMips(); ++MipIndex)
 		{
-			SourceSRVs.Add(RHICmdList.CreateShaderResourceView(SourceTexture, MipIndex));
+			SourceSRVs.Add(RHICmdList.CreateShaderResourceView(
+				SourceTexture,
+				FRHIViewDesc::CreateTextureSRV()
+					.SetDimensionFromTexture(SourceTexture)
+					.SetMipRange(MipIndex, 1)));
 		}
 	}
 
@@ -368,7 +374,6 @@ protected:
 	{
 		for (FTileEntry const& Tile : TilesToRender)
 		{
-			FRHITexture* DestTexture = Tile.Target.TextureRHI != nullptr ? Tile.Target.TextureRHI->GetTexture2D() : nullptr;
 			IPooledRenderTarget* DestRenderTarget = Tile.Target.PooledRenderTarget;
 
 			const float X = (float)FMath::ReverseMortonCode2_64(Tile.vAddress);
@@ -389,7 +394,7 @@ protected:
 			const int32 SRVIndex = bHasSRVForLevel ? Tile.vLevel : 0;
 			const int32 vLevel = bHasSRVForLevel ? 0 : Tile.vLevel;
 
-			VirtualTextureAdapter::RenderTile(GraphBuilder, SourceSRVs[SRVIndex], DestTexture, DestRenderTarget, SourceFormat, IntermediateFormat, DestFormat, vLevel, UVRange, DestRect);
+			VirtualTextureAdapter::RenderTile(GraphBuilder, SourceSRVs[SRVIndex], DestRenderTarget, SourceFormat, IntermediateFormat, DestFormat, vLevel, UVRange, DestRect);
 		}
 
 		TilesToRender.Reset();
@@ -469,7 +474,7 @@ class FVirtualTextureAdapterRenderResource : public FVirtualTexture2DResource
 	uint32 NumSourceMips = 1;
 
 public:
-	FVirtualTextureAdapterRenderResource(UVirtualTextureAdapter const* InOwner, UTexture* InTexture, int32 InTileSize, int32 InTileBorderSize, EPixelFormat InFinalPixelFormat)
+	FVirtualTextureAdapterRenderResource(UVirtualTextureAdapter const* InOwner, UTexture* InTexture, int32 InTileSize, int32 InTileBorderSize, EPixelFormat InFinalPixelFormat, bool bInRequiresSinglePhysicalPool)
 	{
 		TextureName = InOwner->GetFName();
 		PackageName = InOwner->GetOutermost()->GetFName();
@@ -489,6 +494,7 @@ public:
 			bSRGB = RenderTarget2D->SRGB;
 		}
 		Format = VirtualTextureAdapter::GetFinalFormat(SourcePixelFormat, InFinalPixelFormat);
+		bRequiresSinglePhysicalPool = bInRequiresSinglePhysicalPool;
 
 		TileSize = InTileSize;
 		TileBorderSize = InTileBorderSize;
@@ -523,6 +529,7 @@ public:
 		ProducerDesc.Name = TextureName;
 		ProducerDesc.FullNameHash = GetTypeHash(TextureName);
 		ProducerDesc.bContinuousUpdate = false;
+		ProducerDesc.bRequiresSinglePhysicalPool = bRequiresSinglePhysicalPool;
 		ProducerDesc.Dimensions = 2;
 		ProducerDesc.TileSize = TileSize;
 		ProducerDesc.TileBorderSize = TileBorderSize;
@@ -533,6 +540,8 @@ public:
 		ProducerDesc.NumTextureLayers = 1;
 		ProducerDesc.NumPhysicalGroups = 1;
 		ProducerDesc.LayerFormat[0] = Format;
+		// TODO [jonathan.bard] : For now, let's use the normal priority, but that could come from the texture asset and/or the texture group too : 
+		ProducerDesc.Priority = EVTProducerPriority::Normal;
 
 		FVirtualTextureAdapterProducer* VirtualTexture = new FVirtualTextureAdapterProducer(RHICmdList, SourceResource->GetTexture2DRHI(), UnstreamedMipCount, ProducerDesc);
 		ProducerHandle = GetRendererModule().RegisterVirtualTextureProducer(RHICmdList, ProducerDesc, VirtualTexture);
@@ -565,8 +574,9 @@ FTextureResource* UVirtualTextureAdapter::CreateResource()
 	const uint32 FinalTileBorderSize = bUseDefaultTileSizes ? DefaultSettings.TileBorderSize : FVirtualTextureBuildSettings::ClampAndAlignTileBorderSize(TileBorderSize);
 	
 	const EPixelFormat FinalPixelFormat = OverrideWithTextureFormat ? OverrideWithTextureFormat->GetPixelFormat(0) : PF_Unknown;
+	const bool bRequiresSinglePhysicalPool = OverrideWithTextureFormat ? OverrideWithTextureFormat->IsVirtualTexturedWithSinglePhysicalPool() : false;
 
-	return new FVirtualTextureAdapterRenderResource(this, Texture, FinalTileSize, FinalTileBorderSize, FinalPixelFormat);
+	return new FVirtualTextureAdapterRenderResource(this, Texture, FinalTileSize, FinalTileBorderSize, FinalPixelFormat, bRequiresSinglePhysicalPool);
 }
 
 

@@ -38,6 +38,15 @@ UE_TRACE_EVENT_BEGIN(Object, ObjectLifetimeBegin2)
 	UE_TRACE_EVENT_FIELD(uint64, Id)
 UE_TRACE_EVENT_END()
 
+
+UE_TRACE_EVENT_BEGIN(Object, ObjectTransform)
+	UE_TRACE_EVENT_FIELD(uint64, Cycle)
+	UE_TRACE_EVENT_FIELD(double, RecordingTime)
+	UE_TRACE_EVENT_FIELD(uint64, Id)
+	UE_TRACE_EVENT_FIELD(uint8, TeleportType)
+	UE_TRACE_EVENT_FIELD(double[], Transform)
+UE_TRACE_EVENT_END()
+
 UE_TRACE_EVENT_BEGIN(Object, ObjectLifetimeEnd2)
 	UE_TRACE_EVENT_FIELD(uint64, Cycle)
 	UE_TRACE_EVENT_FIELD(double, RecordingTime)
@@ -117,6 +126,9 @@ int32 GetTypeHash(const FObjectIdAnnotation& Annotation)
 
 // Object annotations used for tracing
 // FUObjectAnnotationSparse<FTracedObjectAnnotation, true> GObjectTracedAnnotations;
+
+// GObjectTracedSet must only be accessed in the open, and must be protected by the GObjectTracedSetLock.
+// Changing GObjectTracedSet in the closed is likely to cause a validation error.
 FRWLock GObjectTracedSetLock;
 TSet<uint64> GObjectTracedSet;
 FUObjectAnnotationSparseSearchable<FObjectIdAnnotation, true> GObjectIdAnnotations;
@@ -124,7 +136,7 @@ FUObjectAnnotationSparseSearchable<FObjectIdAnnotation, true> GObjectIdAnnotatio
 // Handle used to hook to world tick
 static FDelegateHandle WorldTickStartHandle;
 
-void TickObjectTraceWorldSubsystem(UWorld* InWorld, ELevelTick InTickType, float InDeltaSeconds)
+static void TickObjectTraceWorldSubsystem(UWorld* InWorld, ELevelTick InTickType, float InDeltaSeconds)
 {
 	if(InTickType == LEVELTICK_All)
 	{
@@ -146,6 +158,26 @@ void TickObjectTraceWorldSubsystem(UWorld* InWorld, ELevelTick InTickType, float
 	}
 }
 
+// Returns true if the object ID was added to the traced set.
+// Returns false if the object ID already existed in the set.
+// If the object ID was already in the set, we don't need to log it again.
+UE_AUTORTFM_ALWAYS_OPEN static bool AddObjectToTracedSet(uint64 ObjectId)
+{
+	{
+		FRWScopeLock ScopeLock(GObjectTracedSetLock, SLT_ReadOnly);
+		if (GObjectTracedSet.Contains(ObjectId))
+		{
+			// We've already traced this object ID, so it can be skipped.
+			return false;
+		}
+	}
+
+	// We haven't traced this object yet. Add its ID to the set.
+	FRWScopeLock ScopeLock(GObjectTracedSetLock, SLT_Write);
+	GObjectTracedSet.Add(ObjectId);
+	return true;
+}
+
 void FObjectTrace::Init()
 {
 	WorldTickStartHandle = FWorldDelegates::OnWorldTickStart.AddStatic(&TickObjectTraceWorldSubsystem);
@@ -160,10 +192,11 @@ void FObjectTrace::Reset()
 {
 	GObjectIdAnnotations.RemoveAllAnnotations();
 	
+	UE_AUTORTFM_OPEN
 	{
-		FRWScopeLock ScopeLock(GObjectTracedSetLock,SLT_Write);
+		FRWScopeLock ScopeLock(GObjectTracedSetLock, SLT_Write);
 		GObjectTracedSet.Empty();
-	}
+	};
 }
 
 uint64 FObjectTrace::GetObjectId(const UObject* InObject)
@@ -304,18 +337,9 @@ void FObjectTrace::OutputClass(const UClass* InClass)
 		return;
 	}
 	uint64 ObjectId = GetObjectId(InClass);
-
+	if (!AddObjectToTracedSet(ObjectId))
 	{
-		FRWScopeLock ScopeLock(GObjectTracedSetLock, SLT_ReadOnly);
-		if (GObjectTracedSet.Contains(ObjectId))
-		{
-			// Already traced, so skip
-			return;
-		}
-	}
-	{
-		FRWScopeLock ScopeLock(GObjectTracedSetLock, SLT_Write);
-		GObjectTracedSet.Add(ObjectId);
+		return;
 	}
 
 	OutputClass(InClass->GetSuperClass());
@@ -380,19 +404,11 @@ void FObjectTrace::OutputObject(const UObject* InObject)
 	{
 		return;
 	}
-	uint64 ObjectId = GetObjectId(InObject);
 	
+	uint64 ObjectId = GetObjectId(InObject);
+	if (!AddObjectToTracedSet(ObjectId))
 	{
-		FRWScopeLock ScopeLock(GObjectTracedSetLock, SLT_ReadOnly);
-		if (GObjectTracedSet.Contains(ObjectId))
-		{
-			// Already traced, so skip
-			return;
-		}
-	}
-	{
-		FRWScopeLock ScopeLock(GObjectTracedSetLock, SLT_Write);
-		GObjectTracedSet.Add(ObjectId);
+		return;
 	}
 
 	OutputObject(InObject->GetOuter());
@@ -415,6 +431,34 @@ void FObjectTrace::OutputObject(const UObject* InObject)
 		<< ObjectLifetimeBegin2.Cycle(FPlatformTime::Cycles64())
 		<< ObjectLifetimeBegin2.RecordingTime(FObjectTrace::GetWorldElapsedTime(InObject->GetWorld()))
 		<< ObjectLifetimeBegin2.Id(GetObjectId(InObject));
+}
+
+void FObjectTrace::OutputObjectTransform(const UObject* InObject, const FTransform& InTransform, ETeleportType InTeleportType)
+{
+	bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(ObjectChannel);
+	if (!bChannelEnabled || InObject == nullptr)
+	{
+		return;
+	}
+
+	if(InObject->HasAnyFlags(RF_ClassDefaultObject))
+	{
+		return;
+	}
+
+	if (CANNOT_TRACE_OBJECT(InObject->GetWorld()))
+	{
+		return;
+	}
+
+	TRACE_OBJECT(InObject);
+
+	UE_TRACE_LOG(Object, ObjectTransform, ObjectChannel)
+		<< ObjectTransform.Cycle(FPlatformTime::Cycles64())
+		<< ObjectTransform.RecordingTime(FObjectTrace::GetWorldElapsedTime(InObject->GetWorld()))
+		<< ObjectTransform.Id(GetObjectId(InObject))
+		<< ObjectTransform.TeleportType(static_cast<uint8>(InTeleportType))
+		<< ObjectTransform.Transform(reinterpret_cast<const double*>(&InTransform), sizeof(FTransform) / sizeof(double));
 }
 
 void FObjectTrace::OutputObjectEvent(const UObject* InObject, const TCHAR* InEvent)
@@ -520,9 +564,8 @@ void FObjectTrace::OutputWorld(const UWorld* InWorld)
 		<< World.NetMode((uint8)InWorld->GetNetMode())
 		<< World.IsSimulating(bIsSimulating);
 
-	// Trace object AFTER world info so we dont risk world info not being present in the trace
+	// Trace object AFTER world info so we don't risk world info not being present in the trace
 	TRACE_OBJECT(InWorld);
 }
 
 #endif
-

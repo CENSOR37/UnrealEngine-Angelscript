@@ -13,6 +13,7 @@
 #include "Misc/ScopedSlowTask.h"
 #include "Engine/CollisionProfile.h"
 #include "Math/ScaleRotationTranslationMatrix.h"
+#include "Serialization/MemoryReader.h"
 #include "UObject/AssetRegistryTagsContext.h"
 #include "UObject/EditorObjectVersion.h"
 #include "PhysicsEngine/BoxElem.h"
@@ -81,6 +82,8 @@
 #include "Logging/MessageLog.h"
 #include "Misc/UObjectToken.h"
 #include "Streaming/StaticMeshUpdate.h"
+#include "Streaming/TextureStreamingHelpers.h"
+#include "ProfilingDebugging/IoStoreTrace.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(StaticMesh)
 
@@ -170,6 +173,12 @@ static TAutoConsoleVariable<bool> CVarStaticMeshDefaultMeshPaintTextureSupport(
 	TEXT("Default setting for whether static mesh assets support mesh paint textures."),
 	ECVF_Default);
 
+static TAutoConsoleVariable<bool> CVarStaticMeshRayTracingProxies(
+	TEXT("r.StaticMesh.RayTracingProxies"),
+	true,
+	TEXT("Whether to use dedicated ray tracing LODs."),
+	ECVF_ReadOnly);
+
 #if ENABLE_COOK_STATS
 namespace StaticMeshCookStats
 {
@@ -182,6 +191,17 @@ namespace StaticMeshCookStats
 #endif
 
 #if WITH_EDITOR
+
+static bool ShouldStripNaniteFallbackMesh(const ITargetPlatform* TargetPlatform, const UStaticMesh* StaticMesh)
+{
+	return DoesTargetPlatformSupportNanite(TargetPlatform)
+		&& TargetPlatform->ShouldStripNaniteFallbackMeshes()
+		&& StaticMesh->NaniteSettings.GenerateFallback != ENaniteGenerateFallback::Enabled
+		&& StaticMesh->HasValidNaniteData()
+		&& !StaticMesh->bAllowCPUAccess
+		&& !TargetPlatform->HasEditorOnlyData();
+}
+
 static void FillMaterialName(const TArray<FStaticMaterial>& StaticMaterials, TMap<int32, FName>& OutMaterialMap)
 {
 	OutMaterialMap.Empty(StaticMaterials.Num());
@@ -196,7 +216,8 @@ static void FillMaterialName(const TArray<FStaticMaterial>& StaticMaterials, TMa
 		OutMaterialMap.Add(MaterialIndex, MaterialName);
 	}
 }
-#endif
+
+#endif // WITH_EDITOR
 
 namespace UE::StaticMesh::Private::Constants
 {
@@ -223,12 +244,32 @@ void FStaticMeshAsyncBuildWorker::DoWork()
 
 	if (PostLoadContext.IsValid())
 	{
+		UE::Tasks::FCancellationTokenScope CancellationScope(PostLoadContext->CancellationToken);
 		StaticMesh->ExecutePostLoadInternal(*PostLoadContext);
 	}
 
 	if (BuildContext.IsValid())
 	{
+		UE::Tasks::FCancellationTokenScope CancellationScope(BuildContext->CancellationToken);
 		BuildContext->bHasRenderDataChanged = StaticMesh->ExecuteBuildInternal(BuildContext->BuildParameters);
+	}
+}
+
+void FStaticMeshAsyncBuildWorker::MarkAsCanceled()
+{
+	if (FStaticMeshCompilingManager::Get().IsAsyncCompilationCancelable())
+	{
+	    TRACE_CPUPROFILER_EVENT_SCOPE(FStaticMeshAsyncBuildWorker::MarkAsCanceled);
+    
+	    if (PostLoadContext.IsValid())
+	    {
+		    PostLoadContext->CancellationToken.Cancel();
+	    }
+    
+	    if (BuildContext.IsValid())
+	    {
+		    BuildContext->CancellationToken.Cancel();
+	    }
 	}
 }
 
@@ -261,28 +302,34 @@ void FStaticMeshSectionAreaWeightedTriangleSamplerBuffer::InitRHI(FRHICommandLis
 		}
 		const uint32 SizeByte = TriangleCount * sizeof(SectionTriangleInfo);
 
-		FRHIResourceCreateInfo CreateInfo(TEXT("StaticMeshSectionAreaWeightedTriangleSamplerBuffer"));
-		BufferSectionTriangleRHI = RHICmdList.CreateBuffer(SizeByte, BUF_Static | BUF_VertexBuffer | BUF_ShaderResource, 0, ERHIAccess::VertexOrIndexBuffer | ERHIAccess::SRVMask, CreateInfo);
+		const FRHIBufferCreateDesc Desc =
+			FRHIBufferCreateDesc::CreateVertex<SectionTriangleInfo>(TEXT("StaticMeshSectionAreaWeightedTriangleSamplerBuffer"), TriangleCount)
+			.AddUsage(BUF_Static | BUF_ShaderResource)
+			.SetInitialState(ERHIAccess::VertexOrIndexBuffer | ERHIAccess::SRVMask)
+			.SetInitActionInitializer();
+
+		TRHIBufferInitializer<SectionTriangleInfo> Initializer = RHICmdList.CreateBufferInitializer(Desc);
 
 		// Now compute the alias look up table for unifor; distribution for all section and all triangles
-		SectionTriangleInfo* SectionTriangleInfoBuffer = (SectionTriangleInfo*)RHICmdList.LockBuffer(BufferSectionTriangleRHI, 0, SizeByte, RLM_WriteOnly);
-		for (uint32 i = 0; i < AllSectionCount; ++i)
+		for (uint32 SectionIndex = 0; SectionIndex < AllSectionCount; SectionIndex++)
 		{
-			FStaticMeshSectionAreaWeightedTriangleSampler& sampler = (*Samplers)[i];
-			TArrayView<const float> ProbTris = sampler.GetProb();
-			TArrayView<const int32> AliasTris = sampler.GetAlias();
-			const uint32 NumTriangle = sampler.GetNumEntries();
+			const FStaticMeshSectionAreaWeightedTriangleSampler& TriangleSampler = (*Samplers)[SectionIndex];
+			TConstArrayView<float> ProbTris = TriangleSampler.GetProb();
+			TConstArrayView<int32> AliasTris = TriangleSampler.GetAlias();
+			const uint32 NumTriangle = TriangleSampler.GetNumEntries();
 
-			for (uint32 t = 0; t < NumTriangle; ++t)
+			for (uint32 TriangleIndex = 0; TriangleIndex < NumTriangle; TriangleIndex++)
 			{
-				SectionTriangleInfo NewTriangleInfo = { ProbTris[t], (uint32)AliasTris[t] };
-				*SectionTriangleInfoBuffer = NewTriangleInfo;
-				SectionTriangleInfoBuffer++;
+				SectionTriangleInfo NewTriangleInfo = { ProbTris[TriangleIndex], (uint32)AliasTris[TriangleIndex] };
+				Initializer[TriangleIndex] = NewTriangleInfo;
 			}
 		}
-		RHICmdList.UnlockBuffer(BufferSectionTriangleRHI);
-
-		BufferSectionTriangleSRV = RHICmdList.CreateShaderResourceView(BufferSectionTriangleRHI, sizeof(SectionTriangleInfo), PF_R32G32_UINT);
+		BufferSectionTriangleRHI = Initializer.Finalize();
+		BufferSectionTriangleSRV = RHICmdList.CreateShaderResourceView(
+			BufferSectionTriangleRHI, 
+			FRHIViewDesc::CreateBufferSRV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(PF_R32G32_UINT));
 	}
 }
 
@@ -380,6 +427,11 @@ bool FStaticMeshLODResources::IsLODCookedOut(const ITargetPlatform* TargetPlatfo
 {
 	check(StaticMesh);
 #if WITH_EDITOR
+	if (TargetPlatform && ShouldStripNaniteFallbackMesh(TargetPlatform, StaticMesh))
+	{
+		return true;
+	}
+
 	if (!bIsBelowMinLOD)
 	{
 		return false;
@@ -582,13 +634,20 @@ void FStaticMeshLODResources::SerializeBuffers(FArchive& Ar, UStaticMesh* OwnerS
 		AdjacencyIndexBuffer.Serialize(Ar, bNeedsCPUAccess);
 	}
 
-	FRayTracingGeometry DummyRayTracingGeometry;
-	FRayTracingGeometry* SerializedRayTracingGeometry = RayTracingGeometry != nullptr ? RayTracingGeometry : &DummyRayTracingGeometry;
-
 	if (bSerializeRayTracingGeometry)
 	{
+		FRayTracingGeometry DummyRayTracingGeometry;
+		FRayTracingGeometry* SerializedRayTracingGeometry = RayTracingGeometry != nullptr ? RayTracingGeometry : &DummyRayTracingGeometry;
+
+		Ar << SerializedRayTracingGeometry->RawDataHeader;
 		SerializedRayTracingGeometry->RawData.BulkSerialize(Ar);
 		AccumRayTracingGeometrySize(*SerializedRayTracingGeometry, OutBuffersSize.SerializedBuffersSize);
+
+		if (Ar.IsLoading() && RayTracing::ShouldForceRuntimeBLAS())
+		{
+			SerializedRayTracingGeometry->RawDataHeader = FRayTracingGeometryOfflineDataHeader();
+			SerializedRayTracingGeometry->RawData.Discard();
+		}
 	}
 
 	AreaWeightedSectionSamplers.SetNum(Sections.Num());
@@ -689,6 +748,17 @@ void FStaticMeshLODResources::SerializeAvailabilityInfo(FArchive& Ar)
 		FRawStaticIndexBuffer AdjacencyIndexBuffer;
 		AdjacencyIndexBuffer.SerializeMetaData(Ar);
 	}
+
+	{
+		FRayTracingGeometry DummyRayTracingGeometry;
+		FRayTracingGeometry* SerializedRayTracingGeometry = RayTracingGeometry != nullptr ? RayTracingGeometry : &DummyRayTracingGeometry;
+		Ar << SerializedRayTracingGeometry->RawDataHeader;
+
+		if (Ar.IsLoading() && RayTracing::ShouldForceRuntimeBLAS())
+		{
+			SerializedRayTracingGeometry->RawDataHeader = FRayTracingGeometryOfflineDataHeader();
+		}
+	}
 }
 
 void FStaticMeshLODResources::ClearAvailabilityInfo()
@@ -733,6 +803,7 @@ void FStaticMeshLODResources::Serialize(FArchive& Ar, UObject* Owner, int32 Inde
 	FStripDataFlags StripFlags(Ar, ClassDataStripFlags);
 
 	Ar << Sections;
+	Ar << SourceMeshBounds;
 	Ar << MaxDeviation;
 
 #if WITH_EDITORONLY_DATA
@@ -1284,13 +1355,6 @@ void FStaticMeshVertexBuffers::InitFromDynamicVertex(FRHICommandListBase* RHICmd
 	}
 };
 
-void FStaticMeshVertexBuffers::SetOwnerName(const FName& OwnerName)
-{
-	PositionVertexBuffer.SetOwnerName(OwnerName);
-	StaticMeshVertexBuffer.SetOwnerName(OwnerName);
-	ColorVertexBuffer.SetOwnerName(OwnerName);
-}
-
 FStaticMeshLODResources::FStaticMeshLODResources(bool bAddRef)
 	: CardRepresentationData(nullptr)
 	, MaxDeviation(0.0f)
@@ -1378,46 +1442,40 @@ void FStaticMeshLODResources::InitResources(UStaticMesh* Parent, int32 LODIndex)
 		UpdateIndexMemoryStats<true>();
 	}
 
-	IndexBuffer.SetOwnerName(OwnerName);
-	BeginInitResource(&IndexBuffer);
+	BeginInitResource(OwnerName, &IndexBuffer);
+
 	if(bHasWireframeIndices)
 	{
-		AdditionalIndexBuffers->WireframeIndexBuffer.SetOwnerName(OwnerName);
-		BeginInitResource(&AdditionalIndexBuffers->WireframeIndexBuffer);
+		BeginInitResource(OwnerName, &AdditionalIndexBuffers->WireframeIndexBuffer);
 	}
-	VertexBuffers.StaticMeshVertexBuffer.SetOwnerName(OwnerName);
-	BeginInitResource(&VertexBuffers.StaticMeshVertexBuffer);
-	VertexBuffers.PositionVertexBuffer.SetOwnerName(OwnerName);
-	BeginInitResource(&VertexBuffers.PositionVertexBuffer);
+
+	BeginInitResource(OwnerName, &VertexBuffers.StaticMeshVertexBuffer);
+	BeginInitResource(OwnerName, &VertexBuffers.PositionVertexBuffer);
+
 	if(bHasColorVertexData)
 	{
-		VertexBuffers.ColorVertexBuffer.SetOwnerName(OwnerName);
-		BeginInitResource(&VertexBuffers.ColorVertexBuffer);
+		BeginInitResource(OwnerName, &VertexBuffers.ColorVertexBuffer);
 	}
 
 	if (bHasReversedIndices)
 	{
-		AdditionalIndexBuffers->ReversedIndexBuffer.SetOwnerName(OwnerName);
-		BeginInitResource(&AdditionalIndexBuffers->ReversedIndexBuffer);
+		BeginInitResource(OwnerName, &AdditionalIndexBuffers->ReversedIndexBuffer);
 	}
 
 	if (bHasDepthOnlyIndices)
 	{
-		DepthOnlyIndexBuffer.SetOwnerName(OwnerName);
-		BeginInitResource(&DepthOnlyIndexBuffer);
+		BeginInitResource(OwnerName, &DepthOnlyIndexBuffer);
 	}
 
 	if (bHasReversedDepthOnlyIndices)
 	{
-		AdditionalIndexBuffers->ReversedDepthOnlyIndexBuffer.SetOwnerName(OwnerName);
-		BeginInitResource(&AdditionalIndexBuffers->ReversedDepthOnlyIndexBuffer);
+		BeginInitResource(OwnerName, &AdditionalIndexBuffers->ReversedDepthOnlyIndexBuffer);
 	}
 
 	if (Parent && Parent->bSupportGpuUniformlyDistributedSampling && Parent->bSupportUniformlyDistributedSampling && (AreaWeightedSampler.GetNumEntries() > 0))
 	{
 		AreaWeightedSectionSamplersBuffer.Init(&AreaWeightedSectionSamplers);
-		AreaWeightedSectionSamplersBuffer.SetOwnerName(OwnerName);
-		BeginInitResource(&AreaWeightedSectionSamplersBuffer);
+		BeginInitResource(OwnerName, &AreaWeightedSectionSamplersBuffer);
 	}
 
 	if (Parent && !Parent->bSupportRayTracing)
@@ -1642,14 +1700,11 @@ void FStaticMeshRayTracingProxyLOD::InitResources(UStaticMesh* Parent, int32 LOD
 
 	if (bOwnsBuffers)
 	{
-		IndexBuffer->SetOwnerName(OwnerName);
-		BeginInitResource(IndexBuffer);
-		VertexBuffers->StaticMeshVertexBuffer.SetOwnerName(OwnerName);
-		BeginInitResource(&VertexBuffers->StaticMeshVertexBuffer);
-		VertexBuffers->PositionVertexBuffer.SetOwnerName(OwnerName);
-		BeginInitResource(&VertexBuffers->PositionVertexBuffer);
+		BeginInitResource(OwnerName, IndexBuffer);
 
-		// todo: support ColorVertexBuffer
+		BeginInitResource(OwnerName, &VertexBuffers->StaticMeshVertexBuffer);
+		BeginInitResource(OwnerName, &VertexBuffers->PositionVertexBuffer);
+		BeginInitResource(OwnerName, &VertexBuffers->ColorVertexBuffer);
 	}
 
 	if (Parent && !Parent->bSupportRayTracing)
@@ -1660,6 +1715,14 @@ void FStaticMeshRayTracingProxyLOD::InitResources(UStaticMesh* Parent, int32 LOD
 #if RHI_RAYTRACING
 	if (IsRayTracingAllowed() && RayTracingGeometry != nullptr && bOwnsRayTracingGeometry)
 	{
+		if (RayTracingGeometry->RawDataHeader.IsValid())
+		{
+			FRayTracingAccelerationStructureOfflineMetadata OfflineMetadata = RHIGetRayTracingGeometryOfflineMetadata(RayTracingGeometry->RawDataHeader);
+
+			OfflineBVHOffset += OfflineMetadata.SerializedOffset;
+			OfflineBVHSize = OfflineMetadata.SerializedSize;
+		}
+
 		ENQUEUE_RENDER_COMMAND(InitStaticMeshRayTracingGeometry)(
 			[this, DebugName = (Parent ? Parent->GetFName() : NAME_None), OwnerName](FRHICommandListImmediate& RHICmdList)
 			{
@@ -1710,6 +1773,23 @@ void FStaticMeshRayTracingProxyLOD::Serialize(FArchive& Ar, UObject* Owner, int3
 {
 	UStaticMesh* OwnerStaticMesh = Cast<UStaticMesh>(Owner);
 
+#if WITH_EDITOR
+	// if the ray tracing proxy is using the fallback mesh but it will be stripped from the cooked build
+	// the ray tracing proxy needs to adopt the fallback mesh
+	const bool bAdoptFallbackMesh = ShouldStripNaniteFallbackMesh(Ar.CookingTarget(), OwnerStaticMesh);
+#else
+	const bool bAdoptFallbackMesh = false;
+#endif
+
+	const bool bOwnsBuffersBackup = bOwnsBuffers;
+	const bool bOwnsRayTracingGeometryBackup = bOwnsRayTracingGeometry;
+
+	if (bAdoptFallbackMesh)
+	{
+		bOwnsBuffers = true;
+		bOwnsRayTracingGeometry = true;
+	}
+
 	bool bTmpOwnsBuffers = bOwnsBuffers;
 	Ar << bTmpOwnsBuffers;
 	bOwnsBuffers = bTmpOwnsBuffers;
@@ -1747,29 +1827,36 @@ void FStaticMeshRayTracingProxyLOD::Serialize(FArchive& Ar, UObject* Owner, int3
 		RayTracingGeometry = new FRayTracingGeometry();
 	}
 
+	// TODO: Support DDC streaming in editor
+	bool bTmpBuffersInlined = !Ar.IsCooking();
+	Ar << bTmpBuffersInlined;
+	bBuffersInlined = bTmpBuffersInlined;
+
 	if (bBuffersInlined)
 	{
 		SerializeBuffers(Ar, OwnerStaticMesh, 0);
+		SerializeRayTracingGeometry(Ar, OwnerStaticMesh, 0);
+		SerializeMetaData(Ar);
 	}
 	else
 	{
 #if WITH_EDITOR
-		// Serialize buffers to FByteBulkData when saving to DDC
-		// (don't need to do it again when cooking)
-		if (Ar.IsSaving() && !Ar.IsCooking())
+		if (Ar.IsSaving())
 		{
+			checkf(Ar.IsCooking(), TEXT("Only expected to serialize buffers to FByteBulkData when cooking."));
+
 			TArray<uint8> TmpBuff;
-			uint32 BuffersSize = 0;
 
 			{
 				FMemoryWriter MemWriter(TmpBuff, /*bIsPersistent=*/ true);
 				MemWriter.SetSavePackageData(Ar.GetSavePackageData());
 				MemWriter.SetByteSwapping(Ar.IsByteSwapping());
 
-				BuffersSize = SerializeBuffers(MemWriter, OwnerStaticMesh, 0);
+				SerializeBuffers(MemWriter, OwnerStaticMesh, 0);
+				SerializeRayTracingGeometry(MemWriter, OwnerStaticMesh, 0);
 			}
 
-			if(BuffersSize > 0)
+			if(!TmpBuff.IsEmpty())
 			{
 				StreamableData.Lock(LOCK_READ_WRITE);
 
@@ -1783,36 +1870,274 @@ void FStaticMeshRayTracingProxyLOD::Serialize(FArchive& Ar, UObject* Owner, int3
 #endif
 		
 		StreamableData.Serialize(Ar, Owner, Index);
+
+		SerializeMetaData(Ar);
+	}
+
+	if (bAdoptFallbackMesh)
+	{
+		// revert back to original state to prevent issues with ownership
+		bOwnsBuffers = bOwnsBuffersBackup;
+		bOwnsRayTracingGeometry = bOwnsRayTracingGeometryBackup;
 	}
 }
 
-uint32 FStaticMeshRayTracingProxyLOD::SerializeBuffers(FArchive& Ar, UStaticMesh* OwnerStaticMesh, uint8 InStripFlags)
+void FStaticMeshRayTracingProxyLOD::SerializeBuffers(FArchive& Ar, UStaticMesh* OwnerStaticMesh, uint8 InStripFlags)
 {
-	uint32 OutSize = 0;
-
 	if (bOwnsBuffers)
 	{
+		const int64 BeforeOffset = Ar.Tell();
+
 		VertexBuffers->PositionVertexBuffer.Serialize(Ar, false);
 		VertexBuffers->StaticMeshVertexBuffer.Serialize(Ar, false);
 		VertexBuffers->ColorVertexBuffer.Serialize(Ar, false);
 
 		IndexBuffer->Serialize(Ar, false);
 
-		OutSize += VertexBuffers->PositionVertexBuffer.GetNumVertices() * VertexBuffers->PositionVertexBuffer.GetStride();
-		OutSize += VertexBuffers->StaticMeshVertexBuffer.GetResourceSize();
-		OutSize += VertexBuffers->ColorVertexBuffer.GetNumVertices() * VertexBuffers->ColorVertexBuffer.GetStride();
+		const int64 AfterOffset = Ar.Tell();
 
-		OutSize += IndexBuffer->GetIndexDataSize();
+		if (Ar.IsSaving())
+		{
+			BuffersSize = AfterOffset - BeforeOffset;
+		}
+	}
+}
+
+void FStaticMeshRayTracingProxyLOD::SerializeRayTracingGeometry(FArchive& Ar, UStaticMesh* OwnerStaticMesh, uint8 InStripFlags)
+{
+	if (bOwnsRayTracingGeometry)
+	{
+		// logic similar to TArray::BulkSerialize(...)
+		// but want to track specific offset of RawData to be able to stream-in specific chunks based on FRayTracingAccelerationStructureOfflineMetadata
+
+		uint32 RawDataNum = RayTracingGeometry->RawData.Num();
+		Ar << RawDataNum;
+
+		if (Ar.IsLoading())
+		{
+			RayTracingGeometry->RawData.Empty(RawDataNum);
+			RayTracingGeometry->RawData.AddUninitialized(RawDataNum);
+		}
+
+		const int64 BeforeOffset = Ar.Tell();
+
+		Ar.Serialize(RayTracingGeometry->RawData.GetData(), RawDataNum * RayTracingGeometry->RawData.GetTypeSize());
+
+		const int64 AfterOffset = Ar.Tell();
+
+		if (Ar.IsSaving())
+		{
+			OfflineBVHOffset = BeforeOffset;
+			OfflineBVHSize = AfterOffset - BeforeOffset;
+		}
+
+		if (Ar.IsLoading() && RayTracing::ShouldForceRuntimeBLAS())
+		{
+			RayTracingGeometry->RawData.Discard();
+		}
+	}
+}
+
+void FStaticMeshRayTracingProxyLOD::SerializeMetaData(FArchive& Ar)
+{
+	if (bOwnsBuffers)
+	{
+		Ar << BuffersSize;
+
+		VertexBuffers->PositionVertexBuffer.SerializeMetaData(Ar);
+		VertexBuffers->StaticMeshVertexBuffer.SerializeMetaData(Ar);
+		VertexBuffers->ColorVertexBuffer.SerializeMetaData(Ar);
+
+		IndexBuffer->SerializeMetaData(Ar);
 	}
 
 	if (bOwnsRayTracingGeometry)
 	{
-		RayTracingGeometry->RawData.BulkSerialize(Ar);
+		Ar << OfflineBVHOffset;
+		Ar << OfflineBVHSize;
 
-		OutSize += RayTracingGeometry->RawData.Num();
+		Ar << RayTracingGeometry->RawDataHeader;
+
+		if (Ar.IsLoading() && RayTracing::ShouldForceRuntimeBLAS())
+		{
+			RayTracingGeometry->RawDataHeader = FRayTracingGeometryOfflineDataHeader();
+		}
+	}
+}
+
+uint32 FStaticMeshRayTracingProxyLOD::GetRequestSize() const
+{
+	const uint32 RequestSize = BuffersSize + OfflineBVHSize;
+	check(RequestSize < StreamableData.GetBulkDataSize());
+	return RequestSize;
+}
+
+uint32 FStaticMeshRayTracingProxyLOD::GetRequestSizeBVH() const
+{
+	const uint32 RequestSize = OfflineBVHSize;
+	check(RequestSize < StreamableData.GetBulkDataSize());
+	return RequestSize;
+}
+
+uint32 FStaticMeshRayTracingProxyLOD::GetRequestSizeBuffers() const
+{
+	const uint32 RequestSize = BuffersSize;
+	check(RequestSize < StreamableData.GetBulkDataSize());
+	return RequestSize;
+}
+
+bool FStaticMeshRayTracingProxyLOD::AreBuffersStreamedIn() const
+{
+	return bBuffersStreamedIn;
+}
+
+bool FStaticMeshRayTracingProxyLOD::IsBVHStreamedIn() const
+{
+	return bRayTracingGeometryStreamedIn;
+}
+
+void FStaticMeshRayTracingProxyLOD::IssueRequest(FBulkDataBatchRequest& Request, FIoBuffer& RequestBuffer, bool bBuffersOnly)
+{
+	checkf(!StreamableData.IsBulkDataLoaded(), TEXT("Bulk data should not be loaded yet!"));
+	checkf(StreamableData.CanLoadFromDisk(), TEXT("Bulk data is not loaded and cannot be loaded from disk!"));
+	check(!StreamableData.IsStoredCompressedOnDisk()); // We do not support compressed Bulkdata for this system. Limitation of the streaming request/bulk data
+
+	const bool bRequestBuffers = BuffersSize > 0;
+	const bool bRequestOfflineBVH = OfflineBVHSize > 0 && !bBuffersOnly;
+
+	uint32 BatchSize = 0;
+	BatchSize += bRequestBuffers ? 1 : 0;
+	BatchSize += bRequestOfflineBVH ? 1 : 0;
+
+	// TODO: We're currently using a single batch per request so we can individually cancel and wait on requests.
+	// This isn't ideal and should be revisited in the future.
+	TRACE_IOSTORE_METADATA_SCOPE_TAG("StaticMeshRayTracingProxyLOD");
+	FBulkDataBatchRequest::FScatterGatherBuilder Batch = FBulkDataBatchRequest::ScatterGather(BatchSize);
+	if (bRequestBuffers)
+	{
+		Batch.Read(StreamableData, 0, BuffersSize);
+	}
+	if (bRequestOfflineBVH)
+	{
+		Batch.Read(StreamableData, OfflineBVHOffset, OfflineBVHSize);
+	}
+	Batch.Issue(RequestBuffer, AIOP_Low, [](FBulkDataRequest::EStatus)
+		{
+#if !UE_BUILD_SHIPPING
+			// On some platforms the IO is too fast to test cancellation requests timing issues.
+			if (FRenderAssetStreamingSettings::ExtraIOLatencyRayTracing > 0)
+			{
+				FPlatformProcess::Sleep(FRenderAssetStreamingSettings::ExtraIOLatencyRayTracing * .001f); // Slow down the streaming.
+			}
+#endif
+		}, Request);
+}
+
+void FStaticMeshRayTracingProxyLOD::InitWithStreamedData(FRHICommandListBase& RHICmdList, FMemoryView StreamedData, bool bBuffersOnly)
+{
+	FMemoryReaderView Ar(StreamedData, /*bIsPersistent=*/ true);
+
+	SerializeBuffers(Ar, /*OwnerStaticMesh*/nullptr, /*InStripFlags*/0);
+
+	if (bOwnsRayTracingGeometry && OfflineBVHSize > 0 && !bBuffersOnly)
+	{
+		RayTracingGeometry->RawData.Empty(OfflineBVHSize);
+		RayTracingGeometry->RawData.AddUninitialized(OfflineBVHSize);
+		Ar.Serialize(RayTracingGeometry->RawData.GetData(), OfflineBVHSize);
+
+		if (Ar.IsLoading() && RayTracing::ShouldForceRuntimeBLAS())
+		{
+			RayTracingGeometry->RawData.Discard();
+		}
+	}
+	
+	check(!Ar.IsError());
+
+	if (bOwnsBuffers)
+	{
+		FStaticMeshVertexBuffers& VBs = *VertexBuffers;
+		FBufferRHIRef TangentsVertexBuffer = VBs.StaticMeshVertexBuffer.CreateTangentsRHIBuffer(RHICmdList);
+		FBufferRHIRef TexCoordVertexBuffer = VBs.StaticMeshVertexBuffer.CreateTexCoordRHIBuffer(RHICmdList);
+		FBufferRHIRef PositionVertexBuffer = VBs.PositionVertexBuffer.CreateRHIBuffer(RHICmdList);
+		FBufferRHIRef ColorVertexBuffer = VBs.ColorVertexBuffer.CreateRHIBuffer(RHICmdList);
+		FBufferRHIRef IndexBufferRHI = IndexBuffer->CreateRHIBuffer(RHICmdList);
+
+		FRHIResourceReplaceBatcher Batcher(RHICmdList, 1);
+
+		VBs.StaticMeshVertexBuffer.InitRHIForStreaming(TangentsVertexBuffer, TexCoordVertexBuffer, Batcher);
+		VBs.PositionVertexBuffer.InitRHIForStreaming(PositionVertexBuffer, Batcher);
+		VBs.ColorVertexBuffer.InitRHIForStreaming(ColorVertexBuffer, Batcher);
+		IndexBuffer->InitRHIForStreaming(IndexBufferRHI, Batcher);
+
+		bBuffersStreamedIn = true;
 	}
 
-	return OutSize;
+#if RHI_RAYTRACING
+	if (bOwnsRayTracingGeometry && !bBuffersOnly)
+	{
+		{
+			FRHIResourceReplaceBatcher Batcher(RHICmdList, 1);
+			FRayTracingGeometryInitializer IntermediateInitializer = RayTracingGeometry->Initializer;
+			IntermediateInitializer.Type = ERayTracingGeometryInitializerType::StreamingSource;
+
+			if (!RayTracingGeometry->RawData.IsEmpty())
+			{
+				IntermediateInitializer.OfflineData = &RayTracingGeometry->RawData;
+			}
+
+			FRayTracingGeometryRHIRef IntermediateRayTracingGeometry = RHICmdList.CreateRayTracingGeometry(IntermediateInitializer);
+
+			RayTracingGeometry->SetRequiresBuild(IntermediateInitializer.OfflineData == nullptr || IntermediateRayTracingGeometry->IsCompressed());
+
+			RayTracingGeometry->InitRHIForStreaming(IntermediateRayTracingGeometry, Batcher);
+
+			// When Batcher goes out of scope it will add commands to copy the BLAS buffers on RHI thread.
+			// We need to do it before we build the current geometry (also on RHI thread).
+		}
+
+		if (!RayTracingGeometry->GetRequiresBuild())
+		{
+			// only need to request here if no build will be requested since build path already requests update as necessary
+			GRayTracingGeometryManager->RequestUpdateCachedRenderState(RayTracingGeometry->GroupHandle);
+		}
+
+		RayTracingGeometry->RequestBuildIfNeeded(RHICmdList, ERTAccelerationStructureBuildPriority::Normal);
+
+		bRayTracingGeometryStreamedIn = true;
+	}
+#endif // RHI_RAYTRACING
+}
+
+void FStaticMeshRayTracingProxyLOD::ReleaseForStreaming(FRHIResourceReplaceBatcher& Batcher)
+{
+	ReleaseBVHForStreaming(Batcher);
+	ReleaseBuffersForStreaming(Batcher);
+}
+
+void FStaticMeshRayTracingProxyLOD::ReleaseBVHForStreaming(FRHIResourceReplaceBatcher& Batcher)
+{
+#if RHI_RAYTRACING
+	if (bOwnsRayTracingGeometry && bRayTracingGeometryStreamedIn)
+	{
+		RayTracingGeometry->ReleaseRHIForStreaming(Batcher);
+
+		bRayTracingGeometryStreamedIn = false;
+	}
+#endif // RHI_RAYTRACING
+}
+
+void FStaticMeshRayTracingProxyLOD::ReleaseBuffersForStreaming(FRHIResourceReplaceBatcher& Batcher)
+{
+	if (bOwnsBuffers && bBuffersStreamedIn)
+	{
+		VertexBuffers->PositionVertexBuffer.ReleaseRHIForStreaming(Batcher);
+		VertexBuffers->StaticMeshVertexBuffer.ReleaseRHIForStreaming(Batcher);
+		VertexBuffers->ColorVertexBuffer.ReleaseRHIForStreaming(Batcher);
+
+		IndexBuffer->ReleaseRHIForStreaming(Batcher);
+
+		bBuffersStreamedIn = false;
+	}
 }
 
 /*------------------------------------------------------------------------------
@@ -1857,6 +2182,23 @@ void FStaticMeshRayTracingProxy::Serialize(FArchive& Ar, UObject* Owner, FStatic
 {
 	FStripDataFlags StripFlags(Ar);
 
+	UStaticMesh* OwnerStaticMesh = Cast<UStaticMesh>(Owner);
+
+#if WITH_EDITOR
+	// if the ray tracing proxy is using the fallback mesh but it will be stripped from the cooked build
+	// the ray tracing proxy needs to adopt the fallback mesh
+	const bool bAdoptFallbackMesh = ShouldStripNaniteFallbackMesh(Ar.CookingTarget(), OwnerStaticMesh);
+#else
+	const bool bAdoptFallbackMesh = false;
+#endif
+
+	const bool bUsingRenderingLODsBackup = bUsingRenderingLODs;
+
+	if (bAdoptFallbackMesh)
+	{
+		bUsingRenderingLODs = false;
+	}
+
 	Ar << bUsingRenderingLODs;
 
 	if (!StripFlags.IsAudioVisualDataStripped())
@@ -1899,6 +2241,14 @@ void FStaticMeshRayTracingProxy::Serialize(FArchive& Ar, UObject* Owner, FStatic
 			}
 		}
 	}
+
+#if WITH_EDITOR
+	if (bAdoptFallbackMesh)
+	{
+		// revert back to original state to prevent issues with ownership
+		bUsingRenderingLODs = bUsingRenderingLODsBackup;
+	}
+#endif
 }
 
 /*------------------------------------------------------------------------------
@@ -1907,6 +2257,7 @@ void FStaticMeshRayTracingProxy::Serialize(FArchive& Ar, UObject* Owner, FStatic
 
 FStaticMeshRenderData::FStaticMeshRenderData()
 	: bLODsShareStaticLighting(false)
+	, bHasNaniteFallbackMesh(false)
 	, bReadyForStreaming(false)
 	, NumInlinedLODs(0)
 	, CurrentFirstLODIdx(0)
@@ -2233,7 +2584,26 @@ void FStaticMeshRenderData::Serialize(FArchive& Ar, UStaticMesh* Owner, bool bCo
 	}
 
 	Ar << Bounds;
-	Ar << bLODsShareStaticLighting;
+
+#if WITH_EDITORONLY_DATA
+	if (bHasNaniteFallbackMesh && Ar.IsCooking() && Ar.IsSaving())
+	{
+		bHasNaniteFallbackMesh = (Owner->NaniteSettings.GenerateFallback == ENaniteGenerateFallback::Enabled || !Ar.CookingTarget()->ShouldStripNaniteFallbackMeshes());
+	}
+#endif // WITH_EDITORONLY_DATA
+
+	// pack multiple flags into a single uint8
+	static const uint8 LODsShareStaticLightingFlag = 1;
+	static const uint8 HasNaniteFallbackMeshFlag = 2;
+
+	uint8 bRenderDataFlags = 0;
+	bRenderDataFlags |= bLODsShareStaticLighting ? LODsShareStaticLightingFlag : 0;
+	bRenderDataFlags |= bHasNaniteFallbackMesh ? HasNaniteFallbackMeshFlag : 0;
+
+	Ar << bRenderDataFlags;
+
+	bLODsShareStaticLighting = (bRenderDataFlags & LODsShareStaticLightingFlag) != 0;
+	bHasNaniteFallbackMesh = (bRenderDataFlags & HasNaniteFallbackMeshFlag) != 0;
 
 	if (Ar.IsLoading() && Ar.CustomVer(FRenderingObjectVersion::GUID) < FRenderingObjectVersion::TextureStreamingMeshUVChannelData)
 	{
@@ -2315,6 +2685,12 @@ void FStaticMeshRenderData::InitResources(ERHIFeatureLevel::Type InFeatureLevel,
 	}
 #endif // #if WITH_EDITOR
 
+#if WITH_EDITORONLY_DATA
+	// store a copy of NaniteSettings.GenerateFallback in FStaticMeshRenderData
+	// to be used in HasNaniteFallbackMesh(...) since we don't have access to the owner's UStaticMesh at that point
+	bForceGenerateNaniteFallbackMesh = Owner->NaniteSettings.GenerateFallback == ENaniteGenerateFallback::Enabled;
+#endif
+
 	checkf(FApp::CanEverRender() || !FPlatformProperties::RequiresCookedData(), TEXT("RenderData should not initialize resources in headless cooked runs"));
 
 	for (int32 LODIndex = 0; LODIndex < LODResources.Num(); ++LODIndex)
@@ -2343,11 +2719,11 @@ void FStaticMeshRenderData::InitResources(ERHIFeatureLevel::Type InFeatureLevel,
 		ENQUEUE_RENDER_COMMAND(InitStaticMeshRayTracingGeometry)(
 			[this, Owner](FRHICommandListImmediate& RHICmdList)
 			{
-				RayTracingGeometryGroupHandle = GRayTracingGeometryManager->RegisterRayTracingGeometryGroup(LODResources.Num(), RayTracingProxy->bUsingRenderingLODs ? CurrentFirstLODIdx : 0);
-				
 				FStaticMeshRayTracingProxyLODArray& RayTracingLODs = RayTracingProxy->LODs;
 
 				check(!RayTracingProxy->bUsingRenderingLODs || RayTracingLODs.Num() == LODResources.Num());
+
+				RayTracingGeometryGroupHandle = GRayTracingGeometryManager->RegisterRayTracingGeometryGroup(RayTracingLODs.Num(), RayTracingProxy->bUsingRenderingLODs ? CurrentFirstLODIdx : 0);
 
 				for (int32 LODIndex = 0; LODIndex < RayTracingLODs.Num(); ++LODIndex)
 				{
@@ -2358,10 +2734,13 @@ void FStaticMeshRenderData::InitResources(ERHIFeatureLevel::Type InFeatureLevel,
 					{
 						RayTracingLOD.RayTracingGeometry->GroupHandle = RayTracingGeometryGroupHandle;
 
-						const bool bHasStreamableData = RayTracingLOD.StreamableData.GetBulkDataSize() > 0;
+						const bool bHasStreamableData = RayTracingLOD.StreamableData.GetBulkDataSize() > 0 && RayTracingLOD.GetRequestSize() > 0;
 
-						checkf(RayTracingLOD.bOwnsRayTracingGeometry || !bHasStreamableData,
-							TEXT("Unexpected StreamableData on '%s' (StreamableData is only expected when ray tracing proxy owns the geometry)."), *GetPathNameSafe(Owner));
+						if (bHasStreamableData)
+						{
+							checkf(RayTracingLOD.bOwnsRayTracingGeometry, TEXT("Unexpected StreamableData on '%s' (StreamableData is only expected when ray tracing proxy owns the geometry)."), *GetPathNameSafe(Owner));
+							checkf(!RayTracingLOD.bBuffersInlined, TEXT("RayTracing LOD with streamable data shouldn't have buffers inlined"));
+						}
 
 						if (bHasStreamableData || LODIndex < CurrentFirstLODIdx)
 						{
@@ -2375,9 +2754,7 @@ void FStaticMeshRenderData::InitResources(ERHIFeatureLevel::Type InFeatureLevel,
 						{
 							((FRayTracingGeometryManager*)GRayTracingGeometryManager)->SetRayTracingGeometryStreamingData(
 								RayTracingLOD.RayTracingGeometry,
-								RayTracingLOD.StreamableData,
-								0,
-								RayTracingLOD.StreamableData.GetBulkDataSize());
+								RayTracingLOD);
 						}
 					}
 				}
@@ -2542,6 +2919,24 @@ void UStaticMesh::RequestUpdateCachedRenderState() const
 bool FStaticMeshRenderData::HasValidNaniteData() const
 {
 	return NaniteResourcesPtr->PageStreamingStates.Num() > 0;
+}
+
+bool FStaticMeshRenderData::HasNaniteFallbackMesh(EShaderPlatform ShaderPlatform) const
+{
+	checkf(HasValidNaniteData(), TEXT("Should only call HasNaniteFallbackMesh(...) if HasValidNaniteData() returns true."));
+
+#if WITH_EDITORONLY_DATA
+	// fallback meshes are always available in editor
+	// so here we emulate the value for the requested platform
+	if (AreNaniteFallbackMeshesEnabledForPlatform(ShaderPlatform))
+	{
+		return true;
+	}
+
+	return bForceGenerateNaniteFallbackMesh;
+#else
+	return bHasNaniteFallbackMesh;
+#endif
 }
 
 #if WITH_EDITOR
@@ -3226,6 +3621,11 @@ static FString BuildStaticMeshDerivedDataKeySuffix(const ITargetPlatform* Target
 		{
 			ByteToHex(SettingsAsBytes[ByteIndex], KeySuffix);
 		}
+
+		if (ShouldStripNaniteFallbackMesh(TargetPlatform, Mesh))
+		{
+			KeySuffix += TEXT("NFMSV2");
+		}
 	}
 
 	int32 NumLODs = Mesh->GetNumSourceModels();
@@ -3286,36 +3686,14 @@ static FString BuildStaticMeshDerivedDataKeySuffix(const ITargetPlatform* Target
 	}
 #endif
 
-	// Add hi-res mesh description into DDC key
-	if (!Mesh->GetHiResSourceModel().GetMeshDescriptionBulkData()->IsEmpty())
+	// Add hi-res mesh description into DDC key (only on platforms that build from it)
+	if (DoesTargetPlatformSupportNanite(TargetPlatform) && !Mesh->GetHiResSourceModel().GetMeshDescriptionBulkData()->IsEmpty())
 	{
 		KeySuffix += Mesh->GetHiResSourceModel().GetMeshDescriptionBulkData()->GetIdString();
 	}
 	else
 	{
 		KeySuffix += "_";
-	}
-
-	// Mesh LOD streaming settings that need to trigger recache when changed
-	const bool bAllowLODStreaming = Mesh->GetEnableLODStreaming(TargetPlatform);
-	KeySuffix += bAllowLODStreaming ? TEXT("LS1") : TEXT("LS0");
-	KeySuffix += TEXT("MNS");
-	if (bAllowLODStreaming)
-	{
-		int32 MaxNumStreamedLODs = Mesh->NumStreamedLODs.GetValueForPlatform(*TargetPlatform->IniPlatformName());
-		if (MaxNumStreamedLODs < 0)
-		{
-			MaxNumStreamedLODs = LODGroup.GetDefaultMaxNumStreamedLODs();
-		}
-		for (int32 Idx = 0; Idx < 4; ++Idx)
-		{
-			ByteToHex((MaxNumStreamedLODs & 0xff000000) >> 24, KeySuffix);
-			MaxNumStreamedLODs <<= 8;
-		}
-	}
-	else
-	{
-		KeySuffix += TEXT("zzzzzzzz");
 	}
 
 	if (Mesh->bSupportRayTracing && TargetPlatform->UsesRayTracing())
@@ -3326,6 +3704,20 @@ static FString BuildStaticMeshDerivedDataKeySuffix(const ITargetPlatform* Target
 		{
 			KeySuffix += TEXT("_RBR");
 		}
+		
+		if (CVarStaticMeshRayTracingProxies.GetValueOnAnyThread() && (Mesh->RayTracingProxySettings.bEnabled || ShouldGenerateRayTracingProxiesByDefault()))
+		{
+			TempBytes.Reset();
+			FMemoryWriter Ar(TempBytes, /*bIsPersistent=*/ true);
+			SerializeRayTracingProxySettingsForDDC(Ar, Mesh->RayTracingProxySettings);
+
+			const uint8* SettingsAsBytes = TempBytes.GetData();
+			KeySuffix.Reserve(KeySuffix.Len() + TempBytes.Num() + 1);
+			for (int32 ByteIndex = 0; ByteIndex < TempBytes.Num(); ++ByteIndex)
+			{
+				ByteToHex(SettingsAsBytes[ByteIndex], KeySuffix);
+			}
+		}
 	}
 	else
 	{
@@ -3333,15 +3725,6 @@ static FString BuildStaticMeshDerivedDataKeySuffix(const ITargetPlatform* Target
 	}
 
 	KeySuffix.AppendChar(Mesh->bSupportUniformlyDistributedSampling ? TEXT('1') : TEXT('0'));
-
-	if (TargetPlatform->SupportsFeature(ETargetPlatformFeatures::HardwareLZDecompression))
-	{
-		KeySuffix += TEXT("_HWLZ");
-	}
-	else
-	{
-		KeySuffix += TEXT("_SWLZ");
-	}
 
 	// Value of this CVar affects index buffer <-> painted vertex color correspondence (see UE-51421).
 	static const TConsoleVariableData<int32>* CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.TriangleOrderOptimization"));
@@ -3534,7 +3917,22 @@ void FStaticMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, UStatic
 		UE_TRACE_LOG_SCOPED_T(Cpu, StaticMeshCache, CpuChannel)
 			<< StaticMeshCache.KeySuffix(*KeySuffix);
 #endif
-		DerivedDataKey = BuildStaticMeshDerivedDataKey(KeySuffix);
+		FString NewDerivedDataKey = BuildStaticMeshDerivedDataKey(KeySuffix);
+		if (NumCacheAttempts == 0 || !IsRunningCookCommandlet())
+		{
+			DerivedDataKey = MoveTemp(NewDerivedDataKey);
+		}
+		else if (DerivedDataKey != NewDerivedDataKey)
+		{
+			UE_LOG(LogStaticMesh, Error,
+				TEXT("Indeterminism in FStaticMeshRenderData::Cache call to BuildStaticMeshDerivedDataKey. Using the previously computed RenderData even though the key is now different.")
+				TEXT("\n\tStaticMesh=%s, Platform=%s")
+				TEXT("\n\tPreviousKey=%s")
+				TEXT("\n\tCurrentKey =%s"),
+				*Owner->GetPathName(), *TargetPlatform->PlatformName(),
+				*DerivedDataKey, *NewDerivedDataKey);
+		}
+		++NumCacheAttempts;
 
 		using namespace UE;
 		using namespace UE::DerivedData;
@@ -3578,6 +3976,11 @@ void FStaticMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, UStatic
 					}
 				});
 			RequestOwner.Wait();
+		}
+
+		if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+		{
+			return;
 		}
 
 		if (!MeshDataBuffer.IsNull())
@@ -3645,6 +4048,11 @@ void FStaticMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, UStatic
 				{
 					if (Owner->IsMeshDescriptionValid(LodIndex))
 					{
+						if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+						{
+							return;
+						}
+
 						Owner->BuildFromMeshDescription(*Owner->GetMeshDescription(LodIndex), LODResources[LodIndex]);
 					}
 					else
@@ -3666,11 +4074,22 @@ void FStaticMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, UStatic
 
 				if (!MeshBuilderModule.BuildMesh(*this, FStaticMeshBuildParameters(Owner, TargetPlatform, LODGroup)))
 				{
+					if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+					{
+						return;
+					}
+
 					UE_LOG(LogStaticMesh, Error, TEXT("Failed to build static mesh. See previous line(s) for details."));
 					return;
 				}
 
 				ComputeUVDensities();
+
+				if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+				{
+					return;
+				}
+
 				if(Owner->bSupportUniformlyDistributedSampling)
 				{
 					BuildAreaWeighedSamplingData();
@@ -3701,8 +4120,15 @@ void FStaticMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, UStatic
 				NaniteResources.Serialize(Ar, Owner, /*bCooked=*/ false);
 				FCompressedBuffer CompressedBuffer = FCompressedBuffer::Compress(FSharedBuffer::MakeView(Ar.GetData(), Ar.TotalSize()));
 				EstimatedNaniteTotalCompressedSize = EstimatedNaniteStreamingCompressedSize + uint64(CompressedBuffer.GetCompressedSize() * DDCSizeToEstimateFactor);
+
+				bHasNaniteFallbackMesh = true;
 			}
 			
+			if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+			{
+				return;
+			}
+
 			bLODsShareStaticLighting = Owner->CanLODsShareStaticLighting();
 			FLargeMemoryWriter Ar(0, /*bIsPersistent=*/ true);
 			Serialize(Ar, Owner, /*bCooked=*/ false);
@@ -3793,6 +4219,11 @@ void FStaticMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, UStatic
 		// Do not launch any distance field or mesh card representation tasks for this mesh
 		return;
 	}
+	
+	if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+	{
+		return;
+	}
 
 	static const auto CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.GenerateMeshDistanceFields"));
 
@@ -3806,16 +4237,35 @@ void FStaticMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, UStatic
 				LODResources[0].DistanceFieldData->AssetName = Owner->GetFName();
 			}
 
-			const FMeshBuildSettings& BuildSettings = Owner->GetSourceModel(0).BuildSettings;
-			UStaticMesh* MeshToGenerateFrom = BuildSettings.DistanceFieldReplacementMesh ? ToRawPtr(BuildSettings.DistanceFieldReplacementMesh) : Owner;
-
-			if (BuildSettings.DistanceFieldReplacementMesh)
+			// Only generate distance fields and card representations for the base render data, not platform render data.
+			if (this == Owner->GetRenderData())
 			{
-				// Make sure dependency is postloaded
-				BuildSettings.DistanceFieldReplacementMesh->ConditionalPostLoad();
-			}
+				const FMeshBuildSettings& BuildSettings = Owner->GetSourceModel(0).BuildSettings;
+				UStaticMesh* MeshToGenerateFrom = BuildSettings.DistanceFieldReplacementMesh ? ToRawPtr(BuildSettings.DistanceFieldReplacementMesh) : Owner;
 
-			LODResources[0].DistanceFieldData->CacheDerivedData(DerivedDataKey, TargetPlatform, Owner, *this, MeshToGenerateFrom, BuildSettings.DistanceFieldResolutionScale, BuildSettings.bGenerateDistanceFieldAsIfTwoSided);
+				if (BuildSettings.DistanceFieldReplacementMesh)
+				{
+					// Make sure dependency is postloaded
+					BuildSettings.DistanceFieldReplacementMesh->ConditionalPostLoad();
+				}
+
+				LODResources[0].DistanceFieldData->CacheDerivedData(Owner, MeshToGenerateFrom, BuildSettings.DistanceFieldResolutionScale, BuildSettings.bGenerateDistanceFieldAsIfTwoSided);
+			}
+			else
+			{
+				// If base data is already built (implying it was loaded from DDC), copy that to platform data, otherwise
+				// it will be copied later when the async queue finishes generating it.
+				FDistanceFieldVolumeData* BaseDistanceFieldData = Owner->GetRenderData()->LODResources[0].DistanceFieldData;
+				if (BaseDistanceFieldData && BaseDistanceFieldData->bAsyncBuilding == false)
+				{
+					*LODResources[0].DistanceFieldData = *BaseDistanceFieldData;
+				}
+
+				// For platform data, this either copies the base render data, or allocates a placeholder structure for data to be copied into
+				// later when tasks generated by CacheDerivedData called above for the base render data completes.  For base render data (the
+				// "if" case above), this call is deferred until after distance fields are built.
+				BeginCacheMeshCardRepresentation(Owner, *this, FString());
+			}
 		}
 		else
 		{
@@ -3824,13 +4274,16 @@ void FStaticMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, UStatic
 	}
 	else
 	{
-		BeginCacheMeshCardRepresentation(TargetPlatform, Owner, *this, DerivedDataKey, /* OptionalSourceMeshData */ nullptr);
+		BeginCacheMeshCardRepresentation(Owner, *this, Owner->GetRenderData()->DerivedDataKey);
 	}
 }
 #endif // #if WITH_EDITOR
 
 FArchive& operator<<(FArchive& Ar, FStaticMaterial& Elem)
 {
+	Ar.UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID);
+	Ar.UsingCustomVersion(FRenderingObjectVersion::GUID);
+
 	Ar << Elem.MaterialInterface;
 
 	Ar << Elem.MaterialSlotName;
@@ -3845,7 +4298,15 @@ FArchive& operator<<(FArchive& Ar, FStaticMaterial& Elem)
 	{
 		Ar << Elem.UVChannelData;
 	}
-	
+
+	if (!Ar.IsLoading() || Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) >= FFortniteMainBranchObjectVersion::MeshMaterialSlotOverlayMaterialAdded)
+	{
+		Ar << Elem.OverlayMaterialInterface;
+	}
+	else
+	{
+		Elem.OverlayMaterialInterface = nullptr;
+	}
 	return Ar;
 }
 
@@ -3862,15 +4323,16 @@ FStaticMaterial::FStaticMaterial()
 FStaticMaterial::FStaticMaterial(class UMaterialInterface* InMaterialInterface
 , FName InMaterialSlotName
 #if WITH_EDITORONLY_DATA
-, FName InImportedMaterialSlotName)
-#else
-)
+, FName InImportedMaterialSlotName
 #endif
+, UMaterialInterface* InOverlayMaterialInterface
+)
 : MaterialInterface(InMaterialInterface)
 , MaterialSlotName(InMaterialSlotName)
 #if WITH_EDITORONLY_DATA
 , ImportedMaterialSlotName(InImportedMaterialSlotName)
 #endif //WITH_EDITORONLY_DATA
+, OverlayMaterialInterface(InOverlayMaterialInterface)
 {
 //If not specified add some valid material slot name
 if (MaterialInterface && MaterialSlotName == NAME_None)
@@ -3996,6 +4458,25 @@ bool UStaticMesh::IsNavigationRelevant() const
 {
 	return bHasNavigationData;
 }
+
+#if WITH_EDITOR
+
+bool UStaticMesh::HasAnyDependenciesCompiling() const
+{
+#if NANITE_ASSEMBLY_DATA
+	for (const TObjectPtr<UStaticMesh>& AssemblyRef : AssemblyReferenceCache)
+	{
+		if (AssemblyRef && AssemblyRef->IsCompiling())
+		{
+			return true;
+		}
+	}
+#endif
+
+	return false;
+}
+
+#endif
 
 FStaticMeshRenderData* UStaticMesh::GetRenderData()
 {
@@ -4267,6 +4748,16 @@ bool UStaticMesh::HasValidNaniteData() const
 	return false;
 }
 
+bool UStaticMesh::HasNaniteFallbackMesh(EShaderPlatform ShaderPlatform) const
+{	
+	if (const FStaticMeshRenderData* SMRenderData = GetRenderData())
+	{
+		return SMRenderData->HasNaniteFallbackMesh(ShaderPlatform);
+	}
+
+	return false;
+}
+
 FBoxSphereBounds UStaticMesh::GetBounds() const
 {
 	return GetExtendedBounds();
@@ -4483,10 +4974,10 @@ void UStaticMesh::PreEditChange(FProperty* PropertyAboutToChange)
 		return;
 	}
 
-	if (IsCompiling())
-	{
-		FStaticMeshCompilingManager::Get().FinishCompilation({ this });
-	}
+	// Stall for compilation of this mesh and any other mesh that might be reading from it concurrently
+	FStaticMeshCompilingManager::FFinishCompilationOptions FinishCompilationOptions;
+	FinishCompilationOptions.bIncludeDependentMeshes = true;
+	FStaticMeshCompilingManager::Get().FinishCompilation({ this }, FinishCompilationOptions);
 
 	// We need to cancel these builds manually since they rely on PostGC reachability analysis to delete invalid tasks themselves.
 	// If the mesh is invalidated and the async task executes before GC we may attempt to build with invalid data.
@@ -4627,7 +5118,7 @@ void UStaticMesh::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedE
 	{
 		if (Datum != nullptr)
 		{
-			Datum->PostEditChangeOwner();
+			Datum->PostEditChangeOwner(PropertyChangedEvent);
 		}
 	}
 
@@ -5272,7 +5763,7 @@ bool UStaticMesh::TryCancelAsyncTasks()
 {
 	if (AsyncTask)
 	{
-		if (AsyncTask->IsDone() || AsyncTask->Cancel())
+		if (AsyncTask->IsIdle() || AsyncTask->IsDone() || AsyncTask->Cancel())
 		{
 			AsyncTask.Reset();
 			ReleaseAsyncProperty();
@@ -5465,6 +5956,7 @@ void UStaticMesh::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 	Context.AddTag(FAssetRegistryTag("Vertices", FString::FromInt(NumVertices), FAssetRegistryTag::TT_Numerical) );
 	Context.AddTag(FAssetRegistryTag("UVChannels", FString::FromInt(NumUVChannels), FAssetRegistryTag::TT_Numerical) );
 	Context.AddTag(FAssetRegistryTag("Materials", FString::FromInt(GetStaticMaterials().Num()), FAssetRegistryTag::TT_Numerical) );
+	Context.AddTag(FAssetRegistryTag(GetStaticMaterialsName(), ExportStaticMaterialsInfo(), FAssetRegistryTag::TT_Numerical));
 	Context.AddTag(FAssetRegistryTag("ApproxSize", ApproxSizeStr, FAssetRegistryTag::TT_Dimensional) );
 	Context.AddTag(FAssetRegistryTag("CollisionPrims", FString::FromInt(NumCollisionPrims), FAssetRegistryTag::TT_Numerical));
 	Context.AddTag(FAssetRegistryTag("LODs", FString::FromInt(NumLODs), FAssetRegistryTag::TT_Numerical));
@@ -5490,10 +5982,116 @@ void UStaticMesh::GetAssetRegistryTagMetadata(TMap<FName, FAssetRegistryTagMetad
 {
 	Super::GetAssetRegistryTagMetadata(OutMetadata);
 
+	OutMetadata.Add("NaniteEnabled",
+		FAssetRegistryTagMetadata()
+			.SetDisplayName(NSLOCTEXT("UStaticMesh", "NaniteEnabled_Label", "Nanite Enabled"))
+		);
+
+	OutMetadata.Add("NaniteFallbackPercent",
+		FAssetRegistryTagMetadata()
+			.SetDisplayName(NSLOCTEXT("UStaticMesh", "NaniteFallbackPercent_Label", "Nanite Fallback Percent"))
+		);
+	
+	OutMetadata.Add("NaniteTriangles",
+		FAssetRegistryTagMetadata()
+			.SetDisplayName(NSLOCTEXT("UStaticMesh", "NaniteTriangles_Label", "Nanite Triangles"))
+		);
+
+	OutMetadata.Add("NaniteVertices",
+		FAssetRegistryTagMetadata()
+			.SetDisplayName(NSLOCTEXT("UStaticMesh", "NaniteVertices_Label", "Nanite Vertices"))
+		);
+	
+	OutMetadata.Add("Triangles",
+		FAssetRegistryTagMetadata()
+			.SetDisplayName(NSLOCTEXT("UStaticMesh", "Triangles_Label", "Triangles"))
+		);
+
+	OutMetadata.Add("Vertices",
+		FAssetRegistryTagMetadata()
+			.SetDisplayName(NSLOCTEXT("UStaticMesh", "Vertices_Label", "Vertices"))
+		);
+
+	OutMetadata.Add("UVChannels",
+		FAssetRegistryTagMetadata()
+			.SetDisplayName(NSLOCTEXT("UStaticMesh", "UVChannels_Label", "UV Channels"))
+		);
+
+	OutMetadata.Add("Materials",
+		FAssetRegistryTagMetadata()
+			.SetDisplayName(NSLOCTEXT("UStaticMesh", "Materials_Label", "Materials"))
+		);
+	
+	OutMetadata.Add(GetStaticMaterialsName(),
+		FAssetRegistryTagMetadata()
+			.SetDisplayName(NSLOCTEXT("UStaticMesh", "StaticMaterials_Label", "Static Materials"))
+		);
+
+	OutMetadata.Add("ApproxSize",
+		FAssetRegistryTagMetadata()
+			.SetDisplayName(NSLOCTEXT("UStaticMesh", "ApproxSize_Label", "Approximate Size"))
+		);
+
 	OutMetadata.Add("CollisionPrims",
 		FAssetRegistryTagMetadata()
-			.SetTooltip(NSLOCTEXT("UStaticMesh", "CollisionPrimsTooltip", "The number of collision primitives in the static mesh"))
+			.SetDisplayName(NSLOCTEXT("UStaticMesh", "CollisionPrims_Label", "Collision Primitives"))
+			.SetTooltip(NSLOCTEXT("UStaticMesh", "CollisionPrims_Tooltip", "The number of collision primitives in the static mesh"))
 			.SetImportantValue(TEXT("0"))
+		);
+
+	OutMetadata.Add("LODs",
+		FAssetRegistryTagMetadata()
+			.SetDisplayName(NSLOCTEXT("UStaticMesh", "LODs_Label", "LODs"))
+		);
+
+	OutMetadata.Add("MinLOD",
+		FAssetRegistryTagMetadata()
+			.SetDisplayName(NSLOCTEXT("UStaticMesh", "MinLOD_Label", "Min LOD"))
+		);
+
+	OutMetadata.Add("QualityLevelMinLOD",
+		FAssetRegistryTagMetadata()
+			.SetDisplayName(NSLOCTEXT("UStaticMesh", "QualityLevelMinLOD_Label", "Quality Level Min LOD"))
+		);
+
+	OutMetadata.Add("SectionsWithCollision",
+		FAssetRegistryTagMetadata()
+			.SetDisplayName(NSLOCTEXT("UStaticMesh", "SectionsWithCollision_Label", "Sections With Collision"))
+		);
+
+	OutMetadata.Add("DefaultCollision",
+		FAssetRegistryTagMetadata()
+			.SetDisplayName(NSLOCTEXT("UStaticMesh", "DefaultCollision_Label", "Default Collision"))
+		);
+
+	OutMetadata.Add("CollisionComplexity",
+		FAssetRegistryTagMetadata()
+			.SetDisplayName(NSLOCTEXT("UStaticMesh", "CollisionComplexity_Label", "Collision Complexity"))
+		);
+
+	OutMetadata.Add("DistanceFieldSize",
+		FAssetRegistryTagMetadata()
+			.SetDisplayName(NSLOCTEXT("UStaticMesh", "DistanceFieldSize_Label", "Distance Field Size"))
+		);
+
+	OutMetadata.Add("EstTotalCompressedSize",
+		FAssetRegistryTagMetadata()
+			.SetDisplayName(NSLOCTEXT("UStaticMesh", "EstTotalCompressedSize_Label", "Estimated Total Compressed Size"))
+		);
+
+	OutMetadata.Add("EstNaniteCompressedSize",
+		FAssetRegistryTagMetadata()
+			.SetDisplayName(NSLOCTEXT("UStaticMesh", "EstNaniteCompressedSize_Label", "Estimated Nanite Compressed Size"))
+		);
+
+	OutMetadata.Add("HasHiResMesh",
+		FAssetRegistryTagMetadata()
+			.SetDisplayName(NSLOCTEXT("UStaticMesh", "HasHiResMesh_Label", "Has HiRes Mesh"))
+		);
+
+	OutMetadata.Add("PhysicsSize",
+		FAssetRegistryTagMetadata()
+			.SetDisplayName(NSLOCTEXT("UStaticMesh", "PhysicsSize_Label", "Physics Size"))
 		);
 }
 #endif
@@ -5650,8 +6248,26 @@ FStaticMeshRenderData& UStaticMesh::GetPlatformStaticMeshRenderData(UStaticMesh*
 		return *PlatformRenderData;
 	}
 
-	while (PlatformRenderData && PlatformRenderData->DerivedDataKey != PlatformDerivedDataKey)
+	while (PlatformRenderData)
 	{
+		if (PlatformRenderData->DerivedDataKey == PlatformDerivedDataKey)
+		{
+			PlatformRenderData->SupportedPlatforms.Add(Platform);
+			break;
+		}
+
+		if (PlatformRenderData->SupportedPlatforms.Contains(Platform) && IsRunningCookCommandlet())
+		{
+			UE_LOG(LogStaticMesh, Error,
+				TEXT("Indeterminism in GetPlatformStaticMeshRenderData call to BuildStaticMeshDerivedDataKey. Using the previously computed RenderData even though the key is now different.")
+				TEXT("\n\tStaticMesh=%s, Platform=%s")
+				TEXT("\n\tPreviousKey=%s")
+				TEXT("\n\tCurrentKey =%s"),
+				*Mesh->GetPathName(), *Platform->PlatformName(),
+				*PlatformRenderData->DerivedDataKey, *PlatformDerivedDataKey);
+			break;
+		}
+
 		PlatformRenderData = PlatformRenderData->NextCachedRenderData.Get();
 	}
 
@@ -5661,6 +6277,7 @@ FStaticMeshRenderData& UStaticMesh::GetPlatformStaticMeshRenderData(UStaticMesh*
 		PlatformRenderData = new FStaticMeshRenderData();
 		PlatformRenderData->Cache(Platform, Mesh, PlatformLODSettings);
 		check(PlatformRenderData->DerivedDataKey == PlatformDerivedDataKey);
+		PlatformRenderData->SupportedPlatforms.Add(Platform);
 		Swap(PlatformRenderData->NextCachedRenderData, Mesh->GetRenderData()->NextCachedRenderData);
 		Mesh->GetRenderData()->NextCachedRenderData = TUniquePtr<FStaticMeshRenderData>(PlatformRenderData);
 	}
@@ -5688,6 +6305,7 @@ void UStaticMesh::ClearAllCachedCookedPlatformData()
 {
 	GetRenderData()->NextCachedRenderData.Reset();
 	GetRenderData()->NaniteResourcesPtr->DropBulkData();
+	GetRenderData()->NumCacheAttempts = 0;
 }
 
 void UStaticMesh::BeginCacheForCookedPlatformData(const ITargetPlatform* TargetPlatform)
@@ -5711,12 +6329,26 @@ bool UStaticMesh::IsCachedCookedPlatformDataLoaded(const ITargetPlatform* Target
 
 	if (bFailed)
 	{
+		if (PlatformRenderData.NumCacheAttempts >= 2)
+		{
+			UE_LOG(LogStaticMesh, Error,
+				TEXT("Failed to recover Nanite streaming from DDC for '%s', even after multiple attempts. ")
+				TEXT("Abandoning the attempt to build the static mesh renderdata; the mesh will be broken at runtime."), *GetPathName());
+			return true;
+		}
 		UE_LOG(LogStaticMesh, Log, TEXT("Failed to recover Nanite streaming from DDC for '%s'. Rebuilding and retrying."), *GetPathName());
 
 		// This should be a very rare event
-		// For simplicity, just rebuild the entire RenderData
+		// For simplicity, just rebuild the entire RenderData, but preserve the CacheRetryData
+		// TODO: Verify that move construction works for FPlatformRenderData, and use the move constructor rather than
+		// calling CopyCacheRetryData twice..
+		FStaticMeshRenderData CopyData;
+		CopyData.CopyCacheRetryData(PlatformRenderData);
+
 		PlatformRenderData.~FStaticMeshRenderData();
 		new (&PlatformRenderData) FStaticMeshRenderData();
+
+		PlatformRenderData.CopyCacheRetryData(CopyData);
 		if (PlatformRenderData.NaniteResourcesPtr.IsValid())
 		{
 			PlatformRenderData.NaniteResourcesPtr->SetHasBuildFromDDCError(true);
@@ -5727,6 +6359,15 @@ bool UStaticMesh::IsCachedCookedPlatformDataLoaded(const ITargetPlatform* Target
 
 	return true;
 }
+
+#if WITH_EDITORONLY_DATA
+void FStaticMeshRenderData::CopyCacheRetryData(FStaticMeshRenderData& Other)
+{
+	SupportedPlatforms = Other.SupportedPlatforms;
+	DerivedDataKey = Other.DerivedDataKey;
+	NumCacheAttempts = Other.NumCacheAttempts;
+}
+#endif
 
 #if WITH_EDITORONLY_DATA
 
@@ -5814,7 +6455,7 @@ void UStaticMesh::CommitMeshDescription(int32 LodIndex, const FCommitMeshDescrip
 	SourceModel.CommitMeshDescription(Params.bUseHashAsGuid);
 
 	// For LOD0, cache the bounds of the mesh description in the static mesh for quick access
-	if (LodIndex == 0 && SourceModel.GetCachedMeshDescription())
+	if (LodIndex == 0 && SourceModel.GetCachedMeshDescription() && !IsNaniteAssembly())
 	{
 		CachedMeshDescriptionBounds = SourceModel.GetCachedMeshDescription()->GetBounds();
 	}
@@ -6104,9 +6745,45 @@ bool UStaticMesh::SetUVChannel(int32 LODIndex, int32 UVChannelIndex, const TMap<
 	return true;
 }
 
+bool UStaticMesh::SetUVChannel(int32 LODIndex, int32 UVChannelIndex, const TMap<FVertexInstanceID, FVector2f>& TexCoords)
+{
+	FMeshDescription* MeshDescription = GetMeshDescription(LODIndex);
+	if (!MeshDescription)
+	{
+		return false;
+	}
+
+	if (TexCoords.Num() < MeshDescription->VertexInstances().Num())
+	{
+		return false;
+	}
+
+	Modify();
+
+	FStaticMeshAttributes Attributes(*MeshDescription);
+
+	TMeshAttributesRef<FVertexInstanceID, FVector2f> UVs = Attributes.GetVertexInstanceUVs();
+	for (const FVertexInstanceID VertexInstanceID : MeshDescription->VertexInstances().GetElementIDs())
+	{
+		if (const FVector2f* UVCoord = TexCoords.Find(VertexInstanceID))
+		{
+			UVs.Set(VertexInstanceID, UVChannelIndex, *UVCoord);
+		}
+		else
+		{
+			ensureMsgf(false, TEXT("Tried to apply UV data that did not match the StaticMesh MeshDescription."));
+		}
+	}
+
+	CommitMeshDescription(LODIndex);
+	PostEditChange();
+
+	return true;
+}
+
 #endif
 
-int32 UStaticMesh::GetNumUVChannels(int32 LODIndex)
+int32 UStaticMesh::GetNumUVChannels(int32 LODIndex) const
 {
 	int32 NumUVChannels = 0;
 #if WITH_EDITORONLY_DATA
@@ -6125,8 +6802,18 @@ void UStaticMesh::CacheDerivedData()
 	TRACE_CPUPROFILER_EVENT_SCOPE(UStaticMesh::CacheDerivedData);
 	LLM_SCOPE_BYNAME(TEXT("AssetCompilation/StaticMesh"));
 
+	const bool bIsInGameThread = IsInGameThread();
+
 #if WITH_EDITORONLY_DATA
 	ConvertLegacySourceData();
+	
+	bool bCachedAssemblyRefs = false;
+	if (!HasCachedNaniteAssemblyReferences() &&
+		ensureMsgf(bIsInGameThread, TEXT("Nanite Assembly references were not pre-cached on the game thread. Build will likely fail")))
+	{
+		CacheNaniteAssemblyReferences();
+		bCachedAssemblyRefs = true;
+	}
 #endif
 	// Cache derived data for the running platform.
 	ITargetPlatformManagerModule& TargetPlatformManager = GetTargetPlatformManagerRef();
@@ -6138,7 +6825,7 @@ void UStaticMesh::CacheDerivedData()
 	{
 		// This is the responsibility of the caller to ensure this has been called
 		// on the main thread when calling CacheDerivedData() from another thread.
-		if (IsInGameThread())
+		if (bIsInGameThread)
 		{
 			// Cancel any previous async builds before modifying RenderData
 			// This can happen during import as the mesh is rebuilt redundantly
@@ -6156,6 +6843,13 @@ void UStaticMesh::CacheDerivedData()
 
 	SetRenderData(MakeUnique<FStaticMeshRenderData>());
 	GetRenderData()->Cache(RunningPlatform, this, LODSettings);
+
+#if WITH_EDITORONLY_DATA
+	if (bCachedAssemblyRefs)
+	{
+		ClearNaniteAssemblyReferenceCache();
+	}
+#endif
 }
 
 void UStaticMesh::PrepareDerivedDataForActiveTargetPlatforms()
@@ -6249,24 +6943,25 @@ void UStaticMesh::Serialize(FArchive& Ar)
 
 	SCOPE_MS_ACCUMULATOR(STAT_StaticMesh_SerializeFull);
 
-	if (IsCompiling())
+	// Skip serialization during compilation if told to do so.
+	if (IsCompiling() && Ar.ShouldSkipCompilingAssets())
 	{
-		// Skip serialization during compilation if told to do so.
-		if (Ar.ShouldSkipCompilingAssets())
-		{
-			return;
-		}
+		return;
+	}
+
 #if WITH_EDITOR
+	// Don't try to finish compilation while still in the loader as we can't possibly have our mesh being compiled if it has not been loaded yet.
+	if (!IsInAsyncLoadingThread())
+	{
 		// Since UPROPERTY are accessed directly by offset during serialization instead of using accessors, 
 		// the protection put in place to automatically finish compilation if a locked property is accessed will not work. 
 		// We have no choice but to force finish the compilation here to avoid potential race conditions between 
 		// async compilation and the serialization.
-		else
-		{
-			FStaticMeshCompilingManager::Get().FinishCompilation({this});
-		}
-#endif
+		FStaticMeshCompilingManager::FFinishCompilationOptions FinishCompilationOptions;
+		FinishCompilationOptions.bIncludeDependentMeshes = Ar.IsLoading(); // Wait for dependent meshes if we're about to be editing ourselves
+		FStaticMeshCompilingManager::Get().FinishCompilation({this}, FinishCompilationOptions);
 	}
+#endif
 
 	{
 		SCOPE_MS_ACCUMULATOR(STAT_StaticMesh_SerializeParent);
@@ -6415,13 +7110,7 @@ void UStaticMesh::Serialize(FArchive& Ar)
 		}
 #if WITH_EDITOR
 		else if (Ar.IsSaving())
-		{		
-			// Make sure we're not trying to save something still being compiled
-			if (IsCompiling())
-			{
-				FStaticMeshCompilingManager::Get().FinishCompilation({this});
-			}
-
+		{
 			FStaticMeshRenderData& PlatformRenderData = GetPlatformStaticMeshRenderData(this, Ar.CookingTarget());
 			PlatformRenderData.Serialize(Ar, this, bCooked);
 		}
@@ -6483,13 +7172,16 @@ void UStaticMesh::Serialize(FArchive& Ar)
 	if (Ar.CustomVer(FEditorObjectVersion::GUID) >= FEditorObjectVersion::RefactorMeshEditorMaterials)
 #endif // WITH_EDITORONLY_DATA
 	{
-		Ar << GetStaticMaterials();
+		TArray<FStaticMaterial>& StaticMaterialsArray = GetStaticMaterials();
+		Ar << StaticMaterialsArray;
+		UpdateStaticMaterialsInfoCache(StaticMaterialsArray);
 	}
 #if WITH_EDITORONLY_DATA
 	else if (Ar.IsLoading())
 	{
 		TArray<UMaterialInterface*> Unique_Materials_DEPRECATED;
 		TArray<FName> MaterialSlotNames;
+		TArray<FStaticMaterial>& StaticMaterialsArray = GetStaticMaterials();
 		for (UMaterialInterface *MaterialInterface : Materials_DEPRECATED)
 		{
 			FName MaterialSlotName = MaterialInterface != nullptr ? MaterialInterface->GetFName() : NAME_None;
@@ -6504,13 +7196,14 @@ void UStaticMesh::Serialize(FArchive& Ar)
 				}
 			}
 			MaterialSlotNames.Add(MaterialSlotName);
-			GetStaticMaterials().Add(FStaticMaterial(MaterialInterface, MaterialSlotName));
+			StaticMaterialsArray.Add(FStaticMaterial(MaterialInterface, MaterialSlotName));
 			int32 UniqueIndex = Unique_Materials_DEPRECATED.AddUnique(MaterialInterface);
 #if WITH_EDITOR
 			//We must cleanup the material list since we have a new way to build static mesh
 			bCleanUpRedundantMaterialPostLoad = GetStaticMaterials().Num() > 1;
 #endif
 		}
+		UpdateStaticMaterialsInfoCache(StaticMaterialsArray);
 		Materials_DEPRECATED.Empty();
 
 	}
@@ -6637,50 +7330,64 @@ void UStaticMesh::PostLoad()
 	FStaticMeshAsyncBuildScope AsyncBuildScope(this);
 #endif
 
-	FStaticMeshPostLoadContext Context;
-	BeginPostLoadInternal(Context);
-
-#if WITH_EDITOR
-	if (FStaticMeshCompilingManager::Get().IsAsyncCompilationAllowed(this))
+	// Scope for the FStaticMeshPostLoadContext
 	{
-		FModuleManager::Get().LoadModuleChecked<IMeshUtilities>(TEXT("MeshUtilities"));
- 
-		// Load the mesh builder module in order to cache data for the running platform.
-		ITargetPlatformManagerModule& TargetPlatformManager = GetTargetPlatformManagerRef();
-		ITargetPlatform* RunningPlatform = TargetPlatformManager.GetRunningTargetPlatform();
-		check(RunningPlatform);
-		IMeshBuilderModule::GetForPlatform(RunningPlatform);
+		TUniquePtr<FStaticMeshPostLoadContext> Context = MakeUnique<FStaticMeshPostLoadContext>();
+		BeginPostLoadInternal(*Context);
 
-		// Additionally, load the mesh builder modules for any other platforms we care about.
-		const TArray<ITargetPlatform*>& TargetPlatforms = TargetPlatformManager.GetActiveTargetPlatforms();
-		for (ITargetPlatform* Platform : TargetPlatforms)
+	#if WITH_EDITOR
+		if (FStaticMeshCompilingManager::Get().IsAsyncCompilationAllowed(this))
 		{
-			if (Platform != RunningPlatform)
+			FModuleManager::Get().LoadModuleChecked<IMeshUtilities>(TEXT("MeshUtilities"));
+ 
+			// Load the mesh builder module in order to cache data for the running platform.
+			ITargetPlatformManagerModule& TargetPlatformManager = GetTargetPlatformManagerRef();
+			ITargetPlatform* RunningPlatform = TargetPlatformManager.GetRunningTargetPlatform();
+			check(RunningPlatform);
+			IMeshBuilderModule::GetForPlatform(RunningPlatform);
+
+			// Additionally, load the mesh builder modules for any other platforms we care about.
+			const TArray<ITargetPlatform*>& TargetPlatforms = TargetPlatformManager.GetActiveTargetPlatforms();
+			for (ITargetPlatform* Platform : TargetPlatforms)
 			{
-				IMeshBuilderModule::GetForPlatform(Platform);
+				if (Platform != RunningPlatform)
+				{
+					IMeshBuilderModule::GetForPlatform(Platform);
+				}
+			}
+
+			FQueuedThreadPool* StaticMeshThreadPool = FStaticMeshCompilingManager::Get().GetThreadPool();
+			EQueuedWorkPriority BasePriority = FStaticMeshCompilingManager::Get().GetBasePriority(this);
+
+			// We assume that complex collision mesh are small and fast to compute so stalling
+			// on them should be fast. This is required to avoid stalling on the RenderData of the
+			// ComplexCollisionMesh during the async build of this mesh.
+			if (ComplexCollisionMesh && ComplexCollisionMesh->IsCompiling())
+			{
+				FStaticMeshCompilingManager::Get().FinishCompilation({ ComplexCollisionMesh });
+			}
+
+			AsyncTask = MakeUnique<FStaticMeshAsyncBuildTask>(this, MoveTemp(Context));
+			if (!HasAnyDependenciesCompiling())
+			{
+				AsyncTask->StartBackgroundTask(StaticMeshThreadPool, BasePriority, EQueuedWorkFlags::DoNotRunInsideBusyWait, GetBuildRequiredMemoryEstimate(), TEXT("StaticMesh"));
+			}
+
+			if (IsNaniteAssembly())
+			{
+				FStaticMeshCompilingManager::Get().AddStaticMeshesWithDependencies({this});
+			}
+			else
+			{
+				FStaticMeshCompilingManager::Get().AddStaticMeshes({this});
 			}
 		}
-
-		FQueuedThreadPool* StaticMeshThreadPool = FStaticMeshCompilingManager::Get().GetThreadPool();
-		EQueuedWorkPriority BasePriority = FStaticMeshCompilingManager::Get().GetBasePriority(this);
-
-		// We assume that complex collision mesh are small and fast to compute so stalling
-		// on them should be fast. This is required to avoid stalling on the RenderData of the
-		// ComplexCollisionMesh during the async build of this mesh.
-		if (ComplexCollisionMesh && ComplexCollisionMesh->IsCompiling())
+		else
+	#endif
 		{
-			FStaticMeshCompilingManager::Get().FinishCompilation({ ComplexCollisionMesh });
+			ExecutePostLoadInternal(*Context);
+			FinishPostLoadInternal(*Context);
 		}
-
-		AsyncTask = MakeUnique<FStaticMeshAsyncBuildTask>(this, MakeUnique<FStaticMeshPostLoadContext>(MoveTemp(Context)));
-		AsyncTask->StartBackgroundTask(StaticMeshThreadPool, BasePriority, EQueuedWorkFlags::DoNotRunInsideBusyWait, GetBuildRequiredMemoryEstimate(), TEXT("StaticMesh"));
-		FStaticMeshCompilingManager::Get().AddStaticMeshes({this});
-	}
-	else
-#endif
-	{
-		ExecutePostLoadInternal(Context);
-		FinishPostLoadInternal(Context);
 	}
 
 	if (IsResourcePSOPrecachingEnabled() &&
@@ -6739,6 +7446,12 @@ void UStaticMesh::DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstru
 	Super::DeclareConstructClasses(OutConstructClasses, SpecificSubclass);
 	OutConstructClasses.Add(FTopLevelAssetPath(UStaticMeshDescriptionBulkData::StaticClass()));
 	OutConstructClasses.Add(FTopLevelAssetPath(TEXT("/Script/NavigationSystem.NavCollision")));
+}
+void UStaticMesh::AppendToClassSchema(FAppendToClassSchemaContext& Context)
+{
+	Super::AppendToClassSchema(Context);
+	AppendMeshCardConstantsToClassSchema(Context);
+	AppendDistanceFieldConstantsToClassSchema(Context);
 }
 #endif
 
@@ -6872,6 +7585,9 @@ void UStaticMesh::BeginPostLoadInternal(FStaticMeshPostLoadContext& Context)
 	{
 		ComplexCollisionMesh->ConditionalPostLoad();
 	}
+
+	// Cache the assembly references, but don't sync on the compile, the async compiler wil schedule it appropriately
+	CacheNaniteAssemblyReferences(false);
 #endif //WITH_EDITORONLY_DATA
 
 	// We want to always have a BodySetup, its used for per-poly collision as well
@@ -6899,6 +7615,11 @@ void UStaticMesh::ExecutePostLoadInternal(FStaticMeshPostLoadContext& Context)
 	{
 		// Generate and cache render data
 		CacheDerivedData();
+	}
+
+	if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+	{
+		return;
 	}
 
 	GetBodySetup()->CreatePhysicsMeshes();
@@ -7027,7 +7748,7 @@ void UStaticMesh::ExecutePostLoadInternal(FStaticMeshPostLoadContext& Context)
 						FSupportedQualityLevelArray QualityLevels;
 						FString PlatformEntry = Pair.Key.ToString();
 
-						QualityLevels = QualityLevelProperty::PerPlatformOverrideMapping(PlatformEntry);
+						QualityLevels = QualityLevelProperty::PerPlatformOverrideMapping(PlatformEntry, this);
 
 						// we now have a range of quality levels supported on that platform or from that group
 						// note: 
@@ -7407,6 +8128,10 @@ void UStaticMesh::FinishPostLoadInternal(FStaticMeshPostLoadContext& Context)
 #endif
 		ReleaseAsyncProperty(EStaticMeshAsyncProperties::RenderData);
 	}
+
+#if WITH_EDITORONLY_DATA
+	ClearNaniteAssemblyReferenceCache();
+#endif
 
 	ReleaseAsyncProperty();
 }
@@ -9258,7 +9983,135 @@ bool UStaticMesh::IsNaniteForceEnabled() const
 	return bForceEnabled;
 }
 
+bool UStaticMesh::IsNaniteAssembly() const
+{
+#if NANITE_ASSEMBLY_DATA
+	return IsNaniteEnabled() && NaniteSettings.NaniteAssemblyData.IsValid();
+#else
+	return false;
 #endif
+}
+
+void UStaticMesh::CacheNaniteAssemblyReferences(bool bWaitForAsyncCompile)
+{
+#if NANITE_ASSEMBLY_DATA
+	if (AssemblyReferenceCache.Num() > 0)
+	{
+		ClearNaniteAssemblyReferenceCache();
+	}
+
+	if (!IsNaniteAssembly())
+	{
+		return;
+	}
+
+	check(IsInGameThread());
+
+	// Load referenced static meshes for the Nanite assembly build
+	// TODO: Nanite-Assemblies - Handle assemblies of assemblies
+	// TODO: Nanite-Assemblies - Detect and error on cyclic dependencies
+
+	AssemblyReferenceCache.Reserve(NaniteSettings.NaniteAssemblyData.Parts.Num());
+	for (const FNaniteAssemblyPart& PartData : NaniteSettings.NaniteAssemblyData.Parts)
+	{
+		UStaticMesh* Ref = (UStaticMesh*)StaticLoadAsset(UStaticMesh::StaticClass(), PartData.MeshObjectPath.GetAssetPath());
+		if (Ref == nullptr)
+		{
+			UE_LOG(
+				LogStaticMesh, Warning,
+				TEXT("Failed to load static mesh %s when precaching Nanite Assembly references for %s."),
+				*PartData.MeshObjectPath.GetAssetPathString(), *GetPathName()
+			);
+		}
+		AssemblyReferenceCache.Add(Ref);
+	}
+
+	if (bWaitForAsyncCompile)
+	{
+		for (TObjectPtr<UStaticMesh>& Ref : AssemblyReferenceCache)
+		{
+			if (Ref)
+			{
+				Ref->WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::All);
+			}
+		}
+	}
+#endif
+}
+
+bool UStaticMesh::HasCachedNaniteAssemblyReferences() const
+{
+#if NANITE_ASSEMBLY_DATA
+	return !IsNaniteAssembly() || AssemblyReferenceCache.Num() == NaniteSettings.NaniteAssemblyData.Parts.Num();
+#else
+	return true;
+#endif
+}
+
+void UStaticMesh::ClearNaniteAssemblyReferenceCache()
+{
+	check(IsInGameThread());
+	AssemblyReferenceCache.Empty();
+}
+
+const TArray<TObjectPtr<UStaticMesh>>& UStaticMesh::GetCachedNaniteAssemblyReferences() const
+{
+	return AssemblyReferenceCache;
+}
+
+#endif
+
+void UStaticMesh::UpdateStaticMaterialsInfoCache(const TArray<FStaticMaterial>& InMaterials)
+{
+	FScopeLock Lock(&MaterialsInfoCriticalSection);
+	StaticMaterialsInfoCache.Reset();
+	for (int32 Index = 0; Index < InMaterials.Num(); Index++)
+	{
+		FName MaterialSlotName = InMaterials[Index].MaterialSlotName;
+		FString MaterialObjectPath = InMaterials[Index].MaterialInterface ? InMaterials[Index].MaterialInterface->GetPathName() : FString();
+		StaticMaterialsInfoCache.Add(FStaticMaterialMinimalInfo(MaterialSlotName, MaterialObjectPath));
+	}
+}
+
+#define MATERIAL_SLOT_DELIMITER TEXT(">")
+#define MATERIAL_SLOT_PAIR_DELIMITER TEXT(",")
+const FString UStaticMesh::ExportStaticMaterialsInfo() const
+{
+	FScopeLock Lock(&MaterialsInfoCriticalSection);
+	FString OutText;
+	for (const FStaticMaterialMinimalInfo& Slot : StaticMaterialsInfoCache)
+	{
+		OutText += Slot.MaterialSlotName.ToString();
+		OutText += MATERIAL_SLOT_PAIR_DELIMITER;
+		OutText += FString::Printf(TEXT("\'%s\'"), *Slot.MaterialObjectPath);  // Add quotes so object path is recognized during asset header patching
+		OutText += MATERIAL_SLOT_DELIMITER;
+	}
+	return OutText;
+}
+
+const TArray<FStaticMaterialMinimalInfo> UStaticMesh::ImportStaticMaterialsInfo(const FString& InData)
+{
+	TArray<FStaticMaterialMinimalInfo> OutArray;
+	if (!InData.IsEmpty())
+	{
+		TArray<FString> Slot;
+		const int32 NumPairs = InData.ParseIntoArray(Slot, MATERIAL_SLOT_DELIMITER, true);
+		for (int32 Index = 0; Index < NumPairs; Index++)
+		{
+			TArray<FString> Pair;
+			int32 NumEntries = Slot[Index].ParseIntoArray(Pair, MATERIAL_SLOT_PAIR_DELIMITER, true);
+			if (NumEntries == 2)
+			{
+				// Remove quotes
+				Pair[1].RemoveFromStart(TEXT("\'"));
+				Pair[1].RemoveFromEnd(TEXT("\'"));
+
+				OutArray.Add(FStaticMaterialMinimalInfo(FName(Pair[0]), Pair[1]));
+			}
+		}
+	}
+	return OutArray;
+}
 
 bool UStaticMesh::CanMeshPaintTextureColors() const
 {

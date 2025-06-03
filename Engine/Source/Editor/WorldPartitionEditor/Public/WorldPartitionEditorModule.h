@@ -92,6 +92,9 @@ public:
 
 	virtual bool IsHLODInEditorAllowed(UWorld* InWorld, FText* OutDisallowedReason) const override;
 
+	virtual bool HasErrors(UWorld* World) const override;
+	virtual void RepairErrors(UWorld* World) override;
+
 	/**
      * Writes various HLOD stats to a file.
      */ 
@@ -167,6 +170,7 @@ private:
 	bool OnIsCrossPluginReferenceAllowed(const FAssetData& ReferencingAssetData, const FAssetData& ReferencedAssetData);
 
 	FDelegateHandle EditorInitializedHandle;
+	FDelegateHandle EditorCloseHandle;
 	FDelegateHandle LevelEditorExtenderDelegateHandle;
 
 	TWeakPtr<SDockTab> WorldPartitionTab;

@@ -10,16 +10,10 @@ namespace UnrealBuildTool.Rules
 	{
 		public UnrealUSDWrapper(ReadOnlyTargetRules Target) : base(Target)
 		{
-			// Does not compile with C++20:
-			// error C2666: 'UE::FDummyWeakPtrType::operator ==': overloaded functions have similar conversions
-			// error C2666: 'UE::FDummyRefPtrType::operator ==': overloaded functions have similar conversions
-			CppStandard = CppStandardVersion.Cpp17;
-
 			bUseRTTI = true;
 
 			PublicDependencyModuleNames.AddRange(
 				new string[] {
-					"Boost",
 					"CinematicCamera",
 					"Core",
 					"CoreUObject",
@@ -29,16 +23,6 @@ namespace UnrealBuildTool.Rules
 					"USDClasses"
 				}
 			);
-
-			if (Target.bBuildEditor)
-			{
-				PrivateDependencyModuleNames.AddRange(
-					new string[]
-					{
-						"DeveloperSettings", // So that we can un/register the diagnostic delegate when the project settings change
-					}
-				);
-			}
 
 			// Temporarily disabled runtime USD support until Mac and Linux dynamic linking issues are resolved
 			if (EnableUsdSdk(Target) && (Target.Type == TargetType.Editor || Target.Platform == UnrealTargetPlatform.Win64))
@@ -51,16 +35,11 @@ namespace UnrealBuildTool.Rules
 				var EngineDir = Path.GetFullPath(Target.RelativeEnginePath);
 				var PythonSourceTPSDir = Path.Combine(EngineDir, "Source", "ThirdParty", "Python3", Target.Platform.ToString());
 				var PythonBinaryTPSDir = Path.Combine(EngineDir, "Binaries", "ThirdParty", "Python3", Target.Platform.ToString());
-				string IntelTBBBinaries = Path.Combine(Target.UEThirdPartyBinariesDirectory, "Intel", "TBB", Target.Platform.ToString());
-				string IntelTBBIncludes = Path.Combine(Target.UEThirdPartySourceDirectory, "Intel", "TBB", "IntelTBB-2019u8", "include");
 				string USDLibsDir = Path.Combine(ModuleDirectory, "..", "ThirdParty", "USD", "lib");
 
 				if (Target.Platform == UnrealTargetPlatform.Win64)
 				{
 					PublicDefinitions.Add("USD_USES_SYSTEM_MALLOC=1");
-
-					// TBB
-					// Don't need to handle it for Windows or Mac as IntelTBB.Build.cs already does it
 
 					// Python3
 					PublicSystemIncludePaths.Add(Path.Combine(PythonSourceTPSDir, "include"));
@@ -92,13 +71,6 @@ namespace UnrealBuildTool.Rules
 				{
 					PublicDefinitions.Add("USD_USES_SYSTEM_MALLOC=0"); // USD uses tbb malloc on Linux
 
-					// TBB
-					PublicSystemIncludePaths.Add(IntelTBBIncludes);
-					PrivateRuntimeLibraryPaths.Add(IntelTBBBinaries);
-					PublicAdditionalLibraries.Add(Path.Combine(IntelTBBBinaries, "libtbb.so"));
-					RuntimeDependencies.Add(Path.Combine(IntelTBBBinaries, "libtbb.so"));
-					RuntimeDependencies.Add(Path.Combine(IntelTBBBinaries, "libtbb.so.2"));
-
 					// Python3
 					PublicSystemIncludePaths.Add(Path.Combine(PythonSourceTPSDir, "include"));
 					PublicSystemLibraryPaths.Add(Path.Combine(PythonBinaryTPSDir, "lib"));
@@ -126,9 +98,6 @@ namespace UnrealBuildTool.Rules
 					PublicDefinitions.Add("USD_USES_SYSTEM_MALLOC=0");
 
 					List<string> RuntimeModulePaths = new List<string>();
-
-					// TBB
-					// Don't need to handle it for Windows or Mac as IntelTBB.Build.cs already does it
 
 					// Python3
 					PublicSystemIncludePaths.Add(Path.Combine(PythonSourceTPSDir, "include"));
@@ -188,7 +157,6 @@ namespace UnrealBuildTool.Rules
 			// USD SDK has been built against Python 3 and won't launch if the editor is using Python 2
 
 			bool bEnableUsdSdk = (
-				Target.WindowsPlatform.Compiler != WindowsCompiler.Clang &&
 				Target.WindowsPlatform.Compiler != WindowsCompiler.Intel &&
 				Target.StaticAnalyzer == StaticAnalyzer.None
 			);
@@ -213,7 +181,7 @@ namespace UnrealBuildTool.Rules
 			//			public YourProject(TargetInfo Target) : base(Target)
 			//			{
 			//				...
-			//				GlobalDefinitions.Add("FORCE_ANSI_ALLOCATOR=1");
+			//				StaticAllocator = StaticAllocatorType.Ansi;
 			//				GlobalDefinitions.Add("UE_USE_MALLOC_FILL_BYTES=0");
 			//				...
 			//			}
@@ -225,7 +193,10 @@ namespace UnrealBuildTool.Rules
 			// Also note that we're forced to use dynamic linking for monolithic targets mainly because static linking the USD libraries disables support for user USD plugins, and secondly
 			// because those static libraries would need to be linked with the --whole-archive argument, and there is currently no standard way of doing that in UE.
 			bool bIsGameOrMonolithic = Target.LinkType == TargetLinkType.Monolithic || Target.Type == TargetType.Client || Target.Type == TargetType.Server || Target.Type == TargetType.Game;
-			if (bEnableUsdSdk && bIsGameOrMonolithic && !Target.GlobalDefinitions.Contains("FORCE_ANSI_ALLOCATOR=1") && !Target.GlobalDefinitions.Contains("UE_USE_MALLOC_FILL_BYTES=0"))
+			if (bEnableUsdSdk &&
+				bIsGameOrMonolithic &&
+				((Target.StaticAllocator != StaticAllocatorType.Ansi) || !Target.GlobalDefinitions.Contains("UE_USE_MALLOC_FILL_BYTES=0"))
+			)
 			{
 				PublicDefinitions.Add("USD_FORCE_DISABLED=1");
 				bEnableUsdSdk = false;

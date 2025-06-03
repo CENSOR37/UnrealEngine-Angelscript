@@ -7,9 +7,10 @@
 #include "UDynamicMesh.h"
 
 #include "Operations/MeshBoolean.h"
-#include "Operations/MeshSelfUnion.h"
+#include "Operations/MeshIsoCurves.h"
 #include "Operations/MeshPlaneCut.h"
 #include "Operations/MeshMirror.h"
+#include "Operations/MeshSelfUnion.h"
 #include "MeshSimplification.h"
 #include "MeshBoundaryLoops.h"
 #include "Operations/MinimalHoleFiller.h"
@@ -55,6 +56,18 @@ UDynamicMesh* UGeometryScriptLibrary_MeshBooleanFunctions::ApplyMeshBoolean(
 	case EGeometryScriptBooleanOperation::Subtract: 
 		ApplyOperation = FMeshBoolean::EBooleanOp::Difference;
 		break;	
+	case EGeometryScriptBooleanOperation::TrimInside:
+		ApplyOperation = FMeshBoolean::EBooleanOp::TrimInside;
+		break;
+	case EGeometryScriptBooleanOperation::TrimOutside:
+		ApplyOperation = FMeshBoolean::EBooleanOp::TrimOutside;
+		break;
+	case EGeometryScriptBooleanOperation::NewPolyGroupInside:
+		ApplyOperation = FMeshBoolean::EBooleanOp::NewGroupInside;
+		break;
+	case EGeometryScriptBooleanOperation::NewPolyGroupOutside:
+		ApplyOperation = FMeshBoolean::EBooleanOp::NewGroupOutside;
+		break;
 	}
 
 	FDynamicMesh3 NewResultMesh;
@@ -86,8 +99,17 @@ UDynamicMesh* UGeometryScriptLibrary_MeshBooleanFunctions::ApplyMeshBoolean(
 		return TargetMesh;
 	}
 
-	// Boolean result is in the space of TargetTransform, so invert that
-	MeshTransforms::ApplyTransformInverse(NewResultMesh, (FTransformSRT3d)TargetTransform, true);
+	if (Options.OutputTransformSpace == EGeometryScriptBooleanOutputSpace::TargetTransformSpace)
+	{
+		// Put the result in the local space of the target mesh
+		MeshTransforms::ApplyTransformInverse(NewResultMesh, (FTransformSRT3d)TargetTransform, true);
+	}
+	else if (Options.OutputTransformSpace == EGeometryScriptBooleanOutputSpace::ToolTransformSpace)
+	{
+		// Put the result in the local space of the tool mesh
+		MeshTransforms::ApplyTransformInverse(NewResultMesh, (FTransformSRT3d)ToolTransform, true);
+	}
+	// Note EGeometryScriptBooleanOutputSpace::SharedTransformSpace does not need a transform
 
 	if (NewBoundaryEdges.Num() > 0 && Options.bFillHoles)
 	{
@@ -331,6 +353,43 @@ UDynamicMesh* UGeometryScriptLibrary_MeshBooleanFunctions::ApplyMeshMirror(
 }
 
 
+UDynamicMesh* UGeometryScriptLibrary_MeshBooleanFunctions::ApplyMeshIsoCurves(
+	UDynamicMesh* TargetMesh,
+	FGeometryScriptMeshIsoCurveOptions Options,
+	const FGeometryScriptScalarList& PerVertexValues,
+	float IsoValue,
+	UGeometryScriptDebug* Debug)
+{
+	if (TargetMesh == nullptr)
+	{
+		UE::Geometry::AppendError(Debug, EGeometryScriptErrorType::InvalidInputs, LOCTEXT("ApplyMeshIsoCurves_InvalidInput", "ApplyMeshIsoCurves: TargetMesh is Null"));
+		return TargetMesh;
+	}
+	if (!PerVertexValues.List.IsValid())
+	{
+		UE::Geometry::AppendError(Debug, EGeometryScriptErrorType::InvalidInputs, LOCTEXT("ApplyMeshIsoCurves_InvalidInput2", "ApplyMeshIsoCurves: Per Vertex Values list is Null"));
+	}
+
+	TargetMesh->EditMesh([&Options, &PerVertexValues, IsoValue, Debug](FDynamicMesh3& EditMesh)
+	{
+		if (PerVertexValues.List->Num() != EditMesh.MaxVertexID())
+		{
+			UE::Geometry::AppendError(Debug, EGeometryScriptErrorType::InvalidInputs, LOCTEXT("ApplyMeshIsoCurves_ListWrongSize", "ApplyMeshIsoCurves: Per Vertex Values list has wrong length -- must match vertices"));
+		}
+		FMeshIsoCurves IsoCurves;
+		IsoCurves.Settings.SnapToExistingVertexTol = Options.SnapToExistingVertexTolerance;
+		IsoCurves.Settings.CurveIsoValueSnapTolerance = Options.CurveIsoValueSnapTolerance;
+
+		IsoCurves.Cut(EditMesh, [&PerVertexValues](int32 VID) -> float
+			{
+				return (float)(*PerVertexValues.List)[VID];
+			}, 
+			IsoValue
+		);
+	}, EDynamicMeshChangeType::GeneralEdit, EDynamicMeshAttributeChangeFlags::Unknown, false);
+
+	return TargetMesh;
+}
 
 
 #undef LOCTEXT_NAMESPACE

@@ -30,9 +30,11 @@
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "RHIBreadcrumbs.h"
 #include "RHIGlobals.h"
+#include "RHIAllocators.h"
 #include "RHIShaderParameters.h"
 #include "RHITextureReference.h"
 #include "RHIResourceReplace.h"
+#include "Stats/ThreadIdleStats.h"
 #include "Trace/Trace.h"
 
 #include "DynamicRHI.h"
@@ -74,6 +76,7 @@ class FComputePipelineState;
 class FGraphicsPipelineState;
 class FRayTracingPipelineState;
 class FWorkGraphPipelineState;
+struct FRHICommandSetTrackedAccess;
 
 DECLARE_STATS_GROUP(TEXT("RHICmdList"), STATGROUP_RHICMDLIST, STATCAT_Advanced);
 
@@ -120,7 +123,7 @@ extern RHI_API uint32 GRenderThreadIdle[ERenderThreadIdleTypes::Num];
 /** Helper to mark scopes as idle time on the render or RHI threads. */
 struct FRenderThreadIdleScope
 {
-	FThreadIdleStats::FScopeIdle RHIThreadIdleScope;
+	UE::Stats::FThreadIdleStats::FScopeIdle RHIThreadIdleScope;
 
 	const ERenderThreadIdleTypes::Type Type;
 	const bool bCondition;
@@ -252,8 +255,17 @@ struct FRayTracingShaderBindings
 	TArray<FRHIShaderParameterResource> BindlessParameters;
 };
 
+enum class ERayTracingLocalShaderBindingType : uint8
+{
+	Persistent,		//< Binding contains persistent data
+	Transient,		//< Binding contains transient data
+	Clear,			//< Clear SBT record data		
+	Validation		//< Binding only used for validating persistently stored data in the SBT
+};
+
 struct FRayTracingLocalShaderBindings
 {
+	ERayTracingLocalShaderBindingType BindingType = ERayTracingLocalShaderBindingType::Transient;
 	const FRHIRayTracingGeometry* Geometry = nullptr;
 	uint32 SegmentIndex = 0;
 	uint32 RecordIndex = 0;
@@ -309,11 +321,9 @@ struct FLockTracker
 
 	FCriticalSection CriticalSection;
 	TArray<FLockParams, TInlineAllocator<16> > OutstandingLocks;
-	uint32 TotalMemoryOutstanding;
 
 	FLockTracker()
 	{
-		TotalMemoryOutstanding = 0;
 	}
 
 	FORCEINLINE_DEBUGGABLE void Lock(void* RHIBuffer, void* Buffer, uint32 Offset, uint32 SizeRHI, EResourceLockMode LockMode)
@@ -326,7 +336,6 @@ struct FLockTracker
 		}
 #endif
 		OutstandingLocks.Add(FLockParams(RHIBuffer, Buffer, Offset, SizeRHI, LockMode));
-		TotalMemoryOutstanding += SizeRHI;
 	}
 	FORCEINLINE_DEBUGGABLE FLockParams Unlock(void* RHIBuffer)
 	{
@@ -396,13 +405,6 @@ struct TRHILambdaCommand_NoMarker final : public FRHICommandBase
 	}
 };
 
-class FRHIContextArray : public TRHIPipelineArray<IRHIComputeContext*>
-{
-	using Base = TRHIPipelineArray<IRHIComputeContext*>;
-public:
-	using Base::Base;
-};
-
 template <typename RHICmdListType, typename LAMBDA>
 struct TRHILambdaCommandMultiPipe final : public FRHICommandBase
 {
@@ -430,6 +432,20 @@ struct TRHILambdaCommandMultiPipe final : public FRHICommandBase
 // This controls if the cmd list bypass can be toggled at runtime. It is quite expensive to have these branches in there.
 #define CAN_TOGGLE_COMMAND_LIST_BYPASS (!UE_BUILD_SHIPPING && !UE_BUILD_TEST)
 
+// Issues a single fence at the end of the scope if an RHI fence is requested by commands within the scope. Can
+// reduce overhead of RHIThreadFence when batch updating resources that would otherwise issue N fences.
+class FRHICommandListScopedFence
+{
+	friend class FRHICommandListBase;
+	FRHICommandListBase& RHICmdList;
+    FRHICommandListScopedFence* Previous;
+    bool bFenceRequested = false;
+
+public:
+	FRHICommandListScopedFence(FRHICommandListBase& RHICmdList);
+    ~FRHICommandListScopedFence();
+};
+
 class FRHICommandListScopedPipelineGuard
 {
 	FRHICommandListBase& RHICmdList;
@@ -438,6 +454,16 @@ class FRHICommandListScopedPipelineGuard
 public:
 	FRHICommandListScopedPipelineGuard(FRHICommandListBase& RHICmdList);
 	~FRHICommandListScopedPipelineGuard();
+};
+
+class FRHICommandListScopedAllowExtraTransitions
+{
+	FRHICommandListBase& RHICmdList;
+	bool bAllowExtraTransitions = false;
+
+public:
+	FRHICommandListScopedAllowExtraTransitions(FRHICommandListBase& RHICmdList, bool bAllowExtraTransitions);
+	~FRHICommandListScopedAllowExtraTransitions();
 };
 
 class FRHICommandListBase
@@ -477,12 +503,6 @@ public:
 
 		// Command lists that use RHIThreadFence(true) are going to mutate resource state, so must be single-threaded.
 		if (bUsesLockFence)
-		{
-			return false;
-		}
-
-		// SetTrackedAccess mutates the FRHIViewableResource::TrackedAccess member.
-		if (bUsesSetTrackedAccess)
 		{
 			return false;
 		}
@@ -558,7 +578,7 @@ public:
 	{
 		int32 Len = FCString::Strlen(Name) + 1;
 		TCHAR* NameCopy  = (TCHAR*)Alloc(Len * (int32)sizeof(TCHAR), (int32)sizeof(TCHAR));
-		FCString::Strcpy(NameCopy, Len, Name);
+		FCString::Strncpy(NameCopy, Name, Len);
 		return NameCopy;
 	}
 
@@ -676,6 +696,11 @@ public:
 		return ActivePipelines;
 	}
 
+	FORCEINLINE ERHIPipeline GetPipelines() const
+	{
+		return ActivePipelines;
+	}
+
 	FORCEINLINE IRHICommandContext& GetContext()
 	{
 		checkf(IsSingleRHIPipeline(ActivePipelines), TEXT("Exactly one pipeline must be active to call GetContext(). Current pipeline mask is '0x%02x'."), static_cast<std::underlying_type_t<ERHIPipeline>>(ActivePipelines));
@@ -700,12 +725,28 @@ public:
 	}
 	
 	inline bool Bypass() const;
+	
+	inline bool IsSubCommandList() const
+	{
+	   return SubRenderPassInfo.IsValid();
+	}
 
 private:
+	RHI_API void InvalidBufferFatalError(const FRHIBufferCreateDesc& CreateDesc);
+
+protected:
 	RHI_API void ActivatePipelines(ERHIPipeline Pipelines);
-	RHI_API void InvalidBufferFatalError(const FRHIResourceCreateInfo& CreateInfo, EBufferUsageFlags Usage, uint32 Stride);
+
+	// Takes the array of sub command lists and inserts them logically into a render pass at this point in time.
+	RHI_API void InsertParallelRenderPass_Base(TSharedPtr<FRHIParallelRenderPassInfo> const& InInfo, TArray<FRHISubCommandList*>&& SubCommandLists);
 
 public:
+	RHI_API void TransitionInternal(TConstArrayView<FRHITransitionInfo> Infos, ERHITransitionCreateFlags CreateFlags = ERHITransitionCreateFlags::None);
+	FORCEINLINE_DEBUGGABLE void TransitionInternal(const FRHITransitionInfo& Info, ERHITransitionCreateFlags CreateFlags = ERHITransitionCreateFlags::None)
+	{
+		TransitionInternal(MakeArrayView(&Info, 1), CreateFlags);
+	}
+
 	RHI_API ERHIPipeline SwitchPipeline(ERHIPipeline Pipeline);
 
 	FORCEINLINE FRHIGPUMask GetGPUMask() const { return PersistentState.CurrentGPUMask; }
@@ -737,6 +778,10 @@ public:
 		GDynamicRHI->RHIUnlockBuffer(*this, Buffer);
 	}
 
+#if ENABLE_LOW_LEVEL_MEM_TRACKER || UE_MEMORY_TRACE_ENABLED
+	RHI_API void UpdateAllocationTags(FRHIBuffer* Buffer);
+#endif
+
 	// LockBufferMGPU / UnlockBufferMGPU may ONLY be called for buffers with the EBufferUsageFlags::MultiGPUAllocate flag set!
 	// And buffers with that flag set may not call the regular (single GPU) LockBuffer / UnlockBuffer.  The single GPU version
 	// of LockBuffer uses driver mirroring to propagate the updated buffer to other GPUs, while the MGPU / MultiGPUAllocate
@@ -760,56 +805,106 @@ public:
 
 		GDynamicRHI->RHIUnlockBufferMGPU(*this, Buffer, GPUIndex);
 	}
-	
-	FORCEINLINE FBufferRHIRef CreateBuffer(uint32 Size, EBufferUsageFlags Usage, uint32 Stride, ERHIAccess ResourceState, FRHIResourceCreateInfo& CreateInfo)
+
+	[[nodiscard]]
+	FORCEINLINE_DEBUGGABLE FRHIBufferInitializer CreateBufferInitializer(const FRHIBufferCreateDesc& CreateDesc)
 	{
-		FRHIBufferDesc BufferDesc = CreateInfo.bWithoutNativeResource
-			? FRHIBufferDesc::Null()
-			: FRHIBufferDesc(Size, Stride, Usage);
-
-		if (Size == 0 && !BufferDesc.IsNull())
-		{
-			InvalidBufferFatalError(CreateInfo, Usage, Stride);
-		}
-
 		FRHICommandListScopedPipelineGuard ScopedPipeline(*this);
-		FBufferRHIRef Buffer = GDynamicRHI->RHICreateBuffer(*this, BufferDesc, ResourceState, CreateInfo);
-		Buffer->SetTrackedAccess_Unsafe(ResourceState);
-		return Buffer;
+		return GDynamicRHI->RHICreateBufferInitializer(*this, CreateDesc);
 	}
 
+	// Shortcut for creating a buffer without writing to an initializer
+	[[nodiscard]]
+	FORCEINLINE_DEBUGGABLE FBufferRHIRef CreateBuffer(const FRHIBufferCreateDesc& CreateDesc)
+	{
+		if (CreateDesc.Size == 0 && !CreateDesc.IsNull())
+		{
+			InvalidBufferFatalError(CreateDesc);
+		}
+
+		checkf(CreateDesc.InitAction != ERHIBufferInitAction::Initializer, TEXT("Buffer InitAction set to Initializer when calling CreateBuffer which doesn't write to its initializer"));
+
+		FRHICommandListScopedPipelineGuard ScopedPipeline(*this);
+		FRHIBufferInitializer Initializer = GDynamicRHI->RHICreateBufferInitializer(*this, CreateDesc);
+		return Initializer.Finalize();
+	}
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	UE_DEPRECATED(5.6, "CreateBuffer without FRHIBufferCreateDesc is deprecated")
+	FORCEINLINE FBufferRHIRef CreateNullBuffer(ERHIAccess ResourceState, FRHIResourceCreateInfo& CreateInfo)
+	{
+		const FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::CreateNull(CreateInfo.DebugName)
+			.SetGPUMask(CreateInfo.GPUMask)
+			.SetInitialState(ResourceState)
+			.SetClassName(CreateInfo.ClassName)
+			.SetOwnerName(CreateInfo.OwnerName);
+
+		return CreateBuffer(CreateDesc);
+	}
+
+	UE_DEPRECATED(5.6, "CreateBuffer without FRHIBufferCreateDesc is deprecated")
+	FORCEINLINE_DEBUGGABLE FBufferRHIRef CreateBuffer(uint32 Size, EBufferUsageFlags Usage, uint32 Stride, ERHIAccess ResourceState, FRHIResourceCreateInfo& CreateInfo)
+	{
+		if (CreateInfo.bWithoutNativeResource)
+		{
+			return CreateNullBuffer(ResourceState, CreateInfo);
+		}
+
+		FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::Create(CreateInfo.DebugName, Size, Stride, Usage)
+			.SetGPUMask(CreateInfo.GPUMask)
+			.SetInitialState(ResourceState)
+			.SetClassName(CreateInfo.ClassName)
+			.SetOwnerName(CreateInfo.OwnerName);
+
+		if (CreateInfo.ResourceArray)
+		{
+			CreateDesc.SetInitActionResourceArray(CreateInfo.ResourceArray);
+		}
+
+		return CreateBuffer(CreateDesc);
+	}
+
+	UE_DEPRECATED(5.6, "CreateBuffer without FRHIBufferCreateDesc is deprecated")
 	FORCEINLINE FBufferRHIRef CreateVertexBuffer(uint32 Size, EBufferUsageFlags Usage, ERHIAccess ResourceState, FRHIResourceCreateInfo& CreateInfo)
 	{
 		return CreateBuffer(Size, Usage | EBufferUsageFlags::VertexBuffer, 0, ResourceState, CreateInfo);
 	}
 
+	UE_DEPRECATED(5.6, "CreateBuffer without FRHIBufferCreateDesc is deprecated")
 	FORCEINLINE FBufferRHIRef CreateVertexBuffer(uint32 Size, EBufferUsageFlags Usage, FRHIResourceCreateInfo& CreateInfo)
 	{
 		ERHIAccess ResourceState = RHIGetDefaultResourceState(Usage | EBufferUsageFlags::VertexBuffer, false);
 		return CreateVertexBuffer(Size, Usage, ResourceState, CreateInfo);
 	}
 
+	UE_DEPRECATED(5.6, "CreateBuffer without FRHIBufferCreateDesc is deprecated")
 	FORCEINLINE FBufferRHIRef CreateStructuredBuffer(uint32 Stride, uint32 Size, EBufferUsageFlags Usage, ERHIAccess ResourceState, FRHIResourceCreateInfo& CreateInfo)
 	{
 		return CreateBuffer(Size, Usage | EBufferUsageFlags::StructuredBuffer, Stride, ResourceState, CreateInfo);
 	}
 
+	UE_DEPRECATED(5.6, "CreateBuffer without FRHIBufferCreateDesc is deprecated")
 	FORCEINLINE FBufferRHIRef CreateStructuredBuffer(uint32 Stride, uint32 Size, EBufferUsageFlags Usage, FRHIResourceCreateInfo& CreateInfo)
 	{
 		ERHIAccess ResourceState = RHIGetDefaultResourceState(Usage | EBufferUsageFlags::StructuredBuffer, false);
 		return CreateStructuredBuffer(Stride, Size, Usage, ResourceState, CreateInfo);
 	}
 
+	UE_DEPRECATED(5.6, "CreateBuffer without FRHIBufferCreateDesc is deprecated")
 	FORCEINLINE FBufferRHIRef CreateIndexBuffer(uint32 Stride, uint32 Size, EBufferUsageFlags Usage, ERHIAccess ResourceState, FRHIResourceCreateInfo& CreateInfo)
 	{
 		return CreateBuffer(Size, Usage | EBufferUsageFlags::IndexBuffer, Stride, ResourceState, CreateInfo);
 	}
 
+	UE_DEPRECATED(5.6, "CreateBuffer without FRHIBufferCreateDesc is deprecated")
 	FORCEINLINE FBufferRHIRef CreateIndexBuffer(uint32 Stride, uint32 Size, EBufferUsageFlags Usage, FRHIResourceCreateInfo& CreateInfo)
 	{
 		ERHIAccess ResourceState = RHIGetDefaultResourceState(Usage | EBufferUsageFlags::IndexBuffer, false);
 		return CreateIndexBuffer(Stride, Size, Usage, ResourceState, CreateInfo);
 	}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	FORCEINLINE void UpdateUniformBuffer(FRHIUniformBuffer* UniformBufferRHI, const void* Contents)
 	{
@@ -820,10 +915,18 @@ public:
 	FORCEINLINE void UpdateStreamSourceSlot(FRHIStreamSourceSlot* StreamSourceSlotRHI, FRHIBuffer* BufferRHI)
 	{
 		check(StreamSourceSlotRHI);
-		EnqueueLambda([this, StreamSourceSlotRHI, BufferRHI] (FRHICommandListBase&)
+		if (Bypass())
 		{
 			StreamSourceSlotRHI->Buffer = BufferRHI;
-		});
+		}
+		else
+		{
+			EnqueueLambda([this, StreamSourceSlotRHI, BufferRHI] (FRHICommandListBase&)
+			{
+				StreamSourceSlotRHI->Buffer = BufferRHI;
+			});
+			RHIThreadFence(true);
+		}
 	}
 
 	FORCEINLINE void UpdateTexture2D(FRHITexture* Texture, uint32 MipIndex, const struct FUpdateTextureRegion2D& UpdateRegion, uint32 SourcePitch, const uint8* SourceData)
@@ -913,7 +1016,7 @@ public:
 		return CreateShaderResourceView(Initializer.Buffer, Initializer);
 	}
 
-	//UE_DEPRECATED(5.3, "Use the CreateUnorderedAccessView function that takes an FRHIViewDesc.")
+	UE_DEPRECATED(5.6, "Use the CreateUnorderedAccessView function that takes an FRHIViewDesc.")
 	FORCEINLINE FUnorderedAccessViewRHIRef CreateUnorderedAccessView(FRHIBuffer* Buffer, bool bUseUAVCounter, bool bAppendBuffer)
 	{
 		return CreateUnorderedAccessView(Buffer, FRHIViewDesc::CreateBufferUAV()
@@ -923,7 +1026,7 @@ public:
 		);
 	}
 
-	//UE_DEPRECATED(5.3, "Use the CreateUnorderedAccessView function that takes an FRHIViewDesc.")
+	UE_DEPRECATED(5.6, "Use the CreateUnorderedAccessView function that takes an FRHIViewDesc.")
 	FORCEINLINE FUnorderedAccessViewRHIRef CreateUnorderedAccessView(FRHIBuffer* Buffer, uint8 Format)
 	{
 		// For back-compat reasons, SRVs of byte-address buffers created via this function ignore the Format, and instead create raw views.
@@ -942,7 +1045,7 @@ public:
 		}
 	}
 
-	//UE_DEPRECATED(5.3, "Use the CreateUnorderedAccessView function that takes an FRHIViewDesc.")
+	UE_DEPRECATED(5.6, "Use the CreateUnorderedAccessView function that takes an FRHIViewDesc.")
 	FORCEINLINE FUnorderedAccessViewRHIRef CreateUnorderedAccessView(FRHITexture* Texture, uint32 MipLevel = 0, uint16 FirstArraySlice = 0, uint16 NumArraySlices = 0)
 	{
 		check(MipLevel < 256);
@@ -954,7 +1057,7 @@ public:
 		);
 	}
 
-	//UE_DEPRECATED(5.3, "Use the CreateUnorderedAccessView function that takes an FRHIViewDesc.")
+	UE_DEPRECATED(5.6, "Use the CreateUnorderedAccessView function that takes an FRHIViewDesc.")
 	FORCEINLINE FUnorderedAccessViewRHIRef CreateUnorderedAccessView(FRHITexture* Texture, uint32 MipLevel, uint8 Format, uint16 FirstArraySlice = 0, uint16 NumArraySlices = 0)
 	{
 		check(MipLevel < 256);
@@ -967,7 +1070,7 @@ public:
 		);
 	}
 
-	//UE_DEPRECATED(5.3, "Use the CreateShaderResourceView function that takes an FRHIViewDesc.")
+	UE_DEPRECATED(5.6, "Use the CreateShaderResourceView function that takes an FRHIViewDesc.")
 	FORCEINLINE FShaderResourceViewRHIRef CreateShaderResourceView(FRHIBuffer* Buffer)
 	{
 		FShaderResourceViewRHIRef SRVRef = CreateShaderResourceView(Buffer, FRHIViewDesc::CreateBufferSRV()
@@ -977,7 +1080,7 @@ public:
 		return SRVRef;
 	}
 
-	//UE_DEPRECATED(5.3, "Use the CreateShaderResourceView function that takes an FRHIViewDesc.")
+	UE_DEPRECATED(5.6, "Use the CreateShaderResourceView function that takes an FRHIViewDesc.")
 	FORCEINLINE FShaderResourceViewRHIRef CreateShaderResourceView(FRHIBuffer* Buffer, uint32 Stride, uint8 Format)
 	{
 		check(Format != PF_Unknown);
@@ -999,7 +1102,7 @@ public:
 		}
 	}
 
-	//UE_DEPRECATED(5.3, "Use the CreateShaderResourceView function that takes an FRHIViewDesc.")
+	UE_DEPRECATED(5.6, "Use the CreateShaderResourceView function that takes an FRHIViewDesc.")
 	FORCEINLINE FShaderResourceViewRHIRef CreateShaderResourceView(FRHITexture* Texture, const FRHITextureSRVCreateInfo& CreateInfo)
 	{
 		return CreateShaderResourceView(Texture, FRHIViewDesc::CreateTextureSRV()
@@ -1012,7 +1115,7 @@ public:
 		);
 	}
 
-	//UE_DEPRECATED(5.3, "Use the CreateShaderResourceView function that takes an FRHIViewDesc.")
+	UE_DEPRECATED(5.6, "Use the CreateShaderResourceView function that takes an FRHIViewDesc.")
 	FORCEINLINE FShaderResourceViewRHIRef CreateShaderResourceView(FRHITexture* Texture, uint8 MipLevel)
 	{
 		return CreateShaderResourceView(Texture, FRHIViewDesc::CreateTextureSRV()
@@ -1021,7 +1124,7 @@ public:
 		);
 	}
 
-	//UE_DEPRECATED(5.3, "Use the CreateShaderResourceView function that takes an FRHIViewDesc.")
+	UE_DEPRECATED(5.6, "Use the CreateShaderResourceView function that takes an FRHIViewDesc.")
 	FORCEINLINE FShaderResourceViewRHIRef CreateShaderResourceView(FRHITexture* Texture, uint8 MipLevel, uint8 NumMipLevels, EPixelFormat Format)
 	{
 		return CreateShaderResourceView(Texture, FRHIViewDesc::CreateTextureSRV()
@@ -1031,7 +1134,7 @@ public:
 		);
 	}
 
-	//UE_DEPRECATED(5.3, "Use the CreateShaderResourceView function that takes an FRHIViewDesc.")
+	UE_DEPRECATED(5.6, "Use the CreateShaderResourceView function that takes an FRHIViewDesc.")
 	FORCEINLINE FShaderResourceViewRHIRef CreateShaderResourceViewWriteMask(FRHITexture* Texture2DRHI)
 	{
 		return CreateShaderResourceView(Texture2DRHI, FRHIViewDesc::CreateTextureSRV()
@@ -1040,7 +1143,7 @@ public:
 		);
 	}
 
-	//UE_DEPRECATED(5.3, "Use the CreateShaderResourceView function that takes an FRHIViewDesc.")
+	UE_DEPRECATED(5.6, "Use the CreateShaderResourceView function that takes an FRHIViewDesc.")
 	FORCEINLINE FShaderResourceViewRHIRef CreateShaderResourceViewFMask(FRHITexture* Texture2DRHI)
 	{
 		return CreateShaderResourceView(Texture2DRHI, FRHIViewDesc::CreateTextureSRV()
@@ -1128,6 +1231,20 @@ public:
 		return GRHIGlobals.NeedsShaderUnbinds;
 	}
 
+	// Returns true if the underlying RHI needs implicit transitions inside of certain methods.
+	bool NeedsExtraTransitions() const
+	{
+		return GRHIGlobals.NeedsExtraTransitions && bAllowExtraTransitions;
+	}
+
+	// Returns old state of bAllowExtraTransitions
+	bool SetAllowExtraTransitions(bool NewState)
+	{
+		bool OldState = bAllowExtraTransitions;
+		bAllowExtraTransitions = NewState;
+		return OldState;
+	}
+
 	FRHIBatchedShaderParametersAllocator* CreateBatchedShaderParameterAllocator(ERHIBatchedShaderParameterAllocatorPageSize PageSize)
 	{
 		return new (MemManager) FRHIBatchedShaderParametersAllocator(ShaderParameterState.AllocatorsRoot, *this, PageSize);
@@ -1206,6 +1323,17 @@ protected:
 		PersistentState.SubpassIndex = 0;
 	}
 
+	void AddPendingBufferUpload(FRHIBuffer* InBuffer)
+	{
+		PendingBufferUploads.Emplace(InBuffer);
+	}
+
+	void RemovePendingBufferUpload(FRHIBuffer* InBuffer)
+	{
+		check(PendingBufferUploads.Contains(InBuffer));
+		PendingBufferUploads.Remove(InBuffer);
+	}
+
 protected:
 	FRHICommandBase*    Root            = nullptr;
 	FRHICommandBase**   CommandLink     = nullptr;
@@ -1229,6 +1357,7 @@ protected:
 	bool bUsesSetTrackedAccess   = false;
 	bool bUsesShaderBundles      = false;
 	bool bUsesLockFence          = false;
+	bool bAllowExtraTransitions  = true;
 
 	// The currently selected pipelines that RHI commands are directed to, during command list recording.
 	// This is also adjusted during command list execution based on recorded use of ActivatePipeline().
@@ -1240,6 +1369,12 @@ protected:
 #endif
 
 	struct FRHICommandRHIThreadFence* LastLockFenceCommand = nullptr;
+
+	TArray<FRHICommandListBase*> AttachedCmdLists;
+
+	TSharedPtr<FRHIParallelRenderPassInfo> SubRenderPassInfo;
+	TSharedPtr<FRHIParallelRenderPassInfo> ParallelRenderPassBegin;
+	TSharedPtr<FRHIParallelRenderPassInfo> ParallelRenderPassEnd;
 
 	// Graph event used to gate the execution of the command list on the completion of any dependent tasks
 	// e.g. PSO async compilation and parallel RHICmdList recording tasks.
@@ -1336,6 +1471,7 @@ protected:
 		uint8 bInsideOcclusionQueryBatch		: 1;
 		uint8 bRecursive						: 1;
 		uint8 bImmediate						: 1;
+		uint8 bAllowResourceStateTracking		: 1;
 
 		FRHIGPUMask CurrentGPUMask;
 		FRHIGPUMask InitialGPUMask;
@@ -1343,6 +1479,7 @@ protected:
 		FBoundShaderStateInput BoundShaderInput;
 		FRHIComputeShader* BoundComputeShaderRHI = nullptr;
 		FRHIWorkGraphShader* BoundWorkGraphShaderRHI = nullptr;
+		FRHICommandListScopedFence* CurrentFenceScope = nullptr;
 
 #if WITH_RHI_BREADCRUMBS
 		FRHIBreadcrumbNode* LocalBreadcrumb = FRHIBreadcrumbNode::Sentinel;
@@ -1355,13 +1492,14 @@ protected:
 		TStaticArray<void*, MAX_NUM_GPUS> QueryBatchData_Timestamp { InPlace, nullptr };
 		TStaticArray<void*, MAX_NUM_GPUS> QueryBatchData_Occlusion { InPlace, nullptr };
 
-		FPersistentState(FRHIGPUMask InInitialGPUMask, bool bInImmediate = false)
+		FPersistentState(FRHIGPUMask InInitialGPUMask, bool bInImmediate = false, bool bTrackResources = true)
 			: bHasFragmentDensityAttachment(0)
 			, bInsideRenderPass(0)
 			, bInsideComputePass(0)
 			, bInsideOcclusionQueryBatch(0)
 			, bRecursive(0)
 			, bImmediate(bInImmediate)
+			, bAllowResourceStateTracking(bTrackResources)
 			, CurrentGPUMask(InInitialGPUMask)
 			, InitialGPUMask(InInitialGPUMask)
 		{}
@@ -1370,10 +1508,12 @@ protected:
 
 	FRHIDrawStats DrawStats {};
 
+	TArray<FRHIBuffer*> PendingBufferUploads;
+
 public:
 #if WITH_RHI_BREADCRUMBS
 	friend FRHIBreadcrumbEventManual;
-	friend FRHIBreadcrumbEventScope;
+	friend FRHIBreadcrumbScope;
 
 	FRHIBreadcrumbNode*& GetCurrentBreadcrumbRef()
 	{
@@ -1417,14 +1557,18 @@ private:
 	// Replays recorded commands. Used internally, do not call directly.
 	RHI_EXECUTE_API void Execute();
 
+	friend class FRHIScopedResourceBarrier;
 	friend class FRHICommandListExecutor;
 	friend class FRHICommandListIterator;
 	friend class FRHICommandListScopedFlushAndExecute;
+	friend class FRHICommandListScopedFence;
 	friend class FRHIComputeCommandList;
+	friend class FRHISubCommandList;
 	friend class FRHICommandListImmediate;
 	friend class FRHICommandList_RecursiveHazardous;
 	friend class FRHIComputeCommandList_RecursiveHazardous;
 	friend struct FRHICommandSetGPUMask;
+	friend struct FRHIBufferInitializer;
 
 	template <typename RHICmdListType, typename LAMBDA>
 	friend struct TRHILambdaCommandMultiPipe;
@@ -1441,7 +1585,11 @@ private:
 //
 inline bool IRHIComputeContext::ShouldEmitBreadcrumbs() const
 {
+#if WITH_RHI_BREADCRUMBS_FULL
 	return GetExecutingCommandList().CPUBreadcrumbState.bEmitBreadcrumbs;
+#else
+	return false;
+#endif
 }
 #endif
 
@@ -1803,10 +1951,10 @@ FRHICOMMAND_MACRO(FRHICommandSetScissorRect)
 
 FRHICOMMAND_MACRO(FRHICommandBeginRenderPass)
 {
-	FRHIRenderPassInfo Info;
+	FRHIRenderPassInfo& Info;
 	const TCHAR* Name;
 
-	FRHICommandBeginRenderPass(const FRHIRenderPassInfo& InInfo, const TCHAR* InName)
+	FRHICommandBeginRenderPass(FRHIRenderPassInfo& InInfo, const TCHAR* InName)
 		: Info(InInfo)
 		, Name(InName)
 	{
@@ -2110,6 +2258,12 @@ FRHICOMMAND_MACRO(FRHICommandSetDepthBounds)
 	RHI_EXECUTE_API void Execute(FRHICommandListBase& CmdList);
 };
 
+FRHICOMMAND_MACRO(FRHIGpuHangCommandListCorruption)
+{
+	FORCEINLINE_DEBUGGABLE FRHIGpuHangCommandListCorruption(){}
+	RHI_EXECUTE_API void Execute(FRHICommandListBase & CmdList);
+};
+
 FRHICOMMAND_MACRO(FRHICommandSetShadingRate)
 {
 	EVRSShadingRate   ShadingRate;
@@ -2234,6 +2388,17 @@ FRHICOMMAND_MACRO(FRHICommandSetAsyncComputeBudget)
 	{
 	}
 	RHI_EXECUTE_API void Execute(FRHICommandListBase& CmdList);
+};
+
+FRHICOMMAND_MACRO(FRHICommandSetComputeBudget)
+{
+	ESyncComputeBudget Budget;
+
+	FORCEINLINE_DEBUGGABLE FRHICommandSetComputeBudget(ESyncComputeBudget InBudget)
+		: Budget(InBudget)
+	{
+	}
+	RHI_EXECUTE_API void Execute(FRHICommandListBase & CmdList);
 };
 
 FRHICOMMAND_MACRO(FRHICommandCopyToStagingBuffer)
@@ -2421,12 +2586,12 @@ FRHICOMMAND_UNNAMED(FRHICommandBindAccelerationStructureMemory)
 	RHI_EXECUTE_API void Execute(FRHICommandListBase& CmdList);
 };
 
-FRHICOMMAND_UNNAMED(FRHICommandBuildAccelerationStructure)
+FRHICOMMAND_UNNAMED(FRHICommandBuildSceneAccelerationStructures)
 {
-	FRayTracingSceneBuildParams SceneBuildParams;
+	TConstArrayView<FRayTracingSceneBuildParams> Params;
 
-	explicit FRHICommandBuildAccelerationStructure(FRayTracingSceneBuildParams InSceneBuildParams)
-		: SceneBuildParams(MoveTemp(InSceneBuildParams))
+	explicit FRHICommandBuildSceneAccelerationStructures(TConstArrayView<FRayTracingSceneBuildParams> InParams)
+		: Params(InParams)
 	{}
 
 	RHI_EXECUTE_API void Execute(FRHICommandListBase& CmdList);
@@ -2446,9 +2611,10 @@ FRHICOMMAND_MACRO(FRHICommandCommitRayTracingBindings)
 FRHICOMMAND_MACRO(FRHICommandCommitShaderBindingTable)
 {
 	FRHIShaderBindingTable* SBT;
+	FRHIBuffer* InlineBindingDataBuffer;
 
-	explicit FRHICommandCommitShaderBindingTable(FRHIShaderBindingTable* InSBT)
-		: SBT(InSBT)
+	explicit FRHICommandCommitShaderBindingTable(FRHIShaderBindingTable* InSBT, FRHIBuffer* InInlineBindingDataBuffer)
+		: SBT(InSBT), InlineBindingDataBuffer(InInlineBindingDataBuffer)	
 	{}
 
 	RHI_EXECUTE_API void Execute(FRHICommandListBase& CmdList);
@@ -2787,6 +2953,16 @@ public:
 		ALLOC_COMMAND(FRHICommandSetAsyncComputeBudget)(Budget);
 	}
 
+	FORCEINLINE_DEBUGGABLE void SetComputeBudget(ESyncComputeBudget Budget)
+	{
+		if (Bypass())
+		{
+			GetComputeContext().RHISetComputeBudget(Budget);
+			return;
+		}
+		ALLOC_COMMAND(FRHICommandSetComputeBudget)(Budget);
+	}
+
 	FORCEINLINE_DEBUGGABLE void DispatchComputeShader(uint32 ThreadGroupCountX, uint32 ThreadGroupCountY, uint32 ThreadGroupCountZ)
 	{
 		if (Bypass())
@@ -2827,13 +3003,15 @@ public:
 		ALLOC_COMMAND(FRHICommandClearUAVUint)(UnorderedAccessViewRHI, Values);
 	}
 
-	FORCEINLINE_DEBUGGABLE void BeginTransitions(TArrayView<const FRHITransition*> Transitions)
-	{
-#if WITH_PROFILEGPU
-		extern RHI_API TAutoConsoleVariable<int32> GProfileGPUTransitions;
-		RHI_BREADCRUMB_EVENT_CONDITIONAL(*this, GProfileGPUTransitions.GetValueOnAnyThread() != 0, "RHIBeginTransitions");
+#if WITH_PROFILEGPU && (RHI_NEW_GPU_PROFILER == 0)
+	RHI_API static int32 GetGProfileGPUTransitions();
 #endif
 
+	FORCEINLINE_DEBUGGABLE void BeginTransitions(TArrayView<const FRHITransition*> Transitions)
+	{
+#if WITH_PROFILEGPU && (RHI_NEW_GPU_PROFILER == 0)
+		RHI_BREADCRUMB_EVENT_CONDITIONAL(*this, GetGProfileGPUTransitions() != 0, "RHIBeginTransitions");
+#endif
 		if (Bypass())
 		{
 			GetComputeContext().RHIBeginTransitions(Transitions);
@@ -2848,18 +3026,15 @@ public:
 			// Copy the transition array into the command list
 			FRHITransition** DstTransitionArray = (FRHITransition**)Alloc(sizeof(FRHITransition*) * Transitions.Num(), alignof(FRHITransition*));
 			FMemory::Memcpy(DstTransitionArray, Transitions.GetData(), sizeof(FRHITransition*) * Transitions.Num());
-
 			ALLOC_COMMAND(FRHICommandBeginTransitions)(MakeArrayView((const FRHITransition**)DstTransitionArray, Transitions.Num()));
 		}
 	}
 
 	FORCEINLINE_DEBUGGABLE void EndTransitions(TArrayView<const FRHITransition*> Transitions)
 	{
-#if WITH_PROFILEGPU
-		extern RHI_API TAutoConsoleVariable<int32> GProfileGPUTransitions;
-		RHI_BREADCRUMB_EVENT_CONDITIONAL(*this, GProfileGPUTransitions.GetValueOnAnyThread() != 0, "RHIEndTransitions");
+#if WITH_PROFILEGPU && (RHI_NEW_GPU_PROFILER == 0)
+		RHI_BREADCRUMB_EVENT_CONDITIONAL(*this, GetGProfileGPUTransitions() != 0, "RHIEndTransitions");
 #endif
-
 		if (Bypass())
 		{
 			GetComputeContext().RHIEndTransitions(Transitions);
@@ -2904,8 +3079,6 @@ public:
 
 	FORCEINLINE_DEBUGGABLE void SetTrackedAccess(TArrayView<const FRHITrackedAccessInfo> Infos)
 	{
-		bUsesSetTrackedAccess = true;
-
 		if (Bypass())
 		{
 			for (const FRHITrackedAccessInfo& Info : Infos)
@@ -2916,17 +3089,28 @@ public:
 		else
 		{
 			ALLOC_COMMAND(FRHICommandSetTrackedAccess)(AllocArray(Infos));
+			RHIThreadFence(true);
 		}
 	}
 
-	FORCEINLINE_DEBUGGABLE void SetTrackedAccess(TArrayView<const FRHITransitionInfo> Infos)
+	FORCEINLINE_DEBUGGABLE void SetTrackedAccess(TArrayView<const FRHITransitionInfo> Infos, ERHIPipeline PipelinesAfter)
 	{
+		FRHITrackedAccessInfo* TrackedAccessInfos = reinterpret_cast<FRHITrackedAccessInfo*>(Alloc(sizeof(FRHITrackedAccessInfo) * Infos.Num(), alignof(FRHITrackedAccessInfo)));
+		int32 NumTrackedAccessInfos = 0;
+
 		for (const FRHITransitionInfo& Info : Infos)
 		{
+			ensureMsgf(Info.IsWholeResource(), TEXT("The Transition method only supports whole resource transitions."));
+
 			if (FRHIViewableResource* Resource = GetViewableResource(Info))
 			{
-				SetTrackedAccess({ FRHITrackedAccessInfo(Resource, Info.AccessAfter) });
+				new (&TrackedAccessInfos[NumTrackedAccessInfos++]) FRHITrackedAccessInfo(Resource, Info.AccessAfter, PipelinesAfter);
 			}
+		}
+
+		if (NumTrackedAccessInfos > 0)
+		{
+			SetTrackedAccess(TArrayView<FRHITrackedAccessInfo>(TrackedAccessInfos, NumTrackedAccessInfos));
 		}
 	}
 
@@ -3108,7 +3292,7 @@ public:
 		if (IsTopOfPipe())
 		{
 			// Recording thread
-			Breadcrumb->BeginCPU();
+			Breadcrumb->TraceBeginCPU();
 			PersistentState.LocalBreadcrumb = Breadcrumb;
 
 			if (bLink)
@@ -3130,7 +3314,7 @@ public:
 			if (bLink)
 			{
 				ExecutingCmdList.CPUBreadcrumbState.Current = Breadcrumb;
-				Breadcrumb->BeginCPU();
+				Breadcrumb->TraceBeginCPU();
 			}
 		});
 	}
@@ -3143,7 +3327,7 @@ public:
 		if (IsTopOfPipe())
 		{
 			// Recording thread
-			Breadcrumb->EndCPU();
+			Breadcrumb->TraceEndCPU();
 			PersistentState.LocalBreadcrumb = Breadcrumb->GetParent();
 
 			if (bLink)
@@ -3163,7 +3347,7 @@ public:
 				ExecutingCmdList.CPUBreadcrumbState.Current = Breadcrumb->GetParent();
 				check(ExecutingCmdList.CPUBreadcrumbState.Current != FRHIBreadcrumbNode::Sentinel);
 
-				Breadcrumb->EndCPU();
+				Breadcrumb->TraceEndCPU();
 			}
 		});
 	}
@@ -3173,7 +3357,9 @@ public:
 		check(Breadcrumb && Breadcrumb != FRHIBreadcrumbNode::Sentinel);
 		check(IsSingleRHIPipeline(Pipeline));
 		check(EnumHasAllFlags(ActivePipelines, Pipeline));
+#if DO_CHECK
 		check(!EnumHasAnyFlags(ERHIPipeline(Breadcrumb->BeginPipes.fetch_or(std::underlying_type_t<ERHIPipeline>(Pipeline))), Pipeline));
+#endif
 
 		BreadcrumbAllocatorRefs.AddUnique(Breadcrumb->Allocator);
 
@@ -3200,7 +3386,9 @@ public:
 		check(Breadcrumb && Breadcrumb != FRHIBreadcrumbNode::Sentinel);
 		check(IsSingleRHIPipeline(Pipeline));
 		check(EnumHasAllFlags(ActivePipelines, Pipeline));
+#if DO_CHECK
 		check(!EnumHasAnyFlags(ERHIPipeline(Breadcrumb->EndPipes.fetch_or(std::underlying_type_t<ERHIPipeline>(Pipeline))), Pipeline));
+#endif
 
 		BreadcrumbAllocatorRefs.AddUnique(Breadcrumb->Allocator);
 
@@ -3280,6 +3468,40 @@ public:
 	FORCEINLINE_DEBUGGABLE void TransferResources(TConstArrayView<FTransferResourceParams> Params)
 	{
 #if WITH_MGPU
+		FRHIGPUMask PrevGPUMask = GetGPUMask();
+
+		if (NeedsExtraTransitions())
+		{
+			for (const FTransferResourceParams& Param : Params)
+			{
+				FRHIGPUMask GPUMaskSrc = FRHIGPUMask::FromIndex(Param.SrcGPUIndex);
+				FRHIGPUMask GPUMaskDest = FRHIGPUMask::FromIndex(Param.DestGPUIndex);
+
+				if (Param.Texture)
+				{
+					SetGPUMask(GPUMaskSrc);
+					TransitionInternal(FRHITransitionInfo(Param.Texture.GetReference(), ERHIAccess::Unknown, ERHIAccess::CopySrc, EResourceTransitionFlags::IgnoreAfterState),
+						ERHITransitionCreateFlags::AllowDuringRenderPass);
+
+					SetGPUMask(GPUMaskDest);
+					TransitionInternal(FRHITransitionInfo(Param.Texture.GetReference(), ERHIAccess::Unknown, ERHIAccess::CopyDest, EResourceTransitionFlags::IgnoreAfterState),
+						ERHITransitionCreateFlags::AllowDuringRenderPass);
+
+				}
+				else
+				{
+					SetGPUMask(GPUMaskSrc);
+					TransitionInternal(FRHITransitionInfo(Param.Buffer.GetReference(), ERHIAccess::Unknown, ERHIAccess::CopySrc, EResourceTransitionFlags::IgnoreAfterState),
+						ERHITransitionCreateFlags::AllowDuringRenderPass);
+					SetGPUMask(GPUMaskDest);
+					TransitionInternal(FRHITransitionInfo(Param.Buffer.GetReference(), ERHIAccess::Unknown, ERHIAccess::CopyDest, EResourceTransitionFlags::IgnoreAfterState),
+						ERHITransitionCreateFlags::AllowDuringRenderPass);
+				}
+			}
+		}
+
+		SetGPUMask(PrevGPUMask);
+
 		if (Bypass())
 		{
 			GetComputeContext().RHITransferResources(Params);
@@ -3288,6 +3510,40 @@ public:
 		{
 			ALLOC_COMMAND(FRHICommandTransferResources)(AllocArray(Params));
 		}
+
+		if (NeedsExtraTransitions())
+		{
+			for (const FTransferResourceParams& Param : Params)
+			{
+				FRHIGPUMask GPUMaskSrc = FRHIGPUMask::FromIndex(Param.SrcGPUIndex);
+				FRHIGPUMask GPUMaskDest = FRHIGPUMask::FromIndex(Param.DestGPUIndex);
+
+				if (Param.Texture)
+				{
+					SetGPUMask(GPUMaskSrc);
+					TransitionInternal(FRHITransitionInfo(Param.Texture.GetReference(), ERHIAccess::CopySrc, ERHIAccess::Unknown, EResourceTransitionFlags::IgnoreAfterState),
+						ERHITransitionCreateFlags::AllowDuringRenderPass);
+
+					SetGPUMask(GPUMaskDest);
+					TransitionInternal(FRHITransitionInfo(Param.Texture.GetReference(), ERHIAccess::CopyDest, ERHIAccess::Unknown, EResourceTransitionFlags::IgnoreAfterState),
+						ERHITransitionCreateFlags::AllowDuringRenderPass);
+
+				}
+				else
+				{
+					SetGPUMask(GPUMaskSrc);
+					TransitionInternal(FRHITransitionInfo(Param.Buffer.GetReference(), ERHIAccess::CopySrc, ERHIAccess::Unknown, EResourceTransitionFlags::IgnoreAfterState),
+						ERHITransitionCreateFlags::AllowDuringRenderPass);
+
+					SetGPUMask(GPUMaskDest);
+					TransitionInternal(FRHITransitionInfo(Param.Buffer.GetReference(), ERHIAccess::CopyDest, ERHIAccess::Unknown, EResourceTransitionFlags::IgnoreAfterState),
+						ERHITransitionCreateFlags::AllowDuringRenderPass);
+				}
+			}
+		}
+
+		SetGPUMask(PrevGPUMask);
+
 #endif // WITH_MGPU
 	}
 
@@ -3322,6 +3578,31 @@ public:
 	FORCEINLINE_DEBUGGABLE void CrossGPUTransfer(TConstArrayView<FTransferResourceParams> Params, TConstArrayView<FCrossGPUTransferFence*> PreTransfer, TConstArrayView<FCrossGPUTransferFence*> PostTransfer)
 	{
 #if WITH_MGPU
+		FRHIGPUMask PrevGPUMask = GetGPUMask();
+
+		if (NeedsExtraTransitions())
+		{
+			for (const FTransferResourceParams& Param : Params)
+			{
+				FRHIGPUMask GPUMask = FRHIGPUMask::FromIndex(Param.SrcGPUIndex);
+				SetGPUMask(GPUMask);
+				
+				if (Param.Texture)
+				{
+					
+					TransitionInternal(FRHITransitionInfo(Param.Texture.GetReference(), ERHIAccess::Unknown, ERHIAccess::CopySrc, EResourceTransitionFlags::IgnoreAfterState),
+						ERHITransitionCreateFlags::AllowDuringRenderPass);
+				}
+				else
+				{
+					TransitionInternal(FRHITransitionInfo(Param.Buffer.GetReference(), ERHIAccess::Unknown, ERHIAccess::CopySrc, EResourceTransitionFlags::IgnoreAfterState),
+						ERHITransitionCreateFlags::AllowDuringRenderPass);
+				}
+			}
+		}
+
+		SetGPUMask(PrevGPUMask);
+
 		if (Bypass())
 		{
 			GetComputeContext().RHICrossGPUTransfer(Params, PreTransfer, PostTransfer);
@@ -3330,12 +3611,60 @@ public:
 		{
 			ALLOC_COMMAND(FRHICommandCrossGPUTransfer)(AllocArray(Params), AllocArray(PreTransfer), AllocArray(PostTransfer));
 		}
+
+		if (NeedsExtraTransitions())
+		{
+			for (const FTransferResourceParams& Param : Params)
+			{
+				FRHIGPUMask GPUMask = FRHIGPUMask::FromIndex(Param.SrcGPUIndex);
+				SetGPUMask(GPUMask);
+
+				if (Param.Texture)
+				{
+					TransitionInternal(FRHITransitionInfo(Param.Texture.GetReference(), ERHIAccess::CopySrc, ERHIAccess::Unknown, EResourceTransitionFlags::IgnoreAfterState),
+						ERHITransitionCreateFlags::AllowDuringRenderPass);
+				}
+				else
+				{
+					TransitionInternal(FRHITransitionInfo(Param.Buffer.GetReference(), ERHIAccess::CopySrc, ERHIAccess::Unknown, EResourceTransitionFlags::IgnoreAfterState),
+						ERHITransitionCreateFlags::AllowDuringRenderPass);
+				}
+			}
+		}
+
+		SetGPUMask(PrevGPUMask);
+
 #endif // WITH_MGPU
 	}
 
 	FORCEINLINE_DEBUGGABLE void CrossGPUTransferSignal(TConstArrayView<FTransferResourceParams> Params, TConstArrayView<FCrossGPUTransferFence*> PreTransfer)
 	{
 #if WITH_MGPU
+
+		FRHIGPUMask PrevGPUMask = GetGPUMask();
+
+		if (NeedsExtraTransitions())
+		{
+			for (const FTransferResourceParams& Param : Params)
+			{
+				FRHIGPUMask GPUMask = FRHIGPUMask::FromIndex(Param.DestGPUIndex);
+				SetGPUMask(GPUMask);
+
+				if (Param.Texture)
+				{
+					TransitionInternal(FRHITransitionInfo(Param.Texture.GetReference(), ERHIAccess::Unknown, ERHIAccess::CopyDest, EResourceTransitionFlags::IgnoreAfterState), 
+						ERHITransitionCreateFlags::AllowDuringRenderPass);
+				}
+				else
+				{
+					TransitionInternal(FRHITransitionInfo(Param.Buffer.GetReference(), ERHIAccess::Unknown, ERHIAccess::CopyDest, EResourceTransitionFlags::IgnoreAfterState), 
+						ERHITransitionCreateFlags::AllowDuringRenderPass);
+				}
+			}
+		}
+
+		SetGPUMask(PrevGPUMask);
+		
 		if (Bypass())
 		{
 			GetComputeContext().RHICrossGPUTransferSignal(Params, PreTransfer);
@@ -3344,6 +3673,28 @@ public:
 		{
 			ALLOC_COMMAND(FRHICommandCrossGPUTransferSignal)(AllocArray(Params), AllocArray(PreTransfer));
 		}
+
+		if (NeedsExtraTransitions())
+		{
+			for (const FTransferResourceParams& Param : Params)
+			{
+				FRHIGPUMask GPUMask = FRHIGPUMask::FromIndex(Param.DestGPUIndex);
+				SetGPUMask(GPUMask);
+
+				if (Param.Texture)
+				{
+					TransitionInternal(FRHITransitionInfo(Param.Texture.GetReference(), ERHIAccess::CopyDest, ERHIAccess::Unknown, EResourceTransitionFlags::IgnoreAfterState), 
+						ERHITransitionCreateFlags::AllowDuringRenderPass);
+				}
+				else
+				{
+					TransitionInternal(FRHITransitionInfo(Param.Buffer.GetReference(), ERHIAccess::CopyDest, ERHIAccess::Unknown, EResourceTransitionFlags::IgnoreAfterState), 
+						ERHITransitionCreateFlags::AllowDuringRenderPass);
+				}
+			}
+		}
+
+		SetGPUMask(PrevGPUMask);
 #endif // WITH_MGPU
 	}
 
@@ -3360,6 +3711,74 @@ public:
 		}
 #endif // WITH_MGPU
 	}
+	
+	UE_DEPRECATED(5.5, "Provide FRHIShaderBindingTable instead of FRayTracingScene.")
+	FORCEINLINE_DEBUGGABLE void RayTraceDispatch(FRayTracingPipelineState* Pipeline, FRHIRayTracingShader* RayGenShader, FRHIRayTracingScene* Scene, const FRayTracingShaderBindings& GlobalResourceBindings, uint32 Width, uint32 Height)
+	{
+		if (Bypass())
+		{
+			GetComputeContext().RHIRayTraceDispatch(GetRHIRayTracingPipelineState(Pipeline), RayGenShader, Scene, GlobalResourceBindings, Width, Height);
+		}
+		else
+		{
+			ALLOC_COMMAND(FRHICommandRayTraceDispatch)(Pipeline, RayGenShader, Scene, GlobalResourceBindings, Width, Height);
+		}
+	}
+
+	FORCEINLINE_DEBUGGABLE void RayTraceDispatch(FRayTracingPipelineState* Pipeline, FRHIRayTracingShader* RayGenShader, FRHIShaderBindingTable* SBT, const FRayTracingShaderBindings& GlobalResourceBindings, uint32 Width, uint32 Height)
+	{
+		check(SBT != nullptr);
+		if (Bypass())
+		{
+			GetComputeContext().RHIRayTraceDispatch(GetRHIRayTracingPipelineState(Pipeline), RayGenShader, SBT, GlobalResourceBindings, Width, Height);
+		}
+		else
+		{
+			ALLOC_COMMAND(FRHICommandRayTraceDispatch)(Pipeline, RayGenShader, SBT, GlobalResourceBindings, Width, Height);
+		}
+	}
+
+	/*
+	* Compatibility adaptor that operates on the new FRHIBatchedShaderParameters instead of legacy FRayTracingShaderBindings (planned for deprecation).
+	* This will become the default native code path in a future UE version.
+	*/
+	RHI_API void RayTraceDispatch(FRayTracingPipelineState* Pipeline, FRHIRayTracingShader* RayGenShader, FRHIShaderBindingTable* SBT, FRHIBatchedShaderParameters& GlobalResourceBindings, uint32 Width, uint32 Height);
+
+	/**
+	 * Trace rays using dimensions from a GPU buffer containing uint[3], interpreted as number of rays in X, Y and Z dimensions.
+	 * ArgumentBuffer must be in IndirectArgs|SRVCompute state.
+	 */
+	UE_DEPRECATED(5.5, "Provide FRHIShaderBindingTable instead of FRayTracingScene.")
+	FORCEINLINE_DEBUGGABLE void RayTraceDispatchIndirect(FRayTracingPipelineState* Pipeline, FRHIRayTracingShader* RayGenShader, FRHIRayTracingScene* Scene, const FRayTracingShaderBindings& GlobalResourceBindings, FRHIBuffer* ArgumentBuffer, uint32 ArgumentOffset)
+	{
+		if (Bypass())
+		{
+			GetComputeContext().RHIRayTraceDispatchIndirect(GetRHIRayTracingPipelineState(Pipeline), RayGenShader, Scene, GlobalResourceBindings, ArgumentBuffer, ArgumentOffset);
+		}
+		else
+		{
+			ALLOC_COMMAND(FRHICommandRayTraceDispatch)(Pipeline, RayGenShader, Scene, GlobalResourceBindings, ArgumentBuffer, ArgumentOffset);
+		}
+	}
+
+	FORCEINLINE_DEBUGGABLE void RayTraceDispatchIndirect(FRayTracingPipelineState* Pipeline, FRHIRayTracingShader* RayGenShader, FRHIShaderBindingTable* SBT, const FRayTracingShaderBindings& GlobalResourceBindings, FRHIBuffer* ArgumentBuffer, uint32 ArgumentOffset)
+	{
+		check(SBT != nullptr);
+		if (Bypass())
+		{
+			GetComputeContext().RHIRayTraceDispatchIndirect(GetRHIRayTracingPipelineState(Pipeline), RayGenShader, SBT, GlobalResourceBindings, ArgumentBuffer, ArgumentOffset);
+		}
+		else
+		{
+			ALLOC_COMMAND(FRHICommandRayTraceDispatch)(Pipeline, RayGenShader, SBT, GlobalResourceBindings, ArgumentBuffer, ArgumentOffset);
+		}
+	}
+
+	/*
+	* Compatibility adaptor that operates on the new FRHIBatchedShaderParameters instead of legacy FRayTracingShaderBindings (planned for deprecation).
+	* This will become the default native code path in a future UE version.
+	*/
+	RHI_API void RayTraceDispatchIndirect(FRayTracingPipelineState* Pipeline, FRHIRayTracingShader* RayGenShader, FRHIShaderBindingTable* SBT, FRHIBatchedShaderParameters& GlobalResourceBindings, FRHIBuffer* ArgumentBuffer, uint32 ArgumentOffset);
 
 	RHI_API void BuildAccelerationStructure(FRHIRayTracingGeometry* Geometry);
 	RHI_API void BuildAccelerationStructures(TConstArrayView<FRayTracingGeometryBuildParams> Params);
@@ -3392,17 +3811,37 @@ public:
 
 	FORCEINLINE_DEBUGGABLE void BuildAccelerationStructure(const FRayTracingSceneBuildParams& SceneBuildParams)
 	{
+		BuildAccelerationStructures(MakeConstArrayView(&SceneBuildParams, 1));
+	}
+
+	FORCEINLINE_DEBUGGABLE void BuildAccelerationStructures(TConstArrayView<FRayTracingSceneBuildParams> Params)
+	{
 		if (Bypass())
 		{
-			GetComputeContext().RHIBuildAccelerationStructure(SceneBuildParams);
+			GetComputeContext().RHIBuildAccelerationStructures(Params);
 		}
 		else
 		{
-			FRayTracingSceneBuildParams InlineParams = SceneBuildParams;
-			InlineParams.ReferencedGeometries = AllocArray(SceneBuildParams.ReferencedGeometries);
-			InlineParams.PerInstanceGeometries = AllocArray(SceneBuildParams.PerInstanceGeometries);
+			// Copy the params themselves as well their ReferencedGeometries, if there are any.
+			// AllocArray() can't be used here directly, as we have to modify the params after copy.
+			size_t DataSize = sizeof(FRayTracingSceneBuildParams) * Params.Num();
+			FRayTracingSceneBuildParams* InlineParams = (FRayTracingSceneBuildParams*)Alloc(DataSize, alignof(FRayTracingSceneBuildParams));
+			FMemory::Memcpy(InlineParams, Params.GetData(), DataSize);
+			for (int32 Index = 0; Index < Params.Num(); ++Index)
+			{
+				if (Params[Index].ReferencedGeometries.Num())
+				{
+					InlineParams[Index].ReferencedGeometries = AllocArray(Params[Index].ReferencedGeometries);
+				}
+				PRAGMA_DISABLE_DEPRECATION_WARNINGS
+				if (Params[Index].PerInstanceGeometries.Num())
+				{
+					InlineParams[Index].PerInstanceGeometries = AllocArray(Params[Index].PerInstanceGeometries);
+				}
+				PRAGMA_ENABLE_DEPRECATION_WARNINGS
+			}
 
-			ALLOC_COMMAND(FRHICommandBuildAccelerationStructure)(MoveTemp(InlineParams));
+			ALLOC_COMMAND(FRHICommandBuildSceneAccelerationStructures)(MakeConstArrayView(InlineParams, Params.Num()));
 
 			// This RHI command modifies members of the FRHIRayTracingScene inside platform RHI implementations.
 			// It therefore needs the RHI lock fence to prevent races on those members.
@@ -3825,6 +4264,16 @@ public:
 		ALLOC_COMMAND(FRHICommandSetDepthBounds)(MinDepth, MaxDepth);
 	}
 	
+	FORCEINLINE_DEBUGGABLE void GpuHangCommandListCorruption()
+	{
+		if (Bypass())
+		{
+			GetContext().RHIGpuHangCommandListCorruption();
+			return;
+		}
+		ALLOC_COMMAND(FRHIGpuHangCommandListCorruption)();
+	}
+
 	FORCEINLINE_DEBUGGABLE void SetShadingRate(EVRSShadingRate ShadingRate, EVRSRateCombiner Combiner)
 	{
 #if PLATFORM_SUPPORTS_VARIABLE_RATE_SHADING
@@ -3885,7 +4334,7 @@ public:
 	FORCEINLINE_DEBUGGABLE void PollOcclusionQueries()
 	{
 	}
-
+	
 	FORCEINLINE_DEBUGGABLE void BeginRenderPass(const FRHIRenderPassInfo& InInfo, const TCHAR* Name)
 	{
 		check(!IsInsideRenderPass());
@@ -3899,8 +4348,12 @@ public:
 		}
 		else
 		{
+			// Copy the transition array into the command list
+			FRHIRenderPassInfo* InfoCopy = (FRHIRenderPassInfo*)Alloc(sizeof(FRHIRenderPassInfo), alignof(FRHIRenderPassInfo));
+			FMemory::Memcpy(InfoCopy, &InInfo, sizeof(InInfo));
+
 			TCHAR* NameCopy  = AllocString(Name);
-			ALLOC_COMMAND(FRHICommandBeginRenderPass)(InInfo, NameCopy);
+			ALLOC_COMMAND(FRHICommandBeginRenderPass)(*InfoCopy, NameCopy);
 		}
 
 		CacheActiveRenderTargets(InInfo);
@@ -3937,6 +4390,12 @@ public:
 		ResetSubpass(ESubpassHint::None);
 	}
 
+	// Takes the array of sub command lists and inserts them logically into a render pass at this point in time.
+	void InsertParallelRenderPass(TSharedPtr<FRHIParallelRenderPassInfo> const& InInfo, TArray<FRHISubCommandList*>&& SubCommandLists)
+	{
+		InsertParallelRenderPass_Base(InInfo, MoveTemp(SubCommandLists));
+	}
+
 	FORCEINLINE_DEBUGGABLE void NextSubpass()
 	{
 		check(IsInsideRenderPass());
@@ -3971,6 +4430,10 @@ public:
 		// No copy/DMA operation inside render passes
 		check(IsOutsideRenderPass());
 
+		RHI_BREADCRUMB_CHECK_SHIPPING(*this, SourceBuffer != DestBuffer);
+		RHI_BREADCRUMB_CHECK_SHIPPING(*this, DstOffset + NumBytes <= DestBuffer->GetSize());
+		RHI_BREADCRUMB_CHECK_SHIPPING(*this, SrcOffset + NumBytes <= SourceBuffer->GetSize());
+
 		if (Bypass())
 		{
 			GetContext().RHICopyBufferRegion(DestBuffer, DstOffset, SourceBuffer, SrcOffset, NumBytes);
@@ -4002,16 +4465,22 @@ public:
 			RHIThreadFence(true);
 		}
 	}
-
-	FORCEINLINE_DEBUGGABLE void CommitShaderBindingTable(FRHIShaderBindingTable* SBT)
+		
+	void CommitShaderBindingTable(FRHIShaderBindingTable* SBT)
+	{
+		checkf(!EnumHasAnyFlags(SBT->GetInitializer().ShaderBindingMode, ERayTracingShaderBindingMode::Inline), TEXT("Use CommitShaderBindingTable function which also provides the InlineBindingDataBuffer when SBT has inline binding mode set"));		
+		CommitShaderBindingTable(SBT, nullptr);
+	}
+	
+	FORCEINLINE_DEBUGGABLE void CommitShaderBindingTable(FRHIShaderBindingTable* SBT, FRHIBuffer* InlineBindingDataBuffer)
 	{
 		if (Bypass())
 		{
-			GetContext().RHICommitShaderBindingTable(SBT);
+			GetContext().RHICommitShaderBindingTable(SBT, InlineBindingDataBuffer);
 		}
 		else
 		{
-			ALLOC_COMMAND(FRHICommandCommitShaderBindingTable)(SBT);
+			ALLOC_COMMAND(FRHICommandCommitShaderBindingTable)(SBT, InlineBindingDataBuffer);
 
 			// This RHI command modifies members of the FRHIShaderBindingTable inside platform RHI implementations.
 			// It therefore needs the RHI lock fence to prevent races on those members.
@@ -4051,75 +4520,7 @@ public:
 			RHIThreadFence(true);
 		}
 	}
-
-	UE_DEPRECATED(5.5, "Provide FRHIShaderBindingTable instead of FRayTracingScene.")
-	FORCEINLINE_DEBUGGABLE void RayTraceDispatch(FRayTracingPipelineState* Pipeline, FRHIRayTracingShader* RayGenShader, FRHIRayTracingScene* Scene, const FRayTracingShaderBindings& GlobalResourceBindings, uint32 Width, uint32 Height)
-	{
-		if (Bypass())
-		{
-			GetContext().RHIRayTraceDispatch(GetRHIRayTracingPipelineState(Pipeline), RayGenShader, Scene, GlobalResourceBindings, Width, Height);
-		}
-		else
-		{
-			ALLOC_COMMAND(FRHICommandRayTraceDispatch)(Pipeline, RayGenShader, Scene, GlobalResourceBindings, Width, Height);
-		}
-	}
-
-	FORCEINLINE_DEBUGGABLE void RayTraceDispatch(FRayTracingPipelineState* Pipeline, FRHIRayTracingShader* RayGenShader, FRHIShaderBindingTable* SBT, const FRayTracingShaderBindings& GlobalResourceBindings, uint32 Width, uint32 Height)
-	{
-		check(SBT != nullptr);
-		if (Bypass())
-		{
-			GetContext().RHIRayTraceDispatch(GetRHIRayTracingPipelineState(Pipeline), RayGenShader, SBT, GlobalResourceBindings, Width, Height);
-		}
-		else
-		{
-			ALLOC_COMMAND(FRHICommandRayTraceDispatch)(Pipeline, RayGenShader, SBT, GlobalResourceBindings, Width, Height);
-		}
-	}
-
-	/*
-	* Compatibility adaptor that operates on the new FRHIBatchedShaderParameters instead of legacy FRayTracingShaderBindings (planned for deprecation).
-	* This will become the default native code path in a future UE version.
-	*/
-	RHI_API void RayTraceDispatch(FRayTracingPipelineState* Pipeline, FRHIRayTracingShader* RayGenShader, FRHIShaderBindingTable* SBT, FRHIBatchedShaderParameters& GlobalResourceBindings, uint32 Width, uint32 Height);
-
-	/**
-	 * Trace rays using dimensions from a GPU buffer containing uint[3], interpreted as number of rays in X, Y and Z dimensions.
-	 * ArgumentBuffer must be in IndirectArgs|SRVCompute state.
-	 */
-	UE_DEPRECATED(5.5, "Provide FRHIShaderBindingTable instead of FRayTracingScene.")
-	FORCEINLINE_DEBUGGABLE void RayTraceDispatchIndirect(FRayTracingPipelineState* Pipeline, FRHIRayTracingShader* RayGenShader, FRHIRayTracingScene* Scene, const FRayTracingShaderBindings& GlobalResourceBindings, FRHIBuffer* ArgumentBuffer, uint32 ArgumentOffset)
-	{
-		if (Bypass())
-		{
-			GetContext().RHIRayTraceDispatchIndirect(GetRHIRayTracingPipelineState(Pipeline), RayGenShader, Scene, GlobalResourceBindings, ArgumentBuffer, ArgumentOffset);
-		}
-		else
-		{
-			ALLOC_COMMAND(FRHICommandRayTraceDispatch)(Pipeline, RayGenShader, Scene, GlobalResourceBindings, ArgumentBuffer, ArgumentOffset);
-		}
-	}
-
-	FORCEINLINE_DEBUGGABLE void RayTraceDispatchIndirect(FRayTracingPipelineState* Pipeline, FRHIRayTracingShader* RayGenShader, FRHIShaderBindingTable* SBT, const FRayTracingShaderBindings& GlobalResourceBindings, FRHIBuffer* ArgumentBuffer, uint32 ArgumentOffset)
-	{
-		check(SBT != nullptr);
-		if (Bypass())
-		{
-			GetContext().RHIRayTraceDispatchIndirect(GetRHIRayTracingPipelineState(Pipeline), RayGenShader, SBT, GlobalResourceBindings, ArgumentBuffer, ArgumentOffset);
-		}
-		else
-		{
-			ALLOC_COMMAND(FRHICommandRayTraceDispatch)(Pipeline, RayGenShader, SBT, GlobalResourceBindings, ArgumentBuffer, ArgumentOffset);
-		}
-	}
-
-	/*
-	* Compatibility adaptor that operates on the new FRHIBatchedShaderParameters instead of legacy FRayTracingShaderBindings (planned for deprecation).
-	* This will become the default native code path in a future UE version.
-	*/
-	RHI_API void RayTraceDispatchIndirect(FRayTracingPipelineState* Pipeline, FRHIRayTracingShader* RayGenShader, FRHIShaderBindingTable* SBT, FRHIBatchedShaderParameters& GlobalResourceBindings, FRHIBuffer* ArgumentBuffer, uint32 ArgumentOffset);
-
+	
 	UE_DEPRECATED(5.5, "Use FRHIShaderBindingTable instead.")
 	FORCEINLINE_DEBUGGABLE void SetRayTracingBindings(
 		FRHIRayTracingScene* Scene, FRayTracingPipelineState* Pipeline,
@@ -4499,12 +4900,6 @@ public:
 	~FScopedRHIThreadStaller();
 };
 
-
-// Forward declare RHI creation function so they can still be called from the deprecated immediate command list resource creation functions
-FBufferRHIRef RHICreateIndexBuffer(uint32 Stride, uint32 Size, uint32 InUsage, FRHIResourceCreateInfo& CreateInfo);
-FBufferRHIRef RHICreateVertexBuffer(uint32 Size, uint32 InUsage, FRHIResourceCreateInfo& CreateInfo);
-FBufferRHIRef RHICreateStructuredBuffer(uint32 Stride, uint32 Size, uint32 InUsage, FRHIResourceCreateInfo& CreateInfo);
-
 extern RHI_API ERHIAccess RHIGetDefaultResourceState(ETextureCreateFlags InUsage, bool bInHasInitialData);
 extern RHI_API ERHIAccess RHIGetDefaultResourceState(EBufferUsageFlags InUsage, bool bInHasInitialData);
 
@@ -4680,38 +5075,81 @@ public:
 		return GDynamicRHI->AsyncReallocateTexture2D_RenderThread(*this, Texture2D, NewMipCount, NewSizeX, NewSizeY, RequestStatus);
 	}
 	
+	UE_DEPRECATED(5.6, "FinalizeAsyncReallocateTexture2D is no longer implemented.")
 	FORCEINLINE ETextureReallocationStatus FinalizeAsyncReallocateTexture2D(FRHITexture* Texture2D, bool bBlockUntilCompleted)
 	{
 		LLM_SCOPE(ELLMTag::Textures);
-		return GDynamicRHI->FinalizeAsyncReallocateTexture2D_RenderThread(*this, Texture2D, bBlockUntilCompleted);
+		return TexRealloc_Succeeded;
 	}
 	
+	UE_DEPRECATED(5.6, "CancelAsyncReallocateTexture2D is no longer implemented.")
 	FORCEINLINE ETextureReallocationStatus CancelAsyncReallocateTexture2D(FRHITexture* Texture2D, bool bBlockUntilCompleted)
 	{
-		return GDynamicRHI->CancelAsyncReallocateTexture2D_RenderThread(*this, Texture2D, bBlockUntilCompleted);
+		return TexRealloc_Succeeded;
+	}
+
+	FORCEINLINE FRHILockTextureResult LockTexture(const FRHILockTextureArgs& Arguments)
+	{
+		LLM_SCOPE(ELLMTag::Textures);
+		return GDynamicRHI->RHILockTexture(*this, Arguments);
+	}
+
+	FORCEINLINE void UnlockTexture(const FRHILockTextureArgs& Arguments)
+	{
+		LLM_SCOPE(ELLMTag::Textures);
+		GDynamicRHI->RHIUnlockTexture(*this, Arguments);
 	}
 	
+	//UE_DEPRECATED(5.6, "LockTexture should be used for all texture type locks.")
 	FORCEINLINE void* LockTexture2D(FRHITexture* Texture, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail, bool bFlushRHIThread = true, uint64* OutLockedByteCount = nullptr)
 	{
 		LLM_SCOPE(ELLMTag::Textures);
-		return GDynamicRHI->LockTexture2D_RenderThread(*this, Texture, MipIndex, LockMode, DestStride, bLockWithinMiptail, bFlushRHIThread, OutLockedByteCount);
+
+		const FRHILockTextureResult Result = LockTexture(FRHILockTextureArgs::Lock2D(Texture, MipIndex, LockMode, bLockWithinMiptail, bFlushRHIThread));
+		DestStride = Result.Stride;
+		if (OutLockedByteCount)
+		{
+			*OutLockedByteCount = Result.ByteCount;
+		}
+		return Result.Data;
 	}
 	
+	//UE_DEPRECATED(5.6, "UnlockTexture should be used for all texture type unlocks.")
 	FORCEINLINE void UnlockTexture2D(FRHITexture* Texture, uint32 MipIndex, bool bLockWithinMiptail, bool bFlushRHIThread = true)
-	{		
-		GDynamicRHI->UnlockTexture2D_RenderThread(*this, Texture, MipIndex, bLockWithinMiptail, bFlushRHIThread);
+	{
+		UnlockTexture(FRHILockTextureArgs::Lock2D(Texture, MipIndex, RLM_Num, bLockWithinMiptail, bFlushRHIThread));
 	}
 	
-	FORCEINLINE void* LockTexture2DArray(FRHITexture* Texture, uint32 TextureIndex, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail)
+	//UE_DEPRECATED(5.6, "LockTexture should be used for all texture type locks.")
+	FORCEINLINE void* LockTexture2DArray(FRHITexture* Texture, uint32 ArrayIndex, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail)
 	{
 		LLM_SCOPE(ELLMTag::Textures);
-		return GDynamicRHI->LockTexture2DArray_RenderThread(*this, Texture, TextureIndex, MipIndex, LockMode, DestStride, bLockWithinMiptail);
+		const FRHILockTextureResult Result = LockTexture(FRHILockTextureArgs::Lock2DArray(Texture, ArrayIndex, MipIndex, LockMode, bLockWithinMiptail));
+		DestStride = Result.Stride;
+		return Result.Data;
 	}
 	
-	FORCEINLINE void UnlockTexture2DArray(FRHITexture* Texture, uint32 TextureIndex, uint32 MipIndex, bool bLockWithinMiptail)
+	//UE_DEPRECATED(5.6, "UnlockTexture should be used for all texture type unlocks.")
+	FORCEINLINE void UnlockTexture2DArray(FRHITexture* Texture, uint32 ArrayIndex, uint32 MipIndex, bool bLockWithinMiptail)
 	{
 		LLM_SCOPE(ELLMTag::Textures);
-		GDynamicRHI->UnlockTexture2DArray_RenderThread(*this, Texture, TextureIndex, MipIndex, bLockWithinMiptail);
+		UnlockTexture(FRHILockTextureArgs::Lock2DArray(Texture, ArrayIndex, MipIndex, RLM_Num, bLockWithinMiptail));
+	}
+
+	//UE_DEPRECATED(5.6, "LockTexture should be used for all texture type locks.")
+	FORCEINLINE void* LockTextureCubeFace(FRHITexture* Texture, uint32 FaceIndex, uint32 ArrayIndex, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail)
+	{
+		LLM_SCOPE(ELLMTag::Textures);
+		const FRHILockTextureResult Result = LockTexture(FRHILockTextureArgs::LockCubeFace(Texture, FaceIndex, ArrayIndex, MipIndex, LockMode, bLockWithinMiptail));
+		DestStride = Result.Stride;
+		return Result.Data;
+	}
+
+	//UE_DEPRECATED(5.6, "UnlockTexture should be used for all texture type unlocks.")
+	FORCEINLINE void UnlockTextureCubeFace(FRHITexture* Texture, uint32 FaceIndex, uint32 ArrayIndex, uint32 MipIndex, bool bLockWithinMiptail)
+	{
+		LLM_SCOPE(ELLMTag::Textures);
+		UnlockTexture(FRHILockTextureArgs::LockCubeFace(Texture, FaceIndex, ArrayIndex, MipIndex, RLM_Num, bLockWithinMiptail));
 	}
 	
 	FORCEINLINE FUpdateTexture3DData BeginUpdateTexture3D(FRHITexture* Texture, uint32 MipIndex, const struct FUpdateTextureRegion3D& UpdateRegion)
@@ -4733,18 +5171,6 @@ public:
 	{
 		LLM_SCOPE(ELLMTag::Textures);
 		GDynamicRHI->RHIEndMultiUpdateTexture3D(*this, UpdateDataArray);
-	}
-
-	FORCEINLINE void* LockTextureCubeFace(FRHITexture* Texture, uint32 FaceIndex, uint32 ArrayIndex, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail)
-	{
-		LLM_SCOPE(ELLMTag::Textures);
-		return GDynamicRHI->RHILockTextureCubeFace_RenderThread(*this, Texture, FaceIndex, ArrayIndex, MipIndex, LockMode, DestStride, bLockWithinMiptail);
-	}
-	
-	FORCEINLINE void UnlockTextureCubeFace(FRHITexture* Texture, uint32 FaceIndex, uint32 ArrayIndex, uint32 MipIndex, bool bLockWithinMiptail)
-	{
-		LLM_SCOPE(ELLMTag::Textures);
-		GDynamicRHI->RHIUnlockTextureCubeFace_RenderThread(*this, Texture, FaceIndex, ArrayIndex, MipIndex, bLockWithinMiptail);
 	}
 	
 	// ReadSurfaceFloatData reads texture data into FColor
@@ -4828,6 +5254,7 @@ public:
 	UE_DEPRECATED(5.5, "FlushPendingDeletes is deprecated and removed. Use RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThreadFlushResources)")
 	inline int32 FlushPendingDeletes() { return 0; }
 	
+	UE_DEPRECATED(5.6, "GetGPUFrameCycles is deprecated. Use the global scope RHIGetGPUFrameCycles() function.")
 	FORCEINLINE uint32 GetGPUFrameCycles()
 	{
 		return RHIGetGPUFrameCycles(GetGPUMask().ToIndex());
@@ -4872,6 +5299,13 @@ public:
 	{
 		GDynamicRHI->RHIVirtualTextureSetFirstMipVisible(*this, Texture, FirstMip);
 	}
+
+#if !UE_BUILD_SHIPPING
+	FORCEINLINE void SerializeAccelerationStructure(FRHIRayTracingScene* Scene, const TCHAR* Path)
+	{
+		GDynamicRHI->RHISerializeAccelerationStructure(*this, Scene, Path);
+	}
+#endif
 	
 	FORCEINLINE void* GetNativeDevice()
 	{
@@ -5176,20 +5610,32 @@ public:
 	}
 };
 
+class FRHISubCommandList : public FRHICommandList
+{
+public:
+	FRHISubCommandList(FRHIGPUMask GPUMask, TSharedPtr<FRHIParallelRenderPassInfo> const& RenderPassInfo)
+		: FRHICommandList(GPUMask)
+	{
+		RenderPassInfo->Validate();
+		SubRenderPassInfo = RenderPassInfo;
+		CacheActiveRenderTargets(*RenderPassInfo);
+	}
+};
+
 class FRHICommandListExecutor
 {
 public:
 	static inline FRHICommandListImmediate& GetImmediateCommandList();
 	RHI_API void LatchBypass();
 
-	RHI_API void Submit(TConstArrayView<FRHICommandListBase*> AdditionalCommandLists, ERHISubmitFlags SubmitFlags);
+	RHI_API FGraphEventRef Submit(TConstArrayView<FRHICommandListBase*> AdditionalCommandLists, ERHISubmitFlags SubmitFlags);
 
 	RHI_API static void WaitOnRHIThreadFence(FGraphEventRef& Fence);
 
 	//
 	// Blocks the calling thread until all dispatch prerequisites of enqueued parallel command lists are completed.
 	//
-	RHI_API void WaitForTasks()
+	void WaitForTasks()
 	{
 		WaitForTasks(WaitOutstandingTasks);
 	}
@@ -5332,9 +5778,12 @@ private:
 		FTaskPipe TranslatePipe;
 		uint32 NumCommands = 0;
 		bool bParallel = false;
+		bool bUsingSubCmdLists = false;
+		bool bShouldFinalize = true;
 
 		FRHIDrawStats DrawStats{};
 
+		FTaskPipe* GetTranslateTaskPipe(ENamedThreads::Type& NamedThread);
 		FTaskPipe* EnqueueTranslateTask(FGraphEventArray&& Prereqs, TFunction<void()>&& Lambda);
 
 		void Translate(FRHICommandListBase* CmdList);
@@ -5364,16 +5813,25 @@ private:
 		TArray<FRHIResource*> ResourcesToDelete {};
 		bool bIncludeExtendedLifetimeResources = false;
 
+		bool ShouldSplitTranslateJob(FRHICommandListBase* CmdList);
+		void ConditionalSplitTranslateJob(FRHICommandListBase* CmdList);
+		
+		FGraphEventRef BeginGraphEvent;
+		FGraphEventArray ChildGraphEvents;
+
 		void Dispatch(FRHICommandListBase* CmdList);
 
 		struct FSubmitArgs
 		{
-#if WITH_RHI_BREADCRUMBS
+		#if WITH_RHI_BREADCRUMBS
 			TRHIPipelineArray<FRHIBreadcrumbNode*> GPUBreadcrumbs;
-#endif
+		#endif
+		#if STATS
+			TOptional<int64> StatsFrame;
+		#endif
 		};
 		void Submit(const FSubmitArgs& Args);
-		void FinalizeCurrent();
+		FGraphEventRef FinalizeCurrent();
 	} *SubmitState = nullptr;
 
 	FGraphEventRef LastMutate;
@@ -5484,34 +5942,52 @@ FORCEINLINE FTextureRHIRef RHIAsyncReallocateTexture2D(FRHITexture* Texture2D, i
 	return FRHICommandListExecutor::GetImmediateCommandList().AsyncReallocateTexture2D(Texture2D, NewMipCount, NewSizeX, NewSizeY, RequestStatus);
 }
 
+UE_DEPRECATED(5.6, "RHIFinalizeAsyncReallocateTexture2D is no longer implemented.")
 FORCEINLINE ETextureReallocationStatus RHIFinalizeAsyncReallocateTexture2D(FRHITexture* Texture2D, bool bBlockUntilCompleted)
 {
-	return FRHICommandListExecutor::GetImmediateCommandList().FinalizeAsyncReallocateTexture2D(Texture2D, bBlockUntilCompleted);
+	return TexRealloc_Succeeded;
 }
 
+UE_DEPRECATED(5.6, "RHICancelAsyncReallocateTexture2D is no longer implemented.")
 FORCEINLINE ETextureReallocationStatus RHICancelAsyncReallocateTexture2D(FRHITexture* Texture2D, bool bBlockUntilCompleted)
 {
-	return FRHICommandListExecutor::GetImmediateCommandList().CancelAsyncReallocateTexture2D(Texture2D, bBlockUntilCompleted);
+	return TexRealloc_Succeeded;
 }
 
+//UE_DEPRECATED(5.6, "RHICmdList.LockTexture should be used for all texture type locks.")
 FORCEINLINE void* RHILockTexture2D(FRHITexture* Texture, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail, bool bFlushRHIThread = true, uint64* OutLockedByteCount = nullptr)
 {
 	return FRHICommandListExecutor::GetImmediateCommandList().LockTexture2D(Texture, MipIndex, LockMode, DestStride, bLockWithinMiptail, bFlushRHIThread, OutLockedByteCount);
 }
 
+//UE_DEPRECATED(5.6, "RHICmdList.UnlockTexture should be used for all texture type unlocks.")
 FORCEINLINE void RHIUnlockTexture2D(FRHITexture* Texture, uint32 MipIndex, bool bLockWithinMiptail, bool bFlushRHIThread = true)
 {
-	 FRHICommandListExecutor::GetImmediateCommandList().UnlockTexture2D(Texture, MipIndex, bLockWithinMiptail, bFlushRHIThread);
+	FRHICommandListExecutor::GetImmediateCommandList().UnlockTexture2D(Texture, MipIndex, bLockWithinMiptail, bFlushRHIThread);
 }
 
+//UE_DEPRECATED(5.6, "RHICmdList.LockTexture should be used for all texture type locks.")
 FORCEINLINE void* RHILockTexture2DArray(FRHITexture* Texture, uint32 TextureIndex, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail)
 {
 	return FRHICommandListExecutor::GetImmediateCommandList().LockTexture2DArray(Texture, TextureIndex, MipIndex, LockMode, DestStride, bLockWithinMiptail);
 }
 
+//UE_DEPRECATED(5.6, "RHICmdList.UnlockTexture should be used for all texture type unlocks.")
 FORCEINLINE void RHIUnlockTexture2DArray(FRHITexture* Texture, uint32 TextureIndex, uint32 MipIndex, bool bLockWithinMiptail)
 {
 	 FRHICommandListExecutor::GetImmediateCommandList().UnlockTexture2DArray(Texture, TextureIndex, MipIndex, bLockWithinMiptail);
+}
+
+//UE_DEPRECATED(5.6, "RHICmdList.LockTexture should be used for all texture type locks.")
+FORCEINLINE void* RHILockTextureCubeFace(FRHITexture* Texture, uint32 FaceIndex, uint32 ArrayIndex, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail)
+{
+	return FRHICommandListExecutor::GetImmediateCommandList().LockTextureCubeFace(Texture, FaceIndex, ArrayIndex, MipIndex, LockMode, DestStride, bLockWithinMiptail);
+}
+
+//UE_DEPRECATED(5.6, "RHICmdList.UnlockTexture should be used for all texture type unlocks.")
+FORCEINLINE void RHIUnlockTextureCubeFace(FRHITexture* Texture, uint32 FaceIndex, uint32 ArrayIndex, uint32 MipIndex, bool bLockWithinMiptail)
+{
+	FRHICommandListExecutor::GetImmediateCommandList().UnlockTextureCubeFace(Texture, FaceIndex, ArrayIndex, MipIndex, bLockWithinMiptail);
 }
 
 FORCEINLINE void RHIUpdateTexture2D(FRHITexture* Texture, uint32 MipIndex, const struct FUpdateTextureRegion2D& UpdateRegion, uint32 SourcePitch, const uint8* SourceData)
@@ -5537,16 +6013,6 @@ FORCEINLINE void RHIEndMultiUpdateTexture3D(TArray<FUpdateTexture3DData>& Update
 FORCEINLINE void RHIUpdateTexture3D(FRHITexture* Texture, uint32 MipIndex, const struct FUpdateTextureRegion3D& UpdateRegion, uint32 SourceRowPitch, uint32 SourceDepthPitch, const uint8* SourceData)
 {
 	 FRHICommandListExecutor::GetImmediateCommandList().UpdateTexture3D(Texture, MipIndex, UpdateRegion, SourceRowPitch, SourceDepthPitch, SourceData);
-}
-
-FORCEINLINE void* RHILockTextureCubeFace(FRHITexture* Texture, uint32 FaceIndex, uint32 ArrayIndex, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail)
-{
-	return FRHICommandListExecutor::GetImmediateCommandList().LockTextureCubeFace(Texture, FaceIndex, ArrayIndex, MipIndex, LockMode, DestStride, bLockWithinMiptail);
-}
-
-FORCEINLINE void RHIUnlockTextureCubeFace(FRHITexture* Texture, uint32 FaceIndex, uint32 ArrayIndex, uint32 MipIndex, bool bLockWithinMiptail)
-{
-	 FRHICommandListExecutor::GetImmediateCommandList().UnlockTextureCubeFace(Texture, FaceIndex, ArrayIndex, MipIndex, bLockWithinMiptail);
 }
 
 UE_DEPRECATED(5.5, "RHIAcquireThreadOwnership() is deprecated. Thread ownership of the RHI is automatic, so this function is redundant.")
@@ -5630,6 +6096,11 @@ FORCEINLINE FRayTracingGeometryRHIRef RHICreateRayTracingGeometry(const FRayTrac
 FORCEINLINE FRayTracingAccelerationStructureSize RHICalcRayTracingGeometrySize(const FRayTracingGeometryInitializer& Initializer)
 {
 	return GDynamicRHI->RHICalcRayTracingGeometrySize(Initializer);
+}
+
+FORCEINLINE FRayTracingAccelerationStructureOfflineMetadata RHIGetRayTracingGeometryOfflineMetadata(const FRayTracingGeometryOfflineDataHeader& OfflineDataHeader)
+{
+	return GDynamicRHI->RHIGetRayTracingGeometryOfflineMetadata(OfflineDataHeader);
 }
 
 FORCEINLINE void RHIBindDebugLabelName(FRHITexture* Texture, const TCHAR* Name)

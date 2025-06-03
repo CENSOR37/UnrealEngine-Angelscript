@@ -87,124 +87,18 @@ static TAutoConsoleVariable<bool> CVarAllowPSOPrecaching(
 	TEXT("false: GL RHI will disable precaching (even if r.PSOPrecaching=1). "),
 	ECVF_RenderThreadSafe | ECVF_ReadOnly);
 
-void OnProgramDeletion( GLint ProgramResource )
-{
-	check(PrivateOpenGLDevicePtr);
-	PrivateOpenGLDevicePtr->OnProgramDeletion( ProgramResource );
-}
-
-void OnBufferDeletion( GLuint BufferResource )
-{
-	check(PrivateOpenGLDevicePtr);
-	PrivateOpenGLDevicePtr->OnBufferDeletion( BufferResource );
-}
-
-void OnPixelBufferDeletion( GLuint PixelBufferResource )
-{
-	check(PrivateOpenGLDevicePtr);
-	PrivateOpenGLDevicePtr->OnPixelBufferDeletion( PixelBufferResource );
-}
-
-void OnUniformBufferDeletion( GLuint UniformBufferResource, uint32 AllocatedSize, bool bStreamDraw, uint32 , uint8*  )
-{
-	check(PrivateOpenGLDevicePtr);
-	PrivateOpenGLDevicePtr->OnUniformBufferDeletion( UniformBufferResource, AllocatedSize, bStreamDraw );
-}
-
-void CachedBindBuffer( GLenum Type, GLuint Buffer )
-{
-	check(PrivateOpenGLDevicePtr);
-	if (Type == GL_ARRAY_BUFFER)
-	{
-		PrivateOpenGLDevicePtr->CachedBindArrayBuffer(PrivateOpenGLDevicePtr->GetContextStateForCurrentContext(), Buffer);
-	}
-	else if (Type == GL_ELEMENT_ARRAY_BUFFER)
-	{
-		PrivateOpenGLDevicePtr->CachedBindElementArrayBuffer(PrivateOpenGLDevicePtr->GetContextStateForCurrentContext(), Buffer);
-	}
-	else if (Type == GL_SHADER_STORAGE_BUFFER)
-	{
-		PrivateOpenGLDevicePtr->CachedBindStorageBuffer(PrivateOpenGLDevicePtr->GetContextStateForCurrentContext(), Buffer);
-	}
-	else
-	{
-		checkNoEntry();
-	}
-}
-
-void CachedBindPixelUnpackBuffer( GLenum Type, GLuint Buffer )
-{
-	check(PrivateOpenGLDevicePtr);
-	PrivateOpenGLDevicePtr->CachedBindPixelUnpackBuffer(PrivateOpenGLDevicePtr->GetContextStateForCurrentContext(),Buffer);
-}
-
-void CachedBindUniformBuffer( GLuint Buffer )
-{
-	check(PrivateOpenGLDevicePtr);
-	if (FOpenGL::SupportsUniformBuffers())
-	{
-		PrivateOpenGLDevicePtr->CachedBindUniformBuffer(PrivateOpenGLDevicePtr->GetContextStateForCurrentContext(),Buffer);
-	}
-}
-
-bool IsUniformBufferBound( GLuint Buffer )
-{
-	check(PrivateOpenGLDevicePtr);
-	return PrivateOpenGLDevicePtr->IsUniformBufferBound(PrivateOpenGLDevicePtr->GetContextStateForCurrentContext(),Buffer);
-}
-
 extern void BeginFrame_UniformBufferPoolCleanup();
 extern void BeginFrame_VertexBufferCleanup();
 
-EOpenGLCurrentContext FOpenGLDynamicRHI::GetCurrentContext()
-{
-	return PlatformOpenGLCurrentContext(FOpenGLDynamicRHI::Get().PlatformDevice);
-}
-
-FOpenGLContextState& FOpenGLDynamicRHI::GetContextStateForCurrentContext()
-{
-	if (!CachedContextState)
-	{
-		int32 ContextType = (int32)PlatformOpenGLCurrentContext(PlatformDevice);
-		checkf(ContextType >= 0, TEXT("Invalid GL context on current thread."));
-
-		if (ContextType == CONTEXT_Rendering)
-		{
-			CachedContextState = &RenderingContextState;
-		}
-		else
-		{
-			CachedContextState = &SharedContextState;
-		}
-	}
-	else
-	{
-	#if DO_CHECK
-		switch ((int32)PlatformOpenGLCurrentContext(PlatformDevice))
-		{
-		default:
-		case CONTEXT_Other:
-		case CONTEXT_Invalid:
-			checkf(false, TEXT("Invalid GL context on current thread."));
-			break;
-
-		case CONTEXT_Rendering: check(CachedContextState == &RenderingContextState); break;
-		case CONTEXT_Shared   : check(CachedContextState == &SharedContextState   ); break;
-		}
-	#endif // DO_CHECK
-	}
-
-	return *CachedContextState;
-}
-
 void FOpenGLDynamicRHI::RHIEndFrame(const FRHIEndFrameArgs& Args)
 {
-#if (RHI_NEW_GPU_PROFILER == 0)
+#if RHI_NEW_GPU_PROFILER
+	Profiler.EndFrame(Args);
+#else
 	GPUProfilingData->EndFrame();
 #endif
 
-	extern void OpenGLCommands_OnEndFrame();
-	OpenGLCommands_OnEndFrame();
+	KickHint.Reset();
 
 #if PLATFORM_ANDROID //adding #if since not sure if this is required for any other platform.
 	PendingState.DepthStencil = 0;
@@ -220,10 +114,15 @@ void FOpenGLDynamicRHI::RHIEndFrame(const FRHIEndFrameArgs& Args)
 
 #if PLATFORM_ANDROID
 
-JNI_METHOD void Java_com_epicgames_unreal_MediaPlayer14_nativeClearCachedAttributeState(JNIEnv* jenv, jobject thiz, jint PositionAttrib, jint TexCoordsAttrib)
+JNI_METHOD void Java_com_epicgames_unreal_BitmapRendererLegacy_nativeClearCachedAttributeState(JNIEnv* jenv, jobject thiz, jint PositionAttrib, jint TexCoordsAttrib)
 {
-	FOpenGLContextState& ContextState = PrivateOpenGLDevicePtr->GetContextStateForCurrentContext();
+	FOpenGLDynamicRHI::Get().ClearCachedAttributeState(PositionAttrib, TexCoordsAttrib);
+}
 
+#endif
+
+void FOpenGLDynamicRHI::ClearCachedAttributeState(int32 PositionAttrib, int32 TexCoordsAttrib)
+{
 	// update vertex attributes state
 	ContextState.SetVertexAttrEnabled(PositionAttrib, false);
 	ContextState.VertexAttrs[PositionAttrib].Size = -1; // will force attribute update
@@ -239,8 +138,6 @@ JNI_METHOD void Java_com_epicgames_unreal_MediaPlayer14_nativeClearCachedAttribu
 	// restore previous program
 	FOpenGL::BindProgramPipeline(ContextState.Program);
 }
-
-#endif
 
 bool GDisableOpenGLDebugOutput = false;
 
@@ -1025,8 +922,11 @@ static void InitRHICapabilitiesForGL()
 	GMaxTextureMipCount = FMath::Min<int32>(MAX_TEXTURE_MIP_COUNT, GMaxTextureMipCount);
 	GMaxTextureDimensions = Value_GL_MAX_TEXTURE_SIZE;
 	
+	GRHIGlobals.MaxViewSizeBytesForNonTypedBuffer = 1 << 27;
 #if defined(GL_MAX_TEXTURE_BUFFER_SIZE)
-	GMaxBufferDimensions = Value_GL_MAX_TEXTURE_BUFFER_SIZE;
+	GRHIGlobals.MaxViewDimensionForTypedBuffer = Value_GL_MAX_TEXTURE_BUFFER_SIZE;
+#else
+	GRHIGlobals.MaxViewDimensionForTypedBuffer = 1 << 27;
 #endif
 
 	GMaxCubeTextureDimensions = Value_GL_MAX_CUBE_MAP_TEXTURE_SIZE;
@@ -1110,11 +1010,13 @@ static void InitRHICapabilitiesForGL()
 	{
 		SetupTextureFormat(PF_DepthStencil, FOpenGLTextureFormat(GL_DEPTH24_STENCIL8, GL_NONE, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, false, false));
 		GPixelFormats[PF_DepthStencil].BlockBytes = 4;
+		GPixelFormats[PF_DepthStencil].bIs24BitUnormDepthStencil = true;
 	}
 	else
 	{
 		SetupTextureFormat(PF_DepthStencil, FOpenGLTextureFormat(GL_DEPTH32F_STENCIL8, GL_NONE, GL_DEPTH_STENCIL, GL_FLOAT_32_UNSIGNED_INT_24_8_REV, false, false));
 		GPixelFormats[PF_DepthStencil].BlockBytes = 8;
+		GPixelFormats[PF_DepthStencil].bIs24BitUnormDepthStencil = false;
 	}
 	GPixelFormats[PF_X24_G8].Supported = true;
 	SetupTextureFormat( PF_ShadowDepth,			FOpenGLTextureFormat( ShadowDepthFormat,		ShadowDepthFormat,		GL_DEPTH_COMPONENT,	GL_UNSIGNED_INT,				false,			false));
@@ -1177,7 +1079,7 @@ static void InitRHICapabilitiesForGL()
 	SetupTextureFormat( PF_R8G8B8A8,			FOpenGLTextureFormat( GL_RGBA8,					GL_SRGB8_ALPHA8,		GL_RGBA,			GL_UNSIGNED_BYTE,					false, false));
 	SetupTextureFormat( PF_R8G8B8A8_UINT,		FOpenGLTextureFormat( GL_RGBA8UI,				GL_RGBA8UI,				GL_RGBA_INTEGER,	GL_UNSIGNED_BYTE,					false, false));
 	SetupTextureFormat( PF_G8,					FOpenGLTextureFormat( GL_R8,					GL_R8,					GL_RED,				GL_UNSIGNED_BYTE,					false, false));
-
+	SetupTextureFormat( PF_R8G8B8,				FOpenGLTextureFormat( GL_RGB8,					GL_SRGB8,				GL_RGB,				GL_UNSIGNED_BYTE,					false, false));
 #if PLATFORM_DESKTOP
 	CA_SUPPRESS(6286);
 	if (PLATFORM_DESKTOP)
@@ -1273,8 +1175,6 @@ FOpenGLDynamicRHI::FOpenGLDynamicRHI()
 	PlatformDevice = PlatformCreateOpenGLDevice();
 	VERIFY_GL_SCOPE();
 	InitRHICapabilitiesForGL();
-
-	check(PlatformOpenGLCurrentContext(PlatformDevice) == CONTEXT_Shared);
 
 	if (PlatformCanEnableGPUCapture())
 	{
@@ -1443,6 +1343,10 @@ void FOpenGLDynamicRHI::Init()
 	// Flush here since we might be switching to a different context/thread for rendering
 	FOpenGL::Flush();
 
+#if RHI_NEW_GPU_PROFILER
+	Profiler.Setup();
+#endif
+
 	FHardwareInfo::RegisterHardwareInfo( NAME_RHI, TEXT( "OpenGL" ) );
 
 	FRenderResource::InitPreRHIResources();
@@ -1453,6 +1357,9 @@ void FOpenGLDynamicRHI::Shutdown()
 {
 	check(IsInGameThread() && IsInRenderingThread()); // require that the render thread has been shut down
 
+#if RHI_NEW_GPU_PROFILER
+	Profiler.Shutdown();
+#endif
 	Cleanup();
 
 	FOpenGLRenderQuery::Cleanup();
@@ -1500,8 +1407,7 @@ void FOpenGLDynamicRHI::Cleanup()
 
 	VERIFY_GL_SCOPE();
 	PendingState.CleanupResources();
-	SharedContextState.CleanupResources();
-	RenderingContextState.CleanupResources();
+	ContextState.CleanupResources();
 }
 
 void FOpenGLDynamicRHI::RHIFlushResources()
@@ -1511,21 +1417,14 @@ void FOpenGLDynamicRHI::RHIFlushResources()
 
 void FOpenGLDynamicRHI::RHIAcquireThreadOwnership()
 {
-	check(!bRevertToSharedContextAfterDrawingViewport);	// if this is true, then main thread is rendering using our context right now.
 	PlatformRenderingContextSetup(PlatformDevice);
-	CachedContextState = nullptr;
-
-	bIsRenderingContextAcquired = true;
 	VERIFY_GL(RHIAcquireThreadOwnership);
 }
 
 void FOpenGLDynamicRHI::RHIReleaseThreadOwnership()
 {
 	VERIFY_GL(RHIReleaseThreadOwnership);
-	bIsRenderingContextAcquired = false;
-
 	PlatformNULLContextSetup();
-	CachedContextState = nullptr;
 }
 
 void* FOpenGLDynamicRHI::RHIGetNativeDevice()
@@ -1554,3 +1453,213 @@ bool FOpenGLDynamicRHIModule::IsSupported()
 {
 	return true;
 }
+
+#if RHI_NEW_GPU_PROFILER
+
+FOpenGLRenderQuery* FOpenGLProfiler::GetQuery()
+{
+	if (QueryPool.IsEmpty())
+	{
+		return new FOpenGLRenderQuery(FOpenGLRenderQuery::EType::Profiler);
+	}
+	else
+	{
+		return QueryPool.Pop();
+	}
+}
+
+FOpenGLRenderQuery* FOpenGLProfiler::InsertQuery(uint64* Target)
+{
+	check(bEnabled);
+
+	// Temporarily store the current frame pointer in the Target.
+	// We retrieve this later when resolving the query.
+	*Target = reinterpret_cast<uint64>(Current.Get());
+
+	FOpenGLRenderQuery* Query = GetQuery();
+	Query->End(Target);
+	return Query;
+}
+
+FOpenGLProfiler::FFrame::FFrame(FOpenGLProfiler& Profiler)
+	: EventStream(UE::RHI::GPUProfiler::FQueue(UE::RHI::GPUProfiler::FQueue::EType::Graphics, 0, 0))
+{
+	if (Profiler.bEnabled)
+	{
+		glGetInteger64v(GL_TIMESTAMP_EXT, (GLint64*)&Calibration.GLTimestamp);
+		Calibration.CPUTimestamp = FPlatformTime::Cycles64();
+		Calibration.CPUFrequency = uint64(1.0 / FPlatformTime::GetSecondsPerCycle64());
+	}
+}
+
+void FOpenGLProfiler::Setup()
+{
+	bEnabled = false;
+
+	if (!FOpenGL::SupportsDisjointTimeQueries())
+	{
+		UE_LOG(LogOpenGL, Warning, TEXT("OpenGL RHI profiler not supported."));
+	}
+	else
+	{
+		// Test for the correctness of the GL timestamp functions.
+		// On some devices, the values reported by the GPU queries do not tick at the same rate as those reported by the CPU function.
+		
+		GLuint Query;
+		FOpenGL::GenQueries(1, &Query);
+
+		GLuint64 GPU = 0;
+		GLint64 CPU = 0;
+
+		for (int32 Attempts = 0; Attempts < 10; ++Attempts)
+		{
+			GPU = 0;
+			CPU = 0;
+
+			// Sample both the GPU and CPU timestamps, as close to simultenously as possible
+			FOpenGL::QueryTimestampCounter(Query);
+			FOpenGL::GetQueryObject(Query, FOpenGL::QM_Result, &GPU);
+			glGetInteger64v(GL_TIMESTAMP_EXT, &CPU);
+
+			GLint64 Delta = FMath::Abs(GLint64(GPU) - CPU);
+
+			// We consider the timestamps reliable if the GPU and CPU clocks are within 100ms of each other.
+			// On devices that don't implement this properly, the difference between the clocks can be minutes / hours.
+			const GLint64 Threshold = 100 * 1000 * 1000; // 100ms in nanoseconds
+			if (!FOpenGL::TimerQueryDisjoint() && GPU != 0 && CPU != 0 && Delta < Threshold)
+			{
+				bEnabled = true;
+				break;
+			}
+		}
+
+		FOpenGL::DeleteQueries(1, &Query);
+
+		if (bEnabled)
+		{
+			UE_LOG(LogOpenGL, Display, TEXT("OpenGL RHI profiler detected reliable timestamps. GPU profiler is enabled. GPU clock: 0x%llx, CPU Clock: 0x%llx"), GPU, CPU);
+		}
+		else
+		{
+			UE_LOG(LogOpenGL, Warning, TEXT("OpenGL RHI profiler detected unreliable timestamps. GPU profiler is disabled. GPU clock: 0x%llx, CPU Clock: 0x%llx"), GPU, CPU);
+		}
+	}
+
+	// Register the single graphics GPU queue we have access to in OpenGL.
+	UE::RHI::GPUProfiler::FQueue Queue(UE::RHI::GPUProfiler::FQueue::EType::Graphics, 0, 0);
+	UE::RHI::GPUProfiler::InitializeQueues(MakeConstArrayView(&Queue, 1));
+
+	Current = MakeUnique<FFrame>(*this);
+
+	if (bEnabled)
+	{
+		//
+		// Since we can't tell when the GPU is actually executing engine work in OpenGL,
+		// just mark the GPU as always busy in the frame. We also push begin/end work
+		// markers in RHIEndFrame either side of the frame boundary.
+		//
+		auto& Event = EmplaceEvent<UE::RHI::GPUProfiler::FEvent::FBeginWork>(Current->Calibration.CPUTimestamp);
+		InsertQuery(&Event.GPUTimestampTOP);
+	}
+}
+
+void FOpenGLProfiler::Shutdown()
+{
+	// Drain the query readback queue
+	FOpenGLRenderQuery::PollQueryResults();
+}
+
+void FOpenGLProfiler::EndFrame(FDynamicRHI::FRHIEndFrameArgs const& Args)
+{
+	if (bEnabled)
+	{
+		auto& EventWork = EmplaceEvent<UE::RHI::GPUProfiler::FEvent::FEndWork>();
+		Current->EndWorkQuery = InsertQuery(&EventWork.GPUTimestampBOP);
+	}
+
+	if (ExternalGPUTime)
+	{
+		EmplaceEvent<UE::RHI::GPUProfiler::FEvent::FFrameTime>(*ExternalGPUTime);
+	}
+
+	// Flushing after the EndWork event helps improve the accuracy of the timer
+	FOpenGL::Flush();
+
+	// We must always emit the frame boundary event, even if the profiler is disabled in the RHI.
+	TUniquePtr<FFrame> NewFrame = MakeUnique<FFrame>(*this);
+
+	// Insert frame boundary
+	Current->FrameBoundaryEvent = &EmplaceEvent<UE::RHI::GPUProfiler::FEvent::FFrameBoundary>(NewFrame->Calibration.CPUTimestamp, Args.FrameNumber
+#if WITH_RHI_BREADCRUMBS
+		, Args.GPUBreadcrumbs[ERHIPipeline::Graphics]
+#endif
+#if STATS
+		, Args.StatsFrame
+#endif
+	);
+
+	Pending.Enqueue(MoveTemp(Current));
+	Current = MoveTemp(NewFrame);
+
+	// Attempt to process historic results
+	while (TUniquePtr<FFrame>* PreviousFramePtr = Pending.Peek())
+	{
+		TUniquePtr<FFrame>& PreviousFrame = *PreviousFramePtr;
+
+		// When the profiler is disabled, EndWorkQuery will be nullptr
+		if (PreviousFrame->EndWorkQuery && !FOpenGLRenderQuery::PollQueryResults(PreviousFrame->EndWorkQuery))
+		{
+			// Frame not yet finished on the GPU
+			break;
+		}
+
+		// Previous frame has completed and the data is available.
+
+		if (PreviousFrame->bDisjoint)
+		{
+			// Discard all the events from this frame, except the frame boundary
+			UE::RHI::GPUProfiler::FEventStream Stream(PreviousFrame->EventStream.Queue);
+			Stream.Emplace<UE::RHI::GPUProfiler::FEvent::FFrameBoundary>(*PreviousFrame->FrameBoundaryEvent);
+
+			UE::RHI::GPUProfiler::ProcessEvents(MakeArrayView(&Stream, 1));
+		}
+		else
+		{
+			// This is a valid frame. Publish the profiler events.
+			UE::RHI::GPUProfiler::ProcessEvents(MakeArrayView(&PreviousFrame->EventStream, 1));
+		}
+
+		Pending.Pop();
+	}
+
+	if (bEnabled)
+	{
+		// Start the next frame's GPU work
+		auto& BeginWork = EmplaceEvent<UE::RHI::GPUProfiler::FEvent::FBeginWork>(Current->Calibration.CPUTimestamp);
+		InsertQuery(&BeginWork.GPUTimestampTOP);
+	}
+}
+
+uint64 FOpenGLProfiler::ResolveQuery(uint64 Value, uint64* Target, bool bDisjoint)
+{
+	check(bEnabled);
+
+	// Read the current frame pointer back out of the target, which was stored here during InsertQuery().
+	FFrame* Frame = reinterpret_cast<FFrame*>(*Target);
+
+	Frame->bDisjoint |= bDisjoint;
+	if (Frame->bDisjoint)
+	{
+		return 0;
+	}
+	else
+	{
+		// Convert from GPU timestamp to CPU timestamp (relative to FPlatformTime::Cycles64())
+		int64 GLDelta = Value - Frame->Calibration.GLTimestamp;
+		int64 CPUDelta = (GLDelta * Frame->Calibration.CPUFrequency) / Frame->Calibration.GLFrequency;
+
+		return CPUDelta + Frame->Calibration.CPUTimestamp;
+	}
+}
+
+#endif // RHI_NEW_GPU_PROFILER

@@ -29,7 +29,7 @@
 #include "Shader.h"
 #include "ShaderParameterMacros.h"
 #include "ShaderParameterStruct.h"
-#include "Stats/Stats2.h"
+#include "Stats/Stats.h"
 #include "Templates/Function.h"
 #include "Templates/Invoke.h"
 #include "Templates/RefCounting.h"
@@ -700,7 +700,7 @@ namespace FComputeShaderUtils
 	 * 	Sets up a group count as (InputCountBuffer[InputCountOffset] * Multiplier + Divisor - 1U) / Divisor;
 	 *  Commonly use Divisor <=> number of threads per group.
 	 */
-	RENDERCORE_API FRDGBufferRef AddIndirectArgsSetupCsPass1D(FRDGBuilder& GraphBuilder, ERHIFeatureLevel::Type FeatureLevel, FRDGBufferRef& InputCountBuffer, const TCHAR* OutputBufferName, uint32 Divisor, uint32 InputCountOffset = 0U, uint32 Multiplier = 1U);
+	RENDERCORE_API FRDGBufferRef AddIndirectArgsSetupCsPass1D(FRDGBuilder& GraphBuilder, ERHIFeatureLevel::Type FeatureLevel, FRDGBuffer* InputCountBuffer, const TCHAR* OutputBufferName, uint32 Divisor, uint32 InputCountOffset = 0U, uint32 Multiplier = 1U);
 };
 
 /** Adds a render graph pass to copy a region from one texture to another. Uses RHICopyTexture under the hood.
@@ -1169,6 +1169,51 @@ FORCEINLINE FRDGBufferRef CreateByteAddressUploadBuffer(
 	return Buffer;
 }
 
+/** A variant where NumElements, InitialData, and InitialDataSize are supplied through callbacks. This allows creating a buffer with
+ *  information unknown at creation time. Though, data must be ready before the most recent RDG pass that references the buffer
+ *  is executed. For byte address buffers, NumElements must be Size / 4.
+ */
+FORCEINLINE FRDGBufferRef CreateByteAddressUploadBuffer(
+	FRDGBuilder& GraphBuilder,
+	const TCHAR* Name,
+	FRDGBufferNumElementsCallback&& NumElementsCallback,
+	FRDGBufferInitialDataCallback&& InitialDataCallback,
+	FRDGBufferInitialDataSizeCallback&& InitialDataSizeCallback)
+{
+	FRDGBufferRef Buffer = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateByteAddressUploadDesc(4), Name, MoveTemp(NumElementsCallback));
+	GraphBuilder.QueueBufferUpload(Buffer, MoveTemp(InitialDataCallback), MoveTemp(InitialDataSizeCallback));
+	return Buffer;
+}
+
+/** A variant where the TArray is supplied through callbacks. This allows creating a buffer with
+ *  information unknown at creation time. Though, data must be ready before the most recent RDG pass that references the buffer
+ *  is executed.
+ */
+template <typename ArrayType>
+FORCEINLINE FRDGBufferRef CreateByteAddressUploadBuffer_Impl(
+	FRDGBuilder& GraphBuilder,
+	const TCHAR* Name,
+	TRDGBufferArrayCallback<ArrayType>&& ArrayCallback)
+{
+	return CreateByteAddressUploadBuffer(GraphBuilder, Name,
+		/*NumElementsCallback = */[ArrayCallback]() { const auto& Array = ArrayCallback(); return Array.Num() * Array.GetTypeSize() / 4; },
+		/*InitialDataCallback = */[ArrayCallback]() { return ArrayCallback().GetData(); },
+		/*InitialDataSizeCallback = */[ArrayCallback]() { const auto& Array = ArrayCallback(); return Array.Num() * Array.GetTypeSize(); });
+}
+
+/** Same as the previous function but where the type of the array is automatically inferred, so we can do :
+ *  TArray<FSomeType> Array = GraphBuilder.AllocArray<...>();
+ *  CreateByteAddressBuffer(..., [&]() -> auto&{ return Array; });
+ */
+template <typename GetArrayRefCallback, typename Type = TInvokeResult_T<GetArrayRefCallback>>
+FORCEINLINE FRDGBufferRef CreateByteAddressUploadBuffer(
+	FRDGBuilder& GraphBuilder,
+	const TCHAR* Name,
+	GetArrayRefCallback&& ArrayCallback)
+{
+	return CreateByteAddressUploadBuffer_Impl<Type>(GraphBuilder, Name, MoveTemp(ArrayCallback));
+}
+
 /** Creates a vertex buffer with initial data by creating an upload pass. */
 RENDERCORE_API FRDGBufferRef CreateVertexBuffer(
 	FRDGBuilder& GraphBuilder,
@@ -1358,6 +1403,24 @@ RENDERCORE_API TRefCountPtr<FRDGPooledBuffer> AllocatePooledBuffer(
 	const FRDGBufferDesc& Desc,
 	const TCHAR* Name,
 	ERDGPooledBufferAlignment Alignment = ERDGPooledBufferAlignment::Page);
+
+// Same as AllocatePooledBuffer but will rebase the allocated buffer under the current LLM tag.
+#if ENABLE_LOW_LEVEL_MEM_TRACKER || UE_MEMORY_TRACE_ENABLED
+RENDERCORE_API TRefCountPtr<FRDGPooledBuffer> AllocatePooledBufferCurrentLLMTag(
+	FRHICommandListBase& RHICmdList,
+	const FRDGBufferDesc& Desc,
+	const TCHAR* Name,
+	ERDGPooledBufferAlignment Alignment = ERDGPooledBufferAlignment::Page);
+#else // #if ENABLE_LOW_LEVEL_MEM_TRACKER
+inline TRefCountPtr<FRDGPooledBuffer> AllocatePooledBufferCurrentLLMTag(
+	FRHICommandListBase& RHICmdList,
+	const FRDGBufferDesc& Desc,
+	const TCHAR* Name,
+	ERDGPooledBufferAlignment Alignment = ERDGPooledBufferAlignment::Page)
+{
+	return AllocatePooledBuffer(Desc, Name, Alignment);
+}
+#endif // #if ENABLE_LOW_LEVEL_MEM_TRACKER
 
 RENDERCORE_API bool AllocatePooledTexture(
 	const FRDGTextureDesc& Desc,

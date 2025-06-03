@@ -22,20 +22,13 @@ namespace EpicGames.UHT.Types
 		/// <inheritdoc/>
 		protected override string CppTypeText => "SoftClassPtr";
 
-		/// <inheritdoc/>
-		protected override string PGetMacroText => "SOFTCLASS";
-
-		/// <inheritdoc/>
-		protected override UhtPGetArgumentType PGetTypeArgument => UhtPGetArgumentType.TypeText;
-
 		/// <summary>
 		/// Construct a new class property
 		/// </summary>
 		/// <param name="propertySettings">Property setting</param>
-		/// <param name="classObj">Referenced class (Always UClass)</param>
-		/// <param name="metaClass">Referenced meta class</param>
-		public UhtSoftClassProperty(UhtPropertySettings propertySettings, UhtClass classObj, UhtClass metaClass)
-			: base(propertySettings, classObj, metaClass)
+		/// <param name="referencedClass">Referenced class</param>
+		public UhtSoftClassProperty(UhtPropertySettings propertySettings, UhtClass referencedClass)
+			: base(propertySettings, UhtObjectCppForm.TSoftClassPtr, referencedClass)
 		{
 		}
 
@@ -82,16 +75,16 @@ namespace EpicGames.UHT.Types
 		[UhtPropertyType(Keyword = "TSoftClassPtr")]
 		[SuppressMessage("CodeQuality", "IDE0051:Remove unused private members", Justification = "Attribute accessed method")]
 		[SuppressMessage("Style", "IDE0060:Remove unused parameter", Justification = "Attribute accessed method")]
-		private static UhtProperty? SoftClassPtrProperty(UhtPropertyResolvePhase resolvePhase, UhtPropertySettings propertySettings, IUhtTokenReader tokenReader, UhtToken matchedToken)
+		private static UhtProperty? SoftClassPtrProperty(UhtPropertyResolveArgs args)
 		{
-			UhtClass? metaClass = ParseTemplateClass(propertySettings, tokenReader, matchedToken);
+			UhtClass? metaClass = args.ParseTemplateClass();
 			if (metaClass == null)
 			{
 				return null;
 			}
 
 			// With TSubclassOf, MetaClass is used as a class limiter.  
-			return new UhtSoftClassProperty(propertySettings, metaClass.Session.UClass, metaClass);
+			return new UhtSoftClassProperty(args.PropertySettings, metaClass);
 		}
 		#endregion
 	}

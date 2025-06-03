@@ -2,10 +2,12 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.Json.Serialization;
 using System.Threading;
+using EpicGames.UHT.Parsers;
 using EpicGames.UHT.Tables;
 using EpicGames.UHT.Tokenizer;
 using EpicGames.UHT.Utils;
@@ -291,6 +293,11 @@ namespace EpicGames.UHT.Types
 	public enum UhtFindOptions
 	{
 		/// <summary>
+		/// No find options
+		/// </summary>
+		None = 0,
+
+		/// <summary>
 		/// Search using the engine name.  This is the default if neither engine/source is specified.
 		/// </summary>
 		EngineName = 1 << 0,
@@ -515,6 +522,23 @@ namespace EpicGames.UHT.Types
 	}
 
 	/// <summary>
+	/// Defines which set of names will be used for each scope
+	/// </summary>
+	public enum UhtDefineScopeNames
+	{
+
+		/// <summary>
+		/// Names match the define
+		/// </summary>
+		Standard,
+
+		/// <summary>
+		/// Use WITH_EDITOR in place of WITH_EDITORONLY_DATA
+		/// </summary>
+		WithEditor,
+	}
+
+	/// <summary>
 	/// #define scope where the type was defined.  This only includes macros such as WITH_EDITOR, WITH_EDITORONLY_DATA, and WITH_VERSE_VM.
 	/// Not all types support the given options.
 	/// </summary>
@@ -544,9 +568,14 @@ namespace EpicGames.UHT.Types
 		VerseVM = 1 << 1,
 
 		/// <summary>
+		/// Exists inside of a WITH_TESTS block
+		/// </summary>
+		Tests = 1 << 2,
+
+		/// <summary>
 		/// Number of unique scope combinations
 		/// </summary>
-		ScopeCount = 1 << 2,
+		ScopeCount = 1 << 3,
 	}
 
 	/// <summary>
@@ -588,6 +617,27 @@ namespace EpicGames.UHT.Types
 		public static bool HasExactFlags(this UhtDefineScope inFlags, UhtDefineScope testFlags, UhtDefineScope matchFlags)
 		{
 			return (inFlags & testFlags) == matchFlags;
+		}
+
+		/// <summary>
+		/// Return the compiler directive the matches the given scope
+		/// </summary>
+		/// <param name="defineScope">Scope to return compiler directive</param>
+		/// <param name="defineScopeNames">Used to optionally select WITH_EDITOR instead of WITH_EDITORONLYDATA</param>
+		/// <returns></returns>
+		public static UhtCompilerDirective GetCompilerDirective(this UhtDefineScope defineScope, UhtDefineScopeNames defineScopeNames)
+		{
+			switch (defineScope)
+			{
+				case UhtDefineScope.EditorOnlyData:
+					return defineScopeNames == UhtDefineScopeNames.WithEditor ? UhtCompilerDirective.WithEditor : UhtCompilerDirective.WithEditorOnlyData;
+				case UhtDefineScope.VerseVM:
+					return UhtCompilerDirective.WithVerseVM;
+				case UhtDefineScope.Tests:
+					return UhtCompilerDirective.WithTests;
+				default:
+					throw new UhtIceException("A single valid define scope must be passed to GetCompilerDirective()");
+			}
 		}
 	}
 
@@ -708,6 +758,7 @@ namespace EpicGames.UHT.Types
 	/// Base type for all UHT types.
 	/// These mostly map to UnrealEngine types.
 	/// </summary>
+	[DebuggerDisplay("SourceName = {SourceName}")]
 	public abstract class UhtType : IUhtMessageSite, IUhtMessageLineNumber
 	{
 		/// <summary>
@@ -1107,7 +1158,6 @@ namespace EpicGames.UHT.Types
 				}
 			}
 		}
-
 
 		/// <summary>
 		/// Resolve all the super and base structures and classes

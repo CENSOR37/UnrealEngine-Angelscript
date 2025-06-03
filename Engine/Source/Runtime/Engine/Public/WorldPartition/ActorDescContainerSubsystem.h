@@ -7,10 +7,14 @@
 #include "WorldPartition/ActorDescContainer.h"
 #include "ActorDescContainerSubsystem.generated.h"
 
+#define UE_API ENGINE_API
+
 UCLASS(MinimalAPI)
 class UActorDescContainerSubsystem : public UEngineSubsystem
 {
 	GENERATED_BODY()
+
+	friend class UActorDescContainer;
 
 public:
 	UActorDescContainerSubsystem()
@@ -32,6 +36,11 @@ public:
 #if WITH_EDITOR
 	ENGINE_API static UActorDescContainerSubsystem* Get();
 	ENGINE_API static UActorDescContainerSubsystem& GetChecked();
+
+	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+	virtual void Deinitialize() override;
+
+	void OnAssetCollision(FAssetData& A, FAssetData& B, FAssetData*& Keep);
 
 	DECLARE_EVENT_OneParam(UActorDescContainerSubsystem, FContainerUpdatedEvent, FName);
 	DECLARE_EVENT_TwoParams(UActorDescContainerSubsystem, FContainerReplacedEvent, UActorDescContainer*, UActorDescContainer*);
@@ -74,12 +83,11 @@ private:
 	{
 		FContainerManager(UActorDescContainerSubsystem* InOwner)
 			: Owner(InOwner)
-		{
-
-		}
+		{}
 
 		FContainerManager()
-			: Owner(nullptr) {}
+			: Owner(nullptr)
+		{}
 
 		friend class UActorDescContainerSubsystem;
 
@@ -92,8 +100,8 @@ private:
 				, EditorBounds(ForceInit)
 			{}
 
-			void AddReferencedObjects(FReferenceCollector& Collector);
-			void UpdateBounds();
+			UE_API void AddReferencedObjects(FReferenceCollector& Collector);
+			UE_API void UpdateBounds();
 
 			TObjectPtr<UActorDescContainer> Container;
 			uint32 RefCount;
@@ -101,7 +109,7 @@ private:
 			FBox EditorBounds;
 		};
 
-		void AddReferencedObjects(FReferenceCollector& Collector);
+		UE_API void AddReferencedObjects(FReferenceCollector& Collector);
 
 	public:
 		template <class ContainerType>
@@ -145,13 +153,13 @@ private:
 			return const_cast<FContainerManager*>(this)->GetActorDescContainer(InContainerName);
 		}
 				
-		void UnregisterContainer(UActorDescContainer* Container);
+		UE_API void UnregisterContainer(UActorDescContainer* Container);
 
-		FBox GetContainerBounds(const FString& ContainerName, bool bIsEditorBounds = false) const;
-		void UpdateContainerBounds(const FString& ContainerName);
-		void UpdateContainerBoundsFromPackage(FName ContainerPackage);
+		UE_API FBox GetContainerBounds(const FString& ContainerName, bool bIsEditorBounds = false) const;
+		UE_API void UpdateContainerBounds(const FString& ContainerName);
+		UE_API void UpdateContainerBoundsFromPackage(FName ContainerPackage);
 
-		void SetContainerPackage(UActorDescContainer* Container, FName PackageName);
+		UE_API void SetContainerPackage(UActorDescContainer* Container, FName PackageName);
 
 	private:
 		TMap<FString, FRegisteredContainer> RegisteredContainers;
@@ -159,5 +167,9 @@ private:
 	};
 
 	FContainerManager ContainerManager;
+
+	TMap<FName, TSet<FAssetData>> InvalidMapAssets;
 #endif
 };
+
+#undef UE_API

@@ -5,7 +5,19 @@
 #include "HierarchyTableType.generated.h"
 
 USTRUCT()
-struct HIERARCHYTABLERUNTIME_API FHierarchyTableType
+struct FHierarchyTable_TableType
+{
+	GENERATED_BODY()
+};
+
+USTRUCT()
+struct FHierarchyTable_TablePayloadType
+{
+	GENERATED_BODY()
+};
+
+USTRUCT()
+struct FHierarchyTable_ElementType
 {
 	GENERATED_BODY()
 };

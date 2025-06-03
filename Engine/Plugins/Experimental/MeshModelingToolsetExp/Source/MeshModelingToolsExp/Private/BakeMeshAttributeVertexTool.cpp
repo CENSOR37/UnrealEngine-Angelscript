@@ -17,6 +17,7 @@
 #include "Sampling/MeshCurvatureMapEvaluator.h"
 #include "Sampling/MeshPropertyMapEvaluator.h"
 #include "Sampling/MeshResampleImageEvaluator.h"
+#include "Sampling/MeshHeightMapEvaluator.h"
 
 #include "TargetInterfaces/MaterialProvider.h"
 #include "TargetInterfaces/PrimitiveComponentBackedTarget.h"
@@ -67,6 +68,7 @@ public:
 	UBakeMeshAttributeVertexTool::FBakeSettings BakeSettings;
 	FOcclusionMapSettings OcclusionSettings;
 	FCurvatureMapSettings CurvatureSettings;
+	FHeightMapSettings HeightSettings;
 	FTexture2DSettings TextureSettings;
 	FTexture2DSettings MultiTextureSettings;
 
@@ -123,6 +125,20 @@ public:
 			CurvatureEval->UseClampMode = static_cast<FMeshCurvatureMapEvaluator::EClampMode>(CurvatureSettings.ClampMode);
 		};
 
+		auto InitHeightEvaluator = [this] (FMeshHeightMapEvaluator* HeightEval)
+		{
+			HeightEval->RangeMode = (FMeshHeightMapEvaluator::EHeightRangeMode) HeightSettings.HeightRangeMode;
+			switch (HeightEval->RangeMode)
+			{
+			case FMeshHeightMapEvaluator::EHeightRangeMode::Absolute:
+				HeightEval->Range = FInterval1f::MakeFromUnordered(HeightSettings.InnerDistance, HeightSettings.OuterDistance);
+				break;
+			case FMeshHeightMapEvaluator::EHeightRangeMode::RelativeBounds:
+				HeightEval->Range = FInterval1f::MakeFromUnordered(HeightSettings.InnerBoundsDistance, HeightSettings.OuterBoundsDistance);
+				break;
+			}
+		};
+
 		if (BakeSettings.OutputMode == EBakeVertexOutput::PerChannel)
 		{
 			for(int ChannelIdx = 0; ChannelIdx < 4; ++ChannelIdx)
@@ -141,6 +157,13 @@ public:
 					TSharedPtr<FMeshCurvatureMapEvaluator, ESPMode::ThreadSafe> CurvatureEval = MakeShared<FMeshCurvatureMapEvaluator, ESPMode::ThreadSafe>();
 					InitCurvatureEvaluator(CurvatureEval.Get());
 					Baker->ChannelEvaluators[ChannelIdx] = CurvatureEval;
+					break;
+				}
+				case EBakeMapType::Height:
+				{
+					TSharedPtr<FMeshHeightMapEvaluator> HeightEval = MakeShared<FMeshHeightMapEvaluator>();
+					InitHeightEvaluator(HeightEval.Get());
+					Baker->ChannelEvaluators[ChannelIdx] = HeightEval;
 					break;
 				}
 				case EBakeMapType::One:
@@ -223,6 +246,13 @@ public:
 				TSharedPtr<FMeshPropertyMapEvaluator, ESPMode::ThreadSafe> PropertyEval = MakeShared<FMeshPropertyMapEvaluator, ESPMode::ThreadSafe>();
 				PropertyEval->Property = EMeshPropertyMapType::PolyGroupID;
 				Baker->ColorEvaluator = PropertyEval;
+				break;
+			}
+			case EBakeMapType::Height:
+			{
+				TSharedPtr<FMeshHeightMapEvaluator> HeightEval = MakeShared<FMeshHeightMapEvaluator>();
+				InitHeightEvaluator(HeightEval.Get());
+				Baker->ColorEvaluator = HeightEval;
 				break;
 			}
 			case EBakeMapType::Texture:
@@ -317,6 +347,7 @@ void UBakeMeshAttributeVertexTool::Setup()
 	Settings->WatchProperty(Settings->OutputTypeB, [this](int32) { OpState |= EBakeOpState::Evaluate; UpdateOnModeChange(); });
 	Settings->WatchProperty(Settings->OutputTypeA, [this](int32) { OpState |= EBakeOpState::Evaluate; UpdateOnModeChange(); });
 	Settings->WatchProperty(Settings->PreviewMode, [this](EBakeVertexChannel) { UpdateVisualization(); });
+	Settings->WatchProperty(Settings->TopologyMode, [this](EBakeVertexTopology) { bColorTopologyValid = false; OpState |= EBakeOpState::Evaluate; });
 	Settings->WatchProperty(Settings->bSplitAtNormalSeams, [this](bool) { bColorTopologyValid = false; OpState |= EBakeOpState::Evaluate; });
 	Settings->WatchProperty(Settings->bSplitAtUVSeams, [this](bool) { bColorTopologyValid = false; OpState |= EBakeOpState::Evaluate; });
 
@@ -357,6 +388,16 @@ void UBakeMeshAttributeVertexTool::Setup()
 	CurvatureSettings->WatchProperty(CurvatureSettings->CurvatureType, [this](EBakeCurvatureTypeMode) { OpState |= EBakeOpState::Evaluate; });
 	CurvatureSettings->WatchProperty(CurvatureSettings->ColorMapping, [this](EBakeCurvatureColorMode) { OpState |= EBakeOpState::Evaluate; });
 	CurvatureSettings->WatchProperty(CurvatureSettings->Clamping, [this](EBakeCurvatureClampMode) { OpState |= EBakeOpState::Evaluate; });
+
+	HeightSettings = NewObject<UBakeHeightMapToolProperties>(this);
+	HeightSettings->RestoreProperties(this);
+	AddToolPropertySource(HeightSettings);
+	SetToolPropertySourceEnabled(HeightSettings, false);
+	HeightSettings->WatchProperty(HeightSettings->HeightRangeMode, [this](EBakeHeightRangeMode) { OpState |= EBakeOpState::Evaluate; });
+	HeightSettings->WatchProperty(HeightSettings->InnerDistance, [this](float) { OpState |= EBakeOpState::Evaluate; });
+	HeightSettings->WatchProperty(HeightSettings->OuterDistance, [this](float) { OpState |= EBakeOpState::Evaluate; });
+	HeightSettings->WatchProperty(HeightSettings->InnerBoundsDistance, [this](float) { OpState |= EBakeOpState::Evaluate; });
+	HeightSettings->WatchProperty(HeightSettings->OuterBoundsDistance, [this](float) { OpState |= EBakeOpState::Evaluate; });
 
 	TextureSettings = NewObject<UBakeTexture2DProperties>(this);
 	TextureSettings->RestoreProperties(this);
@@ -404,6 +445,7 @@ void UBakeMeshAttributeVertexTool::OnShutdown(EToolShutdownType ShutdownType)
 	InputMeshSettings->SaveProperties(this);
 	OcclusionSettings->SaveProperties(this);
 	CurvatureSettings->SaveProperties(this);
+	HeightSettings->SaveProperties(this);
 	TextureSettings->SaveProperties(this);
 	MultiTextureSettings->SaveProperties(this);
 
@@ -473,6 +515,7 @@ TUniquePtr<UE::Geometry::TGenericDataOperator<FMeshVertexBaker>> UBakeMeshAttrib
 	Op->BakeSettings = CachedBakeSettings;
 	Op->OcclusionSettings = CachedOcclusionMapSettings;
 	Op->CurvatureSettings = CachedCurvatureMapSettings;
+	Op->HeightSettings = CachedHeightMapSettings;
 	Op->TextureSettings = CachedTexture2DSettings;
 	Op->MultiTextureSettings = CachedMultiTexture2DSettings;
 	Op->bIsBakeToSelf = bIsBakeToSelf;
@@ -517,6 +560,7 @@ void UBakeMeshAttributeVertexTool::UpdateOnModeChange()
 {
 	SetToolPropertySourceEnabled(OcclusionSettings, false);
 	SetToolPropertySourceEnabled(CurvatureSettings, false);
+	SetToolPropertySourceEnabled(HeightSettings, false);
 	SetToolPropertySourceEnabled(TextureSettings, false);
 	SetToolPropertySourceEnabled(MultiTextureSettings, false);
 
@@ -530,6 +574,9 @@ void UBakeMeshAttributeVertexTool::UpdateOnModeChange()
 				break;
 			case EBakeMapType::Curvature:
 				SetToolPropertySourceEnabled(CurvatureSettings, true);
+				break;
+			case EBakeMapType::Height:
+				SetToolPropertySourceEnabled(HeightSettings, true);
 				break;
 			case EBakeMapType::Texture:
 				SetToolPropertySourceEnabled(TextureSettings, true);
@@ -559,6 +606,9 @@ void UBakeMeshAttributeVertexTool::UpdateOnModeChange()
 					break;
 				case EBakeMapType::Curvature:
 					SetToolPropertySourceEnabled(CurvatureSettings, true);
+					break;
+				case EBakeMapType::Height:
+					SetToolPropertySourceEnabled(HeightSettings, true);
 					break;
 				case EBakeMapType::None:
 				default:
@@ -602,34 +652,52 @@ void UBakeMeshAttributeVertexTool::UpdateVisualization()
 void UBakeMeshAttributeVertexTool::UpdateColorTopology()
 {
 	// Update PreviewMesh color topology
-	PreviewMesh->EditMesh([this](FDynamicMesh3& Mesh)
+	if (Settings->TopologyMode == EBakeVertexTopology::CreateNew)
 	{
-		Mesh.EnableAttributes();
-		Mesh.Attributes()->EnablePrimaryColors();
-		Mesh.Attributes()->PrimaryColors()->ClearElements();
+		PreviewMesh->EditMesh([this](FDynamicMesh3& Mesh)
+		{
+			Mesh.EnableAttributes();
+			Mesh.Attributes()->EnablePrimaryColors();
+			Mesh.Attributes()->PrimaryColors()->ClearElements();
 
-		FDynamicMeshNormalOverlay* NormalOverlay = Mesh.Attributes()->PrimaryNormals();
-		FDynamicMeshUVOverlay* UVOverlay = Mesh.Attributes()->PrimaryUV();
-		Mesh.Attributes()->PrimaryColors()->CreateFromPredicate(
-			[&](int /*ParentVID*/, int TriIDA, int TriIDB) -> bool
-			{
-				auto OverlayCanShare = [TriIDA, TriIDB] (auto Overlay) -> bool
+			FDynamicMeshNormalOverlay* NormalOverlay = Mesh.Attributes()->PrimaryNormals();
+			FDynamicMeshUVOverlay* UVOverlay = Mesh.Attributes()->PrimaryUV();
+			Mesh.Attributes()->PrimaryColors()->CreateFromPredicate(
+				[this, NormalOverlay, UVOverlay](int /*ParentVID*/, int TriIDA, int TriIDB) -> bool
 				{
-					return Overlay ? Overlay->AreTrianglesConnected(TriIDA, TriIDB) : true;
-				};
+					auto OverlayCanShare = [TriIDA, TriIDB] (auto Overlay) -> bool
+					{
+						return Overlay ? Overlay->AreTrianglesConnected(TriIDA, TriIDB) : true;
+					};
 				
-				bool bCanShare = true;
-				if (Settings->bSplitAtNormalSeams)
-				{
-					bCanShare = bCanShare && OverlayCanShare(NormalOverlay);
-				}
-				if (Settings->bSplitAtUVSeams)
-				{
-					bCanShare = bCanShare && OverlayCanShare(UVOverlay);
-				}
-				return bCanShare;
-			}, 0.0f);
-	});
+					bool bCanShare = true;
+					if (Settings->bSplitAtNormalSeams)
+					{
+						bCanShare = bCanShare && OverlayCanShare(NormalOverlay);
+					}
+					if (Settings->bSplitAtUVSeams)
+					{
+						bCanShare = bCanShare && OverlayCanShare(UVOverlay);
+					}
+					return bCanShare;
+				}, 0.0f);
+		});
+	}
+	else
+	{
+		PreviewMesh->EditMesh([this](FDynamicMesh3& Mesh)
+		{
+			// Copy original color overlay from TargetMesh
+			Mesh.EnableAttributes();
+			Mesh.Attributes()->EnablePrimaryColors();
+			Mesh.Attributes()->PrimaryColors()->ClearElements();
+			
+			if (TargetMesh->Attributes() && TargetMesh->Attributes()->PrimaryColors())
+			{
+				Mesh.Attributes()->PrimaryColors()->Copy(*TargetMesh->Attributes()->PrimaryColors());
+			}
+		});
+	}
 
 	// Copy source vertex colors onto new color overlay topology.
 	UpdateSourceVertexColors();
@@ -689,6 +757,7 @@ void UBakeMeshAttributeVertexTool::UpdateResult()
 	BakeSettings.OutputTypePerChannel[1] = static_cast<EBakeMapType>(Settings->OutputTypeG);
 	BakeSettings.OutputTypePerChannel[2] = static_cast<EBakeMapType>(Settings->OutputTypeB);
 	BakeSettings.OutputTypePerChannel[3] = static_cast<EBakeMapType>(Settings->OutputTypeA);
+	BakeSettings.TopologyMode = Settings->TopologyMode;
 	BakeSettings.bSplitAtNormalSeams = Settings->bSplitAtNormalSeams;
 	BakeSettings.bSplitAtUVSeams = Settings->bSplitAtUVSeams;
 	BakeSettings.bProjectionInWorldSpace = InputMeshSettings->bProjectionInWorldSpace;
@@ -702,6 +771,19 @@ void UBakeMeshAttributeVertexTool::UpdateResult()
 	OpState &= ~EBakeOpState::Invalid;
 
 	// Validate bake inputs
+	if (NumColorElements <= 0)
+	{
+		if (Settings->TopologyMode == EBakeVertexTopology::UseExisting)
+		{
+			GetToolManager()->DisplayMessage(LOCTEXT("InvalidExistingVertexColorTopology", "Topology Mode is set to UseExisting, but no valid existing vertex color topology was found."), EToolMessageLevel::UserWarning);
+		}
+		else
+		{
+			GetToolManager()->DisplayMessage(LOCTEXT("InvalidNewVertexColorTopology", "Invalid vertex color topology."), EToolMessageLevel::UserWarning);
+		}
+		OpState |= EBakeOpState::Invalid;
+	}
+	
 	const FImageDimensions Dimensions(NumColorElements, 1);
 	if (CachedBakeSettings.OutputMode == EBakeVertexOutput::RGBA)
 	{
@@ -725,6 +807,9 @@ void UBakeMeshAttributeVertexTool::UpdateResult()
 		case EBakeMapType::MaterialID:
 		case EBakeMapType::PolyGroupID:
 			OpState |= UpdateResult_MeshProperty(Dimensions);
+			break;
+		case EBakeMapType::Height:
+			OpState |= UpdateResult_Height(Dimensions);
 			break;
 		case EBakeMapType::VertexColor:
 			OpState |= UpdateResult_MeshProperty(Dimensions);
@@ -754,6 +839,10 @@ void UBakeMeshAttributeVertexTool::UpdateResult()
 		if (CurvatureSettings->IsPropertySetEnabled())
 		{
 			OpState |= UpdateResult_Curvature(Dimensions);
+		}
+		if (HeightSettings->IsPropertySetEnabled())
+		{
+			OpState |= UpdateResult_Height(Dimensions);
 		}
 		
 		// Always force copy the original vertex colors to our PreviewMesh for

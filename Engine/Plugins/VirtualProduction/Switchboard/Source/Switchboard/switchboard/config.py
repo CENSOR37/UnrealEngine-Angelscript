@@ -1,19 +1,21 @@
 # Copyright Epic Games, Inc. All Rights Reserved.
 
 import collections
-from enum import Enum
 import fnmatch
 import io
 import json
 import os
 import pathlib
 import shutil
-from pathlib import Path, PurePosixPath
 import socket
 import sys
 import threading
 import time
-from typing import Any, Callable, Optional, Tuple, Type, Union
+import weakref
+
+from enum import Enum
+from pathlib import Path, PurePosixPath
+from typing import Any, Callable, Optional, Tuple, Type, Union, List
 
 from PySide6 import QtCore
 from PySide6 import QtGui
@@ -21,23 +23,145 @@ from PySide6 import QtWidgets
 
 from switchboard import switchboard_widgets as sb_widgets
 from switchboard.switchboard_logging import LOGGER
-from switchboard.switchboard_widgets import (
-    DropDownMenuComboBox, NonScrollableComboBox)
+from switchboard.switchboard_widgets import DropDownMenuComboBox, NonScrollableComboBox
 from switchboard import ugs_utils
 from switchboard.sbcache import SBCache, Map
 from switchboard.ue_plugin_utils import UnrealPlugin, UnrealPluginManager
 
-ROOT_CONFIGS_PATH = pathlib.Path(__file__).parent.with_name('configs')
-CONFIG_SUFFIX = '.json'
 
-USER_SETTINGS_FILE_NAME = 'user_settings.json'
-USER_SETTINGS_FILE_PATH = ROOT_CONFIGS_PATH.joinpath(USER_SETTINGS_FILE_NAME)
-USER_SETTINGS_BACKUP_FILE_NAME = 'corrupted_user_settings_backup.json'
-USER_SETTINGS_BACKUP_FILE_PATH = ROOT_CONFIGS_PATH.joinpath(USER_SETTINGS_BACKUP_FILE_NAME)
+CONFIG_SUFFIX = '.json'
 
 DEFAULT_MAP_TEXT = '-- Default Map --'
 
 ENABLE_UGS_SUPPORT = False
+
+
+class ConfigManager:
+    DEFAULT_CONFIG_DIR = pathlib.Path(__file__).parent.with_name('configs')
+    CONFIG_ENV_VAR = 'SWITCHBOARD_CONFIG_DIR'
+
+    USER_SETTINGS_FILE_NAME = 'user_settings.json'
+    USER_SETTINGS_BACKUP_FILE_NAME = 'corrupted_user_settings_backup.json'
+
+    def __init__(
+        self,
+        config_dir: pathlib.Path | None = None
+    ):
+        LOGGER.debug('Initializing ConfigManager')
+
+        self.config_dir = config_dir or self._determine_config_dir()
+        LOGGER.debug(f'Config dir set to {self.config_dir}')
+
+    @classmethod
+    def _fmt_env_var(cls, var) -> str:
+        return f'%{var}%' if sys.platform.startswith('win') else f'${var}'
+
+    def _config_dir_valid(self, check_dir: pathlib.Path) -> bool:
+        check_dir.mkdir(parents=True, exist_ok=True)
+        return check_dir.is_dir()
+
+    def _determine_config_dir(self) -> pathlib.Path:
+        sb_buildver = ugs_utils.get_sb_buildver()
+        if sb_branch := sb_buildver.get('BranchName'): # "++UE5+Main"
+            sb_branch = str(sb_branch).strip('+').replace('+', '_').upper() # "UE5_MAIN"
+            stream_env_var = f'{self.CONFIG_ENV_VAR}_{sb_branch}' # "SB_CONFIG_DIR_UE5_MAIN"
+
+            LOGGER.debug(f'Looking for config dir override: {self._fmt_env_var(stream_env_var)}')
+            if stream_dir := os.environ.get(stream_env_var):
+                stream_dir = pathlib.Path(stream_dir)
+                if self._config_dir_valid(stream_dir):
+                    return stream_dir
+
+        LOGGER.debug(f'Looking for config dir override: {self._fmt_env_var(self.CONFIG_ENV_VAR)}')
+        if override_dir := os.environ.get(self.CONFIG_ENV_VAR):
+            override_dir = pathlib.Path(override_dir)
+            if self._config_dir_valid(override_dir):
+                return override_dir
+
+        return self.DEFAULT_CONFIG_DIR
+
+    @property
+    def user_settings_file_path(self) -> pathlib.Path:
+        '''Path to the "global" settings, including the last loaded config.'''
+        # Note: We use the default dir here to keep this local even if configs are shared.
+        return self.DEFAULT_CONFIG_DIR.joinpath(self.USER_SETTINGS_FILE_NAME)
+
+    @property
+    def user_settings_backup_file_path(self) -> pathlib.Path:
+        '''Path at which a backup is automatically created if we're unable to load.'''
+        # Note: We use the default dir here to keep this local even if configs are shared.
+        return self.DEFAULT_CONFIG_DIR.joinpath(self.USER_SETTINGS_BACKUP_FILE_NAME)
+
+    def list_config_paths(self) -> list[pathlib.Path]:
+        '''
+        Returns a list of absolute paths to all config files in the configs dir.
+        '''
+        self.config_dir.mkdir(parents=True, exist_ok=True)
+
+        # Find all JSON files in the config dir recursively, but exclude the user
+        # settings file.
+        config_paths = [
+            path for path in self.config_dir.rglob(f'*{CONFIG_SUFFIX}')
+            if (path != self.user_settings_file_path and
+                path != self.user_settings_backup_file_path)
+        ]
+
+        return config_paths
+
+    def get_absolute_config_path(
+        self,
+        config_path: Union[str, pathlib.Path]
+    ) -> pathlib.Path:
+        '''
+        Returns the given string or path object as an absolute config path.
+
+        The string/path is validated to ensure that:
+        - It is not empty, or all whitespace
+        - It ends with the config path suffix
+        - It is not the same path as the user settings file path
+        '''
+        if isinstance(config_path, str):
+            config_path = config_path.strip()
+            if not config_path:
+                raise ConfigPathEmptyError('Config path cannot be empty')
+
+            config_path = pathlib.Path(config_path)
+
+        # Manually add the suffix instead of using pathlib.Path.with_suffix().
+        # For strings like "foo.bar", with_suffix() will first remove ".bar"
+        # before adding the suffix, which we don't want it to do.
+        if not config_path.name.endswith(CONFIG_SUFFIX):
+            config_path = config_path.with_name(
+                f'{config_path.name}{CONFIG_SUFFIX}')
+
+        if not config_path.is_absolute():
+            # Relative paths can simply be made absolute.
+            config_path = self.config_dir.joinpath(config_path)
+
+        if config_path.resolve() == self.user_settings_file_path:
+            raise ConfigPathIsUserSettingsError(
+                'Config path cannot be the same as the user settings file '
+                f'path "{self.user_settings_file_path}"')
+
+        return config_path
+
+    def get_relative_config_path(
+        self,
+        config_path: Union[str, pathlib.Path]
+    ) -> pathlib.Path:
+        '''
+        Returns the given string or path object as a config path relative to the
+        root configs path.
+
+        An absolute path is generated first to perform all of the same validation
+        as get_absolute_config_path() before the relative path is computed and
+        returned.
+        '''
+        config_path = self.get_absolute_config_path(config_path)
+        return config_path.relative_to(self.config_dir)
+
+
+CONFIG_MGR = ConfigManager()
 
 
 def map_name_is_valid(map_name: str) -> bool:
@@ -67,16 +191,17 @@ def get_game_launch_level_path() -> str:
         parser = ugs_utils.IniParser()
 
         try:
-            engine_ini_file = open(engine_ini, "r", encoding="utf-8")
-            parser.read_file(engine_ini_file)
+            with open(engine_ini, encoding='utf-8') as engine_ini_file:
+                parser.read_file(engine_ini_file)
 
-            levels = parser.try_get('/Script/EngineSettings.GameMapsSettings', 'GameDefaultMap')
+                levels = parser.try_get('/Script/EngineSettings.GameMapsSettings',
+                                        'GameDefaultMap')
 
-            if len(levels) == 0:
+            if not levels:
                 raise Exception('Default map is not set in DefaultEngine.ini')
-            
+
             level = levels[0]
-        except:
+        except Exception:
             LOGGER.warning("Map is not set. Please select 'Level' to run dedicated server.")
 
     return str(level)
@@ -91,6 +216,137 @@ def migrate_comma_separated_string_to_list(value) -> list[str]:
     raise NotImplementedError("Migration not handled")
 
 
+def override(method):
+    '''Decorator to indicate that a method is overriding a base class method.'''
+    return method
+
+
+def get_parent_dialog_or_window(widget: QtWidgets.QWidget) -> QtWidgets.QWidget:
+    '''
+    Gets the parent dialog or main window of the given widget.
+
+    Args:
+        widget : The widget for which to find the parent dialog or main window.
+    '''
+    if widget is None:
+        return None
+
+    parent = widget.parentWidget()
+
+    while parent and not isinstance(parent, QtWidgets.QDialog) and not isinstance(parent, QtWidgets.QMainWindow):
+        parent = parent.parentWidget()
+
+    return parent
+
+
+class BatchItemToCreateUI:
+    ''' create_ui batch item with all the Setting to be generated and added to the destination form layout '''
+
+    def __init__(
+            self,
+            setting: 'Setting',
+            layout: QtWidgets.QFormLayout,
+            device_name: Optional[str] = None):  
+
+        self.setting = setting  # the setting we're creating the top widget for
+        self.layout = layout  # the layout where it should be added
+        self.device_name = device_name  # The device override name this setting applies to
+
+
+class SettingsBatchManagerToCreateUI(QtCore.QObject):
+    '''
+    Manages the batch processing of settings dialog widgets, adding them to the UI in manageable
+    chunks to improve responsiveness.
+    '''
+
+    # Our singleton instance
+    _instance = None
+
+    @classmethod
+    def get_instance(cls):
+        if cls._instance is None:
+            cls._instance = cls()
+        return cls._instance
+
+    '''
+    Signal emitted when a batch of settings is completed.
+
+    Args:
+        int: Number of settings added during the batch. Receiver can use this to react to progress.
+        bool: True if there is more pending work, False otherwise.
+    '''
+    signal_batch_completed = QtCore.Signal(int, bool)
+
+    def __init__(self, max_milliseconds_per_batch=1000//60):
+
+        # Singleton pattern.
+
+        if self.__class__._instance is not None:
+            raise Exception("This class is a singleton!")
+
+        self.__class__._instance = self
+
+        super().__init__()
+
+        self.pending_settings: List[BatchItemToCreateUI] = []
+        self.max_milliseconds_per_batch = max_milliseconds_per_batch
+        self.batch_timer = QtCore.QTimer()
+        self.batch_timer.timeout.connect(self.process_next_batch)
+
+    def add_setting(
+            self,
+            setting: 'Setting',
+            form_layout: QtWidgets.QFormLayout,
+            override_device_name: Optional[str] = None):
+        '''
+        Adds a setting to the batch manager, to be processed later in a batch.
+
+        Args:
+            setting : The setting instance to add.
+            form_layout : The layout to add the setting widget to.
+            override_device_name : The device name to override. Can be None.
+        '''
+
+        self.pending_settings.append(BatchItemToCreateUI(setting, form_layout, override_device_name))
+
+        # Start processing batches if the timer is not already active
+        if not self.batch_timer.isActive():
+            self.batch_timer.start(0)  # Start the timer to process on next event loop
+
+    def process_next_batch(self):
+        '''
+        Processes the next batch of settings, replacing placeholders with the actual widgets.
+        '''
+        start_time = QtCore.QElapsedTimer()
+        start_time.start()
+
+        settings_done_count = 0
+
+        while self.pending_settings:
+            batchitem = self.pending_settings.pop(0)
+            settings_done_count += 1
+
+            # Skip the work if the parent dialog or window has been destroyed or is no longer visible
+            owner = get_parent_dialog_or_window(batchitem.layout)
+            if not owner or not owner.isVisible():
+                continue
+
+            batchitem.setting.add_setting_to_layout(batchitem)
+
+            # Check if the maximum allowed time per batch has been exceeded
+            if start_time.elapsed() > self.max_milliseconds_per_batch:
+                break
+
+        if not self.pending_settings:
+            self.batch_timer.stop()  # Stop the timer when there are no more pending settings
+
+        # Notify our observers of the progress
+        self.signal_batch_completed.emit(settings_done_count, self.has_pending_work())
+
+    def has_pending_work(self):
+        return len(self.pending_settings) > 0
+
+
 class Setting(QtCore.QObject):
     '''
     A type-agnostic value container for a configuration setting.
@@ -100,7 +356,24 @@ class Setting(QtCore.QObject):
     in the UI must be represented by a derived class that creates
     the appropriate widget(s) for modifying the Setting's value.
     '''
+
+    '''
+    signal_setting_changed is emitted when the base value changes
+
+    Args:
+        old_value : old value
+        value : new value
+    '''
     signal_setting_changed = QtCore.Signal(object, object)
+
+    '''
+    signal_setting_overridden is emitted when the base value is overridden
+
+    Args:
+        device_name : Name of the device
+        value : Base value
+        override : Override value
+    '''
     signal_setting_overridden = QtCore.Signal(str, object, object)
 
     def _filter_value(self, value):
@@ -121,7 +394,8 @@ class Setting(QtCore.QObject):
         show_ui: bool = True,
         allow_reset: bool = True,
         migrate_data: Optional[Callable[[Any], None]] = None,
-        category: str = 'Misc'
+        category: str = 'Misc',
+        allow_override_style: bool = True,
     ):
         '''
         Create a new Setting object.
@@ -141,6 +415,13 @@ class Setting(QtCore.QObject):
         self.attr_name = attr_name
         self.nice_name = nice_name
         self.category = category
+        self.allow_override_style = allow_override_style
+
+        ''' updating_widgets is a flag to avoid update recursion. 
+        The Setting value or override cannot be set when True, except the first
+        time in the recursion.
+        '''
+        self.updating_widgets = False
 
         value = self._filter_value(value)
         self._original_value = self._value = value
@@ -184,40 +465,74 @@ class Setting(QtCore.QObject):
         return self
 
     def is_overridden(self, device_name: str) -> bool:
-        try:
-            return self._overrides[device_name] != self._value
-        except KeyError:
-            return False
+        return device_name in self._overrides
 
     def remove_override(self, device_name: str):
         self._overrides.pop(device_name, None)
-        self._override_widgets.pop(device_name, None)
 
     def update_value(self, new_value):
-        new_value = self._filter_value(new_value)
+        ''' Sets the base value of this setting.
+        Use override_value to override the value for a given device_name.
+        '''
 
-        if self._value == new_value:
+        # When updating widgets, we're inside a recursion, so we stop it here.
+        if self.updating_widgets:
             return
 
-        old_value = self._value
-        self._value = new_value
+        # prevent future recursion
+        self.updating_widgets = True
 
-        self.signal_setting_changed.emit(old_value, self._value)
-        self._refresh_reset_base_widget()
+        try:
+            new_value = self._filter_value(new_value)
+
+            if self._value == new_value:
+                return
+
+            old_value = self._value
+            self._value = new_value
+
+            self.signal_setting_changed.emit(old_value, self._value)
+            self._refresh_reset_base_widget()
+        finally:
+            # Re-allow value updates
+            self.updating_widgets = False
 
     def override_value(self, device_name: str, override):
-        override = self._filter_value(override)
+        ''' Overrides the base value of this setting for the given device_name
 
-        if (device_name in self._overrides and
-                self._overrides[device_name] == override):
+        Args:
+            device_name : The device name associated with the new override value.
+            override    : The value associated with the device_name.
+        '''
+        # When updating widgets, we're inside a recursion, so we stop it here.
+        if self.updating_widgets:
             return
 
-        self._overrides[device_name] = override
-        self.signal_setting_overridden.emit(device_name, self._value, override)
+        # prevent future recursion
+        self.updating_widgets = True
 
-        self._refresh_reset_override_widget(device_name)
+        try:
+            override = self._filter_value(override)
+
+            # Don't do anything if the override has the same value
+            if (device_name in self._overrides and
+                    self._overrides[device_name] == override):
+                return
+
+            self._overrides[device_name] = override
+            self.signal_setting_overridden.emit(device_name, self._value, override)
+
+            self._refresh_reset_override_widget(device_name)
+        finally:
+            # Re-allow value updates
+            self.updating_widgets = False
 
     def get_value(self, device_name: Optional[str] = None):
+        ''' Reads the value of this setting.
+
+        Args:
+            device_name : Use to read the value overridden for the given device_name
+        '''
         def get_value(self, device_name: Optional[str] = None):
             try:
                 return self._overrides[device_name]
@@ -304,13 +619,9 @@ class Setting(QtCore.QObject):
         if new_value != old_value:
             self.override_value(override_device_name, new_value)
 
-        widget = self.get_widget(override_device_name=override_device_name)
-        if self.is_overridden(override_device_name):
-            if widget:
-                sb_widgets.set_qt_property(widget, "override", True)
-        else:
-            if widget:
-                sb_widgets.set_qt_property(widget, "override", False)
+        if self.allow_override_style:
+            if (widget := self.get_widget(override_device_name)):
+                sb_widgets.set_qt_property(widget, "override", self.is_overridden(override_device_name))
 
     def _on_setting_changed(
             self, new_value,
@@ -326,71 +637,118 @@ class Setting(QtCore.QObject):
         '''
         pass
 
+    def _on_setting_overridden(
+            self,
+            new_value,
+            override_device_name: str):
+        '''
+        Callback invoked when the override value of this Setting changes.
+
+        This can be implemented in derived classes to update the appropriate
+        UI elements.
+
+        The default implementation does nothing.
+        '''
+        pass
+
     def create_ui(
-            self, override_device_name: Optional[str] = None,
+            self,
+            override_device_name: Optional[str] = None,
             form_layout: Optional[QtWidgets.QFormLayout] = None) \
-            -> Union[QtWidgets.QWidget, QtWidgets.QLayout, None]:
+            -> None:
         '''
-        Create the UI for this Setting.
-
-        A label will be created for the Setting and a row for it will be
-        added to the provided form layout along with the widget/layout
-        returned by _create_widgets().
-
-        Ideally, derived classes will not need to override this function
-        and can instead just implement _create_widgets().
+        Create the UI for this Setting. The widget will be added incrementally by the batch manager.
         '''
+
+        # Honor request to not be shown in the UI
         if not self.show_ui:
-            # It's ok to use the Setting base class directly for
-            # settings that do not display in the UI.
             return None
 
-        top_level_widget = self._create_widgets(
-            override_device_name=override_device_name)
+        if form_layout:
+            # Schedule the widget to be added incrementally
+            self.get_create_ui_batch_manager().add_setting(self, form_layout, override_device_name)
 
-        widget = self.get_widget(override_device_name=override_device_name)
-        if widget and self.is_overridden(override_device_name):
+        return None
+
+    def add_setting_to_layout(self, item: BatchItemToCreateUI):
+        '''
+        Adds a setting to the provided layout.
+
+        Args:
+            item (BatchItemToCreateUI):
+                The batch item containing the setting information, layout, and an optional 
+                device name.
+        '''
+
+        # Create the widget for this setting.
+        top_level_widget = self._create_widgets(item.device_name)
+
+        widget = self.get_widget(item.device_name)
+        if widget and self.is_overridden(item.device_name):
             sb_widgets.set_qt_property(widget, "override", True)
 
-        # Give the Setting's UI an opportunity to update itself when the
-        # underlying value changes.
-        self._register_on_setting_changed(top_level_widget, override_device_name)
+        # Register the Setting's change listeners
+        self._register_on_setting_changed(top_level_widget, item.device_name)
 
-        if top_level_widget and form_layout:
+        if top_level_widget and item.layout:
+
+            # Create the row label.
             setting_label = QtWidgets.QLabel()
             setting_label.setText(self.nice_name)
             if self.tool_tip:
                 setting_label.setToolTip(self.tool_tip)
 
-            form_layout.addRow(
-                setting_label,
-                self._decorate_with_reset_widget(override_device_name, top_level_widget)
-            )
+            # Create the field widget
+            field_widget = self._decorate_with_reset_widget(item.device_name, top_level_widget)
 
-        return top_level_widget
+            # Add the row with the label and widget to the layout.
+            item.layout.addRow(setting_label, field_widget)
 
-    def _register_on_setting_changed(self, top_level_widget: QtWidgets.QWidget, override_device_name: str):
+    @staticmethod
+    def get_create_ui_batch_manager():
+        return SettingsBatchManagerToCreateUI.get_instance()
 
-        def on_setting_changed(old_value, new_value, override_device_name=override_device_name):
+    def _pre_on_setting_changed(self, old_value, new_value, override_device_name):
+        ''' Called when the base value of the setting changes. '''
+
+        # Since this is a notification of base value changed, don't call _on_setting_changed if the value is being
+        # overridden for the given device name. Otherwise _on_setting_changed may incorrectly update the override
+        # widget with the base value.
+        if not self.is_overridden(override_device_name):
             self._on_setting_changed(new_value, override_device_name=override_device_name)
 
-        self.signal_setting_changed.connect(on_setting_changed)
+    def _register_on_setting_changed(self, top_level_widget: QtWidgets.QWidget, override_device_name: str):
+        ''' Registers the callbacks when the value of the setting changes. '''
 
-        # Clear the widget when it is destroyed to avoid dangling references
+        # Register the "pre" change which will filter the call to _on_setting_changed
 
-        def handle_widget_destroyed(destroyed_object=None):
-            self._on_widget_destroyed(on_setting_changed, override_device_name)
+        self_weak_ref = weakref.ref(self)  # Use weak to avoid holding a strong reference to the object
 
-        top_level_widget.destroyed.connect(handle_widget_destroyed)
+        def pre_on_setting_changed_weak(old_value, new_value):
+            ''' Captures override_device_name but not self to avoid memory leaks due to strong reference '''
+            self_instance = self_weak_ref()
+            if self_instance is not None:
+                self_instance._pre_on_setting_changed(old_value, new_value, override_device_name)
 
-    def _on_widget_destroyed(self, on_setting_changed_lambda, override_device_name: str):
-        try:
-            self.signal_setting_changed.disconnect(on_setting_changed_lambda)
-        except Exception as exc:
-            LOGGER.warning('Failed to disconnect on_setting_changed_lambda',
-                           exc_info=exc)
+        self.signal_setting_changed.connect(pre_on_setting_changed_weak)
 
+        # Clear the widget when it is destroyed
+
+        def on_widget_destroyed_weak(destroyed_object=None):
+            ''' Captures override_device_name but not self to avoid memory leaks due to strong reference '''
+            self_instance = self_weak_ref()
+            if self_instance is not None:
+                self_instance._on_widget_destroyed(override_device_name=override_device_name)
+
+        top_level_widget.destroyed.connect(on_widget_destroyed_weak)
+
+    def _on_widget_destroyed(self, destroyed_object=None, override_device_name: str | None = None):
+        ''' Called when the widget associated with the given override_device_name is destroyed. '''
         self.set_widget(widget=None, override_device_name=override_device_name)
+        if override_device_name is None:
+            self._base_reset_widget = None
+        else:
+            self._reset_override_widgets.pop(override_device_name, None)
 
     def _decorate_with_reset_widget(self, override_device_name: str, setting_editor_widget: QtWidgets.QWidget):
         # Reset will still be shown on overrides
@@ -433,13 +791,14 @@ class Setting(QtCore.QObject):
 
     def _on_press_reset_override(self, override_device_name: str):
         if override_device_name is None:
+            self.remove_override(override_device_name)
             self.update_value(self._original_value)
             self._base_reset_widget.setVisible(False)
             self._refresh_reset_override_widgets()
             return
 
         if self.is_overridden(override_device_name):
-            self.override_value(override_device_name, self._value)
+            self.remove_override(override_device_name)
 
             # Update UI
             self._on_widget_value_changed(self._value, override_device_name)
@@ -519,17 +878,10 @@ class BoolSetting(Setting):
     def _on_setting_changed(
             self, new_value: bool,
             override_device_name: Optional[str] = None):
+
         widget = self.get_widget(override_device_name=override_device_name)
         if widget:
             widget.setChecked(new_value)
-
-        if override_device_name is not None:
-            # Reset the checkbox override state. As the checkbox has only
-            # two states there is no override anymore when the base value
-            # changes.
-            if widget:
-                sb_widgets.set_qt_property(widget, "override", False)
-            self.remove_override(override_device_name)
 
 
 class IntSetting(Setting):
@@ -581,6 +933,7 @@ class IntSetting(Setting):
     def _on_setting_changed(
             self, new_value: int,
             override_device_name: Optional[str] = None):
+
         widget = self.get_widget(override_device_name=override_device_name)
         if not widget:
             return
@@ -647,6 +1000,7 @@ class StringSetting(Setting):
     def _on_setting_changed(
             self, new_value: str,
             override_device_name: Optional[str] = None):
+
         widget = self.get_widget(override_device_name=override_device_name)
         if not widget:
             return
@@ -860,6 +1214,7 @@ class OptionSetting(Setting):
     def _on_setting_changed(
             self, new_value,
             override_device_name: Optional[str] = None):
+
         widget = self.get_widget(override_device_name=override_device_name)
         if not widget:
             return
@@ -904,6 +1259,7 @@ class MultiOptionSetting(OptionSetting):
     def _on_setting_changed(
             self, new_value,
             override_device_name: Optional[str] = None):
+
         widget = self.get_widget(override_device_name=override_device_name)
         if not widget:
             return
@@ -990,7 +1346,7 @@ class ListRow(QtWidgets.QWidget):
 class ListSetting(Setting):
     '''
     A setting which has add and clear buttons. Each item will be displayed in a new line.
-    Functions like array properties in Unreal Editor.
+    Operates similarly to array properties in Unreal Editor.
 
     Subclasses are responsible for generating widgets for the array contents, see e.g. ArrayStringSetting.
     '''
@@ -1168,10 +1524,43 @@ class ListSetting(Setting):
         )
         return row, default_value
 
-    def _on_setting_changed(self, new_value: list, override_device_name: Optional[str] = None):
+    @override
+    def _on_setting_changed(
+        self,
+        new_value: list,
+        override_device_name: Optional[str] = None
+    ) -> None:
+
+        self.update_list_ui(new_value=new_value, override_device_name=override_device_name)
+
+    @override
+    def _on_setting_overridden(
+        self,
+        new_value,
+        override_device_name: str
+    ) -> None:
+
+        self.update_list_ui(new_value=new_value, override_device_name=override_device_name)
+
+    def update_list_ui(
+        self,
+        new_value,
+        override_device_name: str
+    ) -> None:
+        '''
+        Update the UI to reflect the given list value.
+
+        Args:
+            new_value (list):
+                The new list of values that should be represented in the UI.
+
+            override_device_name (Optional[str]):
+                The name of the device to which the override applies.
+                If provided, updates the UI for the specific device.
+        '''
+
         container_layout = self.element_layouts[override_device_name]
 
-        container_len = container_layout.count()
         new_len = len(new_value)
         new_list_is_bigger = container_layout.count() < new_len
         new_list_is_smaller = container_layout.count() > new_len
@@ -1196,6 +1585,7 @@ class StringListSetting(ListSetting):
     An array setting where the elements are strings
     '''
 
+    @override
     def create_element(self, override_device_name: str, index: int) -> Tuple[QtWidgets.QWidget, object]:
         line_edit = QtWidgets.QLineEdit()
         line_edit.editingFinished.connect(
@@ -1203,16 +1593,104 @@ class StringListSetting(ListSetting):
                 self._on_editor_widget_changed(line_edit, override_device_name, index)
         )
         return line_edit, ""
-    
-    def _on_editor_widget_changed(self, line_edit, override_device_name, index):
+
+    def _on_editor_widget_changed(self, line_edit: QtWidgets.QLineEdit, override_device_name: str, index: int):
+        '''
+        Updates the value in the list when the editor widget's value changes.
+
+        Args:
+            line_edit (QtWidgets.QLineEdit): The line edit widget containing the new value.
+            override_device_name (str): The device name for which the value is being updated.
+            index (int): The index of the element being updated.
+        '''
         current_list = self.get_value(override_device_name)
+
         # List needs to a different object otherwise _on_widget_value_changed will think the value has not changed
         copied_value = current_list.copy()
         copied_value[index] = line_edit.text()
         self._on_widget_value_changed(copied_value, override_device_name)
 
+    @override
     def update_element_value(self, editor_widget: QtWidgets.QLineEdit, list_value: list, index: int):
+        '''
+        Updates the editor widget with the value from the list.
+
+        Args:
+            editor_widget (QtWidgets.QLineEdit): The widget to be updated.
+            list_value (list): The list of values.
+            index (int): The index of the value to be set in the widget.
+        '''
         editor_widget.setText(list_value[index])
+
+    @override
+    def _create_header(self, override_device_name: str) -> QtWidgets.QWidget:
+        '''
+        Creates the header widget for the list setting, including the bulk edit button.
+
+        Args:
+            override_device_name (str): The device name for which the header is being created.
+
+        Returns:
+            QtWidgets.QWidget: The header widget.
+        '''
+        header = super()._create_header(override_device_name)
+        header_layout = header.layout()
+
+        # Use the edit icon to represent Bulk Edit. Contrast with the plus button to add new elements.
+        pixmap = QtGui.QPixmap(":icons/images/icon_edit.png")
+
+        bulk_edit_button = QtWidgets.QPushButton()
+        bulk_edit_button.setIcon(QtGui.QIcon(pixmap))
+        bulk_edit_button.setToolTip("Bulk Edit")
+        bulk_edit_button.setFlat(True)
+        bulk_edit_button.setSizePolicy(QtWidgets.QSizePolicy.Maximum, QtWidgets.QSizePolicy.Maximum)
+        bulk_edit_button.setMaximumWidth(12)
+        bulk_edit_button.setMaximumHeight(12)
+        bulk_edit_button.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        bulk_edit_button.pressed.connect(
+            lambda override_device_name=override_device_name:
+                self._on_press_bulk_edit(override_device_name)
+        )
+
+        header_layout.insertWidget(2, bulk_edit_button)  # Insert 'E' button after '+' button
+
+        # Add a separator item to avoid pressing the clear button by mistake when wanting to bulk edit.
+        separator = QtWidgets.QSpacerItem(12, 0, QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Minimum)
+        header_layout.insertItem(3, separator)
+
+        return header
+
+    def _on_press_bulk_edit(self, override_device_name: str):
+        '''
+        Opens a dialog to allow bulk editing of the list of strings.
+
+        Args:
+            override_device_name (str): The device name for which the bulk edit is being performed.
+        '''
+
+        current_list = self.get_value(override_device_name)
+
+        # Remove empty elements from the list
+        filtered_list = [item for item in current_list if item.strip()]
+
+        dialog = QtWidgets.QDialog()
+        dialog.setWindowTitle(f"Bulk Edit {self.nice_name}")
+        layout = QtWidgets.QVBoxLayout(dialog)
+
+        text_edit = QtWidgets.QPlainTextEdit()
+        text_edit.setPlainText("\n".join(filtered_list))
+        layout.addWidget(text_edit)
+
+        button_box = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        button_box.accepted.connect(dialog.accept)
+        button_box.rejected.connect(dialog.reject)
+        layout.addWidget(button_box)
+
+        result = dialog.exec()
+        if result == QtWidgets.QDialog.Accepted:
+            new_text = text_edit.toPlainText()
+            new_list = [line for line in new_text.splitlines() if line.strip()]
+            self._on_widget_value_changed(new_list, override_device_name)
 
 
 class LoggingModel(QtGui.QStandardItemModel):
@@ -1365,7 +1843,7 @@ class LoggingModel(QtGui.QStandardItemModel):
 
         self.beginResetModel()
         count_before = self.rowCount()
-        
+
         root_item = self.invisibleRootItem()
         for category, verbosity_level in value.items():
             if (category not in self._categories and
@@ -1375,9 +1853,9 @@ class LoggingModel(QtGui.QStandardItemModel):
             root_item.appendRow(
                 [QtGui.QStandardItem(category),
                     QtGui.QStandardItem(verbosity_level)])
-            
-        # This triggers the rowsRemoved event. 
-        # Remove rows after so external observers get the right result from category_verbosities.  
+
+        # This triggers the rowsRemoved event.
+        # Remove rows after so external observers get the right result from category_verbosities.
         self.removeRows(0, count_before)
         self.endResetModel()
 
@@ -1433,11 +1911,10 @@ class LoggingVerbosityItemDelegate(QtWidgets.QStyledItemDelegate):
         )
         # For multi-selection we want to also be modified even when index has not changed
         editor.activated.connect(
-            lambda combo_index, 
-                editor=editor:
+            lambda combo_index, editor=editor:
                 self.on_current_index_changed(combo_index, editor)
         )
-        
+
         return editor
 
     def setEditorData(
@@ -1485,26 +1962,26 @@ class LoggingSettingVerbosityView(QtWidgets.QTreeView):
         self.setItemDelegateForColumn(
             LoggingModel.VERBOSITY_COLUMN,
             LoggingVerbosityItemDelegate(logging_model.verbosity_levels, self))
-        
+
         self._open_persistent_editors()
         logging_model.modelAboutToBeReset.connect(self._pre_change_model)
         logging_model.modelReset.connect(self._post_change_model)
 
         self.setSelectionBehavior(QtWidgets.QTreeView.SelectRows)
         self.setSelectionMode(QtWidgets.QTreeView.ExtendedSelection)
-        
+
     def _pre_change_model(self):
         self.scroll_height = self.verticalScrollBar().value()
-        
+
     def _post_change_model(self):
         self.verticalScrollBar().setSliderPosition(self.scroll_height)
         self._open_persistent_editors()
-        
+
     def _open_persistent_editors(self):
         for row in range(self.model().rowCount()):
             verbosity_level_index = self.model().index(row, LoggingModel.VERBOSITY_COLUMN)
             self.openPersistentEditor(verbosity_level_index)
-        
+
     def selected_categories(self) -> list[str]:
         model = self.model()
         selected_categories = []
@@ -1514,9 +1991,9 @@ class LoggingSettingVerbosityView(QtWidgets.QTreeView):
                 category_index = model.index(row, 0)
                 category = model.data(category_index, QtCore.Qt.DisplayRole)
                 selected_categories.append(category)
-                
+
         return selected_categories
-        
+
     def update_category_verbosities(self, categories: list[str], new_verbosity: str):
         model = self.model()
         category_verbosities = model.category_verbosities
@@ -1718,7 +2195,7 @@ class LoggingSetting(Setting):
 
         view.selectionModel().selectionChanged.connect(
             on_view_selectionChanged)
-        
+
         def on_logging_model_modified(override_device_name=None):
             category_verbosities = model.category_verbosities
             self._on_widget_value_changed(
@@ -1742,13 +2219,13 @@ class LoggingSetting(Setting):
             override_device_name=override_device_name:
                 on_logging_model_modified(
                     override_device_name=override_device_name))
-        
-        
+
         return edit_layout
 
     def _on_setting_changed(
             self, new_value,
             override_device_name: Optional[str] = None):
+
         widget = self.get_widget(override_device_name=override_device_name)
         if not widget:
             return
@@ -1796,6 +2273,7 @@ class AddressSetting(OptionSetting):
     def generate_possible_addresses(self):
         return set[str]()
 
+
 def is_valid_unicast_address(address):
     # 169.254.x.x addresses can be generated by the OS when a failure to negotiate with DHCP.
     if address.startswith("169.254"):
@@ -1822,23 +2300,29 @@ def is_valid_unicast_address(address):
 
     return True
 
+
 def is_local_classC_ip(address):
     if address.startswith("192."):
         return True
     return False
+
 
 def is_local_classA_ip(address):
     if address.startswith("10."):
         return True
     return False
 
+
 class LocalAddressSetting(AddressSetting):
     def check_and_fix_bad_ip(self):
+
         orig_value = self.get_value()
+
         if is_valid_unicast_address(orig_value):
             return
 
         addresses = self.generate_possible_addresses()
+
         def iterate_over_addresses():
             classC = filter(lambda x: is_local_classC_ip(x), addresses)
             classA = filter(lambda x: is_local_classA_ip(x), addresses)
@@ -1885,70 +2369,12 @@ class ConfigPathEmptyError(ConfigPathError):
     pass
 
 
-class ConfigPathLocationError(ConfigPathError):
-    '''
-    Exception type raised when a config path is located outside of the root
-    configs directory.
-    '''
-    pass
-
-
 class ConfigPathIsUserSettingsError(ConfigPathError):
     '''
     Exception type raised when the user settings file path is used as a config
     path.
     '''
     pass
-
-
-def get_absolute_config_path(
-        config_path: Union[str, pathlib.Path]) -> pathlib.Path:
-    '''
-    Returns the given string or path object as an absolute config path.
-
-    The string/path is validated to ensure that:
-      - It is not empty, or all whitespace
-      - It ends with the config path suffix
-      - It is not the same path as the user settings file path
-    '''
-    if isinstance(config_path, str):
-        config_path = config_path.strip()
-        if not config_path:
-            raise ConfigPathEmptyError('Config path cannot be empty')
-
-        config_path = pathlib.Path(config_path)
-
-    # Manually add the suffix instead of using pathlib.Path.with_suffix().
-    # For strings like "foo.bar", with_suffix() will first remove ".bar"
-    # before adding the suffix, which we don't want it to do.
-    if not config_path.name.endswith(CONFIG_SUFFIX):
-        config_path = config_path.with_name(
-            f'{config_path.name}{CONFIG_SUFFIX}')
-
-    if not config_path.is_absolute():
-        # Relative paths can simply be made absolute.
-        config_path = ROOT_CONFIGS_PATH.joinpath(config_path)
-
-    if config_path.resolve() == USER_SETTINGS_FILE_PATH:
-        raise ConfigPathIsUserSettingsError(
-            'Config path cannot be the same as the user settings file '
-            f'path "{USER_SETTINGS_FILE_PATH}"')
-
-    return config_path
-
-
-def get_relative_config_path(
-        config_path: Union[str, pathlib.Path]) -> pathlib.Path:
-    '''
-    Returns the given string or path object as a config path relative to the
-    root configs path.
-
-    An absolute path is generated first to perform all of the same validation
-    as get_absolute_config_path() before the relative path is computed and
-    returned.
-    '''
-    config_path = get_absolute_config_path(config_path)
-    return config_path.relative_to(ROOT_CONFIGS_PATH)
 
 
 class ConfigPathValidator(QtGui.QValidator):
@@ -1963,7 +2389,7 @@ class ConfigPathValidator(QtGui.QValidator):
 
     def validate(self, input, pos):
         try:
-            get_absolute_config_path(input)
+            CONFIG_MGR.get_absolute_config_path(input)
         except Exception:
             return QtGui.QValidator.Intermediate
 
@@ -1981,7 +2407,7 @@ class EngineSyncMethod(Enum):
 
 class Config(object):
 
-    DEFAULT_CONFIG_PATH = ROOT_CONFIGS_PATH.joinpath(f'Default{CONFIG_SUFFIX}')
+    DEFAULT_CONFIG_PATH = CONFIG_MGR.get_relative_config_path(f'Default')
 
     saving_allowed = True
     saving_allowed_fifo = []
@@ -2003,10 +2429,10 @@ class Config(object):
     def init_with_file_path(self, file_path: Union[str, pathlib.Path]):
         if file_path:
             try:
-                self.file_path = get_absolute_config_path(file_path)
+                self.file_path = CONFIG_MGR.get_absolute_config_path(file_path)
 
                 # Read the json config file
-                with open(self.file_path, 'r') as f:
+                with open(self.file_path, encoding='utf-8') as f:
                     LOGGER.debug(f'Loading Config {self.file_path}')
                     data = json.load(f)
 
@@ -2016,7 +2442,7 @@ class Config(object):
                 data = {}
             except ValueError:
                 # The original file will be overwritten
-                self._backup_corrupted_config(self.file_path.__str__())
+                self._backup_corrupted_config(str(self.file_path))
                 data = {}
         else:
             self.file_path = None
@@ -2121,7 +2547,7 @@ class Config(object):
         ''' Initialize new configuration '''
 
         # Assign self.file_path before the basic_project_settings line because it requires it to be updated.
-        self.file_path = get_absolute_config_path(file_path)
+        self.file_path = CONFIG_MGR.get_absolute_config_path(file_path)
 
         basic_project_settings = {
                 "project_name": self.file_path.stem,
@@ -2293,9 +2719,15 @@ class Config(object):
                 category="Source Control Settings",
             ),
             "source_control_workspace": StringSetting(
-                "source_control_workspace", "Workspace Name",
-                data.get("source_control_workspace"),
+                "source_control_workspace", "Workspace",
+                data.get("source_control_workspace", ""),
                 tool_tip="SourceControl Workspace/Branch",
+                category="Source Control Settings",
+            ),
+            "project_workspace": StringSetting(
+                "project_workspace", "Project Workspace Override",
+                data.get("project_workspace", ""),
+                tool_tip="Only use if different to the Engine workspace",
                 category="Source Control Settings",
             ),
             "p4_sync_path": PerforcePathSetting(
@@ -2316,6 +2748,7 @@ class Config(object):
 
         self.P4_ENABLED = self.source_control_settings["p4_enabled"]
         self.SOURCE_CONTROL_WORKSPACE = self.source_control_settings["source_control_workspace"]
+        self.PROJECT_WORKSPACE = self.source_control_settings["project_workspace"]
         self.P4_PROJECT_PATH: PerforcePathSetting = self.source_control_settings["p4_sync_path"]
         self.P4_ENGINE_PATH: PerforcePathSetting = self.source_control_settings["p4_engine_path"]
 
@@ -2509,7 +2942,7 @@ class Config(object):
 
         If a file already exists at the new path, it will be overwritten.
         """
-        new_config_path = get_absolute_config_path(new_config_path)
+        new_config_path = CONFIG_MGR.get_absolute_config_path(new_config_path)
 
         if self.file_path:
             new_config_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2524,7 +2957,7 @@ class Config(object):
 
         If a file already exists at the new path, it will be overwritten.
         """
-        new_config_path = get_absolute_config_path(new_config_path)
+        new_config_path = CONFIG_MGR.get_absolute_config_path(new_config_path)
 
         new_project_name = new_config_path.stem
 
@@ -2569,8 +3002,8 @@ class Config(object):
         data["p4_enabled"] = self.P4_ENABLED.get_value()
         data["p4_sync_path"] = self.P4_PROJECT_PATH.get_value()
         data["p4_engine_path"] = self.P4_ENGINE_PATH.get_value()
-        data["source_control_workspace"] = (
-            self.SOURCE_CONTROL_WORKSPACE.get_value())
+        data["source_control_workspace"] = (self.SOURCE_CONTROL_WORKSPACE.get_value())
+        data["project_workspace"] = (self.PROJECT_WORKSPACE.get_value())
 
         self.save_muserver(data)
 
@@ -2625,7 +3058,7 @@ class Config(object):
 
         try:
             self.file_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.file_path, 'w') as f:
+            with open(self.file_path, 'w', encoding='utf-8') as f:
                 temp_buf.seek(0)
                 shutil.copyfileobj(temp_buf, f)
                 LOGGER.debug(f'Config File: {self.file_path} updated')
@@ -2921,41 +3354,45 @@ class Config(object):
 
 class UserSettings(object):
     def init(self):
+        user_settings_path = CONFIG_MGR.user_settings_file_path
+
         try:
-            with open(USER_SETTINGS_FILE_PATH) as f:
-                LOGGER.debug(f'Loading Settings {USER_SETTINGS_FILE_PATH}')
+            with open(user_settings_path, encoding='utf-8') as f:
+                LOGGER.debug(f'Loading Settings {user_settings_path}')
                 data = json.load(f)
         except FileNotFoundError:
             # Create a default user_settings
             LOGGER.debug('Creating default user settings')
             data = {}
         except ValueError:
-            LOGGER.error(f'{USER_SETTINGS_FILE_NAME} has invalid JSON format. ')
-            
+            LOGGER.error(f'{user_settings_path} has invalid JSON format. ')
+
+            backup_path = CONFIG_MGR.user_settings_backup_file_path
+
             answer = QtWidgets.QMessageBox.question(
                 None,
                 'Invalid User Settings',
-                 f'User settings has invalid JSON format and will be replaced with a valid a new default JSON.'
-                 f'\n\nDo you want to save a backup named {USER_SETTINGS_BACKUP_FILE_NAME} (overrides existing)?',
+                'User settings has invalid JSON format and will be replaced with a valid a new default JSON.\n\n'
+                f'Do you want to save a backup named {ConfigManager.USER_SETTINGS_BACKUP_FILE_NAME} (overwrites existing)?',
                  QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No
             )
             if answer == QtWidgets.QMessageBox.Yes:
-                if os.path.exists(USER_SETTINGS_BACKUP_FILE_PATH):
-                    os.remove(USER_SETTINGS_BACKUP_FILE_PATH)
-                shutil.copy(USER_SETTINGS_FILE_PATH, USER_SETTINGS_BACKUP_FILE_PATH)
-                
+                if os.path.exists(backup_path):
+                    os.remove(backup_path)
+                shutil.copy(user_settings_path, backup_path)
+
             data = {}
 
         self.CONFIG = data.get('config')
         if self.CONFIG:
             try:
-                self.CONFIG = get_absolute_config_path(self.CONFIG)
+                self.CONFIG = CONFIG_MGR.get_absolute_config_path(self.CONFIG)
             except ConfigPathError as e:
                 LOGGER.error(e)
                 self.CONFIG = None
 
         if not self.CONFIG:
-            config_paths = list_config_paths()
+            config_paths = CONFIG_MGR.list_config_paths()
             self.CONFIG = config_paths[0] if config_paths else None
 
         # Address of the machine running Switchboard
@@ -2969,7 +3406,6 @@ class UserSettings(object):
                 "Transport path",
                 data.get('transport_path', '')
             )
-        
 
         # UI Settings
         self.MUSERVER_SESSION_NAME = data.get(
@@ -3003,29 +3439,15 @@ class UserSettings(object):
 
         if self.CONFIG:
             try:
-                data['config'] = str(get_relative_config_path(self.CONFIG))
+                data['config'] = str(CONFIG_MGR.get_relative_config_path(self.CONFIG))
             except ConfigPathError as e:
                 LOGGER.error(e)
             except ValueError as e:
                 data['config'] = str(self.CONFIG)
 
-        with open(USER_SETTINGS_FILE_PATH, 'w') as f:
+        CONFIG_MGR.user_settings_file_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(CONFIG_MGR.user_settings_file_path, 'w', encoding='utf-8') as f:
             json.dump(data, f, indent=4)
-
-
-def list_config_paths() -> list[pathlib.Path]:
-    '''
-    Returns a list of absolute paths to all config files in the configs dir.
-    '''
-    ROOT_CONFIGS_PATH.mkdir(parents=True, exist_ok=True)
-
-    # Find all JSON files in the config dir recursively, but exclude the user
-    # settings file.
-    config_paths = [
-        path for path in ROOT_CONFIGS_PATH.rglob(f'*{CONFIG_SUFFIX}')
-        if path != USER_SETTINGS_FILE_PATH and path != USER_SETTINGS_BACKUP_FILE_PATH]
-
-    return config_paths
 
 
 # Get the user settings and load their config

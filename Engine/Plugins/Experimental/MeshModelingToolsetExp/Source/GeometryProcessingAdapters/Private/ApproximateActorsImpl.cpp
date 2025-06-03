@@ -35,6 +35,7 @@
 #include "Scene/SceneCapturePhotoSet.h"
 #include "AssetUtils/Texture2DBuilder.h"
 
+#include "Engine/StaticMesh.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceConstant.h"
@@ -434,7 +435,7 @@ static TSharedPtr<FApproximationMeshData> GenerateApproximationMesh(
 	// avoid insane memory usage
 	if (VoxelDimTarget > Options.ClampVoxelDimension)
 	{
-		UE_LOG(LogApproximateActors, Warning, TEXT("very large voxel size %d clamped to %d"), VoxelDimTarget, Options.ClampVoxelDimension);
+		UE_LOG(LogApproximateActors, Log, TEXT("very large voxel size %d clamped to %d"), VoxelDimTarget, Options.ClampVoxelDimension);
 		VoxelDimTarget = Options.ClampVoxelDimension;
 	}
 
@@ -466,6 +467,14 @@ static TSharedPtr<FApproximationMeshData> GenerateApproximationMesh(
 
 		SolidMesh = FDynamicMesh3(&Solidify.Generate());
 		SolidMesh.DiscardAttributes();
+	}
+
+	// if solid mesh has no triangles, something has gone wrong
+	if (SolidMesh.TriangleCount() == 0)
+	{
+		UE_LOG(LogApproximateActors, Warning, TEXT("Solidify mesh has no triangles - unable to generate mesh"));
+		Result->ResultCode = IGeometryProcessing_ApproximateActors::EResultCode::MeshGenerationFailed;
+		return Result;
 	}
 
 	// CurResultMesh will point to the "current" result and we will update this pointer as we
@@ -1409,9 +1418,22 @@ UStaticMesh* FApproximateActorsImpl::EmitGeneratedMeshAsset(
 	{
 		MeshAssetOptions.AssetMaterials.Add(UMaterial::GetDefaultMaterial(MD_Surface));
 	}
+
+	MeshAssetOptions.bDeferPostEditChange = true; // Defer static mesh build to control options
+
 	FStaticMeshResults MeshAssetOutputs;
 	ECreateStaticMeshResult ResultCode = UE::AssetUtils::CreateStaticMeshAsset(MeshAssetOptions, MeshAssetOutputs);
 	ensure(ResultCode == ECreateStaticMeshResult::Ok);
+
+	
+	UStaticMesh::FBuildParameters BuildParameters;
+
+	// Nanite meshes can sometime contain smaller triangles that could be discarded in the proxy mesh.
+	// If those are found on the outskirt of a merged mesh, the static mesh build will complain about
+	// the bounds delta being too high.
+	BuildParameters.bIgnoreBoundsDiff = Options.bGenerateNaniteEnabledMesh; 
+
+	MeshAssetOutputs.StaticMesh->Build(BuildParameters);
 
 	ResultsOut.NewMeshAssets.Add(MeshAssetOutputs.StaticMesh);
 

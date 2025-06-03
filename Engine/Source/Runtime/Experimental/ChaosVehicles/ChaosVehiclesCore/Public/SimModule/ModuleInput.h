@@ -9,16 +9,19 @@
 
 DECLARE_LOG_CATEGORY_EXTERN(LogModularInput, Log, All);
 
+#define UE_API CHAOSVEHICLESCORE_API
 
 UENUM(BlueprintType)
 enum class EModuleInputValueType : uint8
 {
-	// Value types in increasing size order (used for type promotion)
-
 	MBoolean	UMETA(DisplayName = "Digital (bool)"),
 	MAxis1D		UMETA(DisplayName = "Axis1D (float)"),
 	MAxis2D		UMETA(DisplayName = "Axis2D (Vector2D)"),
 	MAxis3D		UMETA(DisplayName = "Axis3D (Vector)"),
+	MInteger	UMETA(DisplayName = "Digital (int32)"),
+
+	// NOTE, If adding an entry here, add it to the end, otherwise existing assets get deserialized improperly.
+	// ALSO update the number of bits to serialize in FModuleInputValue::Serialize
 };
 
 /** Input Options */
@@ -101,7 +104,7 @@ namespace ModularQuantize
 	}
 
 	template<int32 MaxValue, uint32 NumBits, typename T UE_REQUIRES(std::is_floating_point_v<T>&& NumBits < 32)>
-	bool WriteCompressedFloat(const T Value, FArchive& Ar)
+bool WriteCompressedFloat(const T Value, FArchive& Ar)
 	{
 		using Details = ModularQuantize::TCompressedFloatDetails<MaxValue, NumBits>;
 
@@ -148,11 +151,23 @@ namespace ModularQuantize
 		ModularQuantize::ToCompressedFloat<MaxValue, NumBits>(Value, CompressedValue);
 		ModularQuantize::FromCompressedFloat<MaxValue, NumBits>(CompressedValue, Value);
 	}
+	
+	template<int32 MaxValue, uint32 NumBits, typename T UE_REQUIRES(std::is_floating_point_v<T>&& NumBits < 32)>
+	bool QuantizedIsNearlyEqual(const T& Left,const T& Right)
+	{
+		uint32 CompressedValue = 0;
+		T QuantLeft, QuantRight;
+		ModularQuantize::ToCompressedFloat<MaxValue, NumBits>(Left, CompressedValue);
+		ModularQuantize::FromCompressedFloat<MaxValue, NumBits>(CompressedValue, QuantLeft);
+		ModularQuantize::ToCompressedFloat<MaxValue, NumBits>(Right, CompressedValue);
+		ModularQuantize::FromCompressedFloat<MaxValue, NumBits>(CompressedValue, QuantRight);
+		return FMath::IsNearlyEqual(QuantLeft, QuantRight);
+	}
 
 }
 
 USTRUCT(BlueprintType)
-struct CHAOSVEHICLESCORE_API FModuleInputValue
+struct FModuleInputValue
 {
 	GENERATED_BODY()
 
@@ -160,6 +175,7 @@ public:
 	using MAxis1D = double; // #TODO: Axis1D (float) double or float? FVector2D and FVector are double
 	using MAxis2D = FVector2D;
 	using MAxis3D = FVector;
+	using MInteger = int32;
 
 	// Support all relevant default constructors (FModuleInputValue isn't movable)
 	FModuleInputValue() = default;
@@ -168,18 +184,23 @@ public:
 
 	// Specialized constructors for supported types
 	// Converting a value to a different type (e.g. Val = FVector(1, 1, 1); Val = true;) zeroes out any unused components to ensure getters continue to function correctly.
-	explicit FModuleInputValue(bool bInValue) : Value(bInValue ? 1.f : 0.f, 0.f, 0.f), ValueType(EModuleInputValueType::MBoolean) {}
-	FModuleInputValue(MAxis1D InValue) : Value(InValue, 0.f, 0.f), ValueType(EModuleInputValueType::MAxis1D) {}
-	FModuleInputValue(MAxis2D InValue) : Value(InValue.X, InValue.Y, 0.f), ValueType(EModuleInputValueType::MAxis2D) {}
-	FModuleInputValue(MAxis3D InValue) : Value(InValue), ValueType(EModuleInputValueType::MAxis3D) {}
+	FModuleInputValue(bool bInValue) : Value(FVector::ZeroVector), ValueInt(bInValue), ValueType(EModuleInputValueType::MBoolean) {}
+	FModuleInputValue(MInteger InValue) : Value(FVector::ZeroVector), ValueInt(InValue), ValueType(EModuleInputValueType::MInteger) {}
+	FModuleInputValue(MAxis1D InValue) : Value(InValue, 0.f, 0.f), ValueInt(0), ValueType(EModuleInputValueType::MAxis1D) {}
+	FModuleInputValue(MAxis2D InValue) : Value(InValue.X, InValue.Y, 0.f), ValueInt(0), ValueType(EModuleInputValueType::MAxis2D) {}
+	FModuleInputValue(MAxis3D InValue) : Value(InValue), ValueInt(0), ValueType(EModuleInputValueType::MAxis3D) {}
 
 	FModuleInputValue ReturnQuantized() const
 	{
-		FModuleInputValue OutValue = Value;
+		FModuleInputValue OutValue = FModuleInputValue(ValueType, Value);
 
 		switch (ValueType)
 		{
 			case EModuleInputValueType::MBoolean:
+			case EModuleInputValueType::MInteger:
+				OutValue = FModuleInputValue(ValueType, ValueInt);
+			break;
+
 			case EModuleInputValueType::MAxis1D:
 				ModularQuantize::QuantizeValue<1, 16>(OutValue.Value.X);
 			break;
@@ -209,6 +230,8 @@ public:
 	// Build a specific type with an arbitrary Axis3D value
 	FModuleInputValue(EModuleInputValueType InValueType, MAxis3D InValue) : Value(InValue), ValueType(InValueType)
 	{
+		ValueInt = 0.0f; // not used in this case
+
 		// Clear out value components to match type
 		switch (ValueType)
 		{
@@ -225,14 +248,26 @@ public:
 		}
 	}
 
+	// Build a specific type with an Integer value
+	FModuleInputValue(EModuleInputValueType InValueType, MInteger InValue) : ValueInt(InValue), ValueType(InValueType)
+	{
+		// not used in thos case clear for good measure
+		Value.X = 0.f;
+		Value.Y = 0.f;
+		Value.Z = 0.f;
+	}
+
 	// Resets Value without affecting ValueType
 	void Reset()
 	{
 		Value = FVector::ZeroVector;
+		ValueInt = 0;
 	}
 
 	FModuleInputValue& operator+=(const FModuleInputValue& Rhs)
 	{
+		ensure(ValueType == Rhs.ValueType);
+
 		Value += Rhs.Value;
 		// Promote value type to largest number of bits.
 		ValueType = FMath::Max(ValueType, Rhs.ValueType);
@@ -241,6 +276,8 @@ public:
 
 	friend FModuleInputValue operator+(const FModuleInputValue& Lhs, const FModuleInputValue& Rhs)
 	{
+		ensure(Lhs.ValueType == Rhs.ValueType);
+
 		FModuleInputValue Result(Lhs);
 		Result += Rhs;
 		return Result;
@@ -248,6 +285,8 @@ public:
 
 	FModuleInputValue& operator-=(const FModuleInputValue& Rhs)
 	{
+		ensure(ValueType == Rhs.ValueType);
+
 		Value -= Rhs.Value;
 		// Promote value type to largest number of bits.
 		ValueType = FMath::Max(ValueType, Rhs.ValueType);
@@ -256,6 +295,8 @@ public:
 
 	friend FModuleInputValue operator-(const FModuleInputValue& Lhs, const FModuleInputValue& Rhs)
 	{
+		ensure(Lhs.ValueType == Rhs.ValueType);
+
 		FModuleInputValue Result(Lhs);
 		Result -= Rhs;
 		return Result;
@@ -264,12 +305,18 @@ public:
 	// Scalar operators
 	FModuleInputValue& operator*=(float Scalar)
 	{
+		ensure(ValueType != EModuleInputValueType::MBoolean);
+		ensure(ValueType != EModuleInputValueType::MInteger);
+
 		Value *= Scalar;
 		return *this;
 	}
 
 	friend FModuleInputValue operator*(const FModuleInputValue& Lhs, const float Rhs)
 	{
+		ensure(Lhs.GetValueType() != EModuleInputValueType::MBoolean);
+		ensure(Lhs.GetValueType() != EModuleInputValueType::MInteger);
+
 		FModuleInputValue Result(Lhs);
 		Result *= Rhs;
 		return Result;
@@ -293,14 +340,14 @@ public:
 	}
 
 
-
 	template<typename T>
 	inline T Get() const { static_assert(sizeof(T) == 0, "Unsupported conversion for type"); }
 
 	// Read only index based value accessor, doesn't care about type. Expect 0 when accessing unused components.
 	float operator[](int32 Index) const { return Value[Index]; }
 
-	bool IsNonZero(float Tolerance = KINDA_SMALL_NUMBER) const { return Value.SizeSquared() >= Tolerance * Tolerance; }
+	bool IsQuantizedNonZero(float Tolerance = KINDA_SMALL_NUMBER) const { return ReturnQuantized().IsNonZero(Tolerance); }
+	UE_API bool IsNonZero(float Tolerance = KINDA_SMALL_NUMBER) const;
 
 	// In-place type conversion
 	FModuleInputValue& ConvertToType(EModuleInputValueType Type)
@@ -315,21 +362,27 @@ public:
 
 	EModuleInputValueType GetValueType() const { return ValueType; }
 
-	float GetMagnitudeSq() const;
-	float GetMagnitude() const;
+	UE_API float GetMagnitudeSq() const;
+	UE_API float GetMagnitude() const;
+	UE_API int32 GetMagnitudeInt() const;
 
 	// Serialize values
-	void Serialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess);
+	UE_API void Serialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess);
+	UE_API void NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess);
+	UE_API void DeltaNetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess,const FModuleInputValue& PreviousInputValue);
 
-	void Lerp(const FModuleInputValue& Min, const FModuleInputValue& Max, float Alpha)
-	{
-		Value = FMath::Lerp(Min.Value, Max.Value, Alpha);
-	}
+	UE_API void Lerp(const FModuleInputValue& Min, const FModuleInputValue& Max, float Alpha);
 
-	void Merge(const FModuleInputValue& From);
+	UE_API void Merge(const FModuleInputValue& From);
+
+	UE_API void Decay(const float DecayAmount);
 
 	// Type sensitive debug stringify
-	FString ToString() const;
+	UE_API FString ToString() const;
+
+	/** During physics resimulation, apply decay for this input while it's being extrapolated */
+	void SetApplyInputDecay(const bool bInApplyInputDecay) { bApplyInputDecay = bInApplyInputDecay; }
+	bool ShouldApplyInputDecay() const { return  bApplyInputDecay; }
 
 protected:
 	void SetMagnitude(float NewSize);
@@ -338,7 +391,13 @@ protected:
 	FVector Value = FVector::ZeroVector;
 
 	UPROPERTY()
+	int32 ValueInt = 0;
+
+	UPROPERTY()
 	EModuleInputValueType ValueType = EModuleInputValueType::MBoolean;
+
+	UPROPERTY()
+	bool bApplyInputDecay = false;
 };
 
 // Supported getter specializations
@@ -367,29 +426,45 @@ inline FModuleInputValue::MAxis3D FModuleInputValue::Get() const
 	return Value;
 }
 
+template<>
+inline FModuleInputValue::MInteger FModuleInputValue::Get() const
+{
+	return ValueInt;
+}
 
-class CHAOSVEHICLESCORE_API FModuleInputConversion
+
+class FModuleInputConversion
 {
 public:
 
 	static bool ToBool(FModuleInputValue& InValue)
 	{
+		ensure(InValue.GetValueType() == EModuleInputValueType::MBoolean);
 		return InValue.Get<bool>();
 	}
 
 	static float ToAxis1D(FModuleInputValue& InValue)
 	{
+		ensure(InValue.GetValueType() == EModuleInputValueType::MAxis1D);
 		return static_cast<float>(InValue.Get<FModuleInputValue::MAxis1D>());
 	}
 
 	static FVector2D ToAxis2D(FModuleInputValue& InValue)
 	{
+		ensure(InValue.GetValueType() == EModuleInputValueType::MAxis2D);
 		return InValue.Get<FModuleInputValue::MAxis2D>();
 	}
 
 	static FVector ToAxis3D(FModuleInputValue& InValue)
 	{
+		ensure(InValue.GetValueType() == EModuleInputValueType::MAxis3D);
 		return InValue.Get<FModuleInputValue::MAxis3D>();
+	}
+
+	static int32 ToInteger(FModuleInputValue& InValue)
+	{
+		ensure(InValue.GetValueType() == EModuleInputValueType::MInteger);
+		return InValue.Get<FModuleInputValue::MInteger>();
 	}
 
 	static FString ToString(FModuleInputValue& ActionValue)
@@ -399,8 +474,8 @@ public:
 };
 
 
-UCLASS(BlueprintType, Blueprintable)
-class CHAOSVEHICLESCORE_API UDefaultModularVehicleInputModifier : public UObject
+UCLASS(BlueprintType, Blueprintable, MinimalAPI)
+class UDefaultModularVehicleInputModifier : public UObject
 {
 	GENERATED_BODY()
 
@@ -439,24 +514,26 @@ public:
 	//FRuntimeFloatCurve UserCurve;
 
 	/** Change an output value using max rise and fall rates */
-	virtual FModuleInputValue InterpInputValue(float DeltaTime, const FModuleInputValue& CurrentValue, const FModuleInputValue& NewValue) const;
-	virtual float CalcControlFunction(float InputValue);
+	UE_API virtual FModuleInputValue InterpInputValue(float DeltaTime, const FModuleInputValue& CurrentValue, const FModuleInputValue& NewValue) const;
+	UE_API virtual float CalcControlFunction(float InputValue);
 };
 
 
 USTRUCT(BlueprintType)
-struct CHAOSVEHICLESCORE_API FModuleInputSetup
+struct FModuleInputSetup
 {
 	GENERATED_BODY()
 
 	FModuleInputSetup()
 	{
 		Type = EModuleInputValueType::MBoolean;
+		bApplyInputDecay = false;
 	}
 
 	FModuleInputSetup(const FName& InName, const EModuleInputValueType& InType)
 		: Name(InName)
 		, Type(InType)
+		, bApplyInputDecay(false)
 	{
 	}
 
@@ -473,9 +550,13 @@ struct CHAOSVEHICLESCORE_API FModuleInputSetup
 
 	UPROPERTY(EditAnywhere, Category = VehicleInput)
 	TSubclassOf<UDefaultModularVehicleInputModifier> InputModifierClass;
+
+	/** During physics resimulation, apply decay for this input while it's being extrapolated */
+	UPROPERTY(EditAnywhere, Category = VehicleInput)
+	bool bApplyInputDecay;
 };
 
-class CHAOSVEHICLESCORE_API FScopedModuleInputInitializer
+class FScopedModuleInputInitializer
 {
 public:
 	FScopedModuleInputInitializer(TArray<struct FModuleInputSetup>& InSetupData)
@@ -493,12 +574,12 @@ public:
 	
 private:
 
-	static TArray<struct FModuleInputSetup>* InitSetupData;
+	static UE_API TArray<struct FModuleInputSetup>* InitSetupData;
 };
 
 
 USTRUCT()
-struct CHAOSVEHICLESCORE_API FModuleInputContainer
+struct FModuleInputContainer
 {
 	GENERATED_BODY()
 
@@ -517,7 +598,17 @@ public:
 
 	int GetNumInputs() const { return InputValues.Num(); }
 	FModuleInputValue GetValueAtIndex(int Index) const { return InputValues[Index]; }
-	void SetValueAtIndex(int Index, const FModuleInputValue& InValue) { InputValues[Index] = InValue.ReturnQuantized(); }
+	void SetValueAtIndex(int Index, const FModuleInputValue& InValue, bool Quantize = true)
+	{
+		if (Quantize)
+		{
+			InputValues[Index] = InValue.ReturnQuantized();
+		}
+		else
+		{
+			InputValues[Index] = InValue;
+		}
+	}
 	void MergeValueAtIndex(int Index, const FModuleInputValue& InValue) { InputValues[Index].Merge(InValue.ReturnQuantized()); }
 
 	FModuleInputContainer& operator=(const FModuleInputContainer& Other)
@@ -534,19 +625,24 @@ public:
 		return *this;
 	}
 
-	void Initialize(TArray<FModuleInputSetup>& SetupData, FInputNameMap& NameMapOut);
+	UE_API void Initialize(TArray<FModuleInputSetup>& SetupData, FInputNameMap& NameMapOut);
 
-	void ZeroValues();
+	UE_API void ZeroValues();
 
-	void Serialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess);
+	UE_API void Serialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess);
 
-	int AddInput(EModuleInputValueType Type, TSubclassOf<UDefaultModularVehicleInputModifier>& InputModifierClass);
+	UE_API int AddInput(EModuleInputValueType Type, TSubclassOf<UDefaultModularVehicleInputModifier>& InputModifierClass);
 
-	void RemoveAllInputs();
+	UE_API void RemoveAllInputs();
 
-	void Lerp(const FModuleInputContainer& Min, const FModuleInputContainer& Max, float Alpha);
+	UE_API void Lerp(const FModuleInputContainer& Min, const FModuleInputContainer& Max, float Alpha);
 
-	void Merge(const FModuleInputContainer& From);
+	UE_API void Merge(const FModuleInputContainer& From);
+
+	/**  Decay input during resimulation by DecayAmount which increases over resimulation frames from 0.0 -> 1.0 when the input is being reused */
+	UE_API void Decay(const float DecayAmount);
+
+	TArray<FModuleInputValue>& AccessInputValues() { return InputValues; }
 
 private:
 	UPROPERTY()
@@ -555,7 +651,7 @@ private:
 };
 
 
-class CHAOSVEHICLESCORE_API FInputInterface
+class FInputInterface
 {
 public:
 
@@ -567,18 +663,77 @@ public:
 	{
 	}
 
-	void SetValue(const FName& InName, const FModuleInputValue& InValue);
-	void MergeValue(const FName& InName, const FModuleInputValue& InValue);
-	FModuleInputValue GetValue(const FName& InName) const;
-	float GetMagnitude(const FName& InName) const;
-	bool InputsNonZero() const;
+	UE_API void SetValue(const FName& InName, const FModuleInputValue& InValue, bool Quantize = true);
+	UE_API void MergeValue(const FName& InName, const FModuleInputValue& InValue);
+	UE_API FModuleInputValue GetValue(const FName& InName) const;
+	UE_API EModuleInputValueType GetValueType(const FName& InName) const;
+	UE_API float GetMagnitude(const FName& InName) const;
+	UE_API int32 GetMagnitudeInt(const FName& InName) const;
+	UE_API bool InputsNonZero() const;
+
+	// Quick Access to data type
+	bool GetBool(const FName& InName) const
+	{
+		FModuleInputValue Value = GetValue(InName);
+		return FModuleInputConversion::ToBool(Value);
+	}
+	int32 GetInteger(const FName& InName) const
+	{
+		FModuleInputValue Value = GetValue(InName);
+		return FModuleInputConversion::ToInteger(Value);
+	}
+	double GetFloat(const FName& InName) const
+	{
+		FModuleInputValue Value = GetValue(InName);
+		return FModuleInputConversion::ToAxis1D(Value);
+	}
+	FVector2D GetVector2D(const FName& InName) const
+	{
+		FModuleInputValue Value = GetValue(InName);
+		return FModuleInputConversion::ToAxis2D(Value);
+	}
+	FVector GetVector(const FName& InName) const
+	{
+		FModuleInputValue Value = GetValue(InName);
+		return FModuleInputConversion::ToAxis3D(Value);
+	}
+
+	void SetBool(const FName& InName, bool InBool)
+	{
+		ensure(GetValueType(InName) == EModuleInputValueType::MBoolean);
+		FModuleInputValue Value(EModuleInputValueType::MBoolean, InBool);
+		SetValue(InName, Value);
+	}
+	void SetInteger(const FName& InName, int32 InInteger)
+	{
+		ensure(GetValueType(InName) == EModuleInputValueType::MInteger);
+		FModuleInputValue Value(InInteger);
+		SetValue(InName, Value);
+	}
+	void SetFloat(const FName& InName, double InFloat, bool Quantize = false)
+	{
+		ensure(GetValueType(InName) == EModuleInputValueType::MAxis1D);
+		FModuleInputValue Value(InFloat);
+		SetValue(InName, Value, Quantize);
+	}
+	void SetVector2D(const FName& InName, const FVector2D& InVector2D, bool Quantize = false)
+	{
+		ensure(GetValueType(InName) == EModuleInputValueType::MAxis2D);
+		SetValue(InName, FModuleInputValue(InVector2D), Quantize);
+	}
+	void SetVector(const FName& InName, const FVector& InVector, bool Quantize = false)
+	{
+		ensure(GetValueType(InName) == EModuleInputValueType::MAxis3D);
+		SetValue(InName, FModuleInputValue(InVector), Quantize);
+	}
+
 
 	const FInputNameMap& NameMap;			// per vehicle
 	FModuleInputContainer& ValueContainer;	// per vehicle instance
 };
 
-UCLASS(Abstract, BlueprintType, Blueprintable, EditInlineNew)
-class CHAOSVEHICLESCORE_API UVehicleInputProducerBase : public UObject
+UCLASS(Abstract, BlueprintType, Blueprintable, EditInlineNew, MinimalAPI)
+class UVehicleInputProducerBase : public UObject
 {
 	GENERATED_BODY()
 	
@@ -593,5 +748,13 @@ public:
 
 	/** produce input for PT simulation at PT frequency */
 	virtual void ProduceInput(int32 PhysicsStep, int32 NumSteps, const FInputNameMap& InNameMap, FModuleInputContainer& InOutContainer) {}
+
+	/** Special case override for providing test input straight onto the physics thread */
+	virtual TArray<FModuleInputContainer>* GetTestInputBuffer() { return nullptr; }
+
+	/** Special case override for providing test input straight onto the physics thread */
+	virtual bool IsLoopingTestInputBuffer() { return false; }
+
 };
 
+#undef UE_API 

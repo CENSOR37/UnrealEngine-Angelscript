@@ -24,6 +24,9 @@
 #include "Misc/DataValidation.h"
 #endif // WITH_EDITOR
 
+#include "Components/SkeletalMeshComponent.h"
+#include "GameFramework/Character.h"
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PhysicsDrivenWalkingMode)
 
 extern FPhysicsDrivenMotionDebugParams GPhysicsDrivenMotionDebugParams;
@@ -43,6 +46,8 @@ void UPhysicsDrivenWalkingMode::UpdateConstraintSettings(Chaos::FCharacterGround
 	Constraint.SetSwingTorqueLimit(FUnitConversion::Convert(SwingTorqueLimit, EUnit::NewtonMeters, EUnit::KilogramCentimetersSquaredPerSecondSquared));
 	Constraint.SetTargetHeight(TargetHeight);
 	Constraint.SetDampingFactor(GroundDamping);
+	Constraint.SetMotionTargetMassBias(FractionalGroundReaction);
+	Constraint.SetRadialForceMotionTargetScaling(FractionalRadialForceLimitScaling);
 }
 
 void UPhysicsDrivenWalkingMode::OnContactModification_Internal(const FPhysicsMoverSimulationContactModifierParams& Params, Chaos::FCollisionContactModifier& Modifier) const
@@ -137,8 +142,7 @@ void UPhysicsDrivenWalkingMode::FloorCheck(const FMoverDefaultSyncState& SyncSta
 	UpdatedPrimitive->CalcBoundingCylinder(PawnRadius, PawnHalfHeight);
 
 	const float FloorSweepDistance = TargetHeight + CommonLegacySettings->MaxStepHeight;
-	const float ShrinkRadius = 1.0f;
-	const float QueryRadius = FMath::Max(PawnRadius - ShrinkRadius, 0.0f);
+
 	UPhysicsMovementUtils::FloorSweep_Internal(SyncState.GetLocation_WorldSpace(), DeltaPos, UpdatedPrimitive, UpDir,
 		QueryRadius, FloorSweepDistance, CommonLegacySettings->MaxWalkSlopeCosine, TargetHeight, OutFloorResult, OutWaterResult);
 
@@ -152,7 +156,6 @@ void UPhysicsDrivenWalkingMode::FloorCheck(const FMoverDefaultSyncState& SyncSta
 	if (bWalkableFloor)
 	{
 		// Walkable floor found
-		OutFloorResult.bWalkableFloor = true;
 		return;
 	}
 
@@ -249,18 +252,46 @@ void UPhysicsDrivenWalkingMode::FloorCheck(const FMoverDefaultSyncState& SyncSta
 EDataValidationResult UPhysicsDrivenWalkingMode::IsDataValid(FDataValidationContext& Context) const
 {
 	EDataValidationResult Result = Super::IsDataValid(Context);
-	const UClass* BackendClass = GetMoverComponent()->BackendClass;
-	if (BackendClass && !BackendClass->IsChildOf<UMoverNetworkPhysicsLiaisonComponent>())
-	{
-		Context.AddError(LOCTEXT("PhysicsMovementModeHasValidPhysicsLiaison", "Physics movement modes need to have a backend class that supports physics (UMoverNetworkPhysicsLiaisonComponent)."));
-		Result = EDataValidationResult::Invalid;
-	}
-		
+	PhysicsMovementModeUtils::ValidateBackendClass(GetMoverComponent(), Context, Result);
 	return Result;
 }
 #endif // WITH_EDITOR
 
-void UPhysicsDrivenWalkingMode::OnSimulationTick(const FSimulationTickParams& Params, FMoverTickEndData& OutputState)
+void UPhysicsDrivenWalkingMode::SetTargetHeightOverride(float InTargetHeight)
+{
+	TargetHeightOverride = InTargetHeight;
+	TargetHeight = InTargetHeight;
+}
+
+void UPhysicsDrivenWalkingMode::ClearTargetHeightOverride()
+{
+	TargetHeightOverride.Reset();
+	
+	if (const ACharacter* CharacterOwner = GetTypedOuter<ACharacter>())
+	{
+		TargetHeight = -CharacterOwner->GetMesh()->GetRelativeLocation().Z;
+	}
+	else
+	{
+		TargetHeight = GetDefault<UPhysicsDrivenWalkingMode>(GetClass())->TargetHeight;
+	}
+}
+
+void UPhysicsDrivenWalkingMode::OnRegistered(const FName ModeName)
+{
+	Super::OnRegistered(ModeName);
+
+	if (TargetHeightOverride.IsSet())
+	{
+		TargetHeight = TargetHeightOverride.GetValue();
+	}
+	else if (const ACharacter* CharacterOwner = GetTypedOuter<ACharacter>())
+	{
+		TargetHeight = -CharacterOwner->GetMesh()->GetRelativeLocation().Z;
+	}
+}
+
+void UPhysicsDrivenWalkingMode::SimulationTick_Implementation(const FSimulationTickParams& Params, FMoverTickEndData& OutputState)
 {
 	const UMoverComponent* MoverComp = GetMoverComponent();
 	const FMoverTickStartData& StartState = Params.StartState;
@@ -301,11 +332,21 @@ void UPhysicsDrivenWalkingMode::OnSimulationTick(const FSimulationTickParams& Pa
 
 	ProposedMove.LinearVelocity = OutDeltaPos / DeltaSeconds;
 
+	// The base movement mode does not apply gravity in walking mode so apply here
+	// This is so that the gravity in this mode will be consistent with the gravity
+	// set on the mover, not the default physics gravity
+	FVector TargetVelocity = StartingSyncState->GetVelocity_WorldSpace() + UMovementUtils::ComputeVelocityFromGravity(MoverComp->GetGravityAcceleration(), DeltaSeconds);
+	if (const APhysicsVolume* CurPhysVolume = UpdatedComponent->GetPhysicsVolume())
+	{
+		// The physics simulation applies Z-only gravity acceleration via physics volumes, so we need to account for it here 
+		TargetVelocity -= (CurPhysVolume->GetGravityZ() * FVector::UpVector * DeltaSeconds);
+	}
+
 	SimBlackboard->Set(CommonBlackboard::LastFloorResult, FloorResult);
 	SimBlackboard->Set(CommonBlackboard::LastWaterResult, WaterResult);
 
 	const bool bStartSwimming = WaterResult.WaterSplineData.ImmersionDepth > CommonLegacySettings->SwimmingStartImmersionDepth;
-	
+
 	if (WaterResult.IsSwimmableVolume() && bStartSwimming)
 	{
 		SwitchToState(CommonLegacySettings->SwimmingMovementModeName, Params, OutputState);
@@ -313,28 +354,32 @@ void UPhysicsDrivenWalkingMode::OnSimulationTick(const FSimulationTickParams& Pa
 	else if (FloorResult.IsWalkableFloor())
 	{
 		const FVector StartGroundVelocity = UPhysicsMovementUtils::ComputeGroundVelocityFromHitResult(StartingSyncState->GetLocation_WorldSpace(), FloorResult.HitResult, DeltaSeconds);
-		
-		FVector TargetVelocity = StartingSyncState->GetVelocity_WorldSpace();
+		const FVector ProjectedGroundVelocity = UPhysicsMovementUtils::ComputeIntegratedGroundVelocityFromHitResult(StartingSyncState->GetLocation_WorldSpace(), FloorResult.HitResult, DeltaSeconds);
+		const bool bIsGroundMoving = ProjectedGroundVelocity.SizeSquared() > UE_KINDA_SMALL_NUMBER;
+
+		TargetVelocity = StartingSyncState->GetVelocity_WorldSpace();
 		FVector TargetPosition = StartingSyncState->GetLocation_WorldSpace();
-		if (bHandleVerticalLandingSeparately && FVector::Parallel(StartingSyncState->GetVelocity_WorldSpace().GetSafeNormal(), UpDir))
+		if (FloorResult.FloorDist > TargetHeight + UE_KINDA_SMALL_NUMBER)
 		{
-			TargetVelocity = FMath::Lerp(StartingSyncState->GetVelocity_WorldSpace(), ProposedMove.LinearVelocity.ProjectOnToNormal(UpDir), FractionalVelocityToTarget);
-			TargetPosition = StartingSyncState->GetLocation_WorldSpace() - UpDir * (FloorResult.FloorDist - TargetHeight);
+			TargetPosition += UpDir * (TargetHeight - FloorResult.FloorDist);
 		}
-		else
+
+		constexpr float ParallelCosThreshold = 0.999f;
+		const bool bVerticalVelocity = FVector::Parallel(TargetVelocity.GetSafeNormal(), UpDir, ParallelCosThreshold);
+		const bool bUseProposedMove = !(bHandleVerticalLandingSeparately && bVerticalVelocity) || ProposedMove.bHasDirIntent;
+
+		if (bUseProposedMove)
 		{
 			const FVector ProposedMovePlaneVelocity = ProposedMove.LinearVelocity - ProposedMove.LinearVelocity.ProjectOnToNormal(PrevGroundNormal);
-			const FVector StartingMovePlaneVelocity = StartingSyncState->GetVelocity_WorldSpace() - StartingSyncState->GetVelocity_WorldSpace().ProjectOnToNormal(PrevGroundNormal);
 
 			// If there is velocity intent in the normal direction then use the velocity from the proposed move. Otherwise
 			// retain the previous vertical velocity
 			FVector ProposedNormalVelocity = ProposedMove.LinearVelocity - ProposedMovePlaneVelocity;
-			if (ProposedNormalVelocity.SizeSquared() <= UE_SMALL_NUMBER)
+			if (ProposedNormalVelocity.SizeSquared() > UE_KINDA_SMALL_NUMBER)
 			{
-				ProposedNormalVelocity = StartingSyncState->GetVelocity_WorldSpace() - StartingMovePlaneVelocity;
+				TargetVelocity += ProposedNormalVelocity - TargetVelocity.ProjectOnToNormal(PrevGroundNormal);
 			}
 
-			TargetVelocity = FMath::Lerp(StartingMovePlaneVelocity, ProposedMovePlaneVelocity, FractionalVelocityToTarget) + ProposedNormalVelocity;
 			TargetPosition += ProposedMovePlaneVelocity * DeltaSeconds;
 		}
 
@@ -346,12 +391,13 @@ void UPhysicsDrivenWalkingMode::OnSimulationTick(const FSimulationTickParams& Pa
 		{
 			CharacterGravity = PhysVolume->GetGravityZ();
 		}
-		const FVector ProjectedVelocity = TargetVelocity + CharacterGravity * FVector::UpVector * DeltaSeconds;
-		const FVector ProjectedGroundVelocity = UPhysicsMovementUtils::ComputeIntegratedGroundVelocityFromHitResult(StartingSyncState->GetLocation_WorldSpace(), FloorResult.HitResult, DeltaSeconds);
+
+		FVector ProjectedVelocity = TargetVelocity + CharacterGravity * FVector::UpVector * DeltaSeconds;
 
 		const float ProjectedRelativeVerticalVelocity = FloorResult.HitResult.ImpactNormal.Dot(ProjectedVelocity - ProjectedGroundVelocity);
 		const float VerticalVelocityLimit = 2.0f / DeltaSeconds;
-		if ((ProjectedRelativeVerticalVelocity > VerticalVelocityLimit) && (ProjectedVelocity.Z > VerticalVelocityLimit))
+
+		if ((ProjectedRelativeVerticalVelocity > VerticalVelocityLimit) && bIsGroundMoving && (ProjectedVelocity.Dot(UpDir) > VerticalVelocityLimit))
 		{
 			bIsLiftingOffSurface = true;
 		}
@@ -373,11 +419,17 @@ void UPhysicsDrivenWalkingMode::OnSimulationTick(const FSimulationTickParams& Pa
 		{
 			SimBlackboard->Set(CommonBlackboard::TimeSinceSupported, 0.0f);
 		}
-		else
+		else if (!bIsLiftingOffSurface)
 		{
+			// Falling
 			TimeSinceSupported += DeltaSeconds;
 			SimBlackboard->Set(CommonBlackboard::TimeSinceSupported, TimeSinceSupported);
 			bIsSupported = TimeSinceSupported < MaxUnsupportedTimeBeforeFalling;
+		}
+		else
+		{
+			// Moving up relative to ground
+			SimBlackboard->Set(CommonBlackboard::TimeSinceSupported, MaxUnsupportedTimeBeforeFalling);
 		}
 
 		// Apply vertical velocity to target if stepping down
@@ -414,7 +466,14 @@ void UPhysicsDrivenWalkingMode::OnSimulationTick(const FSimulationTickParams& Pa
 	else
 	{
 		// No water or floor not found
-		SwitchToState(CommonLegacySettings->AirMovementModeName, Params, OutputState);
+		float TimeSinceSupported = MaxUnsupportedTimeBeforeFalling;
+		SimBlackboard->TryGet(CommonBlackboard::TimeSinceSupported, TimeSinceSupported);
+		TimeSinceSupported += DeltaSeconds;
+		SimBlackboard->Set(CommonBlackboard::TimeSinceSupported, TimeSinceSupported);
+		if (TimeSinceSupported >= MaxUnsupportedTimeBeforeFalling)
+		{
+			SwitchToState(CommonLegacySettings->AirMovementModeName, Params, OutputState);
+		}
 	}
 }
 

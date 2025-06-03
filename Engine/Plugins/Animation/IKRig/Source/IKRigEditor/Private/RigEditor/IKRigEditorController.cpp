@@ -10,7 +10,7 @@
 #include "RigEditor/IKRigToolkit.h"
 #include "RigEditor/SIKRigAssetBrowser.h"
 #include "RigEditor/SIKRigOutputLog.h"
-#include "Rig/Solvers/IKRig_FBIKSolver.h"
+#include "Rig/Solvers/IKRigFullBodyIK.h"
 #include "Widgets/Input/SComboBox.h"
 #include "ContentBrowserModule.h"
 #include "IContentBrowserSingleton.h"
@@ -21,6 +21,8 @@
 #include "ScopedTransaction.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "RigEditor/IKRigAutoFBIK.h"
+#include "RigEditor/IKRigDetailCustomizations.h"
+#include "RigEditor/IKRigStructViewer.h"
 #include "Widgets/Notifications/SNotificationList.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(IKRigEditorController)
@@ -297,7 +299,7 @@ EChainSide FRetargetChainAnalyzer::GetSideOfChain(
 			}
 		}
 		
-		return Score > BoneIndices.Num() * 0.5f;
+		return Score > (BoneIndices.Num() / 2);
 	};
 	
 	if (DoMajorityBonesContainText("Right"))
@@ -314,14 +316,14 @@ EChainSide FRetargetChainAnalyzer::GetSideOfChain(
 	//
 	
 	// determine "sidedness" of the chain based on the location of the bones (left, right or center of YZ plane)
-	float AverageXPositionOfChain = 0.f;
+	double AverageXPositionOfChain = 0.f;
 	for (const int32 BoneIndex : BoneIndices)
 	{
 		AverageXPositionOfChain += IKRigSkeleton.RefPoseGlobal[BoneIndex].GetLocation().X;
 	}
-	AverageXPositionOfChain /= static_cast<float>(BoneIndices.Num());
+	AverageXPositionOfChain /= static_cast<double>(BoneIndices.Num());
 
-	constexpr float CenterThresholdDistance = 1.0f;
+	constexpr double CenterThresholdDistance = 1.0f;
 	if (FMath::Abs(AverageXPositionOfChain) < CenterThresholdDistance)
 	{
 		return EChainSide::Center;
@@ -348,7 +350,7 @@ void FIKRigEditorController::Close() const
 	AssetController->OnIKRigNeedsInitialized().Remove(ReinitializeDelegateHandle);
 }
 
-UIKRigProcessor* FIKRigEditorController::GetIKRigProcessor() const
+FIKRigProcessor* FIKRigEditorController::GetIKRigProcessor() const
 {
 	if (AnimInstance)
 	{
@@ -360,7 +362,7 @@ UIKRigProcessor* FIKRigEditorController::GetIKRigProcessor() const
 
 const FIKRigSkeleton* FIKRigEditorController::GetCurrentIKRigSkeleton() const
 {
-	if (const UIKRigProcessor* Processor = GetIKRigProcessor())
+	if (const FIKRigProcessor* Processor = GetIKRigProcessor())
 	{
 		if (Processor->IsInitialized())
 		{
@@ -493,7 +495,7 @@ void FIKRigEditorController::ClearOutputLog() const
 	if (OutputLogView.IsValid())
 	{
 		OutputLogView.Get()->ClearLog();
-		if (const UIKRigProcessor* Processor = GetIKRigProcessor())
+		if (const FIKRigProcessor* Processor = GetIKRigProcessor())
 		{
 			Processor->Log.Clear();
 		}
@@ -533,7 +535,7 @@ void FIKRigEditorController::AutoGenerateRetargetChains() const
 		FSlateNotificationManager::Get().AddNotification(Info);
 
 		// log all the differences between the template the skeleton
-		if (UIKRigProcessor* Processor = GetIKRigProcessor())
+		if (FIKRigProcessor* Processor = GetIKRigProcessor())
 		{
 			FIKRigLogger& Log = Processor->Log;
 
@@ -849,28 +851,33 @@ bool FIKRigEditorController::PromptToAddDefaultSolver() const
 	}
 
 	TArray<TSharedPtr<FIKRigSolverTypeAndName>> SolverTypes;
-	for (TObjectIterator<UClass> ClassIt; ClassIt; ++ClassIt)
+	for (TObjectIterator<UStruct> StructIt; StructIt; ++StructIt)
 	{
-		UClass* Class = *ClassIt;
-		if (!Class->IsNative())
+		UScriptStruct* Struct = Cast<UScriptStruct>(*StructIt);
+		if (!Struct)
+		{
+			continue;
+		}
+		
+		if (!Struct->IsNative())
 		{
 			continue;
 		}
 
-		if (!ClassIt->IsChildOf(UIKRigSolver::StaticClass()))
+		if (!Struct->IsChildOf(FIKRigSolverBase::StaticStruct()))
 		{
 			continue;
 		}
 
-		if (Class == UIKRigSolver::StaticClass())
+		if (Struct == FIKRigSolverBase::StaticStruct())
 		{
 			continue; // skip base class
 		}
 
-		const UIKRigSolver* SolverCDO = CastChecked<UIKRigSolver>(Class->ClassDefaultObject);
+		//const UIKRigSolver* SolverCDO = CastChecked<UIKRigSolver>(Class->GetDefaultObject(false));
 		TSharedPtr<FIKRigSolverTypeAndName> SolverType = MakeShared<FIKRigSolverTypeAndName>();
-		SolverType->NiceName = SolverCDO->GetNiceName();
-		SolverType->SolverType = TSubclassOf<UIKRigSolver>(Class);
+		SolverType->NiceName = FText::FromString(Struct->GetName());
+		SolverType->SolverType = Struct;
 		SolverTypes.Add(SolverType);
 	}
 
@@ -878,7 +885,7 @@ bool FIKRigEditorController::PromptToAddDefaultSolver() const
 	TSharedPtr<FIKRigSolverTypeAndName> SelectedSolver = SolverTypes[0];
 	for (TSharedPtr<FIKRigSolverTypeAndName>& SolverType :SolverTypes)
 	{
-		if (SolverType->SolverType == UIKRigFBIKSolver::StaticClass())
+		if (SolverType->SolverType == FIKRigFullBodyIKSolver::StaticStruct())
 		{
 			SelectedSolver = SolverType;
 			break;
@@ -951,10 +958,32 @@ void FIKRigEditorController::ShowDetailsForBone(const FName BoneName) const
 
 void FIKRigEditorController::ShowDetailsForBoneSettings(const FName& BoneName, int32 SolverIndex) const
 {
-	if (UObject* BoneSettings = AssetController->GetBoneSettings(BoneName, SolverIndex))
+	const UIKRigDefinition* Asset = AssetController->GetAsset();
+	
+	auto MemoryProvider = [Asset, SolverIndex, BoneName]() -> uint8*
 	{
-		DetailsView->SetObject(BoneSettings);
-	}
+		const UIKRigController* Controller = UIKRigController::GetController(Asset);
+		if (FIKRigSolverBase* Solver = Controller->GetSolverAtIndex(SolverIndex))
+		{
+			return reinterpret_cast<uint8*>(Solver->GetBoneSettings(BoneName));
+		}
+		
+		return nullptr;
+	};
+
+	FInstancedStruct* InstancedStruct = AssetController->GetSolverStructAtIndex(SolverIndex);
+	const FIKRigSolverBase* Solver = InstancedStruct->GetPtr<FIKRigSolverBase>();
+
+	FIKRigStructToView StructToView;
+	StructToView.Type = Solver->GetBoneSettingsType();
+	StructToView.MemoryProvider = MemoryProvider;
+	StructToView.Owner = AssetController->GetAsset();
+	StructToView.UniqueName = BoneName;
+	
+	UIKRigStructViewer* StructViewer = AssetController->GetStructViewer();
+	StructViewer->SetStructToView(StructToView);
+	
+	ShowStructViewerInDetailsView(StructViewer);
 }
 
 void FIKRigEditorController::ShowDetailsForGoal(const FName& GoalName) const
@@ -964,19 +993,61 @@ void FIKRigEditorController::ShowDetailsForGoal(const FName& GoalName) const
 
 void FIKRigEditorController::ShowDetailsForGoalSettings(const FName GoalName, const int32 SolverIndex) const
 {
-	// get solver that owns this effector
-	if (const UIKRigSolver* SolverWithEffector = AssetController->GetSolverAtIndex(SolverIndex))
+	const UIKRigDefinition* Asset = AssetController->GetAsset();
+	
+	auto MemoryProvider = [Asset, SolverIndex, GoalName]() -> uint8*
 	{
-		if (UObject* EffectorSettings = SolverWithEffector->GetGoalSettings(GoalName))
+		const UIKRigController* Controller = UIKRigController::GetController(Asset);
+		if (FIKRigSolverBase* Solver = Controller->GetSolverAtIndex(SolverIndex))
 		{
-			DetailsView->SetObject(EffectorSettings);
+			return reinterpret_cast<uint8*>(Solver->GetGoalSettings(GoalName));
 		}
-	}
+		
+		return nullptr;
+	};
+	
+	FInstancedStruct* InstancedStruct = AssetController->GetSolverStructAtIndex(SolverIndex);
+
+	FIKRigStructToView StructToView;
+	StructToView.Type = InstancedStruct->GetPtr<FIKRigSolverBase>()->GetGoalSettingsType();
+	StructToView.MemoryProvider = MemoryProvider;
+	StructToView.Owner = AssetController->GetAsset();
+	StructToView.UniqueName = GoalName;
+	
+	UIKRigStructViewer* StructViewer = AssetController->GetStructViewer();
+	StructViewer->SetStructToView(StructToView);
+	
+	ShowStructViewerInDetailsView(StructViewer);
 }
 
 void FIKRigEditorController::ShowDetailsForSolver(const int32 SolverIndex) const
 {
-	DetailsView->SetObject(AssetController->GetSolverAtIndex(SolverIndex));
+	const UIKRigDefinition* Asset = AssetController->GetAsset();
+	
+	auto MemoryProvider = [Asset, SolverIndex]() -> uint8*
+	{
+		const UIKRigController* Controller = UIKRigController::GetController(Asset);
+		if (FIKRigSolverBase* Solver = Controller->GetSolverAtIndex(SolverIndex))
+		{
+			return reinterpret_cast<uint8*>(Solver->GetSolverSettings());
+		}
+		
+		return nullptr;
+	};
+	
+	FInstancedStruct* InstancedStruct = AssetController->GetSolverStructAtIndex(SolverIndex);
+	const FIKRigSolverBase* Solver = InstancedStruct->GetPtr<FIKRigSolverBase>();
+	
+	FIKRigStructToView StructToView;
+	StructToView.Type = Solver->GetSolverSettingsType();
+	StructToView.MemoryProvider = MemoryProvider;
+	StructToView.Owner = AssetController->GetAsset();
+	StructToView.UniqueName = FName(Solver->GetNiceName().ToString());
+	
+	UIKRigStructViewer* StructViewer = AssetController->GetStructViewer();
+	StructViewer->SetStructToView(StructToView);
+	
+	ShowStructViewerInDetailsView(StructViewer);
 }
 
 void FIKRigEditorController::ShowAssetDetails() const
@@ -992,31 +1063,8 @@ void FIKRigEditorController::ShowDetailsForElements(const TArray<TSharedPtr<FIKR
 		return;
 	}
 
+	// edit the last selected element
 	const TSharedPtr<FIKRigTreeElement>& LastItem = InItems.Last();
-
-	// check is the items are all of the same type
-	const bool bContainsSeveralTypes = InItems.ContainsByPredicate( [LastItem](const TSharedPtr<FIKRigTreeElement>& Item)
-	{
-		return Item->ElementType != LastItem->ElementType;
-	});
-
-	// if all elements are similar then treat them once
-	if (!bContainsSeveralTypes)
-	{
-		TArray<TWeakObjectPtr<>> Objects;
-		for (const TSharedPtr<FIKRigTreeElement>& Item: InItems)
-		{
-			TWeakObjectPtr<> Object = Item->GetObject();
-			if (Object.IsValid())
-			{
-				Objects.Add(Object);
-			}
-		}
-		DetailsView->SetObjects(Objects);
-		return;
-	}
-
-	// fallback to the last selected element
 	switch (LastItem->ElementType)
 	{
 	case IKRigTreeElementType::BONE:
@@ -1039,6 +1087,12 @@ void FIKRigEditorController::ShowDetailsForElements(const TArray<TSharedPtr<FIKR
 		ensure(false);
 		break;
 	}
+}
+
+void FIKRigEditorController::ShowStructViewerInDetailsView(UIKRigStructViewer* StructViewer) const
+{
+	constexpr bool bForceRefresh = true; // must forcibly refresh because struct viewer is a recycled UObject
+	DetailsView->SetObject(StructViewer, bForceRefresh);
 }
 
 void FIKRigEditorController::OnFinishedChangingDetails(const FPropertyChangedEvent& PropertyChangedEvent) const

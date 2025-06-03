@@ -4,6 +4,7 @@
 #include "ContentBrowserDataSource.h"
 #include "IContentBrowserDataModule.h"
 #include "ContentBrowserDataSubsystem.h"
+#include "ContentBrowserItemPath.h"
 
 #define LOCTEXT_NAMESPACE "ContentBrowserData"
 
@@ -524,7 +525,20 @@ bool FContentBrowserItem::Delete() const
 
 bool FContentBrowserItem::CanRename(const FString* InNewName, FText* OutErrorMsg) const
 {
-	return FContentBrowserItemHelper::CallDataSourceImpl<UContentBrowserDataSource>(*this, UE_PROJECTION_MEMBER(UContentBrowserDataSource, CanRenameItem), InNewName, OutErrorMsg);
+	TSharedPtr<IContentBrowserHideFolderIfEmptyFilter> HideFolderIfEmptyFilter;
+	if (InNewName != nullptr)
+	{
+		// Only create the filter if checking against a specific name, otherwise we shouldn't need it.
+		const UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem();
+		HideFolderIfEmptyFilter = ContentBrowserData->CreateHideFolderIfEmptyFilter();
+	}
+
+	return CanRename(InNewName, HideFolderIfEmptyFilter.Get(), OutErrorMsg);
+}
+
+bool FContentBrowserItem::CanRename(const FString* InNewName, const IContentBrowserHideFolderIfEmptyFilter* HideFolderIfEmptyFilter, FText* OutErrorMsg) const
+{
+	return FContentBrowserItemHelper::CallDataSourceImpl<UContentBrowserDataSource>(*this, UE_PROJECTION_MEMBER(UContentBrowserDataSource, CanRenameItem), InNewName, HideFolderIfEmptyFilter, OutErrorMsg);
 }
 
 bool FContentBrowserItem::Rename(const FString& InNewName, FContentBrowserItem* OutNewItem) const
@@ -606,13 +620,6 @@ bool FContentBrowserItem::TryGetCollectionId(FSoftObjectPath& OutCollectionId) c
 	return FContentBrowserItemHelper::CallDataSourceImpl<UContentBrowserDataSource>(*this, UE_PROJECTION_MEMBER(UContentBrowserDataSource, TryGetCollectionId), OutCollectionId);
 }
 
-bool FContentBrowserItem::TryGetCollectionId(FName& OutCollectionId) const
-{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	return FContentBrowserItemHelper::CallDataSourceImpl<UContentBrowserDataSource>(*this, UE_PROJECTION_MEMBER(UContentBrowserDataSource, TryGetCollectionId), OutCollectionId);
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-}
-
 bool FContentBrowserItem::Legacy_TryGetPackagePath(FName& OutPackagePath) const
 {
 	return FContentBrowserItemHelper::CallDataSourceImpl<UContentBrowserDataSource>(*this, UE_PROJECTION_MEMBER(UContentBrowserDataSource, Legacy_TryGetPackagePath), OutPackagePath);
@@ -621,6 +628,29 @@ bool FContentBrowserItem::Legacy_TryGetPackagePath(FName& OutPackagePath) const
 bool FContentBrowserItem::Legacy_TryGetAssetData(FAssetData& OutAssetData) const
 {
 	return FContentBrowserItemHelper::CallDataSourceImpl<UContentBrowserDataSource>(*this, UE_PROJECTION_MEMBER(UContentBrowserDataSource, Legacy_TryGetAssetData), OutAssetData);
+}
+
+FContentBrowserItemPath FContentBrowserItem::GetItemPath() const
+{
+	const FName VirtualPath = GetVirtualPath();
+	const FName InternalPath = GetInternalPath();
+
+	if (VirtualPath.IsNone() && InternalPath.IsNone())
+	{
+		return FContentBrowserItemPath();
+	}
+
+	if (InternalPath.IsNone())
+	{
+		return FContentBrowserItemPath(VirtualPath, EContentBrowserPathType::Virtual);
+	}
+	
+	if (VirtualPath.IsNone())
+	{
+		return FContentBrowserItemPath(InternalPath, EContentBrowserPathType::Internal);
+	}
+	
+	return FContentBrowserItemPath(VirtualPath, InternalPath);
 }
 
 

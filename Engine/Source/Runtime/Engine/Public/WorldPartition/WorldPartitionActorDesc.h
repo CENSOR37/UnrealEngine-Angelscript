@@ -66,6 +66,120 @@ private:
 	TVariant<TArray<uint8>, FActorDescArchive*> DataSource;
 };
 
+struct FWorldPartitionRelativeBounds
+{
+	FWorldPartitionRelativeBounds()
+		: bIsValid(false)
+	{ }
+
+	FWorldPartitionRelativeBounds(EForceInit ForceInit)
+		: Center(ForceInit)
+		, Rotation(ForceInit)
+		, Extents(ForceInit)
+		, bIsValid(false)
+	{ }
+
+	FWorldPartitionRelativeBounds(const FVector& InCenter, const FQuat& InRotation, const FVector& InExtents)
+		: Center(InCenter)
+		, Rotation(InRotation)
+		, Extents(InExtents)
+		, bIsValid(true)
+	{ }
+
+	FWorldPartitionRelativeBounds(const FBox& InBox)
+		: FWorldPartitionRelativeBounds(ForceInit)
+	{
+		if (InBox.IsValid)
+		{
+			InBox.GetCenterAndExtents(Center, Extents);
+			Rotation = FQuat::Identity;
+			bIsValid = true;
+		}
+	}
+
+	bool Equals(const FWorldPartitionRelativeBounds& Other, double Tolerance = UE_KINDA_SMALL_NUMBER) const
+	{
+		return (!bIsValid && !Other.bIsValid) 
+			|| ((bIsValid && Other.bIsValid) && Center.Equals(Other.Center, Tolerance) && Rotation.Equals(Other.Rotation, Tolerance) && Extents.Equals(Other.Extents, Tolerance));
+	}
+
+	bool IsValid() const
+	{
+		return bIsValid;
+	}
+
+	FBox ToAABB() const
+	{
+		FBox Result(ForceInit);
+
+		if (bIsValid)
+		{
+			double X = Extents.X;
+			double Y = Extents.Y;
+			double Z = Extents.Z;
+
+			Result += Rotation * FVector(-X, -Y, -Z) + Center;
+			Result += Rotation * FVector( X, -Y, -Z) + Center;
+			Result += Rotation * FVector(-X,  Y, -Z) + Center;
+			Result += Rotation * FVector( X,  Y, -Z) + Center;
+			Result += Rotation * FVector(-X, -Y,  Z) + Center;
+			Result += Rotation * FVector( X, -Y,  Z) + Center;
+			Result += Rotation * FVector(-X,  Y,  Z) + Center;
+			Result += Rotation * FVector( X,  Y,  Z) + Center;
+		}
+
+		return Result;
+	}
+
+	FString ToString() const
+	{
+		return FString::Printf(TEXT("IsValid=%s, Center=(%s), Rotation=(%s), Extents=(%s)"), bIsValid ? TEXT("true") : TEXT("false"), *Center.ToString(), *Rotation.Euler().ToString(), *Extents.ToString());
+	}
+
+	friend FArchive& operator<<(FArchive& Ar, FWorldPartitionRelativeBounds& Bounds)
+	{
+		return Ar << Bounds.Center << Bounds.Rotation << Bounds.Extents << Bounds.bIsValid;
+	}
+
+	[[nodiscard]] FWorldPartitionRelativeBounds TransformBy(const FTransform& Transform) const
+	{
+		if (!bIsValid)
+		{
+			return FWorldPartitionRelativeBounds(ForceInit);
+		}
+
+		FWorldPartitionRelativeBounds NewBounds;
+		NewBounds.Center = Transform.TransformPosition(Center);
+		NewBounds.Rotation = Transform.GetRotation() * Rotation;
+		NewBounds.Extents = Extents * Transform.GetScale3D();
+		NewBounds.bIsValid = true;
+
+		return NewBounds;
+	}
+
+	[[nodiscard]] FWorldPartitionRelativeBounds InverseTransformBy(const FTransform& Transform) const
+	{
+		if (!bIsValid)
+		{
+			return FWorldPartitionRelativeBounds(ForceInit);
+		}
+
+		FWorldPartitionRelativeBounds NewBounds;
+		NewBounds.Center = Transform.InverseTransformPosition(Center);
+		NewBounds.Rotation = Transform.GetRotation().Inverse() * Rotation;
+		NewBounds.Extents = Extents * FTransform::GetSafeScaleReciprocal(Transform.GetScale3D());
+		NewBounds.bIsValid = true;
+
+		return NewBounds;
+	}
+
+private:
+	FVector Center;
+	FQuat Rotation;
+	FVector Extents;
+	bool bIsValid;
+};
+
 struct FWorldPartitionAssetDataPatcher
 {
 	virtual ~FWorldPartitionAssetDataPatcher() {}
@@ -128,11 +242,10 @@ class FWorldPartitionActorDesc
 	friend struct FWorldPartitionReferenceImpl;
 	friend struct FWorldPartitionActorDescUtils;
 	friend struct FWorldPartitionActorDescUnitTestAcccessor;
-	friend class FAssetRootPackagePatcher;
 	friend class FAssetHeaderPatcherInner;
 	friend class FActorDescArchive;
 	friend class FWorldPartitionActorDescInstance;
-	friend class FStreamingGenerationUnsavedDirtyActorDescInstance;
+	friend class FStreamingGenerationTempActorDescInstance;
 	friend class FPropertyOverrideUtils;
 	template<class U> friend class TActorDescContainerCollection;
 
@@ -166,6 +279,7 @@ public:
 	inline bool GetIsSpatiallyLoaded() const { return RuntimeBounds.IsValid ? bIsSpatiallyLoaded : false; }
 	inline bool GetIsSpatiallyLoadedRaw() const { return bIsSpatiallyLoaded; }
 	inline bool GetActorIsEditorOnly() const { return bActorIsEditorOnly; }
+	ENGINE_API bool GetActorIsEditorOnlyLoadedInPIE() const;
 	inline bool GetActorIsRuntimeOnly() const { return bActorIsRuntimeOnly; }
 
 	inline bool GetActorIsHLODRelevant() const { return bActorIsHLODRelevant; }
@@ -249,19 +363,19 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	inline bool HasResolvedDataLayerInstanceNames() const { return false; }
 
 	UE_DEPRECATED(5.4, "Use FWorldPartitionActorDescInstance::GetDataLayerInstanceNames")
-	ENGINE_API TArray<FName> GetDataLayerInstanceNames() const { return TArray<FName>(); }
+	TArray<FName> GetDataLayerInstanceNames() const { return TArray<FName>(); }
 
 	UE_DEPRECATED(5.4, "Use FWorldPartitionActorDescInstance::SetDataLayerInstanceNames")
 	inline void SetDataLayerInstanceNames(const TArray<FName>& InDataLayerInstanceNames) { }
 
 	UE_DEPRECATED(5.4, "Use FWorldPartitionActorDescInstance::IsRuntimeRelevant instead")
-	ENGINE_API virtual bool IsRuntimeRelevant(const FActorContainerID& InContainerID) const { return false; }
+	virtual bool IsRuntimeRelevant(const FActorContainerID& InContainerID) const { return false; }
 		
 	UE_DEPRECATED(5.4, "Use FWorldPartitionActorDescInstance::IsEditorRelevant instead")
-	ENGINE_API virtual bool IsEditorRelevant() const { return false; }
+	virtual bool IsEditorRelevant() const { return false; }
 		
 	UE_DEPRECATED(5.4, "Please use FWorldPartitionActorDescInstance::GetUnloadedReason")
-	ENGINE_API FText GetUnloadedReason() const { return FText(); }
+	FText GetUnloadedReason() const { return FText(); }
 
 	UE_DEPRECATED(5.4, "Please use FWorldPartitionActorDescInstance::SetUnloadedReason")
 	void SetUnloadedReason(FText* InUnloadedReason) { }
@@ -285,25 +399,26 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	virtual void SetContainer(UActorDescContainer* InContainer, UWorld* InWorldContext)	{ }
 
 	UE_DEPRECATED(5.4, "Please use FWorldPartitionActorDescInstance::IsLoaded")
-	ENGINE_API bool IsLoaded(bool bEvenIfPendingKill=false) const { return false; }
+	bool IsLoaded(bool bEvenIfPendingKill=false) const { return false; }
 	
 	UE_DEPRECATED(5.4, "Please use FWorldPartitionActorDescInstance::GetActor")
-	ENGINE_API AActor* GetActor(bool bEvenIfPendingKill=true, bool bEvenIfUnreachable=false) const { return nullptr; }
+	AActor* GetActor(bool bEvenIfPendingKill=true, bool bEvenIfUnreachable=false) const { return nullptr; }
 
 	UE_DEPRECATED(5.4, "Please use FWorldPartitionActorDescInstance::GetActor")
-	ENGINE_API TWeakObjectPtr<AActor>* GetActorPtr(bool bEvenIfPendingKill = true, bool bEvenIfUnreachable = false) const { return nullptr; }
+	TWeakObjectPtr<AActor>* GetActorPtr(bool bEvenIfPendingKill = true, bool bEvenIfUnreachable = false) const { return nullptr; }
 
 	UE_DEPRECATED(5.4, "Please use FWorldPartitionActorDescInstance::Load")
-	ENGINE_API AActor* Load() const { return nullptr;}
+	AActor* Load() const { return nullptr;}
 
 	UE_DEPRECATED(5.4, "Please use FWorldPartitionActorDescInstance::Unload")
-	ENGINE_API virtual void Unload() {}
+	virtual void Unload() {}
 
 	UE_DEPRECATED(5.4, "Please use FWorldPartitionActorDescInstance")
-	ENGINE_API void TransformInstance(const FString& From, const FString& To) {}
+	void TransformInstance(const FString& From, const FString& To) {}
 
 	UE_DEPRECATED(5.4, "Use FWorldPartitionActorDescInstance version instead")
 	virtual void CheckForErrors(IStreamingGenerationErrorHandler* ErrorHandler) const {}
+
 protected:
 	UE_DEPRECATED(5.4, "Please use FWorldPartitionActorDescInstance::IncSoftRefCount")
 	inline uint32 IncSoftRefCount() const { return 0; }
@@ -351,6 +466,8 @@ public:
 		Container = InContainer;
 	}
 
+	ENGINE_API virtual void UpdateActorToWorld();
+
 	enum class EToStringMode : uint8
 	{
 		Guid,
@@ -368,6 +485,8 @@ public:
 	static ENGINE_API void Patch(const FWorldPartitionActorDescInitData& DescData, TArray<uint8>& OutData, FWorldPartitionAssetDataPatcher* InAssetDataPatcher);
 
 	ENGINE_API virtual bool Equals(const FWorldPartitionActorDesc* Other) const;	
+
+	virtual bool HasStandaloneHLOD() const { return false; }
 
 	/**
 	 * Returns true if resaving this actor will have an impact on streaming generation. Before class descriptors, properties changed on a Blueprint 
@@ -400,11 +519,20 @@ protected:
 		ActorTransform = From->ActorTransform;
 		RuntimeBounds = From->RuntimeBounds;
 		EditorBounds = From->EditorBounds;
+
+
+		ActorTransformRelative = From->ActorTransformRelative;
+		RuntimeBoundsRelative = From->RuntimeBoundsRelative;
+		EditorBoundsRelative = From->EditorBoundsRelative;
+		bHasValidRelativeBounds = From->bHasValidRelativeBounds;
 	}
 
 	virtual uint32 GetSizeOf() const { return sizeof(FWorldPartitionActorDesc); }
 
 	ENGINE_API virtual void Serialize(FArchive& Ar);
+
+	ENGINE_API void SetEditorBounds(const FBox& InEditorBounds);
+	ENGINE_API void SetRuntimeBounds(const FBox& InRuntimeBounds);
 
 	// Persistent
 	FGuid							Guid;
@@ -413,9 +541,9 @@ protected:
 	FName							ActorPackage;	// Not serialized, comes from initialization data
 	FSoftObjectPath					ActorPath;		// Not serialized, comes from initialization data
 	FName							ActorLabel;
-	FTransform						ActorTransform;
-	FBox							RuntimeBounds;
-	FBox							EditorBounds;
+	FTransform						ActorTransformRelative;			// Relative transform for actors with parent actor, actor-to-world transform otherwise
+	FWorldPartitionRelativeBounds	RuntimeBoundsRelative;	// Runtime bounds relative to actor-to-world transform
+	FWorldPartitionRelativeBounds	EditorBoundsRelative;	// Editor bounds relative to actor-to-world transform
 	FName							RuntimeGrid;
 	bool							bIsSpatiallyLoaded;
 	bool							bActorIsEditorOnly;
@@ -443,10 +571,16 @@ protected:
 	FString							ActorLabelString;
 	FString							ActorDisplayClassNameString;
 	UActorDescContainer*			Container;
+	FTransform						ActorTransform;	// Current actor-to-world transform, considering parent transform
+	FBox							RuntimeBounds;	// Current runtime bounds, considering parent transform
+	FBox							EditorBounds;	// Current editor bounds, considering parent transform
 	bool							bIsDefaultActorDesc;
+	bool							bHasValidRelativeBounds;
 
 	static ENGINE_API TMap<TSubclassOf<AActor>, FActorDescDeprecator> Deprecators;
 
+private:
+	void FixupStreamingBounds();
 #endif // WITH_EDITOR
 };
 

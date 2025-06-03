@@ -5,6 +5,7 @@
 #include "RigVMModel/Nodes/RigVMTemplateNode.h"
 #include "RigVMCore/RigVMStruct.h"
 #include "UObject/StructOnScope.h"
+#include "RigVMModel/RigVMModelCachedValue.h"
 #include "RigVMUnitNode.generated.h"
 
 class URigVMHost;
@@ -37,7 +38,7 @@ public:
 	virtual TArray<URigVMPin*> GetAggregateInputs() const override;
 	virtual TArray<URigVMPin*> GetAggregateOutputs() const override;
 	virtual FName GetNextAggregateName(const FName& InLastAggregatePinName) const override;
-	virtual FName GetDisplayNameForPin(const FString& InPinPath) const override;
+	virtual FName GetDisplayNameForPin(const URigVMPin* InPin) const override;
 
 	virtual bool IsOutDated() const override;
 	virtual FString GetDeprecatedMetadata() const override;
@@ -117,6 +118,8 @@ private:
 	UPROPERTY()
 	FName MethodName_DEPRECATED;
 #endif
+
+	mutable TRigVMModelCachedValue<URigVMUnitNode, FName> CachedEventName;
 
 	friend class URigVMController;
 };

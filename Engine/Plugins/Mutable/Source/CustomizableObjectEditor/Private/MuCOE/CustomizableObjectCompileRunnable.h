@@ -6,15 +6,19 @@
 #include "MuCO/CustomizableObjectPrivate.h"
 #include "MuCO/CustomizableObjectCompilerTypes.h"
 #include "MuCO/UnrealToMutableTextureConversionUtils.h"
+#include "MuR/Image.h"
+#include "MuR/Mesh.h"
 #include "MuR/Ptr.h"
 #include "MuT/Node.h"
 #include "MuCOE/CustomizableObjectEditorLogger.h"
+#include "MuCOE/GenerateMutableSource/GenerateMutableSource.h"
 
 #include "DerivedDataCacheKey.h"
 #include "DerivedDataCachePolicy.h"
 
 #include <atomic>
 
+struct FCompilationRequest;
 class ITargetPlatform;
 
 class FCustomizableObjectCompileRunnable : public FRunnable
@@ -46,21 +50,11 @@ private:
 	mu::Ptr<mu::Node> MutableRoot;
 	TArray<FError> ArrayErrors;
 
-	/** */
-	struct FReferenceResourceRequest
-	{
-		int32 ID = -1;
-		TSharedPtr<mu::Ptr<mu::Image>> ResolvedImage;
-		TSharedPtr<UE::Tasks::FTaskEvent> CompletionEvent;
-	};
-	TQueue<FReferenceResourceRequest, EQueueMode::Mpsc> PendingResourceReferenceRequests;
-
-	mu::Ptr<mu::Image> LoadResourceReferenced(int32 ID);
-
+	TSharedPtr<mu::FImage> LoadImageResourceReferenced(int32 ID);
 
 public:
 
-	FCustomizableObjectCompileRunnable(mu::Ptr<mu::Node> Root);
+	FCustomizableObjectCompileRunnable(mu::Ptr<mu::Node> Root, const TSharedRef<FCustomizableObjectCompiler>& InCompiler);
 
 	// FRunnable interface
 	uint32 Run() override;
@@ -73,13 +67,14 @@ public:
 	//
 	const TArray<FError>& GetArrayErrors() const;
 
-	void Tick();
-
-	TSharedPtr<mu::Model, ESPMode::ThreadSafe> Model;
+	TSharedPtr<mu::FModel, ESPMode::ThreadSafe> Model;
 
 	FCompilationOptions Options;
-	
+
+	TWeakPtr<FCustomizableObjectCompiler> WeakCompiler;
+
 	TArray<FMutableSourceTextureData> ReferencedTextures;
+	TArray<FMutableSourceMeshData> ReferencedMeshes;
 
 	FString ErrorMsg;
 
@@ -92,7 +87,7 @@ class FCustomizableObjectSaveDDRunnable : public FRunnable
 {
 public:
 
-	FCustomizableObjectSaveDDRunnable(const TSharedPtr<FCompilationRequest>& InRequest, TSharedPtr<mu::Model> InModel, FModelResources& ModelResources, TSharedPtr<FModelStreamableBulkData> ModelStreamables);
+	FCustomizableObjectSaveDDRunnable(const TSharedPtr<FCompilationRequest>& InRequest, TSharedPtr<MutablePrivate::FMutableCachedPlatformData>& InPlatformData);
 
 	// FRunnable interface
 	uint32 Run() override;
@@ -105,11 +100,11 @@ public:
 
 private:
 
-	void CachePlatfromData();
+	void CachePlatformData();
 
 	void StoreCachedPlatformDataInDDC(bool& bStoredSuccessfully);
 
-	void StoreCachedPlatformDataToDisk(bool& bStoredSuccessfully);
+	void StoreCachedPlatformDataToDisk();
 
 	FCompilationOptions Options;
 
@@ -117,10 +112,8 @@ private:
 
 	FString CustomizableObjectName;
 
-	// Paths used to save files to disk
-	FString FolderPath;
-	FString CompileDataFullFileName;
-	FString StreamableDataFullFileName;
+	// Used to save files to disk
+	FString FullFileName;
 
 	UE::DerivedData::FCacheKey DDCKey;
 	UE::DerivedData::ECachePolicy DefaultDDCPolicy;
@@ -130,11 +123,11 @@ private:
 
 public:
 
-	TSharedPtr<mu::Model, ESPMode::ThreadSafe> Model;
-	TSharedPtr<FModelStreamableBulkData> ModelStreamables;
+	TArray64<uint8> ModelData;
+	TArray64<uint8> ModelResourcesData;
 
 	// Cached platform data
-	MutablePrivate::FMutableCachedPlatformData PlatformData;
+	TSharedPtr<MutablePrivate::FMutableCachedPlatformData> PlatformData;
 
 	// DDC Helpers
 	TArray<MutablePrivate::FFile> BulkDataFilesDDC;

@@ -219,6 +219,7 @@ void FMetalCompileShaderSPIRV::DoCompileMetalShader(
 	FString PreprocessedShader = InPreprocessedShader;
 	bool bUsingInlineRayTracing = Input.Environment.CompilerFlags.Contains(CFLAG_InlineRayTracing);
 	const bool bBindlessEnabled = (Input.Environment.CompilerFlags.Contains(CFLAG_BindlessResources) || Input.Environment.CompilerFlags.Contains(CFLAG_BindlessSamplers));
+	const bool bOutputAnalysisArtifacts = Input.Environment.CompilerFlags.Contains(CFLAG_OutputAnalysisArtifacts);
 
 #if PLATFORM_MAC || PLATFORM_WINDOWS
 	{
@@ -282,13 +283,18 @@ void FMetalCompileShaderSPIRV::DoCompileMetalShader(
 		if (bSourceDataWasModified)
 		{
 			CompilerContext.LoadSource(FAnsiStringView(*SourceData, SourceData.Len()), Input.VirtualSourceFilePath, Input.EntryPointName, Frequency);
+
+			if (bOutputAnalysisArtifacts)
+			{
+				Output.AddStatistic<FString>(TEXT("Modified HLSL"), ANSI_TO_TCHAR(&SourceData[0]), FGenericShaderStat::EFlags::Hidden, FShaderStatTagNames::AnalysisArtifactsName);
+			}
 		}
 
 		if (bDumpDebugInfo)
 		{
 			DumpDebugShaderText(Input, &SourceData[0], SourceData.Len(), TEXT("rewritten.hlsl"));
 		}
-		
+
 		CrossCompiler::FHlslccHeaderWriter CCHeaderWriter;
 
 		FString ALNString;
@@ -309,6 +315,15 @@ void FMetalCompileShaderSPIRV::DoCompileMetalShader(
 				DumpDebugShaderDisassembledSpirv(Input, SpirvData.GetData(), SpirvData.Num() * sizeof(uint32), TEXT("spvasm"));
 			}
 			
+			if (bOutputAnalysisArtifacts)
+			{
+				FGenericShaderStat ShaderIRReflection;
+				if (CompilerContext.Disassemble(CrossCompiler::EShaderConductorIR::Spirv, SpirvData.GetData(), SpirvData.Num() * sizeof(uint32), ShaderIRReflection))
+				{
+					Output.ShaderStatistics.Add(MoveTemp(ShaderIRReflection));
+				}
+			}
+
 			// Now perform reflection on the SPIRV and tweak any decorations that we need to.
 			// This used to be done via JSON, but that was slow and alloc happy so use SPIRV-Reflect instead.
 			spv_reflect::ShaderModule Reflection(SpirvData.Num() * sizeof(uint32), SpirvData.GetData());
@@ -931,8 +946,6 @@ void FMetalCompileShaderSPIRV::DoCompileMetalShader(
 
 		CrossCompiler::FShaderConductorTarget TargetDesc;
 
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS		// FShaderCompilerDefinitions will be made internal in the future, marked deprecated until then
-
 		if (Result)
 		{
 			SideTableIndex = FPlatformMath::CountTrailingZeros64(BufferIndices);
@@ -1007,8 +1020,6 @@ void FMetalCompileShaderSPIRV::DoCompileMetalShader(
 				TargetDesc.CompileFlags->SetDefine(TEXT("argument_buffer_offset"), IABOffsetIndex);
 			}
 			TargetDesc.CompileFlags->SetDefine(TEXT("texture_buffer_native"), 1);
-
-			PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			
 			switch (VersionEnum)
 			{
@@ -1356,6 +1367,11 @@ void FMetalCompileShaderSPIRV::DoCompileMetalShader(
 		MetalSource.replace(Begin, ClangOptNoneString.length(), " ");
 	}
 	
+	if (bOutputAnalysisArtifacts)
+	{
+		Output.AddStatistic<FString>(TEXT("Metal"), ANSI_TO_TCHAR(&MetalSource[0]), FGenericShaderStat::EFlags::Hidden, FShaderStatTagNames::AnalysisArtifactsName);
+	}
+
 	if (bDumpDebugInfo && !MetalSource.empty())
 	{
 		DumpDebugShaderText(Input, &MetalSource[0], MetalSource.size(), TEXT("metal"));

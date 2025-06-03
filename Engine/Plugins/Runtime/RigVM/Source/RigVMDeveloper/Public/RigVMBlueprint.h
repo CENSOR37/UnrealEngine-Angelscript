@@ -24,6 +24,10 @@ class URigVMBlueprintGeneratedClass;
 
 #if WITH_EDITOR
 class IRigVMEditorModule;
+namespace UE::RigVM::Editor::Tools
+{
+	class FFilterByAssetTag;
+}
 #endif
 struct FEndLoadPackageContext;
 struct FRigVMMemoryStorageStruct;
@@ -280,10 +284,6 @@ public:
 	virtual void GetTypeActions(FBlueprintActionDatabaseRegistrar& ActionRegistrar) const override;
 	virtual void GetInstanceActions(FBlueprintActionDatabaseRegistrar& ActionRegistrar) const override;
 	virtual void SetObjectBeingDebugged(UObject* NewObject) override;
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS // Suppress compiler warning on override of deprecated function
-	UE_DEPRECATED(5.0, "Use version that takes FObjectPreSaveContext instead.")
-	virtual void PreSave(const class ITargetPlatform* TargetPlatform) override;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
 	virtual void PostSaveRoot(FObjectPostSaveRootContext ObjectSaveContext) override;
 	virtual void PostLoad() override;
@@ -329,7 +329,7 @@ public:
 	virtual const FRigVMClient* GetRigVMClient() const override;
 	virtual IRigVMGraphFunctionHost* GetRigVMGraphFunctionHost() override;
 	virtual const IRigVMGraphFunctionHost* GetRigVMGraphFunctionHost() const override;
-	virtual UObject* GetEditorObjectForRigVMGraph(URigVMGraph* InVMGraph) const override;
+	virtual UObject* GetEditorObjectForRigVMGraph(const URigVMGraph* InVMGraph) const override;
 	virtual URigVMGraph* GetRigVMGraphForEditorObject(UObject* InObject) const override;
 	virtual void HandleRigVMGraphAdded(const FRigVMClient* InClient, const FString& InNodePath) override;
 	virtual void HandleRigVMGraphRemoved(const FRigVMClient* InClient, const FString& InNodePath) override;
@@ -432,6 +432,8 @@ public:
 	FOnRigVMRequestInspectMemoryStorage& OnRequestInspectMemoryStorage() { return OnRequestInspectMemoryStorageEvent; }
 	void RequestInspectMemoryStorage(const TArray<FRigVMMemoryStorageStruct*>& InMemoryStorageStructs) { OnRequestInspectMemoryStorageEvent.Broadcast(InMemoryStorageStructs); }
 
+	void AddVariableSearchMetaDataInfo(const FName InVariableName, TArray<UBlueprintExtension::FSearchTagDataPair>& OutTaggedMetaData) const;
+
 #endif	// #if WITH_EDITOR
 
 	
@@ -442,7 +444,7 @@ public:
 	URigVMController* GetTemplateController(bool bIsFunctionLibrary = false);
 
 #if WITH_EDITOR
-	UEdGraph* GetEdGraph(URigVMGraph* InModel) const;
+	UEdGraph* GetEdGraph(const URigVMGraph* InModel) const;
 	UEdGraph* GetEdGraph(const FString& InNodePath) const;
 #endif
 
@@ -574,18 +576,21 @@ public:
 
 	const FRigVMVariant& GetAssetVariant() const { return AssetVariant; }
 
-	UFUNCTION(BlueprintPure, Category = "Variables", meta = (DisplayName = "GetAssetVariant", ScriptName = "GetAssetVariant"))
+	UFUNCTION(BlueprintPure, Category = "Variants", meta = (DisplayName = "GetAssetVariant", ScriptName = "GetAssetVariant"))
 	FRigVMVariant GetAssetVariantBP() const;
 
+	UFUNCTION(BlueprintPure, Category = "Variants")
+	FRigVMVariantRef GetAssetVariantRef() const;
+
 	/** Resets the asset's guid to a new one and splits it from the former variant set */
-	UFUNCTION(BlueprintCallable, Category = "Variables")
+	UFUNCTION(BlueprintCallable, Category = "Variants")
 	bool SplitAssetVariant();
 
 	/** Merges the asset's guid with a provided one to join the variant set */
-	UFUNCTION(BlueprintCallable, Category = "Variables")
+	UFUNCTION(BlueprintCallable, Category = "Variants")
 	bool JoinAssetVariant(const FGuid& InGuid);
 
-	UFUNCTION(BlueprintPure, Category = "Variables")
+	UFUNCTION(BlueprintPure, Category = "Variants")
 	TArray<FRigVMVariantRef> GetMatchingVariants() const;
 
 #endif
@@ -850,7 +855,9 @@ private:
 #endif
 
 	friend class FRigVMBlueprintCompilerContext;
-	friend class FRigVMEditor;
+	friend class FRigVMLegacyEditor;
+	friend class FRigVMNewEditor;
+	friend class FRigVMEditorBase;
 	friend class FRigVMEditorModule;
 	friend class URigVMEdGraphSchema;
 	friend struct FRigVMEdGraphSchemaAction_PromoteToVariable;
@@ -861,7 +868,7 @@ private:
 	friend class SRigVMGraphNode;
 	friend struct FGuardSkipDirtyBlueprintStatus;
 	friend class SRigModuleAssetBrowser;
-	friend class FFrontendFilter_ControlRigFilterByAssetTag;
+	friend class UE::RigVM::Editor::Tools::FFilterByAssetTag;
 };
 
 class RIGVMDEVELOPER_API FRigVMBlueprintCompileScope

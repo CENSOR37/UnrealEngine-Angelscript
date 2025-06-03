@@ -9,6 +9,7 @@
 #include "Logging/LogMacros.h"
 #include "Misc/CommandLine.h"
 #include "Misc/EngineVersion.h"
+#include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
 #include "ProfilingDebugging/ScopedTimers.h"
 #include "WorldPartition/WorldPartition.h"
@@ -17,6 +18,7 @@
 #include "Trace/Trace.h"
 
 #include "CollectionManagerModule.h"
+#include "ICollectionContainer.h"
 #include "ICollectionManager.h"
 
 #include "ISourceControlModule.h"
@@ -24,6 +26,7 @@
 #include "SourceControlOperations.h"
 
 #include "AssetRegistry/AssetRegistryHelpers.h"
+#include "AssetRegistry/AssetRegistryModule.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogWorldPartitionBuilderCommandlet, All, All);
 
@@ -77,24 +80,81 @@ int32 UWorldPartitionBuilderCommandlet::Main(const FString& Params)
 	}
 
 	ICollectionManager& CollectionManager = FModuleManager::LoadModuleChecked<FCollectionManagerModule>("CollectionManager").Get();
-	TSet<FString> MapPackagesNames;
+	TArray<FString> MapPackagesNames;
 
 	// Parse map name or maps collection
-	FString MapLongPackageName;
-	if (CollectionManager.CollectionExists(FName(Tokens[0]), ECollectionShareType::CST_All))
+	TSharedPtr<ICollectionContainer> CollectionContainer;
+	FName CollectionName;
+	ECollectionShareType::Type ShareType = ECollectionShareType::CST_All;
+	if (CollectionManager.TryParseCollectionPath(Tokens[0], &CollectionContainer, &CollectionName, &ShareType) &&
+		CollectionContainer->CollectionExists(CollectionName, ShareType))
 	{
-		MapPackagesNames = GatherMapsFromCollection(Tokens[0]);
+		MapPackagesNames = GatherMapsFromCollection(*CollectionContainer, CollectionName, ShareType);
 		if (MapPackagesNames.IsEmpty())
 	    {
 		    UE_LOG(LogWorldPartitionBuilderCommandlet, Warning, TEXT("Found no maps to process in collection %s, exiting"), *Tokens[0]);
 		    return 0;
 	    }
 	}
-	else if (FPackageName::SearchForPackageOnDisk(Tokens[0], &MapLongPackageName))
+	else if (Tokens[0].StartsWith(TEXT("*")))
 	{
-		MapPackagesNames = { MapLongPackageName };
-	}	
+		IAssetRegistry& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
+		AssetRegistry.WaitForCompletion();
+
+		FARFilter Filter;
+		Filter.bIncludeOnlyOnDiskAssets = true;
+		Filter.ClassPaths.Add(UWorld::StaticClass()->GetClassPathName());
+		
+		TArray<FAssetData> WorldAssets;
+		AssetRegistry.GetAssets(Filter, WorldAssets);
+
+		Algo::Transform(WorldAssets, MapPackagesNames, [](const FAssetData& AssetData) { return AssetData.GetSoftObjectPath().ToString(); });
+		
+		// Sort maps gathered from the Asset Registry in case the commandlet crashes, so we can specify *,100 to start at a specific index
+		MapPackagesNames.Sort();
+
+		TArray<FString> SubTokens;
+		Tokens[0].ParseIntoArray(SubTokens, TEXT(","));
+
+		if (SubTokens.IsValidIndex(1))
+		{
+			MapPackagesNames.RemoveAt(0, FCString::Atoi(*SubTokens[1]));
+		}
+	}
 	else
+	{
+		TArray<FString> MapList;
+		Tokens[0].ParseIntoArray(MapList, TEXT(","));
+
+		for (const FString& Map : MapList)
+		{
+			FString MapLongPackageName;
+			if (FPackageName::SearchForPackageOnDisk(Map, &MapLongPackageName))
+			{
+				MapPackagesNames.Add(MapLongPackageName);
+			}
+			else
+			{
+				FString PackageFilename;
+				if (FPackageName::TryConvertLongPackageNameToFilename(Map, PackageFilename, TEXT("")))
+				{
+					IFileManager::Get().IterateDirectoryRecursively(*PackageFilename, [&MapLongPackageName, &MapPackagesNames](const TCHAR* FilenameOrDirectory, bool bIsDirectory)
+					{
+						if (!bIsDirectory && FString(FilenameOrDirectory).EndsWith(FPackageName::GetMapPackageExtension()))
+						{
+							if (FPackageName::TryConvertFilenameToLongPackageName(FilenameOrDirectory, MapLongPackageName))
+							{
+								MapPackagesNames.Add(MapLongPackageName);
+							}
+						}
+						return true;
+					});
+				}
+			}
+		}
+	}
+
+	if (MapPackagesNames.IsEmpty())
 	{
 		UE_LOG(LogWorldPartitionBuilderCommandlet, Error, TEXT("Missing world(s) as the first argument to the commandlet. Either supply the world name directly (WorldName or /Path/To/WorldName), or provide a collection name to have the builder operate on a set of maps."));
 		return 1;
@@ -133,6 +193,19 @@ int32 UWorldPartitionBuilderCommandlet::Main(const FString& Params)
 			UE_LOG(LogWorldPartitionBuilderCommandlet, Warning, TEXT("Failed to execute %s on map %s."), *BuilderClassName, *MapPackageName);
 			Result = 1;
 		}
+
+		for (int32 AdditionalPackageIndex = 0; AdditionalPackageIndex < AdditionalWorldPackagesToProcess.Num(); AdditionalPackageIndex++)
+		{
+			const FString& AdditionalPackageName = AdditionalWorldPackagesToProcess[AdditionalPackageIndex];
+			UE_LOG(LogWorldPartitionBuilderCommandlet, Display, TEXT("[%d.%d / %d] Executing %s on additional map %s..."), PackageIndex, AdditionalPackageIndex + 1, PackageCount, *BuilderClassName, *AdditionalPackageName);
+
+			if (!RunBuilder(BuilderClass, AdditionalPackageName))
+			{
+				UE_LOG(LogWorldPartitionBuilderCommandlet, Warning, TEXT("Failed to execute %s on additional map %s."), *BuilderClassName, *MapPackageName);
+				Result = 1;
+			}
+		}
+		AdditionalWorldPackagesToProcess.Empty();
 	}
 
 	// Autosubmit
@@ -144,16 +217,14 @@ int32 UWorldPartitionBuilderCommandlet::Main(const FString& Params)
 	return Result;
 }
 
-TSet<FString> UWorldPartitionBuilderCommandlet::GatherMapsFromCollection(const FString& CollectionName) const
+TArray<FString> UWorldPartitionBuilderCommandlet::GatherMapsFromCollection(ICollectionContainer& CollectionContainer, FName CollectionName, ECollectionShareType::Type ShareType) const
 {
 	TSet<FString> MapPackagesNames;
 
-	ICollectionManager& CollectionManager = FModuleManager::LoadModuleChecked<FCollectionManagerModule>("CollectionManager").Get();
-
 	TArray<FSoftObjectPath> AssetsPaths;
-	CollectionManager.GetAssetsInCollection(FName(CollectionName), ECollectionShareType::CST_All, AssetsPaths, ECollectionRecursionFlags::SelfAndChildren);
+	CollectionContainer.GetAssetsInCollection(CollectionName, ShareType, AssetsPaths, ECollectionRecursionFlags::SelfAndChildren);
 
-	UE_LOG(LogWorldPartitionBuilderCommandlet, Display, TEXT("Processing collection %s (%d items)"), *CollectionName, AssetsPaths.Num());
+	UE_LOG(LogWorldPartitionBuilderCommandlet, Display, TEXT("Processing collection %s (%d items)"), *CollectionName.ToString(), AssetsPaths.Num());
 	for (FSoftObjectPath& AssetPath : AssetsPaths)
 	{
 		UAssetRegistryHelpers::FixupRedirectedAssetPath(AssetPath);
@@ -171,7 +242,7 @@ TSet<FString> UWorldPartitionBuilderCommandlet::GatherMapsFromCollection(const F
 		}
 	}
 
-	return MapPackagesNames;
+	return MapPackagesNames.Array();
 }
 
 bool UWorldPartitionBuilderCommandlet::RunBuilder(TSubclassOf<UWorldPartitionBuilder> InBuilderClass, const FString& InWorldPackageName)
@@ -229,6 +300,12 @@ bool UWorldPartitionBuilderCommandlet::RunBuilder(TSubclassOf<UWorldPartitionBui
 		!FPlatformFileManager::Get().GetPlatformFile().IsReadOnly(*WorldConfigFilename))
 	{
 		SaveConfig(CPF_Config, *WorldConfigFilename);
+	}
+
+	TArray<FString> WorldPackages;
+	if (Builder->ShouldProcessAdditionalWorlds(World, WorldPackages))
+	{
+		AdditionalWorldPackagesToProcess.Append(WorldPackages);
 	}
 
 	return bResult;

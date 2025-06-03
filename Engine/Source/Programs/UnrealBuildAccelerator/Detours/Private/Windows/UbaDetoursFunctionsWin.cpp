@@ -1,6 +1,5 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-#define _CRT_SECURE_CPP_OVERLOAD_SECURE_NAMES 0
 #define UBA_IS_DETOURED_INCLUDE 1
 
 #include "UbaDetoursFunctionsWin.h"
@@ -26,24 +25,27 @@
 #include <malloc.h>
 
 NTSTATUS NtCopyFileChunk(HANDLE Source, HANDLE Dest, HANDLE Event, PIO_STATUS_BLOCK IoStatusBlock, ULONG Length, PULONG SourceOffset, PULONG DestOffset, PULONG SourceKey, PULONG DestKey, ULONG Flags) { return 0; }
+#define NtCurrentProcess() ((HANDLE)-1)
+
 #define DETOURED_FUNCTION(Func) decltype(Func)* True_##Func = ::Func; 
 DETOURED_FUNCTIONS
 DETOURED_FUNCTIONS_MEMORY
+DETOURED_FUNCTIONS_MEMORY_NON_WINE
 #undef DETOURED_FUNCTION
 
 #define DETOURED_FUNCTION(Func) void* Local_##Func = ::Func;
 DETOURED_FUNCTIONS_MEMORY
+DETOURED_FUNCTIONS_MEMORY_NON_WINE
 #undef DETOURED_FUNCTION
 
+#include "UbaBinaryParser.h"
 #include "UbaDirectoryTable.h"
 #include "UbaProcessStats.h"
 #include "UbaProtocol.h"
-#include "UbaWinBinDependencyParser.h"
 #include "UbaDetoursPayload.h"
 #include "UbaApplicationRules.h"
 #include "UbaDetoursShared.h"
-#include "UbaDetoursObjFilesPreloader.h"
-#include "UbaDetoursPrepopulatePchFiles.h"
+#include "UbaDetoursUtilsWin.h"
 
 #include "Shlwapi.h"
 #include <detours/detours.h>
@@ -100,19 +102,21 @@ void FlushDebugLog()
 #define DETOURED_FUNCTION(name) Timer timer##name;
 DETOURED_FUNCTIONS
 DETOURED_FUNCTIONS_MEMORY
+DETOURED_FUNCTIONS_MEMORY_NON_WINE
 #undef DETOURED_FUNCTION
 #define DETOURED_CALL(name) TimerScope _(timer##name)
 #else
-#define DETOURED_CALL(name)
+#define DETOURED_CALL(name) //DEBUG_LOG(TC(#name));
 #endif
 
 bool g_isDetachedProcess;
 bool g_isRunningWine;
 int g_uiLanguage;
+u32 g_processId;
 
 StringBuffer<256> g_exeDir;
 
-wchar_t* g_virtualCommandLineW;
+const wchar_t* g_virtualCommandLineW;
 char* g_virtualCommandLineA;
 
 constexpr u32 TrackInputsMemCapacity = 512 * 1024;
@@ -126,9 +130,7 @@ void SendInput()
 	u32 pos = 0;
 	while (left)
 	{
-		SCOPED_WRITE_LOCK(g_communicationLock, pcs);
-		BinaryWriter writer;
-		writer.WriteByte(MessageType_InputDependencies);
+		RPC_MESSAGE(InputDependencies, log)
 		writer.Write7BitEncoded(reserveSize);
 		reserveSize = 0;
 		u32 toWrite = Min(left, u32(writer.GetCapacityLeft() - sizeof(u32)));
@@ -212,21 +214,67 @@ struct ListDirectoryHandle
 
 constexpr u64 ListDirHandlesRange = 4*1024*1024;
 MemoryBlock& g_listDirHandleMemoryBlock = *new MemoryBlock(ListDirHandlesRange);
-u64 g_listDirHandlesStart = u64(g_listDirHandleMemoryBlock.memory);
-u64 g_listDirHandlesEnd = g_listDirHandlesStart + g_listDirHandleMemoryBlock.reserveSize;
-BlockAllocator<ListDirectoryHandle> g_listDirectoryHandleAllocator(g_listDirHandleMemoryBlock);
+constexpr u64 ListDirHandlesStart = DetouredHandleEnd;
+constexpr u64 ListDirHandlesEnd = ListDirHandlesStart + ListDirHandlesRange/sizeof(ListDirectoryHandle);
+BlockAllocator<ListDirectoryHandle>& g_listDirectoryHandleAllocator = *new BlockAllocator<ListDirectoryHandle>(g_listDirHandleMemoryBlock);
 void* ListDirectoryHandle::operator new(size_t size) { return g_listDirectoryHandleAllocator.Allocate(); }
 void ListDirectoryHandle::operator delete(void* p) { g_listDirectoryHandleAllocator.Free(p); }
-inline bool isListDirectoryHandle(HANDLE h) { return (u64)h >= g_listDirHandlesStart && (u64)h < g_listDirHandlesEnd; }
-inline HANDLE makeListDirectoryHandle(ListDirectoryHandle* p) { return HANDLE(p);}
-inline ListDirectoryHandle& asListDirectoryHandle(HANDLE h) { return *(ListDirectoryHandle*)h; }
+inline bool isListDirectoryHandle(HANDLE h) { return (u64)h >= ListDirHandlesStart && (u64)h < ListDirHandlesEnd; }
+inline HANDLE makeListDirectoryHandle(ListDirectoryHandle* p) { return HANDLE(ListDirHandlesStart + (p - (ListDirectoryHandle*)g_listDirHandleMemoryBlock.memory)); }
+inline ListDirectoryHandle& asListDirectoryHandle(HANDLE h) { return *(((ListDirectoryHandle*)g_listDirHandleMemoryBlock.memory) + (u64(h) - ListDirHandlesStart)); }
 
-ReaderWriterLock g_loadedModulesLock;
-UnorderedMap<HMODULE, TString> g_loadedModules;
+ReaderWriterLock& g_loadedModulesLock = *new ReaderWriterLock();
+UnorderedMap<HMODULE, TString>& g_loadedModules = *new UnorderedMap<HMODULE, TString>();
 u64 g_memoryFileIndexCounter = ~u64(0) - 1000000; // I really hope this will not collide with anything
+bool g_filesCouldBeCompressed;
 
-ObjFilesPreloader g_objFilesPreloader;
+bool CouldBeCompressedFile(const StringView& fileName)
+{
+	return g_filesCouldBeCompressed && g_globalRules.FileCanBeCompressed(fileName);
+}
 
+bool CanDetour(const tchar* path)
+{
+	if (t_disallowDetour || !path)
+		return false;
+
+	if (path[0] == '\\')
+	{
+		if (path[1] == '\\')
+		{
+			if (path[2] == '.' && path[3] == '\\') // \\.\ - Win32 namespace for files and devices
+			{
+				if (path[5] != ':') // Not file
+					return false;
+				path += 4;
+			}
+			else if (path[2] == '?') // \\?\ - Win32 path prefix to send through unmodified to nt layer
+			{
+				if (path[3] != '\\')
+					return false;
+				path += 4;
+			}
+			else
+			{
+				if (path[2] == '\\' || path[2] == '/' || path[2] == ':' || path[2] == '*' || path[2] == '?' || path[2] == '\"' || path[2] == '<' || path[2] == '>' || path[2] == '|')
+					return false; // Unknown
+			}
+		}
+		else if (path[1] == '?' && path[2] == '?' && path[3] == '\\')
+		{
+			if (path[4] == 'U' && path[5] == 'N' && path[6] == 'C') // All network paths ok?
+				return true;
+			if (path[5] == ':')
+				path += 4;
+			else
+				return false; // Unknown
+		}
+	}
+	if (Equals(path, TC("nul")))
+		return false;
+
+	return g_rules->CanDetour(path, g_runningRemote);
+}
 
 struct SuppressCreateFileDetourScope
 {
@@ -242,11 +290,121 @@ const wchar_t* HandleToName(const DetouredHandle& dh)
 	return L"Unknown";
 }
 
-BlockAllocator<FileObject> g_fileObjectAllocator(g_memoryBlock);
+BlockAllocator<FileObject>& g_fileObjectAllocator = *new BlockAllocator<FileObject>(g_memoryBlock);
+
+MemoryFile::MemoryFile(u8* data, bool localOnly)
+:	baseAddress(data)
+,	isLocalOnly(localOnly)
+{
+}
+
+MemoryFile::MemoryFile(bool localOnly, u64 reserveSize_, bool isThrowAway_, const tchar* fileName)
+:	isLocalOnly(localOnly)
+,	isThrowAway(isThrowAway_)
+{
+	if (!isThrowAway)
+		Reserve(reserveSize_, fileName);
+}
+
+void MemoryFile::Reserve(u64 reserveSize_, const tchar* fileName)
+{
+	UBA_ASSERT(!isThrowAway);
+	reserveSize = reserveSize_;
+	if (isLocalOnly)
+	{
+		baseAddress = (u8*)VirtualAlloc(NULL, reserveSize, MEM_RESERVE, PAGE_READWRITE);
+		if (!baseAddress)
+			FatalError(1354, L"VirtualAlloc failed trying to reserve %llu for %s. (Error code: %u)", reserveSize, fileName, GetLastError());
+		mappedSize = reserveSize;
+	}
+#if UBA_ENABLE_ON_DISK_FILE_MAPPINGS
+	else if (fileName && !g_runningRemote)
+	{
+		StringBuffer<> tempFileName;
+		tempFileName.Appendf(L"\\??\\").Append(fileName);
+		if (false)
+			tempFileName.Append(L".uba.tmp");
+
+		UNICODE_STRING us;
+		us.Length = USHORT(tempFileName.count*sizeof(tchar));
+		us.MaximumLength = us.Length;
+		us.Buffer = tempFileName.data;
+
+		SuppressDetourScope _;
+		{
+			TimerScope ts(g_kernelStats.createFile);
+			OBJECT_ATTRIBUTES oa;
+			InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE, NULL, NULL);
+			IO_STATUS_BLOCK iosb;
+			ACCESS_MASK desiredAccess = GENERIC_READ | GENERIC_WRITE | DELETE | SYNCHRONIZE | FILE_WRITE_ATTRIBUTES;
+			ULONG shareAccess = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+			ULONG createOptions = FILE_SYNCHRONOUS_IO_NONALERT;// | FILE_DELETE_ON_CLOSE;
+			NTSTATUS status = ZwCreateFile(&mappingHandle.fh, desiredAccess, &oa, &iosb, 0, FILE_ATTRIBUTE_NORMAL, shareAccess, FILE_OVERWRITE_IF, createOptions, 0, 0);
+			if (status != STATUS_SUCCESS)
+				FatalError(1347, L"ZwCreateFile failed to create %s. (Error code: 0x%x)", us.Buffer, status);
+		}
+		FILE_DISPOSITION_INFO info;
+		info.DeleteFile = true;
+		if (!::SetFileInformationByHandle(mappingHandle.fh, FileDispositionInfo, &info, sizeof(info)))
+			FatalError(1347, L"SetFileInformationByHandle failed to set delete-on-close on %s. (Error code: 0x%x)", us.Buffer, GetLastError());
+		{
+			TimerScope ts(g_kernelStats.createFileMapping);
+			LARGE_INTEGER liMaxSize; liMaxSize.QuadPart = 2;
+			NTSTATUS status = ZwCreateSection(&mappingHandle.mh, SECTION_ALL_ACCESS, 0, &liMaxSize, PAGE_READWRITE, SEC_COMMIT, mappingHandle.fh);
+			if (status != STATUS_SUCCESS)
+				FatalError(1348, L"NtCreateSection failed to reserve %llu. (Error code: 0x%x)", reserveSize, status);
+		}
+		TimerScope ts(g_kernelStats.mapViewOfFile);
+		NTSTATUS status = ZwMapViewOfSection(mappingHandle.mh, NtCurrentProcess(), (void**)&baseAddress, 0, 0, NULL, &reserveSize, 2, MEM_RESERVE, PAGE_READWRITE);
+		if (status != STATUS_SUCCESS)
+			FatalError(1348, L"ZwMapViewOfSection failed trying to reserve %llu. (Error code: 0x%x)", reserveSize, status);
+		mappedSize = reserveSize;
+	}
+#endif
+	else
+	{
+		HANDLE handle;
+		{
+			mappedSize = 32 * 1024 * 1024;
+			TimerScope ts(g_kernelStats.createFileMapping);
+			handle = True_CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE | SEC_RESERVE, ToHigh(reserveSize), ToLow(reserveSize), NULL);
+			if (!handle)
+				FatalError(1348, L"CreateFileMappingW failed trying to reserve %llu for %s. (Error code: %u)", reserveSize, fileName, GetLastError());
+		}
+		TimerScope ts(g_kernelStats.mapViewOfFile);
+		baseAddress = (u8*)True_MapViewOfFile(handle, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, mappedSize);
+		if (!baseAddress)
+			FatalError(1353, L"MapViewOfFile failed trying to map %llu for %s. ReservedSize: %llu (Error code: %u)", mappedSize, fileName, reserveSize, GetLastError());
+		mappingHandle = { 0, handle };
+	}
+}
+
+void MemoryFile::Unreserve()
+{
+	if (isLocalOnly)
+	{
+		VirtualFree(baseAddress, 0, MEM_RELEASE);
+	}
+	else
+	{
+		True_UnmapViewOfFile(baseAddress);
+		CloseHandle(mappingHandle.mh);
+		mappingHandle.mh = nullptr;
+	}
+	baseAddress = nullptr;
+	committedSize = 0;
+}
 
 void MemoryFile::Write(DetouredHandle& handle, LPCVOID lpBuffer, u64 nNumberOfBytesToWrite)
 {
 	u64 newPos = handle.pos + nNumberOfBytesToWrite;
+
+	if (isThrowAway)
+	{
+		writtenSize = newPos;
+		return;
+	}
+
 	EnsureCommitted(handle, newPos);
 	memcpy(baseAddress + handle.pos, lpBuffer, nNumberOfBytesToWrite);
 	handle.pos += nNumberOfBytesToWrite;
@@ -259,6 +417,9 @@ void MemoryFile::Write(DetouredHandle& handle, LPCVOID lpBuffer, u64 nNumberOfBy
 
 void MemoryFile::EnsureCommitted(const DetouredHandle& handle, u64 size)
 {
+	if (isThrowAway)
+		return;
+
 	if (committedSize >= size)
 		return;
 	if (size > mappedSize)
@@ -283,18 +444,33 @@ void MemoryFile::EnsureCommitted(const DetouredHandle& handle, u64 size)
 			Remap(handle, size);
 	}
 
-	u64 toCommit = Min(reserveSize, AlignUp(size - committedSize, g_pageSize));
-	if (!VirtualAlloc(baseAddress + committedSize, toCommit, MEM_COMMIT, PAGE_READWRITE))
-		FatalError(1347, L"Failed to ensure virtual memory for %ls. MappedSize: %llu, CommittedSize: %llu RequestedSize: %llu. (%u)", HandleToName(handle), mappedSize, committedSize, size, GetLastError());
-	committedSize += toCommit;
+#if UBA_ENABLE_ON_DISK_FILE_MAPPINGS
+	if (mappingHandle.fh)
+	{
+		if (!committedSize)
+			committedSize = size;
+		else
+			committedSize = Min(reserveSize, Max(size, committedSize * 2));
+		auto lg = ToLargeInteger(committedSize);
+		NtExtendSection(mappingHandle.mh, &lg);
+	}
+	else
+#endif
+	{
+		u64 toCommit = Min(reserveSize, AlignUp(size - committedSize, g_pageSize));
+		if (!VirtualAlloc(baseAddress + committedSize, toCommit, MEM_COMMIT, PAGE_READWRITE))
+			FatalError(1347, L"Failed to ensure virtual memory for %ls trying to commit %llu at %llx. MappedSize: %llu, CommittedSize: %llu RequestedSize: %llu. (%u)", HandleToName(handle), toCommit, baseAddress + committedSize, mappedSize, committedSize, size, GetLastError());
+		committedSize += toCommit;
+	}
 }
 
 void MemoryFile::Remap(const DetouredHandle& handle, u64 size)
 {
+	UBA_ASSERT(!mappingHandle.fh);
 	True_UnmapViewOfFile(baseAddress);
 	mappedSize = Min(reserveSize, AlignUp(Max(size, mappedSize * 4), g_pageSize));
 	TimerScope ts(g_kernelStats.mapViewOfFile);
-	baseAddress = (u8*)True_MapViewOfFile(mappingHandle, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, mappedSize);
+	baseAddress = (u8*)True_MapViewOfFile(mappingHandle.mh, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, mappedSize);
 	if (!baseAddress)
 		FatalError(1347, L"MapViewOfFile failed trying to map %llu for %ls. ReservedSize: %llu (Error code: %u)", mappedSize, HandleToName(handle), reserveSize, GetLastError());
 }
@@ -313,13 +489,21 @@ void ToInvestigate(const wchar_t* format, ...)
 #endif
 }
 
-UBA_NOINLINE void UbaAssert(const wchar_t* text, const char* file, u32 line, const char* expr, u32 terminateCode, bool allowTerminate)
+UBA_NOINLINE void UbaAssert(const tchar* text, const char* file, u32 line, const char* expr, bool allowTerminate, u32 terminateCode, void* context, u32 skipCallstackCount)
 {
 	SuppressDetourScope _;
-	
-	StringBuffer<32*1024> b;
-	WriteAssertInfo(b, text, file, line, expr, 3);
-	Rpc_WriteLog(b.data, b.count, true, true);
+	static CriticalSection cs;
+	ScopedCriticalSection s(cs);
+
+	#if UBA_DEBUG_LOG_ENABLED
+	FlushDebugLog();
+	#endif
+
+	static auto& sb = *new StringBuffer<16*1024>();
+	WriteAssertInfo(sb.Clear(), text, file, line, expr);
+	Rpc_ResolveCallstack(sb, 3 + skipCallstackCount, context);
+	Rpc_WriteLog(sb.data, sb.count, true, true);
+
 	#if UBA_DEBUG_LOG_ENABLED
 	FlushDebugLog();
 	#endif
@@ -327,7 +511,7 @@ UBA_NOINLINE void UbaAssert(const wchar_t* text, const char* file, u32 line, con
 	#if UBA_ASSERT_MESSAGEBOX
 	StringBuffer<> title;
 	title.Appendf(L"Assert %ls - pid %u", GetApplicationShortName(), GetCurrentProcessId());
-	int ret = MessageBoxW(GetConsoleWindow(), b.data, title.data, MB_ABORTRETRYIGNORE|MB_SYSTEMMODAL);
+	int ret = MessageBoxW(GetConsoleWindow(), sb.data, title.data, MB_ABORTRETRYIGNORE|MB_SYSTEMMODAL);
 	if (ret == IDABORT)
 		ExitProcess(terminateCode);
 	else if (ret == IDRETRY && IsDebuggerPresent())
@@ -336,11 +520,6 @@ UBA_NOINLINE void UbaAssert(const wchar_t* text, const char* file, u32 line, con
 	if (allowTerminate)
 		ExitProcess(terminateCode);
 	#endif
-}
-
-void UbaAssert(const wchar_t* text, const char* file, u32 line, const char* expr, u32 terminateCode)
-{
-	UbaAssert(text, file, line, expr, terminateCode, true);
 }
 
 extern HANDLE g_hostProcess;
@@ -360,19 +539,16 @@ const wchar_t* HandleToName(HANDLE handle)
 	if (!isDetouredHandle(handle))
 		return L"UNKNOWN";
 	DetouredHandle& dh = asDetouredHandle(handle);
-	if (dh.fileObject)
-	{
-		if (const wchar_t* name = dh.fileObject->fileInfo->name)
-			return name;
-	}
+	if (FileObject* fo = dh.fileObject)
+		if (FileInfo* fi = fo->fileInfo)
+			if (const wchar_t* name = fi->name)
+				return name;
 	return L"DETOURED";
 }
 
 
 bool NeedsSharedMemory(const wchar_t* file) { return g_allowKeepFilesInMemory && g_rules->NeedsSharedMemory(file); }
 u64 FileTypeMaxSize(const StringBufferBase& file, bool isSystemOrTempFile) { return g_rules->FileTypeMaxSize(file, isSystemOrTempFile); }
-bool IsOutputFile(const StringView& fileName, bool isWrite, bool isDeleteOnClose = false) { return (isWrite || isDeleteOnClose) && g_allowOutputFiles && g_rules->IsOutputFile(fileName); }
-
 
 bool EnsureMapped(DetouredHandle& handle, DWORD dwFileOffsetHigh = 0, DWORD dwFileOffsetLow = 0, SIZE_T numberOfBytesToMap = 0, void* baseAddress = nullptr)
 {
@@ -398,9 +574,15 @@ bool EnsureMapped(DetouredHandle& handle, DWORD dwFileOffsetHigh = 0, DWORD dwFi
 		u64 mapSize = alignedOffsetEnd - alignedOffsetStart;
 		TimerScope ts(g_kernelStats.mapViewOfFile);
 		info.fileMapMem = (u8*)True_MapViewOfFileEx(info.trueFileMapHandle, info.fileMapViewDesiredAccess, ToHigh(alignedOffsetStart), ToLow(alignedOffsetStart), mapSize, baseAddress);
+		
+		// TODO: This is ugly.. but in some cases we have created virtual files pointing into segments of real file
+		// and real file size is not aligned to page size so we need to set map size to 0 to allow it to map up to size of file
+		if (!info.fileMapMem)
+			info.fileMapMem = (u8*)True_MapViewOfFileEx(info.trueFileMapHandle, info.fileMapViewDesiredAccess, ToHigh(alignedOffsetStart), ToLow(alignedOffsetStart), 0, baseAddress);
 	}
 	else
 	{
+		UBA_ASSERTF(!info.freeFileMapOnClose, TC("File %s has been freed because of earlier close and is now reopened (%s)"), info.name, info.originalName);
 		TimerScope ts(g_kernelStats.mapViewOfFile);
 		info.fileMapMem = (u8*)True_MapViewOfFileEx(info.trueFileMapHandle, info.fileMapViewDesiredAccess, 0, 0, numberOfBytesToMap, baseAddress);
 	}
@@ -411,29 +593,24 @@ bool EnsureMapped(DetouredHandle& handle, DWORD dwFileOffsetHigh = 0, DWORD dwFi
 		return false;
 	}
 	info.fileMapMem += (offset - alignedOffsetStart);
-	info.fileMapMemEnd = info.fileMapMem + info.size;
+	info.fileMapMemSize = info.size;
 
 	DEBUG_LOG_TRUE(L"INTERNAL MapViewOfFileEx", L"(%ls) (size: %llu) (%ls) -> 0x%llx", info.name, numberOfBytesToMap, info.originalName, uintptr_t(info.fileMapMem));
 	return true;
 }
 
-ReaderWriterLock g_longPathNameCacheLock;
-GrowingUnorderedMap<const wchar_t*, const wchar_t*, HashString, EqualString> g_longPathNameCache(&g_memoryBlock);
+ReaderWriterLock& g_longPathNameCacheLock = *new ReaderWriterLock();
+using LongPathMap = GrowingUnorderedMap<const wchar_t*, const wchar_t*, HashString, EqualString>;
+LongPathMap& g_longPathNameCache = *new LongPathMap(g_memoryBlock);
 
 void Rpc_AllocFailed(const wchar_t* allocType, u32 error)
 {
-	TimerScope ts(g_stats.virtualAllocFailed);
-	SCOPED_WRITE_LOCK(g_communicationLock, pcs);
-	BinaryWriter writer;
-	writer.WriteByte(MessageType_VirtualAllocFailed);
+	RPC_MESSAGE(VirtualAllocFailed, virtualAllocFailed)
 	writer.WriteString(allocType);
 	writer.WriteU32(error);
 	writer.Flush();
 	Sleep(5*1000);
 }
-
-StringBuffer<32 * 1024> g_stdFile;
-ReaderWriterLock g_stdFileLock;
 
 void CloseCaches()
 {
@@ -442,7 +619,7 @@ void CloseCaches()
 		FileInfo& info = it.second;
 		if (info.fileMapMem)
 		{
-			DEBUG_LOG_TRUE(L"INTERNAL UnmapViewOfFile", L"%llu (%ls) (%ls)", uintptr_t(info.fileMapMem), info.name, info.originalName);
+			DEBUG_LOG_TRUE(L"INTERNAL UnmapViewOfFile", L"0x%llx (%ls) (%ls)", uintptr_t(info.fileMapMem), info.name, info.originalName);
 			True_UnmapViewOfFile(info.fileMapMem);
 		}
 		if (info.trueFileMapHandle != 0)
@@ -455,7 +632,8 @@ void CloseCaches()
 		if (info.memoryFile && !info.memoryFile->isLocalOnly)
 		{
 			UnmapViewOfFile(info.memoryFile->baseAddress);
-			CloseHandle(info.memoryFile->mappingHandle);
+			CloseHandle(info.memoryFile->mappingHandle.mh);
+			CloseHandle(info.memoryFile->mappingHandle.fh);
 		}
 		//if (info.memoryFile && info.memoryFile != &g_emptyMemoryFile)
 		//	delete info.memoryFile;
@@ -465,11 +643,13 @@ void CloseCaches()
 bool g_exitMessageSent;
 
 void SendExitMessage(DWORD exitCode, u64 startTime);
-void OnModuleLoaded(HMODULE moduleHandle, const wchar_t* name);
+void OnModuleLoaded(HMODULE moduleHandle, const StringView& name);
 
 // Variables used to communicate state from kernelbase functions to ntdll functions
 thread_local const wchar_t* t_renameFileNewName;
 thread_local const wchar_t* t_createFileFileName;
+
+const wchar_t* ToString(BOOL b) { return b ? L"Success" : L"Error"; }
 
 #include "UbaDetoursFunctionsMiMalloc.inl"
 #include "UbaDetoursFunctionsNtDll.inl"
@@ -494,11 +674,9 @@ void SendExitMessage(DWORD exitCode, u64 startTime)
 	if (g_trackInputsMem)
 		SendInput();
 
-	g_stats.usedMemory = u32(g_memoryBlock.writtenSize);
+	g_stats.detoursMemory = g_memoryBlock.writtenSize; // + g_directoryTable.m_memorySize + g_mappedFileTable.m_memPosition;
 
-	SCOPED_WRITE_LOCK(g_communicationLock, pcs);
-	BinaryWriter writer;
-	writer.WriteByte(MessageType_Exit);
+	RPC_MESSAGE(Exit, log)
 	writer.WriteU32(exitCode);
 	writer.WriteString(g_logName);
 
@@ -521,7 +699,15 @@ void DetourAttachFunction(void** trueFunc, void* detouredFunc, const char* funcN
 	auto error = DetourAttach(trueFunc, detouredFunc);
 	if (error == NO_ERROR)
 		return;
-	Rpc_WriteLogf(L"Failed to detour %hs", funcName);
+	const char* errorString = "Unknown error";
+	switch (error)
+	{
+	case ERROR_INVALID_BLOCK: errorString = "The function referenced is too small to be detoured."; break;
+	case ERROR_INVALID_HANDLE: errorString = "The ppPointer parameter is NULL or points to a NULL pointer."; break;
+	case ERROR_INVALID_OPERATION: errorString = "No pending transaction exists."; break;
+	case ERROR_NOT_ENOUGH_MEMORY: errorString = "Not enough memory exists to complete the operation."; break;
+	}
+	Rpc_WriteLogf(L"Failed to detour %hs (%hs)", funcName, errorString);
 	ExitProcess(error);
 }
 
@@ -535,10 +721,26 @@ void DetourDetachFunction(void** trueFunc, void* detouredFunc, const char* funcN
 	Rpc_WriteLogf(L"Failed to detach detoured %hs", funcName);
 }
 
+void DetourTransactionBegin()
+{
+	LONG error = ::DetourTransactionBegin();
+	if (error != NO_ERROR)
+		FatalError(1357, L"DetourTransactionBegin failed (%ld)", error);
+	error = ::DetourUpdateThread(GetCurrentThread());
+	if (error != NO_ERROR)
+		FatalError(1358, L"DetourUpdateThread failed (%ld)", error);
+}
+
+void DetourTransactionCommit()
+{
+	LONG error = ::DetourTransactionCommit();
+	if (error != NO_ERROR)
+		FatalError(1343, L"DetourTransactionCommit failed (%ld)", error);
+}
+
 int DetourAttachFunctions(bool runningRemote)
 {
 	DetourTransactionBegin();
-	DetourUpdateThread(GetCurrentThread());
 
 	#define DETOURED_FUNCTION(Func) True_##Func = (decltype(True_##Func))GetProcAddress(moduleHandle, #Func);
 
@@ -563,6 +765,10 @@ int DetourAttachFunctions(bool runningRemote)
 		if (g_useMiMalloc)
 		{
 			DETOURED_FUNCTIONS_MEMORY
+			if (!g_isRunningWine)
+			{
+				DETOURED_FUNCTIONS_MEMORY_NON_WINE
+			}
 		}
 	}
 
@@ -597,16 +803,15 @@ int DetourAttachFunctions(bool runningRemote)
 	if (g_useMiMalloc)
 	{
 		DETOURED_FUNCTIONS_MEMORY
+		if (!g_isRunningWine)
+		{
+			DETOURED_FUNCTIONS_MEMORY_NON_WINE
+		}
 	}
 	#undef DETOURED_FUNCTION
 
 
-	LONG error = DetourTransactionCommit();
-	if (error != NO_ERROR)
-	{
-		printf("Error detouring: %ld\n", error);
-		ExitProcess(1343);
-	}
+	DetourTransactionCommit();
 
 	#if UBA_SUPPORT_MSPDBSRV
 	True2_NdrClientCall2 = True_NdrClientCall2;
@@ -615,42 +820,36 @@ int DetourAttachFunctions(bool runningRemote)
 	return 0;
 }
 
-void OnModuleLoaded(HMODULE moduleHandle, const wchar_t* name)
+void OnModuleLoaded(HMODULE moduleHandle, const StringView& name)
 {
 	// SymLoadModuleExW do something bad that cause remote wine to fail everything after this call.. TODO: Revisit
-	if (g_isRunningWine && !True_SymLoadModuleExW && Contains(name, L"dbghelp.dll"))
+	if (g_isRunningWine && !True_SymLoadModuleExW && name.Contains(L"dbghelp.dll"))
 	{
 		True_SymLoadModuleExW = (SymLoadModuleExWFunc*)GetProcAddress(moduleHandle, "SymLoadModuleExW");
 		UBA_ASSERT(True_SymLoadModuleExW);
 		DetourTransactionBegin();
-		DetourUpdateThread(GetCurrentThread());
 		DetourAttachFunction((PVOID*)&True_SymLoadModuleExW, Detoured_SymLoadModuleExW, "SymLoadModuleExW");
-		LONG error = DetourTransactionCommit(); (void)error;
-		UBA_ASSERT(!error);
+		DetourTransactionCommit();
 	}
 
 	// ImageGetDigestStream is buggy in wine so we have to detour it for ShaderCompileWorker
-	if (g_isRunningWine && !True_ImageGetDigestStream && Contains(name, L"imagehlp.dll"))
+	if (g_isRunningWine && !True_ImageGetDigestStream && name.Contains(L"imagehlp.dll"))
 	{
 		True_ImageGetDigestStream = (ImageGetDigestStreamFunc*)GetProcAddress(moduleHandle, "ImageGetDigestStream");
 		UBA_ASSERT(True_ImageGetDigestStream);
 		DetourTransactionBegin();
-		DetourUpdateThread(GetCurrentThread());
 		DetourAttachFunction((PVOID*)&True_ImageGetDigestStream, Detoured_ImageGetDigestStream, "ImageGetDigestStream");
-		LONG error = DetourTransactionCommit(); (void)error;
-		UBA_ASSERT(!error);
+		DetourTransactionCommit();
 	}
 
 	// SHGetKnownFolderPath is used by Metal.exe and must always execute on host
-	if (!True_SHGetKnownFolderPath && Contains(name, L"shell32.dll"))
+	if (!True_SHGetKnownFolderPath && name.Contains(L"shell32.dll"))
 	{
 		True_SHGetKnownFolderPath = (SHGetKnownFolderPathFunc*)GetProcAddress(moduleHandle, "SHGetKnownFolderPath");
 		UBA_ASSERT(True_SHGetKnownFolderPath);
 		DetourTransactionBegin();
-		DetourUpdateThread(GetCurrentThread());
 		DetourAttachFunction((PVOID*)&True_SHGetKnownFolderPath, Detoured_SHGetKnownFolderPath, "SHGetKnownFolderPath");
-		LONG error = DetourTransactionCommit(); (void)error;
-		UBA_ASSERT(!error);
+		DetourTransactionCommit();
 	}
 }
 
@@ -671,11 +870,17 @@ int DetourDetachFunctions()
 	if (g_useMiMalloc)
 	{
 		DETOURED_FUNCTIONS_MEMORY
+		if (!g_isRunningWine)
+		{
+			DETOURED_FUNCTIONS_MEMORY_NON_WINE
+		}
 	}
 	DETOURED_FUNCTIONS
 	#undef DETOURED_FUNCTION
 	return 0;
 }
+
+extern bool g_reportAllExceptions;
 
 void PreInit(const DetoursPayload& payload)
 {
@@ -685,6 +890,8 @@ void PreInit(const DetoursPayload& payload)
 	#endif
 
 	InitSharedVariables();
+
+	g_reportAllExceptions = payload.reportAllExceptions;
 
 	g_rulesIndex = payload.rulesIndex;
 	g_rules = GetApplicationRules()[payload.rulesIndex].rules;
@@ -751,7 +958,7 @@ void PreInit(const DetoursPayload& payload)
 	}
 
 	// Special cl.exe handling..  this is needed for compiles using pch files where this address _must_ be available.
-	if (payload.rulesIndex == 1) // cl.exe
+	if (payload.rulesIndex == SpecialRulesIndex_ClExe)
 	{
 		g_clExeBaseReservedMemory = VirtualAlloc((void*)g_clExeBaseAddress, g_clExeBaseAddressSize, MEM_RESERVE, PAGE_READWRITE);
 		DEBUG_LOG(L"Reserving %llu bytes at 0x%llx for cl.exe", g_clExeBaseAddressSize, g_clExeBaseAddress);
@@ -767,19 +974,7 @@ void PreInit(const DetoursPayload& payload)
 
 void Init(const DetoursPayload& payload, u64 startTime)
 {
-	if (g_rules->EnableVectoredExceptionHandler())
-	{
-		AddVectoredExceptionHandler(0, [](_EXCEPTION_POINTERS* ExceptionInfo) -> LONG
-			{
-				u32 exceptionCode = ExceptionInfo->ExceptionRecord->ExceptionCode;
-				if (exceptionCode != EXCEPTION_STACK_OVERFLOW && exceptionCode != EXCEPTION_ACCESS_VIOLATION)
-					return EXCEPTION_CONTINUE_SEARCH;
-				StringBuffer<> text;
-				text.Appendf(L"Unhandled Exception (Code: 0x%x)", exceptionCode);
-				UbaAssert(text.data, nullptr, 0, nullptr, exceptionCode, false);
-				return EXCEPTION_EXECUTE_HANDLER;
-			});
-	}
+	AddExceptionHandler();
 
 	DetourAttachFunctions(g_runningRemote);
 
@@ -807,6 +1002,8 @@ void Init(const DetoursPayload& payload, u64 startTime)
 		g_stdHandle[2] = makeDetouredHandle(new DetouredHandle(HandleType_StdIn)); // STD_IN
 	}
 
+	g_processId = payload.processId;
+
 	if (payload.trackInputs)
 		g_trackInputsMem = (u8*)g_memoryBlock.Allocate(TrackInputsMemCapacity, 1, L"TrackInputs");
 	
@@ -828,10 +1025,7 @@ void Init(const DetoursPayload& payload, u64 startTime)
 	u32 mappedFileTableCount;
 
 	{
-		TimerScope ts(g_stats.init);
-		SCOPED_WRITE_LOCK(g_communicationLock, pcs);
-		BinaryWriter writer;
-		writer.WriteByte(MessageType_Init);
+		RPC_MESSAGE(Init, init)
 		writer.Flush();
 		BinaryReader reader;
 
@@ -841,16 +1035,26 @@ void Init(const DetoursPayload& payload, u64 startTime)
 		reader.ReadString(applicationBuffer);
 		reader.ReadString(workingDirBuffer);
 
-		directoryTableHandle = (HANDLE)reader.ReadU64();
+		directoryTableHandle = FileMappingHandle::FromU64(reader.ReadU64()).mh;
 		directoryTableSize = reader.ReadU32();
 		directoryTableCount = reader.ReadU32();
-		mappedFileTableHandle = (HANDLE)reader.ReadU64();
+		mappedFileTableHandle = FileMappingHandle::FromU64(reader.ReadU64()).mh;
 		mappedFileTableSize = reader.ReadU32();
 		mappedFileTableCount = reader.ReadU32();
+
+		if (u16 vfsSize = reader.ReadU16())
+		{
+			BinaryReader vfsReader(reader.GetPositionData(), 0, vfsSize);
+			PopulateVfs(vfsReader);
+		}
 		DEBUG_LOG_PIPE(L"Init", L"");
 	}
 
 	TrackInput(applicationBuffer.data);
+
+	VirtualizePath(applicationBuffer);
+	VirtualizePath(workingDirBuffer);
+	VirtualizePath(g_exeDir);
 
 	Shared_SetCurrentDirectory(workingDirBuffer.data);
 
@@ -873,7 +1077,7 @@ void Init(const DetoursPayload& payload, u64 startTime)
 		buf.Append(g_virtualApplicationDir);
 		TString realCmdLine(buf.data);
 		realCmdLine += (cmdLine + g_exeDir.count);
-		g_virtualCommandLineW = g_memoryBlock.Strdup(realCmdLine.c_str());
+		g_virtualCommandLineW = g_memoryBlock.Strdup(realCmdLine).data;
 	}
 	//else
 	//	g_virtualCommandLineW = g_memoryBlock.Strdup(cmdLine);
@@ -902,6 +1106,14 @@ void Init(const DetoursPayload& payload, u64 startTime)
 		DEBUG_LOG(L"WorkingDir: %ls", g_virtualWorkingDir.data);
 		DEBUG_LOG(L"ExeDir: %ls", g_virtualApplicationDir.data);
 		DEBUG_LOG(L"ExeDir (true): %ls", g_exeDir.data);
+		DEBUG_LOG(L"Rules: %u (%u)", g_rules->index, GetApplicationRules()[g_rules->index].hash);
+		if (g_runningRemote)
+		{
+			StringBuffer<256> computerName;
+			GetComputerNameW(computerName);
+			DEBUG_LOG(L"Remote: %s", computerName.data);
+		}
+		LogVfsInfo();
 	}
 	#endif
 
@@ -933,37 +1145,29 @@ void Init(const DetoursPayload& payload, u64 startTime)
 		g_directoryTable.Init(directoryTableMem, directoryTableCount, directoryTableSize);
 	}
 
-	if (g_runningRemote && g_isChild)
-		Rpc_GetParentWrittenFiles();
+	if (g_isChild)
+		Rpc_GetWrittenFiles();
 
 	g_stats.attach.time += GetTime() - startTime;
 	g_stats.attach.count = 1;
 
-	if (payload.storeObjFilesCompressed && g_rules->ShouldDecompressFiles(StringView()))
-	{
-		TimerScope ts(g_stats.preparseObjFiles);
-		g_objFilesPreloader.Start(cmdLine);
-	}
-	else if (g_rulesIndex == 1 || g_rulesIndex == 7 || g_rulesIndex == 11 || g_rulesIndex == 14)
-		PrepopulatePchIncludedFiles(cmdLine, g_rulesIndex);
+	g_filesCouldBeCompressed = payload.readIntermediateFilesCompressed && g_rules->CanDependOnCompressedFiles();
 }
 
 void Deinit(u64 startTime)
 {
-	g_objFilesPreloader.Stop();
-
 	if (g_isRunningWine) // mt.exe etc fails if detaching is not done during shutdown
 	{
 		DetourTransactionBegin();
-		DetourUpdateThread(GetCurrentThread());
 		DetourDetachFunctions();
-		DetourTransactionCommit();
+		::DetourTransactionCommit(); // Ignore errors
 	}
 
 	#if defined(UBA_PROFILE_DETOURED_CALLS)
 	#define DETOURED_FUNCTION(name) if (timer##name.count != 0) { char sb[1024]; sprintf_s(sb, sizeof(sb), "%s: %u %llu\n", #name, timer##name.count.load(), TimeToMs(timer##name.time.load())); WriteDebug(sb); }
 	DETOURED_FUNCTIONS
 	DETOURED_FUNCTIONS_MEMORY
+	DETOURED_FUNCTIONS_MEMORY_NON_WINE
 	#undef DETOURED_FUNCTION
 	#endif
 
@@ -989,7 +1193,7 @@ void PostDeinit()
 	#endif
 }
 
-}
+} // namespace uba
 
 extern "C"
 {
@@ -997,10 +1201,7 @@ extern "C"
 
 	UBA_DETOURED_API u32 UbaSendCustomMessage(const void* send, u32 sendSize, void* recv, u32 recvCapacity)
 	{
-		//TimerScope ts(g_stats.init);
-		SCOPED_WRITE_LOCK(g_communicationLock, pcs);
-		BinaryWriter writer;
-		writer.WriteByte(MessageType_Custom);
+		RPC_MESSAGE(Custom, log)
 		writer.WriteU32(sendSize);
 		writer.WriteBytes(send, sendSize);
 		writer.Flush();
@@ -1013,9 +1214,7 @@ extern "C"
 
 	UBA_DETOURED_API bool UbaFlushWrittenFiles()
 	{
-		SCOPED_WRITE_LOCK(g_communicationLock, pcs);
-		BinaryWriter writer;
-		writer.WriteByte(MessageType_FlushWrittenFiles);
+		RPC_MESSAGE(FlushWrittenFiles, log)
 		writer.Flush();
 		BinaryReader reader;
 		return reader.ReadBool();
@@ -1024,9 +1223,7 @@ extern "C"
 	UBA_DETOURED_API bool UbaUpdateEnvironment(const wchar_t* reason, bool resetStats)
 	{
 		{
-			SCOPED_WRITE_LOCK(g_communicationLock, pcs);
-			BinaryWriter writer;
-			writer.WriteByte(MessageType_UpdateEnvironment);
+			RPC_MESSAGE(UpdateEnvironment, log)
 			writer.WriteString(reason ? reason : L"");
 			writer.WriteBool(resetStats);
 			writer.Flush();
@@ -1052,9 +1249,7 @@ extern "C"
 		*outArguments = 0;
 		bool newProcess;
 		{
-			SCOPED_WRITE_LOCK(g_communicationLock, pcs);
-			BinaryWriter writer;
-			writer.WriteByte(MessageType_GetNextProcess);
+			RPC_MESSAGE(GetNextProcess, log)
 			writer.WriteU32(prevExitCode);
 			g_stats.Write(writer);
 			g_kernelStats.Write(writer);

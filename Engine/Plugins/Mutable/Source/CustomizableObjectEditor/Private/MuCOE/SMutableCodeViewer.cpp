@@ -2,13 +2,10 @@
 
 #include "MuCOE/SMutableCodeViewer.h"
 
-#include "DesktopPlatformModule.h"
-#include "EditorDirectories.h"
-#include "IDesktopPlatform.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Framework/Views/TableViewMetadata.h"
 #include "Misc/Paths.h"
-#include "MuCO/CustomizableObject.h"
+#include "MuCO/UnrealConversionUtils.h"
 #include "MuCO/UnrealToMutableTextureConversionUtils.h"
 #include "MuCOE/SMutableBoolViewer.h"
 #include "MuCOE/SMutableColorViewer.h"
@@ -25,9 +22,13 @@
 #include "MuCOE/SMutableSkeletonViewer.h"
 #include "MuCOE/SMutableStringViewer.h"
 #include "MuCOE/UnrealEditorPortabilityHelpers.h"
-#include "MuR/SystemPrivate.h"
+#include "MuCOE/Widgets/MutableExpanderArrow.h"
+#include "MuCO/CustomizableObject.h"
+#include "MuCO/CustomizableObjectPrivate.h"
+#include "MuCO/UnrealToMutableTextureConversionUtils.h"
 #include "MuT/ErrorLog.h"
 #include "MuT/TypeInfo.h"
+#include "MuR/SystemPrivate.h"
 #include "Widgets/SNullWidget.h"
 #include "Widgets/Colors/SColorBlock.h"
 #include "Widgets/Input/SButton.h"
@@ -35,10 +36,8 @@
 #include "Widgets/Input/SNumericEntryBox.h"
 #include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Views/STreeView.h"
-#include "MuCOE/Widgets/MutableExpanderArrow.h"
-
-
 #include "Widgets/Input/SSearchBox.h"
+#include "Engine/SkeletalMesh.h"
 #include "Internationalization/Regex.h"
 
 class FExtender;
@@ -294,11 +293,14 @@ void SMutableCodeViewer::ClearSelectedTreeRow() const
 	TreeView->ClearSelection();
 }
 
-void SMutableCodeViewer::SetCurrentModel(const TSharedPtr<mu::Model, ESPMode::ThreadSafe>& InMutableModel, const TArray<TSoftObjectPtr<const UTexture>>& InReferencedTextures)
+void SMutableCodeViewer::SetCurrentModel(const TSharedPtr<mu::FModel, ESPMode::ThreadSafe>& InMutableModel, 
+	const TArray<TSoftObjectPtr<const UTexture>>& InReferencedTextures,
+	const TArray<TSoftObjectPtr<const UStreamableRenderAsset>>& InReferencedMeshes )
 {
 	MutableModel = InMutableModel;
 	ReferencedTextures = InReferencedTextures;
-	PreviewParameters = mu::Model::NewParameters(MutableModel);
+	ReferencedMeshes = InReferencedMeshes;
+	PreviewParameters = mu::FModel::NewParameters(MutableModel);
 
 	RootNodes.Empty();
 	RootNodeAddresses.Empty();
@@ -342,14 +344,15 @@ void SMutableCodeViewer::SetCurrentModel(const TSharedPtr<mu::Model, ESPMode::Th
 }
 
 
-void SMutableCodeViewer::Construct(const FArguments& InArgs, const TSharedPtr<mu::Model, ESPMode::ThreadSafe>& InMutableModel,
-	const TArray<TSoftObjectPtr<const UTexture>>& InReferencedTextures )
+void SMutableCodeViewer::Construct(const FArguments& InArgs, const TSharedPtr<mu::FModel, ESPMode::ThreadSafe>& InMutableModel,
+	const TArray<TSoftObjectPtr<const UTexture>>& InReferencedTextures,
+	const TArray<TSoftObjectPtr<const UStreamableRenderAsset>>& InReferencedMeshes )
 {
 	// Min width allowed for the column. Needed to avoid having issues with the constants space being to small
 	// and then getting too tall on the y axis crashing the UI drawer.
 	constexpr float MinParametersCollWidth = 200;
 
-	SetCurrentModel(InMutableModel, InReferencedTextures);
+	SetCurrentModel(InMutableModel, InReferencedTextures, InReferencedMeshes);
 	
 	FToolBarBuilder ToolbarBuilder(TSharedPtr<const FUICommandList>(), FMultiBoxCustomization::None, TSharedPtr<FExtender>(), true);
 	ToolbarBuilder.SetLabelVisibility(EVisibility::Visible);
@@ -641,7 +644,7 @@ void SMutableCodeViewer::Construct(const FArguments& InArgs, const TSharedPtr<mu
 					[
 						// Generate a new Constants panel to show the data stored on the current mutable program
 						SAssignNew(ConstantsWidget, SMutableConstantsWidget,
-							&(MutableModel->GetPrivate()->m_program),
+							&(MutableModel->GetPrivate()->Program),
 							SharedThis(this))
 					]
 				]
@@ -826,7 +829,7 @@ void SMutableCodeViewer::CacheOperationsMatchingStringPattern()
 		// to start searching
 		SearchPayload.SetupRootBatch(RootNodeAddresses);
 
-		const mu::FProgram& Program = MutableModel->GetPrivate()->m_program;
+		const mu::FProgram& Program = MutableModel->GetPrivate()->Program;
 		GetOperationsMatchingStringPattern(SearchString,bIsSearchStringRegularExpression,SearchPayload, Program);
 	
 		// Dump the located resources array onto the navigation array
@@ -943,7 +946,7 @@ void SMutableCodeViewer::GenerateNavigationDropdownElements()
 		// Get the type as a string to be able to print it on the UI
 		const FText OperationTypeName = FText::FromString(ModelOperationTypeNames[OperationTypeIndex]);
 
-		const mu::OP_TYPE RepresentedType = ModelOperationTypes[OperationTypeIndex].Key;
+		const mu::EOpType RepresentedType = ModelOperationTypes[OperationTypeIndex].Key;
 		const uint32 OperationTypeInstancesCount = ModelOperationTypes[OperationTypeIndex].Value;
 		
 		// Get the Color to be used on the text that will represent the operation on the dropdown
@@ -958,7 +961,7 @@ void SMutableCodeViewer::GenerateNavigationDropdownElements()
 	{
 		const FText EntryName = FText::FromString("NONE");
 		const FSlateColor EntryColor = ColorPerComputationalCost[StaticCast<uint8>(EOperationComputationalCost::Standard)];
-		NoneOperationEntry = MakeShared<FMutableOperationElement>(mu::OP_TYPE::NONE,EntryName,0,EntryColor);
+		NoneOperationEntry = MakeShared<FMutableOperationElement>(mu::EOpType::NONE,EntryName,0,EntryColor);
 
 		// @warn While not visible this element must be part of the collection for the ComboBox to be able to work
 		// properly
@@ -969,7 +972,7 @@ void SMutableCodeViewer::GenerateNavigationDropdownElements()
 	{
 		const FText EntryName = FText::FromString("Selected Constant");	
 		const FSlateColor EntryColor = FSlateColor(FLinearColor(0.35f ,0.35f,1.0f,1));
-		ConstantBasedNavigationEntry = MakeShared<FMutableOperationElement>(mu::OP_TYPE::NONE,EntryName,0,EntryColor);
+		ConstantBasedNavigationEntry = MakeShared<FMutableOperationElement>(mu::EOpType::NONE,EntryName,0,EntryColor);
 		
 		// @warn While not visible this element must be part of the collection for the ComboBox to be able to work
 		// properly
@@ -993,15 +996,22 @@ TSharedRef<SWidget> SMutableCodeViewer::OnGenerateOpNavigationDropDownWidget(
 void SMutableCodeViewer::OnNavigationSelectedOperationChanged(
 	TSharedPtr<const FMutableOperationElement, ESPMode::ThreadSafe> MutableOperationElement, ESelectInfo::Type Arg)
 {
-	check (MutableOperationElement.IsValid());
+	// Handle the case where we do not want an option selected, for example, when clearing the selected option.
+	TSharedPtr<const FMutableOperationElement, ESPMode::ThreadSafe> NewSelectedElement = MutableOperationElement;
+	if (!NewSelectedElement.IsValid())
+	{
+		NewSelectedElement = NoneOperationEntry;
+	}
+	
+	check (NewSelectedElement.IsValid());
 
 	// Cache the currently selected operation set on the UI by the user
-	const mu::OP_TYPE NewOperationType = MutableOperationElement->OperationType;
+	const mu::EOpType NewOperationType = NewSelectedElement->OperationType;
 	OperationTypeToSearch = NewOperationType;
-	CurrentlySelectedOperationTypeElement = MutableOperationElement;
+	CurrentlySelectedOperationTypeElement = NewSelectedElement;
 	
 	// Only do the internal work if the type is one that makes sense searching
-	if (OperationTypeToSearch != mu::OP_TYPE::NONE)
+	if (OperationTypeToSearch != mu::EOpType::NONE)
 	{
 		// Locate all operations on the mutable operations tree (not the visual one) that do share the same operation type
 		// as the one selected. This will fill the array with the elements we should be looking for during the navigation operation
@@ -1021,7 +1031,7 @@ void SMutableCodeViewer::OnNavigationSelectedOperationChanged(
 void SMutableCodeViewer::GenerateNavigationOpTypeStrings()
 {
 	// Grab only the names from the operation types located during the caching of operation types of the model
-	for (const TTuple<mu::OP_TYPE, uint32>& LocatedOperationType : ModelOperationTypes)
+	for (const TTuple<mu::EOpType, uint32>& LocatedOperationType : ModelOperationTypes)
 	{
 		// Find the name of the Operation type
 		const uint16 OperationIndex = static_cast<uint16>(LocatedOperationType.Key);
@@ -1043,8 +1053,8 @@ void SMutableCodeViewer::OnSelectedOperationTypeFromTree()
 	
 	const TSharedPtr<FMutableCodeTreeElement> ReferenceOperationElement = TreeView->GetSelectedItems()[0];
 	
-	const mu::OP_TYPE OperationType =
-		MutableModel->GetPrivate()->m_program.GetOpType(ReferenceOperationElement->MutableOperation);
+	const mu::EOpType OperationType =
+		MutableModel->GetPrivate()->Program.GetOpType(ReferenceOperationElement->MutableOperation);
 
 	// Find the operation type directly in our array of operation elements (from the drop down)
 	const TSharedPtr<const FMutableOperationElement>* RepresentativeElement = FoundModelOperationTypeElements.
@@ -1088,7 +1098,7 @@ void SMutableCodeViewer::CacheAddressesOfOperationsOfType()
 	SearchPayload.SetupRootBatch(RootNodeAddresses);
 	
 	// Main update procedure run for the targeted state and the targeted parameter values
-	const mu::FProgram& Program = MutableModel->GetPrivate()->m_program;
+	const mu::FProgram& Program = MutableModel->GetPrivate()->Program;
 	GetOperationsOfType(OperationTypeToSearch,SearchPayload, Program);
 	
 	if (!SearchPayload.FoundElements.IsEmpty())
@@ -1102,7 +1112,7 @@ void SMutableCodeViewer::CacheAddressesOfOperationsOfType()
 	}
 }
 
-void SMutableCodeViewer::GetOperationsOfType(const mu::OP_TYPE& TargetOperationType,
+void SMutableCodeViewer::GetOperationsOfType(const mu::EOpType& TargetOperationType,
                                              FElementsSearchCache& InSearchPayload,
                                              const mu::FProgram& InProgram)
 {
@@ -1144,12 +1154,12 @@ void SMutableCodeViewer::CacheOperationTypesPresentOnModel()
 
 	// Initialize NodeOperationTypes with empty TPair for each possible mutable operation type
 	{
-		constexpr uint32 OperationTypesCount = static_cast<uint16>(mu::OP_TYPE::COUNT);
+		constexpr uint32 OperationTypesCount = static_cast<uint16>(mu::EOpType::COUNT);
 		ModelOperationTypes.Empty(OperationTypesCount);
 		for (uint32 Index = 0; Index < OperationTypesCount ; Index++)
 		{
-			mu::OP_TYPE TargetType = StaticCast<mu::OP_TYPE>(Index);
-			ModelOperationTypes.Add(TPair<mu::OP_TYPE,uint32>{TargetType,0});
+			mu::EOpType TargetType = StaticCast<mu::EOpType>(Index);
+			ModelOperationTypes.Add(TPair<mu::EOpType,uint32>{TargetType,0});
 		}
 	}
 	
@@ -1157,17 +1167,17 @@ void SMutableCodeViewer::CacheOperationTypesPresentOnModel()
 	// there are
 	{
 		// Get the types and the amount of instances of each unique operation on the mutable model
-		const mu::FProgram& Program = MutableModel->GetPrivate()->m_program;
-		const uint32 ProgramAddressesCount = Program.m_opAddress.Num();
+		const mu::FProgram& Program = MutableModel->GetPrivate()->Program;
+		const uint32 ProgramAddressesCount = Program.OpAddress.Num();
 		
 		// Ensure first operation type is NONE since we are skipping it due to it having to have that type
-		check (Program.GetOpType(Program.m_opAddress[0]) == mu::OP_TYPE::NONE);
+		check (Program.GetOpType(Program.OpAddress[0]) == mu::EOpType::NONE);
 
 		// Iterate over the addresses of the program and count how many instances each type has.
 		for (uint32 ProgramAddressesIndex = 1 ; ProgramAddressesIndex < ProgramAddressesCount; ProgramAddressesIndex++)
 		{
 			// Locate what is the position (index) of the operation type of the address on our collection of types found until now
-			const mu::OP_TYPE OperationType = Program.GetOpType(ProgramAddressesIndex);
+			const mu::EOpType OperationType = Program.GetOpType(ProgramAddressesIndex);
 			
 			// Increase the counter for this operation type
 			const uint16 TypeAsInteger = StaticCast<uint16>(OperationType);
@@ -1178,14 +1188,14 @@ void SMutableCodeViewer::CacheOperationTypesPresentOnModel()
 	// Remove all operation types that do have no operations present on the model
 	{
 		ModelOperationTypes.RemoveAll(
-		[](const TPair<mu::OP_TYPE, uint32>& Current)
+		[](const TPair<mu::EOpType, uint32>& Current)
 			{
 				return Current.Value == 0;
 			});
 	}
 	
 	// Sort the contents of the array of mutable operation types alphabetically
-	ModelOperationTypes.StableSort([&](const TPair<mu::OP_TYPE,uint32>& A, const TPair<mu::OP_TYPE,uint32>& B)
+	ModelOperationTypes.StableSort([&](const TPair<mu::EOpType,uint32>& A, const TPair<mu::EOpType,uint32>& B)
 	{
 		// Find the name
 		FString AString;
@@ -1332,27 +1342,39 @@ void SMutableCodeViewer::GenerateAllTreeElements()
 	// 	be ignored due to how we handle them when expanding and contracting elements (OnExpansionChanged)
 
 	// Generate all root nodes
-	const mu::Model::Private* ModelPrivate = MutableModel->GetPrivate();
-	const mu::FProgram& Program = ModelPrivate->m_program;
-	const uint32 StateCount = ModelPrivate->m_program.m_states.Num();
-	for ( uint32 StateIndex=0; StateIndex<StateCount; ++StateIndex )
+	const mu::FModel::Private* ModelPrivate = MutableModel->GetPrivate();
+	check(ModelPrivate);
+	const mu::FProgram& Program = ModelPrivate->Program;
+	const uint32 StateCount = Program.States.Num();
+	for ( uint32 StateIndex = 0; StateIndex < StateCount; ++StateIndex )
 	{
-		const mu::FProgram::FState& State = ModelPrivate->m_program.m_states[StateIndex];
-		FString Caption = FString::Printf( TEXT("state [%s]"), *State.Name );
+		const mu::FProgram::FState& State = Program.States[StateIndex];
+		const FString Caption = FString::Printf( TEXT("state [%s]"), *State.Name );
 
 		const FSlateColor LabelColor = ColorPerComputationalCost[StaticCast<uint8>(GetOperationTypeComputationalCost(
-			ModelPrivate->m_program.GetOpType(State.m_root)))];
+			Program.GetOpType(State.Root)))];
 
-		RootNodes.Add(MakeShareable(new FMutableCodeTreeElement(ItemCache.Num(),StateIndex, MutableModel, State.m_root, Caption,LabelColor)));
+		// Locate the "original" tree element :
+		// This may happen if for some reason the state is duplicated (should never happen)
+		const TSharedPtr<FMutableCodeTreeElement>* MainItemPtr = MainItemPerOp.Find(State.Root);
 
-		// Iterate over each root node and generate all the elements in a human readable pattern (Z Pattern)
-
-		constexpr  mu::OP::ADDRESS CommonParent = 0;
-		const FItemCacheKey Key = { CommonParent, State.m_root, StateIndex };
-
+		// Create a new root element and add it to the collection of root nodes
+		TSharedPtr<FMutableCodeTreeElement> RootNodeElement = MakeShareable(new FMutableCodeTreeElement(ItemCache.Num(),StateIndex, MutableModel, State.Root, Caption,LabelColor, MainItemPtr));
+		RootNodes.Add(RootNodeElement);
+		
 		// Add the element to the cache so we keep the indices straight.
-		ItemCache.Add(Key, RootNodes.Last());
-		GenerateElementRecursive(StateIndex,State.m_root,Program);
+		constexpr mu::OP::ADDRESS CommonParent = 0;
+		const FItemCacheKey Key = { CommonParent, State.Root, StateIndex };
+		ItemCache.Add(Key, RootNodeElement);
+		
+		if (!MainItemPtr)
+		{
+			// Cache this node as it may be duplicated of another state. Check the "MainItemPtr" initialization for more info
+			MainItemPerOp.Add(State.Root, RootNodeElement);
+
+			// Iterate over each root node and generate all the elements in a human-readable pattern (Z Pattern)
+			GenerateElementRecursive(StateIndex,State.Root,Program);
+		}
 	}
 	
 }
@@ -1363,19 +1385,17 @@ void SMutableCodeViewer::GenerateElementRecursive(const int32& InStateIndex, mu:
 	uint32 ChildIndex = 0;
 	auto AddOpFunc = [this, InParentAddress, &InProgram, &ChildIndex, &InStateIndex](mu::OP::ADDRESS ChildAddress, const FString& Caption)
 		{
-			if (ChildAddress)
 			{
 				const FItemCacheKey Key = { InParentAddress, ChildAddress, ChildIndex };
 				const TSharedPtr<FMutableCodeTreeElement>* CachedItem = ItemCache.Find(Key);
 
-				// Will this ever really hit?
-				check(!CachedItem);
-
-				if (!CachedItem)
+				// If not already cached then process it
+				if (ensure(!CachedItem))
 				{
 					// Locate the "original" tree element
 					const TSharedPtr<FMutableCodeTreeElement>* MainItemPtr = MainItemPerOp.Find(ChildAddress);
 
+					// Provide the color this element should be using for the displayed text
 					const FSlateColor LabelColor = ColorPerComputationalCost[StaticCast<uint8>(GetOperationTypeComputationalCost(InProgram.GetOpType(ChildAddress)))];
 
 					const TSharedPtr<FMutableCodeTreeElement> Item = MakeShareable(new FMutableCodeTreeElement(ItemCache.Num(),InStateIndex, MutableModel, ChildAddress, Caption, LabelColor, MainItemPtr));
@@ -1391,6 +1411,12 @@ void SMutableCodeViewer::GenerateElementRecursive(const int32& InStateIndex, mu:
 						GenerateElementRecursive(InStateIndex,ChildAddress, InProgram);
 					}
 				}
+				else
+				{
+					UE_LOG(LogMutable, Error, TEXT("An already processed operation is being re-processed in order to generate a tree row. "
+									"ParentAddress : %u , ChildAddress : %u , ChildIndex : %u "), InParentAddress, ChildAddress, ChildIndex);
+				}
+				
 			}
 			++ChildIndex;
 		};
@@ -1398,17 +1424,33 @@ void SMutableCodeViewer::GenerateElementRecursive(const int32& InStateIndex, mu:
 	
 	// For some specific parent operation types we create more detailed subtrees.
 	bool bUseGeneric = false;
-	const mu::OP_TYPE ParentOperationType = InProgram.GetOpType(InParentAddress);
+	const mu::EOpType ParentOperationType = InProgram.GetOpType(InParentAddress);
 	switch (ParentOperationType)
 	{
-	case mu::OP_TYPE::IM_SWITCH:
-	case mu::OP_TYPE::LA_SWITCH:
-	case mu::OP_TYPE::ME_SWITCH:
-	case mu::OP_TYPE::CO_SWITCH:
-	case mu::OP_TYPE::SC_SWITCH:
-	case mu::OP_TYPE::NU_SWITCH:
-	case mu::OP_TYPE::IN_SWITCH:
-	case mu::OP_TYPE::ED_SWITCH:
+	case mu::EOpType::IM_CONDITIONAL:
+	case mu::EOpType::LA_CONDITIONAL:
+	case mu::EOpType::ME_CONDITIONAL:
+	case mu::EOpType::CO_CONDITIONAL:
+	case mu::EOpType::SC_CONDITIONAL:
+	case mu::EOpType::NU_CONDITIONAL:
+	case mu::EOpType::IN_CONDITIONAL:
+	case mu::EOpType::ED_CONDITIONAL:
+	{
+		mu::OP::ConditionalArgs Args = InProgram.GetOpArgs<mu::OP::ConditionalArgs>(InParentAddress);
+		AddOpFunc(Args.condition, TEXT("cond "));
+		AddOpFunc(Args.yes, TEXT("true "));
+		AddOpFunc(Args.no, TEXT("false "));
+		break;
+	}
+
+	case mu::EOpType::IM_SWITCH:
+	case mu::EOpType::LA_SWITCH:
+	case mu::EOpType::ME_SWITCH:
+	case mu::EOpType::CO_SWITCH:
+	case mu::EOpType::SC_SWITCH:
+	case mu::EOpType::NU_SWITCH:
+	case mu::EOpType::IN_SWITCH:
+	case mu::EOpType::ED_SWITCH:
 	{
 		const uint8* OpData = InProgram.GetOpArgsPointer(InParentAddress);
 
@@ -1435,19 +1477,15 @@ void SMutableCodeViewer::GenerateElementRecursive(const int32& InStateIndex, mu:
 			mu::OP::ADDRESS At;
 			FMemory::Memcpy(&At, OpData, sizeof(mu::OP::ADDRESS));
 			OpData += sizeof(mu::OP::ADDRESS);
-
-			// This conditional is necessary to exactly match the generic op behaviour (see ForEachReference in Operations.cpp)
-			if (At)
-			{
-				FString Caption = FString::Printf(TEXT("case %d "), Condition);
-				AddOpFunc(At, Caption);
-			}
+			
+			FString Caption = FString::Printf(TEXT("case %d "), Condition);
+			AddOpFunc(At, Caption);
 		}
 
 		break;
 	}
 
-	case mu::OP_TYPE::IM_SWIZZLE:
+	case mu::EOpType::IM_SWIZZLE:
 	{
 		mu::OP::ImageSwizzleArgs Args = InProgram.GetOpArgs<mu::OP::ImageSwizzleArgs>(InParentAddress);
 		for (int32 Channel = 0; Channel < 4; ++Channel)
@@ -1458,7 +1496,7 @@ void SMutableCodeViewer::GenerateElementRecursive(const int32& InStateIndex, mu:
 		break;
 	}
 
-	case mu::OP_TYPE::CO_SWIZZLE:
+	case mu::EOpType::CO_SWIZZLE:
 	{
 		mu::OP::ColourSwizzleArgs Args = InProgram.GetOpArgs<mu::OP::ColourSwizzleArgs>(InParentAddress);
 		for (int32 Channel = 0; Channel < 4; ++Channel)
@@ -1469,44 +1507,35 @@ void SMutableCodeViewer::GenerateElementRecursive(const int32& InStateIndex, mu:
 		break;
 	}
 
-	case mu::OP_TYPE::IM_LAYER:
+	case mu::EOpType::IM_LAYER:
 	{
 		mu::OP::ImageLayerArgs Args = InProgram.GetOpArgs<mu::OP::ImageLayerArgs>(InParentAddress);
 		AddOpFunc(Args.base, TEXT("base "));
-		if (Args.mask)
-		{
-			AddOpFunc(Args.mask, TEXT("mask "));
-		}
+		AddOpFunc(Args.mask, TEXT("mask "));
 		AddOpFunc(Args.blended, TEXT("blended "));
 		break;
 	}
 
-	case mu::OP_TYPE::IM_LAYERCOLOUR:
+	case mu::EOpType::IM_LAYERCOLOUR:
 	{
 		mu::OP::ImageLayerColourArgs Args = InProgram.GetOpArgs<mu::OP::ImageLayerColourArgs>(InParentAddress);
 		AddOpFunc(Args.base, TEXT("base "));
-		if (Args.mask)
-		{
-			AddOpFunc(Args.mask, TEXT("mask "));
-		}
+		AddOpFunc(Args.mask, TEXT("mask "));
 		AddOpFunc(Args.colour, TEXT("colour "));
 		break;
 	}
 
-	case mu::OP_TYPE::IM_MULTILAYER:
+	case mu::EOpType::IM_MULTILAYER:
 	{
 		mu::OP::ImageMultiLayerArgs Args = InProgram.GetOpArgs<mu::OP::ImageMultiLayerArgs>(InParentAddress);
 		AddOpFunc(Args.rangeSize, TEXT("range "));
 		AddOpFunc(Args.base, TEXT("base "));
-		if (Args.mask)
-		{
-			AddOpFunc(Args.mask, TEXT("mask "));
-		}
+		AddOpFunc(Args.mask, TEXT("mask "));
 		AddOpFunc(Args.blended, TEXT("blended "));
 		break;
 	}
 
-	case mu::OP_TYPE::ME_ADDTAGS:
+	case mu::EOpType::ME_ADDTAGS:
 	{
 		const uint8* OpData = InProgram.GetOpArgsPointer(InParentAddress);
 
@@ -1524,18 +1553,208 @@ void SMutableCodeViewer::GenerateElementRecursive(const int32& InStateIndex, mu:
 		break;
 	}
 
-	default:
+	case mu::EOpType::ME_APPLYLAYOUT:
 	{
-		// Generic list of child operations
-		bUseGeneric = true;
+		mu::OP::MeshApplyLayoutArgs Args = InProgram.GetOpArgs<mu::OP::MeshApplyLayoutArgs>(InParentAddress);
+		AddOpFunc(Args.Layout, TEXT("layout "));
+		AddOpFunc(Args.Mesh, TEXT("mesh "));
 		break;
 	}
 
+	case mu::EOpType::ME_PREPARELAYOUT:
+	{
+		mu::OP::MeshPrepareLayoutArgs Args = InProgram.GetOpArgs<mu::OP::MeshPrepareLayoutArgs>(InParentAddress);
+		AddOpFunc(Args.Layout, TEXT("layout "));
+		AddOpFunc(Args.Mesh, TEXT("mesh "));
+		break;
+	}
+
+	case mu::EOpType::ME_DIFFERENCE:
+	{
+		const uint8* data = InProgram.GetOpArgsPointer(InParentAddress);
+
+		mu::OP::ADDRESS BaseAt = 0;
+		FMemory::Memcpy(&BaseAt, data, sizeof(mu::OP::ADDRESS));
+		AddOpFunc(BaseAt, TEXT("base "));
+		data += sizeof(mu::OP::ADDRESS);
+
+		mu::OP::ADDRESS TargetAt = 0;
+		FMemory::Memcpy(&TargetAt, data, sizeof(mu::OP::ADDRESS));
+		AddOpFunc(TargetAt, TEXT("target "));
+		data += sizeof(mu::OP::ADDRESS);
+		
+		break;
+	}
+		
+	case mu::EOpType::ME_MORPH:
+	{
+		const uint8* Data = InProgram.GetOpArgsPointer(InParentAddress);
+
+		mu::OP::ADDRESS FactorAt = 0;
+		FMemory::Memcpy(&FactorAt, Data, sizeof(mu::OP::ADDRESS));
+		AddOpFunc(FactorAt, TEXT("factor "));
+		Data += sizeof(mu::OP::ADDRESS);
+		
+		mu::OP::ADDRESS BaseAt = 0;
+		FMemory::Memcpy(&BaseAt, Data, sizeof(mu::OP::ADDRESS));
+		AddOpFunc(BaseAt, TEXT("base "));
+		Data += sizeof(mu::OP::ADDRESS);
+
+		mu::OP::ADDRESS TargetAt = 0;
+		FMemory::Memcpy(&TargetAt, Data, sizeof(mu::OP::ADDRESS));
+		AddOpFunc(TargetAt, TEXT("target "));
+		Data += sizeof(mu::OP::ADDRESS);
+		
+		break;
+	}
+		
+	case mu::EOpType::SC_CURVE:
+	{
+		mu::OP::ScalarCurveArgs Args = InProgram.GetOpArgs<mu::OP::ScalarCurveArgs>(InParentAddress);
+		AddOpFunc(Args.time, TEXT("time "));
+		AddOpFunc(Args.curve, TEXT("curve "));
+		break;
+	}
+		
+	case mu::EOpType::CO_SAMPLEIMAGE:
+	{
+		mu::OP::ColourSampleImageArgs Args = InProgram.GetOpArgs<mu::OP::ColourSampleImageArgs>(InParentAddress);
+		AddOpFunc(Args.Image, TEXT("image "));
+		AddOpFunc(Args.X, TEXT("x "));
+		AddOpFunc(Args.Y, TEXT("y "));
+		break;
+	}
+		
+	case mu::EOpType::IM_RESIZELIKE:
+	{
+		mu::OP::ImageResizeLikeArgs Args = InProgram.GetOpArgs<mu::OP::ImageResizeLikeArgs>(InParentAddress);
+		AddOpFunc(Args.Source, TEXT("src "));
+		AddOpFunc(Args.SizeSource, TEXT("sizeSrc "));
+		break;
+	}
+
+	case mu::EOpType::IN_ADDMESH:
+	case mu::EOpType::IN_ADDIMAGE:
+	case mu::EOpType::IN_ADDVECTOR:
+	case mu::EOpType::IN_ADDSCALAR:
+	case mu::EOpType::IN_ADDSTRING:
+	case mu::EOpType::IN_ADDCOMPONENT:
+	case mu::EOpType::IN_ADDSURFACE:
+	{
+		mu::OP::InstanceAddArgs Args = InProgram.GetOpArgs<mu::OP::InstanceAddArgs>(InParentAddress);
+		AddOpFunc(Args.instance, TEXT("instance "));
+		AddOpFunc(Args.value, TEXT("value "));
+		break;
+	}
+		
+	case mu::EOpType::IM_COMPOSE:
+	{
+		mu::OP::ImageComposeArgs Args = InProgram.GetOpArgs<mu::OP::ImageComposeArgs>(InParentAddress);
+		AddOpFunc(Args.layout, TEXT("layout "));
+		AddOpFunc(Args.base, TEXT("base "));
+		AddOpFunc(Args.blockImage, TEXT("blockImage "));
+		AddOpFunc(Args.mask, TEXT("mask "));
+		break;
+	}
+		
+	case mu::EOpType::IM_INTERPOLATE:
+	{
+		mu::OP::ImageInterpolateArgs Args = InProgram.GetOpArgs<mu::OP::ImageInterpolateArgs>(InParentAddress);
+		AddOpFunc(Args.Factor, TEXT("factor "));
+			
+		int32 TargetIndex = 0;
+		for (const mu::OP::ADDRESS& Operation : Args.Targets)
+		{
+			AddOpFunc(Operation, FString::Printf(TEXT("target %i "), TargetIndex++));
+		}
+		break;
+	}
+		
+	case mu::EOpType::IM_SATURATE:
+	{
+		mu::OP::ImageSaturateArgs Args = InProgram.GetOpArgs<mu::OP::ImageSaturateArgs>(InParentAddress);
+		AddOpFunc(Args.Base, TEXT("base "));
+		AddOpFunc(Args.Factor, TEXT("factor "));
+		break;
+	}
+		
+	case mu::EOpType::IM_COLOURMAP:
+	{
+		mu::OP::ImageColourMapArgs Args = InProgram.GetOpArgs<mu::OP::ImageColourMapArgs>(InParentAddress);
+		AddOpFunc(Args.Base, TEXT("base "));
+		AddOpFunc(Args.Mask, TEXT("mask "));
+		AddOpFunc(Args.Map, TEXT("map "));
+		break;
+	}
+		
+	case mu::EOpType::IM_BINARISE:
+	{
+		mu::OP::ImageBinariseArgs Args = InProgram.GetOpArgs<mu::OP::ImageBinariseArgs>(InParentAddress);
+		AddOpFunc(Args.Base, TEXT("base "));
+		AddOpFunc(Args.Threshold, TEXT("threshold "));
+		break;
+	}
+		
+	case mu::EOpType::IM_PATCH:
+	{
+		mu::OP::ImagePatchArgs Args = InProgram.GetOpArgs<mu::OP::ImagePatchArgs>(InParentAddress);
+		AddOpFunc(Args.base, TEXT("base "));
+		AddOpFunc(Args.patch, TEXT("patch "));
+		break;
+	}
+		
+	case mu::EOpType::IM_RASTERMESH:
+	{
+		mu::OP::ImageRasterMeshArgs Args = InProgram.GetOpArgs<mu::OP::ImageRasterMeshArgs>(InParentAddress);
+		AddOpFunc(Args.mesh, TEXT("mesh "));
+		AddOpFunc(Args.image, TEXT("image "));
+		AddOpFunc(Args.mask, TEXT("mask "));
+		AddOpFunc(Args.angleFadeProperties, TEXT("angleFadeProperties "));
+		AddOpFunc(Args.projector, TEXT("projector "));
+		break;
+	}
+		
+	case mu::EOpType::IM_DISPLACE:
+	{
+		mu::OP::ImageDisplaceArgs Args = InProgram.GetOpArgs<mu::OP::ImageDisplaceArgs>(InParentAddress);
+		AddOpFunc(Args.Source, TEXT("src "));
+		AddOpFunc(Args.DisplacementMap, TEXT("displacementMap "));
+		break;
+	}
+		
+	case mu::EOpType::IM_NORMALCOMPOSITE:
+	{
+		mu::OP::ImageNormalCompositeArgs Args = InProgram.GetOpArgs<mu::OP::ImageNormalCompositeArgs>(InParentAddress);
+		AddOpFunc(Args.base, TEXT("base "));
+		AddOpFunc(Args.normal, TEXT("normal "));
+		break;
+	}
+		
+	case mu::EOpType::IM_TRANSFORM:
+	{
+		mu::OP::ImageTransformArgs Args = InProgram.GetOpArgs<mu::OP::ImageTransformArgs>(InParentAddress);
+		AddOpFunc(Args.Base, TEXT("base "));
+		AddOpFunc(Args.OffsetX, TEXT("offsetX "));
+		AddOpFunc(Args.OffsetY, TEXT("offsetY "));
+		AddOpFunc(Args.ScaleX, TEXT("scaleX "));
+		AddOpFunc(Args.ScaleY, TEXT("scaleY "));
+		AddOpFunc(Args.Rotation, TEXT("rotation "));
+		break;
+	}
+
+	// Add here more operation types to define how they are exposed in the tree (set a Caption)
+		
+	default:
+		{
+			// Generic list of child operations
+			bUseGeneric = true;
+			break;
+		}
 	}
 
 	if (bUseGeneric)
 	{
-		// Find children of the provided element
+		// Find children of the provided element without adding any extra string to better identify what each of them represents
 		mu::ForEachReference(InProgram, InParentAddress, [this, &InProgram, AddOpFunc](mu::OP::ADDRESS ChildAddress)
 			{
 				AddOpFunc(ChildAddress,TEXT(""));
@@ -1546,25 +1765,26 @@ void SMutableCodeViewer::GenerateElementRecursive(const int32& InStateIndex, mu:
 		// Validate in case there is a mismatch in the custom processing of children and the generic one, which would cause problems.
 		ChildIndex = 0;
 
-		auto ValidateOpFunc = [this, InParentAddress, &ChildIndex](mu::OP::ADDRESS ChildAddress)
+		auto ValidateOpFunc = [this, InParentAddress, ParentOperationType, &ChildIndex](mu::OP::ADDRESS ChildAddress)
 		{
-			if (ChildAddress)
-			{
-				const FItemCacheKey Key = { InParentAddress, ChildAddress, ChildIndex };
-				const TSharedPtr<FMutableCodeTreeElement>* CachedItem = ItemCache.Find(Key);
-				check(CachedItem);
-			}
+			const FItemCacheKey Key = { InParentAddress, ChildAddress, ChildIndex };
+			const TSharedPtr<FMutableCodeTreeElement>* CachedItem = ItemCache.Find(Key);
+
+			// If this check fails could mean that in the switch above one type of OP processes its children in one
+			// order but in "ForEachReference" that same operation processes the same children in another order.
+			check(CachedItem);
+				
 			++ChildIndex;
 		};
 
-		mu::ForEachReference(InProgram, InParentAddress, [this, &InProgram, ValidateOpFunc](mu::OP::ADDRESS ChildAddress)
-			{
-				ValidateOpFunc(ChildAddress);
-			});
+		mu::ForEachReference(InProgram, InParentAddress, [this, ValidateOpFunc](mu::OP::ADDRESS ChildAddress)
+		{
+			ValidateOpFunc(ChildAddress);
+		});
 	}
 }
 
-SMutableCodeViewer::EOperationComputationalCost SMutableCodeViewer::GetOperationTypeComputationalCost(mu::OP_TYPE OperationType) const
+SMutableCodeViewer::EOperationComputationalCost SMutableCodeViewer::GetOperationTypeComputationalCost(mu::EOpType OperationType) const
 {
 	if (VeryExpensiveOperationTypes.Contains(OperationType))
 	{
@@ -1594,12 +1814,14 @@ TSharedRef<ITableRow> SMutableCodeViewer::GenerateRowForNodeTree(TSharedPtr<FMut
 	
 	// Generate a row element
 	TSharedRef<SMutableCodeTreeRow> Row = SNew(SMutableCodeTreeRow, InOwnerTable, InTreeNode);
-	
+
 	// Determine if a row should be painted as highlighted based on the selected item
 	if (TreeView->GetNumItemsSelected())
 	{
 		const TSharedPtr<FMutableCodeTreeElement> SelectedElement = TreeView->GetSelectedItems()[0];
-		if (InTreeNode->MutableOperation == SelectedElement->MutableOperation)
+		if (SelectedElement != InTreeNode &&
+			SelectedElement->MutableOperation > 0 &&
+			InTreeNode->MutableOperation == SelectedElement->MutableOperation)
 		{
 			Row->Highlight();
 		}
@@ -1617,7 +1839,7 @@ void SMutableCodeViewer::GetChildrenForInfo(TSharedPtr<FMutableCodeTreeElement> 
 	}
 
 	check(MutableModel);
-	const mu::FProgram& Program = MutableModel->GetPrivate()->m_program;
+	const mu::FProgram& Program = MutableModel->GetPrivate()->Program;
 
 	mu::OP::ADDRESS ParentAddress = InInfo->MutableOperation;
 
@@ -1625,7 +1847,6 @@ void SMutableCodeViewer::GetChildrenForInfo(TSharedPtr<FMutableCodeTreeElement> 
 	uint32 ChildIndex = 0;
 	mu::ForEachReference(Program, InInfo->MutableOperation, [this, ParentAddress, &ChildIndex, &OutChildren](mu::OP::ADDRESS ChildAddress)
 	{
-		if (ChildAddress)
 		{
 			const FItemCacheKey Key = { ParentAddress, ChildAddress, ChildIndex };
 			const TSharedPtr<FMutableCodeTreeElement>* CachedItem = ItemCache.Find(Key);
@@ -1685,7 +1906,7 @@ void SMutableCodeViewer::OnExpansionChanged(TSharedPtr<FMutableCodeTreeElement> 
 void SMutableCodeViewer::GetVisibleChildren(TSharedPtr<FMutableCodeTreeElement> InInfo, TSet<TSharedPtr<FMutableCodeTreeElement>>& OutChildren)
 {
 	check(MutableModel);
-	const mu::FProgram& MutableProgram = MutableModel->GetPrivate()->m_program;
+	const mu::FProgram& MutableProgram = MutableModel->GetPrivate()->Program;
 	
 	TArray<TSharedPtr<FMutableCodeTreeElement>> ToSearchForChildren;
 	ToSearchForChildren.Add(InInfo);
@@ -1701,7 +1922,6 @@ void SMutableCodeViewer::GetVisibleChildren(TSharedPtr<FMutableCodeTreeElement> 
 		uint32 ChildIndex = 0;
 		mu::ForEachReference(MutableProgram, ParentAddress, [this, ParentAddress, &ChildIndex, &OutChildren, &ToSearchForChildren ](mu::OP::ADDRESS ChildAddress)
 		{
-			if (ChildAddress)
 			{
 				const FItemCacheKey Key = { ParentAddress, ChildAddress, ChildIndex };
 				const TSharedPtr<FMutableCodeTreeElement> CachedItem = *ItemCache.Find(Key);
@@ -1764,19 +1984,19 @@ void SMutableCodeViewer::OnSelectionChanged(TSharedPtr<FMutableCodeTreeElement> 
 	bIsPreviewPendingUpdate = true;
 
 	SelectedOperationAddress = SelectedNodes[0]->MutableOperation;
-	const mu::OP_TYPE OperationType = MutableModel->GetPrivate()->m_program.GetOpType(SelectedOperationAddress);
-	const mu::DATATYPE OperationDataType = mu::GetOpDataType(OperationType);
+	const mu::EOpType OperationType = MutableModel->GetPrivate()->Program.GetOpType(SelectedOperationAddress);
+	const mu::EDataType OperationDataType = mu::GetOpDataType(OperationType);
 	
 	switch (OperationDataType)
 	{
-	case mu::DT_LAYOUT:
+	case mu::EDataType::Layout:
 	{
 		// Create or reuse the UI
 		PrepareLayoutViewer();
 		break;
 	}
 
-	case mu::DT_IMAGE:
+	case mu::EDataType::Image:
 	{
 		// Create or reuse the UI
 		bSelectedOperationIsImage = true;
@@ -1784,21 +2004,21 @@ void SMutableCodeViewer::OnSelectionChanged(TSharedPtr<FMutableCodeTreeElement> 
 		break;
 	}
 
-	case mu::DT_MESH:
+	case mu::EDataType::Mesh:
 	{
 		// Create or reuse the UI
 		PrepareMeshViewer();
 		break;
 	}
 
-	case mu::DT_INSTANCE:
+	case mu::EDataType::Instance:
 	{
 		// Create or reuse the UI
 		PrepareInstanceViewer();
 		break;
 	}
 
-	case mu::DT_SCALAR:
+	case mu::EDataType::Scalar:
 	{
 		// Create or reuse the UI
 		if (!PreviewScalarViewer)
@@ -1810,14 +2030,14 @@ void SMutableCodeViewer::OnSelectionChanged(TSharedPtr<FMutableCodeTreeElement> 
 		break;
 	}
 
-	case mu::DT_STRING:
+	case mu::EDataType::String:
 	{
 		// Create or reuse the UI
 		PrepareStringViewer();
 		break;
 	}
 
-	case mu::DT_COLOUR:
+	case mu::EDataType::Color:
 	{
 		// Create or reuse the UI
 		if (!PreviewColorViewer)
@@ -1829,7 +2049,7 @@ void SMutableCodeViewer::OnSelectionChanged(TSharedPtr<FMutableCodeTreeElement> 
 		break;
 	}
 
-	case mu::DT_INT:
+	case mu::EDataType::Int:
 	{
 		// Create or reuse the UI
 		if (!PreviewIntViewer)
@@ -1841,7 +2061,7 @@ void SMutableCodeViewer::OnSelectionChanged(TSharedPtr<FMutableCodeTreeElement> 
 		break;
 	}
 
-	case mu::DT_BOOL:
+	case mu::EDataType::Bool:
 	{
 		// Create or reuse the UI
 		if (!PreviewBoolViewer)
@@ -1853,7 +2073,7 @@ void SMutableCodeViewer::OnSelectionChanged(TSharedPtr<FMutableCodeTreeElement> 
 		break;
 	}
 
-	case mu::DT_PROJECTOR:
+	case mu::EDataType::Projector:
 	{
 		// Create or reuse the UI
 		PrepareProjectorViewer();
@@ -1871,8 +2091,9 @@ void SMutableCodeViewer::OnSelectionChanged(TSharedPtr<FMutableCodeTreeElement> 
 TSharedPtr<SWidget> SMutableCodeViewer::OnTreeContextMenuOpening()
 {
 	FMenuBuilder MenuBuilder(true, nullptr);
-	
-	if (TreeView->GetSelectedItems().Num())
+
+	// Only show the Ui for operations different from "None" or "0"
+	if (TreeView->GetSelectedItems().Num() && TreeView->GetSelectedItems()[0]->MutableOperation > 0)
 	{
 		if (TreeView->GetSelectedItems().Num() == 1)
 		{
@@ -1933,6 +2154,7 @@ void SMutableCodeViewer::OnRowReleased(const TSharedRef<ITableRow>& InTreeRow)
 }
 #pragma endregion
 
+
 #pragma region Highlight Methods
 void SMutableCodeViewer::HighlightDuplicatesOfEntry(const TSharedPtr<FMutableCodeTreeElement>& InTargetEntry)
 {
@@ -1941,6 +2163,12 @@ void SMutableCodeViewer::HighlightDuplicatesOfEntry(const TSharedPtr<FMutableCod
 		ClearHighlightedItems();
 	}
 
+	// Do not highlight empty entries
+	if (InTargetEntry->MutableOperation == 0)
+	{
+		return;
+	}
+	
 	// Highlight the elements related to the currently selected item of the tree
 	HighlightedOperation = InTargetEntry->MutableOperation;
 
@@ -1957,6 +2185,7 @@ void SMutableCodeViewer::HighlightDuplicatesOfEntry(const TSharedPtr<FMutableCod
 	bIsElementHighlighted = true;
 }
 
+
 void SMutableCodeViewer::ClearHighlightedItems()
 {
 	// Clear the previously highlighted elements
@@ -1971,7 +2200,6 @@ void SMutableCodeViewer::ClearHighlightedItems()
 				SMutableCodeTreeRow* MutableRow = static_cast<SMutableCodeTreeRow*>(TableRow.Get());
 				MutableRow->ResetHighlight();
 			}
-
 		}
 	}
 
@@ -1984,7 +2212,7 @@ void SMutableCodeViewer::ClearHighlightedItems()
 
 void SMutableCodeViewer::TreeExpandElements(TArray<TSharedPtr<FMutableCodeTreeElement>>& InElementsToExpand, 
 	bool bForceExpandDuplicates /*= false*/,
-	mu::DATATYPE FilteringDataType /*= mu::DATATYPE::DT_NONE*/,
+	mu::EDataType FilteringDataType /*= mu::EDataType::None*/,
 	TSharedPtr<FProcessedOperationsBuffer> InExpandedOperationsBuffer /* = nullptr */)
 {
 	if (InElementsToExpand.IsEmpty())
@@ -2019,11 +2247,11 @@ void SMutableCodeViewer::TreeExpandElements(TArray<TSharedPtr<FMutableCodeTreeEl
 		// Identifier of the element. May be repeated if there are elements duplicating another element
 		const mu::OP::ADDRESS OperationAddress = Item->MutableOperation;
 		
-		// Filter the elements being expanded if the user has defined a desired DATATYPE
-		if (FilteringDataType != mu::DATATYPE::DT_NONE)
+		// Filter the elements being expanded if the user has defined a desired EDataType
+		if (FilteringDataType != mu::EDataType::None)
 		{
-			const mu::OP_TYPE OperationType = Item->MutableModel->GetPrivate()->m_program.GetOpType(OperationAddress);
-			const mu::DATATYPE OperationDataType = mu::GetOpDataType(OperationType);
+			const mu::EOpType OperationType = Item->MutableModel->GetPrivate()->Program.GetOpType(OperationAddress);
+			const mu::EDataType OperationDataType = mu::GetOpDataType(OperationType);
 
 			// If it is not of the desired type then ignore it and continue to the next pending element
 			if (OperationDataType != FilteringDataType)
@@ -2152,7 +2380,7 @@ void SMutableCodeViewer::TreeExpandUnique()
 void SMutableCodeViewer::TreeExpandInstance()
 {
 	// Expand only the items that match the datatype provided
-	TreeExpandElements(RootNodes,false, mu::DT_INSTANCE);
+	TreeExpandElements(RootNodes,false, mu::EDataType::Instance);
 }
 
 #pragma endregion
@@ -2166,18 +2394,18 @@ void SMutableCodeViewer::CacheRootNodeAddresses()
 
 	TArray<mu::OP::ADDRESS> FoundRootNodeAddresses;
 	
-	const mu::Model::Private* ModelPrivate = MutableModel->GetPrivate();
-	const int32 StateCount = ModelPrivate->m_program.m_states.Num();
+	const mu::FModel::Private* ModelPrivate = MutableModel->GetPrivate();
+	const int32 StateCount = ModelPrivate->Program.States.Num();
 	for ( int32 StateIndex=0; StateIndex < StateCount; ++StateIndex )
 	{
-		const mu::FProgram::FState& State = ModelPrivate->m_program.m_states[StateIndex];
-		FoundRootNodeAddresses.Add(State.m_root);
+		const mu::FProgram::FState& State = ModelPrivate->Program.States[StateIndex];
+		FoundRootNodeAddresses.Add(State.Root);
 	}
 
 	RootNodeAddresses = MoveTemp(FoundRootNodeAddresses);
 }
 
- void SMutableCodeViewer::CacheAddressesRelatedWithConstantResource(const mu::DATATYPE ConstantDataType,
+ void SMutableCodeViewer::CacheAddressesRelatedWithConstantResource(const mu::EDataType ConstantDataType,
 	const int32 IndexOnConstantsArray)
 {
 	check(MutableModel);
@@ -2197,7 +2425,7 @@ void SMutableCodeViewer::CacheRootNodeAddresses()
 	SearchPayload.SetupRootBatch(RootNodeAddresses);
 	
 	// Main update procedure run for the targeted state and the targeted parameter values
-	const mu::FProgram& Program = MutableModel->GetPrivate()->m_program; 
+	const mu::FProgram& Program = MutableModel->GetPrivate()->Program; 
 	GetOperationsReferencingConstantResource(ConstantDataType,IndexOnConstantsArray,SearchPayload, Program);
 	
 	// At this point we did get all the addresses of operations that do involve the usage of our resource
@@ -2209,19 +2437,21 @@ void SMutableCodeViewer::CacheRootNodeAddresses()
 		// Dump the located resources array onto the navigation array since we have content to navigate over
 		NavigationElements = MoveTemp(SearchPayload.FoundElements);
 		SortElementsByTreeIndex(NavigationElements);
-		
-		// Reset the navigation index
-		NavigationIndex = -1;
 	}
 	else
 	{
-		UE_LOG(LogTemp,Error,TEXT("The provided constant index does not seem to be used anywere : Make sure the index is valid and that IsConstantResourceUsedByOperation() switch is up to date"));
+		TargetedTypeSelector->SetSelectedItem(NoneOperationEntry);
+		NavigationElements.Reset();
+		UE_LOG(LogTemp,Error,TEXT("The provided constant index does not seem to be used anywhere : Make sure the index is valid and that IsConstantResourceUsedByOperation() switch is up to date"));
 	}
+
+	// Reset the navigation index
+	NavigationIndex = -1;
 }
 
 
 void SMutableCodeViewer::GetOperationsReferencingConstantResource(
-	const mu::DATATYPE ConstantDataType,
+	const mu::EDataType ConstantDataType,
 	const int32 IndexOnConstantsArray,
 	FElementsSearchCache& InSearchPayload,
 	const mu::FProgram& InProgram)
@@ -2260,14 +2490,14 @@ void SMutableCodeViewer::GetOperationsReferencingConstantResource(
 }
 
 bool SMutableCodeViewer::IsConstantResourceUsedByOperation(const int32 IndexOnConstantsArray,
-	const mu::DATATYPE ConstantDataType, const mu::OP::ADDRESS OperationAddress, const mu::FProgram& InProgram) const
+	const mu::EDataType ConstantDataType, const mu::OP::ADDRESS OperationAddress, const mu::FProgram& InProgram) const
 {
 	// Cache the current operation type to know where to look and what to check
-	const mu::OP_TYPE OperationType = InProgram.GetOpType(OperationAddress);
+	const mu::EOpType OperationType = InProgram.GetOpType(OperationAddress);
 
 	// Making usage of the operation data type is not valid since some operations while return one type do, in fact,
 	// contain data from other types (like the mesh constant for example that contains mesh, skeleton and physics asset)
-	// const mu::DATATYPE DataType = mu::GetOpDataType(OperationType);
+	// const mu::EDataType DataType = mu::GetOpDataType(OperationType);
 	// if (DataType != ConstantDataType)
 	// {
 	// 	return false;
@@ -2279,42 +2509,68 @@ bool SMutableCodeViewer::IsConstantResourceUsedByOperation(const int32 IndexOnCo
 	// Check if the operation data type is compatible with the type of resources we are providing
 	switch (ConstantDataType)
 	{
-		case mu::DATATYPE::DT_STRING:
+		case mu::EDataType::String:
 			{
 				// TIP: To know if they represent a constant value check the code on code runner to see if they read from the constants array
-				if (OperationType == mu::OP_TYPE::ST_CONSTANT)
+				if (OperationType == mu::EOpType::ST_CONSTANT)
 				{
 					bResourceLocated = IndexOnConstantsArray == InProgram.GetOpArgs<mu::OP::ResourceConstantArgs>(OperationAddress).value;
 				}
-				else if (OperationType == mu::OP_TYPE::IN_ADDSTRING)
+				else if (OperationType == mu::EOpType::IN_ADDSTRING)
 				{
 					bResourceLocated = IndexOnConstantsArray == InProgram.GetOpArgs<mu::OP::InstanceAddArgs>(OperationAddress).name;
 				}
-				else if (OperationType == mu::OP_TYPE::IN_ADDMESH)
+				else if (OperationType == mu::EOpType::IN_ADDMESH)
 				{
 					bResourceLocated = IndexOnConstantsArray == InProgram.GetOpArgs<mu::OP::InstanceAddArgs>(OperationAddress).name;
 				}
-				else if(OperationType == mu::OP_TYPE::IN_ADDIMAGE)
+				else if(OperationType == mu::EOpType::IN_ADDIMAGE)
 				{
 					bResourceLocated = IndexOnConstantsArray == InProgram.GetOpArgs<mu::OP::InstanceAddArgs>(OperationAddress).name;
 				}
-				else if (OperationType == mu::OP_TYPE::IN_ADDVECTOR)
+				else if (OperationType == mu::EOpType::IN_ADDVECTOR)
 				{
 					bResourceLocated = IndexOnConstantsArray == InProgram.GetOpArgs<mu::OP::InstanceAddArgs>(OperationAddress).name;
 				}
-				else if (OperationType == mu::OP_TYPE::IN_ADDSCALAR)
+				else if (OperationType == mu::EOpType::IN_ADDSCALAR)
 				{
 					bResourceLocated = IndexOnConstantsArray == InProgram.GetOpArgs<mu::OP::InstanceAddArgs>(OperationAddress).name;
 				}
-				else if (OperationType == mu::OP_TYPE::IN_ADDCOMPONENT)
+				else if (OperationType == mu::EOpType::IN_ADDCOMPONENT)
 				{
 					bResourceLocated = IndexOnConstantsArray == InProgram.GetOpArgs<mu::OP::InstanceAddArgs>(OperationAddress).name;
 				}
-				else if (OperationType == mu::OP_TYPE::IN_ADDSURFACE)
+				else if (OperationType == mu::EOpType::IN_ADDSURFACE)
 				{
 					bResourceLocated = IndexOnConstantsArray == InProgram.GetOpArgs<mu::OP::InstanceAddArgs>(OperationAddress).name;
 				}
-				else if (OperationType == mu::OP_TYPE::ME_BINDSHAPE)
+				else if (OperationType == mu::EOpType::IN_CONDITIONAL)
+				{
+					mu::OP::ConditionalArgs Arguments = InProgram.GetOpArgs<mu::OP::ConditionalArgs>(OperationAddress);
+					
+					if (IndexOnConstantsArray == Arguments.condition)
+					{
+						bResourceLocated = true;
+						break;
+					}
+
+					if (IndexOnConstantsArray == Arguments.yes)
+					{
+						bResourceLocated = true;
+						break;
+					}
+
+					if (IndexOnConstantsArray == Arguments.no)
+					{
+						bResourceLocated = true;
+						break;
+					}
+				}
+				else if (OperationType == mu::EOpType::IN_ADDEXTENSIONDATA)
+				{
+					bResourceLocated = IndexOnConstantsArray == InProgram.GetOpArgs<mu::OP::InstanceAddExtensionDataArgs>(OperationAddress).ExtensionDataName;
+				}
+				else if (OperationType == mu::EOpType::ME_BINDSHAPE)
 				{
 					mu::OP::MeshBindShapeArgs Arguments = InProgram.GetOpArgs<mu::OP::MeshBindShapeArgs>(OperationAddress);
 					const uint8_t* Data = InProgram.GetOpArgsPointer(OperationAddress);
@@ -2333,19 +2589,43 @@ bool SMutableCodeViewer::IsConstantResourceUsedByOperation(const int32 IndexOnCo
 						if (*Data == IndexOnConstantsArray)
 						{
 							bResourceLocated = true;
-							break;
+							continue;
 						}
 						
 						Data += sizeof(int32);
 					}
 				}
-				
+				else if (OperationType == mu::EOpType::ME_ADDTAGS)
+				{
+					 const uint8* OpData = InProgram.GetOpArgsPointer(OperationAddress);
+					
+					 mu::OP::ADDRESS SourceAddress;
+					 FMemory::Memcpy(&SourceAddress, OpData, sizeof(mu::OP::ADDRESS));
+					 OpData += sizeof(mu::OP::ADDRESS);
+					
+					 uint16 TagCount;
+					 FMemory::Memcpy(&TagCount, OpData, sizeof(uint16));
+					 OpData += sizeof(uint16);
+					
+					for (int32 TagIndex = 0; TagIndex < TagCount; ++TagIndex)
+					{
+						// Exit once we know that the data is pointing to the index provided
+						if (*OpData == IndexOnConstantsArray)
+						{
+							bResourceLocated = true;
+							continue;
+						}
+						
+						OpData += sizeof(uint16);
+					}
+				}
+
 				break;
 			}
 
-		case mu::DATATYPE::DT_IMAGE:
+		case mu::EDataType::Image:
 			{
-				if (OperationType == mu::OP_TYPE::IM_CONSTANT)
+				if (OperationType == mu::EOpType::IM_CONSTANT)
 				{
 					bResourceLocated = IndexOnConstantsArray == InProgram.GetOpArgs<mu::OP::ResourceConstantArgs>(OperationAddress).value;
 				} 
@@ -2353,54 +2633,77 @@ bool SMutableCodeViewer::IsConstantResourceUsedByOperation(const int32 IndexOnCo
 				break;
 			}
 
-		case mu::DATATYPE::DT_MESH:
+		case mu::EDataType::Mesh:
 			{
-				if (OperationType == mu::OP_TYPE::ME_CONSTANT)
+				if (OperationType == mu::EOpType::ME_CONSTANT)
 				{
-					bResourceLocated = IndexOnConstantsArray == InProgram.GetOpArgs<mu::OP::MeshConstantArgs>(OperationAddress).value;
+					mu::OP::MeshConstantArgs Args = InProgram.GetOpArgs<mu::OP::MeshConstantArgs>(OperationAddress);
+					mu::FConstantResourceIndex ResourceIndex = *reinterpret_cast<const mu::FConstantResourceIndex*>(&Args.Value);
+					
+					if (!ResourceIndex.Streamable)
+					{
+						bResourceLocated = IndexOnConstantsArray == ResourceIndex.Index;
+					}
+					else
+					{
+						int32 DebuggerIndexOffset = InProgram.ConstantMeshesPermanent.Num();
+						for (const TPair<uint32, TSharedPtr<const mu::FMesh>>& Entry : InProgram.ConstantMeshesStreamed)
+						{
+							if (Entry.Key == ResourceIndex.Index)
+							{
+								bResourceLocated = IndexOnConstantsArray == DebuggerIndexOffset;
+								break;
+							}
+							++DebuggerIndexOffset;
+						}
+					}
 				}
 				break;
 			}
 
-		case mu::DATATYPE::DT_LAYOUT:
+		case mu::EDataType::Layout:
 			{
-				if (OperationType == mu::OP_TYPE::LA_CONSTANT)
+				if (OperationType == mu::EOpType::LA_CONSTANT)
 				{
 					bResourceLocated = IndexOnConstantsArray == InProgram.GetOpArgs<mu::OP::ResourceConstantArgs>(OperationAddress).value;
 				}
 				break;
 			}
 
-		case mu::DATATYPE::DT_PROJECTOR:
+		case mu::EDataType::Projector:
 			{
-				if (OperationType == mu::OP_TYPE::PR_CONSTANT)
+				if (OperationType == mu::EOpType::PR_CONSTANT)
 				{
 					bResourceLocated = IndexOnConstantsArray == InProgram.GetOpArgs<mu::OP::ResourceConstantArgs>(OperationAddress).value;
 				}
 				break;
 			}
 
-		case mu::DATATYPE::DT_MATRIX:
+		case mu::EDataType::Matrix:
 			{
-				if (OperationType == mu::OP_TYPE::ME_TRANSFORM)
+				if (OperationType == mu::EOpType::ME_TRANSFORM)
 				{
 					bResourceLocated = IndexOnConstantsArray == InProgram.GetOpArgs<mu::OP::MeshTransformArgs>(OperationAddress).matrix;
 				}
-				else if (OperationType == mu::OP_TYPE::ME_TRANSFORMWITHMESH)
+				else if (OperationType == mu::EOpType::ME_TRANSFORMWITHMESH)
 				{
 					bResourceLocated = IndexOnConstantsArray == InProgram.GetOpArgs<mu::OP::MeshTransformWithinMeshArgs>(OperationAddress).matrix;
+				}
+				else if (OperationType == mu::EOpType::MA_CONSTANT)
+				{
+					bResourceLocated = IndexOnConstantsArray == InProgram.GetOpArgs<mu::OP::MatrixConstantArgs>(OperationAddress).value;
 				}
 				break;
 			}
 
-		case mu::DATATYPE::DT_SHAPE:
+		case mu::EDataType::Shape:
 			{
-				if (OperationType == mu::OP_TYPE::ME_CLIPMORPHPLANE)
+				if (OperationType == mu::EOpType::ME_CLIPMORPHPLANE)
 				{
 					const mu::OP::MeshClipMorphPlaneArgs Arguments =  InProgram.GetOpArgs<mu::OP::MeshClipMorphPlaneArgs>(OperationAddress);
 					
 					// Morph shape
-					bResourceLocated = IndexOnConstantsArray == Arguments.morphShape;
+					bResourceLocated = IndexOnConstantsArray == Arguments.MorphShape;
 					if (bResourceLocated)
 					{
 						break;
@@ -2409,32 +2712,44 @@ bool SMutableCodeViewer::IsConstantResourceUsedByOperation(const int32 IndexOnCo
 					if (Arguments.VertexSelectionType == EClipVertexSelectionType::Shape)
 					{
 						// Selection Shape
-						bResourceLocated = IndexOnConstantsArray == InProgram.GetOpArgs<mu::OP::MeshClipMorphPlaneArgs>(OperationAddress).vertexSelectionShapeOrBone;
+						bResourceLocated = IndexOnConstantsArray == InProgram.GetOpArgs<mu::OP::MeshClipMorphPlaneArgs>(OperationAddress).VertexSelectionShapeOrBone;
 					}
 				}
 				break;
 			}
 		
-		case mu::DATATYPE::DT_CURVE:
+		case mu::EDataType::Curve:
 			{
-				if (OperationType == mu::OP_TYPE::SC_CURVE)
+				if (OperationType == mu::EOpType::SC_CURVE)
 				{
 					bResourceLocated = IndexOnConstantsArray == InProgram.GetOpArgs<mu::OP::ScalarCurveArgs>(OperationAddress).curve;
 				}
 				break;
 			}
 
-		case mu::DATATYPE::DT_SKELETON:
+		case mu::EDataType::Skeleton:
 			{
-				if (OperationType == mu::OP_TYPE::ME_CONSTANT)
+				if (OperationType == mu::EOpType::ME_CONSTANT)
 				{
-					bResourceLocated = IndexOnConstantsArray == InProgram.GetOpArgs<mu::OP::MeshConstantArgs>(OperationAddress).skeleton;
+					bResourceLocated = IndexOnConstantsArray == InProgram.GetOpArgs<mu::OP::MeshConstantArgs>(OperationAddress).Skeleton;
+				}
+				else if (OperationType == mu::EOpType::ME_SETSKELETON)
+				{
+					bResourceLocated = IndexOnConstantsArray == InProgram.GetOpArgs<mu::OP::MeshSetSkeletonArgs>(OperationAddress).Skeleton;
+				}
+				break;
+			}
+		case mu::EDataType::PhysicsAsset:
+			{
+				if (OperationType == mu::EOpType::ME_CONSTANT)
+				{
+					bResourceLocated = IndexOnConstantsArray == InProgram.GetOpArgs<mu::OP::MeshConstantArgs>(OperationAddress).PhysicsBody;
 				}
 				break;
 			}
 
 		// Invalid types
-		case mu::DATATYPE::DT_NONE:
+		case mu::EDataType::None:
 		default:
 			{
 				checkNoEntry();
@@ -2453,27 +2768,28 @@ bool SMutableCodeViewer::IsConstantResourceUsedByOperation(const int32 IndexOnCo
 namespace
 {
 	/** Test implementation to provide image parameters. It will generate some images of a fixed size and format. */
-	class TestResourceProvider : public mu::ExternalResourceProvider
+	class TestResourceProvider : public mu::FExternalResourceProvider
 	{
 		static inline const mu::FImageDesc IMAGE_DESC = 
-			mu::FImageDesc(mu::FImageSize(1024, 1024), mu::EImageFormat::IF_RGBA_UBYTE, 1);
+			mu::FImageDesc(mu::FImageSize(1024, 1024), mu::EImageFormat::RGBA_UByte, 1);
 
 	public:
 
 		/** */
 		TArray<TSoftObjectPtr<const UTexture>> ReferencedTextures;
+		TArray<TSoftObjectPtr<const UStreamableRenderAsset>> ReferencedMeshes;
 
 	public:
 
 
-		virtual TTuple<UE::Tasks::FTask, TFunction<void()>> GetImageAsync(FName Id, uint8 MipmapsToSkip, TFunction<void(mu::Ptr<mu::Image>)>& ResultCallback) override
+		virtual TTuple<UE::Tasks::FTask, TFunction<void()>> GetImageAsync(FName Id, uint8 MipmapsToSkip, TFunction<void(TSharedPtr<mu::FImage>)>& ResultCallback) override
 		{
 			MUTABLE_CPUPROFILER_SCOPE(TestImageProvider_GetImage);
 
 			int32 Size = IMAGE_DESC.m_size[0];
 			Size = FMath::Max(4, Size / (1 << MipmapsToSkip));
 
-			mu::Ptr<mu::Image> Image = new mu::Image(
+			TSharedPtr<mu::FImage> Image = MakeShared<mu::FImage>(
 				Size, Size, IMAGE_DESC.m_lods,
 				IMAGE_DESC.m_format,
 				mu::EInitializationType::NotInitialized);
@@ -2508,13 +2824,13 @@ namespace
 			return MakeTuple(UE::Tasks::MakeCompletedTask<void>(), []() -> void {});
 		}
 
-		virtual mu::FImageDesc GetImageDesc(FName Id, uint8 MipmapsToSkip) override
+		virtual mu::FExtendedImageDesc GetImageDesc(FName Id) override
 		{
-			return IMAGE_DESC;
+			return mu::FExtendedImageDesc{ IMAGE_DESC };
 		}
 
 
-		virtual TTuple<UE::Tasks::FTask, TFunction<void()>> GetReferencedImageAsync(const void* ModelPtr, int32 Id, uint8 MipmapsToSkip, TFunction<void(mu::Ptr<mu::Image>)>& ResultCallback)
+		virtual TTuple<UE::Tasks::FTask, TFunction<void()>> GetReferencedImageAsync(const void* ModelPtr, int32 Id, uint8 MipmapsToSkip, TFunction<void(TSharedPtr<mu::FImage>)>& ResultCallback)
 		{
 			check(ReferencedTextures.IsValidIndex(Id));
 
@@ -2526,10 +2842,10 @@ namespace
 			int32 MipIndex = (MipmapsToSkip < Texture->GetPlatformData()->Mips.Num()) ? MipmapsToSkip : Texture->GetPlatformData()->Mips.Num() - 1;
 			check(MipIndex >= 0);
 
-			mu::Ptr<mu::Image> ResultImage = new mu::Image();
+			TSharedPtr<mu::FImage> ResultImage = MakeShared<mu::FImage>();
 
 			FMutableSourceTextureData Tex(*Texture);
-			EUnrealToMutableConversionError Error = ConvertTextureUnrealSourceToMutable(ResultImage.get(), Tex, MipmapsToSkip);
+			EUnrealToMutableConversionError Error = ConvertTextureUnrealSourceToMutable(ResultImage.Get(), Tex, MipmapsToSkip);
 
 			if (Error != EUnrealToMutableConversionError::Success)
 			{
@@ -2540,58 +2856,34 @@ namespace
 
 			ResultCallback(ResultImage);
 
-			auto TrivialReturn = []() -> TTuple<UE::Tasks::FTask, TFunction<void()>>
-			{
-				return MakeTuple(UE::Tasks::MakeCompletedTask<void>(), []() -> void {});
-			};
-
-			return Invoke(TrivialReturn);
+			return MakeTuple(UE::Tasks::MakeCompletedTask<void>(), []() -> void {});
 		}
 
 
-		virtual TTuple<UE::Tasks::FTask, TFunction<void()>> GetMeshAsync(FName Id, TFunction<void(mu::Ptr<mu::Mesh>)>& ResultCallback) override
+		virtual TTuple<UE::Tasks::FTask, TFunction<void()>> GetMeshAsync(FName Id, int32 LODIndex, int32 SectionIndex, TFunction<void(TSharedPtr<mu::FMesh>)>& ResultCallback) override
 		{
-			// TODO: This is a stub function where Mesh Parameters would be supported.
-
 			// Thread: worker
 			MUTABLE_CPUPROFILER_SCOPE(FUnrealMutableImageProvider::GetMeshAsync);
 
-			auto TrivialReturn = []() -> TTuple<UE::Tasks::FTask, TFunction<void()>>
-				{
-					return MakeTuple(UE::Tasks::MakeCompletedTask<void>(), []() -> void {});
-				};
+			TSharedPtr<mu::FMesh> Result = MakeShared<mu::FMesh>();
 
-			// No USkeletalMesh was provided, cannot do anything, just provide a dummy mesh
-			UE_LOG(LogMutable, Warning, TEXT("No USkeletalMesh was provided for an application-specific mesh parameter."));
+			// TODO: Do it async
+			USkeletalMesh* SkeletalMesh = Cast<USkeletalMesh>(FSoftObjectPath(Id.ToString()).TryLoad());
+			check(SkeletalMesh);
 
-			mu::Ptr<mu::Mesh> Dummy = new mu::Mesh;
-			ResultCallback(Dummy);
-			return Invoke(TrivialReturn);
+			UE::Tasks::FTask ConversionTask = UnrealConversionUtils::ConvertSkeletalMeshFromRuntimeData(SkeletalMesh, LODIndex, SectionIndex, nullptr, Result.Get());
+
+			return MakeTuple(
+				UE::Tasks::Launch( TEXT("FinalizeGetMesh"),
+					[Result, ResultCallback]()
+					{
+						ResultCallback(Result);
+					}, 
+					ConversionTask)
+				, 
+				[]() -> void {}
+			);
 		}
-
-
-		virtual TTuple<UE::Tasks::FTask, TFunction<void()>> GetReferencedMeshAsync(const void* ModelPtr, int32 Id, TFunction<void(mu::Ptr<mu::Mesh>)>& ResultCallback) override
-		{
-			// TODO: This is a stub function where referenced Meshes would be supported.
-
-			// Thread: worker
-			MUTABLE_CPUPROFILER_SCOPE(FUnrealMutableImageProvider::GetReferencedMeshAsync);
-
-			auto TrivialReturn = []() -> TTuple<UE::Tasks::FTask, TFunction<void()>>
-				{
-					return MakeTuple(UE::Tasks::MakeCompletedTask<void>(), []() -> void {});
-				};
-
-			mu::Ptr<mu::Mesh> Mesh = new mu::Mesh();
-
-			// Not supported outside editor yet.
-			UE_LOG(LogMutable, Warning, TEXT("Failed to get referenced mesh. Not implemented yet."));
-
-			ResultCallback(Mesh);
-			return Invoke(TrivialReturn);
-
-		}
-
 	};
 }
 
@@ -2620,97 +2912,98 @@ void SMutableCodeViewer::Tick(const FGeometry& AllottedGeometry, const double In
 
 	bIsPreviewPendingUpdate = false;
 
-	const mu::OP_TYPE OperationType = MutableModel->GetPrivate()->m_program.GetOpType(SelectedOperationAddress);
-	const mu::DATATYPE OperationDataType = mu::GetOpDataType(OperationType);
+	const mu::EOpType OperationType = MutableModel->GetPrivate()->Program.GetOpType(SelectedOperationAddress);
+	const mu::EDataType OperationDataType = mu::GetOpDataType(OperationType);
 
-	const mu::Ptr<mu::Settings> Settings = new mu::Settings();
-	const mu::Ptr<mu::System> System = new mu::System(Settings);
+	mu::FSettings Settings;
+	const TSharedPtr<mu::FSystem> System = MakeShared<mu::FSystem>(Settings);
 
 	TSharedPtr<TestResourceProvider> ExternalResourceProvider = MakeShared<TestResourceProvider>();
 	ExternalResourceProvider->ReferencedTextures = ReferencedTextures;
+	ExternalResourceProvider->ReferencedMeshes = ReferencedMeshes;
 	System->SetExternalResourceProvider(ExternalResourceProvider);
 
 	System->GetPrivate()->BeginBuild(MutableModel);
 
 	switch (OperationDataType)
 	{
-	case mu::DT_LAYOUT:
+	case mu::EDataType::Layout:
 	{
 		check(PreviewLayoutViewer);
-		mu::Ptr<const mu::Layout> MutableLayout = System->GetPrivate()->BuildLayout(MutableModel, PreviewParameters.get(), SelectedOperationAddress);
+		TSharedPtr<const mu::FLayout> MutableLayout = System->GetPrivate()->BuildLayout(MutableModel, PreviewParameters.Get(), SelectedOperationAddress);
 		PreviewLayoutViewer->SetLayout(MutableLayout);
 		break;
 	}
 
-	case mu::DT_IMAGE:
+	case mu::EDataType::Image:
 	{
 		check(PreviewImageViewer);
-		mu::Ptr<const mu::Image> MutableImage = System->GetPrivate()->BuildImage(MutableModel, PreviewParameters.get(), SelectedOperationAddress, MipsToSkip, 0);
+		TSharedPtr<const mu::FImage> MutableImage = System->GetPrivate()->BuildImage(MutableModel, PreviewParameters.Get(), SelectedOperationAddress, MipsToSkip, 0);
 		PreviewImageViewer->SetImage(MutableImage, 0);
 		break;
 	}
 
-	case mu::DT_MESH:
+	case mu::EDataType::Mesh:
 	{
 		check(PreviewMeshViewer);
-		mu::Ptr<const mu::Mesh> MutableMesh = System->GetPrivate()->BuildMesh(MutableModel, PreviewParameters.get(), SelectedOperationAddress);
+		TSharedPtr<const mu::FMesh> MutableMesh = System->GetPrivate()->BuildMesh(MutableModel, PreviewParameters.Get(), SelectedOperationAddress, mu::EMeshContentFlags::AllFlags);
 		PreviewMeshViewer->SetMesh(MutableMesh);
 		break;
 	}
 
-	case mu::DT_INSTANCE:
+	case mu::EDataType::Instance:
 	{
 		check(PreviewInstanceViewer);
-		mu::Ptr<const mu::Instance> MutableInstance = System->GetPrivate()->BuildInstance(MutableModel, PreviewParameters.get(), SelectedOperationAddress);
-		PreviewInstanceViewer->SetInstance(MutableInstance, MutableModel, PreviewParameters, System);
+		TSharedPtr<const mu::FInstance> MutableInstance = System->GetPrivate()->BuildInstance(MutableModel, PreviewParameters.Get(), SelectedOperationAddress);
+		PreviewInstanceViewer->SetInstance(MutableInstance, MutableModel, PreviewParameters, *System);
 		break;
 	}
 
-	case mu::DT_BOOL:
+	case mu::EDataType::Bool:
 	{
 		check(PreviewBoolViewer);
-		const bool MutableBool = System->GetPrivate()->BuildBool(MutableModel, PreviewParameters.get(), SelectedOperationAddress);
+		const bool MutableBool = System->GetPrivate()->BuildBool(MutableModel, PreviewParameters.Get(), SelectedOperationAddress);
 		PreviewBoolViewer->SetBool(MutableBool);
 		break;
 	}
 
-	case mu::DT_INT:
+	case mu::EDataType::Int:
 	{
 		check(PreviewIntViewer);
-		const int32 MutableInt = System->GetPrivate()->BuildInt(MutableModel, PreviewParameters.get(), SelectedOperationAddress);
+		const int32 MutableInt = System->GetPrivate()->BuildInt(MutableModel, PreviewParameters.Get(), SelectedOperationAddress);
 		PreviewIntViewer->SetInt(MutableInt);
 		break;
 	}
 
-	case mu::DT_SCALAR:
+	case mu::EDataType::Scalar:
 	{
 		check(PreviewScalarViewer);
-		const float MutableScalar = System->GetPrivate()->BuildScalar(MutableModel, PreviewParameters.get(), SelectedOperationAddress);
+		const float MutableScalar = System->GetPrivate()->BuildScalar(MutableModel, PreviewParameters.Get(), SelectedOperationAddress);
 		PreviewScalarViewer->SetScalar(MutableScalar);
 		break;
 	}
 
-	case mu::DT_STRING:
+	case mu::EDataType::String:
 	{
 		check(PreviewStringViewer);
-		mu::Ptr<const mu::String> MutableString = System->GetPrivate()->BuildString(MutableModel, PreviewParameters.get(), SelectedOperationAddress);
+		TSharedPtr<const mu::String> MutableString = System->GetPrivate()->BuildString(MutableModel, PreviewParameters.Get(), SelectedOperationAddress);
 		const FText MutableText = FText::FromString(FString(MutableString->GetValue()));
 		PreviewStringViewer->SetString(MutableText);
 		break;
 	}
 
-	case mu::DT_COLOUR:
+	case mu::EDataType::Color:
 	{
 		check(PreviewColorViewer);
-		FVector4f Color = System->GetPrivate()->BuildColour(MutableModel, PreviewParameters.get(), SelectedOperationAddress);
+		FVector4f Color = System->GetPrivate()->BuildColour(MutableModel, PreviewParameters.Get(), SelectedOperationAddress);
 		PreviewColorViewer->SetColor(Color);
 		break;
 	}
 
-	case mu::DT_PROJECTOR:
+	case mu::EDataType::Projector:
 	{
 		check (PreviewProjectorViewer);
-		mu::FProjector Projector = System->GetPrivate()->BuildProjector(MutableModel, PreviewParameters.get(), SelectedOperationAddress);
+		mu::FProjector Projector = System->GetPrivate()->BuildProjector(MutableModel, PreviewParameters.Get(), SelectedOperationAddress);
 		PreviewProjectorViewer->SetProjector(Projector);
 	}
 	
@@ -2808,21 +3101,21 @@ void SMutableCodeViewer::PreviewMutableString(const FString& InString)
 }
 
 
-void SMutableCodeViewer::PreviewMutableImage(mu::ImagePtrConst InImagePtr)
+void SMutableCodeViewer::PreviewMutableImage(TSharedPtr<const mu::FImage> InImagePtr)
 {
 	PrepareImageViewer();
 	PreviewImageViewer->SetImage(InImagePtr,0);
 }
 
 
-void SMutableCodeViewer::PreviewMutableMesh(mu::MeshPtrConst InMeshPtr)
+void SMutableCodeViewer::PreviewMutableMesh(TSharedPtr<const mu::FMesh> InMeshPtr)
 {
 	PrepareMeshViewer();
 	PreviewMeshViewer->SetMesh(InMeshPtr);
 }
 
 
-void SMutableCodeViewer::PreviewMutableLayout(mu::Ptr<const mu::Layout> Layout)
+void SMutableCodeViewer::PreviewMutableLayout(TSharedPtr<const mu::FLayout> Layout)
 {
 	PrepareLayoutViewer();
 	PreviewLayoutViewer->SetLayout(Layout);
@@ -2842,7 +3135,7 @@ void SMutableCodeViewer::PreviewMutableProjector(const mu::FProjector* Projector
 }
 
 
-void SMutableCodeViewer::PreviewMutableSkeleton(mu::SkeletonPtrConst Skeleton)
+void SMutableCodeViewer::PreviewMutableSkeleton(TSharedPtr<const mu::FSkeleton> Skeleton)
 {
 	if (!PreviewSkeletonViewer)
 	{
@@ -2867,6 +3160,12 @@ void SMutableCodeViewer::PreviewMutableCurve(const FRichCurve& Curve)
 	PreviewCurveViewer->SetCurve(Curve);
 }
 
+// TODO: Implement physics viewer
+void SMutableCodeViewer::PreviewMutablePhysics(TSharedPtr<const mu::FPhysicsBody> Physics)
+{
+	UE_LOG(LogMutable, Warning, TEXT("Previewer for Mutable Physics not yet implemented"))
+}
+
 // TODO: Implement matrix viewer
 void SMutableCodeViewer::PreviewMutableMatrix(const FMatrix44f& Mat)
 {
@@ -2880,12 +3179,19 @@ void SMutableCodeViewer::PreviewMutableShape(const mu::FShape* Shape)
 }
 
 
-FMutableCodeTreeElement::FMutableCodeTreeElement(int32 InIndexOnTree, const int32& InMutableStateIndex, const TSharedPtr<mu::Model, ESPMode::ThreadSafe>& InModel, mu::OP::ADDRESS InOperation, const FString& InCaption, const FSlateColor InLabelColor, const TSharedPtr<FMutableCodeTreeElement>* InDuplicatedOf)
+FMutableCodeTreeElement::FMutableCodeTreeElement(int32 InIndexOnTree, const int32& InMutableStateIndex, const TSharedPtr<mu::FModel, ESPMode::ThreadSafe>& InModel, mu::OP::ADDRESS InOperation, const FString& InCaption, const FSlateColor InLabelColor, const TSharedPtr<FMutableCodeTreeElement>* InDuplicatedOf)
 {
 	MutableModel = InModel;
 	MutableOperation = InOperation;
 	Caption = InCaption;
 	LabelColor = InLabelColor;
+	
+	// Use a special color to denote "none" entries instead of the provided one
+	if (MutableOperation == 0)
+	{
+		LabelColor = FColor(FColorList::DimGrey);
+	}
+	
 	IndexOnTree = InIndexOnTree;
 	if (InDuplicatedOf)
 	{
@@ -2910,11 +3216,11 @@ void FMutableCodeTreeElement::SetElementCurrentState(const int32& InStateIndex)
 
 	// Check for an out of bounds value
 	check(MutableModel);
-	mu::FProgram& MutableProgram = MutableModel->GetPrivate()->m_program;
-	check(InStateIndex >= 0 && InStateIndex < MutableProgram.m_states.Num());
+	mu::FProgram& MutableProgram = MutableModel->GetPrivate()->Program;
+	check(InStateIndex >= 0 && InStateIndex < MutableProgram.States.Num());
 
 	CurrentMutableStateIndex = InStateIndex;
-	const mu::FProgram::FState& CurrentState = MutableProgram.m_states[CurrentMutableStateIndex];
+	const mu::FProgram::FState& CurrentState = MutableProgram.States[CurrentMutableStateIndex];
 
 	// Check if it is a dynamic resource
 	for (auto& DynamicResource : CurrentState.m_dynamicResources)
@@ -2939,29 +3245,37 @@ void FMutableCodeTreeElement::SetElementCurrentState(const int32& InStateIndex)
 
 void FMutableCodeTreeElement::GenerateLabelText()
 {
-	const mu::FProgram& Program = MutableModel->GetPrivate()->m_program;
-	const mu::OP_TYPE Type = Program.GetOpType(MutableOperation);
-	FString OpName = mu::s_opNames[static_cast<int32>(Type)];
+	const mu::FProgram& Program = MutableModel->GetPrivate()->Program;
+	const mu::EOpType OperationType = Program.GetOpType(MutableOperation);
+	FString OpName = mu::s_opNames[static_cast<int32>(OperationType)];
 	OpName.TrimEndInline();
 
 	// See if the operation type accepts additional information in the label
-	switch (Type)
+	switch (OperationType)
 	{
-	case mu::OP_TYPE::BO_PARAMETER:
-	case mu::OP_TYPE::NU_PARAMETER:
-	case mu::OP_TYPE::SC_PARAMETER:
-	case mu::OP_TYPE::CO_PARAMETER:
-	case mu::OP_TYPE::PR_PARAMETER:
-	case mu::OP_TYPE::IM_PARAMETER:
-	case mu::OP_TYPE::ST_PARAMETER:
+	case mu::EOpType::BO_PARAMETER:
+	case mu::EOpType::NU_PARAMETER:
+	case mu::EOpType::SC_PARAMETER:
+	case mu::EOpType::CO_PARAMETER:
+	case mu::EOpType::PR_PARAMETER:
+	case mu::EOpType::IM_PARAMETER:
+	case mu::EOpType::ST_PARAMETER:
 	{
 		mu::OP::ParameterArgs Args = Program.GetOpArgs<mu::OP::ParameterArgs>(MutableOperation);
 		OpName += TEXT(" ");
-		OpName += Program.m_parameters[int32(Args.variable)].m_name;
+		OpName += Program.Parameters[int32(Args.variable)].Name;
 		break;
 	}
 
-	case mu::OP_TYPE::IM_SWIZZLE:
+	case mu::EOpType::ME_PARAMETER:
+	{
+		mu::OP::MeshParameterArgs Args = Program.GetOpArgs<mu::OP::MeshParameterArgs>(MutableOperation);
+		OpName += FString::Printf( TEXT(" LOD %d Section %d of "), Args.LOD, Args.Section );
+		OpName += Program.Parameters[int32(Args.variable)].Name;
+		break;
+	}
+
+	case mu::EOpType::IM_SWIZZLE:
 	{
 		mu::OP::ImageSwizzleArgs Args = Program.GetOpArgs<mu::OP::ImageSwizzleArgs>(MutableOperation);
 		OpName += TEXT(" ");
@@ -2969,7 +3283,7 @@ void FMutableCodeTreeElement::GenerateLabelText()
 		break;
 	}
 
-	case mu::OP_TYPE::IM_PIXELFORMAT:
+	case mu::EOpType::IM_PIXELFORMAT:
 	{
 		mu::OP::ImagePixelFormatArgs Args = Program.GetOpArgs<mu::OP::ImagePixelFormatArgs>(MutableOperation);
 		OpName += TEXT(" ");
@@ -2979,28 +3293,28 @@ void FMutableCodeTreeElement::GenerateLabelText()
 		break;
 	}
 
-	case mu::OP_TYPE::IM_MIPMAP:
+	case mu::EOpType::IM_MIPMAP:
 	{
 		mu::OP::ImageMipmapArgs Args = Program.GetOpArgs<mu::OP::ImageMipmapArgs>(MutableOperation);
 		OpName += FString::Printf(TEXT(" levels: %d-%d tail: %d"), Args.levels, Args.blockLevels, int32(Args.onlyTail));
 		break;
 	}
 
-	case mu::OP_TYPE::IM_RESIZE:
+	case mu::EOpType::IM_RESIZE:
 	{
 		mu::OP::ImageResizeArgs Args = Program.GetOpArgs<mu::OP::ImageResizeArgs>(MutableOperation);
-		OpName += FString::Printf(TEXT(" %d x %d"), int32(Args.size[0]), int32(Args.size[1]));
+		OpName += FString::Printf(TEXT(" %d x %d"), int32(Args.Size[0]), int32(Args.Size[1]));
 		break;
 	}
 
-	case mu::OP_TYPE::IM_RESIZEREL:
+	case mu::EOpType::IM_RESIZEREL:
 	{
 		mu::OP::ImageResizeRelArgs Args = Program.GetOpArgs<mu::OP::ImageResizeRelArgs>(MutableOperation);
-		OpName += FString::Printf(TEXT(" %.3f x %.3f"), Args.factor[0], Args.factor[1]);
+		OpName += FString::Printf(TEXT(" %.3f x %.3f"), Args.Factor[0], Args.Factor[1]);
 		break;
 	}
 
-	case mu::OP_TYPE::IM_MULTILAYER:
+	case mu::EOpType::IM_MULTILAYER:
 	{
 		mu::OP::ImageMultiLayerArgs Args = Program.GetOpArgs<mu::OP::ImageMultiLayerArgs>(MutableOperation);
 		OpName += TEXT(" rgb: ");
@@ -3013,7 +3327,7 @@ void FMutableCodeTreeElement::GenerateLabelText()
 		break;
 	}
 
-	case mu::OP_TYPE::IM_LAYER:
+	case mu::EOpType::IM_LAYER:
 	{
 		mu::OP::ImageLayerArgs Args = Program.GetOpArgs<mu::OP::ImageLayerArgs>(MutableOperation);
 		OpName += TEXT(" rgb: ");
@@ -3025,7 +3339,7 @@ void FMutableCodeTreeElement::GenerateLabelText()
 		break;
 	}
 
-	case mu::OP_TYPE::IM_LAYERCOLOUR:
+	case mu::EOpType::IM_LAYERCOLOUR:
 	{
 		mu::OP::ImageLayerColourArgs Args = Program.GetOpArgs<mu::OP::ImageLayerColourArgs>(MutableOperation);
 		OpName += TEXT(" rgb: ");
@@ -3038,23 +3352,23 @@ void FMutableCodeTreeElement::GenerateLabelText()
 		break;
 	}
 
-	case mu::OP_TYPE::IM_PLAINCOLOUR:
+	case mu::EOpType::IM_PLAINCOLOUR:
 	{
-		mu::OP::ImagePlainColourArgs Args = Program.GetOpArgs<mu::OP::ImagePlainColourArgs>(MutableOperation);
+		mu::OP::ImagePlainColorArgs Args = Program.GetOpArgs<mu::OP::ImagePlainColorArgs>(MutableOperation);
 		OpName += TEXT(" format: ");
-		OpName += StringCast<TCHAR>(mu::TypeInfo::s_imageFormatName[int32(Args.format)]).Get();
-		OpName += FString::Printf(TEXT(" size %d x %d"), Args.size[0], Args.size[1]);
+		OpName += StringCast<TCHAR>(mu::TypeInfo::s_imageFormatName[int32(Args.Format)]).Get();
+		OpName += FString::Printf(TEXT(" size %d x %d"), Args.Size[0], Args.Size[1]);
 		OpName += FString::Printf(TEXT(" mips %d"), Args.LODs);
 		break;
 	}
 
-	case mu::OP_TYPE::IN_ADDIMAGE:
+	case mu::EOpType::IN_ADDIMAGE:
 	{
 		mu::OP::InstanceAddArgs Args = Program.GetOpArgs<mu::OP::InstanceAddArgs>(MutableOperation);
-		if (Program.m_constantStrings.IsValidIndex(Args.name))
+		if (Program.ConstantStrings.IsValidIndex(Args.name))
 		{
 			OpName += TEXT(" name: ");
-			OpName += Program.m_constantStrings[Args.name];
+			OpName += Program.ConstantStrings[Args.name];
 		}
 		break;
 	}
@@ -3063,8 +3377,19 @@ void FMutableCodeTreeElement::GenerateLabelText()
 		break;
 	}
 
+	OpName = OpName.TrimStartAndEnd();
+	
 	// Prepare the text shown on the UI side of the operation tree
-	MainLabel = FString::Printf(TEXT("%s %d : %s"), *Caption, int32(MutableOperation), *OpName);
+	if (!Caption.IsEmpty())
+	{
+		Caption = Caption.TrimStartAndEnd();
+		MainLabel = FString::Printf(TEXT("%d : [ %s ] %s"), int32(MutableOperation), *Caption, *OpName);
+	}
+	else
+	{
+		MainLabel = FString::Printf(TEXT("%d : %s"), int32(MutableOperation), *OpName);
+	}
+	
 
 	// DEBUG : 
 	// FString IndexOnTree = FString::FromInt(IndexOnTree);
@@ -3076,7 +3401,8 @@ void FMutableCodeTreeElement::GenerateLabelText()
 	// RowStateIndex.Append(TEXT(" st "));
 	// MainLabel.InsertAt(0,RowStateIndex);
 
-	if (DuplicatedOf)
+	// Ignore the special case of operations of type "None"
+	if (MutableOperation > 0 && DuplicatedOf)
 	{
 		MainLabel.Append(TEXT(" (duplicated)"));
 	}

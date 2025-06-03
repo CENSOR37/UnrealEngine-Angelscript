@@ -16,6 +16,7 @@
 #include "Chaos/Deformable/GaussSeidelWeakConstraints.h"
 #include "Chaos/Deformable/GaussSeidelDynamicWeakConstraints.h"
 #include "Chaos/Deformable/GaussSeidelSphereRepulsionConstraints.h"
+#include "Chaos/Deformable/GaussSeidelUnilateralTetConstraints.h"
 #include "Chaos/Deformable/GaussSeidelMainConstraint.h"
 #include "Chaos/Deformable/MuscleActivationConstraints.h"
 #include "Chaos/Deformable/GaussSeidelCorotatedCodimensionalConstraints.h"
@@ -50,6 +51,9 @@ namespace Chaos::Softs
 			FPhysicsThreadAccess(FDeformableSolver* InSolver, const FPhysicsThreadAccessor&) : Solver(InSolver) {}
 			bool operator()() { return Solver != nullptr; }
 
+			/* Pre-Simulation Advance */
+			CHAOS_API void LoadRestartData();
+
 			/* Simulation Advance */
 			CHAOS_API void UpdateProxyInputPackages();
 			CHAOS_API void Simulate(FSolverReal DeltaTime);
@@ -75,6 +79,8 @@ namespace Chaos::Softs
 			TArrayCollectionArray<const UObject*>& GetObjectsMap() { return Solver->MObjects; }
 			const TArrayCollectionArray<const UObject*>& GetObjectsMap() const { return Solver->MObjects; }
 
+			/* Returns per-particle muscle activation: 0-1 for contractibles, -1 for non-contractibles */
+			CHAOS_API TArray<float> GetParticleMuscleActivation();
 
 		private:
 			FDeformableSolver* Solver;
@@ -93,7 +99,7 @@ namespace Chaos::Softs
 			CHAOS_API void AddProxy(FThreadingProxy* InObject);
 			CHAOS_API void RemoveProxy(FThreadingProxy* InObject);
 			CHAOS_API void PushInputPackage(int32 Frame, FDeformableDataMap&& InPackage);
-
+			CHAOS_API void PushRestartPackage(int32 Frame, FDeformableDataMap&& InPackage);
 			CHAOS_API void SetEnableSolver(bool InbEnableSolver);
 			CHAOS_API bool GetEnableSolver();
 
@@ -108,6 +114,11 @@ namespace Chaos::Softs
 		void SetEnableSolver(bool InbEnableSolver) {FScopeLock Lock(&SolverEnabledMutex); bEnableSolver = InbEnableSolver; }
 		bool GetEnableSolver() const { return bEnableSolver; }
 
+		/* Pre-Simulation Advance */
+		CHAOS_API void LoadRestartData();
+		CHAOS_API void UpdateProxyRestartPackages();
+		CHAOS_API void UpdateRestartParticlePositions();
+
 		/* Simulation Advance */
 		int32 GetFrame() const { return Frame; }
 		CHAOS_API void UpdateProxyInputPackages();
@@ -118,7 +129,8 @@ namespace Chaos::Softs
 		CHAOS_API void UpdateSimulationObjects(FSolverReal DeltaTime);
 		CHAOS_API void UpdateOutputState(FThreadingProxy&);
 		CHAOS_API void PushOutputPackage(int32 Frame, FDeformableDataMap&& Package);
-		CHAOS_API TUniquePtr<FDeformablePackage> PullInputPackage( );
+		CHAOS_API TUniquePtr<FDeformablePackage> PullInputPackage();
+		CHAOS_API TUniquePtr<FDeformablePackage> PullRestartPackage();
 
 		/* Iteration Advance */
 		CHAOS_API void InitializeSimulationSpace();
@@ -129,7 +141,7 @@ namespace Chaos::Softs
 		CHAOS_API void PostProcessTransientConstraints();
 		CHAOS_API void InitializeKinematicParticles(FFleshThreadingProxy&);
 		CHAOS_API void InitializeTetrahedralOrTriangleConstraint(FFleshThreadingProxy&);
-		CHAOS_API void InitializeGidBasedConstraints(FFleshThreadingProxy&);
+		CHAOS_API void InitializeGridBasedConstraints(FFleshThreadingProxy&);
 		CHAOS_API void InitializeGaussSeidelConstraints(FFleshThreadingProxy& Proxy);
 		CHAOS_API void InitializeWeakConstraint(FFleshThreadingProxy&);
 		CHAOS_API void InitializeKinematicConstraint();
@@ -145,7 +157,6 @@ namespace Chaos::Softs
 		CHAOS_API void RemoveSimulationObjects();
 		CHAOS_API TArray<Chaos::TVec3<FSolverReal>> ComputeParticleTargets(const TArray<TArray<int32>>& ParticleIndices);
 
-
 		/*Debug Output*/
 		CHAOS_API void DebugDrawSimulationData();
 		CHAOS_API void DebugDrawTetrahedralParticles(FFleshThreadingProxy& Proxy);
@@ -158,6 +169,7 @@ namespace Chaos::Softs
 		CHAOS_API void RemoveProxy(FThreadingProxy* InObject);
 		CHAOS_API TUniquePtr<FDeformablePackage> PullOutputPackage();
 		CHAOS_API void PushInputPackage(int32 Frame, FDeformableDataMap&& InPackage);
+		CHAOS_API void PushRestartPackage(int32 InFrame, FDeformableDataMap&& InPackage);
 
 		const FDeformableSolverProperties& GetProperties() const { return Property; }
 
@@ -168,18 +180,21 @@ namespace Chaos::Softs
 		static CHAOS_API FCriticalSection	RemovalMutex; // @todo(flesh) : change to threaded commands to prevent the lock. 
 		static CHAOS_API FCriticalSection	PackageOutputMutex;
 		static CHAOS_API FCriticalSection	PackageInputMutex;
+		static CHAOS_API FCriticalSection   PackageRestartMutex;
 		static CHAOS_API FCriticalSection	SolverEnabledMutex;
 
 		TArray< FThreadingProxy* > RemovedProxys_Internal;
 		TArray< FThreadingProxy* > UninitializedProxys_Internal;
 		TArray< TUniquePtr<FDeformablePackage>  > BufferedInputPackages;
 		TArray< TUniquePtr<FDeformablePackage>  > BufferedOutputPackages;
+		TArray< TUniquePtr<FDeformablePackage>  > BufferedRestartPackages;
 		TUniquePtr < FDeformablePackage > CurrentInputPackage;
 		TUniquePtr < FDeformablePackage > PreviousInputPackage;
+		TUniquePtr < FDeformablePackage > CurrentRestartPackage;
+		bool bPendingRestart = false;
 
 		TSet< const UObject* > InitializedObjects_External;
 		TMap< FThreadingProxy::FKey, TUniquePtr<FThreadingProxy> > Proxies;
-
 
 		// User Configuration
 		FDeformableSolverProperties Property;
@@ -195,6 +210,7 @@ namespace Chaos::Softs
 		TUniquePtr<Softs::FGaussSeidelWeakConstraints<Softs::FSolverReal, Softs::FSolverParticles>> GSWeakConstraints;
 		TUniquePtr<Softs::FGaussSeidelDynamicWeakConstraints<Softs::FSolverReal, Softs::FSolverParticles>> GSDynamicWeakConstraints;
 		TUniquePtr<Softs::FGaussSeidelSphereRepulsionConstraints<Softs::FSolverReal, Softs::FSolverParticles>> GSSphereRepulsionConstraints;
+		TUniquePtr<Softs::FGaussSeidelUnilateralTetConstraints<Softs::FSolverReal, Softs::FSolverParticles>> GSVolumeConstraints;
 		TArray<TUniquePtr<Softs::FXPBDWeakConstraints<Softs::FSolverReal, Softs::FSolverParticles>>> WeakConstraints;
 		TArray<TUniquePtr<Softs::FBlendedXPBDCorotatedConstraints<Softs::FSolverReal, Softs::FSolverParticles>>> BlendedCorotatedConstraints;
 		TUniquePtr<Softs::FXPBDGridBasedCorotatedConstraints<Softs::FSolverReal, Softs::FSolverParticles>> GridBasedCorotatedConstraint;
@@ -206,7 +222,7 @@ namespace Chaos::Softs
 		TUniquePtr <TArray<TVec3<int32>>> TetmeshSurfaceElements;
 		TUniquePtr <TArray<Chaos::TVec4<int32>>> AllElements;
 		TUniquePtr <FTriangleMesh> SurfaceTriangleMesh;
-		TUniquePtr <TArray<int32>> SurfaceVertices;
+		TUniquePtr <TArray<int32>> SurfaceCollisionVertices;
 		TUniquePtr <TArray<TArray<int32>>> AllIncidentElements;
 		TUniquePtr <TArray<TArray<int32>>> AllIncidentElementsLocal;
 		TUniquePtr <TArray<FSolverReal>> AllTetEMeshArray;
@@ -222,11 +238,10 @@ namespace Chaos::Softs
 		TUniquePtr <TArray<FSolverReal>> AllSkinEMeshArray;
 		TUniquePtr <TArray<int32>> ParticleComponentIndex;
 		TMap<int32, TSet<int32>> ParticleTriangleExclusionMap;
-		TUniquePtr <FSolverParticles> ReferencePositions;
 		//Muscle Activation Variables
-		TUniquePtr<Softs::FMuscleActivationConstraints<Softs::FSolverReal, Softs::FSolverParticles>> MuscleActivationConstraints;
+		TUniquePtr<Softs::FMuscleActivationConstraints<Softs::FSolverReal, Softs::FSolverParticles>> MuscleActivationConstraints;		
+		TMap<FThreadingProxy::FKey, int32> MuscleIndexOffset;
 
-		//typedef TMap<int32, TTuple<float, Chaos::Softs::FPAndInvM, FVector3f>> TransientConstraintBufferMap;
 		typedef TMap<int32, TTuple<float, float, FVector3f>> TransientConstraintBufferMap;
 		TransientConstraintBufferMap TransientConstraintBuffer;
 

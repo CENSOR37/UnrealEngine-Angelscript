@@ -91,6 +91,32 @@ static const int32	kMinFramesInVideoQueueToPurge = 3;			// we only consider purg
 static const int32	kMinFramesInSubtitleQueueToPurge = 3;		// we only consider purging any old frames from the subtitle queue if more than these are present (to not kill a slow playback entirely)
 static const int32	kMinFramesInCaptionQueueToPurge = 3;		// we only consider purging any old frames from the caption queue if more than these are present (to not kill a slow playback entirely)
 
+/* Cvars
+*****************************************************************************/
+
+namespace UE::MediaUtils::Private
+{
+
+#if !UE_BUILD_SHIPPING
+
+TAutoConsoleVariable<bool> CVarTestForcePlayerCreateFailed(
+	TEXT("m.Test.ForcePlayerCreateFailed"),
+	false,
+	TEXT("Whether force media player creation to fail."),
+	ECVF_ReadOnly
+);
+
+#endif // !UE_BUILD_SHIPPING
+
+float GBlockOnFetchTimeout = 10.0f;
+static FAutoConsoleVariableRef CVarMediaUtilsBlockOnFetchTimeout(
+	TEXT("MediaUtils.BlockOnFetchTimeout"),
+	GBlockOnFetchTimeout,
+	TEXT("Maximum time that TickInput/Fetch will block waiting for samples (in seconds).\n")
+);
+
+}
+
 /* Local helpers
 *****************************************************************************/
 
@@ -501,6 +527,11 @@ TOptional<FTimecode> FMediaPlayerFacade::GetVideoTimecode() const
 	return MostRecentlyDeliveredVideoFrameTimecode;
 }
 
+TRange<FMediaTimeStamp> FMediaPlayerFacade::GetLastProcessedVideoSampleTimeRange() const
+{
+	FScopeLock Lock(&LastTimeValuesCS);
+	return LastVideoSampleProcessedTimeRange;
+}
 
 FMediaTimeStamp FMediaPlayerFacade::GetTimeStampInternal(bool bForDisplay) const
 {
@@ -1094,7 +1125,13 @@ bool FMediaPlayerFacade::ContinueOpen(IMediaPlayerLifecycleManagerDelegate::ICon
 		LifecycleManagerDelegateControl = NewLifecycleManagerDelegateControl;
 	}
 
-	if (!Player.IsValid())
+	bool bIsRequestInvalid = (Player == nullptr);
+
+#if !UE_BUILD_SHIPPING
+	bIsRequestInvalid = bIsRequestInvalid || UE::MediaUtils::Private::CVarTestForcePlayerCreateFailed.GetValueOnAnyThread();
+#endif
+
+	if (bIsRequestInvalid)
 	{
 		NotifyLifetimeManagerDelegate_PlayerCreateFailed();
 		// Make sure we don't get called from the "tickable" thread anymore - no need as we have no player
@@ -1139,7 +1176,12 @@ bool FMediaPlayerFacade::ContinueOpen(IMediaPlayerLifecycleManagerDelegate::ICon
 
 		NextEstVideoTimeAtFrameStart.Invalidate();
 		SeekTargetTime.Invalidate();
-		SeekIndex = 0;
+		NextSeekTime.Reset();
+		NextSequenceIndex.Reset();
+		if (Player->GetPlayerFeatureFlag(IMediaPlayer::EFeatureFlag::UsePlaybackTimingV2))
+		{
+			NextSequenceIndex = 0;
+		}
 	}
 
 	ResetTracks();
@@ -1183,6 +1225,8 @@ void FMediaPlayerFacade::QueryCacheState(EMediaTrackType TrackType, EMediaCacheS
 
 bool FMediaPlayerFacade::Seek(const FTimespan& InTime)
 {
+	NextSeekTime.Reset();
+
 	auto CurrentPlayer = Player;
 
 	if (!CurrentPlayer.IsValid())
@@ -1212,8 +1256,18 @@ bool FMediaPlayerFacade::Seek(const FTimespan& InTime)
 		Time = InTime;
 	}
 
-	if (!CurrentPlayer->GetControls().Seek(Time))
+	FMediaSeekParams SeekParams;
+	// v2 timing players are *required* to use the new sequence index we set up.
+	TOptional<int32> SequenceIndexNow = NextSequenceIndex;
+	if (CurrentPlayer->GetPlayerFeatureFlag(IMediaPlayer::EFeatureFlag::UsePlaybackTimingV2))
 	{
+		SeekParams.NewSequenceIndex = NextSequenceIndex = NextSequenceIndex.Get(0) + 1;
+	}
+	// Issue the seek.
+	if (!CurrentPlayer->GetControls().Seek(Time, SeekParams))
+	{
+		// If that failed restore the sequence index.
+		NextSequenceIndex = SequenceIndexNow;
 		return false;
 	}
 
@@ -1224,8 +1278,8 @@ bool FMediaPlayerFacade::Seek(const FTimespan& InTime)
 	{
 		// Yes. Flush only the facade side of the system as needed for seeks
 		// (the player is expected to flush its internal queues as needed itself)
-		check(CurrentPlayer->GetPlayerFeatureFlag(IMediaPlayer::EFeatureFlag::PlayerUsesInternalFlushOnSeek));
-		Flush(true, true);
+		PrepareSampleQueueForSequenceIndex();
+		Flush(CurrentPlayer->GetPlayerFeatureFlag(IMediaPlayer::EFeatureFlag::PlayerUsesInternalFlushOnSeek), true);
 	}
 	else
 	{
@@ -1236,11 +1290,29 @@ bool FMediaPlayerFacade::Seek(const FTimespan& InTime)
 		}
 	}
 
-	SeekTargetTime = FMediaTimeStamp(Time, FMediaTimeStamp::MakeSequenceIndex(SeekIndex, 0));
-
+	SeekTargetTime = FMediaTimeStamp(Time, NextSequenceIndex.Get(0), 0);
 	return true;
 }
 
+bool FMediaPlayerFacade::IsSeeking() const
+{
+	// Code inspection notes:
+	// - Usually protected by LastTimeValuesCS, but sometimes CriticalSection (or both interlocked).
+	// - GetCurrentPlaybackTimeRange reads it outside of a scope lock.
+	FScopeLock Lock(&LastTimeValuesCS);
+	return SeekTargetTime.IsValid();
+}
+
+FMediaTimeStamp FMediaPlayerFacade::GetSeekTarget() const
+{
+	FScopeLock Lock(&LastTimeValuesCS);
+	return SeekTargetTime;
+}
+
+void FMediaPlayerFacade::SetNextSeek(const FTimespan& InTime)
+{
+	NextSeekTime = InTime;
+}
 
 void FMediaPlayerFacade::SetBlockOnTime(const FTimespan& Time)
 {
@@ -1257,8 +1329,7 @@ void FMediaPlayerFacade::SetBlockOnTime(const FTimespan& Time)
 	}
 	else
 	{
-		TRange<FTimespan> Range;
-		Range.Inclusive(Time, Time);
+		TRange<FTimespan> Range = TRange<FTimespan>::Inclusive(Time, Time);
 		BlockOnRange.SetRange(Range);
 		Player->GetControls().SetBlockingPlaybackHint(true);
 	}
@@ -1276,18 +1347,18 @@ void FMediaPlayerFacade::SetBlockOnTimeRange(const TRange<FTimespan>& TimeRange)
 
 void FMediaPlayerFacade::FBlockOnRange::OnFlush()
 {
-	LastTimeRange = TRange<FTimespan>::Empty();
-	OnBlockPrimaryIndex = 0;
-	OnBlockSecondaryIndexOffset = 0;
+	LastProcessedTimeRange = TRange<FTimespan>::Empty();
+	OnBlockSequenceIndex = 0;
+	OnBlockLoopIndexOffset = 0;
 	RangeIsDirty = true;
 }
 
 
 void FMediaPlayerFacade::FBlockOnRange::OnSeek(int32 PrimaryIndex)
 {
-	LastTimeRange = TRange<FTimespan>::Empty();
-	OnBlockPrimaryIndex = PrimaryIndex;
-	OnBlockSecondaryIndexOffset = 0;
+	LastProcessedTimeRange = TRange<FTimespan>::Empty();
+	OnBlockSequenceIndex = PrimaryIndex;
+	OnBlockLoopIndexOffset = 0;
 	RangeIsDirty = true;
 }
 
@@ -1328,7 +1399,7 @@ const TRange<FMediaTimeStamp>& FMediaPlayerFacade::FBlockOnRange::GetRange() con
 	// If the range is empty or the player can't support blocked playback: reset everything & return empty block range...
 	if (CurrentTimeRange.IsEmpty() || !CurrentPlayer->GetControls().CanControl(EMediaControl::BlockOnFetch))
 	{
-		LastTimeRange = TRange<FTimespan>::Empty();
+		LastProcessedTimeRange = TRange<FTimespan>::Empty();
 		BlockOnRange = TRange<FMediaTimeStamp>::Empty();
 		CurrentPlayer->GetControls().SetBlockingPlaybackHint(false);
 		return BlockOnRange;
@@ -1337,42 +1408,43 @@ const TRange<FMediaTimeStamp>& FMediaPlayerFacade::FBlockOnRange::GetRange() con
 	EMediaState PlayerState = CurrentPlayer->GetControls().GetState();
 	if (PlayerState != EMediaState::Paused && PlayerState != EMediaState::Playing)
 	{
-		// Return an empty range. Note that the "isSet()" method will still report a set block - so all code will remain in "external clock" mode,
+		// Return an empty range. Note that the "IsSet()" method will still report a set block - so all code will remain in "external clock" mode,
 		// but no samples will be requested (and no actual blocking should take place)
 		static auto EmptyRange(TRange<FMediaTimeStamp>::Empty());
 		return EmptyRange;
 	}
 
-	FTimespan Duration(CurrentPlayer->GetControls().GetDuration());
-	FTimespan Start(CurrentTimeRange.GetLowerBoundValue());
-	FTimespan End(CurrentTimeRange.GetUpperBoundValue());
+	const int64 StartTicks = CurrentTimeRange.GetLowerBoundValue().GetTicks();
+	const int64 EndExclusiveTicks = CurrentTimeRange.GetUpperBoundValue().GetTicks();
+	const int64 DurationTicks = CurrentPlayer->GetControls().GetDuration().GetTicks();
+	check(StartTicks >= 0 && EndExclusiveTicks >= StartTicks);
 
 	/*
-	* On the synthesized sequence and loop index values:
-	* - We track seeks and hence can insert the proper seek index easily, although the user does not provide it / does not need to track it
-	* - The loop index gets somewhat of a special treatment:
-	*  -- With tools like Sequencer a blocked range my speed along the time line quite quickly and if the player is configured as looping it would be expected that the video loops while this is done
-	*  -- We hence could loop multiple times within a single update interval
-	*  -- Still we treat any loop (aka: a jump "backwards" without an explicit seek) as a single loop iteration
-	*     (this is easier for any player to work with and provides the same visual results)
+		When looping we need to synthesize the expected start and end loop indices of the range we are returning.
+		This is because on playback start/seeking the media player implicitly starts with a loop index of 0,
+		while we could be in any of the looping repetitions in the sequencer track of this movie (if the track
+		has been pulled out "to the right" to have it repeat the clip n times).
+		Because of that we need to "lock" an initial loop offset that represents this initial difference and
+		needs to be adjusted with any looping of the sequencer.
+		Please note that this does not include the case where the media track ends before the end of the
+		sequencer. In that case the media player is closed and re-opened on the media track boundaries.
 	*/
-
 	if (!CurrentPlayer->GetControls().IsLooping())
 	{
-		int32 LastLoopIdxS = LastTimeRange.IsEmpty() ? 0 : (int32)FMath::FloorToInt(LastTimeRange.GetLowerBoundValue().GetTotalSeconds() / Duration.GetTotalSeconds());
-		int64 SequenceIndex = FMediaTimeStamp::MakeSequenceIndex(OnBlockPrimaryIndex, OnBlockSecondaryIndexOffset + LastLoopIdxS);
-		BlockOnRange = TRange<FMediaTimeStamp>(FMediaTimeStamp(Start, SequenceIndex), FMediaTimeStamp(End, SequenceIndex));
+		FTimespan Start(CurrentTimeRange.GetLowerBoundValue());
+		FTimespan End(CurrentTimeRange.GetUpperBoundValue());
+		const int32 LoopIdx = LastProcessedTimeRange.IsEmpty() ? 0 : LastProcessedTimeRange.GetLowerBoundValue().GetTicks() / DurationTicks;
+		BlockOnRange = TRange<FMediaTimeStamp>(FMediaTimeStamp(Start, OnBlockSequenceIndex, OnBlockLoopIndexOffset + LoopIdx), FMediaTimeStamp(End, OnBlockSequenceIndex, OnBlockLoopIndexOffset + LoopIdx));
 	}
 	else
 	{
-		// If this would be called very early in the player's startup after open() we would not yet be known... that would be fatal
 		/*
-		 Should this actually happen in real-life applications, we could move the computations here into an accessor method used internally, so that this would be done
-		 only if data is processed, which would also mean: we know the duration!
-		 (Exception: live playback! --> but we would not allow blocking there anyway! (makes no sense as real life use case))
+			If this would be called very early in the player's startup after open() we would not yet be known... that would be fatal
+				Should this actually happen in real-life applications, we could move the computations here into an accessor method used internally, so that this would be done
+				only if data is processed, which would also mean: we know the duration!
+				(Exception: live playback! --> but we would not allow blocking there anyway! (makes no sense as real life use case))
 		*/
-		check(IsDurationValidAndFinite(Duration));
-		if (!IsDurationValidAndFinite(Duration))
+		if (!IsDurationValidAndFinite(CurrentPlayer->GetControls().GetDuration()))
 		{
 			// Catch if this is called to early and reset blocking...
 			BlockOnRange = TRange<FMediaTimeStamp>::Empty();
@@ -1380,63 +1452,55 @@ const TRange<FMediaTimeStamp>& FMediaPlayerFacade::FBlockOnRange::GetRange() con
 			return BlockOnRange;
 		}
 
-
-		bool bReverse = (Facade->GetUnpausedRate() < 0.0f);
-
-		// Modulo on the time to get it into media's range
-		// (assumes zero-start-time)
-		Start = WrappedModulo(Start, Duration);
-		End = WrappedModulo(End, Duration);
-
-		int32 LoopIdxS = (int32)FMath::FloorToInt(CurrentTimeRange.GetLowerBoundValue().GetTotalSeconds() / Duration.GetTotalSeconds());
-		int32 LoopIdxE = (int32)FMath::FloorToInt(CurrentTimeRange.GetUpperBoundValue().GetTotalSeconds() / Duration.GetTotalSeconds());
-
-		if (!LastTimeRange.IsEmpty())
+		FMediaTimeStamp t0, t1;
+		t0.SetTime(FTimespan(StartTicks % DurationTicks)).SetSequenceIndex(OnBlockSequenceIndex).SetLoopIndex(StartTicks / DurationTicks);
+		t1.SetTime(FTimespan(EndExclusiveTicks% DurationTicks)).SetSequenceIndex(OnBlockSequenceIndex).SetLoopIndex(EndExclusiveTicks / DurationTicks);
+		const bool bReverse = (Facade->GetUnpausedRate() < 0.0f);
+		// Did we process a time range before?
+		if (LastProcessedTimeRange.IsEmpty())
 		{
-			// Adjust loop index base such that, given a playback direction, we can guarantee that the new indices returned fit a monotone progression
-			if (!bReverse)
-			{
-				// Did the range passed in, loop around?
-				if (LastTimeRange.GetLowerBoundValue() > CurrentTimeRange.GetLowerBoundValue())
-				{
-					// Yes. Adjust the base secondary index value to guarantee a simple continuation of the secondary index values
-					int32 LastLoopIdxS = (int32)FMath::FloorToInt(LastTimeRange.GetLowerBoundValue().GetTotalSeconds() / Duration.GetTotalSeconds());
-					// -LoopIdxS -> Compensate for new start index
-					// +LastLoopIdxS + 1 -> Move index one beyond last
-					OnBlockSecondaryIndexOffset = -LoopIdxS + LastLoopIdxS + 1;
-				}
-			}
-			else
-			{
-				// Did the range passed in, loop around?
-				if (LastTimeRange.GetLowerBoundValue() < CurrentTimeRange.GetLowerBoundValue())
-				{
-					// Yes. Adjust the base secondary index value to guarantee a simple continuation of the secondary index values
-					int32 LastLoopIdxS = (int32)FMath::FloorToInt(LastTimeRange.GetLowerBoundValue().GetTotalSeconds() / Duration.GetTotalSeconds());
-					// -LoopIdxS -> Compensate for new start index
-					// +LastLoopIdxS + 1 -> Move index one beyond last
-					OnBlockSecondaryIndexOffset = -LoopIdxS + LastLoopIdxS - 1;
-				}
-			}
+			/*
+				No, playback has just started fresh or through a seek.
+				The media player will start with a loop index of 0, but the blocking range could be anywhere within
+				a movie repetition (ie when the movie has been pulled out in the sequencer track to repeat a number of times).
+				We set that repetion count as the base for the loop index.
+			*/
+			check(OnBlockLoopIndexOffset == 0);
+			OnBlockLoopIndexOffset = !bReverse ? -t0.GetLoopIndex() : -t1.GetLoopIndex();
 		}
 		else
 		{
-			// No old range data. We must assume this as the first block after startup / flush and start at loop index zero. Relocate indices by moving the base, so we really start at zero...
-			check(OnBlockSecondaryIndexOffset == 0);
+			/*
+				We already processed a time range. We now need to check if the current one has wrapped around in the
+				current playback direction.
+
+				Theoretically, with either very, very short movies or an excessively huge delta time this could have
+				wrapped around more than once. We cannot detect this and hope this will not occur.
+			*/
 			if (!bReverse)
 			{
-				OnBlockSecondaryIndexOffset = -LoopIdxS;
+				if (LastProcessedTimeRange.GetLowerBoundValue() > CurrentTimeRange.GetLowerBoundValue())
+				{
+					// Figure the loop index of the last range's start time.
+					const int32 LastRangeLoopIdx = LastProcessedTimeRange.GetLowerBoundValue().GetTicks() / DurationTicks;
+					OnBlockLoopIndexOffset += LastRangeLoopIdx + 1;
+				}
 			}
 			else
 			{
-				OnBlockSecondaryIndexOffset = -LoopIdxE;
+				if (LastProcessedTimeRange.GetLowerBoundValue() < CurrentTimeRange.GetLowerBoundValue())
+				{
+					// Figure the loop index of the last range's start time.
+					const int32 ThisRangeLoopIdx = t0.GetLoopIndex();
+					OnBlockLoopIndexOffset -= ThisRangeLoopIdx + 1;
+				}
 			}
 		}
 
 		// Assemble final blocking range
-		auto SeqIndexStart = FMediaTimeStamp::MakeSequenceIndex(OnBlockPrimaryIndex, OnBlockSecondaryIndexOffset + LoopIdxS);
-		auto SeqIndexEnd = FMediaTimeStamp::MakeSequenceIndex(OnBlockPrimaryIndex, OnBlockSecondaryIndexOffset + LoopIdxE);
-		BlockOnRange = TRange<FMediaTimeStamp>(FMediaTimeStamp(Start, SeqIndexStart), FMediaTimeStamp(End, SeqIndexEnd));
+		t0.AdjustLoopIndex(OnBlockLoopIndexOffset);
+		t1.AdjustLoopIndex(OnBlockLoopIndexOffset);
+		BlockOnRange = TRange<FMediaTimeStamp>(t0, t1);
 		check(!BlockOnRange.IsEmpty());
 	}
 
@@ -1444,12 +1508,9 @@ const TRange<FMediaTimeStamp>& FMediaPlayerFacade::FBlockOnRange::GetRange() con
 	// Note: Due to varying DTs the new range will NOT be a simple monotone progression in playback direction, but might overlap or even be a subset of the previous one
 	//		 We do not put any safeguards in place here, but rather use the "is last sample still valid" logic to reject illogical / impossible range requests.
 	//		 All that aside: we DO expect ranges start (lower bound if forward, upper if reverse playback) to be moving in a monotone manner according to the set playback direction.
-
 	CurrentPlayer->GetControls().SetBlockingPlaybackHint(!BlockOnRange.IsEmpty());
-
-	LastTimeRange = CurrentTimeRange;
+	LastProcessedTimeRange = CurrentTimeRange;
 	RangeIsDirty = false;
-
 	return BlockOnRange;
 }
 
@@ -1518,7 +1579,8 @@ bool FMediaPlayerFacade::SetRate(float Rate)
 
 	if ((LastRate * Rate) < 0.0f)
 	{
-		Flush(); // direction change
+		// direction change
+		Flush(Player->GetPlayerFeatureFlag(IMediaPlayer::EFeatureFlag::UsePlaybackTimingV2), false);
 	}
 	else
 	{
@@ -1545,12 +1607,7 @@ bool FMediaPlayerFacade::SetRate(float Rate)
 
 bool FMediaPlayerFacade::SetNativeVolume(float Volume)
 {
-	if (!Player.IsValid())
-	{
-		return false;
-	}
-
-	return Player->SetNativeVolume(Volume);
+	return Player.IsValid() ? Player->SetNativeVolume(Volume) : false;
 }
 
 
@@ -1645,8 +1702,8 @@ bool FMediaPlayerFacade::BlockOnFetch() const
 			if (!Player->GetControls().IsLooping())
 			{
 				// Yes. Is the sample outside the media's range?
-				// (note: this assumes the media starts at time ZERO - this will not be the case at all times (e.g. life playback) -- for now we assume a player will flagged blocked playback as invalid in that case!)
-				if (BR.GetUpperBoundValue() < FMediaTimeStamp(FTimespan::Zero(), BR.GetUpperBoundValue().SequenceIndex) || Player->GetControls().GetDuration() <= BR.GetLowerBoundValue().Time)
+				// (note: this assumes the media starts at time ZERO - this will not be the case at all times (e.g. live playback) -- for now we assume a player will flagged blocked playback as invalid in that case!)
+				if (BR.GetUpperBoundValue().GetTime() < FTimespan::Zero() || Player->GetControls().GetDuration() <= BR.GetLowerBoundValue().GetTime())
 				{
 					return false;
 				}
@@ -1693,7 +1750,7 @@ bool FMediaPlayerFacade::BlockOnFetch() const
 
 void FMediaPlayerFacade::Flush(bool bExcludePlayer, bool bOnSeek)
 {
-	UE_LOG(LogMediaUtils, Verbose, TEXT("PlayerFacade %p: Flushing sinks"), this);
+	UE_LOG(LogMediaUtils, Verbose, TEXT("PlayerFacade: Flushing sinks"));
 
 	FScopeLock Lock(&CriticalSection);
 
@@ -1713,13 +1770,11 @@ void FMediaPlayerFacade::Flush(bool bExcludePlayer, bool bOnSeek)
 	LastAudioRenderedSampleTime.Invalidate();
 	if (bOnSeek)
 	{
-		SeekIndex += (GetUnpausedRate() < 0.0f) ? -1 : 1;
-		BlockOnRange.OnSeek(SeekIndex);
+		BlockOnRange.OnSeek(NextSequenceIndex.Get(0));
 	}
 	else
 	{
 		BlockOnRange.OnFlush();
-		SeekIndex = 0;
 	}
 
 	if (Player.IsValid() && Player->GetPlayerFeatureFlag(IMediaPlayer::EFeatureFlag::UsePlaybackTimingV2))
@@ -1735,10 +1790,10 @@ void FMediaPlayerFacade::Flush(bool bExcludePlayer, bool bOnSeek)
 			if (!bExcludePlayer && !LastVideoSampleProcessedTimeRange.IsEmpty())
 			{
 				// Players will reset their sequence index related values, but keep the playback position. Adjust our record accordingly...
-				int32 LoopIdxS = FMediaTimeStamp::GetSecondaryIndex(LastVideoSampleProcessedTimeRange.GetLowerBoundValue().SequenceIndex);
-				int32 LoopIdxE = FMediaTimeStamp::GetSecondaryIndex(LastVideoSampleProcessedTimeRange.GetUpperBoundValue().SequenceIndex);
-				LastVideoSampleProcessedTimeRange.SetLowerBoundValue(FMediaTimeStamp(LastVideoSampleProcessedTimeRange.GetLowerBoundValue().Time, FMediaTimeStamp::MakeSequenceIndex(0, 0)));
-				LastVideoSampleProcessedTimeRange.SetUpperBoundValue(FMediaTimeStamp(LastVideoSampleProcessedTimeRange.GetUpperBoundValue().Time, FMediaTimeStamp::MakeSequenceIndex(0, LoopIdxE - LoopIdxS)));
+				int32 LoopIdxS = LastVideoSampleProcessedTimeRange.GetLowerBoundValue().GetLoopIndex();
+				int32 LoopIdxE = LastVideoSampleProcessedTimeRange.GetUpperBoundValue().GetLoopIndex();
+				LastVideoSampleProcessedTimeRange.SetLowerBoundValue(FMediaTimeStamp(LastVideoSampleProcessedTimeRange.GetLowerBoundValue().Time, 0, 0));
+				LastVideoSampleProcessedTimeRange.SetUpperBoundValue(FMediaTimeStamp(LastVideoSampleProcessedTimeRange.GetUpperBoundValue().Time, 0, LoopIdxE - LoopIdxS));
 			}
 		}
 
@@ -1748,7 +1803,6 @@ void FMediaPlayerFacade::Flush(bool bExcludePlayer, bool bOnSeek)
 		SeekTargetTime.Invalidate();
 	}
 
-	// V1 only
 	NextVideoSampleTime = FTimespan::MinValue();
 }
 
@@ -1929,21 +1983,25 @@ void FMediaPlayerFacade::ProcessEvent(EMediaEvent Event, bool bIsBroadcastAllowe
 
 		if (MediaInfo.IsEmpty())
 		{
-			UE_LOG(LogMediaUtils, Verbose, TEXT("PlayerFacade %p: Media Info: n/a"), this);
+			UE_LOG(LogMediaUtils, Verbose, TEXT("PlayerFacade: Media Info: n/a"));
 		}
 		else
 		{
-			UE_LOG(LogMediaUtils, Verbose, TEXT("PlayerFacade %p: Media Info:\n%s"), this, *MediaInfo);
+			UE_LOG(LogMediaUtils, Verbose, TEXT("PlayerFacade: Media Info:\n%s"), *MediaInfo);
 		}
 	}
 	else if (Event == EMediaEvent::TracksChanged)
 	{
 		SelectDefaultTracks();
-
-		if (Player.IsValid() && !Player->GetPlayerFeatureFlag(IMediaPlayer::EFeatureFlag::UsePlaybackTimingV2))
+		if (Player.IsValid())
 		{
-			// Execute flush for older players only
-			Flush();
+			// Apply track selection immediately so the selection can be queried.
+			UpdateTrackSelectionWithPlayer();
+			if (!Player->GetPlayerFeatureFlag(IMediaPlayer::EFeatureFlag::UsePlaybackTimingV2))
+			{
+				// Execute flush for older players only
+				Flush();
+			}
 		}
 	}
 	else if (Event == EMediaEvent::SeekCompleted)
@@ -2173,12 +2231,12 @@ void FMediaPlayerFacade::TickInput(FTimespan DeltaTime, FTimespan Timecode)
 			EMediaEvent Event;
 			if (bIsBroadcastAllowed)
 			{
-				while (QueuedEventBroadcasts.Dequeue(Event))
+				while(QueuedEventBroadcasts.Dequeue(Event))
 				{
 					MediaEvent.Broadcast(Event);
 				}
 			}
-			while (QueuedEvents.Dequeue(Event))
+			while(QueuedEvents.Dequeue(Event))
 			{
 				ProcessEvent(Event, bIsBroadcastAllowed);
 			}
@@ -2209,7 +2267,7 @@ void FMediaPlayerFacade::TickInput(FTimespan DeltaTime, FTimespan Timecode)
 			IMediaSamples& Samples = Player->GetSamples();
 
 			double BlockingStart = FPlatformTime::Seconds();
-			while (1)
+			while(1)
 			{
 				ProcessCaptionSamples(Samples, TimeRange);
 				ProcessSubtitleSamples(Samples, TimeRange);
@@ -2235,7 +2293,7 @@ void FMediaPlayerFacade::TickInput(FTimespan DeltaTime, FTimespan Timecode)
 
 				// Process deferred events & check for events that break the block
 				bool bEventCancelsBlock = false;
-				while (QueuedEvents.Dequeue(Event))
+				while(QueuedEvents.Dequeue(Event))
 				{
 					if (Event == EMediaEvent::MediaClosed || Event == EMediaEvent::MediaOpenFailed)
 					{
@@ -2254,7 +2312,7 @@ void FMediaPlayerFacade::TickInput(FTimespan DeltaTime, FTimespan Timecode)
 				}
 
 				// Timeout?
-				if ((FPlatformTime::Seconds() - BlockingStart) > MEDIAUTILS_MAX_BLOCKONFETCH_SECONDS)
+				if ((FPlatformTime::Seconds() - BlockingStart) > static_cast<double>(UE::MediaUtils::Private::GBlockOnFetchTimeout))
 				{
 					FString Url;
 #if !UE_BUILD_SHIPPING
@@ -2302,14 +2360,14 @@ void FMediaPlayerFacade::TickFetch(FTimespan DeltaTime, FTimespan Timecode)
 		bool bIsBroadcastAllowed = bAreEventsSafeForAnyThread || IsInGameThread();
 		if (bIsBroadcastAllowed)
 		{
-			while (QueuedEventBroadcasts.Dequeue(Event))
+			while(QueuedEventBroadcasts.Dequeue(Event))
 			{
 				MediaEvent.Broadcast(Event);
 			}
 		}
 
 		// process deferred events
-		while (QueuedEvents.Dequeue(Event))
+		while(QueuedEvents.Dequeue(Event))
 		{
 			ProcessEvent(Event, bIsBroadcastAllowed);
 		}
@@ -2328,7 +2386,7 @@ void FMediaPlayerFacade::TickFetch(FTimespan DeltaTime, FTimespan Timecode)
 		{
 			// process deferred events
 			EMediaEvent Event;
-			while (QueuedEvents.Dequeue(Event))
+			while(QueuedEvents.Dequeue(Event))
 			{
 				ProcessEvent(Event, true);
 			}
@@ -2359,10 +2417,11 @@ void FMediaPlayerFacade::TickFetch(FTimespan DeltaTime, FTimespan Timecode)
 		// process samples in range
 		IMediaSamples& Samples = CurrentPlayer->GetSamples();
 
+		const double BlockOnFetchTimeout = static_cast<double>(UE::MediaUtils::Private::GBlockOnFetchTimeout);
 		bool Blocked = false;
 		FDateTime BlockedTime;
 
-		while (true)
+		while(true)
 		{
 			ProcessCaptionSamplesV1(Samples, TimeRange);
 			ProcessSubtitleSamplesV1(Samples, TimeRange);
@@ -2375,12 +2434,11 @@ void FMediaPlayerFacade::TickFetch(FTimespan DeltaTime, FTimespan Timecode)
 
 			if (Blocked)
 			{
-				if ((FDateTime::UtcNow() - BlockedTime) >= FTimespan::FromSeconds(MEDIAUTILS_MAX_BLOCKONFETCH_SECONDS))
+				if ((FDateTime::UtcNow() - BlockedTime) >= FTimespan::FromSeconds(BlockOnFetchTimeout))
 				{
-					UE_LOG(LogMediaUtils, Verbose, TEXT("PlayerFacade %p: Aborted block on fetch %s after %i seconds"),
-						this,
+					UE_LOG(LogMediaUtils, Verbose, TEXT("PlayerFacade: Aborted block on fetch %s after %i seconds"),
 						*BlockOnRange.GetRange().GetLowerBoundValue().Time.ToString(TEXT("%h:%m:%s.%t")),
-						MEDIAUTILS_MAX_BLOCKONFETCH_SECONDS
+						static_cast<int32>(BlockOnFetchTimeout)
 					);
 
 					break;
@@ -2388,7 +2446,7 @@ void FMediaPlayerFacade::TickFetch(FTimespan DeltaTime, FTimespan Timecode)
 			}
 			else
 			{
-				UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade %p: Blocking on fetch %s"), this, *BlockOnRange.GetRange().GetLowerBoundValue().Time.ToString(TEXT("%h:%m:%s.%t")));
+				UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade: Blocking on fetch %s"), *BlockOnRange.GetRange().GetLowerBoundValue().Time.ToString(TEXT("%h:%m:%s.%t")));
 
 				Blocked = true;
 				BlockedTime = FDateTime::UtcNow();
@@ -2410,6 +2468,8 @@ void FMediaPlayerFacade::TickOutput(FTimespan DeltaTime, FTimespan /*Timecode*/)
 	}
 
 	Cache->Tick(DeltaTime, CurrentRate, GetTime());
+
+	ExecuteNextSeek();
 }
 
 
@@ -2447,11 +2507,10 @@ void FMediaPlayerFacade::TickTickable()
 
 	if (Player->GetPlayerFeatureFlag(IMediaPlayer::EFeatureFlag::UsePlaybackTimingV2))
 	{
-		const FMediaTimeStamp Time = GetTimeStamp();
-
-		auto TimeRange = TRange<FMediaTimeStamp>::Inclusive(FMediaTimeStamp(FTimespan::MinValue(), MIN_int32), Time + MediaPlayerFacade::MetadataPreroll);
-
 		ProcessAudioSamples(Samples, TRange<FMediaTimeStamp>());
+
+		const FMediaTimeStamp Time = GetTimeStamp();
+		auto TimeRange = TRange<FMediaTimeStamp>::Inclusive(FMediaTimeStamp(FTimespan::MinValue(), 0, 0), Time + MediaPlayerFacade::MetadataPreroll);
 		ProcessMetadataSamples(Samples, TimeRange);
 	}
 	else
@@ -2476,7 +2535,20 @@ void FMediaPlayerFacade::TickTickable()
 		ProcessMetadataSamplesV1(Samples, MetadataTimeRange);
 	}
 
-	SET_DWORD_STAT(STAT_MediaUtils_FacadeNumAudioSamples, Samples.NumAudio());
+	SET_DWORD_STAT(STAT_MediaUtils_FacadeNumAudioSamples, Samples.NumAudioSamples());
+}
+
+
+void FMediaPlayerFacade::PrepareSampleQueueForSequenceIndex()
+{
+	FScopeLock Lock(&CriticalSection);
+	if (!Player.IsValid() || !NextSequenceIndex.IsSet())
+	{
+		return;
+	}
+	int32 MinSeqIdx = NextSequenceIndex.GetValue();
+	IMediaSamples& Samples = Player->GetSamples();
+	Samples.SetMinExpectedNextSequenceIndex(NextSequenceIndex);
 }
 
 
@@ -2501,60 +2573,16 @@ void FMediaPlayerFacade::UpdateSeekStatus(const FMediaTimeStamp* pCheckTimeStamp
 				Player->GetSamples().PeekVideoSampleTime(VideoTimeStamp);
 			}
 
-			if (VideoTimeStamp.IsValid())
+			if (VideoTimeStamp.IsValid() && VideoTimeStamp.GetSequenceIndex() >= NextSequenceIndex.Get(0))
 			{
 				bool bRunningNonAudioClock = bHaveActiveAudio && !BlockOnRange.IsSet();
-
-				if (GetUnpausedRate() >= 0.0f)
+				if (bRunningNonAudioClock)
 				{
-					// See if we already are looking at a sample from the target sequence index...
-					// (we are not checking for the precise location as some players might not able to deliver it)
-					if (FMediaTimeStamp::GetPrimaryIndex(VideoTimeStamp.SequenceIndex) < FMediaTimeStamp::GetPrimaryIndex(SeekTargetTime.SequenceIndex))
-					{
-						// No. Make sure we drop the sample & possible more up to the seek target (we use the fetch code to avoid any races with a old-sample-purge logic operating async)
-						Player->GetSamples().DiscardVideoSamples(TRange<FMediaTimeStamp>(VideoTimeStamp, SeekTargetTime), false);
-					}
-					else
-					{
-						// We have reached the sequence of the seek target, reset everything to normal operation...
-						// (we do not care if we reached the precise location beyond the index as we do not know if we even can)
-						if (bRunningNonAudioClock)
-						{
-							NextEstVideoTimeAtFrameStart = FMediaTimeStampSample(VideoTimeStamp, FPlatformTime::Seconds());
-						}
-
-						FScopeLock LockLT(&LastTimeValuesCS);
-
-						// Update the display version of then "current frame time" right now (to avoid any glitches as it can take a little while for the frame to actually change)
-						CurrentFrameVideoDisplayTimeStamp = SeekTargetTime;
-
-						// Seeking done
-						SeekTargetTime.Invalidate();
-
-					}
+					NextEstVideoTimeAtFrameStart = FMediaTimeStampSample(VideoTimeStamp, FPlatformTime::Seconds());
 				}
-				else
-				{
-					// See if we already are looking at a sample from the target sequence index...
-					// (we are not checking for the precise location as some players might not able to deliver it)
-					if (FMediaTimeStamp::GetPrimaryIndex(VideoTimeStamp.SequenceIndex) > FMediaTimeStamp::GetPrimaryIndex(SeekTargetTime.SequenceIndex))
-					{
-						// No. Make sure we drop the sample & possible more up to the seek target (we use the fetch code to avoid any races with a old-sample-purge logic operating async)
-						Player->GetSamples().DiscardVideoSamples(TRange<FMediaTimeStamp>(VideoTimeStamp, SeekTargetTime), true);
-					}
-					else
-					{
-						// We have reached the sequence of the seek target, reset everything to normal operation...
-						// (we do not care if we reached the precise location beyond the index as we do not know if we even can)
-						if (bRunningNonAudioClock)
-						{
-							NextEstVideoTimeAtFrameStart = FMediaTimeStampSample(VideoTimeStamp, FPlatformTime::Seconds());
-						}
-
-						FScopeLock LockLT(&LastTimeValuesCS);
-						SeekTargetTime.Invalidate();
-					}
-				}
+				FScopeLock LockLT(&LastTimeValuesCS);
+				CurrentFrameVideoDisplayTimeStamp = SeekTargetTime;
+				SeekTargetTime.Invalidate();
 			}
 		}
 	}
@@ -2577,6 +2605,16 @@ void FMediaPlayerFacade::UpdateSeekStatus(const FMediaTimeStamp* pCheckTimeStamp
 	}
 }
 
+void FMediaPlayerFacade::ExecuteNextSeek()
+{
+	if (NextSeekTime.IsSet() && !IsSeeking())
+	{
+		if (!Seek(NextSeekTime.GetValue()))
+		{
+			// todo: signal error for failed seek.
+		}
+	}
+}
 
 void FMediaPlayerFacade::MonitorAudioEnablement()
 {
@@ -2597,6 +2635,8 @@ void FMediaPlayerFacade::PreSampleProcessingTimeHandling()
 	check(Player.IsValid());
 
 	FScopeLock Lock(&CriticalSection);
+
+	PrepareSampleQueueForSequenceIndex();
 
 	UpdateSeekStatus();
 
@@ -2628,7 +2668,7 @@ void FMediaPlayerFacade::PreSampleProcessingTimeHandling()
 						// ...we need to see if the player's next sample might be so far in the future that we need to re-calibrate our timing
 						// (this could happen if the stream has a "gap" in PTS values - e.g. after pausing a live feed from a camera)
 						// (^^^ we do not do this on reverse playback as it is unlikely for such streams and might be thinned, hence show gaps under normal conditions)
-						if (VideoTimeStamp.SequenceIndex == NextEstVideoTimeAtFrameStart.TimeStamp.SequenceIndex)
+						if (VideoTimeStamp.GetIndexValue() == NextEstVideoTimeAtFrameStart.TimeStamp.GetIndexValue())
 						{
 							FTimespan Delta = VideoTimeStamp.Time - NextEstVideoTimeAtFrameStart.TimeStamp.Time;
 							if (GetUnpausedRate() < 0.0f)
@@ -2705,7 +2745,7 @@ void FMediaPlayerFacade::PostSampleProcessingTimeHandling(FTimespan DeltaTime)
 							while(NextEstVideoTimeAtFrameStart.TimeStamp.Time >= ActiveRangeEnd)
 							{
 								NextEstVideoTimeAtFrameStart.TimeStamp.Time -= ActiveRangeDuration;
-								NextEstVideoTimeAtFrameStart.TimeStamp.SequenceIndex = FMediaTimeStamp::AdjustSecondaryIndex(NextEstVideoTimeAtFrameStart.TimeStamp.SequenceIndex, 1);
+								NextEstVideoTimeAtFrameStart.TimeStamp.AdjustLoopIndex(1);
 							}
 						}
 						else
@@ -2713,7 +2753,7 @@ void FMediaPlayerFacade::PostSampleProcessingTimeHandling(FTimespan DeltaTime)
 							while(NextEstVideoTimeAtFrameStart.TimeStamp.Time < ActiveRangeStart)
 							{
 								NextEstVideoTimeAtFrameStart.TimeStamp.Time += ActiveRangeDuration;
-								NextEstVideoTimeAtFrameStart.TimeStamp.SequenceIndex = FMediaTimeStamp::AdjustSecondaryIndex(NextEstVideoTimeAtFrameStart.TimeStamp.SequenceIndex, -1);
+								NextEstVideoTimeAtFrameStart.TimeStamp.AdjustLoopIndex(-1);
 							}
 						}
 					}
@@ -2921,18 +2961,18 @@ bool FMediaPlayerFacade::GetCurrentPlaybackTimeRange(TRange<FMediaTimeStamp>& Ti
 			{
 				if (WrappedStart != TimeRange.GetLowerBoundValue().Time)
 				{
-					TimeRange.SetLowerBoundValue(FMediaTimeStamp(WrappedStart, FMediaTimeStamp::AdjustSecondaryIndex(TimeRange.GetLowerBoundValue().SequenceIndex, -1)));
+					TimeRange.SetLowerBoundValue(FMediaTimeStamp(WrappedStart, TimeRange.GetLowerBoundValue().GetSequenceIndex(), TimeRange.GetLowerBoundValue().GetLoopIndex() -1));
 				}
 				if (WrappedEnd != TimeRange.GetUpperBoundValue().Time)
 				{
-					TimeRange.SetUpperBoundValue(FMediaTimeStamp(WrappedEnd, FMediaTimeStamp::AdjustSecondaryIndex(TimeRange.GetUpperBoundValue().SequenceIndex, 1)));
+					TimeRange.SetUpperBoundValue(FMediaTimeStamp(WrappedEnd, TimeRange.GetUpperBoundValue().GetSequenceIndex(), TimeRange.GetUpperBoundValue().GetLoopIndex() + 1));
 				}
 			}
 		}
 		else
 		{
-			TimeRange.SetLowerBoundValue(FMediaTimeStamp(FMath::Clamp(TimeRange.GetLowerBoundValue().Time, ActiveRange.GetLowerBoundValue(), ActiveRange.GetUpperBoundValue()), TimeRange.GetLowerBoundValue().SequenceIndex));
-			TimeRange.SetUpperBoundValue(FMediaTimeStamp(FMath::Clamp(TimeRange.GetUpperBoundValue().Time, ActiveRange.GetLowerBoundValue(), ActiveRange.GetUpperBoundValue()), TimeRange.GetUpperBoundValue().SequenceIndex));
+			TimeRange.SetLowerBoundValue(FMediaTimeStamp(FMath::Clamp(TimeRange.GetLowerBoundValue().Time, ActiveRange.GetLowerBoundValue(), ActiveRange.GetUpperBoundValue()), TimeRange.GetLowerBoundValue().GetSequenceIndex(), TimeRange.GetLowerBoundValue().GetLoopIndex()));
+			TimeRange.SetUpperBoundValue(FMediaTimeStamp(FMath::Clamp(TimeRange.GetUpperBoundValue().Time, ActiveRange.GetLowerBoundValue(), ActiveRange.GetUpperBoundValue()), TimeRange.GetUpperBoundValue().GetSequenceIndex(), TimeRange.GetUpperBoundValue().GetLoopIndex()));
 		}
 	}
 
@@ -2960,26 +3000,18 @@ void FMediaPlayerFacade::ProcessAudioSamples(IMediaSamples& Samples, const TRang
 	// (we just have it around to be compatible / use older code that expects it)
 	check(TimeRange.GetLowerBound().IsOpen() && TimeRange.GetUpperBound().IsOpen());
 
-	// Seek in progress?
-	if (SeekTargetTime.IsValid())
-	{
-		// Yes. Fetch (and discard) all samples up to the seek target time...
-		// (we only throw out samples from prior sequence indices to make sure we do not swallow any audio from overlapping samples)
-		auto DiscardRange = TRange<FMediaTimeStamp>(FMediaTimeStamp(0), FMediaTimeStamp((CurrentRate >= 0.0f) ? FTimespan::Zero() : FTimespan::MaxValue(), SeekTargetTime.SequenceIndex));
-		Samples.DiscardAudioSamples(DiscardRange, GetUnpausedRate() < 0.0f);
-	}
-
 	//
 	// "Modern" 1-Audio-Sink-Only case (aka: we only feed the primary sink)
 	//
 	if (TSharedPtr< FMediaAudioSampleSink, ESPMode::ThreadSafe> PinnedPrimaryAudioSink = PrimaryAudioSink.Pin())
 	{
-		while (PinnedPrimaryAudioSink->CanAcceptSamples(1))
+		while(PinnedPrimaryAudioSink->CanAcceptSamples(1))
 		{
 			if (!Samples.FetchAudio(TimeRange, Sample))
+			{
 				break;
-
-			if (!Sample.IsValid())
+			}
+			else if (!Sample.IsValid())
 			{
 				continue;
 			}
@@ -3014,14 +3046,16 @@ void FMediaPlayerFacade::ProcessAudioSamples(IMediaSamples& Samples, const TRang
 				}
 
 			}
-			while (Samples.FetchAudio(TempRange, Sample))
-				;
+			while(Samples.FetchAudio(TempRange, Sample))
+			{
+			}
 		}
 		else
 		{
 			// No Video and no primary audio sink: we throw all away (sub-optimal as it will keep audio decoding busy; but this should be an edge case)
-			while (Samples.FetchAudio(TimeRange, Sample))
-				;
+			while(Samples.FetchAudio(TimeRange, Sample))
+			{
+			}
 		}
 	}
 }
@@ -3035,34 +3069,31 @@ bool FMediaPlayerFacade::IsVideoSampleStillGood(const TRange<FMediaTimeStamp>& L
 		// This is not the case: check more detailed!
 
 		// This better be true at all times
-		check(LastSampleTimeRange.GetLowerBoundValue().SequenceIndex == LastSampleTimeRange.GetUpperBoundValue().SequenceIndex);
+		check(LastSampleTimeRange.GetLowerBoundValue().GetIndexValue() == LastSampleTimeRange.GetUpperBoundValue().GetIndexValue());
 
 		// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-		// Remap all values so we can assume all of them to be in a single "sequence index range" so the math doesn't get too unruly below
+		// Remap all values so we can assume all of them to be in a single "sequence index range" so the math doesn't get too unruly below.
+		// For that the sequence index must not have changed as we otherwise cannot assume any valid frame.
+		if (TimeRange.GetLowerBoundValue().GetSequenceIndex() != TimeRange.GetUpperBoundValue().GetSequenceIndex())
+		{
+			return false;
+		}
 
 		FTimespan Duration = Player->GetControls().GetDuration();
 
 		TRange<FMediaTimeStamp> TimeRange0;
-
-		// If we encounter a time range crossing some sequence index change, we need to check if we can "unroll" it...
-		uint64 LowerSeqIdx = TimeRange.GetLowerBoundValue().SequenceIndex;
-		uint64 UpperSeqIdx = TimeRange.GetUpperBoundValue().SequenceIndex;
-		uint64 RefSeqIdx = LowerSeqIdx;
-		if (LowerSeqIdx != UpperSeqIdx)
+		const int32 LoopIndex0 = TimeRange.GetLowerBoundValue().GetLoopIndex();
+		const int32 LoopIndex1 = TimeRange.GetUpperBoundValue().GetLoopIndex();
+		int32 RefLoopIndex = LoopIndex0;
+		// If we encounter a loop we need to check if we can "unroll" it...
+		if (LoopIndex0 != LoopIndex1)
 		{
-			if (FMediaTimeStamp::GetPrimaryIndex(LowerSeqIdx) != FMediaTimeStamp::GetPrimaryIndex(UpperSeqIdx))
-			{
-				// If we have a primary index change, we cannot assume any valid frame around...
-				return false;
-			}
-
 			// We only should get here with a looping player that knows its duration
 			check(Player->GetControls().IsLooping());
 			check(IsDurationValidAndFinite(Duration));
 
-			// So we must have a loop index change. Compute how many loops and change the range into one "unrolled" one as indicated by the playback direction...
-			int32 LoopIdxDiff = FMediaTimeStamp::GetSecondaryIndex(UpperSeqIdx)
-							  - FMediaTimeStamp::GetSecondaryIndex(LowerSeqIdx);
+			// Compute how many loops and change the range into one "unrolled" one as indicated by the playback direction...
+			int32 LoopIdxDiff = LoopIndex1 - LoopIndex0;
 			// Note: this will be positive even with reverse playback as the orientation of the range will no change
 			check(LoopIdxDiff > 0);
 
@@ -3075,13 +3106,13 @@ bool FMediaPlayerFacade::IsVideoSampleStillGood(const TRange<FMediaTimeStamp>& L
 			else
 			{
 				TimeRange0 = TRange<FMediaTimeStamp>(FMediaTimeStamp(TimeRange.GetLowerBoundValue().Time - FTimespan::FromSeconds(LoopIdxDiff * DurationD), 0), FMediaTimeStamp(TimeRange.GetUpperBoundValue().Time, 0));
-				RefSeqIdx = UpperSeqIdx;
+				RefLoopIndex = LoopIndex1;
 			}
 		}
 		else
 		{
 			// Simple case, just bring everything down to "zero sequence index" for ease of processing below...
-			TimeRange0 = TRange<FMediaTimeStamp>(FMediaTimeStamp(TimeRange.GetLowerBoundValue().Time, 0), FMediaTimeStamp(TimeRange.GetUpperBoundValue().Time, 0));
+			TimeRange0 = TRange<FMediaTimeStamp>(FMediaTimeStamp(TimeRange.GetLowerBoundValue().Time, 0, 0), FMediaTimeStamp(TimeRange.GetUpperBoundValue().Time, 0, 0));
 
 			// Is looping off?
 			if (!Player->GetControls().IsLooping())
@@ -3095,11 +3126,11 @@ bool FMediaPlayerFacade::IsVideoSampleStillGood(const TRange<FMediaTimeStamp>& L
 			}
 		}
 
-		// Map the last sample's time range to the same "sequence index range as the time range
-		// (note: for e.g. life streams that do not have any set duration all this will not change the timerange - just as needed)
-		int32 LastSampleIdxDiff = FMediaTimeStamp::GetSecondaryIndex(LastSampleTimeRange.GetLowerBoundValue().SequenceIndex) - RefSeqIdx;
-		FTimespan TimeOffset = IsDurationValidAndFinite(Duration) ? Duration * LastSampleIdxDiff : FTimespan::Zero();
-		TRange<FMediaTimeStamp> LastSampleTimeRange0(FMediaTimeStamp(LastSampleTimeRange.GetLowerBoundValue().Time + TimeOffset, 0), FMediaTimeStamp(LastSampleTimeRange.GetUpperBoundValue().Time + TimeOffset, 0));
+		// Map the last sample's time range to the same "sequence index" range as the time range
+		// (note: for Live streams that do not have any set duration all this will not change the timerange - just as needed)
+		const int32 LastSampleLoopDiff = LastSampleTimeRange.GetLowerBoundValue().GetLoopIndex() - RefLoopIndex;
+		FTimespan TimeOffset = IsDurationValidAndFinite(Duration) ? Duration * LastSampleLoopDiff : FTimespan::Zero();
+		TRange<FMediaTimeStamp> LastSampleTimeRange0(FMediaTimeStamp(LastSampleTimeRange.GetLowerBoundValue().Time + TimeOffset, 0, 0), FMediaTimeStamp(LastSampleTimeRange.GetUpperBoundValue().Time + TimeOffset, 0, 0));
 
 		// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 		// Now we can begin the checks with all time ranges mapped back to "zero sequence index"
@@ -3127,7 +3158,7 @@ bool FMediaPlayerFacade::IsVideoSampleStillGood(const TRange<FMediaTimeStamp>& L
 			//
 			// - We could check for them and generate proper changes to the sequence index
 			// - Doing this would leave us with quite complex setups to compute the coverage
-			// - We opt for a cleaner, simpler approach: as we are NOT interested into proper PTS values, we can safely work with an "infinite" time line when computing any overlaps, coverage and such
+			// - We opt for a cleaner, simpler approach: as we are NOT interested in proper PTS values here, we can safely work with an "infinite" time line when computing any overlaps, coverage and such
 			//   (note: we DO need to restrict the range to the actual media duration if not looping - the code above does this)
 			//
 			// --> we simply keep what we compute above!
@@ -3156,10 +3187,6 @@ bool FMediaPlayerFacade::ProcessVideoSamples(IMediaSamples& Samples, const TRang
 		// Nothing to do, but in a sense: "successful"...
 		return true;
 	}
-
-	// Let the player do some processing if needed.
-	// note: avoid using this - it will be deprecated
-	Player->ProcessVideoSamples();
 
 	// This is not to be used with V1 timing
 	check(Player->GetPlayerFeatureFlag(IMediaPlayer::EFeatureFlag::UsePlaybackTimingV2));
@@ -3216,7 +3243,7 @@ bool FMediaPlayerFacade::ProcessVideoSamples(IMediaSamples& Samples, const TRang
 				// (the FetchXYZ() code does not work well with a lower range limit at all - we ask for a "up to" type range instead
 				//  and limit the other side of the range in code here to not change the older logic & possibly cause trouble in old code)
 				TRange<FMediaTimeStamp> TempRange = bReverse ? TRange<FMediaTimeStamp>::AtLeast(TimeRange.GetUpperBoundValue()) : TRange<FMediaTimeStamp>::AtMost(TimeRange.GetUpperBoundValue());
-				while (Samples.FetchVideo(TempRange, Sample))
+				while(Samples.FetchVideo(TempRange, Sample))
 				{ }
 				if (Sample.IsValid() &&
 					((!bReverse && ((Sample->GetTime() + Sample->GetDuration()) > TimeRange.GetLowerBoundValue())) ||
@@ -3238,7 +3265,7 @@ bool FMediaPlayerFacade::ProcessVideoSamples(IMediaSamples& Samples, const TRang
 		// Use newest video frame available at all times (no Mediaframework timing control)
 		//
 		TRange<FMediaTimeStamp> TempRange; // fully open range
-		while (Samples.FetchVideo(TempRange, Sample))
+		while(Samples.FetchVideo(TempRange, Sample))
 		{ }
 	}
 
@@ -3281,17 +3308,17 @@ void FMediaPlayerFacade::ProcessCaptionSamples(IMediaSamples& Samples, const TRa
 	{
 		// Yes. Fetch (and discard) all samples up to the seek target time...
 		// (we only throw out samples from prior sequence indices to make sure we do not swallow any audio from overlapping samples)
-		auto DiscardRange = TRange<FMediaTimeStamp>(FMediaTimeStamp(0), FMediaTimeStamp((CurrentRate >= 0.0f) ? FTimespan::Zero() : FTimespan::MaxValue(), SeekTargetTime.SequenceIndex));
+		auto DiscardRange = TRange<FMediaTimeStamp>(FMediaTimeStamp(0), FMediaTimeStamp((CurrentRate >= 0.0f) ? FTimespan::Zero() : FTimespan::MaxValue(), SeekTargetTime.GetSequenceIndex(), SeekTargetTime.GetLoopIndex()));
 		Samples.DiscardCaptionSamples(DiscardRange, GetUnpausedRate() < 0.0f);
 	}
 	else
 	{
-		while (Samples.FetchCaption(TimeRange, Sample))
+		while(Samples.FetchCaption(TimeRange, Sample))
 		{
 			if (Sample.IsValid() && !CaptionSampleSinks.Enqueue(Sample.ToSharedRef()))
 			{
 #if MEDIAPLAYERFACADE_TRACE_SINKOVERFLOWS
-				UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade %p: Caption sample sink overflow"), this);
+				UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade: Caption sample sink overflow"));
 #endif
 			}
 		}
@@ -3310,18 +3337,18 @@ void FMediaPlayerFacade::ProcessSubtitleSamples(IMediaSamples& Samples, const TR
 	{
 		// Yes. Fetch (and discard) all samples up to the seek target time...
 		// (we only throw out samples from prior sequence indices to make sure we do not swallow any audio from overlapping samples)
-		auto DiscardRange = TRange<FMediaTimeStamp>(FMediaTimeStamp(0), FMediaTimeStamp((CurrentRate >= 0.0f) ? FTimespan::Zero() : FTimespan::MaxValue(), SeekTargetTime.SequenceIndex));
+		auto DiscardRange = TRange<FMediaTimeStamp>(FMediaTimeStamp(0), FMediaTimeStamp((CurrentRate >= 0.0f) ? FTimespan::Zero() : FTimespan::MaxValue(), SeekTargetTime.GetSequenceIndex(), SeekTargetTime.GetLoopIndex()));
 		Samples.DiscardSubtitleSamples(DiscardRange, GetUnpausedRate() < 0.0f);
 	}
 	else
 	{
-		while (Samples.FetchSubtitle(TimeRange, Sample))
+		while(Samples.FetchSubtitle(TimeRange, Sample))
 		{
 			//UE_LOG(LogMediaUtils, Display, TEXT("Subtitle @%.3f: %s"), Sample->GetTime().Time.GetTotalSeconds(), *Sample->GetText().ToString());
 			if (Sample.IsValid() && !SubtitleSampleSinks.Enqueue(Sample.ToSharedRef()))
 			{
 #if MEDIAPLAYERFACADE_TRACE_SINKOVERFLOWS
-				UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade %p: Subtitle sample sink overflow"), this);
+				UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade: Subtitle sample sink overflow"));
 #endif
 			}
 		}
@@ -3340,17 +3367,17 @@ void FMediaPlayerFacade::ProcessMetadataSamples(IMediaSamples& Samples, const TR
 	{
 		// Yes. Fetch (and discard) all samples up to the seek target time...
 		// (we only throw out samples from prior sequence indices to make sure we do not swallow any audio from overlapping samples)
-		auto DiscardRange = TRange<FMediaTimeStamp>(FMediaTimeStamp(0), FMediaTimeStamp((CurrentRate >= 0.0f) ? FTimespan::Zero() : FTimespan::MaxValue(), SeekTargetTime.SequenceIndex));
+		auto DiscardRange = TRange<FMediaTimeStamp>(FMediaTimeStamp(0), FMediaTimeStamp((CurrentRate >= 0.0f) ? FTimespan::Zero() : FTimespan::MaxValue(), SeekTargetTime.GetSequenceIndex(), SeekTargetTime.GetLoopIndex()));
 		Samples.DiscardMetadataSamples(DiscardRange, GetUnpausedRate() < 0.0f);
 	}
 	else
 	{
-		while (Samples.FetchMetadata(TimeRange, Sample))
+		while(Samples.FetchMetadata(TimeRange, Sample))
 		{
 			if (Sample.IsValid() && !MetadataSampleSinks.Enqueue(Sample.ToSharedRef()))
 			{
 #if MEDIAPLAYERFACADE_TRACE_SINKOVERFLOWS
-				UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade %p: Metadata sample sink overflow"), this);
+				UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade: Metadata sample sink overflow"));
 #endif
 			}
 		}
@@ -3362,7 +3389,7 @@ void FMediaPlayerFacade::ProcessAudioSamplesV1(IMediaSamples& Samples, TRange<FT
 {
 	TSharedPtr<IMediaAudioSample, ESPMode::ThreadSafe> Sample;
 
-	while (Samples.FetchAudio(TimeRange, Sample))
+	while(Samples.FetchAudio(TimeRange, Sample))
 	{
 		if (!Sample.IsValid())
 		{
@@ -3372,7 +3399,7 @@ void FMediaPlayerFacade::ProcessAudioSamplesV1(IMediaSamples& Samples, TRange<FT
 		if (!AudioSampleSinks.Enqueue(Sample.ToSharedRef()))
 		{
 #if MEDIAPLAYERFACADE_TRACE_SINKOVERFLOWS
-			UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade %p: Audio sample sink overflow"), this);
+			UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade: Audio sample sink overflow"));
 #endif
 		}
 		else
@@ -3387,18 +3414,12 @@ void FMediaPlayerFacade::ProcessAudioSamplesV1(IMediaSamples& Samples, TRange<FT
 
 void FMediaPlayerFacade::ProcessVideoSamplesV1(IMediaSamples& Samples, TRange<FTimespan> TimeRange)
 {
-	// Let the player do some processing if needed.
-	if (Player.IsValid())
-	{
-		Player->ProcessVideoSamples();
-	}
-
 	// This is not to be used with V2 timing
 	check(!Player->GetPlayerFeatureFlag(IMediaPlayer::EFeatureFlag::UsePlaybackTimingV2));
 
 	TSharedPtr<IMediaTextureSample, ESPMode::ThreadSafe> Sample;
 
-	while (Samples.FetchVideo(TimeRange, Sample))
+	while(Samples.FetchVideo(TimeRange, Sample))
 	{
 		if (!Sample.IsValid())
 		{
@@ -3410,20 +3431,20 @@ void FMediaPlayerFacade::ProcessVideoSamplesV1(IMediaSamples& Samples, TRange<FT
 			CurrentFrameVideoDisplayTimeStamp = CurrentFrameVideoTimeStamp = Sample->GetTime();
 		}
 
-		UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade %p: Fetched video sample %s"), this, *Sample->GetTime().Time.ToString(TEXT("%h:%m:%s.%t")));
+		UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade: Fetched video sample %s"), *Sample->GetTime().Time.ToString(TEXT("%h:%m:%s.%t")));
 
 		if (VideoSampleSinks.Enqueue(Sample.ToSharedRef()))
 		{
 			if (CurrentRate >= 0.0f)
 			{
 				NextVideoSampleTime = Sample->GetTime().Time + Sample->GetDuration();
-				UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade %p: Next video sample time %s"), this, *NextVideoSampleTime.ToString(TEXT("%h:%m:%s.%t")));
+				UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade: Next video sample time %s"), *NextVideoSampleTime.ToString(TEXT("%h:%m:%s.%t")));
 			}
 		}
 		else
 		{
 #if MEDIAPLAYERFACADE_TRACE_SINKOVERFLOWS
-			UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade %p: Video sample sink overflow"), this);
+			UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade: Video sample sink overflow"));
 #endif
 		}
 	}
@@ -3433,12 +3454,12 @@ void FMediaPlayerFacade::ProcessCaptionSamplesV1(IMediaSamples& Samples, TRange<
 {
 	TSharedPtr<IMediaOverlaySample, ESPMode::ThreadSafe> Sample;
 
-	while (Samples.FetchCaption(TimeRange, Sample))
+	while(Samples.FetchCaption(TimeRange, Sample))
 	{
 		if (Sample.IsValid() && !CaptionSampleSinks.Enqueue(Sample.ToSharedRef()))
 		{
 #if MEDIAPLAYERFACADE_TRACE_SINKOVERFLOWS
-			UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade %p: Caption sample sink overflow"), this);
+			UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade: Caption sample sink overflow"));
 #endif
 		}
 	}
@@ -3449,7 +3470,7 @@ void FMediaPlayerFacade::ProcessSubtitleSamplesV1(IMediaSamples& Samples, TRange
 {
 	TSharedPtr<IMediaOverlaySample, ESPMode::ThreadSafe> Sample;
 
-	while (Samples.FetchSubtitle(TimeRange, Sample))
+	while(Samples.FetchSubtitle(TimeRange, Sample))
 	{
 		if (Sample.IsValid() && !SubtitleSampleSinks.Enqueue(Sample.ToSharedRef()))
 		{
@@ -3457,7 +3478,7 @@ void FMediaPlayerFacade::ProcessSubtitleSamplesV1(IMediaSamples& Samples, TRange
 			//UE_LOG(LogMediaUtils, Log, TEXT("New caption @%.3f: %s"), Sample->GetTime().Time.GetTotalSeconds(), *Caption);
 
 #if MEDIAPLAYERFACADE_TRACE_SINKOVERFLOWS
-			UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade %p: Subtitle sample sink overflow"), this);
+			UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade: Subtitle sample sink overflow"));
 #endif
 		}
 	}
@@ -3468,12 +3489,12 @@ void FMediaPlayerFacade::ProcessMetadataSamplesV1(IMediaSamples& Samples, TRange
 {
 	TSharedPtr<IMediaBinarySample, ESPMode::ThreadSafe> Sample;
 
-	while (Samples.FetchMetadata(TimeRange, Sample))
+	while(Samples.FetchMetadata(TimeRange, Sample))
 	{
 		if (Sample.IsValid() && !MetadataSampleSinks.Enqueue(Sample.ToSharedRef()))
 		{
 #if MEDIAPLAYERFACADE_TRACE_SINKOVERFLOWS
-			UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade %p: Metadata sample sink overflow"), this);
+			UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade: Metadata sample sink overflow"));
 #endif
 		}
 	}
@@ -3489,134 +3510,126 @@ void FMediaPlayerFacade::ReceiveMediaEvent(EMediaEvent Event)
 	{
 		switch (Event)
 		{
-		case	EMediaEvent::Internal_PurgeVideoSamplesHint:
-		{
-			//
-			// Player asks to attempt to purge older samples in the video output queue it maintains
-			// (ask goes via facade as the player does not have accurate timing info)
-			//
-			TSharedPtr<IMediaPlayer, ESPMode::ThreadSafe> CurrentPlayer = Player;
-
-			if (!CurrentPlayer.IsValid())
+			case EMediaEvent::Internal_PurgeVideoSamplesHint:
 			{
-				return;
+				/*
+					Sent by some media players to ask to purge older samples from the video output queue.
+					This is done to ensure that, even if the game thread is stalled and the facade is not
+					being ticked regularly where it would perform this task by passing frames from the
+					queue to the sink, frames that have passed the point where they should have been
+					sent to the sink will not clog the queue.
+					The player cannot perform this task on its own because it does not know the current
+					precise playback position.
+
+					Here we need to handle only everything not audio because audio is pulled by the
+					audio thread and not the gamethread, so it can never stall.
+				*/
+				TSharedPtr<IMediaPlayer, ESPMode::ThreadSafe> CurrentPlayer = Player;
+
+				if (!CurrentPlayer.IsValid())
+				{
+					return;
+				}
+
+				// We only support this for V2 timing players
+				check(CurrentPlayer->GetPlayerFeatureFlag(IMediaPlayer::EFeatureFlag::UsePlaybackTimingV2));
+
+				// Only do this if we do not block on time ranges
+				if (BlockOnRange.IsSet())
+				{
+					// We do not purge as we do not need max perf, but max reliability to actually get certain frames
+					return;
+				}
+
+				const float Rate = CurrentRate;
+				if (Rate == 0.0f)
+				{
+					return;
+				}
+
+				// Get current playback time
+				// (Note: the delta time is entirely synthetic - we do not pass zero to avoid an empty range, but we do not look far into the future either
+				//        -> after all: we are mainly focused on purging samples up to the current time
+				//  Remarks:
+				//   - this version does not take any estimations from any frame start into account as this is entirely async to the main thread
+				//   - video streams with no audio content will be played using the UE DeltaTime -> so if that stops, the progress of the video stops!
+				//     -> hence we will not see (other then one initial purge) any purging of samples here!
+				// )
+				TRange<FMediaTimeStamp> TimeRange;
+				if (!GetCurrentPlaybackTimeRange(TimeRange, Rate, FTimespan::FromMilliseconds(kOutdatedSamplePurgeRange), true))
+				{
+					return;
+				}
+
+				bool bReverse = (Rate < 0.0f);
+				const float RateFactor = (Rate != 0.0f) ? (1.0f / Rate) : 1.0f;
+
+				// Don't purge frames if the queue is small (to avoid purging if players deliver frames late persistently)
+				uint32 NumPurged = 0;
+				if (CurrentPlayer->GetSamples().NumVideoSamples() >= kMinFramesInVideoQueueToPurge)
+				{
+					NumPurged = CurrentPlayer->GetSamples().PurgeOutdatedVideoSamples(TimeRange.GetLowerBoundValue(), bReverse, FTimespan::FromSeconds(kOutdatedVideoSamplesTolerance * RateFactor));
+				}
+				SET_DWORD_STAT(STAT_MediaUtils_FacadeNumPurgedVideoSamples, NumPurged);
+				INC_DWORD_STAT_BY(STAT_MediaUtils_FacadeTotalPurgedVideoSamples, NumPurged);
+
+				// Take the opportunity to also purge any samples related to video samples directly (and evaluated on the game thread)
+
+				// Captions...
+				NumPurged = 0;
+				if (CurrentPlayer->GetSamples().NumCaptionSamples() >= kMinFramesInCaptionQueueToPurge)
+				{
+					NumPurged = CurrentPlayer->GetSamples().PurgeOutdatedCaptionSamples(TimeRange.GetLowerBoundValue(), bReverse, FTimespan::FromSeconds(kOutdatedSubtitleSamplesTolerance * RateFactor));
+				}
+				SET_DWORD_STAT(STAT_MediaUtils_FacadeNumPurgedSubtitleSamples, NumPurged);
+				INC_DWORD_STAT_BY(STAT_MediaUtils_FacadeTotalPurgedSubtitleSamples, NumPurged);
+
+				// Subtitles...
+				NumPurged = 0;
+				if (CurrentPlayer->GetSamples().NumSubtitleSamples() >= kMinFramesInSubtitleQueueToPurge)
+				{
+					NumPurged = CurrentPlayer->GetSamples().PurgeOutdatedSubtitleSamples(TimeRange.GetLowerBoundValue(), bReverse, FTimespan::FromSeconds(kOutdatedSubtitleSamplesTolerance * RateFactor));
+				}
+				SET_DWORD_STAT(STAT_MediaUtils_FacadeNumPurgedCaptionSamples, NumPurged);
+				INC_DWORD_STAT_BY(STAT_MediaUtils_FacadeTotalPurgedCaptionSamples, NumPurged);
+				break;
 			}
 
-			// We only support this for V2 timing players
-			check(CurrentPlayer->GetPlayerFeatureFlag(IMediaPlayer::EFeatureFlag::UsePlaybackTimingV2));
-
-			// Only do this if we do not block on time ranges
-			if (BlockOnRange.IsSet())
+			case EMediaEvent::Internal_VideoSamplesAvailable:
 			{
-				// We do not purge as we do not need max perf, but max reliability to actually get certain frames
-				return;
+				UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade: Video samples ARE available"));
+				VideoSampleAvailability = 1;
+				break;
+			}
+			case EMediaEvent::Internal_VideoSamplesUnavailable:
+			{
+				UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade: Video samples are NOT available"));
+				VideoSampleAvailability = 0;
+				break;
+			}
+			case EMediaEvent::Internal_AudioSamplesAvailable:
+			{
+				UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade: Audio samples ARE available"));
+				AudioSampleAvailability = 1;
+				break;
+			}
+			case EMediaEvent::Internal_AudioSamplesUnavailable:
+			{
+				UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade: Audio samples are NOT available"));
+				AudioSampleAvailability = 0;
+				break;
 			}
 
-			float Rate = CurrentRate;
-			if (Rate == 0.0f)
+			default:
 			{
-				return;
+				UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade: Received media event %s"), *MediaUtils::EventToString(Event));
+				break;
 			}
-
-			// Get current playback time
-			// (Note: the delta time is entirely synthetic - we do not pass zero to avoid an empty range, but we do not look far into the future either
-			//        -> after all: we are mainly focused on purging samples up to the current time
-			//  Remarks:
-			//   - this version does not take any estimations from any frame start into account as this is entirely async to the main thread
-			//   - video streams with no audio content will be played using the UE DeltaTime -> so if that stops, the progress of the video stops!
-			//     -> hence we will not see (other then one initial purge) any purging of samples here!
-			// )
-			TRange<FMediaTimeStamp> TimeRange;
-			if (!GetCurrentPlaybackTimeRange(TimeRange, Rate, FTimespan::FromMilliseconds(kOutdatedSamplePurgeRange), true))
-			{
-				return;
-			}
-
-			bool bReverse = (Rate < 0.0f);
-			const float RateFactor = (Rate != 0.0f) ? (1.0f / Rate) : 1.0f;
-
-			// Don't purge frames if the queue is small (to avoid purging if players deliver frames late persistently)
-			uint32 NumPurged = 0;
-			if (CurrentPlayer->GetSamples().NumVideoSamples() >= kMinFramesInVideoQueueToPurge)
-			{
-				NumPurged = CurrentPlayer->GetSamples().PurgeOutdatedVideoSamples(TimeRange.GetLowerBoundValue(), bReverse, FTimespan::FromSeconds(kOutdatedVideoSamplesTolerance * RateFactor));
-			}
-			SET_DWORD_STAT(STAT_MediaUtils_FacadeNumPurgedVideoSamples, NumPurged);
-			INC_DWORD_STAT_BY(STAT_MediaUtils_FacadeTotalPurgedVideoSamples, NumPurged);
-
-			// Take the opportunity to also purge any samples related to video samples directly (and evaluated on the game thread)
-
-			// Captions...
-			NumPurged = 0;
-			if (CurrentPlayer->GetSamples().NumVideoSamples() >= kMinFramesInCaptionQueueToPurge)
-			{
-				NumPurged = CurrentPlayer->GetSamples().PurgeOutdatedCaptionSamples(TimeRange.GetLowerBoundValue(), bReverse, FTimespan::FromSeconds(kOutdatedSubtitleSamplesTolerance * RateFactor));
-			}
-			SET_DWORD_STAT(STAT_MediaUtils_FacadeNumPurgedSubtitleSamples, NumPurged);
-			INC_DWORD_STAT_BY(STAT_MediaUtils_FacadeTotalPurgedSubtitleSamples, NumPurged);
-
-			// Subtitles...
-			NumPurged = 0;
-			if (CurrentPlayer->GetSamples().NumVideoSamples() >= kMinFramesInSubtitleQueueToPurge)
-			{
-				NumPurged = CurrentPlayer->GetSamples().PurgeOutdatedSubtitleSamples(TimeRange.GetLowerBoundValue(), bReverse, FTimespan::FromSeconds(kOutdatedSubtitleSamplesTolerance * RateFactor));
-			}
-			SET_DWORD_STAT(STAT_MediaUtils_FacadeNumPurgedCaptionSamples, NumPurged);
-			INC_DWORD_STAT_BY(STAT_MediaUtils_FacadeTotalPurgedCaptionSamples, NumPurged);
-
-			break;
-		}
-
-		case	EMediaEvent::Internal_ResetForDiscontinuity:
-		{
-			break;
-		}
-		case	EMediaEvent::Internal_RenderClockStart:
-		{
-			UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade %p: Render clock shall start"), this);
-			break;
-		}
-		case	EMediaEvent::Internal_RenderClockStop:
-		{
-			UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade %p: Render clock shall stop"), this);
-			break;
-		}
-
-		case	EMediaEvent::Internal_VideoSamplesAvailable:
-		{
-			UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade %p: Video samples ARE available"), this);
-			VideoSampleAvailability = 1;
-			break;
-		}
-		case	EMediaEvent::Internal_VideoSamplesUnavailable:
-		{
-			UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade %p: Video samples are NOT available"), this);
-			VideoSampleAvailability = 0;
-			break;
-		}
-		case	EMediaEvent::Internal_AudioSamplesAvailable:
-		{
-			UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade %p: Audio samples ARE available"), this);
-			AudioSampleAvailability = 1;
-			break;
-		}
-		case	EMediaEvent::Internal_AudioSamplesUnavailable:
-		{
-			UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade %p: Audio samples are NOT available"), this);
-			AudioSampleAvailability = 0;
-			break;
-		}
-
-		default:
-		{
-			UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade %p: Received media event %s"), this, *MediaUtils::EventToString(Event));
-			break;
-		}
 		}
 	}
 	else
 	{
-		UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade %p: Received media event %s"), this, *MediaUtils::EventToString(Event));
+		UE_LOG(LogMediaUtils, VeryVerbose, TEXT("PlayerFacade: Received media event %s"), *MediaUtils::EventToString(Event));
 		QueuedEvents.Enqueue(Event);
 	}
 }
@@ -3648,7 +3661,8 @@ void FMediaPlayerFacade::ReInit()
 		NextEstVideoTimeAtFrameStart.Invalidate();
 		MostRecentlyDeliveredVideoFrameTimecode.Reset();
 		SeekTargetTime.Invalidate();
-		SeekIndex = 0;
+		NextSeekTime.Reset();
+		NextSequenceIndex.Reset();
 	}
 }
 

@@ -5,6 +5,7 @@
 #include "NiagaraClipboard.h"
 #include "NiagaraEmitterHandle.h"
 #include "NiagaraNodeFunctionCall.h"
+#include "Logging/StructuredLog.h"
 #include "ViewModels/NiagaraEmitterHandleViewModel.h"
 #include "ViewModels/NiagaraEmitterViewModel.h"
 #include "ViewModels/Stack/NiagaraStackModuleItem.h"
@@ -96,6 +97,10 @@ int32 UNiagaraPythonScriptModuleInput::AsInt() const
 	{
 		return NiagaraScriptResults::GetValue<int32>(Input);
 	}
+	if (IsSet() && Input->InputType.IsEnum())
+	{
+		return NiagaraScriptResults::GetValue<int32>(Input);
+	}
 	return 0;
 }
 
@@ -107,7 +112,7 @@ bool UNiagaraPythonScriptModuleInput::AsBool() const
 		{
 			return false;
 		}
-		FNiagaraBool* BoolStruct = (FNiagaraBool*)Input->Local.GetData();
+		const FNiagaraBool* BoolStruct = reinterpret_cast<const FNiagaraBool*>(Input->Local.GetData());
 		return BoolStruct->GetValue();
 	}
 	return false;
@@ -126,7 +131,7 @@ FVector UNiagaraPythonScriptModuleInput::AsVec3() const
 {
 	if (IsSet() && Input->InputType == FNiagaraTypeDefinition::GetVec3Def())
 	{
-		return (FVector)NiagaraScriptResults::GetValue<FVector3f>(Input);
+		return FVector(NiagaraScriptResults::GetValue<FVector3f>(Input));
 	}
 	return FVector();
 }
@@ -172,7 +177,7 @@ FString UNiagaraPythonScriptModuleInput::AsLinkedValue() const
 {
 	if (IsLinkedValue())
 	{
-		return Input->Linked.ToString();
+		return Input->Linked.GetName().ToString();
 	}
 	return FString();
 }
@@ -291,12 +296,25 @@ void UUpgradeNiagaraScriptResults::SetEnumInput(const FString& InputName, FStrin
 	}
 }
 
+void UUpgradeNiagaraScriptResults::SetEnumInputFromInt(const FString& InputName, int32 Value)
+{
+	UNiagaraPythonScriptModuleInput* ModuleInput = GetNewInput(FName(InputName));
+	if (ModuleInput && ModuleInput->Input->InputType.IsEnum())
+	{
+		if (!ModuleInput->Input->InputType.GetEnum()->IsValidEnumValue(Value))
+		{
+			UE_LOGFMT(LogNiagaraEditor, Error, "Value {Value} is not a valid enum value for input {InputName}", Value, InputName);
+		}
+		NiagaraScriptResults::SetValue(ModuleInput, Value);
+	}
+}
 void UUpgradeNiagaraScriptResults::SetLinkedInput(const FString& InputName, FString Value)
 {
 	if (UNiagaraPythonScriptModuleInput* ModuleInput = GetNewInput(FName(InputName)))
 	{
 		const UNiagaraClipboardFunctionInput* CurrentInput = ModuleInput->Input;
-		ModuleInput->Input = UNiagaraClipboardFunctionInput::CreateLinkedValue(ModuleInput, CurrentInput->InputName, CurrentInput->InputType, CurrentInput->bEditConditionValue, FName(Value));
+		FNiagaraVariableBase LinkedParameter = FNiagaraVariableBase(CurrentInput->InputType, *Value);
+		ModuleInput->Input = UNiagaraClipboardFunctionInput::CreateLinkedValue(ModuleInput, CurrentInput->InputName, CurrentInput->InputType, CurrentInput->bEditConditionValue, LinkedParameter);
 	}
 }
 

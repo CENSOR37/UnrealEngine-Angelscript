@@ -2,12 +2,13 @@
 
 #include "PCGData.h"
 
+#include "PCGCommon.h"
 #include "PCGContext.h"
 #include "PCGNode.h"
 #include "PCGParamData.h"
 #include "PCGPin.h"
 #include "PCGSettings.h"
-#include "Data/PCGPointData.h"
+#include "Data/PCGBasePointData.h"
 #include "Data/PCGSpatialData.h"
 #include "Data/PCGUnionData.h"
 
@@ -17,10 +18,7 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PCGData)
 
-static TAutoConsoleVariable<bool> CVarCachePropagateCrcThroughBooleanData(
-	TEXT("pcg.Cache.PropagateCrcThroughBooleanData"),
-	false,
-	TEXT("Whether intersection, union, difference, projection combine Crc values from operands. If false they fall back to using data UID."));
+//#define PCG_DATA_USAGE_LOGGING
 
 UPCGData::UPCGData(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -33,14 +31,151 @@ UPCGData::UPCGData(const FObjectInitializer& ObjectInitializer)
 
 FPCGCrc UPCGData::GetOrComputeCrc(bool bFullDataCrc) const
 {
-	if (Crc.IsValid())
+	const bool bComputeFullDataCrc = bFullDataCrc && SupportsFullDataCrc();
+	
+	// If we already valid Crc and it is a full data crc or we aren't being requested one, return the current Crc
+	if (Crc.IsValid() && (bIsFullDataCrc || !bComputeFullDataCrc))
 	{
 		return Crc;
 	}
 
-	Crc = ComputeCrc(bFullDataCrc);
+	Crc = ComputeCrc(bComputeFullDataCrc);
+	bIsFullDataCrc = bComputeFullDataCrc;
 
 	return Crc;
+}
+
+void UPCGData::MarkUsage(EPCGDataUsage InUsage) const
+{
+#ifdef PCG_DATA_USAGE_LOGGING
+	const UEnum* PCGDataUsageEnum = StaticEnum<EPCGDataUsage>();
+	UE_LOG(LogPCG, Warning, TEXT("%s: Marked usage flag %s, flags %d -> %d"),
+		*GetName(),
+		*PCGDataUsageEnum->GetNameStringByValue(static_cast<__underlying_type(EPCGDataUsage)>(InUsage)),
+		Usage.load(),
+		Usage.load() | static_cast<__underlying_type(EPCGDataUsage)>(InUsage));
+#endif
+
+	Usage |= static_cast<__underlying_type(EPCGDataUsage)>(InUsage);
+}
+
+void UPCGData::ClearUsage(EPCGDataUsage InUsage) const
+{
+#ifdef PCG_DATA_USAGE_LOGGING
+	const UEnum* PCGDataUsageEnum = StaticEnum<EPCGDataUsage>();
+	UE_LOG(LogPCG, Warning, TEXT("%s: Unmarked usage flag %s, flags %d -> %d"),
+		*GetName(),
+		*PCGDataUsageEnum->GetNameStringByValue(static_cast<__underlying_type(EPCGDataUsage)>(InUsage)),
+		Usage.load(),
+		Usage.load() & ~static_cast<__underlying_type(EPCGDataUsage)>(InUsage));
+#endif
+
+	Usage &= ~static_cast<__underlying_type(EPCGDataUsage)>(InUsage);
+
+	if (Usage == static_cast<__underlying_type(EPCGDataUsage)>(EPCGDataUsage::None) && 
+		(!PCGSystemSwitches::CVarReleaseTransientResourcesEarly.GetValueOnAnyThread() || CollectionRefCount == 0))
+	{
+#ifdef PCG_DATA_USAGE_LOGGING
+		UE_LOG(LogPCG, Warning, TEXT("%s: !! ReleaseTransientResources after usage unmarked !!"), *GetName());
+#endif
+
+		VisitDataNetwork([](const UPCGData* InData)
+		{
+			if (InData)
+			{
+				const_cast<UPCGData*>(InData)->ReleaseTransientResources(TEXT("Data unused"));
+			}
+		});
+	}
+}
+
+bool UPCGData::HasUsage(EPCGDataUsage InUsage) const
+{
+	return !!(Usage & static_cast<__underlying_type(EPCGDataUsage)>(InUsage));
+}
+
+void UPCGData::IncCollectionRefCount() const
+{
+	++CollectionRefCount;
+}
+
+void UPCGData::DecCollectionRefCount() const
+{
+	--CollectionRefCount;
+
+	if (!PCGSystemSwitches::CVarReleaseTransientResourcesEarly.GetValueOnAnyThread())
+	{
+		return;
+	}
+
+	ensure(CollectionRefCount >= 0);
+
+	if (Usage == static_cast<__underlying_type(EPCGDataUsage)>(EPCGDataUsage::None) && CollectionRefCount == 0)
+	{
+#ifdef PCG_DATA_USAGE_LOGGING
+		UE_LOG(LogPCG, Warning, TEXT("%s: !! ReleaseTransientResources after usage unmarked !!"), *GetName());
+#endif
+
+		VisitDataNetwork([](const UPCGData* InData)
+		{
+			if (InData)
+			{
+				const_cast<UPCGData*>(InData)->ReleaseTransientResources(TEXT("Data unused"));
+			}
+		});
+	}
+}
+
+bool UPCGData::IsSupportedMetadataDomainID(const FPCGMetadataDomainID& InDomainID) const
+{
+	return InDomainID == PCGMetadataDomainID::Default || GetAllSupportedMetadataDomainIDs().Contains(InDomainID);
+}
+
+FPCGMetadataDomainID UPCGData::GetMetadataDomainIDFromSelector(const FPCGAttributePropertySelector& InSelector) const
+{
+	const FName DomainName = InSelector.GetDomainName();
+	if (DomainName == NAME_None || DomainName == PCGDataConstants::DefaultDomainName)
+	{
+		return PCGMetadataDomainID::Default;
+	}
+	else if (DomainName == PCGDataConstants::DataDomainName)
+	{
+		return PCGMetadataDomainID::Data;
+	}
+	else
+	{
+		return FPCGMetadataDomainID(EPCGMetadataDomainFlag::Invalid);
+	}
+}
+
+bool UPCGData::SetDomainFromDomainID(const FPCGMetadataDomainID& InDomainID, FPCGAttributePropertySelector& InOutSelector) const
+{
+	if (InDomainID == PCGMetadataDomainID::Data)
+	{
+		InOutSelector.SetDomainName(PCGDataConstants::DataDomainName, /*bResetExtraNames=*/false);
+		return true;
+	}
+	else if (InDomainID == PCGMetadataDomainID::Default)
+	{
+		InOutSelector.SetDomainName(NAME_None, /*bResetExtraNames=*/false);
+		return true;
+	}
+	else
+	{
+		return false;
+	}
+}
+
+bool UPCGData::MetadataDomainSupportsMultiEntries(const FPCGMetadataDomainID& InDomainID) const
+{
+	// By default, data domain does not support multi entries
+	return InDomainID.IsValid() && InDomainID != PCGMetadataDomainID::Data;
+}
+
+bool UPCGData::MetadataDomainSupportsParenting(const FPCGMetadataDomainID& InDomainID) const
+{
+	// By default parenting is supported
+	return true;
 }
 
 FPCGCrc UPCGData::ComputeCrc(bool bFullDataCrc) const
@@ -56,11 +191,6 @@ void UPCGData::AddToCrc(FArchiveCrc32& Ar, bool bFullDataCrc) const
 	// Add "last attribute" which can affect downstream nodes.
 	FPCGAttributePropertyInputSelector LastSelector = GetCachedLastSelector();
 	LastSelector.AddToCrc(Ar);
-}
-
-bool UPCGData::PropagateCrcThroughBooleanData() const
-{
-	return CVarCachePropagateCrcThroughBooleanData.GetValueOnAnyThread();
 }
 
 void UPCGData::VisitDataNetwork(TFunctionRef<void(const UPCGData*)> Action) const
@@ -88,9 +218,9 @@ void UPCGData::PostEditImport()
 
 void UPCGData::Flatten()
 {
-	if (UPCGMetadata* Metadata = MutableMetadata())
+	if (UPCGMetadata* ThisMetadata = MutableMetadata())
 	{
-		Metadata->FlattenImpl();
+		ThisMetadata->FlattenImpl();
 	}
 }
 
@@ -141,6 +271,11 @@ FPCGCrc FPCGTaggedData::ComputeCrc(bool bFullDataCrc) const
 }
 
 TArray<FPCGTaggedData> FPCGDataCollection::GetInputs() const
+{
+	return GetAllSpatialInputs();
+}
+
+TArray<FPCGTaggedData> FPCGDataCollection::GetAllSpatialInputs() const
 {
 	return TaggedData.FilterByPredicate([](const FPCGTaggedData& Data) {
 		return Cast<UPCGSpatialData>(Data.Data) != nullptr;
@@ -409,13 +544,19 @@ bool FPCGDataCollection::operator!=(const FPCGDataCollection& Other) const
 	return !operator==(Other);
 }
 
+FPCGDataCollection& FPCGDataCollection::operator+=(const FPCGDataCollection& Other)
+{
+	AddData(Other.TaggedData, Other.DataCrcs);
+	return *this;
+}
+
 void FPCGDataCollection::AddReferences(FReferenceCollector& Collector)
 {
 	for (FPCGTaggedData& Data : TaggedData)
 	{
 		if (Data.Data)
 		{
-			Collector.AddReferencedObject(Data.Data);
+			Collector.AddReferencedObject(Data.Data.Data);
 		}
 	}
 }
@@ -466,8 +607,8 @@ int32 FPCGDataCollection::StripEmptyPointData()
 {
 	return TaggedData.RemoveAll([](const FPCGTaggedData& Data)
 	{
-		const UPCGPointData* PointData = Cast<UPCGPointData>(Data.Data);
-		return PointData && PointData->GetPoints().IsEmpty();
+		const UPCGBasePointData* PointData = Cast<UPCGBasePointData>(Data.Data);
+		return PointData && PointData->GetNumPoints() == 0;
 	});
 }
 
@@ -528,9 +669,10 @@ void UPCGDataFunctionLibrary::AddToCollection(FPCGDataCollection& InCollection, 
 	}
 }
 
+// DEPRECATED
 TArray<FPCGTaggedData> UPCGDataFunctionLibrary::GetInputs(const FPCGDataCollection& InCollection)
 {
-	return InCollection.GetInputs();
+	return InCollection.GetAllSpatialInputs();
 }
 
 TArray<FPCGTaggedData> UPCGDataFunctionLibrary::GetInputsByPinLabel(const FPCGDataCollection& InCollection, const FName InPinLabel)

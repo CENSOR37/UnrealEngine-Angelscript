@@ -109,6 +109,37 @@ FCrashPropertyXmlNode& FCrashPropertyXmlNode::operator=(const FXmlNode* Node)
 	return *this;
 }
 
+#if WITH_CRASHREPORTER
+FCrashPropertyXmlNode& FCrashPropertyXmlNode::operator=(const TArray<FCrashThreadInfo>& ThreadsInfo)
+{
+	if (ThreadsInfo.Num() <= 0)
+	{
+		return *this;
+	}
+	
+	bSet = true;
+	FXmlNode* RuntimePropertiesNode = Owner->XmlFile->GetRootNode()->FindChildNode( FGenericCrashContext::RuntimePropertiesTag );
+	RuntimePropertiesNode->AppendChildNode(TEXT("Threads"));
+	FXmlNode* ThreadsNode = RuntimePropertiesNode->GetChildrenNodes().Last();
+	for (int32 Idx = 0; Idx < ThreadsInfo.Num(); ++Idx)
+	{
+		ThreadsNode->AppendChildNode(TEXT("Thread"));
+		FXmlNode* ThreadNode = ThreadsNode->GetChildrenNodes().Last();
+		
+		const FCrashThreadInfo& ThreadInfo = ThreadsInfo[Idx];
+		ThreadNode->AppendChildNode(TEXT("CallStack"), ThreadInfo.PortableCallStackString);
+		ThreadNode->AppendChildNode(TEXT("IsCrashed"), ThreadInfo.IsCrashing ? TEXT("true") : TEXT("false"));
+		// TODO: do we need thread register states?
+		ThreadNode->AppendChildNode(TEXT("Registers"));
+		ThreadNode->AppendChildNode(TEXT("ThreadID"), FString::Printf(TEXT("%d"), ThreadInfo.ThreadId));
+		ThreadNode->AppendChildNode(TEXT("ThreadName"), ThreadInfo.ThreadName);
+	}
+	
+	return *this;
+}
+#endif
+
+
 /*-----------------------------------------------------------------------------
 	FPrimaryCrashProperties
 -----------------------------------------------------------------------------*/
@@ -548,6 +579,8 @@ void FCrashContext::SetupPrimaryCrashProperties()
 		GetCrashProperty( bLowMemoryWarning, FGenericCrashContext::GameDataTag, TEXT("bLowMemoryCalled"));
 		GetCrashProperty( bInBackground, FGenericCrashContext::GameDataTag, TEXT("bInBackground"));
 		GetCrashProperty( bIsRequestingExit, FGenericCrashContext::GameDataTag, TEXT("IsRequestingExit"));
+		GetCrashProperty( CrashScreenshotWidth, FGenericCrashContext::EngineDataTag, TEXT("CrashScreenshotWidth"));
+		GetCrashProperty( CrashScreenshotHeight, FGenericCrashContext::EngineDataTag, TEXT("CrashScreenshotHeight"));
 
 		FString CPUBrandString;
 		GetCrashProperty( CPUBrandString, FGenericCrashContext::RuntimePropertiesTag, TEXT("Misc.CPUBrand"));

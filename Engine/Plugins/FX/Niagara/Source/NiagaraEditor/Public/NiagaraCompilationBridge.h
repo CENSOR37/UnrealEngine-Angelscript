@@ -159,6 +159,7 @@ struct FNiagaraCompilationGraphBridge
 	static TArray<FNiagaraVariableBase> GraphGetStaticSwitchInputs(const FGraph* Graph);
 	static void FindOutputNodes(const FGraph* Graph, ENiagaraScriptUsage ScriptUsage, TArray<const FOutputNode*>& OutputNodes);
 	static void FindOutputNodes(const FGraph* Graph, TArray<const FOutputNode*>& OutputNodes);
+	static const FOutputNode* FindOutputNode(const FGraph* Graph, ENiagaraScriptUsage ScriptUsage, const FGuid& UsageId);
 	static void BuildTraversal(const FGraph* Graph, const FNode* OutputNode, TArray<const FNode*>& TraversedNodes);
 	static const FGraph* GetEmitterGraph(const FEmitterNode* EmitterNode);
 	static FString GetEmitterUniqueName(const FEmitterNode* EmitterNode);
@@ -208,7 +209,8 @@ struct FNiagaraCompilationGraphBridge
 	static FString GetCollectionFullName(FParameterCollection Collection);
 	static bool IsCollectionValid(FParameterCollection Collection);
 	static UNiagaraDataInterface* GetCollectionDataInterface(FParameterCollection Collection, const FNiagaraVariable& Variable);
-	static UObject* GetCollectionUObject(FParameterCollection Collection, const FNiagaraVariable& Variable);
+	static TObjectPtr<UObject> GetCollectionUObject(FParameterCollection Collection, const FNiagaraVariable& Variable);
+	static FParameterCollection IsParameterCollectionParameter(const FParamMapHistory& ParamMapHistory, const FNiagaraVariable& InVar, bool& bMissingParameter);
 
 	static const FOutputNode* AsOutputNode(const FNode* Node);
 	static bool IsParameterMapGet(const FNode* Node);
@@ -289,6 +291,7 @@ struct FNiagaraCompilationDigestBridge
 	static TArray<FNiagaraVariableBase> GraphGetStaticSwitchInputs(const FGraph* Graph);
 	static void FindOutputNodes(const FGraph* Graph, ENiagaraScriptUsage ScriptUsage, TArray<const FOutputNode*>& OutputNodes);
 	static void FindOutputNodes(const FGraph* Graph, TArray<const FOutputNode*>& OutputNodes);
+	static const FOutputNode* FindOutputNode(const FGraph* Graph, ENiagaraScriptUsage ScriptUsage, const FGuid& UsageId);
 	static void BuildTraversal(const FGraph* Graph, const FNode* OutputNode, TArray<const FNode*>& TraversedNodes);
 	static const FGraph* GetEmitterGraph(const FEmitterNode* EmitterNode);
 	static FNiagaraEmitterID GetEmitterID(const FEmitterNode* EmitterNode);
@@ -340,6 +343,7 @@ struct FNiagaraCompilationDigestBridge
 	static bool IsCollectionValid(FParameterCollection Collection);
 	static UNiagaraDataInterface* GetCollectionDataInterface(FParameterCollection Collection, const FNiagaraVariable& Variable);
 	static UObject* GetCollectionUObject(FParameterCollection Collection, const FNiagaraVariable& Variable);
+	static FParameterCollection IsParameterCollectionParameter(const FParamMapHistory& ParamMapHistory, const FNiagaraVariable& InVar, bool& bMissingParameter);
 
 	static const FOutputNode* AsOutputNode(const FNode* Node);
 	static bool IsParameterMapGet(const FNode* Node);

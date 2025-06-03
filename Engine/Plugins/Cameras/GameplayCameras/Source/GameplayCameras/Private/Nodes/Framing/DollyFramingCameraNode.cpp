@@ -36,7 +36,7 @@ protected:
 private:
 
 	FTransform3d BuildDollyShotTransform(const FCameraPose& CameraPose) const;
-	FVector3d ComputeFramingTranslation(const FCameraPose& CameraPose, APlayerController* PlayerController);
+	FVector3d ComputeFramingTranslation(const FCameraPose& CameraPose, TSharedPtr<const FCameraEvaluationContext> EvaluationContext);
 
 private:
 
@@ -75,17 +75,22 @@ void FDollyFramingCameraNodeEvaluator::OnInitialize(const FCameraNodeEvaluatorIn
 
 void FDollyFramingCameraNodeEvaluator::OnRun(const FCameraNodeEvaluationParams& Params, FCameraNodeEvaluationResult& OutResult)
 {
-	TOptional<FVector3d> OptTargetLocation = AcquireTargetLocation(Params, OutResult);
-	if (!OptTargetLocation.IsSet())
+	// If this is the first frame, we may want to help frame the targets dead-on.
+	if (Params.bIsFirstFrame)
 	{
-		return;
+		TOptional<FVector3d> ApproximatedWorldTarget = GetInitialDesiredWorldTarget(Params, OutResult);
+		if (ApproximatedWorldTarget.IsSet())
+		{
+			const FTransform3d InitialPose = OutResult.CameraPose.GetTransform();
+			const FVector3d InitialLocalTarget = InitialPose.InverseTransformPositionNoScale(ApproximatedWorldTarget.GetValue());
+			DollyPosition.X = InitialLocalTarget.Y;
+			DollyPosition.Y = InitialLocalTarget.Z;
+		}
 	}
 
 	// Let the base class figure out all the screen-space framing stuff.
-	const FVector3d TargetLocation = OptTargetLocation.GetValue();
 	const FTransform3d LastShotTransform = BuildDollyShotTransform(OutResult.CameraPose);
-	UpdateFramingState(Params, OutResult, TargetLocation, LastShotTransform);
-	ComputeDesiredState(Params.DeltaTime);
+	UpdateFramingState(Params, OutResult, LastShotTransform);
 
 	// If we need to reframe the target this tick, figure out how much we need to move the dolly
 	// to accomplish that.
@@ -94,8 +99,7 @@ void FDollyFramingCameraNodeEvaluator::OnRun(const FCameraNodeEvaluationParams& 
 		FCameraPose LastShotPose(OutResult.CameraPose);
 		LastShotPose.SetTransform(LastShotTransform);
 
-		APlayerController* PlayerController = Params.EvaluationContext->GetPlayerController();
-		FVector3d DesiredLocalOffset = ComputeFramingTranslation(LastShotPose, PlayerController);
+		FVector3d DesiredLocalOffset = ComputeFramingTranslation(LastShotPose, Params.EvaluationContext);
 
 		// We never bring the dolly forward or backward (we only move it vertically or horizontally).
 		DesiredLocalOffset.X = 0.f;
@@ -125,6 +129,8 @@ void FDollyFramingCameraNodeEvaluator::OnRun(const FCameraNodeEvaluationParams& 
 
 	const FTransform3d NewShotTransform = BuildDollyShotTransform(OutResult.CameraPose);
 	OutResult.CameraPose.SetTransform(NewShotTransform);
+
+	EndFramingUpdate(Params, OutResult);
 }
 
 FTransform3d FDollyFramingCameraNodeEvaluator::BuildDollyShotTransform(const FCameraPose& CameraPose) const
@@ -134,9 +140,9 @@ FTransform3d FDollyFramingCameraNodeEvaluator::BuildDollyShotTransform(const FCa
 	return Transform;
 }
 
-FVector3d FDollyFramingCameraNodeEvaluator::ComputeFramingTranslation(const FCameraPose& CameraPose, APlayerController* PlayerController)
+FVector3d FDollyFramingCameraNodeEvaluator::ComputeFramingTranslation(const FCameraPose& CameraPose, TSharedPtr<const FCameraEvaluationContext> EvaluationContext)
 {
-	const float AspectRatio = FCameraPoseMath::GetEffectiveAspectRatio(CameraPose, PlayerController);
+	const float AspectRatio = FCameraPoseMath::GetEffectiveAspectRatio(CameraPose, EvaluationContext);
 	const FCameraFieldsOfView FOVs(FCameraPoseMath::GetEffectiveFieldsOfView(CameraPose, AspectRatio));
 
 	// Get the position of the current target in camera space.

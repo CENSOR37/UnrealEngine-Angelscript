@@ -184,12 +184,12 @@ void FD3D12CommandContext::ResolveTextureUsingShader(
 		// Clear the destination texture.
 		if (bClearDestTexture)
 		{
+		#if (RHI_NEW_GPU_PROFILER == 0)
 			if (IsDefaultContext())
 			{
 				GetParentDevice()->RegisterGPUWork(0);
 			}
-
-			TransitionResource(DestTextureDSV, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+		#endif
 
 			FlushResourceBarriers();
 
@@ -215,12 +215,12 @@ void FD3D12CommandContext::ResolveTextureUsingShader(
 		// Clear the destination texture.
 		if (bClearDestTexture)
 		{
+		#if (RHI_NEW_GPU_PROFILER == 0)
 			if (IsDefaultContext())
 			{
 				GetParentDevice()->RegisterGPUWork(0);
 			}
-
-			TransitionResource(DestTextureRTV, D3D12_RESOURCE_STATE_RENDER_TARGET);
+		#endif
 
 			FlushResourceBarriers();
 
@@ -310,10 +310,12 @@ void FD3D12CommandContext::ResolveTexture(UE::RHICore::FResolveTextureInfo Info)
 {
 	uint32 GPUIndex = GetGPUIndex();
 
+#if (RHI_NEW_GPU_PROFILER == 0)
 	if (IsDefaultContext())
 	{
 		GetParentDevice()->RegisterGPUWork();
 	}
+#endif
 
 	FD3D12Texture* SourceTexture         = GetD3D12TextureFromRHITexture(Info.SourceTexture, GPUIndex);
 	FD3D12Resource* SourceResource       = SourceTexture->GetResource();
@@ -354,8 +356,13 @@ void FD3D12CommandContext::ResolveTexture(UE::RHICore::FResolveTextureInfo Info)
 			int32 DestSubresource   = CalcSubresource(Info.MipLevel, ArraySlice, DestDesc.NumMips);
 			int32 SourceSubresource = CalcSubresource(Info.MipLevel, ArraySlice, SourceDesc.NumMips);
 
-			FScopedResourceBarrier ConditionalScopeResourceBarrierDst(*this, DestTexture->GetResource(),   &DestTexture->ResourceLocation,   D3D12_RESOURCE_STATE_RESOLVE_DEST,   DestSubresource);
-			FScopedResourceBarrier ConditionalScopeResourceBarrierSrc(*this, SourceTexture->GetResource(), &SourceTexture->ResourceLocation, D3D12_RESOURCE_STATE_RESOLVE_SOURCE, SourceSubresource);
+			// Source resource is in RTV, transition to D3D12_RESOURCE_STATE_RESOLVE_SOURCE and go back to D3D12_RESOURCE_STATE_RENDER_TARGET
+			// TODO: high level setting to D3D12_RESOURCE_STATE_RESOLVE_SOURCE
+			FScopedResourceBarrier ConditionalScopeResourceBarrierSrc(*this, SourceTexture->GetResource(), &SourceTexture->ResourceLocation, D3D12_RESOURCE_STATE_RESOLVE_SOURCE, SourceSubresource, D3D12_RESOURCE_STATE_RENDER_TARGET);
+
+			// Dest resource is already in D3D12_RESOURCE_STATE_RESOLVE_DEST, leave the FScopedResourceBarrier in case of using single state resources
+			FScopedResourceBarrier ConditionalScopeResourceBarrierDst(*this, DestTexture->GetResource(), &DestTexture->ResourceLocation, D3D12_RESOURCE_STATE_RESOLVE_DEST, DestSubresource);
+
 
 			FlushResourceBarriers();
 			GraphicsCommandList()->ResolveSubresource(DestResource->GetResource(), DestSubresource, SourceTexture->GetResource()->GetResource(), SourceSubresource, DestFormatTypeless);
@@ -461,22 +468,32 @@ TRefCountPtr<FD3D12Resource> FD3D12DynamicRHI::GetStagingTexture(FRHITexture* Te
 		// Remember the width, height, pitch, etc...
 		ReadbackHeapDesc = DestFootprint;
 
+		// TODO: transition only subresource not the whole resource
+		RHICmdList.TransitionInternal(FRHITransitionInfo(TextureRHI, ERHIAccess::Unknown, ERHIAccess::CopySrc, EResourceTransitionFlags::IgnoreAfterState));
+
 		RHICmdList.EnqueueLambda([&](FRHICommandList& ExecutingCmdList)
 		{
 			FD3D12CommandContext& Context = FD3D12CommandContext::Get(ExecutingCmdList, GPUIndex);
 
-			FScopedResourceBarrier ScopeResourceBarrierSource(Context, Texture->GetResource(), &Texture->ResourceLocation, D3D12_RESOURCE_STATE_COPY_SOURCE, SourceCopyLocation.SubresourceIndex);
+			//FScopedResourceBarrier ScopeResourceBarrierSource(Context, Texture->GetResource(), &Texture->ResourceLocation, D3D12_RESOURCE_STATE_COPY_SOURCE, SourceCopyLocation.SubresourceIndex);
 			Context.FlushResourceBarriers();
 			// Upload heap doesn't need to transition
 
-			Context.GraphicsCommandList()->CopyTextureRegion(
+			Context.CopyTextureRegionChecked(
 				&DestCopyLocation,
 				0, 0, 0,
+				Texture->GetFormat(),
 				&SourceCopyLocation,
-				RectPtr);
+				RectPtr,
+				Texture->GetFormat(),
+				Texture->GetName()
+			);
 
 			Context.UpdateResidency(Texture->GetResource());
 		});
+
+		RHICmdList.TransitionInternal(FRHITransitionInfo(TextureRHI, ERHIAccess::CopySrc, ERHIAccess::Unknown, EResourceTransitionFlags::IgnoreAfterState));
+
 
 		// We need to execute the command list so we can read the data from readback heap
 		RHICmdList.SubmitAndBlockUntilGPUIdle();
@@ -521,6 +538,19 @@ void FD3D12DynamicRHI::ReadSurfaceDataNoMSAARaw(FRHITexture* TextureRHI, FIntRec
 	}
 
 	TempTexture2D->GetResource()->Unmap(0, nullptr);
+
+#if UE_MEMORY_TRACE_ENABLED
+	// We only need to free memory for a texture that was created specifically for this operation -
+	// not for a texture that was reused for readback.
+	FD3D12Texture* Texture = GetD3D12TextureFromRHITexture(TextureRHI, GPUIndex);
+	if (TempTexture2D != Texture->GetResource())
+	{
+		check(TempTexture2D.GetRefCount() == 1);
+		// Free the temporary texture after read back finishes.
+		// This matches the MemoryTrace_Alloc call in Adapter->CreateBuffer() via the GetStagingTexture call above.
+		MemoryTrace_Free(TempTexture2D->GetGPUVirtualAddress(), EMemoryTraceRootHeap::VideoMemory);
+	}
+#endif
 }
 
 void FD3D12DynamicRHI::RHIReadSurfaceData(FRHITexture* TextureRHI, FIntRect InRect, TArray<FLinearColor>& OutData, FReadSurfaceDataFlags InFlags)
@@ -583,16 +613,6 @@ void FD3D12DynamicRHI::RHIReadSurfaceData(FRHITexture* InRHITexture, FIntRect In
 
 	const uint32 GPUIndex = InFlags.GetGPUIndex();
 	TArray<uint8> OutDataRaw;
-
-	// Could be back buffer reference texture, so get the correct D3D12 texture here
-	// We know already that it's a FD3D12Texture2D so cast is safe
-#if D3D12RHI_USE_DUMMY_BACKBUFFER
-	if (EnumHasAnyFlags(InRHITexture->GetFlags(), TexCreate_Presentable))
-	{
-		FD3D12BackBufferReferenceTexture2D* BufferBufferReferenceTexture = (FD3D12BackBufferReferenceTexture2D*)InRHITexture;
-		InRHITexture = BufferBufferReferenceTexture->GetBackBufferTexture();
-	}
-#endif
 
 	// Retrieve the base texture
 	FD3D12Texture* DestTexture2D = FD3D12CommandContext::RetrieveTexture(InRHITexture, GPUIndex);
@@ -779,11 +799,15 @@ void FD3D12DynamicRHI::ReadSurfaceDataMSAARaw(FRHITexture* TextureRHI, FIntRect 
 			// Upload heap doesn't need to transition
 
 			// Copy the resolved sample data to the staging texture.
-			Context.GraphicsCommandList()->CopyTextureRegion(
+			Context.CopyTextureRegionChecked(
 				&DestCopyLocation,
 				0, 0, 0,
+				Texture->GetFormat(),
 				&SourceCopyLocation,
-				&Rect);
+				&Rect,
+				Texture->GetFormat(),
+				Texture->GetName()
+			);
 
 			Context.UpdateResidency(StagingTexture2D);
 			Context.UpdateResidency(NonMSAATexture2D);
@@ -830,7 +854,7 @@ void FD3D12DynamicRHI::RHIMapStagingSurface(FRHITexture* TextureRHI, FRHIGPUFenc
 
 	if (FenceRHI && !FenceRHI->Poll())
 	{
-		ResourceCast(FenceRHI)->WaitCPU();
+		ResourceCast(FenceRHI)->Wait(FRHICommandListImmediate::Get(), FRHIGPUMask::FromIndex(GPUIndex));
 	}
 
 	void* pData;
@@ -954,11 +978,15 @@ void FD3D12DynamicRHI::RHIReadSurfaceFloatData(FRHITexture* TextureRHI, FIntRect
 		// Don't need to transition upload heaps
 
 		Context.FlushResourceBarriers();
-		Context.GraphicsCommandList()->CopyTextureRegion(
+		Context.CopyTextureRegionChecked(
 			&DestCopyLocation,
 			0, 0, 0,
+			Texture->GetFormat(),
 			&SourceCopyLocation,
-			&Rect);
+			&Rect,
+			Texture->GetFormat(),
+			Texture->GetName()
+		);
 
 		Context.UpdateResidency(Texture->GetResource());
 	});
@@ -1065,11 +1093,15 @@ void FD3D12DynamicRHI::RHIRead3DSurfaceFloatData(FRHITexture* TextureRHI, FIntRe
 		// Don't need to transition upload heaps
 
 		Context.FlushResourceBarriers();
-		Context.GraphicsCommandList()->CopyTextureRegion(
+		Context.CopyTextureRegionChecked(
 			&DestCopyLocation,
 			0, 0, 0,
+			Texture->GetFormat(),
 			&SourceCopyLocation,
-			&Rect);
+			&Rect,
+			Texture->GetFormat(),
+			Texture->GetName()
+		);
 
 		Context.UpdateResidency(Texture->GetResource());
 	});

@@ -4,6 +4,8 @@
 
 #include "DataDrivenShaderPlatformInfo.h"
 #include "RenderUtils.h"
+#include "Misc/PackageAccessTracking.h"
+#include "Misc/PackageAccessTrackingOps.h"
 #include "Misc/StringBuilder.h"
 #include "NiagaraComponent.h"
 #include "NiagaraComponentSettings.h"
@@ -77,19 +79,46 @@ static FAutoConsoleVariableRef CVarNiagaraLogVerboseWarnings(
 
 FNiagaraSystemUpdateContext::~FNiagaraSystemUpdateContext()
 {
+	// IncrementalCook: Add a ResetContext scope so that dereferences of the Components we gathered do not
+	// record build dependencies from our caller to those components. We are providing an update event
+	// to the components we gathered; we are not using them for any modifications of our caller.
+	UE_TRACK_REFERENCING_OPNAME_SCOPED(PackageAccessTrackingOps::NAME_ResetContext);
 	CommitUpdate();
 }
 
 void FNiagaraSystemUpdateContext::CommitUpdate()
 {
-	for (UNiagaraSystem* NiagaraSystem : SystemSimsToDestroy)
+	if (SystemSimsToDestroy.Num() > 0)
 	{
-		if (NiagaraSystem)
+		for (UNiagaraSystem* NiagaraSystem : SystemSimsToDestroy)
 		{
-			FNiagaraWorldManager::DestroyAllSystemSimulations(NiagaraSystem);
+			if (NiagaraSystem)
+			{
+				FNiagaraWorldManager::DestroyAllSystemSimulations(NiagaraSystem);
+			}
 		}
+
+		for (TObjectIterator<UNiagaraComponent> It; It; ++It)
+		{
+			UNiagaraComponent* Comp = *It;
+
+			if ( ::IsValid(Comp) && SystemSimsToDestroy.Contains(Comp->GetAsset()) )
+			{
+				FNiagaraSystemInstanceControllerConstPtr SystemInstanceController = Comp->GetSystemInstanceController();
+				if (SystemInstanceController && SystemInstanceController->HasValidSimulation() && SystemInstanceController->IsSolo())
+				{
+					FNiagaraSystemSimulationPtr SoloSimulation = SystemInstanceController->GetSoloSystemSimulation();
+					if (SoloSimulation.IsValid())
+					{
+						Comp->DestroyInstanceNotComponent();
+						SoloSimulation->Destroy();
+					}
+				}
+			}
+		}
+
+		SystemSimsToDestroy.Empty();
 	}
-	SystemSimsToDestroy.Empty();
 
 	for (UNiagaraComponent* Comp : ComponentsToDestroyInstance)
 	{
@@ -179,70 +208,66 @@ void FNiagaraSystemUpdateContext::AddSoloComponent(UNiagaraComponent* Component,
 
 void FNiagaraSystemUpdateContext::Add(const UNiagaraSystem* System, bool bReInit)
 {
-	for (TObjectIterator<UNiagaraComponent> It; It; ++It)
-	{
-		UNiagaraComponent* Comp = *It;
-		check(Comp);
-		if (Comp->GetAsset() == System)
+	AddComponentsWithMatchingSystem(bReInit,
+		[System](const UNiagaraSystem* SystemOnComponent)
 		{
-			bool bAllowDestroySystemSim = true;
-			AddInternal(Comp, bReInit, bAllowDestroySystemSim);
-		}
-	}
+			return SystemOnComponent == System;
+		});
 }
 #if WITH_EDITORONLY_DATA
 
 void FNiagaraSystemUpdateContext::Add(const FVersionedNiagaraEmitter& Emitter, bool bReInit)
 {
-	for (TObjectIterator<UNiagaraComponent> It; It; ++It)
-	{
-		UNiagaraComponent* Comp = *It;
-		check(Comp);
-		UNiagaraSystem* System = Comp->GetAsset();
-
-		// only worry about systems that are fully loaded (and don't force it to be fully loaded just because it shows up in the iterator
-		if (System && System->bFullyLoaded && System->UsesEmitter(Emitter))
+	AddComponentsWithMatchingSystem(bReInit,
+		[&Emitter](const UNiagaraSystem* System)
 		{
-			bool bAllowDestroySystemSim = true;
-			AddInternal(Comp, bReInit, bAllowDestroySystemSim);
-		}
-	}
+			// only worry about systems that are fully loaded (and don't force it to be fully loaded just because it shows up in the iterator
+			return System->bFullyLoaded && System->UsesEmitter(Emitter);
+		});
 }
 
 void FNiagaraSystemUpdateContext::Add(const UNiagaraScript* Script, bool bReInit)
 {
-	for (TObjectIterator<UNiagaraComponent> It; It; ++It)
-	{
-		UNiagaraComponent* Comp = *It;
-		check(Comp);
-
-		// only worry about systems that are fully loaded (and don't force it to be fully loaded just because it shows up in the iterator
-		UNiagaraSystem* System = Comp->GetAsset();
-		if (System && System->bFullyLoaded && System->UsesScript(Script))
+	AddComponentsWithMatchingSystem(bReInit,
+		[Script](const UNiagaraSystem* System)
 		{
-			bool bAllowDestroySystemSim = true;
-			AddInternal(Comp, bReInit, bAllowDestroySystemSim);
-		}
-	}
+			// only worry about systems that are fully loaded (and don't force it to be fully loaded just because it shows up in the iterator)
+			return System->bFullyLoaded && System->UsesScript(Script);
+		});
 }
 
 void FNiagaraSystemUpdateContext::Add(const UNiagaraParameterCollection* Collection, bool bReInit)
 {
+	AddComponentsWithMatchingSystem(bReInit,
+		[Collection](const UNiagaraSystem* System)
+		{
+			// only worry about systems that are fully loaded (and don't force it to be fully loaded just because it shows up in the iterator)
+			return System->bFullyLoaded && System->UsesCollection(Collection);
+		});
+}
+
+#endif
+
+template <typename SystemMatchesFunc>
+void FNiagaraSystemUpdateContext::AddComponentsWithMatchingSystem(bool bReInit, SystemMatchesFunc&& SystemMatches)
+{
+
+	// IncrementalCook: Add a ResetContext scope so that dereferences of the Components we gather do not
+	// record build dependencies from our caller to those components. We are providing an update event
+	// to the components we gather; we are not using them for any modifications of our caller.
+	UE_TRACK_REFERENCING_OPNAME_SCOPED(PackageAccessTrackingOps::NAME_ResetContext);
 	for (TObjectIterator<UNiagaraComponent> It; It; ++It)
 	{
 		UNiagaraComponent* Comp = *It;
 		check(Comp);
 		UNiagaraSystem* System = Comp->GetAsset();
-
-		// only worry about systems that are fully loaded (and don't force it to be fully loaded just because it shows up in the iterator
-		if (System && System->bFullyLoaded && System->UsesCollection(Collection))
+		if (System && SystemMatches(System))
 		{
 			bool bAllowDestroySystemSim = true;
 			AddInternal(Comp, bReInit, bAllowDestroySystemSim);
 		}
 	}
 }
-#endif
 
 void FNiagaraSystemUpdateContext::AddInternal(UNiagaraComponent* Comp, bool bReInit, bool bAllowDestroySystemSim)
 {
@@ -935,7 +960,7 @@ void FNiagaraMaterialAttributeBinding::CacheValues(const UNiagaraEmitter* InEmit
 
 //////////////////////////////////////////////////////////////////////////
 
-#if !NO_LOGGING
+#if NIAGARA_VERBOSE_LOGGING_ENABLED
 bool FNiagaraUtilities::LogVerboseWarnings()
 {
 	return GNiagaraLogVerboseWarnings != 0;
@@ -1360,6 +1385,12 @@ FNiagaraAliasContext& FNiagaraAliasContext::ChangeStackContext(const FString& In
 	return *this;
 }
 
+FNiagaraAliasContext& FNiagaraAliasContext::ChangeRapidIterationParameterMode(ERapidIterationParameterMode InMode)
+{
+	RapidIterationParameterMode = InMode;
+	return *this;
+}
+
 void AliasRapidIterationConstant(const FNiagaraAliasContext& InContext, TArray<FStringView, TInlineAllocator<16>>& InOutSplitName, int32& OutAssignmentNamespaceIndex)
 {
 	if(ensureMsgf(InContext.GetRapidIterationParameterMode() != FNiagaraAliasContext::ERapidIterationParameterMode::None, TEXT("Can not resolve a rapid iteration variable without specifying the mode in the context.")))
@@ -1369,7 +1400,16 @@ void AliasRapidIterationConstant(const FNiagaraAliasContext& InContext, TArray<F
 		int32 MinParts;
 		int32 EmitterNameIndex;
 		int32 ModuleNameIndex;
-		if (InContext.GetRapidIterationParameterMode() == FNiagaraAliasContext::ERapidIterationParameterMode::SystemScript)
+
+		const FNiagaraAliasContext::ERapidIterationParameterMode Mode = InContext.GetRapidIterationParameterMode();
+
+		// static variables break the regular conventions here because they can include both system scoped variables as well as particle/emitter scoped
+		// variables, so we try to account for this here.  This really needs to be sorted when we can clean up how we manage our static variables and
+		// have them no longer being considered rapid iteration parameters.
+		const bool bTreatAsSystemVariable = (Mode == FNiagaraAliasContext::ERapidIterationParameterMode::SystemScript)
+			|| (Mode == FNiagaraAliasContext::ERapidIterationParameterMode::StaticVariables && InOutSplitName.Num() == 3);
+
+		if (bTreatAsSystemVariable)
 		{
 			MinParts = 3;
 			EmitterNameIndex = INDEX_NONE;
@@ -1576,8 +1616,8 @@ void FNiagaraUtilities::PrepareRapidIterationParameters(const TArray<UNiagaraScr
 				else
 				{
 					if (FMemory::Memcmp(
-						Script->RapidIterationParameters.GetParameterData(SourceOffset),
-						PreparedParameterStore.GetParameterData(PreparedOffset),
+						Script->RapidIterationParameters.GetParameterData(SourceOffset, SourceParameter.GetType()),
+						PreparedParameterStore.GetParameterData(PreparedOffset, SourceParameter.GetType()),
 						SourceParameter.GetSizeInBytes()) != 0)
 					{
 						bOverwriteParameters = true;
@@ -1653,7 +1693,6 @@ const FString FNiagaraCompileOptions::CpuScriptDefine = TEXT("CPUSim");
 const FString FNiagaraCompileOptions::GpuScriptDefine = TEXT("GPUComputeSim");
 const FString FNiagaraCompileOptions::EventSpawnDefine = TEXT("EventSpawn");
 const FString FNiagaraCompileOptions::EventSpawnInitialAttribWritesDefine = TEXT("EventSpawnInitialAttribWrites");
-const FString FNiagaraCompileOptions::ExperimentalVMDisabled = TEXT("ExperimentalVMDisabled");
 const FString FNiagaraCompileOptions::AccurateQuatInterpolation = TEXT("AccurateQuatInterpolation");
 
 FSynchronizeWithParameterDefinitionsArgs::FSynchronizeWithParameterDefinitionsArgs()

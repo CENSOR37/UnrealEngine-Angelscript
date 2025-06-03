@@ -378,10 +378,10 @@ public:
 		GetFilteredChildren(OutFilteredChildren);
 		for (UNiagaraStackEntry* FilteredChild : OutFilteredChildren)
 		{
-			T* UnfilteredChildOfType = Cast<T>(FilteredChild);
-			if (UnfilteredChildOfType != nullptr)
+			T* FilteredChildOfType = Cast<T>(FilteredChild);
+			if (FilteredChildOfType != nullptr)
 			{
-				OutFilteredChildrenOfType.Add(UnfilteredChildOfType);
+				OutFilteredChildrenOfType.Add(FilteredChildOfType);
 			}
 		}
 
@@ -450,6 +450,9 @@ public:
 
 	NIAGARAEDITOR_API TSharedRef<FNiagaraSystemViewModel> GetSystemViewModel() const;
 	NIAGARAEDITOR_API TSharedPtr<FNiagaraEmitterViewModel> GetEmitterViewModel() const;
+
+	/** Same as GetSystemViewModel but can return a nullptr. */
+	NIAGARAEDITOR_API TSharedPtr<FNiagaraSystemViewModel> GetSystemViewModelPtr() const;
 
 	template<typename ChildType, typename PredicateType>
 	static ChildType* FindCurrentChildOfTypeByPredicate(const TArray<UNiagaraStackEntry*>& CurrentChildren, PredicateType Predicate)
@@ -565,14 +568,19 @@ public:
 	NIAGARAEDITOR_API virtual void OnRenamed(FText NewName);
 
 	/** Generally, all stack items with a valid stack key would support the note feature. We only allow them on specific types of of entries. */
-	NIAGARAEDITOR_API virtual bool SupportsStackNotes() { return false; }
+	NIAGARAEDITOR_API virtual bool SupportsStackNotes() const { return false; }
 	NIAGARAEDITOR_API bool HasStackNoteData() const;
 	NIAGARAEDITOR_API FNiagaraStackNoteData GetStackNoteData() const;
 	NIAGARAEDITOR_API void SetStackNoteData(FNiagaraStackNoteData InStackNoteData);
 	NIAGARAEDITOR_API void DeleteStackNoteData();
+
+	NIAGARAEDITOR_API void AddStackNote();
+	NIAGARAEDITOR_API void ToggleStackNoteInlineDisplay();
+	NIAGARAEDITOR_API void CopyStackNote();
+	NIAGARAEDITOR_API void PasteStackNote();
 	
 	virtual bool SupportsSummaryView() const { return false; }
-	NIAGARAEDITOR_API virtual struct FNiagaraHierarchyIdentity DetermineSummaryIdentity() const;
+	NIAGARAEDITOR_API virtual struct FHierarchyElementIdentity DetermineSummaryIdentity() const;
 	NIAGARAEDITOR_API bool IsInSummaryView() const;
 	NIAGARAEDITOR_API bool IsAnyParentInSummaryView() const;
 	NIAGARAEDITOR_API bool IsAnyChildInSummaryView(bool bRecursive = false) const;
@@ -611,6 +619,8 @@ protected:
 	NIAGARAEDITOR_API FRequiredEntryData CreateDefaultChildRequiredData() const;
 
 	NIAGARAEDITOR_API virtual int32 GetChildIndentLevel() const;
+
+	NIAGARAEDITOR_API void SetIndentLevelOverride(int32 IndentLevelOverride);
 
 	NIAGARAEDITOR_API virtual TOptional<FDropRequestResponse> CanDropInternal(const FDropRequest& DropRequest);
 

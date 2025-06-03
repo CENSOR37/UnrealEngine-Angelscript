@@ -53,6 +53,9 @@
 #define SETTING_CUSTOMSEARCHINT7 FName(TEXT("CUSTOMSEARCHINT7"))
 #define SETTING_CUSTOMSEARCHINT8 FName(TEXT("CUSTOMSEARCHINT8"))
 
+/** Setting to allow non-primary platform members in a session */
+#define SETTING_ALLOWEXTERNALMEMBERSINSESSION FName("ALLOWEXTERNALMEMBERSINSESSION")
+
 /**
  * Setting describing whether host migration is enabled for the session.  This typically means when the host leaves, 
  * the online service picks a new host instead of destroying the session.  Not supported by all online services.
@@ -154,8 +157,3 @@ const FName SEARCH_PRESENCE = FName(TEXT("PRESENCESEARCH"));
 // User attributes for searching (FSessionMatchmakingUser::Attributes)
 /** Team a user is searching for */
 #define SEARCH_USER_ATTRIBUTE_TEAM TEXT("TEAM")
-
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

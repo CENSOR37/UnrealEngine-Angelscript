@@ -2,14 +2,12 @@
 
 #include "NiagaraModule.h"
 #include "GPUSortManager.h"
-#include "Misc/LazySingleton.h"
 #include "Materials/MaterialInterface.h"
 #include "Modules/ModuleManager.h"
 #include "NiagaraComponentSettings.h"
 #include "NiagaraCompileHashVisitor.h"
 #include "NiagaraEmitter.h"
 #include "NiagaraTypes.h"
-#include "NiagaraDebugVis.h" // IWYU pragma: keep
 #include "NiagaraEvents.h"
 #include "NiagaraSettings.h"
 #include "NiagaraDataChannelManager.h"
@@ -34,7 +32,7 @@
 #include "NiagaraCustomVersion.h"
 #include "NiagaraDataChannel.h"
 #include "NiagaraShaderModule.h"
-#include "UObject/CoreRedirects.h"
+#include "NiagaraTypeRegistry.h"
 #include "NiagaraGpuComputeDispatch.h"
 #include "Misc/CoreDelegates.h"
 #include "NiagaraDebuggerClient.h"
@@ -195,17 +193,6 @@ void INiagaraModule::OnDataChannelsEnabledChanged(IConsoleVariable* Variable)
 	Context.AddAll(true);
 }
 
-// these two globals are intended to help ensure that a global variable is accessible to natvis (as defined in Niagara.natvis)
-// while debugging.  GCoreTypeRegistrySingletonPtr is the pointer to the actual data stored within the TLazySingleton<FNiagaraTypeRegistry>
-// while GTypeRegistrySingletonPtr can be declared in each module to ensure that it can be accessed while debugging any Niagara
-// module.  See UE_VISUALIZERS_HELPERS.  Note that currently it seems like we can effectively debug NiagaraEditor/NiagaraShader without
-// further declarations, which is nice, so will be leaving it as it is.
-namespace NiagaraDebugVisHelper
-{
-	const FNiagaraTypeRegistry* GCoreTypeRegistrySingletonPtr = nullptr;
-	UE_SELECT_ANY const FNiagaraTypeRegistry*& GTypeRegistrySingletonPtr = GCoreTypeRegistrySingletonPtr;
-}
-
 FNiagaraVariable INiagaraModule::Engine_WorldDeltaTime;
 FNiagaraVariable INiagaraModule::Engine_DeltaTime;
 FNiagaraVariable INiagaraModule::Engine_InvDeltaTime;
@@ -323,13 +310,14 @@ FNiagaraVariable INiagaraModule::Translator_CallID;
 
 void INiagaraModule::StartupModule()
 {
+	FNiagaraTypeRegistry::Init();
+
 	VectorVM::Init();
 	FNiagaraTypeHelper::InitLWCTypes();
 
 	LLM_SCOPE(ELLMTag::Niagara);
 	FNiagaraTypeDefinition::Init();
 	FNiagaraTypeRegistry::ProcessRegistryQueue();
-	FNiagaraTypeHelper::RegisterLWCTypes();
 
 	if (IsRunningCookCommandlet())
 	{
@@ -718,6 +706,23 @@ void INiagaraModule::UnregisterEditorOnlyDataUtilities(TSharedRef<INiagaraEditor
 	checkf(EditorOnlyDataUtilities.IsValid(), TEXT("Editor only data utilities object is not registered"));
 	checkf(EditorOnlyDataUtilities == InEditorOnlyDataUtilities, TEXT("Can only unregister the editor only data utilities object which was previously registered."));
 	EditorOnlyDataUtilities.Reset();
+}
+
+const INiagaraVerseReflectionUtilities* INiagaraModule::GetVerseReflectionUtilities() const
+{
+	return VerseReflectionUtilities.Get();
+}
+
+void INiagaraModule::RegisterVerseReflectionUtilities(TSharedRef<INiagaraVerseReflectionUtilities> InUtilities)
+{
+	checkf(VerseReflectionUtilities.IsValid() == false, TEXT("Verse Reflection Utilities are already registered"));
+	VerseReflectionUtilities = InUtilities;
+}
+
+void INiagaraModule::UnregisterVerseReflectionUtilities(TSharedRef<INiagaraVerseReflectionUtilities> InUtilities)
+{
+	checkf(VerseReflectionUtilities == InUtilities, TEXT("Verse Reflection Utilities does not match the unregistered request"));
+	VerseReflectionUtilities.Reset();
 }
 
 int32 INiagaraModule::StartScriptCompileJob(const FNiagaraCompileRequestDataBase* InCompileData, const FNiagaraCompileRequestDuplicateDataBase* InCompileDuplicateData, const FNiagaraCompileOptions& InCompileOptions)
@@ -1194,6 +1199,7 @@ FNiagaraTypeDefinition FNiagaraTypeDefinition::ToStaticDef() const
 {
 	FNiagaraTypeDefinition Def(*this);
 	Def.Flags |= TF_Static;
+	Def.InvalidateCachedIndex(Def.Flags != Flags);
 	return Def;
 }
 
@@ -1201,6 +1207,7 @@ FNiagaraTypeDefinition FNiagaraTypeDefinition::RemoveStaticDef() const
 {
 	FNiagaraTypeDefinition Def(*this);
 	Def.Flags &= ~TF_Static;
+	Def.InvalidateCachedIndex(Def.Flags != Flags);
 	return Def;
 }
 
@@ -1520,6 +1527,23 @@ FNiagaraTypeDefinition FNiagaraTypeDefinition::GetNumericOutputType(TConstArrayV
 	}
 }
 
+void FNiagaraTypeDefinition::InvalidateCachedIndex(bool bInvalidate)
+{
+	RegisteredTypeDefIndex = bInvalidate ? INDEX_NONE : RegisteredTypeDefIndex;
+}
+
+bool FNiagaraTypeDefinition::ImportTextItem(const TCHAR*& Buffer, int32 PortFlags, UObject* Parent, FOutputDevice* ErrorText)
+{
+	//We provide a custom import text only so that we can generate derived data (GeneratePathNameHash()).
+	//We call back into the standard ImportText but prevent it from using the custom import and re-entering this function with the last arg.
+	StaticStruct()->ImportText(Buffer, this, nullptr, PPF_None, ErrorText, StaticStruct()->GetName(), false);
+
+	//Now we're imported we can generate our derived values.
+	GeneratePathNameHash();
+
+	return true;//Outer call to ImportText should exit.
+}
+
 bool FNiagaraTypeDefinition::Serialize(FArchive& Ar)
 {
 	Ar.UsingCustomVersion(FNiagaraCustomVersion::GUID);
@@ -1546,7 +1570,7 @@ bool FNiagaraTypeDefinition::Serialize(FArchive& Ar)
 				StructToResetOnExit = StructDef;
 				ClassStructOrEnum = FNiagaraTypeHelper::GetLWCStruct(StructDef);
 				check(ClassStructOrEnum);
-				check(ClassStructOrEnum->GetOutermost() != GetTransientPackage());
+				check(ClassStructOrEnum.GetPackage() != GetTransientPackage());
 			}
 		}
 	}
@@ -1559,6 +1583,8 @@ bool FNiagaraTypeDefinition::Serialize(FArchive& Ar)
 
 	if (Ar.IsLoading())
 	{
+		InvalidateCachedIndex();
+
 #if WITH_EDITORONLY_DATA
 		if (Ar.CustomVer(FNiagaraCustomVersion::GUID) < FNiagaraCustomVersion::MemorySaving)
 		{
@@ -1601,93 +1627,16 @@ bool FNiagaraTypeDefinition::Serialize(FArchive& Ar)
 #endif
 			}
 		}
+
+		GeneratePathNameHash();
 	}
 
 	return true;
 }
 
-//////////////////////////////////////////////////////////////////////////
-
-UNiagaraDataInterfaceBase* FNiagaraTypeRegistry::GetDefaultDataInterfaceByName(const FString& DIClassName)
+void FNiagaraTypeDefinition::GeneratePathNameHash()
 {
-	UClass* DIClass = nullptr;
-	{
-		FNiagaraTypeRegistry& Registry = Get();
-		FReadScopeLock Lock(Registry.RegisteredTypesLock);
-		for (const FNiagaraTypeDefinition& Def : Registry.RegisteredTypes)
-		{
-			if (Def.IsDataInterface())
-			{
-				UClass* FoundDIClass = Def.GetClass();
-				if (FoundDIClass && (FoundDIClass->GetName() == DIClassName || FoundDIClass->GetFullName() == DIClassName))
-				{
-					DIClass = FoundDIClass;
-					break;
-				}
-			}
-		}
-	}
-
-	// Consider the possibility of a redirector pointing to a new location..
-	if (DIClass == nullptr)
-	{
-		FCoreRedirectObjectName OldObjName;
-		OldObjName.ObjectName = *DIClassName;
-		FCoreRedirectObjectName NewObjName = FCoreRedirects::GetRedirectedName(ECoreRedirectFlags::Type_Class, OldObjName);
-		if (NewObjName.IsValid() && OldObjName != NewObjName)
-		{
-			return GetDefaultDataInterfaceByName(NewObjName.ObjectName.ToString());
-		}
-	}
-
-	if (DIClass)
-	{
-		return CastChecked<UNiagaraDataInterfaceBase>(DIClass->GetDefaultObject(false)); // We wouldn't be registered if the CDO had not already been created...
-	}
-
-	return nullptr;
-}
-
-// this will hold onto references to the classes/enums/structs that are used as a part of type definitions.  In the case that something is forcibly deleted
-// the contents of the RegisteredTypes array will have it's ClassStructorEnum cleared, and it will no longer be treated as a valid type
-// (FNiagaraTypeDefinitionHandle::Resolve will return an invalid Dummy reference).
-// 
-// It might be worth investigating changing RegisteredTypeIndexMap to be hashed based on the name of the class/enum/struct rather than the pointer.  That
-// way if we reload a type old data, with their existing index, will still be treated as valid.  In this current implementation old FNiagaraVariables will
-// have invalid types.  But, for now I think it would be an error to unload a type without having the variables that dependend on it also getting deleted.
-void FNiagaraTypeRegistry::AddReferencedObjects(FReferenceCollector& Collector)
-{
-	FReadScopeLock Lock(RegisteredTypesLock);
-	for (FNiagaraTypeDefinition& RegisteredType : RegisteredTypes)
-	{
-		Collector.AddReferencedObject(RegisteredType.ClassStructOrEnum);
-	}
-}
-
-FString FNiagaraTypeRegistry::GetReferencerName() const
-{
-	return TEXT("FNiagaraTypeRegistry");
-}
-
-FNiagaraTypeRegistry::FNiagaraTypeRegistry()
-{
-	NiagaraDebugVisHelper::GCoreTypeRegistrySingletonPtr = this;
-
-}
-
-FNiagaraTypeRegistry::~FNiagaraTypeRegistry()
-{
-	NiagaraDebugVisHelper::GCoreTypeRegistrySingletonPtr = nullptr;
-}
-
-FNiagaraTypeRegistry& FNiagaraTypeRegistry::Get()
-{
-	return TLazySingleton<FNiagaraTypeRegistry>::Get();
-}
-
-void FNiagaraTypeRegistry::TearDown()
-{
-	TLazySingleton<FNiagaraTypeRegistry>::TearDown();
+	UnderlyingTypePathNameHash = GetTypeHash(GetFullNameSafe(ClassStructOrEnum));
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -1713,20 +1662,8 @@ void INiagaraModule::ProcessShaderCompilationQueue()
 
 const FNiagaraTypeDefinition& FNiagaraTypeDefinitionHandle::Resolve() const
 {
-	const auto& RegisteredTypes = FNiagaraTypeRegistry::GetRegisteredTypes();
+	return FNiagaraTypeRegistry::Get().GetRegisteredType(RegisteredTypeIndex);
 
-	if (RegisteredTypes.IsValidIndex(RegisteredTypeIndex))
-	{
-		// If the type is invalid, then it's likely that it has been invalidated by GC because the underlying object has
-		// been unloaded.
-		if (RegisteredTypes[RegisteredTypeIndex].IsValid())
-		{
-			return RegisteredTypes[RegisteredTypeIndex];
-		}
-	}
-
-	static FNiagaraTypeDefinition Dummy;
-	return Dummy;
 }
 
 int32 FNiagaraTypeDefinitionHandle::Register(const FNiagaraTypeDefinition& TypeDef) const
@@ -1736,7 +1673,7 @@ int32 FNiagaraTypeDefinitionHandle::Register(const FNiagaraTypeDefinition& TypeD
 		return INDEX_NONE;
 	}
 
-	return FNiagaraTypeRegistry::RegisterIndexed(TypeDef);
+	return FNiagaraTypeRegistry::Get().RegisterTypeInternal(TypeDef);
 }
 
 FArchive& operator<<(FArchive& Ar, FNiagaraTypeDefinitionHandle& Handle)
@@ -1814,6 +1751,33 @@ void FNiagaraVariable::PostSerialize(const FArchive& Ar)
 #endif
 
 #if WITH_EDITOR
+
+namespace NiagaraCBufferHelperImpl
+{
+	static FSHAHash GenerateHash(TConstArrayView<FNiagaraVariable> Variables)
+	{
+		FSHA1 HashState;
+		FNiagaraCompileHashVisitor Visitor(HashState);
+		for (const FNiagaraVariable& Var : Variables)
+		{
+			Var.AppendCompileHash(&Visitor);
+		}
+		return HashState.Finalize();
+	}
+
+	template<typename TStruct>
+	static FSHAHash GetStructHash()
+	{
+		static TOptional<FSHAHash> StructHash;
+		UE_CALL_ONCE([]()
+		{
+			StructHash.Emplace(NiagaraCBufferHelperImpl::GenerateHash(TStruct::GetVariables()));
+		});
+
+		return StructHash.GetValue();
+	}
+}
+
 const TArray<FNiagaraVariable>& FNiagaraGlobalParameters::GetVariables()
 {
 	static const FName NAME_NiagaraStructPadding0 = "Engine.PaddingInt32_0";
@@ -1832,6 +1796,11 @@ const TArray<FNiagaraVariable>& FNiagaraGlobalParameters::GetVariables()
 	};
 
 	return Variables;
+}
+
+FSHAHash FNiagaraGlobalParameters::GetStructHash()
+{
+	return NiagaraCBufferHelperImpl::GetStructHash<FNiagaraGlobalParameters>();
 }
 
 const TArray<FNiagaraVariable>& FNiagaraSystemParameters::GetVariables()
@@ -1861,6 +1830,11 @@ const TArray<FNiagaraVariable>& FNiagaraSystemParameters::GetVariables()
 	};
 
 	return Variables;
+}
+
+FSHAHash FNiagaraSystemParameters::GetStructHash()
+{
+	return NiagaraCBufferHelperImpl::GetStructHash<FNiagaraSystemParameters>();
 }
 
 const TArray<FNiagaraVariable>& FNiagaraOwnerParameters::GetVariables()
@@ -1900,6 +1874,11 @@ const TArray<FNiagaraVariable>& FNiagaraOwnerParameters::GetVariables()
 	return Variables;
 }
 
+FSHAHash FNiagaraOwnerParameters::GetStructHash()
+{
+	return NiagaraCBufferHelperImpl::GetStructHash<FNiagaraOwnerParameters>();
+}
+
 const TArray<FNiagaraVariable>& FNiagaraEmitterParameters::GetVariables()
 {
 	static const FName NAME_NiagaraStructPadding0 = "Engine.Emitter.PaddingInt32_0";
@@ -1919,6 +1898,11 @@ const TArray<FNiagaraVariable>& FNiagaraEmitterParameters::GetVariables()
 	};
 
 	return Variables;
+}
+
+FSHAHash FNiagaraEmitterParameters::GetStructHash()
+{
+	return NiagaraCBufferHelperImpl::GetStructHash<FNiagaraEmitterParameters>();
 }
 
 #endif

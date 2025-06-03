@@ -89,14 +89,13 @@ struct FStateTreeLinker
 	}
 
 	/** @return linked external data descriptors. */
-	TConstArrayView<FStateTreeExternalDataDesc> GetExternalDataDescs() const { return ExternalDataDescs; }
-
-	UE_DEPRECATED(5.4, "Not used anymore.")
-	void SetExternalDataBaseIndex(const int32 InExternalDataBaseIndex) {}
+	const TArrayView<const FStateTreeExternalDataDesc> GetExternalDataDescs() const
+	{
+		return ExternalDataDescs;
+	}
 
 protected:
-
-	const UStateTreeSchema* Schema = nullptr;
+	TStrongObjectPtr<const UStateTreeSchema> Schema;
 	EStateTreeLinkerStatus Status = EStateTreeLinkerStatus::Succeeded;
 	TArray<FStateTreeExternalDataDesc> ExternalDataDescs;
 };

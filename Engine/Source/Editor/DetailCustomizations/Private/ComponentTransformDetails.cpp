@@ -33,6 +33,7 @@
 #include "Math/UnitConversion.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/Attribute.h"
+#include "Misc/AxisDisplayInfo.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/NotifyHook.h"
 #include "PropertyEditorCopyPaste.h"
@@ -82,7 +83,7 @@ namespace UE::DetailsCustomizations::Internal
 		{ ETransformField::Location, USceneComponent::GetRelativeLocationPropertyName().ToString() },
 		{ ETransformField::Rotation, USceneComponent::GetRelativeRotationPropertyName().ToString() },
 		{ ETransformField::Scale, USceneComponent::GetRelativeScale3DPropertyName().ToString() }		
-	};	
+	};
 }
 
 class FScopedSwitchWorldForObject
@@ -127,6 +128,20 @@ static USceneComponent* GetSceneComponentFromDetailsObject(UObject* InObject)
 	return Cast<USceneComponent>(InObject);
 }
 
+namespace ComponentTransformDetails::Private
+{
+	bool AreRotationsEqual(const FVector& Lhs, const FVector& Rhs)
+	{
+		constexpr double RotationEpsilon = 1.e-4;
+		
+		const double AbsDiffX = FMath::Abs(Lhs.X - Rhs.X);
+		const double AbsDiffY = FMath::Abs(Lhs.Y - Rhs.Y);
+		const double AbsDiffZ = FMath::Abs(Lhs.Z - Rhs.Z);
+							
+		return AbsDiffX < RotationEpsilon && AbsDiffY < RotationEpsilon && AbsDiffZ < RotationEpsilon;
+	}
+}
+
 FComponentTransformDetails::FComponentTransformDetails( const TArray< TWeakObjectPtr<UObject> >& InSelectedObjects, const FSelectedActorInfo& InSelectedActorInfo, IDetailLayoutBuilder& DetailBuilder )
 	: TNumericUnitTypeInterface(GetDefault<UEditorProjectAppearanceSettings>()->bDisplayUnitsOnComponentTransforms ? EUnit::Centimeters : EUnit::Unspecified)
 	, SelectedActorInfo( InSelectedActorInfo )
@@ -137,6 +152,7 @@ FComponentTransformDetails::FComponentTransformDetails( const TArray< TWeakObjec
 	, bIsSliderTransaction( false )
 	, HiddenFieldMask( 0 )
 	, bIsEnabledCache( false )
+	, bIsAxisDisplayLeftUpForward( AxisDisplayInfo::GetAxisDisplayCoordinateSystem() == EAxisList::LeftUpForward )
 {
 	GConfig->GetBool(TEXT("SelectionDetails"), TEXT("PreserveScaleRatio"), bPreserveScaleRatio, GEditorPerProjectIni);
 	FCoreUObjectDelegates::OnObjectsReplaced.AddRaw(this, &FComponentTransformDetails::OnObjectsReplaced);
@@ -210,7 +226,7 @@ TSharedRef<SWidget> FComponentTransformDetails::BuildTransformFieldLabel( ETrans
 		.VAlign(VAlign_Center)
 		[
 			SNew(SComboButton)
-			.ContentPadding(0)
+			.ContentPadding(0.f)
 			.IsEnabled(this, &FComponentTransformDetails::CanChangeAbsoluteFlag, TransformField)
 			.MenuContent()
 			[
@@ -242,7 +258,7 @@ TSharedRef<SWidget> FComponentTransformDetails::BuildTransformFieldLabel( ETrans
 				.IsEnabled(this, &FComponentTransformDetails::GetIsScaleEnabled)
 				.OnCheckStateChanged(this, &FComponentTransformDetails::OnPreserveScaleRatioToggled)
 				.Style(FAppStyle::Get(), "TransparentCheckBox")
-				.ToolTipText(LOCTEXT("PreserveScaleToolTip", "When locked, scales uniformly based on the current xyz scale values so the object maintains its shape in each direction when scaled"))
+				.ToolTipText(LOCTEXT("PreserveScaleToolTip", "When locked, all axis values scale together so the object maintains its proportions in all directions."))
 				[
 					SNew(SImage)
 					.Image(this, &FComponentTransformDetails::GetPreserveScaleRatioImage)
@@ -260,16 +276,12 @@ FText FComponentTransformDetails::GetTransformFieldText( ETransformField::Type T
 	{
 	case ETransformField::Location:
 		return GetLocationText();
-		break;
 	case ETransformField::Rotation:
 		return GetRotationText();
-		break;
 	case ETransformField::Scale:
 		return GetScaleText();
-		break;
 	default:
 		return FText::GetEmpty();
-		break;
 	}
 }
 
@@ -280,16 +292,12 @@ bool FComponentTransformDetails::OnCanCopy( ETransformField::Type TransformField
 	{
 	case ETransformField::Location:
 		return CachedLocation.IsSet();
-		break;
 	case ETransformField::Rotation:
 		return CachedRotation.IsSet();
-		break;
 	case ETransformField::Scale:
 		return CachedScale.IsSet();
-		break;
 	default:
 		return false;
-		break;
 	}
 }
 
@@ -301,7 +309,7 @@ void FComponentTransformDetails::OnCopy( ETransformField::Type TransformField )
 	switch (TransformField)
 	{
 	case ETransformField::Location:
-		CopyStr = FString::Printf(TEXT("(X=%f,Y=%f,Z=%f)"), CachedLocation.X.GetValue(), CachedLocation.Y.GetValue(), CachedLocation.Z.GetValue());
+		CopyStr = FString::Printf(TEXT("(X=%f,Y=%f,Z=%f)"), GetLocationX().GetValue(), GetLocationY().GetValue(), GetLocationZ().GetValue());
 		break;
 	case ETransformField::Rotation:
 		CopyStr = FString::Printf(TEXT("(Pitch=%f,Yaw=%f,Roll=%f)"), CachedRotation.Y.GetValue(), CachedRotation.Z.GetValue(), CachedRotation.X.GetValue());
@@ -480,7 +488,11 @@ void FComponentTransformDetails::GenerateChildContent( IDetailChildrenBuilder& C
 			.X(this, &FComponentTransformDetails::GetLocationX)
 			.Y(this, &FComponentTransformDetails::GetLocationY)
 			.Z(this, &FComponentTransformDetails::GetLocationZ)
+			.XDisplayName(AxisDisplayInfo::GetAxisToolTip(EAxisList::Forward))
+			.YDisplayName(AxisDisplayInfo::GetAxisToolTip(EAxisList::Left))
+			.ZDisplayName(AxisDisplayInfo::GetAxisToolTip(EAxisList::Up))
 			.bColorAxisLabels(true)
+			.Swizzle(AxisDisplayInfo::GetTransformAxisSwizzle())
 			.IsEnabled(this, &FComponentTransformDetails::GetIsLocationEnabled)
 			.OnXChanged(this, &FComponentTransformDetails::OnSetTransformAxis, ETextCommit::Default, ETransformField::Location, EAxisList::X, false)
 			.OnYChanged(this, &FComponentTransformDetails::OnSetTransformAxis, ETextCommit::Default, ETransformField::Location, EAxisList::Y, false)
@@ -494,6 +506,7 @@ void FComponentTransformDetails::GenerateChildContent( IDetailChildrenBuilder& C
 			.SpinDelta(LocationSpinDelta)
 			.OnBeginSliderMovement(this, &FComponentTransformDetails::OnBeginLocationSlider)
 			.OnEndSliderMovement(this, &FComponentTransformDetails::OnEndLocationSlider)
+			.PreventThrottling(true)
 		];
 	}
 	
@@ -504,6 +517,11 @@ void FComponentTransformDetails::GenerateChildContent( IDetailChildrenBuilder& C
 		if( FUnitConversion::Settings().ShouldDisplayUnits() )
 		{
 			TypeInterface = MakeShareable( new TNumericUnitTypeInterface<FRotator::FReal>(EUnit::Degrees) );
+			if (bIsAxisDisplayLeftUpForward)
+			{
+				TypeInterface->SetMaxFractionalDigits(3);
+				TypeInterface->SetIndicateNearlyInteger(false);
+			}
 		}
 
 		ParentCategory.OnPasteFromText()->AddSP(this, &FComponentTransformDetails::OnPasteFromText, ETransformField::Rotation);
@@ -537,7 +555,11 @@ void FComponentTransformDetails::GenerateChildContent( IDetailChildrenBuilder& C
 			.Roll( this, &FComponentTransformDetails::GetRotationX )
 			.Pitch( this, &FComponentTransformDetails::GetRotationY )
 			.Yaw( this, &FComponentTransformDetails::GetRotationZ )
+			.RollDisplayName(AxisDisplayInfo::GetRotationAxisToolTip(EAxisList::Forward))
+			.PitchDisplayName(AxisDisplayInfo::GetRotationAxisToolTip(EAxisList::Left))
+			.YawDisplayName(AxisDisplayInfo::GetRotationAxisToolTip(EAxisList::Up))
 			.bColorAxisLabels( true )
+			.Swizzle(AxisDisplayInfo::GetTransformAxisSwizzle())
 			.IsEnabled( this, &FComponentTransformDetails::GetIsRotationEnabled )
 			.OnPitchBeginSliderMovement( this, &FComponentTransformDetails::OnBeginRotationSlider )
 			.OnYawBeginSliderMovement( this, &FComponentTransformDetails::OnBeginRotationSlider )
@@ -553,6 +575,7 @@ void FComponentTransformDetails::GenerateChildContent( IDetailChildrenBuilder& C
 			.OnYawCommitted( this, &FComponentTransformDetails::OnSetTransformAxis, ETransformField::Rotation, EAxisList::Z, true )
 			.TypeInterface( TypeInterface )
 			.Font( FontInfo )
+			.PreventThrottling(true)
 		];
 	}
 	
@@ -586,7 +609,11 @@ void FComponentTransformDetails::GenerateChildContent( IDetailChildrenBuilder& C
 			.X( this, &FComponentTransformDetails::GetScaleX )
 			.Y( this, &FComponentTransformDetails::GetScaleY )
 			.Z( this, &FComponentTransformDetails::GetScaleZ )
+			.XDisplayName(AxisDisplayInfo::GetAxisToolTip(EAxisList::Forward))
+			.YDisplayName(AxisDisplayInfo::GetAxisToolTip(EAxisList::Left))
+			.ZDisplayName(AxisDisplayInfo::GetAxisToolTip(EAxisList::Up))
 			.bColorAxisLabels( true )
+			.Swizzle(AxisDisplayInfo::GetTransformAxisSwizzle())
 			.IsEnabled( this, &FComponentTransformDetails::GetIsScaleEnabled )
 			.OnXChanged( this, &FComponentTransformDetails::OnSetTransformAxis, ETextCommit::Default, ETransformField::Scale, EAxisList::X, false )
 			.OnYChanged( this, &FComponentTransformDetails::OnSetTransformAxis, ETextCommit::Default, ETransformField::Scale, EAxisList::Y, false )
@@ -602,6 +629,7 @@ void FComponentTransformDetails::GenerateChildContent( IDetailChildrenBuilder& C
 			.SpinDelta( ScaleSpinDelta )
 			.OnBeginSliderMovement( this, &FComponentTransformDetails::OnBeginScaleSlider )
 			.OnEndSliderMovement(this, &FComponentTransformDetails::OnEndScaleSlider)
+			.PreventThrottling(true)
 		];
 	}
 }
@@ -618,18 +646,21 @@ void FComponentTransformDetails::Tick( float DeltaTime )
 
 void FComponentTransformDetails::CacheCommonLocationUnits()
 {
-	float LargestValue = 0.f;
-	if (CachedLocation.X.IsSet() && CachedLocation.X.GetValue() > LargestValue)
+	const TOptional<FVector::FReal> LocationX = GetLocationX();
+	const TOptional<FVector::FReal> LocationY = GetLocationY();
+	const TOptional<FVector::FReal> LocationZ = GetLocationZ();
+	FVector::FReal LargestValue = 0.0;
+	if (LocationX.IsSet() && LocationX.GetValue() > LargestValue)
 	{
-		LargestValue = CachedLocation.X.GetValue();
+		LargestValue = LocationX.GetValue();
 	}
-	if (CachedLocation.Y.IsSet() && CachedLocation.Y.GetValue() > LargestValue)
+	if (LocationY.IsSet() && LocationY.GetValue() > LargestValue)
 	{
-		LargestValue = CachedLocation.Y.GetValue();
+		LargestValue = LocationY.GetValue();
 	}
-	if (CachedLocation.Z.IsSet() && CachedLocation.Z.GetValue() > LargestValue)
+	if (LocationZ.IsSet() && LocationZ.GetValue() > LargestValue)
 	{
-		LargestValue = CachedLocation.Z.GetValue();
+		LargestValue = LocationZ.GetValue();
 	}
 
 	SetupFixedDisplay(LargestValue);
@@ -890,16 +921,12 @@ bool FComponentTransformDetails::IsAbsoluteTransformChecked(ETransformField::Typ
 	{
 	case ETransformField::Location:
 		return bAbsoluteLocation == bAbsoluteEnabled;
-		break;
 	case ETransformField::Rotation:
 		return bAbsoluteRotation == bAbsoluteEnabled;
-		break;
 	case ETransformField::Scale:
 		return bAbsoluteScale == bAbsoluteEnabled;
-		break;
 	default:
 		return false;
-		break;
 	}
 }
 
@@ -942,6 +969,55 @@ struct FGetRootComponentArchetype
 	}
 };
 
+TOptional<FVector::FReal> FComponentTransformDetails::GetLocationX() const
+{
+	return CachedLocation.X;
+}
+
+TOptional<FVector::FReal> FComponentTransformDetails::GetLocationY() const
+{
+	if (bIsAxisDisplayLeftUpForward && CachedLocation.Y.IsSet())
+	{
+		return TOptional<FVector::FReal>(-CachedLocation.Y.GetValue());
+	}
+	return CachedLocation.Y;
+}
+
+TOptional<FVector::FReal> FComponentTransformDetails::GetLocationZ() const
+{
+	return CachedLocation.Z;
+}
+
+TOptional<FRotator::FReal> FComponentTransformDetails::GetRotationX() const
+{
+	return CachedRotation.X;
+}
+
+TOptional<FRotator::FReal> FComponentTransformDetails::GetRotationY() const
+{
+	return CachedRotation.Y;
+}
+
+TOptional<FRotator::FReal> FComponentTransformDetails::GetRotationZ() const
+{
+	return CachedRotation.Z;
+}
+
+TOptional<FVector::FReal> FComponentTransformDetails::GetScaleX() const
+{
+	return CachedScale.X;
+}
+
+TOptional<FVector::FReal> FComponentTransformDetails::GetScaleY() const
+{
+	return CachedScale.Y;
+}
+
+TOptional<FVector::FReal> FComponentTransformDetails::GetScaleZ() const
+{
+	return CachedScale.Z;
+}
+
 bool FComponentTransformDetails::GetLocationResetVisibility() const
 {
 	const USceneComponent* Archetype = FGetRootComponentArchetype::Get(SelectedObjects[0].Get());
@@ -968,10 +1044,24 @@ void FComponentTransformDetails::OnLocationResetClicked()
 bool FComponentTransformDetails::GetRotationResetVisibility() const
 {
 	const USceneComponent* Archetype = FGetRootComponentArchetype::Get(SelectedObjects[0].Get());
-	const FVector Data = Archetype ? Archetype->GetRelativeRotation().Euler() : FVector::ZeroVector;
 
 	// unset means multiple differing values, so show "Reset to Default" in that case
-	return CachedRotation.IsSet() && CachedRotation.X.GetValue() == Data.X && CachedRotation.Y.GetValue() == Data.Y && CachedRotation.Z.GetValue() == Data.Z ? false : true;
+	if (!CachedRotation.IsSet())
+	{
+		return true;
+	}
+	
+	if (!bIsAxisDisplayLeftUpForward)
+	{
+		const FVector Data = Archetype ? Archetype->GetRelativeRotation().Euler() : FVector::ZeroVector;
+		// unset means multiple differing values, so show "Reset to Default" in that case
+		return CachedRotation.X.GetValue() != Data.X || CachedRotation.Y.GetValue() != Data.Y || CachedRotation.Z.GetValue() != Data.Z;
+	}
+	else
+	{
+		const FVector Data = Archetype ? ConvertFromUnrealSpace_EulerDeg(Archetype->GetRelativeRotation()) : FVector::ZeroVector;
+		return ComponentTransformDetails::Private::AreRotationsEqual(Data, CachedRotation.ToVector());
+	}
 }
 
 void FComponentTransformDetails::OnRotationResetClicked()
@@ -982,7 +1072,7 @@ void FComponentTransformDetails::OnRotationResetClicked()
 		FScopedTransaction Transaction(TransactionName);
 
 		const USceneComponent* Archetype = FGetRootComponentArchetype::Get(SelectedObjects[0].Get());
-		const FVector Data = Archetype ? Archetype->GetRelativeRotation().Euler() : FVector::ZeroVector;
+		const FVector Data = Archetype ? ConvertFromUnrealSpace_EulerDeg(Archetype->GetRelativeRotation()) : FVector::ZeroVector;
 
 		OnSetTransform(ETransformField::Rotation, EAxisList::All, Data, false, true);
 	}
@@ -1014,11 +1104,11 @@ void FComponentTransformDetails::OnScaleResetClicked()
 void FComponentTransformDetails::ExtendXScaleContextMenu( FMenuBuilder& MenuBuilder )
 {
 	MenuBuilder.BeginSection( "ScaleOperations", LOCTEXT( "ScaleOperations", "Scale Operations" ) );
-	MenuBuilder.AddMenuEntry( 
-		LOCTEXT( "MirrorValueX", "Mirror X" ),  
-		LOCTEXT( "MirrorValueX_Tooltip", "Mirror scale value on the X axis" ), 
+	MenuBuilder.AddMenuEntry(
+		FText::Format(LOCTEXT("MirrorValue", "Mirror {0} Axis"), AxisDisplayInfo::GetAxisDisplayName(EAxisList::Forward)),
+		FText::Format(LOCTEXT("MirrorValue_Tooltip", "Mirror scale value on the {0} axis"), AxisDisplayInfo::GetAxisDisplayName(EAxisList::Forward)),
 		FSlateIcon(), 		
-		FUIAction( FExecuteAction::CreateSP( this, &FComponentTransformDetails::OnXScaleMirrored ), FCanExecuteAction() )
+		FUIAction( FExecuteAction::CreateSP( this, &FComponentTransformDetails::OnXScaleMirrored ), FCanExecuteAction::CreateSP( this, &FComponentTransformDetails::GetIsScaleEnabled ) )
 	);
 	MenuBuilder.EndSection();
 }
@@ -1026,11 +1116,11 @@ void FComponentTransformDetails::ExtendXScaleContextMenu( FMenuBuilder& MenuBuil
 void FComponentTransformDetails::ExtendYScaleContextMenu( FMenuBuilder& MenuBuilder )
 {
 	MenuBuilder.BeginSection( "ScaleOperations", LOCTEXT( "ScaleOperations", "Scale Operations" ) );
-	MenuBuilder.AddMenuEntry( 
-		LOCTEXT( "MirrorValueY", "Mirror Y" ),  
-		LOCTEXT( "MirrorValueY_Tooltip", "Mirror scale value on the Y axis" ), 
+	MenuBuilder.AddMenuEntry(
+		FText::Format(LOCTEXT("MirrorValue", "Mirror {0} Axis"), AxisDisplayInfo::GetAxisDisplayName(EAxisList::Left)),
+		FText::Format(LOCTEXT("MirrorValue_Tooltip", "Mirror scale value on the {0} axis"), AxisDisplayInfo::GetAxisDisplayName(EAxisList::Left)),
 		FSlateIcon(), 		
-		FUIAction( FExecuteAction::CreateSP( this, &FComponentTransformDetails::OnYScaleMirrored ), FCanExecuteAction() )
+		FUIAction( FExecuteAction::CreateSP( this, &FComponentTransformDetails::OnYScaleMirrored ), FCanExecuteAction::CreateSP( this, &FComponentTransformDetails::GetIsScaleEnabled ) )
 	);
 	MenuBuilder.EndSection();
 }
@@ -1038,11 +1128,11 @@ void FComponentTransformDetails::ExtendYScaleContextMenu( FMenuBuilder& MenuBuil
 void FComponentTransformDetails::ExtendZScaleContextMenu( FMenuBuilder& MenuBuilder )
 {
 	MenuBuilder.BeginSection( "ScaleOperations", LOCTEXT( "ScaleOperations", "Scale Operations" ) );
-	MenuBuilder.AddMenuEntry( 
-		LOCTEXT( "MirrorValueZ", "Mirror Z" ),  
-		LOCTEXT( "MirrorValueZ_Tooltip", "Mirror scale value on the Z axis" ), 
+	MenuBuilder.AddMenuEntry(
+		FText::Format(LOCTEXT("MirrorValue", "Mirror {0} Axis"), AxisDisplayInfo::GetAxisDisplayName(EAxisList::Up)),
+		FText::Format(LOCTEXT("MirrorValue_Tooltip", "Mirror scale value on the {0} axis"), AxisDisplayInfo::GetAxisDisplayName(EAxisList::Up)),
 		FSlateIcon(), 		
-		FUIAction( FExecuteAction::CreateSP( this, &FComponentTransformDetails::OnZScaleMirrored ), FCanExecuteAction() )
+		FUIAction( FExecuteAction::CreateSP( this, &FComponentTransformDetails::OnZScaleMirrored ), FCanExecuteAction::CreateSP( this, &FComponentTransformDetails::GetIsScaleEnabled ) )
 	);
 	MenuBuilder.EndSection();
 }
@@ -1050,21 +1140,21 @@ void FComponentTransformDetails::ExtendZScaleContextMenu( FMenuBuilder& MenuBuil
 void FComponentTransformDetails::OnXScaleMirrored()
 {
 	FSlateApplication::Get().ClearKeyboardFocus(EFocusCause::Mouse);
-	FScopedTransaction Transaction(LOCTEXT("MirrorActorScaleX", "Mirror actor scale X"));
+	FScopedTransaction Transaction(FText::Format(LOCTEXT("MirrorScaleTransaction", "Scale - Mirror {0} Axis"), AxisDisplayInfo::GetAxisDisplayName(EAxisList::Forward)));
 	OnSetTransform(ETransformField::Scale, EAxisList::X, FVector(1.0f), true, true);
 }
 
 void FComponentTransformDetails::OnYScaleMirrored()
 {
 	FSlateApplication::Get().ClearKeyboardFocus(EFocusCause::Mouse);
-	FScopedTransaction Transaction(LOCTEXT("MirrorActorScaleY", "Mirror actor scale Y"));
+	FScopedTransaction Transaction(FText::Format(LOCTEXT("MirrorScaleTransaction", "Scale - Mirror {0} Axis"), AxisDisplayInfo::GetAxisDisplayName(EAxisList::Left)));
 	OnSetTransform(ETransformField::Scale, EAxisList::Y, FVector(1.0f), true, true);
 }
 
 void FComponentTransformDetails::OnZScaleMirrored()
 {
 	FSlateApplication::Get().ClearKeyboardFocus(EFocusCause::Mouse);
-	FScopedTransaction Transaction(LOCTEXT("MirrorActorScaleZ", "Mirror actor scale Z"));
+	FScopedTransaction Transaction(FText::Format(LOCTEXT("MirrorScaleTransaction", "Scale - Mirror {0} Axis"), AxisDisplayInfo::GetAxisDisplayName(EAxisList::Up)));
 	OnSetTransform(ETransformField::Scale, EAxisList::Z, FVector(1.0f), true, true);
 }
 
@@ -1095,6 +1185,13 @@ void FComponentTransformDetails::CacheDetails()
 				Loc = SceneComponent->GetRelativeLocation();
 				FRotator* FoundRotator = ObjectToRelativeRotationMap.Find(SceneComponent);
 				Rot = (bEditingRotationInUI && !Object->IsTemplate() && FoundRotator) ? *FoundRotator : SceneComponent->GetRelativeRotation();
+				if (bIsAxisDisplayLeftUpForward)
+				{
+					FVector Euler = ConvertFromUnrealSpace_EulerDeg(Rot);
+					Rot = FRotator(Euler.X, Euler.Y, Euler.Z);
+					
+					
+				}
 				Scale = SceneComponent->GetRelativeScale3D();
 
 				if( ObjectIndex == 0 )
@@ -1240,6 +1337,50 @@ void FComponentTransformDetails::OnSetTransform(ETransformField::Type TransformF
 	PropertyChain.AddHead(ValueProperty);
 	FPropertyChangedChainEvent PropertyChangedChainEvent(PropertyChain, PropertyChangedEvent);
 
+	EAxisList::Type RemappedAxis = Axis;
+	FVector SwizzledNewValue = NewValue;
+
+	if (bIsAxisDisplayLeftUpForward)
+	{
+		if (TransformField == ETransformField::Location)
+    	{
+    		SwizzledNewValue.Y = -NewValue.Y;
+    	}
+
+		if (TransformField == ETransformField::Rotation)
+		{
+			// Need to convert from Right-handed Y-Up to UE's Left-handed Z-Up however...
+			// NewValue is not the full set of Euler values to be applied, it will only contain
+			// the single value that was changed as specified by Axis
+			// Therefore it is not yet safe to convert it over.
+
+			// However we do need to swizzle the NewValue since the rotation widgets Axis values are set assuming
+			// normal Unreal rotations
+			RemappedAxis = [&]()
+			{
+				switch (Axis)
+				{
+				case EAxisList::X: return EAxisList::Z;
+				case EAxisList::Y: return EAxisList::X;
+				case EAxisList::Z: return EAxisList::Y;
+				case EAxisList::All: return EAxisList::All;
+				default: return EAxisList::X;
+				}
+			}();
+
+			SwizzledNewValue = FVector(NewValue.Y, NewValue.Z, NewValue.X);
+			
+			// Next step is to run SwizzledNewValue through GetAxisFilteredValue() to compose it
+			// with the converted rotator to right-hand coordinate space and get the full set of euler angles.
+			// Finally, these euler angles will be converted back to Unreal Rotator space and applied.
+			
+			// ObjectToRelativeRotationMap stores the rotations in Unreal Rotator space always - this may need to change though
+			// CachedRotation is stored in Right handed Y-up space as this is used to read back the values into the widget for display purposes
+			// See GetRotationY, GetRotationZ
+		}
+	}
+	
+
 	for (int32 ObjectIndex = 0; ObjectIndex < SelectedObjects.Num(); ++ObjectIndex)
 	{
 		TWeakObjectPtr<UObject> ObjectPtr = SelectedObjects[ObjectIndex];
@@ -1252,6 +1393,7 @@ void FComponentTransformDetails::OnSetTransform(ETransformField::Type TransformF
 				AActor* EditedActor = SceneComponent->GetOwner();
 				const bool bIsEditingTemplateObject = Object->IsTemplate();
 
+				FRotator OldComponentRotator;
 				FVector OldComponentValue;
 				FVector NewComponentValue;
 
@@ -1262,11 +1404,15 @@ void FComponentTransformDetails::OnSetTransform(ETransformField::Type TransformF
 					break;
 				case ETransformField::Rotation:
 					// Pull from the actual component or from the cache
-					OldComponentValue = SceneComponent->GetRelativeRotation().Euler();
 					if (bEditingRotationInUI && !bIsEditingTemplateObject && ObjectToRelativeRotationMap.Find(SceneComponent))
 					{
-						OldComponentValue = ObjectToRelativeRotationMap.Find(SceneComponent)->Euler();
+						OldComponentRotator = *ObjectToRelativeRotationMap.Find(SceneComponent);
 					}
+					else
+					{
+						OldComponentRotator = SceneComponent->GetRelativeRotation();
+					}
+					OldComponentValue = ConvertFromUnrealSpace_EulerDeg(OldComponentRotator);
 					break;
 				case ETransformField::Scale:
 					OldComponentValue = SceneComponent->GetRelativeScale3D();
@@ -1276,17 +1422,37 @@ void FComponentTransformDetails::OnSetTransform(ETransformField::Type TransformF
 				// Set the incoming value
 				if (bMirror)
 				{
-					NewComponentValue = GetAxisFilteredVector(Axis, -OldComponentValue, OldComponentValue);
+					NewComponentValue = GetAxisFilteredVector(RemappedAxis, -OldComponentValue, OldComponentValue);
 				}
 				else
 				{
-					NewComponentValue = GetAxisFilteredVector(Axis, NewValue, OldComponentValue);
+					NewComponentValue = GetAxisFilteredVector(RemappedAxis, SwizzledNewValue, OldComponentValue);
 				}
+				
+				auto AreValuesEqual = [this, TransformField](const FVector& NewComponentValue_, const FVector& OldComponentValue_)
+				{
+					if (!bIsAxisDisplayLeftUpForward || TransformField != ETransformField::Rotation)
+					{
+						// Bit-wise identical check
+						return NewComponentValue_ == OldComponentValue_;
+					}
+					else
+					{
+						// LeftUpForward uses alternative XYZ intrinsic rotation but rotation is stored
+						// still as FRotator in Yaw-Pitch-Roll intrinsic convention.  The conversion between
+						// these two conventions prevents bit-exact comparisons.  If values set are close enough
+						// to what exists on the component, then skip the setting rotation
+						// This prevents accidental small errors accumulating due to automatic conversion from the cached
+						// euler rotation representations and the underlying data
+						return ComponentTransformDetails::Private::AreRotationsEqual(NewComponentValue_, OldComponentValue_);
+					}
+				};
 
 				// If we're committing during a slider transaction then we need to force it, in order that PostEditChangeChainProperty be called.
 				// Note: this will even happen if the slider hasn't changed the value.
-				if (OldComponentValue != NewComponentValue || (bCommitted && bIsSliderTransaction))
+				if (!AreValuesEqual(NewComponentValue, OldComponentValue) || (bCommitted && bIsSliderTransaction))
 				{
+
 					if (!bBeganTransaction && bCommitted)
 					{
 						// NOTE: One transaction per change, not per actor
@@ -1353,7 +1519,7 @@ void FComponentTransformDetails::OnSetTransform(ETransformField::Type TransformF
 						}
 					case ETransformField::Rotation:
 						{
-							FRotator NewRotation = FRotator::MakeFromEuler(NewComponentValue);
+							FRotator NewRotation = ConvertToUnrealSpace_EulerDeg(NewComponentValue);
 
 							if (!bIsEditingTemplateObject)
 							{
@@ -1367,7 +1533,7 @@ void FComponentTransformDetails::OnSetTransform(ETransformField::Type TransformF
 							if (bIsEditingTemplateObject)
 							{
 								TSet<USceneComponent*> UpdatedInstances;
-								FComponentEditorUtils::PropagateDefaultValueChange(SceneComponent, ValueProperty, FRotator::MakeFromEuler(OldComponentValue), NewRotation, UpdatedInstances);
+								FComponentEditorUtils::PropagateDefaultValueChange(SceneComponent, ValueProperty, ConvertToUnrealSpace_EulerDeg(OldComponentValue), NewRotation, UpdatedInstances);
 							}
 
 							break;
@@ -1377,7 +1543,7 @@ void FComponentTransformDetails::OnSetTransform(ETransformField::Type TransformF
 							if (bPreserveScaleRatio)
 							{
 								// If we set a single axis, scale the others
-								float Ratio = 0.0f;
+								FVector::FReal Ratio = 0.0f;
 
 								switch (Axis)
 								{
@@ -1678,6 +1844,89 @@ void FComponentTransformDetails::OnObjectsReplaced(const TMap<UObject*, UObject*
 	{
 		UpdatePropertyHandlesObjects(NewSceneComponents);
 	}
+}
+
+namespace ComponentTransformDetailsPrivate
+{
+	TTuple<FQuat::FReal, FQuat::FReal, FQuat::FReal> RadiansToDegrees(const TTuple<FQuat::FReal, FQuat::FReal, FQuat::FReal>& Rads)
+	{
+		constexpr FQuat::FReal RadsToDegrees = (180.f / UE_PI);
+		TTuple<FQuat::FReal, FQuat::FReal, FQuat::FReal> Output
+		{
+			Rads.Get<0>() * RadsToDegrees,
+			Rads.Get<1>() * RadsToDegrees,
+			Rads.Get<2>() * RadsToDegrees
+		};
+		return Output;
+	}
+
+	TTuple<FQuat::FReal, FQuat::FReal, FQuat::FReal> DegreesToRadians(const TTuple<FQuat::FReal, FQuat::FReal, FQuat::FReal>& Rads)
+	{
+		constexpr FQuat::FReal DegreesToRadians = (UE_PI / 180.f);
+		TTuple<FQuat::FReal, FQuat::FReal, FQuat::FReal> Output
+		{
+			Rads.Get<0>() * DegreesToRadians,
+			Rads.Get<1>() * DegreesToRadians,
+			Rads.Get<2>() * DegreesToRadians
+		};
+		return Output;
+	}
+}
+
+FVector FComponentTransformDetails::ConvertFromUnrealSpace_EulerDeg(const FRotator& Rotator) const
+{
+	using namespace ComponentTransformDetailsPrivate;
+	if (!bIsAxisDisplayLeftUpForward)
+	{
+		return Rotator.Euler();
+	}
+
+	FQuat Q = Rotator.Quaternion().GetNormalized();
+	TTuple<FQuat::FReal, FQuat::FReal, FQuat::FReal> VerseEulerRads = Q.ToLUFEuler();
+
+	// Since the value is converted from quaternion, will likely have denormals.  Clamp those values.
+	auto SanitizeFloat = [](FQuat::FReal Val)->FQuat::FReal
+	{
+		if (FMath::IsNearlyZero(Val))
+		{
+			return 0.0;
+		}
+		return Val;
+	};
+	
+	FVector VerseEulerRadsV
+	{
+		SanitizeFloat(VerseEulerRads.Get<0>()),
+		SanitizeFloat(VerseEulerRads.Get<1>()),
+		SanitizeFloat(VerseEulerRads.Get<2>())
+	};
+	FVector VerseEulerDegrees = FMath::RadiansToDegrees(VerseEulerRadsV);
+	return VerseEulerDegrees;
+}
+
+FRotator FComponentTransformDetails::ConvertToUnrealSpace_EulerDeg(const FVector& Rotation) const
+{
+	using namespace ComponentTransformDetailsPrivate;
+	if (!bIsAxisDisplayLeftUpForward)
+	{
+		return FRotator::MakeFromEuler(Rotation);
+	}
+
+	const FVector RotationRads = FMath::DegreesToRadians(Rotation);
+
+	TTuple<FQuat::FReal, FQuat::FReal, FQuat::FReal> RotationRadsT =
+	{
+		RotationRads.X,
+		RotationRads.Y,
+		RotationRads.Z
+	};
+	
+	
+	FQuat Quat = FQuat::MakeFromLUFEuler(RotationRadsT);
+	Quat.Normalize();
+
+	FRotator Result(Quat);
+	return Result;
 }
 
 #undef LOCTEXT_NAMESPACE

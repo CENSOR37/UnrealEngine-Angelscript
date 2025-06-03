@@ -3,10 +3,13 @@
 #pragma once
 
 #include "HarmonixMetasound/Components/MusicClockComponent.h"
+#include "HarmonixMetasound/Utils/MusicTempometerUtilities.h"
 #include "HarmonixMidi/MidiSongPos.h"
 #include "Components/ActorComponent.h"
 
 #include "MusicTempometerComponent.generated.h"
+
+#define UE_API HARMONIXMETASOUND_API
 
 class UMaterialParameterCollection;
 class UMaterialParameterCollectionInstance;
@@ -14,101 +17,85 @@ class UMaterialParameterCollectionInstance;
 /**
  * UMusicTempometerComponent provides playback properties of a UMusicClockComponent on its actor and optionally updates a UMaterialParameterCollection.
  */
-UCLASS(ClassGroup = (MetaSoundMusic), PrioritizeCategories = "MusicClock", meta = (BlueprintSpawnableComponent, DisplayName = "Music Tempometer", ScriptName = MusicTempometerComponent))
-class HARMONIXMETASOUND_API UMusicTempometerComponent : public UActorComponent
+UCLASS(MinimalAPI, ClassGroup = (MetaSoundMusic), PrioritizeCategories = "MusicClock", meta = (BlueprintSpawnableComponent, DisplayName = "Music Tempometer", ScriptName = MusicTempometerComponent))
+class UMusicTempometerComponent : public UActorComponent
 {
 	GENERATED_BODY()
 
 public:
-	UMusicTempometerComponent();
+	UE_API UMusicTempometerComponent();
 
 	/**
-	 * Seconds from the beginning of the entire music authoring.
-	 * Includes all count-in and pickup bars (ie. won't be negative when 
-	 * the music starts, and bar 1 beat 1 may not be at 0.0 seconds!
+	 * Deprecated, has moved into structure within MPCParameters
 	 */
-	UPROPERTY(EditAnywhere, Category = "MusicClock")
-	FName SecondsIncludingCountInParameterName = "MusicSecondsIncludingCountIn";
+	UPROPERTY()
+	FName SecondsIncludingCountInParameterName_DEPRECATED = "MusicSecondsIncludingCountIn";
 
 	/**
-	 * Bars from the beginning of the music. Includes all 
-	 * count-in and pickup bars (ie. won't be negative when the music starts,
-	 * and bar 1 beat 1 of the music may not be equal to elapsed bar 0.0!
-	 * NOTE: This Bar, unlike the Bar in the MusicTimestamp structure, is
-	 * floating point and will include a fractional portion.
+	 * Deprecated, has moved into structure within MPCParameters
 	 */
-	UPROPERTY(EditAnywhere, Category = "MusicClock")
-	FName BarsIncludingCountInParameterName = "MusicBarsIncludingCountIn";
+	UPROPERTY()
+	FName BarsIncludingCountInParameterName_DEPRECATED = "MusicBarsIncludingCountIn";
 
 	/**
-	 * Total Beats from the beginning of the music. Includes all 
-	 * count-in and pickup bars/beats (ie. won't be negative when the music starts,
-	 * and elapsed beat 0.0 may not equal a timestamp of bar 1 beat 1!
+	 * Deprecated, has moved into structure within MPCParameters
 	 */
-	UPROPERTY(EditAnywhere, Category = "MusicClock")
-	FName BeatsIncludingCountInParameterName = "MusicBeatsIncludingCountIn";
+	UPROPERTY()
+	FName BeatsIncludingCountInParameterName_DEPRECATED = "MusicBeatsIncludingCountIn";
 
 	/**
-	 * Seconds from Bar 1 Beat 1 of the music. If the music has a count-in
-	 * or pickup bars this number may be negative when the music starts!
+	 * Deprecated, has moved into structure within MPCParameters
 	 */
-	UPROPERTY(EditAnywhere, Category = "MusicClock")
-	FName SecondsFromBarOneParameterName = "MusicSecondsFromBarOne";
+	UPROPERTY()
+	FName SecondsFromBarOneParameterName_DEPRECATED = "MusicSecondsFromBarOne";
 
 	/**
-	 * This is the bar member of the MusicTimestamp structure which represents a classic
-	 * "music time" where bar 1 beat 1 is the beginning of the music AFTER count-in and pickups.
-	 * If the music has a count-in or pickup bars this number may be negative (or zero) until 
-	 * bar 1 beat 1 is reached!
-	 * NOTE: Unlike "BarsFromCountIn", Bar here will be an integer! This because it is the bar 
-	 * from the MusicTimestamp structure which also provides a "beat in bar" member to denote 
-	 * a "distance into the bar".
+	 * Deprecated, has moved into structure within MPCParameters
 	 */
-	UPROPERTY(EditAnywhere, Category = "MusicClock")
-	FName TimestampBarParameterName = "MusicTimestampBar";
+	UPROPERTY()
+	FName TimestampBarParameterName_DEPRECATED = "MusicTimestampBar";
 
 	/**
-	 * This is the beat member of the MusicTimestamp structure which represents a classic
-	 * "music time" where bar 1 beat 1 is the beginning of the music AFTER count-in and pickups.
-	 * If the music has a count-in or pickup bars this number may be negative (or zero) until
-	 * bar 1 beat 1 is reached! NOTE: beat in this context is 1 based! The first beat in a bar
-	 * is beat 1!
-	 * Note: This is a floating point number.
+	 * Deprecated, has moved into structure within MPCParameters
 	 */
-	UPROPERTY(EditAnywhere, Category = "MusicClock")
-	FName TimestampBeatInBarParameterName = "MusicTimestampBeatInBar";
+	UPROPERTY()
+	FName TimestampBeatInBarParameterName_DEPRECATED = "MusicTimestampBeatInBar";
 
 	/**
-	 * Progress of the current bar [0, 1]. This is the same as the
-	 * fractional part of BarsFromCountIn.
+	 * Deprecated, has moved into structure within MPCParameters
 	 */
-	UPROPERTY(EditAnywhere, Category = "MusicClock")
-	FName BarProgressParameterName = "MusicBarProgress";
+	UPROPERTY()
+	FName BarProgressParameterName_DEPRECATED = "MusicBarProgress";
 
 	/**
-	 * Progress of the current beat [0, 1]. This is the same as the
-	 * fractional part of BeatsFromCountIn;
+	 * Deprecated, has moved into structure within MPCParameters
 	 */
-	UPROPERTY(EditAnywhere, Category = "MusicClock")
-	FName BeatProgressParameterName = "MusicBeatProgress";
+	UPROPERTY()
+	FName BeatProgressParameterName_DEPRECATED = "MusicBeatProgress";
 
 	/**
-	 * Current time signature numerator (beats per bar).
+	 * Deprecated, has moved into structure within MPCParameters
 	 */
-	UPROPERTY(EditAnywhere, Category = "MusicClock")
-	FName TimeSignatureNumeratorParameterName = "MusicTimeSignatureNumerator";
+	UPROPERTY()
+	FName TimeSignatureNumeratorParameterName_DEPRECATED = "MusicTimeSignatureNumerator";
 
 	/**
-	 * Current time signature denominator (scale from note duration to beat).
+	 * Deprecated, has moved into structure within MPCParameters
 	 */
-	UPROPERTY(EditAnywhere, Category = "MusicClock")
-	FName TimeSignatureDenominatorParameterName = "MusicTimeSignatureDenominator";
+	UPROPERTY()
+	FName TimeSignatureDenominatorParameterName_DEPRECATED = "MusicTimeSignatureDenominator";
 
 	/**
-	 * Current tempo (beats per minute).
+	 * Deprecated, has moved into structure within MPCParameters
+	 */
+	UPROPERTY()
+	FName TempoParameterName_DEPRECATED = "MusicTempo";
+
+	/**
+	 * Deprecated, has moved into structure within MPCParameters
 	 */
 	UPROPERTY(EditAnywhere, Category = "MusicClock")
-	FName TempoParameterName = "MusicTempo";
+	FMusicTempometerMPCParameters MPCParameters;
 
 	/**
 	 * The FSongPos for which the game thread is currently issuing graphics rendering commands, according to calibration data.
@@ -278,15 +265,16 @@ public:
 	}
 
 	//~ Begin UObject Interface.
-	virtual void TickComponent(float DeltaTime, enum ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+	UE_API virtual void PostLoad() override;
+	UE_API virtual void TickComponent(float DeltaTime, enum ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 #if WITH_EDITOR
-	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 #endif // WITH_EDITOR
 	//~ End UObject Interface.
 
 private:
-	UMusicClockComponent* FindClock(AActor* Actor) const;
-	void SetOwnerClock() const;
+	UE_API UMusicClockComponent* FindClock(AActor* Actor) const;
+	UE_API void SetOwnerClock() const;
 
 	UFUNCTION(BlueprintCallable, Category = "MusicClock")
 	const UMusicClockComponent* GetClockNoMutex() const
@@ -307,15 +295,8 @@ private:
 		return MusicClock;
 	}
 
-	void UpdateCachedSongPos() const;
-	void UpdateCachedSongPosIfNeeded() const
-	{
-		FScopeLock lock(&SongPosUpdateMutex);
-		if (GFrameCounter != LastFrameCounter)
-		{
-			UpdateCachedSongPos();
-		}
-	}
+	UE_API void UpdateCachedSongPos() const;
+	UE_API void UpdateCachedSongPosIfNeeded() const;
 
 	UPROPERTY(BlueprintGetter = GetSongPos, Transient, Category = "MusicClock")
 	mutable FMidiSongPos SongPos;
@@ -332,6 +313,11 @@ private:
 	UPROPERTY(EditAnywhere, BlueprintGetter = GetMaterialParameterCollection, BlueprintSetter = SetMaterialParameterCollection, Category = "MusicClock")
 	TObjectPtr<UMaterialParameterCollection> MaterialParameterCollection;
 
+	/**
+	 * Pinned material parameter collection instance
+	 */
 	UPROPERTY(Transient)
-	mutable TObjectPtr<UMaterialParameterCollectionInstance> MaterialParameterCollectionInstance;
+	mutable TWeakObjectPtr<UMaterialParameterCollectionInstance> MaterialParameterCollectionInstance;
 };
+
+#undef UE_API

@@ -13,6 +13,8 @@
 #include "HAL/LowLevelMemTracker.h"
 #include "HAL/PlatformMath.h"
 #include "HAL/Platform.h"
+#include "Interfaces/IPluginManager.h"
+#include "Logging/LogMacros.h"
 #include "Logging/TokenizedMessage.h"
 #include "Misc/AssertionMacros.h"
 #include "Serialization/PackageWriter.h"
@@ -29,11 +31,13 @@ class ICookArtifactReader;
 class ITargetPlatform;
 struct FWeakObjectPtr;
 namespace UE::DerivedData { class FBuildDefinition; }
+namespace UE::Cook { enum class EReachability : uint8; }
 namespace UE::Cook { struct FBeginCookConfigSettings; }
 namespace UE::Cook { struct FCookByTheBookOptions; }
 namespace UE::Cook { struct FCookOnTheFlyOptions; }
 namespace UE::Cook { struct FInitializeConfigSettings; }
 namespace UE::Cook { struct FInstigator; }
+struct FGuid;
 
 FCbWriter& operator<<(FCbWriter& Writer, const UE::Cook::FBeginCookConfigSettings& Value);
 bool LoadFromCompactBinary(FCbFieldView Field, UE::Cook::FBeginCookConfigSettings& OutValue);
@@ -48,6 +52,7 @@ bool LoadFromCompactBinary(FCbFieldView Field, UE::Cook::FInitializeConfigSettin
 #define DEBUG_COOKONTHEFLY 0
 
 LLM_DECLARE_TAG(Cooker_CachedPlatformData);
+DECLARE_LOG_CATEGORY_EXTERN(LogCookGenerationHelper, Log, All);
 
 inline constexpr uint32 ExpectedMaxNumPlatforms = 32;
 
@@ -103,6 +108,11 @@ namespace UE::Cook
 	class FPackageDataSet : public TFastPointerSet<FPackageData*>
 	{
 		using TFastPointerSet<FPackageData*>::TFastPointerSet;
+	};
+	template <typename ValueType>
+	class TPackageDataMap : public TFastPointerMap<FPackageData*, ValueType>
+	{
+		using TFastPointerMap<FPackageData*, ValueType>::TFastPointerMap;
 	};
 
 	/**
@@ -168,6 +178,8 @@ namespace UE::Cook
 		MultiprocessAssignmentError,
 		RetractedByCookDirector,
 		CookFilter,
+		NotYetReadyForRequest,
+		GeneratedPackageNeedsRequestUpdate,
 		Count,
 		BitCount = FPlatformMath::ConstExprCeilLogTwo(Count),
 	};
@@ -302,6 +314,31 @@ namespace UE::Cook
 	};
 	const TCHAR* LexToString(UE::Cook::EUrgency Urgency);
 
+	/**
+	 * Which phase the cook is in. CookPhases change the rules for how the Cooker follows dependencies and what steps
+	 * it takes to commit packages. CookPhase is different from CookMode: CookMode is constant for the entire process,
+	 * while CookPhase can change throughout a single CookSession.
+	 */
+	enum class ECookPhase : uint8
+	{
+		/**
+		 * Packages are Saved into the TargetPlatform, and the runtime and build dependencies they report are
+		 * transitively followed, respectively, to add other packages to the cook or to add CookDependencies to the
+		 * oplog. The Saved packages and their Cook Metadata is Committed into the Oplog. Only Cooked (aka
+		 * runtime-referenced) packages are committed during this phase.
+		 */
+		Cook,
+		/**
+		 * Packages are Loaded but not Saved. The build dependencies they report are transitively followed to add
+		 * CookDependencies to the oplog. The Cook Metadata of each package is Committed into the Oplog. Only
+		 * non-Cooked packages that are needed as transitive build dependencies of Cooked packages are Committed during
+		 * this phase.
+		 */
+		BuildDependencies,
+		Count,
+	};
+	const TCHAR* LexToString(UE::Cook::ECookPhase Phase);
+
 	/** Used as a helper to timeslice cooker functions. */
 	struct FCookerTimer
 	{
@@ -384,6 +421,12 @@ namespace UE::Cook
 		ICookedPackageWriter* PackageWriter;
 		ICookedPackageWriter::FCookCapabilities PackageWriterCapabilities;
 		TUniquePtr<FDeterminismManager> DeterminismManager;
+		TSet<IPlugin*> EnabledPlugins;
+		/**
+		 * RefCount Pointers to the EnabledPlugins. We pass them to external API as a TSet of raw pointers,
+		 * but need to keep them referenced.
+		 */
+		TArray<TSharedRef<IPlugin>> EnabledPluginRefPtrs;
 	};
 
 	/* Thread Local Storage access to identify which thread is the SchedulerThread for cooking. */
@@ -431,15 +474,17 @@ namespace UE::Cook
 		uint32 PackagesPerGC = 0;
 		float MemoryExpectedFreedToSpreadRatio = 0.f;
 		double IdleTimeToGC = 0.;
-		uint64 MemoryMaxUsedVirtual;
-		uint64 MemoryMaxUsedPhysical;
-		uint64 MemoryMinFreeVirtual;
-		uint64 MemoryMinFreePhysical;
+		uint64 MemoryMaxUsedVirtual = 0;
+		uint64 MemoryMaxUsedPhysical = 0;
+		uint64 MemoryMinFreeVirtual = 0;
+		uint64 MemoryMinFreePhysical = 0;
 		FGenericPlatformMemoryStats::EMemoryPressureStatus MemoryTriggerGCAtPressureLevel;
-		int32 MinFreeUObjectIndicesBeforeGC;
-		int32 MaxNumPackagesBeforePartialGC;
-		int32 SoftGCStartNumerator;
-		int32 SoftGCDenominator;
+		int32 MinFreeUObjectIndicesBeforeGC = 0;
+		int32 MaxNumPackagesBeforePartialGC = 0;
+		int32 SoftGCStartNumerator = 0;
+		int32 SoftGCDenominator = 1;
+		float SoftGCTimeFractionBudget = 0.f;
+		float SoftGCMinimumPeriodSeconds = 0.f;
 		TArray<FString> ConfigSettingDenyList;
 		/** max number of objects of a specific type which are allowed to async cache at once */
 		TMap<FName, int32> MaxAsyncCacheForType;
@@ -458,8 +503,8 @@ namespace UE::Cook
 		void CopyFromLocal(const UCookOnTheFlyServer& COTFS);
 
 		FString CookShowInstigator;
-		bool bHybridIterativeEnabled = true;
-		bool bHybridIterativeAllowAllClasses = false;
+		bool bCookIncremental = true;
+		bool bCookIncrementalAllowAllClasses = false;
 		TArray<FName> NeverCookPackageList;
 		TFastPointerMap<const ITargetPlatform*, TSet<FName>> PlatformSpecificNeverCookPackages;
 
@@ -472,6 +517,9 @@ namespace UE::Cook
 
 	TConstArrayView<const TCHAR*> GetCommandLineDelimiterStrs();
 	TConstArrayView<TCHAR> GetCommandLineDelimiterChars();
+
+	extern FGuid CookIncrementalVersion;
+
 } // namespace UE::Cook
 
 bool LexTryParseString(FPlatformMemoryStats::EMemoryPressureStatus& OutValue, FStringView Text);
@@ -487,7 +535,7 @@ struct FCookByTheBookOptions
 {
 public:
 	// Process-lifetime variables
-	TArray<FName>					StartupPackages;
+	TSet<FName>						StartupPackages;
 
 	// Session-lifetime variables
 	/**
@@ -537,6 +585,8 @@ public:
 	bool							bCookSoftPackageReferences = false;
 	bool							bCookAgainstFixedBase = false;
 	bool							bDlcLoadMainAssetRegistry = false;
+	/** True if CookByTheBook is being run in cooklist mode and will not be loading/saving packages. */
+	bool							bCookList = false;
 
 	void ClearSessionData()
 	{
@@ -596,8 +646,8 @@ struct FDiscoveredPlatformSet
 	void OnRemoveSessionPlatform(const ITargetPlatform* Platform, int32 RemovedIndex);
 	void OnPlatformAddedToSession(const ITargetPlatform* Platform);
 	TConstArrayView<const ITargetPlatform*> GetPlatforms(UCookOnTheFlyServer& COTFS,
-		FInstigator* Instigator, TConstArrayView<const ITargetPlatform*> OrderedPlatforms,
-		TArray<const ITargetPlatform*, TInlineAllocator<ExpectedMaxNumPlatforms>>* OutBuffer);
+		FInstigator* Instigator, TConstArrayView<const ITargetPlatform*> OrderedPlatforms, EReachability Reachability,
+		TArray<const ITargetPlatform*, TInlineAllocator<ExpectedMaxNumPlatforms>>& OutBuffer) const;
 	/** If the current type is EmbeddedBitField, change it to EmbeddedList. */
 	void ConvertFromBitfield(TConstArrayView<const ITargetPlatform*> OrderedPlatforms);
 	/**
@@ -636,23 +686,23 @@ struct FBeginCookContextPlatform
 	bool bFullBuild = false;
 	/**
 	 * If true, we will use results from the previous cook for the new cook, if present. If false, we will recook.
-	 * -diffonly is the expected case where bFullBuild=false but bAllowIterativeResults=false.
+	 * -diffonly is the expected case where bFullBuild=false but bAllowIncrementalResults=false.
 	 */
-	bool bAllowIterativeResults = true;
+	bool bAllowIncrementalResults = true;
 	/** If true, a cook has already been run in the current process and we still have results from it. */
 	bool bHasMemoryResults = false;
 	/** If true, we should delete the in-memory results from an earlier cook in the same process, if we have any. */
 	bool bClearMemoryResults = false;
 	/**
-	 * If true, we should load results that previous cooks left on disk into the current cook's results; this is one
-	 * way to cook iteratively.
+	 * If true, we should load results that previous cooks left on disk into the current cook's results; this is 
+	 * required for incremental cooks and is one way to cook with LegacyIterative cooks.
 	 */
 	bool bPopulateMemoryResultsFromDiskResults = false;
 	/**
-	 * If true we are cooking iteratively, from results in a shared build (e.g. from buildfarm) rather than from our
-	 * previous cook.
+	 * If true we are cooking with legacyiterative, from results in a shared build (e.g. from buildfarm) rather than
+	 * from our previous cook.
 	 */
-	bool bIterateSharedBuild = false;
+	bool bLegacyIterativeSharedBuild = false;
 	/**
 	 * If true we are a CookWorker, and we are working on a Sandbox directory that has already been populated by a
 	 * remote Director process.
@@ -689,7 +739,7 @@ struct FBeginCookContextForWorkerPlatform
 	const ITargetPlatform* TargetPlatform = nullptr;
 	/**
 	 * If true, we are deleting all old results from disk and rebuilding every package. If false, we are building
-	 * iteratively.
+	 * incrementally.
 	 */
 	bool bFullBuild = false;
 };
@@ -766,3 +816,9 @@ struct FMultiPackageReaderResults
 
 /** Save the package and read the LinkerTables of its saved data. */
 FMultiPackageReaderResults GetSaveExportsAndImports(UPackage* Package, UObject* Asset, FSavePackageArgs SaveArgs);
+
+IPackageWriter::ECommitStatus PackageResultToCommitStatus(ESavePackageResult Result);
+
+extern int32 GCookProgressDisplay;
+
+const TCHAR* LexToString(UE::Cook::ECookResult CookResult);

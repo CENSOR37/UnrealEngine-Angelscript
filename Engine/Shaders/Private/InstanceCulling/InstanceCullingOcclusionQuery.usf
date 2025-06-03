@@ -35,10 +35,8 @@
 RWBuffer<uint> RWVisibilityMask;
 
 uint NumInstances;
-uint InstanceSceneDataSOAStride;
 uint ViewMask;
 float OcclusionSlop;
-int2 HZBViewRectSize;
 
 #define EInstanceVisibilityStatus uint // Not all platforms support native enums
 #define IVS_Hidden          0 // Instance is hidden or invalid, no occlusion query needed
@@ -48,7 +46,7 @@ int2 HZBViewRectSize;
 
 EInstanceVisibilityStatus GetInstanceDataAndVisibility(uint InstanceId, out FInstanceSceneData OutInstanceData)
 {
-	const FInstanceSceneData InstanceData = GetInstanceSceneData(InstanceId, InstanceSceneDataSOAStride);
+	const FInstanceSceneData InstanceData = GetInstanceSceneData(InstanceId);
 
 	OutInstanceData = InstanceData;
 
@@ -97,7 +95,7 @@ EInstanceVisibilityStatus GetInstanceDataAndVisibility(uint InstanceId, out FIns
 		return IVS_Visible;
 	}
 
-	int4 HZBViewRect = int4(0, 0, HZBViewRectSize.x, HZBViewRectSize.y);
+	int4 HZBViewRect = int4(0, 0, HZBViewSize.x, HZBViewSize.y);
 	FScreenRect Rect = GetScreenRect(HZBViewRect, Cull, HZB_DESIRED_FOOTPRINT_PIXELS);
 
 	if (any(Rect.Pixels == HZBViewRect))

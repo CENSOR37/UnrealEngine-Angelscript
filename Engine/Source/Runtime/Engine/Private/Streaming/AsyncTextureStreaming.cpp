@@ -9,8 +9,19 @@ AsyncTextureStreaming.cpp: Definitions of classes used for texture streaming asy
 #include "Streaming/StreamingManagerTexture.h"
 #include "Engine/Level.h"
 #include "ProfilingDebugging/CsvProfiler.h"
+#include "Streaming/SimpleStreamableAssetManager.h"
+
+#include "ProfilingDebugging/CountersTrace.h"
+#include "Streaming/SimpleStreamableAssetManager.h"
+
+#if ALLOW_OTHER_PLATFORM_CONFIG && WITH_EDITOR
+#include "DeviceProfiles/DeviceProfileManager.h"
+#include "DeviceProfiles/DeviceProfile.h"
+#endif
 
 CSV_DECLARE_CATEGORY_EXTERN(TextureStreaming);
+
+TRACE_DECLARE_INT_COUNTER(StreamableAssets, TEXT("StreamableAssets/RegisteredAssets"));
 
 void FAsyncRenderAssetStreamingData::Init(
 	TArray<FStreamingViewInfo> InViewInfos,
@@ -48,6 +59,19 @@ void FAsyncRenderAssetStreamingData::Init(
 			StaticInstancesViewLevelIndices.Add(INDEX_NONE);
 		}
 	}
+}
+
+void FAsyncRenderAssetStreamingData::Init(
+	TArray<FStreamingViewInfo> InViewInfos,
+	float InLastUpdateTime)
+{
+	ViewInfos = InViewInfos;
+	LastUpdateTime = InLastUpdateTime;
+	
+	StaticInstancesViews.Reset();
+	StaticInstancesViewIndices.Reset();
+	CulledStaticInstancesViewIndices.Reset();
+	StaticInstancesViewLevelIndices.Reset();
 }
 
 void FAsyncRenderAssetStreamingData::ComputeViewInfoExtras(const FRenderAssetStreamingSettings& Settings)
@@ -97,6 +121,10 @@ void FAsyncRenderAssetStreamingData::UpdateBoundSizes_Async(const FRenderAssetSt
 		{
 			CulledStaticInstancesViewIndices.Add(StaticViewIndex);
 		}
+	}
+	if (FSimpleStreamableAssetManager::IsEnabled())
+	{
+		FSimpleStreamableAssetManager::UpdateBoundSizes(ViewInfos, ViewInfoExtras, LastUpdateTime, Settings);
 	}
 	
 	// Sort by max possible size, this allows early exit when iteration on many levels.
@@ -154,71 +182,94 @@ void FAsyncRenderAssetStreamingData::UpdatePerfectWantedMips_Async(FStreamingRen
 	{
 		const EStreamableRenderAssetType AssetType = StreamingRenderAsset.RenderAssetType;
 		DynamicInstancesView.GetRenderAssetScreenSize(AssetType, RenderAsset, MaxSize, MaxSize_VisibleOnly, MaxNumForcedLODs, MaxAssetSize, bOutputToLog ? TEXT("Dynamic") : nullptr);
-
-		bool bCulled = false;
-		if (Settings.bMipCalculationEnablePerLevelList)
+		
+		if (FSimpleStreamableAssetManager::IsEnabled() && RenderAsset->SimpleStreamableAssetManagerIndex != INDEX_NONE)
 		{
-			int32 LevelToIterateCount = FMath::Min(StreamingRenderAsset.LevelIndexUsage.Num(), StaticInstancesViewLevelIndices.Num());
-			
-			for (TConstSetBitIterator<> LevelUsageIterator(StreamingRenderAsset.LevelIndexUsage); LevelUsageIterator.GetIndex() < LevelToIterateCount; ++LevelUsageIterator)
+			// No need to iterate more if render asset is already at maximum resolution.
+			const bool bAlreadyAtMaximumResolution = MaxSize_VisibleOnly >= MaxAssetSize || MaxNumForcedLODs >= StreamingRenderAsset.MaxAllowedMips;
+			if (!bAlreadyAtMaximumResolution)
 			{
-				int32 ViewIndex = StaticInstancesViewLevelIndices[LevelUsageIterator.GetIndex()];
-
-				if (ViewIndex==INDEX_NONE)
-				{
-					continue;
-				}
-
-				const FRenderAssetInstanceAsyncView& StaticInstancesView = StaticInstancesViews[ViewIndex];
-
-				if (!StaticInstancesView.HasRenderAssetReferences(RenderAsset))
-				{
-					// Level entry has been replaced by another level
-					// Remove its reference.
-					StreamingRenderAsset.LevelIndexUsage[LevelUsageIterator.GetIndex()] = false;
-					continue;
-				}
-
-				if (StaticInstancesView.GetMaxLevelRenderAssetScreenSize() < Settings.MinLevelRenderAssetScreenSize
-					&& !StaticInstancesView.HasComponentWithForcedLOD(RenderAsset))
-				{
-					bCulled = true;
-					continue;
-				}
-
-				// No need to iterate more if render asset is already at maximum resolution.
-				if (MaxSize_VisibleOnly >= MaxAssetSize || MaxNumForcedLODs >= StreamingRenderAsset.MaxAllowedMips)
-				{
-					break;
-				}
-
 				float TmpMaxSize = MaxSize;
 				float TmpMaxVisibleOnly = MaxSize_VisibleOnly;
 				int32 TmpMaxNumForcedLODs = MaxNumForcedLODs;
 				
-				StaticInstancesView.GetRenderAssetScreenSize(AssetType, RenderAsset, TmpMaxSize, TmpMaxVisibleOnly, TmpMaxNumForcedLODs, MaxAssetSize, bOutputToLog ? TEXT("Static") : nullptr);
+				FSimpleStreamableAssetManager::GetRenderAssetScreenSize(AssetType, RenderAsset, TmpMaxSize, TmpMaxVisibleOnly, TmpMaxNumForcedLODs, MaxAssetSize, StreamingRenderAsset.MaxAllowedMips, bOutputToLog ? TEXT("Static") : nullptr);
 
 				MaxSize = FMath::Max(TmpMaxSize, MaxSize);
 				MaxSize_VisibleOnly = FMath::Max(TmpMaxVisibleOnly, MaxSize_VisibleOnly);
 				MaxNumForcedLODs = FMath::Max(TmpMaxNumForcedLODs, MaxNumForcedLODs);
 			}
 		}
-		else
+		
+		const bool bAlreadyAtMaximumResolution = MaxSize_VisibleOnly >= MaxAssetSize || MaxNumForcedLODs >= StreamingRenderAsset.MaxAllowedMips;
+
+		bool bCulled = false;
+		if (!bAlreadyAtMaximumResolution)
 		{
-			for (int32 StaticViewIndex : StaticInstancesViewIndices)
+			if (Settings.bMipCalculationEnablePerLevelList)
 			{
-				const FRenderAssetInstanceAsyncView& StaticInstancesView = StaticInstancesViews[StaticViewIndex];
-
-				// No need to iterate more if texture is already at maximum resolution.
-				if ((MaxNumForcedLODs >= StreamingRenderAsset.MaxAllowedMips
-					|| MaxSize_VisibleOnly >= MAX_TEXTURE_SIZE
-					|| (MaxSize_VisibleOnly > StaticInstancesView.GetMaxLevelRenderAssetScreenSize() && Settings.MinLevelRenderAssetScreenSize > 0))
-					&& !bOutputToLog)
+				int32 LevelToIterateCount = FMath::Min(StreamingRenderAsset.LevelIndexUsage.Num(), StaticInstancesViewLevelIndices.Num());
+			
+				for (TConstSetBitIterator<> LevelUsageIterator(StreamingRenderAsset.LevelIndexUsage); LevelUsageIterator.GetIndex() < LevelToIterateCount; ++LevelUsageIterator)
 				{
-					break;
-				}
+					int32 ViewIndex = StaticInstancesViewLevelIndices[LevelUsageIterator.GetIndex()];
 
-				StaticInstancesView.GetRenderAssetScreenSize(AssetType, RenderAsset, MaxSize, MaxSize_VisibleOnly, MaxNumForcedLODs, MaxAssetSize, bOutputToLog ? TEXT("Static") : nullptr);
+					if (ViewIndex==INDEX_NONE)
+					{
+						continue;
+					}
+
+					const FRenderAssetInstanceAsyncView& StaticInstancesView = StaticInstancesViews[ViewIndex];
+
+					if (!StaticInstancesView.HasRenderAssetReferences(RenderAsset))
+					{
+						// Level entry has been replaced by another level
+						// Remove its reference.
+						StreamingRenderAsset.LevelIndexUsage[LevelUsageIterator.GetIndex()] = false;
+						continue;
+					}
+
+					if (StaticInstancesView.GetMaxLevelRenderAssetScreenSize() < Settings.MinLevelRenderAssetScreenSize
+						&& !StaticInstancesView.HasComponentWithForcedLOD(RenderAsset))
+					{
+						bCulled = true;
+						continue;
+					}
+
+					// No need to iterate more if render asset is already at maximum resolution.
+					if (MaxSize_VisibleOnly >= MaxAssetSize || MaxNumForcedLODs >= StreamingRenderAsset.MaxAllowedMips)
+					{
+						break;
+					}
+
+					float TmpMaxSize = MaxSize;
+					float TmpMaxVisibleOnly = MaxSize_VisibleOnly;
+					int32 TmpMaxNumForcedLODs = MaxNumForcedLODs;
+				
+					StaticInstancesView.GetRenderAssetScreenSize(AssetType, RenderAsset, TmpMaxSize, TmpMaxVisibleOnly, TmpMaxNumForcedLODs, MaxAssetSize, bOutputToLog ? TEXT("Static") : nullptr);
+
+					MaxSize = FMath::Max(TmpMaxSize, MaxSize);
+					MaxSize_VisibleOnly = FMath::Max(TmpMaxVisibleOnly, MaxSize_VisibleOnly);
+					MaxNumForcedLODs = FMath::Max(TmpMaxNumForcedLODs, MaxNumForcedLODs);
+				}
+			}
+			else
+			{
+				for (int32 StaticViewIndex : StaticInstancesViewIndices)
+				{
+					const FRenderAssetInstanceAsyncView& StaticInstancesView = StaticInstancesViews[StaticViewIndex];
+
+					// No need to iterate more if texture is already at maximum resolution.
+					if ((MaxNumForcedLODs >= StreamingRenderAsset.MaxAllowedMips
+						|| MaxSize_VisibleOnly >= MAX_TEXTURE_SIZE
+						|| (MaxSize_VisibleOnly > StaticInstancesView.GetMaxLevelRenderAssetScreenSize() && Settings.MinLevelRenderAssetScreenSize > 0))
+						&& !bOutputToLog)
+					{
+						break;
+					}
+
+					StaticInstancesView.GetRenderAssetScreenSize(AssetType, RenderAsset, MaxSize, MaxSize_VisibleOnly, MaxNumForcedLODs, MaxAssetSize, bOutputToLog ? TEXT("Static") : nullptr);
+				}
 			}
 		}
 
@@ -539,6 +590,11 @@ void FRenderAssetStreamingMipCalcTask::UpdateBudgetedMips_Async()
 	{
 		if (IsAborted()) break;
 
+		if (StreamingRenderAsset.IsVirtualTexture())
+		{
+			continue;
+		}
+
 		const int64 AssetMemBudgeted = StreamingRenderAsset.UpdateRetentionPriority_Async(Settings.bPrioritizeMeshLODRetention);
 		const int32 AssetMemUsed = StreamingRenderAsset.GetSize(StreamingRenderAsset.ResidentMips);
 		MemoryUsed += AssetMemUsed;
@@ -636,6 +692,11 @@ void FRenderAssetStreamingMipCalcTask::UpdateBudgetedMips_Async()
 		{
 			if (IsAborted()) break;
 
+			if (StreamingRenderAsset.IsVirtualTexture())
+			{
+				continue;
+			}
+
 			if (StreamingRenderAsset.BudgetMipBias > 0
 				&& (bResetMipBias
 					|| (Settings.bFullyLoadMeshes && StreamingRenderAsset.IsMesh())
@@ -666,8 +727,14 @@ void FRenderAssetStreamingMipCalcTask::UpdateBudgetedMips_Async()
 		{
 			FStreamingRenderAsset& StreamingRenderAsset = StreamingRenderAssets[AssetIndex];
 			// Only consider non deleted textures/meshes (can change any time).
-			if (!StreamingRenderAsset.RenderAsset) continue;
-
+			if (!StreamingRenderAsset.RenderAsset) 
+			{
+				continue;
+			}
+			if (StreamingRenderAsset.IsVirtualTexture())
+			{
+				continue;
+			}
 			// Ignore textures/meshes for which we are not allowed to reduce resolution.
 			if (!StreamingRenderAsset.IsMaxResolutionAffectedByGlobalBias() || (Settings.bFullyLoadMeshes && StreamingRenderAsset.IsMesh()))
 			{
@@ -736,8 +803,14 @@ void FRenderAssetStreamingMipCalcTask::UpdateBudgetedMips_Async()
 		{
 			FStreamingRenderAsset& StreamingRenderAsset = StreamingRenderAssets[AssetIndex];
 			// Only consider non deleted textures/meshes (can change any time).
-			if (!StreamingRenderAsset.RenderAsset) continue;
-
+			if (!StreamingRenderAsset.RenderAsset) 
+			{
+				continue;
+			}
+			if (StreamingRenderAsset.IsVirtualTexture())
+			{
+				continue;
+			}
 			// Only consider textures/meshes that won't bust budget nor generate new I/O requests
 			if (StreamingRenderAsset.BudgetedMips < StreamingRenderAsset.ResidentMips)
 			{
@@ -785,6 +858,51 @@ void FRenderAssetStreamingMipCalcTask::UpdateBudgetedMips_Async()
 		}
 	}
 #endif
+}
+
+void FRenderAssetStreamingMipCalcTask::UpdateBudgetedVirtualTextureMips_Async()
+{
+	TArray<FStreamingRenderAsset>& StreamingRenderAssets = StreamingManager.AsyncUnsafeStreamingRenderAssets;
+	const FRenderAssetStreamingSettings& Settings = StreamingManager.Settings;
+	int64 TargetMemoryBudget = FMath::Max(Settings.VirtualTexturePoolSize * 1024 * 1024, 0);
+	const bool bDisableStreaming = TargetMemoryBudget == 0;
+
+	int64 MemoryBudgeted = 0;
+	TArray<int32> AssetIndices;
+
+	// Iterate the virtual texture streaming assets, set their current budget, and collect candidates for budget reduction.
+	for (int32 AssetIndex = 0; AssetIndex < StreamingRenderAssets.Num() && !IsAborted(); ++AssetIndex)
+	{
+		FStreamingRenderAsset& StreamingRenderAsset = StreamingRenderAssets[AssetIndex];
+		if (StreamingRenderAsset.RenderAsset && StreamingRenderAsset.IsVirtualTexture())
+		{
+			if (bDisableStreaming)
+			{
+				StreamingRenderAsset.BudgetedMips = StreamingRenderAsset.MinAllowedMips;
+			}
+			else
+			{
+				MemoryBudgeted += StreamingRenderAsset.UpdateRetentionPriority_Async(Settings.bPrioritizeMeshLODRetention);
+				// Don't consider the virtual texture root pages as part of our budget.
+				MemoryBudgeted -= StreamingRenderAsset.GetSize(StreamingRenderAsset.MinAllowedMips);
+
+				const int32 MinAllowedMips = FMath::Max(StreamingRenderAsset.MinAllowedMips, StreamingRenderAsset.NumForcedMips);
+				if (StreamingRenderAsset.BudgetedMips > MinAllowedMips)
+				{
+					AssetIndices.Add(AssetIndex);
+				}
+			}
+		}
+	}
+
+	// Try to drop mips when overbudget.
+	if (MemoryBudgeted > TargetMemoryBudget && !IsAborted())
+	{
+		// Sort to prioritize mip retention.
+		AssetIndices.Sort(FCompareRenderAssetByRetentionPriority(StreamingRenderAssets));
+		// Drop mips to reach target budget.
+		TryDropMips(AssetIndices, MemoryBudgeted, TargetMemoryBudget);
+	}
 }
 
 void FRenderAssetStreamingMipCalcTask::UpdateLoadAndCancelationRequests_Async()
@@ -907,12 +1025,16 @@ void FRenderAssetStreamingMipCalcTask::DoWork()
 
 	StreamingData.ComputeViewInfoExtras(Settings);
 
+	FSimpleStreamableAssetManager::FScopedLock ScopedLock(FSimpleStreamableAssetManager::GetCriticalSection(), FSimpleStreamableAssetManager::IsEnabled());
+
 	// Update the distance and size for each bounds.
 	StreamingData.UpdateBoundSizes_Async(Settings);
 	
 	ApplyPakStateChanges_Async();
 
 	{
+		TRACE_COUNTER_SET(StreamableAssets, StreamingRenderAssets.Num());		
+
 		uint64 StartTime = FPlatformTime::Cycles64();
 
 		for (FStreamingRenderAsset& StreamingRenderAsset : StreamingRenderAssets)
@@ -934,6 +1056,7 @@ void FRenderAssetStreamingMipCalcTask::DoWork()
 
 	// According to budget, make relevant sacrifices and keep possible unwanted mips
 	UpdateBudgetedMips_Async();
+	UpdateBudgetedVirtualTextureMips_Async();
 
 	// Update load requests.
 	UpdateLoadAndCancelationRequests_Async();
@@ -963,10 +1086,28 @@ void FRenderAssetStreamingMipCalcTask::UpdateStats_Async()
 
 	Stats.SafetyPool = MemoryMargin; 
 	Stats.TemporaryPool = TempMemoryBudget;
+
+#if ALLOW_OTHER_PLATFORM_CONFIG && WITH_EDITOR
+	UDeviceProfileManager& DeviceProfileManager = UDeviceProfileManager::Get();
+	UDeviceProfile* PreviewDeviceProfile = DeviceProfileManager.GetPreviewDeviceProfile();
+	if (PreviewDeviceProfile)
+	{
+		const FString* PoolSizeString = PreviewDeviceProfile->GetAllExpandedCVars().Find(TEXT("r.Streaming.PoolSize"));
+		if (PoolSizeString != nullptr)
+		{
+			int64 PoolSizePreview = FCString::Atoi(**PoolSizeString);
+			MemoryBudget = PoolSizePreview * 1024 * 1024;
+		}
+	}
+#endif
 	Stats.StreamingPool = MemoryBudget;
+
 	Stats.NonStreamingMips = AllocatedMemory;
 
 	Stats.RequiredPool = 0;
+#if WITH_EDITOR
+	Stats.RequiredPool_Editor = 0;
+#endif
 	Stats.VisibleMips = 0;
 	Stats.HiddenMips = 0;
 
@@ -991,6 +1132,11 @@ void FRenderAssetStreamingMipCalcTask::UpdateStats_Async()
 	int32 TotalNumResidentLODs = 0;
 	int32 TotalNumEvictedLODs = 0;
 
+	Stats.VirtualTexturePool = Settings.VirtualTexturePoolSize * 1024 * 1024;
+	Stats.NumVirtualTextures = 0;
+	Stats.RequiredVirtualTexturePool = 0;
+	Stats.UsedVirtualTexturePool = 0;
+
 	for (FStreamingRenderAsset& StreamingRenderAsset : StreamingRenderAssets)
 	{
 		if (IsAborted()) break;
@@ -1001,6 +1147,32 @@ void FRenderAssetStreamingMipCalcTask::UpdateStats_Async()
 		const int64 BudgetedSize = StreamingRenderAsset.GetSize(StreamingRenderAsset.BudgetedMips);
 		const int64 MaxSize = StreamingRenderAsset.GetSize(StreamingRenderAsset.MaxAllowedMips);
 		const int64 VisibleWantedSize = StreamingRenderAsset.GetSize(StreamingRenderAsset.VisibleWantedMips);
+
+		if (StreamingRenderAsset.IsVirtualTexture())
+		{
+			++Stats.NumVirtualTextures;
+			Stats.RequiredVirtualTexturePool += RequiredSize;
+			Stats.UsedVirtualTexturePool += ResidentSize;
+			// For virtual textures we don't include the root pages in the budget since they are managed completely 
+			// by the virtual texture system. We can't even assume that root pages are always locked because the virtual 
+			// texture system usually only locks them when a material using the texture allocates a VT.
+			const int64 RootPageSize = StreamingRenderAsset.GetSize(StreamingRenderAsset.MinAllowedMips);
+			Stats.RequiredVirtualTexturePool -= RootPageSize;
+			Stats.UsedVirtualTexturePool -= RootPageSize;
+			continue;
+		}
+
+#if WITH_EDITOR
+		if (StreamingRenderAsset.IsTexture() && StreamingRenderAsset.RenderAsset->bMarkAsEditorStreamingPool)
+		{
+			// Remove from the non streaming budget what is actually taken by streaming.
+			Stats.NonStreamingMips -= RequiredSize;
+
+			// Editor resources should be forced resident
+			Stats.RequiredPool_Editor += RequiredSize;
+			continue;
+		}
+#endif
 
 		// How much the streamer would use if there was no limit.
 		Stats.RequiredPool += RequiredSize;
@@ -1122,6 +1294,7 @@ void FRenderAssetStreamingMipCalcTask::UpdateCSVOnlyStats_Async()
 	{
 		if (IsAborted()) break;
 		if (!StreamingRenderAsset.RenderAsset) continue;
+		if (StreamingRenderAsset.IsVirtualTexture()) continue;
 
 		const int64 ResidentSize = StreamingRenderAsset.GetSize(StreamingRenderAsset.ResidentMips);
 		const int64 RequiredSize = StreamingRenderAsset.GetSize(StreamingRenderAsset.GetPerfectWantedMips());

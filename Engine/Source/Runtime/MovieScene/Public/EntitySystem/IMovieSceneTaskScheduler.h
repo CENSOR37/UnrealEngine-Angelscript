@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "Stats/Stats2.h"
+#include "Stats/Stats.h"
 #include "Misc/TVariant.h"
 #include "EntitySystem/RelativePtr.h"
 #include "EntitySystem/MovieSceneEntitySystemTypes.h"
@@ -53,6 +53,7 @@ struct FTaskParams
 		bSerialTasks = false;
 		bForcePropagateDownstream = false;
 		bForceConsumeUpstream = false;
+		bForcePrePostTask = false;
 	}
 
 	explicit FTaskParams(const TCHAR* InDebugName, const TStatId& InStatId = TStatId())
@@ -66,6 +67,7 @@ struct FTaskParams
 		bSerialTasks = false;
 		bForcePropagateDownstream = false;
 		bForceConsumeUpstream = false;
+		bForcePrePostTask = false;
 	}
 
 	/**

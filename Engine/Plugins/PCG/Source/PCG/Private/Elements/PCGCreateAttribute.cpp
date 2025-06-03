@@ -4,11 +4,16 @@
 
 #include "PCGContext.h"
 #include "PCGCustomVersion.h"
+#include "PCGGraph.h"
 #include "PCGParamData.h"
 #include "PCGPin.h"
 #include "Data/PCGSpatialData.h"
+#include "Elements/PCGUserParameterGet.h"
 #include "Elements/Metadata/PCGMetadataElementCommon.h"
-#include "Metadata/Accessors/PCGAttributeAccessorHelpers.h"
+#include "Helpers/PCGConversion.h"
+#include "Helpers/PCGGraphParametersHelpers.h"
+#include "Helpers/PCGPropertyHelpers.h"
+#include "Utils/PCGLogErrors.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PCGCreateAttribute)
 
@@ -18,16 +23,25 @@ namespace PCGCreateAttributeConstants
 {
 	const FName NodeNameAddAttribute = TEXT("AddAttribute");
 	const FText NodeTitleAddAttribute = LOCTEXT("NodeTitleAddAttribute", "Add Attribute");
-	const FName NodeNameCreateAttribute = TEXT("CreateAttribute");
-	const FText NodeTitleCreateAttribute = LOCTEXT("NodeTitleCreateAttribute", "Create Attribute");
+	const FName NodeNameCreateConstant = TEXT("CreateConstant");
+	const FText NodeTitleCreateConstant = LOCTEXT("NodeTitleCreateConstant", "Create Constant");
+	const FText NodeAliasCreateConstant = LOCTEXT("NodeAliasCreateConstant", "Create Attribute");
+	const FText NodeTooltipFormatCreateConstant = LOCTEXT("NodeTooltipFormatCreateConstant", "Outputs an attribute set containing a constant '{0}' value:  {1}");
 	const FName AttributesLabel = TEXT("Attributes");
 	const FText AttributesTooltip = LOCTEXT("AttributesTooltip", "Optional Attribute Set to create from. Not used if not connected.");
 	const FText ErrorCreatingAttributeMessage = LOCTEXT("ErrorCreatingAttribute", "Error while creating attribute '{0}'");
+
+	namespace Conversion
+	{
+		constexpr int32 ToGetGraphParameterIndex = 0;
+
+		const FText ToGetGraphParameterTooltip = LOCTEXT("ToGetGraphParameterTooltip", "Convert constant to graph parameter.");
+	}
 }
 
 namespace PCGCreateAttribute
 {
-	FPCGMetadataAttributeBase* ClearOrCreateAttribute(const FPCGMetadataTypesConstantStruct& AttributeTypes, UPCGMetadata* Metadata, const FName OutputAttributeName)
+	FPCGMetadataAttributeBase* ClearOrCreateAttribute(const FPCGMetadataTypesConstantStruct& AttributeTypes, FPCGMetadataDomain* Metadata, const FName OutputAttributeName)
 	{
 		check(Metadata);
 
@@ -84,8 +98,8 @@ bool UPCGAddAttributeSettings::CanEditChange(const FProperty* InProperty) const
 void UPCGAddAttributeSettings::ApplyStructuralDeprecation(UPCGNode* InOutNode)
 {
 	check(InOutNode);
-	// Arbitrary version that approximatively matches the time when Add/Create attributes changed.
-	// It will convert any add attributes that have nothing connected to it to a create attribute.
+	// Arbitrary version that approximately matches the time when Add/Create attributes changed.
+	// It will convert any add attributes that have nothing connected to it to a Create Constant.
 	if (DataVersion < FPCGCustomVersion::SupportPartitionedComponentsInNonPartitionedLevels)
 	{
 		if (!InOutNode->IsInputPinConnected(PCGPinConstants::DefaultInputLabel))
@@ -124,21 +138,21 @@ FString UPCGAddAttributeSettings::GetAdditionalTitleInformation() const
 		}
 		else
 		{
-			const FName SourceParamAttributeName = InputSource.GetName();
-			const FName OutputAttributeName = OutputTarget.CopyAndFixSource(&InputSource, nullptr).GetName();
-			if ((OutputAttributeName == NAME_None) && (SourceParamAttributeName == NAME_None))
+			const FString SourceParamAttributeName = InputSource.ToString();
+			const FString OutputAttributeName = OutputTarget.CopyAndFixSource(&InputSource, nullptr).ToString();
+			if (OutputAttributeName.IsEmpty() && SourceParamAttributeName.IsEmpty())
 			{
 				return PCGCreateAttributeConstants::NodeNameAddAttribute.ToString();
 			}
 			else
 			{
-				return ((OutputAttributeName == NAME_None) ? SourceParamAttributeName : OutputAttributeName).ToString();
+				return OutputAttributeName.IsEmpty() ? SourceParamAttributeName : OutputAttributeName;
 			}
 		}
 	}
 	else
 	{
-		return FString::Printf(TEXT("%s: %s"), *OutputTarget.GetName().ToString(), *AttributeTypes.ToString());
+		return FString::Printf(TEXT("%s: %s"), *OutputTarget.ToString(), *AttributeTypes.ToString());
 	}
 }
 
@@ -234,12 +248,29 @@ void UPCGCreateAttributeSetSettings::PostLoad()
 #if WITH_EDITOR
 FName UPCGCreateAttributeSetSettings::GetDefaultNodeName() const
 {
-	return PCGCreateAttributeConstants::NodeNameCreateAttribute;
+	return PCGCreateAttributeConstants::NodeNameCreateConstant;
 }
 
 FText UPCGCreateAttributeSetSettings::GetDefaultNodeTitle() const
 {
-	return PCGCreateAttributeConstants::NodeTitleCreateAttribute;
+	return PCGCreateAttributeConstants::NodeTitleCreateConstant;
+}
+
+TArray<FText> UPCGCreateAttributeSetSettings::GetNodeTitleAliases() const
+{
+	return {PCGCreateAttributeConstants::NodeAliasCreateConstant};
+}
+
+FText UPCGCreateAttributeSetSettings::GetNodeTooltipText() const
+{
+	return FText::Format(PCGCreateAttributeConstants::NodeTooltipFormatCreateConstant, FText::FromString(AttributeTypes.TypeToString()), FText::FromString(AttributeTypes.ToString()));
+}
+
+TArray<FPCGPreConfiguredSettingsInfo> UPCGCreateAttributeSetSettings::GetPreconfiguredInfo() const
+{
+	return FPCGPreConfiguredSettingsInfo::PopulateFromEnum<EPCGMetadataTypes>(
+		/*InValuesToSkip=*/{EPCGMetadataTypes::Count, EPCGMetadataTypes::Unknown},
+		/*InOptionalFormat=*/FTextFormat(LOCTEXT("PreconfigureFormat", "New {0} Constant")));
 }
 #endif // WITH_EDITOR
 
@@ -263,7 +294,87 @@ FString UPCGCreateAttributeSetSettings::GetAdditionalTitleInformation() const
 		return PCGCreateAttributeConstants::NodeNameAddAttribute.ToString();
 	}
 
-	return FString::Printf(TEXT("%s: %s"), *OutputTarget.GetName().ToString(), *AttributeTypes.ToString());
+	return FString::Printf(TEXT("%s: %s"), *OutputTarget.ToString(), *AttributeTypes.ToString());
+}
+
+void UPCGCreateAttributeSetSettings::ApplyPreconfiguredSettings(const FPCGPreConfiguredSettingsInfo& PreconfigureInfo)
+{
+	if (PreconfigureInfo.PreconfiguredIndex < 0 || PreconfigureInfo.PreconfiguredIndex >= static_cast<uint8>(EPCGMetadataTypes::Count))
+	{
+		return;
+	}
+
+	AttributeTypes.Type = static_cast<EPCGMetadataTypes>(PreconfigureInfo.PreconfiguredIndex);
+}
+
+#if WITH_EDITOR
+TArray<FPCGPreconfiguredInfo> UPCGCreateAttributeSetSettings::GetConversionInfo() const
+{
+	using namespace PCGCreateAttributeConstants::Conversion;
+	TArray<FPCGPreconfiguredInfo> ConversionInfo;
+
+	ConversionInfo.Emplace(
+		ToGetGraphParameterIndex,
+		PCGConversion::Helpers::GetDefaultNodeTitle(UPCGUserParameterGetSettings::StaticClass()),
+		ToGetGraphParameterTooltip);
+
+	return ConversionInfo;
+}
+#endif // WITH_EDITOR
+
+bool UPCGCreateAttributeSetSettings::ConvertNode(const FPCGPreconfiguredInfo& ConversionInfo)
+{
+	UPCGNode* Node = CastChecked<UPCGNode>(GetOuter());
+
+	switch (ConversionInfo.PreconfiguredIndex)
+	{
+		case PCGCreateAttributeConstants::Conversion::ToGetGraphParameterIndex:
+		{
+			FPCGSingleNodeConverter NodeConverter(Node, UPCGUserParameterGetSettings::StaticClass());
+			if (!NodeConverter.IsGraphInitialized() || !NodeConverter.IsSourceInitialized())
+			{
+				PCGLog::Settings::LogInvalidPreconfigurationWarning(ConversionInfo.PreconfiguredIndex, PCGCreateAttributeConstants::NodeTitleCreateConstant);
+				return false;
+			}
+
+			NodeConverter.PrepareData();
+
+			// The property will determine the structure of the Graph Parameter node.
+			if (UPCGGraph* Graph = NodeConverter.GetGraph())
+			{
+				const FInstancedPropertyBag* UserParametersStruct = Graph->GetUserParametersStruct();
+				FName PropertyName = OutputTarget.GetName();
+				if (!PCGGraphParameter::Helpers::GenerateUniqueName(Graph, PropertyName))
+				{
+					PCGLog::LogErrorOnGraph(FText::Format(LOCTEXT("CouldNotCreateUniqueGraphParameterName", "Could not create a unique graph parameter with name '{0}'. Check if the graph is valid and the name has not reached its maximum."), FText::FromName(PropertyName)));
+					return false;
+				}
+				check(UserParametersStruct->IsPropertyNameValid(PropertyName));
+
+				FPropertyBagPropertyDesc PropertyDesc = PCGPropertyHelpers::CreatePropertyBagDescWithMetadataType(PropertyName, AttributeTypes.Type);
+				Graph->AddUserParameters({PropertyDesc});
+				const FPropertyBagPropertyDesc* Desc = UserParametersStruct->FindPropertyDescByName(PropertyName);
+				check(Desc);
+
+				// Update the generated node with the new user parameter
+				UPCGUserParameterGetSettings* Settings = CastChecked<UPCGUserParameterGetSettings>(NodeConverter.GetGeneratedSettings());
+				Settings->PropertyName = Desc->Name;
+				Settings->PropertyGuid = Desc->ID;
+
+				AttributeTypes.Dispatcher([PropertyName, Graph]<typename T>(T&& Value) { Graph->SetGraphParameter(PropertyName, std::forward<T>(Value)); });
+			}
+
+			NodeConverter.ApplyStructural();
+			NodeConverter.Finalize();
+
+			return NodeConverter.IsComplete();
+		}
+
+		default:
+			break;
+	}
+
+	return false;
 }
 
 FPCGElementPtr UPCGCreateAttributeSetSettings::CreateElement() const
@@ -299,7 +410,14 @@ bool FPCGAddAttributeElement::ExecuteInternal(FPCGContext* Context) const
 
 			UPCGData* OutputData = InData->DuplicateData(Context);
 			check(OutputData);
-			UPCGMetadata* OutputMetadata = OutputData->MutableMetadata();
+			FPCGMetadataDomain* OutputMetadata = OutputData->MutableMetadata()->GetMetadataDomainFromSelector(Settings->OutputTarget);
+
+			if (!OutputMetadata)
+			{
+				PCGLog::Metadata::LogInvalidMetadataDomain(Settings->OutputTarget, Context);
+				continue;
+			}
+
 			if (!PCGCreateAttribute::ClearOrCreateAttribute(Settings->AttributeTypes, OutputMetadata, OutputAttributeName))
 			{
 				PCGE_LOG(Error, GraphAndLog, FText::Format(PCGCreateAttributeConstants::ErrorCreatingAttributeMessage, FText::FromName(OutputAttributeName)));
@@ -328,7 +446,7 @@ bool FPCGAddAttributeElement::ExecuteInternal(FPCGContext* Context) const
 		return true;
 	}
 
-	// If we copy all attributes, support to have multiple source param. Overwise, add a warning
+	// If we copy all attributes, support to have multiple source param. Otherwise, add a warning
 	if (SourceParams.Num() > 1 && !Settings->bCopyAllAttributes)
 	{
 		PCGLog::LogWarningOnGraph(LOCTEXT("MultiAttributeWhenNoCopyAll", "Multiple source param detected in the Attributes pin, but we do not copy all attributes. We will only look into the first source param."), Context);
@@ -352,7 +470,29 @@ bool FPCGAddAttributeElement::ExecuteInternal(FPCGContext* Context) const
 			{
 				if (const UPCGParamData* ParamData = Cast<UPCGParamData>(SourceParamData.Data))
 				{
-					bSuccess &= PCGMetadataHelpers::CopyAllAttributes(ParamData, TargetData, Context);
+					PCGMetadataHelpers::FPCGCopyAllAttributesParams Params
+					{
+						.SourceData = ParamData,
+						.TargetData = TargetData,
+						.OptionalContext = Context
+					};
+
+					if (Settings->bCopyAllDomains)
+					{
+						Params.InitializeMappingForAllDomains();
+					}
+					else
+					{
+						Params.InitializeMappingFromDomainNames(Settings->MetadataDomainsMapping);
+					}
+
+					// Nothing to do
+					if (Params.DomainMapping.IsEmpty())
+					{
+						continue;
+					}
+
+					bSuccess &= PCGMetadataHelpers::CopyAllAttributes(Params);
 				}
 			}
 		}
@@ -389,11 +529,28 @@ bool FPCGCreateAttributeElement::ExecuteInternal(FPCGContext* Context) const
 
 	FName OutputAttributeName = Settings->OutputTarget.GetName();
 
-	UPCGParamData* OutputData = FPCGContext::NewObject_AnyThread<UPCGParamData>(Context);
-	check(OutputData && OutputData->Metadata);
-	OutputData->Metadata->AddEntry();
+	const UPCGParamData* DefaultParam = GetDefault<UPCGParamData>();
+	const FPCGMetadataDomainID OutputMetadataDomainID = DefaultParam->GetMetadataDomainIDFromSelector(Settings->OutputTarget);
+	if (!DefaultParam->IsSupportedMetadataDomainID(OutputMetadataDomainID))
+	{
+		PCGLog::Metadata::LogInvalidMetadataDomain(Settings->OutputTarget, Context);
+		return true;
+	}
 
-	if (!PCGCreateAttribute::ClearOrCreateAttribute(Settings->AttributeTypes, OutputData->Metadata, OutputAttributeName))
+	UPCGParamData* OutputData = FPCGContext::NewObject_AnyThread<UPCGParamData>(Context);
+	check(OutputData);
+
+	FPCGMetadataDomain* OutputMetadata = OutputData->MutableMetadata()->GetMetadataDomainFromSelector(Settings->OutputTarget);
+
+	if (!OutputMetadata)
+	{
+		PCGLog::Metadata::LogInvalidMetadataDomain(Settings->OutputTarget, Context);
+		return true;
+	}
+
+	OutputMetadata->AddEntry();
+
+	if (!PCGCreateAttribute::ClearOrCreateAttribute(Settings->AttributeTypes, OutputMetadata, OutputAttributeName))
 	{
 		PCGE_LOG(Error, GraphAndLog, FText::Format(PCGCreateAttributeConstants::ErrorCreatingAttributeMessage, FText::FromName(OutputAttributeName)));
 		return true;

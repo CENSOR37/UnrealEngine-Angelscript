@@ -148,6 +148,52 @@ void FLiveLinkClient::UpdateSources()
 	});
 }
 
+void FLiveLinkClient::HandleSubjectRebroadcast(ILiveLinkSubject* InSubject, FLiveLinkSubjectFrameData&& SubjectFrameData)
+{
+	// Check the rebroadcast flag and act accordingly, creating the LiveLinkProvider and/or sending the static data if needed
+	if (InSubject->IsRebroadcasted())
+	{
+		if (InSubject->GetStaticData().IsValid() && SubjectFrameData.FrameData.IsValid())
+		{
+			// Setup rebroadcast provider
+			if (!RebroadcastLiveLinkProvider.IsValid())
+			{
+				RebroadcastLiveLinkProvider = GetRebroadcastLiveLinkProvider();
+			}
+				
+			if (RebroadcastLiveLinkProvider.IsValid())
+			{
+				TSubclassOf<ULiveLinkRole> SubjectRole = InSubject->GetRole();
+
+				const FName RebroadcastName = GetRebroadcastName(InSubject->GetSubjectKey());
+
+				const FText OriginalSourceType = GetSourceType(InSubject->GetSubjectKey().Source);
+
+				TMap<FName, FString> ExtraAnnotations;
+				ExtraAnnotations.Add(FLiveLinkMessageAnnotation::OriginalSourceAnnotation, OriginalSourceType.ToString());
+
+				if (!InSubject->HasStaticDataBeenRebroadcasted())
+				{
+					RebroadcastLiveLinkProvider->UpdateSubjectStaticData(RebroadcastName, SubjectRole, MoveTemp(SubjectFrameData.StaticData), ExtraAnnotations);
+					InSubject->SetStaticDataAsRebroadcasted(true);
+					RebroadcastedSubjects.Add(InSubject->GetSubjectKey());
+				}
+
+				RebroadcastLiveLinkProvider->UpdateSubjectFrameData(RebroadcastName, MoveTemp(SubjectFrameData.FrameData), ExtraAnnotations);
+			}
+			else
+			{
+				UE_LOG(LogLiveLink, Warning, TEXT("Rebroadcaster doesn't exist, but was requested and failed"));
+			}
+		}
+	}
+	else if (InSubject->HasStaticDataBeenRebroadcasted())
+	{
+		RemoveRebroadcastedSubject(InSubject->GetSubjectKey());
+		InSubject->SetStaticDataAsRebroadcasted(false);
+	}
+}
+
 void FLiveLinkClient::BuildThisTicksSubjectSnapshot()
 {
 	check(Collection);
@@ -170,6 +216,11 @@ void FLiveLinkClient::BuildThisTicksSubjectSnapshot()
 				LiveSubject->Update();
 				EnabledSubjects.Add(SubjectItem.Key.SubjectName, SubjectItem.Key);
 
+				if (LiveSubject->IsPaused())
+				{
+					HandleSubjectRebroadcast(LiveSubject, LiveSubject->GetFrameSnapshot().FrameData);
+				}
+
 				// Update Source FrameRate from first enabled subject with valid data.
 				if (LiveSubject->HasValidFrameSnapshot() && SubjectSettings->FrameRate.IsValid() && !TaggedSources.Contains(SubjectItem.Key.Source))
 				{
@@ -184,32 +235,25 @@ void FLiveLinkClient::BuildThisTicksSubjectSnapshot()
 		}
 	});
 
-	Collection->ForEachSubject([this, &TaggedSources](FLiveLinkCollectionSourceItem& SourceItem, FLiveLinkCollectionSubjectItem& SubjectItem)
-	{
-		if (FLiveLinkSubject* LiveSubject = SubjectItem.GetLiveSubject())
+	Collection->ForEachSubject([this](FLiveLinkCollectionSourceItem& SourceItem, FLiveLinkCollectionSubjectItem& SubjectItem)
 		{
-			if (SubjectItem.bEnabled)
+			if (FLiveLinkSubject* Subject = SubjectItem.GetLiveSubject())
 			{
-				ULiveLinkSourceSettings* SourceSettings = SourceItem.Setting.Get();
-				ULiveLinkSubjectSettings* SubjectSettings = SubjectItem.GetLinkSettings();
-
-				LiveSubject->CacheSettings(SourceSettings, SubjectSettings);
-				LiveSubject->Update();
-				EnabledSubjects.Add(SubjectItem.Key.SubjectName, SubjectItem.Key);
-
-				// Update Source FrameRate from first enabled subject with valid data. 
-				if (LiveSubject->HasValidFrameSnapshot() && SubjectSettings->FrameRate.IsValid() && !TaggedSources.Contains(SubjectItem.Key.Source))
+				if (SubjectItem.bEnabled && !Subject->IsPaused() && GetDefault<ULiveLinkSettings>()->bTransmitEvaluatedData)
 				{
-					SourceSettings->BufferSettings.DetectedFrameRate = SubjectSettings->FrameRate;
-					TaggedSources.Add(SubjectItem.Key.Source);
+					FLiveLinkSubjectFrameData FrameData;
+					if (Subject->EvaluateFrame(Subject->GetRole(), FrameData))
+					{
+						const FLiveLinkFrameIdentifier FrameId = FrameData.FrameData.GetBaseData()->FrameId;
+						if (Subject->GetLastRebroadcastedFrameId() != FrameId)
+						{
+							HandleSubjectRebroadcast(SubjectItem.GetLiveSubject(), MoveTemp(FrameData));
+							Subject->SetLastRebroadcastedFrameId(FrameId);
+						}
+					}
 				}
 			}
-			else
-			{
-				LiveSubject->ClearFrames();
-			}
-		}
-	});
+		});
 
 	Collection->ForEachSubject([this](FLiveLinkCollectionSourceItem& SourceItem, FLiveLinkCollectionSubjectItem& SubjectItem)
 	{
@@ -291,14 +335,14 @@ void FLiveLinkClient::HandleSubjectRebroadcast(ILiveLinkSubject* InSubject, cons
 				// Make a copy of the data for use by the rebroadcaster
 				FLiveLinkFrameDataStruct FrameDataCopy;
 				FrameDataCopy.InitializeWith(InFrameData);
-
+				
+				FLiveLinkStaticDataStruct StaticDataCopy;
+				StaticDataCopy.InitializeWith(InSubject->GetStaticData());
+				
 				if (bPreProcessRebroadcastFrames)
 				{
-					InSubject->PreprocessFrame(FrameDataCopy);
+					InSubject->PreprocessFrame(StaticDataCopy, FrameDataCopy);
 				}
-
-				FLiveLinkStaticDataStruct StaticDataCopy;
-	            StaticDataCopy.InitializeWith(InSubject->GetStaticData());
 
 				TSubclassOf<ULiveLinkRole> SubjectRole = InSubject->GetRole();
 
@@ -390,7 +434,34 @@ ELiveLinkSubjectState FLiveLinkClient::GetSubjectState(FLiveLinkSubjectName InSu
 
 	if (!LiveSubject)
 	{
-		return ELiveLinkSubjectState::InvalidOrDisabled;
+		if (ULiveLinkVirtualSubject* VirtualSubject = SubjectItem->GetVirtualSubject())
+		{
+			if (!SubjectItem->bEnabled)
+			{
+				return ELiveLinkSubjectState::InvalidOrDisabled;
+			}
+			else if (VirtualSubject->IsPaused())
+			{
+				return ELiveLinkSubjectState::Paused;
+			}
+			else if (VirtualSubject->HasValidFrameSnapshot())
+			{
+				return ELiveLinkSubjectState::Connected;
+			}
+			else
+			{
+				return ELiveLinkSubjectState::InvalidOrDisabled;
+			}
+		}
+		else
+		{
+			return ELiveLinkSubjectState::InvalidOrDisabled;
+		}
+	}
+
+	if (LiveSubject->IsPaused())
+	{
+		return ELiveLinkSubjectState::Paused;
 	}
 
 	switch (const ETimedDataInputState InputState = LiveSubject->GetState())
@@ -451,6 +522,7 @@ FGuid FLiveLinkClient::AddVirtualSubjectSource(FName SourceName)
 		NewSettings->SourceName = SourceName;
 		Data.Setting = TStrongObjectPtr(NewSettings);
 		Data.bIsVirtualSource = true;
+		Data.TimedData = MakeShared<FLiveLinkTimedDataInput>(this, Guid);
 		Collection->AddSource(MoveTemp(Data));
 
 		Source->ReceiveClient(this, Guid);
@@ -706,12 +778,6 @@ void FLiveLinkClient::PushSubjectStaticData_Internal(FPendingSubjectStatic&& Sub
 	const FLiveLinkCollectionSourceItem* SourceItem = Collection->FindSource(SubjectStaticData.SubjectKey.Source);
 	if (SourceItem == nullptr || SourceItem->bPendingKill)
 	{
-		return;
-	}
-
-	if (SourceItem->IsVirtualSource())
-	{
-		FLiveLinkLog::Error(TEXT("Trying to add frame data to the virtual subject '%s'."), *SubjectStaticData.Role->GetName(), *SubjectStaticData.SubjectKey.SubjectName.ToString());
 		return;
 	}
 
@@ -1025,7 +1091,15 @@ void FLiveLinkClient::PushSubjectFrameData_Internal(FPendingSubjectFrame&& Subje
 	const bool bHasParentSubject = SourceItem->Setting->ParentSubject != FLiveLinkSubjectName();
 	if (!bHasParentSubject)
 	{
-		HandleSubjectRebroadcast(LinkSubject, SubjectFrameData.FrameData);
+		// If it's paused, rebroadcast will be handled in FLiveLinkClient::BuildThisTicksSubjectSnapshot
+		if (!LinkSubject->IsPaused())
+		{
+			/** Only rebroadcast here if we're transmitted non-evaluated data. */
+			if (!GetDefault<ULiveLinkSettings>()->bTransmitEvaluatedData)
+			{
+				HandleSubjectRebroadcast(LinkSubject, SubjectFrameData.FrameData);
+			}
+		}
 
 		if (bEnableParentSubjects)
 		{
@@ -1146,6 +1220,60 @@ void FLiveLinkClient::RemoveSubject_AnyThread(const FLiveLinkSubjectKey& InSubje
 		if (FLiveLinkCollectionSubjectItem* SubjectItem = Collection->FindSubject(InSubjectKey))
 		{
 			SubjectItem->bPendingKill = true;
+		}
+	}
+}
+
+void FLiveLinkClient::PauseSubject_AnyThread(FLiveLinkSubjectName SubjectName)
+{
+	if (Collection)
+	{
+		if (const FLiveLinkCollectionSubjectItem* SubjectItem = Collection->FindSubject(SubjectName))
+		{
+			bool bPauseResult = false;
+
+			if (!IsSubjectValid(SubjectName))
+			{
+				UE_LOG(LogLiveLink, Warning, TEXT("Could not pause subject %s since it's not in a valid state."), *SubjectName.ToString());
+				return;
+			}
+
+			if (FLiveLinkSubject* LiveSubject = SubjectItem->GetLiveSubject())
+			{
+				LiveSubject->PauseSubject();
+			}
+			else if (ULiveLinkVirtualSubject* VirtualSubject = SubjectItem->GetVirtualSubject())
+			{
+				VirtualSubject->PauseSubject();
+			}
+
+			OnLiveLinkSubjectStateChanged().Broadcast(SubjectItem->Key, ELiveLinkSubjectState::Paused);
+		}
+	}
+}
+
+void FLiveLinkClient::UnpauseSubject_AnyThread(FLiveLinkSubjectName SubjectName)
+{
+	if (Collection)
+	{
+		if (const FLiveLinkCollectionSubjectItem* SubjectItem = Collection->FindSubject(SubjectName))
+		{
+			if (FLiveLinkSubject* LiveSubject = SubjectItem->GetLiveSubject())
+			{
+				LiveSubject->UnpauseSubject();
+				OnLiveLinkSubjectStateChanged().Broadcast(SubjectItem->Key, LiveSubject->State);
+			}
+			else if (ULiveLinkVirtualSubject* VirtualSubject = SubjectItem->GetVirtualSubject())
+			{
+				VirtualSubject->UnpauseSubject();
+				ELiveLinkSubjectState State = ELiveLinkSubjectState::Connected;
+				if (!VirtualSubject->HasValidFrameSnapshot())
+				{
+					State = ELiveLinkSubjectState::InvalidOrDisabled;
+				}
+
+				OnLiveLinkSubjectStateChanged().Broadcast(SubjectItem->Key, State);
+			}
 		}
 	}
 }
@@ -1308,6 +1436,11 @@ bool FLiveLinkClient::IsSubjectValid(const FLiveLinkSubjectKey& InSubjectKey) co
 	{
 		if (SubjectItem->GetSubject()->HasValidFrameSnapshot())
 		{
+			if (SubjectItem->GetVirtualSubject())
+			{
+				return true;
+			}
+
 			if (FLiveLinkSubject* LiveSubject = SubjectItem->GetLiveSubject())
 			{
 				return LiveSubject->GetState() == ETimedDataInputState::Connected;
@@ -1748,6 +1881,15 @@ FText FLiveLinkClient::GetSourceStatus(FGuid InEntryGuid) const
 	return FText(NSLOCTEXT("TempLocTextLiveLink", "InvalidSourceStatus", "Invalid Source Status"));
 }
 
+FText FLiveLinkClient::GetSourceToolTip(FGuid InEntryGuid) const
+{
+	if (const FLiveLinkCollectionSourceItem* SourceItem = Collection->FindSource(InEntryGuid))
+	{
+		return SourceItem->Source->GetSourceToolTip();
+	}
+	return FText(NSLOCTEXT("TempLocTextLiveLink", "InvalidSourceToolTip", "Invalid Source ToolTip"));
+}
+
 bool FLiveLinkClient::IsSourceStillValid(FGuid InEntryGuid) const
 {
 	if (const FLiveLinkCollectionSourceItem* SourceItem = Collection->FindSource(InEntryGuid))
@@ -1906,51 +2048,17 @@ FOnLiveLinkSubjectChangedDelegate& FLiveLinkClient::OnLiveLinkSubjectAdded()
 	return Collection->OnLiveLinkSubjectAdded();
 }
 
+FOnLiveLinkSubjectStateChanged& FLiveLinkClient::OnLiveLinkSubjectStateChanged()
+{
+	return Collection->OnLiveLinkSubjectStateChanged();
+}
+
 #if WITH_EDITOR
 FOnLiveLinkSubjectEvaluated& FLiveLinkClient::OnLiveLinkSubjectEvaluated()
 {
 	return OnLiveLinkSubjectEvaluatedDelegate;
 }
 #endif
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-/**
- * Function for Deprecation
- */
-void FLiveLinkClient::AquireLock_Deprecation() 
-{
-}
-
-void FLiveLinkClient::ReleaseLock_Deprecation()
-{
-}
-
-void FLiveLinkClient::ClearFrames_Deprecation(const FLiveLinkSubjectKey& InSubjectKey)
-{
-	if (Collection)
-	{
-		if (FLiveLinkCollectionSubjectItem* SubjectItem = Collection->FindSubject(InSubjectKey))
-		{
-			SubjectItem->GetSubject()->ClearFrames();
-		}
-	}
-}
-
-FLiveLinkSkeletonStaticData* FLiveLinkClient::GetSubjectAnimationStaticData_Deprecation(const FLiveLinkSubjectKey& InSubjectKey)
-{
-	if (Collection)
-	{
-		if (FLiveLinkCollectionSubjectItem* SubjectItem = Collection->FindSubject(InSubjectKey))
-		{
-			if (SubjectItem->GetSubject()->GetRole() == ULiveLinkAnimationRole::StaticClass() && !SubjectItem->bPendingKill)
-			{
-				return SubjectItem->GetSubject()->GetStaticData().Cast<FLiveLinkSkeletonStaticData>();
-			}
-		}
-	}
-
-	return nullptr;
-}
 
 void FLiveLinkClient::UnregisterGlobalSubjectFramesDelegate(FDelegateHandle& InStaticDataAddedHandle, FDelegateHandle& InFrameDataAddedHandle, bool bUseUnmappedData)
 {
@@ -1979,195 +2087,3 @@ bool FLiveLinkClient::RegisterGlobalSubjectFramesDelegate(const FOnLiveLinkSubje
 
 	return true;
 }
-
-/**
- * Function that are now deprecated
- */
-const TArray<FGuid>& FLiveLinkClient::GetSourceEntries() const
-{
-	static TArray<FGuid> CopiedSources;
-	CopiedSources = GetSources();
-	return CopiedSources;
-}
-
-void FLiveLinkClient::AddVirtualSubject(FName InNewVirtualSubjectName)
-{
-	AddVirtualSubject(InNewVirtualSubjectName, ULiveLinkAnimationVirtualSubject::StaticClass());
-}
-
-void FLiveLinkClient::AddVirtualSubject(FLiveLinkSubjectName VirtualSubjectName, TSubclassOf<ULiveLinkVirtualSubject> VirtualSubjectClass)
-{
-	const FLiveLinkSubjectKey DefaultSubjectKey(FLiveLinkSourceCollection::DefaultVirtualSubjectGuid, VirtualSubjectName);
-	AddVirtualSubject(DefaultSubjectKey, ULiveLinkAnimationVirtualSubject::StaticClass());
-}
-
-/**
- * Deprecated function
- */
-void FLiveLinkClient_Base_DEPRECATED::PushSubjectSkeleton(FGuid SourceGuid, FName SubjectName, const FLiveLinkRefSkeleton& RefSkeleton)
-{
-	// Backward compatibility with old API. Default to pushing animation data
-
-	FLiveLinkSubjectKey Key = FLiveLinkSubjectKey(SourceGuid, SubjectName);
-
-	RemoveSubject_AnyThread(Key);
-
-	FLiveLinkStaticDataStruct StaticData(FLiveLinkSkeletonStaticData::StaticStruct());
-	FLiveLinkSkeletonStaticData* SkeletonData = StaticData.Cast<FLiveLinkSkeletonStaticData>();
-	SkeletonData->SetBoneNames(RefSkeleton.GetBoneNames());
-	SkeletonData->SetBoneParents(RefSkeleton.GetBoneParents());
-	PushSubjectStaticData_AnyThread(Key, ULiveLinkAnimationRole::StaticClass(), MoveTemp(StaticData));
-}
-
-void UpdateForAnimationStatic(TArray<FName>& InOutCurveNames, const TArray<FLiveLinkCurveElement>& InCurveElements)
-{
-	InOutCurveNames.Reset(InCurveElements.Num());
-	for (const FLiveLinkCurveElement& Elem : InCurveElements)
-	{
-		InOutCurveNames.Add(Elem.CurveName);
-	}
-}
-
-void FLiveLinkClient_Base_DEPRECATED::PushSubjectData(FGuid InSourceGuid, FName InSubjectName, const FLiveLinkFrameData& InFrameData)
-{
-	FLiveLinkSubjectKey SubjectKey(InSourceGuid, InSubjectName);
-
-	//Update curve names in the static data for backward compatibility
-	int32 NumberOfPropertyNames = 0;
-	{
-		AquireLock_Deprecation();
-
-		FLiveLinkSkeletonStaticData* AnimationStaticData = GetSubjectAnimationStaticData_Deprecation(SubjectKey);
-		if (AnimationStaticData)
-		{
-			NumberOfPropertyNames = AnimationStaticData->PropertyNames.Num();
-			if (NumberOfPropertyNames == 0 && InFrameData.CurveElements.Num() > 0)
-			{
-				static const FName NAME_UpdateYourCode = "LiveLinkClient_PushSubjectData";
-				FLiveLinkLog::WarningOnce(NAME_UpdateYourCode, FLiveLinkSubjectKey(InSourceGuid, InSubjectName), TEXT("Upgrade your code. Curve elements count has changed from the previous frame. That will clear the previous frames of that subject."));
-
-				ClearFrames_Deprecation(SubjectKey);
-				UpdateForAnimationStatic(AnimationStaticData->PropertyNames, InFrameData.CurveElements);
-				NumberOfPropertyNames = AnimationStaticData->PropertyNames.Num();
-			}
-		}
-
-		ReleaseLock_Deprecation();
-	}
-
-	//Convert incoming data as animation data
-	FLiveLinkFrameDataStruct AnimationStruct(FLiveLinkAnimationFrameData::StaticStruct());
-	FLiveLinkAnimationFrameData& NewData = *AnimationStruct.Cast<FLiveLinkAnimationFrameData>();
-	NewData.MetaData = InFrameData.MetaData;
-	NewData.WorldTime = InFrameData.WorldTime;
-	NewData.Transforms = InFrameData.Transforms;
-
-	//Always match FrameData property count to StaticData property count.
-	//If StaticData has more properties than current FrameData, set non existent properties to Infinity
-	//If StaticData has less properties than current FrameData, only use a subset of the incoming properties
-	int32 MaxNumberOfProperties = FMath::Min(NumberOfPropertyNames, InFrameData.CurveElements.Num());
-	NewData.PropertyValues.SetNumZeroed(NumberOfPropertyNames);
-	for (int32 i = 0; i < MaxNumberOfProperties; ++i)
-	{
-		NewData.PropertyValues[i] = InFrameData.CurveElements[i].CurveValue;
-	}
-	for (int32 i = MaxNumberOfProperties; i < NumberOfPropertyNames; ++i)
-	{
-		NewData.PropertyValues[i] = std::numeric_limits<float>::infinity();
-	}
-	PushSubjectFrameData_AnyThread(SubjectKey, MoveTemp(AnimationStruct));
-}
-
-void FLiveLinkClient_Base_DEPRECATED::ClearSubject(FName InSubjectName)
-{
-	bool bRemovedSubject = false;
-	{
-		TArray<FLiveLinkSubjectKey> AllSubjects = GetSubjects(false, true);
-		for (const FLiveLinkSubjectKey& SubjectKey : AllSubjects)
-		{
-			if (SubjectKey.SubjectName == InSubjectName)
-			{
-				RemoveSubject_AnyThread(SubjectKey);
-			}
-		}
-	}
-}
-
-void FLiveLinkClient_Base_DEPRECATED::GetSubjectNames(TArray<FName>& SubjectNames)
-{
-	TArray<FLiveLinkSubjectKey> SubjectKeys = GetSubjects(false, true);
-	SubjectNames.Reset(SubjectKeys.Num());
-
-	for (const FLiveLinkSubjectKey& SubjectKey : SubjectKeys)
-	{
-		SubjectNames.Add(SubjectKey.SubjectName);
-	}
-}
-
-const FLiveLinkSubjectFrame* FLiveLinkClient_Base_DEPRECATED::GetSubjectData(FName InSubjectName)
-{
-	//Old getters default to Animation role and copies data into old data structure
-	static const FName NAME_UpdateYourCode = "LiveLinkClient_GetSubjectData";
-	FLiveLinkLog::WarningOnce(NAME_UpdateYourCode, FLiveLinkSubjectKey(FGuid(), InSubjectName), TEXT("Upgrade your code. There is no way to deprecate GetSubjectData without creating new memory."));
-	return nullptr;
-}
-
-const FLiveLinkSubjectFrame* FLiveLinkClient_Base_DEPRECATED::GetSubjectDataAtWorldTime(FName InSubjectName, double InWorldTime)
-{
-	//Old getters default to Animation role and copies data into old data structure
-	static const FName NAME_UpdateYourCode = "LiveLinkClient_GetSubjectDataAtWorldTime";
-	FLiveLinkLog::WarningOnce(NAME_UpdateYourCode, FLiveLinkSubjectKey(FGuid(), InSubjectName), TEXT("Upgrade your code. There is no way to deprecate GetSubjectDataAtWorldTime without creating new memory."));
-	return nullptr;
-}
-
-const FLiveLinkSubjectFrame* FLiveLinkClient_Base_DEPRECATED::GetSubjectDataAtSceneTime(FName InSubjectName, const FTimecode& InTimecode)
-{
-	//Old getters default to Animation role and copies data into old data structure
-	static const FName NAME_UpdateYourCode = "LiveLinkClient_GetSubjectDataAtSceneTime";
-	FLiveLinkLog::WarningOnce(NAME_UpdateYourCode, FLiveLinkSubjectKey(FGuid(), InSubjectName), TEXT("Upgrade your code. There is no way to deprecate GetSubjectDataAtSceneTime without creating new memory."));
-	return nullptr;
-}
-
-bool FLiveLinkClient_Base_DEPRECATED::EvaluateFrameAtSceneTime_AnyThread(FLiveLinkSubjectName SubjectName, const FTimecode& SceneTime, TSubclassOf<ULiveLinkRole> DesiredRole, FLiveLinkSubjectFrameData& OutFrame)
-{
-	return static_cast<ILiveLinkClient*>(this)->EvaluateFrameAtSceneTime_AnyThread(SubjectName, FQualifiedFrameTime(SceneTime, FApp::GetTimecodeFrameRate()), DesiredRole, OutFrame);
-}
-
-const TArray<FLiveLinkFrame>* FLiveLinkClient_Base_DEPRECATED::GetSubjectRawFrames(FName InSubjectName)
-{
-	static const FName NAME_UpdateYourCode = "LiveLinkClient_GetSubjectRawFrames";
-	FLiveLinkLog::WarningOnce(NAME_UpdateYourCode, FLiveLinkSubjectKey(FGuid(), InSubjectName), TEXT("Upgrade your code. There is no way to deprecate GetSubjectRawFrames without creating new memory."));
-	return nullptr;
-}
-
-void FLiveLinkClient_Base_DEPRECATED::ClearSubjectsFrames(FName SubjectName)
-{
-	ClearSubjectsFrames_AnyThread(SubjectName);
-}
-
-void FLiveLinkClient_Base_DEPRECATED::ClearAllSubjectsFrames()
-{
-	ClearAllSubjectsFrames_AnyThread();
-}
-
-TSubclassOf<ULiveLinkRole> FLiveLinkClient_Base_DEPRECATED::GetSubjectRole(const FLiveLinkSubjectKey& SubjectKey) const
-{
-	return GetSubjectRole_AnyThread(SubjectKey);
-}
-
-TSubclassOf<ULiveLinkRole> FLiveLinkClient_Base_DEPRECATED::GetSubjectRole(FLiveLinkSubjectName SubjectName) const
-{
-	return GetSubjectRole_AnyThread(SubjectName);
-}
-
-bool FLiveLinkClient_Base_DEPRECATED::DoesSubjectSupportsRole(const FLiveLinkSubjectKey& SubjectKey, TSubclassOf<ULiveLinkRole> SupportedRole) const
-{
-	return DoesSubjectSupportsRole_AnyThread(SubjectKey, SupportedRole);
-}
-
-bool FLiveLinkClient_Base_DEPRECATED::DoesSubjectSupportsRole(FLiveLinkSubjectName SubjectName, TSubclassOf<ULiveLinkRole> SupportedRole) const
-{
-	return DoesSubjectSupportsRole_AnyThread(SubjectName, SupportedRole);
-}
-
-PRAGMA_ENABLE_DEPRECATION_WARNINGS

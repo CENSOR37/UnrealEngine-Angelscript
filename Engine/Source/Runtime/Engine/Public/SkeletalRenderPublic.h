@@ -29,6 +29,7 @@ class FGPUSkinCacheEntry;
 class FMeshDeformerGeometry;
 class FRayTracingGeometry;
 class FRHICommandList;
+class FRDGBuilder;
 
 namespace UE::SkeletalRender::Settings
 {
@@ -71,16 +72,22 @@ struct FSkinBatchVertexFactoryUserData
 /**
 * Interface for mesh rendering data
 */
+
+struct FSkinnedMeshSceneProxyDesc;
+struct FSkinnedMeshSceneProxyDynamicData;
+
 class FSkeletalMeshObject : public FDeferredCleanupInterface
 {
 public:
-	ENGINE_API FSkeletalMeshObject(USkinnedMeshComponent* InMeshComponent, FSkeletalMeshRenderData* InSkelMeshRenderData, ERHIFeatureLevel::Type FeatureLevel);
+	ENGINE_API FSkeletalMeshObject(const USkinnedMeshComponent* InMeshComponent, FSkeletalMeshRenderData* InSkelMeshRenderData, ERHIFeatureLevel::Type FeatureLevel);
+	ENGINE_API FSkeletalMeshObject(const FSkinnedMeshSceneProxyDesc& InMeshDesc, FSkeletalMeshRenderData* InSkelMeshRenderData, ERHIFeatureLevel::Type FeatureLevel);
+
 	ENGINE_API virtual ~FSkeletalMeshObject();
 
 	/** 
 	 * Initialize rendering resources for each LOD 
 	 */
-	virtual void InitResources(USkinnedMeshComponent* InMeshComponent) = 0;
+	virtual void InitResources(const FSkinnedMeshSceneProxyDesc& InMeshDesc) = 0;
 
 	/** 
 	 * Release rendering resources for each LOD 
@@ -93,7 +100,9 @@ public:
 	 * @param	InSkeletalMeshComponen - parent prim component doing the updating
 	 * @param	ActiveMorphs - morph targets to blend with during skinning
 	 */
-	virtual void Update(int32 LODIndex,USkinnedMeshComponent* InMeshComponent, const FMorphTargetWeightMap& InActiveMorphTargets, const TArray<float>& MorphTargetWeights, EPreviousBoneTransformUpdateMode PreviousBoneTransformUpdateMode, const FExternalMorphWeightData& InExternalMorphWeightData) = 0;
+
+	ENGINE_API void Update(int32 LODIndex, const USkinnedMeshComponent* InMeshComponent, const FMorphTargetWeightMap& InActiveMorphTargets, const TArray<float>& MorphTargetWeights, EPreviousBoneTransformUpdateMode PreviousBoneTransformUpdateMode, const FExternalMorphWeightData& InExternalMorphWeightData);
+	virtual void Update(int32 LODIndex, const FSkinnedMeshSceneProxyDynamicData& InDynamicData, const FPrimitiveSceneProxy* InSceneProxy, const USkinnedAsset* InSkinnedAsset, const FMorphTargetWeightMap& InActiveMorphTargets, const TArray<float>& InMorphTargetWeights, EPreviousBoneTransformUpdateMode PreviousBoneTransformUpdateMode, const FExternalMorphWeightData& InExternalMorphWeightData) = 0;
 
 	/**
 	 * Called by FSkeletalMeshObject prior to GDME. This allows the GPU skin version to update bones etc now that we know we are going to render
@@ -171,13 +180,17 @@ public:
 	/**
 	 * If we are caching geometry deformation through skin-cache/mesh-deformers or other, then this returns the currently cached geoemtry.
 	 */
-	virtual bool GetCachedGeometry(FCachedGeometry& OutCachedGeometry) const { return false; }
+	virtual bool GetCachedGeometry(FRDGBuilder& GraphBuilder, FCachedGeometry& OutCachedGeometry) const { return false; }
+
+	UE_DEPRECATED(5.6, "GetCachedGeometry now requires a GraphBuilder")
+	bool GetCachedGeometry(FCachedGeometry& OutCachedGeometry) const { return false; }
 
 	/**
 	*	Will force re-evaluating which Skin Weight buffer should be used for skinning, determined by checking for any override weights or a skin weight profile being set.
 	*	This prevents re-creating the vertex factories, but rather updates the bindings in place. 
 	*/
-	virtual void UpdateSkinWeightBuffer(USkinnedMeshComponent* InMeshComponent) = 0;
+	void UpdateSkinWeightBuffer(const USkinnedMeshComponent* InMeshComponent);
+	virtual void UpdateSkinWeightBuffer(const TArrayView<const FSkelMeshComponentLODInfo> InLODInfo) = 0;
 
 	/** Get the LOD to render this mesh at. */
 	virtual int32 GetLOD() const = 0;
@@ -249,7 +262,7 @@ public:
 	/**
 	 * Initialize the array of LODInfo based on the settings of the current skel mesh component
 	 */
-	void InitLODInfos(const USkinnedMeshComponent* InMeshComponent);
+	void InitLODInfos(const TArrayView<const FSkelMeshComponentLODInfo> InComponentLODInfo, const USkinnedAsset* InSkinnedAsset);
 
 	/**
 	 * Return the ID of the component to which the skeletal mesh object belongs to.
@@ -270,18 +283,20 @@ public:
 	/** Retrieve ray tracing geometry from the underlying mesh object */
 	virtual FRayTracingGeometry* GetRayTracingGeometry() { return nullptr; }
 	virtual const FRayTracingGeometry* GetRayTracingGeometry() const { return nullptr; }
+	virtual const FRayTracingGeometry* GetStaticRayTracingGeometry() const { return nullptr; }
 	virtual FRWBuffer* GetRayTracingDynamicVertexBuffer() { return nullptr; }
 	virtual int32 GetRayTracingLOD() const { return GetLOD(); }
 
-	virtual bool ShouldUseSeparateSkinCacheEntryForRayTracing() const { return GetLOD() != GetRayTracingLOD() || SkinCacheEntry == nullptr; }
+	virtual bool ShouldUseSeparateSkinCacheEntryForRayTracing() const { return GetLOD() != GetRayTracingLOD(); }
 	virtual FGPUSkinCacheEntry* GetSkinCacheEntryForRayTracing() const { return ShouldUseSeparateSkinCacheEntryForRayTracing() ? SkinCacheEntryForRayTracing : SkinCacheEntry; }
 
 	/** Request ray tracing geometry to be updated with specified LOD Vertex Buffers */
 	virtual void UpdateRayTracingGeometry(FRHICommandListBase& RHICmdList, FSkeletalMeshLODRenderData& LODModel, uint32 LODIndex, TArray<FBufferRHIRef>& VertexBuffers) {}
 
 	/** Queue ray tracing geometry update if pending */
-	virtual void QueuePendingRayTracingGeometryUpdate(FRHICommandListBase& RHICmdList) {}
-
+	UE_DEPRECATED(5.6, "QueuePendingRayTracingGeometryUpdate is no longer used, but bRequiresRebuild flag on FRayTracingGeometry is used to check if ray tracing geometry needs to be updated during FRayTracingGeometry")
+	void QueuePendingRayTracingGeometryUpdate(FRHICommandListBase& RHICmdList) {}
+	   
 #endif // RHI_RAYTRACING
 
 	/** Called when that component transform has changed */
@@ -304,7 +319,11 @@ public:
 		 *  occur at when the object size is ScreenSize + LODHysteresis. This avoids flickering at the boundary.
 		 */
 		float LODHysteresis;
-	};	
+
+#if RHI_ENABLE_RESOURCE_INFO
+		FName AssetPathName;
+#endif
+	};
 
 	TArray<FSkelMeshObjectLODInfo> LODInfo;
 
@@ -337,7 +356,6 @@ public:
 #if RHI_RAYTRACING
 	bool bSupportRayTracing;
 	bool bHiddenMaterialVisibilityDirtyForRayTracing;
-	bool bRayTracingGeometryRequiresUpdate;
 	int32 RayTracingMinLOD;
 #endif
 
@@ -378,13 +396,13 @@ public:
 	float GetScreenSize(int32 LODIndex) const;
 
 	/** Get the weight buffer either from the component LOD info or the skeletal mesh LOD render data */
-	static FSkinWeightVertexBuffer* GetSkinWeightVertexBuffer(FSkeletalMeshLODRenderData& LODData, FSkelMeshComponentLODInfo* CompLODInfo);
+	static FSkinWeightVertexBuffer* GetSkinWeightVertexBuffer(FSkeletalMeshLODRenderData& LODData, const FSkelMeshComponentLODInfo* CompLODInfo);
 
 	/** Get the color buffer either from the component LOD info or the skeletal mesh LOD render data */
-	static FColorVertexBuffer* GetColorVertexBuffer(FSkeletalMeshLODRenderData& LODData, FSkelMeshComponentLODInfo* CompLODInfo);
+	static FColorVertexBuffer* GetColorVertexBuffer(FSkeletalMeshLODRenderData& LODData, const FSkelMeshComponentLODInfo* CompLODInfo);
 
 	/** Get the weight buffer for specific LOD index. Only needed for GPU skin cache */
-	virtual FSkinWeightVertexBuffer* GetSkinWeightVertexBuffer(int32 LODIndex) const { return nullptr; }
+	virtual const FSkinWeightVertexBuffer* GetSkinWeightVertexBuffer(int32 LODIndex) const { return nullptr; }
 
 protected:
 	/** The skeletal mesh resource with which to render. */

@@ -6,77 +6,77 @@
 #include "PoseSearch/PoseSearchInteractionLibrary.h"
 #include "AnimNode_MotionMatchingInteraction.generated.h"
 
-struct FAnimationInitializeContext;
+#define UE_API POSESEARCH_API
+
 struct FNodeDebugData;
 
-UENUM(Experimental)
-enum class EMotionMatchingInteractionEvaluationMode
-{
-	// Node will continuously provide its availabilities and eventually blend to newly selected animations
-	ContinuousReselection,
-
-	// Node will continuously provide its availabilities to keep the interaction alive, but will play only the first selected animation
-	// the idea is to let the animation play until the end and allow the evenutual state machine playing this node to be able to perform an automatic transition
-	SingleSelection,
-
-	// @todo: is this needed?
-	// Node will stop providing its availabilities and consequently kill the interaction, when the first selected animation stop playing as continuing pose
-	// the idea is to let the animation play until its valid as continuing pose and allow the evenutual state machine playing this node to be able to perform an automatic transition
-	// UntilContinuingPoseIsValid,
-};
-
 USTRUCT(Experimental, BlueprintInternalUseOnly)
-struct POSESEARCH_API FAnimNode_MotionMatchingInteraction : public FAnimNode_BlendStack
+struct FAnimNode_MotionMatchingInteraction : public FAnimNode_BlendStack_Standalone
 {
 	GENERATED_BODY();
 
-	UPROPERTY(EditAnywhere, Category = Settings)
-	EMotionMatchingInteractionEvaluationMode EvaluationMode = EMotionMatchingInteractionEvaluationMode::ContinuousReselection;
-
-	UPROPERTY(EditAnywhere, Category = Settings, meta = (PinHiddenByDefault))
+	UPROPERTY(EditAnywhere, Category = Search, meta = (PinHiddenByDefault))
 	TArray<FPoseSearchInteractionAvailability> Availabilities;
 
-	UPROPERTY(EditAnywhere, Category = Settings, meta = (PinHiddenByDefault))
+	UPROPERTY(EditAnywhere, Category = Search, meta = (PinHiddenByDefault))
 	bool bValidateResultAgainstAvailabilities = true;
 
-	UPROPERTY(EditAnywhere, Category = Settings, meta = (PinHiddenByDefault))
-	bool bEnableWarping = true;
+	// amount or translation warping to apply
+	UPROPERTY(EditAnywhere, Category = Warping, meta = (PinHiddenByDefault, ClampMin = "0", ClampMax = "1"))
+	float WarpingTranslationRatio = 1.f;
 
-	UPROPERTY(EditAnywhere, Category = Settings, meta = (PinHiddenByDefault))
-	bool bUseAnimRootMotionProvider = true;
-	
-	// time from the beginning of the interaction to warp to full translation alignment
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Warping, meta = (PinHiddenByDefault, ClampMin = "0"))
-	float InitialTranslationWarpTime = 0.2f;
+	// amount or rotation warping to apply
+	UPROPERTY(EditAnywhere, Category = Warping, meta = (PinHiddenByDefault, ClampMin = "0", ClampMax = "1"))
+	float WarpingRotationRatio = 1.f;
 
-	// time from the beginning of the interaction to warp to full rotation alignment
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Warping, meta = (PinHiddenByDefault, ClampMin = "0"))
-	float InitialRotationWarpTime = 0.2f;
+	// if bWarpUsingRootBone is true, warping will be calculated using the interacting actors previous frame root bone transforms (effective for setups with OffsetRootBone node allowing root bone drifting from capsule)
+	// if bWarpUsingRootBone is true, warping will be calculated using the previous frame root transforms (effective root motion driven for setups)
+	UPROPERTY(EditAnywhere, Category = Settings)
+	bool bWarpUsingRootBone = true;
+
+	// Reset the blend stack if it has become relevant to the graph after not being updated on previous frames.
+	UPROPERTY(EditAnywhere, Category = Settings)
+	bool bResetOnBecomingRelevant = true;
+
+	// tunable animation transition blend time 
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Settings, meta = (PinHiddenByDefault, ClampMin = "0"))
+	float BlendTime = 0.2f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Settings, meta = (PinHiddenByDefault, UseAsBlendProfile = true))
+	TObjectPtr<UBlendProfile> BlendProfile;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Settings, meta = (PinHiddenByDefault))
+	EAlphaBlendOption BlendOption = EAlphaBlendOption::Linear;
+
+	// How we should update individual blend space parameters. See dropdown options tooltips.
+	UPROPERTY(EditAnywhere, Category = Settings)
+	EBlendStack_BlendspaceUpdateMode BlendspaceUpdateMode = EBlendStack_BlendspaceUpdateMode::InitialOnly;
+
+	// tunable animation transition blend time 
+	UPROPERTY(EditAnywhere, Category = Settings)
+	bool bUseInertialBlend = false;
 
 	// FAnimNode_Base interface
-	virtual void GatherDebugData(FNodeDebugData& DebugData) override;
-	virtual void Evaluate_AnyThread(FPoseContext& Output) override;
+	UE_API virtual void Evaluate_AnyThread(FPoseContext& Output) override;
 
-	virtual void UpdateAssetPlayer(const FAnimationUpdateContext& Context) override;
+	UE_API virtual void UpdateAssetPlayer(const FAnimationUpdateContext& Context) override;
 	// End of FAnimNode_Base interface
 
-	virtual void Reset() override;
+	UE_API virtual void Reset() override;
 
-	float GetTranslationWarpLerp() const { return TranslationWarpLerp; }
-	float GetRotationWarpLerp() const { return RotationWarpLerp; }
+	bool IsInteracting() const { return CurrentResult.bIsInteraction; }
 
-protected:
-	float TranslationWarpLerp = 0.f;
-	float RotationWarpLerp = 0.f;
-	// if a search is successful InteractingRolesNum > 0. 
-	// if InteractingRolesNum == 1 it means that the search is a regular single character motion matching search
-	// if InteractingRolesNum > 1 it means this node is interacting with other actors via the Interaction Subsystem
-	int32 InteractingRolesNum = 0;
+private:
+	UE_API bool NeedsReset(const FAnimationUpdateContext& Context) const;
+
+	UPROPERTY(Transient)
+	FPoseSearchBlueprintResult CurrentResult;
+	FTransform MeshWithOffset = FTransform::Identity;
+	FTransform MeshWithoutOffset = FTransform::Identity;
 
 	// Update Counter for detecting being relevant
 	FGraphTraversalCounter UpdateCounter;
-
-	// wanted world transform for full aligment interaction
-	FTransform FullAlignedActorRootBoneTransform = FTransform::Identity;
-	FTransform WarpRootMotionTransform = FTransform::Identity;
+	float CachedDeltaTime = 0.f;
 };
+
+#undef UE_API

@@ -369,7 +369,7 @@ void FGLTFMaterialUtilities::AnalyzeMaterialProperty(const UMaterialInterface* I
 		if (InProperty.IsCustomOutput())
 		{
 			UMaterialExpressionCustomOutput* CustomOutput = GetCustomOutputByName(BaseMaterial, InProperty.CustomOutput.ToString());
-			ProxyCompiler.SetMaterialProperty(MP_MAX, CustomOutput->GetShaderFrequency(), false);
+			ProxyCompiler.SetMaterialProperty(MP_MAX, CustomOutput->GetShaderFrequency(0), false);
 			CustomOutput->Compile(&ProxyCompiler, 0);
 		}
 		else
@@ -733,8 +733,8 @@ FGLTFImportMaterialMatchMakingHelper::FGLTFImportMaterialMatchMakingHelper(FGLTF
 			}
 		}
 #endif
-#endif
 	}
+#endif
 }
 
 bool FGLTFImportMaterialMatchMakingHelper::GetValue(const FString& InputKey, float& OutValue)

@@ -117,6 +117,35 @@ bool FSongMaps::LoadFromStdMidiFile(TSharedPtr<FArchive> Archive, const FString&
 	return ReadWithReader(Reader);
 }
 
+void FSongMaps::FillInFrameBasedMusicMap(UFrameBasedMusicMap* Map) const
+{
+	Map->Clear();
+
+	auto TempoMapIterator = TempoMap.GetTempoPoints().begin();
+	auto BarMapIterator = BarMap.GetTimeSignaturePoints().begin();
+
+	check(TempoMapIterator != TempoMap.GetTempoPoints().end());
+	check(BarMapIterator != BarMap.GetTimeSignaturePoints().end());
+
+	int32 NextTempoPointTick = (*TempoMapIterator).StartTick;
+	int32 NextBarPointTick = (*BarMapIterator).StartTick;
+
+	while (NextTempoPointTick != std::numeric_limits<int32>::max() ||
+		NextBarPointTick != std::numeric_limits<int32>::max())
+	{
+		if (NextBarPointTick <= NextTempoPointTick)
+		{
+			Map->AddTimeSignature(NextBarPointTick, (*BarMapIterator).BarIndex, (*BarMapIterator).TimeSignature.Numerator, (*BarMapIterator).TimeSignature.Denominator);
+			++BarMapIterator;
+			NextBarPointTick = (BarMapIterator != BarMap.GetTimeSignaturePoints().end()) ? (*BarMapIterator).StartTick : std::numeric_limits<int32>::max();
+			continue;
+		}
+		Map->AddTempo(NextTempoPointTick, TempoMap.TickToMs(NextTempoPointTick),  (*TempoMapIterator).GetBPM());
+		++TempoMapIterator;
+		NextTempoPointTick = (TempoMapIterator != TempoMap.GetTempoPoints().end()) ? (*TempoMapIterator).StartTick : std::numeric_limits<int32>::max();
+	}
+}
+
 bool FSongMaps::FinalizeRead(IMidiReader* Reader)
 {
 	int32 LastTick = Reader->GetLastTick();
@@ -329,7 +358,12 @@ float ISongMapEvaluator::GetSongLengthMs() const
 int32 ISongMapEvaluator::GetSongLengthBeats() const
 {
 	const FBeatMap& BeatMap = GetBeatMap();
-	return BeatMap.GetNumMapPoints();
+	if (!BeatMap.IsEmpty())
+	{
+		return BeatMap.GetNumMapPoints();
+	}
+
+	return FMath::Floor(GetFractionalBeatAtTick(GetSongLengthData().LastTick) - GetFractionalBeatAtTick(0));
 }
 
 float ISongMapEvaluator::GetSongLengthFractionalBars() const
@@ -518,6 +552,45 @@ void ISongMapEvaluator::GetTicksForNearestSubdivision(int32 InTick, EMidiClockSu
 	// Now that we know the tick error we can apply it to our original input tick...
 	LowerTick = InTick - TickError;
 	UpperTick = LowerTick + TicksInSubdivision;
+}
+
+FMusicalTime ISongMapEvaluator::GetMusicalTimeAtSeconds(double Seconds) const
+{
+	float InMs = static_cast<float>(Seconds * 1000.0);
+	int32 Tick = FMath::FloorToInt32(MsToTick(InMs));
+	int32 OutBarIndex;  // 0 based
+	int32 OutBeatInBar; // 1 based
+	int32 OutTickIndex; // 0 based
+	int32 OutBeatsPerBar;
+	int32 OutTicksPerBeat;
+	TickToBarBeatTickIncludingCountIn(Tick, OutBarIndex, OutBeatInBar, OutTickIndex, &OutBeatsPerBar, &OutTicksPerBeat);
+	OutBeatInBar--; // NOW 0 based
+
+	FMusicalTime Result;
+	Result.Bar = OutBarIndex;
+	Result.TicksPerBeat = OutTicksPerBeat * MusicalTime::TicksPerQuarterNote / GetTicksPerQuarterNote();
+	Result.TicksPerBar = Result.TicksPerBeat * OutBeatsPerBar;
+	Result.TickInBar = OutBeatInBar * Result.TicksPerBeat + (OutTickIndex * MusicalTime::TicksPerQuarterNote / GetTicksPerQuarterNote());
+	return Result;
+}
+
+FMusicalTime ISongMapEvaluator::GetMusicalTimeAtFractionalBar(float Bars) const
+{
+	int32 Tick = FMath::FloorToInt32(FractionalBarIncludingCountInToTick(Bars));
+	int32 OutBarIndex;  // 0 based
+	int32 OutBeatInBar; // 1 based
+	int32 OutTickIndex; // 0 based
+	int32 OutBeatsPerBar;
+	int32 OutTicksPerBeat;
+	TickToBarBeatTickIncludingCountIn(Tick, OutBarIndex, OutBeatInBar, OutTickIndex, &OutBeatsPerBar, &OutTicksPerBeat);
+	OutBeatInBar--; // NOW 0 based
+
+	FMusicalTime Result;
+	Result.Bar = OutBarIndex;
+	Result.TicksPerBeat = OutTicksPerBeat * MusicalTime::TicksPerQuarterNote / GetTicksPerQuarterNote();
+	Result.TicksPerBar = Result.TicksPerBeat * OutBeatsPerBar;
+	Result.TickInBar = OutBeatInBar * Result.TicksPerBeat + (OutTickIndex * MusicalTime::TicksPerQuarterNote / GetTicksPerQuarterNote());
+	return Result;
 }
 
 FString ISongMapEvaluator::GetSongLengthString() const
@@ -719,12 +792,29 @@ float ISongMapEvaluator::GetFractionalBeatAtMs(float Ms) const
 float ISongMapEvaluator::GetFractionalBeatAtTick(float Tick) const
 {
 	const FBeatMap& BeatMap = GetBeatMap();
+	const FBarMap& BarMap = GetBarMap();
+	if (BeatMap.IsEmpty() && BarMap.IsEmpty())
+	{
+		return 1.0f;
+	}
+	
+	if (BeatMap.IsEmpty())
+	{
+		if (BarMap.GetStartBar() == 1)
+		{
+			return BarMap.TickToFractionalBeatIncludingCountIn(Tick) + 1.0f;
+		}
+		else
+		{
+			return BarMap.TickToFractionalBeatIncludingCountIn(Tick) - BarMap.TickToFractionalBeatIncludingCountIn(BarMap.GetTickOfBarOne()) + 1.0f;
+		}
+	}
+
 	int32 BeatIndex = GetBeatIndexAtTick(int32(Tick));
-	if (BeatIndex < 0 || BeatMap.IsEmpty())
+	if (BeatIndex < 0 )
 	{
 		return 1.0f; // 1 based position!
 	}
-
 	const FBeatMapPoint* BeatInfo = &BeatMap.GetBeatPointInfo(BeatIndex);
 	check(BeatInfo);
 	float TickInBeat = Tick - BeatInfo->StartTick;
@@ -741,11 +831,17 @@ int32 ISongMapEvaluator::GetBeatIndexAtMs(float Ms) const
 int32 ISongMapEvaluator::GetBeatIndexAtTick(int32 Tick) const
 {
 	const FBeatMap& BeatMap = GetBeatMap();
-	if (BeatMap.IsEmpty())
+	if (!BeatMap.IsEmpty())
 	{
-		return -1;
+		return BeatMap.GetPointIndexForTick(Tick);
+
 	}
-	return BeatMap.GetPointIndexForTick(Tick);
+	const FBarMap& BarMap = GetBarMap();
+	if (!BarMap.IsEmpty())
+	{
+		return FMath::Floor(BarMap.TickToFractionalBeatIncludingCountIn(Tick));
+	}
+	return INDEX_NONE;
 }
 
 EMusicalBeatType ISongMapEvaluator::GetBeatTypeAtMs(float Ms) const
@@ -974,9 +1070,9 @@ float ISongMapEvaluator::TickToFractionalBarIncludingCountIn(float Tick) const
 	return GetBarMap().TickToFractionalBarIncludingCountIn(Tick);
 }
 
-void ISongMapEvaluator::TickToBarBeatTickIncludingCountIn(int32 RawTick, int32& OutBarIndex, int32& OutBeatInBarIndex, int32& OutTickIndexInBeat, int32* OutBeatsPerBar, int32* OutTicksPerBeat) const
+void ISongMapEvaluator::TickToBarBeatTickIncludingCountIn(int32 RawTick, int32& OutBarIndex, int32& OutBeatInBar, int32& OutTickIndexInBeat, int32* OutBeatsPerBar, int32* OutTicksPerBeat) const
 {
-	GetBarMap().TickToBarBeatTickIncludingCountIn(RawTick, OutBarIndex, OutBeatInBarIndex, OutTickIndexInBeat, OutBeatsPerBar, OutTicksPerBeat);
+	GetBarMap().TickToBarBeatTickIncludingCountIn(RawTick, OutBarIndex, OutBeatInBar, OutTickIndexInBeat, OutBeatsPerBar, OutTicksPerBeat);
 }
 
 void FSongMaps::SetLengthTotalBars(int32 Bars)

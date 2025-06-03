@@ -34,6 +34,22 @@ class UPackage;
 #define UE_TRACK_REFERENCING_PACKAGE_DEACTIVATE_SCOPE_VARIABLE(VariableName)
 #endif //UE_WITH_PACKAGE_ACCESS_TRACKING
 
+// Cook-specific AccessTracking Scopes
+#if WITH_EDITOR && UE_WITH_PACKAGE_ACCESS_TRACKING
+/**
+ * Specify that within the current scope, dereferenced TObjectPtrs cause a dependency on the specified
+ * ResultProjection of the dereferenced object and package, instead of the outer scope's projection or the default
+ * projection of UE::CooK::ResultProjection::All. ProjectionName must be either one of the generic terms provided
+ * in UE::Cook::ResultProjection or it must be a name declared as a resultprojection by one of the objects in
+ * the target package.
+ */
+#define UE_COOK_RESULTPROJECTION_SCOPED(ProjectionName) \
+	PackageAccessTracking_Private::FPackageAccessRefScope ANONYMOUS_VARIABLE(PackageAccessTracker_)( \
+		PackageAccessTracking_Private::FPackageAccessRefScope::CookResultProjectionType, ProjectionName)
+#else
+#define UE_COOK_RESULTPROJECTION_SCOPED(ProjectionName)
+#endif //WITH_EDITOR && UE_WITH_PACKAGE_ACCESS_TRACKING
+
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 #if UE_WITH_PACKAGE_ACCESS_TRACKING
@@ -42,14 +58,15 @@ namespace PackageAccessTracking_Private
 	struct FTrackedData
 	{
 		/** Standard constructor; sets variables from DirectData passed to a FPackageAccessRefScope. */
-		COREUOBJECT_API FTrackedData(FName PackageName, FName OpName, const ITargetPlatform* InTargetPlatform,
-			const UObject* InObject);
+		COREUOBJECT_API FTrackedData(FName PackageNameIn, FName InOpName, FName InCookResultProjection,
+			const ITargetPlatform* InTargetPlatform, const UObject* InObject);
 		/** Accumulating constructor; sets new AccumulatedData by combining DirectData with Outer's AccumulatedData. */
 		COREUOBJECT_API FTrackedData(FTrackedData& DirectData, FTrackedData* OuterAccumulatedData);
 
 		FName PackageName;
 		FName OpName;
 		FName BuildOpName;
+		FName CookResultProjection;
 		const UObject* Object = nullptr;
 		const ITargetPlatform* TargetPlatform = nullptr;
 	};
@@ -57,11 +74,15 @@ namespace PackageAccessTracking_Private
 	class FPackageAccessRefScope
 	{
 	public:
-		COREUOBJECT_API FPackageAccessRefScope(FName InPackageName, FName InOpName,
-			const ITargetPlatform* InTargetPlatform=nullptr, const UObject* InObject=nullptr);
+		COREUOBJECT_API FPackageAccessRefScope(FName InPackageName, FName InOpName);
 		COREUOBJECT_API FPackageAccessRefScope(const UObject* InObject, FName InOpName);
 		COREUOBJECT_API FPackageAccessRefScope(FName InOpName);
 		COREUOBJECT_API FPackageAccessRefScope(const ITargetPlatform* InTargetPlatform);
+		enum ECookResultProjectionType
+		{
+			CookResultProjectionType,
+		};
+		COREUOBJECT_API FPackageAccessRefScope(ECookResultProjectionType, FName InCookResultProjection);
 
 		COREUOBJECT_API ~FPackageAccessRefScope();
 
@@ -75,6 +96,9 @@ namespace PackageAccessTracking_Private
 		static COREUOBJECT_API FPackageAccessRefScope* GetCurrentThreadScope();
 		static COREUOBJECT_API FTrackedData* GetCurrentThreadAccumulatedData();
 	private:
+		COREUOBJECT_API FPackageAccessRefScope(FName InPackageName, FName InOpName, FName InCookResultProjection,
+			const ITargetPlatform* InTargetPlatform, const UObject* InObject);
+
 		FTrackedData DirectData;
 		FTrackedData AccumulatedData;
 		FPackageAccessRefScope* Outer = nullptr;

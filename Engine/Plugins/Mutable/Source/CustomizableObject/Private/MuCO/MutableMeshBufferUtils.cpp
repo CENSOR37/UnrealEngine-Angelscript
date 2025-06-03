@@ -12,9 +12,9 @@ void MutableMeshBufferUtils::SetupVertexPositionsBuffer(const int32& InCurrentVe
 	using namespace mu;
 	const int32 ElementSize = sizeof(FPositionVertex);
 	constexpr int32 ChannelCount = 1;
-	const EMeshBufferSemantic Semantics[ChannelCount] = {MBS_POSITION};
+	const EMeshBufferSemantic Semantics[ChannelCount] = {EMeshBufferSemantic::Position};
 	const int32 SemanticIndices[ChannelCount] = {0};
-	const EMeshBufferFormat Formats[ChannelCount] = {MBF_FLOAT32};
+	const EMeshBufferFormat Formats[ChannelCount] = {EMeshBufferFormat::Float32};
 	const int32 Components[ChannelCount] = {3};
 	const int32 Offsets[ChannelCount] =
 	{
@@ -36,9 +36,9 @@ void MutableMeshBufferUtils::SetupTangentBuffer(const int32& InCurrentVertexBuff
 	using namespace mu;
 	const int32 ElementSize = sizeof(TangentType);
 	constexpr int32 ChannelCount = 2;
-	const EMeshBufferSemantic Semantics[ChannelCount] = {MBS_TANGENT, MBS_NORMAL};
+	const EMeshBufferSemantic Semantics[ChannelCount] = {EMeshBufferSemantic::Tangent, EMeshBufferSemantic::Normal};
 	const int32 SemanticIndices[ChannelCount] = {0, 0};
-	const EMeshBufferFormat Formats[ChannelCount] = {MBF_PACKEDDIRS8, MBF_PACKEDDIRS8_W_TANGENTSIGN};
+	const EMeshBufferFormat Formats[ChannelCount] = {EMeshBufferFormat::PackedDirS8, EMeshBufferFormat::PackedDirS8_W_TangentSign};
 	const int32 Components[ChannelCount] = {4, 4};
 	const int32 Offsets[ChannelCount] =
 	{
@@ -51,40 +51,28 @@ void MutableMeshBufferUtils::SetupTangentBuffer(const int32& InCurrentVertexBuff
 }
 
 
-void MutableMeshBufferUtils::SetupTexCoordinatesBuffer(const int32& InCurrentVertexBuffer, const int32& InChannelCount,
+void MutableMeshBufferUtils::SetupTexCoordinatesBuffer(const int32& InCurrentVertexBuffer, const int32& InChannelCount, bool bHighPrecision,
                                                        mu::FMeshBufferSet& OutTargetVertexBuffers,const int32* InTextureSemanticIndicesOverride /* = nullptr */)
-{
-	// \todo: support for half precision?
-	typedef TStaticMeshVertexUVsDatum<TStaticMeshVertexUVsTypeSelector<
-		EStaticMeshVertexUVType::HighPrecision>::UVsTypeT> UVType;
+{	
+	int32 UVSize = bHighPrecision 
+		? sizeof(TStaticMeshVertexUVsDatum<TStaticMeshVertexUVsTypeSelector<EStaticMeshVertexUVType::HighPrecision>::UVsTypeT>)
+		: sizeof(TStaticMeshVertexUVsDatum<TStaticMeshVertexUVsTypeSelector<EStaticMeshVertexUVType::Default>::UVsTypeT>);
 
 	using namespace mu;
-	const int32 ElementSize = sizeof(UVType) * InChannelCount;
+	const int32 ElementSize = UVSize * InChannelCount;
 	constexpr int32 MaxChannelCount = MaxTexCordChannelCount;
-	const EMeshBufferSemantic Semantics[MaxChannelCount] = {
-		MBS_TEXCOORDS, MBS_TEXCOORDS, MBS_TEXCOORDS, MBS_TEXCOORDS
-	};
-	const EMeshBufferFormat Formats[MaxChannelCount] = {MBF_FLOAT32, MBF_FLOAT32, MBF_FLOAT32, MBF_FLOAT32};
+	const EMeshBufferSemantic Semantics[MaxChannelCount] = { EMeshBufferSemantic::TexCoords, EMeshBufferSemantic::TexCoords, EMeshBufferSemantic::TexCoords, EMeshBufferSemantic::TexCoords };
 	const int32 Components[MaxChannelCount] = {2, 2, 2, 2};
-	const int32 Offsets[MaxChannelCount] =
-	{
-		STRUCT_OFFSET(UVType, UVs) + 0 * sizeof(UVType),
-		STRUCT_OFFSET(UVType, UVs) + 1 * sizeof(UVType),
-		STRUCT_OFFSET(UVType, UVs) + 2 * sizeof(UVType),
-		STRUCT_OFFSET(UVType, UVs) + 3 * sizeof(UVType),
-	};
+	const int32 Offsets[MaxChannelCount] = { 0 * UVSize, 1 * UVSize, 2 * UVSize, 3 * UVSize, };
 
-	if (InTextureSemanticIndicesOverride)
-	{
-		OutTargetVertexBuffers.SetBuffer(InCurrentVertexBuffer, ElementSize, InChannelCount, Semantics,
-		                                  InTextureSemanticIndicesOverride, Formats, Components, Offsets);
-	}
-	else
-	{
-		const int32 SemanticIndices[MaxChannelCount] = {0, 1, 2, 3};
-		OutTargetVertexBuffers.SetBuffer(InCurrentVertexBuffer, ElementSize, InChannelCount, Semantics,
-		                                  SemanticIndices, Formats, Components, Offsets);
-	}
+	const int32 StandardSemanticIndices[MaxChannelCount] = { 0, 1, 2, 3 };
+	const int32* SemanticIndices = InTextureSemanticIndicesOverride ? InTextureSemanticIndicesOverride : StandardSemanticIndices;
+
+	const EMeshBufferFormat HighFormats[MaxChannelCount] = { EMeshBufferFormat::Float32, EMeshBufferFormat::Float32, EMeshBufferFormat::Float32, EMeshBufferFormat::Float32 };
+	const EMeshBufferFormat DefaultFormats[MaxChannelCount] = { EMeshBufferFormat::Float16, EMeshBufferFormat::Float16, EMeshBufferFormat::Float16, EMeshBufferFormat::Float16 };
+	const EMeshBufferFormat* Formats = bHighPrecision ? HighFormats : DefaultFormats;
+
+	OutTargetVertexBuffers.SetBuffer(InCurrentVertexBuffer, ElementSize, InChannelCount, Semantics, SemanticIndices, Formats, Components, Offsets);
 }
 
 
@@ -97,39 +85,39 @@ void MutableMeshBufferUtils::SetupSkinBuffer(const int32& InCurrentVertexBuffer,
 	using namespace mu;
 	const int32 ElementSize = (MaxBoneWeightTypeSizeBytes + MaxBoneIndexTypeSizeBytes) * MaxNumBonesPerVertex;
 	constexpr int32 ChannelCount = 2;
-	const EMeshBufferSemantic Semantics[ChannelCount] = {MBS_BONEINDICES, MBS_BONEWEIGHTS};
+	const EMeshBufferSemantic Semantics[ChannelCount] = {EMeshBufferSemantic::BoneIndices, EMeshBufferSemantic::BoneWeights};
 	const int32 SemanticIndices[ChannelCount] = {0, 0};
 
-	EMeshBufferFormat Formats[ChannelCount] = {MBF_UINT8, MBF_NUINT8};
+	EMeshBufferFormat Formats[ChannelCount] = {EMeshBufferFormat::UInt8, EMeshBufferFormat::NUInt8};
 	switch (MaxBoneIndexTypeSizeBytes)
 	{
 	case 0: // Fallback to something in this case.
-	case 1: Formats[0] = mu::MBF_UINT8;
+	case 1: Formats[0] = mu::EMeshBufferFormat::UInt8;
 		break;
-	case 2: Formats[0] = mu::MBF_UINT16;
+	case 2: Formats[0] = mu::EMeshBufferFormat::UInt16;
 		break;
-	case 4: Formats[0] = mu::MBF_UINT32;
+	case 4: Formats[0] = mu::EMeshBufferFormat::UInt32;
 		break;
 	default:
 		// unsupported bone index type
 		check(false);
-		Formats[0] = mu::MBF_NONE;
+		Formats[0] = mu::EMeshBufferFormat::None;
 		break;
 	}
 
 	switch (MaxBoneWeightTypeSizeBytes)
 	{
 	case 0: // Fallback to something in this case.
-	case 1: Formats[1] = mu::MBF_NUINT8;
+	case 1: Formats[1] = mu::EMeshBufferFormat::NUInt8;
 		break;
-	case 2: Formats[1] = mu::MBF_NUINT16;
+	case 2: Formats[1] = mu::EMeshBufferFormat::NUInt16;
 		break;
-	case 4: Formats[1] = mu::MBF_NUINT32;
+	case 4: Formats[1] = mu::EMeshBufferFormat::NUInt32;
 		break;
 	default:
 		// unsupported bone weight type
 		check(false);
-		Formats[1] = mu::MBF_NONE;
+		Formats[1] = mu::EMeshBufferFormat::None;
 		break;
 	}
 
@@ -151,9 +139,9 @@ void MutableMeshBufferUtils::SetupVertexColorBuffer(const int32& InCurrentVertex
 	using namespace mu;
 	const int32 ElementSize = sizeof(FColor);
 	constexpr int32 ChannelCount = 1;
-	const EMeshBufferSemantic Semantics[ChannelCount] = {MBS_COLOUR};
+	const EMeshBufferSemantic Semantics[ChannelCount] = {EMeshBufferSemantic::Color};
 	const int32 SemanticIndices[ChannelCount] = {0};
-	const EMeshBufferFormat Formats[ChannelCount] = {MBF_NUINT8};
+	const EMeshBufferFormat Formats[ChannelCount] = {EMeshBufferFormat::NUInt8};
 	const int32 Components[ChannelCount] = {4};
 	const int32 Offsets[ChannelCount] = {0};
 	check(ElementSize == 4);
@@ -171,12 +159,12 @@ void MutableMeshBufferUtils::SetupIndexBuffer(mu::FMeshBufferSet& OutTargetIndex
 	const int32 ElementSize = sizeof(uint32);
 	//SkeletalMesh->GetImportedResource()->LODModels[LOD].MultiSizeIndexContainer.GetDataTypeSize();
 	constexpr int32 ChannelCount = 1;
-	const EMeshBufferSemantic Semantics[ChannelCount] = {MBS_VERTEXINDEX};
+	const EMeshBufferSemantic Semantics[ChannelCount] = {EMeshBufferSemantic::VertexIndex};
 	const int32 SemanticIndices[ChannelCount] = {0};
 	// We force 32 bit indices, since merging meshes may create vertex buffers bigger than the initial mesh
 	// and for now the mutable runtime doesn't handle it.
 	// \TODO: go back to 16-bit indices when possible.
-	EMeshBufferFormat Formats[ChannelCount] = {MBF_UINT32};
+	EMeshBufferFormat Formats[ChannelCount] = {EMeshBufferFormat::UInt32};
 	const int32 Components[ChannelCount] = {1};
 	const int32 Offsets[ChannelCount] = {0};
 
@@ -195,41 +183,41 @@ void MutableMeshBufferUtils::SetupSkinWeightProfileBuffer(const int32& InCurrent
 	using namespace mu;
 	const int32 ElementSize = sizeof(int32) + (MaxBoneIndexTypeSizeBytes + 1) * MaxNumBonesPerVertex;
 	constexpr int32 ChannelCount = 3;
-	const EMeshBufferSemantic Semantics[ChannelCount] = { MBS_ALTSKINWEIGHT, MBS_BONEINDICES, MBS_BONEWEIGHTS };
+	const EMeshBufferSemantic Semantics[ChannelCount] = { EMeshBufferSemantic::AltSkinWeight, EMeshBufferSemantic::BoneIndices, EMeshBufferSemantic::BoneWeights };
 	const int32 SemanticIndices[ChannelCount] = { SemanticsIndex, SemanticsIndex, SemanticsIndex };
 
-	EMeshBufferFormat Formats[ChannelCount] = { MBF_INT32, MBF_UINT8, MBF_NUINT8 };
+	EMeshBufferFormat Formats[ChannelCount] = { EMeshBufferFormat::Int32, EMeshBufferFormat::UInt8, EMeshBufferFormat::NUInt8 };
 	switch (MaxBoneIndexTypeSizeBytes)
 	{
-	case 1: Formats[1] = mu::MBF_UINT8;
+	case 1: Formats[1] = mu::EMeshBufferFormat::UInt8;
 		break;
-	case 2: Formats[1] = mu::MBF_UINT16;
+	case 2: Formats[1] = mu::EMeshBufferFormat::UInt16;
 		break;
-	case 4: Formats[1] = mu::MBF_UINT32;
+	case 4: Formats[1] = mu::EMeshBufferFormat::UInt32;
 		break;
 	default:
 		// unsupported bone index type
 		check(false);
-		Formats[1] = mu::MBF_NONE;
+		Formats[1] = mu::EMeshBufferFormat::None;
 		break;
 	}
 
 	switch (MaxBoneWeightTypeSizeBytes)
 	{
-	case 1: Formats[2] = mu::MBF_NUINT8;
+	case 1: Formats[2] = mu::EMeshBufferFormat::NUInt8;
 		break;
 	case 2:
 	{
 		unimplemented()
-		Formats[2] = mu::MBF_NUINT16;
+		Formats[2] = mu::EMeshBufferFormat::NUInt16;
 		break;
 	}
-	case 4: Formats[2] = mu::MBF_NUINT32;
+	case 4: Formats[2] = mu::EMeshBufferFormat::NUInt32;
 		break;
 	default:
 		// unsupported bone weight type
 		check(false);
-		Formats[2] = mu::MBF_NONE;
+		Formats[2] = mu::EMeshBufferFormat::None;
 		break;
 	}
 

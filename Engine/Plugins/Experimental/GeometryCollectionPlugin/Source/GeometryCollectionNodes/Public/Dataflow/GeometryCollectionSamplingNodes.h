@@ -18,6 +18,42 @@ class UDynamicMesh;
 
 /**
  *
+ * Filter a point set to only the points inside or outside of a given mesh
+ *
+ */
+USTRUCT(meta = (DataflowGeometryCollection))
+struct FFilterPointSetWithMeshDataflowNode : public FDataflowNode
+{
+	GENERATED_USTRUCT_BODY()
+	DATAFLOW_NODE_DEFINE_INTERNAL(FFilterPointSetWithMeshDataflowNode, "FilterPointsWithMesh", "PointSampling", "")
+	DATAFLOW_NODE_RENDER_TYPE("PointsRender", FName("TArray<FVector>"), "SamplePoints")
+
+private:
+	/** Mesh to use to filter point set */
+	UPROPERTY(meta = (DataflowInput, DataflowIntrinsic))
+	TObjectPtr<UDynamicMesh> TargetMesh;
+
+	/** Whether to keep the points inside or (if false) outside the mesh. */
+	UPROPERTY(EditAnywhere, Category=Options, meta = (DataflowInput))
+	bool bKeepInside = true;
+
+	/** The winding number threshold to use for determining whether a point is inside or outside of the mesh */
+	UPROPERTY(EditAnywhere, Category = Options, meta = (DataflowInput))
+	float WindingThreshold = .5f;
+
+	/** Points to filter */
+	UPROPERTY(meta = (DataflowInput, DataflowOutput))
+	TArray<FVector> SamplePoints;
+
+
+	virtual void Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const override;
+
+public:
+	FFilterPointSetWithMeshDataflowNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid = FGuid::NewGuid());
+};
+
+/**
+ *
  * Uniform Sampling on a DynamicMesh
  *
  */
@@ -26,6 +62,7 @@ struct FUniformPointSamplingDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FUniformPointSamplingDataflowNode, "UniformPointSampling", "PointSampling", "")
+	DATAFLOW_NODE_RENDER_TYPE("PointsRender", FName("TArray<FVector>"), "SamplePoints")
 
 public:
 	/** Mesh to sample points on */
@@ -68,10 +105,10 @@ public:
 		: FDataflowNode(InParam, InGuid)
 	{
 		RegisterInputConnection(&TargetMesh);
-		RegisterInputConnection(&SamplingRadius);
-		RegisterInputConnection(&MaxNumSamples);
-		RegisterInputConnection(&SubSampleDensity);
-		RegisterInputConnection(&RandomSeed);
+		RegisterInputConnection(&SamplingRadius) .SetCanHidePin(true).SetPinIsHidden(true);
+		RegisterInputConnection(&MaxNumSamples) .SetCanHidePin(true).SetPinIsHidden(true);
+		RegisterInputConnection(&SubSampleDensity) .SetCanHidePin(true).SetPinIsHidden(true);
+		RegisterInputConnection(&RandomSeed) .SetCanHidePin(true).SetPinIsHidden(true);
 		RegisterOutputConnection(&SamplePoints);
 		RegisterOutputConnection(&SampleTriangleIDs);
 		RegisterOutputConnection(&SampleBarycentricCoords);
@@ -91,6 +128,7 @@ struct FNonUniformPointSamplingDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FNonUniformPointSamplingDataflowNode, "NonUniformPointSampling", "PointSampling", "")
+	DATAFLOW_NODE_RENDER_TYPE("PointsRender", FName("TArray<FVector>"), "SamplePoints")
 
 public:
 	/** Mesh to sample points on */
@@ -149,12 +187,12 @@ public:
 		: FDataflowNode(InParam, InGuid)
 	{
 		RegisterInputConnection(&TargetMesh);
-		RegisterInputConnection(&SamplingRadius);
-		RegisterInputConnection(&MaxNumSamples);
-		RegisterInputConnection(&SubSampleDensity);
-		RegisterInputConnection(&RandomSeed);
-		RegisterInputConnection(&MaxSamplingRadius);
-		RegisterInputConnection(&SizeDistributionPower);
+		RegisterInputConnection(&SamplingRadius) .SetCanHidePin(true).SetPinIsHidden(true);
+		RegisterInputConnection(&MaxNumSamples) .SetCanHidePin(true).SetPinIsHidden(true);
+		RegisterInputConnection(&SubSampleDensity) .SetCanHidePin(true).SetPinIsHidden(true);
+		RegisterInputConnection(&RandomSeed) .SetCanHidePin(true).SetPinIsHidden(true);
+		RegisterInputConnection(&MaxSamplingRadius) .SetCanHidePin(true).SetPinIsHidden(true);
+		RegisterInputConnection(&SizeDistributionPower) .SetCanHidePin(true).SetPinIsHidden(true);
 		RegisterOutputConnection(&SamplePoints);
 		RegisterOutputConnection(&SampleRadii);
 		RegisterOutputConnection(&SampleTriangleIDs);
@@ -175,6 +213,7 @@ struct FVertexWeightedPointSamplingDataflowNode : public FDataflowNode
 {
 	GENERATED_USTRUCT_BODY()
 	DATAFLOW_NODE_DEFINE_INTERNAL(FVertexWeightedPointSamplingDataflowNode, "VertexWeightedPointSampling", "PointSampling", "")
+	DATAFLOW_NODE_RENDER_TYPE("PointsRender", FName("TArray<FVector>"), "SamplePoints")
 
 public:
 	/** Mesh to sample points on */
@@ -244,12 +283,12 @@ public:
 	{
 		RegisterInputConnection(&TargetMesh);
 		RegisterInputConnection(&VertexWeights);
-		RegisterInputConnection(&SamplingRadius);
-		RegisterInputConnection(&MaxNumSamples);
-		RegisterInputConnection(&SubSampleDensity);
-		RegisterInputConnection(&RandomSeed);
-		RegisterInputConnection(&MaxSamplingRadius);
-		RegisterInputConnection(&SizeDistributionPower);
+		RegisterInputConnection(&SamplingRadius) .SetCanHidePin(true).SetPinIsHidden(true);
+		RegisterInputConnection(&MaxNumSamples) .SetCanHidePin(true).SetPinIsHidden(true);
+		RegisterInputConnection(&SubSampleDensity) .SetCanHidePin(true).SetPinIsHidden(true);
+		RegisterInputConnection(&RandomSeed) .SetCanHidePin(true).SetPinIsHidden(true);
+		RegisterInputConnection(&MaxSamplingRadius) .SetCanHidePin(true).SetPinIsHidden(true);
+		RegisterInputConnection(&SizeDistributionPower) .SetCanHidePin(true).SetPinIsHidden(true);
 		RegisterOutputConnection(&SamplePoints);
 		RegisterOutputConnection(&SampleRadii);
 		RegisterOutputConnection(&SampleTriangleIDs);

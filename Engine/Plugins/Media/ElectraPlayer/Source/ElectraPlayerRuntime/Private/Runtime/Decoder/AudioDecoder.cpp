@@ -3,7 +3,6 @@
 #include "CoreMinimal.h"
 #include "HAL/LowLevelMemTracker.h"
 #include "Stats/Stats.h"
-#include "Stats/Stats2.h"
 
 #include "PlayerCore.h"
 #include "PlayerRuntimeGlobal.h"
@@ -15,8 +14,8 @@
 #include "Player/PlayerSessionServices.h"
 #include "Utilities/Utilities.h"
 #include "Utilities/StringHelpers.h"
-#include "Utilities/AudioChannelMapper.h"
 #include "Utils/MPEG/ElectraUtilsMPEGAudio.h"
+#include "Utils/AudioChannelMapper.h"
 
 // Error codes must be in the 1000-1999 range. 1-999 is reserved for the decoder implementation.
 #define ERRCODE_AUDIO_INTERNAL_COULD_NOT_CREATE_DECODER			1001
@@ -156,6 +155,7 @@ private:
 	TArray<TSharedPtrTS<FDecoderInput>>										InDecoderInput;
 	TSharedPtrTS<FDecoderInput>												CurrentAccessUnit;
 	TOptional<int64>														CurrentSequenceIndex;
+	TOptional<int64>														NextExpectedDTSHNS;
 	EDecodingState															CurrentDecodingState = EDecodingState::NormalDecoding;
 	EDecodingState															NextDecodingStateAfterDrain = EDecodingState::NormalDecoding;
 	bool																	bIsDecoderClean = true;
@@ -257,7 +257,8 @@ TSharedPtr<IElectraCodecFactory, ESPMode::ThreadSafe> FAudioDecoderImpl::GetDeco
 	OutAddtlCfg.Add(TEXT("codec_name"), FVariant(OutFormat));
 	OutAddtlCfg.Add(TEXT("codec_4cc"), FVariant((uint32)InCodecInfo.GetCodec4CC()));
 	InCodecInfo.GetExtras().ConvertTo(OutAddtlCfg, TEXT("$"));
-	return FactoryModule->GetBestFactoryForFormat(OutFormat, false, OutAddtlCfg);
+	TMap<FString, FVariant> FormatInfo;
+	return FactoryModule->GetBestFactoryForFormat(FormatInfo, OutFormat, false, OutAddtlCfg);
 }
 
 
@@ -641,7 +642,24 @@ FAudioDecoderImpl::EAUChangeFlags FAudioDecoderImpl::GetAndPrepareInputAU()
 				{
 					NewAUFlags |= EAUChangeFlags::Discontinuity;
 				}
+				else if (DecoderConfig::bCheckForDTSTimejump && NextExpectedDTSHNS.IsSet() && NextExpectedDTSHNS.GetValue() > CurrentAccessUnit->AccessUnit->DTS.GetAsHNS() + DecoderConfig::BackwardsTimejumpThresholdHNS)
+				{
+					if (DecoderConfig::bDrainDecoderOnDetectedBackwardsTimejump)
+					{
+						LogMessage(IInfoLog::ELevel::Warning, FString::Printf(TEXT("Audio timestamp jumped back unexpectedly by %.4fs. Draining the decoder before continuing."), (NextExpectedDTSHNS.GetValue() - CurrentAccessUnit->AccessUnit->DTS.GetAsHNS()) / 10000000.0));
+						NewAUFlags |= EAUChangeFlags::Discontinuity;
+					}
+					else
+					{
+						LogMessage(IInfoLog::ELevel::Warning, FString::Printf(TEXT("Audio timestamp jumped back unexpectedly by %.4fs."), (NextExpectedDTSHNS.GetValue() - CurrentAccessUnit->AccessUnit->DTS.GetAsHNS()) / 10000000.0));
+					}
+				}
+				else if (DecoderConfig::bCheckForDTSTimejump && NextExpectedDTSHNS.IsSet() && NextExpectedDTSHNS.GetValue() < CurrentAccessUnit->AccessUnit->DTS.GetAsHNS() - DecoderConfig::ForwardTimejumpThresholdHNS)
+				{
+					LogMessage(IInfoLog::ELevel::Warning, FString::Printf(TEXT("Audio timestamp jumped forward unexpectedly by %.4fs."), (CurrentAccessUnit->AccessUnit->DTS.GetAsHNS() - NextExpectedDTSHNS.GetValue()) / 10000000.0));
+				}
 				CurrentSequenceIndex = CurrentAccessUnit->AccessUnit->PTS.GetSequenceIndex();
+				NextExpectedDTSHNS = (CurrentAccessUnit->AccessUnit->DTS + CurrentAccessUnit->AccessUnit->Duration).GetAsHNS();
 
 				// Did the codec specific data change?
 				if (CurrentCodecData.IsValid() && CurrentAccessUnit->AccessUnit->AUCodecData.IsValid() && CurrentCodecData->CodecSpecificData != CurrentAccessUnit->AccessUnit->AUCodecData->CodecSpecificData)
@@ -757,7 +775,6 @@ IElectraDecoder::EOutputStatus FAudioDecoderImpl::HandleOutput()
 						/*
 							Not the first element. This can happen if the audio decoder aggregates output from multiple inputs.
 						*/
-						const int64 kTooOldThresholdHNS = 5000000;	// 0.5 seconds
 						for (int32 i = 0; i < InDecoderInput.Num(); ++i)
 						{
 							if (InDecoderInput[i]->PTS == Output->GetUserValue())
@@ -766,7 +783,7 @@ IElectraDecoder::EOutputStatus FAudioDecoderImpl::HandleOutput()
 								InDecoderInput.RemoveAt(i);
 								break;
 							}
-							else if (InDecoderInput[i]->PTS + kTooOldThresholdHNS < (int64)Output->GetUserValue())
+							else if (InDecoderInput[i]->PTS + DecoderConfig::RemovalOfOldDecoderInputThresholdHNS < (int64)Output->GetUserValue())
 							{
 								InDecoderInput.RemoveAt(i);
 								--i;
@@ -917,7 +934,7 @@ bool FAudioDecoderImpl::HandleDecoding()
 			if (DecErr == IElectraDecoder::EDecoderError::None)
 			{
 				InDecoderInput.Emplace(CurrentAccessUnit);
-				InDecoderInput.Sort([](const TSharedPtr<FDecoderInput, ESPMode::ThreadSafe>& a, const TSharedPtr<FDecoderInput, ESPMode::ThreadSafe>& b)
+				InDecoderInput.StableSort([](const TSharedPtr<FDecoderInput, ESPMode::ThreadSafe>& a, const TSharedPtr<FDecoderInput, ESPMode::ThreadSafe>& b)
 				{
 					return a->PTS < b->PTS;
 				});
@@ -1065,6 +1082,7 @@ bool FAudioDecoderImpl::CheckForFlush()
 		NextAccessUnits.Empty();
 		InDecoderInput.Empty();
 		CurrentSequenceIndex.Reset();
+		NextExpectedDTSHNS.Reset();
 		CurrentAccessUnit.Reset();
 		CurrentOutputFormat.Reset();
 		bIsDecoderClean = true;
@@ -1266,6 +1284,7 @@ void FAudioDecoderImpl::WorkerThread()
 	NextAccessUnits.Empty();
 	InDecoderInput.Empty();
 	CurrentSequenceIndex.Reset();
+	NextExpectedDTSHNS.Reset();
 	CurrentOutputFormat.Reset();
 	CurrentCodecData.Reset();
 	ChannelMapper.Reset();

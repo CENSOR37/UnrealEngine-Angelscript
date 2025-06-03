@@ -12,6 +12,7 @@
 #include "HAL/IConsoleManager.h"
 #include "Logging/TokenizedMessage.h"
 #include "Metasound.h"
+#include "MetasoundAssetKey.h"
 #include "MetasoundAssetManager.h"
 #include "MetasoundDocumentBuilderRegistry.h"
 #include "MetasoundEditorCommands.h"
@@ -25,6 +26,7 @@
 #include "MetasoundEditorSettings.h"
 #include "MetasoundFrontend.h"
 #include "MetasoundFrontendDataTypeRegistry.h"
+#include "MetasoundFrontendDocument.h"
 #include "MetasoundFrontendNodeTemplateRegistry.h"
 #include "MetasoundFrontendRegistries.h"
 #include "MetasoundFrontendSearchEngine.h"
@@ -112,33 +114,33 @@ bool UMetasoundEditorGraphNode::SyncLocationFromFrontendNode(bool bUpdateEditorN
 {
 	using namespace Metasound::Frontend;
 
-	FConstNodeHandle NodeHandle = GetConstNodeHandle();
-	const FMetasoundFrontendNodeStyle& Style = NodeHandle->GetNodeStyle();
-
-	if (!Style.Display.Locations.IsEmpty())
+	if (const FMetasoundFrontendNode* Node = GetFrontendNode())
 	{
-		if (bUpdateEditorNodeID)
+		if (!Node->Style.Display.Locations.IsEmpty())
 		{
-			if (ensureMsgf(Style.Display.Locations.Num() == 1, TEXT("Style location map should only contain one location (legacy support for multiple location values should be migrated by this point)")))
+			if (bUpdateEditorNodeID)
 			{
-				for (const TPair<FGuid, FVector2D>& IDLocationPair : Style.Display.Locations)
+				if (ensureMsgf(Node->Style.Display.Locations.Num() == 1, TEXT("Style location map should only contain one location (legacy support for multiple location values should be migrated by this point)")))
 				{
-					if (ensureMsgf(IDLocationPair.Key.IsValid(), TEXT("Location cannot be updated for ed node with invalid guid")))
+					for (const TPair<FGuid, FVector2D>& IDLocationPair : Node->Style.Display.Locations)
 					{
-						NodeGuid = IDLocationPair.Key;
-						NodePosX = UE::LWC::FloatToIntCastChecked<int32>(IDLocationPair.Value.X);
-						NodePosY = UE::LWC::FloatToIntCastChecked<int32>(IDLocationPair.Value.Y);
-						return true;
+						if (ensureMsgf(IDLocationPair.Key.IsValid(), TEXT("Location cannot be updated for ed node with invalid guid")))
+						{
+							NodeGuid = IDLocationPair.Key;
+							NodePosX = UE::LWC::FloatToIntCastChecked<int32>(IDLocationPair.Value.X);
+							NodePosY = UE::LWC::FloatToIntCastChecked<int32>(IDLocationPair.Value.Y);
+							return true;
+						}
 					}
 				}
 			}
-		}
-		if (const FVector2D* Location = Style.Display.Locations.Find(NodeGuid))
-		{
-			NodePosX = UE::LWC::FloatToIntCastChecked<int32>(Location->X);
-			NodePosY = UE::LWC::FloatToIntCastChecked<int32>(Location->Y);
+			if (const FVector2D* Location = Node->Style.Display.Locations.Find(NodeGuid))
+			{
+				NodePosX = UE::LWC::FloatToIntCastChecked<int32>(Location->X);
+				NodePosY = UE::LWC::FloatToIntCastChecked<int32>(Location->Y);
 
-			return true;
+				return true;
+			}
 		}
 	}
 
@@ -643,7 +645,11 @@ void UMetasoundEditorGraphNode::OnUpdateCommentText(const FString& NewComment)
 		const FScopedTransaction Transaction(LOCTEXT("CommentCommitted", "Comment Changed"));
 		Modify();
 		NodeComment = NewComment;
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		FNodeHandle NodeHandle = GetNodeHandle();
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
 		FMetasoundFrontendNodeStyle Style = NodeHandle->GetNodeStyle();
 		Style.Display.Comment = NewComment;
 		NodeHandle->SetNodeStyle(Style);
@@ -818,7 +824,7 @@ FString UMetasoundEditorGraphMemberNode::GetFindReferenceSearchString_Impl(EGetF
 	
 		if (!GraphMember->GetDisplayName().IsEmpty())
 		{
-			NameToSearch = GraphMember->GetDisplayName().ToString();		
+			NameToSearch = GraphMember->GetDisplayName().ToString();
 		}
 		else
 		{
@@ -1119,10 +1125,18 @@ void UMetasoundEditorGraphExternalNode::CacheBreadcrumb()
 {
 	using namespace Metasound::Frontend;
 	using namespace Metasound::Editor;
-	FConstNodeHandle NodeHandle = GetConstNodeHandle();
-	const FNodeRegistryKey RegistryKey(NodeHandle->GetClassMetadata());
-	Breadcrumb.bIsClassNative = FMetasoundFrontendRegistryContainer::Get()->IsNodeNative(RegistryKey);
-	Breadcrumb.ClassName = NodeHandle->GetClassMetadata().GetClassName();
+
+	if (const FMetasoundFrontendClass* FrontendClass = GetFrontendClass())
+	{
+		const FMetasoundFrontendClassMetadata& Metadata = FrontendClass->Metadata;
+		const bool bIsAssetClass = IMetaSoundAssetManager::GetChecked().IsAssetClass(Metadata);
+
+		Breadcrumb.bIsClassNative = !bIsAssetClass;
+		Breadcrumb.ClassName = Metadata.GetClassName();
+
+		const FMetasoundFrontendNode& Node = GetFrontendNodeChecked();
+		Breadcrumb.NodeConfiguration = Node.Configuration;
+	}
 
 	// Cache template node generation parameters
 	if (const INodeTemplate* Template = INodeTemplateRegistry::Get().FindTemplate(Breadcrumb.ClassName))
@@ -1198,7 +1212,7 @@ void UMetasoundEditorGraphExternalNode::Validate(Metasound::Editor::FGraphNodeVa
 		case EMetasoundFrontendClassType::External:
 		case EMetasoundFrontendClassType::Graph:
 		{
-			const FAssetKey AssetKey(Metadata);
+			const FMetaSoundAssetKey AssetKey(Metadata);
 			if (FMetasoundAssetBase* MetaSoundAsset = IMetaSoundAssetManager::GetChecked().TryLoadAssetFromKey(AssetKey))
 			{
 				if (const UMetasoundEditorGraph* NodeGraph = Cast<UMetasoundEditorGraph>(MetaSoundAsset->GetGraph()))
@@ -1312,8 +1326,7 @@ void UMetasoundEditorGraphExternalNode::Validate(Metasound::Editor::FGraphNodeVa
 	}
 
 	// 4. Report if node was nativized
-	const FNodeRegistryKey RegistryKey(Metadata);
-	bool bNewIsClassNative = FMetasoundFrontendRegistryContainer::Get()->IsNodeNative(RegistryKey);
+	const bool bNewIsClassNative = !IMetaSoundAssetManager::GetChecked().IsAssetClass(Metadata);
 	if (bIsClassNative != bNewIsClassNative)
 	{
 		if (bNewIsClassNative)
@@ -1361,7 +1374,7 @@ void UMetasoundEditorGraphExternalNode::Validate(Metasound::Editor::FGraphNodeVa
 
 	// 7. Report if node class is deprecated
 	FMetasoundFrontendClass RegisteredClass;
-	if (FMetasoundFrontendRegistryContainer::Get()->GetFrontendClassFromRegistered(RegistryKey, RegisteredClass))
+	if (FMetasoundFrontendRegistryContainer::Get()->GetFrontendClassFromRegistered(FNodeRegistryKey(Metadata), RegisteredClass))
 	{
 		if (RegisteredClass.Metadata.GetIsDeprecated())
 		{
@@ -1545,22 +1558,26 @@ void UMetasoundEditorGraphVariableNode::CacheBreadcrumb()
 	using namespace Metasound::Frontend;
 
 	Breadcrumb = { };
+
 	if (Variable)
 	{
-		FConstVariableHandle VariableHandle = Variable->GetConstVariableHandle();
+		if (const FMetasoundFrontendVariable* FrontendVariable = Variable->GetFrontendVariable())
+		{
+			Breadcrumb.MemberName = FrontendVariable->Name;
+			Breadcrumb.DataType = FrontendVariable->TypeName;
 
-		Breadcrumb.MemberName = VariableHandle->GetName();
-		Breadcrumb.DataType = VariableHandle->GetDataType();
-		// Hack to reuse the default literals breadcrumb property for variables, which only have a single (rather than paged) literals
-		TMap<FGuid, FMetasoundFrontendLiteral> DefaultLiterals;
-		DefaultLiterals.Add(DefaultPageID, VariableHandle->GetLiteral());
-		Breadcrumb.DefaultLiterals = DefaultLiterals;
+			// Hack to reuse the default literals breadcrumb property for variables, which only have a single (rather than paged) literals
+			Breadcrumb.DefaultLiterals = TMap<FGuid, FMetasoundFrontendLiteral>
+			{
+				{ DefaultPageID, FrontendVariable->Literal }
+			};
 
-		FMetasoundFrontendVertexMetadata VertexMetadata;
-		VertexMetadata.SetDisplayName(VariableHandle->GetDisplayName());
-		VertexMetadata.SetDescription(VariableHandle->GetDescription());
-		
-		Breadcrumb.VertexMetadata = VertexMetadata;
+			FMetasoundFrontendVertexMetadata VertexMetadata;
+			VertexMetadata.SetDisplayName(FrontendVariable->DisplayName);
+			VertexMetadata.SetDescription(FrontendVariable->Description);
+
+			Breadcrumb.VertexMetadata = VertexMetadata;
+		}
 	}
 }
 
@@ -1627,6 +1644,22 @@ FName UMetasoundEditorGraphVariableNode::GetCornerIcon() const
 	}
 
 	return Super::GetCornerIcon();
+}
+
+void UMetasoundEditorGraphVariableNode::GetPinHoverText(const UEdGraphPin& Pin, FString& OutHoverText) const
+{
+	using namespace Metasound::Editor;
+	using namespace Metasound::Frontend;
+
+	if (Variable)
+	{
+		OutHoverText = Variable->GetBreadcrumb().Description.ToString();
+	}
+
+	if (OutHoverText.IsEmpty())
+	{
+		Super::GetPinHoverText(Pin, OutHoverText);
+	}
 }
 
 void UMetasoundEditorGraphVariableNode::PinDefaultValueChanged(UEdGraphPin* Pin)

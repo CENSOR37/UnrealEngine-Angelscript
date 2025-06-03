@@ -1,6 +1,7 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "GameplayInteractionListenSlotEventsTask.h"
+#include "StateTreeAsyncExecutionContext.h"
 #include "StateTreeExecutionContext.h"
 #include "SmartObjectSubsystem.h"
 #include "StateTreeLinker.h"
@@ -45,16 +46,14 @@ EStateTreeRunStatus FGameplayInteractionListenSlotEventsTask::EnterState(FStateT
 		return EStateTreeRunStatus::Failed;
 	}
 
-	FStateTreeEventQueue& EventQueue = Context.GetMutableEventQueue();
 
 	// Start piping Smart Object slot events into State Tree.
-	InstanceData.OnEventHandle = OnEventDelegate->AddLambda([TargetSlot = InstanceData.TargetSlot, &EventQueue, Owner = Context.GetOwner()](const FSmartObjectEventData& Data)
+	InstanceData.OnEventHandle = OnEventDelegate->AddLambda([TargetSlot = InstanceData.TargetSlot, WeakExecutionContext = Context.MakeWeakExecutionContext()](const FSmartObjectEventData& Data)
 	{
 		if (Data.SlotHandle == TargetSlot && Data.Reason == ESmartObjectChangeReason::OnEvent)
 		{
-			UE_VLOG_UELOG(Owner, LogStateTree, VeryVerbose, TEXT("Listen Slot Events: received %s"), *Data.Tag.ToString());
-
-			EventQueue.SendEvent(Owner, Data.Tag, Data.EventPayload);
+			UE_VLOG_UELOG(WeakExecutionContext.GetOwner().Get(), LogStateTree, VeryVerbose, TEXT("Listen Slot Events: received %s"), *Data.Tag.ToString());
+			WeakExecutionContext.SendEvent(Data.Tag, Data.EventPayload);
 		}
 	});
 
@@ -85,7 +84,7 @@ FText FGameplayInteractionListenSlotEventsTask::GetDescription(const FGuid& ID, 
 	check(InstanceData);
 
 	// Slot
-	FText SlotValue = BindingLookup.GetBindingSourceDisplayName(FStateTreePropertyPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, TargetSlot)), Formatting);
+	FText SlotValue = BindingLookup.GetBindingSourceDisplayName(FPropertyBindingPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, TargetSlot)), Formatting);
 	if (SlotValue.IsEmpty())
 	{
 		SlotValue = LOCTEXT("None", "None");

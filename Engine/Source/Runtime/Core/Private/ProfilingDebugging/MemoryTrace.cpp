@@ -22,6 +22,12 @@ UE_TRACE_CHANNEL_DEFINE(MemAllocChannel, "Memory allocations", true)
 void MemoryTrace_InitTags(FMalloc*);
 void MemoryTrace_EnableTracePump();
 
+#if PLATFORM_IOS || PLATFORM_MAC
+void MemoryTrace_InitMemoryProbe();
+#else
+void MemoryTrace_InitMemoryProbe() {}
+#endif
+
 ////////////////////////////////////////////////////////////////////////////////
 namespace
 {
@@ -132,7 +138,13 @@ UE_TRACE_EVENT_BEGIN(Memory, ReallocFreeSystem)
 	UE_TRACE_EVENT_FIELD(uint32, CallstackId)
 UE_TRACE_EVENT_END()
 
-UE_TRACE_EVENT_BEGIN(Memory, MemorySwapOp)
+UE_TRACE_EVENT_BEGIN(Memory, UpdateAlloc) // added in UE 5.6
+	UE_TRACE_EVENT_FIELD(uint64, Address)
+	UE_TRACE_EVENT_FIELD(uint32, CallstackId)
+	UE_TRACE_EVENT_FIELD(uint8, RootHeap)
+UE_TRACE_EVENT_END()
+
+UE_TRACE_EVENT_BEGIN(Memory, MemorySwapOp) // added in UE 5.5
 	UE_TRACE_EVENT_FIELD(uint64, Address) // page fault real address
 	UE_TRACE_EVENT_FIELD(uint32, CallstackId)
 	UE_TRACE_EVENT_FIELD(uint32, CompressedSize)
@@ -323,6 +335,8 @@ static EMemoryTraceInit MemoryTrace_ShouldEnable(int32 ArgC, const ArgCharType* 
 					if (Channel.Equals("memalloc", ESearchCase::IgnoreCase))
 					{
 						Mode |= EMemoryTraceInit::AllocEvents;
+						// The tags and memory scopes are also emitted on the "memalloc" channel.
+						Mode |= EMemoryTraceInit::Tags;
 					}
 					else if (Channel.Equals("callstack", ESearchCase::IgnoreCase))
 					{
@@ -330,7 +344,11 @@ static EMemoryTraceInit MemoryTrace_ShouldEnable(int32 ArgC, const ArgCharType* 
 					}
 					else if (Channel.Equals("memtag", ESearchCase::IgnoreCase))
 					{
-						Mode |= EMemoryTraceInit::Tags;
+						// The "memtag" channel is only used to enable LLM tracing.
+					}
+					else if (Channel.Equals("probing", ESearchCase::IgnoreCase))
+					{
+						Mode |= EMemoryTraceInit::Probing;
 					}
 					else if (Channel.Left(6).Equals("memory", ESearchCase::IgnoreCase))
 					{
@@ -359,12 +377,12 @@ static EMemoryTraceInit MemoryTrace_ShouldEnable(int32 ArgC, const ArgCharType* 
 FMalloc* MemoryTrace_CreateInternal(FMalloc* InMalloc, EMemoryTraceInit Mode)
 {
 	// If allocation events are not desired we don't need to do anything, even
-	// if user has enabled only callstacks it will be enabled later. 
+	// if user has enabled only callstacks it will be enabled later.
 	if (!EnumHasAnyFlags(Mode, EMemoryTraceInit::AllocEvents))
 	{
 		return InMalloc;
 	}
-	
+
 	// Some OSes (i.e. Windows) will terminate all threads except the main
 	// one as part of static deinit. However we may receive more memory
 	// trace events that would get lost as Trace's worker thread has been
@@ -385,6 +403,10 @@ FMalloc* MemoryTrace_CreateInternal(FMalloc* InMalloc, EMemoryTraceInit Mode)
 	if (EnumHasAnyFlags(Mode, EMemoryTraceInit::Callstacks))
 	{
 		CallstackTrace_Create(&GTraceMalloc);
+	}
+	if (EnumHasAnyFlags(Mode, EMemoryTraceInit::Probing))
+	{
+		MemoryTrace_InitMemoryProbe();
 	}
 
 	static FUndestructed<FMallocWrapper> SMallocWrapper;
@@ -634,6 +656,26 @@ void MemoryTrace_ReallocFree(uint64 Address, HeapId RootHeap, uint32 ExternalCal
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+void MemoryTrace_UpdateAlloc(uint64 Address, HeapId RootHeap, uint32 ExternalCallstackId)
+{
+	if (!GTraceAllowed)
+	{
+		return;
+	}
+
+	checkSlow(RootHeap < 16);
+
+	const uint32 CallstackId = ExternalCallstackId ? ExternalCallstackId : GDoNotAllocateInTrace ? 0 : CallstackTrace_GetCurrentId();
+
+	UE_TRACE_LOG(Memory, UpdateAlloc, MemAllocChannel)
+		<< UpdateAlloc.Address(uint64(Address))
+		<< UpdateAlloc.CallstackId(CallstackId)
+		<< UpdateAlloc.RootHeap(uint8(RootHeap));
+
+	MemoryTrace_UpdateInternal();
+}
+
+////////////////////////////////////////////////////////////////////////////////
 void MemoryTrace_SwapOp(uint64 PageAddress, EMemoryTraceSwapOperation SwapOperation, uint32 CompressedSize, uint32 CallstackId)
 {
 	if (!GTraceAllowed)
@@ -730,6 +772,17 @@ void MemoryTrace_UnmarkAllocAsHeap(uint64 Address, HeapId Heap, uint32 ExternalC
 		<< HeapUnmarkAlloc.CallstackId(CallstackId)
 		<< HeapUnmarkAlloc.Heap(Heap);
 }
+
+/////////////////////////////////////////////////////////////////////////////
+FMalloc* MemoryTrace_GetAllocator()
+{
+	if (GTraceMalloc.IsConstructed())
+	{
+		return &GTraceMalloc;
+	}
+	return nullptr;
+}
+
 
 #else // UE_MEMORY_TRACE_ENABLED
 

@@ -5,7 +5,7 @@
 #include "GameFramework/Controller.h"
 #include "AIController.h"
 #include "Perception/AISenseConfig.h"
-#include "Stats/Stats2.h"
+#include "Stats/Stats.h"
 #include "VisualLogger/VisualLogger.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(AIPerceptionComponent)
@@ -546,9 +546,12 @@ void UAIPerceptionComponent::ProcessStimuli()
 		const bool bActorInfoUpdated = SourcedStimulus.Stimulus.WantsToNotifyOnlyOnPerceptionChange() == false 
 			|| SourcedStimulus.Stimulus.WasSuccessfullySensed() != StimulusStore.WasSuccessfullySensed();
 
+		bool bRequiresUpdate = bActorInfoUpdated;
+
 		if (SourcedStimulus.Stimulus.WasSuccessfullySensed())
 		{
-			RefreshStimulus(StimulusStore, SourcedStimulus.Stimulus);
+			bRequiresUpdate |= ConditionallyStoreSuccessfulStimulus(StimulusStore, SourcedStimulus.Stimulus);
+			
 		}
 		else if (StimulusStore.IsExpired() == false)
 		{	
@@ -574,7 +577,7 @@ void UAIPerceptionComponent::ProcessStimuli()
 		}
 
 		// if the new stimulus is "valid" or it's info that "no longer sensed" and it used to be sensed successfully
-		if (bActorInfoUpdated)
+		if (bRequiresUpdate)
 		{
 			// Source Actor is only resolved from SourceKey when required but might already have been resolved for new entry
 			SourceActor = (SourceActor == nullptr) ? CastChecked<AActor>(SourceKey.ResolveObjectPtr(), ECastCheckedType::NullAllowed) : SourceActor;
@@ -614,15 +617,6 @@ void UAIPerceptionComponent::ProcessStimuli()
 		ForgetActor(ActorToForget);
 	}
 
-	// notify anyone interested
-	if (OnTargetPerceptionForgotten.IsBound())
-	{
-		for (AActor* ActorToForget : ActorsToForget)
-		{
-			OnTargetPerceptionForgotten.Broadcast(ActorToForget);
-		}
-	}
-
 	// remove perceptual info related to stale actors
 	for (const TObjectKey<AActor>& SourceKey : DataToRemove)
 	{
@@ -632,14 +626,20 @@ void UAIPerceptionComponent::ProcessStimuli()
 
 void UAIPerceptionComponent::RefreshStimulus(FAIStimulus& StimulusStore, const FAIStimulus& NewStimulus)
 {
+	ConditionallyStoreSuccessfulStimulus(StimulusStore, NewStimulus);
+}
+
+bool UAIPerceptionComponent::ConditionallyStoreSuccessfulStimulus(FAIStimulus& StimulusStore, const FAIStimulus& NewStimulus)
+{
 	// if new stimulus is younger or stronger
 	// note that stimulus Age depends on PerceptionSystem::PerceptionAgingRate. It's possible that 
 	// both already stored and the new stimulus have Age of 0, but stored stimulus' actual age is in [0, PerceptionSystem::PerceptionAgingRate)
 	if (NewStimulus.GetAge() <= StimulusStore.GetAge() || StimulusStore.Strength < NewStimulus.Strength)
 	{
 		StimulusStore = NewStimulus;
-		// update stimulus 
 	}
+
+	return false;
 }
 
 void UAIPerceptionComponent::HandleExpiredStimulus(FAIStimulus& StimulusStore)
@@ -687,6 +687,12 @@ void UAIPerceptionComponent::ForgetActor(AActor* ActorToForget)
 		}
 
 		const int32 NumRemoved = PerceptualData.Remove(ActorToForget);
+
+		// notify anyone interested
+		if (NumRemoved > 0 && OnTargetPerceptionForgotten.IsBound())
+		{
+			OnTargetPerceptionForgotten.Broadcast(ActorToForget);
+		}
 	}
 }
 
@@ -698,6 +704,18 @@ void UAIPerceptionComponent::ForgetAll()
 		if (AIPerceptionSys != nullptr)
 		{
 			AIPerceptionSys->OnListenerForgetsAll(*this);
+		}
+
+		// notify anyone interested
+		if (OnTargetPerceptionForgotten.IsBound())
+		{
+			for (FActorPerceptionContainer::TConstIterator DataIt = GetPerceptualDataConstIterator(); DataIt; ++DataIt)
+			{
+				if (AActor* ActorToForget = DataIt.Value().Target.Get())
+				{
+					OnTargetPerceptionForgotten.Broadcast(ActorToForget);
+				}
+			}
 		}
 
 		PerceptualData.Reset();

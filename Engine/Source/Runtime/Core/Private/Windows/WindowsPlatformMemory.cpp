@@ -31,7 +31,7 @@
 #include <MemoryApi.h> // Include after AllowWindowsPlatformTypes.h
 
 #if ENABLE_LOW_LEVEL_MEM_TRACKER && MIMALLOC_ENABLED
-#include "ThirdParty/IncludeMimAlloc.h"
+#include "Thirdparty/IncludeMiMalloc.h"
 #include "VirtualAllocPageStatus.h"
 #include <winternl.h>
 #endif
@@ -133,12 +133,6 @@ void FWindowsPlatformMemory::Init()
 	DumpStats( *GLog );
 }
 
-// Set rather to use BinnedMalloc2 for binned malloc, can be overridden below
-#define USE_MALLOC_BINNED2 (1)
-#if !defined(USE_MALLOC_BINNED3)
-	#define USE_MALLOC_BINNED3 (0)
-#endif
-
 FMalloc* FWindowsPlatformMemory::BaseAllocator()
 {
 	static FMalloc* Instance = nullptr;
@@ -162,7 +156,7 @@ FMalloc* FWindowsPlatformMemory::BaseAllocator()
 	// Mimalloc is now the default allocator for editor and programs because it has shown
 	// both great performance and as much as half the memory usage of TBB after
 	// heavy editor workloads. See CL 15887498 description for benchmarks.
-	else if ((WITH_EDITORONLY_DATA || IS_PROGRAM) && MIMALLOC_ENABLED) //-V517
+	else if ((WITH_EDITORONLY_DATA || IS_PROGRAM || USING_INSTRUMENTATION) && MIMALLOC_ENABLED) //-V517
 	{
 		AllocatorToUse = EMemoryAllocatorToUse::Mimalloc;
 	}
@@ -721,7 +715,7 @@ FPlatformMemory::FSharedMemoryRegion* FWindowsPlatformMemory::MapNamedSharedMemo
 	if (Ptr == NULL)
 	{
 		DWORD ErrNo = GetLastError();
-		UE_LOG(LogHAL, Warning, TEXT("MapViewOfFile(mapping=0x%x, access=0x%x, OffsetHigh=0, OffsetLow=0, NumBytes=%u) failed with GetLastError() = %d"), 
+		UE_LOG(LogHAL, Warning, TEXT("MapViewOfFile(mapping=0x%" UPTRINT_x_FMT ", access=0x%x, OffsetHigh=0, OffsetLow=0, NumBytes=%" SIZE_T_FMT ") failed with GetLastError() = %d"), 
 			Mapping, OpenMappingAccess, Size,
 			ErrNo
 			);
@@ -757,7 +751,7 @@ bool FWindowsPlatformMemory::UnmapNamedSharedMemoryRegion(FSharedMemoryRegion * 
 			bAllSucceeded = false;
 
 			int ErrNo = GetLastError();
-			UE_LOG(LogHAL, Warning, TEXT("CloseHandle(handle=0x%x) failed with GetLastError() = %d"), 
+			UE_LOG(LogHAL, Warning, TEXT("CloseHandle(handle=0x%" UPTRINT_x_FMT ") failed with GetLastError() = %d"), 
 				WindowsRegion->GetMapping(),
 				ErrNo
 				);

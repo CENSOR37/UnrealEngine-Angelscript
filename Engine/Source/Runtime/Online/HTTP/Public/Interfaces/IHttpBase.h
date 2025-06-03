@@ -17,8 +17,6 @@ namespace EHttpRequestStatus
 		Processing,
 		/** Finished but failed */
 		Failed,
-		/** Failed because it was unable to connect (safe to retry) */
-		Failed_ConnectionError UE_DEPRECATED(5.4, "Failed_ConnectionError has been deprecated, use Failed + EHttpFailureReason::ConnectionError instead"),
 		/** Finished and was successful */
 		Succeeded
 	};
@@ -26,7 +24,6 @@ namespace EHttpRequestStatus
 	/** @return the stringified version of the enum passed in */
 	inline const TCHAR* ToString(EHttpRequestStatus::Type EnumVal)
 	{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		switch (EnumVal)
 		{
 			case NotStarted:
@@ -41,17 +38,12 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 			{
 				return TEXT("Failed");
 			}
-			case Failed_ConnectionError:
-			{
-				return TEXT("ConnectionError");
-			}
 			case Succeeded:
 			{
 				return TEXT("Succeeded");
 			}
 		}
 		return TEXT("");
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
 	inline bool IsFinished(const EHttpRequestStatus::Type Value)
@@ -97,13 +89,12 @@ inline const TCHAR* LexToString(EHttpFailureReason HttpFailureReason)
 class IHttpBase
 {
 public:
-
 	/**
 	 * Get the URL used to send the request.
 	 *
 	 * @return the URL string.
 	 */
-	virtual FString GetURL() const = 0;
+	virtual const FString& GetURL() const = 0;
 
 	/**
 	 * Get the effective URL in case of redirected. If not redirected, it's the same as GetURL
@@ -178,3 +169,6 @@ public:
 	virtual ~IHttpBase() = default;
 };
 
+#if !defined(UE_HTTP_CONNECTION_TIMEOUT_SUPPORT_RETRY)
+#define UE_HTTP_CONNECTION_TIMEOUT_SUPPORT_RETRY UE_DEPRECATED_MACRO(5.6, "UE_HTTP_CONNECTION_TIMEOUT_SUPPORT_RETRY has been deprecated because it is no longer necessary.") 1
+#endif 

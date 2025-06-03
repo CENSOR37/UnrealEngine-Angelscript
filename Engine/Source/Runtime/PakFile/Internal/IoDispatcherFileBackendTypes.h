@@ -5,10 +5,8 @@
 #include "IO/IoAllocators.h"
 #include "IO/IoStore.h"
 #include "IO/IoDispatcherBackend.h"
+#include "IO/IoDispatcherFilesystemStats.h"
 #include "Async/MappedFileHandle.h"
-#include "ProfilingDebugging/CsvProfiler.h"
-#include "ProfilingDebugging/CountersTrace.h"
-#include "Containers/Ticker.h"
 #include "Modules/ModuleInterface.h"
 
 #ifndef PLATFORM_IMPLEMENTS_IO
@@ -40,27 +38,6 @@ struct FFileIoStoreContainerFilePartition
 	std::atomic<int32> StartedReadRequestsCount = 0;
 };
 
-struct FFileIoStoreBlockSignatureTable
-{
-	TArray<FSHAHash> Hashes;
-
-	void AddRef()
-	{
-		++RefCount;
-	}
-
-	void Release()
-	{
-		if (--RefCount == 0)
-		{
-			delete this;
-		}
-	}
-
-private:
-	std::atomic<int64> RefCount = 0;
-};
-
 struct FFileIoStoreContainerFile
 {
 	FFileIoStoreContainerFile() = default;
@@ -73,12 +50,12 @@ struct FFileIoStoreContainerFile
 	uint64 PartitionSize = 0;
 	uint64 CompressionBlockSize = 0;
 	TArray<FName> CompressionMethods;
-	TArray<FIoStoreTocCompressedBlockEntry> CompressionBlocks;
+	TConstArrayView<FIoStoreTocCompressedBlockEntry> CompressionBlocks;
 	FString FilePath;
 	FGuid EncryptionKeyGuid;
 	FAES::FAESKey EncryptionKey;
 	EIoContainerFlags ContainerFlags;
-	TRefCountPtr<FFileIoStoreBlockSignatureTable> BlockSignatureTable;
+	TConstArrayView<FSHAHash> BlockSignatureTable;
 	TArray<FFileIoStoreContainerFilePartition> Partitions;
 	uint32 ContainerInstanceId = 0;
 
@@ -144,7 +121,7 @@ struct FFileIoStoreCompressedBlock
 	FFileIoStoreCompressionContext* CompressionContext = nullptr;
 	uint8* CompressedDataBuffer = nullptr;
 	FAES::FAESKey EncryptionKey;
-	TRefCountPtr<FFileIoStoreBlockSignatureTable> BlockSignatureTable;
+	TConstArrayView<FSHAHash> BlockSignatureTable;
 	const FSHAHash* SignatureHash = nullptr;
 	bool bFailed = false;
 	bool bCancelled = false;
@@ -884,53 +861,6 @@ private:
 	friend class FFileIoStoreReader;
 	friend class FFileIoStoreBufferAllocator;
 
-#if COUNTERSTRACE_ENABLED
-	FCountersTrace::FCounterInt QueuedReadRequestsSizeCounter;
-	FCountersTrace::FCounterInt CompletedReadRequestsSizeCounter;
-	FCountersTrace::FCounterInt QueuedCompressedSizeCounter;
-	FCountersTrace::FCounterInt QueuedUncompressedSizeCounter;
-	FCountersTrace::FCounterInt CompletedCompressedSizeCounter;
-	FCountersTrace::FCounterInt CompletedUncompressedSizeCounter;
-	FCountersTrace::FCounterInt FileSystemSeeksTotalDistanceCounter;
-	FCountersTrace::FCounterInt FileSystemSeeksForwardCountCounter;
-	FCountersTrace::FCounterInt FileSystemSeeksBackwardCountCounter;
-	FCountersTrace::FCounterInt FileSystemSeeksChangeHandleCountCounter;
-	FCountersTrace::FCounterInt FileSystemCompletedRequestsSizeCounter;
-	FCountersTrace::FCounterInt BlockCacheStoredSizeCounter;
-	FCountersTrace::FCounterInt BlockCacheHitSizeCounter;
-	FCountersTrace::FCounterInt BlockCacheMissedSizeCounter;
-	FCountersTrace::FCounterInt ScatteredSizeCounter;
-	FCountersTrace::FCounterInt TocMemoryCounter;
-	FCountersTrace::TCounter<std::atomic<int64>, TraceCounterType_Int> AvailableBuffersCounter;
-#endif
-
-#if CSV_PROFILER_STATS
-	uint64 QueuedFilesystemReadBytes = 0;
-	uint64 QueuedFilesystemReads = 0;
-
-	uint64 QueuedUncompressBytesIn = 0;
-	uint64 QueuedUncompressBytesOut = 0;
-	uint64 QueuedUncompressBlocks = 0;
-#endif
-
-	// Used for seek tracking 
-	const FFileIoStoreContainerFilePartition* LastContainerFilePartition = nullptr;
-	uint64 LastOffset = uint64(-1);
-
-	FTSTicker::FDelegateHandle TickerHandle;
-
-	float BytesToApproxMB(uint64 Bytes)
-	{
-		return float(double(Bytes) / 1024.0 / 1024.0);
-	}
-
-	float BytesToApproxKB(uint64 Bytes)
-	{
-		return float(double(Bytes) / 1024.0);
-	}
-
-	PAKFILE_API bool CsvTick(float DeltaTime);
-
 	PAKFILE_API void OnReadRequestsQueued(const FFileIoStoreReadRequestList& Requests);
 	PAKFILE_API void OnReadRequestsCompleted(const FFileIoStoreReadRequestList& Requests);
 	PAKFILE_API void OnDecompressQueued(const FFileIoStoreCompressedBlock* CompressedBlock);
@@ -955,6 +885,8 @@ private:
 
 	PAKFILE_API void OnBufferReleased();
 	PAKFILE_API void OnBufferAllocated();
+
+	UE::FIoDispatcherFilesystemStats Stats;
 };
 #else
 class FFileIoStoreStats

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "USDMetadata.h"
+#include "USDProjectSettings.h"
 
 #include "AnalyticsBlueprintLibrary.h"
 #include "Engine/EngineTypes.h"
@@ -90,14 +91,67 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "USD|Layer utils")
 	static void InsertSubLayer(const FString& ParentLayerPath, const FString& SubLayerPath, int32 Index = -1);
 
-	UFUNCTION(BlueprintCallable, Category = "USD|Layer utils")
-	static void AddReference(const FString& ReferencingStagePath, const FString& ReferencingPrimPath, const FString& TargetStagePath);
+	/**
+	 * Adds a reference to the layer at AbsoluteFilePath, optionally specifying a target prim inside that layer.
+	 * @param ReferencingStagePath - Stage identifier that contains the referencer prim
+	 * @param ReferencingPrimPath - Path to the referencer prim inside the referencer stage
+	 * @param TargetStagePath - Path to the layer to reference (can be empty for internal references). e.g. "C:\MyFolder\Cube.usda"
+	 * @param TargetPrimPath - Path to a specific prim to reference within the target layer. e.g. "/SomeOtherPrim"
+	 * @param TimeCodeOffset - Offset in timeCodes to author on the reference
+	 * @param TimeCodeScale - TimeCode scale to author on the reference
+	 * @param bUseProjectDefaultTypeHandling - If true it means we will use the ReferencerTypeHandling set on the USD project settings.
+	 *                                         If false it means we will use the provided ReferencerSchemaHandling
+	 * @param ReferencerSchemaHandling - How to behave when Prim has a different type than the referenced prim.
+	 *                                   Passing an unset TOptional will check the project settings for the value instead.
+	 *                                   The default value is MatchReferencedType for backwards compatibility.
+	 *                                   Note: If this is set to ShowDialog, the call may create an Editor transaction.
+	 */
+	 UFUNCTION(BlueprintCallable, Category = "USD|Layer utils")
+	 static void AddReference(
+		 const FString& ReferencingStagePath,
+		 const FString& ReferencingPrimPath,
+		 const FString& TargetStagePath,
+		 const FString& TargetPrimPath = TEXT(""),
+		 double TimeCodeOffset = 0.0,
+		 double TimeCodeScale = 1.0,
+		 bool bUseProjectDefaultTypeHandling = false,
+		 EReferencerTypeHandling ReferencerTypeHandling = EReferencerTypeHandling::MatchReferencedType
+		);
 
+	/**
+	 * Adds a payload to the layer at AbsoluteFilePath, optionally specifying a target prim inside that layer.
+	 * @param ReferencingStagePath - Stage identifier that contains the prim to receive the payload
+	 * @param ReferencingPrimPath - Path to the prim inside the referencing stage that will receive the payload
+	 * @param TargetStagePath - Path to the layer to add as payload (can be empty for internal payloads). e.g. "C:\MyFolder\Cube.usda"
+	 * @param TargetPrimPath - Path to a specific prim to target within the target layer. e.g. "/SomeOtherPrim"
+	 * @param TimeCodeOffset - Offset in timeCodes to author on the payload
+	 * @param TimeCodeScale - TimeCode scale to author on the payload
+	 * @param bUseProjectDefaultTypeHandling - If true it means we will use the ReferencerTypeHandling set on the USD project settings.
+	 *                                         If false it means we will use the provided ReferencerSchemaHandling
+	 * @param ReferencerSchemaHandling - How to behave when Prim has a different type than the target prim.
+	 *                                   Passing an unset TOptional will check the project settings for the value instead.
+	 *                                   The default value is MatchReferencedType for backwards compatibility.
+	 *                                   Note: If this is set to ShowDialog, the call may create an Editor transaction.
+	 */
 	UFUNCTION(BlueprintCallable, Category = "USD|Layer utils")
-	static void AddPayload(const FString& ReferencingStagePath, const FString& ReferencingPrimPath, const FString& TargetStagePath);
+	static void AddPayload(
+		const FString& ReferencingStagePath,
+		const FString& ReferencingPrimPath,
+		const FString& TargetStagePath,
+		const FString& TargetPrimPath = TEXT(""),
+		double TimeCodeOffset = 0.0,
+		double TimeCodeScale = 1.0,
+		bool bUseProjectDefaultTypeHandling = false,
+		EReferencerTypeHandling ReferencerTypeHandling = EReferencerTypeHandling::MatchReferencedType
+	);
 
 	UFUNCTION(BlueprintCallable, Category = "USD|Prim utils")
-	static FString GetPrimPathForObject(const UObject* ActorOrComponent, const FString& ParentPrimPath = TEXT(""), bool bUseActorFolders = false);
+	static FString GetPrimPathForObject(
+		const UObject* ActorOrComponent,
+		const FString& ParentPrimPath = TEXT(""),
+		bool bUseActorFolders = false,
+		const FString& RootPrimName = TEXT("Root")
+	);
 
 	UFUNCTION(BlueprintCallable, Category = "USD|Prim utils")
 	static FString GetSchemaNameForComponent(const USceneComponent* Component);
@@ -153,6 +207,35 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "USD|Analytics")
 	static void ResumeAnalyticsEvents();
+
+	/**
+	 * Begins a UniquePathScope, incrementing the internal scope counter.
+	 *
+	 * During a UniquePathScope, all paths returned by GetUniqueFilePathForExport will be globally unique (i.e. it will
+	 * never return the same path twice).
+	 *
+	 * Opening a scope while another scope is opened has no effect but to increment the scope counter further.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "USD|Exporting utils")
+	static void BeginUniquePathScope();
+
+	/**
+	 * Ends a UniquePathScope, decrementing the internal scope counter.
+	 *
+	 * If the internal scope counter reaches zero (i.e. all previously opened scopes are ended) this also clears the
+	 * cache of unique paths.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "USD|Exporting utils")
+	static void EndUniquePathScope();
+
+	/**
+	 * If we're inside of a UniquePathScope, returns a sanitized (and potentially suffixed) path that is guaranteed
+	 * to not collide with any other path returned from this function during the UniquePathScope.
+	 *
+	 * If we're not inside of a UniquePathScope, returns the sanitized version of DesiredPathWithExtension.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "USD|Exporting utils")
+	static FString GetUniqueFilePathForExport(const FString& DesiredPathWithExtension);
 
 	/**
 	 * Removes all the prim specs for Prim on the given Layer.

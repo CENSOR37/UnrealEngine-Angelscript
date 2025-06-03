@@ -169,6 +169,27 @@ struct FTransferResourceParams
 		check(InBuffer);
 	}
 
+	void SetRect(const FIntRect& Rect)
+	{
+		// Do nothing if this isn't a texture
+		if (!Texture)
+		{
+			return;
+		}
+
+		// Reset the extents to default (zero), if the rect is empty or covers the full extent of the texture.  Forces a more efficient full resource copy.
+		if (Rect.IsEmpty() || (Rect.Min.X == 0 && Rect.Min.Y == 0 && Rect.Max.X == Texture->GetDesc().Extent.X && Rect.Max.Y == Texture->GetDesc().Extent.Y))
+		{
+			Min = FIntVector3(0);
+			Max = FIntVector3(0);
+			return;
+		}
+
+		// Initialize the extent
+		Min = FIntVector3(Rect.Min.X, Rect.Min.Y, 0);
+		Max = FIntVector3(Rect.Max.X, Rect.Max.Y, 1);
+	}
+
 	// The texture which must be must be allocated on both GPUs 
 	FTextureRHIRef Texture;
 	// Or alternately, a buffer that's allocated on both GPUs
@@ -247,9 +268,50 @@ public:
 
 	virtual void RHIDispatchComputeShader(uint32 ThreadGroupCountX, uint32 ThreadGroupCountY, uint32 ThreadGroupCountZ) = 0;
 
+	virtual void RHIRayTraceDispatch(FRHIRayTracingPipelineState* RayTracingPipelineState, FRHIRayTracingShader* RayGenShader,
+		FRHIShaderBindingTable* SBT, const FRayTracingShaderBindings& GlobalResourceBindings,
+		uint32 Width, uint32 Height)
+	{
+		checkNoEntry();
+	}
+
+	void RHIRayTraceDispatch(FRHIRayTracingPipelineState* RayTracingPipelineState, FRHIRayTracingShader* RayGenShader,
+		FRHIRayTracingScene* Scene,
+		const FRayTracingShaderBindings& GlobalResourceBindings,
+		uint32 Width, uint32 Height)
+	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+			RHIRayTraceDispatch(RayTracingPipelineState, RayGenShader,
+				Scene->FindOrCreateShaderBindingTable(RayTracingPipelineState),
+				GlobalResourceBindings,
+				Width, Height);
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+
+	virtual void RHIRayTraceDispatchIndirect(FRHIRayTracingPipelineState* RayTracingPipelineState, FRHIRayTracingShader* RayGenShader,
+		FRHIShaderBindingTable* SBT, const FRayTracingShaderBindings& GlobalResourceBindings,
+		FRHIBuffer* ArgumentBuffer, uint32 ArgumentOffset)
+	{
+		checkNoEntry();
+	}
+
+	void RHIRayTraceDispatchIndirect(FRHIRayTracingPipelineState* RayTracingPipelineState, FRHIRayTracingShader* RayGenShader,
+		FRHIRayTracingScene* Scene,
+		const FRayTracingShaderBindings& GlobalResourceBindings,
+		FRHIBuffer* ArgumentBuffer, uint32 ArgumentOffset)
+	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+			RHIRayTraceDispatchIndirect(RayTracingPipelineState, RayGenShader,
+				Scene->FindOrCreateShaderBindingTable(RayTracingPipelineState),
+				GlobalResourceBindings,
+				ArgumentBuffer, ArgumentOffset);
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+
 	virtual void RHIDispatchIndirectComputeShader(FRHIBuffer* ArgumentBuffer, uint32 ArgumentOffset) = 0;
 
 	virtual void RHISetAsyncComputeBudget(EAsyncComputeBudget Budget) {}
+	virtual void RHISetComputeBudget(ESyncComputeBudget Budget) {}
 
 	virtual void RHIBeginTransitions(TArrayView<const FRHITransition*> Transitions) = 0;
 
@@ -322,15 +384,9 @@ public:
 		checkf(false, TEXT("RHISetShaderUnbinds called when the active RHI hasn't overridden it and GRHIGlobals.NeedsShaderUnbinds is set."));
 	}
 
-	virtual void RHISetStaticUniformBuffers(const FUniformBufferStaticBindings& InUniformBuffers)
-	{
-		/** empty default implementation. */
-	}
+	virtual void RHISetStaticUniformBuffers(const FUniformBufferStaticBindings& InUniformBuffers) = 0;
 
-	virtual void RHISetStaticUniformBuffer(FUniformBufferStaticSlot Slot, FRHIUniformBuffer* UniformBuffer)
-	{
-		/* empty default implementation */
-	}
+	virtual void RHISetStaticUniformBuffer(FUniformBufferStaticSlot Slot, FRHIUniformBuffer* UniformBuffer) = 0;
 
 	virtual void RHISetUniformBufferDynamicOffset(FUniformBufferStaticSlot Slot, uint32 Offset)
 	{
@@ -442,7 +498,7 @@ public:
 		checkNoEntry();
 	}
 
-	virtual void RHIBuildAccelerationStructure(const FRayTracingSceneBuildParams& SceneBuildParams)
+	virtual void RHIBuildAccelerationStructures(TConstArrayView<FRayTracingSceneBuildParams> Params)
 	{
 		checkNoEntry();
 	}
@@ -479,15 +535,19 @@ public:
 #endif
 	void SetTrackedAccess(const FRHITrackedAccessInfo& Info)
 	{
-		check(Info.Resource != nullptr);
-		check(Info.Access != ERHIAccess::Unknown);
-		Info.Resource->TrackedAccess = Info.Access;
+		Info.Resource->SetTrackedAccessFromContext(Info);
 	}
 
 	inline ERHIAccess GetTrackedAccess(const FRHIViewableResource* Resource) const
 	{
 		check(Resource);
-		return Resource->TrackedAccess;
+		return Resource->TrackedAccess.Access;
+	}
+
+	inline ERHIPipeline GetTrackedPipelines(const FRHIViewableResource* Resource) const
+	{
+		check(Resource);
+		return Resource->TrackedAccess.Pipelines != ERHIPipeline::None ? Resource->TrackedAccess.Pipelines : GetPipeline();
 	}
 
 	virtual void* RHIGetNativeCommandBuffer() { return nullptr; }
@@ -577,10 +637,20 @@ struct FRayTracingSceneBuildParams
 	// Unique list of geometries referenced by all instances in this scene.
 	// Any referenced geometry is kept alive while the scene is alive.
 	TConstArrayView<FRHIRayTracingGeometry*> ReferencedGeometries;
-	// One entry per instance
+
+	UE_DEPRECATED(5.6, "No longer necessary.")
 	TConstArrayView<FRHIRayTracingGeometry*> PerInstanceGeometries;
 
 	EAccelerationStructureBuildMode BuildMode = EAccelerationStructureBuildMode::Build;
+
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	FRayTracingSceneBuildParams() = default;
+	FRayTracingSceneBuildParams(const FRayTracingSceneBuildParams&) = default;
+	FRayTracingSceneBuildParams& operator=(const FRayTracingSceneBuildParams&) = default;
+	FRayTracingSceneBuildParams(FRayTracingSceneBuildParams&&) = default;
+	FRayTracingSceneBuildParams& operator=(FRayTracingSceneBuildParams&&) = default;
+	~FRayTracingSceneBuildParams() = default;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 };
 
 struct FCopyBufferRegionParams
@@ -739,10 +809,25 @@ public:
 	*/
 	virtual void RHISetDepthBounds(float MinDepth, float MaxDepth) = 0;
 
+	virtual void RHIGpuHangCommandListCorruption()
+	{
+		/* empty default implementation */
+	}
+
 	virtual void RHISetShadingRate(EVRSShadingRate ShadingRate, EVRSRateCombiner Combiner)
 	{
 		/* empty default implementation */
 	} 
+
+	virtual void RHIBeginParallelRenderPass(TSharedPtr<FRHIParallelRenderPassInfo> InInfo, const TCHAR* InName)
+	{
+		/* empty default implementation */
+	}
+	
+	virtual void RHIEndParallelRenderPass()
+	{
+		/* empty default implementation */
+	}
 	
 	virtual void RHIBeginRenderPass(const FRHIRenderPassInfo& InInfo, const TCHAR* InName) = 0;
 
@@ -765,53 +850,13 @@ public:
 	{
 		checkNoEntry();
 	}
-
-	virtual void RHIRayTraceDispatch(FRHIRayTracingPipelineState* RayTracingPipelineState, FRHIRayTracingShader* RayGenShader,
-		FRHIShaderBindingTable* SBT, const FRayTracingShaderBindings& GlobalResourceBindings,
-		uint32 Width, uint32 Height)
-	{
-		checkNoEntry();
-	}
-
-	void RHIRayTraceDispatch(FRHIRayTracingPipelineState* RayTracingPipelineState, FRHIRayTracingShader* RayGenShader,
-		FRHIRayTracingScene* Scene,
-		const FRayTracingShaderBindings& GlobalResourceBindings,
-		uint32 Width, uint32 Height)
-	{
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		RHIRayTraceDispatch(RayTracingPipelineState, RayGenShader,
-			Scene->FindOrCreateShaderBindingTable(RayTracingPipelineState),
-			GlobalResourceBindings,
-			Width, Height);
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
-
-	virtual void RHIRayTraceDispatchIndirect(FRHIRayTracingPipelineState* RayTracingPipelineState, FRHIRayTracingShader* RayGenShader,
-		FRHIShaderBindingTable* SBT, const FRayTracingShaderBindings& GlobalResourceBindings,
-		FRHIBuffer* ArgumentBuffer, uint32 ArgumentOffset)
-	{
-		checkNoEntry();
-	}
-
-	void RHIRayTraceDispatchIndirect(FRHIRayTracingPipelineState* RayTracingPipelineState, FRHIRayTracingShader* RayGenShader,
-		FRHIRayTracingScene* Scene,
-		const FRayTracingShaderBindings& GlobalResourceBindings,
-		FRHIBuffer* ArgumentBuffer, uint32 ArgumentOffset)
-	{
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		RHIRayTraceDispatchIndirect(RayTracingPipelineState, RayGenShader,
-			Scene->FindOrCreateShaderBindingTable(RayTracingPipelineState),
-			GlobalResourceBindings,
-			ArgumentBuffer, ArgumentOffset);
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
 	
 	virtual void RHISetBindingsOnShaderBindingTable(FRHIShaderBindingTable* SBT, FRHIRayTracingPipelineState* Pipeline, uint32 NumBindings, const FRayTracingLocalShaderBindings* Bindings, ERayTracingBindingType BindingType)
 	{
 		checkNoEntry();
 	}
 
-	virtual void RHICommitShaderBindingTable(FRHIShaderBindingTable* SBT)
+	virtual void RHICommitShaderBindingTable(FRHIShaderBindingTable* SBT, FRHIBuffer* InlineBindingDataBuffer)
 	{
 		checkNoEntry();
 	}
@@ -839,6 +884,12 @@ FORCEINLINE FBoundShaderStateRHIRef RHICreateBoundShaderState(
 	FRHIVertexShader* VertexShader,
 	FRHIPixelShader* PixelShader,
 	FRHIGeometryShader* GeometryShader
+);
+
+FORCEINLINE FBoundShaderStateRHIRef RHICreateBoundShaderState(
+	FRHIAmplificationShader* AmplificationShader,
+	FRHIMeshShader* MeshShader,
+	FRHIPixelShader* PixelShader
 );
 
 

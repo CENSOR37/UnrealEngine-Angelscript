@@ -7,7 +7,7 @@
 #include "PixelCaptureBufferFormat.h"
 #include "PixelCaptureInputFrameRHI.h"
 #include "RHI.h"
-#include "UtilsCommon.h"
+#include "UtilsAsync.h"
 #include "Widgets/SWindow.h"
 
 
@@ -54,7 +54,7 @@ namespace UE::PixelStreaming2
 
 	FString FVideoProducerBackBuffer::ToString()
 	{
-		return TEXT("the Back Buffer");
+		return VideoProducerIdentifiers::FVideoProducerBackBuffer;
 	}
 
 } // namespace UE::PixelStreaming2

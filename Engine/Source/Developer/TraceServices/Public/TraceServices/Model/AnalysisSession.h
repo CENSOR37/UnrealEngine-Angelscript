@@ -22,9 +22,10 @@ class IAnalyzer;
 namespace TraceServices
 {
 
-class ILinearAllocator;
 class IAnalysisCache;
-	
+class ILinearAllocator;
+class IStringStore;
+
 class IProvider
 {
 public:
@@ -67,18 +68,16 @@ struct FTraceSessionMetadata
 struct FAnalysisMessage
 {
 	EMessageSeverity::Type Severity;
-	FString Message;	
+	FString Message;
 };
 
 class IAnalysisSession
 {
 public:
-
-	
 	virtual ~IAnalysisSession() = default;
 	virtual void Stop(bool bAndWait=false) const = 0;
 	virtual void Wait() const = 0;
-	
+
 	virtual const TCHAR* GetName() const = 0;
 	virtual uint32 GetTraceId() const = 0;
 	virtual bool IsAnalysisComplete() const = 0;
@@ -111,15 +110,16 @@ public:
 	virtual void BeginEdit() = 0;
 	virtual void EndEdit() = 0;
 	virtual void WriteAccessCheck() = 0;
-	
+
 	virtual ILinearAllocator& GetLinearAllocator() = 0;
+	virtual IStringStore& GetStringStore() = 0;
 	virtual const TCHAR* StoreString(const TCHAR* String) = 0;
 	virtual const TCHAR* StoreString(const FStringView& String) = 0;
 
 	virtual IAnalysisCache& GetCache() = 0;
-	
-	virtual void AddAnalyzer(UE::Trace::IAnalyzer* Analyzer) = 0;
 
+	virtual void AddAnalyzer(UE::Trace::IAnalyzer* Analyzer) = 0;
+	virtual void AddAnalyzer(TSharedRef<UE::Trace::IAnalyzer> Analyzer) = 0;
 	virtual void AddProvider(const FName& Name, TSharedPtr<IProvider> Provider, TSharedPtr<IEditableProvider> EditableProvider = nullptr) = 0;
 
 	template<typename ProviderType>
@@ -155,7 +155,7 @@ struct FAnalysisSessionReadScope
 private:
 	const IAnalysisSession& AnalysisSession;
 };
-	
+
 struct FAnalysisSessionEditScope
 {
 	FAnalysisSessionEditScope(IAnalysisSession& InAnalysisSession)
@@ -171,5 +171,5 @@ struct FAnalysisSessionEditScope
 
 	IAnalysisSession& AnalysisSession;
 };
-	
+
 } // namespace TraceServices

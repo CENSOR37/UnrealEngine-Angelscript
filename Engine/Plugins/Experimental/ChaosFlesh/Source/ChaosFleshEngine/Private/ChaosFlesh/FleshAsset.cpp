@@ -96,7 +96,7 @@ void UFleshAsset::WriteDataflowContent(const TObjectPtr<UDataflowBaseContent>& D
 		SkeletalContent->SetSkeletalMesh(SkeletalMesh, true);
 
 #if WITH_EDITORONLY_DATA
-		SkeletalContent->SetAnimationAsset(PreviewAnimationAsset.Get());
+		SkeletalContent->SetAnimationAsset(PreviewAnimationAsset.LoadSynchronous());
 		SkeletalContent->SolverTiming = PreviewSolverTiming;
 		SkeletalContent->SolverEvolution = PreviewSolverEvolution;
 		SkeletalContent->SolverCollisions = PreviewSolverCollisions;
@@ -176,7 +176,15 @@ void UDataflowFleshContent::SetActorProperties(TObjectPtr<AActor>& PreviewActor)
 	OverrideStructProperty(PreviewActor, SolverMuscleActivation, TEXT("SolverMuscleActivation"));
 }
 
+#if WITH_EDITOR
 
+void UDataflowFleshContent::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
+{
+	Super::PostEditChangeProperty(PropertyChangedEvent);
+	SetSimulationDirty(true);
+}
+
+#endif //if WITH_EDITOR
 
 
 

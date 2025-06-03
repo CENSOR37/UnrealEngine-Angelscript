@@ -3,6 +3,8 @@
 #include "DataWrappers/ChaosVDJointDataWrappers.h"
 
 #include "DataWrappers/ChaosVDDataSerializationMacros.h"
+#include "UObject/FortniteMainBranchObjectVersion.h"
+
 
 bool FChaosVDJointStateDataWrapper::Serialize(FArchive& Ar)
 {
@@ -44,6 +46,42 @@ bool FChaosVDJointStateDataWrapper::Serialize(FArchive& Ar)
 	Ar << ResimType;
 	Ar << SyncState;
 	
+	return !Ar.IsError();
+}
+
+bool FChaosVDGTJointStateDataWrapper::Serialize(FArchive& Ar)
+{
+	Ar << bHasValidData;
+	if (!bHasValidData)
+	{
+		return !Ar.IsError();
+	}
+
+	EChaosVDGTJointStateFlags StateFlags = EChaosVDGTJointStateFlags::None;
+	
+	if (Ar.IsLoading())
+	{
+		Ar << StateFlags;
+		CVD_UNPACK_BITFIELD_DATA(bIsBreaking, StateFlags, EChaosVDGTJointStateFlags::IsBreaking);
+		CVD_UNPACK_BITFIELD_DATA(bIsBroken, StateFlags, EChaosVDGTJointStateFlags::IsBroken);
+		CVD_UNPACK_BITFIELD_DATA(bDriveTargetChanged, StateFlags, EChaosVDGTJointStateFlags::DriveTargetChanged);
+		CVD_UNPACK_BITFIELD_DATA(bIsViolating, StateFlags, EChaosVDGTJointStateFlags::IsViolating);
+	}
+	else
+	{
+		CVD_UNPACK_BITFIELD_DATA(bIsBreaking, StateFlags, EChaosVDGTJointStateFlags::IsBreaking);
+		CVD_UNPACK_BITFIELD_DATA(bIsBroken, StateFlags, EChaosVDGTJointStateFlags::IsBroken);
+		CVD_UNPACK_BITFIELD_DATA(bDriveTargetChanged, StateFlags, EChaosVDGTJointStateFlags::DriveTargetChanged);
+		CVD_UNPACK_BITFIELD_DATA(bIsViolating, StateFlags, EChaosVDGTJointStateFlags::IsViolating);
+
+		Ar << StateFlags;
+	}
+
+	Ar <<  Force;
+	Ar <<  Torque;
+	Ar <<  LinearViolation;
+	Ar <<  AngularViolation;
+
 	return !Ar.IsError();
 }
 
@@ -187,6 +225,7 @@ bool FChaosVDJointSettingsDataWrapper::Serialize(FArchive& Ar)
 		CVD_PACK_BITFIELD_DATA(bLinearVelocityDriveEnabled0, Flags, EChaosVDJointSettingsFlags::LinearVelocityDriveEnabled0);
 		CVD_PACK_BITFIELD_DATA(bLinearVelocityDriveEnabled1, Flags, EChaosVDJointSettingsFlags::LinearVelocityDriveEnabled1);
 		CVD_PACK_BITFIELD_DATA(bLinearVelocityDriveEnabled2, Flags, EChaosVDJointSettingsFlags::LinearVelocityDriveEnabled2);
+		CVD_PACK_BITFIELD_DATA(bUseLinearSolver, Flags, EChaosVDJointSettingsFlags::UseLinearSolver);
 	}
 	else
 	{
@@ -207,7 +246,8 @@ bool FChaosVDJointSettingsDataWrapper::Serialize(FArchive& Ar)
 		CVD_UNPACK_BITFIELD_DATA(bLinearPositionDriveEnabled2, Flags, EChaosVDJointSettingsFlags::LinearPositionDriveEnable2);
 		CVD_UNPACK_BITFIELD_DATA(bLinearVelocityDriveEnabled0, Flags, EChaosVDJointSettingsFlags::LinearVelocityDriveEnabled0);
 		CVD_UNPACK_BITFIELD_DATA(bLinearVelocityDriveEnabled1, Flags, EChaosVDJointSettingsFlags::LinearVelocityDriveEnabled1);
-		CVD_UNPACK_BITFIELD_DATA(bLinearVelocityDriveEnabled2, Flags, EChaosVDJointSettingsFlags::LinearVelocityDriveEnabled2);;
+		CVD_UNPACK_BITFIELD_DATA(bLinearVelocityDriveEnabled2, Flags, EChaosVDJointSettingsFlags::LinearVelocityDriveEnabled2);
+		CVD_UNPACK_BITFIELD_DATA(bUseLinearSolver, Flags, EChaosVDJointSettingsFlags::UseLinearSolver);;
 
 		Ar << Flags;
 	}
@@ -231,7 +271,13 @@ bool FChaosVDJointConstraint::Serialize(FArchive& Ar)
 	CVD_SERIALIZE_STATIC_ARRAY(Ar, ParticleParIndexes);
 
 	Ar << JointSettings;
-	Ar << JointState;
+	Ar << PhysicsThreadJointState;
+
+	Ar.UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID);
+	if (Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) >= FFortniteMainBranchObjectVersion::AdditionalGameThreadDataSupportInChaosVisualDebugger)
+	{
+		Ar << GameThreadJointState;
+	}
 
 	return !Ar.IsError();
 }

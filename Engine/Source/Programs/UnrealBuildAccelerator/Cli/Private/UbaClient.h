@@ -30,7 +30,9 @@ namespace uba
 			networkBackend = &info.networkBackend;
 			networkBackendMem = new NetworkBackendMemory(info.logWriter);
 			bool ctorSuccess = true;
-			networkClient = new NetworkClient(ctorSuccess, { info.logWriter });
+			NetworkClientCreateInfo ncci(info.logWriter);
+			ncci.workerCount = Min(info.maxProcessorCount, 8u);
+			networkClient = new NetworkClient(ctorSuccess, ncci);
 			if (!ctorSuccess)
 				return false;
 
@@ -40,6 +42,7 @@ namespace uba
 				clientRootDir.Append("Agent").AppendValue(info.index);
 
 			StorageClientCreateInfo storageClientInfo(*networkClient, clientRootDir.data);
+			storageClientInfo.workManager = networkClient;
 			storageClientInfo.zone = info.zone;
 			storageClientInfo.getProxyBackendCallback = [](void* ud, const tchar* h) -> NetworkBackend& { return ((Client*)ud)->GetProxyBackend(h); };
 			storageClientInfo.getProxyBackendUserData = this;
@@ -57,6 +60,7 @@ namespace uba
 				sessionClientInfo.maxProcessCount = info.maxProcessorCount;
 				sessionClientInfo.rootDir = clientRootDir.data;
 				sessionClientInfo.deleteSessionsOlderThanSeconds = 1;
+				sessionClientInfo.name.Append("Agent").AppendValue(info.index);
 
 				sessionClient = new SessionClient(sessionClientInfo);
 				sessionClient->Start();
@@ -72,7 +76,7 @@ namespace uba
 			nsci.receiveTimeoutSeconds = 60;
 
 			StringBuffer<256> prefix;
-			prefix.Append(TC("UbaProxyServer (")).Append(GuidToString(networkClient->GetUid()).str).Append(')');
+			prefix.Append(TCV("UbaProxyServer (")).Append(GuidToString(networkClient->GetUid()).str).Append(')');
 			serverPrefix = prefix.data;
 			bool ctorSuccess = true;
 			proxyNetworkServer = new NetworkServer(ctorSuccess, nsci, serverPrefix.c_str());
@@ -81,7 +85,8 @@ namespace uba
 				delete proxyNetworkServer;
 				return false;
 			}
-			proxyStorage = new StorageProxy(*proxyNetworkServer, *networkClient, storageServerUid, TC("Wooohoo"), storageClient);
+			StorageProxyCreateInfo proxyInfo { *proxyNetworkServer, *networkClient, storageServerUid, TC("Wooohoo"), storageClient };
+			proxyStorage = new StorageProxy(proxyInfo);
 			proxyNetworkServer->StartListen(*networkBackendMem, proxyPort);
 			proxyNetworkServer->StartListen(*networkBackend, proxyPort);
 			return true;

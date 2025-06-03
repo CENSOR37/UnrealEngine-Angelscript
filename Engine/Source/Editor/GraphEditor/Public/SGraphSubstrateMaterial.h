@@ -2,19 +2,9 @@
 
 #pragma once
 
-#include "Internationalization/Text.h"
-#include "Rendering/RenderingCommon.h"
-#include "SGraphPin.h"
+#include "Misc/CoreMiscDefines.h"
 
-class UMaterialGraphNode;
-struct FSubstrateMaterialCompilationOutput;
+UE_DEPRECATED_HEADER(5.6, "This header has moved to the MaterialEditor module. Use MaterialEditor/SGraphSubstrateMaterial.h.")
 
-struct GRAPHEDITOR_API FSubstrateWidget
-{
-	static const TSharedRef<SWidget> ProcessOperator(const FSubstrateMaterialCompilationOutput& CompilationOutput);
-	static const TSharedRef<SWidget> ProcessOperator(const FSubstrateMaterialCompilationOutput& CompilationOutput, const TArray<FGuid>& InGuid);
-	static void GetPinColor(TSharedPtr<SGraphPin>& Out, const UMaterialGraphNode* InNode);
-	static FLinearColor GetConnectionColor();
-	static bool HasInputSubstrateType(const UEdGraphPin* InPin);
-	static bool HasOutputSubstrateType(const UEdGraphPin* InPin);
-};
+// Include the new file so that the project still compiles, but has warnings
+#include "MaterialEditor/SGraphSubstrateMaterial.h"

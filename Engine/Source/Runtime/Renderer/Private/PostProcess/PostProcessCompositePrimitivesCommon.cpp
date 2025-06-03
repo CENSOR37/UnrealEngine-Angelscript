@@ -82,6 +82,16 @@ public:
 		*/
 		return SupportsGen4TAA(Parameters.Platform);
 	}
+
+	static const EPixelFormat OutputFormat = PF_R32_FLOAT;
+
+	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& InParameters, FShaderCompilerEnvironment& OutEnvironment)
+	{
+		FGlobalShader::ModifyCompilationEnvironment(InParameters, OutEnvironment);
+
+		/*Explicitly match PS render target output format to the desc of the texture.*/
+		OutEnvironment.SetRenderTargetOutputFormat(0, OutputFormat);
+	}
 };
 
 class FPopulateCompositeDepthPS : public FGlobalShader
@@ -181,7 +191,7 @@ void TemporalUpscaleDepthPass(
 			FScreenPassTexture History;
 			const FRDGTextureDesc Desc = FRDGTextureDesc::Create2D(
 				Extent * DepthUpsampleFactor,
-				PF_R32_FLOAT,
+				FTemporalUpsampleDepthPS::OutputFormat /* PF_R32_FLOAT */,
 				FClearValueBinding::None,
 				TexCreate_ShaderResource | TexCreate_RenderTargetable);
 
@@ -286,7 +296,7 @@ void PopulateDepthPass(FRDGBuilder& GraphBuilder,
 	FPopulateCompositeDepthPS::FPermutationDomain PermutationVector;
 	PermutationVector.Set<FPopulateCompositeDepthPS::FUseMSAADimension>(NumMSAASamples > 1);
 	PermutationVector.Set< FPopulateCompositeDepthPS::FForceDebugDrawColorOutput>(bForceDrawColor);
-	PermutationVector.Set< FPopulateCompositeDepthPS::FUseMetalMSAAHDRDecodeDim>(bForceDrawColor && bUseMetalPlatformHDRDecode);
+	PermutationVector.Set< FPopulateCompositeDepthPS::FUseMetalMSAAHDRDecodeDim>(NumMSAASamples > 1 && bForceDrawColor && bUseMetalPlatformHDRDecode);
 	TShaderMapRef<FPopulateCompositeDepthPS> PixelShader(View.ShaderMap, PermutationVector);
 
 	FPixelShaderUtils::AddFullscreenPass(

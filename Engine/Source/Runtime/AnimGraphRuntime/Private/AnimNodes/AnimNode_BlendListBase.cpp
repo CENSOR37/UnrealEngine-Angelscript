@@ -42,7 +42,7 @@ void FAnimNode_BlendListBase::Initialize_AnyThread(const FAnimationInitializeCon
 
 void FAnimNode_BlendListBase::Initialize()
 {
-	UBlendProfile* CurrentBlendProfile = GetBlendProfile();
+	SetCurrentBlendProfile(GetBlendProfile());
 
 	const int32 NumPoses = BlendPose.Num();
 
@@ -63,11 +63,25 @@ void FAnimNode_BlendListBase::Initialize()
 			PerBlendData[i].StartAlpha = 0.0f;
 		}
 	}
-	PerBlendData[0].Blend.SetAlpha(1.0f);
 
+	PerBlendData[0].Blend.SetAlpha(1.0f);
+	PerBlendData[0].StartAlpha = 1.0f;
+}
+
+void FAnimNode_BlendListBase::SetCurrentBlendProfile(UBlendProfile* NewBlendProfile)
+{
+	CurrentBlendProfile = NewBlendProfile;
+	if (CurrentBlendProfile && PerBoneSampleData.IsEmpty())
+	{
+		InitializePerBoneData();
+	}
+}
+
+void FAnimNode_BlendListBase::InitializePerBoneData()
+{
 	if (CurrentBlendProfile)
 	{
-		PerBlendData[0].StartAlpha = 1.0f;
+		const int32 NumPoses = BlendPose.Num();
 
 		// Initialise per-bone data
 		PerBoneSampleData.Empty(NumPoses);
@@ -103,13 +117,13 @@ void FAnimNode_BlendListBase::Update_AnyThread(const FAnimationUpdateContext& Co
 	
 	if (NumPoses > 0)
 	{
-		UBlendProfile* CurrentBlendProfile = GetBlendProfile();
-		
 		// Handle a change in the active child index; adjusting the target weights
 		const int32 ChildIndex = GetActiveChildIndex();
 		
 		if (ChildIndex != LastActiveChildIndex)
 		{
+			SetCurrentBlendProfile(GetBlendProfile());	// Blend profile can change based on the active child
+
 			bool LastChildIndexIsInvalid = (LastActiveChildIndex == INDEX_NONE);
 			
 			const float CurrentWeight = PerBlendData[ChildIndex].Weight;
@@ -195,7 +209,7 @@ void FAnimNode_BlendListBase::Update_AnyThread(const FAnimationUpdateContext& Co
 			}
 
 			// When bResetChildOnActivation is true and the weight of the new child is zero, we'll reinitialize the child.
-			if (GetResetChildOnActivation() && CurrentWeight <= ZERO_ANIMWEIGHT_THRESH)
+			if (GetChildUpdateMode() == EBlendListChildUpdateMode::ResetChildOnActivate && CurrentWeight <= ZERO_ANIMWEIGHT_THRESH)
 			{
 				FAnimationInitializeContext ReinitializeContext(Context.AnimInstanceProxy, Context.SharedContext);
 
@@ -238,6 +252,13 @@ void FAnimNode_BlendListBase::Update_AnyThread(const FAnimationUpdateContext& Co
 			{
 				FAnimationUpdateContext ChildContext = Context.FractionalWeight(BlendWeight);
 				
+				UE::Anim::TOptionalScopedGraphMessage<UE::Anim::FAnimInertializationSyncScope> InertializationSync(bRequestedInertializationOnActiveChildIndexChange, ChildContext);
+				BlendPose[i].Update((i == ChildIndex) ? ChildContext : ChildContext.AsInactive());
+			}
+			else if (GetChildUpdateMode() == EBlendListChildUpdateMode::AlwaysTickChildren)
+			{
+				// With always update children on, even if weight is 0 we will update the child
+				FAnimationUpdateContext ChildContext = Context.FractionalWeight(FAnimWeight::GetSmallestRelevantWeight());
 				UE::Anim::TOptionalScopedGraphMessage<UE::Anim::FAnimInertializationSyncScope> InertializationSync(bRequestedInertializationOnActiveChildIndexChange, ChildContext);
 				BlendPose[i].Update((i == ChildIndex) ? ChildContext : ChildContext.AsInactive());
 			}
@@ -290,7 +311,6 @@ void FAnimNode_BlendListBase::Evaluate_AnyThread(FPoseContext& Output)
 
 	if ((NumPoses > 0) && (BlendPose.Num() == BlendWeights.Num()))
 	{
-		UBlendProfile* CurrentBlendProfile = GetBlendProfile();
 		if(NumPoses == 1 && FAnimWeight::IsFullWeight(BlendWeights[PosesToEvaluate[0]]) && CurrentBlendProfile == nullptr)
 		{
 			// Single full weight pose - pass-through fast common case
@@ -384,9 +404,16 @@ EAlphaBlendOption FAnimNode_BlendListBase::GetBlendType() const
 	return GET_ANIM_NODE_DATA(EAlphaBlendOption, BlendType);
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 bool FAnimNode_BlendListBase::GetResetChildOnActivation() const
 {
-	return GET_ANIM_NODE_DATA(bool, bResetChildOnActivation);
+	return GetChildUpdateMode() == EBlendListChildUpdateMode::ResetChildOnActivate;
+}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+EBlendListChildUpdateMode FAnimNode_BlendListBase::GetChildUpdateMode() const
+{
+	return GET_ANIM_NODE_DATA(EBlendListChildUpdateMode, ChildUpateMode);
 }
 
 UCurveFloat* FAnimNode_BlendListBase::GetCustomBlendCurve() const

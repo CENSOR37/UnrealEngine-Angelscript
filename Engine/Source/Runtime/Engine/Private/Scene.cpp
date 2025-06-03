@@ -11,30 +11,6 @@
 #include "DataDrivenShaderPlatformInfo.h"
 #include "UObject/UnrealType.h"
 
-int32 GetMobilePlanarReflectionMode()
-{
-	static const auto MobilePlanarReflectionModeCVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.Mobile.PlanarReflectionMode"));
-
-	return MobilePlanarReflectionModeCVar->GetValueOnAnyThread();
-}
-
-int32 GetMobilePixelProjectedReflectionQuality()
-{
-	static const auto MobilePixelProjectedReflectionQualityCVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.Mobile.PixelProjectedReflectionQuality"));
-
-	return MobilePixelProjectedReflectionQualityCVar->GetValueOnAnyThread();
-}
-
-bool IsMobilePixelProjectedReflectionEnabled(EShaderPlatform ShaderPlatform)
-{
-	return IsMobilePlatform(ShaderPlatform) && IsMobileHDR() && (GetMobilePlanarReflectionMode() == EMobilePlanarReflectionMode::MobilePPRExclusive || GetMobilePlanarReflectionMode() == EMobilePlanarReflectionMode::MobilePPR);
-}
-
-bool IsUsingMobilePixelProjectedReflection(EShaderPlatform ShaderPlatform)
-{
-	return IsMobilePixelProjectedReflectionEnabled(ShaderPlatform) && GetMobilePixelProjectedReflectionQuality() > EMobilePixelProjectedReflectionQuality::Disabled;
-}
-
 void FColorGradingSettings::ExportToPostProcessSettings(FPostProcessSettings* OutPostProcessSettings) const
 {
 	OutPostProcessSettings->bOverride_ColorSaturation = true;
@@ -517,6 +493,8 @@ FPostProcessSettings::FPostProcessSettings()
 	LocalExposureDetailStrength = 1.0f;
 	LocalExposureBlurredLuminanceBlend = 0.6f;
 	LocalExposureBlurredLuminanceKernelSizePercent = 50.0f;
+	LocalExposureHighlightThresholdStrength = 1.0f;
+	LocalExposureShadowThresholdStrength = 1.0f;
 	LocalExposureMiddleGreyBias = 0.0f;
 
 	// next value might get overwritten by r.DefaultFeature.LensFlare
@@ -573,6 +551,7 @@ FPostProcessSettings::FPostProcessSettings()
 	LumenMaxTraceDistance = 20000.0f;
 	LumenDiffuseColorBoost = 1.0f;
 	LumenSkylightLeaking = 0.0f;
+	LumenSkylightLeakingTint = FLinearColor(1.0f, 1.0f, 1.0f, 1.0f);
 	LumenFullSkylightLeakingDistance = 1000.0f;
 
 	ColorGradingIntensity = 1.0f;
@@ -586,6 +565,17 @@ FPostProcessSettings::FPostProcessSettings()
 	DepthOfFieldDepthBlurAmount = 1.0f;
 	DepthOfFieldDepthBlurRadius = 0.0f;
 	DepthOfFieldUseHairDepth = 0;
+	DepthOfFieldPetzvalBokeh = 0;
+	DepthOfFieldPetzvalBokehFalloff = 1.0f;
+	DepthOfFieldPetzvalExclusionBoxExtents = FVector2f::ZeroVector;
+	DepthOfFieldPetzvalExclusionBoxRadius = 0.0f;
+	DepthOfFieldAspectRatioScalar = 1.0f;
+	DepthOfFieldBarrelRadius = 5;
+	DepthOfFieldBarrelLength = 0;
+	for (int Index = 0; Index < UE_ARRAY_COUNT(DepthOfFieldMatteBoxFlags); ++Index)
+	{
+		DepthOfFieldMatteBoxFlags[Index] = {};
+	}
 	DepthOfFieldFocalRegion = 0.0f;
 	DepthOfFieldNearTransitionRegion = 300.0f;
 	DepthOfFieldFarTransitionRegion = 500.0f;
@@ -632,6 +622,9 @@ FPostProcessSettings::FPostProcessSettings()
 	RayTracingTranslucencySamplesPerPixel = 1;
 	RayTracingTranslucencyShadows = EReflectedAndRefractedRayTracedShadows::Hard_shadows;
 	RayTracingTranslucencyRefraction = 1;
+	RayTracingTranslucencyMaxPrimaryHitEvents = 4;
+	RayTracingTranslucencyMaxSecondaryHitEvents = 2;
+	RayTracingTranslucencyUseRayTracedRefraction = 0;
 
 	PathTracingMaxBounces = 32;
 	PathTracingSamplesPerPixel = 2048;
@@ -938,6 +931,13 @@ void FPostProcessSettings::PostSerialize(const FArchive& Ar)
 	}
 }
 #endif
+
+const FPostProcessSettings& FPostProcessSettings::GetDefault()
+{
+	static const FPostProcessSettings DefaultSettings;
+
+	return DefaultSettings;
+}
 
 UScene::UScene(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)

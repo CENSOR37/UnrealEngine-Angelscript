@@ -4,12 +4,10 @@
 
 #include "./PathTracingAtmosphereCommon.ush"
 #include "./PathTracingCloudsCommon.ush"
-#include "../../SkyAtmosphereCommon.ush"
 
 
 Texture2D<float4> CloudAccelerationMap;
 SamplerState CloudAccelerationMapSampler;
-Texture3D<uint4> CloudMap;
 
 // intersect the cloud layer with high precision
 float4 RayCloudIntersectPrecise(float3 Ro, float3 Rd)
@@ -60,19 +58,6 @@ float4 RayCloudIntersectPrecise(float3 Ro, float3 Rd)
 	return Result;
 }
 
-int2 PositionToVoxel(float2 P)
-{
-	float CloudVoxelWidth = 2.0 * SKY_UNIT_TO_CM * CloudClipDistKm / CloudAccelMapResolution;
-	int2 Idx = int2((P + CloudClipDistKm * SKY_UNIT_TO_CM) * rcp(CloudVoxelWidth));
-	return clamp(Idx, 0, CloudAccelMapResolution - 1);
-}
-
-float2 VoxelToPosition(int2 Idx)
-{
-	float CloudVoxelWidth = 2.0 * SKY_UNIT_TO_CM * CloudClipDistKm / CloudAccelMapResolution;
-	return (Idx * CloudVoxelWidth) - CloudClipDistKm * SKY_UNIT_TO_CM;
-}
-
 FVolumeIntersection CloudsIntersect(float3 Origin, float3 Direction, float TMin, float TMax, float PathRoughness)
 {
 	if (PathRoughness > CloudRoughnessCutoff)
@@ -99,7 +84,7 @@ FVolumeIntersection CloudsIntersect(float3 Origin, float3 Direction, float TMin,
 		// isect clip slabs, the AABB our clouds are enclosed in
 		float3 Ro = mul(GetCloudClipBasis(), Origin);
 		float3 Rd = mul(GetCloudClipBasis(), Direction);
-		float3 InvRd = rcp(Rd);
+		float3 InvRd = rcp(max(abs(Rd), 1e-6)) * select(Rd >= 0, 1.0, -1.0); // protect against division by 0
 		float2 Slab0 = (-Ro.xy - CloudClipDistKm * SKY_UNIT_TO_CM) * InvRd.xy;
 		float2 Slab1 = (-Ro.xy + CloudClipDistKm * SKY_UNIT_TO_CM) * InvRd.xy;
 		VolumeTMin = max(VolumeTMin, max(min(Slab0.x, Slab1.x), min(Slab0.y, Slab1.y)));
@@ -112,12 +97,10 @@ FVolumeIntersection CloudsIntersect(float3 Origin, float3 Direction, float TMin,
 #if 1 // use cloud accel map to tighten intersection bounds
 
 		// now that we know the ray length, lets march through the grid to see if we can clip away anything
-		float VoxelWidth = (2 * SKY_UNIT_TO_CM * CloudClipDistKm) / CloudAccelMapResolution;
-		
 		float2 P = Ro.xy + VolumeTMin * Rd.xy;
 		int2 Idx = PositionToVoxel(P);
 		float2 NextCrossingT = VolumeTMin + (VoxelToPosition(Idx + int2(Rd.xy >= 0)) - P) * InvRd.xy;
-		float2 DeltaT = abs(VoxelWidth * InvRd.xy);
+		float2 DeltaT = abs(CloudVoxelWidth * InvRd.xy);
 		int2 Step = select(Rd.xy >= 0, 1, -1);
 		int2 Stop = select(Rd.xy >= 0, CloudAccelMapResolution, -1);
 		
@@ -179,55 +162,4 @@ FVolumeIntersection CloudsIntersect(float3 Origin, float3 Direction, float TMin,
 #endif
 	}
 	return CreateEmptyVolumeIntersection();
-}
-
-FVolumeShadedResult CloudsGetDensity(float3 TranslatedWorldPos)
-{
-	FVolumeShadedResult Result = (FVolumeShadedResult)0;
-
-	float3 WorldPos = DFMultiplyDemote(DFFastSubtract(TranslatedWorldPos, PrimaryView.PreViewTranslation), CM_TO_SKY_UNIT);
-
-	if ((VolumeFlags & PATH_TRACER_VOLUME_VIEW_CLOUD_MAP_ACCEL) != 0)
-	{
-		// debug preview path to visualize the cloud accel map
-		float3 P = mul(GetCloudClipBasis(), TranslatedWorldPos); // WorldToTangent
-		float2 UV = (P.xy * CM_TO_SKY_UNIT + CloudClipDistKm.xx) / (2 * CloudClipDistKm);
-		const int Level = 0;
-		float4 Data = CloudAccelerationMap.SampleLevel(CloudAccelerationMapSampler, UV, Level);
-	
-		float Z = P.z * CM_TO_SKY_UNIT;
-		float Density = (Z > Data.z && Z < Data.w) ? Data.x : 0.0;
-		Result.SigmaT = Density;
-		Result.SigmaSHG = 0.75 * Density;
-		return Result;
-	}
-
-	uint4 Data = 0;
-#if PATH_TRACER_USE_CLOUD_SHADER
-	{
-		// Reference path -- invoke the actual callable shader
-		FPackedPathTracingPayload Payload = (FPackedPathTracingPayload)0;
-		Payload.SetVolumetricCallableShaderInput(
-			DFFastSubtract(TranslatedWorldPos, PrimaryView.PreViewTranslation),
-			GetSphericalPlanetParameters(TranslatedWorldPos, float3(0, 0, 1)).HeightKm
-		);
-		CallShader(CloudCallableShaderId, Payload);
-		Data = Payload.GetVolumetricCallableShaderOutput();
-	}
-#else
-	{
-		// Main path -- via baked cloud map
-		const float3 P = mul(GetCloudClipBasis(), TranslatedWorldPos * CM_TO_SKY_UNIT); // WorldToTangent
-		const float3 UVW = GetUVWFromCloudClipPos(P + float3(0, 0, CloudClipRadiusKm));
-		const int3 GridCoord = int3(floor(float3(CloudMapResolution) * UVW));
-		Data = CloudMap.Load(int4(GridCoord, 0));
-	}
-#endif
-	const FSampleCloudMaterialResult CloudResult = DecodeCloudResult(Data);
-	Result.SigmaT        = CloudResult.Extinction;
-	Result.SigmaSDualHG  = CloudResult.Albedo * Result.SigmaT;
-	Result.Emission      = CloudResult.EmissiveColor;
-	Result.DualPhaseData = float3(CloudResult.PhaseG1, CloudResult.PhaseG2, CloudResult.PhaseBlend);
-	return Result;
-
 }

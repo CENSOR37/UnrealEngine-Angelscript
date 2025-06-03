@@ -73,7 +73,7 @@ struct FRestoreReimportData
 		}
 		EditorObject = Mesh;
 		OriginalName = Mesh->GetName();
-		TMap<FName, FString>* ObjectMetaDataPtr = Mesh->GetOutermost()->GetMetaData()->GetMapForObject(Mesh);
+		TMap<FName, FString>* ObjectMetaDataPtr = Mesh->GetPackage()->GetMetaData().GetMapForObject(Mesh);
 		if (ObjectMetaDataPtr && ObjectMetaDataPtr->Num() > 0)
 		{
 			ObjectMetaData = *ObjectMetaDataPtr;
@@ -116,9 +116,8 @@ struct FRestoreReimportData
 		if (ObjectMetaData.Num() > 0)
 		{
 			//Package was recreate so restore the metadata
-			UMetaData* PackageMetaData = DupObject->GetOutermost()->GetMetaData();
-			checkSlow(PackageMetaData);
-			PackageMetaData->SetObjectValues(DupObject, MoveTemp(ObjectMetaData));
+			FMetaData& PackageMetaData = DupObject->GetPackage()->GetMetaData();
+			PackageMetaData.SetObjectValues(DupObject, MoveTemp(ObjectMetaData));
 		}
 		//Since all loaded package are add to root, we have to remove the dup from the root
 		DupObject->RemoveFromRoot();
@@ -943,11 +942,12 @@ bool UnFbx::FFbxImporter::BuildStaticMeshFromGeometry(FbxNode* Node, UStaticMesh
 
 							FbxColor VertexColor = LayerElementVertexColor->GetDirectArray().GetAt(VectorColorIndex);
 
+							// Clamp manually to avoid wrapping around because of truncation for values outside of the 0.0 to 1.0 range
 							FColor VertexInstanceColor(
-								uint8(255.f*VertexColor.mRed),
-								uint8(255.f*VertexColor.mGreen),
-								uint8(255.f*VertexColor.mBlue),
-								uint8(255.f*VertexColor.mAlpha)
+								uint8(255.f * FMath::Clamp(VertexColor.mRed, 0.0, 1.0)),
+								uint8(255.f * FMath::Clamp(VertexColor.mGreen, 0.0, 1.0)),
+								uint8(255.f * FMath::Clamp(VertexColor.mBlue, 0.0, 1.0)),
+								uint8(255.f * FMath::Clamp(VertexColor.mAlpha, 0.0, 1.0))
 							);
 							VertexInstanceColors[AddedVertexInstanceId] = FVector4f(FLinearColor(VertexInstanceColor));
 						}

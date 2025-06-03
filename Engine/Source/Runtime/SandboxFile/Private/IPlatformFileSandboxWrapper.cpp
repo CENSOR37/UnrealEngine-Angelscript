@@ -9,6 +9,7 @@
 #include "Modules/ModuleManager.h"
 #include "HAL/IPlatformFileModule.h"
 #include "Templates/UniquePtr.h"
+#include "Async/MappedFileHandle.h"
 
 DEFINE_LOG_CATEGORY(SandboxFile);
 
@@ -179,11 +180,11 @@ bool FSandboxPlatformFile::Initialize(IPlatformFile* Inner, const TCHAR* CmdLine
 		{
 			if (InjectedTargetDirectory.Len())
 			{
-				FCommandLine::AddToSubprocessCommandline(*FString::Printf(TEXT("-InjectedSandbox=%s;%s"), *InjectedSourceDirectory, *InjectedTargetDirectory));
+				FCommandLine::AddToSubprocessCommandLine(*FString::Printf(TEXT("-InjectedSandbox=%s;%s"), *InjectedSourceDirectory, *InjectedTargetDirectory), ECommandLineArgumentFlags::AllContexts);
 			}
 			else
 			{
-				FCommandLine::AddToSubprocessCommandline(*FString::Printf(TEXT("-Sandbox=%s"), *SandboxDirectory));
+				FCommandLine::AddToSubprocessCommandLine(*FString::Printf(TEXT("-Sandbox=%s"), *SandboxDirectory), ECommandLineArgumentFlags::AllContexts);
 			}
 		}
 	}
@@ -970,27 +971,39 @@ bool FSandboxPlatformFile::CopyFile(const TCHAR* To, const TCHAR* From, EPlatfor
 	return Result;
 }
 
-IAsyncReadFileHandle* FSandboxPlatformFile::OpenAsyncRead(const TCHAR* Filename)
+IAsyncReadFileHandle* FSandboxPlatformFile::OpenAsyncRead(const TCHAR* Filename, bool bAllowWrite /*= false*/)
 {
 	FString UserFilename(*ConvertToSandboxPath(Filename));
 	if (!OkForInnerAccess(Filename) || LowerLevel->FileExists(*UserFilename))
 	{
-		return LowerLevel->OpenAsyncRead(*UserFilename);
+		return LowerLevel->OpenAsyncRead(*UserFilename, bAllowWrite);
 	}
-	return LowerLevel->OpenAsyncRead(Filename);
+	return LowerLevel->OpenAsyncRead(Filename, bAllowWrite);
 }
+
 void FSandboxPlatformFile::SetAsyncMinimumPriority(EAsyncIOPriorityAndFlags Priority)
 {
 	LowerLevel->SetAsyncMinimumPriority(Priority);
 }
+
 IMappedFileHandle* FSandboxPlatformFile::OpenMapped(const TCHAR* Filename)
+{
+	FOpenMappedResult Result = OpenMappedEx(Filename);
+	if (Result.HasError())
+	{
+		return nullptr;
+	}
+	return Result.StealValue().Release();
+}
+
+FOpenMappedResult FSandboxPlatformFile::OpenMappedEx(const TCHAR* Filename, EOpenReadFlags OpenOptions, int64 MaximumSize)
 {
 	FString UserFilename(*ConvertToSandboxPath(Filename));
 	if (!OkForInnerAccess(Filename) || LowerLevel->FileExists(*UserFilename))
 	{
-		return LowerLevel->OpenMapped(*UserFilename);
+		return LowerLevel->OpenMappedEx(*UserFilename, OpenOptions, MaximumSize);
 	}
-	return LowerLevel->OpenMapped(Filename);
+	return LowerLevel->OpenMappedEx(Filename, OpenOptions, MaximumSize);
 }
 
 /**

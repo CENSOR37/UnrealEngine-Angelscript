@@ -6,7 +6,6 @@
 #include "Elements/Columns/TypedElementCompatibilityColumns.h"
 #include "Elements/Columns/TypedElementMiscColumns.h"
 #include "Elements/Columns/TypedElementTypeInfoColumns.h"
-#include "Elements/Framework/TypedElementIndexHasher.h"
 #include "Elements/Framework/TypedElementQueryBuilder.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "Memento/TypedElementMementoSystem.h"
@@ -16,25 +15,25 @@
 
 namespace UE::Editor::DataStorage
 {
-	UScriptStruct* FAddSyncFromWorldTag::GetType()
+	const UScriptStruct* FAddSyncFromWorldTag::GetType()
 	{
 		return *GetTypeAddress();
 	}
 
-	UScriptStruct** FAddSyncFromWorldTag::GetTypeAddress()
+	const UScriptStruct** FAddSyncFromWorldTag::GetTypeAddress()
 	{
-		static UScriptStruct* Type = FTypedElementSyncFromWorldTag::StaticStruct();
+		static const UScriptStruct* Type = FTypedElementSyncFromWorldTag::StaticStruct();
 		return &Type;
 	}
 
-	UScriptStruct* FAddInteractiveSyncFromWorldTag::GetType()
+	const UScriptStruct* FAddInteractiveSyncFromWorldTag::GetType()
 	{
 		return *GetTypeAddress();
 	}
 
-	UScriptStruct** FAddInteractiveSyncFromWorldTag::GetTypeAddress()
+	const UScriptStruct** FAddInteractiveSyncFromWorldTag::GetTypeAddress()
 	{
-		static UScriptStruct* Type = FTypedElementSyncFromWorldInteractiveTag::StaticStruct();
+		static const UScriptStruct* Type = FTypedElementSyncFromWorldInteractiveTag::StaticStruct();
 		return &Type;
 	}
 
@@ -137,10 +136,10 @@ namespace UE::Editor::DataStorage
 
 	void FPatchData::FPatchCommand::operator()(FBatchAddCompatibleExternalObject& Command)
 	{
-		TArrayView<TWeakObjectPtr<UScriptStruct>> TypeInfoArray = 
-			TArrayView<TWeakObjectPtr<UScriptStruct>>(Command.TypeInfoArray, Command.Count);
+		TArrayView<TWeakObjectPtr<const UScriptStruct>> TypeInfoArray = 
+			TArrayView<TWeakObjectPtr<const UScriptStruct>>(Command.TypeInfoArray, Command.Count);
 
-		for (TWeakObjectPtr<UScriptStruct>& TypeInfo : TypeInfoArray)
+		for (TWeakObjectPtr<const UScriptStruct>& TypeInfo : TypeInfoArray)
 		{
 			TypeInfo = FTypeBatchInfoReinstanced::FindObjectRecursively(Reinstances, TypeInfo);
 			checkf(TypeInfo.IsValid(), TEXT("A script struct has be re-instanced to an object that's not a script struct."))
@@ -157,11 +156,10 @@ namespace UE::Editor::DataStorage
 		FScratchBuffer& ScratchBuffer)
 	{
 		uint32 ReinstanceCount = Commands.GetCommandCount<FTypeInfoReinstanced>();
-		FTypeInfoReinstanced* ReinstanceArray = ScratchBuffer.EmplaceArray<FTypeInfoReinstanced>(ReinstanceCount);
-		TArrayView<FTypeInfoReinstanced> ReinstanceView(ReinstanceArray, ReinstanceCount);
-
+		TArrayView<FTypeInfoReinstanced> ReinstanceArray = ScratchBuffer.EmplaceArray<FTypeInfoReinstanced>(ReinstanceCount);
+		
 		// Populate the list of re-instance data and disable the commands.
-		FTypeInfoReinstanced* ReinstanceArrayIt = ReinstanceArray;
+		FTypeInfoReinstanced* ReinstanceArrayIt = ReinstanceArray.GetData();
 		Commands.ForEach(
 			[&Commands, &ReinstanceArrayIt]
 			(int32 Index, CompatibilityCommandBuffer::TCommandVariant& Command)
@@ -175,10 +173,10 @@ namespace UE::Editor::DataStorage
 			});
 
 		// Add a command to process type information stored in TEDS itself in a later step.
-		Commands.AddCommand<FTypeBatchInfoReinstanced>(FTypeBatchInfoReinstanced{ .Batch = ReinstanceView });
+		Commands.AddCommand<FTypeBatchInfoReinstanced>(FTypeBatchInfoReinstanced{ .Batch = ReinstanceArray });
 
 		// Sort the extracted array by the index of the original value for faster indexing in the future.
-		ReinstanceView.Sort([](const FTypeInfoReinstanced& Lhs, const FTypeInfoReinstanced& Rhs)
+		ReinstanceArray.Sort([](const FTypeInfoReinstanced& Lhs, const FTypeInfoReinstanced& Rhs)
 			{
 				return Lhs.Original.GetWeakPtrTypeHash() < Rhs.Original.GetWeakPtrTypeHash();
 			});
@@ -187,9 +185,8 @@ namespace UE::Editor::DataStorage
 		// There can be a large number of re-instanced type information but typically a limited number of type-to-table mappings. Instead
 		// of searching through all the type information updates, copy the type-to-table locally and rebuild it with update info.
 		using TypeTablePair = TPair<TWeakObjectPtr<UStruct>, TableHandle>;
-		TypeTablePair* TempTypeToTable = ScratchBuffer.EmplaceArray<TypeTablePair>(StorageCompat.TypeToTableMap.Num());
-		TArrayView<TypeTablePair> TempTypeToTableView(TempTypeToTable, StorageCompat.TypeToTableMap.Num());
-		TypeTablePair* TempTypeToTableIt = TempTypeToTable;
+		TArrayView<TypeTablePair> TempTypeToTable = ScratchBuffer.EmplaceArray<TypeTablePair>(StorageCompat.TypeToTableMap.Num());
+		TypeTablePair* TempTypeToTableIt = TempTypeToTable.GetData();
 		for (decltype(StorageCompat.TypeToTableMap)::TIterator It = StorageCompat.TypeToTableMap.CreateIterator(); It; ++It)
 		{
 			TempTypeToTableIt->Key = It.Key();
@@ -197,26 +194,26 @@ namespace UE::Editor::DataStorage
 			++TempTypeToTableIt;
 		}
 		StorageCompat.TypeToTableMap.Reset();
-		for (TypeTablePair It : TempTypeToTableView)
+		for (TypeTablePair It : TempTypeToTable)
 		{
-			StorageCompat.TypeToTableMap.Add(FTypeBatchInfoReinstanced::FindObjectRecursively(ReinstanceView, It.Key), It.Value);
+			StorageCompat.TypeToTableMap.Add(FTypeBatchInfoReinstanced::FindObjectRecursively(ReinstanceArray, It.Key), It.Value);
 		}
 
 		// Patch locally cached type information
-		UScriptStruct** LocalTypeInfoStorage[] =
+		const UScriptStruct** LocalTypeInfoStorage[] =
 		{ 
 			FAddSyncFromWorldTag::GetTypeAddress(),
 			FAddInteractiveSyncFromWorldTag::GetTypeAddress()
 		};
-		TArrayView<UScriptStruct**> LocalTypeInfo(LocalTypeInfoStorage, sizeof(LocalTypeInfoStorage) / sizeof(UScriptStruct**));
-		for (UScriptStruct** TypeInfo : LocalTypeInfo)
+		TArrayView<const UScriptStruct**> LocalTypeInfo(LocalTypeInfoStorage, sizeof(LocalTypeInfoStorage) / sizeof(UScriptStruct**));
+		for (const UScriptStruct** TypeInfo : LocalTypeInfo)
 		{
-			*TypeInfo = Cast<UScriptStruct>(
-				FTypeBatchInfoReinstanced::FindObjectRecursively(ReinstanceView, TWeakObjectPtr<UStruct>(*TypeInfo)));
+			*TypeInfo = Cast<const UScriptStruct>(
+				FTypeBatchInfoReinstanced::FindObjectRecursively(ReinstanceArray, TWeakObjectPtr<const UStruct>(*TypeInfo)));
 		}
 
 		// Patch existing commands with the new type information.
-		Commands.Process(FPatchCommand(ReinstanceView));
+		Commands.Process(FPatchCommand(ReinstanceArray));
 	}
 	
 
@@ -225,7 +222,7 @@ namespace UE::Editor::DataStorage
 	// FPrepareCommands
 	//
 
-	FPrepareCommands::FPrepareCommands(IEditorDataStorageProvider& InStorage, UEditorDataStorageCompatibility& InStorageCompat,
+	FPrepareCommands::FPrepareCommands(ICoreProvider& InStorage, UEditorDataStorageCompatibility& InStorageCompat,
 		CompatibilityCommandBuffer::FCollection& InCommands)
 		: Storage(InStorage)
 		, StorageCompat(InStorageCompat)
@@ -267,8 +264,8 @@ namespace UE::Editor::DataStorage
 	{
 		if (Command.ObjectRow == InvalidRowHandle)
 		{
-			IndexHash Hash = GenerateIndexHash(Command.Object);
-			Command.ObjectRow = Storage.FindIndexedRow(Hash);
+			FMapKeyView Key = FMapKeyView(Command.Object);
+			Command.ObjectRow = Storage.LookupMappedRow(Key);
 			if (!Storage.IsRowAvailable(Command.ObjectRow))
 			{
 				Commands.ReplaceCommand<FNopCommand>(CurrentIndex);
@@ -278,8 +275,8 @@ namespace UE::Editor::DataStorage
 
 	void FPrepareCommands::operator()(FRemoveCompatibleExternalObject& Command)
 	{
-		IndexHash Hash = GenerateIndexHash(Command.Object);
-		Command.ObjectRow = Storage.FindIndexedRow(Hash);
+		FMapKeyView Key = FMapKeyView(Command.Object);
+		Command.ObjectRow = Storage.LookupMappedRow(Key);
 		if (!Storage.IsRowAvailable(Command.ObjectRow))
 		{
 			Commands.ReplaceCommand<FNopCommand>(CurrentIndex);
@@ -304,7 +301,7 @@ namespace UE::Editor::DataStorage
 		}
 	}
 
-	void FPrepareCommands::RunPreparation(IEditorDataStorageProvider& Storage, UEditorDataStorageCompatibility& StorageCompat,
+	void FPrepareCommands::RunPreparation(ICoreProvider& Storage, UEditorDataStorageCompatibility& StorageCompat,
 		CompatibilityCommandBuffer::FCollection& Commands)
 	{
 		FPrepareCommands PrepareVisitor(Storage, StorageCompat, Commands);
@@ -490,7 +487,7 @@ namespace UE::Editor::DataStorage
 	// FCommandProcessor
 	//
 
-	FCommandProcessor::FCommandProcessor(IEditorDataStorageProvider& InStorage, UEditorDataStorageCompatibility& InStorageCompatibility)
+	FCommandProcessor::FCommandProcessor(ICoreProvider& InStorage, UEditorDataStorageCompatibility& InStorageCompatibility)
 		: Storage(InStorage)
 		, StorageCompatibility(InStorageCompatibility)
 		, MementoSystem(InStorageCompatibility.Environment->GetMementoSystem())
@@ -514,7 +511,7 @@ namespace UE::Editor::DataStorage
 		StorageCompatibility.TriggerOnObjectAdded(Object, Object->GetClass(), Row);
 	}
 
-	void FCommandProcessor::SetupRow(RowHandle Row, void* Object, TWeakObjectPtr<UScriptStruct> TypeInfo)
+	void FCommandProcessor::SetupRow(RowHandle Row, void* Object, TWeakObjectPtr<const UScriptStruct> TypeInfo)
 	{
 		Storage.AddColumn(Row, FTypedElementExternalObjectColumn{ .Object = Object });
 		Storage.AddColumn(Row, FTypedElementScriptStructTypeInfoColumn{ .TypeInfo = TypeInfo });
@@ -605,7 +602,7 @@ namespace UE::Editor::DataStorage
 		TConstArrayView<RowHandle> Rows(Batch.RowArray, Batch.Count);
 		RowHandle* RowIterator = Batch.RowArray;
 		void** ObjectIterator = Batch.ObjectArray;
-		TWeakObjectPtr<UScriptStruct>* TypeInfoIterator = Batch.TypeInfoArray;
+		TWeakObjectPtr<const UScriptStruct>* TypeInfoIterator = Batch.TypeInfoArray;
 
 		Storage.BatchAddRow(Batch.Table, Rows, [&RowIterator, &ObjectIterator, &TypeInfoIterator, this](RowHandle Row)
 			{
@@ -827,8 +824,8 @@ namespace UE::Editor::DataStorage
 		// If there are more than 1 adds, batch them together into a batch call and nop the additional adds out.
 		if (Count > 1)
 		{
-			RowHandle* Rows = ScratchBuffer.EmplaceArray<RowHandle>(Count);
-			TWeakObjectPtr<UObject>* Objects = ScratchBuffer.EmplaceArray<TWeakObjectPtr<UObject>>(Count);
+			TArrayView<RowHandle> Rows = ScratchBuffer.AllocateUninitializedArray<RowHandle>(Count);
+			TArrayView<TWeakObjectPtr<UObject>> Objects = ScratchBuffer.EmplaceArray<TWeakObjectPtr<UObject>>(Count);
 
 			Rows[0] = Command.Row;
 			Objects[0] = Command.Object;
@@ -847,8 +844,8 @@ namespace UE::Editor::DataStorage
 			Optimizer.ReplaceLeft<FBatchAddCompatibleUObject>(
 				FBatchAddCompatibleUObject
 				{
-					.ObjectArray = Objects,
-					.RowArray = Rows,
+					.ObjectArray = Objects.GetData(),
+					.RowArray = Rows.GetData(),
 					.Table = Command.Table,
 					.Count = static_cast<uint32>(Count)
 				});
@@ -864,9 +861,9 @@ namespace UE::Editor::DataStorage
 		// If there are more than 1 adds, batch them together into a batch call and nop them out.
 		if (Count > 1)
 		{
-			RowHandle* Rows = ScratchBuffer.EmplaceArray<RowHandle>(Count);
-			void** Objects = ScratchBuffer.EmplaceArray<void*>(Count);
-			TWeakObjectPtr<UScriptStruct>* TypeInfo = ScratchBuffer.EmplaceArray<TWeakObjectPtr<UScriptStruct>>(Count);
+			TArrayView<RowHandle> Rows = ScratchBuffer.AllocateUninitializedArray<RowHandle>(Count);
+			TArrayView<void*> Objects = ScratchBuffer.AllocateUninitializedArray<void*>(Count);
+			TArrayView<TWeakObjectPtr<const UScriptStruct>> TypeInfo = ScratchBuffer.EmplaceArray<TWeakObjectPtr<const UScriptStruct>>(Count);
 
 			Rows[0] = Command.Row;
 			Objects[0] = Command.Object;
@@ -884,9 +881,9 @@ namespace UE::Editor::DataStorage
 			Optimizer.GetLeft().Emplace<FBatchAddCompatibleExternalObject>(
 				FBatchAddCompatibleExternalObject
 				{
-					.ObjectArray = Objects,
-					.TypeInfoArray = TypeInfo,
-					.RowArray = Rows,
+					.ObjectArray = Objects.GetData(),
+					.TypeInfoArray = TypeInfo.GetData(),
+					.RowArray = Rows.GetData(),
 					.Table = Command.Table,
 					.Count = static_cast<uint32>(Count)
 				});

@@ -38,7 +38,7 @@ static FAutoConsoleVariableRef CVarIrisLogReplicationProtocols(
 	TEXT("If true, log all created replication protocols."
 	));
 
-FReplicationInstanceProtocol* FReplicationProtocolManager::CreateInstanceProtocol(const FReplicationFragments& Fragments)
+FReplicationInstanceProtocol* FReplicationProtocolManager::CreateInstanceProtocol(const FReplicationFragments& Fragments, UE::Net::EReplicationFragmentTraits ObjectTraits)
 {
 	const uint32 FragmentCount = Fragments.Num();
 	if (!ensure(FragmentCount < 65536))
@@ -71,7 +71,7 @@ FReplicationInstanceProtocol* FReplicationProtocolManager::CreateInstanceProtoco
 
 	// Fill in fragment data and fragment pointer
 	uint32 FragmentIt = 0u;
-	EReplicationFragmentTraits AccumulatedTraits = EReplicationFragmentTraits::None;
+	EReplicationFragmentTraits AccumulatedTraits = ObjectTraits;
 	EReplicationFragmentTraits SharedTraits = FragmentCount > 0 ? ~EReplicationFragmentTraits::None : EReplicationFragmentTraits::None;
 	for (const FReplicationFragmentInfo& Info : Fragments)
 	{
@@ -96,10 +96,6 @@ FReplicationInstanceProtocol* FReplicationProtocolManager::CreateInstanceProtoco
 	if (EnumHasAnyFlags(AccumulatedTraits, EReplicationFragmentTraits::NeedsPreSendUpdate))
 	{
 		InstanceTraits |= EReplicationInstanceProtocolTraits::NeedsPreSendUpdate;
-	}
-	if (EnumHasAnyFlags(AccumulatedTraits, EReplicationFragmentTraits::NeedsWorldLocationUpdate))
-	{
-		InstanceTraits |= EReplicationInstanceProtocolTraits::NeedsWorldLocationUpdate;
 	}
 	if (EnumHasAnyFlags(AccumulatedTraits, EReplicationFragmentTraits::HasObjectReference))
 	{
@@ -225,7 +221,7 @@ const FReplicationProtocol* FReplicationProtocolManager::CreateReplicationProtoc
 		const FReplicationProtocolIdentifier NewProtocolId = CalculateProtocolIdentifier(Fragments);
 		if (NewProtocolId != ProtocolId)
 		{
-			UE_LOG(LogIris, Warning, TEXT("FReplicationProtocolManager::CreateReplicationProtocol Id mismatch when creating protocol named %s with ProtocolId:0x%x"), DebugName, ProtocolId);
+			UE_LOG(LogIris, Warning, TEXT("FReplicationProtocolManager::CreateReplicationProtocol Id mismatch when creating protocol named %s with in ProtocolId:0x%x Calculated ProtocolId:0x%x"), DebugName, ProtocolId, NewProtocolId);
  #if UE_NET_ENABLE_PROTOCOLMANAGER_LOG
  			if (UE_LOG_ACTIVE(LogIris, Warning))
  			{

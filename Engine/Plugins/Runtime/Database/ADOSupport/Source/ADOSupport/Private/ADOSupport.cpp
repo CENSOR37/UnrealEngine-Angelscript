@@ -5,14 +5,6 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogADODataBase, Log, All);
 
-#ifdef PVS_STUDIO
-// Bug in the MSVC preprocessor (as of VS2017 15.9.4) causes ICE when preprocessing files with import directives
-#define USE_ADO_INTEGRATION 0
-#else
-// @todo clang: #import is not supported by Clang on Windows platform, but we currently need this for ADO symbol importing.  For now we disable ADO support in Clang builds.
-#define USE_ADO_INTEGRATION (!PLATFORM_COMPILER_CLANG)
-#endif
-
 #if USE_ADO_INTEGRATION
 #include "Windows/AllowWindowsPlatformTypes.h"
 #include "Windows/AllowWindowsPlatformAtomics.h"
@@ -309,7 +301,11 @@ public:
 		if (FAILED(hr))
 		{
 			FWindowsPlatformMisc::CoUninitialize();
+#if defined(PLATFORM_EXCEPTIONS_DISABLED) && PLATFORM_EXCEPTIONS_DISABLED == 0
 			throw _com_error(hr);
+#else
+			return false;
+#endif 
 		}
 
 		// Open the connection. Operation is synchronous.

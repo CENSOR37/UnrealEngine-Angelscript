@@ -24,8 +24,6 @@ class FIsoNode;
 class FIsoSegment;
 class FLoopNode;
 class FModelMesh;
-class FPoint;
-class FPoint2D;
 class FThinZone2DFinder;
 class FTopologicalFace;
 
@@ -90,12 +88,12 @@ protected:
 	/**
 	 * 2D Coordinate of grid nodes in each space
 	 */
-	TArray<FPoint2D> Points2D[EGridSpace::EndGridSpace];
+	TArray<FVector2d> Points2D[EGridSpace::EndGridSpace];
 
 	/**
 	 * 3D Coordinate of inner nodes
 	 */
-	TArray<FPoint> Points3D;
+	TArray<FVector> Points3D;
 
 	/**
 	 * Surface Normal at each inner nodes
@@ -119,7 +117,7 @@ public:
 	 * Convert an array of points of "DefaultParametric" space into a scaled parametric space
 	 * @see FThinZone2DFinder::BuildBoundarySegments()
 	 */
-	void TransformPoints(EGridSpace DestinationSpace, const TArray<FPoint2D>& InPointsToScale, TArray<FPoint2D>& OutScaledPoints) const;
+	void TransformPoints(EGridSpace DestinationSpace, const TArray<FVector2d>& InPointsToScale, TArray<FVector2d>& OutScaledPoints) const;
 
 	/**
 	 * Builds the scaled parametric spaces
@@ -144,19 +142,19 @@ protected:
 	 * Convert Coordinate of "DefaultParametric" space into a scaled parametric space
 	 * @see ScaleLoops
 	 */
-	void ComputeNewCoordinate(const TArray<FPoint2D>& NewGrid, int32 IndexU, int32 IndexV, const FPoint2D& InPoint, FPoint2D& OutNewScaledPoint) const
+	void ComputeNewCoordinate(const TArray<FVector2d>& NewGrid, int32 IndexU, int32 IndexV, const FVector2d& InPoint, FVector2d& OutNewScaledPoint) const
 	{
 		const FCoordinateGrid& CoordinateGrid = GetCoordinateGrid();
 
-		const FPoint2D& PointU0V0 = NewGrid[(IndexV + 0) * CuttingCount[EIso::IsoU] + (IndexU + 0)];
-		const FPoint2D& PointU1V0 = NewGrid[(IndexV + 0) * CuttingCount[EIso::IsoU] + (IndexU + 1)];
-		const FPoint2D& PointU0V1 = NewGrid[(IndexV + 1) * CuttingCount[EIso::IsoU] + (IndexU + 0)];
-		const FPoint2D& PointU1V1 = NewGrid[(IndexV + 1) * CuttingCount[EIso::IsoU] + (IndexU + 1)];
+		const FVector2d& PointU0V0 = NewGrid[(IndexV + 0) * CuttingCount[EIso::IsoU] + (IndexU + 0)];
+		const FVector2d& PointU1V0 = NewGrid[(IndexV + 0) * CuttingCount[EIso::IsoU] + (IndexU + 1)];
+		const FVector2d& PointU0V1 = NewGrid[(IndexV + 1) * CuttingCount[EIso::IsoU] + (IndexU + 0)];
+		const FVector2d& PointU1V1 = NewGrid[(IndexV + 1) * CuttingCount[EIso::IsoU] + (IndexU + 1)];
 
 		const double U1MinusU0 = CoordinateGrid[EIso::IsoU][IndexU + 1] - CoordinateGrid[EIso::IsoU][IndexU];
-		const double U0MinusU  = CoordinateGrid[EIso::IsoU][IndexU] - InPoint.U;
+		const double U0MinusU  = CoordinateGrid[EIso::IsoU][IndexU] - InPoint.X;
 		const double V1MinusV0 = CoordinateGrid[EIso::IsoV][IndexV + 1] - CoordinateGrid[EIso::IsoV][IndexV];
-		const double V0MinusV  = CoordinateGrid[EIso::IsoV][IndexV] - InPoint.V;
+		const double V0MinusV  = CoordinateGrid[EIso::IsoV][IndexV] - InPoint.Y;
 
 		OutNewScaledPoint =
 			PointU0V0 +
@@ -168,27 +166,27 @@ protected:
 public:
 
 	/**
-	 * @return the FPoint2D (parametric coordinates) of the point at the Index of the grid in the defined grid space
+	 * @return the FVector2d (parametric coordinates) of the point at the Index of the grid in the defined grid space
 	 * @see EGridSpace
 	 * @see Points2D
 	 */
-	const FPoint2D& GetInner2DPoint(EGridSpace Space, int32 Index) const
+	const FVector2d& GetInner2DPoint(EGridSpace Space, int32 Index) const
 	{
 		return Points2D[(int32)Space][Index];
 	}
 
 	/**
-	 * @return the FPoint2D (parametric coordinates) of the point at the Index of the grid in the defined grid space @see EGridSpace
+	 * @return the FVector2d (parametric coordinates) of the point at the Index of the grid in the defined grid space @see EGridSpace
 	 */
-	const FPoint2D& GetInner2DPoint(EGridSpace Space, int32 IndexU, int32 IndexV) const
+	const FVector2d& GetInner2DPoint(EGridSpace Space, int32 IndexU, int32 IndexV) const
 	{
 		return Points2D[(int32)Space][GobalIndex(IndexU, IndexV)];
 	}
 
 	/**
-	 * @return the FPoint (3D coordinates) of the point at the Index of the grid
+	 * @return the FVector (3D coordinates) of the point at the Index of the grid
 	 */
-	const FPoint& GetInner3DPoint(int32 Index) const
+	const FVector& GetInner3DPoint(int32 Index) const
 	{
 		return Points3D[Index];
 	}
@@ -206,7 +204,7 @@ public:
 	/**
 	 * @return the array of 3d points of the grid
 	 */
-	TArray<FPoint>& GetInner3DPoints()
+	TArray<FVector>& GetInner3DPoints()
 	{
 		return Points3D;
 	}
@@ -214,7 +212,7 @@ public:
 	/**
 	 * @return the array of 3d points of the grid
 	 */
-	const TArray<FPoint>& GetInner3DPoints() const
+	const TArray<FVector>& GetInner3DPoints() const
 	{
 		return Points3D;
 	}
@@ -222,7 +220,7 @@ public:
 	/**
 	 * @return the array of 2d points of the grid in the defined space
 	 */
-	const TArray<FPoint2D>& GetInner2DPoints(EGridSpace Space) const
+	const TArray<FVector2d>& GetInner2DPoints(EGridSpace Space) const
 	{
 		return Points2D[(int32)Space];
 	}

@@ -108,14 +108,24 @@ public:
 	}
 
 	// Deprecated
-	bool HasSameObject(const void* InUserObject) const final
+	bool HasSameObject(FDelegateUserObjectConst InUserObject) const final
 	{
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		if (InUserObject.IsUObject())
+		{
+			return UserObjectPtr.HasSameObject(InUserObject.GetUObject());
+		}
+#endif
 		return UserObjectPtr.Get() == InUserObject;
 	}
 
 	bool IsCompactable() const final
 	{
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		return !UserObjectPtr.IsValid(true);
+#else
 		return !UserObjectPtr.Get(true);
+#endif
 	}
 
 	bool IsSafeToExecute() const final
@@ -235,7 +245,7 @@ public:
 	}
 
 	// Deprecated
-	bool HasSameObject(const void* InUserObject) const final
+	bool HasSameObject(FDelegateUserObjectConst InUserObject) const final
 	{
 		return UserObject.HasSameObject(InUserObject);
 	}
@@ -314,8 +324,8 @@ protected:
 };
 
 
-template <typename UserClass, ESPMode SPMode, typename RetValType, typename... ParamTypes, typename UserPolicy, typename FunctorType, typename... VarTypes>
-	class TBaseSPLambdaDelegateInstance<UserClass, SPMode, RetValType(ParamTypes...), UserPolicy, FunctorType, VarTypes...> : public TCommonDelegateInstanceState<RetValType(ParamTypes...), UserPolicy, VarTypes...>
+template <ESPMode SPMode, typename RetValType, typename... ParamTypes, typename UserPolicy, typename FunctorType, typename... VarTypes>
+class TBaseSPLambdaDelegateInstance<SPMode, RetValType(ParamTypes...), UserPolicy, FunctorType, VarTypes...> : public TCommonDelegateInstanceState<RetValType(ParamTypes...), UserPolicy, VarTypes...>
 {
 private:
 	static_assert(std::is_same_v<FunctorType, typename TRemoveReference<FunctorType>::Type>, "FunctorType cannot be a reference");
@@ -323,9 +333,11 @@ private:
 	using Super = TCommonDelegateInstanceState<RetValType(ParamTypes...), UserPolicy, VarTypes...>;
 	using DelegateBaseType = typename UserPolicy::FDelegateExtras;
 
+	using UserClass = const void;
+
 public:
 	template <typename InFunctorType, typename... InVarTypes>
-	explicit TBaseSPLambdaDelegateInstance(const TSharedPtr<UserClass, SPMode>& InContextObject, InFunctorType&& InFunctor, InVarTypes&&... Vars)
+	explicit TBaseSPLambdaDelegateInstance(const TWeakPtr<UserClass, SPMode>& InContextObject, InFunctorType&& InFunctor, InVarTypes&&... Vars)
 		: Super(Forward<InVarTypes>(Vars)...)
 		, ContextObject(InContextObject)
 		, Functor(Forward<InFunctorType>(InFunctor))
@@ -359,7 +371,7 @@ public:
 	}
 
 	// Deprecated
-	bool HasSameObject(const void* InContextObject) const final
+	bool HasSameObject(FDelegateUserObjectConst InContextObject) const final
 	{
 		return ContextObject.Pin().Get() == InContextObject;
 	}
@@ -473,7 +485,7 @@ public:
 	}
 
 	// Deprecated
-	bool HasSameObject(const void* InUserObject) const final
+	bool HasSameObject(FDelegateUserObjectConst InUserObject) const final
 	{
 		return UserObject == InUserObject;
 	}
@@ -599,14 +611,24 @@ public:
 	}
 
 	// Deprecated
-	bool HasSameObject(const void* InUserObject) const final
+	bool HasSameObject(FDelegateUserObjectConst InUserObject) const final
 	{
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		if (InUserObject.IsUObject())
+		{
+			return UserObject.HasSameObject(InUserObject.GetUObject());
+		}
+#endif
 		return (UserObject.Get() == InUserObject);
 	}
 
 	bool IsCompactable() const final
 	{
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		return !UserObject.IsValid(true);
+#else
 		return !UserObject.Get(true);
+#endif
 	}
 
 	bool IsSafeToExecute() const final
@@ -730,7 +752,7 @@ public:
 	}
 
 	// Deprecated
-	bool HasSameObject(const void* UserObject) const final
+	bool HasSameObject(FDelegateUserObjectConst UserObject) const final
 	{
 		// Raw Delegates aren't bound to an object so they can never match
 		return false;
@@ -830,7 +852,7 @@ public:
 	}
 
 	// Deprecated
-	bool HasSameObject(const void* UserObject) const final
+	bool HasSameObject(FDelegateUserObjectConst UserObject) const final
 	{
 		// Functor Delegates aren't bound to a user object so they can never match
 		return false;
@@ -881,14 +903,18 @@ private:
 };
 
 
-template <typename UserClass, typename RetValType, typename... ParamTypes, typename UserPolicy, typename FunctorType, typename... VarTypes>
-class TWeakBaseFunctorDelegateInstance<UserClass, RetValType(ParamTypes...), UserPolicy, FunctorType, VarTypes...> : public TCommonDelegateInstanceState<RetValType(ParamTypes...), UserPolicy, VarTypes...>
+template <typename RetValType, typename... ParamTypes, typename UserPolicy, typename FunctorType, typename... VarTypes>
+class TWeakBaseFunctorDelegateInstance<RetValType(ParamTypes...), UserPolicy, FunctorType, VarTypes...> : public TCommonDelegateInstanceState<RetValType(ParamTypes...), UserPolicy, VarTypes...>
 {
 private:
 	static_assert(std::is_same_v<FunctorType, typename TRemoveReference<FunctorType>::Type>, "FunctorType cannot be a reference");
 
 	using Super            = TCommonDelegateInstanceState<RetValType(ParamTypes...), UserPolicy, VarTypes...>;
 	using DelegateBaseType = typename UserPolicy::FDelegateExtras;
+
+	// A dependency on the template parameter is required here to stop early instantiation of types which are
+	// defined in CoreUObject.
+	using UserClass = std::conditional_t<sizeof...(ParamTypes) == 0, const UObject, const UObject>;
 
 public:
 	template <typename InFunctorType, typename... InVarTypes>
@@ -926,14 +952,24 @@ public:
 	}
 
 	// Deprecated
-	bool HasSameObject(const void* InContextObject) const final
+	bool HasSameObject(FDelegateUserObjectConst InContextObject) const final
 	{
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		if (InContextObject.IsUObject())
+		{
+			return ContextObject.HasSameObject(InContextObject.GetUObject());
+		}
+#endif
 		return GetUObject() == InContextObject;
 	}
 
 	bool IsCompactable() const final
 	{
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		return !ContextObject.IsValid(true);
+#else
 		return !ContextObject.Get(true);
+#endif
 	}
 
 	bool IsSafeToExecute() const final

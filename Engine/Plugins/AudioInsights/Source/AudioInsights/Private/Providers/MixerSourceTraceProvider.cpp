@@ -253,10 +253,21 @@ namespace UE::Audio::Insights
 
 	bool FMixerSourceTraceProvider::ProcessMessages()
 	{
-		auto BumpEntryFunc = [this](const FMixerSourceMessageBase& Msg)
+		auto GetOrCreateEntry = [this](const FMixerSourceStartMessage& Msg)
 		{
 			TSharedPtr<FMixerSourceDashboardEntry>* ToReturn = nullptr;
-			UpdateDeviceEntry(Msg.DeviceId, Msg.PlayOrder, [&ToReturn, &Msg](TSharedPtr<FMixerSourceDashboardEntry>& Entry)
+
+#if !WITH_EDITOR
+			// In standalone Unreal Insights, we don't necessarily know if a sound is still active until we have a corresponding volume message.
+			// Cache any start messages received and only create a device entry once we have also received a volume message.
+			if (SessionCachedMessages.IsValid())
+			{
+				FMixerSourceStartMessage& StartMessage = SessionCachedMessages->PlayOrderToStartMessageMap.FindOrAdd(Msg.PlayOrder, Msg);
+				return ToReturn;
+			}
+#endif // !WITH_EDITOR
+
+			UpdateDeviceEntry(Msg.DeviceId, Msg.PlayOrder, [this, &ToReturn, &Msg](TSharedPtr<FMixerSourceDashboardEntry>& Entry)
 			{
 				if (!Entry.IsValid())
 				{
@@ -271,10 +282,52 @@ namespace UE::Audio::Insights
 			return ToReturn;
 		};
 
-		ProcessMessageQueue<FMixerSourceStartMessage>(TraceMessages.StartMessages, BumpEntryFunc,
+#if !WITH_EDITOR
+		auto GetOrLateCreateEntry = [this](const FMixerSourceMessageBase& Msg)
+		{
+			// If we have cached a start message and have received a volume message for the same PlayOrderID in standalone Unreal Insights,
+			// we can safetly assume that that this sound is active.
+			// Create a new entry and return the result.
+			if (FMixerSourceStartMessage* StartMessage = SessionCachedMessages->PlayOrderToStartMessageMap.Find(Msg.PlayOrder))
+			{
+				UpdateDeviceEntry(StartMessage->DeviceId, StartMessage->PlayOrder, [this, &StartMessage](TSharedPtr<FMixerSourceDashboardEntry>& Entry)
+				{
+					if (!Entry.IsValid())
+					{
+						Entry = MakeShared<FMixerSourceDashboardEntry>();
+						Entry->DeviceId = StartMessage->DeviceId;
+						Entry->PlayOrder = StartMessage->PlayOrder;
+					}
+
+					Entry->Timestamp = StartMessage->Timestamp;
+
+					Entry->Name = *StartMessage->Name;
+					Entry->ComponentId = StartMessage->ComponentId;
+					Entry->SourceId = StartMessage->SourceId;
+
+					SessionCachedMessages->StartCachedMessages.EmplaceBack(*StartMessage);
+					SessionCachedMessages->PlayOrderToStartMessageMap.Remove(StartMessage->PlayOrder);
+				});
+			}
+
+			return FindDeviceEntry(Msg.DeviceId, Msg.PlayOrder);
+		};
+#endif //!WITH_EDITOR
+
+		auto GetEntry = [this](const FMixerSourceMessageBase& Msg)
+		{
+			return FindDeviceEntry(Msg.DeviceId, Msg.PlayOrder);
+		};
+
+		ProcessMessageQueue<FMixerSourceStartMessage>(TraceMessages.StartMessages, GetOrCreateEntry,
 		[this](const FMixerSourceStartMessage& Msg, TSharedPtr<FMixerSourceDashboardEntry>* OutEntry)
 		{
 #if !WITH_EDITOR
+			if (OutEntry == nullptr || !(*OutEntry).IsValid())
+			{
+				return;
+			}
+
 			if (SessionCachedMessages.IsValid())
 			{
 				SessionCachedMessages->StartCachedMessages.EmplaceBack(Msg);
@@ -289,9 +342,19 @@ namespace UE::Audio::Insights
 
 		TArray<int32, TInlineAllocator<64>> EntriesWithPoppedDataPoints;
 
-		ProcessMessageQueue<FMixerSourceVolumeMessage>(TraceMessages.VolumeMessages, BumpEntryFunc,
+		ProcessMessageQueue<FMixerSourceVolumeMessage>(TraceMessages.VolumeMessages,
+#if WITH_EDITOR
+		GetEntry,
+#else
+		GetOrLateCreateEntry,
+#endif // WITH_EDITOR
 		[this, &EntriesWithPoppedDataPoints](const FMixerSourceVolumeMessage& Msg, TSharedPtr<FMixerSourceDashboardEntry>* OutEntry)
 		{
+			if (OutEntry == nullptr || !(*OutEntry).IsValid())
+			{
+				return;
+			}
+
 #if !WITH_EDITOR
 			if (SessionCachedMessages.IsValid())
 			{
@@ -309,9 +372,14 @@ namespace UE::Audio::Insights
 		});
 
 		EntriesWithPoppedDataPoints.Reset();
-		ProcessMessageQueue<FMixerSourcePitchMessage>(TraceMessages.PitchMessages, BumpEntryFunc,
+		ProcessMessageQueue<FMixerSourcePitchMessage>(TraceMessages.PitchMessages, GetEntry,
 		[this, &EntriesWithPoppedDataPoints](const FMixerSourcePitchMessage& Msg, TSharedPtr<FMixerSourceDashboardEntry>* OutEntry)
 		{
+			if (OutEntry == nullptr || !(*OutEntry).IsValid())
+			{
+				return;
+			}
+
 #if !WITH_EDITOR
 			if (SessionCachedMessages.IsValid())
 			{
@@ -329,9 +397,14 @@ namespace UE::Audio::Insights
 		});
 
 		EntriesWithPoppedDataPoints.Reset();
-		ProcessMessageQueue<FMixerSourceLPFFreqMessage>(TraceMessages.LPFFreqMessages, BumpEntryFunc,
+		ProcessMessageQueue<FMixerSourceLPFFreqMessage>(TraceMessages.LPFFreqMessages, GetEntry,
 		[this, &EntriesWithPoppedDataPoints](const FMixerSourceLPFFreqMessage& Msg, TSharedPtr<FMixerSourceDashboardEntry>* OutEntry)
 		{
+			if (OutEntry == nullptr || !(*OutEntry).IsValid())
+			{
+				return;
+			}
+
 #if !WITH_EDITOR
 			if (SessionCachedMessages.IsValid())
 			{
@@ -349,9 +422,14 @@ namespace UE::Audio::Insights
 		});
 
 		EntriesWithPoppedDataPoints.Reset();
-		ProcessMessageQueue<FMixerSourceHPFFreqMessage>(TraceMessages.HPFFreqMessages, BumpEntryFunc,
+		ProcessMessageQueue<FMixerSourceHPFFreqMessage>(TraceMessages.HPFFreqMessages, GetEntry,
 		[this, &EntriesWithPoppedDataPoints](const FMixerSourceHPFFreqMessage& Msg, TSharedPtr<FMixerSourceDashboardEntry>* OutEntry)
 		{
+			if (OutEntry == nullptr || !(*OutEntry).IsValid())
+			{
+				return;
+			}
+
 #if !WITH_EDITOR
 			if (SessionCachedMessages.IsValid())
 			{
@@ -369,9 +447,14 @@ namespace UE::Audio::Insights
 		});
 
 		EntriesWithPoppedDataPoints.Reset();
-		ProcessMessageQueue<FMixerSourceEnvelopeMessage>(TraceMessages.EnvelopeMessages, BumpEntryFunc,
+		ProcessMessageQueue<FMixerSourceEnvelopeMessage>(TraceMessages.EnvelopeMessages, GetEntry,
 		[this, &EntriesWithPoppedDataPoints](const FMixerSourceEnvelopeMessage& Msg, TSharedPtr<FMixerSourceDashboardEntry>* OutEntry)
 		{
+			if (OutEntry == nullptr || !(*OutEntry).IsValid())
+			{
+				return;
+			}
+
 #if !WITH_EDITOR
 			if (SessionCachedMessages.IsValid())
 			{
@@ -389,9 +472,14 @@ namespace UE::Audio::Insights
 		});
 
 		EntriesWithPoppedDataPoints.Reset();
-		ProcessMessageQueue<FMixerSourceDistanceAttenuationMessage>(TraceMessages.DistanceAttenuationMessages, BumpEntryFunc,
+		ProcessMessageQueue<FMixerSourceDistanceAttenuationMessage>(TraceMessages.DistanceAttenuationMessages, GetEntry,
 		[this, &EntriesWithPoppedDataPoints](const FMixerSourceDistanceAttenuationMessage& Msg, TSharedPtr<FMixerSourceDashboardEntry>* OutEntry)
 		{
+			if (OutEntry == nullptr || !(*OutEntry).IsValid())
+			{
+				return;
+			}
+
 #if !WITH_EDITOR
 			if (SessionCachedMessages.IsValid())
 			{
@@ -408,16 +496,11 @@ namespace UE::Audio::Insights
 			(*OutEntry)->DistanceAttenuationDataPoints.Push({ Msg.Timestamp, Msg.DistanceAttenuation });
 		});
 
-		auto GetEntry = [this](const FMixerSourceMessageBase& Msg)
-		{
-			return FindDeviceEntry(Msg.DeviceId, Msg.PlayOrder);
-		};
-
 		ProcessMessageQueue<FMixerSourceStopMessage>(TraceMessages.StopMessages, GetEntry,
 		[this](const FMixerSourceStopMessage& Msg, TSharedPtr<FMixerSourceDashboardEntry>* OutEntry)
 		{
 #if !WITH_EDITOR
-			if (SessionCachedMessages.IsValid())
+			if (SessionCachedMessages.IsValid() || !(*OutEntry).IsValid())
 			{
 				SessionCachedMessages->StopCachedMessages.EmplaceBack(Msg);
 			}
@@ -452,6 +535,8 @@ namespace UE::Audio::Insights
 
 			virtual void OnAnalysisBegin(const FOnAnalysisContext& Context) override
 			{
+				FTraceAnalyzerBase::OnAnalysisBegin(Context);
+
 				UE::Trace::IAnalyzer::FInterfaceBuilder& Builder = Context.InterfaceBuilder;
 				Builder.RouteEvent(RouteId_DistanceAttenuation, "Audio", "MixerSourceDistanceAttenuation");
 				Builder.RouteEvent(RouteId_Envelope, "Audio", "MixerSourceEnvelope");
@@ -460,26 +545,11 @@ namespace UE::Audio::Insights
 				Builder.RouteEvent(RouteId_Start, "Audio", "MixerSourceStart");
 				Builder.RouteEvent(RouteId_Stop, "Audio", "MixerSourceStop");
 				Builder.RouteEvent(RouteId_Volume, "Audio", "MixerSourceVolume");
-
-				bIsFirstTimestampSet = false;
 			}
 
 			virtual bool OnEvent(uint16 RouteId, EStyle Style, const FOnEventContext& Context) override
 			{
 				LLM_SCOPE_BYNAME(TEXT("Insights/FMixerSourceTraceAnalyzer"));
-
-				if (!bIsFirstTimestampSet)
-				{
-					FTraceModule& TraceModule = static_cast<FTraceModule&>(FAudioInsightsModule::GetChecked().GetTraceModule());
-
-					if (TraceModule.GetFirstTimeStamp() < 0.0)
-					{
-						const double CurrentTime = FPlatformTime::Seconds();
-						TraceModule.SetFirstTimeStamp(CurrentTime);
-
-						bIsFirstTimestampSet = true;
-					}
-				}
 
 				FMixerSourceMessages& Messages = GetProvider<FMixerSourceTraceProvider>().TraceMessages;
 				switch (RouteId)
@@ -554,8 +624,6 @@ namespace UE::Audio::Insights
 				RouteId_Stop,
 				RouteId_Volume,
 			};
-
-			bool bIsFirstTimestampSet = false;
 
 			TraceServices::IAnalysisSession& Session;
 		};

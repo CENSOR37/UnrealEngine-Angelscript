@@ -1419,9 +1419,9 @@ void ParseReflectionData(const FShaderCompilerInput& ShaderInput, CrossCompiler:
 		uint32 Index = FPlatformMath::CountTrailingZeros(UAVIndices);
 
 		// UAVs always claim all slots so we don't have conflicts as D3D expects 0-7
-		BufferIndices &= ~(1 << Index);
+		BufferIndices &= ~(1u << Index);
 		TextureIndices &= ~(1llu << uint64(Index));
-		UAVIndices &= ~(1 << Index);
+		UAVIndices &= ~(1u << Index);
 
 		CCHeaderWriter.WriteUAV(UTF8_TO_TCHAR(Binding->name), Index);
 
@@ -1437,9 +1437,9 @@ void ParseReflectionData(const FShaderCompilerInput& ShaderInput, CrossCompiler:
 		uint32 Index = FPlatformMath::CountTrailingZeros(UAVIndices);
 
 		// UAVs always claim all slots so we don't have conflicts as D3D expects 0-7
-		BufferIndices &= ~(1 << Index);
+		BufferIndices &= ~(1u << Index);
 		TextureIndices &= ~(1llu << uint64(Index));
-		UAVIndices &= ~(1 << Index);
+		UAVIndices &= ~(1u << Index);
 
 		CCHeaderWriter.WriteUAV(UTF8_TO_TCHAR(Binding->name), Index);
 		ReflectionOut.StructuredBuffers.Add(Binding->name);
@@ -1455,9 +1455,9 @@ void ParseReflectionData(const FShaderCompilerInput& ShaderInput, CrossCompiler:
 
 		// UAVs always claim all slots so we don't have conflicts as D3D expects 0-7
 		// For texture2d this allows us to emulate atomics with buffers
-		BufferIndices &= ~(1 << Index);
+		BufferIndices &= ~(1u << Index);
 		TextureIndices &= ~(1llu << uint64(Index));
-		UAVIndices &= ~(1 << Index);
+		UAVIndices &= ~(1u << Index);
 
 		CCHeaderWriter.WriteUAV(UTF8_TO_TCHAR(Binding->name), Index);
 
@@ -1487,7 +1487,7 @@ void ParseReflectionData(const FShaderCompilerInput& ShaderInput, CrossCompiler:
 		check(BufferIndices);
 		uint32 Index = FPlatformMath::CountTrailingZeros(BufferIndices);
 
-		BufferIndices &= ~(1 << Index);
+		BufferIndices &= ~(1u << Index);
 
 		SPVRResult = Reflection.ChangeDescriptorBindingNumbers(Binding, Index, GlobalSetId);
 		check(SPVRResult == SPV_REFLECT_RESULT_SUCCESS);
@@ -1539,7 +1539,7 @@ void ParseReflectionData(const FShaderCompilerInput& ShaderInput, CrossCompiler:
 			{
 				check(UBOIndices);
 				uint32 Index = FPlatformMath::CountTrailingZeros(UBOIndices);
-				UBOIndices &= ~(1 << Index);
+				UBOIndices &= ~(1u << Index);
 
 				ReflectionOut.PackedUBOffsets.Add(Index);
 				ReflectionOut.PackedUBRemap.Add(Index);
@@ -1600,7 +1600,7 @@ void ParseReflectionData(const FShaderCompilerInput& ShaderInput, CrossCompiler:
 	for (auto const& Binding : RealUniformBuffers)
 	{
 		uint32 Index = FPlatformMath::CountTrailingZeros(UBOIndices);
-		UBOIndices &= ~(1 << Index);
+		UBOIndices &= ~(1u << Index);
 
 		std::string OldName = Binding->name;
 		std::string NewName = FrequencyPrefix;
@@ -1639,7 +1639,7 @@ void ParseReflectionData(const FShaderCompilerInput& ShaderInput, CrossCompiler:
 	{
 		check(SamplerIndices);
 		uint32 Index = FPlatformMath::CountTrailingZeros(SamplerIndices);
-		SamplerIndices &= ~(1 << Index);
+		SamplerIndices &= ~(1u << Index);
 
 		ReflectionOut.Samplers.Add(UTF8_TO_TCHAR(Binding->name));
 
@@ -2367,9 +2367,20 @@ bool GenerateGlslShader(std::string& OutString, GLSLCompileParameters& GLSLCompi
 		}
 
 		// StructuredBuffers, rename as ci0 format
+		// Presort the rename order to avoid search collisions for names like MyBuffer and MyBufferWithSuffix.
+		using FIndexNamePair = TPair<int32, const std::string&>;
+		TArray<FIndexNamePair> SortedBuffers;
+		SortedBuffers.Reserve(ReflectData.StructuredBuffers.Num());
 		for (const std::string& SBuffer : ReflectData.StructuredBuffers)
 		{
-			std::string NewSBufferName = FrequencyPrefix + std::string("i") + std::to_string(UAVIndex);
+			SortedBuffers.Add(FIndexNamePair(UAVIndex++, SBuffer));
+		}
+		Algo::Sort(SortedBuffers, [](const FIndexNamePair& A, const FIndexNamePair& B){ return A.Value > B.Value; });
+		
+		for (const FIndexNamePair& SortedEntry : SortedBuffers)
+		{
+			const std::string& SBuffer = SortedEntry.Value;
+			std::string NewSBufferName = FrequencyPrefix + std::string("i") + std::to_string(SortedEntry.Key);
 			std::string NewSBufferVarName = NewSBufferName + std::string("_VAR");
 
 			std::string SearchString = "} " + SBuffer;
@@ -2399,8 +2410,6 @@ bool GenerateGlslShader(std::string& OutString, GLSLCompileParameters& GLSLCompi
 				OutString.replace(CurPos, ReplacementSubStr.size() + 4, NewSBufferName);
 				CurPos = OutString.find(ReplacementSubStr + ".");
 			}
-
-			UAVIndex++;
 		}
 
 		for (const auto& pair : ReflectData.UniformVarNames)
@@ -2654,8 +2663,6 @@ bool GenerateDeferredMobileShaders(std::string& GlslSource, GLSLCompileParameter
 		OutString += ESVersionString + "\n";
 		OutString += "#ifdef UE_MRT_FRAMEBUFFER_FETCH\n";
 
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS		// FShaderCompilerDefinitions will be made internal in the future, marked deprecated until then
-
 		FShaderCompilerDefinitions CompileFlagsCopy = *GLSLCompileParams.TargetDesc->CompileFlags;
 
 		// Add defines for FBF in spirv-glsl
@@ -2682,8 +2689,6 @@ bool GenerateDeferredMobileShaders(std::string& GlslSource, GLSLCompileParameter
 		}
 
 		*GLSLCompileParams.TargetDesc->CompileFlags = CompileFlagsCopy;
-
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		OutString += FBFSourceString;
 
@@ -2738,9 +2743,7 @@ bool GenerateDeferredMobileShaders(std::string& GlslSource, GLSLCompileParameter
 					DefineValue = GBufferOutputNames[i];
 				}
 
-				PRAGMA_DISABLE_DEPRECATION_WARNINGS		// FShaderCompilerDefinitions will be made internal in the future, marked deprecated until then
 				GLSLCompileParams.TargetDesc->CompileFlags->SetDefine(*DefineKey, *DefineValue);
-				PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			}
 		}
 
@@ -2853,13 +2856,9 @@ static bool CompileToGlslWithShaderConductor(
 		SourceData = HlslFrameBufferDeclarations + SourceData;
 	}
 	
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS		// FShaderCompilerDefinitions will be made internal in the future, marked deprecated until then
-
 	// Inject additional macro definitions to circumvent missing features: external textures
 	FShaderCompilerDefinitions AdditionalDefines;
 	AdditionalDefines.SetDefine(TEXT("TextureExternal"), TEXT("Texture2D"));
-
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	uint32_t BlendFlags = GetDecalBlendFlags(Input);
 
@@ -2927,8 +2926,6 @@ static bool CompileToGlslWithShaderConductor(
 
 		CrossCompiler::FShaderConductorTarget TargetDesc;
 
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS		// FShaderCompilerDefinitions will be made internal in the future, marked deprecated until then
-
 		TargetDesc.CompileFlags->SetDefine(TEXT("relax_nan_checks"), 1);
 
 		switch (Version)
@@ -2957,8 +2954,6 @@ static bool CompileToGlslWithShaderConductor(
 			TargetDesc.Version = 320;
 			break;
 		}
-
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		TSet<FString> ExternalTextures;
 		int32 Pos = 0;
@@ -3275,7 +3270,7 @@ static TSharedPtr<ANSICHAR> PrepareCodeForOfflineCompilationInternal(const GLSLV
 
 	const int32 SourceLen = StrOutSource.Len();
 	TSharedPtr<ANSICHAR> RetShaderSource = MakeShareable(new ANSICHAR[SourceLen + 1]);
-	FCStringAnsi::Strcpy(RetShaderSource.Get(), SourceLen + 1, TCHAR_TO_ANSI(*StrOutSource));
+	FCStringAnsi::Strncpy(RetShaderSource.Get(), TCHAR_TO_ANSI(*StrOutSource), SourceLen + 1);
 
 	return RetShaderSource;
 }

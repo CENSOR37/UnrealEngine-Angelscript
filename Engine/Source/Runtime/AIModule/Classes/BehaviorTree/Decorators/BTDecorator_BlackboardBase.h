@@ -24,11 +24,12 @@ class UBTDecorator_BlackboardBase : public UBTDecorator
 
 #if WITH_EDITOR
 	AIMODULE_API virtual FName GetNodeIconName() const override;
+	AIMODULE_API virtual FString GetErrorMessage() const override;
 #endif
 
 public:
 	/** get name of selected blackboard key */
-	AIMODULE_API FName GetSelectedBlackboardKey() const;
+	FName GetSelectedBlackboardKey() const;
 
 protected:
 

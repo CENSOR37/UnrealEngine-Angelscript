@@ -2,8 +2,8 @@
 
 #pragma once
 
-//#include "Templates/Decay.h"
-#include "Templates/Invoke.h"
+#include "Templates/Invoke.h" // for older _MSC_FULL_VER only - see usage below
+#include "Templates/Projection.h"
 #include "Templates/ReversePredicate.h"
 
 #include <type_traits>
@@ -52,12 +52,18 @@ namespace AlgoImpl
 	 * @param	Heap		Pointer to the first element of a binary heap.
 	 * @param	Index		Node index.
 	 * @param	Count		Size of the heap.
-	 * @param	Projection	The projection to apply to the elements.
+	 * @param	InProj		The projection to apply to the elements.
 	 * @param	Predicate	A binary predicate object used to specify if one element should precede another.
 	 */
 	template <typename RangeValueType, typename IndexType, typename ProjectionType, typename PredicateType>
-	FORCEINLINE void HeapSiftDown(RangeValueType* Heap, IndexType Index, const IndexType Count, const ProjectionType& Projection, const PredicateType& Predicate)
+	FORCEINLINE void HeapSiftDown(RangeValueType* Heap, IndexType Index, const IndexType Count, const ProjectionType& InProj, const PredicateType& Predicate)
 	{
+// Workaround for a codegen bug that was discovered related to member function pointer projections that are virtual
+#if defined(_MSC_FULL_VER) && _MSC_FULL_VER < 194134123
+		const ProjectionType& Proj = InProj;
+#else
+		auto&& Proj = Projection(InProj);
+#endif
 		while (!HeapIsLeaf(Index, Count))
 		{
 			const IndexType LeftChildIndex = HeapGetLeftChildIndex(Index);
@@ -66,10 +72,19 @@ namespace AlgoImpl
 			IndexType MinChildIndex = LeftChildIndex;
 			if (RightChildIndex < Count)
 			{
-				MinChildIndex = Predicate( Invoke(Projection, Heap[LeftChildIndex]), Invoke(Projection, Heap[RightChildIndex]) ) ? LeftChildIndex : RightChildIndex;
+// Workaround for a codegen bug that was discovered related to member function pointer projections that are virtual
+#if defined(_MSC_FULL_VER) && _MSC_FULL_VER < 194134123
+				MinChildIndex = Predicate( Invoke(Proj, Heap[LeftChildIndex]), Invoke(Proj, Heap[RightChildIndex]) ) ? LeftChildIndex : RightChildIndex;
+#else
+				MinChildIndex = Predicate( Proj(Heap[LeftChildIndex]), Proj(Heap[RightChildIndex]) ) ? LeftChildIndex : RightChildIndex;
+#endif
 			}
 
-			if (!Predicate( Invoke(Projection, Heap[MinChildIndex]), Invoke(Projection, Heap[Index]) ))
+#if defined(_MSC_FULL_VER) && _MSC_FULL_VER < 194134123
+			if (!Predicate( Invoke(Proj, Heap[MinChildIndex]), Invoke(Proj, Heap[Index]) ))
+#else
+			if (!Predicate( Proj(Heap[MinChildIndex]), Proj(Heap[Index]) ))
+#endif
 			{
 				break;
 			}
@@ -85,18 +100,29 @@ namespace AlgoImpl
 	 * @param	Heap		Pointer to the first element of a binary heap.
 	 * @param	RootIndex	How far to go up?
 	 * @param	NodeIndex	Node index.
-	 * @param	Projection	The projection to apply to the elements.
+	 * @param	InProj		The projection to apply to the elements.
 	 * @param	Predicate	A binary predicate object used to specify if one element should precede another.
 	 *
 	 * @return	The new index of the node that was at NodeIndex
 	 */
 	template <class RangeValueType, typename IndexType, typename ProjectionType, class PredicateType>
-	FORCEINLINE IndexType HeapSiftUp(RangeValueType* Heap, IndexType RootIndex, IndexType NodeIndex, const ProjectionType& Projection, const PredicateType& Predicate)
+	FORCEINLINE IndexType HeapSiftUp(RangeValueType* Heap, IndexType RootIndex, IndexType NodeIndex, const ProjectionType& InProj, const PredicateType& Predicate)
 	{
+// Workaround for a codegen bug that was discovered related to member function pointer projections that are virtual
+#if defined(_MSC_FULL_VER) && _MSC_FULL_VER < 194134123
+		const ProjectionType& Proj = InProj;
+#else
+		auto&& Proj = Projection(InProj);
+#endif
 		while (NodeIndex > RootIndex)
 		{
 			IndexType ParentIndex = HeapGetParentIndex(NodeIndex);
-			if (!Predicate( Invoke(Projection, Heap[NodeIndex]), Invoke(Projection, Heap[ParentIndex]) ))
+// Workaround for a codegen bug that was discovered related to member function pointer projections that are virtual
+#if defined(_MSC_FULL_VER) && _MSC_FULL_VER < 194134123
+			if (!Predicate( Invoke(Proj, Heap[NodeIndex]), Invoke(Proj, Heap[ParentIndex]) ))
+#else
+			if (!Predicate( Proj(Heap[NodeIndex]), Proj(Heap[ParentIndex]) ))
+#endif
 			{
 				break;
 			}
@@ -114,11 +140,11 @@ namespace AlgoImpl
 	 *
 	 * @param	First		pointer to the first element to heapify
 	 * @param	Num			the number of items to heapify
-	 * @param	Projection	The projection to apply to the elements.
+	 * @param	Proj		The projection to apply to the elements.
 	 * @param	Predicate	A binary predicate object used to specify if one element should precede another.
 	 */
 	template <typename RangeValueType, typename IndexType, typename ProjectionType, typename PredicateType>
-	FORCEINLINE void HeapifyInternal(RangeValueType* First, IndexType Num, ProjectionType Projection, PredicateType Predicate)
+	FORCEINLINE void HeapifyInternal(RangeValueType* First, IndexType Num, ProjectionType Proj, PredicateType Predicate)
 	{
 		if constexpr (std::is_signed_v<IndexType>)
 		{
@@ -133,7 +159,7 @@ namespace AlgoImpl
 		IndexType Index = HeapGetParentIndex(Num - 1);
 		for (;;)
 		{
-			HeapSiftDown(First, Index, Num, Projection, Predicate);
+			HeapSiftDown(First, Index, Num, Proj, Predicate);
 			if (Index == 0)
 			{
 				return;
@@ -148,10 +174,11 @@ namespace AlgoImpl
 	 *
 	 * @param	First		pointer to the first element to sort
 	 * @param	Num			the number of elements to sort
-	 * @param	Predicate	predicate class
+	 * @param	Proj		The projection to apply to the elements.
+	 * @param	Predicate	A binary predicate object used to specify if one element should precede another.
 	 */
 	template <typename RangeValueType, typename IndexType, typename ProjectionType, class PredicateType>
-	void HeapSortInternal(RangeValueType* First, IndexType Num, ProjectionType Projection, PredicateType Predicate)
+	void HeapSortInternal(RangeValueType* First, IndexType Num, ProjectionType Proj, PredicateType Predicate)
 	{
 		if constexpr (std::is_signed_v<IndexType>)
 		{
@@ -164,13 +191,17 @@ namespace AlgoImpl
 		}
 
 		TReversePredicate< PredicateType > ReversePredicateWrapper(Predicate); // Reverse the predicate to build a max-heap instead of a min-heap
-		HeapifyInternal(First, Num, Projection, ReversePredicateWrapper);
+		HeapifyInternal(First, Num, Proj, ReversePredicateWrapper);
 
 		for (IndexType Index = Num - 1; Index > 0; Index--)
 		{
 			Swap(First[0], First[Index]);
 
-			HeapSiftDown(First, (IndexType)0, Index, Projection, ReversePredicateWrapper);
+			HeapSiftDown(First, (IndexType)0, Index, Proj, ReversePredicateWrapper);
 		}
 	}
 }
+
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "Templates/Invoke.h"
+#endif

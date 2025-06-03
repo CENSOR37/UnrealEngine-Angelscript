@@ -78,10 +78,6 @@ struct FKey
 	INPUTCORE_API bool IsAxis1D() const;
 	INPUTCORE_API bool IsAxis2D() const;
 	INPUTCORE_API bool IsAxis3D() const;
-	UE_DEPRECATED(4.26, "Please use IsAxis1D instead.")
-	INPUTCORE_API bool IsFloatAxis() const;
-	UE_DEPRECATED(4.26, "Please use IsAxis2D/IsAxis3D instead.")
-	INPUTCORE_API bool IsVectorAxis() const;
 	INPUTCORE_API bool IsDigital() const;
 	INPUTCORE_API bool IsAnalog() const;
 	INPUTCORE_API bool IsBindableInBlueprints() const;
@@ -160,11 +156,6 @@ struct FKeyDetails
 		// Gesture input types such as Flick, Pinch, and Rotate
 		Gesture					 = 1 << 12,
 
-		// Deprecated. Replace with axis definitions for clarity.
-
-		FloatAxis  UE_DEPRECATED(4.26, "Please use Axis1D instead.") = Axis1D,
-		VectorAxis UE_DEPRECATED(4.26, "Please use Axis2D/Axis3D instead.") = Axis3D,
-
 		NoFlags                  = 0,
 	};
 
@@ -179,10 +170,6 @@ struct FKeyDetails
 	FORCEINLINE bool IsAxis2D() const { return AxisType == EInputAxisType::Axis2D; }
 	FORCEINLINE bool IsAxis3D() const { return AxisType == EInputAxisType::Axis3D; }
 	FORCEINLINE bool IsButtonAxis() const { return AxisType == EInputAxisType::Button; }	// Analog 1D axis emulating a digital button press.
-	UE_DEPRECATED(4.26, "Please use IsAxis1D instead.")
-	FORCEINLINE bool IsFloatAxis() const { return IsAxis1D(); }
-	UE_DEPRECATED(4.26, "Please use IsAxis2D/IsAxis3D instead.")
-	FORCEINLINE bool IsVectorAxis() const { return IsAxis2D() || IsAxis3D(); }
 	FORCEINLINE bool IsAnalog() const { return IsAxis1D() || IsAxis2D() || IsAxis3D(); }
 	FORCEINLINE bool IsDigital() const { return !IsAnalog(); }
 	FORCEINLINE bool IsBindableInBlueprints() const { return bIsBindableInBlueprints != 0; }
@@ -440,6 +427,7 @@ struct EKeys
 	static INPUTCORE_API const FKey Gamepad_Special_Left;
 	static INPUTCORE_API const FKey Gamepad_Special_Left_X;
 	static INPUTCORE_API const FKey Gamepad_Special_Left_Y;
+	static INPUTCORE_API const FKey Gamepad_Special_Left_Touched;
 	static INPUTCORE_API const FKey Gamepad_Special_Right;
 	static INPUTCORE_API const FKey Gamepad_FaceButton_Bottom;
 	static INPUTCORE_API const FKey Gamepad_FaceButton_Right;
@@ -476,10 +464,6 @@ struct EKeys
 	static INPUTCORE_API const FKey Gesture_Flick;
 	static INPUTCORE_API const FKey Gesture_Rotate;
 
-	// PS4-specific
-	UE_DEPRECATED(5.0, "This key has deprecated and will be removed. Use GamePad_Special_Left/Right instead.")
-	static INPUTCORE_API const FKey PS4_Special;
-
 	// Steam Controller Specific
 	static INPUTCORE_API const FKey Steam_Touch_0;
 	static INPUTCORE_API const FKey Steam_Touch_1;
@@ -502,8 +486,6 @@ struct EKeys
 	static INPUTCORE_API const FKey Android_Menu;
 
 	// HTC Vive Controller
-	UE_DEPRECATED(5.1, "This key has been deprecated and will be removed.")
-	static INPUTCORE_API const FKey Vive_Left_System_Click;
 	static INPUTCORE_API const FKey Vive_Left_Grip_Click;
 	static INPUTCORE_API const FKey Vive_Left_Menu_Click;
 	static INPUTCORE_API const FKey Vive_Left_Trigger_Click;
@@ -517,8 +499,6 @@ struct EKeys
 	static INPUTCORE_API const FKey Vive_Left_Trackpad_Down;
 	static INPUTCORE_API const FKey Vive_Left_Trackpad_Left;
 	static INPUTCORE_API const FKey Vive_Left_Trackpad_Right;
-	UE_DEPRECATED(5.1, "This key has been deprecated and will be removed.")
-	static INPUTCORE_API const FKey Vive_Right_System_Click;
 	static INPUTCORE_API const FKey Vive_Right_Grip_Click;
 	static INPUTCORE_API const FKey Vive_Right_Menu_Click;
 	static INPUTCORE_API const FKey Vive_Right_Trigger_Click;
@@ -601,8 +581,6 @@ struct EKeys
 	static INPUTCORE_API const FKey OculusTouch_Right_B_Click;
 	static INPUTCORE_API const FKey OculusTouch_Right_A_Touch;
 	static INPUTCORE_API const FKey OculusTouch_Right_B_Touch;
-	UE_DEPRECATED(5.1, "This key has been deprecated and will be removed.")
-	static INPUTCORE_API const FKey OculusTouch_Right_System_Click;
 	static INPUTCORE_API const FKey OculusTouch_Right_Grip_Click;
 	static INPUTCORE_API const FKey OculusTouch_Right_Grip_Axis;
 	static INPUTCORE_API const FKey OculusTouch_Right_Trigger_Click;
@@ -623,10 +601,6 @@ struct EKeys
 	static INPUTCORE_API const FKey ValveIndex_Left_B_Click;
 	static INPUTCORE_API const FKey ValveIndex_Left_A_Touch;
 	static INPUTCORE_API const FKey ValveIndex_Left_B_Touch;
-	UE_DEPRECATED(5.1, "This key has been deprecated and will be removed.")
-	static INPUTCORE_API const FKey ValveIndex_Left_System_Click;
-	UE_DEPRECATED(5.1, "This key has been deprecated and will be removed.")
-	static INPUTCORE_API const FKey ValveIndex_Left_System_Touch;
 	static INPUTCORE_API const FKey ValveIndex_Left_Grip_Axis;
 	static INPUTCORE_API const FKey ValveIndex_Left_Grip_Force;
 	static INPUTCORE_API const FKey ValveIndex_Left_Trigger_Click;
@@ -654,10 +628,6 @@ struct EKeys
 	static INPUTCORE_API const FKey ValveIndex_Right_B_Click;
 	static INPUTCORE_API const FKey ValveIndex_Right_A_Touch;
 	static INPUTCORE_API const FKey ValveIndex_Right_B_Touch;
-	UE_DEPRECATED(5.1, "This key has been deprecated and will be removed.")
-	static INPUTCORE_API const FKey ValveIndex_Right_System_Click;
-	UE_DEPRECATED(5.1, "This key has been deprecated and will be removed.")
-	static INPUTCORE_API const FKey ValveIndex_Right_System_Touch;
 	static INPUTCORE_API const FKey ValveIndex_Right_Grip_Axis;
 	static INPUTCORE_API const FKey ValveIndex_Right_Grip_Force;
 	static INPUTCORE_API const FKey ValveIndex_Right_Trigger_Click;
@@ -702,7 +672,8 @@ struct EKeys
 
 	static INPUTCORE_API void Initialize();
 	static INPUTCORE_API void AddKey(const FKeyDetails& KeyDetails);
-	static INPUTCORE_API void AddPairedKey(const FKeyDetails& PairedKeyDetails, FKey KeyX, FKey KeyY);	// Map the two provided keys to the X and Z axes of the paired key
+	// Map the two provided keys to the X and Y axes of the paired key
+	static INPUTCORE_API void AddPairedKey(const FKeyDetails& PairedKeyDetails, FKey KeyX, FKey KeyY);
 	static INPUTCORE_API void GetAllKeys(TArray<FKey>& OutKeys);
 	static INPUTCORE_API TSharedPtr<FKeyDetails> GetKeyDetails(const FKey Key);
 	static INPUTCORE_API void RemoveKeysWithCategory(const FName InCategory);
@@ -720,7 +691,25 @@ struct EKeys
 	static INPUTCORE_API void AddMenuCategoryDisplayInfo(const FName CategoryName, const FText DisplayName, const FName PaletteIcon);
 	static INPUTCORE_API FText GetMenuCategoryDisplayName(const FName CategoryName);
 	static INPUTCORE_API FName GetMenuCategoryPaletteIcon(const FName CategoryName);
-
+	
+	/**
+	 * Stores some data which make up a pair from the "root" key of the pair.
+	 *
+	 * Created in EKeys::AddPairedKey. The key details of these types should always be valid
+	 */
+	struct FPairedKeyDetails
+	{
+		explicit FPairedKeyDetails(TSharedPtr<FKeyDetails> XDetails, TSharedPtr<FKeyDetails> YDetails)
+			: XKeyDetails(XDetails)
+			, YKeyDetails(YDetails)
+		{ }
+		
+		TSharedPtr<FKeyDetails> XKeyDetails;
+		TSharedPtr<FKeyDetails> YKeyDetails;
+	};
+	
+	static INPUTCORE_API FPairedKeyDetails* GetPairedKeyDetails(const FKey& PairedKey);
+	
 private:
 
 	struct FCategoryDisplayInfo
@@ -729,7 +718,14 @@ private:
 		FName PaletteIcon;
 	};
 
-	static INPUTCORE_API TMap<FKey, TSharedPtr<FKeyDetails> > InputKeys;
+	static INPUTCORE_API TMap<FKey, TSharedPtr<FKeyDetails>> InputKeys;
+	
+	/**
+	 * A map of Paired Key's (keys which are made up of a "pair" of other FKeys, such as Mouse2D
+	 * being made up of MouseX and MouseY) to the keys which make up their pair.
+	 */
+	static INPUTCORE_API TMap<FKey, FPairedKeyDetails> PairedInputKeysLookup;
+	
 	static INPUTCORE_API TMap<FName, FCategoryDisplayInfo> MenuCategoryDisplayInfo;
 	static INPUTCORE_API bool bInitialized;
 
@@ -783,7 +779,3 @@ class UInputCoreTypes : public UObject
 	GENERATED_BODY()
 
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

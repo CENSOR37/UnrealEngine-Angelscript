@@ -9,13 +9,14 @@
 #include "Materials/MaterialRenderProxy.h"
 #include "Engine/Engine.h"
 #include "RenderUtils.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "PrimitiveUniformShaderParametersBuilder.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "ProceduralMeshComponentPluginPrivate.h"
 #include "DynamicMeshBuilder.h"
 #include "PhysicsEngine/PhysicsSettings.h"
 #include "SceneInterface.h"
+#include "SceneView.h"
 #include "StaticMeshResources.h"
 #include "RayTracingInstance.h"
 
@@ -1067,7 +1068,18 @@ void UProceduralMeshComponent::FinishPhysicsAsyncCook(bool bSuccess, UBodySetup*
 	int32 FoundIdx;
 	if(AsyncBodySetupQueue.Find(FinishedBodySetup, FoundIdx))
 	{
-		if (bSuccess)
+		// Note: currently no-cook-needed is reported identically to cook failed.
+		// Checking AggGeom.ConvexElems & ContainsPhysicsTriMeshData here is a hack to distinguish the no-cook-needed case
+		// These checks mirror those from UBodySetup::GetCookInfo.
+		// TODO: remove this hack to distinguish the no-cook-needed case when/if that is no longer identical to the cook failed case
+		const ECollisionTraceFlag BodyCollisionType = FinishedBodySetup->GetCollisionTraceFlag();
+		const bool bEmptySimpleCollision = FinishedBodySetup->AggGeom.ConvexElems.Num() == 0;
+		const bool bEmptyComplexCollision = !ContainsPhysicsTriMeshData(false);
+		const bool bNoCookNeeded =
+			(BodyCollisionType == CTF_UseSimpleAsComplex && bEmptySimpleCollision) ||
+			(BodyCollisionType == CTF_UseComplexAsSimple && bEmptyComplexCollision) ||
+			(BodyCollisionType == CTF_UseSimpleAndComplex && bEmptySimpleCollision && bEmptyComplexCollision);
+		if (bSuccess || bNoCookNeeded)
 		{
 			//The new body was found in the array meaning it's newer so use it
 			ProcMeshBodySetup = FinishedBodySetup;

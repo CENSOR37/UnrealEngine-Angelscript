@@ -121,7 +121,7 @@ namespace Metasound
 
 			for (uint32 i = 0; i < NumInputs; ++i)
 			{
-				InputTriggers.Add(InputData.GetOrConstructDataReadReference<FTrigger>(GetInputTriggerName(i), InParams.OperatorSettings));
+				InputTriggers.Add(InputData.GetOrCreateDefaultDataReadReference<FTrigger>(GetInputTriggerName(i), InParams.OperatorSettings));
 			}
 
 			return MakeUnique<TTriggerAnyOperator<NumInputs>>(InParams.OperatorSettings, MoveTemp(InputTriggers));
@@ -201,18 +201,7 @@ namespace Metasound
 	*  Will output a trigger whenever any of its input triggers are set.
 	*/
 	template<uint32 NumInputs>
-	class METASOUNDSTANDARDNODES_API TTriggerAnyNode : public FNodeFacade
-	{
-	public:
-		/**
-		 * Constructor used by the Metasound Frontend.
-		 */
-		TTriggerAnyNode(const FNodeInitData& InInitData)
-			: FNodeFacade(InInitData.InstanceName, InInitData.InstanceID, TFacadeOperatorClass<TTriggerAnyOperator<NumInputs>>())
-		{}
-
-		virtual ~TTriggerAnyNode() = default;
-	};
+	using TTriggerAnyNode = TNodeFacade<TTriggerAnyOperator<NumInputs>>;
 
 	REGISTER_TRIGGER_ANY_NODE(2)
 	REGISTER_TRIGGER_ANY_NODE(3)

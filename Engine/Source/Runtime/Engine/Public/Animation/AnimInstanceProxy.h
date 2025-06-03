@@ -9,17 +9,20 @@
 #include "Animation/AnimationAsset.h"
 #include "Animation/AnimBlueprint.h"
 #include "Animation/AnimClassInterface.h"
-#include "Animation/AnimTrace.h"
 #include "Animation/AnimSync.h"
 #include "Animation/AnimInertializationRequest.h"
 
 #include "AnimInstanceProxy.generated.h"
 
+struct FComponentSpacePoseContext;
 class UAnimInstance;
+class UAnimNotify;
+class UAnimNotifyState;
 class UBlendProfile;
 class UBlendSpace;
 class FTokenizedMessage;
 namespace EMessageSeverity { enum Type : int; }
+struct FAnimationEvaluationContext;
 struct FAnimationPoseData;
 struct FAnimBlueprintDebugData_NodeVisit;
 struct FAnimBlueprintDebugData_AttributeRecord;
@@ -34,7 +37,10 @@ struct FAnimNode_StateMachine;
 struct FAnimTickRecord;
 struct FBakedAnimationStateMachine;
 struct FCompactPose;
+struct FMontageActiveSlotTracker;
 struct FMontageEvaluationState;
+struct FNativeStateBinding;
+struct FNativeTransitionBinding;
 struct FNodeDebugData;
 struct FPoseContext;
 struct FPoseSnapshot;
@@ -62,6 +68,9 @@ extern const FName NAME_AnimBlueprintLog;
 extern const FName NAME_Evaluate;
 extern const FName NAME_Update;
 extern const FName NAME_AnimGraph;
+
+DECLARE_DELEGATE_RetVal(bool, FCanTakeTransition);
+DECLARE_DELEGATE_ThreeParams(FOnGraphStateChanged, const struct FAnimNode_StateMachine&, int32, int32);
 
 UENUM()
 namespace EDrawDebugItemType
@@ -190,14 +199,15 @@ public:
 		return ActualAnimClass ? Cast<UAnimBlueprint>(ActualAnimClass->ClassGeneratedBy) : nullptr;
 	}
 
-	UE_DEPRECATED(5.3, "Please use RegisterWatchedPose that takes a pose and a curve")
-	ENGINE_API void RegisterWatchedPose(const FCompactPose& Pose, int32 LinkID);
-	UE_DEPRECATED(5.3, "Please use RegisterWatchedPose that takes a pose and a curve")
-	ENGINE_API void RegisterWatchedPose(const FCSPose<FCompactPose>& Pose, int32 LinkID);
+	// Record pose for node of ID LinkID if it is currently being watched
+	UE_DEPRECATED(5.6, "Please use RegisterWatchedPose that takes a pose context")
+	ENGINE_API void RegisterWatchedPose(const FCompactPose& Pose, const FBlendedCurve& InCurve, int32 LinkID);
+	UE_DEPRECATED(5.6, "Please use RegisterWatchedPose that takes a pose context")
+	ENGINE_API void RegisterWatchedPose(const FCSPose<FCompactPose>& Pose, const FBlendedCurve& InCurve, int32 LinkID);
 
 	// Record pose for node of ID LinkID if it is currently being watched
-	ENGINE_API void RegisterWatchedPose(const FCompactPose& Pose, const FBlendedCurve& InCurve, int32 LinkID);
-	ENGINE_API void RegisterWatchedPose(const FCSPose<FCompactPose>& Pose, const FBlendedCurve& InCurve, int32 LinkID);
+	ENGINE_API void RegisterWatchedPose(const FPoseContext& Pose, int32 LinkID);
+	ENGINE_API void RegisterWatchedPose(const FComponentSpacePoseContext& Pose, int32 LinkID);
 #endif
 
 	UE_DEPRECATED(5.0, "Function renamed to FlipBufferWriteIndex as this no longer deals with sync groups.")
@@ -464,7 +474,7 @@ public:
 	ENGINE_API void AnimDrawDebugPoint(const FVector& Loc, float Size, const FColor& Color, bool bPersistentLines = false, float LifeTime = -1.f, ESceneDepthPriorityGroup DepthPriority = SDPG_World);
 	ENGINE_API void AnimDrawDebugCircle(const FVector& Center, float Radius, int32 Segments, const FColor& Color, const FVector& UpVector = FVector::UpVector, bool bPersistentLines = false, float LifeTime = -1.f, ESceneDepthPriorityGroup DepthPriority = SDPG_World, float Thickness = 0.f);
 	ENGINE_API void AnimDrawDebugCone(const FVector& Center, float Radius, const FVector& Direction, float AngleWidth, float AngleHeight, int32 Segments, const FColor& Color, bool bPersistentLines = false, float LifeTime = -1.f, ESceneDepthPriorityGroup DepthPriority = SDPG_World, float Thickness = 0.f);
-	ENGINE_API void AnimDrawDebugCapsule(const FVector& Center, float HalfHeight, float Radius, const FRotator& Rotation, const FColor& Color, bool bPersistentLines = false, float LifeTime = -1.f, float Thickness = 0.f);
+	ENGINE_API void AnimDrawDebugCapsule(const FVector& Center, float HalfHeight, float Radius, const FRotator& Rotation, const FColor& Color, bool bPersistentLines = false, float LifeTime = -1.f, float Thickness = 0.f, ESceneDepthPriorityGroup DepthPriority = SDPG_World);
 #else
 	void AnimDrawDebugOnScreenMessage(const FString& DebugMessage, const FColor& Color, const FVector2D& TextScale = FVector2D::UnitVector, ESceneDepthPriorityGroup DepthPriority = SDPG_World) {}
 	void AnimDrawDebugInWorldMessage(const FString& DebugMessage, const FVector& TextLocation, const FColor& Color, float TextScale) {}
@@ -476,7 +486,7 @@ public:
 	void AnimDrawDebugPoint(const FVector& Loc, float Size, const FColor& Color, bool bPersistentLines = false, float LifeTime = -1.f, ESceneDepthPriorityGroup DepthPriority = SDPG_World) {}
 	void AnimDrawDebugCircle(const FVector& Center, float Radius, int32 Segments, const FColor& Color, const FVector& UpVector = FVector::UpVector, bool bPersistentLines = false, float LifeTime=-1.f, ESceneDepthPriorityGroup DepthPriority = SDPG_World, float Thickness = 0.f) {}
 	void AnimDrawDebugCone(const FVector& Center, float Radius, const FVector& Direction, float AngleWidth, float AngleHeight, int32 Segments, const FColor& Color, bool bPersistentLines = false, float LifeTime = -1.f, ESceneDepthPriorityGroup DepthPriority = SDPG_World, float Thickness = 0.f) {}
-	ENGINE_API void AnimDrawDebugCapsule(const FVector& Center, float HalfHeight, float Radius, const FRotator& Rotation, const FColor& Color, bool bPersistentLines = false, float LifeTime = -1.f, float Thickness = 0.f) {}
+	void AnimDrawDebugCapsule(const FVector& Center, float HalfHeight, float Radius, const FRotator& Rotation, const FColor& Color, bool bPersistentLines = false, float LifeTime = -1.f, float Thickness = 0.f, ESceneDepthPriorityGroup DepthPriority = SDPG_World) {}
 #endif // ENABLE_ANIM_DRAW_DEBUG
 
 #if ENABLE_ANIM_LOGGING
@@ -549,10 +559,8 @@ public:
 	/** Get the transform of the actor we are running on */
 	const FTransform& GetActorTransform() const { return ActorTransform; }
 
-#if ANIM_TRACE_ENABLED
 	// Trace montage debug data for the specified slot
 	ENGINE_API void TraceMontageEvaluationData(const FAnimationUpdateContext& InContext, const FName& InSlotName);
-#endif
 
 	/** Get the debug data for this instance's anim bp */
 	ENGINE_API FAnimBlueprintDebugData* GetAnimBlueprintDebugData() const;
@@ -582,6 +590,7 @@ public:
 	friend class UE::Anim::FAnimSyncGroupScope;
 	friend class UE::Anim::FActiveStateMachineScope;
 	friend struct FAnimNode_ControlRigInputPose;
+	friend struct FSequencerMixedAnimInstanceProxy;
 	
 protected:
 	/** Called when our anim instance is being initialized */
@@ -1196,3 +1205,7 @@ private:
 
 	uint8 bUseMainInstanceMontageEvaluationData : 1;
 };
+
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "Animation/AnimTrace.h"
+#endif

@@ -5,7 +5,9 @@
 #include "CoreTypes.h"
 #include "GenericPlatform/IInputInterface.h"
 #include "IInputDevice.h"
+#include "GenericPlatform/GamepadUtils.h"
 #include "GenericPlatform/GenericApplicationMessageHandler.h"
+#include "GenericPlatform/GenericInputDeviceMap.h"
 #include "Misc/CoreMiscDefines.h"
 
 /** Max number of controllers. */
@@ -77,6 +79,9 @@ private:
 	 */
 	void GetPlatformUserAndDevice( int32 InControllerId, EInputDeviceConnectionState InDeviceState, FPlatformUserId& OutPlatformUserId, FInputDeviceId& OutDeviceId );
 
+	/** Sets dynamic trigger release threshold for the given trigger(s) on the given controller. */
+	void SetDynamicTriggerThreshold(const int32 ControllerId, const EInputDeviceTriggerMask TriggerMask, const float Threshold);
+
 	struct FControllerState
 	{
 		/** Last frame's button states, so we only send events on edges */
@@ -114,6 +119,17 @@ private:
 
 		float LastLargeValue;
 		float LastSmallValue;
+
+		/**
+		 * The last valid FPlatformUserId that can be used on the frame where the input device is disconnected
+		 */
+		FPlatformUserId LastUsedValidPlatformUserId;
+
+		/** Dynamic Release DeadZone for Left Trigger */
+		FDynamicReleaseDeadZone LeftTriggerReleaseDeadZone;
+
+		/** Dynamic Release DeadZone for Right Trigger */
+		FDynamicReleaseDeadZone RightTriggerReleaseDeadZone;
 	};
 
 	/** If we've been notified by the system that the controller state may have changed */
@@ -136,9 +152,15 @@ private:
 	/** Delay before sending a repeat message after a button has been pressed for a while */
 	float ButtonRepeatDelay;
 
-	/**  */
+	/** Array of gamepad button names where the index in the array is the XInput button */
 	FGamepadKeyNames::Type Buttons[MAX_NUM_CONTROLLER_BUTTONS];
 
-	/**  */
+	/** Reference to the message handler, used to send the input state to the application. */
 	TSharedRef<FGenericApplicationMessageHandler> MessageHandler;
+
+	/**
+	 * A map of XInput device identifiers (int32's) to their uniquely assigned
+	 * FInputDeviceId from the engine.
+	 */
+	TInputDeviceMap<int32> InternalDeviceIdMappings;
 };

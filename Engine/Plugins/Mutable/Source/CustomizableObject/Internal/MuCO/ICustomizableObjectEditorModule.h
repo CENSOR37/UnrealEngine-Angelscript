@@ -3,10 +3,11 @@
 #pragma once
 
 #include "Modules/ModuleManager.h"
+
 #include "Templates/SharedPointer.h"
+#include "MuCO/CustomizableObject.h"
 
 class FCustomizableObjectEditorLogger;
-class ICustomizableObjectDebugger;
 class ICustomizableObjectEditor;
 class ICustomizableObjectInstanceEditor;
 class IToolkitHost;
@@ -26,28 +27,33 @@ extern const FName CustomizableObjectInstanceEditorAppIdentifier;
 extern const FName CustomizableObjectPopulationEditorAppIdentifier;
 extern const FName CustomizableObjectPopulationClassEditorAppIdentifier;
 extern const FName CustomizableObjectDebuggerAppIdentifier;
+extern const FName CustomizableObjectMacroLibraryEditorAppIdentifier;
+
+
+#define MODULE_NAME_COE "CustomizableObjectEditor"
+
 
 /**
  * Customizable object editor module interface
  */
-class CUSTOMIZABLEOBJECT_API ICustomizableObjectEditorModule : public IModuleInterface
+class ICustomizableObjectEditorModule : public IModuleInterface
 {
 public:
 	static ICustomizableObjectEditorModule* Get()
 	{
-		// Prevent access to this module if the game is being played in Standalone mode
+		// Prevent access to this module if the game is being played (in Standalone mode for example)
 		if (IsRunningGame())
 		{
 			return nullptr;
 		}
 		
-		return FModuleManager::LoadModulePtr<ICustomizableObjectEditorModule>("CustomizableObjectEditor");
+		return FModuleManager::LoadModulePtr<ICustomizableObjectEditorModule>(MODULE_NAME_COE);
 	}
 	
 	static ICustomizableObjectEditorModule& GetChecked()
 	{
 		check(!IsRunningGame())		// This module is editor-only. DO NOT try to access it during gameplay
-		return FModuleManager::LoadModuleChecked<ICustomizableObjectEditorModule>("CustomizableObjectEditor");
+		return FModuleManager::LoadModuleChecked<ICustomizableObjectEditorModule>(MODULE_NAME_COE);
 	}
 
 	virtual TSharedPtr<FExtensibilityManager> GetCustomizableObjectEditorToolBarExtensibilityManager() { return nullptr; }
@@ -66,6 +72,21 @@ public:
 	  * @return true if the compilation is out of date. */
 	virtual bool IsCompilationOutOfDate(const UCustomizableObject& Object, bool bSkipIndirectReferences, TArray<FName>& OutOfDatePackages, TArray<FName>& AddedPackages, TArray<FName>& RemovedPackages, bool& bReleaseVersionDiff) const = 0;
 
+	/** Method called once all parent COs of this CO have already been loaded and it is safe to get data from the root CO.
+	* @note The compiled data will not be yet available. */
+	virtual void OnUpstreamCOsLoaded(UCustomizableObject* Object) const = 0;
+
+	/** Fixup operations executed once the upstream COs (parent COs) have been loaded.
+	 * @param CustomizableObjectCustomVersion Version index used to determine what change in the data should be performed.
+	 */
+	virtual void OnUpstreamCOsLoadedFixup(UCustomizableObject* Object, int32 CustomizableObjectCustomVersion) const = 0;
+	
+	using IsCompilationOutOfDateCallback = TFunction<void(bool bOutOfDate, bool bVersionDiff, const TArray<FName>& OutOfDatePackages, const TArray<FName>& AddedPackages, const TArray<FName>& RemovedPackages)>;
+
+	/** Async version. See IsCompilationOutOfDate.
+	 * @param MaxTime. Max time it can spend on each Game Thread tick. Use MAX_flt for sync call. */
+	virtual void IsCompilationOutOfDate(const UCustomizableObject& Object, bool bSkipIndirectReferences, float MaxTime, const IsCompilationOutOfDateCallback& Callback) const = 0;
+	
 	/** See GraphTraversal::IsRootObject(...) */
 	virtual bool IsRootObject(const UCustomizableObject& Object) const = 0;
 
@@ -78,7 +99,10 @@ public:
 
 	/** See GraphTraversal::GetRootObject(...) */
 	virtual const UCustomizableObject* GetRootObject(const UCustomizableObject* ChildObject) const = 0;
-	
+
+	/** Return all the CustomizableObjects related to the given one. */
+	virtual void GetRelatedObjects(UCustomizableObject*, TSet<UCustomizableObject*>& OutRelated ) const = 0;
+
 	/**
 	 * Execute this method in order to bake the provided instance. It will schedule a special type of instance update before proceeding with the bake itself.
 	 * @param InTargetInstance The instance we want to bake
@@ -86,11 +110,9 @@ public:
 	 */
 	virtual void BakeCustomizableObjectInstance(UCustomizableObjectInstance* InTargetInstance, const FBakingConfiguration& InBakingConfig) = 0;
 
-	/** Request for a given customizable object to be compiled. Async compile requests will be queued and processed sequentially.
-	 * @param InCompilationRequest - Request to compile an object.
-	 * @param bForceRequest - Queue request even if already in the pending list. */
-	virtual void CompileCustomizableObject(const TSharedRef<FCompilationRequest>& InCompilationRequest, bool bForceRequest = false) = 0;
-	virtual void CompileCustomizableObjects(const TArray<TSharedRef<FCompilationRequest>>& InCompilationRequests, bool bForceRequests = false) = 0;
+	/** Compile the given Customizable Object.
+	 * If calling inside the Customizable Object Editor module, consider using ICustomizableObjectEditorModulePrivate::EnqueueCompileRequest. */
+	virtual void CompileCustomizableObject(UCustomizableObject& Object, const FCompileParams* Params, bool bSilent, bool bForce) = 0;
 
 	virtual int32 Tick(bool bBlocking) = 0;
 
@@ -102,12 +124,17 @@ public:
 
 	virtual USkeletalMesh* GetReferenceSkeletalMesh(const UCustomizableObject& Object, const FName& Component) const = 0;
 	
-	/** Perform a fast compilation pass to get all participating objects.
-	 *  @param bLoadObjects Load any object. If false, no objects will load. If true, only objects strictly required to get the full list of participating objects will load. */
-	virtual TMap<FName, FGuid> GetParticipatingObjects(const UCustomizableObject* Object, bool bLoadObjects, const FCompilationOptions* Options = nullptr) const = 0;
+	/** Perform a fast compilation pass to get all participating objects. */
+	virtual TMap<FName, FGuid> GetParticipatingObjects(const UCustomizableObject* Object, const FCompilationOptions* Options = nullptr) const = 0;
 
 	virtual void BackwardsCompatibleFixup(UEdGraph& Graph, int32 CustomizableObjectCustomVersion) = 0;
 	
 	virtual void PostBackwardsCompatibleFixup(UEdGraph& Graph) = 0;
+
+	virtual bool IsCompiling(const UCustomizableObject& Object) const = 0;
+
+	virtual void BeginCacheForCookedPlatformData(UCustomizableObject& Object, const ITargetPlatform* TargetPlatform) = 0;
+	
+	virtual bool IsCachedCookedPlatformDataLoaded(UCustomizableObject& Object, const ITargetPlatform* TargetPlatform) = 0;
 };
  

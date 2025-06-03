@@ -59,6 +59,25 @@ public:
 		None
 	};
 
+	struct NIAGARAEDITOR_API FNiagaraAvailableParameterInfo
+	{
+		FNiagaraAvailableParameterInfo(FNiagaraVariableBase InVariableBase);
+		FNiagaraAvailableParameterInfo(FNiagaraVariableBase InVariableBase, UNiagaraScript* InConversionScript);
+
+		/** The variable this info struct is about. */
+		FNiagaraVariableBase Variable;
+		/** If this is set, the implication is that the variable can only be applied to this stack function input through conversion. */
+		UNiagaraScript* ConversionScript = nullptr;
+		/** If this variable is defined in a parameter definition asset, the data is included here for further processing. */
+		UNiagaraScriptVariable* MatchingParameterDefinition = nullptr;
+
+		/** We use the variable as identifier so we can use array operations such as Contains or Find based on just the variable. */
+		bool operator==(const FNiagaraAvailableParameterInfo& Other) const
+		{
+			return Variable == Other.Variable;
+		}
+	};
+	
 	DECLARE_MULTICAST_DELEGATE(FOnValueChanged);
 
 public:
@@ -104,11 +123,12 @@ public:
 	NIAGARAEDITOR_API FNiagaraInputParameterCustomization GetInputWidgetCustomization() const;
 
 	//~ UNiagaraStackEntry interface
+	virtual bool GetShouldShowInStack() const override;
 	NIAGARAEDITOR_API virtual FText GetDisplayName() const override;
 	NIAGARAEDITOR_API virtual FText GetTooltipText() const override;
 	NIAGARAEDITOR_API virtual bool GetIsEnabled() const override;
 	NIAGARAEDITOR_API virtual UObject* GetExternalAsset() const override;
-	virtual bool SupportsStackNotes() override { return true; }
+	virtual bool SupportsStackNotes() const override { return true; }
 	virtual bool SupportsCut() const override { return true; }
 	NIAGARAEDITOR_API virtual bool TestCanCutWithMessage(FText& OutMessage) const override;
 	NIAGARAEDITOR_API virtual FText GetCutTransactionText() const override;
@@ -124,7 +144,7 @@ public:
 	NIAGARAEDITOR_API virtual void Paste(const UNiagaraClipboardContent* ClipboardContent, FText& OutPasteWarning) override;
 	NIAGARAEDITOR_API virtual bool HasOverridenContent() const override;
 	NIAGARAEDITOR_API virtual bool SupportsSummaryView() const override;
-	NIAGARAEDITOR_API virtual FNiagaraHierarchyIdentity DetermineSummaryIdentity() const override;
+	NIAGARAEDITOR_API virtual FHierarchyElementIdentity DetermineSummaryIdentity() const override;
 	virtual bool GetCanExpand() const override;
 	virtual bool KeepExpanderIndentation() const override { return true; }
 
@@ -144,13 +164,22 @@ public:
 	NIAGARAEDITOR_API const FNiagaraParameterHandle& GetInputParameterHandle() const;
 
 	/** Gets the handle to the linked value for this input if there is one. */
-	NIAGARAEDITOR_API const FNiagaraParameterHandle& GetLinkedValueHandle() const;
+	NIAGARAEDITOR_API const FNiagaraVariableBase& GetLinkedParameterValue() const;
 
 	/** Sets the value of this input to a linked parameter handle. */
-	NIAGARAEDITOR_API void SetLinkedValueHandle(const FNiagaraParameterHandle& InParameterHandle);
+	NIAGARAEDITOR_API void SetLinkedParameterValue(const FNiagaraVariableBase& InParameter);
+
+	/** Sets the value of this input to a linked parameter handle using a conversion script. */
+	NIAGARAEDITOR_API void SetLinkedParameterValueViaConversionScript(const FNiagaraVariableBase& InParameter, UNiagaraScript& ConversionScript);
 
 	/** Gets the current set of available parameter handles which can be assigned to this input. Optionally returns possible conversion scripts. */
-	NIAGARAEDITOR_API void GetAvailableParameterHandles(TArray<FNiagaraParameterHandle>& AvailableParameterHandles, TMap<FNiagaraVariable, UNiagaraScript*>& AvailableConversionHandles, bool bIncludeConversionScripts = true) const;
+	struct NIAGARAEDITOR_API FGetAvailableParameterArgs
+	{
+		bool bIncludeConversionScripts = true;
+		bool bIncludeParameterDefinitions = false;
+	};
+	
+	NIAGARAEDITOR_API void GetAvailableParameters(TSet<FNiagaraAvailableParameterInfo>& OutAvailableParameters, FGetAvailableParameterArgs Arguments) const;
 
 	/** Gets the function node form the script graph if the current value mode is DefaultFunction. */
 	NIAGARAEDITOR_API UNiagaraNodeFunctionCall* GetDefaultFunctionNode() const;
@@ -209,6 +238,8 @@ public:
 	/** Determine if this field is editable */
 	NIAGARAEDITOR_API bool IsEditable() const;
 
+	NIAGARAEDITOR_API bool HasAnyResettableChildrenInputs() const;
+	
 	/** If true the parameter can only be set to local constant values */
 	NIAGARAEDITOR_API bool IsStaticParameter() const;
 
@@ -281,8 +312,6 @@ public:
 	NIAGARAEDITOR_API TArray<UNiagaraScript*> GetPossibleConversionScripts(const FNiagaraTypeDefinition& FromType) const;
 	static NIAGARAEDITOR_API TArray<UNiagaraScript*> GetPossibleConversionScripts(const FNiagaraTypeDefinition& FromType, const FNiagaraTypeDefinition& ToType);
 
-	NIAGARAEDITOR_API void SetLinkedInputViaConversionScript(const FName& LinkedInputName, const FNiagaraTypeDefinition& FromType);
-	NIAGARAEDITOR_API void SetLinkedInputViaConversionScript(const FNiagaraVariable& LinkedInput, UNiagaraScript* ConversionScript);
 	NIAGARAEDITOR_API void SetClipboardContentViaConversionScript(const UNiagaraClipboardFunctionInput& ClipboardFunctionInput);
 
 	NIAGARAEDITOR_API void ChangeScriptVersion(FGuid NewScriptVersion);
@@ -344,7 +373,7 @@ private:
 
 		EValueMode Mode;
 		TSharedPtr<FStructOnScope> LocalStruct;
-		FNiagaraParameterHandle LinkedHandle;
+		FNiagaraVariableBase LinkedParameter;
 		TWeakObjectPtr<UNiagaraNodeFunctionCall> DynamicNode;
 		TWeakObjectPtr<UNiagaraNodeCustomHlsl> ExpressionNode;
 		TWeakObjectPtr<UNiagaraDataInterface> DataObject;
@@ -388,7 +417,7 @@ private:
 
 	NIAGARAEDITOR_API void GetDefaultLocalValueFromDefaultPin(UEdGraphPin* DefaultPin, UNiagaraStackFunctionInput::FInputValues& InInputValues) const;
 
-	NIAGARAEDITOR_API void GetDefaultLinkedHandleOrLinkedFunctionFromDefaultPin(UEdGraphPin* DefaultPin, UNiagaraStackFunctionInput::FInputValues& InInputValues) const;
+	NIAGARAEDITOR_API void GetDefaultLinkedParameterOrLinkedFunctionFromDefaultPin(UEdGraphPin* DefaultPin, UNiagaraStackFunctionInput::FInputValues& InInputValues) const;
 
 	NIAGARAEDITOR_API void UpdateValuesFromScriptDefaults(FInputValues& InInputValues) const;
 
@@ -414,6 +443,7 @@ private:
 
 	NIAGARAEDITOR_API bool FilterInlineChildren(const UNiagaraStackEntry& Child) const;
 	NIAGARAEDITOR_API bool FilterForVisibleCondition(const UNiagaraStackEntry& NiagaraStackEntry) const;
+	bool FilterOnlyModified(const UNiagaraStackEntry& Child) const;
 	bool FilterForIsInlineEditConditionToggle(const UNiagaraStackEntry& NiagaraStackEntry) const;
 
 	void ReportScriptVersionChange() const;
@@ -559,3 +589,8 @@ private:
 	// The value of the change id for the called graph of the function call which owns this input as of the last refresh.
 	TOptional<FGuid> LastFunctionGraphChangeId;
 };
+
+FORCEINLINE uint32 GetTypeHash(const UNiagaraStackFunctionInput::FNiagaraAvailableParameterInfo& ParameterInfo)
+{
+	return GetTypeHash(ParameterInfo.Variable);
+}

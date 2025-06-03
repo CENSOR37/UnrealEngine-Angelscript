@@ -18,19 +18,21 @@ namespace UE::Dataflow
 {
 	void GeometryCollectionDebugNodes()
 	{
-		static const FLinearColor CDefaultNodeBodyTintColor = FLinearColor(0.f, 0.f, 0.f, 0.5f);
-
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FConvexHullToMeshDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FSphereCoveringToMeshDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FMeshToOBJStringDebugDataflowNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FSphereCoveringCountSpheresNode);
 		DATAFLOW_NODE_REGISTER_CREATION_FACTORY(FWriteStringToFile);
-
-
-		DATAFLOW_NODE_REGISTER_CREATION_FACTORY_NODE_COLORS_BY_CATEGORY("GeometryCollection|Development", FLinearColor(1.f, 0.f, 0.f), CDefaultNodeBodyTintColor);
-		DATAFLOW_NODE_REGISTER_CREATION_FACTORY_NODE_COLORS_BY_CATEGORY("GeometryCollection|Mesh", FLinearColor(1.f, 0.16f, 0.05f), CDefaultNodeBodyTintColor);
-		DATAFLOW_NODE_REGISTER_CREATION_FACTORY_NODE_COLORS_BY_CATEGORY("SphereCovering", FLinearColor(1.f, 0.16f, 0.05f), CDefaultNodeBodyTintColor);
 	}
+}
+
+FConvexHullToMeshDataflowNode::FConvexHullToMeshDataflowNode(const UE::Dataflow::FNodeParameters& InParam, FGuid InGuid)
+	: FDataflowNode(InParam, InGuid)
+{
+	RegisterInputConnection(&Collection);
+	RegisterInputConnection(&OptionalSelectionFilter);
+	RegisterOutputConnection(&Mesh);
+	RegisterOutputConnection(&Meshes);
 }
 
 void FConvexHullToMeshDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
@@ -50,12 +52,39 @@ void FConvexHullToMeshDataflowNode::Evaluate(UE::Dataflow::FContext& Context, co
 		}
 
 		FDynamicMesh3 HullsMesh;
-		UE::FractureEngine::Convex::GetConvexHullsAsDynamicMesh(InCollection, HullsMesh, bHasSelection, TransformSelection);
+		UE::FractureEngine::Convex::GetConvexHullsAsDynamicMesh(InCollection, HullsMesh, bHasSelection, TransformSelection, bUseRobustHulls);
 
 		TObjectPtr<UDynamicMesh> NewMesh = NewObject<UDynamicMesh>();
 		NewMesh->SetMesh(MoveTemp(HullsMesh));
 		SetValue(Context, NewMesh, &Mesh);
 	}
+	else if (Out->IsA(&Meshes))
+	{
+		const FManagedArrayCollection& InCollection = GetValue<FManagedArrayCollection>(Context, &Collection);
+
+		TArray<int32> TransformSelection;
+		bool bHasSelection = IsConnected(&OptionalSelectionFilter);
+		if (bHasSelection)
+		{
+			const FDataflowTransformSelection& InOptionalSelectionFilter = GetValue(Context, &OptionalSelectionFilter);
+			TransformSelection = InOptionalSelectionFilter.AsArray();
+		}
+
+		TArray<FDynamicMesh3> HullsMeshes;
+		UE::FractureEngine::Convex::GetConvexHullsAsDynamicMeshes(InCollection, HullsMeshes, bHasSelection, TransformSelection, bUseRobustHulls);
+
+		TArray<TObjectPtr<UDynamicMesh>> NewMeshes;
+		NewMeshes.SetNum(HullsMeshes.Num());
+
+		for (FDynamicMesh3& HullMesh : HullsMeshes)
+		{
+			TObjectPtr<UDynamicMesh> NewMesh = NewObject<UDynamicMesh>();
+			NewMesh->SetMesh(MoveTemp(HullMesh));
+			NewMeshes.Add(NewMesh);
+		}
+		SetValue(Context, MoveTemp(NewMeshes), &Meshes);
+	}
+
 }
 
 void FSphereCoveringToMeshDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FDataflowOutput* Out) const
@@ -106,6 +135,32 @@ void FMeshToOBJStringDebugDataflowNode::Evaluate(UE::Dataflow::FContext& Context
 			}
 			Build += FString::Printf(TEXT("v %f %f %f\n"), V.X, V.Y, V.Z);
 		}
+
+		// Uvs
+		const UE::Geometry::FDynamicMeshUVOverlay* UvOverlay = nullptr;
+
+		if (MeshRef.HasVertexUVs())
+		{
+			for (int32 VID = 0; VID < MeshRef.MaxVertexID(); ++VID)
+			{
+				const FVector2f Uv = MeshRef.GetVertexUV(VID);
+				Build += FString::Printf(TEXT("vt %f %f\n"), Uv.X, Uv.Y);
+			}
+		}
+		else if (MeshRef.Attributes()->NumUVLayers() > 0)
+		{
+			UvOverlay = MeshRef.Attributes()->GetUVLayer(0);
+			if (UvOverlay)
+			{
+				for (int32 UvIndex = 0; UvIndex < UvOverlay->ElementCount(); ++UvIndex)
+				{
+					const FVector2f Uv = UvOverlay->GetElement(UvIndex);
+					Build += FString::Printf(TEXT("vt %f %f\n"), Uv.X, Uv.Y);
+				}
+			}
+		}
+
+		// faces
 		bool bInInvertFaces = GetValue(Context, &bInvertFaces);
 		for (int32 TID = 0; TID < MeshRef.MaxTriangleID(); ++TID)
 		{
@@ -117,7 +172,19 @@ void FMeshToOBJStringDebugDataflowNode::Evaluate(UE::Dataflow::FContext& Context
 				{
 					Swap(T.B, T.C);
 				}
-				Build += FString::Printf(TEXT("f %d %d %d\n"), T.A + 1, T.B + 1, T.C + 1);
+				if (UvOverlay)
+				{
+					UE::Geometry::FIndex3i UvIndices = UvOverlay->GetTriangle(TID);
+					if (!bInInvertFaces)
+					{
+						Swap(UvIndices.B, UvIndices.C);
+					}
+					Build += FString::Printf(TEXT("f %d/%d %d/%d %d/%d\n"), T.A + 1, UvIndices.A + 1, T.B + 1, UvIndices.B + 1, T.C + 1, UvIndices.C + 1);
+				}
+				else
+				{
+					Build += FString::Printf(TEXT("f %d %d %d\n"), T.A + 1, T.B + 1, T.C + 1);
+				}
 			}
 		}
 		SetValue(Context, MoveTemp(Build), &StringOBJ);

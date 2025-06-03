@@ -285,10 +285,22 @@ namespace Gauntlet
 		/// in quotes etc.
 		/// This is the function we use, as well, when accessing the Role's commandline itself.
 		/// </summary>
+		/// <param name="CanAlterCommandArgs">Some tests require that the command is not altered by any Gauntlet logic and only the provided args are used.</param>
 		/// <returns></returns>
-		public string GenerateFullCommandLine()
+		public string GenerateFullCommandLine(bool CanAlterCommandArgs = true)
 		{
-			string FinalCommandline = string.Format("\"{0}\" \"{1}\" ", Project, GameMap);
+			string FinalCommandline = "";
+			if (CanAlterCommandArgs)
+			{
+				if (!string.IsNullOrEmpty(Project))
+				{
+					FinalCommandline += string.Format("\"{0}\" ", Project);
+				}
+				if (!string.IsNullOrEmpty(GameMap))
+				{
+					FinalCommandline += string.Format("\"{0}\" ", GameMap);
+				}
+			}
 			foreach (string Key in Params.Keys)
 			{
 				string CurrentArgument;
@@ -488,6 +500,22 @@ namespace Gauntlet
 		/// Whether this role will compress screenshots produced as an artifact into a jpeg format
 		/// </summary>
 		public bool CompressScreenshots;
+
+		/// <summary>
+		/// Whether this role will create a gif from screenshots produced as an artifact
+		/// </summary>
+		public bool CreateGifFromScreenshots;
+
+		/// <summary>
+		/// Whether or not this role should skip the cleaning of its device's artifact between each test run
+		/// </summary>
+		public bool SkipCleanDeviceArtifacts { get; set; }
+
+		/// <summary>
+		/// Whether or not this role will save artifacts when running with -dev. 
+		/// These can be huge, so be cautious with using this.
+		/// </summary>
+		public bool ArchiveDevArtifacts { get; set; }
 	}
 
 	/// <summary>
@@ -589,17 +617,17 @@ namespace Gauntlet
 		public bool IgnoreDefaultResolutionAndWindowMode { get; set; }
 
 		/// <summary>
-		/// The width resolution. Default resolution is 1280x720.
+		/// The width resolution.
 		/// </summary>
 		/// 
-		[AutoParam(1280)]
+		[AutoParam(0)]
 		public int ResX { get; set; }
 
 		/// <summary>
-		/// The height resolution. Default resolution is 1280x720.
+		/// The height resolution.
 		/// </summary>
 		/// 
-		[AutoParam(720)]
+		[AutoParam(0)]
 		public int ResY { get; set; }
 
 		/// <summary>
@@ -889,6 +917,7 @@ namespace Gauntlet
 				UnrealTargetRole.EditorGame,
 				UnrealTargetRole.Server,
 				UnrealTargetRole.EditorServer,
+				UnrealTargetRole.Host,
 				UnrealTargetRole.Editor,
 				UnrealTargetRole.CookedEditor
 			};
@@ -939,10 +968,16 @@ namespace Gauntlet
 				{
 					if (!IgnoreDefaultResolutionAndWindowMode)
 					{
-						if (Globals.Params.ParseValues("resx").Count() == 0)
+						if (ResX != 0)
 						{
-							AppConfig.CommandLine += String.Format(" -ResX={0} -ResY={1}", ResX, ResY);
+							AppConfig.CommandLine += String.Format(" -ResX={0} ", ResX);
 						}
+
+						if (ResY != 0)
+						{
+							AppConfig.CommandLine += String.Format(" -ResY={0}", ResY);
+						}
+
 						if (WindowMode == EWindowMode.Windowed || Windowed)
 						{
 							AppConfig.CommandLine += " -windowed";

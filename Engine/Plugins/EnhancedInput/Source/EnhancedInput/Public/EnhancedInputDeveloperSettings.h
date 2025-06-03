@@ -4,13 +4,16 @@
 
 #include "Engine/DeveloperSettingsBackedByCVars.h"
 #include "Engine/PlatformSettings.h"
+#include "GameplayTagContainer.h"
+
 #include "EnhancedInputDeveloperSettings.generated.h"
+
+#define UE_API ENHANCEDINPUT_API
 
 class UInputMappingContext;
 class UEnhancedInputUserSettings;
 class UEnhancedPlayerMappableKeyProfile;
 class UEnhancedPlayerInput;
-enum class EPlayerMappableKeySlot : uint8;
 
 /** Represents a single input mapping context and the priority that it should be applied with */
 USTRUCT()
@@ -36,13 +39,13 @@ struct FDefaultContextSetting
 };
 
 /** Developer settings for Enhanced Input */
-UCLASS(config = Input, defaultconfig, meta = (DisplayName = "Enhanced Input"))
-class ENHANCEDINPUT_API UEnhancedInputDeveloperSettings : public UDeveloperSettingsBackedByCVars
+UCLASS(MinimalAPI, config = Input, defaultconfig, meta = (DisplayName = "Enhanced Input"))
+class UEnhancedInputDeveloperSettings : public UDeveloperSettingsBackedByCVars
 {
 	GENERATED_BODY()
 public:
 	
-	UEnhancedInputDeveloperSettings(const FObjectInitializer& Initializer);
+	UE_API UEnhancedInputDeveloperSettings(const FObjectInitializer& Initializer);
 
 	/**
 	 * Array of any input mapping contexts that you want to be applied by default to the Enhanced Input local player subsystem.
@@ -79,6 +82,17 @@ public:
 	 */
 	UPROPERTY(config, EditAnywhere, NoClear, Category = "Enhanced Input|User Settings", meta=(editCondition = "bEnableUserSettings"))
 	TSoftClassPtr<UEnhancedPlayerMappableKeyProfile> DefaultPlayerMappableKeyProfileClass;
+
+	/**
+	 * The default SaveGame slot name to use when loading/saving Enhanced Input user settings.
+	 * 
+	 * The file name will be this string with ".sav" appended to the end of it. So, on disk, the file would be
+	 * "<InputSettingsSaveSlotName>.sav".
+	 * 
+	 * This file will be written to the "SaveGames" directory, which is "<Project Folder>/Saved/SaveGames" in the editor.
+	 */
+	UPROPERTY(config, EditAnywhere, NoClear, Category = "Enhanced Input|User Settings", meta=(editCondition = "bEnableUserSettings"))
+	FString InputSettingsSaveSlotName = TEXT("EnhancedInputUserSettings");
 	
 	/** The default player input class that the Enhanced Input world subsystem will use. */
 	UPROPERTY(config, EditAnywhere, NoClear, Category = "Enhanced Input|World Subsystem", meta=(editCondition = "bEnableWorldSubsystem"))
@@ -113,10 +127,17 @@ public:
 	uint8 bShouldOnlyTriggerLastActionInChord : 1;
 
 	/**
-	 * If true, then a warning will be logged when a UPlayerMappableInputConfig that has been marked as deprecated is used.
+	 * If true, then Enhanced Input will filter which Input Mapping Context mappings are processed
+	 * based on the current value of the "Current Input Mode". If a mapping context's query
+	 * does not match with the current input mode tag container, then its mappings will not be processed.
+	 *
+	 * Default Value is true.
+	 * 
+	 * @see IEnhancedInputSubsystemInterface::RebuildControlMappings
+	 * @see UEnhancedPlayerInput::CurrentInputMode
 	 */
-	UPROPERTY(config, EditAnywhere, Category = "Enhanced Input")
-	uint8 bLogOnDeprecatedConfigUsed : 1;
+	UPROPERTY(config, EditAnywhere, Category = "Enhanced Input|Input Modes")
+	uint8 bEnableInputModeFiltering : 1;
 	
 	/** If true, then the world subsystem will be created. */
 	UPROPERTY(config, EditAnywhere, Category = "Enhanced Input|World Subsystem", meta=(DisplayName="Enable World Subsystem (Experimental)", DisplayPriority = 1))
@@ -126,10 +147,20 @@ public:
  	 * If true then the Enhanced Input world subsystem will log all input that is being processed by it (keypresses, analog values, etc)
  	 * Note: This can produce A LOT of logs, so only use this if you are debugging something. Does nothing in shipping builds
  	 */
-	UPROPERTY(config, EditAnywhere, Category = "Enhanced Input|World Subsystem", meta=(editCondition = "bEnableWorldSubsystem", ConsoleVariable="EnhancedInput.bShouldLogAllWorldSubsystemInputs"))
-	uint8 bShouldLogAllWorldSubsystemInputs : 1;
+	UE_DEPRECATED(5.6, "bShouldLogAllWorldSubsystemInputs is deprecated, use the log category on VeryVerbose for LogWorldSubsystemInput instead.")
+	uint8 bShouldLogAllWorldSubsystemInputs : 1 = false;
+
+	/**
+	 * This value will be used to populate the default InputModeQuery on Input Mapping Contexts.
+	 */
+	UPROPERTY(config, EditAnywhere, Category = "Enhanced Input|Input Modes", meta = (EditCondition="bEnableInputModeFiltering"))
+	FGameplayTagQuery DefaultMappingContextInputModeQuery;
+
+	/**
+	 * The default input mode which will be set when a UEnhancedPlayerInput object is created.
+	 */
+	UPROPERTY(config, EditAnywhere, Category = "Enhanced Input|Input Modes", meta = (EditCondition="bEnableInputModeFiltering"))
+	FGameplayTagContainer DefaultInputMode;
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif
+#undef UE_API

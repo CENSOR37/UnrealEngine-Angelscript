@@ -8,6 +8,8 @@
 #include "Materials/Material.h"
 #include "Preferences/PhysicsAssetEditorOptions.h"
 #include "SceneManagement.h"
+#include "PhysicsAssetEditorSelection.h"
+#include "PrimitiveDrawingUtils.h"
 #include "PhysicsAssetEditorSharedData.h"
 #include "PhysicsAssetEditorHitProxies.h"
 #include "PhysicsAssetEditorSkeletalMeshComponent.h"
@@ -23,6 +25,7 @@
 #include "Styling/AppStyle.h"
 #include "Chaos/WeightedLatticeImplicitObject.h"
 #include "Chaos/Levelset.h"
+#include "Chaos/MLLevelset.h"
 
 namespace
 {
@@ -30,11 +33,26 @@ namespace
 	FAutoConsoleVariableRef CVarChaosImmPhysStepTime(TEXT("p.PhAT.DebugViewportClicks"), bDebugViewportClicks, TEXT("Set to 1 to show mouse click results in PhAT"));
 }
 
+// struct FPhysicsAssetEditorDrawState //
+
+FPhysicsAssetEditorDrawState::FPhysicsAssetEditorDrawState(TObjectPtr<UMaterialInstanceDynamic> InMaterial, const FColor& InColor)
+: Material(InMaterial)
+, Color(InColor)
+{
+	check(Material);
+}
+
+FPhysicsAssetEditorDrawState::FPhysicsAssetEditorDrawState(const TCHAR* const MaterialName, const FColor& InColor)
+: Color(InColor)
+{
+	UMaterialInterface* const BaseMaterial = LoadObject<UMaterialInterface>(NULL, MaterialName, NULL, LOAD_None, NULL);
+	Material = UMaterialInstanceDynamic::Create(BaseMaterial, GetTransientPackage());
+	check(Material);
+}
+
+
 UPhysicsAssetEditorSkeletalMeshComponent::UPhysicsAssetEditorSkeletalMeshComponent(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
-	, BoneUnselectedColor(170, 155, 225)
-	, NoCollisionColor(200, 200, 200)
-	, FixedColor(125, 125, 0)
 	, ConstraintBone1Color(255, 166, 0)
 	, ConstraintBone2Color(0, 150, 150)
 	, HierarchyDrawColor(220, 255, 220)
@@ -45,21 +63,22 @@ UPhysicsAssetEditorSkeletalMeshComponent::UPhysicsAssetEditorSkeletalMeshCompone
 {
 	if (!HasAnyFlags(RF_DefaultSubObject | RF_ArchetypeObject | RF_ClassDefaultObject))
 	{
+		static FName SelectionColorName(TEXT("SelectionColor"));
+		const FSlateColor SelectionColor = FAppStyle::GetSlateColor(SelectionColorName);
+		const FLinearColor SelectionColorLinear(SelectionColor.IsColorSpecified() ? SelectionColor.GetSpecifiedColor() : FLinearColor::White);
+
 		// Body materials
-		UMaterialInterface* BaseElemSelectedMaterial = LoadObject<UMaterialInterface>(NULL, TEXT("/Engine/EditorMaterials/PhAT_ElemSelectedMaterial.PhAT_ElemSelectedMaterial"), NULL, LOAD_None, NULL);
-		ElemSelectedMaterial = UMaterialInstanceDynamic::Create(BaseElemSelectedMaterial, GetTransientPackage());
-		check(ElemSelectedMaterial);
+		ElemSelectedPrimitiveDrawState = FPhysicsAssetEditorDrawState(TEXT("/Engine/EditorMaterials/PhAT_ElemSelectedMaterial.PhAT_ElemSelectedMaterial"), SelectionColorLinear.ToFColor(true));
+		ElemPrimitiveInSelectedBodyDrawState = FPhysicsAssetEditorDrawState(TEXT("/Engine/EditorMaterials/PhAT_ElemPrimitiveInSelectedBodyMaterial.PhAT_ElemPrimitiveInSelectedBodyMaterial"), (SelectionColorLinear * 0.5f).ToFColor(true));
+		ElemUnselectedDrawState = FPhysicsAssetEditorDrawState(TEXT("/Engine/EditorMaterials/PhAT_ElemUnselectedMaterial.PhAT_ElemUnselectedMaterial"), FColor(97, 102, 102));
+		ElemSelectedOverlappingDrawState = FPhysicsAssetEditorDrawState(TEXT("/Engine/EditorMaterials/PhAT_ElemSelectedOverlappingMaterial.PhAT_ElemSelectedOverlappingMaterial"), FColor(102, 20, 20));
+		ElemUnselectedOverlappingDrawState = FPhysicsAssetEditorDrawState(TEXT("/Engine/EditorMaterials/PhAT_ElemUnselectedOverlappingMaterial.PhAT_ElemUnselectedOverlappingMaterial"), FColor(102, 20, 20));
+		ElemCollidingWithSelectedDrawState = FPhysicsAssetEditorDrawState(TEXT("/Engine/EditorMaterials/PhAT_ElemCollidingWithSelectedMaterial.PhAT_ElemCollidingWithSelectedMaterial"), FColor(255, 140, 0));
+		BoneUnselectedDrawState = FPhysicsAssetEditorDrawState(TEXT("/Engine/EditorMaterials/PhAT_UnselectedMaterial.PhAT_UnselectedMaterial"), FColor(97, 102, 102));
+		BoneNoCollisionDrawState = FPhysicsAssetEditorDrawState(TEXT("/Engine/EditorMaterials/PhAT_NoCollisionMaterial.PhAT_NoCollisionMaterial"), FColor(128, 128, 128));
 
 		BoneMaterialHit = UMaterial::GetDefaultMaterial(MD_Surface);
 		check(BoneMaterialHit);
-
-		UMaterialInterface* BaseBoneUnselectedMaterial = LoadObject<UMaterialInterface>(NULL, TEXT("/Engine/EditorMaterials/PhAT_UnselectedMaterial.PhAT_UnselectedMaterial"), NULL, LOAD_None, NULL);
-		BoneUnselectedMaterial = UMaterialInstanceDynamic::Create(BaseBoneUnselectedMaterial, GetTransientPackage());
-		check(BoneUnselectedMaterial);
-
-		UMaterialInterface* BaseBoneNoCollisionMaterial = LoadObject<UMaterialInterface>(NULL, TEXT("/Engine/EditorMaterials/PhAT_NoCollisionMaterial.PhAT_NoCollisionMaterial"), NULL, LOAD_None, NULL);
-		BoneNoCollisionMaterial = UMaterialInstanceDynamic::Create(BaseBoneNoCollisionMaterial, GetTransientPackage());
-		check(BoneNoCollisionMaterial);
 
 		// this is because in phat editor, you'd like to see fixed bones to be fixed without animation force update
 		KinematicBonesUpdateType = EKinematicBonesUpdateToPhysics::SkipSimulatingBones;
@@ -102,15 +121,16 @@ void UPhysicsAssetEditorSkeletalMeshComponent::DebugDraw(const FSceneView* View,
 
 	// set opacity of our materials
 	static FName OpacityName(TEXT("Opacity"));
-	ElemSelectedMaterial->SetScalarParameterValue(OpacityName, SharedData->EditorOptions->CollisionOpacity);
-	BoneUnselectedMaterial->SetScalarParameterValue(OpacityName, SharedData->EditorOptions->bSolidRenderingForSelectedOnly ? 0.0f : SharedData->EditorOptions->CollisionOpacity);
-	BoneNoCollisionMaterial->SetScalarParameterValue(OpacityName, SharedData->EditorOptions->bSolidRenderingForSelectedOnly ? 0.0f : SharedData->EditorOptions->CollisionOpacity);
+	ElemSelectedPrimitiveDrawState.Material->SetScalarParameterValue(OpacityName, SharedData->EditorOptions->CollisionOpacity);
+	ElemPrimitiveInSelectedBodyDrawState.Material->SetScalarParameterValue(OpacityName, SharedData->EditorOptions->CollisionOpacity);
+	BoneUnselectedDrawState.Material->SetScalarParameterValue(OpacityName, SharedData->EditorOptions->bSolidRenderingForSelectedOnly ? 0.0f : SharedData->EditorOptions->CollisionOpacity);
+	BoneNoCollisionDrawState.Material->SetScalarParameterValue(OpacityName, SharedData->EditorOptions->bSolidRenderingForSelectedOnly ? 0.0f : SharedData->EditorOptions->CollisionOpacity);
 
 	static FName SelectionColorName(TEXT("SelectionColor"));
 	const FSlateColor SelectionColor = FAppStyle::GetSlateColor(SelectionColorName);
 	const FLinearColor LinearSelectionColor(SelectionColor.IsColorSpecified() ? SelectionColor.GetSpecifiedColor() : FLinearColor::White);
 
-	ElemSelectedMaterial->SetVectorParameterValue(SelectionColorName, LinearSelectionColor);
+	ElemSelectedPrimitiveDrawState.Material->SetVectorParameterValue(SelectionColorName, LinearSelectionColor);
 
 	FPhysicsAssetRenderSettings* const RenderSettings = UPhysicsAssetRenderUtilities::GetSettings(PhysicsAsset);
 	
@@ -130,28 +150,68 @@ void UPhysicsAssetEditorSkeletalMeshComponent::DebugDraw(const FSceneView* View,
 		RenderSettings->bRenderOnlySelectedConstraints = SharedData->EditorOptions->bRenderOnlySelectedConstraints;
 		RenderSettings->bShowConstraintsAsPoints = SharedData->EditorOptions->bShowConstraintsAsPoints;
 		RenderSettings->bDrawViolatedLimits = SharedData->EditorOptions->bDrawViolatedLimits;
+		RenderSettings->bHideCenterOfMassForKinematicBodies = SharedData->EditorOptions->bHideCenterOfMassForKinematicBodies;
 
 		// Draw Bodies.
 		{
-			auto TransformFn = [this](const UPhysicsAsset* PhysicsAsset, const FTransform& BoneTM, const int32 BodyIndex, const EAggCollisionShape::Type PrimType, const int32 PrimIndex, const float Scale) { return this->GetPrimitiveTransform(BoneTM, BodyIndex, PrimType, PrimIndex, Scale);  };
-			auto ColorFn = [this](const int32 BodyIndex, const EAggCollisionShape::Type PrimitiveType, const int32 PrimitiveIndex, const FPhysicsAssetRenderSettings& Settings) { return this->GetPrimitiveColor(BodyIndex, PrimitiveType, PrimitiveIndex); };
-			auto MaterialFn = [this](const int32 BodyIndex, const EAggCollisionShape::Type PrimitiveType, const int32 PrimitiveIndex, const FPhysicsAssetRenderSettings& Settings) { return this->GetPrimitiveMaterial(BodyIndex, PrimitiveType, PrimitiveIndex); };
-			auto HitProxyFn = [](const int32 BodyIndex, const EAggCollisionShape::Type PrimitiveType, const int32 PrimitiveIndex) { return new HPhysicsAssetEditorEdBoneProxy(BodyIndex, PrimitiveType, PrimitiveIndex); };
+			auto TransformFn = [this](const UPhysicsAsset* PhysicsAsset, const FTransform& BoneTM, const int32 BodyIndex, const EAggCollisionShape::Type PrimType, const int32 PrimIndex, const float Scale)
+				{
+					return this->GetPrimitiveTransform(BoneTM, BodyIndex, PrimType, PrimIndex, Scale);
+				};
+
+			auto ColorFn = [this](const int32 BodyIndex, const EAggCollisionShape::Type PrimitiveType, const int32 PrimitiveIndex, const FPhysicsAssetRenderSettings& Settings)
+				{
+					return this->GetPrimitiveColor(BodyIndex, PrimitiveType, PrimitiveIndex);
+				};
+
+			auto MaterialFn = [this](const int32 BodyIndex, const EAggCollisionShape::Type PrimitiveType, const int32 PrimitiveIndex, const FPhysicsAssetRenderSettings& Settings)
+				{
+					return this->GetPrimitiveMaterial(BodyIndex, PrimitiveType, PrimitiveIndex);
+				};
+
+			auto HitProxyFn = [](const int32 BodyIndex, const EAggCollisionShape::Type PrimitiveType, const int32 PrimitiveIndex)
+				{
+					return new HPhysicsAssetEditorEdBoneProxy(BodyIndex, PrimitiveType, PrimitiveIndex);
+				};
 
 			PhysicsAssetRender::DebugDrawBodies(this, PhysicsAsset, PDI, ColorFn, MaterialFn, TransformFn, HitProxyFn);
 		}
 		
 		{
-			auto COMPositionFn = [this](const int32 BodyIndex) { return this->SharedData->GetCOMRenderPosition(BodyIndex);  };
-			auto IsSelectedFn = [this](const uint32 InIndex) { return this->SharedData->IsBodySelected(InIndex) || this->SharedData->IsCoMSelected(InIndex); };
-			auto HitProxyFn = [](const int32 BodyIndex) { return new HPhysicsAssetEditorEdCoMProxy(BodyIndex); };
-			PhysicsAssetRender::DebugDrawCenterOfMass(this, PhysicsAsset, PDI, COMPositionFn, IsSelectedFn, HitProxyFn);
+			auto COMPositionFn = [this](const int32 BodyIndex) 
+				{ 
+					return this->SharedData->GetCOMRenderPosition(BodyIndex);  
+				};
+
+			auto IsSelectedFn = [this](const uint32 InIndex)
+				{
+					return this->SharedData->IsBodySelected(InIndex) || this->SharedData->IsCoMSelected(InIndex); 
+				};
+
+			auto IsHiddenFn = [this](const int32 BodyIndex)
+				{
+					return this->SharedData->IsBodyHidden(BodyIndex); 
+				};
+
+			auto HitProxyFn = [](const int32 BodyIndex)
+				{
+					return new HPhysicsAssetEditorEdCoMProxy(BodyIndex);
+				};
+
+			PhysicsAssetRender::DebugDrawCenterOfMass(this, PhysicsAsset, PDI, COMPositionFn, IsSelectedFn, IsHiddenFn, HitProxyFn);
 		}
 
 		// Draw Constraints.
 		{
-			auto HitProxyFn = [](const int32 InConstraintIndex) { return new HPhysicsAssetEditorEdConstraintProxy(InConstraintIndex); };
-			auto IsConstraintSelectedFn = [this](const uint32 InConstraintIndex) { return this->SharedData->IsConstraintSelected(InConstraintIndex); };
+			auto HitProxyFn = [](const int32 InConstraintIndex)
+				{
+					return new HPhysicsAssetEditorEdConstraintProxy(InConstraintIndex);
+				};
+
+			auto IsConstraintSelectedFn = [this](const uint32 InConstraintIndex)
+				{
+					return this->SharedData->IsConstraintSelected(InConstraintIndex);
+				};
 
 			PhysicsAssetRender::DebugDrawConstraints(this, PhysicsAsset, PDI, IsConstraintSelectedFn, SharedData->bRunningSimulation, HitProxyFn);
 		}
@@ -189,62 +249,9 @@ FTransform UPhysicsAssetEditorSkeletalMeshComponent::GetPrimitiveTransform(const
 	UBodySetup* SharedBodySetup = SharedData->PhysicsAsset->SkeletalBodySetups[BodyIndex];
 	FVector Scale3D(Scale);
 
-	FTransform ManTM = FTransform::Identity;
-
-	if (SharedData->bManipulating && !SharedData->bRunningSimulation)
+	if (const FKShapeElem* const Prim = SharedBodySetup->AggGeom.GetElement(PrimType, PrimIndex))
 	{
-		FPhysicsAssetEditorSharedData::FSelection Body(BodyIndex, PrimType, PrimIndex);
-		for (int32 i = 0; i<SharedData->SelectedBodies.Num(); ++i)
-		{
-			if (Body == SharedData->SelectedBodies[i])
-			{
-				ManTM = SharedData->SelectedBodies[i].ManipulateTM;
-				break;
-			}
-
-		}
-	}
-
-
-	if (PrimType == EAggCollisionShape::Sphere)
-	{
-		FTransform PrimTM = ManTM * SharedBodySetup->AggGeom.SphereElems[PrimIndex].GetTransform();
-		PrimTM.ScaleTranslation(Scale3D);
-		return PrimTM * BoneTM;
-	}
-	else if (PrimType == EAggCollisionShape::Box)
-	{
-		FTransform PrimTM = ManTM * SharedBodySetup->AggGeom.BoxElems[PrimIndex].GetTransform();
-		PrimTM.ScaleTranslation(Scale3D);
-		return PrimTM * BoneTM;
-	}
-	else if (PrimType == EAggCollisionShape::Sphyl)
-	{
-		FTransform PrimTM = ManTM * SharedBodySetup->AggGeom.SphylElems[PrimIndex].GetTransform();
-		PrimTM.ScaleTranslation(Scale3D);
-		return PrimTM * BoneTM;
-	}
-	else if (PrimType == EAggCollisionShape::Convex)
-	{
-		FTransform PrimTM = ManTM * SharedBodySetup->AggGeom.ConvexElems[PrimIndex].GetTransform();
-		PrimTM.ScaleTranslation(Scale3D);
-		return PrimTM * BoneTM;
-	}
-	else if (PrimType == EAggCollisionShape::TaperedCapsule)
-	{
-		FTransform PrimTM = ManTM * SharedBodySetup->AggGeom.TaperedCapsuleElems[PrimIndex].GetTransform();
-		PrimTM.ScaleTranslation(Scale3D);
-		return PrimTM * BoneTM;
-	}
-	else if (PrimType == EAggCollisionShape::LevelSet)
-	{
-		FTransform PrimTM = ManTM * SharedBodySetup->AggGeom.LevelSetElems[PrimIndex].GetTransform();
-		PrimTM.ScaleTranslation(Scale3D);
-		return PrimTM * BoneTM;
-	}
-	else if (PrimType == EAggCollisionShape::SkinnedLevelSet)
-	{
-		FTransform PrimTM = ManTM * SharedBodySetup->AggGeom.SkinnedLevelSetElems[PrimIndex].GetTransform();
+		FTransform PrimTM = Prim->GetTransform();
 		PrimTM.ScaleTranslation(Scale3D);
 		return PrimTM * BoneTM;
 	}
@@ -253,6 +260,65 @@ FTransform UPhysicsAssetEditorSkeletalMeshComponent::GetPrimitiveTransform(const
 	check(0);
 	return FTransform::Identity;
 }
+
+const FPhysicsAssetEditorDrawState& UPhysicsAssetEditorSkeletalMeshComponent::GetPrimitiveDrawState(const int32 BodyIndex, const EAggCollisionShape::Type PrimitiveType, const int32 PrimitiveIndex) const
+{
+	if (SharedData->bRunningSimulation)
+	{
+		return PrimitiveType == EAggCollisionShape::TaperedCapsule ? BoneNoCollisionDrawState : BoneUnselectedDrawState;
+	}
+
+	const bool bIsOverlapping = SharedData->ShouldShowBodyOverlappingHighlight(BodyIndex);
+	bool bIsSelectedPrimitive = false;
+	bool bIsSelectedBody = false;
+
+	for (const FPhysicsAssetEditorSharedData::FSelection& SelectedElement : SharedData->SelectedPrimitives())
+	{
+		if (IsReferencingPrimitive(SelectedElement, BodyIndex, PrimitiveType, PrimitiveIndex))
+		{
+			bIsSelectedPrimitive = true;
+			bIsSelectedBody = true;
+			break;
+		}
+		else if (SelectedElement.GetIndex() == BodyIndex)
+		{
+			bIsSelectedBody = true;
+		}
+	}
+
+	if (bIsSelectedPrimitive && bIsOverlapping)
+	{
+		// This selected primitive should be highlighted as being part of a body that is overlapping the selected body.
+		return ElemSelectedOverlappingDrawState;
+	}
+	else if (bIsOverlapping)
+	{
+		// This primitive should be highlighted as being part of a body that is overlapping the selected body.
+		return ElemUnselectedOverlappingDrawState;
+	}
+	else if (bIsSelectedPrimitive)
+	{
+		// This primitive is the selected element.
+		return ElemSelectedPrimitiveDrawState;
+	}
+	else if (bIsSelectedBody)
+	{
+		// This primitive is a child of a selected body.
+		return ElemPrimitiveInSelectedBodyDrawState;
+	}
+	else if ((PrimitiveType == EAggCollisionShape::TaperedCapsule) || (SharedData->NoCollisionBodies.Find(BodyIndex) != INDEX_NONE && !SharedData->bRunningSimulation))
+	{
+		// If there is no collision with this body, use 'no collision material'.
+		return BoneNoCollisionDrawState;
+	}
+	else
+	{
+		// Collisions are enabled between this body and the selected body.
+		return ElemCollidingWithSelectedDrawState;
+	}
+}
+
+
 
 FColor UPhysicsAssetEditorSkeletalMeshComponent::GetPrimitiveColor(const int32 BodyIndex, const EAggCollisionShape::Type PrimitiveType, const int32 PrimitiveIndex) const
 {
@@ -272,91 +338,12 @@ FColor UPhysicsAssetEditorSkeletalMeshComponent::GetPrimitiveColor(const int32 B
 		}
 	}
 
-	FPhysicsAssetEditorSharedData::FSelection Body(BodyIndex, PrimitiveType, PrimitiveIndex);
-
-	static FName SelectionColorName(TEXT("SelectionColor"));
-	const FSlateColor SelectionColor = FAppStyle::GetSlateColor(SelectionColorName);
-	const FLinearColor SelectionColorLinear(SelectionColor.IsColorSpecified() ? SelectionColor.GetSpecifiedColor() : FLinearColor::White);
-	const FColor ElemSelectedColor = SelectionColorLinear.ToFColor(true);
-	const FColor ElemSelectedBodyColor = (SelectionColorLinear* 0.5f).ToFColor(true);
-
-	bool bInBody = false;
-	for (int32 i = 0; i<SharedData->SelectedBodies.Num(); ++i)
-	{
-		if (BodyIndex == SharedData->SelectedBodies[i].Index)
-		{
-			bInBody = true;
-		}
-
-		if (Body == SharedData->SelectedBodies[i] && !SharedData->bRunningSimulation)
-		{
-			return ElemSelectedColor;
-		}
-	}
-
-	if (bInBody && !SharedData->bRunningSimulation)	//this primitive is in a body that's currently selected, but this primitive itself isn't selected
-	{
-		return ElemSelectedBodyColor;
-	}
-	if(PrimitiveType == EAggCollisionShape::TaperedCapsule)
-	{
-		return NoCollisionColor;
-	}
-
-	if (SharedData->bRunningSimulation)
-	{
-		const bool bIsSimulatedAtAll = SharedBodySetup->PhysicsType == PhysType_Simulated || (SharedBodySetup->PhysicsType == PhysType_Default && SharedData->EditorOptions->PhysicsBlend > 0.f);
-		if (!bIsSimulatedAtAll)
-		{
-			return FixedColor;
-		}
-	}
-	else
-	{
-		if (!SharedData->bRunningSimulation && SharedData->SelectedBodies.Num())
-		{
-			// If there is no collision with this body, use 'no collision material'.
-			if (SharedData->NoCollisionBodies.Find(BodyIndex) != INDEX_NONE)
-			{
-				return NoCollisionColor;
-			}
-		}
-	}
-
-	return BoneUnselectedColor;
+	return GetPrimitiveDrawState(BodyIndex, PrimitiveType, PrimitiveIndex).Color;
 }
 
 UMaterialInterface* UPhysicsAssetEditorSkeletalMeshComponent::GetPrimitiveMaterial(const int32 BodyIndex, const EAggCollisionShape::Type PrimitiveType, const int32 PrimitiveIndex) const
 {
-	if (SharedData->bRunningSimulation)
-	{
-		return PrimitiveType == EAggCollisionShape::TaperedCapsule ? BoneNoCollisionMaterial : BoneUnselectedMaterial;
-	}
-
-	FPhysicsAssetEditorSharedData::FSelection Body(BodyIndex, PrimitiveType, PrimitiveIndex);
-
-	for (int32 i = 0; i < SharedData->SelectedBodies.Num(); ++i)
-	{
-		if (Body == SharedData->SelectedBodies[i] && !SharedData->bRunningSimulation)
-		{
-			return ElemSelectedMaterial;
-		}
-	}
-
-	if (PrimitiveType == EAggCollisionShape::TaperedCapsule)
-	{
-		return BoneNoCollisionMaterial;
-	}
-
-	// If there is no collision with this body, use 'no collision material'.
-	if (SharedData->SelectedBodies.Num() && SharedData->NoCollisionBodies.Find(BodyIndex) != INDEX_NONE && !SharedData->bRunningSimulation)
-	{
-		return BoneNoCollisionMaterial;
-	}
-	else
-	{
-		return BoneUnselectedMaterial;
-	}
+	return GetPrimitiveDrawState(BodyIndex, PrimitiveType, PrimitiveIndex).Material;
 }
 
 void UPhysicsAssetEditorSkeletalMeshComponent::RefreshBoneTransforms(FActorComponentTickFunction* TickFunction)
@@ -372,6 +359,8 @@ void UPhysicsAssetEditorSkeletalMeshComponent::RefreshBoneTransforms(FActorCompo
 		bNeedToFlipSpaceBaseBuffers = true;
 	}
 	UpdateSkinnedLevelSets();
+	UpdateMLLevelSets();
+	UpdateSkinnedTriangleMeshes();
 }
 
 void UPhysicsAssetEditorSkeletalMeshComponent::AddImpulseAtLocation(FVector Impulse, FVector Location, FName BoneName)
@@ -477,6 +466,95 @@ void UPhysicsAssetEditorSkeletalMeshComponent::UpdateSkinnedLevelSets()
 						}
 
 						SkinnedLevelSet.WeightedLevelSet()->DeformPoints(Transforms);
+					}
+				}
+			}
+		}
+	}
+}
+
+void UPhysicsAssetEditorSkeletalMeshComponent::UpdateMLLevelSets()
+{
+	UPhysicsAsset* const PhysicsAsset = GetPhysicsAsset();
+	if (!PhysicsAsset)
+	{
+		return;
+	}
+	for (int32 i = 0; i < PhysicsAsset->SkeletalBodySetups.Num(); ++i)
+	{
+		const int32 BoneIndex = GetBoneIndex(PhysicsAsset->SkeletalBodySetups[i]->BoneName);
+		if (BoneIndex != INDEX_NONE)
+		{
+			FKAggregateGeom* const AggGeom = &PhysicsAsset->SkeletalBodySetups[i]->AggGeom;
+			if (AggGeom)
+			{
+				for (FKMLLevelSetElem& MLLevelsetElem : AggGeom->MLLevelSetElems)
+				{
+					if (MLLevelsetElem.GetMLLevelSet().IsValid())
+					{
+						const TArray<FName>& ActiveBoneNames = MLLevelsetElem.GetMLLevelSet()->GetActiveBoneNames();
+						TArray<FTransform> RelativeActiveBoneTransforms;
+						RelativeActiveBoneTransforms.SetNum(ActiveBoneNames.Num());
+						const FTransform ParentRootTransformInv = GetBoneTransform(BoneIndex, FTransform::Identity).Inverse();
+						for (int32 ActiveBoneIndex = 0; ActiveBoneIndex < ActiveBoneNames.Num(); ActiveBoneIndex++)
+						{
+							int32 LocalActiveBoneIndex = GetBoneIndex(ActiveBoneNames[ActiveBoneIndex]);
+							if (LocalActiveBoneIndex != INDEX_NONE)
+							{
+								RelativeActiveBoneTransforms[ActiveBoneIndex] = GetBoneTransform(LocalActiveBoneIndex, ParentRootTransformInv);							
+							}
+							else
+							{
+								RelativeActiveBoneTransforms[ActiveBoneIndex] = ParentRootTransformInv;
+							}							
+						}
+						MLLevelsetElem.GetMLLevelSet()->UpdateActiveBonesRelativeTransformsAndUpdateDebugPhi(RelativeActiveBoneTransforms);
+					}
+				}
+			}
+		}
+	}
+}
+
+void UPhysicsAssetEditorSkeletalMeshComponent::UpdateSkinnedTriangleMeshes()
+{
+	UPhysicsAsset* const PhysicsAsset = GetPhysicsAsset();
+	if (!PhysicsAsset)
+	{
+		return;
+	}
+	for (int32 i = 0; i < PhysicsAsset->SkeletalBodySetups.Num(); ++i)
+	{
+		const int32 BoneIndex = GetBoneIndex(PhysicsAsset->SkeletalBodySetups[i]->BoneName);
+		if (BoneIndex != INDEX_NONE)
+		{
+			FKAggregateGeom* const AggGeom = &PhysicsAsset->SkeletalBodySetups[i]->AggGeom;
+			if (AggGeom)
+			{
+				for (FKSkinnedTriangleMeshElem& SkinnedTriangleMesh : AggGeom->SkinnedTriangleMeshElems)
+				{
+					if (SkinnedTriangleMesh.GetSkinnedTriangleMesh().IsValid())
+					{
+						const TArray<FName>& UsedBoneNames = SkinnedTriangleMesh.GetSkinnedTriangleMesh()->GetUsedBones();
+
+						const FTransform RootTransformInv = GetBoneTransform(BoneIndex, FTransform::Identity).Inverse();
+						TArray<FTransform> Transforms;
+						Transforms.SetNum(UsedBoneNames.Num());
+
+						for (int32 LocalIdx = 0; LocalIdx < UsedBoneNames.Num(); ++LocalIdx)
+						{
+							const int32 LocalBoneIndex = GetBoneIndex(UsedBoneNames[LocalIdx]);
+							if (LocalBoneIndex != INDEX_NONE)
+							{
+								const FTransform BoneTransformTimesRootTransformInv = GetBoneTransform(LocalBoneIndex, RootTransformInv);
+								Transforms[LocalIdx] = BoneTransformTimesRootTransformInv;
+							}
+							else
+							{
+								Transforms[LocalIdx] = RootTransformInv;
+							}
+						}
+						SkinnedTriangleMesh.GetSkinnedTriangleMesh()->SkinPositions(Transforms);
 					}
 				}
 			}

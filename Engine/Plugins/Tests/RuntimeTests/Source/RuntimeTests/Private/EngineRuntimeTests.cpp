@@ -14,6 +14,19 @@
 #include "Tests/AutomationCommon.h"
 #include "TimerManager.h"
 #include "Tickable.h"
+#include "AsyncMessageHandle.h"
+#include "AsyncMessageSystemBase.h"
+#include "AsyncMessageWorldSubsystem.h"
+#include "AsyncGameplayMessageSystem.h"
+#include "NativeGameplayTags.h"
+#include "Tasks/Task.h"
+#include "MassEntityManager.h"
+#include "MassEntityUtils.h"
+#include "MassProcessingTypes.h"
+#include "MassExecutor.h"
+#include "MassExecutionContext.h"
+#include "MassProcessingPhaseManager.h"
+#include "TaskSyncManager.h"
 
 int32 AEngineTestTickActor::CurrentTickOrder = 0;
 
@@ -73,6 +86,42 @@ void AEngineTestTickActor::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 
 	DoTick();
+}
+
+// Mass processor for tick testing
+UEngineTickTestProcessor::UEngineTickTestProcessor()
+	: EntityQuery(*this)
+{
+#if WITH_EDITORONLY_DATA
+	bCanShowUpInSettings = false;
+#endif // WITH_EDITORONLY_DATA
+	bAutoRegisterWithProcessingPhases = false;
+	bRequiresGameThreadExecution = false; // Comment out to test async
+	ExecutionFlags = int32(EProcessorExecutionFlags::All);
+
+	ForEachEntityChunkExecutionFunction = [](FMassExecutionContext& Context) {};
+}
+
+void UEngineTickTestProcessor::Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context)
+{
+	EntityQuery.ForEachEntityChunk(Context, ForEachEntityChunkExecutionFunction);
+}
+
+FGraphEventRef UEngineTickTestProcessor::DispatchProcessorTasks(const TSharedPtr<FMassEntityManager>& EntityManager, FMassExecutionContext& ExecutionContext, const FGraphEventArray& Prerequisites)
+{
+	FGraphEventRef ReturnRef = Super::DispatchProcessorTasks(EntityManager, ExecutionContext, Prerequisites);
+
+	if (!SyncPointName.IsNone())
+	{
+		UE::Tick::FTaskSyncManager* TaskManager = UE::Tick::FTaskSyncManager::Get();
+		if (TaskManager)
+		{
+			UE::Tick::FSyncPointId SyncPoint = TaskManager->FindSyncPoint(EntityManager->GetWorld(), SyncPointName);
+			TaskManager->TriggerSyncPointAfterEvent(SyncPoint, ReturnRef);
+		}
+	}
+
+	return ReturnRef;
 }
 
 #if WITH_AUTOMATION_WORKER
@@ -385,6 +434,206 @@ bool FOrderTickTest::RunTest(const FString& Parameters)
 	return bSuccess && !ReportAnyErrors();
 }
 
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(TickTestMessageTag, "AsyncMessages.Internal.test.TickEvent", "Tag for testing async message tick event");
+
+// Simple test message system that is executed manually
+class FTestMessageSystem : public FAsyncMessageSystemBase
+{
+protected:
+	virtual void Startup_Impl() override { }
+	virtual void Shutdown_Impl() override { }
+	virtual void PostQueueMessage(const FAsyncMessageId MessageId, const TArray<FAsyncMessageBindingOptions>& OptionsBoundTo) override { }
+};
+
+static TSharedRef<FMassProcessingPhaseManager> InitializeMassProcessing(FMassEntityManager* EntityManager, UMassProcessor* Processor)
+{
+	TSharedRef<FMassProcessingPhaseManager> PhaseManager = MakeShared<FMassProcessingPhaseManager>();
+
+	FMassProcessingPhaseConfig PhasesConfig[int(EMassProcessingPhase::MAX)];
+	PhaseManager->Initialize(*EntityManager->GetWorld(), PhasesConfig);
+
+	PhaseManager->RegisterDynamicProcessor(*Processor);
+
+	PhaseManager->Start(EntityManager->AsShared());
+
+	return PhaseManager;
+}
+
+// Test using task sync manager to coordinate tick and mass
+IMPLEMENT_CUSTOM_SIMPLE_AUTOMATION_TEST(FTaskSyncTest, FEngineTickTestBase, "System.Engine.Tick.TaskSyncTest", EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ServerContext | EAutomationTestFlags::EngineFilter)
+bool FTaskSyncTest::RunTest(const FString& Parameters)
+{
+	UE::Tick::FTaskSyncManager* SyncManager = UE::Tick::FTaskSyncManager::Get();
+	if (!SyncManager)
+	{
+		// Skip test for now
+		return true;
+	}
+
+	if (!CreateTestWorld())
+	{
+		return false;
+	}
+
+	float DeltaTime = 0.01f;
+	int32 ActorCount = 1000;
+	bool bSuccess = true;
+
+	bSuccess &= CreateTestActors(ActorCount, AEngineTestTickActor::StaticClass());
+	bSuccess &= BeginPlayInTestWorld();
+
+	if (bSuccess)
+	{
+		check(TestActors.Num() == ActorCount);
+
+		/** Add the test events */
+		FName TestSourceName("EngineTestSource");
+
+		FName TestTaskName("EngineTestTask");
+		FSyncPointDescription TestTaskDescription;
+		TestTaskDescription.RegisteredName = TestTaskName;
+		TestTaskDescription.SourceName = TestSourceName;
+		TestTaskDescription.EventType = ESyncPointEventType::GameThreadTask_HighPriority;
+		TestTaskDescription.ActivationRules = ESyncPointActivationRules::WaitForAllWork;
+		TestTaskDescription.FirstPossibleTickGroup = TG_PrePhysics;
+		TestTaskDescription.LastPossibleTickGroup = TG_PostPhysics;
+		ensure(SyncManager->RegisterNewSyncPoint(TestTaskDescription));
+
+		FName TestEventName("EngineTestEvent");
+		FSyncPointDescription TestEventDescription;
+		TestEventDescription.RegisteredName = TestEventName;
+		TestEventDescription.SourceName = TestSourceName;
+		TestEventDescription.EventType = ESyncPointEventType::SimpleEvent;
+		TestEventDescription.ActivationRules = ESyncPointActivationRules::WaitForTrigger;
+		TestEventDescription.FirstPossibleTickGroup = TG_PrePhysics;
+		TestEventDescription.LastPossibleTickGroup = TG_LastDemotable;
+		ensure(SyncManager->RegisterNewSyncPoint(TestEventDescription));
+		
+		TickTestWorld(); // Tick once to create the sync tick functions
+
+		// Test using requested work
+		{
+			UE::Tick::FSyncPointId TestTaskSyncPoint = SyncManager->FindSyncPoint(GetTestWorld(), TestTaskName);
+			
+			TArray<UE::Tick::FActiveSyncWorkHandle> WorkHandles;
+
+			for (AEngineTestTickActor* TestActor : TestActors)
+			{
+				UE::Tick::FActiveSyncWorkHandle WorkHandle;
+				SyncManager->RegisterWorkHandle(TestTaskSyncPoint, WorkHandle);
+
+				// Disable normal tick
+				TestActor->RegisterAllActorTickFunctions(false, false);
+				
+				ensure(WorkHandle.IsValid());
+
+				WorkHandle.ReserveFutureWork(UE::Tick::ESyncWorkRepetition::Once);
+
+				ensure(WorkHandle.RequestWork(&TestActor->PrimaryActorTick, UE::Tick::ESyncWorkRepetition::EveryFrame));
+				WorkHandles.Add(MoveTemp(WorkHandle));
+			}
+
+			ResetTestActors();
+			TickTestWorld();
+
+			TickTestWorld();
+
+			CheckTickCount(TEXT("RequestedWork"), 2);
+
+			for (AEngineTestTickActor* TestActor : TestActors)
+			{
+				TestActor->RegisterAllActorTickFunctions(true, true);
+			}
+		}
+
+		UE::Tick::FSyncPointId TestEventSyncPoint = SyncManager->FindSyncPoint(GetTestWorld(), TestEventName);
+		FTickFunction* EventTickFunction = SyncManager->GetTickFunctionForSyncPoint(TestEventSyncPoint);
+		check(EventTickFunction);
+
+		for (AEngineTestTickActor* TestActor : TestActors)
+		{
+			// Add a tick dependency
+			TestActor->PrimaryActorTick.AddPrerequisite(TestActor, *EventTickFunction);
+		}
+
+		// Use a message so it happens halfway through tick
+		{
+			auto PayloadTickFunction = [&](const FAsyncMessage& Message)
+			{
+				const FEngineTestTickPayload* Data = Message.GetPayloadData<const FEngineTestTickPayload>();
+				if (Data)
+				{
+				
+					FGraphEventRef FoundEvent;
+
+					FGraphEventRef WaitEvent = FGraphEvent::CreateGraphEvent();
+
+					UE::Tick::FTaskSyncResult Result = SyncManager->GetTaskGraphEvent(TestEventSyncPoint, FoundEvent);
+					ensure(Result);
+					ensure(FoundEvent.IsValid());
+
+					Result = SyncManager->TriggerSyncPointAfterEvent(TestEventSyncPoint, WaitEvent);
+					ensure(Result && Result.WasActivatedForFrame());
+
+					WaitEvent->DispatchSubsequents(ENamedThreads::GameThread);
+
+					Result = SyncManager->TriggerSyncPoint(TestEventSyncPoint);
+					ensure(!Result && Result.WasActivatedForFrame());
+				}
+			};
+
+		
+			const FAsyncMessageId TickTestMessageId = { TickTestMessageTag };
+			TSharedPtr<FAsyncMessageSystemBase> TestSystem = UAsyncMessageWorldSubsystem::GetSharedMessageSystem<FAsyncGameplayMessageSystem>(GetTestWorld());
+			const FAsyncMessageHandle ListenerHandle = TestSystem->BindListener(TickTestMessageId, PayloadTickFunction);
+
+			FEngineTestTickPayload PayloadData;
+			FConstStructView PayloadView = FConstStructView::Make<FEngineTestTickPayload>(PayloadData);
+
+			TestSystem->QueueMessageForBroadcast(TickTestMessageId, PayloadView);
+
+			ResetTestActors();
+			TickTestWorld();
+			CheckTickCount(TEXT("MessageSync"), 1);
+
+			TestSystem->UnbindListener(ListenerHandle);
+		}
+
+		// Test using mass to kickoff event
+		{
+			FMassEntityManager* EntityManager = UE::Mass::Utils::GetEntityManager(GetTestWorld());
+
+			TArray<const UScriptStruct*> Fragments = { FEngineTestTickPayload::StaticStruct() };
+			FMassArchetypeHandle TickArchetype = EntityManager->CreateArchetype(Fragments);
+
+			UEngineTickTestProcessor* Processor = NewObject<UEngineTickTestProcessor>();
+			Processor->CallInitialize(GetTransientPackage(), EntityManager->AsShared());
+			Processor->EntityQuery.AddRequirement<FEngineTestTickPayload>(EMassFragmentAccess::ReadOnly);
+			Processor->SyncPointName = TestEventName;
+
+
+			TArray<FMassEntityHandle> TickEntities;
+			EntityManager->BatchCreateEntities(TickArchetype, TestActors.Num(), TickEntities);
+			TSharedRef<FMassProcessingPhaseManager> PhaseManager = InitializeMassProcessing(EntityManager, Processor);
+
+			ResetTestActors();
+			TickTestWorld();
+			CheckTickCount(TEXT("MassSync"), 1);
+
+			EntityManager->BatchDestroyEntities(TickEntities);
+
+			PhaseManager->Deinitialize();
+		}
+
+		ensure(SyncManager->UnregisterSyncPoint(TestTaskDescription.RegisteredName, TestTaskDescription.SourceName));
+		ensure(SyncManager->UnregisterSyncPoint(TestEventDescription.RegisteredName, TestEventDescription.SourceName));
+		SyncManager->ReloadRegisteredData();
+	}
+
+	bSuccess &= DestroyTestWorld();
+
+	return bSuccess && !ReportAnyErrors();
+}
 
 static TAutoConsoleVariable<int32> CVarEngineTickPerfOptions(
 	TEXT("Automation.Test.EngineTickPerf.Options"),
@@ -408,6 +657,44 @@ static TAutoConsoleVariable<int32> CVarEngineTickPerfTickCount(
 	TEXT("Number of frames to tick\n"),
 	ECVF_Default);
 
+static TAutoConsoleVariable<FString> CVarEngineTickPerfRunTests(
+	TEXT("Automation.Test.EngineTickPerf.RunTests"),
+	TEXT(""),
+	TEXT("Specific tests to run separated by spaces. If empty it will run all the named tests that pass true to IsTestEnabled()\n"),
+	ECVF_Default);
+
+// Simplest task graph task to eliminate tick/safety overhead
+class FEngineTestTickSimpleTask
+{
+public:
+	AEngineTestTickActor* Actor = nullptr;
+	ENamedThreads::Type DesiredThread = ENamedThreads::GameThread;
+
+	FORCEINLINE FEngineTestTickSimpleTask(AEngineTestTickActor* InActor, ENamedThreads::Type InDesiredThread)
+		: Actor(InActor)
+		, DesiredThread(InDesiredThread)
+	{
+	}
+
+	// Functions used by TGraphTask to schedule and execute task
+	static FORCEINLINE TStatId GetStatId()
+	{
+		RETURN_QUICK_DECLARE_CYCLE_STAT(FEngineTestTickSimpleTask, STATGROUP_TaskGraphTasks);
+	}
+	FORCEINLINE ENamedThreads::Type GetDesiredThread()
+	{
+		return DesiredThread;
+	}
+	static FORCEINLINE ESubsequentsMode::Type GetSubsequentsMode()
+	{
+		return ESubsequentsMode::TrackSubsequents;
+	}
+	void DoTask(ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent)
+	{
+		Actor->VirtualTick();
+	}
+};
+
 // Compares different ways of ticking actors for performance
 IMPLEMENT_CUSTOM_SIMPLE_AUTOMATION_TEST(FPerfTickTest, FEngineTickTestBase, "System.Engine.Tick.PerfTest", EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ServerContext | EAutomationTestFlags::PerfFilter)
 bool FPerfTickTest::RunTest(const FString& Parameters)
@@ -415,6 +702,17 @@ bool FPerfTickTest::RunTest(const FString& Parameters)
 	const int32 ActorCount = CVarEngineTickPerfActorCount->GetInt();
 	const int32 TickCount = CVarEngineTickPerfTickCount->GetInt();
 	float DeltaTime = 0.01f;
+	TArray<FString> TestsToRun;
+	CVarEngineTickPerfRunTests->GetString().ParseIntoArray(TestsToRun, TEXT(" "));
+
+	auto IsTestEnabled = [TestsToRun](FString InString, bool bEnableByDefault = true)
+	{
+		if (TestsToRun.Contains(InString) || (bEnableByDefault && TestsToRun.Num() == 0))
+		{
+			return true;
+		}
+		return false;
+	};
 
 	if (!CreateTestWorld())
 	{
@@ -461,22 +759,23 @@ bool FPerfTickTest::RunTest(const FString& Parameters)
 			}
 		}
 
-		ResetTestActors();
+		if (IsTestEnabled(TEXT("WorldActorTick"), true))
 		{
-			// Tick with normal task graph method
-			LOG_SCOPE_TIME(WorldActorTick);
-			for (int32 i = 0; i < TickCount; i++)
+			ResetTestActors();
 			{
-				TickTestWorld();
+				// Tick with normal task graph method
+				LOG_SCOPE_TIME(WorldActorTick);
+				for (int32 i = 0; i < TickCount; i++)
+				{
+					TickTestWorld();
+				}
 			}
+			CheckTickCount(TEXT("WorldActorTick"), TickCount);
 		}
-		CheckTickCount(TEXT("WorldActorTick"), TickCount);
-
 
 		FSimpleMulticastDelegate LambdaDelegate, VirtualLambdaDelegate;
 		FSimpleMulticastDelegate UObjectDelegate, VirtualUObjectDelegate;
 		FSimpleMulticastDelegate WeakLambdaDelegate, VirtualWeakLambdaDelegate;
-		FTSTicker TSTicker;
 
 		for (AEngineTestTickActor* TestActor : TestActors)
 		{
@@ -490,216 +789,466 @@ bool FPerfTickTest::RunTest(const FString& Parameters)
 			VirtualUObjectDelegate.AddUObject(TestActor, &AEngineTestTickActor::VirtualTick);
 			WeakLambdaDelegate.AddWeakLambda(TestActor, [TestActor]() {TestActor->DoTick(); });
 			VirtualWeakLambdaDelegate.AddWeakLambda(TestActor, [TestActor]() {TestActor->VirtualTick(); });
-			TSTicker.AddTicker(FTickerDelegate::CreateWeakLambda(TestActor, [TestActor](float) {TestActor->VirtualTick(); return true; }), 0.0f);
 		}
 
-		// Possible options for real world ticks
-		ResetTestActors();
+		if (IsTestEnabled(TEXT("TaskGraph"), false))
 		{
-			LOG_SCOPE_TIME(WorldTSTicker);
-			for (int32 i = 0; i < TickCount; i++)
+			// Using task graph directly to avoid tick overhead, this is the same process the tick manager uses with construct and dispatch
+			FGraphEventArray GraphEvents;
+			GraphEvents.Reserve(TestActors.Num());
+
+			ResetTestActors();
 			{
-				TickTestWorld();
-				TSTicker.Tick(DeltaTime);
+				LOG_SCOPE_TIME(TaskGraphConstructAndWait);
+				for (int32 i = 0; i < TickCount; i++)
+				{
+					for (AEngineTestTickActor* TestActor : TestActors)
+					{
+						TGraphTask<FEngineTestTickSimpleTask>* TaskPtr = TGraphTask<FEngineTestTickSimpleTask>::CreateTask(nullptr, ENamedThreads::GameThread).ConstructAndHold(TestActor, ENamedThreads::GameThread);
+						GraphEvents.Emplace(TaskPtr->GetCompletionEvent());
+					}
+
+					// Separate loop as this is what tick does
+					for (FGraphEventRef& GraphEventRef : GraphEvents)
+					{
+						GraphEventRef->Unlock();
+					}
+
+					FTaskGraphInterface::Get().ProcessUntilTasksComplete(GraphEvents, ENamedThreads::GameThread);
+					GraphEvents.Reset();
+
+					// Do an empty world tick to match baseline
+					TickTestWorld();
+				}
 			}
+			CheckTickCount(TEXT("TaskGraph"), TickCount);
 		}
-		CheckTickCount(TEXT("WorldTSTicker"), TickCount);
-		TSTicker.Reset();
 
-
-		FTimerManager& TimerManager = GetTestWorld()->GetTimerManager();
-		TArray<FTimerHandle> TimerHandles;
-		TimerHandles.Reserve(TestActors.Num());
-		for (AEngineTestTickActor* TestActor : TestActors)
+		if (IsTestEnabled(TEXT("BaseTask"), false))
 		{
-			FTimerHandle& TimerHandle = TimerHandles.AddDefaulted_GetRef();
-			TimerManager.SetTimer(TimerHandle, FTimerDelegate::CreateWeakLambda(TestActor, [TestActor]() {TestActor->VirtualTick(); }), 0.001f,
-				FTimerManagerTimerParameters{ .bLoop = true, .bMaxOncePerFrame = true, .FirstDelay = 0.0f });
+			// Use tasks api directly, but still on game thread. This is not a normal workflow but is useful for isolated profiling
+			TArray<UE::Tasks::FTask> TaskArray;
+			TaskArray.Reserve(TestActors.Num());
+
+			ResetTestActors();
+			{
+				LOG_SCOPE_TIME(BaseTask);
+				for (int32 i = 0; i < TickCount; i++)
+				{
+					for (AEngineTestTickActor* TestActor : TestActors)
+					{
+						TaskArray.Add(UE::Tasks::Launch(UE_SOURCE_LOCATION,
+							[TestActor] {
+								TestActor->VirtualTick();
+							},
+							UE::Tasks::ETaskPriority::Normal,
+							UE::Tasks::EExtendedTaskPriority::GameThreadNormalPri
+						));
+					}
+
+					UE::Tasks::FTask ReturnTask = UE::Tasks::Launch(UE_SOURCE_LOCATION,
+						[] {},
+						TaskArray,
+						UE::Tasks::ETaskPriority::Normal,
+						UE::Tasks::EExtendedTaskPriority::GameThreadNormalPri);
+
+					ReturnTask.Wait();
+					TaskArray.Reset();
+
+					// Do an empty world tick to match baseline
+					TickTestWorld();
+				}
+			}
+			CheckTickCount(TEXT("BaseTask"), TickCount);
+		}
+
+		if (IsTestEnabled(TEXT("WorldTSTicker"), true))
+		{
+			FTSTicker TSTicker;
+			for (AEngineTestTickActor* TestActor : TestActors)
+			{
+				TSTicker.AddTicker(FTickerDelegate::CreateWeakLambda(TestActor, [TestActor](float) {TestActor->VirtualTick(); return true; }), 0.0f);
+			}
+
+			ResetTestActors();
+			{
+				LOG_SCOPE_TIME(WorldTSTicker);
+				for (int32 i = 0; i < TickCount; i++)
+				{
+					TickTestWorld();
+					TSTicker.Tick(DeltaTime);
+				}
+			}
+			CheckTickCount(TEXT("WorldTSTicker"), TickCount);
+			TSTicker.Reset();
 		}
 		
-		// Tick the world once as timers won't tick until the next frame even if they are initialized outside of tick
-		TickTestWorld();
-
-		ResetTestActors();
+		if (IsTestEnabled(TEXT("GameplayMessageSystem"), false))
 		{
-			LOG_SCOPE_TIME(WorldTimerManager);
-			for (int32 i = 0; i < TickCount; i++)
+			const FAsyncMessageId TickTestMessageId = { TickTestMessageTag };
+			auto PayloadTickFunction = [](const FAsyncMessage& Message)
 			{
-				TickTestWorld();
-			}
-		}
-		CheckTickCount(TEXT("WorldTimerManager"), TickCount);
-		for (FTimerHandle& TimerHandle : TimerHandles)
-		{
-			TimerManager.ClearTimer(TimerHandle);
-			ensure(!TimerHandle.IsValid());
-		}
-		TimerHandles.Empty();
-
-		// Fastest possible TickableGameObject
-		TArray<FEngineTestTickActorTickableFast> FastTickables;
-		FastTickables.Reserve(TestActors.Num());
-		for (AEngineTestTickActor* TestActor : TestActors)
-		{
-			FastTickables.Emplace(TestActor);
-		}
-
-		ResetTestActors();
-		{
-			LOG_SCOPE_TIME(WorldTickableFast);
-			for (int32 i = 0; i < TickCount; i++)
-			{
-				TickTestWorld();
-			}
-		}
-		CheckTickCount(TEXT("WorldTickableFast"), TickCount);
-		FastTickables.Empty();
-
-		// Slower unoptimized TickableGameObject
-		TArray<FEngineTestTickActorTickableSlow> SlowTickables;
-		SlowTickables.Reserve(TestActors.Num());
-		for (AEngineTestTickActor* TestActor : TestActors)
-		{
-			SlowTickables.Emplace(TestActor);
-		}
-
-		ResetTestActors();
-		{
-			LOG_SCOPE_TIME(WorldTickableSlow);
-			for (int32 i = 0; i < TickCount; i++)
-			{
-				TickTestWorld();
-			}
-		}
-		CheckTickCount(TEXT("WorldTickableSlow"), TickCount);
-		SlowTickables.Empty();
-
-
-		// Raw function call tests, with a world tick before
-		ResetTestActors();
-		{
-			LOG_SCOPE_TIME(LoopDoTick);
-			for (int32 i = 0; i < TickCount; i++)
-			{
-				TickTestWorld();
-				for (AEngineTestTickActor* TestActor : TestActors)
+				const FEngineTestTickPayload* Data = Message.GetPayloadData<const FEngineTestTickPayload>();
+				if (Data)
 				{
-					TestActor->DoTick();
+					AEngineTestTickActor* TargetActor = Data->TargetActor.Get();
+					if (ensure(TargetActor))
+					{
+						TargetActor->VirtualTick();
+					}
+				}
+			};
+
+			TSharedPtr<FAsyncGameplayMessageSystem> GameplaySystem = UAsyncMessageWorldSubsystem::GetSharedMessageSystem<FAsyncGameplayMessageSystem>(GetTestWorld());
+			if (ensure(GameplaySystem))
+			{
+				const FAsyncMessageHandle ListenerHandle = GameplaySystem->BindListener(TickTestMessageId, PayloadTickFunction);
+
+				FEngineTestTickPayload PayloadData;
+				FConstStructView PayloadView = FConstStructView::Make<FEngineTestTickPayload>(PayloadData);
+
+				ResetTestActors();
+				{
+					LOG_SCOPE_TIME(GameplayMessageSystem);
+					for (int32 i = 0; i < TickCount; i++)
+					{
+						for (AEngineTestTickActor* TestActor : TestActors)
+						{
+							PayloadData.TargetActor = TestActor;
+							GameplaySystem->QueueMessageForBroadcast(TickTestMessageId, PayloadView);
+						}
+
+						// This will run the tick group message tick handlers
+						TickTestWorld();
+					}
+				}
+				CheckTickCount(TEXT("GameplayMessageSystem"), TickCount);
+
+				GameplaySystem->UnbindListener(ListenerHandle);
+			}
+		}
+
+		if (IsTestEnabled(TEXT("MassProcessor"), false))
+		{
+			FMassEntityManager* EntityManager = UE::Mass::Utils::GetEntityManager(GetTestWorld());
+
+			TArray<const UScriptStruct*> Fragments = { FEngineTestTickPayload::StaticStruct() };
+			FMassArchetypeHandle TickArchetype = EntityManager->CreateArchetype(Fragments);
+
+			UEngineTickTestProcessor* Processor = NewObject<UEngineTickTestProcessor>();
+			Processor->CallInitialize(GetTransientPackage(), EntityManager->AsShared());
+			Processor->EntityQuery.AddRequirement<FEngineTestTickPayload>(EMassFragmentAccess::ReadOnly);
+			Processor->ForEachEntityChunkExecutionFunction = [](FMassExecutionContext& Context)
+			{
+				const TConstArrayView<FEngineTestTickPayload> TickPayloads = Context.GetFragmentView<FEngineTestTickPayload>();
+				for (const FEngineTestTickPayload& Payload : TickPayloads)
+				{
+					AEngineTestTickActor* TargetActor = Payload.TargetActor.Get();
+					if (ensure(TargetActor))
+					{
+						TargetActor->VirtualTick();
+					}
+				}
+			};
+
+			TArray<FMassEntityHandle> TickEntities;
+			EntityManager->BatchCreateEntities(TickArchetype, TestActors.Num(), TickEntities);
+
+			for (int32 i = 0; i < TestActors.Num(); i++)
+			{
+				check(TickEntities.IsValidIndex(i));
+
+				// TODO more efficient way of initializing?
+				FEngineTestTickPayload& Payload = EntityManager->GetFragmentDataChecked<FEngineTestTickPayload>(TickEntities[i]);
+				Payload.TargetActor = TestActors[i];
+			}
+
+			TSharedRef<FMassProcessingPhaseManager> PhaseManager = InitializeMassProcessing(EntityManager, Processor);
+
+			ResetTestActors();
+			{
+				LOG_SCOPE_TIME(MassProcessor);
+				for (int32 i = 0; i < TickCount; i++)
+				{
+					// This will run the tick group message tick handlers
+					TickTestWorld();
 				}
 			}
+			CheckTickCount(TEXT("MassProcessor"), TickCount);
+
+			EntityManager->BatchDestroyEntities(TickEntities);
+			
+			PhaseManager->Deinitialize();
 		}
-		CheckTickCount(TEXT("LoopDoTick"), TickCount);
 
-
-		ResetTestActors();
+		UE::Tick::FTaskSyncManager* SyncManager = UE::Tick::FTaskSyncManager::Get();
+		if (IsTestEnabled(TEXT("TaskSyncManager"), true) && SyncManager)
 		{
-			LOG_SCOPE_TIME(LoopVirtualTick);
-			for (int32 i = 0; i < TickCount; i++)
+			FName TestSourceName("EngineTestSource");
+
+			FName TestTaskName("EngineTestTask");
+			FSyncPointDescription TestTaskDescription;
+			TestTaskDescription.RegisteredName = TestTaskName;
+			TestTaskDescription.SourceName = TestSourceName;
+			TestTaskDescription.EventType = ESyncPointEventType::GameThreadTask;
+			TestTaskDescription.ActivationRules = ESyncPointActivationRules::AlwaysActivate;
+			TestTaskDescription.FirstPossibleTickGroup = TG_PrePhysics;
+			TestTaskDescription.LastPossibleTickGroup = TG_PrePhysics;
+			ensure(SyncManager->RegisterNewSyncPoint(TestTaskDescription));
+
+			// Tick once to create events
+			TickTestWorld();
+
+			UE::Tick::FSyncPointId TestTaskSyncPoint = SyncManager->FindSyncPoint(GetTestWorld(), TestTaskName);
+
+			TArray<UE::Tick::FActiveSyncWorkHandle> WorkHandles;
+
+			for (AEngineTestTickActor* TestActor : TestActors)
 			{
-				TickTestWorld();
-				for (AEngineTestTickActor* TestActor : TestActors)
+				UE::Tick::FActiveSyncWorkHandle WorkHandle;
+				SyncManager->RegisterWorkHandle(TestTaskSyncPoint, WorkHandle);
+
+				ensure(WorkHandle.RequestWork(&TestActor->PrimaryActorTick, UE::Tick::ESyncWorkRepetition::EveryFrame));
+				WorkHandles.Add(MoveTemp(WorkHandle));
+			}
+
+			ResetTestActors();
+			{
+				LOG_SCOPE_TIME(TaskSyncManager);
+				for (int32 i = 0; i < TickCount; i++)
 				{
-					TestActor->VirtualTick();
+					TickTestWorld();
 				}
 			}
+			CheckTickCount(TEXT("TaskSyncManager"), TickCount);
+
+			WorkHandles.Reset();
+			ensure(SyncManager->UnregisterSyncPoint(TestTaskDescription.RegisteredName, TestTaskDescription.SourceName));
+			SyncManager->ReloadRegisteredData();
 		}
-		CheckTickCount(TEXT("LoopVirtualTick"), TickCount);
 
-
-		ResetTestActors();
+		if (IsTestEnabled(TEXT("WorldTimerManager"), true))
 		{
-			FGraphEventRef FakeEvent;
-			LOG_SCOPE_TIME(LoopExecuteTick);
-			for (int32 i = 0; i < TickCount; i++)
+			FTimerManager& TimerManager = GetTestWorld()->GetTimerManager();
+			TArray<FTimerHandle> TimerHandles;
+			TimerHandles.Reserve(TestActors.Num());
+			for (AEngineTestTickActor* TestActor : TestActors)
 			{
-				TickTestWorld();
-				for (AEngineTestTickActor* TestActor : TestActors)
+				FTimerHandle& TimerHandle = TimerHandles.AddDefaulted_GetRef();
+				TimerManager.SetTimer(TimerHandle, FTimerDelegate::CreateWeakLambda(TestActor, [TestActor]() {TestActor->VirtualTick(); }), 0.001f,
+					FTimerManagerTimerParameters{ .bLoop = true, .bMaxOncePerFrame = true, .FirstDelay = 0.0f });
+			}
+		
+			// Tick the world once as timers won't tick until the next frame even if they are initialized outside of tick
+			TickTestWorld();
+
+			ResetTestActors();
+			{
+				LOG_SCOPE_TIME(WorldTimerManager);
+				for (int32 i = 0; i < TickCount; i++)
 				{
-					// TODO could replace with registering a tick manager
-					TestActor->PrimaryActorTick.ExecuteTick(DeltaTime, LEVELTICK_All, ENamedThreads::GameThread, FakeEvent);
+					TickTestWorld();
 				}
-
 			}
-		}
-		CheckTickCount(TEXT("LoopExecuteTick"), TickCount);
-
-
-		ResetTestActors();
-		{
-			LOG_SCOPE_TIME(LambdaDelegate);
-			for (int32 i = 0; i < TickCount; i++)
+			CheckTickCount(TEXT("WorldTimerManager"), TickCount);
+			for (FTimerHandle& TimerHandle : TimerHandles)
 			{
-				TickTestWorld();
-				LambdaDelegate.Broadcast();
+				TimerManager.ClearTimer(TimerHandle);
+				ensure(!TimerHandle.IsValid());
 			}
+			TimerHandles.Empty();
 		}
-		CheckTickCount(TEXT("LambdaDelegate"), TickCount);
-		LambdaDelegate.Clear();
 
-
-		ResetTestActors();
+		if (IsTestEnabled(TEXT("WorldTickableFast"), true))
 		{
-			LOG_SCOPE_TIME(VirtualLambdaDelegate);
-			for (int32 i = 0; i < TickCount; i++)
+			// Fastest possible TickableGameObject
+			TArray<FEngineTestTickActorTickableFast> FastTickables;
+			FastTickables.Reserve(TestActors.Num());
+			for (AEngineTestTickActor* TestActor : TestActors)
 			{
-				TickTestWorld();
-				VirtualLambdaDelegate.Broadcast();
+				FastTickables.Emplace(TestActor);
 			}
+
+			ResetTestActors();
+			{
+				LOG_SCOPE_TIME(WorldTickableFast);
+				for (int32 i = 0; i < TickCount; i++)
+				{
+					TickTestWorld();
+				}
+			}
+			CheckTickCount(TEXT("WorldTickableFast"), TickCount);
+			FastTickables.Empty();
 		}
-		CheckTickCount(TEXT("VirtualLambdaDelegate"), TickCount);
-		VirtualLambdaDelegate.Clear();
 
-
-		ResetTestActors();
+		if (IsTestEnabled(TEXT("WorldTickableSlow"), false))
 		{
-			LOG_SCOPE_TIME(UObjectDelegate);
-			for (int32 i = 0; i < TickCount; i++)
+			// Slower unoptimized TickableGameObject
+			TArray<FEngineTestTickActorTickableSlow> SlowTickables;
+			SlowTickables.Reserve(TestActors.Num());
+			for (AEngineTestTickActor* TestActor : TestActors)
 			{
-				TickTestWorld();
-				UObjectDelegate.Broadcast();
+				SlowTickables.Emplace(TestActor);
 			}
+
+			ResetTestActors();
+			{
+				LOG_SCOPE_TIME(WorldTickableSlow);
+				for (int32 i = 0; i < TickCount; i++)
+				{
+					TickTestWorld();
+				}
+			}
+			CheckTickCount(TEXT("WorldTickableSlow"), TickCount);
+			SlowTickables.Empty();
 		}
-		CheckTickCount(TEXT("UObjectDelegate"), TickCount);
-		UObjectDelegate.Clear();
 
 
-		ResetTestActors();
+
+		if (IsTestEnabled(TEXT("LoopDoTick"), true))
 		{
-			LOG_SCOPE_TIME(VirtualUObjectDelegate);
-			for (int32 i = 0; i < TickCount; i++)
+			// Raw function call tests, with a world tick before
+			ResetTestActors();
 			{
-				TickTestWorld();
-				VirtualUObjectDelegate.Broadcast();
+				LOG_SCOPE_TIME(LoopDoTick);
+				for (int32 i = 0; i < TickCount; i++)
+				{
+					TickTestWorld();
+					for (AEngineTestTickActor* TestActor : TestActors)
+					{
+						TestActor->DoTick();
+					}
+				}
 			}
+			CheckTickCount(TEXT("LoopDoTick"), TickCount);
 		}
-		CheckTickCount(TEXT("VirtualUObjectDelegate"), TickCount);
-		VirtualUObjectDelegate.Clear();
 
-
-		ResetTestActors();
+		if (IsTestEnabled(TEXT("LoopVirtualTick"), false))
 		{
-			LOG_SCOPE_TIME(WeakLambdaDelegate);
-			for (int32 i = 0; i < TickCount; i++)
+			ResetTestActors();
 			{
-				TickTestWorld();
-				WeakLambdaDelegate.Broadcast();
+				LOG_SCOPE_TIME(LoopVirtualTick);
+				for (int32 i = 0; i < TickCount; i++)
+				{
+					TickTestWorld();
+					for (AEngineTestTickActor* TestActor : TestActors)
+					{
+						TestActor->VirtualTick();
+					}
+				}
 			}
+			CheckTickCount(TEXT("LoopVirtualTick"), TickCount);
 		}
-		CheckTickCount(TEXT("WeakLambdaDelegate"), TickCount);
-		WeakLambdaDelegate.Clear();
 
-
-		ResetTestActors();
+		if (IsTestEnabled(TEXT("LoopExecuteTick"), true))
 		{
-			LOG_SCOPE_TIME(VirtualWeakLambdaDelegate);
-			for (int32 i = 0; i < TickCount; i++)
+			ResetTestActors();
 			{
-				TickTestWorld();
-				VirtualWeakLambdaDelegate.Broadcast();
+				FGraphEventRef FakeEvent;
+				LOG_SCOPE_TIME(LoopExecuteTick);
+				for (int32 i = 0; i < TickCount; i++)
+				{
+					TickTestWorld();
+					for (AEngineTestTickActor* TestActor : TestActors)
+					{
+						// TODO could replace with registering a tick manager
+						TestActor->PrimaryActorTick.ExecuteTick(DeltaTime, LEVELTICK_All, ENamedThreads::GameThread, FakeEvent);
+					}
+
+				}
 			}
+			CheckTickCount(TEXT("LoopExecuteTick"), TickCount);
 		}
-		CheckTickCount(TEXT("VirtualWeakLambdaDelegate"), TickCount);
-		VirtualWeakLambdaDelegate.Clear();
+
+		if (IsTestEnabled(TEXT("LambdaDelegate"), true))
+		{
+			ResetTestActors();
+			{
+				LOG_SCOPE_TIME(LambdaDelegate);
+				for (int32 i = 0; i < TickCount; i++)
+				{
+					TickTestWorld();
+					LambdaDelegate.Broadcast();
+				}
+			}
+			CheckTickCount(TEXT("LambdaDelegate"), TickCount);
+			LambdaDelegate.Clear();
+		}
+
+		if (IsTestEnabled(TEXT("VirtualLambdaDelegate"), false))
+		{
+			ResetTestActors();
+			{
+				LOG_SCOPE_TIME(VirtualLambdaDelegate);
+				for (int32 i = 0; i < TickCount; i++)
+				{
+					TickTestWorld();
+					VirtualLambdaDelegate.Broadcast();
+				}
+			}
+			CheckTickCount(TEXT("VirtualLambdaDelegate"), TickCount);
+			VirtualLambdaDelegate.Clear();
+		}
+
+		if (IsTestEnabled(TEXT("UObjectDelegate"), false))
+		{
+			ResetTestActors();
+			{
+				LOG_SCOPE_TIME(UObjectDelegate);
+				for (int32 i = 0; i < TickCount; i++)
+				{
+					TickTestWorld();
+					UObjectDelegate.Broadcast();
+				}
+			}
+			CheckTickCount(TEXT("UObjectDelegate"), TickCount);
+			UObjectDelegate.Clear();
+		}
+
+		if (IsTestEnabled(TEXT("VirtualUObjectDelegate"), false))
+		{
+			ResetTestActors();
+			{
+				LOG_SCOPE_TIME(VirtualUObjectDelegate);
+				for (int32 i = 0; i < TickCount; i++)
+				{
+					TickTestWorld();
+					VirtualUObjectDelegate.Broadcast();
+				}
+			}
+			CheckTickCount(TEXT("VirtualUObjectDelegate"), TickCount);
+			VirtualUObjectDelegate.Clear();
+		}
+
+		if (IsTestEnabled(TEXT("WeakLambdaDelegate"), false))
+		{
+			ResetTestActors();
+			{
+				LOG_SCOPE_TIME(WeakLambdaDelegate);
+				for (int32 i = 0; i < TickCount; i++)
+				{
+					TickTestWorld();
+					WeakLambdaDelegate.Broadcast();
+				}
+			}
+			CheckTickCount(TEXT("WeakLambdaDelegate"), TickCount);
+			WeakLambdaDelegate.Clear();
+		}
+
+		if (IsTestEnabled(TEXT("VirtualWeakLambdaDelegate"), true))
+		{
+			ResetTestActors();
+			{
+				LOG_SCOPE_TIME(VirtualWeakLambdaDelegate);
+				for (int32 i = 0; i < TickCount; i++)
+				{
+					TickTestWorld();
+					VirtualWeakLambdaDelegate.Broadcast();
+				}
+			}
+			CheckTickCount(TEXT("VirtualWeakLambdaDelegate"), TickCount);
+			VirtualWeakLambdaDelegate.Clear();
+		}
 	}
 	return DestroyTestWorld() && !ReportAnyErrors();
 }

@@ -81,8 +81,40 @@ inline bool BoxProjectUVs(
 	return BoxProjectUVs(TargetUVLayer, Collection, BoxDimensions, TargetFaces, WhichMaterials, OffsetUVs, bOverrideBoxDimensionsWithBounds, bCenterBoxAtPivot, bUniformProjectionScale);
 }
 
+struct FMergeIslandSettings
+{
+	//
+	// Parameters for island merging
+	//
+
+	// Threshold for allowed area distortion from merging islands (when we use ExpMap to compute new UVs for the merged island)
+	double AreaDistortionThreshold = 1.5;
+	// Threshold for allowed normal deviation between merge-able islands
+	double MaxNormalDeviationDeg = 45.0;
+
+	//
+	// ExpMap parameters, for computing new UVs of merged islands
+	//
+
+	int32 NormalSmoothingRounds = 0;
+	double NormalSmoothingAlpha = 0.25;
+};
+
 /**
- * Make a UV atlas of non-overlapping UV charts for a geometry collection
+ * Merge existing UV islands on the chosen faces and UV Layer, based on a normal angle threshold and a distortion threshold.
+ * The Exponential Map algorithm will be used to compute new UVs for the merged islands.
+ */
+bool PLANARCUT_API MergeUVIslands(
+	int32 TargetUVLayer,
+	FGeometryCollection& Collection,
+	FMergeIslandSettings MergeIslandSettings,
+	TArrayView<bool> FaceSelection,
+	FProgressCancel* Progress = nullptr
+);
+
+
+/**
+ * Make a UV atlas of non-overlapping UV charts for a geometry collection, using the existing UV islands
  *
  * @param TargetUVLayer		Which UV layer to update with new UV coordinates
  * @param Collection		The collection to be atlas'd
@@ -99,6 +131,26 @@ bool PLANARCUT_API UVLayout(
 	float GutterSize = 1,
 	ETargetFaces MaterialsPattern = ETargetFaces::InternalFaces,
 	TArrayView<int32> WhichMaterials = TArrayView<int32>(),
+	bool bRecreateUVsForDegenerateIslands = true,
+	FProgressCancel* Progress = nullptr
+);
+
+/**
+ * Make a UV atlas of non-overlapping UV charts for a geometry collection ( face selection version )
+ *
+ * @param TargetUVLayer		Which UV layer to update with new UV coordinates
+ * @param Collection		The collection to be atlas'd
+ * @param UVRes				Target resolution for the atlas
+ * @param GutterSize		Space to leave between UV islands, in pixels at the target resolution
+ * @param FacesSelection	Which faces to automatically consider for UV island layout
+  * @param bRecreateUVsForDegenerateIslands If true, detect and fix islands that don't have proper UVs (i.e. UVs all zero or otherwise collapsed to a point)
+ */
+bool PLANARCUT_API UVLayout(
+	int32 TargetUVLayer,
+	FGeometryCollection& Collection,
+	int32 UVRes,
+	float GutterSize,
+	TArrayView<bool> FaceSelection,
 	bool bRecreateUVsForDegenerateIslands = true,
 	FProgressCancel* Progress = nullptr
 );
@@ -192,6 +244,28 @@ bool PLANARCUT_API TextureSpecifiedFaces(
 	FProgressCancel* Progress = nullptr
 );
 
+/**
+ * Generate a texture for specified groups of faces based on chosen BakeAttributes and AttributeSettings
+ *
+ * @param TargetUVLayer		Which UV layer to take UV coordinates from when creating the new texture
+ * @param Collection		The collection to be create a new texture for
+ * @param GutterSize		Number of texels to fill outside of UV island borders (values are copied from nearest inside pt)
+ * @param BakeAttributes	Which attributes to bake into which color channel
+ * @param AttributeSettings	Settings for the BakeAttributes
+ * @param TextureOut		Texture to write to
+ * @param ToTextureTriangles boolean Array that indicate what face from the collection is to be baked
+ * @param WhichMaterials	If non-empty, apply texture to the listed material IDs
+ */
+bool PLANARCUT_API TextureSpecifiedFaces(
+	int32 TargetUVLayer,
+	FGeometryCollection& Collection,
+	int32 GutterSize,
+	UE::Geometry::FIndex4i BakeAttributes,
+	const FTextureAttributeSettings& AttributeSettings,
+	UE::Geometry::TImageBuilder<FVector4f>& TextureOut,
+	TArrayView<bool> ToTextureTriangles,
+	FProgressCancel* Progress = nullptr
+);
 
 UE_DEPRECATED(5.3, "Use TextureSpecifiedFaces instead")
 bool PLANARCUT_API TextureInternalSurfaces(
@@ -207,9 +281,3 @@ bool PLANARCUT_API TextureInternalSurfaces(
 );
 
 }} // namespace UE::PlanarCut
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "GeometryCollection/GeometryCollection.h"
-#include "Image/ImageBuilder.h"
-#endif

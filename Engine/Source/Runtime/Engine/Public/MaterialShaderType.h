@@ -130,45 +130,7 @@ public:
 		{}
 	};
 
-	FMaterialShaderType(
-		FTypeLayoutDesc& InTypeLayout,
-		const TCHAR* InName,
-		const TCHAR* InSourceFilename,
-		const TCHAR* InFunctionName,
-		uint32 InFrequency,
-		int32 InTotalPermutationCount,
-		ConstructSerializedType InConstructSerializedRef,
-		ConstructCompiledType InConstructCompiledRef,
-		ShouldCompilePermutationType InShouldCompilePermutationRef,
-		ShouldPrecachePermutationType InShouldPrecachePermutationRef,
-		GetRayTracingPayloadTypeType InGetRayTracingPayloadTypeRef,
-		GetShaderBindingLayoutType InGetShaderBindingLayoutTypeRef,
-#if WITH_EDITOR
-		ModifyCompilationEnvironmentType InModifyCompilationEnvironmentRef,
-		ValidateCompiledResultType InValidateCompiledResultRef,
-#endif // WITH_EDITOR
-		uint32 InTypeSize,
-		const FShaderParametersMetadata* InRootParametersMetadata = nullptr
-		):
-		FShaderType(EShaderTypeForDynamicCast::Material, InTypeLayout, InName, InSourceFilename, InFunctionName, InFrequency, InTotalPermutationCount,
-			InConstructSerializedRef,
-			InConstructCompiledRef,
-			InShouldCompilePermutationRef,
-			InShouldPrecachePermutationRef,
-			InGetRayTracingPayloadTypeRef,
-			InGetShaderBindingLayoutTypeRef,
-#if WITH_EDITOR
-			InModifyCompilationEnvironmentRef,
-			InValidateCompiledResultRef,
-#endif // WITH_EDITOR
-			InTypeSize,
-			InRootParametersMetadata
-		)
-	{
-		checkf(FPaths::GetExtension(InSourceFilename) == TEXT("usf"),
-			TEXT("Incorrect virtual shader path extension for material shader '%s': Only .usf files should be compiled."),
-			InSourceFilename);
-	}
+	IMPLEMENT_SHADER_TYPE_CONSTRUCTOR(FMaterialShaderType, EShaderTypeForDynamicCast::Material, TEXT("material shader"));
 
 #if WITH_EDITOR
 	/**
@@ -321,12 +283,10 @@ struct FMaterialShaders
 	template<typename ShaderType> inline bool TryGetGeometryShader(TShaderRef<ShaderType>& OutShader) const { return TryGetShader(SF_Geometry, OutShader); }
 	template<typename ShaderType> inline bool TryGetMeshShader(TShaderRef<ShaderType>& OutShader) const { return TryGetShader(SF_Mesh, OutShader); }
 	template<typename ShaderType> inline bool TryGetComputeShader(TShaderRef<ShaderType>& OutShader) const { return TryGetShader(SF_Compute, OutShader); }
-	template<typename ShaderType> inline bool TryGetWorkGraphShader(TShaderRef<ShaderType>& OutShader) const { return TryGetShader(SF_WorkGraphComputeNode, OutShader); }
 
 	template<typename ShaderType> inline bool TryGetVertexShader(TShaderRef<ShaderType>* OutShader) const { return TryGetShader(SF_Vertex, OutShader); }
 	template<typename ShaderType> inline bool TryGetPixelShader(TShaderRef<ShaderType>* OutShader) const { return TryGetShader(SF_Pixel, OutShader); }
 	template<typename ShaderType> inline bool TryGetGeometryShader(TShaderRef<ShaderType>* OutShader) const { return TryGetShader(SF_Geometry, OutShader); }
 	template<typename ShaderType> inline bool TryGetMeshShader(TShaderRef<ShaderType>* OutShader) const { return TryGetShader(SF_Mesh, OutShader); }
 	template<typename ShaderType> inline bool TryGetComputeShader(TShaderRef<ShaderType>* OutShader) const { return TryGetShader(SF_Compute, OutShader); }
-	template<typename ShaderType> inline bool TryGetWorkGraphShader(TShaderRef<ShaderType>* OutShader) const { return TryGetShader(SF_WorkGraphComputeNode, OutShader); }
 };

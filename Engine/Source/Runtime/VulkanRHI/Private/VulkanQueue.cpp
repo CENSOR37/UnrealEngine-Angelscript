@@ -8,139 +8,433 @@
 #include "VulkanDevice.h"
 #include "VulkanMemory.h"
 #include "VulkanContext.h"
+#include "VulkanCommandBuffer.h"
 
 int32 GWaitForIdleOnSubmit = 0;
 FAutoConsoleVariableRef CVarVulkanWaitForIdleOnSubmit(
 	TEXT("r.Vulkan.WaitForIdleOnSubmit"),
 	GWaitForIdleOnSubmit,
 	TEXT("Waits for the GPU to be idle after submitting a command buffer. Useful for tracking GPU hangs.\n")
-	TEXT(" 0: Do not wait(default)\n")
-	TEXT(" 1: Wait on every submit\n")
-	TEXT(" 2: Wait when submitting an upload buffer\n")
-	TEXT(" 3: Wait when submitting an active buffer (one that has gfx commands)\n"),
+	TEXT(" 0: Do not wait (default)\n")
+	TEXT(" 1: Wait on every submit\n"),
 	ECVF_Default
 	);
 
-FVulkanQueue::FVulkanQueue(FVulkanDevice* InDevice, uint32 InFamilyIndex)
+int32 GAllowTimelineSemaphores = 1;
+FAutoConsoleVariableRef CVarVulkanSubmissionAllowTimelineSemaphores(
+	TEXT("r.Vulkan.Submission.AllowTimelineSemaphores"),
+	GAllowTimelineSemaphores,
+	TEXT("If supported, use timeline semaphores for queue submission to reduce API calls.\n")
+	TEXT(" 0: Use normal fences\n")
+	TEXT(" 1: Use timeline semaphores if available (default)\n"),
+	ECVF_ReadOnly
+);
+
+// :todo-jn: Merge payloads
+//static int32 GVulkanMergePayloads = 1;
+//static FAutoConsoleVariableRef CVarVulkanSubmissionMergePayloads(
+//	TEXT("r.Vulkan.Submission.MergePayloads"),
+//	GVulkanMergePayloads,
+//	TEXT("0: Submit payloads individually\n")
+//	TEXT("1: Merge consecutive payloads without syncs going to same queue (default)\n"),
+//	ECVF_ReadOnly
+//);
+
+
+FVulkanQueue::FVulkanQueue(FVulkanDevice& InDevice, uint32 InFamilyIndex, EVulkanQueueType InQueueType)
 	: Queue(VK_NULL_HANDLE)
 	, FamilyIndex(InFamilyIndex)
 	, QueueIndex(0)
+	, QueueType(InQueueType)
 	, Device(InDevice)
-	, LastSubmittedCmdBuffer(nullptr)
-	, LastSubmittedCmdBufferFenceCounter(0)
-	, SubmitCounter(0)
-	, LayoutManager(false, nullptr)
+	, bUseTimelineSemaphores(InDevice.GetOptionalExtensions().HasKHRTimelineSemaphore && GAllowTimelineSemaphores)
 {
-	VulkanRHI::vkGetDeviceQueue(Device->GetInstanceHandle(), FamilyIndex, QueueIndex, &Queue);
+	VulkanRHI::vkGetDeviceQueue(Device.GetInstanceHandle(), FamilyIndex, QueueIndex, &Queue);
 
 	FillSupportedStageBits();
+
+	if (bUseTimelineSemaphores)
+	{
+		// Use ImmediateDeletion for the timeline since it's deleted after the deferrered deletion queue
+		const VulkanRHI::EVulkanSemaphoreFlags SemaphoreFlags = VulkanRHI::EVulkanSemaphoreFlags::Timeline | VulkanRHI::EVulkanSemaphoreFlags::ImmediateDeletion;
+		TimelineSempahore = new VulkanRHI::FSemaphore(InDevice, SemaphoreFlags, CompletedTimelineSemaphoreValue);
+		TimelineSempahore->AddRef();
+	}
 }
 
 FVulkanQueue::~FVulkanQueue()
 {
-	check(Device);
+	if (TimelineSempahore)
+	{
+		TimelineSempahore->Release();
+	}
+
+	for (TArray<FVulkanCommandBufferPool*>& CommandBufferPoolArray : CommandBufferPools)
+	{
+		for (FVulkanCommandBufferPool* CommandBufferPool : CommandBufferPoolArray)
+		{
+			delete CommandBufferPool;
+		}
+		CommandBufferPoolArray.Reset();
+	}
 }
 
-void FVulkanQueue::Submit(FVulkanCmdBuffer* CmdBuffer, uint32 NumSignalSemaphores, VkSemaphore* SignalSemaphores)
+int32 FVulkanQueue::SubmitQueuedPayloads(TMap<VkSemaphore, FBinarySemaphoreSignalInfo>& SignaledSemas)
 {
-	check(CmdBuffer->HasEnded());
-
-	VulkanRHI::FFence* Fence = CmdBuffer->Fence;
-	check(!Fence->IsSignaled());
-
-	const VkCommandBuffer CmdBuffers[] = { CmdBuffer->GetHandle() };
-
-	VkSubmitInfo SubmitInfo;
-	ZeroVulkanStruct(SubmitInfo, VK_STRUCTURE_TYPE_SUBMIT_INFO);
-	SubmitInfo.commandBufferCount = 1;
-	SubmitInfo.pCommandBuffers = CmdBuffers;
-	SubmitInfo.signalSemaphoreCount = NumSignalSemaphores;
-	SubmitInfo.pSignalSemaphores = SignalSemaphores;
-
-	TArray<VkSemaphore> WaitSemaphores;
-	if (CmdBuffer->WaitSemaphores.Num() > 0)
+	auto CanBeProcessed = [&SignaledSemas, &Device=Device](FVulkanPayload* Payload)
 	{
-		WaitSemaphores.Empty((uint32)CmdBuffer->WaitSemaphores.Num());
-		for (VulkanRHI::FSemaphore* Semaphore : CmdBuffer->WaitSemaphores)
+		const TArray<VulkanRHI::FSemaphore*>& WaitSemas = Payload->WaitSemaphores;
+		for (VulkanRHI::FSemaphore* WaitSema : WaitSemas)
 		{
-			WaitSemaphores.Add(Semaphore->GetHandle());
+			const VkSemaphore SemaphoreHandle = WaitSema->GetHandle();
+			if (!WaitSema->IsExternallySignaled() && !SignaledSemas.Contains(SemaphoreHandle))
+			{
+				return false;
+			}
 		}
-		SubmitInfo.waitSemaphoreCount = (uint32)CmdBuffer->WaitSemaphores.Num();
-		SubmitInfo.pWaitSemaphores = WaitSemaphores.GetData();
-		SubmitInfo.pWaitDstStageMask = CmdBuffer->WaitFlags.GetData();
-	}
+
+#if RHI_NEW_GPU_PROFILER
+		// Find the maximum timeline value to wait on for each queue
+		uint64 MaxTimelineWaitValue[(int32)EVulkanQueueType::Count] = {};
+		for (VulkanRHI::FSemaphore* WaitSema : WaitSemas)
+		{
+			if (!WaitSema->IsExternallySignaled())
+			{
+				const VkSemaphore SemaphoreHandle = WaitSema->GetHandle();
+				FBinarySemaphoreSignalInfo& SignalInfo = SignaledSemas[SemaphoreHandle];
+
+				const int32 QueueTypeIndex = (int32)SignalInfo.QueueType;
+				MaxTimelineWaitValue[QueueTypeIndex] = FMath::Max(MaxTimelineWaitValue[QueueTypeIndex], SignalInfo.TimelineValue);
+			}
+		}
+
+		// Create the profiler events
+		const uint64 SubmitTime = FPlatformTime::Cycles64();
+		for (int32 QueueTypeIndex = 0; QueueTypeIndex < (int32)EVulkanQueueType::Count; ++QueueTypeIndex)
+		{
+			if (MaxTimelineWaitValue[QueueTypeIndex] > 0)
+			{
+				FVulkanQueue* SignalQueue = Device.GetQueue((EVulkanQueueType)QueueTypeIndex);
+				check(SignalQueue);
+				Payload->EventStream.Emplace<UE::RHI::GPUProfiler::FEvent::FWaitFence>(
+					SubmitTime, MaxTimelineWaitValue[QueueTypeIndex], SignalQueue->GetProfilerQueue());
+			}
+		}
+#endif
+
+		// We can only remove them from the list if they are all present
+		for (VulkanRHI::FSemaphore* WaitSema : WaitSemas)
+		{
+			if (!WaitSema->IsExternallySignaled())
+			{
+				const VkSemaphore SemaphoreHandle = WaitSema->GetHandle();
+				const int32 NumRemoved = SignaledSemas.Remove(SemaphoreHandle);
+				checkSlow(NumRemoved > 0);
+			}
+		}
+
+		return true;
+	};
+
+	// Accumulate a list of the payloads we can submit
+	TArray<FVulkanPayload*> Payloads;
+	FVulkanPayload* Payload = nullptr;
+	while (PendingSubmission.Peek(Payload))
 	{
-		SCOPE_CYCLE_COUNTER(STAT_VulkanQueueSubmit);
-		VERIFYVULKANRESULT(VulkanRHI::vkQueueSubmit(Queue, 1, &SubmitInfo, Fence->GetHandle()));
+		// We can only submit the payload if all its wait semas have been signaled
+		if (!CanBeProcessed(Payload))
+		{
+			break;
+		}
+
+		Payloads.Add(Payload);
+		PendingSubmission.Pop();
 	}
 
-	CmdBuffer->State = FVulkanCmdBuffer::EState::Submitted;
-	CmdBuffer->MarkSemaphoresAsSubmitted();
-	CmdBuffer->SubmittedFenceCounter = CmdBuffer->FenceSignaledCounter;
+	if (Payloads.Num())
+	{
+		SubmitPayloads(Payloads, SignaledSemas);
+	}
 
-	bool bShouldStall = false;
+	return Payloads.Num();
+}
+
+void FVulkanQueue::SubmitPayloads(TArrayView<FVulkanPayload*> Payloads, TMap<VkSemaphore, FBinarySemaphoreSignalInfo>& SignaledSemas)
+{
+	TArray<VkSemaphore> SemaphoreStorage;
+	TArray<VkCommandBuffer> CommandBufferStorage;
+	TArray<VkSubmitInfo> SubmitInfos;
+	TArray<VkTimelineSemaphoreSubmitInfo> TimelineInfos;
+	TArray<uint64> TimelineValues;
+
+	// Presize the arrays so that we don't reallocate
+	const uint32 NumPayloads = Payloads.Num();
+	uint32 NumWaitSemaphores = 0;
+	uint32 NumSignalSemaphores = 0;
+	uint32 NumCommandBuffers = 0;
+
+	for (FVulkanPayload* Payload : Payloads)
+	{
+		NumWaitSemaphores += Payload->WaitSemaphores.Num();
+		NumSignalSemaphores += Payload->SignalSemaphores.Num();
+		NumCommandBuffers += Payload->CommandBuffers.Num();
+	}
+
+	if (bUseTimelineSemaphores)
+	{
+		// We will add a timeline sempahore per payload
+		NumSignalSemaphores += NumPayloads;
+
+		TimelineInfos.Reserve(NumPayloads);
+		TimelineValues.Reserve(NumSignalSemaphores);
+	}
+
+	SemaphoreStorage.Reserve(NumWaitSemaphores + NumSignalSemaphores);
+	CommandBufferStorage.Reserve(NumCommandBuffers);
+	SubmitInfos.Reserve(NumPayloads);
+
+	const uint64 SubmitTime = FPlatformTime::Cycles64();
+
+	for (FVulkanPayload* Payload : Payloads)
+	{
+		Payload->PreExecute();
+
+#if RHI_NEW_GPU_PROFILER
+		if (Payload->EndFrameEvent.IsSet())
+		{
+			Payload->EndFrameEvent->CPUTimestamp = SubmitTime;
+			Payload->EventStream.Emplace<UE::RHI::GPUProfiler::FEvent::FFrameBoundary>(*Payload->EndFrameEvent);
+		}
+
+		if (Payload->Timing.IsSet())
+		{
+			if (FVulkanTiming* LocalTiming = *Payload->Timing)
+			{
+				SCOPED_NAMED_EVENT(CalibrateClocks, FColor::Red);
+				Device.GetCalibrationTimestamp(*LocalTiming);
+			}
+		}
+#endif // RHI_NEW_GPU_PROFILER
+
+		// Some payloads have nothing to submit because they are only used to trigger CPU events
+		if (!Payload->WaitSemaphores.Num() && !Payload->CommandBuffers.Num() && !Payload->SignalSemaphores.Num())
+		{
+			// Consider complete when previous workload is done
+			Payload->TimelineSemaphoreValue = NextTimelineSemaphoreValue - 1;
+			continue;
+		}
+
+		VkSubmitInfo& SubmitInfo = SubmitInfos.AddZeroed_GetRef();
+		SubmitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+
+		VkTimelineSemaphoreSubmitInfo* TimelineInfo = nullptr;
+		if (bUseTimelineSemaphores)
+		{
+			TimelineInfo = &TimelineInfos.AddZeroed_GetRef();
+			TimelineInfo->sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO_KHR;
+			SubmitInfo.pNext = TimelineInfo;
+		}
+
+		// Wait Sempahores
+		if (Payload->WaitSemaphores.Num())
+		{
+			const int32 FirstSempahoreIndex = SemaphoreStorage.Num();
+			for (VulkanRHI::FSemaphore* Semaphore : Payload->WaitSemaphores)
+			{
+				SemaphoreStorage.Add(Semaphore->GetHandle());
+			}
+			SubmitInfo.waitSemaphoreCount = Payload->WaitSemaphores.Num();
+			SubmitInfo.pWaitSemaphores = &SemaphoreStorage[FirstSempahoreIndex];
+			SubmitInfo.pWaitDstStageMask = Payload->WaitFlags.GetData();
+		}
+
+		// Command buffers
+		if (Payload->CommandBuffers.Num())
+		{
+			const int32 FirstIndex = CommandBufferStorage.Num();
+			for (FVulkanCommandBuffer* CommandBuffer : Payload->CommandBuffers)
+			{
+				CommandBufferStorage.Add(CommandBuffer->GetHandle());
+#if RHI_NEW_GPU_PROFILER
+				CommandBuffer->FlushProfilerEvents(Payload->EventStream, SubmitTime);
+#endif // RHI_NEW_GPU_PROFILER
+				CommandBuffer->SetSubmitted();
+			}
+			SubmitInfo.commandBufferCount = Payload->CommandBuffers.Num();
+			SubmitInfo.pCommandBuffers = &CommandBufferStorage[FirstIndex];
+		}
+
+		// Signal Semaphores (and timeline semaphore if supported)
+		if (Payload->SignalSemaphores.Num())
+		{
+			const int32 FirstSempahoreIndex = SemaphoreStorage.Num();
+			for (VulkanRHI::FSemaphore* Semaphore : Payload->SignalSemaphores)
+			{
+				SemaphoreStorage.Add(Semaphore->GetHandle());
+				SignaledSemas.Add(Semaphore->GetHandle(), { NextTimelineSemaphoreValue, QueueType });
+			}
+			SubmitInfo.signalSemaphoreCount = Payload->SignalSemaphores.Num();
+			SubmitInfo.pSignalSemaphores = &SemaphoreStorage[FirstSempahoreIndex];
+		}
+
+#if RHI_NEW_GPU_PROFILER
+		Payload->EventStream.Emplace<UE::RHI::GPUProfiler::FEvent::FSignalFence>(
+			SubmitTime, NextTimelineSemaphoreValue);
+#endif
+
+		if (bUseTimelineSemaphores)
+		{
+			SemaphoreStorage.Add(TimelineSempahore->GetHandle());
+			if (SubmitInfo.pSignalSemaphores)
+			{
+				checkSlow(SubmitInfo.signalSemaphoreCount > 0);
+				++SubmitInfo.signalSemaphoreCount;
+			}
+			else
+			{
+				SubmitInfo.pSignalSemaphores = &SemaphoreStorage[SemaphoreStorage.Num()-1];
+				SubmitInfo.signalSemaphoreCount = 1;
+			}
+
+			const int32 FirstValueIndex = TimelineValues.Num();
+			TimelineInfo->signalSemaphoreValueCount = SubmitInfo.signalSemaphoreCount;
+			TimelineValues.AddZeroed(SubmitInfo.signalSemaphoreCount);
+			TimelineInfo->pSignalSemaphoreValues = (uint64_t*)&TimelineValues[FirstValueIndex];
+
+			Payload->TimelineSemaphoreValue = NextTimelineSemaphoreValue;
+			TimelineValues.Last() = NextTimelineSemaphoreValue;
+		}
+		else
+		{
+			// If timeline semaphores aren't supported, we need to use Fences.
+			// Because there can only be a single Fence per call to QueueSubmit()
+			// we need to submit each payload individually.
+			Payload->TimelineSemaphoreValue = NextTimelineSemaphoreValue;
+			Payload->Fence = Device.GetFenceManager().AllocateFence();
+			Submit(SubmitInfos, Payload->Fence);
+			SubmitInfos.Reset();
+		}
+
+		NextTimelineSemaphoreValue++;
+	}
+
+	if (bUseTimelineSemaphores && SubmitInfos.Num())
+	{
+		Submit(SubmitInfos, nullptr);
+	}
+
+	// Queue the submitted payloads in the interrupt queue
+	for (FVulkanPayload* Payload : Payloads)
+	{
+		for (FGraphEventRef& SubmissionEvent : Payload->SubmissionEvents)
+		{
+			SubmissionEvent->DispatchSubsequents();
+		}
+		Payload->SubmissionEvents.Reset();
+
+		PendingInterrupt.Enqueue(Payload);
+	}
+}
+
+
+void FVulkanQueue::Submit(TArrayView<VkSubmitInfo> InSubmitInfos, VulkanRHI::FFence* Fence)
+{
+	SCOPE_CYCLE_COUNTER(STAT_VulkanQueueSubmit);
+
+	const VkFence FenceHandle = Fence ? Fence->GetHandle() : VK_NULL_HANDLE;
+	VERIFYVULKANRESULT(VulkanRHI::vkQueueSubmit(Queue, InSubmitInfos.Num(), InSubmitInfos.GetData(), FenceHandle));
 
 	if (GWaitForIdleOnSubmit != 0)
 	{
-		FVulkanCommandBufferManager* CmdBufferMgr = &CmdBuffer->GetOwner()->GetMgr();
+		VERIFYVULKANRESULT(VulkanRHI::vkDeviceWaitIdle(Device.GetInstanceHandle()));
 
-		switch(GWaitForIdleOnSubmit)
+		if (Fence)
 		{
-			default:
-				// intentional fall-through
-			case 1:
-				bShouldStall = true;
-				break;
-
-			case 2:
-				bShouldStall = (CmdBufferMgr->HasPendingUploadCmdBuffer() && CmdBufferMgr->GetUploadCmdBuffer() == CmdBuffer);
-				break;
-
-			case 3:
-				bShouldStall = (CmdBufferMgr->HasPendingActiveCmdBuffer() && CmdBufferMgr->GetActiveCmdBufferDirect() == CmdBuffer);
-				break;
+			const bool bSuccess = Device.GetFenceManager().WaitForFence(Fence, 500ULL * 1000 * 1000);
+			ensure(bSuccess);
+			ensure(Device.GetFenceManager().IsFenceSignaled(Fence));
 		}
 	}
-
-	if (bShouldStall)
-	{
-		// 200 ms timeout
-		bool bSuccess = Device->GetFenceManager().WaitForFence(CmdBuffer->Fence, 200 * 1000 * 1000);
-		ensure(bSuccess);
-		ensure(Device->GetFenceManager().IsFenceSignaled(CmdBuffer->Fence));
-		CmdBuffer->GetOwner()->RefreshFenceStatus();
-	}
-
-	UpdateLastSubmittedCommandBuffer(CmdBuffer);
-
-	CmdBuffer->GetOwner()->RefreshFenceStatus(CmdBuffer);
-
-	Device->GetStagingManager().ProcessPendingFree(false, false);
-
-	// If we're tracking layouts for the queue, merge in the changes recorded in this command buffer's context
-	CmdBuffer->GetLayoutManager().TransferTo(LayoutManager);
 }
 
-void FVulkanQueue::UpdateLastSubmittedCommandBuffer(FVulkanCmdBuffer* CmdBuffer)
+int32 FVulkanQueue::ProcessInterruptQueue(uint64 Timeout)
 {
-	FScopeLock ScopeLock(&CS);
-	LastSubmittedCmdBuffer = CmdBuffer;
-	LastSubmittedCmdBufferFenceCounter = CmdBuffer->GetFenceSignaledCounterH();
-	++SubmitCounter;
+	SCOPED_NAMED_EVENT_TEXT("ProcessInterruptQueue", FColor::Orange);
+
+	if (bUseTimelineSemaphores)
+	{
+		checkSlow(TimelineSempahore);
+		CompletedTimelineSemaphoreValue = TimelineSempahore->GetTimelineSemaphoreValue();
+	}
+
+	int32 NumPayloads = 0;
+	FVulkanPayload* Payload = nullptr;
+	bool bSuccess;
+	do
+	{
+		bSuccess = false;
+		if (PendingInterrupt.Peek(Payload))
+		{
+			if (Payload->TimelineSemaphoreValue <= CompletedTimelineSemaphoreValue)
+			{
+				bSuccess = true;
+			}
+			else if (bUseTimelineSemaphores)
+			{
+				checkSlow(Payload->TimelineSemaphoreValue > 0);
+				if (Timeout > 0)
+				{
+					bSuccess = TimelineSempahore->WaitForTimelineSemaphoreValue(Payload->TimelineSemaphoreValue, Timeout);
+					CompletedTimelineSemaphoreValue = TimelineSempahore->GetTimelineSemaphoreValue();
+				}
+			}
+			else
+			{
+				checkSlow(Payload->Fence);
+				bSuccess = (Timeout == 0) ?
+					Device.GetFenceManager().IsFenceSignaled(Payload->Fence) :
+					Device.GetFenceManager().WaitForFence(Payload->Fence, Timeout);
+
+				if (bSuccess)
+				{
+					checkSlow(Payload->TimelineSemaphoreValue > 0);
+					check(CompletedTimelineSemaphoreValue < Payload->TimelineSemaphoreValue);
+					CompletedTimelineSemaphoreValue = Payload->TimelineSemaphoreValue;
+				}
+			}
+		}
+
+		if (bSuccess)
+		{
+			++NumPayloads;
+			PendingInterrupt.Pop();
+
+			// Resolve any pending actions and delete the payload
+			FVulkanDynamicRHI::Get().CompletePayload(Payload);
+		}
+
+	} while (bSuccess);
+
+	return NumPayloads;
 }
 
 void FVulkanQueue::FillSupportedStageBits()
 {
-	check(Device);
-	check((int32)FamilyIndex < Device->GetQueueFamilyProps().Num());
+	check((int32)FamilyIndex < Device.GetQueueFamilyProps().Num());
 
-	const VkQueueFamilyProperties& QueueProps = Device->GetQueueFamilyProps()[FamilyIndex];
+	const VkQueueFamilyProperties& QueueProps = Device.GetQueueFamilyProps()[FamilyIndex];
 
 	SupportedStages = 
 		VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT | 
 		VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT |
 		VK_PIPELINE_STAGE_HOST_BIT |
 		VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+
+	SupportedAccess =
+		VK_ACCESS_HOST_READ_BIT |
+		VK_ACCESS_HOST_WRITE_BIT |
+		VK_ACCESS_MEMORY_READ_BIT |
+		VK_ACCESS_MEMORY_WRITE_BIT;
 
 	if (VKHasAnyFlags(QueueProps.queueFlags, VK_QUEUE_GRAPHICS_BIT))
 	{
@@ -155,19 +449,36 @@ void FVulkanQueue::FillSupportedStageBits()
 			VK_PIPELINE_STAGE_TRANSFER_BIT |
 			VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT;
 
-		if (Device->GetPhysicalDeviceFeatures().Core_1_0.geometryShader)
+		SupportedAccess |=
+			VK_ACCESS_TRANSFER_READ_BIT |
+			VK_ACCESS_TRANSFER_WRITE_BIT |
+			VK_ACCESS_INDIRECT_COMMAND_READ_BIT |
+			VK_ACCESS_UNIFORM_READ_BIT |
+			VK_ACCESS_SHADER_READ_BIT |
+			VK_ACCESS_SHADER_WRITE_BIT |
+			VK_ACCESS_INDEX_READ_BIT |
+			VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT |
+			VK_ACCESS_INPUT_ATTACHMENT_READ_BIT |
+			VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+			VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+			VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+			VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+
+		if (Device.GetPhysicalDeviceFeatures().Core_1_0.geometryShader)
 		{
 			SupportedStages |= VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT;
 		}
-		if (Device->GetOptionalExtensions().HasKHRFragmentShadingRate)
+		if (Device.GetOptionalExtensions().HasKHRFragmentShadingRate)
 		{
 			SupportedStages |= VK_PIPELINE_STAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR;
+			SupportedAccess |= VK_ACCESS_FRAGMENT_SHADING_RATE_ATTACHMENT_READ_BIT_KHR;
 		}
-		if (Device->GetOptionalExtensions().HasEXTFragmentDensityMap)
+		if (Device.GetOptionalExtensions().HasEXTFragmentDensityMap)
 		{
 			SupportedStages |= VK_PIPELINE_STAGE_FRAGMENT_DENSITY_PROCESS_BIT_EXT;
+			SupportedAccess |= VK_ACCESS_FRAGMENT_DENSITY_MAP_READ_BIT_EXT;
 		}
-		if (Device->GetOptionalExtensions().HasEXTMeshShader)
+		if (Device.GetOptionalExtensions().HasEXTMeshShader)
 		{
 			SupportedStages |= VK_PIPELINE_STAGE_TASK_SHADER_BIT_EXT | VK_PIPELINE_STAGE_MESH_SHADER_BIT_EXT;
 		}
@@ -180,12 +491,21 @@ void FVulkanQueue::FillSupportedStageBits()
 			VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT |
 			VK_PIPELINE_STAGE_TRANSFER_BIT;
 
-		if (Device->GetOptionalExtensions().HasAccelerationStructure)
+		SupportedAccess |=
+			VK_ACCESS_TRANSFER_READ_BIT |
+			VK_ACCESS_TRANSFER_WRITE_BIT |
+			VK_ACCESS_INDIRECT_COMMAND_READ_BIT |
+			VK_ACCESS_UNIFORM_READ_BIT |
+			VK_ACCESS_SHADER_READ_BIT |
+			VK_ACCESS_SHADER_WRITE_BIT;
+
+		if (Device.GetOptionalExtensions().HasAccelerationStructure)
 		{
 			SupportedStages |= VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+			SupportedAccess |= VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
 		}
 
-		if (Device->GetOptionalExtensions().HasRayTracingPipeline)
+		if (Device.GetOptionalExtensions().HasRayTracingPipeline)
 		{
 			SupportedStages |= VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR;
 		}
@@ -194,10 +514,44 @@ void FVulkanQueue::FillSupportedStageBits()
 	if (VKHasAnyFlags(QueueProps.queueFlags, VK_QUEUE_TRANSFER_BIT))
 	{
 		SupportedStages |= VK_PIPELINE_STAGE_TRANSFER_BIT;
+		SupportedAccess |= VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
 	}
 }
 
-void FVulkanQueue::NotifyDeletedImage(VkImage Image)
+#if RHI_NEW_GPU_PROFILER
+UE::RHI::GPUProfiler::FQueue FVulkanQueue::GetProfilerQueue() const
 {
-	LayoutManager.NotifyDeletedImage(Image);
+	UE::RHI::GPUProfiler::FQueue ProfilerQueue;
+	ProfilerQueue.GPU = 0;
+	ProfilerQueue.Index = 0;
+
+	switch (QueueType)
+	{
+	default: checkNoEntry(); [[fallthrough]];
+	case EVulkanQueueType::Graphics:     ProfilerQueue.Type = UE::RHI::GPUProfiler::FQueue::EType::Graphics; break;
+	case EVulkanQueueType::AsyncCompute: ProfilerQueue.Type = UE::RHI::GPUProfiler::FQueue::EType::Compute;  break;
+	case EVulkanQueueType::Transfer:     ProfilerQueue.Type = UE::RHI::GPUProfiler::FQueue::EType::Copy;     break;
+	}
+
+	return ProfilerQueue;
+}
+#endif // RHI_NEW_GPU_PROFILER
+
+FVulkanCommandBufferPool* FVulkanQueue::AcquireCommandBufferPool(EVulkanCommandBufferType CommandBufferType)
+{
+	FScopeLock Lock(&CommandBufferPoolCS);
+	TArray<FVulkanCommandBufferPool*>& CommandBufferPoolArray = CommandBufferPools[(int32)CommandBufferType];
+	if (CommandBufferPoolArray.Num())
+	{
+		return CommandBufferPoolArray.Pop(EAllowShrinking::No);
+	}
+	return new FVulkanCommandBufferPool(Device, *this, CommandBufferType);
+}
+
+void FVulkanQueue::ReleaseCommandBufferPool(FVulkanCommandBufferPool* CommandBufferPool)
+{
+	FScopeLock Lock(&CommandBufferPoolCS);
+	check(&CommandBufferPool->GetQueue() == this);
+	TArray<FVulkanCommandBufferPool*>& CommandBufferPoolArray = CommandBufferPools[(int32)CommandBufferPool->GetCommandBufferType()];
+	CommandBufferPoolArray.Add(CommandBufferPool);
 }

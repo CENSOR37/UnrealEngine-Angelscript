@@ -31,6 +31,8 @@
 // and now, include the GenericPlatform class
 #include "../VulkanGenericPlatform.h"
 
+typedef FVulkanGenericPlatformWindowContext FVulkanPlatformWindowContext;
+
 class FVulkanLinuxPlatform : public FVulkanGenericPlatform
 {
 public:
@@ -45,9 +47,11 @@ public:
 	static void GetDeviceExtensions(FVulkanDevice* Device, FVulkanDeviceExtensionArray& OutExtensions);
 	static void GetDeviceLayers(TArray<const ANSICHAR*>& OutLayers) {}
 
-	static void CreateSurface(void* WindowHandle, VkInstance Instance, VkSurfaceKHR* OutSurface);
+	static void CreateSurface(FVulkanPlatformWindowContext& WindowContext, VkInstance Instance, VkSurfaceKHR* OutSurface);
 
-	static void WriteCrashMarker(const FOptionalVulkanDeviceExtensions& OptionalExtensions, FVulkanCmdBuffer* CmdBuffer, VkBuffer DestBuffer, const TArrayView<uint32>& Entries, bool bAdding);
+	static void WriteCrashMarker(const FOptionalVulkanDeviceExtensions& OptionalExtensions, FVulkanCommandBuffer* CmdBuffer, VkBuffer DestBuffer, const TArrayView<uint32>& Entries, bool bAdding);
+
+	static VkTimeDomainKHR GetTimeDomain() { return VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR; }
 
 protected:
 	static void* VulkanLib;

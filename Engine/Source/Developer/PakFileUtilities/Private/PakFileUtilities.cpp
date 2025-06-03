@@ -2730,7 +2730,7 @@ void FPakWriterContext::WriterThreadFunc()
 					const uint64 ContiguousGroupedFilePatchWarningThreshhold = 50 * 1024 * 1024;
 					if (OutputEntry->PakFile->ContiguousTotalSizeSmallerThanBlockSize > ContiguousGroupedFilePatchWarningThreshhold)
 					{
-						UE_LOG(LogPakFile, Display, TEXT("%i small files (%i) totaling %llu contiguous bytes found before first 'large' file.  Changes to any of these files could cause the whole group to be 'dirty' in a per-file binary diff based patching system."), OutputEntry->PakFile->ContiguousFilesSmallerThanBlockSize, RequiredPatchPadding, OutputEntry->PakFile->ContiguousTotalSizeSmallerThanBlockSize);
+						UE_LOG(LogPakFile, Display, TEXT("%" UINT64_FMT " small files (%" INT64_FMT ") totaling %" UINT64_FMT " contiguous bytes found before first 'large' file.  Changes to any of these files could cause the whole group to be 'dirty' in a per-file binary diff based patching system."), OutputEntry->PakFile->ContiguousFilesSmallerThanBlockSize, RequiredPatchPadding, OutputEntry->PakFile->ContiguousTotalSizeSmallerThanBlockSize);
 					}
 					OutputEntry->PakFile->ContiguousTotalSizeSmallerThanBlockSize = 0;
 					OutputEntry->PakFile->ContiguousFilesSmallerThanBlockSize = 0;
@@ -2919,7 +2919,7 @@ bool FPakWriterContext::Flush()
 						!EntryFilename.EndsWith(TEXT("uexp")) && // these are export sections of larger files and may be packed with uasset/umap and so we don't need a warning here
 						!(EntryFilename.EndsWith(TEXT(".m.ubulk")) && CmdLineParameters.AlignForMemoryMapping > 0)) // Bulk padding unaligns patch padding and so we don't need a warning here
 					{
-						UE_LOG(LogPakFile, Warning, TEXT("File at offset %lld of size %lld not aligned to patch size %i"), RealStart, PakEntry.Size, RequiredPatchPadding);
+						UE_LOG(LogPakFile, Warning, TEXT("File at offset %" INT64_FMT " of size %" INT64_FMT " not aligned to patch size %" INT64_FMT), RealStart, PakEntry.Size, RequiredPatchPadding);
 					}
 				}
 			}
@@ -2966,31 +2966,31 @@ bool FPakWriterContext::Flush()
 			}
 
 			UE_LOG(LogPakFile, Display, TEXT("Added %d files, %lld bytes total"), OutputPakFile->Index.Num(), TotalPakFileSize);
-			UE_LOG(LogPakFile, Display, TEXT("PrimaryIndex size: %d bytes"), Footer.PrimaryIndexSize);
-			UE_LOG(LogPakFile, Display, TEXT("PathHashIndex size: %d bytes"), Footer.PathHashIndexSize);
-			UE_LOG(LogPakFile, Display, TEXT("FullDirectoryIndex size: %d bytes"), Footer.FullDirectoryIndexSize);
+			UE_LOG(LogPakFile, Display, TEXT("PrimaryIndex size: %" INT64_FMT " bytes"), Footer.PrimaryIndexSize);
+			UE_LOG(LogPakFile, Display, TEXT("PathHashIndex size: %" INT64_FMT " bytes"), Footer.PathHashIndexSize);
+			UE_LOG(LogPakFile, Display, TEXT("FullDirectoryIndex size: %" INT64_FMT " bytes"), Footer.FullDirectoryIndexSize);
 			if (OutputPakFile->TotalUncompressedSize)
 			{
 				float PercentLess = ((float)OutputPakFile->TotalCompressedSize / ((float)OutputPakFile->TotalUncompressedSize / 100.f));
-				UE_LOG(LogPakFile, Display, TEXT("Compression summary: %.2f%% of original size. Compressed Size %lld bytes, Original Size %lld bytes. "), PercentLess, OutputPakFile->TotalCompressedSize, OutputPakFile->TotalUncompressedSize);
+				UE_LOG(LogPakFile, Display, TEXT("Compression summary: %.2f%% of original size. Compressed Size %" UINT64_FMT " bytes, Original Size %" UINT64_FMT " bytes. "), PercentLess, OutputPakFile->TotalCompressedSize, OutputPakFile->TotalUncompressedSize);
 			}
 
 			if (OutputPakFile->RehydratedCount > 0)
 			{
 				UE_LOG(LogPakFile, Display, TEXT("Asset Rehydration"));
 
-				UE_LOG(LogPakFile, Display, TEXT("  Rehydrated: %llu payloads"), OutputPakFile->RehydratedCount);
-				UE_LOG(LogPakFile, Display, TEXT("  Rehydrated: %llu bytes (%.2fMB)"), OutputPakFile->RehydratedBytes, (float)OutputPakFile->RehydratedBytes / 1024.0f / 1024.0f);
+				UE_LOG(LogPakFile, Display, TEXT("  Rehydrated: %" UINT64_FMT " payloads"), OutputPakFile->RehydratedCount);
+				UE_LOG(LogPakFile, Display, TEXT("  Rehydrated: %" UINT64_FMT " bytes (%.2fMB)"), OutputPakFile->RehydratedBytes, (float)OutputPakFile->RehydratedBytes / 1024.0f / 1024.0f);
 			}
 
 			if (OutputPakFile->TotalEncryptedDataSize)
 			{
 				UE_LOG(LogPakFile, Display, TEXT("Encryption - ENABLED"));
-				UE_LOG(LogPakFile, Display, TEXT("  Files: %d"), OutputPakFile->TotalEncryptedFiles);
+				UE_LOG(LogPakFile, Display, TEXT("  Files: %" UINT64_FMT), OutputPakFile->TotalEncryptedFiles);
 
 				if (OutputPakFile->Info.bEncryptedIndex)
 				{
-					UE_LOG(LogPakFile, Display, TEXT("  Index: Encrypted (%d bytes, %.2fMB)"), OutputPakFile->Info.IndexSize, (float)OutputPakFile->Info.IndexSize / 1024.0f / 1024.0f);
+					UE_LOG(LogPakFile, Display, TEXT("  Index: Encrypted (%" INT64_FMT " bytes, %.2fMB)"), OutputPakFile->Info.IndexSize, (float)OutputPakFile->Info.IndexSize / 1024.0f / 1024.0f);
 				}
 				else
 				{
@@ -2998,7 +2998,7 @@ bool FPakWriterContext::Flush()
 				}
 
 
-				UE_LOG(LogPakFile, Display, TEXT("  Total: %d bytes (%.2fMB)"), OutputPakFile->TotalEncryptedDataSize, (float)OutputPakFile->TotalEncryptedDataSize / 1024.0f / 1024.0f);
+				UE_LOG(LogPakFile, Display, TEXT("  Total: %" UINT64_FMT " bytes (%.2fMB)"), OutputPakFile->TotalEncryptedDataSize, (float)OutputPakFile->TotalEncryptedDataSize / 1024.0f / 1024.0f);
 			}
 			else
 			{
@@ -3007,7 +3007,7 @@ bool FPakWriterContext::Flush()
 
 			if (OutputPakFile->TotalEncryptedFiles < OutputPakFile->TotalRequestedEncryptedFiles)
 			{
-				UE_LOG(LogPakFile, Display, TEXT("%d files requested encryption, but no AES key was supplied! Encryption was skipped for these files"), OutputPakFile->TotalRequestedEncryptedFiles);
+				UE_LOG(LogPakFile, Display, TEXT("%" UINT64_FMT " files requested encryption, but no AES key was supplied! Encryption was skipped for these files"), OutputPakFile->TotalRequestedEncryptedFiles);
 			}
 			UE_LOG(LogPakFile, Display, TEXT(""));
 		}
@@ -3019,7 +3019,7 @@ bool FPakWriterContext::Flush()
 
 	if (TotalFilesWithPoorForcedCompression > 0)
 	{
-		UE_LOG(LogPakFile, Display, TEXT("Num files forcibly compressed due to -forcecompress option: %i, using %i bytes extra"), (int64)TotalFilesWithPoorForcedCompression, (int64)TotalExtraMemoryForPoorForcedCompression);
+		UE_LOG(LogPakFile, Display, TEXT("Num files forcibly compressed due to -forcecompress option: %" INT64_FMT ", using %" INT64_FMT "bytes extra"), (int64)TotalFilesWithPoorForcedCompression, (int64)TotalExtraMemoryForPoorForcedCompression);
 	}
 
 #if DETAILED_UNREALPAK_TIMING
@@ -3204,7 +3204,7 @@ void WritePakFooter(FArchive& PakHandle, FPakFooterInfo& Footer)
 			{
 				FMemoryWriter& SecondaryWriter = PathHashIndexWriter.GetSecondaryWriter();
 				SecondaryWriter << PathHashIndex;
-				SecondaryWriter << PrunedDirectoryIndex;
+				FPakFile::SaveIndexInternal_DirectoryIndex(SecondaryWriter, PrunedDirectoryIndex);
 			}
 			PathHashIndexWriter.FinalizeAndRecordOffset(Footer.Info.IndexOffset + PrimaryIndexData.Num(), FinalizeIndexBlock);
 		}
@@ -3214,7 +3214,7 @@ void WritePakFooter(FArchive& PakHandle, FPakFooterInfo& Footer)
 		{
 			{
 				FMemoryWriter& SecondaryWriter = FullDirectoryIndexWriter.GetSecondaryWriter();
-				SecondaryWriter << DirectoryIndex;
+				FPakFile::SaveIndexInternal_DirectoryIndex(SecondaryWriter, DirectoryIndex);
 			}
 			FullDirectoryIndexWriter.FinalizeAndRecordOffset(Footer.Info.IndexOffset + PrimaryIndexData.Num() + PathHashIndexData.Num(), FinalizeIndexBlock);
 		}
@@ -3252,7 +3252,7 @@ void WritePakFooter(FArchive& PakHandle, FPakFooterInfo& Footer)
 
 bool TestPakFile(const TCHAR* Filename, bool TestHashes)
 {	
-	TRefCountPtr<FPakFile> PakFile = new FPakFile(&FPlatformFileManager::Get().GetPlatformFile(), Filename, false);
+	TRefCountPtr<FPakFile> PakFile = MakeRefCount<FPakFile>(&FPlatformFileManager::Get().GetPlatformFile(), Filename, /*bIsSigned=*/ false);
 	if (PakFile->IsValid())
 	{
 		return TestHashes ? PakFile->Check() : true;
@@ -3268,7 +3268,7 @@ bool ListFilesInPak(const TCHAR * InPakFilename, int64 SizeFilter, bool bInclude
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(ListFilesInPak);
 	IPlatformFile* LowerLevelPlatformFile = &FPlatformFileManager::Get().GetPlatformFile();
-	TRefCountPtr<FPakFile> PakFilePtr = new FPakFile(LowerLevelPlatformFile, InPakFilename, false);
+	TRefCountPtr<FPakFile> PakFilePtr = MakeRefCount<FPakFile>(LowerLevelPlatformFile, InPakFilename, /*bIsSigned=*/ false);
 	FPakFile& PakFile = *PakFilePtr;
 	int32 FileCount = 0;
 	int64 FileSize = 0;
@@ -3279,18 +3279,20 @@ bool ListFilesInPak(const TCHAR * InPakFilename, int64 SizeFilter, bool bInclude
 		UE_LOG(LogPakFile, Display, TEXT("Listing %s with mount point \"%s\""),
 			*FPaths::GetCleanFilename(InPakFilename), *PakFile.GetMountPoint());
 
-		TArray<FPakFile::FPakEntryIterator> Records;
+		TArray<TPair<TOptional<FString>, FPakEntry>> Records;
 
 		for (FPakFile::FPakEntryIterator It(PakFile,bIncludeDeleted); It; ++It)
 		{
-			Records.Add(It);
+			const FString* Filename = It.TryGetFilename();
+			Records.Add({ Filename ? TOptional<FString>(*Filename) : TOptional<FString>(), It.Info()});
 		}
 
 		struct FOffsetSort
 		{
-			FORCEINLINE bool operator()(const FPakFile::FPakEntryIterator& A, const FPakFile::FPakEntryIterator& B) const
+			FORCEINLINE bool operator()(const TPair<TOptional<FString>, FPakEntry>& A,
+				const TPair<TOptional<FString>, FPakEntry>& B) const
 			{
-				return A.Info().Offset < B.Info().Offset;
+				return A.Value.Offset < B.Value.Offset;
 			}
 		};
 
@@ -3305,9 +3307,9 @@ bool ListFilesInPak(const TCHAR * InPakFilename, int64 SizeFilter, bool bInclude
 		HashesBuffer.SetNum(FileCount * sizeof(FPakEntry::Hash));
 		uint8* Hashes = HashesBuffer.GetData();
 		int32 EntryIndex = 0;
-		for (auto It : Records)
+		for (const TPair<TOptional<FString>, FPakEntry>& It : Records)
 		{
-			PakFile.ReadHashFromPayload(It.Info(), Hashes + (EntryIndex++)*sizeof(FPakEntry::Hash));
+			PakFile.ReadHashFromPayload(It.Value, Hashes + (EntryIndex++)*sizeof(FPakEntry::Hash));
 		}
 
 		if (CSVFilename.Len() > 0)
@@ -3326,15 +3328,15 @@ bool ListFilesInPak(const TCHAR * InPakFilename, int64 SizeFilter, bool bInclude
 				OutputArchive->Logf(TEXT("Filename, Offset, Size, Hash, Deleted, Compressed, CompressionMethod"));
 			}
 			EntryIndex = 0;
-			for (auto It : Records)
+			for (const TPair<TOptional<FString>, FPakEntry>& It : Records)
 			{
-				const FPakEntry& Entry = It.Info();
+				const FPakEntry& Entry = It.Value;
 				uint8* Hash = Hashes + (EntryIndex++)*sizeof(FPakEntry::Hash);
 
 				bool bWasCompressed = Entry.CompressionMethodIndex != 0;
 				OutputArchive->Logf(
 					TEXT("%s%s, %lld, %lld, %s, %s, %s, %d"),
-					*MountPoint, It.TryGetFilename() ? **It.TryGetFilename() : TEXT("<FileNamesNotLoaded>"),
+					*MountPoint, It.Key ? **It.Key : TEXT("<FileNamesNotLoaded>"),
 					Entry.Offset, Entry.Size,
 					*BytesToHex(Hash, sizeof(FPakEntry::Hash)),
 					Entry.IsDeleteRecord() ? TEXT("true") : TEXT("false"),
@@ -3388,9 +3390,9 @@ bool ListFilesInPak(const TCHAR * InPakFilename, int64 SizeFilter, bool bInclude
 			}
 		}
 		EntryIndex = 0;
-		for (auto It : Records)
+		for (const TPair<TOptional<FString>, FPakEntry>& It : Records)
 		{
-			const FPakEntry& Entry = It.Info();
+			const FPakEntry& Entry = It.Value;
 			uint8* Hash = Hashes + (EntryIndex++) * sizeof(FPakEntry::Hash);
 			if (Entry.Size >= SizeFilter)
 			{
@@ -3403,8 +3405,10 @@ bool ListFilesInPak(const TCHAR * InPakFilename, int64 SizeFilter, bool bInclude
 					{
 						if (InspectChunks.Contains(Chunk))
 						{
-							UE_LOG(LogPakFile, Display, TEXT("[%d - %d] \"%s%s\" offset: %lld, size: %d bytes, sha1: %s, compression: %s."), FirstChunk, LastChunk, *MountPoint,
-								It.TryGetFilename() ? **It.TryGetFilename() : TEXT("<FileNamesNotLoaded"), Entry.Offset, Entry.Size, *BytesToHex(Hash, sizeof(FPakEntry::Hash)),
+							UE_LOG(LogPakFile, Display, TEXT("[%d - %d] \"%s%s\" offset: %" INT64_FMT ", size: %" INT64_FMT " bytes, sha1: %s, compression: %s."),
+								FirstChunk, LastChunk, *MountPoint,
+								It.Key ? **It.Key : TEXT("<FileNamesNotLoaded"), Entry.Offset, Entry.Size,
+								*BytesToHex(Hash, sizeof(FPakEntry::Hash)),
 								*PakFile.GetInfo().GetCompressionMethod(Entry.CompressionMethodIndex).ToString());
 							break;
 						}
@@ -3412,8 +3416,10 @@ bool ListFilesInPak(const TCHAR * InPakFilename, int64 SizeFilter, bool bInclude
 				}
 				else
 				{
-					UE_LOG(LogPakFile, Display, TEXT("\"%s%s\" offset: %lld, size: %d bytes, sha1: %s, compression: %s."), *MountPoint, It.TryGetFilename() ? **It.TryGetFilename() : TEXT("<FileNamesNotLoaded"),
-						Entry.Offset, Entry.Size, *BytesToHex(Hash, sizeof(FPakEntry::Hash)), *PakFile.GetInfo().GetCompressionMethod(Entry.CompressionMethodIndex).ToString());
+					UE_LOG(LogPakFile, Display, TEXT("\"%s%s\" offset: %" INT64_FMT ", size: %" INT64_FMT " bytes, sha1: %s, compression: %s."),
+						*MountPoint, It.Key ? **It.Key : TEXT("<FileNamesNotLoaded"),
+						Entry.Offset, Entry.Size, *BytesToHex(Hash, sizeof(FPakEntry::Hash)),
+						*PakFile.GetInfo().GetCompressionMethod(Entry.CompressionMethodIndex).ToString());
 				}
 			}
 			FileSize += Entry.Size;
@@ -3465,7 +3471,7 @@ int32 GetPakPriorityFromFilename( const FString& PakFilename )
 
 int32 GetPakChunkIndexFromFilename( const FString& PakFilePath )
 {
-	const TCHAR* PakChunkPrefix = TEXT("pakchunk");
+	FStringView PakChunkPrefix(FGenericPlatformMisc::GetPakFilenamePrefix());
 	const int32 PakChunkPrefixLength = 8;//FCString::Strlen(PakChunkPrefix);
 
 	int32 PakChunkIndex = -1;
@@ -3527,7 +3533,7 @@ bool AuditPakFiles( const FString& InputPath, bool bOnlyDeleted, const FString& 
 		int32 PakPriority = GetPakPriorityFromFilename(PakFilename);
 		HighestPakPriority = FMath::Max( HighestPakPriority, PakPriority );
 
-		TRefCountPtr<FPakFile> PakFilePtr = new FPakFile(&FPlatformFileManager::Get().GetPlatformFile(), *PakFilename, false);
+		TRefCountPtr<FPakFile> PakFilePtr = MakeRefCount<FPakFile>(&FPlatformFileManager::Get().GetPlatformFile(), *PakFilename, /*bIsSigned=*/ false);
 		FPakFile& PakFile = *PakFilePtr;
 		if (PakFile.IsValid())
 		{
@@ -3789,7 +3795,7 @@ bool ListFilesAtOffset( const TCHAR* InPakFileName, const TArray<int64>& InOffse
 		return false;
 	}
 
-	TRefCountPtr<FPakFile> PakFilePtr = new FPakFile(&FPlatformFileManager::Get().GetPlatformFile(), InPakFileName, false);
+	TRefCountPtr<FPakFile> PakFilePtr = MakeRefCount<FPakFile>(&FPlatformFileManager::Get().GetPlatformFile(), InPakFileName, /*bIsSigned=*/ false);
 	FPakFile& PakFile = *PakFilePtr;
 	if (!PakFile.IsValid())
 	{
@@ -3812,7 +3818,7 @@ bool ListFilesAtOffset( const TCHAR* InPakFileName, const TArray<int64>& InOffse
 			if( Offset >= Entry.Offset && Offset <= Entry.Offset+Entry.Size )
 			{
 				const FString* Filename = It.TryGetFilename();
-				UE_LOG( LogPakFile, Display, TEXT("%-12lld%-12lld%-12d%s"), Offset, Entry.Offset, Entry.Size, Filename ? **Filename : TEXT("<FileNamesNotLoaded>") );
+				UE_LOG( LogPakFile, Display, TEXT("%-12" INT64_FMT "%-12" INT64_FMT "%-12" INT64_FMT "%s"), Offset, Entry.Offset, Entry.Size, Filename ? **Filename : TEXT("<FileNamesNotLoaded>") );
 				FoundOffset = Offset;
 				break;
 			}
@@ -3828,7 +3834,7 @@ bool ListFilesAtOffset( const TCHAR* InPakFileName, const TArray<int64>& InOffse
 	//list out any that we didn't find a match for
 	for( int64 InvalidOffset : OffsetsToCheck )
 	{
-		UE_LOG(LogPakFile, Display, TEXT("%-12lld - invalid offset"), InvalidOffset );
+		UE_LOG(LogPakFile, Display, TEXT("%-12" INT64_FMT " - invalid offset"), InvalidOffset );
 	}
 
 	return true;
@@ -3838,7 +3844,7 @@ bool ListFilesAtOffset( const TCHAR* InPakFileName, const TArray<int64>& InOffse
 bool ShowCompressionBlockCRCs( const TCHAR* InPakFileName, TArray<int64>& InOffsets, const FKeyChain& InKeyChain )
 {
 	// open the pak file
-	TRefCountPtr<FPakFile> PakFilePtr = new FPakFile(&FPlatformFileManager::Get().GetPlatformFile(), InPakFileName, false);
+	TRefCountPtr<FPakFile> PakFilePtr = MakeRefCount<FPakFile>(&FPlatformFileManager::Get().GetPlatformFile(), InPakFileName, /*bIsSigned=*/ false);
 	FPakFile& PakFile = *PakFilePtr;
 	if (!PakFile.IsValid())
 	{
@@ -3854,7 +3860,7 @@ bool ShowCompressionBlockCRCs( const TCHAR* InPakFileName, TArray<int64>& InOffs
 		//sanity check the offset
 		if (Offset < 0 || Offset > PakFile.TotalSize() )
 		{
-			UE_LOG(LogPakFile, Error, TEXT("Offset: %lld - out of range (max size is %lld)"), Offset, PakFile.TotalSize() );
+			UE_LOG(LogPakFile, Error, TEXT("Offset: %" INT64_FMT " - out of range (max size is %" INT64_FMT ")"), Offset, PakFile.TotalSize() );
 			continue;
 		}
 
@@ -3869,7 +3875,7 @@ bool ShowCompressionBlockCRCs( const TCHAR* InPakFileName, TArray<int64>& InOffs
 				FString EntryFilename = It.TryGetFilename() ? *It.TryGetFilename() : TEXT("<FileNamesNotLoaded>");
 				FName EntryCompressionMethod = PakFile.GetInfo().GetCompressionMethod(Entry->CompressionMethodIndex);
 
-				UE_LOG(LogPakFile, Display, TEXT("Offset: %lld  -> EntrySize: %lld  Encrypted: %-3s  Compression: %-8s  [%s]"), Offset, Entry->Size, Entry->IsEncrypted() ? TEXT("Yes") : TEXT("No"), *EntryCompressionMethod.ToString(), *EntryFilename );
+				UE_LOG(LogPakFile, Display, TEXT("Offset: %" INT64_FMT "  -> EntrySize: %" INT64_FMT "  Encrypted: %-3s  Compression: %-8s  [%s]"), Offset, Entry->Size, Entry->IsEncrypted() ? TEXT("Yes") : TEXT("No"), *EntryCompressionMethod.ToString(), *EntryFilename );
 				break;
 			}
 		}
@@ -3933,7 +3939,7 @@ bool ShowCompressionBlockCRCs( const TCHAR* InPakFileName, TArray<int64>& InOffs
 			uint32 TruncatedCompressedBlockSize = IntCastChecked<uint32>(CompressedBlockSize);
 			const uint32 BlockCrc32 = FCrc::MemCrc32(PersistentBuffer, TruncatedCompressedBlockSize);
 			const FString HexBytes = BytesToHex(PersistentBuffer,FMath::Min(TruncatedCompressedBlockSize,32U));
-			UE_LOG(LogPakFile, Display, TEXT("    Block:%-6d  ProcessedSize: %-6d  DecompressionRawSize: %-6d  Crc32: %-12u [%s...]"), BlockIndex, ProcessedSize, CompressedBlockSize, BlockCrc32, *HexBytes );
+			UE_LOG(LogPakFile, Display, TEXT("    Block:%-6d  ProcessedSize: %-6d  DecompressionRawSize: %-6" INT64_FMT "  Crc32: %-12u [%s...]"), BlockIndex, ProcessedSize, CompressedBlockSize, BlockCrc32, *HexBytes );
 		}
 
 		FMemory::Free(PersistentBuffer);
@@ -3974,7 +3980,7 @@ bool GeneratePIXMappingFile(const TArray<FString> InPakFileList, const FString& 
 			}
 		}
 
-		TRefCountPtr<FPakFile> PakFilePtr = new FPakFile(&FPlatformFileManager::Get().GetPlatformFile(), *PakFileName, false);
+		TRefCountPtr<FPakFile> PakFilePtr = MakeRefCount<FPakFile>(&FPlatformFileManager::Get().GetPlatformFile(), *PakFileName, /*bIsSigned=*/ false);
 		FPakFile& PakFile = *PakFilePtr;
 		if (!PakFile.IsValid())
 		{
@@ -3996,7 +4002,7 @@ bool GeneratePIXMappingFile(const TArray<FString> InPakFileList, const FString& 
 		{
 			const FPakEntry& Entry = It.Info();
 
-			CSVFileWriter->Logf(TEXT("0x%010llx,0x%08llx,%s"), Entry.Offset, Entry.Size, *(PakFileMountPoint / *It.TryGetFilename()));
+			CSVFileWriter->Logf(TEXT("0x%010" INT64_FMT ",0x%08" INT64_FMT ",%s"), Entry.Offset, Entry.Size, *(PakFileMountPoint / *It.TryGetFilename()));
 		}
 
 		CSVFileWriter->Close();
@@ -4050,7 +4056,7 @@ bool ExtractFilesFromPak(const TCHAR* InPakFilename, TMap<FString, FFileInfo>& I
 		FString PakFilename = PakFileDirectory + "\\" + PakFileList[PakFileIndex];
 		int32 PakPriority = GetPakPriorityFromFilename(PakFilename);
 
-		TRefCountPtr<FPakFile> PakFilePtr = new FPakFile(&FPlatformFileManager::Get().GetPlatformFile(), *PakFilename, false);
+		TRefCountPtr<FPakFile> PakFilePtr = MakeRefCount<FPakFile>(&FPlatformFileManager::Get().GetPlatformFile(), *PakFilename, /*bIsSigned=*/ false);
 		FPakFile& PakFile = *PakFilePtr;
 		if (PakFile.IsValid())
 		{
@@ -4227,7 +4233,7 @@ void CreateDiffRelativePathMap(TArray<FString>& FileNames, const FString& RootPa
 
 bool DumpPakInfo(const FString& InPakFilename, const FKeyChain& InKeyChain)
 {
-	TRefCountPtr<FPakFile> PakFilePtr = new FPakFile(&FPlatformFileManager::Get().GetPlatformFile(), *InPakFilename, false);
+	TRefCountPtr<FPakFile> PakFilePtr = MakeRefCount<FPakFile>(&FPlatformFileManager::Get().GetPlatformFile(), *InPakFilename, /*bIsSigned=*/ false);
 	FPakFile& PakFile = *PakFilePtr;
 
 	if (!PakFile.IsValid())
@@ -4247,8 +4253,8 @@ bool DumpPakInfo(const FString& InPakFilename, const FKeyChain& InKeyChain)
 
 	UE_LOG(LogPakFile, Display, TEXT("Pak File: %s"), *InPakFilename);
 	UE_LOG(LogPakFile, Display, TEXT("    Version: %d"), Info.Version);
-	UE_LOG(LogPakFile, Display, TEXT("    IndexOffset: %d"), Info.IndexOffset);
-	UE_LOG(LogPakFile, Display, TEXT("    IndexSize: %d"), Info.IndexSize);
+	UE_LOG(LogPakFile, Display, TEXT("    IndexOffset: %" INT64_FMT), Info.IndexOffset);
+	UE_LOG(LogPakFile, Display, TEXT("    IndexSize: %" INT64_FMT), Info.IndexSize);
 	UE_LOG(LogPakFile, Display, TEXT("    IndexHash: %s"), *Info.IndexHash.ToString());
 	UE_LOG(LogPakFile, Display, TEXT("    bEncryptedIndex: %d"), Info.bEncryptedIndex);
 	UE_LOG(LogPakFile, Display, TEXT("    EncryptionKeyGuid: %s"), *Info.EncryptionKeyGuid.ToString());
@@ -4268,11 +4274,11 @@ bool DiffFilesInPaks(const FString& InPakFilename1, const FString& InPakFilename
 	int32 NumDifferentContents = 0;
 	int32 NumEqualContents = 0;
 
-	TGuardValue<ELogTimes::Type> DisableLogTimes(GPrintLogTimes, ELogTimes::None);
+	TGuardValue DisableLogTimes(GPrintLogTimes, ELogTimes::None);
 
-	TRefCountPtr<FPakFile> PakFilePtr1 = new FPakFile(&FPlatformFileManager::Get().GetPlatformFile(), *InPakFilename1, false);
+	TRefCountPtr<FPakFile> PakFilePtr1 = MakeRefCount<FPakFile>(&FPlatformFileManager::Get().GetPlatformFile(), *InPakFilename1, /*bIsSigned=*/ false);
 	FPakFile& PakFile1 = *PakFilePtr1;
-	TRefCountPtr<FPakFile> PakFilePtr2 = new FPakFile(&FPlatformFileManager::Get().GetPlatformFile(), *InPakFilename2, false);
+	TRefCountPtr<FPakFile> PakFilePtr2 = MakeRefCount<FPakFile>(&FPlatformFileManager::Get().GetPlatformFile(), *InPakFilename2, /*bIsSigned=*/ false);
 	FPakFile& PakFile2 = *PakFilePtr2;
 	if (PakFile1.IsValid() && PakFile2.IsValid())
 	{		
@@ -4319,7 +4325,7 @@ bool DiffFilesInPaks(const FString& InPakFilename1, const FString& InPakFilename
 				++NumUniquePAK1;
 				if (bLogUniques1)
 				{
-					UE_LOG(LogPakFile, Log, TEXT("UniqueToFirstPak, %s, %i, 0"), *PAK1FileName, EntryInfo1.UncompressedSize);
+					UE_LOG(LogPakFile, Log, TEXT("UniqueToFirstPak, %s, %" INT64_FMT ", 0"), *PAK1FileName, EntryInfo1.UncompressedSize);
 				}
 				continue;
 			}
@@ -4337,7 +4343,7 @@ bool DiffFilesInPaks(const FString& InPakFilename1, const FString& InPakFilename
 			//check sizes first as quick compare.
 			if (EntryInfo1.UncompressedSize != EntryInfo2.UncompressedSize)
 			{
-				UE_LOG(LogPakFile, Log, TEXT("FilesizeDifferent, %s, %i, %i"), *PAK1FileName, EntryInfo1.UncompressedSize, EntryInfo2.UncompressedSize);
+				UE_LOG(LogPakFile, Log, TEXT("FilesizeDifferent, %s, %" INT64_FMT ", %" INT64_FMT), *PAK1FileName, EntryInfo1.UncompressedSize, EntryInfo2.UncompressedSize);
 				continue;
 			}
 			
@@ -4367,7 +4373,7 @@ bool DiffFilesInPaks(const FString& InPakFilename1, const FString& InPakFilename
 				if (FMemory::Memcmp(PAKWriter1.GetData(), PAKWriter2.GetData(), EntryInfo1.UncompressedSize) != 0)
 				{
 					++NumDifferentContents;
-					UE_LOG(LogPakFile, Log, TEXT("ContentsDifferent, %s, %i, %i"), *PAK1FileName, EntryInfo1.UncompressedSize, EntryInfo2.UncompressedSize);
+					UE_LOG(LogPakFile, Log, TEXT("ContentsDifferent, %s, %" INT64_FMT ", %" INT64_FMT), *PAK1FileName, EntryInfo1.UncompressedSize, EntryInfo2.UncompressedSize);
 				}
 				else
 				{
@@ -4395,7 +4401,7 @@ bool DiffFilesInPaks(const FString& InPakFilename1, const FString& InPakFilename
 					++NumUniquePAK2;
 					if (bLogUniques2)
 					{
-						UE_LOG(LogPakFile, Log, TEXT("UniqueToSecondPak, %s, 0, %i"), *PAK2FileName, Entry2.UncompressedSize);
+						UE_LOG(LogPakFile, Log, TEXT("UniqueToSecondPak, %s, 0, %" INT64_FMT), *PAK2FileName, Entry2.UncompressedSize);
 					}
 					continue;
 				}
@@ -4467,7 +4473,7 @@ bool GenerateHashesFromPak(const TCHAR* InPakFilename, const TCHAR* InDestPakFil
 		int32 PakPriority = GetPakPriorityFromFilename(PakFilename);
 		int32 PakChunkIndex = GetPakChunkIndexFromFilename(PakFilename);
 
-		TRefCountPtr<FPakFile> PakFilePtr = new FPakFile(&FPlatformFileManager::Get().GetPlatformFile(), *PakFilename, false);
+		TRefCountPtr<FPakFile> PakFilePtr = MakeRefCount<FPakFile>(&FPlatformFileManager::Get().GetPlatformFile(), *PakFilename, /*bIsSigned=*/ false);
 		FPakFile& PakFile = *PakFilePtr;
 		if (PakFile.IsValid())
 		{
@@ -4601,7 +4607,7 @@ bool FileIsIdentical(FString SourceFile, FString DestFilename, const FFileInfo* 
 	if (SourceTotalSize != DestTotalSize)
 	{
 		// file size doesn't match 
-		UE_LOG(LogPakFile, Display, TEXT("Source file size for %s %d bytes doesn't match %s %d bytes, did find %d"), *SourceFile, SourceTotalSize, *DestFilename, DestTotalSize, Hash ? 1 : 0);
+		UE_LOG(LogPakFile, Display, TEXT("Source file size for %s %" INT64_FMT " bytes doesn't match %s %" INT64_FMT " bytes, did find %d"), *SourceFile, SourceTotalSize, *DestFilename, DestTotalSize, Hash ? 1 : 0);
 		return false;
 	}
 
@@ -4815,7 +4821,7 @@ bool DoGapFillingIteration(const TArray<FPakInputPair>& FilesToPak, const TArray
 	}
 	if (PatchSize > MaxPatchSize && !bForce)
 	{
-		UE_LOG(LogPakFile, SEEK_OPT_VERBOSITY, TEXT("Patch seek optimization step %s - Gap size: %dKB - FAILED (patch too big)"), *PrefixString, MaxGapSizeBytes / 1024);
+		UE_LOG(LogPakFile, SEEK_OPT_VERBOSITY, TEXT("Patch seek optimization step %s - Gap size: %" INT64_FMT "KB - FAILED (patch too big)"), *PrefixString, MaxGapSizeBytes / 1024);
 		return false;
 	}
 
@@ -4823,11 +4829,11 @@ bool DoGapFillingIteration(const TArray<FPakInputPair>& FilesToPak, const TArray
 	float FragmentationPercentageAfterGapFill = GetFragmentationPercentage(FilesToPak, IncludeFilesMask, MaxAdjacentOrderDiff, true);
 	if (FragmentationPercentageAfterGapFill >= FragmentationPercentageOriginal && !bForce)
 	{
-		UE_LOG(LogPakFile, SEEK_OPT_VERBOSITY, TEXT("Patch seek optimization step %s - Gap size: %dKB - FAILED (contiguous block count didn't improve)"), *PrefixString, MaxGapSizeBytes / 1024);
+		UE_LOG(LogPakFile, SEEK_OPT_VERBOSITY, TEXT("Patch seek optimization step %s - Gap size: %" INT64_FMT "KB - FAILED (contiguous block count didn't improve)"), *PrefixString, MaxGapSizeBytes / 1024);
 		return false;
 	}
 	InOutIncludeFilesMask = IncludeFilesMask;
-	UE_LOG(LogPakFile, SEEK_OPT_VERBOSITY, TEXT("Patch seek optimization step %s - Gap size: %dKB - SUCCEEDED"), *PrefixString, MaxGapSizeBytes / 1024);
+	UE_LOG(LogPakFile, SEEK_OPT_VERBOSITY, TEXT("Patch seek optimization step %s - Gap size: %" INT64_FMT "KB - SUCCEEDED"), *PrefixString, MaxGapSizeBytes / 1024);
 	return true;
 }
 
@@ -5109,7 +5115,7 @@ void ProcessLegacyFileMoves( TArray<FPakInputPair>& InDeleteRecords, TMap<FStrin
 		UE_LOG(LogPakFile, Display, TEXT("Checking old pak file \"%s\" Pri:%d Chunk:%d."), *PakFilename, PakPriority, PakChunkIndex );
 
 
-		TRefCountPtr<FPakFile> PakFilePtr = new FPakFile(&FPlatformFileManager::Get().GetPlatformFile(), *PakFilename, false);
+		TRefCountPtr<FPakFile> PakFilePtr = MakeRefCount<FPakFile>(&FPlatformFileManager::Get().GetPlatformFile(), *PakFilename, /*bIsSigned=*/ false);
 		FPakFile& PakFile = *PakFilePtr;
 		if (PakFile.IsValid())
 		{
@@ -5396,21 +5402,90 @@ bool MakeBinaryConfig(const TCHAR* CmdLine)
 	}
 
 	FString ProjectDir = FPaths::GetPath(ProjectFile);
+	ProjectDir = ProjectDir.Replace(TEXT("\\"), TEXT("/"));
+	ProjectDir = ProjectDir.Replace(*FPaths::RootDir(), TEXT("../../../"));
 
-	FConfigCacheIni Config(EConfigCacheType::Temporary);
+	FConfigCacheIni Config(EConfigCacheType::Temporary, *PlatformName);
 	FConfigContext Context = FConfigContext::ReadIntoConfigSystem(&Config, PlatformName);
 	Context.ProjectConfigDir = FPaths::Combine(ProjectDir, TEXT("Config/"));
+	Context.bIsMakingBinaryConfig = true;
+
+	auto LoadIniCache = [] (FConfigCacheIni& Config, const TArray<FString>&PluginAndConfigsList, bool bUseLocalPaths)
+	{
+		// reset any current cache
+		delete Config.StagedGlobalConfigCache;
+		Config.StagedGlobalConfigCache = nullptr;
+		Config.StagedPluginConfigCache.Empty();
+
+		FName CurrentPlugin = NAME_None;
+		for (const FString& Line : PluginAndConfigsList)
+		{
+			// indented lines are staged paths to config files
+			if (Line.StartsWith(TEXT("  ")))
+			{
+				// a line looks like: "  D:\UE\Engine\Foo.png|Engine/Foo.png"
+				int PipeLoc;
+				Line.FindChar('|', PipeLoc);
+
+				FString CachedPath;
+				if (bUseLocalPaths)
+				{
+					CachedPath = Line.Mid(2, PipeLoc - 2);
+					// must be relative so that the config discovery code matches paths correctly
+					CachedPath = CachedPath.Replace(TEXT("\\"), TEXT("/"));
+					CachedPath = CachedPath.Replace(*FPaths::RootDir(), TEXT("../../../"));
+				}
+				else
+				{
+					CachedPath = FString(TEXT("../../../")) + Line.Mid(PipeLoc + 1);
+				}
+
+				// the first set of lines are configs without a plugin, so those are global
+				if (CurrentPlugin == NAME_None)
+				{
+					if (Config.StagedGlobalConfigCache == nullptr)
+					{
+						Config.StagedGlobalConfigCache = new TSet<FString>();
+					}
+					Config.StagedGlobalConfigCache->Add(CachedPath);
+				}
+				else
+				{
+					Config.StagedPluginConfigCache[CurrentPlugin].Add(CachedPath);
+				}
+			}
+			else
+			{
+				CurrentPlugin = *Line;
+				Config.StagedPluginConfigCache.FindOrAdd(CurrentPlugin);
+			}
+		}
+	};
+
+	// read in the cache of plugin ini files - 
+	TArray<FString> PluginAndConfigsList;
+	if (!FFileHelper::LoadFileToStringArray(PluginAndConfigsList, *StagedPluginsFile))
+	{
+		UE_LOG(LogMakeBinaryConfig, Fatal, TEXT("Failed to load required file %s"), *StagedPluginsFile);
+	}
+
+	// IMPORTANT - we use local paths to config files when reading in the known configs to limit
+	// the binary config to only contain the staged ini files (ie Restricted files that exist when 
+	// building the binary config, but aren't staged, and shouldn't be in the binary)
+	LoadIniCache(Config, PluginAndConfigsList, true);
+
 	Config.InitializeKnownConfigFiles(Context);
 
-	// removing for now, because this causes issues with some plugins not getting ini files merged in
-	// IPluginManager::Get().IntegratePluginsIntoConfig(Config, *GEngineIni, *PlatformName, *StagedPluginsFile);
+	// then we need to save out with staged paths so that runtime can know what files exist in the cache
+	LoadIniCache(Config, PluginAndConfigsList, false);
+	Config.bIsReadyForUse = true;
 
 	// pull out deny list entries
 
 	TArray<FString> KeyDenyListStrings;
 	TArray<FString> SectionsDenyList;
-	GConfig->GetArray(TEXT("/Script/UnrealEd.ProjectPackagingSettings"), TEXT("IniKeyDenylist"), KeyDenyListStrings, GGameIni);
-	GConfig->GetArray(TEXT("/Script/UnrealEd.ProjectPackagingSettings"), TEXT("IniSectionDenylist"), SectionsDenyList, GGameIni);
+	Config.GetArray(TEXT("/Script/UnrealEd.ProjectPackagingSettings"), TEXT("IniKeyDenylist"), KeyDenyListStrings, GGameIni);
+	Config.GetArray(TEXT("/Script/UnrealEd.ProjectPackagingSettings"), TEXT("IniSectionDenylist"), SectionsDenyList, GGameIni);
 	TArray<FName> KeysDenyList;
 	for (const FString& Key : KeyDenyListStrings)
 	{

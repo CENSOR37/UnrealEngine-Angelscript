@@ -365,6 +365,11 @@ void FJsonArchiveInputFormatterEx::Serialize(bool& Value)
 	Value = ValueStack.Top()->AsBool();
 }
 
+void FJsonArchiveInputFormatterEx::Serialize(UTF32CHAR& Value)
+{
+	verify(ValueStack.Top()->TryGetNumber(*(uint32*)&Value));
+}
+
 void FJsonArchiveInputFormatterEx::Serialize(FString& Value)
 {
 	// If the string we serialized was empty, this value will be a null object rather than a string, so we have to
@@ -402,6 +407,13 @@ void FJsonArchiveInputFormatterEx::Serialize(UObject*& Value)
 		Value = nullptr;
 	}
 }
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+void FJsonArchiveInputFormatterEx::Serialize(Verse::VCell*& Value)
+{
+	Value = nullptr;
+}
+#endif
 
 void FJsonArchiveInputFormatterEx::Serialize(FText& Value)
 {

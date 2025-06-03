@@ -12,21 +12,10 @@
 #include "TraitInterfaces/ISmoothBlend.h"
 #include "TraitInterfaces/IUpdate.h"
 #include "Graph/AnimNextAnimationGraph.h"
-#include "Graph/AnimNextGraphInstancePtr.h"
-#include "PlayAnim/PlayAnimEvents.h"
-#include "Chooser.h"
+#include "Graph/AnimNextGraphInstance.h"
+#include "Injection/InjectionEvents.h"
 
 #include "PlayAnimSlotTrait.generated.h"
-
-USTRUCT(meta = (DisplayName = "PlayAnim Chooser Parameters"))
-struct FAnimNextPlayAnimChooserParameters
-{
-	GENERATED_BODY()
-
-	// The class type of the animation object
-	UPROPERTY()
-	TObjectPtr<UClass> AnimationObjectType;
-};
 
 USTRUCT(meta = (DisplayName = "PlayAnim Slot"))
 struct FAnimNextPlayAnimSlotTraitSharedData : public FAnimNextTraitSharedData
@@ -41,14 +30,9 @@ struct FAnimNextPlayAnimSlotTraitSharedData : public FAnimNextTraitSharedData
 	UPROPERTY(EditAnywhere, Category = "Default")
 	FName SlotName;
 
-	/** The chooser instance to use to convert animation objects into a sub-graph to play. */
-	UPROPERTY(EditAnywhere, Category = "Default")
-	TObjectPtr<UChooserTable> SubGraphChooser;
-
 	// Latent pin support boilerplate
 	#define TRAIT_LATENT_PROPERTIES_ENUMERATOR(GeneratorMacro) \
 		GeneratorMacro(SlotName) \
-		GeneratorMacro(SubGraphChooser) \
 
 	GENERATE_TRAIT_LATENT_PROPERTIES(FAnimNextPlayAnimSlotTraitSharedData, TRAIT_LATENT_PROPERTIES_ENUMERATOR)
 	#undef TRAIT_LATENT_PROPERTIES_ENUMERATOR
@@ -65,7 +49,7 @@ namespace UE::AnimNext
 	 */
 	struct FPlayAnimSlotTrait : FBaseTrait, IUpdate, IUpdateTraversal, IHierarchy, IDiscreteBlend, ISmoothBlend, IInertializerBlend, IGarbageCollection
 	{
-		DECLARE_ANIM_TRAIT(FPlayAnimSlotTrait, 0x5667d3ee, FBaseTrait)
+		DECLARE_ANIM_TRAIT(FPlayAnimSlotTrait, FBaseTrait)
 
 		// Slot request state
 		enum class EPlayAnimRequestState : uint8
@@ -83,7 +67,7 @@ namespace UE::AnimNext
 		struct FPlayAnimPendingRequest
 		{
 			// The PlayAnim request
-			FPlayAnimRequestPtr Request;
+			FInjectionRequestPtr Request;
 
 			// Whether or not a Stop request was issued
 			bool bStop = false;
@@ -102,16 +86,19 @@ namespace UE::AnimNext
 		struct FPlayAnimSlotRequest
 		{
 			// The PlayAnim request
-			FPlayAnimRequestPtr Request;
+			FInjectionRequestPtr Request;
 
 			// The blend settings to use
-			FPlayAnimBlendSettings BlendSettings;
+			FInjectionBlendSettings BlendSettings;
 
 			// The module used by the graph instance, as selected by the chooser
 			TObjectPtr<const UAnimNextAnimationGraph> AnimationGraph;
 
+			// Payloads for the graph instance when instantiated
+			FAnimNextDataInterfacePayload Payload;
+
 			// The graph instance
-			FAnimNextGraphInstancePtr GraphInstance;
+			TSharedPtr<FAnimNextGraphInstance> GraphInstance;
 
 			// Our child handle
 			// If we use the source input, this is a strong handle to it, otherwise we are a weak handle to the graph instance's root
@@ -124,7 +111,20 @@ namespace UE::AnimNext
 			bool bWasRelevant = false;
 
 			// Initializes a request to begin playing
-			void Initialize(FPlayAnimRequestPtr InRequest, const FPlayAnimBlendSettings& InBlendSettings, const UAnimNextAnimationGraph* InAnimationGraph);
+			void Initialize(FInjectionRequestPtr InRequest, const FInjectionBlendSettings& InBlendSettings, const UAnimNextAnimationGraph* InAnimationGraph, FAnimNextDataInterfacePayload&& InPayload);
+
+			FWeakTraitPtr GetChildPtr() const
+			{
+				if (State == EPlayAnimRequestState::ActiveSource)
+				{
+					return ChildPtr;
+				}
+				else if (GraphInstance)
+				{
+					return GraphInstance->GraphInstancePtr;
+				}
+				return FWeakTraitPtr();
+			}
 		};
 
 		using FSharedData = FAnimNextPlayAnimSlotTraitSharedData;
@@ -149,8 +149,8 @@ namespace UE::AnimNext
 		static int32 FindFreeRequestIndexOrAdd(FInstanceData& InstanceData);
 
 		// Event handling impl
-		ETraitStackPropagation OnPlayEvent(const FExecutionContext& Context, FTraitBinding& Binding, FPlayAnim_PlayEvent& Event) const;
-		ETraitStackPropagation OnStopEvent(const FExecutionContext& Context, FTraitBinding& Binding, FPlayAnim_StopEvent& Event) const;
+		ETraitStackPropagation OnInjectEvent(const FExecutionContext& Context, FTraitBinding& Binding, FInjection_InjectEvent& Event) const;
+		ETraitStackPropagation OnUninjectEvent(const FExecutionContext& Context, FTraitBinding& Binding, FInjection_UninjectEvent& Event) const;
 
 		// IUpdate impl
 		virtual void PreUpdate(FUpdateTraversalContext& Context, const TTraitBinding<IUpdate>& Binding, const FTraitUpdateState& TraitState) const override;

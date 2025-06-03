@@ -3,6 +3,7 @@
 #include "SGeometryCacheEditorViewport.h"
 
 #include "AdvancedPreviewScene.h"
+#include "AdvancedPreviewSceneMenus.h"
 #include "AssetViewerSettings.h"
 #include "Editor/EditorPerProjectUserSettings.h"
 #include "Editor/UnrealEdEngine.h"
@@ -16,7 +17,9 @@
 #include "SCommonEditorViewportToolbarBase.h"
 #include "Slate/SceneViewport.h"
 #include "ThumbnailRendering/ThumbnailManager.h"
+#include "ToolMenus.h"
 #include "UnrealEdGlobals.h"
+#include "ViewportToolbar/UnrealEdViewportToolbar.h"
 #include "Widgets/Docking/SDockTab.h"
 #include "Widgets/SNullWidget.h"
 #include "Widgets/Text/SRichTextBlock.h"
@@ -40,9 +43,6 @@ public:
 
 	virtual bool CanSetWidgetMode(UE::Widget::EWidgetMode NewMode) const override { return false; }
 	virtual bool CanCycleWidgetMode() const override { return false; }
-
-	void OnAssetViewerSettingsChanged(const FName& InPropertyName);
-	void SetAdvancedShowFlagsForScene(const bool bAdvancedShowFlags);
 
 private:
 	TWeakPtr<SGeometryCacheEditorViewport> GeometryCacheEditorViewportPtr;
@@ -76,23 +76,16 @@ FGeometryCacheEditorViewportClient::FGeometryCacheEditorViewportClient(FAdvanced
 	//This seems to be needed to get the correct world time in the preview.
 	SetIsSimulateInEditorViewport(true);
 
-	// Register delegate to update the show flags when the post-processing is turned on or off
-	UAssetViewerSettings::Get()->OnAssetViewerSettingsChanged().AddRaw(this, &FGeometryCacheEditorViewportClient::OnAssetViewerSettingsChanged);
-
 	UEditorPerProjectUserSettings* PerProjectSettings = GetMutableDefault<UEditorPerProjectUserSettings>();
 	UAssetViewerSettings* DefaultSettings = UAssetViewerSettings::Get();
 	PerProjectSettings->AssetViewerProfileIndex = DefaultSettings->Profiles.IsValidIndex(PerProjectSettings->AssetViewerProfileIndex) ? PerProjectSettings->AssetViewerProfileIndex : 0;
 
 	FAdvancedPreviewScene* PreviewSceneCasted = static_cast<FAdvancedPreviewScene*>(PreviewScene);
 	PreviewSceneCasted->SetProfileIndex(PerProjectSettings->AssetViewerProfileIndex);
-
-	// Set correct flags according to current profile settings
-	SetAdvancedShowFlagsForScene(UAssetViewerSettings::Get()->Profiles[PerProjectSettings->AssetViewerProfileIndex].bPostProcessingEnabled);
 }
 
 FGeometryCacheEditorViewportClient::~FGeometryCacheEditorViewportClient()
 {
-	UAssetViewerSettings::Get()->OnAssetViewerSettingsChanged().RemoveAll(this);
 }
 
 FLinearColor FGeometryCacheEditorViewportClient::GetBackgroundColor() const
@@ -123,32 +116,6 @@ void FGeometryCacheEditorViewportClient::Draw(FViewport* InViewport, FCanvas* Ca
 	FEditorViewportClient::Draw(InViewport, Canvas);
 }
 
-void FGeometryCacheEditorViewportClient::OnAssetViewerSettingsChanged(const FName& InPropertyName)
-{
-	if (InPropertyName == GET_MEMBER_NAME_CHECKED(FPreviewSceneProfile, bPostProcessingEnabled) || InPropertyName == NAME_None)
-	{
-		FAdvancedPreviewScene* PreviewSceneCasted = static_cast<FAdvancedPreviewScene*>(PreviewScene);
-		UAssetViewerSettings* Settings = UAssetViewerSettings::Get();
-		const int32 ProfileIndex = PreviewSceneCasted->GetCurrentProfileIndex();
-		if (Settings->Profiles.IsValidIndex(ProfileIndex))
-		{
-			SetAdvancedShowFlagsForScene(Settings->Profiles[ProfileIndex].bPostProcessingEnabled);
-		}
-	}
-}
-
-void FGeometryCacheEditorViewportClient::SetAdvancedShowFlagsForScene(const bool bAdvancedShowFlags)
-{
-	if (bAdvancedShowFlags)
-	{
-		EngineShowFlags.EnableAdvancedFeatures();
-	}
-	else
-	{
-		EngineShowFlags.DisableAdvancedFeatures();
-	}
-}
-
 ////// EDITOR			////////////////
 
 void SGeometryCacheEditorViewport::Construct(const FArguments& InArgs)
@@ -156,9 +123,12 @@ void SGeometryCacheEditorViewport::Construct(const FArguments& InArgs)
 	PreviewGeometryCacheComponent = nullptr;
 
 	AdvancedPreviewScene = MakeShareable(new FAdvancedPreviewScene(FPreviewScene::ConstructionValues()));
-	AdvancedPreviewScene->SetFloorVisibility(false);
 
 	SEditorViewport::Construct(SEditorViewport::FArguments());
+	
+	UE::AdvancedPreviewScene::BindDefaultOnSettingsChangedHandler(AdvancedPreviewScene, Client);
+	
+	AdvancedPreviewScene->SetFloorVisibility(false, /* bDirect */ true);
 }
 
 SGeometryCacheEditorViewport::~SGeometryCacheEditorViewport()
@@ -237,11 +207,6 @@ TSharedRef<FEditorViewportClient> SGeometryCacheEditorViewport::MakeEditorViewpo
 
 TSharedPtr<SWidget> SGeometryCacheEditorViewport::MakeViewportToolbar()
 {
-	TAttribute<FText> StatsTextAttribute;
-	{
-		StatsTextAttribute.Bind(TAttribute<FText>::FGetter::CreateSP(this, &SGeometryCacheEditorViewport::BuildStatsText));
-	}
-
 	return SNew(SVerticalBox)
 		+ SVerticalBox::Slot()
 		.AutoHeight()
@@ -252,16 +217,76 @@ TSharedPtr<SWidget> SGeometryCacheEditorViewport::MakeViewportToolbar()
 				[
 					SNew(SCommonEditorViewportToolbarBase, SharedThis(this))
 				]
-		]
-		+ SVerticalBox::Slot()
-		.Padding(FMargin(4.0f, 3.0f, 0.0f, 0.0f))
-		[
-			SNew(SRichTextBlock)
-				.Visibility(EVisibility::SelfHitTestInvisible)
-				.DecoratorStyleSet(&FAppStyle::Get())
-				.Text(StatsTextAttribute)
-				.TextStyle(&FAppStyle::Get().GetWidgetStyle<FTextBlockStyle>("AnimViewport.MessageText"))
 		];
+}
+
+
+TSharedPtr<SWidget> SGeometryCacheEditorViewport::BuildViewportToolbar()
+{
+	const FName ViewportToolbarName = "GeometryCacheEditor.ViewportToolbar";
+
+	// Register the viewport toolbar if another viewport hasn't already (it's shared).
+	if (!UToolMenus::Get()->IsMenuRegistered(ViewportToolbarName))
+	{
+		UToolMenu* const ViewportToolbarMenu = UToolMenus::Get()->RegisterMenu(
+			ViewportToolbarName, NAME_None /* parent */, EMultiBoxType::SlimHorizontalToolBar
+		);
+
+		ViewportToolbarMenu->StyleName = "ViewportToolbar";
+
+		// Add the left-aligned part of the viewport toolbar.
+		{
+			FToolMenuSection& LeftSection = ViewportToolbarMenu->AddSection("Left");
+		}
+
+		// Add the right-aligned part of the viewport toolbar.
+		{
+			FToolMenuSection& RightSection = ViewportToolbarMenu->AddSection("Right");
+			RightSection.Alignment = EToolMenuSectionAlign::Last;
+
+			// Add the "Camera" submenu.
+			RightSection.AddEntry(UE::UnrealEd::CreateCameraSubmenu(UE::UnrealEd::FViewportCameraMenuOptions().ShowLensControls()));
+
+			// Add the "View Modes" sub menu.
+			RightSection.AddEntry(UE::UnrealEd::CreateViewModesSubmenu());
+			
+			// Add the "Show" submenu.
+			RightSection.AddEntry(UE::UnrealEd::CreateDefaultShowSubmenu());
+			
+			// Performance and Scalability Submenu
+			{
+				// Add Performance and Scalability Menu
+				RightSection.AddEntry(UE::UnrealEd::CreatePerformanceAndScalabilitySubmenu());
+
+				const FName SubmenuName = UToolMenus::JoinMenuPaths(ViewportToolbarName, "PerformanceAndScalability");
+				UToolMenu* Submenu = UToolMenus::Get()->ExtendMenu(SubmenuName);
+				FToolMenuSection& Section = Submenu->FindOrAddSection("PerformanceAndScalability");
+
+				// Add Scalability Menu
+				Section.AddEntry(UE::UnrealEd::CreateScalabilitySubmenu());
+			}
+		}
+	}
+
+	FToolMenuContext ViewportToolbarContext;
+	{
+		ViewportToolbarContext.AppendCommandList(GetCommandList());
+
+		// Add the UnrealEd viewport toolbar context.
+		{
+			UUnrealEdViewportToolbarContext* const ContextObject = NewObject<UUnrealEdViewportToolbarContext>();
+			ContextObject->Viewport = SharedThis(this);
+			ViewportToolbarContext.AddObject(ContextObject);
+		}
+	}
+
+	
+	const TSharedRef<SWidget> NewViewportToolbar = SNew(SBox)
+		[
+			UToolMenus::Get()->GenerateWidget(ViewportToolbarName, ViewportToolbarContext)
+		];
+	
+	return NewViewportToolbar;
 }
 
 EVisibility SGeometryCacheEditorViewport::OnGetViewportContentVisibility() const
@@ -289,6 +314,37 @@ void SGeometryCacheEditorViewport::OnFocusViewportToSelection()
 
 void SGeometryCacheEditorViewport::PopulateViewportOverlays(TSharedRef<class SOverlay> Overlay)
 {
+	SEditorViewport::PopulateViewportOverlays(Overlay);
+
+	TSharedRef<SVerticalBox> VerticalBox = SNew(SVerticalBox);
+
+	const TAttribute<FMargin> Padding = TAttribute<FMargin>::CreateLambda(
+		[]() -> FMargin
+		{
+			// The old viewport toolbar draws inside the viewport, so we need to pad to not overlap it.
+			const float TopPadding = UE::UnrealEd::ShowOldViewportToolbars() ? 29.0f : 0;
+			return FMargin(0, TopPadding, 0, 0);
+		}
+	);
+
+	Overlay->AddSlot()
+		.VAlign(VAlign_Top)
+		.HAlign(HAlign_Fill)
+		.Padding(Padding)
+		[
+			VerticalBox
+		];
+
+	VerticalBox->AddSlot()
+		.AutoHeight()
+		.Padding(FMargin(4.0f, 3.0f, 0.0f, 0.0f))
+		[
+			SNew(SRichTextBlock)
+				.Visibility(EVisibility::SelfHitTestInvisible)
+				.DecoratorStyleSet(&FAppStyle::Get())
+				.Text(this, &SGeometryCacheEditorViewport::BuildStatsText)
+				.TextStyle(&FAppStyle::Get().GetWidgetStyle<FTextBlockStyle>("AnimViewport.MessageText"))
+		];
 }
 
 bool SGeometryCacheEditorViewport::IsVisible() const

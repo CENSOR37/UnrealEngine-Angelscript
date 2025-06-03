@@ -58,6 +58,9 @@
 #include "Compression/OodleDataCompressionUtil.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "TextureResource.h"
+#include "TextureCompressorModule.h"
+#include "TextureBuildUtilities.h"
+#include "TextureFormatManager.h"
 
 #define LOCTEXT_NAMESPACE "FTextureEditorToolkit"
 
@@ -72,6 +75,20 @@ DEFINE_LOG_CATEGORY_STATIC(LogTextureEditor, Log, All);
 const FName FTextureEditorToolkit::ViewportTabId(TEXT("TextureEditor_Viewport"));
 const FName FTextureEditorToolkit::PropertiesTabId(TEXT("TextureEditor_Properties"));
 const FName FTextureEditorToolkit::OodleTabId(TEXT("TextureEditor_Oodle"));
+const FName FTextureEditorToolkit::PlatformsTabId(TEXT("TextureEditor_Platforms"));
+
+namespace
+{
+	const FName PlatformsColumnId_Platform(TEXT("PlatformNameCol"));
+	const FName PlatformsColumnId_TextureFormat(TEXT("TextureFormatNameCol"));
+	const FName PlatformsColumnId_PixelFormat(TEXT("PixelFormatCol"));
+	const FName PlatformsColumnId_LODBias(TEXT("LODBiasCol"));
+	const FName PlatformsColumnId_Dims(TEXT("DimsCol"));
+	const FName PlatformsColumnId_NumMips(TEXT("NumMipsCol"));
+	const FName PlatformsColumnId_SizeOptional(TEXT("MipSizesCol_Optional"));
+	const FName PlatformsColumnId_SizeStreaming(TEXT("MipSizesCol_Streaming"));
+	const FName PlatformsColumnId_SizeInline(TEXT("MipSizesCol_Inline"));
+}
 
 UNREALED_API void GetBestFitForNumberOfTiles(int32 InSize, int32& OutRatioX, int32& OutRatioY);
 
@@ -177,6 +194,7 @@ FTextureEditorToolkit::~FTextureEditorToolkit( )
 	
 	// we are leaving the texture editor
 	// restore any temporary encoding settings we may have changed
+	Texture->bMarkAsEditorStreamingPool = false;
 
 	if ( Texture->DeferCompression || 
 		Texture->OverrideRunningPlatformName != NAME_None ||
@@ -237,6 +255,11 @@ void FTextureEditorToolkit::RegisterTabSpawners( const TSharedRef<class FTabMana
 		.SetDisplayName(LOCTEXT("OodleTab", "Oodle"))
 		.SetGroup(WorkspaceMenuCategoryRef)
 		.SetIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), "LevelEditor.Tabs.Details"));
+
+	InTabManager->RegisterTabSpawner(PlatformsTabId, FOnSpawnTab::CreateSP(this, &FTextureEditorToolkit::HandleTabSpawnerSpawnPlatforms))
+		.SetDisplayName(LOCTEXT("PlatformsTab", "Platforms"))
+		.SetGroup(WorkspaceMenuCategoryRef)
+		.SetIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), "LevelEditor.Tabs.Details"));
 }
 
 
@@ -247,6 +270,7 @@ void FTextureEditorToolkit::UnregisterTabSpawners( const TSharedRef<class FTabMa
 	InTabManager->UnregisterTabSpawner(ViewportTabId);
 	InTabManager->UnregisterTabSpawner(PropertiesTabId);
 	InTabManager->UnregisterTabSpawner(OodleTabId);
+	InTabManager->UnregisterTabSpawner(PlatformsTabId);
 }
 
 
@@ -342,7 +366,7 @@ void FTextureEditorToolkit::InitTextureEditor( const EToolkitMode::Type Mode, co
 	BindCommands();
 	CreateInternalWidgets();
 
-	const TSharedRef<FTabManager::FLayout> StandaloneDefaultLayout = FTabManager::NewLayout("Standalone_TextureEditor_Layout_v5")
+	const TSharedRef<FTabManager::FLayout> StandaloneDefaultLayout = FTabManager::NewLayout("Standalone_TextureEditor_Layout_v7")
 		->AddArea
 		(
 			FTabManager::NewPrimaryArea()
@@ -364,6 +388,7 @@ void FTextureEditorToolkit::InitTextureEditor( const EToolkitMode::Type Mode, co
 					FTabManager::NewStack()
 						->AddTab(PropertiesTabId, ETabState::OpenedTab)
 						->AddTab(OodleTabId, ETabState::OpenedTab)
+						->AddTab(PlatformsTabId, ETabState::OpenedTab)
 						->SetForegroundTab(PropertiesTabId)
 						->SetSizeCoefficient(0.33f)
 				)
@@ -661,6 +686,139 @@ void FTextureEditorToolkit::PopulateQuickInfo( )
 					OutstandingEstimation = PlatformData->LaunchEstimateOnDiskSizeTask(OodleCompressor, OodleCompressionLevel, CompressionBlockSize, Texture->GetPathName());
 				}
 
+				// We only want to refresh the platform list when we have a settings change (AlreadyHaveResults, above)				
+				{
+					PlatformTextureFormatList.Empty();
+
+					ITextureFormatManagerModule* TFMM = FModuleManager::GetModulePtr<ITextureFormatManagerModule>("TextureFormat");
+					ITargetPlatformManagerModule* TPM = GetTargetPlatformManager();
+					if (TPM)
+					{
+						for (FName PlatformName : AvailablePlatformNames)
+						{
+							ITargetPlatform* TargetPlatform = TPM->FindTargetPlatform(PlatformName);
+							if (TargetPlatform)
+							{
+								TArray<TArray<FTextureBuildSettings>> Settings;
+								Texture->GetTargetPlatformBuildSettings(TargetPlatform, Settings);
+
+								FTextureBuildSettings& BuildSettings = Settings[0][0];
+								FName TextureFormatName = UE::TextureBuildUtilities::TextureFormatRemovePlatformPrefixFromName(BuildSettings.TextureFormatName);
+					
+								ITextureFormat const* TextureFormat = TFMM->FindTextureFormat(BuildSettings.TextureFormatName);
+								if (TextureFormat)
+								{
+									TSharedPtr<FPlatformTextureFormats> Formats = MakeShared<FPlatformTextureFormats>();
+									Formats->PlatformName = PlatformName;
+									Formats->TextureFormatName = TextureFormatName;
+									Formats->PixelFormat_AlphaTrue = TextureFormat->GetEncodedPixelFormat(BuildSettings, true);
+									Formats->PixelFormat_AlphaFalse = TextureFormat->GetEncodedPixelFormat(BuildSettings, false);
+									Formats->bKnowAlphaTransparency = BuildSettings.bKnowAlphaTransparency;
+									Formats->bHasTransparentAlpha = BuildSettings.bHasTransparentAlpha;
+
+									// Technically this texture might not be VT; this means that the user wants it to, but there are
+									// reasons why it might not.
+									if (Texture->VirtualTextureStreaming)
+									{
+										// Our mip sizes don't really makes sense and the VT mip count isn't readily available, so we
+										// don't report in these cases.
+										Formats->bIsVirtual = true;
+									}
+									else
+									{
+										Formats->bIsVirtual = false;
+
+										FTextureEngineParameters EngineParameters;
+										FEncodedTextureDescription TextureDescription;
+										FEncodedTextureExtendedData TextureExtendedData;
+										bool bHaveEncodedTextureDescription = BuildSettings.GetEncodedTextureDescriptionFromSourceMips(
+											&TextureDescription, TextureFormat, 
+											Texture->Source.GetSizeX(), Texture->Source.GetSizeY(), Texture->Source.GetNumSlices(),
+											Texture->Source.GetNumMips(), Formats->bHasTransparentAlpha);
+
+										if (bHaveEncodedTextureDescription)
+										{
+											if (BuildSettings.TilerEvenIfNotSharedLinear)
+											{
+												TextureExtendedData = BuildSettings.TilerEvenIfNotSharedLinear->GetExtendedDataForTexture(TextureDescription, BuildSettings.LODBias);
+											}
+											else
+											{
+												TextureDescription.GetLinearMipSizesInBytes(TextureExtendedData.MipSizesInBytes);
+											}
+
+											const UTextureLODSettings* LODSettings = (UTextureLODSettings*)UDeviceProfileManager::Get().FindProfile(TargetPlatform->PlatformName());
+											int32 FirstMipToSerialize = LODSettings->CalculateLODBias(
+												TextureDescription.TopMipSizeX, TextureDescription.TopMipSizeY, Texture->MaxTextureSize, 
+												Texture->LODGroup, Texture->LODBias, 0, Texture->MipGenSettings, false);
+
+											int32 StrippedNumMips = TextureDescription.NumMips;
+											const int32 LastMip = FMath::Max(StrippedNumMips - 1, 0);
+											const int32 FirstMipTailMip = StrippedNumMips - TextureExtendedData.NumMipsInTail;
+											check(FirstMipTailMip >= 0);
+											FirstMipToSerialize = FMath::Clamp(FirstMipToSerialize, 0, TextureExtendedData.NumMipsInTail > 0 ? FirstMipTailMip : LastMip);
+											StrippedNumMips = FMath::Max(0, StrippedNumMips - FirstMipToSerialize);
+											
+
+											int32 NumNonStreamingMips = TextureDescription.GetNumNonStreamingMips(&TextureExtendedData, EngineParameters);
+											NumNonStreamingMips = FMath::Min(NumNonStreamingMips, StrippedNumMips);
+											int32 FirstInlineMip = StrippedNumMips - NumNonStreamingMips;
+											int32 OptionalMipCount = 0;
+
+											if (StrippedNumMips > 0 )
+											{
+												const int32 FirstMipWidth  = TextureDescription.GetMipWidth(FirstMipToSerialize);
+												const int32 FirstMipHeight = TextureDescription.GetMipHeight(FirstMipToSerialize);
+
+												OptionalMipCount = LODSettings->CalculateNumOptionalMips(Texture->LODGroup, FirstMipWidth, FirstMipHeight, StrippedNumMips, FirstInlineMip, Texture->MipGenSettings);
+
+												// OptionalMips must be streaming mips.
+												check(OptionalMipCount <= FirstInlineMip);
+											}
+
+											Formats->LODBias = FirstMipToSerialize;
+											Formats->NumMips_TotalAfterLOD = TextureDescription.NumMips - FirstMipToSerialize;
+											Formats->Width = TextureDescription.GetMipWidth(FirstMipToSerialize);
+											Formats->Height = TextureDescription.GetMipHeight(FirstMipToSerialize);
+											Formats->NumMips_Tail = TextureExtendedData.NumMipsInTail;
+											
+											// We need to make sure all these indices have been adjusted for LODBias.
+											const int32 OptionalMipsEndAt = Formats->LODBias + OptionalMipCount;
+											const int32 InlineMipsStartAt = Formats->LODBias + FirstInlineMip;
+											const int32 NumAddressableMips = TextureDescription.NumMips - ((TextureExtendedData.NumMipsInTail > 0) ? (TextureExtendedData.NumMipsInTail - 1) : 0);
+										
+											int32 MipIndex = Formats->LODBias;
+											for (; MipIndex < OptionalMipsEndAt; MipIndex++)
+											{
+												Formats->MipChainSizeInBytes_Optional += TextureExtendedData.MipSizesInBytes[MipIndex];
+												Formats->NumMips_Optional++;												
+											}
+
+											for (; MipIndex < InlineMipsStartAt; MipIndex++)
+											{
+												Formats->NumMips_Streaming++;
+												Formats->MipChainSizeInBytes_Streaming += TextureExtendedData.MipSizesInBytes[MipIndex];
+											}
+											
+											for (; MipIndex < NumAddressableMips; MipIndex++)
+											{
+												Formats->MipChainSizeInBytes_Inline += TextureExtendedData.MipSizesInBytes[MipIndex];
+											}
+
+											Formats->MipSizesInBytes = MoveTemp(TextureExtendedData.MipSizesInBytes);
+										}
+									}
+
+									PlatformTextureFormatList.Add(Formats);
+								}
+							}
+						}
+					}
+
+					PlatformTextureFormatsWidget->RebuildList();
+				}
+
+
 				OodleCompressedPreviewDDCKey = PlatformDataPtr[0]->DerivedDataKey;
 			}
 
@@ -811,13 +969,13 @@ void FTextureEditorToolkit::PopulateQuickInfo( )
 			bool bSourceAlphaDetected = FImageCore::DetectAlphaChannel(View);
 			SourceMipsAlphaDetectedText->SetText(FText::Format(NSLOCTEXT("TextureEditor", "QuickInfo_SourceAlphaDetected", "Source Alpha Detected: {0}"),
 				bSourceAlphaDetected ? NSLOCTEXT("TextureEditor", "True", "True") : NSLOCTEXT("TextureEditor", "False", "False")));
-			DetectSourceAlphaButton->SetVisibility(EVisibility::Hidden);
+			DetectSourceAlphaButton->SetVisibility(EVisibility::Collapsed);
 		}
 		else
 		{
 			SourceMipsAlphaDetectedText->SetText(FText::Format(NSLOCTEXT("TextureEditor", "QuickInfo_SourceAlphaDetected", "Source Alpha Detected: {0}"),
 				NSLOCTEXT("TextureEditor", "Unknown", "Unknown")));
-			DetectSourceAlphaButton->SetVisibility(Texture->Source.IsValid() ? EVisibility::Visible : EVisibility::Hidden);
+			DetectSourceAlphaButton->SetVisibility(Texture->Source.IsValid() ? EVisibility::Visible : EVisibility::Collapsed);
 		}
 	} // end if valid platform data
 
@@ -1333,6 +1491,182 @@ TSharedRef<SWidget> FTextureEditorToolkit::BuildTexturePropertiesWidget( )
 	return TexturePropertiesWidget.ToSharedRef();
 }
 
+// Manages the slate widgets for a single entry in the list of platforms and their formats.
+class SPlatformTextureFormatRow : public SMultiColumnTableRow<TSharedRef<FTextureEditorToolkit::FPlatformTextureFormats>>
+{
+public:
+	SLATE_BEGIN_ARGS(SPlatformTextureFormatRow) {}
+	SLATE_END_ARGS()
+
+	void Construct(const FArguments& InArgs, const TSharedRef<STableViewBase>& InOwnerTable, const TSharedPtr<FTextureEditorToolkit::FPlatformTextureFormats>& InNode)
+	{
+		Node = InNode;
+
+		FSuperRowType::FArguments StyleArguments = FSuperRowType::FArguments()
+		.Padding(1.0f)
+		.Style(&FAppStyle().GetWidgetStyle<FTableRowStyle>("TableView.AlternatingRow"));
+
+		SMultiColumnTableRow::Construct(StyleArguments, InOwnerTable);
+	}
+
+	FText GenerateMipSizeToolTip() const
+	{
+		TStringBuilder<64> MipSizes;
+		int32 Count = 0;
+		for (uint64 MipSize : Node->MipSizesInBytes)
+		{
+			if (Count)
+			{
+				MipSizes << TEXT('\n');
+			}
+			Count++;
+
+			if (Node->NumMips_Tail && Count == Node->MipSizesInBytes.Num())
+			{
+				MipSizes << Count << TEXTVIEW("..") << Count + Node->NumMips_Tail << TEXTVIEW(" - ");
+			}
+			else
+			{
+				MipSizes << Count << TEXTVIEW(" - ");
+			}
+
+			MipSizes << FText::AsNumber(MipSize).ToString();
+
+			if (Count <= Node->LODBias)
+			{
+				MipSizes << TEXTVIEW(" X");
+			}
+			else if (Count <= Node->LODBias + Node->NumMips_Optional)
+			{
+				MipSizes << TEXTVIEW(" O");
+			}
+			else if (Count <= Node->LODBias + Node->NumMips_Optional + Node->NumMips_Streaming)
+			{
+				MipSizes << TEXTVIEW(" S");
+			}
+			else
+			{
+				MipSizes << TEXTVIEW(" I");
+			}
+		}
+
+		return FText::AsCultureInvariant(MipSizes.ToString());
+	}
+
+	virtual TSharedRef<SWidget> GenerateWidgetForColumn(const FName& InColumnName) override
+	{
+		if (InColumnName == PlatformsColumnId_Platform)
+		{
+			return SNew(STextBlock).Text(FText::FromName(Node->PlatformName)).Margin(FMargin(2, 0, 2, 0));
+		}
+		else if (InColumnName == PlatformsColumnId_TextureFormat)
+		{
+			return SNew(STextBlock).Text(FText::FromName(Node->TextureFormatName)).Margin(FMargin(2, 0, 2, 0));
+		}
+		else if (InColumnName == PlatformsColumnId_LODBias)
+		{
+			if (Node->bIsVirtual)
+			{
+				return SNew(STextBlock);
+			}
+			return SNew(STextBlock).Text(FText::AsNumber(Node->LODBias)).Margin(FMargin(2, 0, 2, 0)).Justification(ETextJustify::Right);
+		}
+		else if (InColumnName == PlatformsColumnId_NumMips)
+		{
+			if (Node->bIsVirtual)
+			{
+				return SNew(STextBlock);
+			}
+			TStringBuilder<32> Mips;
+			Mips.Appendf(TEXT("%d / %d / %d / %d"), Node->NumMips_TotalAfterLOD, Node->NumMips_Optional, Node->NumMips_Streaming, Node->NumMips_Tail);
+			return SNew(STextBlock)
+				.Text(FText::AsCultureInvariant(Mips.ToString()))
+				.ToolTipText(NSLOCTEXT("TextureEditor", "MipInfoTT", "Total After LODBias / Optional / Streaming / PackedTail"))
+				.Margin(FMargin(2, 0, 2, 0));
+		}
+		else if (InColumnName == PlatformsColumnId_Dims)
+		{
+			if (Node->bIsVirtual)
+			{
+				return SNew(STextBlock).Text(NSLOCTEXT("TextureEditor", "CantBecauseVT", "N/A - VirtualTexture"));
+			}
+			TStringBuilder<32> Dims;
+			Dims << Node->Width << TEXT('x') << Node->Height;
+			return SNew(STextBlock).Text(FText::AsCultureInvariant(Dims.ToString())).Margin(FMargin(2, 0, 2, 0));
+		}
+		else if (InColumnName == PlatformsColumnId_SizeOptional)
+		{
+			if (Node->bIsVirtual)
+			{
+				return SNew(STextBlock);
+			}
+			return SNew(STextBlock)
+				.Text(FText::AsNumber(Node->MipChainSizeInBytes_Optional))
+				.ToolTipText(GenerateMipSizeToolTip())
+				.Margin(FMargin(2, 0, 2, 0))
+				.Justification(ETextJustify::Right);
+		}
+		else if (InColumnName == PlatformsColumnId_SizeInline)
+		{
+			if (Node->bIsVirtual)
+			{
+				return SNew(STextBlock);
+			}
+			return SNew(STextBlock)
+				.Text(FText::AsNumber(Node->MipChainSizeInBytes_Inline))
+				.ToolTipText(GenerateMipSizeToolTip())
+				.Margin(FMargin(2, 0, 2, 0))
+				.Justification(ETextJustify::Right);
+		}
+		else if (InColumnName == PlatformsColumnId_SizeStreaming)
+		{
+			if (Node->bIsVirtual)
+			{
+				return SNew(STextBlock);
+			}
+			return SNew(STextBlock)
+				.Text(FText::AsNumber(Node->MipChainSizeInBytes_Streaming))
+				.ToolTipText(GenerateMipSizeToolTip())
+				.Margin(FMargin(2, 0, 2, 0))
+				.Justification(ETextJustify::Right);
+		}
+		else
+		{
+			// Auto* formats will automatically use an opaque pixel format if not needed. We might or might not know
+			// at this point which will get chosen - and it might not matter.
+			if (Node->PixelFormat_AlphaTrue == Node->PixelFormat_AlphaFalse)
+			{
+				return SNew(STextBlock).Text(FText::AsCultureInvariant(GetPixelFormatString(Node->PixelFormat_AlphaFalse))).Margin(FMargin(2, 0, 2, 0));
+			}
+
+			if (Node->bKnowAlphaTransparency)
+			{
+				EPixelFormat PF = Node->PixelFormat_AlphaFalse;
+				if (Node->bHasTransparentAlpha)
+				{
+					PF = Node->PixelFormat_AlphaTrue;
+				}
+				return SNew(STextBlock).Text(FText::AsCultureInvariant(GetPixelFormatString(PF))).Margin(FMargin(2, 0, 2, 0));
+			}
+
+			// If we don't know, show both. They can resolve this by clicking "Detect" in the "Details" page.
+			TStringBuilder<128> Str;
+			Str << GetPixelFormatString(Node->PixelFormat_AlphaFalse) << " or " << GetPixelFormatString(Node->PixelFormat_AlphaTrue);
+			return SNew(STextBlock)
+				.Text(FText::AsCultureInvariant(Str.ToString()))
+				.ToolTipText(NSLOCTEXT("TextureEditor", "ResolveAlphaChannel", "We don't have alpha information in the source texture data - in the Details tab there is a \"Detect\" button in the quick info that can resolve this."))
+				.Margin(FMargin(2, 0, 2, 0));
+		}
+	}
+
+	TSharedPtr<FTextureEditorToolkit::FPlatformTextureFormats> Node;
+};
+
+TSharedRef<ITableRow> FTextureEditorToolkit::MakePlatformTextureFormatWidget(TSharedPtr<FPlatformTextureFormats> PlatformTextureFormat, const TSharedRef<STableViewBase>& OwnerTable)
+{
+	return SNew(SPlatformTextureFormatRow, OwnerTable, PlatformTextureFormat);
+}
+
 void FTextureEditorToolkit::CreateInternalWidgets()
 {
 	//
@@ -1405,6 +1739,54 @@ void FTextureEditorToolkit::CreateInternalWidgets()
 	}
 
 	TextureViewport = SNew(STextureEditorViewport, SharedThis(this));
+
+	PlatformsTabContainer = SNew(SVerticalBox)
+	+ SVerticalBox::Slot()
+	.AutoHeight()
+	.Padding(4.0f)
+	[
+		SAssignNew(PlatformTextureFormatsWidget, SListView<TSharedPtr<FPlatformTextureFormats>>)
+		.ListItemsSource(&PlatformTextureFormatList)
+		.SelectionMode(ESelectionMode::None)
+		.HeaderRow(
+			SNew(SHeaderRow)
+			+SHeaderRow::Column(PlatformsColumnId_Platform)
+			.DefaultLabel(LOCTEXT("TextureEditor_PlatformNameCol", "Platform"))
+			.FillWidth(.2f)
+			+SHeaderRow::Column(PlatformsColumnId_TextureFormat)
+			.DefaultLabel(LOCTEXT("TextureEditor_TextureFormatCol", "Texture Format"))
+			.FillWidth(.2f)
+			+SHeaderRow::Column(PlatformsColumnId_PixelFormat)
+			.DefaultLabel(LOCTEXT("TextureEditor_PixelFormatCol", "Pixel Format"))
+			.DefaultTooltip(LOCTEXT("TextureEditor_PixelFormatColTT", "The pixel format that will be chosen for this platform. For texture formats that automatically select alpha or not (e.g. AutoDXT) this might not be known. Click \"Detect\" in the details panel to run the alpha scan and get the actual format"))
+			.FillWidth(.15f)
+			+SHeaderRow::Column(PlatformsColumnId_LODBias)
+			.DefaultLabel(LOCTEXT("TextureEditor_LODBiasCol", "LODBias"))
+			.DefaultTooltip(LOCTEXT("TextureEditor_LODBiasColTT", "The resolved LOD bias for this platform"))
+			.FillWidth(.1f)
+			+SHeaderRow::Column(PlatformsColumnId_Dims)
+			.DefaultLabel(LOCTEXT("TextureEditor_DimsCol", "Size"))
+			.DefaultTooltip(LOCTEXT("TextureEditor_DimsColTT", "The size of the top mip after LOD bias is applied."))
+			.FillWidth(.1f)
+			+SHeaderRow::Column(PlatformsColumnId_NumMips)
+			.DefaultLabel(LOCTEXT("TextureEditor_NumMipsCol", "Mips"))
+			.DefaultTooltip(LOCTEXT("TextureEditor_NumMipsColTT", "The number of mips after LOD bias, with the associated number of mips assigned optional, streaming, and inline. Additionally, if the platform has packed mip tails the number of mips in that mip tail is shown."))
+			.FillWidth(.1f)
+			+SHeaderRow::Column(PlatformsColumnId_SizeOptional)
+			.DefaultLabel(LOCTEXT("TextureEditor_MipBytesSizeCol_Optional", "Optional"))
+			.DefaultTooltip(LOCTEXT("TextureEditor_MipBytesSizeCol_OptionalTT", "The number of bytes of optional mips"))
+			.FillWidth(.15f)
+			+SHeaderRow::Column(PlatformsColumnId_SizeStreaming)
+			.DefaultLabel(LOCTEXT("TextureEditor_MipBytesSizeCol_Streaming", "Streaming"))
+			.DefaultTooltip(LOCTEXT("TextureEditor_MipBytesSizeCol_StreamingTT", "The number of bytes of streaming mips"))
+			.FillWidth(.15f)
+			+SHeaderRow::Column(PlatformsColumnId_SizeInline)
+			.DefaultLabel(LOCTEXT("TextureEditor_MipBytesSizeCol_Inline", "Inline"))
+			.DefaultTooltip(LOCTEXT("TextureEditor_MipBytesSizeCol_InlineTT", "The number of bytes of inline mips. If this is larger than you expect it's likely due to either platform alignment requirements or packed mip tails."))
+			.FillWidth(.15f)
+	)
+		.OnGenerateRow(this, &FTextureEditorToolkit::MakePlatformTextureFormatWidget)
+	]; // end format details.
 
 	OodleTabContainer = SNew(SVerticalBox)
 
@@ -1872,7 +2254,7 @@ void FTextureEditorToolkit::CreateInternalWidgets()
 
 				+ SHorizontalBox::Slot()
 				.VAlign(VAlign_Center)
-				.AutoWidth()
+				.FillWidth(1.f)
 				[
 					SAssignNew(SourceMipsAlphaDetectedText, STextBlock)
 				]
@@ -2356,20 +2738,15 @@ ECheckBoxState FTextureEditorToolkit::OnGetChannelButtonCheckState(ETextureChann
 	{
 	case ETextureChannelButton::Red:
 		return bIsRedChannel ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
-		break;
 	case ETextureChannelButton::Green:
 		return bIsGreenChannel ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
-		break;
 	case ETextureChannelButton::Blue:
 		return bIsBlueChannel ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
-		break;
 	case ETextureChannelButton::Alpha:
 		return bIsAlphaChannel ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
-		break;
 	default:
 		check(false);
 		return ECheckBoxState::Unchecked;
-		break;
 	}
 }
 
@@ -2707,6 +3084,20 @@ bool FTextureEditorToolkit::HandleDesaturationChannelActionIsChecked( ) const
 void FTextureEditorToolkit::HandleSettingsActionExecute( )
 {
 	FModuleManager::LoadModuleChecked<ISettingsModule>("Settings").ShowViewer("Editor", "ContentEditors", "TextureEditor");
+}
+
+
+TSharedRef<SDockTab> FTextureEditorToolkit::HandleTabSpawnerSpawnPlatforms(const FSpawnTabArgs& Args)
+{
+	check(Args.GetTabId() == PlatformsTabId);
+
+	TSharedRef<SDockTab> SpawnedTab = SNew(SDockTab)
+	.Label(LOCTEXT("TexturePlatformsTitle", "Platforms"))
+	[
+		PlatformsTabContainer.ToSharedRef()
+	];
+
+	return SpawnedTab;
 }
 
 TSharedRef<SDockTab> FTextureEditorToolkit::HandleTabSpawnerSpawnOodle(const FSpawnTabArgs& Args)
@@ -3587,6 +3978,8 @@ FReply FTextureEditorToolkit::DetectSourceAlphaButton_Clicked()
 	Texture->PreEditChange(nullptr);
 	Texture->Source.UpdateChannelLinearMinMax();
 	Texture->PostEditChange();
+	OodleCompressedPreviewDDCKey.Set<FString>(FString());
+	PopulateQuickInfo();
 	return FReply::Handled();
 }
 

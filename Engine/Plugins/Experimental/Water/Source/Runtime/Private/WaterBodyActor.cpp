@@ -405,11 +405,12 @@ void AWaterBody::DeprecateData()
 	{
 		if (GetLinkerCustomVersion(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::MoveWaterMetadataToActor)
 		{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 			if (SplineComp->SplineCurves.Metadata_DEPRECATED)
 			{
 				UWaterSplineMetadata* OldSplineMetadata = Cast<UWaterSplineMetadata>(SplineComp->SplineCurves.Metadata_DEPRECATED);
 				SplineComp->SplineCurves.Metadata_DEPRECATED = nullptr;
-
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				if (WaterSplineMetadata)
 				{
 					WaterSplineMetadata->Depth = OldSplineMetadata->Depth;
@@ -549,7 +550,6 @@ void AWaterBody::DeprecateData()
 		FMemory::Memcpy((void*)&WaterHeightmapSettings_DEPRECATED.MemberName, (void*)&TerrainCarvingSettings_DEPRECATED.MemberName, sizeof(WaterHeightmapSettings_DEPRECATED.MemberName));
 
 		COPY_SIMILAR_SETTINGS(BlendMode);
-		WaterHeightmapSettings_DEPRECATED.bInvertShape = TerrainCarvingSettings_DEPRECATED.bInvertShape;
 		COPY_SIMILAR_SETTINGS(FalloffSettings);
 		COPY_SIMILAR_SETTINGS(Effects.Blurring);
 		COPY_SIMILAR_SETTINGS(Effects.CurlNoise);
@@ -581,7 +581,7 @@ void AWaterBody::DeprecateData()
 		check(SplineComp);
 
 		WaterBodyComponent->Mobility = SplineComp->Mobility;
-		WaterBodyComponent->PhysicalMaterial = PhysicalMaterial_DEPRECATED;
+		WaterBodyComponent->PhysicalMaterial_DEPRECATED = PhysicalMaterial_DEPRECATED;
 		WaterBodyComponent->TargetWaveMaskDepth = TargetWaveMaskDepth_DEPRECATED;
 		WaterBodyComponent->MaxWaveHeightOffset = MaxWaveHeightOffset_DEPRECATED;
 		WaterBodyComponent->bFillCollisionUnderWaterBodiesForNavmesh_DEPRECATED = bFillCollisionUnderWaterBodiesForNavmesh_DEPRECATED;
@@ -709,7 +709,10 @@ void AWaterBody::PostRegisterAllComponents()
 		WaterBodyComponent->OnPostRegisterAllComponents();
 
 		// Now that all components are registered and setup we can notify the navigation system.
-		FNavigationSystem::UpdateActorAndComponentData(*this);
+		if (WaterBodyComponent->IsNavigationRelevant())
+		{
+			FNavigationSystem::UpdateActorAndComponentData(*this);
+		}
 	}
 }
 
@@ -727,20 +730,23 @@ bool AWaterBody::IsComponentRelevantForNavigation(UActorComponent* Component) co
 }
 
 #if WITH_EDITOR
-void AWaterBody::PopulatePIEDuplicationSeed(AActor::FDuplicationSeedInterface& DuplicationSeed)
+void AWaterBody::PreDuplicateFromRoot(FObjectDuplicationParameters& DupParams)
 {
-	Super::PopulatePIEDuplicationSeed(DuplicationSeed);
+	Super::PreDuplicateFromRoot(DupParams);
 
-	// Avoid copying expensive UStaticMesh when entering pie, instead use the duplication seed to have the PIE instance share the same mesh pointer.
-	TArray<TObjectPtr<UWaterBodyMeshComponent>> MeshComponents = { WaterInfoMeshComponent, DilatedWaterInfoMeshComponent };
-	MeshComponents.Append(WaterBodyStaticMeshComponents);
-
-	for (const TObjectPtr<UWaterBodyMeshComponent>& MeshComponent : MeshComponents)
+	if (DupParams.DuplicateMode == EDuplicateMode::PIE)
 	{
-		if (IsValid(MeshComponent) && IsValid(MeshComponent->GetStaticMesh()))
+		// Avoid copying expensive UStaticMesh when entering pie, instead use the duplication seed to have the PIE instance share the same mesh pointer.
+		TArray<TObjectPtr<UWaterBodyMeshComponent>> MeshComponents = { WaterInfoMeshComponent, DilatedWaterInfoMeshComponent };
+		MeshComponents.Append(WaterBodyStaticMeshComponents);
+
+		for (const TObjectPtr<UWaterBodyMeshComponent>& MeshComponent : MeshComponents)
 		{
-			UStaticMesh* StaticMesh = MeshComponent->GetStaticMesh();
-			DuplicationSeed.AddEntry(StaticMesh, StaticMesh);
+			if (IsValid(MeshComponent) && IsValid(MeshComponent->GetStaticMesh()))
+			{
+				UStaticMesh* StaticMesh = MeshComponent->GetStaticMesh();
+				DupParams.DuplicationSeed.Emplace(StaticMesh, StaticMesh);
+			}
 		}
 	}
 }

@@ -10,7 +10,7 @@
 namespace mu
 {
 
-    inline void ImageInterpolate(Image* DestImage, const Image* BImage, float Factor)
+    inline void ImageInterpolate(FImage* DestImage, const FImage* BImage, float Factor)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(ImageInterpolate)
 
@@ -44,10 +44,10 @@ namespace mu
 
 			switch (DestImage->GetFormat())
 			{
-			case EImageFormat::IF_L_UBYTE:
-			case EImageFormat::IF_RGB_UBYTE:
-			case EImageFormat::IF_BGRA_UBYTE:
-			case EImageFormat::IF_RGBA_UBYTE:
+			case EImageFormat::L_UByte:
+			case EImageFormat::RGB_UByte:
+			case EImageFormat::BGRA_UByte:
+			case EImageFormat::RGBA_UByte:
 			{
 				for (int32 I = 0; I < NumBytes; ++I)
 				{

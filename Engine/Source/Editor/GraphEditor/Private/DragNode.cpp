@@ -66,7 +66,7 @@ UEdGraphNode* FDragNode::GetGraphNodeForSGraphNode(TSharedRef<SGraphNode>& SNode
 
 void FDragNode::OnDragged(const class FDragDropEvent& DragDropEvent)
 {
-	FVector2D TargetPosition = DragDropEvent.GetScreenSpacePosition();
+	FVector2f TargetPosition = DragDropEvent.GetScreenSpacePosition();
 
 	// Reposition the info window to the dragged position
 	CursorDecoratorWindow->MoveWindowTo(DragDropEvent.GetScreenSpacePosition() + DecoratorAdjust);
@@ -163,12 +163,12 @@ void FDragNode::HoverTargetChanged()
 	}
 }
 
-FReply FDragNode::DroppedOnNode(FVector2D ScreenPosition, FVector2D GraphPosition)
+FReply FDragNode::DroppedOnNode(const FVector2f& ScreenPosition, const FVector2f& GraphPosition)
 {
 	return FReply::Handled();
 }
 
-FReply FDragNode::DroppedOnPanel( const TSharedRef< SWidget >& Panel, FVector2D ScreenPosition, FVector2D GraphPosition, UEdGraph& Graph)
+FReply FDragNode::DroppedOnPanel( const TSharedRef< SWidget >& Panel, const FVector2f& ScreenPosition, const FVector2f& GraphPosition, UEdGraph& Graph)
 {
 	return FReply::Handled();
 }

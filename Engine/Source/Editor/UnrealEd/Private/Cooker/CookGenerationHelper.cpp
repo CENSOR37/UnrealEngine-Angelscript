@@ -6,10 +6,14 @@
 #include "AssetRegistry/AssetData.h"
 #include "Cooker/CookDirector.h"
 #include "Cooker/CookGarbageCollect.h"
+#include "Cooker/CookImportsChecker.h"
+#include "Cooker/CookPackageArtifacts.h"
 #include "Cooker/CookPlatformManager.h"
 #include "Cooker/CookWorkerServer.h"
 #include "Cooker/IWorkerRequests.h"
 #include "Cooker/PackageTracker.h"
+#include "EditorDomain/EditorDomainUtils.h"
+#include "HAL/PlatformMath.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Misc/CommandLine.h"
 #include "Misc/ConfigCacheIni.h"
@@ -18,6 +22,135 @@
 #include "TargetDomain/TargetDomainUtils.h"
 #include "UObject/ReferenceChainSearch.h"
 
+//////////////////////////////////////////////////////////////////////////
+// FPopulateContext
+
+ICookPackageSplitter::FPopulateContext::FPopulateContext(UE::Cook::CookPackageSplitter::FPopulateContextData& InData)
+	: Data(InData)
+{
+}
+
+UPackage* ICookPackageSplitter::FPopulateContext::GetOwnerPackage() const
+{
+	return Data.OwnerPackage;
+}
+
+UObject* ICookPackageSplitter::FPopulateContext::GetOwnerObject() const
+{
+	return Data.OwnerObject;
+}
+
+TConstArrayView<ICookPackageSplitter::FGeneratedPackageForPopulate>& ICookPackageSplitter::FPopulateContext::GetGeneratedPackages()
+{
+	return Data.GeneratedPackages;
+}
+
+bool ICookPackageSplitter::FPopulateContext::IsCalledOnGenerator() const
+{
+	return Data.TargetGeneratedPackage == nullptr;
+}
+
+UPackage* ICookPackageSplitter::FPopulateContext::GetTargetPackage() const
+{
+	return Data.TargetGeneratedPackage ? Data.TargetGeneratedPackage->Package : Data.OwnerPackage;
+}
+
+const ICookPackageSplitter::FGeneratedPackageForPopulate* ICookPackageSplitter::FPopulateContext::GetTargetGeneratedPackage() const
+{
+	return Data.TargetGeneratedPackage;
+}
+
+void ICookPackageSplitter::FPopulateContext::ReportObjectToMove(UObject* Object)
+{
+	Data.ObjectsToMove.Add(Object);
+}
+
+void ICookPackageSplitter::FPopulateContext::ReportObjectsToMove(TConstArrayView<UObject*> Objects)
+{
+	Data.ObjectsToMove.Append(Objects);
+}
+
+void ICookPackageSplitter::FPopulateContext::ReportKeepReferencedPackage(UPackage* Package)
+{
+	Data.KeepReferencedPackages.Add(Package);
+}
+
+void ICookPackageSplitter::FPopulateContext::ReportKeepReferencedPackages(TConstArrayView<UPackage*> Packages)
+{
+	Data.KeepReferencedPackages.Append(Packages);
+}
+
+void ICookPackageSplitter::FPopulateContext::ReportSaveDependency(UE::Cook::FCookDependency CookDependency)
+{
+	Data.BuildResultDependencies.Add(UE::Cook::BuildResult::NAME_Save, MoveTemp(CookDependency));
+}
+
+bool ICookPackageSplitter::PopulateGeneratorPackage(UPackage* OwnerPackage, UObject* OwnerObject,
+	const TArray<ICookPackageSplitter::FGeneratedPackageForPopulate>& GeneratedPackages, TArray<UObject*>& OutObjectsToMove,
+	TArray<UPackage*>& OutKeepReferencedPackages)
+{
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
+	bDeprecatedVirtualCalledAsExpected = true;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
+	return true;
+}
+
+bool ICookPackageSplitter::PreSaveGeneratorPackage(UPackage* OwnerPackage, UObject* OwnerObject,
+	const TArray<FGeneratedPackageForPopulate>& PlaceholderPackages, TArray<UPackage*>& OutKeepReferencedPackages)
+{
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
+	bDeprecatedVirtualCalledAsExpected = true;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
+	return true;
+}
+
+void ICookPackageSplitter::PostSaveGeneratorPackage(UPackage* OwnerPackage, UObject* OwnerObject)
+{
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
+	bDeprecatedVirtualCalledAsExpected = true;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
+}
+
+bool ICookPackageSplitter::PopulateGeneratedPackage(UPackage* OwnerPackage, UObject* OwnerObject,
+	const FGeneratedPackageForPopulate& GeneratedPackage, TArray<UObject*>& OutObjectsToMove,
+	TArray<UPackage*>& OutKeepReferencedPackages)
+{
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
+	bDeprecatedVirtualCalledAsExpected = true;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
+	return true;
+}
+
+bool ICookPackageSplitter::PreSaveGeneratedPackage(UPackage* OwnerPackage, UObject* OwnerObject,
+	const FGeneratedPackageForPopulate& GeneratedPackage, TArray<UPackage*>& OutKeepReferencedPackages)
+{
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
+	bDeprecatedVirtualCalledAsExpected = true;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
+	return true;
+};
+
+void ICookPackageSplitter::PostSaveGeneratedPackage(UPackage* OwnerPackage, UObject* OwnerObject,
+	const FGeneratedPackageForPopulate& GeneratedPackage)
+{
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
+	bDeprecatedVirtualCalledAsExpected = true;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
+}
+
+void ICookPackageSplitter::WarnIfDeprecatedVirtualNotCalled(const TCHAR* FunctionName)
+{
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
+	if (!bDeprecatedVirtualCalledAsExpected)
+	{
+		UE_LOG(LogCook, Warning,
+			TEXT("ICookPackageSplitter::%s has been deprecated. Implement version that takes FPopulateContext instead."),
+			FunctionName);
+	}
+	bDeprecatedVirtualCalledAsExpected = false;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
+}
+
 namespace UE::Cook
 {
 
@@ -25,12 +158,24 @@ namespace UE::Cook
 // FGenerationHelper
 
 FGenerationHelper::FGenerationHelper(FPackageData& InOwner)
-: OwnerInfo(InOwner, true /* bInGenerator */)
+: OwnerInfo(*this, InOwner, true /* bInGenerator */)
 {
+	UCookOnTheFlyServer& COTFS = InOwner.GetPackageDatas().GetCookOnTheFlyServer();
+	TConstArrayView<const ITargetPlatform*> TargetPlatforms = COTFS.PlatformManager->GetSessionPlatforms();
+	PlatformDatas.Reserve(TargetPlatforms.Num());
+	OwnerInfo.PlatformDatas.Reserve(TargetPlatforms.Num());
+	for (const ITargetPlatform* TargetPlatform : TargetPlatforms)
+	{
+		PlatformDatas.Add(TargetPlatform);
+		OwnerInfo.PlatformDatas.Add(TargetPlatform);
+	}
 }
 
 FGenerationHelper::~FGenerationHelper()
 {
+	UE_LOG(LogCookGenerationHelper, Verbose, TEXT("%s: Destructed."),
+		*WriteToString<256>(GetOwner().GetPackageName()));
+
 	NotifyCompletion(ICookPackageSplitter::ETeardown::Complete);
 	GetOwner().OnGenerationHelperDestroyed(*this);
 }
@@ -93,6 +238,8 @@ void FGenerationHelper::Initialize(const UObject* InSplitDataObject,
 	check(InSplitDataObject);
 	if (InitializeStatus != EInitializeStatus::Uninitialized)
 	{
+		UE_LOG(LogCookGenerationHelper, Verbose, TEXT("%s: Redundant initialize ignored."),
+			*WriteToString<256>(GetOwner().GetPackageName()));
 		// If we already have a splitter, keep the old and throw out the new. The old one
 		// still contains some state.
 		return;
@@ -121,6 +268,8 @@ void FGenerationHelper::Initialize(const UObject* InSplitDataObject,
 	{
 		DoesGeneratedRequireGeneratorValue = ICookPackageSplitter::EGeneratedRequiresGenerator::Save;
 	}
+
+	UE_LOG(LogCookGenerationHelper, Verbose, TEXT("%s: Initialized."), *WriteToString<256>(GetOwner().GetPackageName()));
 }
 
 void FGenerationHelper::InitializeAsInvalid()
@@ -138,11 +287,13 @@ void FGenerationHelper::Uninitialize()
 	{
 		return;
 	}
+	UE_LOG(LogCookGenerationHelper, Verbose, TEXT("%s: Uninitialized."), *WriteToString<256>(GetOwner().GetPackageName()));
 
 	// Demote stalled packages; we will be garbage collecting so they no longer need to be preserved.
 	// And we need to demote them so that they drop their references to the generation helper and allow it to be
 	// deleted if no longer referenced
-	DemoteStalledPackages(OwnerInfo.PackageData->GetPackageDatas().GetCookOnTheFlyServer());
+	DemoteStalledPackages(OwnerInfo.PackageData->GetPackageDatas().GetCookOnTheFlyServer(),
+		false /* bFromAllSavesCompleted */);
 
 	NotifyCompletion(ICookPackageSplitter::ETeardown::Complete);
 	check(!CookPackageSplitterInstance);
@@ -159,16 +310,19 @@ void FGenerationHelper::Uninitialize()
 		Info.Uninitialize();
 	}
 	OwnerPackage.Reset();
-	// Keep PreviousGeneratedPackages; they are allowed in the uninitialized state
 	ExternalActorDependencies.Empty();
+
+	// Keep PlatformDatas, they are allowed in the uninitialized state.
+	// Keep PlatformData.PreviousGeneratedPackages; they are allowed in the uninitialized state
+	// PlatformData.ReferenceFromKeepForIncremental
+	// PlatformData.ReferenceFromKeepForGeneratorSave
+	// Keep PlatformData.NumSaved; it is allowed in the uninitialized state
+
 	check(OwnerObjectsToMove.IsEmpty()); // We can not still be in the save state, so this should be empty
 	// Do not modify the reference tracking variables
-	// ReferenceFromKeepForIterative
 	// ReferenceFromKeepForQueueResults
-	// ReferenceFromKeepForGeneratorSave
 	// ReferenceFromKeepForAllSavedOrGC
 	// Keep MPCookNextAssignmentIndex; it is allowed in the uninitialized state
-	// Keep NumSaved; it is allowed in the uninitialized state
 	// InitializeStatus was modified above
 	// Keep DoesGeneratedRequireGeneratorValue; it is allowed in the uninitialized state
 	// Keep bUseInternalReferenceToAvoidGarbageCollect; it is allowed in the uninitialized state
@@ -179,33 +333,86 @@ void FGenerationHelper::Uninitialize()
 	// Keep bKeepForAllSavedOrGC ; it is allowed in the uninitialized state
 	// Keep bKeepForCompletedAllSavesMessage; it is allowed in the uninitialized state
 	// Keep bNeedConfirmGeneratorPackageDestroyed; it is allowed in the uninitialized state
+	// Keep bSentAllSavesCompleted; it is allowed in the uninitialized state
 }
 
-void FGenerationHelper::ModifyNumSaved(int32 Delta)
+void FGenerationHelper::ModifyNumSaved(const ITargetPlatform* TargetPlatform, int32 Delta)
 {
-	NumSaved += Delta;
+	FPlatformData& TargetPlatformData = FindCheckedPlatformData(TargetPlatform);
+	TargetPlatformData.NumSaved += Delta;
 	int32 NumAllSaved = PackagesToGenerate.Num() + 1;
-	check(0 <= NumSaved && NumSaved <= NumAllSaved);
-	if (NumSaved == NumAllSaved)
+	check(0 <= TargetPlatformData.NumSaved && TargetPlatformData.NumSaved <= NumAllSaved);
+	if (TargetPlatformData.NumSaved != NumAllSaved)
 	{
-		UCookOnTheFlyServer& COTFS = GetOwner().GetPackageDatas().GetCookOnTheFlyServer();
-		// Only send OnAllSavesCompleted from director; clients have incomplete information and
-		// could send it spuriously.
-		// Additionally, only send it if we have completed queueing, to avoid sending it prematurely.
-		// ModifyNumSaved(1 == 1) will occur when the generator package is iteratively skipped,
-		// and ModifyNumSaved(k == k, k < expectednumber) can occur if we save some generated packages
-		// (or mark them iteratively skippable) before getting the full list of packages from the worker
-		// that called QueueGeneratedPackages.
-		if (!COTFS.CookWorkerClient && bHasFinishedQueueGeneratedPackages)
+		return;
+	}
+	OnNumSavedUpdated();
+}
+
+void FGenerationHelper::OnNumSavedUpdated()
+{
+	if (bDeferEvents || bSentAllSavesCompleted)
+	{
+		return;
+	}
+
+	int32 NumAllSaved = PackagesToGenerate.Num() + 1;
+	int32 NumSaved = 0;
+
+	// Save events are combined for all platforms; early exit for now if any platform is incomplete.
+	for (TPair<const ITargetPlatform*, FPlatformData>& PlatformPair : PlatformDatas)
+	{
+		FPlatformData& PlatformData = PlatformPair.Value;
+		check(0 <= PlatformData.NumSaved && PlatformData.NumSaved <= NumAllSaved);
+		if (PlatformData.NumSaved != NumAllSaved)
 		{
-			if (COTFS.CookDirector)
-			{
-				FName PackageName = GetOwner().GetPackageName();
-				FGeneratorEventMessage Message(EGeneratorEvent::AllSavesCompleted, PackageName);
-				COTFS.CookDirector->BroadcastGeneratorMessage(MoveTemp(Message));
-			}
-			OnAllSavesCompleted(COTFS);
+			return;
 		}
+		NumSaved = PlatformData.NumSaved;
+	}
+
+	UCookOnTheFlyServer& COTFS = GetOwner().GetPackageDatas().GetCookOnTheFlyServer();
+	// Only send OnAllSavesCompleted from director; clients have incomplete information and
+	// could send it spuriously.
+	// Additionally, only send it if we have completed queueing, to avoid sending it prematurely.
+	// ModifyNumSaved(1 == 1) will occur when the generator package is incrementally skipped,
+	// and ModifyNumSaved(k == k, k < expectednumber) can occur if we save some generated packages
+	// (or mark them incrementally skippable) before getting the full list of packages from the worker
+	// that called QueueGeneratedPackages.
+	if (!COTFS.CookWorkerClient && !bHasFinishedQueueGeneratedPackages)
+	{
+		return;
+	}
+
+	FName PackageName = GetOwner().GetPackageName();
+	bSentAllSavesCompleted = true;
+	UE_LOG(LogCookGenerationHelper, Verbose, TEXT("%s: All saves completed (%d/%d)."),
+		*WriteToString<256>(PackageName), NumSaved, NumAllSaved);
+	if (!COTFS.CookWorkerClient)
+	{
+		if (COTFS.CookDirector)
+		{
+			FGeneratorEventMessage Message(EGeneratorEvent::AllSavesCompleted, PackageName);
+			COTFS.CookDirector->BroadcastMessage(MoveTemp(Message), ECookBroadcastTiming::AfterAssignPackages);
+		}
+		OnAllSavesCompleted(COTFS);
+	}
+}
+
+FGenerationHelper::FScopeDeferEvents::FScopeDeferEvents(const TRefCountPtr<FGenerationHelper>& InGenerationHelper)
+	: GenerationHelper(InGenerationHelper)
+{
+	check(GenerationHelper);
+	bOldDeferEvents = GenerationHelper->bDeferEvents;
+	GenerationHelper->bDeferEvents = true;
+}
+
+FGenerationHelper::FScopeDeferEvents::~FScopeDeferEvents()
+{
+	GenerationHelper->bDeferEvents = bOldDeferEvents;
+	if (!bOldDeferEvents)
+	{
+		GenerationHelper->OnNumSavedUpdated();
 	}
 }
 
@@ -217,19 +424,60 @@ void FGenerationHelper::OnAllSavesCompleted(UCookOnTheFlyServer& COTFS)
 	ClearKeepForAllSavedOrGC();
 
 	// Demote stalled packages; we will no longer need to come back to them
-	DemoteStalledPackages(COTFS);
+	DemoteStalledPackages(COTFS, true /* bFromAllSavesCompleted */);
 }
 
-void FGenerationHelper::DemoteStalledPackages(UCookOnTheFlyServer& COTFS)
+void FGenerationHelper::DemoteStalledPackages(UCookOnTheFlyServer& COTFS, bool bFromAllSavesCompleted)
 {
 	// For any packages that we stalled because they were retracted and assigned to another worker,
 	// demote them now. But don't demote non-stalled packages, because doing so could demote the final
 	// package that we just saved locally and still needs to finish its work in PumpSaves.
-	auto ConditionalDemote = [&COTFS](FCookGenerationInfo& Info)
+	auto ConditionalDemote = [&COTFS, &bFromAllSavesCompleted, this](FCookGenerationInfo& Info)
 		{
 			if (Info.PackageData->IsStalled())
 			{
-				COTFS.DemoteToIdle(*Info.PackageData, ESendFlags::QueueAddAndRemove, ESuppressCookReason::RetractedByCookDirector);
+				FGenerationHelper::ValidateSaveStalledState(COTFS, *Info.PackageData, TEXT("DemoteStalledPackages"));
+				if (Info.PackageData->GetState() == EPackageState::SaveStalledAssignedToWorker)
+				{
+					// If called from OnAllSavesCompleted on the CookDirector, then we should have no stalled packages;
+					// they all should have been unstalled and demoted when saved. If we do have any, then log an error
+					// and demote them to idle.
+					if (bFromAllSavesCompleted)
+					{
+						int32 MinNumSaved = PackagesToGenerate.Num() + 1;
+						for (TPair<const ITargetPlatform*, FPlatformData>& PlatformPair : PlatformDatas)
+						{
+							MinNumSaved = FMath::Min(MinNumSaved, PlatformPair.Value.NumSaved);
+						}
+						UE_LOG(LogCook, Error,
+							TEXT("Package %s is still stalled on the CookDirector during FGenerationHelper::OnAllSavesCompleted. ")
+							TEXT("This is unexpected; all stalled packages on a GenerationHelper should have completed saving and therefore unstalled before OnAllSavesCompleted is called.")
+							TEXT("\n\tNumAllSaved == %d. NumSaved == %d. Info.HasSaved == %s."),
+							*Info.PackageData->GetPackageName().ToString(), PackagesToGenerate.Num() + 1, MinNumSaved,
+							Info.HasSavedEveryPlatform() ? TEXT("true") : TEXT("false"));
+						FDebug::DumpStackTraceToLog(ELogVerbosity::Warning);
+
+						COTFS.DemoteToIdle(*Info.PackageData, ESendFlags::QueueAddAndRemove, ESuppressCookReason::RetractedByCookDirector);
+					}
+					else
+					{
+						// Otherwise, when called on the CookDirector, demote them out of save but keep them in the assigned to worker state.
+						Info.PackageData->SendToState(EPackageState::AssignedToWorker, ESendFlags::QueueAddAndRemove, EStateChangeReason::GarbageCollected);
+						UE_LOG(LogCookGenerationHelper, Verbose,
+							TEXT("%s generated package %s: DemoteStalledPackage from SaveStalledAssignedToWorker to AssignedToWorker."),
+							*WriteToString<256>(GetOwner().GetPackageName()),
+							*WriteToString<256>(Info.PackageData->GetPackageName()));
+					}
+				}
+				else
+				{
+					// Demoting stalled packages on a Client just returns them to Idle.
+					UE_LOG(LogCookGenerationHelper, Verbose, TEXT("%s generated package %s: DemoteStalledPackage from %s to Idle."),
+						*WriteToString<256>(GetOwner().GetPackageName()),
+						*WriteToString<256>(Info.PackageData->GetPackageName()),
+						LexToString(Info.PackageData->GetState()));
+					COTFS.DemoteToIdle(*Info.PackageData, ESendFlags::QueueAddAndRemove, ESuppressCookReason::RetractedByCookDirector);
+				}
 			}
 		};
 	ConditionalDemote(OwnerInfo);
@@ -239,13 +487,38 @@ void FGenerationHelper::DemoteStalledPackages(UCookOnTheFlyServer& COTFS)
 	}
 }
 
+void FGenerationHelper::ValidateSaveStalledState(UCookOnTheFlyServer& COTFS, FPackageData& PackageData, const TCHAR* Caller)
+{
+	if (!PackageData.IsStalled())
+	{
+		return;
+	}
+	EPackageState ExpectedState = COTFS.CookDirector.IsValid() ? EPackageState::SaveStalledAssignedToWorker : EPackageState::SaveStalledRetracted;
+	if (PackageData.GetState() != ExpectedState)
+	{
+		const TCHAR* Which = COTFS.CookDirector.IsValid() ? TEXT("the CookDirector") : TEXT("a CookWorker");
+		UE_LOG(LogCook, Error,
+			TEXT("In %s, package %s is stalled on %s, but is in state %s. We expect stalled packages on %s to be in state %s."),
+			Caller,
+			*PackageData.GetPackageName().ToString(), Which, LexToString(PackageData.GetState()),
+			Which, LexToString(ExpectedState));
+		PackageData.SendToState(ExpectedState, ESendFlags::QueueNone, EStateChangeReason::Retraction);
+	}
+}
+
 void FGenerationHelper::DiagnoseWhyNotShutdown()
 {
 	TStringBuilder<256> Lines;
-	int32 ExpectedNumSaved = PackagesToGenerate.Num() + 1;
-	if (NumSaved != ExpectedNumSaved)
+	int32 MinNumSaved = PackagesToGenerate.Num() + 1;
+	for (TPair<const ITargetPlatform*, FPlatformData>& PlatformPair : PlatformDatas)
 	{
-		Lines.Appendf(TEXT("\tNumSaved == %d, ExpectedNumSaved == %d.\n"), NumSaved, ExpectedNumSaved);
+		MinNumSaved = FMath::Min(MinNumSaved, PlatformPair.Value.NumSaved);
+	}
+
+	int32 ExpectedNumSaved = PackagesToGenerate.Num() + 1;
+	if (MinNumSaved != ExpectedNumSaved)
+	{
+		Lines.Appendf(TEXT("\tNumSaved == %d, ExpectedNumSaved == %d.\n"), MinNumSaved, ExpectedNumSaved);
 	}
 	UCookOnTheFlyServer& COTFS = GetOwner().GetPackageDatas().GetCookOnTheFlyServer();
 	uint32 ExpectedRefCount = 1;
@@ -290,7 +563,7 @@ void FGenerationHelper::DiagnoseWhyNotShutdown()
 						LexToString(Info.PackageData->GetSuppressCookReason()));
 				}
 			}
-			if (!Info.HasSaved())
+			if (!Info.HasSavedEveryPlatform())
 			{
 				Lines.Appendf(TEXT("\t%s%s has not marked saved.\n"),
 					Info.IsGenerator() ? TEXT("OwnerInfo") : TEXT("GeneratedPackage "),
@@ -309,19 +582,25 @@ void FGenerationHelper::DiagnoseWhyNotShutdown()
 		TestInfo(Info);
 	}
 
-	if (ReferenceFromKeepForIterative)
+	for (TPair<const ITargetPlatform*, FPlatformData>& PlatformPair : PlatformDatas)
 	{
-		Lines.Append(TEXT("\tReferenceFromKeepForIterative is set.\n"));
-		++ExpectedRefCount;
+		FPlatformData& PlatformData = PlatformPair.Value;
+		if (PlatformData.ReferenceFromKeepForIncremental)
+		{
+			Lines.Appendf(TEXT("\tReferenceFromKeepForIncremental is set for platform %s.\n"),
+				*PlatformPair.Key->PlatformName());
+			++ExpectedRefCount;
+		}
+		if (PlatformData.ReferenceFromKeepForGeneratorSave)
+		{
+			Lines.Appendf(TEXT("\tReferenceFromKeepForGeneratorSave is set for platform %s.\n"),
+				*PlatformPair.Key->PlatformName());
+			++ExpectedRefCount;
+		}
 	}
 	if (ReferenceFromKeepForQueueResults)
 	{
 		Lines.Append(TEXT("\tReferenceFromKeepForQueueResults is set.\n"));
-		++ExpectedRefCount;
-	}
-	if (ReferenceFromKeepForGeneratorSave)
-	{
-		Lines.Append(TEXT("\tReferenceFromKeepForGeneratorSave is set.\n"));
 		++ExpectedRefCount;
 	}
 	if (bKeepForAllSavedOrGC)
@@ -549,8 +828,8 @@ void FGenerationHelper::ClearSelfReferences()
 	// Any references we release might be the last reference and cause *this to be deleted,
 	// so create a local reference to keep it alive until the end of the function.
 	TRefCountPtr<FGenerationHelper> LocalRef(this);
-	ClearKeepForIterative();
-	ClearKeepForGeneratorSave();
+	ClearKeepForIncrementalAllPlatforms();
+	ClearKeepForGeneratorSaveAllPlatforms();
 	ClearKeepForQueueResults();
 	ClearKeepForAllSavedOrGC();
 	ClearKeepForCompletedAllSavesMessage();
@@ -578,17 +857,30 @@ FCookGenerationInfo* FGenerationHelper::FindInfoNoInitialize(const FPackageData&
 	return nullptr;
 }
 
+FCookGenerationInfo* FGenerationHelper::FindInfoNoInitialize(FName PackageName)
+{
+	if (PackageName == GetOwner().GetPackageName())
+	{
+		return &OwnerInfo;
+	}
+	for (FCookGenerationInfo& Info : PackagesToGenerate)
+	{
+		if (Info.PackageData->GetPackageName() == PackageName)
+		{
+			return &Info;
+		}
+	}
+	return nullptr;
+}
+
 const FCookGenerationInfo* FGenerationHelper::FindInfo(const FPackageData& PackageData) const
 {
 	return const_cast<FGenerationHelper*>(this)->FindInfo(PackageData);
 }
 
-UObject* FGenerationHelper::FindOrLoadSplitDataObject()
+UObject* FGenerationHelper::GetWeakSplitDataObject()
 {
-	if (!IsValid())
-	{
-		return nullptr;
-	}
+	ConditionalInitialize();
 	UObject* Result = SplitDataObject.Get();
 	if (Result)
 	{
@@ -605,23 +897,32 @@ UObject* FGenerationHelper::FindOrLoadSplitDataObject()
 	}
 
 	Result = FindObject<UObject>(nullptr, *ObjectPath);
-	if (!Result)
+	if (Result)
 	{
-		FPackageData& OwnerPackageData = GetOwner();
-		FName OwnerPackageName = OwnerPackageData.GetPackageName();
-		UCookOnTheFlyServer& COTFS = OwnerPackageData.GetPackageDatas().GetCookOnTheFlyServer();
-		UPackage* LocalOwnerPackage;
-		COTFS.LoadPackageForCooking(OwnerPackageData, LocalOwnerPackage);
+		SplitDataObject = Result;
+	}
+	return Result;
+}
 
-		Result = FindObject<UObject>(nullptr, *ObjectPath);
-		if (!Result)
-		{
-			return nullptr;
-		}
+UObject* FGenerationHelper::FindOrLoadSplitDataObject()
+{
+	if (!IsValid())
+	{
+		return nullptr;
+	}
+	UObject* Result = GetWeakSplitDataObject();
+	if (Result)
+	{
+		return Result;
 	}
 
-	SplitDataObject = Result;
-	return Result;
+	FPackageData& OwnerPackageData = GetOwner();
+	FName OwnerPackageName = OwnerPackageData.GetPackageName();
+	UCookOnTheFlyServer& COTFS = OwnerPackageData.GetPackageDatas().GetCookOnTheFlyServer();
+	UPackage* LocalOwnerPackage;
+	COTFS.LoadPackageForCooking(OwnerPackageData, LocalOwnerPackage);
+
+	return GetWeakSplitDataObject();
 }
 
 UPackage* FGenerationHelper::GetOwnerPackage()
@@ -679,21 +980,27 @@ bool FGenerationHelper::TryGenerateList()
 	TArray<ICookPackageSplitter::FGeneratedPackage> GeneratorDatas;
 	{
 		UCookOnTheFlyServer::FScopedActivePackage ScopedActivePackage(COTFS, OwnerPackageName,
-			PackageAccessTrackingOps::NAME_CookerBuildObject);
+#if UE_WITH_OBJECT_HANDLE_TRACKING
+			PackageAccessTrackingOps::NAME_CookerBuildObject
+#else
+			FName()
+#endif
+			);
 		GeneratorDatas = GetCookPackageSplitterInstance()->GetGenerateList(LocalOwnerPackage, OwnerObject);
 	}
 
 	TMap<FPackageData*, int32> AlreadyExistingInfoPackageToIndex;
+	int32 NumAlreadyExisting = PackagesToGenerate.Num();
 	for (int32 ExistingIndex = 0; ExistingIndex < PackagesToGenerate.Num(); ++ExistingIndex)
 	{
 		AlreadyExistingInfoPackageToIndex.Add(PackagesToGenerate[ExistingIndex].PackageData, ExistingIndex);
 	}
 	PackagesToGenerate.Reserve(GeneratorDatas.Num());
 
-	TArray<const ITargetPlatform*, TInlineAllocator<1>> PlatformsToCook;
-	OwnerPackageData.GetPlatformsNeedingCooking(PlatformsToCook);
-
-	NumSaved = 0;
+	for (TPair<const ITargetPlatform*, FPlatformData>& PlatformPair : PlatformDatas)
+	{
+		PlatformPair.Value.NumSaved = 0;
+	}
 	for (ICookPackageSplitter::FGeneratedPackage& SplitterData : GeneratorDatas)
 	{
 		if (!SplitterData.GetCreateAsMap().IsSet())
@@ -741,7 +1048,7 @@ bool FGenerationHelper::TryGenerateList()
 		}
 		if (!GeneratedInfo)
 		{
-			GeneratedInfo = &PackagesToGenerate.Emplace_GetRef(*PackageData, false /* bInGenerator */);
+			GeneratedInfo = &PackagesToGenerate.Emplace_GetRef(*this, *PackageData, false /* bInGenerator */);
 		}
 		GeneratedInfo->RelativePath = MoveTemp(SplitterData.RelativePath);
 		GeneratedInfo->GeneratedRootPath = MoveTemp(SplitterData.GeneratedRootPath);
@@ -774,12 +1081,28 @@ bool FGenerationHelper::TryGenerateList()
 			PackageData->SetWorkerAssignmentConstraint(FWorkerId::Local());
 		}
 
+		// Copy hash from package splitter so it can partcipate in the package hash
+		GeneratedInfo->GenerationHash = SplitterData.GenerationHash;
+
 		// Create the Hash from the GenerationHash and Dependencies
 		GeneratedInfo->CreatePackageHash();
 
-		NumSaved += GeneratedInfo->HasSaved() ? 1 : 0;
+		for (TPair<const ITargetPlatform*, FPlatformData>& PlatformPair : PlatformDatas)
+		{
+			FPlatformData& GeneratorPlatformData = PlatformPair.Value;
+			FCookGenerationInfo::FPlatformData& InfoPlatformData = GeneratedInfo->FindCheckedPlatformData(PlatformPair.Key);
+			GeneratorPlatformData.NumSaved += InfoPlatformData.HasSaved() ? 1 : 0;
+		}
 	}
-	NumSaved += OwnerInfo.HasSaved() ? 1 : 0;
+
+	int32 MinNumSaved = PackagesToGenerate.Num() + 1;
+	for (TPair<const ITargetPlatform*, FPlatformData>& PlatformPair : PlatformDatas)
+	{
+		FPlatformData& GeneratorPlatformData = PlatformPair.Value;
+		FCookGenerationInfo::FPlatformData& InfoPlatformData = OwnerInfo.FindCheckedPlatformData(PlatformPair.Key);
+		GeneratorPlatformData.NumSaved += InfoPlatformData.HasSaved() ? 1 : 0;
+		MinNumSaved = FMath::Min(MinNumSaved, GeneratorPlatformData.NumSaved);
+	}
 
 	if (!AlreadyExistingInfoPackageToIndex.IsEmpty())
 	{
@@ -798,14 +1121,19 @@ bool FGenerationHelper::TryGenerateList()
 			PackagesToGenerate.RemoveAt(UnusedIndex);
 		}
 	}
-	ModifyNumSaved(0);
+	UE_LOG(LogCookGenerationHelper, Verbose,
+		TEXT("%s: TryGenerateList: %d packages to generate, %d previously recorded, %d/%d already saved."),
+		*WriteToString<256>(GetOwner().GetPackageName()), PackagesToGenerate.Num(),
+		NumAlreadyExisting, MinNumSaved, PackagesToGenerate.Num() + 1);
+
+	OnNumSavedUpdated();
 
 	bGeneratedList = true;
 	return true;
 }
 
 bool FGenerationHelper::TryCallPopulateGeneratorPackage(
-	TArray<ICookPackageSplitter::FGeneratedPackageForPreSave>& InOutGeneratedPackagesForPresave)
+	TArray<ICookPackageSplitter::FGeneratedPackageForPopulate>& InOutGeneratedPackagesForPopulate)
 {
 	if (OwnerInfo.HasCalledPopulate())
 	{
@@ -832,7 +1160,7 @@ bool FGenerationHelper::TryCallPopulateGeneratorPackage(
 		return false;
 	}
 	UPackage* LocalOwnerPackage = LocalSplitDataObject->GetPackage();
-	if (!COTFS.TryConstructGeneratedPackagesForPresave(OwnerPackageData, *this, InOutGeneratedPackagesForPresave))
+	if (!COTFS.TryConstructGeneratedPackagesForPopulate(OwnerPackageData, *this, InOutGeneratedPackagesForPopulate))
 	{
 		UE_LOG(LogCook, Error,
 			TEXT("PackageSplitter unexpected failure: could not ConstructGeneratedPackagesForPreSave. Splitter=%s"),
@@ -840,27 +1168,44 @@ bool FGenerationHelper::TryCallPopulateGeneratorPackage(
 		return false;
 	}
 	UCookOnTheFlyServer::FScopedActivePackage ScopedActivePackage(COTFS, OwnerPackageName,
-		PackageAccessTrackingOps::NAME_CookerBuildObject);
+#if UE_WITH_OBJECT_HANDLE_TRACKING
+		PackageAccessTrackingOps::NAME_CookerBuildObject
+#else
+		FName()
+#endif
+	);
+	UE::Cook::CookPackageSplitter::FPopulateContextData PopulateData;
+	ICookPackageSplitter::FPopulateContext PopulateContext(PopulateData);
+	PopulateData.OwnerPackage = LocalOwnerPackage;
+	PopulateData.OwnerObject = LocalSplitDataObject;
+	PopulateData.GeneratedPackages = InOutGeneratedPackagesForPopulate;
 
-	TArray<UPackage*> KeepReferencedPackages;
-	TArray<UObject*> ObjectsToMove;
-	bool bPopulateSucceeded = CookPackageSplitterInstance->PopulateGeneratorPackage(LocalOwnerPackage,
-		LocalSplitDataObject, InOutGeneratedPackagesForPresave, ObjectsToMove, KeepReferencedPackages);
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
+	bool bPopulateSucceeded = CookPackageSplitterInstance->PopulateGeneratorPackage(PopulateData.OwnerPackage,
+		PopulateData.OwnerObject, InOutGeneratedPackagesForPopulate, PopulateData.ObjectsToMove,
+		PopulateData.KeepReferencedPackages);
+	CookPackageSplitterInstance->WarnIfDeprecatedVirtualNotCalled(TEXT("PopulateGeneratorPackage"));
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
+	bPopulateSucceeded = CookPackageSplitterInstance->PopulateGeneratorPackage(PopulateContext) && bPopulateSucceeded;
+
 	if (!bPopulateSucceeded)
 	{
 		UE_LOG(LogCook, Error, TEXT("CookPackageSplitter returned false from PopulateGeneratorPackage. Splitter=%s"),
 			*GetSplitDataObjectName().ToString());
 		return false;
 	}
-	OwnerInfo.AddKeepReferencedPackages(*this, KeepReferencedPackages);
-	OwnerObjectsToMove.Reserve(ObjectsToMove.Num());
-	for (UObject* Object : ObjectsToMove)
+	OwnerInfo.AddKeepReferencedPackages(*this, PopulateData.KeepReferencedPackages);
+	OwnerObjectsToMove.Reserve(PopulateData.ObjectsToMove.Num());
+	for (UObject* Object : PopulateData.ObjectsToMove)
 	{
 		if (Object)
 		{
 			OwnerObjectsToMove.Emplace(Object);
 		}
 	}
+
+	UE_LOG(LogCookGenerationHelper, Verbose, TEXT("%s: PopulateGeneratorPackage."),
+		*WriteToString<256>(GetOwner().GetPackageName()));
 
 	// Contract Point 1: We will not call populate again until the splitter has been destroyed
 	// Contract Point 2: We will not call populate again without garbage collecting the generator package
@@ -904,11 +1249,29 @@ bool FGenerationHelper::TryCallPopulateGeneratedPackage(UE::Cook::FCookGeneratio
 		Info.GeneratedRootPath, Package, Info.IsCreateAsMap() };
 
 	UCookOnTheFlyServer::FScopedActivePackage ScopedActivePackage(COTFS, OwnerPackageName,
-		PackageAccessTrackingOps::NAME_CookerBuildObject);
+#if UE_WITH_OBJECT_HANDLE_TRACKING
+		PackageAccessTrackingOps::NAME_CookerBuildObject
+#else
+		FName()
+#endif
+	);
+	UE::Cook::CookPackageSplitter::FPopulateContextData PopulateData;
+	ICookPackageSplitter::FPopulateContext PopulateContext(PopulateData);
+	PopulateData.OwnerPackage = GetOwnerPackage();
+	PopulateData.OwnerObject = LocalSplitDataObject;
+	PopulateData.TargetGeneratedPackage = &SplitterInfo;
 
-	TArray<UPackage*> KeepReferencedPackages;
-	bool bPopulateSucceeded = CookPackageSplitterInstance->PopulateGeneratedPackage(Package,
-		LocalSplitDataObject, SplitterInfo, OutObjectsToMove, KeepReferencedPackages);
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
+	bool bPopulateSucceeded = CookPackageSplitterInstance->PopulateGeneratedPackage(
+		// Bug in the deprecated API: First argument was supposed to be OwnerPackage, but we were passing in the target generated package
+		// Keep passing in the target generated package in the deprecated version. This is fixed in the new API function.
+		PopulateData.TargetGeneratedPackage->Package,
+		PopulateData.OwnerObject, *PopulateData.TargetGeneratedPackage, PopulateData.ObjectsToMove,
+		PopulateData.KeepReferencedPackages);
+	CookPackageSplitterInstance->WarnIfDeprecatedVirtualNotCalled(TEXT("PopulateGeneratedPackage"));
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
+	bPopulateSucceeded = CookPackageSplitterInstance->PopulateGeneratedPackage(PopulateContext) && bPopulateSucceeded;
+
 	if (!bPopulateSucceeded)
 	{
 		UE_LOG(LogCook, Error,
@@ -918,7 +1281,13 @@ bool FGenerationHelper::TryCallPopulateGeneratedPackage(UE::Cook::FCookGeneratio
 		return false;
 	}
 
-	Info.AddKeepReferencedPackages(*this, KeepReferencedPackages);
+	OutObjectsToMove.Append(PopulateData.ObjectsToMove);
+	Info.AddKeepReferencedPackages(*this, PopulateData.KeepReferencedPackages);
+	Info.BuildResultDependencies.Append(MoveTemp(PopulateData.BuildResultDependencies));
+
+	UE_LOG(LogCookGenerationHelper, Verbose, TEXT("%s generated package %s: PopulateGeneratedPackage."),
+		*WriteToString<256>(GetOwner().GetPackageName()),
+		*WriteToString<256>(Info.PackageData->GetPackageName()));
 
 	// Contract Point 1: We will not call populate again until the splitter has been destroyed
 	// Contract Point 2: We will not call populate again without garbage collecting the generator package
@@ -937,7 +1306,7 @@ void FGenerationHelper::StartOwnerSave()
 		*WriteToString<256>(GetOwner().GetPackageName()),
 		*GetRegisteredSplitterType()->GetSplitterDebugName(),
 		*WriteToString<256>(GetSplitDataObjectName()));
-	SetKeepForGeneratorSave();
+	SetKeepForGeneratorSaveAllPlatforms();
 }
 
 void FGenerationHelper::StartQueueGeneratedPackages(UCookOnTheFlyServer& COTFS)
@@ -946,67 +1315,90 @@ void FGenerationHelper::StartQueueGeneratedPackages(UCookOnTheFlyServer& COTFS)
 	{
 		return;
 	}
+	UE_LOG(LogCookGenerationHelper, Verbose, TEXT("%s: StartQueueGeneratedPackages."),
+		*WriteToString<256>(GetOwner().GetPackageName()));
+
 	NotifyStartQueueGeneratedPackages(COTFS, FWorkerId::Local());
 
-	bool bHybridIterativeEnabled = COTFS.bHybridIterativeEnabled;
-	if (!PreviousGeneratedPackages.IsEmpty())
+	bool bCookIncremental = COTFS.bCookIncremental;
+	bool bHasPreviousResultsForSomePlatform = false;
+	for (TPair<const ITargetPlatform*, FPlatformData>& PlatformPair : PlatformDatas)
 	{
-		TSet<FName> RemainingPreviousPackages;
-		RemainingPreviousPackages.Reserve(PreviousGeneratedPackages.Num());
-		for (const TPair<FName, FAssetPackageData>& Pair : PreviousGeneratedPackages)
-		{
-			RemainingPreviousPackages.Add(Pair.Key);
-		}
+		bHasPreviousResultsForSomePlatform |= !PlatformPair.Value.PreviousGeneratedPackages.IsEmpty();
+	}
 
+	if (bHasPreviousResultsForSomePlatform)
+	{
 		FPackageData& OwnerPackageData = GetOwner();
 		TArray<const ITargetPlatform*, TInlineAllocator<1>> PlatformsToCook;
-		OwnerPackageData.GetPlatformsNeedingCooking(PlatformsToCook);
+		OwnerPackageData.GetPlatformsNeedingCommit(PlatformsToCook, COTFS.GetCookPhase());
 
-		int32 NumIterativeUnmodified = 0;
-		int32 NumIterativeModified = 0;
-		int32 NumIterativeRemoved = 0;
-		int32 NumIterativePrevious = RemainingPreviousPackages.Num();
-
-		for (FCookGenerationInfo& GeneratedInfo : PackagesToGenerate)
+		for (TPair<const ITargetPlatform*, FPlatformData>& PlatformPair : PlatformDatas)
 		{
-			FName GeneratedPackageName = GeneratedInfo.PackageData->GetPackageName();
-			FAssetPackageData* PreviousAssetData = PreviousGeneratedPackages.Find(GeneratedPackageName);
-			RemainingPreviousPackages.Remove(GeneratedPackageName);
-			if (PreviousAssetData)
+			const ITargetPlatform* TargetPlatform = PlatformPair.Key;
+			FPlatformData& PlatformData = PlatformPair.Value;
+			TMap<FName, FAssetPackageData>& PreviousGeneratedPackages = PlatformData.PreviousGeneratedPackages;
+			if (PreviousGeneratedPackages.IsEmpty())
 			{
-				if (!bHybridIterativeEnabled)
+				continue;
+			}
+
+			if (!PlatformsToCook.Contains(TargetPlatform))
+			{
+				continue;
+			}
+
+			TSet<FName> RemainingPreviousPackages;
+			RemainingPreviousPackages.Reserve(PreviousGeneratedPackages.Num());
+			for (const TPair<FName, FAssetPackageData>& Pair : PreviousGeneratedPackages)
+			{
+				RemainingPreviousPackages.Add(Pair.Key);
+			}
+
+			int32 NumLegacyIterativeUnmodified = 0;
+			int32 NumLegacyIterativeModified = 0;
+			int32 NumLegacyIterativeRemoved = 0;
+			int32 NumLegacyIterativePrevious = RemainingPreviousPackages.Num();
+
+			for (FCookGenerationInfo& GeneratedInfo : PackagesToGenerate)
+			{
+				FName GeneratedPackageName = GeneratedInfo.PackageData->GetPackageName();
+				FAssetPackageData* PreviousAssetData = PreviousGeneratedPackages.Find(GeneratedPackageName);
+				RemainingPreviousPackages.Remove(GeneratedPackageName);
+				if (PreviousAssetData)
 				{
-					bool bIterativelyUnmodified;
-					GeneratedInfo.IterativeCookValidateOrClear(*this, PlatformsToCook, PreviousAssetData->GetPackageSavedHash(),
-						bIterativelyUnmodified);
-					++(bIterativelyUnmodified ? NumIterativeUnmodified : NumIterativeModified);
-				}
-				else
-				{
-					// Copy the current value for the package's hash into the PreviousPackageData, for use by incremental cook's
-					// calculation in FRequestCluster::TryCalculateIterativelyUnmodified
-					PreviousAssetData->SetPackageSavedHash(GeneratedInfo.PackageHash);
+					if (!bCookIncremental)
+					{
+						bool bLegacyIterativeUnmodified;
+						GeneratedInfo.LegacyIterativeCookValidateOrClear(*this, TargetPlatform,
+							PreviousAssetData->GetPackageSavedHash(), bLegacyIterativeUnmodified);
+						++(bLegacyIterativeUnmodified ? NumLegacyIterativeUnmodified : NumLegacyIterativeModified);
+					}
+					else
+					{
+						// Copy the current value for the package's hash into the PreviousPackageData, for use by
+						// incremental cook's calculation in FRequestCluster::TryCalculateIncrementallyUnmodified
+						PreviousAssetData->SetPackageSavedHash(GeneratedInfo.PackageHash);
+					}
 				}
 			}
-		}
-		if (!RemainingPreviousPackages.IsEmpty())
-		{
-			NumIterativeRemoved = RemainingPreviousPackages.Num();
-			for (FName PreviousPackageName : RemainingPreviousPackages)
+			if (!RemainingPreviousPackages.IsEmpty())
 			{
-				for (const ITargetPlatform* TargetPlatform : PlatformsToCook)
+				NumLegacyIterativeRemoved = RemainingPreviousPackages.Num();
+				for (FName PreviousPackageName : RemainingPreviousPackages)
 				{
 					COTFS.DeleteOutputForPackage(PreviousPackageName, TargetPlatform);
 				}
 			}
-		}
 
-		if (!bHybridIterativeEnabled)
-		{
-			UE_LOG(LogCook, Display, TEXT("Found %d cooked package(s) in package store for generator package %s."),
-				NumIterativePrevious, *WriteToString<256>(GetOwner().GetPackageName()));
-			UE_LOG(LogCook, Display, TEXT("Keeping %d. Recooking %d. Removing %d."),
-				NumIterativeUnmodified, NumIterativeModified, NumIterativeRemoved);
+			if (!bCookIncremental)
+			{
+				UE_LOG(LogCook, Display,
+					TEXT("Found %d cooked package(s) in package store for generator package %s."),
+					NumLegacyIterativePrevious, *WriteToString<256>(GetOwner().GetPackageName()));
+				UE_LOG(LogCook, Display, TEXT("Keeping %d. Recooking %d. Removing %d."),
+					NumLegacyIterativeUnmodified, NumLegacyIterativeModified, NumLegacyIterativeRemoved);
+			}
 		}
 	}
 }
@@ -1025,8 +1417,16 @@ void FGenerationHelper::NotifyStartQueueGeneratedPackages(UCookOnTheFlyServer& C
 	SetKeepForQueueResults();
 }
 
+bool FGenerationHelper::FDirectorAPI::HasStartedQueueGeneratedPackages() const
+{
+	return GenerationHelper.GetOwnerInfo().SavedOnWorker.IsValid();
+}
+
 void FGenerationHelper::EndQueueGeneratedPackages(UCookOnTheFlyServer& COTFS)
 {
+	UE_LOG(LogCookGenerationHelper, Verbose, TEXT("%s: EndQueueGeneratedPackages."),
+		*WriteToString<256>(GetOwner().GetPackageName()));
+
 	bHasFinishedQueueGeneratedPackages = true;
 	SetKeepForQueueResults();
 	COTFS.WorkerRequests->EndQueueGeneratedPackages(COTFS, *this);
@@ -1034,6 +1434,9 @@ void FGenerationHelper::EndQueueGeneratedPackages(UCookOnTheFlyServer& COTFS)
 
 void FGenerationHelper::EndQueueGeneratedPackagesOnDirector(UCookOnTheFlyServer& COTFS, FWorkerId SourceWorkerId)
 {
+	UE_LOG(LogCookGenerationHelper, Verbose, TEXT("%s: EndQueueGeneratedPackagesOnDirector."),
+		*WriteToString<256>(GetOwner().GetPackageName()));
+
 	// Note this function can be called on an uninitialized Generator; the generator is only needed
 	// on the director so it can serve as the passer of messages.
 	bHasFinishedQueueGeneratedPackages = true;
@@ -1055,9 +1458,16 @@ void FGenerationHelper::EndQueueGeneratedPackagesOnDirector(UCookOnTheFlyServer&
 
 	// The save message for the owner may have come in before this GenerationHelper was created and thus
 	// MarkPackageSavedRemotely was not called. Check for that case now and marked saved if so.
-	if (GetOwner().HasAnyCookedPlatform())
+	FPackageData& OwnerPackageData = GetOwner();
+	FCookGenerationInfo& LocalOwnerInfo = GetOwnerInfo();
+	for (TPair<const ITargetPlatform*, FCookGenerationInfo::FPlatformData>& PlatformPair
+		: LocalOwnerInfo.PlatformDatas)
 	{
-		GetOwnerInfo().SetHasSaved(*this, true, SourceWorkerId);
+		const ITargetPlatform* TargetPlatform = PlatformPair.Key;
+		if (OwnerPackageData.HasCookedPlatform(TargetPlatform, true /* bIncludeFailed */))
+		{
+			PlatformPair.Value.SetHasSaved(*this, LocalOwnerInfo, TargetPlatform, true /* bValue */, SourceWorkerId);
+		}
 	}
 }
 
@@ -1066,12 +1476,26 @@ void FGenerationHelper::OnRequestFencePassed(UCookOnTheFlyServer& COTFS)
 	// This function should only be called in response to a subscription that is sent from the cook director
 	check(!COTFS.CookWorkerClient);
 
-	if (OwnerInfo.IsIterativelySkipped())
+	const ITargetPlatform* FirstNotSkippedTargetPlatform = nullptr;
+	for (TPair<const ITargetPlatform*, FPlatformData>& PlatformPair : PlatformDatas)
 	{
-		// PumpRequests has completed and we marked ourselves and all generated packages as iteratively skipped,
-		// so we no longer need the PreviouslyCookedData or this entire GenerationHelper
-		ClearKeepForIterative();
-		PreviousGeneratedPackages.Empty();
+		const ITargetPlatform* TargetPlatform = PlatformPair.Key;
+		FPlatformData& PlatformData = PlatformPair.Value;
+		if (OwnerInfo.FindCheckedPlatformData(TargetPlatform).IsIncrementallySkipped())
+		{
+			// PumpRequests has completed and we marked ourselves and all generated packages as incrementally skipped,
+			// so we no longer need the PreviouslyCookedData or this entire GenerationHelper
+			UE_LOG(LogCookGenerationHelper, Verbose,
+				TEXT("%s: RequestFencePassed and found to be entirely incrementally skipped for %s."),
+				*WriteToString<256>(GetOwner().GetPackageName()), *TargetPlatform->PlatformName());
+			PlatformData.ClearKeepForIncremental(*this, TargetPlatform);
+			PlatformData.PreviousGeneratedPackages.Empty();
+		}
+		else
+		{
+			FirstNotSkippedTargetPlatform = FirstNotSkippedTargetPlatform
+				? FirstNotSkippedTargetPlatform : TargetPlatform;
+		}
 	}
 
 	if (bHasFinishedQueueGeneratedPackages)
@@ -1080,29 +1504,44 @@ void FGenerationHelper::OnRequestFencePassed(UCookOnTheFlyServer& COTFS)
 		// and assigned to local ReadyRequests or to a CookWorker. Send OnQueuedGeneratedPackagesFencePassed
 		// to ourselves and all cookworkers.
 
-		// Call ModifyNumSaved to check for whether all packages have already been saved by the time we reach
-		// the request fence. This can happen in iterative cooks, or in race conditions if we sent all packages
+		// Call OnNumSavedUpdated to check for whether all packages have already been saved by the time we reach
+		// the request fence. This can happen in incremental cooks, or in race conditions if we sent all packages
 		// out for saving before receiving the EndQueueGeneratedPackagesOnDirector message.
-		ModifyNumSaved(0);
+		OnNumSavedUpdated();
 
 		if (COTFS.CookDirector)
 		{
 			FName PackageName = GetOwner().GetPackageName();
 			FGeneratorEventMessage Message(EGeneratorEvent::QueuedGeneratedPackagesFencePassed, PackageName);
-			COTFS.CookDirector->BroadcastGeneratorMessage(MoveTemp(Message));
+			COTFS.CookDirector->BroadcastMessage(MoveTemp(Message), ECookBroadcastTiming::AfterAssignPackages);
 		}
 		OnQueuedGeneratedPackagesFencePassed(COTFS);
+	}
+	else
+	{
+		if (FirstNotSkippedTargetPlatform)
+		{
+			UE_LOG(LogCookGenerationHelper, Verbose, TEXT("%s: RequestFencePassed, but not yet HasFinishedQueueGeneratedPackages."),
+				*WriteToString<256>(GetOwner().GetPackageName()));
+		}
 	}
 }
 
 void FGenerationHelper::OnQueuedGeneratedPackagesFencePassed(UCookOnTheFlyServer& COTFS)
 {
+	UE_LOG(LogCookGenerationHelper, Verbose, TEXT("%s: RequestFencePassed, and HasFinishedQueueGeneratedPackages."),
+		*WriteToString<256>(GetOwner().GetPackageName()));
+
 	ClearKeepForQueueResults();
-	// We no longer need PreviousGeneratedPackages or KeepForIterative, because they are used only in 
+	// We no longer need PreviousGeneratedPackages or KeepForIncremental, because they are used only in 
 	// StartQueueGeneratedPackages or the request cluster that they end up in in PumpRequests, both of which
 	// are now finished. Clear them on the director and any CookWorkers that received them to free memory.
-	ClearKeepForIterative();
-	PreviousGeneratedPackages.Empty();
+	for (TPair<const ITargetPlatform*, FPlatformData>& PlatformPair : PlatformDatas)
+	{
+		FPlatformData& PlatformData = PlatformPair.Value;
+		PlatformData.ClearKeepForIncremental(*this, PlatformPair.Key);
+		PlatformData.PreviousGeneratedPackages.Empty();
+	}
 }
 
 UPackage* FGenerationHelper::TryCreateGeneratedPackage(FCookGenerationInfo& GeneratedInfo, bool bResetToEmpty)
@@ -1150,6 +1589,10 @@ UPackage* FGenerationHelper::TryCreateGeneratedPackage(FCookGenerationInfo& Gene
 #if ENABLE_COOK_STATS
 		++DetailedCookStats::NumRequestedLoads;
 #endif
+		// Mark that we are the referencer of the package. This is not necessary for cook correctness, because we 
+		// early exit GeneratedPackages from ProcessUnsolicitedPackages, but it is useful for debug tools to have
+		// PackageTracker know the referencer of the package.
+		UE_TRACK_REFERENCING_PACKAGE_SCOPED(GetOwner().GetPackageName(), PackageAccessTrackingOps::NAME_PostLoad);
 		GeneratedPackage = CreatePackage(*GeneratedPackageName);
 	}
 	GeneratedPackage->SetSavedHash(GeneratedInfo.PackageHash);
@@ -1171,7 +1614,8 @@ void FGenerationHelper::FinishGeneratorPlatformSave(FPackageData& PackageData, b
 	// Set dependencies equal to the global AssetRegistry dependencies plus a dependency on
 	// each generated package.
 	COTFS.AssetRegistry->GetDependencies(PackageData.GetPackageName(), OutPackageDependencies,
-		UE::AssetRegistry::EDependencyCategory::Package);
+		UE::AssetRegistry::EDependencyCategory::Package, UE::AssetRegistry::EDependencyQuery::Game);
+
 	OutPackageDependencies.Reserve(PackagesToGenerate.Num());
 	for (FCookGenerationInfo& GeneratedInfo : GetPackagesToGenerate())
 	{
@@ -1186,11 +1630,16 @@ void FGenerationHelper::FinishGeneratorPlatformSave(FPackageData& PackageData, b
 		FetchExternalActorDependencies();
 		COTFS.RecordExternalActorDependencies(GetExternalActorDependencies());
 	}
+
+	UE_LOG(LogCookGenerationHelper, Verbose, TEXT("%s: Generator package saved."),
+		*WriteToString<256>(GetOwner().GetPackageName()));
 }
 
-void FGenerationHelper::FinishGeneratedPlatformSave(FPackageData& PackageData,
-	UE::TargetDomain::FGeneratedPackageResultStruct& OutGeneratedResult)
+void FGenerationHelper::FinishGeneratedPlatformSave(FPackageData& PackageData, const ITargetPlatform* TargetPlatform,
+	FAssetPackageData& OutAssetPackageData, TArray<FAssetDependency>& OutDependencies,
+	FBuildResultDependenciesMap& OutBuildResultDependencies)
 {
+	check(TargetPlatform);
 	ConditionalInitialize();
 
 	FCookGenerationInfo* Info = FindInfo(PackageData);
@@ -1202,9 +1651,41 @@ void FGenerationHelper::FinishGeneratedPlatformSave(FPackageData& PackageData,
 	}
 	UCookOnTheFlyServer& COTFS = Info->PackageData->GetPackageDatas().GetCookOnTheFlyServer();
 
+	FCookGenerationInfo::FPlatformData& InfoPlatformData = Info->FindCheckedPlatformData(TargetPlatform);
+
 	// There should be no package dependencies present for the package from the global assetregistry
-	// because it is newly created. Add on the dependencies declared for it from the CookPackageSplitter.
-	OutGeneratedResult.PackageDependencies = Info->PackageDependencies;
+	// because it is newly created. Add on the package dependencies declared for it from the CookPackageSplitter.
+	// These dependencies are used in the AssetRegistry entry and runtime dependencies for the generated package
+	OutDependencies = Info->PackageDependencies;
+
+	// For ExternalPackage (that'll get stripped from the cook), append their dependencies gathered from 
+	// the AssetRegistry to PackageDependencies so that the GeneratedPackage dependencies are complete
+	TArray<FAssetDependency> PackageDependencies;
+	TSet<FAssetDependency> ExternalPackageDependencies;
+
+	// External packages are detected by their presence in the NeverCookPackageList 
+	FThreadSafeSet<FName>& NeverCookPackageList = GetOwner().GetPackageDatas().GetCookOnTheFlyServer().PackageTracker->NeverCookPackageList; 
+
+	for (const FAssetDependency& Dependency : Info->PackageDependencies)
+	{
+		// Verify it's an external package before adding its dependencies
+		if (NeverCookPackageList.Contains(Dependency.AssetId.PackageName))
+		{
+			PackageDependencies.Reset();
+			IAssetRegistry::GetChecked().GetDependencies(FAssetIdentifier(Dependency.AssetId.PackageName), PackageDependencies,
+				UE::AssetRegistry::EDependencyCategory::Package);
+
+			for(const FAssetDependency& PackageDependency : PackageDependencies)
+			{				
+				ExternalPackageDependencies.Add(FAssetDependency::PackageDependency(PackageDependency.AssetId.PackageName, PackageDependency.Properties));
+			}
+		}		
+	}
+
+	OutDependencies.Append(ExternalPackageDependencies.Array());
+
+	// Add on the custom cook BuildResultDependencies declared for the generated package by the CookPackageSplitter.
+	OutBuildResultDependencies = Info->BuildResultDependencies;
 
 	// Update the AssetPackageData for each requested platform with Guid and ImportedClasses
 	TSet<UClass*> PackageClasses;
@@ -1229,23 +1710,90 @@ void FGenerationHelper::FinishGeneratedPlatformSave(FPackageData& PackageData,
 	}
 	ImportedClasses.Sort(FNameLexicalLess());
 
-	OutGeneratedResult.AssetPackageData.FileVersionUE = GPackageFileUEVersion;
-	OutGeneratedResult.AssetPackageData.FileVersionLicenseeUE = GPackageFileLicenseeUEVersion;
-	OutGeneratedResult.AssetPackageData.SetIsLicenseeVersion(FEngineVersion::Current().IsLicenseeVersion());
-	OutGeneratedResult.AssetPackageData.Extension = FPackagePath::ParseExtension(
+	FAssetPackageData& AssetPackageData = InfoPlatformData.AssetPackageData.Emplace();
+	AssetPackageData.FileVersionUE = GPackageFileUEVersion;
+	AssetPackageData.FileVersionLicenseeUE = GPackageFileLicenseeUEVersion;
+	AssetPackageData.SetIsLicenseeVersion(FEngineVersion::Current().IsLicenseeVersion());
+	// Currently assumes IoDispatcher however should we cook to loose files in the future this would need updating
+	AssetPackageData.SetPackageLocation(FPackageName::EPackageLocationFilter::IoDispatcher);
+	AssetPackageData.Extension = FPackagePath::ParseExtension(
 		WriteToString<256>(PackageData.GetFileName()));
-	OutGeneratedResult.AssetPackageData.SetPackageSavedHash(Info->PackageHash);
-	OutGeneratedResult.AssetPackageData.ImportedClasses = MoveTemp(ImportedClasses);
+	AssetPackageData.SetPackageSavedHash(Info->PackageHash);
+	AssetPackageData.ImportedClasses = MoveTemp(ImportedClasses);
+
+	OutAssetPackageData = AssetPackageData;
+
+	UE_LOG(LogCookGenerationHelper, Verbose, TEXT("%s generated package %s: Generated package saved for platform %s."),
+		*WriteToString<256>(GetOwner().GetPackageName()),
+		*WriteToString<256>(Info->PackageData->GetPackageName()), *TargetPlatform->PlatformName());
 }
 
-const FAssetPackageData* FGenerationHelper::GetIncrementalCookAssetPackageData(FPackageData& PackageData)
+const FAssetPackageData* FGenerationHelper::GetAssetPackageData(FName PackageName, const ITargetPlatform* TargetPlatform)
 {
-	return PreviousGeneratedPackages.Find(PackageData.GetPackageName());
+	FPlatformData* PlatformData = PlatformDatas.Find(TargetPlatform);
+	if (PlatformData)
+	{
+		const FAssetPackageData* Result = PlatformData->PreviousGeneratedPackages.Find(PackageName);
+		if (Result)
+		{
+			return Result;
+		}
+	}
+
+	FCookGenerationInfo* Info = FindInfoNoInitialize(PackageName);
+	if (!Info || Info->IsGenerator())
+	{
+		return nullptr;
+	}
+
+	FCookGenerationInfo::FPlatformData* InfoPlatformData = Info->PlatformDatas.Find(TargetPlatform);
+	if (InfoPlatformData)
+	{
+		const FAssetPackageData* Result = InfoPlatformData->AssetPackageData.GetPtrOrNull();
+		if (Result)
+		{
+			return Result;
+		}
+	}
+	return nullptr;
 }
 
-const FAssetPackageData* FGenerationHelper::GetIncrementalCookAssetPackageData(FName PackageName)
+const FAssetPackageData* FGenerationHelper::GetAssetPackageDataAnyPlatform(FName PackageName)
 {
-	return PreviousGeneratedPackages.Find(PackageName);
+	for (const TPair<const ITargetPlatform*, FPlatformData>& Pair : PlatformDatas)
+	{
+		const FAssetPackageData* Result = Pair.Value.PreviousGeneratedPackages.Find(PackageName);
+		if (Result)
+		{
+			return Result;
+		}
+	}
+
+	FCookGenerationInfo* Info = FindInfoNoInitialize(PackageName);
+	if (!Info || Info->IsGenerator())
+	{
+		return nullptr;
+	}
+
+	for (const TPair<const ITargetPlatform*, FCookGenerationInfo::FPlatformData>& InfoPair : Info->PlatformDatas)
+	{
+		const FAssetPackageData* Result = InfoPair.Value.AssetPackageData.GetPtrOrNull();
+		if (Result)
+		{
+			return Result;
+		}
+	}
+	return nullptr;
+}
+
+UE::EditorDomain::FPackageDigest FGenerationHelper::GetPackageDigest(FName PackageName, const ITargetPlatform* TargetPlatform)
+{
+	const FAssetPackageData* AssetPackageData = GetAssetPackageData(PackageName, TargetPlatform);
+	if (!AssetPackageData)
+	{
+		return UE::EditorDomain::FPackageDigest();
+	}
+	return UE::EditorDomain::CalculatePackageDigest(*AssetPackageData, PackageName);
 }
 
 void FGenerationHelper::ResetSaveState(FCookGenerationInfo& Info, UPackage* Package,
@@ -1273,10 +1821,25 @@ void FGenerationHelper::ResetSaveState(FCookGenerationInfo& Info, UPackage* Pack
 		{
 			UCookOnTheFlyServer& COTFS = GetOwner().GetPackageDatas().GetCookOnTheFlyServer();
 			UCookOnTheFlyServer::FScopedActivePackage ScopedActivePackage(COTFS, GetOwner().GetPackageName(),
-				PackageAccessTrackingOps::NAME_CookerBuildObject);
+#if UE_WITH_OBJECT_HANDLE_TRACKING
+				PackageAccessTrackingOps::NAME_CookerBuildObject
+#else
+				FName()
+#endif
+			);
+
+			UE::Cook::CookPackageSplitter::FPopulateContextData PopulateData;
+			ICookPackageSplitter::FPopulateContext PopulateContext(PopulateData);
+			PopulateData.OwnerPackage = LocalOwnerPackage;
+			PopulateData.OwnerObject = SplitObject;
+			ICookPackageSplitter* LocalSplitterInstance = GetCookPackageSplitterInstance();
 			if (Info.IsGenerator())
 			{
-				GetCookPackageSplitterInstance()->PostSaveGeneratorPackage(Package, SplitObject);
+				PRAGMA_DISABLE_DEPRECATION_WARNINGS;
+				LocalSplitterInstance->PostSaveGeneratorPackage(PopulateData.OwnerPackage, PopulateData.OwnerObject);
+				LocalSplitterInstance->WarnIfDeprecatedVirtualNotCalled(TEXT("PostSaveGeneratorPackage"));
+				PRAGMA_ENABLE_DEPRECATION_WARNINGS;
+				LocalSplitterInstance->PostSaveGeneratorPackage(PopulateContext);
 			}
 			else
 			{
@@ -1285,8 +1848,13 @@ void FGenerationHelper::ResetSaveState(FCookGenerationInfo& Info, UPackage* Pack
 				PopulateInfo.GeneratedRootPath = Info.GeneratedRootPath;
 				PopulateInfo.bCreatedAsMap = Info.IsCreateAsMap();
 				PopulateInfo.Package = Package;
-				GetCookPackageSplitterInstance()->PostSaveGeneratedPackage(LocalOwnerPackage, SplitObject,
-					PopulateInfo);
+				PopulateData.TargetGeneratedPackage = &PopulateInfo;
+				PRAGMA_DISABLE_DEPRECATION_WARNINGS;
+				LocalSplitterInstance->PostSaveGeneratedPackage(PopulateData.OwnerPackage, PopulateData.OwnerObject,
+					*PopulateData.TargetGeneratedPackage);
+				LocalSplitterInstance->WarnIfDeprecatedVirtualNotCalled(TEXT("PostSaveGeneratedPackage"));
+				PRAGMA_ENABLE_DEPRECATION_WARNINGS;
+				LocalSplitterInstance->PostSaveGeneratedPackage(PopulateContext);
 			}
 		}
 	}
@@ -1298,15 +1866,23 @@ void FGenerationHelper::ResetSaveState(FCookGenerationInfo& Info, UPackage* Pack
 		// reference.
 		if (Info.IsGenerator())
 		{
-			Info.SetHasSaved(*this, true, FWorkerId::Local());
+			for (TPair<const ITargetPlatform*, FPlatformData>& PlatformPair : PlatformDatas)
+			{
+				const ITargetPlatform* TargetPlatform = PlatformPair.Key;
+				FPlatformData& PlatformData = PlatformPair.Value;
+				Info.FindCheckedPlatformData(TargetPlatform).SetHasSaved(*this, Info, TargetPlatform,
+					true /* bValue */, FWorkerId::Local());
 
-			// Now that we've finished saving, we know that we will not call QueueGeneratedPackages again, so we can
-			// teardown iterative results as well
-			ClearKeepForIterative();
-			PreviousGeneratedPackages.Empty();
+				// Now that we've finished saving, we know that we will not call QueueGeneratedPackages again, so we can
+				// teardown incremental results as well
+				PlatformData.ClearKeepForIncremental(*this, TargetPlatform);
 
-			// And also teardown data needed during save
-			ClearKeepForGeneratorSave();
+				// We still need access to those to compare hashes
+				//PlatformData.PreviousGeneratedPackages.Empty();
+
+				// And also teardown data needed during save
+				PlatformData.ClearKeepForGeneratorSave(*this, TargetPlatform);
+			}
 		}
 		else
 		{
@@ -1317,10 +1893,22 @@ void FGenerationHelper::ResetSaveState(FCookGenerationInfo& Info, UPackage* Pack
 
 	if (Info.HasTakenOverCachedCookedPlatformData())
 	{
-		if (NewState != EPackageState::Idle &&
-			Info.PackageData->GetCachedObjectsInOuter().Num() != 0 && IsUseInternalReferenceToAvoidGarbageCollect() &&
-			(!IsTerminalStateChange(ReleaseSaveReason) && ReleaseSaveReason != EStateChangeReason::DoneForNow
-				&& ReleaseSaveReason != EStateChangeReason::Retraction))
+		// Demotion possibly causes a failure of our guarantees to CookPackageSplitter authors that we will keep the
+		// UObjects in the packages referenced. But there are also some cases where it does not cause a problem.
+		bool bDemotionAllowed = Info.PackageData->GetCachedObjectsInOuter().Num() == 0
+			|| !IsUseInternalReferenceToAvoidGarbageCollect();
+		// If the package is no longer cooking, the demotion is okay, because we will not be relying on the splitter
+		// for any further work on it. The package is "no longer cooking" if it is moving into the idle or the
+		// AssignedToWorker state. In the AssignedToWorker state we might get it again and need to cook it if it is
+		// retracted back to us, but in the case of moving to AssignedToWorker state, we expect that is only happening
+		// because this GenerationHelper is moving into the Uninitializ, and we will redo all of the splitter's
+		// package loading later when we retract it and reinitialize this GenerationHelper.
+		bDemotionAllowed = bDemotionAllowed ||
+			NewState == EPackageState::Idle || NewState == EPackageState::AssignedToWorker;
+		// Demotion is also allowed in cases of being kicked out of the save state and not expecting to come back.
+		bDemotionAllowed = bDemotionAllowed || IsTerminalStateChange(ReleaseSaveReason)
+			|| ReleaseSaveReason == EStateChangeReason::DoneForNow || ReleaseSaveReason == EStateChangeReason::Retraction;
+		if (!bDemotionAllowed)
 		{
 			UE_LOG(LogCook, Error,
 				TEXT("CookPackageSplitter failure: We are demoting a %s package from save and removing our references that keep its objects loaded.\n")
@@ -1334,6 +1922,16 @@ void FGenerationHelper::ResetSaveState(FCookGenerationInfo& Info, UPackage* Pack
 		Info.CachedObjectsInOuterInfo.Empty();
 		Info.SetHasTakenOverCachedCookedPlatformData(false);
 	}
+	else if (Info.CachedObjectsInOuterInfo.Num() > 0)
+	{
+		UE_LOG(LogCook, Error,
+			TEXT("CookPackageSplitter logic error: A %s package has !Info.HasTakenOverCachedCookedPlatformData(), but Info.CachedObjectsInOuterInfo.Num() == %d > 0. This should be impossible.\n")
+			TEXT("Package=%s, PackageState=%s, SaveSubState=%s"),
+			Info.IsGenerator() ? TEXT("generator") : TEXT("generated"), Info.CachedObjectsInOuterInfo.Num(),
+			*Info.GetPackageName(), LexToString(Info.PackageData->GetState()), LexToString(Info.PackageData->GetSaveSubState()));
+		Info.CachedObjectsInOuterInfo.Empty();
+	}
+
 	Info.SetHasIssuedUndeclaredMovedObjectsWarning(false);
 
 	// Clear KeepReferencedPackages; we no longer have a contract that we keep them referenced, except for the
@@ -1412,10 +2010,14 @@ void FGenerationHelper::FetchExternalActorDependencies()
 	ExternalActorDependencies.Shrink();
 }
 
-void FGenerationHelper::SetPreviousGeneratedPackages(TMap<FName, FAssetPackageData>&& Packages)
+void FGenerationHelper::SetPreviousGeneratedPackages(const ITargetPlatform* TargetPlatform, TMap<FName, FAssetPackageData>&& Packages)
 {
-	SetKeepForIterative();
-	PreviousGeneratedPackages = MoveTemp(Packages);
+	UE_LOG(LogCookGenerationHelper, Verbose,
+		TEXT("%s: SetPreviousGeneratedPackages with %d generated packages for platform %s."),
+		*WriteToString<256>(GetOwner().GetPackageName()), Packages.Num(), *TargetPlatform->PlatformName());
+	FPlatformData& PlatformData = FindCheckedPlatformData(TargetPlatform);
+	PlatformData.SetKeepForIncremental(*this, TargetPlatform);
+	PlatformData.PreviousGeneratedPackages = MoveTemp(Packages);
 }
 
 template <typename T>
@@ -1441,7 +2043,7 @@ void FGenerationHelper::PreGarbageCollect(const TRefCountPtr<FGenerationHelper>&
 	{
 		PreGarbageCollectGCLifetimeData();
 	}
-	if (!IsInitialized())
+	if (!IsInitialized() || !IsValid())
 	{
 		return;
 	}
@@ -1576,10 +2178,10 @@ void FGenerationHelper::PreGarbageCollectGCLifetimeData()
 	}
 
 	// We should either uninitialize or destroy after the garbage collect.
-	// We should not uninitialize unless the Generator package is going to be collected, but we are in a state
-	// where nothing in the cooker is depending on the package anymore (all generator and generated packages are
-	// not in the save state or are stalled) so we do expect the generator package to be garbage collected by the
-	// upcoming GC.
+	// Usually we should not uninitialize unless the Generator package is going to be collected, but in this case we
+	// are in a state where nothing in the cooker is depending on the package anymore (all generator and generated
+	// packages are not in the save state or are stalled) so we do expect the generator package to be garbage
+	// collected by the upcoming GC.
 	// But for that to happen we have to drop our references to it from this FGenerationHelper, so we need
 	// to uninitialize. Also mark that we should check for generator garbage collect in PostGarbageCollect.
 	// Depending on the Splitter class, it may tolerate failure to GC the Generator package, in which case we
@@ -1623,55 +2225,86 @@ void FGenerationHelper::TrackGeneratedPackageListedRemotely(UCookOnTheFlyServer&
 		if (!FindInfoNoInitialize(PackageData))
 		{
 			bool bGenerator = false; // Cannot be the generator, if it were we would have found it
-			PackagesToGenerate.Emplace(PackageData, bGenerator);
+			PackagesToGenerate.Emplace(*this, PackageData, bGenerator);
 		}
 	}
-	FAssetPackageData* PreviousAssetData = PreviousGeneratedPackages.Find(PackageData.GetPackageName());
-	if (PreviousAssetData)
+
+	for (TPair<const ITargetPlatform*, FPlatformData>& PlatformPair : PlatformDatas)
 	{
-		// Copy the current value for the package's hash into the PreviousPackageData, for use by incremental cook's
-		// calculation in FRequestCluster::TryCalculateIterativelyUnmodified
-		PreviousAssetData->SetPackageSavedHash(CurrentPackageHash);
+		FPlatformData& PlatformData = PlatformPair.Value;
+		FAssetPackageData* PreviousAssetData = PlatformData.PreviousGeneratedPackages.Find(PackageData.GetPackageName());
+		if (PreviousAssetData)
+		{
+			// Copy the current value for the package's hash into the PreviousPackageData, for use by incremental cook's
+			// calculation in FRequestCluster::TryCalculateIncrementallyUnmodified
+			PreviousAssetData->SetPackageSavedHash(CurrentPackageHash);
+		}
 	}
 }
 
 void FGenerationHelper::MarkPackageSavedRemotely(UCookOnTheFlyServer& COTFS, FPackageData& PackageData,
-	FWorkerId SourceWorkerId)
+	const ITargetPlatform* TargetPlatform, FWorkerId SourceWorkerId)
 {
 	FCookGenerationInfo* Info = FindInfoNoInitialize(PackageData);
 	if (Info)
 	{
-		Info->SetHasSaved(*this, true, SourceWorkerId);
+		Info->FindCheckedPlatformData(TargetPlatform).SetHasSaved(*this, *Info, TargetPlatform,
+			true /* bValue */, SourceWorkerId);
 	}
 }
 
-void FGenerationHelper::MarkPackageIterativelySkipped(FPackageData& PackageData)
+void FGenerationHelper::MarkPackageIncrementallySkipped(FPackageData& PackageData,
+	const ITargetPlatform* TargetPlatform, bool bIncrementallySkipped)
 {
 	FCookGenerationInfo* Info = FindInfoNoInitialize(PackageData);
-	if (Info)
+	if (!Info)
 	{
-		Info->SetHasSaved(*this, true, FWorkerId::Local());
-		Info->SetIterativelySkipped(true);
+		check(&PackageData != &GetOwner()); // FindInfoNoInitialize should have succeeded on the owner.
+		return;
 	}
 
-	if (&PackageData == &GetOwner())
+	bool bGenerator = &PackageData == &GetOwner();
+	if (bGenerator)
 	{
-		// The entire generator package has been skipped. Wait for the current cluster to complete
-		// so we can mark all of our generated packages as skipped, but then clear the iterative data;
-		// it will no longer be needed.
-		GetOwner().GetPackageDatas().GetRequestQueue().AddRequestFenceListener(GetOwner().GetPackageName());
+		UE_LOG(LogCookGenerationHelper, Verbose,
+			TEXT("%s: %s"),
+			*WriteToString<256>(GetOwner().GetPackageName()),
+			bIncrementallySkipped ? TEXT("generator found to be entirely incrementally skippable.")
+			: TEXT("generator found to be NOT incrementally skippable. Generation will be reexecuted."));
+	}
+	else
+	{
+		UE_LOG(LogCookGenerationHelper, Verbose,
+			TEXT("%s generated package %s: %s"),
+			*WriteToString<256>(GetOwner().GetPackageName()),
+			*WriteToString<256>(PackageData.GetPackageName()),
+			bIncrementallySkipped ? TEXT("generated package found to be incrementally skippable.")
+			: TEXT("generated package found to be NOT incrementally skippable."));
+	}
+	if (bIncrementallySkipped)
+	{
+		FCookGenerationInfo::FPlatformData& PlatformData = Info->FindCheckedPlatformData(TargetPlatform);
+		PlatformData.SetHasSaved(*this, *Info, TargetPlatform, true /* bValue */, FWorkerId::Local());
+		PlatformData.SetIncrementallySkipped(true);
+		if (bGenerator)
+		{
+			// The entire generator package has been skipped. Wait for the current cluster to complete
+			// so we can mark all of our generated packages as skipped, but then clear the incremental data;
+			// it will no longer be needed.
+			GetOwner().GetPackageDatas().GetRequestQueue().AddRequestFenceListener(GetOwner().GetPackageName());
+		}
 	}
 }
 
 void FGenerationHelper::PostGarbageCollect(const TRefCountPtr<FGenerationHelper>& RefcountHeldByCaller, FCookGCDiagnosticContext& Context)
 {
 	PostGarbageCollectGCLifetimeData(Context);
-	if (!IsInitialized())
+	bCurrentGCHasKeptGeneratorPackage = false;
+	bCurrentGCHasKeptGeneratorKeepPackages = false;
+	if (!IsInitialized() || !IsValid())
 	{
 		return;
 	}
-	bCurrentGCHasKeptGeneratorPackage = false;
-	bCurrentGCHasKeptGeneratorKeepPackages = false;
 
 	FPackageData& Owner = GetOwner();
 	if (Owner.IsInStateProperty(EPackageStateProperty::Saving))
@@ -1721,7 +2354,7 @@ void FGenerationHelper::PostGarbageCollect(const TRefCountPtr<FGenerationHelper>
 	{
 		if (FindObject<UPackage>(nullptr, *Info.PackageData->GetPackageName().ToString()))
 		{
-			if (!Info.PackageData->IsKeepReferencedDuringGC() && !Info.HasSaved() && !bHasIssuedWarning)
+			if (!Info.PackageData->IsKeepReferencedDuringGC() && !Info.HasSavedEveryPlatform() && !bHasIssuedWarning)
 			{
 				UE_LOG(LogCook, Warning,
 					TEXT("PackageSplitter found a package it generated that was not removed from memory during garbage collection. This will cause errors later during population.")
@@ -1730,7 +2363,7 @@ void FGenerationHelper::PostGarbageCollect(const TRefCountPtr<FGenerationHelper>
 				
 				{
 					// Compute UCookOnTheFlyServer's references so they are gathered by OBJ REFS below 
-					UCookOnTheFlyServer::FScopeFindCookReferences(Owner.GetPackageDatas().GetCookOnTheFlyServer());
+					FScopeFindCookReferences(Owner.GetPackageDatas().GetCookOnTheFlyServer());
 
 					StaticExec(nullptr, *FString::Printf(TEXT("OBJ REFS NAME=%s"),
 						*Info.PackageData->GetPackageName().ToString()));
@@ -1795,7 +2428,7 @@ void FGenerationHelper::VerifyGeneratorPackageGarbageCollected(FCookGCDiagnostic
 
 void FGenerationHelper::UpdateSaveAfterGarbageCollect(const FPackageData& PackageData, bool& bInOutDemote)
 {
-	if (!IsInitialized())
+	if (!IsInitialized() || !IsValid())
 	{
 		return;
 	}
@@ -1895,19 +2528,28 @@ void FGenerationHelper::UpdateSaveAfterGarbageCollect(const FPackageData& Packag
 	}
 }
 
-FCookGenerationInfo::FCookGenerationInfo(FPackageData& InPackageData, bool bInGenerator)
+FCookGenerationInfo::FCookGenerationInfo(FGenerationHelper& GenerationHelper, FPackageData& InPackageData, bool bInGenerator)
 	: PackageData(&InPackageData)
-	, bCreateAsMap(false), bHasCreatedPackage(false), bHasSaved(false), bTakenOverCachedCookedPlatformData(false)
+	, bCreateAsMap(false), bHasCreatedPackage(false), bTakenOverCachedCookedPlatformData(false)
 	, bIssuedUndeclaredMovedObjectsWarning(false), bGenerator(bInGenerator), bHasCalledPopulate(false)
-	, bIterativelySkipped(false)
 {
+	// The Info for the generator is created in the constructor of the GenerationHelper, and PlatformDatas is not yet readable.
+	// The GenerationHelper constructor will set the PlatformDatas on this Info later on in its constructor.
+	if (!bInGenerator)
+	{
+		for (TPair<const ITargetPlatform*, FGenerationHelper::FPlatformData>& PlatformPair
+			: GenerationHelper.PlatformDatas)
+		{
+			PlatformDatas.Add(PlatformPair.Key);
+		}
+	}
 }
 
 void FCookGenerationInfo::Uninitialize()
 {
 	// Check that we have left the save state first, since other assertions assume we have left the save state
 	checkf(PackageData->GetSaveSubState() == ESaveSubState::StartSave,
-		TEXT("Cooker bug: Expected FCookGenerationInfo::Uninitialize to not be called for a package still in the save state, ")
+		TEXT("Cooker bug: Expected FCookGenerationInfo::Uninitialize to not be called for a package in an active save state, ")
 		TEXT("but %s package %s has SaveSubState %s."),
 		bGenerator ? TEXT("generator") : TEXT("generated"), *GetPackageName(),
 		LexToString(PackageData->GetSaveSubState()));
@@ -1917,18 +2559,29 @@ void FCookGenerationInfo::Uninitialize()
 	GeneratedRootPath.Empty();
 	GenerationHash.Reset();
 	PackageDependencies.Empty();
+	BuildResultDependencies.Empty();
 	// Keep PackageData; it is allowed in the uninitialized state
 	KeepReferencedPackages.Empty();
-	check(CachedObjectsInOuterInfo.IsEmpty()); // We can not still be in the save state, so this should be empty
+	// CachedObjectsInOuterInfo should have been cleared before uninitialize, either by leaving the save state, or
+	// calling ReleaseCookedPlatformData.
+	checkf(CachedObjectsInOuterInfo.IsEmpty(),
+		TEXT("Cooker bug: Expected FCookGenerationInfo::Uninitialize to not be called for a package in an active save state, ")
+		TEXT("but %s package %s has non-empty CachedObjectsInOuterInfo. Package State == %s, SaveSubState == %s"),
+		bGenerator ? TEXT("generator") : TEXT("generated"), *GetPackageName(),
+		LexToString(PackageData->GetState()), LexToString(PackageData->GetSaveSubState()));
 	// Keep SavedOnWorker; it is allowed in the uninitialized state
+
+	// Keep PlatformDatas; they are allowed in the unitialized state
+	// Keep PlatformData.AssetPackageData; it is allowed in the uninitialized state
+	// Keep PlatformData.bHasSaved; it is allowed in the uninitialized state
+	// Keep PlatformData.bIncrementallySkipped; it is allowed in the uninitialized state
+
 	bCreateAsMap = false;
 	bHasCreatedPackage = false;
-	// Keep bHasSaved; it is allowed in the uninitialized state
 	bTakenOverCachedCookedPlatformData = false;
 	bIssuedUndeclaredMovedObjectsWarning = false;
 	// Keep bGenerator; it is allowed in the uninitialized state
 	bHasCalledPopulate = false;
-	// Keep bIterativelySkipped; it is allowed in the uninitialized state
 }
 
 void FCachedObjectInOuterGeneratorInfo::Initialize(UObject* Object)
@@ -2025,6 +2678,7 @@ EPollStatus FCookGenerationInfo::RefreshPackageObjects(FGenerationHelper& Genera
 			}
 		}
 	}
+	SetHasTakenOverCachedCookedPlatformData(true); // Set it again in case we unset it at any point
 	bOutFoundNewObjects = FirstNewObject != nullptr;
 
 	if (FirstNewObject != nullptr && DemotionState != ESaveSubState::Last)
@@ -2083,27 +2737,15 @@ void FCookGenerationInfo::CreatePackageHash()
 		}
 	}
 	PackageHash = FIoHash(Blake3.Finalize());
-	// We store the PackageHash as a FIoHash, but UPackage and FAssetPackageData store it as a FGuid, which is smaller,
-	// so we have to remove any data which doesn't fit into FGuid. This can be removed when we remove the deprecated
-	// Guid storage on UPackage.
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-	constexpr int SizeDifference = sizeof(PackageHash) - sizeof(decltype(DeclVal<UPackage>().GetGuid()));
-	if (SizeDifference > 0)
-	{
-		FMemory::Memset(((uint8*)&PackageHash.GetBytes())
-			+ (sizeof(decltype(PackageHash.GetBytes())) - SizeDifference),
-			0, SizeDifference);
-	}
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
 }
 
-void FCookGenerationInfo::IterativeCookValidateOrClear(FGenerationHelper& GenerationHelper,
-	TConstArrayView<const ITargetPlatform*> RequestedPlatforms, const FIoHash& PreviousPackageHash,
-	bool& bOutIterativelyUnmodified)
+void FCookGenerationInfo::LegacyIterativeCookValidateOrClear(FGenerationHelper& GenerationHelper,
+	const ITargetPlatform* TargetPlatform, const FIoHash& PreviousPackageHash,
+	bool& bOutLegacyIterativeUnmodified)
 {
 	UCookOnTheFlyServer& COTFS = GenerationHelper.GetOwner().GetPackageDatas().GetCookOnTheFlyServer();
-	bOutIterativelyUnmodified = PreviousPackageHash == this->PackageHash;
-	if (bOutIterativelyUnmodified)
+	bOutLegacyIterativeUnmodified = PreviousPackageHash == this->PackageHash;
+	if (bOutLegacyIterativeUnmodified)
 	{
 		// If not directly modified, mark it as indirectly modified if any of its dependencies
 		// were detected as modified during PopulateCookedPackages.
@@ -2113,51 +2755,40 @@ void FCookGenerationInfo::IterativeCookValidateOrClear(FGenerationHelper& Genera
 				COTFS.PackageDatas->FindPackageDataByPackageName(Dependency.AssetId.PackageName);
 			if (!DependencyData)
 			{
-				bOutIterativelyUnmodified = false;
+				bOutLegacyIterativeUnmodified = false;
 				break;
 			}
-			for (const ITargetPlatform* TargetPlatform : RequestedPlatforms)
+			FPackagePlatformData* DependencyPlatformData = DependencyData->FindPlatformData(TargetPlatform);
+			if (!DependencyPlatformData || !DependencyPlatformData->IsIncrementallyUnmodified())
 			{
-				FPackagePlatformData* DependencyPlatformData = DependencyData->FindPlatformData(TargetPlatform);
-				if (!DependencyPlatformData || !DependencyPlatformData->IsIterativelyUnmodified())
-				{
-					bOutIterativelyUnmodified = false;
-					break;
-				}
-			}
-			if (!bOutIterativelyUnmodified)
-			{
+				bOutLegacyIterativeUnmodified = false;
 				break;
 			}
 		}
 	}
 
-	bool bFirstPlatform = true;
-	for (const ITargetPlatform* TargetPlatform : RequestedPlatforms)
+	if (bOutLegacyIterativeUnmodified)
 	{
-		if (bOutIterativelyUnmodified)
+		PackageData->FindOrAddPlatformData(TargetPlatform).SetIncrementallyUnmodified(true);
+	}
+	bool bShouldLegacyIterativelySkip = bOutLegacyIterativeUnmodified;
+	ICookedPackageWriter& PackageWriter = COTFS.FindOrCreatePackageWriter(TargetPlatform);
+	PackageWriter.UpdatePackageModificationStatus(PackageData->GetPackageName(), bOutLegacyIterativeUnmodified,
+		bShouldLegacyIterativelySkip);
+	if (bShouldLegacyIterativelySkip)
+	{
+		PackageData->SetPlatformCooked(TargetPlatform, ECookResult::Succeeded);
+		TConstArrayView<const ITargetPlatform*> SessionPlatforms = COTFS.PlatformManager->GetSessionPlatforms();
+		if (SessionPlatforms.Num() > 0 && TargetPlatform == SessionPlatforms[0])
 		{
-			PackageData->FindOrAddPlatformData(TargetPlatform).SetIterativelyUnmodified(true);
+			COOK_STAT(++DetailedCookStats::NumPackagesIncrementallySkipped);
 		}
-		bool bShouldIterativelySkip = bOutIterativelyUnmodified;
-		ICookedPackageWriter& PackageWriter = COTFS.FindOrCreatePackageWriter(TargetPlatform);
-		PackageWriter.UpdatePackageModificationStatus(PackageData->GetPackageName(), bOutIterativelyUnmodified,
-			bShouldIterativelySkip);
-		if (bShouldIterativelySkip)
-		{
-			PackageData->SetPlatformCooked(TargetPlatform, ECookResult::Succeeded);
-			if (bFirstPlatform)
-			{
-				COOK_STAT(++DetailedCookStats::NumPackagesIterativelySkipped);
-			}
-			// Declare the package to the EDLCookInfo verification so we don't warn about missing exports from it
-			UE::SavePackageUtilities::EDLCookInfoAddIterativelySkippedPackage(PackageData->GetPackageName());
-		}
-		else
-		{
-			COTFS.DeleteOutputForPackage(PackageData->GetPackageName(), TargetPlatform);
-		}
-		bFirstPlatform = false;
+		// Declare the package to the EDLCookInfo verification so we don't warn about missing exports from it
+		FEDLCookCheckerThreadState::Get().AddPackageWithUnknownExports(PackageData->GetPackageName());
+	}
+	else
+	{
+		COTFS.DeleteOutputForPackage(PackageData->GetPackageName(), TargetPlatform);
 	}
 }
 

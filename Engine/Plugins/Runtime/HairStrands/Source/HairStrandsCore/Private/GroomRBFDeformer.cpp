@@ -48,13 +48,17 @@ void InitMeshSamples(
 void UpdateMeshSamples(
 	uint32 MaxSampleCount,
 	const TArray<float>& InterpolationWeightsBuffer,
-	const TArray<FVector4f>& SampleRestPositionsBuffer,
-	const TArray<FVector3f>& SampleDeformedPositionsBuffer,
+	const TArray<FVector4f>& RestSamplePositionsBuffer,
+	const TArray<FVector3f>& DeformedSamplePositionsBuffer,
 	TArray<FVector3f>& OutSampleDeformationsBuffer
 )
 {
 	const uint32 EntryCount = FGroomRBFDeformer::GetEntryCount(MaxSampleCount);
 	OutSampleDeformationsBuffer.SetNum(EntryCount);
+
+	const bool bIsRBFLocalSpaceEnabled = !RestSamplePositionsBuffer.IsEmpty() && !DeformedSamplePositionsBuffer.IsEmpty() && UE::Groom::IsRBFLocalSpaceEnabled();
+	const FVector4f RestSampleOffset = bIsRBFLocalSpaceEnabled ? RestSamplePositionsBuffer[0] : FVector4f(0, 0, 0, 0);
+	const FVector3f DeformedSampleOffset = bIsRBFLocalSpaceEnabled ? DeformedSamplePositionsBuffer[0] : FVector3f(0, 0, 0);
 
 	for (uint32 SampleIndex = 0; SampleIndex < EntryCount; ++SampleIndex)
 	{
@@ -62,7 +66,7 @@ void UpdateMeshSamples(
 		FVector3f SampleDeformation(FVector3f::ZeroVector);
 		for (uint32 i = 0; i < MaxSampleCount; ++i, ++WeightsOffset)
 		{
-			SampleDeformation += InterpolationWeightsBuffer[WeightsOffset] * (SampleDeformedPositionsBuffer[i] - SampleRestPositionsBuffer[i]);
+			SampleDeformation += InterpolationWeightsBuffer[WeightsOffset] * ((DeformedSamplePositionsBuffer[i]- DeformedSampleOffset) - (RestSamplePositionsBuffer[i]-RestSampleOffset));
 		}
 
 		OutSampleDeformationsBuffer[SampleIndex] = SampleDeformation;
@@ -74,10 +78,15 @@ FVector3f DisplacePosition(
 	const FVector3f& RestControlPoint,
 	uint32 SampleCount,
 	const TArray<FVector4f>& RestSamplePositionsBuffer,
+	const TArray<FVector3f>& DeformedSamplePositionsBuffer,
 	const TArray<FVector3f>& MeshSampleWeightsBuffer
 )
 {
-	FVector3f ControlPoint = RestControlPoint;
+	const bool bIsRBFLocalSpaceEnabled = !RestSamplePositionsBuffer.IsEmpty() && !DeformedSamplePositionsBuffer.IsEmpty() && UE::Groom::IsRBFLocalSpaceEnabled();
+	const FVector3f RestSampleOffset = bIsRBFLocalSpaceEnabled ? FVector3f(RestSamplePositionsBuffer[0]) : FVector3f(0, 0, 0);
+	const FVector3f DeformedSampleOffset = bIsRBFLocalSpaceEnabled ? DeformedSamplePositionsBuffer[0] : FVector3f(0, 0, 0);
+
+	FVector3f ControlPoint = RestControlPoint-RestSampleOffset;
 
 	// Apply rbf interpolation from the samples set
 	for (uint32 i = 0; i < SampleCount; ++i)
@@ -87,10 +96,10 @@ FVector3f DisplacePosition(
 		ControlPoint += FunctionValue * MeshSampleWeightsBuffer[i];
 	}
 	ControlPoint += MeshSampleWeightsBuffer[SampleCount];
-	ControlPoint += MeshSampleWeightsBuffer[SampleCount + 1] * RestControlPoint.X;
-	ControlPoint += MeshSampleWeightsBuffer[SampleCount + 2] * RestControlPoint.Y;
-	ControlPoint += MeshSampleWeightsBuffer[SampleCount + 3] * RestControlPoint.Z;
-	return ControlPoint;
+	ControlPoint += MeshSampleWeightsBuffer[SampleCount + 1] * (RestControlPoint.X - RestSampleOffset.X);
+	ControlPoint += MeshSampleWeightsBuffer[SampleCount + 2] * (RestControlPoint.Y - RestSampleOffset.Y);
+	ControlPoint += MeshSampleWeightsBuffer[SampleCount + 3] * (RestControlPoint.Z - RestSampleOffset.Z);
+	return ControlPoint + DeformedSampleOffset;
 }
 
 void DeformStrands(	
@@ -105,6 +114,7 @@ void DeformStrands(
 	const bool bHasRBF,
 	const TArray<FVector3f>& RestPosePositionBuffer,
 	const TArray<FVector4f>& RestSamplePositionsBuffer,
+	const TArray<FVector3f>& DeformedSamplePositionsBuffer,
 	const TArray<FVector3f>& MeshSampleWeightsBuffer,
 	TArray<FVector3f>& OutDeformedPositionBuffer
 )
@@ -114,7 +124,7 @@ void DeformStrands(
 	ParallelFor(VertexCount, [&](uint32 VertexIndex)
 	{
 		const FVector3f& ControlPoint = RestPosePositionBuffer[VertexIndex];
-		const FVector3f DisplacedPosition = DisplacePosition(ControlPoint, SampleCount, RestSamplePositionsBuffer, MeshSampleWeightsBuffer);
+		const FVector3f DisplacedPosition = DisplacePosition(ControlPoint, SampleCount, RestSamplePositionsBuffer, DeformedSamplePositionsBuffer, MeshSampleWeightsBuffer);
 		OutDeformedPositionBuffer[VertexIndex] = bHasRBF ? DisplacedPosition : ControlPoint;
 	});
 
@@ -226,7 +236,6 @@ TArray<FVector3f> GetDeformedHairStrandsPositions(
 
 	// Deform the strands vertices with the deformed mesh samples
 	const TArray<FVector3f>& RestPosePositionBuffer = OutPositions;
-	const TArray<FVector4f>& RestSamplePositionsBuffer = RestLODData.RestSamplePositionsBuffer;
 	const TArray<FVector3f>& MeshSampleWeightsBuffer = OutSampleDeformationsBuffer;
 	TArray<FVector3f> OutDeformedPositionBuffer;
 
@@ -241,7 +250,8 @@ TArray<FVector3f> GetDeformedHairStrandsPositions(
 		MaxSampleCount, 
 		bHasRBF,
 		RestPosePositionBuffer, 
-		RestSamplePositionsBuffer, 
+		SampleRestPositionsBuffer,
+		SampleDeformedPositionsBuffer,
 		MeshSampleWeightsBuffer, 
 		OutDeformedPositionBuffer);
 
@@ -467,7 +477,7 @@ static void ApplyDeformationToGroom(const TArray<FRBFDeformedPositions>& Deforme
 			{
 				const FHairDescriptionGroup& HairGroup = HairDescriptionGroups.HairGroups[GroupIndex];
 				check(GroupIndex <= HairDescriptionGroups.HairGroups.Num());
-				check(GroupIndex == HairGroup.Info.GroupID);
+				check(GroupIndex == HairGroup.Info.GroupIndex);
 				const FHairInterpolationSettings& InterpolationSettings = GroomAsset->GetHairGroupsInterpolation()[GroupIndex].InterpolationSettings;
 				const FHairGroupsLOD& HairGroupLOD = GroomAsset->GetHairGroupsLOD()[GroupIndex];
 
@@ -533,7 +543,6 @@ void DeformStaticMeshPositions(
 	UpdateMeshSamples(MaxSampleCount, InterpolationWeightsBuffer, SampleRestPositionsBuffer, SampleDeformedPositionsBuffer, OutSampleDeformationsBuffer);
 
 	// Deform the strands vertices with the deformed mesh samples
-	const TArray<FVector4f>& RestSamplePositionsBuffer = RestLODData.RestSamplePositionsBuffer;
 	const TArray<FVector3f>& MeshSampleWeightsBuffer = OutSampleDeformationsBuffer;
 
 	// Raw deformation with RBF
@@ -549,7 +558,7 @@ void DeformStaticMeshPositions(
 		{
 			FVertexID VertexID(VertexIndex);
 			FVector3f& Point = VertexPositions[VertexID];
-			Point = DisplacePosition(Point, MaxSampleCount, RestSamplePositionsBuffer, MeshSampleWeightsBuffer);
+			Point = DisplacePosition(Point, MaxSampleCount, SampleRestPositionsBuffer, SampleDeformedPositionsBuffer, MeshSampleWeightsBuffer);
 		});
 		MeshDescriptions.Add(MeshDescription);
 	}
@@ -623,19 +632,22 @@ void FGroomRBFDeformer::GetRBFDeformedGroomAsset(const UGroomAsset* InGroomAsset
 		const int32 MeshLODIndex = 0;
 
 		// Apply RBF deformation to each group of guides and render strands
-		const int32 NumGroups = BindingAsset->GetHairGroupsPlatformData().Num();
+		const int32 NumGroups = InGroomAsset->GetHairGroupsPlatformData().Num();
 
 		FGroomBindingBuilder::FInput Input;
 		{
 			Input.BindingType = EGroomBindingMeshType::SkeletalMesh;
 			Input.NumInterpolationPoints = BindingAsset->GetNumInterpolationPoints();
 			Input.MatchingSection = BindingAsset->GetMatchingSection();
+			Input.SourceMeshLOD = 0;
+			Input.TargetMeshMinLOD = 0;
 			Input.bHasValidTarget = BindingAsset->HasValidTarget();
 			Input.GroomAsset = BindingAsset->GetGroom();
 			Input.SourceSkeletalMesh = BindingAsset->GetSourceSkeletalMesh();
 			Input.TargetSkeletalMesh = BindingAsset->GetTargetSkeletalMesh();
 			Input.SourceGeometryCache = nullptr;
 			Input.TargetGeometryCache = nullptr;
+			Input.bForceUseRunningPlatform = true;
 		}
 
 		// Compute root datas
@@ -692,8 +704,8 @@ void FGroomRBFDeformer::GetRBFDeformedGroomAsset(const UGroomAsset* InGroomAsset
 		// but the ordering of the groups does represent the GroupIndex
 		for (const FHairDescriptionGroup& Group : HairDescriptionGroups.HairGroups)
 		{
-			const uint32 GroupIndex = Group.Info.GroupID;
-			const FHairStrandsDatas& OriginalGuides = Group.Guides;
+			const uint32 GroupIndex = Group.Info.GroupIndex;
+			const FHairStrandsRawDatas& OriginalGuides = Group.Guides;
 			const FHairGroupPlatformData& HairGroupData = InGroomAsset->GetHairGroupsPlatformData()[GroupIndex];
 
 			FHairStrandsDatas StrandsData;
@@ -709,8 +721,9 @@ void FGroomRBFDeformer::GetRBFDeformedGroomAsset(const UGroomAsset* InGroomAsset
 			BuildPointToCurveMapping(StrandsData, RenRootDataPointToCurveBuffer);
 
 			// Sanity check
-			check(BindingAsset->GetHairGroupsPlatformData()[GroupIndex].SimRootBulkDatas.IsValidIndex(MeshLODIndex));
-			check(BindingAsset->GetHairGroupsPlatformData()[GroupIndex].RenRootBulkDatas.IsValidIndex(MeshLODIndex));
+			check(RootDatas[GroupIndex].MeshPositions.IsValidIndex(MeshLODIndex));
+			check(RootDatas[GroupIndex].SimRootDatas.IsValidIndex(MeshLODIndex));
+			check(RootDatas[GroupIndex].RenRootDatas.IsValidIndex(MeshLODIndex));
 
 			// Get the deformed positions (== target mesh positions), i.e. the non-transfered position.
 			TArray<FVector3f> MeshVertexPositionsBuffer_Target = RootDatas[GroupIndex].MeshPositions[MeshLODIndex];
@@ -863,7 +876,7 @@ void FGroomRBFDeformer::GetRBFDeformedGroomAsset(const UGroomAsset* InGroomAsset
 				{
 					Mesh->ConditionalPostLoad();
 	
-					check(BindingAsset->GetHairGroupsPlatformData()[Desc.GroupIndex].SimRootBulkDatas.IsValidIndex(MeshLODIndex));
+					check(RootDatas[Desc.GroupIndex].SimRootDatas.IsValidIndex(MeshLODIndex));
 
 					// Load Sim root data, as they contains RBF weights
 					FHairStrandsRootData SimRootData = RootDatas[Desc.GroupIndex].SimRootDatas[MeshLODIndex];
@@ -887,7 +900,7 @@ void FGroomRBFDeformer::GetRBFDeformedGroomAsset(const UGroomAsset* InGroomAsset
 
 				Mesh->ConditionalPostLoad();
 
-				check(BindingAsset->GetHairGroupsPlatformData()[Desc.GroupIndex].SimRootBulkDatas.IsValidIndex(MeshLODIndex));
+				check(RootDatas[Desc.GroupIndex].SimRootDatas.IsValidIndex(MeshLODIndex));
 
 				// Load Sim root data, as they contains RBF weights
 				FHairStrandsRootData SimRootData = RootDatas[Desc.GroupIndex].SimRootDatas[MeshLODIndex];

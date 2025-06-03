@@ -10,6 +10,7 @@ public class ChaosClothAssetDataflowNodes : ModuleRules
 			new string[]
 			{
 				"Core",
+				"MeshResizingCore",
 				// ... add other public dependencies that you statically link with here ...
 			}
 		);
@@ -17,7 +18,9 @@ public class ChaosClothAssetDataflowNodes : ModuleRules
 		PrivateDependencyModuleNames.AddRange(
 			new string[]
 			{
+				"AssetTools",
 				"Chaos",
+				"ChaosCaching",
 				"ChaosCloth",
 				"ChaosClothAsset",
 				"ChaosClothAssetEngine",
@@ -33,6 +36,7 @@ public class ChaosClothAssetDataflowNodes : ModuleRules
 				"DynamicMesh",
 				"Engine",
 				"GeometryCore",
+				"GeometryFramework",
 				"InputCore",
 				"MeshConversion",
 				"MeshDescription",

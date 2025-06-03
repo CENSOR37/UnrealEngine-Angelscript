@@ -2,12 +2,16 @@
 
 #pragma once
 
-#include "NNEAttributeMap.h"
-#include "NNEAttributeValue.h"
+#include "CoreMinimal.h"
+#include "Containers/ContainersFwd.h"
 #include "NNEHlslShadersLog.h"
-#include "NNEModelOptimizerInterface.h"
-#include "NNERuntimeFormat.h"
-#include "NNETensor.h"
+#include "NNERuntimeRDGDataAttributeMap.h"
+#include "NNERuntimeRDGDataAttributeValue.h"
+#include "NNERuntimeRDGDataFormat.h"
+#ifdef NNE_UTILITIES_AVAILABLE
+#include "NNERuntimeRDGUtilsModelOptimizerInterface.h"
+#endif //NNE_UTILITIES_AVAILABLE
+#include "NNERuntimeRDGTensor.h"
 #include "NNETypes.h"
 #include "RenderGraphResources.h"
 #include "Serialization/MemoryReader.h"
@@ -20,7 +24,6 @@ BEGIN_SHADER_PARAMETER_STRUCT(FNNETensorReadbackParameters, )
 END_SHADER_PARAMETER_STRUCT()
 
 class FRDGBuilder;
-struct FNNEModelRaw;
 
 namespace UE::NNE { class FTensorDesc; }
 
@@ -33,7 +36,7 @@ namespace UE::NNERuntimeRDG::Private
 struct IPrepareOperator
 {
 	virtual ~IPrepareOperator() = default;
-	virtual int PrepareOutputs(TConstArrayView<NNE::Internal::FTensorRef> InputTensors, TArrayView<NNE::Internal::FTensorRef> OutputTensors) = 0;
+	virtual int PrepareOutputs(TConstArrayView<FTensorRef> InputTensors, TArrayView<FTensorRef> OutputTensors) = 0;
 };
 
 /**
@@ -44,7 +47,7 @@ struct IOperatorRDG
 	virtual ~IOperatorRDG() = default;
 };
 
-class FTensorRDG : public NNE::Internal::FTensor
+class FTensorRDG : public FTensor
 {
 	FRDGBufferRef Buffer{};
 	
@@ -75,7 +78,7 @@ using FTensorRDGArray = TArray<FTensorRDG, TInlineAllocator<16>>;
 using FTensorRDGRefMap = TMap<int32, FTensorRDGRef>;
 using FIntArray = TArray<int32, TInlineAllocator<16>>;
 
-bool AlwaysValidValidationFunction(const NNE::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputShapes);
+bool AlwaysValidValidationFunction(const NNERuntimeRDGData::Internal::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputShapes);
 
 class FInputValidator
 {
@@ -97,14 +100,14 @@ private:
 class FAttributeValidator
 {
 public:
-	void AddOptional(const FString& Name, ENNEAttributeDataType Type);
-	void AddRequired(const FString& Name, ENNEAttributeDataType Type);
-	bool Validate(const NNE::FAttributeMap& AttributesToValidate);
+	void AddOptional(const FString& Name, ENNERuntimeRDGDataAttributeDataType Type);
+	void AddRequired(const FString& Name, ENNERuntimeRDGDataAttributeDataType Type);
+	bool Validate(const NNERuntimeRDGData::Internal::FAttributeMap& AttributesToValidate);
 
 private:
 	struct FEntry
 	{
-		FEntry(const FString& InName, ENNEAttributeDataType InType)
+		FEntry(const FString& InName, ENNERuntimeRDGDataAttributeDataType InType)
 			: Name(InName), Type(InType)
 		{
 		}
@@ -114,7 +117,7 @@ private:
 		//In the same direction we might only support a range of value for a float (for example
 		//we only support integer but the type is float, or only positive values for an int32)
 		FString Name;
-		ENNEAttributeDataType Type;
+		ENNERuntimeRDGDataAttributeDataType Type;
 	};
 
 	TArray<FEntry> RequiredAttributes;
@@ -173,7 +176,7 @@ class TOperatorRegistryRDG
 public:
 
 	typedef TOperatorType* (*OperatorCreateFunc)();
-	typedef bool (*OperatorValidateFunc)(const NNE::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputShapes);
+	typedef bool (*OperatorValidateFunc)(const NNERuntimeRDGData::Internal::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputShapes);
 
 	static TOperatorRegistryRDG* Get()
 	{
@@ -339,11 +342,12 @@ private:
 	TMap<FOperatorDescUnversioned, TOperatorVersionToFunctionsMap> Operators;
 };
 
+#ifdef NNE_UTILITIES_AVAILABLE
 /**
  * Validator for RDG ML operators
  */
 template<class TOperatorType>
-class TModelValidatorRDG : public UE::NNE::Internal::IModelValidator
+class TModelValidatorRDG : public NNERuntimeRDGUtils::Internal::IModelValidator
 {
 public:
 	virtual FString GetName() const 
@@ -351,19 +355,11 @@ public:
 		return TEXT("RDG Model validator");
 	}
 	
-	virtual bool ValidateModel(const FNNEModelRaw& InputModel, const UE::NNE::Internal::FOptimizerOptionsMap& Options) const override
+	virtual bool ValidateModel(TConstArrayView<uint8> InputModel) const override
 	{
-		FNNERuntimeFormat	Format;
+		FNNERuntimeRDGDataModelFormat	Format;
 
-		ENNEInferenceFormat FormatType = InputModel.Format;
-		if (FormatType != ENNEInferenceFormat::NNERT)
-		{
-			UE_LOG(LogNNERuntimeRDGHlsl, Warning, TEXT("Unsupported format type for validator %s"), *GetName());
-			return false;
-		}
-
-		FMemoryReader Reader(InputModel.Data, /*bIsPersitent =*/ true);
-		Reader.SetIsPersistent(true);
+		FMemoryReaderView Reader(InputModel, /*bIsPersitent =*/ true);
 
 		Format.Serialize(Reader);
 
@@ -374,14 +370,14 @@ public:
 		{
 			TArray<ENNETensorDataType> InputTensorTypes;
 			TArray<NNE::FSymbolicTensorShape> InputTensorShapes;
-			NNE::FAttributeMap AttributeMap;
+			NNERuntimeRDGData::Internal::FAttributeMap AttributeMap;
 			
 			for (int32 InputTensorIndex: Format.Operators[Idx].InTensors)
 			{
 				InputTensorTypes.Add(Format.Tensors[InputTensorIndex].DataType);
 				InputTensorShapes.Add(NNE::FSymbolicTensorShape::Make(Format.Tensors[InputTensorIndex].Shape));
 			}
-			for (const FNNEFormatAttributeDesc& Desc : Format.Operators[Idx].Attributes)
+			for (const FNNERuntimeRDGDataAttributeDesc& Desc : Format.Operators[Idx].Attributes)
 			{
 				AttributeMap.SetAttribute(Desc.Name, Desc.Value);
 			}
@@ -406,5 +402,6 @@ public:
 		return true;
 	}
 };
+#endif //NNE_UTILITIES_AVAILABLE
 
 } // UE::NNERuntimeRDG::Private

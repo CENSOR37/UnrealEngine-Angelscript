@@ -6,9 +6,10 @@
 #include "UnrealUSDWrapper.h"
 #include "USDClassesModule.h"
 #include "USDConversionUtils.h"
+#include "USDErrorUtils.h"
 #include "USDExporterModule.h"
+#include "USDExportUtils.h"
 #include "USDGeomMeshConversion.h"
-#include "USDLog.h"
 #include "USDMetadataExportOptions.h"
 #include "USDObjectUtils.h"
 #include "USDOptionsWindow.h"
@@ -36,6 +37,8 @@
 #include "UObject/UObjectGlobals.h"
 #include "VT/RuntimeVirtualTexture.h"
 
+#define LOCTEXT_NAMESPACE "MaterialExporterUSD"
+
 namespace UE::MaterialExporterUSD::Private
 {
 	void SendAnalytics(
@@ -52,7 +55,7 @@ namespace UE::MaterialExporterUSD::Private
 			return;
 		}
 
-		FString ClassName = Material.GetClass()->GetName();
+		const FString ClassName = IUsdClassesModule::GetClassNameForAnalytics(&Material);
 
 		TArray<FAnalyticsEventAttribute> EventAttributes;
 		EventAttributes.Emplace(TEXT("AssetType"), ClassName);
@@ -281,18 +284,18 @@ bool UMaterialExporterUsd::ExportMaterial(
 		return false;
 	}
 
+	UsdUnreal::ExportUtils::FUniquePathScope UniquePathScope;
+
 	// Check if we already have exported what we plan on exporting anyway
 	if (FPaths::FileExists(FilePath.FilePath))
 	{
 		if (!bReplaceIdentical)
 		{
-			UE_LOG(
-				LogUsd,
-				Log,
-				TEXT("Skipping export of asset '%s' as the target file '%s' already exists."),
-				*Material.GetPathName(),
-				*UExporter::CurrentFilename
-			);
+			USD_LOG_USERINFO(FText::Format(
+				LOCTEXT("FileAlreadyExists", "Skipping export of asset '{0}' as the target file '{1}' already exists."),
+				FText::FromString(Material.GetPathName()),
+				FText::FromString(UExporter::CurrentFilename)
+			));
 			return false;
 		}
 		// If we don't want to re-export this asset we need to check if its the same version
@@ -314,13 +317,15 @@ bool UMaterialExporterUsd::ExportMaterial(
 
 					if (bVersionMatches && bAssetTypeMatches)
 					{
-						UE_LOG(
-							LogUsd,
-							Log,
-							TEXT("Skipping export of asset '%s' as the target file '%s' already contains up-to-date exported data."),
-							*Material.GetPathName(),
-							*FilePath.FilePath
-						);
+						USD_LOG_USERINFO(FText::Format(
+							LOCTEXT(
+								"FileUpToDate",
+								"Skipping export of asset '{0}' as the target file '{1}' already contains up-to-date exported data."
+							),
+							FText::FromString(Material.GetPathName()),
+							FText::FromString(UExporter::CurrentFilename)
+						));
+
 						return true;
 					}
 				}
@@ -441,6 +446,8 @@ bool UMaterialExporterUsd::ExportMaterialsForStage(
 		return true;
 	}
 
+	UsdUnreal::ExportUtils::FUniquePathScope UniquePathScope;
+
 	const FString ExtensionNoDot = FPaths::GetExtension(StageRootLayerPath);
 
 	// If we have multiple materials *within this mesh* that want to be emitted to the same filepath we'll append
@@ -546,3 +553,5 @@ bool UMaterialExporterUsd::ExportMaterialsForStage(
 		bIsAutomated
 	);
 }
+
+#undef LOCTEXT_NAMESPACE

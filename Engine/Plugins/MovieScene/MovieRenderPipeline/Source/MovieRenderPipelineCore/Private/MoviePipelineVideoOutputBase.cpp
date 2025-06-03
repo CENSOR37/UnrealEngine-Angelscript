@@ -183,9 +183,17 @@ void UMoviePipelineVideoOutputBase::OnReceiveImageDataImpl(FMoviePipelineMergerO
 		
 		if(!OutputWriter)
 		{
+			// If overscan is going to be cropped, use the output resolution from the crop rectangle. Otherwise, use the internal resolution from the
+			// raw render pass data
+			FIntPoint OutputResolution = RenderPassData.Value->GetSize();
+			if (ShouldCropOverscanImpl())
+			{
+				OutputResolution = Payload->SampleState.CropRectangle.Size();
+			}
+			
 			// Create a new writer for this file name (and output format settings)
 			TUniquePtr<MovieRenderPipeline::IVideoCodecWriter> NewWriter = Initialize_GameThread(FinalFilePath,
-				RenderPassData.Value->GetSize(), RenderPassData.Value->GetType(), RenderPassData.Value->GetPixelLayout(),
+				OutputResolution, RenderPassData.Value->GetType(), RenderPassData.Value->GetPixelLayout(),
 				RenderPassData.Value->GetBitDepth(), RenderPassData.Value->GetNumChannels());
 
 			if (NewWriter)
@@ -225,10 +233,50 @@ void UMoviePipelineVideoOutputBase::OnReceiveImageDataImpl(FMoviePipelineMergerO
 		FMoviePipelineBackgroundMediaTasks Task;
 		FImagePixelData* RawRenderPassData = RenderPassData.Value.Get();
 
+		// Pixel data pointer for the cropped result to ensure it stays in memory while the image write is processed
+		TUniquePtr<FImagePixelData> CroppedPixelData;
+		const bool bIsCropRectValid = !Payload->SampleState.CropRectangle.IsEmpty();
+		const bool bCanCropResolution = RenderPassData.Value->GetSize() == Payload->SampleState.OverscannedResolution;
+		if (ShouldCropOverscanImpl() && bIsCropRectValid && bCanCropResolution)
+		{
+			switch (RenderPassData.Value->GetType())
+			{
+			case EImagePixelType::Color:
+				{
+					TAsyncCropImage<FColor> CropImagePreprocessor(Payload->SampleState.CropRectangle);
+					CropImagePreprocessor(RawRenderPassData);
+					CroppedPixelData = MoveTemp(CropImagePreprocessor.OutCroppedImage);
+				}
+				break;
+
+			case EImagePixelType::Float16:
+				{
+					TAsyncCropImage<FFloat16Color> CropImagePreprocessor(Payload->SampleState.CropRectangle);
+					CropImagePreprocessor(RawRenderPassData);
+					CroppedPixelData = MoveTemp(CropImagePreprocessor.OutCroppedImage);
+				}
+				break;
+
+			case EImagePixelType::Float32:
+				{
+					TAsyncCropImage<FLinearColor> CropImagePreprocessor(Payload->SampleState.CropRectangle);
+					CropImagePreprocessor(RawRenderPassData);
+					CroppedPixelData = MoveTemp(CropImagePreprocessor.OutCroppedImage);
+				}
+				break;
+			}
+			
+			RawRenderPassData = CroppedPixelData.Get();
+		}
+		
 		// Making sure that if OCIO is enabled the Quantization won't do additional color conversion.
 		UMoviePipelineColorSetting* ColorSetting = GetPipeline()->GetPipelinePrimaryConfig()->FindSetting<UMoviePipelineColorSetting>();
 		OutputWriter->Get<0>()->bConvertToSrgb = !(ColorSetting && ColorSetting->OCIOConfiguration.bIsEnabled);
 
+		// We can have multiple shots in one file, so we find/add the shot in case this is a new shot, and the counter will start over at zero.
+		MovieRenderPipeline::IVideoCodecWriter::FLightweightSourceData& LightweightData = OutputWriter->Get<0>()->LightweightSourceData.FindOrAdd(Payload->SampleState.OutputState.ShotIndex);
+		LightweightData.SubmittedFrameCount++;
+		
 		//FGraphEventRef Event = Task.Execute([this, OutputWriter, RawRenderPassData]
 		//	{
 			if (RenderPassData.Key.Name == TEXT("FinalImage"))

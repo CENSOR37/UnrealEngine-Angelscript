@@ -2,8 +2,9 @@
 #pragma once
 
 #include "Delegates/Delegate.h"
+#include "Messages/AudioBusMessages.h"
+#include "ProfilingDebugging/TraceAuxiliary.h"
 #include "UObject/NameTypes.h"
-#include "Views/AudioBusAssetDashboardEntry.h"
 
 namespace UE::Audio::Insights
 {
@@ -16,7 +17,9 @@ namespace UE::Audio::Insights
 		static FName GetName_Static();
 
 		virtual UE::Trace::IAnalyzer* ConstructAnalyzer(TraceServices::IAnalysisSession& InSession) override;
-		
+
+		void RequestEntriesUpdate();
+
 		DECLARE_MULTICAST_DELEGATE_OneParam(FOnAudioBusAssetAdded, const TWeakObjectPtr<UObject> /*Asset*/);
 		inline static FOnAudioBusAssetAdded OnAudioBusAssetAdded;
 
@@ -31,6 +34,7 @@ namespace UE::Audio::Insights
 		void OnAssetRemoved(const FAssetData& InAssetData);
 		void OnFilesLoaded();
 		void OnActiveAudioDeviceChanged();
+		void OnTraceStarted(FTraceAuxiliary::EConnectionType TraceType, const FString& TraceDestination);
 
 		void AddAudioBusAsset(const FAssetData& InAssetData);
 		void RemoveAudioBusAsset(const FAssetData& InAssetData);
@@ -40,7 +44,10 @@ namespace UE::Audio::Insights
 		virtual bool ProcessMessages() override;
 
 		bool bAreFilesLoaded = false;
+		bool bAssetEntriesNeedRefreshing = false;
 
 		TArray<TSharedPtr<FAudioBusAssetDashboardEntry>> AudioBusDataViewEntries;
+
+		FAudioBusMessages TraceMessages;
 	};
 } // namespace UE::Audio::Insights

@@ -35,15 +35,29 @@
 #include "ContentBrowserModule.h"
 #include "IContentBrowserSingleton.h"
 #include "UObject/GarbageCollectionSchema.h"
+#if WITH_RIGVMLEGACYEDITOR
+#include "Editor/RigVMLegacyEditor.h"
+#endif
 
 #define LOCTEXT_NAMESPACE "RigVMGraphDetailCustomization"
+
+// --- FTransform and EulerTransform customization data start ---
+static const FName NAME_Translation(TEXT("Translation"));
+static const FName NAME_Scale3D(TEXT("Scale3D"));
+static const FName NAME_Scale(TEXT("Scale"));
+static const FName TransformComponentNames[] = {NAME_Translation, NAME_Rotation, NAME_Scale3D};
+static const FName EulerTransformComponentNames[] = { NAME_Location, NAME_Rotation, NAME_Scale };
+static_assert(ESlateTransformComponent::Location == 0); // make sure the names array is in the same order than the components enum
+static_assert(ESlateTransformComponent::Rotation == 1);
+static_assert(ESlateTransformComponent::Scale == 2);
+// --- FTransform and EulerTransform customization data end ---
 
 static const FText RigVMGraphDetailCustomizationMultipleValues = LOCTEXT("MultipleValues", "Multiple Values");
 
 FRigVMFunctionArgumentGroupLayout::FRigVMFunctionArgumentGroupLayout(
 	const TWeakObjectPtr<URigVMGraph>& InGraph,
 	const TWeakInterfacePtr<IRigVMClientHost>& InRigVMClientHost,
-	const TWeakPtr<FRigVMEditor>& InEditor,
+	const TWeakPtr<IRigVMEditor>& InEditor,
 	bool bInputs)
 	: GraphPtr(InGraph)
 	, WeakRigVMClientHost(InRigVMClientHost)
@@ -150,7 +164,7 @@ void FRigVMFunctionArgumentGroupLayout::HandleModifiedEvent(ERigVMGraphNotifType
 class FRigVMFunctionArgumentPinTypeSelectorFilter : public IPinTypeSelectorFilter
 {
 public:
-	FRigVMFunctionArgumentPinTypeSelectorFilter(const TWeakPtr<FRigVMEditor>& InRigVMEditor, const TWeakObjectPtr<URigVMGraph>& InGraph)
+	FRigVMFunctionArgumentPinTypeSelectorFilter(const TWeakPtr<IRigVMEditor>& InRigVMEditor, const TWeakObjectPtr<URigVMGraph>& InGraph)
 		: RigVMEditorPtr(InRigVMEditor), GraphPtr(InGraph)
 	{
 	}
@@ -168,7 +182,7 @@ public:
 		RigVMTypeUtils::CPPTypeFromPinType(InItem.Get()->GetPinType(false), CPPType, &CPPTypeObject);
 		if (UScriptStruct* ScriptStruct = Cast<UScriptStruct>(CPPTypeObject))
 		{
-			if (ScriptStruct->IsChildOf(FRigVMExecuteContext::StaticStruct()))
+			if (ScriptStruct->IsChildOf(FRigVMExecutePin::StaticStruct()))
 			{
 				if (GraphPtr.IsValid())
 				{
@@ -205,7 +219,7 @@ public:
 
 private:
 
-	TWeakPtr<FRigVMEditor> RigVMEditorPtr;
+	TWeakPtr<IRigVMEditor> RigVMEditorPtr;
 	
 	TWeakObjectPtr<URigVMGraph> GraphPtr;
 };
@@ -282,7 +296,7 @@ void FRigVMFunctionArgumentLayout::GenerateHeaderRowContent(FDetailWidgetRow& No
 			[
 				SNew(SButton)
 				.ButtonStyle(FAppStyle::Get(), TEXT("SimpleButton"))
-				.ContentPadding(0)
+				.ContentPadding(0.f)
 				.IsEnabled_Raw(this, &FRigVMFunctionArgumentLayout::CanArgumentBeMoved, true)
 				.OnClicked(this, &FRigVMFunctionArgumentLayout::OnArgMoveUp)
 				.ToolTipText(LOCTEXT("FunctionArgDetailsArgMoveUpTooltip", "Move this parameter up in the list."))
@@ -298,7 +312,7 @@ void FRigVMFunctionArgumentLayout::GenerateHeaderRowContent(FDetailWidgetRow& No
 			[
 				SNew(SButton)
 				.ButtonStyle(FAppStyle::Get(), TEXT("SimpleButton"))
-				.ContentPadding(0)
+				.ContentPadding(0.f)
 				.IsEnabled_Raw(this, &FRigVMFunctionArgumentLayout::CanArgumentBeMoved, false)
 				.OnClicked(this, &FRigVMFunctionArgumentLayout::OnArgMoveDown)
 				.ToolTipText(LOCTEXT("FunctionArgDetailsArgMoveDownTooltip", "Move this parameter down in the list."))
@@ -725,7 +739,25 @@ void FRigVMFunctionArgumentDefaultNode::HandleModifiedEvent(ERigVMGraphNotifType
 	}
 }
 
-TSharedPtr<IDetailCustomization> FRigVMGraphDetailCustomization::MakeInstance(TSharedPtr<IBlueprintEditor> InBlueprintEditor, const UClass* InExpectedBlueprintClass)
+TSharedRef<IDetailCustomization> FRigVMGraphDetailCustomization::MakeInstance(TSharedPtr<IRigVMEditor> InEditor, const UClass* InExpectedBlueprintClass)
+{
+	const TArray<UObject*>* Objects = (InEditor.IsValid() ? InEditor->GetObjectsCurrentlyBeingEdited() : nullptr);
+	if (Objects && Objects->Num() == 1)
+	{
+		if (URigVMBlueprint* RigVMBlueprint = Cast<URigVMBlueprint>((*Objects)[0]))
+		{
+			if(RigVMBlueprint->GetClass() == InExpectedBlueprintClass)
+			{
+				return MakeShareable(new FRigVMGraphDetailCustomization(InEditor, RigVMBlueprint));
+			}
+		}
+	}
+
+	return MakeShareable(new FRigVMGraphDetailCustomization((TSharedPtr<IRigVMEditor>)nullptr, nullptr));
+}
+
+#if WITH_RIGVMLEGACYEDITOR
+TSharedPtr<IDetailCustomization> FRigVMGraphDetailCustomization::MakeLegacyInstance(TSharedPtr<IBlueprintEditor> InBlueprintEditor, const UClass* InExpectedBlueprintClass)
 {
 	const TArray<UObject*>* Objects = (InBlueprintEditor.IsValid() ? InBlueprintEditor->GetObjectsCurrentlyBeingEdited() : nullptr);
 	if (Objects && Objects->Num() == 1)
@@ -734,15 +766,23 @@ TSharedPtr<IDetailCustomization> FRigVMGraphDetailCustomization::MakeInstance(TS
 		{
 			if(RigVMBlueprint->GetClass() == InExpectedBlueprintClass)
 			{
-				return MakeShareable(new FRigVMGraphDetailCustomization(StaticCastSharedPtr<FRigVMEditor>(InBlueprintEditor), RigVMBlueprint));
+				return MakeShareable(new FRigVMGraphDetailCustomization(InBlueprintEditor, RigVMBlueprint));
 			}
 		}
 	}
 
-	return nullptr;
+	return MakeShareable(new FRigVMGraphDetailCustomization((TSharedPtr<IRigVMEditor>)nullptr, nullptr));
 }
 
-FRigVMGraphDetailCustomization::FRigVMGraphDetailCustomization(TSharedPtr<FRigVMEditor> RigVMigEditor, URigVMBlueprint* RigVMBlueprint)
+FRigVMGraphDetailCustomization::FRigVMGraphDetailCustomization(TSharedPtr<IBlueprintEditor> RigVMigEditor, URigVMBlueprint* RigVMBlueprint)
+	: RigVMBlueprintPtr(RigVMBlueprint)
+	, RigVMGraphDetailCustomizationImpl(MakeShared<FRigVMGraphDetailCustomizationImpl>())
+{
+	RigVMEditorPtr = StaticCastSharedPtr<FRigVMLegacyEditor>(RigVMigEditor);
+}
+#endif
+
+FRigVMGraphDetailCustomization::FRigVMGraphDetailCustomization(TSharedPtr<IRigVMEditor> RigVMigEditor, URigVMBlueprint* RigVMBlueprint)
 	: RigVMEditorPtr(RigVMigEditor)
 	, RigVMBlueprintPtr(RigVMBlueprint)
 	, RigVMGraphDetailCustomizationImpl(MakeShared<FRigVMGraphDetailCustomizationImpl>())
@@ -785,7 +825,7 @@ void FRigVMGraphDetailCustomizationImpl::CustomizeDetails(IDetailLayoutBuilder& 
 	URigVMGraph* InModel,
 	URigVMController* InController,
 	IRigVMClientHost* InRigVMClientHost,
-	TWeakPtr<FRigVMEditor> InEditor)
+	TWeakPtr<IRigVMEditor> InEditor)
 {
 	WeakModel = InModel;
 	WeakController = InController;
@@ -974,7 +1014,7 @@ void FRigVMGraphDetailCustomizationImpl::CustomizeDetails(IDetailLayoutBuilder& 
         .ValueContent()
         [
             SNew(SComboButton)
-            .ContentPadding(0)
+            .ContentPadding(0.f)
             .ButtonContent()
             [
                 SNew(STextBlock)
@@ -1016,6 +1056,7 @@ void FRigVMGraphDetailCustomizationImpl::CustomizeDetails(IDetailLayoutBuilder& 
 				SNew(SRigVMVariantWidget)
 				.Context(VariantContext)
 				.Variant(this, &FRigVMGraphDetailCustomizationImpl::GetVariant)
+				.SubjectVariantRef(this, &FRigVMGraphDetailCustomizationImpl::GetSubjectVariantRef)
 				.VariantRefs(this, &FRigVMGraphDetailCustomizationImpl::GetVariantRefs)
 				.OnVariantChanged(this, &FRigVMGraphDetailCustomizationImpl::OnVariantChanged)
 				.OnBrowseVariantRef(this, &FRigVMGraphDetailCustomizationImpl::OnBrowseVariantRef)
@@ -1436,6 +1477,21 @@ FRigVMVariant FRigVMGraphDetailCustomizationImpl::GetVariant() const
 	return FRigVMVariant();
 }
 
+FRigVMVariantRef FRigVMGraphDetailCustomizationImpl::GetSubjectVariantRef() const
+{
+	if (WeakModel.IsValid() && RigVMClientHost.IsValid())
+	{
+		if (const URigVMGraph* Model = WeakModel.Get())
+		{
+			if (const URigVMLibraryNode* LibraryNode = Cast<URigVMLibraryNode>(Model->GetOuter()))
+			{
+				return FRigVMVariantRef(LibraryNode, GetVariant());
+			}
+		}
+	}
+	return FRigVMVariantRef();
+}
+
 TArray<FRigVMVariantRef> FRigVMGraphDetailCustomizationImpl::GetVariantRefs() const
 {
 	if (WeakModel.IsValid() && RigVMClientHost.IsValid())
@@ -1470,7 +1526,7 @@ void FRigVMGraphDetailCustomizationImpl::OnBrowseVariantRef(const FRigVMVariantR
 			
 				if(IAssetEditorInstance* Editor = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->FindEditorForAsset(Blueprint, true))
 				{
-					if(FRigVMEditor* RigVMEditor = static_cast<FRigVMEditor*>(Editor))
+					if (FRigVMEditorBase* RigVMEditor = FRigVMEditorBase::GetFromAssetEditorInstance(Editor))
 					{
 						RigVMEditor->HandleJumpToHyperlink(LibraryNode);
 					}
@@ -1978,7 +2034,7 @@ void FRigVMWrappedNodeDetailCustomization::CustomizeDetails(IDetailLayoutBuilder
 				[
 					SNew(SButton)
 					.ButtonStyle(FAppStyle::Get(), TEXT("SimpleButton"))
-					.ContentPadding(0)
+					.ContentPadding(0.f)
 					.Text(FText::FromString(Identifier.GetLibraryNodePath()))
 					.OnClicked_Lambda([Header]() -> FReply
 					{
@@ -1990,7 +2046,7 @@ void FRigVMWrappedNodeDetailCustomization::CustomizeDetails(IDetailLayoutBuilder
 			
 								if(IAssetEditorInstance* Editor = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->FindEditorForAsset(Blueprint, true))
 								{
-									if(FRigVMEditor* RigVMEditor = static_cast<FRigVMEditor*>(Editor))
+									if (FRigVMEditorBase* RigVMEditor = FRigVMEditorBase::GetFromAssetEditorInstance(Editor))
 									{
 										RigVMEditor->HandleJumpToHyperlink(LibraryNode);
 										return FReply::Handled();
@@ -2219,9 +2275,9 @@ void FRigVMWrappedNodeDetailCustomization::CustomizeDetails(IDetailLayoutBuilder
 
 		PropertiesAddedToLayout.Add(PropertyHandle);
 
-		TAttribute<bool> HasUserProvidedDefaultValue = TAttribute<bool>::CreateLambda([this, PinPath, PropertyHandle]() -> bool
+		TAttribute<bool> HasDefaultValueOverride = TAttribute<bool>::CreateLambda([this, PinPath, PropertyHandle]() -> bool
 		{
-			if(CVarRigVMEnablePinDefaultTypes.GetValueOnAnyThread())
+			if(CVarRigVMEnablePinOverrides.GetValueOnAnyThread())
 			{
 				for(const TWeakObjectPtr<URigVMNode>& Node : NodesBeingCustomized)
 				{
@@ -2229,7 +2285,7 @@ void FRigVMWrappedNodeDetailCustomization::CustomizeDetails(IDetailLayoutBuilder
 					{
 						if(const URigVMPin* Pin = Node->FindPin(PinPath))
 						{
-							if(Pin->HasUserProvidedDefaultValue())
+							if(Pin->HasDefaultValueOverride())
 							{
 								return true;
 							}
@@ -2241,7 +2297,7 @@ void FRigVMWrappedNodeDetailCustomization::CustomizeDetails(IDetailLayoutBuilder
 		});
 
 		FResetToDefaultOverride ResetToDefault = FResetToDefaultOverride::Create(
-			HasUserProvidedDefaultValue,
+			HasDefaultValueOverride,
 			FSimpleDelegate::CreateLambda([this, PropertyHandle, PinPath]()
 			{
 				FScopedTransaction Transaction(LOCTEXT("ResetValueToDefault", "Reset Value To Default"));
@@ -2279,11 +2335,11 @@ void FRigVMWrappedNodeDetailCustomization::CustomizeDetails(IDetailLayoutBuilder
 		[
 			SNew(SBorder)
 			.HAlign(HAlign_Left)
-			.BorderImage_Lambda([HasUserProvidedDefaultValue]() -> const FSlateBrush*
+			.BorderImage_Lambda([HasDefaultValueOverride]() -> const FSlateBrush*
 			{
-				if(CVarRigVMEnablePinDefaultTypes.GetValueOnAnyThread())
+				if(CVarRigVMEnablePinOverrides.GetValueOnAnyThread())
 				{
-					if(HasUserProvidedDefaultValue.Get())
+					if(HasDefaultValueOverride.Get())
 					{
 						static const FSlateBrush* BorderBrush = FAppStyle::Get().GetBrush("FloatingBorder");
 						return BorderBrush;
@@ -2291,11 +2347,11 @@ void FRigVMWrappedNodeDetailCustomization::CustomizeDetails(IDetailLayoutBuilder
 				}
 				return nullptr;
 			})
-			.BorderBackgroundColor_Lambda([HasUserProvidedDefaultValue]() -> FSlateColor
+			.BorderBackgroundColor_Lambda([HasDefaultValueOverride]() -> FSlateColor
 			{
-				if(CVarRigVMEnablePinDefaultTypes.GetValueOnAnyThread())
+				if(CVarRigVMEnablePinOverrides.GetValueOnAnyThread())
 				{
-					if(HasUserProvidedDefaultValue.Get())
+					if(HasDefaultValueOverride.Get())
 					{
 						return FSlateColor(FLinearColor::Red);
 					}
@@ -2310,6 +2366,132 @@ void FRigVMWrappedNodeDetailCustomization::CustomizeDetails(IDetailLayoutBuilder
 		];
 		*/
 
+		/*
+		auto GetOverrideStatus = [this, PinPath, PropertyHandle]() -> EOverrideWidgetStatus::Type
+		{
+			if(CVarRigVMEnablePinOverrides.GetValueOnAnyThread())
+			{
+				for(const TWeakObjectPtr<URigVMNode>& Node : NodesBeingCustomized)
+				{
+					if(Node.IsValid())
+					{
+						if(const URigVMPin* Pin = Node->FindPin(PinPath))
+						{
+							if(Pin->GetDefaultValueType() == ERigVMPinDefaultValueType::Override)
+							{
+								return PropertyHandle->DiffersFromDefault() ? EOverrideWidgetStatus::ChangedHere : EOverrideWidgetStatus::ChangedToDefault; 
+							}
+							if(Pin->HasDefaultValueOverride())
+							{
+								return EOverrideWidgetStatus::ChangedInside;
+							}
+							if(Pin->GetDefaultValueType() == ERigVMPinDefaultValueType::Unset)
+							{
+								return EOverrideWidgetStatus::None;
+							}
+						}
+					}	
+				}
+			}
+			return PropertyHandle->DiffersFromDefault() ? EOverrideWidgetStatus::ChangedHere : EOverrideWidgetStatus::None;
+		};
+
+		TSharedRef<SWidget> OverrideWidget = SNullWidget::NullWidget;
+		
+		if(CVarRigVMEnablePinOverrides.GetValueOnAnyThread())
+		{
+			OverrideWidget = SNew(SOverrideStatusWidget)
+			.Status_Lambda(GetOverrideStatus)
+			.MenuContent_Lambda([this, PinPath, PropertyHandle, GetOverrideStatus]
+			{
+				FMenuBuilder MenuBuilder(true, nullptr);
+
+				const EOverrideWidgetStatus::Type Status = GetOverrideStatus();
+				switch(Status)
+				{
+					case EOverrideWidgetStatus::None:
+					case EOverrideWidgetStatus::Inherited:
+					{
+						MenuBuilder.AddMenuEntry(
+							LOCTEXT("OverrideValueWithCurrent", "Set Override"),
+							LOCTEXT("OverrideValueWithCurrentTooltip", "Overrides value while keeping the value (locks the value in place)."),
+							FSlateIcon(),
+							FUIAction(
+								FExecuteAction::CreateLambda([this, PinPath]()
+								{
+									const URigVMGraph* Graph = NodesBeingCustomized[0]->GetGraph();
+									URigVMController* Controller = BlueprintBeingCustomized->GetController(Graph);
+
+									Controller->OpenUndoBracket(TEXT("Set Override"));
+										
+									for(const TWeakObjectPtr<URigVMNode> Node : NodesBeingCustomized)
+									{
+										if(const URigVMPin* Pin = Node->FindPin(PinPath))
+										{
+											FRigVMDefaultValueTypeGuard _(Controller, ERigVMPinDefaultValueType::Override);
+											if(Pin->CanProvideDefaultValue())
+											{
+												FString DefaultValue = Pin->GetDefaultValue();
+												if(DefaultValue.IsEmpty())
+												{
+													DefaultValue = Pin->GetOriginalDefaultValue();
+												}
+												if(!DefaultValue.IsEmpty())
+												{
+													Controller->SetPinDefaultValue(Pin->GetPinPath(), DefaultValue);
+												}
+											}
+										}
+									}
+
+									Controller->CloseUndoBracket();
+								})
+							)
+						);
+						break;
+					}
+					case EOverrideWidgetStatus::ChangedHere:
+					case EOverrideWidgetStatus::ChangedToDefault:
+					case EOverrideWidgetStatus::ChangedInside:
+					{
+						MenuBuilder.AddMenuEntry(
+							LOCTEXT("RemoveOverride", "Remove Override"),
+							LOCTEXT("RemoveOverrideTooltip", "Removes the override and restores the inherited value."),
+							FSlateIcon(),
+							FUIAction(
+								FExecuteAction::CreateLambda([this, PinPath]()
+								{
+									const URigVMGraph* Graph = NodesBeingCustomized[0]->GetGraph();
+									URigVMController* Controller = BlueprintBeingCustomized->GetController(Graph);
+
+									Controller->OpenUndoBracket(TEXT("Remove Override"));
+										
+									for(const TWeakObjectPtr<URigVMNode> Node : NodesBeingCustomized)
+									{
+										if(const URigVMPin* Pin = Node->FindPin(PinPath))
+										{
+											Controller->ResetPinDefaultValue(Pin->GetPinPath(), true);
+										}
+									}
+
+									Controller->CloseUndoBracket();
+								})
+							)
+						);
+						break;
+					}
+					case EOverrideWidgetStatus::Undetermined:
+					case EOverrideWidgetStatus::Uninitialized:
+					default:
+					{
+						break;
+					}
+				}
+				return MenuBuilder.MakeWidget();
+			});
+		}
+		*/
+		
 		IDetailPropertyRow* Row = nullptr;
 		if(NodeWithCategories)
 		{
@@ -2410,7 +2592,7 @@ void FRigVMWrappedNodeDetailCustomization::CustomizeDetails(IDetailLayoutBuilder
 						]
 					]
         			.OverrideResetToDefault(ResetToDefault);
-        			
+
         			NameListWidgets.Add(Property->GetFName(), NameListWidget);
        				continue;
         		}
@@ -2421,23 +2603,25 @@ void FRigVMWrappedNodeDetailCustomization::CustomizeDetails(IDetailLayoutBuilder
 					LabelWidget
 				]
         		.OverrideResetToDefault(ResetToDefault);
+
         		continue;
         	}
         }
 
-		TSharedPtr<SWidget> ValueWidget = PropertyHandle->CreatePropertyValueWidgetWithCustomization(DetailLayout.GetDetailsView());
+		TSharedPtr<SWidget> NameWidget;
+		TSharedPtr<SWidget> ValueWidget;
+		Row->GetDefaultWidgets(NameWidget, ValueWidget, /*bAddWidgetDecoration*/true);
 
-		constexpr bool bShowChildren = true;
-		Row->CustomWidget(bShowChildren)
-		.NameContent()
-		[
-			LabelWidget
-		]
-		.ValueContent()
-		[
-			ValueWidget ? ValueWidget.ToSharedRef() : SNullWidget::NullWidget
-		]
-		.OverrideResetToDefault(ResetToDefault);
+		Row->CustomWidget(/*bShowChildren*/true)
+			.NameContent()
+			[
+				LabelWidget
+			]
+			.ValueContent()
+			[
+				ValueWidget.ToSharedRef()
+			]
+			.OverrideResetToDefault(ResetToDefault);
 	}
 
 	// now loop over all handles and determine expansion states of the corresponding pins
@@ -2870,8 +3054,8 @@ void FRigVMGraphEnumDetailCustomization::CustomizeHeader(TSharedRef<IPropertyHan
 			.HAlign(HAlign_Left)
 			[
 				SNew(SBox)
-					.MinDesiredWidth(150)
-					.MaxDesiredWidth(400)
+					.MinDesiredWidth(150.f)
+					.MaxDesiredWidth(400.f)
 					[
 						SNew(SRigVMEnumPicker)
 						.IsEnabled(true)
@@ -3058,7 +3242,7 @@ void FRigVMGraphMathTypeDetailCustomization::MakeRotationHeaderRow(TSharedRef<cl
 }
 
 template <typename TransformType>
-void FRigVMGraphMathTypeDetailCustomization::ConfigureTransformWidgetArgs(TSharedRef<IPropertyHandle> InPropertyHandle, typename SAdvancedTransformInputBox<TransformType>::FArguments& WidgetArgs)
+void FRigVMGraphMathTypeDetailCustomization::ConfigureTransformWidgetArgs(TSharedRef<IPropertyHandle> InPropertyHandle, typename SAdvancedTransformInputBox<TransformType>::FArguments& WidgetArgs, TConstArrayView<FName> ComponentNames)
 {
 	FEditPropertyChain PropertyChain;
 	TArray<int32> PropertyArrayIndices;
@@ -3075,30 +3259,164 @@ void FRigVMGraphMathTypeDetailCustomization::ConfigureTransformWidgetArgs(TShare
 
 	static TransformType Identity = TransformType::Identity;
 
-	uint8* ContainerMemory = nullptr;
+	void* ContainerMemory = nullptr;
 	TSharedPtr<FStructOnScope> DefaultStruct = nullptr;
-	if (!ObjectsBeingCustomized.IsEmpty())
-	{
-		ContainerMemory = (uint8*) ObjectsBeingCustomized[0]->GetClass()->GetDefaultObject();
-	}
-	else if(!StructsBeingCustomized.IsEmpty())
+
+	TArray<TSharedPtr<FStructOnScope>> StructsBeingCustomized;
+	InPropertyHandle->GetOuterStructs(StructsBeingCustomized);
+
+	if (!StructsBeingCustomized.IsEmpty())
 	{
 		DefaultStruct = MakeShareable(new FStructOnScope(StructsBeingCustomized[0]->GetStruct()));
 		ContainerMemory = DefaultStruct->GetStructMemory();
 	}
+	else
+	{
+		TArray<UObject*> ObjectsBeingCustomized;
+		InPropertyHandle->GetOuterObjects(ObjectsBeingCustomized);
+		if (!ObjectsBeingCustomized.IsEmpty())
+		{
+			ContainerMemory = (uint8*)ObjectsBeingCustomized[0]->GetClass()->GetDefaultObject();
+		}
+	}
+
 	if (!ContainerMemory)
 	{
 		return;
 	}
-	TransformType DefaultValue = ContainerMemoryBlockToValueRef<TransformType>(ContainerMemory, Identity, PropertyChain, PropertyArrayIndices);
+	TransformType DefaultValue = ContainerMemoryBlockToValueRef<TransformType>((uint8*)ContainerMemory, Identity, PropertyChain, PropertyArrayIndices);
 	
-	WidgetArgs.DiffersFromDefault_Lambda([this, InPropertyHandle, DefaultValue](ESlateTransformComponent::Type InTransformComponent) -> bool
+	TSharedPtr<IPropertyHandle> TranslationHandle = InPropertyHandle->GetChildHandle(ComponentNames[ESlateTransformComponent::Location]);
+	TSharedPtr<IPropertyHandle> RotationHandle = InPropertyHandle->GetChildHandle(ComponentNames[ESlateTransformComponent::Rotation]);
+	TSharedPtr<IPropertyHandle> ScaleHandle = InPropertyHandle->GetChildHandle(ComponentNames[ESlateTransformComponent::Scale]);
+
+	if (!TranslationHandle.IsValid() || !RotationHandle.IsValid() || !ScaleHandle.IsValid())
 	{
-		if (ObjectsBeingCustomized.IsEmpty())
+		return;
+	}
+
+	const auto GetTranslation = [TranslationHandle]() -> FVector
 		{
-			return false;
-		}
-		
+			FVector Translation = FVector::ZeroVector;
+			if (TranslationHandle && TranslationHandle->IsValidHandle())
+			{
+				TranslationHandle->GetValue(Translation);
+			}
+			return Translation;
+		};
+	const auto GetRotation = [RotationHandle]() -> FQuat
+		{
+			FQuat Rotation = FQuat::Identity;
+			if (RotationHandle && RotationHandle->IsValidHandle())
+			{
+				RotationHandle->GetValue(Rotation);
+			}
+			return Rotation;
+		};
+	const auto GetScale3D = [ScaleHandle]() -> FVector
+		{
+			FVector Scale = FVector::ZeroVector;
+			if (ScaleHandle && ScaleHandle->IsValidHandle())
+			{
+				ScaleHandle->GetValue(Scale);
+			}
+			return Scale;
+		};
+
+	const auto SetTranslation = [TranslationHandle](const FVector& InValue)
+		{
+			if (TranslationHandle && TranslationHandle->IsValidHandle())
+			{
+				TranslationHandle->SetValue(InValue);
+			}
+		};
+	const auto SetRotation = [RotationHandle](const FQuat& InValue)
+		{
+			if (RotationHandle && RotationHandle->IsValidHandle())
+			{
+				RotationHandle->SetValue(InValue);
+			}
+		};
+	const auto SetScale3D = [ScaleHandle](const FVector& InValue)
+		{
+			if (ScaleHandle && ScaleHandle->IsValidHandle())
+			{
+				ScaleHandle->SetValue(InValue);
+			}
+		};
+
+	const auto GetTransformComponent = [GetTranslation, GetRotation, GetScale3D](ESlateTransformComponent::Type InTransformComponent) -> TransformType
+		{
+			TransformType Transform = TransformType::Identity;
+			switch (InTransformComponent)
+			{
+				case ESlateTransformComponent::Location:
+				{
+					const FVector Translation = GetTranslation();
+					Transform.SetLocation(Translation);
+					break;
+				}
+				case ESlateTransformComponent::Rotation:
+				{
+					const FQuat Rotation = GetRotation();
+					Transform.SetRotation(Rotation);
+					break;
+				}
+				case ESlateTransformComponent::Scale:
+				{
+					const FVector Scale = GetScale3D();
+					Transform.SetScale3D(Scale);
+					break;
+				}
+				case ESlateTransformComponent::Max: // It means all components
+				{
+					Transform.SetLocation(GetTranslation());
+					Transform.SetRotation(GetRotation());
+					Transform.SetScale3D(GetScale3D());
+					break;
+				}
+				default:
+				{
+					check(false);
+				}
+			}
+			return Transform;
+		};
+	const auto SetTransformComponent = [InPropertyHandle, SetTranslation, SetRotation, SetScale3D](ESlateTransformComponent::Type InTransformComponent, const TransformType& InValue)
+		{
+			switch (InTransformComponent)
+			{
+				case ESlateTransformComponent::Location:
+				{
+					SetTranslation(InValue.GetLocation());
+					break;
+				}
+				case ESlateTransformComponent::Rotation:
+				{
+					SetRotation(InValue.GetRotation());
+					break;
+				}
+				case ESlateTransformComponent::Scale:
+				{
+					SetScale3D(InValue.GetScale3D());
+					break;
+				}
+				case ESlateTransformComponent::Max: // It means all components
+				{
+					SetTranslation(InValue.GetLocation());
+					SetRotation(InValue.GetRotation());
+					SetScale3D(InValue.GetScale3D());
+					break;
+				}
+				default:
+				{
+					check(false);
+				}
+			}
+		};
+
+	WidgetArgs.DiffersFromDefault_Lambda([this, InPropertyHandle, DefaultValue, GetTransformComponent](ESlateTransformComponent::Type InTransformComponent) -> bool
+	{
 		FEditPropertyChain PropertyChain;
 		TArray<int32> PropertyArrayIndices;
 		bool bEnabled;
@@ -3106,50 +3424,47 @@ void FRigVMGraphMathTypeDetailCustomization::ConfigureTransformWidgetArgs(TShare
 		{
 			return false;
 		}
-		
-		for(const TWeakObjectPtr<UObject>& Object : ObjectsBeingCustomized)
-		{
-			if(Object.Get() && InPropertyHandle->IsValidHandle())
-			{
-				const TransformType& Transform = ContainerMemoryBlockToValueRef<TransformType>((uint8*)Object.Get(), Identity, PropertyChain, PropertyArrayIndices);
 
-				switch(InTransformComponent)
+		const TransformType Transform = GetTransformComponent(InTransformComponent);
+		switch(InTransformComponent)
+		{
+			case ESlateTransformComponent::Location:
+			{
+				if (!Transform.GetLocation().Equals(DefaultValue.GetLocation()))
 				{
-					case ESlateTransformComponent::Location:
-					{
-						if(!Transform.GetLocation().Equals(DefaultValue.GetLocation()))
-						{
-							return true;
-						}
-						break;
-					}
-					case ESlateTransformComponent::Rotation:
-					{
-						if(!Transform.Rotator().Equals(DefaultValue.Rotator()))
-						{
-							return true;
-						}
-						break;
-					}
-					case ESlateTransformComponent::Scale:
-					{
-						if(!Transform.GetScale3D().Equals(DefaultValue.GetScale3D()))
-						{
-							return true;
-						}
-						break;
-					}
-					default:
-					{
-						break;
-					}
+					return true;
 				}
+				break;
+			}
+			case ESlateTransformComponent::Rotation:
+			{
+				if (!Transform.Rotator().Equals(DefaultValue.Rotator()))
+				{
+					return true;
+				}
+				break;
+			}
+			case ESlateTransformComponent::Scale:
+			{
+				if (!Transform.GetScale3D().Equals(DefaultValue.GetScale3D()))
+				{
+					return true;
+				}
+				break;
+			}
+			default:
+			{
+				if (!Transform.Equals(DefaultValue))
+				{
+					return true;
+				}
+				break;
 			}
 		}
 		return false;
 	});
 
-	WidgetArgs.OnGetNumericValue_Lambda([this, InPropertyHandle](
+	WidgetArgs.OnGetNumericValue_Lambda([this, InPropertyHandle, GetTransformComponent](
 		ESlateTransformComponent::Type InTransformComponent,
 		ESlateRotationRepresentation::Type InRotationRepresentation,
 		ESlateTransformSubComponent::Type InTransformSubComponent) -> TOptional<FReal>
@@ -3163,41 +3478,22 @@ void FRigVMGraphMathTypeDetailCustomization::ConfigureTransformWidgetArgs(TShare
 			return Result;
 		}
 
-		const TArray<uint8*> MemoryBlocks = GetMemoryBeingCustomized();
-		for(uint8* MemoryBlock: MemoryBlocks)
-		{
-			if(MemoryBlock)
-			{
-				const TransformType& Transform = ContainerMemoryBlockToValueRef<TransformType>(MemoryBlock, Identity, PropertyChain, PropertyArrayIndices);
-				
-				TOptional<FReal> Value = SAdvancedTransformInputBox<TransformType>::GetNumericValueFromTransform(
-					Transform,
-					InTransformComponent,
-					InRotationRepresentation,
-					InTransformSubComponent
-					);
+		const TransformType Transform = GetTransformComponent(InTransformComponent);
+		const TOptional<FReal> Value = SAdvancedTransformInputBox<TransformType>::GetNumericValueFromTransform(
+			Transform,
+			InTransformComponent,
+			InRotationRepresentation,
+			InTransformSubComponent);
 
-				if(Value.IsSet())
-				{
-					if(Result.IsSet())
-					{
-						if(!FMath::IsNearlyEqual(Result.GetValue(), Value.GetValue()))
-						{
-							return TOptional<FReal>();
-						}
-					}
-					else
-					{
-						Result = Value;
-					}
-				}
-			}
+		if(Value.IsSet())
+		{
+			Result = Value;
 		}
 		return Result;
 	});
 	
 
-	auto OnNumericValueChanged = [this, InPropertyHandle](
+	auto OnNumericValueChanged = [this, InPropertyHandle, GetTransformComponent, SetTransformComponent](
 		ESlateTransformComponent::Type InTransformComponent, 
 		ESlateRotationRepresentation::Type InRotationRepresentation, 
 		ESlateTransformSubComponent::Type InSubComponent,
@@ -3214,41 +3510,25 @@ void FRigVMGraphMathTypeDetailCustomization::ConfigureTransformWidgetArgs(TShare
 		}
 		
 		URigVMController* Controller = nullptr;
-		if(BlueprintBeingCustomized && GraphBeingCustomized)
+		if (TStrongObjectPtr<URigVMBlueprint> Blueprint = BlueprintBeingCustomized.Pin(); GraphBeingCustomized.IsValid())
 		{
-			Controller = BlueprintBeingCustomized->GetController(GraphBeingCustomized);
+			Controller = BlueprintBeingCustomized->GetController(GraphBeingCustomized.Get());
 			if(bIsCommit)
 			{
 				Controller->OpenUndoBracket(FString::Printf(TEXT("Set %s"), *InPropertyHandle->GetProperty()->GetName()));
 			}
 		}
 
-		const EPropertyChangeType::Type ChangeType = bIsCommit ? EPropertyChangeType::ValueSet : EPropertyChangeType::Interactive;
+		TransformType Transform = GetTransformComponent(InTransformComponent);
+		SAdvancedTransformInputBox<TransformType>::ApplyNumericValueChange(
+			Transform,
+			InValue,
+			InTransformComponent,
+			InRotationRepresentation,
+			InSubComponent);
+		SetTransformComponent(InTransformComponent, Transform);
 
-		const TArray<uint8*> AllMemoryBeingCustomized = GetMemoryBeingCustomized();
-		for (int32 Index = 0; Index < AllMemoryBeingCustomized.Num(); Index++)
-		{
-			const uint8* Memory = AllMemoryBeingCustomized[Index];
-			if (Memory != nullptr && InPropertyHandle->IsValidHandle())
-			{
-				TransformType& Transform = ContainerMemoryBlockToValueRef<TransformType>((uint8*)Memory, Identity, PropertyChain, PropertyArrayIndices);
-				TransformType PreviousTransform = Transform;
-
-				SAdvancedTransformInputBox<TransformType>::ApplyNumericValueChange(
-					Transform,
-					InValue,
-					InTransformComponent,
-					InRotationRepresentation,
-					InSubComponent);
-
-				if (!PreviousTransform.Equals(Transform))
-				{
-					InPropertyHandle->NotifyPostChange(ChangeType);
-				}
-			}
-		}
-
-		if(Controller && bIsCommit)
+		if (Controller && bIsCommit)
 		{
 			Controller->CloseUndoBracket();
 		}
@@ -3273,13 +3553,8 @@ void FRigVMGraphMathTypeDetailCustomization::ConfigureTransformWidgetArgs(TShare
 		OnNumericValueChanged(InTransformComponent, InRotationRepresentation, InSubComponent, InValue, true, InCommitType);
 	});
 
-	WidgetArgs.OnResetToDefault_Lambda([this, DefaultValue, InPropertyHandle](ESlateTransformComponent::Type InTransformComponent)
+	WidgetArgs.OnResetToDefault_Lambda([this, DefaultValue, InPropertyHandle, SetTransformComponent](ESlateTransformComponent::Type InTransformComponent)
 	{
-		if (ObjectsBeingCustomized.IsEmpty() && StructsBeingCustomized.IsEmpty())
-		{
-			return;
-		}
-		
 		FEditPropertyChain PropertyChain;
 		TArray<int32> PropertyArrayIndices;
 		bool bEnabled;
@@ -3289,66 +3564,55 @@ void FRigVMGraphMathTypeDetailCustomization::ConfigureTransformWidgetArgs(TShare
 		}
 		
 		URigVMController* Controller = nullptr;
-		if(BlueprintBeingCustomized && GraphBeingCustomized)
+		if (TStrongObjectPtr<URigVMBlueprint> Blueprint = BlueprintBeingCustomized.Pin(); GraphBeingCustomized.IsValid())
 		{
-			Controller = BlueprintBeingCustomized->GetController(GraphBeingCustomized);
+			Controller = BlueprintBeingCustomized->GetController(GraphBeingCustomized.Get());
 			if(Controller)
 			{
 				Controller->OpenUndoBracket(FString::Printf(TEXT("Reset %s to Default"), *InPropertyHandle->GetProperty()->GetName()));
 			}
 		}
 
-		const EPropertyChangeType::Type ChangeType = EPropertyChangeType::ValueSet;
-
-		const TArray<uint8*> AllMemoryBeingCustomized = GetMemoryBeingCustomized();
-		for (int32 Index = 0; Index < AllMemoryBeingCustomized.Num(); Index++)
+		TransformType Transform;
+		switch(InTransformComponent)
 		{
-			const uint8* Memory = AllMemoryBeingCustomized[Index];
-			if (Memory != nullptr && InPropertyHandle->IsValidHandle())
+			case ESlateTransformComponent::Location:
 			{
-				TransformType& Transform = ContainerMemoryBlockToValueRef<TransformType>((uint8*)Memory, Identity, PropertyChain, PropertyArrayIndices);
-				TransformType PreviousTransform = Transform;
-
-				switch(InTransformComponent)
-				{
-					case ESlateTransformComponent::Location:
-					{
-						Transform.SetLocation(DefaultValue.GetLocation());
-						break;
-					}
-					case ESlateTransformComponent::Rotation:
-					{
-						Transform.SetRotation(DefaultValue.GetRotation());
-						break;
-					}
-					case ESlateTransformComponent::Scale:
-					{
-						Transform.SetScale3D(DefaultValue.GetScale3D());
-						break;
-					}
-					case ESlateTransformComponent::Max:
-					default:
-					{
-						Transform.SetLocation(DefaultValue.GetLocation());
-						break;
-					}
-				}
-				
-				if(!PreviousTransform.Equals(Transform))
-				{
-					InPropertyHandle->NotifyPostChange(ChangeType);
-				}
+				Transform.SetLocation(DefaultValue.GetLocation());
+				break;
+			}
+			case ESlateTransformComponent::Rotation:
+			{
+				Transform.SetRotation(DefaultValue.GetRotation());
+				break;
+			}
+			case ESlateTransformComponent::Scale:
+			{
+				Transform.SetScale3D(DefaultValue.GetScale3D());
+				break;
+			}
+			case ESlateTransformComponent::Max:
+			{
+				Transform.SetLocation(DefaultValue.GetLocation());
+				Transform.SetRotation(DefaultValue.GetRotation());
+				Transform.SetScale3D(DefaultValue.GetScale3D());
+				break;
+			}
+			default:
+			{
+				check(false);
 			}
 		}
-
+		SetTransformComponent(InTransformComponent, Transform);
+				
 		if(Controller)
 		{
 			Controller->CloseUndoBracket();
 		}
 	});
 
-	WidgetArgs.OnCopyToClipboard_Lambda([this, InPropertyHandle](
-		ESlateTransformComponent::Type InComponent
+	WidgetArgs.OnCopyToClipboard_Lambda([this, InPropertyHandle, GetTransformComponent](
+		ESlateTransformComponent::Type InTransformComponent
 		)
 	{
 		TOptional<FReal> Result;
@@ -3360,52 +3624,44 @@ void FRigVMGraphMathTypeDetailCustomization::ConfigureTransformWidgetArgs(TShare
 			return;
 		}
 
-		const TArray<uint8*> MemoryBlocks = GetMemoryBeingCustomized();
-		for(uint8* MemoryBlock: MemoryBlocks)
-		{
-			if(MemoryBlock)
-			{
-				const TransformType& Transform = ContainerMemoryBlockToValueRef<TransformType>(MemoryBlock, Identity, PropertyChain, PropertyArrayIndices);
-				FString Content;
-				switch(InComponent)
-				{
-					case ESlateTransformComponent::Location:
-					{
-						const FVector Data = Transform.GetLocation();
-						TBaseStructure<FVector>::Get()->ExportText(Content, &Data, &Data, nullptr, PPF_None, nullptr);
-						break;
-					}
-					case ESlateTransformComponent::Rotation:
-					{
-						const FRotator Data = Transform.Rotator();
-						TBaseStructure<FRotator>::Get()->ExportText(Content, &Data, &Data, nullptr, PPF_None, nullptr);
-						break;
-					}
-					case ESlateTransformComponent::Scale:
-					{
-						const FVector Data = Transform.GetScale3D();
-						TBaseStructure<FVector>::Get()->ExportText(Content, &Data, &Data, nullptr, PPF_None, nullptr);
-						break;
-					}
-					case ESlateTransformComponent::Max:
-					default:
-					{
-						TBaseStructure<TransformType>::Get()->ExportText(Content, &Transform, &Transform, nullptr, PPF_None, nullptr);
-						break;
-					}
-				}
+		const TransformType Transform = GetTransformComponent(InTransformComponent);
 
-				if(!Content.IsEmpty())
-				{
-					FPlatformApplicationMisc::ClipboardCopy(*Content);
-				}
+		FString Content;
+		switch(InTransformComponent)
+		{
+			case ESlateTransformComponent::Location:
+			{
+				const FVector Data = Transform.GetLocation();
+				TBaseStructure<FVector>::Get()->ExportText(Content, &Data, &Data, nullptr, PPF_None, nullptr);
+				break;
 			}
+			case ESlateTransformComponent::Rotation:
+			{
+				const FRotator Data = Transform.Rotator();
+				TBaseStructure<FRotator>::Get()->ExportText(Content, &Data, &Data, nullptr, PPF_None, nullptr);
+				break;
+			}
+			case ESlateTransformComponent::Scale:
+			{
+				const FVector Data = Transform.GetScale3D();
+				TBaseStructure<FVector>::Get()->ExportText(Content, &Data, &Data, nullptr, PPF_None, nullptr);
+				break;
+			}
+			case ESlateTransformComponent::Max:
+			default:
+			{
+				TBaseStructure<TransformType>::Get()->ExportText(Content, &Transform, &Transform, nullptr, PPF_None, nullptr);
+				break;
+			}
+		}
+
+		if(!Content.IsEmpty())
+		{
+			FPlatformApplicationMisc::ClipboardCopy(*Content);
 		}
 	});
 
-	WidgetArgs.OnPasteFromClipboard_Lambda([this, InPropertyHandle, OnNumericValueChanged](
-		ESlateTransformComponent::Type InComponent
-		)
+	WidgetArgs.OnPasteFromClipboard_Lambda([this, InPropertyHandle, SetTransformComponent](ESlateTransformComponent::Type InTransformComponent)
 	{
 		FString Content;
 		FPlatformApplicationMisc::ClipboardPaste(Content);
@@ -3415,11 +3671,6 @@ void FRigVMGraphMathTypeDetailCustomization::ConfigureTransformWidgetArgs(TShare
 			return;
 		}
 
-		if (ObjectsBeingCustomized.IsEmpty() && StructsBeingCustomized.IsEmpty())
-		{
-			return;
-		}
-
 		TOptional<FReal> Result;
 		FEditPropertyChain PropertyChain;
 		TArray<int32> PropertyArrayIndices;
@@ -3430,86 +3681,70 @@ void FRigVMGraphMathTypeDetailCustomization::ConfigureTransformWidgetArgs(TShare
 		}
 
 		URigVMController* Controller = nullptr;
-		if(BlueprintBeingCustomized && GraphBeingCustomized)
+		if (TStrongObjectPtr<URigVMBlueprint> Blueprint = BlueprintBeingCustomized.Pin(); GraphBeingCustomized.IsValid())
 		{
-			Controller = BlueprintBeingCustomized->GetController(GraphBeingCustomized);
+			Controller = BlueprintBeingCustomized->GetController(GraphBeingCustomized.Get());
 			Controller->OpenUndoBracket(FString::Printf(TEXT("Set %s"), *InPropertyHandle->GetProperty()->GetName()));
 		}
-		
-		const EPropertyChangeType::Type ChangeType = EPropertyChangeType::ValueSet;
 
-		const TArray<uint8*> AllMemoryBeingCustomized = GetMemoryBeingCustomized();
-		for (int32 Index = 0; Index < AllMemoryBeingCustomized.Num(); Index++)
+		// Apply the new value
 		{
-			const uint8* Memory = AllMemoryBeingCustomized[Index];
-			if (Memory != nullptr && InPropertyHandle->IsValidHandle())
+			class FRigPasteTransformWidgetErrorPipe : public FOutputDevice
 			{
-				TransformType& Transform = ContainerMemoryBlockToValueRef<TransformType>((uint8*)Memory, Identity, PropertyChain, PropertyArrayIndices);
-				const TransformType PreviousTransform = Transform;
-
-				// Apply the new value
+			public:
+				
+				int32 NumErrors;
+				
+				FRigPasteTransformWidgetErrorPipe()
+					: FOutputDevice()
+					, NumErrors(0)
 				{
-					class FRigPasteTransformWidgetErrorPipe : public FOutputDevice
-					{
-					public:
+				}
 				
-						int32 NumErrors;
+				virtual void Serialize(const TCHAR* V, ELogVerbosity::Type Verbosity, const class FName& Category) override
+				{
+					UE_LOG(LogRigVM, Error, TEXT("Error Pasting to Widget: %s"), V);
+					NumErrors++;
+				}
+			};
 				
-						FRigPasteTransformWidgetErrorPipe()
-							: FOutputDevice()
-							, NumErrors(0)
-						{
-						}
-				
-						virtual void Serialize(const TCHAR* V, ELogVerbosity::Type Verbosity, const class FName& Category) override
-						{
-							UE_LOG(LogRigVM, Error, TEXT("Error Pasting to Widget: %s"), V);
-							NumErrors++;
-						}
-					};
-				
-					FRigPasteTransformWidgetErrorPipe ErrorPipe;
-					
-					switch(InComponent)
-					{
-						case ESlateTransformComponent::Location:
-						{
-							FVector Data = Transform.GetLocation();
-							TBaseStructure<FVector>::Get()->ImportText(*Content, &Data, nullptr, PPF_None, &ErrorPipe, TBaseStructure<FVector>::Get()->GetName(), true);
-							Transform.SetLocation(Data);
-							break;
-						}
-						case ESlateTransformComponent::Rotation:
-						{
-							FRotator Data = Transform.Rotator();
-							TBaseStructure<FRotator>::Get()->ImportText(*Content, &Data, nullptr, PPF_None, &ErrorPipe, TBaseStructure<FRotator>::Get()->GetName(), true);
-							FQuat Quat = Data.Quaternion();
-							Transform.SetRotation(Quat);
+			FRigPasteTransformWidgetErrorPipe ErrorPipe;
+
+			TransformType Transform;
+			switch(InTransformComponent)
+			{
+				case ESlateTransformComponent::Location:
+				{
+					FVector Data = FVector::ZeroVector;
+					TBaseStructure<FVector>::Get()->ImportText(*Content, &Data, nullptr, PPF_None, &ErrorPipe, TBaseStructure<FVector>::Get()->GetName(), true);
+					Transform.SetLocation(Data);
+					break;
+				}
+				case ESlateTransformComponent::Rotation:
+				{
+					FRotator Data = FRotator::ZeroRotator;
+					TBaseStructure<FRotator>::Get()->ImportText(*Content, &Data, nullptr, PPF_None, &ErrorPipe, TBaseStructure<FRotator>::Get()->GetName(), true);
+					FQuat Quat = Data.Quaternion();
+					Transform.SetRotation(Quat);
 							
-							break;
-						}
-						case ESlateTransformComponent::Scale:
-						{
-							FVector Data = Transform.GetScale3D();
-							TBaseStructure<FVector>::Get()->ImportText(*Content, &Data, nullptr, PPF_None, &ErrorPipe, TBaseStructure<FVector>::Get()->GetName(), true);
-							Transform.SetScale3D(Data);
-							break;
-						}
-						case ESlateTransformComponent::Max:
-						default:
-						{
-							TBaseStructure<TransformType>::Get()->ImportText(*Content, &Transform, nullptr, PPF_None, &ErrorPipe, TBaseStructure<TransformType>::Get()->GetName(), true);
-							break;
-						}
-					}
-				
-					if(ErrorPipe.NumErrors == 0 && !PreviousTransform.Equals(Transform))
-					{
-						InPropertyHandle->NotifyPostChange(ChangeType);
-					}
+					break;
+				}
+				case ESlateTransformComponent::Scale:
+				{
+					FVector Data = FVector::OneVector;
+					TBaseStructure<FVector>::Get()->ImportText(*Content, &Data, nullptr, PPF_None, &ErrorPipe, TBaseStructure<FVector>::Get()->GetName(), true);
+					Transform.SetScale3D(Data);
+					break;
+				}
+				case ESlateTransformComponent::Max:
+				default:
+				{
+					TBaseStructure<TransformType>::Get()->ImportText(*Content, &Transform, nullptr, PPF_None, &ErrorPipe, TBaseStructure<TransformType>::Get()->GetName(), true);
+					break;
 				}
 			}
-		}
+			SetTransformComponent(InTransformComponent, Transform);
+		}		
 		
 		if (Controller)
 		{
@@ -3519,31 +3754,28 @@ void FRigVMGraphMathTypeDetailCustomization::ConfigureTransformWidgetArgs(TShare
 }
 
 template<typename TransformType>
-void FRigVMGraphMathTypeDetailCustomization::MakeTransformHeaderRow(TSharedRef<class IPropertyHandle> InPropertyHandle, FDetailWidgetRow& HeaderRow, IPropertyTypeCustomizationUtils& StructCustomizationUtils)
+void FRigVMGraphMathTypeDetailCustomization::MakeTransformHeaderRow(TSharedRef<class IPropertyHandle> InPropertyHandle, FDetailWidgetRow& HeaderRow, IPropertyTypeCustomizationUtils& StructCustomizationUtils, TConstArrayView<FName> ComponentNames)
 {
 	typename SAdvancedTransformInputBox<TransformType>::FArguments WidgetArgs;
-	ConfigureTransformWidgetArgs<TransformType>(InPropertyHandle, WidgetArgs);
+	ConfigureTransformWidgetArgs<TransformType>(InPropertyHandle, WidgetArgs, ComponentNames);
 
 	SAdvancedTransformInputBox<TransformType>::ConfigureHeader(HeaderRow, InPropertyHandle->GetPropertyDisplayName(), InPropertyHandle->GetToolTipText(), WidgetArgs);
 	SAdvancedTransformInputBox<TransformType>::ConfigureComponentWidgetRow(HeaderRow, ESlateTransformComponent::Max, WidgetArgs);
 }
 	
 template<typename TransformType>
-void FRigVMGraphMathTypeDetailCustomization::MakeTransformChildren(TSharedRef<class IPropertyHandle> InPropertyHandle, IDetailChildrenBuilder& StructBuilder, IPropertyTypeCustomizationUtils& StructCustomizationUtils)
+void FRigVMGraphMathTypeDetailCustomization::MakeTransformChildren(TSharedRef<class IPropertyHandle> InPropertyHandle, IDetailChildrenBuilder& StructBuilder, IPropertyTypeCustomizationUtils& StructCustomizationUtils, TConstArrayView<FName> ComponentNames)
 {
-	FDetailWidgetRow* LocationRow = nullptr;
-	FDetailWidgetRow* RotationRow = nullptr;
-	FDetailWidgetRow* ScaleRow = nullptr;
-
 	typename SAdvancedTransformInputBox<TransformType>::FArguments WidgetArgs;
-	ConfigureTransformWidgetArgs<TransformType>(InPropertyHandle, WidgetArgs);
+	ConfigureTransformWidgetArgs<TransformType>(InPropertyHandle, WidgetArgs, ComponentNames);
 
-	const FString StandaloneWidgetMetadata = InPropertyHandle->GetMetaData(TEXT("SStandaloneCustomizedValueWidget"));
-	const bool IsUsingStandaloneWidget = StandaloneWidgetMetadata.Equals(TEXT("True"));
+	const FName TranslationName = GetTranslationPropertyName<TransformType>();
+	const FName RotationName = GetRotationPropertyName<TransformType>();
+	const FName ScaleName = GetScalePropertyName<TransformType>();
 	
-	LocationRow = &StructBuilder.AddCustomRow(LOCTEXT("TransformLocation", "Location"));
-	RotationRow = &StructBuilder.AddCustomRow(LOCTEXT("TransformRotation", "Rotation"));
-	ScaleRow = &StructBuilder.AddCustomRow(LOCTEXT("TransformScale", "Scale"));
+	FDetailWidgetRow* LocationRow = &StructBuilder.AddProperty(InPropertyHandle->GetChildHandle(TranslationName).ToSharedRef()).CustomWidget();
+	FDetailWidgetRow* RotationRow = &StructBuilder.AddProperty(InPropertyHandle->GetChildHandle(RotationName).ToSharedRef()).CustomWidget();
+	FDetailWidgetRow* ScaleRow = &StructBuilder.AddProperty(InPropertyHandle->GetChildHandle(ScaleName).ToSharedRef()).CustomWidget();
 	
 	SAdvancedTransformInputBox<TransformType>::ConfigureComponentWidgetRow(*LocationRow, ESlateTransformComponent::Location, WidgetArgs);
 	SAdvancedTransformInputBox<TransformType>::ConfigureComponentWidgetRow(*RotationRow, ESlateTransformComponent::Rotation, WidgetArgs);
@@ -3551,9 +3783,8 @@ void FRigVMGraphMathTypeDetailCustomization::MakeTransformChildren(TSharedRef<cl
 }
 
 FRigVMGraphMathTypeDetailCustomization::FRigVMGraphMathTypeDetailCustomization()
-: ScriptStruct(nullptr)
-, BlueprintBeingCustomized(nullptr)
-, GraphBeingCustomized(nullptr)
+	: BlueprintBeingCustomized(nullptr)
+	, GraphBeingCustomized(nullptr)
 {
 }
 
@@ -3563,13 +3794,8 @@ void FRigVMGraphMathTypeDetailCustomization::CustomizeHeader(TSharedRef<IPropert
 	TArray<UObject*> Objects;
 	InPropertyHandle->GetOuterObjects(Objects);
 
-	StructsBeingCustomized.Reset();
-	InPropertyHandle->GetOuterStructs(StructsBeingCustomized);
-
 	for (UObject* Object : Objects)
 	{
-		ObjectsBeingCustomized.Add(Object);
-
 		if(BlueprintBeingCustomized == nullptr)
 		{
 			BlueprintBeingCustomized = Object->GetTypedOuter<URigVMBlueprint>();
@@ -3581,9 +3807,9 @@ void FRigVMGraphMathTypeDetailCustomization::CustomizeHeader(TSharedRef<IPropert
 		}
 	}
 
-	FProperty* Property = InPropertyHandle->GetProperty();
+	const FProperty* Property = InPropertyHandle->GetProperty();
 	const FStructProperty* StructProperty = CastField<FStructProperty>(Property);
-	ScriptStruct = StructProperty->Struct;
+	const UScriptStruct* ScriptStruct = StructProperty->Struct;
 
 	if(ScriptStruct == TBaseStructure<FVector>::Get())
 	{
@@ -3607,11 +3833,11 @@ void FRigVMGraphMathTypeDetailCustomization::CustomizeHeader(TSharedRef<IPropert
 	}
 	else if(ScriptStruct == TBaseStructure<FTransform>::Get())
 	{
-		MakeTransformHeaderRow<FTransform>(InPropertyHandle, HeaderRow, StructCustomizationUtils);
+		MakeTransformHeaderRow<FTransform>(InPropertyHandle, HeaderRow, StructCustomizationUtils, TransformComponentNames);
 	}
 	else if(ScriptStruct == TBaseStructure<FEulerTransform>::Get())
 	{
-		MakeTransformHeaderRow<FEulerTransform>(InPropertyHandle, HeaderRow, StructCustomizationUtils);
+		MakeTransformHeaderRow<FEulerTransform>(InPropertyHandle, HeaderRow, StructCustomizationUtils, EulerTransformComponentNames);
 	}
 }
 
@@ -3628,8 +3854,6 @@ void FRigVMGraphMathTypeDetailCustomization::CustomizeChildren(TSharedRef<IPrope
 
 	for (UObject* Object : Objects)
 	{
-		ObjectsBeingCustomized.Add(Object);
-
 		if(BlueprintBeingCustomized == nullptr)
 		{
 			BlueprintBeingCustomized = Object->GetTypedOuter<URigVMBlueprint>();
@@ -3641,20 +3865,17 @@ void FRigVMGraphMathTypeDetailCustomization::CustomizeChildren(TSharedRef<IPrope
 		}
 	}
 
-	StructsBeingCustomized.Reset();
-	InPropertyHandle->GetOuterStructs(StructsBeingCustomized);
-
-	FProperty* Property = InPropertyHandle->GetProperty();
+	const FProperty* Property = InPropertyHandle->GetProperty();
 	const FStructProperty* StructProperty = CastField<FStructProperty>(Property);
-	ScriptStruct = StructProperty->Struct;
+	const UScriptStruct* ScriptStruct = StructProperty->Struct;
 
 	if(ScriptStruct == TBaseStructure<FTransform>::Get())
 	{
-		MakeTransformChildren<FTransform>(InPropertyHandle, StructBuilder, StructCustomizationUtils);
+		MakeTransformChildren<FTransform>(InPropertyHandle, StructBuilder, StructCustomizationUtils, TransformComponentNames);
 	}
 	else if(ScriptStruct == TBaseStructure<FEulerTransform>::Get())
 	{
-		MakeTransformChildren<FEulerTransform>(InPropertyHandle, StructBuilder, StructCustomizationUtils);
+		MakeTransformChildren<FEulerTransform>(InPropertyHandle, StructBuilder, StructCustomizationUtils, EulerTransformComponentNames);
 	}
 }
 

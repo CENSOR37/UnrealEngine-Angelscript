@@ -60,10 +60,10 @@ namespace UE
 			}
 
 		private:
-			uint_least32_t Line;
-			uint_least32_t Column;
-			const char* FileName;
-			const char* FunctionName;
+			uint_least32_t Line = 0;
+			uint_least32_t Column = 0;
+			const char* FileName = nullptr;
+			const char* FunctionName = nullptr;
 		};
 	#endif // __cpp_lib_source_location
 #else // UE_INCLUDE_SOURCE_LOCATION
@@ -101,7 +101,7 @@ namespace UE
 		 * #include "SourceLocationUtils.h"
 		 * 
 		 * void MyFunction(int Param1, int Param2, UE::FSourceLocation Location = UE::FSourceLocation::Current()) {
-		 *    UE_LOG(TEXT("My caller is %s"), *UE::SourceLocation::ToFullString(Location));
+		 *    UE_LOG(TEXT("My caller is %s"), *UE::SourceLocation::Full(Location).ToString());
 		 * }
 		 */
 		static UE_CONSTEVAL FSourceLocation Current(FSourceLocationImpl Impl = FSourceLocationImpl::current()) noexcept

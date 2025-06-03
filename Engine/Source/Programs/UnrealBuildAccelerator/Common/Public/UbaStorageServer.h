@@ -11,11 +11,11 @@ namespace uba
 	{
 		StorageServerCreateInfo(NetworkServer& s, const tchar* rootDir_, LogWriter& writer) : StorageCreateInfo(rootDir_, writer), server(s) { workManager = &server; }
 
-		void Apply(Config& config);
+		void Apply(const Config& config);
 
 		NetworkServer& server;
-		bool allowFallback = true; // Will fallback to file system to recalculate cas if cas content does not exist anymore
-		bool writeRecievedCasFilesToDisk = false;
+		bool allowHintAsFallback = true; // Will fallback to file system to recalculate cas if cas content does not exist anymore
+		bool writeReceivedCasFilesToDisk = false; // Write received files to disk. This is only useful if we expect same file to be written multiple times (requires deterministic outputs ofc)
 		const tchar* zone = TC("");
 	};
 
@@ -37,16 +37,16 @@ namespace uba
 	protected:
 
 		virtual bool GetZone(StringBufferBase& out) override;
-		virtual bool RetrieveCasFile(RetrieveResult& out, const CasKey& casKey, const tchar* hint, FileMappingBuffer* mappingBuffer = nullptr, u64 memoryMapAlignment = 1, bool allowProxy = true) override;
-		virtual bool StoreCasFile(CasKey& out, StringKey fileNameKey, const tchar* fileName, FileMappingHandle mappingHandle, u64 mappingOffset, u64 fileSize, const tchar* hint, bool deferCreation = false, bool keepMappingInMemory = false) override;
-		virtual bool WriteCompressed(WriteResult& out, const tchar* from, const tchar* toFile) override;
+		virtual bool RetrieveCasFile(RetrieveResult& out, const CasKey& casKey, const tchar* hint, FileMappingBuffer* mappingBuffer = nullptr, u64 memoryMapAlignment = 1, bool allowProxy = true, u32 clientId = 0) override;
 		virtual bool IsDisallowedPath(const tchar* fileName) override;
 		virtual void SetTrace(Trace* trace, bool detailed) override;
 		virtual bool HasProxy(u32 clientId) override;
 
 		void OnDisconnected(u32 clientId);
-		bool HandleMessage(const ConnectionInfo& connectionInfo, u8 messageType, BinaryReader& reader, BinaryWriter& writer);
+		bool HandleMessage(const ConnectionInfo& connectionInfo, const WorkContext& workContext, u8 messageType, BinaryReader& reader, BinaryWriter& writer);
 		bool WaitForWritten(CasEntry& casEntry, ScopedWriteLock& entryLock, const ConnectionInfo& connectionInfo, const tchar* hint);
+		bool VerifyExists(bool& outExists, CasEntry& casEntry, ScopedWriteLock& entryLock, const CasKey& casKey);
+		bool GetProxy(BinaryWriter& writer, u32 clientId, bool writeCasHeader);
 
 		u16 PopId();
 		void PushId(u16 id);
@@ -60,11 +60,11 @@ namespace uba
 		static constexpr u8 ServiceId = StorageServiceId;
 
 
-		ReaderWriterLock m_waitEntriesLock;
+		Futex m_waitEntriesLock;
 
 		struct WaitEntry
 		{
-			WaitEntry() : done(false) {}
+			WaitEntry() : done(true) {}
 			Event done;
 			bool Success = false;
 			u32 refCount = 0;
@@ -91,7 +91,7 @@ namespace uba
 		{
 			u32 clientId = ~0u;
 			Atomic<u64> left;
-			CasKey casKey;
+			CasEntry* casEntry;
 			Atomic<u64> sendCasTime;
 
 			FileHandle readFileHandle = InvalidFileHandle;
@@ -107,20 +107,9 @@ namespace uba
 		Atomic<u32> m_activeUnmap;
 
 
-		ReaderWriterLock m_availableIdsLock;
+		Futex m_availableIdsLock;
 		Vector<u16> m_availableIds;
 		u16 m_availableIdsHigh = 1;
-
-
-		struct ExternalFileMapping
-		{
-			FileMappingHandle mappingHandle;
-			u64 mappingOffset;
-			u64 fileSize;
-		};
-		ReaderWriterLock m_externalFileMappingsLock;
-		UnorderedMap<StringKey, ExternalFileMapping> m_externalFileMappings;
-
 
 		struct ProxyEntry
 		{
@@ -144,13 +133,13 @@ namespace uba
 		ReaderWriterLock m_connectionInfoLock;
 		UnorderedMap<u32, Info> m_connectionInfo;
 
-		ReaderWriterLock m_loadCasTableLock;
+		Futex m_loadCasTableLock;
 
 		Trace* m_trace = nullptr;
 
 		Vector<TString> m_disallowedPaths;
 
-		bool m_allowFallback;
-		bool m_writeRecievedCasFilesToDisk;
+		bool m_allowHintAsFallback;
+		bool m_writeReceivedCasFilesToDisk;
 	};
 }

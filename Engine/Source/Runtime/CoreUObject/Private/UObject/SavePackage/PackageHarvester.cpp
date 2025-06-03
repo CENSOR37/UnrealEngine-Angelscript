@@ -3,13 +3,19 @@
 
 #include "UObject/SavePackage/PackageHarvester.h"
 
-#include "InstancedReferenceSubobjectHelper.h"
+#include "Cooker/CookDependency.h"
 #include "Interfaces/ITargetPlatform.h"
+#include "Misc/PackageAccessTracking.h"
 #include "UObject/OverridableManager.h"
+#include "UObject/PropertyPortFlags.h"
 #include "UObject/SavePackage/SaveContext.h"
 #include "UObject/SavePackage/SavePackageUtilities.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UObjectHash.h"
+#include "UObject/UObjectSerializeContext.h"
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+#include "VerseVM/VVMPackage.h"
+#endif
 
 EObjectMark GenerateMarksForObject(const UObject* InObject, FSaveContext& SaveContext)
 {
@@ -77,29 +83,35 @@ EObjectMark GenerateMarksForObject(const UObject* InObject, FSaveContext& SaveCo
 	return Marks;
 }
 
-bool ConditionallyExcludeObjectForRealm(FSaveContext& SaveContext, TObjectPtr<UObject> Obj, ESaveRealm HarvestingContext)
+bool ConditionallyExcludeObjectForRealm(FSaveContext& SaveContext, TObjectPtr<UObject> ObjPtr,
+	UE::SavePackageUtilities::FObjectStatus& ObjectStatus, ESaveRealm HarvestingContext)
 {
-	if (!Obj || Obj.GetPackage().GetFName() == GLongCoreUObjectPackageName)
+	using namespace UE::SavePackageUtilities;
+
+	if (!ObjPtr || ObjPtr.GetPackage().GetFName() == GLongCoreUObjectPackageName)
 	{
 		// No object or in CoreUObject, don't exclude
 		return false;
 	}
 	FHarvestedRealm& RealmBeingChecked = SaveContext.GetHarvestedRealm(HarvestingContext);
-	if (RealmBeingChecked.IsExcluded(Obj))
+	if (RealmBeingChecked.IsExcluded(ObjPtr))
 	{
 		return true;
 	}
-	if (RealmBeingChecked.IsIncluded(Obj))
+	if (RealmBeingChecked.IsIncluded(ObjPtr))
 	{
 		return false;
 	}
-	if (RealmBeingChecked.IsNotExcluded(Obj))
+	if (RealmBeingChecked.IsNotExcluded(ObjPtr))
 	{
 		return false;
 	}
 
 	const EObjectMark ExcludedObjectMarks = SaveContext.GetExcludedObjectMarks(HarvestingContext);
 	const ITargetPlatform* TargetPlatform = SaveContext.GetTargetPlatform();
+
+	UObject* Obj = SaveContext.ResolveForSave(ObjPtr, ObjectStatus);
+
 	EObjectMark ObjectMarks = GenerateMarksForObject(Obj, SaveContext);
 	if (!!(ObjectMarks & ExcludedObjectMarks))
 	{
@@ -109,16 +121,23 @@ bool ConditionallyExcludeObjectForRealm(FSaveContext& SaveContext, TObjectPtr<UO
 
 	// If the object class is excluded, the object must be excluded too
 	bool bApplyHasNonEditorOnlyReferences = EnumHasAnyFlags(SaveContext.GetEditorOnlyObjectFlags(),
-		UE::SavePackageUtilities::EEditorOnlyObjectFlags::ApplyHasNonEditorOnlyReferences);
+		EEditorOnlyObjectFlags::ApplyHasNonEditorOnlyReferences);
 	bool bIgnoreEditorOnlyClass = bApplyHasNonEditorOnlyReferences && Obj->HasNonEditorOnlyReferences();
-	if (!bIgnoreEditorOnlyClass && ConditionallyExcludeObjectForRealm(SaveContext, Obj->GetClass(), HarvestingContext))
+	if (!bIgnoreEditorOnlyClass)
 	{
-		RealmBeingChecked.AddExcluded(Obj);
-		return true;
+		TObjectPtr<UObject> Class = Obj->GetClass();
+		FObjectStatus& ClassStatus = SaveContext.GetCachedObjectStatus(Class);
+		if (ConditionallyExcludeObjectForRealm(SaveContext, Class, ClassStatus, HarvestingContext))
+		{
+			RealmBeingChecked.AddExcluded(Obj);
+			return true;
+		}
 	}
 
 	// If the object outer is excluded, the object must be excluded too
-	if (ConditionallyExcludeObjectForRealm(SaveContext, Obj.GetOuter(), HarvestingContext))
+	TObjectPtr<UObject> Outer = Obj->GetOuter();
+	FObjectStatus& OuterStatus = SaveContext.GetCachedObjectStatus(Outer);
+	if (ConditionallyExcludeObjectForRealm(SaveContext, Outer, OuterStatus, HarvestingContext))
 	{
 		RealmBeingChecked.AddExcluded(Obj);
 		return true;
@@ -131,19 +150,27 @@ bool ConditionallyExcludeObjectForRealm(FSaveContext& SaveContext, TObjectPtr<UO
 		if (ThisStruct)
 		{
 			UObject* SuperStruct = ThisStruct->GetSuperStruct();
-			if (SuperStruct && ConditionallyExcludeObjectForRealm(SaveContext, SuperStruct, HarvestingContext))
+			if (SuperStruct)
 			{
-				RealmBeingChecked.AddExcluded(Obj);
-				return true;
+				FObjectStatus& SuperStructStatus = SaveContext.GetCachedObjectStatus(SuperStruct);
+				if (ConditionallyExcludeObjectForRealm(SaveContext, SuperStruct, SuperStructStatus, HarvestingContext))
+				{
+					RealmBeingChecked.AddExcluded(Obj);
+					return true;
+				}
 			}
 		}
 
 		// Check archetype, this may not have been covered in the case of components
 		UObject* Archetype = Obj->GetArchetype();
-		if (Archetype && ConditionallyExcludeObjectForRealm(SaveContext, Archetype, HarvestingContext))
+		if (Archetype)
 		{
-			RealmBeingChecked.AddExcluded(Obj);
-			return true;
+			FObjectStatus& ArchetypeStatus = SaveContext.GetCachedObjectStatus(Archetype);
+			if (ConditionallyExcludeObjectForRealm(SaveContext, Archetype, ArchetypeStatus, HarvestingContext))
+			{
+				RealmBeingChecked.AddExcluded(Obj);
+				return true;
+			}
 		}
 	}
 
@@ -170,13 +197,45 @@ bool DoesObjectNeedLoadForEditorGame(UObject* InObject)
 	return bNeedsLoadForEditorGame;
 }
 
+namespace UE::SavePackageUtilities::Private
+{
+
+FArchiveSavePackageCollector::FArchiveSavePackageCollector(FArchiveSavePackageData& InSavePackageData,
+	bool bFilterEditorOnly, bool bSaveUnversioned, bool bCooking)
+	: FArchiveUObject()
+{
+	SetArchiveFlags(InSavePackageData, bFilterEditorOnly, bSaveUnversioned, bCooking);
+}
+
+void FArchiveSavePackageCollector::SetArchiveFlags(FArchiveSavePackageData& InSavePackageData,
+	bool bFilterEditorOnly, bool bSaveUnversioned, bool bCooking)
+{
+	this->SetIsSaving(true);
+	this->SetIsPersistent(true);
+	ArIsObjectReferenceCollector = true;
+	ArShouldSkipBulkData = true;
+	ArIgnoreClassGeneratedByRef = bCooking;
+
+	this->SetPortFlags(GetSavePackagePortFlags());
+	this->SetFilterEditorOnly(bFilterEditorOnly);
+	this->SetSavePackageData(&InSavePackageData);
+	this->SetUseUnversionedPropertySerialization(bSaveUnversioned);
+}
+
+uint32 GetSavePackagePortFlags()
+{
+	return PPF_DeepCompareInstances | PPF_DeepCompareDSOsOnly;
+}
+
+} // namespace UE::SavePackageUtilities::Private
+
 FPackageHarvester::FExportScope::FExportScope(FPackageHarvester& InHarvester, const FExportWithContext& InToProcess)
 	: Harvester(InHarvester)
 	, PreviousExportHarvestingRealms(InHarvester.CurrentExportHarvestingRealms)
 	, bPreviousFilterEditorOnly(InHarvester.IsFilterEditorOnly())
 {
 	check(!Harvester.HasAnyExportHarvestingRealms());
-	Harvester.CurrentExportDependencies = { InToProcess.Export };
+	Harvester.CurrentExportDependencies = { InToProcess.Export, InToProcess.CellExport };
 	Harvester.CurrentExportHarvestingRealms = InToProcess.HarvestedFromRealms;
 
 	if (Harvester.CurrentExportHarvestingRealms.Contains(ESaveRealm::Optional))
@@ -291,25 +350,28 @@ FPackageHarvester::FHarvestScope FPackageHarvester::EnterConditionalOptionalObje
 		return Scope;
 	}
 
-	// No matter the realm referring to it, optional objects are added into the optional realm
-	ForEachExportHarvestingRealm([this, Object](ESaveRealm HarvestingRealm)
+	// It is illegal for a non-optional used-in-game object to reference an optional object
+	// Give an error if the referer is not optional and is not editoronly.
+	// An example of an editor-only object refererring to an optional object is a UObjectRedirector.
+	UObject* Ref = CurrentExportDependencies.CurrentExport;
+	if (Ref)
+	{
+		// TODO: Change IsEditorOnlyObject to also test NeedsLoadForClient and NeedsLoadForServer, 
+		// and then change this location to call IsEditorOnlyObject
+		bool bEditorOnly = Ref->IsEditorOnly() || (!Ref->NeedsLoadForClient() && !Ref->NeedsLoadForServer());
+		if (!bEditorOnly)
 		{
-			// It is illegal for a non-optional used-in-game object to reference an optional object
-			// Give an error if the referer is not optional and is not editoronly.
-			// An example of an editor-only object refererring to an optional object is a UObjectRedirector.
-			UObject* Ref = CurrentExportDependencies.CurrentExport;
-			if (HarvestingRealm != ESaveRealm::Optional && Ref)
+			ForEachExportHarvestingRealm([this, Ref, Object](ESaveRealm HarvestingRealm)
 			{
-				// TODO: Change IsEditorOnlyObject to also test NeedsLoadForClient and NeedsLoadForServer, 
-				// and then change this location to call IsEditorOnlyObject
-				bool bEditorOnly = Ref->IsEditorOnly() || (!Ref->NeedsLoadForClient() && !Ref->NeedsLoadForServer());
-				if (!bEditorOnly)
+				if (HarvestingRealm != ESaveRealm::Optional)
 				{
 					SaveContext.RecordIllegalReference(Ref, Object, EIllegalRefReason::ReferenceToOptional);
 				}
-			}
-		});
+			});
+		}
+	}
 
+	// No matter the realm referring to it, optional objects are added into the optional realm
 	CurrentExportHarvestingRealms.Reset();
 	CurrentExportHarvestingRealms.Add(ESaveRealm::Optional);
 	return Scope;
@@ -325,12 +387,13 @@ FPackageHarvester::FHarvestScope FPackageHarvester::EnterNewExportOnlyScope(UObj
 	return Scope;
 }
 
-FPackageHarvester::FHarvestScope FPackageHarvester::EnterNotExcludedScope(TObjectPtr<UObject> Object)
+FPackageHarvester::FHarvestScope FPackageHarvester::EnterNotExcludedScope(TObjectPtr<UObject> Object,
+	UE::SavePackageUtilities::FObjectStatus& ObjectStatus)
 {
 	FHarvestScope Scope(*this);
-	CurrentExportHarvestingRealms.RemoveAllSwap([this, Object](ESaveRealm HarvestingRealm)
+	CurrentExportHarvestingRealms.RemoveAllSwap([this, Object, &ObjectStatus](ESaveRealm HarvestingRealm)
 		{
-			return ConditionallyExcludeObjectForRealm(SaveContext, Object, HarvestingRealm);
+			return ConditionallyExcludeObjectForRealm(SaveContext, Object, ObjectStatus, HarvestingRealm);
 		}, EAllowShrinking::No);
 	return Scope;
 }
@@ -373,7 +436,35 @@ void FPackageHarvester::GetPreviouslyIncludedRealms(TObjectPtr<UObject> Object,
 	}
 }
 
-bool FPackageHarvester::IsObjNative(TObjectPtr<UObject> InObj)
+FPackageHarvester::FHarvestScope FPackageHarvester::EnterIncludedScope(Verse::VCell* Cell)
+{
+	FHarvestScope Scope(*this);
+	CurrentExportHarvestingRealms.RemoveAllSwap([this, Cell](ESaveRealm HarvestingRealm)
+		{
+			return !SaveContext.GetHarvestedRealm(HarvestingRealm).IsCellIncluded(Cell);
+		}, EAllowShrinking::No);
+	return Scope;
+}
+
+void FPackageHarvester::GetPreviouslyIncludedRealms(Verse::VCell* Cell,
+	FExportingRealmsArray& OutAlreadyIncluded, FExportingRealmsArray& OutNotAlreadyIncluded)
+{
+	OutAlreadyIncluded.Reset();
+	OutNotAlreadyIncluded.Reset();
+	for (ESaveRealm Realm : CurrentExportHarvestingRealms)
+	{
+		if (SaveContext.GetHarvestedRealm(Realm).IsCellIncluded(Cell))
+		{
+			OutAlreadyIncluded.Add(Realm);
+		}
+		else
+		{
+			OutNotAlreadyIncluded.Add(Realm);
+		}
+	}
+}
+
+bool FPackageHarvester::IsObjNative(UObject* InObj)
 {
 	bool bIsNative = InObj->IsNative();
 	UObject* Outer = InObj->GetOuter();
@@ -409,19 +500,10 @@ bool FPackageHarvester::HasAnyExportHarvestingRealms()
 }
 
 FPackageHarvester::FPackageHarvester(FSaveContext& InContext)
-	: SaveContext(InContext)
+	: UE::SavePackageUtilities::Private::FArchiveSavePackageCollector(InContext.GetArchiveSavePackageData(),
+		InContext.IsFilterEditorOnly(), InContext.IsSaveUnversionedProperties(), InContext.IsCooking())
+	, SaveContext(InContext)
 {
-	this->SetIsSaving(true);
-	this->SetIsPersistent(true);
-	ArIsObjectReferenceCollector = true;
-	ArShouldSkipBulkData = true;
-	ArIgnoreClassGeneratedByRef = SaveContext.IsCooking();
-
-	this->SetPortFlags(SaveContext.GetPortFlags());
-	this->SetFilterEditorOnly(SaveContext.IsFilterEditorOnly());
-	this->SetSavePackageData(&SaveContext.GetArchiveSavePackageData());
-	this->SetUseUnversionedPropertySerialization(SaveContext.IsSaveUnversionedProperties());
-
 	ResolveOverrides();
 	// Clear the SaveContext's Saveable cache. It was used earlier during RoutePreSave, and the PreSave functions
 	// may have modified RF_Transient or other flags on UObjects and therefore invalidated the cached result. It
@@ -438,8 +520,11 @@ FPackageHarvester::FExportWithContext FPackageHarvester::PopExportToProcess()
 
 void FPackageHarvester::ProcessExport(const FExportWithContext& InProcessContext)
 {
+	check(InProcessContext.Export && !InProcessContext.CellExport);
+
 	UObject* Export = InProcessContext.Export;
 	FExportScope HarvesterScope(*this, InProcessContext);
+	UE::FScopedObjectSerializeContext ObjectSerializeContext(Export, *this);
 
 	// Harvest its class; warn if class is not included
 	UClass* Class = Export->GetClass();
@@ -531,6 +616,16 @@ void FPackageHarvester::ProcessExport(const FExportWithContext& InProcessContext
 		Export->Serialize(*this);
 	}
 
+	{
+		// Register the object for the post save serialization if requested
+		FObjectSaveContextData& ObjectSaveContext = SaveContext.GetObjectSaveContext();
+		if (ObjectSaveContext.bRequestPostSaveSerialization)
+		{
+			SaveContext.AddObjectToPostSaveSerialization(Export);
+			ObjectSaveContext.bRequestPostSaveSerialization = false;
+		}
+	}
+
 	// Gather object preload dependencies
 	if (SaveContext.IsCooking())
 	{
@@ -569,7 +664,7 @@ void FPackageHarvester::ProcessExport(const FExportWithContext& InProcessContext
 	}
 }
 
-void FPackageHarvester::TryHarvestExport(UObject* InObject)
+void FPackageHarvester::TryHarvestExport(UObject* InObject, UE::SavePackageUtilities::FObjectStatus& ObjectStatus)
 {
 	check(!HasAnyExportHarvestingRealms());
 
@@ -598,13 +693,15 @@ void FPackageHarvester::TryHarvestExport(UObject* InObject)
 	}
 	CurrentExportHarvestingRealms = HarvestingRealms;
 
-	TryHarvestExportInternal(InObject);
+	TryHarvestExportInternal(InObject, ObjectStatus);
 }
 
-void FPackageHarvester::TryHarvestExportInternal(UObject* InObject)
+void FPackageHarvester::TryHarvestExportInternal(UObject* InObject, UE::SavePackageUtilities::FObjectStatus& ObjectStatus)
 {
+	using namespace UE::SavePackageUtilities;
+
 	// Those should have been already validated
-	check(InObject && InObject->IsInPackage(SaveContext.GetPackage()));
+	check(InObject && ObjectStatus.IsInSavePackage(InObject, SaveContext.GetPackage()));
 
 	// Switch to the Optional Realm if the Object is optional
 	FHarvestScope OptionalObjectScope = EnterConditionalOptionalObjectScope(InObject);
@@ -629,14 +726,14 @@ void FPackageHarvester::TryHarvestExportInternal(UObject* InObject)
 	}
 
 	// Check whether the object is unsaveable and skip adding it as an export to any realm if so
-	SaveContext.GetCachedObjectStatus(InObject).bAttemptedExport = true;
-	if (SaveContext.IsUnsaveable(InObject))
+	ObjectStatus.bAttemptedExport = true;
+	if (SaveContext.IsUnsaveable(InObject, ObjectStatus))
 	{
 		return;
 	}
 
 	// Filter out any realms in which the export is excluded
-	FHarvestScope NotExcludedScope = EnterNotExcludedScope(InObject);
+	FHarvestScope NotExcludedScope = EnterNotExcludedScope(InObject, ObjectStatus);
 	if (NotExcludedScope.IsEmpty())
 	{
 		return;
@@ -644,35 +741,77 @@ void FPackageHarvester::TryHarvestExportInternal(UObject* InObject)
 
 	HarvestExport(InObject);
 
+	// @todo: Remove this code once we know that the SubObjectsShadowSerialization works with SceneGraph and it is tested correctly.
 	// Objects that has overridable serialization enabled, needs to separately export their subobject independently of the property serializing it.
 	// This is because it needs to make a difference between the pointer that is overridden vs some properties inside the instanced sub object that are overridden.
-	if (FOverridableManager::Get().IsEnabled(*InObject))
+	if (!FOverridableSerializationLogic::HasCapabilities(FOverridableSerializationLogic::ECapabilities::SubObjectsShadowSerialization) && FOverridableManager::Get().IsEnabled(InObject))
 	{
-		TSet<UObject*> InstancedSubObjects;
-		FFindInstancedReferenceSubobjectHelper::GetInstancedSubObjects(InObject, InstancedSubObjects);
-		for (UObject* InstancedSubObject : InstancedSubObjects)
+		for (TPropertyValueIterator<FObjectProperty> ObjPropIt(InObject->GetClass(), InObject); ObjPropIt; ++ObjPropIt)
 		{
-			checkf(InstancedSubObject, TEXT("Expecting valid subobject"));
-
-			if (InstancedSubObject->IsInPackage(SaveContext.GetPackage()))
+			const FObjectProperty* ObjProp = ObjPropIt.Key();
+			if (ShouldSkipProperty(ObjProp))
 			{
-				TryHarvestExportInternal(InstancedSubObject);
+				continue;
 			}
+
+			UObject* ObjValue = ObjProp->GetObjectPropertyValue(ObjPropIt.Value());
+			if (!ObjValue || !ObjValue->IsInOuter(InObject))
+			{
+				continue;
+			}
+			FObjectStatus& ObjValueStatus = SaveContext.GetCachedObjectStatus(ObjValue);
+			if (!ObjValueStatus.IsInSavePackage(ObjValue, SaveContext.GetPackage()))
+			{
+				continue;
+			}
+
+			TryHarvestExportInternal(ObjValue, ObjValueStatus);
 		}
 	}
 }
 
-void FPackageHarvester::TryHarvestImport(TObjectPtr<UObject> InObject)
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+void FPackageHarvester::ProcessCellExport(const FExportWithContext& InProcessContext)
 {
+	check(!InProcessContext.Export && InProcessContext.CellExport);
+
+	Verse::VCell* Export = InProcessContext.CellExport;
+	FExportScope HarvesterScope(*this, InProcessContext);
+
+	Verse::FRunningContext Context = Verse::FRunningContextPromise{};
+	FStructuredArchiveFromArchive StructuredArchive(*this);
+	Verse::FStructuredArchiveVisitor Visitor(Context, StructuredArchive.GetSlot().EnterRecord());
+	Export->GetCppClassInfo()->SerializeLayout(Context, Export, Visitor);
+	Export->Serialize(Context, Visitor);
+}
+
+void FPackageHarvester::TryHarvestCellExport(Verse::VCell* InCell)
+{
+	check(!HasAnyExportHarvestingRealms());
+	check(SaveContext.IsCooking());
+
+	FHarvestScope ScopeSetHarvestingRealms(*this);
+	FExportingRealmsArray HarvestingRealms;
+	HarvestingRealms.Add(ESaveRealm::Game);
+	CurrentExportHarvestingRealms = HarvestingRealms;
+
+	HarvestCellExport(InCell);
+}
+#endif
+
+void FPackageHarvester::TryHarvestImport(TObjectPtr<UObject> InObject, UE::SavePackageUtilities::FObjectStatus& ObjectStatus)
+{
+	UE_COOK_RESULTPROJECTION_SCOPED(UE::Cook::ResultProjection::PackageAndClass);
+
 	// Those should have been already validated
-	check(InObject && !InObject->IsInPackage(SaveContext.GetPackage()));
+	check(InObject && !ObjectStatus.IsInSavePackage(InObject, SaveContext.GetPackage()))
 	if (InObject == nullptr)
 	{
 		return;
 	}
 
 	// Do not add unsaveable imports to any realm
-	if (SaveContext.IsUnsaveable(InObject))
+	if (SaveContext.IsUnsaveable(InObject, ObjectStatus))
 	{
 		return;
 	}
@@ -687,25 +826,27 @@ void FPackageHarvester::TryHarvestImport(TObjectPtr<UObject> InObject)
 	}
 
 	// Filter out any realms in which the import is excluded
-	FHarvestScope NotExcludedScope = EnterNotExcludedScope(InObject);
+	FHarvestScope NotExcludedScope = EnterNotExcludedScope(InObject, ObjectStatus);
 	if (NotExcludedScope.IsEmpty())
 	{
 		return;
 	}
 
 	HarvestImport(InObject);
-	ProcessImport(InObject);
+	ProcessImport(InObject, ObjectStatus);
 }
 
-void FPackageHarvester::ProcessImport(TObjectPtr<UObject> InObject)
+void FPackageHarvester::ProcessImport(TObjectPtr<UObject> InObjPtr,
+	UE::SavePackageUtilities::FObjectStatus& ObjectStatus)
 {
 	++CurrentExportDependencies.ProcessImportDepth;
 	ON_SCOPE_EXIT{ --CurrentExportDependencies.ProcessImportDepth; };
 
+	UObject* InObject = SaveContext.ResolveForSave(InObjPtr, ObjectStatus);
 	bool bIsNative = IsObjNative(InObject);
-	TObjectPtr<UObject> ObjOuter = InObject.GetOuter();
-	UClass* ObjClass = InObject.GetClass();
-	FName ObjName = InObject.GetFName();
+	TObjectPtr<UObject> ObjOuter = InObject->GetOuter();
+	UClass* ObjClass = InObject->GetClass();
+	FName ObjName = InObject->GetFName();
 	if (SaveContext.IsCooking())
 	{
 		// The ignore dependencies check is necessary not to have infinite recursive calls
@@ -758,9 +899,9 @@ void FPackageHarvester::ProcessImport(TObjectPtr<UObject> InObject)
 		// "Missing import package name...". Log it here instead with an explanation for why it's not included.
 		// It's possible the package will be marked as editoronly by not including it in the game realm, so don't check
 		// all CurrentExportHarvestingRealms, just check the SaveContext's HarvestingRealm.
-		if (SaveContext.IsIncluded(InObject) && !SaveContext.IsIncluded(Package))
+		if (SaveContext.IsIncluded(InObjPtr) && !SaveContext.IsIncluded(Package))
 		{
-			SaveContext.RecordIllegalReference(CurrentExportDependencies.CurrentExport, InObject,
+			SaveContext.RecordIllegalReference(CurrentExportDependencies.CurrentExport, InObjPtr,
 				EIllegalRefReason::ExternalPackage, Package->GetName());
 		}
 	}
@@ -807,11 +948,18 @@ void FPackageHarvester::MarkSearchableName(const TObjectPtr<const UObject>& Type
 
 FArchive& FPackageHarvester::operator<<(UObject*& Obj)
 {
+	FObjectPtr ObjectPtr(Obj);
+	return *this << ObjectPtr;
+}
+
+FArchive& FPackageHarvester::operator<<(FObjectPtr& ObjBase)
+{
 	// if the object is null, skip the harvest
-	if (!Obj)
+	if (!ObjBase)
 	{
 		return *this;
 	}
+	TObjectPtr<UObject> Obj(ObjBase);
 
 #if WITH_EDITORONLY_DATA
 	FHarvestScope EditorOnlyScope = EnterConditionalEditorOnlyScope(IsEditorOnlyPropertyOnTheStack());
@@ -824,7 +972,7 @@ FArchive& FPackageHarvester::operator<<(UObject*& Obj)
 		return *this;
 	}
 
-	// if the package we are saving is referenced, just harvest its name
+	// if the referenced object is the package we are saving, just harvest its name
 	if (Obj == SaveContext.GetPackage())
 	{
 		HarvestPackageHeaderName(Obj->GetFName());
@@ -839,18 +987,19 @@ FArchive& FPackageHarvester::operator<<(UObject*& Obj)
 	FExportingRealmsArray NewRealms;
 	GetPreviouslyIncludedRealms(Obj, PreviouslyIncludedRealms, NewRealms);
 
+	UE::SavePackageUtilities::FObjectStatus& ObjectStatus = SaveContext.GetCachedObjectStatus(Obj);
 	if (!NewRealms.IsEmpty())
 	{
 		// if the object is in the save context package, try to tag it as export for the new realms.
 		// Otherwise visit the import for the new realms.
 		FHarvestScope NewRealmsScope = EnterRealmsArrayScope(NewRealms);
-		if (Obj->IsInPackage(SaveContext.GetPackage()))
+		if (ObjectStatus.IsInSavePackage(Obj, SaveContext.GetPackage()))
 		{
-			TryHarvestExportInternal(Obj);
+			TryHarvestExportInternal(Obj, ObjectStatus);
 		}
 		else
 		{
-			TryHarvestImport(Obj);
+			TryHarvestImport(Obj, ObjectStatus);
 		}
 	}
 
@@ -859,8 +1008,10 @@ FArchive& FPackageHarvester::operator<<(UObject*& Obj)
 	FHarvestScope ObjIncludedScope = EnterIncludedScope(Obj);
 	if (!ObjIncludedScope.IsEmpty())
 	{
+		UObject* ResolvedObject = SaveContext.ResolveForSave(Obj, ObjectStatus);
+
 		// Add a dependency from the current referencing export to Obj
-		HarvestDependency(Obj, IsObjNative(Obj));
+		HarvestDependency(Obj, IsObjNative(ResolvedObject));
 
 		// Validate the reference is allowed (this validation is a side-effect of EnterConditionalOptionalObjectScope)
 		EnterConditionalOptionalObjectScope(Obj);
@@ -868,6 +1019,55 @@ FArchive& FPackageHarvester::operator<<(UObject*& Obj)
 
 	return *this;
 }
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+FArchive& FPackageHarvester::operator<<(Verse::VCell*& Cell)
+{
+	if (!Cell)
+	{
+		return *this;
+	}
+
+	FExportingRealmsArray PreviouslyIncludedRealms;
+	FExportingRealmsArray NewRealms;
+	GetPreviouslyIncludedRealms(Cell, PreviouslyIncludedRealms, NewRealms);
+	if (!NewRealms.IsEmpty())
+	{
+		FHarvestScope NewRealmsScope = EnterRealmsArrayScope(NewRealms);
+
+		Verse::FRunningContext Context = Verse::FRunningContextPromise{};
+		Verse::VPackage* VersePackage = Context.PackageForCell(Cell);
+		if (!Cell->GetCppClassInfo()->SerializeIdentity || VersePackage->GetUPackage() == SaveContext.GetPackage())
+		{
+			HarvestCellExport(Cell);
+		}
+		else
+		{
+			// Do not add imports in packages excluded from cooking to any realm
+			if (FCoreUObjectDelegates::ShouldCookPackageForPlatform.IsBound())
+			{
+				if (!FCoreUObjectDelegates::ShouldCookPackageForPlatform.Execute(VersePackage->GetUPackage(), CookingTarget()))
+				{
+					return *this;
+				}
+			}
+
+			HarvestCellImport(Cell);
+
+			UPackage* Package = VersePackage->GetUPackage();
+			*this << Package;
+		}
+	}
+
+	FHarvestScope CellIncludedScope = EnterIncludedScope(Cell);
+	if (!CellIncludedScope.IsEmpty())
+	{
+		CurrentExportDependencies.CellReferences.Add(Cell);
+	}
+
+	return *this;
+}
+#endif
 
 FArchive& FPackageHarvester::operator<<(struct FWeakObjectPtr& Value)
 {
@@ -916,6 +1116,11 @@ FArchive& FPackageHarvester::operator<<(FSoftObjectPath& Value)
 		ESoftObjectPathCollectType CollectType = ESoftObjectPathCollectType::AlwaysCollect;
 		ESoftObjectPathSerializeType SerializeType = ESoftObjectPathSerializeType::AlwaysSerialize;
 
+		FString Path = Value.ToString();
+		FName PackageName = FName(*FPackageName::ObjectPathToPackageName(Path));
+
+		bool bRecordedRuntimeDependency = false;
+
 		// Don't track as a soft reference to a package if this is a NeverCollect SoftObjectPath
 		ThreadContext.GetSerializationOptions(ReferencingPackageName, ReferencingPropertyName, CollectType, SerializeType, this);
 		if (CollectType != ESoftObjectPathCollectType::NeverCollect && CollectType != ESoftObjectPathCollectType::NonPackage)
@@ -926,13 +1131,23 @@ FArchive& FPackageHarvester::operator<<(FSoftObjectPath& Value)
 			// this->FArchiveState::IsEditorOnlyPropertyOnTheStack
 			FHarvestScope EditorOnlyScope = EnterConditionalEditorOnlyScope(CollectType == ESoftObjectPathCollectType::EditorOnlyCollect);
 #endif
-			FString Path = Value.ToString();
-			FName PackageName = FName(*FPackageName::ObjectPathToPackageName(Path));
 			HarvestPackageHeaderName(PackageName);
-			ForEachExportHarvestingRealm([this, PackageName](ESaveRealm HarvestingRealm)
+			ForEachExportHarvestingRealm([this, PackageName, &bRecordedRuntimeDependency](ESaveRealm HarvestingRealm)
 				{
 					SaveContext.GetHarvestedRealm(HarvestingRealm).GetSoftPackageReferenceList().Add(PackageName);
+					bRecordedRuntimeDependency = true;
 				});
+		}
+
+		if (!bRecordedRuntimeDependency)
+		{
+			// Save the names of packages not recorded in the regular SoftPackageReferenceList in the UntrackedSoftPackageReferenceList.
+			// When doing cook saves, redirections on untracked soft packages are added to build dependencies. This way 
+			// when the redirection changes, a recook is triggered.
+			ForEachExportHarvestingRealm([this, PackageName](ESaveRealm HarvestingRealm)
+			{
+				SaveContext.GetHarvestedRealm(HarvestingRealm).GetUntrackedSoftPackageReferenceList().Add(PackageName);
+			});
 		}
 	}
 	return *this;
@@ -1005,20 +1220,25 @@ TMap<UObject*, TSet<FProperty*>> FPackageHarvester::ReleaseTransientPropertyOver
 
 void FPackageHarvester::HarvestDependency(TObjectPtr<UObject> InObj, bool bIsNative)
 {
-	// if we aren't currently processing an export or the referenced object is a package, do not harvest the dependency
 	if (CurrentExportDependencies.ProcessImportDepth > 0 || // Skip if we are processing a transitive import found inside ProcessImport
 		CurrentExportDependencies.bIgnoreDependencies || // Skip in stack-specific cases that put FIgnoreDependenciesScope on the stack
-		CurrentExportDependencies.CurrentExport == nullptr || // Skip if we are not currently processing an export
 		(InObj.GetOuter() == nullptr && InObj.GetClass()->GetFName() == NAME_Package)) // Skip if object is a package
 	{
 		return;
 	}
 
-	if (bIsNative)
+	if (CurrentExportDependencies.CurrentExport)
 	{
-		CurrentExportDependencies.NativeObjectReferences.Add(InObj);
+		if (bIsNative)
+		{
+			CurrentExportDependencies.NativeObjectReferences.Add(InObj);
+		}
+		else
+		{
+			CurrentExportDependencies.ObjectReferences.Add(InObj);
+		}
 	}
-	else
+	else if (CurrentExportDependencies.CurrentCellExport)
 	{
 		CurrentExportDependencies.ObjectReferences.Add(InObj);
 	}
@@ -1079,7 +1299,7 @@ void FPackageHarvester::HarvestExport(UObject* InObject)
 			RealmData.AddExport(TaggedExport);
 			RealmData.GetNamesReferencedFromPackageHeader().Add(InObject->GetFName().GetDisplayIndex());
 		});
-	ExportsToProcess.Enqueue({ InObject, CurrentExportHarvestingRealms });
+	ExportsToProcess.Enqueue({ InObject, nullptr, CurrentExportHarvestingRealms });
 }
 
 void FPackageHarvester::HarvestImport(TObjectPtr<UObject> InObject)
@@ -1094,18 +1314,58 @@ void FPackageHarvester::HarvestImport(TObjectPtr<UObject> InObject)
 		});
 }
 
-void FPackageHarvester::AppendCurrentExportDependencies()
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+void FPackageHarvester::HarvestCellExport(Verse::VCell* InCell)
 {
-	check(CurrentExportDependencies.CurrentExport);
-	ForEachExportHarvestingRealm([this](ESaveRealm HarvestingRealm)
+	ForEachExportHarvestingRealm([this, InCell](ESaveRealm HarvestingRealm)
 		{
 			FHarvestedRealm& RealmData = SaveContext.GetHarvestedRealm(HarvestingRealm);
-			RealmData.GetObjectDependencies().Add(CurrentExportDependencies.CurrentExport,
-				MoveTemp(CurrentExportDependencies.ObjectReferences));
-			RealmData.GetNativeObjectDependencies().Add(CurrentExportDependencies.CurrentExport,
-				MoveTemp(CurrentExportDependencies.NativeObjectReferences));
+			RealmData.AddCellExport(InCell);
+
+			FName CppTypeInfo(InCell->GetCppClassInfo()->Name);
+			RealmData.GetNamesReferencedFromPackageHeader().Add(CppTypeInfo.GetDisplayIndex());
 		});
-	CurrentExportDependencies.CurrentExport = nullptr;
+	ExportsToProcess.Enqueue({ nullptr, InCell, CurrentExportHarvestingRealms });
+}
+
+void FPackageHarvester::HarvestCellImport(Verse::VCell* InCell)
+{
+	ForEachExportHarvestingRealm([this, InCell](ESaveRealm HarvestingRealm)
+		{
+			SaveContext.GetHarvestedRealm(HarvestingRealm).AddCellImport(InCell);
+		});
+}
+#endif
+
+void FPackageHarvester::AppendCurrentExportDependencies()
+{
+	check(CurrentExportDependencies.CurrentExport || CurrentExportDependencies.CurrentCellExport);
+	if (CurrentExportDependencies.CurrentExport)
+	{
+		ForEachExportHarvestingRealm([this](ESaveRealm HarvestingRealm)
+			{
+				FHarvestedRealm& RealmData = SaveContext.GetHarvestedRealm(HarvestingRealm);
+				RealmData.GetObjectDependencies().Add(CurrentExportDependencies.CurrentExport,
+					MoveTemp(CurrentExportDependencies.ObjectReferences));
+				RealmData.GetNativeObjectDependencies().Add(CurrentExportDependencies.CurrentExport,
+					MoveTemp(CurrentExportDependencies.NativeObjectReferences));
+				RealmData.GetCellDependencies().Add(CurrentExportDependencies.CurrentExport,
+					MoveTemp(CurrentExportDependencies.CellReferences));
+			});
+		CurrentExportDependencies.CurrentExport = nullptr;
+	}
+	else if (CurrentExportDependencies.CurrentCellExport)
+	{
+		ForEachExportHarvestingRealm([this](ESaveRealm HarvestingRealm)
+			{
+				FHarvestedRealm& RealmData = SaveContext.GetHarvestedRealm(HarvestingRealm);
+				RealmData.GetCellObjectDependencies().Add(CurrentExportDependencies.CurrentCellExport,
+					MoveTemp(CurrentExportDependencies.ObjectReferences));
+				RealmData.GetCellCellDependencies().Add(CurrentExportDependencies.CurrentCellExport,
+					MoveTemp(CurrentExportDependencies.CellReferences));
+			});
+		CurrentExportDependencies.CurrentCellExport = nullptr;
+	}
 }
 
 FString FPackageHarvester::GetUnsaveableReason(UObject* Required, ESaveRealm RealmInWhichItIsUnsaveable)
@@ -1140,7 +1400,8 @@ ESaveableStatus FPackageHarvester::GetSaveableStatusForRealm(UObject* Obj, ESave
 		return ESaveableStatus::Success;
 	}
 
-	UE::SavePackageUtilities::FObjectStatus& ObjectStatus = SaveContext.UpdateSaveableStatus(Obj);
+	UE::SavePackageUtilities::FObjectStatus& ObjectStatus = SaveContext.GetCachedObjectStatus(Obj);
+	SaveContext.UpdateSaveableStatus(Obj, ObjectStatus);
 	if (ObjectStatus.SaveableStatus != ESaveableStatus::Success)
 	{
 		if (ObjectStatus.SaveableStatus == ESaveableStatus::OuterUnsaveable)

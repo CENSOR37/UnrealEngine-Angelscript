@@ -131,6 +131,20 @@ public:
 	/** Mapping from shadermap hashes to an array of asset names - this is used for on-disk storage as it is shorter. */
 	TMap<FSHAHash, FShaderMapAssetPaths> ShaderCodeToAssets;
 
+	struct FShaderTypeHashes
+	{
+		TArray<uint64> Data;
+
+		friend FArchive& operator<<(FArchive& Ar, FShaderTypeHashes& Ref)
+		{
+			Ar << Ref.Data;
+			return Ar;
+		}
+	};
+	
+	/** Array of all shader type hashes which deduplicated to each individual shader; indexed as ShaderEntries array */
+	TArray<FShaderTypeHashes> ShaderTypes;
+
 	enum class EAssetInfoVersion : uint8
 	{
 		CurrentVersion = 2
@@ -197,6 +211,7 @@ public:
 #endif
 #if WITH_EDITOR
 			+ ShaderCodeToAssets.GetAllocatedSize()
+			+ ShaderTypes.GetAllocatedSize()
 #endif // WITH_EDITOR
 			;
 	}
@@ -209,6 +224,9 @@ public:
 		ShaderEntries.Empty();
 #endif
 		ShaderHashTable.Clear();
+#if WITH_EDITOR
+		ShaderTypes.Empty();
+#endif
 	}
 
 	void EmptyShaderMaps()
@@ -240,6 +258,7 @@ public:
 		return ShaderMapEntries.IsEmpty() && ShaderEntries.IsEmpty() && PreloadEntries.IsEmpty()
 #if WITH_EDITOR
 			&& ShaderCodeToAssets.IsEmpty()
+			&& ShaderTypes.IsEmpty()
 #endif
 			;
 	}
@@ -257,7 +276,7 @@ public:
 #endif
 
 	UE_DEPRECATED(5.5, "Use overload accepting a TArray<FSharedBuffer> for shader code")
-	RENDERCORE_API void DecompressShader(int32 Index, const TArray<TArray<uint8>>& ShaderCode, TArray<uint8>& OutDecompressedShader) const
+	void DecompressShader(int32 Index, const TArray<TArray<uint8>>& ShaderCode, TArray<uint8>& OutDecompressedShader) const
 	{
 	}
 
@@ -581,7 +600,7 @@ public:
 
 	friend RENDERCORE_API FArchive& operator <<(FArchive& Ar, FIoStoreShaderCodeArchiveHeader& Ref);
 
-	inline uint64 GetShaderUncompressedSize(int ShaderIndex)
+	inline uint64 GetShaderUncompressedSize(int ShaderIndex) const
 	{
 		const FIoStoreShaderCodeEntry& ThisShaderEntry = ShaderEntries[ShaderIndex];
 		const FIoStoreShaderGroupEntry& GroupEntry = ShaderGroupEntries[ThisShaderEntry.ShaderGroupIndex];
@@ -604,7 +623,7 @@ public:
 			}
 		}
 
-		checkf(false, TEXT("Could not find shader index %d in its own group %d - library is corrupted."), ShaderIndex, ThisShaderEntry.ShaderGroupIndex);
+		checkf(false, TEXT("Could not find shader index %d in its own group %" UINT64_FMT " - library is corrupted."), ShaderIndex, ThisShaderEntry.ShaderGroupIndex);
 		return 0;
 	}
 
@@ -641,6 +660,8 @@ public:
 			Header.GetAllocatedSize() +
 			PreloadedShaderGroups.GetAllocatedSize();
 	}
+
+	virtual uint32 GetShaderSizeBytes(int32 ShaderIndex) const override;
 
 	virtual int32 GetNumShaders() const override { return Header.ShaderEntries.Num(); }
 	virtual int32 GetNumShaderMaps() const override { return Header.ShaderMapEntries.Num(); }

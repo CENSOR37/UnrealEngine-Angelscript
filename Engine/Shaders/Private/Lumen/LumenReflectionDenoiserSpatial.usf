@@ -10,12 +10,17 @@
 
 Texture2DArray<float4> SpecularLightingAndSecondMomentTexture;
 Texture2DArray<UNORM float> NumFramesAccumulatedTexture;
-RWTexture2DArray<float4> RWSpecularIndirectAccumulated;
+RWTexture2DArray<float3> RWSpecularIndirectAccumulated;
 
+Texture2D<float3> BackgroundVisibilityTexture;
+RWTexture2D<float4> RWTranslucencyLighting;
+
+uint ClosureIndex;
 float SpatialFilterDepthWeightScale;
 float SpatialFilterKernelRadius;
 uint SpatialFilterNumSamples;
 float TemporalMaxFramesAccumulated;
+uint bCompositeSceneColor;
 
 float3 TonemapLighting(float3 Lighting, float DisocclusionFactor)
 {
@@ -31,7 +36,7 @@ float3 InverseTonemapLighting(float3 TonemappedLighting, float DisocclusionFacto
 // Workaround for Substrate fetching invalid value at tile border
 bool IsLightingValidForDenoiser(float3 In)
 {
-#if SUBSTRATE_ENABLED
+#if SUBTRATE_GBUFFER_FORMAT==1
 	return all(In < INVALID_LIGHTING);
 #else
 	return IsLightingValid(In);
@@ -49,8 +54,7 @@ void LumenReflectionDenoiserSpatialCS(
 	FReflectionTileData TileData;
 	const uint2 ReflectionScreenCoord = GetReflectionResolveScreenCoord(GroupId, GroupThreadId, TileData);
 
-	const FLumenMaterialCoord Coord = GetLumenMaterialCoord_Reflection(ReflectionScreenCoord + View.ViewRectMinAndSize.xy, TileData);
-	bool bIsOverflow = TileData.ClosureIndex > 0;
+	const FLumenMaterialCoord Coord = GetLumenMaterialCoord_Reflection(ReflectionScreenCoord, TileData, ClosureIndex);
 
 #if DEBUG_MODE
 	int2 DebugScreenCoord = View.CursorPosition.x >= 0 ? View.CursorPosition * View.ViewResolutionFraction : -1;
@@ -63,7 +67,7 @@ void LumenReflectionDenoiserSpatialCS(
 	{
 		float CenterSpecularStdDev = sqrt(max(CenterSpecularLightingAndSecondMoment.w - Pow2(Luminance(CenterSpecularLightingAndSecondMoment.xyz)), 0.0f));
 
-		const FLumenMaterialData Material = ApplySmoothBias(ReadMaterialData(Coord, MaxRoughnessToTrace), true /*bTopLayerRoughness*/);
+		const FLumenMaterialData Material = ApplySmoothBias(ReadMaterialData(Coord, MaxRoughnessToTrace, false/*bAllowStochaticMaterial*/), true /*bTopLayerRoughness*/);
 		float DisocclusionFactor = 0.0f;
 
 		// Run relaxed spatial filter until we accumulate enough frames to rely on temporal variance
@@ -87,10 +91,10 @@ void LumenReflectionDenoiserSpatialCS(
 		float3 TranslatedWorldPosition = GetTranslatedWorldPositionFromScreenUV(ScreenUV, Material.SceneDepth);
 		float4 ScenePlane = float4(Material.WorldNormal, dot(TranslatedWorldPosition, Material.WorldNormal));
 
-		float MinStdDev = 0.1f;
+		bool bFilterSpecular = CenterSpecularStdDev / max(Luminance(CenterSpecularLightingAndSecondMoment.xyz), 0.1f) > 0.5f || DisocclusionFactor > 0.0f;
 
 		#if SPATIAL_FILTER
-		if (KernelRadiusInPixels > 1.0f && (CenterSpecularStdDev > MinStdDev || DisocclusionFactor > 0.0f))
+		if (KernelRadiusInPixels > 1.0f && bFilterSpecular)
 		{
 			const float LobeHalfAngle = GetSpecularLobeHalfAngle(Material.TopLayerRoughness) * lerp(1.0f, 2.0f, DisocclusionFactor);
 
@@ -104,7 +108,7 @@ void LumenReflectionDenoiserSpatialCS(
 				{
 					const float2 NeighborScreenUV = (NeighborCoord + 0.5f) * View.BufferSizeAndInvSize.zw;
 					const FLumenMaterialCoord NeighborMaterialCoord = GetLumenMaterialCoord(NeighborCoord, Coord.ClosureIndex);
-					const FLumenMaterialData NeighborMaterial = ApplySmoothBias(ReadMaterialData(NeighborMaterialCoord, MaxRoughnessToTrace), true /*bTopLayerRoughness*/);
+					const FLumenMaterialData NeighborMaterial = ApplySmoothBias(ReadMaterialData(NeighborMaterialCoord, MaxRoughnessToTrace, false/*bAllowStochaticMaterial*/), true /*bTopLayerRoughness*/);
 
 					// Depth weight
 					const float3 NeighborTranslatedWorldPosition = GetTranslatedWorldPositionFromScreenUV(NeighborScreenUV, NeighborMaterial.SceneDepth);
@@ -140,19 +144,52 @@ void LumenReflectionDenoiserSpatialCS(
 		{	
 			Print(Context, TEXT("Spatial"));
 			Newline(Context);
-			Print(Context, TEXT("KernelRadiusInPixels: "));
+			Print(Context, TEXT("KernelRadiusInPixels  : "));
 			Print(Context, KernelRadiusInPixels);
 			Newline(Context);
-			Print(Context, TEXT("CenterSpecularStdDev: "));
+			Print(Context, TEXT("CenterSpecularStdDev  : "));
 			Print(Context, CenterSpecularStdDev);
 			Newline(Context);
-			Print(Context, TEXT("DisocclusionFactor: "));
+			Print(Context, TEXT("DisocclusionFactor    : "));
 			Print(Context, DisocclusionFactor);
 			Newline(Context);
 			Print(Context, SpecularLighting);
+			Newline(Context);
+			Print(Context, TEXT("Filter                : "));
+			Print(Context, bFilterSpecular ? 1u : 0u);
 		}
 		#endif
 
-		RWSpecularIndirectAccumulated[Coord.SvPositionFlatten] = float4(DenoiserSpaceToRGB(SpecularLighting), 1.0f);
+		float4 FinalLighting = float4(DenoiserSpaceToRGB(SpecularLighting), 1.0f);
+
+	#if RAY_TRACED_TRANSLUCENCY
+		if (bCompositeSceneColor != 0)
+		{
+			float3 BackgroundVisibility = BackgroundVisibilityTexture.Load(int3(Coord.SvPosition, 0));
+			float4 SceneColorSample = SceneTexturesStruct.SceneColorTexture.Load(int3(Coord.SvPosition, 0));
+
+			FinalLighting.rgb = SceneColorSample.rgb * BackgroundVisibility + FinalLighting.rgb;
+			FinalLighting.a = SceneColorSample.a * dot(BackgroundVisibility, 1.0f / 3.0f);
+
+			RWTranslucencyLighting[Coord.SvPosition] = FinalLighting;
+		}
+		else
+		{
+			RWTranslucencyLighting[Coord.SvPosition] = FinalLighting;
+		}
+	#else
+		RWSpecularIndirectAccumulated[Coord.SvPositionFlatten] = FinalLighting.xyz;
+	#endif
 	}
+#if RAY_TRACED_TRANSLUCENCY
+	else
+	{
+		float4 ClearValue = float4(0, 0, 0, 1);
+		if (bCompositeSceneColor != 0)
+		{
+			ClearValue = SceneTexturesStruct.SceneColorTexture.Load(int3(Coord.SvPosition, 0));
+		}
+		RWTranslucencyLighting[Coord.SvPosition] = ClearValue;
+	}
+#endif
 }

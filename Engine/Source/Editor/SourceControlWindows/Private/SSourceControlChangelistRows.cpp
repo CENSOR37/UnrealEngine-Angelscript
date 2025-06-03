@@ -20,6 +20,7 @@
 #include "RevisionControlStyle/RevisionControlStyle.h"
 #include "Styling/SlateStyleRegistry.h"
 #include "Styling/StarshipCoreStyle.h"
+#include "Misc/ComparisonUtility.h"
 #include "Misc/MessageDialog.h"
 #include "Widgets/Images/SThrobber.h"
 #include "Widgets/Layout/SWidgetSwitcher.h"
@@ -43,10 +44,17 @@ namespace
 			TArray<UPackage*> Packages;
 			Packages.Reserve(PackageNames.Num());
 			{
-				FGlobalComponentReregisterContext ReregisterContext;
 				for (const FString& PackageName : PackageNames)
 				{
-					Packages.Add(UPackageTools::LoadPackage(PackageName));
+					UPackage* Package = FindPackage(nullptr, *PackageName);
+					if (ensure(Package))
+					{
+						Packages.Add(Package);
+					}
+					else
+					{
+						Packages.Add(UPackageTools::LoadPackage(PackageName));
+					}
 				}
 			}
 			constexpr bool bOnlyDirty = false;
@@ -56,9 +64,15 @@ namespace
 	}
 }
 
+FName SourceControlFileViewColumn::CheckBox::Id() { return TEXT("CheckBox"); }
+
 FName SourceControlFileViewColumn::Icon::Id() { return TEXT("Icon"); }
 FText SourceControlFileViewColumn::Icon::GetDisplayText() {return LOCTEXT("Name_Icon", "Revision Control Status"); }
 FText SourceControlFileViewColumn::Icon::GetToolTipText() { return LOCTEXT("Icon_Column_Tooltip", "Displays the asset/file status"); }
+
+FName SourceControlFileViewColumn::Shelve::Id() { return TEXT("Shelve"); }
+FText SourceControlFileViewColumn::Shelve::GetDisplayText() { return LOCTEXT("Name_Shelve", "Revision Control Shelve"); }
+FText SourceControlFileViewColumn::Shelve::GetToolTipText() { return LOCTEXT("Shelve_Column_Tooltip", "Displays the shelve status"); }
 
 FName SourceControlFileViewColumn::Name::Id() { return TEXT("Name"); }
 FText SourceControlFileViewColumn::Name::GetDisplayText() { return LOCTEXT("Name_Column", "Name"); }
@@ -91,6 +105,177 @@ FText SourceControlFileViewColumn::Dirty::GetToolTipText() { return LOCTEXT("Dir
 FName SourceControlFileViewColumn::Discard::Id() { return TEXT("Discard"); }
 FText SourceControlFileViewColumn::Discard::GetDisplayText() { return LOCTEXT("Discard_Column", "Discard Unsaved Changes"); }
 FText SourceControlFileViewColumn::Discard::GetToolTipText() { return LOCTEXT("Discard_Column_Tooltip", "Provides option to discard unsaved changes to an asset/file"); }
+
+namespace SourceControlFileViewColumn
+{
+	TFunction<int32(const IFileViewTreeItem&, const IFileViewTreeItem&)> GetColumnComparer(FName ColumnId, EPathFlags PathFlags)
+	{
+		if (ColumnId == SourceControlFileViewColumn::CheckBox::Id())
+		{
+			return [](const IFileViewTreeItem& Lhs, const IFileViewTreeItem& Rhs)
+			{
+				ECheckBoxState LhsVal = Lhs.GetCheckBoxState();
+				ECheckBoxState RhsVal = Rhs.GetCheckBoxState();
+				return LhsVal < RhsVal ? -1 : (LhsVal == RhsVal ? 0 : 1);
+			};
+		}
+		else if (ColumnId == SourceControlFileViewColumn::Icon::Id())
+		{
+			return [](const IFileViewTreeItem& Lhs, const IFileViewTreeItem& Rhs)
+			{
+				int32 LhsVal = Lhs.GetIconSortingPriority();
+				int32 RhsVal = Rhs.GetIconSortingPriority();
+				return LhsVal < RhsVal ? -1 : (LhsVal == RhsVal ? 0 : 1);
+			};
+		}
+		else if (ColumnId == SourceControlFileViewColumn::Shelve::Id())
+		{
+			return [](const IFileViewTreeItem& Lhs, const IFileViewTreeItem& Rhs)
+			{
+				const IChangelistTreeItem::TreeItemType LhsTreeItemType = Lhs.GetTreeItemType();
+				const IChangelistTreeItem::TreeItemType RhsTreeItemType = Rhs.GetTreeItemType();
+
+				return LhsTreeItemType < RhsTreeItemType ? -1 : (LhsTreeItemType == RhsTreeItemType ? 0 : 1);
+			};
+		}
+		else if (ColumnId == SourceControlFileViewColumn::Name::Id())
+		{
+			return [](const IFileViewTreeItem& Lhs, const IFileViewTreeItem& Rhs)
+			{
+				return UE::ComparisonUtility::CompareNaturalOrder(*Lhs.GetName(), *Rhs.GetName());
+			};
+		}
+		else if (ColumnId == SourceControlFileViewColumn::Path::Id())
+		{
+			if (PathFlags == EPathFlags::ShowingPackageName)
+			{
+				return [](const IFileViewTreeItem& Lhs, const IFileViewTreeItem& Rhs)
+				{
+					return Lhs.GetPackageName().Compare(Rhs.GetPackageName());
+				};
+			}
+			else if (PathFlags == EPathFlags::ShowingVersePath)
+			{
+				return [](const IFileViewTreeItem& Lhs, const IFileViewTreeItem& Rhs)
+				{
+					if (Lhs.GetVersePath().IsValid() && Rhs.GetVersePath().IsValid())
+					{
+						return Lhs.GetVersePath().Compare(Rhs.GetVersePath());
+					}
+					else if (Lhs.GetVersePath().IsValid())
+					{
+						return Lhs.GetVersePath().ToString().Compare(Rhs.GetPath());
+					}
+					else if (Rhs.GetVersePath().IsValid())
+					{
+						return Lhs.GetPath().Compare(Rhs.GetVersePath().ToString());
+					}
+					return Lhs.GetPath().Compare(Rhs.GetPath());
+				};
+			}
+			else if (PathFlags == (EPathFlags::ShowingPackageName | EPathFlags::ShowingVersePath))
+			{
+				return [](const IFileViewTreeItem& Lhs, const IFileViewTreeItem& Rhs)
+				{
+					if (Lhs.GetVersePath().IsValid() && Rhs.GetVersePath().IsValid())
+					{
+						return Lhs.GetVersePath().Compare(Rhs.GetVersePath());
+					}
+					else if (Lhs.GetVersePath().IsValid())
+					{
+						return Lhs.GetVersePath().ToString().Compare(Rhs.GetPackageName());
+					}
+					else if (Rhs.GetVersePath().IsValid())
+					{
+						return Lhs.GetPackageName().Compare(Rhs.GetVersePath().ToString());
+					}
+					return Lhs.GetPackageName().Compare(Rhs.GetPackageName());
+				};
+			}
+
+			return [](const IFileViewTreeItem& Lhs, const IFileViewTreeItem& Rhs)
+			{
+				return Lhs.GetPath().Compare(Rhs.GetPath());
+			};
+		}
+		else if (ColumnId == SourceControlFileViewColumn::Type::Id())
+		{
+			return [](const IFileViewTreeItem& Lhs, const IFileViewTreeItem& Rhs)
+			{
+				return FCString::Stricmp(*Lhs.GetType(), *Rhs.GetType());
+			};
+		}
+		else if (ColumnId == SourceControlFileViewColumn::LastModifiedTimestamp::Id())
+		{
+			return [](const IFileViewTreeItem& Lhs, const IFileViewTreeItem& Rhs)
+			{
+				const FDateTime& LhsVal = Lhs.GetLastModifiedDateTime();
+				const FDateTime& RhsVal = Rhs.GetLastModifiedDateTime();
+				return LhsVal < RhsVal ? -1 : (LhsVal == RhsVal ? 0 : 1);
+			};
+		}
+		else if (ColumnId == SourceControlFileViewColumn::CheckedOutByUser::Id())
+		{
+			return [](const IFileViewTreeItem& Lhs, const IFileViewTreeItem& Rhs)
+			{
+				return FCString::Stricmp(*Lhs.GetCheckedOutBy(), *Rhs.GetCheckedOutBy());
+			};
+		}
+		else
+		{
+			checkNoEntry();
+			return [](const IFileViewTreeItem& Lhs, const IFileViewTreeItem& Rhs)
+			{
+				return &Lhs < &Rhs ? -1 : (&Lhs == &Rhs ? 0 : 1);
+			};
+		};
+	}
+
+	TFunction<bool(const IFileViewTreeItem&, const IFileViewTreeItem&)> GetSortPredicate(EColumnSortMode::Type SortMode, FName ColumnId, EPathFlags PathFlags)
+	{
+		int32 Sign;
+		if (SortMode == EColumnSortMode::Ascending)
+		{
+			Sign = 1;
+		}
+		else if (SortMode == EColumnSortMode::Descending)
+		{
+			Sign = -1;
+		}
+		else
+		{
+			return {};
+		}
+
+		TArray<TFunction<int32(const IFileViewTreeItem&, const IFileViewTreeItem&)>> ColumnComparers;
+		ColumnComparers.Reserve(3);
+
+		ColumnComparers.Add(GetColumnComparer(ColumnId, PathFlags));
+
+		if (ColumnId != Path::Id())
+		{
+			// Use name and path as tie breakers.
+			if (ColumnId != Name::Id())
+			{
+				ColumnComparers.Add(GetColumnComparer(Name::Id(), PathFlags));
+			}
+			ColumnComparers.Add(GetColumnComparer(Path::Id(), PathFlags));
+		}
+
+		return [Sign, ColumnComparers = MoveTemp(ColumnComparers)](const IFileViewTreeItem& Lhs, const IFileViewTreeItem& Rhs)
+		{
+			for (const TFunction<int32(const IFileViewTreeItem&, const IFileViewTreeItem&)>& ColumnComparer : ColumnComparers)
+			{
+				const int32 Result = ColumnComparer(Lhs, Rhs);
+				if (Result != 0)
+				{
+					return Sign * Result < 0;
+				}
+			}
+			return false;
+		};
+	}
+}
 
 FText FormatChangelistFileCountText(int32 DisplayedCount, int32 TotalCount)
 {
@@ -382,6 +567,8 @@ void SFileTableRow::Construct(const FArguments& InArgs, const TSharedRef<STableV
 
 	HighlightText = InArgs._HighlightText;
 
+	PathFlags = InArgs._PathFlags;
+
 	FSuperRowType::FArguments Args = FSuperRowType::FArguments()
 		.OnDragDetected(InArgs._OnDragDetected)
 		.ShowSelection(true);
@@ -390,48 +577,89 @@ void SFileTableRow::Construct(const FArguments& InArgs, const TSharedRef<STableV
 
 TSharedRef<SWidget> SFileTableRow::GenerateWidgetForColumn(const FName& ColumnId)
 {
-	if (ColumnId == SourceControlFileViewColumn::Icon::Id())
+	auto ConstructPaddedWidget =
+		[](const TSharedRef<SWidget>& Widget)
+		{
+			TSharedRef<SHorizontalBox> HorizontalBox = SNew(SHorizontalBox);
+
+			HorizontalBox->AddSlot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(8, 0, 0, 0)
+				[
+					Widget
+				];
+
+			return HorizontalBox;
+		};
+
+	if (ColumnId == SourceControlFileViewColumn::CheckBox::Id())
+	{
+		return SNew(SHorizontalBox)
+			+SHorizontalBox::Slot()
+			.Padding(FMargin(10.0f, 3.0f, 6.0f, 3.0f))
+			[
+				SNew(SCheckBox)
+				.IsChecked(this, &SFileTableRow::GetCheckBoxState)
+				.OnCheckStateChanged(this, &SFileTableRow::SetCheckBoxState)
+			];
+	}
+	else if (ColumnId == SourceControlFileViewColumn::Icon::Id())
 	{
 		return SNew(SBox)
 			.WidthOverride(16) // Small Icons are usually 16x16
 			.HAlign(HAlign_Center)
 			[
-				SSourceControlCommon::GetSCCFileWidget(TreeItem->FileState, TreeItem->IsShelved())
+				SSourceControlCommon::GetSCCStatusWidget(TreeItem->FileState)
+			];
+	}
+	else if (ColumnId == SourceControlFileViewColumn::Shelve::Id())
+	{
+		return SNew(SBox)
+			.WidthOverride(16) // Small Icons are usually 16x16
+			.HAlign(HAlign_Center)
+			[
+				SSourceControlCommon::GetSCCShelveWidget(TreeItem->IsShelved())
 			];
 	}
 	else if (ColumnId == SourceControlFileViewColumn::Name::Id())
 	{
-		return SNew(STextBlock)
+		TSharedPtr<SWidget> Widget = SNew(STextBlock)
 			.Text(this, &SFileTableRow::GetDisplayName)
 			.ToolTipText(this, &SFileTableRow::GetDisplayName)
 			.HighlightText(HighlightText);
+		return ConstructPaddedWidget(Widget.ToSharedRef());
 	}
 	else if (ColumnId == SourceControlFileViewColumn::Path::Id())
 	{
-		return SNew(STextBlock)
+		TSharedPtr<SWidget> Widget = SNew(STextBlock)
 			.Text(this, &SFileTableRow::GetDisplayPath)
 			.ToolTipText(this, &SFileTableRow::GetFilename)
 			.HighlightText(HighlightText);
+		return ConstructPaddedWidget(Widget.ToSharedRef());
 	}
 	else if (ColumnId == SourceControlFileViewColumn::Type::Id())
 	{
-		return SNew(STextBlock)
+		TSharedPtr<SWidget> Widget = SNew(STextBlock)
 			.Text(this, &SFileTableRow::GetDisplayType)
 			.ToolTipText(this, &SFileTableRow::GetDisplayType)
 			.ColorAndOpacity(this, &SFileTableRow::GetDisplayColor)
 			.HighlightText(HighlightText);
+		return ConstructPaddedWidget(Widget.ToSharedRef());
 	}
 	else if (ColumnId == SourceControlFileViewColumn::LastModifiedTimestamp::Id())
 	{
-		return SNew(STextBlock)
+		TSharedPtr<SWidget> Widget = SNew(STextBlock)
 			.ToolTipText(this, &SFileTableRow::GetLastModifiedTimestamp)
 			.Text(this, &SFileTableRow::GetLastModifiedTimestamp);
+		return ConstructPaddedWidget(Widget.ToSharedRef());
 	}
 	else if (ColumnId == SourceControlFileViewColumn::CheckedOutByUser::Id())
 	{
-		return SNew(STextBlock)
+		TSharedPtr<SWidget> Widget = SNew(STextBlock)
 			.ToolTipText(this, &SFileTableRow::GetCheckedOutByUser)
 			.Text(this, &SFileTableRow::GetCheckedOutByUser);
+		return ConstructPaddedWidget(Widget.ToSharedRef());
 	}
 	else
 	{
@@ -439,13 +667,34 @@ TSharedRef<SWidget> SFileTableRow::GenerateWidgetForColumn(const FName& ColumnId
 	}
 }
 
-void SFileTableRow::PopulateSearchString(const FFileTreeItem& Item, TArray<FString>& OutStrings)
+void SFileTableRow::PopulateSearchString(const FFileTreeItem& Item, SourceControlFileViewColumn::EPathFlags PathFlags, TArray<FString>& OutStrings)
 {
 	OutStrings.Emplace(Item.GetAssetName().ToString()); // Name
-	OutStrings.Emplace(Item.GetAssetPath().ToString()); // Path
+	if (EnumHasAnyFlags(PathFlags, SourceControlFileViewColumn::EPathFlags::ShowingVersePath) && Item.GetVersePath().IsValid())
+	{
+		OutStrings.Emplace(Item.GetAssetVersePath().ToString());
+	}
+	else if (EnumHasAnyFlags(PathFlags, SourceControlFileViewColumn::EPathFlags::ShowingPackageName))
+	{
+		OutStrings.Emplace(Item.GetAssetPackageName().ToString()); // Path
+	}
+	else
+	{
+		OutStrings.Emplace(Item.GetAssetPath().ToString()); // Path
+	}
 	OutStrings.Emplace(Item.GetAssetType().ToString()); // Type
 	OutStrings.Emplace(Item.GetLastModifiedTimestamp().ToString());
 	OutStrings.Emplace(Item.GetCheckedOutByUser().ToString());
+}
+
+ECheckBoxState SFileTableRow::GetCheckBoxState() const
+{
+	return TreeItem->GetCheckBoxState();
+}
+
+void SFileTableRow::SetCheckBoxState(ECheckBoxState NewState)
+{
+	TreeItem->SetCheckBoxState(NewState);
 }
 
 FText SFileTableRow::GetDisplayName() const
@@ -460,6 +709,14 @@ FText SFileTableRow::GetFilename() const
 
 FText SFileTableRow::GetDisplayPath() const
 {
+	if (EnumHasAnyFlags(PathFlags.Get(SourceControlFileViewColumn::EPathFlags::Default), SourceControlFileViewColumn::EPathFlags::ShowingVersePath) && TreeItem->GetVersePath().IsValid())
+	{
+		return TreeItem->GetAssetVersePath();
+	}
+	else if (EnumHasAnyFlags(PathFlags.Get(SourceControlFileViewColumn::EPathFlags::Default), SourceControlFileViewColumn::EPathFlags::ShowingPackageName))
+	{
+		return TreeItem->GetAssetPackageName();
+	}
 	return TreeItem->GetAssetPath();
 }
 
@@ -546,6 +803,7 @@ void SOfflineFileTableRow::Construct(const FArguments& InArgs, const TSharedRef<
 {
 	TreeItem = static_cast<FOfflineFileTreeItem*>(InArgs._TreeItemToVisualize.Get());
 	HighlightText = InArgs._HighlightText;
+	PathFlags = InArgs._PathFlags;
 
 	FSuperRowType::FArguments Args = FSuperRowType::FArguments()
 		.OnDragDetected(InArgs._OnDragDetected)
@@ -555,48 +813,90 @@ void SOfflineFileTableRow::Construct(const FArguments& InArgs, const TSharedRef<
 
 TSharedRef<SWidget> SOfflineFileTableRow::GenerateWidgetForColumn(const FName& ColumnId)
 {
-	if (ColumnId == SourceControlFileViewColumn::Icon::Id())
+	auto ConstructPaddedWidget =
+		[](const TSharedRef<SWidget>& Widget)
+		{
+			TSharedRef<SHorizontalBox> HorizontalBox = SNew(SHorizontalBox);
+
+			HorizontalBox->AddSlot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(8, 0, 0, 0)
+				[
+					Widget
+				];
+
+			return HorizontalBox;
+		};
+
+	if (ColumnId == SourceControlFileViewColumn::CheckBox::Id())
+	{
+		return SNew(SHorizontalBox)
+			+SHorizontalBox::Slot()
+			.Padding(FMargin(10.0f, 3.0f, 6.0f, 3.0f))
+			[
+				SNew(SCheckBox)
+				.IsChecked(this, &SOfflineFileTableRow::GetCheckBoxState)
+				.OnCheckStateChanged(this, &SOfflineFileTableRow::SetCheckBoxState)
+			];
+	}
+	else if (ColumnId == SourceControlFileViewColumn::Icon::Id())
 	{
 		return SNew(SBox)
 			.WidthOverride(16) // Small Icons are usually 16x16
 			.HAlign(HAlign_Center)
+			.VAlign(VAlign_Center)
 			[
 				SNew(SImage)
 				.Image(FAppStyle::GetBrush(FName("SourceControl.OfflineFile_Small")))
 			];
 	}
+	if (ColumnId == SourceControlFileViewColumn::Shelve::Id())
+	{
+		return SNew(SBox)
+			.WidthOverride(16) // Small Icons are usually 16x16
+			.HAlign(HAlign_Center)
+			[
+				SNullWidget::NullWidget
+			];
+	}
 	else if (ColumnId == SourceControlFileViewColumn::Name::Id())
 	{
-		return SNew(STextBlock)
+		TSharedPtr<SWidget> Widget = SNew(STextBlock)
 			.ToolTipText(this, &SOfflineFileTableRow::GetDisplayName)
 			.Text(this, &SOfflineFileTableRow::GetDisplayName)
 			.HighlightText(HighlightText);
+		return ConstructPaddedWidget(Widget.ToSharedRef());
 	}
 	else if (ColumnId == SourceControlFileViewColumn::Path::Id())
 	{
-		return SNew(STextBlock)
+		TSharedPtr<SWidget> Widget = SNew(STextBlock)
 			.Text(this, &SOfflineFileTableRow::GetDisplayPath)
 			.ToolTipText(this, &SOfflineFileTableRow::GetFilename)
 			.HighlightText(HighlightText);
+		return ConstructPaddedWidget(Widget.ToSharedRef());
 	}
 	else if (ColumnId == SourceControlFileViewColumn::Type::Id())
 	{
-		return SNew(STextBlock)
+		TSharedPtr<SWidget> Widget = SNew(STextBlock)
 			.Text(this, &SOfflineFileTableRow::GetDisplayType)
 			.ToolTipText(this, &SOfflineFileTableRow::GetDisplayType)
 			.ColorAndOpacity(this, &SOfflineFileTableRow::GetDisplayColor)
 			.HighlightText(HighlightText);
+		return ConstructPaddedWidget(Widget.ToSharedRef());
 	}
 	else if (ColumnId == SourceControlFileViewColumn::LastModifiedTimestamp::Id())
 	{
-		return SNew(STextBlock)
+		TSharedPtr<SWidget> Widget = SNew(STextBlock)
 			.ToolTipText(this, &SOfflineFileTableRow::GetLastModifiedTimestamp)
 			.Text(this, &SOfflineFileTableRow::GetLastModifiedTimestamp);
+		return ConstructPaddedWidget(Widget.ToSharedRef());
 	}
 	else if (ColumnId == SourceControlFileViewColumn::CheckedOutByUser::Id())
 	{
-		return SNew(STextBlock)
+		TSharedPtr<SWidget> Widget = SNew(STextBlock)
 			.Text(FText::GetEmpty());
+		return ConstructPaddedWidget(Widget.ToSharedRef());
 	}
 	else if (ColumnId == SourceControlFileViewColumn::Dirty::Id())
 	{
@@ -633,7 +933,7 @@ TSharedRef<SWidget> SOfflineFileTableRow::GenerateWidgetForColumn(const FName& C
 					// Normalize packagenames and filenames
 					FString PackageName;
 					{
-						FString TreeName = TreeItem->GetPackageName().ToString();
+						FString TreeName = TreeItem->GetPackageName();
 
 						if (!FPackageName::TryConvertFilenameToLongPackageName(TreeName, PackageName))
 						{
@@ -657,7 +957,7 @@ TSharedRef<SWidget> SOfflineFileTableRow::GenerateWidgetForColumn(const FName& C
 					ExecuteOnGameThread(UE_SOURCE_LOCATION,
 						[this]
 						{
-							TArray<FString> PackageToReload { TreeItem->GetPackageName().ToString() };
+							TArray<FString> PackageToReload { TreeItem->GetPackageName() };
 							const bool bAllowReloadWorld = true;
 							const bool bInteractive = false;
 							USourceControlHelpers::ApplyOperationAndReloadPackages(
@@ -694,12 +994,33 @@ TSharedRef<SWidget> SOfflineFileTableRow::GenerateWidgetForColumn(const FName& C
 	}
 }
 
-void SOfflineFileTableRow::PopulateSearchString(const FOfflineFileTreeItem& Item, TArray<FString>& OutStrings)
+void SOfflineFileTableRow::PopulateSearchString(const FOfflineFileTreeItem& Item, SourceControlFileViewColumn::EPathFlags PathFlags, TArray<FString>& OutStrings)
 {
 	OutStrings.Emplace(Item.GetDisplayName().ToString()); // Name
-	OutStrings.Emplace(Item.GetDisplayPath().ToString()); // Path
+	if (EnumHasAnyFlags(PathFlags, SourceControlFileViewColumn::EPathFlags::ShowingVersePath) && Item.GetVersePath().IsValid())
+	{
+		OutStrings.Emplace(Item.GetDisplayVersePath().ToString());
+	}
+	else if (EnumHasAnyFlags(PathFlags, SourceControlFileViewColumn::EPathFlags::ShowingPackageName))
+	{
+		OutStrings.Emplace(Item.GetDisplayPackageName().ToString()); // Path
+	}
+	else
+	{
+		OutStrings.Emplace(Item.GetDisplayPath().ToString()); // Path
+	}
 	OutStrings.Emplace(Item.GetDisplayType().ToString()); // Type
 	OutStrings.Emplace(Item.GetLastModifiedTimestamp().ToString());
+}
+
+ECheckBoxState SOfflineFileTableRow::GetCheckBoxState() const
+{
+	return TreeItem->GetCheckBoxState();
+}
+
+void SOfflineFileTableRow::SetCheckBoxState(ECheckBoxState NewState)
+{
+	TreeItem->SetCheckBoxState(NewState);
 }
 
 FText SOfflineFileTableRow::GetDisplayName() const
@@ -709,11 +1030,19 @@ FText SOfflineFileTableRow::GetDisplayName() const
 
 FText SOfflineFileTableRow::GetFilename() const
 {
-	return TreeItem->GetPackageName();
+	return TreeItem->GetDisplayPackageName();
 }
 
 FText SOfflineFileTableRow::GetDisplayPath() const
 {
+	if (EnumHasAnyFlags(PathFlags.Get(SourceControlFileViewColumn::EPathFlags::Default), SourceControlFileViewColumn::EPathFlags::ShowingVersePath) && TreeItem->GetVersePath().IsValid())
+	{
+		return TreeItem->GetDisplayVersePath();
+	}
+	else if (EnumHasAnyFlags(PathFlags.Get(SourceControlFileViewColumn::EPathFlags::Default), SourceControlFileViewColumn::EPathFlags::ShowingPackageName))
+	{
+		return TreeItem->GetDisplayPackageName();
+	}
 	return TreeItem->GetDisplayPath();
 }
 

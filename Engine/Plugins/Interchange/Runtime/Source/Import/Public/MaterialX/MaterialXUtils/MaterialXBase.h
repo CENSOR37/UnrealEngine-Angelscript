@@ -17,7 +17,7 @@ protected:
 
 public:
 
-	virtual void Translate(MaterialX::NodePtr Node) = 0;
+	virtual UInterchangeBaseNode* Translate(MaterialX::NodePtr Node) = 0;
 
 	virtual ~FMaterialXBase() = default;
 	
@@ -27,6 +27,12 @@ public:
 	 * @param Graph - The graph to update and all of its sub graphs
 	 */
 	static void UpdateDocumentRecursively(MaterialX::GraphElementPtr Graph);
+
+	/** 
+	 * Set the node definition of a shader, useful when a shader has multiple definition per types and when we know the type only at the top level during a surfacematerial for example and not a construction-time. 
+	 * Make sure that the pointer don't cease to exist, no allocation is performed here, use the definition in MaterialXDefinitions
+	 */
+	void SetNodeDefinition(const char* NodeDefinition);
 
 protected:
 

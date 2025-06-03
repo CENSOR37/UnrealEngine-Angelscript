@@ -16,6 +16,11 @@
 #include "Engine/MaterialMerging.h"
 #include "Engine/TextureStreamingTypes.h"
 #include "Misc/EditorPathObjectInterface.h"
+#include "Components/ActorComponent.h"
+
+// TODO: Internal headers should not be included
+#include "Runtime/Engine/Internal/Streaming/AsyncRegisterLevelContext.h"
+
 #include <atomic>
 
 #include "Level.generated.h"
@@ -36,10 +41,12 @@ class UTexture2D;
 struct FLevelCollection;
 class ULevelActorContainer;
 class FRegisterComponentContext;
+class FUnregisterComponentContext;
 class SNotificationItem;
 class UActorFolder;
 class IWorldPartitionCell;
 class UWorldPartitionRuntimeCell;
+struct FWorldRenameFromRootContext;
 struct FFolder;
 
 #if WITH_EDITOR
@@ -63,14 +70,20 @@ private:
 #endif
 
 // Actor container class used to duplicate actors during cells streaming in PIE
-UCLASS()
-class ENGINE_API UActorContainer : public UObject
+UCLASS(MinimalAPI)
+class UActorContainer : public UObject
 {
 	GENERATED_BODY()
 
 public:
 	UPROPERTY()
 	TMap<FName, TObjectPtr<AActor>> Actors;
+
+#if WITH_EDITORONLY_DATA
+	// Can be used to resolve the Actor Level while they are outered to the UActorContainer in a PIE duplication
+	UPROPERTY()
+	TObjectPtr<ULevel> RuntimeLevel = nullptr;
+#endif
 };
 
 USTRUCT()
@@ -383,6 +396,14 @@ enum class EActorPackagingScheme : uint8
 };
 #endif
 
+// Whether the level is in the process of being made visible or invisible (refer to bIsVisible when None).
+enum class ELevelPendingVisibilityState : uint8
+{
+	None,
+	MakingVisible,
+	MakingInvisible
+};
+
 //
 // The level object.  Contains the level's actor list, BSP information, and brush list.
 // Every Level has a World as its Outer and can be used as the PersistentLevel, however,
@@ -598,6 +619,9 @@ private:
 	/** Whether the level will force trash its packages in CleanupLevel (including object packages of objects outered to the level) (editor-only) */
 	uint8										bForcePackageTrashingAtCleanup:1;
 #endif
+
+	/** Whether the level owns it's MapBuildData and associated resources and must release them (LevelInstance will use their owner level MapBuildData) */
+	uint8										bIsMapBuildDataOwner:1;
 	
 public:
 	/** The below variables are used temporarily while making a level visible.				*/
@@ -630,6 +654,8 @@ public:
 	uint8										bWasDuplicatedForPIE:1;
 	/** Whether the level is currently being removed from the world */
 	uint8										bIsBeingRemoved:1;
+	/** Whether the level incremental unregistration of components is completed */
+	uint8										bIncrementalUnregisterComponentsCompleted:1;
 	/** Whether this level has gone through a complete rerun construction script pass. */
 	uint8										bHasRerunConstructionScripts:1;
 	/** Whether the level had its actor cluster created. This doesn't mean that the creation was successful. */
@@ -644,6 +670,7 @@ public:
 	enum class EIncrementalComponentState : uint8
 	{
 		Init,
+		PreRegisterInitialComponents,
 		RegisterInitialComponents,
 #if WITH_EDITOR
 		RunConstructionScripts,
@@ -651,8 +678,14 @@ public:
 		Finalize
 	};
 
-	/** Whether the actor referenced by CurrentActorIndexForUpdateComponents has called PreRegisterAllComponents */
+	UE_DEPRECATED(5.5, "This property shouldn't be used anymore.")
 	uint8										bHasCurrentActorCalledPreRegister:1;
+
+private:
+	/** Whether the level is in the process of being made visible or invisible (refer to bIsVisible when None). */
+	ELevelPendingVisibilityState				PendingVisibilityState:2;
+
+public:
 	/** The current stage for incrementally updating actor components in the level*/
 	EIncrementalComponentState					IncrementalComponentState;
 	/** Current index into actors array for updating components.							*/
@@ -668,6 +701,7 @@ public:
 	DECLARE_MULTICAST_DELEGATE_OneParam(FLevelTransformEvent, const FTransform&);
 	FLevelTransformEvent OnApplyLevelTransform;
 
+	// Event on level cleanup
 	DECLARE_MULTICAST_DELEGATE(FLevelCleanupEvent);
 	FLevelCleanupEvent OnCleanupLevel;
 
@@ -739,9 +773,9 @@ public:
 	UE_DEPRECATED(5.3, "GetPartitionedLevelCanBeUsedByLevelInstanceFromPackage is deprecated.")
 	static bool GetPartitionedLevelCanBeUsedByLevelInstanceFromPackage(FName LevelPackage) { return true; }
 	UE_DEPRECATED(5.4, "GetLevelScriptExternalActorsReferencesFromAsset is deprecated.")
-	ENGINE_API static bool GetLevelScriptExternalActorsReferencesFromAsset(const FAssetData& Asset, TArray<FGuid>& OutLevelScriptExternalActorsReferences) { return false;}
+	static bool GetLevelScriptExternalActorsReferencesFromAsset(const FAssetData& Asset, TArray<FGuid>& OutLevelScriptExternalActorsReferences) { return false;}
 	UE_DEPRECATED(5.4, "GetLevelScriptExternalActorsReferencesFromPackageis deprecated.")
-	ENGINE_API static bool GetLevelScriptExternalActorsReferencesFromPackage(FName LevelPackage, TArray<FGuid>& OutLevelScriptExternalActorsReferences) { return false; }
+	static bool GetLevelScriptExternalActorsReferencesFromPackage(FName LevelPackage, TArray<FGuid>& OutLevelScriptExternalActorsReferences) { return false; }
 
 	ENGINE_API static FVector GetLevelInstancePivotOffsetFromAsset(const FAssetData& Asset);
 	ENGINE_API static FVector GetLevelInstancePivotOffsetFromPackage(FName LevelPackage);
@@ -753,14 +787,24 @@ public:
 	ENGINE_API bool GetPromptWhenAddingToLevelOutsideBounds() const;
 	ENGINE_API bool GetPromptWhenAddingToLevelBeforeCheckout() const;
 
-	ENGINE_API void SetEditorPathOwner(UObject* InEditorPathOwner) { EditorPathOwner = InEditorPathOwner; }
-	ENGINE_API virtual UObject* GetEditorPathOwner() const override { return EditorPathOwner.Get(); }
+	void SetEditorPathOwner(UObject* InEditorPathOwner) { EditorPathOwner = InEditorPathOwner; }
+	virtual UObject* GetEditorPathOwner() const override { return EditorPathOwner.Get(); }
 
-	ENGINE_API bool GetForceCantReuseUnloadedButStillAround() const { return bForceCantReuseUnloadedButStillAround; }
-	ENGINE_API void SetForceCantReuseUnloadedButStillAround(bool bNewValue) { bForceCantReuseUnloadedButStillAround = bNewValue; }
+	bool GetForceCantReuseUnloadedButStillAround() const { return bForceCantReuseUnloadedButStillAround; }
+	void SetForceCantReuseUnloadedButStillAround(bool bNewValue) { bForceCantReuseUnloadedButStillAround = bNewValue; }
 #endif
 
 private:
+	enum class EIncrementalUnregisterComponentState : uint8
+	{
+		Init,
+		PreUnregisterComponents,
+		UnregisterComponents,
+		Finalize
+	};
+
+	EIncrementalUnregisterComponentState IncrementalUnregisterComponentState;
+
 	FLevelBoundsActorUpdatedEvent LevelBoundsActorUpdatedEvent; 
 
 	UPROPERTY()
@@ -774,6 +818,60 @@ private:
 
 	/** Cached level collection that this level is contained in, for faster access than looping through the collections in the world. */
 	FLevelCollection* CachedLevelCollection;
+
+	void OnPreRegisterComponent(UActorComponent* Component)
+	{
+		check(IsValid(Component));
+		PreRegisteringActorComponents.Add(Component);
+	}
+
+	void OnRemovedPreRegisteringComponent(UActorComponent* Component)
+	{
+		check(IsValid(Component));
+		verify(PreRegisteringActorComponents.Remove(Component));
+	}
+
+	void OnPreRegisteredComponent(UActorComponent* Component)
+	{
+		OnRemovedPreRegisteringComponent(Component);
+	}
+
+	bool HasPreRegisteringComponents() const
+	{
+		return PreRegisteringActorComponents.Num() > 0;
+	}
+
+	void OnPreUnregisterComponent(UActorComponent* Component) 
+	{
+		check(IsValid(Component));
+		PreUnregisteringActorComponents.Add(Component);
+	}
+
+	void OnRemovedPreUnregisteringComponent(UActorComponent* Component) 
+	{
+		check(IsValid(Component));
+		verify(PreUnregisteringActorComponents.Remove(Component));
+	}
+
+	void OnPreUnregisteredComponent(UActorComponent* Component) 
+	{
+		OnRemovedPreUnregisteringComponent(Component);
+	}
+
+	bool HasPreUnregisteringComponents() const
+	{
+		return PreUnregisteringActorComponents.Num() > 0;
+	}
+
+	ENGINE_API void CreateAsyncRegisterLevelContext();
+	ENGINE_API void DestroyAsyncRegisterLevelContext();
+	
+	TUniquePtr<FAsyncRegisterLevelContext> AsyncRegisterLevelContext;
+	TSet<UActorComponent*> PreUnregisteringActorComponents;
+	TSet<UActorComponent*> PreRegisteringActorComponents;
+	friend struct FLevelRegistrationAccessor;
+	friend struct FLevelPendingVisibilityStateAccessor;
+	friend struct FLevelRemoveFromWorldAccessor;
 
 protected:
 
@@ -808,10 +906,6 @@ private:
 
 	UPROPERTY(Transient)
 	TWeakObjectPtr<UObject> EditorPathOwner;
-
-	/** Temporary map of objects to their associated external packages. Used when detaching/attaching external actors packages during cook. */
-	UPROPERTY(Transient)
-	TMap<TObjectPtr<UObject>, TObjectPtr<UPackage>> ObjectsToExternalPackages;
 #endif // #if WITH_EDITORONLY_DATA
 
 	enum class ERouteActorInitializationState : uint8
@@ -823,6 +917,7 @@ private:
 	};
 	ERouteActorInitializationState RouteActorInitializationState;
 	int32 RouteActorInitializationIndex;
+	int32 RouteActorEndPlayForRemoveFromWorldIndex;
 
 public:
 	// Used internally to determine which actors should go on the world's NetworkActor list
@@ -832,6 +927,9 @@ public:
 	void CreateReplicatedDestructionInfo(AActor* const Actor);
 
 	const TArray<FReplicatedStaticActorDestructionInfo>& GetDestroyedReplicatedStaticActors() const;
+
+	//** DO NOT USE - Part of internal networking implentation iteration. */
+	ENGINE_API void AddReplicatedDestructionInfo(AActor* const Actor);
 
 	/** Called when a level package has been dirtied. */
 	ENGINE_API static FSimpleMulticastDelegate LevelDirtiedEvent;
@@ -856,7 +954,7 @@ public:
 	virtual void FinishDestroy() override;
 	ENGINE_API virtual UWorld* GetWorld() const override final;
 
-#if	WITH_EDITOR
+#if WITH_EDITOR
 	virtual void PreEditUndo() override;
 	virtual void PostEditUndo() override;	
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
@@ -864,10 +962,6 @@ public:
 #endif // WITH_EDITOR
 	virtual bool ResolveSubobject(const TCHAR* SubObjectPath, UObject*& OutObject, bool bLoadIfExists) override;
 	virtual void PostLoad() override;
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS // Suppress compiler warning on override of deprecated function
-	UE_DEPRECATED(5.0, "Use version that takes FObjectPreSaveContext instead.")
-	virtual void PreSave(const class ITargetPlatform* TargetPlatform) override;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
 	virtual void PreDuplicate(FObjectDuplicationParameters& DupParams) override;
 	virtual bool CanBeClusterRoot() const override;
@@ -875,7 +969,13 @@ public:
 	static void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
 	//~ End UObject Interface.
 
-#if	WITH_EDITOR
+	void PreSaveFromRoot(FObjectPreSaveRootContext ObjectSaveContext);
+	void PostSaveFromRoot(FObjectPostSaveRootContext ObjectSaveContext);
+
+#if WITH_EDITOR
+	void PreRenameFromRoot(const FWorldRenameFromRootContext& RenameContext);
+	void PostRenameFromRoot(const FWorldRenameFromRootContext& RenameContext);
+
 	//~Begin ITextureStreamingContainer Interface.
 	virtual void InitializeTextureStreamingContainer(uint32 InPackedTextureStreamingQualityLevelFeatureLevel) override;
 	virtual uint16 RegisterStreamableTexture(UTexture* InTexture) override;
@@ -924,7 +1024,7 @@ public:
     *
 	* @param NumComponentsToUnregister		Minimum number of components to unregister in this run, 0 for all
 	*/
-	bool IncrementalUnregisterComponents(int32 NumComponentsToUnregister);
+	bool IncrementalUnregisterComponents(int32 NumComponentsToUnregister, FUnregisterComponentContext* Context = nullptr);
 
 
 	/**
@@ -1124,6 +1224,9 @@ public:
 
 	ENGINE_API bool IsMapBuildDataOwner() const;
 
+	/** Returns level's pending visibility state */
+	ENGINE_API ELevelPendingVisibilityState GetPendingVisibilityState() const;
+
 	/** Sets whether this level is a lighting scenario and handles propagating the change. */
 	ENGINE_API void SetLightingScenario(bool bNewIsLightingScenario);
 
@@ -1283,12 +1386,6 @@ public:
 	 */
 	static ENGINE_API UPackage* CreateActorPackage(UPackage* InLevelPackage, EActorPackagingScheme InActorPackagingScheme, const FString& InActorPath, const UObject* InMountPointContext = nullptr);
 
-	/**
-	 * Detach or reattach all level actors to from/to their external package
-	 * @param bReattach if false will detach actors from their external package until reattach is called, passing true will reattach actors, no-op for non external actors
-	 */
-	ENGINE_API void DetachAttachAllActorsPackages(bool bReattach);
-
 	/** 
 	*  Called after lighting was built and data gets propagated to this level
 	*  @param	bLightingSuccessful	 Whether lighting build was successful
@@ -1306,12 +1403,6 @@ public:
 	 * Nulls certain references related to the LevelScriptBlueprint. Called by UWorld::CleanupWorld.
 	 */
 	ENGINE_API void CleanupLevelScriptBlueprint();
-
-	/**
-	 *  Returns a list of all blueprints contained within the level
-	 */
-	UE_DEPRECATED(5.0, "This function is deprecated, we only support having a single level script blueprint. Use GetLevelScriptBlueprint instead.")
-	ENGINE_API TArray<class UBlueprint*> GetLevelBlueprints() const;
 
 	/**
 	 *  Called when the level script blueprint has been successfully changed and compiled.  Handles creating an instance of the blueprint class in LevelScriptActor
@@ -1375,9 +1466,6 @@ public:
 	int32 GetEstimatedAddToWorldWorkUnitsTotal() const;
 
 #if WITH_EDITOR
-	/** meant to be called only from editor, calculating and storing static geometry to be used with off-line and/or on-line navigation building */
-	ENGINE_API void RebuildStaticNavigableGeometry();
-
 	DECLARE_DELEGATE_ThreeParams(FLevelExternalActorsPathsProviderDelegate, const FString&, const FString&, TArray<FString>&);
 	/** Registers a level external actor paths provider */
 	static ENGINE_API FDelegateHandle RegisterLevelExternalActorsPathsProvider(const FLevelExternalActorsPathsProviderDelegate& Provider);
@@ -1390,11 +1478,17 @@ public:
 	/** Unregisters a level mount point resolver */
 	static ENGINE_API void UnregisterLevelMountPointResolver(const FDelegateHandle& ResolverDelegateHandle);
 	/** Returns override spawning level mount point object */
-	static ENGINE_API const UObject* GetOverrideSpawningLevelMountPointObject() { return ULevel::OverrideSpawningLevelMountPointObject.Get(); }
+	static const UObject* GetOverrideSpawningLevelMountPointObject() { return ULevel::OverrideSpawningLevelMountPointObject.Get(); }
 #endif
 
 private:
-	bool IncrementalRegisterComponents(bool bPreRegisterComponents, int32 NumComponentsToUpdate, FRegisterComponentContext* Context);
+	void RouteActorEndPlayForRemoveFromWorld(int32 NumActorsToProcess);
+	void ResetRouteActorEndPlayForRemoveFromWorld();
+	bool IsFinishedRouteActorEndPlayForRemoveFromWorld() const;
+
+	bool IncrementalPreRegisterComponents(FRegisterComponentContext& Context);
+	bool IncrementalRegisterComponents(FRegisterComponentContext& Context);
+	bool IncrementalPreUnregisterComponents(FUnregisterComponentContext& Context);
 #if WITH_EDITOR
 	bool IncrementalRunConstructionScripts(bool bProcessAllActors);
 	TOptional<bool> bCachedHasStaticMeshCompilationPending;
@@ -1440,6 +1534,7 @@ private:
 	friend class FWorldPartitionLevelHelper;
 	friend class UActorFolder;
 	friend class AWorldDataLayers;
+	friend class UWorldPartitionRuntimeHashSet;
 
 	/** Replace the existing LSA (if set) by spawning a new one based on this level's script blueprint */
 	void RegenerateLevelScriptActor();
@@ -1455,8 +1550,105 @@ private:
 #endif // WITH_EDITOR
 };
 
+/** Accessor used by World when removing level */
+struct FLevelRemoveFromWorldAccessor
+{
+private:
+	static void RouteActorEndPlayForRemoveFromWorld(ULevel* InLevel, int32 InNumActorsToProcess)
+	{
+		InLevel->RouteActorEndPlayForRemoveFromWorld(InNumActorsToProcess);
+	}
+
+	static void ResetRouteActorEndPlayForRemoveFromWorld(ULevel* InLevel)
+	{
+		InLevel->ResetRouteActorEndPlayForRemoveFromWorld();
+	}
+
+	static bool IsFinishedRouteActorEndPlayForRemoveFromWorld(ULevel* InLevel)
+	{ 
+		return InLevel->IsFinishedRouteActorEndPlayForRemoveFromWorld();
+	}
+
+	friend class UWorld;
+};
+
+/** Accessor used by World/ActorComponent for component registration/unregistration. */
+struct FLevelRegistrationAccessor
+{
+private:
+	static void OnPreRegisterComponent(ULevel* InLevel, UActorComponent* InComponent)
+	{
+		InLevel->OnPreRegisterComponent(InComponent);
+	}
+
+	static void OnPreRegisteredComponent(ULevel* InLevel, UActorComponent* InComponent)
+	{
+		InLevel->OnPreRegisteredComponent(InComponent);
+	}
+
+	static void OnRemovedPreRegisteringComponent(ULevel* InLevel, UActorComponent* InComponent)
+	{
+		InLevel->OnRemovedPreRegisteringComponent(InComponent);
+	}
+
+	static bool HasPreRegisteringComponents(const ULevel* InLevel)
+	{
+		return InLevel->HasPreRegisteringComponents();
+	}
+
+	static void OnPreUnregisterComponent(ULevel* InLevel, UActorComponent* InComponent)
+	{
+		InLevel->OnPreUnregisterComponent(InComponent);
+	}
+
+	static void OnPreUnregisteredComponent(ULevel* InLevel, UActorComponent* InComponent)
+	{
+		InLevel->OnPreUnregisteredComponent(InComponent);
+	}
+
+	static void OnRemovedPreUnregisteringComponent(ULevel* InLevel, UActorComponent* InComponent)
+	{
+		InLevel->OnRemovedPreUnregisteringComponent(InComponent);
+	}
+
+	static bool HasPreUnregisteringComponents(const ULevel* InLevel)
+	{
+		return InLevel->HasPreUnregisteringComponents();
+	}
+
+	static void CreateAsyncRegisterLevelContext(ULevel* InLevel)
+	{
+		InLevel->CreateAsyncRegisterLevelContext();
+	}
+
+	static void DestroyAsyncRegisterLevelContext(ULevel* InLevel)
+	{
+		InLevel->DestroyAsyncRegisterLevelContext();
+	}
+
+	static FAsyncRegisterLevelContext* GetAsyncRegisterLevelContext(ULevel* InLevel)
+	{
+		return InLevel ? InLevel->AsyncRegisterLevelContext.Get() : nullptr;
+	}
+
+	friend class FRegisterComponentContext;
+	friend class UActorComponent;
+	friend class UWorld;
+};
+
+struct FLevelPendingVisibilityStateAccessor
+{
+private:
+	static void SetPendingVisibilityState(ULevel* InLevel, ELevelPendingVisibilityState InState)
+	{
+		InLevel->PendingVisibilityState = InState;
+	}
+
+	friend class UWorld;
+};
+
 #if WITH_EDITOR
-struct ENGINE_API FScopedOverrideSpawningLevelMountPointObject
+struct FScopedOverrideSpawningLevelMountPointObject
 {
 	FScopedOverrideSpawningLevelMountPointObject(const UObject* InObject)
 	{

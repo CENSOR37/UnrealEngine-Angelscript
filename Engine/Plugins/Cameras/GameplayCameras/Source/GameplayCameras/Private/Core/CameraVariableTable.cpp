@@ -3,6 +3,7 @@
 #include "Core/CameraVariableTable.h"
 
 #include "HAL/UnrealMemory.h"
+#include "IGameplayCamerasModule.h"
 #include "Math/UnrealMath.h"
 
 namespace UE::Cameras
@@ -24,6 +25,9 @@ bool IsVariableInMask(FCameraVariableID VariableID, const FCameraVariableTableFl
 }
 
 }  // namespace Private
+
+TArray<FBlendableStructInfo> FCameraVariableTable::CachedBlendableStructs;
+bool FCameraVariableTable::bCachedBlendableStructs(false);
 
 FCameraVariableTable::FCameraVariableTable()
 {
@@ -83,7 +87,7 @@ void FCameraVariableTable::Initialize(const FCameraVariableTableAllocationInfo& 
 	uint32 CurSizeOf, CurAlignOf;
 	for (const FCameraVariableDefinition& VariableDefinition : AllocationInfo.VariableDefinitions)
 	{
-		GetVariableTypeAllocationInfo(VariableDefinition.VariableType, CurSizeOf, CurAlignOf);
+		GetVariableTypeAllocationInfo(VariableDefinition.VariableType, VariableDefinition.BlendableStructType, CurSizeOf, CurAlignOf);
 		const uint32 NewEntryOffset = Align(TotalSizeOf, CurAlignOf);
 		TotalSizeOf = NewEntryOffset + CurSizeOf;
 		MaxAlignOf = FMath::Max(MaxAlignOf, CurAlignOf);
@@ -91,6 +95,7 @@ void FCameraVariableTable::Initialize(const FCameraVariableTableAllocationInfo& 
 		FEntry NewEntry;
 		NewEntry.ID = VariableDefinition.VariableID;
 		NewEntry.Type = VariableDefinition.VariableType;
+		NewEntry.StructType = VariableDefinition.BlendableStructType;
 		NewEntry.Offset = NewEntryOffset;
 		NewEntry.Flags = EEntryFlags::None;
 		if (VariableDefinition.bIsPrivate)
@@ -100,6 +105,10 @@ void FCameraVariableTable::Initialize(const FCameraVariableTableAllocationInfo& 
 		if (VariableDefinition.bIsInput)
 		{
 			NewEntry.Flags |= EEntryFlags::Input;
+		}
+		if (VariableDefinition.bAutoReset)
+		{
+			NewEntry.Flags |= EEntryFlags::AutoReset;
 		}
 #if WITH_EDITORONLY_DATA
 		NewEntry.DebugName = VariableDefinition.VariableName;
@@ -129,14 +138,46 @@ void FCameraVariableTable::Initialize(const FCameraVariableTableAllocationInfo& 
 				break;
 UE_CAMERA_VARIABLE_FOR_ALL_TYPES()
 #undef UE_CAMERA_VARIABLE_FOR_TYPE
+			case ECameraVariableType::BlendableStruct:
+				{
+					check(Entry.StructType);
+					Entry.StructType->InitializeStruct(ValuePtr);
+				}
+				break;
 		}
 	}
+}
+
+void FCameraVariableTable::CacheBlendableStructs()
+{
+	if (bCachedBlendableStructs)
+	{
+		return;
+	}
+
+	IGameplayCamerasModule& GameplayCamerasModule = IGameplayCamerasModule::Get();
+	CachedBlendableStructs = GameplayCamerasModule.GetBlendableStructs();
+	bCachedBlendableStructs = true;
+}
+
+FBlendableStructTypeErasedInterpolator FCameraVariableTable::GetBlendableStructInterpolator(const UScriptStruct* StructType)
+{
+	CacheBlendableStructs();
+
+	for (const FBlendableStructInfo& Info : CachedBlendableStructs)
+	{
+		if (Info.StructType == StructType)
+		{
+			return Info.Interpolator;
+		}
+	}
+	return nullptr;
 }
 
 void FCameraVariableTable::AddVariable(const FCameraVariableDefinition& VariableDefinition)
 {
 	uint32 SizeOf, AlignOf;
-	GetVariableTypeAllocationInfo(VariableDefinition.VariableType, SizeOf, AlignOf);
+	GetVariableTypeAllocationInfo(VariableDefinition.VariableType, VariableDefinition.BlendableStructType, SizeOf, AlignOf);
 
 	uint8* VariablePtr = Align(Memory + Used, AlignOf);
 	uint32 NewUsed = (VariablePtr + SizeOf) - Memory;
@@ -153,6 +194,7 @@ void FCameraVariableTable::AddVariable(const FCameraVariableDefinition& Variable
 	FEntry NewEntry;
 	NewEntry.ID = VariableDefinition.VariableID;
 	NewEntry.Type = VariableDefinition.VariableType;
+	NewEntry.StructType = VariableDefinition.BlendableStructType;
 	NewEntry.Offset = VariablePtr - Memory;
 	NewEntry.Flags = EEntryFlags::None;
 	if (VariableDefinition.bIsPrivate)
@@ -162,6 +204,10 @@ void FCameraVariableTable::AddVariable(const FCameraVariableDefinition& Variable
 	if (VariableDefinition.bIsInput)
 	{
 		NewEntry.Flags |= EEntryFlags::Input;
+	}
+	if (VariableDefinition.bAutoReset)
+	{
+		NewEntry.Flags |= EEntryFlags::AutoReset;
 	}
 #if WITH_EDITORONLY_DATA
 	NewEntry.DebugName = VariableDefinition.VariableName;
@@ -207,7 +253,7 @@ const FCameraVariableTable::FEntry* FCameraVariableTable::FindEntry(FCameraVaria
 	return IndexPtr ? &Entries[*IndexPtr] : nullptr;
 }
 
-bool FCameraVariableTable::GetVariableTypeAllocationInfo(ECameraVariableType VariableType, uint32& OutSizeOf, uint32& OutAlignOf)
+bool FCameraVariableTable::GetVariableTypeAllocationInfo(ECameraVariableType VariableType, const UScriptStruct* StructType, uint32& OutSizeOf, uint32& OutAlignOf)
 {
 	switch (VariableType)
 	{
@@ -218,6 +264,14 @@ bool FCameraVariableTable::GetVariableTypeAllocationInfo(ECameraVariableType Var
 			return true;
 UE_CAMERA_VARIABLE_FOR_ALL_TYPES()
 #undef UE_CAMERA_VARIABLE_FOR_TYPE
+		case ECameraVariableType::BlendableStruct:
+			{
+				check(StructType);
+				const UScriptStruct::ICppStructOps* StructOps = StructType->GetCppStructOps();
+				OutSizeOf = StructOps->GetSize();
+				OutAlignOf = StructOps->GetAlignment();
+			}
+			return true;
 	}
 	return false;
 }
@@ -227,18 +281,59 @@ bool FCameraVariableTable::ContainsValue(FCameraVariableID VariableID) const
 	return EntryLookup.Contains(VariableID);
 }
 
+const uint8* FCameraVariableTable::GetValue(
+		FCameraVariableID VariableID,
+		ECameraVariableType ExpectedVariableType,
+		const UScriptStruct* ExpectedBlendableStructType) const
+{
+	const uint8* Value = TryGetValue(VariableID, ExpectedVariableType, ExpectedBlendableStructType);
+	ensureMsgf(Value, TEXT("Can't get camera variable (ID '%d') because it doesn't exist in the table."), VariableID.GetValue());
+	return Value;
+}
+
+const uint8* FCameraVariableTable::TryGetValue(
+		FCameraVariableID VariableID,
+		ECameraVariableType ExpectedVariableType,
+		const UScriptStruct* ExpectedBlendableStructType) const
+{
+	const FEntry* Entry = FindEntry(VariableID);
+	if (Entry)
+	{
+		ensure(Entry->Type == ExpectedVariableType && Entry->StructType == ExpectedBlendableStructType);
+		return Memory + Entry->Offset;
+	}
+
+	return nullptr;
+}
+
+uint8* FCameraVariableTable::TryGetMutableValue(
+		FCameraVariableID VariableID,
+		ECameraVariableType ExpectedVariableType,
+		const UScriptStruct* ExpectedBlendableStructType)
+{
+	FEntry* Entry = FindEntry(VariableID);
+	if (Entry)
+	{
+		ensure(Entry->Type == ExpectedVariableType && Entry->StructType == ExpectedBlendableStructType);
+		return Memory + Entry->Offset;
+	}
+
+	return nullptr;
+}
+
 void FCameraVariableTable::SetValue(
 		FCameraVariableID VariableID, 
 		ECameraVariableType ExpectedVariableType, 
+		const UScriptStruct* ExpectedBlendableStructType,
 		const uint8* InRawValuePtr,
 		bool bMarkAsWrittenThisFrame)
 {
 	FEntry* Entry = FindEntry(VariableID);
 	if (ensureMsgf(Entry, TEXT("Can't set camera variable (ID '%d') because it doesn't exist in the table."), VariableID.GetValue()))
 	{
-		check(ExpectedVariableType == Entry->Type);
+		check(ExpectedVariableType == Entry->Type && ExpectedBlendableStructType == Entry->StructType);
 		uint32 SizeOf, AlignOf;
-		GetVariableTypeAllocationInfo(Entry->Type, SizeOf, AlignOf);
+		GetVariableTypeAllocationInfo(Entry->Type, Entry->StructType, SizeOf, AlignOf);
 		uint8* ValuePtr = Memory + Entry->Offset;
 		FMemory::Memcpy(ValuePtr, InRawValuePtr, SizeOf);
 		Entry->Flags |= EEntryFlags::Written;
@@ -252,14 +347,15 @@ void FCameraVariableTable::SetValue(
 bool FCameraVariableTable::TrySetValue(
 		FCameraVariableID VariableID,
 		ECameraVariableType ExpectedVariableType,
+		const UScriptStruct* ExpectedBlendableStructType,
 		const uint8* InRawValuePtr,
 		bool bMarkAsWrittenThisFrame)
 {
 	if (FEntry* Entry = FindEntry(VariableID))
 	{
-		check(ExpectedVariableType == Entry->Type);
+		check(ExpectedVariableType == Entry->Type && ExpectedBlendableStructType == Entry->StructType);
 		uint32 SizeOf, AlignOf;
-		GetVariableTypeAllocationInfo(Entry->Type, SizeOf, AlignOf);
+		GetVariableTypeAllocationInfo(Entry->Type, Entry->StructType, SizeOf, AlignOf);
 		uint8* ValuePtr = Memory + Entry->Offset;
 		FMemory::Memcpy(ValuePtr, InRawValuePtr, SizeOf);
 		Entry->Flags |= EEntryFlags::Written;
@@ -314,12 +410,24 @@ void FCameraVariableTable::ClearAllWrittenThisFrameFlags()
 	}
 }
 
+void FCameraVariableTable::AutoResetValues()
+{
+	for (FEntry& Entry : Entries)
+	{
+		if (EnumHasAnyFlags(Entry.Flags, EEntryFlags::AutoReset))
+		{
+			EnumRemoveFlags(Entry.Flags, EEntryFlags::Written | EEntryFlags::WrittenThisFrame);
+		}
+	}
+}
+
 bool FCameraVariableTable::TryGetVariableDefinition(FCameraVariableID VariableID, FCameraVariableDefinition& OutVariableDefinition) const
 {
 	if (const FEntry* Entry = FindEntry(VariableID))
 	{
 		OutVariableDefinition.VariableID = Entry->ID;
 		OutVariableDefinition.VariableType = Entry->Type;
+		OutVariableDefinition.BlendableStructType = Entry->StructType;
 		OutVariableDefinition.bIsPrivate = EnumHasAnyFlags(Entry->Flags, EEntryFlags::Private);
 		OutVariableDefinition.bIsInput = EnumHasAnyFlags(Entry->Flags, EEntryFlags::Input);
 #if WITH_EDITORONLY_DATA
@@ -336,7 +444,7 @@ void FCameraVariableTable::Serialize(FArchive& Ar)
 	{
 		Ar << Capacity;
 		Ar << Used;
-		Ar.Serialize(Memory, Capacity);
+		Ar.Serialize(Memory, Used);
 
 		int32 NumEntries = Entries.Num();
 		Ar << NumEntries;
@@ -347,7 +455,7 @@ void FCameraVariableTable::Serialize(FArchive& Ar)
 	{
 		// Load the data from the saved buffer. It should have a lesser-or-equal size to our buffer,
 		// because we might have grown since we were saved, but we wouldn't have shrunk (variable tables
-		// don't shrink). So we keep our present capacity and ignore the saved on, except to confirm
+		// don't shrink). So we keep our present capacity and ignore the saved one, except to confirm
 		// our expectations.
 		uint32 LoadedCapacity = 0;
 		Ar << LoadedCapacity;
@@ -357,8 +465,8 @@ void FCameraVariableTable::Serialize(FArchive& Ar)
 
 		ensureMsgf(LoadedCapacity <= Capacity, 
 				TEXT("Loading camera variable table data from a bigger, and probably different, table."));
-		LoadedCapacity = FMath::Min(LoadedCapacity, Capacity);
-		Ar.Serialize(Memory, LoadedCapacity);
+
+		Ar.Serialize(Memory, LoadedUsed);
 		Used = LoadedUsed;
 
 		// The number of entries may have changed, if new entries were created since we were saved.
@@ -380,9 +488,10 @@ void FCameraVariableTable::Serialize(FArchive& Ar)
 	}
 }
 
-void FCameraVariableTable::OverrideAll(const FCameraVariableTable& OtherTable)
+void FCameraVariableTable::OverrideAll(const FCameraVariableTable& OtherTable, bool bIncludePrivateValues)
 {
-	const ECameraVariableTableFilter Filter = ECameraVariableTableFilter::AllPublic;
+	const ECameraVariableTableFilter Filter = !bIncludePrivateValues ? 
+		ECameraVariableTableFilter::PublicOnly : ECameraVariableTableFilter::None;
 	InternalOverride(OtherTable, Filter, nullptr, false, nullptr);
 }
 
@@ -400,20 +509,19 @@ void FCameraVariableTable::InternalOverride(const FCameraVariableTable& OtherTab
 {
 	using namespace UE::Cameras::Private;
 
+	const bool bPublicOnly = EnumHasAnyFlags(Filter, ECameraVariableTableFilter::PublicOnly);
+	const bool bInputOnly = EnumHasAnyFlags(Filter, ECameraVariableTableFilter::InputOnly);
+	const bool bKnownOnly = EnumHasAnyFlags(Filter, ECameraVariableTableFilter::KnownOnly);
 	const bool bChangedOnly = EnumHasAnyFlags(Filter, ECameraVariableTableFilter::ChangedOnly);
-	const bool bInputs = EnumHasAnyFlags(Filter, ECameraVariableTableFilter::Input);
-	const bool bOutputs = EnumHasAnyFlags(Filter, ECameraVariableTableFilter::Output);
-	const bool bPrivates = EnumHasAnyFlags(Filter, ECameraVariableTableFilter::Private);
 
 	for (const FEntry& OtherEntry : OtherTable.Entries)
 	{
 		// Look for entries in the other table that have been written to, and aren't private.
 		const EEntryFlags OtherFlags = OtherEntry.Flags;
-		const bool bOtherEntryIsInput = EnumHasAnyFlags(OtherFlags, EEntryFlags::Input);
 		if (EnumHasAnyFlags(OtherFlags, EEntryFlags::Written)
+				&& (!bPublicOnly || !EnumHasAnyFlags(OtherFlags, EEntryFlags::Private))
+				&& (!bInputOnly || EnumHasAnyFlags(OtherFlags, EEntryFlags::Input))
 				&& (!bChangedOnly || EnumHasAnyFlags(OtherFlags, EEntryFlags::WrittenThisFrame))
-				&& ((bInputs && bOtherEntryIsInput) || (bOutputs && !bOtherEntryIsInput))
-				&& (bPrivates || !EnumHasAnyFlags(OtherFlags, EEntryFlags::Private))
 				&& IsVariableInMask(OtherEntry.ID, InMask, bInvertMask))
 		{
 			// See if we know this variable.
@@ -433,17 +541,18 @@ void FCameraVariableTable::InternalOverride(const FCameraVariableTable& OtherTab
 #else
 				const FString& DebugName = GUnavailableVariableDebugName;
 #endif
-				checkf(ThisEntry->Type == OtherEntry.Type, 
+				checkf(ThisEntry->Type == OtherEntry.Type && ThisEntry->StructType == OtherEntry.StructType, 
 						TEXT("Camera variable name collision! Expected '%d' (%s) to be of type '%s' but other table has type '%s'!"),
 						ThisEntry->ID.GetValue(), *DebugName,
 						*UEnum::GetValueAsString(ThisEntry->Type), *UEnum::GetValueAsString(OtherEntry.Type));
 			}
-			else
+			else if (!bKnownOnly)
 			{
 				// We don't have this variable in our table. Let's add it.
 				FCameraVariableDefinition NewVariableDefinition;
 				NewVariableDefinition.VariableID = OtherEntry.ID;
 				NewVariableDefinition.VariableType = OtherEntry.Type;
+				NewVariableDefinition.BlendableStructType = OtherEntry.StructType;
 				NewVariableDefinition.bIsInput = EnumHasAllFlags(OtherEntry.Flags, EEntryFlags::Input);
 #if WITH_EDITORONLY_DATA
 				NewVariableDefinition.VariableName = OtherEntry.DebugName;
@@ -452,11 +561,17 @@ void FCameraVariableTable::InternalOverride(const FCameraVariableTable& OtherTab
 
 				ThisEntry = FindEntry(OtherEntry.ID);
 			}
+			else
+			{
+				// We don't have this variable in our table but we only want to override
+				// known entries.
+				continue;
+			}
 
 			if (ensure(ThisEntry))
 			{
 				uint32 ValueSize = 0, ValueAlignment = 0;
-				GetVariableTypeAllocationInfo(ThisEntry->Type, ValueSize, ValueAlignment);
+				GetVariableTypeAllocationInfo(ThisEntry->Type, ThisEntry->StructType, ValueSize, ValueAlignment);
 				check(ValueSize != 0);
 
 				uint8* ThisValuePtr = Memory + ThisEntry->Offset;
@@ -473,9 +588,10 @@ void FCameraVariableTable::InternalOverride(const FCameraVariableTable& OtherTab
 	}
 }
 
-void FCameraVariableTable::LerpAll(const FCameraVariableTable& ToTable, float Factor)
+void FCameraVariableTable::LerpAll(const FCameraVariableTable& ToTable, float Factor, bool bIncludePrivateValues)
 {
-	const ECameraVariableTableFilter Filter = ECameraVariableTableFilter::AllPublic;
+	const ECameraVariableTableFilter Filter = !bIncludePrivateValues ? 
+		ECameraVariableTableFilter::PublicOnly : ECameraVariableTableFilter::None;
 	InternalLerp(ToTable, Filter, Factor, nullptr, false, nullptr);
 }
 
@@ -493,20 +609,19 @@ void FCameraVariableTable::InternalLerp(const FCameraVariableTable& ToTable, ECa
 {
 	using namespace UE::Cameras::Private;
 
+	const bool bPublicOnly = EnumHasAnyFlags(Filter, ECameraVariableTableFilter::PublicOnly);
+	const bool bInputOnly = EnumHasAnyFlags(Filter, ECameraVariableTableFilter::InputOnly);
+	const bool bKnownOnly = EnumHasAnyFlags(Filter, ECameraVariableTableFilter::KnownOnly);
 	const bool bChangedOnly = EnumHasAnyFlags(Filter, ECameraVariableTableFilter::ChangedOnly);
-	const bool bInputs = EnumHasAnyFlags(Filter, ECameraVariableTableFilter::Input);
-	const bool bOutputs = EnumHasAnyFlags(Filter, ECameraVariableTableFilter::Output);
-	const bool bPrivates = EnumHasAnyFlags(Filter, ECameraVariableTableFilter::Private);
 
 	for (const FEntry& ToEntry : ToTable.Entries)
 	{
 		// Look for entries in the other table that have been written to, and aren't private.
 		const EEntryFlags ToFlags = ToEntry.Flags;
-		const bool bToEntryIsInput = EnumHasAnyFlags(ToFlags, EEntryFlags::Input);
 		if (EnumHasAnyFlags(ToFlags, EEntryFlags::Written)
+				&& (!bPublicOnly || !EnumHasAnyFlags(ToFlags, EEntryFlags::Private))
+				&& (!bInputOnly || EnumHasAnyFlags(ToFlags, EEntryFlags::Input))
 				&& (!bChangedOnly || EnumHasAnyFlags(ToFlags, EEntryFlags::WrittenThisFrame))
-				&& ((bInputs && bToEntryIsInput) || (bOutputs && !bToEntryIsInput))
-				&& (bPrivates || !EnumHasAnyFlags(ToFlags, EEntryFlags::Private))
 				&& IsVariableInMask(ToEntry.ID, InMask, bInvertMask))
 		{
 			// See if we know this variable.
@@ -531,6 +646,11 @@ void FCameraVariableTable::InternalLerp(const FCameraVariableTable& ToTable, ECa
 						FromEntry->ID.GetValue(), *DebugName,
 						*UEnum::GetValueAsString(FromEntry->Type), *UEnum::GetValueAsString(ToEntry.Type));
 
+				const EEntryFlags FromFlags = FromEntry->Flags;
+				ensureMsgf(EnumHasAllFlags(FromFlags, EEntryFlags::Written),
+						TEXT("Camera variable '%d' (%s) is LERP'ing from an uninitialized value!"),
+						FromEntry->ID.GetValue(), *DebugName);
+
 				uint8* FromValuePtr = Memory + FromEntry->Offset;
 				const uint8* ToValuePtr = ToTable.Memory + ToEntry.Offset;
 				switch (FromEntry->Type)
@@ -546,19 +666,29 @@ void FCameraVariableTable::InternalLerp(const FCameraVariableTable& ToTable, ECa
 						break;
 UE_CAMERA_VARIABLE_FOR_ALL_TYPES()
 #undef UE_CAMERA_VARIABLE_FOR_TYPE
+					case ECameraVariableType::BlendableStruct:
+						{
+							check(FromEntry->StructType);
+							FBlendableStructTypeErasedInterpolator Interpolator = GetBlendableStructInterpolator(FromEntry->StructType);
+							if (ensure(Interpolator))
+							{
+								Interpolator(FromValuePtr, ToValuePtr, Factor);
+							}
+						}
+						break;
 				}
 				// We consider this variable "written to this frame" if it was written in either variable tables this frame.
 				// If the value interpolates because the from/to values are different, but neither was written this frame, we
 				// don't consider the interpolated value written this frame either.
-				const EEntryFlags FromFlags = FromEntry->Flags;
 				EnumAddFlags(FromEntry->Flags, EEntryFlags::Written | (FromFlags & EEntryFlags::WrittenThisFrame) | (ToFlags & EEntryFlags::WrittenThisFrame));
 			}
-			else
+			else if (!bKnownOnly)
 			{
 				// We don't have this variable in our table. Let's add it.
 				FCameraVariableDefinition NewVariableDefinition;
 				NewVariableDefinition.VariableID = ToEntry.ID;
 				NewVariableDefinition.VariableType = ToEntry.Type;
+				NewVariableDefinition.BlendableStructType = ToEntry.StructType;
 				NewVariableDefinition.bIsInput = EnumHasAllFlags(ToEntry.Flags, EEntryFlags::Input);
 #if WITH_EDITORONLY_DATA
 				NewVariableDefinition.VariableName = ToEntry.DebugName;
@@ -569,13 +699,19 @@ UE_CAMERA_VARIABLE_FOR_ALL_TYPES()
 				check(FromEntry);
 
 				uint32 ValueSize = 0, ValueAlignment = 0;
-				GetVariableTypeAllocationInfo(FromEntry->Type, ValueSize, ValueAlignment);
+				GetVariableTypeAllocationInfo(FromEntry->Type, FromEntry->StructType, ValueSize, ValueAlignment);
 				check(ValueSize != 0);
 
 				uint8* FromValuePtr = Memory + FromEntry->Offset;
 				const uint8* ToValuePtr = ToTable.Memory + ToEntry.Offset;
 				FMemory::Memcpy(FromValuePtr, ToValuePtr, ValueSize);
 				EnumAddFlags(FromEntry->Flags, EEntryFlags::Written | (ToFlags & EEntryFlags::WrittenThisFrame));
+			}
+			else
+			{
+				// We don't have this variable in our table but we only want to override
+				// known entries.
+				continue;
 			}
 
 			if (OutMask)
@@ -587,22 +723,4 @@ UE_CAMERA_VARIABLE_FOR_ALL_TYPES()
 }
 
 }  // namespace UE::Cameras
-
-bool operator==(const FCameraVariableDefinition& A, const FCameraVariableDefinition& B)
-{
-	return A.VariableID == B.VariableID
-		&& A.VariableType == B.VariableType
-		&& A.bIsPrivate == B.bIsPrivate
-		&& A.bIsInput == B.bIsInput
-#if WITH_EDITORONLY_DATA
-		&& A.VariableName == B.VariableName
-#endif
-		;
-}
-
-bool operator==(const FCameraVariableTableAllocationInfo& A, const FCameraVariableTableAllocationInfo& B)
-{
-	return A.VariableDefinitions == B.VariableDefinitions
-		&& A.AutoResetVariables == B.AutoResetVariables;
-}
 

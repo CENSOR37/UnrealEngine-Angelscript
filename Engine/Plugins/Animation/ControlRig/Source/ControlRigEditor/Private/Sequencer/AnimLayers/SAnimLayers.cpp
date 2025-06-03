@@ -13,6 +13,7 @@
 #include <DetailsNameWidgetOverrideCustomization.h>
 #include "IDetailCustomization.h"
 #include "IDetailCustomNodeBuilder.h"
+#include "IStructureDetailsView.h"
 #include "Containers/Set.h"
 #include "PropertyPath.h"
 #include "Widgets/SWidget.h"
@@ -33,6 +34,10 @@
 #include "Modules/ModuleManager.h"
 #include "Sequencer/ControlRigParameterTrackEditor.h"
 #include "Algo/IndexOf.h"
+#include "MVVM/Selection/SequencerSelectionEventSuppressor.h"
+#include "MVVM/Selection/SequencerCoreSelection.h"
+#include "MVVM/ViewModels/SequencerEditorViewModel.h"
+#include "MVVM/Selection/Selection.h"
 
 #define LOCTEXT_NAMESPACE "AnimLayers"
 
@@ -43,6 +48,7 @@ typedef TSharedPtr<FAnimLayerSourceUIEntry> FAnimLayerSourceUIEntryPtr;
 namespace AnimLayerSourceListUI
 {
 	static const FName LayerColumnName(TEXT("Layer"));
+	static const FName ActionColumnName(TEXT("Action"));
 	static const FName StatusColumnName(TEXT("Status"));
 	static const FName WeightColumnName(TEXT("Weight"));
 	static const FName TypeColumnName(TEXT("Type"));
@@ -64,6 +70,7 @@ public:
 	void Duplicate() const;
 	void DeleteAnimLayer() const;
 	void SetPassthroughKey() const;
+	void SetKey() const;
 
 	ECheckBoxState GetKeyed() const;
 	void SetKeyed();
@@ -197,6 +204,25 @@ void FAnimLayerSourceUIEntry::SetPassthroughKey() const
 				if (Index != INDEX_NONE)
 				{
 					AnimLayers->SetPassthroughKey(SequencerPtr.Get(), Index);
+				}
+			}
+		}
+		ClearCaches();
+	}
+}
+
+void FAnimLayerSourceUIEntry::SetKey() const
+{
+	if (AnimLayer)
+	{
+		if (TSharedPtr<ISequencer> SequencerPtr = UAnimLayers::GetSequencerFromAsset())
+		{
+			if (UAnimLayers* AnimLayers = UAnimLayers::GetAnimLayers(SequencerPtr.Get()))
+			{
+				int32 Index = AnimLayers->GetAnimLayerIndex(AnimLayer);
+				if (Index != INDEX_NONE)
+				{
+					AnimLayers->SetKey(SequencerPtr.Get(), Index);
 				}
 			}
 		}
@@ -514,6 +540,7 @@ public:
 	SLATE_ARGUMENT(FAnimLayerSourceUIEntryPtr, Entry)
 	SLATE_END_ARGS()
 
+
 	void Construct(const FArguments& Args, const TSharedRef<STableViewBase>& OwnerTableView)
 	{
 		EntryPtr = Args._Entry;
@@ -552,6 +579,7 @@ public:
 			return SNew(SHorizontalBox)
 				+ SHorizontalBox::Slot()
 				.MaxWidth(6)
+				.MinWidth(6)
 				[
 					SNew(SBox)
 						.WidthOverride(6)
@@ -638,6 +666,54 @@ public:
 							.OnTextCommitted(this, &SAnimLayerSourcesRow::OnLayerNameCommited)
 					]
 				];
+		}
+		else if (ColumnName == AnimLayerSourceListUI::ActionColumnName)
+		{
+			return SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.Padding(1, 0)
+				.VAlign(VAlign_Center)
+				[
+					SNew(SButton)
+						.IsFocusable(false)
+						.ButtonStyle(FAppStyle::Get(), TEXT("SimpleButton"))
+						.OnClicked_Lambda([this]()
+							{
+								EntryPtr->SetKey();
+								return FReply::Handled();
+							})
+						.ContentPadding(1.f)
+						.ToolTipText(LOCTEXT("AnimLayerKeyTooltip", "Key selected controls or all controls if none selected"))
+						[
+							SNew(SImage)
+								.Image(FSlateIcon(FControlRigEditorStyle::Get().GetStyleSetName(), "ControlRig.KeyAdd").GetIcon())
+								.ColorAndOpacity(FSlateColor::UseForeground())
+						]
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.Padding(1, 0)
+				.VAlign(VAlign_Center)
+				[
+					SNew(SButton)
+						.IsFocusable(false)
+						.ButtonStyle(FAppStyle::Get(), TEXT("SimpleButton"))
+						.OnClicked_Lambda([this]()
+							{
+								EntryPtr->SetPassthroughKey();
+								return FReply::Handled();
+							})
+						.ContentPadding(1.f)
+						.ToolTipText(LOCTEXT("AnimLayerPassthroughTooltip", "Set Default Pose(Base), Zero Key(Additive) or Passthrough(Override) key"))
+						[
+							SNew(SImage)
+								.Image(FSlateIcon(FControlRigEditorStyle::Get().GetStyleSetName(), "ControlRig.KeySpecial").GetIcon())
+								.ColorAndOpacity(FSlateColor::UseForeground())
+						]
+				];
+
+
 		}
 		else if (ColumnName == AnimLayerSourceListUI::StatusColumnName)
 		{
@@ -811,7 +887,23 @@ private:
 
 	FText GetLayerTypeText() const
 	{
-		return EntryPtr->GetTypeToText();
+		FText CurrentLayerTypeText = EntryPtr->GetTypeToText();
+
+		if (LayerTypeCombo.IsValid() && LayerTypeCombo->GetSelectedItem().IsValid() && LayerTypeCombo->GetSelectedItem()->IdenticalTo(CurrentLayerTypeText) == false)
+		{
+			int32 constexpr AdditiveIndex = 0;
+			int32 constexpr OverrideIndex = 1;
+			if (EntryPtr->GetType() == EAnimLayerType::Additive)
+			{
+				LayerTypeCombo->SetSelectedItem(LayerTypeTextList[AdditiveIndex]);
+			}
+			else
+			{
+				LayerTypeCombo->SetSelectedItem(LayerTypeTextList[OverrideIndex]);
+			}
+		}
+		return CurrentLayerTypeText;
+
 	}
 	void OnLayerTypeChanged(TSharedPtr<FText> InNewText, ESelectInfo::Type SelectInfo)
 	{
@@ -841,6 +933,7 @@ private:
 	TSharedPtr< SAnimWeightDetails> WeightDetails;
 	TSharedPtr<SButton> MuteButton;
 	TSharedPtr<SButton> LockButton;
+
 
 };
 
@@ -915,16 +1008,24 @@ void FAnimLayerSourcesView::CreateSourcesListView()
 		(
 			SNew(SHeaderRow)
 			+ SHeaderRow::Column(AnimLayerSourceListUI::LayerColumnName)
-			.FillWidth(120.f)
+			.FillSized(160.f)
+			.HAlignCell(EHorizontalAlignment::HAlign_Left)
 			.DefaultLabel(LOCTEXT("LayerColumnName", "Name"))
+			+ SHeaderRow::Column(AnimLayerSourceListUI::ActionColumnName)
+			.FillWidth(40.f)
+			.HAlignCell(EHorizontalAlignment::HAlign_Center)
+			.DefaultLabel(LOCTEXT("ActionColumnName", "Action"))
 			+ SHeaderRow::Column(AnimLayerSourceListUI::StatusColumnName)
 			.FillWidth(40.f)
+			.HAlignCell(EHorizontalAlignment::HAlign_Center)
 			.DefaultLabel(LOCTEXT("StatusColumnName", "Status"))
 			+ SHeaderRow::Column(AnimLayerSourceListUI::WeightColumnName)
-			.FillWidth(80.f)
+			.FillWidth(60.f)
+			.HAlignCell(EHorizontalAlignment::HAlign_Center)
 			.DefaultLabel(LOCTEXT("WeightColumnName", "Weight"))
 			+ SHeaderRow::Column(AnimLayerSourceListUI::TypeColumnName)
-			.FillWidth(80.f)
+			.FillSized(80.f)
+			.HAlignCell(EHorizontalAlignment::HAlign_Right)
 			.DefaultLabel(LOCTEXT("TypeColumnName", "Type"))
 		);
 }
@@ -1017,6 +1118,198 @@ void FAnimLayerSourcesView::AdjustmentBlend()
 		}
 	}
 }
+//////////////////////////////////////////////////////////////
+/// SMergeAnimLayersWidget
+///////////////////////////////////////////////////////////
+DECLARE_DELEGATE_TwoParams(FMergeAnimLayersCB, TSharedPtr<ISequencer>& InSequencer, const FMergeAnimLayerSettings& InSettings);
+
+/** Widget allowing collapsing of controls */
+class SMergeAnimLayersWidget : public SCompoundWidget
+{
+public:
+
+	SLATE_BEGIN_ARGS(SMergeAnimLayersWidget)
+		: _Sequencer(nullptr), _bSmartReduce(false), _TolerancePercentage(TNumericLimits<float>::Max())
+		{}
+		SLATE_ARGUMENT(TWeakPtr<ISequencer>, Sequencer)
+		SLATE_ARGUMENT(bool, bSmartReduce)
+		SLATE_ARGUMENT(float, TolerancePercentage)
+
+
+	SLATE_END_ARGS()
+
+	void Construct(const FArguments& InArgs);
+	virtual ~SMergeAnimLayersWidget() override {}
+
+	FReply OpenDialog(bool bModal = true);
+	void CloseDialog();
+
+	void SetMergeCB(FMergeAnimLayersCB& InCB) { MergeCB = InCB; }
+private:
+	void Merge();
+
+	TWeakPtr<ISequencer> Sequencer;
+	//static to be reused
+	static TOptional<FMergeAnimLayerSettings> MergeAnimLayersSettings;
+	//structonscope for details panel
+	TSharedPtr < TStructOnScope<FMergeAnimLayerSettings>> Settings;
+	TWeakPtr<SWindow> DialogWindow;
+	TSharedPtr<IStructureDetailsView> DetailsView;
+	FMergeAnimLayersCB MergeCB;
+};
+
+
+TOptional<FMergeAnimLayerSettings> SMergeAnimLayersWidget::MergeAnimLayersSettings;
+
+void SMergeAnimLayersWidget::Construct(const FArguments& InArgs)
+{
+	Sequencer = InArgs._Sequencer;
+
+	if (MergeAnimLayersSettings.IsSet() == false)
+	{
+		TSharedPtr<ISequencer> SequencerPtr = Sequencer.Pin();
+		MergeAnimLayersSettings = FMergeAnimLayerSettings();
+	}
+
+	if (InArgs._TolerancePercentage != TNumericLimits<float>::Max())
+	{
+		MergeAnimLayersSettings.GetValue().bReduceKeys = InArgs._bSmartReduce;
+		MergeAnimLayersSettings.GetValue().TolerancePercentage = InArgs._TolerancePercentage;
+	}
+
+	Settings = MakeShared<TStructOnScope<FMergeAnimLayerSettings>>();
+	Settings->InitializeAs<FMergeAnimLayerSettings>(MergeAnimLayersSettings.GetValue());
+
+	FStructureDetailsViewArgs StructureViewArgs;
+	StructureViewArgs.bShowObjects = true;
+	StructureViewArgs.bShowAssets = true;
+	StructureViewArgs.bShowClasses = true;
+	StructureViewArgs.bShowInterfaces = true;
+
+	FDetailsViewArgs ViewArgs;
+	ViewArgs.bAllowSearch = false;
+	ViewArgs.bHideSelectionTip = false;
+	ViewArgs.bShowObjectLabel = false;
+
+	FPropertyEditorModule& PropertyEditor = FModuleManager::Get().LoadModuleChecked<FPropertyEditorModule>(TEXT("PropertyEditor"));
+
+	DetailsView = PropertyEditor.CreateStructureDetailView(ViewArgs, StructureViewArgs, TSharedPtr<FStructOnScope>());
+	DetailsView->GetDetailsView()->RegisterInstancedCustomPropertyTypeLayout("FrameNumber",
+		FOnGetPropertyTypeCustomizationInstance::CreateSP(Sequencer.Pin().ToSharedRef(), &ISequencer::MakeFrameNumberDetailsCustomization));
+	DetailsView->SetStructureData(Settings);
+
+	ChildSlot
+		[
+			SNew(SBorder)
+				.Visibility(EVisibility::Visible)
+				[
+					SNew(SVerticalBox)
+						+ SVerticalBox::Slot()
+						.AutoHeight()
+						.Padding(0.f)
+						[
+							DetailsView->GetWidget().ToSharedRef()
+						]
+						+ SVerticalBox::Slot()
+						.AutoHeight()
+						.Padding(16.f)
+						[
+
+							SNew(SHorizontalBox)
+								+ SHorizontalBox::Slot()
+								.FillWidth(1.f)
+								.HAlign(HAlign_Fill)
+								[
+									SNew(SSpacer)
+								]
+
+								+ SHorizontalBox::Slot()
+								.AutoWidth()
+								.VAlign(VAlign_Center)
+								.HAlign(HAlign_Right)
+								.Padding(0.f)
+								[
+									SNew(SButton)
+										.HAlign(HAlign_Center)
+										.ContentPadding(FAppStyle::GetMargin("StandardDialog.ContentPadding"))
+										.Text(LOCTEXT("OK", "OK"))
+										.OnClicked_Lambda([this, InArgs]()
+											{
+												Merge();
+												CloseDialog();
+												return FReply::Handled();
+
+											})
+										.IsEnabled_Lambda([this]()
+											{
+												return (Settings.IsValid());
+											})
+								]
+						]
+				]
+		];
+}
+
+void  SMergeAnimLayersWidget::Merge()
+{
+	FMergeAnimLayerSettings* BakeSettings = Settings->Get();
+	TSharedPtr<ISequencer> SequencerPtr = Sequencer.Pin();
+	MergeCB.ExecuteIfBound(SequencerPtr, *BakeSettings);
+	MergeAnimLayersSettings = *BakeSettings;
+}
+
+class SMergeAnimLayersWidgetWindow : public SWindow
+{
+};
+
+FReply SMergeAnimLayersWidget::OpenDialog(bool bModal)
+{
+	check(!DialogWindow.IsValid());
+
+	const FVector2D CursorPos = FSlateApplication::Get().GetCursorPos();
+
+	TSharedRef<SMergeAnimLayersWidgetWindow> Window = SNew(SMergeAnimLayersWidgetWindow)
+		.Title(LOCTEXT("MergeAnimLayers", "Merge Anim Layer"))
+		.CreateTitleBar(true)
+		.Type(EWindowType::Normal)
+		.SizingRule(ESizingRule::Autosized)
+		.ScreenPosition(CursorPos)
+		.FocusWhenFirstShown(true)
+		.ActivationPolicy(EWindowActivationPolicy::FirstShown)
+		[
+			AsShared()
+		];
+
+	Window->SetWidgetToFocusOnActivate(AsShared());
+
+	DialogWindow = Window;
+
+	Window->MoveWindowTo(CursorPos);
+
+	if (bModal)
+	{
+		GEditor->EditorAddModalWindow(Window);
+	}
+	else
+	{
+		FSlateApplication::Get().AddWindow(Window);
+	}
+
+	return FReply::Handled();
+}
+
+void SMergeAnimLayersWidget::CloseDialog()
+{
+	if (DialogWindow.IsValid())
+	{
+		DialogWindow.Pin()->RequestDestroyWindow();
+		DialogWindow.Reset();
+	}
+}
+///////////////
+//end of SMergeAnimLayersWidget
+/////////////////////
+
 
 void FAnimLayerSourcesView::MergeLayers()
 {
@@ -1041,22 +1334,22 @@ void FAnimLayerSourcesView::MergeLayers()
 			}
 			if (LayersToMerge.Num() > 1)
 			{
-				AnimLayers->MergeAnimLayers(SequencerPtr.Get(), LayersToMerge, nullptr);
-				//for now we don't use the dialog since it's not doing proper per key frame reductions
-				/*
-				FCollapseControlsCB CollapseCB = FCollapseControlsCB::CreateLambda([AnimLayers,LayersToMerge](TSharedPtr<ISequencer>& InSequencer,const FBakingAnimationKeySettings& InSettings)
+			
+				FMergeAnimLayersCB MergeCB = FMergeAnimLayersCB::CreateLambda([AnimLayers,LayersToMerge](TSharedPtr<ISequencer>& InSequencer,const FMergeAnimLayerSettings& InSettings)
 				{
-					AnimLayers->MergeAnimLayers(InSequencer.Get(), LayersToMerge, InSettings);
+					AnimLayers->MergeAnimLayers(InSequencer, LayersToMerge, &InSettings);
 
 				});
 
-				TSharedRef<SCollapseControlsWidget> BakeWidget =
-					SNew(SCollapseControlsWidget)
-					.Sequencer(SequencerPtr);
 
-				BakeWidget->SetCollapseCB(CollapseCB);
+				TSharedRef<SMergeAnimLayersWidget> BakeWidget =
+					SNew(SMergeAnimLayersWidget)
+					.Sequencer(SequencerPtr)
+					.bSmartReduce(false)
+					.TolerancePercentage(5.0);
+				
+				BakeWidget->SetMergeCB(MergeCB);
 				BakeWidget->OpenDialog(false);
-				*/
 			}
 		}
 	}
@@ -1205,27 +1498,26 @@ TSharedPtr<SWidget> FAnimLayerSourcesView::OnSourceConstructContextMenu()
 
 void FAnimLayerSourcesView::OnSourceListSelectionChanged(FAnimLayerSourceUIEntryPtr Entry, ESelectInfo::Type SelectionType) const
 {
-	TArray<FAnimLayerSourceUIEntryPtr> Selected;
-	SourcesListView->GetSelectedItems(Selected);
-	//first turn off all
+	using namespace UE::Sequencer;
 	if (TSharedPtr<ISequencer> SequencerPtr = UAnimLayers::GetSequencerFromAsset())
 	{
 		if (UAnimLayers* AnimLayers = UAnimLayers::GetAnimLayers(SequencerPtr.Get()))
 		{
+			TArray<FAnimLayerSourceUIEntryPtr> Selected;
+			SourcesListView->GetSelectedItems(Selected);
+			FSelectionEventSuppressor SuppressSelectionEvents = SequencerPtr->GetViewModel()->GetSelection()->SuppressEvents();
+
 			for (UAnimLayer* AnimLayer : AnimLayers->AnimLayers)
 			{
 				AnimLayer->SetSelectedInList(false);
 			}
+			for (const FAnimLayerSourceUIEntryPtr& Item : Selected)
+			{
+				Item->SetSelectedInList(true);
+			}
+			//refresh tree to rerun the filter
+			SequencerPtr->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::RefreshTree);
 		}
-	}
-	for (const FAnimLayerSourceUIEntryPtr& Item : Selected)
-	{
-		Item->SetSelectedInList(true);
-	}	
-	//refresh tree to rerun the filter
-	if (TSharedPtr<ISequencer> SequencerPtr = UAnimLayers::GetSequencerFromAsset())
-	{
-		SequencerPtr->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::RefreshTree);
 	}
 }
 
@@ -1444,7 +1736,7 @@ void SAnimLayers::Construct(const FArguments& InArgs, FControlRigEditMode& InEdi
 								.ButtonStyle(FAppStyle::Get(), "NoBorder")
 								.ButtonColorAndOpacity_Lambda([this]()
 									{
-										return FLinearColor::White;
+										return FSlateColor(FLinearColor(1.f, 1.f, 1.f, 1));
 									})
 								.OnClicked_Lambda([this]()
 									{
@@ -1458,7 +1750,7 @@ void SAnimLayers::Construct(const FArguments& InArgs, FControlRigEditMode& InEdi
 										.ColorAndOpacity_Lambda([this]()
 											{
 
-												const FLinearColor Selected = FLinearColor(FColor::FromHex(TEXT("#EBA30A")));
+												const FLinearColor Selected = FLinearColor::White;
 												const FColor NotSelected(56, 56, 56);
 												FSlateColor SlateColor;
 												if (AnimLayerController->IsSelectionFilterActive() == true)
@@ -1639,7 +1931,7 @@ void SAnimLayers::OnActorSelectionChanged(const TArray<UObject*>& NewSelection, 
 
 void SAnimLayers::OnActivateSequence(FMovieSceneSequenceIDRef ID)
 {
-	if (AnimLayerController)
+	if (!GIsTransacting && AnimLayerController) //don't do this if in UNDO, Sequencer unfortunately calls this delegate then
 	{
 		AnimLayerController->RefreshSourceData(true);
 		AnimLayerController->RefreshSelectionData();

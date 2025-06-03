@@ -7,6 +7,7 @@
 #include "FunctionalTest.h"
 #include "Misc/AutomationTest.h"
 #include "MovieRenderPipelineDataTypes.h"
+#include "ImageComparer.h"
 
 #include "MoviePipelineFunctionalTestBase.generated.h"
 
@@ -31,6 +32,10 @@ protected:
 	virtual bool IsReady_Implementation() override;
 	virtual void StartTest() override;
 	// ~AFunctionalTest
+	virtual bool IsEditorOnlyLoadedInPIE() const override
+	{
+		return true;
+	}
 
 	void OnJobShotFinished(FMoviePipelineOutputData InOutputData);
 	void OnMoviePipelineFinished(FMoviePipelineOutputData InOutputData);
@@ -40,6 +45,12 @@ protected:
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Movie Pipeline")
 	TObjectPtr<UMoviePipelineQueue> QueuePreset;
+
+	UPROPERTY(EditAnywhere, Category = "Movie Pipeline")
+	EImageTolerancePreset ImageToleranceLevel;
+
+	UPROPERTY(EditAnywhere, Category = "Movie Pipeline")
+	FImageTolerance CustomImageTolerance;
 
 protected:
 	UPROPERTY(Transient)

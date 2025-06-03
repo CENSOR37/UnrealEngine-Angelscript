@@ -35,7 +35,7 @@ namespace Chaos
 
 		// Since a modifier can be invalid (ie, null midphase and/or accessor), make it
 		// castable to bool so that users can check validity.
-		CHAOS_API bool IsValid() const
+		bool IsValid() const
 		{
 			return
 				MidPhase != nullptr &&
@@ -74,7 +74,7 @@ namespace Chaos
 	/*
 	 * Class for iterating over midphases involving a specific particle
 	 */
-	class CHAOS_API FMidPhaseModifierParticleIterator
+	class FMidPhaseModifierParticleIterator
 	{
 	public:
 		FMidPhaseModifierParticleIterator(
@@ -156,8 +156,8 @@ namespace Chaos
 	class FMidPhaseModifierAccessor
 	{
 	public:
-		FMidPhaseModifierAccessor(Private::FCollisionConstraintAllocator& InConstraintAllocator)
-			: ConstraintAllocator(InConstraintAllocator)
+		FMidPhaseModifierAccessor(FPBDRigidsEvolutionGBF& InEvolution)
+			: Evolution(InEvolution)
 		{ }
 
 		// Get an object which allows for range iteration over the list of
@@ -171,7 +171,10 @@ namespace Chaos
 		CHAOS_API void VisitMidPhases(const TFunction<void(FMidPhaseModifier&)>& Visitor);
 
 	private:
+		friend class FMidPhaseModifier;
 
-		Private::FCollisionConstraintAllocator& ConstraintAllocator;
+		FPBDRigidsEvolutionGBF& GetEvolution() { return Evolution; }
+
+		FPBDRigidsEvolutionGBF& Evolution;
 	};
 }

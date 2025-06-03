@@ -9,7 +9,7 @@
 #include "Misc/Crc.h"
 #include "Async/UniqueLock.h"
 #include "Async/WordMutex.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 #include "Containers/UnrealString.h"
 #include "Containers/StringConv.h"
 #include "GenericPlatform/GenericPlatformStackWalk.h"
@@ -27,7 +27,24 @@
 #include "HAL/ExceptionHandling.h"
 #include "HAL/ThreadHeartBeat.h"
 #include "HAL/IConsoleManager.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
+
+// Stack walking can race with ASAN's usage of DbgHelp (which is not thread safe), so we're
+// not going to report callstacks for failed ensures and checks if ASAN is enabled.
+#if PLATFORM_WINDOWS && PLATFORM_HAS_ASAN_INCLUDE
+#	if defined(__SANITIZE_ADDRESS__)
+#		define ASSERT_DISABLE_BACKTRACE_DUE_TO_ASAN 1
+#	elif defined(__has_feature)
+#		if __has_feature(address_sanitizer)
+#			define ASSERT_DISABLE_BACKTRACE_DUE_TO_ASAN 1
+#		endif
+#	endif
+#endif
+
+#ifndef ASSERT_DISABLE_BACKTRACE_DUE_TO_ASAN
+#	define ASSERT_DISABLE_BACKTRACE_DUE_TO_ASAN 0
+#endif
+
 
 namespace 
 {
@@ -163,24 +180,43 @@ public:
 
 	inline ~FErrorHistWriter()
 	{
-		Terminate();
+		TerminateWith(TEXT(""));
 		FailDebugMutex.Unlock();
 	}
 
-	inline void Terminate()
+	inline void TerminateWith(const TCHAR* Text)
 	{
+		const int32 TextLen = FCString::Strlen(Text);
+		if (Index + TextLen >= Capacity)
+		{
+			Index = Capacity - TextLen - 1;
+		}
+		Append(Text);
 		GErrorHist[Index] = TCHAR(0);
+	}
+
+	void Append(const TCHAR* Text)
+	{
+		const int32 TextLen = FCString::Strlen(Text);
+		const int32 CopyLen = FPlatformMath::Min(TextLen + 1, Capacity - Index);
+		if (CopyLen > 1)
+		{
+			FCString::Strncpy(GErrorHist + Index, Text, CopyLen);
+			Index += CopyLen - 1;
+		}
 	}
 
 	template <typename CharType>
 	void Append(const CharType* Text)
 	{
-		const int32 TextLen = TCString<CharType>::Strlen(Text);
-		const int32 RequiredLen = FPlatformString::ConvertedLength<TCHAR>(Text, TextLen);
-		if (Index + RequiredLen < Capacity)
+		if (const int32 TextLen = TCString<CharType>::Strlen(Text))
 		{
-			FPlatformString::Convert(GErrorHist + Index, RequiredLen, Text, TextLen);
-			Index += RequiredLen;
+			const int32 RequiredLen = FPlatformString::ConvertedLength<TCHAR>(Text, TextLen);
+			if (Index + RequiredLen < Capacity)
+			{
+				FPlatformString::Convert(GErrorHist + Index, RequiredLen, Text, TextLen);
+				Index += RequiredLen;
+			}
 		}
 	}
 
@@ -214,6 +250,7 @@ FORCENOINLINE void StaticFailDebugV(
 	int32 Line,
 	bool bIsEnsure,
 	void* ProgramCounter,
+	const TCHAR* Message,
 	const TCHAR* DescriptionFormat,
 	va_list DescriptionArgs)
 {
@@ -224,27 +261,37 @@ FORCENOINLINE void StaticFailDebugV(
 	ANSICHAR StackTrace[4096] = "";
 	if (FPlatformProperties::AllowsCallStackDumpDuringAssert() && !bIsEnsure)
 	{
+#if ASSERT_DISABLE_BACKTRACE_DUE_TO_ASAN
+		FCStringAnsi::Snprintf(StackTrace, UE_ARRAY_COUNT(StackTrace), "(callstack disabled due to ASAN)");
+#else
 		FPlatformStackWalk::StackWalkAndDump(StackTrace, UE_ARRAY_COUNT(StackTrace), ProgramCounter);
+#endif
 	}
 
 	FErrorHistWriter Writer;
 	Writer.Append(Error);
 	Writer.Append(Expression);
 	Writer.Appendf(TEXT(FILE_LINE_DESC_ANSI "\n"), File, Line);
-	Writer.AppendV(DescriptionFormat, DescriptionArgs);
-	Writer.Append(TEXT("\n"));
-	Writer.Terminate();
+	if (Message)
+	{
+		Writer.Append(Message);
+		Writer.TerminateWith(TEXT("\n"));
+	}
+	if (DescriptionFormat)
+	{
+		Writer.AppendV(DescriptionFormat, DescriptionArgs);
+		Writer.TerminateWith(TEXT("\n"));
+	}
 
 	FPlatformMisc::LowLevelOutputDebugString(GErrorHist);
 
 	if (*StackTrace)
 	{
 		Writer.Append(StackTrace);
-		Writer.Append(TEXT("\n"));
+		Writer.TerminateWith(TEXT("\n"));
 	}
 
-	Writer.Append(TEXT("\r\n\r\n"));
-	Writer.Terminate();
+	Writer.TerminateWith(TEXT("\r\n\r\n"));
 
 	if (GError)
 	{
@@ -252,13 +299,15 @@ FORCENOINLINE void StaticFailDebugV(
 	}
 }
 
-FORCENOINLINE void VARARGS StaticFailDebug(const TCHAR* Error, const ANSICHAR* Expression, const ANSICHAR* File, int32 Line,
-	bool bIsEnsure, void* ProgramCounter, const TCHAR* DescriptionFormat, ...)
+FORCENOINLINE void VARARGS StaticFailDebug(const TCHAR* Error, const ANSICHAR* File, int32 Line, void* ProgramCounter, const TCHAR* Message)
 {
-	va_list DescriptionArgs;
-	va_start(DescriptionArgs, DescriptionFormat);
-	StaticFailDebugV(Error, Expression, File, Line, bIsEnsure, ProgramCounter, DescriptionFormat, DescriptionArgs);
-	va_end(DescriptionArgs);
+	va_list DescriptionArgs{};
+	StaticFailDebugV(Error, /*Expression*/ "", File, Line, /*bIsEnsure*/ false, ProgramCounter, Message, /*DescriptionFormat*/ nullptr, DescriptionArgs);
+}
+
+FORCENOINLINE void VARARGS StaticFailDebugV(const TCHAR* Error, const ANSICHAR* File, int32 Line, void* ProgramCounter, const TCHAR* DescriptionFormat, va_list DescriptionArgs)
+{
+	StaticFailDebugV(Error, /*Expression*/ "", File, Line, /*bIsEnsure*/ false, ProgramCounter, /*Message*/ nullptr, DescriptionFormat, DescriptionArgs);
 }
 
 /// track thread asserts
@@ -365,7 +414,7 @@ void FDebug::LogAssertFailedMessageImplV(const ANSICHAR* Expr, const ANSICHAR* F
 	// Ignore this assert if we're already forcibly shutting down because of a critical error.
 	if( !GIsCriticalError )
 	{
-		StaticFailDebugV(TEXT("Assertion failed: "), Expr, File, Line, /*bIsEnsure*/ false, ProgramCounter, Fmt, Args);
+		StaticFailDebugV(TEXT("Assertion failed: "), Expr, File, Line, /*bIsEnsure*/ false, ProgramCounter, /*Message*/ nullptr, Fmt, Args);
 	}
 }
 
@@ -392,6 +441,7 @@ TFunction<bool(const FEnsureHandlerArgs& Args)> GetEnsureHandler()
  * @param	Msg		Informative error message text
  * @param	NumStackFramesToIgnore	Number of stack frames to ignore in the callstack
  */
+UE_AUTORTFM_ALWAYS_OPEN
 FORCENOINLINE void FDebug::EnsureFailed(const ANSICHAR* Expr, const ANSICHAR* File, int32 Line, void* ProgramCounter, const TCHAR* Msg)
 {
 	if (UNLIKELY(EnsureHandler && EnsureHandler({ Expr, Msg })))
@@ -425,7 +475,8 @@ FORCENOINLINE void FDebug::EnsureFailed(const ANSICHAR* Expr, const ANSICHAR* Fi
 	// Should we spin here?
 	FPlatformAtomics::InterlockedIncrement(&ActiveEnsureCount);
 
-	StaticFailDebug(TEXT("Ensure condition failed: "), Expr, File, Line, /*bIsEnsure*/ true, ProgramCounter, TEXT("%s"), Msg);
+	va_list DescriptionArgs{};
+	StaticFailDebugV(TEXT("Ensure condition failed: "), Expr, File, Line, /*bIsEnsure*/ true, ProgramCounter, Msg, nullptr, DescriptionArgs);
 
 	// Is there a debugger attached?  If not we'll submit an error report.
 	if (FPlatformMisc::IsDebuggerPresent() && !GAlwaysReportCrash)
@@ -468,11 +519,15 @@ FORCENOINLINE void FDebug::EnsureFailed(const ANSICHAR* Expr, const ANSICHAR* Fi
 				SCOPE_LOG_TIME_IN_SECONDS(*StackWalkPerfMessage, nullptr)
 #endif
 				StackTrace[0] = 0;
+#if ASSERT_DISABLE_BACKTRACE_DUE_TO_ASAN
+				FCStringAnsi::Snprintf(StackTrace, StackTraceSize, "(callstack disabled due to ASAN)");
+#else
 				FPlatformStackWalk::StackWalkAndDumpEx(StackTrace, StackTraceSize, ProgramCounter, FGenericPlatformStackWalk::EStackWalkFlags::FlagsUsedWhenHandlingEnsure);
+#endif
 			}
 
 			// Also append the stack trace
-			FCString::Strncat(ErrorMsg, ANSI_TO_TCHAR(StackTrace), UE_ARRAY_COUNT(ErrorMsg) - 1);
+			FCString::StrncatTruncateDest(ErrorMsg, UE_ARRAY_COUNT(ErrorMsg), ANSI_TO_TCHAR(StackTrace));
 			FMemory::SystemFree(StackTrace);
 
 			// Dump the error and flush the log.
@@ -494,6 +549,7 @@ FORCENOINLINE void FDebug::EnsureFailed(const ANSICHAR* Expr, const ANSICHAR* Fi
 #endif
 			
 			// Submit the error report to the server! (and display a balloon in the system tray)
+			if (GEnsuresAreErrors)
 			{
 				// How many unique previous errors we should keep track of
 				const uint32 MaxPreviousErrorsToTrack = 4;
@@ -545,7 +601,7 @@ FORCENOINLINE void FDebug::EnsureFailed(const ANSICHAR* Expr, const ANSICHAR* Fi
 		{
 			// If we fail to generate the string to identify the crash we don't know if we should skip sending the report,
 			// so we will just send the report anyway.
-			bShouldSendNewReport = true;
+			bShouldSendNewReport = !!GEnsuresAreErrors;
 
 			// Add message to log even without stacktrace. It is useful for testing fail on ensure.
 #if !NO_LOGGING
@@ -621,18 +677,17 @@ bool FORCENOINLINE FDebug::CheckVerifyFailedImpl(
 }
 
 UE_AUTORTFM_ALWAYS_OPEN
-bool FORCENOINLINE FDebug::CheckVerifyFailedImpl2(
+bool FORCENOINLINE FDebug::CheckVerifyFailedImpl2V(
 	const ANSICHAR* Expr,
 	const ANSICHAR* File,
 	int32 Line,
 	const TCHAR* Format,
-	...)
+	va_list Args)
 {
-	va_list Args;
-
-	va_start(Args, Format);
-	FDebug::LogAssertFailedMessageImplV(Expr, File, Line, PLATFORM_RETURN_ADDRESS(), Format, Args);
-	va_end(Args);
+	va_list Args2;
+	va_copy(Args2, Args);
+	FDebug::LogAssertFailedMessageImplV(Expr, File, Line, PLATFORM_RETURN_ADDRESS(), Format, Args2);
+	va_end(Args2);
 
 	if (GLog)
 	{
@@ -645,9 +700,7 @@ bool FORCENOINLINE FDebug::CheckVerifyFailedImpl2(
 	{
 		FPlatformMisc::PromptForRemoteDebugging(false);
 
-		va_start(Args, Format);
 		AssertFailedImplV(Expr, File, Line, PLATFORM_RETURN_ADDRESS(), Format, Args);
-		va_end(Args);
 
 		return false;
 	}
@@ -657,6 +710,21 @@ bool FORCENOINLINE FDebug::CheckVerifyFailedImpl2(
 #else
 	return !GIgnoreDebugger;
 #endif
+}
+
+bool FORCENOINLINE FDebug::CheckVerifyFailedImpl2(
+	const ANSICHAR* Expr,
+	const ANSICHAR* File,
+	int32 Line,
+	const TCHAR* Format,
+	...)
+{
+	va_list Args;
+	va_start(Args, Format);
+	bool bResult = CheckVerifyFailedImpl2V(Expr, File, Line, Format, Args);
+	va_end(Args);
+
+	return bResult;
 }
 
 #endif // DO_CHECK || DO_GUARD_SLOW || DO_ENSURE
@@ -721,7 +789,7 @@ void UE_COLD UE_DEBUG_SECTION VARARGS LowLevelFatalErrorHandler(const ANSICHAR* 
 {
 	va_list Args;
 	va_start(Args, Format);
-	StaticFailDebugV(TEXT("LowLevelFatalError"), "", File, Line, /*bIsEnsure*/ false, PLATFORM_RETURN_ADDRESS(), Format, Args);
+	StaticFailDebugV(TEXT("LowLevelFatalError"), /*Expression*/ "", File, Line, /*bIsEnsure*/ false, PLATFORM_RETURN_ADDRESS(), /*Message*/ nullptr, Format, Args);
 	va_end(Args);
 
 	UE_DEBUG_BREAK_AND_PROMPT_FOR_REMOTE();
@@ -749,8 +817,12 @@ FORCENOINLINE void FDebug::DumpStackTraceToLog(const TCHAR* Heading, const ELogV
 #endif
 		StackTrace[0] = 0;
 
+#if ASSERT_DISABLE_BACKTRACE_DUE_TO_ASAN
+		FCStringAnsi::Snprintf(StackTrace, StackTraceSize, "(callstack disabled due to ASAN)");
+#else
 		const int32 NumStackFramesToIgnore = 1;
 		FPlatformStackWalk::StackWalkAndDumpEx(StackTrace, StackTraceSize, NumStackFramesToIgnore, FGenericPlatformStackWalk::EStackWalkFlags::FlagsUsedWhenHandlingEnsure);
+#endif
 	}
 
 	// Dump the error and flush the log.
@@ -790,23 +862,30 @@ bool UE_COLD UE_DEBUG_SECTION UE::Assert::Private::ExecCheckImplInternal(std::at
 		}
 
 		va_list Args = {};
-		return CheckVerifyImpl(bExecuted, bAlways, File, Line, PLATFORM_RETURN_ADDRESS(), Expr, TEXT(""), Args);
+		const bool bResult = CheckVerifyImpl(bExecuted, bAlways, File, Line, PLATFORM_RETURN_ADDRESS(), Expr, TEXT(""), Args);
+		return bResult;
 	}
 
 	return false;
 }
 
 UE_AUTORTFM_ALWAYS_OPEN
-bool UE_COLD UE_DEBUG_SECTION VARARGS UE::Assert::Private::EnsureFailed(std::atomic<bool>& bExecuted, const FStaticEnsureRecord* Ensure, ...)
+bool UE_COLD UE_DEBUG_SECTION UE::Assert::Private::EnsureFailedV(std::atomic<bool>& bExecuted, const FStaticEnsureRecord* Ensure, void* ProgramCounter, va_list Args)
 {
 	if (bExecuted.exchange(true, std::memory_order_release) && !(Ensure->bAlways && GEnsureAlwaysEnabled))
 	{
 		return false;
 	}
 
+	const bool bResult = CheckVerifyImpl(bExecuted, Ensure->bAlways, Ensure->File, Ensure->Line, ProgramCounter, Ensure->Expression, Ensure->Format, Args);
+	return bResult;
+}
+
+bool UE_COLD UE_DEBUG_SECTION VARARGS UE::Assert::Private::EnsureFailed(std::atomic<bool>& bExecuted, const FStaticEnsureRecord* Ensure, ...)
+{
 	va_list Args;
 	va_start(Args, Ensure);
-	const bool bResult = CheckVerifyImpl(bExecuted, Ensure->bAlways, Ensure->File, Ensure->Line, PLATFORM_RETURN_ADDRESS(), Ensure->Expression, Ensure->Format, Args);
+	const bool bResult = EnsureFailedV(bExecuted, Ensure, PLATFORM_RETURN_ADDRESS(), Args);
 	va_end(Args);
 
 	return bResult;

@@ -1,7 +1,7 @@
 ﻿// Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
-#include "ChaosVDDataProcessorBase.h"
+#include "Trace/DataProcessors/ChaosVDDataProcessorBase.h"
 
 struct FChaosVDSolverFrameData;
 
@@ -14,5 +14,11 @@ public:
 	explicit FChaosVDCollisionChannelsInfoDataProcessor();
 	
 	virtual bool ProcessRawData(const TArray<uint8>& InData) override;
+
+private:
+
+	bool ProcessPendingCollisionChannelData(const TArray<uint8>& InData);
+	
+	TArray<uint8> PendingCollisionChannelDataToProcess;
 };
 

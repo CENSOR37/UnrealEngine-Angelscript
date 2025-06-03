@@ -1,6 +1,6 @@
 ﻿// Copyright Epic Games, Inc. All Rights Reserved.
 
-#include "SFilterBarClippingHorizontalBox.h"
+#include "Filters/Widgets/SFilterBarClippingHorizontalBox.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Layout/ArrangedChildren.h"
 #include "Styling/CoreStyle.h"
@@ -111,7 +111,7 @@ TSharedRef<SComboButton> SFilterBarClippingHorizontalBox::CreateWrapButton()
 		[
 			SNew(SImage)
 			.DesiredSizeOverride(FVector2D(10.f))
-			.Image(&ToolBarStyle.ExpandBrush)
+			.Image(&ToolBarStyle.WrapButtonStyle.ExpandBrush)
 		];
 
 	WeakWrapButton = WrapButton;

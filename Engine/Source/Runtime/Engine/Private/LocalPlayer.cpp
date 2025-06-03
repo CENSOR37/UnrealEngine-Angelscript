@@ -18,7 +18,7 @@
 #include "UnrealEngine.h"
 
 #include "Net/OnlineEngineInterface.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "Rendering/SkeletalMeshRenderData.h"
 #include "HAL/PlatformApplicationMisc.h"
 #include "GenericPlatform/GenericPlatformInputDeviceMapper.h"
@@ -38,6 +38,11 @@
 
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 #include "Engine/DebugCameraController.h"
+#endif
+
+#if WITH_EDITOR
+#include "Editor.h"
+#include "Settings/LevelEditorPlaySettings.h"
 #endif
 
 DEFINE_LOG_CATEGORY(LogPlayerManagement);
@@ -322,7 +327,12 @@ void ULocalPlayer::SendSplitJoin(TArray<FString>& Options)
 		NetDriver = World->GetNetDriver();
 	}
 
-	if (World == NULL || NetDriver == NULL || NetDriver->ServerConnection == NULL || NetDriver->ServerConnection->GetConnectionState() != USOCK_Open)
+	SendSplitJoin(Options, NetDriver, UE::Net::EJoinFlags::None);
+}
+
+void ULocalPlayer::SendSplitJoin(TArray<FString>& Options, UNetDriver* NetDriver, UE::Net::EJoinFlags Flags)
+{
+	if (NetDriver == NULL || NetDriver->ServerConnection == NULL || NetDriver->ServerConnection->GetConnectionState() != USOCK_Open)
 	{
 		UE_LOG(LogPlayerManagement, Warning, TEXT("SendSplitJoin(): Not connected to a server"));
 	}
@@ -376,7 +386,16 @@ void ULocalPlayer::SendSplitJoin(TArray<FString>& Options)
 			FUniqueNetIdRepl UniqueIdRepl(GetPreferredUniqueNetId());
 
 			FString URLString = URL.ToString();
-			FNetControlMessage<NMT_JoinSplit>::Send(NetDriver->ServerConnection, URLString, UniqueIdRepl);
+
+			if (EnumHasAllFlags(Flags, UE::Net::EJoinFlags::NoPawn))
+			{
+				FNetControlMessage<NMT_JoinNoPawnSplit>::Send(NetDriver->ServerConnection, URLString, UniqueIdRepl);
+			}
+			else
+			{
+				FNetControlMessage<NMT_JoinSplit>::Send(NetDriver->ServerConnection, URLString, UniqueIdRepl);
+			}
+			
 			bSentSplitJoin = true;
 		}
 	}
@@ -839,6 +858,7 @@ FSceneView* ULocalPlayer::CalcSceneView( class FSceneViewFamily* ViewFamily,
 	ViewInitOptions.FirstPersonParams = FFirstPersonParameters(ViewInfo.CalculateFirstPersonFOVCorrectionFactor(), ViewInfo.FirstPersonScale, ViewInfo.bUseFirstPersonParameters);
 	ViewInitOptions.OverscanResolutionFraction = ViewInfo.OverscanResolutionFraction;
 	ViewInitOptions.CropFraction = ViewInfo.CropFraction;
+	ViewInitOptions.AsymmetricCropFraction = ViewInfo.AsymmetricCropFraction;
 	
 	// Fill out the rest of the view init options
 	ViewInitOptions.ViewFamily = ViewFamily;
@@ -938,42 +958,6 @@ FSceneView* ULocalPlayer::CalcSceneView( class FSceneViewFamily* ViewFamily,
 	return View;
 }
 
-ULocalPlayer::FOptionalAllottedSize::FOptionalAllottedSize(std::nullptr_t Empty)
-	: Value(-std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity())
-{}
-
-ULocalPlayer::FOptionalAllottedSize::FOptionalAllottedSize(const FVector2d* InVector2D)
-{
-	if (InVector2D)
-	{
-		Value.X = static_cast<float>(InVector2D->X);
-		Value.Y = static_cast<float>(InVector2D->Y);
-	}
-	else
-	{
-		Value.X = -std::numeric_limits<float>::infinity();
-		Value.Y = -std::numeric_limits<float>::infinity();
-	}
-}
-
-ULocalPlayer::FOptionalAllottedSize::FOptionalAllottedSize(const FVector2f* InVector)
-{
-	if (InVector)
-	{
-		Value = *InVector;
-	}
-	else
-	{
-		Value.X = -std::numeric_limits<float>::infinity();
-		Value.Y = -std::numeric_limits<float>::infinity();
-	}
-}
-
-ULocalPlayer::FOptionalAllottedSize::operator bool() const
-{
-	return Value.X != -std::numeric_limits<float>::infinity();
-}
-
 bool ULocalPlayer::GetPixelBoundingBox(const FBox& ActorBox, FVector2D& OutLowerLeft, FVector2D& OutUpperRight, const FVector2f* OptionalAllotedSize)
 {
 	//@TODO: CAMERA: This has issues with aspect-ratio constrained cameras
@@ -1052,30 +1036,6 @@ bool ULocalPlayer::GetPixelBoundingBox(const FSceneViewProjectionData& Projectio
 	return SuccessCount >= 2;
 }
 
-bool ULocalPlayer::GetPixelBoundingBox(const FBox& ActorBox, FVector2D& OutLowerLeft, FVector2D& OutUpperRight, FOptionalAllottedSize OptionalAllotedSize)
-{
-	if (OptionalAllotedSize)
-	{
-		return GetPixelBoundingBox(ActorBox, OutLowerLeft, OutUpperRight, &OptionalAllotedSize.Value);
-	}
-	else
-	{
-		return GetPixelBoundingBox(ActorBox, OutLowerLeft, OutUpperRight);
-	}
-}
-
-bool ULocalPlayer::GetPixelBoundingBox(const FSceneViewProjectionData& ProjectionData, const FBox& ActorBox, FVector2D& OutLowerLeft, FVector2D& OutUpperRight, FOptionalAllottedSize OptionalAllotedSize)
-{
-	if (OptionalAllotedSize)
-	{
-		return GetPixelBoundingBox(ProjectionData, ActorBox, OutLowerLeft, OutUpperRight, &OptionalAllotedSize.Value);
-	}
-	else
-	{
-		return GetPixelBoundingBox(ProjectionData, ActorBox, OutLowerLeft, OutUpperRight);
-	}
-}
-
 bool ULocalPlayer::GetPixelPoint(const FVector& InPoint, FVector2D& OutPoint, const FVector2f* OptionalAllotedSize)
 {
 	//@TODO: CAMERA: This has issues with aspect-ratio constrained cameras
@@ -1126,30 +1086,6 @@ bool ULocalPlayer::GetPixelPoint(const FSceneViewProjectionData& ProjectionData,
 	}
 
 	return bInFrontOfCamera;
-}
-
-bool ULocalPlayer::GetPixelPoint(const FVector& InPoint, FVector2D& OutPoint, FOptionalAllottedSize OptionalAllotedSize)
-{
-	if (OptionalAllotedSize)
-	{
-		return GetPixelPoint(InPoint, OutPoint, &OptionalAllotedSize.Value);
-	}
-	else
-	{
-		return GetPixelPoint(InPoint, OutPoint);
-	}
-}
-
-bool ULocalPlayer::GetPixelPoint(const FSceneViewProjectionData& ProjectionData, const FVector& InPoint, FVector2D& OutPoint, FOptionalAllottedSize OptionalAllotedSize)
-{
-	if (OptionalAllotedSize)
-	{
-		return GetPixelPoint(ProjectionData, InPoint, OutPoint, &OptionalAllotedSize.Value);
-	}
-	else
-	{
-		return GetPixelPoint(ProjectionData, InPoint, OutPoint);
-	}
 }
 
 bool ULocalPlayer::GetProjectionData(FViewport* Viewport, FSceneViewProjectionData& ProjectionData, int32 StereoViewIndex) const
@@ -1203,6 +1139,9 @@ bool ULocalPlayer::GetProjectionData(FViewport* Viewport, FSceneViewProjectionDa
 	// Get the viewpoint.
 	FMinimalViewInfo ViewInfo;
 	GetViewPoint(/*out*/ ViewInfo);
+	
+
+
 
 	// If stereo rendering is enabled, update the size and offset appropriately for this pass
 	const bool bNeedStereo = StereoViewIndex != INDEX_NONE && GEngine->IsStereoscopic3D();
@@ -1248,6 +1187,34 @@ bool ULocalPlayer::GetProjectionData(FViewport* Viewport, FSceneViewProjectionDa
 		FPlane(1,	0,	0,	0),
 		FPlane(0,	1,	0,	0),
 		FPlane(0,	0,	0,	1));
+
+#if WITH_EDITOR
+	ULevelEditorPlaySettings* PlaySettingsConfig = GetMutableDefault<ULevelEditorPlaySettings>();
+	if (PlaySettingsConfig != nullptr && PlaySettingsConfig->DeviceToEmulate.IsEmpty())
+	{
+		if (GEditor != nullptr && GEditor->IsFeatureLevelPreviewActive() && GEditor->GetAllowConstrainedAspectRatioInPreview())
+		{
+			FSlateApplication::Get().OnConstrainedAspectRatioChanged.Broadcast(GEditor->PreviewPlatform.GetConstrainedAspectRatio());
+
+			FMargin Safezones(GEditor->PreviewPlatform.GetSafeZones());
+			if (Safezones != FSlateApplication::Get().GetCustomSafeZone())
+			{
+				FSlateApplication::Get().SetCustomSafeZone(Safezones);
+				FSlateApplication::Get().OnDebugSafeZoneChanged.Broadcast(Safezones, true);
+			}
+		}
+		else
+		{
+			FSlateApplication::Get().OnConstrainedAspectRatioChanged.Broadcast(0.f);
+
+			if (FMargin() != FSlateApplication::Get().GetCustomSafeZone())
+			{
+				FSlateApplication::Get().ResetCustomSafeZone();
+				FSlateApplication::Get().OnDebugSafeZoneChanged.Broadcast(FMargin(), true);
+			}
+		}
+	}
+#endif
 
 	// @todo viewext this use case needs to be revisited
 	if (!bNeedStereo)
@@ -1768,13 +1735,6 @@ FUniqueNetIdRepl ULocalPlayer::GetPreferredUniqueNetId() const
 
 	// If the cached unique net id is not valid, then use the platfomr user
 	return GetUniqueNetIdForPlatformUser();
-}
-
-bool ULocalPlayer::IsCachedUniqueNetIdPairedWithControllerId() const
-{
-	// Get the UniqueNetId that is paired with the controller
-	FUniqueNetIdRepl UniqueIdFromController = GetUniqueNetIdFromCachedControllerId();
-	return (CachedUniqueNetId == UniqueIdFromController);
 }
 
 TSharedPtr<FSlateUser> ULocalPlayer::GetSlateUser()

@@ -108,6 +108,8 @@ public:
         TArray<CUTF8String>    _DependencyPackages;   // Names of packages this package is dependent on
         TOptional<CUTF8String> _VniDestDir;           // Destination directory for VNI generated C++ code (fully qualified)
         bool                   _bAllowExperimental = false; // If true, this package can use experimental definitions (but cannot publish in UEFN).
+        bool                   _bEnableSceneGraph = false; // If true, Scene Graph is enabled. This impacts the asset digest that is generated.
+        bool                   _bDefsInClassesInAssetManifests = true; // See FVersePackageSettings::_bDefsInClassesInAssetManifests
 
         uint32_t GetUploadedAtFNVersion(uint32_t Default) const
         {
@@ -119,6 +121,7 @@ public:
     {
         TSRef<ISourceSnippet> _Snippet;
         uint32_t _EffectiveVerseVersion;
+        TArray<CUTF8String> _DependencyPackages;
     };
 
     /// Where the source code of this package originates
@@ -154,6 +157,7 @@ public:
     void SetVersePath(const CUTF8StringView& VersePath) { _Settings._VersePath = VersePath; }
     void SetVerseScope(const EVerseScope VerseScope) { _Settings._VerseScope = VerseScope; }
     void SetVerseVersion(const TOptional<uint32_t> VerseVersion) { _Settings._VerseVersion = VerseVersion; }
+    void SetAllowExperimental(const bool bAllowExperimental) { _Settings._bAllowExperimental = bAllowExperimental; }
     void SetRole(const EPackageRole Role) { _Settings._Role = Role; }
     void SetTreatDefinitionsAsImplicit(bool bTreatAsImplicit) { _Settings._bTreatModulesAsImplicit = bTreatAsImplicit; }
     VERSECOMPILER_API void SetDependencyPackages(TArray<CUTF8String>&& PackageNames);

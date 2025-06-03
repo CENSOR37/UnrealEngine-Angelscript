@@ -44,7 +44,7 @@ void SMutableTagComboBox::Construct(const FArguments& InArgs)
 		.ButtonStyle(FAppStyle::Get(), "NoBorder")
 		.MenuButtonBrush(InArgs._MenuButtonBrush)
 		.OnSelectionChanged(InArgs._OnSelectionChanged)
-		.ForegroundColor(FSlateColor::UseSubduedForeground())
+		.ForegroundColor(FSlateColor(FLinearColor(.35f, .35f, .35f)))
 		.Content()
 		[
 			InArgs._Content.Widget
@@ -134,7 +134,7 @@ TSharedPtr<SMutableSearchComboBox::FFilteredOption> SMutableTagComboBox::AddNode
 		{
 			Option = MakeShared<SMutableSearchComboBox::FFilteredOption>();
 			Option->Parent = ParentOption;
-			Option->DisplayOption = ObjectNode->ObjectName;
+			Option->DisplayOption = ObjectNode->GetObjectName();
 			if (Option->DisplayOption.IsEmpty())
 			{
 				Option->DisplayOption = "Unnamed Object";
@@ -146,7 +146,7 @@ TSharedPtr<SMutableSearchComboBox::FFilteredOption> SMutableTagComboBox::AddNode
 		{
 			Option = MakeShared<SMutableSearchComboBox::FFilteredOption>();
 			Option->Parent = ParentOption;
-			Option->DisplayOption = GroupNode->GroupName;
+			Option->DisplayOption = GroupNode->GetGroupName();
 			if (Option->DisplayOption.IsEmpty())
 			{
 				Option->DisplayOption = "Unnamed Group";
@@ -181,7 +181,7 @@ void SMutableTagComboBox::RefreshOptions()
 	TagComboOptionsSource.SetNum(0, EAllowShrinking::No);
 
 	// Scan all potential receivers
-	UCustomizableObject* ThisNodeObject = GetRootObject(*Node);
+	UCustomizableObject* ThisNodeObject = GraphTraversal::GetObject(*Node);
 	UCustomizableObject* RootObject = GraphTraversal::GetRootObject(ThisNodeObject);
 
 	TSet<UCustomizableObject*> AllCustomizableObject;
@@ -204,7 +204,7 @@ void SMutableTagComboBox::RefreshOptions()
 				continue;
 			}
 
-			TArray<FString>* EnableTags = Typed->GetEnableTags();
+			const TArray<FString>* EnableTags = Typed->GetEnableTagsArray();
 			if (EnableTags)
 			{
 				TSharedPtr<SMutableSearchComboBox::FFilteredOption> NodeOption = AddNodeHierarchyOptions(Typed, AddedOptions);
@@ -260,34 +260,6 @@ void SMutableTagComboBox::RefreshOptions()
 				if (VariationNode)
 				{
 					for (const FCustomizableObjectVariation& Var : VariationNode->VariationsData)
-					{
-						TSharedPtr<SMutableSearchComboBox::FFilteredOption> NodeOption = AddNodeHierarchyOptions(VariationNode, AddedOptions);
-
-						if (Var.Tag.IsEmpty())
-						{
-							continue;
-						}
-
-						if (!bAllowInternalTags && UCustomizableObjectNode::IsInternalTag(Var.Tag))
-						{
-							continue;
-						}
-
-						TSharedRef Option = MakeShared<SMutableSearchComboBox::FFilteredOption>();
-						Option->ActualOption = Var.Tag;
-						Option->DisplayOption = Var.Tag;
-						Option->Parent = NodeOption;
-						TagComboOptionsSource.Add(Option);
-					}
-				}
-			}
-
-			// Texture variation nodes
-			{
-				UCustomizableObjectNodeTextureVariation* VariationNode = Cast<UCustomizableObjectNodeTextureVariation>(CandidateNode);
-				if (VariationNode)
-				{
-					for (const FCustomizableObjectTextureVariation& Var : VariationNode->Variations)
 					{
 						TSharedPtr<SMutableSearchComboBox::FFilteredOption> NodeOption = AddNodeHierarchyOptions(VariationNode, AddedOptions);
 
@@ -478,7 +450,7 @@ TSharedRef<ITableRow> SMutableTagListWidget::GenerateTagListItemRow(TSharedPtr<F
 						[
 							SNew(SImage)
 								.Image(FAppStyle::GetBrush(TEXT("Icons.MinusCircle")))
-								.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+								.ColorAndOpacity(FSlateColor(FLinearColor(.35f, .35f, .35f)))
 						]
 				]
 		];

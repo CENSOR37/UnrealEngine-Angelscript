@@ -4,13 +4,16 @@
 
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimInstanceProxy.h"
+#include "Animation/AttributesRuntime.h"
 #include "ControlRigAnimInstance.generated.h"
+
+#define UE_API CONTROLRIG_API
 
 struct FMeshPoseBoneIndex;
 
 /** Proxy override for this UAnimInstance-derived class */
 USTRUCT()
-struct CONTROLRIG_API FControlRigAnimInstanceProxy : public FAnimInstanceProxy
+struct FControlRigAnimInstanceProxy : public FAnimInstanceProxy
 {
 	GENERATED_BODY()
 
@@ -24,20 +27,20 @@ public:
 	{
 	}
 
-	virtual ~FControlRigAnimInstanceProxy() override;
+	UE_API virtual ~FControlRigAnimInstanceProxy() override;
 
 	// FAnimInstanceProxy interface
-	virtual void Initialize(UAnimInstance* InAnimInstance) override;
-	virtual bool Evaluate(FPoseContext& Output) override;
-	virtual void UpdateAnimationNode(const FAnimationUpdateContext& InContext) override;
+	UE_API virtual void Initialize(UAnimInstance* InAnimInstance) override;
+	UE_API virtual bool Evaluate(FPoseContext& Output) override;
+	UE_API virtual void UpdateAnimationNode(const FAnimationUpdateContext& InContext) override;
 
 	TMap<FMeshPoseBoneIndex, FTransform> StoredTransforms;
 	TMap<FName, float> StoredCurves;
-	UE::Anim::FHeapAttributeContainer StoredAttributes;
+	UE::Anim::FMeshAttributeContainer StoredAttributes;
 };
 
-UCLASS(transient, NotBlueprintable)
-class CONTROLRIG_API UControlRigAnimInstance : public UAnimInstance
+UCLASS(MinimalAPI, transient, NotBlueprintable)
+class UControlRigAnimInstance : public UAnimInstance
 {
 	GENERATED_UCLASS_BODY()
 
@@ -46,5 +49,7 @@ class CONTROLRIG_API UControlRigAnimInstance : public UAnimInstance
 protected:
 
 	// UAnimInstance interface
-	virtual FAnimInstanceProxy* CreateAnimInstanceProxy() override;
+	UE_API virtual FAnimInstanceProxy* CreateAnimInstanceProxy() override;
 };
+
+#undef UE_API

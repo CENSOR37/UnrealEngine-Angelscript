@@ -31,6 +31,12 @@ DEFINE_LOG_CATEGORY_STATIC(LogPropertyEditor, Log, All);
 
 namespace UE::Private
 {
+	static FAutoConsoleVariable CVarExpandAddedItem(
+		TEXT("DetailsPanel.ExpandAddedItems"),
+		true,
+		TEXT("Automatically expands items added to container in the details panel"),
+		ECVF_Default);
+	
 	static UClass* GetMetaClass(const FProperty* ForProperty)
 	{
 		if(!ForProperty)
@@ -227,22 +233,34 @@ void FPropertyEditor::OnAddItem()
 
 	check(ArrayHandle.IsValid() || SetHandle.IsValid() || MapHandle.IsValid());
 
+	FPropertyHandleItemAddResult Result;
+
 	if (ArrayHandle.IsValid())
 	{
-		ArrayHandle->AddItem();
+		Result = ArrayHandle->AddItem();
 	}
 	else if (SetHandle.IsValid())
 	{
-		SetHandle->AddItem();
+		Result = SetHandle->AddItem();
 	}
 	else if (MapHandle.IsValid())
 	{
-		MapHandle->AddItem();
+		Result = MapHandle->AddItem();
 	}
 
 	// Expand containers when an item is added to them
 	PropertyNode->SetNodeFlags(EPropertyNodeFlags::Expanded, true);
 
+	if (Result.GetAccessResult() == FPropertyAccess::Success && UE::Private::CVarExpandAddedItem->GetBool())
+	{
+		TSharedPtr<FPropertyNode> ChildNode;
+		bool bHasChildNode = PropertyNode->GetChildNode(Result.GetIndex(), ChildNode);
+		if (bHasChildNode)
+		{
+			ChildNode->SetNodeFlags(EPropertyNodeFlags::Expanded, true);
+		}
+	}
+	
 	//In case the property is show in the favorite category refresh the whole tree
 	if (PropertyNode->IsFavorite())
 	{
@@ -330,10 +348,10 @@ void FPropertyEditor::OnAddGivenItem(const FString InGivenItem)
 	}
 }
 
-void FPropertyEditor::SetOptionalItem(FProperty* NewValue)
+void FPropertyEditor::SetOptionalItem(FProperty* NewProperty, const UClass* NewObjectClass)
 {
 	// This action must be deferred until next tick so that we avoid accessing invalid data before we have a chance to tick
-	PropertyUtilities->EnqueueDeferredAction(FSimpleDelegate::CreateSP(this, &FPropertyEditor::OnSetOptionalValue, NewValue));
+	PropertyUtilities->EnqueueDeferredAction(FSimpleDelegate::CreateSP(this, &FPropertyEditor::OnSetOptionalValue, NewProperty, NewObjectClass));
 }
 
 void FPropertyEditor::ClearOptionalItem()
@@ -342,24 +360,30 @@ void FPropertyEditor::ClearOptionalItem()
 	PropertyUtilities->EnqueueDeferredAction(FSimpleDelegate::CreateSP(this, &FPropertyEditor::OnClearOptionalValue));
 }
 
-void FPropertyEditor::OnSetOptionalValue(FProperty* NewValue)
+void FPropertyEditor::OnSetOptionalValue(FProperty* NewProperty, const UClass* NewObjectClass)
 {
 	TSharedPtr<IPropertyHandleOptional> OptionalHandle = PropertyHandle->AsOptional();
+	if (!OptionalHandle.IsValid())
+	{
+		// This could be the value calling as we share UI between options and their value
+		OptionalHandle = PropertyHandle->GetParentHandle()->AsOptional();
+	}
+
 	if (OptionalHandle.IsValid())
 	{
-		OptionalHandle->SetOptionalValue(NewValue);
+		OptionalHandle->SetOptionalValue(NewProperty, NewObjectClass);
 	}
 }
 
 void FPropertyEditor::OnClearOptionalValue()
 {
-	// This func is called by an options value, not the option itself.
-	if (!PropertyNode->IsOptionalValueNode())
+	TSharedPtr<IPropertyHandleOptional> OptionalHandle = PropertyHandle->AsOptional();
+	if (!OptionalHandle.IsValid())
 	{
-		return;
+		// This could be the value calling as we share UI between options and their value
+		OptionalHandle = PropertyHandle->GetParentHandle()->AsOptional();
 	}
 
-	TSharedPtr<IPropertyHandleOptional> OptionalHandle = PropertyHandle->GetParentHandle()->AsOptional();
 	if (OptionalHandle.IsValid())
 	{
 		OptionalHandle->ClearOptionalValue();
@@ -770,7 +794,18 @@ void FPropertyEditor::SyncToObjectsInNode( const TWeakPtr< FPropertyNode >& Weak
 		}
 		else if ( Objects.Num() > 0 )
 		{
-			GEditor->SyncBrowserToObjects(Objects);
+			const FModifierKeysState KeyState = FSlateApplication::Get().GetModifierKeys();
+			if (KeyState.IsAltDown( ))
+			{
+				for (UObject *Obj : Objects)
+				{
+					GEditor->EditObject(Obj);
+				}
+			}
+			else
+			{
+				GEditor->SyncBrowserToObjects(Objects);
+			}
 		}
 	}
 

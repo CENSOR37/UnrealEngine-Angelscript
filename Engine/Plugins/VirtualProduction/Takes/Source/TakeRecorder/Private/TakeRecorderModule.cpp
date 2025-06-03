@@ -3,7 +3,7 @@
 #include "TakeRecorderModule.h"
 #include "TakeRecorderSettings.h"
 #include "SequencerUtilities.h"
-#include "TakeRecorderProjectSettingsCustomization.h"
+#include "Customization/TakeRecorderProjectSettingsCustomization.h"
 #include "Modules/ModuleManager.h"
 #include "LevelEditor.h"
 #include "TakeRecorderCommands.h"
@@ -24,6 +24,7 @@
 #include "ITakeRecorderDropHandler.h"
 #include "ISettingsModule.h"
 #include "TakeRecorderSettings.h"
+#include "TakePresetSettings.h"
 
 #include "Widgets/STakeRecorderTabContent.h"
 #include "Widgets/STakeRecorderCockpit.h"
@@ -514,6 +515,16 @@ FDelegateHandle FTakeRecorderModule::RegisterSourcesMenuExtension(const FOnExten
 	return SourcesMenuExtenderEvent.Add(InExtension);
 }
 
+void FTakeRecorderModule::RegisterSourcesExtension(const FSourceExtensionData& InData)
+{
+	SourceExtensionData = InData;
+}
+
+void FTakeRecorderModule::UnregisterSourcesExtension()
+{
+	SourceExtensionData = FSourceExtensionData();
+}
+
 void FTakeRecorderModule::UnregisterSourcesMenuExtension(FDelegateHandle Handle)
 {
 	SourcesMenuExtenderEvent.Remove(Handle);
@@ -573,6 +584,7 @@ void FTakeRecorderModule::UnregisterLevelEditorExtensions()
 void FTakeRecorderModule::RegisterSettings()
 {
 	RegisterSettingsObject(GetMutableDefault<UMovieSceneTakeSettings>());
+	RegisterSettingsObject(GetMutableDefault<UTakePresetSettings>());
 
 	ISettingsModule& SettingsModule = FModuleManager::LoadModuleChecked<ISettingsModule>("Settings");
 

@@ -12,7 +12,7 @@ extern RIGVM_API TAutoConsoleVariable<bool> CVarRigVMEnableVariants;
 
 // User applied tag
 USTRUCT(BlueprintType)
-struct RIGVM_API FRigVMTag
+struct FRigVMTag
 {
 	GENERATED_BODY()
 
@@ -108,7 +108,7 @@ struct RIGVM_API FRigVMTag
 };
 
 USTRUCT(BlueprintType)
-struct RIGVM_API FRigVMVariant
+struct FRigVMVariant
 {
 	GENERATED_BODY()
 
@@ -128,6 +128,11 @@ struct RIGVM_API FRigVMVariant
 
 	FRigVMVariant()
 		: Guid(FGuid()) {}
+
+	bool IsValid() const
+	{
+		return Guid.IsValid();
+	}
 
 	friend FArchive& operator<<(FArchive& Ar, FRigVMVariant& Data)
 	{
@@ -151,7 +156,7 @@ struct RIGVM_API FRigVMVariant
 // This struct should not be serialized.
 // It is generated on demand.
 USTRUCT(BlueprintType)
-struct RIGVM_API FRigVMVariantRef
+struct FRigVMVariantRef
 {
 	GENERATED_BODY()
 	
@@ -163,6 +168,11 @@ struct RIGVM_API FRigVMVariantRef
 	bool operator == (const FRigVMVariantRef& Other) const
 	{
 		return Variant.Guid == Other.Variant.Guid && ObjectPath == Other.ObjectPath; 
+	}
+
+	bool IsValid() const
+	{
+		return ObjectPath.IsValid() && Variant.IsValid();
 	}
 
 	friend uint32 GetTypeHash(const FRigVMVariantRef& InVariantRef)

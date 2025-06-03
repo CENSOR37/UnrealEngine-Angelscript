@@ -24,14 +24,14 @@
 #include "GeometryCollection/GeometryCollectionClusteringUtility.h"
 #include "GeometryCollection/GeometryCollectionComponentPluginPrivate.h"
 #include "GeometryCollection/GeometryCollectionDebugDrawComponent.h"
+#include "GeometryCollection/GeometryCollectionISMPoolRenderer.h"
 #include "GeometryCollection/GeometryCollectionObject.h"
 #include "GeometryCollection/GeometryCollectionProximityUtility.h"
 #include "GeometryCollection/GeometryCollectionSQAccelerator.h"
 #include "GeometryCollection/GeometryCollectionSceneProxy.h"
 #include "GeometryCollection/GeometryCollectionUtility.h"
-#include "GeometryCollection/GeometryCollectionISMPoolActor.h"
-#include "GeometryCollection/GeometryCollectionISMPoolComponent.h"
-#include "GeometryCollection/GeometryCollectionISMPoolRenderer.h"
+#include "ISMPool/ISMPoolActor.h"
+#include "ISMPool/ISMPoolComponent.h"
 #include "Math/Sphere.h"
 #include "Modules/ModuleManager.h"
 #include "Net/Core/PushModel/PushModel.h"
@@ -72,6 +72,7 @@
 #include "GeometryCollection/Facades/CollectionRemoveOnBreakFacade.h"
 #include "GeometryCollection/Facades/CollectionInstancedMeshFacade.h"
 #include "GeometryCollection/GeometryCollectionExternalRenderInterface.h"
+#include "Dataflow/DataflowSettings.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(GeometryCollectionComponent)
 
@@ -143,6 +144,11 @@ FAutoConsoleVariableRef CVarGeometryCollectionNetAwakeningMode(TEXT("p.Chaos.GC.
 
 bool bGeometryCollectionCustomRendererHiddenActorFix = true;
 FAutoConsoleVariableRef CVarGeometryCollectionCustomRendererHiddenActorFix(TEXT("p.Chaos.GC.CustomRendererHiddenActorFix"), bGeometryCollectionCustomRendererHiddenActorFix, TEXT("When true custom renderer will account for the actor hidden flag"));
+
+// this cvar enables by default the fix for the render issue happening when a cluster with children breaks from a remove on break cluster crumbling event 
+// this should remain true unless an issue is found with it ( note this was introduce right after 5.5 )
+bool bGeometryCollectionRemoveOnBreakDecayFix = true;
+FAutoConsoleVariableRef CVarGeometryCollectionRemoveOnBreakDecayFix(TEXT("p.Chaos.GC.RemoveOnBreakDecayFix"), bGeometryCollectionRemoveOnBreakDecayFix, TEXT("When true, fix the issue causing a remove on break cluster crumbling with simulating children from disappearing for several frames"));
 
 DEFINE_LOG_CATEGORY_STATIC(UGCC_LOG, Error, All);
 DEFINE_LOG_CATEGORY_STATIC(LogGeometryCollectionComponent, Warning, All);
@@ -710,6 +716,21 @@ UGeometryCollectionComponent::UGeometryCollectionComponent(const FObjectInitiali
 #endif
 }
 
+PRAGMA_DISABLE_DEPRECATION_WARNINGS // Disable warnings for implicit destruction of deprecated members.
+UGeometryCollectionComponent::~UGeometryCollectionComponent()
+{
+	if (!ensureMsgf(
+			!PhysicsProxy,
+			TEXT("Geometry collection %s destroyed while still attached to physics proxy. "
+				"BeginDestroy() might be overridden without a base class call."),
+			*GetName()))
+	{
+		// Clear callback to avoid use-after-destruction via dangling pointer.
+		PhysicsProxy->SetPostPhysicsSyncCallback(nullptr);
+	}
+}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
 Chaos::FPhysicsSolver* UGeometryCollectionComponent::GetSolver(const UGeometryCollectionComponent& GeometryCollectionComponent)
 {
 	if(GeometryCollectionComponent.ChaosSolverActor)
@@ -1232,7 +1253,7 @@ void UGeometryCollectionComponent::SetNotifyGlobalCrumblings(bool bNewNotifyGlob
 		{
 			PhysicsProxy->SetNotifyGlobalCrumblings_External(bNewNotifyGlobalCrumblings, bGlobalNewCrumblingEventIncludesChildren);
 		}
-		bNotifyCrumblings = bNewNotifyGlobalCrumblings;
+		bNotifyGlobalCrumblings = bNewNotifyGlobalCrumblings;
 		bGlobalCrumblingEventIncludesChildren = bGlobalNewCrumblingEventIncludesChildren;
 	}
 }
@@ -1268,7 +1289,7 @@ void UGeometryCollectionComponent::SetSimulatePhysics(bool bEnabled)
 	if (bEnabled && !PhysicsProxy && RestCollection)
 	{
 		EnsurePhysicsStateCreated();
-		if (!PhysicsProxy && !RestCollection->IsEmpty())
+		if (!PhysicsProxy && !RestCollection->IsEmpty() && DynamicCollection)
 		{
 			RegisterAndInitializePhysicsProxy();
 		}
@@ -1431,16 +1452,20 @@ bool UGeometryCollectionComponent::DoCustomNavigableGeometryExport(FNavigableGeo
 
 	if (bUseRootProxyForNavigation)
 	{
+		const FGeometryCollectionProxyMeshData& ProxyMeshData = RestCollection->RootProxyData;
+
 		bool bHasData = false;
-		for (int32 MeshIndex = 0; MeshIndex < RestCollection->RootProxyData.ProxyMeshes.Num(); MeshIndex++)
+		for (int32 MeshIndex = 0; MeshIndex < ProxyMeshData.ProxyMeshes.Num(); MeshIndex++)
 		{
-			const TObjectPtr<UStaticMesh>& ProxyMesh = RestCollection->RootProxyData.ProxyMeshes[MeshIndex];
+			const TObjectPtr<UStaticMesh>& ProxyMesh = ProxyMeshData.ProxyMeshes[MeshIndex];
 			if (ProxyMesh != nullptr)
 			{
 				const int32 RootIndex = GetRootIndex();
 				const FTransform& CompToWorld = GetComponentToWorld(); 
 				const FTransform FinalTransform = (DynamicCollection ? FTransform(DynamicCollection->GetTransform(RootIndex)) : FTransform::Identity) * CompToWorld;
 				const FVector Scale3D = FinalTransform.GetScale3D();
+				const FTransform MeshLocalTransform{ ProxyMeshData.GetMeshTransform(MeshIndex) };
+
 				if (!Scale3D.IsZero())
 				{
 					if (const UNavCollisionBase* NavCollision = ProxyMesh->GetNavCollision())
@@ -1450,7 +1475,7 @@ bool UGeometryCollectionComponent::DoCustomNavigableGeometryExport(FNavigableGeo
 							continue;
 						}
 						
-						bHasData = NavCollision->ExportGeometry(FinalTransform, GeomExport) || bHasData;
+						bHasData = NavCollision->ExportGeometry(MeshLocalTransform * FinalTransform, GeomExport) || bHasData;
 					}
 				}
 			}
@@ -1506,8 +1531,7 @@ bool UGeometryCollectionComponent::DoCustomNavigableGeometryExport(FNavigableGeo
 	}
 
 	// Get all the geometry transforms in component space (they are stored natively in parent-bone space)
-	TArray<FTransform3f> GeomToComponent;
-	ComputeCurrentGlobalsMatrices(GeomToComponent);
+	const TArray<FTransform3f>& GeomToComponent = ComponentSpaceTransforms.RequestAllTransforms();
 
 	OutVertexBuffer.AddUninitialized(VertexCount);
 
@@ -1522,11 +1546,11 @@ bool UGeometryCollectionComponent::DoCustomNavigableGeometryExport(FNavigableGeo
 		int32 SourceGeometryVertexStart = VertexStartArray[GeometryIndex];
 		int32 SourceGeometryVertexCount = VertexCountArray[GeometryIndex];
 
-		ParallelFor(SourceGeometryVertexCount, [&OutVertexBuffer, &GeomToComponent, &Vertex, SourceGeometryVertexStart, SubsetIndex, DestVertex](int32 PointIdx)
+		ParallelFor(SourceGeometryVertexCount, [&OutVertexBuffer, &GeomToComponent, &Vertex, SourceGeometryVertexStart, TransformIndex, DestVertex](int32 PointIdx)
 			{
 				//extract vertex from source
 				int32 SourceGeometryVertexIndex = SourceGeometryVertexStart + PointIdx;
-				const FVector3f VertexInComponentSpace = GeomToComponent[SubsetIndex].TransformPosition(Vertex[SourceGeometryVertexIndex]);
+				const FVector3f VertexInComponentSpace = GeomToComponent[TransformIndex].TransformPosition(Vertex[SourceGeometryVertexIndex]);
 				int32 DestVertexIndex = DestVertex + PointIdx;
 				OutVertexBuffer[DestVertexIndex].X = VertexInComponentSpace.X;
 				OutVertexBuffer[DestVertexIndex].Y = VertexInComponentSpace.Y;
@@ -1769,12 +1793,11 @@ void UGeometryCollectionComponent::RestTransformsChanged()
 	{
 		OnTransformsDirty();
 
-#if WITH_EDITOR
-		// We need to do this in case we're controlled by Sequencer in editor, which doesn't invoke PostEditChangeProperty
+		// This is needed to make sure geometry Collections driven by a Chaos Cache in Static Pose renders and replay properly
 		UpdateCachedBounds();
-		SendRenderTransform_Concurrent();
-#endif
+		MarkRenderTransformDirty();
 
+		// force update the dynamic data 
 		SendDynamicDataToSceneProxy();
 	}
 	else
@@ -2934,7 +2957,7 @@ bool UGeometryCollectionComponent::ProcessRepData(const float DeltaTime, const f
 	bool ReturnValue = ::ProcessRepDataCommon(DeltaTime, SimTime, RepData, PhysicsProxy, VersionProcessed, OneOffActivatedProcessed, LastHardsnapTimeInMs, bReplicateMovement);
 
 
-#if ENABLE_DRAW_DEBUG
+#if CHAOS_DEBUG_DRAW
 	
 	if (bGeometryCollectionDebugDrawRep)
 	{
@@ -3248,6 +3271,11 @@ void UGeometryCollectionComponent::OnUpdateTransform(EUpdateTransformFlags Updat
 		MarkRenderTransformDirty();
 		MarkRenderDynamicDataDirty();
 	}
+	
+	if (bForceUpdateActiveTransforms)
+	{
+		RebaseDynamicCollectionTransformsOnNewWorldTransform();
+	}
 }
 
 bool UGeometryCollectionComponent::HasAnySockets() const
@@ -3335,13 +3363,16 @@ FTransform UGeometryCollectionComponent::GetSocketTransform(FName InSocketName, 
 		}
 		if (!bFoundSocket)
 		{
-			for (const TObjectPtr<UStaticMesh>& ProxyMesh : RestCollection->RootProxyData.ProxyMeshes)
+			const FGeometryCollectionProxyMeshData& ProxyMeshData = RestCollection->RootProxyData;
+			for (int32 MeshIdx = 0; MeshIdx < ProxyMeshData.ProxyMeshes.Num(); ++MeshIdx)
 			{
+				const TObjectPtr<UStaticMesh>& ProxyMesh = ProxyMeshData.ProxyMeshes[MeshIdx];
 				if (ProxyMesh)
 				{
 					if (UStaticMeshSocket* MeshSocket = ProxyMesh->FindSocket(InSocketName))
 					{
 						SocketComponentSpaceTransform = FTransform(MeshSocket->RelativeRotation, MeshSocket->RelativeLocation, MeshSocket->RelativeScale);
+						SocketComponentSpaceTransform = SocketComponentSpaceTransform * FTransform(ProxyMeshData.GetMeshTransform(MeshIdx));
 						bFoundSocket = true;
 						break;
 					}
@@ -3512,6 +3543,20 @@ void UGeometryCollectionComponent::OnRegister()
 
 	InitializeEmbeddedGeometry();
 
+	InitializeCustomRenderer();
+
+	Super::OnRegister();
+}
+
+void UGeometryCollectionComponent::OnUnregister()
+{
+	Super::OnUnregister();
+
+	UnregisterCustomRenderer();
+}
+
+void UGeometryCollectionComponent::InitializeCustomRenderer()
+{
 	// Create a custom renderer object if a type is set on the component or the GC asset.
 	UClass* Type = bOverrideCustomRenderer ? CustomRendererType : (RestCollection ? RestCollection->CustomRendererType : nullptr);
 	if (Type && Type->ImplementsInterface(UGeometryCollectionExternalRenderInterface::StaticClass()))
@@ -3534,15 +3579,6 @@ void UGeometryCollectionComponent::OnRegister()
 	{
 		CustomRenderer = nullptr;
 	}
-
-	Super::OnRegister();
-}
-
-void UGeometryCollectionComponent::OnUnregister()
-{
-	Super::OnUnregister();
-
-	UnregisterCustomRenderer();
 }
 
 void UGeometryCollectionComponent::RegisterCustomRenderer()
@@ -3624,7 +3660,7 @@ void UGeometryCollectionComponent::ResetDynamicCollection()
 #endif
 	if (bCreateDynamicCollection && RestCollection && RestCollection->GetGeometryCollection())
 	{
-		DynamicCollection = MakeUnique<FGeometryDynamicCollection>(RestCollection->GetGeometryCollection());
+		DynamicCollection = MakeShared<FGeometryDynamicCollection>(RestCollection->GetGeometryCollection());
 
 		if (bStoreVelocities || bNotifyTrailing)
 		{
@@ -3634,7 +3670,6 @@ void UGeometryCollectionComponent::ResetDynamicCollection()
 		DynamicCollection->MakeDirty();
 		MarkRenderStateDirty();
 		MarkRenderDynamicDataDirty();
-		SetRenderStateDirty();
 	}
 	else
 	{
@@ -3786,6 +3821,8 @@ static FORCEINLINE_DEBUGGABLE int32 ComputeParticleLevel(Chaos::FPBDRigidCluster
 
 void UGeometryCollectionComponent::RegisterAndInitializePhysicsProxy()
 {
+	check(DynamicCollection != nullptr);
+
 	// CVar defined in BodyInstance but pertinent here as we will need to copy simplicials in the case that this is set.
 	// Original CVar is read-only so taking a static ptr here is fine as the value cannot be changed
 	static IConsoleVariable* AnalyticDisableCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("p.IgnoreAnalyticCollisionsOverride"));
@@ -3904,11 +3941,28 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		FRuntimeDataCollector::GetInstance().RemoveCollector(CollectorGuid);
 	}
 #endif
-	PhysicsProxy = new FGeometryCollectionPhysicsProxy(this, *DynamicCollection, SimulationParameters, InitialSimFilter, InitialQueryFilter, CollectorGuid);
-	PhysicsProxy->SetPostPhysicsSyncCallback([this]() { OnPostPhysicsSync(); });
-	PhysicsProxy->SetPostParticlesCreatedCallback([this]() { OnPostCreateParticles(); });
+	PhysicsProxy = new FGeometryCollectionPhysicsProxy(this, DynamicCollection.ToSharedRef(), SimulationParameters, InitialSimFilter, InitialQueryFilter, CollectorGuid);
 
-	
+	PhysicsProxy->SetPostPhysicsSyncCallback(
+		[WeakThis = MakeWeakObjectPtr(this)]()
+		{
+			if (UGeometryCollectionComponent* This = WeakThis.Get())
+			{
+				This->OnPostPhysicsSync();
+			}
+		}
+	);
+
+	PhysicsProxy->SetPostParticlesCreatedCallback(
+		[WeakThis = MakeWeakObjectPtr(this)]()
+		{
+			if (UGeometryCollectionComponent* This = WeakThis.Get())
+			{
+				This->OnPostCreateParticles();
+			}
+		}
+	);
+
 	if (GetIsReplicated())
 	{
 		// using net mode and not local role because at this time in the initialization client and server both have an authority local role
@@ -3924,8 +3978,10 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
 	auto CreateTraceCollisionFromStaticMeshGeometry = [this](const FTransform& InToLocal, TArray<Chaos::FImplicitObjectPtr>& OutGeoms, Chaos::FShapesArray& OutShapes) {
-		for (const TObjectPtr<UStaticMesh>& ProxyMesh : RestCollection->RootProxyData.ProxyMeshes)
+		const FGeometryCollectionProxyMeshData& ProxyMeshData = RestCollection->RootProxyData;
+		for (int32 MeshIdx = 0; MeshIdx < ProxyMeshData.ProxyMeshes.Num(); ++MeshIdx)
 		{
+			const TObjectPtr<UStaticMesh>& ProxyMesh = RestCollection->RootProxyData.ProxyMeshes[MeshIdx];
 			if (const UStaticMesh* StaticMesh = ProxyMesh.Get())
 			{
 				if (UBodySetup* BodySetup = ProxyMesh->GetBodySetup())
@@ -3934,6 +3990,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 					BodyInstance.BuildBodyFilterData(BodyCollisionData.CollisionFilterData);
 					FBodyInstance::BuildBodyCollisionFlags(BodyCollisionData.CollisionFlags, BodyInstance.GetCollisionEnabled(), BodySetup->GetCollisionTraceFlag() == CTF_UseComplexAsSimple);
 
+					const FTransform MeshLocalTransform(ProxyMeshData.GetMeshTransform(MeshIdx));
+
 					FGeometryAddParams AddParams;
 					AddParams.bDoubleSided = BodySetup->bDoubleSidedGeometry;
 					AddParams.CollisionData = BodyCollisionData;
@@ -3941,7 +3999,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 					AddParams.WorldTransform = PhysicsProxy->GetWorldTransform_External();
 					AddParams.Scale = AddParams.WorldTransform.GetScale3D();
 					AddParams.SimpleMaterial = GetPhysicalMaterial();
-					AddParams.LocalTransform = InToLocal;
+					AddParams.LocalTransform = InToLocal * MeshLocalTransform;
 
 					AddParams.Geometry = &BodySetup->AggGeom;
 					ChaosInterface::CreateGeometry(AddParams, OutGeoms, OutShapes);
@@ -4402,7 +4460,8 @@ void UGeometryCollectionComponent::UpdateRemovalIfNeeded()
 
 	// if removal is enabled, update the dynamic collection transform based on the decay 
 	// todo: we could optimize this using a list of transform to update from when we update the decay values
-	if (DynamicCollection && bAllowRemovalOnBreak && bAllowRemovalOnSleep && PhysicsProxy)
+	const bool bAllowAnyRemoval = (bAllowRemovalOnBreak || bAllowRemovalOnSleep);
+	if (DynamicCollection && bAllowAnyRemoval && PhysicsProxy)
 	{
 		FGeometryCollectionDecayDynamicFacade DecayFacade(*DynamicCollection);
 		if (DecayFacade.IsValid())
@@ -4436,8 +4495,28 @@ void UGeometryCollectionComponent::UpdateRemovalIfNeeded()
 					{
 						if (BrokenAndDecayedStates.GetHasDecayed(TransformIndex))
 						{
-							Decay = 1.0f;
-							DecayFacade.SetDecay(TransformIndex, Decay);
+							// this logic should only apply to end nodes that do not have simulated children 
+							// otherwise this may cause clusters with children to disappear for several frames
+							// ( see Cl 30290839 and UpdateBrokenAndDecayedStates() method logic )
+							bool bHasAnyChildWithValidParticle = false;
+							if (bGeometryCollectionRemoveOnBreakDecayFix)
+							{
+								DynamicCollection->IterateThroughChildren(TransformIndex,
+									[&bHasAnyChildWithValidParticle, this](int32 ChildTransformIdx) -> bool
+									{
+										if (PhysicsProxy->GetParticleByIndex_External(ChildTransformIdx))
+										{
+											bHasAnyChildWithValidParticle = true;
+											return false; // do no continue iterating
+										}
+										return true; // continue iterating
+									});
+							}
+							if (!bHasAnyChildWithValidParticle)
+							{
+								Decay = 1.0f;
+								DecayFacade.SetDecay(TransformIndex, Decay);
+							}
 						}
 					}
 				}
@@ -4502,7 +4581,10 @@ void UGeometryCollectionComponent::RequestUpdateRepData()
 			PhysScene->EnqueueAsyncPhysicsCommand(CurrentFrame, this,
 				[this]()
 				{
-					UpdateRepData();
+					if (GetIsReplicated() && GetNetMode() != ENetMode::NM_Client)
+					{
+						UpdateRepData();
+					}
 				}, false
 			);
 		}
@@ -4776,7 +4858,7 @@ void UGeometryCollectionComponent::OnDestroyPhysicsState()
 	if(PhysicsProxy)
 	{
 		// Clear physics sync callback
-		PhysicsProxy->SetPostPhysicsSyncCallback([]() {}); 
+		PhysicsProxy->SetPostPhysicsSyncCallback(nullptr); 
 
 		if (FPhysScene* PhysScene = GetInnerChaosScene())
 		{
@@ -4808,9 +4890,9 @@ void UGeometryCollectionComponent::SendDynamicDataToSceneProxy()
 			const FMatrix RenderMatrix{ GetRenderMatrix() };
 			FNaniteGeometryCollectionSceneProxy* GeometryCollectionSceneProxy = static_cast<FNaniteGeometryCollectionSceneProxy*>(SceneProxy);
 			ENQUEUE_RENDER_COMMAND(SendRenderDynamicData)(
-				[GeometryCollectionSceneProxy, DynamicData, RenderMatrix](FRHICommandListBase&)
+				[GeometryCollectionSceneProxy, DynamicData, RenderMatrix](FRHICommandListBase& RHICmdList)
 				{
-					GeometryCollectionSceneProxy->SetDynamicData_RenderThread(DynamicData, RenderMatrix);
+					GeometryCollectionSceneProxy->SetDynamicData_RenderThread(RHICmdList, DynamicData, RenderMatrix);
 				}
 			);
 		}
@@ -4908,6 +4990,11 @@ void UGeometryCollectionComponent::ApplyAssetDefaults()
 
 void UGeometryCollectionComponent::SetRestCollection(const UGeometryCollection* RestCollectionIn, bool bApplyAssetDefaults)
 {
+	if (CustomRenderer)
+	{
+		UnregisterCustomRenderer();
+	}
+
 	//UE_LOG(UGCC_LOG, Log, TEXT("GeometryCollectionComponent[%p]::SetRestCollection()"), this);
 	if (RestCollectionIn)
 	{
@@ -4928,9 +5015,13 @@ void UGeometryCollectionComponent::SetRestCollection(const UGeometryCollection* 
 			InitializeEmbeddedGeometry();
 		}
 
+		if (IsRegistered())
+		{
+			InitializeCustomRenderer();
+		}
+
 		if (CustomRenderer)
 		{
-			UnregisterCustomRenderer();
 			RegisterCustomRenderer();
 			RefreshCustomRenderer();
 		}
@@ -5629,9 +5720,9 @@ void FScopedColorEdit::UpdateBoneColors()
 	UGeometryCollection* GeometryCollection = GeometryCollectionEdit.GetRestCollection();
 	if(GeometryCollection)
 	{
-		FGeometryCollection* Collection = GeometryCollection->GetGeometryCollection().Get();
+		const UDataflowSettings* DataflowSettings = GetDefault<UDataflowSettings>();
 
-		FLinearColor BlankColor(FColor(80, 80, 80, 50));
+		FGeometryCollection* Collection = GeometryCollection->GetGeometryCollection().Get();
 
 		const TManagedArray<int>& Parents = Collection->Parent;
 		bool HasLevelAttribute = Collection->HasAttribute("Level", FTransformCollection::TransformGroup);
@@ -5666,13 +5757,13 @@ void FScopedColorEdit::UpdateBoneColors()
 						int32 ColorIndex = Bone + 1; // parent can be -1 for root, range [-1..n]
 						BoneColor = RandomColors[ColorIndex % RandomColors.Num()];
 
-						BoneColor.LinearRGBToHSV();
+						BoneColor = BoneColor.LinearRGBToHSV();
 						BoneColor.B *= .5;
-						BoneColor.HSVToLinearRGB();
+						BoneColor = BoneColor.HSVToLinearRGB();
 					}
 					else
 					{
-						BoneColor = BlankColor;
+						BoneColor = DataflowSettings->TransformLevelColors.BlankColor;
 					}
 				}
 			}
@@ -6221,7 +6312,12 @@ void UGeometryCollectionComponent::SetRootProxyLocalTransform(int32 Index, const
 	if (RootProxyLocalTransforms.IsEmpty() && RestCollection)
 	{
 		const int32 NumProxyMeshes = RestCollection->RootProxyData.ProxyMeshes.Num();
-		RootProxyLocalTransforms.Init(FTransform3f::Identity, NumProxyMeshes);
+		RootProxyLocalTransforms.Reserve(NumProxyMeshes);
+		RootProxyLocalTransforms.Append(RestCollection->RootProxyData.MeshTransforms);
+		for (int32 TransformIndex = RootProxyLocalTransforms.Num(); TransformIndex < NumProxyMeshes; ++TransformIndex)
+		{
+			RootProxyLocalTransforms.Add(FTransform3f::Identity);
+		}
 	}
 	if (RootProxyLocalTransforms.IsValidIndex(Index))
 	{
@@ -6296,7 +6392,14 @@ void UGeometryCollectionComponent::RefreshCustomRenderer()
 				const FTransform CompSpaceRootTransform(ComponentSpaceTransforms.RequestRootTransform());
 				if (RootProxyLocalTransforms.IsEmpty())
 				{
-					RendererInterface->UpdateRootTransform(*RestCollection, CompSpaceRootTransform);
+					if (RestCollection->RootProxyData.MeshTransforms.IsEmpty())
+					{
+						RendererInterface->UpdateRootTransform(*RestCollection, CompSpaceRootTransform);
+					}
+					else
+					{
+						RendererInterface->UpdateRootTransforms(*RestCollection, CompSpaceRootTransform, MakeArrayView(RestCollection->RootProxyData.MeshTransforms));
+					}
 				}
 				else
 				{
@@ -6420,6 +6523,7 @@ void UGeometryCollectionComponent::IncrementSleepTimer(float DeltaTime)
 			FGeometryCollectionDecayContext DecayContext(*PhysicsProxy, DecayFacade);
 
 			const TManagedArray<int32>& OriginalParents = RestCollection->GetGeometryCollection()->Parent;
+			const bool bAutomaticCrumblePartialClusters = RestCollection->bAutomaticCrumblePartialClusters;
 
 			const int32 NumTransforms = OriginalParents.Num();
 			for (int32 TransformIdx = 0; TransformIdx < NumTransforms; ++TransformIdx)
@@ -6432,7 +6536,7 @@ void UGeometryCollectionComponent::IncrementSleepTimer(float DeltaTime)
 					const bool HasDynamicInternalClusterParent = DynamicStateFacade.HasDynamicInternalClusterParent(TransformIdx);
 					if (OriginalParentIdx > INDEX_NONE && HasDynamicInternalClusterParent && RemoveOnSleepFacade.IsRemovalActive(OriginalParentIdx))
 					{
-						const bool UseClusterCrumbling = true; // with sleep removal : internal clusters always crumble - this will change when we merge the removal feature together
+						const bool UseClusterCrumbling = bAutomaticCrumblePartialClusters;
 						const float UpdatedBreakDecay = UE_SMALL_NUMBER; // since we crumble we can only pass a timy number since this will be ignore ( but need to be >0 to ake sure Update Decay works properly )
 						UpdateDecay(TransformIdx, UpdatedBreakDecay, UseClusterCrumbling, HasDynamicInternalClusterParent, DecayContext);
 					}
@@ -6799,7 +6903,7 @@ void UGeometryCollectionComponent::SetLocalRestTransforms(const TArray<FTransfor
 	{
 		// get the current transform and will use this array to update
 		TArray<FTransform> LocalTransforms = GetInitialLocalRestTransforms();
-		if (LocalTransforms.Num() == NewTransforms.Num())
+		if (LocalTransforms.Num() == NewTransforms.Num() && NewTransforms.Num() > 0)
 		{
 			FGeometryCollection& GeometryCollection = *RestCollection->GetGeometryCollection();
 			const TManagedArray<FTransform>* MassToLocal = GeometryCollection.FindAttribute<FTransform>("MassToLocal", FGeometryCollection::TransformGroup);
@@ -6860,20 +6964,25 @@ void UGeometryCollectionComponent::GetMassAndExtents(int32 ItemIndex, float& Out
 {
 	using FGeometryCollectionPtr = const TSharedPtr<FGeometryCollection, ESPMode::ThreadSafe>;
 
+	static FName BoundingBoxAttributeName = "BoundingBox";
+	static FName MassAttributeName = "Mass";
+
 	OutMass = 0.0f;
 	OutExtents = FBox(EForceInit::ForceInitToZero);
 
-	int32 Level = INDEX_NONE;
 	if (RestCollection && RestCollection->GetGeometryCollection())
 	{
 		const FGeometryCollection& Collection = *RestCollection->GetGeometryCollection();
-		if (const TManagedArray<float>* CollectionMass = Collection.FindAttribute<float>(TEXT("Mass"), FTransformCollection::TransformGroup))
+		if (const TManagedArray<float>* CollectionMass = Collection.FindAttribute<float>(MassAttributeName, FTransformCollection::TransformGroup))
 		{
-			const TManagedArray<FBox>* TransformBoundingBoxes = Collection.FindAttribute<FBox>(TEXT("BoundingBox"), FTransformCollection::TransformGroup);
-			const TManagedArray<FBox>* GeoBoundingBoxes = Collection.FindAttribute<FBox>(TEXT("BoundingBox"), FGeometryCollection::GeometryGroup);
+			const TManagedArray<FBox>* TransformBoundingBoxes = Collection.FindAttribute<FBox>(BoundingBoxAttributeName, FTransformCollection::TransformGroup);
+			const TManagedArray<FBox>* GeoBoundingBoxes = Collection.FindAttribute<FBox>(BoundingBoxAttributeName, FGeometryCollection::GeometryGroup);
 
-			int32 TransformIndex = INDEX_NONE;
-			FGeometryCollectionItemIndex GCItemIndex = FGeometryCollectionItemIndex::CreateFromExistingItemIndex(ItemIndex);
+			const FGeometryCollectionItemIndex GCItemIndex = FGeometryCollectionItemIndex::CreateFromExistingItemIndex(ItemIndex);
+			if (!ensure(CollectionMass->IsValidIndex(GCItemIndex.GetTransformIndex())))
+			{
+				return;
+			}
 
 			if (GCItemIndex.IsInternalCluster())
 			{
@@ -6889,22 +6998,30 @@ void UGeometryCollectionComponent::GetMassAndExtents(int32 ItemIndex, float& Out
 						}
 						else if (GeoBoundingBoxes)
 						{
-							OutExtents += (*GeoBoundingBoxes)[Collection.TransformToGeometryIndex[ChildTramsformIndex]];
+							const int32 GeometryIndex = Collection.TransformToGeometryIndex[ChildTramsformIndex];
+							if (GeoBoundingBoxes->IsValidIndex(GeometryIndex))
+							{
+								OutExtents += (*GeoBoundingBoxes)[GeometryIndex];
+							}
 						}
 					}
 				}
 			}
 			else
 			{
-				TransformIndex = GCItemIndex.GetTransformIndex();
+				const int32 TransformIndex = GCItemIndex.GetTransformIndex();
 				OutMass = (*CollectionMass)[TransformIndex];
 				if (TransformBoundingBoxes)
 				{
 					OutExtents = (*TransformBoundingBoxes)[TransformIndex];
 				}
-				else
+				else if (GeoBoundingBoxes)
 				{
-					OutExtents = (*GeoBoundingBoxes)[Collection.TransformToGeometryIndex[TransformIndex]];
+					const int32 GeometryIndex = Collection.TransformToGeometryIndex[TransformIndex];
+					if (GeoBoundingBoxes->IsValidIndex(GeometryIndex))
+					{
+						OutExtents = (*GeoBoundingBoxes)[GeometryIndex];
+					}
 				}
 			}
 		}
@@ -7280,6 +7397,11 @@ const FTransform& UGeometryCollectionComponent::GetPreviousComponentToWorld() co
 
 bool UGeometryCollectionComponent::IsHLODRelevant() const
 {
+	if (!CanBeHLODRelevant(this))
+	{
+		return false;
+	}
+
 	if (RestCollection == nullptr || !IsCustomRendererAvailable())
 	{
 		return false;
@@ -7291,11 +7413,6 @@ bool UGeometryCollectionComponent::IsHLODRelevant() const
 	}
 
 #if WITH_EDITORONLY_DATA
-	if (IsVisualizationComponent())
-	{
-		return false;
-	}
-
 	if (!bEnableAutoLODGeneration)
 	{
 		return false;

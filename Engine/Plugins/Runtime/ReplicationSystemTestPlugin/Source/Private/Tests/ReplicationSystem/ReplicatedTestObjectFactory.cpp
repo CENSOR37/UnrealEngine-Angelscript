@@ -148,9 +148,11 @@ UNetObjectFactory::FInstantiateResult UReplicatedTestObjectFactory::InstantiateR
 	FStaticConstructObjectParameters ConstructObjectParameters(ArcheType->GetClass());
 	UObject* CreatedObject = StaticConstructObject_Internal(ConstructObjectParameters);
 
+	const bool bIsSubObject = Context.RootObjectOfSubObject.IsValid();
+
 	if (UReplicatedTestObject* BaseTestObject = Cast<UReplicatedTestObject>(CreatedObject))
 	{
-		BaseTestObject->bIsSubObject = Context.RootObjectOfSubObject.IsValid();
+		BaseTestObject->bIsSubObject = bIsSubObject;
 	}
 	
 	if (UTestReplicatedIrisObject* CreatedTestObject = Cast<UTestReplicatedIrisObject>(CreatedObject))
@@ -168,14 +170,20 @@ UNetObjectFactory::FInstantiateResult UReplicatedTestObjectFactory::InstantiateR
 	UReplicatedTestObjectBridge* TestBridge = Cast<UReplicatedTestObjectBridge>(Bridge);
 
 	// Store the object so that we can find detached/torn off instances from tests
-	if (TestBridge->CreatedObjectsOnNode)
+	if (CreatedObjectsOnNode)
 	{
-		TestBridge->CreatedObjectsOnNode->Add(TStrongObjectPtr<UObject>(CreatedObject));
+		CreatedObjectsOnNode->Add(TStrongObjectPtr<UObject>(CreatedObject));
 	}
 	
 	FInstantiateResult InstantiateResult;
 	InstantiateResult.Instance = CreatedObject;
 	InstantiateResult.Flags |= EReplicationBridgeCreateNetRefHandleResultFlags::AllowDestroyInstanceFromRemote;
+
+	if (bIsSubObject)
+	{
+		InstantiateResult.Flags |= EReplicationBridgeCreateNetRefHandleResultFlags::ShouldCallSubObjectCreatedFromReplication;
+	}
+
 	return InstantiateResult;
 }
 
@@ -184,4 +192,54 @@ void UReplicatedTestObjectFactory::PostInit(const FPostInitContext& Context)
 	UReplicatedTestObject* Instance = CastChecked<UReplicatedTestObject>(Context.Instance);
 
 	Instance->NetRefHandle = Context.Handle;
+}
+
+void UReplicatedTestObjectFactory::DestroyReplicatedObject(const FDestroyedContext& Context)
+{
+	if (!Context.DestroyedInstance)
+	{
+		return;
+	}
+
+	if (Context.DestroyReason == EReplicationBridgeDestroyInstanceReason::Destroy)
+	{
+		if (EnumHasAnyFlags(Context.DestroyFlags, EReplicationBridgeDestroyInstanceFlags::AllowDestroyInstanceFromRemote))
+		{
+			// Remove the object from the created objects on the node
+			if (CreatedObjectsOnNode)
+			{
+				CreatedObjectsOnNode->Remove(TStrongObjectPtr<UObject>(Context.DestroyedInstance));
+			}
+
+			Context.DestroyedInstance->PreDestroyFromReplication();
+			Context.DestroyedInstance->MarkAsGarbage();
+		}
+	}
+}
+
+void UReplicatedTestObjectFactory::GetWorldInfo(const FWorldInfoContext& Context, FWorldInfoData& OutData)
+{
+	if (GetInstanceWorldObjectInfoFunction)
+	{
+		GetInstanceWorldObjectInfoFunction(Context.Handle, Context.Instance, OutData.WorldLocation, OutData.CullDistance);
+	}
+}
+
+void UReplicatedTestObjectFactory::SubObjectCreatedFromReplication(UE::Net::FNetRefHandle RootObject, UE::Net::FNetRefHandle SubObjectCreated)
+{
+	UReplicatedTestObject* RootInstance = Cast<UReplicatedTestObject>(Bridge->GetReplicatedObject(RootObject));
+	if (ensure(RootInstance))
+	{
+		UObject* SubObject = Bridge->GetReplicatedObject(SubObjectCreated);
+		RootInstance->OnSubObjectCreated(SubObject);
+	}
+}
+
+void UReplicatedTestObjectFactory::SubObjectDestroyedFromReplication(const FDestroyedContext& Context)
+{
+	UReplicatedTestObject* RootInstance = Cast<UReplicatedTestObject>(Context.RootObject);
+	if (ensure(RootInstance))
+	{
+		RootInstance->OnSubObjectDestroyed(Context.DestroyedInstance);
+	}
 }

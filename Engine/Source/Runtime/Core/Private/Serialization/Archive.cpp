@@ -169,7 +169,9 @@ void FArchiveState::Reset()
 	ArIsCriticalError					= false;
 	ArContainsCode						= false;
 	ArContainsMap						= false;
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	ArRequiresLocalizationGather		= false;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	ArForceByteSwapping					= false;
 	ArSerializingDefaults				= false;
 	ArIgnoreArchetypeRef				= false;
@@ -192,7 +194,11 @@ void FArchiveState::Reset()
 	ArCustomPropertyList				= nullptr;
 	ArUseCustomPropertyList				= false;
 	ArMergeOverrides					= false;
+	ArPreserveArrayElements				= false;
 	ArShouldSkipUpdateCustomVersion		= false;
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	ArIsMigratingRemoteObjects			= false;
+#endif
 	SavePackageData						= nullptr;
 	SerializedProperty					= nullptr;
 
@@ -229,7 +235,9 @@ void FArchiveState::CopyTrivialFArchiveStatusMembers(const FArchiveState& Archiv
 	ArIsCriticalError                    = ArchiveToCopy.ArIsCriticalError;
 	ArContainsCode                       = ArchiveToCopy.ArContainsCode;
 	ArContainsMap                        = ArchiveToCopy.ArContainsMap;
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	ArRequiresLocalizationGather         = ArchiveToCopy.ArRequiresLocalizationGather;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	ArForceByteSwapping                  = ArchiveToCopy.ArForceByteSwapping;
 	ArSerializingDefaults                = ArchiveToCopy.ArSerializingDefaults;
 	ArIgnoreArchetypeRef                 = ArchiveToCopy.ArIgnoreArchetypeRef;
@@ -252,7 +260,11 @@ void FArchiveState::CopyTrivialFArchiveStatusMembers(const FArchiveState& Archiv
 	ArCustomPropertyList                 = ArchiveToCopy.ArCustomPropertyList;
 	ArUseCustomPropertyList              = ArchiveToCopy.ArUseCustomPropertyList;
 	ArMergeOverrides					 = ArchiveToCopy.ArMergeOverrides;
+	ArPreserveArrayElements					 = ArchiveToCopy.ArPreserveArrayElements;
 	ArShouldSkipUpdateCustomVersion		 = ArchiveToCopy.ArShouldSkipUpdateCustomVersion;
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	ArIsMigratingRemoteObjects			 = ArchiveToCopy.ArIsMigratingRemoteObjects;
+#endif
 	SavePackageData						 = ArchiveToCopy.SavePackageData;
 	SerializedProperty					 = ArchiveToCopy.SerializedProperty;
 #if USE_STABLE_LOCALIZATION_KEYS
@@ -511,13 +523,21 @@ void FArchive::SerializeBool( bool& D )
 		OldUBoolValue = D ? 1 : 0;
 		this->Serialize(&OldUBoolValue, sizeof(OldUBoolValue));
 	}
+
 	if (OldUBoolValue > 1)
 	{
 		UE_LOG(LogSerialization, Error, TEXT("Invalid boolean encountered while reading archive %s - stream is most likely corrupted."), *GetArchiveName());
 
 		this->SetError();
 	}
-	D = !!OldUBoolValue;
+
+	if (this->IsLoading())
+	{
+		// Only write to our input if we are loading to make sure we don't
+		// write to 'read-only' memory (e.g. FMemoryWriter) as this can cause TSAN
+		// validation races
+		D = !!OldUBoolValue;
+	}
 }
 #endif
 
@@ -593,6 +613,15 @@ void FArchiveState::SetShouldSkipUpdateCustomVersion(bool bShouldSkip)
 	ForEachState([bShouldSkip](FArchiveState& State) { State.ArShouldSkipUpdateCustomVersion = bShouldSkip; });
 }
 
+void FArchiveState::SetMigratingRemoteObjects(bool bMigrating)
+{
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	ForEachState([bMigrating](FArchiveState& State) { State.ArIsMigratingRemoteObjects = bMigrating; });
+#else
+	checkf(false, TEXT("SetMigratingRemoteObjects() can only be used in a build with remote object handles enabled"))
+#endif
+}
+
 void FArchiveState::SetCustomVersion(const FGuid& Key, int32 Version, FName FriendlyName)
 {
 	const_cast<FCustomVersionContainer&>(GetCustomVersions()).SetVersion(Key, Version, FriendlyName);
@@ -613,6 +642,8 @@ FString FArchiveProxy::GetLocalizationNamespace() const
 	return InnerArchive.GetLocalizationNamespace();
 }
 #endif // USE_STABLE_LOCALIZATION_KEYS
+
+FNameAsStringProxyArchive::~FNameAsStringProxyArchive() = default;
 
 /**
  * Serialize the given FName as an FString
@@ -1408,6 +1439,13 @@ void FArchive::LogfImpl(const TCHAR* Fmt, ...)
 
 	// Free temporary buffers.
 	FMemory::SystemFree( Buffer );
+}
+
+void FArchiveState::ThisRequiresLocalizationGather()
+{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	ForEachState([](FArchiveState& State) { State.ArRequiresLocalizationGather = true; });
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 void FArchiveState::SetUEVer(FPackageFileVersion InVer)

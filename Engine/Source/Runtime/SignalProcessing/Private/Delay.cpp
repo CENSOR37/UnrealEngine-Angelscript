@@ -14,6 +14,7 @@ FAutoConsoleVariableRef CVarFDelayInitialAllocationSeconds(
 	ECVF_Default);
 	
 	
+
 static int32 DelayResetFadeLengthSamplesCVar = 64;
 FAutoConsoleVariableRef CVarDelayResetFadeLengthSamples(
 	TEXT("au.DSP.DelayResetFadeLengthSamples"),
@@ -29,6 +30,7 @@ namespace Audio
 		, WriteIndex(0)
 		, SampleRate(0)
 		, DelayInSamples(0.0f)
+		, MaxBufferLengthSamples(0)
 		, EaseDelayMsec(0.0f, 0.0001f)
 		, OutputAttenuation(1.0f)
 		, OutputAttenuationDB(0.0f)

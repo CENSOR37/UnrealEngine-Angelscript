@@ -2,11 +2,16 @@
 
 #include "OnlineSubsystemModule.h"
 #include "Misc/ConfigCacheIni.h"
-#include "Misc/TransactionallySafeScopeLock.h"
+#include "Misc/ScopeLock.h"
 #include "OnlineSubsystemImpl.h"
 #include "OnlineDelegates.h"
 
 IMPLEMENT_MODULE( FOnlineSubsystemModule, OnlineSubsystem );
+
+namespace
+{
+	static bool bPostStartupModule = false;
+}
 
 /**
  * OnlineDelegates.h static declarations
@@ -54,6 +59,7 @@ static IModuleInterface* LoadSubsystemModule(const FString& SubsystemName, const
 
 		if (!ModuleManager.IsModuleLoaded(ModuleName))
 		{
+			UE_CLOG(bPostStartupModule, LogOnline, Warning, TEXT("%hs attempting to load module \"%s\" after FOnlineSubsystemModule::StartupModule. This can result in shutdown issues due to the loaded module unloading before OSS itself. Please add the module to the [OnlineSubsystem] AdditionalModulesToLoad config array to fix."), __FUNCTION__, *ModuleName.ToString());
 			// Attempt to load the module
 			ModuleManager.LoadModule(ModuleName);
 		}
@@ -103,6 +109,8 @@ void FOnlineSubsystemModule::StartupModule()
 		ProcessConfigDefinedSubsystems();
 		IOnlineSubsystem::GetByPlatform();
 	}
+
+	bPostStartupModule = true;
 }
 
 void FOnlineSubsystemModule::PreUnloadCallback()
@@ -228,7 +236,7 @@ void FOnlineSubsystemModule::ReloadDefaultSubsystem()
 void FOnlineSubsystemModule::PreUnloadOnlineSubsystem()
 {
 	// Shutdown all online subsystem instances
-	FTransactionallySafeScopeLock Lock(&OnlineSubsystemsLock);
+	UE::TScopeLock Lock(OnlineSubsystemsLock);
 	for (TMap<FName, IOnlineSubsystemPtr>::TIterator It(OnlineSubsystems); It; ++It)
 	{
 		It.Value()->PreUnload();
@@ -241,7 +249,7 @@ void FOnlineSubsystemModule::ShutdownOnlineSubsystem()
 
 	// Shutdown all online subsystem instances
 	{
-		FTransactionallySafeScopeLock Lock(&OnlineSubsystemsLock);
+		UE::TScopeLock Lock(OnlineSubsystemsLock);
 		for (TMap<FName, IOnlineSubsystemPtr>::TIterator It(OnlineSubsystems); It; ++It)
 		{
 			It.Value()->Shutdown();
@@ -281,7 +289,7 @@ void FOnlineSubsystemModule::UnregisterPlatformService(const FName FactoryName)
 
 void FOnlineSubsystemModule::EnumerateOnlineSubsystems(FEnumerateOnlineSubsystemCb& EnumCb)
 {
-	FTransactionallySafeScopeLock Lock(&OnlineSubsystemsLock);
+	UE::TScopeLock Lock(OnlineSubsystemsLock);
 	for (TPair<FName, IOnlineSubsystemPtr>& OnlineSubsystem : OnlineSubsystems)
 	{
 		if (OnlineSubsystem.Value.IsValid())
@@ -374,7 +382,7 @@ IOnlineSubsystem* FOnlineSubsystemModule::GetOnlineSubsystem(const FName InSubsy
 	{
 		bool bWasNewlyCreated = false;
 		{
-			FTransactionallySafeScopeLock Lock(&OnlineSubsystemsLock);
+			UE::TScopeLock Lock(OnlineSubsystemsLock);
 			OnlineSubsystem = FindExistingSubsystem(OnlineSubsystems, KeyName);
 			if (!OnlineSubsystem)
 			{
@@ -449,7 +457,7 @@ void FOnlineSubsystemModule::DestroyOnlineSubsystem(const FName InSubsystemName)
 	{
 		IOnlineSubsystemPtr OnlineSubsystem;
 		{
-			FTransactionallySafeScopeLock Lock(&OnlineSubsystemsLock);
+			UE::TScopeLock Lock(OnlineSubsystemsLock);
 			OnlineSubsystems.RemoveAndCopyValue(KeyName, OnlineSubsystem);
 		}
 		if (OnlineSubsystem.IsValid())
@@ -474,7 +482,7 @@ bool FOnlineSubsystemModule::DoesInstanceExist(const FName InSubsystemName) cons
 	{
 		IOnlineSubsystemPtr OnlineSubsystem;
 		{
-			FTransactionallySafeScopeLock Lock(&OnlineSubsystemsLock);
+			UE::TScopeLock Lock(OnlineSubsystemsLock);
 			OnlineSubsystem = FindExistingSubsystem(OnlineSubsystems, KeyName);
 		}
 		return OnlineSubsystem.IsValid();

@@ -11,6 +11,8 @@
 #include "Engine/AssetManagerTypes.h"
 #include "CollectionManagerTypes.h"
 
+class ICollectionContainer;
+
 /**
  * AssetRegistry Dependency Category + QueryFlags, to pass around the two enums in a single variable.
  */
@@ -234,14 +236,6 @@ public:
 		return false;
 	}
 
-	UE_DEPRECATED(5.1, "Asset path FNames have been deprecated, use FSoftObjectPath instead.")
-	FAssetData GetAssetByObjectPath(FName ObjectPath) const
-	{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		return GetAssetByObjectPath(FSoftObjectPath(ObjectPath));
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
-
 	bool GetDependencies(const FAssetIdentifier& AssetIdentifier, TArray<FAssetIdentifier>& OutDependencies,
 		UE::AssetRegistry::EDependencyCategory Category = UE::AssetRegistry::EDependencyCategory::All,
 		const UE::AssetRegistry::FDependencyQuery& Flags = UE::AssetRegistry::FDependencyQuery()) const
@@ -416,8 +410,12 @@ public:
 	/** Filters list of identifiers and removes ones that do not exist in this registry source. Handles replacing redirectors as well */
 	virtual bool FilterAssetIdentifiersForCurrentRegistrySource(TArray<FAssetIdentifier>& AssetIdentifiers,	const FAssetManagerDependencyQuery& DependencyQuery = FAssetManagerDependencyQuery::None(), bool bForwardDependency = true) = 0;
 
-	/** Creates a collection from a list of packages, will overwrite/modify an existing collection of the same name. Will display feedback to the user if bShowFeedback is true */
+	/** Creates a collection in the project collection container from a list of packages, will overwrite/modify an existing collection of the same name. Will display feedback to the user if bShowFeedback is true */
+	UE_DEPRECATED(5.6, "Use the ICollectionContainer overload instead.")
 	virtual bool WriteCollection(FName CollectionName, ECollectionShareType::Type ShareType, const TArray<FName>& PackageNames, bool bShowFeedback = true) = 0;
+
+	/** Creates a collection from a list of packages, will overwrite/modify an existing collection of the same name. Will display feedback to the user if bShowFeedback is true */
+	virtual bool WriteCollection(ICollectionContainer& CollectionContainer, FName CollectionName, ECollectionShareType::Type ShareType, const TArray<FName>& PackageNames, bool bShowFeedback = true) = 0;
 
 	/** Opens asset management UI, with selected assets. Pass as value so it can be used in delegates */
 	virtual void OpenAssetAuditUI(TArray<FAssetData> SelectedAssets) = 0;

@@ -294,6 +294,7 @@ void SDisplayClusterDetailsDrawer::SetDrawerState(const FDisplayClusterDetailsDr
 		}
 	}
 
+	ObjectListView->SetSelectedItems(ItemsToSelect);
 	DetailsDataModel->SetDrawerState(InDrawerState);
 
 	if (DetailsPanel.IsValid())
@@ -477,8 +478,8 @@ void SDisplayClusterDetailsDrawer::OnObjectsReplaced(const TMap<UObject*, UObjec
 
 	if (bNeedsFullRefresh)
 	{
-		const bool bPreserveDrawerState = true;
-		Refresh(bPreserveDrawerState);
+		// Wait until the next tick so that we aren't undercutting any details customizations that may want to do logic after invoking an object reconstruction
+		bRefreshOnNextTick = true;
 	}
 	else if (bNeedsListRefresh && ObjectListView)
 	{

@@ -16,6 +16,8 @@
 
 #include "ImageComparer.generated.h"
 
+#define UE_API SCREENSHOTCOMPARISONTOOLS_API
+
 class Error;
 class FComparableImage;
 
@@ -23,40 +25,40 @@ class FComparableImage;
  * 
  */
 USTRUCT()
-struct SCREENSHOTCOMPARISONTOOLS_API FImageTolerance
+struct FImageTolerance
 {
 	GENERATED_USTRUCT_BODY()
 
 public:
 
-	UPROPERTY()
+	UPROPERTY(EditAnywhere, Category = Automation)
 	uint8 Red;
 
-	UPROPERTY()
+	UPROPERTY(EditAnywhere, Category = Automation)
 	uint8 Green;
 
-	UPROPERTY()
+	UPROPERTY(EditAnywhere, Category = Automation)
 	uint8 Blue;
 
-	UPROPERTY()
+	UPROPERTY(EditAnywhere, Category = Automation)
 	uint8 Alpha;
 
-	UPROPERTY()
+	UPROPERTY(EditAnywhere, Category = Automation)
 	uint8 MinBrightness;
 
-	UPROPERTY()
+	UPROPERTY(EditAnywhere, Category = Automation)
 	uint8 MaxBrightness;
 
-	UPROPERTY()
+	UPROPERTY(EditAnywhere, Category = Automation)
 	bool IgnoreAntiAliasing;
 
-	UPROPERTY()
+	UPROPERTY(EditAnywhere, Category = Automation)
 	bool IgnoreColors;
 
-	UPROPERTY()
+	UPROPERTY(EditAnywhere, Category = Automation)
 	float MaximumLocalError;
 
-	UPROPERTY()
+	UPROPERTY(EditAnywhere, Category = Automation)
 	float MaximumGlobalError;
 
 	FImageTolerance()
@@ -88,11 +90,37 @@ public:
 	}
 
 public:
-	const static FImageTolerance DefaultIgnoreNothing;
-	const static FImageTolerance DefaultIgnoreLess;
-	const static FImageTolerance DefaultIgnoreAntiAliasing;
-	const static FImageTolerance DefaultIgnoreColors;
+	UE_API const static FImageTolerance DefaultIgnoreNothing;
+	UE_API const static FImageTolerance DefaultIgnoreLess;
+	UE_API const static FImageTolerance DefaultIgnoreAntiAliasing;
+	UE_API const static FImageTolerance DefaultIgnoreColors;
 };
+
+UENUM()
+enum class EImageTolerancePreset : uint8
+{
+	IgnoreNothing,
+	IgnoreLess,
+	IgnoreAntiAliasing,
+	IgnoreColors,
+	Custom
+};
+
+static FImageTolerance GetImageToleranceForPreset(EImageTolerancePreset Preset, FImageTolerance CustomTolerance)
+{
+	switch (Preset)
+	{
+	case EImageTolerancePreset::IgnoreNothing: return FImageTolerance::DefaultIgnoreNothing;
+	case EImageTolerancePreset::IgnoreLess: return FImageTolerance::DefaultIgnoreLess;
+	case EImageTolerancePreset::IgnoreAntiAliasing: return FImageTolerance::DefaultIgnoreAntiAliasing;
+	case EImageTolerancePreset::IgnoreColors: return FImageTolerance::DefaultIgnoreColors;
+	case EImageTolerancePreset::Custom: return CustomTolerance;
+	default:
+		check(0);
+	}
+
+	return FImageTolerance();
+}
 
 class FComparableImage;
 
@@ -149,7 +177,7 @@ public:
 /**
  *
  */
-class SCREENSHOTCOMPARISONTOOLS_API FComparableImage
+class FComparableImage
 {
 public:
 	int32 Width = 0;
@@ -185,7 +213,7 @@ public:
 	 * 
 	 * @return true if success
 	*/
-	bool LoadFile(const FString& ImagePath, FText& OutError);
+	UE_API bool LoadFile(const FString& ImagePath, FText& OutError);
 
 	/**
 	 * Populate image by loading compressed data
@@ -197,7 +225,7 @@ public:
 	 * 
 	 * @return true if success
 	*/
-	bool LoadCompressedData(const void* CompressedData, int64 CompressedSize, const FString& ImageExtension, FText& OutError);
+	UE_API bool LoadCompressedData(const void* CompressedData, int64 CompressedSize, const FString& ImageExtension, FText& OutError);
 };
 
 /**
@@ -407,7 +435,7 @@ public:
 	}
 };
 
-struct SCREENSHOTCOMPARISONTOOLS_API FComparisonReport
+struct FComparisonReport
 {
 public:
 
@@ -416,7 +444,7 @@ public:
 		ReportFile is a specific report for a test under this path. E.g. <path>/Saved/Automation/Reports/Test/TestName/report.json.
 	*/
 
-	FComparisonReport(const FString& InReportRootDirectory, const FString& InReportFile);
+	UE_API FComparisonReport(const FString& InReportRootDirectory, const FString& InReportFile);
 
 	void SetComparisonResult(const FImageComparisonResult& InResult)
 	{
@@ -454,12 +482,12 @@ private:
 /**
  * 
  */
-class SCREENSHOTCOMPARISONTOOLS_API FImageComparer
+class FImageComparer
 {
 public:
 	
-	FImageComparisonResult Compare(const FString& ImagePathA, const FString& ImagePathB, FImageTolerance Tolerance, const FString& OutDeltaPath);
-	FImageComparisonResult Compare(const FComparableImage* ImageA, const FComparableImage* ImageB, FImageTolerance Tolerance, const FString& OutDeltaPath);
+	UE_API FImageComparisonResult Compare(const FString& ImagePathA, const FString& ImagePathB, FImageTolerance Tolerance, const FString& OutDeltaPath);
+	UE_API FImageComparisonResult Compare(const FComparableImage* ImageA, const FComparableImage* ImageB, FImageTolerance Tolerance, const FString& OutDeltaPath);
 
 	enum class EStructuralSimilarityComponent : uint8
 	{
@@ -470,6 +498,8 @@ public:
 	/**
 	 * https://en.wikipedia.org/wiki/Structural_similarity
 	 */
-	double CompareStructuralSimilarity(const FString& ImagePathA, const FString& ImagePathB, EStructuralSimilarityComponent InCompareComponent, const FString& OutDeltaPath);
-	double CompareStructuralSimilarity(const FComparableImage* ImageA, const FComparableImage* ImageB, EStructuralSimilarityComponent InCompareComponent, const FString& OutDeltaPath);
+	UE_API double CompareStructuralSimilarity(const FString& ImagePathA, const FString& ImagePathB, EStructuralSimilarityComponent InCompareComponent, const FString& OutDeltaPath);
+	UE_API double CompareStructuralSimilarity(const FComparableImage* ImageA, const FComparableImage* ImageB, EStructuralSimilarityComponent InCompareComponent, const FString& OutDeltaPath);
 };
+
+#undef UE_API

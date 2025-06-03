@@ -33,7 +33,17 @@ static TAutoConsoleVariable<float> GLumenSceneSurfaceCacheNaniteLODScaleFactor(
 	{
 		Lumen::DebugResetSurfaceCache();
 	}),
-	ECVF_RenderThreadSafe);
+	ECVF_RenderThreadSafe | ECVF_Scalability);
+
+static TAutoConsoleVariable<float> GLumenSceneSurfaceCacheNaniteLandscapeLODScaleFactor(
+	TEXT("r.LumenScene.SurfaceCache.NaniteLandscapeLODScaleFactor"),
+	1.0f,
+	TEXT("Controls which LOD level will be used to capture Nanite landscape meshes into surface cache."),
+	FConsoleVariableDelegate::CreateLambda([](IConsoleVariable* InVariable)
+	{
+		Lumen::DebugResetSurfaceCache();
+	}),
+	ECVF_RenderThreadSafe | ECVF_Scalability);
 
 namespace LumenCardCapture
 {
@@ -163,6 +173,12 @@ public:
 		OutEnvironment.CompilerFlags.Add(CFLAG_HLSL2021);
 		OutEnvironment.CompilerFlags.Add(CFLAG_RootConstants);
 		OutEnvironment.CompilerFlags.Add(CFLAG_CheckForDerivativeOps);
+	}
+
+	static EShaderCompileJobPriority GetOverrideJobPriority()
+	{
+		// FLumenCardCS takes up to 12s on average
+		return EShaderCompileJobPriority::ExtraHigh;
 	}
 
 	void SetPassParameters(FRHIBatchedShaderParameters& BatchedParameters, const FUintVector4& PassData, FRHIUniformBuffer* Outputs)
@@ -465,6 +481,17 @@ void SetupCardCaptureRenderTargetsInfo(FGraphicsPipelineRenderTargetsInfo& Rende
 		}
 	}
 
+	if (GetSurfaceCacheCompression() == ESurfaceCacheCompression::FramebufferCompression)
+	{
+		for (uint32 i = 0; i < RenderTargetsInfo.RenderTargetsEnabled; ++i)
+		{
+			if (UE::PixelFormat::HasCapabilities(static_cast<EPixelFormat>(RenderTargetsInfo.RenderTargetFormats[i]), EPixelFormatCapabilities::LossyCompressible))
+			{
+				RenderTargetsInfo.RenderTargetFlags[i] |= TexCreate_LossyCompression;
+			}
+		}
+	}
+
 	// Setup depth stencil state
 	RenderTargetsInfo.DepthStencilTargetFormat = PF_DepthStencil;
 	RenderTargetsInfo.DepthStencilTargetFlag = TexCreate_ShaderResource | TexCreate_DepthStencilTargetable | TexCreate_NoFastClear;
@@ -605,7 +632,9 @@ FCardPageRenderData::FCardPageRenderData(
 	int32 InPrimitiveGroupIndex,
 	int32 InCardIndex,
 	int32 InPageTableIndex,
-	bool bInResampleLastLighting)
+	bool bInResampleLastLighting,
+	bool bInAxisXFlipped,
+	int32 InCopyCardIndex)
 	: PrimitiveGroupIndex(InPrimitiveGroupIndex)
 	, CardIndex(InCardIndex)
 	, PageTableIndex(InPageTableIndex)
@@ -614,10 +643,14 @@ FCardPageRenderData::FCardPageRenderData(
 	, SurfaceCacheAtlasRect(InSurfaceCacheAtlasRect)
 	, CardWorldOBB(InLumenCard.WorldOBB)
 	, bResampleLastLighting(bInResampleLastLighting)
+	, bAxisXFlipped(bInAxisXFlipped)
+	, CopyCardIndex(InCopyCardIndex)
 {
 	ensure(CardIndex >= 0 && PageTableIndex >= 0);
 
-	NaniteLODScaleFactor = GLumenSceneSurfaceCacheNaniteLODScaleFactor.GetValueOnRenderThread();
+	NaniteLODScaleFactor = InLumenCard.bHeightfield ?
+		GLumenSceneSurfaceCacheNaniteLandscapeLODScaleFactor.GetValueOnRenderThread() :
+		GLumenSceneSurfaceCacheNaniteLODScaleFactor.GetValueOnRenderThread();
 
 	UpdateViewMatrices(InMainView);
 }
@@ -721,6 +754,16 @@ void LumenScene::AddCardCaptureDraws(
 			&& PrimitiveSceneInfo->Proxy->AffectsDynamicIndirectLighting()
 			&& WorldSpaceCardBox.Intersect(PrimitiveSceneInfo->Proxy->GetBounds().GetBox()))
 		{
+			if (PrimitiveGroup.bHeightfield)
+			{
+				// Capture using the Nanite proxy if there is matching one
+				FPrimitiveSceneInfo const* const* Found = Scene->LandscapeToNaniteProxyMap.Find(PrimitiveSceneInfo->PrimitiveComponentId);
+				if (Found)
+				{
+					PrimitiveSceneInfo = *Found;
+				}
+			}
+
 			if (PrimitiveSceneInfo->Proxy->IsNaniteMesh())
 			{
 				if (PrimitiveGroup.PrimitiveInstanceIndex >= 0)

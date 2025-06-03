@@ -22,6 +22,7 @@ namespace Chaos
 	class FClothingSimulationCollider;
 	class FClothingSimulationMesh;
 	class FClothingSimulationConfig;
+	class FClothComplexColliders;
 
 	namespace Softs
 	{
@@ -95,6 +96,8 @@ namespace Chaos
 		/** Advance the simulation. */
 		CHAOSCLOTH_API void Update(FSolverReal InDeltaTime);
 
+		void ExtremeDeformationReset();
+
 		/** Return the last delta time used for advancing the simulation. */
 		FSolverReal GetDeltaTime() const { return DeltaTime; }
 
@@ -137,8 +140,8 @@ namespace Chaos
 		CHAOSCLOTH_API void SetReferenceVelocityScale(uint32 GroupId,
 			const FRigidTransform3& OldReferenceSpaceTransform,
 			const FRigidTransform3& ReferenceSpaceTransform,
-			TVec3<FReal>& InOutReferenceVelocity, // Old reference velocity is passed in. New reference velocity is returned.
-			TVec3<FReal>& InOutReferenceAngularVelocity, // Old reference velocity is passed in. New reference velocity is returned.
+			TVec3<FReal>& InOutAppliedReferenceVelocity, // Old reference velocity is passed in. New reference velocity is returned.
+			TVec3<FReal>& InOutAppliedReferenceAngularVelocity, // Old reference velocity is passed in. New reference velocity is returned.
 			const EChaosSoftsSimulationSpace VelocityScaleSpace, // the space the following linear velocity properties are in.
 			const TVec3<FRealSingle>& LinearVelocityScale,
 			const TVec3<FRealSingle>& MaxLinearVelocity,
@@ -348,6 +351,23 @@ namespace Chaos
 		// ---- Collider interface ----
 		CHAOSCLOTH_API int32 AddCollisionParticles(int32 NumCollisionParticles, uint32 GroupId, int32 RecycledCollisionRangeId = 0);
 		CHAOSCLOTH_API void EnableCollisionParticles(int32 CollisionRangeId, bool bEnable);
+		// This method is not supported by LegacySolver and will return nullptr.
+		const FClothComplexColliders* GetComplexColliders(int32 CollisionRangeId) const 
+		{ 
+			if (const TUniquePtr<FClothComplexColliders>* const Found = ComplexColliders.Find(CollisionRangeId))
+			{
+				return Found->Get();
+			}
+			return nullptr;
+		}
+		FClothComplexColliders* GetComplexColliders(int32 CollisionRangeId) 
+		{
+			if (TUniquePtr<FClothComplexColliders> const* Found = ComplexColliders.Find(CollisionRangeId))
+			{
+				return Found->Get();
+			}
+			return nullptr;
+		}
 
 		CHAOSCLOTH_API void ResetCollisionStartPose(int32 CollisionRangeId, int32 NumCollisionParticles);
 
@@ -471,6 +491,10 @@ namespace Chaos
 		TArrayCollectionArray<Softs::FSolverRigidTransform3> LastSubframeCollisionTransformsCCD;
 		TArrayCollectionArray<bool> Collided;
 
+		// Extended collision data to support complex colliders (FEvolution only)
+		TMap<int32, TUniquePtr<FClothComplexColliders>> ComplexColliders;
+
+
 		// Cloth constraints
 		TMap<int32, TUniquePtr<FClothConstraints>> ClothsConstraints;
 
@@ -524,8 +548,12 @@ namespace Chaos
 #define CHAOS_PRE_SUBSTEP_INTERPOLATION_ISPC_ENABLED_DEFAULT 1
 #endif
 
+#if !defined(USE_ISPC_KERNEL_CONSOLE_VARIABLES_IN_SHIPPING)
+#define USE_ISPC_KERNEL_CONSOLE_VARIABLES_IN_SHIPPING 0
+#endif
+
 // Support run-time toggling on supported platforms in non-shipping configurations
-#if !INTEL_ISPC || UE_BUILD_SHIPPING
+#if !INTEL_ISPC || (UE_BUILD_SHIPPING && !USE_ISPC_KERNEL_CONSOLE_VARIABLES_IN_SHIPPING)
 static constexpr bool bChaos_CalculateBounds_ISPC_Enabled = INTEL_ISPC && CHAOS_CALCULATE_BOUNDS_ISPC_ENABLED_DEFAULT;
 static constexpr bool bChaos_PreSimulationTransforms_ISPC_Enabled = INTEL_ISPC && CHAOS_PRE_SIMULATION_TRANSFORMS_ISPC_ENABLED_DEFAULT;
 static constexpr bool bChaos_PreSubstepInterpolation_ISPC_Enabled = INTEL_ISPC && CHAOS_PRE_SUBSTEP_INTERPOLATION_ISPC_ENABLED_DEFAULT;

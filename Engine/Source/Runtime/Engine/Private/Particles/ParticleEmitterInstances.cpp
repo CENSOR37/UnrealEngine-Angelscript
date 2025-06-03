@@ -5,6 +5,7 @@
 =============================================================================*/
 
 #include "ParticleEmitterInstances.h"
+#include "ParticleEmitterInstanceOwner.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Materials/Material.h"
@@ -38,6 +39,9 @@
 #include "Particles/Spawn/ParticleModuleSpawnBase.h"
 #include "Particles/SubUVAnimation.h"
 #include "Stats/StatsTrace.h"
+
+// Comment this in to debug empty emitter instance templates...
+//#define _PSYSCOMP_DEBUG_INVALID_EMITTER_INSTANCE_TEMPLATES_
 
 /*-----------------------------------------------------------------------------
 FParticlesStatGroup
@@ -391,9 +395,9 @@ FParticleEmitterBuildInfo::FParticleEmitterBuildInfo()
 const float FParticleEmitterInstance::PeakActiveParticleUpdateDelta = 0.05f;
 
 /** Constructor	*/
-FParticleEmitterInstance::FParticleEmitterInstance() :
+FParticleEmitterInstance::FParticleEmitterInstance(IParticleEmitterInstanceOwner& InComponent) :
 	  SpriteTemplate(NULL)
-    , Component(NULL)
+    , Component(InComponent)
     , CurrentLODLevel(NULL)
     , CurrentLODLevelIndex(0)
     , TypeDataOffset(0)
@@ -472,12 +476,11 @@ void FParticleEmitterInstance::PreDestructorCall()
 }
 #endif
 
-void FParticleEmitterInstance::InitParameters(UParticleEmitter* InTemplate, UParticleSystemComponent* InComponent)
+void FParticleEmitterInstance::InitParameters(UParticleEmitter* InTemplate)
 {
 	SCOPE_CYCLE_COUNTER(STAT_ParticleEmitterInstance_InitParameters);
 
 	SpriteTemplate = InTemplate;
-	Component = InComponent;
 	SetupEmitterDuration();
 }
 
@@ -565,7 +568,7 @@ void FParticleEmitterInstance::Init()
 	ParticleCounter			= 0;
 
 	UpdateTransforms();	
-	Location				= Component->GetComponentLocation();
+	Location				= Component.GetComponentTransform().GetLocation();
 	OldLocation				= Location;
 	
 	TrianglesToRender		= 0;
@@ -589,7 +592,7 @@ void FParticleEmitterInstance::Init()
 
 	// Resize to sensible default.
 	if (bNeedsInit && 
-		Component->GetWorld()->IsGameWorld() == true &&
+		Component.IsGameWorld() == true &&
 		// Only presize if any particles will be spawned 
 		SpriteTemplate->QualityLevelSpawnRateScale > 0)
 	{
@@ -675,11 +678,6 @@ void FParticleEmitterInstance::Init()
 	bEmitterIsDone = false;
 }
 
-UWorld* FParticleEmitterInstance::GetWorld() const
-{
-	return Component->GetWorld();
-}
-
 void FParticleEmitterInstance::UpdateTransforms()
 {
 	//QUICK_SCOPE_CYCLE_COUNTER(STAT_EmitterInstance_UpdateTransforms);
@@ -687,8 +685,7 @@ void FParticleEmitterInstance::UpdateTransforms()
 	check(SpriteTemplate != NULL);
 
 	UParticleLODLevel* LODLevel = GetCurrentLODLevelChecked();
-	FMatrix ComponentToWorld = Component != NULL ?
-		Component->GetComponentToWorld().ToMatrixNoScale() : FMatrix::Identity;
+	FMatrix ComponentToWorld = Component.GetComponentToWorld().ToMatrixNoScale();
 	FMatrix EmitterToComponent = FRotationTranslationMatrix(
 		LODLevel->RequiredModule->EmitterRotation,
 		LODLevel->RequiredModule->EmitterOrigin
@@ -732,11 +729,8 @@ bool FParticleEmitterInstance::Resize(int32 NewMaxActiveParticles, bool bSetMaxA
 			{
 				UE_LOG(LogParticles, Warning, TEXT("Emitter::Resize> Invalid NewMaxActive (%d) for Emitter in PSys %s"),
 					NewMaxActiveParticles, 
-					Component	? 
-								Component->Template ? *(Component->Template->GetPathName()) 
-													: *(Component->GetName()) 
-								:
-								TEXT("INVALID COMPONENT"));
+								Component.GetTemplate() ? *(Component.GetTemplate()->GetPathName()) 
+													: *(Component.GetName()));
 			}
 
 			return false;
@@ -931,16 +925,16 @@ void FParticleEmitterInstance::CheckEmitterFinished()
 float FParticleEmitterInstance::Tick_EmitterTimeSetup(float DeltaTime, UParticleLODLevel* InCurrentLODLevel)
 {
 	// Make sure we don't try and do any interpolation on the first frame we are attached (OldLocation is not valid in this circumstance)
-	if (Component->bJustRegistered)
+	if (Component.GetJustRegistered())
 	{
-		Location	= Component->GetComponentLocation();
+		Location	= Component.GetComponentTransform().GetLocation();
 		OldLocation	= Location;
 	}
 	else
 	{
 		// Keep track of location for world- space interpolation and other effects.
 		OldLocation	= Location;
-		Location	= Component->GetComponentLocation();
+		Location	= Component.GetComponentTransform().GetLocation();
 	}
 
 	UpdateTransforms();
@@ -1077,7 +1071,7 @@ void FParticleEmitterInstance::Tick_ModuleUpdate(float DeltaTime, UParticleLODLe
 		UParticleModule* CurrentModule = InCurrentLODLevel->UpdateModules[ModuleIndex];
 		if (CurrentModule && CurrentModule->bEnabled && CurrentModule->bUpdateModule)
 		{
-			CurrentModule->Update(this, GetModuleDataOffset(HighestLODLevel->UpdateModules[ModuleIndex]), DeltaTime);
+			CurrentModule->Update({ *this, (int32)GetModuleDataOffset(HighestLODLevel->UpdateModules[ModuleIndex]), DeltaTime });
 		}
 	}
 }
@@ -1093,7 +1087,7 @@ void FParticleEmitterInstance::Tick_ModulePostUpdate(float DeltaTime, UParticleL
 	// Handle the TypeData module
 	if (InCurrentLODLevel->TypeDataModule)
 	{
-		InCurrentLODLevel->TypeDataModule->Update(this, TypeDataOffset, DeltaTime);
+		InCurrentLODLevel->TypeDataModule->Update({ *this, TypeDataOffset, DeltaTime });
 	}
 }
 
@@ -1112,14 +1106,14 @@ void FParticleEmitterInstance::Tick_ModuleFinalUpdate(float DeltaTime, UParticle
 		UParticleModule* CurrentModule = InCurrentLODLevel->UpdateModules[ModuleIndex];
 		if (CurrentModule && CurrentModule->bEnabled && CurrentModule->bFinalUpdateModule)
 		{
-			CurrentModule->FinalUpdate(this, GetModuleDataOffset(HighestLODLevel->UpdateModules[ModuleIndex]), DeltaTime);
+			CurrentModule->FinalUpdate({ *this, (int32)GetModuleDataOffset(HighestLODLevel->UpdateModules[ModuleIndex]), DeltaTime });
 		}
 	}
 
 
 	if (InCurrentLODLevel->TypeDataModule && InCurrentLODLevel->TypeDataModule->bEnabled && InCurrentLODLevel->TypeDataModule->bFinalUpdateModule)
 	{
-		InCurrentLODLevel->TypeDataModule->FinalUpdate(this, GetModuleDataOffset(HighestLODLevel->TypeDataModule), DeltaTime);
+		InCurrentLODLevel->TypeDataModule->FinalUpdate({ *this, (int32)GetModuleDataOffset(HighestLODLevel->TypeDataModule), DeltaTime });
 	}
 }
 
@@ -1180,7 +1174,7 @@ void FParticleEmitterInstance::SetCurrentLODIndex(int32 InLODIndex, bool bInFull
 			}
 		}
 
-		if ((GetWorld()->IsGameWorld() == true) && (CurrentLODLevel->bEnabled == false))
+		if ((Component.IsGameWorld() == true) && (CurrentLODLevel->bEnabled == false))
 		{
 			// Kill active particles...
 			KillParticlesForced();
@@ -1204,10 +1198,10 @@ void FParticleEmitterInstance::SetCurrentLODIndex(int32 InLODIndex, bool bInFull
  */
 void FParticleEmitterInstance::Rewind()
 {
-	if( Component && Component->GetWorld() )
+	if (Component.HasWorld())
 	{
 		UE_LOG(LogParticles,Verbose,
-			TEXT("FParticleEmitterInstance::Rewind @ %fs %s"), Component->GetWorld()->TimeSeconds,
+			TEXT("FParticleEmitterInstance::Rewind @ %fs %s"), Component.GetWorldTimeSeconds(),
 			(SpriteTemplate != NULL && SpriteTemplate->GetOuter() != NULL) ? *SpriteTemplate->GetOuter()->GetName() : TEXT("NULL"));
 	}
 
@@ -1276,12 +1270,12 @@ FVector FParticleEmitterInstance::GetParticleLocationWithOrbitOffset(FBasePartic
 void FParticleEmitterInstance::UpdateBoundingBox(float DeltaTime)
 {
 	SCOPE_CYCLE_COUNTER(STAT_ParticleUpdateBounds);
-	if (Component)
 	{
-		bool bUpdateBox = ((Component->bWarmingUp == false) && (Component->Template != NULL) && (Component->Template->bUseFixedRelativeBoundingBox == false));
+		const UParticleSystem* Template = Component.GetTemplate();
+		bool bUpdateBox = ((Component.GetIsWarmingUp() == false) && (Template != NULL) && (Template->bUseFixedRelativeBoundingBox == false));
 
 		// Take component scale into account
-		FVector Scale = Component->GetComponentTransform().GetScale3D();
+		FVector Scale = Component.GetComponentTransform().GetScale3D();
 
 		UParticleLODLevel* LODLevel = GetCurrentLODLevelChecked();
 
@@ -1320,7 +1314,7 @@ void FParticleEmitterInstance::UpdateBoundingBox(float DeltaTime)
 		const bool bUseLocalSpace = LODLevel->RequiredModule->bUseLocalSpace;
 
 		const FMatrix ComponentToWorld = bUseLocalSpace 
-			? Component->GetComponentToWorld().ToMatrixWithScale() 
+			? Component.GetComponentToWorld().ToMatrixWithScale() 
 			: FMatrix::Identity;
 
 		bool bSkipDoubleSpawnUpdate = !SpriteTemplate->bUseLegacySpawningBehavior;
@@ -1421,10 +1415,9 @@ void FParticleEmitterInstance::UpdateBoundingBox(float DeltaTime)
  */
 void FParticleEmitterInstance::ForceUpdateBoundingBox()
 {
-	if ( Component )
 	{
 		// Take component scale into account
-		FVector Scale = Component->GetComponentTransform().GetScale3D();
+		FVector Scale = Component.GetComponentTransform().GetScale3D();
 
 		UParticleLODLevel* LODLevel = GetCurrentLODLevelChecked();
 		UParticleLODLevel* HighestLODLevel = SpriteTemplate->LODLevels[0];
@@ -1438,7 +1431,7 @@ void FParticleEmitterInstance::ForceUpdateBoundingBox()
 		const bool bUseLocalSpace = LODLevel->RequiredModule->bUseLocalSpace;
 
 		const FMatrix ComponentToWorld = bUseLocalSpace 
-			? Component->GetComponentToWorld().ToMatrixWithScale() 
+			? Component.GetComponentToWorld().ToMatrixWithScale() 
 			: FMatrix::Identity;
 
 		// For each particle, offset the box appropriately 
@@ -1508,21 +1501,13 @@ uint32 FParticleEmitterInstance::RequiredBytes()
 				if ((InterpolationMethod != PSUVIM_None) && (bHasSubUV == false))
 				{
 					UE_LOG(LogParticles, Warning, TEXT("Emitter w/ mismatched SubUV settings: %s"),
-						Component ? 
-							Component->Template ? 
-								*(Component->Template->GetPathName()) :
-								*(Component->GetFullName()) :
-							TEXT("INVALID PSYS!"));
+							Component.GetTemplate() ? *(Component.GetTemplate()->GetPathName()) : *(Component.GetPathName()));
 				}
 
 				if ((InterpolationMethod == PSUVIM_None) && (bHasSubUV == true))
 				{
 					UE_LOG(LogParticles, Warning, TEXT("Emitter w/ mismatched SubUV settings: %s"),
-						Component ? 
-						Component->Template ? 
-						*(Component->Template->GetPathName()) :
-					*(Component->GetFullName()) :
-					TEXT("INVALID PSYS!"));
+						Component.GetTemplate() ? *(Component.GetTemplate()->GetPathName()) : *(Component.GetPathName()));
 				}
 			}
 			// Check for SubUV utilization, and update the required bytes accordingly
@@ -1640,7 +1625,7 @@ float FParticleEmitterInstance::GetCurrentBurstRateOffset(float& DeltaTime, int3
 	UParticleLODLevel* LODLevel	= GetCurrentLODLevelChecked();
 	if (LODLevel->SpawnModule->BurstList.Num() > 0)
 	{
-		FRandomStream& RandomStream = LODLevel->SpawnModule->GetRandomStream(this);
+		FRandomStream& RandomStream = LODLevel->SpawnModule->GetRandomStream({*this});
 
 		// For each burst in the list
 		for (int32 BurstIdx = 0; BurstIdx < LODLevel->SpawnModule->BurstList.Num(); BurstIdx++)
@@ -1669,7 +1654,7 @@ float FParticleEmitterInstance::GetCurrentBurstRateOffset(float& DeltaTime, int3
 								Count = RandomStream.RandRange(BurstEntry->CountLow, BurstEntry->Count);
 							}
 							// Take in to account scale.
-							float Scale = LODLevel->SpawnModule->BurstScale.GetValue(EmitterTime, Component);
+							float Scale = LODLevel->SpawnModule->BurstScale.GetValue(EmitterTime, Component.GetDistributionData());
 							Count = FMath::CeilToInt(Count * Scale);
 							SpawnRateInc += Count / DeltaTime;
 							Burst += Count;
@@ -1933,17 +1918,16 @@ void FParticleEmitterInstance::ParticlePrefetch()
 void FParticleEmitterInstance::CheckSpawnCount(int32 InNewCount, int32 InMaxCount)
 {
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
-	if( Component )
 	{
-		AWorldSettings* WorldSettings = Component->GetWorld() ? Component->GetWorld()->GetWorldSettings() : NULL;
-		if (WorldSettings)
+		if (Component.HasWorldSettings())
 		{
 			const int32 SizeScalar = sizeof(FParticleSpriteVertex);
 
 			int32 MyIndex = -1;
-			for (int32 CheckIdx = 0; CheckIdx < Component->EmitterInstances.Num(); CheckIdx++)
+			TArrayView<FParticleEmitterInstance*> EmitterInstances = Component.GetEmitterInstances();
+			for (int32 CheckIdx = 0; CheckIdx < EmitterInstances.Num(); CheckIdx++)
 			{
-				if (Component->EmitterInstances[CheckIdx] == this)
+				if (EmitterInstances[CheckIdx] == this)
 				{
 					MyIndex = CheckIdx;
 					break;
@@ -1958,7 +1942,7 @@ void FParticleEmitterInstance::CheckSpawnCount(int32 InNewCount, int32 InMaxCoun
 				InMaxCount, 
 				(float)(InMaxCount * 4 * SizeScalar) / 1024.0f,
 				InNewCount - ActiveParticles,
-				Component->Template ? *Component->Template->GetPathName() : TEXT("No template"));
+				Component.GetTemplate() ? *Component.GetTemplate()->GetPathName() : TEXT("No template"));
 			FColor ErrorColor(255,255,0);
 			if (GEngine->OnScreenDebugMessageExists((uint64)(0x8000000 | (PTRINT)this)) == false)
 			{
@@ -1994,7 +1978,7 @@ float FParticleEmitterInstance::Spawn(float DeltaTime)
 
 	bool bProcessSpawnRate = true;
 	bool bProcessBurstList = true;
-	int32 DetailMode = Component->GetCurrentDetailMode();
+	//int32 DetailMode = Component.GetCurrentDetailMode();
 
 	if (SpriteTemplate->QualityLevelSpawnRateScale > 0.0f)
 	{
@@ -2010,7 +1994,7 @@ float FParticleEmitterInstance::Spawn(float DeltaTime)
 				// Update the spawn rate
 				int32 Number = 0;
 				float Rate = 0.0f;
-				if (SpawnModule->GetSpawnAmount(this, Offset, OldLeftover, DeltaTime, Number, Rate) == false)
+				if (SpawnModule->GetSpawnAmount({*this}, Offset, OldLeftover, DeltaTime, Number, Rate) == false)
 				{
 					bProcessSpawnRate = false;
 				}
@@ -2034,8 +2018,8 @@ float FParticleEmitterInstance::Spawn(float DeltaTime)
 		// Figure out spawn rate for this tick.
 		if (bProcessSpawnRate)
 		{
-			float RateScale = LODLevel->SpawnModule->RateScale.GetValue(EmitterTime, Component) * LODLevel->SpawnModule->GetGlobalRateScale();
-			SpawnRate += LODLevel->SpawnModule->Rate.GetValue(EmitterTime, Component) * RateScale;
+			float RateScale = LODLevel->SpawnModule->RateScale.GetValue(EmitterTime, Component.GetDistributionData()) * LODLevel->SpawnModule->GetGlobalRateScale();
+			SpawnRate += LODLevel->SpawnModule->Rate.GetValue(EmitterTime, Component.GetDistributionData()) * RateScale;
 			SpawnRate = FMath::Max<float>(0.0f, SpawnRate);
 		}
 
@@ -2209,7 +2193,7 @@ void FParticleEmitterInstance::SpawnParticles( int32 Count, float StartTime, flo
 				static bool bErrorReported = false;
 				if (!bErrorReported)
 				{
-					UE_LOG(LogParticles, Error, TEXT("Detected null particles. Template : %s, Component %s"), *GetNameSafe(Component && Component->IsValidLowLevel() ? Component->Template : nullptr), *GetFullNameSafe(Component));
+					UE_LOG(LogParticles, Error, TEXT("Detected null particles. Template : %s, Component %s"), *GetNameSafe(Component.IsValidLowLevel() ? Component.GetTemplate() : nullptr), *Component.GetFullName());
 					bErrorReported = true;
 				}
 				ActiveParticles = 0;
@@ -2221,7 +2205,7 @@ void FParticleEmitterInstance::SpawnParticles( int32 Count, float StartTime, flo
 			uint16 NextFreeIndex = ParticleIndices[ActiveParticles];
 			if (!ensure(NextFreeIndex < MaxActiveParticles))
 			{
-				UE_LOG(LogParticles, Error, TEXT("Detected corrupted particle indices. Template : %s, Component %s"), *GetNameSafe(Component && Component->IsValidLowLevel() ? Component->Template : nullptr), *GetFullNameSafe(Component));
+				UE_LOG(LogParticles, Error, TEXT("Detected corrupted particle indices. Template : %s, Component %s"), *GetNameSafe(Component.IsValidLowLevel() ? Component.GetTemplate() : nullptr), *Component.GetFullName());
 				FixupParticleIndices();
 				NextFreeIndex = ParticleIndices[ActiveParticles];
 			}
@@ -2242,9 +2226,9 @@ void FParticleEmitterInstance::SpawnParticles( int32 Count, float StartTime, flo
 				if (SpawnModule->bEnabled)
 				{
 					UParticleModule* OffsetModule = HighestLODLevel->SpawnModules[ModuleIndex];
-					SpawnModule->Spawn(this, GetModuleDataOffset(OffsetModule), SpawnTime, Particle);
+					SpawnModule->Spawn({ *this, (int32)GetModuleDataOffset(OffsetModule), SpawnTime, Particle });
 
-					ensureMsgf(!Particle->Location.ContainsNaN(), TEXT("NaN in Particle Location. Template: %s, Component: %s"), Component ? *GetNameSafe(Component->Template) : TEXT("UNKNOWN"), *GetPathNameSafe(Component));
+					ensureMsgf(!Particle->Location.ContainsNaN(), TEXT("NaN in Particle Location. Template: %s, Component: %s"), *GetNameSafe(Component.GetTemplate()), *Component.GetPathName());
 				}
 			}
 			PostSpawn(Particle, Interp, SpawnTime);
@@ -2497,7 +2481,7 @@ void FParticleEmitterInstance::KillParticles()
 
 		if (bFoundCorruptIndices)
 		{
-			UE_LOG(LogParticles, Error, TEXT("Detected corrupted particle indices. Template : %s, Component %s"), *GetNameSafe(Component && Component->IsValidLowLevel() ? Component->Template : nullptr), *GetFullNameSafe(Component));			
+			UE_LOG(LogParticles, Error, TEXT("Detected corrupted particle indices. Template : %s, Component %s"), *GetNameSafe(Component.IsValidLowLevel() ? Component.GetTemplate() : nullptr), *Component.GetFullName());			
 			FixupParticleIndices();
 		}
 	}
@@ -2668,14 +2652,14 @@ void FParticleEmitterInstance::SetupEmitterDuration()
 		UParticleLODLevel* TempLOD = SpriteTemplate->LODLevels[LODIndex];
 		UParticleModuleRequired* RequiredModule = TempLOD->RequiredModule;
 
-		FRandomStream& RandomStream = RequiredModule->GetRandomStream(this);
+		FRandomStream& RandomStream = RequiredModule->GetRandomStream({*this});
 
-		CurrentDelay = RequiredModule->EmitterDelay + Component->EmitterDelay;
+		CurrentDelay = RequiredModule->EmitterDelay + Component.GetEmitterDelay();
 		if (RequiredModule->bEmitterDelayUseRange)
 		{
 			const float	Rand	= RandomStream.FRand();
 			CurrentDelay	    = RequiredModule->EmitterDelayLow + 
-				((RequiredModule->EmitterDelay - RequiredModule->EmitterDelayLow) * Rand) + Component->EmitterDelay;
+				((RequiredModule->EmitterDelay - RequiredModule->EmitterDelayLow) * Rand) + Component.GetEmitterDelay();
 		}
 
 
@@ -2721,10 +2705,6 @@ bool FParticleEmitterInstance::IsDynamicDataRequired(UParticleLODLevel* InCurren
 		return false;
 	}
 
-	if (Component == NULL)
-	{
-		return false;
-	}
 	return true;
 }
 
@@ -2736,49 +2716,55 @@ void FParticleEmitterInstance::ProcessParticleEvents(float DeltaTime, bool bSupp
 	UParticleLODLevel* LODLevel = GetCurrentLODLevelChecked();
 	if (LODLevel->EventReceiverModules.Num() > 0)
 	{
+		TArrayView<FParticleEventSpawnData> SpawnEvents = Component.GetSpawnEvents();
+		TArrayView<FParticleEventDeathData> DeathEvents = Component.GetDeathEvents();
+		TArrayView<FParticleEventCollideData> CollisionEvents = Component.GetCollisionEvents();
+		TArrayView<FParticleEventBurstData> BurstEvents = Component.GetBurstEvents();
+		TArrayView<FParticleEventKismetData> KismetEvents = Component.GetKismetEvents();
+
 		for (int32 EventModIndex = 0; EventModIndex < LODLevel->EventReceiverModules.Num(); EventModIndex++)
 		{
 			int32 EventIndex;
 			UParticleModuleEventReceiverBase* EventRcvr = LODLevel->EventReceiverModules[EventModIndex];
 			check(EventRcvr);
 
-			if (EventRcvr->WillProcessParticleEvent(EPET_Spawn) && (Component->SpawnEvents.Num() > 0))
+			if (EventRcvr->WillProcessParticleEvent(EPET_Spawn) && (SpawnEvents.Num() > 0))
 			{
-				for (EventIndex = 0; EventIndex < Component->SpawnEvents.Num(); EventIndex++)
+				for (EventIndex = 0; EventIndex < SpawnEvents.Num(); EventIndex++)
 				{
-					EventRcvr->ProcessParticleEvent(this, Component->SpawnEvents[EventIndex], DeltaTime);
+					EventRcvr->ProcessParticleEvent(this, SpawnEvents[EventIndex], DeltaTime);
 				}
 			}
 
-			if (EventRcvr->WillProcessParticleEvent(EPET_Death) && (Component->DeathEvents.Num() > 0))
+			if (EventRcvr->WillProcessParticleEvent(EPET_Death) && (DeathEvents.Num() > 0))
 			{
-				for (EventIndex = 0; EventIndex < Component->DeathEvents.Num(); EventIndex++)
+				for (EventIndex = 0; EventIndex < DeathEvents.Num(); EventIndex++)
 				{
-					EventRcvr->ProcessParticleEvent(this, Component->DeathEvents[EventIndex], DeltaTime);
+					EventRcvr->ProcessParticleEvent(this, DeathEvents[EventIndex], DeltaTime);
 				}
 			}
 
-			if (EventRcvr->WillProcessParticleEvent(EPET_Collision) && (Component->CollisionEvents.Num() > 0))
+			if (EventRcvr->WillProcessParticleEvent(EPET_Collision) && (CollisionEvents.Num() > 0))
 			{
-				for (EventIndex = 0; EventIndex < Component->CollisionEvents.Num(); EventIndex++)
+				for (EventIndex = 0; EventIndex < CollisionEvents.Num(); EventIndex++)
 				{
-					EventRcvr->ProcessParticleEvent(this, Component->CollisionEvents[EventIndex], DeltaTime);
+					EventRcvr->ProcessParticleEvent(this, CollisionEvents[EventIndex], DeltaTime);
 				}
 			}
 
-			if (EventRcvr->WillProcessParticleEvent(EPET_Burst) && (Component->BurstEvents.Num() > 0))
+			if (EventRcvr->WillProcessParticleEvent(EPET_Burst) && (BurstEvents.Num() > 0))
 			{
-				for (EventIndex = 0; EventIndex < Component->BurstEvents.Num(); EventIndex++)
+				for (EventIndex = 0; EventIndex < BurstEvents.Num(); EventIndex++)
 				{
-					EventRcvr->ProcessParticleEvent(this, Component->BurstEvents[EventIndex], DeltaTime);
+					EventRcvr->ProcessParticleEvent(this, BurstEvents[EventIndex], DeltaTime);
 				}
 			}
 
-			if (EventRcvr->WillProcessParticleEvent(EPET_Blueprint) && (Component->KismetEvents.Num() > 0))
+			if (EventRcvr->WillProcessParticleEvent(EPET_Blueprint) && (KismetEvents.Num() > 0))
 			{
-				for (EventIndex = 0; EventIndex < Component->KismetEvents.Num(); EventIndex++)
+				for (EventIndex = 0; EventIndex < KismetEvents.Num(); EventIndex++)
 				{
-					EventRcvr->ProcessParticleEvent(this, Component->KismetEvents[EventIndex], DeltaTime);
+					EventRcvr->ProcessParticleEvent(this, KismetEvents[EventIndex], DeltaTime);
 				}
 			}
 		}
@@ -2830,10 +2816,7 @@ bool FParticleEmitterInstance::FillReplayData( FDynamicEmitterReplayDataBase& Ou
 
 	// Take scale into account
 	OutData.Scale = FVector3f::OneVector;
-	if (Component)
-	{
-		OutData.Scale = FVector3f(Component->GetComponentTransform().GetScale3D());
-	}
+	OutData.Scale = FVector3f(Component.GetComponentTransform().GetScale3D());
 
 	int32 ParticleMemSize = MaxActiveParticles * ParticleStride;
 
@@ -2853,7 +2836,7 @@ bool FParticleEmitterInstance::FillReplayData( FDynamicEmitterReplayDataBase& Ou
 		NewReplayData->RequiredModule = LODLevel->RequiredModule->CreateRendererResource();
 		NewReplayData->MaterialInterface = NULL;	// Must be set by derived implementation
 		NewReplayData->InvDeltaSeconds = (LastDeltaTime > UE_KINDA_SMALL_NUMBER) ? (1.0f / LastDeltaTime) : 0.0f;
-		NewReplayData->LWCTile = ((Component == nullptr) || LODLevel->RequiredModule->bUseLocalSpace) ? FVector3f::Zero() : Component->GetLWCTile();
+		NewReplayData->LWCTile = LODLevel->RequiredModule->bUseLocalSpace ? FVector3f::Zero() : Component.GetLWCTile();
 
 		NewReplayData->MaxDrawCount =
 			(LODLevel->RequiredModule->bUseMaxDrawCount == true) ? LODLevel->RequiredModule->MaxDrawCount : -1;
@@ -2954,12 +2937,13 @@ void FParticleEmitterInstance::ApplyWorldOffset(FVector InOffset, bool bWorldShi
 void FParticleEmitterInstance::Tick_MaterialOverrides(int32 EmitterIndex)
 {
 	UParticleLODLevel* LODLevel = SpriteTemplate->GetCurrentLODLevel(this);
+	TArrayView<TObjectPtr<UMaterialInterface>> EmitterMaterials = Component.GetEmitterMaterials();
+
 	bool bOverridden = false;
-	if( LODLevel && LODLevel->RequiredModule && Component && Component->Template )
+	if( LODLevel && LODLevel->RequiredModule && Component.GetTemplate() )
 	{
 	        TArray<FName>& NamedOverrides = LODLevel->RequiredModule->NamedMaterialOverrides;
-	        TArray<FNamedEmitterMaterial>& Slots = Component->Template->NamedMaterialSlots;
-	        TArray<TObjectPtr<UMaterialInterface>>& EmitterMaterials = Component->EmitterMaterials;
+	        const TArray<FNamedEmitterMaterial>& Slots = Component.GetTemplate()->NamedMaterialSlots;
 	        if (NamedOverrides.Num() > 0)
 	        {
 		        //If we have named material overrides then get it's index into the emitter materials array.
@@ -2983,13 +2967,13 @@ void FParticleEmitterInstance::Tick_MaterialOverrides(int32 EmitterIndex)
 	        }
 	}
 
-	if (bOverridden == false && Component)
+	if (bOverridden == false)
 	{
-		if (Component->EmitterMaterials.IsValidIndex(EmitterIndex))
+		if (EmitterMaterials.IsValidIndex(EmitterIndex))
 		{
-			if (Component->EmitterMaterials[EmitterIndex])
+			if (EmitterMaterials[EmitterIndex])
 			{
-				CurrentMaterial = Component->EmitterMaterials[EmitterIndex];
+				CurrentMaterial = EmitterMaterials[EmitterIndex];
 			}
 		}
 	}
@@ -3007,10 +2991,7 @@ void FParticleEmitterInstance::GetScreenAlignmentAndScale(int32& OutScreenAlign,
 	OutScreenAlign = (int32)LODLevel->RequiredModule->ScreenAlignment;
 
 	OutScale = FVector(1.0f, 1.0f, 1.0f);
-	if (Component)
-	{
-		OutScale = Component->GetComponentTransform().GetScale3D();
-	}
+	OutScale = Component.GetComponentTransform().GetScale3D();
 }
 
 /*-----------------------------------------------------------------------------
@@ -3021,8 +3002,8 @@ void FParticleEmitterInstance::GetScreenAlignmentAndScale(int32& OutScreenAlign,
  *	The structure for a standard sprite emitter instance.
  */
 /** Constructor	*/
-FParticleSpriteEmitterInstance::FParticleSpriteEmitterInstance() :
-	FParticleEmitterInstance()
+FParticleSpriteEmitterInstance::FParticleSpriteEmitterInstance(IParticleEmitterInstanceOwner& InComponent) :
+	FParticleEmitterInstance(InComponent)
 {
 }
 
@@ -3123,7 +3104,7 @@ void FParticleSpriteEmitterInstance::GetAllocatedSize(int32& OutNum, int32& OutM
  */
 void FParticleSpriteEmitterInstance::GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize)
 {
-	if (CumulativeResourceSize.GetResourceSizeMode() == EResourceSizeMode::EstimatedTotal || (Component && Component->SceneProxy))
+	if (CumulativeResourceSize.GetResourceSizeMode() == EResourceSizeMode::EstimatedTotal || (Component.GetSceneProxy()))
 	{
 		int32 MaxActiveParticleDataSize = (ParticleData != NULL) ? (MaxActiveParticles * ParticleStride) : 0;
 		int32 MaxActiveParticleIndexSize = (ParticleIndices != NULL) ? (MaxActiveParticles * sizeof(uint16)) : 0;
@@ -3193,8 +3174,8 @@ UMaterialInterface* FParticleEmitterInstance::GetCurrentMaterial()
  */
 
 /** Constructor	*/
-FParticleMeshEmitterInstance::FParticleMeshEmitterInstance() :
-	  FParticleEmitterInstance()
+FParticleMeshEmitterInstance::FParticleMeshEmitterInstance(IParticleEmitterInstanceOwner& InComponent) :
+	  FParticleEmitterInstance(InComponent)
 	, MeshTypeData(NULL)
 	, MeshRotationActive(false)
 	, MeshRotationOffset(0)
@@ -3203,11 +3184,11 @@ FParticleMeshEmitterInstance::FParticleMeshEmitterInstance() :
 }
 
 
-void FParticleMeshEmitterInstance::InitParameters(UParticleEmitter* InTemplate, UParticleSystemComponent* InComponent)
+void FParticleMeshEmitterInstance::InitParameters(UParticleEmitter* InTemplate)
 {
 	SCOPE_CYCLE_COUNTER(STAT_MeshEmitterInstance_InitParameters);
 
-	FParticleEmitterInstance::InitParameters(InTemplate, InComponent);
+	FParticleEmitterInstance::InitParameters(InTemplate);
 
 	// Get the type data module
 	UParticleLODLevel* LODLevel	= InTemplate->GetLODLevel(0);
@@ -3392,26 +3373,27 @@ void FParticleMeshEmitterInstance::Tick_MaterialOverrides(int32 EmitterIndex)
 	// we need to do this here, since CurrentMaterials is unique to mesh emitters, so this can't be done from the component. CurrentMaterials 
 	// may end up in MeshMaterials, so if this doesn't get updated, rendering may access a garbage collected material
 
+	TArrayView<TObjectPtr<UMaterialInterface>> EmitterMaterials = Component.GetEmitterMaterials();
+
 	// make sure currentmaterials are all set to the emitter material, so we don't end up with GC'd material pointers
 	// in MeshMaterials when GetMeshMaterials pushes CurrentMaterials to MeshMaterials
-	if (Component && Component->EmitterMaterials.IsValidIndex(EmitterIndex))
+	if (EmitterMaterials.IsValidIndex(EmitterIndex))
 	{
-		if (Component->EmitterMaterials[EmitterIndex])
+		if (EmitterMaterials[EmitterIndex])
 		{
 			for (UMaterialInterface *& CurMat : CurrentMaterials)
 			{
-				CurMat = Component->EmitterMaterials[EmitterIndex];
+				CurMat = EmitterMaterials[EmitterIndex];
 			}
 		}
 	}	
 
 	UParticleLODLevel* LODLevel = SpriteTemplate->GetCurrentLODLevel(this);
 	bool bOverridden = false;
-	if (LODLevel && LODLevel->RequiredModule && Component && Component->Template)
+	if (LODLevel && LODLevel->RequiredModule && Component.GetTemplate())
 	{
 		TArray<FName>& NamedOverrides = LODLevel->RequiredModule->NamedMaterialOverrides;
-		TArray<FNamedEmitterMaterial>& Slots = Component->Template->NamedMaterialSlots;
-		TArray<TObjectPtr<UMaterialInterface>>& EmitterMaterials = Component->EmitterMaterials;
+		const TArray<FNamedEmitterMaterial>& Slots = Component.GetTemplate()->NamedMaterialSlots;
 		if (NamedOverrides.Num() > 0)
 		{
 			CurrentMaterials.SetNumZeroed(NamedOverrides.Num());
@@ -3449,17 +3431,17 @@ void FParticleMeshEmitterInstance::UpdateBoundingBox(float DeltaTime)
 	SCOPE_CYCLE_COUNTER(STAT_ParticleUpdateBounds);
 	//@todo. Implement proper bound determination for mesh emitters.
 	// Currently, just 'forcing' the mesh size to be taken into account.
-	if ((Component != NULL) && (ActiveParticles > 0))
+	if (ActiveParticles > 0)
 	{
-		bool bUpdateBox = ((Component->bWarmingUp == false) &&
-			(Component->Template != NULL) && (Component->Template->bUseFixedRelativeBoundingBox == false));
+		const UParticleSystem* Template = Component.GetTemplate();
+		bool bUpdateBox = ((Component.GetIsWarmingUp() == false) && (Template != NULL) && (Template->bUseFixedRelativeBoundingBox == false));
 
 		// Take scale into account
-		FVector Scale = Component->GetComponentTransform().GetScale3D();
+		FVector Scale = Component.GetComponentTransform().GetScale3D();
 
 		// Get the static mesh bounds
 		FBoxSphereBounds MeshBound;
-		if (Component->bWarmingUp == false)
+		if (Component.GetIsWarmingUp() == false)
 		{	
 			if (MeshTypeData->Mesh)
 			{
@@ -3467,7 +3449,7 @@ void FParticleMeshEmitterInstance::UpdateBoundingBox(float DeltaTime)
 			}
 			else
 			{
-				//UE_LOG(LogParticles, Log, TEXT("MeshEmitter with no mesh set?? - %s"), Component->Template ? *(Component->Template->GetPathName()) : TEXT("??????"));
+				//UE_LOG(LogParticles, Log, TEXT("MeshEmitter with no mesh set?? - %s"), Component.GetTemplate() ? *(Component.GetTemplate()->GetPathName()) : TEXT("??????"));
 				MeshBound = FBoxSphereBounds(FVector(0, 0, 0), FVector(0, 0, 0), 0);
 			}
 		}
@@ -3482,7 +3464,7 @@ void FParticleMeshEmitterInstance::UpdateBoundingBox(float DeltaTime)
 		const bool bUseLocalSpace = LODLevel->RequiredModule->bUseLocalSpace;
 
 		const FMatrix ComponentToWorld = bUseLocalSpace 
-			? Component->GetComponentToWorld().ToMatrixWithScale() 
+			? Component.GetComponentToWorld().ToMatrixWithScale() 
 			: FMatrix::Identity;
 
 		FVector	NewLocation;
@@ -3776,7 +3758,7 @@ void FParticleMeshEmitterInstance::GetAllocatedSize(int32& OutNum, int32& OutMax
  */
 void FParticleMeshEmitterInstance::GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize)
 {
-	if (CumulativeResourceSize.GetResourceSizeMode() == EResourceSizeMode::EstimatedTotal || (Component && Component->SceneProxy))
+	if (CumulativeResourceSize.GetResourceSizeMode() == EResourceSizeMode::EstimatedTotal || (Component.GetSceneProxy()))
 	{
 		int32 MaxActiveParticleDataSize = (ParticleData != NULL) ? (MaxActiveParticles * ParticleStride) : 0;
 		int32 MaxActiveParticleIndexSize = (ParticleIndices != NULL) ? (MaxActiveParticles * sizeof(uint16)) : 0;
@@ -3792,7 +3774,10 @@ void FParticleMeshEmitterInstance::GetResourceSizeEx(FResourceSizeEx& Cumulative
  */
 void FParticleMeshEmitterInstance::SetMeshMaterials( const TArray<UMaterialInterface*>& InMaterials )
 {
+	#if !WITH_STATE_STREAM
 	check(IsInGameThread());
+	#endif
+
 	CurrentMaterials = InMaterials;
 }
 
@@ -3925,7 +3910,6 @@ bool FParticleMeshEmitterInstance::FillReplayData( FDynamicEmitterReplayDataBase
 	// Scale needs to be handled in a special way for meshes.  The parent implementation set this
 	// itself, but we'll recompute it here.
 	NewReplayData->Scale = FVector3f::OneVector;
-	if (Component)
 	{
 		check(SpriteTemplate);
 		UParticleLODLevel* LODLevel2 = SpriteTemplate->GetCurrentLODLevel(this);
@@ -3936,7 +3920,7 @@ bool FParticleMeshEmitterInstance::FillReplayData( FDynamicEmitterReplayDataBase
 		{
 			if (!bIgnoreComponentScale)
 			{
-				NewReplayData->Scale = (FVector3f)Component->GetComponentTransform().GetScale3D();
+				NewReplayData->Scale = (FVector3f)Component.GetComponentTransform().GetScale3D();
 			}
 		}
 	}

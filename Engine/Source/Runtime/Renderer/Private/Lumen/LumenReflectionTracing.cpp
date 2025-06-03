@@ -9,7 +9,9 @@
 #include "ReflectionEnvironment.h"
 #include "DistanceFieldAmbientOcclusion.h"
 #include "LumenReflections.h"
+#include "RayTracedTranslucency.h"
 #include "HairStrands/HairStrandsData.h"
+#include "LumenHardwareRayTracingCommon.h"
 #include "LumenTracingUtils.h"
 #include "ShaderPrintParameters.h"
 
@@ -104,11 +106,31 @@ FAutoConsoleVariableRef CVarLumenReflectionsSampleSceneColorAtHit(
 	ECVF_Scalability | ECVF_RenderThreadSafe
 );
 
-float GLumenReflectionSampleSceneColorRelativeDepthThreshold = .01f;
-FAutoConsoleVariableRef GVarLumenReflectionSampleSceneColorRelativeDepthThreshold(
+TAutoConsoleVariable<float> GVarLumenReflectionSampleSceneColorRelativeDepthThreshold(
 	TEXT("r.Lumen.Reflections.SampleSceneColorRelativeDepthThickness"),
-	GLumenReflectionSampleSceneColorRelativeDepthThreshold,
+	0.01f,
 	TEXT("Depth threshold that controls how close ray hits have to be to the depth buffer, before sampling SceneColor is allowed."),
+	ECVF_Scalability | ECVF_RenderThreadSafe
+);
+
+TAutoConsoleVariable<float> CVarLumenReflectionsSampleSceneColorNormalTreshold(
+	TEXT("r.Lumen.Reflections.SampleSceneColorNormalTreshold"),
+	85.0f,
+	TEXT("Normal threshold in degrees that controls how close ray hit normal and screen normal have to be, before sampling SceneColor is allowed. 0 - only exactly matching normals allowed. 180 - all normals allowed."),
+	ECVF_Scalability | ECVF_RenderThreadSafe
+);
+
+TAutoConsoleVariable<float> GVarLumenReflectionsFarFieldSampleSceneColorRelativeDepthThreshold(
+	TEXT("r.Lumen.Reflections.FarField.SampleSceneColorRelativeDepthThickness"),
+	0.1f,
+	TEXT("Depth threshold for far field traces that controls how close ray hits have to be to the depth buffer, before sampling SceneColor is allowed."),
+	ECVF_Scalability | ECVF_RenderThreadSafe
+);
+
+TAutoConsoleVariable<float> CVarLumenReflectionsFarFieldSampleSceneColorNormalTreshold(
+	TEXT("r.Lumen.Reflections.FarField.SampleSceneColorNormalTreshold"),
+	85.0f,
+	TEXT("Normal threshold in degrees for far field traces that controls how close ray hit normal and screen normal have to be, before sampling SceneColor is allowed. 0 - only exactly matching normals allowed. 180 - all normals allowed."),
 	ECVF_Scalability | ECVF_RenderThreadSafe
 );
 
@@ -136,10 +158,10 @@ FAutoConsoleVariableRef GVarLumenReflectionDistantScreenTraceMaxTraceDistance(
 	ECVF_Scalability | ECVF_RenderThreadSafe
 );
 
-static TAutoConsoleVariable<float> CVarLumenReflectionsSampleSceneColorNormalTreshold(
-	TEXT("r.Lumen.Reflections.SampleSceneColorNormalTreshold"),
-	85.0f,
-	TEXT("Normal threshold in degrees that controls how close ray hit normal and screen normal have to be, before sampling SceneColor is allowed. 0 - only exactly matching normals allowed. 180 - all normals allowed."),
+TAutoConsoleVariable<float> CVarLumenReflectionDistantScreenTraceStepOffsetBias(
+	TEXT("r.Lumen.Reflections.DistantScreenTraces.StepOffsetBias"),
+	0.f,
+	TEXT("A bias added to the ray step offset to shift the center of jittering."),
 	ECVF_Scalability | ECVF_RenderThreadSafe
 );
 
@@ -164,6 +186,68 @@ static TAutoConsoleVariable<int32> CVarLumenReflectionsHardwareRayTracingTranslu
 	ECVF_Scalability | ECVF_RenderThreadSafe
 );
 
+static TAutoConsoleVariable<float> CVarLumenReflectionsHardwareRayTracingFirstPersonMinimumHitDistance(
+	TEXT("r.Lumen.Reflections.HardwareRayTracing.FirstPersonMinimumHitDistance"),
+	4.0f,
+	TEXT("The minimum hit distance when handing off a ray to HWRT after missing in screen space but potentially intersecting first person world space representation primitives.\n")
+	TEXT("These primitives are not visible on screen, so we must ensure HWRT has a chance to intersect them, but we also want to ensure that screen tracing covers a minimum distance to avoid self intersection artifacts between Nanite geometry and the fallback meshes in the BVH."),
+	ECVF_Scalability | ECVF_RenderThreadSafe
+);
+
+static TAutoConsoleVariable<int32> CVarRayTracedTranslucencyAllowed(
+	TEXT("r.RayTracedTranslucency.Allowed"),
+	-1,
+	TEXT("Runtime switch for ray traced translucency. Requires Hardware Ray Tracing with Hit Lighting.\n")
+	TEXT("Enabling this will disable r.RayTracing.Translucency and translucency front layer reflection.\n")
+	TEXT("Set to -1 to use post process volume Translucency Type"),
+	ECVF_Scalability | ECVF_RenderThreadSafe);
+
+static TAutoConsoleVariable<bool> CVarRayTracedTranslucencyForceOpaque(
+	TEXT("r.RayTracedTranslucency.ForceOpaque"),
+	false,
+	TEXT("Force rays traced for ray traced translucency to be tagged as opaque so that the Any-Hit shader does not need to be executed.\n")
+	TEXT("Enabling this may produced artifacts with masked materials seen in translucent reflections and refractions (default: off)"),
+	ECVF_Scalability | ECVF_RenderThreadSafe);
+
+
+static TAutoConsoleVariable<int32> CVarRayTracedTranslucencyUseRayTracedRefraction(
+	TEXT("r.RayTracedTranslucency.UseRayTracedRefraction"),
+	-1,
+	TEXT("Whether to use ray traced refraction which currently doesn't work well with rough refraction or simulate it using a screen space effect.\n")
+	TEXT("Set to -1 to use post process volume setting"),
+	ECVF_Scalability | ECVF_RenderThreadSafe);
+
+static TAutoConsoleVariable<int32> CVarRayTracedTranslucencySampleTranslucentReflectionInReflections(
+	TEXT("r.RayTracedTranslucency.SampleTranslucentReflectionInReflections"),
+	1,
+	TEXT("Whether to stochastically pick between reflection and refraction when hitting translucent surfaces in reflection rays.\n")
+	TEXT("If disabled, translucent objects in reflections will lose reflections but reduces noise especially during movement."),
+	ECVF_Scalability | ECVF_RenderThreadSafe);
+
+static TAutoConsoleVariable<float> CVarRayTracedTranslucencyPathThroughputThreshold(
+	TEXT("r.RayTracedTranslucency.PathThroughputThreshold"),
+	0.001f,
+	TEXT("Path throughput threshold below which a path will be terminated."),
+	ECVF_Scalability | ECVF_RenderThreadSafe);
+
+static TAutoConsoleVariable<int32> CVarRayTracedTranslucencyDownsampleFactor(
+	TEXT("r.RayTracedTranslucency.DownsampleFactor"),
+	1,
+	TEXT("Experimental. Do not use."),
+	ECVF_Scalability | ECVF_RenderThreadSafe);
+
+static TAutoConsoleVariable<int32> CVarRayTracedTranslucencyMaxPrimaryHitEvents(
+	TEXT("r.RayTracedTranslucency.MaxPrimaryHitEvents"),
+	-1,
+	TEXT("Maximum number of hit events allowed on primary ray paths. Set to -1 to use post process volume settings"),
+	ECVF_Scalability | ECVF_RenderThreadSafe);
+
+static TAutoConsoleVariable<int32> CVarRayTracedTranslucencyMaxSecondaryHitEvents(
+	TEXT("r.RayTracedTranslucency.MaxSecondaryHitEvents"),
+	-1,
+	TEXT("Maximum number of hit events allowed on secondary ray paths. Set to -1 to use post process volume settings."),
+	ECVF_Scalability | ECVF_RenderThreadSafe);
+
 bool LumenReflections::UseScreenTraces(const FViewInfo& View)
 {
 	return GLumenReflectionScreenTraces != 0 && View.Family->EngineShowFlags.LumenScreenTraces && View.FinalPostProcessSettings.LumenReflectionsScreenTraces;
@@ -174,9 +258,30 @@ bool LumenReflections::UseDistantScreenTraces(const FViewInfo& View)
 	return GLumenReflectionsDistantScreenTraces != 0 && UseScreenTraces(View);
 }
 
+float LumenReflections::GetDistantScreenTraceStepOffsetBias()
+{
+	return CVarLumenReflectionDistantScreenTraceStepOffsetBias.GetValueOnRenderThread();
+}
+
+float LumenReflections::GetSampleSceneColorDepthTreshold()
+{
+	return GVarLumenReflectionSampleSceneColorRelativeDepthThreshold.GetValueOnRenderThread();
+}
+
 float LumenReflections::GetSampleSceneColorNormalTreshold()
 {
 	const float Radians = FMath::DegreesToRadians(FMath::Clamp(CVarLumenReflectionsSampleSceneColorNormalTreshold.GetValueOnRenderThread(), 0.0f, 180.0f));
+	return FMath::Cos(Radians);
+}
+
+float LumenReflections::GetFarFieldSampleSceneColorDepthTreshold()
+{
+	return GVarLumenReflectionsFarFieldSampleSceneColorRelativeDepthThreshold.GetValueOnRenderThread();
+}
+
+float LumenReflections::GetFarFieldSampleSceneColorNormalTreshold()
+{
+	const float Radians = FMath::DegreesToRadians(FMath::Clamp(CVarLumenReflectionsFarFieldSampleSceneColorNormalTreshold.GetValueOnRenderThread(), 0.0f, 180.0f));
 	return FMath::Cos(Radians);
 }
 
@@ -200,22 +305,110 @@ uint32 LumenReflections::GetMaxRefractionBounces(const FViewInfo& View)
 	return FMath::Clamp(1 + LumenMaxRefractionBounces, 1, 64);	// we add one to account for the first loop in the shader that is mandatory to at least get reflection.
 }
 
+bool RayTracedTranslucency::IsEnabled(const FViewInfo& View)
+{
+	const int32 RayTracedTranslucencyAllowed = CVarRayTracedTranslucencyAllowed.GetValueOnRenderThread();
+	const bool bTranslucencyEnabled = RayTracedTranslucencyAllowed < 0
+		? View.FinalPostProcessSettings.TranslucencyType == ETranslucencyType::RayTraced
+		: RayTracedTranslucencyAllowed != 0;
+	
+	return bTranslucencyEnabled
+		&& View.Family->EngineShowFlags.Translucency
+		&& View.AntiAliasingMethod != AAM_MSAA
+		&& LumenHardwareRayTracing::IsRayGenSupported()
+		&& Lumen::UseHardwareRayTracing(*View.Family);
+}
+
+bool RayTracedTranslucency::UseForceOpaque()
+{
+	return CVarRayTracedTranslucencyForceOpaque.GetValueOnRenderThread();
+}
+
+bool RayTracedTranslucency::UseRayTracedRefraction(const TArray<FViewInfo>& Views)
+{
+	const int32 RayTracedRefractionCVarValue = CVarRayTracedTranslucencyUseRayTracedRefraction.GetValueOnRenderThread();
+	if (RayTracedRefractionCVarValue < 0)
+	{
+		// If any view has ray traced refraction turned on, render all views with ray traced refraction
+		for (int32 Index = 0; Index < Views.Num(); ++Index)
+		{
+			if (Views[Index].FinalPostProcessSettings.RayTracingTranslucencyUseRayTracedRefraction)
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+	
+	return CVarRayTracedTranslucencyUseRayTracedRefraction.GetValueOnRenderThread() != 0;
+}
+
+bool RayTracedTranslucency::AllowTranslucentReflectionInReflections()
+{
+	return CVarRayTracedTranslucencySampleTranslucentReflectionInReflections.GetValueOnRenderThread() != 0;
+}
+
+float RayTracedTranslucency::GetPathThroughputThreshold()
+{
+	return CVarRayTracedTranslucencyPathThroughputThreshold.GetValueOnRenderThread();
+}
+
+uint32 RayTracedTranslucency::GetDownsampleFactor(const TArray<FViewInfo>& Views)
+{
+	if (RayTracedTranslucency::UseRayTracedRefraction(Views))
+	{
+		return 1;
+	}
+
+	return FMath::Clamp(CVarRayTracedTranslucencyDownsampleFactor.GetValueOnRenderThread(), 1, 2);
+}
+
+uint32 RayTracedTranslucency::GetMaxPrimaryHitEvents(const FViewInfo& View)
+{
+	int32 MaxBounces = CVarRayTracedTranslucencyMaxPrimaryHitEvents.GetValueOnRenderThread();
+	if (MaxBounces < 0)
+	{
+		MaxBounces = View.FinalPostProcessSettings.RayTracingTranslucencyMaxPrimaryHitEvents;
+	}
+	return FMath::Clamp(MaxBounces, 1, 64);
+}
+
+uint32 RayTracedTranslucency::GetMaxSecondaryHitEvents(const FViewInfo& View)
+{
+	int32 MaxBounces = CVarRayTracedTranslucencyMaxSecondaryHitEvents.GetValueOnRenderThread();
+	if (MaxBounces < 0)
+	{
+		MaxBounces = View.FinalPostProcessSettings.RayTracingTranslucencyMaxSecondaryHitEvents;
+	}
+	return FMath::Clamp(MaxBounces, 0, 64);
+}
+
 class FReflectionClearTracesCS : public FGlobalShader
 {
 	DECLARE_GLOBAL_SHADER(FReflectionClearTracesCS)
 	SHADER_USE_PARAMETER_STRUCT(FReflectionClearTracesCS, FGlobalShader)
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, ViewUniformBuffer)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FLumenReflectionTracingParameters, ReflectionTracingParameters)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FLumenReflectionTileParameters, ReflectionTileParameters)
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSubstrateGlobalUniformParameters, Substrate)
 	END_SHADER_PARAMETER_STRUCT()
 
 	class FCleatTraceMaterialId : SHADER_PERMUTATION_BOOL("CLEAT_TRACE_MATERIAL_ID");
-	using FPermutationDomain = TShaderPermutationDomain<FCleatTraceMaterialId>;
+	class FClearBackgroundVisibility : SHADER_PERMUTATION_BOOL("CLEAR_BACKGROUND_VISIBILITY");
+	using FPermutationDomain = TShaderPermutationDomain<FCleatTraceMaterialId, FClearBackgroundVisibility>;
 
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
+		FPermutationDomain PermutationVector(Parameters.PermutationId);
+
+		if (PermutationVector.Get<FCleatTraceMaterialId>() && PermutationVector.Get<FClearBackgroundVisibility>())
+		{
+			return false;
+		}
+
 		return DoesPlatformSupportLumenGI(Parameters.Platform);
 	}
 
@@ -240,6 +433,8 @@ class FReflectionTraceScreenTexturesCS : public FGlobalShader
 		SHADER_PARAMETER(float, RelativeDepthThickness)
 		SHADER_PARAMETER(float, HistoryDepthTestRelativeThickness)
 		SHADER_PARAMETER(uint32, MinimumTracingThreadOccupancy)
+		SHADER_PARAMETER(FVector4f, FirstPersonWorldSpaceRepresentationBounds)
+		SHADER_PARAMETER(float, FirstPersonMinimumHitDistanceOnScreenTraceMiss)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FLumenReflectionTracingParameters, ReflectionTracingParameters)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FLumenReflectionTileParameters, ReflectionTileParameters)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FLumenIndirectTracingParameters, IndirectTracingParameters)
@@ -525,6 +720,7 @@ class FReflectionTraceVoxelsCS : public FGlobalShader
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, DistantScreenTraceFurthestHZBTexture)
 		SHADER_PARAMETER(float, DistantScreenTraceSlopeCompareTolerance)
 		SHADER_PARAMETER(float, DistantScreenTraceMaxTraceDistance)
+		SHADER_PARAMETER(float, DistantScreenTraceStepOffsetBias)
 	END_SHADER_PARAMETER_STRUCT()
 
 	class FThreadGroupSize32 : SHADER_PERMUTATION_BOOL("THREADGROUP_SIZE_32");
@@ -660,10 +856,9 @@ FCompactedReflectionTraceParameters LumenReflections::CompactTraces(
 	FRDGBufferRef CompactedTraceTexelData = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateBufferDesc(sizeof(uint32), NumCompactedTraceTexelDataElements), TEXT("Lumen.Reflections.CompactedTraceTexelData"));
 
 	const bool bWaveOps = GLumenReflectionTraceCompactionWaveOps != 0 
-		&& GRHISupportsWaveOperations 
+		&& Lumen::UseWaveOps(View.GetShaderPlatform())
 		&& GRHIMinimumWaveSize <= 32 
-		&& GRHIMaximumWaveSize >= 32
-		&& RHISupportsWaveOperations(View.GetShaderPlatform());
+		&& GRHIMaximumWaveSize >= 32;
 
 	// Only the wave ops path maintains trace order, switch to smaller groups without it to preserve coherency in the traces
 	const uint32 CompactionThreadGroupSize = FReflectionCompactTracesCS::GetThreadGroupSize(bWaveOps ? GLumenReflectionTraceCompactionGroupSizeInTiles : 1);
@@ -860,21 +1055,7 @@ FLumenHZBScreenTraceParameters SetupHZBScreenTraceParameters(
 	}
 
 	FLumenHZBScreenTraceParameters Parameters;
-	{
-		const FVector2D HZBUvFactor(
-			float(View.ViewRect.Width()) / float(2 * View.HZBMipmap0Size.X),
-			float(View.ViewRect.Height()) / float(2 * View.HZBMipmap0Size.Y));
-		Parameters.HZBUvFactorAndInvFactor = FVector4f(
-			HZBUvFactor.X,
-			HZBUvFactor.Y,
-			1.0f / HZBUvFactor.X,
-			1.0f / HZBUvFactor.Y);
-
-		const FVector4f ScreenPositionScaleBias = View.GetScreenPositionScaleBias(SceneTextures.Config.Extent, View.ViewRect);
-		const FVector2f HZBUVToScreenUVScale = FVector2f(1.0f / HZBUvFactor.X, 1.0f / HZBUvFactor.Y) * FVector2f(2.0f, -2.0f) * FVector2f(ScreenPositionScaleBias.X, ScreenPositionScaleBias.Y);
-		const FVector2f HZBUVToScreenUVBias = FVector2f(-1.0f, 1.0f) * FVector2f(ScreenPositionScaleBias.X, ScreenPositionScaleBias.Y) + FVector2f(ScreenPositionScaleBias.W, ScreenPositionScaleBias.Z);
-		Parameters.HZBUVToScreenUVScaleBias = FVector4f(HZBUVToScreenUVScale, HZBUVToScreenUVBias);
-	}
+	Parameters.HZBParameters = GetHZBParameters(GraphBuilder, View, EHZBType::ClosestHZB);
 
 	{
 		const float InvPrevColorBufferSizeX = 1.0f / PrevColorBufferSize.X;
@@ -889,8 +1070,14 @@ FLumenHZBScreenTraceParameters SetupHZBScreenTraceParameters(
 		FIntPoint ViewportOffsetForDepth = View.PrevViewInfo.ViewRect.Min;
 		FIntPoint ViewportExtentForDepth = View.PrevViewInfo.ViewRect.Size();
 
-		const float InvBufferSizeX = 1.0f / SceneTextures.Config.Extent.X;
-		const float InvBufferSizeY = 1.0f / SceneTextures.Config.Extent.Y;
+		FIntPoint HistorySceneTextureExtent = SceneTextures.Config.Extent;
+		if (View.PrevViewInfo.DepthBuffer)
+		{
+			HistorySceneTextureExtent = View.PrevViewInfo.DepthBuffer->GetDesc().Extent;
+		}
+
+		float InvBufferSizeX = 1.0f / HistorySceneTextureExtent.X;
+		float InvBufferSizeY = 1.0f / HistorySceneTextureExtent.Y;
 
 		Parameters.PrevScreenPositionScaleBiasForDepth = FVector4f(
 			ViewportExtentForDepth.X * 0.5f * InvBufferSizeX,
@@ -910,10 +1097,6 @@ FLumenHZBScreenTraceParameters SetupHZBScreenTraceParameters(
 		GraphBuilder.CreateSRV(InputColor);
 	Parameters.HistorySceneDepth = View.ViewState && View.ViewState->StochasticLighting.SceneDepthHistory ? GraphBuilder.RegisterExternalTexture(View.ViewState->StochasticLighting.SceneDepthHistory) : SceneTextures.Depth.Target;
 
-	checkf(View.ClosestHZB, TEXT("Lumen screen tracing: ClosestHZB was not setup, should have been setup by FDeferredShadingSceneRenderer::RenderHzb"));
-	Parameters.ClosestHZBTexture = View.ClosestHZB;
-	Parameters.HZBBaseTexelSize = FVector2f(1.0f / View.ClosestHZB->Desc.Extent.X, 1.0f / View.ClosestHZB->Desc.Extent.Y);
-
 	return Parameters;
 }
 
@@ -930,16 +1113,19 @@ void TraceReflections(
 	bool bUseRadianceCache,
 	EDiffuseIndirectMethod DiffuseIndirectMethod,
 	const LumenRadianceCache::FRadianceCacheInterpolationParameters& RadianceCacheParameters,
+	const FBoxSphereBounds& FirstPersonWorldSpaceRepresentationViewBounds,
 	ERDGPassFlags ComputePassFlags)
 {
 	{
 		FReflectionClearTracesCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FReflectionClearTracesCS::FParameters>();
+		PassParameters->ViewUniformBuffer = View.ViewUniformBuffer;
 		PassParameters->ReflectionTracingParameters = ReflectionTracingParameters;
 		PassParameters->ReflectionTileParameters = ReflectionTileParameters;
 		PassParameters->Substrate = Substrate::BindSubstrateGlobalUniformParameters(View);
 
 		FReflectionClearTracesCS::FPermutationDomain PermutationVector;
 		PermutationVector.Set<FReflectionClearTracesCS::FCleatTraceMaterialId>(ReflectionTracingParameters.TraceMaterialId != nullptr);
+		PermutationVector.Set<FReflectionClearTracesCS::FClearBackgroundVisibility>(false);
 		auto ComputeShader = View.ShaderMap->GetShader<FReflectionClearTracesCS>(PermutationVector);
 
 		FComputeShaderUtils::AddPass(
@@ -982,6 +1168,13 @@ void TraceReflections(
 		PassParameters->RelativeDepthThickness = GLumenReflectionHierarchicalScreenTraceRelativeDepthThreshold * View.ViewMatrices.GetPerProjectionDepthThicknessScale();
 		PassParameters->HistoryDepthTestRelativeThickness = GLumenReflectionHierarchicalScreenTraceHistoryDepthTestRelativeThickness * View.ViewMatrices.GetPerProjectionDepthThicknessScale();
 		PassParameters->MinimumTracingThreadOccupancy = GLumenReflectionScreenTracesMinimumOccupancy;
+		PassParameters->FirstPersonWorldSpaceRepresentationBounds = FVector4f::Zero();
+		PassParameters->FirstPersonMinimumHitDistanceOnScreenTraceMiss = FMath::Max(CVarLumenReflectionsHardwareRayTracingFirstPersonMinimumHitDistance.GetValueOnRenderThread(), UE_SMALL_NUMBER);
+		// If there are relevant primitives in the scene, the bounds will not be zero sized, in which case they are valid.
+		if (FirstPersonWorldSpaceRepresentationViewBounds.SphereRadius > 0.0)
+		{
+			PassParameters->FirstPersonWorldSpaceRepresentationBounds = FVector4f(FVector3f(FirstPersonWorldSpaceRepresentationViewBounds.Origin + View.ViewMatrices.GetPreViewTranslation()), FirstPersonWorldSpaceRepresentationViewBounds.SphereRadius);
+		}
 
 		PassParameters->ReflectionTracingParameters = ReflectionTracingParameters;
 		PassParameters->ReflectionTileParameters = ReflectionTileParameters;
@@ -1139,12 +1332,13 @@ void TraceReflections(
 				PassParameters->SceneTextures.GBufferVelocityTexture = GSystemTextures.GetBlackDummy(GraphBuilder);
 			}
 
-			PassParameters->RelativeDepthThickness = GLumenReflectionSampleSceneColorRelativeDepthThreshold * View.ViewMatrices.GetPerProjectionDepthThicknessScale();
+			PassParameters->RelativeDepthThickness = LumenReflections::GetSampleSceneColorDepthTreshold() * View.ViewMatrices.GetPerProjectionDepthThicknessScale();
 			PassParameters->SampleSceneColorNormalTreshold = LumenReflections::GetSampleSceneColorNormalTreshold();
 
-			PassParameters->DistantScreenTraceFurthestHZBTexture = View.HZB;
+			PassParameters->DistantScreenTraceFurthestHZBTexture = GetHZBTexture(View, EHZBType::FurthestHZB);
 			PassParameters->DistantScreenTraceSlopeCompareTolerance = GLumenReflectionDistantScreenTraceSlopeCompareTolerance;
 			PassParameters->DistantScreenTraceMaxTraceDistance = GLumenReflectionDistantScreenTraceMaxTraceDistance;
+			PassParameters->DistantScreenTraceStepOffsetBias = LumenReflections::GetDistantScreenTraceStepOffsetBias();
 
 			FReflectionTraceVoxelsCS::FPermutationDomain PermutationVector;
 			PermutationVector.Set< FReflectionTraceVoxelsCS::FThreadGroupSize32 >(Lumen::UseThreadGroupSize32());
@@ -1190,4 +1384,62 @@ void TraceReflections(
 			PassParameters,
 			FIntVector(1, 1, 1));
 	}
+}
+
+void TraceTranslucency(
+	FRDGBuilder& GraphBuilder,
+	const FScene* Scene,
+	const FViewInfo& View,
+	const FLumenSceneFrameTemporaries& FrameTemporaries,
+	const FSceneTextures& SceneTextures,
+	const FLumenReflectionTracingParameters& ReflectionTracingParameters,
+	const FLumenReflectionTileParameters& ReflectionTileParameters,
+	EDiffuseIndirectMethod DiffuseIndirectMethod,
+	ERDGPassFlags ComputePassFlags,
+	bool bUseRayTracedRefraction)
+{
+	{
+		FReflectionClearTracesCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FReflectionClearTracesCS::FParameters>();
+		PassParameters->ReflectionTracingParameters = ReflectionTracingParameters;
+		PassParameters->ReflectionTileParameters = ReflectionTileParameters;
+		PassParameters->Substrate = Substrate::BindSubstrateGlobalUniformParameters(View);
+
+		FReflectionClearTracesCS::FPermutationDomain PermutationVector;
+		PermutationVector.Set<FReflectionClearTracesCS::FCleatTraceMaterialId>(false);
+		PermutationVector.Set<FReflectionClearTracesCS::FClearBackgroundVisibility>(true);
+		auto ComputeShader = View.ShaderMap->GetShader<FReflectionClearTracesCS>(PermutationVector);
+
+		FComputeShaderUtils::AddPass(
+			GraphBuilder,
+			RDG_EVENT_NAME("ClearTraces"),
+			ComputePassFlags,
+			ComputeShader,
+			PassParameters,
+			ReflectionTileParameters.TracingIndirectArgs,
+			0);
+	}
+
+	FLumenCardTracingParameters TracingParameters;
+	GetLumenCardTracingParameters(GraphBuilder, View, *Scene->GetLumenSceneData(View), FrameTemporaries, LumenReflections::UseSurfaceCacheFeedback(), TracingParameters);
+
+	FLumenIndirectTracingParameters IndirectTracingParameters;
+	SetupIndirectTracingParametersForReflections(View, IndirectTracingParameters);
+
+	const FSceneTextureParameters& SceneTextureParameters = GetSceneTextureParameters(GraphBuilder, SceneTextures);
+
+	RenderHardwareRayTracingTranslucency(
+		GraphBuilder,
+		SceneTextures,
+		SceneTextureParameters,
+		Scene,
+		View,
+		TracingParameters,
+		ReflectionTracingParameters,
+		ReflectionTileParameters,
+		IndirectTracingParameters.MaxTraceDistance,
+		DiffuseIndirectMethod,
+		ComputePassFlags,
+		bUseRayTracedRefraction);
+
+	// TODO: Visualizing traces
 }

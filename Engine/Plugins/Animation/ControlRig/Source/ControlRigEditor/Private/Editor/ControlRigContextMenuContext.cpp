@@ -10,12 +10,12 @@
 
 FString FControlRigRigHierarchyToGraphDragAndDropContext::GetSectionTitle() const
 {
-	TArray<FString> ElementNameStrings;
-	for (const FRigElementKey& Element: DraggedElementKeys)
+	TArray<FString> NameStrings;
+	for (const FRigHierarchyKey& HierarchyKey: DraggedHierarchyKeys)
 	{
-		ElementNameStrings.Add(Element.Name.ToString());
+		NameStrings.Add(HierarchyKey.GetName());
 	}
-	FString SectionTitle = FString::Join(ElementNameStrings, TEXT(","));
+	FString SectionTitle = FString::Join(NameStrings, TEXT(","));
 	if(SectionTitle.Len() > 64)
 	{
 		SectionTitle = SectionTitle.Left(61) + TEXT("...");
@@ -23,7 +23,7 @@ FString FControlRigRigHierarchyToGraphDragAndDropContext::GetSectionTitle() cons
 	return SectionTitle;
 }
 
-void UControlRigContextMenuContext::Init(TWeakPtr<FControlRigEditor> InControlRigEditor, const FControlRigMenuSpecificContext& InMenuSpecificContext)
+void UControlRigContextMenuContext::Init(TWeakPtr<IControlRigBaseEditor> InControlRigEditor, const FControlRigMenuSpecificContext& InMenuSpecificContext)
 {
 	WeakControlRigEditor = InControlRigEditor;
 	MenuSpecificContext = InMenuSpecificContext;
@@ -31,7 +31,7 @@ void UControlRigContextMenuContext::Init(TWeakPtr<FControlRigEditor> InControlRi
 
 UControlRigBlueprint* UControlRigContextMenuContext::GetControlRigBlueprint() const
 {
-	if (const TSharedPtr<FControlRigEditor> Editor = WeakControlRigEditor.Pin())
+	if (const TSharedPtr<IControlRigBaseEditor> Editor = WeakControlRigEditor.Pin())
 	{
 		return Editor->GetControlRigBlueprint();
 	}
@@ -89,9 +89,9 @@ SModularRigModel* UControlRigContextMenuContext::GetModularRigModelPanel() const
 	return nullptr;
 }
 
-FControlRigEditor* UControlRigContextMenuContext::GetControlRigEditor() const
+IControlRigBaseEditor* UControlRigContextMenuContext::GetControlRigEditor() const
 {
-	if (const TSharedPtr<FControlRigEditor> Editor = WeakControlRigEditor.Pin())
+	if (const TSharedPtr<IControlRigBaseEditor> Editor = WeakControlRigEditor.Pin())
 	{
 		return Editor.Get();
 	}

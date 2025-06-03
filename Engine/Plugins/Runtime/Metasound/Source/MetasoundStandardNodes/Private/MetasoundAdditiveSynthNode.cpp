@@ -4,6 +4,7 @@
 #include "DSP/SineWaveTableOsc.h"
 #include "MetasoundFacade.h"
 #include "Internationalization/Text.h"
+#include "MetasoundAudioBuffer.h"
 #include "MetasoundExecutableOperator.h"
 #include "MetasoundNodeRegistrationMacro.h"
 #include "MetasoundParamHelper.h"
@@ -88,10 +89,10 @@ namespace Metasound
 			const FInputVertexInterfaceData& InputData = InParams.InputData;
 
 			FFloatReadRef InputBaseFrequency = InputData.GetOrCreateDefaultDataReadReference<float>(METASOUND_GET_PARAM_NAME(BaseFrequency), InParams.OperatorSettings);
-			FInputFloatArrayReadRef InputHarmonicMultipliers = InputData.GetOrConstructDataReadReference<FInputFloatArrayType>(METASOUND_GET_PARAM_NAME(HarmonicMultipliers));
-			FInputFloatArrayReadRef InputAmplitudes = InputData.GetOrConstructDataReadReference<FInputFloatArrayType>(METASOUND_GET_PARAM_NAME(Amplitudes));
-			FInputFloatArrayReadRef InputPhases = InputData.GetOrConstructDataReadReference<FInputFloatArrayType>(METASOUND_GET_PARAM_NAME(Phases));
-			FInputFloatArrayReadRef InputPanAmounts = InputData.GetOrConstructDataReadReference<FInputFloatArrayType>(METASOUND_GET_PARAM_NAME(PanAmounts));
+			FInputFloatArrayReadRef InputHarmonicMultipliers = InputData.GetOrCreateDefaultDataReadReference<FInputFloatArrayType>(METASOUND_GET_PARAM_NAME(HarmonicMultipliers), InParams.OperatorSettings);
+			FInputFloatArrayReadRef InputAmplitudes = InputData.GetOrCreateDefaultDataReadReference<FInputFloatArrayType>(METASOUND_GET_PARAM_NAME(Amplitudes), InParams.OperatorSettings);
+			FInputFloatArrayReadRef InputPhases = InputData.GetOrCreateDefaultDataReadReference<FInputFloatArrayType>(METASOUND_GET_PARAM_NAME(Phases), InParams.OperatorSettings);
+			FInputFloatArrayReadRef InputPanAmounts = InputData.GetOrCreateDefaultDataReadReference<FInputFloatArrayType>(METASOUND_GET_PARAM_NAME(PanAmounts), InParams.OperatorSettings);
 
 			return MakeUnique<FAdditiveSynthOperator>(InParams.OperatorSettings, InputBaseFrequency, InputHarmonicMultipliers, InputAmplitudes, InputPhases, InputPanAmounts);
 		}
@@ -131,22 +132,6 @@ namespace Metasound
 
 			InOutVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(LeftAudioOut), LeftAudioOut);
 			InOutVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(RightAudioOut), RightAudioOut);
-		}
-
-		virtual FDataReferenceCollection GetInputs() const override
-		{
-			// This should never be called. Bind(...) is called instead. This method
-			// exists as a stop-gap until the API can be deprecated and removed.
-			checkNoEntry();
-			return {};
-		}
-
-		virtual FDataReferenceCollection GetOutputs() const override
-		{
-			// This should never be called. Bind(...) is called instead. This method
-			// exists as a stop-gap until the API can be deprecated and removed.
-			checkNoEntry();
-			return {};
 		}
 
 		void Reset(const IOperator::FResetParams& InParams)
@@ -320,17 +305,7 @@ namespace Metasound
 		float SampleRate = 48000.0f;
 	};
 
-	class FAdditiveSynthNode : public FNodeFacade
-	{
-	public:
-		/**
-		 * Constructor used by the Metasound Frontend.
-		 */
-		FAdditiveSynthNode(const FNodeInitData& InitData)
-			: FNodeFacade(InitData.InstanceName, InitData.InstanceID, TFacadeOperatorClass<FAdditiveSynthOperator>())
-		{
-		}
-	};
+	using FAdditiveSynthNode = TNodeFacade<FAdditiveSynthOperator>;
 
 	METASOUND_REGISTER_NODE(FAdditiveSynthNode)
 }

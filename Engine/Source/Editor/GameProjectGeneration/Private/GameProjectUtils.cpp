@@ -182,32 +182,9 @@ namespace
 
 		ConfigValues.Emplace(TEXT("DefaultEngine.ini"),
 			TEXT("/Script/Engine.RendererSettings"),
-			TEXT("r.RayTracing"),
+			TEXT("r.RayTracing.RayTracingProxies.ProjectEnabled"),
 			TEXT("True"),
 			false /* ShouldReplaceExistingValue */);
-	}
-
-	void AddDefaultMapConfigValues(const FProjectInformation& InProjectInfo, TArray<FTemplateConfigValue>& ConfigValues)
-	{
-		if (InProjectInfo.bIsBlankTemplate &&
-			InProjectInfo.bCopyStarterContent &&
-			GameProjectUtils::IsUsingEngineStarterContent(InProjectInfo) &&
-			GameProjectUtils::IsEngineStarterContentAvailable() )
-		{
-			const FString DefaultMap = TEXT("/Game/StarterContent/Maps/Minimal_Default");
-
-			ConfigValues.Emplace(TEXT("DefaultEngine.ini"),
-				TEXT("/Script/EngineSettings.GameMapsSettings"),
-				TEXT("EditorStartupMap"),
-				DefaultMap,
-				true /* ShouldReplaceExistingValue */);
-
-			ConfigValues.Emplace(TEXT("DefaultEngine.ini"),
-				TEXT("/Script/EngineSettings.GameMapsSettings"),
-				TEXT("GameDefaultMap"),
-				DefaultMap,
-				true /* ShouldReplaceExistingValue */);
-		}
 	}
 
 	/** Get the configuration values for enabling WorldPartition by default. */
@@ -223,7 +200,7 @@ namespace
 		}
 	}
 
-	void AddUserInterfaceConfigValues(const FProjectInformation& InProjectInfo, TArray<FTemplateConfigValue>& ConfigValues)
+	void AddUserInterfaceEngineConfigValues(const FProjectInformation& InProjectInfo, TArray<FTemplateConfigValue>& ConfigValues)
 	{
 		if (InProjectInfo.bIsBlankTemplate)
 		{
@@ -243,6 +220,18 @@ namespace
 				TEXT("/Script/Engine.UserInterfaceSettings"),
 				TEXT("FontDPI"),
 				TEXT("72"),
+				true /* ShouldReplaceExistingValue */);
+		}
+	}
+
+	void AddUserInterfaceGameConfigValues(const FProjectInformation& InProjectInfo, TArray<FTemplateConfigValue>& ConfigValues)
+	{
+		if (InProjectInfo.bIsBlankTemplate)
+		{
+			ConfigValues.Emplace(TEXT("DefaultGame.ini"),
+				TEXT("/Script/CommonUI.CommonUISettings"),
+				TEXT("CommonButtonAcceptKeyHandling"),
+				TEXT("TriggerClick"),
 				true /* ShouldReplaceExistingValue */);
 		}
 	}
@@ -803,36 +792,6 @@ bool GameProjectUtils::OpenCodeIDE(const FString& ProjectFile, FText& OutFailRea
 	return true;
 }
 
-bool GameProjectUtils::IsEngineStarterContentAvailable()
-{
-	TArray<FString> OutFilenames;
-	IFileManager::Get().FindFilesRecursive(OutFilenames, *FPaths::FeaturePackDir(), TEXT("*StarterContent.upack"), /*Files=*/true, /*Directories=*/false);
-	return OutFilenames.Num() > 0;
-}
-
-bool GameProjectUtils::IsUsingEngineStarterContent(const FProjectInformation& InProjectInfo)
-{
-	return InProjectInfo.StarterContent.IsEmpty();
-}
-
-FString GameProjectUtils::GetStarterContentName(const FProjectInformation& InProjectInfo)
-{
-	if (!InProjectInfo.StarterContent.IsEmpty())
-	{
-		return InProjectInfo.StarterContent;
-	}
-
-	return TEXT("StarterContent");
-}
-
-bool GameProjectUtils::IsStarterContentAvailableForProject(const FProjectInformation& InProjectInfo)
-{
-	const FString StarterContentName = GameProjectUtils::GetStarterContentName(InProjectInfo);
-	const FString StarterContentPackFilename = FPaths::FeaturePackDir() / FString::Printf(TEXT("%s.upack"), *StarterContentName);
-
-	return IFileManager::Get().FileExists(*StarterContentPackFilename);
-}
-
 bool GameProjectUtils::CreateProject(const FProjectInformation& InProjectInfo, FText& OutFailReason, FText& OutFailLog, TArray<FString>* OutCreatedFiles)
 {
 	if ( !IsValidProjectFileForCreation(InProjectInfo.ProjectFilename, OutFailReason) )
@@ -896,8 +855,6 @@ bool GameProjectUtils::CreateProject(const FProjectInformation& InProjectInfo, F
 			}
 		}
 
-		EventAttributes.Add(FAnalyticsEventAttribute(TEXT("StarterContent"), InProjectInfo.bCopyStarterContent ? TEXT("Yes") : TEXT("No")));
-
 		FEngineAnalytics::GetProvider().RecordEvent(TEXT("Editor.NewProject.ProjectCreated"), EventAttributes);
 	}
 
@@ -930,23 +887,9 @@ void GameProjectUtils::CheckForOutOfDateGameProjectFile()
 			}
 		}
 
-		// Get the current project descriptor
-		const FProjectDescriptor* Project = IProjectManager::Get().GetCurrentProject();
-
-		// Check if there are any installed plugins that need to be added as a reference
-		TArray<FPluginReferenceDescriptor> NewPluginReferences = Project->Plugins;
-		for(TSharedRef<IPlugin>& Plugin: IPluginManager::Get().GetEnabledPlugins())
-		{
-			if(Plugin->GetDescriptor().bInstalled && Project->FindPluginReferenceIndex(Plugin->GetName()) == INDEX_NONE)
-			{
-				FPluginReferenceDescriptor PluginReference(Plugin->GetName(), true);
-				NewPluginReferences.Add(PluginReference);
-				bRequiresUpdate = true;
-				UE_LOG(LogGameProjectGeneration, Log, TEXT("Project %s requires update. Installed plugin %s not found in project descriptor"), *ProjectStatus.Name, *Plugin->GetName());
-			}
-		}
-
 		// Check if there are any referenced plugins that do not have a matching supported plugins list
+		const FProjectDescriptor* Project = IProjectManager::Get().GetCurrentProject();
+		TArray<FPluginReferenceDescriptor> NewPluginReferences = Project->Plugins;
 		for(FPluginReferenceDescriptor& Reference: NewPluginReferences)
 		{
 			if(Reference.bEnabled)
@@ -1187,7 +1130,8 @@ void GameProjectUtils::OpenAddToProjectDialog(const FAddToProjectConfig& Config,
 		.InitialPath(Config._InitialPath)
 		.OnAddedToProject( Config._OnAddedToProject )
 		.DefaultClassPrefix( Config._DefaultClassPrefix )
-		.DefaultClassName( Config._DefaultClassName );
+		.DefaultClassName( Config._DefaultClassName )
+		.SyncContentBrowserToNewClass(Config._SyncContentBrowserToNewClass);
 
 	AddCodeWindow->SetContent( NewClassDialog );
 
@@ -1428,6 +1372,29 @@ UTemplateProjectDefs* GameProjectUtils::LoadTemplateDefs(const FString& ProjectD
 		{
 			UE_LOG(LogGameProjectGeneration, Warning, TEXT("Template '%s' contains 'All' in HiddenSettings in addition to other entries. This is a mistake, and means that all settings will be hidden."), *ProjectDirectory);
 		}
+		
+		if (TemplateDefs->Variants.Num() > 0) // We make sure the Variants are valid
+		{
+			TSet<FName> VariantNames;
+			for (TArray<FTemplateVariant>::TIterator It = TemplateDefs->Variants.CreateIterator(); It; ++It)
+			{
+				const FTemplateVariant& Variant = *It;
+				if (VariantNames.Contains(Variant.Name))
+				{
+					UE_LOG(LogGameProjectGeneration, Warning, TEXT("Template '%s' contains multiple Variants with the name '%s', only the first one will be kept."), *ProjectDirectory, *Variant.Name.ToString());
+				}
+				else if (Variant.Name.IsNone()) // NAME_None is used to represent no Variant selected
+				{
+					UE_LOG(LogGameProjectGeneration, Error, TEXT("Template '%s' contains a Variant with the name '%s' which is not allowed, it will be discarded."), *ProjectDirectory, *Variant.Name.ToString());
+				}
+				else
+				{
+					VariantNames.Add(Variant.Name);
+					continue;
+				}
+				It.RemoveCurrent();
+			}
+		}
 	}
 
 	return TemplateDefs;
@@ -1448,12 +1415,6 @@ TOptional<FGuid> GameProjectUtils::GenerateProjectFromScratch(const FProjectInfo
 	FGuid ProjectID;
 	// Generate config files
 	if (!GenerateConfigFiles(InProjectInfo, CreatedFiles, OutFailReason, ProjectID))
-	{
-		return TOptional<FGuid>();
-	}
-
-	// Insert any required feature packs (EG starter content) into ini file. These will be imported automatically when the editor is first run
-	if(!InsertFeaturePacksIntoINIFile(InProjectInfo, OutFailReason))
 	{
 		return TOptional<FGuid>();
 	}
@@ -1886,7 +1847,8 @@ TOptional<FGuid> GameProjectUtils::CreateProjectFromTemplate(const FProjectInfor
 	AddNewProjectDefaultShadowConfigValues(InProjectInfo, ConfigValuesToSet);
 	AddPostProcessingConfigValues(InProjectInfo, ConfigValuesToSet);
 	AddWorldPartitionConfigValues(InProjectInfo, ConfigValuesToSet);
-	AddUserInterfaceConfigValues(InProjectInfo, ConfigValuesToSet);
+	AddUserInterfaceEngineConfigValues(InProjectInfo, ConfigValuesToSet);
+	AddUserInterfaceGameConfigValues(InProjectInfo, ConfigValuesToSet);
 	
 	TemplateDefs->AddConfigValues(ConfigValuesToSet, TemplateName, ProjectName, InProjectInfo.bShouldGenerateCode);
 
@@ -1903,12 +1865,6 @@ TOptional<FGuid> GameProjectUtils::CreateProjectFromTemplate(const FProjectInfor
 	SlowTask.EnterProgressFrame();
 
 	if (!SaveConfigValues(InProjectInfo, ConfigValuesToSet, OutFailReason))
-	{
-		return TOptional<FGuid>();
-	}
-
-	// Insert any required feature packs (EG starter content) into ini file. These will be imported automatically when the editor is first run
-	if (!InsertFeaturePacksIntoINIFile(InProjectInfo, OutFailReason))
 	{
 		return TOptional<FGuid>();
 	}
@@ -2148,6 +2104,31 @@ void GameProjectUtils::AddHardwareConfigValues(const FProjectInformation& InProj
 			}
 		}
 	}
+
+	// Don't override these settings for templates
+	if (InProjectInfo.TemplateFile.IsEmpty())
+	{
+		// New projects always have DX12 by default on Windows
+		ConfigValues.Emplace(TEXT("DefaultEngine.ini"),
+			TEXT("/Script/WindowsTargetPlatform.WindowsTargetSettings"),
+			TEXT("DefaultGraphicsRHI"),
+			TEXT("DefaultGraphicsRHI_DX12"),
+			false /* ShouldReplaceExistingValue */);
+
+		// Force clear D3D12TargetedShaderFormats since the BaseEngine list can change at any time.
+		ConfigValues.Emplace(TEXT("DefaultEngine.ini"),
+			TEXT("/Script/WindowsTargetPlatform.WindowsTargetSettings"),
+			TEXT("!D3D12TargetedShaderFormats"),
+			TEXT("ClearArray"),
+			false /* ShouldReplaceExistingValue */);
+
+		// New projects always have DX12 only supporting SM6 by default on Windows
+		ConfigValues.Emplace(TEXT("DefaultEngine.ini"),
+			TEXT("/Script/WindowsTargetPlatform.WindowsTargetSettings"),
+			TEXT("+D3D12TargetedShaderFormats"),
+			TEXT("PCD3D_SM6"),
+			false /* ShouldReplaceExistingValue */);
+	}
 }
 
 bool GameProjectUtils::GenerateConfigFiles(const FProjectInformation& InProjectInfo, TArray<FString>& OutCreatedFiles, FText& OutFailReason, FGuid& OutProjectID)
@@ -2166,23 +2147,6 @@ bool GameProjectUtils::GenerateConfigFiles(const FProjectInformation& InProjectI
 		FileContents += TEXT("[Audio]") LINE_TERMINATOR;
 		FileContents += TEXT("UseAudioMixer=True") LINE_TERMINATOR;
 
-		if (InProjectInfo.bCopyStarterContent)
-		{
-			FileContents += LINE_TERMINATOR;
-			FileContents += TEXT("[/Script/EngineSettings.GameMapsSettings]") LINE_TERMINATOR;
-
-			if (GameProjectUtils::IsEngineStarterContentAvailable() && GameProjectUtils::IsUsingEngineStarterContent(InProjectInfo)) // if use Engine StarterContent
-			{
-				FileContents += TEXT("EditorStartupMap=/Game/StarterContent/Maps/Minimal_Default") LINE_TERMINATOR;
-				FileContents += TEXT("GameDefaultMap=/Game/StarterContent/Maps/Minimal_Default") LINE_TERMINATOR;
-			}
-
-			if (InProjectInfo.bShouldGenerateCode)
-			{
-				FileContents += FString::Printf(TEXT("GlobalDefaultGameMode=\"/Script/%s.%sGameMode\"") LINE_TERMINATOR, *NewProjectName, *NewProjectName);
-			}
-		}
-
 		if (WriteOutputFile(DefaultEngineIniFilename, FileContents, OutFailReason))
 		{
 			OutCreatedFiles.Add(DefaultEngineIniFilename);
@@ -2199,7 +2163,7 @@ bool GameProjectUtils::GenerateConfigFiles(const FProjectInformation& InProjectI
 		AddPostProcessingConfigValues(InProjectInfo, ConfigValuesToSet);
 		AddRaytracingConfigValues(InProjectInfo, ConfigValuesToSet);
 		AddWorldPartitionConfigValues(InProjectInfo, ConfigValuesToSet);
-		AddUserInterfaceConfigValues(InProjectInfo, ConfigValuesToSet);
+		AddUserInterfaceEngineConfigValues(InProjectInfo, ConfigValuesToSet);
 
 		if (!SaveConfigValues(InProjectInfo, ConfigValuesToSet, OutFailReason))
 		{
@@ -2236,6 +2200,14 @@ bool GameProjectUtils::GenerateConfigFiles(const FProjectInformation& InProjectI
 			OutCreatedFiles.Add(DefaultGameIniFilename);
 		}
 		else
+		{
+			return false;
+		}
+
+		TArray<FTemplateConfigValue> ConfigValuesToSet;
+		AddUserInterfaceGameConfigValues(InProjectInfo, ConfigValuesToSet);
+
+		if (!SaveConfigValues(InProjectInfo, ConfigValuesToSet, OutFailReason))
 		{
 			return false;
 		}
@@ -4286,60 +4258,8 @@ void GameProjectUtils::HarvestCursorSyncLocation( FString& FinalOutput, FString&
 
 bool GameProjectUtils::InsertFeaturePacksIntoINIFile(const FProjectInformation& InProjectInfo, FText& OutFailReason)
 {
-	const FString ProjectName = FPaths::GetBaseFilename(InProjectInfo.ProjectFilename);
-	const FString TemplateName = FPaths::GetBaseFilename(InProjectInfo.TemplateFile);
-	const FString SrcFolder = FPaths::GetPath(InProjectInfo.TemplateFile);
-	const FString DestFolder = FPaths::GetPath(InProjectInfo.ProjectFilename);
-
-	const FString ProjectConfigPath = DestFolder / TEXT("Config");
-	const FString IniFilename = ProjectConfigPath / TEXT("DefaultGame.ini");
-
-	TArray<FString> PackList;
-
-	// First the starter content
-	if (InProjectInfo.bCopyStarterContent)
-	{
-		FString StarterContentName = GameProjectUtils::GetStarterContentName(InProjectInfo);
-		FString StarterPack = FString::Printf(TEXT("InsertPack=(PackSource=\"%s.upack\",PackName=\"StarterContent\")"), *StarterContentName);
-		PackList.Add(StarterPack);
-	}
-
-	if (PackList.Num() != 0)
-	{
-		FString FileOutput;
-		if(FPaths::FileExists(IniFilename) && !FFileHelper::LoadFileToString(FileOutput, *IniFilename))
-		{
-			OutFailReason = LOCTEXT("FailedToReadIni", "Could not read INI file to insert feature packs");
-			return false;
-		}
-
-		FileOutput += LINE_TERMINATOR;
-		FileOutput += TEXT("[StartupActions]");
-		FileOutput += LINE_TERMINATOR;
-		FileOutput += TEXT("bAddPacks=True");
-		FileOutput += LINE_TERMINATOR;
-		for (int32 iLine = 0; iLine < PackList.Num(); ++iLine)
-		{
-			FileOutput += PackList[iLine] + LINE_TERMINATOR;
-		}
-
-		// Register 'StartupActions' as a section to save if one of the default value of its entries
-		// is modified. Otherwise, the mechanism which set 'bAddPacks' to 'False' after the
-		// first load will not be persisted and the selected pack files will be loaded on each launch of the editor.
-		FileOutput += LINE_TERMINATOR;
-		FileOutput += TEXT("[SectionsToSave]");
-		FileOutput += LINE_TERMINATOR;
-		FileOutput += TEXT("+Section=StartupActions");
-		FileOutput += LINE_TERMINATOR;
-
-		if (!FFileHelper::SaveStringToFile(FileOutput, *IniFilename))
-		{
-			OutFailReason = LOCTEXT("FailedToWriteIni", "Could not write INI file to insert feature packs");
-			return false;
-		}
-	}
-
-	return true;
+	OutFailReason = LOCTEXT("DeprecatedStarterPack", "Deprecated: Ability to add Starter Content has been removed");
+	return false;
 }
 
 bool GameProjectUtils::AddSharedContentToProject(const FProjectInformation &InProjectInfo, TArray<FString> &CreatedFiles, FText& OutFailReason)
@@ -4366,6 +4286,29 @@ bool GameProjectUtils::AddSharedContentToProject(const FProjectInformation &InPr
 			Args.Add(TEXT("TemplateName"), FText::FromString(SrcFolder));
 			OutFailReason = FText::Format(LOCTEXT("SharedResourceError", "Error adding shared resources for '{TemplateName}'."), Args);
 			return false;
+		}
+
+		if (!TemplateDefs->Variants.IsEmpty() && InProjectInfo.Variant != NAME_None)
+		{
+			const FTemplateVariant* Variant = TemplateDefs->FindVariant(InProjectInfo.Variant);
+			if (!Variant)
+			{
+				FFormatNamedArguments Args;
+				Args.Add(TEXT("TemplateName"), FText::FromString(SrcFolder));
+				OutFailReason = FText::Format(LOCTEXT("UnknownVariantError", "Unknown variant specified for '{TemplateName}'."), Args);
+				return false;
+			}
+			
+			TUniquePtr<FFeaturePackContentSource> TempVariantFeaturePack = MakeUnique<FFeaturePackContentSource>();
+			bool bVariantCopied = TempVariantFeaturePack->InsertAdditionalResources(Variant->SharedContentPacks, RequiredDetail, DestFolder, CreatedFiles);
+			if( bVariantCopied == false )
+			{
+				FFormatNamedArguments Args;
+				Args.Add(TEXT("VariantName"), Variant->GetDisplayNameText());
+				Args.Add(TEXT("TemplateName"), FText::FromString(SrcFolder));
+				OutFailReason = FText::Format(LOCTEXT("VariantSharedResourceError", "Error adding variant '{VariantName}' shared resources for '{TemplateName}'."), Args);
+				return false;
+			}
 		}
 	}
 	return true;

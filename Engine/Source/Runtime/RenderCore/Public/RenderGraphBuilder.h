@@ -26,7 +26,7 @@
 #include "RenderGraphValidation.h"
 #include "RendererInterface.h"
 #include "ShaderParameterMacros.h"
-#include "Stats/Stats2.h"
+#include "Stats/Stats.h"
 #include "Templates/RefCounting.h"
 #include "Templates/UnrealTemplate.h"
 #include "Tasks/Pipe.h"
@@ -57,38 +57,20 @@ class FRDGBuilder
 
 	} AsyncDeleter;
 
-	struct
-	{
-		// Allocator for all root graph allocations on the graph builder thread.
-		FRDGAllocator Root;
-
-		// Allocator for async pass and parallel execute setup.
-		FRDGAllocator Task;
-
-		// Allocator for all allocations related to states / transitions.
-		FRDGAllocator Transition;
-
-		int32 GetByteCount() const
-		{
-			return Root.GetByteCount() + Task.GetByteCount() + Transition.GetByteCount();
-		}
-
-	} Allocators;
-
 	FRDGAllocatorScope RootAllocatorScope;
 
 public:
-	RENDERCORE_API FRDGBuilder(FRHICommandListImmediate& RHICmdList, FRDGEventName Name = {}, ERDGBuilderFlags Flags = ERDGBuilderFlags::None);
+	RENDERCORE_API FRDGBuilder(FRHICommandListImmediate& RHICmdList, FRDGEventName Name = {}, ERDGBuilderFlags Flags = ERDGBuilderFlags::None, EShaderPlatform ShaderPlatform = GMaxRHIShaderPlatform);
 	FRDGBuilder(const FRDGBuilder&) = delete;
 	RENDERCORE_API ~FRDGBuilder();
 
 	/** Finds an RDG texture associated with the external texture, or returns null if none is found. */
-	RENDERCORE_API FRDGTexture* FindExternalTexture(FRHITexture* Texture) const;
-	RENDERCORE_API FRDGTexture* FindExternalTexture(IPooledRenderTarget* ExternalPooledTexture) const;
+	FRDGTexture* FindExternalTexture(FRHITexture* Texture) const;
+	FRDGTexture* FindExternalTexture(IPooledRenderTarget* ExternalPooledTexture) const;
 
 	/** Finds an RDG buffer associated with the external buffer, or returns null if none is found. */
-	RENDERCORE_API FRDGBuffer* FindExternalBuffer(FRHIBuffer* Buffer) const;
-	RENDERCORE_API FRDGBuffer* FindExternalBuffer(FRDGPooledBuffer* ExternalPooledBuffer) const;
+	FRDGBuffer* FindExternalBuffer(FRHIBuffer* Buffer) const;
+	FRDGBuffer* FindExternalBuffer(FRDGPooledBuffer* ExternalPooledBuffer) const;
 
 	/** Registers a external pooled render target texture to be tracked by the render graph. The name of the registered RDG texture is pulled from the pooled render target. */
 	RENDERCORE_API FRDGTextureRef RegisterExternalTexture(
@@ -116,25 +98,25 @@ public:
 	 *  declare the texture in the pass parameter struct. The name is the name used for GPU debugging tools and the the
 	 *  VisualizeTexture/Vis command.
 	 */
-	RENDERCORE_API FRDGTextureRef CreateTexture(const FRDGTextureDesc& Desc, const TCHAR* Name, ERDGTextureFlags Flags = ERDGTextureFlags::None);
+	FRDGTextureRef CreateTexture(const FRDGTextureDesc& Desc, const TCHAR* Name, ERDGTextureFlags Flags = ERDGTextureFlags::None);
 
 	/** Create graph tracked buffer from a descriptor. The CPU memory is guaranteed to be valid through execution of
 	 *  the graph, at which point it is released. The underlying RHI buffer lifetime is only guaranteed for passes which
 	 *  declare the buffer in the pass parameter struct. The name is the name used for GPU debugging tools.
 	 */
-	RENDERCORE_API FRDGBufferRef CreateBuffer(const FRDGBufferDesc& Desc, const TCHAR* Name, ERDGBufferFlags Flags = ERDGBufferFlags::None);
+	FRDGBufferRef CreateBuffer(const FRDGBufferDesc& Desc, const TCHAR* Name, ERDGBufferFlags Flags = ERDGBufferFlags::None);
 
 	/** A variant of CreateBuffer where users supply NumElements through a callback. This allows creating buffers with
 	 *  sizes unknown at creation time. The callback is called before executing the most recent RDG pass that references
 	 *  the buffer so data must be ready before that.
 	 */
-	RENDERCORE_API FRDGBufferRef CreateBuffer(const FRDGBufferDesc& Desc, const TCHAR* Name, FRDGBufferNumElementsCallback&& NumElementsCallback, ERDGBufferFlags Flags = ERDGBufferFlags::None);
+	FRDGBufferRef CreateBuffer(const FRDGBufferDesc& Desc, const TCHAR* Name, FRDGBufferNumElementsCallback&& NumElementsCallback, ERDGBufferFlags Flags = ERDGBufferFlags::None);
 
 	/** Create graph tracked SRV for a texture from a descriptor. */
-	RENDERCORE_API FRDGTextureSRVRef CreateSRV(const FRDGTextureSRVDesc& Desc);
+	FRDGTextureSRVRef CreateSRV(const FRDGTextureSRVDesc& Desc);
 
 	/** Create graph tracked SRV for a buffer from a descriptor. */
-	RENDERCORE_API FRDGBufferSRVRef CreateSRV(const FRDGBufferSRVDesc& Desc);
+	FRDGBufferSRVRef CreateSRV(const FRDGBufferSRVDesc& Desc);
 
 	FORCEINLINE FRDGBufferSRVRef CreateSRV(FRDGBufferRef Buffer, EPixelFormat Format)
 	{
@@ -142,7 +124,7 @@ public:
 	}
 
 	/** Create graph tracked UAV for a texture from a descriptor. */
-	RENDERCORE_API FRDGTextureUAVRef CreateUAV(const FRDGTextureUAVDesc& Desc, ERDGUnorderedAccessViewFlags Flags = ERDGUnorderedAccessViewFlags::None);
+	FRDGTextureUAVRef CreateUAV(const FRDGTextureUAVDesc& Desc, ERDGUnorderedAccessViewFlags Flags = ERDGUnorderedAccessViewFlags::None);
 
 	FORCEINLINE FRDGTextureUAVRef CreateUAV(FRDGTextureRef Texture, ERDGUnorderedAccessViewFlags Flags = ERDGUnorderedAccessViewFlags::None, EPixelFormat Format = PF_Unknown)
 	{
@@ -150,7 +132,7 @@ public:
 	}
 
 	/** Create graph tracked UAV for a buffer from a descriptor. */
-	RENDERCORE_API FRDGBufferUAVRef CreateUAV(const FRDGBufferUAVDesc& Desc, ERDGUnorderedAccessViewFlags Flags = ERDGUnorderedAccessViewFlags::None);
+	FRDGBufferUAVRef CreateUAV(const FRDGBufferUAVDesc& Desc, ERDGUnorderedAccessViewFlags Flags = ERDGUnorderedAccessViewFlags::None);
 
 	FORCEINLINE FRDGBufferUAVRef CreateUAV(FRDGBufferRef Buffer, EPixelFormat Format, ERDGUnorderedAccessViewFlags Flags = ERDGUnorderedAccessViewFlags::None)
 	{
@@ -168,7 +150,7 @@ public:
 	// Allocation Methods
 
 	/** Allocates raw memory using an allocator tied to the lifetime of the graph. */
-	RENDERCORE_API void* Alloc(uint64 SizeInBytes, uint32 AlignInBytes = 16);
+	void* Alloc(uint64 SizeInBytes, uint32 AlignInBytes = 16);
 
 	/** Allocates POD memory using an allocator tied to the lifetime of the graph. Does not construct / destruct. */
 	template <typename PODType>
@@ -258,7 +240,7 @@ public:
 	 *  Recommended usage is to set a workload equal to the number of complex draw / dispatch calls (each with its own parameters, etc), and
 	 *  only as a performance tweak if a particular pass is very expensive relative to other passes.
 	 */
-	RENDERCORE_API void SetPassWorkload(FRDGPass* Pass, uint32 Workload);
+	void SetPassWorkload(FRDGPass* Pass, uint32 Workload);
 
 	/** Adds a user-defined dependency between two passes. This can be used to fine-tune async compute overlap by forcing a sync point. */
 	RENDERCORE_API void AddPassDependency(FRDGPass* Producer, FRDGPass* Consumer);
@@ -268,7 +250,7 @@ public:
 	inline void SetCommandListStat(TStatId StatId) {}
 
 	/** A hint to the builder to flush work to the RHI thread after the last queued pass on the execution timeline. */
-	RENDERCORE_API void AddDispatchHint();
+	void AddDispatchHint();
 
 	/** Launches a task that is synced prior to graph execution. If parallel execution is not enabled, the lambda is run immediately. */
 	template <typename TaskLambda>
@@ -308,11 +290,21 @@ public:
 		return ParallelSetup.bEnabled;
 	}
 
+	inline bool IsAsyncComputeEnabled() const
+	{
+		return bSupportsAsyncCompute;
+	}
+
 	/** Tells the builder to delete unused RHI resources. The behavior of this method depends on whether RDG immediate mode is enabled:
 	 *   Deferred:  RHI resource flushes are performed prior to execution.
 	 *   Immediate: RHI resource flushes are performed immediately.
 	 */
 	RENDERCORE_API void SetFlushResourcesRHI();
+
+	/** Tells the RDG Builder that it is safe not to issue a fence from Async Compute -> Graphics at the start of the graph.
+	 *  By default RDG will issue the fence to keep new work from overlapping with work from prior builders.
+	 */
+	void SkipInitialAsyncComputeFence();
 
 	/** Queues a buffer upload operation prior to execution. The resource lifetime is extended and the data is uploaded prior to executing passes. */
 	void QueueBufferUpload(FRDGBufferRef Buffer, const void* InitialData, uint64 InitialDataSize, ERDGInitialDataFlags InitialDataFlags = ERDGInitialDataFlags::None);
@@ -351,15 +343,15 @@ public:
 	 *  the lifetime of the GPU resource until execution, at which point the pointer is filled. If specified, the texture is transitioned
 	 *  to the AccessFinal state, or kDefaultAccessFinal otherwise.
 	 */
-	RENDERCORE_API void QueueTextureExtraction(FRDGTextureRef Texture, TRefCountPtr<IPooledRenderTarget>* OutPooledTexturePtr, ERDGResourceExtractionFlags Flags = ERDGResourceExtractionFlags::None);
-	RENDERCORE_API void QueueTextureExtraction(FRDGTextureRef Texture, TRefCountPtr<IPooledRenderTarget>* OutPooledTexturePtr, ERHIAccess AccessFinal, ERDGResourceExtractionFlags Flags = ERDGResourceExtractionFlags::None);
+	void QueueTextureExtraction(FRDGTextureRef Texture, TRefCountPtr<IPooledRenderTarget>* OutPooledTexturePtr, ERDGResourceExtractionFlags Flags = ERDGResourceExtractionFlags::None);
+	void QueueTextureExtraction(FRDGTextureRef Texture, TRefCountPtr<IPooledRenderTarget>* OutPooledTexturePtr, ERHIAccess AccessFinal, ERDGResourceExtractionFlags Flags = ERDGResourceExtractionFlags::None);
 
 	/** Queues a pooled buffer extraction to happen at the end of graph execution. For graph-created buffers, this extends the lifetime
 	 *  of the GPU resource until execution, at which point the pointer is filled. If specified, the buffer is transitioned to the
 	 *  AccessFinal state, or kDefaultAccessFinal otherwise.
 	 */
-	RENDERCORE_API void QueueBufferExtraction(FRDGBufferRef Buffer, TRefCountPtr<FRDGPooledBuffer>* OutPooledBufferPtr);
-	RENDERCORE_API void QueueBufferExtraction(FRDGBufferRef Buffer, TRefCountPtr<FRDGPooledBuffer>* OutPooledBufferPtr, ERHIAccess AccessFinal);
+	void QueueBufferExtraction(FRDGBufferRef Buffer, TRefCountPtr<FRDGPooledBuffer>* OutPooledBufferPtr);
+	void QueueBufferExtraction(FRDGBufferRef Buffer, TRefCountPtr<FRDGPooledBuffer>* OutPooledBufferPtr, ERHIAccess AccessFinal);
 
 	/** For graph-created resources, this forces immediate allocation of the underlying pooled resource, effectively promoting it
 	 *  to an external resource. This will increase memory pressure, but allows for querying the pooled resource with GetPooled{Texture, Buffer}.
@@ -375,14 +367,14 @@ public:
 	RENDERCORE_API FRHIUniformBuffer* ConvertToExternalUniformBuffer(FRDGUniformBufferRef UniformBuffer);
 
 	/** Performs an immediate query for the underlying pooled resource. This is only allowed for external or extracted resources. */
-	RENDERCORE_API const TRefCountPtr<IPooledRenderTarget>& GetPooledTexture(FRDGTextureRef Texture) const;
-	RENDERCORE_API const TRefCountPtr<FRDGPooledBuffer>& GetPooledBuffer(FRDGBufferRef Buffer) const;
+	const TRefCountPtr<IPooledRenderTarget>& GetPooledTexture(FRDGTextureRef Texture) const;
+	const TRefCountPtr<FRDGPooledBuffer>& GetPooledBuffer(FRDGBufferRef Buffer) const;
 
 	/** (External | Extracted only) Sets the access to transition to after execution at the end of the graph. Overwrites any previously set final access. */
-	RENDERCORE_API void SetTextureAccessFinal(FRDGTextureRef Texture, ERHIAccess Access);
+	void SetTextureAccessFinal(FRDGTextureRef Texture, ERHIAccess Access);
 
 	/** (External | Extracted only) Sets the access to transition to after execution at the end of the graph. Overwrites any previously set final access. */
-	RENDERCORE_API void SetBufferAccessFinal(FRDGBufferRef Buffer, ERHIAccess Access);
+	void SetBufferAccessFinal(FRDGBufferRef Buffer, ERHIAccess Access);
 
 	/** Configures the resource for external access for all subsequent passes, or until UseInternalAccessMode is called.
 	 *  Only read-only access states are allowed. When in external access mode, it is safe to access the underlying RHI
@@ -413,10 +405,6 @@ public:
 			UseInternalAccessMode(Resource);
 		}
 	}
-
-	/** Flag a resource that is produced by a pass but never used or extracted to not emit an 'unused' warning. */
-	RENDERCORE_API void RemoveUnusedTextureWarning(FRDGTextureRef Texture);
-	RENDERCORE_API void RemoveUnusedBufferWarning(FRDGBufferRef Buffer);
 
 	/** Flushes all queued passes to an async task to perform setup work. */
 	RENDERCORE_API void FlushSetupQueue();
@@ -452,12 +440,6 @@ public:
 	static bool IsDumpingFrame() { return false; }
 #endif
 
-	UE_DEPRECATED(5.5, "This path is no longer supported.")
-	static void DumpDraw(const FRDGEventName& DrawEventName) {}
-
-	UE_DEPRECATED(5.5, "This path is no longer supported.")
-	static bool IsDumpingDraws() { return false; }
-
 #if WITH_MGPU
 	/** Copy all cross GPU external resources (not marked MultiGPUGraphIgnore) at the end of execution (bad for perf, but useful for debugging). */
 	void EnableForceCopyCrossGPU()
@@ -465,6 +447,18 @@ public:
 		bForceCopyCrossGPU = true;
 	}
 #endif
+
+	UE_DEPRECATED(5.5, "This path is no longer supported.")
+	static void DumpDraw(const FRDGEventName& DrawEventName) {}
+
+	UE_DEPRECATED(5.5, "This path is no longer supported.")
+	static bool IsDumpingDraws() { return false; }
+
+	UE_DEPRECATED(5.6, "RemoveUnusedTextureWarning is no longer necessary.")
+	void RemoveUnusedTextureWarning(FRDGTextureRef Texture) {}
+
+	UE_DEPRECATED(5.6, "RemoveUnusedBufferWarning is no longer necessary.")
+	void RemoveUnusedBufferWarning(FRDGBufferRef Buffer) {}
 
 private:
 	static const char* const kDefaultUnaccountedCSVStat;
@@ -483,13 +477,17 @@ private:
 	FRDGPass* ProloguePass = nullptr;
 	FRDGPass* EpiloguePass = nullptr;
 
+	bool bInitialAsyncComputeFence = GSupportsEfficientAsyncCompute;
+	bool bSupportsAsyncCompute = false;
+	bool bSupportsRenderPassMerge = false;
+
 	uint32 AsyncComputePassCount = 0;
 	uint32 RasterPassCount = 0;
 
 	/** Tracks dispatch passes that need to launch tasks. */
 	TArray<FRDGDispatchPass*, FRDGArrayAllocator> DispatchPasses;
 
-	static RENDERCORE_API ERDGPassFlags OverridePassFlags(const TCHAR* PassName, ERDGPassFlags Flags);
+	RENDERCORE_API ERDGPassFlags OverridePassFlags(const TCHAR* PassName, ERDGPassFlags Flags) const;
 
 	FORCEINLINE FRDGPass* GetProloguePass() const
 	{
@@ -679,6 +677,9 @@ private:
 	Experimental::TRobinHoodHashMap<FRDGPooledTexture*, FRDGTexture*, DefaultKeyFuncs<FRDGPooledTexture*>, FConcurrentLinearArrayAllocator> PooledTextureOwnershipMap;
 	Experimental::TRobinHoodHashMap<FRDGPooledBuffer*, FRDGBuffer*, DefaultKeyFuncs<FRDGPooledBuffer*>, FConcurrentLinearArrayAllocator> PooledBufferOwnershipMap;
 
+	/** Finalizes the resource descriptors by calling callbacks to gather resource sizes. */
+	void FinalizeDescs();
+
 	/** Collects new resource allocations for the pass into the provided context. */
 	void CollectAllocations(FCollectResourceContext& Context, FRDGPass* Pass);
 	void CollectAllocateTexture(FCollectResourceContext& Context, ERHIPipeline PassPipeline, FRDGPassHandle PassHandle, FRDGTexture* Texture);
@@ -751,6 +752,8 @@ private:
 
 	void AddLastTextureTransition(FRDGTextureRef Texture);
 	void AddLastBufferTransition(FRDGBufferRef Buffer);
+
+	void AddCulledReservedCommitTransition(FRDGBufferRef Buffer);
 
 	template <typename FilterSubresourceLambdaType>
 	void AddTextureTransition(
@@ -993,6 +996,12 @@ private:
 		TStaticArray<TArray<UE::Tasks::FTask, FRDGArrayAllocator>, (int32)ERDGSetupTaskWaitPoint::MAX> Tasks;
 
 		bool bEnabled = false;
+		int8 TaskPriorityBias = 0;
+
+		UE::Tasks::ETaskPriority GetTaskPriority(UE::Tasks::ETaskPriority TaskPriority) const
+		{
+			return (UE::Tasks::ETaskPriority)FMath::Clamp((int32)TaskPriority - TaskPriorityBias, 0, (int32)UE::Tasks::ETaskPriority::Count - 1);
+		}
 
 	} ParallelSetup;
 
@@ -1203,8 +1212,3 @@ class FShaderParametersMetadata;
 class IRHICommandContext;
 class IRHITransientResourceAllocator;
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_3
-#include "Async/TaskGraphInterfaces.h"
-#include "RHI.h"
-#include "RHICommandList.h"
-#endif

@@ -14,10 +14,6 @@
 #include "Styling/StyleColors.h"
 #include "Textures/SlateIcon.h"
 
-
-#define TTF_CORE_FONT(RelativePath, ...) FSlateFontInfo(RootToCoreContentDir(RelativePath, TEXT(".ttf")), __VA_ARGS__)
-#define FONT(...) FSlateFontInfo(FCoreStyle::GetDefaultFont(), __VA_ARGS__)
-
 class FMassDebuggerStyleSet final : public FSlateStyleSet
 {
 public:
@@ -39,7 +35,7 @@ public:
 
 		const FTextBlockStyle& NormalText = FAppStyle::Get().GetWidgetStyle<FTextBlockStyle>("NormalText");
 
-		const FSlateFontInfo LargeFont(FONT(50, "Bold"));
+		const FSlateFontInfo LargeFont(DEFAULT_FONT("Bold", 50));
 
 		FTextBlockStyle StateTitle = FTextBlockStyle(NormalText)
 			.SetFont(LargeFont)
@@ -52,10 +48,18 @@ public:
 		Set("MassDebug.Fragment.ReadOnly", new CORE_BOX_BRUSH("Common/LightGroupBorder", FMargin(4.0f / 16.0f), FLinearColor(.5f, .5f, .5f)));
 		Set("MassDebug.Fragment.ReadWrite", new CORE_BOX_BRUSH("Common/LightGroupBorder", FMargin(4.0f / 16.0f), FLinearColor(0.f, .7f, 0.f)));
 
+		Set("MassDebug.Processor", new FSlateRoundedBoxBrush(FLinearColor::Gray, 10.0f));
+		Set("MassDebug.Processor.AccessRequired", new FSlateRoundedBoxBrush(FLinearColor::Blue, 10.0f));
+		Set("MassDebug.Processor.AccessRead", new FSlateRoundedBoxBrush(FLinearColor::Green, 10.0f));
+		Set("MassDebug.Processor.AccessWrite", new FSlateRoundedBoxBrush(FLinearColor::Red, 10.0f));
+		Set("MassDebug.Processor.AccessBlock", new FSlateRoundedBoxBrush(FLinearColor::Gray * 0.25f, 10.0f));
+
+		Set("MassDebug.Processor.InnerBackground", new FSlateRoundedBoxBrush(FLinearColor::Black.CopyWithNewOpacity(0.75f), 10.0f));
+
 		Set("MassDebug.Label.Background", new FSlateRoundedBoxBrush(FStyleColors::Foreground, 4.0f));
 
 		Set("MassDebug.Label.Text", FTextBlockStyle(NormalText)
-			.SetFont(FSlateFontInfo(FONT(7, "Bold")))
+			.SetFont(FSlateFontInfo(DEFAULT_FONT("Bold", 7)))
 			.SetColorAndOpacity(FStyleColors::Background));
 	}
 };

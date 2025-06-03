@@ -11,6 +11,7 @@
 
 #include "Systems/DoubleChannelEvaluatorSystem.h"
 #include "Systems/MovieScenePiecewiseDoubleBlenderSystem.h"
+#include "Systems/MovieSceneQuaternionBlenderSystem.h"
 #include "Systems/MovieSceneComponentTransformSystem.h"
 
 #include "IMovieScenePlayer.h"
@@ -118,7 +119,8 @@ struct FGatherTransformOriginsFromSubscenes
 			}
 			else
 			{
-				TransformOriginsByInstanceID->Insert(Mapping.Child.InstanceID, (*TransformOriginsByInstanceID)[Mapping.Parent.InstanceID]);
+				const FTransform ParentTransform = (*TransformOriginsByInstanceID)[Mapping.Parent.InstanceID];
+				TransformOriginsByInstanceID->Insert(Mapping.Child.InstanceID, ParentTransform);
 			}
 		}
 	}
@@ -244,6 +246,7 @@ UMovieSceneTransformOriginSystem::UMovieSceneTransformOriginSystem(const FObject
 	{
 		// This system relies upon anything that creates entities
 		DefineImplicitPrerequisite(GetClass(), UMovieScenePiecewiseDoubleBlenderSystem::StaticClass());
+		DefineImplicitPrerequisite(GetClass(), UMovieSceneQuaternionBlenderSystem::StaticClass());
 		DefineImplicitPrerequisite(GetClass(), UMovieSceneComponentTransformSystem::StaticClass());
 		DefineImplicitPrerequisite(UDoubleChannelEvaluatorSystem::StaticClass(), GetClass());
 
@@ -288,6 +291,17 @@ bool UMovieSceneTransformOriginSystem::IsRelevantImpl(UMovieSceneEntitySystemLin
 	return false;
 }
 
+bool UMovieSceneTransformOriginSystem::GetTransformOrigin(UE::MovieScene::FInstanceHandle InstanceHandle, FTransform& OutTransform) const
+{
+	if (TransformOriginsByInstanceID.IsValidIndex(InstanceHandle.InstanceID))
+	{
+		OutTransform = TransformOriginsByInstanceID[InstanceHandle.InstanceID];
+		return true;
+	}
+
+	return false;
+}
+
 void UMovieSceneTransformOriginSystem::OnLink()
 {
 	UMovieSceneTransformOriginInstantiatorSystem* Instantiator = Linker->LinkSystem<UMovieSceneTransformOriginInstantiatorSystem>();
@@ -313,9 +327,7 @@ void UMovieSceneTransformOriginSystem::OnSchedulePersistentTasks(UE::MovieScene:
 	AssignFilter.Combine(LocationAndRotationFilterResults);
 	
 	InstanceHandleToParentHandle.Empty();
-#if WITH_EDITOR
 	SequenceIDToInstanceHandle.Empty();
-#endif
 	
 	FEntityTaskBuilder()
 	.Read(BuiltInComponents->RootInstanceHandle)
@@ -327,9 +339,7 @@ void UMovieSceneTransformOriginSystem::OnSchedulePersistentTasks(UE::MovieScene:
 	{
 		FInstanceHandle SubInstanceHandle = InstanceRegistry->GetInstance(RootInstance).FindSubInstance(SequenceID);
 		InstanceHandleToParentHandle.AddUnique(FInstanceToParentPair(SubInstanceHandle, Instance));
-#if WITH_EDITOR
 		SequenceIDToInstanceHandle.Add(SequenceID, SubInstanceHandle);
-#endif
 		
 	});
 

@@ -66,100 +66,68 @@
 #include "SequencerSettings.h"
 
 #include "LevelEditor.h"
+#include "Recorder/TakeRecorderSubsystem.h"
+#include "TakePresetSettings.h"
+#include "Editor/Transactor.h"
+#include "Editor/TransBuffer.h"
+#include "Misc/ITransaction.h"
 
 #define LOCTEXT_NAMESPACE "STakeRecorderPanel"
 
 STakeRecorderPanel::~STakeRecorderPanel()
 {
-	UTakeRecorder::OnRecordingInitialized().Remove(OnRecordingInitializedHandle);
 	ITakeRecorderModule& TakeRecorderModule = FModuleManager::Get().LoadModuleChecked<ITakeRecorderModule>("TakeRecorder");
 	TakeRecorderModule.OnForceSaveAsPreset().Unbind();
-	TakeRecorderModule.GetLastLevelSequenceProvider().Unbind();
 	TakeRecorderModule.GetExternalObjectAddRemoveEventDelegate().Remove(OnWidgetExternalObjectChangedHandle);
+	
+	if (TakeRecorderSubsystem.IsValid())
+	{
+		TakeRecorderSubsystem->GetOnRecordingInitializedEvent().Remove(OnRecordingInitializedHandle);
+		TakeRecorderSubsystem->GetOnRecordingFinishedEvent().Remove(OnRecordingFinishedHandle);
+		TakeRecorderSubsystem->GetOnRecordingCancelledEvent().Remove(OnRecordingCancelledHandle);
+	}
 }
 
 UE_DISABLE_OPTIMIZATION_SHIP
 void STakeRecorderPanel::Construct(const FArguments& InArgs)
 {
-	// If a recording is currently underway, initialize to that now
-	if (UTakeRecorder* ActiveRecorder = UTakeRecorder::GetActiveRecorder())
+	if (UTransBuffer* Transactor = GEditor ? Cast<UTransBuffer>(GEditor->Trans) : nullptr)
 	{
-		RecordingLevelSequence = ActiveRecorder->GetSequence();
-		OnRecordingFinishedHandle = ActiveRecorder->OnRecordingFinished().AddSP(this, &STakeRecorderPanel::OnRecordingFinished);
-		OnRecordingCancelledHandle = ActiveRecorder->OnRecordingCancelled().AddSP(this, &STakeRecorderPanel::OnRecordingCancelled);
-	}
-	else
-	{
-		RecordingLevelSequence = nullptr;
+		Transactor->OnBeforeRedoUndo().AddSP(this, &STakeRecorderPanel::OnBeforeRedoUndo);
 	}
 
-	TransientPreset = AllocateTransientPreset();
-	LastRecordedLevelSequence = nullptr;
-
-	// Copy the base preset into the transient preset if it was provided.
-	// We do this first so that anything that asks for its Level Sequence
-	// on construction gets the right one
-	if (InArgs._BasePreset)
-	{
-		TransientPreset->CopyFrom(InArgs._BasePreset);
-	}
-	else if (InArgs._BaseSequence)
-	{
-		TransientPreset->CopyFrom(InArgs._BaseSequence);
-
-		ULevelSequence* LevelSequence = TransientPreset->GetLevelSequence();
-
-		UTakeRecorderSources* BaseSources = InArgs._BaseSequence->FindMetaData<UTakeRecorderSources>();
-		if (BaseSources && LevelSequence)
-		{
-			LevelSequence->CopyMetaData(BaseSources);
-		}
-
-		if (LevelSequence)
-		{
-			LevelSequence->GetMovieScene()->SetReadOnly(false);
-		}
-
-		UTakeMetaData*  TakeMetaData = LevelSequence ? LevelSequence->FindMetaData<UTakeMetaData>() : nullptr;
-		if (TakeMetaData)
-		{
-			TakeMetaData->Unlock();
-			TakeMetaData->SetTimestamp(FDateTime(0));
-		}
-	}
-	else if (InArgs._RecordIntoSequence)
-	{
-		SetRecordIntoLevelSequence(InArgs._RecordIntoSequence);
-	}
-	else if (InArgs._SequenceToView)
-	{
-		SuppliedLevelSequence  = InArgs._SequenceToView;
-	}
-
-	/** Clear the dirty flag since the preset was just initialized. */
-	TransientPreset->GetOutermost()->SetDirtyFlag(false);
-
+	TakeRecorderSubsystem = GEngine->GetEngineSubsystem<UTakeRecorderSubsystem>();
+	
+	FTakeRecorderSequenceParameters Data;
+	Data.BasePreset = InArgs._BasePreset;
+	Data.BaseSequence = InArgs._BaseSequence;
+	Data.RecordIntoSequence = InArgs._RecordIntoSequence;
+	Data.SequenceToView = InArgs._SequenceToView;
+	
+	TakeRecorderSubsystem->SetTargetSequence(Data);
+	
 	// Create the child widgets that need to know about our level sequence
-	CockpitWidget = SNew(STakeRecorderCockpit)
-	.LevelSequence(this, &STakeRecorderPanel::GetLevelSequence)
-	.TakeRecorderMode(this, &STakeRecorderPanel::GetTakeRecorderMode);
+	CockpitWidget = SNew(STakeRecorderCockpit);
 
 	LevelSequenceTakeWidget = SNew(SLevelSequenceTakeEditor)
-	.LevelSequence(this, &STakeRecorderPanel::GetLevelSequence);
+	.LevelSequence(this, &STakeRecorderPanel::GetLevelSequence)
+	.OnDetailsPropertiesChanged(this, &STakeRecorderPanel::OnLevelSequenceDetailsChanged)
+	.OnDetailsViewAdded(this, &STakeRecorderPanel::OnLevelSequenceDetailsViewAdded);
 
 	// Create the sequencer panel, and open it if necessary
 	SequencerPanel = MakeShared<FScopedSequencerPanel>(MakeAttributeSP(this, &STakeRecorderPanel::GetLevelSequence));
 
 	// Bind onto the necessary delegates we need
-	OnLevelSequenceChangedHandle = TransientPreset->AddOnLevelSequenceChanged(FSimpleDelegate::CreateSP(this, &STakeRecorderPanel::OnLevelSequenceChanged));
-	OnRecordingInitializedHandle = UTakeRecorder::OnRecordingInitialized().AddSP(this, &STakeRecorderPanel::OnRecordingInitialized);
+	OnLevelSequenceChangedHandle = TakeRecorderSubsystem->GetTransientPreset()->AddOnLevelSequenceChanged(FSimpleDelegate::CreateSP(this, &STakeRecorderPanel::OnLevelSequenceChanged));
+	OnRecordingInitializedHandle = TakeRecorderSubsystem->GetOnRecordingInitializedEvent().AddSP(this, &STakeRecorderPanel::OnRecordingInitialized);
+	OnRecordingFinishedHandle = TakeRecorderSubsystem->GetOnRecordingFinishedEvent().AddSP(this, &STakeRecorderPanel::OnRecordingFinished);
+	OnRecordingCancelledHandle = TakeRecorderSubsystem->GetOnRecordingCancelledEvent().AddSP(this, &STakeRecorderPanel::OnRecordingCancelled);
 
 	ITakeRecorderModule& TakeRecorderModule = FModuleManager::Get().LoadModuleChecked<ITakeRecorderModule>("TakeRecorder");
 	OnWidgetExternalObjectChangedHandle =
 		TakeRecorderModule.GetExternalObjectAddRemoveEventDelegate().AddSP(this, &STakeRecorderPanel::ReconfigureExternalSettings);
 
 	TakeRecorderModule.OnForceSaveAsPreset().BindRaw(this, &STakeRecorderPanel::OnSaveAsPreset);
-	TakeRecorderModule.GetLastLevelSequenceProvider().BindRaw(this, &STakeRecorderPanel::SetLastLevelSequence);
 
 	for(TWeakObjectPtr<> Object : TakeRecorderModule.GetExternalObjects())
 	{
@@ -172,7 +140,7 @@ void STakeRecorderPanel::Construct(const FArguments& InArgs)
 	// Setup the preset origin for the meta-data in the cockpit if one was supplied
 	if (InArgs._BasePreset)
 	{
-		CockpitWidget->GetMetaData()->SetPresetOrigin(InArgs._BasePreset);
+		CockpitWidget->GetMetaDataChecked()->SetPresetOrigin(InArgs._BasePreset);
 	}
 
 	// Add the settings immediately if the user preference tells us to
@@ -535,127 +503,51 @@ UE_ENABLE_OPTIMIZATION_SHIP
 
 ULevelSequence* STakeRecorderPanel::GetLevelSequence() const
 {
-	if (SuppliedLevelSequence)
-	{
-		return SuppliedLevelSequence;
-	}
-	else if (RecordIntoLevelSequence)
-	{
-		return RecordIntoLevelSequence;
-	}
-	else if (RecordingLevelSequence)
-	{
-		return RecordingLevelSequence;
-	}
-	else
-	{
-		return TransientPreset->GetLevelSequence();
-	}
+	return TakeRecorderSubsystem->GetLevelSequence();
 }
 
 ULevelSequence* STakeRecorderPanel::GetLastRecordedLevelSequence() const
 {
-	return LastRecordedLevelSequence;
-}
-
-void STakeRecorderPanel::SetLastLevelSequence(ULevelSequence *InSequence)
-{
-	LastRecordedLevelSequence = InSequence;
+	return TakeRecorderSubsystem->GetLastRecordedLevelSequence();
 }
 
 bool STakeRecorderPanel::CanReviewLastLevelSequence() const
 {
-	if (LastRecordedLevelSequence == nullptr)
-	{
-		return false;
-	}
-	ITakeRecorderModule& TakeRecorderModule = FModuleManager::Get().LoadModuleChecked<ITakeRecorderModule>("TakeRecorder");
-	FCanReviewLastRecordedLevelSequence& CanReview = TakeRecorderModule.GetCanReviewLastRecordedLevelSequenceDelegate();
-	if (CanReview.IsBound())
-	{
-		return CanReview.Execute();
-	}
-	
-	return true;
+	return TakeRecorderSubsystem->CanReviewLastRecording();
 }
 
 ETakeRecorderMode STakeRecorderPanel::GetTakeRecorderMode() const
 {
-	if (RecordIntoLevelSequence != nullptr)
-	{
-		return ETakeRecorderMode::RecordIntoSequence;
-	}
-
-	return ETakeRecorderMode::RecordNewSequence;
+	return TakeRecorderSubsystem->GetTakeRecorderMode();
 }
 
 UTakeMetaData* STakeRecorderPanel::GetTakeMetaData() const
 {
-	return CockpitWidget->GetMetaData();
+	return CockpitWidget->GetMetaDataChecked();
 }
 
 void STakeRecorderPanel::ClearPendingTake()
 {
-	if (CockpitWidget->Reviewing())
-	{
-		LastRecordedLevelSequence = SuppliedLevelSequence;
-	}
-
-	UTakeRecorderSources* BaseSources = nullptr;
-
-	if (ULevelSequence* CurrentLevelSequence = GetLevelSequence())
-	{
-		BaseSources = CurrentLevelSequence->FindMetaData<UTakeRecorderSources>();
-	}
-
-	SuppliedLevelSequence = nullptr;
-	RecordIntoLevelSequence = nullptr;
-
-	FScopedTransaction Transaction(LOCTEXT("ClearPendingTake_Transaction", "Clear Pending Take"));
-
-	TransientPreset->Modify();
-	TransientPreset->CreateLevelSequence();
-
-	ULevelSequence* LevelSequence = TransientPreset->GetLevelSequence();
-	if (LevelSequence && BaseSources)
-	{
-		LevelSequence->CopyMetaData(BaseSources);
-	}
+	TakeRecorderSubsystem->ClearPendingTake();
 }
 
 TOptional<ETakeRecorderPanelMode> STakeRecorderPanel::GetMode() const
 {
-	if (SuppliedLevelSequence)
+	if (TakeRecorderSubsystem->GetSuppliedLevelSequence())
 	{
 		return ETakeRecorderPanelMode::ReviewingRecording;	
 	}
-	else if (RecordingLevelSequence)
+	else if (TakeRecorderSubsystem->GetRecordingLevelSequence())
 	{
 		return ETakeRecorderPanelMode::NewRecording;	
 	}
-	else if (RecordIntoLevelSequence)
+	else if (TakeRecorderSubsystem->GetRecordIntoLevelSequence())
 	{
 		return ETakeRecorderPanelMode::RecordingInto;	
 	}
 
 	return TOptional<ETakeRecorderPanelMode>();
 }
-
-UTakePreset* STakeRecorderPanel::AllocateTransientPreset()
-{
-	return UTakePreset::AllocateTransientPreset(GetDefault<UTakeRecorderUserSettings>()->LastOpenedPreset.Get());
-}
-
-
-void STakeRecorderPanel::AddReferencedObjects(FReferenceCollector& Collector)
-{
-	Collector.AddReferencedObject(TransientPreset);
-	Collector.AddReferencedObject(RecordIntoLevelSequence);
-	Collector.AddReferencedObject(SuppliedLevelSequence);
-	Collector.AddReferencedObject(RecordingLevelSequence);
-	Collector.AddReferencedObject(LastRecordedLevelSequence);
-}
-
 
 TSharedRef<SWidget> STakeRecorderPanel::OnGeneratePresetsMenu()
 {
@@ -713,24 +605,7 @@ void STakeRecorderPanel::OnImportPreset(const FAssetData& InPreset)
 {
 	FSlateApplication::Get().DismissAllMenus();
 
-	SuppliedLevelSequence = nullptr;
-	RecordIntoLevelSequence = nullptr;
-
-	UTakePreset* Take = CastChecked<UTakePreset>(InPreset.GetAsset());
-	if (Take)
-	{
-		FScopedTransaction Transaction(LOCTEXT("ImportPreset_Transaction", "Import Take Preset"));
-
-		TransientPreset->Modify();
-		TransientPreset->CopyFrom(Take);
-		TransientPreset->GetOutermost()->SetDirtyFlag(false);
-
-		CockpitWidget->GetMetaData()->SetPresetOrigin(Take);
-	}
-	else
-	{
-		// @todo: notification?
-	}
+	TakeRecorderSubsystem->ImportPreset(InPreset);
 }
 
 
@@ -829,6 +704,8 @@ void STakeRecorderPanel::OnSaveAsPreset()
 
 	if (NewPreset)
 	{
+		UTakePreset* TransientPreset = TakeRecorderSubsystem->GetTransientPreset();
+		
 		NewPreset->CopyFrom(TransientPreset);
 		if (ULevelSequence* LevelSequence = NewPreset->GetLevelSequence())
 		{
@@ -843,21 +720,13 @@ void STakeRecorderPanel::OnSaveAsPreset()
 
 		FEditorFileUtils::PromptForCheckoutAndSave({ NewPackage }, false, false);
 
-		CockpitWidget->GetMetaData()->SetPresetOrigin(NewPreset);
+		TakeRecorderSubsystem->GetTakeMetaData()->SetPresetOrigin(NewPreset);
 	}
 }
 
 FReply STakeRecorderPanel::OnBackToPendingTake()
 {
-	if (CockpitWidget->Reviewing())
-	{
-		LastRecordedLevelSequence = SuppliedLevelSequence;
-	}
-
-	SuppliedLevelSequence = nullptr;
-	RecordIntoLevelSequence = nullptr;
-	
-	TransientPreset = AllocateTransientPreset();
+	TakeRecorderSubsystem->ResetToPendingTake();
 	RefreshPanel();
 
 	return FReply::Handled();
@@ -877,14 +746,44 @@ FReply STakeRecorderPanel::OnClearPendingTake()
 
 FReply STakeRecorderPanel::OnReviewLastRecording()
 {
-	if (LastRecordedLevelSequence)
+	if (TakeRecorderSubsystem->ReviewLastRecording())
 	{
-		SuppliedLevelSequence = LastRecordedLevelSequence;
-		LastRecordedLevelSequence = nullptr;
 		RefreshPanel();
 	}
 
 	return FReply::Handled();
+}
+
+void STakeRecorderPanel::OnTakePresetSettingsChanged()
+{
+	// Settings may have been changed by undo / redo... in that case undo / redo will have already updated the internal level sequence.
+	if (GIsTransacting)
+	{
+		// OnBeforeRedoUndo has closed the panel - we'll now reinitialize it with the level sequence.
+		RefreshPanel();
+	}
+}
+
+void STakeRecorderPanel::OnBeforeRedoUndo(const FTransactionContext& TransactionContext) const
+{
+	UTransBuffer* Transactor = GEditor ? Cast<UTransBuffer>(GEditor->Trans) : nullptr;
+	if (!Transactor)
+	{
+		return;
+	}
+	
+	const int32 Index = Transactor->FindTransactionIndex(TransactionContext.TransactionId);
+	const FTransaction* Transaction = Transactor->GetTransaction(Index);
+	const bool bAffectsSettings = Transaction && Transaction->ContainsObject(UTakePresetSettings::Get());
+
+	// Sequencer does not deal well with the underlying ULevelSequence class changing, i.e. when UTakePresetSettings::RecordTargetClass is changed.
+	// Checks & ensures fly. After undo / redo, it seems like FSharedPlaybackState::WeakRootSequence is not transacted properly.
+	// The proper fix would be to find out why that happens. However, right now it's easier to reinitialize sequencer by closing the tab and
+	// reopening it post undo in OnTakePresetSettingsChanged.
+	if (bAffectsSettings)
+	{
+		SequencerPanel->Close();
+	}
 }
 
 FReply STakeRecorderPanel::OnRevertChanges()
@@ -895,13 +794,7 @@ FReply STakeRecorderPanel::OnRevertChanges()
 		return FReply::Handled();
 	}
 
-	UTakePreset* PresetOrigin = CockpitWidget->GetMetaData()->GetPresetOrigin();
-
-	FScopedTransaction Transaction(LOCTEXT("RevertChanges_Transaction", "Revert Changes"));
-
-	TransientPreset->Modify();
-	TransientPreset->CopyFrom(PresetOrigin);
-	TransientPreset->GetOutermost()->SetDirtyFlag(false);
+	TakeRecorderSubsystem->RevertChanges();
 
 	return FReply::Handled();
 }
@@ -929,6 +822,7 @@ TSharedRef<SWidget> STakeRecorderPanel::OnOpenSequenceToRecordIntoMenu()
 
 		AssetPickerConfig.AssetShowWarningText = LOCTEXT("NoSequences_Warning", "No Level Sequences Found");
 		AssetPickerConfig.Filter.ClassPaths.Add(ULevelSequence::StaticClass()->GetClassPathName());
+		AssetPickerConfig.Filter.bRecursiveClasses = true;
 		AssetPickerConfig.OnAssetSelected = FOnAssetSelected::CreateSP(this, &STakeRecorderPanel::OnOpenSequenceToRecordInto);
 	}
 
@@ -954,10 +848,9 @@ void STakeRecorderPanel::OnOpenSequenceToRecordInto(const FAssetData& InAsset)
 	FSlateApplication::Get().DismissAllMenus();
 
 	// Only try to initialize level sequences, in the event they had more than a level sequence selected when drag/dropping.
-	ULevelSequence* LevelSequence = Cast<ULevelSequence>(InAsset.GetAsset());
-	if (LevelSequence)
+	if (ULevelSequence* LevelSequence = Cast<ULevelSequence>(InAsset.GetAsset()))
 	{
-		SetRecordIntoLevelSequence(LevelSequence);
+		TakeRecorderSubsystem->SetRecordIntoLevelSequence(LevelSequence);
 		RefreshPanel();
 	}
 }
@@ -1002,62 +895,38 @@ void STakeRecorderPanel::OnLevelSequenceChanged()
 	RefreshPanel();
 }
 
-void STakeRecorderPanel::SetRecordIntoLevelSequence(ULevelSequence* LevelSequence)
+void STakeRecorderPanel::OnLevelSequenceDetailsChanged(const FPropertyChangedEvent& InPropertyChangedEvent)
 {
-	SuppliedLevelSequence = nullptr;
-	RecordIntoLevelSequence = LevelSequence;
-
-	if (RecordIntoLevelSequence)
+	if (CockpitWidget.IsValid())
 	{
-		RecordIntoLevelSequence->GetMovieScene()->SetReadOnly(false);
+		CockpitWidget->NotifyPropertyUpdated(InPropertyChangedEvent);
 	}
+}
 
-	UTakeMetaData*  TakeMetaData = RecordIntoLevelSequence ? RecordIntoLevelSequence->FindOrAddMetaData<UTakeMetaData>() : nullptr;
-	if (TakeMetaData)
+void STakeRecorderPanel::OnLevelSequenceDetailsViewAdded(const TWeakPtr<IDetailsView>& InDetailsView)
+{
+	if (CockpitWidget.IsValid())
 	{
-		// Set up take metadata to match this level sequence's info, ie. match the frame rate, use the level sequence name as the slate
-		TakeMetaData->Unlock();
-		TakeMetaData->SetTimestamp(FDateTime(0));
-		TakeMetaData->SetSlate(LevelSequence->GetName());
-		TakeMetaData->SetTakeNumber(0);
-		TakeMetaData->SetFrameRate(LevelSequence->GetMovieScene()->GetDisplayRate());
-		TakeMetaData->SetFrameRateFromTimecode(false);
+		CockpitWidget->NotifyDetailsViewAdded(InDetailsView);
 	}
 }
 
 void STakeRecorderPanel::OnRecordingInitialized(UTakeRecorder* Recorder)
 {
-	RecordingLevelSequence = Recorder->GetSequence();
+	// It's important that UTakeRecorderEditorSubsystem::OnRecordingInitialized has fired before this point,
+	// otherwise the refresh may invalidate a weak sequencer the subsystem relies on.
 	RefreshPanel();
-
-	OnRecordingFinishedHandle = Recorder->OnRecordingFinished().AddSP(this, &STakeRecorderPanel::OnRecordingFinished);
-	OnRecordingCancelledHandle = Recorder->OnRecordingCancelled().AddSP(this, &STakeRecorderPanel::OnRecordingCancelled);
 }
 
 void STakeRecorderPanel::OnRecordingFinished(UTakeRecorder* Recorder)
 {
-	LastRecordedLevelSequence = RecordingLevelSequence;
 	OnRecordingCancelled(Recorder);
-
-	// Update the preset take number at the end of recording
-	ULevelSequence* LevelSequence = TransientPreset->GetLevelSequence();
-	UTakeMetaData*  TakeMetaData = LevelSequence ? LevelSequence->FindMetaData<UTakeMetaData>() : nullptr;
-
-	if (TakeMetaData)
-	{
-		int32 NextTakeNumber = UTakesCoreBlueprintLibrary::ComputeNextTakeNumber(TakeMetaData->GetSlate());
-		TakeMetaData->SetTakeNumber(NextTakeNumber);
-	}
 }
 
 void STakeRecorderPanel::OnRecordingCancelled(UTakeRecorder* Recorder)
 {
-	RecordingLevelSequence = nullptr;
 	RefreshPanel();
 	CockpitWidget->Refresh();
-
-	Recorder->OnRecordingFinished().Remove(OnRecordingFinishedHandle);
-	Recorder->OnRecordingCancelled().Remove(OnRecordingCancelledHandle);
 }
 
 ECheckBoxState STakeRecorderPanel::GetTakeBrowserCheckState() const
@@ -1098,24 +967,27 @@ void STakeRecorderPanel::ToggleTakeBrowserCheckState(ECheckBoxState CheckState)
 		FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(AssetRegistryConstants::ModuleName);
 		IAssetRegistry& AssetRegistry = AssetRegistryModule.Get();
 
-		FString TakesPath = GetTakeMetaData()->GenerateAssetPath(GetDefault<UTakeRecorderProjectSettings>()->Settings.GetTakeAssetPath());
-		TakesPath = FPaths::GetPath(*TakesPath);
-
-		while(!TakesPath.IsEmpty())
+		FString TakesPath;
+		if (GetTakeMetaData()->TryGenerateRootAssetPath(GetDefault<UTakeRecorderProjectSettings>()->Settings.GetTakeAssetPath(), TakesPath))
 		{
-			if (AssetRegistry.HasAssets(FName(*TakesPath), true))
+			TakesPath = FPaths::GetPath(*TakesPath);
+
+			while(!TakesPath.IsEmpty())
 			{
-				break;
+				if (AssetRegistry.HasAssets(FName(*TakesPath), true))
+				{
+					break;
+				}
+				TakesPath = FPaths::GetPath(TakesPath);
 			}
-			TakesPath = FPaths::GetPath(TakesPath);
-		}
 
-		TArray<FString> TakesFolder;
-		TakesFolder.Push(TakesPath);
-		if (AssetRegistry.HasAssets(FName(*TakesPath), true) )
-		{
-			FContentBrowserModule& ContentBrowserModule = FModuleManager::Get().LoadModuleChecked<FContentBrowserModule>("ContentBrowser");
-			ContentBrowserModule.Get().SyncBrowserToFolders(TakesFolder, bAllowLockedBrowser, bFocusContentBrowser, ITakeRecorderModule::TakesBrowserInstanceName );
+			TArray<FString> TakesFolder;
+			TakesFolder.Push(TakesPath);
+			if (AssetRegistry.HasAssets(FName(*TakesPath), true) )
+			{
+				FContentBrowserModule& ContentBrowserModule = FModuleManager::Get().LoadModuleChecked<FContentBrowserModule>("ContentBrowser");
+				ContentBrowserModule.Get().SyncBrowserToFolders(TakesFolder, bAllowLockedBrowser, bFocusContentBrowser, ITakeRecorderModule::TakesBrowserInstanceName );
+			}
 		}
 
 		TakesBrowserTab->FlashTab();

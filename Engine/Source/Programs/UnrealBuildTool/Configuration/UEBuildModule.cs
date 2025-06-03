@@ -2,11 +2,14 @@
 
 using System;
 using System.Collections.Generic;
+using System.Configuration;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using System.Threading.Tasks;
 using EpicGames.Core;
+using Microsoft.CodeAnalysis;
 using Microsoft.Extensions.Logging;
 using UnrealBuildBase;
 
@@ -306,9 +309,9 @@ namespace UnrealBuildTool
 			foreach (string natVisPath in HashSetFromOptionalEnumerableStringParameter(Rules.PublicDebugVisualizerPaths))
 			{
 				FileItem natVisItem = FileItem.GetItemByPath(natVisPath);
-				if (!natVisItem.HasExtension(".natvis") && !natVisItem.HasExtension(".natstepfilter"))
+				if (!natVisItem.HasExtension(".natvis") && !natVisItem.HasExtension(".natstepfilter") && !natVisItem.HasExtension(".natjmc"))
 				{
-					Log.TraceWarningTask(RulesFile, $"Referenced Debug Visualizer '{natVisItem}' is not a .natvis or .natstepfilter file");
+					Log.TraceWarningTask(RulesFile, $"Referenced Debug Visualizer '{natVisItem}' is not a .natvis, .natstepfilter, or .natjmc file");
 				}
 				else if (!natVisItem.Exists)
 				{
@@ -323,7 +326,7 @@ namespace UnrealBuildTool
 			// Add any debug visualizers found in the module directories
 			foreach (DirectoryItem directory in ModuleDirectories.Select(x => DirectoryItem.GetItemByDirectoryReference(x)))
 			{
-				NatvisFiles.UnionWith(directory.EnumerateFiles().Where(x => x.HasExtension(".natvis") || x.HasExtension(".natstepfilter")));
+				NatvisFiles.UnionWith(directory.EnumerateFiles().Where(x => x.HasExtension(".natvis") || x.HasExtension(".natstepfilter") || x.HasExtension(".natjmc")));
 			}
 		}
 
@@ -430,9 +433,9 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// Determines whether this module has a circular dependency on the given module
 		/// </summary>
-		public bool HasCircularDependencyOn(string ModuleName)
+		public bool HasCircularDependencyOn(UEBuildModule Module)
 		{
-			return Rules.CircularlyReferencedDependentModules.Contains(ModuleName);
+			return Rules.CircularlyReferencedDependentModules.Contains(Module.Name);
 		}
 
 		/// <summary>
@@ -656,8 +659,8 @@ namespace UnrealBuildTool
 				AddIncludePaths(IncludePaths, LegacyPublicIncludePaths);
 			}
 
-			// Add this module's internal include paths, only if the scope contains the same as the SourceModule's scope or if this module is an engine module
-			if (SourceModule != null && (Rules.Context.Scope.Contains(SourceModule.Rules.Context.Scope) || Rules.bTreatAsEngineModule))
+			// Add this module's internal include paths, only if the scope contains the same as the SourceModule's scope or if the source module is an engine module
+			if (SourceModule != null && (Rules.Context.Scope.Contains(SourceModule.Rules.Context.Scope) || SourceModule.Rules.bTreatAsEngineModule))
 			{
 				AddIncludePaths(IncludePaths, InternalIncludePaths);
 			}
@@ -686,7 +689,7 @@ namespace UnrealBuildTool
 				{
 					Definitions.Add(ModuleApiDefine + "=DLLIMPORT");
 				}
-				else if (!Binary.bAllowExports)
+				else if (!Binary.bAllowExports || Rules.Target.bMergeModules)
 				{
 					Definitions.Add(ModuleApiDefine + "=");
 				}
@@ -851,7 +854,9 @@ namespace UnrealBuildTool
 			List<UEBuildBinary> BinaryDependencies,
 			Dictionary<string, HashSet<UnrealArch>> DependenciesToSkip,
 			HashSet<UEBuildModule> VisitedModules,
-			DirectoryReference ExeDir
+			DirectoryReference ExeDir,
+			CppRootPaths RootPaths,
+			ILogger Logger
 			)
 		{
 			// There may be circular dependencies in compile dependencies, so we need to avoid reentrance.
@@ -864,6 +869,8 @@ namespace UnrealBuildTool
 				{
 					BinaryDependencies.Add(Binary);
 				}
+
+				RootPaths.AddExtraPath(Rules.ExtraRootPath);
 
 				// If this module belongs to a static library that we are not currently building, recursively add the link environment settings for all of its dependencies too.
 				// Keep doing this until we reach a module that is not part of a static library (or external module, since they have no associated binary).
@@ -884,7 +891,7 @@ namespace UnrealBuildTool
 						if (bIsExternalModule || bIsInStaticLibrary)
 						{
 							DependencyModule.SetupPublicLinkEnvironment(SourceBinary, Libraries, SystemLibraryPaths, SystemLibraries, RuntimeLibraryPaths, Frameworks, WeakFrameworks,
-								AdditionalFrameworks, AdditionalBundleResources, DelayLoadDLLs, BinaryDependencies, DependenciesToSkip, VisitedModules, ExeDir);
+								AdditionalFrameworks, AdditionalBundleResources, DelayLoadDLLs, BinaryDependencies, DependenciesToSkip, VisitedModules, ExeDir, RootPaths, Logger);
 						}
 					}
 				}
@@ -920,7 +927,8 @@ namespace UnrealBuildTool
 			LinkEnvironment LinkEnvironment,
 			List<UEBuildBinary> BinaryDependencies,
 			HashSet<UEBuildModule> VisitedModules,
-			DirectoryReference ExeDir
+			DirectoryReference ExeDir,
+			ILogger Logger
 			)
 		{
 			// Add the private rpaths
@@ -928,7 +936,7 @@ namespace UnrealBuildTool
 
 			// Allow the module's public dependencies to add library paths and additional libraries to the link environment.
 			SetupPublicLinkEnvironment(SourceBinary, LinkEnvironment.Libraries, LinkEnvironment.SystemLibraryPaths, LinkEnvironment.SystemLibraries, LinkEnvironment.RuntimeLibraryPaths, LinkEnvironment.Frameworks, LinkEnvironment.WeakFrameworks,
-				LinkEnvironment.AdditionalFrameworks, LinkEnvironment.AdditionalBundleResources, LinkEnvironment.DelayLoadDLLs, BinaryDependencies, LinkEnvironment.DependenciesToSkipPerArchitecture, VisitedModules, ExeDir);
+				LinkEnvironment.AdditionalFrameworks, LinkEnvironment.AdditionalBundleResources, LinkEnvironment.DelayLoadDLLs, BinaryDependencies, LinkEnvironment.DependenciesToSkipPerArchitecture, VisitedModules, ExeDir, LinkEnvironment.RootPaths, Logger);
 
 			// Also allow the module's public and private dependencies to modify the link environment.
 			List<UEBuildModule> AllDependencyModules = new List<UEBuildModule>();
@@ -938,7 +946,7 @@ namespace UnrealBuildTool
 			foreach (UEBuildModule DependencyModule in AllDependencyModules)
 			{
 				DependencyModule.SetupPublicLinkEnvironment(SourceBinary, LinkEnvironment.Libraries, LinkEnvironment.SystemLibraryPaths, LinkEnvironment.SystemLibraries, LinkEnvironment.RuntimeLibraryPaths, LinkEnvironment.Frameworks, LinkEnvironment.WeakFrameworks,
-					LinkEnvironment.AdditionalFrameworks, LinkEnvironment.AdditionalBundleResources, LinkEnvironment.DelayLoadDLLs, BinaryDependencies, LinkEnvironment.DependenciesToSkipPerArchitecture, VisitedModules, ExeDir);
+					LinkEnvironment.AdditionalFrameworks, LinkEnvironment.AdditionalBundleResources, LinkEnvironment.DelayLoadDLLs, BinaryDependencies, LinkEnvironment.DependenciesToSkipPerArchitecture, VisitedModules, ExeDir, LinkEnvironment.RootPaths, Logger);
 			}
 
 			// Add all the additional properties
@@ -953,15 +961,30 @@ namespace UnrealBuildTool
 		/// </summary>
 		public virtual List<FileItem> Compile(ReadOnlyTargetRules Target, UEToolChain ToolChain, CppCompileEnvironment CompileEnvironment, ISourceFileWorkingSet WorkingSet, IActionGraphBuilder Graph, ILogger Logger)
 		{
+			if (Rules.TypeLibraries.Count == 0)
+			{
+				return [];
+			}
+
+			CppCompileEnvironment ModuleCompileEnvironment = new CppCompileEnvironment(CompileEnvironment);
+			IEnumerable<DirectoryReference> AllIncludePaths = [.. ModuleCompileEnvironment.UserIncludePaths, .. ModuleCompileEnvironment.SystemIncludePaths];
+			if (Target.ProjectFile != null && (Target.BuildEnvironment != TargetBuildEnvironment.Shared || AllIncludePaths.Any(x => x.IsUnderDirectory(Target.ProjectFile.Directory))))
+			{
+				ModuleCompileEnvironment.RootPaths[CppRootPathFolder.Project] = Target.ProjectFile.Directory;
+			}
+
+			ModuleCompileEnvironment.RootPaths.AddExtraPath(Rules.ExtraRootPath);
+			ModuleCompileEnvironment.RootPaths.AddExtraPath(("System32", Environment.SystemDirectory)); // Needed for cmd.exe
+
 			// Generate type libraries for Windows
 			foreach (ModuleRules.TypeLibrary TypeLibrary in Rules.TypeLibraries)
 			{
 				FileReference OutputFile = FileReference.Combine(IntermediateDirectory, TypeLibrary.Header);
 				FileReference? OutputInclude = TypeLibrary.Include != null ? FileReference.Combine(IntermediateDirectory, TypeLibrary.Include) : null;
-				ToolChain.GenerateTypeLibraryHeader(CompileEnvironment, TypeLibrary, OutputFile, OutputInclude, Graph);
+				ToolChain.GenerateTypeLibraryHeader(ModuleCompileEnvironment, TypeLibrary, OutputFile, OutputInclude, Graph);
 			}
 
-			return new List<FileItem>();
+			return [];
 		}
 
 		public IEnumerable<FileItem> CopyDebuggerVisualizers(UEToolChain ToolChain, IActionGraphBuilder Graph, ILogger Logger)
@@ -1029,7 +1052,7 @@ namespace UnrealBuildTool
 			foreach (UEBuildModule DependencyModule in AllDependencyModules)
 			{
 				// Don't follow circular back-references!
-				if (bForceCircular || !HasCircularDependencyOn(DependencyModule.Name))
+				if (bForceCircular || !HasCircularDependencyOn(DependencyModule))
 				{
 					if (IgnoreReferencedModules.Add(DependencyModule))
 					{
@@ -1088,7 +1111,7 @@ namespace UnrealBuildTool
 			foreach (UEBuildModule DependencyModule in AllDependencyModules.Distinct())
 			{
 				// Don't follow circular back-references!
-				if (bForceCircular || !HasCircularDependencyOn(DependencyModule.Name))
+				if (bForceCircular || !HasCircularDependencyOn(DependencyModule))
 				{
 					if (IgnoreReferencedModules.Add(DependencyModule))
 					{
@@ -1120,7 +1143,7 @@ namespace UnrealBuildTool
 		/// </summary>
 		/// <param name="CreateModule">Delegate to create a module with a given name</param>
 		/// <param name="ReferenceChain">Chain of references before reaching this module</param>
-		/// <param name="ReferenceStack">Stack of module dependencies that led to this module</param>
+		/// <param name="ReferenceStack">ParentStack of module dependencies that led to this module</param>
 		/// <param name="Logger">Logger for output</param>
 		protected void RecursivelyCreateModules(CreateModuleDelegate CreateModule, string ReferenceChain, List<UEBuildModule> ReferenceStack, ILogger Logger)
 		{
@@ -1134,9 +1157,35 @@ namespace UnrealBuildTool
 			ReferenceStack.Add(this);
 
 			// Check if this module is invalid for the current target, based on Module attributes
-			if (!ModuleRules.IsValidForTarget(Rules.GetType(), Rules.Target, out string? InvalidReason))
+			if (Rules.CppCompileWarningSettings.ModuleUnsupportedWarningLevel != WarningLevel.Off)
 			{
-				Logger.LogWarning("Warning: Referenced module '{Module}' does not support {InvalidReason} via {ReferenceChain}", ThisRefName, InvalidReason, NextReferenceChain);
+				if (!ModuleRules.IsValidForTarget(Rules.GetType(), Rules.Target, out string? InvalidReason))
+				{
+					if (Rules.CppCompileWarningSettings.ModuleUnsupportedWarningLevel == WarningLevel.Warning)
+					{
+						Logger.LogWarning("Warning: Referenced module '{Module}' not supported '{InvalidReason}' via {ReferenceChain}", ThisRefName, InvalidReason, NextReferenceChain);
+					}
+					else if (Rules.CppCompileWarningSettings.ModuleUnsupportedWarningLevel == WarningLevel.Error)
+					{
+						Logger.LogError("Error: Referenced module '{Module}' not supported '{InvalidReason}' via {ReferenceChain}", ThisRefName, InvalidReason, NextReferenceChain);
+					}
+				}
+			}
+
+			// Check if this module is invalid for the current target, based on Plugin attributes
+			if (Rules.CppCompileWarningSettings.PluginModuleUnsupportedWarningLevel != WarningLevel.Off && Rules.Plugin != null)
+			{
+				if (!Rules.Plugin.Descriptor.IsModuleCompiledInConfiguration(Rules.Name, Rules.Target.Platform, Rules.Target.Configuration, Rules.Target.Name, Rules.Target.Type, Rules.Target.bBuildDeveloperTools, Rules.Target.bBuildRequiresCookedData, out string? InvalidReason))
+				{
+					if (Rules.CppCompileWarningSettings.PluginModuleUnsupportedWarningLevel == WarningLevel.Warning)
+					{
+						Logger.LogWarning("Warning: Referenced plugin '{Plugin}' module '{Module}' not supported '{InvalidReason}' via {ReferenceChain}", Rules.Plugin?.File.GetFileName(), ThisRefName, InvalidReason, NextReferenceChain);
+					}
+					else if (Rules.CppCompileWarningSettings.PluginModuleUnsupportedWarningLevel == WarningLevel.Error)
+					{
+						Logger.LogError("Error: Referenced plugin '{Plugin}' module '{Module}' not supported '{InvalidReason}' via {ReferenceChain}", Rules.Plugin?.File.GetFileName(), ThisRefName, InvalidReason, NextReferenceChain);
+					}
+				}
 			}
 
 			// Create all the referenced modules. This path can be recursive, so we check against PublicDependencyModules to ensure we don't recurse through the 
@@ -1153,6 +1202,8 @@ namespace UnrealBuildTool
 					LogDependencyNameList("Public Include Paths:", Rules.PublicIncludePathModuleNames, Logger);
 					LogDependencyNameList("Private Include Paths:", Rules.PrivateIncludePathModuleNames, Logger);
 				}
+
+				ReferenceStackParentModules ??= new();
 
 				// Create all the dependency modules - pass through the reference stack so we can check for cycles
 				RecursivelyCreateModulesByName(Rules.PublicDependencyModuleNames, ref PublicDependencyModules, ref bDependsOnVerse, CreateModule, NextReferenceChain, ReferenceStack, Logger);
@@ -1174,101 +1225,152 @@ namespace UnrealBuildTool
 
 				// Dynamic loads aren't considered a reference chain so start with an empty stack
 				RecursivelyCreateModulesByName(Rules.DynamicallyLoadedModuleNames, ref DynamicallyLoadedModules, ref bDependsOnVerse, CreateModule, NextReferenceChain, new List<UEBuildModule>(), Logger);
+
+				PublicDependencyModules?.ForEach(x => x.ReferenceStackParentModules?.Add(this));
+				PrivateDependencyModules?.ForEach(x => x.ReferenceStackParentModules?.Add(this));
 			}
 
 			// pop us off the current stack
 			ReferenceStack.RemoveAt(ReferenceStack.Count - 1);
+		}
+
+		record CircularReference
+		{
+			public List<UEBuildModule> ReferenceStack { get; }
+			public Dictionary<UEBuildModule, UEBuildModule> GuiltyModules { get; } = new();
+			public bool IsError => !GuiltyModules.Any();
+
+			public CircularReference(List<UEBuildModule> referenceStack) => ReferenceStack = referenceStack;
+
+			public void AddGuiltyModule(UEBuildModule guiltyModule, UEBuildModule victimModule) => GuiltyModules.TryAdd(guiltyModule, victimModule);
 		}
 
 		/// <summary>
 		/// Public entry point to validate a module
 		/// </summary>
-		/// <param name="ReferenceChain"></param>
-		/// <param name="Logger"></param>
-		public bool ValidateModule(string ReferenceChain, ILogger Logger)
+		/// <param name="logger"></param>
+		public virtual bool ValidateModule(ILogger logger)
 		{
-			List<UEBuildModule> ReferenceStack = new List<UEBuildModule>();
-			RecursivelyCheckForCircularReferences(ReferenceChain, ReferenceStack, Logger);
+			bool anyErrors = false;
 
-			return false; // No fatal errors
+			// Report any [Obsolete("...")] messages from referenced modules.
+			IEnumerable<ObsoleteAttribute> obsoleteAttributes = Rules.GetType().GetCustomAttributes<ObsoleteAttribute>();
+			if (obsoleteAttributes.Any())
+			{
+				logger.LogWarning(KnownLogEvents.Validation, "Referenced Module '{Name}' is obsolete: '{Message}'", Name, String.Join(", ", obsoleteAttributes.Select(x => x.Message ?? "<unknown reason>")));
+			}
+
+			// Check if this module is invalid for the current target, based on Module attributes
+			if (Rules.CppCompileWarningSettings.ModuleUnsupportedWarningLevel == WarningLevel.Error && !ModuleRules.IsValidForTarget(Rules.GetType(), Rules.Target, out string? _))
+			{
+				anyErrors = true;
+			}
+			if (Rules.CppCompileWarningSettings.PluginModuleUnsupportedWarningLevel == WarningLevel.Error && Rules.Plugin != null)
+			{
+				if (!Rules.Plugin.Descriptor.IsModuleCompiledInConfiguration(Rules.Name, Rules.Target.Platform, Rules.Target.Configuration, Rules.Target.Name, Rules.Target.Type, Rules.Target.bBuildDeveloperTools, Rules.Target.bBuildRequiresCookedData, out string? _))
+				{
+					anyErrors = true;
+				}
+			}
+
+			anyErrors = ValidateCircularReferences(logger) || anyErrors;
+
+			return anyErrors;
 		}
 
 		/// <summary>
-		/// Recursively check a module for circular dependencies
+		/// Validate a module for circular references
 		/// </summary>
-		/// <param name="ReferenceChain">Chain of references before reaching this module</param>
-		/// <param name="ReferenceStack">Stack of module dependencies that led to this module</param>
-		/// <param name="Logger">Logger for output</param>
-		protected void RecursivelyCheckForCircularReferences(string ReferenceChain, List<UEBuildModule> ReferenceStack, ILogger Logger)
+		/// <param name="logger"></param>
+		/// <returns>If any circular references are found</returns>
+		bool ValidateCircularReferences(ILogger logger)
 		{
-			// Name of this reference
-			string ThisRefName = (RulesFile == null) ? Name : RulesFile.GetFileName();
+			List<CircularReference> circularReferences = [];
+			CheckForCircularReferences(this, [], [], circularReferences);
 
-			// Set the reference chain for anything referenced by this module
-			string NextReferenceChain = String.Format("{0} -> {1}", ReferenceChain, ThisRefName);
+			IEnumerable<CircularReference> allowed = circularReferences.Where(x => !x.IsError).OrderBy(x => x.ReferenceStack.Count);
+			IEnumerable<CircularReference> errors = circularReferences.Where(x => x.IsError).OrderBy(x => x.ReferenceStack.Count);
 
-			// We need to check for cycles if this module has already been created and its name is in the stack.
-			bool CheckForCycles = PrivateIncludePathModules != null && ReferenceStack.Contains(this);
+			if (errors.Any())
+			{
+				logger.LogInformation(KnownLogEvents.Validation, "Circular dependency for '{RulesFile}' detected:", RulesFile.MakeRelativeTo(Unreal.EngineDirectory));
+				foreach (CircularReference circularReference in errors)
+				{
+					logger.LogInformation(KnownLogEvents.Validation, "* {ReferenceStack}", String.Join(" -> ", circularReference.ReferenceStack));
+				}
+				foreach (FileReference rulesFile in errors.SelectMany(x => x.ReferenceStack).Select(x => x.RulesFile).Distinct())
+				{
+					logger.LogError(KnownLogEvents.CircularDependency, "Circular dependency in '{Module}' possibly due to '{RulesFile}'", Name, rulesFile);
+				}
+				logger.LogInformation(KnownLogEvents.Validation, "Break this loop by moving dependencies into a separate module or using Private/PublicIncludePathModuleNames to reference declarations");
+			}
 
-			UEBuildModule? PreviousModule = ReferenceStack.LastOrDefault();
-			ReferenceStackParentModules ??= new();
-			if (PreviousModule != null && !ReferenceStackParentModules.Add(PreviousModule))
+			if (allowed.Any())
+			{
+				logger.LogDebug(KnownLogEvents.Validation, "Allowed circular dependency for '{RulesFile}' detected:", RulesFile.MakeRelativeTo(Unreal.EngineDirectory));
+				foreach (CircularReference circularReference in allowed)
+				{
+					logger.LogDebug(KnownLogEvents.Validation, "* {ReferenceStack} (allowed via {GuiltyModules})", String.Join(" -> ", circularReference.ReferenceStack), String.Join(", ", circularReference.GuiltyModules.Select(x => $"{x.Key} -> {x.Value}")));
+				}
+			}
+			return errors.Any();
+		}
+
+		/// <summary>
+		/// Recursively check a module for circular references
+		/// </summary>
+		/// <param name="module">The module currently being checked</param>
+		/// <param name="processed">Set of modules already processed</param>
+		/// <param name="parentStack">The current parent reference stack (in reverse order)</param>
+		/// <param name="circularReferences">List of found circular reference stacks</param>
+		void CheckForCircularReferences(UEBuildModule module, HashSet<UEBuildModule> processed, List<UEBuildModule> parentStack, List<CircularReference> circularReferences)
+		{
+			// If this module has no references or has been processed already, nothing to do
+			if (ReferenceStackParentModules == null || !processed.Add(this))
 			{
 				return;
 			}
 
-			// Add us to the reference stack - note do this before checking for cycles as we allow them if an element in the stack
-			// declares the next element at leading to a dependency cycle.
-			ReferenceStack.Add(this);
-
-			if (CheckForCycles)
+			// Check for a circular reference
+			if (ReferenceStackParentModules.Contains(module))
 			{
-				// We are FeatureModuleA and we know we're already in the list so there must be a circular dependency like this:
-				//   Target -> FeatureModuleA -> FeatureModuleB -> BaseModule -> FeatureModuleA
-				// In this case it's up to BaseModule to confess that it's going to introduce a 
-				// cycle by referencing FeatureModuleA so let's check it did that.
-				// (Note: it's *bad* that it is doing this, but it's even worse not to flag these
-				// cycles when they're introduced and have a way of tracking them!)
+				List<UEBuildModule> referenceStack = new(parentStack);
+				referenceStack.Add(this);
+				referenceStack.Add(module);
+				referenceStack.Reverse();
 
-				string? GuiltyModule = null;
-				string? VictimModule = null;
+				CircularReference circularReference = new(referenceStack);
 
-				for (int i = 0; i < ReferenceStack.Count - 1; i++)
+				for (int i = 0; i < referenceStack.Count - 1; i++)
 				{
-					UEBuildModule ReferringModule = ReferenceStack.ElementAt(i);
-					UEBuildModule TargetModule = ReferenceStack.ElementAt(i + 1);
+					UEBuildModule referringModule = referenceStack.ElementAt(i);
+					UEBuildModule targetModule = referenceStack.ElementAt(i + 1);
 
-					if (ReferringModule.HasCircularDependencyOn(TargetModule.Name))
+					// If module has confessed its guilt this is not an error
+					if (referringModule.HasCircularDependencyOn(targetModule))
 					{
-						GuiltyModule = ReferringModule.Name;
-						VictimModule = TargetModule.Name;
-						break;
+						circularReference.AddGuiltyModule(referringModule, targetModule);
+					}
+					else if (targetModule.HasCircularDependencyOn(referringModule))
+					{
+						circularReference.AddGuiltyModule(targetModule, referringModule);
 					}
 				}
+				circularReferences.Add(circularReference);
+				return;
+			}
 
-				// No module has confessed its guilt, so this is an error.
-				if (String.IsNullOrEmpty(GuiltyModule))
-				{
-					string CycleChain = String.Join(" -> ", ReferenceStack.SkipWhile(x => x != this));
-					Logger.LogError("Circular dependency on {Name} detected:\n" +
-						"\tFull Route: {FullRoute}\n" +
-						"\tCycled Route: is {CycleRoute}\n" +
-						"Break this loop by moving dependencies into a separate module or using Private/PublicIncludePathModuleNames to reference declarations\n",
-						ThisRefName, NextReferenceChain, CycleChain);
-				}
-				else
-				{
-					Logger.LogDebug("Found circular reference to {ThisRefName}, but {GuiltyModule} declares a cycle on {VictimModule} which breaks the chain", ThisRefName, GuiltyModule, VictimModule);
-				}
-			}
-			else
+			// Push this module to the stack
+			parentStack.Add(this);
+
+			// Check very module that references this module until all are processed
+			foreach (UEBuildModule ParentModule in ReferenceStackParentModules.OrderBy(x => x.Name))
 			{
-				// Continue checking for circular dependencies until a cycle is found or the graph is exhausted
-				PublicDependencyModules?.ForEach(x => x.RecursivelyCheckForCircularReferences(NextReferenceChain, ReferenceStack, Logger));
-				PrivateDependencyModules?.ForEach(x => x.RecursivelyCheckForCircularReferences(NextReferenceChain, ReferenceStack, Logger));
+				ParentModule.CheckForCircularReferences(module, processed, parentStack, circularReferences);
 			}
-			// pop us off the current stack
-			ReferenceStack.RemoveAt(ReferenceStack.Count - 1);
+
+			// Pop this module from the stack
+			parentStack.RemoveAt(parentStack.Count - 1);
 		}
 
 		private void MoveTestsRunnerDependencyToLastPosition()

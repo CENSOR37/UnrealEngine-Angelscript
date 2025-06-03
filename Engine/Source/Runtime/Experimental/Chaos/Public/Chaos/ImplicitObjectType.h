@@ -27,8 +27,8 @@ namespace Chaos
 			Triangle,
 			UnionClustered,
 			TaperedCapsule,
-			WeightedLatticeBone,
-
+			MLLevelSet,
+			SkinnedTriangleMesh,
 			//Add entries above this line for serialization
 			ConcreteObjectCount, // Used to ensure bitflags do not overlap concrete type
 			IsWeightedLattice = 1 << 5,
@@ -94,7 +94,8 @@ namespace Chaos
 				TEXT("EImplicitObjectType:Triangle"),
 				TEXT("EImplicitObjectType:UnionClustered"),
 				TEXT("EImplicitObjectType:TaperedCapsule"),
-				TEXT("EImplicitObjectType:WeightedLatticeBone"),
+				TEXT("EImplicitObjectType:MLLevelSet"),
+				TEXT("EImplicitObjectType:SkinnedTriangleMesh"),
 			};
 
 		static_assert(Chaos::ImplicitObjectType::ConcreteObjectCount == UE_ARRAY_COUNT(Names), "");

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "PCGSettings.h"
+#include "Data/PCGCollisionShape.h"
 #include "Data/PCGWorldData.h"
 
 #include "PCGWorldQuery.generated.h"
@@ -22,10 +23,14 @@ public:
 #endif
 
 protected:
-	virtual TArray<FPCGPinProperties> InputPinProperties() const override { return TArray<FPCGPinProperties>(); }
+	virtual TArray<FPCGPinProperties> InputPinProperties() const override;
 	virtual TArray<FPCGPinProperties> OutputPinProperties() const override;
 
 	virtual FPCGElementPtr CreateElement() const override;
+
+#if WITH_EDITOR
+	virtual EPCGChangeType GetChangeTypeForProperty(FPropertyChangedEvent& PropertyChangedEvent) const override;
+#endif // WITH_EDITOR
 	//~End UPCGSettings interface
 
 public:
@@ -56,13 +61,21 @@ public:
 #endif
 
 protected:
-	virtual TArray<FPCGPinProperties> InputPinProperties() const override { return TArray<FPCGPinProperties>(); }
+	virtual TArray<FPCGPinProperties> InputPinProperties() const override;
 	virtual TArray<FPCGPinProperties> OutputPinProperties() const override;
 
 	virtual FPCGElementPtr CreateElement() const override;
+
+#if WITH_EDITOR
+	virtual EPCGChangeType GetChangeTypeForProperty(FPropertyChangedEvent& PropertyChangedEvent) const override;
+#endif // WITH_EDITOR
 	//~End UPCGSettings interface
 
 public:
+	/** Parameters for either using a line trace or specifying a collision shape for a sweep. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta = (ShowOnlyInnerProperties, PCG_Overridable))
+	FPCGCollisionShape CollisionShape;
+
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Data, meta = (PCG_Overridable, ShowOnlyInnerProperties))
 	FPCGWorldRayHitQueryParams QueryParams;
 };
@@ -71,6 +84,7 @@ class FPCGWorldRayHitQueryElement : public IPCGElement
 {
 public:
 	virtual bool IsCacheable(const UPCGSettings* InSettings) const override { return false; }
+	virtual bool CanExecuteOnlyOnMainThread(FPCGContext* Context) const override;
 protected:
 	virtual bool ExecuteInternal(FPCGContext* Context) const override;
 };

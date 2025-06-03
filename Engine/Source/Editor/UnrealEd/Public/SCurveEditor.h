@@ -22,6 +22,7 @@
 class FPaintArgs;
 class FSlateWindowElementList;
 class FUICommandList;
+class IPropertyHandle;
 class IPropertyUtilities;
 class IMenu;
 class SBox;
@@ -51,21 +52,31 @@ struct FTrackScaleInfo
 	float ViewOutputRange;
 	float PixelsPerOutput;
 
-	FVector2D WidgetSize;
+	FVector2f WidgetSize;
 
-	FTrackScaleInfo(float InViewMinInput, float InViewMaxInput, float InViewMinOutput, float InViewMaxOutput, const FVector2D InWidgetSize)
+	FTrackScaleInfo(float InViewMinInput, float InViewMaxInput, float InViewMinOutput, float InViewMaxOutput, const FVector2f& InWidgetSize)
 	{
 		WidgetSize = InWidgetSize;
 
 		ViewMinInput = InViewMinInput;
 		ViewMaxInput = InViewMaxInput;
 		ViewInputRange = ViewMaxInput - ViewMinInput;
-		PixelsPerInput = ViewInputRange > 0 ? ( WidgetSize.X / ViewInputRange ) : 0;
+		PixelsPerInput = ViewInputRange > 0.f ? ( WidgetSize.X / ViewInputRange ) : 0.f;
 
 		ViewMinOutput = InViewMinOutput;
 		ViewMaxOutput = InViewMaxOutput;
 		ViewOutputRange = InViewMaxOutput - InViewMinOutput;
-		PixelsPerOutput = ViewOutputRange > 0 ? ( WidgetSize.Y / ViewOutputRange ) : 0;
+		PixelsPerOutput = ViewOutputRange > 0.f ? ( WidgetSize.Y / ViewOutputRange ) : 0.f;
+	}
+
+	UE_DEPRECATED(5.6, "Use the FTrackScaleInfo constructor accepting FVector2f instead of FVector2D")
+	FTrackScaleInfo(float InViewMinInput, float InViewMaxInput, float InViewMinOutput, float InViewMaxOutput, const FVector2D InWidgetSize)
+		: FTrackScaleInfo(InViewMinInput
+		, InViewMaxInput
+		, InViewMinOutput
+		, InViewMaxOutput
+		, UE::Slate::CastToVector2f(InWidgetSize))
+	{
 	}
 
 	/** Local Widget Space -> Curve Input domain. */
@@ -247,6 +258,8 @@ public:
 	{
 		PropertyUtilitiesWeak = InPropertyUtils;
 	}
+
+	UNREALED_API void RegisterToPropertyChangedEvent(const TSharedPtr<IPropertyHandle>& InRootPropertyHandle);
 
 	/** Set new zoom to fit **/
 	UNREALED_API void SetZoomToFit(bool bNewZoomToFitVertical, bool bNewZoomToFitHorizontal);
@@ -603,6 +616,9 @@ private:
 	/** Perform redo*/
 	void	RedoAction();
 
+	/** Refresh the Details View and respawn this widget when Curve Data goes stale */
+	void RefreshDetailsView();
+
 	//~ Begin FEditorUndoClient Interface
 	UNREALED_API virtual void PostUndo(bool bSuccess) override;
 	virtual void PostRedo(bool bSuccess) override { PostUndo(bSuccess); }
@@ -637,6 +653,7 @@ private:
 	TSharedPtr<FCurveViewModel> GetViewModelForCurve(FRealCurve* InCurve);
 
 	void OnObjectPropertyChanged(UObject* Object, FPropertyChangedEvent& PropertyChangedEvent);
+	void OnRootPropertyChanged(const FPropertyChangedEvent& PropertyChangedEvent);
 
 	void HandlePackageReloaded(const EPackageReloadPhase InPackageReloadPhase, FPackageReloadedEvent* InPackageReloadedEvent);
 
@@ -863,4 +880,5 @@ protected:
 private:
 	bool bIsPendingRebuilt;
 	TWeakPtr<IPropertyUtilities> PropertyUtilitiesWeak;
+	TWeakPtr<IPropertyHandle> RootPropertyHandleWeak;
 };

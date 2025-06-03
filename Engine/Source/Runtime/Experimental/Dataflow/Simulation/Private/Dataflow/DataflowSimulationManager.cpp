@@ -224,6 +224,8 @@ void UDataflowSimulationManager::OnStartup()
 	OnWorldPostActorTick = FWorldDelegates::OnWorldPostActorTick.AddLambda(
 	[](const UWorld* SimulationWorld, ELevelTick LevelTick, const float DeltaSeconds)
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(UDataflowSimulationManager::OnWorldPostActorTick)
+
 		if(SimulationWorld)
 		{
 			if (UDataflowSimulationManager* DataflowManager = SimulationWorld->GetSubsystem<UDataflowSimulationManager>())
@@ -407,6 +409,23 @@ void UDataflowSimulationManager::WriteSimulationInterfaces(const float DeltaTime
 	ResetSimulationInterfaces();
 	// Post-simulation callback that could be used in BP after the simulation
 	//Dataflow::PostSimulationTick(GetWorld(), GetWorld()->GetTimeSeconds(), DeltaTime);
+}
+
+void UDataflowSimulationManager::ReadRestartData()
+{
+	for (const TPair<TObjectPtr<UDataflow>, UE::Dataflow::Private::FDataflowSimulationData>& DataflowData : SimulationData)
+	{
+		for (const TPair<FString, TSet<IDataflowSimulationInterface*>>& SimulationInterfaces : DataflowData.Value.SimulationInterfaces)
+		{
+			for (IDataflowSimulationInterface* SimulationInterface : SimulationInterfaces.Value)
+			{
+				if (SimulationInterface)
+				{
+					SimulationInterface->ReadRestartData();
+				}
+			}
+		}
+	}
 }
 
 void UDataflowSimulationManager::AdvanceSimulationProxies(const float DeltaTime, const float SimulationTime)

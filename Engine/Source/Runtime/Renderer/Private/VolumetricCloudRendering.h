@@ -34,6 +34,7 @@ BEGIN_SHADER_PARAMETER_STRUCT(FVolumetricCloudCommonShaderParameters, )
 	SHADER_PARAMETER(float, TracingStartMaxDistance)
 	SHADER_PARAMETER(int32, TracingMaxDistanceMode)
 	SHADER_PARAMETER(float, TracingMaxDistance)
+	SHADER_PARAMETER(uint32, SampleCountClamp)
 	SHADER_PARAMETER(int32, SampleCountMin)
 	SHADER_PARAMETER(int32, SampleCountMax)
 	SHADER_PARAMETER(float, InvDistanceToSampleCountMax)
@@ -137,7 +138,9 @@ struct FCloudRenderContext
 	FRenderTargetBindingSlots RenderTargets;
 
 	FRDGTextureRef SecondaryCloudTracingDataTexture = nullptr;
+	FRDGTextureRef CloudAlphaHoldoutTexture = nullptr;
 
+	bool bDisableCloudBlending;
 	bool bShouldViewRenderVolumetricRenderTarget;
 	bool bSkipAerialPerspective;
 	bool bSkipHeightFog;
@@ -163,10 +166,12 @@ struct FCloudRenderContext
 	FRDGTextureRef DefaultCloudColor02DTexture = nullptr;
 	FRDGTextureRef DefaultCloudColor12DTexture = nullptr;
 	FRDGTextureRef DefaultCloudDepthTexture = nullptr;
+	FRDGTextureRef DefaultCloudAlphaHoldout = nullptr;
 	FRDGTextureUAVRef DefaultCloudColorCubeTextureUAV = nullptr;
 	FRDGTextureUAVRef DefaultCloudColor02DTextureUAV = nullptr;
 	FRDGTextureUAVRef DefaultCloudColor12DTextureUAV = nullptr;
 	FRDGTextureUAVRef DefaultCloudDepthTextureUAV = nullptr;
+	FRDGTextureUAVRef DefaultCloudAlphaHoldoutUAV = nullptr;
 
 	FRDGTextureUAVRef ComputeOverlapCloudColorCubeTextureUAVWithoutBarrier = nullptr;
 

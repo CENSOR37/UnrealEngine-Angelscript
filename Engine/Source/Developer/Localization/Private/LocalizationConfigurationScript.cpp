@@ -389,6 +389,11 @@ namespace LocalizationConfigurationScript
 				ConfigSection.Add( TEXT("CollectionFilters"), CollectionName.ToString() );
 			}
 
+			for (const auto& CollectionName : Target->Settings.GatherFromPackages.WorldCollections)
+			{
+				ConfigSection.Add( TEXT("WorldCollectionFilters"), CollectionName.ToString() );
+			}
+
 			// Class filters
 			for (const FSoftClassPath& ExcludeClass : Target->Settings.GatherFromPackages.ExcludeClasses)
 			{
@@ -1146,6 +1151,7 @@ namespace LocalizationConfigurationScript
 			ConfigSection.Add( TEXT("bSkipSourceCheck"), Target->Settings.CompileSettings.SkipSourceCheck ? TEXT("true") : TEXT("false") );
 			ConfigSection.Add( TEXT("bValidateFormatPatterns"), Target->Settings.CompileSettings.ValidateFormatPatterns ? TEXT("true") : TEXT("false") );
 			ConfigSection.Add( TEXT("bValidateSafeWhitespace"), Target->Settings.CompileSettings.ValidateSafeWhitespace ? TEXT("true") : TEXT("false") );
+			ConfigSection.Add( TEXT("bValidateRichTextTags"), Target->Settings.CompileSettings.ValidateRichTextTags ? TEXT("true") : TEXT("false"));
 
 			if (Target->Settings.SupportedCulturesStatistics.IsValidIndex(Target->Settings.NativeCultureIndex))
 			{

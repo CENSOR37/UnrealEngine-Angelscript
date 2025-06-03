@@ -9,6 +9,7 @@
 #include "MediaPacket.h"
 #include "MetasoundAudioBuffer.h"
 #include "MetasoundAudioBus.h"
+#include "MetasoundAudioBusPrivate.h"
 #include "MetasoundExecutableOperator.h"
 #include "MetasoundFacade.h"
 #include "MetasoundNodeRegistrationMacro.h"
@@ -103,12 +104,12 @@ namespace Metasound
 
 			if (bHasEnvironmentVars)
 			{
-				FAudioBusAssetReadRef AudioBusIn = InputData.GetOrConstructDataReadReference<FAudioBusAsset>(METASOUND_GET_PARAM_NAME(Inputs::AudioBus));
+				FAudioBusAssetReadRef AudioBusIn = InputData.GetOrCreateDefaultDataReadReference<FAudioBusAsset>(METASOUND_GET_PARAM_NAME(Inputs::AudioBus), InParams.OperatorSettings);
 
 				TArray<FAudioBufferReadRef> AudioInputs;
 				for (int32 ChannelIndex = 0; ChannelIndex < NumChannels; ++ChannelIndex)
 				{
-					AudioInputs.Add(InputData.GetOrConstructDataReadReference<FAudioBuffer>(METASOUND_GET_PARAM_NAME_WITH_INDEX(Inputs::Audio, ChannelIndex), InParams.OperatorSettings));
+					AudioInputs.Add(InputData.GetOrCreateDefaultDataReadReference<FAudioBuffer>(METASOUND_GET_PARAM_NAME_WITH_INDEX(Inputs::Audio, ChannelIndex), InParams.OperatorSettings));
 				}
 
 				FString GraphName;
@@ -140,6 +141,8 @@ namespace Metasound
 
 		void CreatePatchInput()
 		{
+			using namespace AudioBusPrivate;
+
 			const FAudioBusProxyPtr& AudioBusProxy = AudioBusAsset->GetAudioBusProxy();
 			if (AudioBusProxy.IsValid())
 			{
@@ -167,12 +170,32 @@ namespace Metasound
 				AudioBusId = AudioBusProxy->AudioBusId;
 
 				Audio::FAudioBusKey AudioBusKey(AudioBusId);
-				AudioBusSubsystem->StartAudioBus(AudioBusKey, AudioBusChannels, false);
+
+				const FString AudioBusWriterNodeBusName = FString::Format(TEXT("_AudioBusWriterNode_AudioBusId_{0}"), { AudioBusId });
+				AudioBusSubsystem->StartAudioBus(AudioBusKey, AudioBusWriterNodeBusName, AudioBusChannels, false);
 
 				AudioBusPatchInput = AudioBusSubsystem->AddPatchInputForSoundAndAudioBus(InstanceID, AudioBusKey, BlockSizeFrames, int32(AudioBusChannels));
 				int32 NumBlocksToPush = InitialNumBlocks();
-				if (NumBlocksToPush > 0)
+
+				// Handle case of mismatched sample rate between audio mixer and
+				// metasound. 
+				if (EnableResampledAudioBus && (AudioMixerSampleRate != SampleRate) && (AudioMixerSampleRate > 0.f) && (SampleRate > 0.f))
 				{
+					UE_LOG(LogMetaSound, Warning, TEXT("Using a audio bus writer node is inefficient if the MetaSound sample rate %f does not match the AudioMixer sample rate %f. Please update MetaSound SampleRate to match the AudioMixer's SampleRate"), SampleRate, AudioMixerSampleRate);
+
+					if (NumBlocksToPush)
+					{
+						// Sample rate matches between audio mixer and metasound. This
+						// node will produce audio to the patch in approximate block
+						// sizes of (BlockSize * SampleRate / AudioMixerSampleRate)
+						AudioBusPatchInput.PushAudio(nullptr, NumBlocksToNumSamples(NumBlocksToPush, SampleRate / AudioMixerSampleRate));
+					}
+
+					ResampledPatchInput = MakeUnique<FResampledPatchInput>(AudioBusChannels, AudioMixerSampleRate, SampleRate, BlockSizeFrames, AudioBusPatchInput);
+				}
+				else  if (NumBlocksToPush > 0)
+				{
+					// Sample rate matches between audio mixer and metasound. 
 					AudioBusPatchInput.PushAudio(nullptr, NumBlocksToNumSamples(NumBlocksToPush));
 				}
 
@@ -190,12 +213,15 @@ namespace Metasound
 
 			InterleavedBuffer.Reset();
 			AudioMixerOutputFrames = INDEX_NONE;
+			AudioMixerSampleRate = -1.f;
 			AudioDeviceId = INDEX_NONE;
 			SampleRate = InParams.OperatorSettings.GetSampleRate();
 			AudioBusPatchInput.Reset();
+			ResampledPatchInput.Reset();
 			AudioBusChannels = INDEX_NONE;
 			AudioBusId = 0;
 			InstanceID = 0;
+			SampleRate = InParams.OperatorSettings.GetSampleRate();
 			BlockSizeFrames = InParams.OperatorSettings.GetNumFramesPerBlock();
 			bWasUnderrunReported = false;
 
@@ -214,6 +240,19 @@ namespace Metasound
 				UE_LOG(LogMetaSound, Warning, TEXT("Audio bus writer node requires audio device ID '%s', audio mixer num output frames '%s' and transmitter id '%s' environment variables")
 					, *SourceInterface::Environment::DeviceID.ToString(), *SourceInterface::Environment::AudioMixerNumOutputFrames.ToString(), *SourceInterface::Environment::TransmitterID.ToString());
 			}
+
+			// Audio mixer sample rate is a newer addition to the set of required environment variables in UE 5.6.  Check separately
+			// and fall back to old behavior if it does not exist. 
+			if (InParams.Environment.Contains<float>(SourceInterface::Environment::AudioMixerSampleRate))
+			{
+				AudioMixerSampleRate = InParams.Environment.GetValue<float>(SourceInterface::Environment::AudioMixerSampleRate);
+			}
+			else
+			{
+				UE_LOG(LogMetaSound, Warning, TEXT("Audio bus writer node may not render correctly without the audio mixer sample rate '%s' environment variable"), *SourceInterface::Environment::AudioMixerSampleRate.ToString());
+				// Assume matching sample rate if environment variable is missing.
+				AudioMixerSampleRate = SampleRate;
+			}
 		}
 
 
@@ -231,22 +270,6 @@ namespace Metasound
 
 		virtual void BindOutputs(FOutputVertexInterfaceData& InOutVertexData) override
 		{
-		}
-
-		virtual FDataReferenceCollection GetInputs() const override
-		{
-			// This should never be called. Bind(...) is called instead. This method
-			// exists as a stop-gap until the API can be deprecated and removed.
-			checkNoEntry();
-			return {};
-		}
-
-		virtual FDataReferenceCollection GetOutputs() const override
-		{
-			// This should never be called. Bind(...) is called instead. This method
-			// exists as a stop-gap until the API can be deprecated and removed.
-			checkNoEntry();
-			return {};
 		}
 
 		void Execute()
@@ -305,8 +328,19 @@ namespace Metasound
 				}
 			}
 
-			// Pushes the interleaved data to the audio bus
-			const int32 SamplesPushed = AudioBusPatchInput.PushAudio(InterleavedBuffer.GetData(), InterleavedBuffer.Num());
+			int32 SamplesPushed = -1;
+			if (ResampledPatchInput.IsValid())
+			{
+				// Perform resampling when pushing audio in case where audio mixer sample rate
+				// does not match the metasound sample rate. 
+				SamplesPushed = ResampledPatchInput->PushAudio(InterleavedBuffer.GetData(), InterleavedBuffer.Num());
+			}
+			else
+			{
+				// Pushes the interleaved data to the audio bus
+				SamplesPushed = AudioBusPatchInput.PushAudio(InterleavedBuffer.GetData(), InterleavedBuffer.Num());
+			}
+
 			if (SamplesPushed < InterleavedBuffer.Num() && !bWasUnderrunReported)
 			{
 				UE_LOG(LogMetaSound, Warning, TEXT("Underrun detected in audio bus writer node."));
@@ -320,16 +354,25 @@ namespace Metasound
 			return AudioBusWriterNodeInitialNumBlocks(BlockSizeFrames, AudioMixerOutputFrames);
 		}
 
-		int32 NumBlocksToNumSamples(int32 NumBlocks) const
+		int32 NumBlocksToNumSamples(int32 NumBlocks, float InSampleRateRatio=-1.f) const
 		{
-			return NumBlocks * BlockSizeFrames * AudioBusChannels;
+			if (InSampleRateRatio > 0.f)
+			{
+				return FMath::CeilToInt(NumBlocks * BlockSizeFrames * InSampleRateRatio) * AudioBusChannels;
+			}
+			else
+			{
+				return NumBlocks * BlockSizeFrames * AudioBusChannels;
+			}
 		}
 
 		FAudioBusAssetReadRef AudioBusAsset;
 		TArray<FAudioBufferReadRef> AudioInputs;
 
-		TArray<float> InterleavedBuffer;
+		Audio::FAlignedFloatBuffer InterleavedBuffer;
+		TUniquePtr<AudioBusPrivate::FResampledPatchInput> ResampledPatchInput;
 		int32 AudioMixerOutputFrames = INDEX_NONE;
+		float AudioMixerSampleRate = -1.f;
 		Audio::FDeviceId AudioDeviceId = INDEX_NONE;
 		float SampleRate = 0.0f;
 		Audio::FPatchInput AudioBusPatchInput;
@@ -341,14 +384,7 @@ namespace Metasound
 	};
 
 	template<uint32 NumChannels>
-	class TAudioBusWriterNode : public FNodeFacade
-	{
-	public:
-		TAudioBusWriterNode(const FNodeInitData& InitData)
-			: FNodeFacade(InitData.InstanceName, InitData.InstanceID, TFacadeOperatorClass<TAudioBusWriterOperator<NumChannels>>())
-		{
-		}
-	};
+	using TAudioBusWriterNode = TNodeFacade<TAudioBusWriterOperator<NumChannels>>;
 
 #define REGISTER_AUDIO_BUS_WRITER_NODE(ChannelCount) \
 	using FAudioBusWriterNode_##ChannelCount = TAudioBusWriterNode<ChannelCount>; \

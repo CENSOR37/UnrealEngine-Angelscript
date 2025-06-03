@@ -17,6 +17,7 @@
 #include "CollectionManagerTypes.h"
 
 class Error;
+class ICollectionContainer;
 
 UNREALED_API DECLARE_LOG_CATEGORY_EXTERN(LogPackageHelperFunctions, Log, All);
 
@@ -85,10 +86,10 @@ bool UNREALED_API SavePackageHelper(UPackage* Package, FString Filename, EObject
 class FContentHelper
 {
 public:
-	FContentHelper() :
-		bInitialized(false)
-	{
-	}
+	UE_DEPRECATED(5.6, "Use the ICollectionContainer overload instead.")
+	FContentHelper();
+
+	explicit FContentHelper(const TSharedRef<ICollectionContainer>& InCollectionContainer);
 
 	~FContentHelper()
 	{
@@ -162,10 +163,6 @@ public:
 	 *	@return True if collection was created successfully
 	 */
 	UNREALED_API bool QueryAssetsInCollection(FName InCollectionName, ECollectionShareType::Type InType, TArray<FSoftObjectPath>& OutAssetPaths);
-	
-	UE_DEPRECATED(5.1, "FNames containing full asset paths are deprecated. Use FSoftObjectPath instead.")
-	UNREALED_API bool QueryAssetsInCollection(FName InCollectionName, ECollectionShareType::Type InType, TArray<FName>& OutAssetPathNames);
-
 
 protected:
 	/** Creates a new collection */
@@ -184,6 +181,7 @@ protected:
 	template <class AssetSetPolicy>	bool QuerySetContent( FName InCollectionName, ECollectionShareType::Type InType, TArray<FSoftObjectPath>& OutAssetPaths );
 
 	bool bInitialized;
+	TSharedPtr<ICollectionContainer> CollectionContainer;
 };
 
 /**

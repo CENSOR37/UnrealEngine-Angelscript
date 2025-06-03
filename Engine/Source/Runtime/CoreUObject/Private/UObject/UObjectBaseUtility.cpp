@@ -20,7 +20,7 @@
 #include "Containers/VersePath.h"
 #include "Misc/CoreDelegates.h"
 #include "Misc/DelayedAutoRegister.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 
 /***********************/
 /******** Names ********/
@@ -54,7 +54,9 @@ void UObjectBaseUtility::GetPathName(const UObject* StopOuter, FString& ResultSt
 
 void UObjectBaseUtility::GetPathName(const UObject* StopOuter, FStringBuilderBase& ResultString) const
 {
-	if(this != StopOuter && this != NULL)
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	if(this != StopOuter && IsThisNotNull(this, "UObjectBaseUtility::GetPathName"))
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{
 		UObject* ObjOuter = GetOuter();
 		if (ObjOuter && ObjOuter != StopOuter)
@@ -109,7 +111,9 @@ void UObjectBaseUtility::GetFullName(const UObject* StopOuter, FString& ResultSt
 
 void UObjectBaseUtility::GetFullName(FStringBuilderBase& ResultString, const UObject* StopOuter, EObjectFullNameFlags Flags) const
 {
-	if (this != nullptr)
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	if (IsThisNotNull(this, "UObjectBaseUtility::GetFullName"))
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	{
 		if (EnumHasAllFlags(Flags, EObjectFullNameFlags::IncludeClassPackage))
 		{
@@ -209,7 +213,7 @@ UPackage* UObjectBaseUtility::GetPackage() const
 
 UE::Core::FVersePath UObjectBaseUtility::GetVersePath() const
 {
-	return FPackageName::GetVersePath(FSoftObjectPath(static_cast<const UObject*>(this)));
+	return FPackageName::GetVersePath(FTopLevelAssetPath(static_cast<const UObject*>(this)));
 }
 
 /**
@@ -228,45 +232,54 @@ UPackage* UObjectBaseUtility::GetOutermost() const
  */
 bool UObjectBaseUtility::MarkPackageDirty() const
 {
+	UPackage* Package = nullptr;
+
 	// since transient objects will never be saved into a package, there is no need to mark a package dirty
-	// if we're transient
-	if ( !HasAnyFlags(RF_Transient) )
+	// if we're transient along the outer chain up to the associated package.
 	{
-		UPackage* Package = GetOutermost();
-
-		if( Package != NULL	)
+		const UObjectBaseUtility* Object = this;
+		while( Object && !Package )
 		{
-			// It is against policy to dirty a map or package during load/undo/redo in the Editor, to enforce this policy
-			// we explicitly disable the ability to dirty a package or map during load/undo/redo.  Commandlets can still
-			// set the dirty state on load.
-			if( IsRunningCommandlet() || 
-				(!IsInAsyncLoadingThread() && GIsEditor && !UE::GetIsEditorLoadingPackage() && !GIsCookerLoadingPackage && !GIsPlayInEditorWorld && !IsReloadActive()
-#if WITH_EDITORONLY_DATA
-				&& !GIsTransacting
-				&& !Package->bIsCookedForEditor // Cooked packages can't be modified nor marked as dirty
-#endif
-				))
+			if( Object->HasAnyFlags(RF_Transient) )
 			{
-				const bool bIsDirty = Package->IsDirty();
-
-				// We prevent needless re-dirtying as this can be an expensive operation.
-				if( !bIsDirty )
-				{
-					Package->SetDirtyFlag(true);
-				}
-
-				// Always call PackageMarkedDirtyEvent, even when the package is already dirty
-				Package->PackageMarkedDirtyEvent.Broadcast(Package, bIsDirty);
-
 				return true;
 			}
-			else
-			{
-				// notify the caller that the request to mark the package as dirty was suppressed
-				return false;
-			}
+			Package = Object->GetExternalPackage();
+			Object = Object->GetOuter();
 		}
 	}
+
+	if( Package )
+	{
+		// It is against policy to dirty a map or package during load/undo/redo in the Editor, to enforce this policy
+		// we explicitly disable the ability to dirty a package or map during load/undo/redo.  Commandlets can still
+		// set the dirty state on load.
+		if( IsRunningCommandlet() || 
+			(!IsInAsyncLoadingThread() && GIsEditor && !UE::GetIsEditorLoadingPackage() && !GIsCookerLoadingPackage && !GIsPlayInEditorWorld && !IsReloadActive()
+#if WITH_EDITORONLY_DATA
+			&& !GIsTransacting
+			&& !Package->bIsCookedForEditor // Cooked packages can't be modified nor marked as dirty
+#endif
+			))
+		{
+			const bool bIsDirty = Package->IsDirty();
+
+			// We prevent needless re-dirtying as this can be an expensive operation.
+			if( !bIsDirty )
+			{
+				Package->SetDirtyFlag(true);
+			}
+
+			// Always call PackageMarkedDirtyEvent, even when the package is already dirty
+			Package->PackageMarkedDirtyEvent.Broadcast(Package, bIsDirty);
+
+			return true;
+		}
+
+		// notify the caller that the request to mark the package as dirty was suppressed
+		return false;
+	}
+
 	return true;
 }
 
@@ -617,13 +630,40 @@ void UObjectBaseUtility::ReloadObjectsFromModifiedConfigSections(const FConfigMo
 	// Now that we have a list of classes to update, we can iterate objects and reload
 	for (const UClass* ClassToReload : ClassesToReload)
 	{
-		TArray<UObject*> ClassObjectsToReload;
-		GetObjectsOfClass(ClassToReload, ClassObjectsToReload, true, RF_NoFlags);
-		for (UObject* ReloadObject : ClassObjectsToReload)
+		bool bReloadInstances = true;
+		bool bReloadSubclasses = true;
+
+		if (ChangeTracker->ClassesToSkipSubclasses.Num() || ChangeTracker->ClassesToSkipInstances.Num())
 		{
-			if (IsValid(ReloadObject))
+			FString ClassPath = ClassToReload->GetPathName();
+			bReloadInstances = !ChangeTracker->ClassesToSkipInstances.Contains(ClassPath);
+			bReloadSubclasses = !ChangeTracker->ClassesToSkipSubclasses.Contains(ClassPath);
+		}
+
+		TArray<UObject*> ClassObjectsToReload;
+		if (bReloadInstances)
+		{
+			GetObjectsOfClass(ClassToReload, ClassObjectsToReload, bReloadSubclasses, RF_NoFlags);
+			for (UObject* ReloadObject : ClassObjectsToReload)
 			{
-				ReloadObjectImpl(ReloadObject);
+				if (IsValid(ReloadObject))
+				{
+					ReloadObjectImpl(ReloadObject);
+				}
+			}
+		}
+		else
+		{
+			// if not the instances, then just reload the CDO of the class
+			ReloadObjectImpl(ClassToReload->GetDefaultObject());
+			if (bReloadSubclasses)
+			{
+				TArray<UClass*> Results;
+				GetDerivedClasses(ClassToReload, Results, true);
+				for (UClass* Subclass : Results)
+				{
+					ReloadObjectImpl(Subclass->GetDefaultObject());
+				}
 			}
 		}
 	}
@@ -653,6 +693,26 @@ UClass* GetParentNativeClass(UClass* Class)
 	}
 
 	return Class;
+}
+
+UClass* GetTopMostNonNativeClass(UClass* Class, bool bAllowReturnNativeClass)
+{
+	while (Class && !Class->IsNative())
+	{
+		UClass* SuperClass = Class->GetSuperClass();
+		// is the parent class native?
+		if (SuperClass && SuperClass->IsNative())
+		{
+			// return the current class instead (Top most non-native class)
+			return Class;
+		}
+
+		// otherwise keep going up the hierarchy
+		Class = SuperClass;
+	}
+
+	// If the input given class is Native, return it only when bFallBackToNative is true, otherwise return nullptr
+	return bAllowReturnNativeClass ? Class : nullptr;
 }
 
 #if !STATS && !ENABLE_STATNAMEDEVENTS && USE_LIGHTWEIGHT_STATS_FOR_HITCH_DETECTION && USE_HITCH_DETECTION && USE_LIGHTWEIGHT_UOBJECT_STATS_FOR_HITCH_DETECTION

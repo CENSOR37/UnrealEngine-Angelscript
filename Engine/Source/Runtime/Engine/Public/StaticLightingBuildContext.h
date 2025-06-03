@@ -45,7 +45,6 @@ public:
 	ENGINE_API bool ShouldIncludeActor(AActor* Actor) const;
 	ENGINE_API bool ShouldIncludeLevel(ULevel* Level) const;
 
-	ENGINE_API UMapBuildDataRegistry* GetGlobalRegistry() const;
 	ENGINE_API UMapBuildDataRegistry* GetOrCreateGlobalRegistry() const;
 	
 	ENGINE_API UMapBuildDataRegistry* GetOrCreateRegistryForLevelGuid(const FGuid& Guid) const;
@@ -58,7 +57,7 @@ public:
 
 	ENGINE_API FPrecomputedVolumetricLightmapData& GetOrCreateLevelPrecomputedVolumetricLightmapBuildData(const FGuid& LevelId) const;
 
-	ENGINE_API FVolumetricLightMapGridDesc* GetVolumetricLightMapGridDesc() const { return VolumetricLightMapGridDesc; }
+	FVolumetricLightMapGridDesc* GetVolumetricLightMapGridDesc() const { return VolumetricLightMapGridDesc; }
 	void ReleaseVolumetricLightMapGridDesc() { VolumetricLightMapGridDesc = nullptr; }
 
 	ENGINE_API UMapBuildDataRegistry* GetRegistryForLevel(ULevel* Level) const;

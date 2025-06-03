@@ -2,6 +2,7 @@
 
 #include "Graph/Nodes/MovieGraphWidgetRendererBaseNode.h"
 
+#include "Engine/TextureRenderTarget.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Graph/MovieGraphBlueprintLibrary.h"
@@ -9,7 +10,6 @@
 #include "Graph/MovieGraphDefaultRenderer.h"
 #include "Graph/MovieGraphPipeline.h"
 #include "MovieRenderPipelineCoreModule.h"
-#include "OpenColorIORendering.h"
 #include "Slate/WidgetRenderer.h"
 #include "Styling/AppStyle.h"
 #include "TextureResource.h"
@@ -113,9 +113,16 @@ void UMovieGraphWidgetRendererBaseNode::FMovieGraphWidgetPass::Render(const FMov
 		return;
 	}
 
+	UE::MovieGraph::DefaultRenderer::FCameraInfo CameraInfo = Renderer->GetCameraInfo(LayerData.CameraIndex);
+	// 0.f will preserve original behavior (where aspect ratio is assumed to be the output aspect ratio)
+	const float CameraAspectRatio = CameraInfo.bAllowCameraAspectRatio && CameraInfo.ViewInfo.bConstrainAspectRatio ? CameraInfo.ViewInfo.AspectRatio : 0.f;
 	const float CameraOverscan = Renderer->GetCameraOverscan(LayerData.CameraIndex);
-
-	const FIntPoint OutputResolution = UMovieGraphBlueprintLibrary::GetEffectiveOutputResolution(InTimeData.EvaluatedConfig, CameraOverscan);
+	const FIntPoint OverscannedResolution = UMovieGraphBlueprintLibrary::GetOverscannedResolution(InTimeData.EvaluatedConfig, CameraOverscan, CameraAspectRatio);
+	const FIntRect CropRect = UMovieGraphBlueprintLibrary::GetOverscanCropRectangle(InTimeData.EvaluatedConfig, CameraOverscan, CameraAspectRatio);
+	
+	// Composited elements should be sized to the original frustum size, as the final image is either cropped to that size, or the composite will be offset
+	// to match the original frustum
+	const FIntPoint OutputResolution = CropRect.Size();
 	const int32 MaxResolution = GetMax2DTextureDimension();
 	if ((OutputResolution.X > MaxResolution) || (OutputResolution.Y > MaxResolution))
 	{
@@ -131,7 +138,7 @@ void UMovieGraphWidgetRendererBaseNode::FMovieGraphWidgetPass::Render(const FMov
 	// Create the render target the widget will be rendered into
 	UE::MovieGraph::DefaultRenderer::FRenderTargetInitParams RenderTargetInitParams;
 	RenderTargetInitParams.Size = OutputResolution;
-	RenderTargetInitParams.TargetGamma = FOpenColorIORendering::DefaultDisplayGamma;
+	RenderTargetInitParams.TargetGamma = UTextureRenderTarget::GetDefaultDisplayGamma();
 	RenderTargetInitParams.PixelFormat = PF_B8G8R8A8;
 	UTextureRenderTarget2D* RenderTarget = Renderer->GetOrCreateViewRenderTarget(RenderTargetInitParams, RenderDataIdentifier);
 
@@ -161,7 +168,8 @@ void UMovieGraphWidgetRendererBaseNode::FMovieGraphWidgetPass::Render(const FMov
 		ENQUEUE_RENDER_COMMAND(WidgetRenderTargetResolveCommand)(
 			[InTimeData, InFrameTraversalContext, RenderTargetInitParams, RenderDataIdentifier = this->RenderDataIdentifier,
 			bComposite = ParentNodeThisFrame->bCompositeOntoFinalImage, CompositingSortOrder = GetCompositingSortOrder(),
-			BackbufferRenderTarget, OutputMerger, OutputResolution](FRHICommandListImmediate& RHICmdList)
+			BackbufferRenderTarget, OutputMerger, OverscannedResolution, CropRect, OutputResolution,
+			RenderLayerIndex = this->LayerData.LayerIndex](FRHICommandListImmediate& RHICmdList)
 			{
 				const FIntRect SourceRect = FIntRect(0, 0, BackbufferRenderTarget->GetSizeXY().X, BackbufferRenderTarget->GetSizeXY().Y);
 
@@ -186,11 +194,14 @@ void UMovieGraphWidgetRendererBaseNode::FMovieGraphWidgetPass::Render(const FMov
 				TSharedRef<UE::MovieGraph::FMovieGraphSampleState> SampleStatePayload =
 					MakeShared<UE::MovieGraph::FMovieGraphSampleState>();
 				SampleStatePayload->TraversalContext = MoveTemp(UpdatedTraversalContext);
+				SampleStatePayload->OverscannedResolution = OverscannedResolution;
 				SampleStatePayload->BackbufferResolution = RenderTargetInitParams.Size;
+				SampleStatePayload->CropRectangle = CropRect;
 				SampleStatePayload->bRequiresAccumulator = false;
 				SampleStatePayload->bFetchFromAccumulator = false;
 				SampleStatePayload->bCompositeOnOtherRenders = bComposite;
 				SampleStatePayload->CompositingSortOrder = CompositingSortOrder;
+				SampleStatePayload->RenderLayerIndex = RenderLayerIndex;
 
 				TUniquePtr<FImagePixelData> PixelData =
 					MakeUnique<TImagePixelData<FColor>>(OutputResolution, TArray64<FColor>(MoveTemp(RawPixels)), SampleStatePayload);

@@ -20,6 +20,7 @@ class IFileHandle;
 namespace TraceServices
 {
 	class IAnalysisSession;
+	class ITimingProfilerTimerReader;
 	struct FTimingProfilerEvent;
 }
 
@@ -35,7 +36,11 @@ class FTimingExporter
 public:
 	typedef TFunction<bool(const FName /*ColumnId*/)> FColumnFilterFunc;
 	typedef TFunction<bool(uint32 /*ThreadId*/)> FThreadFilterFunc;
-	typedef TFunction<bool(double /*EventStartTime*/, double /*EventEndTime*/, uint32 /*EventDepth*/, const TraceServices::FTimingProfilerEvent& /*Event*/)> FTimingEventFilterFunc;
+
+	/**
+	* Use only under session read lock.
+	*/
+	typedef TFunction<bool(double /*EventStartTime*/, double /*EventEndTime*/, uint32 /*EventDepth*/, const TraceServices::FTimingProfilerEvent& /*Event*/, const TraceServices::ITimingProfilerTimerReader* /*TimerReader*/)> FTimingEventFilterFunc;
 
 	struct FExportThreadsParams
 	{
@@ -91,6 +96,39 @@ public:
 
 	struct FExportTimerStatisticsParams : public FExportTimingEventsParams
 	{
+		/**
+		 * Enum governing field to use for sorting of exported events
+		 */
+		enum class ESortBy
+		{
+			DontSort,
+			TotalInclusiveTime
+		};
+
+		/**
+		 * Enum governing sorting order of exported events
+		 */
+		enum class ESortOrder
+		{
+			DontSort,
+			Descending,
+			Ascending
+		};
+
+		/**
+		 * Whether to sort the exported timers by a field, and which one if so.
+		 */
+		ESortBy SortBy = ESortBy::DontSort;
+
+		/**
+		 * Sorting order of the exported timers, descending or ascending
+		 */
+		ESortOrder SortOrder = ESortOrder::DontSort;
+
+		/**
+		 * Whether to limit the exported timing events (e.g. "top 100"). 0 means none.
+		 */
+		int MaxExportedEvents = 0;
 	};
 
 	struct FExportTimerCalleesParams : private FExportTimingEventsParams
@@ -297,6 +335,7 @@ private:
 	int32 ExportTimerStatisticsAsTextByRegions(const FString& Filename, FExportTimerStatisticsParams& Params) const;
 	int32 ExportTimerCalleesByRegions(const FString& FilenamePattern, const FExportTimerCalleesParams& Params) const;
 	int32 ExportCounterAsTextByRegions(const FString& Filename, uint32 CounterId, FExportCounterParams& Params) const;
+	static uint32 GetNonCollidingId(uint32 QueueId);
 
 private:
 	const TraceServices::IAnalysisSession& Session;

@@ -5,7 +5,7 @@
 #include "HairStrandsUtils.h"
 #include "HairStrandsData.h"
 #include "SceneRendering.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "RendererInterface.h"
 #include "Shader.h"
 #include "GlobalShader.h"
@@ -31,6 +31,7 @@ class FHairMacroGroupAABBCS : public FGlobalShader
 		SHADER_PARAMETER(float, PixelSizeAtDepth1)
 		SHADER_PARAMETER(float, NumPixelPerVoxel)
 		SHADER_PARAMETER(uint32, VoxelPageResolution)
+		SHADER_PARAMETER(FVector3f, TranslatedWorldOffsetCorrection)
 
 		SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<uint>, RegisteredIndexBuffer)
 		SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<int>, InGroupAABBBuffer)
@@ -98,7 +99,8 @@ static void AddHairMacroGroupAABBPass(
 	Parameters->View			    			= View.ViewUniformBuffer;
 	Parameters->MacroGroupCount					= MacroGroupCount;
 	Parameters->PassCount						= FMath::DivideAndRoundUp(MacroGroupCount, FHairMacroGroupAABBCS::GetGroupSize());
-	
+	Parameters->TranslatedWorldOffsetCorrection = TransientResources.GetTranslatedWorldOffsetCorrection(View);
+
 	TShaderMapRef<FHairMacroGroupAABBCS> ComputeShader(View.ShaderMap);
 	FComputeShaderUtils::AddPass(
 		GraphBuilder,
@@ -149,7 +151,7 @@ void CreateHairStrandsMacroGroups(
 	FRDGBuilder& GraphBuilder,
 	const FScene* Scene,
 	const FViewInfo& View, 
-	const TArray<EHairInstanceVisibilityType>& InstancesVisibilityType,
+	const FHairInstanceCullingResults& CullingResults,
 	FHairStrandsViewData& OutHairStrandsViewData,
 	bool bBuildGPUAABB)
 {
@@ -264,7 +266,7 @@ void CreateHairStrandsMacroGroups(
 	{
 		for (FHairStrandsInstance* Instance : Scene->HairStrandsSceneData.RegisteredProxies)
 		{
-			if (Instance && InstancesVisibilityType.IsValidIndex(Instance->RegisteredIndex) && InstancesVisibilityType[Instance->RegisteredIndex] == EHairInstanceVisibilityType::StrandsShadowView)
+			if (Instance && CullingResults.Is(View, *Instance, EHairInstanceVisibilityType::StrandsShadowView))
 			{
 				UpdateMacroGroup(const_cast<FHairGroupPublicData*>(Instance->GetHairData()), nullptr, nullptr, Instance->GetBounds());
 			}

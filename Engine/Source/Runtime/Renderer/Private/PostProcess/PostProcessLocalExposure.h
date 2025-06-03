@@ -15,6 +15,8 @@ BEGIN_SHADER_PARAMETER_STRUCT(FLocalExposureParameters, )
 	SHADER_PARAMETER(FVector2f, BilateralGridUVScale)
 	SHADER_PARAMETER(float, HighlightThreshold)
 	SHADER_PARAMETER(float, ShadowThreshold)
+	SHADER_PARAMETER(float, HighlightThresholdStrength)
+	SHADER_PARAMETER(float, ShadowThresholdStrength)
 END_SHADER_PARAMETER_STRUCT()
 
 FLocalExposureParameters GetLocalExposureParameters(const FViewInfo& View, FIntPoint ViewRectSize, const FEyeAdaptationParameters& EyeAdaptationParameters);
@@ -37,7 +39,14 @@ void AddApplyLocalExposurePass(
 	FScreenPassTextureSlice Output,
 	ERDGPassFlags PassFlags);
 
-FScreenPassTexture AddLocalExposureFusionPass(
+struct FExposureFusionData
+{
+	FScreenPassTexture Result;
+	FScreenPassTexture Exposures;
+	FScreenPassTexture Weights;
+};
+
+FExposureFusionData AddLocalExposureFusionPass(
 	FRDGBuilder& GraphBuilder,
 	const FViewInfo& View,
 	const FEyeAdaptationParameters& EyeAdaptationParameters,

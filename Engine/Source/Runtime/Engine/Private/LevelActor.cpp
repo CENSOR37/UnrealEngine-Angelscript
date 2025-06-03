@@ -46,6 +46,17 @@ static TAutoConsoleVariable<int32> CVarAllowDestroyNonNetworkActors(
 	TEXT("When enabled, allows Clients in Networked Games to destroy non-networked actors (AActor::Role == ROLE_None). Does not change behavior on Servers or Standalone games.")
 );
 
+namespace UE::Gameplay::CVars
+{
+	bool bDelayOnActorSpawnedUntilFinishedSpawning = true;
+	static FAutoConsoleVariableRef CVarDelayOnActorSpawnedUntilFinishedSpawning(
+		TEXT("s.DelayOnActorSpawnedUntilFinishedSpawning"),
+		bDelayOnActorSpawnedUntilFinishedSpawning,
+		TEXT("Default: True (new/fixed). Introduced in UE5.6 that UWorld::OnActorSpawned will run only after the Actor has FinishedSpawning (is fully initialized).  False to keep old behavior.")
+	);
+}
+
+
 #define LINE_CHECK_TRACING 0
 
 #if LINE_CHECK_TRACING
@@ -608,24 +619,27 @@ AActor* UWorld::SpawnActor( UClass* Class, FTransform const* UserTransformPtr, c
 
 	FTransform const UserTransform = UserTransformPtr ? *UserTransformPtr : FTransform::Identity;
 
-	ESpawnActorCollisionHandlingMethod CollisionHandlingOverride = SpawnParameters.SpawnCollisionHandlingOverride;
+	// Choose the collision handling method. In order of increasing priority: actor template setting (often class default), collision handling override, bNoFail
+	ESpawnActorCollisionHandlingMethod CollisionHandlingMethod = Template->SpawnCollisionHandlingMethod;
 
-	// "no fail" take preedence over collision handling settings that include fails
-	if (SpawnParameters.bNoFail)
+	// Adopt collision handling override if any was set
+	if (SpawnParameters.SpawnCollisionHandlingOverride != ESpawnActorCollisionHandlingMethod::Undefined)
 	{
-		// maybe upgrade to disallow fail
-		if (CollisionHandlingOverride == ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButDontSpawnIfColliding)
-		{
-			CollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
-		}
-		else if (CollisionHandlingOverride == ESpawnActorCollisionHandlingMethod::DontSpawnIfColliding)
-		{
-			CollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-		}
+		CollisionHandlingMethod = SpawnParameters.SpawnCollisionHandlingOverride;
 	}
 
-	// use override if set, else fall back to actor's preference
-	ESpawnActorCollisionHandlingMethod const CollisionHandlingMethod = (CollisionHandlingOverride == ESpawnActorCollisionHandlingMethod::Undefined) ? Template->SpawnCollisionHandlingMethod : CollisionHandlingOverride;
+	// If bNoFail is true, upgrade collision handling method to an always spawning one
+	if (SpawnParameters.bNoFail)
+	{
+		if (CollisionHandlingMethod == ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButDontSpawnIfColliding)
+		{
+			CollisionHandlingMethod = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
+		}
+		else if (CollisionHandlingMethod == ESpawnActorCollisionHandlingMethod::DontSpawnIfColliding)
+		{
+			CollisionHandlingMethod = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		}
+	}
 
 	// see if we can avoid spawning altogether by checking native components
 	// note: we can't handle all cases here, since we don't know the full component hierarchy until after the actor is spawned
@@ -678,7 +692,14 @@ AActor* UWorld::SpawnActor( UClass* Class, FTransform const* UserTransformPtr, c
 #endif
 
 #if WITH_EDITOR
-	Actor->ClearActorLabel(); // Clear label on newly spawned actors
+	if (SpawnParameters.InitialActorLabel.Len() != 0)
+	{
+		Actor->SetInitialActorLabel(SpawnParameters.InitialActorLabel);
+	}
+	else
+	{
+		Actor->ClearActorLabel(); // Clear label on newly spawned actors
+	}
 
 	// Generate the actor's Guid
 	FGuid ActorGuid;
@@ -744,10 +765,15 @@ AActor* UWorld::SpawnActor( UClass* Class, FTransform const* UserTransformPtr, c
 		return NULL;
 	}
 
-	Actor->CheckDefaultSubobjects();
+	// This is too early, we were not guaranteed to call FinishSpawning in PostSpawnInitialize:
+	// CVar in case some ugly case comes up
+	if (!UE::Gameplay::CVars::bDelayOnActorSpawnedUntilFinishedSpawning)
+	{
+		// Broadcast notification of spawn
+		OnActorSpawned.Broadcast(Actor);
+	}
 
-	// Broadcast notification of spawn
-	OnActorSpawned.Broadcast(Actor);
+	Actor->CheckDefaultSubobjects();
 
 #if WITH_EDITOR
 	if (GIsEditor)
@@ -761,8 +787,13 @@ AActor* UWorld::SpawnActor( UClass* Class, FTransform const* UserTransformPtr, c
 	}
 #endif
 
-	// Add this newly spawned actor to the network actor list. Do this after PostSpawnInitialize so that actor has "finished" spawning.
-	AddNetworkActor( Actor );
+	// This is too early, we were not guaranteed to call FinishSpawning in PostSpawnInitialize:
+	// CVar in case some ugly case comes up
+	if (!UE::Gameplay::CVars::bDelayOnActorSpawnedUntilFinishedSpawning)
+	{
+		// Add this newly spawned actor to the network actor list. Do this after PostSpawnInitialize so that actor has "finished" spawning.
+		AddNetworkActor( Actor );
+	}
 
 	return Actor;
 }
@@ -861,7 +892,11 @@ bool UWorld::DestroyActor( AActor* ThisActor, bool bNetForce, bool bShouldModify
 			return false;
 		}
 
-		if (ThisActor->IsActorBeginningPlay())
+		if (ThisActor->IsActorBeginningPlay()
+#if UE_SUPPORT_FOR_ACTOR_TICK_DISABLE
+			&& IsActorTickAndUserCallbacksEnabled()
+#endif
+		)
 		{
 			FSetActorWantsDestroyDuringBeginPlay SetActorWantsDestroyDuringBeginPlay(ThisActor);
 			return true; // while we didn't actually destroy it now, we are going to, so tell the calling code it succeeded
@@ -874,6 +909,12 @@ bool UWorld::DestroyActor( AActor* ThisActor, bool bNetForce, bool bShouldModify
 
 	// Prevent recursion
 	FMarkActorIsBeingDestroyed MarkActorIsBeingDestroyed(ThisActor);
+
+#if UE_SUPPORT_FOR_ACTOR_TICK_DISABLE
+	// Skip over all of the logic below (this won't cause an indent, so look for the ifdef)
+	if (IsActorTickAndUserCallbacksEnabled())
+	{
+#endif
 
 	// Notify the texture streaming manager about the destruction of this actor.
 	IStreamingManager::Get().NotifyActorDestroyed( ThisActor );
@@ -931,6 +972,10 @@ bool UWorld::DestroyActor( AActor* ThisActor, bool bNetForce, bool bShouldModify
 		}
 #endif
 	}
+
+#if UE_SUPPORT_FOR_ACTOR_TICK_DISABLE
+	} // if (bEnableActorTickAndUserCallbacks)
+#endif
 
 	ThisActor->ClearComponentOverlaps();
 
@@ -1043,6 +1088,11 @@ APlayerController* UWorld::SpawnPlayActor(UPlayer* NewPlayer, ENetRole RemoteRol
 		{
 			UE_LOG(LogSpawn, Warning, TEXT("Login failed: %s"), *Error);
 			return NULL;
+		}
+
+		if (UNetConnection* Connection = Cast<UNetConnection>(NewPlayer))
+		{
+			NewPlayerController->SetClientHandshakeId(Connection->GetClientHandshakeId());
 		}
 
 		UE_LOG(LogSpawn, Log, TEXT("%s got player %s [%s]"), *NewPlayerController->GetName(), *NewPlayer->GetName(), UniqueId.IsValid() ? *UniqueId->ToString() : TEXT("Invalid"));

@@ -2,7 +2,7 @@
 
 #include "UbaObjectFile.h"
 #include "UbaBinaryReaderWriter.h"
-#include "UbaCompressedObjFileHeader.h"
+#include "UbaCompressedFileHeader.h"
 #include "UbaFileAccessor.h"
 #include "UbaObjectFileCoff.h"
 #include "UbaObjectFileElf.h"
@@ -12,9 +12,9 @@
 
 namespace uba
 {
-	u8 SymbolFileVersion = 1;
+	u8 SymbolFileVersion = 2;
 
-	ObjectFile* ObjectFile::OpenAndParse(Logger& logger, const tchar* filename)
+	ObjectFile* ObjectFile::OpenAndParse(Logger& logger, ObjectFileParseMode parseMode, const tchar* filename)
 	{
 		auto file = new FileAccessor(logger, filename);
 		auto fileGuard = MakeGuard([&]() { delete file; });
@@ -22,7 +22,7 @@ namespace uba
 		if (!file->OpenMemoryRead())
 			return nullptr;
 
-		ObjectFile* objectFile = Parse(logger, file->GetData(), file->GetSize(), filename);
+		ObjectFile* objectFile = Parse(logger, parseMode, file->GetData(), file->GetSize(), filename);
 		if (!objectFile)
 			return nullptr;
 
@@ -31,15 +31,15 @@ namespace uba
 		return objectFile;
 	}
 
-	ObjectFile* ObjectFile::Parse(Logger& logger, u8* data, u64 dataSize, const tchar* hint)
+	ObjectFile* ObjectFile::Parse(Logger& logger, ObjectFileParseMode parseMode, u8* data, u64 dataSize, const tchar* hint)
 	{
 		ObjectFile* objectFile = nullptr;
 
 		bool ownsData = false;
-		if (dataSize >= sizeof(CompressedObjFileHeader) && ((CompressedObjFileHeader*)data)->IsValid())
+		if (dataSize >= sizeof(CompressedFileHeader) && ((CompressedFileHeader*)data)->IsValid())
 		{
-			u64 decompressedSize = *(u64*)(data + sizeof(CompressedObjFileHeader));
-			u8* readPos = data + sizeof(CompressedObjFileHeader) + 8;
+			u64 decompressedSize = *(u64*)(data + sizeof(CompressedFileHeader));
+			u8* readPos = data + sizeof(CompressedFileHeader) + 8;
 
 			u8* decompressedData = (u8*)malloc(decompressedSize);
 			u8* writePos = decompressedData;
@@ -60,7 +60,7 @@ namespace uba
 					OodleLZ_FuzzSafe_Yes, OodleLZ_CheckCRC_No, OodleLZ_Verbosity_None, NULL, 0, NULL, NULL, decoderMem, decoredMemSize);
 				if (decompLen != decompressedBlockSize)
 				{
-					logger.Error(TC("Failed to decompress file %s"), hint);
+					logger.Error(TC("Failed to decompress file %s (Compressed size %llu)"), hint, dataSize);
 					return nullptr;
 				}
 
@@ -86,7 +86,7 @@ namespace uba
 		{
 			if (ownsData)
 				free(data);
-			logger.Error(TC("Unknown object file format. Maybe msvc FE IL? (%s)"), hint);
+			logger.Error(TC("Unknown object file format (Size %llu). Maybe msvc FE IL? (%s)"), dataSize, hint);
 			return nullptr;
 		}
 
@@ -94,7 +94,7 @@ namespace uba
 		objectFile->m_dataSize = dataSize;
 		objectFile->m_ownsData = ownsData;
 
-		if (objectFile->Parse(logger, hint))
+		if (objectFile->Parse(logger, parseMode, hint))
 			return objectFile;
 
 		if (ownsData)
@@ -106,6 +106,9 @@ namespace uba
 	bool ObjectFile::CopyMemoryAndClose()
 	{
 		u8* data = (u8*)malloc(m_dataSize);
+		UBA_ASSERT(false);
+		if (!data)
+			return false;
 		memcpy(data, m_data, m_dataSize);
 		if (m_ownsData)
 			free(m_data);
@@ -116,38 +119,15 @@ namespace uba
 		return true;
 	}
 
-	bool ObjectFile::StripExports(Logger& logger)
-	{
-		return StripExports(logger, m_data, {});
-	}
-
-	bool ObjectFile::WriteImportsAndExports(Logger& logger, MemoryBlock& memoryBlock)
+	bool ObjectFile::WriteImportsAndExports(Logger& logger, MemoryBlock& memoryBlock, bool verbose)
 	{
 		auto write = [&](const void* data, u64 dataSize) { memcpy(memoryBlock.Allocate(dataSize, 1, TC("ObjectFile::WriteImportsAndExports")), data, dataSize); };
-
-		write(&SymbolFileVersion, 1);
-		write(&m_type, 1);
-
-		// Write all imports
-		for (auto& symbol : m_imports)
-		{
-			write(symbol.c_str(), symbol.size());
-			write("", 1);
-		}
-		write("", 1);
-
-		// Write all exports
-		for (auto& kv : m_exports)
-		{
-			write(kv.first.c_str(), kv.first.size());
-			write(kv.second.extra.c_str(), kv.second.extra.size());
-			write("", 1);
-		}
-		write("", 1);
+		if (!WriteImportsAndExports(logger, write, verbose))
+			return false;
 		return true;
 	}
 
-	bool ObjectFile::WriteImportsAndExports(Logger& logger, const tchar* exportsFilename)
+	bool ObjectFile::WriteImportsAndExports(Logger& logger, const tchar* exportsFilename, bool verbose)
 	{
 		FileAccessor exportsFile(logger, exportsFilename);
 		if (!exportsFile.CreateWrite())
@@ -158,26 +138,52 @@ namespace uba
 		auto flush = [&]() { exportsFile.Write(buffer, bufferPos); bufferPos = 0; };
 		auto write = [&](const void* data, u64 dataSize) { if (bufferPos + dataSize > sizeof(buffer)) flush(); memcpy(buffer + bufferPos, data, dataSize); bufferPos += dataSize; };
 
-		// Write all imports
-		for (auto& symbol : m_imports)
-		{
-			write(symbol.c_str(), symbol.size());
-			write("", 1);
-		}
-		write("", 1);
-
-		// Write all exports
-		for (auto& kv : m_exports)
-		{
-			write(kv.first.c_str(), kv.first.size());
-			write(kv.second.extra.c_str(), kv.second.extra.size());
-			write("", 1);
-		}
-		write("", 1);
+		if (!WriteImportsAndExports(logger, write, verbose))
+			return false;
 
 		flush();
 
 		return exportsFile.Close();
+	}
+
+	template<typename WriteFunc>
+	bool ObjectFile::WriteImportsAndExports(Logger& logger, const WriteFunc& write, bool verbose)
+	{
+		write(&SymbolFileVersion, 1);
+		write(&m_type, 1);
+		write(&verbose, 1);
+
+		// Write all imports
+		for (auto& symbol : m_imports)
+		{
+			write(symbol.c_str(), symbol.size());
+			write("\n", 1);
+		}
+		write("\n", 1);
+
+		if (verbose)
+		{
+			// Write all exports
+			for (auto& kv : m_exports)
+			{
+				write(kv.second.symbol.c_str(), kv.second.symbol.size());
+				if (kv.second.isData)
+					write(",DATA", 5);
+				write("\n", 1);
+			}
+			write("\n", 1);
+		}
+		else
+		{
+			u32 count = u32(m_exports.size());
+			write(&count, sizeof(count));
+			for (auto& kv : m_exports)
+			{
+				write(&kv.first, sizeof(StringKey));
+				write(&kv.second.isData, 1);
+			}
+		}
+		return true;
 	}
 
 	const char* ObjectFile::GetLibName()
@@ -195,7 +201,7 @@ namespace uba
 
 	void ObjectFile::RemoveExportedSymbol(const char* symbol)
 	{
-		m_exports.erase(symbol);
+		m_exports.erase(ToStringKeyRaw(symbol, strlen(symbol)));
 	}
 
 	const tchar* ObjectFile::GetFileName() const
@@ -218,7 +224,7 @@ namespace uba
 		return m_potentialDuplicates;
 	}
 
-	bool ObjectFile::CreateExtraFile(Logger& logger, const StringView& extraObjFilename, const StringView& moduleName, const StringView& platform, const UnorderedSymbols& allExternalImports, const UnorderedSymbols& allInternalImports, const UnorderedExports& allExports, bool includeExportsInFile)
+	bool ObjectFile::CreateExtraFile(Logger& logger, const StringView& extraObjFilename, const StringView& moduleName, const StringView& platform, const AllExternalImports& allExternalImports, const UnorderedSymbols& allInternalImports, const AllExports& allExports, const ExtraExports& extraExports, bool includeExportsInFile)
 	{
 		ObjectFileCoff objectFileCoff;
 		ObjectFileElf objectFileElf;
@@ -226,11 +232,13 @@ namespace uba
 		MemoryBlock memoryBlock(16*1024*1024);
 
 		bool res;
-		if (platform.Equals(TC("win64")) || platform.Equals(TC("wingdk")) || platform.Equals(TC("xb1")) || platform.Equals(TC("xsx"))) 
+		if (extraObjFilename.EndsWith(TCV(".obj")))
 			res = ObjectFileCoff::CreateExtraFile(logger, platform, memoryBlock, allExternalImports, allInternalImports, allExports, includeExportsInFile);
-		else if (extraObjFilename.EndsWith(TC("dynlist")))
-			res = CreateDynamicListFile(logger, memoryBlock, allExternalImports, allInternalImports, allExports, includeExportsInFile);
-		else if (extraObjFilename.EndsWith(TC("emd")))
+		else if (extraObjFilename.EndsWith(TCV(".dynlist")))
+			res = CreateVersionScript(logger, memoryBlock, allExternalImports, allInternalImports, allExports, extraExports, includeExportsInFile, true);
+		else if (extraObjFilename.EndsWith(TCV(".ldscript")))
+			res = CreateVersionScript(logger, memoryBlock, allExternalImports, allInternalImports, allExports, extraExports, includeExportsInFile, false);
+		else if (extraObjFilename.EndsWith(TCV(".emd")))
 			res = CreateEmdFile(logger, memoryBlock, moduleName, allExternalImports, allInternalImports, allExports, includeExportsInFile);
 		else
 			res = ObjectFileElf::CreateExtraFile(logger, platform, memoryBlock, allExternalImports, allInternalImports, allExports, includeExportsInFile);
@@ -253,64 +261,111 @@ namespace uba
 		FileAccessor symFile(logger, filename);
 		if (!symFile.OpenMemoryRead())
 			return false;
+		if (symFile.GetSize() == 0)
+			return logger.Error(TC("%s - Import/export file corrupt (size 0)"), filename);
+
 		auto readPos = (const char*)symFile.GetData();
 
 		u8 version = *(u8*)readPos++;
 		if (SymbolFileVersion != version)
-			return logger.Error(TC("%s - Import/export file version mismatch"), filename);
+			return logger.Error(TC("%s - Import/export file version mismatch (application version %u, file version %u)"), filename, SymbolFileVersion, version);
 
 		type = *(const ObjectFileType*)readPos++;
+		bool verbose = *(bool*)readPos++;
 
-		while (*readPos)
+		while (*readPos != '\n')
 		{
-			auto strEnd = strlen(readPos);
-			imports.insert(std::string(readPos, readPos + strEnd));
-			readPos = readPos + strEnd + 1;
+			auto start = readPos;
+			while (*readPos != '\n')
+				++readPos;
+			imports.insert(std::string(start, readPos - start));
+			++readPos;
 		}
 		++readPos;
 
-		while (*readPos)
+		if (verbose)
 		{
-			auto strEnd = strlen(readPos);
-			ExportInfo info;
-			if (const char* comma = strchr(readPos, ','))
+			while (*readPos != '\n')
 			{
-				strEnd = comma - readPos;
-				info.extra = comma;
+				auto start = readPos;(void)start;
+				const char* comma = nullptr;
+				while (*readPos != '\n')
+				{
+					if (*readPos == ',')
+						comma = readPos;
+					++readPos;
+				}
+
+				auto end = readPos;
+
+				ExportInfo info;
+				if (comma)
+				{
+					end = comma;
+					info.isData = true;
+				}
+				//info.symbol.assign(start, end - start);
+				exports.emplace(ToStringKeyRaw(start, end - start), std::move(info));
+				++readPos;
 			}
-			exports.emplace(std::string(readPos, readPos + strEnd), info);
-			readPos = readPos + strEnd + 1;
+		}
+		else
+		{
+			u32 count = *(u32*)readPos;
+			readPos += sizeof(u32);
+			while (count--)
+			{
+				StringKey key = *(StringKey*)readPos;
+				readPos += sizeof(StringKey);
+				u8 isData = *readPos != 0;
+				++readPos;
+				ExportInfo info;
+				info.isData = isData;
+				exports.emplace(key, info);
+			}
 		}
 		return true;
 	}
 
-	bool ObjectFile::CreateDynamicListFile(Logger& logger, MemoryBlock& memoryBlock, const UnorderedSymbols& allExternalImports, const UnorderedSymbols& allInternalImports, const UnorderedExports& allExports, bool includeExportsInFile)
+	bool ObjectFile::CreateVersionScript(Logger& logger, MemoryBlock& memoryBlock, const AllExternalImports& allExternalImports, const UnorderedSymbols& allInternalImports, const AllExports& allExports, const ExtraExports& extraExports, bool includeExportsInFile, bool isDynList)
 	{
 		auto WriteString = [&](const char* str, u64 strLen) { memcpy(memoryBlock.Allocate(strLen, 1, TC("")), str, strLen); };
 
-		//WriteString("VERSION ", 8);
-		WriteString("{", 1);
-
 		bool isFirst = true;
-		for (auto& symbol : allExports)
+		auto WriteSymbol = [&](const char* str, u64 strLen)
+			{
+				if (isFirst)
+					WriteString("global:\n", 8);
+				WriteString(str, strLen);
+				WriteString(";\n", 2);
+				isFirst = false;
+			};
+
+		//WriteString("VERSION ", 8);
+		WriteString("{\n", 2);
+
+		for (auto& imp : allExternalImports)
 		{
-			//if (strncmp(symbol.first.c_str(), "_ZTV", 4) != 0)
-			//	continue;
-			if (allExternalImports.find(symbol.first) == allExternalImports.end())
-				continue;
-			if (isFirst)
-				WriteString("global: ", 8);
-			WriteString(symbol.first.c_str(), symbol.first.size());
-			WriteString(";", 1);
-			isFirst = false;
+			StringKey impKey = ToStringKeyRaw(imp.c_str(), imp.size());
+			auto findIt = allExports.find(impKey);
+			if (findIt != allExports.end())
+				WriteSymbol(imp.c_str(), imp.size());
 		}
-		//WriteString("local: *;", 9);
+
+		for (auto& symbol : extraExports)
+			WriteSymbol(symbol.c_str(), symbol.size());
+
+		if (!isDynList)
+			WriteString("local: *;\n", 10);
+		else if (isFirst)
+			WriteSymbol("ThisIsAnUnrealEngineModule", 26); // Workaround for tool not liking empty lists
+
 		WriteString("};", 2);
 
 		return true;
 	}
 
-	bool ObjectFile::CreateEmdFile(Logger& logger, MemoryBlock& memoryBlock, const StringView& moduleName, const UnorderedSymbols& allExternalImports, const UnorderedSymbols& allInternalImports, const UnorderedExports& allExports, bool includeExportsInFile)
+	bool ObjectFile::CreateEmdFile(Logger& logger, MemoryBlock& memoryBlock, const StringView& moduleName, const AllExternalImports& allExternalImports, const UnorderedSymbols& allInternalImports, const AllExports& allExports, bool includeExportsInFile)
 	{
 		auto WriteString = [&](const char* str, u64 strLen) { memcpy(memoryBlock.Allocate(strLen, 1, TC("")), str, strLen); };
 
@@ -319,19 +374,23 @@ namespace uba
 
 		WriteString("Library: ", 9);
 		WriteString(moduleName2, moduleNameLen);
-		WriteString(" { export: {\r\n", 14);
+		WriteString(" { export: {\n", 13);
 
 		bool symbolAdded = false;
-		for (auto& symbol : allExports)
-			if (allExternalImports.find(symbol.first) != allExternalImports.end())
-			{
-				WriteString(symbol.first.c_str(), symbol.first.size());
-				WriteString("\r\n", 2);
-				symbolAdded = true;
-			}
+
+		for (auto& imp : allExternalImports)
+		{
+			StringKey impKey = ToStringKeyRaw(imp.c_str(), imp.size());
+			auto findIt = allExports.find(impKey);
+			if (findIt == allExports.end())
+				continue;
+			WriteString(imp.c_str(), imp.size());
+			WriteString("\n", 1);
+			symbolAdded = true;
+		}
 
 		if (!symbolAdded)
-			WriteString("ThisIsAnUnrealEngineModule\r\n", 28); // Workaround for tool not liking empty lists
+			WriteString("ThisIsAnUnrealEngineModule\n", 27); // Workaround for tool not liking empty lists
 
 		WriteString("}}", 2);
 

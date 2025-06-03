@@ -9,6 +9,7 @@
 #include "EditorSupportDelegates.h"
 #include "StructUtils/UserDefinedStruct.h"
 #include "InstancedReferenceSubobjectHelper.h"
+#include "ItemPropertyNode.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/ScopeExit.h"
@@ -280,10 +281,13 @@ void FPropertyNode::InitNode(const FPropertyNodeInitParams& InitParams)
 
 		// We are advanced if our parent is advanced or our property is marked as advanced
 		SetNodeFlags(EPropertyNodeFlags::IsAdvanced, ParentNode->HasNodeFlags(EPropertyNodeFlags::IsAdvanced) || bAdvanced );
+
+		SetNodeFlags(EPropertyNodeFlags::ResolveInstanceDataObjects, ParentNode->HasNodeFlags(EPropertyNodeFlags::ResolveInstanceDataObjects));
 	}
 	else
 	{
 		SetNodeFlags(EPropertyNodeFlags::ShowCategories, InitParams.bCreateCategoryNodes );
+		SetNodeFlags(EPropertyNodeFlags::ResolveInstanceDataObjects, InitParams.bResolveInstanceDataObjects );
 	}
 
 	SetNodeFlags(EPropertyNodeFlags::ShouldShowHiddenProperties, InitParams.bForceHiddenPropertyVisibility);
@@ -387,7 +391,9 @@ void FPropertyNode::InitNode(const FPropertyNodeInitParams& InitParams)
 
 		// We require validation is we are on a structure node (the value of the structure may change externally, which invalidates the addresses).
 		const FComplexPropertyNode* ComplexParent = GetParentNode() ? GetParentNode()->AsComplexNode() : nullptr;
-		bRequiresValidation |= ComplexParent && ComplexParent->GetPropertyType() == FComplexPropertyNode::EPT_StandaloneStructure; 
+		bRequiresValidation |= ComplexParent && ComplexParent->GetPropertyType() == FComplexPropertyNode::EPT_StandaloneStructure;
+
+		bRequiresValidation |= HasNodeFlags(EPropertyNodeFlags::SupportsDynamicInstancing);
 		
 		SetNodeFlags( EPropertyNodeFlags::RequiresValidation, bRequiresValidation );
 	}
@@ -449,11 +455,6 @@ namespace FPropertyNodeUtils
  */
 void FPropertyNode::RebuildChildren()
 {
-	if (TSharedPtr<FPropertyNode>& ValueNode = GetOrCreateOptionalValueNode())
-	{
-		return ValueNode->RebuildChildren();
-	}
-
 	CachedReadAddresses.Reset();
 	
 	FStringPrefixTree ExpandedPropertyItemSet;
@@ -489,6 +490,11 @@ void FPropertyNode::RebuildChildren()
 void FPropertyNode::AddChildNode(TSharedPtr<FPropertyNode> InNode)
 {
 	ChildNodes.Add(InNode); 
+}
+
+void FPropertyNode::RemoveAllChildNodes()
+{
+	DestroyTree(false);
 }
 
 void FPropertyNode::ClearCachedReadAddresses( bool bRecursive )
@@ -652,7 +658,8 @@ FObjectPropertyNode* FPropertyNode::FindRootObjectItemParent()
 
 bool FPropertyNode::DoesChildPropertyRequireValidation(FProperty* InChildProp)
 {
-	return InChildProp != nullptr && (CastField<FObjectProperty>(InChildProp) != nullptr || CastField<FStructProperty>(InChildProp) != nullptr);
+	return InChildProp != nullptr && (CastField<FObjectProperty>(InChildProp) || CastField<FStructProperty>(InChildProp) || CastField<FArrayProperty>(InChildProp) 
+			|| CastField<FSetProperty>(InChildProp) || CastField<FMapProperty>(InChildProp) || CastField<FOptionalProperty>(InChildProp));
 }
 
 void FPropertyNode::MarkChildrenAsRebuilt()
@@ -667,14 +674,13 @@ void FPropertyNode::MarkChildrenAsRebuilt()
 
 /** 
  * Used to see if any data has been destroyed from under the property tree.
+ *
+ * Note: The details panel is completely reliant on this to return a result which refreshes the UI for array/set/map actions...
+ *	they should be refreshing their UI when performing their actions (add, clear, etc) but debugging has shown this function
+ *	returning to `SDetailsViewBase::Tick` and setting `bUpdateFilteredDetails` to true is what actually causes the UI to refresh.
  */
 EPropertyDataValidationResult FPropertyNode::EnsureDataIsValid()
 {
-	if (TSharedPtr<FPropertyNode>& ValueNode = GetOrCreateOptionalValueNode())
-	{
-		return ValueNode->EnsureDataIsValid();
-	}
-
 	bool bValidateChildren = !HasNodeFlags(EPropertyNodeFlags::SkipChildValidation);
 	bool bValidateChildrenKeyNodes = false;		// by default, we don't check this, since it's just for Map properties
 
@@ -712,6 +718,7 @@ EPropertyDataValidationResult FPropertyNode::EnsureDataIsValid()
 			FSetProperty* SetProperty = CastField<FSetProperty>(MyProperty);
 			FMapProperty* MapProperty = CastField<FMapProperty>(MyProperty);
 			FStructProperty* StructProperty = CastField<FStructProperty>(MyProperty);
+			FOptionalProperty* OptionalProperty = CastField<FOptionalProperty>(MyProperty);
 
 			//default to unknown array length
 			int32 NumArrayChildren = -1;
@@ -739,6 +746,10 @@ EPropertyDataValidationResult FPropertyNode::EnsureDataIsValid()
 
 				ContainerElementProperty = MapProperty->ValueProp;
 			}
+			else if (OptionalProperty)
+			{
+				ContainerElementProperty = OptionalProperty->GetValueProperty();
+			}
 
 			bValidateChildren = DoesChildPropertyRequireValidation(ContainerElementProperty);
 
@@ -749,8 +760,13 @@ EPropertyDataValidationResult FPropertyNode::EnsureDataIsValid()
 			bool bObjectPropertyNull = true;
 
 			//Edit inline properties can change underneath the window
-			bool bIgnoreChangingChildren = !(HasNodeFlags(EPropertyNodeFlags::EditInlineNew) || HasNodeFlags(EPropertyNodeFlags::ShowInnerObjectProperties));
-			//ignore this node if the consistency check should happen for the children
+			bool bIgnoreChangingChildren = !(
+				HasNodeFlags(EPropertyNodeFlags::EditInlineNew) ||
+				HasNodeFlags(EPropertyNodeFlags::ShowInnerObjectProperties) ||
+			 	HasNodeFlags(EPropertyNodeFlags::DynamicInstance)
+			);
+
+			//ignore this node if the consistency check should happen for theW children
 			bool bIgnoreStaticArray = (Property->ArrayDim > 1) && (ArrayIndex == -1);
 
 			//if this node can't possibly have children (or causes a circular reference loop) then ignore this as a object property
@@ -833,15 +849,18 @@ EPropertyDataValidationResult FPropertyNode::EnsureDataIsValid()
 				if (ObjectProperty && !bIgnoreAllMismatch)
 				{
 					UObject* Obj = ObjectProperty->GetObjectPropertyValue(Addr);
-					UE::FPropertyBagRepository& Repository = UE::FPropertyBagRepository::Get();
-					if (UObject* Found = Repository.FindInstanceDataObject(Obj))
+					if (HasNodeFlags(EPropertyNodeFlags::ResolveInstanceDataObjects))
 					{
-						Obj = Found;
+						UE::FPropertyBagRepository& Repository = UE::FPropertyBagRepository::Get();
+						if (UObject* Found = Repository.FindInstanceDataObject(Obj))
+						{
+							Obj = Found;
+						}
 					}
 					if (IsValid(Obj))
 					{
-						if (!bShowInnerObjectPropertiesObjectChanged && 
-							HasNodeFlags(EPropertyNodeFlags::ShowInnerObjectProperties|EPropertyNodeFlags::EditInlineNew) && 
+						if (!bShowInnerObjectPropertiesObjectChanged &&
+							HasNodeFlags(EPropertyNodeFlags::DynamicInstance|EPropertyNodeFlags::ShowInnerObjectProperties|EPropertyNodeFlags::EditInlineNew) && 
 							ChildNodes.Num() == 1)
 						{
 							bool bChildObjectFound = false;
@@ -863,6 +882,13 @@ EPropertyDataValidationResult FPropertyNode::EnsureDataIsValid()
 						bObjectPropertyNull = false;
 						break;
 					}
+				}
+
+				if (OptionalProperty && !bIgnoreAllMismatch)
+				{
+					uint32 bIsSet = OptionalProperty->IsSet(Addr);
+					// re-use `bArrayHasNewItem` as its logic is what we end up wanting exactly
+					bArrayHasNewItem = bIsSet != GetNumChildNodes();
 				}
 			}
 
@@ -1526,13 +1552,52 @@ void FPropertyNode::ToggleEditConditionState()
 
 	bool OldValue = true;
 
+	const bool bIsSparse = HasNodeFlags(EPropertyNodeFlags::IsSparseClassData);
+	
 	FComplexPropertyNode* ComplexParentNode = FindComplexParent();
-	for (int32 Index = 0; Index < ComplexParentNode->GetInstancesNum(); ++Index)
-	{
-		uint8* ValuePtr = ComplexParentNode->GetValuePtrOfInstance(Index, EditConditionProperty, MyParentNode);
 
-		OldValue &= EditConditionProperty->GetPropertyValue(ValuePtr);
-		EditConditionProperty->SetPropertyValue(ValuePtr, !OldValue);
+	if (!bIsSparse)
+	{
+		
+		for (int32 Index = 0; Index < ComplexParentNode->GetInstancesNum(); ++Index)
+		{
+			uint8* ValuePtr = ComplexParentNode->GetValuePtrOfInstance(Index, EditConditionProperty, MyParentNode);
+
+			OldValue &= EditConditionProperty->GetPropertyValue(ValuePtr);
+			EditConditionProperty->SetPropertyValue(ValuePtr, !OldValue);
+		}
+	}
+	else
+	{
+		// The strategy for getting the pointer to the vaue of the edit condition is to use the value pointer of the property
+		// that is being conditioned and then walk back that property's offset to find the owning struct's base address. 
+		// This owning struct's base address is then offset forward by the edit condition's property to find the edit condition's value pointer.
+		// 
+		// The assumption is that the edit condition property is on the same struct/class as the property that is being "conditioned".
+		// 
+		// Since the edit condition is inline, there will not be a PropertyNode available, therefore it is necessary to use
+		// the FProperty API to find the value pointer for the edit condition.
+		//
+		// It is also not possible to use the conditioned property's parent node as above since the parent may not point to the struct that either
+		// property is in.  In the case of property directly on the SparseClassData, the parent node is often a category or object node.
+		// 
+		// Care must also be taken for properties in sparse class data structs that are sub-structs containers within the sparse class data.
+		// Therefore, no assumptions can be made about the relationship between the sparse class data's pointer and the offset of the properties
+		// that are conditioned or used as edit conditions without walking up that relationship chain.
+		FObjectPropertyNode* ObjectPropertyNode = ComplexParentNode->AsObjectNode();
+		if (ObjectPropertyNode)
+		{
+			for (int32 Index = 0; Index < ObjectPropertyNode->GetInstancesNum(); ++Index)
+			{
+				UObject* Object = ObjectPropertyNode->GetUObject(Index);
+				uint8* ConditionedPropertyAddress = GetValueAddressFromObject(Object);
+				const int32 ConditionedPropertyOffset = GetProperty()->GetOffset_ForInternal();
+				uint8* OwningStructStartAddress = ConditionedPropertyAddress - ConditionedPropertyOffset;
+				uint8* ValuePtr = EditConditionProperty->ContainerPtrToValuePtr<uint8>(OwningStructStartAddress);
+				OldValue &= EditConditionProperty->GetPropertyValue(ValuePtr);
+				EditConditionProperty->SetPropertyValue(ValuePtr, !OldValue);
+			}
+		}
 	}
 
 	// Propagate the value change to any instances if we're editing a template object
@@ -1547,9 +1612,22 @@ void FPropertyNode::ToggleEditConditionState()
 			{
 				TArray<UObject*> ArchetypeInstances;
 				Object->GetArchetypeInstances(ArchetypeInstances);
+				
 				for (int32 InstanceIndex = 0; InstanceIndex < ArchetypeInstances.Num(); ++InstanceIndex)
 				{
-					uint8* ArchetypeBaseOffset = MyParentNode->GetValueAddressFromObject(ArchetypeInstances[InstanceIndex]);
+					uint8* ArchetypeBaseOffset;
+					if (!bIsSparse)
+					{
+						ArchetypeBaseOffset = MyParentNode->GetValueAddressFromObject(ArchetypeInstances[InstanceIndex]);
+					}
+					else
+					{
+						uint8* ConditionedPropertyAddress = GetValueAddressFromObject(ArchetypeInstances[InstanceIndex]);
+						const int32 ConditionedPropertyOffset = GetProperty()->GetOffset_ForInternal();
+						uint8* OwningStructStartAddress = ConditionedPropertyAddress - ConditionedPropertyOffset;
+						ArchetypeBaseOffset = OwningStructStartAddress;
+					}
+					
 					uint8* ArchetypeValueAddr = EditConditionProperty->ContainerPtrToValuePtr<uint8>(ArchetypeBaseOffset);
 
 					// Only propagate if the current value on the instance matches the previous value on the template.
@@ -2462,6 +2540,13 @@ bool FPropertyNode::GetDiffersFromDefault(const uint8* PropertyValueAddress, con
 				bDiffersFromDefaultValue = true;
 			}
 		}
+		else if (const FOptionalProperty* OuterOptionalProperty = InProperty->GetOwner<FOptionalProperty>())
+		{
+			if (!OuterOptionalProperty->IsSet(DefaultPropertyValueBaseAddress))
+			{
+				bDiffersFromDefaultValue = true;
+			}
+		}
 	}
 
 	if (!bDiffersFromDefaultValue)
@@ -2823,18 +2908,15 @@ bool FPropertyNode::IsReorderable()
 bool FPropertyNode::AdjustEnumPropDisplayName( UEnum *InEnum, FString& DisplayName ) const
 {
 	// see if we have alternate text to use for displaying the value
-	UMetaData* PackageMetaData = InEnum->GetOutermost()->GetMetaData();
-	if (PackageMetaData)
+	FMetaData& PackageMetaData = InEnum->GetPackage()->GetMetaData();
+	FName AltDisplayName = FName(*(DisplayName+TEXT(".DisplayName")));
+	FString ValueText = PackageMetaData.GetValue(InEnum, AltDisplayName);
+	if (ValueText.Len() > 0)
 	{
-		FName AltDisplayName = FName(*(DisplayName+TEXT(".DisplayName")));
-		FString ValueText = PackageMetaData->GetValue(InEnum, AltDisplayName);
-		if (ValueText.Len() > 0)
-		{
-			// use the alternate text for this enum value
-			DisplayName = ValueText;
-			return true;
-		}
-	}	
+		// use the alternate text for this enum value
+		DisplayName = ValueText;
+		return true;
+	}
 
 	//DisplayName has been unmodified
 	return false;
@@ -2930,6 +3012,17 @@ void FPropertyNode::FilterNodes( const TArray<FString>& InFilterStrings, const b
 						AcceptableNames.Add(TitlePropertyValue);
 					}
 				}
+			}
+		}
+
+		// Check keywords on the property.
+		static const FName KeywordPropertyName = FName(TEXT("Keywords"));
+		if (GetProperty())
+		{
+			const FString& KeywordProperty = GetProperty()->GetMetaData(KeywordPropertyName);
+			if (!KeywordProperty.IsEmpty())
+			{
+				AcceptableNames.Add(KeywordProperty);
 			}
 		}
 
@@ -3211,8 +3304,6 @@ void FPropertyNode::NotifyPostChange( FPropertyChangedEvent& InPropertyChangedEv
 					FPropertyChangedEvent ChangedEvent = InPropertyChangedEvent;
 					if (CurProperty != InPropertyChangedEvent.Property)
 					{
-						// Parent object node property. Reset property and leave the event type as unspecified since we dont pass in the exact leaf property.
-						ChangedEvent.ChangeType = EPropertyChangeType::Unspecified;
 						ChangedEvent.Property = CurProperty;
 						ChangedEvent.MemberProperty = CurProperty;
 					}
@@ -3523,7 +3614,7 @@ TSharedRef<FEditPropertyChain> FPropertyNode::BuildPropertyChain( FProperty* InP
 
 	const FPropertyNode* ItemNode = this;
 
-	const FComplexPropertyNode* ComplexNode = FindComplexParent();
+	const FComplexPropertyNode* ComplexNode = FindObjectItemParent();
 	FProperty* MemberProperty = InProperty;
 
 	do
@@ -3618,15 +3709,27 @@ bool FPropertyNode::ParentOrSelfHasMetaData(const FName& MetaDataKey) const
 	return false;
 }
 
+FProperty* FPropertyNode::GetMetaDataProperty()
+{
+	FProperty* MetaDataProperty = GetProperty();
+
+	// If we are part of an array, we need to take our meta-data from the array property
+	if (GetArrayIndex() != INDEX_NONE)
+	{
+		FPropertyNode* ParentNode = GetParentNode();
+		if (ParentNode)
+		{
+			MetaDataProperty = ParentNode->GetProperty();
+		}
+	}
+	
+	return MetaDataProperty;
+}
+
 void FPropertyNode::InvalidateCachedState()
 {
 	bUpdateDiffersFromDefault = true;
 	bUpdateEditConstState = true;
-
-	if (OptionalValueNode.IsValid())
-	{
-		OptionalValueNode->InvalidateCachedState();
-	}
 
 	for( TSharedPtr<FPropertyNode>& ChildNode : ChildNodes )
 	{
@@ -3810,6 +3913,7 @@ void FPropertyNode::DuplicateArrayEntry(FProperty* NodeProperty, FScriptArrayHel
 	}
 	else if (NodeProperty->HasAnyPropertyFlags(CPF_ContainsInstancedReference))
 	{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		// If this is a container with instanced references within it the new entry will reference the old subobjects
 		// Go through and duplicate the subobjects so that each container has unique instances
 		FInstancedPropertyPath NodePropertyPath(NodeProperty);
@@ -3822,6 +3926,7 @@ void FPropertyNode::DuplicateArrayEntry(FProperty* NodeProperty, FScriptArrayHel
 				((FObjectProperty*)Ref.PropertyPath.Head())->SetObjectPropertyValue(PropertyValueAddress, DuplicateObject(Obj, Obj->GetOuter()));
 			}
 		);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 }
 
@@ -3986,10 +4091,10 @@ void FPropertyNode::PropagatePropertyChange( UObject* ModifiedObject, const TCHA
 			GetDerivedClasses(Object->GetClass(), Children);
 			for (UClass* ChildClass : Children)
 			{
-				if (ChildClass->ClassDefaultObject &&
+				if (ChildClass->GetDefaultObject(false) &&
 					!ChildClass->GetPackage()->HasAnyFlags(RF_Transient))
 				{
-					ArchetypeInstances.Add(ChildClass->ClassDefaultObject);
+					ArchetypeInstances.Add(ChildClass->GetDefaultObject(false));
 				}
 			}
 		}

@@ -95,11 +95,11 @@ void SetCullingViewOverrides(FViewInfo const* InCullingView, Nanite::FPackedView
 		// Culling uses main view for distance and screen size.
 		InOutParams.bUseCullingViewOverrides = true;
 		InOutParams.CullingViewOrigin = InCullingView->ViewMatrices.GetViewOrigin();
-		InOutParams.CullingViewScreenMultiple = FMath::Max(InCullingView->ViewMatrices.GetProjectionMatrix().M[0][0], InCullingView->ViewMatrices.GetProjectionMatrix().M[1][1]);
 		// We bake the view lod scales into ScreenMultiple since the two things are always used together.
 		const float LODDistanceScale = GetCachedScalabilityCVars().StaticMeshLODDistanceScale * InCullingView->LODDistanceFactor;
-		InOutParams.CullingViewScreenMultiple /= LODDistanceScale;
+		InOutParams.CullingViewScreenMultipleSq = FMath::Square(FMath::Max(InCullingView->ViewMatrices.GetProjectionMatrix().M[0][0], InCullingView->ViewMatrices.GetProjectionMatrix().M[1][1]) / LODDistanceScale);
 		InOutParams.CullingViewMinRadiusTestFactorSq = FMath::Square(InCullingView->LODDistanceFactor * InOutParams.MinBoundsRadius);
+		InOutParams.SceneRendererPrimaryViewId = InCullingView->SceneRendererPrimaryViewId;
 	}
 	else
 	{
@@ -128,7 +128,7 @@ FPackedView CreatePackedView( const FPackedViewParams& Params )
 	// We bake the view lod scales into ScreenMultiple since the two things are always used together.
 	const float ViewDistanceLODScale = GetCachedScalabilityCVars().StaticMeshLODDistanceScale * Params.ViewLODDistanceFactor;
 	const float ScreenMultiple = FMath::Max(Params.ViewMatrices.GetProjectionMatrix().M[0][0], Params.ViewMatrices.GetProjectionMatrix().M[1][1]) / ViewDistanceLODScale;
-	const float CullingViewScreenMulitple = Params.bUseCullingViewOverrides && Params.CullingViewScreenMultiple > 0.f ? Params.CullingViewScreenMultiple : ScreenMultiple;
+	const float CullingViewScreenMultipleSq = Params.bUseCullingViewOverrides && Params.CullingViewScreenMultipleSq > 0.f ? Params.CullingViewScreenMultipleSq : FMath::Square(ScreenMultiple);
 
 	const FDFVector3 PrevPreViewTranslation(Params.PrevViewMatrices.GetPreViewTranslation());
 
@@ -147,7 +147,7 @@ FPackedView CreatePackedView( const FPackedViewParams& Params )
 	PackedView.ViewOriginHighY				= AbsoluteViewOrigin.High.Y;
 	PackedView.ViewOriginHighZ				= AbsoluteViewOrigin.High.Z;
 	PackedView.RangeBasedCullingDistance	= Params.RangeBasedCullingDistance;
-	PackedView.CullingViewScreenMultiple	= CullingViewScreenMulitple;
+	PackedView.CullingViewScreenMultipleSq	= CullingViewScreenMultipleSq;
 	PackedView.CullingViewMinRadiusTestFactorSq	= Params.bUseCullingViewOverrides ? Params.CullingViewMinRadiusTestFactorSq : FMath::Square(Params.ViewLODDistanceFactor * Params.MinBoundsRadius);
 
 	PackedView.PrevTranslatedWorldToView	= FMatrix44f(Params.PrevViewMatrices.GetOverriddenTranslatedViewMatrix()); // LWC_TODO: Precision loss? (and below)
@@ -205,28 +205,30 @@ FPackedView CreatePackedView( const FPackedViewParams& Params )
 	PackedView.FirstPersonTransformRowsExceptRow2Z.W =	uint32(FFloat16(FirstPersonTransform.M[2][0]).Encoded) | (uint32(FFloat16(FirstPersonTransform.M[2][1]).Encoded) << 16u);	// Row2 XY
 	PackedView.FirstPersonTransformRow2Z =				uint32(FFloat16(FirstPersonTransform.M[2][2]).Encoded);																		// Row2 Z
 	
+	PackedView.SceneRendererPrimaryViewId = Params.SceneRendererPrimaryViewId;
+	PackedView.DynamicDepthCullRange = Params.DynamicDepthCullRange;
 	return PackedView;
 
 }
 
 FPackedViewArray* FPackedViewArray::Create(FRDGBuilder& GraphBuilder, const FPackedView& View)
 {
-	FPackedViewArray* ViewArray = GraphBuilder.AllocObject<FPackedViewArray>(1, 1);
+	FPackedViewArray* ViewArray = GraphBuilder.AllocObject<FPackedViewArray>(1);
 	ViewArray->Views.Add(View);
 	return ViewArray;
 }
 
-FPackedViewArray* FPackedViewArray::Create(FRDGBuilder& GraphBuilder, uint32 NumPrimaryViews, uint32 MaxNumMips, ArrayType&& View)
+FPackedViewArray* FPackedViewArray::Create(FRDGBuilder& GraphBuilder, uint32 NumViews, ArrayType&& View)
 {
-	FPackedViewArray* ViewArray = GraphBuilder.AllocObject<FPackedViewArray>(NumPrimaryViews, MaxNumMips);
+	FPackedViewArray* ViewArray = GraphBuilder.AllocObject<FPackedViewArray>(NumViews);
 	ViewArray->Views = Forward<ArrayType&&>(View);
 	checkf(ViewArray->Views.Num() == ViewArray->NumViews, TEXT("Expected View array to have %d elements, but it only has %d"), ViewArray->Views.Num(), ViewArray->NumViews);
 	return ViewArray;
 }
 
-FPackedViewArray* FPackedViewArray::CreateWithSetupTask(FRDGBuilder& GraphBuilder, uint32 NumPrimaryViews, uint32 MaxNumMips, TaskLambdaType&& TaskLambda, UE::Tasks::FPipe* Pipe, bool bExecuteInTask)
+FPackedViewArray* FPackedViewArray::CreateWithSetupTask(FRDGBuilder& GraphBuilder, uint32 NumViews, TaskLambdaType&& TaskLambda, UE::Tasks::FPipe* Pipe, bool bExecuteInTask)
 {
-	FPackedViewArray* ViewArray = GraphBuilder.AllocObject<FPackedViewArray>(NumPrimaryViews, MaxNumMips);
+	FPackedViewArray* ViewArray = GraphBuilder.AllocObject<FPackedViewArray>(NumViews);
 
 	ViewArray->SetupTask = GraphBuilder.AddSetupTask([ViewArray, TaskLambda = MoveTemp(TaskLambda)]
 	{
@@ -264,6 +266,8 @@ FPackedView CreatePackedViewFromViewInfo
 	Params.HZBTestViewRect = InHZBTestViewRect ? *InHZBTestViewRect : View.PrevViewInfo.ViewRect;
 	Params.MaxPixelsPerEdgeMultipler = MaxPixelsPerEdgeMultipler;
 	Params.GlobalClippingPlane = View.GlobalClippingPlane;
+	Params.SceneRendererPrimaryViewId = View.SceneRendererPrimaryViewId;
+
 	return CreatePackedView(Params);
 }
 
@@ -292,9 +296,6 @@ void FGlobalResources::ReleaseRHI()
 		LLM_SCOPE_BYTAG(Nanite);
 
 		PickingBuffers.Reset();
-
-		SplitWorkQueueBuffer.SafeRelease();
-		OccludedPatchesBuffer.SafeRelease();
 
 		MainPassBuffers.StatsRasterizeArgsSWHWBuffer.SafeRelease();
 		PostPassBuffers.StatsRasterizeArgsSWHWBuffer.SafeRelease();

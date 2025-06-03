@@ -119,15 +119,6 @@ struct FWindowsPlatformMisc
 	static CORE_API EProcessDiagnosticFlags GetProcessDiagnostics();
 #endif
 
-#if STATS || ENABLE_STATNAMEDEVENTS
-	static CORE_API void BeginNamedEventFrame();
-	static CORE_API void BeginNamedEvent(const struct FColor& Color, const TCHAR* Text);
-	static CORE_API void BeginNamedEvent(const struct FColor& Color, const ANSICHAR* Text);
-	static CORE_API void EndNamedEvent();
-	static CORE_API void CustomNamedStat(const TCHAR* Text, float Value, const TCHAR* Graph, const TCHAR* Unit);
-	static CORE_API void CustomNamedStat(const ANSICHAR* Text, float Value, const ANSICHAR* Graph, const ANSICHAR* Unit);
-#endif
-
 	FORCEINLINE static void MemoryBarrier() 
 	{
 #if PLATFORM_CPU_X86_FAMILY
@@ -135,6 +126,13 @@ struct FWindowsPlatformMisc
 #elif PLATFORM_CPU_ARM_FAMILY
 		__dmb(_ARM64_BARRIER_SY);
 #endif
+	}
+
+	static CORE_API void AsymmetricThreadFenceHeavy();
+
+	FORCEINLINE static void AsymmetricThreadFenceLight()
+	{
+		_ReadWriteBarrier();
 	}
 
 	static CORE_API bool IsRemoteSession();
@@ -234,8 +232,8 @@ struct FWindowsPlatformMisc
 	// Query the CPUID and parse out various feature bits. This is safe to call multiple times and caches the result internally for rapid access.
 	// Bits are all from the ECPUFeatureBits_X86 namespace.
 	static CORE_API uint32 GetFeatureBits_X86();
-	static CORE_API bool CheckFeatureBit_X86(uint32 FeatureBit_X86) { return (GetFeatureBits_X86() & FeatureBit_X86) != 0; }
-	static CORE_API bool CheckAllFeatureBits_X86(uint32 FeatureBits_X86) { return (GetFeatureBits_X86() & FeatureBits_X86) == FeatureBits_X86; }
+	static bool CheckFeatureBit_X86(uint32 FeatureBit_X86) { return (GetFeatureBits_X86() & FeatureBit_X86) != 0; }
+	static bool CheckAllFeatureBits_X86(uint32 FeatureBits_X86) { return (GetFeatureBits_X86() & FeatureBits_X86) == FeatureBits_X86; }
 #endif
 
 	/**
@@ -244,6 +242,14 @@ struct FWindowsPlatformMisc
 	 * @return	Returns true if instruction-set is supported
 	 */
 	static CORE_API bool HasAVX2InstructionSupport();
+	
+	static CORE_API bool HasTPM2Support();
+	static CORE_API bool HasSecureBootSupport();
+	/**
+	 * Checks whether this device has the required hardware and software capabilities required to run Windows 11.
+	 * @return True if the Windows 11 min spec is met.
+	 */
+	static CORE_API bool SupportsWindows11();
 
 	static CORE_API FString GetCPUVendor();
 	static CORE_API FString GetCPUBrand();
@@ -277,6 +283,9 @@ struct FWindowsPlatformMisc
 	static CORE_API bool NeedsNonoptionalCPUFeaturesCheck();
 	/** @return whether this cpu has timed pause instruction support or not */
 	static CORE_API bool HasTimedPauseCPUFeature();
+
+	/** @return architecture of the host machine (x64, arm64) **/
+	static CORE_API FString GetHostArchitecture();
 
 	/** 
 	 * Provides a simpler interface for fetching and cleanup of registry value queries
@@ -320,9 +329,19 @@ struct FWindowsPlatformMisc
 	}
 
 	/**
-	 * Returns whether the platform is running on battery power or not.
+	 * Returns whether the platform is running on battery power or not. For Windows laptops this is true regardless of charging state.
 	 */
 	static CORE_API bool IsRunningOnBattery();
+
+	/**
+	 * Returns the current battery level between 0 and 100, or -1 if a battery is not present or if the current battery level cannot be retrieved.
+	 */
+	static CORE_API int GetBatteryLevel();
+
+	/**
+	 * Returns whether the platform is currently running with battery saver enabled.
+	 */
+	static CORE_API bool IsUsingBatterySaver();
 
 	FORCEINLINE static void ChooseHDRDeviceAndColorGamut(uint32 DeviceId, uint32 DisplayNitLevel, EDisplayOutputFormat& OutputDevice, EDisplayColorGamut& ColorGamut)
 	{

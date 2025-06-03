@@ -3,7 +3,11 @@
 #pragma once
 
 #include "PCGSettings.h"
+#include "Helpers/PCGDataLayerHelpers.h"
+#include "Helpers/PCGHLODHelpers.h"
 #include "Metadata/PCGObjectPropertyOverride.h"
+
+#include "WorldPartition/DataLayer/DataLayerAsset.h"
 
 #include "PCGCreateTargetActor.generated.h"
 
@@ -40,10 +44,11 @@ protected:
 	virtual TArray<FPCGPinProperties> OutputPinProperties() const override;
 
 	virtual FPCGElementPtr CreateElement() const override;
+#if WITH_EDITOR
+	virtual EPCGChangeType GetChangeTypeForProperty(const FName& InPropertyName) const override;
 	//~End UPCGSettings interface
 
-#if WITH_EDITOR
-	void OnBlueprintChanged(UBlueprint* Blueprint);
+	void OnObjectsReplaced(const TMap<UObject*, UObject*>& InOldToNewInstances);
 	void SetupBlueprintEvent();
 	void TeardownBlueprintEvent();
 
@@ -77,6 +82,15 @@ public:
 	/** Specify a list of functions to be called on the target actor after creation. Functions need to be parameter-less and with "CallInEditor" flag enabled. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings)
 	TArray<FName> PostProcessFunctionNames;
+
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Streaming, meta = (PCG_Overridable))
+	FPCGDataLayerSettings DataLayerSettings;
+
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Streaming, DisplayName = "HLOD Settings", meta = (PCG_Overridable))
+	FPCGHLODSettings HLODSettings;
+
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, AdvancedDisplay)
+	bool bDeleteActorsBeforeGeneration = false;
 
 	PCG_API void SetTemplateActorClass(const TSubclassOf<AActor>& InTemplateActorClass);
 	PCG_API void SetAllowTemplateActorEditing(bool bInAllowTemplateActorEditing);

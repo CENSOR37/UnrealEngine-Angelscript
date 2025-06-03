@@ -6,6 +6,8 @@
 #include "GameFramework/OnlineReplStructs.h"
 #include "PartyTypes.generated.h"
 
+#define UE_API PARTY_API
+
 class USocialParty;
 class UPartyMember;
 
@@ -149,82 +151,58 @@ inline const TCHAR* ToString(EPartyJoinDenialReason Type)
 	{
 	case EPartyJoinDenialReason::NoReason:
 		return TEXT("NoReason");
-		break;
 	case EPartyJoinDenialReason::JoinAttemptAborted:
 		return TEXT("JoinAttemptAborted");
-		break;
 	case EPartyJoinDenialReason::Busy:
 		return TEXT("Busy");
-		break;
 	case EPartyJoinDenialReason::OssUnavailable:
 		return TEXT("OssUnavailable");
-		break;
 	case EPartyJoinDenialReason::PartyFull:
 		return TEXT("PartyFull");
-		break;
 	case EPartyJoinDenialReason::GameFull:
 		return TEXT("GameFull");
-		break;
 	case EPartyJoinDenialReason::NotPartyLeader:
 		return TEXT("NotPartyLeader");
-		break;
 	case EPartyJoinDenialReason::PartyPrivate:
 		return TEXT("PartyPrivate");
-		break;
 	case EPartyJoinDenialReason::JoinerCrossplayRestricted:
 		return TEXT("JoinerCrossplayRestricted");
-		break;
 	case EPartyJoinDenialReason::MemberCrossplayRestricted:
 		return TEXT("MemberCrossplayRestricted");
-		break;
 	case EPartyJoinDenialReason::GameModeRestricted:
 		return TEXT("GameModeRestricted");
-		break;
 	case EPartyJoinDenialReason::Banned:
 		return TEXT("Banned");
-		break;
 	case EPartyJoinDenialReason::NotLoggedIn:
 		return TEXT("NotLoggedIn");
-		break;
 	case EPartyJoinDenialReason::CheckingForRejoin:
 		return TEXT("CheckingForRejoin");
-		break;
 	case EPartyJoinDenialReason::TargetUserMissingPresence:
 		return TEXT("TargetUserMissingPresence");
-		break;
 	case EPartyJoinDenialReason::TargetUserUnjoinable:
 		return TEXT("TargetUserUnjoinable");
-		break;
+	case EPartyJoinDenialReason::TargetUserAway:
+		return TEXT("TargetUserAway");
 	case EPartyJoinDenialReason::AlreadyLeaderInPlatformSession:
 		return TEXT("AlreadyLeaderInPlatformSession");
-		break;
 	case EPartyJoinDenialReason::TargetUserPlayingDifferentGame:
 		return TEXT("TargetUserPlayingDifferentGame");
-		break;
 	case EPartyJoinDenialReason::TargetUserMissingPlatformSession:
 		return TEXT("TargetUserMissingPlatformSession");
-		break;
 	case EPartyJoinDenialReason::PlatformSessionMissingJoinInfo:
 		return TEXT("PlatformSessionMissingJoinInfo");
-		break;
 	case EPartyJoinDenialReason::FailedToStartFindConsoleSession:
 		return TEXT("FailedToStartFindConsoleSession");
-		break;
 	case EPartyJoinDenialReason::MissingPartyClassForTypeId:
 		return TEXT("MissingPartyClassForTypeId");
-		break;
 	case EPartyJoinDenialReason::TargetUserBlocked:
 		return TEXT("TargetUserBlocked");
-		break;
 	case EPartyJoinDenialReason::InvalidJoinInfo:
 		return TEXT("InvalidJoinInfo");
-		break;
 	case EPartyJoinDenialReason::NotFriends:
 		return TEXT("NotFriends");
-		break;
 	default:
 		return TEXT("CustomReason");
-		break;
 	}
 }
 
@@ -345,14 +323,14 @@ public:
 	bool bOnlyLeaderFriendsCanJoin = true;
 
 	bool PARTY_API operator==(const FPartyPrivacySettings& Other) const;
-	bool PARTY_API operator!=(const FPartyPrivacySettings& Other) const { return !operator==(Other); }
+	bool operator!=(const FPartyPrivacySettings& Other) const { return !operator==(Other); }
 
 	FPartyPrivacySettings() {}
 };
 
 
 /** Companion to EPartyJoinDenialReason to lessen the hassle of working with a "customized" enum */
-struct PARTY_API FPartyJoinDenialReason
+struct FPartyJoinDenialReason
 {
 public:
 	FPartyJoinDenialReason() {}
@@ -435,19 +413,19 @@ private:
 	EApprovalAction ApprovalAction = EApprovalAction::Approve;
 };
 
-struct PARTY_API FJoinPartyResult
+struct FJoinPartyResult
 {
 public:
-	FJoinPartyResult(); 
-	FJoinPartyResult(FPartyJoinDenialReason InDenialReason);
-	FJoinPartyResult(EJoinPartyCompletionResult InResult);
-	FJoinPartyResult(EJoinPartyCompletionResult InResult, FPartyJoinDenialReason InDenialReason);
-	FJoinPartyResult(EJoinPartyCompletionResult InResult, int32 InResultSubCode);
+	UE_API FJoinPartyResult(); 
+	UE_API FJoinPartyResult(FPartyJoinDenialReason InDenialReason);
+	UE_API FJoinPartyResult(EJoinPartyCompletionResult InResult);
+	UE_API FJoinPartyResult(EJoinPartyCompletionResult InResult, FPartyJoinDenialReason InDenialReason);
+	UE_API FJoinPartyResult(EJoinPartyCompletionResult InResult, int32 InResultSubCode);
 	
-	void SetDenialReason(FPartyJoinDenialReason InDenialReason);
-	void SetResult(EJoinPartyCompletionResult InResult);
+	UE_API void SetDenialReason(FPartyJoinDenialReason InDenialReason);
+	UE_API void SetResult(EJoinPartyCompletionResult InResult);
 	
-	bool WasSuccessful() const;
+	UE_API bool WasSuccessful() const;
 
 	EJoinPartyCompletionResult GetResult() const { return Result; }
 	FPartyJoinDenialReason GetDenialReason() const { return DenialReason; }
@@ -463,7 +441,7 @@ private:
 
 /** Base for all rep data structs */
 USTRUCT()
-struct PARTY_API FOnlinePartyRepDataBase
+struct FOnlinePartyRepDataBase
 {
 	GENERATED_USTRUCT_BODY()
 	virtual ~FOnlinePartyRepDataBase() {}
@@ -485,8 +463,8 @@ protected:
 	virtual const USocialParty* GetOwnerParty() const { return nullptr; }
 	virtual const UPartyMember* GetOwningMember() const { return nullptr; }
 
-	void LogSetPropertyFailure(const TCHAR* OwningStructTypeName, const TCHAR* PropertyName) const;
-	void LogPropertyChanged(const TCHAR* OwningStructTypeName, const TCHAR* PropertyName, bool bFromReplication) const;
+	UE_API void LogSetPropertyFailure(const TCHAR* OwningStructTypeName, const TCHAR* PropertyName) const;
+	UE_API void LogPropertyChanged(const TCHAR* OwningStructTypeName, const TCHAR* PropertyName, bool bFromReplication) const;
 
 	friend class FPartyDataReplicatorHelper;
 	template <typename, class> friend class TPartyDataReplicator;
@@ -734,6 +712,4 @@ namespace PartyJoinMethod
 	
 }
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "SocialTypes.h"
-#endif
+#undef UE_API

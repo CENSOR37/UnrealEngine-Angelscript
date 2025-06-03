@@ -96,8 +96,9 @@ struct FEffector
 		const FEffectorSettings& InSettings);
 
 	void UpdateChainStates();
-	void UpdateFromInputs(const FBone& SolverRoot);
+	void UpdateFromInputs(const FBone& InSolverRoot, const bool bAllowStretch);
 	float CalculateDistanceToChainRoot() const;
+	float CalculateDistanceToSolveRootAlongBones() const;
 	void ApplyPreferredAngles() const;
 };
 	
@@ -150,7 +151,7 @@ struct FRootPrePullSettings
 };
 
 USTRUCT(BlueprintType)
-struct PBIK_API FPBIKSolverSettings
+struct FPBIKSolverSettings
 {
 	GENERATED_BODY()
 
@@ -221,7 +222,7 @@ public:
 
 	PBIK_API bool Initialize();
 
-	PBIK_API void Solve(const FPBIKSolverSettings& Settings);
+	PBIK_API void Solve(const FPBIKSolverSettings& InSolverSettings);
 
 	PBIK_API void Reset();
 
@@ -276,7 +277,7 @@ private:
 
 	void UpdateBonesFromBodies();
 
-	void SolveConstraints(const FPBIKSolverSettings& Settings);
+	void SolveConstraints(const FPBIKSolverSettings& InSolverSettings);
 	
 	void ApplyRootPrePull(const EPBIKRootBehavior RootBehavior, const FRootPrePullSettings& PrePullSettings);
 	
@@ -306,8 +307,3 @@ private:
 	PBIK::FDebugDraw DebugDraw;
 	friend PBIK::FDebugDraw;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "PBIKBody.h"
-#include "PBIKConstraint.h"
-#endif

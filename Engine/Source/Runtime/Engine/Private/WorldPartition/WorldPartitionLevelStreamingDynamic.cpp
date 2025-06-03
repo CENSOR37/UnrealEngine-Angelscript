@@ -99,6 +99,7 @@ UWorldPartitionLevelStreamingDynamic* UWorldPartitionLevelStreamingDynamic::Load
 
 	// Assign a dummy runtime cell to ensure that code that is testing for IsWorldPartitionRuntimeCell() behaves as expected
 	UWorldPartitionRuntimeLevelStreamingCell* StreamingCell = NewObject<UWorldPartitionRuntimeLevelStreamingCell>(LevelStreaming, NAME_None, RF_Transient);
+	StreamingCell->RuntimeCellData = NewObject<UWorldPartitionRuntimeCellData>(StreamingCell);
 	LevelStreaming->StreamingCell = StreamingCell;
 	
 	LevelStreaming->LevelTransform = FTransform::Identity;
@@ -231,8 +232,7 @@ bool UWorldPartitionLevelStreamingDynamic::RequestLevel(UWorld* InPersistentWorl
 	const FString WorldAssetPackageName = GetWorldAssetPackageName();
 
 	// Can not load new level now either, we're still processing visibility for this one
-	ULevel* PendingLevelVisOrInvis = (InPersistentWorld->GetCurrentLevelPendingVisibility() ? InPersistentWorld->GetCurrentLevelPendingVisibility() : InPersistentWorld->GetCurrentLevelPendingInvisibility());
-	if (PendingLevelVisOrInvis && PendingLevelVisOrInvis == LoadedLevel)
+	if (LoadedLevel && (InPersistentWorld->IsLevelMakingVisible(LoadedLevel) || InPersistentWorld->IsLevelMakingInvisible(LoadedLevel)))
 	{
 		UE_LOG(LogLevelStreaming, Verbose, TEXT("Delaying load of new level %s, because still processing visibility request."), *WorldAssetPackageName);
 		return false;
@@ -422,7 +422,9 @@ bool UWorldPartitionLevelStreamingDynamic::IssueLoadRequests()
 	// Duplicate unsaved actors
 	if (UnsavedActorsContainer)
 	{
-		FObjectDuplicationParameters Parameters(UnsavedActorsContainer, RuntimeLevel);
+		// Set RuntimeLevel on container temporarily (for duplication) so that external code can find the Level in PostLoad code 
+		TGuardValue<TObjectPtr<ULevel>> ScopeRuntimeLevel(UnsavedActorsContainer->RuntimeLevel, RuntimeLevel);
+		FObjectDuplicationParameters Parameters(UnsavedActorsContainer, RuntimeLevel->GetPackage());
 		Parameters.DestClass = UnsavedActorsContainer->GetClass();
 		Parameters.FlagMask = RF_AllFlags & ~(RF_MarkAsRootSet | RF_MarkAsNative | RF_HasExternalPackage);
 		Parameters.InternalFlagMask = EInternalObjectFlags_AllFlags;
@@ -512,6 +514,7 @@ void UWorldPartitionLevelStreamingDynamic::FinalizeRuntimeLevel()
 	UWorld* OuterWorld = RuntimeLevel->GetTypedOuter<UWorld>();
 	OuterWorld->bIsNameStableForNetworking = true;
 
+	// Remap soft object paths
 	if (StreamingCell.IsValid() && !StreamingCell->GetIsHLOD())
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(FixupIDs);
@@ -534,7 +537,12 @@ void UWorldPartitionLevelStreamingDynamic::FinalizeRuntimeLevel()
 			// Remap Runtime Level's SoftObjectPaths
 			FWorldPartitionLevelHelper::RemapLevelSoftObjectPaths(RuntimeLevel, OuterWorldPartition.Get());
 		}
+	}
 
+	// Execute the cells transformers on the cell's level
+	if (StreamingCell.IsValid() && OuterWorld->IsGameWorld())
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(ApplyRuntimeCellsTransformerStack);
 		OuterWorldPartition->ApplyRuntimeCellsTransformerStack(RuntimeLevel);
 	}
 
@@ -627,7 +635,7 @@ void UWorldPartitionLevelStreamingDynamic::Unload()
 {
 	UE_LOG(LogLevelStreaming, Verbose, TEXT("UWorldPartitionLevelStreamingDynamic::Unloading %s"), *GetWorldAssetPackageName());
 
-	check(ShouldBeLoaded());
+	check(ShouldBeLoaded() || (GetLevelStreamingState() == ELevelStreamingState::FailedToLoad));
 
 	SetShouldBeLoaded(false);
 	SetShouldBeVisible(false);
@@ -661,8 +669,8 @@ void UWorldPartitionLevelStreamingDynamic::Deactivate()
 {
 	UE_LOG(LogLevelStreaming, Verbose, TEXT("UWorldPartitionLevelStreamingDynamic::Deactivating %s"), *GetWorldAssetPackageName());
 
-	check(ShouldBeLoaded());
-	check(ShouldBeVisible());
+	check(ShouldBeLoaded() || (GetLevelStreamingState() == ELevelStreamingState::FailedToLoad));
+	check(ShouldBeVisible() || (GetLevelStreamingState() == ELevelStreamingState::FailedToLoad));
 
 	SetShouldBeVisible(false);
 }

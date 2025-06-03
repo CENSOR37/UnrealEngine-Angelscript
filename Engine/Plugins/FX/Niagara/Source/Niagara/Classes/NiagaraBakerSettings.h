@@ -4,9 +4,6 @@
 
 #include "CoreMinimal.h"
 #include "Camera/CameraTypes.h"
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Engine/TextureRenderTarget2D.h"
-#endif
 #include "Misc/PathViews.h"
 #include "UObject/ObjectMacros.h"
 #include "UObject/Object.h"
@@ -199,6 +196,10 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Settings")
 	uint8 bRenderComponentOnly : 1;
 
+	/** Should we preview the baked looped simulation if it has been generated, or the full baked sim */
+	UPROPERTY(EditAnywhere, Category = "Settings")
+	uint8 bPreviewLoopedOutput : 1;
+	
 	NIAGARA_API bool Equals(const UNiagaraBakerSettings& Other) const;
 
 	float GetSeekDelta() const { return 1.0f / float(FramesPerSecond); }

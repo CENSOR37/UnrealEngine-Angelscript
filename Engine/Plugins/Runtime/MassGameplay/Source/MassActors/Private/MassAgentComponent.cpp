@@ -62,6 +62,24 @@ void UMassAgentComponent::PostLoad()
 		bAutoRegister = bAutoRegisterInEditorMode || GetWorld()->IsGameWorld();
 	}
 }
+
+void UMassAgentComponent::PostDuplicate(const bool bDuplicateForPIE)
+{
+	Super::PostDuplicate(bDuplicateForPIE);
+	EntityConfig.PostDuplicate(bDuplicateForPIE);
+}
+
+void UMassAgentComponent::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
+{
+	static const FName NAME_EntityConfig = GET_MEMBER_NAME_CHECKED(UMassAgentComponent, EntityConfig);
+
+	Super::PostEditChangeProperty(PropertyChangedEvent);
+
+	if (PropertyChangedEvent.Property && PropertyChangedEvent.Property->GetFName() == NAME_EntityConfig)
+	{
+		EntityConfig.ForceRegenerateGUID();
+	}
+}
 #endif // WITH_EDITOR
 
 void UMassAgentComponent::OnRegister()
@@ -82,7 +100,7 @@ void UMassAgentComponent::OnRegister()
 	}
 
 	UWorld* World = GetWorld();
-	if (World == nullptr
+	if (World == nullptr || World->WorldType == EWorldType::None || World->WorldType == EWorldType::Inactive
 #if WITH_EDITOR
 		|| World->IsPreviewWorld() || (bAutoRegisterInEditorMode == false && World->IsGameWorld() == false)
 #endif // WITH_EDITOR

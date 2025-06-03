@@ -4,18 +4,56 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using System;
+using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.IO;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using EpicGames.OIDC;
+using System.Diagnostics;
 
 namespace OidcToken
 {
+	[JsonSerializable(typeof(ZenAddOidcTokenRequest))]
+	[JsonSerializable(typeof(TokenResultFile))]
+	[JsonSerializable(typeof(TokenStatusFile))]
+	internal partial class TokenServiceStateContext : JsonSerializerContext
+	{
+	}
+
+	public class TokenResultFile
+	{
+		public string Token { get; set; }
+		public DateTimeOffset ExpiresAt { get; set; }
+		public DateTime ExpiresAtUtc { get; set; }
+
+		public TokenResultFile(string token, DateTimeOffset expiresAt)
+		{
+			this.Token = token;
+			this.ExpiresAt = expiresAt;
+			this.ExpiresAtUtc = expiresAt.DateTime.ToUniversalTime();
+		}
+	}
+
+	public class TokenStatusFile
+	{
+		public string Service { get; set; }
+
+		public OidcStatus Status { get; set; }
+
+		public TokenStatusFile(string service, OidcStatus status)
+		{
+			this.Service = service;
+			this.Status = status;
+		}
+	}
+
+
 	public class ZenAddOidcTokenRequest
 	{
 		public string? ProviderName { get; set; }
@@ -27,10 +65,10 @@ namespace OidcToken
 		private readonly ILogger<TokenService> Logger;
 		private readonly IHostApplicationLifetime AppLifetime;
 		private readonly IOptionsMonitor<TokenServiceOptions> Settings;
-		private readonly OidcTokenManager TokenManager;
+		private readonly IOidcTokenManager TokenManager;
 		private int? ExitCode;
 
-		public TokenService(ILogger<TokenService> logger, IHostApplicationLifetime appLifetime, IOptionsMonitor<TokenServiceOptions> settings, OidcTokenManager tokenManager)
+		public TokenService(ILogger<TokenService> logger, IHostApplicationLifetime appLifetime, IOptionsMonitor<TokenServiceOptions> settings, IOidcTokenManager tokenManager)
 		{
 			this.Logger = logger;
 			this.AppLifetime = appLifetime;
@@ -73,7 +111,7 @@ namespace OidcToken
 			return Task.CompletedTask;
 		}
 
-		private async Task Main()
+		public async Task Main()
 		{
 			string providerName = Settings.CurrentValue.Service;
 
@@ -125,7 +163,7 @@ namespace OidcToken
 
 					if (Settings.CurrentValue.ResultToConsole)
 					{
-						string s = JsonSerializer.Serialize(new TokenResultFile(tokenInfo.AccessToken!, tokenInfo.TokenExpiry));
+						string s = JsonSerializer.Serialize(new TokenResultFile(tokenInfo.AccessToken!, tokenInfo.TokenExpiry), TokenServiceStateContext.Default.TokenResultFile);
 						Console.WriteLine(s);
 					}
 
@@ -146,7 +184,7 @@ namespace OidcToken
 
 							string zenUrl = $"{Settings.CurrentValue.ZenUrl}/auth/oidc/refreshtoken";
 							var request = new ZenAddOidcTokenRequest { ProviderName = providerName, RefreshToken = tokenInfo.RefreshToken };
-							HttpContent content = new StringContent(JsonSerializer.Serialize<ZenAddOidcTokenRequest>(request), Encoding.UTF8, "application/json");
+							HttpContent content = new StringContent(JsonSerializer.Serialize<ZenAddOidcTokenRequest>(request, TokenServiceStateContext.Default.ZenAddOidcTokenRequest), Encoding.UTF8, "application/json");
 							HttpResponseMessage result = await client.PostAsync(zenUrl, content);
 								
 							if (result.IsSuccessStatusCode)
@@ -183,14 +221,14 @@ namespace OidcToken
 			Logger.LogInformation("Token output to \"{OutFile}\"", fi.FullName);
 
 			await using FileStream fs = fi.Open(FileMode.Create, FileAccess.Write);
-			await JsonSerializer.SerializeAsync<TokenResultFile>(fs, new TokenResultFile(token, expiresAt));
+			await JsonSerializer.SerializeAsync(fs, new TokenResultFile(token, expiresAt), TokenServiceStateContext.Default.TokenResultFile);
 		}
 
 		private async Task OutputStatus(string service, OidcStatus status)
 		{
 			if (Settings.CurrentValue.ResultToConsole)
 			{
-				string s = JsonSerializer.Serialize(new TokenStatusFile(service, status));
+				string s = JsonSerializer.Serialize(new TokenStatusFile(service, status), TokenServiceStateContext.Default.TokenStatusFile);
 				Console.WriteLine(s);
 			}
 
@@ -212,7 +250,7 @@ namespace OidcToken
 				Logger.LogInformation("Token output to \"{OutFile}\"", fi.FullName);
 
 				await using FileStream fs = fi.Open(FileMode.Create, FileAccess.Write);
-				await JsonSerializer.SerializeAsync<TokenStatusFile>(fs, new TokenStatusFile(service, status));
+				await JsonSerializer.SerializeAsync<TokenStatusFile>(fs, new TokenStatusFile(service, status), TokenServiceStateContext.Default.TokenStatusFile);
 			}
 		}
 
@@ -227,33 +265,7 @@ namespace OidcToken
 	{
 	}
 
-	internal class TokenResultFile
-	{
-		public string Token { get; set; }
-		public DateTimeOffset ExpiresAt { get; set; }
-
-		public TokenResultFile(string token, DateTimeOffset expiresAt)
-		{
-			this.Token = token;
-			this.ExpiresAt = expiresAt;
-		}
-	}
-
-
-	internal class TokenStatusFile
-	{
-		public string Service { get; set; }
-
-		public OidcStatus Status { get; set; }
-
-		public TokenStatusFile(string service, OidcStatus status)
-		{
-			this.Service = service;
-			this.Status = status;
-		}
-	}
-
-	public class TokenServiceOptions
+	public class TokenServiceOptions: IValidatableObject
 	{
 		public enum TokenServiceMode
 		{
@@ -270,6 +282,16 @@ namespace OidcToken
 		/// URL of the horde server to read provider information from
 		/// </summary>
 		public Uri? HordeUrl { get; set; }
+
+		/// <summary>
+		/// URL of the server to read provider information from
+		/// </summary>
+		public string? AuthConfigUrl { get; set; }
+
+		/// <summary>
+		/// The encryption key used for the remote auth, the default key is usually used to avoid having to ship this config value. This needs to be a 16 byte string hex encoded string.
+		/// </summary>
+		public string AuthEncryptionKey { get; set; } = ProviderConfigurationFactory.DefaultEncryptionKey;
 
 		/// <summary>
 		/// The mode we are running OidcToken in
@@ -305,5 +327,21 @@ namespace OidcToken
 		/// Path to the game root directory
 		/// </summary>
 		public string? Project { get; set; } = string.Empty;
+
+		/// <summary>
+		/// Path to the configuration file to use if you know exactly which config to use
+		/// </summary>
+		public string? ConfigPath { get; set; } = null;
+
+		public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+		{
+			List<ValidationResult> results = new List<ValidationResult>();
+
+			if (AuthConfigUrl == null && HordeUrl == null)
+			{
+				Validator.TryValidateProperty(Service, new ValidationContext(this, null, null) { MemberName = nameof(Service) }, results);
+			}
+			return results;
+		}
 	}
 }

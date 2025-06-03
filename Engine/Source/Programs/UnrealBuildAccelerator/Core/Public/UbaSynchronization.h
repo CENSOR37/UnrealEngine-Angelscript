@@ -16,6 +16,8 @@ namespace uba
 	template<typename Type>
 	using Atomic = std::atomic<Type>;
 
+	////////////////////////////////////////////////////////////////////////////////////////////////////
+
 	struct AtomicU64 : Atomic<u64>
 	{
 		AtomicU64(u64 initialValue = 0) : Atomic<u64>(initialValue) {}
@@ -24,16 +26,16 @@ namespace uba
 		void operator=(const AtomicU64& o) { store(o); }
 	};
 
+	////////////////////////////////////////////////////////////////////////////////////////////////////
+
 	class CriticalSection
 	{
 	public:
-		CriticalSection();
+		CriticalSection(bool recursive = true);
 		~CriticalSection();
 
-		void Enter();
-		void Leave();
-
-		template<class Functor> auto Scoped(const Functor& f);
+		void Enter() const;
+		void Leave() const;
 
 	private:
 		#if PLATFORM_WINDOWS
@@ -46,19 +48,7 @@ namespace uba
 		CriticalSection& operator=(const CriticalSection&) = delete;
 	};
 
-	class ScopedCriticalSection 
-	{
-	public:
-		ScopedCriticalSection(CriticalSection& cs) : m_cs(cs), m_active(true) { cs.Enter(); }
-		~ScopedCriticalSection() { Leave(); }
-		void Enter() { if (m_active) return; m_cs.Enter(); m_active = true; }
-		void Leave() { if (!m_active) return; m_cs.Leave(); m_active = false; }
-	private:
-		CriticalSection& m_cs;
-		bool m_active;
-	};
-
-	template<class Functor> auto CriticalSection::Scoped(const Functor& f) { ScopedCriticalSection c(*this); return f(); }
+	////////////////////////////////////////////////////////////////////////////////////////////////////
 
 	class ReaderWriterLock
 	{
@@ -66,11 +56,13 @@ namespace uba
 		ReaderWriterLock();
 		~ReaderWriterLock();
 
-		void EnterRead();
-		void LeaveRead();
+		void EnterRead() const;
+		void LeaveRead() const;
 
-		void EnterWrite();
-		void LeaveWrite();
+		void Enter();
+		void Leave();
+
+		bool TryEnter();
 
 	private:
 
@@ -86,54 +78,94 @@ namespace uba
 		ReaderWriterLock& operator=(const ReaderWriterLock&) = delete;
 	};
 
+	////////////////////////////////////////////////////////////////////////////////////////////////////
+
 	#if !UBA_TRACK_CONTENTION
 	#define SCOPED_READ_LOCK(readerWriterLock, name) ScopedReadLock name(readerWriterLock);
 	#define SCOPED_WRITE_LOCK(readerWriterLock, name) ScopedWriteLock name(readerWriterLock);
+	#define SCOPED_CRITICAL_SECTION(cs, name) ScopedCriticalSection name(cs);
+	#define SCOPED_FUTEX(cs, name) ScopedFutex name(cs);
+	#define SCOPED_FUTEX_READ(cs, name) ScopedFutexRead name(cs);
 	#else
 	u64 GetTime();
 	struct ContentionTracker { void Add(u64 t) { time += t; ++count; }; Atomic<u64> time; Atomic<u64> count; const char* file; u64 line; };
 	ContentionTracker& GetContentionTracker(const char* file, u64 line);
 
-	#define SCOPED_LOCK(readerWriterLock, lockType, name) \
+	#define SCOPED_LOCK_INTERNAL(lock, lockType, name) \
 		u64 STRING_JOIN(contentionStart, __LINE__) = GetTime(); \
-		lockType name(readerWriterLock); \
+		lockType name(lock); \
 		static ContentionTracker& STRING_JOIN(tracker, __LINE__) = GetContentionTracker(__FILE__, __LINE__); \
 		STRING_JOIN(tracker, __LINE__).Add(GetTime() - STRING_JOIN(contentionStart, __LINE__));
 
-	#define SCOPED_READ_LOCK(readerWriterLock, name) SCOPED_LOCK(readerWriterLock, ScopedReadLock, name)
-	#define SCOPED_WRITE_LOCK(readerWriterLock, name) SCOPED_LOCK(readerWriterLock, ScopedWriteLock, name)
+	#define SCOPED_READ_LOCK(readerWriterLock, name) SCOPED_LOCK_INTERNAL(readerWriterLock, ScopedReadLock, name)
+	#define SCOPED_WRITE_LOCK(readerWriterLock, name) SCOPED_LOCK_INTERNAL(readerWriterLock, ScopedWriteLock, name)
+	#define SCOPED_CRITICAL_SECTION(cs, name) SCOPED_LOCK_INTERNAL(cs, ScopedCriticalSection, name)
+	#define SCOPED_FUTEX(futex, name) SCOPED_LOCK_INTERNAL(futex, ScopedFutex, name)
+	#define SCOPED_FUTEX_READ(futex, name) SCOPED_LOCK_INTERNAL(futex, ScopedFutex, name)
 	#endif
 
+	////////////////////////////////////////////////////////////////////////////////////////////////////
+
+	class ScopedCriticalSection 
+	{
+	public:
+		ScopedCriticalSection(const CriticalSection& cs) : m_cs(cs), m_active(true) { cs.Enter(); }
+		~ScopedCriticalSection() { Leave(); }
+		void Enter() { if (m_active) return; m_cs.Enter(); m_active = true; }
+		void Leave() { if (!m_active) return; m_cs.Leave(); m_active = false; }
+	private:
+		const CriticalSection& m_cs;
+		bool m_active;
+	};
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
 
 	class ScopedReadLock
 	{
 	public:
-		ScopedReadLock(ReaderWriterLock& lock) : m_lock(lock) { lock.EnterRead(); }
+		ScopedReadLock(const ReaderWriterLock& lock) : m_lock(lock) { lock.EnterRead(); }
 		~ScopedReadLock() { Leave(); }
 		inline void Enter() { if (m_active) return; m_active = true; m_lock.EnterRead(); }
 		inline void Leave() { if (!m_active) return; m_active = false; m_lock.LeaveRead(); }
 
-		ReaderWriterLock& m_lock;
+		const ReaderWriterLock& m_lock;
 		bool m_active = true;
 	};
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
 
 	class ScopedWriteLock
 	{
 	public:
-		ScopedWriteLock(ReaderWriterLock& lock) : m_lock(lock) { lock.EnterWrite(); }
+		ScopedWriteLock(ReaderWriterLock& lock) : m_lock(lock) { lock.Enter(); }
 		~ScopedWriteLock() { Leave(); }
-		inline void Enter() { if (m_active) return; m_active = true; m_lock.EnterWrite(); }
-		inline void Leave() { if (!m_active) return; m_active = false; m_lock.LeaveWrite(); }
+		inline void Enter() { if (m_active) return; m_active = true; m_lock.Enter(); }
+		inline void Leave() { if (!m_active) return; m_active = false; m_lock.Leave(); }
 
 		ReaderWriterLock& m_lock;
 		bool m_active = true;
 	};
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
+
+	#if PLATFORM_WINDOWS
+	using Futex = ReaderWriterLock;
+	using ScopedFutex = ScopedWriteLock;
+	using ScopedFutexRead = ScopedReadLock;
+	#else
+	class Futex : public CriticalSection { public: Futex() : CriticalSection(false) {} };
+	using ScopedFutex = ScopedCriticalSection;
+	using ScopedFutexRead = ScopedCriticalSection;
+	#endif
+
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
 
 	template<typename Lambda>
 	struct ScopeGuard
 	{
 		void Cancel() { m_called = true; }
-		auto Execute() { m_called = true; return m_lambda(); }
+		auto Execute() { bool called = m_called; m_called = true; if constexpr (!std::is_void_v<std::invoke_result_t<Lambda>>) return (called ? decltype(m_lambda()){} : m_lambda()); else if (!called) m_lambda(); }
 
 		ScopeGuard(Lambda lambda) : m_lambda(lambda) {}
 		ScopeGuard(ScopeGuard&& o) { m_lambda = std::move(o.m_lambda); o.m_called = true; }
@@ -148,4 +180,6 @@ namespace uba
 	};
 	template<typename Lambda>
 	ScopeGuard<Lambda> MakeGuard(Lambda&& lambda) { return ScopeGuard<Lambda>(std::move(lambda)); }
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
 }

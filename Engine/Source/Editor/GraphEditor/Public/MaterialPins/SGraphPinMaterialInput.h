@@ -2,24 +2,9 @@
 
 #pragma once
 
-#include "CoreMinimal.h"
-#include "SGraphPin.h"
-#include "Styling/SlateColor.h"
-#include "Widgets/DeclarativeSyntaxSupport.h"
+#include "Misc/CoreMiscDefines.h"
 
-class UEdGraphPin;
+UE_DEPRECATED_HEADER(5.6, "This header has moved to the MaterialEditor module. Use MaterialEditor/MaterialPins/SGraphPinMaterialInput.h.")
 
-class GRAPHEDITOR_API SGraphPinMaterialInput : public SGraphPin
-{
-public:
-	SLATE_BEGIN_ARGS(SGraphPinMaterialInput) {}
-	SLATE_END_ARGS()
-
-	void Construct(const FArguments& InArgs, UEdGraphPin* InGraphPinObj);
-
-protected:
-	//~ Begin SGraphPin Interface
-	virtual FSlateColor GetPinColor() const override;
-	//~ End SGraphPin Interface
-
-};
+// Include the new file so that the project still compiles, but has warnings
+#include "MaterialEditor/MaterialPins/SGraphPinMaterialInput.h"

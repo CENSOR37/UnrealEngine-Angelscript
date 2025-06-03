@@ -11,7 +11,7 @@
 #include "Layout/Visibility.h"
 #include "Animation/CurveSequence.h"
 
-class UNiagaraHierarchyItemBase;
+class UHierarchyElement;
 class UNiagaraStackViewModel;
 class UNiagaraStackEntry;
 class FNiagaraStackCommandContext;
@@ -76,13 +76,7 @@ private:
 
 	void CollapseChildren();
 	void ExpandChildren();
-
-	void AddStackNote() const;
-	void DeleteStackNote() const;
-	void ToggleStackNoteInlineDisplay() const;
-	void CopyStackNote() const;
-	void PasteStackNote() const;
-
+	
 	EVisibility GetRowVisibility() const;
 
 	EVisibility GetExecutionCategoryIconVisibility() const;
@@ -113,7 +107,7 @@ private:
 
 	void NavigateToSummaryView() const;
 	
-	TSubclassOf<UNiagaraHierarchyItemBase> DetermineHierarchyClassForSummaryView() const;
+	TSubclassOf<UHierarchyElement> DetermineHierarchyClassForSummaryView() const;
 private:
 	UNiagaraStackViewModel* StackViewModel;
 	UNiagaraStackEntry* StackEntry;

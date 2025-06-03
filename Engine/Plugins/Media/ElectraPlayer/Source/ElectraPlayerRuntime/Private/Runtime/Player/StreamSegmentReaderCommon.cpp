@@ -24,8 +24,9 @@
 #include "Utilities/UtilsMP4.h"
 #include "Utilities/UtilsMPEG.h"
 #include "Utils/Google/ElectraUtilsVPxVideo.h"
+#include "Utils/MPEG/ElectraUtilsMPEGVideo_H264.h"
+#include "Utils/MPEG/ElectraUtilsMPEGVideo_H265.h"
 #include "Utils/MPEG/ElectraUtilsMPEGAudio.h"
-#include "Utils/MPEG/ElectraUtilsMPEGVideo.h"
 #include "Utils/ElectraBitstreamReader.h"
 #include "Misc/TVariant.h"
 #include "BufferedDataReader.h"
@@ -610,7 +611,7 @@ void FStreamSegmentReaderCommon::FStreamHandler::HTTPUpdateStats(const FTimeValu
 	CurrentConnectionInfo = InHTTPRequest->ConnectionInfo;
 	if (CurrentConnectionInfo.EffectiveURL.Len())
 	{
-		DownloadStats.URL = CurrentConnectionInfo.EffectiveURL;
+		DownloadStats.URL.URL = CurrentConnectionInfo.EffectiveURL;
 	}
 	DownloadStats.HTTPStatusCode = CurrentConnectionInfo.StatusInfo.HTTPStatus;
 	DownloadStats.TimeToFirstByte = CurrentConnectionInfo.TimeUntilFirstByte;
@@ -759,14 +760,8 @@ void FStreamSegmentReaderCommon::FStreamHandler::HandleRequest()
 			{
 				FScopeLock ProbeBufferLock(ReadBuffer.GetLock());
 				const uint8* MediaDataPtr = ReadBuffer.GetLinearReadData();
-				if (ReadBuffer.GetLinearReadSize() >= kNumProbeBytesNeeded)
-				{
-					FMemory::Memcpy(ProbeBytes, ReadBuffer.GetLinearReadData(), kNumProbeBytesNeeded);
-				}
-				else
-				{
-					bContinue = false;
-				}
+				int32 NumProbeBytes = Utils::Min((int32) ReadBuffer.GetLinearReadSize(), (int32)kNumProbeBytesNeeded);
+				FMemory::Memcpy(ProbeBytes, ReadBuffer.GetLinearReadData(), NumProbeBytes);
 			}
 		}
 
@@ -801,6 +796,13 @@ void FStreamSegmentReaderCommon::FStreamHandler::HandleRequest()
 				ID3HeaderSize = (int32) (10U + (ProbeBytes[6] << 21U) + (ProbeBytes[7] << 14U) + (ProbeBytes[8] << 7U) + ProbeBytes[9]);
 				ContainerFormat = FStreamSegmentRequestCommon::EContainerFormat::ID3_Raw;
 			}
+			// Raw WebVTT file ? (starts with "WEBVTT" or BOM+"WEBVTT")
+			// Could also be any even empty file as long as the init segment indicates WebVTT
+			else if (IsWebVTTHeader(ProbeBytes, 9) ||
+				(InitSegmentData.IsType<TSharedPtrTS<const TArray<uint8>>>() && IsWebVTTHeader(InitSegmentData.Get<TSharedPtrTS<const TArray<uint8>>>()->GetData(), InitSegmentData.Get<TSharedPtrTS<const TArray<uint8>>>()->Num())))
+			{
+				ContainerFormat = FStreamSegmentRequestCommon::EContainerFormat::WebVTT_Raw;
+			}
 			// ISO/IEC 13818-1 ?
 			else if (ProbeBytes[0] == 0x47)
 			{
@@ -822,6 +824,10 @@ void FStreamSegmentReaderCommon::FStreamHandler::HandleRequest()
 			else if (ContainerFormat == FStreamSegmentRequestCommon::EContainerFormat::ID3_Raw)
 			{
 				SegmentHandleResult = HandleID3RawMedia(Request, ID3HeaderSize);
+			}
+			else if (ContainerFormat == FStreamSegmentRequestCommon::EContainerFormat::WebVTT_Raw)
+			{
+				SegmentHandleResult = HandleRawSubtitleMedia(Request);
 			}
 			else
 			{
@@ -877,9 +883,9 @@ bool FStreamSegmentReaderCommon::FStreamHandler::FetchInitSegment(TSharedPtrTS<F
 	// Set the download stats with the information for downloading an init segment.
 	DownloadStats.StatsID = FMediaInterlockedIncrement(UniqueDownloadID);
 	DownloadStats.SegmentType = Metrics::ESegmentType::Init;
-	DownloadStats.URL = InitURLToUse.URL;
+	DownloadStats.URL = InitURLToUse.Url;
 	DownloadStats.Range = InitURLToUse.Range;
-	DownloadStats.CDN = InitURLToUse.CDN;
+	DownloadStats.SteeringID = InitURLToUse.SteeringID;
 
 	// The presence of an init segment is signalled differently for HLS and DASH.
 	if (InRequest->StreamingProtocol == FStreamSegmentRequestCommon::EStreamingProtocol::DASH)
@@ -892,13 +898,13 @@ bool FStreamSegmentReaderCommon::FStreamHandler::FetchInitSegment(TSharedPtrTS<F
 		check(InRequest->ExpectedContainerFormat != FStreamSegmentRequestCommon::EContainerFormat::Undefined);
 		if (InRequest->ExpectedContainerFormat == FStreamSegmentRequestCommon::EContainerFormat::ISO_14496_12)
 		{
-			if (InitURLToUse.URL.IsEmpty())
+			if (InitURLToUse.Url.URL.IsEmpty())
 			{
 				InitURLToUse = segInfo.MediaURL;
 				// Clear out the media range as we need to scan for the 'moov' box through the entire file.
 				InitURLToUse.Range.Empty();
 				bFetchFromSelfInitializing = true;
-				DownloadStats.URL = InitURLToUse.URL;
+				DownloadStats.URL = InitURLToUse.Url;
 				DownloadStats.Range = InitURLToUse.Range;
 			}
 		}
@@ -916,41 +922,38 @@ bool FStreamSegmentReaderCommon::FStreamHandler::FetchInitSegment(TSharedPtrTS<F
 	}
 
 	// When no init segment is needed, signal completion and return.
-	if (InitURLToUse.URL.IsEmpty())
+	if (InitURLToUse.Url.URL.IsEmpty())
 	{
 		return true;
 	}
 
-	FStreamSegmentRequestCommon::EContainerFormat ContainerFormat = InRequest->ExpectedContainerFormat;
 	// Otherwise, check with the entity cache if we already have it from earlier.
 	TSharedPtrTS<IPlayerEntityCache> EntityCache = PlayerSessionService ? PlayerSessionService->GetEntityCache() : nullptr;
 	if (EntityCache.IsValid())
 	{
 		IPlayerEntityCache::FCacheItem CachedItem;
-		if (EntityCache->GetCachedEntity(CachedItem, InitURLToUse.URL, InitURLToUse.Range))
+		if (EntityCache->GetCachedEntity(CachedItem, InitURLToUse.Url.URL, InitURLToUse.Range))
 		{
 			if (CachedItem.Parsed14496_12Data.IsValid())
 			{
 				InitSegmentData.Emplace<TSharedPtrTS<const IParserISO14496_12>>(CachedItem.Parsed14496_12Data);
-				ContainerFormat =  FStreamSegmentRequestCommon::EContainerFormat::ISO_14496_12;
 				DownloadStats.bWasSuccessful = true;
 			}
 			else if (CachedItem.ParsedMatroskaData.IsValid())
 			{
 				InitSegmentData.Emplace<TSharedPtrTS<const IParserMKV>>(CachedItem.ParsedMatroskaData);
-				ContainerFormat =  FStreamSegmentRequestCommon::EContainerFormat::Matroska_WebM;
 				DownloadStats.bWasSuccessful = true;
 			}
 			else if (CachedItem.RawPayloadData.IsValid())
 			{
 				InitSegmentData.Emplace<TSharedPtrTS<const TArray<uint8>>>(CachedItem.RawPayloadData);
-				ContainerFormat =  FStreamSegmentRequestCommon::EContainerFormat::ISO_13818_1;
 				DownloadStats.bWasSuccessful = true;
 			}
 			return true;
 		}
 	}
 
+	FStreamSegmentRequestCommon::EContainerFormat ContainerFormat = InRequest->ExpectedContainerFormat;
 	// Not cached yet, need to fetch.
 	CurrentConnectionInfo = HTTP::FConnectionInfo();
 	FGenericDataReader StaticSegmentDataReader;
@@ -966,7 +969,7 @@ bool FStreamSegmentReaderCommon::FStreamHandler::FetchInitSegment(TSharedPtrTS<F
 		TSharedPtrTS<FHTTPResourceRequest> rr = MakeSharedTS<FHTTPResourceRequest>();
 		TSharedPtr<FHTTPResourceRequestCompletionSignal, ESPMode::ThreadSafe> rrsig = FHTTPResourceRequestCompletionSignal::Create();
 
-		rr->Verb(TEXT("GET")).URL(InitURLToUse.URL).Range(InitURLToUse.Range).Headers(ReqHeaders).AcceptEncoding(TEXT("identity"))
+		rr->Verb(TEXT("GET")).URL(InitURLToUse.Url.URL).Range(InitURLToUse.Range).Headers(ReqHeaders).AcceptEncoding(TEXT("identity"))
 			.ConnectionTimeout(FTimeValue().SetFromMilliseconds(5000)).NoDataTimeout(FTimeValue().SetFromMilliseconds(2000))
 			.StreamTypeAndQuality(InRequest->StreamType, InRequest->QualityIndex, InRequest->MaxQualityIndex)
 			.CompletionSignal(rrsig)
@@ -997,7 +1000,7 @@ bool FStreamSegmentReaderCommon::FStreamHandler::FetchInitSegment(TSharedPtrTS<F
 			return false;
 		}
 		// We need to have some amount of data that this could even be an init segment of sorts.
-		if (ResponseBuffer->Num() < 64)
+		if (ResponseBuffer->Num() < 6)
 		{
 			// Not enough data
 			SetError(FString::Printf(TEXT("Init segment too small to contain relevant data")), INTERNAL_SEG_ERROR_INIT_SEGMENT_TOO_SHORT);
@@ -1068,30 +1071,37 @@ bool FStreamSegmentReaderCommon::FStreamHandler::FetchInitSegment(TSharedPtrTS<F
 
 		// What format did we get?
 		const uint8* InitDataPtr = ResponseBuffer->GetLinearReadData();
+		int64 InitDataSize = ResponseBuffer->GetLinearReadSize();
 		auto GetUINT32BE = [](const uint8* InData) -> uint32
 		{
 			return (static_cast<uint32>(InData[0]) << 24) | (static_cast<uint32>(InData[1]) << 16) | (static_cast<uint32>(InData[2]) << 8) | static_cast<uint32>(InData[3]);
 		};
 		// ISO/IEC 14496-12 ?
-		const uint32 boxName = GetUINT32BE(InitDataPtr + 4);
+		const uint32 boxName = InitDataSize >= 8 ? GetUINT32BE(InitDataPtr + 4) : 0;
 		if (boxName == UtilsMP4::Make4CC('f','t','y','p') || boxName == UtilsMP4::Make4CC('f','r','e','e') || boxName == UtilsMP4::Make4CC('s','k','i','p')
 			|| boxName == UtilsMP4::Make4CC('p','d','i','n') || boxName == UtilsMP4::Make4CC('u','d','t','a'))
 		{
 			StaticSegmentDataReader.SetSourceBuffer(ResponseBuffer);
-			ContainerFormat =  FStreamSegmentRequestCommon::EContainerFormat::ISO_14496_12;
+			ContainerFormat = FStreamSegmentRequestCommon::EContainerFormat::ISO_14496_12;
 		}
 		// Matroska / WebM ?
 		else if (GetUINT32BE(InitDataPtr) == 0x1a45dfa3)
 		{
 			StaticSegmentDataReader.SetSourceBuffer(ResponseBuffer);
-			ContainerFormat =  FStreamSegmentRequestCommon::EContainerFormat::Matroska_WebM;
+			ContainerFormat = FStreamSegmentRequestCommon::EContainerFormat::Matroska_WebM;
 		}
 		// ISO/IEC 13818-1 ?
 		else if (*InitDataPtr == 0x47)
 		{
 			check((ResponseBuffer->GetLinearReadSize() % 188) == 0);
 			StaticSegmentDataReader.SetSourceBuffer(ResponseBuffer);
-			ContainerFormat =  FStreamSegmentRequestCommon::EContainerFormat::ISO_13818_1;
+			ContainerFormat = FStreamSegmentRequestCommon::EContainerFormat::ISO_13818_1;
+		}
+		// Raw WebVTT? (starts with "WEBVTT" or BOM+"WEBVTT")
+		else if (IsWebVTTHeader(InitDataPtr, InitDataSize))
+		{
+			StaticSegmentDataReader.SetSourceBuffer(ResponseBuffer);
+			ContainerFormat = FStreamSegmentRequestCommon::EContainerFormat::WebVTT_Raw;
 		}
 		else
 		{
@@ -1107,7 +1117,7 @@ bool FStreamSegmentReaderCommon::FStreamHandler::FetchInitSegment(TSharedPtrTS<F
 		TArray<UtilsMP4::FMP4RootBoxLocator::FBoxInfo> Boxes;
 		const TArray<uint32> FirstBox { UtilsMP4::Make4CC('f','t','y','p') };
 		const TArray<uint32> MoovBox { UtilsMP4::Make4CC('m','o','o','v') };
-		bool bSuccess = BoxLocator.LocateRootBoxes(Boxes, PlayerSessionService->GetHTTPManager(), InitURLToUse.URL, FirstBox, MoovBox, MoovBox, UtilsMP4::FMP4RootBoxLocator::FCancellationCheckDelegate::CreateLambda([&]()
+		bool bSuccess = BoxLocator.LocateRootBoxes(Boxes, PlayerSessionService->GetHTTPManager(), InitURLToUse.Url.URL, FirstBox, MoovBox, MoovBox, UtilsMP4::FMP4RootBoxLocator::FCancellationCheckDelegate::CreateLambda([&]()
 		{
 			return HasReadBeenAborted();
 		}));
@@ -1143,7 +1153,7 @@ bool FStreamSegmentReaderCommon::FStreamHandler::FetchInitSegment(TSharedPtrTS<F
 	// Set the response headers with the entity cache.
 	if (EntityCache.IsValid())
 	{
-		EntityCache->SetRecentResponseHeaders(IPlayerEntityCache::EEntityType::Segment, InitURLToUse.URL, CurrentConnectionInfo.ResponseHeaders);
+		EntityCache->SetRecentResponseHeaders(IPlayerEntityCache::EEntityType::Segment, InitURLToUse.Url.URL, CurrentConnectionInfo.ResponseHeaders);
 	}
 
 	// Parse the init segment.
@@ -1166,7 +1176,7 @@ bool FStreamSegmentReaderCommon::FStreamHandler::FetchInitSegment(TSharedPtrTS<F
 					if (EntityCache.IsValid())
 					{
 						IPlayerEntityCache::FCacheItem CacheItem;
-						CacheItem.URL = InitURLToUse.URL;
+						CacheItem.URL = InitURLToUse.Url.URL;
 						CacheItem.Range = InitURLToUse.Range;
 						CacheItem.Parsed14496_12Data = MP4InitSeg;
 						EntityCache->CacheEntity(CacheItem);
@@ -1179,7 +1189,7 @@ bool FStreamSegmentReaderCommon::FStreamHandler::FetchInitSegment(TSharedPtrTS<F
 				{
 					DownloadStats.bParseFailure = true;
 					StreamSelector->ReportDownloadEnd(DownloadStats);
-					SetError(FString::Printf(TEXT("Track preparation of init segment \"%s\" failed"), *InitURLToUse.URL), INTERNAL_SEG_ERROR_INIT_SEGMENT_PARSE_ERROR);
+					SetError(FString::Printf(TEXT("Track preparation of init segment \"%s\" failed"), *InitURLToUse.Url.URL), INTERNAL_SEG_ERROR_INIT_SEGMENT_PARSE_ERROR);
 					return false;
 				}
 			}
@@ -1187,10 +1197,9 @@ bool FStreamSegmentReaderCommon::FStreamHandler::FetchInitSegment(TSharedPtrTS<F
 			{
 				DownloadStats.bParseFailure = true;
 				StreamSelector->ReportDownloadEnd(DownloadStats);
-				SetError(FString::Printf(TEXT("Parse error of init segment \"%s\""), *InitURLToUse.URL), INTERNAL_SEG_ERROR_INIT_SEGMENT_PARSE_ERROR);
+				SetError(FString::Printf(TEXT("Parse error of init segment \"%s\""), *InitURLToUse.Url.URL), INTERNAL_SEG_ERROR_INIT_SEGMENT_PARSE_ERROR);
 				return false;
 			}
-			break;
 		}
 		case FStreamSegmentRequestCommon::EContainerFormat::Matroska_WebM:
 		{
@@ -1206,7 +1215,7 @@ bool FStreamSegmentReaderCommon::FStreamHandler::FetchInitSegment(TSharedPtrTS<F
 					if (EntityCache.IsValid())
 					{
 						IPlayerEntityCache::FCacheItem CacheItem;
-						CacheItem.URL = InitURLToUse.URL;
+						CacheItem.URL = InitURLToUse.Url.URL;
 						CacheItem.Range = InitURLToUse.Range;
 						CacheItem.ParsedMatroskaData = MKVInitSeg;
 						EntityCache->CacheEntity(CacheItem);
@@ -1219,7 +1228,7 @@ bool FStreamSegmentReaderCommon::FStreamHandler::FetchInitSegment(TSharedPtrTS<F
 				{
 					DownloadStats.bParseFailure = true;
 					StreamSelector->ReportDownloadEnd(DownloadStats);
-					SetError(FString::Printf(TEXT("Track preparation of init segment \"%s\" failed"), *InitURLToUse.URL), INTERNAL_SEG_ERROR_INIT_SEGMENT_PARSE_ERROR);
+					SetError(FString::Printf(TEXT("Track preparation of init segment \"%s\" failed"), *InitURLToUse.Url.URL), INTERNAL_SEG_ERROR_INIT_SEGMENT_PARSE_ERROR);
 					return false;
 				}
 			}
@@ -1227,10 +1236,9 @@ bool FStreamSegmentReaderCommon::FStreamHandler::FetchInitSegment(TSharedPtrTS<F
 			{
 				DownloadStats.bParseFailure = true;
 				StreamSelector->ReportDownloadEnd(DownloadStats);
-				SetError(FString::Printf(TEXT("Parse error of init segment \"%s\""), *InitURLToUse.URL), INTERNAL_SEG_ERROR_INIT_SEGMENT_PARSE_ERROR);
+				SetError(FString::Printf(TEXT("Parse error of init segment \"%s\""), *InitURLToUse.Url.URL), INTERNAL_SEG_ERROR_INIT_SEGMENT_PARSE_ERROR);
 				return false;
 			}
-			break;
 		}
 		case FStreamSegmentRequestCommon::EContainerFormat::ISO_13818_1:
 		{
@@ -1249,7 +1257,7 @@ bool FStreamSegmentReaderCommon::FStreamHandler::FetchInitSegment(TSharedPtrTS<F
 					if (EntityCache.IsValid())
 					{
 						IPlayerEntityCache::FCacheItem CacheItem;
-						CacheItem.URL = InitURLToUse.URL;
+						CacheItem.URL = InitURLToUse.Url.URL;
 						CacheItem.Range = InitURLToUse.Range;
 						CacheItem.RawPayloadData = TSPacketBlob;
 						EntityCache->CacheEntity(CacheItem);
@@ -1261,8 +1269,25 @@ bool FStreamSegmentReaderCommon::FStreamHandler::FetchInitSegment(TSharedPtrTS<F
 			}
 			DownloadStats.bParseFailure = true;
 			StreamSelector->ReportDownloadEnd(DownloadStats);
-			SetError(FString::Printf(TEXT("Track preparation of init segment \"%s\" failed"), *InitURLToUse.URL), INTERNAL_SEG_ERROR_INIT_SEGMENT_PARSE_ERROR);
+			SetError(FString::Printf(TEXT("Track preparation of init segment \"%s\" failed"), *InitURLToUse.Url.URL), INTERNAL_SEG_ERROR_INIT_SEGMENT_PARSE_ERROR);
 			return false;
+		}
+		case FStreamSegmentRequestCommon::EContainerFormat::WebVTT_Raw:
+		{
+			TSharedPtrTS<TArray<uint8>> RawPacketBlob = MakeSharedTS<TArray<uint8>>(StaticSegmentDataReader.GetBufferBaseAddress(), StaticSegmentDataReader.GetTotalSize());
+			InitSegmentData.Emplace<TSharedPtrTS<const TArray<uint8>>>(RawPacketBlob);
+			// Add this to the entity cache in case it needs to be retrieved again.
+			if (EntityCache.IsValid())
+			{
+				IPlayerEntityCache::FCacheItem CacheItem;
+				CacheItem.URL = InitURLToUse.Url.URL;
+				CacheItem.Range = InitURLToUse.Range;
+				CacheItem.RawPayloadData = RawPacketBlob;
+				EntityCache->CacheEntity(CacheItem);
+			}
+			DownloadStats.bWasSuccessful = true;
+			StreamSelector->ReportDownloadEnd(DownloadStats);
+			return true;
 		}
 		default:
 		{
@@ -1279,9 +1304,9 @@ FStreamSegmentReaderCommon::FStreamHandler::EMediaSegmentTriggerResult FStreamSe
 	DownloadStats.ResetOutput();
 	DownloadStats.StatsID = FMediaInterlockedIncrement(UniqueDownloadID);
 	DownloadStats.SegmentType = Metrics::ESegmentType::Media;
-	DownloadStats.URL = InRequest->Segment.MediaURL.URL;
+	DownloadStats.URL = InRequest->Segment.MediaURL.Url;
 	DownloadStats.Range = InRequest->Segment.MediaURL.Range;
-	DownloadStats.CDN = InRequest->Segment.MediaURL.CDN;
+	DownloadStats.SteeringID = InRequest->Segment.MediaURL.SteeringID;
 
 	Parameters.EventListener->OnFragmentOpen(InRequest);
 
@@ -1317,7 +1342,7 @@ FStreamSegmentReaderCommon::FStreamHandler::EMediaSegmentTriggerResult FStreamSe
 	HTTPRequest->ProgressListener = ProgressListener;
 	HTTPRequest->ResponseCache = PlayerSessionService->GetHTTPResponseCache();
 	HTTPRequest->ExternalDataReader = PlayerSessionService->GetExternalDataReader();
-	HTTPRequest->Parameters.URL = InRequest->Segment.MediaURL.URL;
+	HTTPRequest->Parameters.URL = InRequest->Segment.MediaURL.Url.URL;
 	HTTPRequest->Parameters.Range.Set(InRequest->Segment.MediaURL.Range);
 	HTTPRequest->Parameters.StreamType = InRequest->StreamType;
 	HTTPRequest->Parameters.QualityIndex = InRequest->QualityIndex;
@@ -1362,7 +1387,6 @@ void FStreamSegmentReaderCommon::FStreamHandler::HandleCommonMediaEnd(EHandleRes
 
 	if (InSegmentResult == EHandleResult::Failed && !HasReadBeenAborted())
 	{
-		check(bHasErrored);
 		bHasErrored = true;
 	}
 
@@ -1389,29 +1413,38 @@ void FStreamSegmentReaderCommon::FStreamHandler::HandleCommonMediaEnd(EHandleRes
 	// stalled on feeding the other buffer.
 	FTimeValue DurationDownloaded(FTimeValue::GetZero());
 	FTimeValue DurationDelivered(FTimeValue::GetZero());
-	while(1)
+	if (bAbortedByABR && !bAllowEarlyEmitting)
 	{
-		bool bSentSomething = false;
-		for(auto& ItActiveTrackData : TrackDataMap)
+		// When asked to abort and we were not allowed to send any AUs yet then we must also
+		// not send what we have accumulated now since the segment will be retried on another
+		// quality level.
+	}
+	else
+	{
+		while(1)
 		{
-			CurrentlyActiveTrackData = ItActiveTrackData.Value;
-			CurrentlyActiveTrackData->bGotAllSamples = true;
-			EEmitResult er = EmitSamples(EEmitType::UntilBlocked);
-			if (CurrentlyActiveTrackData->DurationSuccessfullyRead > DurationDownloaded)
+			bool bSentSomething = false;
+			for(auto& ItActiveTrackData : TrackDataMap)
 			{
-				DurationDownloaded = CurrentlyActiveTrackData->DurationSuccessfullyRead;
+				CurrentlyActiveTrackData = ItActiveTrackData.Value;
+				CurrentlyActiveTrackData->bGotAllSamples = true;
+				EEmitResult er = EmitSamples(EEmitType::UntilBlocked);
+				if (CurrentlyActiveTrackData->DurationSuccessfullyRead > DurationDownloaded)
+				{
+					DurationDownloaded = CurrentlyActiveTrackData->DurationSuccessfullyRead;
+				}
+				if (CurrentlyActiveTrackData->DurationSuccessfullyDelivered > DurationDelivered)
+				{
+					DurationDelivered = CurrentlyActiveTrackData->DurationSuccessfullyDelivered;
+				}
+				bSentSomething |= er != EEmitResult::SentEverything;
 			}
-			if (CurrentlyActiveTrackData->DurationSuccessfullyDelivered > DurationDelivered)
+			if (!bSentSomething)
 			{
-				DurationDelivered = CurrentlyActiveTrackData->DurationSuccessfullyDelivered;
+				break;
 			}
-			bSentSomething |= er != EEmitResult::SentEverything;
+			FMediaRunnable::SleepMilliseconds(100);
 		}
-		if (!bSentSomething)
-		{
-			break;
-		}
-		FMediaRunnable::SleepMilliseconds(100);
 	}
 
 	// Dump the active track map.
@@ -1431,7 +1464,8 @@ void FStreamSegmentReaderCommon::FStreamHandler::HandleCommonMediaEnd(EHandleRes
 	// Set up remaining download stat fields.
 	DownloadStats.bWasAborted = bAbortedByABR;
 	DownloadStats.bWasSuccessful = !bHasErrored && !bAbortedByABR;
-	DownloadStats.URL = CurrentConnectionInfo.EffectiveURL;
+	DownloadStats.bDidTimeout = CurrentConnectionInfo.StatusInfo.ErrorCode == HTTP::EStatusErrorCode::ERRCODE_HTTP_CONNECTION_TIMEOUT;
+	DownloadStats.URL.URL = CurrentConnectionInfo.EffectiveURL;
 	DownloadStats.HTTPStatusCode = CurrentConnectionInfo.StatusInfo.HTTPStatus;
 	DownloadStats.DurationDownloaded = DurationDownloaded.GetAsSeconds();
 	DownloadStats.DurationDelivered = DurationDelivered.GetAsSeconds();
@@ -1496,12 +1530,6 @@ void FStreamSegmentReaderCommon::FStreamHandler::HandleCommonMediaEnd(EHandleRes
 			}
 		}
 	}
-
-	#if 0
-	// TBD: Set these stream reader outputs ?
-		bool bDidTimeout;
-		bool bParseFailure;
-	#endif
 
 	InRequest->ConnectionInfo = CurrentConnectionInfo;
 	InRequest->DownloadStats = DownloadStats;
@@ -1683,7 +1711,7 @@ FStreamSegmentReaderCommon::FStreamHandler::EHandleResult FStreamSegmentReaderCo
 	FTimeValue TimeOffset = InRequest->PeriodStart + InRequest->AST + InRequest->AdditionalAdjustmentTime;
 	bool bDoNotTruncateAtPresentationEnd = PlayerSessionService->GetOptionValue(OptionKeyDoNotTruncateAtPresentationEnd).SafeGetBool(false);
 	bool bIsLastSegment = InRequest->Segment.bIsLastInPeriod;
-	const FString& RequestURL(InRequest->Segment.MediaURL.URL);
+	const FString& RequestURL(InRequest->Segment.MediaURL.Url.URL);
 	int64 LastSuccessfulFilePos = 0;
 	bool bSkippedBecauseOfTimestampCheck = false;
 	int32 StreamTypeAUCount[4] { 0,0,0,0 };
@@ -1767,6 +1795,9 @@ FStreamSegmentReaderCommon::FStreamHandler::EHandleResult FStreamSegmentReaderCo
 								LogMessage(IInfoLog::ELevel::Verbose, FString::Printf(TEXT("Track timescale %u differs from timescale of %u in MPD or segment index. This may cause playback problems!"), TrackTimescale, InRequest->Segment.Timescale));
 							}
 						}
+						// Set the PTO in the codec data extras. This is a rarely used value and constant for the segment.
+						// The only use we have for it so far is to remap subtitle timestamps to split periods.
+						CurrentlyActiveTrackData->CSD->ParsedInfo.GetExtras().Set(StreamCodecInformationOptions::PresentationTimeOffset, FVariantValue(FTimeValue(CurrentlyActiveTrackData->PTO, TrackTimescale)));
 
 						// Producer reference time (DASH only)
 						if (InRequest->Segment.MeasureLatencyViaReferenceTimeInfoID >= 0 && InRequest->Segment.ProducerReferenceTimeInfos.Num())
@@ -1844,7 +1875,6 @@ FStreamSegmentReaderCommon::FStreamHandler::EHandleResult FStreamSegmentReaderCo
 					AccessUnit->bIsDummyData = false;
 					AccessUnit->AUCodecData = CurrentlyActiveTrackData->CSD;
 					AccessUnit->BufferSourceInfo = CurrentlyActiveTrackData->BufferSourceInfo;
-					AccessUnit->DropState = FAccessUnit::EDropState::None;
 
 					FTimeValue Duration(AUDuration, TrackTimescale);
 					AccessUnit->Duration = Duration;
@@ -1854,7 +1884,6 @@ FStreamSegmentReaderCommon::FStreamHandler::EHandleResult FStreamSegmentReaderCo
 					AccessUnit->DTS += TimeOffset + CurrentlyActiveTrackData->TimeMappingOffset;
 					AccessUnit->PTS.SetFromND(AUPTS - CurrentlyActiveTrackData->PTO, TrackTimescale);
 					AccessUnit->PTS += TimeOffset + CurrentlyActiveTrackData->TimeMappingOffset;
-					AccessUnit->PTO.SetFromND(CurrentlyActiveTrackData->PTO, TrackTimescale);
 
 					// Remember the first AU's DTS for this stream type in the segment
 					if (!InRequest->TimestampVars.Local.First[stIdx].IsValid())
@@ -1903,19 +1932,13 @@ FStreamSegmentReaderCommon::FStreamHandler::EHandleResult FStreamSegmentReaderCo
 					AccessUnit->DTS.SetSequenceIndex(InRequest->TimestampSequenceIndex);
 					AccessUnit->PTS.SetSequenceIndex(InRequest->TimestampSequenceIndex);
 
-					if (InRequest->Segment.bFrameAccuracyRequired)
+					AccessUnit->EarliestPTS.SetFromND(CurrentlyActiveTrackData->MediaLocalFirstAUTime - CurrentlyActiveTrackData->PTO, TrackTimescale);
+					AccessUnit->EarliestPTS += TimeOffset;
+					if (InRequest->Segment.bFrameAccuracyRequired && InRequest->FrameAccurateStartTime.IsValid())
 					{
-						if (InRequest->FrameAccurateStartTime.IsValid())
-						{
-							AccessUnit->EarliestPTS = InRequest->FrameAccurateStartTime;
-						}
-						else
-						{
-							AccessUnit->EarliestPTS.SetFromND(CurrentlyActiveTrackData->MediaLocalFirstAUTime - CurrentlyActiveTrackData->PTO, TrackTimescale);
-							AccessUnit->EarliestPTS += TimeOffset;
-						}
-						AccessUnit->EarliestPTS.SetSequenceIndex(InRequest->TimestampSequenceIndex);
+						AccessUnit->EarliestPTS = InRequest->FrameAccurateStartTime;
 					}
+					AccessUnit->EarliestPTS.SetSequenceIndex(InRequest->TimestampSequenceIndex);
 					if (CurrentlyActiveTrackData->MediaLocalLastAUTime != TNumericLimits<int64>::Max())
 					{
 						AccessUnit->LatestPTS.SetFromND(CurrentlyActiveTrackData->MediaLocalLastAUTime - CurrentlyActiveTrackData->PTO, TrackTimescale);
@@ -2219,10 +2242,15 @@ FStreamSegmentReaderCommon::FStreamHandler::EHandleResult FStreamSegmentReaderCo
 	bool bDone = false;
 	FTimeValue TimeOffset = InRequest->PeriodStart + InRequest->AST + InRequest->AdditionalAdjustmentTime;
 	bool bDoNotTruncateAtPresentationEnd = PlayerSessionService->GetOptionValue(OptionKeyDoNotTruncateAtPresentationEnd).SafeGetBool(false);
-	const FString& RequestURL(InRequest->Segment.MediaURL.URL);
+	const FString& RequestURL(InRequest->Segment.MediaURL.Url.URL);
 	FTimeValue PTO(InRequest->Segment.PTO, InRequest->Segment.Timescale);
 	FTimeValue EarliestPTS(InRequest->Segment.MediaLocalFirstAUTime, InRequest->Segment.Timescale, InRequest->TimestampSequenceIndex);
 	EarliestPTS += TimeOffset - PTO;
+	if (InRequest->Segment.bFrameAccuracyRequired && InRequest->FrameAccurateStartTime.IsValid())
+	{
+		EarliestPTS = InRequest->FrameAccurateStartTime;
+	}
+	EarliestPTS.SetSequenceIndex(InRequest->TimestampSequenceIndex);
 	FTimeValue LastPTS;
 	if (!bDoNotTruncateAtPresentationEnd && InRequest->Segment.MediaLocalLastAUTime != TNumericLimits<int64>::Max())
 	{
@@ -2233,6 +2261,7 @@ FStreamSegmentReaderCommon::FStreamHandler::EHandleResult FStreamSegmentReaderCo
 	{
 		LastPTS.SetToPositiveInfinity();
 	}
+	LastPTS.SetSequenceIndex(InRequest->TimestampSequenceIndex);
 	bool bIsFirstFrame = true;
 	FAccessUnit *AccessUnit = nullptr;
 	auto PrepareAccessUnit = [this, &AccessUnit](int64 NumToRead) -> void*
@@ -2316,10 +2345,7 @@ FStreamSegmentReaderCommon::FStreamHandler::EHandleResult FStreamSegmentReaderCo
 					AccessUnit->DTS += TimeOffset;
 					AccessUnit->DTS.SetSequenceIndex(InRequest->TimestampSequenceIndex);
 					AccessUnit->Duration = Action->GetDuration();
-					if (InRequest->Segment.bFrameAccuracyRequired)
-					{
-						AccessUnit->EarliestPTS = EarliestPTS;
-					}
+					AccessUnit->EarliestPTS = EarliestPTS;
 					AccessUnit->LatestPTS = LastPTS;
 
 					AccessUnit->bIsFirstInSequence = CurrentlyActiveTrackData->bIsFirstInSequence;
@@ -2327,7 +2353,6 @@ FStreamSegmentReaderCommon::FStreamHandler::EHandleResult FStreamSegmentReaderCo
 					AccessUnit->bIsDummyData = false;
 					AccessUnit->AUCodecData = CurrentlyActiveTrackData->CSD;
 					AccessUnit->BufferSourceInfo = CurrentlyActiveTrackData->BufferSourceInfo;
-					AccessUnit->DropState = FAccessUnit::EDropState::None;
 					AccessUnit->SequenceIndex = InRequest->TimestampSequenceIndex;
 
 					// VP9 codec?
@@ -2342,11 +2367,26 @@ FStreamSegmentReaderCommon::FStreamHandler::EHandleResult FStreamSegmentReaderCo
 
 						// Any additional data?
 						const TMap<uint64, TArray<uint8>>& BlockAdditionalData = Action->GetBlockAdditionalData();
-						// What type of additional data is there?
-						if (BlockAdditionalData.Contains(4))	// VP9 ITU T.35 metadata?
+						for(auto& badIt : BlockAdditionalData)
 						{
-							AccessUnit->DynamicSidebandData = MakeUnique<TMap<uint32, TArray<uint8>>>();
-							AccessUnit->DynamicSidebandData->Emplace(Utils::Make4CC('i','t','3','5'), BlockAdditionalData[4]);
+							auto AddDynamicBlockData = [&](const FName& InName, const TArray<uint8>& InData) -> void
+							{
+								if (!AccessUnit->DynamicSidebandData.IsValid())
+								{
+									AccessUnit->DynamicSidebandData = MakeUnique<TMap<FName, TArray<uint8>>>();
+								}
+								AccessUnit->DynamicSidebandData->Emplace(InName, InData);
+							};
+
+							// What type of additional data is there?
+							if (BlockAdditionalData.Contains(1))		// VP9 alpha channel?
+							{
+								AddDynamicBlockData(DynamicSidebandData::VPxAlpha, BlockAdditionalData[1]);
+							}
+							else if (BlockAdditionalData.Contains(4))	// VP9 ITU T.35 metadata?
+							{
+								AddDynamicBlockData(DynamicSidebandData::ITU_T_35, BlockAdditionalData[4]);
+							}
 						}
 					}
 					// VP8 codec?
@@ -2498,6 +2538,24 @@ FStreamSegmentReaderCommon::FStreamHandler::EHandleResult FStreamSegmentReaderCo
 	const int32 PrimaryStreamTypeIndex = StreamTypeToArrayIndex(PrimaryStreamType);
 
 	bool bTimeCheckPassed = InRequest->TimestampVars.Next.bCheck == false;
+
+	FTimeValue EarliestPTS;
+	EarliestPTS.SetFromHNS(InRequest->Segment.MediaLocalFirstAUTime);
+	if (InRequest->Segment.bFrameAccuracyRequired && InRequest->FrameAccurateStartTime.IsValid())
+	{
+		EarliestPTS = InRequest->FrameAccurateStartTime;
+	}
+	EarliestPTS.SetSequenceIndex(InRequest->TimestampSequenceIndex);
+	FTimeValue LatestPTS;
+	if (InRequest->Segment.MediaLocalLastAUTime != TNumericLimits<int64>::Max())
+	{
+		LatestPTS.SetFromHNS(InRequest->Segment.MediaLocalLastAUTime);
+	}
+	else
+	{
+		LatestPTS.SetToPositiveInfinity();
+	}
+	LatestPTS.SetSequenceIndex(InRequest->TimestampSequenceIndex);
 
 	while(!bDone && !HasErrored() && !HasReadBeenAborted())
 	{
@@ -2778,7 +2836,7 @@ FStreamSegmentReaderCommon::FStreamHandler::EHandleResult FStreamSegmentReaderCo
 						if (CurrentlyActiveTrackData->CSD->ParsedInfo.GetCodec() == FStreamCodecInformation::ECodec::H264 &&
 							CurrentlyActiveTrackData->CSD->RawCSD.IsEmpty())
 						{
-							ElectraDecodersUtil::MPEG::FAVCDecoderConfigurationRecord dcr;
+							ElectraDecodersUtil::MPEG::H264::FAVCDecoderConfigurationRecord dcr;
 							if (dcr.CreateFromCodecSpecificData(CurrentlyActiveTrackData->CSD->CodecSpecificData))
 							{
 								CurrentlyActiveTrackData->CSD->RawCSD = dcr.GetRawData();
@@ -2792,7 +2850,7 @@ FStreamSegmentReaderCommon::FStreamHandler::EHandleResult FStreamSegmentReaderCo
 						else if (CurrentlyActiveTrackData->CSD->ParsedInfo.GetCodec() == FStreamCodecInformation::ECodec::H265 &&
 							CurrentlyActiveTrackData->CSD->RawCSD.IsEmpty())
 						{
-							ElectraDecodersUtil::MPEG::FHEVCDecoderConfigurationRecord dcr;
+							ElectraDecodersUtil::MPEG::H265::FHEVCDecoderConfigurationRecord dcr;
 							if (dcr.CreateFromCodecSpecificData(CurrentlyActiveTrackData->CSD->CodecSpecificData))
 							{
 								CurrentlyActiveTrackData->CSD->RawCSD = dcr.GetRawData();
@@ -2823,37 +2881,17 @@ FStreamSegmentReaderCommon::FStreamHandler::EHandleResult FStreamSegmentReaderCo
 				AccessUnit->DTS += TimeOffset;
 				AccessUnit->DTS.SetSequenceIndex(InRequest->TimestampSequenceIndex);
 				AccessUnit->Duration = CurrentlyActiveTrackData->DefaultDurationFromCSD;
-
-				PTS += AccessUnit->Duration;
-				DTS += AccessUnit->Duration;
-
-				if (InRequest->Segment.bFrameAccuracyRequired)
-				{
-					if (InRequest->FrameAccurateStartTime.IsValid())
-					{
-						AccessUnit->EarliestPTS = InRequest->FrameAccurateStartTime;
-						AccessUnit->EarliestPTS.SetSequenceIndex(InRequest->TimestampSequenceIndex);
-					}
-				}
-
-				if (InRequest->Segment.MediaLocalLastAUTime != TNumericLimits<int64>::Max())
-				{
-					AccessUnit->LatestPTS.SetFromHNS(InRequest->Segment.MediaLocalLastAUTime);
-				}
-				else
-				{
-					AccessUnit->LatestPTS.SetToPositiveInfinity();
-				}
-				AccessUnit->LatestPTS.SetSequenceIndex(InRequest->TimestampSequenceIndex);
-
+				AccessUnit->EarliestPTS = EarliestPTS;
+				AccessUnit->LatestPTS = LatestPTS;
 				AccessUnit->bIsFirstInSequence = CurrentlyActiveTrackData->bIsFirstInSequence;
 				AccessUnit->bIsSyncSample = pp.bIsSyncFrame;
 				AccessUnit->bIsDummyData = false;
 				AccessUnit->AUCodecData = CurrentlyActiveTrackData->CSD;
 				AccessUnit->BufferSourceInfo = CurrentlyActiveTrackData->BufferSourceInfo;
-				AccessUnit->DropState = FAccessUnit::EDropState::None;
 				AccessUnit->SequenceIndex = InRequest->TimestampSequenceIndex;
 
+				PTS += AccessUnit->Duration;
+				DTS += AccessUnit->Duration;
 				CurrentlyActiveTrackData->bIsFirstInSequence = false;
 
 				// Add to the track AU FIFO unless we already reached the last sample of the time range.
@@ -3024,6 +3062,25 @@ FStreamSegmentReaderCommon::FStreamHandler::EHandleResult FStreamSegmentReaderCo
 		check(TimeMappingOffset.IsValid());
 		const int32 stIdx = StreamTypeToArrayIndex(CurrentlyActiveTrackData->StreamType);
 		bool bTimeCheckPassed = InRequest->TimestampVars.Next.bCheck == false;
+
+		FTimeValue EarliestPTS;
+		EarliestPTS.SetFromHNS(InRequest->Segment.MediaLocalFirstAUTime);
+		if (InRequest->Segment.bFrameAccuracyRequired && InRequest->FrameAccurateStartTime.IsValid())
+		{
+			EarliestPTS = InRequest->FrameAccurateStartTime;
+		}
+		EarliestPTS.SetSequenceIndex(InRequest->TimestampSequenceIndex);
+		FTimeValue LatestPTS;
+		if (InRequest->Segment.MediaLocalLastAUTime != TNumericLimits<int64>::Max())
+		{
+			LatestPTS.SetFromHNS(InRequest->Segment.MediaLocalLastAUTime);
+		}
+		else
+		{
+			LatestPTS.SetToPositiveInfinity();
+		}
+		LatestPTS.SetSequenceIndex(InRequest->TimestampSequenceIndex);
+
 		while(!bDone && !HasErrored() && !HasReadBeenAborted())
 		{
 			// We now wait for the next few bytes to arrive so we can get the packet size
@@ -3072,7 +3129,7 @@ FStreamSegmentReaderCommon::FStreamHandler::EHandleResult FStreamSegmentReaderCo
 					if (!CurrentlyActiveTrackData->CSD.IsValid())
 					{
 						CurrentlyActiveTrackData->CSD = MakeSharedTS<FAccessUnit::CodecData>();
-						FStreamCodecInformation&ci = CurrentlyActiveTrackData->CSD->ParsedInfo;
+						FStreamCodecInformation& ci = CurrentlyActiveTrackData->CSD->ParsedInfo;
 
 						const int32 FrameSize = ElectraDecodersUtil::MPEG::UtilsMPEG123::GetSamplesPerFrame(HeaderValue);
 						const int32 SampleRate = ElectraDecodersUtil::MPEG::UtilsMPEG123::GetSamplingRate(HeaderValue);
@@ -3262,36 +3319,16 @@ FStreamSegmentReaderCommon::FStreamHandler::EHandleResult FStreamSegmentReaderCo
 				AccessUnit->PTS.SetSequenceIndex(InRequest->TimestampSequenceIndex);
 				AccessUnit->DTS = AccessUnit->PTS;
 				AccessUnit->Duration = CurrentlyActiveTrackData->DefaultDurationFromCSD;
-
-				PTS += AccessUnit->Duration;
-
-				if (InRequest->Segment.bFrameAccuracyRequired)
-				{
-					if (InRequest->FrameAccurateStartTime.IsValid())
-					{
-						AccessUnit->EarliestPTS = InRequest->FrameAccurateStartTime;
-						AccessUnit->EarliestPTS.SetSequenceIndex(InRequest->TimestampSequenceIndex);
-					}
-				}
-
-				if (InRequest->Segment.MediaLocalLastAUTime != TNumericLimits<int64>::Max())
-				{
-					AccessUnit->LatestPTS.SetFromHNS(InRequest->Segment.MediaLocalLastAUTime);
-				}
-				else
-				{
-					AccessUnit->LatestPTS.SetToPositiveInfinity();
-				}
-				AccessUnit->LatestPTS.SetSequenceIndex(InRequest->TimestampSequenceIndex);
-
+				AccessUnit->EarliestPTS = EarliestPTS;
+				AccessUnit->LatestPTS = LatestPTS;
 				AccessUnit->bIsFirstInSequence = CurrentlyActiveTrackData->bIsFirstInSequence;
 				AccessUnit->bIsSyncSample = true;
 				AccessUnit->bIsDummyData = false;
 				AccessUnit->AUCodecData = CurrentlyActiveTrackData->CSD;
 				AccessUnit->BufferSourceInfo = CurrentlyActiveTrackData->BufferSourceInfo;
-				AccessUnit->DropState = FAccessUnit::EDropState::None;
 				AccessUnit->SequenceIndex = InRequest->TimestampSequenceIndex;
 
+				PTS += AccessUnit->Duration;
 				CurrentlyActiveTrackData->bIsFirstInSequence = false;
 
 				// Add to the track AU FIFO unless we already reached the last sample of the time range.
@@ -3332,9 +3369,9 @@ FStreamSegmentReaderCommon::FStreamHandler::EHandleResult FStreamSegmentReaderCo
 	DownloadStats.ResetOutput();
 	DownloadStats.StatsID = FMediaInterlockedIncrement(UniqueDownloadID);
 	DownloadStats.SegmentType = Metrics::ESegmentType::Media;
-	DownloadStats.URL = InRequest->Segment.MediaURL.URL;
+	DownloadStats.URL = InRequest->Segment.MediaURL.Url;
 	DownloadStats.Range = InRequest->Segment.MediaURL.Range;
-	DownloadStats.CDN = InRequest->Segment.MediaURL.CDN;
+	DownloadStats.SteeringID = InRequest->Segment.MediaURL.SteeringID;
 
 	// Check with the entity cache if we already have it from earlier.
 	TSharedPtrTS<IPlayerEntityCache> EntityCache = PlayerSessionService ? PlayerSessionService->GetEntityCache() : nullptr;
@@ -3342,7 +3379,7 @@ FStreamSegmentReaderCommon::FStreamHandler::EHandleResult FStreamSegmentReaderCo
 	if (EntityCache.IsValid())
 	{
 		IPlayerEntityCache::FCacheItem CachedItem;
-		if (EntityCache->GetCachedEntity(CachedItem, InRequest->Segment.MediaURL.URL, InRequest->Segment.MediaURL.Range))
+		if (EntityCache->GetCachedEntity(CachedItem, InRequest->Segment.MediaURL.Url.URL, InRequest->Segment.MediaURL.Range))
 		{
 			if (CachedItem.RawPayloadData.IsValid())
 			{
@@ -3365,7 +3402,7 @@ FStreamSegmentReaderCommon::FStreamHandler::EHandleResult FStreamSegmentReaderCo
 		TSharedPtrTS<FHTTPResourceRequest> rr = MakeSharedTS<FHTTPResourceRequest>();
 		TSharedPtr<FHTTPResourceRequestCompletionSignal, ESPMode::ThreadSafe> rrsig = FHTTPResourceRequestCompletionSignal::Create();
 
-		rr->Verb(TEXT("GET")).URL(InRequest->Segment.MediaURL.URL).Range(InRequest->Segment.MediaURL.Range).Headers(ReqHeaders)
+		rr->Verb(TEXT("GET")).URL(InRequest->Segment.MediaURL.Url.URL).Range(InRequest->Segment.MediaURL.Range).Headers(ReqHeaders)
 			.ConnectionTimeout(FTimeValue().SetFromMilliseconds(5000)).NoDataTimeout(FTimeValue().SetFromMilliseconds(2000))
 			.StreamTypeAndQuality(InRequest->StreamType, InRequest->QualityIndex, InRequest->MaxQualityIndex)
 			.CompletionSignal(rrsig)
@@ -3402,11 +3439,11 @@ FStreamSegmentReaderCommon::FStreamHandler::EHandleResult FStreamSegmentReaderCo
 		if (EntityCache.IsValid())
 		{
 			// Set the response headers with the entity cache.
-			EntityCache->SetRecentResponseHeaders(IPlayerEntityCache::EEntityType::Segment, InRequest->Segment.MediaURL.URL, CurrentConnectionInfo.ResponseHeaders);
+			EntityCache->SetRecentResponseHeaders(IPlayerEntityCache::EEntityType::Segment, InRequest->Segment.MediaURL.Url.URL, CurrentConnectionInfo.ResponseHeaders);
 
 			// Cache the sideloaded file as well.
 			IPlayerEntityCache::FCacheItem CacheItem;
-			CacheItem.URL = InRequest->Segment.MediaURL.URL;
+			CacheItem.URL = InRequest->Segment.MediaURL.Url.URL;
 			CacheItem.Range = InRequest->Segment.MediaURL.Range;
 			CacheItem.RawPayloadData = SideloadedData;
 			EntityCache->CacheEntity(CacheItem);
@@ -3433,6 +3470,32 @@ FStreamSegmentReaderCommon::FStreamHandler::EHandleResult FStreamSegmentReaderCo
 
 		uint32 TrackTimescale = InRequest->Segment.Timescale;
 
+		FTimeValue TimeOffset = InRequest->PeriodStart + InRequest->AST + InRequest->AdditionalAdjustmentTime;
+		const bool bDoNotTruncateAtPresentationEnd = PlayerSessionService->GetOptionValue(OptionKeyDoNotTruncateAtPresentationEnd).SafeGetBool(false);
+		FTimeValue PTO(InRequest->Segment.PTO, InRequest->Segment.Timescale);
+		FTimeValue EarliestPTS(InRequest->Segment.MediaLocalFirstAUTime, InRequest->Segment.Timescale, InRequest->TimestampSequenceIndex);
+		EarliestPTS += TimeOffset - PTO;
+		if (InRequest->Segment.bFrameAccuracyRequired && InRequest->FrameAccurateStartTime.IsValid())
+		{
+			EarliestPTS = InRequest->FrameAccurateStartTime;
+		}
+		EarliestPTS.SetSequenceIndex(InRequest->TimestampSequenceIndex);
+		FTimeValue LatestPTS;
+		if (!bDoNotTruncateAtPresentationEnd && InRequest->Segment.MediaLocalLastAUTime != TNumericLimits<int64>::Max())
+		{
+			LatestPTS.SetFromND(InRequest->Segment.MediaLocalLastAUTime, InRequest->Segment.Timescale, InRequest->TimestampSequenceIndex);
+			LatestPTS += TimeOffset - PTO;
+		}
+		else
+		{
+			LatestPTS.SetToPositiveInfinity();
+		}
+		LatestPTS.SetSequenceIndex(InRequest->TimestampSequenceIndex);
+
+		// Set the PTO in the codec data extras. This is a rarely used value and constant for the segment.
+		// The only use we have for it so far is to remap subtitle timestamps to split periods.
+		CurrentlyActiveTrackData->CSD->ParsedInfo.GetExtras().Set(StreamCodecInformationOptions::PresentationTimeOffset, FVariantValue(PTO));
+
 		// Create an access unit
 		FAccessUnit *AccessUnit = FAccessUnit::Create(Parameters.MemoryProvider);
 		AccessUnit->ESType = InRequest->GetType();
@@ -3446,15 +3509,14 @@ FStreamSegmentReaderCommon::FStreamHandler::EHandleResult FStreamSegmentReaderCo
 		AccessUnit->bIsSideloaded = true;
 		AccessUnit->BufferSourceInfo = CurrentlyActiveTrackData->BufferSourceInfo;
 		AccessUnit->SequenceIndex = InRequest->TimestampSequenceIndex;
-		AccessUnit->DropState = FAccessUnit::EDropState::None;
 
 		// Sideloaded files coincide with the period start
-		FTimeValue TimeOffset = InRequest->PeriodStart + InRequest->AST + InRequest->AdditionalAdjustmentTime;
 		AccessUnit->DTS = TimeOffset;
 		AccessUnit->PTS = TimeOffset;
-		AccessUnit->PTO.SetFromND(InRequest->Segment.PTO, TrackTimescale);
 		AccessUnit->DTS.SetSequenceIndex(InRequest->TimestampSequenceIndex);
 		AccessUnit->PTS.SetSequenceIndex(InRequest->TimestampSequenceIndex);
+		AccessUnit->EarliestPTS = EarliestPTS;
+		AccessUnit->LatestPTS = LatestPTS;
 
 		FTimeValue Duration(InRequest->Segment.Duration, TrackTimescale);
 		AccessUnit->Duration = Duration;
@@ -3466,6 +3528,127 @@ FStreamSegmentReaderCommon::FStreamHandler::EHandleResult FStreamSegmentReaderCo
 	}
 
 	return EHandleResult::Finished;
+}
+
+FStreamSegmentReaderCommon::FStreamHandler::EHandleResult FStreamSegmentReaderCommon::FStreamHandler::HandleRawSubtitleMedia(TSharedPtrTS<FStreamSegmentRequestCommon> InRequest)
+{
+	// This is for subtitle segments only
+	if (InRequest->GetType() != EStreamType::Subtitle)
+	{
+		SetError(FString::Printf(TEXT("Raw subtitle streams are expected to be used for subtitles only")), INTERNAL_SEG_ERROR_BAD_MEDIA_SEGMENT);
+		bHasErrored = true;
+		return EHandleResult::Failed;
+	}
+	// And also only for WebVTT at the moment
+	if (!InRequest->CodecInfo[StreamTypeToArrayIndex(EStreamType::Subtitle)].GetCodecName().Equals(TEXT("wvtt"), ESearchCase::IgnoreCase))
+	{
+		SetError(FString::Printf(TEXT("Raw subtitle streams are currently supported fro WebVTT only")), INTERNAL_SEG_ERROR_BAD_MEDIA_SEGMENT);
+		bHasErrored = true;
+		return EHandleResult::Failed;
+	}
+
+	// Create a track map with one entry as track #0
+	TSortedMap<uint64, TSharedPtrTS<FActiveTrackData>> NewTrackDataMap;
+	TSharedPtrTS<FActiveTrackData> td = MakeSharedTS<FActiveTrackData>();
+	td->StreamType = EStreamType::Subtitle;
+	td->bNeedToRecalculateDurations = false;
+	check(InRequest->SourceBufferInfo[StreamTypeToArrayIndex(EStreamType::Subtitle)].IsValid());
+	td->BufferSourceInfo = MakeSharedTS<FBufferSourceInfo>(*(InRequest->SourceBufferInfo[StreamTypeToArrayIndex(EStreamType::Subtitle)]));
+	td->BufferSourceInfo->PlaybackSequenceID = InRequest->GetPlaybackSequenceID();
+	NewTrackDataMap.Emplace(0, MoveTemp(td));
+	TrackDataMap = MoveTemp(NewTrackDataMap);
+	CurrentlyActiveTrackData = TrackDataMap[0];
+	SelectPrimaryTrackData(InRequest);
+
+	// Read the data, but at most 2 MiB
+	const int64 kMaxReadSize = 2 << 20;
+	bool bContinue = true;
+	while(!ReadBuffer.WaitUntilSizeAvailable(kMaxReadSize, 1000*20))
+	{
+		if (HasErrored() || HasReadBeenAborted())
+		{
+			bContinue = false;
+			break;
+		}
+	}
+	if (bContinue)
+	{
+		// Create CSD
+		if (!CurrentlyActiveTrackData->CSD.IsValid())
+		{
+			CurrentlyActiveTrackData->CSD = MakeSharedTS<FAccessUnit::CodecData>();
+			FStreamCodecInformation& ci = CurrentlyActiveTrackData->CSD->ParsedInfo;
+			ci.SetStreamType(EStreamType::Subtitle);
+			ci.SetMimeType(TEXT("text/vtt"));
+			ci.SetCodec(FStreamCodecInformation::ECodec::WebVTT);
+			ci.SetCodecSpecifierRFC6381(TEXT("wvtt"));
+		}
+
+		FTimeValue PTS, EarliestPTS;
+		EarliestPTS.SetFromHNS(InRequest->Segment.MediaLocalFirstAUTime);
+		PTS.SetFromHNS(InRequest->Segment.Time);
+		if (InRequest->Segment.bFrameAccuracyRequired && InRequest->FrameAccurateStartTime.IsValid())
+		{
+			EarliestPTS = InRequest->FrameAccurateStartTime;
+		}
+		EarliestPTS.SetSequenceIndex(InRequest->TimestampSequenceIndex);
+		FTimeValue LatestPTS;
+		if (InRequest->Segment.MediaLocalLastAUTime != TNumericLimits<int64>::Max())
+		{
+			LatestPTS.SetFromHNS(InRequest->Segment.MediaLocalLastAUTime);
+		}
+		else
+		{
+			LatestPTS.SetToPositiveInfinity();
+		}
+		LatestPTS.SetSequenceIndex(InRequest->TimestampSequenceIndex);
+
+		CurrentlyActiveTrackData->DefaultDurationFromCSD.SetFromND(InRequest->Segment.Duration, InRequest->Segment.Timescale);
+
+		// Check if there has been an init segment for this which we need to prepend to the data.
+		TArray<uint8> PrependData;
+		if (InitSegmentData.IsType<TSharedPtrTS<const TArray<uint8>>>())
+		{
+			TSharedPtrTS<const TArray<uint8>> InitData = InitSegmentData.Get<TSharedPtrTS<const TArray<uint8>>>();
+			if (InitData.IsValid() && InitData->Num())
+			{
+				PrependData = *InitData;
+			}
+		}
+
+		// Create the access unit.
+		FAccessUnit *AccessUnit = FAccessUnit::Create(Parameters.MemoryProvider);
+		AccessUnit->AUSize = ReadBuffer.GetLinearReadSize() + PrependData.Num();
+		AccessUnit->AUData = AccessUnit->AllocatePayloadBuffer(AccessUnit->AUSize);
+		if (PrependData.Num())
+		{
+			FMemory::Memcpy(AccessUnit->AUData, PrependData.GetData(), PrependData.Num());
+		}
+		FMemory::Memcpy(AdvancePointer(AccessUnit->AUData, PrependData.Num()), ReadBuffer.GetLinearReadData(), AccessUnit->AUSize - PrependData.Num());
+		AccessUnit->ESType = CurrentlyActiveTrackData->StreamType;
+		AccessUnit->PTS = PTS;
+		AccessUnit->PTS.SetSequenceIndex(InRequest->TimestampSequenceIndex);
+		AccessUnit->DTS = AccessUnit->PTS;
+		AccessUnit->Duration = CurrentlyActiveTrackData->DefaultDurationFromCSD;
+		AccessUnit->EarliestPTS = EarliestPTS;
+		AccessUnit->LatestPTS = LatestPTS;
+		AccessUnit->bIsFirstInSequence = CurrentlyActiveTrackData->bIsFirstInSequence;
+		AccessUnit->bIsSyncSample = true;
+		AccessUnit->bIsDummyData = false;
+		AccessUnit->AUCodecData = CurrentlyActiveTrackData->CSD;
+		AccessUnit->BufferSourceInfo = CurrentlyActiveTrackData->BufferSourceInfo;
+		AccessUnit->SequenceIndex = InRequest->TimestampSequenceIndex;
+
+		CurrentlyActiveTrackData->bIsFirstInSequence = false;
+		CurrentlyActiveTrackData->AddAccessUnit(AccessUnit);
+
+		CurrentlyActiveTrackData->DurationSuccessfullyRead = CurrentlyActiveTrackData->DefaultDurationFromCSD;
+
+		FAccessUnit::Release(AccessUnit);
+		AccessUnit = nullptr;
+	}
+	return HasReadBeenAborted() ? EHandleResult::Aborted :
+		   HasErrored() ? EHandleResult::Failed : EHandleResult::Finished;
 }
 
 void FStreamSegmentReaderCommon::FStreamHandler::InsertFillerData(TSharedPtrTS<FActiveTrackData> InActiveTrackData, TSharedPtrTS<FStreamSegmentRequestCommon> InRequest)
@@ -3520,19 +3703,16 @@ void FStreamSegmentReaderCommon::FStreamHandler::InsertFillerData(TSharedPtrTS<F
 	}
 	FTimeValue PTO(InRequest->Segment.PTO, InRequest->Segment.Timescale, 0);
 	FTimeValue Earliest;
+	Earliest.SetFromND(InRequest->Segment.MediaLocalFirstAUTime - InRequest->Segment.PTO, InRequest->Segment.Timescale);
+	Earliest += TimeOffset;
 	if (InRequest->Segment.bFrameAccuracyRequired)
 	{
 		if (InRequest->FrameAccurateStartTime.IsValid())
 		{
 			Earliest = InRequest->FrameAccurateStartTime;
 		}
-		else
-		{
-			Earliest.SetFromND(InRequest->Segment.MediaLocalFirstAUTime - InRequest->Segment.PTO, InRequest->Segment.Timescale);
-			Earliest += TimeOffset;
-		}
-		Earliest.SetSequenceIndex(InRequest->TimestampSequenceIndex);
 	}
+	Earliest.SetSequenceIndex(InRequest->TimestampSequenceIndex);
 
 	bool bDoNotTruncateAtPresentationEnd = PlayerSessionService->GetOptionValue(OptionKeyDoNotTruncateAtPresentationEnd).SafeGetBool(false);
 	FTimeValue Latest;
@@ -3575,20 +3755,12 @@ void FStreamSegmentReaderCommon::FStreamHandler::InsertFillerData(TSharedPtrTS<F
 		AccessUnit->SequenceIndex = InRequest->TimestampSequenceIndex;
 		AccessUnit->DTS = NextExpectedDTS;
 		AccessUnit->PTS = NextExpectedDTS;
-		AccessUnit->PTO = PTO;
 		AccessUnit->EarliestPTS = Earliest;
 		AccessUnit->LatestPTS = Latest;
 
-		// Calculate the drop on the fragment local NextExpectedDTS/PTS.
-		AccessUnit->DropState = FAccessUnit::EDropState::None;
-		if (NextExpectedDTS + AccessUnit->Duration < Earliest)
-		{
-			AccessUnit->DropState |= FAccessUnit::EDropState::TooEarly;
-		}
 		bool bIsLast = false;
 		if (NextExpectedDTS > Latest)
 		{
-			AccessUnit->DropState |= FAccessUnit::EDropState::TooLate;
 			bIsLast = AccessUnit->bIsLastInPeriod = true;
 		}
 
@@ -3782,7 +3954,6 @@ FStreamSegmentReaderCommon::FStreamHandler::EEmitResult FStreamSegmentReaderComm
 					if (i < CurrentlyActiveTrackData->SortedAccessUnitFIFO.Num()-1)
 					{
 						CurrentlyActiveTrackData->AccessUnitFIFO[0].AU->Duration = CurrentlyActiveTrackData->SortedAccessUnitFIFO[i+1].PTS - CurrentlyActiveTrackData->SortedAccessUnitFIFO[i].PTS;
-						UpdateAUDropState(CurrentlyActiveTrackData->AccessUnitFIFO[0].AU);
 						if (!CurrentlyActiveTrackData->AverageDuration.IsValid() || CurrentlyActiveTrackData->AverageDuration.IsZero())
 						{
 							CurrentlyActiveTrackData->AverageDuration = CurrentlyActiveTrackData->AccessUnitFIFO[0].AU->Duration;
@@ -3804,10 +3975,6 @@ FStreamSegmentReaderCommon::FStreamHandler::EEmitResult FStreamSegmentReaderComm
 					break;
 				}
 			}
-		}
-		else
-		{
-			UpdateAUDropState(CurrentlyActiveTrackData->AccessUnitFIFO[0].AU);
 		}
 
 		FAccessUnit* pNext = CurrentlyActiveTrackData->AccessUnitFIFO[0].AU;
@@ -3887,19 +4054,6 @@ FStreamSegmentReaderCommon::FStreamHandler::EEmitResult FStreamSegmentReaderComm
 	}
 	return Result;
 }
-
-void FStreamSegmentReaderCommon::FStreamHandler::UpdateAUDropState(FAccessUnit* InAU)
-{
-	if (InAU->PTS + InAU->Duration < InAU->EarliestPTS)
-	{
-		InAU->DropState |= FAccessUnit::EDropState::TooEarly;
-	}
-	if (InAU->PTS >= InAU->LatestPTS)
-	{
-		InAU->DropState |= FAccessUnit::EDropState::TooLate;
-	}
-}
-
 
 
 

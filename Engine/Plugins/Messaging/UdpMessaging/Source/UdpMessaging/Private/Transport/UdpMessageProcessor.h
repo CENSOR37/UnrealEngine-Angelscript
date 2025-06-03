@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "Containers/Queue.h"
+#include "Containers/MpscQueue.h"
 
 #include "ModuleDescriptor.h"
 
@@ -35,6 +35,7 @@ class FUdpSerializedMessage;
 class FUdpSocketSender;
 class IMessageAttachment;
 enum class EUdpMessageFormat : uint8;
+using FUdpReassembledMessageSharedPtr = TSharedPtr<FUdpReassembledMessage, ESPMode::ThreadSafe>;
 
 /**
  * Running statistics as known by the UdpMessageProcessor. This will be per endpoint.
@@ -588,7 +589,7 @@ public:
 	 *
 	 * @return The delegate.
 	 */
-	DECLARE_DELEGATE_ThreeParams(FOnMessageReassembled, const FUdpReassembledMessage& /*ReassembledMessage*/, const IMessageAttachmentPtr& /*Attachment*/, const FGuid& /*NodeId*/)
+	DECLARE_DELEGATE_ThreeParams(FOnMessageReassembled, FUdpReassembledMessageSharedPtr /*ReassembledMessage*/, const IMessageAttachmentPtr& /*Attachment*/, const FGuid& /*NodeId*/)
 	FOnMessageReassembled& OnMessageReassembled()
 	{
 		return MessageReassembledDelegate;
@@ -870,10 +871,10 @@ private:
 	bool ConsumeOneOutboundMessage(const FOutboundMessage& OutboundMessage);
 
 	/** Holds the queue of outbound messages. */
-	TQueue<FInboundSegment, EQueueMode::Mpsc> InboundSegments;
+	TMpscQueue<FInboundSegment> InboundSegments;
 
 	/** Holds the queue of outbound messages. */
-	TQueue<FOutboundMessage, EQueueMode::Mpsc> OutboundMessages;
+	TMpscQueue<FOutboundMessage> OutboundMessages;
 
 	/** Holds the hello sender. */
 	TUniquePtr<FUdpMessageBeacon> Beacon;
@@ -961,6 +962,12 @@ private:
 
 	/** Stores a cache of discovered UScriptStruct types found during message processing. */
 	TMap<FString, TWeakObjectPtr<UScriptStruct>> CachedTypeInfoMap;
+
+	/** How much memory (MB) should be used before periodically logging information about nodes' memory usage. */
+	float MemoryLoggingThresholdMB = -1;
+
+	/** Timestamp used to keep track of the last time we logged the active reassemblers. (A negative value will disable logging) */
+	double LastReassemblersLogTime = 0.0;
 
 	/** Defines the maximum number of Hello segments that can be dropped before a remote endpoint is considered dead. */
 	static const int32 DeadHelloIntervals;

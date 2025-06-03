@@ -60,7 +60,7 @@ bool IsCustomDepthPassWritingStencil()
 	return GetCustomDepthMode() == ECustomDepthMode::EnabledWithStencil;
 }
 
-FCustomDepthTextures FCustomDepthTextures::Create(FRDGBuilder& GraphBuilder, FIntPoint CustomDepthExtent, EShaderPlatform ShaderPlatform, bool bRequireMultiView)
+FCustomDepthTextures FCustomDepthTextures::Create(FRDGBuilder& GraphBuilder, FIntPoint CustomDepthExtent, EShaderPlatform ShaderPlatform, bool bRequireMultiView, uint16 MobileMultiViewRenderTargetNumLayers)
 {
 	if (!IsCustomDepthPassEnabled())
 	{
@@ -82,9 +82,7 @@ FCustomDepthTextures FCustomDepthTextures::Create(FRDGBuilder& GraphBuilder, FIn
 	{
 		CreateFlags |= TexCreate_NoFastClear;
 	}
-	FRDGTextureDesc CustomDepthDesc(bRequireMultiView ?
-		FRDGTextureDesc::Create2DArray(CustomDepthExtent, PF_DepthStencil, FClearValueBinding::DepthFar, CreateFlags, 2) :
-		FRDGTextureDesc::Create2D(CustomDepthExtent, PF_DepthStencil, FClearValueBinding::DepthFar, CreateFlags));
+	FRDGTextureDesc CustomDepthDesc = FRDGTextureDesc::CreateRenderTargetTextureDesc(CustomDepthExtent, PF_DepthStencil, FClearValueBinding::DepthFar, CreateFlags, bRequireMultiView, MobileMultiViewRenderTargetNumLayers);
 
 	CustomDepthTextures.Depth = GraphBuilder.CreateTexture(CustomDepthDesc, TEXT("CustomDepth"));
 
@@ -259,7 +257,7 @@ bool FSceneRenderer::RenderCustomDepthPass(
 	{
 		FViewInfo& View = Views[ViewIndex];
 
-		if (View.ShouldRenderView() && View.bHasCustomDepthPrimitives)
+		if (auto* Pass = View.ParallelMeshDrawCommandPasses[EMeshPass::CustomDepth]; Pass && View.ShouldRenderView() && View.bHasCustomDepthPrimitives)
 		{
 			RDG_EVENT_SCOPE_CONDITIONAL(GraphBuilder, Views.Num() > 1, "View%d", ViewIndex);
 
@@ -278,16 +276,16 @@ bool FSceneRenderer::RenderCustomDepthPass(
 				StencilLoadAction,
 				FExclusiveDepthStencil::DepthWrite_StencilWrite);
 			PassParameters->RenderTargets.MultiViewCount = (View.bIsMobileMultiViewEnabled) ? 2 : (View.Aspects.IsMobileMultiViewEnabled() ? 1 : 0);
-			View.ParallelMeshDrawCommandPasses[EMeshPass::CustomDepth].BuildRenderingCommands(GraphBuilder, Scene->GPUScene, PassParameters->InstanceCullingDrawParams);
+			Pass->BuildRenderingCommands(GraphBuilder, Scene->GPUScene, PassParameters->InstanceCullingDrawParams);
 
 			GraphBuilder.AddPass(
 				RDG_EVENT_NAME("CustomDepth"),
 				PassParameters,
 				ERDGPassFlags::Raster,
-				[&View, PassParameters](FRDGAsyncTask, FRHICommandList& RHICmdList)
+				[&View, Pass, PassParameters](FRDGAsyncTask, FRHICommandList& RHICmdList)
 			{
 				SetStereoViewport(RHICmdList, View, 1.0f);
-				View.ParallelMeshDrawCommandPasses[EMeshPass::CustomDepth].Draw(RHICmdList, &PassParameters->InstanceCullingDrawParams);
+				Pass->Draw(RHICmdList, &PassParameters->InstanceCullingDrawParams);
 			});
 		}
 	}
@@ -338,7 +336,7 @@ bool FSceneRenderer::RenderCustomDepthPass(
 
 		const int32 NumViewsToRender = bDrawSceneViewsInOneNanitePass ? 1 : Views.Num();
 		auto ViewArray = bDrawSceneViewsInOneNanitePass ?
-			Nanite::FPackedViewArray::Create(GraphBuilder, TempNaniteViews.Num(), 1, MoveTemp(TempNaniteViews)) : nullptr;
+			Nanite::FPackedViewArray::Create(GraphBuilder, TempNaniteViews.Num(), MoveTemp(TempNaniteViews)) : nullptr;
 		for (int32 ViewIndex = 0; ViewIndex < NumViewsToRender; ++ViewIndex)
 		{
 			if (TempViewParams[ViewIndex].NaniteDrawList.Num() == 0)

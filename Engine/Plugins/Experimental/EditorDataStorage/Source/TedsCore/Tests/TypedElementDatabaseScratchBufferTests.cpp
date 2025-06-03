@@ -24,7 +24,7 @@ static void WaitForFinalization(std::condition_variable& WaitVariable, std::mute
 	REQUIRE(CompletedThreadCount == ThreadCount);
 }
 
-TEST_CASE("Editor::DataStorage::Scratch Buffer - MT (FScratchBuffer)", "[ApplicationContextMask][EngineFilter]")
+TEST_CASE_NAMED(Editor_DataStorage_ScratchBuffer_MultiThreaded_Tests, "Editor::DataStorage::Scratch Buffer - MT (FScratchBuffer)", "[ApplicationContextMask][EngineFilter]")
 {
 	using namespace UE::Editor::DataStorage;
 	SECTION("Stress test without recycling.")
@@ -47,7 +47,7 @@ TEST_CASE("Editor::DataStorage::Scratch Buffer - MT (FScratchBuffer)", "[Applica
 				{
 					while (bKeepRunning)
 					{
-						void* Data = Buffer.Allocate(128, 4);
+						void* Data = Buffer.AllocateUninitialized(128, 4);
 						if (Data == nullptr)
 						{
 							FailedAllocations++;
@@ -106,7 +106,7 @@ TEST_CASE("Editor::DataStorage::Scratch Buffer - MT (FScratchBuffer)", "[Applica
 							MemoryAllocationSizeIndex = 0;
 						}
 
-						void* Data = Buffer.Allocate(static_cast<size_t>(MemoryAllocationSizes[MemoryAllocationSizeIndex]), 4);
+						void* Data = Buffer.AllocateUninitialized(static_cast<size_t>(MemoryAllocationSizes[MemoryAllocationSizeIndex]), 4);
 						if (Data == nullptr)
 						{
 							FailedAllocations++;
@@ -138,7 +138,7 @@ TEST_CASE("Editor::DataStorage::Scratch Buffer - MT (FScratchBuffer)", "[Applica
 	}
 }
 
-TEST_CASE("Editor::DataStorage::Scratch Buffer (FScratchBuffer)", "[ApplicationContextMask][EngineFilter]")
+TEST_CASE_NAMED(Editor_DataStorage_ScratchBuffer_Tests, "Editor::DataStorage::Scratch Buffer (FScratchBuffer)", "[ApplicationContextMask][EngineFilter]")
 {
 	using namespace UE::Editor::DataStorage;
 	SECTION("Create and destroy buffer")
@@ -149,22 +149,22 @@ TEST_CASE("Editor::DataStorage::Scratch Buffer (FScratchBuffer)", "[ApplicationC
 	SECTION("Allocate small block")
 	{
 		FScratchBuffer Buffer;
-		void* Data = Buffer.Allocate(4, 4);
+		void* Data = Buffer.AllocateUninitialized(4, 4);
 		CHECK(Data != nullptr);
 	}
 
 	SECTION("Allocate over-sized block")
 	{
 		FScratchBuffer Buffer;
-		void* Data = Buffer.Allocate(Buffer.MaxAllocationSize() * 4, 4);
+		void* Data = Buffer.AllocateUninitialized(Buffer.MaxAllocationSize() * 4, 4);
 		CHECK(Data != nullptr);
 	}
 
 	SECTION("Alignment respected")
 	{
 		FScratchBuffer Buffer;
-		void* Data1 = Buffer.Allocate(1, 1);
-		void* Data2 = Buffer.Allocate(4, 4);
+		void* Data1 = Buffer.AllocateUninitialized(1, 1);
+		void* Data2 = Buffer.AllocateUninitialized(4, 4);
 
 		REQUIRE(Data1 != nullptr);
 		REQUIRE(Data2 != nullptr);
@@ -179,7 +179,7 @@ TEST_CASE("Editor::DataStorage::Scratch Buffer (FScratchBuffer)", "[ApplicationC
 		int32 IncrementCount = (Buffer.MaxAllocationSize() * 4 /* Fill 4 blocks*/) / 64 /* With 64 byte allocations */;
 		for (int32 Counter = 0; Counter < IncrementCount; ++Counter)
 		{
-			void* Data = Buffer.Allocate(64, 4);
+			void* Data = Buffer.AllocateUninitialized(64, 4);
 			REQUIRE(Data != nullptr);
 		}
 	}
@@ -193,11 +193,39 @@ TEST_CASE("Editor::DataStorage::Scratch Buffer (FScratchBuffer)", "[ApplicationC
 			int32 IncrementCount = Buffer.MaxAllocationSize() / 64;
 			for (int32 Counter = 0; Counter <= IncrementCount; ++Counter) // Increment one more than needed to fill the block and make sure it's recycled.
 			{
-				void* Data = Buffer.Allocate(64, 4);
+				void* Data = Buffer.AllocateUninitialized(64, 4);
 				REQUIRE(Data != nullptr);
 			}
 			Buffer.BatchDelete();
 		}
+	}
+
+	SECTION("Order of destruction.")
+	{
+		int Counter = 5;
+		
+		{
+			FScratchBuffer Buffer;
+			struct TestObject
+			{
+				int Id;
+				int* Counter;
+				TestObject(int Id, int* Counter) : Id(Id), Counter(Counter) {}
+				~TestObject()
+				{
+					REQUIRE(Id == *Counter);
+					(*Counter)--;
+				}
+			};
+
+			for (int Index = 0; Index <= Counter; ++Index)
+			{
+				Buffer.Emplace<TestObject>(Index, &Counter);
+			}
+
+			// The objects are expected to be deleted in the reverse order they are declared.
+		}
+		REQUIRE(Counter == -1);
 	}
 }
 #endif // WITH_TESTS

@@ -316,11 +316,11 @@ void InitDomainAndGetKernel(
 
 	const auto& PPSettings = View.FinalPostProcessSettings;
 
+	// This should exist if we called IsFFTBloomPhysicalKernelReady.
+	check(View.FFTBloomKernelTexture && View.FFTBloomKernelTexture->TextureRHI);
+
 	const FTexture2DResource* BloomConvolutionTextureResource = View.FFTBloomKernelTexture;
 	const FTextureRHIRef& PhysicalSpaceKernelTextureRef = BloomConvolutionTextureResource->TextureRHI;
-
-	// This should exist if we called IsFFTBloomPhysicalKernelReady.
-	check(BloomConvolutionTextureResource && PhysicalSpaceKernelTextureRef);
 
 	const float BloomConvolutionSize = PPSettings.BloomConvolutionSize;
 	const FVector2f CenterUV = FVector2f(PPSettings.BloomConvolutionCenterUV); // TODO: remove
@@ -651,7 +651,10 @@ void InitDomainAndGetKernel(
 				{
 					WarningTexturePathName = "(" + View.FinalPostProcessSettings.BloomConvolutionTexture.GetPathName() + ")";
 				}
-				UE_LOG(LogRenderer, Warning, TEXT("The FPostProcessSettings::BloomConvolutionTexture %s could have it's resolution lowered by a factor of %d to save memory."), *WarningTexturePathName, RecommendedKernelDownsscale);
+
+				static bool bLogged = false;
+				UE_CLOG(!bLogged, LogRenderer, Warning, TEXT("The FPostProcessSettings::BloomConvolutionTexture %s could have it's resolution lowered by a factor of %d to save memory."), *WarningTexturePathName, RecommendedKernelDownsscale);
+				bLogged = true;
 			}
 		}
 
@@ -696,7 +699,6 @@ void InitDomainAndGetKernel(
 	{
 		ViewState->BloomFFTKernel.Scale = BloomConvolutionSize;
 		ViewState->BloomFFTKernel.ImageSize = Intermediates.ImageSize;
-		ViewState->BloomFFTKernel.Physical = View.FinalPostProcessSettings.BloomConvolutionTexture;
 		ViewState->BloomFFTKernel.PhysicalRHI = PhysicalSpaceKernelTextureRef;
 		ViewState->BloomFFTKernel.PhysicalMipLevel = BloomConvolutionTextureResource->GetCurrentMipCount();
 		{

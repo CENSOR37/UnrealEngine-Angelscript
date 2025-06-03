@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -59,7 +60,7 @@ namespace UnrealBuildTool
 			}
 				
 			// If we are not running on Windows and we are still missing a key then go and find it from the .bash_profile
-			if (!RuntimePlatform.IsWindows && !EnvVarNames.All(s => AndroidEnv.ContainsKey(s.Key)))
+			if (!OperatingSystem.IsWindows() && !EnvVarNames.All(s => AndroidEnv.ContainsKey(s.Key)))
 			{
 				string BashProfilePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".bash_profile");
 				if (!File.Exists(BashProfilePath))
@@ -136,9 +137,14 @@ namespace UnrealBuildTool
 				return null;
 			}
 
+			return GetNdkNameFromDirectory(NDKPath);
+		}
+
+		static string? GetNdkNameFromDirectory(string Directory)
+		{
 			// figure out the NDK version
 			string? NDKToolchainVersion = null;
-			string SourcePropFilename = Path.Combine(NDKPath, "source.properties");
+			string SourcePropFilename = Path.Combine(Directory, "source.properties");
 			if (File.Exists(SourcePropFilename))
 			{
 				string RevisionString = "";
@@ -163,7 +169,7 @@ namespace UnrealBuildTool
 			}
 			else
 			{
-				string ReleaseFilename = Path.Combine(NDKPath, "RELEASE.TXT");
+				string ReleaseFilename = Path.Combine(Directory, "RELEASE.TXT");
 				if (File.Exists(ReleaseFilename))
 				{
 					string[] PropertyContents = File.ReadAllLines(SourcePropFilename);
@@ -173,6 +179,112 @@ namespace UnrealBuildTool
 
 			// return something like r10e, or null if anything went wrong above
 			return NDKToolchainVersion;
+		}
+
+		static string GetStudioDir()
+		{
+			if (OperatingSystem.IsLinux())
+			{
+				return Path.Combine(Environment.GetEnvironmentVariable("HOME")!, "android-studio");
+			}
+			else if (OperatingSystem.IsMacOS())
+			{
+				string Directory = Path.Combine(Environment.GetEnvironmentVariable("HOME")!, "Applications/Android Studio.app");
+				return System.IO.Directory.Exists(Directory) ? Directory : "/Applications/Android Studio.app";
+			}
+			else
+			{
+				Debug.Assert(OperatingSystem.IsWindows());
+
+				string? Directory = Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Android Studio", "Path", null) as string;
+				return !string.IsNullOrEmpty(Directory) ? Directory : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\Android Studio");
+			}
+		}
+		
+		static string GetStudioSdkDir()
+		{
+			if (OperatingSystem.IsLinux())
+			{
+				return Path.Combine(Environment.GetEnvironmentVariable("HOME")!, "Android/sdk");
+			}
+			else if (OperatingSystem.IsMacOS())
+			{
+				return Path.Combine(Environment.GetEnvironmentVariable("HOME")!, "Library/Android/sdk");
+			}
+			else
+			{
+				Debug.Assert(OperatingSystem.IsWindows());
+
+				string? Directory = Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Android Studio", "SdkPath", null) as string;
+				return !string.IsNullOrEmpty(Directory) ? Directory : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Android\Sdk");
+			}
+		}
+
+		public override string[] GetAllInstalledSDKVersions()
+		{
+			string StudioSdkDir = GetStudioSdkDir();
+			
+			if (Directory.Exists(Path.Combine(StudioSdkDir, "platforms", GetPlatformSpecificVersion("platforms"))))
+			{
+				string NDKPath = Path.Combine(StudioSdkDir, "ndk");
+				if (Directory.Exists(NDKPath))
+				{
+					return Directory.EnumerateDirectories(NDKPath).Select(GetNdkNameFromDirectory).Where(Directory => Directory != null).Distinct().ToArray()!;
+				}
+			}
+			
+			return [];
+		}
+
+		protected override bool TryGetEnvironmentForManualSDK(string SelectedSDKVersion, out Dictionary<string, string>? EnvVarValues, out List<string>? PathAdds, out List<string>? PathRemoves)
+		{
+			PathAdds = null;
+			PathRemoves = null;
+			
+			string? CurrentSdkDir = Environment.GetEnvironmentVariable("ANDROID_HOME");
+			
+			if (string.IsNullOrEmpty(CurrentSdkDir) || !Directory.Exists(Path.Combine(CurrentSdkDir, "platforms", GetPlatformSpecificVersion("platforms"))) || GetInstalledSDKVersion() != SelectedSDKVersion)
+			{
+				try
+				{
+					string StudioSdkDir = GetStudioSdkDir();
+					string NdkDir = Directory.EnumerateDirectories(Path.Combine(StudioSdkDir, "ndk")).First(Directory => GetNdkNameFromDirectory(Directory) == SelectedSDKVersion);
+
+					EnvVarValues = new()
+					{
+						["ANDROID_HOME"] = StudioSdkDir,
+						["ANDROID_SDK_HOME"] = "",
+						["ANDROID_NDK_ROOT"] = NdkDir,
+						["NDK_ROOT"] = NdkDir,
+						["NDKROOT"] = NdkDir
+					};
+
+					string StudioDir = GetStudioDir();
+					string JavaDir = Path.Combine(StudioDir, "jbr");
+
+					if (!Directory.Exists(JavaDir))
+					{
+						JavaDir = Path.Combine(StudioDir, "jre");
+
+						if (!Directory.Exists(JavaDir))
+						{
+							return true;
+						}
+					}
+
+					EnvVarValues["JAVA_HOME"] = JavaDir;
+					return true;
+				}
+				catch (DirectoryNotFoundException)
+				{
+				}
+				catch (InvalidOperationException)
+				{
+				}
+			}
+
+			EnvVarValues = null;
+			return false;
 		}
 
 		public override bool TryConvertVersionToInt(string? StringValue, out ulong OutValue, string? Hint)

@@ -47,6 +47,11 @@ bool FTargetPlatformBase::UsesSelectiveBasePassOutputs() const
 	return CVar ? (CVar->GetInt() != 0) : false;
 }
 
+bool FTargetPlatformBase::ShouldStripNaniteFallbackMeshes() const
+{
+	return false;
+}
+
 bool FTargetPlatformBase::UsesDistanceFields() const
 {
 	static IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.DistanceFields"));
@@ -77,6 +82,11 @@ EOfflineBVHMode FTargetPlatformBase::GetStaticMeshOfflineBVHMode() const
 bool FTargetPlatformBase::GetStaticMeshOfflineBVHCompression() const
 {
 	return false;
+}
+
+EOfflineBVHMode FTargetPlatformBase::GetSkeletalMeshOfflineBVHMode() const
+{
+	return EOfflineBVHMode::Disabled;
 }
 
 bool FTargetPlatformBase::ForcesSimpleSkyDiffuse() const
@@ -122,6 +132,22 @@ bool FTargetPlatformBase::UsesASTCHDR() const
 	const bool bUsesARMCompressor = (CVar ? (CVar->GetInt() != 0) : false);
 	
 	return (bUsesARMCompressor && GASTCHDRProfile != 0);
+}
+
+FName FTargetPlatformBase::GetFallbackASTCHDR() const
+{
+	static IConsoleVariable* CVarFallbackForASTCHDRProfile = IConsoleManager::Get().FindConsoleVariable(TEXT("cook.FallbackForASTCHDRProfile"));
+	static const FName NameRGBA16F(TEXT("RGBA16F"));
+	static const FName NameASTC_RGB_LDR(TEXT("ASTC_RGB"));
+
+	switch (CVarFallbackForASTCHDRProfile->GetInt())
+	{
+	case 0:
+		return NameASTC_RGB_LDR;
+	case 1:
+		return NameRGBA16F;
+	}
+	return NameRGBA16F;
 }
 
 void FTargetPlatformBase::GetRayTracingShaderFormats(TArray<FName>& OutFormats) const

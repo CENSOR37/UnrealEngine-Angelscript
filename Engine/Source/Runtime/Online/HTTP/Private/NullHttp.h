@@ -14,7 +14,7 @@ class FNullHttpRequest : public FHttpRequestImpl
 public:
 
 	// IHttpBase
-	virtual FString GetURL() const override;
+	virtual const FString& GetURL() const override;
 	virtual FString GetURLParameter(const FString& ParameterName) const override;
 	virtual FString GetHeader(const FString& HeaderName) const override;
 	virtual TArray<FString> GetAllHeaders() const override;	
@@ -80,7 +80,7 @@ private:
 class FNullHttpResponse : public IHttpResponse
 {
 	// IHttpBase 
-	virtual FString GetURL() const override;
+	virtual const FString& GetURL() const override;
 	virtual FString GetURLParameter(const FString& ParameterName) const override;
 	virtual FString GetHeader(const FString& HeaderName) const override;
 	virtual TArray<FString> GetAllHeaders() const override;	
@@ -90,10 +90,12 @@ class FNullHttpResponse : public IHttpResponse
 	//~ Begin IHttpResponse Interface
 	virtual int32 GetResponseCode() const override;
 	virtual FString GetContentAsString() const override;
+	virtual FUtf8StringView GetContentAsUtf8StringView() const override;
 
 	FNullHttpResponse() {}
 	virtual ~FNullHttpResponse() {}
 
 private:
 	TArray<uint8> Payload;
+	FString URL;
 };

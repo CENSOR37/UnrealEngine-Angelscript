@@ -196,6 +196,34 @@ public:
 		}
 		return true;
 	}
+
+	virtual bool Append(const TDynamicAttributeBase& Source, const UE::Geometry::FDynamicMesh3::FAppendInfo& Info) override
+	{
+		int32 NewMaxID = Info.NumTriangle + Info.TriangleOffset;
+		if (NewMaxID * AttribDimension > AttribValues.Num())
+		{
+			AttribValues.SetNum(NewMaxID * AttribDimension);
+		}
+
+		AttribValueType BufferData[AttribDimension];
+		int BufferSize = sizeof(BufferData);
+		for (int32 Idx = 0; Idx < Info.NumTriangle; ++Idx)
+		{
+			if (!ensure(Source.CopyOut(Idx, BufferData, BufferSize)))
+			{
+				return false;
+			}
+			SetValue(Idx + Info.TriangleOffset, BufferData);
+		}
+		return true;
+	}
+
+	virtual void AppendDefaulted(const UE::Geometry::FDynamicMesh3::FAppendInfo& Info) override
+	{
+		int32 NewMaxID = Info.NumTriangle + Info.TriangleOffset;
+		AttribValues.SetMinimumSize(NewMaxID * AttribDimension, GetDefaultAttributeValue());
+	}
+
 	virtual bool CopyOut(int RawID, void* Buffer, int BufferSize) const override
 	{
 		if (sizeof(AttribValueType) * AttribDimension != BufferSize)
@@ -265,6 +293,16 @@ public:
 		for (int i = 0; i < AttribDimension; ++i)
 		{
 			AttribValues[k + i] = Data[i];
+		}
+	}
+
+	/** Set the element at a given index with a scalar value (the same value for each dimension) */
+	inline void SetScalarValue(int TriangleID, const AttribValueType& SingleValue)
+	{
+		int k = TriangleID * AttribDimension;
+		for (int i = 0; i < AttribDimension; ++i)
+		{
+			AttribValues[k + i] = SingleValue;
 		}
 	}
 
@@ -379,6 +417,7 @@ public:
 	virtual void OnNewTriangle(int TriangleID, bool bInserted) override
 	{
 		ResizeAttribStoreIfNeeded(TriangleID);
+		SetScalarValue(TriangleID, GetDefaultAttributeValue());
 	}
 
 public:
@@ -505,6 +544,11 @@ public:
 				SerializeVector(Ar, AttribValuesCompact, bUseCompression);
 			}
 		}
+	}
+
+	virtual SIZE_T GetByteCount() const
+	{
+		return AttribValues.GetByteCount();
 	}
 };
 

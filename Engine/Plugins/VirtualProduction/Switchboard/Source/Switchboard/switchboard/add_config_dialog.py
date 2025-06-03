@@ -34,13 +34,14 @@ class AddConfigDialog(QtWidgets.QDialog):
             Args:
                 addConfigDialog(AddConfigDialog): The dialog to load the data from
             '''
-            self.config_path_str  = addConfigDialog.config_path_line_edit.text()
-            self.engineDir        = addConfigDialog.engine_dir_line_edit.text()
-            self.project          = addConfigDialog.uproject_line_edit.text()
-            self.p4Engine         = addConfigDialog.p4_engine_path_line_edit.text()
-            self.p4Project        = addConfigDialog.p4_project_path_line_edit.text()
-            self.p4Workspace      = addConfigDialog.p4_workspace_line_edit.text()
-            self.p4Enabled        = addConfigDialog.p4_group.isChecked()
+            self.config_path_str    = addConfigDialog.config_path_line_edit.text()
+            self.engineDir          = addConfigDialog.engine_dir_line_edit.text()
+            self.project            = addConfigDialog.uproject_line_edit.text()
+            self.p4Engine           = addConfigDialog.p4_engine_path_line_edit.text()
+            self.p4Project          = addConfigDialog.p4_project_path_line_edit.text()
+            self.p4Workspace        = addConfigDialog.p4_workspace_line_edit.text()
+            self.p4ProjectWorkspace = addConfigDialog.p4_project_workspace_line_edit.text()
+            self.p4Enabled          = addConfigDialog.p4_group.isChecked()
 
         def dump(self, addConfigDialog):
             ''' Writes the relevant fields from AddConfigDialog
@@ -48,12 +49,13 @@ class AddConfigDialog(QtWidgets.QDialog):
                 addConfigDialog(AddConfigDialog): The dialog to load the data from
             '''
             lineEdits = [
-                (self.config_path_str, addConfigDialog.config_path_line_edit    ),
-                (self.engineDir      , addConfigDialog.engine_dir_line_edit     ),
-                (self.project        , addConfigDialog.uproject_line_edit       ),
-                (self.p4Engine       , addConfigDialog.p4_engine_path_line_edit ),
-                (self.p4Project      , addConfigDialog.p4_project_path_line_edit),
-                (self.p4Workspace    , addConfigDialog.p4_workspace_line_edit   ),
+                (self.config_path_str   , addConfigDialog.config_path_line_edit         ),
+                (self.engineDir         , addConfigDialog.engine_dir_line_edit          ),
+                (self.project           , addConfigDialog.uproject_line_edit            ),
+                (self.p4Engine          , addConfigDialog.p4_engine_path_line_edit      ),
+                (self.p4Project         , addConfigDialog.p4_project_path_line_edit     ),
+                (self.p4Workspace       , addConfigDialog.p4_workspace_line_edit        ),
+                (self.p4ProjectWorkspace, addConfigDialog.p4_project_workspace_line_edit),
             ]
 
             # Update line edits
@@ -143,10 +145,14 @@ class AddConfigDialog(QtWidgets.QDialog):
         self.p4_workspace_line_edit = QtWidgets.QLineEdit(
             config.CONFIG.SOURCE_CONTROL_WORKSPACE.get_value())
 
+        self.p4_project_workspace_line_edit = QtWidgets.QLineEdit(
+            config.CONFIG.PROJECT_WORKSPACE.get_value())
+
         p4_layout = QtWidgets.QFormLayout()
         p4_layout.addRow("P4 Project Path", self.p4_project_path_line_edit)
         p4_layout.addRow("P4 Engine Path", self.p4_engine_path_line_edit)
-        p4_layout.addRow("Workspace Name", self.p4_workspace_line_edit)
+        p4_layout.addRow("Workspace", self.p4_workspace_line_edit)
+        p4_layout.addRow("Project Workspace Override", self.p4_project_workspace_line_edit)
         self.p4_group.setLayout(p4_layout)
         layout.addWidget(self.p4_group)
 
@@ -196,7 +202,7 @@ class AddConfigDialog(QtWidgets.QDialog):
                 return
 
         try:
-            config_path = config.get_absolute_config_path(config_path_str)
+            config_path = config.CONFIG_MGR.get_absolute_config_path(config_path_str)
         except Exception as e:
             error_msg = QtWidgets.QErrorMessage(self)
             error_msg.showMessage(str(e))
@@ -504,6 +510,7 @@ class AddConfigDialog(QtWidgets.QDialog):
         settings = {}
         settings['p4_enabled'] = self.p4_group.isChecked()
         settings['source_control_workspace'] = self.p4_workspace_line_edit.text() if self.p4_group.isChecked() else None
+        settings['project_workspace'] = self.p4_project_workspace_line_edit.text() if self.p4_group.isChecked() else None
         settings['p4_sync_path'] = self.p4_project_path_line_edit.text() if self.p4_group.isChecked() else None
         settings['p4_engine_path'] = self.p4_engine_path_line_edit.text() if self.p4_group.isChecked() else None
         return settings
@@ -527,7 +534,7 @@ class AddConfigDialog(QtWidgets.QDialog):
 
     def on_browse_config_path(self):
         config_path_str, _ = QtWidgets.QFileDialog.getSaveFileName(self,
-            'Select config file', str(config.ROOT_CONFIGS_PATH),
+            'Select config file', str(config.CONFIG_MGR.config_dir),
             f'Config files (*{config.CONFIG_SUFFIX})')
 
         if not config_path_str:
@@ -537,9 +544,9 @@ class AddConfigDialog(QtWidgets.QDialog):
         #
         try:
             config_path_str = str(
-                config.get_relative_config_path(config_path_str))
+                config.CONFIG_MGR.get_relative_config_path(config_path_str))
         except Exception as e:
-            config_path_str = str(config.get_absolute_config_path(config_path_str))
+            config_path_str = str(config.CONFIG_MGR.get_absolute_config_path(config_path_str))
 
         self.config_path_line_edit.setText(config_path_str)
 

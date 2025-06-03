@@ -4,19 +4,25 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using EpicGame;
 using AutomationTool;
 using Gauntlet;
 using EpicGames.Core;
 using Log = Gauntlet.Log;
-using Microsoft.Extensions.Logging;
 using UnrealBuildBase;	// for Unreal.RootDirectory
 using UnrealBuildTool;	// for UnrealTargetPlatform
 
 using static AutomationTool.CommandUtils;
+using UE;
+using System.Configuration;
+using System.Reflection;
 
 namespace AutomatedPerfTest
 {
+	public interface IAutomatedPerfTest
+	{
+		List<string> GetTestsFromConfig();
+	}
+
 	/// <summary>
 	/// Implementation of a Gauntlet TestNode for AutomatedPerfTest plugin
 	/// </summary>
@@ -24,6 +30,7 @@ namespace AutomatedPerfTest
 	public abstract class AutomatedPerfTestNode<TConfigClass> : UnrealTestNode<TConfigClass>
 		where TConfigClass : AutomatedPerfTestConfigBase, new()
 	{
+		public string SummaryTable = "default";
 		public AutomatedPerfTestNode(UnrealTestContext InContext) : base(InContext)
 		{
 			// We need to save off the build name as if this is a preflight that suffix will be stripped
@@ -78,6 +85,26 @@ namespace AutomatedPerfTest
 		public Guid TestGuid { get; protected set; }
 
 		/// <summary>
+		/// Base artifact output path for current instance of this test node.
+		/// </summary>
+		public string BaseOutputPath { get; protected set; }
+
+		/// <summary>
+		/// Returns the APT Performance Artifact Path. 
+		/// </summary>
+		/// <param name="Platform"></param>
+		/// <returns>{ProjectName}/Saved/Performance/{SubTest}/{Platform}</returns>
+		public string GetPerformanceReportArtifactOutputPath(UnrealTargetPlatform Platform)
+		{ 
+			if(BaseOutputPath == null)
+			{
+				return TempPerfCSVDir.FullName;
+			}
+
+			return Path.Combine(BaseOutputPath, GetSubtestName(GetCachedConfiguration()), Platform.ToString());
+		}
+
+		/// <summary>
 		/// Track client log messages that have been written to the test logs.
 		/// </summary>
 		private UnrealLogStreamParser LogParser;
@@ -93,11 +120,40 @@ namespace AutomatedPerfTest
 		private string OriginalBuildName = null;
 
 		/// <summary>
+		/// If true, local reports will be generated at the end of the perf test.
+		/// </summary>
+		private bool GenerateLocalReport = false;
+
+		/// <summary>
+		/// If true, the resulting CSV files will be imported via Perf Report Server
+		/// importer. 
+		/// </summary>
+		private bool GeneratePRSReport = false;
+
+		/// <summary>
 		/// Set up the base list of possible expected errors, plus the messages to deliver if encountered.
 		/// </summary>
 		protected virtual void InitHandledErrors()
 		{
 			HandledErrors = new List<HandledError>();
+		}
+
+		protected virtual string GetNormalizedInsightsFileName(string FileName) => FileName.Replace(".csv", ".utrace");
+
+		protected string GetNormalizedInsightsFileName(string CSVFileName, string TestTypeLiteral)
+		{
+			int Index = CSVFileName.IndexOf(TestTypeLiteral);
+
+			if (Index < 0)
+			{
+				Index = CSVFileName.ToLower().IndexOf(".csv");
+			}
+			else
+			{
+				Index = Index + TestTypeLiteral.Length;
+			}
+
+			return CSVFileName.Substring(0, Index) + ".utrace";
 		}
 
 		/// <summary>
@@ -207,6 +263,7 @@ namespace AutomatedPerfTest
 		{
 			// Check for login failure
 			UnrealLogParser Parser = new UnrealLogParser(InArtifacts.AppInstance.GetLogReader());
+			TConfigClass Config = GetCachedConfiguration();
 
 			ExitReason = "";
 			ExitCode = -1;
@@ -222,6 +279,45 @@ namespace AutomatedPerfTest
 				}
 			}
 
+			// If this is a Test Target Configuration and we have configured to ignore logging,
+			// we can check the process exit code and return from here. This is especially useful
+			// when logging is disabled in Test builds, but we still want to exit the test
+			// successfully. 
+			UnrealTargetConfiguration TargetConfig = InArtifacts.SessionRole.Configuration;
+			bool bIgnoreLoggingInTest = Config.IgnoreTestBuildLogging && TargetConfig == UnrealTargetConfiguration.Test && !InLogSummary.EngineInitialized;
+			bool bTestHasErrorLog = InLogSummary.FatalError != null || InLogSummary.HasTestExitCode;
+
+			// This is a major assumption that Gauntlet captures the process exit code on all
+			// platforms and is the only thing indicating if the test has actually passed or
+			// failed in the absence of logging. 
+			int ProcessExitCode = InArtifacts.AppInstance.ExitCode;
+			if (InReason == StopReason.Completed && bIgnoreLoggingInTest && ProcessExitCode == 0)
+			{
+				ExitCode = 0;
+				ExitReason = "Test build exited successfully without logs.";
+				return UnrealProcessResult.ExitOk;
+			}
+			else if (InReason == StopReason.Completed && bIgnoreLoggingInTest && ProcessExitCode != 0 && !bTestHasErrorLog)
+			{
+				// Process has not exited cleanly and we do not have any error log messages. 
+				// Fail the test here and provide context to user.
+				ExitCode = ProcessExitCode;
+				ExitReason = "Test build exited with error. Please enable logging in build for more information.";
+				return UnrealProcessResult.TestFailure;
+			}
+
+			// Let the user know that if their tests are failing but process exit code is 0
+			// and they have logging disabled in Test builds that they can ignore logging
+			// failures if they wish to do so. 
+			if(!InLogSummary.EngineInitialized && TargetConfig == UnrealTargetConfiguration.Test && ProcessExitCode == 0)
+			{
+				Log.Warning("*** Engine Initialization log not detected in Test build with Exit Code 0. " +
+					"This test will fail. " +
+					"Try passing `-AutomatedPerfTest.IgnoreTestBuildLogging` while running this test " +
+					"or pass `-set:APTIgnoreTestBuildLogging=true` if running via BuildGraph if you " +
+					"wish to ignore log parsing checks in this test or recompile with logging enabled. ***");
+			}
+
 			return base.GetExitCodeAndReason(InReason, InLogSummary, InArtifacts, out ExitReason, out ExitCode);
 		}
 
@@ -229,27 +325,35 @@ namespace AutomatedPerfTest
 		{
 			if (Result == TestResult.Passed)
 			{
-				if (GetCachedConfiguration().DoInsightsTrace)
+				UnrealTargetPlatform Platform = Context.GetRoleContext(UnrealTargetRole.Client).Platform;
+				TConfigClass Config = GetCachedConfiguration();
+				string OutputPath = GetPerformanceReportArtifactOutputPath(Platform);
+
+				if (Config.DoInsightsTrace)
 				{
-					CopyInsightsTraceToPerfCache(ArtifactPath);
+					CopyInsightsTraceToOutput(ArtifactPath, OutputPath);
 				}
 				
-				if (GetCurrentPass() <= GetNumPasses() && GetCachedConfiguration().DoCSVProfiler)
+				if (GetCurrentPass() <= GetNumPasses() && Config.DoCSVProfiler)
 				{
-					// Our artifacts from each iteration such as the client log will be overwritten by subsequent iterations so we need to copy them out to a temp dir
+					// Our artifacts from each iteration such as the client log will be overwritten by subsequent iterations so we need to copy them out to another dir
 					// to preserve them until we're ready to make our report on the final iteration.
-					CopyPerfFilesToTempDir(ArtifactPath);
+					CopyPerfFilesToOutputDir(ArtifactPath, OutputPath);
 
-					// Local report generation is an example of how to use the PerfReportTool.
-					if (!Globals.Params.ParseParam("NoLocalReports"))
+					bool bGeneratedLocalReport = false;
+					bool bGeneratedPRSReport = false;
+
+					// Local report generation is useful for people conducting tests locally without a centralized server (for A/B testing for instance).
+					// To make it work out of the box, enable by default for non-build machine runs
+					if (GenerateLocalReport)
 					{
 						// NOTE: This does not currently work with long paths due to the CsvTools not properly supporting them.
-						Log.Info("Generating performance reports using PerfReportTool.");
-						GenerateLocalPerfReport(Context.GetRoleContext(UnrealTargetRole.Client).Platform, ArtifactPath);
+						Log.Info("Generating local performance reports using PerfReportTool.");
+						bGeneratedLocalReport = GenerateLocalPerfReport(Platform, OutputPath);
 					}
 
-					if (Globals.Params.ParseParam("PerfReportServer") &&
-						!Globals.Params.ParseParam("SkipPerfReportServer"))
+					// On build machines, default to producing PRS report
+					if (GeneratePRSReport)
 					{
 						Dictionary<string, dynamic> CommonDataSourceFields = new Dictionary<string, dynamic>
 						{
@@ -259,15 +363,17 @@ namespace AutomatedPerfTest
 						Log.Info("Creating perf server importer with build name {BuildName}", OriginalBuildName);
 						string DataSourceName = GetConfiguration().DataSourceName;
 						string ImportDirOverride = Globals.Params.ParseValue("PerfReportServerImportDir", null);
+						Log.Info("Creating PRS Importer for data source '{0}' and import dir override (if any) '{1}'.",
+							DataSourceName, ImportDirOverride);
 						ICsvImporter Importer = ReportGenUtils.CreatePerfReportServerImporter(DataSourceName, OriginalBuildName,
-							CommandUtils.IsBuildMachine, ImportDirOverride, CommonDataSourceFields);
+							IsBuildMachine, ImportDirOverride, CommonDataSourceFields);
 						if (Importer != null)
 						{
 							// Recursively grab all the csv files we copied to the temp dir and convert them to binary.
-							List<FileInfo> AllBinaryCsvFiles = ReportGenUtils.CollectAndConvertCsvFilesToBinary(TempPerfCSVDir.FullName);
+							List<FileInfo> AllBinaryCsvFiles = ReportGenUtils.CollectAndConvertCsvFilesToBinary(OutputPath);
 							if (AllBinaryCsvFiles.Count == 0)
 							{
-								throw new AutomationException($"No Csv files found in {TempPerfCSVDir}");
+								throw new AutomationException($"No Csv files found in {OutputPath}");
 							}
 
 							// The corresponding log for each csv sits in the same subdirectory as the csv file itself.
@@ -278,8 +384,9 @@ namespace AutomatedPerfTest
 							IEnumerable<CsvImportEntry> CsvImportEntries = ImportEntries as CsvImportEntry[] ?? ImportEntries.ToArray();
 							if (GetConfiguration().DoInsightsTrace)
 							{
-								string InsightsFilename = Path.GetFileNameWithoutExtension(CsvImportEntries.First().CsvFilename)
-									.Replace(".csv", ".utrace");
+								string InsightsFilename = Path.GetFileNameWithoutExtension(CsvImportEntries.First().CsvFilename);
+
+								InsightsFilename = GetNormalizedInsightsFileName(InsightsFilename);
 
 								// recursively look for trace files that match the CSV's filename in the artifact path
 								string[] MatchingTraces = FindFiles($"*{InsightsFilename}", true, ArtifactPath);
@@ -318,44 +425,91 @@ namespace AutomatedPerfTest
 
 							// Create the import batch
 							Importer.Import(CsvImportEntries);
+							// trust blindly for now...
+							bGeneratedPRSReport = true;
+						}
+						else
+						{
+							Log.Warning("Unable to create PRS Importer.");
 						}
 
 						// Cleanup the temp dir
-						TempPerfCSVDir.Delete(recursive: true);
+						if(TempPerfCSVDir.Exists)
+						{
+							TempPerfCSVDir.Delete(recursive: true);
+						}
+					}
+
+					if (!bGeneratedLocalReport && !bGeneratedPRSReport)
+					{
+						Log.Warning("Did not generate neither local nor a PRS report.");
 					}
 				}
 			}
 			else
 			{
-				Logger.LogWarning("Skipping performance report generation because the perf report test failed.");
+				Log.Warning("Skipping performance report generation because the perf report test failed.");
 			}
 
 			return base.CreateReport(Result, Context, Build, Artifacts, ArtifactPath);
 		}
 
 		/// <summary>
+		/// Get report type for current configuration
+		/// </summary>
+		/// <param name="ReportType"></param>
+		/// <param name="SummaryTableType"></param>
+		/// <param name="HistoricalReportType"></param>
+		private void GetReportType(out string ReportType, out string SummaryTableType, out string HistoricalReportType)
+		{
+			ReportType = "ClientPerf";
+			SummaryTableType = SummaryTable;
+			HistoricalReportType = "autoPerfReportStandard";
+
+			if (GetCachedConfiguration().DoLLM)
+			{
+				ReportType = "LLM";
+				SummaryTableType = "autoPerfReportLlm";
+				HistoricalReportType = "autoPerfReportLlm";
+			}
+		}
+
+		/// <summary>
 		/// Produces a detailed csv report using PerfReportTool.
 		/// Also, stores perf data in the perf cache, and generates a historic report using the data the cache contains.
 		/// </summary>
-		private void GenerateLocalPerfReport(UnrealTargetPlatform Platform, string ArtifactPath)
+		private bool GenerateLocalPerfReport(UnrealTargetPlatform Platform, string OutputPath)
 		{
-			var ReportCacheDir = GetCachedConfiguration().PerfCacheRoot;	// see if this is appropriate
-
-			var ToolPath = FileReference.Combine(Unreal.EngineDirectory, "Binaries", "DotNET", "CsvTools", "PerfreportTool.exe");
+			string perfreportTool = "";
+			perfreportTool = Path.Combine("PerfreportTool.dll");
+	
+			var ToolPath = FileReference.Combine(Unreal.EngineDirectory, "Binaries", "DotNET", "CsvTools", perfreportTool);
 			if (!FileReference.Exists(ToolPath))
 			{
-				Logger.LogError("Failed to find perf report utility at this path: \"{ToolPath}\".", ToolPath);
-				return;
+				Log.Error("Failed to find perf report utility at this path: \"{ToolPath}\".", ToolPath);
+				return false;
 			}
-			
-			var ReportConfigDir = Path.Combine(Context.Options.ProjectPath.Directory.FullName, "Build", "Scripts", "PerfReport");
-			var ReportPath = Path.Combine(ReportCacheDir, "Reports", "Performance");
+
+			var ReportConfigDir = GetCachedConfiguration().ReportConfigDir;
+			if (string.IsNullOrEmpty(ReportConfigDir))
+			{
+				// default to the report types and graphs provided by APT 
+				ReportConfigDir = Path.Combine(Unreal.EngineDirectory.ToString(), "Plugins", "Performance", "AutomatedPerfTesting", "Build", "Scripts", "PerfReport");	
+			}
+
+			var ReportPath = GetCachedConfiguration().ReportPath;
+			if(string.IsNullOrEmpty(ReportPath))
+			{
+				ReportPath = Path.Combine(OutputPath, "Reports");
+			}
+
+			string ReportCacheDir = Path.Combine(OutputPath, "Cache");
 
 			// Csv files may have been output in one of two places.
 			// Check both...
 			var CsvsPaths = new[]
 			{
-				Path.Combine(ArtifactPath, "Client", "Profiling", "CSV")
+				Path.Combine(OutputPath, "CSV")
 			};
 
 			var DiscoveredCsvs = new List<string>();
@@ -371,8 +525,8 @@ namespace AutomatedPerfTest
 
 			if (DiscoveredCsvs.Count == 0)
 			{
-				Logger.LogError("Test completed successfully but no csv profiling results were found. Searched paths were:\r\n  {Paths}", string.Join("\r\n  ", CsvsPaths.Select(s => $"\"{s}\"")));
-				return;
+				Log.Error("Test completed successfully but no csv profiling results were found. Searched paths were:\r\n  {Paths}", string.Join("\r\n  ", CsvsPaths.Select(s => $"\"{s}\"")));
+				return false;
 			}
 
 			// Find the newest csv file and get its directory
@@ -394,8 +548,8 @@ namespace AutomatedPerfTest
 				try { Directory.CreateDirectory(ReportCacheDir); }
 				catch (Exception Ex)
 				{
-					Logger.LogError("Failed to create perf report cache directory \"{ReportCacheDir}\". {Ex}", ReportCacheDir, Ex);
-					return;
+					Log.Error("Failed to create perf report cache directory \"{ReportCacheDir}\". {Ex}", ReportCacheDir, Ex);
+					return false;
 				}
 			}
 			if (!Directory.Exists(ReportPath))
@@ -403,8 +557,8 @@ namespace AutomatedPerfTest
 				try { Directory.CreateDirectory(ReportPath); }
 				catch (Exception Ex)
 				{
-					Logger.LogError("Failed to create perf report output directory \"{ReportPath}\". {Ex}", ReportPath, Ex);
-					return;
+					Log.Error("Failed to create perf report output directory \"{ReportPath}\". {Ex}", ReportPath, Ex);
+					return false;
 				}
 			}
 
@@ -412,12 +566,31 @@ namespace AutomatedPerfTest
 			var PlatformNameFilter = Platform == UnrealTargetPlatform.Win64 ? "Windows" : $"{Platform}";
 
 			string SearchPattern = $"{Context.BuildInfo.ProjectName}*";
-			
+			string ReportType = null;
+			string SummaryTableType = null;
+			string HistoricalSummaryType = null;
+
+			GetReportType(out ReportType, out SummaryTableType, out HistoricalSummaryType);
+
 			// Produce the detailed report, and update the perf cache
-			CommandUtils.RunAndLog(ToolPath.FullName, $"-csvdir \"{NewestDir}\" -o \"{ReportPath}\" -reportxmlbasedir \"{ReportConfigDir}\" -summaryTableCache \"{ReportCacheDir}\" -searchpattern {SearchPattern} -metadatafilter platform=\"{PlatformNameFilter}\"", out int ErrorCode);
+			var DetailedReportPath = Path.Combine(ReportPath, "Detailed");
+			string[] CsvGenerationArgs = new[]
+			{
+				 $"{ToolPath.FullName}",
+				 $"-csvdir \"{NewestDir}\"",
+				 $"-reportType \"{ReportType}\"",
+				 $"-o \"{DetailedReportPath}\"",
+				 $"-reportxmlbasedir \"{ReportConfigDir}\"",
+				 $"-summaryTable {SummaryTableType}",
+				 $"-summaryTableCache \"{ReportCacheDir}\"",
+				 $"-metadatafilter platform=\"{PlatformNameFilter}\""
+			};
+
+			string PerfReportToolArgs = string.Join(' ', CsvGenerationArgs);
+			RunAndLog(CmdEnv, CmdEnv.DotnetMsbuildPath, PerfReportToolArgs, out int ErrorCode);
 			if (ErrorCode != 0)
 			{
-				Logger.LogError("PerfReportTool returned error code \"{ErrorCode}\" while generating detailed report.", ErrorCode);
+				Log.Error("PerfReportTool returned error code \"{ErrorCode}\" while generating detailed report.", ErrorCode);
 			}
 
 			// Now generate the all-time historic summary report
@@ -444,36 +617,55 @@ namespace AutomatedPerfTest
 			{
 				var Args = new[]
 				{
+					$"{ToolPath.FullName}",
+					$"-reportType \"{ReportType}\"",
 					$"-summarytablecachein \"{ReportCacheDir}\"",
 					$"-summaryTableFilename \"{Name}.html\"",
 					$"-reportxmlbasedir \"{ReportConfigDir}\"",
 					$"-o \"{ReportPath}\"",
 					$"-metadatafilter \"{string.Join(" and ", Filter)}\"",
-					"-summaryTable autoPerfReportStandard",
-					"-condensedSummaryTable autoPerfReportStandard",
+					$"-summaryTable {HistoricalSummaryType}",
+					$"-condensedSummaryTable {HistoricalSummaryType}",
+					$"-reportLinkRootPath \"{DetailedReportPath}\\\"",
 					"-emailtable",
 					"-recurse"
 				};
 
 				var ArgStr = string.Join(" ", Args);
 
-				CommandUtils.RunAndLog(ToolPath.FullName, ArgStr, out ErrorCode);
+				RunAndLog(CmdEnv, CmdEnv.DotnetMsbuildPath, ArgStr, out ErrorCode);
 				if (ErrorCode != 0)
 				{
-					Logger.LogError("PerfReportTool returned error code \"{ErrorCode}\" while generating historic report.", ErrorCode);
+					Log.Error("PerfReportTool returned error code \"{ErrorCode}\" while generating historic report.", ErrorCode);
 				}
 			}
+
+			return true;
 		}
 
-		private void CopyPerfFilesToTempDir(string ArtifactPath)
+		private void CopyPerfFilesToOutputDir(string FromArtifactPath, string ToOutputDir = null)
 		{
-			if (!TempPerfCSVDir.Exists)
+			if(string.IsNullOrEmpty(ToOutputDir))
 			{
-				Log.Info("Creating temp perf csv dir: {TempPerfCSVDir}", TempPerfCSVDir);
-				TempPerfCSVDir.Create();
+				// Fallback path
+				ToOutputDir = TempPerfCSVDir.FullName;
 			}
 
-			string ClientArtifactDir = Path.Combine(ArtifactPath, "Client");
+			DirectoryInfo OutputDirectory = new DirectoryInfo(ToOutputDir);
+			if (!OutputDirectory.Exists)
+			{
+				Log.Info("Creating temp perf csv dir: {OutputDirectory}", OutputDirectory);
+				OutputDirectory.Create();
+			}
+
+			DirectoryInfo CSVDirectory = new DirectoryInfo(Path.Combine(ToOutputDir, "CSV"));
+			if (!CSVDirectory.Exists)
+			{
+				Log.Info($"Creating CSV Directory: {CSVDirectory}");
+				CSVDirectory.Create();
+			}
+
+			string ClientArtifactDir = Path.Combine(FromArtifactPath, "Client");
 			string ClientLogPath = Path.Combine(ClientArtifactDir, "ClientOutput.log");
 
 
@@ -494,13 +686,15 @@ namespace AutomatedPerfTest
 				FileInfo LatestCsvFile = CsvFiles.Last();
 
 				// Create a subdir for each pass as we want to store the csv and log together in the same dir to make it easier to find them later.
-				string PassDir = Path.Combine(TempPerfCSVDir.FullName, $"PerfCsv_Pass_{GetCurrentPass()}");
+				string PassDir = Path.Combine(ToOutputDir, "Logs");
 				Directory.CreateDirectory(PassDir);
 
 				FileInfo LogFileInfo = new FileInfo(ClientLogPath);
 				if (LogFileInfo.Exists)
 				{
-					string LogDestPath = Path.Combine(PassDir, LogFileInfo.Name);
+					string Guid = TestGuid.ToString();
+					string DestLogFile = $"CL{Context.BuildInfo.Changelist}-Pass{GetCurrentPass()}-{Guid.Substring(0, Guid.IndexOf("-"))}-{LogFileInfo.Name}";
+					string LogDestPath = Path.Combine(PassDir, DestLogFile);
 					Log.Info("Copying Log {ClientLogPath} To {LogDest}", ClientLogPath, LogDestPath);
 					LogFileInfo.CopyTo(LogDestPath, true);
 				}
@@ -509,7 +703,9 @@ namespace AutomatedPerfTest
 					Log.Warning("No log file was found at {ClientLogPath}", ClientLogPath);
 				}
 
-				string CsvDestPath = Path.Combine(PassDir, LatestCsvFile.Name);
+				string Extension = LatestCsvFile.Extension;
+				string OutputCSVFile = $"{LatestCsvFile.Name.Replace(Extension, "")}-Pass{GetCurrentPass()}{Extension}";
+				string CsvDestPath = Path.Combine(CSVDirectory.FullName, OutputCSVFile);
 				Log.Info("Copying Csv {CsvPath} To {CsvDestPath}", LatestCsvFile.FullName, CsvDestPath);
 				LatestCsvFile.CopyTo(CsvDestPath, true);
 			}
@@ -519,15 +715,54 @@ namespace AutomatedPerfTest
 			}
 		}
 		
-		protected virtual string GetSubtestName()
+		protected virtual string GetSubtestName(TConfigClass Config)
 		{
-			return "Performance";
+			// Options like DoLLM and DoInsightsTrace are heavy enough to be in their own subtest type
+			// Since they are not exclusive, create a yet another subtest type if both are specified
+			if (Config.DoLLM && Config.DoInsightsTrace)
+			{
+				throw new AutomationException($"Running Insights trace with LLM is not a practical test due to LLM's large overhead.");
+			}
+
+			if (Config.DoInsightsTrace)
+			{
+				if (Config.TraceChannels != "default,screenshot,stats")
+				{
+					throw new AutomationException($"Running Insights trace with non-default channels {Config.TraceChannels}, new subtest type is needed to avoid contaminating 'Insights' subtest results.");
+				}
+
+				return "Insights";
+			}
+
+			if (Config.DoLLM)
+			{
+				return "LLM";
+			}
+
+			if (Config.DoGPUPerf)
+			{
+				return "GPUPerf";
+			}
+
+			if (Config.DoGPUReshape)
+			{
+				return "GPUReshape";
+			}
+
+			return "Perf";
 		}
 
 		public override TConfigClass GetConfiguration()
 		{
 			TConfigClass Config = base.GetConfiguration();
 			Config.MaxDuration = Context.TestParams.ParseValue("MaxDuration", 60 * 60);  // 1 hour max
+
+			if(string.IsNullOrEmpty(Config.PerfOutputPath))
+			{
+				Config.PerfOutputPath = Path.Combine(Context.BuildInfo.ProjectPath.Directory.FullName, "Saved", "Performance");
+			}
+
+			BaseOutputPath = Path.Combine(Config.PerfOutputPath, GetType().Name); 
 
 			UnrealTestRole ClientRole = Config.RequireRole(UnrealTargetRole.Client);
 			// the controller will be added by the subclasses
@@ -536,9 +771,10 @@ namespace AutomatedPerfTest
 			
 			ClientRole.CommandLineParams.Add("-deterministic");
 
-			Log.Info("AutomatedPerfTestNode<>.GetConfiguration(): Config.DoFPSChart={0}, Config.DoCSVProfiler={1}, Config.DoVideoCapture={2}, Config.DoInsightsTrace={3}", Config.DoFPSChart, Config.DoCSVProfiler, Config.DoVideoCapture, Config.DoInsightsTrace);
+			Log.Info("AutomatedPerfTestNode<>.GetConfiguration(): Config.DoFPSChart={0}, Config.DoCSVProfiler={1}, Config.DoVideoCapture={2}, Config.DoInsightsTrace={3}, Config.DoLLM={4}", 
+				Config.DoFPSChart, Config.DoCSVProfiler, Config.DoVideoCapture, Config.DoInsightsTrace, Config.DoLLM);
 			
-			ClientRole.CommandLineParams.AddOrAppendParamValue("AutomatedPerfTest.TestName", Config.TestName);
+			ClientRole.CommandLineParams.AddOrAppendParamValue("AutomatedPerfTest.TestID", Config.TestID);
 
 			if (Config.DeviceProfileOverride != String.Empty)
 			{
@@ -554,33 +790,43 @@ namespace AutomatedPerfTest
 				}
 			}
 
-			if (Config.DoFPSChart)
+			if (Config.DoLLM)
+			{
+				ClientRole.CommandLineParams.Add("llm");
+				ClientRole.CommandLineParams.Add("llmcsv");
+			}
+
+			if (Config.DoGPUPerf)
+			{
+				// see ReplayRun.py, reducedAsyncComputeCommands
+				// We enable r.nanite.asyncrasterization.shadowdepths because nanite overlaps with itself, so it's possible to time accurately without distorting other timings
+				ClientRole.CommandLineParams.AddOrAppendParamValue("execcmds", "r.StencilLODMode 1");
+				ClientRole.CommandLineParams.AddOrAppendParamValue("execcmds", "r.VolumetricRenderTarget.PreferAsyncCompute 0");
+				ClientRole.CommandLineParams.AddOrAppendParamValue("execcmds", "r.LumenScene.Lighting.AsyncCompute 0");
+				ClientRole.CommandLineParams.AddOrAppendParamValue("execcmds", "r.Lumen.DiffuseIndirect.AsyncCompute 0");
+				ClientRole.CommandLineParams.AddOrAppendParamValue("execcmds", "r.Bloom.AsyncCompute 0");
+				ClientRole.CommandLineParams.AddOrAppendParamValue("execcmds", "r.nanite.asyncrasterization.shadowdepths 1");
+				ClientRole.CommandLineParams.AddOrAppendParamValue("execcmds", "r.TSR.AsyncCompute 0");
+				ClientRole.CommandLineParams.AddOrAppendParamValue("execcmds", "r.RayTracing.AsyncBuild 0");
+				ClientRole.CommandLineParams.AddOrAppendParamValue("execcmds", "r.DFShadowAsyncCompute 0");
+				ClientRole.CommandLineParams.AddOrAppendParamValue("execcmds", "r.AmbientOcclusion.Compute 1"); // 1 here means compute on the graphics pipe
+				ClientRole.CommandLineParams.AddOrAppendParamValue("execcmds", "r.LocalFogVolume.TileCullingUseAsync 0");
+				ClientRole.CommandLineParams.AddOrAppendParamValue("execcmds", "r.SkyAtmosphereASyncCompute 0");
+			}
+
+			if (Config.DoGPUPerf || Config.LockDynamicRes)
+			{
+				ClientRole.CommandLineParams.Add("AutomatedPerfTest.LockDynamicRes");
+			}
+
+			if(Config.DoFPSChart)
 			{
 				ClientRole.CommandLineParams.Add("AutomatedPerfTest.DoFPSChart");
 			}
 
 			if (Config.DoCSVProfiler)
 			{
-				ClientRole.CommandLineParams.Add("AutomatedPerfTest.DoCSVProfiler");
-				ClientRole.CommandLineParams.Add("csvGpuStats");
-
-				// Add CSV metadata
-				List<string> CsvMetadata = new List<string>
-				{
-					string.Format("testname={0}", Context.BuildInfo.ProjectName),
-					"gauntletTestType=AutomatedPerfTest",
-					string.Format("gauntletSubTest={0}", GetSubtestName()),
-					"testBuildIsPreflight=" + (ReportGenUtils.IsTestingPreflightBuild(OriginalBuildName) ? "1" : "0"),
-					"testBuildVersion=" + OriginalBuildName
-				};
-
-				if (!string.IsNullOrEmpty(Context.BuildInfo.Branch) && Context.BuildInfo.Changelist != 0)
-				{
-					CsvMetadata.Add("branch=" + Context.BuildInfo.Branch);
-					CsvMetadata.Add("changelist=" + Context.BuildInfo.Changelist);
-				}
-
-				ClientRole.CommandLineParams.Add("csvMetadata", "\"" + String.Join(",", CsvMetadata) + "\"");
+				ConfigureCSVProfiler(Config, ClientRole);
 			}
 
 			if (Config.DoVideoCapture)
@@ -591,23 +837,23 @@ namespace AutomatedPerfTest
 			return Config;
 		}
 		
-		public void CopyInsightsTraceToPerfCache(string ArtifactPath)
+		public void CopyInsightsTraceToOutput(string FromArtifactPath, string ToOutputPath)
 		{
-			Logger.LogInformation("Copying test insights trace from artifact path to report cache");
+			Log.Info("Copying test insights trace from artifact path to report cache");
 			
 			// find all the available trace paths
 			var DiscoveredTraces = new List<string>();
-			if (Directory.Exists(ArtifactPath))
+			if (Directory.Exists(FromArtifactPath))
 			{
 				DiscoveredTraces.AddRange(
-					from TraceFile in Directory.GetFiles(ArtifactPath, "*.utrace", SearchOption.AllDirectories)
+					from TraceFile in Directory.GetFiles(FromArtifactPath, "*.utrace", SearchOption.AllDirectories)
 					select TraceFile);
 			}
 			
 			// if we couldn't find any traces, report that and bail out
 			if (DiscoveredTraces.Count == 0)
 			{
-				Logger.LogError("Test completed successfully but no trace results were found. Searched path was {ArtifactPath}", ArtifactPath);
+				Log.Error("Test completed successfully but no trace results were found. Searched path was {ArtifactPath}", FromArtifactPath);
 				return;
 			}
 			
@@ -619,41 +865,85 @@ namespace AutomatedPerfTest
 					orderby Timestamp descending
 					select TraceFile).ToArray();
 			
-			var ReportPath = GetCachedConfiguration().PerfCacheRoot;
-			
+			var ReportPath = Path.Combine(ToOutputPath, "Traces");
 			if (SortedTraces.Length > 0)
 			{
 				string Filename = Path.GetFileNameWithoutExtension(SortedTraces[0]);
-				string PerfCachePath = Path.Combine(ReportPath, Filename + ".utrace");
-				
-				Logger.LogInformation("Copying latest utrace file from {ArtifactPath} to perf cache: {PerfCachePath}", ArtifactPath,
-					PerfCachePath);
+				string PerfTracePath = Path.Combine(ReportPath, Filename + ".utrace");
+
+				Log.Info("Copying latest utrace file from {ArtifactPath} to Perf .utrace path: {PerfTracePath}", FromArtifactPath,
+					PerfTracePath);
 				
 				// just try the copy over, and log a failure, but don't bail out of the test.
 				try
 				{
-					InternalUtils.SafeCreateDirectory(Path.GetDirectoryName(PerfCachePath), true);
-					File.Copy(SortedTraces[0], PerfCachePath);
+					InternalUtils.SafeCreateDirectory(Path.GetDirectoryName(PerfTracePath), true);
+					File.Copy(SortedTraces[0], PerfTracePath);
 				}
 				catch (Exception e)
 				{
-					Logger.LogWarning("Failed to copy local trace file: {Text}", e);
+					Log.Warning("Failed to copy local trace file: {Text}", e);
 				}
 			}
 		}
 
-		/// <summary>
-		/// Returns the cached version of our config. Avoids repeatedly calling GetConfiguration() on derived nodes
-		/// </summary>
-		/// <returns></returns>
-		private TConfigClass GetCachedConfiguration()
+		protected void ConfigureCSVProfiler(TConfigClass Config, UnrealTestRole ClientRole)
 		{
-			if (CachedConfig == null)
+			if (Globals.Params.ParseParam("LocalReports") || (!IsBuildMachine && !Globals.Params.ParseParam("NoLocalReports")))
 			{
-				return GetConfiguration();
+				GenerateLocalReport = true;
 			}
 
-			return CachedConfig;
+			if((IsBuildMachine || Globals.Params.ParseParam("PerfReportServer")) &&
+						!Globals.Params.ParseParam("SkipPerfReportServer"))
+			{
+				GeneratePRSReport = true;
+			}
+
+			ClientRole.CommandLineParams.Add("AutomatedPerfTest.DoCSVProfiler");
+			ClientRole.CommandLineParams.Add("csvGpuStats");
+
+			// Add CSV metadata
+			List<string> CsvMetadata =
+			[
+				$"testname={Context.BuildInfo.ProjectName}",
+				"gauntletTestType=AutomatedPerfTest",
+				$"gauntletSubTest={GetSubtestName(Config)}",
+				"testBuildIsPreflight=" + (ReportGenUtils.IsTestingPreflightBuild(OriginalBuildName) ? "1" : "0"),
+				$"testBuildVersion={OriginalBuildName}",
+				"testconfigname=" + Config.TestConfigName,
+			];
+
+			if (!string.IsNullOrEmpty(Context.BuildInfo.Branch) && Context.BuildInfo.Changelist != 0)
+			{
+				CsvMetadata.Add("branch=" + Context.BuildInfo.Branch);
+				CsvMetadata.Add("changelist=" + Context.BuildInfo.Changelist);
+			}
+
+			if (Config.DoGPUPerf)
+			{
+				CsvMetadata.Add("ReducedAsyncCompute=1");
+			}
+
+			ClientRole.CommandLineParams.Add("csvMetadata", "\"" + String.Join(",", CsvMetadata) + "\"");
+		}
+
+		static protected void GetConfigValues(UnrealTestContext Context, string IniSection, string IniElement, out IReadOnlyList<string> Values)
+		{
+			IniConfigUtil.GetConfigHierarchy(Context, ConfigHierarchyType.Engine).TryGetValues(IniSection, IniElement, out Values);
+		}
+
+		static protected string GetPathInProject(UnrealTestContext Context, string InPath)
+		{
+			return Path.Combine(Context.BuildInfo.ProjectPath.Directory.FullName, InPath);
+		}
+
+		static protected void ReadConfigArray(UnrealTestContext Context, string IniSection, string IniElement, Action<string> Process)
+		{
+			IReadOnlyList<string> Configs = null;
+			GetConfigValues(Context, IniSection, IniElement, out Configs);
+			List<string> ConfigList = Configs == null ? new List<string>() : Configs.ToList();
+			ConfigList.ForEach(Process);
 		}
 	}
 
@@ -661,11 +951,12 @@ namespace AutomatedPerfTest
 	/// Implementation of a Gauntlet TestNode for AutomatedPerfTest plugin
 	/// </summary>
 	/// <typeparam name="TConfigClass"></typeparam>
-	public abstract class AutomatedSequencePerfTestNode<TConfigClass> : AutomatedPerfTestNode<TConfigClass>
+	public abstract class AutomatedSequencePerfTestNode<TConfigClass> : AutomatedPerfTestNode<TConfigClass>, IAutomatedPerfTest
 		where TConfigClass : AutomatedSequencePerfTestConfig, new()
 	{
 		public AutomatedSequencePerfTestNode(UnrealTestContext InContext) : base(InContext)
 		{
+			SummaryTable = "sequence";
 		}
 
 		public override TConfigClass GetConfiguration()
@@ -693,17 +984,219 @@ namespace AutomatedPerfTest
 
 			return Config;
 		}
+
+		public List<string> GetTestsFromConfig()
+		{
+			List<string> OutSequenceList = new List<string>();
+			ReadConfigArray(Context,
+				"/Script/AutomatedPerfTesting.AutomatedSequencePerfTestProjectSettings",
+				"MapsAndSequencesToTest",
+				Config =>
+				{
+					Dictionary<string, string> SequenceConfig = IniConfigUtil.ParseDictionaryFromConfigString(Config);
+					string ComboName;
+					if (SequenceConfig.TryGetValue("ComboName", out ComboName))
+					{
+						OutSequenceList.Add(ComboName.Replace("\"", ""));
+					}
+				});
+
+			return OutSequenceList;
+		}
+
+		protected override string GetNormalizedInsightsFileName(string CSVFileName)
+		{
+			return GetNormalizedInsightsFileName(CSVFileName, "_Sequence");
+		}
 	}
 
 	/// <summary>
 	/// Implementation of a Gauntlet TestNode for AutomatedPerfTest plugin
 	/// </summary>
 	/// <typeparam name="TConfigClass"></typeparam>
-	public abstract class AutomatedStaticCameraPerfTestNode<TConfigClass> : AutomatedPerfTestNode<TConfigClass>
+	public abstract class AutomatedReplayPerfTestNode<TConfigClass> : AutomatedPerfTestNode<TConfigClass>, IAutomatedPerfTest
+		where TConfigClass : AutomatedReplayPerfTestConfig, new()
+	{
+		public AutomatedReplayPerfTestNode(UnrealTestContext InContext) : base(InContext)
+		{
+			Config = null;
+		}
+
+		/// <summary>
+		/// Handler to explicitly copy files to the device. It is assumed this 
+		/// is called when Gauntlet configures the device before starting the
+		/// tests. 
+		/// </summary>
+		public void CopyReplayToDevice(ITargetDevice Device)
+		{
+			if (Config == null)
+			{
+				Log.Warning("ConfigureDevice() called before Test Node Configuration is set.");
+				return;
+			}
+
+			// At the moment in some pathways we don't seem to copy
+			// files in a role. This ensures we have a copy of the 
+			// replay files on the target device regardless. 
+			if (Config.GetRequiredRoles(UnrealTargetRole.Client).Any())
+			{
+				foreach (UnrealTestRole ClientRole in Config.GetRequiredRoles(UnrealTargetRole.Client))
+				{
+					UnrealTargetPlatform Platform = Context.GetRoleContext(UnrealTargetRole.Client).Platform;
+					if (Device.Platform == Platform && ClientRole.FilesToCopy.Any())
+					{
+						Device.CopyAdditionalFiles(ClientRole.FilesToCopy);
+					}
+				}
+			}
+		}
+
+		public override TConfigClass GetConfiguration()
+		{
+			Config = base.GetConfiguration();
+			
+			Config.DataSourceName = Config.GetDataSourceName(Context.BuildInfo.ProjectName, ReplayDataSourceName);
+
+			// Since we do not have a device instance at this stage. These platform support
+			// instances would help if we would still like to know if the target platform has
+			// certain features or functionality we need to be aware of in order to pass the
+			// right configuration to Gauntlet.
+			IEnumerable<IPlatformTargetSupport> PlatformSupportInstances = Gauntlet.Utils.InterfaceHelpers.FindImplementations<IPlatformTargetSupport>();
+
+			IEnumerable<UnrealTestRole> ClientRoles = Config.GetRequiredRoles(UnrealTargetRole.Client);
+			// extend the role(s) that we initialized in the base class
+			if (ClientRoles.Any())
+			{
+				foreach (UnrealTestRole ClientRole in ClientRoles)
+				{
+					ClientRole.Controllers.Add("AutomatedReplayPerfTest");
+					ClientRole.FilesToCopy.Clear();
+
+					UnrealTargetPlatform Platform = Context.GetRoleContext(UnrealTargetRole.Client).Platform;
+					IPlatformTargetSupport MountablePlatform = PlatformSupportInstances
+						.Where(TargetSupport => TargetSupport.IsHostMountingSupported() && TargetSupport.Platform == Platform)
+						.FirstOrDefault();
+
+					List<string> ReplaysFromConfig = GetTestsFromConfig();
+
+					// Replay name not provided
+					if (string.IsNullOrEmpty(Config.ReplayName))
+					{
+						if(ReplaysFromConfig == null || !ReplaysFromConfig.Any())
+						{
+							throw new AutomationException("No replays found in settings or provided via arguments.");
+						}
+
+						// Use the first replay found. We need to extract the replay path from settings as we need to 
+						// post process the path depending on the target platform.
+						Config.ReplayName = ReplaysFromConfig[0];
+					}
+					else
+					{
+						foreach(string Replay in ReplaysFromConfig)
+						{
+							if(!string.IsNullOrEmpty(Replay) && Replay.Contains(Config.ReplayName))
+							{
+								Log.Info("Found replay in settings");
+								Config.ReplayName = Replay;
+								break;
+							}
+						}
+					}
+
+					string ReplayName = Path.GetFullPath(Config.ReplayName);
+					bool bFileExists = File.Exists(ReplayName);
+					if (!bFileExists)
+					{
+						// In case the replay file specified is not in settings
+						// or not an absolute path. Check under project directory
+						// to be sure.
+						ReplayName = GetPathInProject(Context, Config.ReplayName);
+						bFileExists = File.Exists(ReplayName);
+					}
+
+					if(!bFileExists)
+					{
+						throw new AutomationException($"Replay file '{Config.ReplayName}' not found");
+					}
+
+					if (MountablePlatform != null) 
+					{
+						// If current device supports host mounting of files, update the path and use host mounting 
+						ReplayName = MountablePlatform.GetHostMountedPath(ReplayName);
+						Log.Info($"Host Mountable Platform Detected. Updated Replay File Path to: {ReplayName} ");
+					}
+					else
+					{
+						// Copy replay file to Demos folder in device if host mounting is not supported
+						Log.Info($"Copy Replay File Path to Device: {ReplayName}");
+						UnrealFileToCopy FileToCopy = new UnrealFileToCopy(ReplayName, EIntendedBaseCopyDirectory.Demos, Path.GetFileName(ReplayName));
+						ClientRole.FilesToCopy.Add(FileToCopy);
+						ClientRole.ConfigureDevice = CopyReplayToDevice;
+
+						// If we copy to the "Demos" folder, we just need to pass the Replay Name without
+						// path and extension as the replay subsystem will automatically pick up the file
+						// from this folder.
+						ReplayName = Path.GetFileNameWithoutExtension(ReplayName);
+					}
+
+					ClientRole.CommandLineParams.AddUnique(ReplayParamName, ReplayName);
+					Log.Info($"{ReplayParamName}=\"{ReplayName}\"");
+				}
+			}
+
+			return Config;
+		}
+
+		public List<string> GetTestsFromConfig()
+		{
+			List<string> OutReplayList = new List<string>();
+			ReadConfigArray(Context,
+				"/Script/AutomatedPerfTesting.AutomatedReplayPerfTestProjectSettings",
+				"ReplaysToTest",
+				Config =>
+				{
+					Dictionary<string, string> ReplayConfig = IniConfigUtil.ParseDictionaryFromConfigString(Config);
+					string Path;
+					if (ReplayConfig.TryGetValue("FilePath", out Path))
+					{
+						OutReplayList.Add(GetPathInProject(Context, Path.Replace("\"", "")));
+					}
+				});
+
+			return OutReplayList;
+		}
+		protected override string GetNormalizedInsightsFileName(string CSVFileName)
+		{
+			return GetNormalizedInsightsFileName(CSVFileName, "_Replay");
+		}
+
+		private readonly string ReplayDataSourceName = "ReplayRun";
+		private readonly string ReplayParamName = "AutomatedPerfTest.ReplayPerfTest.ReplayName";
+		private TConfigClass Config;
+	}
+
+	/// <summary>
+	/// Implementation of a Gauntlet TestNode for AutomatedPerfTest plugin
+	/// </summary>
+	/// <typeparam name="TConfigClass"></typeparam>
+	public abstract class AutomatedStaticCameraPerfTestNode<TConfigClass> : AutomatedPerfTestNode<TConfigClass>, IAutomatedPerfTest
 		where TConfigClass : AutomatedStaticCameraPerfTestConfig, new()
 	{
 		public AutomatedStaticCameraPerfTestNode(UnrealTestContext InContext) : base(InContext)
 		{
+			SummaryTable = "staticcamera";
+		}
+
+		public List<string> GetTestsFromConfig()
+		{
+			List<string> OutMaps = new List<string>();
+			ReadConfigArray(Context,
+				"/Script/AutomatedPerfTesting.AutomatedStaticCameraPerfTestProjectSettings",
+				"MapsToTest", 
+				Map => OutMaps.Add(Map.Replace("\"", "")));
+
+			return OutMaps;
 		}
 
 		public override TConfigClass GetConfiguration()
@@ -731,17 +1224,56 @@ namespace AutomatedPerfTest
 
 			return Config;
 		}
+
+		protected override string GetNormalizedInsightsFileName(string CSVFileName)
+		{
+			return GetNormalizedInsightsFileName(CSVFileName, "_StaticCamera");
+		}
+	}
+
+	/// <summary>
+	/// "Standard issue" implementation usable for samples that don't need anything more advanced
+	/// </summary>
+	public class SequenceTest : AutomatedSequencePerfTestNode<AutomatedSequencePerfTestConfig>
+	{
+		public SequenceTest(Gauntlet.UnrealTestContext InContext)
+			: base(InContext)
+		{
+		}
 	}
 	
+	/// <summary>
+	/// "Standard issue" implementation usable for samples that don't need anything more advanced
+	/// </summary>
+	public class StaticCameraTest : AutomatedStaticCameraPerfTestNode<AutomatedStaticCameraPerfTestConfig>
+	{
+		public StaticCameraTest(Gauntlet.UnrealTestContext InContext)
+			: base(InContext)
+		{
+		}
+	}
+
 	/// <summary>
 	/// Implementation of a Gauntlet TestNode for AutomatedPerfTest plugin
 	/// </summary>
 	/// <typeparam name="TConfigClass"></typeparam>
-	public abstract class AutomatedMaterialPerfTestNode<TConfigClass> : AutomatedPerfTestNode<TConfigClass>
+	public abstract class AutomatedMaterialPerfTestNode<TConfigClass> : AutomatedPerfTestNode<TConfigClass>, IAutomatedPerfTest
 		where TConfigClass : AutomatedMaterialPerfTestConfig, new()
 	{
 		public AutomatedMaterialPerfTestNode(UnrealTestContext InContext) : base(InContext)
 		{
+			SummaryTable = "materials";
+		}
+
+		public List<string> GetTestsFromConfig()
+		{
+			List<string> OutMaterials = new List<string>();
+			ReadConfigArray(Context,
+				"/Script/AutomatedPerfTesting.AutomatedMaterialPerfTestProjectSettings",
+				"MaterialsToTest",
+				Material => OutMaterials.Add(Material.Replace("\"", "")));
+
+			return OutMaterials;
 		}
 
 		public override TConfigClass GetConfiguration()
@@ -761,5 +1293,106 @@ namespace AutomatedPerfTest
 
 			return Config;
 		}
+
+		protected override string GetNormalizedInsightsFileName(string CSVFileName)
+		{
+			return GetNormalizedInsightsFileName(CSVFileName, "_Materials");
+		}
+	}
+
+	/// <summary>
+	/// "Standard issue" implementation usable for samples that don't need anything more advanced
+	/// </summary>
+	public class MaterialTest : AutomatedMaterialPerfTestNode<AutomatedMaterialPerfTestConfig>
+	{
+		public MaterialTest(Gauntlet.UnrealTestContext InContext)
+			: base(InContext)
+		{
+		}
+	}
+
+	/// <summary>
+	/// "Standard issue" implementation usable for samples that don't need anything more advanced
+	/// </summary>
+	public class ReplayTest : AutomatedReplayPerfTestNode<AutomatedReplayPerfTestConfig>
+	{
+		public ReplayTest(Gauntlet.UnrealTestContext InContext)
+			: base(InContext)
+		{
+		}
+	}
+
+	public class DefaultTest : AutomatedPerfTestNode<AutomatedPerfTestConfigBase>
+	{
+		public DefaultTest(UnrealTestContext InContext) 
+			: base(InContext)
+		{
+			InitDefaultTestTypes();
+		}
+
+		private ITestNode CreateDefaultTestType(out Type TestNodeType)
+		{
+			IAutomatedPerfTest TestNode = null;
+			TestNodeType = null;
+
+			foreach (Type TestType in CandidateTestTypes)
+			{
+				try
+				{
+					ConstructorInfo Constructor = TestType.GetConstructor([typeof(UnrealTestContext)]);
+					TestNode = Constructor?.Invoke([Context]) as IAutomatedPerfTest;
+				}
+				catch (Exception)
+				{
+					continue;
+				}
+
+				// Return the first candidate test type which have test(s) configured in project settings
+				TestNodeType = TestType;
+				List<string> Tests = TestNode.GetTestsFromConfig();
+				if (Tests != null && Tests.Count > 0)
+				{
+					// Once we have found the first compatible test, bail out. 
+					break;
+				}
+			}
+
+			return TestNode as ITestNode;
+		}
+
+		public void InitDefaultTestTypes()
+		{
+			CandidateTestTypes = Gauntlet.Utils.InterfaceHelpers.FindTypes<IAutomatedPerfTest>(true, bConcreteTypesOnly:true).ToHashSet();
+		}
+
+		public override AutomatedPerfTestConfigBase GetConfiguration()
+		{
+			if (CachedConfig != null) 
+			{
+				return CachedConfig;
+			}
+
+			Type TestType;
+			ITestNode TestNode = CreateDefaultTestType(out TestType);
+			if(TestNode == null)
+			{
+				throw new AutomationException("Could not find a default test for given project. " +
+					"Configure one of the available Automated Perf Tests in settings before re-running this test.");
+			}
+
+			dynamic TestNodeObject = Convert.ChangeType(TestNode, TestType);
+			AutomatedPerfTestConfigBase Config = TestNodeObject?.GetConfiguration();
+			
+			// Let Default Test enable CSV profiler by default. 
+			Config.DoCSVProfiler = true;
+			ConfigureCSVProfiler(Config, Config.RequireRole(UnrealTargetRole.Client)); 
+
+			// Pull all info we need from derived test node. 
+			CachedConfig = Config;
+			BaseOutputPath = TestNodeObject?.BaseOutputPath;
+			return Config;
+		}
+
+		private HashSet<Type> CandidateTestTypes = new HashSet<Type>(); 
 	}
 }

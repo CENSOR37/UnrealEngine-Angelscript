@@ -5,6 +5,7 @@
 #include "EdGraphSchema_Niagara.h"
 #include "NiagaraClipboard.h"
 #include "NiagaraScriptSource.h"
+#include "Logging/StructuredLog.h"
 #include "ViewModels/NiagaraEmitterViewModel.h"
 #include "ViewModels/NiagaraSystemViewModel.h"
 #include "ViewModels/Stack/NiagaraStackFunctionInput.h"
@@ -34,6 +35,8 @@ void UNiagaraStackScriptHierarchyRoot::Initialize(FRequiredEntryData InRequiredE
 	AddChildFilter(FOnFilterChild::CreateUObject(this, &UNiagaraStackScriptHierarchyRoot::FilterForVisibleCondition));
 	AddChildFilter(FOnFilterChild::CreateUObject(this, &UNiagaraStackScriptHierarchyRoot::FilterForIsInlineEditConditionToggle));
 	AddChildFilter(FOnFilterChild::CreateUObject(this, &UNiagaraStackScriptHierarchyRoot::FilterByActiveSection));
+	AddChildFilter(FOnFilterChild::CreateUObject(this, &UNiagaraStackScriptHierarchyRoot::FilterOnlyModified));
+	
 	FText LastActiveSection = GetStackEditorData().GetStackEntryActiveSection(GetStackEditorDataKey(), AllSectionName);
 	ActiveSection = FindSectionByName(FName(LastActiveSection.ToString()));
 }
@@ -49,23 +52,23 @@ void UNiagaraStackScriptHierarchyRoot::FinalizeInternal()
 	Super::FinalizeInternal();
 }
 
-const TArray<UNiagaraHierarchySection*>& UNiagaraStackScriptHierarchyRoot::GetSections() const
+const TArray<UHierarchySection*>& UNiagaraStackScriptHierarchyRoot::GetSections() const
 {
 	if(OwningFunctionCallNode->GetCalledUsage() == ENiagaraScriptUsage::Module)
 	{
 		return GetScriptParameterHierarchyRoot()->GetSectionData();
 	}
 	
-	static TArray<UNiagaraHierarchySection*> Dummy;
+	static TArray<UHierarchySection*> Dummy;
 	return Dummy;
 }
 
-const UNiagaraHierarchySection* UNiagaraStackScriptHierarchyRoot::GetActiveSection() const
+const UHierarchySection* UNiagaraStackScriptHierarchyRoot::GetActiveSection() const
 {
 	return ActiveSection.IsValid() ? ActiveSection.Get() : nullptr;
 }
 
-void UNiagaraStackScriptHierarchyRoot::SetActiveSection(const UNiagaraHierarchySection* InActiveSection)
+void UNiagaraStackScriptHierarchyRoot::SetActiveSection(const UHierarchySection* InActiveSection)
 {
 	ActiveSection = InActiveSection;
 	
@@ -81,7 +84,7 @@ void UNiagaraStackScriptHierarchyRoot::SetActiveSection(const UNiagaraHierarchyS
 	RefreshFilteredChildren();
 }
 
-UNiagaraHierarchyRoot* UNiagaraStackScriptHierarchyRoot::GetScriptParameterHierarchyRoot() const
+UHierarchyRoot* UNiagaraStackScriptHierarchyRoot::GetScriptParameterHierarchyRoot() const
 {
 	return OwningFunctionCallNode->GetFunctionScriptSource()->NodeGraph->GetScriptParameterHierarchyRoot();
 }
@@ -175,18 +178,28 @@ void UNiagaraStackScriptHierarchyRoot::RefreshChildrenInternal(const TArray<UNia
 	}
 	
 	RefreshInstanceData();
-
+	
 	// First we determine the inputs that the hierarchy _does not_ take care of. We add them at the end.
 	TArray<UNiagaraHierarchyScriptParameter*> AllScriptParametersInHierarchy;
 	TSet<FNiagaraVariable> AllNiagaraVariablesInHierarchy;
 	TSet<FNiagaraVariable> LeftoverInputs;
 	GetScriptParameterHierarchyRoot()->GetChildrenOfType(AllScriptParametersInHierarchy, true);
+	
 	AllNiagaraVariablesInHierarchy.Reserve(AllScriptParametersInHierarchy.Num());
-	Algo::Transform(AllScriptParametersInHierarchy, AllNiagaraVariablesInHierarchy, [](UNiagaraHierarchyScriptParameter* ScriptParameter)
+	Algo::Transform(AllScriptParametersInHierarchy, AllNiagaraVariablesInHierarchy, [this](UNiagaraHierarchyScriptParameter* ScriptParameter)
 	{
-		return ScriptParameter->GetVariable();
+		if(UNiagaraScriptVariable* ScriptVariable = ScriptParameter->GetScriptVariable())
+		{
+			return ScriptVariable->Variable;
+		}
+
+		UE_LOGFMT(LogNiagaraEditor, Verbose, "Invalid hierarchy script parameter encountered. A refresh to the hierarchy script data of script {0} should fix this. Skipping for now.", OwningFunctionCallNode->FunctionScript->GetPathName());
+		return FNiagaraVariable();		
 	});
 
+	// This should generally not happen but we remove the invalid variable just in case
+	AllNiagaraVariablesInHierarchy.Remove(FNiagaraVariable());
+	
 	for(const FNiagaraVariable& UsedInput : ScriptInstanceData.UsedInputs)
 	{		
 		if(AllNiagaraVariablesInHierarchy.Contains(UsedInput) == false)
@@ -195,11 +208,18 @@ void UNiagaraStackScriptHierarchyRoot::RefreshChildrenInternal(const TArray<UNia
 		}
 	}
 	
-	for(const UNiagaraHierarchyItemBase* ChildHierarchyItem : GetScriptParameterHierarchyRoot()->GetChildren())
+	for(const UHierarchyElement* ChildHierarchyItem : GetScriptParameterHierarchyRoot()->GetChildren())
 	{
 		if(const UNiagaraHierarchyScriptParameter* HierarchyParameter = Cast<UNiagaraHierarchyScriptParameter>(ChildHierarchyItem))
 		{
-			FNiagaraVariable InputVariable = HierarchyParameter->GetVariable();
+			TOptional<FNiagaraVariable> InputVariableCandidate = HierarchyParameter->GetVariable();
+
+			if(InputVariableCandidate.IsSet() == false)
+			{
+				continue;
+			}
+
+			FNiagaraVariable InputVariable = InputVariableCandidate.GetValue();
 
 			// If an input isn't used at all (such as when a parameter exists on a loose map get node, or on no node), we skip it
 			if(ScriptInstanceData.UsedInputs.Contains(InputVariable) == false)
@@ -227,7 +247,7 @@ void UNiagaraStackScriptHierarchyRoot::RefreshChildrenInternal(const TArray<UNia
 			NewChildren.AddUnique(InputChild);
 		}
 		
-		if(const UNiagaraHierarchyCategory* HierarchyCategory = Cast<UNiagaraHierarchyCategory>(ChildHierarchyItem))
+		if(const UHierarchyCategory* HierarchyCategory = Cast<UHierarchyCategory>(ChildHierarchyItem))
 		{
 			// Try to find an already existing category to reuse
 			UNiagaraStackScriptHierarchyCategory* StackCategory = FindCurrentChildOfTypeByPredicate<UNiagaraStackScriptHierarchyCategory>(CurrentChildren,
@@ -281,9 +301,9 @@ void UNiagaraStackScriptHierarchyRoot::RefreshChildrenInternal(const TArray<UNia
 	}
 }
 
-const UNiagaraHierarchySection* UNiagaraStackScriptHierarchyRoot::FindSectionByName(FName SectionName)
+const UHierarchySection* UNiagaraStackScriptHierarchyRoot::FindSectionByName(FName SectionName)
 {
-	UNiagaraHierarchySection* const* FoundSection = GetSections().FindByPredicate([SectionName](UNiagaraHierarchySection* SectionCandidate)
+	UHierarchySection* const* FoundSection = GetSections().FindByPredicate([SectionName](UHierarchySection* SectionCandidate)
 	{
 		return SectionCandidate->GetSectionName() == SectionName;
 	});
@@ -318,6 +338,22 @@ bool UNiagaraStackScriptHierarchyRoot::FilterForVisibleCondition(const UNiagaraS
 {
 	const UNiagaraStackFunctionInput* StackFunctionInputChild = Cast<UNiagaraStackFunctionInput>(&Child);
 	return StackFunctionInputChild == nullptr || StackFunctionInputChild->GetShouldPassFilterForVisibleCondition();
+}
+
+bool UNiagaraStackScriptHierarchyRoot::FilterOnlyModified(const UNiagaraStackEntry& Child) const
+{
+	if(GetStackEditorData().GetShowOnlyModified() == false)
+	{
+		return true;
+	}
+	
+	const UNiagaraStackFunctionInput* FunctionInput = Cast<UNiagaraStackFunctionInput>(&Child);
+	if (FunctionInput == nullptr || FunctionInput->CanReset() || FunctionInput->HasAnyResettableChildrenInputs())
+	{
+		return true;
+	}
+
+	return false;
 }
 
 bool UNiagaraStackScriptHierarchyRoot::FilterForIsInlineEditConditionToggle(const UNiagaraStackEntry& Child) const

@@ -5,11 +5,15 @@
 #include "Containers/ArrayView.h"
 #include "Misc/AssertionMacros.h"
 #include "Math/NumericLimits.h"
+#include "HAL/MemoryMisc.h"
 #include "HAL/IConsoleManager.h"
 #include "Templates/AlignmentTemplates.h"
 #include "Templates/UnrealTemplate.h"
+#include "ProfilingDebugging/CsvProfiler.h"
 
 PRAGMA_DISABLE_UNSAFE_TYPECAST_WARNINGS
+
+CSV_DEFINE_CATEGORY(MallocBinned, false);
 
 // Bin sizes are based around getting the maximum amount of allocations per block, with as little alignment waste as possible.
 // Bin sizes should be close to even divisors of the system page size, and well distributed.
@@ -140,7 +144,7 @@ uint8 FSizeTableEntry::FillSizeTable(uint64 PlatformPageSize, FSizeTableEntry* S
 
 	Algo::Sort(MakeArrayView(SizeTable, Index));
 	check(SizeTable[Index - 1].BinSize == UE_MBC_MAX_LISTED_SMALL_POOL_SIZE);
-	check(IsAligned(UE_MBC_MAX_LISTED_SMALL_POOL_SIZE, BasePageSize));
+	check((UE_MBC_MAX_LISTED_SMALL_POOL_SIZE == MaxSize) || IsAligned(UE_MBC_MAX_LISTED_SMALL_POOL_SIZE, BasePageSize));
 	for (uint32 Size = UE_MBC_MAX_LISTED_SMALL_POOL_SIZE + BasePageSize; Size <= MaxSize; Size += SizeIncrement)
 	{
 		SizeTable[Index++] = FSizeTableEntry(Size, PlatformPageSize, Size / BasePageSize, BasePageSize);
@@ -532,7 +536,7 @@ int32 GMallocBinnedFlushRegisteredThreadCachesOnOneThread = 1;
 static FAutoConsoleVariableRef GMallocBinnedFlushRegisteredThreadCachesOnOneThreadCVar(
 	TEXT("MallocBinned.FlushRegisteredThreadCachesOnOneThread"),
 	GMallocBinnedFlushRegisteredThreadCachesOnOneThread,
-	TEXT("Wether or not to attempt to flush registered thread caches on one thread (enabled by default)."));
+	TEXT("Whether or not to attempt to flush registered thread caches on one thread (enabled by default)."));
 
 #if UE_MBC_ALLOW_RUNTIME_TWEAKING
 
@@ -578,10 +582,40 @@ uint32 FMallocBinnedCommonBase::BinnedTlsSlot = FPlatformTLS::InvalidTlsSlot;
 	std::atomic<int64> FMallocBinnedCommonBase::TLSMemory(0);
 	std::atomic<int64> FMallocBinnedCommonBase::ConsolidatedMemory(0);
 
-	std::atomic<int64> FMallocBinnedCommonBase::AllocatedSmallPoolMemory(0); // memory that's requested to be allocated by the game
+	std::atomic<int64> FMallocBinnedCommonBase::AllocatedSmallPoolMemory(0);
+	std::atomic<int64> FMallocBinnedCommonBase::AllocatedOSSmallPoolMemory(0);
+
+	std::atomic<int64> FMallocBinnedCommonBase::AllocatedLargePoolMemory(0);
+	std::atomic<int64> FMallocBinnedCommonBase::AllocatedLargePoolMemoryWAlignment(0);
 
 	int64 FMallocBinnedCommonBase::PoolInfoMemory = 0;
 	int64 FMallocBinnedCommonBase::HashMemory = 0;
-#endif
+
+	int32 GMallocBinnedEnableCSVStats = 0;
+	static FAutoConsoleVariableRef GMallocBinnedEnableCSVStatsCVar(
+		TEXT("MallocBinned.EnableCSVStats"),
+		GMallocBinnedEnableCSVStats,
+		TEXT("Whether or not to enable extended CSV stats with fragmentation stats (disabled by default)."));
+
+void FMallocBinnedCommonBase::GetAllocatorStatsInternal(FGenericMemoryStats& OutStats, int64 TotalAllocatedSmallPoolMemory)
+{
+	const int64 LocalAllocatedOSSmallPoolMemory = AllocatedOSSmallPoolMemory.load(std::memory_order_relaxed);
+	const int64 LocalAllocatedLargePoolMemory = AllocatedLargePoolMemory.load(std::memory_order_relaxed);
+	const int64 LocalAllocatedLargePoolMemoryWAlignment = AllocatedLargePoolMemoryWAlignment.load(std::memory_order_relaxed);
+
+	OutStats.Add(TEXT("AllocatedSmallPoolMemory"), TotalAllocatedSmallPoolMemory);
+	OutStats.Add(TEXT("AllocatedOSSmallPoolMemory"), LocalAllocatedOSSmallPoolMemory);
+	OutStats.Add(TEXT("AllocatedLargePoolMemory"), LocalAllocatedLargePoolMemory);
+	OutStats.Add(TEXT("AllocatedLargePoolMemoryWAlignment"), LocalAllocatedLargePoolMemoryWAlignment);
+
+	const uint64 TotalAllocated = TotalAllocatedSmallPoolMemory + LocalAllocatedLargePoolMemory;
+	const uint64 TotalOSAllocated = LocalAllocatedOSSmallPoolMemory + LocalAllocatedLargePoolMemoryWAlignment + GetTotalFreeCachedMemorySize();
+
+	OutStats.Add(TEXT("TotalAllocated"), TotalAllocated);
+	OutStats.Add(TEXT("TotalOSAllocated"), TotalOSAllocated);
+
+	FMalloc::GetAllocatorStats(OutStats);
+}
+#endif	//~UE_MBC_ALLOCATOR_STATS
 
 PRAGMA_RESTORE_UNSAFE_TYPECAST_WARNINGS

@@ -181,6 +181,10 @@ public:
 	UPROPERTY(config, EditAnywhere, Category = Workflow)
 	bool bEnableTypePromotion;
 
+	/** When enabled the the list of compatible nodes will be shown when a connection is attempted between incompatible pins */
+	UPROPERTY(config, EditAnywhere, Category = Workflow)
+	bool bShowPanelContextMenuForIncompatibleConnections;
+
 	/** If a pin type is within this list, then it will never be marked as a possible promotable function. */
 	UPROPERTY(config, EditAnywhere, Category = Workflow, meta=(EditCondition="bEnableTypePromotion"))
 	TSet<FName> TypePromotionPinDenyList;
@@ -341,8 +345,16 @@ public:
 	 * Any blueprint deriving from one of these base classes will be allowed to recompile during Play-in-Editor
 	 * (This setting exists both as an editor preference and project setting, and will be allowed if listed in either place) 
 	 */
-	UPROPERTY(EditAnywhere, config, Category=Play, meta=(AllowAbstract))
+	UE_DEPRECATED(5.6, "This is now the default behavior (true). If you have classes that should not compile during PIE add them to BaseClassesToDisallowRecompilingDuringPlayInEditor.")
+	UPROPERTY(config)
 	TArray<TSoftClassPtr<UObject>> BaseClassesToAllowRecompilingDuringPlayInEditor;
+	
+	/** 
+	 * Any blueprint deriving from one of these base classes will be disallowed to recompile during Play-in-Editor
+	 * (This setting exists both as an editor preference and project setting, and will be allowed if listed in either place) 
+	 */
+	UPROPERTY(EditAnywhere, config, Category=Play, meta=(AllowAbstract))
+	TArray<TSoftClassPtr<UObject>> BaseClassesToDisallowRecompilingDuringPlayInEditor;
 
 	/** Get allowed functions permissions list */
 	FPathPermissionList& GetFunctionPermissions() { return FunctionPermissions; }
@@ -356,8 +368,9 @@ public:
 	/** Get allowed pin categories permissions list */
 	FNamePermissionList& GetPinCategoryPermissions() { return PinCategoryPermissions; }
 
-	DECLARE_DELEGATE_RetVal_OneParam(bool, FOnIsClassAllowed, const UClass* /*InClass*/)
-	DECLARE_DELEGATE_RetVal_OneParam(bool, FOnIsClassPathAllowed, const FTopLevelAssetPath& /*InClassPath*/)
+	using FOnIsClassAllowed = TDelegate<bool(const UClass* InClass)>;
+	using FOnIsClassPathAllowed = TDelegate<bool(const FTopLevelAssetPath& InClassPath)>;
+	using FOnIsFunctionAllowedForAsset = TDelegate<bool(const UBlueprint* InBlueprint, const FName InFunctionName)>;
 	
 	/** Delegates called to determine whether a class type is allowed */
 	void RegisterIsClassAllowedDelegate(const FName OwnerName, FOnIsClassAllowed Delegate);
@@ -380,7 +393,15 @@ public:
 	bool IsClassPathAllowedOnPin(const FTopLevelAssetPath& InClassPath) const;
 	bool HasClassPathOnPinFiltering() const { return IsClassPathAllowedOnPinDelegates.Num() > 0; }
 
-	bool IsFunctionAllowed(const UBlueprint* InBlueprint, const FName FunctionName) const;
+	/** Delegates called to determine whether a function is allowed for a given Blueprint asset */
+	void RegisterIsFunctionAllowedForAssetDelegate(const FName OwnerName, FOnIsFunctionAllowedForAsset Delegate);
+	void UnregisterIsFunctionAllowedForAssetDelegate(const FName OwnerName);
+
+	bool IsFunctionAllowed(const UBlueprint* InBlueprint, const FName InFunctionName) const;
+
+	bool IsFunctionAllowedForAsset(const UBlueprint* InBlueprint, const FName InFunctionName) const;
+
+	static bool IsFunctionAllowedForPermissions(const UBlueprint* InBlueprint, const FName FunctionName, const FPathPermissionList& InFunctionPermissions);
 	
 private:
 	/** All function permissions */
@@ -402,6 +423,9 @@ private:
 	/** Delegates called to determine whether a class type is allowed to be displayed on a pin */
 	TMap<FName, FOnIsClassAllowed> IsClassAllowedOnPinDelegates;
 	TMap<FName, FOnIsClassPathAllowed> IsClassPathAllowedOnPinDelegates;
+
+	/** Delegates called to determine whether a function is allowed for a given Blueprint asset */
+	TMap<FName, FOnIsFunctionAllowedForAsset> IsFunctionAllowedForAssetDelegates;
 
 protected:
 	//~ Begin UObject Interface

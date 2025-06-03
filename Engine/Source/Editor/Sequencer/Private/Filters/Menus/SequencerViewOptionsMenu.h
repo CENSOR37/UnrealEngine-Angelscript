@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
 
@@ -20,7 +20,8 @@ protected:
 	void PopulateFiltersSection(UToolMenu& InMenu);
 	void PopulateSortAndOrganizeSection(UToolMenu& InMenu);
 	void PopulateFilterOptionsSection(UToolMenu& InMenu);
-	void PopulateLayoutSection(UToolMenu& InMenu);
+
+	void CreateFilterBarOptionsSection(UToolMenu* const InMenu);
 
 	bool IsFilterLayout(const EFilterBarLayout InLayout) const;
 	void SetFilterLayout(const EFilterBarLayout InLayout);
@@ -30,6 +31,9 @@ protected:
 
 	bool IsAutoExpandPassedFilterNodes() const;
 	void ToggleAutoExpandPassedFilterNodes();
+
+	bool IsLinkFiltersWithCurveEditor() const;
+	void ToggleLinkFiltersWithCurveEditor();
 
 	TSharedPtr<SSequencer> GetSequencerWidget() const;
 

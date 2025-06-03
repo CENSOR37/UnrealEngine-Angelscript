@@ -6,6 +6,7 @@
 #include "Cooker/CompactBinaryTCP.h"
 #include "Cooker/CookDirector.h"
 #include "Cooker/CookGenerationHelper.h"
+#include "Cooker/CookLogPrivate.h"
 #include "Cooker/CookPackageData.h"
 #include "Cooker/CookPlatformManager.h"
 #include "Cooker/CookTypes.h"
@@ -32,8 +33,7 @@ constexpr float WaitForConnectReplyTimeout = 60.f;
 FCookWorkerClient::FCookWorkerClient(UCookOnTheFlyServer& InCOTFS)
 	: COTFS(InCOTFS)
 {
-	LogMessageHandler = new FLogMessagesMessageHandler();
-	LogMessageHandler->InitializeClient();
+	LogMessageHandler = new FLogMessagesMessageHandler(*COTFS.LogHandler);
 	Register(LogMessageHandler);
 	Register(new TMPCollectorClientMessageCallback<FRetractionRequestMessage>([this]
 	(FMPCollectorClientMessageContext& Context, bool bReadSuccessful, FRetractionRequestMessage&& Message)
@@ -173,7 +173,7 @@ void FCookWorkerClient::DoneWithInitialSettings()
 	HandleReceiveMessages(MoveTemp(DeferredInitializationMessages));
 }
 
-void FCookWorkerClient::ReportDemoteToIdle(const FPackageData& PackageData, ESuppressCookReason Reason)
+void FCookWorkerClient::ReportDemotion(const FPackageData& PackageData, ESuppressCookReason Reason)
 {
 	if (Reason == ESuppressCookReason::RetractedByCookDirector)
 	{
@@ -209,14 +209,16 @@ void FCookWorkerClient::ReportPromoteToSaveComplete(FPackageData& PackageData)
 		ITargetPlatform* TargetPlatform = OrderedSessionPlatforms[PlatformIndex];
 		FPackageRemoteResult::FPlatformResult& PlatformResults = Result->GetPlatforms()[PlatformIndex];
 		FPackagePlatformData& PackagePlatformData = PackageData.FindOrAddPlatformData(TargetPlatform);
-		if (!PackagePlatformData.IsCookAttempted() || PackagePlatformData.IsReportedToDirector())
+		if (!PackagePlatformData.IsCommitted() || PackagePlatformData.IsReportedToDirector())
 		{
-			// We didn't attempt to cook this platform for this package, or we cooked it previously and already sent
-			// the information about it
+			// We didn't attempt to commit this platform for this package, or we committed it previously and already
+			// sent the information about it
+			PlatformResults.SetWasCommitted(false);
 			PlatformResults.SetCookResults(ECookResult::Invalid);
 		}
 		else
 		{
+			PlatformResults.SetWasCommitted(true);
 			PlatformResults.SetCookResults(PackagePlatformData.GetCookResults());
 			PackagePlatformData.SetReportedToDirector(true);
 		}
@@ -332,10 +334,28 @@ void FCookWorkerClient::ReportDiscoveredPackage(const FPackageData& PackageData,
 	}
 }
 
+void FCookWorkerClient::ReportLogMessage(const FReplicatedLogData& LogData)
+{
+	LogMessageHandler->ClientReportLogMessage(LogData);
+}
+
 void FCookWorkerClient::ReportGeneratorQueuedGeneratedPackages(FGenerationHelper& GenerationHelper)
 {
 	PendingGeneratorEvents.Add(FGeneratorEventMessage(EGeneratorEvent::QueuedGeneratedPackages,
 		GenerationHelper.GetOwner().GetPackageName()));
+}
+
+void FCookWorkerClient::HandleDirectorMessage(FDirectorEventMessage&& DirectorMessage)
+{
+	switch (DirectorMessage.Event)
+	{
+	case EDirectorEvent::KickBuildDependencies:
+		COTFS.bKickedBuildDependencies = true;
+		break;
+	default:
+		checkNoEntry();
+		break;
+	}
 }
 
 void FCookWorkerClient::HandleGeneratorMessage(FGeneratorEventMessage&& GeneratorMessage)
@@ -447,6 +467,7 @@ void FCookWorkerClient::CreateServerSocket(const FDirectorConnectionInfo& Connec
 	FWorkerConnectMessage ConnectMessage;
 	ConnectMessage.RemoteIndex = ConnectInfo.RemoteIndex;
 	EConnectionStatus Status = TryWritePacket(ServerSocket, SendBuffer, MarshalToCompactBinaryTCP(ConnectMessage));
+	UpdateSocketSendDiagnostics(Status);
 	if (Status == EConnectionStatus::Incomplete)
 	{
 		SendToState(EConnectStatus::PollWriteConnectMessage);
@@ -468,6 +489,7 @@ void FCookWorkerClient::PollWriteConnectMessage()
 	using namespace CompactBinaryTCP;
 
 	EConnectionStatus Status = TryFlushBuffer(ServerSocket, SendBuffer);
+	UpdateSocketSendDiagnostics(Status);
 	if (Status == EConnectionStatus::Incomplete)
 	{
 		if (FPlatformTime::Seconds() - ConnectStartTimeSeconds > CookWorkerClient::WaitForConnectReplyTimeout &&
@@ -495,6 +517,7 @@ void FCookWorkerClient::PollReceiveConfigMessage()
 	using namespace UE::CompactBinaryTCP;
 	TArray<FMarshalledMessage> Messages;
 	EConnectionStatus SocketStatus = TryReadPacket(ServerSocket, ReceiveBuffer, Messages);
+	UpdateSocketSendDiagnostics(SocketStatus);
 	if (SocketStatus != EConnectionStatus::Okay && SocketStatus != EConnectionStatus::Incomplete)
 	{
 		UE_LOG(LogCook, Error, TEXT("CookWorker initialization failure: failed to read from socket."));
@@ -610,6 +633,7 @@ void FCookWorkerClient::LogConnected()
 void FCookWorkerClient::PumpSendMessages()
 {
 	UE::CompactBinaryTCP::EConnectionStatus Status = UE::CompactBinaryTCP::TryFlushBuffer(ServerSocket, SendBuffer);
+	UpdateSocketSendDiagnostics(Status);
 	if (Status == UE::CompactBinaryTCP::EConnectionStatus::Failed)
 	{
 		UE_LOG(LogCook, Error,
@@ -673,6 +697,7 @@ void FCookWorkerClient::PumpReceiveMessages()
 		}
 		Messages.Reset();
 		EConnectionStatus SocketStatus = TryReadPacket(ServerSocket, ReceiveBuffer, Messages);
+		UpdateSocketSendDiagnostics(SocketStatus);
 		if (SocketStatus != EConnectionStatus::Okay && SocketStatus != EConnectionStatus::Incomplete)
 		{
 			UE_LOG(LogCook, Error,
@@ -741,6 +766,18 @@ void FCookWorkerClient::HandleReceiveMessages(TArray<UE::CompactBinaryTCP::FMars
 				else
 				{
 					AssignPackages(AssignPackagesMessage);
+				}
+			}
+			else if (Message.MessageType == FDirectorEventMessage::MessageType)
+			{
+				FDirectorEventMessage DirectorMessage;
+				if (!DirectorMessage.TryRead(Message.Object))
+				{
+					LogInvalidMessage(TEXT("FDirectorEventMessage"));
+				}
+				else
+				{
+					HandleDirectorMessage(MoveTemp(DirectorMessage));
 				}
 			}
 			else if (Message.MessageType == FGeneratorEventMessage::MessageType)
@@ -847,8 +884,9 @@ void FCookWorkerClient::PumpDisconnect(FTickStackData& StackData)
 
 void FCookWorkerClient::SendMessage(const IMPCollectorMessage& Message)
 {
-	UE::CompactBinaryTCP::TryWritePacket(ServerSocket, SendBuffer,
-		MarshalToCompactBinaryTCP(Message));
+	using namespace UE::CompactBinaryTCP;
+	EConnectionStatus Status = TryWritePacket(ServerSocket, SendBuffer, MarshalToCompactBinaryTCP(Message));
+	UpdateSocketSendDiagnostics(Status);
 }
 
 void FCookWorkerClient::SendToState(EConnectStatus TargetStatus)
@@ -872,6 +910,35 @@ void FCookWorkerClient::LogInvalidMessage(const TCHAR* MessageTypeName)
 		MessageTypeName);
 }
 
+void FCookWorkerClient::UpdateSocketSendDiagnostics(UE::CompactBinaryTCP::EConnectionStatus Status)
+{
+	using namespace UE::CompactBinaryTCP;
+	if (Status != EConnectionStatus::Incomplete)
+	{
+		LastTimeOfCompleteSocketStatusSeconds = 0.0;
+		LastTimeOfWarningOfSocketStatusSeconds = 0.0;
+		return;
+	}
+
+	if (LastTimeOfCompleteSocketStatusSeconds <= 0.0)
+	{
+		LastTimeOfCompleteSocketStatusSeconds = FPlatformTime::Seconds();
+		LastTimeOfWarningOfSocketStatusSeconds = LastTimeOfCompleteSocketStatusSeconds;
+	}
+	else
+	{
+		constexpr double WarningTimePeriod = 60.;
+		double CurrentTime = FPlatformTime::Seconds();
+		if (CurrentTime - LastTimeOfWarningOfSocketStatusSeconds >= WarningTimePeriod)
+		{
+			UE_LOG(LogCook, Display,
+				TEXT("CookWorkerClient has been unable to send messages to the CookDirector for the past %.1f seconds. Continuing cooking locally and attempting to send..."),
+				(float)(CurrentTime - LastTimeOfCompleteSocketStatusSeconds));
+			LastTimeOfWarningOfSocketStatusSeconds = CurrentTime;
+		}
+	}
+}
+
 void FCookWorkerClient::AssignPackages(FAssignPackagesMessage& Message)
 {
 	if (!Message.ExistenceInfos.IsEmpty())
@@ -888,7 +955,7 @@ void FCookWorkerClient::AssignPackages(FAssignPackagesMessage& Message)
 	}
 	if (!Message.PackageDatas.IsEmpty())
 	{
-		TArray<const ITargetPlatform*, TInlineAllocator<ExpectedMaxNumPlatforms>> NeedCookPlatformsBuffer;
+		TArray<const ITargetPlatform*, TInlineAllocator<ExpectedMaxNumPlatforms>> NeedCommitPlatformsBuffer;
 		for (FAssignPackageData& AssignData : Message.PackageDatas)
 		{
 			FPackageData& PackageData = COTFS.PackageDatas->FindOrAddPackageData(AssignData.ConstructData.PackageName,
@@ -898,25 +965,31 @@ void FCookWorkerClient::AssignPackages(FAssignPackagesMessage& Message)
 				PackageData.SetGenerated(AssignData.ParentGenerator);
 				PackageData.SetDoesGeneratedRequireGenerator(AssignData.DoesGeneratedRequireGenerator);
 			}
-			if (!AssignData.GeneratorPreviousGeneratedPackages.IsEmpty())
+			if (!AssignData.GeneratorPerPlatformPreviousGeneratedPackages.IsEmpty())
 			{
 				TRefCountPtr<FGenerationHelper> GenerationHelper = PackageData.CreateUninitializedGenerationHelper();
-				GenerationHelper->SetPreviousGeneratedPackages(MoveTemp(AssignData.GeneratorPreviousGeneratedPackages));
+				for (TPair<uint8, TMap<FName, FAssetPackageData>>& PlatformPair
+					: AssignData.GeneratorPerPlatformPreviousGeneratedPackages)
+				{
+					const ITargetPlatform* TargetPlatform = OrderedSessionPlatforms[PlatformPair.Key];
+					GenerationHelper->SetPreviousGeneratedPackages(TargetPlatform, MoveTemp(PlatformPair.Value));
+				}
 			}
 			if (!AssignData.PerPackageCollectorMessages.IsEmpty())
 			{
 				HandleReceiveMessages(MoveTemp(AssignData.PerPackageCollectorMessages), AssignData.ConstructData.PackageName);
 			}
-			TConstArrayView<const ITargetPlatform*> NeedCookPlatforms =
-				AssignData.NeedCookPlatforms.GetPlatforms(COTFS, nullptr, OrderedSessionPlatforms,
-					&NeedCookPlatformsBuffer);
+			EReachability Reachability = AssignData.Reachability;
+			TConstArrayView<const ITargetPlatform*> NeedCommitPlatforms =
+				AssignData.NeedCommitPlatforms.GetPlatforms(COTFS, nullptr, OrderedSessionPlatforms,
+					Reachability, NeedCommitPlatformsBuffer);
 			if (PackageData.IsInProgress())
 			{
 				// If already in progress but there are new platforms requested, demote the package back to Load
-				for (const ITargetPlatform* TargetPlatform : NeedCookPlatforms)
+				for (const ITargetPlatform* TargetPlatform : NeedCommitPlatforms)
 				{
 					check(TargetPlatform != CookerLoadingPlatformKey);
-					if (!PackageData.FindOrAddPlatformData(TargetPlatform).IsReachable())
+					if (!PackageData.FindOrAddPlatformData(TargetPlatform).IsReachable(Reachability))
 					{
 						if (PackageData.IsInStateProperty(EPackageStateProperty::Saving))
 						{
@@ -935,12 +1008,28 @@ void FCookWorkerClient::AssignPackages(FAssignPackagesMessage& Message)
 
 			// We do not want CookWorkers to explore dependencies in CookRequestCluster because the Director
 			// did it already. Mark the PackageDatas we get from the Director as already explored.
-			for (const ITargetPlatform* TargetPlatform : NeedCookPlatforms)
+			for (const ITargetPlatform* TargetPlatform : NeedCommitPlatforms)
 			{
-				PackageData.FindOrAddPlatformData(TargetPlatform).MarkCookableForWorker(*this);
+				PackageData.FindOrAddPlatformData(TargetPlatform).MarkCommittableForWorker(Reachability, *this);
 			}
-			PackageData.FindOrAddPlatformData(CookerLoadingPlatformKey).MarkCookableForWorker(*this);
-			PackageData.SetInstigator(*this, FInstigator(AssignData.Instigator));
+			if (Reachability == EReachability::Runtime)
+			{
+				checkf(COTFS.GetCookPhase() == ECookPhase::Cook,
+					TEXT("CookDirector has assigned a package for EReachability::Runtime cooking after the CookWorker has entered ECookPhase::BuildDependencies.")
+					TEXT(" This would soft-lock the cook so we assert instead.")
+					TEXT(" Package: %s"), *PackageData.GetPackageName().ToString());
+				// Also mark that CookerLoadingPlatformKey is reachable, since we do expect to need to load the package
+				PackageData.FindOrAddPlatformData(CookerLoadingPlatformKey).MarkCommittableForWorker(EReachability::Runtime, *this);
+			}
+			else
+			{
+				checkf(COTFS.GetCookPhase() == ECookPhase::BuildDependencies,
+					TEXT("CookDirector has assigned a package for EReachability::Build committing before the CookWorker has entered ECookPhase::BuildDependencies.")
+					TEXT(" This would soft-lock the cook so we assert instead.")
+					TEXT(" Package: %s"), *PackageData.GetPackageName().ToString());
+				// BuildDependency phase does not use the CookerLoadingPlatformKey, so we do not need to mark it reachable.
+			}
+			PackageData.SetInstigator(*this, Reachability, FInstigator(AssignData.Instigator));
 			PackageData.RaiseUrgency(AssignData.Urgency, ESendFlags::QueueAddAndRemove, true /* bAllowUrgencyInIdle */);
 			PackageData.SendToState(EPackageState::Request, ESendFlags::QueueAddAndRemove,
 				EStateChangeReason::DirectorRequest);
@@ -1026,7 +1115,9 @@ void FCookWorkerClient::TickCollectors(FTickStackData& StackData, bool bFlush, I
 
 		if (!MarshalledMessages.IsEmpty())
 		{
-			UE::CompactBinaryTCP::TryWritePacket(ServerSocket, SendBuffer, MoveTemp(MarshalledMessages));
+			UE::CompactBinaryTCP::EConnectionStatus Status
+				= UE::CompactBinaryTCP::TryWritePacket(ServerSocket, SendBuffer, MoveTemp(MarshalledMessages));
+			UpdateSocketSendDiagnostics(Status);
 		}
 	}
 
@@ -1040,7 +1131,9 @@ void FCookWorkerClient::HandleAbortPackagesMessage(FMPCollectorClientMessageCont
 	if (!bReadSuccessful)
 	{
 		LogInvalidMessage(TEXT("AbortPackagesMessage"));
+		return;
 	}
+
 	for (FName PackageName : Message.PackageNames)
 	{
 		FPackageData* PackageData = COTFS.PackageDatas->FindPackageDataByPackageName(PackageName);
@@ -1087,7 +1180,7 @@ void FCookWorkerClient::HandleRetractionMessage(FMPCollectorClientMessageContext
 		{
 			COTFS.DemoteToIdle(*PackageData, ESendFlags::QueueAddAndRemove,
 				ESuppressCookReason::RetractedByCookDirector);
-			PackageData->ResetReachable();
+			PackageData->ResetReachable(EReachability::All);
 		}
 	}
 

@@ -64,95 +64,7 @@ void CreateCameraSpeedMenu(UToolMenu* InMenu, TWeakPtr<FSCSEditorViewportClient>
 	FToolMenuSection& PositioningSection =
 		InMenu->FindOrAddSection("Positioning", LOCTEXT("PositioningLabel", "Positioning"));
 
-	PositioningSection.AddSubMenu(
-		"CameraSpeed",
-		LOCTEXT("CameraSpeedSubMenu", "Camera Speed"),
-		LOCTEXT("CameraSpeedSubMenu_ToolTip", "Camera Speed related actions"),
-		FNewToolMenuDelegate::CreateLambda(
-			[InWeakViewportClient](UToolMenu* InMenu)
-			{
-				// It seems like the speed settings can only be set via the mouse wheel for BP editor.
-				// The other slider values (see legacy toolbar) are not actually changing speed.
-
-				// Taken from legacy toolbar values
-				constexpr int32 MinSpeed = 1;
-				constexpr int32 MaxSpeed = 8;
-
-				FToolMenuEntry CameraSpeedSlider = UnrealEd::CreateNumericEntry(
-					"CameraSpeed",
-					LOCTEXT("CameraSpeedLabel", "Camera Speed"),
-					LOCTEXT("CameraSpeedTooltip", "Camera Speed"),
-					FCanExecuteAction(),
-					UnrealEd::FNumericEntryExecuteActionDelegate::CreateLambda(
-						[InWeakViewportClient](float InValue)
-						{
-							if (TSharedPtr<FSCSEditorViewportClient> LevelViewport = InWeakViewportClient.Pin())
-							{
-								// TODO: properly implement
-								//LevelViewport->SetCameraSpeedSetting(InValue);
-							}
-						}
-					),
-					TAttribute<float>::CreateLambda(
-						[InWeakViewportClient]() -> float
-						{
-							// TODO: properly implement
-							/*if (TSharedPtr<FSCSEditorViewportClient> LevelViewport = InWeakViewportClient.Pin())
-							{
-								return LevelViewport->GetCameraSpeedSetting();
-							}*/
-
-							return 1;
-						}
-					),
-					MinSpeed,
-					MaxSpeed,
-					0
-				);
-
-				InMenu->AddMenuEntry("CameraSpeed", CameraSpeedSlider);
-			}
-		),
-		false,
-		FSlateIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), "LevelViewport.ToggleActorPilotCameraView"))
-	);
-}
-
-void ExtendCameraSubmenu(FName InCameraOptionsSubmenuName, TSharedPtr<FSCSEditorViewportClient> InViewportClient)
-{
-	UToolMenu* const Submenu = UToolMenus::Get()->ExtendMenu(InCameraOptionsSubmenuName);
-
-	TWeakPtr<FSCSEditorViewportClient> WeakViewportClient = InViewportClient;
-	Submenu->AddDynamicSection(
-		"EditorCameraExtensionDynamicSection",
-		FNewToolMenuDelegate::CreateLambda(
-			[WeakViewportClient](UToolMenu* InDynamicMenu)
-			{
-				UUnrealEdViewportToolbarContext* const EditorViewportContext =
-					InDynamicMenu->FindContext<UUnrealEdViewportToolbarContext>();
-				if (!EditorViewportContext)
-				{
-					return;
-				}
-
-				const TSharedPtr<SEditorViewport> EditorViewport = EditorViewportContext->Viewport.Pin();
-				if (!EditorViewport)
-				{
-					return;
-				}
-
-				FToolMenuSection& PositioningSection =
-					InDynamicMenu->FindOrAddSection("Positioning", LOCTEXT("PositioningLabel", "Positioning"));
-
-				// Camera Speed Submenu
-				{
-					CreateCameraSpeedMenu(InDynamicMenu, WeakViewportClient);
-				}
-
-				PositioningSection.AddMenuEntry(FBlueprintEditorCommands::Get().ResetCamera);
-			}
-		)
-	);
+	PositioningSection.AddEntry(UE::UnrealEd::CreateCameraSpeedMenu());
 }
 
 bool IsViewModeSupported(EViewModeIndex InViewModeIndex)
@@ -429,13 +341,7 @@ TSharedPtr<SWidget> SSCSEditorViewport::MakeViewportToolbar()
 	TSharedRef<SSCSEditorViewportToolBar> OldViewportToolbar =
 		SNew(SSCSEditorViewportToolBar)
 			.EditorViewport(SharedThis(this))
-			.IsEnabled(FSlateApplication::Get().GetNormalExecutionAttribute())
-			.Visibility_Lambda(
-				[]()
-				{
-					return UE::UnrealEd::ShowOldViewportToolbars() ? EVisibility::Visible : EVisibility::Collapsed;
-				}
-			);
+			.IsEnabled(FSlateApplication::Get().GetNormalExecutionAttribute());
 
 	// clang-format off
 	return 
@@ -454,74 +360,36 @@ TSharedPtr<SWidget> SSCSEditorViewport::MakeViewportToolbar()
 TSharedPtr<SWidget> SSCSEditorViewport::BuildViewportToolbar()
 {
 	// Register the viewport toolbar if another viewport hasn't already (it's shared).
-	const FName ViewportToolbarMenuName = "SCSEditor.ViewportToolbar";
-	if (!UToolMenus::Get()->IsMenuRegistered(ViewportToolbarMenuName))
+	const FName ViewportToolbarName = "SCSEditor.ViewportToolbar";
+	if (!UToolMenus::Get()->IsMenuRegistered(ViewportToolbarName))
 	{
 		UToolMenu* const ViewportToolbarMenu = UToolMenus::Get()->RegisterMenu(
-			ViewportToolbarMenuName, NAME_None /* parent */, EMultiBoxType::SlimHorizontalToolBar
+			ViewportToolbarName, NAME_None /* parent */, EMultiBoxType::SlimHorizontalToolBar
 		);
 
 		ViewportToolbarMenu->StyleName = "ViewportToolbar";
 
 		// Add the left-aligned part of the viewport toolbar.
 		{
-			FToolMenuSection& LeftSection = ViewportToolbarMenu->FindOrAddSection("Left");
+			FToolMenuSection& LeftSection = ViewportToolbarMenu->AddSection("Left");
 
-			// Add the "Transforms" sub menu.
-			{
-				FToolMenuEntry TransformsSubmenu = UE::UnrealEd::CreateViewportToolbarTransformsSection();
-				TransformsSubmenu.InsertPosition.Position = EToolMenuInsertType::First;
-				LeftSection.AddEntry(TransformsSubmenu);
-			}
-
-			// Add the "Selection" sub menu.
-			{
-				FToolMenuEntry SelectionSubmenu = UE::UnrealEd::CreateViewportToolbarSelectSection();
-				SelectionSubmenu.InsertPosition.Position = EToolMenuInsertType::First;
-				LeftSection.AddEntry(SelectionSubmenu);
-			}
-
-			// Add the "Snapping" sub menu.
-			{
-				FToolMenuEntry SnappingSubmenu = UE::UnrealEd::CreateViewportToolbarSnappingSubmenu();
-				SnappingSubmenu.InsertPosition.Position = EToolMenuInsertType::First;
-				LeftSection.AddEntry(SnappingSubmenu);
-			}
+			LeftSection.AddEntry(UE::UnrealEd::CreateTransformsSubmenu());
+			LeftSection.AddEntry(UE::UnrealEd::CreateSnappingSubmenu());
 		}
 
 		// Add the right-aligned part of the viewport toolbar.
 		{
-			// Add the submenus of this section as EToolMenuInsertType::Last to sort them after any
-			// default-positioned submenus external code might add.
-			FToolMenuSection& RightSection = ViewportToolbarMenu->FindOrAddSection("Right");
+			FToolMenuSection& RightSection = ViewportToolbarMenu->AddSection("Right");
 			RightSection.Alignment = EToolMenuSectionAlign::Last;
 
 			// Add the "Camera" submenu.
 			{
-				const FName GrandParentSubmenuName = "UnrealEd.ViewportToolbar.Camera";
-				const FName ParentSubmenuName = "SCSEditor.ViewportToolbar.Camera";
-				const FName SubmenuName = "SCSEditor.ViewportToolbar.CameraOptions";
-
-				// Create our grandparent menu.
-				if (!UToolMenus::Get()->IsMenuRegistered(GrandParentSubmenuName))
-				{
-					UToolMenus::Get()->RegisterMenu(GrandParentSubmenuName);
-				}
-
-				// Create our parent menu.
-				if (!UToolMenus::Get()->IsMenuRegistered(ParentSubmenuName))
-				{
-					UToolMenus::Get()->RegisterMenu(ParentSubmenuName, GrandParentSubmenuName);
-				}
-
-				// Create our menu.
-				UToolMenus::Get()->RegisterMenu(SubmenuName, ParentSubmenuName);
-
-				UE::SCSEditor::Private::ExtendCameraSubmenu(SubmenuName, ViewportClient);
-
-				FToolMenuEntry CameraSubmenu = UE::UnrealEd::CreateViewportToolbarCameraSubmenu();
-				CameraSubmenu.InsertPosition.Position = EToolMenuInsertType::First;
-				RightSection.AddEntry(CameraSubmenu);
+				RightSection.AddEntry(UE::UnrealEd::CreateCameraSubmenu(UE::UnrealEd::FViewportCameraMenuOptions().ShowCameraMovement()));
+				
+				const FName SubmenuName = UToolMenus::JoinMenuPaths(ViewportToolbarName, "Camera");
+                UToolMenu* const Submenu = UToolMenus::Get()->ExtendMenu(SubmenuName);
+                FToolMenuSection& MovementSection = Submenu->FindOrAddSection("Movement");
+                MovementSection.AddMenuEntry(FBlueprintEditorCommands::Get().ResetCamera);
 			}
 
 			// TODO: Filter this menu with IsViewModeSupportedDelegate (see further down in this file) and remove the
@@ -542,29 +410,19 @@ TSharedPtr<SWidget> SSCSEditorViewport::BuildViewportToolbar()
 					UToolMenus::Get()->RegisterMenu("SCSEditor.ViewportToolbar.ViewModes", ParentSubmenuName);
 				}
 
-				FToolMenuEntry ViewModesSubmenu = UE::UnrealEd::CreateViewportToolbarViewModesSubmenu();
-				ViewModesSubmenu.InsertPosition.Position = EToolMenuInsertType::Last;
-				RightSection.AddEntry(ViewModesSubmenu);
+				RightSection.AddEntry(UE::UnrealEd::CreateViewModesSubmenu());
 			}
 
 			// Add the "Show" submenu.
 			{
-				FToolMenuEntry ShowSubmenu = FToolMenuEntry::InitSubMenu(
-					"Show",
-					LOCTEXT("ShowLabel", "Show"),
-					LOCTEXT("ShowTooltip", "Show or hide elements from the viewport"),
-					FNewToolMenuDelegate::CreateLambda(
-						[](UToolMenu* Submenu) -> void
-						{
-							FToolMenuSection& UnnamedSection = Submenu->FindOrAddSection(NAME_None);
-							UnnamedSection.AddMenuEntry(FBlueprintEditorCommands::Get().ShowFloor);
-							UnnamedSection.AddMenuEntry(FBlueprintEditorCommands::Get().ShowGrid);
-						}
-					)
-				);
-
-				ShowSubmenu.InsertPosition.Position = EToolMenuInsertType::Last;
-				RightSection.AddEntry(ShowSubmenu);
+				RightSection.AddEntry(UE::UnrealEd::CreateShowSubmenu(FNewToolMenuDelegate::CreateLambda(
+					[](UToolMenu* Submenu) -> void
+					{
+						FToolMenuSection& UnnamedSection = Submenu->FindOrAddSection(NAME_None);
+						UnnamedSection.AddMenuEntry(FBlueprintEditorCommands::Get().ShowFloor);
+						UnnamedSection.AddMenuEntry(FBlueprintEditorCommands::Get().ShowGrid);
+					})
+				));
 			}
 
 			// Add the "Performance & Scalability" submenu.
@@ -572,17 +430,24 @@ TSharedPtr<SWidget> SSCSEditorViewport::BuildViewportToolbar()
 				FToolMenuEntry PerfSubmenu = FToolMenuEntry::InitSubMenu(
 					"PerformanceAndScalability",
 					LOCTEXT("PerformanceAndScalabilityLabel", "Performance and Scalability"),
-					LOCTEXT("PerformanceAndScalabilityTooltip", "Performance and Scalability tooltip"),
+					LOCTEXT("PerformanceAndScalabilityTooltip", "Performance and Scalability tools tied to this viewport"),
 					FNewToolMenuDelegate::CreateLambda(
 						[](UToolMenu* Submenu) -> void
 						{
 							FToolMenuSection& UnnamedSection = Submenu->FindOrAddSection(NAME_None);
 							UnnamedSection.AddEntry(UE::UnrealEd::CreateToggleRealtimeEntry());
+
+							if (const UUnrealEdViewportToolbarContext* Context =
+									Submenu->FindContext<UUnrealEdViewportToolbarContext>())
+							{
+								UnnamedSection.AddEntry(UE::UnrealEd::CreateRemoveRealtimeOverrideEntry(Context->Viewport));
+							}
 						}
 					)
 				);
-
-				PerfSubmenu.InsertPosition.Position = EToolMenuInsertType::Last;
+				PerfSubmenu.Icon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Scalability");
+				PerfSubmenu.ToolBarData.LabelOverride = FText();
+				PerfSubmenu.ToolBarData.ResizeParams.ClippingPriority = 800;
 				RightSection.AddEntry(PerfSubmenu);
 			}
 		}
@@ -610,21 +475,7 @@ TSharedPtr<SWidget> SSCSEditorViewport::BuildViewportToolbar()
 		}
 	}
 
-	// clang-format off
-	TSharedRef<SWidget> NewViewportToolbar =
-		SNew(SBox)
-		[
-			UToolMenus::Get()->GenerateWidget(ViewportToolbarMenuName, ViewportToolbarContext)
-		]
-		.Visibility_Lambda(
-			[]()
-			{
-				return UE::UnrealEd::ShowNewViewportToolbars() ? EVisibility::Visible : EVisibility::Collapsed;
-			}
-		);
-	// clang-format on
-
-	return NewViewportToolbar;
+	return UToolMenus::Get()->GenerateWidget(ViewportToolbarName, ViewportToolbarContext);
 }
 
 void SSCSEditorViewport::PopulateViewportOverlays(TSharedRef<class SOverlay> Overlay)

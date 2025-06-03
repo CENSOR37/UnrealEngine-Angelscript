@@ -10,8 +10,12 @@
 #include "RigVMCore/RigVMTemplate.h"
 #include "StructUtils/InstancedStruct.h"
 #include "RigVMCore/RigVMGraphFunctionDefinition.h"
+#include "UObject/SoftObjectPath.h"
+#include "RigVMModel/RigVMGraph.h"
+// --- ---
 #include "UncookedOnlyUtils.generated.h"
 
+struct FAnimNextGetVariableCompileContext;
 struct FAnimNextVariableBindingData;
 struct FEdGraphPinType;
 struct FWorkspaceOutlinerItemExports;
@@ -19,6 +23,8 @@ struct FWorkspaceOutlinerItemExport;
 struct FRigVMGraphFunctionData;
 struct FRigVMCompileSettings;
 struct FRigVMGraphFunctionHeaderArray;
+struct FGraphContextMenuBuilder;
+struct FRigVMFunction;
 class UAnimNextModule;
 class UAnimNextModule_EditorData;
 class UAnimNextEdGraph;
@@ -28,6 +34,7 @@ class UAnimNextEdGraph;
 class UAnimNextRigVMAsset;
 class UAnimNextRigVMAssetEditorData;
 class UAnimNextRigVMAssetEntry;
+class URigVMUnitNode;
 
 
 namespace UE
@@ -92,6 +99,42 @@ struct FAnimNextAssetRegistryExportedVariable
 };
 
 USTRUCT()
+struct FAnimNextAssetRegistryManifestNode
+{
+	GENERATED_BODY()
+
+	FAnimNextAssetRegistryManifestNode() = default;
+
+	FAnimNextAssetRegistryManifestNode(const TObjectPtr<URigVMGraph>& InModelGraph, const FString& InNodeName, const FString& InNodeCategory, const FString& InMenuDesc, const FString& InToolTip)
+		: ModelGraph(FSoftObjectPath::ConstructFromObject(InModelGraph))
+		, NodeName(InNodeName)
+		, NodeCategory(InNodeCategory)
+		, MenuDesc(InMenuDesc)
+		, ToolTip(InToolTip)
+	{}
+
+	bool operator==(const FAnimNextAssetRegistryManifestNode& Other) const
+	{
+		return ModelGraph == Other.ModelGraph && NodeName == Other.NodeName;
+	}
+
+	UPROPERTY()
+	FSoftObjectPath ModelGraph;
+
+	UPROPERTY()
+	FString NodeName;
+
+	UPROPERTY()
+	FString NodeCategory;
+
+	UPROPERTY()
+	FString MenuDesc;
+
+	UPROPERTY()
+	FString ToolTip;
+};
+
+USTRUCT()
 struct FAnimNextAssetRegistryExports
 {
 	GENERATED_BODY()
@@ -100,17 +143,17 @@ struct FAnimNextAssetRegistryExports
 	TArray<FAnimNextAssetRegistryExportedVariable> Variables;
 
 	UPROPERTY()
-	TArray<FRigVMGraphFunctionHeader> PublicHeaders;
+	TArray<FAnimNextAssetRegistryManifestNode> ManifestNodes;
 };
 
 namespace UE::AnimNext::UncookedOnly
 {
 
-extern TAutoConsoleVariable<bool> CVarDumpProgrammaticGraphs;
+extern ANIMNEXTUNCOOKEDONLY_API TAutoConsoleVariable<bool> CVarDumpProgrammaticGraphs;
 
 struct ANIMNEXTUNCOOKEDONLY_API FUtils
 {
-	static void CompileVariables(UAnimNextRigVMAsset* InAsset);
+	static void CompileVariables(const FRigVMCompileSettings& InSettings, UAnimNextRigVMAsset* InAsset, FAnimNextGetVariableCompileContext& OutCompileContext);
 
 	static void CompileVariableBindings(const FRigVMCompileSettings& InSettings, UAnimNextRigVMAsset* InAsset, TArray<URigVMGraph*>& OutGraphs);
 
@@ -154,11 +197,8 @@ struct ANIMNEXTUNCOOKEDONLY_API FUtils
 	 **/
 	static FRigVMTemplateArgumentType GetRigVMArgTypeFromParamType(const FAnimNextParamType& InParamType);
 
-	/** Set up a simple animation graph */
-	static void SetupAnimGraph(const FName EntryName, URigVMController* InController);
-	
 	/** Set up a simple event graph */
-	static void SetupEventGraph(URigVMController* InController, UScriptStruct* InEventStruct);
+	static void SetupEventGraph(URigVMController* InController, UScriptStruct* InEventStruct, FName InEventName = NAME_None, bool bPrintPythonCommand = false);
 
 	// Gets the variables that are exported to the asset registry for an asset
 	static bool GetExportedVariablesForAsset(const FAssetData& InAsset, FAnimNextAssetRegistryExports& OutExports);
@@ -167,7 +207,7 @@ struct ANIMNEXTUNCOOKEDONLY_API FUtils
 	static bool GetExportedVariablesFromAssetRegistry(TMap<FAssetData, FAnimNextAssetRegistryExports>& OutExports);
 
 	// Gets the functions that are exported to the asset registry for an asset
-	static bool GetExportedFunctionsForAsset(const FAssetData& InAsset, FAnimNextAssetRegistryExports& OutExports);
+	static bool GetExportedFunctionsForAsset(const FAssetData& InAsset, FName Tag, FRigVMGraphFunctionHeaderArray& OutExports);
 
 	// Gets all the functions that are exported to the asset registry for the specified Tag
 	static bool GetExportedFunctionsFromAssetRegistry(FName Tag, TMap<FAssetData, FRigVMGraphFunctionHeaderArray>& OutExports);
@@ -176,11 +216,18 @@ struct ANIMNEXTUNCOOKEDONLY_API FUtils
 	static void GetAssetVariables(const UAnimNextRigVMAssetEditorData* EditorData, FAnimNextAssetRegistryExports& OutExports);
 	static void GetAssetVariables(const UAnimNextRigVMAssetEditorData* EditorData, TSet<FAnimNextAssetRegistryExportedVariable>& OutExports);
 
+	// Gets the exported public functions that are used by a RigVM asset
+	static void GetAssetFunctions(const UAnimNextRigVMAssetEditorData* InEditorData, FRigVMGraphFunctionHeaderArray& OutExports);
+
+	// Gets the non-exported private functions that are used by a RigVM asset
+	static void GetAssetPrivateFunctions(const UAnimNextRigVMAssetEditorData* InEditorData, FRigVMGraphFunctionHeaderArray& OutExports);
+
 	// Gets the asset-registry information needed for representing the contained data into the Workspace Outliner
-	static void GetAssetOutlinerItems(const UAnimNextRigVMAssetEditorData* EditorData, FWorkspaceOutlinerItemExports& OutExports);
-	static void CreateSubGraphsOutlinerItemsRecursive(const UAnimNextRigVMAssetEditorData* EditorData, FWorkspaceOutlinerItemExports& OutExports, FWorkspaceOutlinerItemExport& ParentExport, URigVMEdGraph* RigVMEdGraph);
-	static void CreateFunctionLibraryOutlinerItemsRecursive(const UAnimNextRigVMAssetEditorData* EditorData, FWorkspaceOutlinerItemExports& OutExports, FWorkspaceOutlinerItemExport& ParentExport, const TArray<FRigVMGraphFunctionData>& PublicFunctions, const TArray<FRigVMGraphFunctionData>& PrivateFunctions);
-	static void CreateFunctionsOutlinerItemsRecursive(const UAnimNextRigVMAssetEditorData* EditorData, FWorkspaceOutlinerItemExports& OutExports, FWorkspaceOutlinerItemExport& ParentExport, const TArray<FRigVMGraphFunctionData>& Functions, bool bPublicFunctions);
+	// Note: We pass parent as index to avoid the ref from being invalidated due to realloc as the export array grows recursively
+	static void GetAssetOutlinerItems(const UAnimNextRigVMAssetEditorData* EditorData, FWorkspaceOutlinerItemExports& OutExports, FAssetRegistryTagsContext Context);
+	static void CreateSubGraphsOutlinerItemsRecursive(const UAnimNextRigVMAssetEditorData* EditorData, FWorkspaceOutlinerItemExports& OutExports, FWorkspaceOutlinerItemExport& RootExport, int32 ParentExportIndex, URigVMEdGraph* RigVMEdGraph, FAssetRegistryTagsContext Context);
+	static void CreateFunctionLibraryOutlinerItemsRecursive(const UAnimNextRigVMAssetEditorData* EditorData, FWorkspaceOutlinerItemExports& OutExports, FWorkspaceOutlinerItemExport& RootExport, int32 ParentExportIndex, const TArray<FRigVMGraphFunctionData>& PublicFunctions, const TArray<FRigVMGraphFunctionData>& PrivateFunctions);
+	static void CreateFunctionsOutlinerItemsRecursive(const UAnimNextRigVMAssetEditorData* EditorData, FWorkspaceOutlinerItemExports& OutExports, FWorkspaceOutlinerItemExport& RootExport, int32 ParentExportIndex, const TArray<FRigVMGraphFunctionData>& Functions, bool bPublicFunctions);
 
 	// Attempts to determine the type from a parameter name
 	// If the name cannot be found, the returned type will be invalid
@@ -191,8 +238,17 @@ struct ANIMNEXTUNCOOKEDONLY_API FUtils
 	static const FText& GetFunctionLibraryDisplayName();
 
 #if WITH_EDITOR
-	static void OpenProgrammaticGraphs(UAnimNextRigVMAssetEditorData* EditorData, const TArray<URigVMGraph*>& ProgrammaticGraphs);
+	static void OpenProgrammaticGraphs(UAnimNextRigVMAssetEditorData* InEditorData, const TArray<URigVMGraph*>& ProgrammaticGraphs);
 #endif // WITH_EDITOR
+
+	// Make a variable name that we use as a wrapper for a function param or return
+	static FString MakeFunctionWrapperVariableName(FName InFunctionName, FName InVariableName);
+
+	// Make an event name that we use as a wrapper to call RigVM functions 
+	static FString MakeFunctionWrapperEventName(FName InFunctionName);
+
+private:
+	static void CompileVariableBindingsInternal(const FRigVMCompileSettings& InSettings, UAnimNextRigVMAsset* InAsset, TArray<URigVMGraph*>& OutGraphs, bool bInThreadSafe);
 };
 
 }

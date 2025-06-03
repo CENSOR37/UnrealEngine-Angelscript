@@ -69,6 +69,10 @@ public:
 	// Number of sides for cylinder and cone, if relevant.
 	INTERACTIVETOOLSFRAMEWORK_API virtual void SetNumSides(int32 InNumSides);
 	INTERACTIVETOOLSFRAMEWORK_API virtual int32 GetNumSides() const;
+	
+	// Whether to render and end cap on the base of the arrow head. Applicable when the ArrowHeadType is Cone.
+	INTERACTIVETOOLSFRAMEWORK_API virtual void SetEndCaps(bool InEndCaps);
+	INTERACTIVETOOLSFRAMEWORK_API virtual bool GetEndCaps() const;
 
 	// Head type cone or cube.
 	INTERACTIVETOOLSFRAMEWORK_API virtual void SetHeadType(EGizmoElementArrowHeadType InHeadType);
@@ -77,6 +81,9 @@ public:
 	// Pixel hit distance threshold, element will be scaled enough to add this threshold when line-tracing.
 	INTERACTIVETOOLSFRAMEWORK_API virtual void SetPixelHitDistanceThreshold(float InPixelHitDistanceThreshold) override;
 
+	// Hit Mask Gizmo element used for adaptive pixel hit threshold
+	INTERACTIVETOOLSFRAMEWORK_API void SetHitMask(const TWeakObjectPtr<UGizmoElementBase>& InHitMask);
+	
 protected:
 
 	// Update arrow cylinder based on parameters
@@ -135,7 +142,15 @@ protected:
 	UPROPERTY()
 	int32 NumSides = 32;
 
+	// Whether to render and end cap on the base of the arrow head.
+	UPROPERTY()
+	bool bEndCaps = false;
+
 	// Head type
 	UPROPERTY()
 	EGizmoElementArrowHeadType HeadType = EGizmoElementArrowHeadType::Cone;
+
+	// Hit mask
+	UPROPERTY()
+	TWeakObjectPtr<UGizmoElementBase> HitMask = nullptr;
 };

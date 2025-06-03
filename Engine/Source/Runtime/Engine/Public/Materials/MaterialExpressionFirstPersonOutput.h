@@ -19,7 +19,7 @@ class UMaterialExpressionFirstPersonOutput : public UMaterialExpressionCustomOut
 
 	/** Only used if FirstPersonInterpolationAlpha is not hooked up. Interpolates between world space and first person space. Valid range is [0, 1], from world space to first person space. */
 	UPROPERTY(EditAnywhere, Category = "First Person", meta = (OverridingInputProperty = "FirstPersonInterpolationAlpha", UIMin = 0.0f, UIMax = 1.0f, ClampMin = 0.0f, ClampMax = 1.0f))
-	float ConstFirstPersonInterpolationAlpha;
+	float ConstFirstPersonInterpolationAlpha = 1.0f;
 
 public:
 #if WITH_EDITOR
@@ -27,7 +27,6 @@ public:
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 
-	virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
 	//~ End UMaterialExpression Interface
 #endif
 
@@ -37,8 +36,7 @@ public:
 	virtual FString GetDisplayName() const override;
 #if WITH_EDITOR
 	virtual bool NeedsPreviousFrameEvaluation() override { return true; }
-	virtual EShaderFrequency GetShaderFrequency() override { return SF_Vertex; }
-	virtual UE::Shader::EValueType GetCustomOutputType(int32 OutputIndex) const override;
+	virtual EShaderFrequency GetShaderFrequency(uint32 OutputIndex) override { return SF_Vertex; }
 #endif
 	//~ End UMaterialExpressionCustomOutput Interface
 };

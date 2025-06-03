@@ -70,8 +70,9 @@ public:
 	ENGINE_API virtual const FAnimatedBoneAttribute* FindAttribute(const FAnimationAttributeIdentifier& AttributeIdentifier) const override;
 	ENGINE_API virtual UAnimSequence* GetAnimationSequence() const override;
 	virtual FAnimDataModelModifiedEvent& GetModifiedEvent() override { return ModifiedEvent; }
-	ENGINE_API virtual FGuid GenerateGuid() const override;
+	ENGINE_API virtual FGuid GenerateGuid(const FGuidGenerationSettings& InSettings) const override;
 #if WITH_EDITOR
+	ENGINE_API virtual FString GenerateDebugStateString() const override;
 	ENGINE_API virtual void Evaluate(FAnimationPoseData& InOutPoseData, const UE::Anim::DataModel::FEvaluationContext& EvaluationContext) const override;
 #endif
 	ENGINE_API virtual TScriptInterface<IAnimationDataController> GetController() override;
@@ -83,7 +84,11 @@ protected:
 	virtual void OnNotify(const EAnimDataModelNotifyType& NotifyType, const FAnimDataModelNotifPayload& Payload) override {}
 	virtual void LockEvaluationAndModification() const override final {}
 	virtual bool TryLockEvaluationAndModification() const override final { return true; }
-	virtual void UnlockEvaluationAndModification() const override final {}
+	virtual void UnlockEvaluationAndModification() const override final {}	
+	virtual bool& GetPopulationFlag() override final
+	{
+		return bPopulated;
+	}
 	/** End IAnimationDataModel overrides */
 
 private:
@@ -96,6 +101,8 @@ private:
 	ENGINE_API FRichCurve* GetMutableRichCurve(const FAnimationCurveIdentifier& CurveIdentifier);
 
 	ENGINE_API USkeleton* GetSkeleton() const;
+	template <typename HasherType>
+	void GenerateStateHash(HasherType& Hasher, const FGuidGenerationSettings& InSettings) const;
 
 private:
 	UPROPERTY(Transient)

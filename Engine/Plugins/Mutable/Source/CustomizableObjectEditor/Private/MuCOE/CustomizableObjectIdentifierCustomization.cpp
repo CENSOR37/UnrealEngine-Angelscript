@@ -7,6 +7,7 @@
 #include "MuCOE/GraphTraversal.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeObject.h"
 #include "PropertyCustomizationHelpers.h"
+#include "MuCO/LoadUtils.h"
 #include "MuCO/UnrealPortabilityHelpers.h"
 
 #define LOCTEXT_NAMESPACE "FCustomizableObjectIdentifierCustomization"
@@ -50,14 +51,13 @@ void FCustomizableObjectIdentifierCustomization::CustomizeHeader(TSharedRef<clas
 	{
 		for (auto Itr = OutAssetData.CreateIterator(); Itr; ++Itr)
 		{
-			UCustomizableObject* CustomizableObject = Cast<UCustomizableObject>(Itr->GetAsset());
+			UCustomizableObject* CustomizableObject = Cast<UCustomizableObject>(MutablePrivate::LoadObject(*Itr));
 
 			if (CustomizableObject)
 			{
-				bool bOutMultipleBaseObjectsFound = false;
-				UCustomizableObjectNodeObject* RootNode = GetRootNode(CustomizableObject, bOutMultipleBaseObjectsFound);
+				UCustomizableObjectNodeObject* RootNode = GetRootNode(CustomizableObject);
 
-				if (RootNode && !bOutMultipleBaseObjectsFound && RootNode->Identifier == Guid)
+				if (RootNode && RootNode->Identifier == Guid)
 				{
 					SelectedCustomizableObject = CustomizableObject;
 					break;
@@ -95,14 +95,11 @@ FString FCustomizableObjectIdentifierCustomization::OnGetObjectPath() const
 
 void FCustomizableObjectIdentifierCustomization::OnEventChanged(const FAssetData& InAssetData)
 {
-	SelectedCustomizableObject = Cast<UCustomizableObject>(InAssetData.GetAsset());
+	SelectedCustomizableObject = Cast<UCustomizableObject>(MutablePrivate::LoadObject(InAssetData));
 
 	if (SelectedCustomizableObject)
 	{
-		bool bOutMultipleBaseObjectsFound = false;
-		UCustomizableObjectNodeObject* RootNode = GetRootNode(SelectedCustomizableObject, bOutMultipleBaseObjectsFound);
-
-		if (RootNode && !bOutMultipleBaseObjectsFound)
+		if (UCustomizableObjectNodeObject* RootNode = GetRootNode(SelectedCustomizableObject))
 		{
 			if (!RootNode->Identifier.IsValid())
 			{

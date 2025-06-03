@@ -14,6 +14,7 @@
 #include "SAssetAuditBrowser.h"
 
 #include "CollectionManagerModule.h"
+#include "ICollectionContainer.h"
 #include "ICollectionManager.h"
 #include "AssetRegistry/ARFilter.h"
 #include "Misc/FileHelper.h"
@@ -346,6 +347,7 @@ public:
 	virtual bool IsPackageInCurrentRegistrySource(FName PackageName) override;
 	virtual bool FilterAssetIdentifiersForCurrentRegistrySource(TArray<FAssetIdentifier>& AssetIdentifiers, const FAssetManagerDependencyQuery& DependencyQuery = FAssetManagerDependencyQuery::None(), bool bForwardDependency = true) override;
 	virtual bool WriteCollection(FName CollectionName, ECollectionShareType::Type ShareType, const TArray<FName>& PackageNames, bool bShowFeedback) override;
+	virtual bool WriteCollection(ICollectionContainer& CollectionContainer, FName CollectionName, ECollectionShareType::Type ShareType, const TArray<FName>& PackageNames, bool bShowFeedback) override;
 
 private:
 
@@ -371,7 +373,7 @@ private:
 	void GetPackageDependenciesPerClass(FName SourcePackage, const TArray<FTopLevelAssetPath>& TargetClasses, TArray<FName>& VisitedPackages, TArray<FName>& OutDependentPackages, UE::AssetRegistry::EDependencyQuery RequiredDependencyFlags);
 
 	void LogAssetsWithMultipleLabels();
-	bool CreateOrEmptyCollection(FName CollectionName, ECollectionShareType::Type ShareType, FText& OutError);
+	bool CreateOrEmptyCollection(ICollectionContainer& CollectionContainer, FName CollectionName, ECollectionShareType::Type ShareType, FText& OutError);
 	void WriteProfileFile(const FString& Extension, const FString& FileContents);
 	
 	FString GetSavedAssetRegistryPath(ITargetPlatform* TargetPlatform);
@@ -844,7 +846,24 @@ void FAssetManagerEditorModule::OpenReferenceViewerTab(const TArray<FAssetIdenti
 	// This means its label is still not set to an asset name
 	if (!ReferenceViewerDefaultTab.IsValid())
 	{
-		ReferenceViewerDefaultTab = FGlobalTabmanager::Get()->TryInvokeTab(ReferenceViewerTabName);
+		if (!AssetsHashToTabID.IsEmpty())
+		{
+			// Let's get the last opened tab, so we use it as reference for where new tabs should go
+			TArray<FName> TabNames;
+			AssetsHashToTabID.GenerateValueArray(TabNames);
+			TabNames.Sort(
+				[](const FName A, const FName B)
+				{
+					return A.ToString() < B.ToString();
+				}
+			);
+			ReferenceViewerDefaultTab = ReferenceViewerTabs.FindRef(TabNames.Last()).Pin();
+		}
+		else
+		{
+			// There's no Reference Viewer Tab, let's retrieve the default one
+			ReferenceViewerDefaultTab = FGlobalTabmanager::Get()->TryInvokeTab(ReferenceViewerTabName);
+		}
 	}
 
 	TSharedPtr<SDockTab> CurrentAssetTab;
@@ -864,11 +883,16 @@ void FAssetManagerEditorModule::OpenReferenceViewerTab(const TArray<FAssetIdenti
 		// Generate Tab ID 
 		TabID = FName(ReferenceViewerTabName.ToString() + "_" + FString::FromInt(++GlobalTabCount));
 
+		// Get reference Tab name, used to insert the new tab at its location
+		const FName PlacementRefTabName = ReferenceViewerDefaultTab
+											? ReferenceViewerDefaultTab->GetLayoutIdentifier().TabType
+											: ReferenceViewerTabName;
+
 		// Try to place the newly created tab next to other Reference Viewer Tabs
 		FGlobalTabmanager::Get()->InsertNewDocumentTab(
-			ReferenceViewerTabName,
+			PlacementRefTabName,
 			TabID,
-			FTabManager::FLastMajorOrNomadTab(ReferenceViewerTabName),
+			FTabManager::FLastMajorOrNomadTab(PlacementRefTabName),
 			CurrentAssetTab.ToSharedRef());
 	}
 
@@ -2163,7 +2187,7 @@ void FAssetManagerEditorModule::SetCurrentRegistrySource(const FString& SourceNa
 
 void FAssetManagerEditorModule::RefreshRegistryData()
 {
-	UAssetManager::Get().UpdateManagementDatabase(true);
+	UAssetManager::Get().UpdateManagementDatabase(EUpdateManagementDatabaseFlags::BuildChunkMap | EUpdateManagementDatabaseFlags::ForceRefresh);
 
 	// Rescan registry sources, try to restore the current one
 	const FString OldSourceName = CurrentRegistrySource ? CurrentRegistrySource->SourceName : FString();
@@ -2306,7 +2330,7 @@ void FAssetManagerEditorModule::InitializeRegistrySources(bool bNeedManagementDa
 void FAssetManagerEditorModule::PerformAuditConsoleCommand(const TArray<FString>& Args)
 {
 	// Turn off as it makes diffing hard
-	TGuardValue<ELogTimes::Type> DisableLogTimes(GPrintLogTimes, ELogTimes::None);
+	TGuardValue DisableLogTimes(GPrintLogTimes, ELogTimes::None);
 
 	UAssetManager::Get().UpdateManagementDatabase();
 
@@ -2471,10 +2495,9 @@ void FAssetManagerEditorModule::GetPackageDependenciesPerClass(FName SourcePacka
 	TArray<FAssetData> PackageAssets;
 	if (AssetRegistry->GetAssets(Filter, PackageAssets))
 	{
-		for (const FAssetData& AssetData : PackageAssets)
+		if (PackageAssets.Num() > 0)
 		{
 			OutDependentPackages.AddUnique(SourcePackage);
-			break;
 		}
 	}
 }
@@ -2601,11 +2624,13 @@ void FAssetManagerEditorModule::CopyPackagePaths(const TArray<FAssetData> Select
 
 	FString ClipboardText = FString::JoinBy(SortedItems, LINE_TERMINATOR, [](const FAssetData& Item)
 		{
-			const FString ItemFilename = FPackageName::LongPackageNameToFilename(Item.PackageName.ToString(), FPackageName::GetAssetPackageExtension());
+			FString ItemFilename = FPackageName::LongPackageNameToFilename(Item.PackageName.ToString(), FPackageName::GetAssetPackageExtension());
 
 			if (FPaths::FileExists(ItemFilename))
 			{
-				return FPaths::ConvertRelativePathToFull(ItemFilename);
+				ItemFilename = FPaths::ConvertRelativePathToFull(ItemFilename);
+				FPaths::MakePlatformFilename(ItemFilename);
+				return ItemFilename;
 			}
 			else
 			{
@@ -2763,15 +2788,13 @@ void FAssetManagerEditorModule::DumpAssetDependencies(const TArray<FString>& Arg
 	Manager.WriteCustomReport(FString::Printf(TEXT("PrimaryAssetReferences%s.gv"), *FDateTime::Now().ToString()), ReportLines);
 }
 
-bool FAssetManagerEditorModule::CreateOrEmptyCollection(FName CollectionName, ECollectionShareType::Type ShareType, FText& OutError)
+bool FAssetManagerEditorModule::CreateOrEmptyCollection(ICollectionContainer& CollectionContainer, FName CollectionName, ECollectionShareType::Type ShareType, FText& OutError)
 {
-	ICollectionManager& CollectionManager = FCollectionManagerModule::GetModule().Get();
-
-	if (CollectionManager.CollectionExists(CollectionName, ShareType))
+	if (CollectionContainer.CollectionExists(CollectionName, ShareType))
 	{
-		return CollectionManager.EmptyCollection(CollectionName, ShareType, &OutError);
+		return CollectionContainer.EmptyCollection(CollectionName, ShareType, &OutError);
 	}
-	else if (CollectionManager.CreateCollection(CollectionName, ShareType, ECollectionStorageMode::Static, &OutError))
+	else if (CollectionContainer.CreateCollection(CollectionName, ShareType, ECollectionStorageMode::Static, &OutError))
 	{
 		return true;
 	}
@@ -2781,7 +2804,11 @@ bool FAssetManagerEditorModule::CreateOrEmptyCollection(FName CollectionName, EC
 
 bool FAssetManagerEditorModule::WriteCollection(FName CollectionName, ECollectionShareType::Type ShareType, const TArray<FName>& PackageNames, bool bShowFeedback)
 {
-	ICollectionManager& CollectionManager = FCollectionManagerModule::GetModule().Get();
+	return WriteCollection(*FCollectionManagerModule::GetModule().Get().GetProjectCollectionContainer(), CollectionName, ShareType, PackageNames, bShowFeedback);
+}
+
+bool FAssetManagerEditorModule::WriteCollection(ICollectionContainer& CollectionContainer, FName CollectionName, ECollectionShareType::Type ShareType, const TArray<FName>& PackageNames, bool bShowFeedback)
+{
 	FText ResultsMessage;
 	bool bSuccess = false;
 
@@ -2803,10 +2830,10 @@ bool FAssetManagerEditorModule::WriteCollection(FName CollectionName, ECollectio
 		UE_LOG(LogAssetManagerEditor, Log, TEXT("Nothing to add to collection %s"), *CollectionName.ToString());
 		ResultsMessage = FText::Format(LOCTEXT("NothingToAddToCollection", "Nothing to add to collection {0}"), FText::FromName(CollectionName));
 	}
-	else if (CreateOrEmptyCollection(CollectionName, ShareType, Error))
+	else if (CreateOrEmptyCollection(CollectionContainer, CollectionName, ShareType, Error))
 	{
-		if (CollectionManager.AddToCollection(
-				CollectionName, ECollectionShareType::CST_Local, ObjectPathsToAddToCollection.Array(), nullptr, &Error))
+		if (CollectionContainer.AddToCollection(
+				CollectionName, ShareType, ObjectPathsToAddToCollection.Array(), nullptr, &Error))
 		{
 			UE_LOG(LogAssetManagerEditor, Log, TEXT("Updated collection %s"), *CollectionName.ToString());
 			ResultsMessage = FText::Format(LOCTEXT("CreateCollectionSucceeded", "Updated collection {0}"), FText::FromName(CollectionName));

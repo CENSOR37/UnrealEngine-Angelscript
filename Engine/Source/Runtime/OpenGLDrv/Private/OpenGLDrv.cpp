@@ -56,10 +56,10 @@ bool FOpenGLDynamicRHI::RHIIsValidTexture(GLuint InTexture) const
 	return glIsTexture(InTexture) == GL_TRUE;
 }
 
-void FOpenGLDynamicRHI::RHISetExternalGPUTime(uint32 InExternalGPUTime)
+void FOpenGLDynamicRHI::RHISetExternalGPUTime(uint64 InExternalGPUTime)
 {
 #if RHI_NEW_GPU_PROFILER
-	checkNoEntry(); // @todo - new gpu profiler
+	Profiler.ExternalGPUTime = InExternalGPUTime;
 #else
 	GPUProfilingData->ExternalGPUTime = InExternalGPUTime;
 #endif
@@ -100,7 +100,7 @@ bool FOpenGLDynamicRHI::RHIEGLSupportsNoErrorContext() const
 void FOpenGLDynamicRHI::RHIInitEGLInstanceGLES2()
 {
 	AndroidEGL::GetInstance()->Init(AndroidEGL::AV_OpenGLES, 2, 0);
-	AndroidEGL::GetInstance()->InitSurface(false, false);
+	AndroidEGL::GetInstance()->InitRenderSurface(false, false, TOptional<FAndroidWindow::FNativeAccessor>());
 }
 
 void FOpenGLDynamicRHI::RHIInitEGLBackBuffer()
@@ -128,7 +128,7 @@ void FOpenGLDynamicRHI::RHIEGLTerminateContext()
 		{
 			if (!NameStr)
 			{
-				NameStr = Breadcrumb->Name.GetTCHAR(Buffer);
+				NameStr = Breadcrumb->GetTCHAR(Buffer);
 			}
 			return NameStr;
 		};
@@ -142,7 +142,15 @@ void FOpenGLDynamicRHI::RHIEGLTerminateContext()
 	#endif
 		}
 
-	#if (RHI_NEW_GPU_PROFILER == 0)
+	#if RHI_NEW_GPU_PROFILER
+		FlushProfilerStats();
+
+		if (Profiler.bEnabled)
+		{
+			auto& Event = Profiler.EmplaceEvent<UE::RHI::GPUProfiler::FEvent::FBeginBreadcrumb>(Breadcrumb);
+			Profiler.InsertQuery(&Event.GPUTimestampTOP);
+		}
+	#else
 		if (GPUProfilingData->IsProfilingGPU())
 		{
 			GPUProfilingData->PushEvent(GetNameStr(), FColor::White);
@@ -152,7 +160,15 @@ void FOpenGLDynamicRHI::RHIEGLTerminateContext()
 
 	void FOpenGLDynamicRHI::RHIEndBreadcrumbGPU(FRHIBreadcrumbNode* Breadcrumb)
 	{
-	#if (RHI_NEW_GPU_PROFILER == 0)
+	#if RHI_NEW_GPU_PROFILER
+		FlushProfilerStats();
+
+		if (Profiler.bEnabled)
+		{
+			auto& Event = Profiler.EmplaceEvent<UE::RHI::GPUProfiler::FEvent::FEndBreadcrumb>(Breadcrumb);
+			Profiler.InsertQuery(&Event.GPUTimestampBOP);
+		}
+	#else
 		if (GPUProfilingData->IsProfilingGPU())
 		{
 			GPUProfilingData->PopEvent();
@@ -308,28 +324,37 @@ void FOpenGLGPUProfiler::EndFrame()
 	{
 		uint64 GPUTiming = FrameTiming.GetTiming();
 		uint64 GPUFreq = FrameTiming.GetTimingFrequency();
-		GGPUFrameTime = FMath::TruncToInt( double(GPUTiming) / double(GPUFreq) / FPlatformTime::GetSecondsPerCycle() );
+		GRHIGPUFrameTimeHistory.PushFrameCycles(GPUFreq, GPUTiming);
 	}
 	else if (FOpenGLDisjointTimeStampQuery::IsSupported())
 	{
-		static uint32 GLastGPUFrameTime = 0;
+		static uint64 GLastGPUTiming = 0;
+		static uint64 GLastGPUFreq = 0;
+
 		uint64 GPUTiming = 0;
 		uint64 GPUFreq = FOpenGLDisjointTimeStampQuery::GetTimingFrequency();
 		int OldestQueryIndex = (CurrentGPUFrameQueryIndex + 1) % MAX_GPUFRAMEQUERIES;
-		if ( DisjointGPUFrameTimeQuery[OldestQueryIndex].IsResultValid() && DisjointGPUFrameTimeQuery[OldestQueryIndex].GetResult(&GPUTiming) )
+		if (DisjointGPUFrameTimeQuery[OldestQueryIndex].IsResultValid() && DisjointGPUFrameTimeQuery[OldestQueryIndex].GetResult(&GPUTiming))
 		{
-			GGPUFrameTime = FMath::TruncToInt( double(GPUTiming) / double(GPUFreq) / FPlatformTime::GetSecondsPerCycle() );
-			GLastGPUFrameTime = GGPUFrameTime;
+			GRHIGPUFrameTimeHistory.PushFrameCycles(GPUFreq, GPUTiming);
+
+			GLastGPUTiming = GPUTiming;
+			GLastGPUFreq = GPUFreq;
+		}
+		else if (GLastGPUFreq > 0)
+		{
+			// Keep the timing of the last frame if the query was disjoint (e.g. GPU frequency changed and the result is undefined)
+			GRHIGPUFrameTimeHistory.PushFrameCycles(GLastGPUFreq, GLastGPUTiming);
 		}
 		else
 		{
-			// Keep the timing of the last frame if the query was disjoint (e.g. GPU frequency changed and the result is undefined)
-			GGPUFrameTime = GLastGPUFrameTime;
+			// No valid timing data
+			GRHIGPUFrameTimeHistory.PushFrameCycles(1, 0);
 		}
 	}
 	else
 	{
-		GGPUFrameTime = ExternalGPUTime;
+		GRHIGPUFrameTimeHistory.PushFrameCycles(1.0 / FPlatformTime::GetSecondsPerCycle64(), ExternalGPUTime);
 	}
 
 	// if we have a frame open, close it now.
@@ -529,8 +554,7 @@ float FOpenGLEventNode::GetTiming()
 void FOpenGLDynamicRHI::InitializeStateResources()
 {
 	VERIFY_GL_SCOPE();
-	SharedContextState.InitializeResources(FOpenGL::GetMaxCombinedTextureImageUnits(), FOpenGL::GetMaxCombinedUAVUnits());
-	RenderingContextState.InitializeResources(FOpenGL::GetMaxCombinedTextureImageUnits(), FOpenGL::GetMaxCombinedUAVUnits());
+	ContextState.InitializeResources(FOpenGL::GetMaxCombinedTextureImageUnits(), FOpenGL::GetMaxCombinedUAVUnits());
 	PendingState.InitializeResources(FOpenGL::GetMaxCombinedTextureImageUnits(), FOpenGL::GetMaxCombinedUAVUnits());
 }
 

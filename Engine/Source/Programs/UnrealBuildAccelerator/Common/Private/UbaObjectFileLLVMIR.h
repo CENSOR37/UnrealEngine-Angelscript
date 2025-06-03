@@ -3,6 +3,7 @@
 #pragma once
 
 #include "UbaObjectFile.h"
+#include <memory>
 
 namespace uba
 {
@@ -12,11 +13,9 @@ namespace uba
 		ObjectFileLLVMIR();
 		~ObjectFileLLVMIR();
 
-		virtual bool Parse(Logger& logger, const tchar* hint) override;
+		virtual bool Parse(Logger& logger, ObjectFileParseMode parseMode, const tchar* hint) override;
 
 	private:
-		virtual bool StripExports(Logger& logger, u8* newData, const UnorderedSymbols& allNeededImports) override;
-
 		enum BlockInfoCodes : u8;
 		enum Encoding : u8;
 		enum EntryKind : u8;
@@ -32,9 +31,9 @@ namespace uba
 
 		enum DllStorage : u8
 		{
+			DllStorage_None,
 			DllStorage_Export,
 			DllStorage_Import,
-			DllStorage_None,
 		};
 
 		struct BitStreamEntry
@@ -43,8 +42,6 @@ namespace uba
 			u32 word;
 			u32 wordBits;
 			u32 code;
-			DllStorage dllStorage;
-			u8 keepAsIs;
 			Vector<AbbrevOp> operands;
 		};
 
@@ -52,7 +49,6 @@ namespace uba
 
 		u64 m_strTabPos;
 		u64 m_strTabSize;
-		//std::string m_strTab;
 	};
 
 

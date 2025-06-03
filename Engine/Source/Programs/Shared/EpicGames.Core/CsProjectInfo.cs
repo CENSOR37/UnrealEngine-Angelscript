@@ -34,22 +34,22 @@ namespace EpicGames.Core
 		/// <summary>
 		/// Mapping of referenced assemblies to their 'CopyLocal' (aka 'Private') setting.
 		/// </summary>
-		public Dictionary<FileReference, bool> References { get; } = new Dictionary<FileReference, bool>();
+		public Dictionary<FileReference, bool> References { get; } = [];
 
 		/// <summary>
 		/// Mapping of referenced projects to their 'CopyLocal' (aka 'Private') setting.
 		/// </summary>
-		public Dictionary<FileReference, bool> ProjectReferences { get; } = new Dictionary<FileReference, bool>();
+		public Dictionary<FileReference, bool> ProjectReferences { get; } = [];
 
 		/// <summary>
 		/// List of compile references in the project.
 		/// </summary>
-		public List<FileReference> CompileReferences { get; } = new List<FileReference>();
+		public List<FileReference> CompileReferences { get; } = [];
 
 		/// <summary>
 		/// Mapping of content IF they are flagged Always or Newer
 		/// </summary>
-		public Dictionary<FileReference, bool> ContentReferences { get; } = new Dictionary<FileReference, bool>();
+		public Dictionary<FileReference, bool> ContentReferences { get; } = [];
 
 		/// <summary>
 		/// Path to the CSProject file
@@ -95,13 +95,14 @@ namespace EpicGames.Core
 		}
 
 		/// <summary>
-		/// Returns whether or not this project is a netcore project (as opposed to full .net sdk) project
+		/// Returns whether or not this project is a modern dotnet project
 		/// </summary>
 		/// <returns>True if this is a netcore project</returns>
 		private bool IsNetCoreProject()
 		{
 			string? framework;
-			return Properties.TryGetValue("TargetFramework", out framework) && framework.StartsWith("netcoreapp", StringComparison.Ordinal);
+			return Properties.TryGetValue("TargetFramework", out framework)
+				&& (framework.StartsWith("netcoreapp", StringComparison.Ordinal) || Regex.Match(framework, @"net\d+\.0").Success);
 		}
 
 		/// <summary>
@@ -118,8 +119,10 @@ namespace EpicGames.Core
 			}
 			else if (IsNetCoreProject())
 			{
-				string configuration = Properties.ContainsKey("Configuration") ? Properties["Configuration"] : "Development";
-				return DirectoryReference.Combine(baseDirectory, "bin", configuration, Properties["TargetFramework"]);
+				string configuration = Properties.TryGetValue("Configuration", out string? value) ? value : "Development";
+				return !Properties.TryGetValue("AppendTargetFrameworkToOutputPath", out string? appendFrameworkStr) || appendFrameworkStr.Equals("true", StringComparison.OrdinalIgnoreCase)
+					? DirectoryReference.Combine(baseDirectory, "bin", configuration, Properties["TargetFramework"])
+					: DirectoryReference.Combine(baseDirectory, "bin", configuration);
 			}
 			else
 			{
@@ -494,8 +497,20 @@ namespace EpicGames.Core
 					case "IsLinux": projectInfo.Properties[element.Name] = OperatingSystem.IsLinux().ToString(); continue;
 					case "IsMacOS": projectInfo.Properties[element.Name] = OperatingSystem.IsMacOS().ToString(); continue;
 					case "IsWindows": projectInfo.Properties[element.Name] = OperatingSystem.IsWindows().ToString(); continue;
+					case "IsX64": projectInfo.Properties[element.Name] = (RuntimeInformation.OSArchitecture == Architecture.X64).ToString(); continue;
+					case "IsArm64": projectInfo.Properties[element.Name] = (RuntimeInformation.OSArchitecture == Architecture.Arm64).ToString(); continue;
 					case "OSArchitecture": projectInfo.Properties[element.Name] = RuntimeInformation.OSArchitecture.ToString(); continue;
 					case "EngineDirectory": projectInfo.Properties.TryAdd(element.Name, String.Empty); continue;
+					case "EngineDir":
+					case "EnginePath":
+						{
+							projectInfo.Properties[element.Name] = String.Empty;
+							if (projectInfo.Properties.TryGetValue("EngineDirectory", out string? engineDirectory) && !String.IsNullOrEmpty(engineDirectory))
+							{
+								projectInfo.Properties[element.Name] = engineDirectory;
+							}
+							continue;
+						}
 					case "IsEngineProject":
 					{
 						projectInfo.Properties[element.Name] = "False";
@@ -545,7 +560,7 @@ namespace EpicGames.Core
 						}
 						break;
 					case "Compile":
-						// Reference to another project
+						// Reference to a file
 						if (EvaluateCondition(itemElement, projectInfo))
 						{
 							ParseCompileReference(baseDirectory, itemElement, projectInfo.CompileReferences);
@@ -553,7 +568,7 @@ namespace EpicGames.Core
 						break;
 					case "Content":
 					case "None":
-						// Reference to another project
+						// Reference to a file
 						if (EvaluateCondition(itemElement, projectInfo))
 						{
 							ParseContent(baseDirectory, itemElement, projectInfo.ContentReferences);
@@ -578,7 +593,11 @@ namespace EpicGames.Core
 				bool bEmbedInteropTypes = GetChildElementBoolean(parentElement, "EmbedInteropTypes", false);
 				if(!bEmbedInteropTypes)
 				{
-					FileReference assemblyFile = FileReference.Combine(baseDirectory, hintPath);
+					if (!OperatingSystem.IsWindows() && hintPath.Contains('\\', StringComparison.Ordinal))
+					{
+						hintPath = hintPath.Replace('\\', Path.DirectorySeparatorChar);
+					}
+					FileReference assemblyFile = Path.IsPathFullyQualified(hintPath) ? new FileReference(hintPath) : FileReference.Combine(baseDirectory, hintPath);
 					bool bPrivate = GetChildElementBoolean(parentElement, "Private", true);
 					references.Add(assemblyFile, bPrivate);
 				}
@@ -597,7 +616,12 @@ namespace EpicGames.Core
 			string? includePath = UnescapeString(parentElement.GetAttribute("Include"));
 			if (!String.IsNullOrEmpty(includePath))
 			{
-				FileReference projectFile = FileReference.Combine(baseDirectory, ExpandProperties(includePath, properties));
+				includePath = ExpandProperties(includePath, properties);
+				if (!OperatingSystem.IsWindows() && includePath.Contains('\\', StringComparison.Ordinal))
+				{
+					includePath = includePath.Replace('\\', Path.DirectorySeparatorChar);
+				}
+				FileReference projectFile = Path.IsPathFullyQualified(includePath) ? new FileReference(includePath) : FileReference.Combine(baseDirectory, includePath);
 				bool bPrivate = GetChildElementBoolean(parentElement, "Private", true);
 				projectReferences[projectFile] = bPrivate;
 			}
@@ -644,10 +668,10 @@ namespace EpicGames.Core
 					// if we searched all directories regardless of depth, the rest of the components other than the last (file) are irrelevant
 					if (option == SearchOption.AllDirectories)
 					{
-						remainingComponents = new[] { remainingComponents.Last() };
+						remainingComponents = [remainingComponents.Last()];
 
 						// ** includes files in the current directory too
-						directories = directories.Concat(new[] { existingPath });
+						directories = directories.Concat([existingPath]);
 					}
 
 					foreach (DirectoryReference dir in directories)
@@ -689,13 +713,13 @@ namespace EpicGames.Core
 		/// <returns></returns>
 		static IEnumerable<FileReference> FindMatchingFiles(FileReference inPath)
 		{
-			List<FileReference> foundFiles = new List<FileReference>();		
+			List<FileReference> foundFiles = [];		
 
 			// split off the drive root
 			string driveRoot = Path.GetPathRoot(inPath.FullName)!;
 
 			// break the rest of the path into components
-			string[] pathComponents = inPath.FullName.Substring(driveRoot.Length).Split(new char[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar });
+			string[] pathComponents = inPath.FullName.Substring(driveRoot.Length).Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]);
 
 			// Process all the components recursively
 			ProcessPathComponents(new DirectoryReference(driveRoot), pathComponents, foundFiles);
@@ -704,7 +728,7 @@ namespace EpicGames.Core
 		}
 
 		/// <summary>
-		/// Parses a project reference from a given 'ProjectReference' element
+		/// Parses a a compile file path from a given 'Compile' element
 		/// </summary>
 		/// <param name="baseDirectory">Directory to resolve relative paths against</param>
 		/// <param name="parentElement">The parent 'ProjectReference' element</param>
@@ -714,7 +738,11 @@ namespace EpicGames.Core
 			string? includePath = UnescapeString(parentElement.GetAttribute("Include"));
 			if (!String.IsNullOrEmpty(includePath))
 			{
-				FileReference sourceFile = FileReference.Combine(baseDirectory, includePath);
+				if (!OperatingSystem.IsWindows() && includePath.Contains('\\', StringComparison.Ordinal))
+				{
+					includePath = includePath.Replace('\\', Path.DirectorySeparatorChar);
+				}
+				FileReference sourceFile = Path.IsPathFullyQualified(includePath) ? new FileReference(includePath) : FileReference.Combine(baseDirectory, includePath);
 
 				if (sourceFile.FullName.Contains('*', StringComparison.Ordinal))
 				{
@@ -728,7 +756,7 @@ namespace EpicGames.Core
 		}
 
 		/// <summary>
-		/// Parses an assembly reference from a given 'Content' element
+		/// Parses a file path from a given 'Content' element
 		/// </summary>
 		/// <param name="baseDirectory">Directory to resolve relative paths against</param>
 		/// <param name="parentElement">The parent 'Content' element</param>
@@ -740,7 +768,11 @@ namespace EpicGames.Core
 			{
 				string? copyTo = GetChildElementString(parentElement, "CopyToOutputDirectory", null);
 				bool shouldCopy = !String.IsNullOrEmpty(copyTo) && (copyTo.Equals("Always", StringComparison.OrdinalIgnoreCase) || copyTo.Equals("PreserveNewest", StringComparison.OrdinalIgnoreCase));
-				FileReference contentFile = FileReference.Combine(baseDirectory, includePath);
+				if (!OperatingSystem.IsWindows() && includePath.Contains('\\', StringComparison.Ordinal))
+				{
+					includePath = includePath.Replace('\\', Path.DirectorySeparatorChar);
+				}
+				FileReference contentFile = Path.IsPathFullyQualified(includePath) ? new FileReference(includePath) : FileReference.Combine(baseDirectory, includePath);
 				contents.TryAdd(contentFile, shouldCopy);
 			}
 		}
@@ -998,7 +1030,7 @@ namespace EpicGames.Core
 					tokenIdx += 3;
 
 					// Parse any arguments
-					List<object> arguments = new List<object>();
+					List<object> arguments = [];
 					if(tokens[tokenIdx] != ")")
 					{
 						arguments.Add(ParseArgument(tokens[tokenIdx]));
@@ -1022,7 +1054,7 @@ namespace EpicGames.Core
 					// Execute the method
 					try
 					{
-						value = typeof(string).InvokeMember(methodName, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.InvokeMethod, Type.DefaultBinder, value, arguments.ToArray())!.ToString()!;
+						value = typeof(string).InvokeMember(methodName, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.InvokeMethod, Type.DefaultBinder, value, [.. arguments])!.ToString()!;
 					}
 					catch(Exception ex)
 					{
@@ -1081,7 +1113,7 @@ namespace EpicGames.Core
 		/// <returns>Array of the parsed tokens</returns>
 		static string[] Tokenize(string condition)
 		{
-			List<string> tokens = new List<string>();
+			List<string> tokens = [];
 			for (int idx = 0; idx < condition.Length; )
 			{
 				if(Char.IsWhiteSpace(condition[idx]))
@@ -1207,7 +1239,7 @@ namespace EpicGames.Core
 					tokens.Add(token);
 				}
 			}
-			return tokens.ToArray();
+			return [.. tokens];
 		}
 
 		/// <summary>

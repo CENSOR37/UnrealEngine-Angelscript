@@ -10,6 +10,7 @@
 #include "NiagaraEmitterInstance.h"
 #include "NiagaraSceneProxy.h"
 #include "NiagaraGpuComputeDataManager.h"
+#include "NiagaraRendererReadback.h"
 #include "NiagaraStats.h"
 #include "NiagaraSystemInstance.h"
 #include "NiagaraComponent.h"
@@ -24,7 +25,7 @@
 #include "NiagaraRibbonCompute.h"
 #include "RenderGraphUtils.h"
 #include "RenderUtils.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 
 DECLARE_CYCLE_STAT(TEXT("Generate Ribbon Vertex Data [GT]"), STAT_NiagaraGenRibbonVertexData, STATGROUP_Niagara);
 DECLARE_CYCLE_STAT(TEXT("Render Ribbons [RT]"), STAT_NiagaraRenderRibbons, STATGROUP_Niagara);
@@ -104,11 +105,11 @@ static FAutoConsoleVariableRef CVarNiagaraRibbonMinSegmentLength(
 	ECVF_Scalability
 );
 
-static int32 GbEnableNiagaraRibbonRendering = 1;
+static bool GbEnableNiagaraRibbonRendering = true;
 static FAutoConsoleVariableRef CVarEnableNiagaraRibbonRendering(
 	TEXT("fx.EnableNiagaraRibbonRendering"),
 	GbEnableNiagaraRibbonRendering,
-	TEXT("If == 0, Niagara Ribbon Renderers are disabled. \n"),
+	TEXT("If false Niagara Ribbon Renderers are disabled."),
 	ECVF_Default
 );
 
@@ -168,8 +169,21 @@ static FAutoConsoleVariableRef CVarNiagaraRibbonShareGeneratedData(
 
 static TAutoConsoleVariable<int32> CVarRayTracingNiagaraRibbons(
 	TEXT("r.RayTracing.Geometry.NiagaraRibbons"),
-	0,
+	1,
 	TEXT("Include Niagara ribbons in ray tracing effects (default = 1 (Niagara ribbons enabled in ray tracing))"));
+
+static TAutoConsoleVariable<int32> CVarRayTracingNiagaraRibbonsGPU(
+	TEXT("r.RayTracing.Geometry.NiagaraRibbons.GPU"),
+	1,
+	TEXT("If we allow GPU ribbon raytracing"));
+
+static bool GNiagaraRibbonForceIndex32 = false;
+static FAutoConsoleVariableRef CNiagaraRibbonForceIndex32(
+	TEXT("Niagara.Ribbon.ForceIndex32"),
+	GNiagaraRibbonForceIndex32,
+	TEXT("Force creating 32 bits index buffers for the ribbons."),
+	ECVF_Default
+);
 
 // max absolute error 9.0x10^-3
 // Eberly's polynomial degree 1 - respect bounds
@@ -271,6 +285,17 @@ struct FNiagaraRibbonIndexBuffer final : FIndexBuffer
 
 		IndexBufferRHI = IndexAllocation.IndexBuffer->IndexBufferRHI;
 		FirstIndex = IndexAllocation.FirstIndex;
+	#if RHI_RAYTRACING
+		if (IsRayTracingAllowed())
+		{
+			const uint32 IndexStride = IndexBufferRHI->GetDesc().Stride;
+			SRV = RHICmdList.CreateShaderResourceView(
+				IndexBufferRHI, 
+				FRHIViewDesc::CreateBufferSRV()
+					.SetType(FRHIViewDesc::EBufferType::Typed)
+					.SetFormat(IndexStride == 2 ? PF_R16_UINT : PF_R32_UINT));
+		}
+	#endif
 	}
 
 	// GPU allocation path assumes 32 bit indicies
@@ -278,18 +303,39 @@ struct FNiagaraRibbonIndexBuffer final : FIndexBuffer
 	{
 		InitResource(RHICmdList);
 
-		FRHIResourceCreateInfo CreateInfo(TEXT("NiagaraRibbonIndexBuffer"));
-		IndexBufferRHI = RHICmdList.CreateIndexBuffer(sizeof(uint32), sizeof(uint32) * NumElements, BUF_Static | BUF_UnorderedAccess, ERHIAccess::VertexOrIndexBuffer, CreateInfo);
-		UAV = RHICmdList.CreateUnorderedAccessView(IndexBufferRHI, PF_R32_UINT);
+		const FRHIBufferCreateDesc CreateDesc =
+			FRHIBufferCreateDesc::CreateIndex<uint32>(TEXT("NiagaraRibbonIndexBuffer"), NumElements)
+			.AddUsage(EBufferUsageFlags::Static | EBufferUsageFlags::UnorderedAccess | EBufferUsageFlags::ShaderResource)
+			.SetInitialState(ERHIAccess::VertexOrIndexBuffer);
+
+		IndexBufferRHI = RHICmdList.CreateBuffer(CreateDesc);
+	#if RHI_RAYTRACING
+		SRV = RHICmdList.CreateShaderResourceView(
+			IndexBufferRHI, 
+			FRHIViewDesc::CreateBufferSRV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(PF_R32_UINT));
+	#endif
+		UAV = RHICmdList.CreateUnorderedAccessView(
+			IndexBufferRHI, 
+			FRHIViewDesc::CreateBufferUAV()
+				.SetType(FRHIViewDesc::EBufferType::Typed)
+				.SetFormat(PF_R32_UINT));
 	}
 
 	virtual void ReleaseRHI() override
 	{
 		UAV.SafeRelease();
+	#if RHI_RAYTRACING
+		SRV.SafeRelease();
+	#endif
 		FIndexBuffer::ReleaseRHI();
 	}
 
 	uint32						FirstIndex = 0;
+#if RHI_RAYTRACING
+	FShaderResourceViewRHIRef	SRV;
+#endif
 	FUnorderedAccessViewRHIRef	UAV;
 };
 
@@ -422,14 +468,24 @@ bool FNiagaraRibbonGpuBuffer::Allocate(FRHICommandListBase& RHICmdList, uint32 N
 		if (bGpuUsageChanged || CurrentElements < NumElements || CurrentElements > uint32(FMath::CeilToInt32(NumElements * DownsizeMultiplier)))
 		{
 			NumElements = FMath::Min(MaxElements, uint32(FMath::RoundToInt32(NumElements * UpsizeMultipler)));
-
-			FRHIResourceCreateInfo CreateInfo(DebugName);
-			const EBufferUsageFlags UsageFlags = AdditionalBufferUsage | BUF_ShaderResource | (bGpuReadOnly ? BUF_Volatile : BUF_Static | BUF_UnorderedAccess);
-
 			NumBytes = ElementBytes * NumElements;
-			Buffer = RHICmdList.CreateVertexBuffer(NumBytes, UsageFlags, InResourceState, CreateInfo);
-			SRV = RHICmdList.CreateShaderResourceView(Buffer, ElementBytes, UE_PIXELFORMAT_TO_UINT8(PixelFormat));
-			UAV = bGpuReadOnly ? nullptr : RHICmdList.CreateUnorderedAccessView(Buffer, UE_PIXELFORMAT_TO_UINT8(PixelFormat));
+
+			const FRHIBufferCreateDesc CreateDesc =
+				FRHIBufferCreateDesc::CreateVertex(DebugName, NumBytes)
+				.AddUsage(AdditionalBufferUsage | EBufferUsageFlags::ShaderResource | (bGpuReadOnly ? EBufferUsageFlags::Volatile : EBufferUsageFlags::Static | EBufferUsageFlags::UnorderedAccess))
+				.SetInitialState(InResourceState);
+
+			Buffer = RHICmdList.CreateBuffer(CreateDesc);
+			SRV = RHICmdList.CreateShaderResourceView(
+				Buffer, 
+				FRHIViewDesc::CreateBufferSRV()
+					.SetType(FRHIViewDesc::EBufferType::Typed)
+					.SetFormat(PixelFormat));
+			UAV = bGpuReadOnly ? nullptr : RHICmdList.CreateUnorderedAccessView(
+				Buffer, 
+				FRHIViewDesc::CreateBufferUAV()
+					.SetType(FRHIViewDesc::EBufferType::Typed)
+					.SetFormat(PixelFormat));
 			return true;
 		}
 	}
@@ -456,7 +512,7 @@ FNiagaraRibbonVertexBuffers::FNiagaraRibbonVertexBuffers()
 
 void FNiagaraRibbonVertexBuffers::InitializeOrUpdateBuffers(FRHICommandListBase& RHICmdList, const FNiagaraRibbonGenerationConfig& GenerationConfig, const TSharedPtr<FNiagaraRibbonCPUGeneratedVertexData>& GeneratedGeometryData, const FNiagaraDataBuffer* SourceParticleData, int32 MaxAllocationCount, bool bIsUsingGPUInit)
 {	
-	constexpr ERHIAccess InitialBufferAccessFlags = ERHIAccess::SRVMask | ERHIAccess::VertexOrIndexBuffer;
+	constexpr ERHIAccess InitialBufferAccessFlags = ERHIAccess::SRVMask;
 
 	if (bIsUsingGPUInit)
 	{
@@ -467,7 +523,7 @@ void FNiagaraRibbonVertexBuffers::InitializeOrUpdateBuffers(FRHICommandListBase&
 		//       enough space to assume each particle will be the start of a unique ribbon to avoid running OOB on the buffers.
 		const int32 TotalRibbons = FMath::Clamp<int32>(TotalParticles, 1, MaxAllocatedRibbons);
 
-		SortedIndicesBuffer.Allocate(RHICmdList, TotalParticles, MaxAllocationCount, InitialBufferAccessFlags, false);
+		SortedIndicesBuffer.Allocate(RHICmdList, TotalParticles, MaxAllocationCount, InitialBufferAccessFlags | ERHIAccess::VertexOrIndexBuffer, false, EBufferUsageFlags::None);
 		TangentsAndDistancesBuffer.Allocate(RHICmdList, TotalParticles * 4, MaxAllocationCount * 4, InitialBufferAccessFlags, false);
 		MultiRibbonIndicesBuffer.Allocate(RHICmdList, GenerationConfig.HasRibbonIDs() ? TotalParticles : 0, MaxAllocationCount, InitialBufferAccessFlags, false);
 		RibbonLookupTableBuffer.Allocate(RHICmdList, TotalRibbons * FRibbonMultiRibbonInfoBufferEntry::NumElements, MaxAllocatedRibbons * FRibbonMultiRibbonInfoBufferEntry::NumElements, InitialBufferAccessFlags, false);
@@ -478,7 +534,7 @@ void FNiagaraRibbonVertexBuffers::InitializeOrUpdateBuffers(FRHICommandListBase&
 	{		
 		check(GeneratedGeometryData.IsValid());
 
-		SortedIndicesBuffer.Allocate(RHICmdList, GeneratedGeometryData->SortedIndices.Num(), MaxAllocationCount, InitialBufferAccessFlags, true);
+		SortedIndicesBuffer.Allocate(RHICmdList, GeneratedGeometryData->SortedIndices.Num(), MaxAllocationCount, InitialBufferAccessFlags | ERHIAccess::VertexOrIndexBuffer, true, EBufferUsageFlags::None);
 		TangentsAndDistancesBuffer.Allocate(RHICmdList, GeneratedGeometryData->TangentAndDistances.Num() * 4, MaxAllocationCount * 4, InitialBufferAccessFlags, true);
 		MultiRibbonIndicesBuffer.Allocate(RHICmdList, GenerationConfig.HasRibbonIDs() ? GeneratedGeometryData->MultiRibbonIndices.Num() : 0, MaxAllocationCount, InitialBufferAccessFlags, true);
 		RibbonLookupTableBuffer.Allocate(RHICmdList, GeneratedGeometryData->RibbonInfoLookup.Num() * FRibbonMultiRibbonInfoBufferEntry::NumElements, MaxAllocationCount * FRibbonMultiRibbonInfoBufferEntry::NumElements, InitialBufferAccessFlags, true);
@@ -491,44 +547,43 @@ void FNiagaraRibbonVertexBuffers::InitializeOrUpdateBuffers(FRHICommandListBase&
 struct FNiagaraRibbonGPUInitComputeBuffers
 {
 	FRWBuffer SortBuffer;
-	FRWBuffer TempSegments;
-	FRWBuffer TempDistances;
-	FRWBuffer TempMultiRibbon;
-	FRWBuffer TempTessellationStats[2];
+	FRWBuffer TransientTessellationStats;
+	FRWBufferStructured TransientAccumulation[2];
 	
 	FNiagaraRibbonGPUInitComputeBuffers() { }
+
+	uint32 GetAccumulationStructSize(bool bWantsMultiRibbon, bool bWantsTessellation, bool bWantsTessellationTwist)
+	{
+		const uint32 BaseStructSize = 2;
+		const uint32 MultiRibbonSize = 1;
+		const uint32 TessellationSize = bWantsTessellationTwist ? 5 : 3 ;
+
+		return BaseStructSize
+			+ (bWantsMultiRibbon ? MultiRibbonSize : 0)
+			+ (bWantsTessellation ? TessellationSize : 0);
+	}
 
 	void InitOrUpdateBuffers(FRHICommandListBase& RHICmdList, int32 NeededSize, bool bWantsMultiRibbon, bool bWantsTessellation, bool bWantsTessellationTwist)
 	{
 		// TODO: Downsize these when we haven't needed the size for a bit
-		constexpr ERHIAccess InitialAccess = ERHIAccess::SRVMask | ERHIAccess::VertexOrIndexBuffer;
+		constexpr ERHIAccess InitialAccess = ERHIAccess::SRVMask;
 		
 		if (SortBuffer.NumBytes < NeededSize * sizeof(int32))
 		{
-			SortBuffer.Initialize(RHICmdList, TEXT("NiagarGPUInit-SortedIndices"), sizeof(uint32), NeededSize, EPixelFormat::PF_R32_UINT, InitialAccess);
-		}
-
-		if (TempSegments.NumBytes < NeededSize * sizeof(int32))
-		{
-			TempSegments.Initialize(RHICmdList, TEXT("NiagaraGPUInit-Segments"), sizeof(uint32), NeededSize, EPixelFormat::PF_R32_UINT, InitialAccess, BUF_Static);
-		}
-
-		if (TempDistances.NumBytes < NeededSize * sizeof(float) * 4)
-		{
-			TempDistances.Initialize(RHICmdList, TEXT("NiagaraGPUInit-Distances"), sizeof(float), NeededSize * 4, EPixelFormat::PF_R32_FLOAT, InitialAccess, BUF_Static);
-		}
-
-		const uint32 MultiRibbonBufferSize = NeededSize * (bWantsMultiRibbon? 1 : 0);
-		if (TempMultiRibbon.NumBytes < MultiRibbonBufferSize * sizeof(int32))
-		{
-			TempMultiRibbon.Initialize(RHICmdList, TEXT("NiagaraGPUInit-MultiRibbon"), sizeof(uint32), MultiRibbonBufferSize, EPixelFormat::PF_R32_UINT, InitialAccess, BUF_Static);
+			SortBuffer.Initialize(RHICmdList, TEXT("NiagarGPUInit-SortedIndices"), sizeof(uint32), NeededSize, EPixelFormat::PF_R32_UINT, InitialAccess | ERHIAccess::VertexOrIndexBuffer);
 		}
 
 		const uint32 TessellationBufferSize = NeededSize * (bWantsTessellation? (bWantsTessellationTwist? FTessellationStatsEntry::NumElements : FTessellationStatsEntryNoTwist::NumElements) : 0);
-		if (TempTessellationStats[0].NumBytes < TessellationBufferSize * sizeof(float))
+		if (TransientTessellationStats.NumBytes < TessellationBufferSize * sizeof(float))
 		{
-			TempTessellationStats[0].Initialize(RHICmdList, TEXT("NiagaraGPUInit-Tessellation-0"), sizeof(float), TessellationBufferSize, EPixelFormat::PF_R32_FLOAT, InitialAccess, BUF_Static);
-			TempTessellationStats[1].Initialize(RHICmdList, TEXT("NiagaraGPUInit-Tessellation-1"), sizeof(float), TessellationBufferSize, EPixelFormat::PF_R32_FLOAT, InitialAccess, BUF_Static);
+			TransientTessellationStats.Initialize(RHICmdList, TEXT("NiagaraGPUInit-Tessellation-0"), sizeof(float), TessellationBufferSize, EPixelFormat::PF_R32_FLOAT, InitialAccess, BUF_Static);
+		}
+
+		const uint32 AccumulationBufferStructSize = GetAccumulationStructSize(bWantsMultiRibbon, bWantsTessellation, bWantsTessellationTwist) * sizeof(float);
+		if (TransientAccumulation[0].NumBytes < (AccumulationBufferStructSize * NeededSize))
+		{
+			TransientAccumulation[0].Initialize(RHICmdList, TEXT("NiagaraGPUInit-Accumulation-0"), AccumulationBufferStructSize, NeededSize, BUF_Static, false, false, InitialAccess);
+			TransientAccumulation[1].Initialize(RHICmdList, TEXT("NiagaraGPUInit-Accumulation-1"), AccumulationBufferStructSize, NeededSize, BUF_Static, false, false, InitialAccess);
 		}
 	}	
 };
@@ -595,7 +650,7 @@ public:
 	}
 
 	//-OPT: These caches should be more central and are as a simple solution to reduce memory thrashing / poor performance for ribbons
-	const TSharedPtr<FRWBuffer>& GetOrAllocateIndirectDrawBuffer(FRHICommandListBase& RHICmdList)
+	TSharedPtr<FRWBuffer> GetOrAllocateIndirectDrawBuffer(FRHICommandListBase& RHICmdList)
 	{
 		UE::TScopeLock ScopeLock(AllocateGuard);
 
@@ -615,7 +670,7 @@ public:
 		return BufferEntry->Buffer;
 	}
 
-	const TSharedPtr<FNiagaraRibbonIndexBuffer>& GetOrAllocateIndexBuffer(FRHICommandListBase& RHICmdList, int32 NumIndices, int32 MaxIndicesEstimate)
+	TSharedPtr<FNiagaraRibbonIndexBuffer> GetOrAllocateIndexBuffer(FRHICommandListBase& RHICmdList, int32 NumIndices, int32 MaxIndicesEstimate)
 	{
 		UE::TScopeLock ScopeLock(AllocateGuard);
 
@@ -742,6 +797,9 @@ FNiagaraRendererRibbons::FNiagaraRendererRibbons(ERHIFeatureLevel::Type FeatureL
 	DrawDirection = Properties->DrawDirection;
 	RendererLayout = &Properties->RendererLayout;
 	bCastShadows = Properties->bCastShadows;
+#if WITH_EDITORONLY_DATA
+	bIncludeInHitProxy = Properties->bIncludeInHitProxy;
+#endif
 	bUseGeometryNormals = Properties->bUseGeometryNormals;
 	bGpuRibbonLinkIsFloat = Properties->bGpuRibbonLinkIsFloat;
 	GpuRibbonLinkOrderOffset = Properties->GpuRibbonLinkOrderOffset;
@@ -762,19 +820,21 @@ void FNiagaraRendererRibbons::CreateRenderThreadResources(FRHICommandListBase& R
 	{
 		// Initialize the shape vertex buffer. This doesn't change frame-to-frame, so we can set it up once
 		const int32 NumElements = ShapeState.SliceTriangleToVertexIds.Num();
-		ShapeState.SliceTriangleToVertexIdsBuffer.Initialize(RHICmdList, TEXT("SliceTriangleToVertexIdsBuffer"), sizeof(uint32), NumElements, EPixelFormat::PF_R32_UINT, BUF_Static);
-		void* SliceTriangleToVertexIdsBufferPtr = RHICmdList.LockBuffer(ShapeState.SliceTriangleToVertexIdsBuffer.Buffer, 0, sizeof(uint32) * NumElements, RLM_WriteOnly);
-		FMemory::Memcpy(SliceTriangleToVertexIdsBufferPtr, ShapeState.SliceTriangleToVertexIds.GetData(), sizeof(uint32) * NumElements);
-		RHICmdList.UnlockBuffer(ShapeState.SliceTriangleToVertexIdsBuffer.Buffer);
+		ShapeState.SliceTriangleToVertexIdsBuffer.InitializeWithData(RHICmdList, TEXT("SliceTriangleToVertexIdsBuffer"), sizeof(uint32), NumElements, PF_R32_UINT, BUF_Static,
+			[this](FRHIBufferInitializer& Initializer)
+			{
+				Initializer.WriteData(ShapeState.SliceTriangleToVertexIds.GetData(), Initializer.GetWritableDataSize());
+			});
 	}
 
 	{
 		// Initialize the shape vertex buffer. This doesn't change frame-to-frame, so we can set it up once
 		const int32 NumElements = ShapeState.SliceVertexData.Num() * FNiagaraRibbonShapeGeometryData::FVertex::NumElements;
-		ShapeState.SliceVertexDataBuffer.Initialize(RHICmdList, TEXT("NiagaraShapeVertexDataBuffer"), sizeof(float), NumElements, EPixelFormat::PF_R32_FLOAT, BUF_Static);
-		void* SliceVertexDataBufferPtr = RHICmdList.LockBuffer(ShapeState.SliceVertexDataBuffer.Buffer, 0, sizeof(float) * NumElements, RLM_WriteOnly);
-		FMemory::Memcpy(SliceVertexDataBufferPtr, ShapeState.SliceVertexData.GetData(), sizeof(float) * NumElements);
-		RHICmdList.UnlockBuffer(ShapeState.SliceVertexDataBuffer.Buffer);
+		ShapeState.SliceVertexDataBuffer.InitializeWithData(RHICmdList, TEXT("NiagaraShapeVertexDataBuffer"), sizeof(float), NumElements, PF_R32_FLOAT, BUF_Static,
+			[this](FRHIBufferInitializer& Initializer)
+			{
+				Initializer.WriteData(ShapeState.SliceVertexData.GetData(), Initializer.GetWritableDataSize());
+			});
 	}
 	
 	
@@ -825,7 +885,7 @@ void FNiagaraRendererRibbons::GetDynamicMeshElements(const TArray<const FSceneVi
 
 	FNiagaraDataBuffer* SourceParticleData = DynamicData->GetParticleDataToRender(Collector.GetRHICommandList());
 
-	if (GbEnableNiagaraRibbonRendering == 0 || SourceParticleData == nullptr)
+	if (GbEnableNiagaraRibbonRendering == false || SourceParticleData == nullptr)
 	{
 		return;
 	}
@@ -914,7 +974,13 @@ void FNiagaraRendererRibbons::GetDynamicMeshElements(const TArray<const FSceneVi
 			}
 
 			FMeshBatch& MeshBatch = Collector.AllocateMesh();
-	
+		#if WITH_EDITORONLY_DATA
+			if (bIncludeInHitProxy == false)
+			{
+				MeshBatch.BatchHitProxyId = FHitProxyId::InvisibleHitProxyId;
+			}
+		#endif
+
 			const FVector ViewOriginForDistanceCulling = View->ViewMatrices.GetViewOrigin();
 
 			FNiagaraRibbonRenderingFrameViewResources* RenderingViewResources = RenderingResources.RibbonResources->ViewResources.Add_GetRef(MakeShared<FNiagaraRibbonRenderingFrameViewResources>()).Get();
@@ -948,6 +1014,14 @@ void FNiagaraRendererRibbons::GetDynamicMeshElements(const TArray<const FSceneVi
 			SetupMeshBatchAndCollectorResourceForView(RHICmdList, RenderingViewResources->IndexGenerationSettings, DynamicData, SourceParticleData, View, ViewFamily, SceneProxy, RenderingResources.RibbonResources, RenderingViewResources, MeshBatch, DynamicData->bUseGPUInit);
 
 			Collector.AddMesh(ViewIndex, MeshBatch);
+
+		#if WITH_NIAGARA_RENDERER_READBACK
+			if (NiagaraRendererReadback::IsCapturing())
+			{
+				const uint32 NumVertices = DynamicData->bUseGPUInit ? RenderingViewResources->IndexGenerationSettings.TotalNumIndices : RenderingViewResources->IndexGenerationSettings.CPUTriangleCount * 3;
+				NiagaraRendererReadback::CaptureMeshBatch(View, SceneProxy, MeshBatch, 1, NumVertices);
+			}
+		#endif //WITH_NIAGARA_RENDERER_READBACK
 		}
 	}
 
@@ -1085,40 +1159,21 @@ void FNiagaraRendererRibbons::GetDynamicRayTracingInstances(FRayTracingInstanceC
 		return;
 	}
 
-	if (DynamicDataRibbon->bIsGPUSystem)
+	if (SourceParticleData->GetNumInstances() < 2)
 	{
-		//-TODO: RayTracing does not support GPU Ribbons currently
-		return;
-
 		// Bail if we don't have enough particle data to have a valid ribbon
-		// or if somehow the sim targets don't match
-		//if (SimTarget != ENiagaraSimTarget::GPUComputeSim || SourceParticleData->GetNumInstances() < 2)
-		//{
-		//	return;
-		//}
+		return;
 	}
-	else
+
+	if (!DynamicDataRibbon->bUseGPUInit && (!DynamicDataRibbon->GenerationOutput.IsValid() ||DynamicDataRibbon->GenerationOutput->SegmentData.Num() <= 0))
 	{
-		check(SimTarget == ENiagaraSimTarget::CPUSim);
+		return;
+	}
 
-		if (SourceParticleData->GetNumInstances() < 2)
-		{
-			// Bail if we don't have enough particle data to have a valid ribbon
-			return;
-		}
-
-		//-TODO: RayTracing does not support GPU Init for Ribbons
-		if (DynamicDataRibbon->bUseGPUInit)
-		{
-			return;
-		}
-
-		if (!DynamicDataRibbon->bUseGPUInit && (
-			!DynamicDataRibbon->GenerationOutput.IsValid() ||
-			DynamicDataRibbon->GenerationOutput->SegmentData.Num() <= 0))
-		{
-			return;
-		}
+	const bool bDataGeneratedOnGpu = DynamicDataRibbon->bUseGPUInit || DynamicDataRibbon->bIsGPUSystem;
+	if ( !CVarRayTracingNiagaraRibbonsGPU.GetValueOnRenderThread() && bDataGeneratedOnGpu )
+	{
+		return;
 	}
 	
 	auto View = Collector.GetReferenceView();
@@ -1148,35 +1203,45 @@ void FNiagaraRendererRibbons::GetDynamicRayTracingInstances(FRayTracingInstanceC
 	{
 		return;
 	}
-	
+
+	FMeshBatch MeshBatch;
+	SetupMeshBatchAndCollectorResourceForView(RHICmdList, RenderingViewResources->IndexGenerationSettings, DynamicDataRibbon, SourceParticleData, View, *ViewFamily, SceneProxy, RenderingResources.RibbonResources, RenderingViewResources, MeshBatch, DynamicDataRibbon->bUseGPUInit);
+
+	// Get the Vertex / Triangle counts, this is known for CPU but unknown for GPU
+	const uint32 VertexCount = bDataGeneratedOnGpu ? RenderingViewResources->IndexGenerationSettings.TotalNumIndices : MeshBatch.Elements[0].NumPrimitives * 3;
+	const uint32 TriangleCount = bDataGeneratedOnGpu ? RenderingViewResources->IndexGenerationSettings.TotalNumIndices / 3 : MeshBatch.Elements[0].NumPrimitives;
+	if (TriangleCount == 0)
+	{
+		return;
+	}
+
 	FRayTracingInstance RayTracingInstance;
 	RayTracingInstance.Geometry = &RayTracingGeometry;
 	RayTracingInstance.InstanceTransforms.Add(FMatrix::Identity);
-	
-	RayTracingGeometry.Initializer.IndexBuffer = RenderingViewResources->IndexBuffer->IndexBufferRHI;// PerViewGeneratedData.IndexAllocation.IndexBuffer->IndexBufferRHI;
-	RayTracingGeometry.Initializer.IndexBufferOffset = RenderingViewResources->IndexBuffer->FirstIndex * RenderingViewResources->IndexBuffer->IndexBufferRHI->GetStride();//PerViewGeneratedData.IndexAllocation.FirstIndex * PerViewGeneratedData.IndexAllocation.IndexStride;
-	
-	FMeshBatch MeshBatch;
-	
-	SetupMeshBatchAndCollectorResourceForView(RHICmdList, RenderingViewResources->IndexGenerationSettings, DynamicDataRibbon, SourceParticleData, View, *ViewFamily, SceneProxy, RenderingResources.RibbonResources, RenderingViewResources, MeshBatch, DynamicDataRibbon->bUseGPUInit);
-
+	if (bDataGeneratedOnGpu == false)
+	{
+		RayTracingGeometry.Initializer.IndexBuffer = RenderingViewResources->IndexBuffer->IndexBufferRHI;
+		RayTracingGeometry.Initializer.IndexBufferOffset = RenderingViewResources->IndexBuffer->FirstIndex * RenderingViewResources->IndexBuffer->IndexBufferRHI->GetStride();
+	}
 	RayTracingInstance.Materials.Add(MeshBatch);
 	
 	// Use the internal vertex buffer only when initialized otherwise used the shared vertex buffer - needs to be updated every frame
 	FRWBuffer* VertexBuffer = RayTracingDynamicVertexBuffer.NumBytes > 0 ? &RayTracingDynamicVertexBuffer : nullptr;
-	
-	const uint32 VertexCount = DynamicDataRibbon->bUseGPUInit ? SourceParticleData->GetNumInstances() : DynamicDataRibbon->GenerationOutput->SortedIndices.Num();
-	
-	const int32 MaxTriangleCount = RenderingViewResources->IndexGenerationSettings.MaxSegmentCount * RenderingViewResources->IndexGenerationSettings.SubSegmentCount * ShapeState.TrianglesPerSegment;
-	
+
+	if (bDataGeneratedOnGpu)
+	{
+		//-TODO: We can optimize this to potentially share the data
+		GpuRibbonDataManager.RegisterRenderer(this, SourceParticleData, RenderingResources.RibbonResources);
+	}
+
 	Collector.AddRayTracingGeometryUpdate(
 		FRayTracingDynamicGeometryUpdateParams
 		{
 			RayTracingInstance.Materials,
-			DynamicDataRibbon->bUseGPUInit,
+			bDataGeneratedOnGpu,
 			VertexCount,
 			VertexCount * static_cast<uint32>(sizeof(FVector3f)),
-			DynamicDataRibbon->bUseGPUInit? MaxTriangleCount : MeshBatch.Elements[0].NumPrimitives,
+			TriangleCount,
 			&RayTracingGeometry,
 			VertexBuffer,
 			true
@@ -1962,7 +2027,7 @@ void FNiagaraRendererRibbons::GenerateIndexBufferForView(
 		else
 		{
 			RenderingViewResources->IndexBuffer = MakeShared<FNiagaraRibbonIndexBuffer>();
-			if (GeneratedData.TotalBitCount <= 16)
+			if (GeneratedData.TotalBitCount <= 16 && !GNiagaraRibbonForceIndex32)
 			{
 				FGlobalDynamicIndexBuffer::FAllocationEx IndexAllocation = Collector.GetDynamicIndexBuffer().Allocate<uint16>(GeneratedData.TotalNumIndices);
 				RenderingViewResources->IndexBuffer->Initialize(RHICmdList, IndexAllocation);
@@ -2009,7 +2074,7 @@ void FNiagaraRendererRibbons::GenerateIndexBufferCPU(FNiagaraIndexGenerationInpu
 }
 
 template <typename TValue>
-TValue* FNiagaraRendererRibbons::AppendToIndexBufferCPU(TValue* OutIndices, const FNiagaraIndexGenerationInput& GeneratedData, const FNiagaraRibbonShapeGeometryData& ShapeState, const TArrayView<uint32>& SegmentData, bool bInvertOrder)
+FORCEINLINE TValue* FNiagaraRendererRibbons::AppendToIndexBufferCPU(TValue* OutIndices, const FNiagaraIndexGenerationInput& GeneratedData, const FNiagaraRibbonShapeGeometryData& ShapeState, const TArrayView<uint32>& SegmentData, bool bInvertOrder)
 {
 	if (SegmentData.Num() == 0)
 	{
@@ -2146,6 +2211,13 @@ inline void FNiagaraRendererRibbons::SetupMeshBatchAndCollectorResourceForView(F
 	
 	// Set common data on vertex factory
 	FNiagaraRibbonVFLooseParameters VFLooseParams;
+#if RHI_RAYTRACING
+	VFLooseParams.IndexBuffer = GetSrvOrDefaultUInt(RenderingViewResources->IndexBuffer->SRV);
+	VFLooseParams.UseIndexBufferForRayTracing = bShouldUseGPUInitIndices;
+#else
+	VFLooseParams.IndexBuffer = GetDummyUIntBuffer();
+	VFLooseParams.UseIndexBufferForRayTracing = false;
+#endif
 	VFLooseParams.SortedIndices = VertexBuffers.SortedIndicesBuffer.SRV;
 	VFLooseParams.TangentsAndDistances = VertexBuffers.TangentsAndDistancesBuffer.SRV;
 	VFLooseParams.MultiRibbonIndices = GetSrvOrDefaultUInt(VertexBuffers.MultiRibbonIndicesBuffer.SRV);
@@ -2198,10 +2270,6 @@ inline void FNiagaraRendererRibbons::SetupMeshBatchAndCollectorResourceForView(F
 	else
 	{
 		MeshElement.NumPrimitives = GeneratedData.CPUTriangleCount;
-
-		const uint32 MaxVertexCount = bShouldUseGPUInitIndices ? SourceParticleData->GetNumInstances() : DynamicDataRibbon->GenerationOutput->SortedIndices.Num();
-		MeshElement.MaxVertexIndex = MaxVertexCount > 0 ? MaxVertexCount - 1 : 0;
-
 		check(MeshElement.NumPrimitives > 0);
 	}	
 	
@@ -2486,9 +2554,9 @@ void FNiagaraRendererRibbons::InitializeVertexBuffersGPU(FRHICommandListImmediat
 	// Clear the command buffer if we just initialized it, or if the sim doesn't have enough data to run
 	if ((!bCanRun || VertexBuffers.bJustCreatedCommandBuffer) && VertexBuffers.GPUComputeCommandBuffer.NumBytes > 0)
 	{
-		RHICmdList.Transition(FRHITransitionInfo(VertexBuffers.GPUComputeCommandBuffer.Buffer, ERHIAccess::SRVMask | ERHIAccess::VertexOrIndexBuffer | ERHIAccess::IndirectArgs, ERHIAccess::UAVCompute));
+		RHICmdList.Transition(FRHITransitionInfo(VertexBuffers.GPUComputeCommandBuffer.Buffer, ERHIAccess::SRVMask | ERHIAccess::IndirectArgs, ERHIAccess::UAVCompute));
 		RHICmdList.ClearUAVUint(VertexBuffers.GPUComputeCommandBuffer.UAV, FUintVector4(0));
-		RHICmdList.Transition(FRHITransitionInfo(VertexBuffers.GPUComputeCommandBuffer.Buffer, ERHIAccess::UAVCompute, ERHIAccess::SRVMask | ERHIAccess::VertexOrIndexBuffer | ERHIAccess::IndirectArgs));
+		RHICmdList.Transition(FRHITransitionInfo(VertexBuffers.GPUComputeCommandBuffer.Buffer, ERHIAccess::UAVCompute, ERHIAccess::SRVMask | ERHIAccess::IndirectArgs));
 		VertexBuffers.bJustCreatedCommandBuffer = false;
 	}
 	
@@ -2569,9 +2637,8 @@ void FNiagaraRendererRibbons::InitializeVertexBuffersGPU(FRHICommandListImmediat
 	}
 	
 	{
-		SCOPED_DRAW_EVENT(RHICmdList, NiagaraRenderRibbonsGenVerticesReductionPhase1GPU);
-		SCOPE_CYCLE_COUNTER(STAT_NiagaraRenderRibbonsGenVerticesReductionPhase1GPU);
-		
+		SCOPED_DRAW_EVENT(RHICmdList, NiagaraRenderRibbonsAggregation);
+
 		FNiagaraRibbonVertexReductionInitializationCS::FPermutationDomain InitPermutationVector;
 		InitPermutationVector.Set<FRibbonHasFullRibbonID>(GenerationConfig.HasFullRibbonIDs());
 		InitPermutationVector.Set<FRibbonHasRibbonID>(GenerationConfig.HasSimpleRibbonIDs());
@@ -2580,123 +2647,148 @@ void FNiagaraRendererRibbons::InitializeVertexBuffersGPU(FRHICommandListImmediat
 		InitPermutationVector.Set<FRibbonHasTwist>(GenerationConfig.HasTwist());
 		TShaderMapRef<FNiagaraRibbonVertexReductionInitializationCS> ReductionInitializationShader(GetGlobalShaderMap(GMaxRHIFeatureLevel), InitPermutationVector);
 
-		FNiagaraRibbonVertexReductionPropagateCS::FPermutationDomain  PropagationPermutationVector;
-		PropagationPermutationVector.Set<FRibbonHasFullRibbonID>(GenerationConfig.HasFullRibbonIDs());
-		PropagationPermutationVector.Set<FRibbonHasRibbonID>(GenerationConfig.HasSimpleRibbonIDs());
-		PropagationPermutationVector.Set<FRibbonWantsAutomaticTessellation>(GenerationConfig.WantsAutomaticTessellation());
-		PropagationPermutationVector.Set<FRibbonWantsConstantTessellation>(GenerationConfig.WantsConstantTessellation());
-		PropagationPermutationVector.Set<FRibbonHasTwist>(GenerationConfig.HasTwist());
-		TShaderMapRef<FNiagaraRibbonVertexReductionPropagateCS> ReductionPropgateShader(GetGlobalShaderMap(GMaxRHIFeatureLevel), PropagationPermutationVector);
-		
+		FNiagaraRibbonAggregationStepCS::FPermutationDomain StepPermutationVector;
+		StepPermutationVector.Set<FRibbonHasFullRibbonID>(GenerationConfig.HasFullRibbonIDs());
+		StepPermutationVector.Set<FRibbonHasRibbonID>(GenerationConfig.HasSimpleRibbonIDs());
+		StepPermutationVector.Set<FRibbonWantsAutomaticTessellation>(GenerationConfig.WantsAutomaticTessellation());
+		StepPermutationVector.Set<FRibbonWantsConstantTessellation>(GenerationConfig.WantsConstantTessellation());
+		StepPermutationVector.Set<FRibbonHasTwist>(GenerationConfig.HasTwist());
+		TShaderMapRef<FNiagaraRibbonAggregationStepCS> AggregationStepShader(GetGlobalShaderMap(GMaxRHIFeatureLevel), StepPermutationVector);
+
+		FNiagaraRibbonAggregationApplyCS::FPermutationDomain ApplyPermutationVector;
+		ApplyPermutationVector.Set<FRibbonHasFullRibbonID>(GenerationConfig.HasFullRibbonIDs());
+		ApplyPermutationVector.Set<FRibbonHasRibbonID>(GenerationConfig.HasSimpleRibbonIDs());
+		ApplyPermutationVector.Set<FRibbonWantsAutomaticTessellation>(GenerationConfig.WantsAutomaticTessellation());
+		ApplyPermutationVector.Set<FRibbonWantsConstantTessellation>(GenerationConfig.WantsConstantTessellation());
+		ApplyPermutationVector.Set<FRibbonHasTwist>(GenerationConfig.HasTwist());
+		TShaderMapRef<FNiagaraRibbonAggregationApplyCS> AggregationApplyShader(GetGlobalShaderMap(GMaxRHIFeatureLevel), ApplyPermutationVector);
+
+		// repeatedly run the step shader to perform the aggregation
+		FUnorderedAccessViewRHIRef CurrentAccumulationUAV;
+		FShaderResourceViewRHIRef CurrentAccumulationSRV;
+
+		// Setup buffers
 		const int32 NumPrefixScanPasses = FMath::CeilLogTwo(NumExecutableInstances);
-	
-		FNiagaraRibbonVertexReductionParameters Params;
-		FMemory::Memzero(Params);
-		Params.Common = CommonParams;
-		Params.SortedIndices = VertexBuffers.SortedIndicesBuffer.SRV;
-		Params.CurveTension = GenerationConfig.GetCurveTension();
-	
+
 		uint32 CurrentBufferOrientation = 0x0;
-		const auto SwapBuffers = [&]()
+		const auto SwapAccumulationBuffers = [&]()
 		{
 			CurrentBufferOrientation ^= 0x1;
-			const bool bComputeOnOutputBuffer = CurrentBufferOrientation == 0;
-	
-			if (bComputeOnOutputBuffer)
+
+			if (CurrentBufferOrientation)
 			{
-				Params.InputTangentsAndDistances = TempBuffers.TempDistances.SRV;
-				Params.OutputTangentsAndDistances = VertexBuffers.TangentsAndDistancesBuffer.UAV;
-				Params.InputMultiRibbonIndices = TempBuffers.TempMultiRibbon.SRV;
-				Params.OutputMultiRibbonIndices = VertexBuffers.MultiRibbonIndicesBuffer.UAV;
-				Params.InputSegments = TempBuffers.TempSegments.SRV;
-				Params.OutputSegments = VertexBuffers.SegmentsBuffer.UAV;
-				Params.InputTessellationStats = TempBuffers.TempTessellationStats[1].SRV;
-				Params.OutputTessellationStats = TempBuffers.TempTessellationStats[0].UAV;
+				CurrentAccumulationSRV = TempBuffers.TransientAccumulation[0].SRV;
+				CurrentAccumulationUAV = TempBuffers.TransientAccumulation[1].UAV;
 			}
 			else
 			{
-				Params.InputTangentsAndDistances = VertexBuffers.TangentsAndDistancesBuffer.SRV;
-				Params.OutputTangentsAndDistances = TempBuffers.TempDistances.UAV;
-				Params.InputMultiRibbonIndices = VertexBuffers.MultiRibbonIndicesBuffer.SRV;
-				Params.OutputMultiRibbonIndices = TempBuffers.TempMultiRibbon.UAV;
-				Params.InputSegments = VertexBuffers.SegmentsBuffer.SRV;
-				Params.OutputSegments = TempBuffers.TempSegments.UAV;				
-				Params.InputTessellationStats = TempBuffers.TempTessellationStats[0].SRV;
-				Params.OutputTessellationStats = TempBuffers.TempTessellationStats[1].UAV;
-			}				
-		};	
-	
-		// Setup buffers
-		if (NumPrefixScanPasses % 2 == 0)
-		{
-			CurrentBufferOrientation = 0x1;
-			SwapBuffers();
-		}
-		else
-		{
-			CurrentBufferOrientation = 0x0;
-			SwapBuffers();
-		}		
-		
-		const auto TransitionOutputBuffers = [this, &RHICmdList, &Params, &TempBuffers](ERHIAccess Previous, ERHIAccess Next)
-		{
-			FRHITransitionInfo DataBufferTransitions[] =
-			{
-				FRHITransitionInfo(Params.OutputTangentsAndDistances, Previous, Next),
-				FRHITransitionInfo(Params.OutputMultiRibbonIndices, Previous, Next),
-				FRHITransitionInfo(Params.OutputSegments, Previous, Next),
-				FRHITransitionInfo(Params.OutputTessellationStats, Previous, Next),
-			};
-			RHICmdList.Transition(MakeArrayView(DataBufferTransitions, UE_ARRAY_COUNT(DataBufferTransitions)));
+				CurrentAccumulationSRV = TempBuffers.TransientAccumulation[1].SRV;
+				CurrentAccumulationUAV = TempBuffers.TransientAccumulation[0].UAV;
+			}
 		};
-		
-		{			
-			
-			const uint32 NumThreadGroupsInitialization = FMath::DivideAndRoundUp<uint32>(NumExecutableInstances, FNiagaraRibbonComputeCommon::VertexGenReductionInitializationThreadSize);	
-			TransitionOutputBuffers(ERHIAccess::SRVMask | ERHIAccess::VertexOrIndexBuffer, ERHIAccess::UAVCompute);
-			FComputeShaderUtils::Dispatch(RHICmdList, ReductionInitializationShader, Params, FIntVector(NumThreadGroupsInitialization, 1, 1));
-			TransitionOutputBuffers(ERHIAccess::UAVCompute, ERHIAccess::SRVMask | ERHIAccess::VertexOrIndexBuffer);
-		}
-		
+
+		// init CurrentAccumulationBufferSRV/UAV
+		SwapAccumulationBuffers();
+
+		// aggregation involves calculating a per-particle value for a number of properties and then accumulating these values over all
+		// segments in the ribbons:
+		// Segment indices are initialized with a 1 for a valid segment, 0 otherwise.  Inclusive prefix sum accumulates the data
+		//	-note that we mark the OutputSegments field as -1 if it's an invalid segment (like if there's only one particle)
+		// Ribbon indices are initialized with a 1 for the start of a new ribbon, 0 otherwise.  Inclusive prefix sum accumulates the data
+
+		// initialize the output buffers and queue up data to be aggregated
 		{
-			SCOPE_CYCLE_COUNTER(STAT_NiagaraRenderRibbonsGenVerticesReductionPropagateGPU);
-			
+			FNiagaraRibbonVertexReductionParameters InitParams;
+			FMemory::Memzero(InitParams);
+			InitParams.Common = CommonParams;
+			InitParams.SortedIndices = VertexBuffers.SortedIndicesBuffer.SRV;
+			InitParams.CurveTension = GenerationConfig.GetCurveTension();
+			InitParams.OutputTangentsAndDistances = VertexBuffers.TangentsAndDistancesBuffer.UAV;
+			InitParams.OutputMultiRibbonIndices = VertexBuffers.MultiRibbonIndicesBuffer.UAV;
+			InitParams.OutputSegments = VertexBuffers.SegmentsBuffer.UAV;
+			InitParams.OutputAccumulationBuffer = CurrentAccumulationUAV;
+
+			RHICmdList.Transition(FRHITransitionInfo(InitParams.OutputTangentsAndDistances, ERHIAccess::SRVMask, ERHIAccess::UAVMask));
+			RHICmdList.Transition(FRHITransitionInfo(InitParams.OutputMultiRibbonIndices, ERHIAccess::SRVMask, ERHIAccess::UAVMask));
+			RHICmdList.Transition(FRHITransitionInfo(InitParams.OutputSegments, ERHIAccess::SRVMask, ERHIAccess::UAVMask));
+			RHICmdList.Transition(FRHITransitionInfo(InitParams.OutputAccumulationBuffer, ERHIAccess::SRVMask, ERHIAccess::UAVMask));
+
+			const uint32 NumThreadGroupsInitialization = FMath::DivideAndRoundUp<uint32>(NumExecutableInstances, FNiagaraRibbonComputeCommon::VertexGenReductionInitializationThreadSize);
+			FComputeShaderUtils::Dispatch(RHICmdList, ReductionInitializationShader, InitParams, FIntVector(NumThreadGroupsInitialization, 1, 1));
+
+			RHICmdList.Transition(FRHITransitionInfo(InitParams.OutputTangentsAndDistances, ERHIAccess::UAVMask, ERHIAccess::SRVMask));
+			RHICmdList.Transition(FRHITransitionInfo(InitParams.OutputMultiRibbonIndices, ERHIAccess::UAVMask, ERHIAccess::SRVMask));
+			RHICmdList.Transition(FRHITransitionInfo(InitParams.OutputSegments, ERHIAccess::UAVMask, ERHIAccess::SRVMask));
+			RHICmdList.Transition(FRHITransitionInfo(InitParams.OutputAccumulationBuffer, ERHIAccess::UAVMask, ERHIAccess::SRVMask));
+		}
+
+		{
+			FNiagaraRibbonAggregationStepParameters StepParams;
+			FMemory::Memzero(StepParams);
+			StepParams.Common = CommonParams;
+			StepParams.SortedIndices = VertexBuffers.SortedIndicesBuffer.SRV;
+
 			const uint32 NumThreadGroups = FMath::DivideAndRoundUp<uint32>(NumExecutableInstances, FNiagaraRibbonComputeCommon::VertexGenReductionPropagationThreadSize);
-			
-			for (Params.PrefixScanStride = 1; Params.PrefixScanStride < NumExecutableInstances; Params.PrefixScanStride *= 2)
+
+			for (StepParams.PrefixScanStride = 1; StepParams.PrefixScanStride < static_cast<uint32>(NumExecutableInstances); StepParams.PrefixScanStride *= 2)
 			{
-				SwapBuffers();
-				
-				TransitionOutputBuffers(ERHIAccess::SRVMask | ERHIAccess::VertexOrIndexBuffer, ERHIAccess::UAVCompute);
-				FComputeShaderUtils::Dispatch(RHICmdList, ReductionPropgateShader, Params, FIntVector(NumThreadGroups, 1, 1));
-				TransitionOutputBuffers(ERHIAccess::UAVCompute, ERHIAccess::SRVMask | ERHIAccess::VertexOrIndexBuffer);
+				SwapAccumulationBuffers();
+
+				StepParams.InputAccumulation = CurrentAccumulationSRV;
+				StepParams.OutputAccumulation = CurrentAccumulationUAV;
+
+				RHICmdList.Transition(FRHITransitionInfo(StepParams.OutputAccumulation, ERHIAccess::SRVMask, ERHIAccess::UAVCompute));
+				FComputeShaderUtils::Dispatch(RHICmdList, AggregationStepShader, StepParams, FIntVector(NumThreadGroups, 1, 1));
+				RHICmdList.Transition(FRHITransitionInfo(StepParams.OutputAccumulation, ERHIAccess::UAVCompute, ERHIAccess::SRVMask));
 			}
 		}
 
-		check(CurrentBufferOrientation == 0x0);		
-	}
-	
-	static constexpr int32 CommandBufferOffset = 0;
-		
-	{
-		SCOPED_DRAW_EVENT(RHICmdList, NiagaraRenderRibbonsGenVerticesReductionPhase2GPU);
-		SCOPE_CYCLE_COUNTER(STAT_NiagaraRenderRibbonsGenVerticesReductionPhase2GPU);
-		
-		FNiagaraRibbonVertexReductionFinalizationParameters FinalizationParams;
-		FMemory::Memzero(FinalizationParams);
-		FinalizationParams.Common = CommonParams;
-		FinalizationParams.SortedIndices = VertexBuffers.SortedIndicesBuffer.SRV;
-		FinalizationParams.TangentsAndDistances = VertexBuffers.TangentsAndDistancesBuffer.SRV;
-		FinalizationParams.MultiRibbonIndices = VertexBuffers.MultiRibbonIndicesBuffer.SRV;
-		FinalizationParams.Segments = VertexBuffers.SegmentsBuffer.SRV;
-		FinalizationParams.TessellationStats = TempBuffers.TempTessellationStats[0].SRV;
-		FinalizationParams.PackedPerRibbonData = VertexBuffers.RibbonLookupTableBuffer.UAV;
-		FinalizationParams.OutputCommandBuffer = VertexBuffers.GPUComputeCommandBuffer.UAV;
-		FinalizationParams.OutputCommandBufferIndex= CommandBufferOffset;
-		FinalizationParams.FinalizationThreadBlockSize = FNiagaraRibbonComputeCommon::VertexGenFinalizationThreadSize;
-			
+		// apply the aggregate data onto the output buffers
 		{
-			SCOPE_CYCLE_COUNTER(STAT_NiagaraRenderRibbonsGenVerticesReductionFinalizeGPU);
+			SwapAccumulationBuffers();
+
+			FNiagaraRibbonAggregationApplyParameters ApplyParams;
+			FMemory::Memzero(ApplyParams);
+			ApplyParams.Common = CommonParams;
+			ApplyParams.SortedIndices = VertexBuffers.SortedIndicesBuffer.SRV;
+			ApplyParams.InputAccumulation = CurrentAccumulationSRV;
+			ApplyParams.OutputTangentsAndDistances = VertexBuffers.TangentsAndDistancesBuffer.UAV;
+			ApplyParams.OutputMultiRibbonIndices = VertexBuffers.MultiRibbonIndicesBuffer.UAV;
+			ApplyParams.OutputTessellationStats = TempBuffers.TransientTessellationStats.UAV;
+			ApplyParams.OutputSegments = VertexBuffers.SegmentsBuffer.UAV;
+
+			RHICmdList.Transition(FRHITransitionInfo(ApplyParams.OutputTangentsAndDistances, ERHIAccess::SRVMask, ERHIAccess::UAVMask));
+			RHICmdList.Transition(FRHITransitionInfo(ApplyParams.OutputMultiRibbonIndices, ERHIAccess::SRVMask, ERHIAccess::UAVMask));
+			RHICmdList.Transition(FRHITransitionInfo(ApplyParams.OutputSegments, ERHIAccess::SRVMask, ERHIAccess::UAVMask));
+			RHICmdList.Transition(FRHITransitionInfo(ApplyParams.OutputTessellationStats, ERHIAccess::SRVMask, ERHIAccess::UAVMask));
+
+			const uint32 NumThreadGroups = FMath::DivideAndRoundUp<uint32>(NumExecutableInstances, FNiagaraRibbonComputeCommon::VertexGenReductionPropagationThreadSize);
+			FComputeShaderUtils::Dispatch(RHICmdList, AggregationApplyShader, ApplyParams, FIntVector(NumThreadGroups, 1, 1));
+
+			RHICmdList.Transition(FRHITransitionInfo(ApplyParams.OutputTangentsAndDistances, ERHIAccess::UAVMask, ERHIAccess::SRVMask));
+			RHICmdList.Transition(FRHITransitionInfo(ApplyParams.OutputMultiRibbonIndices, ERHIAccess::UAVMask, ERHIAccess::SRVMask));
+			RHICmdList.Transition(FRHITransitionInfo(ApplyParams.OutputSegments, ERHIAccess::UAVMask, ERHIAccess::SRVMask));
+			RHICmdList.Transition(FRHITransitionInfo(ApplyParams.OutputTessellationStats, ERHIAccess::UAVMask, ERHIAccess::SRVMask));
+		}
+
+		static constexpr int32 CommandBufferOffset = 0;
+		
+		{
+			SCOPED_DRAW_EVENT(RHICmdList, NiagaraRenderRibbonsGenVerticesReductionPhase2GPU);
+		
+			FNiagaraRibbonVertexReductionFinalizationParameters FinalizationParams;
+			FMemory::Memzero(FinalizationParams);
+			FinalizationParams.Common = CommonParams;
+			FinalizationParams.SortedIndices = VertexBuffers.SortedIndicesBuffer.SRV;
+			FinalizationParams.TangentsAndDistances = VertexBuffers.TangentsAndDistancesBuffer.SRV;
+			FinalizationParams.MultiRibbonIndices = VertexBuffers.MultiRibbonIndicesBuffer.SRV;
+			FinalizationParams.Segments = VertexBuffers.SegmentsBuffer.SRV;
+			FinalizationParams.TessellationStats = TempBuffers.TransientTessellationStats.SRV;
+			FinalizationParams.AccumulationBuffer = CurrentAccumulationSRV;
+			FinalizationParams.PackedPerRibbonData = VertexBuffers.RibbonLookupTableBuffer.UAV;
+			FinalizationParams.OutputCommandBuffer = VertexBuffers.GPUComputeCommandBuffer.UAV;
+			FinalizationParams.OutputCommandBufferIndex= CommandBufferOffset;
+			FinalizationParams.FinalizationThreadBlockSize = FNiagaraRibbonComputeCommon::VertexGenFinalizationThreadSize;
 			
 			FNiagaraRibbonVertexReductionFinalizeCS::FPermutationDomain PermutationVector;
 			PermutationVector.Set<FRibbonHasFullRibbonID>(GenerationConfig.HasFullRibbonIDs());
@@ -2712,68 +2804,68 @@ void FNiagaraRendererRibbons::InitializeVertexBuffersGPU(FRHICommandListImmediat
 				FMath::DivideAndRoundUp<uint32>(NumExecutableInstances, FNiagaraRibbonComputeCommon::VertexGenReductionFinalizationThreadSize) :
 				1;
 			RHICmdList.Transition({
-				FRHITransitionInfo(VertexBuffers.RibbonLookupTableBuffer.Buffer, ERHIAccess::SRVMask | ERHIAccess::VertexOrIndexBuffer, ERHIAccess::UAVCompute),
-				FRHITransitionInfo(VertexBuffers.GPUComputeCommandBuffer.Buffer, ERHIAccess::SRVMask | ERHIAccess::VertexOrIndexBuffer | ERHIAccess::IndirectArgs, ERHIAccess::UAVCompute)});
+				FRHITransitionInfo(VertexBuffers.RibbonLookupTableBuffer.Buffer, ERHIAccess::SRVMask, ERHIAccess::UAVCompute),
+				FRHITransitionInfo(VertexBuffers.GPUComputeCommandBuffer.Buffer, ERHIAccess::SRVMask | ERHIAccess::IndirectArgs, ERHIAccess::UAVCompute)});
 
 			FComputeShaderUtils::Dispatch(RHICmdList, ComputeShader, FinalizationParams, FIntVector(NumThreadGroups, 1, 1));
 			
 			// We don't need to transition RibbonLookupTableBuffer as it's still needed for the next shader
 			RHICmdList.Transition({
 				FRHITransitionInfo(VertexBuffers.RibbonLookupTableBuffer.Buffer, ERHIAccess::UAVCompute, ERHIAccess::UAVCompute),
-				FRHITransitionInfo(VertexBuffers.GPUComputeCommandBuffer.Buffer, ERHIAccess::UAVCompute, ERHIAccess::SRVMask | ERHIAccess::VertexOrIndexBuffer | ERHIAccess::IndirectArgs)});		
-		}		
-	}
+				FRHITransitionInfo(VertexBuffers.GPUComputeCommandBuffer.Buffer, ERHIAccess::UAVCompute, ERHIAccess::SRVMask | ERHIAccess::IndirectArgs)});		
+		}
 		
-	{
-		SCOPED_DRAW_EVENT(RHICmdList, NiagaraRenderRibbonsGenVerticesMultiRibbonInitGPU);
-		SCOPE_CYCLE_COUNTER(STAT_NiagaraRenderRibbonsGenVerticesMultiRibbonInitGPU);
-		
-		FNiagaraRibbonVertexFinalizationParameters FinalizeParams;
-		FMemory::Memzero(FinalizeParams);
-		FinalizeParams.Common = CommonParams;
-		FinalizeParams.SortedIndices = VertexBuffers.SortedIndicesBuffer.SRV;
-		FinalizeParams.TangentsAndDistances = VertexBuffers.TangentsAndDistancesBuffer.UAV;
-		FinalizeParams.PackedPerRibbonData = VertexBuffers.RibbonLookupTableBuffer.UAV;
-		FinalizeParams.CommandBuffer = VertexBuffers.GPUComputeCommandBuffer.SRV;
-		FinalizeParams.CommandBufferOffset = CommandBufferOffset;
-		
-		constexpr auto AddUVChannelParams = [](const FNiagaraRibbonUVSettings& Input, FNiagaraRibbonUVSettingsParams& Output)
 		{
-			Output.Offset = FVector2f(Input.Offset);
-			Output.Scale = FVector2f(Input.Scale);
-			Output.TilingLength = Input.TilingLength;
-			Output.DistributionMode = static_cast<int32>(Input.DistributionMode);
-			Output.LeadingEdgeMode = static_cast<int32>(Input.LeadingEdgeMode);
-			Output.TrailingEdgeMode = static_cast<int32>(Input.TrailingEdgeMode);
-			Output.bEnablePerParticleUOverride = Input.bEnablePerParticleUOverride ? 1 : 0;
-			Output.bEnablePerParticleVRangeOverride = Input.bEnablePerParticleVRangeOverride ? 1 : 0;			
-		};
+			SCOPED_DRAW_EVENT(RHICmdList, NiagaraRenderRibbonsGenVerticesMultiRibbonInitGPU);
+			SCOPE_CYCLE_COUNTER(STAT_NiagaraRenderRibbonsGenVerticesMultiRibbonInitGPU);
+		
+			FNiagaraRibbonVertexFinalizationParameters FinalizeParams;
+			FMemory::Memzero(FinalizeParams);
+			FinalizeParams.Common = CommonParams;
+			FinalizeParams.SortedIndices = VertexBuffers.SortedIndicesBuffer.SRV;
+			FinalizeParams.TangentsAndDistances = VertexBuffers.TangentsAndDistancesBuffer.UAV;
+			FinalizeParams.PackedPerRibbonData = VertexBuffers.RibbonLookupTableBuffer.UAV;
+			FinalizeParams.CommandBuffer = VertexBuffers.GPUComputeCommandBuffer.SRV;
+			FinalizeParams.CommandBufferOffset = CommandBufferOffset;
+		
+			constexpr auto AddUVChannelParams = [](const FNiagaraRibbonUVSettings& Input, FNiagaraRibbonUVSettingsParams& Output)
+			{
+				Output.Offset = FVector2f(Input.Offset);
+				Output.Scale = FVector2f(Input.Scale);
+				Output.TilingLength = Input.TilingLength;
+				Output.DistributionMode = static_cast<int32>(Input.DistributionMode);
+				Output.LeadingEdgeMode = static_cast<int32>(Input.LeadingEdgeMode);
+				Output.TrailingEdgeMode = static_cast<int32>(Input.TrailingEdgeMode);
+				Output.bEnablePerParticleUOverride = Input.bEnablePerParticleUOverride ? 1 : 0;
+				Output.bEnablePerParticleVRangeOverride = Input.bEnablePerParticleVRangeOverride ? 1 : 0;			
+			};
 	
-		AddUVChannelParams(UV0Settings, FinalizeParams.UV0Settings);
-		AddUVChannelParams(UV1Settings, FinalizeParams.UV1Settings);
+			AddUVChannelParams(UV0Settings, FinalizeParams.UV0Settings);
+			AddUVChannelParams(UV1Settings, FinalizeParams.UV1Settings);
 	
-		{
-			SCOPE_CYCLE_COUNTER(STAT_NiagaraRenderRibbonsGenVerticesMultiRibbonInitComputeGPU);
+			{
+				SCOPE_CYCLE_COUNTER(STAT_NiagaraRenderRibbonsGenVerticesMultiRibbonInitComputeGPU);
 			
-			FNiagaraRibbonUVParamCalculationCS::FPermutationDomain PermutationVector;
-			PermutationVector.Set<FRibbonHasFullRibbonID>(GenerationConfig.HasFullRibbonIDs());
-			PermutationVector.Set<FRibbonHasRibbonID>(GenerationConfig.HasSimpleRibbonIDs());
-			PermutationVector.Set<FRibbonWantsAutomaticTessellation>(GenerationConfig.WantsAutomaticTessellation());
-			PermutationVector.Set<FRibbonWantsConstantTessellation>(GenerationConfig.WantsConstantTessellation());
+				FNiagaraRibbonUVParamCalculationCS::FPermutationDomain PermutationVector;
+				PermutationVector.Set<FRibbonHasFullRibbonID>(GenerationConfig.HasFullRibbonIDs());
+				PermutationVector.Set<FRibbonHasRibbonID>(GenerationConfig.HasSimpleRibbonIDs());
+				PermutationVector.Set<FRibbonWantsAutomaticTessellation>(GenerationConfig.WantsAutomaticTessellation());
+				PermutationVector.Set<FRibbonWantsConstantTessellation>(GenerationConfig.WantsConstantTessellation());
 
-			TShaderMapRef<FNiagaraRibbonUVParamCalculationCS> ComputeShader(GetGlobalShaderMap(GMaxRHIFeatureLevel), PermutationVector);
+				TShaderMapRef<FNiagaraRibbonUVParamCalculationCS> ComputeShader(GetGlobalShaderMap(GMaxRHIFeatureLevel), PermutationVector);
 
-			// We don't need to transition RibbonLookupTableBuffer as it's still setup for UAV from the last shader
-			RHICmdList.Transition({
-				FRHITransitionInfo(VertexBuffers.RibbonLookupTableBuffer.Buffer, ERHIAccess::UAVCompute, ERHIAccess::UAVCompute),
-				FRHITransitionInfo(VertexBuffers.TangentsAndDistancesBuffer.Buffer, ERHIAccess::SRVMask | ERHIAccess::VertexOrIndexBuffer, ERHIAccess::UAVCompute)});
+				// We don't need to transition RibbonLookupTableBuffer as it's still setup for UAV from the last shader
+				RHICmdList.Transition({
+					FRHITransitionInfo(VertexBuffers.RibbonLookupTableBuffer.Buffer, ERHIAccess::UAVCompute, ERHIAccess::UAVCompute),
+					FRHITransitionInfo(VertexBuffers.TangentsAndDistancesBuffer.Buffer, ERHIAccess::SRVMask, ERHIAccess::UAVCompute)});
 
-			FComputeShaderUtils::DispatchIndirect(RHICmdList, ComputeShader, FinalizeParams, VertexBuffers.GPUComputeCommandBuffer.Buffer, CommandBufferOffset * FNiagaraRibbonCommandBufferLayout::NumElements);
+				FComputeShaderUtils::DispatchIndirect(RHICmdList, ComputeShader, FinalizeParams, VertexBuffers.GPUComputeCommandBuffer.Buffer, CommandBufferOffset * FNiagaraRibbonCommandBufferLayout::NumElements);
 
-			RHICmdList.Transition({
-				FRHITransitionInfo(VertexBuffers.TangentsAndDistancesBuffer.Buffer, ERHIAccess::UAVCompute, ERHIAccess::SRVMask | ERHIAccess::VertexOrIndexBuffer),
-				FRHITransitionInfo(VertexBuffers.RibbonLookupTableBuffer.Buffer, ERHIAccess::UAVCompute, ERHIAccess::SRVMask | ERHIAccess::VertexOrIndexBuffer)});
-		}		
+				RHICmdList.Transition({
+					FRHITransitionInfo(VertexBuffers.TangentsAndDistancesBuffer.Buffer, ERHIAccess::UAVCompute, ERHIAccess::SRVMask),
+					FRHITransitionInfo(VertexBuffers.RibbonLookupTableBuffer.Buffer, ERHIAccess::UAVCompute, ERHIAccess::SRVMask)});
+			}		
+		}
 	}
 }
 

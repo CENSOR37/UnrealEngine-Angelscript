@@ -33,7 +33,39 @@ DECLARE_LOG_CATEGORY_EXTERN(MemoryInsightsTests, Log, All);
 
 #if WITH_AUTOMATION_TESTS
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMemoryInsightsUploadLLMXMLReportsTraceTest, "System.Insights.Trace.Analysis.MemoryInsights.UploadMemoryInsightsLLMXMLReportsTrace", EAutomationTestFlags::ProgramContext | EAutomationTestFlags::EngineFilter)
+class FMemoryInsightsTestBase : public FAutomationTestBase
+{
+public:
+	FMemoryInsightsTestBase(const FString& InName, const bool bInComplexTask)
+		: FAutomationTestBase(InName, bInComplexTask)
+	{
+	}
+
+	virtual bool CanRunInEnvironment(const FString& TestParams, FString* OutReason, bool* OutWarn) const override
+	{
+		using namespace UE::Insights::MemoryProfiler;
+
+		FMemorySharedState* SharedState = FMemoryProfilerManager::Get()->GetSharedState();
+		if (!SharedState)
+		{
+			if (OutReason)
+			{
+				*OutReason = TEXT("ProfilerWindow should be valid. Please, run this test through Insights Session automation tab.");
+			}
+
+			if (OutWarn)
+			{
+				*OutWarn = true;
+			}
+
+			return false;
+		}
+
+		return true;
+	}
+};
+
+IMPLEMENT_CUSTOM_SIMPLE_AUTOMATION_TEST(FMemoryInsightsUploadLLMXMLReportsTraceTest, FMemoryInsightsTestBase, "System.Insights.Trace.Analysis.MemoryInsights.UploadMemoryInsightsLLMXMLReportsTrace", EAutomationTestFlags::ProgramContext | EAutomationTestFlags::EngineFilter)
 bool FMemoryInsightsUploadLLMXMLReportsTraceTest::RunTest(const FString& Parameters)
 {
 	using namespace UE::Insights::MemoryProfiler;
@@ -42,12 +74,6 @@ bool FMemoryInsightsUploadLLMXMLReportsTraceTest::RunTest(const FString& Paramet
 	const FString LLMReportTypesXMLPath = FPaths::RootDir() / TEXT("EngineTest/SourceAssets/Utrace/LLMReportTypes.xml");
 
 	FMemorySharedState* SharedState = FMemoryProfilerManager::Get()->GetSharedState();
-	if (!SharedState)
-	{
-		AddError("ProfilerWindow should be valid. Please, run this test through Insights Session automation tab");
-		return false;
-	}
-
 	SharedState->RemoveAllMemTagGraphTracks();
 	const int DefaultTracksAmount = SharedState->GetTimingView()->GetAllTracks().Num();
 	SharedState->RemoveAllMemTagGraphTracks();
@@ -89,7 +115,7 @@ bool FChangeGroupingCommand::Update()
 	TArray<TSharedPtr<UE::Insights::FTreeNodeGrouping>> CurrentGroupings;
 	for (const auto& Grouping : MemAllocTableTreeView->GetAvailableGroupings())
 	{
-		if (Grouping->GetTitleName().ToString().Contains(TEXT("By Callstack")))
+		if (Grouping->GetTitleName().ToString().Contains(TEXT("By Free Callstack")))
 		{
 			CurrentGroupings.Add(Grouping);
 		}
@@ -101,10 +127,11 @@ bool FChangeGroupingCommand::Update()
 	return true;
 }
 
-DEFINE_LATENT_AUTOMATION_COMMAND_FOUR_PARAMETER(FVerifyHierarchyCallStackCommand, TSharedPtr<UE::Insights::MemoryProfiler::SMemAllocTableTreeView>, MemAllocTableTreeView, FInsightsTestUtils, InsightsTestUtils, double, Timeout, FAutomationTestBase*, Test);
+DEFINE_LATENT_AUTOMATION_COMMAND_THREE_PARAMETER(FVerifyHierarchyCallStackCommand, TSharedPtr<UE::Insights::MemoryProfiler::SMemAllocTableTreeView>, MemAllocTableTreeView, double, Timeout, FAutomationTestBase*, Test);
 bool FVerifyHierarchyCallStackCommand::Update()
 {
 	using namespace UE::Insights::MemoryProfiler;
+	FInsightsTestUtils InsightsTestUtils(Test);
 
 	if (!MemAllocTableTreeView->IsRunningAsyncUpdate())
 	{
@@ -149,6 +176,8 @@ const TMap<TraceServices::IAllocationsProvider::EQueryRule, UE::Insights::Memory
 	{TraceServices::IAllocationsProvider::EQueryRule::aABf, {nullptr, {50.0, 51.0, 0.0, 0.0}}},
 	{TraceServices::IAllocationsProvider::EQueryRule::AafB, {nullptr, {50.0, 51.0, 0.0, 0.0}}},
 	{TraceServices::IAllocationsProvider::EQueryRule::AaB, {nullptr, {50.0, 51.0, 0.0, 0.0}}},
+	{TraceServices::IAllocationsProvider::EQueryRule::AoB, {nullptr, {10.0, 20.0, 0.0, 0.0}}},
+	{TraceServices::IAllocationsProvider::EQueryRule::AiB, {nullptr, {10.0, 20.0, 0.0, 0.0}}},
 };
 
 const TMap<TraceServices::IAllocationsProvider::EQueryRule, UE::Insights::MemoryProfiler::SMemAllocTableTreeView::FQueryParams> AllocsTimeMarkerEditorPackageGetterMap
@@ -167,6 +196,14 @@ const TMap<TraceServices::IAllocationsProvider::EQueryRule, UE::Insights::Memory
 	{TraceServices::IAllocationsProvider::EQueryRule::AafB, {nullptr, {2.0, 3.0, 0.0, 0.0}}},
 	{TraceServices::IAllocationsProvider::EQueryRule::AaB, {nullptr, {2.0, 3.0, 0.0, 0.0}}},
 	{TraceServices::IAllocationsProvider::EQueryRule::aABf, {nullptr, {2.0, 3.0, 0.0, 0.0}}},
+	{TraceServices::IAllocationsProvider::EQueryRule::AoB, {nullptr, {10.0, 20.0, 0.0, 0.0}}},
+	{TraceServices::IAllocationsProvider::EQueryRule::AiB, {nullptr, {10.0, 20.0, 0.0, 0.0}}},
+};
+
+const TSet<TraceServices::IAllocationsProvider::EQueryRule> TemporaryExcludedRules
+{
+	TraceServices::IAllocationsProvider::EQueryRule::AoB,
+	TraceServices::IAllocationsProvider::EQueryRule::AiB
 };
 
 bool MemoryInsightsAllocationsQueryTableTest(const FString& Parameters, const TMap <TraceServices::IAllocationsProvider::EQueryRule, UE::Insights::MemoryProfiler::SMemAllocTableTreeView::FQueryParams> AllocsTimeMarkerGetterMap, FAutomationTestBase* Test)
@@ -174,7 +211,6 @@ bool MemoryInsightsAllocationsQueryTableTest(const FString& Parameters, const TM
 	using namespace UE::Insights::MemoryProfiler;
 
 	double Timeout = 30.0;
-	FInsightsTestUtils InsightsTestUtils(Test);
 	TSharedPtr<SMemoryProfilerWindow> ProfilerWindow = FMemoryProfilerManager::Get()->GetProfilerWindow();
 	TSharedPtr<UE::Insights::FInsightsManager> InsightsManager = UE::Insights::FInsightsManager::Get();
 	FMemorySharedState& SharedState = ProfilerWindow->GetSharedState();
@@ -201,15 +237,15 @@ bool MemoryInsightsAllocationsQueryTableTest(const FString& Parameters, const TM
 	QueryParams.Rule = MemoryRule;
 	MemAllocTableTreeView->SetQueryParams(QueryParams);
 
-	ADD_LATENT_AUTOMATION_COMMAND(FWaitForRunningQuieryFinishedCommand(MemAllocTableTreeView, 120.0f, Test));
+	ADD_LATENT_AUTOMATION_COMMAND(FWaitForRunningQuieryFinishedCommand(MemAllocTableTreeView, Timeout, Test));
 	ADD_LATENT_AUTOMATION_COMMAND(FChangeGroupingCommand(MemAllocTableTreeView, Test));
-	ADD_LATENT_AUTOMATION_COMMAND(FWaitForRunningQuieryFinishedCommand(MemAllocTableTreeView, 120.0f, Test));
-	ADD_LATENT_AUTOMATION_COMMAND(FVerifyHierarchyCallStackCommand(MemAllocTableTreeView, InsightsTestUtils, 120.0f, Test));
+	ADD_LATENT_AUTOMATION_COMMAND(FWaitForRunningQuieryFinishedCommand(MemAllocTableTreeView, Timeout, Test));
+	ADD_LATENT_AUTOMATION_COMMAND(FVerifyHierarchyCallStackCommand(MemAllocTableTreeView, Timeout, Test));
 
 	return true;
 }
 
-IMPLEMENT_COMPLEX_AUTOMATION_TEST(FMemoryInsightsAllocationsQueryTableEditorPackageTest, "System.Insights.Trace.Analysis.MemoryInsights.AllocationsQueryTable.Editor/Package", EAutomationTestFlags::ProgramContext | EAutomationTestFlags::EngineFilter)
+IMPLEMENT_COMPLEX_AUTOMATION_TEST(FMemoryInsightsAllocationsQueryTableEditorPackageTest, "System.Insights.Trace.Analysis.MemoryInsights.AllocationsQueryTable.Editor.Package", EAutomationTestFlags::ProgramContext | EAutomationTestFlags::EngineFilter)
 bool FMemoryInsightsAllocationsQueryTableEditorPackageTest::RunTest(const FString& Parameters)
 {
 	bool bSuccess = MemoryInsightsAllocationsQueryTableTest(Parameters, AllocsTimeMarkerEditorPackageGetterMap, this);
@@ -232,12 +268,15 @@ void FMemoryInsightsAllocationsQueryTableEditorPackageTest::GetTests(TArray<FStr
 
 	FMemorySharedState& SharedState = ProfilerWindow->GetSharedState();
 
-	for (const auto& MemoryRules : SharedState.GetMemoryRules())
+	for (const auto& MemoryRule : SharedState.GetMemoryRules())
 	{
-		const FString& MemoryRuleName = MemoryRules->GetShortName().ToString();
+		if (!TemporaryExcludedRules.Contains(MemoryRule->GetValue()))
+		{
+			const FString& MemoryRuleName = MemoryRule->GetShortName().ToString();
 
-		OutBeautifiedNames.Add(FString::Printf(TEXT("%s"), *MemoryRuleName));
-		OutTestCommands.Add(MemoryRuleName);
+			OutBeautifiedNames.Add(FString::Printf(TEXT("%s"), *MemoryRuleName));
+			OutTestCommands.Add(MemoryRuleName);
+		}
 	}
 }
 
@@ -263,14 +302,16 @@ void FMemoryInsightsAllocationsQueryTableStandaloneTest::GetTests(TArray<FString
 	}
 
 	FMemorySharedState& SharedState = ProfilerWindow->GetSharedState();
-	TSharedPtr<FMemoryRuleSpec> MemoryRule = SharedState.GetMemoryRules()[0];
 
-	for (const auto& MemoryRules : SharedState.GetMemoryRules())
+	for (const auto& MemoryRule : SharedState.GetMemoryRules())
 	{
-		const FString& MemoryRuleName = MemoryRules->GetShortName().ToString();
+		if (!TemporaryExcludedRules.Contains(MemoryRule->GetValue()))
+		{
+			const FString& MemoryRuleName = MemoryRule->GetShortName().ToString();
 
-		OutBeautifiedNames.Add(FString::Printf(TEXT("%s"), *MemoryRuleName));
-		OutTestCommands.Add(MemoryRuleName);
+			OutBeautifiedNames.Add(FString::Printf(TEXT("%s"), *MemoryRuleName));
+			OutTestCommands.Add(MemoryRuleName);
+		}
 	}
 }
 

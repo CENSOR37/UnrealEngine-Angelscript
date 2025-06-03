@@ -13,7 +13,10 @@
 
 #include "InterchangeGenericMeshPipeline.generated.h"
 
+#define UE_API INTERCHANGEPIPELINES_API
+
 class UInterchangeGenericAssetsPipeline;
+class UInterchangeGeometryCacheFactoryNode;
 class UInterchangeMeshNode;
 class UInterchangePipelineMeshesUtilities;
 class UInterchangeSceneNode;
@@ -25,14 +28,14 @@ class UInterchangeStaticMeshLodDataNode;
 class UPhysicsAsset;
 
 /* Hide drop down will make sure the class is not showing in the class picker */
-UCLASS(BlueprintType, hidedropdown)
-class INTERCHANGEPIPELINES_API UInterchangeGenericMeshPipeline : public UInterchangePipelineBase
+UCLASS(MinimalAPI, BlueprintType, hidedropdown)
+class UInterchangeGenericMeshPipeline : public UInterchangePipelineBase
 {
 	GENERATED_BODY()
 
 public:
 	//IInterchangeGenericPipelineCategoryInterface
-	static FString GetPipelineCategory(UClass* AssetClass);
+	static UE_API FString GetPipelineCategory(UClass* AssetClass);
 
 	//Common Meshes Properties Settings Pointer
 	UPROPERTY(Transient)
@@ -92,6 +95,10 @@ public:
 	/** Type used to generate a collision when no custom collisions are present in the file. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Static Meshes", meta = (ScriptName = "FallbackCollisionType", DisplayName = "Fallback Collision Type", SubCategory = "Collision", editcondition = "bCollision == true"))
 	EInterchangeMeshCollision Collision = EInterchangeMeshCollision::Convex18DOP;
+	
+	/** Sets whether to generate collision shapes even if the provided mesh data doesn't match the requested collision shape very well */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Static Meshes", meta = (SubCategory = "Collision", editcondition = "bCollision == true", PipelineInternalEditionData = "True"))
+	bool bForceCollisionPrimitiveGeneration = false;
 
 	//////	Static Meshes Build settings Properties //////
 
@@ -241,31 +248,80 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skeletal Meshes", meta = (SubCategory = "Build"))
 	int32 BoneInfluenceLimit = 0;
 
-	virtual void AdjustSettingsForContext(const FInterchangePipelineContextParams& ContextParams) override;
+	//////	GEOMETRY_CACHES_CATEGORY Properties //////
 
-	virtual void PreDialogCleanup(const FName PipelineStackName) override;
+	/** If enabled, imports all geometry cache assets found in the sources. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Geometry Caches")
+	bool bImportGeometryCaches = true;
+
+	/** Whether or not to merge all vertex animation into one track */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Geometry Caches")
+	bool bFlattenTracks = true;
+
+	/** Precision used for compressing vertex positions (lower = better result but less compression, higher = more lossy compression but smaller size) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Geometry Caches", meta = (ClampMin = "0.000001", ClampMax = "1000", UIMin = "0.0001", UIMax = "10"))
+	float CompressedPositionPrecision = 0.01f;
+
+	/** Bit-precision used for compressing texture coordinates (hight = better result but less compression, lower = more lossy compression but smaller size) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Geometry Caches", meta = (ClampMin = "1", ClampMax = "31", UIMin = "4", UIMax = "16"))
+	int32 CompressedTextureCoordinatesNumberOfBits = 10;
+
+	/** If enabled, override the imported animation range. Otherwise, the imported range is automatically set to the range of non-empty animated frames */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Geometry Caches", meta = (SubCategory = "Sampling"))
+	bool bOverrideTimeRange = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Geometry Caches", meta = (SubCategory = "Sampling", editcondition = "bOverrideTimeRange == true"))
+	int32 FrameStart = 0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Geometry Caches", meta = (SubCategory = "Sampling", editcondition = "bOverrideTimeRange == true"))
+	int32 FrameEnd = 1;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Geometry Caches", AdvancedDisplay)
+	EInterchangeMotionVectorsHandling MotionVectors = EInterchangeMotionVectorsHandling::NoMotionVectors;
+
+	/**
+	 * Force the preprocessor to only do optimization once instead of when the preprocessor decides. This may lead to some problems with certain meshes but makes sure motion
+	 * blur always works if the topology is constant. 
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Geometry Caches", AdvancedDisplay)
+	bool bApplyConstantTopologyOptimizations = false;
+
+	/**
+	 * Store the imported vertex numbers. This lets you know the vertex numbers inside the DCC.
+	 * The values of each vertex number will range from 0 to 7 for a cube. Even if the number of positions might be 24.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Geometry Caches", AdvancedDisplay)
+	bool bStoreImportedVertexNumbers = false;
+
+	/** Optimizes index buffers for each unique frame, to allow better cache coherency on the GPU. Very costly and time-consuming process, recommended to OFF. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Geometry Caches", AdvancedDisplay)
+	bool bOptimizeIndexBuffers = false;
+
+	UE_API virtual void AdjustSettingsForContext(const FInterchangePipelineContextParams& ContextParams) override;
+
+	UE_API virtual void PreDialogCleanup(const FName PipelineStackName) override;
 
 #if WITH_EDITOR
-	virtual bool IsPropertyChangeNeedRefresh(const FPropertyChangedEvent& PropertyChangedEvent) const override;
-	virtual bool GetPropertyPossibleValues(const FName PropertyPath, TArray<FString>& PossibleValues) override;
+	UE_API virtual bool IsPropertyChangeNeedRefresh(const FPropertyChangedEvent& PropertyChangedEvent) const override;
+	UE_API virtual bool GetPropertyPossibleValues(const FName PropertyPath, TArray<FString>& PossibleValues) override;
 
-	virtual void GetSupportAssetClasses(TArray<UClass*>& PipelineSupportAssetClasses) const override;
+	UE_API virtual void GetSupportAssetClasses(TArray<UClass*>& PipelineSupportAssetClasses) const override;
 #endif
 
-	static UInterchangePipelineMeshesUtilities* CreateMeshPipelineUtilities(UInterchangeBaseNodeContainer* InBaseNodeContainer
+	static UE_API UInterchangePipelineMeshesUtilities* CreateMeshPipelineUtilities(UInterchangeBaseNodeContainer* InBaseNodeContainer
 		, const UInterchangeGenericMeshPipeline* Pipeline);
 
 protected:
-	virtual void ExecutePipeline(UInterchangeBaseNodeContainer* InBaseNodeContainer, const TArray<UInterchangeSourceData*>& InSourceDatas, const FString& ContentBasePath) override;
+	UE_API virtual void ExecutePipeline(UInterchangeBaseNodeContainer* InBaseNodeContainer, const TArray<UInterchangeSourceData*>& InSourceDatas, const FString& ContentBasePath) override;
 
-	virtual void ExecutePostImportPipeline(const UInterchangeBaseNodeContainer* InBaseNodeContainer, const FString& NodeKey, UObject* CreatedAsset, bool bIsAReimport) override;
+	UE_API virtual void ExecutePostImportPipeline(const UInterchangeBaseNodeContainer* InBaseNodeContainer, const FString& NodeKey, UObject* CreatedAsset, bool bIsAReimport) override;
 
 	virtual bool CanExecuteOnAnyThread(EInterchangePipelineTask PipelineTask) override
 	{
 		return true;
 	}
 
-	virtual void SetReimportSourceIndex(UClass* ReimportObjectClass, const int32 SourceFileIndex) override;
+	UE_API virtual void SetReimportSourceIndex(UClass* ReimportObjectClass, const int32 SourceFileIndex) override;
 
 #if WITH_EDITOR
 	/**
@@ -276,7 +332,7 @@ protected:
 	 * @param Struct - The struct that has the referenced properties
 	 * 
 	 */
-	static bool DoClassesIncludeAllEditableStructProperties(const TArray<const UClass*>& Classes, const UStruct* Struct);
+	static UE_API bool DoClassesIncludeAllEditableStructProperties(const TArray<const UClass*>& Classes, const UStruct* Struct);
 #endif
 
 private:
@@ -284,7 +340,7 @@ private:
 	/* Meshes utilities, to parse the translated graph and extract the meshes informations. */
 	TObjectPtr<UInterchangePipelineMeshesUtilities> PipelineMeshesUtilities = nullptr;
 
-	static bool IsImpactingAnyMeshesRecursive(const UInterchangeSceneNode* SceneNode
+	static UE_API bool IsImpactingAnyMeshesRecursive(const UInterchangeSceneNode* SceneNode
 		, const UInterchangeBaseNodeContainer* InBaseNodeContainer
 		, const TArray<FString>& StaticMeshNodeUids
 		, TMap<const UInterchangeSceneNode*, bool>& CacheProcessSceneNodes);
@@ -295,7 +351,7 @@ private:
 	/**
 	 * This function will create any skeletalmesh we need to create according to the pipeline options
 	 */
-	void ExecutePreImportPipelineSkeletalMesh();
+	UE_API void ExecutePreImportPipelineSkeletalMesh();
 
 	/** Skeleton factory assets nodes */
 	TArray<UInterchangeSkeletonFactoryNode*> SkeletonFactoryNodes;
@@ -307,30 +363,30 @@ private:
 	 * This function can create a UInterchangeSkeletalMeshFactoryNode
 	 * @param MeshUidsPerLodIndex - The MeshUids can represent a SceneNode pointing on a MeshNode or directly a MeshNode
 	 */
-	UInterchangeSkeletalMeshFactoryNode* CreateSkeletalMeshFactoryNode(const FString& RootJointUid, const TMap<int32, TArray<FString>>& MeshUidsPerLodIndex);
+	UE_API UInterchangeSkeletalMeshFactoryNode* CreateSkeletalMeshFactoryNode(const FString& RootJointUid, const TMap<int32, TArray<FString>>& MeshUidsPerLodIndex);
 
 	/** This function can create a UInterchangeSkeletalMeshLodDataNode which represent the LOD data need by the factory to create a lod mesh */
-	UInterchangeSkeletalMeshLodDataNode* CreateSkeletalMeshLodDataNode(const FString& NodeName, const FString& NodeUniqueID);
+	UE_API UInterchangeSkeletalMeshLodDataNode* CreateSkeletalMeshLodDataNode(const FString& NodeName, const FString& NodeUniqueID, const FString& ParentNodeUniqueID);
 
 	/**
 	 * This function add all lod data node to the skeletal mesh.
 	 * @param NodeUidsPerLodIndex - The NodeUids can be a UInterchangeSceneNode or a UInterchangeMeshNode. The scene node can bake each instance of the mesh versus the mesh node will import only the modelled mesh.
 	 */
-	void AddLodDataToSkeletalMesh(const UInterchangeSkeletonFactoryNode* SkeletonFactoryNode, UInterchangeSkeletalMeshFactoryNode* SkeletalMeshFactoryNode, const TMap<int32, TArray<FString>>& NodeUidsPerLodIndex);
+	UE_API void AddLodDataToSkeletalMesh(const UInterchangeSkeletonFactoryNode* SkeletonFactoryNode, UInterchangeSkeletalMeshFactoryNode* SkeletalMeshFactoryNode, const TMap<int32, TArray<FString>>& NodeUidsPerLodIndex);
 
 	/**
 	 * This function will finish creating the skeletalmesh asset
 	 */
-	void PostImportSkeletalMesh(UObject* CreatedAsset, const UInterchangeFactoryBaseNode* FactoryNode);
+	UE_API void PostImportSkeletalMesh(UObject* CreatedAsset, const UInterchangeFactoryBaseNode* FactoryNode);
 
 	/**
 	 * This function will finish creating the physics asset with the skeletalmesh render data
 	 */
-	void PostImportPhysicsAssetImport(UObject* CreatedAsset, const UInterchangeFactoryBaseNode* FactoryNode);
+	UE_API void PostImportPhysicsAssetImport(UObject* CreatedAsset, const UInterchangeFactoryBaseNode* FactoryNode);
 public:
 	
 	/** Specialize for skeletalmesh */
-	void ImplementUseSourceNameForAssetOptionSkeletalMesh(const int32 MeshesImportedNodeCount, const bool bUseSourceNameForAsset, const FString& AssetName);
+	UE_API void ImplementUseSourceNameForAssetOptionSkeletalMesh(const int32 MeshesImportedNodeCount, const bool bUseSourceNameForAsset, const FString& AssetName);
 
 private:
 	/* Skeletal mesh API END                                                */
@@ -343,7 +399,7 @@ private:
 	/**
 	 * This function will create any skeletalmesh we need to create according to the pipeline options
 	 */
-	void ExecutePreImportPipelineStaticMesh();
+	UE_API void ExecutePreImportPipelineStaticMesh();
 
 	/** Static mesh factory assets nodes */
 	TArray<UInterchangeStaticMeshFactoryNode*> StaticMeshFactoryNodes;
@@ -352,21 +408,21 @@ private:
 	 * This function can create a UInterchangeStaticMeshFactoryNode
 	 * @param MeshUidsPerLodIndex - The MeshUids can represent a SceneNode pointing on a MeshNode or directly a MeshNode
 	 */
-	UInterchangeStaticMeshFactoryNode* CreateStaticMeshFactoryNode(const TMap<int32, TArray<FString>>& MeshUidsPerLodIndex, const TArray<FString>& ReferencingMeshInstanceUids = TArray<FString>());
+	UE_API UInterchangeStaticMeshFactoryNode* CreateStaticMeshFactoryNode(const TMap<int32, TArray<FString>>& MeshUidsPerLodIndex);
 
 	/** This function can create a UInterchangeStaticMeshLodDataNode which represents the LOD data needed by the factory to create a lod mesh */
-	UInterchangeStaticMeshLodDataNode* CreateStaticMeshLodDataNode(const FString& NodeName, const FString& NodeUniqueID);
+	UE_API UInterchangeStaticMeshLodDataNode* CreateStaticMeshLodDataNode(const FString& NodeName, const FString& NodeUniqueID);
 
 	/**
 	 * This function add all lod data nodes to the static mesh.
 	 * @param NodeUidsPerLodIndex - The NodeUids can be a UInterchangeSceneNode or a UInterchangeMeshNode. The scene node can bake each instance of the mesh versus the mesh node will import only the modelled mesh.
 	 */
-	void AddLodDataToStaticMesh(UInterchangeStaticMeshFactoryNode* StaticMeshFactoryNode, const TMap<int32, TArray<FString>>& NodeUidsPerLodIndex);
+	UE_API void AddLodDataToStaticMesh(UInterchangeStaticMeshFactoryNode* StaticMeshFactoryNode, const TMap<int32, TArray<FString>>& NodeUidsPerLodIndex);
 
 	/**
 	 * Return a reasonable UID and display label for a new mesh factory node.
 	 */
-	bool MakeMeshFactoryNodeUidAndDisplayLabel(const TMap<int32, TArray<FString>>& MeshUidsPerLodIndex, int32 LodIndex, FString& NewMeshUid, FString& DisplayLabel);
+	UE_API bool MakeMeshFactoryNodeUidAndDisplayLabel(const TMap<int32, TArray<FString>>& MeshUidsPerLodIndex, int32 LodIndex, FString& NewMeshUid, FString& DisplayLabel);
 
 	/* Static mesh API END                                                */
 	/************************************************************************/
@@ -374,16 +430,43 @@ private:
 	/**
 	 * Fill all reference parameter from the translated node found in the container
 	 */
-	void GetMeshesInformationFromTranslatedData(const UInterchangeBaseNodeContainer* InBaseNodeContainer
+	UE_API void GetMeshesInformationFromTranslatedData(const UInterchangeBaseNodeContainer* InBaseNodeContainer
 		, bool& bAutoDetectConvertStaticMeshToSkeletalMesh
 		, bool& bContainStaticMesh
 		, bool& bContainSkeletalMesh
+		, bool& bContainGeometryCache
 		, bool& bContainStaticMeshAnimationNode
 		, bool& bIgnoreStaticMeshes) const;
 
+	/************************************************************************/
+	/* Geometry cache API BEGIN                                             */
+	
+	/**
+	 * This function will create any geometry cache we need to create according to the pipeline options
+	 */
+	UE_API void ExecutePreImportPipelineGeometryCache();
+
+	/** Geometry cache factory assets nodes */
+	TArray<UInterchangeGeometryCacheFactoryNode*> GeometryCacheFactoryNodes;
+
+	/**
+	 * This function can create a UInterchangeGeometryCacheFactoryNode
+	 * @param MeshUids - The MeshUids can represent a SceneNode pointing on a MeshNode or directly a MeshNode
+	 */
+	UE_API UInterchangeGeometryCacheFactoryNode* CreateGeometryCacheFactoryNode(const TArray<FString>& MeshUids);
+
+	/**
+	 * This function add all mesh nodes to the geometry cache.
+	 * @param MeshUids - The MeshUids can be a UInterchangeSceneNode or a UInterchangeMeshNode.
+	 */
+	UE_API void AddMeshesToGeometryCache(UInterchangeGeometryCacheFactoryNode* GeometryCacheFactoryNode, const TArray<FString>& NodeUids);
+
+	/* Geometry cache API END                                               */
+	/************************************************************************/
+
 public:
 
-		virtual void PostLoad() override;
+		UE_API virtual void PostLoad() override;
 
 protected:
 	UInterchangeBaseNodeContainer* BaseNodeContainer = nullptr;
@@ -392,3 +475,4 @@ protected:
 };
 
 
+#undef UE_API

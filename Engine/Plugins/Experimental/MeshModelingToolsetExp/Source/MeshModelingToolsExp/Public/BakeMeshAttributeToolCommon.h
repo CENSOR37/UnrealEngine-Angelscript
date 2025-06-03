@@ -31,8 +31,8 @@ enum class EBakeNormalSpace
 };
 
 
-UCLASS()
-class MESHMODELINGTOOLSEXP_API UBakeInputMeshProperties : public UInteractiveToolPropertySet
+UCLASS(MinimalAPI)
+class UBakeInputMeshProperties : public UInteractiveToolPropertySet
 {
 	GENERATED_BODY()
 public:
@@ -133,8 +133,8 @@ public:
 };
 
 
-UCLASS()
-class MESHMODELINGTOOLSEXP_API UBakeNormalMapToolProperties : public UInteractiveToolPropertySet
+UCLASS(MinimalAPI)
+class UBakeNormalMapToolProperties : public UInteractiveToolPropertySet
 {
 	GENERATED_BODY()
 public:
@@ -142,8 +142,8 @@ public:
 };
 
 
-UCLASS()
-class MESHMODELINGTOOLSEXP_API UBakeOcclusionMapToolProperties : public UInteractiveToolPropertySet
+UCLASS(MinimalAPI)
+class UBakeOcclusionMapToolProperties : public UInteractiveToolPropertySet
 {
 	GENERATED_BODY()
 public:
@@ -207,8 +207,8 @@ enum class EBakeCurvatureClampMode
 };
 
 
-UCLASS()
-class MESHMODELINGTOOLSEXP_API UBakeCurvatureMapToolProperties : public UInteractiveToolPropertySet
+UCLASS(MinimalAPI)
+class UBakeCurvatureMapToolProperties : public UInteractiveToolPropertySet
 {
 	GENERATED_BODY()
 public:
@@ -234,8 +234,8 @@ public:
 };
 
 
-UCLASS()
-class MESHMODELINGTOOLSEXP_API UBakeUVShellMapToolProperties : public UInteractiveToolPropertySet
+UCLASS(MinimalAPI)
+class UBakeUVShellMapToolProperties : public UInteractiveToolPropertySet
 {
 	GENERATED_BODY()
 public:
@@ -261,8 +261,45 @@ public:
 };
 
 
-UCLASS()
-class MESHMODELINGTOOLSEXP_API UBakeTexture2DProperties : public UInteractiveToolPropertySet
+UENUM()
+enum class EBakeHeightRangeMode
+{
+	/** Height range defined in absolute units in object space */
+	Absolute,
+	/** Height range defined as a ratio of the maximal bounding box axis */
+	RelativeBounds
+};
+
+
+UCLASS(MinimalAPI)
+class UBakeHeightMapToolProperties : public UInteractiveToolPropertySet
+{
+	GENERATED_BODY()
+public:
+	/** The coordinate space to compute height */
+	UPROPERTY(EditAnywhere, Category = HeightOutput)
+	EBakeHeightRangeMode HeightRangeMode = EBakeHeightRangeMode::Absolute;
+
+	/** The inner height map distance from the low poly mesh, in object space units. This value maps to black. */
+	UPROPERTY(EditAnywhere, Category = HeightOutput, meta=(EditConditionHides,EditCondition="HeightRangeMode == EBakeHeightRangeMode::Absolute", UIMin=-100.0f, UIMax=100.0f))
+	float InnerDistance = -1.0f;
+
+	/** The outer height map distance from the low poly mesh, in object space units. This value maps to white. */
+	UPROPERTY(EditAnywhere, Category = HeightOutput, meta=(EditConditionHides,EditCondition="HeightRangeMode == EBakeHeightRangeMode::Absolute", UIMin=-100.0f, UIMax=100.0f))
+	float OuterDistance = 1.0f;
+
+	/** The inner height map distance from the low poly mesh, as a ratio of the maximum bounding box axis. This value maps to black. */
+	UPROPERTY(EditAnywhere, Category = HeightOutput, meta=(EditConditionHides,EditCondition="HeightRangeMode == EBakeHeightRangeMode::RelativeBounds", ClampMin=-1.0f, ClampMax=1.0f))
+	float InnerBoundsDistance = -0.1f;
+
+	/** The outer height map distance from the low poly mesh, as a ratio of the maximum bounding box axis. This value maps to white. */
+	UPROPERTY(EditAnywhere, Category = HeightOutput, meta=(EditConditionHides,EditCondition="HeightRangeMode == EBakeHeightRangeMode::RelativeBounds", ClampMin=-1.0f, ClampMax=1.0f))
+	float OuterBoundsDistance = 0.1f;
+};
+
+
+UCLASS(MinimalAPI)
+class UBakeTexture2DProperties : public UInteractiveToolPropertySet
 {
 	GENERATED_BODY()
 public:
@@ -286,8 +323,8 @@ public:
 };
 
 
-UCLASS()
-class MESHMODELINGTOOLSEXP_API UBakeMultiTexture2DProperties : public UInteractiveToolPropertySet
+UCLASS(MinimalAPI)
+class UBakeMultiTexture2DProperties : public UInteractiveToolPropertySet
 {
 	GENERATED_BODY()
 public:
@@ -319,8 +356,8 @@ public:
 };
 
 
-UCLASS()
-class MESHMODELINGTOOLSEXP_API UBakeVisualizationProperties : public UInteractiveToolPropertySet
+UCLASS(MinimalAPI)
+class UBakeVisualizationProperties : public UInteractiveToolPropertySet
 {
 	GENERATED_BODY()
 public:
@@ -406,6 +443,26 @@ struct FMeshPropertyMapSettings
 	bool operator==(const FMeshPropertyMapSettings& Other) const
 	{
 		return Dimensions == Other.Dimensions;
+	}
+};
+
+struct FHeightMapSettings
+{
+	FImageDimensions Dimensions;
+	int32 HeightRangeMode = 0;
+	float InnerDistance = -1.0f;
+	float OuterDistance = 1.0f;
+	float InnerBoundsDistance = -0.1f;
+	float OuterBoundsDistance = 0.1f;
+
+	bool operator==(const FHeightMapSettings& Other) const
+	{
+		return Dimensions == Other.Dimensions
+		&& HeightRangeMode == Other.HeightRangeMode
+		&& InnerDistance == Other.InnerDistance
+		&& OuterDistance == Other.OuterDistance
+		&& InnerBoundsDistance == Other.InnerBoundsDistance
+		&& OuterBoundsDistance == Other.OuterBoundsDistance;
 	}
 };
 

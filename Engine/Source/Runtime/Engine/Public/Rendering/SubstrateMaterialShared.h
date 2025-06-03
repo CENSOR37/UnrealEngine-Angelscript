@@ -36,7 +36,26 @@ enum ESubstrateBsdfFeature
 	ESubstrateBsdfFeature_Glint                            = 1u<<6u,
 	ESubstrateBsdfFeature_SpecularProfile                  = 1u<<7u,
 	ESubstrateBsdfFeature_Eye                              = 1u<<8u,
-	ESubstrateBsdfFeature_Hair                             = 1u<<9u
+	ESubstrateBsdfFeature_EyeIrisNormalPluggedIn           = 1u<<9u,
+	ESubstrateBsdfFeature_EyeIrisTangentPluggedIn          = 1u<<10u,
+	ESubstrateBsdfFeature_Hair                             = 1u<<11u,
+
+	// Complexity masks
+	ESubstrateBsdfFeature_SingleMask =	
+		  ESubstrateBsdfFeature_EdgeColor
+		| ESubstrateBsdfFeature_Fuzz
+		| ESubstrateBsdfFeature_SSS
+		| ESubstrateBsdfFeature_SecondRoughnessOrSimpleClearCoat
+		| ESubstrateBsdfFeature_MFPPluggedIn,
+
+	ESubstrateBsdfFeature_ComplexMask = 
+		  ESubstrateBsdfFeature_Anisotropy
+		| ESubstrateBsdfFeature_SpecularProfile
+		| ESubstrateBsdfFeature_Eye
+		| ESubstrateBsdfFeature_Hair,
+
+	ESubstrateBsdfFeature_ComplexSpecialMask = 
+		  ESubstrateBsdfFeature_Glint
 };
 
 struct FSubstrateOperator
@@ -65,6 +84,7 @@ public:
 	LAYOUT_FIELD_EDITORONLY(FSubstrateRegisteredSharedLocalBasis, BSDFRegisteredSharedLocalBasis);
 	LAYOUT_FIELD_EDITORONLY(uint32,BSDFFeatures);
 	LAYOUT_FIELD_EDITORONLY(uint8, SubUsage);		// Sometimes, Unlit or Weight operators are used to transport data for other meaning (e.g. Light Function or ConvertToDecal)
+	LAYOUT_FIELD_EDITORONLY(uint8, SubSurfaceType);
 
 	LAYOUT_FIELD_EDITORONLY(uint8, bBSDFWritesEmissive);
 	LAYOUT_FIELD_EDITORONLY(uint8, bBSDFWritesAmbientOcclusion);

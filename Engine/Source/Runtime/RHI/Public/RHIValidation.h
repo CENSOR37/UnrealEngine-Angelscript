@@ -340,6 +340,22 @@ public:
 		return RHI->RHICreateBoundShaderState(VertexDeclaration, VertexShader, PixelShader, GeometryShader);
 	}
 
+#if PLATFORM_SUPPORTS_MESH_SHADERS && PLATFORM_USE_FALLBACK_PSO
+	/**
+	* Creates a bound shader state instance which encapsulates an amplification shader, a mesh shader, and pixel shader
+	* CAUTION: Even though this is marked as threadsafe, it is only valid to call from the render thread or the RHI thread. It need not be threadsafe unless the RHI support parallel translation.
+	* CAUTION: Platforms that support RHIThread but don't actually have a threadsafe implementation must flush internally with FScopedRHIThreadStaller StallRHIThread(FRHICommandListExecutor::GetImmediateCommandList()); when the call is from the render thread
+	* @param AmplificationShader - existing amplification shader
+	* @param MeshShader - existing mesh shader
+	* @param PixelShader - existing pixel shader
+	*/
+	// FlushType: Thread safe, but varies depending on the RHI
+	virtual FBoundShaderStateRHIRef RHICreateBoundShaderState(FRHIAmplificationShader* AmplificationShader, FRHIMeshShader* MeshShader, FRHIPixelShader* PixelShader) override final
+	{
+		return RHI->RHICreateBoundShaderState(AmplificationShader, MeshShader, PixelShader);
+	}
+#endif
+
 	/**
 	* Creates a graphics pipeline state object (PSO) that represents a complete gpu pipeline for rendering.
 	* This function should be considered expensive to call at runtime and may cause hitches as pipelines are compiled.
@@ -362,9 +378,9 @@ public:
 		return PSO;
 	}
 
-	virtual TRefCountPtr<FRHIComputePipelineState> RHICreateComputePipelineState(FRHIComputeShader* ComputeShader) override final
+	virtual TRefCountPtr<FRHIComputePipelineState> RHICreateComputePipelineState(const FComputePipelineStateInitializer& Initializer) override final
 	{
-		return RHI->RHICreateComputePipelineState(ComputeShader);
+		return RHI->RHICreateComputePipelineState(Initializer);
 	}
 
 	virtual FGraphicsPipelineStateRHIRef RHICreateGraphicsPipelineState(const FGraphicsPipelineStateInitializer& Initializer, FRHIPipelineBinaryLibrary* PipelineBinary) override final
@@ -378,9 +394,9 @@ public:
 		return PSO;
 	}
 
-	virtual TRefCountPtr<FRHIComputePipelineState> RHICreateComputePipelineState(FRHIComputeShader* ComputeShader, FRHIPipelineBinaryLibrary* PipelineBinary) override final
+	virtual TRefCountPtr<FRHIComputePipelineState> RHICreateComputePipelineState(const FComputePipelineStateInitializer& Initializer, FRHIPipelineBinaryLibrary* PipelineBinary) override final
 	{
-		return RHI->RHICreateComputePipelineState(ComputeShader, PipelineBinary);
+		return RHI->RHICreateComputePipelineState(Initializer, PipelineBinary);
 	}
 
 	/**
@@ -418,27 +434,26 @@ public:
 		});
 	}
 
-	/**
-	* @param ResourceArray - An optional pointer to a resource array containing the resource's data.
-	*/
-	virtual FBufferRHIRef RHICreateBuffer(FRHICommandListBase& RHICmdList, FRHIBufferDesc const& Desc, ERHIAccess ResourceState, FRHIResourceCreateInfo& CreateInfo) override final
+	struct FRHIValidationBufferInitializer : public FRHIBufferInitializer
 	{
-		if (EnumHasAnyFlags(Desc.Usage, BUF_ReservedResource))
+		FRHIValidationBufferInitializer(const FRHIBufferCreateDesc& CreateDesc, FRHIBufferInitializer&& InOther)
+			: FRHIBufferInitializer(MoveTemp(InOther))
 		{
-			RHI_VALIDATION_CHECK(GRHIGlobals.ReservedResources.Supported, TEXT("Reserved buffers are not supported by current RHI"));
-			RHI_VALIDATION_CHECK(!EnumHasAnyFlags(Desc.Usage, BUF_AnyDynamic), TEXT("Reserved buffers must not be dynamic"));
-			RHI_VALIDATION_CHECK(Desc.Stride <= GRHIGlobals.ReservedResources.TileSizeInBytes, TEXT("Reserved buffer stride must not be greater than reserved resource tile size"));
-		}
+			FFinalizeCallback OriginalFinalizeCallback = MoveTemp(FinalizeCallback);
+			FinalizeCallback = [OriginalFinalizeCallback = MoveTemp(OriginalFinalizeCallback), InitialState = CreateDesc.InitialState](FRHICommandListBase& RHICmdList)
+				{
+					FBufferRHIRef Buffer = OriginalFinalizeCallback(RHICmdList);
 
-		if (CreateInfo.ResourceArray && RHICmdList.IsInsideRenderPass())
-		{
-			FString Msg = FString::Printf(TEXT("Creating buffers with initial data during a render pass is not supported, buffer name: \"%s\""), CreateInfo.DebugName);
-			RHI_VALIDATION_CHECK(false, *Msg);
-		}
+					Buffer->InitBarrierTracking(InitialState, Buffer->GetName());
 
-		FBufferRHIRef Buffer = RHI->RHICreateBuffer(RHICmdList, Desc, ResourceState, CreateInfo);
-		Buffer->InitBarrierTracking(ResourceState, CreateInfo.DebugName);
-		return Buffer;
+					return Buffer;
+				};
+		}
+	};
+
+	[[nodiscard]] virtual FRHIBufferInitializer RHICreateBufferInitializer(FRHICommandListBase& RHICmdList, const FRHIBufferCreateDesc& CreateDesc) final override
+	{
+		return FRHIValidationBufferInitializer(CreateDesc, RHI->RHICreateBufferInitializer(RHICmdList, CreateDesc));
 	}
 
 	// FlushType: Flush RHI Thread
@@ -455,6 +470,13 @@ public:
 		RHI->RHIUnlockBufferMGPU(RHICmdList, Buffer, GPUIndex);
 	}
 
+#if ENABLE_LOW_LEVEL_MEM_TRACKER || UE_MEMORY_TRACE_ENABLED
+	virtual void RHIUpdateAllocationTags(class FRHICommandListBase& RHICmdList, FRHIBuffer* Buffer) override final
+	{
+		RHI->RHIUpdateAllocationTags(RHICmdList, Buffer);
+	}
+#endif
+
 	virtual FTextureReferenceRHIRef RHICreateTextureReference(FRHICommandListBase& RHICmdList, FRHITexture* InReferencedTexture)
 	{
 		return RHI->RHICreateTextureReference(RHICmdList, InReferencedTexture);
@@ -464,14 +486,8 @@ public:
 		RHI->RHIUpdateTextureReference(RHICmdList, TextureRef, NewTexture);
 	}
 
-	virtual FShaderResourceViewRHIRef RHICreateShaderResourceView(class FRHICommandListBase& RHICmdList, FRHIViewableResource* Resource, FRHIViewDesc const& ViewDesc) override final
-	{
-		return RHI->RHICreateShaderResourceView(RHICmdList, Resource, ViewDesc);
-	}
-	virtual FUnorderedAccessViewRHIRef RHICreateUnorderedAccessView(class FRHICommandListBase& RHICmdList, FRHIViewableResource* Resource, FRHIViewDesc const& ViewDesc) override final
-	{
-		return RHI->RHICreateUnorderedAccessView(RHICmdList, Resource, ViewDesc);
-	}
+	virtual FShaderResourceViewRHIRef RHICreateShaderResourceView(class FRHICommandListBase& RHICmdList, FRHIViewableResource* Resource, FRHIViewDesc const& ViewDesc) override final;
+	virtual FUnorderedAccessViewRHIRef RHICreateUnorderedAccessView(class FRHICommandListBase& RHICmdList, FRHIViewableResource* Resource, FRHIViewDesc const& ViewDesc) override final;
 
 	virtual FRHIResourceCollectionRef RHICreateResourceCollection(FRHICommandListBase& RHICmdList, TConstArrayView<FRHIResourceCollectionMember> InMembers)
 	{
@@ -592,90 +608,8 @@ public:
 		return NewTexture2D;
 	}
 
-	/**
-	* Finalizes an async reallocation request.
-	* If bBlockUntilCompleted is false, it will only poll the status and finalize if the reallocation has completed.
-	*
-	* @param Texture2D				- Texture to finalize the reallocation for
-	* @param bBlockUntilCompleted	- Whether the function should block until the reallocation has completed
-	* @return						- Current reallocation status:
-	*	TexRealloc_Succeeded	Reallocation succeeded
-	*	TexRealloc_Failed		Reallocation failed
-	*	TexRealloc_InProgress	Reallocation is still in progress, try again later
-	*/
-	// FlushType: Wait RHI Thread
-	virtual ETextureReallocationStatus RHIFinalizeAsyncReallocateTexture2D(FRHITexture* Texture2D, bool bBlockUntilCompleted) override final
-	{
-		return RHI->RHIFinalizeAsyncReallocateTexture2D(Texture2D, bBlockUntilCompleted);
-	}
-
-	/**
-	* Cancels an async reallocation for the specified texture.
-	* This should be called for the new texture, not the original.
-	*
-	* @param Texture				Texture to cancel
-	* @param bBlockUntilCompleted	If true, blocks until the cancellation is fully completed
-	* @return						Reallocation status
-	*/
-	// FlushType: Wait RHI Thread
-	virtual ETextureReallocationStatus RHICancelAsyncReallocateTexture2D(FRHITexture* Texture2D, bool bBlockUntilCompleted) override final
-	{
-		return RHI->RHICancelAsyncReallocateTexture2D(Texture2D, bBlockUntilCompleted);
-	}
-
-	/**
-	* Locks an RHI texture's mip-map for read/write operations on the CPU
-	* @param Texture - the RHI texture resource to lock, must not be 0
-	* @param MipIndex - index of the mip level to lock
-	* @param LockMode - Whether to lock the texture read-only instead of write-only
-	* @param DestStride - output to retrieve the textures row stride (pitch)
-	* @param bLockWithinMiptail - for platforms that support packed miptails allow locking of individual mip levels within the miptail
-	* @return pointer to the CPU accessible resource data
-	*/
-	// FlushType: Flush RHI Thread
-	virtual void* RHILockTexture2D(FRHITexture* Texture, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail, uint64* OutLockedByteCount) override final
-	{
-		return RHI->RHILockTexture2D(Texture, MipIndex, LockMode, DestStride, bLockWithinMiptail, OutLockedByteCount);
-	}
-
-	/**
-	* Unlocks a previously locked RHI texture resource
-	* @param Texture - the RHI texture resource to unlock, must not be 0
-	* @param MipIndex - index of the mip level to unlock
-	* @param bLockWithinMiptail - for platforms that support packed miptails allow locking of individual mip levels within the miptail
-	*/
-	// FlushType: Flush RHI Thread
-	virtual void RHIUnlockTexture2D(FRHITexture* Texture, uint32 MipIndex, bool bLockWithinMiptail) override final
-	{
-		RHI->RHIUnlockTexture2D(Texture, MipIndex, bLockWithinMiptail);
-	}
-
-	/**
-	* Locks an RHI texture's mip-map for read/write operations on the CPU
-	* @param Texture - the RHI texture resource to lock
-	* @param MipIndex - index of the mip level to lock
-	* @param LockMode - Whether to lock the texture read-only instead of write-only
-	* @param DestStride - output to retrieve the textures row stride (pitch)
-	* @param bLockWithinMiptail - for platforms that support packed miptails allow locking of individual mip levels within the miptail
-	* @return pointer to the CPU accessible resource data
-	*/
-	// FlushType: Flush RHI Thread
-	virtual void* RHILockTexture2DArray(FRHITexture* Texture, uint32 TextureIndex, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail) override final
-	{
-		return RHI->RHILockTexture2DArray(Texture, TextureIndex, MipIndex, LockMode, DestStride, bLockWithinMiptail);
-	}
-
-	/**
-	* Unlocks a previously locked RHI texture resource
-	* @param Texture - the RHI texture resource to unlock
-	* @param MipIndex - index of the mip level to unlock
-	* @param bLockWithinMiptail - for platforms that support packed miptails allow locking of individual mip levels within the miptail
-	*/
-	// FlushType: Flush RHI Thread
-	virtual void RHIUnlockTexture2DArray(FRHITexture* Texture, uint32 TextureIndex, uint32 MipIndex, bool bLockWithinMiptail) override final
-	{
-		RHI->RHIUnlockTexture2DArray(Texture, TextureIndex, MipIndex, bLockWithinMiptail);
-	}
+	virtual FRHILockTextureResult RHILockTexture(FRHICommandListImmediate& RHICmdList, const FRHILockTextureArgs& Arguments) final override;
+	virtual void RHIUnlockTexture(FRHICommandListImmediate& RHICmdList, const FRHILockTextureArgs& Arguments) final override;
 
 	/**
 	* Updates a region of a 2D texture from system memory
@@ -709,33 +643,6 @@ public:
 	virtual void RHIUpdateTexture3D(FRHICommandListBase& RHICmdList, FRHITexture* Texture, uint32 MipIndex, const struct FUpdateTextureRegion3D& UpdateRegion, uint32 SourceRowPitch, uint32 SourceDepthPitch, const uint8* SourceData) override final
 	{
 		RHI->RHIUpdateTexture3D(RHICmdList, Texture, MipIndex, UpdateRegion, SourceRowPitch, SourceDepthPitch, SourceData);
-	}
-
-	/**
-	* Locks an RHI texture's mip-map for read/write operations on the CPU
-	* @param Texture - the RHI texture resource to lock
-	* @param MipIndex - index of the mip level to lock
-	* @param LockMode - Whether to lock the texture read-only instead of write-only.
-	* @param DestStride - output to retrieve the textures row stride (pitch)
-	* @param bLockWithinMiptail - for platforms that support packed miptails allow locking of individual mip levels within the miptail
-	* @return pointer to the CPU accessible resource data
-	*/
-	// FlushType: Flush RHI Thread
-	virtual void* RHILockTextureCubeFace(FRHITexture* Texture, uint32 FaceIndex, uint32 ArrayIndex, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail) override final
-	{
-		return RHI->RHILockTextureCubeFace(Texture, FaceIndex, ArrayIndex, MipIndex, LockMode, DestStride, bLockWithinMiptail);
-	}
-
-	/**
-	* Unlocks a previously locked RHI texture resource
-	* @param Texture - the RHI texture resource to unlock
-	* @param MipIndex - index of the mip level to unlock
-	* @param bLockWithinMiptail - for platforms that support packed miptails allow locking of individual mip levels within the miptail
-	*/
-	// FlushType: Flush RHI Thread
-	virtual void RHIUnlockTextureCubeFace(FRHITexture* Texture, uint32 FaceIndex, uint32 ArrayIndex, uint32 MipIndex, bool bLockWithinMiptail) override final
-	{
-		RHI->RHIUnlockTextureCubeFace(Texture, FaceIndex, ArrayIndex, MipIndex, bLockWithinMiptail);
 	}
 
 	// FlushType: Thread safe
@@ -896,15 +803,6 @@ public:
 	virtual void RHIFlushResources() override final
 	{
 		RHI->RHIFlushResources();
-	}
-
-	/*
-	* Returns the total GPU time taken to render the last frame. Same metric as FPlatformTime::Cycles().
-	*/
-	// FlushType: Thread safe
-	virtual uint32 RHIGetGPUFrameCycles(uint32 GPUIndex = 0) override final
-	{
-		return RHI->RHIGetGPUFrameCycles(GPUIndex);
 	}
 
 	//  must be called from the main thread.
@@ -1090,9 +988,14 @@ public:
 		return RHI->RHIGetUploadContext();
 	}
 	
+	virtual void RHICloseTranslateChain(FRHIFinalizeContextArgs&& Args, TRHIPipelineArray<IRHIPlatformCommandList*>& Output, bool bShouldFinalize) override final;
+	
 	virtual void RHIFinalizeContext(FRHIFinalizeContextArgs&& Args, TRHIPipelineArray<IRHIPlatformCommandList*>& Output) override final;
 	virtual void RHISubmitCommandLists(FRHISubmitCommandListsArgs&& Args) override final;
 	
+	virtual IRHIComputeContext* RHIGetParallelCommandContext(FRHIParallelRenderPassInfo const& ParallelRenderPass, FRHIGPUMask GPUMask) override final;
+	virtual IRHIPlatformCommandList* RHIFinalizeParallelContext(IRHIComputeContext* Context) override final;
+
 	virtual void RHIProcessDeleteQueue() override final
 	{
 		RHI->RHIProcessDeleteQueue();
@@ -1113,16 +1016,6 @@ public:
 		return NewTexture2D;
 	}
 
-	virtual ETextureReallocationStatus FinalizeAsyncReallocateTexture2D_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture2D, bool bBlockUntilCompleted) override final
-	{
-		return RHI->FinalizeAsyncReallocateTexture2D_RenderThread(RHICmdList, Texture2D, bBlockUntilCompleted);
-	}
-
-	virtual ETextureReallocationStatus CancelAsyncReallocateTexture2D_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture2D, bool bBlockUntilCompleted) override final
-	{
-		return RHI->CancelAsyncReallocateTexture2D_RenderThread(RHICmdList, Texture2D, bBlockUntilCompleted);
-	}
-
 	virtual void* LockBuffer_BottomOfPipe(class FRHICommandListBase& RHICmdList, FRHIBuffer* Buffer, uint32 Offset, uint32 SizeRHI, EResourceLockMode LockMode) override final
 	{
 		RHI_VALIDATION_CHECK(LockMode != RLM_WriteOnly_NoOverwrite || GRHISupportsMapWriteNoOverwrite, TEXT("Using RLM_WriteOnly_NoOverwrite when the RHI doesn't support it."));
@@ -1132,26 +1025,6 @@ public:
 	virtual void UnlockBuffer_BottomOfPipe(class FRHICommandListBase& RHICmdList, FRHIBuffer* Buffer) override final
 	{
 		RHI->UnlockBuffer_BottomOfPipe(RHICmdList, Buffer);
-	}
-
-	virtual void* LockTexture2D_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail, bool bNeedsDefaultRHIFlush = true, uint64* OutLockedByteCount = nullptr) override final
-	{
-		return RHI->LockTexture2D_RenderThread(RHICmdList, Texture, MipIndex, LockMode, DestStride, bLockWithinMiptail, bNeedsDefaultRHIFlush, OutLockedByteCount);
-	}
-
-	virtual void UnlockTexture2D_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 MipIndex, bool bLockWithinMiptail, bool bNeedsDefaultRHIFlush = true) override final
-	{
-		RHI->UnlockTexture2D_RenderThread(RHICmdList, Texture, MipIndex, bLockWithinMiptail, bNeedsDefaultRHIFlush);
-	}
-
-	virtual void* LockTexture2DArray_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 ArrayIndex, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail) override final
-	{
-		return RHI->LockTexture2DArray_RenderThread(RHICmdList, Texture, ArrayIndex, MipIndex, LockMode, DestStride, bLockWithinMiptail);
-	}
-
-	virtual void UnlockTexture2DArray_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 ArrayIndex, uint32 MipIndex, bool bLockWithinMiptail) override final
-	{
-		RHI->UnlockTexture2DArray_RenderThread(RHICmdList, Texture, ArrayIndex, MipIndex, bLockWithinMiptail);
 	}
 
 	virtual FUpdateTexture3DData RHIBeginUpdateTexture3D(FRHICommandListBase& RHICmdList, FRHITexture* Texture, uint32 MipIndex, const struct FUpdateTextureRegion3D& UpdateRegion) override final
@@ -1172,15 +1045,6 @@ public:
 	virtual FRHIShaderLibraryRef RHICreateShaderLibrary_RenderThread(class FRHICommandListImmediate& RHICmdList, EShaderPlatform Platform, FString FilePath, FString Name) override final
 	{
 		return RHI->RHICreateShaderLibrary_RenderThread(RHICmdList, Platform, FilePath, Name);
-	}
-
-	virtual void* RHILockTextureCubeFace_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 FaceIndex, uint32 ArrayIndex, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail) override final
-	{
-		return RHI->RHILockTextureCubeFace_RenderThread(RHICmdList, Texture, FaceIndex, ArrayIndex, MipIndex, LockMode, DestStride, bLockWithinMiptail);
-	}
-	virtual void RHIUnlockTextureCubeFace_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 FaceIndex, uint32 ArrayIndex, uint32 MipIndex, bool bLockWithinMiptail) override final
-	{
-		RHI->RHIUnlockTextureCubeFace_RenderThread(RHICmdList, Texture, FaceIndex, ArrayIndex, MipIndex, bLockWithinMiptail);
 	}
 
 	virtual void RHIReadSurfaceFloatData_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, FIntRect Rect, TArray<FFloat16Color>& OutData, ECubeFace CubeFace, int32 ArrayIndex, int32 MipIndex) override final
@@ -1240,10 +1104,22 @@ public:
 		return RHI->RHICalcRayTracingGeometrySize(Initializer);
 	}
 
+	virtual FRayTracingAccelerationStructureOfflineMetadata RHIGetRayTracingGeometryOfflineMetadata(const FRayTracingGeometryOfflineDataHeader& OfflineDataHeader)
+	{
+		return RHI->RHIGetRayTracingGeometryOfflineMetadata(OfflineDataHeader);
+	}
+
 	virtual FShaderBindingTableRHIRef RHICreateShaderBindingTable(FRHICommandListBase& RHICmdList, const FRayTracingShaderBindingTableInitializer& Initializer) override final
 	{
 		return RHI->RHICreateShaderBindingTable(RHICmdList, Initializer);
 	}
+
+#if !UE_BUILD_SHIPPING
+	void RHISerializeAccelerationStructure(FRHICommandListImmediate& RHICmdList, FRHIRayTracingScene* Scene, const TCHAR* Path)
+	{
+		return RHI->RHISerializeAccelerationStructure(RHICmdList, Scene, Path);
+	}
+#endif
 #endif // RHI_RAYTRACING
 
 	virtual FShaderBundleRHIRef RHICreateShaderBundle(const FShaderBundleCreateInfo& CreateInfo) override final

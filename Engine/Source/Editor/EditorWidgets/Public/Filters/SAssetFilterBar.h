@@ -11,6 +11,7 @@
 #include "Containers/Set.h"
 #include "Containers/UnrealString.h"
 #include "Delegates/Delegate.h"
+#include "Factories.h"
 #include "Filters/CustomClassFilterData.h"
 #include "Filters/CustomTextFilters.h"
 #include "Filters/FilterBarConfig.h"
@@ -18,7 +19,9 @@
 #include "Filters/SBasicFilterBar.h"
 #include "Framework/Commands/UIAction.h"
 #include "Framework/Commands/UICommandInfo.h"
+#include "HAL/IConsoleManager.h"
 #include "HAL/Platform.h"
+#include "HAL/PlatformApplicationMisc.h"
 #include "IAssetTools.h"
 #include "IAssetTypeActions.h"
 #include "Internationalization/Internationalization.h"
@@ -28,6 +31,7 @@
 #include "Math/Color.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/Attribute.h"
+#include "Misc/CoreMiscDefines.h"
 #include "Misc/NamePermissionList.h"
 #include "Modules/ModuleManager.h"
 #include "SlateGlobals.h"
@@ -67,6 +71,27 @@ DECLARE_DELEGATE_RetVal_OneParam(bool, FOnFilterAssetType, UClass* /* Test Class
 
 /* Delegate used by SAssetFilterBar to populate the add filter menu */
 DECLARE_DELEGATE_ThreeParams(FOnPopulateAddAssetFilterMenu, UToolMenu*, TSharedPtr<FFilterCategory>, FOnFilterAssetType)
+
+namespace UE::Editor::Widgets
+{
+	/** A local struct to describe a category in the filter menu */
+	struct EDITORWIDGETS_API FFilterCategoryMenu
+	{
+		/** The Classes that belong to this category */
+		TArray<TSharedPtr<FCustomClassFilterData>> Classes;
+
+		/** Menu section */
+		FName SectionExtensionHook;
+		FText SectionHeading;
+
+		FFilterCategoryMenu(const FName& InSectionExtensionHook, const FText& InSectionHeading);
+	};
+
+	EDITORWIDGETS_API TMap<TSharedPtr<FFilterCategory>, FFilterCategoryMenu> BuildCategoryToMenuMap(
+		TMap<FName, TSharedPtr<FFilterCategory>>& InAssetFilterCategories,
+		TConstArrayView<TSharedRef<FCustomClassFilterData>> InCustomClassFilters,
+		const FOnFilterAssetType& InOnFilterAssetType);
+}
 
 /** ToolMenuContext that is used to create the Add Filter Menu */
 UCLASS()
@@ -250,7 +275,7 @@ public:
 	virtual void SaveSettings()
 	{
 		FFilterBarSettings* FilterBarConfig = GetMutableConfig();
-		
+
 		if(!FilterBarConfig)
 		{
 			UE_LOG(LogSlate, Error, TEXT("SFilterBar Requires that you specify a FilterBarIdentifier to save settings"));
@@ -260,17 +285,7 @@ public:
 		// Empty the config, we are just going to re-save everything
 		FilterBarConfig->Empty();
 
-		SaveCustomTextFilters(FilterBarConfig);
-		SaveFilters(FilterBarConfig);
-
-		// Only save the orientation if we allow dynamic modification and saving
-		FilterBarConfig->bIsLayoutSaved = this->bCanChangeOrientation;
-		if(this->bCanChangeOrientation)
-		{
-			FilterBarConfig->FilterBarLayout = this->FilterBarLayout;
-		}
-
-		SaveConfig();
+		SaveSettingsInternal(FilterBarConfig);
 	}
 
 	virtual void LoadSettings()
@@ -291,12 +306,6 @@ public:
 
 		LoadFilters(FilterBarConfig);
 		LoadCustomTextFilters(FilterBarConfig);
-
-		/* Only load the setting if we saved it, aka if SaveSettings() was ever called and bCanChangeOrientation is true */
-		if(FilterBarConfig->bIsLayoutSaved)
-		{
-			this->SetFilterLayout(FilterBarConfig->FilterBarLayout);
-		}
 
 		this->OnFilterChanged.ExecuteIfBound();
 	}
@@ -351,6 +360,16 @@ protected:
 
 			FilterBarConfig->CustomTextFilters.Add(FilterState);
 		}
+	}
+
+	virtual void SaveSettingsInternal(FFilterBarSettings* InSettingsToSave)
+	{
+		check(InSettingsToSave);
+
+		SaveCustomTextFilters(InSettingsToSave);
+		SaveFilters(InSettingsToSave);
+
+		SaveConfig();
 	}
 
 	/** Save all the custom filters (created programatically) into the specified config */
@@ -443,10 +462,10 @@ protected:
 		// Load all the type filters
 		for(const TSharedRef<FCustomClassFilterData> &CustomClassFilter : this->CustomClassFilters)
 		{
+			const FString FilterName = CustomClassFilter->GetFilterName();
+			
 			if(!this->IsClassTypeInUse(CustomClassFilter))
 			{
-				const FString FilterName = CustomClassFilter->GetFilterName();
-
 				// Try to find this type filter in our list of saved filters
 				if ( const bool* bIsActive = FilterBarConfig->TypeFilters.Find(FilterName) )
 				{
@@ -456,6 +475,11 @@ protected:
 					// Remove it from the Unknown list, we have encountered this type filter in the current instance
 					UnknownTypeFilters.Remove(FilterName);
 				}
+			}
+			else
+			{
+				// If the filter is already in use, we don't want to add a duplicate but it isn't unknown - so remove it from the UnknownTypeFilters
+				UnknownTypeFilters.Remove(FilterName);
 			}
 		}
 	}
@@ -761,8 +785,6 @@ protected:
 				AssetFilterToKeep = AssetFilter;
 			}
 		}
-		
-		SBasicFilterBar<FilterType>::RemoveAllButThis(FilterToKeep);
 
 		AssetFilters.Empty();
 
@@ -770,6 +792,8 @@ protected:
 		{
 			AssetFilters.Add(AssetFilterToKeep.ToSharedRef());
 		}
+
+		SBasicFilterBar<FilterType>::RemoveAllButThis(FilterToKeep);
 	}
 
 	/** Add an AssetFilter to the toolbar, making it "Active" but not enabled */
@@ -932,7 +956,7 @@ protected:
 		for (int32 ClassIdx = 0; ClassIdx < CustomClassFilterDatas.Num(); ++ClassIdx)
 		{
 			const TSharedPtr<FCustomClassFilterData>& CustomClassFilterData = CustomClassFilterDatas[ClassIdx];
-			
+
 			const FText& LabelText = CustomClassFilterData->GetName();
 			Section.AddMenuEntry(
 				NAME_None,
@@ -947,7 +971,7 @@ protected:
 				);
 		}
 	}
-	
+
 	void CreateFiltersMenuCategory(UToolMenu* InMenu, const TArray<TSharedPtr<FCustomClassFilterData>> CustomClassFilterDatas) const
 	{
 		CreateFiltersMenuCategory(InMenu->AddSection("Section"), CustomClassFilterDatas);
@@ -988,106 +1012,31 @@ protected:
 				}
 			}));
 		}
-		
+
 		FToolMenuContext ToolMenuContext(CreateAssetFilterBarContext());
 		return UToolMenus::Get()->GenerateWidget(FilterMenuName, ToolMenuContext);
 	} 
-	
+
 	/** Handler to Populate the Add Filter Menu. Use OnFilterAssetType in Subclasses to add classes to the exclusion list */
-	void PopulateAddFilterMenu(UToolMenu* Menu, TSharedPtr<FFilterCategory> MenuExpansion, FOnFilterAssetType OnFilterAssetType)
+	virtual void PopulateAddFilterMenu(UToolMenu* Menu, TSharedPtr<FFilterCategory> MenuExpansion, FOnFilterAssetType OnFilterAssetType)
 	{
-		FAssetToolsModule& AssetToolsModule = FModuleManager::LoadModuleChecked<FAssetToolsModule>(TEXT("AssetTools"));
+		using namespace UE::Editor::Widgets;
 
-		// A local struct to describe a category in the filter menu
-		struct FCategoryMenu
-		{
-			/** The Classes that belong to this category */
-			TArray<TSharedPtr<FCustomClassFilterData>> Classes;
-
-			//Menu section
-			FName SectionExtensionHook;
-			FText SectionHeading;
-
-			FCategoryMenu(const FName& InSectionExtensionHook, const FText& InSectionHeading)
-				: SectionExtensionHook(InSectionExtensionHook)
-				, SectionHeading(InSectionHeading)
-			{}
-		};
-		
-		// Create a map of Categories to Menus
-		TMap<TSharedPtr<FFilterCategory>, FCategoryMenu> CategoryToMenuMap;
-		
-		// For every asset type, move it into all the categories it should appear in
-		for(const TSharedRef<FCustomClassFilterData> &CustomClassFilter : CustomClassFilters)
-		{
-			bool bPassesExternalFilters = true;
-
-			// Run any external class filters we have
-			if(OnFilterAssetType.IsBound())
-			{
-				bPassesExternalFilters = OnFilterAssetType.Execute(CustomClassFilter->GetClass());
-			}
-
-			if(bPassesExternalFilters)
-			{
-				/** Get all the categories this filter belongs to */
-				TArray<TSharedPtr<FFilterCategory>> Categories = CustomClassFilter->GetCategories();
-
-				for(const TSharedPtr<FFilterCategory>& Category : Categories)
-				{
-					// If the category for this custom class already exists
-					if(FCategoryMenu* CategoryMenu = CategoryToMenuMap.Find(Category))
-					{
-						CategoryMenu->Classes.Add( CustomClassFilter );
-					}
-					// Otherwise create a new FCategoryMenu for the category and add it to the map
-					else
-					{
-						const FText SectionHeading = FText::Format(LOCTEXT("WildcardFilterHeadingHeadingTooltip", "{0} Filters"), Category->Title);
-						const FName ExtensionPoint = FName(FText::AsCultureInvariant(SectionHeading).ToString());
-
-						FCategoryMenu NewCategoryMenu(ExtensionPoint, SectionHeading);
-						NewCategoryMenu.Classes.Add(CustomClassFilter);
-					
-						CategoryToMenuMap.Add(Category, NewCategoryMenu);
-					}
-				}
-			}
-		}
-
-		// Remove any empty categories
-		for (auto MenuIt = CategoryToMenuMap.CreateIterator(); MenuIt; ++MenuIt)
-		{
-			if (MenuIt.Value().Classes.Num() == 0)
-			{
-				CategoryToMenuMap.Remove(MenuIt.Key());
-			}
-		}
-
-		// Set the extension hook for the basic category, if it exists and we have any assets for it
-		if(TSharedPtr<FFilterCategory>* BasicCategory = AssetFilterCategories.Find(EAssetCategoryPaths::Basic.GetCategory()))
-		{
-			if(FCategoryMenu* BasicMenu = CategoryToMenuMap.Find(*BasicCategory))
-			{
-				BasicMenu->SectionExtensionHook = "FilterBarFilterBasicAsset";
-			}
-		}
+		TMap<TSharedPtr<FFilterCategory>, FFilterCategoryMenu> CategoryToMenuMap = BuildCategoryToMenuMap(AssetFilterCategories, CustomClassFilters, OnFilterAssetType);
 
 		// Populate the common filter sections (Reset Filters etc)
 		{
 			this->PopulateCommonFilterSections(Menu);
 		}
-		
+
 		// If we want to expand a category
-		// if(MenuExpansion)
-		if(MenuExpansion)
+		if (MenuExpansion)
 		{
 			// First add the expanded category, this appears as standard entries in the list (Note: intentionally not using FindChecked here as removing it from the map later would cause the ref to be garbage)
-			FCategoryMenu* ExpandedCategory = CategoryToMenuMap.Find( MenuExpansion );
-			if(ExpandedCategory)
+			if (FFilterCategoryMenu* ExpandedCategory = CategoryToMenuMap.Find( MenuExpansion ))
 			{
 				FToolMenuSection& Section = Menu->AddSection(ExpandedCategory->SectionExtensionHook, ExpandedCategory->SectionHeading);
-				
+
 				// If we are doing a full menu (i.e expanding basic) we add a menu entry which toggles all other categories
                 Section.AddMenuEntry(
                 	FName(FText::AsCultureInvariant(ExpandedCategory->SectionHeading).ToString()),
@@ -1102,10 +1051,10 @@ protected:
                 	);
 
 				Section.AddSeparator("ExpandedCategorySeparator");
-				
+
 				// Now populate with all the assets from the expanded category
 				SAssetFilterBar<FilterType>::CreateFiltersMenuCategory( Section, ExpandedCategory->Classes);
-				
+
 				// Remove the Expanded from the map now, as this is treated differently and is no longer needed.
 				CategoryToMenuMap.Remove(MenuExpansion);
 			}
@@ -1113,14 +1062,23 @@ protected:
 
 		// Add all the other categories as submenus
 		FToolMenuSection& Section = Menu->AddSection("AssetFilterBarFilterAdvancedAsset", LOCTEXT("AdvancedAssetsMenuHeading", "Type Filters"));
-			
+
 		// Sort by category name so that we add the submenus in alphabetical order
 		CategoryToMenuMap.KeySort([](const TSharedPtr<FFilterCategory>& A, const TSharedPtr<FFilterCategory>& B) {
 			return A->Title.CompareTo(B->Title) < 0;
 		});
 
+		// Sort each submenu internals 
+		for (TPair<TSharedPtr<FFilterCategory>, FFilterCategoryMenu>& CategoryToMenu : CategoryToMenuMap)
+		{
+			CategoryToMenu.Value.Classes.Sort([](const TSharedPtr<FCustomClassFilterData>& A, const TSharedPtr<FCustomClassFilterData>& B)
+			{
+				return A->GetName().CompareTo(B->GetName()) < 0;
+			});
+		}
+
 		// Now actually add them
-		for (const TPair<TSharedPtr<FFilterCategory>, FCategoryMenu>& CategoryMenuPair : CategoryToMenuMap)
+		for (const TPair<TSharedPtr<FFilterCategory>, FFilterCategoryMenu>& CategoryMenuPair : CategoryToMenuMap)
 		{
 			Section.AddSubMenu(
 				FName(FText::AsCultureInvariant(CategoryMenuPair.Key->Title).ToString()),
@@ -1220,7 +1178,6 @@ protected:
 			{
 				return ECheckBoxState::Undetermined;
 			}
-			
 		}
 
 		if (bIsAnyActionInUse)
@@ -1246,7 +1203,45 @@ protected:
  		// An asset type category is in use if any of its type actions are in use (ECheckBoxState::Checked or ECheckBoxState::Undetermined)
  		return true;
  	}
-	
+
+	void OnCopyFilters() const
+	{
+		if (const FFilterBarSettings* SettingsToCopyFrom = GetConstConfig())
+		{
+			FString Output = TEXT("");
+			FFilterBarSettings::StaticStruct()->ExportText(Output, SettingsToCopyFrom, nullptr, nullptr, (PPF_ExportsNotFullyQualified | PPF_Copy | PPF_Delimited | PPF_IncludeTransient), nullptr);
+			FPlatformApplicationMisc::ClipboardCopy(*Output);
+		}
+	}
+
+	void OnPasteFilters()
+	{
+		if (FFilterBarSettings* SettingsToPasteTo = GetMutableConfig())
+		{
+			FString Output = TEXT("");
+			FPlatformApplicationMisc::ClipboardPaste(Output);
+
+			FFilterBarSettings::StaticStruct()->ImportText(*Output, SettingsToPasteTo, nullptr, 0, GLog, GetPathNameSafe(FFilterBarSettings::StaticStruct()));
+
+			LoadSettings();
+		}
+	}
+
+	bool CanPasteFilters() const
+	{
+		FString Output = TEXT("");
+		FPlatformApplicationMisc::ClipboardPaste(Output);
+
+		FCustomizableTextObjectFactory Factory(GWarn);
+		if (!Factory.CanCreateObjectsFromText(Output))
+		{
+			return false;
+		}
+
+		FFilterBarSettings Value;
+		return FFilterBarSettings::StaticStruct()->ImportText(*Output, &Value, nullptr, 0, GLog, GetPathNameSafe(FFilterBarSettings::StaticStruct())) != nullptr;
+	}
+
 protected:
 	/** A copy of all AssetFilters in this->Filters for convenient access */
 	TArray< TSharedRef<SAssetFilter> > AssetFilters;

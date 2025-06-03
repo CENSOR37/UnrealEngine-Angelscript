@@ -17,9 +17,18 @@ struct FSubmitToolUserPrefs
 	
 	UPROPERTY()
 	bool bCloseOnSubmit = true;
+
+	UPROPERTY()
+	bool bOpenJiraOnSubmit = true;
 	
 	UPROPERTY()
 	bool bExpandFilesInCL = false;
+	
+	UPROPERTY()
+	bool bWindowMaximized = false;
+
+	UPROPERTY()
+	bool bAutoUpdatePreflight = false;
 
 	UPROPERTY()
 	FVector2D WindowPosition = FVector2D();
@@ -27,6 +36,9 @@ struct FSubmitToolUserPrefs
 	UPROPERTY()
 	FVector2D WindowSize = FVector2D();
 	
+	UPROPERTY()
+	float TagSectionSize = FLT_MAX;
+
 	UPROPERTY()
 	float P4SectionSize = 34;
 	
@@ -39,6 +51,15 @@ struct FSubmitToolUserPrefs
 	UPROPERTY()
 	TMap<FName, bool> UISectionExpandState =
 	{};
+
+	UPROPERTY()
+	bool bAutoUpdate = true;
+	
+	UPROPERTY()
+	bool bAppendAtForP4Users = true;
+
+	UPROPERTY()
+	bool bAppendAtForP4Groups = true;
 
 	virtual ~FSubmitToolUserPrefs();
 

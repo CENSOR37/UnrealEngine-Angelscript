@@ -58,7 +58,7 @@ namespace Jupiter.Implementation.TransactionLog
 					}
 
 					using IBufferedPayload snapshotPayload =
-						await _bufferedPayloadFactory.CreateFilesystemBufferedPayloadAsync(blobContents.Stream, cancellationToken);
+						await _bufferedPayloadFactory.CreateFilesystemBufferedPayloadAsync(blobContents.Stream, "snapshot-build", cancellationToken);
 					await using Stream s = snapshotPayload.GetStream();
 					snapshot = _replicationLogFactory.DeserializeSnapshotFromStream(s);
 					lastBucket = snapshot.LastBucket;
@@ -96,7 +96,7 @@ namespace Jupiter.Implementation.TransactionLog
 				}
 
 				Stream tempFileStream = tempFile.OpenRead();
-				using IBufferedPayload payload = await _bufferedPayloadFactory.CreateFromStreamAsync(tempFileStream, tempFile.Length, cancellationToken);
+				using IBufferedPayload payload = await _bufferedPayloadFactory.CreateFromStreamAsync(tempFileStream, tempFile.Length, "snapshot-serialize", cancellationToken);
 				tempFileStream.Close();
 
 				{
@@ -121,10 +121,10 @@ namespace Jupiter.Implementation.TransactionLog
 					}
 
 					// upload the attachment first so we are not missing any references when we go to create the ref
-					await _blobService.PutObjectAsync(storeInNamespace, payload, blobIdentifier, bucketHint: bucketName, cancellationToken);
+					await _blobService.PutObjectAsync(storeInNamespace, payload, blobIdentifier, bucketHint: bucketName, cancellationToken: cancellationToken);
 
 					(ContentId[] missingContentIds, BlobId[] missingBlobs) = await _refService.PutAsync(storeInNamespace, bucketName,
-						new RefId(blobIdentifier.ToString()), cbBlobId, new CbObject(cbObjectBytes), cancellationToken);
+						new RefId(blobIdentifier.ToString()), cbBlobId, new CbObject(cbObjectBytes), cancellationToken: cancellationToken);
 					List<ContentHash> missingHashes = new List<ContentHash>(missingContentIds);
 					missingHashes.AddRange(missingBlobs);
 					if (missingHashes.Count != 0)

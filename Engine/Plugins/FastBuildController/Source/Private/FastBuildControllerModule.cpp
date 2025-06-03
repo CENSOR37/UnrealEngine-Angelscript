@@ -191,22 +191,15 @@ void FFastBuildControllerModule::ShutdownModule()
 	// Cancel any remaining tasks
 	for (auto Iter = DispatchedTasks.CreateIterator(); Iter; ++Iter)
 	{
-		FDistributedBuildTaskResult Result;
-		Result.ReturnCode = 0;
-		Result.bCompleted = false;
-
-		FTask* Task = Iter.Value();
-		Task->Promise.SetValue(Result);
+		FDistributedBuildTask* Task = Iter.Value();
+		Task->Cancel();
 		delete Task;
 	}
 
-	FTask* Task;
+	FDistributedBuildTask* Task;
 	while (PendingTasks.Dequeue(Task))
 	{
-		FDistributedBuildTaskResult Result;
-		Result.ReturnCode = 0;
-		Result.bCompleted = false;
-		Task->Promise.SetValue(Result);
+		Task->Cancel();
 		delete Task;
 	}
 
@@ -295,7 +288,7 @@ TFuture<FDistributedBuildTaskResult> FFastBuildControllerModule::EnqueueTask(con
 	TFuture<FDistributedBuildTaskResult> Future = Promise.GetFuture();
 
 	// Enqueue the new task
-	FTask* Task = new FTask(NextTaskID.Increment(), CommandData, MoveTemp(Promise));
+	FDistributedBuildTask* Task = new FDistributedBuildTask(NextTaskID.Increment(), CommandData, MoveTemp(Promise));
 	{
 		FScopeLock Lock(TasksCS.Get());
 		PendingTasks.Enqueue(Task);
@@ -305,7 +298,7 @@ TFuture<FDistributedBuildTaskResult> FFastBuildControllerModule::EnqueueTask(con
 	return MoveTemp(Future);
 }
 
-void FFastBuildControllerModule::EnqueueTask(FTask* Task)
+void FFastBuildControllerModule::EnqueueTask(FDistributedBuildTask* Task)
 {
 	FScopeLock Lock(TasksCS.Get());
 	{
@@ -314,9 +307,9 @@ void FFastBuildControllerModule::EnqueueTask(FTask* Task)
 	PendingTasksCounter.Increment();
 }
 
-FTask* FFastBuildControllerModule::DequeueTask()
+FDistributedBuildTask* FFastBuildControllerModule::DequeueTask()
 {
-	FTask* TaskPtr;
+	FDistributedBuildTask* TaskPtr;
 	
 	FScopeLock Lock(TasksCS.Get());
 	{
@@ -327,7 +320,7 @@ FTask* FFastBuildControllerModule::DequeueTask()
 	return TaskPtr;
 }
 
-void FFastBuildControllerModule::RegisterDispatchedTask(FTask* DispatchedTask)
+void FFastBuildControllerModule::RegisterDispatchedTask(FDistributedBuildTask* DispatchedTask)
 {
 	check(DispatchedTask)
 	{
@@ -340,7 +333,7 @@ void FFastBuildControllerModule::ReEnqueueDispatchedTasks()
 {
 	FScopeLock Lock(TasksCS.Get());
 	// Reclaim dispatched (incomplete) tasks 
-	for (const TPair<uint32, FTask*>& DispatchedTaskEntry : DispatchedTasks)
+	for (const TPair<uint32, FDistributedBuildTask*>& DispatchedTaskEntry : DispatchedTasks)
 	{
 		EnqueueTask(DispatchedTaskEntry.Value);
 	}
@@ -357,12 +350,9 @@ void FFastBuildControllerModule::DeRegisterDispatchedTasks(const TArray<uint32>&
 	}
 }
 
-void FFastBuildControllerModule::ReportJobProcessed(FTask* CompletedTask, const FTaskResponse& InTaskResponse)
+void FFastBuildControllerModule::ReportJobProcessed(FDistributedBuildTask* CompletedTask, const FTaskResponse& InTaskResponse)
 {
-	FDistributedBuildTaskResult Result;
-	Result.ReturnCode = InTaskResponse.ReturnCode;
-	Result.bCompleted = true;
-	CompletedTask->Promise.SetValue(Result);
+	CompletedTask->Finalize(InTaskResponse.ReturnCode);
 	delete CompletedTask;
 }
 

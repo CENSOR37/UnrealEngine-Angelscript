@@ -84,6 +84,7 @@ namespace SubmitToolAppState {
 
 DECLARE_MULTICAST_DELEGATE(FPreSubmitCallBack)
 DECLARE_MULTICAST_DELEGATE(FFilesRefresh)
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnStateChanged, const ESubmitToolAppState /*InFrom*/, const ESubmitToolAppState /*InTo*/)
 
 class FModelInterface
 {
@@ -126,16 +127,17 @@ public:
 	void CancelP4Operations(FName OperationName = FName()) const					{ ChangelistService->CancelP4Operations(OperationName); SwarmService->CancelOperations(); }
 
 	void ValidateChangelist() const													{ ValidationService->QueueAll(); }
-	void ValidateSingle(const FName& ValidatorId) const								{ ValidationService->QueueSingle(ValidatorId, true); }
-	void ValidateCLDescription() const												{ ValidationService->QueueByArea(ETaskArea::Changelist); }
-	bool IsCLValid() const															{ return ValidationService->GetIsRunSuccessful(); }
+	void ValidateSingle(const FName& ValidatorId, bool bForce = true)				{ ValidationService->QueueSingle(ValidatorId, bForce); }
+	void ValidateCLDescription() const												{ ValidationService->StopTasksByArea(ETaskArea::Changelist); ValidationService->QueueByArea(ETaskArea::Changelist); }
+	bool IsCLValid() const															{ return ValidationService->GetIsRunSuccessful(!IsIntegrationRequired()); }
 	bool CanLaunchPreflight() const;
 	void ReevaluateSubmitToolTag();
 	void UpdateSubmitToolTag(bool InbAdd);
 	bool HasSubmitToolTag() const;
 	bool IsValidationRunning() const												{ return ValidationService->GetIsAnyTaskRunning(); }
 	const TArray<TWeakPtr<const FValidatorBase>>& GetValidators() const				{ return ValidationService->GetTasks(); }
-	void CancelValidations(const FName& InValidatorId = FName()) const				{ ValidationService->StopTasks(InValidatorId); }
+	const TArray<TWeakPtr<const FValidatorBase>>& GetPreSubmitOperations() const	{ return PresubmitOperationsService->GetTasks(); }
+	void CancelValidations(const FName& InValidatorId = FName(), bool InbAsFailed = false) const { ValidationService->StopTasks(InValidatorId, InbAsFailed); }
 	void CheckForFileEdits() const													{ ValidationService->CheckForLocalFileEdit(); }
 
 	FDelegateHandle AddSingleValidatorFinishedCallback
@@ -165,9 +167,9 @@ public:
 
 	void SetLogin(const FString& InUsername, const FString& InPassword)				{ CredentialsService->SetLogin(InUsername, InPassword); }
 
-	static bool GetInputEnabled();	
+	static bool GetInputEnabled();
 	static void SetErrorState()														{ ChangeState(ESubmitToolAppState::Errored);}
-	const ESubmitToolAppState GetState() const										{ return SubmitToolState; }
+	static const ESubmitToolAppState GetState()										{ return SubmitToolState; }
 	bool IsSubmitBlocked() const													{ return SubmitToolState == ESubmitToolAppState::SubmitLocked; }
 	void DeleteShelvedFiles() const													{ ChangelistService->DeleteShelvedFiles(DeleteShelveCallback); }
 
@@ -179,13 +181,13 @@ public:
 
 
 	void ShowSwarmReview();
-	void RequestSwarmReview();
+	void RequestSwarmReview(const TArray<FString>& InReviewers);
 	FDelegateHandle AddPreflightUpdateCallback
 	(const FOnPreflightDataUpdated::FDelegate& Callback) const						{ return PreflightService->OnPreflightDataUpdated.Add(Callback); }
 
 	void RemovePreflightUpdateCallback(const FDelegateHandle& Handle) const			{ PreflightService->OnPreflightDataUpdated.Remove(Handle); }
 
-	void StartSubmitProcess();
+	void StartSubmitProcess(bool bSkipShelfDialog = false);
 
 	TSharedRef<FSubmitToolServiceProvider> GetServiceProvider() { return ServiceProvider.ToSharedRef(); }
 
@@ -203,6 +205,7 @@ public:
 	bool ValidateIntegrationOptions(bool bSilent) const	{ return FNIntegrationService->ValidateIntegrationOptions(bSilent); }
 
 
+	static FOnStateChanged OnStateChanged;
 	FPreSubmitCallBack PrepareSubmitCallBack;
 	FFilesRefresh FileRefreshedCallback;
 	bool bSubmitOnSuccessfulValidation = false;

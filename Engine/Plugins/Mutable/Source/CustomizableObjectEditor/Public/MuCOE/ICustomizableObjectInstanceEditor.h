@@ -23,7 +23,7 @@ class SCustomizableObjectEditorAdvancedPreviewSettings;
 /**
  * Public interface to Customizable Object Instance Editor
  */
-class ICustomizableObjectInstanceEditor : public FAssetEditorToolkit
+class ICustomizableObjectInstanceEditor
 {
 public:
 	virtual UCustomizableObjectInstance* GetPreviewInstance() = 0;
@@ -98,10 +98,6 @@ public:
 	virtual bool ShowLightingSettings() = 0;
 
 	virtual bool ShowProfileManagementOptions() = 0;
+
+	virtual const UObject* GetObjectBeingEdited() = 0;
 };
-
-
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Toolkits/IToolkitHost.h"
-#endif

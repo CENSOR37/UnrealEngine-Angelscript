@@ -9,6 +9,7 @@
 #include "Templates/Casts.h"
 #include "Materials/MaterialFunctionInterface.h"
 #include "StaticParameterSet.h"
+#include "MaterialDomain.h"
 #include "MaterialExpression.h"
 #include "MaterialFunction.generated.h"
 
@@ -63,11 +64,14 @@ class UMaterialFunction : public UMaterialFunctionInterface
 	/** Whether to list this function in the material function library, which is a window in the material editor that lists categorized functions. */
 	UPROPERTY(EditAnywhere, Category=MaterialFunction, AssetRegistrySearchable)
 	uint8 bExposeToLibrary:1;
-	
-	/** If true, parameters in this function will have a prefix added to their group name. */
-	UPROPERTY(EditAnywhere, Category=MaterialFunction)
-	uint8 bPrefixParameterNames:1;
 
+#if WITH_EDITORONLY_DATA	
+	UE_DEPRECATED(5.6, "bPrefixParameterNames has been deprecated.")
+	UPROPERTY()
+	uint8 bPrefixParameterNames:1;
+#endif // WITH_EDITORONLY_DATA
+
+	UE_DEPRECATED(5.8, "Experimental bEnableExecWire is no longer supported.")
 	UPROPERTY(EditAnywhere, Category = MaterialFunction)
 	uint8 bEnableExecWire : 1;
 
@@ -103,6 +107,10 @@ class UMaterialFunction : public UMaterialFunctionInterface
 	/** Determines the blend mode when previewing a material function. */
 	UPROPERTY(EditAnywhere, Category = Preview, AssetRegistrySearchable)
 	TEnumAsByte<enum EBlendMode> PreviewBlendMode = BLEND_Opaque;
+
+	/** The domain to use when previewing a material function. */
+	UPROPERTY(EditAnywhere, Category = Preview, AssetRegistrySearchable)
+	TEnumAsByte<enum EMaterialDomain> PreviewMaterialDomain;
 
 	class UMaterialGraph* MaterialGraph = nullptr;
 
@@ -172,13 +180,13 @@ public:
 
 	/** Returns If returns an empty string, use the default class name for the material function. Otherwise, the string will be the name shown when the function is exposed to users in the material graph as a node, or from the contextual menu when searching for nodes. */
 	virtual FString GetUserExposedCaption() const override { return UserExposedCaption; }
-#if ENABLE_MATERIAL_LAYER_PROTOTYPE
+
 	/** Converts legacy Material Layer Functions to utilise Substrate */
 	void ConvertExpressionsBetweenLegacyAndSubstrate();
 
 	/** Retrieves an array of all custom output expressions in a Material Function */
 	void GetAllCustomOutputExpressions(TArray<class UMaterialExpressionCustomOutput*>& OutCustomOutputs) const;
-#endif //ENABLE_MATERIAL_LAYER_PROTOTYPE
+
 #endif // WITH_EDITORONLY_DATA
 
 #if WITH_EDITOR
@@ -199,8 +207,6 @@ public:
 #if WITH_EDITORONLY_DATA
 	ENGINE_API TConstArrayView<TObjectPtr<UMaterialExpression>> GetExpressions() const;
 	ENGINE_API TConstArrayView<TObjectPtr<UMaterialExpressionComment>> GetEditorComments() const;
-	ENGINE_API UMaterialExpressionExecBegin* GetExpressionExecBegin() const;
-	ENGINE_API UMaterialExpressionExecEnd* GetExpressionExecEnd() const;
 
 	ENGINE_API const FMaterialExpressionCollection& GetExpressionCollection() const;
 	ENGINE_API FMaterialExpressionCollection& GetExpressionCollection();
@@ -223,10 +229,7 @@ public:
 	inline bool GetReentrantFlag() const { return bReentrantFlag; }
 	inline void SetReentrantFlag(bool bIsReentrant) { bReentrantFlag = bIsReentrant; }
 
-	virtual bool IsUsingControlFlow() const override;
 	virtual bool IsUsingNewHLSLGenerator() const override;
-
-	void CreateExecutionFlowExpressions();
 #endif // WITH_EDITOR
 
 private:
@@ -236,11 +239,5 @@ private:
 
 	UPROPERTY()
 	TArray<TObjectPtr<class UMaterialExpressionComment>> FunctionEditorComments_DEPRECATED;
-
-	UPROPERTY()
-	TObjectPtr<class UMaterialExpressionExecBegin> ExpressionExecBegin_DEPRECATED;
-
-	UPROPERTY()
-	TObjectPtr<class UMaterialExpressionExecEnd> ExpressionExecEnd_DEPRECATED;
 #endif // WITH_EDITORONLY_DATA
 };

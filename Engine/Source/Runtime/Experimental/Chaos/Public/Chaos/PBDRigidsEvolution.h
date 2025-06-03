@@ -737,7 +737,7 @@ public:
 		}
 	}
 
-	CHAOS_API virtual void ApplyKinematicTargets(const FReal Dt, const FReal StepFraction) {}
+	virtual void ApplyKinematicTargets(const FReal Dt, const FReal StepFraction) {}
 
 	/** Make a copy of the acceleration structure to allow for external modification.
 	    This is needed for supporting sync operations on SQ structure from game thread. You probably want to go through solver which maintains PendingExternal */
@@ -902,6 +902,7 @@ protected:
 		IslandManager.UpdateIslands();
 	}
 
+	void PruneInternalPendingData(FAccelerationStructure& AccelerationStructure);
 	void FlushInternalAccelerationQueue();
 	void FlushAsyncAccelerationQueue();
 	void WaitOnAccelerationStructure();
@@ -928,11 +929,11 @@ protected:
 	FRewindData* MRewindData = nullptr;
 
 	//internal thread will push into this and external thread will consume
-	TQueue<FAccelerationStructure*,EQueueMode::Spsc> ExternalStructuresQueue;
+	TSpscQueue<FAccelerationStructure*> ExternalStructuresQueue;
 
 	//external thread will push into this when done with structure
 	//internal thread will pop from this to generate new structure
-	TQueue<FAccelerationStructure*,EQueueMode::Spsc> ExternalStructuresPool;
+	TSpscQueue<FAccelerationStructure*> ExternalStructuresPool;
 
 	//the backing buffer for all acceleration structures
 	TArray<TUniquePtr<FAccelerationStructure>> AccelerationBackingBuffer;

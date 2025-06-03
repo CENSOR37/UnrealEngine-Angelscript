@@ -60,8 +60,11 @@ public:
 	TArray<TObjectPtr<UDataflowBaseContent>>& GetTerminalContents() { return TerminalContents; }
 	const TArray<TObjectPtr<UDataflowBaseContent>>& GetTerminalContents() const { return TerminalContents; }
 
-	/** Check if the terminals contents has changed or not */
-	bool HasTerminalsDirty() const { return bHasTerminalsDirty; }
+	/** Get the registered tool catagories */
+	const TArray<FName>& GetToolCategories() const { return ToolCategories; }
+
+	/** Registere tool categories available for that construction scene */
+	void RegisterToolCategories(const TArray<FName>& InToolCategrories) { ToolCategories = InToolCategrories; }
 
 private :
 
@@ -86,8 +89,8 @@ private :
 	UPROPERTY()
 	TArray<TObjectPtr<UDataflowBaseContent>> TerminalContents;
 
-	/** Boolean to know when the terminals has been changed or not */
-	bool bHasTerminalsDirty = false;
+	/** List of tool categories registered for that editor */
+	TArray<FName> ToolCategories;
 };
 
 DECLARE_LOG_CATEGORY_EXTERN(LogDataflowEditor, Log, All);

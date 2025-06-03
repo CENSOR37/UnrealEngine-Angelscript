@@ -23,6 +23,7 @@
 
 #include "Misc/RuntimeErrors.h"
 #include "Engine/Engine.h"
+#include "SceneView.h"
 #include "UObject/UObjectThreadContext.h"
 #include "Stats/Stats.h"
 #include "UObject/ConstructorHelpers.h"
@@ -60,7 +61,7 @@ public:
 	void InitRHIWith(FRHICommandListBase& RHICmdList, const TArray<DataType>& PerVertexData )
 	{
 		NumVerts = PerVertexData.Num();
-		VertexBufferRHI = UE::RHIResourceUtils::CreateVertexBufferFromArray(RHICmdList, TEXT("FMRMeshVertexBuffer"), EBufferUsageFlags::Static, MakeConstArrayView(PerVertexData));
+		VertexBufferRHI = UE::RHIResourceUtils::CreateVertexBufferFromArray(RHICmdList, TEXT("FMRMeshVertexBuffer"), EBufferUsageFlags::Static | EBufferUsageFlags::ShaderResource, MakeConstArrayView(PerVertexData));
 	}
 };
 
@@ -217,7 +218,11 @@ public:
 		{
 			NewSection->PositionBuffer.InitResource(RHICmdList);
 			NewSection->PositionBuffer.InitRHIWith(RHICmdList, Args.PositionData);
-			NewSection->PositionBufferSRV = RHICmdList.CreateShaderResourceView(NewSection->PositionBuffer.VertexBufferRHI, sizeof(float), PF_R32_FLOAT);
+			NewSection->PositionBufferSRV = RHICmdList.CreateShaderResourceView(
+				NewSection->PositionBuffer.VertexBufferRHI, 
+				FRHIViewDesc::CreateBufferSRV()
+					.SetType(FRHIViewDesc::EBufferType::Typed)
+					.SetFormat(PF_R32_FLOAT));
 		}
 
 		// TEXTURE COORDS BUFFER
@@ -226,7 +231,11 @@ public:
 			if (Args.UVData.Num())
 			{
 				NewSection->UVBuffer.InitRHIWith(RHICmdList, Args.UVData);
-				NewSection->UVBufferSRV = RHICmdList.CreateShaderResourceView(NewSection->UVBuffer.VertexBufferRHI, 8, PF_G32R32F);
+				NewSection->UVBufferSRV = RHICmdList.CreateShaderResourceView(
+					NewSection->UVBuffer.VertexBufferRHI,
+					FRHIViewDesc::CreateBufferSRV()
+						.SetType(FRHIViewDesc::EBufferType::Typed)
+						.SetFormat(PF_G32R32F));
 			}
 		}
 
@@ -240,7 +249,11 @@ public:
 
 			if (RHISupportsManualVertexFetch(GMaxRHIShaderPlatform))
 			{
-				NewSection->TangentXZBufferSRV = RHICmdList.CreateShaderResourceView(NewSection->TangentXZBuffer.VertexBufferRHI, 4, PF_R8G8B8A8_SNORM);
+				NewSection->TangentXZBufferSRV = RHICmdList.CreateShaderResourceView(
+					NewSection->TangentXZBuffer.VertexBufferRHI,
+					FRHIViewDesc::CreateBufferSRV()
+						.SetType(FRHIViewDesc::EBufferType::Typed)
+						.SetFormat(PF_R8G8B8A8_SNORM));
 			}
 		}
 
@@ -250,7 +263,11 @@ public:
 			if (Args.ColorData.Num())
 			{
 				NewSection->ColorBuffer.InitRHIWith(RHICmdList, Args.ColorData);
-				NewSection->ColorBufferSRV = RHICmdList.CreateShaderResourceView(NewSection->ColorBuffer.VertexBufferRHI, 4, PF_R8G8B8A8);
+				NewSection->ColorBufferSRV = RHICmdList.CreateShaderResourceView(
+					NewSection->ColorBuffer.VertexBufferRHI,
+					FRHIViewDesc::CreateBufferSRV()
+						.SetType(FRHIViewDesc::EBufferType::Typed)
+						.SetFormat(PF_R8G8B8A8));
 			}
 		}
 
@@ -321,18 +338,6 @@ private:
 
 	virtual void GetDynamicMeshElements(const TArray<const FSceneView*>& Views, const FSceneViewFamily& ViewFamily, uint32 VisibilityMap, class FMeshElementCollector& Collector) const override
 	{
-#if PLATFORM_HOLOLENS
-		if (MaterialToUse == UMaterial::GetDefaultMaterial(MD_Surface))
-		{
-			// On HoloLens, the default surface material does not render efficiently.
-			// When used with scene understanding, which creates more meshes than spatial mapping,
-			// rendering with this material will cause a significant performance hit.
-			// Since the ARSessionConfig defaults to this surface, and ommitting a default material or setting
-			// the material to null will also default to this surface, short-circuit here if we are on a HoloLens.
-			return;
-		}
-#endif
-
 		static const FBoxSphereBounds InfiniteBounds(FSphere(FVector::ZeroVector, HALF_WORLD_MAX));
 
 #ifdef DEBUG_BRICK_CULLING
@@ -681,7 +686,7 @@ void UMRMeshComponent::SendBrickData_Internal(IMRMesh::FSendBrickDataArgs Args)
 	UE_LOG(LogMrMesh, Log, TEXT("SendBrickData_Internal() processing brick %llu with %i triangles"), Args.BrickId, Args.Indices.Num() / 3);
 	
 	// Collision generation.
-	if (IsValid(this) && !bNeverCreateCollisionMesh)
+	if (IsValidChecked(this) && !bNeverCreateCollisionMesh)
 	{
 			SCOPE_CYCLE_COUNTER(STAT_UpdateCollision);
 

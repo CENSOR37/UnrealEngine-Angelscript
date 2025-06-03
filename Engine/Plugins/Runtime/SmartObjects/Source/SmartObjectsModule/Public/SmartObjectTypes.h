@@ -10,7 +10,9 @@
 #include "EngineDefines.h"
 #include "GameplayTagContainer.h"
 #include "StructUtils/InstancedStruct.h"
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "Math/Box.h"
+#endif // UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
 #include "StructUtils/StructView.h"
 #include "SmartObjectTypes.generated.h"
 
@@ -96,18 +98,32 @@ enum class ESmartObjectClaimPriority : uint8
  * Handle to a smartobject user.
  */
 USTRUCT()
-struct SMARTOBJECTSMODULE_API FSmartObjectUserHandle
+struct FSmartObjectUserHandle
 {
 	GENERATED_BODY()
 
 public:
 	FSmartObjectUserHandle() = default;
 
-	bool IsValid() const { return *this != Invalid; }
-	void Invalidate() { *this = Invalid; }
+	bool IsValid() const
+	{
+		return *this != Invalid;
+	}
 
-	bool operator==(const FSmartObjectUserHandle& Other) const { return ID == Other.ID; }
-	bool operator!=(const FSmartObjectUserHandle& Other) const { return !(*this == Other); }
+	void Invalidate()
+	{
+		*this = Invalid;
+	}
+
+	bool operator==(const FSmartObjectUserHandle& Other) const
+	{
+		return ID == Other.ID;
+	}
+
+	bool operator!=(const FSmartObjectUserHandle& Other) const
+	{
+		return !(*this == Other);
+	}
 
 	friend FString LexToString(const FSmartObjectUserHandle& UserHandle)
 	{
@@ -118,13 +134,15 @@ private:
 	/** Valid Id must be created by the subsystem */
 	friend class USmartObjectSubsystem;
 
-	explicit FSmartObjectUserHandle(const uint32 InID) : ID(InID) {}
+	explicit FSmartObjectUserHandle(const uint32 InID) : ID(InID)
+	{
+	}
 
 	UPROPERTY(VisibleAnywhere, Category = SmartObject)
 	uint32 ID = INDEX_NONE;
 
 public:
-	static const FSmartObjectUserHandle Invalid;
+	static SMARTOBJECTSMODULE_API const FSmartObjectUserHandle Invalid;
 };
 
 
@@ -132,53 +150,61 @@ public:
  * Handle to a registered smartobject.
  */
 USTRUCT(BlueprintType)
-struct SMARTOBJECTSMODULE_API FSmartObjectHandle
+struct FSmartObjectHandle
 {
 	GENERATED_BODY()
 
 public:
-	FSmartObjectHandle() {}
+	FSmartObjectHandle() = default;
 
 	/**
 	 * Indicates that the handle was properly assigned but doesn't guarantee that the associated object is still accessible.
 	 * This information requires a call to `USmartObjectSubsystem::IsObjectValid` using the handle.
 	 */
-	bool IsValid() const { return *this != Invalid; }
-	void Invalidate() { *this = Invalid; }
+	bool IsValid() const
+	{
+		return *this != Invalid;
+	}
+
+	void Invalidate()
+	{
+		*this = Invalid;
+	}
 
 	friend FString LexToString(const FSmartObjectHandle Handle)
 	{
-		return FString::Printf(TEXT("0x%016llX:%c"), Handle.ID, (Handle.ID & DynamicIdsBitMask) != 0 ? 'D' : 'P');
+		return *Handle.Guid.ToString(EGuidFormats::DigitsWithHyphensInBraces);
 	}
 
-	bool operator==(const FSmartObjectHandle Other) const { return ID == Other.ID; }
-	bool operator!=(const FSmartObjectHandle Other) const { return !(*this == Other); }
+	bool operator==(const FSmartObjectHandle& Other) const = default;
+	bool operator!=(const FSmartObjectHandle& Other) const = default;
 
-	/** Has meaning only for sorting purposes */
-	bool operator<(const FSmartObjectHandle Other) const { return ID < Other.ID; }
+	/** Has meaning only for sorting purposes (can't use default version since it is not available in FGuid) */
+	bool operator<(const FSmartObjectHandle& Other) const
+	{
+		return Guid < Other.Guid;
+	}
 
 	friend uint32 GetTypeHash(const FSmartObjectHandle Handle)
 	{
-		return CityHash32(reinterpret_cast<const char*>(&Handle.ID), sizeof Handle.ID);
+		return CityHash32(reinterpret_cast<const char*>(&Handle.Guid), sizeof Handle.Guid);
 	}
 
 private:
 	/** Valid Id must be created by the collection */
 	friend struct FSmartObjectHandleFactory;
 
-	explicit FSmartObjectHandle(const uint64 InID) : ID(InID) {}
+	explicit FSmartObjectHandle(const FGuid InID) : Guid(InID)
+	{
+	}
 
 	UPROPERTY(VisibleAnywhere, Category = SmartObject)
-	uint64 ID = InvalidID;
+	FGuid Guid = InvalidID;
 
-	/**
-	 * All Ids with this bit set were assigned for dynamic ('D') entries that rely on the component lifetime.
-	 * Otherwise their Ids are from persistent collections ('P').
-	 */
-	static constexpr uint64 DynamicIdsBitMask = 1ULL << 63;
-	static constexpr uint64 InvalidID = 0;
+	static constexpr FGuid InvalidID = FGuid();
+
  public:
- 	static const FSmartObjectHandle Invalid;
+ 	static SMARTOBJECTSMODULE_API const FSmartObjectHandle Invalid;
 };
 
 
@@ -186,7 +212,7 @@ private:
  * Struct used to identify a runtime slot instance
  */
 USTRUCT(BlueprintType)
-struct SMARTOBJECTSMODULE_API FSmartObjectSlotHandle
+struct FSmartObjectSlotHandle
 {
 	GENERATED_BODY()
 
@@ -197,15 +223,26 @@ public:
 	 * Indicates that the handle was properly assigned but doesn't guarantee that the associated slot is still accessible.
 	 * This information requires a call to `USmartObjectSubsystem::IsSlotValid` using the handle.
 	 */
-	bool IsValid() const { return SmartObjectHandle.IsValid(); }
+	bool IsValid() const
+	{
+		return SmartObjectHandle.IsValid();
+	}
+
 	void Invalidate()
 	{
 		SmartObjectHandle = {};
 		SlotIndex = INDEX_NONE;
 	}
 
-	bool operator==(const FSmartObjectSlotHandle Other) const { return SmartObjectHandle == Other.SmartObjectHandle && SlotIndex == Other.SlotIndex; }
-	bool operator!=(const FSmartObjectSlotHandle Other) const { return !(*this == Other); }
+	bool operator==(const FSmartObjectSlotHandle Other) const
+	{
+		return SmartObjectHandle == Other.SmartObjectHandle && SlotIndex == Other.SlotIndex;
+	}
+
+	bool operator!=(const FSmartObjectSlotHandle Other) const
+	{
+		return !(*this == Other);
+	}
 	
 	/** Has meaning only for sorting purposes */
 	bool operator<(const FSmartObjectSlotHandle Other) const
@@ -227,8 +264,15 @@ public:
 		return LexToString(SlotHandle.SmartObjectHandle) + TEXT(":") + LexToString(SlotHandle.SlotIndex);
 	}
 
-	FSmartObjectHandle GetSmartObjectHandle() const { return SmartObjectHandle; }
-	int32 GetSlotIndex() const { return SlotIndex; }
+	FSmartObjectHandle GetSmartObjectHandle() const
+	{
+		return SmartObjectHandle;
+	}
+
+	int32 GetSlotIndex() const
+	{
+		return SlotIndex;
+	}
 	
 protected:
 	/** Do not expose the EntityHandle anywhere else than SlotView or the Subsystem. */
@@ -250,10 +294,10 @@ protected:
  * This is the base struct to inherit from to store custom definition data within the main slot definition
  */
 USTRUCT(meta=(Hidden))
-struct SMARTOBJECTSMODULE_API FSmartObjectDefinitionData
+struct FSmartObjectDefinitionData
 {
 	GENERATED_BODY()
-	virtual ~FSmartObjectDefinitionData() {}
+	virtual ~FSmartObjectDefinitionData() = default;
 };
 
 using FSmartObjectSlotDefinitionData UE_DEPRECATED(5.4, "Deprecated struct. Please use FSmartObjectDefinitionData instead.") = FSmartObjectDefinitionData;
@@ -262,7 +306,7 @@ using FSmartObjectSlotDefinitionData UE_DEPRECATED(5.4, "Deprecated struct. Plea
  * This is the base struct to inherit from to store custom state data associated to a slot
  */
 USTRUCT(meta=(Hidden))
-struct SMARTOBJECTSMODULE_API FSmartObjectSlotStateData
+struct FSmartObjectSlotStateData
 {
 	GENERATED_BODY()
 };
@@ -271,7 +315,7 @@ struct SMARTOBJECTSMODULE_API FSmartObjectSlotStateData
  * This is the base struct to inherit from to store some data associated to a specific entry in the spatial representation structure
  */
 USTRUCT()
-struct SMARTOBJECTSMODULE_API FSmartObjectSpatialEntryData
+struct FSmartObjectSpatialEntryData
 {
 	GENERATED_BODY()
 };
@@ -279,24 +323,33 @@ struct SMARTOBJECTSMODULE_API FSmartObjectSpatialEntryData
 /**
  * Base class for space partitioning structure that can be used to store smart object locations
  */
-UCLASS(Abstract)
-class SMARTOBJECTSMODULE_API USmartObjectSpacePartition : public UObject
+UCLASS(MinimalAPI, Abstract)
+class USmartObjectSpacePartition : public UObject
 {
 	GENERATED_BODY()
 
 public:
-	virtual void SetBounds(const FBox& Bounds) {}
+	virtual void SetBounds(const FBox& Bounds)
+	{
+	}
 	
-	virtual void Add(const FSmartObjectHandle Handle, const FBox& Bounds, FInstancedStruct& OutHandle) {}
-	virtual void Remove(const FSmartObjectHandle Handle, FStructView EntryData) {}
-	virtual void Find(const FBox& QueryBox, TArray<FSmartObjectHandle>& OutResults) {}
+	virtual void Add(const FSmartObjectHandle Handle, const FBox& Bounds, FInstancedStruct& OutHandle)
+	{
+	}
+
+	virtual void Remove(const FSmartObjectHandle Handle, FStructView EntryData)
+	{
+	}
+
+	virtual void Find(const FBox& QueryBox, TArray<FSmartObjectHandle>& OutResults)
+	{
+	}
 
 #if UE_ENABLE_DEBUG_DRAWING
-	virtual void Draw(FDebugRenderSceneProxy* DebugProxy) {}
+	virtual void Draw(FDebugRenderSceneProxy* DebugProxy)
+	{
+	}
 #endif
-
-	UE_DEPRECATED(5.4, "Use version of the Add that takes the instanced struct as parameter.")
-	virtual FInstancedStruct Add(const FSmartObjectHandle Handle, const FBox& Bounds) final { return FInstancedStruct(); }
 };
 
 
@@ -308,15 +361,34 @@ struct UE_DEPRECATED(5.3, "This type is deprecated and no longer being used.") S
 {
 	GENERATED_BODY()
 
-	explicit FSmartObjectSlotIndex(const int32 InSlotIndex = INDEX_NONE) : Index(InSlotIndex) {}
+	explicit FSmartObjectSlotIndex(const int32 InSlotIndex = INDEX_NONE) : Index(InSlotIndex)
+	{
+	}
 
-	bool IsValid() const { return Index != INDEX_NONE; }
-	void Invalidate() { Index = INDEX_NONE; }
+	bool IsValid() const
+	{
+		return Index != INDEX_NONE;
+	}
 
-	operator int32() const { return Index; }
+	void Invalidate()
+	{
+		Index = INDEX_NONE;
+	}
 
-	bool operator==(const FSmartObjectSlotIndex& Other) const { return Index == Other.Index; }
-	friend FString LexToString(const FSmartObjectSlotIndex& SlotIndex) { return FString::Printf(TEXT("[Slot:%d]"), SlotIndex.Index); }
+	operator int32() const
+	{
+		return Index;
+	}
+
+	bool operator==(const FSmartObjectSlotIndex& Other) const
+	{
+		return Index == Other.Index;
+	}
+
+	friend FString LexToString(const FSmartObjectSlotIndex& SlotIndex)
+	{
+		return FString::Printf(TEXT("[Slot:%d]"), SlotIndex.Index);
+	}
 
 private:
 	UPROPERTY(Transient)
@@ -328,15 +400,21 @@ private:
  * When placed on a slot definition data, the Index is resolved automatically when changed, on load and save. 
  */
 USTRUCT()
-struct SMARTOBJECTSMODULE_API FSmartObjectSlotReference
+struct FSmartObjectSlotReference
 {
 	GENERATED_BODY()
 
 	static constexpr uint8 InvalidValue = 0xff;
 
-	bool IsValid() const { return Index != InvalidValue; }
+	bool IsValid() const
+	{
+		return Index != InvalidValue;
+	}
 
-	int32 GetIndex() const { return Index == InvalidValue ? INDEX_NONE : Index; }
+	int32 GetIndex() const
+	{
+		return Index == InvalidValue ? INDEX_NONE : Index;
+	}
 	
 	void SetIndex(const int32 InIndex)
 	{
@@ -351,7 +429,10 @@ struct SMARTOBJECTSMODULE_API FSmartObjectSlotReference
 	}
 
 #if WITH_EDITORONLY_DATA
-	const FGuid& GetSlotID() const { return SlotID; }
+	const FGuid& GetSlotID() const
+	{
+		return SlotID;
+	}
 #endif
 	
 private:
@@ -379,7 +460,7 @@ enum class ESmartObjectTraceType : uint8
 
 /** Struct used to define how traces should be handled. */
 USTRUCT()
-struct SMARTOBJECTSMODULE_API FSmartObjectTraceParams
+struct FSmartObjectTraceParams
 {
 	GENERATED_BODY()
 
@@ -428,7 +509,7 @@ struct SMARTOBJECTSMODULE_API FSmartObjectTraceParams
 };
 
 /** Struct defining a collider in world space. */
-struct SMARTOBJECTSMODULE_API FSmartObjectAnnotationCollider
+struct FSmartObjectAnnotationCollider
 {
 	/** Location of the collision shape. */
 	FVector Location = FVector::ZeroVector;
@@ -442,7 +523,7 @@ struct SMARTOBJECTSMODULE_API FSmartObjectAnnotationCollider
 
 /** Struct defining Smart Object user capsule size. */
 USTRUCT(BlueprintType)
-struct SMARTOBJECTSMODULE_API FSmartObjectUserCapsuleParams
+struct FSmartObjectUserCapsuleParams
 {
 	GENERATED_BODY()
 
@@ -455,7 +536,7 @@ struct SMARTOBJECTSMODULE_API FSmartObjectUserCapsuleParams
 	}
 
 	/** Invalid capsule. */
-	static const FSmartObjectUserCapsuleParams Invalid;
+	static SMARTOBJECTSMODULE_API const FSmartObjectUserCapsuleParams Invalid;
 	
 	bool IsValid() const
 	{
@@ -469,7 +550,7 @@ struct SMARTOBJECTSMODULE_API FSmartObjectUserCapsuleParams
 	 * @param Location Location of the collider.
 	 * @param Rotation Rotation of the collider.
 	 * @return annotation collider representing the capsule. */
-	FSmartObjectAnnotationCollider GetAsCollider(const FVector& Location, const FQuat& Rotation) const;
+	SMARTOBJECTSMODULE_API FSmartObjectAnnotationCollider GetAsCollider(const FVector& Location, const FQuat& Rotation) const;
 	
 	/** Radius of the capsule */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Default", meta = (ClampMin = "0.0"))
@@ -494,19 +575,34 @@ struct FSmartObjectSlotValidationParams
 
 public:
 	/** @return navigation filter class to be used for navigation checks. */
-	TSubclassOf<UNavigationQueryFilter> GetNavigationFilter() const { return NavigationFilter; }
+	TSubclassOf<UNavigationQueryFilter> GetNavigationFilter() const
+	{
+		return NavigationFilter;
+	}
 
 	/** @return search extents used to define how far the validation can move the points. */
-	FVector GetSearchExtents() const { return SearchExtents; }
+	FVector GetSearchExtents() const
+	{
+		return SearchExtents;
+	}
 
 	/** @return trace parameters for finding ground location. */
-	const FSmartObjectTraceParams& GetGroundTraceParameters() const { return GroundTraceParameters; }
+	const FSmartObjectTraceParams& GetGroundTraceParameters() const
+	{
+		return GroundTraceParameters;
+	}
 
 	/** @return trace parameters for testing if there are collision transitioning from navigation location to slot location. */
-	const FSmartObjectTraceParams& GetTransitionTraceParameters() const { return TransitionTraceParameters; }
+	const FSmartObjectTraceParams& GetTransitionTraceParameters() const
+	{
+		return TransitionTraceParameters;
+	}
 
 	/** @return reference to user capsule parameters. */
-	const FSmartObjectUserCapsuleParams& GetUserCapsule() const { return UserCapsule; }
+	const FSmartObjectUserCapsuleParams& GetUserCapsule() const
+	{
+		return UserCapsule;
+	}
 
 	/**
 	 * Selects between specified NavigationCapsule size and capsule size defined in the params based on bUseNavigationCapsuleSize.
@@ -567,8 +663,8 @@ protected:
  * E.g. we might not allow to enter the SO on water area, but it is fine to exit on water.
  * The values of the CDO are used, the users are expected to derive from this class to create custom settings. 
  */
-UCLASS(Blueprintable, Abstract)
-class SMARTOBJECTSMODULE_API USmartObjectSlotValidationFilter : public UObject
+UCLASS(MinimalAPI, Blueprintable, Abstract)
+class USmartObjectSlotValidationFilter : public UObject
 {
 	GENERATED_BODY()
 
@@ -644,7 +740,7 @@ enum class ESmartObjectChangeReason : uint8
  * Struct describing a change in Smart Object or Slot. 
  */
 USTRUCT(BlueprintType)
-struct SMARTOBJECTSMODULE_API FSmartObjectEventData
+struct FSmartObjectEventData
 {
 	GENERATED_BODY()
 
@@ -705,12 +801,12 @@ struct SMARTOBJECTSMODULE_API FSmartObjectEventData
  *		e.g. Claim(SlotHandle, FConstStructView::Make(FSmartObjectActorUserData(Pawn)));
  */
 USTRUCT()
-struct SMARTOBJECTSMODULE_API FSmartObjectActorUserData
+struct FSmartObjectActorUserData
 {
 	GENERATED_BODY()
 
 	FSmartObjectActorUserData() = default;
-	explicit FSmartObjectActorUserData(const AActor* InUserActor);
+	SMARTOBJECTSMODULE_API explicit FSmartObjectActorUserData(const AActor* InUserActor);
 
 	UPROPERTY()
 	TWeakObjectPtr<const AActor> UserActor = nullptr;
@@ -721,7 +817,7 @@ struct SMARTOBJECTSMODULE_API FSmartObjectActorUserData
  * It identifies an instanced actor that could be in its lightweight representation or a normal actor.
  */
 USTRUCT()
-struct SMARTOBJECTSMODULE_API FSmartObjectActorOwnerData
+struct FSmartObjectActorOwnerData
 {
 	GENERATED_BODY()
 
@@ -738,10 +834,118 @@ struct SMARTOBJECTSMODULE_API FSmartObjectActorOwnerData
 };
 
 /**
- * Struct used as a friend to FSmartObjectHandle that is the only caller allowed to create a handle from a uint64.
+ * Struct used as a friend to FSmartObjectHandle that is the only caller allowed to create a handle from a Guid.
  */
-struct SMARTOBJECTSMODULE_API FSmartObjectHandleFactory
+struct FSmartObjectHandleFactory
 {
-	static FSmartObjectHandle CreateHandleForDynamicObject();
-	static FSmartObjectHandle CreateHandleForComponent(const UWorld& World, const USmartObjectComponent& Component);
+	static FSmartObjectHandle CreateHandleFromGuid(const FGuid Guid)
+	{
+		return FSmartObjectHandle(Guid);
+	}
+
+	static FSmartObjectHandle CreateHandleForDynamicObject()
+	{
+		return FSmartObjectHandle(FGuid::NewGuid());
+	}
+
+	static FSmartObjectHandle CreateHandleFromComponent(const TNotNull<const USmartObjectComponent*> Component)
+	{
+		return FSmartObjectHandle(CreateHandleGuidFromComponent(Component));
+	}
+
+	static SMARTOBJECTSMODULE_API FGuid CreateHandleGuidFromComponent(TNotNull<const USmartObjectComponent*> Component);
+
+	UE_DEPRECATED(5.6, "Use CreateHandleFromComponent instead.")
+	static FSmartObjectHandle CreateHandleForComponent(const UWorld& World, const USmartObjectComponent& Component)
+	{
+		return CreateHandleFromComponent(&Component);
+	}
+};
+
+/**
+ * Used internally by USmartObjectDefinition to refer to a specific piece of data
+ * like the definition itself, its parameters struct, slot data, etc.
+ */
+USTRUCT()
+struct FSmartObjectDefinitionDataHandle
+{
+	GENERATED_BODY()
+
+	static SMARTOBJECTSMODULE_API const FSmartObjectDefinitionDataHandle Invalid;
+	static SMARTOBJECTSMODULE_API const FSmartObjectDefinitionDataHandle Root;
+	static SMARTOBJECTSMODULE_API const FSmartObjectDefinitionDataHandle Parameters;
+
+	FSmartObjectDefinitionDataHandle() = default;
+
+	explicit FSmartObjectDefinitionDataHandle(const int32 InSlotIndex, const int32 InDataIndex = INDEX_NONE)
+	{
+		check(InSlotIndex < InvalidIndex || InSlotIndex == INDEX_NONE);
+		check(InDataIndex < InvalidIndex || InDataIndex == INDEX_NONE);
+		SlotIndex = InSlotIndex == INDEX_NONE ? InvalidIndex : (uint16)InSlotIndex;
+		DataIndex = InDataIndex == INDEX_NONE ? InvalidIndex : (uint16)InDataIndex;
+	}
+
+	FSmartObjectDefinitionDataHandle& operator=(const FSmartObjectDefinitionDataHandle& Other)
+	{
+		SlotIndex = Other.SlotIndex;
+		DataIndex = Other.DataIndex;
+		return *this;
+	}
+
+	bool operator==(const FSmartObjectDefinitionDataHandle& Other) const
+	{
+		return SlotIndex == Other.SlotIndex && DataIndex == Other.DataIndex;
+	}
+
+	bool operator!=(const FSmartObjectDefinitionDataHandle& Other) const
+	{
+		return !(*this == Other);
+	}
+
+	bool IsSlotValid() const
+	{
+		return SlotIndex != InvalidIndex;
+	}
+
+	bool IsDataValid() const
+	{
+		return DataIndex != InvalidIndex;
+	}
+
+	bool IsRoot() const
+	{
+		return SlotIndex == RootIndex;
+	}
+
+	bool IsParameters() const
+	{
+		return SlotIndex == ParametersIndex;
+	}
+
+	int32 GetSlotIndex() const
+	{
+		return SlotIndex == InvalidIndex ? INDEX_NONE : SlotIndex;
+	}
+
+	int32 GetDataIndex() const
+	{
+		return DataIndex == InvalidIndex ? INDEX_NONE : DataIndex;
+	}
+
+	int32 GetIndex() const
+	{
+		return (static_cast<uint32>(SlotIndex) << 16 | static_cast<uint32>(DataIndex));
+	}
+
+protected:
+
+	static constexpr uint16 InvalidIndex = MAX_uint16;
+	static constexpr uint16 RootIndex = MAX_uint16 - 1;
+	static constexpr uint16 ParametersIndex = MAX_uint16 - 2;
+
+	UPROPERTY(VisibleAnywhere, Category = "SmartObject")
+	uint16 SlotIndex = InvalidIndex;
+
+	UPROPERTY(VisibleAnywhere, Category = "SmartObject")
+	uint16 DataIndex = InvalidIndex;
 };

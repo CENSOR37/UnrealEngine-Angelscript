@@ -8,7 +8,8 @@
 #include "ControlRigComponent.h"
 #include "IControlRigObjectBinding.h"
 #include "ControlRigObjectBinding.h"
-#include "TransformableHandleUtils.h"
+#include "ModularRig.h"
+#include "Transform/TransformableHandleUtils.h"
 #include "Rigs/RigHierarchyElements.h"
 #include "Sequencer/MovieSceneControlRigParameterSection.h"
 #include "Sections/MovieScene3DTransformSection.h"
@@ -17,7 +18,7 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ControlRigTransformableHandle)
 
-namespace ControlHandleLocals
+namespace UE::Private
 {
 	using RigGuard = TGuardValue_Bitfield_Cleanup<TFunction<void()>>;
 	
@@ -27,6 +28,40 @@ namespace ControlHandleLocals
 	{
 		return InControlRig ? NotifyingRigs.Contains(InControlRig) : false;
 	}
+
+	struct FControlPoseChangedNotifier
+	{
+		FControlPoseChangedNotifier(const URigHierarchy* InHierarchy, const FRigControlElement* InControl, const USceneComponent* InComponent)
+			: Hierarchy(InHierarchy)
+			, Control(InControl)
+			, Component(InComponent)
+		{
+			if (IsValid())
+			{
+				PoseVersion = Hierarchy->GetPoseVersion(Control); 
+			}
+		}
+		
+		~FControlPoseChangedNotifier()
+		{
+			if (IsValid() && Hierarchy->GetPoseVersion(Control) != PoseVersion)
+			{
+				TransformableHandleUtils::MarkComponentForEvaluation(Component);
+			}
+		}
+
+	private:
+
+		bool IsValid() const
+		{
+			return Hierarchy && Control && Component && TransformableHandleUtils::SkipTicking();
+		}
+		
+		const URigHierarchy* Hierarchy = nullptr;
+		const FRigControlElement* Control = nullptr;
+		const USceneComponent* Component = nullptr;
+		int32 PoseVersion = INDEX_NONE;
+	};
 }
 
 /**
@@ -78,11 +113,11 @@ void UTransformableControlHandle::PreEvaluate(const bool bTick) const
 
 	if (ControlRig->IsAdditive())
 	{
-		if (ControlHandleLocals::IsRigNotifying(ControlRig.Get()))
+		if (UE::Private::IsRigNotifying(ControlRig.Get()))
 		{
 			return;
 		}
-		
+
 		if (const USkeletalMeshComponent* SkeletalMeshComponent = GetSkeletalMesh())
 		{
 			if (!SkeletalMeshComponent->PoseTickedThisFrame())
@@ -91,8 +126,21 @@ void UTransformableControlHandle::PreEvaluate(const bool bTick) const
 			}
 		}
 	}
+
+	if (TransformableHandleUtils::SkipTicking())
+	{
+		// TODO test UControlRigComponent with FAnimationEvaluationCache 
+		TransformableHandleUtils::EvaluateComponent(GetSkeletalMesh(), GetEvaluationTask());
+		return;
+	}
 	
-	return bTick ? TickTarget() : ControlRig->Evaluate_AnyThread();
+	if (!bTick)
+	{
+		return ControlRig->Evaluate_AnyThread();
+	}
+
+	// else full tick
+	TickTarget();
 }
 
 void UTransformableControlHandle::TickTarget() const
@@ -102,18 +150,25 @@ void UTransformableControlHandle::TickTarget() const
 		return;
 	}
 	
-	if (ControlRig->IsAdditive() && ControlHandleLocals::IsRigNotifying(ControlRig.Get()))
+	if (ControlRig->IsAdditive() && UE::Private::IsRigNotifying(ControlRig.Get()))
 	{
 		return;
 	}
 	
-	if (const USkeletalMeshComponent* SkeletalMeshComponent = GetSkeletalMesh())
+	if (USkeletalMeshComponent* SkeletalMeshComponent = GetSkeletalMesh())
 	{
+		if (TransformableHandleUtils::SkipTicking())
+		{
+			TransformableHandleUtils::EvaluateComponent( GetSkeletalMesh() );
+			return;
+		}
+		
 		return TransformableHandleUtils::TickDependantComponents(SkeletalMeshComponent);
 	}
 
 	if (UControlRigComponent* ControlRigComponent = GetControlRigComponent())
 	{
+		// TODO test an equivalent to EvaluateSkeletalMeshComponent
 		ControlRigComponent->Update();
 	}
 }
@@ -140,9 +195,13 @@ void UTransformableControlHandle::SetGlobalTransform(const FTransform& InGlobal)
 	static const FRigControlModifiedContext Context(EControlRigSetKey::Never);
 	static constexpr bool bNotify = false, bSetupUndo = false, bPrintPython = false, bFixEulerFlips = false;
 
-	//use this function so we don't set the preferred angles
-	ControlRig->SetControlGlobalTransform(ControlKey.Name, InGlobal.GetRelativeTransform(ComponentTransform),
-		bNotify, Context, bSetupUndo, bPrintPython, bFixEulerFlips);
+	{
+		UE::Private::FControlPoseChangedNotifier Notifier(ControlRig->GetHierarchy(), ControlElement, BoundComponent);
+	
+		//use this function so we don't set the preferred angles
+		ControlRig->SetControlGlobalTransform(ControlKey.Name, InGlobal.GetRelativeTransform(ComponentTransform),
+			bNotify, Context, bSetupUndo, bPrintPython, bFixEulerFlips);
+	}
 }
 
 void UTransformableControlHandle::SetLocalTransform(const FTransform& InLocal) const
@@ -157,7 +216,10 @@ void UTransformableControlHandle::SetLocalTransform(const FTransform& InLocal) c
 	const FRigElementKey& ControlKey = ControlElement->GetKey();
 	const int32 CtrlIndex = Hierarchy->GetIndex(ControlKey);
 	
-	Hierarchy->SetLocalTransform(CtrlIndex, InLocal);
+	{
+		UE::Private::FControlPoseChangedNotifier Notifier(ControlRig->GetHierarchy(), ControlElement, GetSkeletalMesh());
+		Hierarchy->SetLocalTransform(CtrlIndex, InLocal);
+	}
 }
 
 // NOTE should we cache the skeletal mesh and the CtrlIndex to avoid looking for if every time
@@ -176,11 +238,16 @@ FTransform UTransformableControlHandle::GetGlobalTransform() const
 		return FTransform::Identity;
 	}
 
+	const FTransform& ComponentTransform = BoundComponent->GetComponentTransform();
+	if (TransformableHandleUtils::SkipTicking())
+	{
+		TransformableHandleUtils::EvaluateComponent( GetSkeletalMesh(), GetEvaluationTask() );
+		return Cache * ComponentTransform;
+	}
+
 	const FRigElementKey& ControlKey = ControlElement->GetKey();
 	const URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
 	const int32 CtrlIndex = Hierarchy->GetIndex(ControlKey);
-
-	const FTransform& ComponentTransform = BoundComponent->GetComponentTransform();
 	return Hierarchy->GetGlobalTransform(CtrlIndex) * ComponentTransform;
 }
 
@@ -288,13 +355,15 @@ bool UTransformableControlHandle::HasDirectDependencyWith(const UTransformableHa
 		return false;
 	}
 
+	UControlRig* ControlRigPtr = ControlRig.Get();
+	
 	// check whether the other handle is one of the control parent within the CR hierarchy
 	static constexpr bool bRecursive = true;
 	const URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
 	const FRigBaseElementParentArray AllParents = Hierarchy->GetParents(ControlElement, bRecursive);
-	const bool bIsParent = AllParents.ContainsByPredicate([this, OtherHash](const FRigBaseElement* Parent)
+	const bool bIsParent = AllParents.ContainsByPredicate([ControlRigPtr, OtherHash](const FRigBaseElement* Parent)
 	{
-		const uint32 ParentHash = ComputeHash(ControlRig.Get(), Parent->GetFName());
+		const uint32 ParentHash = ComputeHash(ControlRigPtr, Parent->GetFName());
 		return ParentHash == OtherHash;		
 	});
 
@@ -305,26 +374,78 @@ bool UTransformableControlHandle::HasDirectDependencyWith(const UTransformableHa
 
 	// otherwise, check if there are any dependency in the graph that would cause a cycle
 	const TArray<FRigControlElement*> AllControls = Hierarchy->GetControls();
-	const int32 IndexOfPossibleParent = AllControls.IndexOfByPredicate([this, OtherHash](const FRigBaseElement* Parent)
+	const int32 IndexOfPossibleParent = AllControls.IndexOfByPredicate([ControlRigPtr, OtherHash](const FRigBaseElement* Parent)
 	{
-		const uint32 ChildHash = ComputeHash(ControlRig.Get(), Parent->GetFName());
+		const uint32 ChildHash = ComputeHash(ControlRigPtr, Parent->GetFName());
 		return ChildHash == OtherHash;
 	});
 
 	if (IndexOfPossibleParent != INDEX_NONE)
 	{
-		FRigControlElement* Parent = AllControls[IndexOfPossibleParent];
+		// at this point, we know that both handles belong to the same rig
+		FRigControlElement* PossibleParent = AllControls[IndexOfPossibleParent];
 
-		FString FailureReason;
-
+		auto IsParentedTo = [ControlElement, PossibleParent](UControlRig* InControlRig, const URigHierarchy* InRigHierarchy)
+		{
+			if (InControlRig && InRigHierarchy)
+			{
 #if WITH_EDITOR
-		const URigHierarchy::TElementDependencyMap DependencyMap = Hierarchy->GetDependenciesForVM(ControlRig->GetVM());
-		const bool bIsParentedTo = Hierarchy->IsParentedTo(ControlElement, Parent, DependencyMap);
+				const FRigVMDependenciesProvider SameModuleDependencyProvider(InRigHierarchy, InControlRig->GetVM());
+				return InRigHierarchy->IsParentedTo(ControlElement, PossibleParent, SameModuleDependencyProvider);
 #else
-		const bool bIsParentedTo = Hierarchy->IsParentedTo(ControlElement, Parent);
-#endif
+				return InRigHierarchy->IsParentedTo(ControlElement, PossibleParent);
+#endif			
+			}
+			return false;
+		};
 		
-		if (bIsParentedTo)
+		// modular test
+		if (UModularRig* ModularRig = Cast<UModularRig>(ControlRigPtr))
+		{
+			const FName ModuleName = Hierarchy->GetModuleFName(ControlElement->GetKey());
+			const FRigModuleInstance* ModuleInstance = ModuleName != NAME_None ? ModularRig->FindModule(ModuleName) : nullptr;
+
+			const FName ParentModuleName = Hierarchy->GetModuleFName(PossibleParent->GetKey());
+			const FRigModuleInstance* ParentModuleInstance = ParentModuleName != NAME_None ? ModularRig->FindModule(ParentModuleName) : nullptr;
+
+			if (ModuleInstance && ParentModuleInstance)
+			{
+				if (ModuleInstance == ParentModuleInstance)
+				{
+					// both handles are under the same module so check dependencies within that module
+					UControlRig* ModuleRig = ModuleInstance->GetRig();
+					const URigHierarchy* ModuleHierarchy = ModuleRig ? ModuleRig->GetHierarchy() : nullptr;
+					
+					const FRigBaseElementParentArray ParentParents = ModuleHierarchy->GetParents(PossibleParent, bRecursive);
+					if (ParentParents.Contains(ControlElement))
+					{
+						// if ControlElement is a parent of PossibleParent then it can't be one of its children
+						return false;		
+					}
+
+					// NOTE: we'd like to call this here but read URigHierarchy::GetDependenciesForVM about using this function with modular rigs
+					// if (IsParentedTo(ModuleRig, ModuleHierarchy))
+					// {
+					// 	return true;
+					// }
+				}
+				else
+				{
+					FRigModuleInstance* ParentModule = ModuleInstance->CachedParentModule;
+					while (ParentModule)
+					{
+						if (ParentModule == ParentModuleInstance)
+						{
+							return true;	
+						}
+						ParentModule = ParentModule->CachedParentModule; 
+					}
+				}
+			}
+		}
+
+		// default control rig test
+		if (IsParentedTo(ControlRigPtr, Hierarchy))
 		{
 			return true;
 		}
@@ -334,11 +455,14 @@ bool UTransformableControlHandle::HasDirectDependencyWith(const UTransformableHa
 }
 
 // if there's no skeletal mesh bound then the handle is not valid so no need to do anything else
-FTickPrerequisite UTransformableControlHandle::GetPrimaryPrerequisite() const
+FTickPrerequisite UTransformableControlHandle::GetPrimaryPrerequisite(const bool bAllowThis) const
 {
-	if (FTickFunction* TickFunction = GetTickFunction())
+	if (bAllowThis)
 	{
-		return FTickPrerequisite( GetBoundComponent(), *TickFunction); 
+		if (FTickFunction* TickFunction = GetTickFunction())
+		{
+			return FTickPrerequisite(GetBoundComponent(), *TickFunction); 
+		}
 	}
 	
 	static const FTickPrerequisite DummyPrerex;
@@ -353,6 +477,45 @@ FRigControlElement* UTransformableControlHandle::GetControlElement() const
 	}
 
 	return ControlRig->FindControl(ControlName);
+}
+
+const UE::Anim::FAnimationEvaluationTask& UTransformableControlHandle::GetEvaluationTask() const
+{
+	const FRigControlElement* Control = GetControlElement();
+	if (!Control)
+	{
+		EvaluationTask = UE::Anim::FAnimationEvaluationTask();
+		return EvaluationTask;
+	}
+
+	USkeletalMeshComponent* SkeletalMeshComponent = GetSkeletalMesh();
+	if (!SkeletalMeshComponent)
+	{
+		EvaluationTask = UE::Anim::FAnimationEvaluationTask();
+		return EvaluationTask;
+	}
+
+	if (!EvaluationTask.Guid.IsValid())
+	{
+		EvaluationTask.Guid = FGuid::NewGuid();
+	}
+
+	if (EvaluationTask.SkeletalMeshComponent != SkeletalMeshComponent)
+	{
+		EvaluationTask.SkeletalMeshComponent = SkeletalMeshComponent;
+
+		URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
+		const int32 CtrlIndex = Hierarchy->GetIndex(Control->GetKey());
+		EvaluationTask.PostEvaluationFunction = [&CacheRef = Cache, CtrlIndex, WeakHierarchy = TWeakObjectPtr<URigHierarchy>(Hierarchy)]()
+		{
+			if (WeakHierarchy.IsValid())
+			{
+				CacheRef = WeakHierarchy->GetGlobalTransform(CtrlIndex);
+			}
+		};
+	}
+	
+	return EvaluationTask;
 }
 
 void UTransformableControlHandle::UnregisterDelegates() const
@@ -416,7 +579,7 @@ void UTransformableControlHandle::RegisterDelegates()
 void UTransformableControlHandle::OnHierarchyModified(
 	ERigHierarchyNotification InNotif,
 	URigHierarchy* InHierarchy,
-	const FRigBaseElement* InElement)
+	const FRigNotificationSubject& InSubject)
 {
 	if (!ControlRig.IsValid())
 	{
@@ -428,6 +591,8 @@ void UTransformableControlHandle::OnHierarchyModified(
 	{
 		return;
 	}
+
+	const FRigBaseElement* InElement = InSubject.Element;
 
 	switch (InNotif)
 	{
@@ -484,13 +649,18 @@ void UTransformableControlHandle::OnControlModified(
 			}
 			
 			// guard from re-entrant notification
-			const ControlHandleLocals::RigGuard NotificationGuard([ControlRig = ControlRig.Get()]()
+			const UE::Private::RigGuard NotificationGuard([ControlRig = ControlRig.Get()]()
 			{
-				ControlHandleLocals::NotifyingRigs.Remove(ControlRig);
+				UE::Private::NotifyingRigs.Remove(ControlRig);
 			});
-			ControlHandleLocals::NotifyingRigs.Add(ControlRig.Get());
+			UE::Private::NotifyingRigs.Add(ControlRig.Get());
 			
 			Notify(Event);
+
+			if (TransformableHandleUtils::SkipTicking())
+			{
+				TransformableHandleUtils::MarkComponentForEvaluation(GetSkeletalMesh());
+			}
 		}
 		else if (Event == EHandleEvent::GlobalTransformUpdated)
 		{
@@ -503,14 +673,21 @@ void UTransformableControlHandle::OnControlModified(
 				}
 
 				// guard from re-entrant notification 
-				const ControlHandleLocals::RigGuard NotificationGuard([ControlRig = ControlRig.Get()]()
+				const UE::Private::RigGuard NotificationGuard([ControlRig = ControlRig.Get()]()
 				{
-					ControlHandleLocals::NotifyingRigs.Remove(ControlRig);
+					UE::Private::NotifyingRigs.Remove(ControlRig);
 				});
-				ControlHandleLocals::NotifyingRigs.Add(ControlRig.Get());
-				
-				const bool bPreTick = !ControlRig->IsAdditive();
+				UE::Private::NotifyingRigs.Add(ControlRig.Get());
+
+				const UTickableConstraint* TickableConstraint = GetTypedOuter<UTickableConstraint>();
+				const bool bIsConstraintActive = TickableConstraint && TickableConstraint->IsFullyActive();
+				const bool bPreTick = !ControlRig->IsAdditive() && bIsConstraintActive;
 				Notify(EHandleEvent::UpperDependencyUpdated, bPreTick);
+
+				if (TransformableHandleUtils::SkipTicking())
+				{
+					TransformableHandleUtils::MarkComponentForEvaluation(GetSkeletalMesh());
+				}
 			}
 		}
 	}
@@ -643,8 +820,10 @@ void UTransformableControlHandle::ResolveBoundObjects(FMovieSceneSequenceID Loca
 			return;
 		}
 		
-		for (const TWeakObjectPtr<> ParentObject : ConstraintBindingID.ResolveBoundObjects(LocalSequenceID, SharedPlaybackState))
+		//just do one
+		if (auto BoundObjectsView = ConstraintBindingID.ResolveBoundObjects(LocalSequenceID, SharedPlaybackState); BoundObjectsView.Num() > 0)
 		{
+			const TWeakObjectPtr<> ParentObject = BoundObjectsView[0];
 			const UObject* Bindable = FControlRigObjectBinding::GetBindableObject(ParentObject.Get());
 			if (InControlRig->GetObjectBinding() && InControlRig->GetObjectBinding()->GetBoundObject() == Bindable)
 			{
@@ -652,7 +831,6 @@ void UTransformableControlHandle::ResolveBoundObjects(FMovieSceneSequenceID Loca
 				ControlRig = const_cast<UControlRig*>(InControlRig);
 				RegisterDelegates();
 			}
-			break; //just do one
 		}
 	}
 }

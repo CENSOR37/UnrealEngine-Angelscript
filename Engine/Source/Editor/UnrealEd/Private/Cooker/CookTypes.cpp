@@ -21,6 +21,7 @@
 #include "Serialization/PackageWriterToSharedBuffer.h"
 
 LLM_DEFINE_TAG(Cooker_CachedPlatformData);
+DEFINE_LOG_CATEGORY(LogCookGenerationHelper);
 
 namespace UE::Cook
 {
@@ -84,6 +85,8 @@ const TCHAR* LexToString(ESuppressCookReason Reason)
 	case ESuppressCookReason::MultiprocessAssignmentError: return TEXT("MultiprocessAssignmentError");
 	case ESuppressCookReason::RetractedByCookDirector: return TEXT("RetractedByCookDirector");
 	case ESuppressCookReason::CookFilter: return TEXT("CookFilter");
+	case ESuppressCookReason::NotYetReadyForRequest: return TEXT("NotYetReadyForRequest");
+	case ESuppressCookReason::GeneratedPackageNeedsRequestUpdate: return TEXT("GeneratedPackageNeedsRequestUpdate");
 	default: return TEXT("Invalid");
 	}
 }
@@ -155,6 +158,18 @@ const TCHAR* LexToString(UE::Cook::EUrgency Urgency)
 	}
 }
 
+const TCHAR* LexToString(UE::Cook::ECookPhase Phase)
+{
+	static_assert(static_cast<int>(ECookPhase::Count) == 2);
+	switch (Phase)
+	{
+	case ECookPhase::Cook: return TEXT("Cook");
+	case ECookPhase::BuildDependencies: return TEXT("BuildDependencies");
+	default: return TEXT("Invalid");
+	}
+}
+
+
 EStateChangeReason ConvertToStateChangeReason(ESuppressCookReason Reason)
 {
 	switch (Reason)
@@ -166,6 +181,8 @@ EStateChangeReason ConvertToStateChangeReason(ESuppressCookReason Reason)
 	case ESuppressCookReason::CookCanceled: return EStateChangeReason::CookerShutdown;
 	case ESuppressCookReason::MultiprocessAssignmentError: return EStateChangeReason::ReassignAbortedPackages;
 	case ESuppressCookReason::RetractedByCookDirector: return EStateChangeReason::Retraction;
+	case ESuppressCookReason::NotYetReadyForRequest: return EStateChangeReason::Retraction;
+	case ESuppressCookReason::GeneratedPackageNeedsRequestUpdate: return EStateChangeReason::Retraction;
 	default: return EStateChangeReason::CookSuppressed;
 	}
 }
@@ -564,8 +581,8 @@ void FDiscoveredPlatformSet::ConvertToBitfield(TConstArrayView<const ITargetPlat
 }
 
 TConstArrayView<const ITargetPlatform*> FDiscoveredPlatformSet::GetPlatforms(UCookOnTheFlyServer& COTFS,
-	FInstigator* Instigator, TConstArrayView<const ITargetPlatform*> OrderedPlatforms,
-	TArray<const ITargetPlatform*, TInlineAllocator<ExpectedMaxNumPlatforms>>* OutBuffer)
+	FInstigator* Instigator, TConstArrayView<const ITargetPlatform*> OrderedPlatforms, EReachability Reachability,
+	TArray<const ITargetPlatform*, TInlineAllocator<ExpectedMaxNumPlatforms>>& OutBuffer) const
 {
 	switch (Source)
 	{
@@ -573,27 +590,27 @@ TConstArrayView<const ITargetPlatform*> FDiscoveredPlatformSet::GetPlatforms(UCo
 		return Platforms;
 	case EDiscoveredPlatformSet::EmbeddedBitField:
 	{
-		check(OutBuffer);
-		OutBuffer->Reset();
+		OutBuffer.Reset();
 		int32 NumPlatforms = OrderedPlatformBits.Num();
 		check(NumPlatforms == OrderedPlatforms.Num());
 		for (int32 Index = 0; Index < NumPlatforms; ++Index)
 		{
 			if (OrderedPlatformBits[Index])
 			{
-				OutBuffer->Add(OrderedPlatforms[Index]);
+				OutBuffer.Add(OrderedPlatforms[Index]);
 			}
 		}
-		return *OutBuffer;
+		return OutBuffer;
 	}
 	case EDiscoveredPlatformSet::CopyFromInstigator:
-		Platforms.Reset();
+		OutBuffer.Reset();
 		check(Instigator);
-		FPackageData::GetReachablePlatformsForInstigator(COTFS, Instigator->Referencer, Platforms);
-		return Platforms;
+		FPackageData::GetReachablePlatformsForInstigator(Reachability, COTFS, Instigator->Referencer, OutBuffer);
+		return OutBuffer;
 	default:
 		checkNoEntry();
-		return Platforms;
+		OutBuffer.Reset();
+		return OutBuffer;
 	}
 }
 
@@ -739,6 +756,8 @@ FCbWriter& operator<<(FCbWriter& Writer, const UE::Cook::FInitializeConfigSettin
 	Writer << "bUseSoftGC" << Value.bUseSoftGC;
 	Writer << "SoftGCStartNumerator" << Value.SoftGCStartNumerator;
 	Writer << "SoftGCDenominator" << Value.SoftGCDenominator;
+	Writer << "SoftGCTimeFractionBudget" << Value.SoftGCTimeFractionBudget;
+	Writer << "SoftGCMinimumPeriodSeconds" << Value.SoftGCMinimumPeriodSeconds;
 	Writer << "MinFreeUObjectIndicesBeforeGC" << Value.MinFreeUObjectIndicesBeforeGC;
 	Writer << "MaxNumPackagesBeforePartialGC" << Value.MaxNumPackagesBeforePartialGC;
 	Writer << "ConfigSettingDenyList" << Value.ConfigSettingDenyList;
@@ -775,6 +794,8 @@ bool LoadFromCompactBinary(FCbFieldView Field, UE::Cook::FInitializeConfigSettin
 	bOk = LoadFromCompactBinary(Field["bUseSoftGC"], OutValue.bUseSoftGC) & bOk;
 	bOk = LoadFromCompactBinary(Field["SoftGCStartNumerator"], OutValue.SoftGCStartNumerator) & bOk;
 	bOk = LoadFromCompactBinary(Field["SoftGCDenominator"], OutValue.SoftGCDenominator) & bOk;
+	bOk = LoadFromCompactBinary(Field["SoftGCTimeFractionBudget"], OutValue.SoftGCTimeFractionBudget) & bOk;
+	bOk = LoadFromCompactBinary(Field["SoftGCMinimumPeriodSeconds"], OutValue.SoftGCMinimumPeriodSeconds) & bOk;
 	bOk = LoadFromCompactBinary(Field["MinFreeUObjectIndicesBeforeGC"], OutValue.MinFreeUObjectIndicesBeforeGC) & bOk;
 	bOk = LoadFromCompactBinary(Field["MaxNumPackagesBeforePartialGC"], OutValue.MaxNumPackagesBeforePartialGC) & bOk;
 	bOk = LoadFromCompactBinary(Field["ConfigSettingDenyList"], OutValue.ConfigSettingDenyList) & bOk;
@@ -796,14 +817,20 @@ void FInitializeConfigSettings::MoveOrCopy(SourceType&& Source, TargetType&& Tar
 	Target.PackagesPerGC = Source.PackagesPerGC;
 	Target.MemoryExpectedFreedToSpreadRatio = Source.MemoryExpectedFreedToSpreadRatio;
 	Target.IdleTimeToGC = Source.IdleTimeToGC;
+
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	Target.MemoryMaxUsedVirtual = Source.MemoryMaxUsedVirtual;
 	Target.MemoryMaxUsedPhysical = Source.MemoryMaxUsedPhysical;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
 	Target.MemoryMinFreeVirtual = Source.MemoryMinFreeVirtual;
 	Target.MemoryMinFreePhysical = Source.MemoryMinFreePhysical;
 	Target.MemoryTriggerGCAtPressureLevel = Source.MemoryTriggerGCAtPressureLevel;
 	Target.bUseSoftGC = Source.bUseSoftGC;
 	Target.SoftGCStartNumerator = Source.SoftGCStartNumerator;
 	Target.SoftGCDenominator = Source.SoftGCDenominator;
+	Target.SoftGCTimeFractionBudget = Source.SoftGCTimeFractionBudget;
+	Target.SoftGCMinimumPeriodSeconds = Source.SoftGCMinimumPeriodSeconds;
 	Target.MinFreeUObjectIndicesBeforeGC = Source.MinFreeUObjectIndicesBeforeGC;
 	Target.MaxNumPackagesBeforePartialGC = Source.MaxNumPackagesBeforePartialGC;
 	Target.ConfigSettingDenyList = MoveTempIfPossible(Source.ConfigSettingDenyList);
@@ -824,8 +851,8 @@ void FInitializeConfigSettings::MoveToLocal(UCookOnTheFlyServer& COTFS)
 
 void FBeginCookConfigSettings::CopyFromLocal(const UCookOnTheFlyServer& COTFS)
 {
-	bHybridIterativeEnabled = COTFS.bHybridIterativeEnabled;
-	bHybridIterativeAllowAllClasses = COTFS.bHybridIterativeAllowAllClasses;
+	bCookIncremental = COTFS.bCookIncremental;
+	bCookIncrementalAllowAllClasses = COTFS.bCookIncrementalAllowAllClasses;
 	FParse::Value(FCommandLine::Get(), TEXT("-CookShowInstigator="), CookShowInstigator); // We don't store this on COTFS, so reparse it from commandLine
 	TSet<FName> COTFSNeverCookPackageList;
 	COTFS.PackageTracker->NeverCookPackageList.GetValues(COTFSNeverCookPackageList);
@@ -860,8 +887,8 @@ FString LexToString(FPlatformMemoryStats::EMemoryPressureStatus Value)
 FCbWriter& operator<<(FCbWriter& Writer, const UE::Cook::FBeginCookConfigSettings& Value)
 {
 	Writer.BeginObject();
-	Writer << "HybridIterativeEnabled" << Value.bHybridIterativeEnabled;
-	Writer << "HybridIterativeAllowAllClasses" << Value.bHybridIterativeAllowAllClasses;
+	Writer << "CookIncremental" << Value.bCookIncremental;
+	Writer << "CookIncrementalAllowAllClasses" << Value.bCookIncrementalAllowAllClasses;
 	Writer << "CookShowInstigator" << Value.CookShowInstigator;
 	Writer << "NeverCookPackageList" << Value.NeverCookPackageList;
 	
@@ -882,8 +909,8 @@ FCbWriter& operator<<(FCbWriter& Writer, const UE::Cook::FBeginCookConfigSetting
 bool LoadFromCompactBinary(FCbFieldView Field, UE::Cook::FBeginCookConfigSettings& OutValue)
 {
 	bool bOk = Field.IsObject();
-	bOk = LoadFromCompactBinary(Field["HybridIterativeEnabled"], OutValue.bHybridIterativeEnabled) & bOk;
-	bOk = LoadFromCompactBinary(Field["HybridIterativeAllowAllClasses"], OutValue.bHybridIterativeAllowAllClasses) & bOk;
+	bOk = LoadFromCompactBinary(Field["CookIncremental"], OutValue.bCookIncremental) & bOk;
+	bOk = LoadFromCompactBinary(Field["CookIncrementalAllowAllClasses"], OutValue.bCookIncrementalAllowAllClasses) & bOk;
 	bOk = LoadFromCompactBinary(Field["CookShowInstigator"], OutValue.CookShowInstigator) & bOk;
 	bOk = LoadFromCompactBinary(Field["NeverCookPackageList"], OutValue.NeverCookPackageList) & bOk;
 
@@ -944,6 +971,9 @@ FCbWriter& operator<<(FCbWriter& Writer, const UE::Cook::FCookByTheBookOptions& 
 	Writer << "SkipSoftReferences" << Value.bSkipSoftReferences;
 	Writer << "CookAgainstFixedBase" << Value.bCookAgainstFixedBase;
 	Writer << "DlcLoadMainAssetRegistry" << Value.bDlcLoadMainAssetRegistry;
+
+	// CookList is process-specific
+
 	Writer << "CookSoftPackageReferences" << Value.bCookSoftPackageReferences;
 	Writer.EndObject();
 	return Writer;
@@ -1092,4 +1122,44 @@ FMultiPackageReaderResults GetSaveExportsAndImports(UPackage* Package, UObject* 
 	}
 
 	return Result;
+}
+
+IPackageWriter::ECommitStatus PackageResultToCommitStatus(ESavePackageResult Result)
+{
+	if (IsSuccessful(Result))
+	{
+		return IPackageWriter::ECommitStatus::Success;
+	}
+	else if (Result == ESavePackageResult::Timeout)
+	{
+		return IPackageWriter::ECommitStatus::Canceled;
+	}
+	else if (Result == ESavePackageResult::ContainsEditorOnlyData)
+	{
+		return IPackageWriter::ECommitStatus::NothingToCook;
+	}
+	else
+	{
+		return IPackageWriter::ECommitStatus::Error;
+	}
+}
+
+const TCHAR* LexToString(UE::Cook::ECookResult CookResult)
+{
+	using namespace UE::Cook;
+	switch (CookResult)
+	{
+	case ECookResult::NotAttempted:
+		return TEXT("NotAttempted");
+	case ECookResult::Succeeded:
+		return TEXT("Succeeded");
+	case ECookResult::Failed:
+		return TEXT("Failed");
+	case ECookResult::NeverCookPlaceholder:
+		return TEXT("NeverCookPlaceholder");
+	case ECookResult::Invalid:
+		[[fallthrough]];
+	default:
+		return TEXT("Invalid");
+	}
 }

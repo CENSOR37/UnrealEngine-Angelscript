@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "MuCO/CustomizableObjectSystem.h"
 #include "UObject/WeakObjectPtr.h"
 
 #if WITH_EDITOR
@@ -9,39 +10,10 @@
 #include "DerivedDataCacheKey.h"
 #endif
 
-#include "CustomizableObjectCompilerTypes.generated.h"
-
-
 /** Index of the maximum optimization level when compiling CustomizableObjects */
 #define UE_MUTABLE_MAX_OPTIMIZATION			2
 
 class UCustomizableObject;
-
-DECLARE_MULTICAST_DELEGATE(FPostCompileDelegate)
-
-UENUM()
-enum class ECustomizableObjectNumBoneInfluences : uint8
-{
-	// The enum values can be used as the real numeric value of number of bone influences
-	Four = 4,
-	// 
-	Eight = 8,
-	//
-	Twelve = 12 // This is essentially the same as "Unlimited", but UE ultimately limits to 12
-};
-
-//#if WITH_EDITORONLY_DATA
-
-UENUM()
-enum class ECustomizableObjectTextureCompression : uint8
-{
-	// Don't use texture compression
-	None = 0,
-	// Use Mutable's fast low-quality compression
-	Fast,
-	// Use Unreal's highest quality compression (100x slower to compress)
-	HighQuality
-};
 
 
 struct FCompilationOptions
@@ -107,13 +79,7 @@ struct FCompilationOptions
 
 	// Used to enable AnimBp override physics mainipualtion.  
 	bool bAnimBpPhysicsManipulationEnabled = false;
-
-	// Used to reduce the number of notifications when compiling objects
-	bool bSilentCompilation = true;
-
-	// Used to reduce texture size on higher mesh LODs. Only active if LOD strategy is set to Automatic LODs from Mesh
-	bool bUseLODAsBias = true;
-
+	
 	/** Force a very big number on the mips to skip during compilation. Useful to debug special cooks of the data. */
 	bool bForceLargeLODBias = false;
 	int32 DebugBias = 0;
@@ -166,49 +132,3 @@ enum class ECompilationResultPrivate : uint8
 	Warnings, // Only warnings.
 };
 
-
-#if WITH_EDITOR
-struct CUSTOMIZABLEOBJECT_API FCompilationRequest
-{
-	FCompilationRequest(UCustomizableObject& CustomizableObject, bool bAsync);
-
-	UCustomizableObject* GetCustomizableObject();
-
-	FCompilationOptions& GetCompileOptions();
-
-	bool IsAsyncCompilation() const;
-
-	void SetDerivedDataCachePolicy(UE::DerivedData::ECachePolicy InCachePolicy);
-	UE::DerivedData::ECachePolicy GetDerivedDataCachePolicy() const;
-
-	void BuildDerivedDataCacheKey();
-	UE::DerivedData::FCacheKey GetDerivedDataCacheKey() const;
-
-	void SetCompilationState(ECompilationStatePrivate InState, ECompilationResultPrivate InResult);
-
-	ECompilationStatePrivate GetCompilationState() const;
-	ECompilationResultPrivate GetCompilationResult() const;
-
-	TArray<FText>& GetWarnings();
-	TArray<FText>& GetErrors();
-	
-	bool operator==(const FCompilationRequest& Other) const;
-
-private:
-
-	TWeakObjectPtr<UCustomizableObject> CustomizableObject;
-
-	FCompilationOptions Options;
-
-	ECompilationStatePrivate State = ECompilationStatePrivate::None;
-	ECompilationResultPrivate Result = ECompilationResultPrivate::Unknown;
-
-	bool bAsync = true;
-
-	UE::DerivedData::ECachePolicy DDCPolicy = UE::DerivedData::ECachePolicy::None;
-	UE::DerivedData::FCacheKey DDCKey;
-	
-	TArray<FText> Warnings;
-	TArray<FText> Errors;
-};
-#endif

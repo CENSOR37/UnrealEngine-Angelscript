@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -11,6 +12,7 @@ using System.Text.RegularExpressions;
 using System.Xml.Serialization;
 using EpicGames.Core;
 using Microsoft.Extensions.Logging;
+using Microsoft.Win32.SafeHandles;
 using UnrealBuildBase;
 
 namespace UnrealBuildTool
@@ -503,19 +505,18 @@ namespace UnrealBuildTool
 		/// <returns>Array of platforms in the given class</returns>
 		public static UnrealTargetPlatform[] GetPlatformsInClass(UnrealPlatformClass Class)
 		{
-			switch (Class)
-			{
-				case UnrealPlatformClass.All:
-					return UnrealTargetPlatform.GetValidPlatforms();
-				case UnrealPlatformClass.Desktop:
-					return UEBuildPlatform.GetPlatformsInGroup(UnrealPlatformGroup.Desktop).ToArray();
-				case UnrealPlatformClass.Editor:
-					return new UnrealTargetPlatform[] { UnrealTargetPlatform.Win64, UnrealTargetPlatform.Linux, UnrealTargetPlatform.Mac };
-				case UnrealPlatformClass.Server:
-					return new UnrealTargetPlatform[] { UnrealTargetPlatform.Win64, UnrealTargetPlatform.Linux, UnrealTargetPlatform.LinuxArm64, UnrealTargetPlatform.Mac };
-			}
-			throw new ArgumentException(String.Format("'{0}' is not a valid value for UnrealPlatformClass", (int)Class));
+			return s_PlatformsInClass.TryGetValue(Class, out Lazy<UnrealTargetPlatform[]>? LazyArray)
+				? LazyArray.Value
+				: throw new ArgumentException($"'{(int)Class}' is not a valid value for {typeof(UnrealPlatformClass).Name}");
+
 		}
+		static Dictionary<UnrealPlatformClass, Lazy<UnrealTargetPlatform[]>> s_PlatformsInClass = new()
+		{
+			{ UnrealPlatformClass.All, new(UnrealTargetPlatform.GetValidPlatforms) },
+			{ UnrealPlatformClass.Desktop, new(() => [.. UEBuildPlatform.GetPlatformsInGroup(UnrealPlatformGroup.Desktop)]) },
+			{ UnrealPlatformClass.Editor, new(() => [UnrealTargetPlatform.Win64, UnrealTargetPlatform.Linux, UnrealTargetPlatform.Mac]) },
+			{ UnrealPlatformClass.Server, new(() => [UnrealTargetPlatform.Win64, UnrealTargetPlatform.Linux, UnrealTargetPlatform.LinuxArm64, UnrealTargetPlatform.Mac]) },
+		};
 
 		/// <summary>
 		/// Retrieve the list of platforms in this group (if any)
@@ -1023,7 +1024,7 @@ namespace UnrealBuildTool
 		public static int GetLogicalProcessorCount()
 		{
 			// This function uses Windows P/Invoke calls; if we're not running on Windows, just return the default.
-			if (RuntimePlatform.IsWindows)
+			if (OperatingSystem.IsWindows())
 			{
 				const int ERROR_INSUFFICIENT_BUFFER = 122;
 
@@ -1066,7 +1067,7 @@ namespace UnrealBuildTool
 					}
 				}
 			}
-			else if (RuntimePlatform.IsLinux)
+			else if (OperatingSystem.IsLinux())
 			{
 				// query socket/logical core pairings.  There should not be duplicates in this list since each hyperthread
 				// will show up as it's own logical "cpu".  Including the socket number allows us to count multi-processor
@@ -1089,7 +1090,7 @@ namespace UnrealBuildTool
 		/// <returns>The number of physical cores, or -1 if it could not be obtained</returns>
 		public static int GetPhysicalProcessorCount()
 		{
-			if (RuntimePlatform.IsWindows)
+			if (OperatingSystem.IsWindows())
 			{
 				const int ERROR_INSUFFICIENT_BUFFER = 122;
 
@@ -1129,7 +1130,7 @@ namespace UnrealBuildTool
 					}
 				}
 			}
-			else if (RuntimePlatform.IsMac)
+			else if (OperatingSystem.IsMacOS())
 			{
 				ulong Size = 4;
 				if (0 == sysctlbyname("hw.physicalcpu", out int Value, ref Size, IntPtr.Zero, 0))
@@ -1137,7 +1138,7 @@ namespace UnrealBuildTool
 					return Value;
 				}
 			}
-			else if (RuntimePlatform.IsLinux)
+			else if (OperatingSystem.IsLinux())
 			{
 				// query socket/physical core pairings.  There will be duplicates in this if there are hyperthreads
 				// using the HashSet ensures that those duplicates are removed and we only count the first "cpu" found
@@ -1280,7 +1281,7 @@ namespace UnrealBuildTool
 			// On Mac, MemoryInfo.MemoryLoadBytes includes memory used to cache disk-backed files ("Cached Files" in
 			// Activity Monitor), which can result in a significant over-estimate of memory pressure.
 			// We treat memory used for caching of disk-backed files as free for use in compilation tasks.
-			if (RuntimePlatform.IsMac)
+			if (OperatingSystem.IsMacOS())
 			{
 				// host_statistics64() flavor, from <mach/host_info.h>
 				int HOST_VM_INFO64 = 4;
@@ -1334,7 +1335,7 @@ namespace UnrealBuildTool
 		public static bool GetTotalCpuUtilization(out float Utilization)
 		{
 			Utilization = 0.0f;
-			if (RuntimePlatform.IsWindows)
+			if (OperatingSystem.IsWindows())
 			{
 				const uint ERROR_SUCCESS = 0;
 				if (!CpuInitialized)
@@ -1425,7 +1426,7 @@ namespace UnrealBuildTool
 				// limiting based on total system memory and relying on the OS to swap out other processes to make room is fine.
 				// That said only Mac has been extensively tested here in this scenario, and does tend to have faster disk access
 				// than other platforms. So for now we'll change Mac and leave Windows/Linux using the old behavior
-				long AvailableMemoryBytes = RuntimePlatform.IsMac ? GetTotalSystemMemoryBytes() : GetFreeMemoryBytes();
+				long AvailableMemoryBytes = OperatingSystem.IsMacOS() ? GetTotalSystemMemoryBytes() : GetFreeMemoryBytes();
 
 				if (AvailableMemoryBytes != -1)
 				{
@@ -1515,6 +1516,129 @@ namespace UnrealBuildTool
 			}
 
 			return Arguments;
+		}
+
+		/// <summary>
+		/// Try to parse the project file from the command line
+		/// </summary>
+		/// <param name="Arguments">The command line arguments</param>
+		/// <param name="Logger">Logger for output</param>
+		/// <param name="ProjectFile">The project file that was parsed</param>
+		/// <param name="MarkArgumentAsUsed">Marks the Project argument as used if set to true.</param>
+		/// <returns>True if the project file was parsed, false otherwise</returns>
+		public static bool TryParseProjectFileArgument(CommandLineArguments Arguments, ILogger Logger, [NotNullWhen(true)] out FileReference? ProjectFile, bool MarkArgumentAsUsed = true)
+		{
+			string? CandidateProjectPath = null;
+
+			// look for -project=<path>, if it does not exist check arguments for anything that has .uproject in it
+			if (!Arguments.TryGetValue("-Project=", out CandidateProjectPath) )
+			{
+				Logger.LogDebug("No project arugment provided while trying to parse Project File. Attempting fallback parsing to attempt to find a Project File.");
+
+				// Go through the argument list and try to match poorly (or well..) formed arguments like 
+				// EngineTest, EngineTest.uproject
+				// Collaboration/FooProject
+				// by checking for those in the native project list, and checking for common -Target="...... "SomeProjectFile.uproject\"" strings in the multi-target scenario.
+				List<FileReference> TargetProjectFiles = new List<FileReference>();
+				for (int Idx = 0; Idx < Arguments.Count; Idx++)
+				{
+					if (!Arguments[Idx].StartsWith("-") && Arguments[Idx].EndsWith(".uproject", StringComparison.OrdinalIgnoreCase))
+					{
+						CandidateProjectPath = Arguments[Idx];
+
+						if (MarkArgumentAsUsed)
+						{
+							Arguments.MarkAsUsed(Idx);
+						}
+						break;
+					}
+					else if (Arguments[Idx].StartsWith("-Target", StringComparison.OrdinalIgnoreCase)) // Potentially a -Target="...." aggregate argument
+					{
+						Logger.LogDebug("-Target argument detected in original command line args. Will attempt to subparse in search of ProjectFile.");
+
+						FileReference? targetProjectFile = null;
+						CommandLineArguments subCommand = new CommandLineArguments(ParseArgumentList(Arguments[Idx]).ToArray());
+
+						if (Arguments[Idx].Contains("-Project", StringComparison.OrdinalIgnoreCase)) //If there's a -Project argument, just recurse and let the rest capture. Ignore any other sources within this -Target="..."
+						{
+							TryParseProjectFileArgument(subCommand, Logger, out targetProjectFile, MarkArgumentAsUsed);
+						}
+						else // Just extract the Target, and attempt to get a project for it.
+						{
+							string? potentialTarget;
+							if (subCommand.TryGetValue("-Target=", out potentialTarget))
+							{
+								NativeProjects.TryGetProjectForTarget(potentialTarget, Logger, out targetProjectFile);
+							}
+						}
+
+						if(targetProjectFile != null)
+						{
+							TargetProjectFiles.Add(targetProjectFile);
+						}
+					}
+					else if (!Arguments[Idx].StartsWith("-Target", StringComparison.OrdinalIgnoreCase)) // Assume it *could* just be a raw target; this amortizes to a cheap dictionary check now.
+					{
+						FileReference? targetProjectFile = null;
+						if (NativeProjects.TryGetProjectForTarget(Arguments[Idx], Logger, out targetProjectFile) && targetProjectFile != null)
+						{
+							TargetProjectFiles.Add(targetProjectFile);
+						}
+					}
+				}
+				
+				if (TargetProjectFiles.Count > 0 && TargetProjectFiles.GroupBy(x => x.FullName.ToUpperInvariant()).Count() == 1)
+				{
+					// We can return early as we have already resolved a file reference.
+					ProjectFile = TargetProjectFiles[0];
+					Logger.LogDebug("Resolved project argument {CandidateProjectPath} to {CandidateProjectFile} through -Target resolution.", ProjectFile, ProjectFile.ToNormalizedPath());
+
+					return true;
+				}
+				else if (TargetProjectFiles.Count > 0 && TargetProjectFiles.GroupBy(x => x.FullName.ToUpperInvariant()).Count() > 1)
+				{
+					Logger.LogInformation("Multiple unique uprojects provided. Cannot determine a single project file to use from command line: will not apply a project scope BuildConfiguration.xml.");
+				}
+			}
+
+			// We have a project file either via -project= or because there was something called .uproject in the arg list
+			// so now validate it
+			if (!String.IsNullOrEmpty(CandidateProjectPath))
+			{
+				FileReference? CandidateProjectFile = FileReference.FindCorrectCase(new FileReference(CandidateProjectPath));
+
+				// if the path doesn't exist then check native paths (ueprojectdirs)
+				if (!FileReference.Exists(CandidateProjectFile))
+				{
+					// clean everything the user provided to just the name and make sure it has the expected extension
+					string ProjectName = CandidateProjectFile.ChangeExtension("uproject").GetFileName();
+
+					// check native project paths (uprojectdirs)
+					IEnumerable<FileReference> NativeProjectFiles = NativeProjects.EnumerateProjectFiles(Logger);
+
+					CandidateProjectFile = NativeProjectFiles.Where(F => F.GetFileName().Equals(ProjectName, StringComparison.InvariantCultureIgnoreCase)).FirstOrDefault();
+				}
+
+				if (CandidateProjectFile == null || !FileReference.Exists(CandidateProjectFile))
+				{
+					// if we didn't find anything then throw an error as the user explicitly provided a uproject
+					throw new Exception(String.Format("Unable to find project file based on argument {0}", CandidateProjectPath));
+				}
+
+				Logger.LogDebug("Resolved project argument {CandidateProjectPath} to {CandidateProjectFile}", CandidateProjectPath, CandidateProjectFile);
+				ProjectFile = CandidateProjectFile;
+				return true;
+			}
+
+			FileReference? InstalledProjectFile = Unreal.GetInstalledProjectFile();
+			if (InstalledProjectFile != null)
+			{
+				ProjectFile = InstalledProjectFile;
+				return true;
+			}
+
+			ProjectFile = null;
+			return false;
 		}
 
 		/// <summary>
@@ -1841,53 +1965,153 @@ namespace UnrealBuildTool
 		}
 
 		/// <summary>
-		/// Attempts to create a symbolic link at location specified by Path pointing to location specified by PathToTarget.
-		/// Soft symlinks are available since Windows 10 build 14972 without elevated privileges if developer mode is enabled.
-		/// Hard links are available since Windows 8 for NTFS/NFS file systems.
+		/// Creates a hard link at Path pointing to PathToTarget.
+		/// If that fails, copies the file at PathToTarget to Path if it's different, using Length and LastWriteTimeUtc.
 		/// </summary>
-		/// <param name="Path">Path to create the symbolic link at.</param>
-		/// <param name="PathToTarget">Path to which the symbolic link should point to.</param>
-		/// <param name="Logger">Logger for output.</param>
-		/// <returns>True if symlink was created, false if failed.</returns>
-		internal static bool TryCreateSymlink(string Path, string PathToTarget, ILogger Logger)
+		/// <param name="Path">Path to create the hard link/copy file at.</param>
+		/// <param name="PathToTarget">Path to which the hard link should point to/copy from.</param>
+		/// <returns>True if the files were different.</returns>
+		internal static bool HardLinkOrCopyIfDifferent(string Path, string PathToTarget)
 		{
-			try
-			{
-				// passes SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE on valid Windows versions
-				FileSystemInfo Result = File.CreateSymbolicLink(Path, PathToTarget);
-				if (Result.Exists)
-				{
-					Logger.LogInformation("Created symlink '{Path}' -> '{PathToTarget}'", Path, PathToTarget);
-					return true;
-				}
-			}
-			catch
-			{
-				// ignored
-			}
+			FileInfo Info = new(Path), TargetInfo = new(PathToTarget);
 
-			if (RuntimePlatform.IsWindows)
+			if (Info.Exists)
 			{
-				try
+				if (OperatingSystem.IsWindows())
 				{
-					WindowsKernelCreateHardLink(Path, PathToTarget, IntPtr.Zero);
-					// not 100% confident in a result value of CreateHardLink, so let's check for file to be extra sure 
-					if (File.Exists(Path))
+					using (SafeFileHandle Handle = File.OpenHandle(Path), HandleToTarget = File.OpenHandle(PathToTarget))
 					{
-						Logger.LogInformation("Created hard link '{Path}' -> '{PathToTarget}'", Path, PathToTarget);
-						return true;
+						if (!Windows.GetFileInformationByHandle(Handle, out Windows.BY_HANDLE_FILE_INFORMATION FileInformation) || !Windows.GetFileInformationByHandle(HandleToTarget, out Windows.BY_HANDLE_FILE_INFORMATION FileInformationToTarget))
+						{
+							throw Marshal.GetExceptionForHR(Marshal.GetHRForLastWin32Error())!;
+						}
+
+						if (FileInformation.dwVolumeSerialNumber == FileInformationToTarget.dwVolumeSerialNumber && FileInformation.nFileIndexHigh == FileInformationToTarget.nFileIndexHigh && FileInformation.nFileIndexLow == FileInformationToTarget.nFileIndexLow)
+						{
+							return false;
+						}
 					}
 				}
-				catch
+
+				// Allow 1s slop in case one of the files is on a FAT volume, and the other is not
+				if (Info.Length == TargetInfo.Length && Math.Abs((Info.LastWriteTimeUtc - TargetInfo.LastWriteTimeUtc).TotalSeconds) <= 1)
 				{
-					// ignored
+					return false;
 				}
+
+				Info.Delete();
 			}
 
-			return false;
+			if (OperatingSystem.IsWindows() && Windows.CreateHardLink(Path, PathToTarget))
+			{
+				return true;
+			}
+
+			Info = TargetInfo.CopyTo(Path);
+
+			Info.LastWriteTimeUtc = TargetInfo.LastWriteTimeUtc;
+			return true;
 		}
 
-		[DllImport("kernel32.dll", EntryPoint = "CreateHardLink", SetLastError = true, CharSet = CharSet.Auto)]
-		private static extern bool WindowsKernelCreateHardLink(string lpFileName, string lpExistingFileName, IntPtr lpSecurityAttributes);
+		/// <summary>
+		/// Creates a hard/symbolic link at Path pointing to PathToTarget.
+		/// If that fails, copies the file at PathToTarget to Path if it's different, using Length and LastWriteTimeUtc.
+		/// </summary>
+		/// <param name="Path">Path to create the hard/symbolic link/copy file at.</param>
+		/// <param name="PathToTarget">Path to which the hard/symbolic link should point to/copy from.</param>
+		/// <returns>True if the files were different.</returns>
+		internal static bool LinkOrCopyIfDifferent(string Path, string PathToTarget)
+		{
+			FileInfo Info = new(Path), TargetInfo = new(PathToTarget);
+
+			if (Info.Exists)
+			{
+				if (Info.LinkTarget == null)
+				{
+					if (OperatingSystem.IsWindows())
+					{
+						using (SafeFileHandle Handle = File.OpenHandle(Path), HandleToTarget = File.OpenHandle(PathToTarget))
+						{
+							if (!Windows.GetFileInformationByHandle(Handle, out Windows.BY_HANDLE_FILE_INFORMATION FileInformation) || !Windows.GetFileInformationByHandle(HandleToTarget, out Windows.BY_HANDLE_FILE_INFORMATION FileInformationToTarget))
+							{
+								throw Marshal.GetExceptionForHR(Marshal.GetHRForLastWin32Error())!;
+							}
+
+							if (FileInformation.dwVolumeSerialNumber == FileInformationToTarget.dwVolumeSerialNumber && FileInformation.nFileIndexHigh == FileInformationToTarget.nFileIndexHigh && FileInformation.nFileIndexLow == FileInformationToTarget.nFileIndexLow)
+							{
+								return false;
+							}
+						}
+					}
+
+					// Allow 1s slop in case one of the files is on a FAT volume, and the other is not
+					if (Info.Length == TargetInfo.Length && Math.Abs((Info.LastWriteTimeUtc - TargetInfo.LastWriteTimeUtc).TotalSeconds) <= 1)
+					{
+						return false;
+					}
+				}
+				else if (Info.LinkTarget == TargetInfo.FullName)
+				{
+					// Allow 1s slop in case one of the files is on a FAT volume, and the other is not
+					if (Math.Abs((Info.LastWriteTimeUtc - TargetInfo.LastWriteTimeUtc).TotalSeconds) <= 1)
+					{
+						return false;
+					}
+
+					Info.LastWriteTimeUtc = TargetInfo.LastWriteTimeUtc;
+					return true;
+				}
+
+				Info.Delete();
+			}
+
+			if (OperatingSystem.IsWindows() && Windows.CreateHardLink(Path, PathToTarget))
+			{
+				return true;
+			}
+
+			try
+			{
+				Info.CreateAsSymbolicLink(TargetInfo.FullName);
+			}
+			catch (IOException)
+			{
+				Info = TargetInfo.CopyTo(Path);
+			}
+
+			Info.LastWriteTimeUtc = TargetInfo.LastWriteTimeUtc;
+			return true;
+		}
+
+		internal static class Windows
+		{
+			[DllImport("Kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+			public static extern bool CreateHardLink(string lpFileName, string lpExistingFileName, [Optional] nuint lpSecurityAttributes);
+
+			[StructLayout(LayoutKind.Sequential)]
+			public struct FILETIME
+			{
+				public uint dwLowDateTime;
+				public uint dwHighDateTime;
+			}
+
+			[StructLayout(LayoutKind.Sequential)]
+			public struct BY_HANDLE_FILE_INFORMATION
+			{
+				public uint dwFileAttributes;
+				public FILETIME ftCreationTime;
+				public FILETIME ftLastAccessTime;
+				public FILETIME ftLastWriteTime;
+				public uint dwVolumeSerialNumber;
+				public uint nFileSizeHigh;
+				public uint nFileSizeLow;
+				public uint nNumberOfLinks;
+				public uint nFileIndexHigh;
+				public uint nFileIndexLow;
+			}
+
+			[DllImport("Kernel32.dll", SetLastError = true)]
+			public static extern bool GetFileInformationByHandle(SafeFileHandle hFile, out BY_HANDLE_FILE_INFORMATION lpFileInformation);
+		}
 	}
 }

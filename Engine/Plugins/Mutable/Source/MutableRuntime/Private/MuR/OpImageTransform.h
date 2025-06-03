@@ -13,7 +13,7 @@
 namespace mu
 {
 	void ImageTransform(
-			Image* pDestImage, const Image* pImage,
+			FImage* pDestImage, const FImage* pImage,
 			FTransform2f Transform, float MipFactor, EAddressMode AddressMode, bool bUseVectorImplCvar)
     {
 		MUTABLE_CPUPROFILER_SCOPE(ImageTransform);
@@ -52,7 +52,7 @@ namespace mu
 
 		if (AddressMode == EAddressMode::ClampToBlack)
 		{
-			pDestImage->m_flags |= Image::IF_HAS_RELEVANCY_MAP;
+			pDestImage->Flags |= FImage::IF_HAS_RELEVANCY_MAP;
 			pDestImage->RelevancyMinY = DestCropRect.Min.Y;
 			pDestImage->RelevancyMaxY = FMath::Max(DestCropRect.Max.Y - 1, DestCropRect.Min.Y);
 		}
@@ -67,7 +67,7 @@ namespace mu
 		switch (pDestImage->GetFormat())
 		{
 		
-		case EImageFormat::IF_L_UBYTE:
+		case EImageFormat::L_UByte:
 		{
 
 			if (bUseVectorImplCvar)
@@ -111,7 +111,7 @@ namespace mu
 			break;
 		}
 		
-		case EImageFormat::IF_RGB_UBYTE:
+		case EImageFormat::RGB_UByte:
 		{
 			if (bUseVectorImplCvar)
 			{
@@ -155,8 +155,8 @@ namespace mu
 			break;
 		}
 
-		case EImageFormat::IF_BGRA_UBYTE:
-		case EImageFormat::IF_RGBA_UBYTE:
+		case EImageFormat::BGRA_UByte:
+		case EImageFormat::RGBA_UByte:
 		{
 			if (bUseVectorImplCvar)
 			{

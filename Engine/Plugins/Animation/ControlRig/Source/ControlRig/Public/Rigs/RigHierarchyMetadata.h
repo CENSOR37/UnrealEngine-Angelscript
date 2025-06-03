@@ -6,6 +6,8 @@
 #include "RigHierarchyDefines.h"
 #include "RigHierarchyMetadata.generated.h"
 
+#define UE_API CONTROLRIG_API
+
 struct FRigBaseElement;
 class URigHierarchyController;
 
@@ -32,7 +34,7 @@ friend T* CastChecked(MetadataType* InMetadata) \
 }
 
 USTRUCT()
-struct CONTROLRIG_API FRigBaseMetadata
+struct FRigBaseMetadata
 {
 	GENERATED_BODY()
 
@@ -54,8 +56,8 @@ protected:
 public:
 	virtual ~FRigBaseMetadata() = default;
 
-	UScriptStruct* GetMetadataStruct() const;
-	virtual void Serialize(FArchive& Ar);
+	UE_API UScriptStruct* GetMetadataStruct() const;
+	UE_API virtual void Serialize(FArchive& Ar);
 
 	bool IsValid() const { return GetType() != ERigMetadataType::Invalid; }
 	const FName& GetName() const { return Name; }
@@ -131,9 +133,9 @@ public:
 
 protected:
 
-	static UScriptStruct* GetMetadataStruct(const ERigMetadataType& InType);
-	static FRigBaseMetadata* MakeMetadata(const FName& InName, ERigMetadataType InType);
-	static void DestroyMetadata(FRigBaseMetadata** Metadata);
+	static UE_API UScriptStruct* GetMetadataStruct(const ERigMetadataType& InType);
+	static UE_API FRigBaseMetadata* MakeMetadata(const FName& InName, ERigMetadataType InType);
+	static UE_API void DestroyMetadata(FRigBaseMetadata** Metadata);
 
 	const FProperty* GetValueProperty() const
 	{
@@ -164,10 +166,12 @@ protected:
 	friend struct FRigBaseElement;
 	friend class URigHierarchy;
 	friend class URigHierarchyController;
+	friend class UControlRigTestData;
+	friend struct FControlRigTestDataFrame;
 };
 
 USTRUCT()
-struct CONTROLRIG_API FRigBoolMetadata : public FRigBaseMetadata
+struct FRigBoolMetadata : public FRigBaseMetadata
 {
 public:
 	
@@ -195,7 +199,7 @@ protected:
 };
 
 USTRUCT()
-struct CONTROLRIG_API FRigBoolArrayMetadata : public FRigBaseMetadata
+struct FRigBoolArrayMetadata : public FRigBaseMetadata
 {
 	GENERATED_BODY()
 	DECLARE_RIG_METADATA_METHODS(FRigBoolArrayMetadata)
@@ -221,7 +225,7 @@ protected:
 };
 
 USTRUCT()
-struct CONTROLRIG_API FRigFloatMetadata : public FRigBaseMetadata
+struct FRigFloatMetadata : public FRigBaseMetadata
 {
 public:
 	
@@ -249,7 +253,7 @@ protected:
 };
 
 USTRUCT()
-struct CONTROLRIG_API FRigFloatArrayMetadata : public FRigBaseMetadata
+struct FRigFloatArrayMetadata : public FRigBaseMetadata
 {
 public:
 	
@@ -277,7 +281,7 @@ protected:
 };
 
 USTRUCT()
-struct CONTROLRIG_API FRigInt32Metadata : public FRigBaseMetadata
+struct FRigInt32Metadata : public FRigBaseMetadata
 {
 public:
 	
@@ -305,7 +309,7 @@ protected:
 };
 
 USTRUCT()
-struct CONTROLRIG_API FRigInt32ArrayMetadata : public FRigBaseMetadata
+struct FRigInt32ArrayMetadata : public FRigBaseMetadata
 {
 public:
 	
@@ -333,7 +337,7 @@ protected:
 };
 
 USTRUCT()
-struct CONTROLRIG_API FRigNameMetadata : public FRigBaseMetadata
+struct FRigNameMetadata : public FRigBaseMetadata
 {
 public:
 	
@@ -361,7 +365,7 @@ protected:
 };
 
 USTRUCT()
-struct CONTROLRIG_API FRigNameArrayMetadata : public FRigBaseMetadata
+struct FRigNameArrayMetadata : public FRigBaseMetadata
 {
 public:
 	
@@ -389,7 +393,7 @@ protected:
 };
 
 USTRUCT()
-struct CONTROLRIG_API FRigVectorMetadata : public FRigBaseMetadata
+struct FRigVectorMetadata : public FRigBaseMetadata
 {
 public:
 	
@@ -417,7 +421,7 @@ protected:
 };
 
 USTRUCT()
-struct CONTROLRIG_API FRigVectorArrayMetadata : public FRigBaseMetadata
+struct FRigVectorArrayMetadata : public FRigBaseMetadata
 {
 public:
 	
@@ -445,7 +449,7 @@ protected:
 };
 
 USTRUCT()
-struct CONTROLRIG_API FRigRotatorMetadata : public FRigBaseMetadata
+struct FRigRotatorMetadata : public FRigBaseMetadata
 {
 public:
 	
@@ -473,7 +477,7 @@ protected:
 };
 
 USTRUCT()
-struct CONTROLRIG_API FRigRotatorArrayMetadata : public FRigBaseMetadata
+struct FRigRotatorArrayMetadata : public FRigBaseMetadata
 {
 public:
 	
@@ -501,7 +505,7 @@ protected:
 };
 
 USTRUCT()
-struct CONTROLRIG_API FRigQuatMetadata : public FRigBaseMetadata
+struct FRigQuatMetadata : public FRigBaseMetadata
 {
 public:
 	
@@ -529,7 +533,7 @@ protected:
 };
 
 USTRUCT()
-struct CONTROLRIG_API FRigQuatArrayMetadata : public FRigBaseMetadata
+struct FRigQuatArrayMetadata : public FRigBaseMetadata
 {
 public:
 	
@@ -557,7 +561,7 @@ protected:
 };
 
 USTRUCT()
-struct CONTROLRIG_API FRigTransformMetadata : public FRigBaseMetadata
+struct FRigTransformMetadata : public FRigBaseMetadata
 {
 public:
 	
@@ -585,7 +589,7 @@ protected:
 };
 
 USTRUCT()
-struct CONTROLRIG_API FRigTransformArrayMetadata : public FRigBaseMetadata
+struct FRigTransformArrayMetadata : public FRigBaseMetadata
 {
 public:
 	
@@ -613,7 +617,7 @@ protected:
 };
 
 USTRUCT()
-struct CONTROLRIG_API FRigLinearColorMetadata : public FRigBaseMetadata
+struct FRigLinearColorMetadata : public FRigBaseMetadata
 {
 public:
 	
@@ -641,7 +645,7 @@ protected:
 };
 
 USTRUCT()
-struct CONTROLRIG_API FRigLinearColorArrayMetadata : public FRigBaseMetadata
+struct FRigLinearColorArrayMetadata : public FRigBaseMetadata
 {
 public:
 	
@@ -668,7 +672,7 @@ protected:
 };
 
 USTRUCT()
-struct CONTROLRIG_API FRigElementKeyMetadata : public FRigBaseMetadata
+struct FRigElementKeyMetadata : public FRigBaseMetadata
 {
 public:
 	
@@ -696,7 +700,7 @@ protected:
 };
 
 USTRUCT()
-struct CONTROLRIG_API FRigElementKeyArrayMetadata : public FRigBaseMetadata
+struct FRigElementKeyArrayMetadata : public FRigBaseMetadata
 {
 public:
 	
@@ -722,3 +726,5 @@ protected:
 	UPROPERTY()
 	TArray<FRigElementKey> Value;
 };
+
+#undef UE_API

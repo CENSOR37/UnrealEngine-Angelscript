@@ -11,6 +11,7 @@
 #include "RigVMCore/RigVMStruct.h"
 #include "RigVMUserWorkflowRegistry.h"
 #include "Logging/LogScopedVerbosityOverride.h"
+#include "Algo/Count.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(RigVMNode)
 
@@ -25,11 +26,11 @@ URigVMNode::URigVMNode()
 , NodeColor(FLinearColor::White)
 , bHasBreakpoint(false)
 , bHaltedAtThisNode(false)
+, NodeVersion(0)
 #if WITH_EDITOR
 , ProfilingHash(0)
 #endif
 {
-
 }
 
 URigVMNode::~URigVMNode()
@@ -380,17 +381,17 @@ FRigVMNodeLayout URigVMNode::GetNodeLayout(bool bIncludeEmptyCategories) const
 	// fill in all user provided display names and pin category indices
 	for(const URigVMPin* Pin : AllPins)
 	{
-		const FString SegmentPath = Pin->GetSegmentPath(true);
-		
 		if(!Pin->GetCategory().IsEmpty() && Pin->GetIndexInCategory() != INDEX_NONE)
 		{
+			const FString SegmentPath = Pin->GetSegmentPath(true);
 			Layout.PinIndexInCategory.Add(SegmentPath, Pin->GetIndexInCategory());
 		}
 
 		if(!Pin->DisplayName.IsNone())
 		{
-			if(!Pin->DisplayName.IsEqual(GetDisplayNameForPin(SegmentPath), ENameCase::CaseSensitive))
+			if(!Pin->DisplayName.IsEqual(GetDisplayNameForPin(Pin), ENameCase::CaseSensitive))
 			{
+				const FString SegmentPath = Pin->GetSegmentPath(true);
 				Layout.DisplayNames.Add(SegmentPath, Pin->DisplayName.ToString());
 			}
 		}
@@ -488,6 +489,35 @@ FString URigVMNode::GetOriginalPinDefaultValue(const URigVMPin* InPin) const
 	return OriginalDefaultValue;
 }
 
+ERigVMNodeDefaultValueOverrideState::Type URigVMNode::GetPinDefaultValueOverrideState() const
+{
+	int32 NumPinsWithDefaultValue = 0;
+	int32 NumPinsWithDefaultValueOverride = 0;
+	if(CVarRigVMEnablePinOverrides.GetValueOnAnyThread())
+	{
+		for(const URigVMPin* Pin : Pins)
+		{
+			if(Pin->CanProvideDefaultValue())
+			{
+				NumPinsWithDefaultValue++;
+				if(Pin->HasDefaultValueOverride())
+				{
+					NumPinsWithDefaultValueOverride++;
+				}
+			}
+		}
+	}
+	if(NumPinsWithDefaultValueOverride == 0)
+	{
+		return ERigVMNodeDefaultValueOverrideState::None;
+	}
+	if(NumPinsWithDefaultValueOverride < NumPinsWithDefaultValue)
+	{
+		return ERigVMNodeDefaultValueOverrideState::SomePins;
+	}
+	return ERigVMNodeDefaultValueOverrideState::AllPins;
+}
+
 URigVMPin* URigVMNode::FindPin(const FString& InPinPath) const
 {
 	FString Left, Right;
@@ -512,6 +542,10 @@ URigVMPin* URigVMNode::FindPin(const FString& InPinPath) const
 	{
 		for (URigVMPin* Pin : OrphanedPins)
 		{
+			if (Pin->GetName() == InPinPath)
+			{
+				return Pin;
+			}
 			if (Pin->GetName() == Left)
 			{
 				if (Right.IsEmpty())
@@ -520,6 +554,17 @@ URigVMPin* URigVMNode::FindPin(const FString& InPinPath) const
 				}
 				return Pin->FindSubPin(Right);
 			}
+		}
+	}
+
+	if(Right.IsEmpty())
+	{
+		static const FString ExecuteContextNameString = FRigVMStruct::ExecuteContextName.ToString();
+		static const FString ExecutePinNameString = FRigVMStruct::ExecutePinName.ToString();
+		if(Left.Equals(ExecuteContextNameString, ESearchCase::IgnoreCase) || 
+			Left.Equals(ExecutePinNameString, ESearchCase::IgnoreCase))
+		{
+			return FindExecutePin();
 		}
 	}
 	
@@ -540,6 +585,24 @@ URigVMPin* URigVMNode::FindRootPinByName(const FName& InPinName) const
 		if(OrphanedPin->GetFName().IsEqual(InPinName, ENameCase::CaseSensitive))
 		{
 			return OrphanedPin;
+		}
+	}
+
+	if(InPinName == FRigVMStruct::ExecuteContextName || 
+		InPinName == FRigVMStruct::ExecutePinName)
+	{
+		return FindExecutePin();
+	}
+	return nullptr;
+}
+
+URigVMPin* URigVMNode::FindExecutePin() const
+{
+	for(TObjectPtr<URigVMPin> Pin : Pins)
+	{
+		if(Pin->IsExecuteContext())
+		{
+			return Pin;
 		}
 	}
 	return nullptr;
@@ -591,6 +654,11 @@ FString URigVMNode::GetNodeTitle() const
 	return GetName();
 }
 
+const FString& URigVMNode::GetNodeTitleRaw() const
+{
+	return NodeTitle;
+}
+
 FVector2D URigVMNode::GetPosition() const
 {
 	return Position;
@@ -613,7 +681,8 @@ FText URigVMNode::GetToolTipText() const
 
 FText URigVMNode::GetToolTipTextForPin(const URigVMPin* InPin) const
 {
-	return FText::FromName(InPin->GetFName());
+	const FText NodePinToolTipText = FText::FromName(InPin->GetFName());
+	return GetTypedToolTipText(InPin, NodePinToolTipText);
 }
 
 FString URigVMNode::GetOriginalDefaultValueForRootPin(const URigVMPin* InRootPin) const
@@ -637,6 +706,11 @@ void URigVMNode::UpdateTraitRootPinNames()
 		}
 	}
 	TraitRootPinNames = NewTraitRootPinNames;
+}
+
+void URigVMNode::IncrementVersion()
+{
+	NodeVersion++;
 }
 
 bool URigVMNode::IsSelected() const
@@ -681,12 +755,9 @@ bool URigVMNode::IsMutable() const
 {
 	for (const URigVMPin* Pin : GetPins())
 	{
-		if(const UScriptStruct* ScriptStruct = Pin->GetScriptStruct())
+		if(Pin->IsExecuteContext())
 		{
-			if (ScriptStruct->IsChildOf(FRigVMExecuteContext::StaticStruct()))
-			{
-				return true;
-			}
+			return true;
 		}
 	}
 	return false;
@@ -937,11 +1008,57 @@ FName URigVMNode::GetDisplayNameForPin(const FString& InPinPath) const
 {
 	if(const URigVMPin* Pin = FindPin(InPinPath))
 	{
-		if(Pin->IsArrayElement())
+		return GetDisplayNameForPin(Pin);
+	}
+	return NAME_None;
+}
+
+FName URigVMNode::GetDisplayNameForPin(const URigVMPin* InPin) const
+{
+	check(InPin);
+	if(InPin->IsArrayElement())
+	{
+		return *FString::FromInt(InPin->GetPinIndex());
+	}
+	if(InPin->IsExecuteContext())
+	{
+		if(InPin->GetDirection() == ERigVMPinDirection::IO)
 		{
-			return *FString::FromInt(Pin->GetPinIndex());
+			return FRigVMStruct::ExecuteName;
+		}
+		const int32 NumExecutePins = static_cast<int32>(Algo::CountIf(GetPins(), [](const URigVMPin* Pin) -> bool
+		{
+			return Pin->IsExecuteContext();
+		}));
+		if(NumExecutePins == 1)
+		{
+			return FRigVMStruct::ExecuteName;
 		}
 	}
+	return GetDisplayNameForStructMember(InPin);
+}
+
+FName URigVMNode::GetDisplayNameForStructMember(const URigVMPin* InPin)
+{
+#if WITH_EDITORONLY_DATA
+	if(InPin)
+	{
+		if(const URigVMPin* ParentPin = InPin->GetParentPin())
+		{
+			if(const UStruct* Struct = ParentPin->GetScriptStruct())
+			{
+				if(const FProperty* Property = Struct->FindPropertyByName(InPin->GetFName()))
+				{
+					const FText DisplayNameText = Property->GetDisplayNameText();
+					if(!DisplayNameText.IsEmpty())
+					{
+						return *DisplayNameText.ToString();
+					}
+				}
+			}
+		}
+	}
+#endif
 	return NAME_None;
 }
 
@@ -997,6 +1114,36 @@ FString URigVMNode::GetCategoryForPin(const FString& InPinPath) const
 int32 URigVMNode::GetIndexInCategoryForPin(const FString& InPinPath) const
 {
 	return INDEX_NONE;
+}
+
+FText URigVMNode::GetTypedToolTipText(const URigVMPin* InPin, const FText& ToolTipBody) const
+{
+	FText PinTypeText = FText::GetEmpty();
+
+	if (UObject* PinTypeObject = InPin->GetCPPTypeObject())
+	{
+		if (const UField* Field = Cast<const UField>(PinTypeObject))
+		{
+			PinTypeText = Field->GetDisplayNameText();
+		}
+		else
+		{
+			PinTypeText = FText::FromName(PinTypeObject->GetFName());
+		}
+	}
+	else
+	{
+		PinTypeText = FText::FromString(InPin->GetCPPType());
+	}
+
+	if (!ToolTipBody.IsEmptyOrWhitespace())
+	{
+		return FText::Format(INVTEXT("{0}\n{1}"), ToolTipBody, PinTypeText);
+	}
+	else
+	{
+		return PinTypeText;
+	}
 }
 
 URigVMLibraryNode* URigVMNode::FindFunctionForNode() const  
@@ -1100,6 +1247,7 @@ void URigVMNode::GetLinkedNodesRecursive(URigVMPin* InPin, bool bLookForSources,
 void URigVMNode::InvalidateCache()
 {
 	CachedOriginalPinDefaultValues.Reset();
+	IncrementVersion();
 }
 
 const TArray<int32>& URigVMNode::GetInstructionsForVM(const FRigVMExtendedExecuteContext& Context, URigVM* InVM, const FRigVMASTProxy& InProxy) const
@@ -1197,6 +1345,7 @@ const bool URigVMNode::IsControlFlowBlockSliced(const FName& InBlockName) const
 
 bool URigVMNode::IsWithinLoop() const
 {
+	TArray<URigVMNode*> SourceNodes;
 	for(const URigVMPin* Pin : Pins)
 	{
 		const TArray<URigVMPin*> SourcePins = Pin->GetLinkedSourcePins(true);
@@ -1211,14 +1360,20 @@ bool URigVMNode::IsWithinLoop() const
 			}
 		}
 
-		for(const URigVMPin* SourcePin : SourcePins)
+		for (const URigVMPin* SourcePin : SourcePins)
 		{
-			if(SourcePin->GetNode()->IsWithinLoop())
-			{
-				return true;
-			}
+			SourceNodes.AddUnique(SourcePin->GetNode());
 		}
 	}
+
+	for(const URigVMNode* SourceNode : SourceNodes)
+	{
+		if(SourceNode->IsWithinLoop())
+		{
+			return true;
+		}
+	}
+	
 	return false;
 }
 

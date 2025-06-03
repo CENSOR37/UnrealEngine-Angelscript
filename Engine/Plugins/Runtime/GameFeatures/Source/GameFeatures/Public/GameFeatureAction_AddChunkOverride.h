@@ -51,9 +51,9 @@ public:
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	/** ~UObject overrides */
 
-	GAMEFEATURES_API bool ShouldOverrideChunk() const { return bShouldOverrideChunk; }
+	bool ShouldOverrideChunk() const { return bShouldOverrideChunk; }
 
-	GAMEFEATURES_API int32 GetChunkID() const { return ChunkId; };
+	int32 GetChunkID() const { return ChunkId; };
 
 	GAMEFEATURES_API static int32 GetLowestAllowedChunkId();
 #endif // WITH_EDITOR
@@ -98,7 +98,3 @@ private:
 	int32 GenerateUniqueChunkId() const;
 #endif // WITH_EDITOR
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

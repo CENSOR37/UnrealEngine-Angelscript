@@ -5,6 +5,11 @@
 #include "HAL/IConsoleManager.h"
 #include "ImageCoreUtils.h"
 #include "Interfaces/ITargetPlatform.h"
+#include "VirtualTextureEnum.h"
+
+#if ALLOW_OTHER_PLATFORM_CONFIG
+#include "UObject/UObjectIterator.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(TextureLODSettings)
 
@@ -13,6 +18,20 @@ FAutoConsoleVariableRef CVarUITextureLODBias(
 	TEXT("r.UITextureLODBias"),
 	GUITextureLODBias,
 	TEXT("Extra LOD bias to apply to UI textures. (default=0)"),
+	ECVF_Scalability
+);
+
+// GlobalTextureLODBias similar to UI Texture LODBias but affects all textures types
+// Intended for marketing/cinematics/screencaps, not normal cook usage
+//	(eg. set to "-15" to get all possible mip levels in built textures)
+// !Note that changing this in an interactive editor may not affect already loaded textures!
+//	it is best to set this at startup, via command line or ini config
+// (?? could use ECVF_ReadOnly)
+int32 GlobalTextureLODBias = 0;
+FAutoConsoleVariableRef CVarGlobalTextureLODBias(
+	TEXT("r.GlobalTextureLODBias"),
+	GlobalTextureLODBias,
+	TEXT("Extra LOD bias to apply to all textures.  Can be negative. (default=0)"),
 	ECVF_Scalability
 );
 
@@ -91,6 +110,8 @@ void FTextureLODGroup::SetupGroup()
 			Filter = ETextureSamplerFilter::AnisotropicLinear;
 		}
 	}
+
+	VirtualTextureStreamingPriority = EVTProducerPriority::Normal;
 }
 
 bool FTextureLODGroup::operator==(const FTextureLODGroup& Other) const
@@ -194,22 +215,18 @@ int32 UTextureLODSettings::CalculateLODBias(int32 Width, int32 Height, int32 Max
 		// When cooking, LODBias and LODGroupInfo.LODBias are taken into account to strip the top mips.
 		// Considering them again here would apply them twice.
 		UsedLODBias	+= LODBias;
-		if (!bVirtualTexture)
-		{
-			// Don't include LOD group's bias for VT, could include a separate bias that applies only to VT if needed
-			UsedLODBias += LODGroupInfo.LODBias;
-		}
+		UsedLODBias += bVirtualTexture ? LODGroupInfo.LODBias_VT : LODGroupInfo.LODBias;
+
+		// GlobalTextureLODBias from cvar r.GlobalTextureLODBias
+		//	only applied on non-cooked platforms (will apply when cooking)
+		UsedLODBias += GlobalTextureLODBias;
 	}
 	
 	if (LODGroup == TEXTUREGROUP_UI)
 	{
 		UsedLODBias += GUITextureLODBias;  
 		// @todo Oodle : GUITextureLODBias is applied at both cook time & run time , which is screwy
-		//	this is not inside the if (!FPlatformProperties::RequiresCookedData()) ?
-		//	it should either act like cinematic bias (runtime streaming)
-		//	or like the "drop mip" lod bias (cook time)
-		//	but it's not quite like either
-		// -> this looks broken, probably never used
+		// -> this looks broken, probably should be inside the !RequiresCookedData
 	}
 
 	// Min/Max LOD Size clamps the *LODBias*, not the actual texture LODs. Meaning:
@@ -436,3 +453,22 @@ ETextureMipLoadOptions UTextureLODSettings::GetMipLoadOptions(const UTexture* Te
 	}
 }
 
+#if ALLOW_OTHER_PLATFORM_CONFIG
+void UTextureLODSettings::SetPreviewTextureGroupRedirect(UTextureLODSettings* InPreviewTextureGroupRedirect)
+{
+	if (PreviewTextureGroupRedirect != InPreviewTextureGroupRedirect)
+	{
+		PreviewTextureGroupRedirect = InPreviewTextureGroupRedirect;
+
+		for (FThreadSafeObjectIterator ObjIterator(UObject::StaticClass(), RF_NoFlags); ObjIterator; ++ObjIterator)
+		{
+			//Call UpdateResource on Textures when changing the TextureLodGroup Settings to update the CachePlatformData
+			UTexture* Texture = Cast<UTexture>(*ObjIterator);
+			if (Texture != nullptr)
+			{
+				Texture->UpdateResource();
+			}
+		}
+	}
+}
+#endif

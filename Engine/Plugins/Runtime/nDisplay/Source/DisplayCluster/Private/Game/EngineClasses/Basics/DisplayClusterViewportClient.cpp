@@ -87,14 +87,6 @@ static FAutoConsoleVariableRef CVarDisplayClusterSortViews(
 	ECVF_RenderThreadSafe
 );
 
-int32 GDisplayClusterLumenPerView = 1;
-static FAutoConsoleVariableRef CVarDisplayClusterLumenPerView(
-	TEXT("DC.LumenPerView"),
-	GDisplayClusterLumenPerView,
-	TEXT("Separate Lumen scene cache allocated for each View.  Reduces artifacts where views affect one another, at a cost in GPU memory."),
-	ECVF_RenderThreadSafe
-);
-
 int32 GDisplayClusterDebugDraw = 1;
 static FAutoConsoleVariableRef CVarDisplayClusterDebugDraw(
 	TEXT("DC.DebugDraw"),
@@ -581,9 +573,6 @@ void UDisplayClusterViewportClient::Draw(FViewport* InViewport, FCanvas* SceneCa
 				{
 					Views.Add(View);
 
-					// Apply viewport context settings to view (crossGPU, visibility, etc)
-					DCView.Viewport->SetupSceneView(DCView.ContextNum, World, ViewFamily, *View);
-
 					// We don't allow instanced stereo currently
 					View->bIsInstancedStereoEnabled = false;
 					View->bShouldBindInstancedViewUB = false;
@@ -609,7 +598,7 @@ void UDisplayClusterViewportClient::Draw(FViewport* InViewport, FCanvas* SceneCa
 						View->DiffuseOverrideParameter = FVector4f(0.f, 0.f, 0.f, 0.f);
 						View->SpecularOverrideParameter = FVector4f(1, 1, 1, 0.0f);
 						View->NormalOverrideParameter = FVector4f(0, 0, 1, 0.0f);
-						View->RoughnessOverrideParameter = FVector2D(0.0f, 0.0f);
+						View->RoughnessOverrideParameter = FVector2f(0.0f, 0.0f);
 					}
 
 					if (!View->Family->EngineShowFlags.Diffuse)
@@ -622,19 +611,21 @@ void UDisplayClusterViewportClient::Draw(FViewport* InViewport, FCanvas* SceneCa
 						View->SpecularOverrideParameter = FVector4f(0.f, 0.f, 0.f, 0.f);
 					}
 
+					if (!View->Family->EngineShowFlags.MaterialNormal)
+					{
+						View->NormalOverrideParameter = FVector4f(0.0f, 0.0f, 1.0f, 0.0f);
+					}
+
+					if (!View->Family->EngineShowFlags.MaterialAmbientOcclusion)
+					{
+						View->AmbientOcclusionOverrideParameter = FVector2f(1.0f, 0.0f);
+					}
+
 					View->CurrentBufferVisualizationMode = GetCurrentBufferVisualizationMode();
 
 					View->CameraConstrainedViewRect = View->UnscaledViewRect;
 
-					// Enable per-view Lumen scene
-					if (GDisplayClusterLumenPerView)
-					{
-						View->State->AddLumenSceneData(MyWorld->Scene);
-					}
-					else
-					{
-						View->State->RemoveLumenSceneData(MyWorld->Scene);
-					}
+					
 
 					{
 						// Save the location of the view.
@@ -739,10 +730,6 @@ void UDisplayClusterViewportClient::Draw(FViewport* InViewport, FCanvas* SceneCa
 #endif
 
 				ViewFamily.ProfileDescription = DCViewFamily.Views[0].Viewport->GetId();
-				if (!ViewFamily.ProfileDescription.IsEmpty())
-				{
-					ViewFamily.ProfileSceneRenderTime = ((FDisplayClusterSceneViewport*)InViewport)->GetNextHistoryWriteAddress(ViewFamily.ProfileDescription);
-				}
 
 				// Draw the player views.
 				if (!bDisableWorldRendering && PlayerViewMap.Num() > 0 && FSlateApplication::Get().GetPlatformApplication()->IsAllowedToRender()) //-V560
@@ -778,21 +765,19 @@ void UDisplayClusterViewportClient::Draw(FViewport* InViewport, FCanvas* SceneCa
 			// Initialize some flags for which view family is which, now that any view family reordering has been handled.
 			ViewFamilies[0]->bAdditionalViewFamily = false;
 			ViewFamilies[0]->bIsFirstViewInMultipleViewFamily = true;
-			ViewFamilies[0]->bIsMultipleViewFamily = true;
 
 			for (int32 FamilyIndex = 1; FamilyIndex < ViewFamilies.Num(); FamilyIndex++)
 			{
 				FSceneViewFamily& ViewFamily = *ViewFamilies[FamilyIndex];
 				ViewFamily.bAdditionalViewFamily = true;
 				ViewFamily.bIsFirstViewInMultipleViewFamily = false;
-				ViewFamily.bIsMultipleViewFamily = true;
 			}
 		}
 
 		if (GDisplayClusterSingleRender)
 		{
 			GetRendererModule().BeginRenderingViewFamilies(
-				SceneCanvas, TArrayView<FSceneViewFamily*>((FSceneViewFamily**)(ViewFamilies.GetData()), ViewFamilies.Num()));
+				SceneCanvas, MakeArrayView(reinterpret_cast<FSceneViewFamily* const*>(ViewFamilies.GetData()), ViewFamilies.Num()));
 		}
 		else
 		{
@@ -829,15 +814,8 @@ void UDisplayClusterViewportClient::Draw(FViewport* InViewport, FCanvas* SceneCa
 	MyWorld->UpdateLevelStreaming();
 
 	// Remove temporary debug lines.
-	if (MyWorld->LineBatcher != nullptr)
-	{
-		MyWorld->LineBatcher->Flush();
-	}
-
-	if (MyWorld->ForegroundLineBatcher != nullptr)
-	{
-		MyWorld->ForegroundLineBatcher->Flush();
-	}
+	constexpr const UWorld::ELineBatcherType LineBatchersToFlush[] = { UWorld::ELineBatcherType::World, UWorld::ELineBatcherType::Foreground };
+	World->FlushLineBatchers(LineBatchersToFlush);
 
 	// Draw FX debug information.
 	if (MyWorld->FXSystem)

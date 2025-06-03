@@ -227,7 +227,7 @@ public:
 	//~ End AActor Interface
 
 	/** Getter for Pawn */
-	FORCEINLINE APawn* GetPawn() const { return Pawn; }
+	FORCEINLINE TObjectPtr<APawn> GetPawn() const { return Pawn; }
 
 	/** Templated version of GetPawn, will return nullptr if cast fails */
 	template<class T>
@@ -255,11 +255,11 @@ public:
 
 	/** Returns whether this Controller is a PlayerController.  */
 	UFUNCTION(BlueprintCallable, Category=Pawn)
-	ENGINE_API bool IsPlayerController() const;
+	bool IsPlayerController() const;
 
 	/** Returns whether this Controller is a locally controlled PlayerController.  */
 	UFUNCTION(BlueprintCallable, Category=Pawn)
-	ENGINE_API bool IsLocalPlayerController() const;
+	bool IsLocalPlayerController() const;
 
 	/** Returns whether this Controller is a local controller.	 */
 	UFUNCTION(BlueprintCallable, Category=Pawn)

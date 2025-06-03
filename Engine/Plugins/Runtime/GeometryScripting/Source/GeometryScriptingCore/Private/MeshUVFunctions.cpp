@@ -57,6 +57,35 @@ UDynamicMesh* UGeometryScriptLibrary_MeshUVFunctions::SetNumUVSets(
 }
 
 
+UDynamicMesh* UGeometryScriptLibrary_MeshUVFunctions::ClearUVChannel(
+	UDynamicMesh* TargetMesh,
+	int UVChannel,
+	UGeometryScriptDebug* Debug)
+{
+	if (TargetMesh == nullptr)
+	{
+		UE::Geometry::AppendError(Debug, EGeometryScriptErrorType::InvalidInputs, LOCTEXT("ClearUVChannel_InvalidInput", "ClearUVChannel: TargetMesh is Null"));
+		return TargetMesh;
+	}
+	TargetMesh->EditMesh([UVChannel, Debug](FDynamicMesh3& EditMesh)
+	{
+		FDynamicMeshUVOverlay* UVOverlay = nullptr;
+		if (!EditMesh.HasAttributes() || UVChannel < 0 || UVChannel >= EditMesh.Attributes()->NumUVLayers())
+		{
+			UE::Geometry::AppendError(Debug, EGeometryScriptErrorType::InvalidInputs, LOCTEXT("ClearUVChannel_NoChannel", "ClearUVChannel: Mesh did not have the requested UV channel, so it could not be cleared."));
+			return;
+		}
+		else
+		{
+			UVOverlay = EditMesh.Attributes()->GetUVLayer(UVChannel);
+			UVOverlay->ClearElements();
+		}
+	}, EDynamicMeshChangeType::AttributeEdit, EDynamicMeshAttributeChangeFlags::UVs, false);
+
+	return TargetMesh;
+}
+
+
 UDynamicMesh* UGeometryScriptLibrary_MeshUVFunctions::CopyUVSet(
 	UDynamicMesh* TargetMesh,
 	int FromUVSet,
@@ -597,6 +626,105 @@ UDynamicMesh* UGeometryScriptLibrary_MeshUVFunctions::SetMeshUVsFromCylinderProj
 	if (bHasUVSet == false)
 	{
 		UE::Geometry::AppendError(Debug, EGeometryScriptErrorType::InvalidInputs, LOCTEXT("SetMeshUVsFromCylinderProjection_InvalidUVSet", "SetMeshUVsFromCylinderProjection: UVSetIndex does not exist on TargetMesh"));
+	}
+
+	return TargetMesh;
+}
+
+UDynamicMesh* UGeometryScriptLibrary_MeshUVFunctions::TransferMeshUVsByProjection(
+	UDynamicMesh* TargetMesh,
+	int TargetUVChannel,
+	FGeometryScriptMeshSelection TargetSelection,
+	FTransform TargetTransform,
+	const UDynamicMesh* SourceMesh,
+	FGeometryScriptDynamicMeshBVH SourceMeshOptionalBVH,
+	int SourceUVChannel,
+	FGeometryScriptMeshSelection SourceSelection,
+	FTransform SourceTransform,
+	FGeometryScriptMeshProjectionSettings Settings,
+	FVector ProjectionDirection,
+	double ProjectionOffset,
+	UGeometryScriptDebug* Debug)
+{
+	if (TargetMesh == nullptr)
+	{
+		UE::Geometry::AppendError(Debug, EGeometryScriptErrorType::InvalidInputs, LOCTEXT("SetMeshUVsFromMeshProjection_InvalidInput_Target", "SetMeshUVsFromMeshProjection: TargetMesh is Null"));
+		return TargetMesh;
+	}
+
+	if (SourceMesh == nullptr)
+	{
+		UE::Geometry::AppendError(Debug, EGeometryScriptErrorType::InvalidInputs, LOCTEXT("SetMeshUVsFromMeshProjection_InvalidInput_Source", "SetMeshUVsFromMeshProjection: SourceMesh is Null"));
+		return TargetMesh;
+	}
+
+	const FDynamicMeshUVOverlay* SourceUVLayer = nullptr;
+	SourceMesh->ProcessMesh([&SourceUVLayer, SourceUVChannel](const FDynamicMesh3& SourceMesh)
+	{
+		if (const FDynamicMeshAttributeSet* AttribSet = SourceMesh.Attributes())
+		{
+			SourceUVLayer = AttribSet->GetUVLayer(SourceUVChannel);
+		}
+	});
+	if (!SourceUVLayer)
+	{
+		UE::Geometry::AppendError(Debug, EGeometryScriptErrorType::InvalidInputs, LOCTEXT("SetMeshUVsFromMeshProjection_InvalidSourceUVSet", "SetMeshUVsFromMeshProjection: Source UV Channel does not exist on SourceMesh"));
+		return TargetMesh;
+	}
+
+	if (TargetSelection.IsEmpty() && !Settings.bProcessAllIfEmptySelection)
+	{
+		return TargetMesh;
+	}
+	if (SourceSelection.IsEmpty() && !Settings.bProcessAllIfEmptySelection)
+	{
+		return TargetMesh;
+	}
+
+	bool bHasUVSet = false;
+	ApplyMeshUVEditorOperation(TargetMesh, TargetUVChannel, bHasUVSet, Debug,
+		[SourceUVChannel, &SourceMesh, &SourceMeshOptionalBVH, &TargetSelection, &SourceSelection,
+		ProjectionDirection, ProjectionOffset, &Settings, TargetTransform, SourceTransform]
+		(FDynamicMesh3& EditMesh, FDynamicMeshUVOverlay* UVOverlay, FDynamicMeshUVEditor& UVEditor)
+	{
+		TArray<int32> TriangleROI;
+		TargetSelection.ProcessByTriangleID(EditMesh, [&TriangleROI](int32 TriangleID) { TriangleROI.Add(TriangleID); }, true);
+		FDynamicMeshUVEditor::FTransferFromMeshViaProjectionSettings ProjSettings;
+		ProjSettings.bResetUVsForUnmatched = Settings.bResetUVsForUnmatched;
+		ProjSettings.MaxDistance = Settings.ProjectionRangeMax;
+		ProjSettings.MinDistance = Settings.ProjectionRangeMin;
+		TSet<int32> SourceTriROI;
+		if (!SourceSelection.IsEmpty())
+		{
+			SourceSelection.ProcessByTriangleID(SourceMesh->GetMeshRef(), [&SourceTriROI](int32 TID) { SourceTriROI.Add(TID); });
+			ProjSettings.SourceMeshTriFilter = [&SourceTriROI](int32 TID)
+				{
+					return SourceTriROI.Contains(TID);
+				};
+		}
+		FDynamicMeshAABBTree3 SourceMeshSpatial(SourceMesh->GetMeshPtr(), false);
+		FDynamicMeshAABBTree3* UseSpatial = &SourceMeshSpatial;
+		if (SourceMeshOptionalBVH.Spatial.IsValid() && SourceMeshOptionalBVH.Spatial->GetMesh() == SourceMesh->GetMeshPtr())
+		{
+			UseSpatial = SourceMeshOptionalBVH.Spatial.Get();
+		}
+		else
+		{
+			SourceMeshSpatial.Build();
+		}
+		UVEditor.TransferTriangleUVsFromMeshViaDirectionProjection(TriangleROI, [TargetTransform, SourceTransform](const FVector3d& Pos) -> FVector3d
+			{
+				return SourceTransform.InverseTransformPosition(TargetTransform.TransformPosition(Pos));
+			},
+			ProjectionDirection, ProjectionOffset, [SourceTransform](const FVector3d& Vec) -> FVector3d
+			{
+				return SourceTransform.InverseTransformVector(Vec);
+			}, *UseSpatial, SourceUVChannel,
+			ProjSettings);
+	});
+	if (bHasUVSet == false)
+	{
+		UE::Geometry::AppendError(Debug, EGeometryScriptErrorType::InvalidInputs, LOCTEXT("SetMeshUVsFromMeshProjection_InvalidUVSet", "SetMeshUVsFromMeshProjection: Target UV Channel does not exist on TargetMesh"));
 	}
 
 	return TargetMesh;
@@ -1515,5 +1643,65 @@ UDynamicMesh* UGeometryScriptLibrary_MeshUVFunctions::ComputeMeshLocalUVParam(
 }
 
 
+bool UGeometryScriptLibrary_MeshUVFunctions::IntersectsUVBox2D(FBox2D A, FBox2D B, bool bWrappedToUnitRange)
+{
+	if (!A.bIsValid || !B.bIsValid)
+	{
+		return false;
+	}
+	if (!bWrappedToUnitRange)
+	{
+		return A.Intersect(B);
+	}
+	else
+	{
+		// Wrap the min value to [0,1] and shift the max value to have the same offset (without wrapping)
+		auto WrapMin = [](double& MinV, double& MaxV) -> void
+		{
+			double WrapMinV = FMath::Wrap(MinV, 0., 1.);
+			// Offset MinV and MaxV by (WrapMinV-MinV), so MinV becomes wrapped and MaxV keeps the same distance
+			MaxV += WrapMinV - MinV;
+			MinV = WrapMinV;
+		};
+		// Test for overlap in a single dimension, with wrapping
+		auto Overlaps1DWrapped = [](double AMin, double AMax, double BMin, double BMax) -> bool
+		{
+			// either value covers the full range, must overlap
+			if (AMax-AMin >= 1 || BMax - BMin >= 1)
+			{
+				return true;
+			}
+			if (BMax > 1)
+			{
+				if (AMax > 1)
+				{
+					// both wrap
+					return true;
+				}
+				// only range B wraps, convert to the only-range-A-wraps case
+				Swap(AMin, BMin);
+				Swap(AMax, BMax);
+			}
+			if (AMax > 1)
+			{
+				AMax -= 1.;
+				return BMin <= AMax || BMax >= AMin;
+			}
+			else
+			{
+				return !(AMax < BMin || AMin > BMax);
+			}
+		};
+		WrapMin(A.Min.X, A.Max.X);
+		WrapMin(B.Min.X, B.Max.X);
+		if (Overlaps1DWrapped(A.Min.X, A.Max.X, B.Min.X, B.Max.X))
+		{
+			WrapMin(A.Min.Y, A.Max.Y);
+			WrapMin(B.Min.Y, B.Max.Y);
+			return Overlaps1DWrapped(A.Min.Y, A.Max.Y, B.Min.Y, B.Max.Y);
+		}
+		return false;
+	}
+}
 
 #undef LOCTEXT_NAMESPACE

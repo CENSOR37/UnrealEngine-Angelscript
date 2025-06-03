@@ -10,6 +10,7 @@
 #include "Nodes/InterchangeBaseNodeContainer.h"
 #include "Scene/InterchangeVariantSetPayloadInterface.h"
 #include "Texture/InterchangeTexturePayloadInterface.h"
+#include "Texture/InterchangeTextureLightProfilePayloadInterface.h"
 #include "UObject/Object.h"
 #include "UObject/ObjectMacros.h"
 
@@ -27,6 +28,7 @@ class UInterchangeGLTFTranslator : public UInterchangeTranslatorBase
 	, public IInterchangeTexturePayloadInterface
 	, public IInterchangeAnimationPayloadInterface
 	, public IInterchangeVariantSetPayloadInterface
+	, public IInterchangeTextureLightProfilePayloadInterface
 {
 	GENERATED_BODY()
 
@@ -41,8 +43,16 @@ public:
 	/** End UInterchangeTranslatorBase API*/
 
 	/* IInterchangeStaticMeshPayloadInterface Begin */
-
-	virtual TOptional<UE::Interchange::FMeshPayloadData> GetMeshPayloadData(const FInterchangeMeshPayLoadKey& PayLoadKey, const FTransform& MeshGlobalTransform) const override;
+	UE_DEPRECATED(5.6, "Deprecated. Use GetMeshPayloadData(const FInterchangeMeshPayLoadKey&) instead.")
+	virtual TOptional<UE::Interchange::FMeshPayloadData> GetMeshPayloadData(const FInterchangeMeshPayLoadKey& PayLoadKey, const FTransform& MeshGlobalTransform) const override
+	{
+		using namespace UE::Interchange;
+		UE::Interchange::FAttributeStorage Attributes;
+		Attributes.RegisterAttribute(UE::Interchange::FAttributeKey{ MeshPayload::Attributes::MeshGlobalTransform }, MeshGlobalTransform);
+		return GetMeshPayloadData(PayLoadKey, Attributes);
+	}
+	
+	virtual TOptional<UE::Interchange::FMeshPayloadData> GetMeshPayloadData(const FInterchangeMeshPayLoadKey& PayLoadKey, const UE::Interchange::FAttributeStorage& PayloadAttributes) const;
 
 	/* IInterchangeStaticMeshPayloadInterface End */
 
@@ -60,6 +70,10 @@ public:
 	/* IInterchangeVariantSetPayloadInterface Begin */
 	virtual TOptional<UE::Interchange::FVariantSetPayloadData> GetVariantSetPayloadData(const FString& PayloadKey) const override;
 	/* IInterchangeVariantSetPayloadInterface End */
+
+	/* IInterchangeTextureLightProfilePayloadInterface Begin */
+	virtual TOptional<UE::Interchange::FImportLightProfile> GetLightProfilePayloadData(const FString& PayloadKey, TOptional<FString>& AlternateTexturePath) const override;
+	/* IInterchangeTextureLightProfilePayloadInterface End */
 
 protected:
 	using FNodeUidMap = TMap<const GLTF::FNode*, FString>;

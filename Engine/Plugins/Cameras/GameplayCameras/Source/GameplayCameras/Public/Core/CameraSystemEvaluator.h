@@ -10,10 +10,13 @@
 #include "Core/CameraPose.h"
 #include "CoreTypes.h"
 #include "Debug/CameraDebugBlockStorage.h"
+#include "Debug/CameraSystemDebugRegistry.h"
 #include "GameplayCameras.h"
 #include "Templates/SharedPointer.h"
 #include "UObject/GCObject.h"
 
+class FCanvas;
+class FSceneView;
 class UCameraDirector;
 class UCameraRigAsset;
 class UCanvas;
@@ -23,12 +26,14 @@ struct FMinimalViewInfo;
 namespace UE::Cameras
 {
 
-class FAutoResetCameraVariableService;
+class FCameraDirectorEvaluator;
 class FCameraEvaluationContext;
 class FCameraEvaluationService;
 class FCameraRigCombinationRegistry;
 class FRootCameraNodeEvaluator;
 enum class ECameraEvaluationServiceFlags;
+enum class ECameraNodeEvaluationType;
+struct FCameraRigActivationDeactivationRequest;
 struct FRootCameraNodeCameraRigEvent;
 
 #if UE_GAMEPLAY_CAMERAS_DEBUG
@@ -36,12 +41,27 @@ class FRootCameraDebugBlock;
 #endif  // UE_GAMEPLAY_CAMERAS_DEBUG
 
 /**
+ * An enumeration that describes what a camera system evaluator is used for.
+ */
+enum class ECameraSystemEvaluatorRole
+{
+	Game,
+
+#if WITH_EDITOR
+	EditorPreview
+#endif
+};
+
+/**
  * Parameter structure for initializing a new camera system evaluator.
  */
-struct GAMEPLAYCAMERAS_API FCameraSystemEvaluatorCreateParams
+struct FCameraSystemEvaluatorCreateParams
 {
 	/** The owner of the camera system, if any. */
 	TObjectPtr<UObject> Owner;
+
+	/** The role of the camera system. */
+	ECameraSystemEvaluatorRole Role = ECameraSystemEvaluatorRole::Game;
 
 	/** An optional factory for creating the root node. */
 	using FRootNodeFactory = TFunction<URootCameraNode*()>;
@@ -51,7 +71,7 @@ struct GAMEPLAYCAMERAS_API FCameraSystemEvaluatorCreateParams
 /**
  * Parameter structure for updating the camera system.
  */
-struct GAMEPLAYCAMERAS_API FCameraSystemEvaluationParams
+struct FCameraSystemEvaluationParams
 {
 	/** Time interval for the update. */
 	float DeltaTime = 0.f;
@@ -68,6 +88,12 @@ struct FCameraSystemEvaluationResult
 	/** The result camera variable table. */
 	FCameraVariableTable VariableTable;
 
+	/** The result camera context data table. */
+	FCameraContextDataTable ContextDataTable;
+	
+	/** The result post-process settings. */
+	FPostProcessSettingsCollection PostProcessSettings;
+
 	/** Whether this evaluation was a camera cut. */
 	bool bIsCameraCut = false;
 
@@ -83,12 +109,65 @@ public:
 	void Reset(const FCameraNodeEvaluationResult& NodeResult);
 };
 
+/**
+ * Result structure for view rotation updates of the camera system.
+ */
+struct FCameraSystemViewRotationEvaluationResult
+{
+	/** View rotation for the player. */
+	FRotator ViewRotation;
+
+	/** Control rotation for the player. */
+	FRotator DeltaRotation;
+};
+
 #if UE_GAMEPLAY_CAMERAS_DEBUG
+
+/**
+ * Parameter structure for running the debug pass of the camera system.
+ */
 struct FCameraSystemDebugUpdateParams
 {
+	/** The canvas to draw upon. */
 	UCanvas* CanvasObject = nullptr;
+
+	/** Whether the debug camera is enabled, giving an "outside" view of camera system. */
+	bool bIsDebugCameraEnabled = false;
+
+	/** Whether to force drawing debug info for this camera system. */
+	bool bForceDraw = false;
 };
+
 #endif  // UE_GAMEPLAY_CAMERAS_DEBUG
+
+#if WITH_EDITOR
+
+/**
+ * Parameter structure for rendering the state of the camera system in editor.
+ */
+struct FCameraSystemEditorPreviewParams
+{
+	/** The canvas to draw upon. */
+	FCanvas* Canvas = nullptr;
+
+	/** The scene view being renderered. */
+	const FSceneView* SceneView = nullptr;
+
+	/**
+	 * Whether debug drawing is done from "inside" the camera system.
+	 * When false, it is acceptable to draw camera frustrums and axes.
+	 * When true, these things shouldn't be drawn as they would clutter the view
+	 * and obfuscate the scene.
+	 */
+	bool bIsLockedToCamera = true;
+
+	/**
+	 * Whether to enable drawing debug lines and other 3D primitives in the world.
+	 */
+	bool bDrawWorldDebug = true;
+};
+
+#endif  // WITH_EDITOR
 
 /**
  * The main camera system evaluator class.
@@ -111,6 +190,14 @@ public:
 
 	/** Gets the owner of this camera system, if any, and if still valid. */
 	UObject* GetOwner() const { return WeakOwner.Get(); }
+
+	/** Gets the role of this camera system. */
+	ECameraSystemEvaluatorRole GetRole() const { return Role; }
+
+#if UE_GAMEPLAY_CAMERAS_DEBUG
+	/** Gets the debug ID for this camera system. */
+	FCameraSystemDebugID GetDebugID() const { return DebugID; }
+#endif  // UE_GAMEPLAY_CAMERAS_DEBUG
 
 public:
 
@@ -155,11 +242,17 @@ public:
 	/** Run an update of the camera system. */
 	GAMEPLAYCAMERAS_API void Update(const FCameraSystemEvaluationParams& Params);
 
+	/** Run a view rotation preview update of the camera system. */
+	GAMEPLAYCAMERAS_API void ViewRotationPreviewUpdate(const FCameraSystemEvaluationParams& Params, FCameraSystemViewRotationEvaluationResult& OutResult);
+
 	/** Returns the root node evaluator. */
 	FRootCameraNodeEvaluator* GetRootNodeEvaluator() const { return RootEvaluator; }
 
 	/** Gets the evaluated result. */
 	const FCameraSystemEvaluationResult& GetEvaluatedResult() const { return Result; }
+
+	/** Gets the evaluated result without the contribution of the visual layer. */
+	const FCameraSystemEvaluationResult& GetPreVisualLayerEvaluatedResult() const { return PreVisualResult; }
 
 	/** Get the last evaluated camera. */
 	GAMEPLAYCAMERAS_API void GetEvaluatedCameraView(FMinimalViewInfo& DesiredView);
@@ -167,16 +260,35 @@ public:
 	/** Collect reference objects for the garbage collector. */
 	GAMEPLAYCAMERAS_API void AddReferencedObjects(FReferenceCollector& Collector);
 
+#if WITH_EDITOR
+	/** Run an update suitable for an in-editor preview. */
+	GAMEPLAYCAMERAS_API void EditorPreviewUpdate(const FCameraSystemEvaluationParams& Params);
+
+	/** Render information about the state of the camera system in-editor. */
+	GAMEPLAYCAMERAS_API void DrawEditorPreview(const FCameraSystemEditorPreviewParams& Params);
+#endif  // WITH_EDITOR
+
 #if UE_GAMEPLAY_CAMERAS_DEBUG
 	GAMEPLAYCAMERAS_API void DebugUpdate(const FCameraSystemDebugUpdateParams& Params);
 #endif  // UE_GAMEPLAY_CAMERAS_DEBUG
 
 private:
 
+	void UpdateImpl(float DeltaTime, ECameraNodeEvaluationType EvaluationType);
+
+	void UpdateCameraDirector(float DeltaTime, FCameraDirectorEvaluator* CameraDirectorEvaluator);
+	void GetCombinedCameraRigRequest(TConstArrayView<FCameraRigActivationDeactivationRequest> Requests, FCameraRigActivationDeactivationRequest& OutCombinedRequest);
+
 	void PreUpdateServices(float DeltaTime, ECameraEvaluationServiceFlags ExtraFlags);
 	void PostUpdateServices(float DeltaTime, ECameraEvaluationServiceFlags ExtraFlags);
 
 	void NotifyRootCameraNodeEvent(const FRootCameraNodeCameraRigEvent& InEvent);
+
+#if UE_GAMEPLAY_CAMERAS_DEBUG
+	static bool IsDebugTraceEnabled();
+	static bool ShouldBuildOrDrawDebugBlocks();
+	void BuildDebugBlocksIfNeeded();
+#endif  // UE_GAMEPLAY_CAMERAS_DEBUG
 
 private:
 
@@ -191,9 +303,6 @@ private:
 
 	/** The list of evaluation services. */
 	TArray<TSharedPtr<FCameraEvaluationService>> EvaluationServices;
-
-	/** Quick access to the variable auto-reset service. */
-	TSharedPtr<FAutoResetCameraVariableService> VariableAutoResetService;
 
 	/** Registry for programmatically building combinations of camera rigs. */
 	TSharedPtr<FCameraRigCombinationRegistry> CameraRigCombinationRegistry;
@@ -210,7 +319,19 @@ private:
 	/** The current overall result of the camera system. */
 	FCameraSystemEvaluationResult Result;
 
+	/** The current overall result of the camera system without the contribution of the visual layer. */
+	FCameraSystemEvaluationResult PreVisualResult;
+
+	/** Reusable buffer for node tree snapshots (e.g. view rotation preview update). */
+	TArray<uint8> EvaluatorSnapshot;
+
+	/** The role of this camera system. */
+	ECameraSystemEvaluatorRole Role = ECameraSystemEvaluatorRole::Game;
+
 #if UE_GAMEPLAY_CAMERAS_DEBUG
+	/** The debug ID for this camera system. */
+	FCameraSystemDebugID DebugID;
+
 	/** Storage for debug drawing blocks. */
 	FCameraDebugBlockStorage DebugBlockStorage;
 

@@ -28,6 +28,16 @@ static TAutoConsoleVariable<int32> CVarRayTracingTranslucency(
 	TEXT(" 1: ray tracing translucency enabled"),
 	ECVF_RenderThreadSafe | ECVF_Scalability);
 
+static bool GRayTracingTranslucencyForceOpaque = false;
+static FAutoConsoleVariableRef CVarRayTracingTranslucencyForceOpaque(
+	TEXT("r.RayTracing.Translucency.ForceOpaque"),
+	GRayTracingTranslucencyForceOpaque,
+	TEXT("Allow forcing rays traced during translucency to be marked as opaque so they do not execute the Any Hit Shader:\n")
+	TEXT("0 - Rays will execute the any hit shader, allowing masked materials to be seen correctly (default) \n")
+	TEXT("1 - Rays are forced to be marked opaque which improves performance but may incorrectly deal with masked materials."),
+	ECVF_RenderThreadSafe | ECVF_Scalability
+);
+
 static float GRayTracingTranslucencyMaxRoughness = -1;
 static FAutoConsoleVariableRef CVarRayTracingTranslucencyMaxRoughness(
 	TEXT("r.RayTracing.Translucency.MaxRoughness"),
@@ -59,12 +69,23 @@ static int32 GRayTracingTranslucencyShadows = -1;
 static FAutoConsoleVariableRef CVarRayTracingTranslucencyShadows(
 	TEXT("r.RayTracing.Translucency.Shadows"),
 	GRayTracingTranslucencyShadows,
-	TEXT("Enables shadows in ray tracing translucency)")
-	TEXT(" -1: Shadows driven by postprocessing volume (default)")
-	TEXT(" 0: Shadows disabled ")
-	TEXT(" 1: Hard shadows")
+	TEXT("Enables shadows in ray tracing translucency:\n")
+	TEXT(" -1: Shadows driven by postprocessing volume (default)\n")
+	TEXT(" 0: Shadows disabled\n")
+	TEXT(" 1: Hard shadows\n")
 	TEXT(" 2: Soft area shadows")
 );
+
+static int32 GRayTracingTranslucencyShadowsTranslucencyType = RAY_TRACING_SHADOWS_TRANSLUCENCY_TYPE_MASKED;
+static FAutoConsoleVariableRef CVarRayTracingTranslucencyShadowsTranslucencyType(
+	TEXT("r.RayTracing.Translucency.ShadowsTranslucencyType"),
+	GRayTracingTranslucencyShadowsTranslucencyType,
+	TEXT("Controls translucency of shadows in reflections and refractions in ray traced translucency:\n")
+	TEXT(" 0: Shadows ignore the any-hit shader\n")
+	TEXT(" 1: Shadows use any-hit shader for masked materials (default)\n")
+	TEXT(" 2: Shadows use any-hit shader for masked and translucent materials")
+);
+
 
 static float GRayTracingTranslucencyMinRayDistance = -1;
 static FAutoConsoleVariableRef CVarRayTracingTranslucencyMinRayDistance(
@@ -110,9 +131,10 @@ DECLARE_GPU_STAT_NAMED(RayTracingTranslucency, TEXT("Ray Tracing Translucency"))
 
 FRayTracingPrimaryRaysOptions GetRayTracingTranslucencyOptions(const FViewInfo& View)
 {
-	FRayTracingPrimaryRaysOptions Options;
+	FRayTracingPrimaryRaysOptions Options = {};
 
 	Options.bEnabled = ShouldRenderRayTracingTranslucency(View);
+	Options.bForceOpaque = GRayTracingTranslucencyForceOpaque;
 	Options.SamplerPerPixel = GRayTracingTranslucencySamplesPerPixel >= 0 ? GRayTracingTranslucencySamplesPerPixel : View.FinalPostProcessSettings.RayTracingTranslucencySamplesPerPixel;
 	Options.ApplyHeightFog = GRayTracingTranslucencyHeightFog;
 	Options.PrimaryRayBias = GRayTracingTranslucencyPrimaryRayBias;
@@ -121,6 +143,7 @@ FRayTracingPrimaryRaysOptions GetRayTracingTranslucencyOptions(const FViewInfo& 
 	Options.EnableEmmissiveAndIndirectLighting = GRayTracingTranslucencyEmissiveAndIndirectLighting;
 	Options.EnableDirectLighting = GRayTracingTranslucencyDirectLighting;
 	Options.EnableShadows = GRayTracingTranslucencyShadows >= 0 ? GRayTracingTranslucencyShadows : (int) View.FinalPostProcessSettings.RayTracingTranslucencyShadows;
+	Options.ShadowsTranslucencyType = GRayTracingTranslucencyShadowsTranslucencyType;
 	Options.MinRayDistance = GRayTracingTranslucencyMinRayDistance;
 	Options.MaxRayDistance = GRayTracingTranslucencyMaxRayDistance;
 	Options.EnableRefraction = GRayTracingTranslucencyRefraction >= 0 ? GRayTracingTranslucencyRefraction : View.FinalPostProcessSettings.RayTracingTranslucencyRefraction;;
@@ -130,8 +153,10 @@ FRayTracingPrimaryRaysOptions GetRayTracingTranslucencyOptions(const FViewInfo& 
 
 bool ShouldRenderRayTracingTranslucency(const FViewInfo& View)
 {
-	const bool bViewWithRaytracingTranslucency = View.FinalPostProcessSettings.TranslucencyType == ETranslucencyType::RayTracing;
-
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	const bool bViewWithRaytracingTranslucency = View.FinalPostProcessSettings.TranslucencyType == ETranslucencyType::RayTraced_Deprecated;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	
 	const int32 RayTracingTranslucencyMode = CVarRayTracingTranslucency.GetValueOnRenderThread();
 	
 	const bool bTranslucencyEnabled = RayTracingTranslucencyMode < 0
@@ -142,14 +167,19 @@ bool ShouldRenderRayTracingTranslucency(const FViewInfo& View)
 }
 #endif // RHI_RAYTRACING
 
+extern void RenderRayTracingPrimaryRaysView(
+	FRDGBuilder& GraphBuilder, const FViewInfo& View, const FSceneTextures& SceneTextures,
+	FRDGTextureRef* InOutColorTexture, FRDGTextureRef* InOutRayHitDistanceTexture,
+	int32 SamplePerPixel, int32 HeightFog, float ResolutionFraction, ERayTracingPrimaryRaysFlag Flags);
+
 void FDeferredShadingSceneRenderer::RenderRayTracingTranslucency(FRDGBuilder& GraphBuilder, FRDGTextureMSAA SceneColorTexture)
 {
-	if (   !ShouldRenderTranslucency(ETranslucencyPass::TPT_TranslucencyStandard)
-		&& !ShouldRenderTranslucency(ETranslucencyPass::TPT_TranslucencyStandardModulate)
-		&& !ShouldRenderTranslucency(ETranslucencyPass::TPT_TranslucencyAfterDOF)
-		&& !ShouldRenderTranslucency(ETranslucencyPass::TPT_TranslucencyAfterDOFModulate)
-		&& !ShouldRenderTranslucency(ETranslucencyPass::TPT_TranslucencyAfterMotionBlur)
-		&& !ShouldRenderTranslucency(ETranslucencyPass::TPT_AllTranslucency)
+	if (   !ShouldRenderTranslucency(ETranslucencyPass::TPT_TranslucencyStandard, Views)
+		&& !ShouldRenderTranslucency(ETranslucencyPass::TPT_TranslucencyStandardModulate, Views)
+		&& !ShouldRenderTranslucency(ETranslucencyPass::TPT_TranslucencyAfterDOF, Views)
+		&& !ShouldRenderTranslucency(ETranslucencyPass::TPT_TranslucencyAfterDOFModulate, Views)
+		&& !ShouldRenderTranslucency(ETranslucencyPass::TPT_TranslucencyAfterMotionBlur, Views)
+		&& !ShouldRenderTranslucency(ETranslucencyPass::TPT_AllTranslucency, Views)
 		)
 	{
 		return; // Early exit if nothing needs to be done.
@@ -178,8 +208,8 @@ void FDeferredShadingSceneRenderer::RenderRayTracingTranslucency(FRDGBuilder& Gr
 			int32 TranslucencySPP = GRayTracingTranslucencySamplesPerPixel > -1 ? GRayTracingTranslucencySamplesPerPixel : View.FinalPostProcessSettings.RayTracingTranslucencySamplesPerPixel;
 		
 			RenderRayTracingPrimaryRaysView(
-				GraphBuilder,
-				View, &DenoiserInputs.Color, &DenoiserInputs.RayHitDistance,
+				GraphBuilder, View, GetActiveSceneTextures(),
+				&DenoiserInputs.Color, &DenoiserInputs.RayHitDistance,
 				TranslucencySPP, GRayTracingTranslucencyHeightFog, ResolutionFraction, 
 				ERayTracingPrimaryRaysFlag::AllowSkipSkySample | ERayTracingPrimaryRaysFlag::UseGBufferForMaxDistance);
 

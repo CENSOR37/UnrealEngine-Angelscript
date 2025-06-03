@@ -7,6 +7,8 @@
 #include "Net/VoiceConfig.h"
 #include "DSP/FloatArrayMath.h"
 
+#define UE_API ONLINESUBSYSTEMUTILS_API
+
 // Set this to 1 to enforce a critical section between FVoicePacketBuffer::PopAudio and FVoicePacketBuffer::SubmitPacket.
 #define SCOPELOCK_VOICE_PACKET_BUFFER 0
 
@@ -116,16 +118,16 @@ class FVoicePacketBuffer
 {
 public:
 	// This is the only constructor that should be used with FVoicePacketBuffer.
-	FVoicePacketBuffer(int32 BufferSize, int32 InNumSamplesUntilIdling, uint64 InStartSample);
+	UE_API FVoicePacketBuffer(int32 BufferSize, int32 InNumSamplesUntilIdling, uint64 InStartSample);
 
 	// Push a new packet of decompressed audio onto the buffer to be consumed. This should be called on
 	// the voice engine thread.
-	void PushPacket(const void* InBuffer, int32 NumBytes, uint64 InStartSample, EVoipStreamDataFormat Format);
+	UE_API void PushPacket(const void* InBuffer, int32 NumBytes, uint64 InStartSample, EVoipStreamDataFormat Format);
 
 	// Pop RequestedSamples of float samples into DestBuffer. Returns the number of "non-silent" samples
 	// copied into the buffer- the remainder of the buffer will be filled with silence.
 	// This should be called on the audio render thread.
-	int32 PopAudio(float* DestBuffer, uint32 RequestedSamples);
+	UE_API int32 PopAudio(float* DestBuffer, uint32 RequestedSamples);
 
 	// Whether we have idled out. This is used to automatically close the audio stream and free resources when unused.
 	bool IsIdle() { return bIsIdle; }
@@ -134,14 +136,14 @@ public:
 	uint64 GetCurrentSample() { return SampleCounter; }
 
 	// This will return the current amount of samples buffered here. 
-	int32 GetNumBufferedSamples();
+	UE_API int32 GetNumBufferedSamples();
 
 	// When called, will seek forward in the buffer by the requested number of samples, skipping and removing the audio we seek past.
 	// This will return the number of samples we were able to seek forward by.
-	uint32 DropOldestAudio(uint32 InNumSamples);
+	UE_API uint32 DropOldestAudio(uint32 InNumSamples);
 
 	// Clears the buffer.
-	void Reset(int32 InStartSample);
+	UE_API void Reset(int32 InStartSample);
 
 private:
 
@@ -166,7 +168,7 @@ private:
 	}
 
 	// Default constructor. Hidden on purpose.
-	FVoicePacketBuffer();
+	UE_API FVoicePacketBuffer();
 
 	// Current packet that the buffer is popping audio from.
 	FSortedVoicePacketNode* ListHead;
@@ -197,9 +199,4 @@ private:
 #endif
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "AudioMixerTypes.h"
-#include "Components/SynthComponent.h"
-#include "CoreMinimal.h"
-#include "Net/VoiceDataCommon.h"
-#endif
+#undef UE_API

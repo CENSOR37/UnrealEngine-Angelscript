@@ -126,6 +126,30 @@ namespace Chaos
 		}
 		FReal GetDampingFactor() const { return ConstraintSettings.Read().DampingFactor; }
 
+		/// This is a fractional value used to scale the ground mass in the motion target constraint.
+		/// It controls how much tangential force is applied to the ground when the character is moving.
+		/// 1 means the full reaction force is applied
+		/// 0 means zero reaction force is applied
+		void SetMotionTargetMassBias(const FReal& Value)
+		{
+			ConstraintSettings.Modify(true, DirtyFlags, Proxy, [&Value](FCharacterGroundConstraintSettings& Data) {
+				Data.MotionTargetMassBias = FMath::Clamp(Value, 0.0, 1.0);
+				});
+		}
+		FReal GetMotionTargetMassBias() const { return ConstraintSettings.Read().MotionTargetMassBias; }
+
+		/// This is a fractional value used to scale the radial force so that the character can achieve
+		/// the motion target
+		/// 1 means full scaling is applied and the character will always be able to achieve the motion target
+		/// 0 means no scaling is applied to the radial force limit
+		void SetRadialForceMotionTargetScaling(const FReal& Value)
+		{
+			ConstraintSettings.Modify(true, DirtyFlags, Proxy, [&Value](FCharacterGroundConstraintSettings& Data) {
+				Data.RadialForceMotionTargetScaling = FMath::Clamp(Value, 0.0, 1.0);
+				});
+		}
+		FReal GetRadialForceMotionTargetScaling() const { return ConstraintSettings.Read().RadialForceMotionTargetScaling; }
+
 		/// This is the height below which the character is assumed to be on the ground and can apply
 		/// force to move. This is useful if the character is slightly off the ground but should still
 		/// be considered in a locomotion rather than falling state.
@@ -219,7 +243,6 @@ namespace Chaos
 		}
 		FReal GetRadialForceLimit() const { return ConstraintSettings.Read().RadialForceLimit; }
 
-
 		/// The maximum force that the character can apply in the plane defined by the ground normal
 		/// to hold the character in place while standing on an unwalkable incline (defined by max
 		/// walkable slope angle)
@@ -230,18 +253,6 @@ namespace Chaos
 				});
 		}
 		FReal GetFrictionForceLimit() const { return ConstraintSettings.Read().FrictionForceLimit; }
-
-
-		/// The maximum torque that the character can apply about the vertical axis to rotate the
-		/// character to its target facing direction (or hold the character in place if no target
-		/// delta facing is set).
-		UE_DEPRECATED(5.3, "Split into swing/twist torque limits. Use SetTwistTorqueLimit instead for torque limit about vertical axis.")
-		void SetTorqueLimit(const FReal& Value)
-		{
-			SetTwistTorqueLimit(Value);
-		}
-		UE_DEPRECATED(5.3, "Split into swing/twist torque limits. Use GetTwistTorqueLimit instead for torque limit about vertical axis.")
-		FReal GetTorqueLimit() const { return GetTwistTorqueLimit(); }
 
 		/// The maximum torque that the character can apply about the vertical axis to rotate the
 		/// character to its target facing direction (or hold the character in place if no target
@@ -271,6 +282,19 @@ namespace Chaos
 				});
 		}
 		void* GetUserData() const { return ConstraintSettings.Read().UserData; }
+
+		/// Maximum ratio between the character mass and the ground body mass as used by the constraint solver
+		/// E.g. a value of 2 means that the character can be at most twice as heavy as the ground body and
+		/// if it is over that the constraint solve will inflate the mass of the ground body to reach a 2:1 ratio
+		/// This is useful for stability when walking on a light mass.
+		/// A negative value disables this mass conditioning feature.
+		void SetMaxCharacterGroundMassRatio(const FReal& Value)
+		{
+			ConstraintSettings.Modify(true, DirtyFlags, Proxy, [&Value](FCharacterGroundConstraintSettings& Data) {
+				Data.MaxCharacterGroundMassRatio = Value;
+				});
+		}
+		FReal GetMaxCharacterGroundMassRatio() const { return ConstraintSettings.Read().MaxCharacterGroundMassRatio; }
 
 		//////////////////////////////////////////////////////////////////////////
 		// Output

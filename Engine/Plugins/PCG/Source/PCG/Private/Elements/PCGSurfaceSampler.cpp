@@ -17,6 +17,7 @@
 
 #include "HAL/UnrealMemory.h"
 #include "Math/RandomStream.h"
+#include "UObject/FortniteMainBranchObjectVersion.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PCGSurfaceSampler)
 
@@ -28,6 +29,7 @@ namespace PCGSurfaceSampler
 	{
 		check(Settings);
 		// Compute used values
+		bUseLegacyGridCreationMethod = Settings->bUseLegacyGridCreationMethod;
 		PointsPerSquaredMeter = Settings->PointsPerSquaredMeter;
 		PointExtents = Settings->PointExtents;
 		Looseness = Settings->Looseness;
@@ -51,40 +53,65 @@ namespace PCGSurfaceSampler
 			return false;
 		}
 
-		Seed = Context ? Context->GetSeed() : 42;
+		Seed = Context ? Context->GetSeed() : PCGValueConstants::DefaultSeed;
 
-		// Conceptually, we will break down the surface bounds in a N x M grid
-		InterstitialDistance = Params.PointExtents * 2;
-		InnerCellSize = InterstitialDistance * Params.Looseness;
-		CellSize = InterstitialDistance + InnerCellSize;
+		if (Params.PointExtents.X <= 0 || Params.PointExtents.Y <= 0)
+		{
+			// PointExtents and Looseness are user overridable, if any of those values are 0 or negative, it's invalid, so we early out.
+			PCGLog::LogWarningOnGraph(LOCTEXT("InvalidParametersExtents", "Skipped - Extents are negative or zero."), Context);
+			return false;
+		}
+
+		if (!Params.bUseLegacyGridCreationMethod)
+		{
+			// Points per squared meter -> inverse is meters squared by point.
+			const FVector::FReal SquaredUnitsPerPoint = Params.PointsPerSquaredMeter > 0 ? (100.0 * 100.0) / Params.PointsPerSquaredMeter : UE_DOUBLE_BIG_NUMBER;
+
+			// Compute approximate cell size based on the point extents relative size.
+			// Knowing that X * Y = SQM
+			// if X = aY, then aY * Y = SQM -> aY^2 = SQM -> Y = sqrt(SQM / a)
+			const FVector::FReal MinCellSize = 2.0 * FMath::Min(Params.PointExtents.X, Params.PointExtents.Y);
+			const FVector::FReal MaxCellSize = 2.0 * FMath::Max(Params.PointExtents.X, Params.PointExtents.Y);
+
+			const FVector::FReal BaseCellSize = FMath::Sqrt(SquaredUnitsPerPoint / (MaxCellSize / MinCellSize));
+
+			CellSize = FVector(
+				BaseCellSize * 2.0 * (Params.PointExtents.X / MinCellSize),
+				BaseCellSize * 2.0 * (Params.PointExtents.Y / MinCellSize),
+				2.0 * Params.PointExtents.Z);
+
+			InterstitialDistance = Params.PointExtents * 2;
+			
+			FVector CellRemainder = CellSize - InterstitialDistance;
+
+			// Enforce that the grid is at least the provided extents.
+			if (CellRemainder.X < 0 || CellRemainder.Y < 0)
+			{
+				CellSize.X = FMath::Max(CellSize.X, InterstitialDistance.X);
+				CellSize.Y = FMath::Max(CellSize.Y, InterstitialDistance.Y);
+				CellRemainder = CellSize - InterstitialDistance;
+				check(CellRemainder.X >= -UE_DOUBLE_SMALL_NUMBER && CellRemainder.Y >= -UE_DOUBLE_SMALL_NUMBER);
+			}
+
+			const FVector::FReal ClampedLooseness = FMath::Clamp(Params.Looseness, 0.0, 1.0);
+			InnerCellSize = CellRemainder * ClampedLooseness;
+			InnerCellOffset = CellRemainder * 0.5 * (1.0 - ClampedLooseness);
+		}
+		else
+		{
+			// Legacy grid creation - Conceptually, we will break down the surface bounds in a N x M grid, where the cells are extents * (1 + steepness).
+			InterstitialDistance = Params.PointExtents * 2;
+			InnerCellSize = InterstitialDistance * Params.Looseness;
+			InnerCellOffset = FVector::ZeroVector;
+			CellSize = InterstitialDistance + InnerCellSize;
+		}
+
 		if (CellSize.X <= 0 || CellSize.Y <= 0)
 		{
 			// PointExtents and Looseness are user overridable, if any of those values are 0 or negative, it's invalid, so we early out.
 			PCGLog::LogWarningOnGraph(LOCTEXT("InvalidParameters", "Skipped - Extents and/or Looseness are negative or zero."), Context);
 			return false;
 		}
-
-		// Local transformation is only needed if we're rotating.
-		bNeedsLocalTransformation = !InSurfaceTransform.Rotator().IsNearlyZero();
-		if (bNeedsLocalTransformation)
-		{
-			// Build the semi-local transform matrix for transforming points to the pre-projection plane
-			const FTransform TranslationTransform(InSurfaceTransform.GetTranslation());
-			PreProjectionTransform = TranslationTransform.Inverse().ToMatrixNoScale();
-			// Find the rotation between the world normal and the surface and apply to the matrix
-			PreProjectionTransform *= FQuat::FindBetweenNormals(FVector::UpVector, InSurfaceTransform.GetRotation().GetUpVector().GetSafeNormal()).ToMatrix();
-			PreProjectionTransform *= TranslationTransform.ToMatrixNoScale();
-		}
-
-		// Drop points slightly by an epsilon otherwise point can be culled. If the sampler has a volume connected as the Bounding Shape,
-		// the volume will call through to PCGHelpers::IsInsideBounds() which is a one sided test and points at the top of the volume
-		// will fail it. TODO perhaps the one-sided check can be isolated to component-bounds
-		constexpr FVector::FReal DefaultHeightModifier = 1.0 - UE_DOUBLE_SMALL_NUMBER;
-		// Try to use a multiplier instead of a simply offset to combat loss of precision in floats. However if MaxZ is very small,
-		// then multiplier will not work, so just use an offset.
-		PreProjectionDisplacement = (FMath::Abs(InEffectiveGridBounds.Max.Z) > UE_DOUBLE_SMALL_NUMBER) ? InEffectiveGridBounds.Max.Z * DefaultHeightModifier : -UE_DOUBLE_SMALL_NUMBER;
-		// Make sure we're still in bounds though!
-		PreProjectionDisplacement = FMath::Max(PreProjectionDisplacement, InEffectiveGridBounds.Min.Z);
 
 		// By using scaled indices in the world, we can easily make this process deterministic
 		CellMinX = FMath::CeilToInt((InEffectiveGridBounds.Min.X) / CellSize.X);
@@ -117,9 +144,19 @@ namespace PCGSurfaceSampler
 
 		check(CellCount > 0);
 
-		constexpr FVector::FReal InvSquaredMeterUnits = 1.0 / (100.0 * 100.0);
-		const FVector::FReal TargetPointCount = (InEffectiveGridBounds.Max.X - InEffectiveGridBounds.Min.X) * (InEffectiveGridBounds.Max.Y - InEffectiveGridBounds.Min.Y) * Params.PointsPerSquaredMeter * InvSquaredMeterUnits;
-		Ratio = static_cast<float>(FMath::Clamp(TargetPointCount / (FVector::FReal)CellCount, 0.0, 1.0));
+		FVector::FReal TargetPointCount = 0;
+
+		if (!Params.bUseLegacyGridCreationMethod)
+		{
+			TargetPointCount = (InEffectiveGridBounds.Max.X - InEffectiveGridBounds.Min.X) * (InEffectiveGridBounds.Max.Y - InEffectiveGridBounds.Min.Y);
+			Ratio = 1.0;
+		}
+		else
+		{
+			constexpr FVector::FReal InvSquaredMeterUnits = 1.0 / (100.0 * 100.0);
+			TargetPointCount = (InEffectiveGridBounds.Max.X - InEffectiveGridBounds.Min.X) * (InEffectiveGridBounds.Max.Y - InEffectiveGridBounds.Min.Y) * Params.PointsPerSquaredMeter * InvSquaredMeterUnits;
+			Ratio = static_cast<float>(FMath::Clamp(TargetPointCount / (FVector::FReal)CellCount, 0.0, 1.0));
+		}
 
 		if (Ratio < UE_SMALL_NUMBER)
 		{
@@ -132,11 +169,33 @@ namespace PCGSurfaceSampler
 		}
 
 		if (PCGFeatureSwitches::CVarCheckSamplerMemory.GetValueOnAnyThread()
-			&& PCGFeatureSwitches::Helpers::GetAvailableMemoryForSamplers() < (sizeof(FPCGPoint) * FMath::Min(TargetPointCount, CellCount)))
+			&& PCGFeatureSwitches::Helpers::GetAvailableMemoryForSamplers() < (sizeof(FPCGPoint) * CellCount))
 		{
-			PCGLog::LogErrorOnGraph(FText::Format((LOCTEXT("TooManyPoints", "Skipped - tried to generate too many points ({0}).\nAdjust 'pcg.SamplerMemoryThreshold' if needed.")), FMath::Min(TargetPointCount, CellCount)), Context);
+			PCGLog::LogErrorOnGraph(FText::Format((LOCTEXT("TooManyPoints", "Skipped - tried to generate too many points ({0}).\nAdjust 'pcg.SamplerMemoryThreshold' if needed.")), CellCount), Context);
 			return false;
 		}
+
+		// Local transformation is only needed if we're rotating.
+		bNeedsLocalTransformation = !InSurfaceTransform.Rotator().IsNearlyZero();
+		if (bNeedsLocalTransformation)
+		{
+			// Build the semi-local transform matrix for transforming points to the pre-projection plane
+			const FTransform TranslationTransform(InSurfaceTransform.GetTranslation());
+			PreProjectionTransform = TranslationTransform.Inverse().ToMatrixNoScale();
+			// Find the rotation between the world normal and the surface and apply to the matrix
+			PreProjectionTransform *= FQuat::FindBetweenNormals(FVector::UpVector, InSurfaceTransform.GetRotation().GetUpVector().GetSafeNormal()).ToMatrix();
+			PreProjectionTransform *= TranslationTransform.ToMatrixNoScale();
+		}
+
+		// Drop points slightly by an epsilon otherwise point can be culled. If the sampler has a volume connected as the Bounding Shape,
+		// the volume will call through to PCGHelpers::IsInsideBounds() which is a one sided test and points at the top of the volume
+		// will fail it. TODO perhaps the one-sided check can be isolated to component-bounds
+		constexpr FVector::FReal DefaultHeightModifier = 1.0 - UE_DOUBLE_SMALL_NUMBER;
+		// Try to use a multiplier instead of a simply offset to combat loss of precision in floats. However if MaxZ is very small,
+		// then multiplier will not work, so just use an offset.
+		PreProjectionDisplacement = (FMath::Abs(InEffectiveGridBounds.Max.Z) > UE_DOUBLE_SMALL_NUMBER) ? InEffectiveGridBounds.Max.Z * DefaultHeightModifier : -UE_DOUBLE_SMALL_NUMBER;
+		// Make sure we're still in bounds though!
+		PreProjectionDisplacement = FMath::Max(PreProjectionDisplacement, InEffectiveGridBounds.Min.Z);
 
 		return true;
 	}
@@ -149,9 +208,9 @@ namespace PCGSurfaceSampler
 		return FIntVector2(CellMinX + (Index % CellCountX), CellMinY + (Index / CellCountX));
 	}
 
-	UPCGPointData* SampleSurface(FPCGContext* Context, const UPCGSurfaceData* InSurface, const UPCGSpatialData* InBoundingShape, const FBox& EffectiveBounds, const FSurfaceSamplerParams& ExecutionParams)
+	UPCGBasePointData* SampleSurface(FPCGContext* Context, const FSurfaceSamplerParams& ExecutionParams, const UPCGSurfaceData* InSurface, const UPCGSpatialData* InBoundingShape, const FBox& EffectiveBounds, TSubclassOf<UPCGBasePointData> PointDataClass)
 	{
-		UPCGPointData* SampledData = FPCGContext::NewObject_AnyThread<UPCGPointData>(Context);
+		UPCGBasePointData* SampledData = PointDataClass != nullptr ? FPCGContext::NewObject_AnyThread<UPCGBasePointData>(Context, GetTransientPackage(), PointDataClass) : FPCGContext::NewPointData_AnyThread(Context);
 		SampledData->InitializeFromData(InSurface);
 
 		FSurfaceSamplerData SamplerData;
@@ -163,90 +222,159 @@ namespace PCGSurfaceSampler
 		return SampledData;
 	}
 
-	bool SampleSurface(FPCGContext* Context, const FSurfaceSamplerData& SamplerData, const UPCGSurfaceData* InSurface, const UPCGSpatialData* InBoundingShape, UPCGPointData* SampledData, const bool bTimeSlicingIsEnabled)
+	UPCGPointData* SampleSurface(FPCGContext* Context, const UPCGSurfaceData* InSurface, const UPCGSpatialData* InBoundingShape, const FBox& EffectiveBounds, const FSurfaceSamplerParams& ExecutionParams)
+	{
+		return CastChecked<UPCGPointData>(SampleSurface(Context, ExecutionParams, InSurface, InBoundingShape, EffectiveBounds, UPCGPointData::StaticClass()));
+	}
+
+	bool SampleSurface(FPCGContext* Context, const FSurfaceSamplerData& SamplerData, const UPCGSurfaceData* InSurface, const UPCGSpatialData* InBoundingShape, UPCGBasePointData* SampledData, const bool bTimeSlicingIsEnabled)
 	{
 		check(InSurface && SampledData);
-
-		TArray<FPCGPoint>& SampledPoints = SampledData->GetMutablePoints();
-
 		const FPCGProjectionParams ProjectionParams{};
 
 		// Cache pointer ahead of time to avoid dereferencing object pointer which does access tracking and supports lazy loading, and can come with substantial
 		// overhead (add trace marker to FObjectPtr::Get to see).
 		UPCGMetadata* OutMetadata = SampledData->Metadata.Get();
-
-		auto AsyncProcessFunc = [&SamplerData, InBoundingShape, InSurface, &ProjectionParams, OutMetadata](int32 Index, FPCGPoint& OutPoint)
+				
+		auto InitializeFunc = [&SamplerData, SampledData]()
 		{
-			const FSurfaceSamplerParams& SamplerParams = SamplerData.Params;
-			const FIntVector2 Indices = SamplerData.ComputeCellIndices(Index);
+			SampledData->SetNumPoints(SamplerData.CellCount, /*bInitializeValues=*/false);
+			SampledData->SetSteepness(SamplerData.Params.PointSteepness);
 
-			const FVector::FReal CurrentX = Indices.X * SamplerData.CellSize.X;
-			const FVector::FReal CurrentY = Indices.Y * SamplerData.CellSize.Y;
-			const FVector InnerCellSize = SamplerData.InnerCellSize;
+			FPCGPoint DefaultPoint;
+			PCGPointHelpers::SetExtents(SamplerData.Params.PointExtents, DefaultPoint.BoundsMin, DefaultPoint.BoundsMax);
 
-			FRandomStream RandomSource(PCGHelpers::ComputeSeed(SamplerData.Seed, Indices.X, Indices.Y));
-			const float Chance = RandomSource.FRand();
+			SampledData->SetBoundsMin(DefaultPoint.BoundsMin);
+			SampledData->SetBoundsMax(DefaultPoint.BoundsMax);
 
-			const float Ratio = SamplerData.Ratio;
+			EPCGPointNativeProperties PropertiesToAllocate = EPCGPointNativeProperties::Transform
+				| EPCGPointNativeProperties::Density
+				| EPCGPointNativeProperties::Seed
+				| EPCGPointNativeProperties::MetadataEntry
+				| EPCGPointNativeProperties::Color;
 
-			if (Chance >= Ratio)
+			SampledData->AllocateProperties(PropertiesToAllocate);
+		};
+
+		auto AsyncProcessRangeFunc = [&SamplerData, InBoundingShape, InSurface, &ProjectionParams, OutMetadata, SampledData](int32 StartReadIndex, int32 StartWriteIndex, int32 Count)
+		{
+			TPCGValueRange<FTransform> TransformRange = SampledData->GetTransformValueRange(/*bAllocate=*/false);
+			TPCGValueRange<float> DensityRange = SampledData->GetDensityValueRange(/*bAllocate=*/false);
+			TPCGValueRange<int32> SeedRange = SampledData->GetSeedValueRange(/*bAllocate=*/false);
+			TPCGValueRange<int64> MetadataEntryRange = SampledData->GetMetadataEntryValueRange(/*bAllocate=*/false);
+			TPCGValueRange<FVector4> ColorRange = SampledData->GetColorValueRange(/*bAllocate=*/false);
+
+			int32 NumWritten = 0;
+
+			for(int32 ReadIndex = StartReadIndex; ReadIndex < StartReadIndex+Count; ++ReadIndex)
 			{
-				return false;
-			}
+				const int32 WriteIndex = StartWriteIndex + NumWritten;
 
-			const float RandX = RandomSource.FRand();
-			const float RandY = RandomSource.FRand();
+				const FSurfaceSamplerParams& SamplerParams = SamplerData.Params;
+				const FIntVector2 Indices = SamplerData.ComputeCellIndices(ReadIndex);
 
-			FVector TentativeLocation = FVector(CurrentX + RandX * InnerCellSize.X, CurrentY + RandY * InnerCellSize.Y, SamplerData.PreProjectionDisplacement);
+				const FVector::FReal CurrentX = Indices.X * SamplerData.CellSize.X;
+				const FVector::FReal CurrentY = Indices.Y * SamplerData.CellSize.Y;
+				const FVector InnerCellOffset = SamplerData.InnerCellOffset;
+				const FVector InnerCellSize = SamplerData.InnerCellSize;
 
-			// If pre-projected points need a local transformation (ex. World Ray Hit Query) and not default to -Z
-			if (SamplerData.bNeedsLocalTransformation)
-			{
-				// Transform the pre-projected sample point around the surface's origin from local to world space
-				TentativeLocation = SamplerData.PreProjectionTransform.TransformPosition(TentativeLocation);
-			}
+				FRandomStream RandomSource(PCGHelpers::ComputeSeed(SamplerData.Seed, Indices.X, Indices.Y));
+				const float Chance = RandomSource.FRand();
 
-			const FBox LocalBound(-SamplerParams.PointExtents, SamplerParams.PointExtents);
+				const float Ratio = SamplerData.Ratio;
 
-			// The output at this point is not initialized
-			OutPoint = FPCGPoint();
-
-			// Firstly project onto elected generating shape to move to final position.
-			if (!InSurface->ProjectPoint(FTransform(TentativeLocation), LocalBound, ProjectionParams, OutPoint, OutMetadata))
-			{
-				return false;
-			}
-
-			// Set physical properties that are needed for the bounding shape checks, etc.
-			OutPoint.SetExtents(SamplerParams.PointExtents);
-			OutPoint.Steepness = SamplerParams.PointSteepness;
-
-			// Now run gauntlet of shape network (if there is one) to accept or reject the point.
-			if (InBoundingShape)
-			{
-				FPCGPoint BoundingShapeSample;
-#if WITH_EDITOR
-				if (!InBoundingShape->SamplePoint(OutPoint.Transform, OutPoint.GetLocalBounds(), BoundingShapeSample, nullptr) && !SamplerParams.bKeepZeroDensityPoints)
-#else
-				if (!InBoundingShape->SamplePoint(OutPoint.Transform, OutPoint.GetLocalBounds(), BoundingShapeSample, nullptr))
-#endif
+				if (Chance >= Ratio)
 				{
-					return false;
+					continue;
 				}
 
-				// Produce smooth density field
-				OutPoint.Density *= BoundingShapeSample.Density;
+				const float RandX = RandomSource.FRand();
+				const float RandY = RandomSource.FRand();
+
+				FVector TentativeLocation = FVector(
+					CurrentX + InnerCellOffset.X + RandX * InnerCellSize.X, 
+					CurrentY + InnerCellOffset.Y + RandY * InnerCellSize.Y, 
+					SamplerData.PreProjectionDisplacement);
+
+				// If pre-projected points need a local transformation (ex. World Ray Hit Query) and not default to -Z
+				if (SamplerData.bNeedsLocalTransformation)
+				{
+					// Transform the pre-projected sample point around the surface's origin from local to world space
+					TentativeLocation = SamplerData.PreProjectionTransform.TransformPosition(TentativeLocation);
+				}
+
+				const FBox LocalBound(-SamplerParams.PointExtents, SamplerParams.PointExtents);
+
+				// The output at this point is not initialized
+				FPCGPoint OutPoint = FPCGPoint();
+
+				// Firstly project onto elected generating shape to move to final position.
+				if (!InSurface->ProjectPoint(FTransform(TentativeLocation), LocalBound, ProjectionParams, OutPoint, OutMetadata))
+				{
+					continue;
+				}
+
+				// Set physical properties that are needed for the bounding shape checks, etc.
+				OutPoint.SetExtents(SamplerParams.PointExtents);
+				OutPoint.Steepness = SamplerParams.PointSteepness;
+
+				// Set default density
+				DensityRange[WriteIndex] = 1.0f;
+
+				// Now run gauntlet of shape network (if there is one) to accept or reject the point.
+				if (InBoundingShape)
+				{
+					FPCGPoint BoundingShapeSample;
+#if WITH_EDITOR
+					if (!InBoundingShape->SamplePoint(OutPoint.Transform, OutPoint.GetLocalBounds(), BoundingShapeSample, nullptr) && !SamplerParams.bKeepZeroDensityPoints)
+#else
+					if (!InBoundingShape->SamplePoint(OutPoint.Transform, OutPoint.GetLocalBounds(), BoundingShapeSample, nullptr))
+#endif
+					{
+						continue;
+					}
+
+					// Produce smooth density field
+					DensityRange[WriteIndex] *= BoundingShapeSample.Density;
+				}
+
+				// Apply final parameters on the point
+				if (SamplerParams.bApplyDensityToPoints)
+				{
+					DensityRange[WriteIndex] *= (SamplerParams.bApplyDensityToPoints ? ((Ratio - Chance) / Ratio) : 1.0f);
+				}
+
+				SeedRange[WriteIndex] = RandomSource.GetCurrentSeed();
+				TransformRange[WriteIndex] = OutPoint.Transform;
+				MetadataEntryRange[WriteIndex] = OutPoint.MetadataEntry;
+				ColorRange[WriteIndex] = OutPoint.Color;
+				++NumWritten;
 			}
 
-			// Apply final parameters on the point
-			OutPoint.Density *= (SamplerParams.bApplyDensityToPoints ? ((Ratio - Chance) / Ratio) : 1.0f);
-			OutPoint.Seed = RandomSource.GetCurrentSeed();
+			return NumWritten;
+		};
 
-			return true;
+		auto MoveDataRangeFunc = [SampledData](int32 RangeStartIndex, int32 MoveToIndex, int32 NumElements)
+		{
+			SampledData->MoveRange(RangeStartIndex, MoveToIndex, NumElements);
+		};
+
+		auto FinishedFunc = [SampledData](int32 NumWritten)
+		{
+			SampledData->SetNumPoints(NumWritten);
 		};
 
 		FPCGAsyncState* AsyncState = Context ? &Context->AsyncState : nullptr;
-		return FPCGAsync::AsyncProcessing<FPCGPoint>(AsyncState, SamplerData.CellCount, SampledPoints, AsyncProcessFunc, /*bEnableTimeSlicing=*/Context && bTimeSlicingIsEnabled);
+		const bool bDone = FPCGAsync::AsyncProcessingRangeEx(
+			AsyncState, 
+			SamplerData.CellCount,
+			InitializeFunc,
+			AsyncProcessRangeFunc,
+			MoveDataRangeFunc,
+			FinishedFunc,
+			/*bEnableTimeSlicing=*/Context && bTimeSlicingIsEnabled);
+
+		return bDone;
 	}
 
 #if WITH_EDITOR
@@ -264,6 +392,14 @@ namespace PCGSurfaceSampler
 		return false;
 	}
 #endif
+}
+
+UPCGSurfaceSamplerSettings::UPCGSurfaceSamplerSettings()
+{
+	if (PCGHelpers::IsNewObjectAndNotDefault(this))
+	{
+		PointSteepness = 1.0f;
+	}
 }
 
 #if WITH_EDITOR
@@ -299,6 +435,22 @@ TArray<FPCGPinProperties> UPCGSurfaceSamplerSettings::OutputPinProperties() cons
 	PinProperties.Emplace(PCGPinConstants::DefaultOutputLabel, EPCGDataType::Point);
 
 	return PinProperties;
+}
+
+void UPCGSurfaceSamplerSettings::Serialize(FArchive& Ar)
+{
+	Ar.UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID);
+
+	if (Ar.IsLoading() && Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::PCGChangedSurfaceSamplerDefaultGridCreationMode)
+	{
+		// Default value has changed for the point extents from FVector(100.0f) to FVector(50.0f)
+		PointExtents = FVector(100.0f);
+
+		// Prior to this version all settings were using what we now consider the "legacy" grid creation scheme
+		bUseLegacyGridCreationMethod = true;
+	}
+
+	Super::Serialize(Ar);
 }
 
 void UPCGSurfaceSamplerSettings::PostLoad()
@@ -425,16 +577,21 @@ bool FPCGSurfaceSamplerElement::PrepareDataInternal(FPCGContext* InContext) cons
 	TArray<const UPCGSurfaceData*>& GeneratingShapes = Context->GetPerExecutionState().GeneratingShapes;
 	TArray<FPCGTaggedData>& Outputs = Context->OutputData.TaggedData;
 
+	TArray<FPCGTaskId> PrepareTasks;
+
 	// Initialize the per-iteration data, using the generating shapes as the source of iteration
 	Context->InitializePerIterationStates(GeneratingShapes.Num(),
-		[&GeneratingShapes, &Outputs, &Settings, &Context](IterStateType& OutState, const ExecStateType& ExecState, const uint32 IterationIndex)
+		[&GeneratingShapes, &Outputs, &Settings, &Context, &PrepareTasks](IterStateType& OutState, const ExecStateType& ExecState, const uint32 IterationIndex)
 		{
 			// If we have generating shape inputs, use them
 			const UPCGSurfaceData* GeneratingShape = GeneratingShapes[IterationIndex];
 			check(GeneratingShape);
 
-			OutState.OutputPoints = FPCGContext::NewObject_AnyThread<UPCGPointData>(Context);
-			OutState.OutputPoints->InitializeFromData(GeneratingShape);
+			OutState.OutputData = FPCGContext::NewPointData_AnyThread(Context);
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+			OutState.OutputPoints = Cast<UPCGPointData>(OutState.OutputData);
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+			OutState.OutputData->InitializeFromData(GeneratingShape);
 
 			// This bounds will be used to generate the pre-projected grid
 			FBox EffectiveGridBounds = FBox(EForceInit::ForceInit);
@@ -482,14 +639,30 @@ bool FPCGSurfaceSamplerElement::PrepareDataInternal(FPCGContext* InContext) cons
 				return EPCGTimeSliceInitResult::NoOperation;
 			}
 
+			FBox PrepareSpatialQueryBounds = EffectiveGridBounds;
+			if (OutState.SamplerData.bNeedsLocalTransformation)
+			{
+				// Transform the pre-projected bounds around the surface's origin from local to world space
+				PrepareSpatialQueryBounds = EffectiveGridBounds.TransformBy(OutState.SamplerData.PreProjectionTransform);
+			}
+
+			PrepareTasks.Append(GeneratingShape->PrepareForSpatialQuery(Context, PrepareSpatialQueryBounds));
+
 			// Assigning this here prevents the need to root
-			Outputs[IterationIndex].Data = OutState.OutputPoints;
+			Outputs[IterationIndex].Data = OutState.OutputData;
 			return EPCGTimeSliceInitResult::Success;
 		});
 
 	if (!Context->DataIsPreparedForExecution())
 	{
 		PCGE_LOG(Warning, GraphAndLog, LOCTEXT("CouldNotInitializeIterationState", "Could not initialize per-iteration timeslice state data"));
+	}
+
+	if (!PrepareTasks.IsEmpty())
+	{
+		Context->bIsPaused = true;
+		Context->DynamicDependencies.Append(PrepareTasks);
+		// ExecuteInternal will early out on Context->bIsPaused, we still want to advance to the Execute phase
 	}
 
 	return true;
@@ -500,6 +673,12 @@ bool FPCGSurfaceSamplerElement::ExecuteInternal(FPCGContext* InContext) const
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGSurfaceSamplerElement::Execute);
 	ContextType* TimeSlicedContext = static_cast<ContextType*>(InContext);
 	check(TimeSlicedContext);
+
+	// Paused waiting on PrepareForSpatialQuery tasks
+	if (TimeSlicedContext->bIsPaused)
+	{
+		return false;
+	}
 
 	// Prepare data failed, no need to execute. Return an empty output
 	if (!TimeSlicedContext->DataIsPreparedForExecution())
@@ -512,10 +691,10 @@ bool FPCGSurfaceSamplerElement::ExecuteInternal(FPCGContext* InContext) const
 	// The execution would have resulted in an empty set of points for all iterations
 	if (TimeSlicedContext->GetExecutionStateResult() == EPCGTimeSliceInitResult::NoOperation)
 	{
-		for (FPCGTaggedData& Input : TimeSlicedContext->InputData.GetInputs())
+		for (FPCGTaggedData& Input : TimeSlicedContext->InputData.GetInputsByPin(PCGSurfaceSamplerConstants::SurfaceLabel))
 		{
 			FPCGTaggedData& Output = TimeSlicedContext->OutputData.TaggedData.Add_GetRef(Input);
-			UPCGPointData* PointData = FPCGContext::NewObject_AnyThread<UPCGPointData>(InContext);
+			UPCGBasePointData* PointData = FPCGContext::NewPointData_AnyThread(InContext);
 			PointData->InitializeFromData(Cast<UPCGSpatialData>(Input.Data));
 			Output.Data = PointData;
 		}
@@ -531,7 +710,7 @@ bool FPCGSurfaceSamplerElement::ExecuteInternal(FPCGContext* InContext) const
 		// This iteration resulted in an early out for no sampling operation. Early out with empty point data.
 		if (InitResult == EPCGTimeSliceInitResult::NoOperation)
 		{
-			Context->OutputData.TaggedData[IterationIndex].Data = FPCGContext::NewObject_AnyThread<UPCGPointData>(Context);
+			Context->OutputData.TaggedData[IterationIndex].Data = FPCGContext::NewPointData_AnyThread(Context);
 
 			return true;
 		}
@@ -540,33 +719,33 @@ bool FPCGSurfaceSamplerElement::ExecuteInternal(FPCGContext* InContext) const
 		check(InitResult == EPCGTimeSliceInitResult::Success);
 
 		// Run the execution until the time slice is finished
-		const bool bAsyncDone = PCGSurfaceSampler::SampleSurface(Context, IterState.SamplerData, ExecState.GeneratingShapes[IterationIndex], ExecState.BoundingShape, IterState.OutputPoints, Context->TimeSliceIsEnabled());
+		const bool bAsyncDone = PCGSurfaceSampler::SampleSurface(Context, IterState.SamplerData, ExecState.GeneratingShapes[IterationIndex], ExecState.BoundingShape, IterState.OutputData, Context->TimeSliceIsEnabled());
 
 		if (bAsyncDone)
 		{
-			PCGE_LOG_C(Verbose, LogOnly, Context, FText::Format(LOCTEXT("GenerationInfo", "Generated {0} points in {1} cells"), IterState.OutputPoints->GetPoints().Num(), IterState.SamplerData.CellCount));
+			PCGE_LOG_C(Verbose, LogOnly, Context, FText::Format(LOCTEXT("GenerationInfo", "Generated {0} points in {1} cells"), IterState.OutputData->GetNumPoints(), IterState.SamplerData.CellCount));
 		}
 
 		return bAsyncDone;
 	});
 }
 
-void FPCGSurfaceSamplerElement::GetDependenciesCrc(const FPCGDataCollection& InInput, const UPCGSettings* InSettings, UPCGComponent* InComponent, FPCGCrc& OutCrc) const
+void FPCGSurfaceSamplerElement::GetDependenciesCrc(const FPCGGetDependenciesCrcParams& InParams, FPCGCrc& OutCrc) const
 {
 	FPCGCrc Crc;
-	IPCGElement::GetDependenciesCrc(InInput, InSettings, InComponent, Crc);
+	IPCGElement::GetDependenciesCrc(InParams, Crc);
 
-	if (const UPCGSurfaceSamplerSettings* Settings = Cast<UPCGSurfaceSamplerSettings>(InSettings))
+	if (const UPCGSurfaceSamplerSettings* Settings = Cast<UPCGSurfaceSamplerSettings>(InParams.Settings))
 	{
 		bool bUnbounded;
-		PCGSettingsHelpers::GetOverrideValue(InInput, Settings, GET_MEMBER_NAME_CHECKED(UPCGSurfaceSamplerSettings, bUnbounded), Settings->bUnbounded, bUnbounded);
-		const bool bBoundsConnected = InInput.GetInputsByPin(PCGSurfaceSamplerConstants::BoundingShapeLabel).Num() > 0;
+		PCGSettingsHelpers::GetOverrideValue(*InParams.InputData, Settings, GET_MEMBER_NAME_CHECKED(UPCGSurfaceSamplerSettings, bUnbounded), Settings->bUnbounded, bUnbounded);
+		const bool bBoundsConnected = InParams.InputData->GetInputsByPin(PCGSurfaceSamplerConstants::BoundingShapeLabel).Num() > 0;
 
 		// If we're operating in bounded mode and there is no bounding shape connected then we'll use actor bounds, and therefore take
 		// dependency on actor data.
-		if (!bUnbounded && !bBoundsConnected && InComponent)
+		if (!bUnbounded && !bBoundsConnected && InParams.ExecutionSource)
 		{
-			if (const UPCGData* Data = InComponent->GetActorPCGData())
+			if (const UPCGData* Data = InParams.ExecutionSource->GetExecutionState().GetSelfData())
 			{
 				Crc.Combine(Data->GetOrComputeCrc(/*bFullDataCrc=*/false));
 			}

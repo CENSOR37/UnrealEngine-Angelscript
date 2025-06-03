@@ -2,8 +2,11 @@
 
 #include "StateTreePropertyHelpers.h"
 #include "StateTreeEditorNode.h"
+#include "ScopedTransaction.h"
 #include "Hash/Blake3.h"
+#include "Misc/EnumerateRange.h"
 #include "Misc/StringBuilder.h"
+#include "String/ParseTokens.h"
 #include "UObject/Field.h"
 #include "StateTreePropertyBindings.h"
 #include "StateTreeEditorData.h"
@@ -92,7 +95,7 @@ void DispatchPostEditToNodes(UObject& Owner, FPropertyChangedChainEvent& InPrope
 	const TDoubleLinkedList<FProperty*>::TDoubleLinkedListNode* LastEditorNodeInChain = nullptr;
 
 	uint8* CurrentAddress = reinterpret_cast<uint8*>(&Owner);
-	FStateTreePropertyPath TargetPath;
+	FPropertyBindingPath TargetPath;
 	while (CurrentPropNode)
 	{
 		const FProperty* CurrentProperty = CurrentPropNode->GetValue();
@@ -105,7 +108,8 @@ void DispatchPostEditToNodes(UObject& Owner, FPropertyChangedChainEvent& InPrope
 			const int32 Index = InPropertyChangedEvent.GetArrayIndex(ArrayProperty->GetName());
 			if (!Helper.IsValidIndex(Index))
 			{
-				return;
+				check(CurrentPropNode->GetNextNode() == nullptr);
+				break;
 			}
 
 			if (TargetPath.GetStructID().IsValid())
@@ -117,7 +121,7 @@ void DispatchPostEditToNodes(UObject& Owner, FPropertyChangedChainEvent& InPrope
 			CurrentProperty = ArrayProperty->Inner;
 		}
 
-		FStateTreePropertyPathSegment PathSegment(CurrentProperty->GetFName());
+		FPropertyBindingPathSegment PathSegment(CurrentProperty->GetFName());
 		if (const FStructProperty* StructProperty = CastField<FStructProperty>(CurrentProperty))
 		{
 			if (StructProperty->Struct == FInstancedStruct::StaticStruct())
@@ -131,7 +135,7 @@ void DispatchPostEditToNodes(UObject& Owner, FPropertyChangedChainEvent& InPrope
 			{
 				if (TargetPath.GetStructID().IsValid())
 				{
-					FStateTreePropertyPathBinding* FoundBinding = EditorData.GetPropertyEditorBindings()->GetMutableBindings().FindByPredicate([&TargetPath](const FStateTreePropertyPathBinding& Binding)
+					FPropertyBindingBinding* FoundBinding = EditorData.GetPropertyEditorBindings()->GetMutableBindings().FindByPredicate([&TargetPath](const FPropertyBindingBinding& Binding)
 					{
 						return TargetPath == Binding.GetTargetPath();
 					});
@@ -155,7 +159,7 @@ void DispatchPostEditToNodes(UObject& Owner, FPropertyChangedChainEvent& InPrope
 					const FName EditorNodeChildMemberName = CurrentPropNode->GetValue()->GetFName();
 					if (EditorNodeChildMemberName == GET_MEMBER_NAME_CHECKED(FStateTreeEditorNode, Instance) || EditorNodeChildMemberName == GET_MEMBER_NAME_CHECKED(FStateTreeEditorNode, InstanceObject))
 					{
-						CurrentAddress = LastEditorNode->GetInstance().GetMutableMemory();
+						CurrentAddress = static_cast<uint8*>(LastEditorNode->GetInstance().GetMutableMemory());
 						CurrentPropNode = CurrentPropNode->GetNextNode();
 						continue;
 					}
@@ -194,7 +198,7 @@ void DispatchPostEditToNodes(UObject& Owner, FPropertyChangedChainEvent& InPrope
 			if (UObject* Object = *reinterpret_cast<UObject**>(CurrentAddress))
 			{
 				CurrentAddress = reinterpret_cast<uint8*>(Object);
-				PathSegment.SetInstanceStruct(Object->GetClass());
+				PathSegment.SetInstanceStruct(Object->GetClass(), EPropertyBindingPropertyAccessType::ObjectInstance);
 			}
 			else
 			{
@@ -216,6 +220,41 @@ void DispatchPostEditToNodes(UObject& Owner, FPropertyChangedChainEvent& InPrope
 	}
 }
 
+void ModifyStateInPreAndPostEdit(
+	const FText& TransactionDescription, 
+	TNotNull<UStateTreeState*> State,
+	TNotNull<UStateTreeEditorData*> EditorData,
+	FStringView RelativeNodePath, 
+	TFunctionRef<void(TNotNull<UStateTreeState*> OwnerState, TNotNull<UStateTreeEditorData*> EditorData, const FStateTreeEditPropertyPath& PropertyPath)> Func,
+	int32 ArrayIndex, 
+	EPropertyChangeType::Type ChangeType)
+{
+	FScopedTransaction ScopedTransaction(TransactionDescription);
+
+	FEditPropertyChain PropertyChain;
+
+	FStateTreeEditPropertyPath PropertyPath = FStateTreeEditPropertyPath(State->GetClass(), RelativeNodePath);
+	PropertyPath.MakeEditPropertyChain(PropertyChain);
+
+	State->PreEditChange(PropertyChain);
+
+	Func(State, EditorData, PropertyPath);
+
+	FProperty* ActiveNode = PropertyChain.GetActiveNode()->GetValue();
+	TArray<TMap<FString, int32>> ArrayIndicesPerObject;
+
+	if (ArrayIndex != INDEX_NONE)
+	{
+		ArrayIndicesPerObject.Add(TMap<FString, int32>());
+		ArrayIndicesPerObject[0].Add(ActiveNode->GetName(), ArrayIndex);
+	}
+
+	FPropertyChangedEvent ChangedEvent(PropertyChain.GetActiveNode()->GetValue(), ChangeType);
+	ChangedEvent.SetArrayIndexPerObject(ArrayIndicesPerObject);
+
+	FPropertyChangedChainEvent ChainEvent(PropertyChain, ChangedEvent);
+	State->PostEditChangeChainProperty(ChainEvent);
+}
 
 FGuid MakeDeterministicID(const UObject& Owner, const FString& PropertyPath, const uint64 Seed)
 {
@@ -249,16 +288,16 @@ bool HasOptionalMetadata(const FProperty& Property)
 // ------------------------------------------------------------------------------
 // FStateTreeEditPropertyPath
 // ------------------------------------------------------------------------------
-FStateTreeEditPropertyPath::FStateTreeEditPropertyPath(const UStruct* BaseStruct, const FString& InPath)
+FStateTreeEditPropertyPath::FStateTreeEditPropertyPath(const UStruct* BaseStruct, FStringView InPath)
 {
-	TArray<FString> PathSegments;
-	InPath.ParseIntoArray(PathSegments, TEXT("."));
+	TArray<FStringView> PathSegments;
+	UE::String::ParseTokens(InPath, TEXT("."), PathSegments, UE::String::EParseTokensOptions::SkipEmpty);
 
 	const UStruct* CurrBase = BaseStruct;
-	for (const FString& Segment : PathSegments)
+	for (FStringView Segment : PathSegments)
 	{
 		const FName PropertyName(Segment);
-		if (const FProperty* Property = CurrBase->FindPropertyByName(PropertyName))
+		if (FProperty* Property = CurrBase->FindPropertyByName(PropertyName))
 		{
 			Path.Emplace(Property, PropertyName);
 
@@ -278,7 +317,7 @@ FStateTreeEditPropertyPath::FStateTreeEditPropertyPath(const UStruct* BaseStruct
 		}
 		else
 		{
-			checkf(false, TEXT("Path %s id not part of type %s."), *InPath, *GetNameSafe(BaseStruct));
+			checkf(false, TEXT("Path %s id not part of type %s."), InPath.GetData(), *GetNameSafe(BaseStruct));
 			Path.Reset();
 			break;
 		}
@@ -312,6 +351,18 @@ FStateTreeEditPropertyPath::FStateTreeEditPropertyPath(const FEditPropertyChain&
 		}
 		PropertyNode = PropertyNode->GetNextNode();
 	}
+}
+
+void FStateTreeEditPropertyPath::MakeEditPropertyChain(FEditPropertyChain& OutPropertyChain) const
+{
+	OutPropertyChain.Empty();
+
+	for (const FStateTreeEditPropertySegment& Segment : Path)
+	{
+		OutPropertyChain.AddTail(Segment.Property);
+	}
+
+	OutPropertyChain.SetActiveMemberPropertyNode(Path[0].Property);
 }
 
 bool FStateTreeEditPropertyPath::ContainsPath(const FStateTreeEditPropertyPath& InPath) const

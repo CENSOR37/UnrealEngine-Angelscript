@@ -77,14 +77,18 @@ void FWorldPartitionLoadingContext::UnloadAndUnregisterActor(FWorldPartitionActo
 */
 FWorldPartitionLoadingContext::IContext::IContext()
 {
-	check(ActiveContext == &DefaultContext);
-	ActiveContext = this;
+	if (ActiveContext == &DefaultContext)
+	{
+		ActiveContext = this;
+	}
 }
 
 FWorldPartitionLoadingContext::IContext::~IContext()
 {
-	check(ActiveContext == this);
-	ActiveContext = &DefaultContext;
+	if (ActiveContext == this)
+	{
+		ActiveContext = &DefaultContext;
+	}
 }
 
 /**
@@ -153,6 +157,17 @@ FWorldPartitionLoadingContext::FDeferred::~FDeferred()
 			auto CreateActorList = [](TArray<AActor*>& ActorList, const TSet<FWorldPartitionActorDescInstance*>& SourceList) -> ULevel*
 			{
 				ActorList.Empty(SourceList.Num());
+
+				TArray<int32> AllAsyncLoadIds;
+				AllAsyncLoadIds.Reserve(SourceList.Num());
+				for (FWorldPartitionActorDescInstance* ActorDescInstance : SourceList)
+				{
+					if (int32 AsyncLoadId = ActorDescInstance->GetAsyncLoadID(); AsyncLoadId != INDEX_NONE)
+					{
+						AllAsyncLoadIds.Add(AsyncLoadId);
+					}
+				}
+				FlushAsyncLoading(AllAsyncLoadIds);
 
 				ULevel* Level = nullptr;
 				for (FWorldPartitionActorDescInstance* ActorDescInstance : SourceList)
@@ -250,6 +265,11 @@ void FWorldPartitionLoadingContext::FDeferred::UnregisterActor(FWorldPartitionAc
 		check(!ContainerInstanceOps.FindChecked(Container).Registrations.Contains(InActorDescInstance));
 
 		bNeedsClearTransactions |= Actor->GetTypedOuter<UWorld>()->HasAnyFlags(RF_Transactional);
+	}
+	else
+	{
+		check(InActorDescInstance->bIsRegisteringOrUnregistering);
+		InActorDescInstance->bIsRegisteringOrUnregistering = false;
 	}
 }
 

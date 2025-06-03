@@ -25,6 +25,14 @@ bool GMetalCommandBufferDebuggingEnabled = 0;
 
 #pragma mark - Public C++ Boilerplate -
 
+#if RHI_NEW_GPU_PROFILER
+FMetalTiming::FMetalTiming(FMetalCommandQueue& Queue) 
+	: Queue(Queue)
+	, EventStream(Queue.GetProfilerQueue())
+{
+}
+#endif
+
 FMetalCommandQueue::FMetalCommandQueue(FMetalDevice& MetalDevice, uint32 const MaxNumCommandBuffers /* = 0 */)
 	: Device(MetalDevice)
 	, RuntimeDebuggingLevel(EMetalDebugLevelOff)
@@ -87,17 +95,21 @@ FMetalCommandQueue::FMetalCommandQueue(FMetalDevice& MetalDevice, uint32 const M
 	PermittedOptions |= MTL::ResourceStorageModeMemoryless;
 #endif
 	PermittedOptions |= MTL::ResourceHazardTrackingModeTracked;
+	
+	SignalEvent.MetalEvent = Device.GetDevice()->newEvent();
 }
 
 FMetalCommandQueue::~FMetalCommandQueue(void)
 {
-	// void
+	SignalEvent.MetalEvent->release();
 }
 	
 #pragma mark - Public Command Buffer Mutators -
 
 FMetalCommandBuffer* FMetalCommandQueue::CreateCommandBuffer(void)
 {
+	MTL_SCOPED_AUTORELEASE_POOL;
+	
 #if PLATFORM_MAC
 	static bool bUnretainedRefs = FParse::Param(FCommandLine::Get(),TEXT("metalunretained"))
 	|| (!FParse::Param(FCommandLine::Get(),TEXT("metalretainrefs"))
@@ -112,12 +124,11 @@ FMetalCommandBuffer* FMetalCommandQueue::CreateCommandBuffer(void)
     CmdBufferDesc->setRetainedReferences(!bUnretainedRefs);
     CmdBufferDesc->setErrorOptions(GMetalCommandBufferDebuggingEnabled ? MTL::CommandBufferErrorOptionEncoderExecutionStatus : MTL::CommandBufferErrorOptionNone);
     
-    MTL::CommandBuffer* CmdBuffer = CommandQueue->commandBuffer(CmdBufferDesc);
+	MTL::CommandBuffer* CmdBuffer = CommandQueue->commandBuffer(CmdBufferDesc);
+    FMetalCommandBuffer* CommandBuffer = new FMetalCommandBuffer(CmdBuffer, *this);
     
-    CmdBufferDesc->release();
-                                                           
-    FMetalCommandBuffer* CommandBuffer = new FMetalCommandBuffer(CmdBuffer);
-    
+	CmdBufferDesc->release();
+	
 	INC_DWORD_STAT(STAT_MetalCommandBufferCreatedPerFrame);
 	return CommandBuffer;
 }
@@ -134,26 +145,6 @@ void FMetalCommandQueue::CommitCommandBuffer(FMetalCommandBuffer* CommandBuffer)
 	{
 		CommandBuffer->GetMTLCmdBuffer()->waitUntilCompleted();
 	}
-	
-	if(IsInRHIThread() || !IsRunningRHIInSeparateThread())
-	{
-		FMetalDynamicRHI::Get().DeferredDelete([CommandBuffer]() {
-			delete CommandBuffer;
-		});
-	}
-	else
-	{
-		// Deferred deletes need to run on the RHI thread
-		FFunctionGraphTask::CreateAndDispatchWhenReady(
-		   [CommandBuffer]()
-		   {
-			   FMetalDynamicRHI::Get().DeferredDelete([CommandBuffer]() {
-				   delete CommandBuffer;
-			   });
-		   },
-		   QUICK_USE_CYCLE_STAT(FExecuteRHIThreadTask, STATGROUP_TaskGraphTasks), nullptr, ENamedThreads::RHIThread);	
-	}
-		
 }
 
 FMetalFence* FMetalCommandQueue::CreateFence(NS::String* Label) const
@@ -212,3 +203,17 @@ void FMetalCommandQueue::InsertDebugCaptureBoundary(void)
 {
 	CommandQueue->insertDebugCaptureBoundary();
 }
+
+#if RHI_NEW_GPU_PROFILER
+UE::RHI::GPUProfiler::FQueue FMetalCommandQueue::GetProfilerQueue() const
+{
+	UE::RHI::GPUProfiler::FQueue Queue;
+	Queue.GPU = 0;
+	Queue.Index = 0;
+
+	// TODO - Carl: Multiple queues
+	Queue.Type = UE::RHI::GPUProfiler::FQueue::EType::Graphics;
+	
+	return Queue;
+}
+#endif

@@ -10,7 +10,7 @@ class FRunnableThread;
 
 class FFastBuildControllerModule;
 class FShaderBatch;
-struct FTask;
+struct FDistributedBuildTask;
 
 enum EFASTBuild_ReturnCodes
 {
@@ -62,7 +62,7 @@ protected:
 	/** Set to true when the main loop finishes*/
 	FThreadSafeBool bIsWorkDone;
 	
-	void WriteScriptFileToDisk(const TArray<FTask*>& PendingTasks, const FString& ScriptFilename, const FString& WorkerName) const;
+	void WriteScriptFileToDisk(const TArray<FDistributedBuildTask*>& PendingTasks, const FString& ScriptFilename, const FString& WorkerName) const;
 
 	/** Takes all tasks from the queue and creates a FastBuild Script to the kick off the pending jobs */
 	void SubmitPendingJobs();
@@ -73,9 +73,3 @@ protected:
 	/** Checks if the FastBuild process is still running properly and handles bad situations */
 	void MonitorFastBuildProcess();
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "HAL/FileManager.h"
-#include "HAL/RunnableThread.h"
-#endif

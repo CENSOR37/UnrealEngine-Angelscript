@@ -13,8 +13,9 @@
 // Ensure that SSS material don't override their albedo to compute only the incident irradiance
 #define SUBSTRATE_SSS_MATERIAL_OVERRIDE 0
 #define MATERIAL_FULLY_ROUGH 0
-#define SUBSTRATE_COMPLEXSPECIALPATH 1
+#define SUBSTRATE_COMPLEXSPECIALPATH 0
 #define SUBSTRATE_GLINTS_ALLOWED 0
+#define SUBSTRATE_DIFFUSE_COLOR_BOOST 1
 
 #ifndef SUPPORT_LIGHT_FUNCTION
 #define SUPPORT_LIGHT_FUNCTION 0
@@ -22,6 +23,7 @@
 
 #include "../SceneTextureParameters.ush"
 #include "RayTracingCommon.ush"
+#include "../Lumen/LumenDiffuseColorBoost.ush"
 
 //////////////////////////////////////////////////////////////////////////////////////////
 // Include continuous
@@ -56,14 +58,16 @@ RAY_TRACING_ENTRY_MISS(RayTracingLightingMS, FPackedMaterialClosestHitPayload, P
 
 	ResolvedView = ResolveView();
 
+	uint LightIndex = PackedPayload.GetLightIndex();
+	float3 CameraVector = PackedPayload.GetRayDirection();// IndirectIrradiance field is used to pass through the camera vector
 	FMaterialClosestHitPayload Payload = UnpackRayTracingPayload(PackedPayload, DummyRay);
-
-	// Light index is packed into HitT as this component is only accessed by closest hit or miss shaders.
-	// Since closest hit execution is disabled using a ray flag, it is safe to pack custom data here.
-	uint LightIndex = asuint(Payload.HitT);
-	float3 CameraVector = Payload.GetRayDirection();// IndirectIrradiance field is used to pass through the camera vector
 	float3 V = -CameraVector;
-	Payload.IndirectIrradiance = (float3)0;
+	// reset the data that is aliased with shadow visibility
+#if SUBTRATE_GBUFFER_FORMAT==1
+	Payload.TransmittancePreCoverage = 1; 
+#else
+	Payload.IndirectIrradiance = 0; 
+#endif
 
 	uint LightType = 0;
 	FDeferredLightData LightData = GetRayTracingDeferredLightData(LightIndex, PackedPayload.IsIndirectLightingRay(), LightType);
@@ -78,7 +82,7 @@ RAY_TRACING_ENTRY_MISS(RayTracingLightingMS, FPackedMaterialClosestHitPayload, P
 	const uint2 SVPos = uint2(0, 0);
 
 	// LWC_TODO - lighting wants translated world space
-#if SUBSTRATE_ENABLED
+#if SUBTRATE_GBUFFER_FORMAT==1
 	float3 L = LightData.Direction;	// Already normalized
 	float3 ToLight = L;
 	
@@ -102,7 +106,7 @@ RAY_TRACING_ENTRY_MISS(RayTracingLightingMS, FPackedMaterialClosestHitPayload, P
 		SubstrateShadowTermInputParameters.LightAttenuation						= LightAttenuation;
 		SubstrateShadowTermInputParameters.Dither								= Dither;
 
-		// RayTracing + Lighting + Substrate is too expenssive (as in uses too many registers) to be supported on some platofrms
+		// RayTracing + Lighting + Substrate is too expensive (as in uses too many registers) to be supported on some platforms
 		FSubstrateDeferredLighting Lighting = SubstrateDeferredLighting(
 			LightData,
 			V,
@@ -119,6 +123,10 @@ RAY_TRACING_ENTRY_MISS(RayTracingLightingMS, FPackedMaterialClosestHitPayload, P
 	// LWC_TODO - lighting wants translated world space
 	float SurfaceShadow = 1.0f;
 	FGBufferData GBufferData = GetGBufferDataFromPayload(Payload);
+	if (PackedPayload.IsIndirectLightingRay())
+	{
+		GBufferData.DiffuseColor = ApplyDiffuseColorBoost(GBufferData.DiffuseColor, LumenHardwareRayTracingUniformBuffer.DiffuseColorBoost);
+	}
 	float3 LightContribution = GetDynamicLighting(TranslatedWorldPosition, CameraVector, GBufferData, 1.0f, LightData, LightAttenuation, Dither, SVPos, SurfaceShadow).xyz;
 #endif // SUBSTRATE_ENABLED
 
@@ -126,6 +134,9 @@ RAY_TRACING_ENTRY_MISS(RayTracingLightingMS, FPackedMaterialClosestHitPayload, P
 	float3 LightFunctionMult = GetRayTracingLightFunction(TranslatedWorldPosition);
 	LightProfileMultiplier *= dot(LightFunctionMult, .3333f); // convert to greyscale (for compatibility with the appearance in the primary view)
 #endif
+
+	// Apply shadow transparency factor
+	LightContribution *= PackedPayload.GetShadowVisibility();
 
 	float3 AccumulatedRadiance = Payload.Radiance + LightContribution * LightProfileMultiplier;
 

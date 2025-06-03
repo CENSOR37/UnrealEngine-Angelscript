@@ -94,6 +94,64 @@ struct FInstancedStaticMeshRandomSeed
 	}
 };
 
+USTRUCT()
+struct FBoundsCacheElement
+{
+	GENERATED_USTRUCT_BODY()
+
+	FBoundsCacheElement()
+		: bIsValid(false)
+		, Hash(0)
+		, Value(ForceInit)
+	{
+	}
+
+	void Invalidate()
+	{
+		bIsValid = false;
+	}
+
+	bool IsValid() const
+	{
+		return bIsValid;
+	}
+
+	void CacheValue(const FBoxSphereBounds& InValue, uint32 InHash = 0)
+	{
+		bIsValid = true;
+		Value = InValue;
+		Hash = InHash;
+	}
+
+	const FBoxSphereBounds& GetValue(bool bCheckValid = true) const
+	{
+		ensure(!bCheckValid || bIsValid);
+		return Value;
+	}
+
+	bool operator == (uint32 InHash) const
+	{
+		return bIsValid && (Hash == InHash);
+	}
+
+	bool operator != (uint32 InHash) const
+	{
+		return !(*this == InHash);
+	}
+
+	static uint32 GetHash(const FTransform& InBoundTransform, const FBox& InInstanceBounds);
+
+private:
+	UPROPERTY()
+	bool bIsValid;
+
+	UPROPERTY()
+	uint32 Hash;
+
+	UPROPERTY()
+	FBoxSphereBounds Value;
+};
+
 /** A component that efficiently renders multiple instances of the same StaticMesh. */
 UCLASS(ClassGroup = Rendering, meta = (BlueprintSpawnableComponent), Blueprintable, MinimalAPI)
 class UInstancedStaticMeshComponent : public UStaticMeshComponent, public ISMInstanceManager
@@ -113,10 +171,6 @@ class UInstancedStaticMeshComponent : public UStaticMeshComponent, public ISMIns
 	UPROPERTY(Transient)
 	TArray<FMatrix> PerInstancePrevTransform;
 
-	/** Bounds are calculated and cached on component registration. */
-	UPROPERTY(Transient)
-	FBox NavigationBounds;
-	
 	/** Main transform stored to be able to send updates when component's transform changed. */
 	UPROPERTY(Transient)
 	FTransform PreviousComponentTransform;
@@ -148,6 +202,10 @@ class UInstancedStaticMeshComponent : public UStaticMeshComponent, public ISMIns
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Culling)
 	float InstanceLODDistanceScale = 1.f;
+
+	/** Distance from camera at which each instance begins to draw. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=Culling)
+	int32 InstanceMinDrawDistance;
 
 	/** Distance from camera at which each instance begins to fade out. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=Culling)
@@ -183,6 +241,9 @@ private:
 
 	/** Flag for whether we are using conservative bounds. */
 	uint8 bUseConservativeBounds : 1;
+
+	/** Internally used to know when CalcBounds is called by UpdateBounds. */
+	uint8 bIsUpdatingBounds : 1;
 
 public:
 	/** Mapping from PerInstanceSMData order to instance render buffer order. If empty, the PerInstanceSMData order is used. */
@@ -256,7 +317,8 @@ public:
 	ENGINE_API virtual void SetNumCustomDataFloats(int32 InNumCustomDataFloats);
 
 	/** Per Instance Custom Data */
-	ENGINE_API virtual bool SetCustomData(int32 InstanceIndex, TArrayView<const float> CustomDataFloats, bool bMarkRenderStateDirty = false); 
+	ENGINE_API virtual bool SetCustomData(int32 InstanceIndex, TArrayView<const float> CustomDataFloats, bool bMarkRenderStateDirty = false);
+	ENGINE_API virtual bool SetCustomData(int32 InstanceIndexStart, int32 InstanceIndexEnd, TConstArrayView<float> CustomDataFloats, bool bMarkRenderStateDirty = false);
 
 	/** Preallocated memory to include the new added instances count, to prevent reallloc during the add operation. */
 	ENGINE_API virtual void PreAllocateInstancesMemory(int32 AddedInstanceCount);
@@ -323,24 +385,6 @@ public:
 	* Update the transform for an array of instances. Overloaded version which takes an array of NewPreviousFrameTransforms.
 	*/
 	ENGINE_API virtual bool BatchUpdateInstancesTransforms(int32 StartInstanceIndex, const TArray<FTransform>& NewInstancesTransforms, const TArray<FTransform>& NewInstancesPrevTransforms, bool bWorldSpace = false, bool bMarkRenderStateDirty = false, bool bTeleport = false);
-
-	/**
-	* Lightweight interface to add, remove and update instances.
-	*
-	* @param AddInstanceTransforms				The transforms of the new instances to add.
-	* @param RemoveInstanceIds					The ids of the instances to remove.
-	* @param UpdateInstanceIds					The ids of the new instances to update.
-	* @param UpdateInstanceTransforms			The transforms of the new instances to update.
-	* @param UpdateInstancePreviousTransforms	The transforms of the new instances to update.
-	* @return									True on success
-	*/
-	UE_DEPRECATED(5.4, "Use the new ID-based APIs instead as this enables persistence tracking for incremental updates.")
-	ENGINE_API virtual bool UpdateInstances(
-		const TArray<int32>& UpdateInstanceIds, 
-		const TArray<FTransform>& UpdateInstanceTransforms, 
-		const TArray<FTransform>& UpdateInstancePreviousTransforms,
-		int32 NumCustomFloats,
-		const TArray<float>& CustomFloatData);
 
 	/**
 	* Update the transform for a number of instances.
@@ -426,6 +470,8 @@ public:
 	ENGINE_API virtual bool IsInstanceTouchingSelectionFrustum(int32 InstanceIndex, const FConvexVolume& InFrustum, const bool bMustEncompassEntireInstance) const;
 
 	ENGINE_API virtual bool CanEditChange(const FProperty* InProperty) const override;
+
+	ENGINE_API virtual void ComputeHLODHash(class FHLODHashBuilder& HashBuilder) const override;
 #endif
 
 	// Helper function to construct a base-set of instance data flags that in
@@ -434,6 +480,9 @@ public:
 private:
 	/** Current cached conservativ bounds. */
 	FBox CachedConservativeInstanceBounds;
+
+	/** Payload used by asynchronous destruction of physics state (see OnAsyncDestroyPhysicsState). */
+	TArray<FBodyInstance*> AsyncDestroyPhysicsStatePayload;
 public:
 
 #if WITH_EDITOR
@@ -473,6 +522,9 @@ public:
 protected:
 	ENGINE_API virtual void OnCreatePhysicsState() override;
 	ENGINE_API virtual void OnDestroyPhysicsState() override;
+	ENGINE_API virtual bool OnAsyncDestroyPhysicsState(const UE::FTimeout& Timeout) override;
+	ENGINE_API virtual void OnAsyncDestroyPhysicsStateBegin_GameThread() override;
+
 public:
 	ENGINE_API virtual bool CanEditSimulatePhysics() override;
 
@@ -518,8 +570,10 @@ public:
 	//~ Begin UObject Interface
 	ENGINE_API virtual void Serialize(FArchive& Ar) override;
 	ENGINE_API virtual void GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize) override;
-	ENGINE_API void BeginDestroy() override;
+	ENGINE_API virtual void BeginDestroy() override;
+	ENGINE_API virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
 #if WITH_EDITOR
+	ENGINE_API virtual void PostStaticMeshCompilation() override;
 	ENGINE_API virtual void PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent) override;
 	ENGINE_API virtual void PostEditUndo() override;
 	/**
@@ -557,14 +611,6 @@ public:
 	/** Deselect all instances. */
 	ENGINE_API void ClearInstanceSelection();
 
-	/** Initialize the Per Instance Render Data */
-	UE_DEPRECATED(5.4, "This does not do anything as this has been refactored.")
-	ENGINE_API void InitPerInstanceRenderData(bool InitializeFromCurrentData, FStaticMeshInstanceData* InSharedInstanceBufferData = nullptr, bool InRequireCPUAccess = false);
-
-	/** Transfers ownership of instance render data to a render thread. Instance render data will be released in scene proxy destructor or on render thread task. */
-	UE_DEPRECATED(5.4, "This does not do anything as this has been refactored.")
-	ENGINE_API void ReleasePerInstanceRenderData();
-
 	/** Precache all PSOs which can be used by the component */
 	ENGINE_API virtual void CollectPSOPrecacheData(const FPSOPrecacheParams& BasePrecachePSOParams, FMaterialInterfacePSOPrecacheParamsList& OutParams) override;
 	
@@ -575,22 +621,9 @@ public:
 
 	ENGINE_API void GetInstancesMinMaxScale(FVector& MinScale, FVector& MaxScale) const;
 
-	UE_DEPRECATED(5.4, "This does not do anything as this is controlled by the deferred update system.")
-	ENGINE_API void FlushInstanceUpdateCommands(bool bFlushInstanceUpdateCmdBuffer);
 
 	UE_DEPRECATED(5.4, "This function has been added only for the purposes of moving LWI code outside of the engine. Don't use it, it will be removed soon.")
-	ENGINE_API void OnPostPopulatePerInstanceData() { OnPostLoadPerInstanceData(); }
-
-	UE_DEPRECATED(5.4, "Use the new ID-based APIs instead as this enables persistence tracking for incremental updates.")
-	TArray<int32> PerInstanceIds;
-
-	/** Used to cache a unique identifier for each instance.  These are provided
-	*	by the interface UpdateInstances.  This is a map from unique id to index
-	*	into the PerInstanceSMData array.
-	*/
-	UE_DEPRECATED(5.4, "Use the new ID-based APIs instead as this enables persistence tracking for incremental updates.")
-	TMap<int32, int32> InstanceIdToInstanceIndexMap;
-
+	void OnPostPopulatePerInstanceData() { OnPostLoadPerInstanceData(); }
 	/** Request to navigation system to update only part of navmesh occupied by specified instance. */
 	ENGINE_API virtual void PartialNavigationUpdate(int32 InstanceIdx);
 
@@ -598,6 +631,7 @@ public:
 	ENGINE_API virtual void PartialNavigationUpdates(TConstArrayView<FTransform> InstanceTransforms);
 
 	ENGINE_API TSharedPtr<FISMCInstanceDataSceneProxy, ESPMode::ThreadSafe> GetOrCreateInstanceDataSceneProxy();
+	ENGINE_API const TSharedPtr<FISMCInstanceDataSceneProxy, ESPMode::ThreadSafe>& GetInstanceDataSceneProxy() const;
 
 	/**
 	 * Mark the "shadowmap" or lightmap uv as modified for the instance since this is stored in external data.
@@ -646,6 +680,8 @@ protected:
 
 	FPrimitiveInstanceDataManager PrimitiveInstanceDataManager;
 
+	void InvalidateCachedBounds();
+
 	ENGINE_API void CalcAndCacheNavigationBounds();
 
 	/** Creates body instances for all instances owned by this component. */
@@ -657,11 +693,24 @@ protected:
 	/** Request to navigation system to update for the bounds of the ISM. */
 	ENGINE_API virtual void FullNavigationUpdate();
 
+	enum class EBoundsCacheType : uint8
+	{
+		Component,
+		Navigation,
+		Local,
+		Count,
+		Other
+	};
+
+	UE_DEPRECATED(5.5, "Use version with FBox")
+	FBoxSphereBounds CalcBoundsImpl(const FTransform& BoundTransform, bool bForNavigation) const;
+
 	/**
 	 * Calculates bounds from all instances.
-	 * @param bForNavigation Indicates if NavCollision must be used if available, using static mesh bounds otherwise.
+	 * @param BoundTransform The bounds transform
+	 * @param InstanceBounds The instance bounds
 	 */
-	FBoxSphereBounds CalcBoundsImpl(const FTransform& BoundTransform, bool bForNavigation) const;
+	FBoxSphereBounds CalcBoundsImpl(const FTransform& BoundTransform, const FBox& InstanceBounds) const;
 	
 	/** Does this component support partial navigation updates */
 	virtual bool SupportsPartialNavigationUpdate() const { return true; }
@@ -720,6 +769,8 @@ protected:
 	ENGINE_API virtual bool DeleteSMInstances(TArrayView<const FSMInstanceId> InstanceIds) override;
 	ENGINE_API virtual bool DuplicateSMInstances(TArrayView<const FSMInstanceId> InstanceIds, TArray<FSMInstanceId>& OutNewInstanceIds) override;
 
+	void InitializeInstancingRandomSeed();
+
 	friend FStaticLightingTextureMapping_InstancedStaticMesh;
 	friend FInstancedLightMap2D;
 	friend FInstancedShadowMap2D;
@@ -728,6 +779,13 @@ protected:
 	/** Used for dynamic stats */
 	TStatId StatId;
 #endif
+
+private:
+
+	FBoxSphereBounds GetOrCalcBounds(const FTransform& InBoundTransform, EBoundsCacheType InType) const;
+
+	UPROPERTY()
+	mutable FBoundsCacheElement CachedBounds[(int)EBoundsCacheType::Count];
 };
 
 /** InstancedStaticMeshInstance hit proxy */

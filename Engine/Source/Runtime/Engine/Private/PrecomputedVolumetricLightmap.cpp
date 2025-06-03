@@ -52,7 +52,7 @@ void FVolumetricLightmapDataLayer::CreateUAV(FRHICommandListBase& RHICmdList)
 {
 	check(Texture);
 
-	UAV = RHICmdList.CreateUnorderedAccessView(Texture);
+	UAV = RHICmdList.CreateUnorderedAccessView(Texture, FRHIViewDesc::CreateTextureUAV().SetDimensionFromTexture(Texture));
 }
 
 TGlobalResource<FVolumetricLightmapBrickAtlas> GVolumetricLightmapBrickAtlas;
@@ -270,15 +270,33 @@ ENGINE_API void FPrecomputedVolumetricLightmapData::InitRHIForSubLevelResources(
 		IndirectionTextureOriginalValues.SetAllowCPUAccess(true);
 
 		{
-			FRHIResourceCreateInfo CreateInfo(TEXT("SubLevelBrickPositionsBuffer"), &SubLevelBrickPositions);
-			SubLevelBrickPositionsBuffer = RHICmdList.CreateVertexBuffer(SubLevelBrickPositions.Num() * SubLevelBrickPositions.GetTypeSize(), BUF_Static | BUF_ShaderResource, CreateInfo);
-			SubLevelBrickPositionsSRV = RHICmdList.CreateShaderResourceView(SubLevelBrickPositionsBuffer, sizeof(uint32), PF_R32_UINT);
+			const FRHIBufferCreateDesc CreateDesc =
+				FRHIBufferCreateDesc::CreateVertex(TEXT("SubLevelBrickPositionsBuffer"), SubLevelBrickPositions.Num() * SubLevelBrickPositions.GetTypeSize())
+				.AddUsage(BUF_Static | BUF_ShaderResource)
+				.SetInitActionResourceArray(&SubLevelBrickPositions)
+				.DetermineInitialState();
+
+			SubLevelBrickPositionsBuffer = RHICmdList.CreateBuffer(CreateDesc);
+			SubLevelBrickPositionsSRV = RHICmdList.CreateShaderResourceView(
+				SubLevelBrickPositionsBuffer, 
+				FRHIViewDesc::CreateBufferSRV()
+					.SetType(FRHIViewDesc::EBufferType::Typed)
+					.SetFormat(PF_R32_UINT));
 		}
 
 		{
-			FRHIResourceCreateInfo CreateInfo(TEXT("IndirectionTextureOriginalValuesBuffer"), &IndirectionTextureOriginalValues);
-			IndirectionTextureOriginalValuesBuffer = RHICmdList.CreateVertexBuffer(IndirectionTextureOriginalValues.Num() * IndirectionTextureOriginalValues.GetTypeSize(), BUF_Static | BUF_ShaderResource, CreateInfo);
-			IndirectionTextureOriginalValuesSRV = RHICmdList.CreateShaderResourceView(IndirectionTextureOriginalValuesBuffer, sizeof(FColor), PF_R8G8B8A8_UINT);
+			const FRHIBufferCreateDesc CreateDesc =
+				FRHIBufferCreateDesc::CreateVertex(TEXT("IndirectionTextureOriginalValuesBuffer"), IndirectionTextureOriginalValues.Num() * IndirectionTextureOriginalValues.GetTypeSize())
+				.AddUsage(BUF_Static | BUF_ShaderResource)
+				.SetInitActionResourceArray(&IndirectionTextureOriginalValues)
+				.DetermineInitialState();
+
+			IndirectionTextureOriginalValuesBuffer = RHICmdList.CreateBuffer(CreateDesc);
+			IndirectionTextureOriginalValuesSRV = RHICmdList.CreateShaderResourceView(
+				IndirectionTextureOriginalValuesBuffer, 
+				FRHIViewDesc::CreateBufferSRV()
+					.SetType(FRHIViewDesc::EBufferType::Typed)
+					.SetFormat(PF_R8G8B8A8_UINT));
 		}
 	}
 }

@@ -181,11 +181,15 @@ TArray<FPCGGraphTask> FPCGGraphCompiler::CompileGraph(UPCGGraph* InGraph, FPCGTa
 
 		// Note that recursive graphs must be dynamic by definition, as we aren't able to 'finish' emitting compiled tasks during compilation otherwise.
 		// Implementation note: it is very important that the predicate here is symmetrical with the one in the subgraph node otherwise some tasks could be missing.
-		const bool bIsRecursiveGraph = Subgraph && Subgraph->Contains(InGraph);
-		const bool bIsNonDynamic = SubgraphSettings && !SubgraphSettings->IsDynamicGraph();
+		const bool bIsRecursiveGraph = Subgraph && (InGraph == Subgraph || Subgraph->Contains(InGraph));
+		bool bIsDynamic = (!SubgraphSettings || SubgraphSettings->IsDynamicGraph());
 		const bool bIsNotDisabled = SubgraphSettings && SubgraphSettings->bEnabled;
 
-		if(Subgraph && bIsNonDynamic && bIsNotDisabled && !bIsRecursiveGraph)
+#if WITH_EDITOR
+		bIsDynamic |= PCGSystemSwitches::CVarForceDynamicGraphDispatch.GetValueOnAnyThread();
+#endif
+
+		if(Subgraph && !bIsDynamic && bIsNotDisabled && !bIsRecursiveGraph)
 		{
 			const FPCGTaskId PreId = NextId++;
 
@@ -325,6 +329,8 @@ TArray<FPCGGraphTask> FPCGGraphCompiler::CompileGraph(UPCGGraph* InGraph, FPCGTa
 
 			for (const UPCGPin* InputPin : Node->InputPins)
 			{
+				// Cull dependency only data if the pin is marked as such.
+				const bool bIsDependencyOnly = InputPin->Properties.Usage == EPCGPinUsage::DependencyOnly;
 				for (const UPCGEdge* InboundEdge : InputPin->Edges)
 				{
 					if (!InboundEdge->IsValid())
@@ -333,9 +339,10 @@ TArray<FPCGGraphTask> FPCGGraphCompiler::CompileGraph(UPCGGraph* InGraph, FPCGTa
 						continue;
 					}
 
+					check(InboundEdge->OutputPin == InputPin);
 					if (FPCGTaskId* InboundId = IdMapping.Find(InboundEdge->InputPin->Node))
 					{
-						Task.Inputs.Emplace(*InboundId, InboundEdge->InputPin->Properties, InboundEdge->OutputPin->Properties);
+						Task.Inputs.Emplace(*InboundId, InboundEdge->InputPin->Properties, InputPin->Properties, !bIsDependencyOnly);
 					}
 					else
 					{
@@ -517,8 +524,11 @@ void FPCGGraphCompiler::CreateGridLinkages(
 	for (FPCGTaskId TaskId = 0; TaskId < NumCompiledTasksBefore; ++TaskId)
 	{
 		const EPCGHiGenGrid GraphGenerationGrid = InOutTaskGenerationGrid[TaskId];
-		for (FPCGGraphTaskInput& TaskInput : InOutCompiledTasks[TaskId].Inputs)
+
+		for (int32 InputIndex = 0; InputIndex < InOutCompiledTasks[TaskId].Inputs.Num(); ++InputIndex)
 		{
+			const FPCGGraphTaskInput TaskInput = InOutCompiledTasks[TaskId].Inputs[InputIndex];
+
 			const UPCGPin* UpstreamPin = nullptr;
 			if (TaskInput.UpstreamPin.IsSet())
 			{
@@ -580,7 +590,7 @@ void FPCGGraphCompiler::CreateGridLinkages(
 						static_cast<FPCGGridLinkageContext*>(InContext));
 				};
 
-				FPCGGenericElement::FContextAllocator ContextAllocator = [](const FPCGDataCollection&, TWeakObjectPtr<UPCGComponent>, const UPCGNode*)
+				FPCGGenericElement::FContextAllocator ContextAllocator = [](const FPCGInitializeElementParams&)
 				{
 					return new FPCGGridLinkageContext();
 				};
@@ -605,10 +615,10 @@ void FPCGGraphCompiler::CreateGridLinkages(
 				}
 
 				// Now splice in the new task - redirect the downstream task to grab its input from the link task.
-				TaskInput.TaskId = LinkTask.NodeId;
+				InOutCompiledTasks[TaskId].Inputs[InputIndex].TaskId = LinkTask.NodeId;
 
 				// Set the task input's UpstreamPin so that it has the correct type.
-				TaskInput.UpstreamPin = UpstreamPinProps;
+				InOutCompiledTasks[TaskId].Inputs[InputIndex].UpstreamPin = UpstreamPinProps;
 
 				// The link needs to execute at both FROM grid size (store) and TO grid size (retrieve).
 				InOutTaskGenerationGrid.Add(FromGrid | ToGrid);
@@ -843,7 +853,7 @@ void FPCGGraphCompiler::CullTasksStaticInactive(TArray<FPCGGraphTask>& InOutComp
 	CullTasks(InOutCompiledTasks, /*bAddPassthroughWires=*/false, ShouldCull);
 }
 
-void FPCGGraphCompiler::CullTasks(TArray<FPCGGraphTask>& InOutCompiledTasks, bool bAddPassthroughWires, TFunctionRef<bool(const FPCGGraphTask&)> CullTask)
+void FPCGGraphCompiler::CullTasks(TArray<FPCGGraphTask>& InOutCompiledTasks, bool bAddPassthroughWires, TFunctionRef<bool(const FPCGGraphTask&)> CullTask, TArray<FPCGTaskId>* OutOptionalOldIdToNewIdMap)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPCGGraphCompiler::CullTasks);
 
@@ -853,14 +863,14 @@ void FPCGGraphCompiler::CullTasks(TArray<FPCGGraphTask>& InOutCompiledTasks, boo
 		return;
 	}
 
-	TArray<FPCGTaskId> TaskRemapping;
-	TaskRemapping.SetNumUninitialized(InOutCompiledTasks.Num());
+	TArray<FPCGTaskId> OldIdToNewId;
+	OldIdToNewId.SetNumUninitialized(InOutCompiledTasks.Num());
 
 	// Mark culled tasks by remapping to INDEX_NONE. First task is input task and is never culled.
-	TaskRemapping[0] = 0;
+	OldIdToNewId[0] = 0;
 	for (int TaskIndex = 1; TaskIndex < InOutCompiledTasks.Num(); ++TaskIndex)
 	{
-		TaskRemapping[TaskIndex] = CullTask(InOutCompiledTasks[TaskIndex]) ? InvalidPCGTaskId : 0;
+		OldIdToNewId[TaskIndex] = CullTask(InOutCompiledTasks[TaskIndex]) ? InvalidPCGTaskId : 0;
 	}
 
 	// Optionally add wires that bypass culled nodes.
@@ -880,7 +890,7 @@ void FPCGGraphCompiler::CullTasks(TArray<FPCGGraphTask>& InOutCompiledTasks, boo
 				const FPCGTaskId InputTaskId = Task.Inputs[InputIndex].TaskId;
 
 				// Is node culled?
-				if (TaskRemapping[InputTaskId] == InvalidPCGTaskId)
+				if (OldIdToNewId[InputTaskId] == InvalidPCGTaskId)
 				{
 					const FPCGGraphTask& CulledInputTask = InOutCompiledTasks[InputTaskId];
 					if (CulledInputTask.Node && CulledInputTask.Node->GetInputPins().Num() > 1)
@@ -913,7 +923,7 @@ void FPCGGraphCompiler::CullTasks(TArray<FPCGGraphTask>& InOutCompiledTasks, boo
 	while (ReadIndex < InOutCompiledTasks.Num())
 	{
 		// If not culled, then move the task to it's final remapped position in the task array.
-		if (TaskRemapping[ReadIndex] != InvalidPCGTaskId)
+		if (OldIdToNewId[ReadIndex] != InvalidPCGTaskId)
 		{
 			if (WriteIndex != ReadIndex)
 			{
@@ -921,7 +931,7 @@ void FPCGGraphCompiler::CullTasks(TArray<FPCGGraphTask>& InOutCompiledTasks, boo
 				InOutCompiledTasks[WriteIndex].NodeId = WriteIndex;
 			}
 
-			TaskRemapping[ReadIndex] = WriteIndex;
+			OldIdToNewId[ReadIndex] = WriteIndex;
 			++WriteIndex;
 		}
 
@@ -936,7 +946,7 @@ void FPCGGraphCompiler::CullTasks(TArray<FPCGGraphTask>& InOutCompiledTasks, boo
 		for (int InputIndex = Task.Inputs.Num() - 1; InputIndex >= 0; --InputIndex)
 		{
 			const FPCGTaskId InputTaskId = Task.Inputs[InputIndex].TaskId;
-			const FPCGTaskId Remap = TaskRemapping[InputTaskId];
+			const FPCGTaskId Remap = OldIdToNewId[InputTaskId];
 			if (Remap != InvalidPCGTaskId)
 			{
 				Task.Inputs[InputIndex].TaskId = Remap;
@@ -950,13 +960,19 @@ void FPCGGraphCompiler::CullTasks(TArray<FPCGGraphTask>& InOutCompiledTasks, boo
 		// Remap parent ID if there tasks is in a child scope.
 		if (Task.ParentId != InvalidPCGTaskId)
 		{
-			const FPCGTaskId RemappedParentId = TaskRemapping[Task.ParentId];
+			const FPCGTaskId RemappedParentId = OldIdToNewId[Task.ParentId];
 			// Parent task should not have been culled.
 			ensure(RemappedParentId != InvalidPCGTaskId);
 
 			// Write the remapped ID - even if it's invalid/INDEX_NONE. Hanging parent IDs can cause issues elsewhere.
 			Task.ParentId = RemappedParentId;
 		}
+	}
+
+	// Return the mapping if caller requested it.
+	if (OutOptionalOldIdToNewIdMap)
+	{
+		*OutOptionalOldIdToNewIdMap = MoveTemp(OldIdToNewId);
 	}
 }
 
@@ -966,11 +982,11 @@ void FPCGGraphCompiler::AddReferencedObjects(FReferenceCollector& Collector)
 
 	FReadScopeLock Lock(Cache.GraphToTaskMapLock);
 
-	for (const TPair<UPCGGraph*, TMap<uint32, TArray<TObjectPtr<UPCGComputeGraph>>>>& GraphToGridSizes : Cache.TopGraphToComputeGraphMap)
+	for (TPair<UPCGGraph*, TMap<uint32, TArray<TObjectPtr<UPCGComputeGraph>>>>& GraphToGridSizes : Cache.TopGraphToComputeGraphMap)
 	{
-		for (const TPair<uint32, TArray<TObjectPtr<UPCGComputeGraph>>>& GridSizeToComputeGraphs : GraphToGridSizes.Value)
+		for (TPair<uint32, TArray<TObjectPtr<UPCGComputeGraph>>>& GridSizeToComputeGraphs : GraphToGridSizes.Value)
 		{
-			for (TObjectPtr<UPCGComputeGraph> ComputeGraph : GridSizeToComputeGraphs.Value)
+			for (TObjectPtr<UPCGComputeGraph>& ComputeGraph : GridSizeToComputeGraphs.Value)
 			{
 				Collector.AddReferencedObject(ComputeGraph);
 			}
@@ -1198,8 +1214,6 @@ void FPCGGraphCompiler::CalculateDynamicActivePinDependencies(FPCGTaskId InTaskI
 
 TArray<FPCGGraphTask> FPCGGraphCompiler::GetCompiledTasks(UPCGGraph* InGraph, uint32 GenerationGridSize, FPCGStackContext& OutStackContext, bool bIsTopGraph)
 {
-	TArray<FPCGGraphTask> CompiledTasks;
-
 #if !WITH_EDITOR
 	// In standalone builds, try using cooked tasks first.
 	if (InGraph)
@@ -1222,6 +1236,8 @@ TArray<FPCGGraphTask> FPCGGraphCompiler::GetCompiledTasks(UPCGGraph* InGraph, ui
 		}
 	}
 #endif
+
+	TArray<FPCGGraphTask> CompiledTasks;
 
 	if (bIsTopGraph)
 	{
@@ -1395,7 +1411,7 @@ void FPCGGraphCompiler::CompileTopGraph(UPCGGraph* InGraph, uint32 GenerationGri
 		for (FPCGGraphTaskInput& TaskInput : CompiledTasks[TaskIndex].Inputs)
 		{
 			PCGGraphCompiler::FTaskInputOrigin InputOrigin(&TaskInput);
-			if (!InputOrigin.TaskInput)
+			if (!InputOrigin.TaskInput || !InputOrigin.TaskInput->bProvideData)
 			{
 				continue;
 			}
@@ -1464,7 +1480,8 @@ void FPCGGraphCompiler::CompileTopGraph(UPCGGraph* InGraph, uint32 GenerationGri
 			// It is necessary for any post generation task to get the content of the output node
 			// and only this content.
 			const bool bProvideData = Task.Node == GraphOutputNode;
-			PostExecuteTask.Inputs.Emplace(Task.NodeId, /*InUpstreamPin=*/FPCGGraphTaskInput::NoPin, /*InDownstreamPin=*/FPCGGraphTaskInput::NoPin, bProvideData);
+			FPCGGraphTaskInput& TaskInput = PostExecuteTask.Inputs.Emplace_GetRef(Task.NodeId, /*InUpstreamPin=*/FPCGGraphTaskInput::NoPin, /*InDownstreamPin=*/FPCGGraphTaskInput::NoPin, bProvideData);
+			TaskInput.bIsUsedMultipleTimes = false;
 		}
 
 		for (const FPCGGraphTaskInput& Input : Task.Inputs)

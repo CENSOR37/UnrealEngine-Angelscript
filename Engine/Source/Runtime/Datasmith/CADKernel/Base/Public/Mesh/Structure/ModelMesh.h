@@ -14,7 +14,6 @@ class FDatabase;
 class FEdgeMesh;
 class FFaceMesh;
 class FMesh;
-class FPoint;
 class FSession;
 class FVertexMesh;
 
@@ -24,7 +23,7 @@ class CADKERNEL_API FModelMesh : public FEntityGeom
 
 	TArray<TSharedPtr<FCriterion>> Criteria;
 
-	TArray<TArray<FPoint>*> GlobalPointCloud;
+	TArray<TArray<FVector>*> GlobalPointCloud;
 	FIdent LastIdUsed;
 
 	TArray<FVertexMesh*> VertexMeshes;
@@ -44,6 +43,8 @@ class CADKERNEL_API FModelMesh : public FEntityGeom
 	}
 
 public:
+
+	const TArray<TArray<FVector>*>& GetGlobalPointCloud() const { return GlobalPointCloud; };
 
 	int32 GetFaceCount() const
 	{
@@ -130,7 +131,7 @@ public:
 		FaceMeshes.Add(&Mesh);
 	}
 
-	void RegisterCoordinates(TArray<FPoint>& Coordinates, int32& OutStartVertexId, int32& OutIndex)
+	void RegisterCoordinates(TArray<FVector>& Coordinates, int32& OutStartVertexId, int32& OutIndex)
 	{
 		OutIndex = (int32)GlobalPointCloud.Num();
 		OutStartVertexId = LastIdUsed;
@@ -145,7 +146,7 @@ public:
 
 	const FVertexMesh* GetMeshOfVertexNodeId(const int32 Id) const;
 
-	void GetNodeCoordinates(TArray<FPoint>& NodeCoordinates) const;
+	void GetNodeCoordinates(TArray<FVector>& NodeCoordinates) const;
 	void GetNodeCoordinates(TArray<FVector3f>& NodeCoordinates) const;
 
 	const TArray<FMesh*>& GetMeshes() const;

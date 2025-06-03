@@ -6,6 +6,7 @@
 #include "Cooker/CookDependency.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformMath.h"
+#include "HAL/IConsoleManager.h"
 #include "Misc/AssetRegistryInterface.h"
 #include "Misc/ITransaction.h"
 #include "Misc/PackageName.h"
@@ -21,6 +22,50 @@
 /*-----------------------------------------------------------------------------
 	UPackage.
 -----------------------------------------------------------------------------*/
+
+#if WITH_EDITOR && !UE_BUILD_SHIPPING
+static FAutoConsoleVariable DumpStackTraceOnPackageDirty(
+	TEXT("Package.DumpStackTraceOnDirty"),
+	0,
+	TEXT("Dumps a stack trace every time a package is dirtied. Executes the number of times specified, -1 = infinite."),
+	FConsoleVariableDelegate::CreateLambda([](IConsoleVariable* Variable)
+	{
+		if (!IsInGameThread())
+		{
+			return;
+		}
+		
+		static FDelegateHandle PackageDirtyStateChangedEventHandle;
+		int32 MaxRunCount = Variable->GetInt();
+		static int32 RunsSoFar = 0;
+
+		if (PackageDirtyStateChangedEventHandle.IsValid())
+		{
+			UPackage::PackageDirtyStateChangedEvent.Remove(PackageDirtyStateChangedEventHandle);
+			PackageDirtyStateChangedEventHandle.Reset();
+			RunsSoFar = 0;
+		}
+
+		if (MaxRunCount != 0)
+		{
+			PackageDirtyStateChangedEventHandle = UPackage::PackageDirtyStateChangedEvent.AddLambda([MaxRunCount](const UPackage* InPackage)
+			{
+				if(MaxRunCount != -1 && RunsSoFar >= MaxRunCount)
+				{
+					return;
+				}
+				if (InPackage && InPackage->IsDirty())
+				{
+					const SIZE_T StackTraceSize = 65536;
+					ANSICHAR StackTrace[StackTraceSize] = { 0 };
+					FPlatformStackWalk::StackWalkAndDump(StackTrace, StackTraceSize, 1);
+					UE_LOG(LogObj, Warning, TEXT("***** Package %s Marked Dirty ******\n%s"), *InPackage->GetPathName(), ANSI_TO_TCHAR(StackTrace));
+					RunsSoFar++;
+				}
+			});
+		}
+	}));
+#endif // WITH_EDITOR && !UE_BUILD_SHIPPING
 
 PRAGMA_DISABLE_DEPRECATION_WARNINGS;
 UPackage::FPreSavePackage UPackage::PreSavePackageEvent;
@@ -40,7 +85,7 @@ UPackage::FOnPackageDirtyStateChanged UPackage::PackageDirtyStateChangedEvent;
  */
 UPackage::FOnPackageMarkedDirty UPackage::PackageMarkedDirtyEvent;
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS // Silence deprecation warnings for deprecated CookedHash member
+PRAGMA_DISABLE_DEPRECATION_WARNINGS // Silence deprecation warnings for deprecated CookedHash and LinkerSave members
 FSavePackageResultStruct::FSavePackageResultStruct()
 	: Result(ESavePackageResult::Error), TotalFileSize(0), SerializedPackageFlags(0)
 {
@@ -54,10 +99,15 @@ FSavePackageResultStruct::FSavePackageResultStruct(ESavePackageResult InResult, 
 {
 }
 FSavePackageResultStruct::FSavePackageResultStruct(ESavePackageResult InResult, int64 InTotalFileSize,
-	uint32 InSerializedPackageFlags, TPimplPtr<FLinkerSave> Linker)
-	: Result(InResult), TotalFileSize(InTotalFileSize), SerializedPackageFlags(InSerializedPackageFlags),
-	LinkerSave(MoveTemp(Linker))
+	uint32 InSerializedPackageFlags)
+	: Result(InResult), TotalFileSize(InTotalFileSize), SerializedPackageFlags(InSerializedPackageFlags)
 {
+}
+FSavePackageResultStruct::FSavePackageResultStruct(ESavePackageResult InResult, int64 InTotalFileSize,
+	uint32 InSerializedPackageFlags, TPimplPtr<FLinkerSave> Linker)
+	: Result(InResult), TotalFileSize(InTotalFileSize), SerializedPackageFlags(InSerializedPackageFlags)
+{
+	Linker.Reset();
 }
 FSavePackageResultStruct::FSavePackageResultStruct(FSavePackageResultStruct&& Other) = default;
 FSavePackageResultStruct& FSavePackageResultStruct::operator=(FSavePackageResultStruct&& Other) = default;
@@ -74,10 +124,6 @@ void UPackage::PostInitProperties()
 
 	SetLinkerPackageVersion(GPackageFileUEVersion);
 	SetLinkerLicenseeVersion(GPackageFileLicenseeUEVersion);
-
-#if WITH_METADATA
-	SetMetaData(nullptr);
-#endif // WITH_METADATA
 
 #if WITH_EDITORONLY_DATA
 	// Always generate a new unique PersistentGuid, required for new disk packages.
@@ -226,44 +272,27 @@ TArray<UPackage*> UPackage::GetExternalPackages() const
 	return Result;
 }
 
+#if WITH_METADATA
 /**
  * Gets (after possibly creating) a metadata object for this package
  *
- * @return A valid UMetaData pointer for all objects in this package
+ * @return A valid FMetaData pointer for all objects in this package
  */
-UMetaData* UPackage::GetMetaData()
+FMetaData& UPackage::GetMetaData()
 {
-#if WITH_METADATA
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	UMetaData* LocalMetaData = MetaData;
+	if (IsValid(DeprecatedMetaData) && DeprecatedMetaData->HasAllFlags(RF_NeedLoad))
+	{
+		FLinkerLoad* MetaDataLinker = DeprecatedMetaData->GetLinker();
+		check(MetaDataLinker);
+
+		MetaDataLinker->Preload(DeprecatedMetaData);
+	}
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
-	// If there is no MetaData, try to find it.
-	if (LocalMetaData == nullptr)
-	{
-		LocalMetaData = FindObjectFast<UMetaData>(this, FName(NAME_PackageMetaData));
-
-		// If MetaData is null then it wasn't loaded by linker, so we have to create it.
-		if(LocalMetaData == nullptr)
-		{
-			LocalMetaData = NewObject<UMetaData>(this, NAME_PackageMetaData, RF_Standalone | RF_LoadCompleted);
-		}
-		SetMetaData(LocalMetaData);
-	}
-	check(LocalMetaData);
-
-	if (LocalMetaData->HasAnyFlags(RF_NeedLoad))
-	{
-		FLinkerLoad* MetaDataLinker = LocalMetaData->GetLinker();
-		check(MetaDataLinker);
-		MetaDataLinker->Preload(LocalMetaData);
-	}
-
-	return LocalMetaData;
-#else
-	return nullptr;
-#endif // WITH_METADATA
+	return MetaData;
 }
+#endif
 
 /**
  * Fully loads this package. Safe to call multiple times and won't clobber already loaded assets.
@@ -289,21 +318,6 @@ const FPackagePath& UPackage::GetLoadedPath() const
 void UPackage::SetLoadedPath(const FPackagePath& InPackagePath)
 {
 	LoadedPath = InPackagePath;
-}
-
-/** Tags generated objects with flags */
-void UPackage::TagSubobjects(EObjectFlags NewFlags)
-{
-	Super::TagSubobjects(NewFlags);
-
-#if WITH_METADATA
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	if (MetaData)
-	{
-		MetaData->SetFlags(NewFlags);
-	}
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-#endif // WITH_METADATA
 }
 
 /**
@@ -379,51 +393,48 @@ bool UPackage::IsPostLoadThreadSafe() const
 	return true;
 }
 
+bool UPackage::Rename(const TCHAR* InName, UObject* NewOuter, ERenameFlags Flags)
+{
+#if WITH_METADATA
+	const FName OldPackageName = GetFName();
+#endif
+
+	if (!Super::Rename(InName, NewOuter, Flags))
+	{
+		return false;
+	}
+
+	if (Flags & REN_Test)
+	{
+		return true;
+	}
+
+#if WITH_METADATA
+	const FName NewPackageName = GetFName();
+	if (OldPackageName != NewPackageName)
+	{
+		MetaData.RemapObjectKeys(OldPackageName, NewPackageName);
+	}
+#endif
+
+	return true;
+}
+
 #if WITH_EDITORONLY_DATA
 
-FIoHash UPackage::GetSavedHash()
+FIoHash UPackage::GetSavedHash() const
 {
-#if UE_STRIP_DEPRECATED_PROPERTIES
-	return FIoHash();
-#else
-	FIoHash Result;
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-	FMemory::Memcpy(&Result.GetBytes(), &Guid,
-		FMath::Min(sizeof(decltype(Result.GetBytes())), sizeof(Guid)));
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
-	return Result;
-#endif
+	return SavedHash;
 }
 
 void UPackage::SetSavedHash(const FIoHash& InSavedHash)
 {
-#if !UE_STRIP_DEPRECATED_PROPERTIES
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS;
-	Guid = FGuid();
-	FMemory::Memcpy(&Guid, &InSavedHash.GetBytes(),
-		FMath::Min(sizeof(Guid), sizeof(decltype(InSavedHash.GetBytes()))));
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS;
-#endif
+	SavedHash = InSavedHash;
 }
 
 #endif
 
-#if WITH_METADATA
-
-void DeclareIntrinsicUPackageMembers()
-{
-	UE::GC::DeclareIntrinsicMembers(UPackage::StaticClass(), { UE_GC_MEMBER(UPackage, MetaData) });
-}
-
-IMPLEMENT_CORE_INTRINSIC_CLASS(UPackage, UObject,
-	{
-		DeclareIntrinsicUPackageMembers();
-	}
-);
-
-#else
 IMPLEMENT_CORE_INTRINSIC_CLASS(UPackage, UObject,
 	{
 	}
 );
-#endif // WITH_METADATA

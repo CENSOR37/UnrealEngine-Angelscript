@@ -7,6 +7,7 @@
 #pragma once
 
 #include "Compression/OodleDataCompression.h"
+#include "Compression/CompressedBuffer.h"
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
 #include "Containers/ContainerAllocationPolicies.h"
@@ -34,7 +35,6 @@
 #include "Serialization/MemoryLayout.h"
 #include "ShaderParameterMetadata.h"
 #include "Stats/Stats.h"
-#include "Stats/Stats2.h"
 #include "Templates/Function.h"
 #include "Templates/PimplPtr.h"
 #include "Templates/RefCounting.h"
@@ -43,9 +43,6 @@
 #include "UObject/NameTypes.h"
 #include "UObject/UnrealNames.h"
 #include "UniformBuffer.h"
-
-// Temporarily included here until we can fully deprecate access to FShaderCompilerDefinitions in a future version
-#include "ShaderCompilerDefinitions.h"
 
 class Error;
 class FMemoryImageWriter;
@@ -62,6 +59,12 @@ using FShaderStatVariant = TVariant<bool, float, int32, uint32, FString>;
 
 bool operator==(const FShaderStatVariant LHS, const FShaderStatVariant RHS);
 
+namespace FShaderStatTagNames
+{
+	/** Tag name for shader analysis artifacts. See CFLAG_OutputAnalysisArtifacts. */
+	extern RENDERCORE_API const FName AnalysisArtifactsName;
+}
+
 struct FGenericShaderStat
 {
 public:
@@ -73,11 +76,14 @@ public:
 	FName StatName;
 	FShaderStatVariant Value;
 	EFlags Flags = EFlags::None;
+	FName TagName;
 
 	FGenericShaderStat() = default;
 
-	friend FArchive& operator<<(FArchive& Ar, FGenericShaderStat& Stat);
+	friend FArchive& operator<<(FArchive& Ar, FGenericShaderStat& Stat) { Stat.StreamArchive(Ar); return Ar; }
 	bool operator==(const FGenericShaderStat& RHS) const;
+
+	RENDERCORE_API void StreamArchive(FArchive& Ar);
 };
 
 CSV_DECLARE_CATEGORY_MODULE_EXTERN(RENDERCORE_API, Shaders);
@@ -460,8 +466,8 @@ public:
 	FRHIShaderBindingLayout RHILayout;
 
 #if WITH_EDITOR
-	FThreadSafeSharedAnsiStringPtr GetUniformBufferDeclarationAnsiPtr(const FShaderParametersMetadata* ShaderParametersMetadata) const;
 	void SetUniformBufferDeclarationAnsiPtr(const FShaderParametersMetadata* ShaderParametersMetadata, FThreadSafeSharedAnsiStringPtr UniformBufferDeclarationAnsi);
+	const TMap<FString, FThreadSafeSharedAnsiStringPtr>& GetUniformBufferDeclarations() const { return UniformBufferMap; }
 
 	RENDERCORE_API void AddRequiredSymbols(TArray<FString>& RequiredSymbols) const;
 
@@ -506,6 +512,30 @@ struct FShaderResourceTableMap
 	RENDERCORE_API void FixupOnLoad(const TMap<FString, FUniformBufferEntry>& UniformBufferMap);
 };
 
+class FShaderCompilerDefineNameCache
+{
+public:
+	FShaderCompilerDefineNameCache(const TCHAR* InName)
+		: Name(InName), MapIndex(INDEX_NONE)
+	{}
+
+	FString ToString() const 
+	{
+		return Name.ToString();
+	}
+
+	operator FName() const
+	{
+		return Name;
+	}
+
+private:
+	FName Name;
+	int32 MapIndex;
+
+	friend class FShaderCompilerDefinitions;
+};
+
 /** The environment used to compile a shader. */
 struct FShaderCompilerEnvironment
 {
@@ -514,9 +544,6 @@ struct FShaderCompilerEnvironment
 	TMap<FString,FString> IncludeVirtualPathToContentsMap;
 
 	TMap<FString, FThreadSafeSharedAnsiStringPtr> IncludeVirtualPathToSharedContentsMap;
-
-	UE_DEPRECATED(5.4, "IncludeVirtualPathToExternalContentsMap has been replaced with IncludeVirtualPathToSharedContentsMap (type change from FString to ANSI string).")
-	TMap<FString, FThreadSafeSharedStringPtr> IncludeVirtualPathToExternalContentsMap;
 
 	FShaderCompilerFlags CompilerFlags;
 	TMap<uint32,uint8> RenderTargetOutputFormatsMap;
@@ -539,27 +566,6 @@ struct FShaderCompilerEnvironment
 
 	/** Constructor used when enviroment is constructed temporarily purely for the purpose of hashing for inclusion in DDC keys. */
 	RENDERCORE_API FShaderCompilerEnvironment(FMemoryHasherBlake3& Hasher);
-
-	/** Initialization constructor. */
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	UE_DEPRECATED(5.4, "FShaderCompilerDefinitions is being made private in the future, do not use this constructor.")
-	RENDERCORE_API explicit FShaderCompilerEnvironment(const FShaderCompilerDefinitions& InDefinitions);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
-	// Used as a baseclass, make sure we're not incorrectly destroyed through a baseclass pointer
-	// This will be expensive to destroy anyway, additional vcall overhead should be small
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	// Temporarily disable deprecation warnings for this default destructor triggering due to the 
-	// deprecated RemoteServerData field. When the field is removed warning disable should be as 
-	// well, but the defaulted destructor should remain due to the above comment.
-	virtual ~FShaderCompilerEnvironment() = default;
-
-	// Explicitly default assignment operator and copy constructor operator with warnings disabled
-	// to avoid warnings in implicitly-generated functions due to deprecation of IncludeVirtualPathToExternalContentsMap. 
-	// These can be removed entirely (revert to implicitly-generated) when the field itself is.
-	FShaderCompilerEnvironment(const FShaderCompilerEnvironment&) = default;
-	FShaderCompilerEnvironment& operator=(const FShaderCompilerEnvironment&) = default;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/**
 	 * Works for TCHAR
@@ -703,9 +709,7 @@ private:
 	friend class FShaderCompileUtilities;
 	friend class FShaderPreprocessorUtilities;
 
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS		// FShaderCompilerDefinitions will be made internal in the future, marked deprecated until then
 	TPimplPtr<FShaderCompilerDefinitions, EPimplPtrMode::DeepCopy> Definitions;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	FMemoryHasherBlake3* Hasher = nullptr;
 
@@ -755,6 +759,7 @@ enum class EShaderOptionalDataKey : uint8
 	Validation           = uint8('V'),
 	VendorExtension      = uint8('v'),
 	ShaderBindingLayout  = uint8('s'),
+	EntryPoint           = uint8('e'),
 };
 
 enum class EShaderResourceUsageFlags : uint8
@@ -789,6 +794,35 @@ struct FShaderCodeResourceMasks
 
 	uint32 UAVMask; // Mask of UAVs bound
 };
+
+
+enum class EShaderCompileJobPriority : uint8
+{
+	None = 0xff,
+
+	Low = 0u,
+	Normal,
+	High,		// All global shaders have at least High priorty.
+	ExtraHigh,	// Above high priority for shaders known to be slow
+	ForceLocal, // Force shader to skip distributed build and compile on local machine
+	Num,
+};
+inline constexpr int32 NumShaderCompileJobPriorities = (int32)EShaderCompileJobPriority::Num;
+
+inline const TCHAR* ShaderCompileJobPriorityToString(EShaderCompileJobPriority InPriority)
+{
+	switch (InPriority)
+	{
+	case EShaderCompileJobPriority::None: return TEXT("None");
+	case EShaderCompileJobPriority::Low: return TEXT("Low");
+	case EShaderCompileJobPriority::Normal: return TEXT("Normal");
+	case EShaderCompileJobPriority::High: return TEXT("High");
+	case EShaderCompileJobPriority::ExtraHigh: return TEXT("ExtraHigh");
+	case EShaderCompileJobPriority::ForceLocal: return TEXT("ForceLocal");
+	default: checkNoEntry(); return TEXT("");
+	}
+}
+
 
 // if this changes you need to make sure all shaders get invalidated
 enum class EShaderCodeFeatures : uint16
@@ -1091,6 +1125,8 @@ public:
 
 class FShaderCode;
 
+RENDERCORE_API FArchive& operator<<(FArchive& Ar, FSharedBuffer& Buffer);
+
 class FShaderCodeResource
 {
 	struct FHeader
@@ -1107,6 +1143,7 @@ class FShaderCodeResource
 
 	FSharedBuffer Header;		// The above FHeader struct persisted in a shared buffer
 	FSharedBuffer Code;			// The bytecode buffer as constructed by FShaderCode::FinalizeShaderCode
+	FCompressedBuffer Symbols;	// Buffer containing the symbols for this bytecode; will be empty if symbols are disabled
 
 	friend class FShaderCode;
 	friend RENDERCORE_API FArchive& operator<<(FArchive& Ar, FShaderCode& Code);
@@ -1126,6 +1163,12 @@ public:
 	FSharedBuffer GetCodeBuffer() const
 	{
 		return Code;
+	}
+
+	/* Return the buffer storing the (compressed) symbols for this resource */
+	FCompressedBuffer GetSymbolsBuffer() const
+	{
+		return Symbols;
 	}
 
 	/* Returns a single composite buffer referencing both the header and code data to be cached. */
@@ -1149,12 +1192,13 @@ public:
 	/* Sets the Header and Code shared buffer references in this resource to the segments referenced
 	 * by the given composite buffer.
 	 */
-	void PopulateFromComposite(FCompositeBuffer CacheBuffer)
+	void PopulateFromComposite(FCompositeBuffer CacheBuffer, FCompressedBuffer SymbolsBuffer)
 	{
 		check(CacheBuffer.GetSegments().Num() == 2);
 		Header = CacheBuffer.GetSegments()[0];
 		check(Header.GetSize() == sizeof(FHeader));
 		Code = CacheBuffer.GetSegments()[1];
+		Symbols = SymbolsBuffer;
 	}
 
 	/* Populates the header for this code resource with the given sizes and frequency. 
@@ -1198,6 +1242,8 @@ class FShaderCode
 	// access through class methods
 	mutable TArray<uint8> ShaderCodeWithOptionalData;
 
+	mutable TArray<uint8> SymbolData;
+
 	mutable FShaderCodeResource ShaderCodeResource;
 
 	/** ShaderCode may be compressed in SCWs on demand. If this value isn't null, the shader code is compressed. */
@@ -1227,8 +1273,8 @@ public:
 	{
 	}
 
-	// adds CustomData or does nothing if that was already done before
-	void FinalizeShaderCode() const
+	// converts code and symbols into shared buffer representations, optionally overriding the symbols buffer with the given input
+	void FinalizeShaderCode(FCompressedBuffer OverrideSymbolsBuffer = FCompressedBuffer()) const
 	{
 		if (OptionalDataSize != -1)
 		{
@@ -1237,7 +1283,11 @@ public:
 			ShaderCodeWithOptionalData.Append((const uint8*)&OptionalDataSize, sizeof(OptionalDataSize));
 			OptionalDataSize = -1;
 
+			// sanity check: the override symbol buffer is only used currently when merging multiple code outputs into a single one, and in this
+			// case we expect the symbols to be empty (as merging the symbols currently needs to be handled differently in each shader format)
+			check(OverrideSymbolsBuffer.IsNull() || SymbolData.IsEmpty());
 			ShaderCodeResource.Code = MakeSharedBufferFromArray(MoveTemp(ShaderCodeWithOptionalData));
+			ShaderCodeResource.Symbols = !OverrideSymbolsBuffer.IsNull() ? OverrideSymbolsBuffer : FCompressedBuffer::Compress(MakeSharedBufferFromArray(MoveTemp(SymbolData)));
 		}
 	}
 
@@ -1249,6 +1299,18 @@ public:
 		checkf(OptionalDataSize != -1, TEXT("Tried to add ShaderCode after being finalized!"));
 		checkf(OptionalDataSize == 0, TEXT("Tried to add ShaderCode after adding Optional data!"));
 		return ShaderCodeWithOptionalData;
+	}
+
+	TArray<uint8>& GetSymbolWriteAccess()
+	{
+		checkf(OptionalDataSize != -1, TEXT("Tried to add shader symbols after being finalized!"));
+		return SymbolData;
+	}
+
+	TConstArrayView<uint8> GetSymbolReadView() const
+	{
+		checkf(OptionalDataSize != -1, TEXT("Tried to read uncompressed symbol data from bytecode after FinalizeShaderCode was called (which compresses the symbol data)"));
+		return SymbolData;
 	}
 
 	int32 GetShaderCodeSize() const
@@ -1497,6 +1559,9 @@ extern RENDERCORE_API const class FSHAHash& GetShaderFilesHash(const TArray<FStr
  * Allows shader source files to be re-read properly even if they've been modified since startup.
  */
 extern RENDERCORE_API void FlushShaderFileCache();
+
+/** Invalidates a single entry in the shader file and CRC caches. */
+extern RENDERCORE_API void InvalidateShaderFileCacheEntry(const TCHAR* InVirtualFilePath, EShaderPlatform InShaderPlatform, const FName* InShaderPlatformName = nullptr);
 
 extern RENDERCORE_API void VerifyShaderSourceFiles(EShaderPlatform ShaderPlatform);
 

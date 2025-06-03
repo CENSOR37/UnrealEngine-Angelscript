@@ -381,32 +381,6 @@ bool UAnimSequenceBase::IsNotifyAvailable() const
 	return (Notifies.Num() != 0) && (GetPlayLength() > 0.f);
 }
 
-void UAnimSequenceBase::GetAnimNotifies(const float& StartTime, const float& DeltaTime, const bool bAllowLooping, TArray<const FAnimNotifyEvent *> & OutActiveNotifies) const
-{
-	FAnimTickRecord TickRecord;
-	TickRecord.bLooping = bAllowLooping; 
-	FAnimNotifyContext NotifyContext(TickRecord);
-	GetAnimNotifies(StartTime, DeltaTime, NotifyContext);
-
-	OutActiveNotifies.Reset(NotifyContext.ActiveNotifies.Num());
-	for (FAnimNotifyEventReference NotifyRef : NotifyContext.ActiveNotifies)
-	{
-		if (const FAnimNotifyEvent* Notify = NotifyRef.GetNotify())
-		{
-			OutActiveNotifies.Add(Notify);
-		}
-	}
-}
-
-void UAnimSequenceBase::GetAnimNotifies(const float& StartTime, const float& DeltaTime, const bool bAllowLooping, TArray<FAnimNotifyEventReference>& OutActiveNotifies) const
-{
-	FAnimTickRecord TickRecord;
-	TickRecord.bLooping = bAllowLooping;
-	FAnimNotifyContext NotifyContext(TickRecord);
-	GetAnimNotifies(StartTime, DeltaTime, NotifyContext);
-	Swap(NotifyContext.ActiveNotifies, OutActiveNotifies);
-}
-
 void UAnimSequenceBase::GetAnimNotifies(const float& StartTime, const float& DeltaTime, FAnimNotifyContext& NotifyContext) const
 {
 	// Early out if we have no notifies
@@ -452,30 +426,6 @@ void UAnimSequenceBase::GetAnimNotifies(const float& StartTime, const float& Del
 			break;
 		}
 	}
-}
-
-void UAnimSequenceBase::GetAnimNotifiesFromDeltaPositions(const float& PreviousPosition, const float& CurrentPosition, TArray<const FAnimNotifyEvent *> & OutActiveNotifies) const
-{
-	FAnimTickRecord TickRecord;
-	FAnimNotifyContext NotifyContext(TickRecord);
-	GetAnimNotifiesFromDeltaPositions(PreviousPosition, CurrentPosition, NotifyContext);
-
-	OutActiveNotifies.Reset(NotifyContext.ActiveNotifies.Num());
-	for (FAnimNotifyEventReference NotifyRef : NotifyContext.ActiveNotifies)
-	{
-		if (const FAnimNotifyEvent* Notify = NotifyRef.GetNotify())
-		{
-			OutActiveNotifies.Add(Notify);
-		}
-	}
-}
-
-void UAnimSequenceBase::GetAnimNotifiesFromDeltaPositions(const float& PreviousPosition, const float & CurrentPosition, TArray<FAnimNotifyEventReference>& OutActiveNotifies) const
-{
-	FAnimTickRecord TickRecord;
-	FAnimNotifyContext NotifyContext(TickRecord);
-	GetAnimNotifiesFromDeltaPositions(PreviousPosition, CurrentPosition,NotifyContext);
-	Swap(NotifyContext.ActiveNotifies, OutActiveNotifies);
 }
 
 void UAnimSequenceBase::GetAnimNotifiesFromDeltaPositions(const float& PreviousPosition, const float& CurrentPosition,  FAnimNotifyContext& NotifyContext) const
@@ -809,11 +759,6 @@ void UAnimSequenceBase::RefreshCacheData()
 #endif //WITH_EDITOR
 }
 
-int32 UAnimSequenceBase::GetNumberOfFrames() const
-{
-	return GetNumberOfSampledKeys();
-}
-
 int32 UAnimSequenceBase::GetNumberOfSampledKeys() const
 {
 	return GetSamplingFrameRate().AsFrameTime(GetPlayLength()).RoundToFrame().Value;
@@ -848,7 +793,7 @@ void UAnimSequenceBase::RegisterOnNotifyChanged(const FOnNotifyChanged& Delegate
 {
 	OnNotifyChanged.Add(Delegate);
 }
-void UAnimSequenceBase::UnregisterOnNotifyChanged(void* Unregister)
+void UAnimSequenceBase::UnregisterOnNotifyChanged(FDelegateUserObject Unregister)
 {
 	OnNotifyChanged.RemoveAll(Unregister);
 }
@@ -967,12 +912,30 @@ void UAnimSequenceBase::RefreshParentAssetData()
 
 	ValidateModel();
 	Controller->OpenBracket(LOCTEXT("RefreshParentAssetData_Bracket", "Refreshing Parent Asset Data"));
-	{
+	{	
 		const IAnimationDataModel* ParentDataModel = ParentSeqBase->GetDataModel();
-
-		if (DataModelInterface->GetNumberOfFrames() != ParentDataModel->GetNumberOfFrames())
+		
+		if (!FMath::IsNearlyEqual(GetPlayLength(), ParentSeqBase->GetPlayLength()))
 		{
-			Controller->SetNumberOfFrames(ParentDataModel->GetNumberOfFrames());
+			const FFrameRate& ParentFrameRate = ParentDataModel->GetFrameRate();
+			const FFrameRate& ChildFrameRate = GetDataModelInterface()->GetFrameRate();
+
+			if (ChildFrameRate.IsMultipleOf(ParentFrameRate) || ChildFrameRate.IsFactorOf(ParentFrameRate))
+			{
+				// Ensure that play lengths are the same by converting the parent number of frames into the child's frame rate
+				FFrameTime ChildNumFrames = FFrameRate::TransformTime(ParentFrameRate.AsFrameTime(ParentSeqBase->GetPlayLength()), ParentFrameRate, ChildFrameRate);
+				Controller->SetNumberOfFrames(ChildNumFrames.RoundToFrame());
+			}
+			else
+			{
+				UE_LOG(LogTemp, Display,
+						TEXT("Child %s %s has incompatible frame rate with Parent %s. Child: %s, Parent: %s. Reimport the child animation with a compatible frame rate."),
+					*ParentSeqBase->GetClass()->GetName(), 
+					*GetName(), 
+					*ParentSeqBase->GetName(), 
+					*ChildFrameRate.ToPrettyText().ToString(), 
+					*ParentFrameRate.ToPrettyText().ToString());
+			}
 		}
 		
 		Controller->RemoveAllCurvesOfType(ERawCurveTrackTypes::RCT_Float);
@@ -1051,23 +1014,22 @@ void UAnimSequenceBase::RefreshParentAssetData()
 #endif	//WITH_EDITOR
 
 
-/** Add curve data to Instance at the time of CurrentTime **/
-void UAnimSequenceBase::EvaluateCurveData(FBlendedCurve& OutCurve, float CurrentTime, bool bForceUseRawData) const
+void UAnimSequenceBase::EvaluateCurveData(FBlendedCurve& OutCurve, const FAnimExtractContext& AnimExtractContext, bool bForceUseRawData) const
 {
 	CSV_SCOPED_TIMING_STAT(Animation, EvaluateCurveData);
 
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	RawCurveData.EvaluateCurveData(OutCurve, CurrentTime);
+	RawCurveData.EvaluateCurveData(OutCurve, AnimExtractContext.CurrentTime);
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
-float UAnimSequenceBase::EvaluateCurveData(FName CurveName, float CurrentTime, bool bForceUseRawData) const
+float UAnimSequenceBase::EvaluateCurveData(FName CurveName, const FAnimExtractContext& AnimExtractContext, bool bForceUseRawData) const
 {
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	const FFloatCurve* Curve = (const FFloatCurve*)RawCurveData.GetCurveData(CurveName, ERawCurveTrackTypes::RCT_Float);
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
-	return Curve != nullptr ? Curve->Evaluate(CurrentTime) : 0.0f;
+	return Curve != nullptr ? Curve->Evaluate(AnimExtractContext.CurrentTime) : 0.0f;
 }
 
 const FRawCurveTracks& UAnimSequenceBase::GetCurveData() const
@@ -1111,13 +1073,6 @@ void UAnimSequenceBase::Serialize(FArchive& Ar)
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
-void UAnimSequenceBase::GetAnimationPose(struct FCompactPose& OutPose, FBlendedCurve & OutCurve, const FAnimExtractContext& ExtractionContext) const
-{
-	UE::Anim::FStackAttributeContainer TempAttributes;
-	FAnimationPoseData OutAnimationPoseData(OutPose, OutCurve, TempAttributes);
-	GetAnimationPose(OutAnimationPoseData, ExtractionContext);
-}
-
 void UAnimSequenceBase::HandleAssetPlayerTickedInternal(FAnimAssetTickContext &Context, const float PreviousTime, const float MoveDelta, const FAnimTickRecord &Instance, struct FAnimNotifyQueue& NotifyQueue) const
 {
 	// Harvest and record notifies
@@ -1137,7 +1092,8 @@ void UAnimSequenceBase::OnModelModified(const EAnimDataModelNotifyType& NotifyTy
 
 	auto HandleNumberOfFramesChange = [&](int32 NewNumFrames, int32 OldNumFrames, int32 Frame0, int32 Frame1)
 	{
-		if (bPopulatingDataModel)
+		// Do not handle changes during model population, or undo-redo (notifies are transacted so will be restored/set, so only handle in case of, initial, user interaction)
+		if (bPopulatingDataModel || GIsTransacting)
 		{
 			return;
 		}
@@ -1147,8 +1103,8 @@ void UAnimSequenceBase::OnModelModified(const EAnimDataModelNotifyType& NotifyTy
 		const float T1 = ModelFrameRate.AsSeconds(Frame1);
 		const float NewLength = ModelFrameRate.AsSeconds(NewNumFrames);
 		
-		const float StartRemoveTime = ModelFrameRate.AsSeconds(Frame0);
-		const float EndRemoveTime = ModelFrameRate.AsSeconds(Frame1);
+		const float StartTime = ModelFrameRate.AsSeconds(Frame0);
+		const float EndTime = ModelFrameRate.AsSeconds(Frame1);
 
 		// Total time value for frames that were removed
 		const float Duration = T1 - T0;
@@ -1165,21 +1121,24 @@ void UAnimSequenceBase::OnModelModified(const EAnimDataModelNotifyType& NotifyTy
 				}
 
 				float CurrentTime = Notify.GetTime();
-				float NewDuration = 0.f;
+				float NewDuration = Notify.GetDuration();
 
-				// if state, make sure to adjust end time
+				// if state, make sure to adjust timings
 				if (Notify.NotifyStateClass)
 				{
 					const float NotifyDuration = Notify.GetDuration();
 					const float NotifyEnd = CurrentTime + NotifyDuration;
-					if (NotifyEnd >= InsertTime)
+
+					TRange<float> NotifyRange(CurrentTime, TRange<float>::BoundsType(CurrentTime+NotifyDuration));
+					TRange<float> InsertionRange(StartTime, EndTime);
+
+					// If insertion range or start time falls inside of notify range, add length to notify duration
+					if (NotifyRange.Contains(InsertionRange) || NotifyRange.Contains(StartTime))
 					{
-						NewDuration = NotifyDuration + Duration;
-					}
-					else
-					{
-						NewDuration = NotifyDuration;
-					}
+						// Removal range falls entirely inside of notify state duration
+						const float InsertDuration = InsertionRange.GetUpperBound().GetValue() - InsertionRange.GetLowerBound().GetValue();
+						NewDuration += InsertDuration;
+					}					
 				}
 
 				// Shift out notify by the time allotted for the inserted keys
@@ -1225,26 +1184,45 @@ void UAnimSequenceBase::OnModelModified(const EAnimDataModelNotifyType& NotifyTy
 					const float NotifyEnd = CurrentTime + NotifyDuration;
 					NewDuration = NotifyDuration;
 
+					TRange<float> NotifyRange(CurrentTime, TRange<float>::BoundsType(CurrentTime+NotifyDuration));					
+					TRange<float> RemovalRange(StartTime, EndTime);
+
 					// If Notify is inside of the trimmed time frame, zero out the duration
-					if (CurrentTime >= StartRemoveTime && NotifyEnd <= EndRemoveTime)
+					if (RemovalRange.Contains(NotifyRange))
 					{
 						// small number @todo see if there is define for this
 						NewDuration = DataModelInterface->GetFrameRate().AsInterval();
 					}
-					// If Notify overlaps trimmed time frame, remove trimmed duration
-					else if (CurrentTime < EndRemoveTime && NotifyEnd > EndRemoveTime)
+					else if (NotifyRange.Contains(RemovalRange))
 					{
-						NewDuration = NotifyEnd - Duration - CurrentTime;
+						// Removal range falls entirely inside of notify state duration
+						const float RemovalDuration = RemovalRange.GetUpperBound().GetValue() - RemovalRange.GetLowerBound().GetValue();
+						NewDuration -= RemovalDuration;
+					}
+					// If Notify overlaps trimmed time frame, remove trimmed duration
+					else if (RemovalRange.Overlaps(NotifyRange))
+					{
+						TRange<float> Overlap = TRange<float>::Intersection(NotifyRange, RemovalRange);
+						if (Overlap.GetLowerBoundValue() > CurrentTime)
+						{
+							//Removing from back-end of notify
+							NewDuration = Overlap.GetLowerBoundValue() - CurrentTime;
+						}
+						else if (Overlap.GetUpperBoundValue() < NotifyEnd)
+						{
+							// Removing from front-end of notify
+							NewDuration = NotifyEnd - Overlap.GetUpperBoundValue();
+						}
 					}
 
 					NewDuration = FMath::Max(NewDuration, (float)DataModelInterface->GetFrameRate().AsInterval());
 				}
 
-				if (CurrentTime >= StartRemoveTime && CurrentTime <= EndRemoveTime)
+				if (CurrentTime >= StartTime && CurrentTime <= EndTime)
 				{
-					CurrentTime = StartRemoveTime;
+					CurrentTime = StartTime;
 				}
-				else if (CurrentTime > EndRemoveTime)
+				else if (CurrentTime > EndTime)
 				{
 					CurrentTime -= Duration;
 				}

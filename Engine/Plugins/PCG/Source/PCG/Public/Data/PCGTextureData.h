@@ -4,7 +4,12 @@
 
 #include "Data/PCGSurfaceData.h"
 
+#include "RendererInterface.h"
+#include "RHI.h"
+
 #include "PCGTextureData.generated.h"
+
+#define UE_API PCG_API
 
 class UPCGSpatialData;
 class UTexture;
@@ -41,6 +46,14 @@ enum class EPCGTextureAddressMode : uint8
 	Wrap UMETA(ToolTip = "Tiles the texture to fit.")
 };
 
+UENUM()
+enum class EPCGTextureResourceType : uint8
+{
+	TextureObject UMETA(ToolTip = "UObject texture such as UTexture2D or UTextureRenderTarget2D."),
+	ExportedTexture UMETA(ToolTip = "Texture handle exported from a texture on the GPU."),
+	Invalid UMETA(Hidden)
+};
+
 namespace PCGTextureSamplingHelpers
 {
 	/** Returns true if a texture is CPU-accessible. */
@@ -50,14 +63,14 @@ namespace PCGTextureSamplingHelpers
 	TOptional<bool> CanGPUTextureBeCPUAccessed(UTexture2D* Texture);
 }
 
-UCLASS(Abstract)
-class PCG_API UPCGBaseTextureData : public UPCGSurfaceData
+UCLASS(MinimalAPI, Abstract)
+class UPCGBaseTextureData : public UPCGSurfaceData
 {
 	GENERATED_BODY()
 
 public:
 	// ~Being UObject interface
-	virtual void PostLoad() override;
+	UE_API virtual void PostLoad() override;
 	// ~End UObject interface
 
 	// ~Begin UPCGData interface
@@ -65,27 +78,37 @@ public:
 	// ~End UPCGData interface
 
 	//~Begin UPCGSpatialData interface
-	virtual FBox GetBounds() const override;
-	virtual FBox GetStrictBounds() const override;
-	virtual bool SamplePoint(const FTransform& Transform, const FBox& Bounds, FPCGPoint& OutPoint, UPCGMetadata* OutMetadata) const override;
+	UE_API virtual FBox GetBounds() const override;
+	UE_API virtual FBox GetStrictBounds() const override;
+	UE_API virtual bool SamplePoint(const FTransform& Transform, const FBox& Bounds, FPCGPoint& OutPoint, UPCGMetadata* OutMetadata) const override;
 	//~End UPCGSpatialData interface
 
 	//~Begin UPCGSpatialDataWithPointCache interface
-	virtual const UPCGPointData* CreatePointData(FPCGContext* Context) const override;
+	UE_API virtual const UPCGPointData* CreatePointData(FPCGContext* Context) const override;
+	UE_API virtual const UPCGPointArrayData* CreatePointArrayData(FPCGContext* Context, const FBox& InBounds) const override;
 	//~End UPCGSpatialDataWithPointCache interface
 
 	/** Sample using a local space 'UV' position. */
-	bool SamplePointLocal(const FVector2D& LocalPosition, FVector4& OutColor, float& OutDensity) const;
+	UE_API bool SamplePointLocal(const FVector2D& LocalPosition, FVector4& OutColor, float& OutDensity) const;
 
-	virtual bool IsValid() const;
+	UE_API virtual bool IsValid() const;
+
+	UE_API virtual UTexture* GetTexture() const PURE_VIRTUAL(UPCGBaseTextureData::GetTexture, return nullptr;)
+	UE_API virtual FTextureRHIRef GetTextureRHI() const PURE_VIRTUAL(UPCGBaseTextureData::GetTextureResource, return nullptr;);
+	UE_API virtual EPCGTextureResourceType GetTextureResourceType() const PURE_VIRTUAL(UPCGBaseTextureData::GetTextureResourceType, return EPCGTextureResourceType::Invalid;);
+	virtual TRefCountPtr<IPooledRenderTarget> GetRefCountedTexture() const { return nullptr; }
+	virtual int GetTextureSlice() const { return 0; }
+	virtual FIntPoint GetTextureSize() const { return FIntPoint(Width, Height); }
 
 protected:
+	UE_API const UPCGBasePointData* CreateBasePointData(FPCGContext* Context, TSubclassOf<UPCGBasePointData> PointDataClass) const;
+
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	UFUNCTION(BlueprintGetter, meta = (BlueprintInternalUseOnly = "true"))
-	EPCGTextureDensityFunction GetDensityFunctionEquivalent() const;
+	UE_API EPCGTextureDensityFunction GetDensityFunctionEquivalent() const;
 
 	UFUNCTION(BlueprintSetter, meta = (BlueprintInternalUseOnly = "true"))
-	void SetDensityFunctionEquivalent(EPCGTextureDensityFunction DensityFunction);
+	UE_API void SetDensityFunctionEquivalent(EPCGTextureDensityFunction DensityFunction);
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 public:
@@ -144,7 +167,13 @@ protected:
 	UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Category = SpatialData)
 	int32 Width = 0;
 
-	void CopyBaseTextureData(UPCGBaseTextureData* NewTextureData) const;
+	UPROPERTY()
+	bool bSkipReadbackToCPU = false;
+
+	/** Used to make sure errors are only logged once when trying to sample points from a data which hasn't been read back into a CPU buffer. */
+	mutable bool bEmittedNoReadbackDataError = false;
+
+	UE_API void CopyBaseTextureData(UPCGBaseTextureData* NewTextureData) const;
 };
 
 UCLASS(MinimalAPI, BlueprintType, ClassGroup=(Procedural))
@@ -157,35 +186,43 @@ public:
 	 * Initialize this data. Can depend on async texture operations / async GPU readbacks. Should be polled until it returns true signaling completion,
 	 * and then IsInitialized() is used to verify the initialization was successful and data is ready to use.
 	 */
-	PCG_API bool Initialize(UTexture* InTexture, uint32 InTextureIndex, const FTransform& InTransform, bool bCreateCPUDuplicateEditorOnly = false);
-
-	UE_DEPRECATED(5.5, "Will be removed. Poll the alternate Initialize API until it returns true instead of passing in a callback.")
-	PCG_API void Initialize(UTexture* InTexture, uint32 InTextureIndex, const FTransform& InTransform, const TFunction<void()>& InPostInitializeCallback, bool bCreateCPUDuplicateEditorOnly = false);
+	PCG_API bool Initialize(UTexture* InTexture, uint32 InTextureIndex, const FTransform& InTransform, bool bCreateCPUDuplicateEditorOnly = false, bool bInSkipReadbackToCPU = false);
+	PCG_API bool Initialize(TRefCountPtr<IPooledRenderTarget> InTextureHandle, uint32 InTextureIndex, const FTransform& InTransform, bool bInSkipReadbackToCPU = false);
 
 	/** Data is successfully initialized and is ready to use. */
-	PCG_API bool IsSuccessfullyInitialized() const { return bSuccessfullyInitialized; }
+	bool IsSuccessfullyInitialized() const { return bSuccessfullyInitialized; }
 
-	// ~Begin UPCGData interface
+	EPCGTextureResourceType GetTextureResourceType() const override { return ResourceType; }
+
+	//~Begin UPCGData interface
 	virtual EPCGDataType GetDataType() const override { return EPCGDataType::Texture; }
 	virtual void AddToCrc(FArchiveCrc32& Ar, bool bFullDataCrc) const override;
-	// ~End UPCGData interface
+	// Don't hold onto exported buffers currently as graphics memory usage (and lifetimes) may cause issues.
+	virtual bool HoldsTransientResources() const override { return ResourceType == EPCGTextureResourceType::ExportedTexture; }
+	virtual bool IsCacheable() const { return Super::IsCacheable() && ResourceType != EPCGTextureResourceType::ExportedTexture; }
+	virtual void ReleaseTransientResources(const TCHAR* InReason = nullptr) override { TextureHandle = nullptr; }
+	//~End UPCGData interface
 
+	//~Begin UPCGBaseTextureData interface
+	virtual UTexture* GetTexture() const override { return Texture.IsValid() ? Texture.Get() : nullptr; }
+	virtual FTextureRHIRef GetTextureRHI() const override;
+	virtual TRefCountPtr<IPooledRenderTarget> GetRefCountedTexture() const { return TextureHandle; }
+	virtual int GetTextureSlice() const override { return TextureIndex; }
+	//~End UPCGBaseTextureData interface
+	
 	//~Begin UPCGSpatialData interface
 protected:
 	virtual UPCGSpatialData* CopyInternal(FPCGContext* Context) const override;
 	//~End UPCGSpatialData interface
 
-	void InitializeInternal(UTexture* InTexture, uint32 InTextureIndex, const FTransform& InTransform, bool* bOutInitializeDone, bool bCreateCPUDuplicateEditorOnly = false);
+	void InitializeInternal(UTexture* InTexture, uint32 InTextureIndex, const FTransform& InTransform, bool* bOutInitializeDone, bool bCreateCPUDuplicateEditorOnly, bool bInSkipReadbackToCPU);
 
 private:
 	/** Attempts to initialize the UPCGTextureData from a CPU-accessible texture. Returns true if CPU initialization succeeds. */
 	TOptional<bool> InitializeFromCPUTexture();
 
-	/** 
-	* Attempts to initialize the UPCGTextureData from a GPU-accessible texture. Returns true if GPU texture readback can be dispatched. 
-	* The PostInitializeCallback is only executed if this function succeeds.
-	*/
-	bool InitializeFromGPUTexture();
+	/** Attempts to read back from a GPU-accessible texture. Returns true if GPU texture readback can be dispatched. */
+	bool ReadbackFromGPUTexture();
 
 #if WITH_EDITOR
 	/** Attempts to initialize the UPCGTextureData from a GPU-accessible texture, but with CPU-accessible memory. Returns true if initialization succeeds. */
@@ -200,17 +237,39 @@ public:
 	/** Transient CPU visible duplicate of Texture created and used only when initialized with bCreateCPUDuplicateEditorOnly. */
 	UPROPERTY(Transient)
 	TObjectPtr<UTexture2D> DuplicateTexture = nullptr;
+
+	UPROPERTY(Transient)
+	bool bDuplicateTextureInitialized = false;
 #endif
 
 	UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Category = Properties)
 	int TextureIndex = 0;
 
-	UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Category = Properties)
+	UPROPERTY(Transient, BlueprintReadOnly, VisibleAnywhere, Category = Properties)
 	bool bSuccessfullyInitialized = false;
 
-	UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Category = Properties)
 	bool bReadbackFromGPUInitiated = false;
 
 	// Added to help deprecation in 5.5. To be removed when the deprecated Initialized function is removed.
 	TFunction<void()> PostInitializeCallback;
+
+protected:
+	/** The type of underlying resource that this texture data represents. */
+	UPROPERTY()
+	EPCGTextureResourceType ResourceType = EPCGTextureResourceType::TextureObject;
+
+	/** If initialized from an exported texture this holds a reference to the resource. */
+	TRefCountPtr<IPooledRenderTarget> TextureHandle = nullptr;
+
+	bool bUpdatedReadbackTextureResource = false;
+
+public:
+	UE_DEPRECATED(5.5, "Will be removed. Poll the alternate Initialize API until it returns true instead of passing in a callback.")
+	PCG_API void Initialize(UTexture* InTexture, uint32 InTextureIndex, const FTransform& InTransform, const TFunction<void()>& InPostInitializeCallback, bool bCreateCPUDuplicateEditorOnly = false);
+
+	UE_DEPRECATED(5.6, "Internal object state removed from blueprint.")
+	UPROPERTY()
+	bool bReadbackFromGPUInitiated_DEPRECATED = false;
 };
+
+#undef UE_API

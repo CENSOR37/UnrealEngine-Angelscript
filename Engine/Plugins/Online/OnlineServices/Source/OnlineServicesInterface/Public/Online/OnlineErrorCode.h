@@ -28,9 +28,9 @@ namespace ErrorCode
 
 	namespace System
 	{
-		const ErrorCodeType Engine = 1;
-		const ErrorCodeType Game = 2;
-		const ErrorCodeType ThirdPartyPlugin = 3;
+		inline constexpr ErrorCodeType Engine = 1;
+		inline constexpr ErrorCodeType Game = 2;
+		inline constexpr ErrorCodeType ThirdPartyPlugin = 3;
 	}
 }
 
@@ -43,6 +43,7 @@ ONLINESERVICESINTERFACE_API uint64 ErrorCodeValue(ErrorCodeType ErrorCode);
 
 // define an error category
 #define UE_ONLINE_ERROR_CATEGORY(Name, InSystem, Value, Description) \
+namespace ErrorCode { namespace Category { static constexpr int Category_Value_##Value##_Is_Taken_In_##InSystem = 0; } }\
 namespace ErrorCode { namespace Category { static constexpr int Name = Value; } }\
 namespace ErrorCode { namespace Category { static constexpr int Name##_System = UE::Online::Errors::ErrorCode::System::InSystem; } }  
 
@@ -92,7 +93,3 @@ namespace ErrorCode { namespace Category { \
 	UE_ONLINE_ERROR_INTERNAL(CategoryName, Name, ErrorCodeValue, ErrorMessage, ErrorText)
 
 } /* namespace UE::Online::Errors */
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Containers/UnrealString.h"
-#endif

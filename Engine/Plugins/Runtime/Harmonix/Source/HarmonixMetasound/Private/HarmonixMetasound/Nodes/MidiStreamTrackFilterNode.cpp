@@ -114,7 +114,7 @@ namespace HarmonixMetasound::Nodes::MidiTrackFilter
 			FInputs Inputs
 			{
 				InputData.GetOrCreateDefaultDataReadReference<bool>(Inputs::EnableName, InParams.OperatorSettings),
-				InputData.GetOrConstructDataReadReference<FMidiStream>(Inputs::MidiStreamName),
+				InputData.GetOrCreateDefaultDataReadReference<FMidiStream>(Inputs::MidiStreamName, InParams.OperatorSettings),
 				InputData.GetOrCreateDefaultDataReadReference<int32>(Inputs::MinTrackIndexName, InParams.OperatorSettings),
 				InputData.GetOrCreateDefaultDataReadReference<int32>(Inputs::MaxTrackIndexName, InParams.OperatorSettings),
 				InputData.GetOrCreateDefaultDataReadReference<bool>(Inputs::IncludeConductorTrackName, InParams.OperatorSettings)
@@ -171,15 +171,7 @@ namespace HarmonixMetasound::Nodes::MidiTrackFilter
 		Harmonix::Midi::Ops::FMidiTrackFilter Filter;
 	};
 
-	class FMidiStreamTrackFilterNode_V1 final : public FNodeFacade
-	{
-	public:
-		explicit FMidiStreamTrackFilterNode_V1(const FNodeInitData& InInitData)
-			: FNodeFacade(InInitData.InstanceName, InInitData.InstanceID, TFacadeOperatorClass<FMidiStreamTrackFilterOperator_V1>())
-		{}
-		virtual ~FMidiStreamTrackFilterNode_V1() override = default;
-	};
-
+	using FMidiStreamTrackFilterNode_V1 = Metasound::TNodeFacade<FMidiStreamTrackFilterOperator_V1>;
 	METASOUND_REGISTER_NODE(FMidiStreamTrackFilterNode_V1)
 }
 

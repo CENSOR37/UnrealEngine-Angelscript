@@ -31,6 +31,12 @@ FAutoConsoleVariableRef CVarISMPoolComponentRecycle(
 	GComponentRecycle,
 	TEXT("Recycle ISM components to a free list for reuse when all their instances are removed."));
 
+static bool GISMPoolClearComponentMeshOnRecycle = true;
+FAutoConsoleVariableRef CVarISMPoolClearComponentMeshOnRecycle(
+	TEXT("r.ISMPool.ClearComponentMeshOnRecycle"),
+	GISMPoolClearComponentMeshOnRecycle,
+	TEXT("If true, ISM components on the free list will have their StaticMesh property cleared - to prevent holding a reference to an unused mesh"));
+
 // Target free list size when recycling ISM components.
 // We try to maintain a pool of free components for fast allocation, but want to clean up when numbers get too high.
 static int32 GComponentFreeListTargetSize = 50;
@@ -136,10 +142,11 @@ void FISMPoolISM::InitISM(const FISMPoolStaticMeshInstance& InMeshInstance, bool
 
 	UStaticMesh* StaticMesh = MeshInstance.StaticMesh.Get();
 	// We should only get here for valid static mesh objects.
-	check(StaticMesh != nullptr);
+	ensureMsgf(StaticMesh != nullptr, TEXT("StaticMesh is not valid."));
 
 #if WITH_EDITOR
-	const FName ISMName = MakeUniqueObjectName(ISMComponent->GetOwner(), UInstancedStaticMeshComponent::StaticClass(), StaticMesh->GetFName());
+	const FName MeshName = StaticMesh != nullptr ? StaticMesh->GetFName() : NAME_None;
+	const FName ISMName = MakeUniqueObjectName(ISMComponent->GetOwner(), UInstancedStaticMeshComponent::StaticClass(), MeshName);
 	const FString ISMNameString = ISMName.ToString();
 	ISMComponent->Rename(*ISMNameString);
 #endif
@@ -455,6 +462,12 @@ void FISMPool::RemoveISM(FISMIndex ISMIndex, bool bKeepAlive, bool bRecycle)
 #if WITH_EDITOR
 		ISM.ISMComponent->Rename(nullptr);
 #endif
+
+		if (GISMPoolClearComponentMeshOnRecycle)
+		{
+			check(ISM.ISMComponent);
+			ISM.ISMComponent->SetStaticMesh(nullptr);
+		}
 		FreeListISM.Add(ISMIndex);
 	}
 	else
@@ -676,7 +689,7 @@ bool UISMPoolComponent::BatchUpdateInstancesTransforms(FMeshGroupId MeshGroupId,
 	{
 		return MeshGroup->BatchUpdateInstancesTransforms(Pool, MeshId, StartInstanceIndex, NewInstancesTransforms, bWorldSpace, bMarkRenderStateDirty, bTeleport);
 	}
-	UE_LOG(LogChaos, Warning, TEXT("UISMPoolComponent : Trying to update instance with mesh group (%d) that not exists"), MeshGroupId);
+	UE_LOG(LogChaos, Warning, TEXT("%s's ISMPoolComponent is trying to update instance with mesh group (%d) that not exists"), GetOwner() ? *GetOwner()->GetName() : TEXT(""), MeshGroupId) ;
 	return false;
 }
 
@@ -687,7 +700,7 @@ bool UISMPoolComponent::BatchUpdateInstanceCustomData(FMeshGroupId MeshGroupId, 
 		MeshGroup->BatchUpdateInstanceCustomData(Pool, CustomFloatIndex, CustomFloatValue);
 		return true;
 	}
-	UE_LOG(LogChaos, Warning, TEXT("UISMPoolComponent : Trying to update instance with mesh group (%d) that not exists"), MeshGroupId);
+	UE_LOG(LogChaos, Warning, TEXT("%s's ISMPoolComponent is trying to update instance with mesh group (%d) that not exists"), GetOwner() ? *GetOwner()->GetName() : TEXT(""), MeshGroupId) ;
 	return false;
 }
 

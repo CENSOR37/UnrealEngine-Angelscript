@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "HttpRetrySystem.h"
+#include "AutoRTFM.h"
 #include "GenericPlatform/HttpRequestCommon.h"
 #include "HAL/ConsoleManager.h"
 #include "HAL/PlatformTime.h"
@@ -14,12 +15,6 @@
 #include "Stats/Stats.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/CoreDelegates.h"
-
-TAutoConsoleVariable<bool> CVarHttpRetrySystemNonGameThreadSupportEnabled(
-	TEXT("Http.RetrySystemNonGameThreadSupportEnabled"),
-	true,
-	TEXT("Enable retry system non-game thread support")
-);
 
 LLM_DEFINE_TAG(HTTP);
 
@@ -106,8 +101,8 @@ FHttpRetrySystem::FRequest::FRequest(
 	, RetryManager(InManager)
 	, RetryExponentialBackoffCurve(InExponentialBackoffCurve)
 {
-    // if the InRetryTimeoutRelativeSecondsOverride override is being used the value cannot be negative
-    check(!(InRetryTimeoutRelativeSecondsOverride.IsSet()) || (InRetryTimeoutRelativeSecondsOverride.GetValue() >= 0.0));
+	// if the InRetryTimeoutRelativeSecondsOverride override is being used the value cannot be negative
+	check(!(InRetryTimeoutRelativeSecondsOverride.IsSet()) || (InRetryTimeoutRelativeSecondsOverride.GetValue() >= 0.0));
 
 	if (RetryDomains.IsValid())
 	{
@@ -144,6 +139,23 @@ bool FHttpRetrySystem::FRequest::ProcessRequest()
 	TSharedRef<FRequest> RetryRequest = StaticCastSharedRef<FRequest>(AsShared());
 
 	OriginalUrl = HttpRequest->GetURL();
+
+	if (RetryDomains.IsValid() && !RetryDomains->Domains.IsEmpty())
+	{
+		FString OriginalUrlDomainAndPort = FPlatformHttp::GetUrlDomainAndPort(OriginalUrl);
+		int32 Index = RetryDomains->Domains.Find(OriginalUrlDomainAndPort);
+		if (Index == INDEX_NONE)
+		{
+			RetryDomains->Domains.Insert(MoveTemp(OriginalUrlDomainAndPort), 0);
+		}
+		else if (Index > 0)
+		{
+			RetryDomains->Domains.RemoveAt(Index);
+			RetryDomains->Domains.Insert(MoveTemp(OriginalUrlDomainAndPort), 0);
+		}
+	}
+
+	// The ActiveIndex inside FRetryDomains could have been increased before, so to skip the domains failed to connect
 	if (RetryDomains.IsValid())
 	{
 		SetUrlFromRetryDomains();
@@ -208,11 +220,6 @@ void FHttpRetrySystem::FRequest::HttpOnRequestProgress(FHttpRequestPtr InHttpReq
 
 void FHttpRetrySystem::FRequest::HttpOnProcessRequestComplete(FHttpRequestPtr InHttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded)
 {
-	if (!CVarHttpRetrySystemNonGameThreadSupportEnabled.GetValueOnAnyThread())
-	{
-		return;
-	}
-
 	TSharedPtr<FManager> RetryManagerPtr = RetryManager.Pin();
 	if (!RetryManagerPtr)
 	{
@@ -226,60 +233,61 @@ void FHttpRetrySystem::FRequest::HttpOnProcessRequestComplete(FHttpRequestPtr In
 		FScopeLock ScopeLock(&RetryManagerPtr->RequestListLock);
 
 		uint32 EntryIndex = RetryManagerPtr->RequestList.IndexOfByPredicate([this](const FManager::FHttpRetryRequestEntry& Entry) { return Entry.Request == AsShared(); });
-		check(EntryIndex != INDEX_NONE);
-		FManager::FHttpRetryRequestEntry& HttpRetryRequestEntry = RetryManagerPtr->RequestList[EntryIndex];
-
-
-		if (RetryStatus == FHttpRetrySystem::FRequest::EStatus::Cancelled)
+		if (ensure(EntryIndex != INDEX_NONE))
 		{
-			// Do nothing here
-		}
-		else if (GetStatus() == EHttpRequestStatus::Failed)
-		{
-			if (GetFailureReason() == EHttpFailureReason::ConnectionError && RetryDomains.IsValid())
+			FManager::FHttpRetryRequestEntry& HttpRetryRequestEntry = RetryManagerPtr->RequestList[EntryIndex];
+
+			if (RetryStatus == FHttpRetrySystem::FRequest::EStatus::Cancelled)
 			{
-				MoveToNextRetryDomain();
+				// Do nothing here
 			}
-
-			if (GetFailureReason() == EHttpFailureReason::TimedOut)
+			else if (GetStatus() == EHttpRequestStatus::Failed)
 			{
-				RetryStatus = FHttpRetrySystem::FRequest::EStatus::FailedTimeout;
+				if (GetFailureReason() == EHttpFailureReason::ConnectionError && RetryDomains.IsValid())
+				{
+					MoveToNextRetryDomain();
+				}
+
+				if (GetFailureReason() == EHttpFailureReason::TimedOut)
+				{
+					RetryStatus = FHttpRetrySystem::FRequest::EStatus::FailedTimeout;
+				}
+				else
+				{
+					RetryStatus = FHttpRetrySystem::FRequest::EStatus::FailedRetry;
+				}
 			}
 			else
 			{
-				RetryStatus = FHttpRetrySystem::FRequest::EStatus::FailedRetry;
+				RetryStatus = FHttpRetrySystem::FRequest::EStatus::Succeeded;
 			}
-		}
-		else
-		{
-			RetryStatus = FHttpRetrySystem::FRequest::EStatus::Succeeded;
-		}
 
-		if (RetryStatus != FHttpRetrySystem::FRequest::EStatus::Cancelled && 
-			RetryStatus != FHttpRetrySystem::FRequest::EStatus::FailedTimeout && 
-			RetryManagerPtr->ShouldRetry(HttpRetryRequestEntry) && 
-			RetryManagerPtr->CanRetry(HttpRetryRequestEntry))
-		{
-			const double NowAbsoluteSeconds = FPlatformTime::Seconds();
-			float LockoutPeriod = RetryManagerPtr->GetLockoutPeriodSeconds(HttpRetryRequestEntry);
-
-			RetryStatus = FHttpRetrySystem::FRequest::EStatus::ProcessingLockout;
-
+			if (RetryStatus != FHttpRetrySystem::FRequest::EStatus::Cancelled && 
+				RetryStatus != FHttpRetrySystem::FRequest::EStatus::FailedTimeout && 
+				RetryManagerPtr->ShouldRetry(HttpRetryRequestEntry) && 
+				RetryManagerPtr->CanRetry(HttpRetryRequestEntry))
 			{
-				QUICK_SCOPE_CYCLE_COUNTER(STAT_FHttpRetrySystem_FManager_Update_OnRequestWillRetry);
-				OnRequestWillRetry().ExecuteIfBound(HttpRetryRequestEntry.Request, GetResponse(), LockoutPeriod);
+				const double NowAbsoluteSeconds = FPlatformTime::Seconds();
+				float LockoutPeriod = RetryManagerPtr->GetLockoutPeriodSeconds(HttpRetryRequestEntry);
+
+				RetryStatus = FHttpRetrySystem::FRequest::EStatus::ProcessingLockout;
+
+				{
+					QUICK_SCOPE_CYCLE_COUNTER(STAT_FHttpRetrySystem_FManager_Update_OnRequestWillRetry);
+					OnRequestWillRetry().ExecuteIfBound(HttpRetryRequestEntry.Request, GetResponse(), LockoutPeriod);
+				}
+
+				RetryManagerPtr->RetryHttpRequestWithDelay(HttpRetryRequestEntry, LockoutPeriod, bSucceeded);
+				return;
 			}
 
-			RetryManagerPtr->RetryHttpRequestWithDelay(HttpRetryRequestEntry, LockoutPeriod, bSucceeded);
-			return;
-		}
+			if (HttpRetryRequestEntry.CurrentRetryCount > 0)
+			{
+				FHttpRetrySystem::FManager::FHttpLogVerbosityTracker::Get().DecrementRetriedRequests();
+			}
 
-		if (HttpRetryRequestEntry.CurrentRetryCount > 0)
-		{
-			FHttpRetrySystem::FManager::FHttpLogVerbosityTracker::Get().DecrementRetriedRequests();
+			RetryManagerPtr->RequestList.RemoveAtSwap(EntryIndex);
 		}
-
-		RetryManagerPtr->RequestList.RemoveAtSwap(EntryIndex);
 	}
 
 	FHttpResponsePtr ResultResponse = HttpResponse;
@@ -307,11 +315,6 @@ void FHttpRetrySystem::FRequest::HttpOnStatusCodeReceived(FHttpRequestPtr Reques
 
 void FHttpRetrySystem::FRequest::HttpOnHeaderReceived(FHttpRequestPtr Request, const FString& HeaderName, const FString& NewHeaderValue)
 {
-	if (!CVarHttpRetrySystemNonGameThreadSupportEnabled.GetValueOnAnyThread())
-	{
-		return;
-	}
-
 	TSharedRef<FRequest> SelfPtr = StaticCastSharedRef<FRequest>(AsShared());
 	OnHeaderReceived().ExecuteIfBound(SelfPtr, HeaderName, NewHeaderValue);
 }
@@ -366,7 +369,7 @@ TSharedRef<FHttpRetrySystem::FRequest, ESPMode::ThreadSafe> FHttpRetrySystem::FM
 		));
 }
 
-bool FHttpRetrySystem::FManager::ShouldRetry(const FHttpRetryRequestEntry& HttpRetryRequestEntry)
+bool FHttpRetrySystem::FManager::ShouldRetry(const FHttpRetryRequestEntry& HttpRetryRequestEntry) const
 {
 	FHttpResponsePtr Response = HttpRetryRequestEntry.Request->GetResponse();
 	if (Response)
@@ -404,24 +407,24 @@ bool FHttpRetrySystem::FManager::ShouldRetry(const FHttpRetryRequestEntry& HttpR
 	return DefaultRetryVerbs.Contains(Verb);
 }
 
-bool FHttpRetrySystem::FManager::RetryLimitForConnectionErrorIsSet(const FHttpRetryRequestEntry& HttpRetryRequestEntry)
+bool FHttpRetrySystem::FManager::RetryLimitForConnectionErrorIsSet(const FHttpRetryRequestEntry& HttpRetryRequestEntry) const
 {
 	return HttpRetryRequestEntry.Request->RetryLimitCountForConnectionErrorOverride.IsSet() || RetryLimitCountForConnectionErrorDefault.IsSet();
 }
 
-bool FHttpRetrySystem::FManager::CanRetryForConnectionError(const FHttpRetryRequestEntry& HttpRetryRequestEntry)
+bool FHttpRetrySystem::FManager::CanRetryForConnectionError(const FHttpRetryRequestEntry& HttpRetryRequestEntry) const
 {
 	uint32 RetryLimitForConnectionError = HttpRetryRequestEntry.Request->RetryLimitCountForConnectionErrorOverride.Get(RetryLimitCountForConnectionErrorDefault.Get(0));
 	return HttpRetryRequestEntry.CurrentRetryCountForConnectionError < RetryLimitForConnectionError;
 }
 
-bool FHttpRetrySystem::FManager::CanRetryInGeneral(const FHttpRetryRequestEntry& HttpRetryRequestEntry)
+bool FHttpRetrySystem::FManager::CanRetryInGeneral(const FHttpRetryRequestEntry& HttpRetryRequestEntry) const
 {
 	uint32 RetryLimit = HttpRetryRequestEntry.Request->RetryLimitCountOverride.Get(RetryLimitCountDefault.Get(0));
 	return HttpRetryRequestEntry.CurrentRetryCount < RetryLimit;
 }
 
-bool FHttpRetrySystem::FManager::CanRetry(const FHttpRetryRequestEntry& HttpRetryRequestEntry)
+bool FHttpRetrySystem::FManager::CanRetry(const FHttpRetryRequestEntry& HttpRetryRequestEntry) const
 {
 	if (HttpRetryRequestEntry.Request->GetFailureReason() == EHttpFailureReason::ConnectionError && RetryLimitForConnectionErrorIsSet(HttpRetryRequestEntry))
 	{
@@ -529,7 +532,7 @@ void FHttpRetrySystem::FManager::RetryHttpRequestWithDelay(FManager::FHttpRetryR
 				if (EntryIndex != INDEX_NONE)
 				{
 					FManager::FHttpRetryRequestEntry* HttpRetryRequestEntry = &RetryManagerPtr->RequestList[EntryIndex];
-					// TODO: Move this into RetryHttpRequest after stablizing the flow with CVarHttpRetrySystemNonGameThreadSupportEnabled on
+					// TODO: Move this into RetryHttpRequest after stabilizing the flow with CVarHttpRetrySystemNonGameThreadSupportEnabled on
 					HttpRetryRequestEntry->Request->LastResponse = HttpRetryRequestEntry->Request->GetResponse();
 					HttpRetryRequestEntry->Request->bLastSucceeded = bWasSucceeded;
 					RetryManagerPtr->RetryHttpRequest(*HttpRetryRequestEntry);
@@ -602,250 +605,6 @@ float FHttpRetrySystem::FManager::GetLockoutPeriodSeconds(const FHttpRetryReques
 
 static FRandomStream TempRandomStream(4435261);
 
-bool FHttpRetrySystem::FManager::Update(uint32* FileCount, uint32* FailingCount, uint32* FailedCount, uint32* CompletedCount)
-{
-	if (CVarHttpRetrySystemNonGameThreadSupportEnabled.GetValueOnAnyThread())
-	{
-		return true;
-	}
-
-	QUICK_SCOPE_CYCLE_COUNTER(STAT_FHttpRetrySystem_FManager_Update);
-	LLM_SCOPE_BYTAG(HTTP);
-
-	FScopeLock ScopeLock(&RequestListLock);
-
-	bool bIsGreen = true;
-
-	if (FileCount != nullptr)
-	{
-		*FileCount = RequestList.Num();
-	}
-
-	const double NowAbsoluteSeconds = FPlatformTime::Seconds();
-
-	// Basic algorithm
-	// for each managed item
-	//    if the item hasn't timed out
-	//       if the item's retry state is NotStarted
-	//          if the item's request's state is not NotStarted
-	//             move the item's retry state to Processing
-	//          endif
-	//       endif
-	//       if the item's retry state is Processing
-	//          if the item's request's state is Failed
-	//             flag return code to false
-	//             if the item can be retried
-	//                increment FailingCount if applicable
-	//                retry the item's request
-	//                increment the item's retry count
-	//             else
-	//                increment FailedCount if applicable
-	//                set the item's retry state to FailedRetry
-	//             endif
-	//          else if the item's request's state is Succeeded
-	//          endif
-	//       endif
-	//    else
-	//       flag return code to false
-	//       set the item's retry state to FailedTimeout
-	//       increment FailedCount if applicable
-	//    endif
-	//    if the item's retry state is FailedRetry
-	//       do stuff
-	//    endif
-	//    if the item's retry state is FailedTimeout
-	//       do stuff
-	//    endif
-	//    if the item's retry state is Succeeded
-	//       do stuff
-	//    endif
-	// endfor
-
-	int32 RequestIndex = 0;
-	while (RequestIndex < RequestList.Num())
-	{
-		QUICK_SCOPE_CYCLE_COUNTER(STAT_FHttpRetrySystem_FManager_Update_RequestListItem);
-
-		FHttpRetryRequestEntry* HttpRetryRequestEntry = &RequestList[RequestIndex];
-		TSharedRef<FHttpRetrySystem::FRequest, ESPMode::ThreadSafe> HttpRetryRequest = HttpRetryRequestEntry->Request;
-		// Delegates fired in this loop can resize the array if new requests are added, invalidating HttpRetryRequestEntry and HttpRetryRequest.  Call this when the array may have been modified.
-		auto ResetCurrentIterationVariables = [this, &HttpRetryRequestEntry, &HttpRetryRequest, RequestIndex]()
-		{
-			HttpRetryRequestEntry = &RequestList[RequestIndex];
-		};
-
-		const EHttpRequestStatus::Type RequestStatus = HttpRetryRequest->GetStatus();
-
-		if (HttpRetryRequestEntry->bShouldCancel)
-		{
-			UE_LOG(LogHttp, Warning, TEXT("Request cancelled on %s"), *(HttpRetryRequest->GetURL()));
-			HttpRetryRequest->RetryStatus = FHttpRetrySystem::FRequest::EStatus::Cancelled;
-		}
-		else
-		{
-			if (!HasTimedOut(*HttpRetryRequestEntry, NowAbsoluteSeconds))
-			{
-				if (HttpRetryRequest->RetryStatus == FHttpRetrySystem::FRequest::EStatus::NotStarted)
-				{
-					if (RequestStatus != EHttpRequestStatus::NotStarted)
-					{
-						HttpRetryRequest->RetryStatus = FHttpRetrySystem::FRequest::EStatus::Processing;
-					}
-				}
-
-				if (HttpRetryRequest->RetryStatus == FHttpRetrySystem::FRequest::EStatus::Processing)
-				{
-					bool forceFail = false;
-
-					// Code to simulate request failure
-					if (RequestStatus == EHttpRequestStatus::Succeeded && RandomFailureRate.IsSet())
-					{
-						float random = TempRandomStream.GetFraction();
-						if (random < RandomFailureRate.GetValue())
-						{
-							forceFail = true;
-						}
-					}
-
-					// If we failed to connect, try the next domain in the list
-					if (HttpRetryRequest->GetStatus() == EHttpRequestStatus::Failed && HttpRetryRequest->GetFailureReason() == EHttpFailureReason::ConnectionError)
-					{
-						if (HttpRetryRequest->RetryDomains.IsValid())
-						{
-							HttpRetryRequest->MoveToNextRetryDomain();
-						}
-					}
-					// Save these for failure case retry checks if we hit a completion state
-					bool bShouldRetry = false;
-					bool bCanRetry = false;
-					if (EHttpRequestStatus::IsFinished(RequestStatus))
-					{
-						bShouldRetry = ShouldRetry(*HttpRetryRequestEntry);
-						bCanRetry = CanRetry(*HttpRetryRequestEntry);
-					}
-
-					if (RequestStatus == EHttpRequestStatus::Failed || forceFail || (bShouldRetry && bCanRetry))
-					{
-						bIsGreen = false;
-
-						if (forceFail || (bShouldRetry && bCanRetry))
-						{
-							float LockoutPeriod = GetLockoutPeriodSeconds(*HttpRetryRequestEntry);
-
-							if (LockoutPeriod > 0.0f)
-							{
-								UE_LOG(LogHttp, Warning, TEXT("Lockout of %fs on %s"), LockoutPeriod, *(HttpRetryRequest->GetURL()));
-							}
-
-							HttpRetryRequestEntry->LockoutEndTimeAbsoluteSeconds = NowAbsoluteSeconds + LockoutPeriod;
-							HttpRetryRequest->RetryStatus = FHttpRetrySystem::FRequest::EStatus::ProcessingLockout;
-							
-							QUICK_SCOPE_CYCLE_COUNTER(STAT_FHttpRetrySystem_FManager_Update_OnRequestWillRetry);
-							HttpRetryRequest->OnRequestWillRetry().ExecuteIfBound(HttpRetryRequest, HttpRetryRequest->GetResponse(), LockoutPeriod);
-							ResetCurrentIterationVariables();
-						}
-						else
-						{
-							UE_LOG(LogHttp, Warning, TEXT("Retry exhausted on %s"), *(HttpRetryRequest->GetURL()));
-							if (FailedCount != nullptr)
-							{
-								++(*FailedCount);
-							}
-							HttpRetryRequest->RetryStatus = FHttpRetrySystem::FRequest::EStatus::FailedRetry;
-						}
-					}
-					else if (RequestStatus == EHttpRequestStatus::Succeeded)
-					{
-						if (HttpRetryRequestEntry->CurrentRetryCount > 0)
-						{
-							UE_LOG(LogHttp, Warning, TEXT("Success on %s"), *(HttpRetryRequest->GetURL()));
-						}
-
-						if (CompletedCount != nullptr)
-						{
-							++(*CompletedCount);
-						}
-
-						HttpRetryRequest->RetryStatus = FHttpRetrySystem::FRequest::EStatus::Succeeded;
-					}
-				}
-
-				if (HttpRetryRequest->RetryStatus == FHttpRetrySystem::FRequest::EStatus::ProcessingLockout)
-				{
-					if (NowAbsoluteSeconds >= HttpRetryRequestEntry->LockoutEndTimeAbsoluteSeconds)
-					{
-						RetryHttpRequest(*HttpRetryRequestEntry);
-						ResetCurrentIterationVariables();
-					}
-
-					if (FailingCount != nullptr)
-					{
-						++(*FailingCount);
-					}
-				}
-			}
-			else
-			{
-				UE_LOG(LogHttp, Warning, TEXT("Timeout on retry %d: %s"), HttpRetryRequestEntry->CurrentRetryCount + 1, *(HttpRetryRequest->GetURL()));
-				bIsGreen = false;
-				HttpRetryRequest->RetryStatus = FHttpRetrySystem::FRequest::EStatus::FailedTimeout;
-				if (FailedCount != nullptr)
-				{
-					++(*FailedCount);
-				}
-			}
-		}
-
-		bool bWasCompleted = false;
-		bool bWasSuccessful = false;
-
-        if (HttpRetryRequest->RetryStatus == FHttpRetrySystem::FRequest::EStatus::Cancelled ||
-            HttpRetryRequest->RetryStatus == FHttpRetrySystem::FRequest::EStatus::FailedRetry ||
-            HttpRetryRequest->RetryStatus == FHttpRetrySystem::FRequest::EStatus::FailedTimeout ||
-            HttpRetryRequest->RetryStatus == FHttpRetrySystem::FRequest::EStatus::Succeeded)
-		{
-			bWasCompleted = true;
-            bWasSuccessful = HttpRetryRequest->RetryStatus == FHttpRetrySystem::FRequest::EStatus::Succeeded;
-		}
-
-		if (bWasCompleted)
-		{
-			if (bWasSuccessful)
-			{
-				HttpRetryRequest->BroadcastResponseHeadersReceived();
-				ResetCurrentIterationVariables();
-			}
-			
-			QUICK_SCOPE_CYCLE_COUNTER(STAT_FHttpRetrySystem_FManager_Update_OnProcessRequestComplete);
-			HttpRetryRequest->OnProcessRequestComplete().ExecuteIfBound(HttpRetryRequest, HttpRetryRequest->GetResponse(), bWasSuccessful);
-			ResetCurrentIterationVariables();
-		}
-
-        if (bWasSuccessful)
-        {
-            if (CompletedCount != nullptr)
-            {
-                ++(*CompletedCount);
-            }
-        }
-
-		if (bWasCompleted)
-		{
-			if (RequestList[RequestIndex].CurrentRetryCount > 0)
-			{
-				FHttpLogVerbosityTracker::Get().DecrementRetriedRequests();
-			}
-			RequestList.RemoveAtSwap(RequestIndex);
-		}
-		else
-		{
-			++RequestIndex;
-		}
-	}
-
-	return bIsGreen;
-}
-
 FHttpRetrySystem::FManager::FHttpRetryRequestEntry::FHttpRetryRequestEntry(TSharedRef<FHttpRetrySystem::FRequest, ESPMode::ThreadSafe>& InRequest)
 	: bShouldCancel(false)
 	, CurrentRetryCount(0)
@@ -858,17 +617,14 @@ bool FHttpRetrySystem::FManager::ProcessRequest(TSharedRef<FHttpRetrySystem::FRe
 {
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_FHttpRetrySystem_FManager_ProcessRequest);
 
-	if (CVarHttpRetrySystemNonGameThreadSupportEnabled.GetValueOnAnyThread())
+	// Let the request trigger timeout by itself, instead of ticking it in retry system
+	if (HttpRetryRequest->RetryTimeoutRelativeSecondsOverride.IsSet())
 	{
-		// Let the request trigger timeout by itself, instead of ticking it in retry system
-		if (HttpRetryRequest->RetryTimeoutRelativeSecondsOverride.IsSet())
-		{
-			HttpRetryRequest->SetTimeout(HttpRetryRequest->RetryTimeoutRelativeSecondsOverride.GetValue());
-		}
-		else if (RetryTimeoutRelativeSecondsDefault.IsSet())
-		{
-			HttpRetryRequest->SetTimeout(RetryTimeoutRelativeSecondsDefault.GetValue());
-		}
+		HttpRetryRequest->SetTimeout(HttpRetryRequest->RetryTimeoutRelativeSecondsOverride.GetValue());
+	}
+	else if (RetryTimeoutRelativeSecondsDefault.IsSet())
+	{
+		HttpRetryRequest->SetTimeout(RetryTimeoutRelativeSecondsDefault.GetValue());
 	}
 
 	FScopeLock ScopeLock(&RequestListLock);
@@ -881,33 +637,36 @@ bool FHttpRetrySystem::FManager::ProcessRequest(TSharedRef<FHttpRetrySystem::FRe
 
 void FHttpRetrySystem::FManager::CancelRequest(TSharedRef<FHttpRetrySystem::FRequest, ESPMode::ThreadSafe>& HttpRetryRequest)
 {
-	QUICK_SCOPE_CYCLE_COUNTER(STAT_FHttpRetrySystem_FManager_CancelRequest);
-
-	FScopeLock ScopeLock(&RequestListLock);
-
-	// Find the existing request entry if is was previously processed.
-	bool bFound = false;
-	for (int32 i = 0; i < RequestList.Num(); ++i)
+	UE_AUTORTFM_ONCOMMIT(this, HttpRetryRequest)
 	{
-		FHttpRetryRequestEntry& EntryRef = RequestList[i];
+		QUICK_SCOPE_CYCLE_COUNTER(STAT_FHttpRetrySystem_FManager_CancelRequest);
 
-		if (EntryRef.Request == HttpRetryRequest)
+		FScopeLock ScopeLock(&RequestListLock);
+
+		// Find the existing request entry if is was previously processed.
+		bool bFound = false;
+		for (int32 i = 0; i < RequestList.Num(); ++i)
 		{
-			EntryRef.bShouldCancel = true;
-			bFound = true;
-		}
-	}
-	// If we did not find the entry, likely auth failed for the request, in which case ProcessRequest does not get called.
-	// Adding it to the list and flagging as cancel will process it on next tick.
-	if (!bFound)
-	{
-		FHttpRetryRequestEntry RetryRequestEntry(HttpRetryRequest);
-		RetryRequestEntry.bShouldCancel = true;
-		RequestList.Add(RetryRequestEntry);
-	}
+			FHttpRetryRequestEntry& EntryRef = RequestList[i];
 
-	HttpRetryRequest->HttpRequest->CancelRequest();
-	HttpRetryRequest->RetryStatus = FHttpRetrySystem::FRequest::EStatus::Cancelled;
+			if (EntryRef.Request == HttpRetryRequest)
+			{
+				EntryRef.bShouldCancel = true;
+				bFound = true;
+			}
+		}
+		// If we did not find the entry, likely auth failed for the request, in which case ProcessRequest does not get called.
+		// Adding it to the list and flagging as cancel will process it on next tick.
+		if (!bFound)
+		{
+			FHttpRetryRequestEntry RetryRequestEntry(HttpRetryRequest);
+			RetryRequestEntry.bShouldCancel = true;
+			RequestList.Add(RetryRequestEntry);
+		}
+
+		HttpRetryRequest->HttpRequest->CancelRequest();
+		HttpRetryRequest->RetryStatus = FHttpRetrySystem::FRequest::EStatus::Cancelled;
+	};
 }
 
 /* This should only be used when shutting down or suspending, to make sure 
@@ -916,7 +675,6 @@ void FHttpRetrySystem::FManager::BlockUntilFlushed(float InTimeoutSec)
 {
 	const float SleepInterval = 0.016;
 	float TimeElapsed = 0.0f;
-	uint32 FileCount, FailingCount, FailedCount, CompleteCount;
 
 	while (TimeElapsed < InTimeoutSec)
 	{
@@ -929,10 +687,6 @@ void FHttpRetrySystem::FManager::BlockUntilFlushed(float InTimeoutSec)
 		}
 
 		FHttpModule::Get().GetHttpManager().Tick(SleepInterval);
-
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		Update(&FileCount, &FailingCount, &FailedCount, &CompleteCount);
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		FPlatformProcess::Sleep(SleepInterval);
 		TimeElapsed += SleepInterval;

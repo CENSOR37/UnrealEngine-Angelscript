@@ -12,6 +12,7 @@ using Microsoft.Extensions.Logging;
 using AutomationUtils.Matchers;
 using static Gauntlet.HordeReport;
 using static Gauntlet.UnrealSessionInstance;
+using Gauntlet.Utils;
 
 namespace Gauntlet
 {
@@ -130,7 +131,7 @@ namespace Gauntlet
 		public virtual void ReportError(string Message, params object[] Args)
 		{
 			Message = string.Format(Message, Args);
-			TestNodeEvents.Add(new UnrealTestEvent(EventSeverity.Error, Message, Enumerable.Empty<string>()));
+			AddTestEvent(new UnrealTestEvent(EventSeverity.Error, Message, Enumerable.Empty<string>()));
 			if (!LogWarningsAndErrorsAfterSummary) { Log.Error(KnownLogEvents.Gauntlet_TestEvent, Message); }
 			if (GetTestStatus() == TestStatus.Complete && GetTestResult() == TestResult.Passed)
 			{
@@ -146,7 +147,7 @@ namespace Gauntlet
 		public virtual void ReportWarning(string Message, params object[] Args)
 		{
 			Message = string.Format(Message, Args);
-			TestNodeEvents.Add(new UnrealTestEvent(EventSeverity.Warning, Message, Enumerable.Empty<string>()));
+			AddTestEvent(new UnrealTestEvent(EventSeverity.Warning, Message, Enumerable.Empty<string>()));
 			if (!LogWarningsAndErrorsAfterSummary) { Log.Warning(KnownLogEvents.Gauntlet_TestEvent, Message); }
 		}
 
@@ -230,47 +231,18 @@ namespace Gauntlet
 		/// <summary>
 		/// Collection of events thrown by gauntlet itself during the test run.
 		/// </summary>
-		protected List<UnrealTestEvent> TestNodeEvents { get; private set; } = new List<UnrealTestEvent>();
+		protected IReadOnlyList<UnrealTestEvent> TestNodeEvents => _TestNodeEvents;
+		private List<UnrealTestEvent> _TestNodeEvents { get; set; } = new List<UnrealTestEvent>();
 
 		public override void AddTestEvent(UnrealTestEvent InEvent)
 		{
-			TestNodeEvents.Add(InEvent);
+			_TestNodeEvents.Add(InEvent);
 		}
 
 		/// <summary>
-		/// Dictionary of Sessions for each test, by test name
+		/// UnrealSession for this instance
 		/// </summary>
-		static protected Dictionary<string, UnrealSession> TestSessions = new Dictionary<string, UnrealSession>();
-
-		/// <summary>
-		/// Helper class that turns our wishes into reality
-		/// Indexed from the dictionary of Sessions by Test Name
-		/// </summary>
-		protected UnrealSession UnrealApp
-		{
-			get
-			{
-				if (TestSessions.ContainsKey(Name))
-				{
-					return TestSessions[Name];
-				}
-				else
-				{
-					return null;
-				}
-			}
-			set
-			{
-				if (TestSessions.ContainsKey(Name))
-				{
-					TestSessions[Name] = value;
-				}
-				else
-				{
-					TestSessions.Add(Name, value);
-				}
-			}
-		}
+		protected UnrealSession UnrealApp { get; set; }
 
 		/// <summary>
 		/// Used to track each running app's new log output
@@ -296,17 +268,35 @@ namespace Gauntlet
 
 		static protected DateTime SessionStartTime = DateTime.MinValue;
 
-		public int Retries { get; private set; } = 0;
+		public int Retries { get; protected set; } = 0;
 		private int MaxRetries = 3;
 		public virtual bool CanRetry() { return Retries < MaxRetries; }
 		public virtual bool SetToRetryIfPossible()
 		{
-			if (!CanRetry()) { return false; }
+			if (!CanRetry()) 
+			{
+				Log.Warning(KnownLogEvents.Gauntlet_TestEvent, $"Max retries have been exceeded, attempted retry {Retries}/{MaxRetries} times.");
+				return false; 
+			}
 			if (IsSetToRetry()) { return true; }
+
 			Retries++;
 			SetUnrealTestResult(TestResult.WantRetry);
+			Log.Warning(KnownLogEvents.Gauntlet_TestEvent, $"Test node is set to retry, test will now retry (Attempt {Retries}/{MaxRetries})");
 			return true;
 		}
+
+		/// <summary>
+		/// PLEASE READ BEFORE OVERRIDING:
+		/// This checks a condition defined in a test node at the end of the test to determine whether or not the test should run again.
+		/// This should only be used in very specific instances to retry for user defined dependency/service failure string.
+		/// Example: Useful for unexpected unattended log outs during testing
+		/// </summary>
+		protected virtual bool CheckShouldRetry()
+		{
+			return false;
+		}
+
 		public virtual bool IsSetToRetry()
 		{
 			return GetTestResult() == TestResult.WantRetry;
@@ -464,11 +454,11 @@ namespace Gauntlet
 		/// Returns the cached version of our config. Avoids repeatedly calling GetConfiguration() on derived nodes
 		/// </summary>
 		/// <returns></returns>
-		private TConfigClass GetCachedConfiguration()
+		protected TConfigClass GetCachedConfiguration()
 		{
 			if (CachedConfig == null)
 			{
-				return GetConfiguration();
+				CachedConfig = GetConfiguration();
 			}
 
 			return CachedConfig;
@@ -556,15 +546,7 @@ namespace Gauntlet
 
 			if (UnrealApp != null)
 			{
-				if (NumPasses > 1 && CurrentPass + 1 < NumPasses)
-				{
-					// Already prepared from a previous pass
-					return true;
-				}
-				else
-				{
-					throw new AutomationException("Node already has an UnrealApp, was PrepareUnrealSession called twice?");
-				}
+				throw new AutomationException("Node already has an UnrealApp, was PrepareUnrealSession called twice?");
 			}
 
 			// pass through any arguments such as -TestNameArg or -TestNameArg=Value
@@ -607,7 +589,7 @@ namespace Gauntlet
 
 				foreach (UnrealTestRole TestRole in TypesToRoles.Value)
 				{
-					// If a config has overriden a platform then we can't use the context constraints from the commandline
+					// If a config has overridden a platform then we can't use the context constraints from the commandline
 					bool UseContextConstraint = TestRole.Type == UnrealTargetRole.Client && TestRole.PlatformOverride == null;
 
 					// important, use the type from the ContextRolke because Server may have been mapped to EditorServer etc
@@ -631,6 +613,8 @@ namespace Gauntlet
 					SessionRole.CommandLineParams = TestRole.CommandLineParams;
 					SessionRole.RoleModifier = TestRole.RoleType;
 					SessionRole.Constraint = UseContextConstraint ? Context.Constraint : new UnrealDeviceTargetConstraint(SessionPlatform);
+					SessionRole.SkipCleanDeviceArtifacts = TestRole.SkipCleanDeviceArtifacts;
+					SessionRole.ArchiveDevArtifacts = TestRole.ArchiveDevArtifacts;
 					Log.Verbose("Created SessionRole {Role} from RoleContext {Context} (RoleType={Type})", SessionRole, RoleContext, TypesToRoles.Key);
 
 					// TODO - this can all / mostly go into UnrealTestConfiguration.ApplyToConfig
@@ -675,7 +659,7 @@ namespace Gauntlet
 					SessionRole.ConfigureDevice = TestRole.ConfigureDevice;
 					SessionRole.MapOverride = TestRole.MapOverride;
 					SessionRole.CompressScreenshots = TestRole.CompressScreenshots;
-
+					SessionRole.CreateGifFromScreenshots = TestRole.CreateGifFromScreenshots;
 					SessionRoles.Add(SessionRole);
 				}
 			}
@@ -691,14 +675,22 @@ namespace Gauntlet
 				PrepareUnrealApp();
 			}
 
-			return UnrealApp.TryReserveDevices();
+			if(Globals.UseExperimentalFeatures)
+			{
+				return true;
+			}
+			else
+			{
+				return UnrealApp.TryReserveDevices();
+			}
 		}
 
 		/// <summary>
-		/// Generate an unique path for the test artifacts and reserve it
+		/// Generates a unique path for the test artifacts and reserves it
+		/// This will create the target directory, deleting it first if it exists already
 		/// </summary>
-		/// <returns></returns>
-		protected String ReserveArtifactPath()
+		/// <returns>The path to the created artifact directory</returns>
+		protected string ReserveArtifactPath()
 		{
 			// Either use the ArtifactName param or name of this test
 			string TestFolder = string.IsNullOrEmpty(Context.Options.ArtifactName) ? this.ToString() : Context.Options.ArtifactName;
@@ -756,8 +748,16 @@ namespace Gauntlet
 
 			} while (ArtifactPathIsTaken);
 
-			ReservedArtifcactPaths.Add(ArtifactPath);
+			DirectoryInfo ArtifactDirectory = new DirectoryInfo(ArtifactPath);
+			if (ArtifactDirectory.Exists)
+			{
+				SystemHelpers.Delete(ArtifactDirectory, true, true);
+			}
 
+			Log.Info("Creating artifact path {Path}", ArtifactPath);
+			Directory.CreateDirectory(ArtifactPath);
+
+			ReservedArtifcactPaths.Add(ArtifactPath);
 			return ArtifactPath;
 		}
 
@@ -789,11 +789,6 @@ namespace Gauntlet
 			TConfigClass Config = GetCachedConfiguration();
 
 			ReserveArtifactPath();
-
-			// We need to create this directory at the start of the test rather than the end of the test - we are running into instances where multiple A/B tests
-			// on the same build are seeing the directory as non-existent and thinking it is safe to write to.
-			Log.Info("UnrealTestNode.StartTest Calling CreateDirectory for artifacts at {Path}", ArtifactPath);
-			Directory.CreateDirectory(ArtifactPath);
 
 			// Launch the test
 			TestInstance = UnrealApp.LaunchSession();
@@ -999,8 +994,6 @@ namespace Gauntlet
 			LastActiveHeartbeatTime = DateTime.MinValue;
 
 			ReserveArtifactPath();
-			Log.Info("UnrealTestNode.ReStartTest Calling CreateDirectory for artifacts at {Path}", ArtifactPath);
-			Directory.CreateDirectory(ArtifactPath);
 
 			// Relaunch the test
 			TestInstance = UnrealApp.RestartSession();
@@ -1091,7 +1084,7 @@ namespace Gauntlet
 				Log.Warning("Failed to save artifacts. {Exception}", Ex);
 			}
 
-			if (CurrentPass + 1 == NumPasses)
+			if (UnrealApp != null && CurrentPass + 1 == NumPasses)
 			{
 				try
 				{
@@ -1198,27 +1191,27 @@ namespace Gauntlet
 				}
 				if (DistinctResults.Contains(UnrealProcessResult.InitializationFailure))
 				{
-					TestNodeEvents.Add(new UnrealTestEvent(EventSeverity.Fatal, "Engine Initialization Failed", new List<string> { "Engine failed to initialize in one or more roles. This is likely a bad build." }));
+					AddTestEvent(new UnrealTestEvent(EventSeverity.Fatal, "Engine Initialization Failed", new List<string> { "Engine failed to initialize in one or more roles. This is likely a bad build." }));
 				}
 				if (DistinctResults.Contains(UnrealProcessResult.LoginFailed))
 				{
-					TestNodeEvents.Add(new UnrealTestEvent(EventSeverity.Fatal, "Login Unsuccessful", new List<string> { "User account never successfully finished logging in." }));
+					AddTestEvent(new UnrealTestEvent(EventSeverity.Fatal, "Login Unsuccessful", new List<string> { "User account never successfully finished logging in." }));
 				}
 				if (DistinctResults.Contains(UnrealProcessResult.EncounteredFatalError))
 				{
-					TestNodeEvents.Add(new UnrealTestEvent(EventSeverity.Fatal, "Fatal Error Encountered", new List<string> { "Test encountered a fatal error. Check ClientOutput.log and ServerOutput.log for details." }));
+					AddTestEvent(new UnrealTestEvent(EventSeverity.Fatal, "Fatal Error Encountered", new List<string> { "Test encountered a fatal error. Check ClientOutput.log and ServerOutput.log for details." }));
 				}
 				if (DistinctResults.Contains(UnrealProcessResult.EncounteredEnsure))
 				{
-					TestNodeEvents.Add(new UnrealTestEvent(EventSeverity.Error, "Ensure Found", new List<string> { "Test encountered one or more ensures. See above for details." }));
+					AddTestEvent(new UnrealTestEvent(EventSeverity.Error, "Ensure Found", new List<string> { "Test encountered one or more ensures. See above for details." }));
 				}
 				if (DistinctResults.Contains(UnrealProcessResult.TestFailure))
 				{
-					TestNodeEvents.Add(new UnrealTestEvent(EventSeverity.Error, "Test Failure Encountered", new List<string> { "Test encountered a failure. See above for more info." }));
+					AddTestEvent(new UnrealTestEvent(EventSeverity.Error, "Test Failure Encountered", new List<string> { "Test encountered a failure. See above for more info." }));
 				}
 				if (DistinctResults.Contains(UnrealProcessResult.TimeOut))
 				{
-					TestNodeEvents.Add(new UnrealTestEvent(EventSeverity.Error, "Test Timed Out", new List<string> { "Test terminated due to timeout. Check ClientOutput.log and ServerOutput.log for more info." }));
+					AddTestEvent(new UnrealTestEvent(EventSeverity.Error, "Test Timed Out", new List<string> { "Test terminated due to timeout. Check ClientOutput.log and ServerOutput.log for more info." }));
 				}
 			}
 		}
@@ -1285,6 +1278,7 @@ namespace Gauntlet
 		/// <returns></returns>
 		public virtual ITestReport CreateReport(TestResult Result, UnrealTestContext Context, UnrealBuildSource Build, IEnumerable<UnrealRoleResult> RoleResults, string ArtifactPath)
 		{
+			if ((CheckShouldRetry() && SetToRetryIfPossible()) || IsSetToRetry()) { return null; }
 			if (GetCachedConfiguration().WriteTestResultsForHorde)
 			{
 				// write test report for Horde
@@ -1362,40 +1356,43 @@ namespace Gauntlet
 				float TimeElapse = (float)(DateTime.Now - SessionStartTime).TotalSeconds;
 				TestReport.SetSessionTiming(SessionTime, TimeElapse);
 				// Simple report has one phase
-				var Phase = TestReport.AddPhase("Main");
-				Phase.SetTiming(SessionTime, TimeElapse);
+				var InitPhase = TestReport.AddPhase("Initialization", "Initialization");
+				InitPhase.SetTiming(SessionTime, 0); // Unfortunately we are not tracking initialization duration at this point
+				var MainPhase = TestReport.AddPhase("Main");
+				MainPhase.SetTiming(SessionTime, TimeElapse);
 				// Propagate events
-				var Stream = Phase.GetStream();
-				foreach (UnrealTestEvent Event in TestNodeEvents)
-				{
-					Stream.AddEvent(Event);
-				}
 				if (RoleResults != null)
 				{
 					foreach (UnrealRoleResult Item in RoleResults)
 					{
 						string RoleType = Item.Artifacts.SessionRole.RoleType.ToString();
+						var RelevantPhase = (Item.ProcessResult == UnrealProcessResult.InitializationFailure || Item.ProcessResult == UnrealProcessResult.LoginFailed)?
+								InitPhase: MainPhase;
+						var RelevantStream = RelevantPhase.GetStream();
+
 						foreach (UnrealTestEvent Event in Item.Events)
 						{
-							Stream.AddEvent(Event);
+							RelevantStream.AddEvent(Event);
 						}
-						// Add Processed result
+
+						// Add Process result
 						if (Item.ProcessResult != UnrealProcessResult.ExitOk)
 						{
-							Stream.AddError($"{RoleType}: {Item.Summary}");
+							RelevantStream.AddError($"{RoleType}: {Item.Summary}");
 						}
 						// Since we are going through the Role, lets add the related device
-						ITargetDevice TargetDevice = Item.Artifacts.AppInstance.Device;
-						string DeviceName = TargetDevice.Platform == BuildHostPlatform.Current.Platform ? System.Environment.MachineName : TargetDevice.Name;
-						string DeviceKey = TargetDevice.Name.Replace(".", "-"); // Key must not contains dot
-						var ReportDevice = TestReport.AddDevice(DeviceName, DeviceKey);
-						ReportDevice.metadata.Add("Platform", TargetDevice.Platform.ToString());
-						ReportDevice.metadata.Add("Role", RoleType);
-						Phase.deviceKeys.Add(DeviceKey);
+						var ReportDevice = AddRoleDeviceToSessionReport(Item, TestReport);
+						InitPhase.deviceKeys.Add(ReportDevice.key);
+						MainPhase.deviceKeys.Add(ReportDevice.key);
 					}
 				}
+				var MainStream = MainPhase.GetStream();
+				foreach (UnrealTestEvent Event in TestNodeEvents)
+				{
+					MainStream.AddEvent(Event);
+				}
 				// Outcome
-				Phase.SetOutcome(GetTestResult());
+				MainPhase.SetOutcome(GetTestResult());
 				HordeTestReport = TestReport;
 				// Metadata
 				SetReportMetadata(HordeTestReport, new UnrealTestRole[] { GetCachedConfiguration().GetMainRequiredRole() });
@@ -1441,6 +1438,19 @@ namespace Gauntlet
 			return HordeTestReport;
 		}
 
+		private AutomatedTestSessionData.TestDevice AddRoleDeviceToSessionReport(UnrealRoleResult RoleResult, AutomatedTestSessionData TestReport)
+		{
+			ITargetDevice TargetDevice = RoleResult.Artifacts.AppInstance.Device;
+			string DeviceName = TargetDevice.Platform == BuildHostPlatform.Current.Platform ? System.Environment.MachineName : TargetDevice.Name;
+			string DeviceKey = TargetDevice.Name.Replace(".", "-"); // Key must not contains dot
+			string RoleType = RoleResult.Artifacts.SessionRole.RoleType.ToString();
+			AutomatedTestSessionData.TestDevice ReportDevice = TestReport.AddDevice(DeviceName, DeviceKey);
+			ReportDevice.metadata.Add("Platform", TargetDevice.Platform.ToString());
+			ReportDevice.metadata.Add("Role", RoleType);
+
+			return ReportDevice;
+		}
+
 		private SimpleTestReport CreateSimpleReportForHorde_legacy(TestResult Result)
 		{
 			SimpleTestReport SimpleReport = new SimpleTestReport(UnrealTestResult, Context, GetCachedConfiguration());
@@ -1457,6 +1467,8 @@ namespace Gauntlet
 			SimpleReport.HasSucceeded = !(Result == TestResult.Failed || Result == TestResult.TimedOut || SimpleReport.Errors.Count > 0);
 			if (SimpleReport.Errors.Count > 0 && Result == TestResult.Passed)
 			{
+				// Make sure the test is marked complete before setting the test result
+				MarkTestComplete();
 				SetUnrealTestResult(TestResult.Failed);
 			}
 			SimpleReport.Status = GetTestResult().ToString();
@@ -1475,23 +1487,74 @@ namespace Gauntlet
 		public virtual ITestReport CreateUnrealEngineTestPassReport(string UnrealAutomatedTestReportPath, string ReportURL)
 		{
 			if (IsSetToRetry()) { return null; }
+
+			BaseHordeReport HordeTestPassResults = null;
+			// Handle initialization phase
+			if (Globals.Params.ParseParam("UseTestDataV2"))
+			{
+				AutomatedTestSessionData SessionReport = new AutomatedTestSessionData(HordeReportTestKey, HordeReportTestName);
+				string ArtifactPathLabel = new DirectoryInfo(ArtifactPath).Name;
+				string HordeArtifactPath = Path.Combine(GetCachedConfiguration().HordeArtifactPath, ArtifactPathLabel);
+				SessionReport.SetOutputArtifactPath(HordeArtifactPath);
+				DateTime SessionTime = SessionStartTime.ToUniversalTime();
+				// Elapse time will be adjusted later if the initialization passed
+				float TimeElapse = (float)(DateTime.Now - SessionStartTime).TotalSeconds;
+				SessionReport.SetSessionTiming(SessionTime, TimeElapse);
+				var InitPhase = SessionReport.AddPhase("Initialization", "Initialization");
+				InitPhase.SetTiming(SessionTime, TimeElapse);
+				if (RoleResults != null)
+				{
+					foreach (UnrealRoleResult Item in RoleResults)
+					{
+						string RoleType = Item.Artifacts.SessionRole.RoleType.ToString();
+						if (Item.ProcessResult == UnrealProcessResult.InitializationFailure)
+						{
+							var EventStream = InitPhase.GetStream();
+							foreach (UnrealTestEvent Event in Item.Events)
+							{
+								EventStream.AddEvent(Event);
+							}
+							EventStream.AddError($"{RoleType}: {Item.Summary}");
+						}
+						// Since we are going through the Role, lets add the related device
+						var ReportDevice = AddRoleDeviceToSessionReport(Item, SessionReport);
+						InitPhase.deviceKeys.Add(ReportDevice.key);
+					}
+				}
+				HordeTestPassResults = SessionReport;
+			}
+
+			// With UE Test Automation, we care only for one role.
+			var MainRole = GetCachedConfiguration().GetMainRequiredRole();
+			var RoleList = new List<UnrealTestRole>() { MainRole };
+			string MainDeviceInstanceName = string.Empty;
+
 			string JsonReportPath = Path.Combine(UnrealAutomatedTestReportPath, "index.json");
-			if (File.Exists(JsonReportPath))
+			bool IsFileReportExist = File.Exists(JsonReportPath);
+			if (IsFileReportExist)
 			{
 				Log.Verbose("Reading json Unreal Automated test report from {Path}", JsonReportPath);
 				UnrealAutomatedTestPassResults JsonTestPassResults = UnrealAutomatedTestPassResults.LoadFromJson(JsonReportPath);
-				// With UE Test Automation, we care only for one role.
-				var MainRole = GetCachedConfiguration().GetMainRequiredRole();
-				var RoleList = new List<UnrealTestRole>() { MainRole };
+				MainDeviceInstanceName = JsonTestPassResults.Devices.Last().Instance;
 				// Convert test results for Horde
-				BaseHordeReport HordeTestPassResults = null;
-				if (Globals.Params.ParseParam("UseTestDataV2"))
-				{
-					string ArtifactPathLabel = new DirectoryInfo(ArtifactPath).Name;
-					string HordeArtifactPath = Path.Combine(GetCachedConfiguration().HordeArtifactPath, ArtifactPathLabel);
-					HordeTestPassResults = AutomatedTestSessionData.FromUnrealAutomatedTests(
-						JsonTestPassResults, HordeReportTestKey, HordeReportTestName, UnrealAutomatedTestReportPath, HordeArtifactPath
-					);
+				if (HordeTestPassResults is AutomatedTestSessionData SessionReport)
+				{ // Populate v2 if set before
+					var InitPhase = SessionReport.GetPhase("Initialization");
+					if (InitPhase != null)
+					{
+						if (JsonTestPassResults.Tests != null && JsonTestPassResults.Tests.Any())
+						{ // Adjust initialization timing since the json report was generated (initialization must have completed successfully)
+							DateTime FirstTestTime = UnrealAutomationEntry.GetTimestampAsDateTime(JsonTestPassResults.Tests.First().DateTime);
+							DateTime SessionTime = SessionStartTime.ToUniversalTime();
+							float TimeElapse = (float)(FirstTestTime - SessionTime).TotalSeconds;
+							InitPhase.timeElapseSec = TimeElapse;
+						}
+						else
+						{
+							InitPhase.GetStream().AddError("No tests were executed!");
+						}
+					}
+					SessionReport.PopulateFromUnrealAutomatedTests(JsonTestPassResults, UnrealAutomatedTestReportPath);
 				}
 				if (HordeTestPassResults == null || Globals.Params.ParseParam("AddTestDataV1"))
 				{
@@ -1521,6 +1584,25 @@ namespace Gauntlet
 					SetReportMetadata(CopyTestPassResults, RoleList); // Set the metadata to the old report
 					HordeTestPassResults.AttachDependencyReport(CopyTestPassResults, GetHordeTestDataKey_legacy());
 				}
+			}
+			else
+			{
+				Log.Warning("Could not find Unreal Automated test report at {FilePath}. Test report will be partial.", JsonReportPath);
+				if (HordeTestPassResults is AutomatedTestSessionData SessionReport)
+				{
+					var InitPhase = SessionReport.GetPhase("Initialization");
+					InitPhase.GetStream().AddWarning("Could not find Unreal Automated test report at {FilePath}. No test report details available.", JsonReportPath);
+					// Check if there is any Engine Test Error found to add more context
+					UnrealRoleResult RelevantRoleResult = RoleResults?.FirstOrDefault(I => I.ProcessResult == UnrealProcessResult.EngineTestError);
+					if (RelevantRoleResult != null)
+					{
+						InitPhase.GetStream().AddError(RelevantRoleResult.Summary);
+					}
+				}
+			}
+
+			if (HordeTestPassResults != null)
+			{ // Populate generic data and artifacts
 				// Metadata
 				SetReportMetadata(HordeTestPassResults, RoleList);
 				// Attached test log artifacts
@@ -1528,12 +1610,17 @@ namespace Gauntlet
 				{
 					foreach (UnrealRoleArtifacts Artifact in SessionArtifacts)
 					{
-						if (Artifact.SessionRole.RoleType == MainRole.Type && !string.IsNullOrEmpty(Artifact.LogPath))
+						string DeviceKey = Artifact.AppInstance.Device.Name.Replace(".", "-"); // Key must not contains dot
+						if (!string.IsNullOrEmpty(Artifact.LogPath))
 						{
-							string LogName = FileUtils.ConvertPathToUri(Path.GetRelativePath(Path.GetFullPath(Globals.Params.ParseParam("UseTestDataV2")? ArtifactPath : Context.Options.LogDir), Path.GetFullPath(Artifact.LogPath)));
+							string LogName = FileUtils.ConvertPathToUri(Path.GetRelativePath(Path.GetFullPath(Globals.Params.ParseParam("UseTestDataV2") ? ArtifactPath : Context.Options.LogDir), Path.GetFullPath(Artifact.LogPath)));
 							if (HordeTestPassResults is BaseHordeReport Report)
 							{
-								Report.AttachDeviceLog(JsonTestPassResults.Devices.Last().Instance, Artifact.LogPath, LogName);
+								Report.AttachDeviceLog(DeviceKey, Artifact.LogPath, LogName);
+								if (Artifact.SessionRole.RoleType == MainRole.Type && !string.IsNullOrEmpty(MainDeviceInstanceName))
+								{ // UE json report has a different Instance name than Gauntlet device
+									Report.AttachDeviceLog(MainDeviceInstanceName, Artifact.LogPath, LogName);
+								}
 							}
 							else
 							{
@@ -1542,13 +1629,9 @@ namespace Gauntlet
 						}
 					}
 				}
-				return HordeTestPassResults;
 			}
-			else
-			{
-				Log.Warning("Could not find Unreal Automated test report at {FilePath}. No Test report will be generated for Horde.", JsonReportPath);
-				return null;
-			}
+
+			return HordeTestPassResults;
 		}
 
 		/// <summary>
@@ -1651,7 +1734,12 @@ namespace Gauntlet
 		/// <returns></returns>
 		public virtual IEnumerable<UnrealRoleArtifacts> SaveRoleArtifacts(string OutputPath)
 		{
-			return UnrealApp.SaveRoleArtifacts(Context, TestInstance, ArtifactPath);
+			if (UnrealApp != null)
+			{
+				return UnrealApp.SaveRoleArtifacts(Context, TestInstance, ArtifactPath);
+			}
+
+			return Enumerable.Empty<UnrealRoleArtifacts>(); 
 		}
 
 		/// <summary>
@@ -2060,6 +2148,66 @@ namespace Gauntlet
 			return "";
 		}
 
+		protected struct DecomposedAssert
+		{
+			public EventId EventType;
+			public string Message;
+			public object[] FormatArguments;
+		}
+
+		/// <summary>
+		/// Decompose an assert event so that it can be easily logged.
+		/// </summary>
+		/// <param name="Event"></param>
+		/// <param name="MaxCallstackLines"></param>
+		/// <param name="Assert"></param>
+		protected static LogEvent DecomposeAssert(UnrealTestEvent Event, int MaxCallstackLines = 0)
+		{
+			List<string> Callstack = new List<string>();
+			if (Event.Callstack.Any())
+			{
+				if (CommandUtils.IsBuildMachine || MaxCallstackLines <= 0)
+				{
+					Callstack = Event.Callstack.ToList();
+				}
+				else
+				{
+					Callstack = Event.Callstack.Take(MaxCallstackLines).ToList();
+					if (Event.Callstack.Count() > MaxCallstackLines)
+					{
+						Callstack.Add("See log for full callstack");
+					}
+				}
+			}
+			else
+			{
+				Callstack.Add("Could not parse callstack. See log for full callstack");
+			}
+			string CallstackString = string.Join("\n", Callstack.Select(C => "    " + C));
+			Dictionary<string, object> Properties = new Dictionary<string, object>() { { "Summary", Event.Summary } };
+			string Message = " * Fatal Error: {Summary}\n{Callstack}";
+			EventId EventType = KnownLogEvents.Gauntlet_FatalEvent;
+			if (Event.IsSanReport && CommandUtils.IsBuildMachine
+				&& SanitizerEventMatcher.AddSanitizerSummaryProperties(ref CallstackString, Properties))
+			{
+				Message = $" * Fatal Error: {{Summary}}\n{CallstackString}";
+				EventType = SanitizerEventMatcher.ConvertSanitizerNameToEventId(Properties.GetValueOrDefault("SanitizerName")?.ToString());
+			}
+			else
+			{
+				Properties.Add("Callstack", CallstackString);
+			}
+			string RenderedMessage = MessageTemplate.Render(Message, Properties);
+			return new LogEvent(DateTime.Now,
+				Microsoft.Extensions.Logging.LogLevel.Critical,
+				EventType,
+				RenderedMessage,
+				Message,
+				Properties,
+				null
+			);
+		}
+
 		/// <summary>
 		/// Log a formatted summary of the role that's suitable for displaying
 		/// </summary>
@@ -2077,7 +2225,7 @@ namespace Gauntlet
 
 			Log.Info(" #### Role: {0} ({1} {2})", RoleArtifacts.SessionRole.RoleType, RoleArtifacts.SessionRole.Platform, RoleArtifacts.SessionRole.Configuration);
 
-			bool HasFailed = InRoleResult.ProcessResult != UnrealProcessResult.ExitOk;
+			bool HasFailed = InRoleResult.ProcessResult != UnrealProcessResult.ExitOk && InRoleResult.ProcessResult != UnrealProcessResult.EngineTestError;
 			string RoleState = HasFailed ? "failed:" : "completed:";
 			string StatusMessage = string.Format(" #### {0} {1} {2} ({3}, ExitCode={4})", RoleArtifacts.SessionRole.RoleType, RoleState, InRoleResult.Summary, InRoleResult.ProcessResult, InRoleResult.ExitCode);
 			if (HasFailed)
@@ -2110,41 +2258,8 @@ namespace Gauntlet
 
 			foreach (UnrealTestEvent Event in Asserts)
 			{
-				List<string> Callstack = new List<string>();
-				if (Event.Callstack.Any())
-				{
-					if (CommandUtils.IsBuildMachine)
-					{
-						Callstack = Event.Callstack.ToList();
-					}
-					else
-					{
-						Callstack = Event.Callstack.Take(MaxCallstackLines).ToList();
-						if (Event.Callstack.Count() > MaxCallstackLines)
-						{
-							Callstack.Add("See log for full callstack");
-						}
-					}
-				}
-				else
-				{
-					Callstack.Add("Could not parse callstack. See log for full callstack");
-				}
-				string CallstackString = string.Join("\n", Callstack.Select(C => "    " + C));
-				Dictionary<string, object> Properties = new Dictionary<string, object>() { { "Summary", Event.Summary } };
-				string Message = " * Fatal Error: {Summary}\n{Callstack}";
-				EventId EventType = KnownLogEvents.Gauntlet_FatalEvent;
-				if (Event.IsSanReport && CommandUtils.IsBuildMachine
-					&& SanitizerEventMatcher.AddSanitizerSummaryProperties(ref CallstackString, Properties))
-				{
-					Message = $" * Fatal Error: {{Summary}}\n{CallstackString}";
-					EventType = SanitizerEventMatcher.ConvertSanitizerNameToEventId(Properties.GetValueOrDefault("SanitizerName")?.ToString());
-				}
-				else
-				{
-					Properties.Add("Callstack", CallstackString);
-				}
-				Log.Error(EventType, Message, Args: Properties.Values.ToArray());
+				LogEvent AssertData = DecomposeAssert(Event, MaxCallstackLines);
+				Log.Error(AssertData.Id, AssertData.Format ?? AssertData.Message, ((Dictionary<string, object>)AssertData.Properties)?.Values.ToArray());
 				Log.Info("");
 			}
 

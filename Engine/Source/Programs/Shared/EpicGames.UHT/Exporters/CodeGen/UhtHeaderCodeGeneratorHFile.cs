@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using EpicGames.Core;
+using EpicGames.UHT.Tables;
 using EpicGames.UHT.Types;
 using EpicGames.UHT.Utils;
 
@@ -41,39 +42,61 @@ namespace EpicGames.UHT.Exporters.CodeGen
 				builder.Append(HeaderCopyright);
 				builder.Append("// IWYU pragma: private, include \"").Append(HeaderFile.IncludeFilePath).Append("\"\r\n");
 
+				string strippedName = Path.GetFileNameWithoutExtension(HeaderFile.FilePath);
+				string defineName = $"{Module.ShortName.ToUpper()}_{strippedName}_generated_h".Replace('.', '_');
+
+				builder.Append("\r\n");
+				builder.Append("#ifdef ").Append(defineName).Append("\r\n");
+				builder.Append("#error \"").Append(strippedName).Append(".generated.h already included, missing '#pragma once' in ").Append(strippedName).Append(".h\"\r\n");
+				builder.Append("#endif\r\n");
+				builder.Append("#define ").Append(defineName).Append("\r\n");
+
 				// Attempt to limit the headers included. This is needed in the lower level engine code
 				// to get around circular header include issues.
+				builder.Append("\r\n");
+				if (HeaderFile.References.ExportTypes.Count > 0 && HeaderFile.References.ExportTypes.Find(x => x is not UhtEnum) == null)
 				{
-					if (HeaderFile.References.ExportTypes.Count > 0 && HeaderFile.References.ExportTypes.Find(x => x is not UhtEnum) == null)
-					{
-						builder.Append("#include \"Templates/IsUEnumClass.h\"\r\n");
-						builder.Append("#include \"UObject/ObjectMacros.h\"\r\n");
-						builder.Append("#include \"UObject/ReflectedTypeAccessors.h\"\r\n");
-					}
-					else
-					{
-						builder.Append("#include \"UObject/ObjectMacros.h\"\r\n");
-						builder.Append("#include \"UObject/ScriptMacros.h\"\r\n");
-					}
+					builder.Append("#include \"Templates/IsUEnumClass.h\"\r\n");
+					builder.Append("#include \"UObject/ObjectMacros.h\"\r\n");
+					builder.Append("#include \"UObject/ReflectedTypeAccessors.h\"\r\n");
+				}
+				else
+				{
+					builder.Append("#include \"UObject/ObjectMacros.h\"\r\n");
+					builder.Append("#include \"UObject/ScriptMacros.h\"\r\n");
 				}
 				
 				if (headerInfo.NeedsPushModelHeaders)
 				{
 					builder.Append("#include \"Net/Core/PushModel/PushModelMacros.h\"\r\n");
 				}
-				if (headerInfo.NeedsVerseHeaders)
+				if (headerInfo.NeedsVerseString)
 				{
-					builder.Append("#include \"UObject/VerseTypes.h\"\r\n");
+					builder.Append("#include \"VerseVM/VVMNativeString.h\"\r\n");
 				}
-				if (headerInfo.NeedsVerseInterop)
+				if (headerInfo.NeedsVerseValue)
+				{
+					builder.Append("#include \"VerseValue.h\"\r\n");
+				}
+				if (headerInfo.NeedsVerseCodeGen)
 				{
 					builder.Append("#include \"VerseInteropMacros.h\"\r\n");
 				}
+				if (headerInfo.NeedsVerseField)
+				{
+					builder.Append("#include \"VerseField.h\"\r\n");
+				}
+				if (headerInfo.NeedsVersePointer)
+				{
+					builder.Append("#include \"VersePointer.h\"\r\n");
+				}
+				if (headerInfo.NeedsVerseTask)
+				{
+					builder.Append("#include \"VerseTask.h\"\r\n");
+				}
+
 				builder.Append("\r\n");
 				builder.Append(DisableDeprecationWarnings).Append("\r\n");
-
-				string strippedName = Path.GetFileNameWithoutExtension(HeaderFile.FilePath);
-				string defineName = $"{Module.ShortName.ToUpper()}_{strippedName}_generated_h".Replace('.', '_');
 
 				if (HeaderFile.References.ForwardDeclarations.Count > 0)
 				{
@@ -84,17 +107,12 @@ namespace EpicGames.UHT.Exporters.CodeGen
 						sorted[index++] = forwardDeclaration;
 					}
 					Array.Sort(sorted, StringComparerUE.OrdinalIgnoreCase);
+					builder.Append("\r\n");
 					foreach (string forwardDeclaration in sorted)
 					{
 						builder.Append(forwardDeclaration).Append("\r\n");
 					}
 				}
-
-				builder.Append("#ifdef ").Append(defineName).Append("\r\n");
-				builder.Append("#error \"").Append(strippedName).Append(".generated.h already included, missing '#pragma once' in ").Append(strippedName).Append(".h\"\r\n");
-				builder.Append("#endif\r\n");
-				builder.Append("#define ").Append(defineName).Append("\r\n");
-				builder.Append("\r\n");
 
 				foreach (UhtField field in HeaderFile.References.ExportTypes)
 				{
@@ -105,33 +123,56 @@ namespace EpicGames.UHT.Exporters.CodeGen
 					{
 						if (scriptStruct.ScriptStructFlags.HasAnyFlags(EStructFlags.Native))
 						{
+							using UhtCodeBlockComment blockComment = new(builder, field);
+							using UhtMacroBlockEmitter macroBlockEmitter = new(builder, UhtDefineScopeNames.Standard, scriptStruct.DefineScope);
 							AppendScriptStruct(builder, scriptStruct);
 						}
 					}
 					else if (field is UhtFunction function)
 					{
+						using UhtCodeBlockComment blockComment = new(builder, field);
+						using UhtMacroBlockEmitter macroBlockEmitter = new(builder, UhtDefineScopeNames.Standard, function.DefineScope);
 						AppendDelegate(builder, function);
 					}
 					else if (field is UhtClass classObj)
 					{
 						if (!classObj.ClassFlags.HasAnyFlags(EClassFlags.Intrinsic))
 						{
+							using UhtCodeBlockComment blockComment = new(builder, field);
+							using UhtMacroBlockEmitter macroBlockEmitter = new(builder, UhtDefineScopeNames.Standard, classObj.DefineScope);
 							AppendClass(builder, classObj);
 						}
 					}
 				}
 
+				foreach (UhtField field in HeaderFile.References.ExportTypes)
+				{
+					if (field is UhtClass classObj)
+					{
+						if (!classObj.ClassFlags.HasAnyFlags(EClassFlags.Intrinsic) && classObj.ClassType == UhtClassType.Interface && classObj.IsVerseField)
+						{
+							using UhtCodeBlockComment blockComment = new(builder, field, "Verse Interface Proxy");
+							using UhtMacroBlockEmitter macroBlockEmitter = new(builder, UhtDefineScopeNames.Standard, classObj.DefineScope);
+							AppendNativeInterfaceVerseProxy(builder, classObj);
+						}
+					}
+				}
+
+				builder.Append("\r\n");
 				builder.Append("#undef CURRENT_FILE_ID\r\n");
-				builder.Append("#define CURRENT_FILE_ID ").Append(headerInfo.FileId).Append("\r\n\r\n\r\n");
+				builder.Append("#define CURRENT_FILE_ID ").Append(headerInfo.FileId).Append("\r\n");
 
 				foreach (UhtField field in HeaderFile.References.ExportTypes)
 				{
 					if (field is UhtEnum enumObject)
 					{
+						using UhtCodeBlockComment blockComment = new(builder, field);
+						using UhtMacroBlockEmitter macroBlockEmitter = new(builder, UhtDefineScopeNames.Standard, field.DefineScope);
 						AppendEnum(builder, enumObject);
 					}
 				}
 
+				builder.Append("\r\n");
 				builder.Append(EnableDeprecationWarnings).Append("\r\n");
 
 				if (SaveExportedHeaders)
@@ -142,7 +183,7 @@ namespace EpicGames.UHT.Exporters.CodeGen
 			}
 		}
 
-		private StringBuilder AppendScriptStruct(StringBuilder builder, UhtScriptStruct scriptStruct)
+		private static StringBuilder AppendRigVmStructInfoDefine(StringBuilder builder, UhtScriptStruct scriptStruct)
 		{
 			if (scriptStruct.RigVMStructInfo != null)
 			{
@@ -157,7 +198,7 @@ namespace EpicGames.UHT.Exporters.CodeGen
 					builder.Append("#define ").Append(scriptStruct.SourceName).Append('_').Append(methodInfo.Name).Append("() \\\r\n");
 					builder.Append('\t').Append(methodInfo.ReturnType).Append(' ').Append(scriptStruct.SourceName).Append("::Static").Append(methodInfo.Name).Append("( \\\r\n");
 					builder.Append("\t\t");
-					if (String.IsNullOrEmpty(scriptStruct.RigVMStructInfo.ExecuteContextMember))
+					if (!scriptStruct.RigVMStructInfo.HasAnyExecuteContextMember)
 					{
 						builder.Append("const ");
 					}
@@ -176,228 +217,253 @@ namespace EpicGames.UHT.Exporters.CodeGen
 				builder.Append("\r\n");
 			}
 
+			return builder;
+		}
+
+		private StringBuilder AppendRigVmStructInfoMethods(StringBuilder builder, UhtScriptStruct scriptStruct)
+		{
+			// if we have RigVM methods on this struct we need to 
+			// declare the static method as well as the stub method
+			if (scriptStruct.RigVMStructInfo != null)
+			{
+				string constPrefix = "";
+				if (!scriptStruct.RigVMStructInfo.HasAnyExecuteContextMember)
+				{
+					constPrefix = "const ";
+				}
+
+				builder.Append('\t');
+				if (!scriptStruct.ScriptStructFlags.HasAnyFlags(EStructFlags.RequiredAPI) && 
+				    (Module.Module.AlwaysExportStructs || scriptStruct.ScriptStructExportFlags.HasAnyFlags(UhtScriptStructExportFlags.MinimalAPI)))
+				{
+					builder.Append(Module.Api);
+				}
+				builder.Append("virtual const UScriptStruct* GetExecuteContextStruct() const override { return ");
+				builder.Append(scriptStruct.RigVMStructInfo.ExecuteContextType);
+				builder.Append("::StaticStruct(); } \\\r\n");
+				
+				foreach (UhtRigVMMethodInfo methodInfo in scriptStruct.RigVMStructInfo.Methods)
+				{
+					if (methodInfo.IsPredicate)
+					{
+						builder.Append('\t').Append("struct ").Append(methodInfo.Name).Append("Struct \\\r\n");
+						builder.Append("\t{ \\\r\n");
+						builder.Append("\t\t").Append(methodInfo.Name).Append("Struct(){  } \\\r\n");
+						builder.Append("\t\t").Append(methodInfo.Name).Append("Struct(FRigVMExtendedExecuteContext& InContext, FRigVMPredicateBranch InBranch){ Context = &InContext; Branch = InBranch; } \\\r\n");
+						builder.Append("\t\t").Append(methodInfo.ReturnType).Append(" Execute(\\\r\n\t\t\t");
+						builder.AppendParameterDecls(methodInfo.Parameters, false, ", \\\r\n\t\t\t", true, false);
+						builder.Append("\t\t)  \\\r\n");
+						builder.Append("\t\t{  \\\r\n");
+						builder.Append("\t\t\tif (Branch.IsValid())  \\\r\n");
+						builder.Append("\t\t\t{  \\\r\n");
+						int parameterIndex = 0;
+						foreach (UhtRigVMParameter parameter in methodInfo.Parameters)
+						{
+							string baseType = parameter.TypeOriginal().ToString();
+							if (baseType.StartsWith("const", StringComparison.Ordinal))
+							{
+								baseType = baseType[5..].Trim();
+							}
+
+							if (baseType.EndsWith("&", StringComparison.Ordinal))
+							{
+								baseType = baseType[..^1].Trim();
+							}
+							builder.Append("\t\t\t\t*(").Append(baseType).Append("*) Branch.MemoryHandles[")
+								.Append(parameterIndex++).Append("].GetData(false) = ")
+								.Append(parameter.Name).Append(";  \\\r\n");
+							
+						}
+						builder.Append("\t\t\t\tBranch.Execute(*Context);  \\\r\n");
+						builder.Append("\t\t\t\treturn *(").Append(methodInfo.ReturnType).Append("*)Branch.MemoryHandles[").Append(methodInfo.Parameters.Count).Append("].GetData(false);  \\\r\n");
+						builder.Append("\t\t\t}  \\\r\n");
+						builder.Append("\t\t\treturn ").Append(methodInfo.Name).Append('(');
+						builder.AppendParameterNames(methodInfo.Parameters, false, ", ", false, false);
+						builder.Append("); \\\r\n");
+						builder.Append("\t\t}  \\\r\n");
+						builder.Append("\tprivate: \\\r\n");
+						builder.Append("\t\tFRigVMExtendedExecuteContext* Context; \\\r\n");
+						builder.Append("\t\tFRigVMPredicateBranch Branch; \\\r\n");
+						builder.Append("\t};  \\\r\n");
+					}
+				}
+
+				foreach (UhtRigVMMethodInfo methodInfo in scriptStruct.RigVMStructInfo.Methods)
+				{
+					if (methodInfo.IsPredicate)
+					{
+						continue;
+					}
+					
+					builder.Append('\t').Append(methodInfo.DllStorage).Append(methodInfo.ReturnType).Append(' ').Append(methodInfo.Name).Append('(').Append(constPrefix).Append(scriptStruct.RigVMStructInfo.ExecuteContextType).Append("& InExecuteContext); \\\r\n");
+					builder.Append("\tstatic ").Append(methodInfo.ReturnType).Append(' ').Append(methodInfo.DllStorage).Append("Static").Append(methodInfo.Name).Append("( \\\r\n");
+					builder.Append("\t\t");
+					if (!scriptStruct.RigVMStructInfo.HasAnyExecuteContextMember)
+					{
+						builder.Append("const ");
+					}
+					builder.Append(scriptStruct.RigVMStructInfo.ExecuteContextType).Append("& ").Append(RigVMExecuteContextParamName);
+					builder.AppendParameterDecls(scriptStruct.RigVMStructInfo.Members, true, ", \\\r\n\t\t", true, false);
+
+					foreach (UhtRigVMMethodInfo predicateInfo in scriptStruct.RigVMStructInfo.Methods)
+					{
+						if (predicateInfo.IsPredicate)
+						{
+							builder.Append(", \\\r\n\t\t").Append(predicateInfo.Name).Append("Struct& ").Append(predicateInfo.Name);
+						}
+					}
+					
+					builder.Append(" \\\r\n");
+					builder.Append("\t); \\\r\n");
+
+					builder.Append("\tFORCEINLINE_DEBUGGABLE static ").Append(methodInfo.ReturnType).Append(" RigVM").Append(methodInfo.Name).Append("( \\\r\n");
+					builder.Append("\t\t");
+					builder.Append(RigVMExecuteContextDeclaration).Append(", \\\r\n");
+					builder.Append("\t\tFRigVMMemoryHandleArray RigVMMemoryHandles, \\\r\n");
+					builder.Append("\t\tFRigVMPredicateBranchArray RigVMBranches \\\r\n");
+					builder.Append("\t) \\\r\n");
+					builder.Append("\t{ \\\r\n");
+
+					if (scriptStruct.RigVMStructInfo.Members.Count > 0)
+					{
+						int operandIndex = 0;
+						foreach (UhtRigVMParameter parameter in scriptStruct.RigVMStructInfo.Members)
+						{
+							string paramTypeOriginal = parameter.TypeOriginal(true);
+							string paramNameOriginal = parameter.NameOriginal(false);
+							string additionalParameters = String.Empty;
+							if (parameter.IsLazy || (!parameter.Input && !parameter.Output && !parameter.Singleton))
+							{
+								additionalParameters = ", RigVMExecuteContext.GetSlice().GetIndex()";
+							}
+
+							string getDataMethod = "GetData";
+							if (parameter.IsLazy)
+							{
+								getDataMethod = $"GetDataLazily<{parameter.TypeOriginal(false, false)}>";
+							}
+
+							if (parameter.IsArray)
+							{
+								string extendedType = parameter.ExtendedType();
+
+								if (!parameter.IsLazy)
+								{
+									builder
+										.Append("\t\tTArray")
+										.Append(extendedType)
+										.Append("& ")
+										.Append(paramNameOriginal)
+										.Append(" = ")
+										.Append("*(TArray")
+										.Append(extendedType)
+										.Append("*)");
+								}
+								else
+								{
+									builder
+										.Append("\t\tconst ")
+										.Append(paramTypeOriginal)
+										.Append("& ")
+										.Append(paramNameOriginal)
+										.Append(" = ");
+								}
+
+								builder
+									.Append("RigVMMemoryHandles[")
+									.Append(operandIndex)
+									.Append("].")
+									.Append(getDataMethod)
+									.Append("(false")
+									.Append(additionalParameters)
+									.Append("); \\\r\n");
+								operandIndex++;
+							}
+							else
+							{
+								string variableType = parameter.TypeVariableRef(true);
+								string extractedType = parameter.TypeOriginal();
+
+								if (parameter.IsEnumAsByte)
+								{
+									extractedType = parameter.TypeOriginal(true);
+								}
+
+								builder
+									.Append("\t\t")
+									.Append(variableType)
+									.Append(' ')
+									.Append(paramNameOriginal)
+									.Append(" = ");
+
+								if (!parameter.IsLazy)
+								{
+									builder
+										.Append("*(")
+										.Append(extractedType)
+										.Append("*)");
+								}
+
+								builder
+									.Append("RigVMMemoryHandles[")
+									.Append(operandIndex)
+									.Append("].")
+									.Append(getDataMethod)
+									.Append("(false")
+									.Append(additionalParameters)
+									.Append("); \\\r\n");
+								operandIndex++;
+							}
+						}
+						builder.Append("\t\t \\\r\n");
+					}
+
+					int predicateId = 0;
+					foreach (UhtRigVMMethodInfo predicateInfo in scriptStruct.RigVMStructInfo.Methods)
+					{
+						if (predicateInfo.IsPredicate)
+						{
+							builder.Append("\t\t").Append(predicateInfo.Name).Append("Struct ").Append(predicateInfo.Name).Append("Predicate(RigVMExecuteContext, RigVMBranches[").Append(predicateId++).Append("]); \\\r\n");
+						}
+					}
+					
+					builder.Append("\t\t").Append(methodInfo.ReturnPrefix()).Append("Static").Append(methodInfo.Name).Append("( \\\r\n");
+					builder.Append("\t\t\tRigVMExecuteContext.GetPublicData<").Append(scriptStruct.RigVMStructInfo.ExecuteContextType).Append(">()");
+					builder.AppendParameterNames(scriptStruct.RigVMStructInfo.Members, true, ", \\\r\n\t\t\t", false);
+					foreach (UhtRigVMMethodInfo predicateInfo in scriptStruct.RigVMStructInfo.Methods)
+					{
+						if (predicateInfo.IsPredicate)
+						{
+							builder.Append(", \\\r\n\t\t\t").Append(predicateInfo.Name).Append("Predicate");
+						}
+					}
+					builder.Append(" \\\r\n");
+					builder.Append("\t\t); \\\r\n");
+					builder.Append("\t} \\\r\n");
+				}
+			}
+
+			return builder;
+		}
+
+		private StringBuilder AppendScriptStruct(StringBuilder builder, UhtScriptStruct scriptStruct)
+		{
+			AppendRigVmStructInfoDefine(builder, scriptStruct);
+			
 			if (scriptStruct.ScriptStructFlags.HasAnyFlags(EStructFlags.Native))
 			{
 				using (UhtMacroCreator macro = new(builder, this, scriptStruct, GeneratedBodyMacroSuffix))
 				{
 					builder.Append("\tfriend struct Z_Construct_UScriptStruct_").Append(scriptStruct.SourceName).Append("_Statics; \\\r\n");
 					builder.Append('\t');
-					if (!scriptStruct.ScriptStructFlags.HasAnyFlags(EStructFlags.RequiredAPI))
+					if (!scriptStruct.ScriptStructFlags.HasAnyFlags(EStructFlags.RequiredAPI) && 
+					    (Module.Module.AlwaysExportStructs || scriptStruct.ScriptStructExportFlags.HasAnyFlags(UhtScriptStructExportFlags.MinimalAPI)))
 					{
 						builder.Append(Module.Api);
 					}
 					builder.Append("static class UScriptStruct* StaticStruct(); \\\r\n");
 
-					// if we have RigVM methods on this struct we need to 
-					// declare the static method as well as the stub method
-					if (scriptStruct.RigVMStructInfo != null)
-					{
-						string constPrefix = "";
-						if (String.IsNullOrEmpty(scriptStruct.RigVMStructInfo.ExecuteContextMember))
-						{
-							constPrefix = "const ";
-						}
-						
-						foreach (UhtRigVMMethodInfo methodInfo in scriptStruct.RigVMStructInfo.Methods)
-						{
-							if (methodInfo.IsPredicate)
-							{
-								builder.Append('\t').Append("struct ").Append(methodInfo.Name).Append("Struct \\\r\n");
-								builder.Append("\t{ \\\r\n");
-								builder.Append("\t\t").Append(methodInfo.Name).Append("Struct(){  } \\\r\n");
-								builder.Append("\t\t").Append(methodInfo.Name).Append("Struct(FRigVMExtendedExecuteContext& InContext, FRigVMPredicateBranch InBranch){ Context = &InContext; Branch = InBranch; } \\\r\n");
-								builder.Append("\t\t").Append(methodInfo.ReturnType).Append(" Execute(\\\r\n\t\t\t");
-								builder.AppendParameterDecls(methodInfo.Parameters, false, ", \\\r\n\t\t\t", true, false);
-								builder.Append("\t\t)  \\\r\n");
-								builder.Append("\t\t{  \\\r\n");
-								builder.Append("\t\t\tif (Branch.IsValid())  \\\r\n");
-								builder.Append("\t\t\t{  \\\r\n");
-								int parameterIndex = 0;
-								foreach (UhtRigVMParameter parameter in methodInfo.Parameters)
-								{
-									string baseType = parameter.TypeOriginal().ToString();
-									if (baseType.StartsWith("const", StringComparison.Ordinal))
-									{
-										baseType = baseType[5..].Trim();
-									}
-
-									if (baseType.EndsWith("&", StringComparison.Ordinal))
-									{
-										baseType = baseType[..^1].Trim();
-									}
-									builder.Append("\t\t\t\t*(").Append(baseType).Append("*) Branch.MemoryHandles[")
-										.Append(parameterIndex++).Append("].GetData(false) = ")
-										.Append(parameter.Name).Append(";  \\\r\n");
-									
-								}
-								builder.Append("\t\t\t\tBranch.Execute(*Context);  \\\r\n");
-								builder.Append("\t\t\t\treturn *(").Append(methodInfo.ReturnType).Append("*)Branch.MemoryHandles[").Append(methodInfo.Parameters.Count).Append("].GetData(false);  \\\r\n");
-								builder.Append("\t\t\t}  \\\r\n");
-								builder.Append("\t\t\treturn ").Append(methodInfo.Name).Append('(');
-								builder.AppendParameterNames(methodInfo.Parameters, false, ", ", false, false);
-								builder.Append("); \\\r\n");
-								builder.Append("\t\t}  \\\r\n");
-								builder.Append("\tprivate: \\\r\n");
-								builder.Append("\t\tFRigVMExtendedExecuteContext* Context; \\\r\n");
-								builder.Append("\t\tFRigVMPredicateBranch Branch; \\\r\n");
-								builder.Append("\t};  \\\r\n");
-							}
-						}
-
-						foreach (UhtRigVMMethodInfo methodInfo in scriptStruct.RigVMStructInfo.Methods)
-						{
-							if (methodInfo.IsPredicate)
-							{
-								continue;
-							}
-							
-							builder.Append('\t').Append(methodInfo.ReturnType).Append(' ').Append(methodInfo.Name).Append('(').Append(constPrefix).Append(scriptStruct.RigVMStructInfo.ExecuteContextType).Append("& InExecuteContext); \\\r\n");
-							builder.Append("\tstatic ").Append(methodInfo.ReturnType).Append(" Static").Append(methodInfo.Name).Append("( \\\r\n");
-							builder.Append("\t\t");
-							if (String.IsNullOrEmpty(scriptStruct.RigVMStructInfo.ExecuteContextMember))
-							{
-								builder.Append("const ");
-							}
-							builder.Append(scriptStruct.RigVMStructInfo.ExecuteContextType).Append("& ").Append(RigVMExecuteContextParamName);
-							builder.AppendParameterDecls(scriptStruct.RigVMStructInfo.Members, true, ", \\\r\n\t\t", true, false);
-
-							foreach (UhtRigVMMethodInfo predicateInfo in scriptStruct.RigVMStructInfo.Methods)
-							{
-								if (predicateInfo.IsPredicate)
-								{
-									builder.Append(", \\\r\n\t\t").Append(predicateInfo.Name).Append("Struct& ").Append(predicateInfo.Name);
-								}
-							}
-							
-							builder.Append(" \\\r\n");
-							builder.Append("\t); \\\r\n");
-
-							builder.Append("\tFORCEINLINE_DEBUGGABLE static ").Append(methodInfo.ReturnType).Append(" RigVM").Append(methodInfo.Name).Append("( \\\r\n");
-							builder.Append("\t\t");
-							builder.Append(RigVMExecuteContextDeclaration).Append(", \\\r\n");
-							builder.Append("\t\tFRigVMMemoryHandleArray RigVMMemoryHandles, \\\r\n");
-							builder.Append("\t\tFRigVMPredicateBranchArray RigVMBranches \\\r\n");
-							builder.Append("\t) \\\r\n");
-							builder.Append("\t{ \\\r\n");
-
-							if (scriptStruct.RigVMStructInfo.Members.Count > 0)
-							{
-								int operandIndex = 0;
-								foreach (UhtRigVMParameter parameter in scriptStruct.RigVMStructInfo.Members)
-								{
-									string paramTypeOriginal = parameter.TypeOriginal(true);
-									string paramNameOriginal = parameter.NameOriginal(false);
-									string additionalParameters = String.Empty;
-									if (parameter.IsLazy || (!parameter.Input && !parameter.Output && !parameter.Singleton))
-									{
-										additionalParameters = ", RigVMExecuteContext.GetSlice().GetIndex()";
-									}
-
-									string getDataMethod = "GetData";
-									if (parameter.IsLazy)
-									{
-										getDataMethod = $"GetDataLazily<{parameter.TypeOriginal(false, false)}>";
-									}
-
-									if (parameter.IsArray)
-									{
-										string extendedType = parameter.ExtendedType();
-
-										if (!parameter.IsLazy)
-										{
-											builder
-												.Append("\t\tTArray")
-												.Append(extendedType)
-												.Append("& ")
-												.Append(paramNameOriginal)
-												.Append(" = ")
-												.Append("*(TArray")
-												.Append(extendedType)
-												.Append("*)");
-										}
-										else
-										{
-											builder
-												.Append("\t\tconst ")
-												.Append(paramTypeOriginal)
-												.Append("& ")
-												.Append(paramNameOriginal)
-												.Append(" = ");
-										}
-
-										builder
-											.Append("RigVMMemoryHandles[")
-											.Append(operandIndex)
-											.Append("].")
-											.Append(getDataMethod)
-											.Append("(false")
-											.Append(additionalParameters)
-											.Append("); \\\r\n");
-										operandIndex++;
-									}
-									else
-									{
-										string variableType = parameter.TypeVariableRef(true);
-										string extractedType = parameter.TypeOriginal();
-
-										if (parameter.IsEnumAsByte)
-										{
-											extractedType = parameter.TypeOriginal(true);
-										}
-
-										builder
-											.Append("\t\t")
-											.Append(variableType)
-											.Append(' ')
-											.Append(paramNameOriginal)
-											.Append(" = ");
-
-										if (!parameter.IsLazy)
-										{
-											builder
-												.Append("*(")
-												.Append(extractedType)
-												.Append("*)");
-										}
-
-										builder
-											.Append("RigVMMemoryHandles[")
-											.Append(operandIndex)
-											.Append("].")
-											.Append(getDataMethod)
-											.Append("(false")
-											.Append(additionalParameters)
-											.Append("); \\\r\n");
-										operandIndex++;
-									}
-								}
-								builder.Append("\t\t \\\r\n");
-							}
-
-							int predicateId = 0;
-							foreach (UhtRigVMMethodInfo predicateInfo in scriptStruct.RigVMStructInfo.Methods)
-							{
-								if (predicateInfo.IsPredicate)
-								{
-									builder.Append("\t\t").Append(predicateInfo.Name).Append("Struct ").Append(predicateInfo.Name).Append("Predicate(RigVMExecuteContext, RigVMBranches[").Append(predicateId++).Append("]); \\\r\n");
-								}
-							}
-							
-							builder.Append("\t\t").Append(methodInfo.ReturnPrefix()).Append("Static").Append(methodInfo.Name).Append("( \\\r\n");
-							builder.Append("\t\t\tRigVMExecuteContext.GetPublicData<").Append(scriptStruct.RigVMStructInfo.ExecuteContextType).Append(">()");
-							builder.AppendParameterNames(scriptStruct.RigVMStructInfo.Members, true, ", \\\r\n\t\t\t", false);
-							foreach (UhtRigVMMethodInfo predicateInfo in scriptStruct.RigVMStructInfo.Methods)
-							{
-								if (predicateInfo.IsPredicate)
-								{
-									builder.Append(", \\\r\n\t\t\t").Append(predicateInfo.Name).Append("Predicate");
-								}
-							}
-							builder.Append(" \\\r\n");
-							builder.Append("\t\t); \\\r\n");
-							builder.Append("\t} \\\r\n");
-						}
-					}
+					AppendRigVmStructInfoMethods(builder, scriptStruct);
 
 					if (scriptStruct.SuperScriptStruct != null)
 					{
@@ -412,24 +478,194 @@ namespace EpicGames.UHT.Exporters.CodeGen
 							.Append(", ")
 							.Append(fastArrayProperty.SourceName)
 							.Append(", ");
-						if (!scriptStruct.ScriptStructFlags.HasAnyFlags(EStructFlags.RequiredAPI))
+						if (!scriptStruct.ScriptStructFlags.HasAnyFlags(EStructFlags.RequiredAPI) && 
+						    (Module.Module.AlwaysExportStructs || scriptStruct.ScriptStructExportFlags.HasAnyFlags(UhtScriptStructExportFlags.MinimalAPI)))
 						{
 							builder.Append(Module.Api);
 						}
 						builder.Append("); \\\r\n");
 					}
+
+					if (scriptStruct.MetaData.ContainsKey(UhtNames.StateStreamStaticState) || scriptStruct.MetaData.ContainsKey(UhtNames.StateStreamDynamicState))
+					{
+						builder.Append("\tenum Fields \\\r\n");
+						builder.Append("\t{ \\\r\n");
+						int enumValue = 1;
+						foreach (UhtProperty property in scriptStruct.Properties)
+						{
+							builder.Append("\t\tField_").Append(property.SourceName).Append(" = ").Append(enumValue).Append(", \\\r\n");
+							enumValue = enumValue << 1;
+						}
+						builder.Append("\t}; \\\r\n");
+
+						builder.Append("\tuint32 ModifiedFlags = 0; \\\r\n");
+
+						builder.Append('\t').Append(scriptStruct.SourceName).Append("() = default; \\\r\n");
+
+						builder.Append('\t').Append(scriptStruct.SourceName).Append("(FStateStreamCopyContext& Context, const ").Append(scriptStruct.SourceName).Append("& Other) \\\r\n");
+						bool isFirst = true;
+
+						builder.Append(isFirst ? "\t:\t" : "\t,\t").Append("ModifiedFlags(Other.ModifiedFlags) \\\r\n");
+						isFirst = false;
+
+						bool hasHandles = false;
+
+						foreach (UhtProperty property in scriptStruct.Properties)
+						{
+							builder.Append(isFirst ? "\t:\t" : "\t,\t").Append(property.SourceName).Append('(');
+							if (property is UhtStructProperty structProperty)
+							{
+								if (structProperty.ScriptStruct.MetaData.ContainsKey(UhtNames.StateStreamHandle))
+								{
+									hasHandles = true;
+									builder.Append("Context, ");
+								}
+							}
+							builder.Append("Other.").Append(property.SourceName);
+							builder.Append(") \\\r\n");
+							isFirst = false;
+						}
+
+						builder.Append("\t{} \\\r\n");
+
+						foreach (UhtProperty property in scriptStruct.Properties)
+						{
+							string propName = property.SourceName;
+							bool isBoolWithB = (property is UhtBoolProperty && propName.StartsWith("b", StringComparison.Ordinal));
+							string cleanPropName = isBoolWithB ? propName[1..] : propName;
+							builder.Append("\tinline bool ").Append(cleanPropName).Append("Modified() const { return !!(ModifiedFlags & Field_"). Append(propName).Append("); } \\\r\n");
+
+							builder.Append("\tinline void Set").Append(cleanPropName).Append("(const ");
+							property.AppendText(builder, UhtPropertyTextType.Generic);
+							builder.Append("& In) { ").Append(propName).Append(" = In; ModifiedFlags |= Field_").Append(propName).Append("; } \\\r\n");
+
+							if (isBoolWithB)
+							{
+								builder.Append("\tinline bool Get").Append(cleanPropName).Append("() const { return ").Append(propName).Append("; } \\\r\n");
+							}
+							else
+							{
+								builder.Append("\tinline const ");
+								property.AppendText(builder, UhtPropertyTextType.Generic);
+								builder.Append("& Get").Append(propName).Append("() const { return ").Append(propName).Append("; } \\\r\n");
+							}
+						}
+
+						int dependencyCount = 0;
+						builder.Append("\tuint32 GetDependencies(FStateStreamHandle** OutHandles, uint32 Capacity) \\\r\n");
+						builder.Append("\t{ \\\r\n");
+						if (hasHandles)
+						{
+							foreach (UhtProperty property in scriptStruct.Properties)
+							{
+								if (property is UhtStructProperty structProperty)
+								{
+									if (structProperty.ScriptStruct.MetaData.ContainsKey(UhtNames.StateStreamHandle))
+									{
+										builder.Append("\t\tOutHandles[").Append(dependencyCount++).Append("] = &").Append(property.SourceName).Append("; \\\r\n");
+									}
+								}
+							}
+						}
+						builder.Append("\t\treturn ").Append(dependencyCount).Append("; \\\r\n");
+						builder.Append("\t} \\\r\n");
+
+						builder.Append("\tvoid Apply(FStateStreamCopyContext& Context, const ").Append(scriptStruct.SourceName).Append("& Other) \\\r\n");
+						builder.Append("\t{ \\\r\n");
+						foreach (UhtProperty property in scriptStruct.Properties)
+						{
+							string propName = property.SourceName;
+							bool isBoolWithB = (property is UhtBoolProperty && propName.StartsWith("b", StringComparison.Ordinal));
+							string cleanPropName = isBoolWithB ? propName[1..] : propName;
+
+							builder.Append("\t\tif (Other.").Append(cleanPropName).Append("Modified()");
+							builder.Append(" && !StateStreamEquals(").Append(propName).Append(", Other.").Append(propName);
+							builder.Append(")) \\\r\n");
+							builder.Append("\t\t{ \\\r\n");
+
+							bool assignHandled = false;
+							if (property is UhtStructProperty structProperty)
+							{
+								if (structProperty.ScriptStruct.MetaData.ContainsKey(UhtNames.StateStreamHandle))
+								{
+									builder.Append("\t\t\t").Append(propName).Append(".Apply(Context, Other.").Append(propName).Append("); \\\r\n");
+									assignHandled = true;
+								}
+							}
+							if (!assignHandled)
+							{
+								builder.Append("\t\t\t").Append(propName).Append(" = Other.").Append(propName).Append("; \\\r\n");
+							}
+							builder.Append("\t\t\tModifiedFlags |= Field_").Append(propName).Append("; \\\r\n");
+							builder.Append("\t\t} \\\r\n");
+						}
+						builder.Append("\t} \\\r\n");
+
+						builder.Append("\tvoid Interpolate(FStateStreamInterpolateContext& Context, const ").Append(scriptStruct.SourceName).Append("& From, const ").Append(scriptStruct.SourceName).Append("& To) \\\r\n");
+						builder.Append("\t{ \\\r\n");
+						builder.Append("\t\tModifiedFlags = 0; \\\r\n");
+						foreach (UhtProperty property in scriptStruct.Properties)
+						{
+							string propName = property.SourceName;
+							bool isBool = property is UhtBoolProperty;
+							bool isBoolWithB = isBool && propName.StartsWith("b", StringComparison.Ordinal);
+							string cleanPropName = isBoolWithB ? propName[1..] : propName;
+
+							builder.Append("\t\tif (To.").Append(cleanPropName).Append("Modified()) \\\r\n");
+							builder.Append("\t\t{ \\\r\n");
+							builder.Append("\t\t\tModifiedFlags |= Field_").Append(propName).Append("; \\\r\n");
+
+							bool assignHandled = false;
+							if (property is UhtStructProperty structProperty)
+							{
+								if (structProperty.ScriptStruct.MetaData.ContainsKey(UhtNames.StateStreamHandle))
+								{
+									builder.Append("\t\t\t").Append(propName).Append(".Apply(Context, To.").Append(propName).Append("); \\\r\n");
+									assignHandled = true;
+								}
+							}
+							if (!assignHandled)
+							{
+								if (isBool)
+								{
+									builder.Append("\t\t\t").Append(propName).Append(" = To.").Append(propName).Append(";\\\r\n");
+								}
+								else
+								{
+									builder.Append("\t\t\tStateStreamInterpolate(Context, ").Append(propName).Append(", From.").Append(propName).Append(", To.").Append(propName).Append("); \\\r\n");
+								}
+							}
+							builder.Append("\t\t} \\\r\n");
+						}
+						builder.Append("\t} \\\r\n");
+					}
+					else if (scriptStruct.MetaData.ContainsKey(UhtNames.StateStreamHandle))
+					{
+						ReadOnlySpan<char> shortName = scriptStruct.SourceName.AsSpan(1, scriptStruct.SourceName.Length - 7);
+						builder.Append("\tDECLARE_STATESTREAM_HANDLE(").Append(shortName).Append(") \\\r\n");
+					}
+					
+					Session.Tables!.CodeGeneratorInjectorTable.Inject(builder, scriptStruct, UhtCodeGeneratorInjectionLocation.GeneratedMacro);
 				}
 
-				// Forward declare the StaticStruct specialization in the header
-				builder.Append("template<> ").Append(Module.Api).Append("UScriptStruct* StaticStruct<struct ").Append(scriptStruct.SourceName).Append(">();\r\n");
-				builder.Append("\r\n");
+				// For back compat we still need to forward declare the struct here
+				builder.Append("struct ").Append(scriptStruct.SourceName).Append(";\r\n");
 
 				// Verse declarations
 				if (scriptStruct.IsVerseField)
 				{
-					builder.Append("VUHT_DECLARE_STRUCT_RUNTIME_TRAITS(struct ").Append(scriptStruct.SourceName).Append(")\r\n");
-					builder.Append("\r\n");
+					if (!scriptStruct.FieldExportFlags.HasAnyFlags(UhtFieldExportFlags.NoVerseAlias))
+					{
+						builder.Append("namespace verse { using ").Append(scriptStruct.EngineName).Append(" = ").Append(scriptStruct.SourceName).Append("; }\r\n");
+					}
+					builder
+						.Append("V_DECLARE_STRUCT_RUNTIME_TRAITS(, ")
+						.Append(scriptStruct.SourceName).Append(", \"")
+						.AppendVerseUEPackageName(scriptStruct).Append("\", \"")
+						.AppendVersePath(scriptStruct, UhtVerseFullNameMode.Default).Append("\")\r\n");
 				}
+
+				Session.Tables!.CodeGeneratorInjectorTable.Inject(builder, scriptStruct, UhtCodeGeneratorInjectionLocation.Header);
 			}
 			return builder;
 		}
@@ -481,10 +717,25 @@ namespace EpicGames.UHT.Exporters.CodeGen
 			if (enumObj.CppForm == UhtEnumCppForm.EnumClass || enumObj.UnderlyingType != UhtEnumUnderlyingType.Unspecified)
 			{	
 				// Forward declare the StaticEnum<> specialization for enum classes
-				builder.Append("template<> ").Append(Module.Api).Append("UEnum* StaticEnum<").Append(enumObj.CppType).Append(">();\r\n");
-				builder.Append("\r\n");
+				if (Module.Module.AlwaysExportEnums || enumObj.EnumExportFlags.HasAnyFlags(UhtEnumExportFlags.MinimalAPI))
+				{
+					builder.Append("template<> ").Append(Module.Api).Append("UEnum* StaticEnum<").Append(enumObj.CppType).Append(">();\r\n");
+				}
+				else
+				{
+					builder.Append("template<> ").Append("UEnum* StaticEnum<").Append(enumObj.CppType).Append(">();\r\n");
+				}
 			}
 
+			// Verse declarations
+			if (enumObj.IsVerseField)
+			{
+				if (!enumObj.FieldExportFlags.HasAnyFlags(UhtFieldExportFlags.NoVerseAlias))
+				{
+					builder.Append("namespace verse { using ").Append(enumObj.EngineName).Append(" = ::").Append(enumObj.SourceName).Append("; }\r\n");
+				}
+				builder.Append("V_DECLARE_IMPORTED_ENUM(").Append(Module.Api.TrimEnd()).Append(", ").Append(enumObj.SourceName).Append(");\r\n");
+			}
 			return builder;
 		}
 
@@ -549,6 +800,12 @@ namespace EpicGames.UHT.Exporters.CodeGen
 			// Output the RPC methods
 			AppendRpcFunctions(builder, classObj, alternateUsesLegacy, rpcFunctions);
 
+			// Collect the verse native callable functions
+			UhtUsedDefineScopes<UhtFunction> verseNativeCallableFunctions = new(classObj.Functions.Where(x => x.FunctionExportFlags.HasAnyFlags(UhtFunctionExportFlags.VerseNativeCallable)));
+
+			// Output the verse native callback functions
+			AppendVerseNativeCallableFunctions(builder, classObj, verseNativeCallableFunctions);
+
 			// Output property accessors
 			IEnumerable<UhtProperty> getterSetterProperties = classObj.Properties.Where(x => x.PropertyExportFlags.HasAnyFlags(UhtPropertyExportFlags.GetterFound | UhtPropertyExportFlags.SetterFound));
 			AppendPropertyAccessors(builder, classObj, getterSetterProperties);
@@ -570,6 +827,9 @@ namespace EpicGames.UHT.Exporters.CodeGen
 				AppendSerializer(builder, classObj, api, UhtSerializerArchiveType.Archive, "DECLARE_FARCHIVE_SERIALIZER");
 				AppendSerializer(builder, classObj, api, UhtSerializerArchiveType.StructuredArchiveRecord, "DECLARE_FSTRUCTUREDARCHIVE_SERIALIZER");
 			}
+
+			// Declaration of globla function fetching UClass of type
+			builder.Append(classObj.Module.Api).Append("UClass* ").Append(ObjectInfos[classObj.ObjectTypeIndex].UnregisteredSingletonName).Append("();\r\n\r\n");
 
 			if (classObj.ClassFlags.HasAnyFlags(EClassFlags.Interface))
 			{
@@ -620,8 +880,14 @@ namespace EpicGames.UHT.Exporters.CodeGen
 				}
 
 				AppendProlog(builder, classObj);
-				AppendGeneratedBodyMacroBlock(builder, classObj, nativeInterface!, alternateUsesLegacy, rpcFunctions, autoGetterSetterProperties, 
-					sparseScriptStructs.Any(), sparseProperties, getterSetterProperties, hasCallbacks, null);
+				AppendGeneratedBodyMacroBlock(builder, classObj, nativeInterface!, alternateUsesLegacy, rpcFunctions, verseNativeCallableFunctions,
+					autoGetterSetterProperties, sparseScriptStructs.Any(), sparseProperties, getterSetterProperties, hasCallbacks, null);
+
+				// For interfaces, the VINTERFACES macro generates nothing
+				if (classObj.VerseInterfacesLine != 0)
+				{
+					using UhtMacroCreator macro = new(builder, this, classObj.VerseInterfacesLine, VInterfacesMacroSuffix);
+				}
 			}
 			else
 			{
@@ -645,13 +911,74 @@ namespace EpicGames.UHT.Exporters.CodeGen
 				AppendFieldNotify(builder, classObj);
 				AppendAutoGettersSetters(builder, classObj, autoGetterSetterProperties);
 				AppendProlog(builder, classObj);
-				AppendGeneratedBodyMacroBlock(builder, classObj, classObj, usesLegacy, rpcFunctions, autoGetterSetterProperties, 
-					sparseScriptStructs.Any(), sparseProperties, getterSetterProperties, hasCallbacks, usesLegacy ? "GENERATED_UCLASS_BODY" : null);
+				AppendGeneratedBodyMacroBlock(builder, classObj, classObj, usesLegacy, rpcFunctions, verseNativeCallableFunctions,
+					autoGetterSetterProperties, sparseScriptStructs.Any(), sparseProperties, getterSetterProperties, hasCallbacks, 
+					usesLegacy ? "GENERATED_UCLASS_BODY" : null);
 			}
 
-			// Forward declare the StaticClass specialization in the header
-			builder.Append("template<> ").Append(Module.Api).Append("UClass* StaticClass<class ").Append(classObj.SourceName).Append(">();\r\n");
+			// For back compat we still need to forward declare the class here
+			builder.Append("class ").Append(classObj.SourceName).Append(";\r\n");
+			
+			// Verse declarations
+			if (classObj.IsVerseField)
+			{
+				if (!classObj.FieldExportFlags.HasAnyFlags(UhtFieldExportFlags.NoVerseAlias))
+				{
+					if (classObj.ClassType == UhtClassType.Class)
+					{
+						builder.Append("namespace verse { using ").Append(classObj.EngineName).Append(" = ").AppendClassSourceNameOrInterfaceProxyName(classObj).Append("; }\r\n");
+					}
+				}
+			}
+
+			Session.Tables!.CodeGeneratorInjectorTable.Inject(builder, classObj, UhtCodeGeneratorInjectionLocation.Header);
 			builder.Append("\r\n");
+			return builder;
+		}
+
+		private static StringBuilder AppendNativeInterfaceVerseProxy(StringBuilder builder, UhtClass classObj)
+		{
+			builder.Append("class ").AppendClassSourceNameOrInterfaceProxyName(classObj).Append("\r\n");
+			builder.Append("{\r\n");
+			builder.Append("public:\r\n");
+			builder.Append("\tusing StaticClassType = ").Append(classObj.SourceName).Append(";\r\n");
+			foreach (UhtClass baseClass in classObj.FlattenedVerseInterfaces)
+			{
+				AppendNativeInterfaceVerseProxyFunctions(builder, baseClass.AlternateObject as UhtClass);
+			}
+			AppendNativeInterfaceVerseProxyFunctions(builder, classObj);
+			builder.Append('\t').AppendClassSourceNameOrInterfaceProxyName(classObj).Append("(const TNonNullPtr<UObject>& InSelf) : Self(InSelf) {}\r\n");
+			builder.Append("\tUObject* _getUObject() const { return Self; }\r\n");
+			builder.Append('\t').AppendClassSourceNameOrInterfaceProxyName(classObj).Append("* operator->() { return this; }\r\n");
+			builder.Append("private:\r\n");
+			builder.Append("\tTNonNullPtr<UObject> Self;\r\n");
+			builder.Append("};\r\n");
+			foreach (UhtClass baseClass in classObj.FlattenedVerseInterfaces)
+			{
+				builder
+					.Append("template<> struct TIsSubinterfaceOf<")
+					.AppendClassSourceNameOrInterfaceProxyName(baseClass)
+					.Append(", ")
+					.AppendClassSourceNameOrInterfaceProxyName(classObj)
+					.Append("> { enum { Value = true }; };\r\n");
+			}
+
+			if (!classObj.FieldExportFlags.HasAnyFlags(UhtFieldExportFlags.NoVerseAlias))
+			{
+				builder.Append("namespace verse { using ").Append(classObj.EngineName).Append(" = ").AppendClassSourceNameOrInterfaceProxyName(classObj).Append("; }\r\n");
+			}
+			return builder;
+		}
+
+		private static StringBuilder AppendNativeInterfaceVerseProxyFunctions(StringBuilder builder, UhtClass? classObj)
+		{
+			if (classObj != null)
+			{
+				UhtUsedDefineScopes<UhtFunction> verseNativeCallableFunctions = new(classObj.Functions.Where(x => x.FunctionExportFlags.HasAnyFlags(UhtFunctionExportFlags.VerseNativeCallable)));
+				builder.Append("\t// Verse native callable thunks for ").Append(classObj.SourceName).Append("\r\n");
+				AppendVerseNativeCallableProxyFunctions(builder, classObj, verseNativeCallableFunctions);
+				builder.Append("\r\n");
+			}
 			return builder;
 		}
 
@@ -683,7 +1010,7 @@ namespace EpicGames.UHT.Exporters.CodeGen
 					// UE_FIELD_NOTIFICATION_DECLARE_FIELD
 					foreach (UhtType notifyType in filteredTypes)
 					{
-						builder.Append("\tUE_FIELD_NOTIFICATION_DECLARE_FIELD(").Append(GetNotifyTypeName(notifyType)).Append(") \\\r\n");
+						builder.Append("\tUE_FIELD_NOTIFICATION_DECLARE_FIELD(").Append(GetNotifyTypeName(notifyType)).Append(',').Append(Module.Api).Append(") \\\r\n");
 					}
 
 					// UE_FIELD_NOTIFICATION_DECLARE_ENUM_FIELD
@@ -712,7 +1039,7 @@ namespace EpicGames.UHT.Exporters.CodeGen
 				return builder;
 			}
 
-			return builder.AppendMultiMacros(autoGetterSetterProperties, UhtDefineScopeNames.Standard, this, classObj, AutoGettersSettersMacroSuffix,
+			return builder.AppendMultiScopedMacros(autoGetterSetterProperties, UhtDefineScopeNames.Standard, this, classObj, AutoGettersSettersMacroSuffix,
 				(builder, properties) =>
 				{
 					foreach (UhtProperty property in properties)
@@ -754,7 +1081,7 @@ namespace EpicGames.UHT.Exporters.CodeGen
 
 			AppendSparseStructDeclarations(builder, classObj, sparseScriptStructs);
 
-			builder.AppendMultiMacros(sparseProperties, UhtDefineScopeNames.Standard, this, classObj, SparseDataPropertyAccessorsMacroSuffix, 
+			builder.AppendMultiScopedMacros(sparseProperties, UhtDefineScopeNames.Standard, this, classObj, SparseDataPropertyAccessorsMacroSuffix, 
 				(builder, properties) =>
 				{
 					foreach (UhtProperty property in properties)
@@ -790,7 +1117,10 @@ namespace EpicGames.UHT.Exporters.CodeGen
 				{
 					string sparseDataType = sparseScriptStruct.EngineName;
 
+					builder.Append("UE_DEPRECATED(5.6, \"Use (preferably) Get").Append(sparseDataType).Append("(EGetSparseClassDataMethod::ArchetypeIfNull), or GetMutable").Append(sparseDataType).Append("() instead if you need to mutate the sparse class data (best avoided at runtime)\")\\\r\n");
 					builder.Append(api).Append('F').Append(sparseDataType).Append("* Get").Append(sparseDataType).Append("() const; \\\r\n");
+
+					builder.Append(api).Append('F').Append(sparseDataType).Append("* GetMutable").Append(sparseDataType).Append("() const; \\\r\n");
 					builder.Append(api).Append("const F").Append(sparseDataType).Append("* Get").Append(sparseDataType).Append("(EGetSparseClassDataMethod GetMethod) const; \\\r\n");
 					builder.Append(api).Append("static UScriptStruct* StaticGet").Append(sparseDataType).Append("ScriptStruct(); \\\r\n");
 				}
@@ -801,7 +1131,7 @@ namespace EpicGames.UHT.Exporters.CodeGen
 
 		private StringBuilder AppendRpcFunctions(StringBuilder builder, UhtClass classObj, bool usesLegacy, UhtUsedDefineScopes<UhtFunction> functions)
 		{
-			builder.AppendMultiMacros(functions, UhtDefineScopeNames.WithEditor, this, classObj, usesLegacy ? RpcWrappersMacroSuffix : RpcWrappersNoPureDeclsMacroSuffix, 
+			builder.AppendMultiScopedMacros(functions, UhtDefineScopeNames.WithEditor, this, classObj, usesLegacy ? RpcWrappersMacroSuffix : RpcWrappersNoPureDeclsMacroSuffix,
 				(builder, functions) =>
 				{
 					if (usesLegacy)
@@ -816,6 +1146,37 @@ namespace EpicGames.UHT.Exporters.CodeGen
 							AppendAutogeneratedBlueprintFunctionDeclarationsOnlyNotDeclared(builder, classObj, functions);
 						}
 						AppendRpcWrappers(builder, functions);
+					}
+				});
+			return builder;
+		}
+
+		private StringBuilder AppendVerseNativeCallableFunctions(StringBuilder builder, UhtClass classObj, UhtUsedDefineScopes<UhtFunction> functions)
+		{
+			builder.AppendMultiScopedMacros(functions, UhtDefineScopeNames.WithEditor, this, classObj, VerseNativeCallableWrappersMacroSuffix,
+				(builder, functions) =>
+				{
+					foreach (UhtFunction function in functions)
+					{
+						builder.Append('\t').AppendVerseNativeCallableSignature(null, function, "").Append("; \\\r\n");
+					}
+				});
+			return builder;
+		}
+
+		private static StringBuilder AppendVerseNativeCallableProxyFunctions(StringBuilder builder, UhtClass classObj, UhtUsedDefineScopes<UhtFunction> functions)
+		{
+			if (classObj.SuperClass != null && classObj.SuperClass.IsVerseField && classObj.SuperClass.ClassType == UhtClassType.Interface)
+			{
+				AppendVerseNativeCallableProxyFunctions(builder, classObj.SuperClass, new(classObj.SuperClass.Functions.Where(x => x.FunctionExportFlags.HasAnyFlags(UhtFunctionExportFlags.VerseNativeCallable))));
+			}
+
+			builder.AppendMultiScoped(functions, UhtDefineScopeNames.WithEditor,
+				(builder, functions) =>
+				{
+					foreach (UhtFunction function in functions)
+					{
+						builder.Append('\t').AppendVerseNativeCallableSignature(null, function, "").Append(";\r\n");
 					}
 				});
 			return builder;
@@ -901,11 +1262,26 @@ namespace EpicGames.UHT.Exporters.CodeGen
 		{
 			foreach (UhtFunction function in functions)
 			{
-				if (!ShouldExportFunction(function))
+				if (ShouldExportFunction(function))
 				{
-					continue;
+					builder.Append("\tDECLARE_FUNCTION(").Append(function.UnMarshalAndCallName).Append("); \\\r\n");
 				}
-				builder.Append("\tDECLARE_FUNCTION(").Append(function.UnMarshalAndCallName).Append("); \\\r\n");
+				if (function.FunctionExportFlags.HasAnyFlags(UhtFunctionExportFlags.VerseCallable))
+				{
+					if (function.FunctionExportFlags.HasAnyFlags(UhtFunctionExportFlags.VerseNoRollback))
+					{
+						builder.Append("\tV_DECLARE_EXEC_NOROLLBACK(").Append(function.VerseName).Append("); \\\r\n");
+					}
+					else if (function.FunctionExportFlags.HasAnyFlags(UhtFunctionExportFlags.VerseSuspends))
+					{
+						builder.Append("\tV_DECLARE_EXEC_SUSPENDS(").Append(function.VerseName).Append("); \\\r\n");
+					}
+					else
+					{
+						builder.Append("\tV_DECLARE_EXEC(").Append(function.VerseName).Append("); \\\r\n");
+					}
+					builder.Append("\tV_DECLARE_IMPL_NO_PRED(").Append(function.VerseName).Append("); \\\r\n");
+				}
 			}
 			return builder;
 		}
@@ -1019,11 +1395,9 @@ namespace EpicGames.UHT.Exporters.CodeGen
 		/// <returns>Output builder</returns>
 		private static StringBuilder AppendCopyConstructorDefinition(StringBuilder builder, UhtClass classObj)
 		{
-			builder.Append("private: \\\r\n");
-			builder.Append("\t/** Private move- and copy-constructors, should never be used */ \\\r\n");
-			builder.Append('\t').Append(classObj.SourceName).Append('(').Append(classObj.SourceName).Append("&&); \\\r\n");
-			builder.Append('\t').Append(classObj.SourceName).Append("(const ").Append(classObj.SourceName).Append("&); \\\r\n");
-			builder.Append("public: \\\r\n");
+			builder.Append("\t/** Deleted move- and copy-constructors, should never be used */ \\\r\n");
+			builder.Append('\t').Append(classObj.SourceName).Append('(').Append(classObj.SourceName).Append("&&) = delete; \\\r\n");
+			builder.Append('\t').Append(classObj.SourceName).Append("(const ").Append(classObj.SourceName).Append("&) = delete; \\\r\n");
 			return builder;
 		}
 
@@ -1038,7 +1412,14 @@ namespace EpicGames.UHT.Exporters.CodeGen
 		{
 			if (!classObj.ClassExportFlags.HasAnyFlags(UhtClassExportFlags.HasDestructor))
 			{
-				builder.Append('\t').Append(api).Append("virtual ~").Append(classObj.SourceName).Append("(); \\\r\n");
+				if (classObj.ClassFlags.HasAnyFlags(EClassFlags.Interface))
+				{
+					builder.Append('\t').Append("virtual ~").Append(classObj.SourceName).Append("() = default; \\\r\n");	
+				}
+				else
+				{
+					builder.Append('\t').Append(api).Append("virtual ~").Append(classObj.SourceName).Append("(); \\\r\n");	
+				}
 			}
 			return builder;
 		}
@@ -1160,20 +1541,26 @@ namespace EpicGames.UHT.Exporters.CodeGen
 		/// <returns>Output builder</returns>
 		private StringBuilder AppendCommonGeneratedBody(StringBuilder builder, UhtClass classObj, string api)
 		{
+			UhtCodeGenerator.ObjectInfo info = ObjectInfos[classObj.ObjectTypeIndex];
+
 			// Export the class's native function registration.
 			builder.Append("private: \\\r\n");
 			builder.Append("\tstatic void StaticRegisterNatives").Append(classObj.SourceName).Append("(); \\\r\n");
 			if (!classObj.ClassExportFlags.HasAnyFlags(UhtClassExportFlags.NoExport))
 			{
-				builder.Append("\tfriend struct ").Append(ObjectInfos[classObj.ObjectTypeIndex].RegisteredSingletonName).Append("_Statics; \\\r\n");
+				builder.Append("\tfriend struct ").Append(info.RegisteredSingletonName).Append("_Statics; \\\r\n");
 			}
+			
+			builder.Append('\t').Append("static UClass* GetPrivateStaticClass(); \\\r\n");
+			builder.Append("\tfriend ").Append(classObj.Module.Api).Append("UClass* ").Append(info.UnregisteredSingletonName).Append("(); \\\r\n");
+
 			builder.Append("public: \\\r\n");
 
 			UhtClass? superClass = classObj.SuperClass;
 			bool castedClass = classObj.ClassCastFlags.HasAnyFlags(EClassCastFlags.AllFlags) && superClass != null && classObj.ClassCastFlags != superClass.ClassCastFlags;
 
 			builder
-				.Append("\tDECLARE_CLASS(")
+				.Append("\tDECLARE_CLASS2(")
 				.Append(classObj)
 				.Append(", ")
 				.Append(superClass != null ? superClass.SourceName : "None")
@@ -1192,7 +1579,7 @@ namespace EpicGames.UHT.Exporters.CodeGen
 			{
 				builder.Append("CASTCLASS_None");
 			}
-			builder.Append(", TEXT(\"").Append(classObj.Package.SourceName).Append("\"), ").Append(api[0..^1]).Append(") \\\r\n");
+			builder.Append(", TEXT(\"").Append(classObj.Package.SourceName).Append("\"), ").Append(info.UnregisteredSingletonName).Append(") \\\r\n");
 
 			builder.Append("\tDECLARE_SERIALIZER(").Append(classObj.SourceName).Append(") \\\r\n");
 
@@ -1293,7 +1680,7 @@ namespace EpicGames.UHT.Exporters.CodeGen
 
 		private StringBuilder AppendInClassIInterface(StringBuilder builder, UhtClass classObj, List<UhtFunction> callbackFunctions, string api)
 		{
-			string interfaceSourceName = "I" + classObj.EngineName;
+			string interfaceSourceName = classObj.GetNativeInterfaceName();
 
 			builder.Append("protected: \\\r\n");
 			builder.Append("\tvirtual ~").Append(interfaceSourceName).Append("() {} \\\r\n");
@@ -1305,7 +1692,7 @@ namespace EpicGames.UHT.Exporters.CodeGen
 
 			// we'll need a way to get to the UObject portion of a native interface, so that we can safely pass native interfaces
 			// to script VM functions
-			if (classObj.SuperClass != null && classObj.SuperClass.IsChildOf(Session.UInterface))
+			if (classObj.IsVerseField || (classObj.SuperClass != null && classObj.SuperClass.IsChildOf(Session.UInterface)))
 			{
 				// Note: This used to be declared as a pure virtual function, but it was changed here in order to allow the Blueprint nativization process
 				// to detect C++ interface classes that explicitly declare pure virtual functions via type traits. This code will no longer trigger that check.
@@ -1432,7 +1819,7 @@ namespace EpicGames.UHT.Exporters.CodeGen
 			}
 			builder.Append("\t}; \\\r\n");
 
-			builder.Append('\t').Append(api).Append("virtual void ValidateGeneratedRepEnums(const TArray<struct FRepRecord>& ClassReps) const override; \\\r\n");
+			builder.Append('\t').Append("DECLARE_VALIDATE_GENERATED_REP_ENUMS(").Append(api[0..^1]).Append(") \\\r\n");
 
 			return builder;
 		}
@@ -1452,7 +1839,8 @@ namespace EpicGames.UHT.Exporters.CodeGen
 		}
 
 		private StringBuilder AppendGeneratedBodyMacroBlock(StringBuilder builder, UhtClass classObj, UhtClass bodyClassObj, bool isLegacy, 
-			UhtUsedDefineScopes<UhtFunction> rpcFunctions, UhtUsedDefineScopes<UhtProperty> autoGetterSetterProperties, bool hasSparseStructs,
+			UhtUsedDefineScopes<UhtFunction> rpcFunctions, UhtUsedDefineScopes<UhtFunction> verseNativeCallableFunctions,
+			UhtUsedDefineScopes<UhtProperty> autoGetterSetterProperties, bool hasSparseStructs,
 			UhtUsedDefineScopes<UhtProperty> sparseProperties, IEnumerable<UhtProperty> getterSetterProperties, bool hasCallbacks, string? deprecatedMacroName)
 		{
 			bool isInterface = classObj.ClassFlags.HasAnyFlags(EClassFlags.Interface);
@@ -1470,6 +1858,7 @@ namespace EpicGames.UHT.Exporters.CodeGen
 					builder.AppendMultiMacroRefs(sparseProperties, this, classObj, SparseDataPropertyAccessorsMacroSuffix);
 				}
 				builder.AppendMultiMacroRefs(rpcFunctions, this, classObj, isLegacy ? RpcWrappersMacroSuffix : RpcWrappersNoPureDeclsMacroSuffix);
+				builder.AppendMultiMacroRefs(verseNativeCallableFunctions, this, classObj, VerseNativeCallableWrappersMacroSuffix);
 				if (getterSetterProperties.Any())
 				{
 					builder.Append('\t').AppendMacroName(this, classObj, AccessorsMacroSuffix).Append(" \\\r\n");
@@ -1526,6 +1915,7 @@ namespace EpicGames.UHT.Exporters.CodeGen
 					builder.Append(" \\\r\n");
 				}
 				builder.Append(EnableDeprecationWarnings).Append(" \\\r\n");
+				Session.Tables!.CodeGeneratorInjectorTable.Inject(builder, classObj, UhtCodeGeneratorInjectionLocation.GeneratedMacro);
 			}
 			return builder;
 		}

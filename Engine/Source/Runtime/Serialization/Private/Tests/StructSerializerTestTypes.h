@@ -9,6 +9,14 @@
 
 #include "StructSerializerTestTypes.generated.h"
 
+class UObject;
+
+UCLASS()
+class UObjectTest : public UObject
+{
+	GENERATED_BODY()
+};
+
 /**
  * Test structure for numeric properties.
  */
@@ -138,22 +146,22 @@ struct FStructSerializerObjectTestStruct
 	TObjectPtr<UClass> WrappedClass;
 
 	UPROPERTY()
-	TSubclassOf<class UMetaData> SubClass;
+	TSubclassOf<UObjectTest> SubClass;
 
 	UPROPERTY()
-	TSoftClassPtr<class UMetaData> SoftClass;
+	TSoftClassPtr<UObjectTest> SoftClass;
 
 	UPROPERTY()
-	TObjectPtr<class UObject> RawObject;
+	TObjectPtr<UObject> RawObject;
 
 	UPROPERTY()
-	TObjectPtr<class UObject> WrappedObject;
+	TObjectPtr<UObject> WrappedObject;
 
 	UPROPERTY()
-	TWeakObjectPtr<class UMetaData> WeakObject;
+	TWeakObjectPtr<UObjectTest> WeakObject;
 
 	UPROPERTY()
-	TSoftObjectPtr<class UMetaData> SoftObject;
+	TSoftObjectPtr<UObjectTest> SoftObject;
 
 	UPROPERTY()
 	FSoftClassPath ClassPath;

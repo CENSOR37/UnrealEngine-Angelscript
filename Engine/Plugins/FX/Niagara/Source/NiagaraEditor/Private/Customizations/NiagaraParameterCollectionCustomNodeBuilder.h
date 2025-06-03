@@ -67,6 +67,7 @@ public:
 					SNew(SInlineEditableTextBlock)
 					.Style(FNiagaraEditorStyle::Get(), "NiagaraEditor.ParameterInlineEditableText")
 					.Text(Parameter, &INiagaraParameterViewModel::GetNameText)
+					.MaximumLength(NAME_SIZE-1)
 					.OnVerifyTextChanged(Parameter, &INiagaraParameterViewModel::VerifyNodeNameTextChanged)
 					.OnTextCommitted(Parameter, &INiagaraParameterViewModel::NameTextCommitted);
 			}
@@ -141,8 +142,8 @@ public:
 								.ObjectPath_Lambda(
 									[Parameter]() -> FString
 									{
-										UObject* DefaultValueObject = Parameter->GetDefaultValueObjectAsset();
-										return DefaultValueObject ? DefaultValueObject->GetPathName() : FString();
+										TObjectPtr<UObject> DefaultValueObject = Parameter->GetDefaultValueObjectAsset();
+										return DefaultValueObject ? DefaultValueObject.GetPathName() : FString();
 									}
 								)
 								.DisplayBrowse(true)

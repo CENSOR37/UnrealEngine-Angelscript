@@ -17,13 +17,13 @@
 
 #define CHOOSER_DEBUGGING_ENABLED ((CHOOSER_TRACE_ENABLED) || (WITH_EDITOR))
 
-UINTERFACE(NotBlueprintType, meta = (CannotImplementInterfaceInBlueprint))
-class CHOOSER_API UObjectChooser : public UInterface
+UINTERFACE(MinimalAPI, NotBlueprintType, meta = (CannotImplementInterfaceInBlueprint))
+class UObjectChooser : public UInterface
 {
 	GENERATED_BODY()
 };
 
-class CHOOSER_API IObjectChooser
+class IObjectChooser
 {
 	GENERATED_BODY()
 public:
@@ -31,7 +31,7 @@ public:
 };
 
 #if CHOOSER_DEBUGGING_ENABLED
-struct CHOOSER_API FChooserDebuggingInfo
+struct FChooserDebuggingInfo
 {
 	const UObject* CurrentChooser = nullptr;
 	bool bCurrentDebugTarget = false;
@@ -40,7 +40,7 @@ struct CHOOSER_API FChooserDebuggingInfo
 
 
 USTRUCT()
-struct CHOOSER_API FChooserEvaluationInputObject
+struct FChooserEvaluationInputObject
 {
 	GENERATED_BODY()
 	FChooserEvaluationInputObject() {}
@@ -49,7 +49,7 @@ struct CHOOSER_API FChooserEvaluationInputObject
 };
 
 USTRUCT(BlueprintType)
-struct CHOOSER_API FChooserEvaluationContext
+struct FChooserEvaluationContext
 {
 	FChooserEvaluationContext() {}
 	FChooserEvaluationContext(UObject* ContextObject)
@@ -63,6 +63,18 @@ struct CHOOSER_API FChooserEvaluationContext
 		ObjectParams.Add(Param);
 		AddStructParam(ObjectParams.Last());
 	}
+
+	// Helper to get the first object parameter if there is one
+	UObject* GetFirstObjectParam()
+	{
+		return ObjectParams.Num() > 0 ? ObjectParams[0].Object : nullptr;
+	}
+	
+	// Helper to get the first object parameter if there is one
+    const UObject* GetFirstObjectParam() const
+    {
+		return ObjectParams.Num() > 0 ? ObjectParams[0].Object : nullptr;
+    }
 
 	// Add a struct view Parameter to the Context
 	// the struct will be referred to by reference, and so must have a lifetime that is longer than this context
@@ -91,7 +103,7 @@ struct CHOOSER_API FChooserEvaluationContext
 };
 
 USTRUCT()
-struct CHOOSER_API FObjectChooserBase
+struct FObjectChooserBase
 {
 	GENERATED_BODY()
 
@@ -101,10 +113,17 @@ public:
 	enum class EIteratorStatus { Continue, ContinueWithOutputs, Stop };
 
 	DECLARE_DELEGATE_RetVal_OneParam( EIteratorStatus, FObjectChooserIteratorCallback, UObject*);
+	DECLARE_DELEGATE_RetVal_OneParam( EIteratorStatus, FObjectChooserSoftObjectIteratorCallback, const TSoftObjectPtr<UObject>&);
 
 	virtual void Compile(class IHasContextClass* HasContext, bool bForce) {};
 	virtual bool HasCompileErrors(FText& Message) { return false; }
 
+	virtual void ChooseObject(FChooserEvaluationContext& Context, TSoftObjectPtr<UObject>& Result) const
+	{
+		// fallback implementation
+		Result = TSoftObjectPtr<UObject>(ChooseObject(Context));
+	}
+	
 	virtual UObject* ChooseObject(FChooserEvaluationContext& Context) const { return nullptr; };
 	virtual EIteratorStatus ChooseMulti(FChooserEvaluationContext& ContextData, FObjectChooserIteratorCallback Callback) const
 	{
@@ -115,6 +134,20 @@ public:
 		}
 		return EIteratorStatus::Continue;
 	}
+	
+	virtual EIteratorStatus ChooseMulti(FChooserEvaluationContext& ContextData, FObjectChooserSoftObjectIteratorCallback Callback) const
+	{
+		// fallback implementation just calls the single version
+		TSoftObjectPtr<UObject> Result;
+		ChooseObject(ContextData, Result);
+		if (!Result.IsNull())
+		{
+			return Callback.Execute(Result);
+		}
+	
+		return EIteratorStatus::Continue;
+	}
+
 
 	virtual EIteratorStatus IterateObjects(FObjectChooserIteratorCallback Callback) const { return EIteratorStatus::Continue; }
 	virtual void GetDebugName(FString& OutDebugName) const {};

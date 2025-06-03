@@ -8,6 +8,10 @@
 #include "/Engine/Private/Substrate/Substrate.ush"
 #include "SubstrateTile.ush"
 
+#if SUBTRATE_GBUFFER_FORMAT==0
+#include "../DeferredShadingCommon.ush"
+#endif
+
 #define GROUP_THREAD_COUNT (SUBSTRATE_TILE_SIZE * SUBSTRATE_TILE_SIZE)
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -89,14 +93,15 @@ void TileMainCS(uint2 DispatchThreadId : SV_DispatchThreadID, uint LinearIndex :
 	}
 
 	const uint2 PixelCoord = DispatchThreadId.xy + View.ViewRectMin.xy;
-	const bool bIsValid = all(DispatchThreadId.xy < uint2(View.ViewSizeAndInvSize.xy));
+	const bool bIsValid    = all(DispatchThreadId.xy < uint2(View.ViewSizeAndInvSize.xy));
+	const float2 BufferUV  = float2(PixelCoord + 0.5f) * View.BufferSizeAndInvSize.zw;
 
 	// If CMask data are available, we use it as a coarse evaluation to know if a tile contains any data. 
 	// * If the tile is entirely empty: we clear the header & SSS data
 	// * If the data contains any data: we do fine grain checking, and clear header & SSS data only for needed pixels. The top layer data texture is used 
 	//   to know if a pixel is valid or not (since the material header is not cleared when the Cmask permutation is used).
 
-#if PERMUTATION_CMASK
+#if PERMUTATION_CMASK && SUBTRATE_GBUFFER_FORMAT==1
 	// Coarse test for clearing header (& SSS data) based on CMask data
 	const uint CMask = TopLayerCmaskTexture.Load(uint3(GroupId.xy, 0));
 	BRANCH
@@ -106,8 +111,8 @@ void TileMainCS(uint2 DispatchThreadId : SV_DispatchThreadID, uint LinearIndex :
 		SubstrateStoreSubsurfaceHeader(MaterialTextureArrayUAV, FirstSliceStoringSubstrateSSSData, PixelCoord, 0u); // This is a good clear for FSubstrateSubsurfaceHeader, and we only need to clear the header.
 	}
 	else
-	{
 #endif
+	{
 
 	// Pixels outside of the view area are considered simple to enable screen borders to receive the simple permutation when not aligned to shader group size.
 	bool bContainsComplexSpecialMaterial			= false;
@@ -122,6 +127,15 @@ void TileMainCS(uint2 DispatchThreadId : SV_DispatchThreadID, uint LinearIndex :
 	FSubstrateOpaqueRoughRefractionData OpaqueRoughRefractionData = (FSubstrateOpaqueRoughRefractionData)0;
 	if (bIsValid)
 	{
+#if SUBTRATE_GBUFFER_FORMAT==0
+
+		// Control tiles using ShadingModelID
+		FGBufferData GBufferData   = GetGBufferData(BufferUV);
+		bContainsSubstrateMaterial = GBufferData.ShadingModelID != SHADINGMODELID_UNLIT; 
+		bContainsSimpleMaterial    = bContainsSubstrateMaterial;
+
+#else // SUBTRATE_GBUFFER_FORMAT==0
+
 		FSubstrateAddressing SubstrateAddressing = GetSubstratePixelDataByteOffset(PixelCoord, uint2(View.BufferSizeAndInvSize.xy), MaxBytesPerPixel);
 
 		// Load mini header.
@@ -152,7 +166,7 @@ void TileMainCS(uint2 DispatchThreadId : SV_DispatchThreadID, uint LinearIndex :
 
 		// Output/Patch SSS data for legacy encoding (this allows to save ALU & bandwidth during the base pass0
 		uint OptimisedLegacyMode = ((PackedHeader >> (HEADER_SINGLEENCODING_BIT_COUNT)) & HEADER_SINGLE_OPTLEGACYMODE_BIT_MASK);
-		const bool bIsLegacyWrapOrWrapThin = OptimisedLegacyMode == SINGLE_OPTLEGACYMODE_SSSWRAP || OptimisedLegacyMode == SINGLE_OPTLEGACYMODE_SSSWRAP_THIN; // Wrap and Wrap thin have same packing
+		const bool bIsLegacyWrapOrWrapThin = OptimisedLegacyMode == SINGLE_OPTLEGACYMODE_SSSWRAP || OptimisedLegacyMode == SINGLE_OPTLEGACYMODE_TWO_SIDED_SSSWRAP; // Wrap and Wrap thin have same packing
 		const bool bIsLegacySSSProfile = OptimisedLegacyMode == SINGLE_OPTLEGACYMODE_SSSPROFILE;
 		if (bIsSingle && (bIsLegacyWrapOrWrapThin || bIsLegacySSSProfile))
 		{
@@ -161,7 +175,14 @@ void TileMainCS(uint2 DispatchThreadId : SV_DispatchThreadID, uint LinearIndex :
 			{
 				const uint PackedSSSWOpacity7bits = (PackedHeader >> (HEADER_SINGLEENCODING_BIT_COUNT + HEADER_SINGLE_OPTLEGACYMODE_BIT_COUNT)) & 0x7F;
 				FSubstrateSubsurfaceHeader SSSHeader = (FSubstrateSubsurfaceHeader)0;
-				SubstrateSubSurfaceHeaderSetSSSType(SSSHeader, SSS_TYPE_WRAP);
+				if (OptimisedLegacyMode == SINGLE_OPTLEGACYMODE_SSSWRAP)
+				{
+					SubstrateSubSurfaceHeaderSetSSSType(SSSHeader, SSS_TYPE_WRAP);
+				}
+				else
+				{
+					SubstrateSubSurfaceHeaderSetSSSType(SSSHeader, SSS_TYPE_TWO_SIDED_WRAP);
+				}
 				SubstrateSubSurfaceHeaderSetWrapOpacity(SSSHeader, UnpackR7(PackedSSSWOpacity7bits));
 				SubstrateStoreSubsurfaceHeader(MaterialTextureArrayUAV, FirstSliceStoringSubstrateSSSData, PixelCoord, SSSHeader.Bytes);
 			}
@@ -204,6 +225,8 @@ void TileMainCS(uint2 DispatchThreadId : SV_DispatchThreadID, uint LinearIndex :
 			MaterialTextureArrayUAV[uint3(PixelCoord, 0)] = 0u;
 		}
 	#endif
+
+#endif // SUBTRATE_GBUFFER_FORMAT==0
 	}
 	
 	BRANCH
@@ -343,9 +366,7 @@ void TileMainCS(uint2 DispatchThreadId : SV_DispatchThreadID, uint LinearIndex :
 	#endif
 	}
 
-#if PERMUTATION_CMASK
 	}
-#endif
 }
 #endif // SHADER_TILE_CATEGORIZATION
 
@@ -380,23 +401,43 @@ int2 TileCount_Primary;
 Buffer<uint>   TileDrawIndirectDataBuffer;
 RWBuffer<uint> TileDispatchIndirectDataBuffer;
 RWBuffer<uint> TileDispatchPerThreadIndirectDataBuffer;
+RWBuffer<uint> TileRaytracingIndirectDataBuffer;
 
-[numthreads(1, 1, 1)]
+void WriteArgs(uint InTileCount, uint OutOffset)
+{
+	const uint DispatchX = min(InTileCount, uint(TileCount_Primary.x));
+	const uint DispatchY = DivideAndRoundUp(InTileCount, TileCount_Primary.x);
+
+	TileDispatchIndirectDataBuffer[GetSubstrateTileTypeDispatchIndirectArgOffset_DWord(OutOffset) + 0] = DispatchX;
+	TileDispatchIndirectDataBuffer[GetSubstrateTileTypeDispatchIndirectArgOffset_DWord(OutOffset) + 1] = DispatchY;
+	TileDispatchIndirectDataBuffer[GetSubstrateTileTypeDispatchIndirectArgOffset_DWord(OutOffset) + 2] = 1;
+		
+	TileDispatchPerThreadIndirectDataBuffer[GetSubstrateTileTypeDispatchIndirectArgOffset_DWord(OutOffset) + 0] = DivideAndRoundUp(InTileCount, SUBSTRATE_TILE_SIZE * SUBSTRATE_TILE_SIZE);
+	TileDispatchPerThreadIndirectDataBuffer[GetSubstrateTileTypeDispatchIndirectArgOffset_DWord(OutOffset) + 1] = 1;
+	TileDispatchPerThreadIndirectDataBuffer[GetSubstrateTileTypeDispatchIndirectArgOffset_DWord(OutOffset) + 2] = 1;
+
+	// Indirect raytracing args are mapped on ray count. Each tile is expended into rays.
+	const uint RayDispatchX = min(InTileCount, uint(TileCount_Primary.x)) * SUBSTRATE_TILE_SIZE;
+	const uint RayDispatchY = DivideAndRoundUp(InTileCount, TileCount_Primary.x) * SUBSTRATE_TILE_SIZE;
+
+	TileRaytracingIndirectDataBuffer[GetSubstrateTileTypeDispatchIndirectArgOffset_DWord(OutOffset) + 0] = RayDispatchX;
+	TileRaytracingIndirectDataBuffer[GetSubstrateTileTypeDispatchIndirectArgOffset_DWord(OutOffset) + 1] = RayDispatchY;
+	TileRaytracingIndirectDataBuffer[GetSubstrateTileTypeDispatchIndirectArgOffset_DWord(OutOffset) + 2] = 1;
+}
+
+[numthreads(3, 1, 1)]
 void ArgsMainCS(uint2 DispatchThreadId : SV_DispatchThreadID)
 {
-	if (all(DispatchThreadId == 0))
+	const uint WriteOffset = DispatchThreadId.x;
+	if (WriteOffset < 3)
 	{
 		const uint TileCount = TileDrawIndirectDataBuffer[0].x;
-		const uint DispatchX = min(TileCount, uint(TileCount_Primary.x));
-		const uint DispatchY = DivideAndRoundUp(TileCount, TileCount_Primary.x);
 
-		TileDispatchIndirectDataBuffer[0] = DispatchX;
-		TileDispatchIndirectDataBuffer[1] = DispatchY;
-		TileDispatchIndirectDataBuffer[2] = 1;
-		
-		TileDispatchPerThreadIndirectDataBuffer[0] = DivideAndRoundUp(TileCount, SUBSTRATE_TILE_SIZE * SUBSTRATE_TILE_SIZE);
-		TileDispatchPerThreadIndirectDataBuffer[1] = 1;
-		TileDispatchPerThreadIndirectDataBuffer[2] = 1;
+		uint TileCounts[3];
+		TileCounts[0] = TileCount;						// Downsample factor=1
+		TileCounts[1] = DivideAndRoundUp4(TileCount);   // Downsample factor=2 -  4 subtiles per per 8x8 tile
+		TileCounts[2] = DivideAndRoundUp16(TileCount);  // Downsample factor=3 - 16 subtiles per per 8x8 tile
+		WriteArgs(TileCounts[WriteOffset], WriteOffset);
 	}
 }
 
@@ -443,14 +484,14 @@ void ClosureTileMainCS(uint2 GroupThreadId : SV_GroupThreadID, uint2 GroupId : S
 	{
 		FSubstrateAddressing SubstrateAddressing = GetSubstratePixelDataByteOffset(PixelCoord, uint2(View.BufferSizeAndInvSize.xy), MaxBytesPerPixel);
 		FSubstratePixelHeader SubstratePixelHeader = UnpackSubstrateHeaderIn(MaterialTextureArray, SubstrateAddressing, TopLayerTexture);
-		ClosureCount = min(SubstratePixelHeader.ClosureCount, SUBSTRATE_MAX_CLOSURE_COUNT_FOR_CLOSUREOFFSET);
+		ClosureCount = min(SubstratePixelHeader.ClosureCount, SUBSTRATE_MATERIAL_CLOSURE_COUNT);
 
 		if (ClosureCount > 0)
 		{
 			FSubstrateClosureOffset Offsets = (FSubstrateClosureOffset)0;
 			Offsets.ClosureCount = ClosureCount;
 
-			UNROLL_N(SUBSTRATE_MAX_CLOSURE_COUNT_FOR_CLOSUREOFFSET)
+			UNROLL_N(SUBSTRATE_MATERIAL_CLOSURE_COUNT)
 			for (uint ClosureIndex = 0; ClosureIndex < ClosureCount; ++ClosureIndex)
 			{
 				Offsets.ClosureOffsets[ClosureIndex] = SubstrateAddressing.CurrentIndex;
@@ -501,6 +542,7 @@ void ClosureTileMainCS(uint2 GroupThreadId : SV_GroupThreadID, uint2 GroupId : S
 
 #endif // PERMUTATION_WAVE_OPS
 
+	#if SUBSTRATE_MATERIAL_CLOSURE_COUNT > 1
 	if (LinearIndex == 0)
 	{
 		if (TileClosureCount > 1)
@@ -519,5 +561,6 @@ void ClosureTileMainCS(uint2 GroupThreadId : SV_GroupThreadID, uint2 GroupId : S
 			}
 		}
 	}
+	#endif
 }
 #endif // SHADER_CLOSURE_TILE

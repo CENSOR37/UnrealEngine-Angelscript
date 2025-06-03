@@ -66,19 +66,19 @@ class UMaterialExpressionMaterialAttributeLayers : public UMaterialExpression
 	TArray<TObjectPtr<UMaterialExpressionMaterialFunctionCall>> LayerCallers;
 
 	UPROPERTY(Transient)
-	int32 NumActiveLayerCallers;
+	int32 NumActiveLayerCallers = 0;
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UMaterialExpressionMaterialFunctionCall>> BlendCallers;
 
 	UPROPERTY(Transient)
-	int32 NumActiveBlendCallers;
+	int32 NumActiveBlendCallers = 0;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialExpressionMaterialFunctionCall> OutputCaller;
 
 	UPROPERTY(Transient)
-	bool bIsLayerGraphBuilt;
+	bool bIsLayerGraphBuilt = false;
 
 	//~ Begin UObject Interface
 	virtual void PostLoad() override;
@@ -110,17 +110,14 @@ class UMaterialExpressionMaterialAttributeLayers : public UMaterialExpression
 	virtual void GetExpressionToolTip(TArray<FString>& OutToolTip) override;
 	virtual FName GetInputName(int32 InputIndex) const override;
 	virtual bool IsInputConnectionRequired(int32 InputIndex) const override {return false;}
-	virtual uint32 GetInputType(int32 InputIndex) override;
+	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
 	virtual bool IsResultMaterialAttributes(int32 OutputIndex) override {return true;}
-#if ENABLE_MATERIAL_LAYER_PROTOTYPE
 	virtual bool IsResultSubstrateMaterial(int32 OutputIndex) override;
 	virtual FSubstrateOperator* SubstrateGenerateMaterialTopologyTree(class FMaterialCompiler* Compiler, class UMaterialExpression* Parent, int32 OutputIndex) override;
-#endif //ENABLE_MATERIAL_LAYER_PROTOTYPE
-	virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
 #endif
 	//~ End UMaterialExpression Interface
 
 private:
 	/** Internal pointer to parameter-driven layer graph */
-	const FMaterialLayersFunctions* ParamLayers;
+	const FMaterialLayersFunctions* ParamLayers = nullptr;
 };

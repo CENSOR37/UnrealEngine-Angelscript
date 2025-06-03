@@ -19,6 +19,12 @@ static TAutoConsoleVariable<float> CVarExposureFusionTargetLuminance(
 	TEXT("Target Luminance used to determine the weight of each exposure."),
 	ECVF_RenderThreadSafe);
 
+static TAutoConsoleVariable<int32> CVarExposureFusionNumLevels(
+	TEXT("r.LocalExposure.ExposureFusion.NumLevels"),
+	16,
+	TEXT("Number of levels in the Laplacian pyramid used to blend the different exposures."),
+	ECVF_RenderThreadSafe);
+
 namespace
 {
 
@@ -124,6 +130,12 @@ public:
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, OutputFloat4_1)
 
 		SHADER_PARAMETER(float, TargetLuminance)
+
+		SHADER_PARAMETER(float, FilmSlope)
+		SHADER_PARAMETER(float, FilmToe)
+		SHADER_PARAMETER(float, FilmShoulder)
+		SHADER_PARAMETER(float, FilmBlackClip)
+		SHADER_PARAMETER(float, FilmWhiteClip)
 	END_SHADER_PARAMETER_STRUCT()
 
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
@@ -232,10 +244,10 @@ FLocalExposureParameters GetLocalExposureParameters(const FViewInfo& View, FIntP
 
 	if (View.FinalPostProcessSettings.LocalExposureMethod == ELocalExposureMethod::Fusion)
 	{
-		const float HighlightEV = FMath::Lerp<float>(10, 0, HighlightContrast);
+		const float HighlightEV = FMath::Lerp<float>(6, 0, HighlightContrast);
 		HighlightContrast = FMath::Pow(2, -HighlightEV);
 
-		const float ShadowEV = FMath::Lerp<float>(10, 0, ShadowContrast);
+		const float ShadowEV = FMath::Lerp<float>(6, 0, ShadowContrast);
 		ShadowContrast = FMath::Pow(2, ShadowEV);
 	}
 
@@ -248,6 +260,8 @@ FLocalExposureParameters GetLocalExposureParameters(const FViewInfo& View, FIntP
 	Parameters.BilateralGridUVScale = LocalExposureBilateralGridUVScale;
 	Parameters.HighlightThreshold = Settings.LocalExposureHighlightThreshold;
 	Parameters.ShadowThreshold = Settings.LocalExposureShadowThreshold;
+	Parameters.HighlightThresholdStrength = Settings.LocalExposureHighlightThresholdStrength;
+	Parameters.ShadowThresholdStrength = Settings.LocalExposureShadowThresholdStrength;
 	return Parameters;
 }
 
@@ -360,7 +374,7 @@ void AddApplyLocalExposurePass(
 		FComputeShaderUtils::GetGroupCount(Output.ViewRect.Size(), FIntPoint(FApplyLocalExposureCS::ThreadGroupSizeX, FApplyLocalExposureCS::ThreadGroupSizeY)));
 }
 
-FScreenPassTexture AddLocalExposureFusionPass(
+FExposureFusionData AddLocalExposureFusionPass(
 	FRDGBuilder& GraphBuilder,
 	const FViewInfo& View,
 	const FEyeAdaptationParameters& EyeAdaptationParameters,
@@ -400,6 +414,14 @@ FScreenPassTexture AddLocalExposureFusionPass(
 		PassParameters->OutputFloat4_1 = GraphBuilder.CreateUAV(WeightTexture.Texture);
 		PassParameters->TargetLuminance = CVarExposureFusionTargetLuminance.GetValueOnRenderThread();
 
+		const FPostProcessSettings& Settings = View.FinalPostProcessSettings;
+
+		PassParameters->FilmSlope = Settings.FilmSlope;
+		PassParameters->FilmToe = Settings.FilmToe;
+		PassParameters->FilmShoulder = Settings.FilmShoulder;
+		PassParameters->FilmBlackClip = Settings.FilmBlackClip;
+		PassParameters->FilmWhiteClip = Settings.FilmWhiteClip;
+
 		FComputeShaderUtils::AddPass(
 			GraphBuilder,
 			RDG_EVENT_NAME("FusionSetup %dx%d", Input.ViewRect.Width(), Input.ViewRect.Height()),
@@ -411,27 +433,32 @@ FScreenPassTexture AddLocalExposureFusionPass(
 
 	const bool bLogLumaInAlpha = false;
 
-	FSceneDownsampleChain LumChain;
+	const uint32 MaxMips = FMath::Log2(float(FMath::Min(LumTexture.Texture->Desc.Extent.X, LumTexture.Texture->Desc.Extent.Y))) + 1;
+	const uint32 NumMips = FMath::Clamp((uint32)CVarExposureFusionNumLevels.GetValueOnRenderThread(), 1, MaxMips);
+
+	FTextureDownsampleChain LumChain;
 	LumChain.Init(
 		GraphBuilder, View,
 		EyeAdaptationParameters,
 		FScreenPassTextureSlice::CreateFromScreenPassTexture(GraphBuilder, LumTexture),
 		EDownsampleQuality::High,
+		NumMips,
 		bLogLumaInAlpha);
 
-	FSceneDownsampleChain WeightChain;
+	FTextureDownsampleChain WeightChain;
 	WeightChain.Init(
 		GraphBuilder, View,
 		EyeAdaptationParameters,
 		FScreenPassTextureSlice::CreateFromScreenPassTexture(GraphBuilder, WeightTexture),
 		EDownsampleQuality::High,
+		NumMips,
 		bLogLumaInAlpha);
 
 	FScreenPassTexture Output;
 
 	FScreenPassTextureSlice CoarserMip;
 
-	for(int32 Index = FSceneDownsampleChain::StageCount - 1; Index >= 0; --Index)
+	for(int32 Index = NumMips - 1; Index >= 0; --Index)
 	{
 		FScreenPassTextureSlice CurrentLum = LumChain.GetTexture(Index);
 		FScreenPassTextureSlice CurrentWeight = WeightChain.GetTexture(Index);
@@ -481,5 +508,10 @@ FScreenPassTexture AddLocalExposureFusionPass(
 		CoarserMip = CurrentLum;
 	}
 
-	return MoveTemp(Output);
+	FExposureFusionData OutputData;
+	OutputData.Result = Output;
+	OutputData.Exposures = LumTexture;
+	OutputData.Weights = WeightTexture;
+
+	return MoveTemp(OutputData);
 }

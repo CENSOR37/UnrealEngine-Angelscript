@@ -48,6 +48,7 @@
 #include "Textures/SlateIcon.h"
 #include "UObject/LinkerLoad.h"
 #include "Algo/Sort.h"
+#include "Config/NiagaraFavoriteActionsConfig.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(EdGraphSchema_Niagara)
 
@@ -87,7 +88,7 @@ namespace NiagaraNodeNumbers
 	constexpr int32 NiagaraMinNodeDistance = 60;
 }
 
-UEdGraphNode* FNiagaraSchemaAction_NewNode::PerformAction(class UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2D Location, bool bSelectNewNode/* = true*/)
+UEdGraphNode* FNiagaraSchemaAction_NewNode::PerformAction(class UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2f& Location, bool bSelectNewNode/* = true*/)
 {
 	UEdGraphNode* ResultNode = NULL;
 
@@ -147,7 +148,7 @@ UEdGraphNode* FNiagaraSchemaAction_NewNode::PerformAction(class UEdGraph* Parent
 	return ResultNode;
 }
 
-UEdGraphNode* FNiagaraSchemaAction_NewNode::PerformAction(class UEdGraph* ParentGraph, TArray<UEdGraphPin*>& FromPins, const FVector2D Location, bool bSelectNewNode/* = true*/) 
+UEdGraphNode* FNiagaraSchemaAction_NewNode::PerformAction(class UEdGraph* ParentGraph, TArray<UEdGraphPin*>& FromPins, const FVector2f& Location, bool bSelectNewNode/* = true*/) 
 {
 	UEdGraphNode* ResultNode = NULL;
 
@@ -180,12 +181,12 @@ void FNiagaraSchemaAction_NewNode::AddReferencedObjects( FReferenceCollector& Co
 	Collector.AddReferencedObject( NodeTemplate );
 }
 
-UEdGraphNode* FNiagaraSchemaAction_NewComment::PerformAction(class UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2D Location, bool bSelectNewNode /*= true*/)
+UEdGraphNode* FNiagaraSchemaAction_NewComment::PerformAction(class UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2f& Location, bool bSelectNewNode /*= true*/)
 {
 	// Add menu item for creating comment boxes
 	UEdGraphNode_Comment* CommentTemplate = NewObject<UEdGraphNode_Comment>();
 
-	FVector2D SpawnLocation = Location;
+	FVector2f SpawnLocation = Location;
 	FSlateRect Bounds;
 	
 	if (GraphEditor->GetBoundsForSelectedNodes(Bounds, 50.0f))
@@ -221,19 +222,19 @@ TSharedPtr<FNiagaraAction_NewNode> AddNewNodeMenuAction(
 	TArray<TSharedPtr<FNiagaraAction_NewNode>>& NewActions,
 	UEdGraphNode* InNodeTemplate,
 	const FText& DisplayName,
-	ENiagaraMenuSections Section,
 	TArray<FString> NestedCategories,
+	TOptional<FNiagaraFavoritesActionData> InFavoritesActionData,
 	const FText& Tooltip,
 	FText Keywords = FText(),
 	FNiagaraActionSourceData SourceData = FNiagaraActionSourceData(
 		EScriptSource::Niagara, FText::FromString(TEXT("Niagara")), true))
 {
 	const UNiagaraEditorSettings* NiagaraEditorSettings = GetDefault<UNiagaraEditorSettings>();
-	TSharedPtr<FNiagaraAction_NewNode> NewAction = MakeShared<FNiagaraAction_NewNode>(DisplayName, Section, NestedCategories, Tooltip, Keywords);
+	TSharedPtr<FNiagaraAction_NewNode> NewAction = MakeShared<FNiagaraAction_NewNode>(DisplayName, NestedCategories, InFavoritesActionData, Tooltip, Keywords);
 	if (ensureMsgf(InNodeTemplate == nullptr || NiagaraEditorSettings->IsVisibleClass(InNodeTemplate->GetClass()),
 		TEXT("Can not create a menu action for a node of class %s."), *InNodeTemplate->GetClass()->GetName()))
 	{
-		NewAction->NodeTemplate = InNodeTemplate;
+		NewAction->WeakNodeTemplate = InNodeTemplate;
 	}
 	NewAction->SourceData = SourceData;
 	NewActions.Add(NewAction);
@@ -350,7 +351,7 @@ void AddParametersForGraph(TArray<TSharedPtr<FNiagaraAction_NewNode>>& NewAction
 			}
 
 			UNiagaraNodeInput* InputNodeTemplate = NewObject<UNiagaraNodeInput>(OwnerOfTemporaries);
-			AddNewNodeMenuAction(NewActions, InputNodeTemplate, DisplayName, ENiagaraMenuSections::General, {GraphParameterCategory.ToString()}, FText::GetEmpty());
+			AddNewNodeMenuAction(NewActions, InputNodeTemplate, DisplayName, {GraphParameterCategory.ToString()}, {}, FText::GetEmpty());
 			InputNodeTemplate->Input = InputNode->Input;
 			InputNodeTemplate->Usage = InputNode->Usage;
 			InputNodeTemplate->ExposureOptions = InputNode->ExposureOptions;
@@ -485,10 +486,13 @@ TArray<TSharedPtr<FNiagaraAction_NewNode>> UEdGraphSchema_Niagara::GetGraphActio
 
 			if(bAddOp)
 			{
-				// todo suggestion info per op?
+				FNiagaraFavoritesActionData FavoritesActionData;
+				FavoritesActionData.ActionIdentifier.Names.Add(OpInfo.Name);
+				FavoritesActionData.bFavoriteByDefault = false;
+				
 				UNiagaraNodeOp* OpNode = NewObject<UNiagaraNodeOp>(OwnerOfTemporaries);
 				OpNode->OpName = OpInfo.Name;
-				TSharedPtr<FNiagaraAction_NewNode> MathOpAction = AddNewNodeMenuAction(NewActions, OpNode, OpInfo.FriendlyName, ENiagaraMenuSections::General, {OpInfo.Category.ToString()}, OpInfo.Description,  OpInfo.Keywords);
+				TSharedPtr<FNiagaraAction_NewNode> MathOpAction = AddNewNodeMenuAction(NewActions, OpNode, OpInfo.FriendlyName, {OpInfo.Category.ToString()}, FavoritesActionData, OpInfo.Description,  OpInfo.Keywords);
 				MathOpAction->AlternateSearchName = OpInfo.AlternateSearchName.IsSet() ? FText::FromName(OpInfo.AlternateSearchName.GetValue()) : TOptional<FText>();
 			}
 		}
@@ -502,7 +506,7 @@ TArray<TSharedPtr<FNiagaraAction_NewNode>> UEdGraphSchema_Niagara::GetGraphActio
 		
 		UNiagaraNodeCustomHlsl* CustomHlslNode = NewObject<UNiagaraNodeCustomHlsl>(OwnerOfTemporaries);
 		CustomHlslNode->SetCustomHlsl(TEXT("// Insert the body of the function here and add any inputs\r\n// and outputs by name using the add pins above.\r\n// Currently, complicated branches, for loops, switches, etc are not advised."));
-		AddNewNodeMenuAction(NewActions, CustomHlslNode, DisplayName, ENiagaraMenuSections::General, {LOCTEXT("Function Menu Title", "Functions").ToString()}, TooltipDesc,  FText::GetEmpty());
+		AddNewNodeMenuAction(NewActions, CustomHlslNode, DisplayName, {LOCTEXT("Function Menu Title", "Functions").ToString()}, {}, TooltipDesc,  FText::GetEmpty());
 	}
 
 	auto AddScriptFunctionAction = [&NewActions, OwnerOfTemporaries](const TArray<FString>& Categories, const FAssetData& ScriptAsset)
@@ -521,14 +525,14 @@ TArray<TSharedPtr<FNiagaraAction_NewNode>> UEdGraphSchema_Niagara::GetGraphActio
 		const TTuple<EScriptSource, FText> Source = FNiagaraEditorUtilities::GetScriptSource(ScriptAsset);
 		FNiagaraActionSourceData SourceData(Source.Key, Source.Value, true);
 		
-		const ENiagaraMenuSections Section = bSuggested ? ENiagaraMenuSections::Suggested: ENiagaraMenuSections::General;
-
+		FNiagaraFavoritesActionData FavoritesActionData;
+		FavoritesActionData.ActionIdentifier.Names.Add(FName(ScriptAsset.GetObjectPathString()));
+		FavoritesActionData.bFavoriteByDefault = bSuggested;
+		
 		UNiagaraNodeFunctionCall* FunctionCallNode = NewObject<UNiagaraNodeFunctionCall>(OwnerOfTemporaries);
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		FunctionCallNode->FunctionScriptAssetObjectPath = ScriptAsset.GetSoftObjectPath().ToFName();
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		FunctionCallNode->FunctionScriptAssetObjectPath = FName(ScriptAsset.GetSoftObjectPath().ToString());
 
-		TSharedPtr<FNiagaraAction_NewNode> Action = AddNewNodeMenuAction(NewActions, FunctionCallNode, DisplayName, Section, Categories, TooltipDesc, Keywords, SourceData);
+		TSharedPtr<FNiagaraAction_NewNode> Action = AddNewNodeMenuAction(NewActions, FunctionCallNode, DisplayName, Categories, FavoritesActionData, TooltipDesc, Keywords, SourceData);
 		Action->bIsInLibrary = bIsInLibrary;
 
 		return Action;
@@ -558,8 +562,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			FunctionCallNode->Signature = Sig;
 
 			const FText MenuDesc = FText::FromString(FName::NameToDisplayString(Sig.Name.ToString(), false));
-			TSharedPtr<FNiagaraAction_NewNode> FunctionCallAction = AddNewNodeMenuAction(NewActions, FunctionCallNode, MenuDesc, ENiagaraMenuSections::General, TArray<FString>(), MenuDesc);
-			FunctionCallAction->NodeTemplate = FunctionCallNode;
+			TSharedPtr<FNiagaraAction_NewNode> FunctionCallAction = AddNewNodeMenuAction(NewActions, FunctionCallNode, MenuDesc, TArray<FString>(), {},  MenuDesc);
+			FunctionCallAction->WeakNodeTemplate = FunctionCallNode;
 		}
 	}
 
@@ -609,7 +613,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 					UNiagaraNodeReadDataSet* EventReadNode = NewObject<UNiagaraNodeReadDataSet>(OwnerOfTemporaries);
 					EventReadNode->InitializeFromStruct(PayloadType.GetStruct());
 
-					AddNewNodeMenuAction(NewActions, EventReadNode, DisplayName, ENiagaraMenuSections::General, ReadCategories, FText::GetEmpty(), FText::GetEmpty());
+					AddNewNodeMenuAction(NewActions, EventReadNode, DisplayName, ReadCategories, {}, FText::GetEmpty(), FText::GetEmpty());
 				}
 				{
 					const FText DisplayNameFormat = LOCTEXT("AddEventWriteFmt", "Add {0} Event Write");
@@ -620,7 +624,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 					UNiagaraNodeWriteDataSet* EventWriteNode = NewObject<UNiagaraNodeWriteDataSet>(OwnerOfTemporaries);
 					EventWriteNode->InitializeFromStruct(PayloadType.GetStruct());
 					
-					AddNewNodeMenuAction(NewActions, EventWriteNode, DisplayName, ENiagaraMenuSections::General, WriteCategories, FText::GetEmpty(), FText::GetEmpty());
+					AddNewNodeMenuAction(NewActions, EventWriteNode, DisplayName,  WriteCategories, {}, FText::GetEmpty(), FText::GetEmpty());
 				}
 			}
 		}
@@ -651,7 +655,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 			FText DisplayName = FText::Format(LOCTEXT("AddOutput", "Add {0}"), OutputNode->GetNodeTitle(ENodeTitleType::FullTitle));
 
-			AddNewNodeMenuAction(NewActions, OutputNode, DisplayName, ENiagaraMenuSections::General, {MenuCat.ToString()}, FText::GetEmpty(), FText::GetEmpty());
+			AddNewNodeMenuAction(NewActions, OutputNode, DisplayName,  {MenuCat.ToString()}, {}, FText::GetEmpty(), FText::GetEmpty());
 
 			UNiagaraNodeOutput* UpdateOutputNode = NiagaraGraph->FindOutputNode(ENiagaraScriptUsage::ParticleUpdateScript);
 			if (UpdateOutputNode)
@@ -689,7 +693,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				FText Desc = FText::Format(DescFmt, DisplayName);
 				
 				UNiagaraNodeConvert* ConvertNode = NewObject<UNiagaraNodeConvert>(OwnerOfTemporaries);
-				TSharedPtr<FNiagaraAction_NewNode> Action = AddNewNodeMenuAction(NewActions, ConvertNode, DisplayName, ENiagaraMenuSections::General, {bMake ? MakeCat.ToString() : BreakCat.ToString()}, FText::GetEmpty(), FText::GetEmpty());
+				TSharedPtr<FNiagaraAction_NewNode> Action = AddNewNodeMenuAction(NewActions, ConvertNode, DisplayName,  {bMake ? MakeCat.ToString() : BreakCat.ToString()}, {}, FText::GetEmpty(), FText::GetEmpty());
 				if (bMake)
 				{
 					ConvertNode->InitAsMake(Type);
@@ -794,7 +798,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			FText Desc = LOCTEXT("NiagaraConvert", "Convert");
 			
 			UNiagaraNodeConvert* ConvertNode = NewObject<UNiagaraNodeConvert>(OwnerOfTemporaries);
-			AddNewNodeMenuAction(NewActions, ConvertNode, Desc, ENiagaraMenuSections::General, {}, FText::GetEmpty(), FText::GetEmpty());
+			AddNewNodeMenuAction(NewActions, ConvertNode, Desc,  {}, {},FText::GetEmpty(), FText::GetEmpty());
 		}
 	}
 
@@ -812,7 +816,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 					continue;
 
 				UNiagaraNodeFunctionCall* FuncNode = NewObject<UNiagaraNodeFunctionCall>(OwnerOfTemporaries);
-				AddNewNodeMenuAction(NewActions, FuncNode, FText::FromString(FName::NameToDisplayString(Sig.GetNameString(), false)), ENiagaraMenuSections::General, {MenuCat.ToString()}, Sig.GetDescription(), FText::GetEmpty());
+				AddNewNodeMenuAction(NewActions, FuncNode, FText::FromString(FName::NameToDisplayString(Sig.GetNameString(), false)),  {MenuCat.ToString()}, {}, Sig.GetDescription(), FText::GetEmpty());
 				FuncNode->Signature = Sig;
 			}
 		}
@@ -849,7 +853,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 					const FText Category = LOCTEXT("NiagaraSwizzles", "Swizzles");
 					
 					UNiagaraNodeConvert* ConvertNode = NewObject<UNiagaraNodeConvert>(OwnerOfTemporaries);
-					AddNewNodeMenuAction(NewActions, ConvertNode, FText::FromString(Swiz), ENiagaraMenuSections::General, {Category.ToString()}, FText::GetEmpty(), FText::GetEmpty());
+					AddNewNodeMenuAction(NewActions, ConvertNode, FText::FromString(Swiz),  {Category.ToString()}, {}, FText::GetEmpty(), FText::GetEmpty());
 
 					ConvertNode->InitAsSwizzle(Swiz);
 				}
@@ -864,32 +868,42 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		if (NiagaraEditorSettings->IsVisibleClass(UNiagaraNodeParameterMapGet::StaticClass()))
 		{
 			FString Name = TEXT("Parameter Map Get");
+			
+			FNiagaraFavoritesActionData FavoritesActionData;
+			FavoritesActionData.ActionIdentifier.Names.Add(FName(Name));
+			FavoritesActionData.bFavoriteByDefault = true;
+			
 			UNiagaraNodeParameterMapGet* BaseNode = NewObject<UNiagaraNodeParameterMapGet>(OwnerOfTemporaries);
-			AddNewNodeMenuAction(NewActions, BaseNode, FText::FromString(Name), ENiagaraMenuSections::Suggested, {MenuCat.ToString()}, FText::GetEmpty(), FText::GetEmpty());
+			AddNewNodeMenuAction(NewActions, BaseNode, FText::FromString(Name), {MenuCat.ToString()}, FavoritesActionData, FText::GetEmpty(), FText::GetEmpty());
 		}
 		if (NiagaraEditorSettings->IsVisibleClass(UNiagaraNodeParameterMapSet::StaticClass()))
 		{
 			FString Name = TEXT("Parameter Map Set");
+			
+			FNiagaraFavoritesActionData FavoritesActionData;
+			FavoritesActionData.ActionIdentifier.Names.Add(FName(Name));
+			FavoritesActionData.bFavoriteByDefault = true;
+			
 			UNiagaraNodeParameterMapSet* BaseNode = NewObject<UNiagaraNodeParameterMapSet>(OwnerOfTemporaries);
-			AddNewNodeMenuAction(NewActions, BaseNode, FText::FromString(Name), ENiagaraMenuSections::Suggested, {MenuCat.ToString()}, FText::GetEmpty(), FText::GetEmpty());
+			AddNewNodeMenuAction(NewActions, BaseNode, FText::FromString(Name), {MenuCat.ToString()}, FavoritesActionData, FText::GetEmpty(), FText::GetEmpty());
 		}
 		if (NiagaraEditorSettings->IsVisibleClass(UNiagaraNodeParameterMapFor::StaticClass()))
 		{
 			FString Name = TEXT("Parameter Map For");
 			UNiagaraNodeParameterMapFor* BaseNode = NewObject<UNiagaraNodeParameterMapFor>(OwnerOfTemporaries);
-			AddNewNodeMenuAction(NewActions, BaseNode, FText::FromString(Name), ENiagaraMenuSections::General, {MenuCat.ToString()}, FText::GetEmpty(), FText::GetEmpty());
+			AddNewNodeMenuAction(NewActions, BaseNode, FText::FromString(Name),  {MenuCat.ToString()}, {}, FText::GetEmpty(), FText::GetEmpty());
 		}
 		if (NiagaraEditorSettings->IsVisibleClass(UNiagaraNodeParameterMapForWithContinue::StaticClass()))
 		{
 			FString Name = TEXT("Parameter Map For With Continue");
 			UNiagaraNodeParameterMapForWithContinue* BaseNode = NewObject<UNiagaraNodeParameterMapForWithContinue>(OwnerOfTemporaries);
-			AddNewNodeMenuAction(NewActions, BaseNode, FText::FromString(Name), ENiagaraMenuSections::General, { MenuCat.ToString() }, FText::GetEmpty(), FText::GetEmpty());
+			AddNewNodeMenuAction(NewActions, BaseNode, FText::FromString(Name),  { MenuCat.ToString() }, {}, FText::GetEmpty(), FText::GetEmpty());
 		}
 		if (NiagaraEditorSettings->IsVisibleClass(UNiagaraNodeParameterMapForIndex::StaticClass()))
 		{
 			FString Name = TEXT("Parameter Map For Current Index");
 			UNiagaraNodeParameterMapForIndex* BaseNode = NewObject<UNiagaraNodeParameterMapForIndex>(OwnerOfTemporaries);
-			AddNewNodeMenuAction(NewActions, BaseNode, FText::FromString(Name), ENiagaraMenuSections::General, { MenuCat.ToString() }, FText::GetEmpty(), FText::GetEmpty());
+			AddNewNodeMenuAction(NewActions, BaseNode, FText::FromString(Name),  { MenuCat.ToString() }, {}, FText::GetEmpty(), FText::GetEmpty());
 		}
 	}
 
@@ -901,7 +915,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		{
 			FString Name = TEXT("Add Comment");
 			UEdGraphNode_Comment* BaseNode = NewObject<UEdGraphNode_Comment>(OwnerOfTemporaries);
-			AddNewNodeMenuAction(NewActions, BaseNode, FText::FromString(Name), ENiagaraMenuSections::General, {MenuCat.ToString()}, FText::GetEmpty(), FText::GetEmpty());
+			AddNewNodeMenuAction(NewActions, BaseNode, FText::FromString(Name),  {MenuCat.ToString()}, {}, FText::GetEmpty(), FText::GetEmpty());
 		}		
 	}
 
@@ -913,7 +927,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		{
 			FString Name = TEXT("Add Compiler Output Tag");
 			UNiagaraNodeOutputTag* BaseNode = NewObject<UNiagaraNodeOutputTag>(OwnerOfTemporaries);
-			AddNewNodeMenuAction(NewActions, BaseNode, FText::FromString(Name), ENiagaraMenuSections::General, {MenuCat.ToString()}, FText::GetEmpty(), FText::GetEmpty());
+			AddNewNodeMenuAction(NewActions, BaseNode, FText::FromString(Name),  {MenuCat.ToString()}, {}, FText::GetEmpty(), FText::GetEmpty());
 		}
 	}
 	
@@ -934,7 +948,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				const FText DisplayName = FText::Format(LOCTEXT("GetSystemConstant", "Get {Constant}"), Args);
 				
 				UNiagaraNodeInput* InputNode = NewObject<UNiagaraNodeInput>(OwnerOfTemporaries);
-				AddNewNodeMenuAction(NewActions, InputNode, DisplayName, ENiagaraMenuSections::General, {LOCTEXT("System Parameters Menu Title", "System Parameters").ToString()}, FText::GetEmpty(), FText::GetEmpty());
+				AddNewNodeMenuAction(NewActions, InputNode, DisplayName,  {LOCTEXT("System Parameters Menu Title", "System Parameters").ToString()}, {}, FText::GetEmpty(), FText::GetEmpty());
 
 				InputNode->Usage = ENiagaraInputNodeUsage::SystemConstant;
 				InputNode->Input = SysConst;
@@ -950,7 +964,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			const FText DisplayName = FText::Format(LOCTEXT("GetTranslatorConstant", "{Constant}"), Args);
 			
 			UNiagaraNodeInput* InputNode = NewObject<UNiagaraNodeInput>(OwnerOfTemporaries);
-			AddNewNodeMenuAction(NewActions, InputNode, DisplayName, ENiagaraMenuSections::General, {LOCTEXT("Translator Parameters Menu Title", "Special Purpose Parameters").ToString()}, FText::GetEmpty(), FText::GetEmpty());
+			AddNewNodeMenuAction(NewActions, InputNode, DisplayName,  {LOCTEXT("Translator Parameters Menu Title", "Special Purpose Parameters").ToString()}, {}, FText::GetEmpty(), FText::GetEmpty());
 
 			InputNode->Usage = ENiagaraInputNodeUsage::TranslatorConstant;
 			InputNode->ExposureOptions.bCanAutoBind = true;
@@ -1007,7 +1021,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 					const FText DisplayName = FText::Format(MenuDescFmt, Type.GetNameText());
 					
 					UNiagaraNodeInput* InputNode = NewObject<UNiagaraNodeInput>(OwnerOfTemporaries);
-					AddNewNodeMenuAction(NewActions, InputNode, DisplayName, ENiagaraMenuSections::General, Categories, FText::GetEmpty(), FText::GetEmpty());
+					AddNewNodeMenuAction(NewActions, InputNode, DisplayName,  Categories, {}, FText::GetEmpty(), FText::GetEmpty());
 					FNiagaraEditorUtilities::InitializeParameterInputNode(*InputNode, Type, NiagaraGraph);
 				}
 
@@ -1018,7 +1032,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 					const FText DisplayName = FText::Format(MenuDescFmt, PinType.GetNameText());
 					
 					UNiagaraNodeInput* InputNode = NewObject<UNiagaraNodeInput>(OwnerOfTemporaries);
-					AddNewNodeMenuAction(NewActions, InputNode, DisplayName, ENiagaraMenuSections::General, {}, FText::GetEmpty(), FText::GetEmpty());
+					AddNewNodeMenuAction(NewActions, InputNode, DisplayName,  {}, {}, FText::GetEmpty(), FText::GetEmpty());
 					FNiagaraEditorUtilities::InitializeParameterInputNode(*InputNode, PinType, NiagaraGraph);
 				}
 			}
@@ -1033,7 +1047,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		const FText RerouteMenuDesc = LOCTEXT("NiagaraRerouteMenuDesc", "Reroute");
 		
 		UNiagaraNodeReroute* RerouteNode = NewObject<UNiagaraNodeReroute>(OwnerOfTemporaries);
-		AddNewNodeMenuAction(NewActions, RerouteNode, RerouteMenuDesc, ENiagaraMenuSections::General, {UtilMenuCat.ToString()}, FText::GetEmpty(), FText::GetEmpty());
+		AddNewNodeMenuAction(NewActions, RerouteNode, RerouteMenuDesc,  {UtilMenuCat.ToString()}, {}, FText::GetEmpty(), FText::GetEmpty());
 	}
 	
 	// Add select node
@@ -1041,9 +1055,13 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	if (bAllowSelectNodes && NiagaraEditorSettings->IsVisibleClass(UNiagaraNodeSelect::StaticClass()))
 	{
 		const FText SelectMenuDesc = LOCTEXT("NiagaraSelectMenuDesc", "Select / If");
+
+		FNiagaraFavoritesActionData FavoritesActionData;
+		FavoritesActionData.ActionIdentifier.Names.Add(FName(FText::AsCultureInvariant(SelectMenuDesc).ToString()));
+		FavoritesActionData.bFavoriteByDefault = true;
 		
 		UNiagaraNodeSelect* Node = NewObject<UNiagaraNodeSelect>(OwnerOfTemporaries);
-		AddNewNodeMenuAction(NewActions, Node, SelectMenuDesc, ENiagaraMenuSections::Suggested, {UtilMenuCat.ToString()}, FText::GetEmpty(), FText::FromString(TEXT("If Branch Bool Select")));
+		AddNewNodeMenuAction(NewActions, Node, SelectMenuDesc,  {UtilMenuCat.ToString()}, FavoritesActionData, FText::GetEmpty(), FText::FromString(TEXT("If Branch Bool Select")));
 	}
 
 	// Add static switch node
@@ -1051,11 +1069,15 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	if (bAllowStaticSwitchNodes && NiagaraEditorSettings->IsVisibleClass(UNiagaraNodeStaticSwitch::StaticClass()))
 	{
 		const FText UsageSelectorMenuDesc = LOCTEXT("NiagaraStaticSwitchMenuDesc", "Static Switch");
+
+		FNiagaraFavoritesActionData FavoritesActionData;
+		FavoritesActionData.ActionIdentifier.Names.Add(FName(FText::AsCultureInvariant(UsageSelectorMenuDesc).ToString()));
+		FavoritesActionData.bFavoriteByDefault = true;
 		
 		UNiagaraNodeStaticSwitch* Node = NewObject<UNiagaraNodeStaticSwitch>(OwnerOfTemporaries);
 		// new nodes should auto refresh
 		Node->SwitchTypeData.bAutoRefreshEnabled = true;
-		AddNewNodeMenuAction(NewActions, Node, UsageSelectorMenuDesc, ENiagaraMenuSections::Suggested, {UtilMenuCat.ToString()}, FText::GetEmpty(), FText::FromString(TEXT("")));
+		AddNewNodeMenuAction(NewActions, Node, UsageSelectorMenuDesc,  {UtilMenuCat.ToString()}, FavoritesActionData, FText::GetEmpty(), FText::FromString(TEXT("")));
 	}
 
 	return NewActions;
@@ -1304,13 +1326,13 @@ void UEdGraphSchema_Niagara::ResetPinToAutogeneratedDefaultValue(UEdGraphPin* Pi
 	}
 }
 
-void UEdGraphSchema_Niagara::OnPinConnectionDoubleCicked(UEdGraphPin* PinA, UEdGraphPin* PinB, const FVector2D& GraphPosition) const
+void UEdGraphSchema_Niagara::OnPinConnectionDoubleCicked(UEdGraphPin* PinA, UEdGraphPin* PinB, const FVector2f& GraphPosition) const
 {
 	const FScopedTransaction Transaction(LOCTEXT("CreateRerouteNodeOnWire", "Create Reroute Node"));
 
 	//@TODO: This constant is duplicated from inside of SGraphNodeKnot
-	const FVector2D NodeSpacerSize(42.0f, 24.0f);
-	const FVector2D KnotTopLeft = GraphPosition - (NodeSpacerSize * 0.5f);
+	const FVector2f NodeSpacerSize(42.0f, 24.0f);
+	const FVector2f KnotTopLeft = GraphPosition - (NodeSpacerSize * 0.5f);
 
 	// Create a new knot
 	UEdGraph* ParentGraph = PinA->GetOwningNode()->GetGraph();
@@ -1324,7 +1346,7 @@ void UEdGraphSchema_Niagara::OnPinConnectionDoubleCicked(UEdGraphPin* PinA, UEdG
 }
 
 
-void UEdGraphSchema_Niagara::DroppedAssetsOnGraph(const TArray<FAssetData>&Assets, const FVector2D & GraphPosition, UEdGraph * Graph) const
+void UEdGraphSchema_Niagara::DroppedAssetsOnGraph(const TArray<FAssetData>& Assets, const FVector2f& GraphPosition, UEdGraph* Graph) const
 {
 	uint32 Offset = 0;
 	TArray<UEnum*> Enums;
@@ -2213,6 +2235,11 @@ TArray<TTuple<FString, FString, FText>> UEdGraphSchema_Niagara::GetDataInterface
 					continue;
 				}
 
+				if (!FunctionSignature.bSupportsGPU && !FunctionSignature.bSupportsCPU)
+				{
+					continue;
+				}
+
 				FString Prototype = FNiagaraHlslTranslator::GenerateFunctionHlslPrototype(DataInterfaceName, FunctionSignature);
 				if ( Prototype.Len() > 0 )
 				{
@@ -2337,7 +2364,7 @@ void UEdGraphSchema_Niagara::PromoteSinglePinToParameter(UEdGraphPin* SourcePin)
 			UEdGraphNode* PinNode = SourcePin->GetOwningNode();
 
 			const float PinVisualOffsetX = 175.0f;
-			InputAction->PerformAction(Graph, SourcePin, FVector2D(PinNode->NodePosX - PinVisualOffsetX, PinNode->NodePosY));
+			InputAction->PerformAction(Graph, SourcePin, FVector2f(PinNode->NodePosX - PinVisualOffsetX, PinNode->NodePosY));
 		}
 	}
 }

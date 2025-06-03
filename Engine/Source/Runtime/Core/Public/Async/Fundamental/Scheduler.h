@@ -5,12 +5,15 @@
 #include "Async/Fundamental/TaskShared.h"
 #include "Async/Fundamental/TaskDelegate.h"
 #include "Async/Fundamental/WaitingQueue.h"
+#include "Async/Mutex.h"
+#include "Async/UniqueLock.h"
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
+#include "Containers/List.h"
 #include "Containers/ContainerAllocationPolicies.h"
-#include "HAL/CriticalSection.h"
 #include "HAL/Event.h"
 #include "HAL/PlatformAffinity.h"
+#include "HAL/PlatformMutex.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/Thread.h"
 #include "LocalQueue.h"
@@ -78,7 +81,7 @@ namespace LowLevelTasks
 				}
 #if DO_CHECK
 				const int64 NewRevision = int64(LocalTop.Revision) < LastRevision ? (int64(UINT32_MAX) + int64(LocalTop.Revision)) : int64(LocalTop.Revision);
-				ensureMsgf((NewRevision - LastRevision) < (1ll << 31), TEXT("Dangerously close to the wraparound: %d, %d"), LastRevision, NewRevision);
+				ensureMsgf((NewRevision - LastRevision) < (1ll << 31), TEXT("Dangerously close to the wraparound: %" INT64_FMT ", %" INT64_FMT), LastRevision, NewRevision);
 #endif
 			}
 		}
@@ -102,7 +105,7 @@ namespace LowLevelTasks
 				}
 #if DO_CHECK
 				const int64 NewRevision = int64(LocalTop.Revision) < LastRevision ? (int64(UINT32_MAX) + int64(LocalTop.Revision)) : int64(LocalTop.Revision);
-				ensureMsgf((NewRevision - LastRevision) < (1ll << 31), TEXT("Dangerously close to the wraparound: %d, %d"), LastRevision, NewRevision);
+				ensureMsgf((NewRevision - LastRevision) < (1ll << 31), TEXT("Dangerously close to the wraparound: %" INT64_FMT ", %" INT64_FMT), LastRevision, NewRevision);
 #endif
 			}
 		}
@@ -111,6 +114,8 @@ namespace LowLevelTasks
 	class FSchedulerTls
 	{
 	protected:
+		class FImpl;
+
 		using FQueueRegistry	= Private::TLocalQueueRegistry<>;
 		using FLocalQueueType	= FQueueRegistry::TLocalQueue;
 
@@ -121,17 +126,43 @@ namespace LowLevelTasks
 			Foreground,
 		};
 
-		static thread_local FSchedulerTls* ActiveScheduler;
-		static thread_local FLocalQueueType* LocalQueue;
-		static thread_local EWorkerType WorkerType;
-	
-	private:
-		// Hide the member to avoid clashing with local variables
-		// already named bIsStandbyWorker.
-		struct Impl
+		struct FTlsValues : public TIntrusiveLinkedList<FTlsValues>
 		{
-			static thread_local bool bIsStandbyWorker;
+			FSchedulerTls* ActiveScheduler = nullptr;
+			FLocalQueueType* LocalQueue = nullptr;
+			EWorkerType WorkerType = EWorkerType::None;
+			std::atomic<bool> bPendingWakeUp = false;
+			bool        bIsStandbyWorker = false;
+
+			inline bool IsBackgroundWorker()
+			{
+				return WorkerType == EWorkerType::Background;
+			}
+
+			inline bool IsStandbyWorker()
+			{
+				return bIsStandbyWorker;
+			}
+
+			inline void SetStandbyWorker(bool bInIsStandbyWorker)
+			{
+				bIsStandbyWorker = bInIsStandbyWorker;
+			}
+
+			static void* operator new(size_t Size);
+			static void operator delete(void* Ptr);
 		};
+
+		struct FTlsValuesHolder
+		{
+			CORE_API FTlsValuesHolder();
+			CORE_API ~FTlsValuesHolder();
+			
+			FTlsValues* TlsValues = nullptr;
+		};
+
+	private:
+		static thread_local FTlsValuesHolder TlsValuesHolder;
 
 	public:
 		CORE_API bool IsWorkerThread() const;
@@ -139,25 +170,10 @@ namespace LowLevelTasks
 		// returns true if the current thread execution is in the context of busy-waiting
 		CORE_API static bool IsBusyWaiting();
 
-		// returns the AffinityIndex of the thread LocalQueue
-		UE_DEPRECATED(5.4, "This method will be removed.")
-		CORE_API static uint32 GetAffinityIndex();
-
 	protected:
-		inline static bool IsBackgroundWorker()
-		{
-			return WorkerType == EWorkerType::Background;
-		}
+		CORE_API bool HasPendingWakeUp() const;
 
-		inline static bool IsStandbyWorker()
-		{
-			return Impl::bIsStandbyWorker;
-		}
-
-		inline static void SetStandbyWorker(bool bInIsStandbyWorker)
-		{
-			Impl::bIsStandbyWorker = bInIsStandbyWorker;
-		}
+		static FTlsValues& GetTlsValuesRef();
 	};
 
 	class FScheduler final : public FSchedulerTls
@@ -180,9 +196,6 @@ namespace LowLevelTasks
 
 		//try to launch the task, the return value will specify if the task was in the ready state and has been launched
 		inline bool TryLaunch(FTask& Task, EQueuePreference QueuePreference = EQueuePreference::DefaultPreference, bool bWakeUpWorker = true);
-
-		UE_DEPRECATED(5.4, "Use TryLaunch instead")
-		inline bool TryLaunchAffinity(FTask& Task, uint32 AffinityIndex);
 
 		//tries to do some work until the Task is completed
 		template<typename TaskType>
@@ -239,10 +252,12 @@ namespace LowLevelTasks
 	private:
 		Private::FWaitingQueue                         WaitingQueue[2] = { { WorkerEvents, OversubscriptionLimitReachedEvent }, { WorkerEvents, OversubscriptionLimitReachedEvent } };
 		FSchedulerTls::FQueueRegistry                  QueueRegistry;
-		FCriticalSection                               WorkerThreadsCS;
-		TArray<TUniquePtr<FThread>>                    WorkerThreads;
+		UE::FPlatformRecursiveMutex                    WorkerCreationCS;
+		UE::FPlatformRecursiveMutex                    WorkerThreadsCS;
+		TArray<std::atomic<FThread*>>                  WorkerThreads;
 		TAlignedArray<FSchedulerTls::FLocalQueueType>  WorkerLocalQueues;
 		TAlignedArray<Private::FWaitEvent>             WorkerEvents;
+		TUniquePtr<FSchedulerTls::FLocalQueueType>     GameThreadLocalQueue;
 		std::atomic_uint                               ActiveWorkers { 0 };
 		std::atomic_uint                               NextWorkerId { 0 };
 		std::atomic<int32>                             ForegroundCreationIndex{ 0 };
@@ -262,6 +277,9 @@ namespace LowLevelTasks
 			static thread_local bool bIsOversubscriptionAllowed;
 
 			friend class FOversubscriptionAllowedScope;
+
+			CORE_API static bool& GetIsOversubscriptionAllowedRef();
+
 		public:
 			static bool IsOversubscriptionAllowed() { return bIsOversubscriptionAllowed; }
 		};
@@ -271,17 +289,20 @@ namespace LowLevelTasks
 			UE_NONCOPYABLE(FOversubscriptionAllowedScope);
 
 		public:
-			FOversubscriptionAllowedScope(bool bIsOversubscriptionAllowed)
+			explicit FOversubscriptionAllowedScope(bool bIsOversubscriptionAllowed)
+				: bValue(FOversubscriptionTls::GetIsOversubscriptionAllowedRef())
+				, bPreviousValue(bValue)
 			{
-				bPreviousValue = FOversubscriptionTls::bIsOversubscriptionAllowed;
-				FOversubscriptionTls::bIsOversubscriptionAllowed = bIsOversubscriptionAllowed;
+				bValue = bIsOversubscriptionAllowed;
 			}
 
 			~FOversubscriptionAllowedScope()
 			{
-				FOversubscriptionTls::bIsOversubscriptionAllowed = bPreviousValue;
+				bValue = bPreviousValue;
 			}
+
 		private:
+			bool& bValue;
 			bool bPreviousValue;
 		};
 	}
@@ -373,12 +394,6 @@ namespace LowLevelTasks
 		return false;
 	}
 
-	inline bool FScheduler::TryLaunchAffinity(FTask& Task, uint32 AffinityIndex)
-	{
-		// Redirect until we remove the deprecated function.
-		return FScheduler::Get().TryLaunch(Task);
-	}
-
 	inline uint32 FScheduler::GetNumWorkers() const
 	{
 		return ActiveWorkers.load(std::memory_order_relaxed);
@@ -443,3 +458,6 @@ namespace LowLevelTasks
 	}
 }
 
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_6
+#include "HAL/CriticalSection.h"
+#endif

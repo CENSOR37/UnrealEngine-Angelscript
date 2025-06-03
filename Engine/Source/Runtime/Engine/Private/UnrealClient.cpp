@@ -32,7 +32,9 @@
 #include "RenderGraphUtils.h"
 #include "DynamicResolutionState.h"
 #include "Stats/StatsTrace.h"
+#include "Stats/ThreadIdleStats.h"
 #include "RHIUtilities.h"
+#include "Engine/CoreSettings.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogClient, Log, All);
 
@@ -107,7 +109,10 @@ bool FRenderTarget::ReadFloat16Pixels(TArray<FFloat16Color>& OutImageData, FRead
 	ENQUEUE_RENDER_COMMAND(ReadSurfaceFloatCommand)(
 		[RenderTarget_RT = this, SrcRect_RT = InSrcRect, OutData_RT = &OutImageData, Flags_RT = InFlags](FRHICommandListImmediate& RHICmdList)
 	{
-		RHICmdList.ReadSurfaceFloatData(RenderTarget_RT->GetShaderResourceTexture(), SrcRect_RT, *OutData_RT, Flags_RT);
+		FRHITexture* Texture = RenderTarget_RT->GetShaderResourceTexture();
+		RHICmdList.Transition(FRHITransitionInfo(Texture, ERHIAccess::SRVMask, ERHIAccess::CopySrc));
+		RHICmdList.ReadSurfaceFloatData(Texture, SrcRect_RT, *OutData_RT, Flags_RT);
+		RHICmdList.Transition(FRHITransitionInfo(Texture, ERHIAccess::CopySrc, ERHIAccess::SRVMask));
 	});
 	FlushRenderingCommands();
 
@@ -126,9 +131,12 @@ bool FRenderTarget::ReadLinearColorPixels(TArray<FLinearColor> &OutImageData, FR
 	// Read the render target surface data back.	
 	ENQUEUE_RENDER_COMMAND(ReadSurfaceCommand)(
 		[RenderTarget_RT = this, SrcRect_RT = InSrcRect, OutData_RT = &OutImageData, Flags_RT = InFlags](FRHICommandListImmediate& RHICmdList)
-		{
-			RHICmdList.ReadSurfaceData(RenderTarget_RT->GetShaderResourceTexture(), SrcRect_RT, *OutData_RT, Flags_RT);
-		});
+	{
+		FRHITexture* Texture = RenderTarget_RT->GetShaderResourceTexture();
+		RHICmdList.Transition(FRHITransitionInfo(Texture, ERHIAccess::SRVMask, ERHIAccess::CopySrc));
+		RHICmdList.ReadSurfaceData(Texture, SrcRect_RT, *OutData_RT, Flags_RT);
+		RHICmdList.Transition(FRHITransitionInfo(Texture, ERHIAccess::CopySrc, ERHIAccess::SRVMask));
+	});
 	FlushRenderingCommands();
 
 	return OutImageData.Num() > 0;
@@ -385,8 +393,7 @@ int32 FStatUnitData::DrawStat(FViewport* InViewport, FCanvas* InCanvas, int32 In
 	for (uint32 GPUIndex : FRHIGPUMask::All())
 	{
 		/** Number of milliseconds the GPU was busy last frame. */
-		const uint32 GPUCycles = RHIGetGPUFrameCycles(GPUIndex);
-		RawGPUFrameTime[GPUIndex] = FPlatformTime::ToMilliseconds(GPUCycles);
+		RawGPUFrameTime[GPUIndex] = FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles(GPUIndex));
 		GPUFrameTime[GPUIndex] = 0.9 * GPUFrameTime[GPUIndex] + 0.1 * RawGPUFrameTime[GPUIndex];
 
 		if (GRHISupportsGPUUsage)
@@ -796,7 +803,9 @@ int32 FStatUnitData::DrawStat(FViewport* InViewport, FCanvas* InCanvas, int32 In
 		}
 
 		// Dynamic resolution
+		if (DynamicResolutionStateInfos.Status == EDynamicResolutionStatus::Enabled || DynamicResolutionStateInfos.Status == EDynamicResolutionStatus::DebugForceEnabled)
 		{
+			const FIntPoint RenderResolution = GPixelRenderCounters.GetRenderResolution();
 			float ResolutionFraction = DynamicResolutionStateInfos.ResolutionFractionApproximations[GDynamicPrimaryResolutionFraction];
 			float ScreenPercentage = ResolutionFraction * 100.0f;
 
@@ -804,63 +813,61 @@ int32 FStatUnitData::DrawStat(FViewport* InViewport, FCanvas* InCanvas, int32 In
 			if (DynamicResolutionStateInfos.Status == EDynamicResolutionStatus::Enabled)
 			{
 				FColor Color = (ResolutionFraction < AlertResolutionFraction) ? StatRed : ((ResolutionFraction < FMath::Min(ResolutionFraction * 0.97f, 1.0f)) ? StatOrange : StatGreen);
-				DrawDefaultAvgCell(FString::Printf(TEXT("%3.1f%% x %3.1f%%"), ScreenPercentage, ScreenPercentage), Color);
-			}
-			else if (DynamicResolutionStateInfos.Status == EDynamicResolutionStatus::DebugForceEnabled)
-			{
-				DrawDefaultAvgCell(FString::Printf(TEXT("%3.1f%% x %3.1f%%"), ScreenPercentage, ScreenPercentage), StatMagenda);
-			}
-			else if (DynamicResolutionStateInfos.Status == EDynamicResolutionStatus::Paused)
-			{
-				DrawDefaultAvgCell(TEXT("Paused"), StatMagenda);
-			}
-			else if (DynamicResolutionStateInfos.Status == EDynamicResolutionStatus::Disabled)
-			{
-				DrawDefaultAvgCell(TEXT("OFF"), FColor(160, 160, 160));
-			}
-			else if (DynamicResolutionStateInfos.Status == EDynamicResolutionStatus::Unsupported)
-			{
-				DrawDefaultAvgCell(TEXT("Unsupported"), FColor(160, 160, 160));
+				DrawDefaultAvgCell(FString::Printf(TEXT("%3.1f%% (%dx%d)"), ScreenPercentage, RenderResolution.X, RenderResolution.Y), Color);
 			}
 			else
 			{
-				check(0);
-			}
-			PushRows(/* RowsCount = */ 1);
-		}
-
-		// Other dynamic render scalings
-		if (DynamicResolutionStateInfos.Status == EDynamicResolutionStatus::Enabled && DynamicRenderScaling::IsSupported())
-		{
-			for (TLinkedList<DynamicRenderScaling::FBudget*>::TIterator BudgetIt(DynamicRenderScaling::FBudget::GetGlobalList()); BudgetIt; BudgetIt.Next())
-			{
-				const DynamicRenderScaling::FBudget& Budget = **BudgetIt;
-				const DynamicRenderScaling::FHeuristicSettings& HeuristicSettings = Budget.GetSettings();
-				if (Budget == GDynamicPrimaryResolutionFraction || !HeuristicSettings.IsEnabled())
+				if (GEngine->GetDynamicResolutionState() && GEngine->GetDynamicResolutionState()->IsSupported())
 				{
-					continue;
-				}
-
-				float ResolutionFraction = DynamicResolutionStateInfos.ResolutionFractionApproximations[Budget];
-				float ScreenPercentage = ResolutionFraction * 100.0f;
-
-				FString DisplayName = Budget.GetName();
-				DisplayName.ReplaceInline(TEXT("Dynamic"), TEXT("Dyn"));
-				DisplayName.ReplaceInline(TEXT("Resolution"), TEXT("Res"));
-
-				FColor Color = (ResolutionFraction < AlertResolutionFraction) ? StatRed : ((ResolutionFraction < FMath::Min(ResolutionFraction * 0.97f, 1.0f)) ? StatOrange : StatGreen);
-
-				DrawTitleString(*DisplayName, /* UnitGraphColor = */ FColor::White);
-				if (HeuristicSettings.Model == DynamicRenderScaling::EHeuristicModel::Quadratic)
-				{
-					DrawDefaultAvgCell(FString::Printf(TEXT("%3.1f%% x %3.1f%%"), ScreenPercentage, ScreenPercentage), Color);
+					DrawDefaultAvgCell(FString::Printf(TEXT("%3.1f%% (%dx%d) (Forced)"), ScreenPercentage, RenderResolution.X, RenderResolution.Y), StatMagenda);
 				}
 				else
 				{
-					DrawDefaultAvgCell(FString::Printf(TEXT("%3.1f%%"), ScreenPercentage), Color);
+					DrawDefaultAvgCell(FString::Printf(TEXT("%3.1f%% (%dx%d) (Forced, Unsupported)"), ScreenPercentage, RenderResolution.X, RenderResolution.Y), StatRed);
 				}
-				PushRows(/* RowsCount = */ 1);
 			}
+
+			PushRows(/* RowsCount = */ 1);
+
+			// Other dynamic render scalings
+			if (DynamicResolutionStateInfos.Status == EDynamicResolutionStatus::Enabled && DynamicRenderScaling::IsSupported())
+			{
+				for (TLinkedList<DynamicRenderScaling::FBudget*>::TIterator BudgetIt(DynamicRenderScaling::FBudget::GetGlobalList()); BudgetIt; BudgetIt.Next())
+				{
+					const DynamicRenderScaling::FBudget& Budget = **BudgetIt;
+					const DynamicRenderScaling::FHeuristicSettings& HeuristicSettings = Budget.GetSettings();
+					if (Budget == GDynamicPrimaryResolutionFraction || !HeuristicSettings.IsEnabled())
+					{
+						continue;
+					}
+
+					FString DisplayName = Budget.GetName();
+					DisplayName.ReplaceInline(TEXT("Dynamic"), TEXT("Dyn"));
+					DisplayName.ReplaceInline(TEXT("Resolution"), TEXT("Res"));
+
+					FColor Color = (ResolutionFraction < AlertResolutionFraction) ? StatRed : ((ResolutionFraction < FMath::Min(ResolutionFraction * 0.97f, 1.0f)) ? StatOrange : StatGreen);
+
+					DrawTitleString(*DisplayName, /* UnitGraphColor = */ FColor::White);
+					if (HeuristicSettings.Model == DynamicRenderScaling::EHeuristicModel::Quadratic)
+					{
+						DrawDefaultAvgCell(FString::Printf(TEXT("%3.1f%% x %3.1f%%"), ScreenPercentage, ScreenPercentage), Color);
+					}
+					else
+					{
+						DrawDefaultAvgCell(FString::Printf(TEXT("%3.1f%%"), ScreenPercentage), Color);
+					}
+					PushRows(/* RowsCount = */ 1);
+				}
+			}
+		}
+		else
+		{
+			// Render Resolution
+			const float ScreenPercentage = GPixelRenderCounters.GetResolutionFraction() * 100.0f;
+			const FIntPoint RenderResolution = GPixelRenderCounters.GetRenderResolution();
+			DrawTitleString(TEXT("RenderRes"), NoUnitGraphColor);
+			DrawDefaultAvgCell(FString::Printf(TEXT("%3.1f%% (%dx%d)"), ScreenPercentage, RenderResolution.X, RenderResolution.Y), StatGreen);
+			PushRows(/* RowsCount = */ 1);
 		}
 
 		// Draw calls
@@ -1733,8 +1740,11 @@ void FViewport::Draw( bool bShouldPresent /*= true */)
 		// if this is a game viewport, and game rendering is disabled, then we don't want to actually draw anything
 		if ( World && World->IsGameWorld() && !bIsGameRenderingEnabled)
 		{
-			// since we aren't drawing the viewport, we still need to update streaming
-			World->UpdateLevelStreaming();
+			if (!GUseUnifiedTimeBudgetForStreaming)
+			{
+				// since we aren't drawing the viewport, we still need to update streaming
+				World->UpdateLevelStreaming(); 
+			}
 		}
 		else
 		{
@@ -1773,7 +1783,7 @@ void FViewport::Draw( bool bShouldPresent /*= true */)
 						static uint32 Lastimestamp = 0;
 						static bool bStarted = false;
 						uint32 CurrentTime	= FPlatformTime::Cycles();
-						FThreadIdleStats& GameThread = FThreadIdleStats::Get();
+						UE::Stats::FThreadIdleStats& GameThread = UE::Stats::FThreadIdleStats::Get();
 						if (bStarted)
 						{
 							uint32 ThreadTime	= CurrentTime - Lastimestamp;
@@ -1815,7 +1825,7 @@ void FViewport::Draw( bool bShouldPresent /*= true */)
 
 				GInputLatencyTimer.GameThreadTrigger = false;
 			}
-			else if (World && World->IsGameWorld())
+			else if (World && World->IsGameWorld() && !GUseUnifiedTimeBudgetForStreaming)
 			{
 				// since we aren't drawing the viewport, we still need to update streaming
 				World->UpdateLevelStreaming();
@@ -2396,10 +2406,10 @@ void FViewport::SetInitialSize( FIntPoint InitialSizeXY )
 }
 
 
-ENGINE_API bool GetViewportScreenShot(FViewport* Viewport, TArray<FColor>& Bitmap, const FIntRect& ViewRect /*= FIntRect()*/)
+ENGINE_API bool GetViewportScreenShot(FViewport* Viewport, TArray<FColor>& Bitmap, const FIntRect& ViewRect /*= FIntRect()*/, const FReadSurfaceDataFlags& ReadSurfaceFlags /*= FReadSurfaceDataFlags()*/)
 {
 	// Read the contents of the viewport into an array.
-	if (Viewport->ReadPixels(Bitmap, FReadSurfaceDataFlags(), ViewRect))
+	if (Viewport->ReadPixels(Bitmap, ReadSurfaceFlags, ViewRect))
 	{
 		check(Bitmap.Num() == ViewRect.Area() || (Bitmap.Num() == Viewport->GetRenderTargetTextureSizeXY().X * Viewport->GetRenderTargetTextureSizeXY().Y));
 		return true;
@@ -2408,10 +2418,10 @@ ENGINE_API bool GetViewportScreenShot(FViewport* Viewport, TArray<FColor>& Bitma
 	return false;
 }
 
-ENGINE_API bool GetViewportScreenShotHDR(FViewport* Viewport, TArray<FLinearColor>& Bitmap, const FIntRect& ViewRect /*= FIntRect()*/)
+ENGINE_API bool GetViewportScreenShotHDR(FViewport* Viewport, TArray<FLinearColor>& Bitmap, const FIntRect& ViewRect /*= FIntRect()*/, const FReadSurfaceDataFlags& ReadSurfaceFlags /*= FReadSurfaceDataFlags(RCM_MinMax)*/)
 {
 	// Read the contents of the viewport into an array.
-	if (Viewport->ReadLinearColorPixels(Bitmap, FReadSurfaceDataFlags(RCM_MinMax), ViewRect))
+	if (Viewport->ReadLinearColorPixels(Bitmap, ReadSurfaceFlags, ViewRect))
 	{
 		check(Bitmap.Num() == ViewRect.Area() || (Bitmap.Num() == Viewport->GetRenderTargetTextureSizeXY().X * Viewport->GetRenderTargetTextureSizeXY().Y));
 		return true;
@@ -2538,12 +2548,86 @@ void FViewportClient::RequestInvalidateHitProxy(FViewport* Viewport)
 	Viewport->InvalidateHitProxy();
 }
 
-bool FViewportClient::InputKey(const FInputKeyEventArgs& EventArgs)
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+bool FViewportClient::InputAxis(
+		FViewport* Viewport,
+		FInputDeviceId InputDevice,
+		FKey Key,
+		float Delta,
+		float DeltaTime,
+		int32 NumSamples,
+		bool bGamepad)
 {
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	return InputKey(EventArgs.Viewport, EventArgs.ControllerId, EventArgs.Key, EventArgs.Event, EventArgs.AmountDepressed, EventArgs.Key.IsGamepadKey());
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	// Note: Set the timestamp to 0u here to represent an "invalid" timestamp, since this older input axis
+	// function did not account for timestamps. If we initalized it to the current cycle count here,
+	// then deprecated code paths would always be considered "newer" then anything calling the newer API, where the timestamp
+	// is calculated when the actual slate input event is constructed. 
+	FInputKeyEventArgs Args(Viewport, InputDevice, Key, Delta, DeltaTime, NumSamples, 0u);
+
+	return InputAxis(Args);
 }
+
+bool FViewportClient::InputTouch(FViewport* Viewport, int32 ControllerId, uint32 Handle, ETouchType::Type Type, const FVector2D& TouchLocation, float Force, FDateTime DeviceTimestamp, uint32 TouchpadIndex)
+{
+	// Get the newer FInputDeviceId from the legayc ControllerId
+	FPlatformUserId UserId = PLATFORMUSERID_NONE;
+	FInputDeviceId DeviceId = INPUTDEVICEID_NONE;
+	IPlatformInputDeviceMapper::Get().RemapControllerIdToPlatformUserAndDevice(ControllerId, OUT UserId, OUT DeviceId);
+	
+	// Note: Set the timestamp to 0u here to represent an "invalid" timestamp
+	constexpr uint64 Timestamp = 0u;
+	
+	return InputTouch(
+		Viewport,
+		DeviceId,
+		Handle,
+		Type,
+		TouchLocation,
+		Force,
+		TouchpadIndex,
+		Timestamp);
+}
+
+bool FViewportClient::InputGesture(FViewport* Viewport, EGestureEvent GestureType, const FVector2D& GestureDelta, bool bIsDirectionInvertedFromDevice)
+{
+	// Use the default platform user's primary device for any upgrade path to try and get the best behavior.
+	// Legacy behavior is that all touch/gesture events go through this primary user
+	const IPlatformInputDeviceMapper& Mapper = IPlatformInputDeviceMapper::Get();
+	const FPlatformUserId PrimaryUser = Mapper.GetPrimaryPlatformUser();
+	const FInputDeviceId DeviceId = IPlatformInputDeviceMapper::Get().GetPrimaryInputDeviceForUser(PrimaryUser);
+	
+	// Note: Set the timestamp to 0u here to represent an "invalid" timestamp
+	constexpr uint64 Timestamp = 0u;
+	
+	return InputGesture(
+		Viewport,
+		DeviceId,
+		GestureType,
+		GestureDelta,
+		bIsDirectionInvertedFromDevice,
+		Timestamp);
+}
+
+bool FViewportClient::InputMotion(FViewport* Viewport, int32 ControllerId, const FVector& Tilt, const FVector& RotationRate, const FVector& Gravity, const FVector& Acceleration)
+{
+	FPlatformUserId UserId = PLATFORMUSERID_NONE;
+	FInputDeviceId DeviceId = INPUTDEVICEID_NONE;
+	IPlatformInputDeviceMapper::Get().RemapControllerIdToPlatformUserAndDevice(ControllerId, OUT UserId, OUT DeviceId);
+	
+	// Note: Set the timestamp to 0u here to represent an "invalid" timestamp
+	constexpr uint64 Timestamp = 0u;
+
+	return InputMotion(
+		Viewport,
+		DeviceId,
+		Tilt,
+		RotationRate,
+		Gravity,
+		Acceleration,
+		Timestamp);
+}
+
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 TOptional<TSharedRef<SWidget>> FViewportClient::MapCursor(FViewport* Viewport, const FCursorReply& CursorReply)
 {

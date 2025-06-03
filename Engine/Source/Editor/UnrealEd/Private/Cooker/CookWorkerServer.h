@@ -3,12 +3,12 @@
 #pragma once
 
 #include "AssetRegistry/AssetData.h"
-#include "CompactBinaryTCP.h"
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
 #include "Containers/Map.h"
 #include "Containers/RingBuffer.h"
 #include "Containers/Set.h"
+#include "Cooker/CompactBinaryTCP.h"
 #include "Cooker/CookPackageData.h"
 #include "Cooker/CookSockets.h"
 #include "Cooker/CookTypes.h"
@@ -19,7 +19,6 @@
 #include "IO/IoHash.h"
 #include "Logging/LogVerbosity.h"
 #include "Misc/Guid.h"
-#include "Misc/OutputDevice.h"
 #include "Templates/RefCounting.h"
 
 class FSocket;
@@ -28,11 +27,13 @@ struct FProcHandle;
 namespace UE { class FLogTemplate; }
 namespace UE::CompactBinaryTCP { struct FMarshalledMessage; }
 namespace UE::Cook { class FCookDirector; }
+namespace UE::Cook { class ILogHandler; }
 namespace UE::Cook { struct FDiscoveredPackageReplication; }
 namespace UE::Cook { enum class ECookDirectorThread : uint8; };
 namespace UE::Cook { struct FGeneratorEventMessage; }
 namespace UE::Cook { struct FPackageData; }
 namespace UE::Cook { struct FPackageResultsMessage; }
+namespace UE::Cook { struct FReplicatedLogData; }
 namespace UE::Cook { struct FWorkerConnectMessage; }
 
 namespace UE::Cook
@@ -50,7 +51,7 @@ enum class ENotifyRemote
  */
 struct FAssignPackageExtraData
 {
-	TMap<FName, FAssetPackageData> GeneratorPreviousGeneratedPackages;
+	TMap<const ITargetPlatform*, TMap<FName, FAssetPackageData>> GeneratorPerPlatformPreviousGeneratedPackages;
 	TArray<UE::CompactBinaryTCP::FMarshalledMessage> PerPackageCollectorMessages;
 };
 
@@ -70,28 +71,31 @@ public:
 		ECookDirectorThread TickThread);
 	/** Remove assignment of the package from local state and optionally from the connected Client. */
 	void AbortAssignment(FPackageData& PackageData, ECookDirectorThread TickThread,
-		ENotifyRemote NotifyRemote = ENotifyRemote::NotifyRemote);
+		int32 CurrentHeartbeat, ENotifyRemote NotifyRemote = ENotifyRemote::NotifyRemote);
 	void AbortAssignments(TConstArrayView<FPackageData*> PackageData, ECookDirectorThread TickThread,
-		ENotifyRemote = ENotifyRemote::NotifyRemote);
+		int32 CurrentHeartbeat, ENotifyRemote NotifyRemote = ENotifyRemote::NotifyRemote);
 
 	/**
 	 * Remove assignment of all assigned packages from local state and from the connected Client.
 	 * Report all packages that were removed.
 	 */
-	void AbortAllAssignments(TSet<FPackageData*>& OutPendingPackages, ECookDirectorThread TickThread);
+	void AbortAllAssignments(TSet<FPackageData*>& OutPendingPackages, ECookDirectorThread TickThread,
+		int32 CurrentHeartbeat);
 	/** AbortAllAssignments and tell the Client to gracefully terminate. Report all packages that were unassigned. */
-	void AbortWorker(TSet<FPackageData*>& OutPendingPackages, ECookDirectorThread TickThread);
+	void AbortWorker(TSet<FPackageData*>& OutPendingPackages, ECookDirectorThread TickThread, int32 CurrentHeartbeat);
 	/** Take over the Socket for a CookWorker that has just connected. */
 	bool TryHandleConnectMessage(FWorkerConnectMessage& Message, FSocket* InSocket,
 		TArray<UE::CompactBinaryTCP::FMarshalledMessage>&& OtherPacketMessages, ECookDirectorThread TickThread);
 
 	/** Send the message immediately to the Socket. If cannot complete immediately, it will be finished during Tick. */
 	void SendMessage(const IMPCollectorMessage& Message, ECookDirectorThread TickThread);
+	void SendMessage(UE::CompactBinaryTCP::FMarshalledMessage&& Message, ECookDirectorThread TickThread);
 	/**
 	 * Queue the given message for sending; it will be sent during tick. Only needed for messages that have to be sent
 	 * after queued package assignments or other appended messages.
 	 */
 	void AppendMessage(const IMPCollectorMessage& Message, ECookDirectorThread TickThread);
+	void AppendMessage(UE::CompactBinaryTCP::FMarshalledMessage&& Message, ECookDirectorThread TickThread);
 
 	/** Periodic Tick function to send and receive messages to the Client. */
 	void TickCommunication(ECookDirectorThread TickThread);
@@ -188,9 +192,10 @@ private:
 	/** Helper for Tick, pump receive messages from a connected Client. */
 	void PumpReceiveMessages();
 	/** The main implementation of AbortAllAssignments, only callable from inside the lock. */
-	void AbortAllAssignmentsInLock(TSet<FPackageData*>& OutPendingPackages);
+	void AbortAllAssignmentsInLock(TSet<FPackageData*>& OutPendingPackages, int32 CurrentHeartbeat);
 	/** Send the message immediately to the Socket. If cannot complete immediately, it will be finished during Tick. */
 	void SendMessageInLock(const IMPCollectorMessage& Message);
+	void SendMessageInLock(UE::CompactBinaryTCP::FMarshalledMessage&& Message);
 	/** Send this into the given state. Update any state-dependent variables. */
 	void SendToState(EConnectStatus TargetStatus);
 	/** Close the connection and connection resources to the remote process. Does not kill the process. */
@@ -235,6 +240,7 @@ private:
 	int32 LastReceivedHeartbeatNumber = 0;
 	int32 PackagesAssignedFenceMarker = 0;
 	int32 PackagesRetiredFenceMarker = 0;
+	int32 LastAbortHeartbeatNumber = -1;
 	double ConnectStartTimeSeconds = 0.;
 	double ConnectTestStartTimeSeconds = 0.;
 	FWorkerId WorkerId = FWorkerId::Invalid();
@@ -255,8 +261,9 @@ struct FAssignPackageData
 	FName ParentGenerator;
 	FInstigator Instigator;
 	EUrgency Urgency;
-	FDiscoveredPlatformSet NeedCookPlatforms;
-	TMap<FName, FAssetPackageData> GeneratorPreviousGeneratedPackages;
+	EReachability Reachability;
+	FDiscoveredPlatformSet NeedCommitPlatforms;
+	TMap<uint8, TMap<FName, FAssetPackageData>> GeneratorPerPlatformPreviousGeneratedPackages;
 	TArray<UE::CompactBinaryTCP::FMarshalledMessage> PerPackageCollectorMessages;
 	ICookPackageSplitter::EGeneratedRequiresGenerator DoesGeneratedRequireGenerator
 		= ICookPackageSplitter::EGeneratedRequiresGenerator::None;
@@ -326,7 +333,7 @@ struct FAbortPackagesMessage : public IMPCollectorMessage
 {
 public:
 	FAbortPackagesMessage() = default;
-	FAbortPackagesMessage(TArray<FName>&& InPackageNames);
+	explicit FAbortPackagesMessage(TArray<FName>&& InPackageNames);
 
 	virtual void Write(FCbWriter& Writer) const override;
 	virtual bool TryRead(FCbObjectView Object) override;
@@ -458,8 +465,11 @@ public:
 enum class EGeneratorEvent
 {
 	Invalid,
+	/** Sent from Worker to Director to let the Director know to start waiting for AllSavesCompleted. */
 	QueuedGeneratedPackages,
+	/** Broadcast to Workers so any waiting on the fence to pass before clearing their data can clear their data. */
 	QueuedGeneratedPackagesFencePassed,
+	/** Broadcast to Workers to unconditionally clear their data. */
 	AllSavesCompleted,
 	Num,
 };
@@ -481,29 +491,15 @@ public:
 	static FGuid MessageType;
 };
 
-/** Stores the data passed into FOutputDevice::Serialize, for replication to the CookDirector. */
-struct FReplicatedLogData
-{
-	struct FUnstructuredLogData
-	{
-		FString Message;
-		FName Category;
-		ELogVerbosity::Type Verbosity;
-	};
-	TVariant<FUnstructuredLogData, FCbObject> LogDataVariant;
-};
-FCbWriter& operator<<(FCbWriter& Writer, const FReplicatedLogData& LogData);
-bool LoadFromCompactBinary(FCbFieldView Field, FReplicatedLogData& OutLogData);
-
 /**
  * Send log messages from CookWorkers to the CookDirector, which marks them up with the CookWorkerId and
  * then prints them to its own log.
  */
-class FLogMessagesMessageHandler : public IMPCollector, public FOutputDevice
+class FLogMessagesMessageHandler : public IMPCollector
 {
 public:
-	~FLogMessagesMessageHandler();
-	void InitializeClient();
+	FLogMessagesMessageHandler(ILogHandler& InCOTFSLogHandler);
+	void ClientReportLogMessage(const FReplicatedLogData& LogData);
 
 	// IMPCollector
 	virtual FGuid GetMessageType() const override { return MessageType; }
@@ -511,40 +507,12 @@ public:
 	virtual void ClientTick(FMPCollectorClientTickContext& Context) override;
 	virtual void ServerReceiveMessage(FMPCollectorServerMessageContext& Context, FCbObjectView Message) override;
 
-	// FOutputDevice
-	virtual void Serialize(const TCHAR* V, ELogVerbosity::Type Verbosity, const FName& Category) override;
-	virtual void Serialize(const TCHAR* V, ELogVerbosity::Type Verbosity, const FName& Category,
-		const double Time) override;
-	virtual void SerializeRecord(const FLogRecord& Record) override;
-	virtual bool CanBeUsedOnAnyThread() const override { return true; }
-	virtual bool CanBeUsedOnMultipleThreads() const override { return true; }
-
 private:
-	class FLogRecordSerializationContext
-	{
-	public:
-		~FLogRecordSerializationContext()
-		{
-			Flush();
-		}
-
-		static FCbWriter& Serialize(FCbWriter& Writer, const FLogRecord& LogRecord);
-		bool Deserialize(FCbFieldView Field, FLogRecord& OutLogRecord, int32 ProfileId);
-
-		void ConditionalFlush(int32 TableSize);
-		void Flush();
-	private:
-		TArray<FString> StringTable;
-		TArray<FAnsiString> AnsiStringTable;
-		TArray<FLogTemplate*> TemplateTable;
-	};
-
-	FLogRecordSerializationContext LogRecordSerializationContext;
+	ILogHandler& COTFSLogHandler;
 
 	FCriticalSection QueueLock;
 	TArray<FReplicatedLogData> QueuedLogs;
 	TArray<FReplicatedLogData> QueuedLogsBackBuffer;
-	bool bRegistered = false;
 
 	static FGuid MessageType;
 };
@@ -568,7 +536,6 @@ public:
 	int32 HeartbeatNumber;
 	static FGuid MessageType;
 };
-constexpr FStringView HeartbeatCategoryText(TEXTVIEW("CookWorkerHeartbeat:"));
 
 class FPackageWriterMPCollector : public UE::Cook::IMPCollector
 {

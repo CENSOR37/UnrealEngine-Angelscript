@@ -2,17 +2,26 @@
 
 #pragma once
 
-#include "ChaosVDComponentVisualizerBase.h"
+#include "Visualizers/ChaosVDComponentVisualizerBase.h"
 #include "ComponentVisualizer.h"
 #include "HAL/Platform.h"
-#include "IChaosVDParticleVisualizationDataProvider.h"
 #include "Settings/ChaosVDParticleVisualizationSettings.h"
 #include "Templates/SharedPointer.h"
 
+struct FChaosVDSceneParticle;
 class FChaosVDGeometryBuilder;
-struct FChaosParticleDataDebugDrawSettings;
-
 class UChaosVDParticleVisualizationDebugDrawSettings;
+
+struct FChaosParticleDataDebugDrawSettings;
+struct FChaosVDParticleDataWrapper;
+
+namespace Chaos
+{
+	struct FTrimeshBVH;
+	class FTriangleMeshImplicitObject;
+	class FAABBVectorized;
+} // namespace Chaos
+
 
 struct FChaosVDParticleDataVisualizationContext : public FChaosVDVisualizationContext
 {
@@ -48,5 +57,16 @@ public:
 protected:
 	
 	void DrawParticleVector(FPrimitiveDrawInterface* PDI, const FVector& StartLocation, const FVector& InVector, EChaosVDParticleDataVisualizationFlags VectorID, const FChaosVDParticleDataVisualizationContext& InVisualizationContext, float LineThickness);
-	void DrawVisualizationForParticleData(const UActorComponent* Component, FPrimitiveDrawInterface* PDI, const FSceneView* View, const FChaosVDParticleDataVisualizationContext& InVisualizationContext, const TSharedPtr<const FChaosVDParticleDataWrapper>& InParticleDataViewer);
+	void DrawVisualizationForParticleData(const UActorComponent* Component, FPrimitiveDrawInterface* PDI, const FSceneView* View, const FChaosVDParticleDataVisualizationContext& InVisualizationContext, const FChaosVDSceneParticle& InParticleInstance);
+};
+
+class FChaosVDTrimeshBVHVisualizer
+{
+public:
+	void Draw(FPrimitiveDrawInterface* PDI, const FChaosVDParticleDataVisualizationContext& InVisualizationContext, const FTransform& LocalToWorldTransform, const Chaos::FTriangleMeshImplicitObject& TriMesh) const;
+private:
+	void DrawBVH(FPrimitiveDrawInterface* PDI, const FTransform& LocalToWorldTransform, const Chaos::FTrimeshBVH& BVH, const int32 TargetLevel) const;
+	void DrawBVHLevel(FPrimitiveDrawInterface* PDI, const FTransform& LocalToWorldTransform, const Chaos::FTrimeshBVH& BVH, const int32 NodeIndex, const int32 CurrentLevel, const int32 TargetLevel) const;
+	void DrawAabb(FPrimitiveDrawInterface* PDI, const FTransform& LocalToWorldTransform, const Chaos::FAABB3& Aabb, const int32 ColorSeed) const;
+	Chaos::FAABB3 ToAabb(const Chaos::FAABBVectorized& AabbVectorized) const;
 };

@@ -41,7 +41,7 @@ namespace EColumnSortMode
 		Ascending = 1,
 
 		/** Descending */
-		Descending = 2,
+		Descending = 2
 	};
 };
 
@@ -120,6 +120,7 @@ public:
 			, _VAlignCell( VAlign_Fill )
 			, _InitialSortMode( EColumnSortMode::Ascending )
 			, _SortMode( EColumnSortMode::None )
+			, _IsSorting( false )
 			, _OnSort()
 			, _OverflowPolicy( ETextOverflowPolicy::Clip)
 			{}
@@ -147,12 +148,16 @@ public:
 			SLATE_NAMED_SLOT( FArguments, MenuContent )
 			SLATE_EVENT( FOnGetContent, OnGetMenuContent )
 
+			/** Allow to provide a custom handler when a splitter is double-clicked in Manual column size mode. */
+			SLATE_EVENT( FPointerEventHandler, OnColumnSplitterDoubleClick )
+
 			SLATE_ARGUMENT( EHorizontalAlignment, HAlignCell )
 			SLATE_ARGUMENT( EVerticalAlignment, VAlignCell )
 
 			SLATE_ATTRIBUTE( EColumnSortMode::Type, InitialSortMode )
 			SLATE_ATTRIBUTE( EColumnSortMode::Type, SortMode )
 			SLATE_ATTRIBUTE( EColumnSortPriority::Type, SortPriority )
+			SLATE_ATTRIBUTE( bool, IsSorting )
 			SLATE_EVENT( FOnSortModeChanged, OnSort )
 
 			SLATE_ATTRIBUTE(bool, ShouldGenerateWidget)
@@ -171,6 +176,7 @@ public:
 			, HeaderContent( InArgs._HeaderContent )
 			, HeaderMenuContent( InArgs._MenuContent )
 			, OnGetMenuContent( InArgs._OnGetMenuContent )
+			, OnColumnSplitterDoubleClick( InArgs._OnColumnSplitterDoubleClick )
 			, HeaderHAlignment( InArgs._HAlignHeader )
 			, HeaderVAlignment( InArgs._VAlignHeader )
 			, HeaderContentPadding( InArgs._HeaderContentPadding )
@@ -181,6 +187,7 @@ public:
 			, InitialSortMode( InArgs._InitialSortMode )
 			, SortMode( InArgs._SortMode )
 			, SortPriority( InArgs._SortPriority )
+			, IsSorting( InArgs._IsSorting)
 			, OnSortModeChanged( InArgs._OnSort )
 			, ShouldGenerateWidget(InArgs._ShouldGenerateWidget)
 			, bIsVisible(true)
@@ -254,6 +261,7 @@ public:
 		TAlwaysValidWidget HeaderMenuContent;
 
 		FOnGetContent OnGetMenuContent;
+		FPointerEventHandler OnColumnSplitterDoubleClick;
 
 		EHorizontalAlignment HeaderHAlignment;
 		EVerticalAlignment HeaderVAlignment;
@@ -268,6 +276,7 @@ public:
 		TAttribute< EColumnSortMode::Type > InitialSortMode;
 		TAttribute< EColumnSortMode::Type > SortMode;
 		TAttribute< EColumnSortPriority::Type > SortPriority;
+		TAttribute< bool > IsSorting;
 		FOnSortModeChanged OnSortModeChanged;
 
 		TAttribute<bool> ShouldGenerateWidget;

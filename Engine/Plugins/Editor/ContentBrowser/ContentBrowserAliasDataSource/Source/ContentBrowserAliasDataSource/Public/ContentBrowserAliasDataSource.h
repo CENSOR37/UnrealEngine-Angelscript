@@ -9,6 +9,7 @@
 #include "ContentBrowserLocalizedAlias.h"
 
 #include "AssetRegistry/PathTree.h"
+#include "UObject/Package.h"
 #include "ContentBrowserAliasDataSource.generated.h"
 
 class IAssetRegistry;
@@ -58,6 +59,8 @@ public:
 	virtual void EnumerateItemsMatchingFilter(const FContentBrowserDataCompiledFilter& InFilter, TFunctionRef<bool(FContentBrowserItemData&&)> InCallback) override;
 	virtual void EnumerateItemsAtPath(const FName InPath, const EContentBrowserItemTypeFilter InItemTypeFilter, TFunctionRef<bool(FContentBrowserItemData&&)> InCallback) override;
 
+	virtual bool IsFolderVisible(const FName Path, const EContentBrowserIsFolderVisibleFlags Flags, const FContentBrowserFolderContentsFilter& ContentsFilter) override;
+
 	virtual bool DoesItemPassFilter(const FContentBrowserItemData& InItem, const FContentBrowserDataCompiledFilter& InFilter) override;
 
 	using UContentBrowserDataSource::GetAliasesForPath;
@@ -87,8 +90,8 @@ public:
 	virtual bool BulkSaveItems(TArrayView<const FContentBrowserItemData> InItems, const EContentBrowserItemSaveFlags InSaveFlags) override;
 
 	virtual bool CanPrivatizeItem(const FContentBrowserItemData& InItem, FText* OutErrorMsg) override;
-	virtual bool PrivatizeItem(const FContentBrowserItemData& InItem) override;
-	virtual bool BulkPrivatizeItems(TArrayView<const FContentBrowserItemData> InItems) override;
+	virtual bool PrivatizeItem(const FContentBrowserItemData& InItem, const EAssetAccessSpecifier InAssetAccessSpecifier = EAssetAccessSpecifier::Private) override;
+	virtual bool BulkPrivatizeItems(TArrayView<const FContentBrowserItemData> InItems, const EAssetAccessSpecifier InAssetAccessSpecifier = EAssetAccessSpecifier::Private) override;
 
 	virtual bool AppendItemReference(const FContentBrowserItemData& InItem, FString& InOutStr) override;
 	virtual bool AppendItemObjectPath(const FContentBrowserItemData& InItem, FString& InOutStr) override;
@@ -158,6 +161,8 @@ public:
 	/** Logs all the content browser aliases */
 	void LogAliases() const;
 
+	void SetFilterShouldMatchCollectionContent(bool bInFilterShouldMatchCollectionContent);
+
 protected:
 	virtual void BuildRootPathVirtualTree() override;
 
@@ -207,7 +212,7 @@ private:
 				PathBuilder << AssetNameBuilder.ToView();
 				PackageName = FName(PathBuilder.ToView());
 			}
-			ObjectPath = FSoftObjectPath(PackageName, FName(AssetNameBuilder.ToView()), {});
+			ObjectPath = FSoftObjectPath(FTopLevelAssetPath(PackageName, FName(AssetNameBuilder.ToView())));
 		}
 
 		/** The source asset for this alias */
@@ -242,10 +247,7 @@ private:
 
 	/** Delegate broadcast after all aliases removed to give chance for systems to re-add aliases */
 	FSimpleMulticastDelegate RebuildAliasesDelegate;
-};
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "AssetRegistry/AssetRegistryModule.h"
-#include "ContentBrowserItemPath.h"
-#include "CoreMinimal.h"
-#endif
+	/** If true, EnumerateItemsMatchingFilter will include aliases of items contained in collections included in the filter */
+	bool bFilterShouldMatchCollectionContent = true;
+};

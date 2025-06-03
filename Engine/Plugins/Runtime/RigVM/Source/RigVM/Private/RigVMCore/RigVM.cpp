@@ -19,6 +19,8 @@
 #include "UObject/ObjectSaveContext.h"
 #include "RigVMHost.h"
 #include "RigVMCore/RigVMTrait.h"
+#include "RigVMStringUtils.h"
+#include "Misc/MTAccessDetector.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(RigVM)
 
@@ -139,19 +141,30 @@ void URigVM::Serialize(FArchive& Ar)
 
 void URigVM::Save(FArchive& Ar)
 {
-	// The Save function has to be in sync with CopyDataForSerialization
+	UE_RIGVM_ARCHIVETRACE_SCOPE(Ar, FString::Printf(TEXT("URigVM(%s)"), *GetName()));
 
+	// The Save function has to be in sync with CopyDataForSerialization
 	Ar << CachedVMHash;
+	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("CachedVMHash"));
+
 	Ar << ExternalPropertyPathDescriptions;
+	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("ExternalPropertyPathDescriptions"));
 	Ar << FunctionNamesStorage;
+	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("FunctionNamesStorage"));
 	Ar << ByteCodeStorage;
+	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("ByteCodeStorage"));
 	Ar << Parameters;
+	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("Parameters"));
 
 	Ar << OperandToDebugRegisters;
+	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("OperandToDebugRegisters"));
 	
 	Ar << LiteralMemoryStorage;
+	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("LiteralMemoryStorage"));
 	Ar << DefaultWorkMemoryStorage;
+	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("DefaultWorkMemoryStorage"));
 	Ar << DefaultDebugMemoryStorage;
+	UE_RIGVM_ARCHIVETRACE_ENTRY(Ar, TEXT("DefaultDebugMemoryStorage"));
 }
 
 void URigVM::Load(FArchive& Ar)
@@ -272,7 +285,7 @@ void URigVM::Load(FArchive& Ar)
 void URigVM::CopyDataForSerialization(URigVM* InVM)
 {
 	check(InVM);
-	check(ActiveExecutions.load() == 0);
+	UE_MT_SCOPED_WRITE_ACCESS(AccessDetector);
 
 	Reset_Internal();
 
@@ -918,7 +931,7 @@ bool URigVM::CanExecuteEntry(const FRigVMExtendedExecuteContext& Context, const 
 		EntryNamesBeingExecuted.Add(InEntryName.ToString());
 
 		static constexpr TCHAR RecursiveEntry[] = TEXT("Entry('%s') is being invoked recursively (%s).");
-		Context.GetPublicData<>().Logf(EMessageSeverity::Error, RecursiveEntry, *InEntryName.ToString(), *FString::Join(EntryNamesBeingExecuted, TEXT(" -> ")));
+		Context.GetPublicData<>().Logf(EMessageSeverity::Error, RecursiveEntry, *InEntryName.ToString(), *RigVMStringUtils::JoinStrings(EntryNamesBeingExecuted, TEXT(" -> ")));
 		return false;
 	}
 
@@ -1280,7 +1293,7 @@ void URigVM::RebuildByteCodeOnLoad()
 }
 
 #if WITH_EDITOR
-bool URigVM::ShouldHaltAtInstruction(FRigVMExtendedExecuteContext& Context, const FName& InEventName, const uint16 InstructionIndex)
+bool URigVM::ShouldHaltAtInstruction(FRigVMExtendedExecuteContext& Context, const FName& InEventName, const int32 InstructionIndex)
 {
 	FRigVMDebugInfo* RigVMDebugInfo = Context.GetRigVMDebugInfo();
 
@@ -1454,8 +1467,8 @@ bool URigVM::ShouldHaltAtInstruction(FRigVMExtendedExecuteContext& Context, cons
 
 				// Create new temporary breakpoint
 				const FRigVMBreakpoint& NewBreakpoint = RigVMDebugInfo->AddBreakpoint(ContextPublicData.InstructionIndex, NewBreakpointNode, 0, true);
-				RigVMDebugInfo->SetBreakpointHits(NewBreakpoint, GetInstructionVisitedCount(Context, ContextPublicData.InstructionIndex));
-				RigVMDebugInfo->SetBreakpointActivationOnHit(NewBreakpoint, GetInstructionVisitedCount(Context, ContextPublicData.InstructionIndex));
+				RigVMDebugInfo->SetBreakpointHits(NewBreakpoint, static_cast<uint16>(GetInstructionVisitedCount(Context, ContextPublicData.InstructionIndex)));
+				RigVMDebugInfo->SetBreakpointActivationOnHit(NewBreakpoint, static_cast<uint16>(GetInstructionVisitedCount(Context, ContextPublicData.InstructionIndex)));
 				RigVMDebugInfo->SetCurrentBreakpointAction(ERigVMBreakpointAction::None);
 
 				RigVMDebugInfo->SetHaltedAtBreakpoint(NewBreakpoint);
@@ -1523,38 +1536,37 @@ ERigVMExecuteResult URigVM::ExecuteVM(FRigVMExtendedExecuteContext& Context, con
 {
 	// if this the first entry being executed - get ready for execution
 	const bool bIsRootEntry = Context.EntriesBeingExecuted.IsEmpty();
-	ON_SCOPE_EXIT
-	{
-		if (bIsRootEntry)
-		{
-			ActiveExecutions--;
-		}
-	};
 
 	TGuardValue<FName> EntryNameGuard(Context.CurrentEntryName, InEntryName);
 	TGuardValue<bool> RootEntryGuard(Context.bCurrentlyRunningRootEntry, bIsRootEntry);
 
 	FRigVMByteCode& ByteCode = GetByteCode();
 
-	if(bIsRootEntry)
+#if ENABLE_MT_DETECTOR
+	FBaseScopedAccessDetector ScopedMTAccessDetector;
+#endif
+
+	if (bIsRootEntry)
 	{
 		Context.CurrentExecuteResult = ERigVMExecuteResult::Succeeded;
-		
-		ActiveExecutions++;
+
+#if ENABLE_MT_DETECTOR
+		ScopedMTAccessDetector = MakeScopedReaderAccessDetector(AccessDetector);
+#endif
 
 		if (Instructions.Num() == 0)
 		{
 			return Context.CurrentExecuteResult = ERigVMExecuteResult::Failed;
 		}
 
-		Context.CurrentVMMemory = GetInstanceMemory(Context);
+		Context.UpdateInstanceMemory(GetLiteralMemory());
 
-		if (ByteCode.HasPublicContextPathName())
+		if (ByteCode.HasPublicContextAssetPath())
 		{
-			const FString ContextPublicDataPathName = Context.GetContextPublicDataStruct() != nullptr ? Context.GetContextPublicDataStruct()->GetPathName() : FString();
-			if (ByteCode.GetPublicContextPathName().IsEmpty() || ByteCode.GetPublicContextPathName() != ContextPublicDataPathName)
+			const FTopLevelAssetPath ContextPublicDataAssetPath(Context.GetContextPublicDataStruct());
+			if (ByteCode.GetPublicContextAssetPath().IsNull() || ByteCode.GetPublicContextAssetPath() != ContextPublicDataAssetPath)
 			{
-				UE_LOG(LogRigVM, Error, TEXT("Context PublicData [%s] does not match ByteCode Public Data [%s]. Likely a corrupt VM. Exiting."), *ContextPublicDataPathName, *ByteCode.GetPublicContextPathName());
+				UE_LOG(LogRigVM, Error, TEXT("Context PublicData [%s] does not match ByteCode Public Data [%s]. Likely a corrupt VM. Exiting."), *ContextPublicDataAssetPath.ToString(), *ByteCode.GetPublicContextAssetPath().ToString());
 				return Context.CurrentExecuteResult = ERigVMExecuteResult::Failed;
 			}
 		}
@@ -1684,7 +1696,7 @@ ERigVMExecuteResult URigVM::ExecuteVM(FRigVMExtendedExecuteContext& Context, con
 #if WITH_EDITOR
 	if(bIsRootEntry)
 	{
-		Context.CurrentVMMemory = TArrayView<FRigVMMemoryStorageStruct*>();
+		Context.CurrentVMMemory.Reset();
 		
 		if (FRigVMDebugInfo* RigVMDebugInfo = Context.GetRigVMDebugInfo())
 		{
@@ -1707,7 +1719,7 @@ ERigVMExecuteResult URigVM::ExecuteInstructions(FRigVMExtendedExecuteContext& Co
 	check(!Context.CurrentVMMemory.IsEmpty());
 
 	FRigVMExecuteContext& ContextPublicData = Context.GetPublicData<>();
-	TGuardValue<uint16> InstructionIndexGuard(ContextPublicData.InstructionIndex, (uint16)InFirstInstruction);
+	TGuardValue<int32> InstructionIndexGuard(ContextPublicData.InstructionIndex, InFirstInstruction);
 #if WITH_EDITOR
 	FInstructionBracketGuard InstructionBracket(Context, InFirstInstruction, InLastInstruction);
 	if(!InstructionBracket.ErrorMessage.IsEmpty())
@@ -1785,7 +1797,7 @@ ERigVMExecuteResult URigVM::ExecuteInstructions(FRigVMExtendedExecuteContext& Co
 					Labels.Add(GetOperandLabel(Context, Operand));
 				}
 
-				ContextPublicData.DebugMemoryString += FString::Printf(TEXT("Instruction %d: %s(%s)\n"), ContextPublicData.InstructionIndex, *FunctionNames[Op.FunctionIndex].ToString(), *FString::Join(Labels, TEXT(", ")));
+				ContextPublicData.DebugMemoryString += FString::Printf(TEXT("Instruction %d: %s(%s)\n"), ContextPublicData.InstructionIndex, *FunctionNames[Op.FunctionIndex].ToString(), *RigVMStringUtils::JoinStrings(Labels, TEXT(", ")));
 			}
 			else if(Instruction.OpCode == ERigVMOpCode::Copy)
 			{
@@ -2266,7 +2278,7 @@ ERigVMExecuteResult URigVM::ExecuteInstructions(FRigVMExtendedExecuteContext& Co
 				}
 				++LineIndex;
 			}
-			ContextPublicData.DebugMemoryString += FString::Join(CurrentWorkMemory, TEXT("\n")) + FString(TEXT("\n\n"));
+			ContextPublicData.DebugMemoryString += RigVMStringUtils::JoinStrings(CurrentWorkMemory, TEXT("\n")) + FString(TEXT("\n\n"));
 			ContextPublicData.PreviousWorkMemory = CurrentWorkMemory;
 		}
 #endif
@@ -2297,7 +2309,7 @@ ERigVMExecuteResult URigVM::ExecuteBranch(FRigVMExtendedExecuteContext& Context,
 	TGuardValue<bool> bCurrentlyRunningRootEntryGuard(Context.bCurrentlyRunningRootEntry, Context.bCurrentlyRunningRootEntry);
 	TGuardValue<FName> EventNameGuard(PublicContext.EventName, PublicContext.EventName);
 	TGuardValue<FName> FunctionNameGuard(PublicContext.FunctionName, PublicContext.FunctionName);
-	TGuardValue<uint16> InstructionIndexGuard(PublicContext.InstructionIndex, PublicContext.InstructionIndex);
+	TGuardValue<int32> InstructionIndexGuard(PublicContext.InstructionIndex, PublicContext.InstructionIndex);
 	TGuardValue<double> DeltaTimeGuard(PublicContext.DeltaTime, PublicContext.DeltaTime);
 	TGuardValue<double> AbsoluteTimeGuard(PublicContext.AbsoluteTime, PublicContext.AbsoluteTime);
 	TGuardValue<double> FramesPerSecondGuard(PublicContext.FramesPerSecond, PublicContext.FramesPerSecond);
@@ -2381,7 +2393,7 @@ TArray<FString> URigVM::DumpByteCodeAsTextArray(FRigVMExtendedExecuteContext& Co
 					Labels.Add(GetOperandLabel(Context, Operand, OperandFormatFunction));
 				}
 
-				ResultLine = FString::Printf(TEXT("%s(%s)"), *FunctionName, *FString::Join(Labels, TEXT(",")));
+				ResultLine = FString::Printf(TEXT("%s(%s)"), *FunctionName, *RigVMStringUtils::JoinStrings(Labels, TEXT(",")));
 				break;
 			}
 			case ERigVMOpCode::Zero:
@@ -2562,7 +2574,7 @@ TArray<FString> URigVM::DumpByteCodeAsTextArray(FRigVMExtendedExecuteContext& Co
 FString URigVM::DumpByteCodeAsText(FRigVMExtendedExecuteContext& Context, const TArray<int32>& InInstructionOrder, bool bIncludeLineNumbers)
 {
 	RefreshExternalPropertyPaths();
-	return FString::Join(DumpByteCodeAsTextArray(Context, InInstructionOrder, bIncludeLineNumbers), TEXT("\n"));
+	return RigVMStringUtils::JoinStrings(DumpByteCodeAsTextArray(Context, InInstructionOrder, bIncludeLineNumbers), TEXT("\n"));
 }
 
 FString URigVM::GetOperandLabel(FRigVMExtendedExecuteContext& Context, const FRigVMOperand& InOperand, TFunction<FString(const FString& RegisterName, const FString& RegisterOffsetName)> FormatFunction)

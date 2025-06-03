@@ -71,6 +71,7 @@ class UMovieSceneCopyableBinding;
 class UMovieSceneCompiledDataManager;
 class UMovieSceneCopyableTrack;
 class UMovieSceneNodeGroup;
+class UMovieSceneTracksSettings;
 template <class TClass> class TSubclassOf;
 class UMovieSceneCustomBinding;
 
@@ -206,7 +207,7 @@ public:
 	 * @return Playback range.
 	 * @see SetPlaybackRange, SetPlaybackRangeEnd, SetPlaybackRangeStart
 	 */
-	TRange<FFrameNumber> GetPlaybackRange() const;
+	virtual TRange<FFrameNumber> GetPlaybackRange() const override;
 
 	/**
 	 * Set the playback range.
@@ -332,7 +333,7 @@ public:
 	TArray<FMovieSceneMarkedFrame> GetMarkedFrames() const override;
 
 	TArray<FMovieSceneMarkedFrame> GetGlobalMarkedFrames() const;
-	void InvalidateGlobalMarkedFramesCache() { bGlobalMarkedFramesCached = false; }
+	virtual void InvalidateGlobalMarkedFramesCache() override { bGlobalMarkedFramesCached = false; }
 	void UpdateGlobalMarkedFramesCache();
 
 	/** Toggle whether to show marked frames globally */
@@ -492,6 +493,8 @@ public:
 	 */
 	void BuildAddSelectedToNodeGroupMenu(FMenuBuilder& MenuBuilder);
 
+	void BuildSortMenu(FMenuBuilder& MenuBuilder);
+
 	/** Called when an actor is dropped into Sequencer */
 	void OnActorsDropped( const TArray<TWeakObjectPtr<AActor> >& Actors );
 
@@ -525,7 +528,8 @@ public:
 	/** @return The toolkit that this sequencer is hosted in (if any) */
 	virtual TSharedPtr<IToolkitHost> GetToolkitHost() const override { return ToolkitHost.Pin(); }
 
-	const FSequencerHostCapabilities& GetHostCapabilities() const { return HostCapabilities; }
+	/** @return The capabilities of this sequencer host */
+	virtual const FSequencerHostCapabilities& GetHostCapabilities() const override { return HostCapabilities; }
 
 	/** @return Whether or not this sequencer is used in the level editor */
 	virtual bool IsLevelEditorSequencer() const override { return bIsEditingWithinLevelEditor; }
@@ -565,7 +569,7 @@ public:
 	/** Called when a user executes the copy track menu item */
 	void CopySelectedObjects(TArray<TSharedPtr<UE::Sequencer::FObjectBindingModel>>& ObjectNodes, const TArray<UMovieSceneFolder*>& Folders, /*out*/ FString& ExportedText);
 	void CopySelectedTracks(TArray<TSharedPtr<UE::Sequencer::FViewModel>>& TrackNodes, const TArray<UMovieSceneFolder*>& Folders, /*out*/ FString& ExportedText);
-	void CopySelectedFolders(const TArray<UMovieSceneFolder*>& Folders, /*out*/ FString& ExportedText);
+	void CopySelectedFolders(const TArray<UMovieSceneFolder*>& Folders, /*out*/ FString& FoldersExportedText, FString& TracksExportedText, FString& ObjectsExportedText);
 
 	/** Called when a user executes the paste track menu item */
 	bool CanPaste(const FString& TextToImport);
@@ -574,10 +578,17 @@ public:
 	 * Attempts to paste from the clipboard
 	 * @return Whether the paste event was handled
 	 */
+	enum class EPasteResult : uint8
+	{
+		Success,
+		Failure,
+		Cancelled
+	};
+
 	bool DoPaste(bool bClearSelection = false);
-	bool PasteTracks(const FString& TextToImport, UMovieSceneFolder* ParentFolder, const TArray<UMovieSceneFolder*>& InFolders, TArray<FNotificationInfo>& PasteErrors, bool bClearSelection = false);
-	bool PasteSections(const FString& TextToImport, TArray<FNotificationInfo>& PasteErrors);
-	bool PasteObjectBindings(const FString& TextToImport, UMovieSceneFolder* ParentFolder, const TArray<UMovieSceneFolder*>& InFolders, TArray<FNotificationInfo>& PasteErrors, bool bClearSelection = false);
+	EPasteResult PasteTracks(const FString& TextToImport, UMovieSceneFolder* ParentFolder, const TArray<UMovieSceneFolder*>& InFolders, TArray<FNotificationInfo>& PasteErrors, bool bClearSelection = false);
+	EPasteResult PasteSections(const FString& TextToImport, TArray<FNotificationInfo>& PasteErrors);
+	EPasteResult PasteObjectBindings(const FString& TextToImport, UMovieSceneFolder* ParentFolder, const TArray<UMovieSceneFolder*>& InFolders, TArray<FNotificationInfo>& PasteErrors, bool bClearSelection = false);
 
 	/** Called when a user executes the locked node menu item */
 	void ToggleNodeLocked();
@@ -817,7 +828,11 @@ public:
 	virtual FOnPostSave& OnPostSave() override;
 	virtual FOnActivateSequence& OnActivateSequence() override;
 	virtual FOnCameraCut& OnCameraCut() override;
-	virtual TSharedRef<INumericTypeInterface<double>> GetNumericTypeInterface() const override;
+	virtual void AddNumericTypeInterface(TSharedRef<UE::Sequencer::FSequencerNumericTypeInterface> InNumericTypeInterface);
+	virtual void RemoveNumericTypeInterface(TSharedRef<UE::Sequencer::FSequencerNumericTypeInterface> InNumericTypeInterface);
+	virtual TArrayView<const TSharedRef<UE::Sequencer::FSequencerNumericTypeInterface>> GetNumericTypeInterfaces() const override;
+	virtual TSharedPtr<INumericTypeInterface<double>> GetNumericTypeInterface(UE::Sequencer::ENumericIntent Intent = UE::Sequencer::ENumericIntent::Position) const override;
+	virtual TSharedRef<IPropertyTypeCustomization> MakeFrameNumberDetailsCustomization() override;
 	virtual TSharedRef<SWidget> MakeTransportControls(bool bExtended) override;
 	virtual FReply OnPlay(bool bTogglePlay = true) override;
 	virtual void Pause() override;
@@ -968,6 +983,8 @@ protected:
 	/** Called when the scrub position parent sequence is changed */
 	void OnScrubPositionParentChanged(FMovieSceneSequenceID InScrubPositionParent);
 
+	void OnEvaluateSubSequencesInIsolationChanged();
+
 protected:
 
 	/**
@@ -992,6 +1009,9 @@ protected:
 
 	/** Find the viewed sequence asset in the content browser. */
 	void FindInContentBrowser();
+
+	/** Browse to the selected section's object. */
+	void BrowseToObject();
 
 	/** Get the asset we're currently editing, if applicable. */
 	UObject* GetCurrentAsset() const;
@@ -1181,7 +1201,7 @@ public:
 	/** Get the name of the movie renderer to use, defaults to the first available if the setting is empty */
 	FString GetMovieRendererName() const;
 
-	TSharedRef<SWidget> MakePlayTimeDisplay(const TSharedRef<INumericTypeInterface<double>>& InNumericTypeInterface);
+	TSharedRef<SWidget> MakePlayTimeDisplay();
 
 	/** @return True if the Sequencer is currently limiting selection to only Sequencer key-able objects */
 	bool IsViewportSelectionLimited() const override;
@@ -1248,6 +1268,11 @@ public:
 
 	TSharedRef<FSequencerFilterBar> GetFilterBar() const;
 
+	/** Checks to see if a clock extension wants the standard PlayRate combo menu hidden */
+	EVisibility GetPlayRateComboVisibility() const;
+
+	virtual TSharedPtr<UE::Sequencer::SOutlinerView> GetOutlinerViewWidget() const override;
+
 private:
 
 	/** Update the time bases for the current movie scene */
@@ -1260,8 +1285,22 @@ private:
 
 	FText GetSidebarSelectionDrawerToolTipText() const;
 
+	void SortSelectedOutlinerItems(const bool bInSortBySelectOrder, const bool bInDescending);
+
+	bool CanAlignSelectionToPlayhead() const;
+	void AlignSelectionToPlayhead() const;
+
+	void ToggleTrackSelectionPin();
+	void ToggleTrackSelectionLock();
+	void ToggleTrackSelectionDeactive();
+	void ToggleTrackSelectionMute();
+	void ToggleTrackSelectionSolo();
+
 	/** User-supplied settings object for this sequencer */
 	TObjectPtr<USequencerSettings> Settings;
+
+	/** User-supplied settings object for this sequencer */
+	TObjectPtr<UMovieSceneTracksSettings> TracksSettings;
 
 	/** Command list for sequencer commands (Sequencer widgets only). */
 	TSharedRef<FUICommandList> SequencerCommandBindings;
@@ -1412,6 +1451,8 @@ private:
 
 	/** Generic Popup Entry */
 	TWeakPtr<IMenu> EntryPopupMenu;
+
+	TArray<TSharedRef<UE::Sequencer::FSequencerNumericTypeInterface>> NumericTypeInterfaces;
 
 	/** Stores a dirty bit for whether the sequencer tree (and other UI bits) may need to be refreshed.  We
 	    do this simply to avoid refreshing the UI more than once per frame. (e.g. during live recording where
@@ -1565,8 +1606,7 @@ private:
 	struct FCachedViewState
 	{
 		FCachedViewState()
-			: bValid(false)
-			, bIsViewportUIHidden(false) {}
+			: bValid(false) {}
 
 	public:
 		void StoreViewState();
@@ -1574,7 +1614,6 @@ private:
 
 	private:
 		bool bValid;
-		bool bIsViewportUIHidden;
 		TArray<TPair<int32, bool> > GameViewStates;
 	};
 
@@ -1598,4 +1637,5 @@ private:
 	FOnViewportSelectionLimitedChanged OnSelectionLimitedChangedDelegate;
 
 	TSharedPtr<FSequencerFilterBar> FilterBar;
+
 };

@@ -4,6 +4,7 @@
 
 #include "Misc/App.h"
 #include "Misc/OutputDeviceError.h"
+#include "Sanitizer/RaceDetector.h"
 #include "LaunchEngineLoop.h"
 #include "HAL/ExceptionHandling.h"
 #include "HAL/PlatformMallocCrash.h"
@@ -50,10 +51,14 @@ extern "C" { _declspec(dllexport) uint32 AmdPowerXpressRequestHighPerformance = 
 // The D3D loader looks for these symbol exports in the .exe module.
 // We only support this on x64 Windows Desktop platforms. Other platforms or non-redist-aware 
 // versions of Windows will transparently load default OS-provided D3D12 library.
-#define USE_D3D12_REDIST (PLATFORM_DESKTOP && PLATFORM_CPU_X86_FAMILY && PLATFORM_64BITS && 1)
+#define USE_D3D12_REDIST (PLATFORM_DESKTOP && PLATFORM_64BITS && 1)
 #if USE_D3D12_REDIST
 extern "C" { _declspec(dllexport) extern const UINT D3D12SDKVersion = 614; } // D3D12_SDK_VERSION
-extern "C" { _declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\"; }
+#if defined(_M_ARM64)
+	extern "C" { _declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\arm64\\"; }
+#else
+	extern "C" { _declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\x64\\"; }
+#endif // _M_ARM64
 #endif // USE_D3D12_REDIST
 
 /** Whether we should pause before exiting. used by UCC */
@@ -314,6 +319,23 @@ LAUNCH_API void LaunchWindowsShutdown()
 
 int32 WINAPI WinMain(_In_ HINSTANCE hInInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ char* pCmdLine, _In_ int32 nCmdShow)
 {
+#if USING_INSTRUMENTATION
+
+	if (!UE::Sanitizer::RaceDetector::Initialize())
+	{
+		return 1;
+	}
+
+	ON_SCOPE_EXIT
+	{
+		if (!UE::Sanitizer::RaceDetector::Shutdown())
+		{
+			return 1;
+		}
+	};
+
+#endif
+
 	int32 Result = LaunchWindowsStartup(hInInstance, hPrevInstance, pCmdLine, nCmdShow, nullptr);
 	LaunchWindowsShutdown();
 	return Result;

@@ -2,6 +2,8 @@
 
 #include "FunctionalTest.h"
 #include "FunctionalTestingModule.h"
+#include "AssetRegistry/AssetData.h"
+#include "AssetRegistry/IAssetRegistry.h"
 #include "GameFramework/Pawn.h"
 #include "Misc/Paths.h"
 #include "Engine/GameViewportClient.h"
@@ -12,6 +14,7 @@
 #include "Misc/FileHelper.h"
 #include "UObject/AssetRegistryTagsContext.h"
 #include "UObject/ConstructorHelpers.h"
+#include "UObject/FortniteMainBranchObjectVersion.h"
 #include "ProfilingDebugging/ProfilingHelpers.h"
 #include "Misc/AutomationTest.h"
 #include "GameFramework/PlayerController.h"
@@ -133,10 +136,26 @@ FString MapPackageToAutomationPath(const FString& MapPackageName)
 }
 
 
+FString MapPackageToAutomationPath(const FAssetData& MapAsset)
+{
+	static const FName TestPathOverrideName = "TestPathOverride";
+
+	FString StoredPathName;
+	if (MapAsset.GetTagValue(TestPathOverrideName, StoredPathName))
+	{
+		return StoredPathName;
+	}
+
+	return MapPackageToAutomationPath(MapAsset.PackageName.ToString());
+}
+
+
 AFunctionalTest::AFunctionalTest( const FObjectInitializer& ObjectInitializer )
 	: Super(ObjectInitializer)
 	, TestLabel(GetName())
 	, bIsEnabled(true)
+	, bIsInSublevel(false)
+	, PersistentLevelName()
 	, LogErrorHandling(EFunctionalTestLogHandling::ProjectDefault)
 	, LogWarningHandling(EFunctionalTestLogHandling::ProjectDefault)
 	, bShouldDelayGarbageCollection(true)
@@ -250,7 +269,22 @@ bool AFunctionalTest::RunTest(const TArray<FString>& Params)
 {
 	SCOPE_CYCLE_COUNTER(STAT_FunctionalTest_RunTest);
 	UWorld* World = GetWorld();
+	#if WITH_EDITOR
+	const bool bIsEditorOnlyObject = IsEditorOnlyObject(this);
+	const bool bIsEditorOnlyLoadedInPIE = IsEditorOnlyLoadedInPIE();
+
+	ensure(World->HasBegunPlay() || (World->WorldType == EWorldType::Editor && bIsEditorOnlyObject && !bIsEditorOnlyLoadedInPIE));
+
+	if (bIsEditorOnlyObject && !bIsEditorOnlyLoadedInPIE)
+	{
+		if (GetLinkerCustomVersion(FFortniteMainBranchObjectVersion::GUID) < FFortniteMainBranchObjectVersion::FunctionalTestCanRunInEditorWorld)
+		{
+			AddWarning(FString::Printf(TEXT("%s changed behavior, return true in IsEditorOnlyLoadedInPIE to run in PIE world, otherwise resave the asset to acknowledge behavior change"), *GetName()));
+		}
+	}
+	#else
 	ensure(World->HasBegunPlay());
+	#endif
 	
 	FFunctionalTestBase* FunctionalTest = static_cast<FFunctionalTestBase*>(FAutomationTestFramework::Get().GetCurrentTest());
 
@@ -434,6 +468,7 @@ void AFunctionalTest::FinishTest(EFunctionalTestResult TestResult, const FString
 	bIsRunning = false;
 	SetActorTickEnabled(false);
 
+	ReceiveTestFinished();
 	OnTestFinished.Broadcast();
 
 	TObjectPtr<AActor>* ActorToDestroy = AutoDestroyActors.GetData();
@@ -489,6 +524,18 @@ bool AFunctionalTest::IsRunning() const
 
 bool AFunctionalTest::IsEnabled() const
 {
+	return bIsEnabled;
+}
+
+bool AFunctionalTest::IsEnabledInWorld(const UWorld* World) const
+{
+	if (bIsInSublevel)
+	{
+		return World != nullptr && World->GetFName() == PersistentLevelName
+			? bIsEnabled
+			: false;
+	}
+
 	return bIsEnabled;
 }
 
@@ -614,15 +661,23 @@ void AFunctionalTest::PostEditChangeProperty( struct FPropertyChangedEvent& Prop
 			}
 			else if (PropertyChangedEvent.Property->GetFName() == NAME_TestTags)
 			{
-				// re-register existing tags for the loaded test
-				FString CurrentMapPackageName = this->GetLevel()->GetPackage()->GetName();
-				FString PartialSuiteName = MapPackageToAutomationPath(CurrentMapPackageName);
-				FString FullBeautifiedName(PartialSuiteName + TEXT(".") + *GetActorLabel());
-				FString FullTestName(TEXT("Project.Functional Tests." + FullBeautifiedName));
+				if (const ULevel* Level = GetLevel())
+				{
+					if (const UPackage* Package = Level->GetPackage())
+					{
+						// re-register existing tags for the loaded test
+						FSoftObjectPath CurrentMapPath = FSoftObjectPath(this->GetLevel()->GetPackage());
+						FAssetData MapAsset = IAssetRegistry::Get()->GetAssetByObjectPath(CurrentMapPath);
+						const FString PartialSuiteName = MapPackageToAutomationPath(MapAsset);
+						const FString FullBeautifiedName(PartialSuiteName + TEXT(".") + *GetActorLabel());
+						const FString FullTestName(TEXT("Project.Functional Tests." + FullBeautifiedName));
 
-				FAutomationTestFramework& TestFramework = FAutomationTestFramework::Get();
-				TestFramework.UnregisterAutomationTestTags(FullTestName);
-				TestFramework.RegisterAutomationTestTags(FullTestName, TestTags);
+						FAutomationTestFramework& TestFramework = FAutomationTestFramework::Get();
+						TestFramework.UnregisterAutomationTestTags(FullTestName);
+						TestFramework.RegisterAutomationTestTags(FullTestName, TestTags);
+					}
+				}
+				
 			}
 		}
 	}
@@ -1458,7 +1513,7 @@ void FPerfStatsRecord::Sample(UWorld* World, float DeltaSeconds, bool bBaseline)
 		Baseline.FrameTimeTracker.AddSample(StatUnitData->RawFrameTime);
 		Baseline.GameThreadTimeTracker.AddSample(FPlatformTime::ToMilliseconds(GGameThreadTime));
 		Baseline.RenderThreadTimeTracker.AddSample(FPlatformTime::ToMilliseconds(GRenderThreadTime));
-		Baseline.GPUTimeTracker.AddSample(FPlatformTime::ToMilliseconds(GGPUFrameTime));
+		Baseline.GPUTimeTracker.AddSample(FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles()));
 		Baseline.NumFrames++;
 		Baseline.SumTimeSeconds += DeltaSeconds;
 	}
@@ -1467,7 +1522,7 @@ void FPerfStatsRecord::Sample(UWorld* World, float DeltaSeconds, bool bBaseline)
 		Record.FrameTimeTracker.AddSample(StatUnitData->RawFrameTime);
 		Record.GameThreadTimeTracker.AddSample(FPlatformTime::ToMilliseconds(GGameThreadTime));
 		Record.RenderThreadTimeTracker.AddSample(FPlatformTime::ToMilliseconds(GRenderThreadTime));
-		Record.GPUTimeTracker.AddSample(FPlatformTime::ToMilliseconds(GGPUFrameTime));
+		Record.GPUTimeTracker.AddSample(FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles()));
 		Record.NumFrames++;
 		Record.SumTimeSeconds += DeltaSeconds;
 	}

@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.InteropServices.Marshalling;
 using System.Threading;
 using EpicGames.Core;
 using Microsoft.Extensions.Logging;
@@ -98,7 +99,7 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// Root paths for this action (generally engine root project root, toolchain root, sdk root)
 		/// </summary>
-		IEnumerable<DirectoryItem> RootPaths { get; }
+		CppRootPaths RootPaths { get; }
 
 		/// <summary>
 		/// For C++ source files, specifies a dependency list file used to check changes to header files
@@ -151,14 +152,32 @@ namespace UnrealBuildTool
 		bool bCanExecuteRemotelyWithXGE { get; }
 
 		/// <summary>
-		/// True if this action can be executed by box
+		/// True if this action can be executed by Unreal Build Accelerator
 		/// </summary>
 		bool bCanExecuteInUBA { get; }
+
+		/// <summary>
+		/// True if this action can be executed on a cross-architecture Unreal Build Accelerator helper. If no cross-architecture toolchain is found this setting has no effect
+		/// </summary>
+		bool bCanExecuteInUBACrossArchitecture { get; }
 
 		/// <summary>
 		/// True if this action is using the GCC compiler.  Some build systems may be able to optimize for this case.
 		/// </summary>
 		bool bIsGCCCompiler { get; }
+
+		/// <summary>
+		/// True if the action executor should delete output files on an error.
+		/// May not work for XGE, SN-DBS, and FASTBuild executors.
+		/// </summary>
+		bool bDeleteProducedItemsOnError { get; }
+
+		/// <summary>
+		/// True if the action executor should force warning output to fail the action when the exit code would otherwise be zero.
+		/// Used if the command to be run does not support a warnings as error flag.
+		/// May not work for XGE, SN-DBS, and FASTBuild executors.
+		/// </summary>
+		bool bForceWarningsAsError { get; }
 
 		/// <summary>
 		/// Whether we should log this action, whether executed locally or remotely.  This is useful for actions that take time
@@ -192,6 +211,13 @@ namespace UnrealBuildTool
 		/// Used to determine how much weight(CPU and Memory work) this action is.
 		/// </summary>
 		double Weight { get; }
+
+		/// <summary>
+		/// Used to determine which cache bucket should be used for this action
+		/// Using different cache buckets is an optimization where we want one build to use as few buckets as possible while 
+		/// two different builds should not use the same bucket if there is no chance their cache entries will be the same
+		/// </summary>
+		public uint CacheBucket { get; }
 	}
 
 	/// <summary>
@@ -232,7 +258,7 @@ namespace UnrealBuildTool
 		/// Root paths for this action (generally engine root project root, toolchain root, sdk root)
         /// Order needs to be mainted, so a list is used
 		/// </summary>
-		public List<DirectoryItem> RootPaths { get; set; } = new();
+		public CppRootPaths RootPaths { get; set; } = new();
 
 		/// <summary>
 		/// For C++ source files, specifies a dependency list file used to check changes to header files
@@ -290,9 +316,27 @@ namespace UnrealBuildTool
 		public bool bCanExecuteInUBA { get; set; } = true;
 
 		/// <summary>
+		/// True if this action can be executed on a cross-architecture Unreal Build Accelerator helper. If no cross-architecture toolchain is found this setting has no effect
+		/// </summary>
+		public bool bCanExecuteInUBACrossArchitecture { get; set; } = true;
+
+		/// <summary>
 		/// True if this action is using the GCC compiler.  Some build systems may be able to optimize for this case.
 		/// </summary>
 		public bool bIsGCCCompiler { get; set; } = false;
+
+		/// <summary>
+		/// True if the action executor should delete output files on an error.
+		/// May not work for XGE, SN-DBS, and FASTBuild executors.
+		/// </summary>
+		public bool bDeleteProducedItemsOnError { get; set; } = false;
+
+		/// <summary>
+		/// True if the action executor should force warning output to fail the action when the exit code would otherwise be zero.
+		/// Used if the command to be run does not support a warnings as error flag.
+		/// May not work for XGE, SN-DBS, and FASTBuild executors.
+		/// </summary>
+		public bool bForceWarningsAsError { get; set; } = false;
 
 		/// <summary>
 		/// Whether we should log this action, whether executed locally or remotely.  This is useful for actions that take time
@@ -317,11 +361,12 @@ namespace UnrealBuildTool
 		/// <inheritdoc/>
 		public double Weight { get; set; } = 1.0;
 
+		/// <inheritdoc/>
+		public uint CacheBucket { get; set; }
+
 		IEnumerable<FileItem> IExternalAction.PrerequisiteItems => PrerequisiteItems;
 		IEnumerable<FileItem> IExternalAction.ProducedItems => ProducedItems;
 		IEnumerable<FileItem> IExternalAction.DeleteItems => DeleteItems;
-        IEnumerable<DirectoryItem> IExternalAction.RootPaths => RootPaths;
-
         public Action(ActionType InActionType)
 		{
 			ActionType = InActionType;
@@ -340,7 +385,7 @@ namespace UnrealBuildTool
 			PrerequisiteItems = new(InOther.PrerequisiteItems);
 			ProducedItems = new(InOther.ProducedItems);
 			DeleteItems = new(InOther.DeleteItems);
-            RootPaths = new(InOther.RootPaths);
+			RootPaths = new(InOther.RootPaths);
 			DependencyListFile = InOther.DependencyListFile;
 			WorkingDirectory = InOther.WorkingDirectory;
 			CommandPath = InOther.CommandPath;
@@ -352,13 +397,17 @@ namespace UnrealBuildTool
 			bCanExecuteRemotelyWithSNDBS = InOther.bCanExecuteRemotelyWithSNDBS;
 			bCanExecuteRemotelyWithXGE = InOther.bCanExecuteRemotelyWithXGE;
 			bCanExecuteInUBA = InOther.bCanExecuteInUBA;
+			bCanExecuteInUBACrossArchitecture = InOther.bCanExecuteInUBACrossArchitecture;
 			bIsGCCCompiler = InOther.bIsGCCCompiler;
+			bDeleteProducedItemsOnError = InOther.bDeleteProducedItemsOnError;
+			bForceWarningsAsError = InOther.bForceWarningsAsError;
 			bShouldOutputStatusDescription = InOther.bShouldOutputStatusDescription;
 			bShouldOutputLog = InOther.bShouldOutputLog;
 			bProducesImportLibrary = InOther.bProducesImportLibrary;
 			bUseActionHistory = InOther.bUseActionHistory;
 			bIsHighPriority = InOther.bIsHighPriority;
 			Weight = InOther.Weight;
+			CacheBucket = InOther.CacheBucket;
 		}
 
 		public Action(BinaryArchiveReader Reader)
@@ -375,19 +424,22 @@ namespace UnrealBuildTool
 			bCanExecuteRemotelyWithSNDBS = Reader.ReadBool();
 			bCanExecuteRemotelyWithXGE = Reader.ReadBool();
 			bCanExecuteInUBA = Reader.ReadBool();
+			bCanExecuteInUBACrossArchitecture = Reader.ReadBool();
 			bIsGCCCompiler = Reader.ReadBool();
+			bDeleteProducedItemsOnError = Reader.ReadBool();
+			bForceWarningsAsError = Reader.ReadBool();
 			bShouldOutputStatusDescription = Reader.ReadBool();
 			bShouldOutputLog = Reader.ReadBool();
 			bProducesImportLibrary = Reader.ReadBool();
 			PrerequisiteItems = Reader.ReadSortedSet(() => Reader.ReadFileItem())!;
 			ProducedItems = Reader.ReadSortedSet(() => Reader.ReadFileItem())!;
 			DeleteItems = Reader.ReadSortedSet(() => Reader.ReadFileItem())!;
-            RootPaths = Reader.ReadList(() => Reader.ReadDirectoryItem())!;
-            DependencyListFile = Reader.ReadFileItem();
+			RootPaths = new(Reader);
+			DependencyListFile = Reader.ReadFileItem();
 			bUseActionHistory = Reader.ReadBool();
 			bIsHighPriority = Reader.ReadBool();
 			Weight = Reader.ReadDouble();
-
+			CacheBucket = Reader.ReadUnsignedInt();
 		}
 
 		/// <summary>
@@ -407,18 +459,22 @@ namespace UnrealBuildTool
 			Writer.WriteBool(bCanExecuteRemotelyWithSNDBS);
 			Writer.WriteBool(bCanExecuteRemotelyWithXGE);
 			Writer.WriteBool(bCanExecuteInUBA);
+			Writer.WriteBool(bCanExecuteInUBACrossArchitecture);
 			Writer.WriteBool(bIsGCCCompiler);
+			Writer.WriteBool(bDeleteProducedItemsOnError);
+			Writer.WriteBool(bForceWarningsAsError);
 			Writer.WriteBool(bShouldOutputStatusDescription);
 			Writer.WriteBool(bShouldOutputLog);
 			Writer.WriteBool(bProducesImportLibrary);
 			Writer.WriteSortedSet(PrerequisiteItems, Item => Writer.WriteFileItem(Item));
 			Writer.WriteSortedSet(ProducedItems, Item => Writer.WriteFileItem(Item));
 			Writer.WriteSortedSet(DeleteItems, Item => Writer.WriteFileItem(Item));
-            Writer.WriteList(RootPaths, Item => Writer.WriteDirectoryItem(Item));
+			RootPaths.Write(Writer);
 			Writer.WriteFileItem(DependencyListFile);
 			Writer.WriteBool(bUseActionHistory);
 			Writer.WriteBool(bIsHighPriority);
 			Writer.WriteDouble(Weight);
+			Writer.WriteUnsignedInt(CacheBucket);
 		}
 
 		/// <summary>
@@ -484,9 +540,24 @@ namespace UnrealBuildTool
 				Action.bCanExecuteInUBA = bCanExecuteInUBA;
 			}
 
+			if (Object.TryGetBoolField("bCanExecuteInUBACrossArchitecture", out bool bCanExecuteInUBACrossArchitecture))
+			{
+				Action.bCanExecuteInUBACrossArchitecture = bCanExecuteInUBACrossArchitecture;
+			}
+
 			if (Object.TryGetBoolField("bIsGCCCompiler", out bool bIsGCCCompiler))
 			{
 				Action.bIsGCCCompiler = bIsGCCCompiler;
+			}
+
+			if (Object.TryGetBoolField("bDeleteProducedItemsOnError", out bool bDeleteProducedItemsOnError))
+			{
+				Action.bDeleteProducedItemsOnError = bDeleteProducedItemsOnError;
+			}
+
+			if (Object.TryGetBoolField("bForceWarningsAsError", out bool bForceWarningsAsError))
+			{
+				Action.bForceWarningsAsError = bForceWarningsAsError;
 			}
 
 			if (Object.TryGetBoolField("bShouldOutputStatusDescription", out bool bShouldOutputStatusDescription))
@@ -519,9 +590,9 @@ namespace UnrealBuildTool
 				Action.DeleteItems.UnionWith(DeleteItems.Select(x => FileItem.GetItemByPath(x)));
 			}
 
-			if (Object.TryGetStringArrayField("RootPaths", out string[]? RootPaths))
+			if (Object.TryGetObjectField("RootPaths", out JsonObject? RootPaths))
 			{
-                Action.RootPaths.AddRange(RootPaths.Select(x => DirectoryItem.GetItemByPath(x)));
+				Action.RootPaths.Read(RootPaths);
 			}
 
 			if (Object.TryGetStringField("DependencyListFile", out string? DependencyListFile))
@@ -532,6 +603,11 @@ namespace UnrealBuildTool
 			if (Object.TryGetDoubleField("Weight", out double Weight))
 			{
 				Action.Weight = Weight;
+			}
+
+			if (Object.TryGetUnsignedIntegerField("CacheBucket", out uint CacheBucket))
+			{
+				Action.CacheBucket = CacheBucket;
 			}
 
 			return Action;
@@ -595,11 +671,15 @@ namespace UnrealBuildTool
 			Writer.WriteValue("bCanExecuteRemotelyWithSNDBS", Action.bCanExecuteRemotelyWithSNDBS);
 			Writer.WriteValue("bCanExecuteRemotelyWithXGE", Action.bCanExecuteRemotelyWithXGE);
 			Writer.WriteValue("bCanExecuteInUBA", Action.bCanExecuteInUBA);
+			Writer.WriteValue("bCanExecuteInUBACrossArchitecture", Action.bCanExecuteInUBACrossArchitecture);
 			Writer.WriteValue("bIsGCCCompiler", Action.bIsGCCCompiler);
+			Writer.WriteValue("bDeleteProducedItemsOnError", Action.bDeleteProducedItemsOnError);
+			Writer.WriteValue("bForceWarningsAsError", Action.bForceWarningsAsError);			
 			Writer.WriteValue("bShouldOutputStatusDescription", Action.bShouldOutputStatusDescription);
 			Writer.WriteValue("bShouldOutputLog", Action.bShouldOutputLog);
 			Writer.WriteValue("bProducesImportLibrary", Action.bProducesImportLibrary);
 			Writer.WriteValue("Weight", Action.Weight);
+			Writer.WriteValue("CacheBucket", Action.CacheBucket);
 
 			Writer.WriteArrayStart("PrerequisiteActions");
 			foreach (LinkedAction PrerequisiteAction in Action.PrerequisiteActions)
@@ -622,12 +702,9 @@ namespace UnrealBuildTool
 			}
 			Writer.WriteArrayEnd();
 
-			Writer.WriteArrayStart("RootPaths");
-			foreach (DirectoryItem RootPath in Action.RootPaths)
-			{
-				Writer.WriteValue(RootPath.FullName);
-			}
-			Writer.WriteArrayEnd();
+			Writer.WriteObjectStart("RootPaths");
+			Action.RootPaths.Write(Writer);
+			Writer.WriteObjectEnd();
 
 			if (Action.DependencyListFile != null)
 			{
@@ -714,7 +791,7 @@ namespace UnrealBuildTool
 		public IEnumerable<FileItem> PrerequisiteItems => Inner.PrerequisiteItems;
 		public IEnumerable<FileItem> ProducedItems => Inner.ProducedItems;
 		public IEnumerable<FileItem> DeleteItems => Inner.DeleteItems;
-		public IEnumerable<DirectoryItem> RootPaths => Inner.RootPaths;
+		public CppRootPaths RootPaths => Inner.RootPaths;
 		public FileItem? DependencyListFile => Inner.DependencyListFile;
 		public DirectoryReference WorkingDirectory => Inner.WorkingDirectory;
 		public FileReference CommandPath => Inner.CommandPath;
@@ -726,13 +803,17 @@ namespace UnrealBuildTool
 		public bool bCanExecuteRemotelyWithSNDBS => Inner.bCanExecuteRemotelyWithSNDBS;
 		public bool bCanExecuteRemotelyWithXGE => Inner.bCanExecuteRemotelyWithXGE;
 		public bool bCanExecuteInUBA => Inner.bCanExecuteInUBA;
+		public bool bCanExecuteInUBACrossArchitecture => Inner.bCanExecuteInUBACrossArchitecture;
 		public bool bIsGCCCompiler => Inner.bIsGCCCompiler;
+		public bool bDeleteProducedItemsOnError => Inner.bDeleteProducedItemsOnError;
+		public bool bForceWarningsAsError => Inner.bForceWarningsAsError;
 		public bool bShouldOutputStatusDescription => Inner.bShouldOutputStatusDescription;
 		public bool bShouldOutputLog => Inner.bShouldOutputLog;
 		public bool bProducesImportLibrary => Inner.bProducesImportLibrary;
 		public bool bUseActionHistory => Inner.bUseActionHistory;
 		public bool bIsHighPriority => IsHighPriority != 0;
 		public double Weight => Inner.Weight;
+		public uint CacheBucket => Inner.CacheBucket;
 
 		#endregion
 

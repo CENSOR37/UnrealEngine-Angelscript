@@ -16,6 +16,7 @@
 #include "PersonaUtils.h"
 #include "SMorphTargetViewer.h"
 #include "SAnimCurveViewer.h"
+#include "SAnimAttributeView.h"
 #include "SAnimationSequenceBrowser.h"
 #include "SAnimationEditorViewport.h"
 #include "SPoseWatchManager.h"
@@ -78,6 +79,8 @@ const FName FPersonaTabs::FindReplaceID("FindReplaceTab");
 
 const FName FPersonaTabs::ToolboxID("ToolBox");
 
+const FName FPersonaTabs::AnimAttributeViewID("AnimAttributeViewerTab");
+
 /////////////////////////////////////////////////////
 // FPersonaMode
 
@@ -118,19 +121,25 @@ void FPersonaModeSharedData::Save(const TSharedRef<FAnimationViewportClient>& In
 	bShowBound = InFromViewport->IsSetShowBoundsChecked();
 	LocalAxesMode = InFromViewport->GetLocalAxesMode();
 	ViewportType = InFromViewport->ViewportType;
-	PlaybackSpeedMode = InFromViewport->GetPlaybackSpeedMode();
+
+	const TSharedRef<FAnimationEditorPreviewScene> AnimationEditorPreviewScene =
+		StaticCastSharedRef<FAnimationEditorPreviewScene>(InFromViewport->GetPreviewScene());
+	PlaybackSpeedMode = AnimationEditorPreviewScene->GetAnimationPlaybackSpeedMode();
 }
 
 void FPersonaModeSharedData::Restore(const TSharedRef<FAnimationViewportClient>& InToViewport)
-{	
+{
 	InToViewport->SetViewportType((ELevelViewportType)ViewportType);
 	InToViewport->SetViewLocation(ViewLocation);
 	InToViewport->SetViewRotation(ViewRotation);
 	InToViewport->SetShowBounds(bShowBound);
 	InToViewport->SetLocalAxesMode((ELocalAxesMode::Type)LocalAxesMode);
 	InToViewport->SetOrthoZoom(OrthoZoom);
-	InToViewport->SetPlaybackSpeedMode(PlaybackSpeedMode);
-	
+
+	const TSharedRef<FAnimationEditorPreviewScene> AnimationEditorPreviewScene =
+		StaticCastSharedRef<FAnimationEditorPreviewScene>(InToViewport->GetPreviewScene());
+	AnimationEditorPreviewScene->SetAnimationPlaybackSpeedMode(PlaybackSpeedMode);
+
 	if (bCameraLock)
 	{
 		InToViewport->SetLookAtLocation(LookAtLocation);
@@ -144,10 +153,9 @@ void FPersonaModeSharedData::Restore(const TSharedRef<FAnimationViewportClient>&
 /////////////////////////////////////////////////////
 // FMorphTargetTabSummoner
 
-FMorphTargetTabSummoner::FMorphTargetTabSummoner(TSharedPtr<class FAssetEditorToolkit> InHostingApp, const TSharedRef<IPersonaPreviewScene>& InPreviewScene, FSimpleMulticastDelegate& InOnPostUndo)
+FMorphTargetTabSummoner::FMorphTargetTabSummoner(TSharedPtr<class FAssetEditorToolkit> InHostingApp, TSharedRef<IMorphTargetViewer> InViewerWidget)
 	: FWorkflowTabFactory(FPersonaTabs::MorphTargetsID, InHostingApp)
-	, PreviewScene(InPreviewScene)
-	, OnPostUndo(InOnPostUndo)
+	, ViewerWidget(InViewerWidget)
 {
 	TabLabel = LOCTEXT("MorphTargetTabTitle", "Morph Target Previewer");
 	TabIcon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "Persona.Tabs.MorphTargetPreviewer");
@@ -161,7 +169,7 @@ FMorphTargetTabSummoner::FMorphTargetTabSummoner(TSharedPtr<class FAssetEditorTo
 
 TSharedRef<SWidget> FMorphTargetTabSummoner::CreateTabBody(const FWorkflowTabSpawnInfo& Info) const
 {
-	return SNew(SMorphTargetViewer, PreviewScene.Pin().ToSharedRef(), OnPostUndo);
+	return ViewerWidget->AsWidget();
 }
 /////////////////////////////////////////////////////
 // FAnimCurveViewerTabSummoner
@@ -286,6 +294,7 @@ FPreviewViewportSummoner::FPreviewViewportSummoner(TSharedPtr<class FAssetEditor
 	, bShowFloorOptions(InArgs.bShowFloorOptions)
 	, bShowTurnTable(InArgs.bShowTurnTable)
 	, bShowPhysicsMenu(InArgs.bShowPhysicsMenu)
+	, TimelineDelegates(InArgs.TimelineDelegates)
 {
 	TabLabel = FText::Format(LOCTEXT("ViewportTabTitle", "Viewport {0}"), FText::AsNumber(InViewportIndex + 1));
 	TabIcon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "LevelEditor.Tabs.Viewports");
@@ -313,7 +322,8 @@ TSharedRef<SWidget> FPreviewViewportSummoner::CreateTabBody(const FWorkflowTabSp
 		.AlwaysShowTransformToolbar(bAlwaysShowTransformToolbar)
 		.ShowFloorOptions(bShowFloorOptions)
 		.ShowTurnTable(bShowTurnTable)
-		.ShowPhysicsMenu(bShowPhysicsMenu);
+		.ShowPhysicsMenu(bShowPhysicsMenu)
+		.TimelineDelegates(TimelineDelegates);
 
 	OnViewportCreated.ExecuteIfBound(NewViewport);
 
@@ -822,6 +832,29 @@ TSharedRef<SWidget> FAssetPropertiesSummoner::CreateTabBody(const FWorkflowTabSp
 		.OnGetAsset(OnGetAsset)
 		.OnDetailsCreated(OnDetailsCreated);
 }
+
+/////////////////////////////////////////////////////
+// FAnimAttributeViewerTabSummoner
+
+FAnimAttributeViewerTabSummoner::FAnimAttributeViewerTabSummoner(TSharedPtr<class FAssetEditorToolkit> InHostingApp, const TSharedRef<IPersonaPreviewScene>& InPreviewScene)
+	: FWorkflowTabFactory(FPersonaTabs::AnimAttributeViewID, InHostingApp)
+	, PreviewScene(InPreviewScene)
+{
+	TabLabel = LOCTEXT("AnimAttributeViewTabTitle", "Animation Attributes");	
+	TabIcon = FSlateIcon(FAppStyle::GetAppStyleSetName(), "AnimGraph.Attribute.Attributes.Icon");
+
+	EnableTabPadding();
+	bIsSingleton = true;
+
+	ViewMenuDescription = LOCTEXT("AnimAttributeTabView", "Animation Attributes");
+	ViewMenuTooltip = LOCTEXT("AnimAttributeTabView_ToolTip", "Shows the animation attribute viewer");
+}
+
+TSharedRef<SWidget> FAnimAttributeViewerTabSummoner::CreateTabBody(const FWorkflowTabSpawnInfo& Info) const
+{
+	return SNew(SAnimAttributeViewer, PreviewScene.Pin().ToSharedRef());
+}
+
 
 #undef LOCTEXT_NAMESPACE
 

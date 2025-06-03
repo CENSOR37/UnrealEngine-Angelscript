@@ -42,7 +42,8 @@
 #include "Internationalization/Culture.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "Misc/CoreDelegates.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
+#include "FramePro/FrameProProfiler.h"
 
 #if UE_ENABLE_ICU
 	THIRD_PARTY_INCLUDES_START
@@ -69,7 +70,6 @@ static std::atomic<uint32> GNamedEventMarkers(0L);
 #endif
 
 
-#define LOG_NAMED_EVENTS 0
 #if LOG_NAMED_EVENTS
 struct FNameEventEntry
 {
@@ -676,6 +676,11 @@ bool FGenericPlatformMisc::NeedsNonoptionalCPUFeaturesCheck()
 	return false;
 }
 
+FString FGenericPlatformMisc::GetHostArchitecture()
+{
+	return FString();
+}
+
 FString FGenericPlatformMisc::GetPrimaryGPUBrand()
 {
 	// Not implemented cross-platform. Each platform may or may not choose to implement this.
@@ -777,10 +782,24 @@ void FGenericPlatformMisc::LogNameEventStatsInit()
 #endif
 }
 
+#if ENABLE_GENERIC_NAMED_EVENTS
+
+void FGenericPlatformMisc::BeginNamedEventFrame()
+{
+	FGenericPlatformMisc::TickStatNamedEvents();
+#if FRAMEPRO_ENABLED
+	FFrameProProfiler::FrameStart();
+#endif
+}
+
 void FGenericPlatformMisc::BeginNamedEvent(const struct FColor& Color, const ANSICHAR* Text)
 {
 #if UE_EXTERNAL_PROFILING_ENABLED
 	FExternalProfilerTrace::StartScopedEvent(Color, Text);
+#endif
+	StatNamedEvent(Text);
+#if FRAMEPRO_ENABLED
+	FFrameProProfiler::PushEvent(Text);
 #endif
 }
 
@@ -789,6 +808,10 @@ void FGenericPlatformMisc::BeginNamedEvent(const struct FColor& Color, const TCH
 #if UE_EXTERNAL_PROFILING_ENABLED
 	FExternalProfilerTrace::StartScopedEvent(Color, Text);
 #endif
+	StatNamedEvent(Text);
+#if FRAMEPRO_ENABLED
+	FFrameProProfiler::PushEvent(Text);
+#endif
 }
 
 void FGenericPlatformMisc::EndNamedEvent()
@@ -796,7 +819,22 @@ void FGenericPlatformMisc::EndNamedEvent()
 #if UE_EXTERNAL_PROFILING_ENABLED
 	FExternalProfilerTrace::EndScopedEvent();
 #endif
+#if FRAMEPRO_ENABLED
+	FFrameProProfiler::PopEvent();
+#endif
 }
+
+void FGenericPlatformMisc::CustomNamedStat(const TCHAR* Text, float Value, const TCHAR* Graph, const TCHAR* Unit)
+{
+	FRAMEPRO_DYNAMIC_CUSTOM_STAT(TCHAR_TO_WCHAR(Text), Value, TCHAR_TO_WCHAR(Graph), TCHAR_TO_WCHAR(Unit), FRAMEPRO_COLOUR(255,255,255) );
+}
+
+void FGenericPlatformMisc::CustomNamedStat(const ANSICHAR* Text, float Value, const ANSICHAR* Graph, const ANSICHAR* Unit)
+{
+	FRAMEPRO_DYNAMIC_CUSTOM_STAT(Text, Value, Graph, Unit, FRAMEPRO_COLOUR(255,255,255));
+}
+
+#endif // ENABLE_GENERIC_NAMED_EVENTS
 
 bool FGenericPlatformMisc::SetStoredValues(const FString& InStoreId, const FString& InSectionName, const TMap<FString, FString>& InKeyValues)
 {
@@ -968,7 +1006,7 @@ const TCHAR* FGenericPlatformMisc::GetSystemErrorMessage(TCHAR* OutBuffer, int32
 	const TCHAR* Message = TEXT("No system errors available on this platform.");
 	check(OutBuffer && BufferCount > 80);
 	Error = 0;
-	FCString::Strcpy(OutBuffer, BufferCount - 1, Message);
+	FCString::Strncpy(OutBuffer, Message, BufferCount);
 	return OutBuffer;
 }
 
@@ -1631,6 +1669,13 @@ void FGenericPlatformMisc::GetConfiguredCoreLimits(int32 PlatformNumPhysicalCore
 		LogicalCoreLimit = LogicalCoreLimit == 0 ? LegacyCoreLimit : FMath::Min(LogicalCoreLimit, LegacyCoreLimit);
 	}
 
+#if USING_INSTRUMENTATION
+	// Limit the number of threads as we have a limit of 256 context id in the shadow memory structure.
+	constexpr int32 InstrumentationCoreLimit = 32;
+	PhysicalCoreLimit = PhysicalCoreLimit == 0 ? InstrumentationCoreLimit : FMath::Min(PhysicalCoreLimit, InstrumentationCoreLimit);
+	LogicalCoreLimit  = LogicalCoreLimit  == 0 ? InstrumentationCoreLimit : FMath::Min(LogicalCoreLimit,  InstrumentationCoreLimit);
+#endif
+
 	bOutFullyInitialized = true;
 	OutPhysicalCoreLimit = PhysicalCoreLimit;
 	OutLogicalCoreLimit = LogicalCoreLimit;
@@ -1926,6 +1971,12 @@ void FGenericPlatformMisc::UnregisterForRemoteNotifications()
 	// not implemented by default
 }
 
+FString FGenericPlatformMisc::GetPendingActivationProtocol()
+{
+	// not implemented by default
+	return FString();
+}
+
 bool FGenericPlatformMisc::RequestDeviceCheckToken(TFunction<void(const TArray<uint8>&)> QuerySucceededFunc, TFunction<void(const FString&, const FString&)> QueryFailedFunc)
 {
 	// not implemented by default
@@ -1947,6 +1998,12 @@ FString FGenericPlatformMisc::LoadTextFileFromPlatformPackage(const FString& Rel
 
 bool FGenericPlatformMisc::FileExistsInPlatformPackage(const FString& RelativePath)
 {
+	if (!FPathViews::IsRelativePath(RelativePath))
+	{
+		UE_LOG(LogGenericPlatformMisc, Warning, TEXT("FileExistsInPlatformPackage: expected a relative path, but received %s"), *RelativePath);
+		return false;
+	}
+
 	FString Path = RootDir() / RelativePath;
 	return IPlatformFile::GetPlatformPhysical().FileExists(*Path);
 }
@@ -1981,13 +2038,35 @@ void FGenericPlatformMisc::ParseChunkIdPakchunkIndexMapping(TArray<FString> Chun
 	}
 }
 
+FStringView FGenericPlatformMisc::GetPakFilenamePrefix()
+{
+	return TEXTVIEW("pakchunk");
+}
+
 int32 FGenericPlatformMisc::GetPakchunkIndexFromPakFile(FStringView InFilename)
 {
-	FStringView ChunkIdentifier(TEXTVIEW("pakchunk"));
+	FStringView ChunkIdentifier(GetPakFilenamePrefix());
+	const FString NamedChunkIdentifier(FString(GetPakFilenamePrefix()) + NAMED_PAK_CHUNK_DELIMITER_CHAR);
 	FStringView BaseFilename = FPathViews::GetBaseFilename(InFilename);
 	int32 ChunkNumber = INDEX_NONE;
 
-	if (BaseFilename.StartsWith(ChunkIdentifier))
+	if (FCoreDelegates::PakChunkIdOverrideDelegate.IsBound() && BaseFilename.StartsWith(*NamedChunkIdentifier))
+	{
+		const int32 StartOfChunkName = NamedChunkIdentifier.Len();
+		int32 CharCount = 0;
+		while ((CharCount + StartOfChunkName) < BaseFilename.Len() && BaseFilename[StartOfChunkName + CharCount] != NAMED_PAK_CHUNK_DELIMITER_CHAR)
+		{
+			CharCount++;
+		}
+
+		FString ChunkName = FString(BaseFilename.Mid(StartOfChunkName, CharCount));
+		int32 ChunkId = FCoreDelegates::PakChunkIdOverrideDelegate.Execute(ChunkName);
+		if (ChunkId != INDEX_NONE)
+		{
+			return ChunkId;
+		}
+	}
+	else if (BaseFilename.StartsWith(ChunkIdentifier))
 	{
 		const int32 StartOfNumber = ChunkIdentifier.Len();
 		int32 DigitCount = 0;
@@ -2051,4 +2130,15 @@ bool FGenericPlatformMisc::RemoveNetworkListener(FDelegateHandle Handle)
 	UE_LOG(LogGenericPlatformMisc, Warning, TEXT("FGenericPlatformMisc::RemoveNetworkListener not implemented for this platform"));
 
 	return false;
+}
+
+const TMap<FString, FString>& FGenericPlatformMisc::GetConfigRuleVars()
+{
+	static TMap<FString, FString> Temp;
+	return Temp;
+}
+
+const FString* FGenericPlatformMisc::GetConfigRulesVariable(const FString& Key) 
+{
+	return FPlatformMisc::GetConfigRuleVars().Find(Key);
 }

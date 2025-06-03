@@ -18,6 +18,7 @@
 #include "Engine/TextureRenderTarget2D.h"
 #include "GlobalShader.h"
 #include "CommonRenderResources.h"
+#include "ImgMediaSourceColorSettings.h"
 #include "Loader/ImgMediaLoader.h"
 #include "PostProcess/DrawRectangle.h"
 #include "RHIStaticStates.h"
@@ -33,15 +34,13 @@ DECLARE_GPU_STAT_NAMED(ExrImgMediaReaderGpu_MipUpscale, TEXT("ExrImgGpu.MipRende
 DECLARE_GPU_STAT_NAMED(ExrImgMediaReaderGpu_CopyUploadBuffer, TEXT("ExrImgGpu.MipRender.UploadBufferCopy"));
 DECLARE_GPU_STAT_NAMED(ExrImgMediaReaderGpu_AllocateBuffer, TEXT("ExrImgGpu.MipRender.AllocateBuffer"));
 
-
-static TAutoConsoleVariable<bool> CVarExrReaderUseUploadHeap(
+static bool bExrReaderUseUploadHeap = true;
+static FAutoConsoleVariableRef CVarExrReaderUseUploadHeap(
 	TEXT("r.ExrReaderGPU.UseUploadHeap"),
-	true,
-	TEXT("Utilizes upload heap and copies raw exr buffer asynchronously.\n\
-			Requires a restart of the engine."));
-
-/** This is to force user to restart after they've changed this setting. */
-static bool bUseUploadHeap = CVarExrReaderUseUploadHeap.GetValueOnAnyThread();
+	bExrReaderUseUploadHeap,
+	TEXT("Utilizes upload heap and copies raw exr buffer asynchronously.\n")
+	TEXT("Read-only and to be set in a config file (requires restart)."),
+	ECVF_RenderThreadSafe | ECVF_ReadOnly);
 
 namespace {
 
@@ -177,11 +176,11 @@ FExrImgMediaReader::EReadResult FExrImgMediaReaderGpu::ReadMip
 			OutFrame->NumTilesRead++;
 		}
 
-		if (ReadResult == Success && bUseUploadHeap)
+		if (ReadResult == Success && bExrReaderUseUploadHeap)
 		{
 			ENQUEUE_RENDER_COMMAND(CopyFromUploadBuffer)([SampleConverter, BufferData, BufferRegionsToCopy, FrameId = ConverterParams.FrameId](FRHICommandListImmediate& RHICmdList)
 				{
-					RHI_BREADCRUMB_EVENT_STAT(RHICmdList, ExrImgMediaReaderGpu_CopyUploadBuffer, "ExrReaderGpu.StartCopy %d", FrameId);
+					RHI_BREADCRUMB_EVENT_STAT_F(RHICmdList, ExrImgMediaReaderGpu_CopyUploadBuffer, "ExrReaderGpu.StartCopy", "ExrReaderGpu.StartCopy %d", FrameId);
 					SCOPED_GPU_STAT(RHICmdList, ExrImgMediaReaderGpu_CopyUploadBuffer);
 
 					if (BufferRegionsToCopy.IsEmpty())
@@ -247,6 +246,7 @@ bool FExrImgMediaReaderGpu::ReadFrame(int32 FrameId, const TMap<int32, FImgMedia
 	ConverterParams.TileDimWithBorders = FrameInfo.TileDimensions + FrameInfo.TileBorder * 2;
 	ConverterParams.NumMipLevels = Loader->GetNumMipLevels();
 	ConverterParams.bMipsInSeparateFiles = Loader->MipsInSeparateFiles();
+	ConverterParams.SourceColorSettings = Loader->GetSourceColorSettings();
 
 	{
 		// Force mip level to be upscaled to all higher quality mips.
@@ -468,7 +468,7 @@ void FExrImgMediaReaderGpu::CreateSampleConverterCallback(TSharedPtr<FExrMediaTe
 {
 	auto RenderThreadSwizzler = [] (FRHICommandListImmediate& RHICmdList, FTextureRHIRef RenderTargetTextureRHI, TMap<int32, FStructuredBufferPoolItemSharedPtr>& MipBuffers, const FSampleConverterParameters ConverterParams)->bool
 	{
-		RHI_BREADCRUMB_EVENT_STAT(RHICmdList, ExrImgMediaReaderGpu, "ExrReaderGpu.Convert %d", ConverterParams.FrameId);
+		RHI_BREADCRUMB_EVENT_STAT_F(RHICmdList, ExrImgMediaReaderGpu, "ExrReaderGpu.Convert", "ExrReaderGpu.Convert %d", ConverterParams.FrameId);
 		SCOPED_GPU_STAT(RHICmdList, ExrImgMediaReaderGpu);
 
 		auto RenderMip = []
@@ -501,23 +501,49 @@ void FExrImgMediaReaderGpu::CreateSampleConverterCallback(TSharedPtr<FExrMediaTe
 			{
 				Parameters.NumTiles = FIntPoint(FMath::CeilToInt(float(SampleSize.X) / ConverterParams.TileDimWithBorders.X), FMath::CeilToInt(float(SampleSize.Y) / ConverterParams.TileDimWithBorders.Y));
 			}
+			if (ConverterParams.SourceColorSettings.IsValid())
+			{
+				Parameters.bApplyColorTransform = 1u;
+				Parameters.EOTF = static_cast<uint32>(ConverterParams.SourceColorSettings->GetEncodingOverride());
+
+				const UE::Color::FColorSpace& DestinationCS = UE::Color::FColorSpace::GetWorking();
+				const UE::Color::FColorSpace& SourceCS = ConverterParams.SourceColorSettings->GetColorSpaceOverride(DestinationCS);
+				
+				if (SourceCS.Equals(DestinationCS))
+				{
+					Parameters.ColorSpaceMatrix = FMatrix44f::Identity;
+				}
+				else
+				{
+					const UE::Color::EChromaticAdaptationMethod Method = ConverterParams.SourceColorSettings->GetChromaticAdaptationMethod();
+					Parameters.ColorSpaceMatrix = UE::Color::Transpose<float>(UE::Color::FColorSpaceTransform(SourceCS, DestinationCS, Method));
+				}
+			}
+			else
+			{
+				Parameters.bApplyColorTransform = 0u;
+				Parameters.EOTF = 0u;
+				Parameters.ColorSpaceMatrix = FMatrix44f::Identity;
+			}
 
 			if (ConverterParams.FrameInfo.bHasTiles &&
 				(ConverterParams.TileInfoPerMipLevel.Num() > SampleMipLevel && ConverterParams.TileInfoPerMipLevel[SampleMipLevel].Num() > 0))
 			{
 				TRACE_CPUPROFILER_EVENT_SCOPE_STR("ExrReaderGpu.TileDesc");
 
-				FBufferRHIRef BufferRef;
-				FRHIResourceCreateInfo CreateInfo(TEXT("FExrImgMediaReaderGpu_TileDesc"));
-				const uint32 BytesPerElement = sizeof(FExrReader::FTileDesc);
-				const uint32 NumElements = ConverterParams.TileInfoPerMipLevel[SampleMipLevel].Num();
-
 				// This buffer is allocated on already allocated block, therefore the risk of fragmentation is mitigated.
-				BufferRef = RHICmdList.CreateStructuredBuffer(BytesPerElement, BytesPerElement * NumElements, BUF_ShaderResource | BUF_Dynamic | BUF_FastVRAM, CreateInfo);
-				void* MappedBuffer = RHICmdList.LockBuffer(BufferRef, 0, NumElements, RLM_WriteOnly);
-				FMemory::Memcpy(MappedBuffer, &ConverterParams.TileInfoPerMipLevel[SampleMipLevel][0], sizeof(FExrReader::FTileDesc) * ConverterParams.TileInfoPerMipLevel[SampleMipLevel].Num());
-				RHICmdList.UnlockBuffer(BufferRef);
-				Parameters.TileDescBuffer = RHICmdList.CreateShaderResourceView(BufferRef);
+				const FRHIBufferCreateDesc CreateDesc =
+					FRHIBufferCreateDesc::CreateStructured<FExrReader::FTileDesc>(TEXT("FExrImgMediaReaderGpu_TileDesc"), ConverterParams.TileInfoPerMipLevel[SampleMipLevel].Num())
+					.AddUsage(EBufferUsageFlags::ShaderResource | EBufferUsageFlags::Dynamic | EBufferUsageFlags::FastVRAM)
+					.SetInitActionInitializer()
+					.DetermineInitialState();
+
+				TRHIBufferInitializer<FExrReader::FTileDesc> Initializer = RHICmdList.CreateBufferInitializer(CreateDesc);
+				Initializer.WriteArray(MakeConstArrayView(ConverterParams.TileInfoPerMipLevel[SampleMipLevel]));
+
+				FBufferRHIRef BufferRef = Initializer.Finalize();
+
+				Parameters.TileDescBuffer = RHICmdList.CreateShaderResourceView(BufferRef, FRHIViewDesc::CreateBufferSRV().SetTypeFromBuffer(BufferRef));
 				PermutationVector.Set<FExrSwizzlePS::FPartialTiles>(true);
 			}
 
@@ -584,7 +610,7 @@ void FExrImgMediaReaderGpu::CreateSampleConverterCallback(TSharedPtr<FExrMediaTe
 
 			if (BufferData.IsValid())
 			{
-				if (!BufferData->UploadBufferRef.IsValid() || (bUseUploadHeap && !BufferData->ShaderAccessBufferRef->IsValid()))
+				if (!BufferData->UploadBufferRef.IsValid() || (bExrReaderUseUploadHeap && !BufferData->ShaderAccessBufferRef->IsValid()))
 				{
 					continue;
 				}
@@ -654,20 +680,28 @@ FStructuredBufferPoolItemSharedPtr FExrImgMediaReaderGpu::AllocateGpuBufferFromP
 				RHI_BREADCRUMB_EVENT_STAT(RHICmdList, ExrImgMediaReaderGpu_AllocateBuffer, "ExrImgGpu.MipRender.AllocateBuffer");
 				SCOPED_GPU_STAT(RHICmdList, ExrImgMediaReaderGpu_AllocateBuffer);
 
-				FRHIResourceCreateInfo CreateInfo(TEXT(""));
-				CreateInfo.DebugName = TEXT("ExrReaderGpu.UploadBuffer");
-				AllocatedBuffer->UploadBufferRef = RHICmdList.CreateStructuredBuffer(sizeof(uint16) * 2., AllocSize, BUF_ShaderResource | BUF_Dynamic | BUF_FastVRAM, CreateInfo);
-				AllocatedBuffer->UploadBufferMapped = RHICmdList.LockBuffer(AllocatedBuffer->UploadBufferRef, 0, AllocSize, RLM_WriteOnly);
-
-				if (CVarExrReaderUseUploadHeap.GetValueOnAnyThread())
 				{
-					CreateInfo.DebugName = TEXT("ExrReaderGpu.DestBuffer");
-					AllocatedBuffer->ShaderAccessBufferRef = RHICmdList.CreateStructuredBuffer(sizeof(uint16) * 2., AllocSize, BUF_ShaderResource | BUF_FastVRAM, CreateInfo);
-					AllocatedBuffer->ShaderResourceView = RHICmdList.CreateShaderResourceView(AllocatedBuffer->ShaderAccessBufferRef);
+					const FRHIBufferCreateDesc CreateDesc =
+						FRHIBufferCreateDesc::CreateStructured(TEXT("ExrReaderGpu.UploadBuffer"), AllocSize, sizeof(uint16) * 2)
+						.AddUsage(EBufferUsageFlags::ShaderResource | EBufferUsageFlags::Dynamic | EBufferUsageFlags::FastVRAM)
+						.DetermineInitialState();
+					AllocatedBuffer->UploadBufferRef = RHICmdList.CreateBuffer(CreateDesc);
+					AllocatedBuffer->UploadBufferMapped = RHICmdList.LockBuffer(AllocatedBuffer->UploadBufferRef, 0, AllocSize, RLM_WriteOnly);
+				}
+
+				if (bExrReaderUseUploadHeap)
+				{
+					const FRHIBufferCreateDesc CreateDesc =
+						FRHIBufferCreateDesc::CreateStructured(TEXT("ExrReaderGpu.DestBuffer"), AllocSize, sizeof(uint16) * 2)
+						.AddUsage(EBufferUsageFlags::ShaderResource | EBufferUsageFlags::FastVRAM)
+						.DetermineInitialState();
+
+					AllocatedBuffer->ShaderAccessBufferRef = RHICmdList.CreateBuffer(CreateDesc);
+					AllocatedBuffer->ShaderResourceView = RHICmdList.CreateShaderResourceView(AllocatedBuffer->ShaderAccessBufferRef, FRHIViewDesc::CreateBufferSRV().SetTypeFromBuffer(AllocatedBuffer->ShaderAccessBufferRef));
 				}
 				else
 				{
-					AllocatedBuffer->ShaderResourceView = RHICmdList.CreateShaderResourceView(AllocatedBuffer->UploadBufferRef);
+					AllocatedBuffer->ShaderResourceView = RHICmdList.CreateShaderResourceView(AllocatedBuffer->UploadBufferRef, FRHIViewDesc::CreateBufferSRV().SetTypeFromBuffer(AllocatedBuffer->UploadBufferRef));
 				}
 
 				AllocatedBuffer->AllocationReadyEvent->Trigger();

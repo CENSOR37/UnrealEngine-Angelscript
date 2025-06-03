@@ -30,15 +30,15 @@
 	#error "UnrealString.h.inl should only be included after defining UE_STRING_DEPRECATED"
 #endif
 
-struct PREPROCESSOR_JOIN(UE_STRING_CLASS, FormatArg);
+struct FStringFormatArg;
 template<typename InKeyType,typename InValueType,typename SetAllocator ,typename KeyFuncs > class TMap;
 
-typedef TMap<UE_STRING_CLASS, PREPROCESSOR_JOIN(UE_STRING_CLASS, FormatArg)> PREPROCESSOR_JOIN(UE_STRING_CLASS, FormatNamedArguments);
-typedef TArray< PREPROCESSOR_JOIN(UE_STRING_CLASS, FormatArg)> PREPROCESSOR_JOIN(UE_STRING_CLASS, FormatOrderedArguments);
+using PREPROCESSOR_JOIN(UE_STRING_CLASS, FormatNamedArguments) = TMap<UE_STRING_CLASS, FStringFormatArg>;
+using FStringFormatOrderedArguments = TArray<FStringFormatArg>;
 
-UE_STRING_CHARTYPE*       GetData(UE_STRING_CLASS&);
-const UE_STRING_CHARTYPE* GetData(const UE_STRING_CLASS&);
-int32                     GetNum(const UE_STRING_CLASS& String);
+[[nodiscard]] UE_STRING_CHARTYPE*       GetData(UE_STRING_CLASS&);
+[[nodiscard]] const UE_STRING_CHARTYPE* GetData(const UE_STRING_CLASS&);
+[[nodiscard]] int32                     GetNum(const UE_STRING_CLASS& String);
 
 /**
  * A dynamically sizeable string.
@@ -58,19 +58,20 @@ public:
 	using ElementType   = UE_STRING_CHARTYPE;
 	using FmtCharType   = UE_STRING_PRINTF_FMT_CHARTYPE;
 
+#ifdef UE_STRING_PRINTF_FMT_CHARTYPE2
+	// Alternate formatting string type, particularly used for FUtf8String which can accept both "..." and UTF8TEXT("...") for formatting strings
+	using FmtCharType2 = UE_STRING_PRINTF_FMT_CHARTYPE2;
+#endif
+
 private:
 	/** Array holding the character data */
 	typedef TArray<ElementType, AllocatorType> DataType;
 	DataType Data;
 
-	/** Like the TIsCharEncodingCompatibleWithTCHAR trait, but for the element type of the string */
-	template <typename SrcEncoding>
-	using TIsCharEncodingCompatibleWithPrintfFmt = TIsCharEncodingCompatibleWith<SrcEncoding, UE_STRING_PRINTF_FMT_CHARTYPE>;
-
 public:
-	UE_STRING_CLASS() = default;
-	UE_STRING_CLASS(UE_STRING_CLASS&&) = default;
-	UE_STRING_CLASS(const UE_STRING_CLASS&) = default;
+	[[nodiscard]] UE_STRING_CLASS() = default;
+	[[nodiscard]] UE_STRING_CLASS(UE_STRING_CLASS&&) = default;
+	[[nodiscard]] UE_STRING_CLASS(const UE_STRING_CLASS&) = default;
 	UE_STRING_CLASS& operator=(UE_STRING_CLASS&&) = default;
 	UE_STRING_CLASS& operator=(const UE_STRING_CLASS&) = default;
 
@@ -80,7 +81,7 @@ public:
 	 * @param Other the other string to create a new copy from
 	 * @param ExtraSlack number of extra characters to add to the end of the other string in this string
 	 */
-	FORCEINLINE UE_STRING_CLASS(const UE_STRING_CLASS& Other, int32 ExtraSlack)
+	[[nodiscard]] FORCEINLINE UE_STRING_CLASS(const UE_STRING_CLASS& Other, int32 ExtraSlack)
 		: Data(Other.Data, ExtraSlack + ((Other.Data.Num() || !ExtraSlack) ? 0 : 1)) // Add 1 if the source string array is empty and we want some slack, because we'll need to include a null terminator which is currently missing
 	{
 	}
@@ -91,46 +92,50 @@ public:
 	 * @param Other the other string to create a new copy from
 	 * @param ExtraSlack number of extra characters to add to the end of the other string in this string
 	 */
-	FORCEINLINE UE_STRING_CLASS(UE_STRING_CLASS&& Other, int32 ExtraSlack)
+	[[nodiscard]] FORCEINLINE UE_STRING_CLASS(UE_STRING_CLASS&& Other, int32 ExtraSlack)
 		: Data(MoveTemp(Other.Data), ExtraSlack + ((Other.Data.Num() || !ExtraSlack) ? 0 : 1)) // Add 1 if the source string array is empty and we want some slack, because we'll need to include a null terminator which is currently missing
 	{
 	}
 
 	/** Construct from null-terminated C string or nullptr  */
-	CORE_API UE_STRING_CLASS(const ANSICHAR* Str);
-	CORE_API UE_STRING_CLASS(const WIDECHAR* Str);
-	CORE_API UE_STRING_CLASS(const UTF8CHAR* Str);
-	CORE_API UE_STRING_CLASS(const UCS2CHAR* Str);
+	[[nodiscard]] CORE_API UE_STRING_CLASS(const ANSICHAR* Str);
+	[[nodiscard]] CORE_API UE_STRING_CLASS(const WIDECHAR* Str);
+	[[nodiscard]] CORE_API UE_STRING_CLASS(const UTF8CHAR* Str);
+	[[nodiscard]] CORE_API UE_STRING_CLASS(const UCS2CHAR* Str);
+	[[nodiscard]] CORE_API UE_STRING_CLASS(const UTF32CHAR* Str);
 
 	/** Construct from null-terminated C substring or nullptr */
-	UE_STRING_DEPRECATED(5.4, "This constructor has been deprecated - please use " PREPROCESSOR_TO_STRING(UE_STRING_CLASS) "::ConstructFromPtrSize(Ptr, Size) instead.") CORE_API UE_STRING_CLASS(int32 Len, const ANSICHAR* Str);
-	UE_STRING_DEPRECATED(5.4, "This constructor has been deprecated - please use " PREPROCESSOR_TO_STRING(UE_STRING_CLASS) "::ConstructFromPtrSize(Ptr, Size) instead.") CORE_API UE_STRING_CLASS(int32 Len, const WIDECHAR* Str);
-	UE_STRING_DEPRECATED(5.4, "This constructor has been deprecated - please use " PREPROCESSOR_TO_STRING(UE_STRING_CLASS) "::ConstructFromPtrSize(Ptr, Size) instead.") CORE_API UE_STRING_CLASS(int32 Len, const UTF8CHAR* Str);
-	UE_STRING_DEPRECATED(5.4, "This constructor has been deprecated - please use " PREPROCESSOR_TO_STRING(UE_STRING_CLASS) "::ConstructFromPtrSize(Ptr, Size) instead.") CORE_API UE_STRING_CLASS(int32 Len, const UCS2CHAR* Str);
+	UE_STRING_DEPRECATED(5.4, "This constructor has been deprecated - please use " PREPROCESSOR_TO_STRING(UE_STRING_CLASS) "::ConstructFromPtrSize(Ptr, Size) instead.") [[nodiscard]] CORE_API UE_STRING_CLASS(int32 Len, const ANSICHAR* Str);
+	UE_STRING_DEPRECATED(5.4, "This constructor has been deprecated - please use " PREPROCESSOR_TO_STRING(UE_STRING_CLASS) "::ConstructFromPtrSize(Ptr, Size) instead.") [[nodiscard]] CORE_API UE_STRING_CLASS(int32 Len, const WIDECHAR* Str);
+	UE_STRING_DEPRECATED(5.4, "This constructor has been deprecated - please use " PREPROCESSOR_TO_STRING(UE_STRING_CLASS) "::ConstructFromPtrSize(Ptr, Size) instead.") [[nodiscard]] CORE_API UE_STRING_CLASS(int32 Len, const UTF8CHAR* Str);
+	UE_STRING_DEPRECATED(5.4, "This constructor has been deprecated - please use " PREPROCESSOR_TO_STRING(UE_STRING_CLASS) "::ConstructFromPtrSize(Ptr, Size) instead.") [[nodiscard]] CORE_API UE_STRING_CLASS(int32 Len, const UCS2CHAR* Str);
 
 	/** Construct from null-terminated C string or nullptr with extra slack on top of original string length */
-	UE_STRING_DEPRECATED(5.4, "This constructor has been deprecated - please use " PREPROCESSOR_TO_STRING(UE_STRING_CLASS) "::ConstructWithSlack(Ptr, Size) instead.") CORE_API UE_STRING_CLASS(const ANSICHAR* Str, int32 ExtraSlack);
-	UE_STRING_DEPRECATED(5.4, "This constructor has been deprecated - please use " PREPROCESSOR_TO_STRING(UE_STRING_CLASS) "::ConstructWithSlack(Ptr, Size) instead.") CORE_API UE_STRING_CLASS(const WIDECHAR* Str, int32 ExtraSlack);
-	UE_STRING_DEPRECATED(5.4, "This constructor has been deprecated - please use " PREPROCESSOR_TO_STRING(UE_STRING_CLASS) "::ConstructWithSlack(Ptr, Size) instead.") CORE_API UE_STRING_CLASS(const UTF8CHAR* Str, int32 ExtraSlack);
-	UE_STRING_DEPRECATED(5.4, "This constructor has been deprecated - please use " PREPROCESSOR_TO_STRING(UE_STRING_CLASS) "::ConstructWithSlack(Ptr, Size) instead.") CORE_API UE_STRING_CLASS(const UCS2CHAR* Str, int32 ExtraSlack);
+	UE_STRING_DEPRECATED(5.4, "This constructor has been deprecated - please use " PREPROCESSOR_TO_STRING(UE_STRING_CLASS) "::ConstructWithSlack(Ptr, Size) instead.") [[nodiscard]] CORE_API UE_STRING_CLASS(const ANSICHAR* Str, int32 ExtraSlack);
+	UE_STRING_DEPRECATED(5.4, "This constructor has been deprecated - please use " PREPROCESSOR_TO_STRING(UE_STRING_CLASS) "::ConstructWithSlack(Ptr, Size) instead.") [[nodiscard]] CORE_API UE_STRING_CLASS(const WIDECHAR* Str, int32 ExtraSlack);
+	UE_STRING_DEPRECATED(5.4, "This constructor has been deprecated - please use " PREPROCESSOR_TO_STRING(UE_STRING_CLASS) "::ConstructWithSlack(Ptr, Size) instead.") [[nodiscard]] CORE_API UE_STRING_CLASS(const UTF8CHAR* Str, int32 ExtraSlack);
+	UE_STRING_DEPRECATED(5.4, "This constructor has been deprecated - please use " PREPROCESSOR_TO_STRING(UE_STRING_CLASS) "::ConstructWithSlack(Ptr, Size) instead.") [[nodiscard]] CORE_API UE_STRING_CLASS(const UCS2CHAR* Str, int32 ExtraSlack);
 
 	/** Construct from null-terminated C string with extra slack on top of original string length. */
-	static CORE_API UE_STRING_CLASS ConstructWithSlack(const ANSICHAR* Str, int32 ExtraSlack);
-	static CORE_API UE_STRING_CLASS ConstructWithSlack(const WIDECHAR* Str, int32 ExtraSlack);
-	static CORE_API UE_STRING_CLASS ConstructWithSlack(const UTF8CHAR* Str, int32 ExtraSlack);
-	static CORE_API UE_STRING_CLASS ConstructWithSlack(const UCS2CHAR* Str, int32 ExtraSlack);
+	[[nodiscard]] static CORE_API UE_STRING_CLASS ConstructWithSlack(const ANSICHAR* Str, int32 ExtraSlack);
+	[[nodiscard]] static CORE_API UE_STRING_CLASS ConstructWithSlack(const WIDECHAR* Str, int32 ExtraSlack);
+	[[nodiscard]] static CORE_API UE_STRING_CLASS ConstructWithSlack(const UTF8CHAR* Str, int32 ExtraSlack);
+	[[nodiscard]] static CORE_API UE_STRING_CLASS ConstructWithSlack(const UCS2CHAR* Str, int32 ExtraSlack);
+	[[nodiscard]] static CORE_API UE_STRING_CLASS ConstructWithSlack(const UTF32CHAR* Str, int32 ExtraSlack);
 
 	/** Construct from a buffer.  If the buffer contains zeros, these will be present in the constructed string. */
-	static CORE_API UE_STRING_CLASS ConstructFromPtrSize(const ANSICHAR* Str, int32 Size);
-	static CORE_API UE_STRING_CLASS ConstructFromPtrSize(const WIDECHAR* Str, int32 Size);
-	static CORE_API UE_STRING_CLASS ConstructFromPtrSize(const UTF8CHAR* Str, int32 Size);
-	static CORE_API UE_STRING_CLASS ConstructFromPtrSize(const UCS2CHAR* Str, int32 Size);
+	[[nodiscard]] static CORE_API UE_STRING_CLASS ConstructFromPtrSize(const ANSICHAR* Str, int32 Size);
+	[[nodiscard]] static CORE_API UE_STRING_CLASS ConstructFromPtrSize(const WIDECHAR* Str, int32 Size);
+	[[nodiscard]] static CORE_API UE_STRING_CLASS ConstructFromPtrSize(const UTF8CHAR* Str, int32 Size);
+	[[nodiscard]] static CORE_API UE_STRING_CLASS ConstructFromPtrSize(const UCS2CHAR* Str, int32 Size);
+	[[nodiscard]] static CORE_API UE_STRING_CLASS ConstructFromPtrSize(const UTF32CHAR* Str, int32 Size);
 
 	/** Construct from a buffer with extra slack on top of original string length.  If the buffer contains zeros, these will be present in the constructed string. */
-	static CORE_API UE_STRING_CLASS ConstructFromPtrSizeWithSlack(const ANSICHAR* Str, int32 Size, int32 ExtraSlack);
-	static CORE_API UE_STRING_CLASS ConstructFromPtrSizeWithSlack(const WIDECHAR* Str, int32 Size, int32 ExtraSlack);
-	static CORE_API UE_STRING_CLASS ConstructFromPtrSizeWithSlack(const UTF8CHAR* Str, int32 Size, int32 ExtraSlack);
-	static CORE_API UE_STRING_CLASS ConstructFromPtrSizeWithSlack(const UCS2CHAR* Str, int32 Size, int32 ExtraSlack);
+	[[nodiscard]] static CORE_API UE_STRING_CLASS ConstructFromPtrSizeWithSlack(const ANSICHAR* Str, int32 Size, int32 ExtraSlack);
+	[[nodiscard]] static CORE_API UE_STRING_CLASS ConstructFromPtrSizeWithSlack(const WIDECHAR* Str, int32 Size, int32 ExtraSlack);
+	[[nodiscard]] static CORE_API UE_STRING_CLASS ConstructFromPtrSizeWithSlack(const UTF8CHAR* Str, int32 Size, int32 ExtraSlack);
+	[[nodiscard]] static CORE_API UE_STRING_CLASS ConstructFromPtrSizeWithSlack(const UCS2CHAR* Str, int32 Size, int32 ExtraSlack);
+	[[nodiscard]] static CORE_API UE_STRING_CLASS ConstructFromPtrSizeWithSlack(const UTF32CHAR* Str, int32 Size, int32 ExtraSlack);
 
 	/** Construct from contiguous range of characters such as a string view or string builder */
 	template <
@@ -143,7 +148,7 @@ public:
 			!std::is_base_of_v<UE_STRING_CLASS, std::decay_t<CharRangeType>>
 		)
 	>
-	FORCEINLINE explicit UE_STRING_CLASS(CharRangeType&& Str)
+	[[nodiscard]] FORCEINLINE explicit UE_STRING_CLASS(CharRangeType&& Str)
 	{
 		*this = UE_STRING_CLASS::ConstructFromPtrSize(GetData(Forward<CharRangeType>(Str)), GetNum(Str));
 	}
@@ -159,7 +164,7 @@ public:
 			!std::is_base_of_v<UE_STRING_CLASS, std::decay_t<CharRangeType>>
 		)
 	>
-	explicit UE_STRING_CLASS(CharRangeType&& Str, int32 ExtraSlack)
+	[[nodiscard]] explicit UE_STRING_CLASS(CharRangeType&& Str, int32 ExtraSlack)
 	{
 		uint32 InLen = GetNum(Str);
 		Reserve(InLen + ExtraSlack);
@@ -169,32 +174,32 @@ public:
 public:
 
 #if PLATFORM_APPLE && UE_STRING_CHARTYPE_IS_TCHAR
-    FORCEINLINE UE_STRING_CLASS(const CFStringRef In)
-    {
-        uint32_t StringLength = In ? CFStringGetLength(In) : 0;
-        
-        if (StringLength > 0)
-        {
-            // Convert the NSString data into the native TCHAR format for UE4
-            // This returns a buffer of bytes, but they can be safely cast to a buffer of TCHARs
+	[[nodiscard]] FORCEINLINE UE_STRING_CLASS(const CFStringRef In)
+	{
+		uint32_t StringLength = In ? CFStringGetLength(In) : 0;
+
+		if (StringLength > 0)
+		{
+			// Convert the NSString data into the native TCHAR format for UE4
+			// This returns a buffer of bytes, but they can be safely cast to a buffer of TCHARs
 #if PLATFORM_TCHAR_IS_4_BYTES
-            const CFStringEncoding Encoding = kCFStringEncodingUTF32LE;
+			const CFStringEncoding Encoding = kCFStringEncodingUTF32LE;
 #else
-            const CFStringEncoding Encoding = kCFStringEncodingUTF16LE;
+			const CFStringEncoding Encoding = kCFStringEncodingUTF16LE;
 #endif
 
-            CFRange Range = CFRangeMake(0, StringLength);
-            CFIndex BytesNeeded;
-            if (CFStringGetBytes(In, Range, Encoding, '?', false, NULL, 0, &BytesNeeded) > 0)
-            {
-                const size_t Length = BytesNeeded / sizeof(TCHAR);
-                Data.Reserve(Length + 1);
-                Data.AddUninitialized(Length + 1);
-                CFStringGetBytes(In, Range, Encoding, '?', false, (uint8*)Data.GetData(), Length * sizeof(TCHAR) + 1, NULL);
-                Data[Length] = 0;
-            }
-        }
-    }
+			CFRange Range = CFRangeMake(0, StringLength);
+			CFIndex BytesNeeded;
+			if (CFStringGetBytes(In, Range, Encoding, '?', false, NULL, 0, &BytesNeeded) > 0)
+			{
+				const size_t Length = BytesNeeded / sizeof(TCHAR);
+				Data.Reserve(Length + 1);
+				Data.AddUninitialized(Length + 1);
+				CFStringGetBytes(In, Range, Encoding, '?', false, (uint8*)Data.GetData(), Length * sizeof(TCHAR) + 1, NULL);
+				Data[Length] = 0;
+			}
+		}
+	}
 #endif
 
 	////////////////////////////////////////////////////////
@@ -203,11 +208,11 @@ public:
 	constexpr static bool bHasIntrusiveUnsetOptionalState = true;
 	using IntrusiveUnsetOptionalStateType = UE_STRING_CLASS;
 
-	explicit UE_STRING_CLASS(FIntrusiveUnsetOptionalState Tag)
+	[[nodiscard]] explicit UE_STRING_CLASS(FIntrusiveUnsetOptionalState Tag)
 		: Data(Tag)
 	{
 	}
-	bool operator==(FIntrusiveUnsetOptionalState Tag) const
+	[[nodiscard]] bool operator==(FIntrusiveUnsetOptionalState Tag) const
 	{
 		return Data == Tag;
 	}
@@ -217,7 +222,7 @@ public:
 
 #if defined(__OBJC__) && UE_STRING_CHARTYPE_IS_TCHAR
 	/** Convert Objective-C NSString* to string class */
-	FORCEINLINE UE_STRING_CLASS(const NSString* In) : UE_STRING_CLASS((__bridge CFStringRef)In)
+	[[nodiscard]] FORCEINLINE UE_STRING_CLASS(const NSString* In) : UE_STRING_CLASS((__bridge CFStringRef)In)
 	{
 	}
 #endif
@@ -249,7 +254,7 @@ public:
 	 * @param Index into string
 	 * @return Character at Index
 	 */
-	FORCEINLINE ElementType& operator[]( int32 Index ) UE_LIFETIMEBOUND
+	[[nodiscard]] FORCEINLINE ElementType& operator[](int32 Index) UE_LIFETIMEBOUND
 	{
 		checkf(IsValidIndex(Index), TEXT("String index out of bounds: Index %i from a string with a length of %i"), Index, Len());
 		return Data.GetData()[Index];
@@ -261,7 +266,7 @@ public:
 	 * @param Index into string
 	 * @return const Character at Index
 	 */
-	FORCEINLINE const ElementType& operator[]( int32 Index ) const UE_LIFETIMEBOUND
+	[[nodiscard]] FORCEINLINE const ElementType& operator[](int32 Index) const UE_LIFETIMEBOUND
 	{
 		checkf(IsValidIndex(Index), TEXT("String index out of bounds: Index %i from a string with a length of %i"), Index, Len());
 		return Data.GetData()[Index];
@@ -274,13 +279,13 @@ public:
 	typedef DataType::TConstIterator TConstIterator;
 
 	/** Creates an iterator for the characters in this string */
-	FORCEINLINE TIterator CreateIterator()
+	[[nodiscard]] FORCEINLINE TIterator CreateIterator()
 	{
 		return Data.CreateIterator();
 	}
 
 	/** Creates a const iterator for the characters in this string */
-	FORCEINLINE TConstIterator CreateConstIterator() const
+	[[nodiscard]] FORCEINLINE TConstIterator CreateConstIterator() const
 	{
 		return Data.CreateConstIterator();
 	}
@@ -289,16 +294,16 @@ public:
 	 * DO NOT USE DIRECTLY
 	 * STL-like iterators to enable range-based for loop support.
 	 */
-	FORCEINLINE DataType::RangedForIteratorType             begin ()       { auto Result = Data.begin();                                return Result; }
-	FORCEINLINE DataType::RangedForConstIteratorType        begin () const { auto Result = Data.begin();                                return Result; }
-	FORCEINLINE DataType::RangedForIteratorType             end   ()       { auto Result = Data.end();    if (Data.Num()) { --Result; } return Result; }
-	FORCEINLINE DataType::RangedForConstIteratorType        end   () const { auto Result = Data.end();    if (Data.Num()) { --Result; } return Result; }
-	FORCEINLINE DataType::RangedForReverseIteratorType      rbegin()       { auto Result = Data.rbegin(); if (Data.Num()) { ++Result; } return Result; }
-	FORCEINLINE DataType::RangedForConstReverseIteratorType rbegin() const { auto Result = Data.rbegin(); if (Data.Num()) { ++Result; } return Result; }
-	FORCEINLINE DataType::RangedForReverseIteratorType      rend  ()       { auto Result = Data.rend();                                 return Result; }
-	FORCEINLINE DataType::RangedForConstReverseIteratorType rend  () const { auto Result = Data.rend();                                 return Result; }
+	[[nodiscard]] FORCEINLINE DataType::RangedForIteratorType             begin ()       { auto Result = Data.begin();                                return Result; }
+	[[nodiscard]] FORCEINLINE DataType::RangedForConstIteratorType        begin () const { auto Result = Data.begin();                                return Result; }
+	[[nodiscard]] FORCEINLINE DataType::RangedForIteratorType             end   ()       { auto Result = Data.end();    if (Data.Num()) { --Result; } return Result; }
+	[[nodiscard]] FORCEINLINE DataType::RangedForConstIteratorType        end   () const { auto Result = Data.end();    if (Data.Num()) { --Result; } return Result; }
+	[[nodiscard]] FORCEINLINE DataType::RangedForReverseIteratorType      rbegin()       { auto Result = Data.rbegin(); if (Data.Num()) { ++Result; } return Result; }
+	[[nodiscard]] FORCEINLINE DataType::RangedForConstReverseIteratorType rbegin() const { auto Result = Data.rbegin(); if (Data.Num()) { ++Result; } return Result; }
+	[[nodiscard]] FORCEINLINE DataType::RangedForReverseIteratorType      rend  ()       { auto Result = Data.rend();                                 return Result; }
+	[[nodiscard]] FORCEINLINE DataType::RangedForConstReverseIteratorType rend  () const { auto Result = Data.rend();                                 return Result; }
 
-	FORCEINLINE SIZE_T GetAllocatedSize() const
+	[[nodiscard]] FORCEINLINE SIZE_T GetAllocatedSize() const
 	{
 		return Data.GetAllocatedSize();
 	}
@@ -384,13 +389,13 @@ public:
 	}
 
 #if PLATFORM_APPLE
-    /** Convert the string to C bridgable CFString */
-    CORE_API CFStringRef GetCFString() const;
+	/** Convert the string to C bridgable CFString */
+	[[nodiscard]] CORE_API CFStringRef GetCFString() const;
 #endif
-        
+
 #ifdef __OBJC__
 	/** Convert the string to Objective-C NSString */
-    CORE_API NSString* GetNSString() const;
+	[[nodiscard]] CORE_API NSString* GetNSString() const;
 #endif
 	/**
 	 * Appends a character range without null-terminators in it
@@ -401,6 +406,7 @@ public:
 	CORE_API void AppendChars(const WIDECHAR* Str, int32 Count);
 	CORE_API void AppendChars(const UCS2CHAR* Str, int32 Count);
 	CORE_API void AppendChars(const UTF8CHAR* Str, int32 Count);
+	CORE_API void AppendChars(const UTF32CHAR* Str, int32 Count);
 
 	/** Append a string and return a reference to this */
 	template<class CharType>
@@ -474,7 +480,7 @@ public:
 	 * @param Index          The index of the character to remove.
 	 * @param AllowShrinking Whether or not to reallocate to shrink the storage after removal.
 	 */
-	CORE_API void RemoveAt(int32 Index, EAllowShrinking AllowShrinking = EAllowShrinking::Yes);
+	CORE_API void RemoveAt(int32 Index, EAllowShrinking AllowShrinking = EAllowShrinking::Default);
 
 	/**
 	 * Removes characters within the string.
@@ -483,7 +489,7 @@ public:
 	 * @param Count          The number of characters to remove.
 	 * @param AllowShrinking Whether or not to reallocate to shrink the storage after removal.
 	 */
-	CORE_API void RemoveAt(int32 Index, int32 Count, EAllowShrinking AllowShrinking = EAllowShrinking::Yes);
+	CORE_API void RemoveAt(int32 Index, int32 Count, EAllowShrinking AllowShrinking = EAllowShrinking::Default);
 	UE_ALLOWSHRINKING_BOOL_DEPRECATED("RemoveAt")
 	FORCEINLINE void RemoveAt(int32 Index, int32 Count, bool bAllowShrinking)
 	{
@@ -493,7 +499,8 @@ public:
 	/**
 	 * Removes the text from the start of the string if it exists.
 	 *
-	 * @param InPrefix the prefix to search for at the start of the string to remove.
+	 * @param InPrefix    The prefix to search for at the start of the string to remove.
+	 * @param SearchCase  Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
 	 * @return true if the prefix was removed, otherwise false.
 	 */
 	template <
@@ -515,7 +522,8 @@ public:
 	/**
 	 * Removes the text from the start of the string if it exists.
 	 *
-	 * @param InPrefix the prefix to search for at the start of the string to remove.
+	 * @param InPrefix    The prefix to search for at the start of the string to remove.
+	 * @param SearchCase  Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
 	 * @return true if the prefix was removed, otherwise false.
 	 */
 	bool RemoveFromStart(const ElementType* InPrefix, ESearchCase::Type SearchCase = ESearchCase::IgnoreCase)
@@ -526,7 +534,8 @@ public:
 	/**
 	 * Removes the text from the start of the string if it exists.
 	 *
-	 * @param InPrefix the prefix to search for at the start of the string to remove.
+	 * @param InPrefix    The prefix to search for at the start of the string to remove.
+	 * @param SearchCase  Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
 	 * @return true if the prefix was removed, otherwise false.
 	 */
 	bool RemoveFromStart(const UE_STRING_CLASS& InPrefix, ESearchCase::Type SearchCase = ESearchCase::IgnoreCase)
@@ -537,8 +546,8 @@ public:
 	/**
 	 * Removes the text from the start of the string if it exists.
 	 *
-	 * @param InPrefix the prefix to search for at the start of the string to remove.
-	 * @param InPrefixLen length of InPrefix
+	 * @param InPrefix     The prefix to search for at the start of the string to remove.
+	 * @param InPrefixLen  The length of InPrefix
 	 * @return true if the prefix was removed, otherwise false.
 	 */
 	CORE_API bool RemoveFromStart(const ElementType* InPrefix, int32 InPrefixLen, ESearchCase::Type SearchCase = ESearchCase::IgnoreCase);
@@ -546,7 +555,8 @@ public:
 	/**
 	 * Removes the text from the end of the string if it exists.
 	 *
-	 * @param InSuffix the suffix to search for at the end of the string to remove.
+	 * @param InSuffix    The suffix to search for at the end of the string to remove.
+	 * @param SearchCase  Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
 	 * @return true if the suffix was removed, otherwise false.
 	 */
 	template <
@@ -568,7 +578,8 @@ public:
 	/**
 	 * Removes the text from the end of the string if it exists.
 	 *
-	 * @param InSuffix the suffix to search for at the end of the string to remove.
+	 * @param InSuffix    The suffix to search for at the end of the string to remove.
+	 * @param SearchCase  Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
 	 * @return true if the suffix was removed, otherwise false.
 	 */
 	bool RemoveFromEnd(const ElementType* InSuffix, ESearchCase::Type SearchCase = ESearchCase::IgnoreCase)
@@ -579,7 +590,8 @@ public:
 	/**
 	 * Removes the text from the end of the string if it exists.
 	 *
-	 * @param InSuffix the suffix to search for at the end of the string to remove.
+	 * @param InSuffix    The suffix to search for at the end of the string to remove.
+	 * @param SearchCase  Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
 	 * @return true if the suffix was removed, otherwise false.
 	 */
 	bool RemoveFromEnd(const UE_STRING_CLASS& InSuffix, ESearchCase::Type SearchCase = ESearchCase::IgnoreCase)
@@ -590,8 +602,9 @@ public:
 	/**
 	 * Removes the text from the end of the string if it exists.
 	 *
-	 * @param InSuffix the suffix to search for at the end of the string to remove.
-	 * @param InSuffixLen length of InSuffix
+	 * @param InSuffix     The suffix to search for at the end of the string to remove.
+	 * @param InSuffixLen  The length of InSuffix
+	 * @param SearchCase   Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
 	 * @return true if the suffix was removed, otherwise false.
 	 */
 	CORE_API bool RemoveFromEnd(const ElementType* InSuffix, int32 InSuffixLen, ESearchCase::Type SearchCase = ESearchCase::IgnoreCase);
@@ -735,7 +748,7 @@ public:
 	 * @param Str path array of characters to be concatenated onto the end of this
 	 * @return reference to path
 	 */
-	FORCEINLINE UE_STRING_CLASS& operator/=( const ElementType* Str )
+	FORCEINLINE UE_STRING_CLASS& operator/=(const ElementType* Str)
 	{
 		checkSlow(Str);
 
@@ -746,7 +759,7 @@ public:
 	/**
 	* Concatenate this path with given path ensuring the / character is used between them
 	* 
-	* @param Str path CharRangeType (string class/string view/string builder etc) to be concatenated onto the end of this
+	* @param Str path range of CharType (string class/string view/string builder etc) to be concatenated onto the end of this
 	* @return reference to path
 	*/
 	template <
@@ -1130,9 +1143,9 @@ public:
 	}
 
 	/** Returns the left most given number of characters */
-	[[nodiscard]] FORCEINLINE UE_STRING_CLASS Left( int32 Count ) const &
+	[[nodiscard]] FORCEINLINE UE_STRING_CLASS Left(int32 Count) const &
 	{
-		return UE_STRING_CLASS::ConstructFromPtrSize(**this, FMath::Clamp(Count,0,Len()) );
+		return UE_STRING_CLASS::ConstructFromPtrSize(**this, FMath::Clamp(Count, 0, Len()));
 	}
 
 	[[nodiscard]] FORCEINLINE UE_STRING_CLASS Left(int32 Count) &&
@@ -1142,7 +1155,7 @@ public:
 	}
 
 	/** Modifies the string such that it is now the left most given number of characters */
-	FORCEINLINE void LeftInline(int32 Count, EAllowShrinking AllowShrinking = EAllowShrinking::Yes)
+	FORCEINLINE void LeftInline(int32 Count, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		const int32 Length = Len();
 		Count = FMath::Clamp(Count, 0, Length);
@@ -1155,20 +1168,20 @@ public:
 	}
 
 	/** Returns the left most characters from the string chopping the given number of characters from the end */
-	[[nodiscard]] FORCEINLINE UE_STRING_CLASS LeftChop( int32 Count ) const &
+	[[nodiscard]] FORCEINLINE UE_STRING_CLASS LeftChop(int32 Count) const &
 	{
 		const int32 Length = Len();
-		return UE_STRING_CLASS::ConstructFromPtrSize( **this, FMath::Clamp(Length-Count,0, Length) );
+		return UE_STRING_CLASS::ConstructFromPtrSize(**this, FMath::Clamp(Length - Count, 0, Length));
 	}
 
-	[[nodiscard]] FORCEINLINE UE_STRING_CLASS LeftChop(int32 Count)&&
+	[[nodiscard]] FORCEINLINE UE_STRING_CLASS LeftChop(int32 Count) &&
 	{
 		LeftChopInline(Count, EAllowShrinking::No);
 		return MoveTemp(*this);
 	}
 
 	/** Modifies the string such that it is now the left most characters chopping the given number of characters from the end */
-	FORCEINLINE void LeftChopInline(int32 Count, EAllowShrinking AllowShrinking = EAllowShrinking::Yes)
+	FORCEINLINE void LeftChopInline(int32 Count, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		const int32 Length = Len();
 		RemoveAt(FMath::Clamp(Length-Count, 0, Length), Count, AllowShrinking);
@@ -1180,10 +1193,10 @@ public:
 	}
 
 	/** Returns the string to the right of the specified location, counting back from the right (end of the word). */
-	[[nodiscard]] FORCEINLINE UE_STRING_CLASS Right( int32 Count ) const &
+	[[nodiscard]] FORCEINLINE UE_STRING_CLASS Right(int32 Count) const &
 	{
 		const int32 Length = Len();
-		return UE_STRING_CLASS( **this + Length-FMath::Clamp(Count,0,Length) );
+		return UE_STRING_CLASS(**this + Length - FMath::Clamp(Count, 0, Length));
 	}
 
 	[[nodiscard]] FORCEINLINE UE_STRING_CLASS Right(int32 Count) &&
@@ -1193,7 +1206,7 @@ public:
 	}
 
 	/** Modifies the string such that it is now the right most given number of characters */
-	FORCEINLINE void RightInline(int32 Count, EAllowShrinking AllowShrinking = EAllowShrinking::Yes)
+	FORCEINLINE void RightInline(int32 Count, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		const int32 Length = Len();
 		RemoveAt(0, Length-FMath::Clamp(Count,0,Length), AllowShrinking);
@@ -1205,7 +1218,7 @@ public:
 	}
 
 	/** Returns the string to the right of the specified location, counting forward from the left (from the beginning of the word). */
-	[[nodiscard]] CORE_API UE_STRING_CLASS RightChop( int32 Count ) const &;
+	[[nodiscard]] CORE_API UE_STRING_CLASS RightChop(int32 Count) const &;
 
 	[[nodiscard]] FORCEINLINE UE_STRING_CLASS RightChop(int32 Count) &&
 	{
@@ -1214,7 +1227,7 @@ public:
 	}
 
 	/** Modifies the string such that it is now the string to the right of the specified location, counting forward from the left (from the beginning of the word). */
-	FORCEINLINE void RightChopInline(int32 Count, EAllowShrinking AllowShrinking = EAllowShrinking::Yes)
+	FORCEINLINE void RightChopInline(int32 Count, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		RemoveAt(0, Count, AllowShrinking);
 	}
@@ -1233,7 +1246,7 @@ public:
 	[[nodiscard]] FORCEINLINE UE_STRING_CLASS Mid(int32 Start) && { return ((UE_STRING_CLASS&&)*this).RightChop(Start); }
 
 	/** Modifies the string such that it is now the substring from Start position for Count characters. */
-	FORCEINLINE void MidInline(int32 Start, int32 Count = MAX_int32, EAllowShrinking AllowShrinking = EAllowShrinking::Yes)
+	FORCEINLINE void MidInline(int32 Start, int32 Count = MAX_int32, EAllowShrinking AllowShrinking = EAllowShrinking::Default)
 	{
 		if (Count != MAX_int32 && int64(Start) + Count < MAX_int32)
 		{
@@ -1248,16 +1261,17 @@ public:
 	}
 
 	/**
-	 * Searches the string for a substring, and returns index into this string of the first found instance. Can search
-	 * from beginning or end, and ignore case or not. If substring is empty, returns clamped StartPosition.
+	 * Searches the string for a substring. Can search from beginning or end, and ignore case or not.
 	 *
 	 * @param SubStr			The string to search for
+	 * @param SearchCase		Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
+	 * @param SearchDir			Indicates whether the search starts at the beginning or at the end (defaults to ESearchDir::FromStart)
 	 * @param StartPosition		The start character position to search from
-	 * @param SearchCase		Indicates whether the search is case sensitive or not ( defaults to ESearchCase::IgnoreCase )
-	 * @param SearchDir			Indicates whether the search starts at the beginning or at the end ( defaults to ESearchDir::FromStart )
+	 *
+	 * @return  Index into this string of the first found instance. If SubStr is empty, returns clamped StartPosition.
 	 *
 	 * @note  When searching backwards where a StartPosition is provided, searching will actually begin from
-	 *        StartPosition - SubStr.Len(), therefore:
+	 *        StartPosition - GetNum(SubStr), therefore:
 	 *
 	 *        FString("X").Find("X", ESearchCase::CaseSensitive, ESearchDir::FromEnd, 0) == INDEX_NONE
 	 *
@@ -1281,13 +1295,21 @@ public:
 	}
 
 	/**
-	 * Searches the string for a substring, and returns index into this string of the first found instance. Can search
-	 * from beginning or end, and ignore case or not. If substring is empty, returns clamped StartPosition.
+	 * Searches the string for a substring. Can search from beginning or end, and ignore case or not.
 	 *
 	 * @param SubStr			The string array of characters to search for
-	 * @param StartPosition		The start character position to search from.  See note below.
 	 * @param SearchCase		Indicates whether the search is case sensitive or not
 	 * @param SearchDir			Indicates whether the search starts at the beginning or at the end.
+	 * @param StartPosition		The start character position to search from.  See note below.
+	 *
+	 * @return  Index into this string of the first found instance. If SubStr is empty, returns clamped StartPosition.
+	 *
+	 * @note  When searching backwards where a StartPosition is provided, searching will actually begin from
+	 *        StartPosition - Strlen(SubStr), therefore:
+	 *
+	 *        FString("X").Find("X", ESearchCase::CaseSensitive, ESearchDir::FromEnd, 0) == INDEX_NONE
+	 *
+	 *        Consider using UE::String::FindLast() as an alternative.
 	 */
 	[[nodiscard]] int32 Find(const ElementType* SubStr, ESearchCase::Type SearchCase = ESearchCase::IgnoreCase,
 		ESearchDir::Type SearchDir = ESearchDir::FromStart, int32 StartPosition = INDEX_NONE) const
@@ -1296,13 +1318,14 @@ public:
 	}
 
 	/**
-	 * Searches the string for a substring, and returns index into this string of the first found instance. Can search
-	 * from beginning or end, and ignore case or not. If substring is empty, returns clamped StartPosition.
+	 * Searches the string for a substring. Can search from beginning or end, and ignore case or not.
 	 *
 	 * @param SubStr			The string array of characters to search for
 	 * @param StartPosition		The start character position to search from.  See note below.
 	 * @param SearchCase		Indicates whether the search is case sensitive or not
 	 * @param SearchDir			Indicates whether the search starts at the beginning or at the end.
+	 *
+	 * @return  Index into this string of the first found instance. If SubStr is empty, returns clamped StartPosition.
 	 *
 	 * @note  When searching backwards where a StartPosition is provided, searching will actually begin from
 	 *        StartPosition - SubStr.Len(), therefore:
@@ -1318,17 +1341,18 @@ public:
 	}
 
 	/**
-	 * Searches the string for a substring, and returns index into this string of the first found instance. Can search
-	 * from beginning or end, and ignore case or not. If substring is empty, returns clamped StartPosition.
+	 * Searches the string for a substring. Can search from beginning or end, and ignore case or not.
 	 *
 	 * @param SubStr			The string array of characters to search for
 	 * @param SubStrLen			The length of the SubStr array
-	 * @param StartPosition		The start character position to search from.  See note below.
 	 * @param SearchCase		Indicates whether the search is case sensitive or not
 	 * @param SearchDir			Indicates whether the search starts at the beginning or at the end.
+	 * @param StartPosition		The start character position to search from.  See note below.
+	 *
+	 * @return  Index into this string of the first found instance. If SubStr is empty, returns clamped StartPosition.
 	 *
 	 * @note  When searching backwards where a StartPosition is provided, searching will actually begin from
-	 *        StartPosition - SubStr.Len(), therefore:
+	 *        StartPosition - InSubStrLen, therefore:
 	 *
 	 *        FString("X").Find("X", ESearchCase::CaseSensitive, ESearchDir::FromEnd, 0) == INDEX_NONE
 	 *
@@ -1342,8 +1366,8 @@ public:
 	 * Returns whether this string contains the specified substring.
 	 *
 	 * @param SubStr			Text to search for
-	 * @param SearchCase		Indicates whether the search is case sensitive or not ( defaults to ESearchCase::IgnoreCase )
-	 * @param SearchDir			Indicates whether the search starts at the beginning or at the end ( defaults to ESearchDir::FromStart )
+	 * @param SearchCase		Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
+	 * @param SearchDir			Indicates whether the search starts at the beginning or at the end (defaults to ESearchDir::FromStart)
 	 * @return					Returns whether the string contains the substring. If the substring is empty, returns true.
 	 **/
 	template <
@@ -1367,8 +1391,8 @@ public:
 	 * Returns whether this string contains the specified substring.
 	 *
 	 * @param SubStr			Text to search for
-	 * @param SearchCase		Indicates whether the search is case sensitive or not ( defaults to ESearchCase::IgnoreCase )
-	 * @param SearchDir			Indicates whether the search starts at the beginning or at the end ( defaults to ESearchDir::FromStart )
+	 * @param SearchCase		Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
+	 * @param SearchDir			Indicates whether the search starts at the beginning or at the end (defaults to ESearchDir::FromStart)
 	 * @return					Returns whether the string contains the substring. If the substring is empty, returns true.
 	 **/
 	[[nodiscard]] FORCEINLINE bool Contains(const ElementType* SubStr, ESearchCase::Type SearchCase = ESearchCase::IgnoreCase,
@@ -1381,12 +1405,12 @@ public:
 	 * Returns whether this string contains the specified substring.
 	 *
 	 * @param SubStr			Text to search for
-	 * @param SearchCase		Indicates whether the search is case sensitive or not ( defaults to ESearchCase::IgnoreCase )
-	 * @param SearchDir			Indicates whether the search starts at the beginning or at the end ( defaults to ESearchDir::FromStart )
+	 * @param SearchCase		Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
+	 * @param SearchDir			Indicates whether the search starts at the beginning or at the end (defaults to ESearchDir::FromStart)
 	 * @return					Returns whether the string contains the substring. If the substring is empty, returns true.
 	 **/
 	[[nodiscard]] FORCEINLINE bool Contains(const UE_STRING_CLASS& SubStr, ESearchCase::Type SearchCase = ESearchCase::IgnoreCase,
-							  ESearchDir::Type SearchDir = ESearchDir::FromStart ) const
+							  ESearchDir::Type SearchDir = ESearchDir::FromStart) const
 	{
 		return Find(*SubStr, SearchCase, SearchDir) != INDEX_NONE;
 	}
@@ -1396,8 +1420,8 @@ public:
 	 *
 	 * @param SubStr			Text to search for
 	 * @param SubStrLen			Length of the Text
-	 * @param SearchCase		Indicates whether the search is case sensitive or not ( defaults to ESearchCase::IgnoreCase )
-	 * @param SearchDir			Indicates whether the search starts at the beginning or at the end ( defaults to ESearchDir::FromStart )
+	 * @param SearchCase		Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
+	 * @param SearchDir			Indicates whether the search starts at the beginning or at the end (defaults to ESearchDir::FromStart)
 	 * @return					Returns whether the string contains the substring. If the substring is empty, returns true.
 	 **/
 	[[nodiscard]] FORCEINLINE bool Contains(const ElementType* SubStr, int32 SubStrLen,
@@ -1410,24 +1434,24 @@ public:
 	 * Searches the string for a character
 	 *
 	 * @param InChar the character to search for
-	 * @param Index out the position the character was found at, INDEX_NONE if return is false
+	 * @param OutIndex out the position the character was found at, INDEX_NONE if return is false
 	 * @return true if character was found in this string, otherwise false
 	 */
-	FORCEINLINE bool FindChar(ElementType InChar, int32& Index ) const
+	FORCEINLINE bool FindChar(ElementType InChar, int32& OutIndex) const
 	{
-		return Data.Find(InChar, Index);
+		return Data.Find(InChar, OutIndex);
 	}
 
 	/**
 	 * Searches the string for the last occurrence of a character
 	 *
 	 * @param InChar the character to search for
-	 * @param Index out the position the character was found at, INDEX_NONE if return is false
+	 * @param OutIndex out the position the character was found at, INDEX_NONE if return is false
 	 * @return true if character was found in this string, otherwise false
 	 */
-	FORCEINLINE bool FindLastChar( ElementType InChar, int32& Index ) const
+	FORCEINLINE bool FindLastChar(ElementType InChar, int32& OutIndex) const
 	{
-		return Data.FindLast(InChar, Index);
+		return Data.FindLast(InChar, OutIndex);
 	}
 
 	/**
@@ -1449,7 +1473,6 @@ public:
 	 * Searches the string for the last occurrence of a character which matches the specified predicate.
 	 *
 	 * @param Pred Predicate that takes a character and returns true if it matches search criteria, false otherwise.
-	 * @param StartIndex Index of element from which to start searching. Defaults to the last character in string.
 	 *
 	 * @return Index of the found character, INDEX_NONE otherwise.
 	 */
@@ -1498,15 +1521,15 @@ public:
 	 * @param SearchCase 	Whether or not the comparison should ignore case
 	 * @return 0 if equal, negative if less than, positive if greater than
 	 */
-	[[nodiscard]] FORCEINLINE int32 Compare( const UE_STRING_CLASS& Other, ESearchCase::Type SearchCase = ESearchCase::CaseSensitive ) const
+	[[nodiscard]] FORCEINLINE int32 Compare(const UE_STRING_CLASS& Other, ESearchCase::Type SearchCase = ESearchCase::CaseSensitive) const
 	{
-		if( SearchCase == ESearchCase::CaseSensitive )
+		if (SearchCase == ESearchCase::CaseSensitive)
 		{
-			return TCString<ElementType>::Strcmp( **this, *Other ); 
+			return TCString<ElementType>::Strcmp(**this, *Other); 
 		}
 		else
 		{
-			return TCString<ElementType>::Stricmp( **this, *Other );
+			return TCString<ElementType>::Stricmp(**this, *Other);
 		}
 	}
 
@@ -1516,15 +1539,15 @@ public:
 	 * @param InStr The string to search and split at
 	 * @param LeftS out the string to the left of InStr, not updated if return is false. LeftS must not point to the same location as RightS, but can point to this.
 	 * @param RightS out the string to the right of InStr, not updated if return is false. RightS must not point to the same location as LeftS, but can point to this.
-	 * @param SearchCase		Indicates whether the search is case sensitive or not ( defaults to ESearchCase::IgnoreCase )
-	 * @param SearchDir			Indicates whether the search starts at the beginning or at the end ( defaults to ESearchDir::FromStart )
+	 * @param SearchCase		Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
+	 * @param SearchDir			Indicates whether the search starts at the beginning or at the end (defaults to ESearchDir::FromStart)
 	 * @return true if string is split, otherwise false
 	 */
-	CORE_API bool Split(const UE_STRING_CLASS& InS, UE_STRING_CLASS* LeftS, UE_STRING_CLASS* RightS, ESearchCase::Type SearchCase,
+	CORE_API bool Split(const UE_STRING_CLASS& InStr, UE_STRING_CLASS* LeftS, UE_STRING_CLASS* RightS, ESearchCase::Type SearchCase,
 		ESearchDir::Type SearchDir = ESearchDir::FromStart) const;
 
 	/** Split with ESearchCase::IgnoreCase and ESearchDir::FromStart. Allows compiler to avoid branches w/o inlining code. */
-	CORE_API bool Split(const UE_STRING_CLASS& InS, UE_STRING_CLASS* LeftS, UE_STRING_CLASS* RightS) const;
+	CORE_API bool Split(const UE_STRING_CLASS& InStr, UE_STRING_CLASS* LeftS, UE_STRING_CLASS* RightS) const;
 
 	/** Returns a new string with the characters of this converted to uppercase */
 	[[nodiscard]] CORE_API UE_STRING_CLASS ToUpper() const &;
@@ -1551,10 +1574,10 @@ public:
 	CORE_API void ToLowerInline();
 
 	/** Pad the left of this string for ChCount characters */
-	[[nodiscard]] CORE_API UE_STRING_CLASS LeftPad( int32 ChCount ) const;
+	[[nodiscard]] CORE_API UE_STRING_CLASS LeftPad(int32 ChCount) const;
 
 	/** Pad the right of this string for ChCount characters */
-	[[nodiscard]] CORE_API UE_STRING_CLASS RightPad( int32 ChCount ) const;
+	[[nodiscard]] CORE_API UE_STRING_CLASS RightPad(int32 ChCount) const;
 	
 	/** Returns true if the string only contains numeric characters */
 	[[nodiscard]] CORE_API bool IsNumeric() const;
@@ -1565,33 +1588,42 @@ public:
 	/**
 	 * Constructs a string similarly to how classic sprintf works.
 	 *
-	 * @param Format	Format string that specifies how the string should be built optionally using additional args. Refer to standard printf format.
-	 * @param ...		Depending on format function may require additional arguments to build output object.
+	 * @param Fmt  Format string that specifies how the string should be built optionally using additional args. Refer to standard printf format.
+	 * @param ...  Depending on format function may require additional arguments to build output object.
 	 *
 	 * @returns A string that was constructed using format and additional parameters.
 	 */
-	template <typename FmtType, typename... Types>
-	[[nodiscard]] static UE_STRING_CLASS Printf(const FmtType& Fmt, Types... Args)
+	template <typename... Types>
+	[[nodiscard]] static UE_STRING_CLASS Printf(UE::Core::TCheckedFormatString<FmtCharType, Types...> Fmt, Types... Args)
 	{
-		static_assert(TIsArrayOrRefOfTypeByPredicate<FmtType, TIsCharEncodingCompatibleWithPrintfFmt>::Value, "Formatting string must be a literal " PREPROCESSOR_TO_STRING(UE_STRING_PRINTF_FMT_CHARTYPE) " array.");
-		static_assert((TIsValidVariadicFunctionArg<Types>::Value && ...), "Invalid argument(s) passed to Printf");
-
-		return PrintfImpl((const ElementType*)Fmt, Args...);
+		return PrintfImpl((const ElementType*)Fmt.FormatString, Args...);
 	}
+#ifdef UE_STRING_PRINTF_FMT_CHARTYPE2
+	template <typename... Types>
+	[[nodiscard]] static UE_STRING_CLASS Printf(UE::Core::TCheckedFormatString<FmtCharType2, Types...> Fmt, Types... Args)
+	{
+		return PrintfImpl((const ElementType*)Fmt.FormatString, Args...);
+	}
+#endif
 
 	/**
 	 * Just like Printf, but appends the formatted text to the existing string instead.
 	 * @return a reference to the modified string, so that it can be chained
 	 */
-	template <typename FmtType, typename... Types>
-	UE_STRING_CLASS& Appendf(const FmtType& Fmt, Types... Args)
+	template <typename... Types>
+	UE_STRING_CLASS& Appendf(UE::Core::TCheckedFormatString<FmtCharType, Types...> Fmt, Types... Args)
 	{
-		static_assert(TIsArrayOrRefOfTypeByPredicate<FmtType, TIsCharEncodingCompatibleWithPrintfFmt>::Value, "Formatting string must be a literal " PREPROCESSOR_TO_STRING(UE_STRING_PRINTF_FMT_CHARTYPE) " array.");
-		static_assert((TIsValidVariadicFunctionArg<Types>::Value && ...), "Invalid argument(s) passed to Appendf");
-
-		AppendfImpl(*this, (const ElementType*)Fmt, Args...);
+		AppendfImpl(*this, (const ElementType*)Fmt.FormatString, Args...);
 		return *this;
 	}
+#ifdef UE_STRING_PRINTF_FMT_CHARTYPE2
+	template <typename... Types>
+	UE_STRING_CLASS& Appendf(UE::Core::TCheckedFormatString<FmtCharType2, Types...> Fmt, Types... Args)
+	{
+		AppendfImpl(*this, (const ElementType*)Fmt.FormatString, Args...);
+		return *this;
+	}
+#endif
 
 private:
 	static CORE_API UE_STRING_CLASS VARARGS PrintfImpl(const ElementType* Fmt, ...);
@@ -1604,7 +1636,16 @@ public:
 	 * @param InNamedArguments		A map of named arguments that match the tokens specified in InExpression
 	 * @return A string containing the formatted text
 	 */
-	[[nodiscard]] static CORE_API UE_STRING_CLASS Format(const ElementType* InFormatString, const PREPROCESSOR_JOIN(UE_STRING_CLASS, FormatNamedArguments)& InNamedArguments);
+	[[nodiscard]] static UE_STRING_CLASS Format(const FmtCharType* InFormatString, const PREPROCESSOR_JOIN(UE_STRING_CLASS, FormatNamedArguments)& InNamedArguments)
+	{
+		return FormatImpl((const ElementType*)InFormatString, InNamedArguments);
+	}
+#ifdef UE_STRING_PRINTF_FMT_CHARTYPE2
+	[[nodiscard]] static UE_STRING_CLASS Format(const FmtCharType2* InFormatString, const PREPROCESSOR_JOIN(UE_STRING_CLASS, FormatNamedArguments)& InNamedArguments)
+	{
+		return FormatImpl((const ElementType*)InFormatString, InNamedArguments);
+	}
+#endif
 
 	/**
 	 * Format the specified string using the specified arguments. Replaces instances of {0} with indices from the given array matching the index specified in the token
@@ -1612,10 +1653,24 @@ public:
 	 * @param InOrderedArguments	An array of ordered arguments that match the tokens specified in InExpression
 	 * @return A string containing the formatted text
 	 */
-	[[nodiscard]] static CORE_API UE_STRING_CLASS Format(const ElementType* InFormatString, const PREPROCESSOR_JOIN(UE_STRING_CLASS, FormatOrderedArguments)& InOrderedArguments);
+	[[nodiscard]] static UE_STRING_CLASS Format(const FmtCharType* InFormatString, const FStringFormatOrderedArguments& InOrderedArguments)
+	{
+		return FormatImpl((const ElementType*)InFormatString, InOrderedArguments);
+	}
+#ifdef UE_STRING_PRINTF_FMT_CHARTYPE2
+	[[nodiscard]] static UE_STRING_CLASS Format(const FmtCharType2* InFormatString, const FStringFormatOrderedArguments& InOrderedArguments)
+	{
+		return FormatImpl((const ElementType*)InFormatString, InOrderedArguments);
+	}
+#endif
+
+private:
+	static CORE_API UE_STRING_CLASS FormatImpl(const ElementType* InFormatString, const PREPROCESSOR_JOIN(UE_STRING_CLASS, FormatNamedArguments)& InNamedArguments);
+	static CORE_API UE_STRING_CLASS FormatImpl(const ElementType* InFormatString, const FStringFormatOrderedArguments& InOrderedArguments);
+public:
 
 	/** Returns a string containing only the Ch character */
-	[[nodiscard]] static CORE_API UE_STRING_CLASS Chr( ElementType Ch );
+	[[nodiscard]] static CORE_API UE_STRING_CLASS Chr(ElementType Ch);
 
 	/**
 	 * Returns a string that is full of a variable number of characters
@@ -1625,23 +1680,24 @@ public:
 	 * 
 	 * @return The string of NumCharacters characters.
 	 */
-	[[nodiscard]] static CORE_API UE_STRING_CLASS ChrN( int32 NumCharacters, ElementType Char );
+	[[nodiscard]] static CORE_API UE_STRING_CLASS ChrN(int32 NumCharacters, ElementType Char);
 
 	/**
 	 * Serializes the string.
 	 *
 	 * @param Ar Reference to the serialization archive.
-	 * @param S Reference to the string being serialized.
+	 * @param Str Reference to the string being serialized.
 	 *
 	 * @return Reference to the Archive after serialization.
 	 */
-	friend CORE_API FArchive& operator<<( FArchive& Ar, UE_STRING_CLASS& S );
+	friend CORE_API FArchive& operator<<(FArchive& Ar, UE_STRING_CLASS& Str);
 
 
 	/**
 	 * Test whether this string starts with given prefix.
 	 *
-	 * @param SearchCase		Indicates whether the search is case sensitive or not ( defaults to ESearchCase::IgnoreCase )
+	 * @param InPrefix    The prefix to search for at the start of the string.
+	 * @param SearchCase  Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
 	 * @return true if this string begins with specified text, false otherwise
 	 */
 	template <
@@ -1663,7 +1719,8 @@ public:
 	/**
 	 * Test whether this string starts with given prefix.
 	 *
-	 * @param SearchCase		Indicates whether the search is case sensitive or not ( defaults to ESearchCase::IgnoreCase )
+	 * @param InPrefix    The prefix to search for at the start of the string.
+	 * @param SearchCase  Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
 	 * @return true if this string begins with specified text, false otherwise
 	 */
 	[[nodiscard]] bool StartsWith(const ElementType* InPrefix, ESearchCase::Type SearchCase = ESearchCase::IgnoreCase) const
@@ -1674,7 +1731,8 @@ public:
 	/**
 	 * Test whether this string starts with given prefix.
 	 *
-	 * @param SearchCase		Indicates whether the search is case sensitive or not ( defaults to ESearchCase::IgnoreCase )
+	 * @param InPrefix    The prefix to search for at the start of the string.
+	 * @param SearchCase  Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
 	 * @return true if this string begins with specified text, false otherwise
 	 */
 	[[nodiscard]] bool StartsWith(const UE_STRING_CLASS& InPrefix, ESearchCase::Type SearchCase = ESearchCase::IgnoreCase) const
@@ -1685,7 +1743,8 @@ public:
 	/**
 	 * Test whether this string starts with given prefix.
 	 *
-	 * @param SearchCase		Indicates whether the search is case sensitive or not ( defaults to ESearchCase::IgnoreCase )
+	 * @param InPrefix    The prefix to search for at the start of the string.
+	 * @param SearchCase  Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
 	 * @return true if this string begins with specified text, false otherwise
 	 */
 	[[nodiscard]] CORE_API bool StartsWith(const ElementType* InPrefix, int32 InPrefixLen, ESearchCase::Type SearchCase = ESearchCase::IgnoreCase) const;
@@ -1693,7 +1752,8 @@ public:
 	/**
 	 * Test whether this string ends with given suffix.
 	 *
-	 * @param SearchCase		Indicates whether the search is case sensitive or not ( defaults to ESearchCase::IgnoreCase )
+	 * @param InSuffix    The suffix to search for at the end of the string.
+	 * @param SearchCase  Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
 	 * @return true if this string ends with specified text, false otherwise
 	 */
 	template <
@@ -1715,7 +1775,8 @@ public:
 	/**
 	 * Test whether this string ends with given suffix.
 	 *
-	 * @param SearchCase		Indicates whether the search is case sensitive or not ( defaults to ESearchCase::IgnoreCase )
+	 * @param InSuffix    The suffix to search for at the end of the string.
+	 * @param SearchCase  Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
 	 * @return true if this string ends with specified text, false otherwise
 	 */
 	[[nodiscard]] bool EndsWith(const ElementType* InSuffix, ESearchCase::Type SearchCase = ESearchCase::IgnoreCase) const
@@ -1726,7 +1787,8 @@ public:
 	/**
 	 * Test whether this string ends with given suffix.
 	 *
-	 * @param SearchCase		Indicates whether the search is case sensitive or not ( defaults to ESearchCase::IgnoreCase )
+	 * @param InSuffix    The suffix to search for at the end of the string.
+	 * @param SearchCase  Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
 	 * @return true if this string ends with specified text, false otherwise
 	 */
 	[[nodiscard]] bool EndsWith(const UE_STRING_CLASS& InSuffix, ESearchCase::Type SearchCase = ESearchCase::IgnoreCase) const
@@ -1737,16 +1799,17 @@ public:
 	/**
 	 * Test whether this string ends with given suffix.
 	 *
-	 * @param SearchCase		Indicates whether the search is case sensitive or not ( defaults to ESearchCase::IgnoreCase )
+	 * @param InSuffix    The suffix to search for at the end of the string.
+	 * @param SearchCase  Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
 	 * @return true if this string ends with specified text, false otherwise
 	 */
-	[[nodiscard]] CORE_API bool EndsWith(const ElementType* InSuffix, int32 InSuffixLen, ESearchCase::Type SearchCase = ESearchCase::IgnoreCase ) const;
+	[[nodiscard]] CORE_API bool EndsWith(const ElementType* InSuffix, int32 InSuffixLen, ESearchCase::Type SearchCase = ESearchCase::IgnoreCase) const;
 
 	/**
 	 * Searches this string for a given wild card
 	 *
 	 * @param Wildcard		*?-type wildcard
-	 * @param SearchCase	Indicates whether the search is case sensitive or not ( defaults to ESearchCase::IgnoreCase )
+	 * @param SearchCase	Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
 	 * @return true if this string matches the *?-type wildcard given. 
 	 * @warning This is a simple, SLOW routine. Use with caution
 	 */
@@ -1770,7 +1833,7 @@ public:
 	 * Searches this string for a given wild card
 	 *
 	 * @param Wildcard		*?-type wildcard
-	 * @param SearchCase	Indicates whether the search is case sensitive or not ( defaults to ESearchCase::IgnoreCase )
+	 * @param SearchCase	Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
 	 * @return true if this string matches the *?-type wildcard given.
 	 * @warning This is a simple, SLOW routine. Use with caution
 	 */
@@ -1783,7 +1846,7 @@ public:
 	 * Searches this string for a given wild card
 	 *
 	 * @param Wildcard		*?-type wildcard
-	 * @param SearchCase	Indicates whether the search is case sensitive or not ( defaults to ESearchCase::IgnoreCase )
+	 * @param SearchCase	Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
 	 * @return true if this string matches the *?-type wildcard given.
 	 * @warning This is a simple, SLOW routine. Use with caution
 	 */
@@ -1795,8 +1858,9 @@ public:
 	/**
 	 * Searches this string for a given wild card
 	 *
-	 * @param Wildcard		*?-type wildcard
-	 * @param SearchCase	Indicates whether the search is case sensitive or not ( defaults to ESearchCase::IgnoreCase )
+	 * @param Wildcard     *?-type wildcard
+	 * @param WildcardLen  The length of Wildcard
+	 * @param SearchCase   Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
 	 * @return true if this string matches the *?-type wildcard given.
 	 * @warning This is a simple, SLOW routine. Use with caution
 	 */
@@ -1869,11 +1933,11 @@ public:
 	* @see TrimChar for a variant that returns a modified copy of the string
 	*/
 	CORE_API void TrimCharInline(ElementType CharacterToTrim, bool* bCharRemoved);
-	
+
 	/**
 	 * Returns a copy of this string with wrapping quotation marks removed.
 	 */
-	[[nodiscard]] CORE_API UE_STRING_CLASS TrimQuotes(bool* bQuotesRemoved = nullptr ) const &;
+	[[nodiscard]] CORE_API UE_STRING_CLASS TrimQuotes(bool* bQuotesRemoved = nullptr) const &;
 
 	/**
 	 * Returns this string with wrapping quotation marks removed.
@@ -1884,66 +1948,69 @@ public:
 	* Returns a copy of this string with wrapping CharacterToTrim removed (removes at max one instance in the beginning and end of the string).
 	* @see TrimCharInline for an inline variant
 	*/
-	[[nodiscard]] CORE_API UE_STRING_CLASS TrimChar(ElementType CharacterToTrim, bool* bCharRemoved = nullptr ) const &;
+	[[nodiscard]] CORE_API UE_STRING_CLASS TrimChar(ElementType CharacterToTrim, bool* bCharRemoved = nullptr) const &;
 
 	/**
 	* Returns a copy of this string with wrapping CharacterToTrim removed (removes at max one instance in the beginning and end of the string).
 	*/
 	[[nodiscard]] CORE_API UE_STRING_CLASS TrimChar(ElementType CharacterToTrim, bool* bCharRemoved = nullptr) &&;
-	
+
 	/**
 	 * Breaks up a delimited string into elements of a string array.
 	 *
-	 * @param	InArray		The array to fill with the string pieces
-	 * @param	pchDelim	The string to delimit on
-	 * @param	InCullEmpty	If 1, empty strings are not added to the array
+	 * @param OutArray      The array to fill with the string pieces
+	 * @param pchDelim      The string to delimit on
+	 * @param bInCullEmpty  If true, empty strings are not added to the array
 	 *
-	 * @return	The number of elements in InArray
+	 * @return	The number of elements in OutArray
 	 */
-	CORE_API int32 ParseIntoArray( TArray<UE_STRING_CLASS>& OutArray, const ElementType* pchDelim, bool InCullEmpty = true ) const;
+	CORE_API int32 ParseIntoArray(TArray<UE_STRING_CLASS>& OutArray, const ElementType* pchDelim, bool bInCullEmpty = true) const;
 
 	/**
 	 * Breaks up a delimited string into elements of a string array, using any whitespace and an 
 	 * optional extra delimter, like a ","
 	 * @warning Caution!! this routine is O(N^2) allocations...use it for parsing very short text or not at all! 
 	 *
-	 * @param	InArray			The array to fill with the string pieces
-	 * @param	pchExtraDelim	The string to delimit on
+	 * @param OutArray       The array to fill with the string pieces
+	 * @param pchExtraDelim  The string to delimit on
+	 * @param bInCullEmpty   If true, empty strings are not added to the array
 	 *
-	 * @return	The number of elements in InArray
+	 * @return	The number of elements in OutArray
 	 */
-	CORE_API int32 ParseIntoArrayWS( TArray<UE_STRING_CLASS>& OutArray, const ElementType* pchExtraDelim = nullptr, bool InCullEmpty = true ) const;
+	CORE_API int32 ParseIntoArrayWS(TArray<UE_STRING_CLASS>& OutArray, const ElementType* pchExtraDelim = nullptr, bool bInCullEmpty = true) const;
 
 	/**
 	* Breaks up a delimited string into elements of a string array, using line ending characters
 	* @warning Caution!! this routine is O(N^2) allocations...use it for parsing very short text or not at all!
 	*
-	* @param	InArray			The array to fill with the string pieces	
+	* @param OutArray      The array to fill with the string pieces
+	* @param bInCullEmpty  If true, empty strings are not added to the array
 	*
-	* @return	The number of elements in InArray
+	* @return	The number of elements in OutArray
 	*/
-	CORE_API int32 ParseIntoArrayLines(TArray<UE_STRING_CLASS>& OutArray, bool InCullEmpty = true) const;
+	CORE_API int32 ParseIntoArrayLines(TArray<UE_STRING_CLASS>& OutArray, bool bInCullEmpty = true) const;
 
 	/**
 	* Breaks up a delimited string into elements of a string array, using the given delimiters
 	* @warning Caution!! this routine is O(N^2) allocations...use it for parsing very short text or not at all!
 	*
-	* @param	InArray			The array to fill with the string pieces
-	* @param	DelimArray		The strings to delimit on
-	* @param	NumDelims		The number of delimiters.
+	* @param OutArray      The array to fill with the string pieces
+	* @param DelimArray    The strings to delimit on
+	* @param NumDelims     The number of delimiters.
+	* @param bInCullEmpty  If true, empty strings are not added to the array
 	*
-	* @return	The number of elements in InArray
+	* @return	The number of elements in OutArray
 	*/
-	CORE_API int32 ParseIntoArray(TArray<UE_STRING_CLASS>& OutArray, const ElementType*const* DelimArray, int32 NumDelims, bool InCullEmpty = true) const;
+	CORE_API int32 ParseIntoArray(TArray<UE_STRING_CLASS>& OutArray, const ElementType*const* DelimArray, int32 NumDelims, bool bInCullEmpty = true) const;
 
 	/**
 	 * Takes an array of strings and removes any zero length entries.
 	 *
-	 * @param	InArray	The array to cull
+	 * @param	InOutArray  The array to cull
 	 *
-	 * @return	The number of elements left in InArray
+	 * @return	The number of elements left in InOutArray
 	 */
-	static CORE_API int32 CullArray( TArray<UE_STRING_CLASS>* InArray );
+	static CORE_API int32 CullArray(TArray<UE_STRING_CLASS>* InOutArray);
 
 	/**
 	 * Returns a copy of this string, with the characters in reverse order
@@ -1961,60 +2028,59 @@ public:
 	CORE_API void ReverseString();
 
 	/**
-	 * Replace all occurrences of a substring in this string
+	 * Returns a copy of the string with all occurrences of a substring replaced.
 	 *
-	 * @param From substring to replace
-	 * @param To substring to replace From with
-	 * @param SearchCase	Indicates whether the search is case sensitive or not ( defaults to ESearchCase::IgnoreCase )
+	 * @param From        The substring to replace.
+	 * @param To          The substring to insert in its place.
+	 * @param SearchCase  Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
 	 * @return a copy of this string with the replacement made
 	 */
 	[[nodiscard]] CORE_API UE_STRING_CLASS Replace(const ElementType* From, const ElementType* To, ESearchCase::Type SearchCase = ESearchCase::IgnoreCase) const &;
 
 	/**
-	 * Replace all occurrences of a substring in this string
+	 * Returns a copy of the string with all occurrences of a substring replaced.
 	 *
-	 * @param From substring to replace
-	 * @param To substring to replace From with
-	 * @param SearchCase	Indicates whether the search is case sensitive or not ( defaults to ESearchCase::IgnoreCase )
+	 * @param From        The substring to replace.
+	 * @param To          The substring to insert in its place.
+	 * @param SearchCase  Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
 	 * @return a copy of this string with the replacement made
 	 */
 	[[nodiscard]] CORE_API UE_STRING_CLASS Replace(const ElementType* From, const ElementType* To, ESearchCase::Type SearchCase = ESearchCase::IgnoreCase) &&;
 
 	/**
-	 * Replace all occurrences of SearchText with ReplacementText in this string.
+	 * Replaces all occurrences of a substring in this string.
 	 *
-	 * @param	SearchText	the text that should be removed from this string
-	 * @param	ReplacementText		the text to insert in its place
-	 * @param SearchCase	Indicates whether the search is case sensitive or not ( defaults to ESearchCase::IgnoreCase )
+	 * @param From        The substring to replace.
+	 * @param To          The substring to insert in its place.
+	 * @param SearchCase  Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
 	 *
 	 * @return	the number of occurrences of SearchText that were replaced.
 	 */
-	CORE_API int32 ReplaceInline( const ElementType* SearchText, const ElementType* ReplacementText, ESearchCase::Type SearchCase = ESearchCase::IgnoreCase );
+	CORE_API int32 ReplaceInline(const ElementType* SearchText, const ElementType* ReplacementText, ESearchCase::Type SearchCase = ESearchCase::IgnoreCase);
 
 	/**
-	 * Replace all occurrences of a character with another.
+	 * Replaces all occurrences of a character in this string.
 	 *
 	 * @param SearchChar      Character to remove from this string
 	 * @param ReplacementChar Replacement character
-	 * @param SearchCase      Indicates whether the search is case sensitive or not ( defaults to ESearchCase::IgnoreCase )
+	 * @param SearchCase      Indicates whether the search is case sensitive or not (defaults to ESearchCase::IgnoreCase)
 	 * @note no dynamic allocation
 	 */
-	void ReplaceCharInline(ElementType SearchChar, ElementType ReplacementChar, ESearchCase::Type SearchCase = ESearchCase::IgnoreCase)
+	void ReplaceCharInline(ElementType From, ElementType To, ESearchCase::Type SearchCase = ESearchCase::IgnoreCase)
 	{
-		if (SearchCase == ESearchCase::IgnoreCase && TChar<ElementType>::IsAlpha(SearchChar))
+		if (SearchCase == ESearchCase::IgnoreCase && TChar<ElementType>::IsAlpha(From))
 		{
-			ReplaceCharInlineIgnoreCase(SearchChar, ReplacementChar);
+			ReplaceCharInlineIgnoreCase(From, To);
 		}
 		else
 		{
-			ReplaceCharInlineCaseSensitive(SearchChar, ReplacementChar);
+			ReplaceCharInlineCaseSensitive(From, To);
 		}
 	}
 
 private:
-	
-	CORE_API void ReplaceCharInlineCaseSensitive(ElementType SearchChar, ElementType ReplacementChar);
-	CORE_API void ReplaceCharInlineIgnoreCase(ElementType SearchChar, ElementType ReplacementChar);
+	CORE_API void ReplaceCharInlineCaseSensitive(ElementType From, ElementType To);
+	CORE_API void ReplaceCharInlineIgnoreCase(ElementType From, ElementType To);
 
 public:
 
@@ -2038,7 +2104,7 @@ public:
 	 *
 	 * @param	Chars	by default, replaces all supported characters; this parameter allows you to limit the replacement to a subset.
 	 */
-	CORE_API void ReplaceCharWithEscapedCharInline( const TArray<ElementType>* Chars = nullptr );
+	CORE_API void ReplaceCharWithEscapedCharInline(const TArray<ElementType>* Chars = nullptr);
 
 	/**
 	 * Replaces certain characters with the "escaped" version of that character (i.e. replaces "\n" with "\\n").
@@ -2048,7 +2114,7 @@ public:
 	 *
 	 * @return	a string with all control characters replaced by the escaped version.
 	 */
-	[[nodiscard]] UE_STRING_CLASS ReplaceCharWithEscapedChar( const TArray<ElementType>* Chars = nullptr ) const &
+	[[nodiscard]] UE_STRING_CLASS ReplaceCharWithEscapedChar(const TArray<ElementType>* Chars = nullptr) const &
 	{
 		UE_STRING_CLASS Result(*this);
 		Result.ReplaceCharWithEscapedCharInline(Chars);
@@ -2063,7 +2129,7 @@ public:
 	 *
 	 * @return	a string with all control characters replaced by the escaped version.
 	 */
-	[[nodiscard]] UE_STRING_CLASS ReplaceCharWithEscapedChar( const TArray<ElementType>* Chars = nullptr ) &&
+	[[nodiscard]] UE_STRING_CLASS ReplaceCharWithEscapedChar(const TArray<ElementType>* Chars = nullptr) &&
 	{
 		ReplaceCharWithEscapedCharInline(Chars);
 		return MoveTemp(*this);
@@ -2073,14 +2139,14 @@ public:
 	 * Removes the escape backslash for all supported characters, replacing the escape and character with the non-escaped version.  (i.e.
 	 * replaces "\\n" with "\n".  Counterpart to ReplaceCharWithEscapedCharInline().
 	 */
-	CORE_API void ReplaceEscapedCharWithCharInline( const TArray<ElementType>* Chars = nullptr );
+	CORE_API void ReplaceEscapedCharWithCharInline(const TArray<ElementType>* Chars = nullptr);
 
 	/**
 	 * Removes the escape backslash for all supported characters, replacing the escape and character with the non-escaped version.  (i.e.
 	 * replaces "\\n" with "\n".  Counterpart to ReplaceCharWithEscapedChar().
 	 * @return copy of this string with replacement made
 	 */
-	[[nodiscard]] UE_STRING_CLASS ReplaceEscapedCharWithChar( const TArray<ElementType>* Chars = nullptr ) const &
+	[[nodiscard]] UE_STRING_CLASS ReplaceEscapedCharWithChar(const TArray<ElementType>* Chars = nullptr) const &
 	{
 		UE_STRING_CLASS Result(*this);
 		Result.ReplaceEscapedCharWithCharInline(Chars);
@@ -2092,7 +2158,7 @@ public:
 	 * replaces "\\n" with "\n".  Counterpart to ReplaceCharWithEscapedChar().
 	 * @return copy of this string with replacement made
 	 */
-	[[nodiscard]] UE_STRING_CLASS ReplaceEscapedCharWithChar( const TArray<ElementType>* Chars = nullptr ) &&
+	[[nodiscard]] UE_STRING_CLASS ReplaceEscapedCharWithChar(const TArray<ElementType>* Chars = nullptr) &&
 	{
 		ReplaceEscapedCharWithCharInline(Chars);
 		return MoveTemp(*this);
@@ -2127,8 +2193,8 @@ public:
 		return MoveTemp(*this);
 	}
 
-	// Takes the number passed in and formats the string in comma format ( 12345 becomes "12,345")
-	[[nodiscard]] static CORE_API UE_STRING_CLASS FormatAsNumber( int32 InNumber );
+	// Takes the number passed in and formats the string in comma format (12345 becomes "12,345")
+	[[nodiscard]] static CORE_API UE_STRING_CLASS FormatAsNumber(int32 InNumber);
 
 	// To allow more efficient memory handling, automatically adds one for the string termination.
 	CORE_API void Reserve(int32 CharacterCount);
@@ -2140,11 +2206,11 @@ public:
 	 * @param	Ar				Archive to serialize with
 	 * @param	MinCharacters	Minimum number of characters to serialize.
 	 */
-	CORE_API void SerializeAsANSICharArray( FArchive& Ar, int32 MinCharacters=0 ) const;
+	CORE_API void SerializeAsANSICharArray(FArchive& Ar, int32 MinCharacters = 0) const;
 
 
 	/** Converts an integer to a string. */
-	[[nodiscard]] static FORCEINLINE UE_STRING_CLASS FromInt( int32 Num )
+	[[nodiscard]] static FORCEINLINE UE_STRING_CLASS FromInt(int32 Num)
 	{
 		UE_STRING_CLASS Ret;
 		Ret.AppendInt(Num); 
@@ -2152,7 +2218,7 @@ public:
 	}
 
 	/** appends the integer InNum to this string */
-	CORE_API void AppendInt( int32 InNum );
+	CORE_API void AppendInt(int32 InNum);
 
 	/**
 	 * Converts a string into a boolean value
@@ -2171,7 +2237,7 @@ public:
 	 *
 	 * @return the blob in string form
 	 */
-	[[nodiscard]] static CORE_API UE_STRING_CLASS FromBlob(const uint8* SrcBuffer,const uint32 SrcSize);
+	[[nodiscard]] static CORE_API UE_STRING_CLASS FromBlob(const uint8* SrcBuffer, const uint32 SrcSize);
 
 	/**
 	 * Converts a string into a buffer
@@ -2181,7 +2247,7 @@ public:
 	 *
 	 * @return true if the conversion happened, false otherwise
 	 */
-	static CORE_API bool ToBlob(const UE_STRING_CLASS& Source,uint8* DestBuffer,const uint32 DestSize);
+	static CORE_API bool ToBlob(const UE_STRING_CLASS& Source,uint8* DestBuffer, const uint32 DestSize);
 
 	/**
 	 * Converts a buffer to a string by hex-ifying the elements
@@ -2191,7 +2257,7 @@ public:
 	 *
 	 * @return the blob in string form
 	 */
-	[[nodiscard]] static CORE_API UE_STRING_CLASS FromHexBlob(const uint8* SrcBuffer,const uint32 SrcSize);
+	[[nodiscard]] static CORE_API UE_STRING_CLASS FromHexBlob(const uint8* SrcBuffer, const uint32 SrcSize);
 
 	/**
 	 * Converts a string into a buffer
@@ -2201,7 +2267,7 @@ public:
 	 *
 	 * @return true if the conversion happened, false otherwise
 	 */
-	static CORE_API bool ToHexBlob(const UE_STRING_CLASS& Source,uint8* DestBuffer,const uint32 DestSize);
+	static CORE_API bool ToHexBlob(const UE_STRING_CLASS& Source, uint8* DestBuffer, const uint32 DestSize);
 
 	/**
 	 * Converts a float string with the trailing zeros stripped
@@ -2212,7 +2278,7 @@ public:
 	 *
 	 * @return sanitized string version of float
 	 */
-	[[nodiscard]] static CORE_API UE_STRING_CLASS SanitizeFloat( double InFloat, const int32 InMinFractionalDigits = 1 );
+	[[nodiscard]] static CORE_API UE_STRING_CLASS SanitizeFloat(double InFloat, const int32 InMinFractionalDigits = 1);
 
 	/**
 	 * Joins a range of 'something that can be concatentated to strings with +=' together into a single string with separators.
@@ -2281,7 +2347,7 @@ public:
 	}
 
 	/** Case insensitive string hash function. */
-	friend FORCEINLINE uint32 GetTypeHash(const UE_STRING_CLASS& S)
+	[[nodiscard]] friend FORCEINLINE uint32 GetTypeHash(const UE_STRING_CLASS& S)
 	{
 		// This must match the GetTypeHash behavior of FStringView
 		return FCrc::Strihash_DEPRECATED(S.Len(), *S);
@@ -2299,23 +2365,23 @@ template<> struct TIsZeroConstructType<UE_STRING_CLASS> { enum { Value = true };
 template<>
 struct TNameOf<UE_STRING_CLASS>
 {
-	FORCEINLINE static TCHAR const* GetName()
+	[[nodiscard]] FORCEINLINE static TCHAR const* GetName()
 	{
 		return TEXT(PREPROCESSOR_TO_STRING(UE_STRING_CLASS));
 	}
 };
 
-inline UE_STRING_CLASS::ElementType* GetData(UE_STRING_CLASS& String)
+[[nodiscard]] inline UE_STRING_CLASS::ElementType* GetData(UE_STRING_CLASS& String)
 {
 	return String.GetCharArray().GetData();
 }
 
-inline const UE_STRING_CLASS::ElementType* GetData(const UE_STRING_CLASS& String)
+[[nodiscard]] inline const UE_STRING_CLASS::ElementType* GetData(const UE_STRING_CLASS& String)
 {
 	return String.GetCharArray().GetData();
 }
 
-inline int32 GetNum(const UE_STRING_CLASS& String)
+[[nodiscard]] inline int32 GetNum(const UE_STRING_CLASS& String)
 {
 	return String.Len();
 }
@@ -2388,7 +2454,7 @@ template <typename StringType = FString>
  *     Logf(TEXT("Value: %s"), ToCStr(LexToString(Val)));
  * }
  */
-FORCEINLINE const UE_STRING_CLASS::ElementType* ToCStr(const UE_STRING_CLASS& Str)
+[[nodiscard]] FORCEINLINE const UE_STRING_CLASS::ElementType* ToCStr(const UE_STRING_CLASS& Str)
 {
 	return *Str;
 }
@@ -2401,7 +2467,7 @@ FORCEINLINE const UE_STRING_CLASS::ElementType* ToCStr(const UE_STRING_CLASS& St
  * @param StartSearch       The index to start searching at
  * @return the index in the given string of the closing parenthesis
  */
-CORE_API int32 FindMatchingClosingParenthesis(const UE_STRING_CLASS& TargetString, const int32 StartSearch = 0);
+[[nodiscard]] CORE_API int32 FindMatchingClosingParenthesis(const UE_STRING_CLASS& TargetString, const int32 StartSearch = 0);
 
 /**
 * Given a display label string, generates a slug string that only contains valid characters for an FName.
@@ -2411,6 +2477,6 @@ CORE_API int32 FindMatchingClosingParenthesis(const UE_STRING_CLASS& TargetStrin
 *
 * @return	The slugged string
 */
-CORE_API UE_STRING_CLASS SlugStringForValidName(const UE_STRING_CLASS& DisplayString, const TCHAR* ReplaceWith = TEXT(""));
+[[nodiscard]] CORE_API UE_STRING_CLASS SlugStringForValidName(const UE_STRING_CLASS& DisplayString, const TCHAR* ReplaceWith = TEXT(""));
 
 #undef UE_INCLUDETOOL_IGNORE_INCONSISTENT_STATE

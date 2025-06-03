@@ -3,47 +3,39 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "VT/RuntimeVirtualTextureEnum.h"
 #include "RHIAccess.h"
+#include "VT/RuntimeVirtualTextureEnum.h"
 
-class FRHICommandListImmediate;
 class FRHITexture;
-class FRHIUnorderedAccessView;
 class FRDGBuilder;
-class FRDGTexture;
-class FRDGTextureUAV;
 class FScene;
 class FSceneInterface;
 struct IPooledRenderTarget;
+class ISceneRenderer;
 class URuntimeVirtualTextureComponent;
 
 namespace RuntimeVirtualTexture
 {
-#if WITH_EDITOR
-	/**
-	 * Get the scene index of the FRuntimeVirtualTextureSceneProxy associated with a URuntimeVirtualTextureComponent.
-	 * This is needed when rendering runtime virtual texture pages in alternative contexts such as when building previews etc.
-	 * This function is slow because it needs to flush render commands.
-	 */
-	RENDERER_API uint32 GetRuntimeVirtualTextureSceneIndex_GameThread(URuntimeVirtualTextureComponent* InComponent);
-#endif
-
 	/** Enum for our maximum RenderPages() batch size. */
-	enum { EMaxRenderPageBatch = 8 };
+	enum { MaxRenderPageBatch = 8 };
 
 	/** Structure containing a texture layer target description for a call for RenderPages(). */
 	struct FRenderPageTarget
 	{
-		/** Physical texture to render to. */
+		/** Physical target to render to. */
+		IPooledRenderTarget* PooledRenderTarget = nullptr;
+
+		UE_DEPRECATED(5.6, "Use PooledRenderTarget instead.")
 		FRHITexture* Texture = nullptr;
-
-		/** State of the physical texture to render to when it's being rendered */
+		UE_DEPRECATED(5.6, "PooledRenderTarget tracks its own state.")
 		ERHIAccess TextureAccessBefore = ERHIAccess::SRVMask;
-
-		/** State the physical texture to render should be left in after it's being rendered */
+		UE_DEPRECATED(5.6, "PooledRenderTarget tracks its own state.")
 		ERHIAccess TextureAccessAfter = ERHIAccess::SRVMask;
 
-		IPooledRenderTarget* PooledRenderTarget = nullptr;
+		// Disable deprecation warnings for implicit copying of deprecated members.
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		FRenderPageTarget& operator=(FRenderPageTarget const& RHS) = default;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	};
 
 	/** A single page description. Multiple of these can be placed in a single FRenderPageBatchDesc batch description. */
@@ -54,15 +46,26 @@ namespace RuntimeVirtualTexture
 		/** UV range to render in virtual texture space. */
 		FBox2D UVRange;
 		/** Destination box to render in texel space of the target physical texture. */
-		FBox2D DestBox[RuntimeVirtualTexture::MaxTextureLayers];
+		FIntRect DestRect[MaxTextureLayers];
+		UE_DEPRECATED(5.6, "Use DestRect instead.")
+		FBox2D DestBox[MaxTextureLayers];
+	
+		// Disable deprecation warnings for implicit copying of deprecated members.
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		FRenderPageDesc& operator=(FRenderPageDesc const& RHS) = default;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	};
 
 	/** A description of a batch of pages to be rendered with a single call to RenderPages(). */
 	struct FRenderPageBatchDesc
 	{
 		/** Scene to use when rendering the batch. */
+		ISceneRenderer* SceneRenderer;
+		UE_DEPRECATED(5.6, "Use SceneRenderer instead.")
 		FScene* Scene;
-		/** Mask created from the target runtime virtual texture's index within the scene. */
+		/** Unique object ID of the runtime virtual texture that we are rendering. */
+		int32 RuntimeVirtualTextureId;
+		UE_DEPRECATED(5.6, "Use RuntimeVirtualTextureId instead.")
 		uint32 RuntimeVirtualTextureMask;
 		/** Virtual texture UV space to world space transform. */
 		FTransform UVToWorld;
@@ -78,15 +81,25 @@ namespace RuntimeVirtualTexture
 		bool bIsThumbnails;
 		/** Fixed BaseColor to apply. Uses alpha channel to blend with material output. */
 		FLinearColor FixedColor;
+		/** CustomData that can be read in the material. */
+		FVector4f CustomMaterialData;
 
 		/** Physical texture targets to render to. */
-		FRenderPageTarget Targets[RuntimeVirtualTexture::MaxTextureLayers];
+		FRenderPageTarget Targets[MaxTextureLayers];
 		
 		/** Number of pages to render. */
 		int32 NumPageDescs;
 		/** Page descriptions for each page in the batch. */
-		FRenderPageDesc PageDescs[EMaxRenderPageBatch];
+		FRenderPageDesc PageDescs[MaxRenderPageBatch];
+
+		// Disable deprecation warnings for implicit copying of deprecated members.
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		FRenderPageBatchDesc& operator=(FRenderPageBatchDesc const& RHS) = default;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	};
+
+	/** Opaque class with context for rendering a batch of pages. */
+	class FBatchRenderContext;
 
 	/** Returns true if the scene is initialized for rendering to runtime virtual textures. Always check this before calling RenderPages(). */
 	RENDERER_API bool IsSceneReadyToRender(FSceneInterface* Scene);
@@ -94,9 +107,21 @@ namespace RuntimeVirtualTexture
 	/** Render a batch of pages for a runtime virtual texture. */
 	RENDERER_API void RenderPages(FRDGBuilder& GraphBuilder, FRenderPageBatchDesc const& InDesc);
 
-	/** 
-	 * Render a batch of pages for a runtime virtual texture. 
-	 * Performs the required scene rendering setup such that it can be called from a render thread task.
-	 */
-	RENDERER_API void RenderPagesStandAlone(FRDGBuilder& GraphBuilder, FRenderPageBatchDesc const& InDesc);
+	/** Get a context for rendering a batch of pages. */
+	FBatchRenderContext const* InitPageBatch(FRDGBuilder& GraphBuilder, FRenderPageBatchDesc const& InDesc);
+	/** Do rendering for all pages in a context. */
+	void RenderPageBatch(FRDGBuilder& GraphBuilder, FBatchRenderContext const& InBatch);
+	/** Finalize all pages in a context to their final physical location. */
+	void FinalizePageBatch(FRDGBuilder& GraphBuilder, FBatchRenderContext const& InBatch);
+
+	UE_DEPRECATED(5.6, "Use RenderPages().")
+	inline void RenderPagesStandAlone(FRDGBuilder& GraphBuilder, FRenderPageBatchDesc const& InDesc)
+	{
+		RenderPages(GraphBuilder, InDesc);
+	}
+
+#if WITH_EDITOR
+	UE_DEPRECATED(5.6, "Use RuntimeVirtualTextureId everywhere that you would previously use a SceneIndex.")
+	RENDERER_API uint32 GetRuntimeVirtualTextureSceneIndex_GameThread(URuntimeVirtualTextureComponent* InComponent);
+#endif
 }

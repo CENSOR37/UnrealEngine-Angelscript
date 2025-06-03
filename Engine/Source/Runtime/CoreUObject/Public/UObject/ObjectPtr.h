@@ -23,6 +23,7 @@
 	#define UE_OBJECT_PTR_GC_BARRIER 1
 #endif
 
+
 /** 
  * Wrapper macro for use in places where code needs to allow for a pointer type that could be a TObjectPtr<T> or a raw object pointer during a transitional period.
  * The coding standard disallows general use of the auto keyword, but in wrapping it in this macro, we have a record
@@ -51,7 +52,7 @@
 #endif
 
 class UClass;
-	
+
 template <typename T>
 struct TObjectPtr;
 
@@ -61,21 +62,21 @@ struct TObjectPtr;
 struct FObjectPtr
 {
 public:
-	FObjectPtr()
+	[[nodiscard]] FObjectPtr()
 		: Handle(UE::CoreUObject::Private::MakeObjectHandle(nullptr))
 	{
 	}
 
-	explicit FObjectPtr(ENoInit)
+	[[nodiscard]] explicit FObjectPtr(ENoInit)
 	{
 	}
 
-	FORCEINLINE FObjectPtr(TYPE_OF_NULLPTR)
+	[[nodiscard]] FORCEINLINE FObjectPtr(TYPE_OF_NULLPTR)
 		: Handle(UE::CoreUObject::Private::MakeObjectHandle(nullptr))
 	{
 	}
 
-	explicit FORCEINLINE FObjectPtr(UObject* Object)
+	[[nodiscard]] explicit FORCEINLINE FObjectPtr(UObject* Object)
 		: Handle(UE::CoreUObject::Private::MakeObjectHandle(Object))
 	{
 #if UE_OBJECT_PTR_GC_BARRIER
@@ -84,13 +85,13 @@ public:
 	}
 
 	UE_OBJPTR_DEPRECATED(5.0, "Construction with incomplete type pointer is deprecated.  Please update this code to use MakeObjectPtrUnsafe.")
-	explicit FORCEINLINE FObjectPtr(void* IncompleteObject)
+	[[nodiscard]] explicit FORCEINLINE FObjectPtr(void* IncompleteObject)
 		: Handle(UE::CoreUObject::Private::MakeObjectHandle(reinterpret_cast<UObject*>(IncompleteObject)))
 	{
 	}
 
-#if UE_WITH_OBJECT_HANDLE_LATE_RESOLVE
-	explicit FORCEINLINE FObjectPtr(FObjectHandle Handle)
+#if UE_WITH_OBJECT_HANDLE_LATE_RESOLVE || UE_WITH_REMOTE_OBJECT_HANDLE
+	[[nodiscard]] explicit FORCEINLINE FObjectPtr(FObjectHandle Handle)
 		: Handle(Handle)
 	{
 #if UE_OBJECT_PTR_GC_BARRIER
@@ -99,26 +100,34 @@ public:
 	}
 #endif
 	
+	[[nodiscard]] explicit FORCEINLINE FObjectPtr(FRemoteObjectId ObjectId)
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		: FObjectPtr(UE::CoreUObject::Private::FRemoteObjectHandlePrivate::FromIdNoResolve(ObjectId))
+#else
+		: FObjectPtr()
+#endif
+	{
+	}
 
-	FORCEINLINE UObject* Get() const
+	[[nodiscard]] FORCEINLINE UObject* Get() const
 	{
 		return UE::CoreUObject::Private::ResolveObjectHandle(Handle);
 	}
 
-	FORCEINLINE UClass* GetClass() const
+	[[nodiscard]] FORCEINLINE UClass* GetClass() const
 	{
 		return UE::CoreUObject::Private::ResolveObjectHandleClass(Handle);
 	}
 
 
 #if UE_OBJECT_PTR_GC_BARRIER
-	FObjectPtr(FObjectPtr&& InOther)
+	[[nodiscard]] FObjectPtr(FObjectPtr&& InOther)
 		: Handle(MoveTemp(InOther.Handle))
 	{
 		ConditionallyMarkAsReachable(*this);
 	}
 
-	FObjectPtr(const FObjectPtr& InOther)
+	[[nodiscard]] FObjectPtr(const FObjectPtr& InOther)
 		: Handle(InOther.Handle)
 	{
 		ConditionallyMarkAsReachable(*this);
@@ -138,8 +147,8 @@ public:
 		return *this;
 	}
 #else
-	FObjectPtr(FObjectPtr&&) = default;
-	FObjectPtr(const FObjectPtr&) = default;
+	[[nodiscard]] FObjectPtr(FObjectPtr&&) = default;
+	[[nodiscard]] FObjectPtr(const FObjectPtr&) = default;
 	FObjectPtr& operator=(FObjectPtr&&) = default;
 	FObjectPtr& operator=(const FObjectPtr&) = default;
 #endif // UE_OBJECT_PTR_GC_BARRIER
@@ -166,108 +175,127 @@ public:
 		return *this;
 	}
 
-	FORCEINLINE bool operator==(FObjectPtr Other) const { return (Handle == Other.Handle); }
-	FORCEINLINE bool operator!=(FObjectPtr Other) const { return (Handle != Other.Handle); }
+	[[nodiscard]] FORCEINLINE bool operator==(FObjectPtr Other) const { return (Handle == Other.Handle); }
+	[[nodiscard]] FORCEINLINE bool operator!=(FObjectPtr Other) const { return (Handle != Other.Handle); }
 
 	UE_OBJPTR_DEPRECATED(5.0, "Use of ToTObjectPtr is unsafe and is deprecated.")
-	FORCEINLINE TObjectPtr<UObject>& ToTObjectPtr();
+	[[nodiscard]] FORCEINLINE TObjectPtr<UObject>& ToTObjectPtr();
 	UE_OBJPTR_DEPRECATED(5.0, "Use of ToTObjectPtr is unsafe and is deprecated.")
-	FORCEINLINE const TObjectPtr<UObject>& ToTObjectPtr() const;
+	[[nodiscard]] FORCEINLINE const TObjectPtr<UObject>& ToTObjectPtr() const;
 
-	FORCEINLINE UObject* operator->() const { return Get(); }
-	FORCEINLINE UObject& operator*() const { return *Get(); }
+	[[nodiscard]] FORCEINLINE UObject* operator->() const { return Get(); }
+	[[nodiscard]] FORCEINLINE UObject& operator*() const { return *Get(); }
 
-	UE_DEPRECATED(5.1, "IsNull is deprecated, please use operator bool instead.")
-	FORCEINLINE bool IsNull() const { return UE::CoreUObject::Private::ResolveObjectHandleNoRead(Handle) == nullptr; }
-	
-	UE_DEPRECATED(5.1, "IsNullNoResolve is deprecated, please use operator bool instead.")
-	FORCEINLINE bool IsNullNoResolve() const { return IsObjectHandleNull(Handle); }
-	
-	FORCEINLINE bool operator!() const { return IsObjectHandleNull(Handle); }
-	explicit FORCEINLINE operator bool() const { return !IsObjectHandleNull(Handle); }
+	[[nodiscard]] FORCEINLINE bool operator!() const { return IsObjectHandleNull(Handle); }
+	[[nodiscard]] explicit FORCEINLINE operator bool() const { return !IsObjectHandleNull(Handle); }
 
-	FORCEINLINE bool IsResolved() const { return IsObjectHandleResolved(Handle); }
+	[[nodiscard]] FORCEINLINE bool IsResolved() const { return IsObjectHandleResolved(Handle); }
+
+	/**
+	 * FObjectPtr::IsRemote is only used when UE_WITH_REMOTE_OBJECT_HANDLE is true, and is mutually exclusive with other uses of unresolved FObjectPtr.
+	 * When using UE_WITH_REMOTE_OBJECT_HANDLE, unresolved FObjectPtrs mean the object is not locally available and is present on another server, see @RemoteObject.h
+	*/
+	[[nodiscard]] FORCEINLINE bool IsRemote() const { return !IsResolved(); }
 
 	// Gets the PathName of the object without resolving the object reference.
 	// @TODO OBJPTR: Deprecate this.
-	FString GetPath() const { return GetPathName(); }
+	[[nodiscard]] FString GetPath() const { return GetPathName(); }
 
 #if UE_WITH_OBJECT_HANDLE_LATE_RESOLVE
 	// Gets the PathName of the object without resolving the object reference.
-	COREUOBJECT_API FString GetPathName() const;
+	[[nodiscard]] COREUOBJECT_API FString GetPathName() const;
 
 	// Gets the FName of the object without resolving the object reference.
-	COREUOBJECT_API FName GetFName() const;
+	[[nodiscard]] COREUOBJECT_API FName GetFName() const;
 
 	// Gets the string name of the object without resolving the object reference.
-	FORCEINLINE FString GetName() const
+	[[nodiscard]] FORCEINLINE FString GetName() const
 	{
 		return GetFName().ToString();
 	}
 
-	// Gets the Outer UObject for this Object
-	// returns unresolved if this object ptr is unresolved
-	COREUOBJECT_API FObjectPtr GetOuter() const;
+	// Gets the Outer UObject for this Object without resolving the object reference.
+	[[nodiscard]] COREUOBJECT_API FObjectPtr GetOuter() const;
 
-	// Gets the package for this Object
-	// returns unresolved if this object ptr is unresolved
-	COREUOBJECT_API FObjectPtr GetPackage() const;
+	// Gets the package for this Object without resolving the object reference.
+	[[nodiscard]] COREUOBJECT_API FObjectPtr GetPackage() const;
+
+	// Reports whether this Object is within an Outer or Package. In some cases may need to resolve the object reference.
+	[[nodiscard]] COREUOBJECT_API bool IsIn(FObjectPtr SomeOuter) const;
 
 	/** Returns the full name for the object in the form: Class ObjectPath */
-	COREUOBJECT_API FString GetFullName(EObjectFullNameFlags Flags = EObjectFullNameFlags::None) const;
+	[[nodiscard]] COREUOBJECT_API FString GetFullName(EObjectFullNameFlags Flags = EObjectFullNameFlags::None) const;
 #else
-	FString GetPathName() const
+	[[nodiscard]] FString GetPathName() const
 	{
 		const UObject* ResolvedObject = Get();
 		return ResolvedObject ? UE::CoreUObject::Private::GetPathName(ResolvedObject) : TEXT("None");
 	}
 
-	FName GetFName() const
+	[[nodiscard]] FName GetFName() const
 	{
 		const UObject* ResolvedObject = Get();
 		return ResolvedObject ? UE::CoreUObject::Private::GetFName(ResolvedObject) : NAME_None;
 	}
 
-	FString GetName() const
+	[[nodiscard]] FString GetName() const
 	{
 		return GetFName().ToString();
 	}
 
-	FObjectPtr GetOuter() const
+	[[nodiscard]] FObjectPtr GetOuter() const
 	{
 		const UObject* ResolvedObject = Get();
 		return ResolvedObject ? FObjectPtr(UE::CoreUObject::Private::GetOuter(ResolvedObject)) : FObjectPtr(nullptr);
 	}
 
-	FObjectPtr GetPackage() const
+	[[nodiscard]] FObjectPtr GetPackage() const
 	{
 		const UObject* ResolvedObject = Get();
 		return ResolvedObject ? FObjectPtr(UE::CoreUObject::Private::GetPackage(ResolvedObject)) : FObjectPtr(nullptr);
 	}
+
+	[[nodiscard]] bool IsIn(FObjectPtr SomeOuter) const
+	{
+		const UObject* ResolvedObject = Get();
+		const UObject* ResolvedSomeOuter = SomeOuter.Get();
+		return (ResolvedObject && ResolvedSomeOuter) 
+			? UE::CoreUObject::Private::IsIn(ResolvedObject, ResolvedSomeOuter) : false;
+	}
+
 	/**
 	 * Returns the fully qualified pathname for this object as well as the name of the class, in the format:
 	 * 'ClassName Outermost.[Outer:]Name'.
 	 */
-	FString GetFullName(EObjectFullNameFlags Flags = EObjectFullNameFlags::None) const
+	[[nodiscard]] FString GetFullName(EObjectFullNameFlags Flags = EObjectFullNameFlags::None) const
 	{
 		// UObjectBaseUtility::GetFullName is safe to call on null objects.
 		return UE::CoreUObject::Private::GetFullName(Get(), nullptr, Flags);
 	}
 #endif
 
-	FORCEINLINE FObjectHandle GetHandle() const { return Handle; }
-	FORCEINLINE FObjectHandle& GetHandleRef() const { return Handle; }
+	[[nodiscard]] FORCEINLINE FObjectHandle GetHandle() const { return Handle; }
+	[[nodiscard]] FORCEINLINE FObjectHandle& GetHandleRef() const { return Handle; }
 
-	COREUOBJECT_API bool IsA(const UClass* SomeBase) const;
+	[[nodiscard]] COREUOBJECT_API bool IsA(const UClass* SomeBase) const;
 
 	template <typename T>
-	FORCEINLINE bool IsA() const
+	[[nodiscard]] FORCEINLINE bool IsA() const
 	{
 		return IsA(T::StaticClass());
 	}
 
+	[[nodiscard]] FORCEINLINE FRemoteObjectId GetRemoteId() const
+	{
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		return GetHandle().GetRemoteId();
+#else
+		return FRemoteObjectId();
+#endif
+	}
+
 private:
-	friend FORCEINLINE uint32 GetTypeHash(const FObjectPtr& Object)
+	[[nodiscard]] friend FORCEINLINE uint32 GetTypeHash(const FObjectPtr& Object)
 	{
 		return GetTypeHash(Object.Handle);
 	}
@@ -358,7 +386,7 @@ namespace ObjectPtr_Private
 			return !Other;
 		}
 
-#if UE_WITH_OBJECT_HANDLE_LATE_RESOLVE
+#if UE_WITH_OBJECT_HANDLE_LATE_RESOLVE || UE_WITH_REMOTE_OBJECT_HANDLE
 		if (Ptr.IsResolved())
 		{
 			return Ptr.GetNoResolveNoCheck() == Other;
@@ -368,7 +396,12 @@ namespace ObjectPtr_Private
 			return false;	// from above, we already know that !Ptr is false
 		}
 #endif
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+		// avoids resolving since we can compare against globally unique id
+		return Ptr.GetRemoteId() == FRemoteObjectId(reinterpret_cast<const UObjectBase*>(Other));
+#else
 		return Ptr.GetNoReadNoCheck() == Other;
+#endif
 	}
 
 	/** Perform shallow equality check between a TObjectPtr and another (non TObjectPtr) type that we can coerce to a pointer. */
@@ -467,7 +500,7 @@ namespace ObjectPtr_Private
 template <typename T>
 struct TObjectPtr
 {
-#ifndef PLATFORM_COMPILER_IWYU
+#if !defined(PLATFORM_COMPILER_IWYU) && !defined(UE_HEADER_UNITS)
 	// TObjectPtr should only be used on types T that are EITHER:
 	// - incomplete (ie: forward declared and we have not seen their definition yet)
 	// - complete and derived from UObject
@@ -480,36 +513,36 @@ struct TObjectPtr
 public:
 	using ElementType = T;
 
-	TObjectPtr()
+	[[nodiscard]] TObjectPtr()
 		: ObjectPtr()
 	{
 	}
 
 #if UE_OBJECT_PTR_GC_BARRIER
-	TObjectPtr(TObjectPtr<T>&& Other)
+	[[nodiscard]] TObjectPtr(TObjectPtr<T>&& Other)
 		: ObjectPtr(MoveTemp(Other.ObjectPtr))
 	{
 	}
-	TObjectPtr(const TObjectPtr<T>& Other)
+	[[nodiscard]] TObjectPtr(const TObjectPtr<T>& Other)
 		: ObjectPtr(Other.ObjectPtr)
 	{
 	}
 #else
-	TObjectPtr(TObjectPtr<T>&& Other) = default;
+	[[nodiscard]] TObjectPtr(TObjectPtr<T>&& Other) = default;
 	TObjectPtr(const TObjectPtr<T>& Other) = default;
 #endif // UE_OBJECT_PTR_GC_BARRIER
 
-	explicit FORCEINLINE TObjectPtr(ENoInit)
+	[[nodiscard]] explicit FORCEINLINE TObjectPtr(ENoInit)
 		: ObjectPtr(NoInit)
 	{
 	}
 
-	FORCEINLINE TObjectPtr(TYPE_OF_NULLPTR)
+	[[nodiscard]] FORCEINLINE TObjectPtr(TYPE_OF_NULLPTR)
 		: ObjectPtr(nullptr)
 	{
 	}
 
-	explicit FORCEINLINE TObjectPtr(FObjectPtr ObjPtr)
+	[[nodiscard]] explicit FORCEINLINE TObjectPtr(FObjectPtr ObjPtr)
 		: ObjectPtr(ObjPtr)
 	{
 	}
@@ -518,7 +551,7 @@ public:
 		typename U
 		UE_REQUIRES(std::is_convertible_v<U*, T*>)
 	>
-	FORCEINLINE TObjectPtr(const TObjectPtr<U>& Other)
+	[[nodiscard]] FORCEINLINE TObjectPtr(const TObjectPtr<U>& Other)
 		: ObjectPtr(Other.ObjectPtr)
 	{
 		IWYU_MARKUP_IMPLICIT_CAST(U, T);
@@ -528,17 +561,18 @@ public:
 		typename U
 		UE_REQUIRES(!TIsTObjectPtr_V<std::decay_t<U>> && std::is_convertible_v<U, T*>)
 	>
-	FORCEINLINE TObjectPtr(const U& Object)
+	[[nodiscard]] FORCEINLINE TObjectPtr(const U& Object)
 		: ObjectPtr(const_cast<std::remove_const_t<T>*>(ImplicitConv<T*>(Object)))
 	{
 	}
 
-	FORCEINLINE TObjectPtr(T& Object)
+	UE_DEPRECATED(5.6, "Constructing a TObjectPtr from a reference is deprecated - use a pointer instead.")
+	[[nodiscard]] FORCEINLINE TObjectPtr(T& Object)
 		: ObjectPtr(const_cast<std::remove_const_t<T>*>(&Object))
 	{
 	}
 
-	explicit FORCEINLINE TObjectPtr(TPrivateObjectPtr<T>&& PrivatePtr)
+	[[nodiscard]] explicit FORCEINLINE TObjectPtr(TPrivateObjectPtr<T>&& PrivatePtr)
 		: ObjectPtr(const_cast<UObject*>(PrivatePtr.Pointer))
 	{
 	}
@@ -597,7 +631,7 @@ public:
 		typename U,
 		typename Base = std::common_type_t<T*, U*>
 	>
-	FORCEINLINE bool operator==(const TObjectPtr<U>& Other) const
+	[[nodiscard]] FORCEINLINE bool operator==(const TObjectPtr<U>& Other) const
 	{
 #if UE_WITH_OBJECT_HANDLE_TYPE_SAFETY
 		// Do a NULL test first before comparing the underlying handles, in case either side is
@@ -615,7 +649,7 @@ public:
 	}
 
 	// Equality/Inequality comparisons against nullptr
-	FORCEINLINE bool operator==(TYPE_OF_NULLPTR) const
+	[[nodiscard]] FORCEINLINE bool operator==(TYPE_OF_NULLPTR) const
 	{
 		return ObjectPtr_Private::IsObjectPtrNull<T>(ObjectPtr);
 	}
@@ -625,14 +659,14 @@ public:
 		typename U,
 		typename = decltype(ObjectPtr_Private::IsObjectPtrEqual(std::declval<const TObjectPtr<T>&>(), std::declval<const U&>()))
 	>
-	FORCEINLINE bool operator==(const U& Other) const
+	[[nodiscard]] FORCEINLINE bool operator==(const U& Other) const
 	{
 		return ObjectPtr_Private::IsObjectPtrEqual(*this, Other);
 	}
 
 #if __cplusplus < 202002L
 	template <typename U>
-	FORCEINLINE auto operator!=(const U& Other) const -> decltype(!(*this == Other))
+	[[nodiscard]] FORCEINLINE auto operator!=(const U& Other) const -> decltype(!(*this == Other))
 	{
 		return !(*this == Other);
 	}
@@ -644,50 +678,111 @@ public:
 	//			a reference to the wrong type of object which we'll just send back static_casted as the wrong type.  Doing
 	//			a check or checkSlow here could catch this, but it would be better if the check could happen elsewhere that
 	//			isn't called as frequently.
-	FORCEINLINE T* Get() const { return ObjectPtr_Private::Get<T>(ObjectPtr); }
-	FORCEINLINE UClass* GetClass() const { return ObjectPtr.GetClass(); }
-	FORCEINLINE TObjectPtr<UObject> GetOuter() const
+	[[nodiscard]] FORCEINLINE T* Get() const { return ObjectPtr_Private::Get<T>(ObjectPtr); }
+	[[nodiscard]] FORCEINLINE UClass* GetClass() const { return ObjectPtr.GetClass(); }
+	[[nodiscard]] FORCEINLINE TObjectPtr<UObject> GetOuter() const
 	{ 
 		FObjectPtr Ptr = ObjectPtr.GetOuter();
 		return TObjectPtr<UObject>(Ptr);
 	}
 
-	FORCEINLINE TObjectPtr<UPackage> GetPackage() const
+	[[nodiscard]] FORCEINLINE TObjectPtr<UPackage> GetPackage() const
 	{
 		FObjectPtr Ptr = ObjectPtr.GetPackage();
 		return TObjectPtr<UPackage>(Ptr);
 	}
-	
-	FORCEINLINE operator T* () const { return Get(); }
+
+	[[nodiscard]] FORCEINLINE bool IsIn(FObjectPtr SomeOuter) const
+	{
+		return ObjectPtr.IsIn(SomeOuter);
+	}
+
+	template <typename U>
+	[[nodiscard]] FORCEINLINE bool IsIn(TObjectPtr<U> SomeOuter) const
+	{
+		return ObjectPtr.IsIn(SomeOuter.ObjectPtr);
+	}
+
+	[[nodiscard]] FORCEINLINE operator T* () const 
+	{
+		return Get();
+	}
 	template <typename U>
 	UE_OBJPTR_DEPRECATED(5.0, "Explicit cast to other raw pointer types is deprecated.  Please use the Cast API or get the raw pointer with ToRawPtr and cast that instead.")
-	explicit FORCEINLINE operator U* () const { return (U*)Get(); }
-	explicit FORCEINLINE operator UPTRINT() const { return (UPTRINT)Get(); }
-	FORCEINLINE T* operator->() const { return Get(); }
-	FORCEINLINE T& operator*() const { return *Get(); }
+	[[nodiscard]] explicit FORCEINLINE operator U* () const 
+	{
+		return (U*)Get();
+	}
+	[[nodiscard]] explicit FORCEINLINE operator UPTRINT() const 
+	{
+		return (UPTRINT)Get(); 
+	}
+	[[nodiscard]] FORCEINLINE T* operator->() const 
+	{
+		return Get();
+	}
+	[[nodiscard]] FORCEINLINE T& operator*() const 
+	{
+		return *Get();
+	}
 
 	UE_OBJPTR_DEPRECATED(5.0, "Conversion to a mutable pointer is deprecated.  Please pass a TObjectPtr<T>& instead so that assignment can be tracked accurately.")
-	explicit FORCEINLINE operator T*& () { return GetInternalRef(); }
+	[[nodiscard]] explicit FORCEINLINE operator T*& () 
+	{
+		return GetInternalRef();
+	}
 
-	UE_DEPRECATED(5.1, "IsNull is deprecated, please use operator bool instead.  if (!MyObjectPtr) { ... }")
-	FORCEINLINE bool IsNull() const { return ObjectPtr_Private::IsObjectPtrNull<T>(ObjectPtr); }
+	[[nodiscard]] FORCEINLINE bool operator!() const 
+	{
+		return ObjectPtr_Private::IsObjectPtrNull<T>(ObjectPtr);
+	}
+	[[nodiscard]] explicit FORCEINLINE operator bool() const 
+	{
+		return !ObjectPtr_Private::IsObjectPtrNull<T>(ObjectPtr);
+	}
+	[[nodiscard]] FORCEINLINE bool IsResolved() const
+	{
+		return ObjectPtr.IsResolved();
+	}
+	[[nodiscard]] FORCEINLINE bool IsRemote() const 
+	{
+		return ObjectPtr.IsRemote();
+	}
+	[[nodiscard]] FORCEINLINE FString GetPath() const 
+	{
+		return ObjectPtr.GetPath();
+	}
+	[[nodiscard]] FORCEINLINE FString GetPathName() const
+	{
+		return ObjectPtr.GetPathName();
+	}
+	[[nodiscard]] FORCEINLINE FName GetFName() const
+	{
+		return ObjectPtr.GetFName();
+	}
+	[[nodiscard]] FORCEINLINE FString GetName() const
+	{
+		return ObjectPtr.GetName();
+	}
+	[[nodiscard]] FORCEINLINE FString GetFullName(EObjectFullNameFlags Flags = EObjectFullNameFlags::None) const 
+	{
+		return ObjectPtr.GetFullName(Flags);
+	}
+	[[nodiscard]] FORCEINLINE FObjectHandle GetHandle() const 
+	{
+		return ObjectPtr.GetHandle();
+	}
+	[[nodiscard]] FORCEINLINE bool IsA(const UClass* SomeBase) const 
+	{
+		return ObjectPtr.IsA(SomeBase);
+	}
+	template <typename U> 
+	[[nodiscard]] FORCEINLINE bool IsA() const 
+	{
+		return ObjectPtr.IsA<U>();
+	}
 
-	UE_DEPRECATED(5.1, "IsNullNoResolve is deprecated, please use operator bool instead.  if (!MyObjectPtr) { ... }")
-	FORCEINLINE bool IsNullNoResolve() const { return ObjectPtr_Private::IsObjectPtrNull<T>(ObjectPtr); }
-
-	FORCEINLINE bool operator!() const { return ObjectPtr_Private::IsObjectPtrNull<T>(ObjectPtr); }
-	explicit FORCEINLINE operator bool() const { return !ObjectPtr_Private::IsObjectPtrNull<T>(ObjectPtr); }
-	FORCEINLINE bool IsResolved() const { return ObjectPtr.IsResolved(); }
-	FORCEINLINE FString GetPath() const { return ObjectPtr.GetPath(); }
-	FORCEINLINE FString GetPathName() const { return ObjectPtr.GetPathName(); }
-	FORCEINLINE FName GetFName() const { return ObjectPtr.GetFName(); }
-	FORCEINLINE FString GetName() const { return ObjectPtr.GetName(); }
-	FORCEINLINE FString GetFullName(EObjectFullNameFlags Flags = EObjectFullNameFlags::None) const { return ObjectPtr.GetFullName(Flags); }
-	FORCEINLINE FObjectHandle GetHandle() const { return ObjectPtr.GetHandle(); }
-	FORCEINLINE bool IsA(const UClass* SomeBase) const { return ObjectPtr.IsA(SomeBase); }
-	template <typename U> FORCEINLINE bool IsA() const { return ObjectPtr.IsA<U>(); }
-
-	FORCEINLINE uint32 GetPtrTypeHash() const
+	[[nodiscard]] FORCEINLINE uint32 GetPtrTypeHash() const
 	{
 		return GetTypeHash(ObjectPtr);
 	}
@@ -696,6 +791,13 @@ public:
 	{
 		Slot << ObjectPtr;
 	}
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	[[nodiscard]] FORCEINLINE FRemoteObjectId GetRemoteId() const
+	{
+		return ObjectPtr.GetRemoteId();
+	}
+#endif
 
 	friend ObjectPtr_Private::Friend;
 	friend struct FObjectPtr;
@@ -773,6 +875,12 @@ namespace ObjectPtr_Private
 		{
 			return reinterpret_cast<T*>(UE::CoreUObject::Private::ResolveObjectHandleNoRead(Ptr.ObjectPtr.GetHandleRef()));
 		}
+
+		template <typename T>
+		FORCEINLINE static T* NoAccessTrackingGetNoResolve(const TObjectPtr<T>& Ptr)
+		{
+			return reinterpret_cast<T*>(UE::CoreUObject::Private::NoResolveObjectHandleNoRead(Ptr.ObjectPtr.GetHandleRef()));
+		}
 	};
 	
 	template <typename T>
@@ -802,12 +910,22 @@ namespace ObjectPtr_Private
 			return ObjectPtr_Private::Friend::NoAccessTrackingGet(ObjectPtr);
 		}
 
+		UE_INTERNAL T* GetNoResolve() const
+		{
+			return ObjectPtr_Private::Friend::NoAccessTrackingGetNoResolve(ObjectPtr);
+		}
+
 		explicit operator UPTRINT() const
 		{
 			return BitCast<UPTRINT>(Get());
 		}
 
 		TObjectPtr<T>& GetAccessTrackedObjectPtr() 
+		{
+			return ObjectPtr;
+		}
+
+		const TObjectPtr<T>& GetAccessTrackedObjectPtr() const
 		{
 			return ObjectPtr;
 		}
@@ -828,7 +946,7 @@ namespace ObjectPtr_Private
 }
 
 template <typename T>
-FORCEINLINE uint32 GetTypeHash(const TObjectPtr<T>& InObjectPtr)
+[[nodiscard]] FORCEINLINE uint32 GetTypeHash(const TObjectPtr<T>& InObjectPtr)
 {
 	return ObjectPtr_Private::Friend::GetPtrTypeHash(InObjectPtr);
 }
@@ -852,7 +970,7 @@ template <
 	typename U,
 	decltype(ObjectPtr_Private::IsObjectPtrEqual(std::declval<const TObjectPtr<T>&>(), std::declval<const U&>()))* = nullptr
 >
-FORCEINLINE bool operator==(const U& Other, const TObjectPtr<T>& Ptr)
+[[nodiscard]] FORCEINLINE bool operator==(const U& Other, const TObjectPtr<T>& Ptr)
 {
 	return ObjectPtr_Private::IsObjectPtrEqual(Ptr, Other);
 }
@@ -861,7 +979,7 @@ template <
 	typename U,
 	decltype(ObjectPtr_Private::IsObjectPtrEqual(std::declval<const TObjectPtr<T>&>(), std::declval<const U&>()))* = nullptr
 >
-FORCEINLINE bool operator!=(const U& Other, const TObjectPtr<T>& Ptr)
+[[nodiscard]] FORCEINLINE bool operator!=(const U& Other, const TObjectPtr<T>& Ptr)
 {
 	return !ObjectPtr_Private::IsObjectPtrEqual(Ptr, Other);
 }
@@ -890,41 +1008,41 @@ private:
 
 /** Used to allow the caller to provide a pointer to an incomplete type of T that has explicitly cast to a UObject. */
 template <typename T>
-TPrivateObjectPtr<T> MakeObjectPtrUnsafe(const UObject* Obj)
+[[nodiscard]] TPrivateObjectPtr<T> MakeObjectPtrUnsafe(const UObject* Obj)
 {
 	return TPrivateObjectPtr<T>{Obj};
 }
 
 template <typename T>
-TObjectPtr<T> ToObjectPtr(T* Obj)
+[[nodiscard]] TObjectPtr<T> ToObjectPtr(T* Obj)
 {
 	return TObjectPtr<T>{Obj};
 }
 
 template <typename T>
-FORCEINLINE T* ToRawPtr(const TObjectPtr<T>& Ptr)
+[[nodiscard]] FORCEINLINE T* ToRawPtr(const TObjectPtr<T>& Ptr)
 {
 	// NOTE: This is specifically not getting a reference to the internal pointer.
 	return Ptr.Get();
 }
 
 template <typename T>
-FORCEINLINE T* ToRawPtr(T* Ptr)
+[[nodiscard]] FORCEINLINE T* ToRawPtr(T* Ptr)
 {
 	return Ptr;
 }
 
 #if !UE_DEPRECATE_MUTABLE_TOBJECTPTR
 template <typename T, SIZE_T Size>
-UE_OBJPTR_DEPRECATED(5.3, "Mutable ToRawPtrArrayUnsafe() is deprecated. Use MutableView() or TArray<TObjectPtr<...>> instead.")
-FORCEINLINE T**
+UE_DEPRECATED(5.6, "Mutable ToRawPtrArrayUnsafe() is deprecated. Use MutableView() or TArray<TObjectPtr<...>> instead.")
+[[nodiscard]] FORCEINLINE T**
 ToRawPtrArrayUnsafe(TObjectPtr<T>(&ArrayOfPtr)[Size])
 {
 #if UE_WITH_OBJECT_HANDLE_LATE_RESOLVE || UE_WITH_OBJECT_HANDLE_TRACKING
 	for (TObjectPtr<T>& Item : ArrayOfPtr)
 	{
 		// NOTE: Relying on the fact that the TObjectPtr will cache the resolved pointer in place after calling Get.
-		Item.Get();
+		(void)Item.Get();
 		check(Item.IsResolved());
 	}
 #endif
@@ -934,7 +1052,7 @@ ToRawPtrArrayUnsafe(TObjectPtr<T>(&ArrayOfPtr)[Size])
 #endif
 
 template <typename T, SIZE_T Size>
-FORCEINLINE const T* const *
+[[nodiscard]] FORCEINLINE const T* const *
 ToRawPtrArray(const TObjectPtr<T>(&ArrayOfPtr)[Size])
 {
 #if UE_WITH_OBJECT_HANDLE_LATE_RESOLVE || UE_WITH_OBJECT_HANDLE_TRACKING
@@ -946,7 +1064,7 @@ ToRawPtrArray(const TObjectPtr<T>(&ArrayOfPtr)[Size])
 }
 
 template <typename T>
-FORCEINLINE T** ToRawPtrArrayUnsafe(T** ArrayOfPtr)
+[[nodiscard]] FORCEINLINE T** ToRawPtrArrayUnsafe(T** ArrayOfPtr)
 {
 	return ArrayOfPtr;
 }
@@ -958,17 +1076,17 @@ template <
 	UE_REQUIRES(TIsTArray_V<ArrayTypeNoRef>)
 >
 #if UE_DEPRECATE_MUTABLE_TOBJECTPTR
-const auto&
+[[nodiscard]] const auto&
 #else
-UE_OBJPTR_DEPRECATED(5.3, "Mutable ToRawPtrTArrayUnsafe() is deprecated. Use MutableView() or TArray<TObjectPtr<...>> instead.")
-decltype(auto)
+UE_DEPRECATED(5.6, "Mutable ToRawPtrTArrayUnsafe() is deprecated. Use MutableView() or TArray<TObjectPtr<...>> instead.")
+[[nodiscard]] decltype(auto)
 #endif
 ToRawPtrTArrayUnsafe(ArrayType&& Array)
 {
 	using ArrayElementType         = typename ArrayTypeNoRef::ElementType;
 	using ArrayAllocatorType       = typename ArrayTypeNoRef::AllocatorType;
 	using RawPointerType           = typename ObjectPtr_Private::TRawPointerType<ArrayElementType>::Type;
-	using QualifiedRawPointerType  = typename TCopyQualifiersFromTo<ArrayElementType, RawPointerType>::Type;
+	using QualifiedRawPointerType  = TCopyQualifiersFromTo_T<ArrayElementType, RawPointerType>;
 	using NewArrayType             = TArray<QualifiedRawPointerType, ArrayAllocatorType>;
 	using RefQualifiedNewArrayType = typename TCopyQualifiersAndRefsFromTo<ArrayType, NewArrayType>::Type;
 
@@ -981,6 +1099,8 @@ ToRawPtrTArrayUnsafe(ArrayType&& Array)
 }
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
+inline constexpr auto TContainerElementTypeCompatibility_DefaultOperatorFunc = [](auto& InIt) -> decltype(auto) { return *InIt; };
+
 template <typename T>
 struct TContainerElementTypeCompatibility<TObjectPtr<T>>
 {
@@ -989,12 +1109,12 @@ struct TContainerElementTypeCompatibility<TObjectPtr<T>>
 
 	template <typename IterBeginType, typename IterEndType, typename OperatorType = std::remove_reference_t<decltype(*std::declval<IterBeginType>())>& (*)(IterBeginType&)>
 	UE_OBJPTR_DEPRECATED(5.0, "Reinterpretation between ranges of one type to another type is deprecated.")
-	static void ReinterpretRange(IterBeginType Iter, IterEndType IterEnd, OperatorType Operator = [](IterBeginType& InIt) -> decltype(auto) { return *InIt; })
+	static void ReinterpretRange(IterBeginType Iter, IterEndType IterEnd, OperatorType Operator = TContainerElementTypeCompatibility_DefaultOperatorFunc)
 	{
 #if UE_WITH_OBJECT_HANDLE_LATE_RESOLVE || UE_WITH_OBJECT_HANDLE_TRACKING
 		while (Iter != IterEnd)
 		{
-			Operator(Iter).Get();
+			(void)Operator(Iter).Get();
 			check(Operator(Iter).IsResolved());
 			++Iter;
 		}
@@ -1003,7 +1123,7 @@ struct TContainerElementTypeCompatibility<TObjectPtr<T>>
 
 	template <typename IterBeginType, typename IterEndType, typename SizeType, typename OperatorType = std::remove_reference_t<decltype(*std::declval<IterBeginType>())>& (*)(IterBeginType&)>
 	UE_OBJPTR_DEPRECATED(5.0, "Reinterpretation between ranges of one type to another type is deprecated.")
-	static void ReinterpretRangeContiguous(IterBeginType Iter, IterEndType IterEnd, SizeType Size, OperatorType Operator = [](IterBeginType& InIt) -> decltype(auto) { return *InIt; })
+	static void ReinterpretRangeContiguous(IterBeginType Iter, IterEndType IterEnd, SizeType Size, OperatorType Operator = TContainerElementTypeCompatibility_DefaultOperatorFunc)
 	{
 #if UE_WITH_OBJECT_HANDLE_LATE_RESOLVE || UE_WITH_OBJECT_HANDLE_TRACKING
 		const TObjectPtr<T>* Begin = &*Iter;
@@ -1032,7 +1152,7 @@ struct TContainerElementTypeCompatibility<const TObjectPtr<T>>
 
 	template <typename IterBeginType, typename IterEndType, typename OperatorType = const std::remove_cv_t<std::remove_reference_t<decltype(*std::declval<IterBeginType>())>>&(*)(IterBeginType&)>
 	UE_OBJPTR_DEPRECATED(5.0, "Reinterpretation between ranges of one type to another type is deprecated.")
-	static void ReinterpretRange(IterBeginType Iter, IterEndType IterEnd, OperatorType Operator = [](IterBeginType& InIt) -> decltype(auto) { return *InIt; })
+	static void ReinterpretRange(IterBeginType Iter, IterEndType IterEnd, OperatorType Operator = TContainerElementTypeCompatibility_DefaultOperatorFunc)
 	{
 #if UE_WITH_OBJECT_HANDLE_LATE_RESOLVE || UE_WITH_OBJECT_HANDLE_TRACKING
 		while (Iter != IterEnd)
@@ -1046,7 +1166,7 @@ struct TContainerElementTypeCompatibility<const TObjectPtr<T>>
 
 	template <typename IterBeginType, typename IterEndType, typename SizeType, typename OperatorType = std::remove_reference_t<decltype(*std::declval<IterBeginType>())>& (*)(IterBeginType&)>
 	UE_OBJPTR_DEPRECATED(5.0, "Reinterpretation between ranges of one type to another type is deprecated.")
-	static void ReinterpretRangeContiguous(IterBeginType Iter, IterEndType IterEnd, SizeType Size, OperatorType Operator = [](IterBeginType& InIt) -> decltype(auto) { return *InIt; })
+	static void ReinterpretRangeContiguous(IterBeginType Iter, IterEndType IterEnd, SizeType Size, OperatorType Operator = TContainerElementTypeCompatibility_DefaultOperatorFunc)
 	{
 #if UE_WITH_OBJECT_HANDLE_LATE_RESOLVE || UE_WITH_OBJECT_HANDLE_TRACKING
 		const TObjectPtr<T>* Begin = &*Iter;
@@ -1104,9 +1224,18 @@ struct TCallTraits<TObjectPtr<T>> : public TCallTraitsBase<TObjectPtr<T>>
 
 
 template <typename T>
-FORCEINLINE TWeakObjectPtr<T> MakeWeakObjectPtr(TObjectPtr<T> Ptr)
+[[nodiscard]] FORCEINLINE TWeakObjectPtr<T> MakeWeakObjectPtr(TObjectPtr<T> Ptr)
 {
-	return TWeakObjectPtr<T>(Ptr);
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	if (Ptr.IsRemote())
+	{
+		return TWeakObjectPtr<T>(Ptr.GetRemoteId());
+	}
+	else
+#endif
+	{
+		return TWeakObjectPtr<T>(Ptr);
+	}
 }
 
 FORCEINLINE TObjectPtr<UObject>& FObjectPtr::ToTObjectPtr()
@@ -1133,7 +1262,7 @@ inline void Swap(T*& A, TObjectPtr<T>& B)
 
 /** Swap variants between TArray<TObjectPtr<T>> and TArray<T*> */
 #if !UE_DEPRECATE_MUTABLE_TOBJECTPTR
-UE_OBJPTR_DEPRECATED(5.3, "Swap between TObjectPtr arrays and raw pointer arrays is deprecated. Swap TArray<TObjectPtr<...>> values instead.")
+UE_DEPRECATED(5.6, "Swap between TObjectPtr arrays and raw pointer arrays is deprecated. Swap TArray<TObjectPtr<...>> values instead.")
 template <typename T>
 inline void Swap(TArray<TObjectPtr<T>>& A, TArray<T*>& B)
 {
@@ -1160,7 +1289,7 @@ inline void Exchange(T*& A, TObjectPtr<T>& B)
 
 #if !UE_DEPRECATE_MUTABLE_TOBJECTPTR
 /** Exchange variants between TArray<TObjectPtr<T>> and TArray<T*> */
-UE_OBJPTR_DEPRECATED(5.3, "Exchange between TObjectPtr arrays and raw pointer arrays is deprecated. Exchange TArray<TObjectPtr<...>> values instead.")
+UE_DEPRECATED(5.6, "Exchange between TObjectPtr arrays and raw pointer arrays is deprecated. Exchange TArray<TObjectPtr<...>> values instead.")
 template <typename T>
 inline void Exchange(TArray<TObjectPtr<T>>& A, TArray<T*>& B)
 {
@@ -1177,7 +1306,7 @@ inline void Exchange(TArray<T*>& A, TArray<TObjectPtr<T>>& B)
  * Returns a pointer to a valid object if the Test object passes IsValid() tests, otherwise null
  */
 template <typename T>
-T* GetValid(const TObjectPtr<T>& Test)
+[[nodiscard]] T* GetValid(const TObjectPtr<T>& Test)
 {
 	T* TestPtr = ToRawPtr(Test);
 	return IsValid(TestPtr) ? TestPtr : nullptr;
@@ -1266,7 +1395,7 @@ namespace UE::Core::Private // private facilities; not for direct use
 		static FORCEINLINE void PerformDecayActions(const TObjectPtr<T>& Value)
 		{
 #if UE_WITH_OBJECT_HANDLE_LATE_RESOLVE || UE_WITH_OBJECT_HANDLE_TRACKING
-			Value.Get();
+			(void)Value.Get();
 			check(Value.IsResolved());
 #endif
 		}
@@ -1323,7 +1452,7 @@ namespace UE::Core::Private // private facilities; not for direct use
 		static FORCEINLINE void PerformDecayActions(const TNonNullPtr<TObjectPtr<T>>& Value)
 		{
 #if UE_WITH_OBJECT_HANDLE_LATE_RESOLVE || UE_WITH_OBJECT_HANDLE_TRACKING
-			Value.GetRef().Get();
+			(void)Value.GetRef().Get();
 #endif
 		}
 	};
@@ -1663,13 +1792,13 @@ template <typename T,
 
 /* cast utilities; best avoided, use mostly for compatibility with existing code */
 template <typename To, typename From>
-FORCEINLINE To* StaticCastPtr(const TObjectPtr<From>& P)
+[[nodiscard]] FORCEINLINE To* StaticCastPtr(const TObjectPtr<From>& P)
 {
 	return static_cast<To*>(P.Get());
 }
 
 template <typename T>
-FORCEINLINE decltype(auto) ConstCast(const TObjectPtr<T>& P)
+[[nodiscard]] FORCEINLINE decltype(auto) ConstCast(const TObjectPtr<T>& P)
 {
 	return reinterpret_cast<TObjectPtr<std::remove_cv_t<T>>&>(const_cast<TObjectPtr<T>&>(P));
 }
@@ -1680,7 +1809,7 @@ class TNonNullPtr<TObjectPtr<ObjectType>>
 {
 public:
 	
-	FORCEINLINE TNonNullPtr(EDefaultConstructNonNullPtr)
+	[[nodiscard]] FORCEINLINE TNonNullPtr(EDefaultConstructNonNullPtr)
 		: Object(nullptr)
 	{	
 	}	
@@ -1688,7 +1817,7 @@ public:
 	/**
 	 * nullptr constructor - not allowed.
 	 */
-	FORCEINLINE TNonNullPtr(TYPE_OF_NULLPTR)
+	[[nodiscard]] FORCEINLINE TNonNullPtr(TYPE_OF_NULLPTR)
 	{
 		// Essentially static_assert(false), but this way prevents GCC/Clang from crying wolf by merely inspecting the function body
 		static_assert(sizeof(ObjectType) == 0, "Tried to initialize TNonNullPtr with a null pointer!");
@@ -1697,7 +1826,7 @@ public:
 	/**
 	 * Constructs a non-null pointer from the provided pointer. Must not be nullptr.
 	 */
-	FORCEINLINE TNonNullPtr(TObjectPtr<ObjectType> InObject)
+	[[nodiscard]] FORCEINLINE TNonNullPtr(TObjectPtr<ObjectType> InObject)
 		: Object(InObject)
 	{
 		ensureAlwaysMsgf(InObject, TEXT("Tried to initialize TNonNullPtr with a null pointer!"));
@@ -1710,7 +1839,7 @@ public:
 		typename OtherObjectType
 		UE_REQUIRES(std::is_convertible_v<OtherObjectType*, ObjectType*>)
 	>
-	FORCEINLINE TNonNullPtr(const TNonNullPtr<OtherObjectType>& Other)
+	[[nodiscard]] FORCEINLINE TNonNullPtr(const TNonNullPtr<OtherObjectType>& Other)
 		: Object(Other.Object)
 	{
 	}
@@ -1751,7 +1880,7 @@ public:
 	/**
 	 * Returns the internal pointer
 	 */
-	FORCEINLINE operator ObjectType*() const
+	[[nodiscard]] FORCEINLINE operator ObjectType*() const
 	{
 		ensureMsgf(Object, TEXT("Tried to access null pointer!"));
 		return Object;
@@ -1760,7 +1889,7 @@ public:
 	/**
 	 * Returns the internal pointer
 	 */
-	FORCEINLINE ObjectType* Get() const
+	[[nodiscard]] FORCEINLINE ObjectType* Get() const
 	{
 		ensureMsgf(Object, TEXT("Tried to access null pointer!"));
 		return Object;
@@ -1769,7 +1898,7 @@ public:
 	/**
 	 * Dereference operator returns a reference to the object this pointer points to
 	 */
-	FORCEINLINE ObjectType& operator*() const
+	[[nodiscard]] FORCEINLINE ObjectType& operator*() const
 	{
 		ensureMsgf(Object, TEXT("Tried to access null pointer!"));
 		return *Object;
@@ -1778,25 +1907,25 @@ public:
 	/**
 	 * Arrow operator returns a pointer to this pointer's object
 	 */
-	FORCEINLINE ObjectType* operator->() const
+	[[nodiscard]] FORCEINLINE ObjectType* operator->() const
 	{
 		ensureMsgf(Object, TEXT("Tried to access null pointer!"));
 		return Object;
 	}
 
-	FORCEINLINE const TObjectPtr<ObjectType>& GetRef() const
+	[[nodiscard]] FORCEINLINE const TObjectPtr<ObjectType>& GetRef() const
 	{
 		ensureMsgf(Object, TEXT("Tried to access null pointer!"));		
 		return Object;
 	}
 	
-	FORCEINLINE TObjectPtr<ObjectType>& GetRef() 
+	[[nodiscard]] FORCEINLINE TObjectPtr<ObjectType>& GetRef() 
 	{
 		ensureMsgf(Object, TEXT("Tried to access null pointer!"));		
 		return Object;
 	}	
 
-	FORCEINLINE bool IsInitialized() const
+	[[nodiscard]] FORCEINLINE bool IsInitialized() const
 	{
 		return Object != nullptr;
 	}
@@ -1807,6 +1936,10 @@ public:
 	explicit operator bool() const = delete;
 
 private:
+	friend FORCEINLINE uint32 GetTypeHash(const TNonNullPtr& InPtr)
+	{
+		return GetTypeHash(InPtr.Object);
+	}
 
 	/** The object we're holding a reference to. */
 	TObjectPtr<ObjectType> Object;

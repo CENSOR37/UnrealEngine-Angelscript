@@ -16,6 +16,7 @@
 #include "Async/ParallelFor.h"
 #include "Async/WordMutex.h"
 #include "Async/UniqueLock.h"
+#include "CollectionManagerModule.h"
 #include "ContentBrowserCommands.h"
 #include "ContentBrowserConfig.h"
 #include "ContentBrowserDataDragDropOp.h"
@@ -46,6 +47,9 @@
 #include "HAL/FileManager.h"
 #include "HAL/PlatformApplicationMisc.h"
 #include "IAssetTools.h"
+#include "ICollectionContainer.h"
+#include "ICollectionManager.h"
+#include "ICollectionSource.h"
 #include "IContentBrowserDataModule.h"
 #include "Materials/Material.h"
 #include "Misc/CommandLine.h"
@@ -68,6 +72,7 @@
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SComboButton.h"
 #include "Widgets/Layout/SScrollBorder.h"
+#include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Layout/SSplitter.h"
 #include "Widgets/Notifications/SProgressBar.h"
 #include "Widgets/SOverlay.h"
@@ -85,6 +90,14 @@
 #else
 	#define checkAssetList(cond)
 #endif
+
+static bool bEnableGridTileSwitch = false;
+static FAutoConsoleVariableRef CVarEnableGridTileSwitch(
+	TEXT("ContentBrowser.EnableGridTileSwitch"),
+	bEnableGridTileSwitch,
+	TEXT("If true Grid and List view will switch between each other when reaching certain size.\n"
+	"List > Huge -> Grid.\n"
+	"Grid < Tiny -> List."));
 
 namespace UE::AssetView
 {
@@ -200,6 +213,40 @@ namespace UE::AssetView
 	}
 }
 
+FAssetViewDragAndDropExtender::FPayload::FPayload(TSharedPtr<FDragDropOperation> InDragDropOp, const TArray<FName>& InPackagePaths, const TArray<FCollectionRef>& InCollectionSources)
+	: DragDropOp(MoveTemp(InDragDropOp))
+	, TempCollectionSources()
+	, TempCollections()
+	, PackagePaths(InPackagePaths)
+	, CollectionSources(InCollectionSources)
+	, Collections(TempCollections)
+{
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	// Fill out deprecated Collections with game project Collections for backwards compatibility.
+	Algo::TransformIf(
+		CollectionSources,
+		TempCollections,
+		[](const FCollectionRef& Collection) { return Collection.Container == FCollectionManagerModule::GetModule().Get().GetProjectCollectionContainer(); },
+		[](const FCollectionRef& Collection) { return FCollectionNameType(Collection.Name, Collection.Type); });
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+
+FAssetViewDragAndDropExtender::FPayload::FPayload(TSharedPtr<FDragDropOperation> InDragDropOp, const TArray<FName>& InPackagePaths, const TArray<FCollectionNameType>& InCollections)
+	: DragDropOp(MoveTemp(InDragDropOp))
+	, TempCollectionSources()
+	, TempCollections()
+	, PackagePaths(InPackagePaths)
+	, CollectionSources(TempCollectionSources)
+	, Collections(InCollections)
+{
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	TempCollectionSources.Reserve(Collections.Num());
+	Algo::Transform(
+		Collections,
+		TempCollectionSources,
+		[](const FCollectionNameType& Collection) { return FCollectionRef(FCollectionManagerModule::GetModule().Get().GetProjectCollectionContainer(), Collection); });
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
 
 FText SAssetView::ThumbnailSizeToDisplayName(EThumbnailSize InSize)
 {
@@ -231,10 +278,13 @@ public:
 		, FolderFilter()
 		, bDisplayEmptyFolders(AssetView->IsShowingEmptyFolders())
 	{
-		if (!bDisplayEmptyFolders)
+		if (bDisplayEmptyFolders)
 		{
-			FolderFilter = FContentBrowserFolderContentsFilter{};
-			FolderFilter->ItemCategoryFilter = InAssetView->DetermineItemCategoryFilter();
+			FolderFilter.HideFolderIfEmptyFilter = ContentBrowserData->CreateHideFolderIfEmptyFilter();
+		}
+		else
+		{
+			FolderFilter.ItemCategoryFilter = InAssetView->DetermineItemCategoryFilter();
 		}
 	}
 
@@ -294,7 +344,7 @@ public:
 private:
 	SAssetView* AssetView = nullptr;
 	UContentBrowserDataSubsystem* ContentBrowserData = nullptr;
-	TOptional<FContentBrowserFolderContentsFilter> FolderFilter;
+	FContentBrowserFolderContentsFilter FolderFilter;
 	const bool bDisplayEmptyFolders = true;
 };
 
@@ -344,7 +394,7 @@ public:
 	 * @param bAllowItemRecycling Whether or not to allow reuse of items and therefore widgets. 
 	 * 	Setting to false can avoid lots of time firing modification delegates for recursive searches.
 	 */
-	void RefreshItemsFromBackend(const FSourcesData& SourcesData, const FContentBrowserDataFilter& DataFilter, bool bAllowItemRecycling);
+	void RefreshItemsFromBackend(const FAssetViewContentSources& ContentSources, const FContentBrowserDataFilter& DataFilter, bool bAllowItemRecycling);
 	
 	/** 
 	 * Find an FAssetViewItem containing the given content browser data if one exists.
@@ -1080,16 +1130,19 @@ void SAssetView::Construct( const FArguments& InArgs )
 	ContentBrowserData->OnItemDataDiscoveryComplete().AddSP(this, &SAssetView::HandleItemDataDiscoveryComplete);
 	FilterCacheID.Initialaze(ContentBrowserData);
 
-	FCollectionManagerModule& CollectionManagerModule = FCollectionManagerModule::GetModule();
-	CollectionManagerModule.Get().OnAssetsAddedToCollection().AddSP( this, &SAssetView::OnAssetsAddedToCollection );
-	CollectionManagerModule.Get().OnAssetsRemovedFromCollection().AddSP( this, &SAssetView::OnAssetsRemovedFromCollection );
-	CollectionManagerModule.Get().OnCollectionRenamed().AddSP( this, &SAssetView::OnCollectionRenamed );
-	CollectionManagerModule.Get().OnCollectionUpdated().AddSP( this, &SAssetView::OnCollectionUpdated );
-
 	// Listen for when view settings are changed
 	UContentBrowserSettings::OnSettingChanged().AddSP(this, &SAssetView::HandleSettingChanged);
 
-	ThumbnailSize = InArgs._InitialThumbnailSize;
+	ThumbnailSizes = TMap<EAssetViewType::Type, EThumbnailSize>
+	{
+		{EAssetViewType::List, InArgs._InitialThumbnailSize},
+		{EAssetViewType::Tile, InArgs._InitialThumbnailSize},
+		// Force only the column default to be tiny like the older CB
+		{EAssetViewType::Column, EThumbnailSize::Tiny},
+		{EAssetViewType::Custom, InArgs._InitialThumbnailSize},
+		// Set a default for this case even though it should never land here
+		{EAssetViewType::MAX, InArgs._InitialThumbnailSize}
+	};
 
 	// Get desktop metrics
 	FDisplayMetrics DisplayMetrics;
@@ -1104,27 +1157,37 @@ void SAssetView::Construct( const FArguments& InArgs )
 	// Use the shared ThumbnailPool for the rendering of thumbnails
 	AssetThumbnailPool = UThumbnailManager::Get().GetSharedThumbnailPool();
 	NumOffscreenThumbnails = 64;
-	ListViewThumbnailResolution = 128;
-	ListViewThumbnailSize = 64;
-	ListViewThumbnailPadding = 4;
+	ListViewThumbnailResolution = 256;
+	ListViewThumbnailPadding = UE::Editor::ContentBrowser::IsNewStyleEnabled() ? 2 : 4;
 	TileViewThumbnailResolution = 256;
+	TileViewThumbnailPadding = 9;
 
 	// Max Size for the thumbnail
-#if UE_CONTENTBROWSER_NEW_STYLE
-	constexpr int32 MaxTileViewThumbnailSize = 160;
-#else
-	constexpr int32 MaxTileViewThumbnailSize = 150;
-#endif
+	const int32 MaxTileViewThumbnailSize = UE::Editor::ContentBrowser::IsNewStyleEnabled() ? 160 : 150;
 
 	TileViewThumbnailSize = MaxTileViewThumbnailSize;
 
-	TileViewThumbnailPadding = 9;
+	const int32 MaxListViewThumbnailViewSize = UE::Editor::ContentBrowser::IsNewStyleEnabled() ? 160 : 64;
+
+	ListViewThumbnailSize = MaxListViewThumbnailViewSize;
 
 	TileViewNameHeight = 50;
+
+	// Need to assign the ViewType before updating the ThumbnailSizeValue
+	if (InArgs._InitialViewType >= 0 && InArgs._InitialViewType < EAssetViewType::MAX)
+	{
+		CurrentViewType = InArgs._InitialViewType;
+	}
+	else
+	{
+		CurrentViewType = EAssetViewType::Tile;
+	}
 
 	UpdateThumbnailSizeValue();
 	MinThumbnailScale = 0.2f * ThumbnailScaleRangeScalar;
 	MaxThumbnailScale = 1.9f * ThumbnailScaleRangeScalar;
+
+	SortManager = MakeShared<FAssetViewSortManager>();
 
 	bCanShowClasses = InArgs._CanShowClasses;
 
@@ -1139,7 +1202,6 @@ void SAssetView::Construct( const FArguments& InArgs )
 	bCanShowDevelopersFolder = InArgs._CanShowDevelopersFolder;
 
 	bCanShowFavorites = InArgs._CanShowFavorites;
-	bCanDockCollections = InArgs._CanDockCollections;
 
 	SelectionMode = InArgs._SelectionMode;
 
@@ -1156,7 +1218,40 @@ void SAssetView::Construct( const FArguments& InArgs )
 	bShouldNotifyNextAssetSync = true;
 	CurrentThumbnailSize = TileViewThumbnailSize;
 
-	SourcesData = InArgs._InitialSourcesData;
+	ContentSources = InArgs._InitialContentSources;
+
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	if (ContentSources.IsEmpty() && !InArgs._InitialSourcesData.IsEmpty())
+	{
+		// Fall back to the InitialSourcesData field for backwards compatibility.
+
+		TArray<FCollectionRef> Collections;
+		Collections.Reserve(InArgs._InitialSourcesData.Collections.Num());
+		Algo::Transform(
+			InArgs._InitialSourcesData.Collections,
+			Collections,
+			[](const FCollectionNameType& Collection) { return FCollectionRef(FCollectionManagerModule::GetModule().Get().GetProjectCollectionContainer(), Collection); });
+
+		ContentSources = FAssetViewContentSources(InArgs._InitialSourcesData.VirtualPaths, MoveTemp(Collections));
+
+		ContentSources.OnEnumerateCustomSourceItemDatas = InArgs._InitialSourcesData.OnEnumerateCustomSourceItemDatas;
+		ContentSources.bIncludeVirtualPaths = InArgs._InitialSourcesData.IsIncludingVirtualPaths();
+	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+	TSet<TSharedPtr<ICollectionContainer>> UniqueCollectionContainers;
+	for (const FCollectionRef& Collection : ContentSources.GetCollections())
+	{
+		bool bIsAlreadyInSet = false;
+		UniqueCollectionContainers.Add(Collection.Container, &bIsAlreadyInSet);
+		if (!bIsAlreadyInSet)
+		{
+			Collection.Container->OnAssetsAddedToCollection().AddSP(this, &SAssetView::OnAssetsAddedToCollection);
+			Collection.Container->OnAssetsRemovedFromCollection().AddSP(this, &SAssetView::OnAssetsRemovedFromCollection);
+			Collection.Container->OnCollectionRenamed().AddSP(this, &SAssetView::OnCollectionRenamed);
+			Collection.Container->OnCollectionUpdated().AddSP(this, &SAssetView::OnCollectionUpdated);
+		}
+	}
 	BackendFilter = InArgs._InitialBackendFilter;
 
 	FrontendFilters = InArgs._FrontendFilters;
@@ -1192,20 +1287,12 @@ void SAssetView::Construct( const FArguments& InArgs )
 	bAllowDragging = InArgs._AllowDragging;
 	bAllowFocusOnSync = InArgs._AllowFocusOnSync;
 	HiddenColumnNames = DefaultHiddenColumnNames = InArgs._HiddenColumnNames;
+	ListHiddenColumnNames = DefaultListHiddenColumnNames = InArgs._ListHiddenColumnNames;
 	CustomColumns = InArgs._CustomColumns;
 	OnSearchOptionsChanged = InArgs._OnSearchOptionsChanged;
 	bShowPathViewFilters = InArgs._bShowPathViewFilters;
 	OnExtendAssetViewOptionsMenuContext = InArgs._OnExtendAssetViewOptionsMenuContext;
 	AssetViewOptionsProfile = InArgs._AssetViewOptionsProfile;
-	
-	if ( InArgs._InitialViewType >= 0 && InArgs._InitialViewType < EAssetViewType::MAX )
-	{
-		CurrentViewType = InArgs._InitialViewType;
-	}
-	else
-	{
-		CurrentViewType = EAssetViewType::Tile;
-	}
 
 	bPendingSortFilteredItems = false;
 	bQuickFrontendListRefreshRequested = false;
@@ -1293,8 +1380,7 @@ void SAssetView::Construct( const FArguments& InArgs )
 			.VAlign(VAlign_Fill)
 			[
 				SAssignNew(ViewContainer, SBox)
-				.Padding(6.0f)
-
+				.Padding(UE::Editor::ContentBrowser::IsNewStyleEnabled() ? FMargin(6.0f, 0.0f) : 6.0f)
 			]
 
 			+ SOverlay::Slot()
@@ -1302,12 +1388,17 @@ void SAssetView::Construct( const FArguments& InArgs )
 			.VAlign(VAlign_Center)
 			.Padding(FMargin(0, 14, 0, 0))
 			[
-				// A warning to display when there are no assets to show
-				SNew( STextBlock )
-				.Justification( ETextJustify::Center )
-				.Text( this, &SAssetView::GetAssetShowWarningText )
+				SNew(SScrollBox)
 				.Visibility( this, &SAssetView::IsAssetShowWarningTextVisible )
-				.AutoWrapText( true )
+				+SScrollBox::Slot()
+				[
+					// A warning to display when there are no assets to show
+					SNew( STextBlock )
+					.Justification( ETextJustify::Center )
+					.Text( this, &SAssetView::GetAssetShowWarningText )
+					.Visibility( this, &SAssetView::IsAssetShowWarningTextVisible )
+					.AutoWrapText( true )
+				]
 			]
 
 			+ SOverlay::Slot()
@@ -1370,53 +1461,58 @@ void SAssetView::Construct( const FArguments& InArgs )
 
 	if (InArgs._ShowBottomToolbar)
 	{
-		// Bottom panel
-		VerticalBox->AddSlot()
-		.AutoHeight()
-		[
-			SNew(SHorizontalBox)
+		const TSharedRef<SHorizontalBox> BottomToolBarBox = SNew(SHorizontalBox);
 
+		if (!UE::Editor::ContentBrowser::IsNewStyleEnabled())
+		{
 			// Asset count
-			+SHorizontalBox::Slot()
+			BottomToolBarBox->AddSlot()
 			.FillWidth(1.f)
 			.VAlign(VAlign_Center)
 			.Padding(8, 5)
 			[
 				SNew(STextBlock)
 				.Text(this, &SAssetView::GetAssetCountText)
-			]
+			];
+		}
 
-			// View mode combo button
-			+SHorizontalBox::Slot()
-			.AutoWidth()
+		// View mode combo button
+		BottomToolBarBox->AddSlot()
+		.AutoWidth()
+		[
+			SNew(SComboButton)
+			.Visibility(InArgs._ShowViewOptions ? EVisibility::Visible : EVisibility::Collapsed)
+			.ContentPadding(0.f)
+			.ButtonStyle( FAppStyle::Get(), "ToggleButton" ) // Use the tool bar item style for this button
+			.OnGetMenuContent( this, &SAssetView::GetViewButtonContent )
+			.ButtonContent()
 			[
-				SNew(SComboButton)
-				.Visibility(InArgs._ShowViewOptions ? EVisibility::Visible : EVisibility::Collapsed)
-				.ContentPadding(0.f)
-				.ButtonStyle( FAppStyle::Get(), "ToggleButton" ) // Use the tool bar item style for this button
-				.OnGetMenuContent( this, &SAssetView::GetViewButtonContent )
-				.ButtonContent()
+				SNew(SHorizontalBox)
+
+				+SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
 				[
-					SNew(SHorizontalBox)
- 
-					+SHorizontalBox::Slot()
-					.AutoWidth()
-					.VAlign(VAlign_Center)
-					[
-						SNew(SImage)
-						.Image( FAppStyle::GetBrush("GenericViewButton") )
-					]
- 
-					+SHorizontalBox::Slot()
-					.AutoWidth()
-					.Padding(2.f, 0.f, 0.f, 0.f)
-					.VAlign(VAlign_Center)
-					[
-						SNew(STextBlock)
-						.Text( LOCTEXT("ViewButton", "View Options") )
-					]
+					SNew(SImage)
+					.Image( FAppStyle::GetBrush("GenericViewButton") )
+				]
+
+				+SHorizontalBox::Slot()
+				.AutoWidth()
+				.Padding(2.f, 0.f, 0.f, 0.f)
+				.VAlign(VAlign_Center)
+				[
+					SNew(STextBlock)
+					.Text( LOCTEXT("ViewButton", "View Options") )
 				]
 			]
+		];
+
+		// Bottom panel
+		VerticalBox->AddSlot()
+		.AutoHeight()
+		[
+			BottomToolBarBox
 		];
 	}
 
@@ -1435,10 +1531,10 @@ void SAssetView::Construct( const FArguments& InArgs )
 	// is a good idea. 
 	if (CurrentViewType == EAssetViewType::Column && bSortByPathInColumnView)
 	{
-		SortManager.SetSortColumnId(EColumnSortPriority::Primary, SortManager.PathColumnId);
-		SortManager.SetSortColumnId(EColumnSortPriority::Secondary, SortManager.NameColumnId);
-		SortManager.SetSortMode(EColumnSortPriority::Primary, EColumnSortMode::Ascending);
-		SortManager.SetSortMode(EColumnSortPriority::Secondary, EColumnSortMode::Ascending);
+		SortManager->SetSortColumnId(EColumnSortPriority::Primary, SortManager->PathColumnId);
+		SortManager->SetSortColumnId(EColumnSortPriority::Secondary, SortManager->NameColumnId);
+		SortManager->SetSortMode(EColumnSortPriority::Primary, EColumnSortMode::Ascending);
+		SortManager->SetSortMode(EColumnSortPriority::Secondary, EColumnSortMode::Ascending);
 		SortList();
 	}
 }
@@ -1452,17 +1548,92 @@ TOptional< float > SAssetView::GetIsWorkingProgressBarState() const
 	return 0.0f;
 }
 
-void SAssetView::SetSourcesData(const FSourcesData& InSourcesData)
+void SAssetView::SetContentSources(const FAssetViewContentSources& InContentSources)
 {
+	TSet<TSharedPtr<ICollectionContainer>> OldCollectionContainers;
+	for (const FCollectionRef& Collection : ContentSources.GetCollections())
+	{
+		OldCollectionContainers.Add(Collection.Container);
+	}
+
 	// Update the path and collection lists
-	SourcesData = InSourcesData;
+	ContentSources = InContentSources;
+
+	TSet<TSharedPtr<ICollectionContainer>> NewCollectionContainers;
+	for (const FCollectionRef& Collection : ContentSources.GetCollections())
+	{
+		NewCollectionContainers.Add(Collection.Container);
+	}
+
+	for (const TSharedPtr<ICollectionContainer>& CollectionContainer : NewCollectionContainers)
+	{
+		if (OldCollectionContainers.Remove(CollectionContainer))
+		{
+			continue;
+		}
+
+		CollectionContainer->OnAssetsAddedToCollection().AddSP(this, &SAssetView::OnAssetsAddedToCollection);
+		CollectionContainer->OnAssetsRemovedFromCollection().AddSP(this, &SAssetView::OnAssetsRemovedFromCollection);
+		CollectionContainer->OnCollectionRenamed().AddSP(this, &SAssetView::OnCollectionRenamed);
+		CollectionContainer->OnCollectionUpdated().AddSP(this, &SAssetView::OnCollectionUpdated);
+	}
+
+	for (const TSharedPtr<ICollectionContainer>& CollectionContainer : OldCollectionContainers)
+	{
+		CollectionContainer->OnAssetsAddedToCollection().RemoveAll(this);
+		CollectionContainer->OnAssetsRemovedFromCollection().RemoveAll(this);
+		CollectionContainer->OnCollectionRenamed().RemoveAll(this);
+		CollectionContainer->OnCollectionUpdated().RemoveAll(this);
+	}
+
 	RequestSlowFullListRefresh();
 	ClearSelection();
 }
 
-const FSourcesData& SAssetView::GetSourcesData() const
+void SAssetView::SetSourcesData(const FSourcesData& InSourcesData)
 {
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
+	TArray<FCollectionRef> Collections;
+	Collections.Reserve(InSourcesData.Collections.Num());
+	Algo::Transform(
+		InSourcesData.Collections,
+		Collections,
+		[](const FCollectionNameType& Collection) { return FCollectionRef(FCollectionManagerModule::GetModule().Get().GetProjectCollectionContainer(), Collection); });
+
+	FAssetViewContentSources NewContentSources(InSourcesData.VirtualPaths, MoveTemp(Collections));
+
+	NewContentSources.OnEnumerateCustomSourceItemDatas = InSourcesData.OnEnumerateCustomSourceItemDatas;
+	NewContentSources.bIncludeVirtualPaths = InSourcesData.IsIncludingVirtualPaths();
+
+	SetContentSources(NewContentSources);
+
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+}
+
+const FAssetViewContentSources& SAssetView::GetContentSources() const
+{
+	return ContentSources;
+}
+
+FSourcesData SAssetView::GetSourcesData() const
+{
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+
+	FSourcesData SourcesData;
+
+	SourcesData.VirtualPaths = ContentSources.GetVirtualPaths();
+	Algo::TransformIf(
+		ContentSources.GetCollections(),
+		SourcesData.Collections,
+		[](const FCollectionRef& Collection) { return Collection.Container == FCollectionManagerModule::GetModule().Get().GetProjectCollectionContainer(); },
+		[](const FCollectionRef& Collection) { return FCollectionNameType(Collection.Name, Collection.Type); });
+	SourcesData.OnEnumerateCustomSourceItemDatas = ContentSources.OnEnumerateCustomSourceItemDatas;
+	SourcesData.bIncludeVirtualPaths = ContentSources.IsIncludingVirtualPaths();
+
 	return SourcesData;
+	
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 bool SAssetView::IsAssetPathSelected() const
@@ -1470,8 +1641,8 @@ bool SAssetView::IsAssetPathSelected() const
 	UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem();
 
 	TArray<FName> InternalPaths;
-	InternalPaths.Reserve(SourcesData.VirtualPaths.Num());
-	for (const FName& VirtualPath : SourcesData.VirtualPaths)
+	InternalPaths.Reserve(ContentSources.GetVirtualPaths().Num());
+	for (const FName& VirtualPath : ContentSources.GetVirtualPaths())
 	{
 		FName ConvertedPath;
 		if (ContentBrowserData->TryConvertVirtualPath(VirtualPath, ConvertedPath) == EContentBrowserPathType::Internal)
@@ -1603,7 +1774,7 @@ void SAssetView::BeginCreateDeferredItem()
 		DeferredItemToCreate->bWasAddedToView = true;
 
 		FilteredAssetItems.Insert(NewItem, 0);
-		SortManager.SortList(FilteredAssetItems, MajorityAssetType, CustomColumns);
+		SortManager->SortList(FilteredAssetItems, MajorityAssetType, CustomColumns);
 
 		SetSelection(NewItem);
 		RequestScrollIntoView(NewItem);
@@ -1623,6 +1794,7 @@ FContentBrowserItem SAssetView::EndCreateDeferredItem(const TSharedPtr<FAssetVie
 		// Remove the temporary item before we do any work to ensure the new item creation is not prevented
 		Items->RemoveItem(InItem);
 		FilteredAssetItems.Remove(InItem);
+		RequestQuickFrontendListRefresh();
 		RefreshList();
 
 		// If not finalizing then we just discard the temporary
@@ -1716,14 +1888,14 @@ void SAssetView::SyncToSelection( const bool bFocusOnSync )
 
 void SAssetView::ApplyHistoryData( const FHistoryData& History )
 {
-	SetSourcesData(History.SourcesData);
+	SetContentSources(History.ContentSources);
 	PendingSyncItems = History.SelectionData;
 	bPendingFocusOnSync = true;
 }
 
 TArray<TSharedPtr<FAssetViewItem>> SAssetView::GetSelectedViewItems() const
 {
-	switch ( GetCurrentViewType() )
+	switch (GetCurrentViewType())
 	{
 		case EAssetViewType::List: return ListView->GetSelectedItems();
 		case EAssetViewType::Tile: return TileView->GetSelectedItems();
@@ -1824,9 +1996,30 @@ void SAssetView::RequestQuickFrontendListRefresh()
 	bQuickFrontendListRefreshRequested = true;
 }
 
-FString SAssetView::GetThumbnailScaleSettingPath(const FString& SettingsString) const
+FString SAssetView::GetThumbnailScaleSettingPath(const FString& SettingsString, const FString& InViewTypeString) const
 {
-	return SettingsString + TEXT(".ThumbnailSize");
+	return SettingsString + TEXT(".ThumbnailSize") + InViewTypeString;
+}
+
+void SAssetView::LoadScaleSetting(const FString& IniFilename, const FString& IniSection, const FString& SettingsString, const FString& InViewTypeString, EThumbnailSize& OutThumbnailSize)
+{
+	int32 ThumbnailSizeConfig = (int32)EThumbnailSize::Medium;
+	if (GConfig->GetInt(*IniSection, *GetThumbnailScaleSettingPath(SettingsString, InViewTypeString), ThumbnailSizeConfig, IniFilename))
+	{
+		// Clamp value to normal range and update state
+		ThumbnailSizeConfig = FMath::Clamp<int32>(ThumbnailSizeConfig, 0, (int32)EThumbnailSize::MAX-1);
+
+		// TODO: Remove this afterwards, current CB should hide new size
+		if (!UE::Editor::ContentBrowser::IsNewStyleEnabled())
+		{
+			if ((EThumbnailSize)ThumbnailSizeConfig == EThumbnailSize::XLarge)
+			{
+				ThumbnailSizeConfig -= 1;
+			}
+		}
+
+		OutThumbnailSize = (EThumbnailSize)ThumbnailSizeConfig;
+	}
 }
 
 FString SAssetView::GetCurrentViewTypeSettingPath(const FString& SettingsString) const
@@ -1836,43 +2029,63 @@ FString SAssetView::GetCurrentViewTypeSettingPath(const FString& SettingsString)
 
 void SAssetView::SaveSettings(const FString& IniFilename, const FString& IniSection, const FString& SettingsString) const
 {
-	GConfig->SetInt(*IniSection, *GetThumbnailScaleSettingPath(SettingsString), (int32)ThumbnailSize, IniFilename);
+	// ThumbnailSize saves
+	GConfig->SetInt(*IniSection, *GetThumbnailScaleSettingPath(SettingsString, GridViewSpecifier), (int32)ThumbnailSizes[EAssetViewType::Tile], IniFilename);
+	GConfig->SetInt(*IniSection, *GetThumbnailScaleSettingPath(SettingsString, ListViewSpecifier), (int32)ThumbnailSizes[EAssetViewType::List], IniFilename);
+	GConfig->SetInt(*IniSection, *GetThumbnailScaleSettingPath(SettingsString, CustomViewSpecifier), (int32)ThumbnailSizes[EAssetViewType::Custom], IniFilename);
+
+	// Save the ThumbnailSize config for the ColumnView only in the new CB
+	if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+	{
+		GConfig->SetInt(*IniSection, *GetThumbnailScaleSettingPath(SettingsString, ColumnViewSpecifier), (int32)ThumbnailSizes[EAssetViewType::Column], IniFilename);
+	}
+
 	GConfig->SetInt(*IniSection, *GetCurrentViewTypeSettingPath(SettingsString), CurrentViewType, IniFilename);
 	GConfig->SetFloat(*IniSection, *(SettingsString + TEXT(".ZoomScale")), ZoomScale, IniFilename);
 
 	GConfig->SetArray(*IniSection, *(SettingsString + TEXT(".HiddenColumns")), HiddenColumnNames, IniFilename);
+	if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+	{
+		// Used to discern if at some point the ColumnVisibility changed, if true the LoadedColumns will always be used instead
+		GConfig->SetBool(*IniSection, *(SettingsString + TEXT(".ListViewColumnsManuallyChangedOnce")), bListViewColumnsManuallyChangedOnce, IniFilename);
+		GConfig->SetBool(*IniSection, *(SettingsString + TEXT(".ColumnViewColumnsManuallyChangedOnce")), bColumnViewColumnsManuallyChangedOnce, IniFilename);
+
+		// ListView HiddenColumns
+		GConfig->SetArray(*IniSection, *(SettingsString + TEXT(".ListHiddenColumns")), ListHiddenColumnNames, IniFilename);
+	}
 }
 
 void SAssetView::LoadSettings(const FString& IniFilename, const FString& IniSection, const FString& SettingsString)
 {
-	int32 ThumbnailSizeConfig = (int32)EThumbnailSize::Medium;
-	if ( GConfig->GetInt(*IniSection, *GetThumbnailScaleSettingPath(SettingsString), ThumbnailSizeConfig, IniFilename) )
-	{
-		// Clamp value to normal range and update state
-		ThumbnailSizeConfig = FMath::Clamp<int32>(ThumbnailSizeConfig, 0, (int32)EThumbnailSize::MAX-1);
+	// Set the LoadSetting flag to true
+	TGuardValue<bool> ScopeGuard(bLoadingSettings, true);
 
-		// TODO: Remove this afterwards, current CB should hide new size
-#if !UE_CONTENTBROWSER_NEW_STYLE
-		if ((EThumbnailSize)ThumbnailSizeConfig == EThumbnailSize::XLarge)
-		{
-			ThumbnailSizeConfig -= 1;
-		}
-#endif
-		ThumbnailSize = (EThumbnailSize) ThumbnailSizeConfig;
-		// Set the thumbnail value here after the Size enum is retrieved from the config
-		UpdateThumbnailSizeValue();
+	// ThumbnailSize loadings
+	LoadScaleSetting(IniFilename, *IniSection, SettingsString, GridViewSpecifier, ThumbnailSizes[EAssetViewType::Tile]);
+	LoadScaleSetting(IniFilename, *IniSection, SettingsString, ListViewSpecifier, ThumbnailSizes[EAssetViewType::List]);
+	LoadScaleSetting(IniFilename, *IniSection, SettingsString, CustomViewSpecifier, ThumbnailSizes[EAssetViewType::Custom]);
+
+	// Load the ThumbnailSize config for the ColumnView only in the new CB
+	if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+	{
+		LoadScaleSetting(IniFilename, *IniSection, SettingsString, ColumnViewSpecifier, ThumbnailSizes[EAssetViewType::Column]);
 	}
 
 	int32 ViewType = EAssetViewType::Tile;
-	if ( GConfig->GetInt(*IniSection, *GetCurrentViewTypeSettingPath(SettingsString), ViewType, IniFilename) )
+	if (GConfig->GetInt(*IniSection, *GetCurrentViewTypeSettingPath(SettingsString), ViewType, IniFilename))
 	{
 		// Clamp value to normal range and update state
-		if ( ViewType < 0 || ViewType >= EAssetViewType::MAX)
+		if (ViewType < 0 || ViewType >= EAssetViewType::MAX)
 		{
 			ViewType = EAssetViewType::Tile;
 		}
-		SetCurrentViewType( (EAssetViewType::Type)ViewType );
+
+		SetCurrentViewType((EAssetViewType::Type)ViewType);
 	}
+
+	// Update the size value after loading the config of the CurrentViewType and the sizes
+	// Since if the View was the same as before it won't get called during SetCurrentViewType
+	UpdateThumbnailSizeValue();
 
 	float Zoom = 0;
 	if ( GConfig->GetFloat(*IniSection, *(SettingsString + TEXT(".ZoomScale")), Zoom, IniFilename) )
@@ -1881,18 +2094,54 @@ void SAssetView::LoadSettings(const FString& IniFilename, const FString& IniSect
 		ZoomScale = FMath::Clamp<float>(Zoom, 0.f, 1.f);
 	}
 
+	if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+	{
+		bool bColumnChangedManually = false;
+		if (GConfig->GetBool(*IniSection, *(SettingsString + TEXT(".ColumnViewColumnsManuallyChangedOnce")), bColumnChangedManually, IniFilename) )
+		{
+			// Whether the column where changed by the user even once for this Config, if yes always use the LoadedColumns
+			bColumnViewColumnsManuallyChangedOnce = bColumnChangedManually;
+		}
+	}
+
 	TArray<FString> LoadedHiddenColumnNames;
 	GConfig->GetArray(*IniSection, *(SettingsString + TEXT(".HiddenColumns")), LoadedHiddenColumnNames, IniFilename);
-	if (LoadedHiddenColumnNames.Num() > 0)
+	if (LoadedHiddenColumnNames.Num() > 0 || bColumnViewColumnsManuallyChangedOnce)
 	{
 		HiddenColumnNames = LoadedHiddenColumnNames;
 
 		// Also update the visibility of the columns we just loaded in (unless this is called before creation and ColumnView doesn't exist)
-		if(ColumnView)
+		if (ColumnView)
 		{
 			for (const SHeaderRow::FColumn& Column : ColumnView->GetHeaderRow()->GetColumns())
 			{
 				ColumnView->GetHeaderRow()->SetShowGeneratedColumn(Column.ColumnId, !HiddenColumnNames.Contains(Column.ColumnId.ToString()));
+			}
+		}
+	}
+
+	if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+	{
+		bool bColumnChangedManually = false;
+		if ( GConfig->GetBool(*IniSection, *(SettingsString + TEXT(".ListViewColumnsManuallyChangedOnce")), bColumnChangedManually, IniFilename) )
+		{
+			// Whether the column where changed by the user even once for this Config, if yes always use the LoadedColumns
+			bListViewColumnsManuallyChangedOnce = bColumnChangedManually;
+		}
+
+		TArray<FString> LoadedListHiddenColumnNames;
+		GConfig->GetArray(*IniSection, *(SettingsString + TEXT(".ListHiddenColumns")), LoadedListHiddenColumnNames, IniFilename);
+		if (LoadedListHiddenColumnNames.Num() > 0 || bListViewColumnsManuallyChangedOnce)
+		{
+			ListHiddenColumnNames = LoadedListHiddenColumnNames;
+
+			// Also update the visibility of the columns we just loaded in (unless this is called before creation and ColumnView doesn't exist)
+			if (ListView)
+			{
+				for (const SHeaderRow::FColumn& ListColumn : ListView->GetHeaderRow()->GetColumns())
+				{
+					ListView->GetHeaderRow()->SetShowGeneratedColumn(ListColumn.ColumnId, !ListHiddenColumnNames.Contains(ListColumn.ColumnId.ToString()));
+				}
 			}
 		}
 	}
@@ -2246,6 +2495,16 @@ bool SAssetView::HasItemsPendingFilter() const
 	return Items->HasItemsPendingFilter();
 }
 
+bool SAssetView::HasThumbnailsPendingUpdate() const
+{
+	return bPendingUpdateThumbnails;
+}
+
+bool SAssetView::HasDeferredItemToCreate() const
+{
+	return DeferredItemToCreate.IsValid();
+}
+
 void SAssetView::ProcessItemsPendingFilter(const double TickStartTime)
 {
 	const double ProcessItemsPendingFilterStartTime = FPlatformTime::Seconds();
@@ -2293,7 +2552,7 @@ void SAssetView::OnDragLeave( const FDragDropEvent& DragDropEvent )
 		const TArray<FAssetViewDragAndDropExtender>& AssetViewDragAndDropExtenders = ContentBrowserModule.GetAssetViewDragAndDropExtenders();
 		for (const auto& AssetViewDragAndDropExtender : AssetViewDragAndDropExtenders)
 		{
-			if (AssetViewDragAndDropExtender.OnDragLeaveDelegate.IsBound() && AssetViewDragAndDropExtender.OnDragLeaveDelegate.Execute(FAssetViewDragAndDropExtender::FPayload(DragDropOp, SourcesData.VirtualPaths, SourcesData.Collections)))
+			if (AssetViewDragAndDropExtender.OnDragLeaveDelegate.IsBound() && AssetViewDragAndDropExtender.OnDragLeaveDelegate.Execute(FAssetViewDragAndDropExtender::FPayload(DragDropOp, ContentSources.GetVirtualPaths(), ContentSources.GetCollections())))
 			{
 				return;
 			}
@@ -2311,18 +2570,18 @@ FReply SAssetView::OnDragOver( const FGeometry& MyGeometry, const FDragDropEvent
 		const TArray<FAssetViewDragAndDropExtender>& AssetViewDragAndDropExtenders = ContentBrowserModule.GetAssetViewDragAndDropExtenders();
 		for (const auto& AssetViewDragAndDropExtender : AssetViewDragAndDropExtenders)
 		{
-			if (AssetViewDragAndDropExtender.OnDragOverDelegate.IsBound() && AssetViewDragAndDropExtender.OnDragOverDelegate.Execute(FAssetViewDragAndDropExtender::FPayload(DragDropOp, SourcesData.VirtualPaths, SourcesData.Collections)))
+			if (AssetViewDragAndDropExtender.OnDragOverDelegate.IsBound() && AssetViewDragAndDropExtender.OnDragOverDelegate.Execute(FAssetViewDragAndDropExtender::FPayload(DragDropOp, ContentSources.GetVirtualPaths(), ContentSources.GetCollections())))
 			{
 				return FReply::Handled();
 			}
 		}
 	}
 
-	if (SourcesData.HasVirtualPaths())
+	if (ContentSources.HasVirtualPaths())
 	{
 		UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem();
 
-		const FContentBrowserItem DropFolderItem = ContentBrowserData->GetItemAtPath(SourcesData.VirtualPaths[0], EContentBrowserItemTypeFilter::IncludeFolders);
+		const FContentBrowserItem DropFolderItem = ContentBrowserData->GetItemAtPath(ContentSources.GetVirtualPaths()[0], EContentBrowserItemTypeFilter::IncludeFolders);
 		if (DropFolderItem.IsValid() && DragDropHandler::HandleDragOverItem(DropFolderItem, DragDropEvent))
 		{
 			return FReply::Handled();
@@ -2354,9 +2613,8 @@ FReply SAssetView::OnDragOver( const FGeometry& MyGeometry, const FDragDropEvent
 			if (TSharedPtr<FAssetDragDropOp> AssetDragDropOp = DragDropEvent.GetOperationAs<FAssetDragDropOp>())
 			{
 				TArray<FSoftObjectPath> ObjectPaths;
-				FCollectionManagerModule& CollectionManagerModule = FCollectionManagerModule::GetModule();
-				const FCollectionNameType& Collection = SourcesData.Collections[0];
-				CollectionManagerModule.Get().GetObjectsInCollection(Collection.Name, Collection.Type, ObjectPaths);
+				const FCollectionRef& Collection = ContentSources.GetCollections()[0];
+				Collection.Container->GetObjectsInCollection(Collection.Name, Collection.Type, ObjectPaths);
 
 				bool IsValidDrop = false;
 				for (const FSoftObjectPath& NewCollectionItem : NewCollectionItems)
@@ -2391,18 +2649,18 @@ FReply SAssetView::OnDrop( const FGeometry& MyGeometry, const FDragDropEvent& Dr
 		const TArray<FAssetViewDragAndDropExtender>& AssetViewDragAndDropExtenders = ContentBrowserModule.GetAssetViewDragAndDropExtenders();
 		for (const auto& AssetViewDragAndDropExtender : AssetViewDragAndDropExtenders)
 		{
-			if (AssetViewDragAndDropExtender.OnDropDelegate.IsBound() && AssetViewDragAndDropExtender.OnDropDelegate.Execute(FAssetViewDragAndDropExtender::FPayload(DragDropOp, SourcesData.VirtualPaths, SourcesData.Collections)))
+			if (AssetViewDragAndDropExtender.OnDropDelegate.IsBound() && AssetViewDragAndDropExtender.OnDropDelegate.Execute(FAssetViewDragAndDropExtender::FPayload(DragDropOp, ContentSources.GetVirtualPaths(), ContentSources.GetCollections())))
 			{
 				return FReply::Handled();
 			}
 		}
 	}
 
-	if (SourcesData.HasVirtualPaths())
+	if (ContentSources.HasVirtualPaths())
 	{
 		UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem();
 
-		const FContentBrowserItem DropFolderItem = ContentBrowserData->GetItemAtPath(SourcesData.VirtualPaths[0], EContentBrowserItemTypeFilter::IncludeFolders);
+		const FContentBrowserItem DropFolderItem = ContentBrowserData->GetItemAtPath(ContentSources.GetVirtualPaths()[0], EContentBrowserItemTypeFilter::IncludeFolders);
 		if (DropFolderItem.IsValid() && DragDropHandler::HandleDragDropOnItem(DropFolderItem, DragDropEvent, AsShared()))
 		{
 			return FReply::Handled();
@@ -2431,9 +2689,8 @@ FReply SAssetView::OnDrop( const FGeometry& MyGeometry, const FDragDropEvent& Dr
 
 		if (NewCollectionItems.Num() > 0)
 		{
-			FCollectionManagerModule& CollectionManagerModule = FCollectionManagerModule::GetModule();
-			const FCollectionNameType& Collection = SourcesData.Collections[0];
-			CollectionManagerModule.Get().AddToCollection(Collection.Name, Collection.Type, NewCollectionItems);
+			const FCollectionRef& Collection = ContentSources.GetCollections()[0];
+			Collection.Container->AddToCollection(Collection.Name, Collection.Type, NewCollectionItems);
 
 			return FReply::Handled();
 		}
@@ -2479,49 +2736,89 @@ FReply SAssetView::OnKeyDown( const FGeometry& MyGeometry, const FKeyEvent& InKe
 FReply SAssetView::OnMouseWheel( const FGeometry& MyGeometry, const FPointerEvent& MouseEvent )
 {
 	// Make sure to not change the thumbnail scaling when we're in Columns view since thumbnail scaling isn't applicable there.
-	if( MouseEvent.IsControlDown() && IsThumbnailScalingAllowed() )
+	if (MouseEvent.IsControlDown() && IsThumbnailScalingAllowed())
 	{
-#if UE_CONTENTBROWSER_NEW_STYLE
-		const float NewDelta = MouseEvent.GetWheelDelta() * 0.4f;
-		if ((ZoomScale == 1.f && NewDelta > 0) || (ZoomScale == 0.f && NewDelta < 0))
+		if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
 		{
-			int32 Step = (int32)FMath::Sign(NewDelta);
-			EThumbnailSize OldSize = ThumbnailSize;
-			ThumbnailSize = (EThumbnailSize)FMath::Clamp<int32>(((int32)ThumbnailSize + Step), 0, (int32)EThumbnailSize::MAX - 1);
-			if (OldSize != ThumbnailSize)
+			const int32 Delta = MouseEvent.GetWheelDelta() > 0 ? 1 : -1;
+			bool IsLessThanMinSize = (int32)ThumbnailSizes[CurrentViewType] + Delta < 0;
+			bool IsMoreThanMaxSize = (int32)ThumbnailSizes[CurrentViewType] + Delta == (int32)EThumbnailSize::MAX;
+			bool bWasSizeSupposedToChange = false;
+			// If shift is pressed or if we are in the List view the CTRL + Wheel should jump ThumbnailSize by design
+			if (MouseEvent.IsShiftDown() || CurrentViewType != EAssetViewType::Tile)
 			{
-				OnThumbnailSizeChanged(ThumbnailSize);
-				ZoomScale = NewDelta > 0.f ? 0.f : 1.f;
+				bWasSizeSupposedToChange = true;
+				EThumbnailSize DesiredThumbnailSize = (EThumbnailSize)FMath::Clamp<int32>((int32)ThumbnailSizes[CurrentViewType] + Delta, 0, (int32)EThumbnailSize::MAX - 1);
+
+				if (DesiredThumbnailSize != ThumbnailSizes[CurrentViewType])
+				{
+					OnThumbnailSizeChanged(DesiredThumbnailSize);
+				}
+			}
+			else
+			{
+				const float NewDelta = (float)Delta * 0.4f;
+				if ((ZoomScale == 1.f && NewDelta > 0) || (ZoomScale == 0.f && NewDelta < 0))
+				{
+					bWasSizeSupposedToChange = true;
+					const int32 Step = (int32)FMath::Sign(NewDelta);
+					EThumbnailSize OldSize = ThumbnailSizes[CurrentViewType];
+					ThumbnailSizes[CurrentViewType] = (EThumbnailSize)FMath::Clamp<int32>(((int32)ThumbnailSizes[CurrentViewType] + Step), 0, (int32)EThumbnailSize::MAX - 1);
+					if (OldSize != ThumbnailSizes[CurrentViewType])
+					{
+						OnThumbnailSizeChanged(ThumbnailSizes[CurrentViewType]);
+						ZoomScale = NewDelta > 0.f ? 0.f : 1.f;
+					}
+				}
+				else
+				{
+					ZoomScale = FMath::Clamp(ZoomScale + NewDelta, 0.f, 1.f);
+					// Always refresh the view when changing size otherwise some items may be missing sometimes
+					RefreshList();
+				}
+			}
+
+			// Switch the view automatically
+			if (bWasSizeSupposedToChange && bEnableGridTileSwitch)
+			{
+				if (CurrentViewType == EAssetViewType::List && IsMoreThanMaxSize)
+				{
+					ZoomScale = 0.f;
+					SetCurrentViewType(EAssetViewType::Tile);
+					OnThumbnailSizeChanged(EThumbnailSize::Tiny);
+				}
+				else if (CurrentViewType == EAssetViewType::Tile && IsLessThanMinSize)
+				{
+					SetCurrentViewType(EAssetViewType::List);
+                    OnThumbnailSizeChanged(EThumbnailSize::Huge);
+				}
 			}
 		}
 		else
 		{
-			ZoomScale = FMath::Clamp(ZoomScale + NewDelta, 0.f, 1.f);
-		}
-#else
-		// Step up/down a level depending on the scroll wheel direction.
-		// Clamp value to enum min/max before updating.
-		const int32 Delta = MouseEvent.GetWheelDelta() > 0 ? 1 : -1;
-		EThumbnailSize DesiredThumbnailSize = (EThumbnailSize)FMath::Clamp<int32>((int32)ThumbnailSize + Delta, 0, (int32)EThumbnailSize::MAX - 1);
+			// Step up/down a level depending on the scroll wheel direction.
+			// Clamp value to enum min/max before updating.
+			const int32 Delta = MouseEvent.GetWheelDelta() > 0 ? 1 : -1;
+			EThumbnailSize DesiredThumbnailSize = (EThumbnailSize)FMath::Clamp<int32>((int32)ThumbnailSizes[CurrentViewType] + Delta, 0, (int32)EThumbnailSize::MAX - 1);
 
-		// TODO: Remove this afterwards, current CB should hide new size
-		if (DesiredThumbnailSize == EThumbnailSize::XLarge)
-		{
-			if (Delta > 0)
+			// TODO: Remove this afterwards, current CB should hide new size
+			if (DesiredThumbnailSize == EThumbnailSize::XLarge)
 			{
-				DesiredThumbnailSize = EThumbnailSize::Huge;
+				if (Delta > 0)
+				{
+					DesiredThumbnailSize = EThumbnailSize::Huge;
+				}
+				else
+				{
+					DesiredThumbnailSize = EThumbnailSize::Large;
+				}
 			}
-			else
-			{
-				DesiredThumbnailSize = EThumbnailSize::Large;
-			}
-		}
 
-		if ( DesiredThumbnailSize != ThumbnailSize )
-		{
-			OnThumbnailSizeChanged(DesiredThumbnailSize);
+			if ( DesiredThumbnailSize != ThumbnailSizes[CurrentViewType] )
+			{
+				OnThumbnailSizeChanged(DesiredThumbnailSize);
+			}
 		}
-#endif
 		return FReply::Handled();
 	}
 	return FReply::Unhandled();
@@ -2537,6 +2834,7 @@ TSharedRef<SAssetTileView> SAssetView::CreateTileView()
 	return SNew(SAssetTileView)
 		.SelectionMode( SelectionMode )
 		.ListItemsSource(&FilteredAssetItems)
+		.ItemAlignment(EListItemAlignment::LeftAligned)
 		.OnGenerateTile(this, &SAssetView::MakeTileViewWidget)
 		.OnItemToString_Debug_Static(&FAssetViewItem::ItemToString_Debug)
 		.OnItemScrolledIntoView(this, &SAssetView::ItemScrolledIntoView)
@@ -2556,8 +2854,8 @@ TSharedRef<SAssetListView> SAssetView::CreateListView()
 
 	RevisionControlColumnIcon->AddLayer(TAttribute<const FSlateBrush*>::CreateSP(this, &SAssetView::GetRevisionControlColumnIconBadge));
 
-	return SNew(SAssetListView)
-		.SelectionMode( SelectionMode )
+	TSharedPtr<SAssetListView> NewListView = SNew(SAssetListView)
+		.SelectionMode(SelectionMode)
 		.ListItemsSource(&FilteredAssetItems)
 		.OnGenerateRow(this, &SAssetView::MakeListViewWidget)
 		.OnItemToString_Debug_Static(&FAssetViewItem::ItemToString_Debug)
@@ -2565,15 +2863,16 @@ TSharedRef<SAssetListView> SAssetView::CreateListView()
 		.OnContextMenuOpening(this, &SAssetView::OnGetContextMenuContent)
 		.OnMouseButtonDoubleClick(this, &SAssetView::OnListMouseButtonDoubleClick)
 		.OnSelectionChanged(this, &SAssetView::AssetSelectionChanged)
-		.ItemHeight(this, &SAssetView::GetListViewItemHeight)
 		.ScrollbarVisibility(bForceHideScrollbar ? EVisibility::Collapsed : EVisibility::Visible)
 		.HeaderRow
 		(
 			SNew(SHeaderRow)
-			.ResizeMode(ESplitterResizeMode::FixedSize)
+			.ResizeMode(UE::Editor::ContentBrowser::IsNewStyleEnabled() ? ESplitterResizeMode::Fill : ESplitterResizeMode::FixedSize)
+			.CanSelectGeneratedColumn(UE::Editor::ContentBrowser::IsNewStyleEnabled())
+			.OnHiddenColumnsListChanged(this, &SAssetView::OnHiddenColumnsChanged)
 
 			// Revision Control column, currently doesn't support sorting
-			+ SHeaderRow::Column(SortManager.RevisionControlColumnId)
+			+ SHeaderRow::Column(SortManager->RevisionControlColumnId)
 			.FixedWidth(30.f)
 			.HAlignHeader(HAlign_Center)
 			.VAlignHeader(VAlign_Center)
@@ -2584,14 +2883,59 @@ TSharedRef<SAssetListView> SAssetView::CreateListView()
 				RevisionControlColumnIcon
 			]
 			
-			+ SHeaderRow::Column(SortManager.NameColumnId)
+			+ SHeaderRow::Column(SortManager->NameColumnId)
 			.FillWidth(300)
-			.SortMode( TAttribute< EColumnSortMode::Type >::Create( TAttribute< EColumnSortMode::Type >::FGetter::CreateSP( this, &SAssetView::GetColumnSortMode, SortManager.NameColumnId ) ) )
-			.SortPriority(TAttribute< EColumnSortPriority::Type >::Create(TAttribute< EColumnSortPriority::Type >::FGetter::CreateSP(this, &SAssetView::GetColumnSortPriority, SortManager.NameColumnId)))
+			.SortMode(TAttribute<EColumnSortMode::Type>::Create(TAttribute<EColumnSortMode::Type>::FGetter::CreateSP(this, &SAssetView::GetColumnSortMode, SortManager->NameColumnId)))
+			.SortPriority(TAttribute<EColumnSortPriority::Type>::Create(TAttribute<EColumnSortPriority::Type>::FGetter::CreateSP(this, &SAssetView::GetColumnSortPriority, SortManager->NameColumnId)))
 			.OnSort( FOnSortModeChanged::CreateSP( this, &SAssetView::OnSortColumnHeader ) )
 			.DefaultLabel( LOCTEXT("Column_Name", "Name") )
 			.ShouldGenerateWidget(true) // Can't hide name column, so at least one column is visible
 		);
+
+	if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+	{
+		const TArray<FString>& HiddenColumnsToUse = CurrentViewType == EAssetViewType::List ? ListHiddenColumnNames : HiddenColumnNames;
+
+		{
+			const bool bIsColumnVisible = !HiddenColumnsToUse.Contains(SortManager->RevisionControlColumnId.ToString());
+			NewListView->GetHeaderRow()->SetShowGeneratedColumn(SortManager->RevisionControlColumnId, bIsColumnVisible);
+		}
+
+		NewListView->GetHeaderRow()->SetOnGetMaxRowSizeForColumn(FOnGetMaxRowSizeForColumn::CreateRaw(NewListView.Get(), &SAssetColumnView::GetMaxRowSizeForColumn));
+
+		if (bShowTypeInColumnView || CurrentViewType == EAssetViewType::List)
+		{
+			NewListView->GetHeaderRow()->AddColumn(
+					SHeaderRow::Column(SortManager->ClassColumnId)
+					.FillWidth(160)
+					.SortMode(TAttribute<EColumnSortMode::Type>::Create(TAttribute< EColumnSortMode::Type >::FGetter::CreateSP(this, &SAssetView::GetColumnSortMode, SortManager->ClassColumnId)))
+					.SortPriority(TAttribute<EColumnSortPriority::Type>::Create(TAttribute<EColumnSortPriority::Type>::FGetter::CreateSP(this, &SAssetView::GetColumnSortPriority, SortManager->ClassColumnId)))
+					.OnSort(FOnSortModeChanged::CreateSP(this, &SAssetView::OnSortColumnHeader))
+					.DefaultLabel(LOCTEXT("Column_Class", "Type"))
+				);
+
+			const bool bIsColumnVisible = !HiddenColumnsToUse.Contains(SortManager->ClassColumnId.ToString());
+		
+			NewListView->GetHeaderRow()->SetShowGeneratedColumn(SortManager->ClassColumnId, bIsColumnVisible);
+		}
+
+		if (bShowPathInColumnView && CurrentViewType == EAssetViewType::Column)
+		{
+			NewListView->GetHeaderRow()->AddColumn(
+					SHeaderRow::Column(SortManager->PathColumnId)
+					.FillWidth(160)
+					.SortMode(TAttribute<EColumnSortMode::Type>::Create(TAttribute< EColumnSortMode::Type >::FGetter::CreateSP(this, &SAssetView::GetColumnSortMode, SortManager->PathColumnId)))
+					.SortPriority(TAttribute<EColumnSortPriority::Type>::Create(TAttribute<EColumnSortPriority::Type>::FGetter::CreateSP(this, &SAssetView::GetColumnSortPriority, SortManager->PathColumnId)))
+					.OnSort(FOnSortModeChanged::CreateSP(this, &SAssetView::OnSortColumnHeader))
+					.DefaultLabel(LOCTEXT("Column_Path", "Path"))
+				);
+
+			const bool bIsColumnVisible = !HiddenColumnsToUse.Contains(SortManager->PathColumnId.ToString());
+		
+			NewListView->GetHeaderRow()->SetShowGeneratedColumn(SortManager->PathColumnId, bIsColumnVisible);
+		}
+	}
+	return NewListView.ToSharedRef();
 }
 
 TSharedRef<SAssetColumnView> SAssetView::CreateColumnView()
@@ -2621,7 +2965,7 @@ TSharedRef<SAssetColumnView> SAssetView::CreateColumnView()
 			.OnHiddenColumnsListChanged(this, &SAssetView::OnHiddenColumnsChanged)
 
 			// Revision Control column, currently doesn't support sorting
-			+ SHeaderRow::Column(SortManager.RevisionControlColumnId)
+			+ SHeaderRow::Column(SortManager->RevisionControlColumnId)
 			.FixedWidth(30.f)
 			.HAlignHeader(HAlign_Center)
 			.VAlignHeader(VAlign_Center)
@@ -2632,18 +2976,18 @@ TSharedRef<SAssetColumnView> SAssetView::CreateColumnView()
 				RevisionControlColumnIcon
 			]
 			
-			+ SHeaderRow::Column(SortManager.NameColumnId)
+			+ SHeaderRow::Column(SortManager->NameColumnId)
 			.FillWidth(300)
-			.SortMode( TAttribute< EColumnSortMode::Type >::Create( TAttribute< EColumnSortMode::Type >::FGetter::CreateSP( this, &SAssetView::GetColumnSortMode, SortManager.NameColumnId ) ) )
-			.SortPriority(TAttribute< EColumnSortPriority::Type >::Create(TAttribute< EColumnSortPriority::Type >::FGetter::CreateSP(this, &SAssetView::GetColumnSortPriority, SortManager.NameColumnId)))
+			.SortMode(TAttribute<EColumnSortMode::Type>::Create(TAttribute<EColumnSortMode::Type>::FGetter::CreateSP(this, &SAssetView::GetColumnSortMode, SortManager->NameColumnId)))
+			.SortPriority(TAttribute<EColumnSortPriority::Type>::Create(TAttribute<EColumnSortPriority::Type>::FGetter::CreateSP(this, &SAssetView::GetColumnSortPriority, SortManager->NameColumnId)))
 			.OnSort( FOnSortModeChanged::CreateSP( this, &SAssetView::OnSortColumnHeader ) )
 			.DefaultLabel( LOCTEXT("Column_Name", "Name") )
 			.ShouldGenerateWidget(true) // Can't hide name column, so at least one column is visible
 		);
 
 	{
-		const bool bIsColumnVisible = !HiddenColumnNames.Contains(SortManager.RevisionControlColumnId.ToString());
-        NewColumnView->GetHeaderRow()->SetShowGeneratedColumn(SortManager.RevisionControlColumnId, bIsColumnVisible);
+		const bool bIsColumnVisible = !HiddenColumnNames.Contains(SortManager->RevisionControlColumnId.ToString());
+        NewColumnView->GetHeaderRow()->SetShowGeneratedColumn(SortManager->RevisionControlColumnId, bIsColumnVisible);
 	}
 
 	NewColumnView->GetHeaderRow()->SetOnGetMaxRowSizeForColumn(FOnGetMaxRowSizeForColumn::CreateRaw(NewColumnView.Get(), &SAssetColumnView::GetMaxRowSizeForColumn));
@@ -2651,33 +2995,33 @@ TSharedRef<SAssetColumnView> SAssetView::CreateColumnView()
 	if(bShowTypeInColumnView)
 	{
 		NewColumnView->GetHeaderRow()->AddColumn(
-				SHeaderRow::Column(SortManager.ClassColumnId)
+				SHeaderRow::Column(SortManager->ClassColumnId)
 				.FillWidth(160)
-				.SortMode(TAttribute< EColumnSortMode::Type >::Create(TAttribute< EColumnSortMode::Type >::FGetter::CreateSP(this, &SAssetView::GetColumnSortMode, SortManager.ClassColumnId)))
-				.SortPriority(TAttribute< EColumnSortPriority::Type >::Create(TAttribute< EColumnSortPriority::Type >::FGetter::CreateSP(this, &SAssetView::GetColumnSortPriority, SortManager.ClassColumnId)))
+				.SortMode(TAttribute< EColumnSortMode::Type >::Create(TAttribute< EColumnSortMode::Type >::FGetter::CreateSP(this, &SAssetView::GetColumnSortMode, SortManager->ClassColumnId)))
+				.SortPriority(TAttribute< EColumnSortPriority::Type >::Create(TAttribute< EColumnSortPriority::Type >::FGetter::CreateSP(this, &SAssetView::GetColumnSortPriority, SortManager->ClassColumnId)))
 				.OnSort(FOnSortModeChanged::CreateSP(this, &SAssetView::OnSortColumnHeader))
 				.DefaultLabel(LOCTEXT("Column_Class", "Type"))
 			);
 
-		const bool bIsColumnVisible = !HiddenColumnNames.Contains(SortManager.ClassColumnId.ToString());
+		const bool bIsColumnVisible = !HiddenColumnNames.Contains(SortManager->ClassColumnId.ToString());
 		
-		NewColumnView->GetHeaderRow()->SetShowGeneratedColumn(SortManager.ClassColumnId, bIsColumnVisible);
+		NewColumnView->GetHeaderRow()->SetShowGeneratedColumn(SortManager->ClassColumnId, bIsColumnVisible);
 	}
 
 	if (bShowPathInColumnView)
 	{
 		NewColumnView->GetHeaderRow()->AddColumn(
-				SHeaderRow::Column(SortManager.PathColumnId)
+				SHeaderRow::Column(SortManager->PathColumnId)
 				.FillWidth(160)
-				.SortMode(TAttribute< EColumnSortMode::Type >::Create(TAttribute< EColumnSortMode::Type >::FGetter::CreateSP(this, &SAssetView::GetColumnSortMode, SortManager.PathColumnId)))
-				.SortPriority(TAttribute< EColumnSortPriority::Type >::Create(TAttribute< EColumnSortPriority::Type >::FGetter::CreateSP(this, &SAssetView::GetColumnSortPriority, SortManager.PathColumnId)))
+				.SortMode(TAttribute< EColumnSortMode::Type >::Create(TAttribute< EColumnSortMode::Type >::FGetter::CreateSP(this, &SAssetView::GetColumnSortMode, SortManager->PathColumnId)))
+				.SortPriority(TAttribute< EColumnSortPriority::Type >::Create(TAttribute< EColumnSortPriority::Type >::FGetter::CreateSP(this, &SAssetView::GetColumnSortPriority, SortManager->PathColumnId)))
 				.OnSort(FOnSortModeChanged::CreateSP(this, &SAssetView::OnSortColumnHeader))
 				.DefaultLabel(LOCTEXT("Column_Path", "Path"))
 			);
 
-		const bool bIsColumnVisible = !HiddenColumnNames.Contains(SortManager.PathColumnId.ToString());
+		const bool bIsColumnVisible = !HiddenColumnNames.Contains(SortManager->PathColumnId.ToString());
 		
-		NewColumnView->GetHeaderRow()->SetShowGeneratedColumn(SortManager.PathColumnId, bIsColumnVisible);
+		NewColumnView->GetHeaderRow()->SetShowGeneratedColumn(SortManager->PathColumnId, bIsColumnVisible);
 	}
 
 	return NewColumnView.ToSharedRef();
@@ -2747,7 +3091,7 @@ FContentBrowserDataFilter SAssetView::CreateBackendDataFilter(bool bInvalidateCa
 {
 	// Assemble the filter using the current sources
 	// Force recursion when the user is searching
-	const bool bHasCollections = SourcesData.HasCollections();
+	const bool bHasCollections = ContentSources.HasCollections();
 	const bool bRecurse = ShouldFilterRecursively();
 	const bool bUsingFolders = IsShowingFolders() && !bRecurse;
 
@@ -2783,9 +3127,9 @@ FContentBrowserDataFilter SAssetView::CreateBackendDataFilter(bool bInvalidateCa
 		}
 
 		TArray<FName> SelectedPaths;
-		SelectedPaths.Reserve(SourcesData.VirtualPaths.Num());
+		SelectedPaths.Reserve(ContentSources.GetVirtualPaths().Num());
 		// Convert paths to internal if possible
-		for (FName VirtualPath : SourcesData.VirtualPaths)
+		for (FName VirtualPath : ContentSources.GetVirtualPaths())
 		{
 			FName ConvertedPath;
 			CBData->TryConvertVirtualPath(VirtualPath, ConvertedPath);
@@ -2814,10 +3158,18 @@ FContentBrowserDataFilter SAssetView::CreateBackendDataFilter(bool bInvalidateCa
 
 	ContentBrowserUtils::AppendAssetFilterToContentBrowserFilter(BackendFilter, AssetClassPermissionList, CombinedFolderPermissionList, DataFilter);
 
-	if (bHasCollections && !SourcesData.IsDynamicCollection())
+	if (bHasCollections && !ContentSources.IsDynamicCollection())
 	{
 		FContentBrowserDataCollectionFilter& CollectionFilter = DataFilter.ExtraFilters.FindOrAddFilter<FContentBrowserDataCollectionFilter>();
-		CollectionFilter.SelectedCollections = SourcesData.Collections;
+		CollectionFilter.Collections = ContentSources.GetCollections();
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		// Fill out deprecated SelectedCollections with game project collections for backwards compatibility.
+		Algo::TransformIf(
+			CollectionFilter.Collections,
+			CollectionFilter.SelectedCollections,
+			[](const FCollectionRef& Collection) { return Collection.Container == FCollectionManagerModule::GetModule().Get().GetProjectCollectionContainer(); },
+			[](const FCollectionRef& Collection) { return FCollectionNameType(Collection.Name, Collection.Type); });
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		CollectionFilter.bIncludeChildCollections = !bUsingFolders;
 	}
 
@@ -2831,10 +3183,10 @@ FContentBrowserDataFilter SAssetView::CreateBackendDataFilter(bool bInvalidateCa
 
 	if (bInvalidateCache)
 	{
-		if (SourcesData.IsIncludingVirtualPaths())
+		if (ContentSources.IsIncludingVirtualPaths())
 		{
 			static const FName RootPath = "/";
-			const TArrayView<const FName> DataSourcePaths = SourcesData.HasVirtualPaths() ? MakeArrayView(SourcesData.VirtualPaths) : MakeArrayView(&RootPath, 1);
+			const TArrayView<const FName> DataSourcePaths = ContentSources.HasVirtualPaths() ? MakeArrayView(ContentSources.GetVirtualPaths()) : MakeArrayView(&RootPath, 1);
 			FilterCacheID.RemoveUnusedCachedData(DataSourcePaths, DataFilter);
 		}
 		else
@@ -2859,7 +3211,7 @@ void SAssetView::RefreshSourceItems()
 	VisibleItems.Reset();
 	RelevantThumbnails.Reset();
 
-	if (SourcesData.OnEnumerateCustomSourceItemDatas.IsBound())
+	if (ContentSources.OnEnumerateCustomSourceItemDatas.IsBound())
 	{
 		Telemetry.bHasCustomItemSources = true;
 	}
@@ -2870,7 +3222,7 @@ void SAssetView::RefreshSourceItems()
 	bool bChangedRecursiveness = bWereItemsRecursivelyFiltered != DataFilter.bRecursivePaths;
 	bWereItemsRecursivelyFiltered = DataFilter.bRecursivePaths;
 
-	Items->RefreshItemsFromBackend(SourcesData, DataFilter, !bChangedRecursiveness);
+	Items->RefreshItemsFromBackend(ContentSources, DataFilter, !bChangedRecursiveness);
 
 	Telemetry.NumBackendItems = Items->Num();
 	Telemetry.RefreshSourceItemsDurationSeconds = FPlatformTime::Seconds() - RefreshSourceItemsStartTime;
@@ -2879,7 +3231,7 @@ void SAssetView::RefreshSourceItems()
 		FPlatformTime::Seconds() - RefreshSourceItemsStartTime);
 }
 
-void FAssetViewItemCollection::RefreshItemsFromBackend(const FSourcesData& SourcesData, const FContentBrowserDataFilter& DataFilter, bool bAllowItemRecycling)
+void FAssetViewItemCollection::RefreshItemsFromBackend(const FAssetViewContentSources& ContentSources, const FContentBrowserDataFilter& DataFilter, bool bAllowItemRecycling)
 {
 	AbortTextFiltering();
 
@@ -2890,14 +3242,14 @@ void FAssetViewItemCollection::RefreshItemsFromBackend(const FSourcesData& Sourc
 		NewItemDatas.Reserve(1024 * 1024); // Assume many recursive searches will return a lot of items and start with a lot of space 
 	}
 
-	if (SourcesData.OnEnumerateCustomSourceItemDatas.IsBound())
+	if (ContentSources.OnEnumerateCustomSourceItemDatas.IsBound())
 	{
-		SourcesData.OnEnumerateCustomSourceItemDatas.Execute([&NewItemDatas](FContentBrowserItemData&& InItemData) { NewItemDatas.Add(MoveTemp(InItemData)); return true; });
+		ContentSources.OnEnumerateCustomSourceItemDatas.Execute([&NewItemDatas](FContentBrowserItemData&& InItemData) { NewItemDatas.Add(MoveTemp(InItemData)); return true; });
 	}
 
-	if (SourcesData.IsIncludingVirtualPaths() || SourcesData.HasCollections()) 
+	if (ContentSources.IsIncludingVirtualPaths() || ContentSources.HasCollections())
 	{
-		if (SourcesData.HasCollections() && EnumHasAnyFlags(DataFilter.ItemCategoryFilter, EContentBrowserItemCategoryFilter::IncludeCollections))
+		if (ContentSources.HasCollections() && EnumHasAnyFlags(DataFilter.ItemCategoryFilter, EContentBrowserItemCategoryFilter::IncludeCollections))
 		{
 			// If we are showing collections then we may need to add dummy folder items for the child collections
 			// Note: We don't check the IncludeFolders flag here, as that is forced to false when collections are selected,
@@ -2905,13 +3257,11 @@ void FAssetViewItemCollection::RefreshItemsFromBackend(const FSourcesData& Sourc
 			const FContentBrowserDataCollectionFilter* CollectionFilter = DataFilter.ExtraFilters.FindFilter<FContentBrowserDataCollectionFilter>();
 			if (CollectionFilter && !CollectionFilter->bIncludeChildCollections)
 			{
-				FCollectionManagerModule& CollectionManagerModule = FCollectionManagerModule::GetModule();
-			
 				TArray<FCollectionNameType> ChildCollections;
-				for(const FCollectionNameType& Collection : SourcesData.Collections)
+				for(const FCollectionRef& Collection : ContentSources.GetCollections())
 				{
 					ChildCollections.Reset();
-					CollectionManagerModule.Get().GetChildCollections(Collection.Name, Collection.Type, ChildCollections);
+					Collection.Container->GetChildCollections(Collection.Name, Collection.Type, ChildCollections);
 
 					for (const FCollectionNameType& ChildCollection : ChildCollections)
 					{
@@ -2919,7 +3269,7 @@ void FAssetViewItemCollection::RefreshItemsFromBackend(const FSourcesData& Sourc
 						FContentBrowserItemData FolderItemData(
 							nullptr, 
 							EContentBrowserItemFlags::Type_Folder | EContentBrowserItemFlags::Category_Collection, 
-							*FString::Printf(TEXT("/Collections/%s/%s"), ECollectionShareType::ToString(ChildCollection.Type), *ChildCollection.Name.ToString()), 
+							*(TEXT("/Collections/") / Collection.Container->MakeCollectionPath(ChildCollection.Name, ChildCollection.Type)),
 							ChildCollection.Name, 
 							FText::FromName(ChildCollection.Name), 
 							nullptr,
@@ -2932,11 +3282,11 @@ void FAssetViewItemCollection::RefreshItemsFromBackend(const FSourcesData& Sourc
 			}
 		}
 
-		if (SourcesData.IsIncludingVirtualPaths())
+		if (ContentSources.IsIncludingVirtualPaths())
 		{
 			SCOPED_NAMED_EVENT(FetchCBItems, FColor::White);
 			static const FName RootPath = "/";
-			const TArrayView<const FName> DataSourcePaths = SourcesData.HasVirtualPaths() ? MakeArrayView(SourcesData.VirtualPaths) : MakeArrayView(&RootPath, 1);
+			const TArrayView<const FName> DataSourcePaths = ContentSources.HasVirtualPaths() ? MakeArrayView(ContentSources.GetVirtualPaths()) : MakeArrayView(&RootPath, 1);
 			for (const FName& DataSourcePath : DataSourcePaths)
 			{
 				// Ensure paths do not contain trailing slash
@@ -3040,6 +3390,8 @@ void FAssetViewItemCollection::RefreshItemsFromBackend(const FSourcesData& Sourc
 					continue;
 				}
 
+				TArray<uint32, TInlineAllocator<4>> ToMerge;
+
 				FContentBrowserItemKey MergeWithKey(Items[StartIndex]->GetItem());
 				uint32 Other = Lookup.Next(StartIndex);
 				while (Lookup.IsValid(Other))
@@ -3051,13 +3403,44 @@ void FAssetViewItemCollection::RefreshItemsFromBackend(const FSourcesData& Sourc
 						uint32 ToRemove = Other;
 						Other = Lookup.Next(Other);
 						Lookup.Remove(Bucket, ToRemove);
-						TSharedPtr<FAssetViewItem> RemovedItem = MarkItemRemoved(ToRemove);
-						Items[StartIndex]->AppendItemData(RemovedItem->GetItem()); 
-						Items[ToRemove].Reset();
+						ToMerge.Add(ToRemove);
 					}
 					else
 					{
 						Other = Lookup.Next(Other);
+					}
+				}
+
+				// For determinism, make sure we merge items preserving their original order.
+				// Different items may have different display data, and Lookup.Add_Concurrent
+				// could cause us to select different items to display each time we refresh.
+				if (!ToMerge.IsEmpty())
+				{
+					ToMerge.Add(StartIndex);
+					ToMerge.Sort();
+
+					const uint32 MergeToIndex = ToMerge[0];
+
+					if (StartIndex != MergeToIndex)
+					{
+						checkf(Items[MergeToIndex]->GetItem().GetInternalItems().Num() == 1, TEXT("New items should only have a single internal item before merging."));
+
+						// Update the Item's index to StartIndex.
+						Items[MergeToIndex]->ResetItemData(MergeToIndex, StartIndex, *Items[MergeToIndex]->GetItem().GetPrimaryInternalItem());
+					}
+
+					for (uint32 ToRemove : MakeArrayView(ToMerge).RightChop(1))
+					{
+						TSharedPtr<FAssetViewItem> RemovedItem = MarkItemRemoved(ToRemove);
+						Items[MergeToIndex]->AppendItemData(RemovedItem->GetItem());
+						Items[ToRemove].Reset();
+					}
+
+					// Make sure StartIndex still points to the merged item.
+					if (StartIndex != MergeToIndex)
+					{
+						Swap(Items[StartIndex], Items[MergeToIndex]);
+						Swap(FilterState[StartIndex], FilterState[MergeToIndex]);
 					}
 				}
 			}
@@ -3127,35 +3510,38 @@ void SAssetView::ToggleFilteringRecursively()
 
 bool SAssetView::ShouldFilterRecursively() const
 {
-	// Quick check for conditions which force recursive filtering
+	// Quick check for conditions that activate the recursive filtering
 	if (bUserSearching)
 	{
 		return true;
 	}
 
-	if (IsFilteringRecursively() && !BackendFilter.IsEmpty() )
+	if (IsFilteringRecursively())
 	{
-		return true;
-	}
-
-	// Otherwise, check if there are any non-inverse frontend filters selected
-	if (FrontendFilters.IsValid())
-	{
-		for (int32 FilterIndex = 0; FilterIndex < FrontendFilters->Num(); ++FilterIndex)
+		if (!BackendFilter.IsEmpty() )
 		{
-			const auto* Filter = static_cast<FFrontendFilter*>(FrontendFilters->GetFilterAtIndex(FilterIndex).Get());
-			if (Filter)
+			return true;
+		}
+
+		// Otherwise, check if there are any non-inverse frontend filters selected
+		if (FrontendFilters.IsValid())
+		{
+			for (int32 FilterIndex = 0; FilterIndex < FrontendFilters->Num(); ++FilterIndex)
 			{
-				if (!Filter->IsInverseFilter())
+				const auto* Filter = static_cast<FFrontendFilter*>(FrontendFilters->GetFilterAtIndex(FilterIndex).Get());
+				if (Filter)
 				{
-					return true;
+					if (!Filter->IsInverseFilter())
+					{
+						return true;
+					}
 				}
 			}
 		}
 	}
 
 	// No sources - view will show everything
-	if (SourcesData.IsEmpty())
+	if (ContentSources.IsEmpty())
 	{
 		return true;
 	}
@@ -3191,7 +3577,7 @@ void SAssetView::RefreshFilteredItems()
 	if (IsFrontendFilterActive() && FrontendFilters.IsValid())
 	{
 		static const FName RootPath = "/";
-		const TArrayView<const FName> DataSourcePaths = SourcesData.HasVirtualPaths() ? MakeArrayView(SourcesData.VirtualPaths) : MakeArrayView(&RootPath, 1);
+		const TArrayView<const FName> DataSourcePaths = ContentSources.HasVirtualPaths() ? MakeArrayView(ContentSources.GetVirtualPaths()) : MakeArrayView(&RootPath, 1);
 
 		const bool bInvalidateFilterCache = false;
 		const FContentBrowserDataFilter DataFilter = CreateBackendDataFilter(bInvalidateFilterCache);
@@ -3259,6 +3645,27 @@ void SAssetView::BindCommands()
 		FExecuteAction::CreateSP(this, &SAssetView::ExecutePaste),
 		FCanExecuteAction::CreateSP(this, &SAssetView::IsAssetPathSelected)
 	));
+
+	if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+	{
+		Commands->MapAction(FContentBrowserCommands::Get().GridViewShortcut, FUIAction(
+			FExecuteAction::CreateSP(this, &SAssetView::SetCurrentViewTypeFromMenu, EAssetViewType::Tile),
+			FCanExecuteAction(),
+			FIsActionChecked::CreateSP(this, &SAssetView::IsCurrentViewType, EAssetViewType::Tile)
+		));
+
+		Commands->MapAction(FContentBrowserCommands::Get().ListViewShortcut, FUIAction(
+			FExecuteAction::CreateSP(this, &SAssetView::SetCurrentViewTypeFromMenu, EAssetViewType::List),
+			FCanExecuteAction(),
+			FIsActionChecked::CreateSP(this, &SAssetView::IsCurrentViewType, EAssetViewType::List)
+		));
+
+		Commands->MapAction(FContentBrowserCommands::Get().ColumnViewShortcut, FUIAction(
+		FExecuteAction::CreateSP(this, &SAssetView::SetCurrentViewTypeFromMenu, EAssetViewType::Column),
+			FCanExecuteAction(),
+			FIsActionChecked::CreateSP(this, &SAssetView::IsCurrentViewType, EAssetViewType::Column)
+		));
+	}
 
 	FInputBindingManager::Get().RegisterCommandList(FContentBrowserCommands::Get().GetContextName(), Commands.ToSharedRef());
 }
@@ -3390,7 +3797,7 @@ void SAssetView::ExecutePaste()
 			UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem();
 			if (ensure(ContentBrowserData))
 			{
-				for (const FName& SelectedVirtualPath : SourcesData.VirtualPaths)
+				for (const FName& SelectedVirtualPath : ContentSources.GetVirtualPaths())
 				{
 					const FContentBrowserItem SelectedItem = ContentBrowserData->GetItemAtPath(SelectedVirtualPath, EContentBrowserItemTypeFilter::IncludeFolders);
 					if (SelectedItem.IsValid())
@@ -3451,10 +3858,10 @@ void SAssetView::SetMajorityAssetType(FName NewMajorityAssetType)
 
 	auto IsFixedColumn = [this](FName InColumnId)
 	{
-		const bool bIsFixedNameColumn = InColumnId == SortManager.NameColumnId;
-		const bool bIsFixedRevisionControlColumn = InColumnId == SortManager.RevisionControlColumnId;
-		const bool bIsFixedClassColumn = bShowTypeInColumnView && InColumnId == SortManager.ClassColumnId;
-		const bool bIsFixedPathColumn = bShowPathInColumnView && InColumnId == SortManager.PathColumnId;
+		const bool bIsFixedNameColumn = InColumnId == SortManager->NameColumnId;
+		const bool bIsFixedRevisionControlColumn = InColumnId == SortManager->RevisionControlColumnId;
+		const bool bIsFixedClassColumn = bShowTypeInColumnView && InColumnId == SortManager->ClassColumnId;
+		const bool bIsFixedPathColumn = bShowPathInColumnView && InColumnId == SortManager->PathColumnId;
 		return bIsFixedNameColumn || bIsFixedRevisionControlColumn || bIsFixedClassColumn || bIsFixedPathColumn;
 	};
 
@@ -3470,9 +3877,10 @@ void SAssetView::SetMajorityAssetType(FName NewMajorityAssetType)
 		MajorityAssetType = NewMajorityAssetType;
 
 		TArray<FName> AddedColumns;
+		TSharedPtr<SListView<TSharedPtr<FAssetViewItem>>> ViewToUse = ColumnView;
 
 		// Since the asset type has changed, remove all columns except name and class
-		const TIndirectArray<SHeaderRow::FColumn>& Columns = ColumnView->GetHeaderRow()->GetColumns();
+		const TIndirectArray<SHeaderRow::FColumn>& Columns = ViewToUse->GetHeaderRow()->GetColumns();
 
 		for ( int32 ColumnIdx = Columns.Num() - 1; ColumnIdx >= 0; --ColumnIdx )
 		{
@@ -3480,7 +3888,7 @@ void SAssetView::SetMajorityAssetType(FName NewMajorityAssetType)
 
 			if ( ColumnId != NAME_None && !IsFixedColumn(ColumnId) )
 			{
-				ColumnView->GetHeaderRow()->RemoveColumn(ColumnId);
+				ViewToUse->GetHeaderRow()->RemoveColumn(ColumnId);
 			}
 		}
 
@@ -3495,7 +3903,7 @@ void SAssetView::SetMajorityAssetType(FName NewMajorityAssetType)
 		TArray<FSortOrder> CurrentSortOrder;
 		for (int32 PriorityIdx = 0; PriorityIdx < EColumnSortPriority::Max; PriorityIdx++)
 		{
-			const FName SortColumn = SortManager.GetSortColumnId(static_cast<EColumnSortPriority::Type>(PriorityIdx));
+			const FName SortColumn = SortManager->GetSortColumnId(static_cast<EColumnSortPriority::Type>(PriorityIdx));
 			if (SortColumn != NAME_None)
 			{
 				const bool bSortRelevant = SortColumn == FAssetViewSortManager::NameColumnId
@@ -3516,7 +3924,7 @@ void SAssetView::SetMajorityAssetType(FName NewMajorityAssetType)
 			}
 			AddedColumns.Add(TagName);
 
-			ColumnView->GetHeaderRow()->AddColumn(
+			ViewToUse->GetHeaderRow()->AddColumn(
 				SHeaderRow::Column(TagName)
 				.SortMode(TAttribute< EColumnSortMode::Type >::Create(TAttribute< EColumnSortMode::Type >::FGetter::CreateSP(this, &SAssetView::GetColumnSortMode, TagName)))
 				.SortPriority(TAttribute< EColumnSortPriority::Type >::Create(TAttribute< EColumnSortPriority::Type >::FGetter::CreateSP(this, &SAssetView::GetColumnSortPriority, TagName)))
@@ -3527,7 +3935,7 @@ void SAssetView::SetMajorityAssetType(FName NewMajorityAssetType)
 
 			const bool bIsColumnVisible = !HiddenColumnNames.Contains(TagName.ToString());
 		
-			ColumnView->GetHeaderRow()->SetShowGeneratedColumn(TagName, bIsColumnVisible);
+			ViewToUse->GetHeaderRow()->SetShowGeneratedColumn(TagName, bIsColumnVisible);
 
 			// If we found a tag the matches the column we are currently sorting on, there will be no need to change the column
 			for (int32 SortIdx = 0; SortIdx < CurrentSortOrder.Num(); SortIdx++)
@@ -3593,7 +4001,7 @@ void SAssetView::SetMajorityAssetType(FName NewMajorityAssetType)
 						}
 						AddedColumns.Add(TagPair.Key);
 
-						ColumnView->GetHeaderRow()->AddColumn(
+						ViewToUse->GetHeaderRow()->AddColumn(
 							SHeaderRow::Column(TagPair.Key)
 							.SortMode(TAttribute< EColumnSortMode::Type >::Create(TAttribute< EColumnSortMode::Type >::FGetter::CreateSP(this, &SAssetView::GetColumnSortMode, TagPair.Key)))
 							.SortPriority(TAttribute< EColumnSortPriority::Type >::Create(TAttribute< EColumnSortPriority::Type >::FGetter::CreateSP(this, &SAssetView::GetColumnSortPriority, TagPair.Key)))
@@ -3604,7 +4012,7 @@ void SAssetView::SetMajorityAssetType(FName NewMajorityAssetType)
 
 						const bool bIsColumnVisible = !HiddenColumnNames.Contains(TagPair.Key.ToString());
 		
-						ColumnView->GetHeaderRow()->SetShowGeneratedColumn(TagPair.Key, bIsColumnVisible);
+						ViewToUse->GetHeaderRow()->SetShowGeneratedColumn(TagPair.Key, bIsColumnVisible);
 						
 						// If we found a tag the matches the column we are currently sorting on, there will be no need to change the column
 						for (int32 SortIdx = 0; SortIdx < CurrentSortOrder.Num(); SortIdx++)
@@ -3636,10 +4044,10 @@ void SAssetView::SetMajorityAssetType(FName NewMajorityAssetType)
 			for (int32 SortIdx = 0; SortIdx < CurrentSortOrder.Num(); SortIdx++)
 			{
 				check(CurrentSortOrder[SortIdx].bSortRelevant);
-				if (!SortManager.SetOrToggleSortColumn(static_cast<EColumnSortPriority::Type>(PriorityNum), CurrentSortOrder[SortIdx].SortColumn))
+				if (!SortManager->SetOrToggleSortColumn(static_cast<EColumnSortPriority::Type>(PriorityNum), CurrentSortOrder[SortIdx].SortColumn))
 				{
 					// Toggle twice so mode is preserved if this isn't a new column assignation
-					SortManager.SetOrToggleSortColumn(static_cast<EColumnSortPriority::Type>(PriorityNum), CurrentSortOrder[SortIdx].SortColumn);
+					SortManager->SetOrToggleSortColumn(static_cast<EColumnSortPriority::Type>(PriorityNum), CurrentSortOrder[SortIdx].SortColumn);
 				}				
 				bPendingSortFilteredItems = true;
 				PriorityNum++;
@@ -3648,15 +4056,20 @@ void SAssetView::SetMajorityAssetType(FName NewMajorityAssetType)
 		else if (CurrentSortOrder.Num() == 0)
 		{
 			// If the current sort column is no longer relevant, revert to "Name" and resort when convenient
-			SortManager.ResetSort();
+			SortManager->ResetSort();
 			bPendingSortFilteredItems = true;
 		}
 	}
 }
 
-void SAssetView::OnAssetsAddedToCollection( const FCollectionNameType& Collection, TConstArrayView<FSoftObjectPath> ObjectPaths )
+void SAssetView::OnAssetsAddedToCollection( ICollectionContainer& CollectionContainer, const FCollectionNameType& Collection, TConstArrayView<FSoftObjectPath> ObjectPaths )
 {
-	if ( !SourcesData.Collections.Contains( Collection ) )
+	if (!ContentSources.GetCollections().ContainsByPredicate([&CollectionContainer, &Collection](const FCollectionRef& CollectionRef)
+		{
+			return &CollectionContainer == CollectionRef.Container.Get() &&
+				Collection.Name == CollectionRef.Name &&
+				Collection.Type == CollectionRef.Type;
+		}))
 	{
 		return;
 	}
@@ -3664,9 +4077,14 @@ void SAssetView::OnAssetsAddedToCollection( const FCollectionNameType& Collectio
 	RequestSlowFullListRefresh();
 }
 
-void SAssetView::OnAssetsRemovedFromCollection( const FCollectionNameType& Collection, TConstArrayView<FSoftObjectPath> ObjectPaths )
+void SAssetView::OnAssetsRemovedFromCollection( ICollectionContainer& CollectionContainer, const FCollectionNameType& Collection, TConstArrayView<FSoftObjectPath> ObjectPaths )
 {
-	if ( !SourcesData.Collections.Contains( Collection ) )
+	if (!ContentSources.GetCollections().ContainsByPredicate([&CollectionContainer, &Collection](const FCollectionRef& CollectionRef)
+		{
+			return &CollectionContainer == CollectionRef.Container.Get() &&
+				Collection.Name == CollectionRef.Name &&
+				Collection.Type == CollectionRef.Type;
+		}))
 	{
 		return;
 	}
@@ -3674,16 +4092,23 @@ void SAssetView::OnAssetsRemovedFromCollection( const FCollectionNameType& Colle
 	RequestSlowFullListRefresh();
 }
 
-void SAssetView::OnCollectionRenamed( const FCollectionNameType& OriginalCollection, const FCollectionNameType& NewCollection )
+void SAssetView::OnCollectionRenamed( ICollectionContainer& CollectionContainer, const FCollectionNameType& OriginalCollection, const FCollectionNameType& NewCollection )
 {
-	int32 FoundIndex = INDEX_NONE;
-	if ( SourcesData.Collections.Find( OriginalCollection, FoundIndex ) )
+	const int32 FoundIndex = ContentSources.GetCollections().IndexOfByPredicate([&CollectionContainer, &OriginalCollection](const FCollectionRef& Collection)
+		{
+			return &CollectionContainer == Collection.Container.Get() &&
+				OriginalCollection.Name == Collection.Name &&
+				OriginalCollection.Type == Collection.Type;
+		});
+	if (FoundIndex != INDEX_NONE)
 	{
-		SourcesData.Collections[ FoundIndex ] = NewCollection;
+		TArray<FCollectionRef> Collections = ContentSources.GetCollections();
+		Collections[ FoundIndex ] = FCollectionRef(CollectionContainer.AsShared(), NewCollection);
+		ContentSources.SetCollections(Collections);
 	}
 }
 
-void SAssetView::OnCollectionUpdated( const FCollectionNameType& Collection )
+void SAssetView::OnCollectionUpdated( ICollectionContainer& CollectionContainer, const FCollectionNameType& Collection )
 {
 	// A collection has changed in some way, so we need to refresh our backend list
 	RequestSlowFullListRefresh();
@@ -3738,7 +4163,7 @@ void SAssetView::SortList(bool bSyncToSelection)
 {
 	if ( !IsRenamingAsset() )
 	{
-		SortManager.SortList(FilteredAssetItems, MajorityAssetType, CustomColumns);
+		SortManager->SortList(FilteredAssetItems, MajorityAssetType, CustomColumns);
 
 		// Update the thumbnails we were using since the order has changed
 		bPendingUpdateThumbnails = true;
@@ -3768,8 +4193,6 @@ FLinearColor SAssetView::GetThumbnailHintColorAndOpacity() const
 
 TSharedRef<SWidget> SAssetView::GetViewButtonContent()
 {
-	SAssetView::RegisterGetViewButtonMenu();
-
 	// Get all menu extenders for this context menu from the content browser module
 	FContentBrowserModule& ContentBrowserModule = FModuleManager::GetModuleChecked<FContentBrowserModule>( TEXT("ContentBrowser") );
 	const TArray<FContentBrowserMenuExtender>& MenuExtenderDelegates = ContentBrowserModule.GetAllAssetViewViewMenuExtenders();
@@ -3805,361 +4228,6 @@ TSharedRef<SWidget> SAssetView::GetViewButtonContent()
 	return UToolMenus::Get()->GenerateWidget("ContentBrowser.AssetViewOptions", MenuContext);
 }
 
-void SAssetView::RegisterGetViewButtonMenu()
-{
-	if (!UToolMenus::Get()->IsMenuRegistered("ContentBrowser.AssetViewOptions"))
-	{
-		UToolMenu* Menu = UToolMenus::Get()->RegisterMenu("ContentBrowser.AssetViewOptions");
-		Menu->bCloseSelfOnly = true;
-		Menu->AddDynamicSection("DynamicContent", FNewToolMenuDelegate::CreateLambda([](UToolMenu* InMenu)
-		{
-			FName OwningContentBrowserName = NAME_None;
-			FFiltersAdditionalParams FilterParams;
-			if (UContentBrowserAssetViewContextMenuContext* Context = InMenu->FindContext<UContentBrowserAssetViewContextMenuContext>())
-			{
-				if (Context->AssetView.IsValid())
-				{
-					const TSharedPtr<SAssetView> AssetView = Context->AssetView.Pin();
-					AssetView->PopulateViewButtonMenu(InMenu);
-					AssetView->PopulateFilterAdditionalParams(FilterParams);
-				}
-
-				if (Context->OwningContentBrowser.IsValid())
-				{
-					OwningContentBrowserName = Context->OwningContentBrowser.Pin()->GetInstanceName();
-				}
-			}
-
-			ContentBrowserMenuUtils::AddFiltersToMenu(InMenu, OwningContentBrowserName, FilterParams);
-		}));
-	}
-}
-
-void SAssetView::PopulateViewButtonMenu(UToolMenu* Menu)
-{
-	{
-		FToolMenuSection& Section = Menu->AddSection("AssetViewType", LOCTEXT("ViewTypeHeading", "View Type"));
-		Section.AddMenuEntry(
-			"TileView",
-			LOCTEXT("TileViewOption", "Tiles"),
-			LOCTEXT("TileViewOptionToolTip", "View assets as tiles in a grid."),
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateSP( this, &SAssetView::SetCurrentViewTypeFromMenu, EAssetViewType::Tile ),
-				FCanExecuteAction(),
-				FIsActionChecked::CreateSP( this, &SAssetView::IsCurrentViewType, EAssetViewType::Tile )
-				),
-			EUserInterfaceActionType::RadioButton
-			);
-
-		Section.AddMenuEntry(
-			"ListView",
-			LOCTEXT("ListViewOption", "List"),
-			LOCTEXT("ListViewOptionToolTip", "View assets in a list with thumbnails."),
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateSP( this, &SAssetView::SetCurrentViewTypeFromMenu, EAssetViewType::List ),
-				FCanExecuteAction(),
-				FIsActionChecked::CreateSP( this, &SAssetView::IsCurrentViewType, EAssetViewType::List )
-				),
-			EUserInterfaceActionType::RadioButton
-			);
-
-		Section.AddMenuEntry(
-			"ColumnView",
-			LOCTEXT("ColumnViewOption", "Columns"),
-			LOCTEXT("ColumnViewOptionToolTip", "View assets in a list with columns of details."),
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateSP( this, &SAssetView::SetCurrentViewTypeFromMenu, EAssetViewType::Column ),
-				FCanExecuteAction(),
-				FIsActionChecked::CreateSP( this, &SAssetView::IsCurrentViewType, EAssetViewType::Column )
-				),
-			EUserInterfaceActionType::RadioButton
-			);
-
-		const FText CustomViewLabel = ViewExtender ? ViewExtender->GetViewDisplayName() : LOCTEXT("CustomViewOption", "Custom");
-		const FText CustomViewTooltip = ViewExtender ? ViewExtender->GetViewTooltipText() : LOCTEXT("CustomViewOptionToolTip", "A user specified custom view.");
-
-		Section.AddMenuEntry(
-			"CustomView",
-			CustomViewLabel,
-			CustomViewTooltip,
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateSP( this, &SAssetView::SetCurrentViewTypeFromMenu, EAssetViewType::Custom ),
-				FCanExecuteAction(),
-				FIsActionChecked::CreateSP( this, &SAssetView::IsCurrentViewType, EAssetViewType::Custom ),
-				FIsActionButtonVisible::CreateSP(this, &SAssetView::IsCustomViewSet)
-				),
-			EUserInterfaceActionType::RadioButton
-			);
-	}
-
-	if(TSharedPtr<SFilterList> FilterBarPinned = FilterBar.Pin())
-	{
-		FToolMenuSection& Section = Menu->AddSection("FilterBar", LOCTEXT("FilterBarHeading", "Filter Display"));
-
-		Section.AddMenuEntry(
-		"VerticalLayout",
-		LOCTEXT("FilterListVerticalLayout", "Vertical"),
-		LOCTEXT("FilterListVerticalLayoutToolTip", "Swap to a vertical layout for the filter bar"),
-		FSlateIcon(),
-		FUIAction(
-			FExecuteAction::CreateLambda([FilterBarPinned]()
-			{
-				if(FilterBarPinned->GetFilterLayout() != EFilterBarLayout::Vertical)
-				{
-					FilterBarPinned->SetFilterLayout(EFilterBarLayout::Vertical);
-				}
-			}),
-			FCanExecuteAction(),
-			FIsActionChecked::CreateLambda([FilterBarPinned]() { return FilterBarPinned->GetFilterLayout() == EFilterBarLayout::Vertical; })),
-		EUserInterfaceActionType::RadioButton
-	);
-
-		Section.AddMenuEntry(
-			"HorizontalLayout",
-			LOCTEXT("FilterListHorizontalLayout", "Horizontal"),
-			LOCTEXT("FilterListHorizontalLayoutToolTip", "Swap to a Horizontal layout for the filter bar"),
-			FSlateIcon(),
-			FUIAction(
-			FExecuteAction::CreateLambda([FilterBarPinned]()
-				{
-					if(FilterBarPinned->GetFilterLayout() != EFilterBarLayout::Horizontal)
-					{
-						FilterBarPinned->SetFilterLayout(EFilterBarLayout::Horizontal);
-					}
-				}),
-				FCanExecuteAction(),
-				FIsActionChecked::CreateLambda([FilterBarPinned]() { return FilterBarPinned->GetFilterLayout() == EFilterBarLayout::Horizontal; })),
-			EUserInterfaceActionType::RadioButton
-		);
-	}
-
-	{
-		FToolMenuSection& Section = Menu->AddSection("View", LOCTEXT("ViewHeading", "View"));
-
-		Section.AddMenuEntry(
-			"ShowFolders",
-			LOCTEXT("ShowFoldersOption", "Show Folders"),
-			LOCTEXT("ShowFoldersOptionToolTip", "Show folders in the view as well as assets?"),
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateSP( this, &SAssetView::ToggleShowFolders ),
-				FCanExecuteAction::CreateSP( this, &SAssetView::IsToggleShowFoldersAllowed ),
-				FIsActionChecked::CreateSP( this, &SAssetView::IsShowingFolders )
-			),
-			EUserInterfaceActionType::ToggleButton
-		);
-
-		Section.AddMenuEntry(
-			"ShowEmptyFolders",
-			LOCTEXT("ShowEmptyFoldersOption", "Show Empty Folders"),
-			LOCTEXT("ShowEmptyFoldersOptionToolTip", "Show empty folders in the view as well as assets?"),
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateSP(this, &SAssetView::ToggleShowEmptyFolders),
-				FCanExecuteAction::CreateSP(this, &SAssetView::IsToggleShowEmptyFoldersAllowed),
-				FIsActionChecked::CreateSP(this, &SAssetView::IsShowingEmptyFolders)
-			),
-			EUserInterfaceActionType::ToggleButton
-		);
-
-		Section.AddMenuEntry(
-			"ShowFavorite",
-			LOCTEXT("ShowFavoriteOptions", "Show Favorites"),
-			LOCTEXT("ShowFavoriteOptionToolTip", "Show the favorite folders in the view?"),
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateSP(this, &SAssetView::ToggleShowFavorites),
-				FCanExecuteAction::CreateSP(this, &SAssetView::IsToggleShowFavoritesAllowed),
-				FIsActionChecked::CreateSP(this, &SAssetView::IsShowingFavorites)
-			),
-			EUserInterfaceActionType::ToggleButton
-		);
-
-		Section.AddMenuEntry(
-			"FilterRecursively",
-			LOCTEXT("FilterRecursivelyOption", "Filter Recursively"),
-			LOCTEXT("FilterRecursivelyOptionToolTip", "Should filters apply recursively in the view?"),
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateSP(this, &SAssetView::ToggleFilteringRecursively),
-				FCanExecuteAction::CreateSP(this, &SAssetView::IsToggleFilteringRecursivelyAllowed),
-				FIsActionChecked::CreateSP(this, &SAssetView::IsFilteringRecursively)
-			),
-			EUserInterfaceActionType::ToggleButton
-		);
-
-		Section.AddMenuEntry(
-			"ShowAllFolder",
-			LOCTEXT("ShowAllFolderOption", "Show All Folder"),
-			LOCTEXT("ShowAllFolderOptionToolTip", "Show the all folder in the view?"),
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateSP(this, &SAssetView::ToggleShowAllFolder),
-				FCanExecuteAction(),
-				FIsActionChecked::CreateSP(this, &SAssetView::IsShowingAllFolder)
-			),
-			EUserInterfaceActionType::ToggleButton
-		);
-
-		Section.AddMenuEntry(
-			"OrganizeFolders",
-			LOCTEXT("OrganizeFoldersOption", "Organize Folders"),
-			LOCTEXT("OrganizeFoldersOptionToolTip", "Organize folders in the view?"),
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateSP(this, &SAssetView::ToggleOrganizeFolders),
-				FCanExecuteAction(),
-				FIsActionChecked::CreateSP(this, &SAssetView::IsOrganizingFolders)
-			),
-			EUserInterfaceActionType::ToggleButton
-		);
-
-		if (bShowPathViewFilters)
-		{
-			Section.AddSubMenu(
-				"PathViewFilters",
-				LOCTEXT("PathViewFilters", "Path View Filters"),
-				LOCTEXT("PathViewFilters_ToolTip", "Path View Filters"),
-				FNewToolMenuDelegate());
-		}
-	}
-
-	{
-		FToolMenuSection& Section = Menu->AddSection("Search", LOCTEXT("SearchHeading", "Search"));
-		Section.AddMenuEntry(
-			"IncludeClassName",
-			LOCTEXT("IncludeClassNameOption", "Search Asset Class Names"),
-			LOCTEXT("IncludeClassesNameOptionTooltip", "Include asset type names in search criteria?  (e.g. Blueprint, Texture, Sound)"),
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateSP(this, &SAssetView::ToggleIncludeClassNames),
-				FCanExecuteAction::CreateSP(this, &SAssetView::IsToggleIncludeClassNamesAllowed),
-				FIsActionChecked::CreateSP(this, &SAssetView::IsIncludingClassNames)
-			),
-			EUserInterfaceActionType::ToggleButton
-		);
-
-		Section.AddMenuEntry(
-			"IncludeAssetPath",
-			LOCTEXT("IncludeAssetPathOption", "Search Asset Path"),
-			LOCTEXT("IncludeAssetPathOptionTooltip", "Include entire asset path in search criteria?"),
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateSP(this, &SAssetView::ToggleIncludeAssetPaths),
-				FCanExecuteAction::CreateSP(this, &SAssetView::IsToggleIncludeAssetPathsAllowed),
-				FIsActionChecked::CreateSP(this, &SAssetView::IsIncludingAssetPaths)
-			),
-			EUserInterfaceActionType::ToggleButton
-		);
-
-		Section.AddMenuEntry(
-			"IncludeCollectionName",
-			LOCTEXT("IncludeCollectionNameOption", "Search Collection Names"),
-			LOCTEXT("IncludeCollectionNameOptionTooltip", "Include Collection names in search criteria?"),
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateSP(this, &SAssetView::ToggleIncludeCollectionNames),
-				FCanExecuteAction::CreateSP(this, &SAssetView::IsToggleIncludeCollectionNamesAllowed),
-				FIsActionChecked::CreateSP(this, &SAssetView::IsIncludingCollectionNames)
-			),
-			EUserInterfaceActionType::ToggleButton
-		);
-	}
-
-	{
-		FToolMenuSection& Section = Menu->AddSection("AssetThumbnails", LOCTEXT("ThumbnailsHeading", "Thumbnails"));
-
-		auto CreateThumbnailSizeSubMenu = [this](UToolMenu* SubMenu)
-		{
-			FToolMenuSection& SizeSection = SubMenu->AddSection("ThumbnailSizes");
-			
-			for (int32 EnumValue = (int32)EThumbnailSize::Tiny; EnumValue < (int32)EThumbnailSize::MAX; ++EnumValue)
-			{
-#if !UE_CONTENTBROWSER_NEW_STYLE
-				if ((EThumbnailSize)EnumValue == EThumbnailSize::XLarge)
-				{
-					continue;
-				}
-#endif
-
-				SizeSection.AddMenuEntry(
-					NAME_None,
-					SAssetView::ThumbnailSizeToDisplayName((EThumbnailSize)EnumValue),
-					FText::GetEmpty(),
-					FSlateIcon(),
-					FUIAction(
-						FExecuteAction::CreateSP(this, &SAssetView::OnThumbnailSizeChanged, (EThumbnailSize)EnumValue),
-						FCanExecuteAction::CreateSP(this, &SAssetView::IsThumbnailScalingAllowed),
-						FIsActionChecked::CreateSP(this, &SAssetView::IsThumbnailSizeChecked, (EThumbnailSize)EnumValue)
-					),
-					EUserInterfaceActionType::RadioButton
-				);
-			}
-		};
-		Section.AddEntry(FToolMenuEntry::InitSubMenu(
-			"ThumbnailSize",
-			LOCTEXT("ThumbnailSize", "Thumbnail Size"),
-			LOCTEXT("ThumbnailSizeToolTip", "Adjust the size of thumbnails."),
-			FNewToolMenuDelegate::CreateLambda(CreateThumbnailSizeSubMenu)
-		));
-
-		Section.AddMenuEntry(
-			"ThumbnailEditMode",
-			LOCTEXT("ThumbnailEditModeOption", "Thumbnail Edit Mode"),
-			LOCTEXT("ThumbnailEditModeOptionToolTip", "Toggle thumbnail editing mode. When in this mode you can rotate the camera on 3D thumbnails by dragging them."),
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateSP( this, &SAssetView::ToggleThumbnailEditMode ),
-				FCanExecuteAction::CreateSP( this, &SAssetView::IsThumbnailEditModeAllowed ),
-				FIsActionChecked::CreateSP( this, &SAssetView::IsThumbnailEditMode )
-				),
-			EUserInterfaceActionType::ToggleButton
-			);
-
-		Section.AddMenuEntry(
-			"RealTimeThumbnails",
-			LOCTEXT("RealTimeThumbnailsOption", "Real-Time Thumbnails"),
-			LOCTEXT("RealTimeThumbnailsOptionToolTip", "Renders the assets thumbnails in real-time"),
-			FSlateIcon(),
-			FUIAction(
-				FExecuteAction::CreateSP( this, &SAssetView::ToggleRealTimeThumbnails ),
-				FCanExecuteAction::CreateSP( this, &SAssetView::CanShowRealTimeThumbnails ),
-				FIsActionChecked::CreateSP( this, &SAssetView::IsShowingRealTimeThumbnails )
-			),
-			EUserInterfaceActionType::ToggleButton
-			);
-	}
-
-	if (GetColumnViewVisibility() == EVisibility::Visible)
-	{
-		{
-			FToolMenuSection& Section = Menu->AddSection("AssetColumns", LOCTEXT("ToggleColumnsHeading", "Columns"));
-
-			Section.AddMenuEntry(
-				"ResetColumns",
-				LOCTEXT("ResetColumns", "Reset Columns"),
-				LOCTEXT("ResetColumnsToolTip", "Reset all columns to be visible again."),
-				FSlateIcon(),
-				FUIAction(FExecuteAction::CreateSP(this, &SAssetView::ResetColumns)),
-				EUserInterfaceActionType::Button
-				);
-
-			Section.AddMenuEntry(
-				"ExportColumns",
-				LOCTEXT("ExportColumns", "Export to CSV"),
-				LOCTEXT("ExportColumnsToolTip", "Export column data to CSV."),
-				FSlateIcon(),
-				FUIAction(FExecuteAction::CreateSP(this, &SAssetView::ExportColumns)),
-				EUserInterfaceActionType::Button
-			);
-		}
-	}
-}
-
 void SAssetView::PopulateFilterAdditionalParams(FFiltersAdditionalParams& OutParams)
 {
 	OutParams.CanShowCPPClasses = FCanExecuteAction::CreateSP(this, &SAssetView::IsToggleShowCppContentAllowed);
@@ -4167,6 +4235,155 @@ void SAssetView::PopulateFilterAdditionalParams(FFiltersAdditionalParams& OutPar
 	OutParams.CanShowEngineFolder = FCanExecuteAction::CreateSP(this, &SAssetView::IsToggleShowEngineContentAllowed);
 	OutParams.CanShowPluginFolder = FCanExecuteAction::CreateSP(this, &SAssetView::IsToggleShowPluginContentAllowed);
 	OutParams.CanShowLocalizedContent = FCanExecuteAction::CreateSP(this, &SAssetView::IsToggleShowLocalizedContentAllowed);
+}
+
+void SAssetView::OnSetSortParameters(
+	const FToolMenuContext& InMenuContext,
+	const TOptional<const EColumnSortPriority::Type> InSortPriority,
+	const TOptional<const FName> InColumnId,
+	const TOptional<const EColumnSortMode::Type> InNewSortMode)
+{
+	TOptional<const EColumnSortMode::Type> NewSortMode = InNewSortMode;
+
+	// Set sort mode to the currently active one, if none specified
+	if (!InNewSortMode.IsSet())
+	{
+		NewSortMode.Emplace(GetSortManager().Pin()->GetSortMode(EColumnSortPriority::Primary));
+	}
+
+	SetSortParameters(InSortPriority, InColumnId, NewSortMode);
+}
+
+void SAssetView::PopulateSortingButtonMenu(UToolMenu* InToolMenu)
+{
+	UContentBrowserAssetSortingContextMenuContext* SortingContext = NewObject<UContentBrowserAssetSortingContextMenuContext>();
+	SortingContext->OwningContentBrowser = OwningContentBrowser;
+	SortingContext->AssetView = SharedThis(this);
+	SortingContext->AssetViewSortManager = GetSortManager();
+
+	InToolMenu->Context.AddObject(SortingContext);
+
+	FToolMenuSection& SortBySection = InToolMenu->AddSection("SortBy", LOCTEXT("SortByHeading", "Sort By"));
+	{
+		static const TOptional<const EColumnSortPriority::Type> UnsetSortPriority;
+		static const TOptional<const EColumnSortMode::Type> UnsetSortMode;
+
+		static const FName SortableColumnIds[] = { FAssetViewSortManager::NameColumnId, FAssetViewSortManager::DiskSizeColumnId };
+		for (const FName SortableColumnId : SortableColumnIds)
+		{
+			const TOptional<const FName> ColumnId = SortableColumnId;
+
+			FToolUIAction SortByAction;
+			SortByAction.ExecuteAction =
+				FToolMenuExecuteAction::CreateSP(
+					this,
+					&SAssetView::OnSetSortParameters,
+					UnsetSortPriority,
+					ColumnId,
+					UnsetSortMode);
+
+			SortByAction.GetActionCheckState =
+				FToolMenuGetActionCheckState::CreateSPLambda(
+					this,
+					[](const FToolMenuContext& InMenuContext, const FName InId)
+					{
+						if (const UContentBrowserAssetSortingContextMenuContext* SortingContext = InMenuContext.FindContext<UContentBrowserAssetSortingContextMenuContext>())
+						{
+							if (const TSharedPtr<FAssetViewSortManager> StrongSortManager = SortingContext->AssetViewSortManager.Pin())
+							{
+								return StrongSortManager->GetSortColumnId(EColumnSortPriority::Primary) == InId
+									? ECheckBoxState::Checked
+									: ECheckBoxState::Unchecked;
+							}
+						}
+
+						return ECheckBoxState::Unchecked;
+					},
+					SortableColumnId);
+
+			// @todo: should this be localized?
+			FText SortableColumnLabel = FText::FromName(SortableColumnId);
+
+			SortBySection.AddMenuEntry(
+				SortableColumnId,
+				SortableColumnLabel,
+				FText::Format(LOCTEXT("SortByOptionToolTip", "Sorts the items by {0}"), SortableColumnLabel),
+				FSlateIcon(),
+				SortByAction,
+				EUserInterfaceActionType::RadioButton);
+		}
+	}
+
+	FToolMenuSection& SortTypeSection = InToolMenu->AddSection("SortType", LOCTEXT("SortTypeHeading", "Sort Type"));
+	{
+		auto SetSortMode = [](const FToolMenuContext& InMenuContext, const EColumnSortMode::Type InMode)
+		{
+			if (UContentBrowserAssetSortingContextMenuContext* SortingContext = InMenuContext.FindContext<UContentBrowserAssetSortingContextMenuContext>())
+			{
+				if (TSharedPtr<SAssetView> StrongAssetView = SortingContext->AssetView.Pin())
+				{
+					StrongAssetView->SetSortParameters(EColumnSortPriority::Primary, { }, InMode);
+				}
+			}
+		};
+
+		auto IsSortMode = [](const FToolMenuContext& InMenuContext, const EColumnSortMode::Type InMode)
+		{
+			if (const UContentBrowserAssetSortingContextMenuContext* SortingContext = InMenuContext.FindContext<UContentBrowserAssetSortingContextMenuContext>())
+			{
+				if (const TSharedPtr<FAssetViewSortManager> StrongSortManager = SortingContext->AssetViewSortManager.Pin())
+				{
+					return StrongSortManager->GetSortMode(EColumnSortPriority::Primary) == InMode
+						? ECheckBoxState::Checked
+						: ECheckBoxState::Unchecked;
+				}
+			}
+
+			return ECheckBoxState::Unchecked;
+		};
+
+		FToolUIAction SortAscendingAction;
+		SortAscendingAction.ExecuteAction =
+			FToolMenuExecuteAction::CreateSPLambda(
+				this,
+				SetSortMode,
+				EColumnSortMode::Ascending);
+
+		SortAscendingAction.GetActionCheckState =
+			FToolMenuGetActionCheckState::CreateSPLambda(
+				this,
+				IsSortMode,
+				EColumnSortMode::Ascending);
+
+		SortTypeSection.AddMenuEntry(
+			"Ascending",
+			LOCTEXT("AscendingOrder", "Ascending"),
+			LOCTEXT("AscendingOrderToolTip", "Sort the items in Ascending order"),
+			FSlateIcon(),
+			SortAscendingAction,
+			EUserInterfaceActionType::RadioButton);
+
+		FToolUIAction SortDescendingAction;
+		SortDescendingAction.ExecuteAction =
+			FToolMenuExecuteAction::CreateSPLambda(
+				this,
+				SetSortMode,
+				EColumnSortMode::Descending);
+
+		SortDescendingAction.GetActionCheckState =
+			FToolMenuGetActionCheckState::CreateSPLambda(
+				this,
+				IsSortMode,
+				EColumnSortMode::Descending);
+
+		SortTypeSection.AddMenuEntry(
+			"Descending",
+			LOCTEXT("DescendingOrder", "Descending"),
+			LOCTEXT("DescendingOrderToolTip", "Sort the items in Descending order"),
+			FSlateIcon(),
+			SortDescendingAction,
+			EUserInterfaceActionType::RadioButton);
+	}
 }
 
 void SAssetView::ToggleShowFolders()
@@ -4463,43 +4680,6 @@ bool SAssetView::IsShowingFavorites() const
 	return GetDefault<UContentBrowserSettings>()->GetDisplayFavorites();
 }
 
-void SAssetView::ToggleDockCollections()
-{
-	check(IsToggleDockCollectionsAllowed()); 
-
-	bool bNewState = !GetDefault<UContentBrowserSettings>()->GetDockCollections();
-
-	if (FContentBrowserInstanceConfig* Config = GetContentBrowserConfig())
-	{
-		bNewState = !Config->bCollectionsDocked;
-		Config->bCollectionsDocked = bNewState;
-		UContentBrowserConfig::Get()->SaveEditorConfig();
-	}
-
-	GetMutableDefault<UContentBrowserSettings>()->SetDockCollections(bNewState);
-	GetMutableDefault<UContentBrowserSettings>()->PostEditChange();
-}
-
-bool SAssetView::IsToggleDockCollectionsAllowed() const
-{
-	return bCanDockCollections;
-}
-
-bool SAssetView::HasDockedCollections() const
-{
-	if (!IsToggleDockCollectionsAllowed())
-	{
-		return false;
-	}
-
-	if (const FContentBrowserInstanceConfig* Config = GetContentBrowserConfig())
-	{
-		return Config->bCollectionsDocked;
-	}
-
-	return GetDefault<UContentBrowserSettings>()->GetDockCollections();
-}
-
 bool SAssetView::IsToggleShowCppContentAllowed() const
 {
 	return bCanShowClasses;
@@ -4668,16 +4848,38 @@ void SAssetView::SetCurrentViewType(EAssetViewType::Type NewType)
 		}
 		else if ( NewType == EAssetViewType::List )
 		{
-			CurrentThumbnailSize = ListViewThumbnailSize;
-			bPendingUpdateThumbnails = true;
+			if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+			{
+				if (ThumbnailSizes[CurrentViewType] >= EThumbnailSize::Small)
+				{
+					CurrentThumbnailSize = ListViewThumbnailSize;
+					bPendingUpdateThumbnails = true;
+				}
+			}
+			else
+			{
+				CurrentThumbnailSize = ListViewThumbnailSize;
+				bPendingUpdateThumbnails = true;
+			}
 		}
 		else if ( NewType == EAssetViewType::Column )
 		{
+			if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+			{
+				if (ThumbnailSizes[CurrentViewType] >= EThumbnailSize::Small)
+				{
+					CurrentThumbnailSize = ListViewThumbnailSize;
+					bPendingUpdateThumbnails = true;
+				}
+			}
 			// No thumbnails, but we do need to refresh filtered items to determine a majority asset type
 			MajorityAssetType = NAME_None;
 			RefreshFilteredItems();
 			SortList();
 		}
+
+		// Update the size value when switching view to match the current view size
+		UpdateThumbnailSizeValue();
 
 		if (FAssetViewInstanceConfig* Config = GetAssetViewConfig())
 		{
@@ -4689,7 +4891,7 @@ void SAssetView::SetCurrentViewType(EAssetViewType::Type NewType)
 
 void SAssetView::SetCurrentThumbnailSize(EThumbnailSize NewThumbnailSize)
 {
-	if (ThumbnailSize != NewThumbnailSize)
+	if (ThumbnailSizes[CurrentViewType] != NewThumbnailSize)
 	{
 		OnThumbnailSizeChanged(NewThumbnailSize);
 	}
@@ -4721,7 +4923,14 @@ void SAssetView::CreateCurrentView()
 			NewView = CreateShadowOverlay(ListView.ToSharedRef());
 			break;
 		case EAssetViewType::Column:
-			ColumnView = CreateColumnView();
+			if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+			{
+				ColumnView = CreateListView();
+			}
+			else
+			{
+				ColumnView = CreateColumnView();
+			}
 			NewView = CreateShadowOverlay(ColumnView.ToSharedRef());
 			break;
 		case EAssetViewType::Custom:
@@ -4851,19 +5060,30 @@ TSharedRef<ITableRow> SAssetView::MakeListViewWidget(TSharedPtr<FAssetViewItem> 
 		return SNew( STableRow<TSharedPtr<FAssetViewItem>>, OwnerTable );
 	}
 
+	if (UE::Editor::ContentBrowser::IsNewStyleEnabled() && CurrentViewType == EAssetViewType::Column)
+	{
+		// Update the cached custom data
+		AssetItem->CacheCustomColumns(CustomColumns, /* bUpdateSortData */ false, /* bUpdateDisplayText */ true, /* bUpdateExisting */ false);
+	}
+
 	VisibleItems.Add(AssetItem);
 	bPendingUpdateThumbnails = true;
-
+	const FTableRowStyle& ListViewStyle = UE::Editor::ContentBrowser::IsNewStyleEnabled()
+		                               ? UE::ContentBrowser::Private::FContentBrowserStyle::Get().GetWidgetStyle<FTableRowStyle>("ContentBrowser.AssetListView.ColumnListTableRow")
+		                               : FAppStyle::GetWidgetStyle<FTableRowStyle>("ContentBrowser.AssetListView.ColumnListTableRow");
 	if (AssetItem->IsFolder())
 	{
 		return
-			SNew( SAssetListViewRow, OwnerTable )
-			.OnDragDetected( this, &SAssetView::OnDraggingAssetItem )
-			.Cursor( bAllowDragging ? EMouseCursor::GrabHand : EMouseCursor::Default )
+			SNew(SAssetListViewRow, OwnerTable)
+			.Style(&ListViewStyle)
+			.OnDragDetected(this, &SAssetView::OnDraggingAssetItem)
+			.Cursor(bAllowDragging ? EMouseCursor::GrabHand : EMouseCursor::Default)
+			.Padding(this, &SAssetView::GetListViewItemPadding)
 			.AssetListItem(
 				SNew(SAssetListItem)
 					.AssetItem(AssetItem)
 					.ItemHeight(this, &SAssetView::GetListViewItemHeight)
+					.CurrentThumbnailSize(this, &SAssetView::GetThumbnailSize)
 					.OnRenameBegin(this, &SAssetView::AssetRenameBegin)
 					.OnRenameCommit(this, &SAssetView::AssetRenameCommit)
 					.OnVerifyRenameCommit(this, &SAssetView::AssetVerifyRenameCommit)
@@ -4883,15 +5103,18 @@ TSharedRef<ITableRow> SAssetView::MakeListViewWidget(TSharedPtr<FAssetViewItem> 
 		}
 		
 		return
-			SNew( SAssetListViewRow, OwnerTable )
-			.OnDragDetected( this, &SAssetView::OnDraggingAssetItem )
-			.Cursor( bAllowDragging ? EMouseCursor::GrabHand : EMouseCursor::Default )
+			SNew(SAssetListViewRow, OwnerTable)
+			.Style(&ListViewStyle)
+			.OnDragDetected(this, &SAssetView::OnDraggingAssetItem)
+			.Cursor(bAllowDragging ? EMouseCursor::GrabHand : EMouseCursor::Default)
+			.Padding(this, &SAssetView::GetListViewItemPadding)
 			.AssetListItem(
 				SNew(SAssetListItem)
 					.AssetThumbnail(AssetThumbnail)
 					.AssetItem(AssetItem)
 					.ThumbnailPadding((float)ListViewThumbnailPadding)
 					.ItemHeight(this, &SAssetView::GetListViewItemHeight)
+					.CurrentThumbnailSize(this, &SAssetView::GetThumbnailSize)
 					.OnRenameBegin(this, &SAssetView::AssetRenameBegin)
 					.OnRenameCommit(this, &SAssetView::AssetRenameCommit)
 					.OnVerifyRenameCommit(this, &SAssetView::AssetVerifyRenameCommit)
@@ -4899,9 +5122,9 @@ TSharedRef<ITableRow> SAssetView::MakeListViewWidget(TSharedPtr<FAssetViewItem> 
 					.ShouldAllowToolTip(this, &SAssetView::ShouldAllowToolTips)
 					.HighlightText(HighlightedText)
 					.ThumbnailEditMode(this, &SAssetView::IsThumbnailEditMode)
-					.ThumbnailLabel( ThumbnailLabel )
+					.ThumbnailLabel(ThumbnailLabel)
 					.ThumbnailHintColorAndOpacity( this, &SAssetView::GetThumbnailHintColorAndOpacity )
-					.AllowThumbnailHintLabel( AllowThumbnailHintLabel )
+					.AllowThumbnailHintLabel(AllowThumbnailHintLabel)
 					.OnIsAssetValidForCustomToolTip(OnIsAssetValidForCustomToolTip)
 					.OnGetCustomAssetToolTip(OnGetCustomAssetToolTip)
 					.OnVisualizeAssetToolTip(OnVisualizeAssetToolTip)
@@ -5161,13 +5384,9 @@ TSharedPtr<FAssetThumbnail> SAssetView::AddItemToNewThumbnailRelevancyMap(const 
 		}
 
 		// The thumbnail newly relevant, create a new thumbnail
-		int32 ThumbnailResolution = 0;
-
-#if UE_CONTENTBROWSER_NEW_STYLE
-		ThumbnailResolution = CurrentThumbnailSize;
-#else
-		ThumbnailResolution = FMath::TruncToInt((float)CurrentThumbnailSize * MaxThumbnailScale);
-#endif
+		int32 ThumbnailResolution = UE::Editor::ContentBrowser::IsNewStyleEnabled()
+			? CurrentThumbnailSize
+			: FMath::TruncToInt((float)CurrentThumbnailSize * MaxThumbnailScale);
 
 		Thumbnail = MakeShared<FAssetThumbnail>(FAssetData(), ThumbnailResolution, ThumbnailResolution, AssetThumbnailPool);
 		Item->GetItem().UpdateThumbnail(*Thumbnail);
@@ -5359,7 +5578,9 @@ bool SAssetView::AssetVerifyRenameCommit(const TSharedPtr<FAssetViewItem>& Item,
 	}
 	else if (!Item->GetItem().GetItemName().ToString().Equals(NewItemName))
 	{
-		return Item->GetItem().CanRename(&NewItemName, &OutErrorMessage);
+		UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem();
+
+		return Item->GetItem().CanRename(&NewItemName, ContentBrowserData ->CreateHideFolderIfEmptyFilter().Get(), &OutErrorMessage);
 	}
 
 	return true;
@@ -5402,7 +5623,7 @@ void SAssetView::AssetRenameCommit(const TSharedPtr<FAssetViewItem>& Item, const
 		FScopedSuppressContentBrowserDataTick TickSuppression(ContentBrowserData);
 
 		FContentBrowserItem NewItem;
-		if (Item->GetItem().CanRename(&NewName, &ErrorMessage) && Item->GetItem().Rename(NewName, &NewItem))
+		if (Item->GetItem().CanRename(&NewName, ContentBrowserData->CreateHideFolderIfEmptyFilter().Get(), &ErrorMessage) && Item->GetItem().Rename(NewName, &NewItem))
 		{
 			// Add result to view (the old item will be removed via the notifications, as not all data sources may have been able to perform the rename)
 			UpdatedItem = Items->CreateItemFromUser(MoveTemp(NewItem), FilteredAssetItems);
@@ -5453,7 +5674,7 @@ void SAssetView::AssetRenameCommit(const TSharedPtr<FAssetViewItem>& Item, const
 	else if (!ErrorMessage.IsEmpty())
 	{
 		// Prompt the user with the reason the rename/creation failed
-		ContentBrowserUtils::DisplayMessage(ErrorMessage, MessageAnchor, SharedThis(this));
+		ContentBrowserUtils::DisplayMessage(ErrorMessage, MessageAnchor, SharedThis(this), ContentBrowserUtils::EDisplayMessageType::Error);
 	}
 
 	RenamingAsset.Reset();
@@ -5500,7 +5721,7 @@ bool SAssetView::IsThumbnailEditMode() const
 
 bool SAssetView::IsThumbnailEditModeAllowed() const
 {
-	return bAllowThumbnailEditMode && GetCurrentViewType() != EAssetViewType::Column;
+	return bAllowThumbnailEditMode && (UE::Editor::ContentBrowser::IsNewStyleEnabled() || GetCurrentViewType() != EAssetViewType::Column);
 }
 
 FReply SAssetView::EndThumbnailEditModeClicked()
@@ -5562,6 +5783,19 @@ EVisibility SAssetView::GetColumnViewVisibility() const
 	return GetCurrentViewType() == EAssetViewType::Column ? EVisibility::Visible : EVisibility::Collapsed;
 }
 
+void SAssetView::ToggleTooltipExpandedState()
+{
+	bool bNewState = !GetDefault<UContentBrowserSettings>()->GetAlwaysExpandTooltips();
+
+	GetMutableDefault<UContentBrowserSettings>()->SetAlwaysExpandTooltips(bNewState);
+	GetMutableDefault<UContentBrowserSettings>()->PostEditChange();
+}
+
+bool SAssetView::IsTooltipExpandedByDefault()
+{
+	return GetDefault<UContentBrowserSettings>()->GetAlwaysExpandTooltips();
+}
+
 void SAssetView::ToggleThumbnailEditMode()
 {
 	bThumbnailEditMode = !bThumbnailEditMode;
@@ -5569,7 +5803,7 @@ void SAssetView::ToggleThumbnailEditMode()
 
 void SAssetView::OnThumbnailSizeChanged(EThumbnailSize NewThumbnailSize)
 {
-	ThumbnailSize = NewThumbnailSize;
+	ThumbnailSizes[CurrentViewType] = NewThumbnailSize;
 	UpdateThumbnailSizeValue();
 
 	if (FAssetViewInstanceConfig* Config = GetAssetViewConfig())
@@ -5583,13 +5817,13 @@ void SAssetView::OnThumbnailSizeChanged(EThumbnailSize NewThumbnailSize)
 
 bool SAssetView::IsThumbnailSizeChecked(EThumbnailSize InThumbnailSize) const
 {
-	return ThumbnailSize == InThumbnailSize;
+	return ThumbnailSizes[CurrentViewType] == InThumbnailSize;
 }
 
 float SAssetView::GetThumbnailScale() const
 {
 	float BaseScale;
-	switch (ThumbnailSize)
+	switch (ThumbnailSizes[CurrentViewType])
 	{
 	case EThumbnailSize::Tiny:
 		BaseScale = 0.1f;
@@ -5624,117 +5858,130 @@ float SAssetView::GetThumbnailSizeValue() const
 
 void SAssetView::UpdateThumbnailSizeValue()
 {
-	switch (ThumbnailSize)
+	switch (ThumbnailSizes[CurrentViewType])
 	{
 	case EThumbnailSize::Tiny:
 		MinThumbnailSize = 64.f;
 		MaxThumbnailSize = 80.f;
+		ListViewItemHeight = 22.f;
 		break;
 	case EThumbnailSize::Small:
 		MinThumbnailSize = 80.f;
 		MaxThumbnailSize = 96.f;
+		ListViewItemHeight = 24.f;
 		break;
 	case EThumbnailSize::Medium:
 		MinThumbnailSize = 96.f;
 		MaxThumbnailSize = 112.f;
+		ListViewItemHeight = 32.f;
 		break;
 	case EThumbnailSize::Large:
 		MinThumbnailSize = 112.f;
 		MaxThumbnailSize = 128.f;
+		ListViewItemHeight = 48.f;
 		break;
 	case EThumbnailSize::XLarge:
 		MinThumbnailSize = 128.f;
 		MaxThumbnailSize = 136.f;
+		ListViewItemHeight = 64.f;
 		break;
 	case EThumbnailSize::Huge:
 		MinThumbnailSize = 136.f;
 		MaxThumbnailSize = 160.f;
+		ListViewItemHeight = 80.f;
 		break;
 	default:
 		MinThumbnailSize = 64.f;
 		MaxThumbnailSize = 80.f;
+		ListViewItemHeight = 22.f;
 		break;
 	}
 }
 
 bool SAssetView::IsThumbnailScalingAllowed() const
 {
-	return GetCurrentViewType() != EAssetViewType::Column && GetCurrentViewType() != EAssetViewType::Custom;
+	return (UE::Editor::ContentBrowser::IsNewStyleEnabled() || GetCurrentViewType() != EAssetViewType::Column) && GetCurrentViewType() != EAssetViewType::Custom;
 }
 
 float SAssetView::GetTileViewTypeNameHeight() const
 {
-#if UE_CONTENTBROWSER_NEW_STYLE
-		if (ThumbnailSize == EThumbnailSize::Tiny)
+	if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
+	{
+		if (ThumbnailSizes[CurrentViewType] == EThumbnailSize::Tiny)
 		{
 			return 0;
 		}
 		return 67.f;
-#else
-	float TypeNameHeight = 0;
-
-	if (bShowTypeInTileView)
-	{
-		TypeNameHeight = 50;
 	}
 	else
 	{
-		if (ThumbnailSize == EThumbnailSize::Small)
+		float TypeNameHeight = 0;
+		if (bShowTypeInTileView)
 		{
-			TypeNameHeight = 25;
-		}
-		else if (ThumbnailSize == EThumbnailSize::Medium)
-		{
-			TypeNameHeight = -5;
-		}
-		else if (ThumbnailSize > EThumbnailSize::Medium)
-		{
-			TypeNameHeight = -25;
+			TypeNameHeight = 50;
 		}
 		else
 		{
-			TypeNameHeight = -40;
+			if (ThumbnailSizes[CurrentViewType] == EThumbnailSize::Small)
+			{
+				TypeNameHeight = 25;
+			}
+			else if (ThumbnailSizes[CurrentViewType] == EThumbnailSize::Medium)
+			{
+				TypeNameHeight = -5;
+			}
+			else if (ThumbnailSizes[CurrentViewType] > EThumbnailSize::Medium)
+			{
+				TypeNameHeight = -25;
+			}
+			else
+			{
+				TypeNameHeight = -40;
+			}
 		}
+		return TypeNameHeight;
 	}
-	return TypeNameHeight;
-#endif
 }
 
 float SAssetView::GetSourceControlIconHeight() const
 {
-	return (float)(ThumbnailSize != EThumbnailSize::Tiny && ISourceControlModule::Get().IsEnabled() && ISourceControlModule::Get().GetProvider().IsAvailable() && !bShowTypeInTileView ? 17.0 : 0.0);
+	return (float)(ThumbnailSizes[CurrentViewType] != EThumbnailSize::Tiny && ISourceControlModule::Get().IsEnabled() && ISourceControlModule::Get().GetProvider().IsAvailable() && !bShowTypeInTileView ? 17.0 : 0.0);
 }
 
 float SAssetView::GetListViewItemHeight() const
 {
-	return (float)(ListViewThumbnailSize + ListViewThumbnailPadding * 2) * FMath::Lerp(MinThumbnailScale, MaxThumbnailScale, GetThumbnailScale());
+	return UE::Editor::ContentBrowser::IsNewStyleEnabled()
+		? ListViewItemHeight
+		: (float)(ListViewThumbnailSize + ListViewThumbnailPadding * 2) * FMath::Lerp(MinThumbnailScale, MaxThumbnailScale, GetThumbnailScale());
+}
+
+FMargin SAssetView::GetListViewItemPadding() const
+{
+	return UE::Editor::ContentBrowser::IsNewStyleEnabled()
+		? ThumbnailSizes[CurrentViewType] == EThumbnailSize::Tiny ? FMargin(0.f) : FMargin(0.f, (float)ListViewThumbnailPadding)
+		: FMargin(0.f);
 }
 
 float SAssetView::GetTileViewItemHeight() const
 {
-#if UE_CONTENTBROWSER_NEW_STYLE
-	return GetTileViewItemBaseWidth() + GetTileViewTypeNameHeight() + TileViewHeightPadding;
-#else
-	return (((float)TileViewNameHeight + GetTileViewTypeNameHeight()) * FMath::Lerp(MinThumbnailScale, MaxThumbnailScale, GetThumbnailScale())) + GetTileViewItemBaseHeight() * FillScale + GetSourceControlIconHeight();
-#endif
+	return UE::Editor::ContentBrowser::IsNewStyleEnabled()
+		? GetTileViewItemBaseWidth() + GetTileViewTypeNameHeight() + TileViewHeightPadding
+		: (((float)TileViewNameHeight + GetTileViewTypeNameHeight()) * FMath::Lerp(MinThumbnailScale, MaxThumbnailScale, GetThumbnailScale())) + GetTileViewItemBaseHeight() * FillScale + GetSourceControlIconHeight();
 }
 
 float SAssetView::GetTileViewItemBaseHeight() const
 {
-#if UE_CONTENTBROWSER_NEW_STYLE
-	return GetTileViewItemBaseWidth();
-#else
-	return (float)(TileViewThumbnailSize + TileViewThumbnailPadding * 2) * FMath::Lerp(MinThumbnailScale, MaxThumbnailScale, GetThumbnailScale());
-#endif
+
+	return UE::Editor::ContentBrowser::IsNewStyleEnabled()
+		? GetTileViewItemBaseWidth()
+		: (float)(TileViewThumbnailSize + TileViewThumbnailPadding * 2) * FMath::Lerp(MinThumbnailScale, MaxThumbnailScale, GetThumbnailScale());
 }
 
 float SAssetView::GetTileViewItemWidth() const
 {
-#if UE_CONTENTBROWSER_NEW_STYLE
-	return GetTileViewItemBaseWidth() + TileViewWidthPadding;
-#else
-	return GetTileViewItemBaseWidth() * FillScale;
-#endif
+	return UE::Editor::ContentBrowser::IsNewStyleEnabled()
+		? GetTileViewItemBaseWidth() + TileViewWidthPadding
+		: GetTileViewItemBaseWidth() * FillScale;
 }
 
 float SAssetView::GetTileViewThumbnailDimension() const
@@ -5744,11 +5991,9 @@ float SAssetView::GetTileViewThumbnailDimension() const
 
 float SAssetView::GetTileViewItemBaseWidth() const //-V524
 {
-#if UE_CONTENTBROWSER_NEW_STYLE
-	return GetTileViewThumbnailDimension();
-#else
-	return (float)( TileViewThumbnailSize + TileViewThumbnailPadding * 2 ) * FMath::Lerp( MinThumbnailScale, MaxThumbnailScale, GetThumbnailScale() );
-#endif
+	return UE::Editor::ContentBrowser::IsNewStyleEnabled()
+		? GetTileViewThumbnailDimension()
+		: (float)( TileViewThumbnailSize + TileViewThumbnailPadding * 2 ) * FMath::Lerp( MinThumbnailScale, MaxThumbnailScale, GetThumbnailScale() );
 }
 
 EColumnSortMode::Type SAssetView::GetColumnSortMode(const FName ColumnId) const
@@ -5756,12 +6001,14 @@ EColumnSortMode::Type SAssetView::GetColumnSortMode(const FName ColumnId) const
 	for (int32 PriorityIdx = 0; PriorityIdx < EColumnSortPriority::Max; PriorityIdx++)
 	{
 		const EColumnSortPriority::Type SortPriority = static_cast<EColumnSortPriority::Type>(PriorityIdx);
-		if (ColumnId == SortManager.GetSortColumnId(SortPriority))
+		if (ColumnId == SortManager->GetSortColumnId(SortPriority))
 		{
-			return SortManager.GetSortMode(SortPriority);
+			return SortManager->GetSortMode(SortPriority);
 		}
 	}
-	return EColumnSortMode::None;
+
+	static constexpr EColumnSortMode::Type DefaultSortMode = EColumnSortMode::Ascending;
+	return DefaultSortMode;
 }
 
 EColumnSortPriority::Type SAssetView::GetColumnSortPriority(const FName ColumnId) const
@@ -5769,19 +6016,50 @@ EColumnSortPriority::Type SAssetView::GetColumnSortPriority(const FName ColumnId
 	for (int32 PriorityIdx = 0; PriorityIdx < EColumnSortPriority::Max; PriorityIdx++)
 	{
 		const EColumnSortPriority::Type SortPriority = static_cast<EColumnSortPriority::Type>(PriorityIdx);
-		if (ColumnId == SortManager.GetSortColumnId(SortPriority))
+		if (ColumnId == SortManager->GetSortColumnId(SortPriority))
 		{
 			return SortPriority;
 		}
 	}
-	return EColumnSortPriority::Primary;
+
+	static constexpr EColumnSortPriority::Type DefaultSortPriority = EColumnSortPriority::Primary;
+	return DefaultSortPriority;
 }
 
 void SAssetView::OnSortColumnHeader(const EColumnSortPriority::Type SortPriority, const FName& ColumnId, const EColumnSortMode::Type NewSortMode)
 {
-	SortManager.SetSortColumnId(SortPriority, ColumnId);
-	SortManager.SetSortMode(SortPriority, NewSortMode);
+	SortManager->SetSortColumnId(SortPriority, ColumnId);
+	SortManager->SetSortMode(SortPriority, NewSortMode);
 	SortList();
+}
+
+void SAssetView::SetSortParameters(
+	const TOptional<const EColumnSortPriority::Type>& InSortPriority,
+	const TOptional<const FName>& InColumnId,
+	const TOptional<const EColumnSortMode::Type>& InNewSortMode)
+{
+	FName ColumnId = InColumnId.Get(NAME_None);
+
+	static constexpr EColumnSortPriority::Type DefaultSortPriority = EColumnSortPriority::Primary;
+
+	// Use specified priority OR default (primary)...
+	EColumnSortPriority::Type SortPriority = InSortPriority.Get(DefaultSortPriority);
+
+	// ... unless a ColumnId WAS specified and a priority was NOT
+	if (InColumnId.IsSet() && !InSortPriority.IsSet())
+	{
+		SortPriority = GetColumnSortPriority(ColumnId);
+	}
+
+	if (!InColumnId.IsSet())
+	{
+		ColumnId = SortManager->GetSortColumnId(SortPriority);
+	}
+
+	// Use specified sort mode OR get from the ColumnId
+	const EColumnSortMode::Type SortMode = InNewSortMode.Get(GetColumnSortMode(ColumnId));
+
+	OnSortColumnHeader(SortPriority, ColumnId, SortMode);
 }
 
 EVisibility SAssetView::IsAssetShowWarningTextVisible() const
@@ -5807,9 +6085,9 @@ FText SAssetView::GetAssetShowWarningText() const
 		NothingToShowText = LOCTEXT( "NothingToShowCheckFilter", "No results, check your filter." );
 	}
 
-	if ( SourcesData.HasCollections() && !SourcesData.IsDynamicCollection() )
+	if (ContentSources.HasCollections() && !ContentSources.IsDynamicCollection() )
 	{
-		if (SourcesData.Collections[0].Name.IsNone())
+		if (ContentSources.GetCollections()[0].Name.IsNone())
 		{
 			DropText = LOCTEXT("NoCollectionSelected", "No collection selected.");
 		}
@@ -5828,7 +6106,7 @@ FText SAssetView::GetAssetShowWarningText() const
 
 bool SAssetView::HasSingleCollectionSource() const
 {
-	return ( SourcesData.Collections.Num() == 1 && SourcesData.VirtualPaths.Num() == 0 );
+	return ContentSources.GetCollections().Num() == 1;
 }
 
 void SAssetView::SetUserSearching(bool bInSearching)
@@ -5976,15 +6254,36 @@ bool SAssetView::PerformQuickJump(const bool bWasJumping)
 
 void SAssetView::ResetColumns()
 {
-	for (const SHeaderRow::FColumn &Column : ColumnView->GetHeaderRow()->GetColumns())
+	TSharedPtr<SListView<TSharedPtr<FAssetViewItem>>> ViewToUse = ColumnView;
+	TArray<FString>* HiddenColumnsToUse = &HiddenColumnNames;
+	TArray<FString> DefaultHiddenColumnToUse = DefaultHiddenColumnNames;
+	if (UE::Editor::ContentBrowser::IsNewStyleEnabled())
 	{
-		ColumnView->GetHeaderRow()->SetShowGeneratedColumn(Column.ColumnId, !DefaultHiddenColumnNames.Contains(Column.ColumnId.ToString()));
+		if (CurrentViewType == EAssetViewType::List)
+		{
+			ViewToUse = ListView;
+			HiddenColumnsToUse = &ListHiddenColumnNames;
+			DefaultHiddenColumnToUse = DefaultListHiddenColumnNames;
+			// When resetting list view columns, reset also this to use the default
+			bListViewColumnsManuallyChangedOnce = false;
+		}
+		else
+		{
+			// When resetting column view columns, reset also this to use the default
+			bColumnViewColumnsManuallyChangedOnce = false;
+		}
+	}
+
+	for (const SHeaderRow::FColumn &Column : ViewToUse->GetHeaderRow()->GetColumns())
+	{
+		ViewToUse->GetHeaderRow()->SetShowGeneratedColumn(Column.ColumnId, !DefaultHiddenColumnToUse.Contains(Column.ColumnId.ToString()));
 	}
 
 	// This is set after updating the column visibilties, because SetShowGeneratedColumn calls OnHiddenColumnsChanged indirectly which can mess up the list
-	HiddenColumnNames = DefaultHiddenColumnNames;
-	ColumnView->GetHeaderRow()->RefreshColumns();
-	ColumnView->RebuildList();
+	HiddenColumnsToUse->Reset(DefaultHiddenColumnToUse.Num());
+	HiddenColumnsToUse->Append(DefaultHiddenColumnToUse);
+	ViewToUse->GetHeaderRow()->RefreshColumns();
+	ViewToUse->RebuildList();
 }
 
 void SAssetView::ExportColumns()
@@ -6018,7 +6317,7 @@ void SAssetView::ExportColumns()
 		}
 
 		FString SaveString;
-		SortManager.ExportColumnsToCSV(FilteredAssetItems, ColumnNames, CustomColumns, SaveString);
+		SortManager->ExportColumnsToCSV(FilteredAssetItems, ColumnNames, CustomColumns, SaveString);
 
 		FFileHelper::SaveStringToFile(SaveString, *OutFilenames[0]);
 	}
@@ -6026,34 +6325,75 @@ void SAssetView::ExportColumns()
 
 void SAssetView::OnHiddenColumnsChanged()
 {
-	// Early out if this is called before creation (due to loading config etc)
-	if(!ColumnView)
+	const bool bIsUsingNewStyle = UE::Editor::ContentBrowser::IsNewStyleEnabled();
+
+	// Early out if this is called before creation or during LoadSettings due to SetShowGeneratedColumn(due to loading config etc)
+	if (bIsUsingNewStyle && bLoadingSettings)
 	{
 		return;
 	}
 
-	// We can't directly update the hidden columns list, because some columns maybe hidden, but not created yet
-	TArray<FName> NewHiddenColumns = ColumnView->GetHeaderRow()->GetHiddenColumnIds();
-
-	// So instead for each column that currently exists, we update its visibility state in the HiddenColumnNames array
-	for (const SHeaderRow::FColumn& Column : ColumnView->GetHeaderRow()->GetColumns())
+	// Early out if this is called before creation (due to loading config etc)
+	TSharedPtr<SListView<TSharedPtr<FAssetViewItem>>> ViewToUse = ColumnView;
+	TArray<FString>* HiddenColumnsToUse = &HiddenColumnNames;
+	if (bIsUsingNewStyle)
 	{
-		const bool bIsColumnVisible = NewHiddenColumns.Contains(Column.ColumnId);
-
-		if(bIsColumnVisible)
+		if (CurrentViewType == EAssetViewType::List)
 		{
-			HiddenColumnNames.AddUnique(Column.ColumnId.ToString());
+			ViewToUse = ListView;
+			HiddenColumnsToUse = &ListHiddenColumnNames;
+		}
+	}
+
+	if (!ViewToUse.IsValid())
+	{
+		return;
+	}
+
+	if (bIsUsingNewStyle)
+	{
+		if (CurrentViewType == EAssetViewType::List)
+		{
+			// Set this to true as soon as the first column is modified by the user
+			bListViewColumnsManuallyChangedOnce = true;
 		}
 		else
 		{
-			HiddenColumnNames.Remove(Column.ColumnId.ToString());
+			// Set this to true as soon as the first column is modified by the user
+			bColumnViewColumnsManuallyChangedOnce = true;
 		}
 	}
-	
+
+	// We can't directly update the hidden columns list, because some columns maybe hidden, but not created yet
+	TArray<FName> NewHiddenColumns = ViewToUse->GetHeaderRow()->GetHiddenColumnIds();
+
+	// So instead for each column that currently exists, we update its visibility state in the HiddenColumnNames array
+	for (const SHeaderRow::FColumn& Column : ViewToUse->GetHeaderRow()->GetColumns())
+	{
+		const bool bIsColumnVisible = NewHiddenColumns.Contains(Column.ColumnId);
+
+		if (bIsColumnVisible)
+		{
+			HiddenColumnsToUse->AddUnique(Column.ColumnId.ToString());
+		}
+		else
+		{
+			HiddenColumnsToUse->Remove(Column.ColumnId.ToString());
+		}
+	}
+
 	if (FAssetViewInstanceConfig* Config = GetAssetViewConfig())
 	{
-		Config->HiddenColumns.Reset();
-		Algo::Transform(HiddenColumnNames, Config->HiddenColumns, [](const FString& Str) { return FName(*Str); });
+		if (CurrentViewType == EAssetViewType::List)
+		{
+			Config->ListHiddenColumns.Reset();
+			Algo::Transform(*HiddenColumnsToUse, Config->ListHiddenColumns, [](const FString& Str) { return FName(*Str); });
+		}
+		else
+		{
+			Config->HiddenColumns.Reset();
+			Algo::Transform(*HiddenColumnsToUse, Config->HiddenColumns, [](const FString& Str) { return FName(*Str); });
+		}
 
 		UAssetViewConfig::Get()->SaveEditorConfig();
 	}
@@ -6124,13 +6464,13 @@ void SAssetView::HandleItemDataUpdated(TArrayView<const FContentBrowserItemDataU
 	UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem();
 
 	TArray<FContentBrowserDataCompiledFilter> CompiledDataFilters;
-	if (SourcesData.IsIncludingVirtualPaths())
+	if (ContentSources.IsIncludingVirtualPaths())
 	{
 		const bool bInvalidateFilterCache = false;
 		const FContentBrowserDataFilter DataFilter = CreateBackendDataFilter(bInvalidateFilterCache);
 
 		static const FName RootPath = "/";
-		const TArrayView<const FName> DataSourcePaths = SourcesData.HasVirtualPaths() ? MakeArrayView(SourcesData.VirtualPaths) : MakeArrayView(&RootPath, 1);
+		const TArrayView<const FName> DataSourcePaths = ContentSources.HasVirtualPaths() ? MakeArrayView(ContentSources.GetVirtualPaths()) : MakeArrayView(&RootPath, 1);
 		for (const FName& DataSourcePath : DataSourcePaths)
 		{
 			FContentBrowserDataCompiledFilter& CompiledDataFilter = CompiledDataFilters.AddDefaulted_GetRef();
@@ -6267,6 +6607,11 @@ void SAssetView::SetShouldFilterItem(FOnShouldFilterItem InCallback)
 {
 	OnShouldFilterItem = MoveTemp(InCallback);
 	RequestQuickFrontendListRefresh();
+}
+
+TWeakPtr<FAssetViewSortManager> SAssetView::GetSortManager() const
+{
+	return SortManager;
 }
 
 void SAssetView::OnCompleteFiltering(double InAmortizeDuration)

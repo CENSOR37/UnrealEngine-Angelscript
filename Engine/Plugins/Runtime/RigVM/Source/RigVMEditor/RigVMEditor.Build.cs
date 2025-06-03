@@ -6,6 +6,8 @@ public class RigVMEditor : ModuleRules
 {
     public RigVMEditor(ReadOnlyTargetRules Target) : base(Target)
     {
+	    CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Error;
+
         PublicDependencyModuleNames.AddRange(
             new string[] {
                 "Core",
@@ -19,9 +21,9 @@ public class RigVMEditor : ModuleRules
                 "UnrealEd",
                 "Slate",
                 "SlateCore",
+                "UMG",
                 "InputCore",
                 "ToolWidgets",
-                "Kismet",
                 "KismetCompiler",
                 "KismetWidgets",
                 "AnimationWidgets",
@@ -31,9 +33,34 @@ public class RigVMEditor : ModuleRules
                 "PropertyEditor",
                 "ToolMenus",
                 "MessageLog",
-				"StructUtilsEditor",
-				"ContentBrowser",
-			}
+                "StructUtilsEditor",
+                "ContentBrowser",
+                "ContentBrowserData",
+                "EditorFramework",
+                "AnimationEditorWidgets",
+                "WidgetRegistration",
+            }
 		);
+        
+        bool bAddBlueprintEditorDependency = true;
+        PublicDefinitions.Add("WITH_RIGVMLEGACYEDITOR=" + (bAddBlueprintEditorDependency ? '1' : '0'));
+        if (bAddBlueprintEditorDependency)
+        {
+			PublicDependencyModuleNames.Add("Kismet");
+		}
+        else
+        {
+	        PrivateDependencyModuleNames.AddRange(new string[]
+	        {
+		        "ApplicationCore",
+		        "FieldNotification",
+		        "InputCore",
+		        "Json",
+		        "JsonUtilities",
+		        "ToolWidgets",
+		        "TraceLog",
+		        "WorkspaceMenuStructure"
+	        });
+        }
 	}
 }

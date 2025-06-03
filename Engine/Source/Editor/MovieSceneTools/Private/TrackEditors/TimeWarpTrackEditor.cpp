@@ -75,18 +75,17 @@ struct FScrubberHotspot : ITrackAreaHotspot
 				if (TSharedPtr<ISequencer> Sequencer = WeakSequencer.Pin())
 				{
 					USequencerSettings* Settings = Sequencer->GetSequencerSettings();
+					if (Settings->GetForceWholeFrames())
+					{
+						ScrubTime = FFrameRate::Snap(ScrubTime, Sequencer->GetFocusedTickResolution(), Sequencer->GetFocusedDisplayRate());
+					}
+
+					ENearestKeyOption NearestKeyOption = MouseEvent.IsShiftDown()
+						? ENearestKeyOption::NKO_SearchKeys | ENearestKeyOption::NKO_SearchSections | ENearestKeyOption::NKO_SearchMarkers
+						: ENearestKeyOption::NKO_None;
+
 					if (Settings->GetIsSnapEnabled() || MouseEvent.IsShiftDown())
 					{
-						if (Settings->GetSnapPlayTimeToInterval())
-						{
-							// Set the style of the scrub handle
-							ScrubTime = FFrameRate::Snap(ScrubTime, Sequencer->GetFocusedTickResolution(), Sequencer->GetFocusedDisplayRate());
-						}
-
-						ENearestKeyOption NearestKeyOption = MouseEvent.IsShiftDown()
-							? ENearestKeyOption::NKO_SearchKeys | ENearestKeyOption::NKO_SearchSections | ENearestKeyOption::NKO_SearchMarkers
-							: ENearestKeyOption::NKO_None;
-
 						if (Settings->GetSnapPlayTimeToKeys())
 						{
 							EnumAddFlags(NearestKeyOption, ENearestKeyOption::NKO_SearchKeys);
@@ -182,7 +181,7 @@ struct STimeWarpScrubber : public SLeafWidget
 
 		TSharedPtr<ISequencer> Sequencer = WeakSequencer.Pin();
 
-		if (Sequencer && TimeWarpTrack && TimeWarpTrack->bIsActiveTimeWarp)
+		if (Sequencer && TimeWarpTrack && TimeWarpTrack->IsTimeWarpActive())
 		{
 			FLinearColor TimeWarpColor = FStyleColors::AccentOrange.GetSpecifiedColor();
 			if (IsDirectlyHovered())
@@ -243,7 +242,7 @@ struct STimeWarpScrubber : public SLeafWidget
 		UMovieSceneTimeWarpTrack*   TimeWarpTrack   = TimeWarpSection ? TimeWarpSection->GetTypedOuter<UMovieSceneTimeWarpTrack>() : nullptr;
 
 		const bool bIsVisible = (Sequencer && Sequencer->GetSequencerSettings()->GetTimeWarpDisplayMode() == ESequencerTimeWarpDisplay::Both)
-			&& TimeWarpTrack && TimeWarpTrack->bIsActiveTimeWarp;
+			&& TimeWarpTrack && TimeWarpTrack->IsTimeWarpActive();
 
 		return bIsVisible ? EVisibility::Visible : EVisibility::Collapsed;
 	}
@@ -299,7 +298,7 @@ UE_SEQUENCER_DEFINE_VIEW_MODEL_TYPE_ID(FTimeWarpTrackExtension)
 bool FTimeWarpTrackModel::IsActiveTimeWarp() const
 {
 	UMovieSceneTimeWarpTrack* Track = Cast<UMovieSceneTimeWarpTrack>(GetTrack());
-	return Track && Track->bIsActiveTimeWarp;
+	return Track && Track->IsTimeWarpActive();
 }
 
 void FTimeWarpTrackModel::OnConstruct()
@@ -341,12 +340,17 @@ TSharedPtr<UE::Sequencer::FTrackModel> FTimeWarpTrackEditor::CreateTrackModel(UM
 	return nullptr;
 }
 
-void FTimeWarpTrackEditor::ProcessKeyOperation(FFrameNumber InKeyTime, const UE::Sequencer::FKeyOperation& Operation, ISequencer& InSequencer)
+void FTimeWarpTrackEditor::ProcessKeyOperation(FFrameNumber InKeyTime, const UE::Sequencer::FKeyOperation& Operation, ISequencer& InSequencer, TArray<UE::Sequencer::FAddKeyResult>* OutResults)
 {
-	Operation.ApplyDefault(InKeyTime, InSequencer);
+	Operation.ApplyDefault(InKeyTime, InSequencer, OutResults);
 }
 
-void FTimeWarpTrackEditor::BuildAddTrackMenu(FMenuBuilder& MenuBuilder)
+FText FTimeWarpTrackEditor::GetDisplayName() const
+{
+	return LOCTEXT("TimeWarpTrackEditor_DisplayName", "Time Warp");
+}
+
+void FTimeWarpTrackEditor::BuildPinnedAddTrackMenu(FMenuBuilder& MenuBuilder)
 {
 	UMovieScene* FocusedMovieScene = GetFocusedMovieScene();
 	if (FocusedMovieScene == nullptr)

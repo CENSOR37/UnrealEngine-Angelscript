@@ -26,28 +26,28 @@
 
 #define DEFINE_METASOUND_MATHOP(OpName, DataTypeName, DataClass, Description, Keywords) \
 	class F##OpName##DataTypeName##Node \
-		: public ::Metasound::TMathOpNode<F##OpName##DataTypeName##Node, ::Metasound::TMathOp##OpName<DataClass, DataClass>, DataClass, DataClass> \
+	: public TNodeFacade<TMathOperator<F##OpName##DataTypeName##Node, ::Metasound::TMathOp##OpName<DataClass, DataClass>, DataClass, DataClass>>\
 	{ \
 	public: \
+		using TNodeFacade::TNodeFacade; \
 		static FNodeClassName GetClassName() { return { ::Metasound::StandardNodes::Namespace, TEXT(#OpName), TEXT(#DataTypeName)}; } \
 		static FText GetDisplayName() { return MathOpNames::Get##OpName##DisplayName<DataClass>(); } \
 		static FText GetDescription() { return Description; } \
 		static FName GetImageName() { return "MetasoundEditor.Graph.Node.Math." #OpName; } \
 		static TArray<FText> GetKeywords() { return Keywords; } \
-F##OpName##DataTypeName##Node(const FNodeInitData& InInitData) : TMathOpNode(InInitData) { } \
 	};
 
 #define DEFINE_METASOUND_OPERAND_TYPED_MATHOP(OpName, DataTypeName, DataClass, OperandTypeName, OperandDataClass, Description, Keywords) \
 	class F##OpName##DataTypeName##OperandTypeName##Node \
-		: public ::Metasound::TMathOpNode<F##OpName##DataTypeName##OperandTypeName##Node, ::Metasound::TMathOp##OpName<DataClass, OperandDataClass>, DataClass, OperandDataClass> \
+	: public TNodeFacade<TMathOperator<F##OpName##DataTypeName##OperandTypeName##Node, ::Metasound::TMathOp##OpName<DataClass, OperandDataClass>, DataClass, OperandDataClass>> \
 	{ \
 	public: \
+		using TNodeFacade::TNodeFacade; \
 		static FNodeClassName GetClassName() { return {::Metasound::StandardNodes::Namespace, TEXT(#OpName), TEXT(#DataTypeName " by " #OperandTypeName)}; } \
 		static FText GetDisplayName() { return MathOpNames::Get##OpName##DisplayName<DataClass, OperandDataClass>(); } \
 		static FText GetDescription() { return Description; } \
 		static FName GetImageName() { return "MetasoundEditor.Graph.Node.Math." #OpName; } \
 		static TArray<FText> GetKeywords() { return Keywords; } \
-		F##OpName##DataTypeName##OperandTypeName##Node(const FNodeInitData& InInitData) : TMathOpNode(InInitData) { } \
 	};
 
 namespace Metasound
@@ -66,6 +66,13 @@ namespace Metasound
 		static const TArray<FText> DivideKeywords = { METASOUND_LOCTEXT("DivideMathKeyword", "/") };
 		static const TArray<FText> PowerKeywords = { METASOUND_LOCTEXT("PowerMathKeyword", "^") };
 		static const TArray<FText> ModuloKeywords = { METASOUND_LOCTEXT("ModuloMathKeyword", "%") };
+		
+		static const TArray<FText> MultiplyAudioFloatKeywords =
+			{
+				MultiplyKeywords[0],
+				METASOUND_LOCTEXT("MultiplyGainKeyword", "gain"), // DSP/Modular synth term
+				METASOUND_LOCTEXT("MultiplyVCAKeyword", "vca"),   // Voltage Controlled Amplifier (DAW/Electronics term)
+			};
 
 		template<typename DataType>
 		const FText GetAddDisplayName()
@@ -188,127 +195,100 @@ namespace Metasound
 	}
 
 	template <typename TDerivedClass, typename TMathOpClass, typename TDataClass, typename TOperandDataClass>
-	class TMathOpNode : public FNodeFacade
+	class TMathOperator : public TExecutableOperator<TMathOperator<TDerivedClass, TMathOpClass, TDataClass, TOperandDataClass>>
 	{
 	private:
-		class TMathOperator : public TExecutableOperator<TMathOperator>
-		{
-		private:
-			using TDataClassReadRef = TDataReadReference<TDataClass>;
-			using TOperandDataClassReadRef = TDataReadReference<TOperandDataClass>;
-			using TDataClassWriteRef = TDataWriteReference<TDataClass>;
+		using TDataClassReadRef = TDataReadReference<TDataClass>;
+		using TOperandDataClassReadRef = TDataReadReference<TOperandDataClass>;
+		using TDataClassWriteRef = TDataWriteReference<TDataClass>;
 
-			TMathOpClass InstanceData;
+		TMathOpClass InstanceData;
 
-			TDataClassReadRef PrimaryOperandRef;
-			TArray<TOperandDataClassReadRef> AdditionalOperandRefs;
-			TDataClassWriteRef ValueRef;
-
-		public:
-			static const FNodeClassMetadata& GetNodeInfo()
-			{
-				auto InitNodeInfo = []() -> FNodeClassMetadata
-				{
-					FNodeDisplayStyle DisplayStyle;
-					DisplayStyle.ImageName = TDerivedClass::GetImageName();
-					DisplayStyle.bShowName = false;
-					DisplayStyle.bShowInputNames = false;
-					DisplayStyle.bShowOutputNames = false;
-
-					FNodeClassMetadata Info;
-					Info.ClassName = TDerivedClass::GetClassName();
-					Info.MajorVersion = 1;
-					Info.MinorVersion = 1;
-					Info.DisplayName = TDerivedClass::GetDisplayName();
-					Info.Description = TDerivedClass::GetDescription();
-					Info.Author = PluginAuthor;
-					Info.PromptIfMissing = PluginNodeMissingPrompt;
-					Info.DefaultInterface = TMathOpClass::GetVertexInterface();
-					Info.DisplayStyle = DisplayStyle;
-					Info.CategoryHierarchy = { NodeCategories::Math };
-					Info.Keywords = TDerivedClass::GetKeywords();
-
-					return Info;
-				};
-
-				static const FNodeClassMetadata Info = InitNodeInfo();
-				return Info;
-			}
-
-			void Reset(const IOperator::FResetParams& InParams)
-			{
-				TMathOpClass::Calculate(InstanceData, PrimaryOperandRef, AdditionalOperandRefs, ValueRef);
-			}
-
-			void Execute()
-			{
-				TMathOpClass::Calculate(InstanceData, PrimaryOperandRef, AdditionalOperandRefs, ValueRef);
-			}
-
-			static TUniquePtr<IOperator> CreateOperator(const FBuildOperatorParams& InParams, FBuildResults& OutResults)
-			{
-				using namespace MathOpNames;
-
-				const TMathOpNode& MathOpNode = static_cast<const TMathOpNode&>(InParams.Node);
-
-				const FInputVertexInterfaceData& InputData = InParams.InputData;
-				const FInputVertexInterface& InputInterface = MathOpNode.GetVertexInterface().GetInputInterface();
-
-				TDataClassReadRef PrimaryOperand = InputData.GetOrCreateDefaultDataReadReference<TDataClass>(METASOUND_GET_PARAM_NAME(PrimaryOperand), InParams.OperatorSettings);
-
-				// TODO: Support dynamic number of inputs
-				TOperandDataClassReadRef Op1 = InputData.GetOrCreateDefaultDataReadReference<TOperandDataClass>(METASOUND_GET_PARAM_NAME(AdditionalOperands), InParams.OperatorSettings);
-				TArray<TOperandDataClassReadRef> AdditionalOperandRefs = { Op1 };
-
-				return MakeUnique<TMathOperator>(InParams, PrimaryOperand, AdditionalOperandRefs);
-			}
-
-			TMathOperator(const FBuildOperatorParams& InParams, const TDataClassReadRef& InPrimaryOperand, const TArray<TOperandDataClassReadRef>& InAdditionalOperands)
-				: PrimaryOperandRef(InPrimaryOperand)
-				, AdditionalOperandRefs(InAdditionalOperands)
-				, ValueRef(TDataWriteReferenceFactory<TDataClass>::CreateAny(InParams.OperatorSettings))
-			{
-				Reset(InParams);
-			}
-
-			virtual void BindInputs(FInputVertexInterfaceData& InOutVertexData) override
-			{
-				using namespace MathOpNames;
-
-				InOutVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(PrimaryOperand), PrimaryOperandRef);
-				InOutVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(AdditionalOperands), AdditionalOperandRefs[0]);
-			}
-
-			virtual void BindOutputs(FOutputVertexInterfaceData& InOutVertexData) override
-			{
-				using namespace MathOpNames;
-
-				InOutVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(OutMath), TDataClassReadRef(ValueRef));
-			}
-
-			virtual FDataReferenceCollection GetInputs() const override
-			{
-				// This should never be called. Bind(...) is called instead. This method
-				// exists as a stop-gap until the API can be deprecated and removed.
-				checkNoEntry();
-				return {};
-			}
-
-			virtual FDataReferenceCollection GetOutputs() const override
-			{
-				// This should never be called. Bind(...) is called instead. This method
-				// exists as a stop-gap until the API can be deprecated and removed.
-				checkNoEntry();
-				return {};
-			}
-		};
+		TDataClassReadRef PrimaryOperandRef;
+		TArray<TOperandDataClassReadRef> AdditionalOperandRefs;
+		TDataClassWriteRef ValueRef;
 
 	public:
-		TMathOpNode(const FNodeInitData& InInitData)
-			: FNodeFacade(InInitData.InstanceName, InInitData.InstanceID, TFacadeOperatorClass<TMathOperator>())
+		static const FNodeClassMetadata& GetNodeInfo()
 		{
+			auto InitNodeInfo = []() -> FNodeClassMetadata
+			{
+				FNodeDisplayStyle DisplayStyle;
+				DisplayStyle.ImageName = TDerivedClass::GetImageName();
+				DisplayStyle.bShowName = false;
+				DisplayStyle.bShowInputNames = false;
+				DisplayStyle.bShowOutputNames = false;
+
+				FNodeClassMetadata Info;
+				Info.ClassName = TDerivedClass::GetClassName();
+				Info.MajorVersion = 1;
+				Info.MinorVersion = 1;
+				Info.DisplayName = TDerivedClass::GetDisplayName();
+				Info.Description = TDerivedClass::GetDescription();
+				Info.Author = PluginAuthor;
+				Info.PromptIfMissing = PluginNodeMissingPrompt;
+				Info.DefaultInterface = TMathOpClass::GetVertexInterface();
+				Info.DisplayStyle = DisplayStyle;
+				Info.CategoryHierarchy = { NodeCategories::Math };
+				Info.Keywords = TDerivedClass::GetKeywords();
+
+				return Info;
+			};
+
+			static const FNodeClassMetadata Info = InitNodeInfo();
+			return Info;
+		}
+
+		void Reset(const IOperator::FResetParams& InParams)
+		{
+			TMathOpClass::Calculate(InstanceData, PrimaryOperandRef, AdditionalOperandRefs, ValueRef);
+		}
+
+		void Execute()
+		{
+			TMathOpClass::Calculate(InstanceData, PrimaryOperandRef, AdditionalOperandRefs, ValueRef);
+		}
+
+		static TUniquePtr<IOperator> CreateOperator(const FBuildOperatorParams& InParams, FBuildResults& OutResults)
+		{
+			using namespace MathOpNames;
+
+			const FInputVertexInterfaceData& InputData = InParams.InputData;
+
+			TDataClassReadRef PrimaryOperand = InputData.GetOrCreateDefaultDataReadReference<TDataClass>(METASOUND_GET_PARAM_NAME(PrimaryOperand), InParams.OperatorSettings);
+
+			// TODO: Support dynamic number of inputs
+			TOperandDataClassReadRef Op1 = InputData.GetOrCreateDefaultDataReadReference<TOperandDataClass>(METASOUND_GET_PARAM_NAME(AdditionalOperands), InParams.OperatorSettings);
+			TArray<TOperandDataClassReadRef> AdditionalOperandRefs = { Op1 };
+
+			return MakeUnique<TMathOperator>(InParams, PrimaryOperand, AdditionalOperandRefs);
+		}
+
+		TMathOperator(const FBuildOperatorParams& InParams, const TDataClassReadRef& InPrimaryOperand, const TArray<TOperandDataClassReadRef>& InAdditionalOperands)
+			: PrimaryOperandRef(InPrimaryOperand)
+			, AdditionalOperandRefs(InAdditionalOperands)
+			, ValueRef(TDataWriteReferenceFactory<TDataClass>::CreateAny(InParams.OperatorSettings))
+		{
+			Reset(InParams);
+		}
+
+		virtual void BindInputs(FInputVertexInterfaceData& InOutVertexData) override
+		{
+			using namespace MathOpNames;
+
+			InOutVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(PrimaryOperand), PrimaryOperandRef);
+			InOutVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(AdditionalOperands), AdditionalOperandRefs[0]);
+		}
+
+		virtual void BindOutputs(FOutputVertexInterfaceData& InOutVertexData) override
+		{
+			using namespace MathOpNames;
+
+			InOutVertexData.BindReadVertex(METASOUND_GET_PARAM_NAME(OutMath), ValueRef);
 		}
 	};
+
+
 
 	// Standard Math Operations
 	template <typename TDataClass, typename TOperandDataClass = TDataClass>
@@ -1323,6 +1303,9 @@ namespace Metasound
 		}
 	};
 
+	template <typename TDerivedClass, typename TMathOpClass, typename TDataClass, typename TOperandDataClass>
+	using TMathOpNode = TNodeFacade<TMathOperator<TDerivedClass, TMathOpClass, TDataClass, TOperandDataClass>>;
+
 	// Definitions
 	DEFINE_METASOUND_MATHOP(Add, Float, float, METASOUND_LOCTEXT("MathAddFloatNode_Description", "Adds floats."), MathOpNames::AddKeywords)
 	DEFINE_METASOUND_MATHOP(Add, Int32, int32, METASOUND_LOCTEXT("MathAddInt32Node_Description", "Adds int32s."), MathOpNames::AddKeywords)
@@ -1340,7 +1323,7 @@ namespace Metasound
 	DEFINE_METASOUND_MATHOP(Multiply, Int32, int32, METASOUND_LOCTEXT("MathMultiplyInt32Node_Description", "Multiplies int32s."), MathOpNames::MultiplyKeywords)
 	DEFINE_METASOUND_MATHOP(Multiply, Audio, FAudioBuffer, METASOUND_LOCTEXT("MathMultiplyBufferNode_Description", "Multiplies buffers together sample-by-sample."), MathOpNames::MultiplyKeywords)
 
-	DEFINE_METASOUND_OPERAND_TYPED_MATHOP(Multiply, Audio, FAudioBuffer, Float, float, METASOUND_LOCTEXT("MathMultiplyAudioByFloatDescription", "Multiplies buffer by float scalars."), MathOpNames::MultiplyKeywords)
+	DEFINE_METASOUND_OPERAND_TYPED_MATHOP(Multiply, Audio, FAudioBuffer, Float, float, METASOUND_LOCTEXT("MathMultiplyAudioByFloatDescription", "Multiplies buffer by float scalars."), MathOpNames::MultiplyAudioFloatKeywords)
 	DEFINE_METASOUND_OPERAND_TYPED_MATHOP(Multiply, Time, FTime, Float, float, METASOUND_LOCTEXT("MathMultiplyTimeNode_Description", "Scales time by floats."), MathOpNames::MultiplyKeywords)
 
 	DEFINE_METASOUND_MATHOP(Divide, Float, float, METASOUND_LOCTEXT("MathDivideFloatNode_Description", "Divide float by another float."), MathOpNames::DivideKeywords)

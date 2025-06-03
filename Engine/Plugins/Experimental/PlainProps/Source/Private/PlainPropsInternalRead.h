@@ -39,6 +39,24 @@ inline uint64 GrabRangeNum(ERangeSizeType MaxSize, FByteReader& ByteIt, FBitCach
 	return 0;
 }
 
+inline FMemoryView GrabRangeValues(uint64 Num, FMemberType InnerType, /* in-out */ FByteReader& ByteIt)
+{
+	if (Num == 0)
+	{
+		return FMemoryView();
+	}
+
+	uint64 NumBytes = InnerType.IsLeaf() ? GetLeafRangeSize(Num, InnerType.AsLeaf()) : ByteIt.GrabVarIntU();
+	return ByteIt.GrabSlice(NumBytes);
+}
+
+inline FMemberType GetInnermostType(FRangeSchema Schema)
+{
+	FMemberType Inner = Schema.ItemType;
+	for (const FMemberType* It = Schema.NestedItemTypes; Inner.IsRange(); Inner = *It++) {}
+	return Inner;
+}
+
 //////////////////////////////////////////////////////////////////////////
 
 template<class T>
@@ -77,6 +95,33 @@ inline TSchemaRange<FEnumSchema>			GetEnumSchemas(FSchemaBatch& Batch)				{ retu
 inline TSchemaRange<const FEnumSchema>		GetEnumSchemas(const FSchemaBatch& Batch)		{ return { Batch }; }
 inline TSchemaRange<FStructSchema>			GetStructSchemas(FSchemaBatch& Batch)			{ return { Batch }; }
 inline TSchemaRange<const FStructSchema>	GetStructSchemas(const FSchemaBatch& Batch)		{ return { Batch }; }
+
+//////////////////////////////////////////////////////////////////////////
+
+const FSchemaBatch& GetReadSchemas(FSchemaBatchId Batch);
+
+inline const FStructSchema& ResolveStructSchema(const FSchemaBatch& Batch, FSchemaId Id)
+{
+	check(Id.Idx < Batch.NumSchemas);
+	return *reinterpret_cast<const FStructSchema*>(reinterpret_cast<const uint8*>(&Batch) + Batch.SchemaOffsets[Id.Idx]);
+}
+
+inline const FEnumSchema& ResolveEnumSchema(const FSchemaBatch& Batch, FSchemaId Id)
+{
+	check(Id.Idx < Batch.NumSchemas);
+	return *reinterpret_cast<const FEnumSchema*>(reinterpret_cast<const uint8*>(&Batch) + Batch.SchemaOffsets[Id.Idx]);
+}
+
+inline FNestedScope ResolveNestedScope(const FSchemaBatch& Batch, FNestedScopeId Id)
+{
+	return Batch.GetNestedScopes()[Id.Idx];
+}
+
+inline FParametricTypeView ResolveParametricType(const FSchemaBatch& Batch, FParametricTypeId Id)
+{
+	FParametricType Type = Batch.GetParametricTypes()[Id.Idx];
+	return {Type.Name, IntCastChecked<uint8>(Type.Parameters.NumParameters), Batch.GetFirstParameter() + Type.Parameters.Idx};
+}
 
 //////////////////////////////////////////////////////////////////////////
 

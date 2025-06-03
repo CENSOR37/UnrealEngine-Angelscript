@@ -133,6 +133,14 @@ FAutoConsoleVariableRef CVarDisableLegacyReverb(
 	TEXT("0: Enabled, 1: Disabled"),
 	ECVF_Default);
 
+static int32 DisableOwnerNotify = 1;
+FAutoConsoleVariableRef CVarDisableOwnerNotify(
+	TEXT("au.DisableOwnerNotify"),
+	DisableOwnerNotify,
+	TEXT("Disables SetOwner notifications.\n")
+	TEXT("0: Enabled, 1: Disabled"),
+	ECVF_Default);
+
 static float SoundDistanceOptimizationLengthCVar = 1.0f;
 FAutoConsoleVariableRef CVarSoundDistanceOptimizationLength(
 	TEXT("au.SoundDistanceOptimizationLength"),
@@ -232,7 +240,22 @@ FAutoConsoleVariableRef CVarEnableRelativeRenderCostVoiceLimit(
 	ECVF_Default);
 
 #if UE_AUDIO_PROFILERTRACE_ENABLED
-UE_TRACE_EVENT_BEGIN(Audio, VirtualLoopStop)
+UE_TRACE_EVENT_BEGIN(Audio, SoundStart)
+	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
+	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
+	UE_TRACE_EVENT_FIELD(uint32, PlayOrder)
+	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, Name)
+	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, SoundClassName)
+	UE_TRACE_EVENT_FIELD(UE::Trace::WideString, SoundSuperClassName)
+UE_TRACE_EVENT_END()
+
+UE_TRACE_EVENT_BEGIN(Audio, SoundStop)
+	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
+	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
+	UE_TRACE_EVENT_FIELD(uint32, PlayOrder)
+UE_TRACE_EVENT_END()
+
+UE_TRACE_EVENT_BEGIN(Audio, VirtualLoopStopOrRealize)
 	UE_TRACE_EVENT_FIELD(uint32, DeviceId)
 	UE_TRACE_EVENT_FIELD(uint64, Timestamp)
 	UE_TRACE_EVENT_FIELD(uint32, PlayOrder)
@@ -689,6 +712,10 @@ void FAudioDevice::OnDeviceCreated(Audio::FDeviceId InDeviceID)
 	{
 		InitializeSubsystemCollection();
 		FAudioDeviceManagerDelegates::OnAudioDeviceCreated.Remove(DeviceCreatedHandle);
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		FTraceAuxiliary::OnTraceStarted.AddRaw(this, &FAudioDevice::OnTraceStarted);
+#endif
 	}
 }
 
@@ -697,6 +724,10 @@ void FAudioDevice::OnDeviceDestroyed(Audio::FDeviceId InDeviceID)
 	if (InDeviceID == DeviceID)
 	{
 		FAudioDeviceManagerDelegates::OnAudioDeviceDestroyed.Remove(DeviceDestroyedHandle);
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+		FTraceAuxiliary::OnTraceStarted.RemoveAll(this);
+#endif
 	}
 }
 
@@ -1048,13 +1079,37 @@ void FAudioDevice::CountBytes(FArchive& Ar)
 
 void FAudioDevice::AddReferencedObjects(FReferenceCollector& Collector)
 {
+	/** Threading Note: The FAudioThread may run concurrently with `AddReferencedObjects(...). 
+	 *
+	 * The FAudioThread is suspended during GC to avoid accesing objects during
+	 * or after their destruction. But the FAudioThread does NOT suspend during 
+	 * AddReferencedObjects(...). Any object that needs to be accessed on the FAudioThread
+	 * but needs protection from GC should be adding there references to the reference collector. 
+	 * 
+	 * In FAudioDevice, there are two primary strategies used to achieve this, where systems
+	 * generally choose one strategy depending on their system's needs, though sometimes require
+	 * both strategies in more complex scenarios. 
+	 *
+	 * Strategy 1: Manage the lifetime of the object entirely on the GT, where GT logic can
+	 * ensure that the object will be protected from GC any time the object is accessed
+	 * on the FAudioThread.  
+	 *
+	 * Strategy 2: Manage the lifetime of the object on the AT and utilize the AudioThreadReferenceCritSec
+	 * to protect against modifying the object while it is being read during `AddReferencedObjects(...)`. 
+	 */
+
 	Collector.AddReferencedObject(DefaultBaseSoundMix);
 	Collector.AddReferencedObjects(PrevPassiveSoundMixModifiers);
 	Collector.AddReferencedObjects(SoundMixModifiers);
 
 	for (TPair<FName, FActivatedReverb>& ActivatedReverbPair : ActivatedReverbs)
 	{
-		Collector.AddReferencedObject(ActivatedReverbPair.Value.ReverbSettings.ReverbEffect);
+		Collector.AddPropertyReferencesWithStructARO(FReverbSettings::StaticStruct(), &ActivatedReverbPair.Value.ReverbSettings);
+	}
+
+	if (PendingActivatedReverb)
+	{
+		Collector.AddPropertyReferencesWithStructARO(FReverbSettings::StaticStruct(), &PendingActivatedReverb->ReverbSettings);
 	}
 
 	if (Effects)
@@ -1082,6 +1137,23 @@ void FAudioDevice::AddReferencedObjects(FReferenceCollector& Collector)
 
 	// Make sure we don't try to delete any sound waves which may have in-flight decodes
 	Collector.AddReferencedObjects(ReferencedSoundWaves);
+
+	{
+		// Lock to protect against modification of objects which are owned by the AudioThread, but need
+		// their references tracked to protect against GC. 
+		FScopeLock AudioThreadReferenceLock(&AudioThreadReferenceCritSec);
+
+		Collector.AddPropertyReferencesWithStructARO(FReverbSettings::StaticStruct(), &HighestPriorityActivatedReverb_AudioThread.ReverbSettings);
+
+		for (FAudioVolumeSubmixSendSettings& Settings : CurrentAudioVolumeSettings.SubmixSendSettings)
+		{
+			Collector.AddPropertyReferencesWithStructARO(FAudioVolumeSubmixSendSettings::StaticStruct(), &Settings);
+		}
+		for (FAudioVolumeSubmixOverrideSettings& Settings : CurrentAudioVolumeSettings.SubmixOverrideSettings)
+		{
+			Collector.AddPropertyReferencesWithStructARO(FAudioVolumeSubmixOverrideSettings::StaticStruct(), &Settings);
+		}
+	}
 }
 
 void FAudioDevice::ResetInterpolation()
@@ -2163,6 +2235,26 @@ bool FAudioDevice::HandleSetDynamicSoundCommand(const TCHAR* Cmd, FOutputDevice&
 }
 #endif // !UE_BUILD_SHIPPING
 
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+void FAudioDevice::OnTraceStarted(FTraceAuxiliary::EConnectionType TraceType, const FString& TraceDestination)
+{
+	for (const FActiveSound* ActiveSound : ActiveSounds)
+	{
+		if (ActiveSound == nullptr)
+		{
+			continue;
+		}
+
+		SendSoundStartedTraceMessage(*ActiveSound);
+	}
+
+	for (auto& [ActiveSound, VirtualLoop] : VirtualLoops)
+	{
+		VirtualLoop.OnTraceStarted();
+	}
+}
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
+
 bool FAudioDevice::IsHRTFEnabledForAll() const
 {
 	if (IsInAudioThread())
@@ -2504,19 +2596,26 @@ void FAudioDevice::UpdateHighestPriorityReverb()
 	{
 		ActivatedReverbs.ValueSort([](const FActivatedReverb& A, const FActivatedReverb& B) { return A.Priority > B.Priority; });
 
-		const FActivatedReverb& NewActiveReverbRef = ActivatedReverbs.CreateConstIterator().Value();
-		FAudioThread::RunCommandOnAudioThread([AudioDevice, NewActiveReverbRef]()
+		// Use shared ptr to ensure that pending reverb is protected from GC before it gets applied on the audio thread.
+		PendingActivatedReverb = MakeShared<FActivatedReverb>(ActivatedReverbs.CreateConstIterator().Value());
+		FAudioThread::RunCommandOnAudioThread([AudioDevice, NewActivatedReverbWeakPtr = TWeakPtr<FActivatedReverb>(PendingActivatedReverb)]()
 		{
-			AudioDevice->bHasActivatedReverb = true;
-			AudioDevice->HighestPriorityActivatedReverb = NewActiveReverbRef;
+			if (TSharedPtr<FActivatedReverb> NewActivatedReverb = NewActivatedReverbWeakPtr.Pin())
+			{
+				FScopeLock AudioThreadReferenceLock(&AudioDevice->AudioThreadReferenceCritSec);
+				AudioDevice->bHasActivatedReverb = true;
+				AudioDevice->HighestPriorityActivatedReverb_AudioThread = *NewActivatedReverb;
+			}
 		}, GET_STATID(STAT_AudioUpdateHighestPriorityReverb));
 	}
 	else
 	{
+		PendingActivatedReverb.Reset();
 		FAudioThread::RunCommandOnAudioThread([AudioDevice]()
 		{
+			FScopeLock AudioThreadReferenceLock(&AudioDevice->AudioThreadReferenceCritSec);
 			AudioDevice->bHasActivatedReverb = false;
-			AudioDevice->HighestPriorityActivatedReverb = FActivatedReverb();
+			AudioDevice->HighestPriorityActivatedReverb_AudioThread = FActivatedReverb();
 		}, GET_STATID(STAT_AudioUpdateHighestPriorityReverb));
 	}
 }
@@ -3660,6 +3759,15 @@ void FAudioDevice::NotifySubsystemsVirtualizedSoundDeleting(FActiveSound& Active
 	});
 }
 
+void FAudioDevice::NotifySubsystemsSetOwner(FActiveSound& ActiveSound, const UObject* Owner) const
+{
+	SubsystemCollection.ForEachSubsystem<IActiveSoundUpdateInterface>([&ActiveSound, Owner](IActiveSoundUpdateInterface* ActiveSoundUpdate)
+	{
+		ActiveSoundUpdate->NotifyActiveSoundOwner(ActiveSound, Owner);
+		return true;
+	});
+}
+
 void FAudioDevice::SetBaseSoundMix(USoundMix* NewMix)
 {
 	if (!IsInAudioThread())
@@ -4541,7 +4649,7 @@ void FAudioDevice::StartSources(TArray<FWaveInstance*>& WaveInstances, int32 Fir
 	// Run a command to make sure we add the starting sounds to the referenced sound waves list
 	if (StartingSoundWaves.Num() > 0)
 	{
-		FScopeLock ReferencedSoundWaveLock(&ReferencedSoundWaveCritSec);
+		FScopeLock AudioThreadReferenceLock(&AudioThreadReferenceCritSec);
 
 		for (USoundWave* SoundWave : StartingSoundWaves)
 		{
@@ -4553,7 +4661,7 @@ void FAudioDevice::StartSources(TArray<FWaveInstance*>& WaveInstances, int32 Fir
 void FAudioDevice::UpdateReferencedSoundWaves()
 {
 	{
-		FScopeLock ReferencedSoundWaveLock(&ReferencedSoundWaveCritSec);
+		FScopeLock AudioThreadReferenceLock(&AudioThreadReferenceCritSec);
 
 		for (USoundWave* SoundWave : ReferencedSoundWaves_AudioThread)
 		{
@@ -4834,74 +4942,79 @@ void FAudioDevice::UpdateAudioVolumeEffects()
 	bool bUpdateSubmixEffects = (PlayerAudioVolumeSettings.AudioVolumeID != CurrentAudioVolumeSettings.AudioVolumeID) ||
 		(PlayerAudioVolumeSettings.AudioVolumeID == CurrentAudioVolumeSettings.AudioVolumeID && PlayerAudioVolumeSettings.bChanged);
 
-	CurrentAudioVolumeSettings = PlayerAudioVolumeSettings;
-
-	if (Effects)
 	{
-		// Check if we should be using activated reverb
-		if (bHasActivatedReverb && (HighestPriorityActivatedReverb.Priority > PlayerAudioVolumeSettings.Priority || bUsingDefaultReverb))
-		{
-			CurrentAudioVolumeSettings.ReverbSettings = HighestPriorityActivatedReverb.ReverbSettings;
-		}
+		// Lock for modifications to CurrentAudioVolumeSettings and contention with AddReferencedObjects(...)
+		FScopeLock AudioThreadReferenceLock(&AudioThreadReferenceCritSec);
 
-#if ENABLE_AUDIO_DEBUG
-		// This is for debug visualization only - the audio debugger will show a reverb effect is active, if bApplyReverb is false for the world (default) reverb.
-		// In order to not mislead people using au.debug.reverb, we manually set the reverb effect to none.  This doesn't impact non-debug enabled
-		// builds, as a reverb effect w/ ApplyReverb false is equivalent to a null reverb effect that's been applied.
-		else if (bUsingDefaultReverb && !CurrentAudioVolumeSettings.ReverbSettings.bApplyReverb)
-		{
-			CurrentAudioVolumeSettings.ReverbSettings.bApplyReverb = true;
-			CurrentAudioVolumeSettings.ReverbSettings.ReverbEffect = nullptr;
-		}
-#endif // ENABLE_AUDIO_DEBUG
+		CurrentAudioVolumeSettings = PlayerAudioVolumeSettings;
 
-		// Update the master reverb if it has changed
-		if (CurrentAudioVolumeSettings.bChanged || (CurrentAudioVolumeSettings.ReverbSettings != PreviousPlayerAudioVolumeSettings.ReverbSettings))
+		if (Effects)
 		{
-			Effects->SetReverbSettings(CurrentAudioVolumeSettings.ReverbSettings);
-		}
-
-		// Update the audio effects - reverb, EQ etc
-		Effects->Update();
-
-		// If we any submix override settings apply those overrides to the indicated submixes
-		if (bUpdateSubmixEffects)
-		{
-			// Clear out any previous submix effect chain overrides if the audio volume changed
-			if (PreviousPlayerAudioVolumeSettings.SubmixOverrideSettings.Num() > 0)
+			// Check if we should be using activated reverb
+			if (bHasActivatedReverb && (HighestPriorityActivatedReverb_AudioThread.Priority > PlayerAudioVolumeSettings.Priority || bUsingDefaultReverb))
 			{
-				for (FAudioVolumeSubmixOverrideSettings& OverrideSettings : PreviousPlayerAudioVolumeSettings.SubmixOverrideSettings)
-				{
-					ClearSubmixEffectChainOverride(OverrideSettings.Submix, OverrideSettings.CrossfadeTime);
-				}
+				CurrentAudioVolumeSettings.ReverbSettings = HighestPriorityActivatedReverb_AudioThread.ReverbSettings;
 			}
 
-			if (CurrentAudioVolumeSettings.SubmixOverrideSettings.Num() > 0)
+#if ENABLE_AUDIO_DEBUG
+			// This is for debug visualization only - the audio debugger will show a reverb effect is active, if bApplyReverb is false for the world (default) reverb.
+			// In order to not mislead people using au.debug.reverb, we manually set the reverb effect to none.  This doesn't impact non-debug enabled
+			// builds, as a reverb effect w/ ApplyReverb false is equivalent to a null reverb effect that's been applied.
+			else if (bUsingDefaultReverb && !CurrentAudioVolumeSettings.ReverbSettings.bApplyReverb)
 			{
-				for (FAudioVolumeSubmixOverrideSettings& OverrideSettings : CurrentAudioVolumeSettings.SubmixOverrideSettings)
+				CurrentAudioVolumeSettings.ReverbSettings.bApplyReverb = true;
+				CurrentAudioVolumeSettings.ReverbSettings.ReverbEffect = nullptr;
+			}
+#endif // ENABLE_AUDIO_DEBUG
+
+			// Update the master reverb if it has changed
+			if (CurrentAudioVolumeSettings.bChanged || (CurrentAudioVolumeSettings.ReverbSettings != PreviousPlayerAudioVolumeSettings.ReverbSettings))
+			{
+				Effects->SetReverbSettings(CurrentAudioVolumeSettings.ReverbSettings);
+			}
+
+			// Update the audio effects - reverb, EQ etc
+			Effects->Update();
+
+			// If we any submix override settings apply those overrides to the indicated submixes
+			if (bUpdateSubmixEffects)
+			{
+				// Clear out any previous submix effect chain overrides if the audio volume changed
+				if (PreviousPlayerAudioVolumeSettings.SubmixOverrideSettings.Num() > 0)
 				{
-					if (OverrideSettings.Submix && OverrideSettings.SubmixEffectChain.Num() > 0)
+					for (FAudioVolumeSubmixOverrideSettings& OverrideSettings : PreviousPlayerAudioVolumeSettings.SubmixOverrideSettings)
 					{
+						ClearSubmixEffectChainOverride(OverrideSettings.Submix, OverrideSettings.CrossfadeTime);
+					}
+				}
 
-						FSoundEffectSubmixInitData InitData;
-						InitData.SampleRate = GetSampleRate();
-
-						TArray<FSoundEffectSubmixPtr> SubmixEffectPresetChainOverride;
-
-						// Build the instances of the new submix preset chain override
-						for (USoundEffectSubmixPreset* SubmixEffectPreset : OverrideSettings.SubmixEffectChain)
+				if (CurrentAudioVolumeSettings.SubmixOverrideSettings.Num() > 0)
+				{
+					for (FAudioVolumeSubmixOverrideSettings& OverrideSettings : CurrentAudioVolumeSettings.SubmixOverrideSettings)
+					{
+						if (OverrideSettings.Submix && OverrideSettings.SubmixEffectChain.Num() > 0)
 						{
-							if (SubmixEffectPreset)
+
+							FSoundEffectSubmixInitData InitData;
+							InitData.SampleRate = GetSampleRate();
+
+							TArray<FSoundEffectSubmixPtr> SubmixEffectPresetChainOverride;
+
+							// Build the instances of the new submix preset chain override
+							for (USoundEffectSubmixPreset* SubmixEffectPreset : OverrideSettings.SubmixEffectChain)
 							{
-								InitData.ParentPresetUniqueId = SubmixEffectPreset->GetUniqueID();
+								if (SubmixEffectPreset)
+								{
+									InitData.ParentPresetUniqueId = SubmixEffectPreset->GetUniqueID();
 
-								TSoundEffectSubmixPtr SoundEffectSubmix = USoundEffectPreset::CreateInstance<FSoundEffectSubmixInitData, FSoundEffectSubmix>(InitData, *SubmixEffectPreset);
-								SoundEffectSubmix->SetEnabled(true);
-								SubmixEffectPresetChainOverride.Add(SoundEffectSubmix);
+									TSoundEffectSubmixPtr SoundEffectSubmix = USoundEffectPreset::CreateInstance<FSoundEffectSubmixInitData, FSoundEffectSubmix>(InitData, *SubmixEffectPreset);
+									SoundEffectSubmix->SetEnabled(true);
+									SubmixEffectPresetChainOverride.Add(SoundEffectSubmix);
+								}
 							}
-						}
 
-						SetSubmixEffectChainOverride(OverrideSettings.Submix, SubmixEffectPresetChainOverride, OverrideSettings.CrossfadeTime);
+							SetSubmixEffectChainOverride(OverrideSettings.Submix, SubmixEffectPresetChainOverride, OverrideSettings.CrossfadeTime);
+						}
 					}
 				}
 			}
@@ -4918,6 +5031,36 @@ void FAudioDevice::UpdateAudioEngineSubsystems()
 		}
 	});
 }
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+void FAudioDevice::SendSoundStartedTraceMessage(const FActiveSound& InActiveSound) const
+{
+	const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioMixerChannel);
+	TObjectPtr<USoundBase> SoundBasePtr = InActiveSound.GetSound();
+
+	if (bChannelEnabled && SoundBasePtr)
+	{
+		TObjectPtr<UObject> SoundObjectPtr = FSoftObjectPath(InActiveSound.GetSound()->GetPathName()).ResolveObject();
+		if (SoundObjectPtr == nullptr)
+		{
+			return;
+		}
+
+		const FString SoundClassName = SoundObjectPtr->GetClass()->GetName();
+
+		const TObjectPtr<UClass> SoundSuperClass = SoundObjectPtr->GetClass()->GetSuperClass();
+		const FString SuperClassName = SoundSuperClass ? SoundSuperClass->GetName() : FString();
+
+		UE_TRACE_LOG(Audio, SoundStart, AudioMixerChannel)
+			<< SoundStart.DeviceId(InActiveSound.AudioDevice->DeviceID)
+			<< SoundStart.Timestamp(FPlatformTime::Cycles64())
+			<< SoundStart.PlayOrder(InActiveSound.PlayOrder)
+			<< SoundStart.Name(*SoundObjectPtr->GetPathName())
+			<< SoundStart.SoundClassName(*SoundClassName)
+			<< SoundStart.SoundSuperClassName(*SuperClassName);
+	}
+}
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
 FDelegateHandle FAudioDevice::AddPreRenderDelegate(const FOnAudioDevicePreRender::FDelegate& InDelegate)
 {
@@ -5235,6 +5378,12 @@ void FAudioDevice::AddNewActiveSoundInternal(const FActiveSound& InNewActiveSoun
 
 		// Clear must be called after AddSoundToStop to ensure AudioComponent is properly removed from AudioComponentIDToActiveSoundMap
 		VirtualActiveSound.ClearAudioComponent();
+
+		// Attempt to seek the ActiveSound based on virtualization time
+		if (ActiveSound->GetVirtualizationMode() == EVirtualizationMode::SeekRestart)
+		{
+			ActiveSound->RequestedStartTime = ActiveSound->PlaybackTime;
+		}
 	}
 
 	InitSoundParams(*ActiveSound, MoveTemp(InDefaultParams), InVirtualLoopToRetrigger != nullptr /*bIsVirtualLoopRealzing*/);
@@ -5246,6 +5395,10 @@ void FAudioDevice::AddNewActiveSoundInternal(const FActiveSound& InNewActiveSoun
 	}
 
 	NotifySubsystemsActiveSoundCreated(*ActiveSound);
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+	SendSoundStartedTraceMessage(*ActiveSound);
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 }
 
 void FAudioDevice::InitSoundParams(FActiveSound& InOutActiveSound, TArray<FAudioParameter> InDefaultParams, bool bInIsVirtualLoopRealizing) const
@@ -5272,27 +5425,9 @@ void FAudioDevice::InitSoundParams(FActiveSound& InOutActiveSound, TArray<FAudio
 	}
 	else if (bInIsVirtualLoopRealizing)
 	{
-		// Gather parameters from audio component to set on virtual loop when it restarts
-		TArray<FAudioParameter> InstanceParams;
-		uint64 AudioComponentID = InOutActiveSound.GetAudioComponentID();
-		if (AudioComponentID > 0)
-		{
-			if (UAudioComponent* AudioComponent = UAudioComponent::GetAudioComponentFromID(AudioComponentID))
-			{
-				if (ensure(AudioComponent->Sound != nullptr))
-				{
-					// Use instance parameters which will not contain transient parameters
-					InstanceParams = AudioComponent->GetInstanceParameters();
-
-					// create proxies from the UObject references in InstanceParams
-					AudioComponent->Sound->InitParameters(InstanceParams);
-				}
-			}
-		}
-		
-		FAudioParameter::Merge(MoveTemp(InDefaultParams), InstanceParams);
-		
-		InOutActiveSound.InstanceTransmitter->OnRealizeVirtualizedActiveSound(MoveTemp(InstanceParams));
+		// The default parameters should be empty when realizing a virtualized loop. Prior
+		// parameters are already set on the instance transmitter. 
+		InOutActiveSound.InstanceTransmitter->OnRealizeVirtualizedActiveSound(MoveTemp(InDefaultParams));
 	}
 	else
 	{
@@ -5441,10 +5576,10 @@ bool FAudioDevice::RemoveVirtualLoop(FActiveSound& InActiveSound)
 		const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioChannel);
 		if (bChannelEnabled)
 		{
-			UE_TRACE_LOG(Audio, VirtualLoopStop, AudioChannel)
-				<< VirtualLoopStop.DeviceId(static_cast<uint32>(DeviceID))
-				<< VirtualLoopStop.Timestamp(FPlatformTime::Cycles64())
-				<< VirtualLoopStop.PlayOrder(InActiveSound.GetPlayOrder());
+			UE_TRACE_LOG(Audio, VirtualLoopStopOrRealize, AudioChannel)
+				<< VirtualLoopStopOrRealize.DeviceId(static_cast<uint32>(DeviceID))
+				<< VirtualLoopStopOrRealize.Timestamp(FPlatformTime::Cycles64())
+				<< VirtualLoopStopOrRealize.PlayOrder(InActiveSound.GetPlayOrder());
 		}
 #endif // UE_AUDIO_PROFILERTRACE_ENABLED
 		VirtualLoops.Remove(&InActiveSound);
@@ -5774,6 +5909,17 @@ void FAudioDevice::RemoveActiveSound(FActiveSound* ActiveSound)
 	// Perform the notification if not sound not set to re-trigger
 	const uint64 ComponentID = ActiveSound->GetAudioComponentID();
 	UAudioComponent::PlaybackCompleted(ComponentID, false);
+
+#if UE_AUDIO_PROFILERTRACE_ENABLED
+	const bool bChannelEnabled = UE_TRACE_CHANNELEXPR_IS_ENABLED(AudioMixerChannel);
+	if (bChannelEnabled)
+	{
+		UE_TRACE_LOG(Audio, SoundStop, AudioMixerChannel)
+			<< SoundStop.DeviceId(ActiveSound->AudioDevice->DeviceID)
+			<< SoundStop.Timestamp(FPlatformTime::Cycles64())
+			<< SoundStop.PlayOrder(ActiveSound->PlayOrder);
+	}
+#endif // UE_AUDIO_PROFILERTRACE_ENABLED
 
 	const int32 NumRemoved = ActiveSounds.RemoveSwap(ActiveSound);
 	if (!ensureMsgf(NumRemoved > 0, TEXT("Attempting to remove an already removed ActiveSound '%s'"), ActiveSound->Sound ? *ActiveSound->Sound->GetName() : TEXT("N/A")))
@@ -6481,6 +6627,10 @@ void FAudioDevice::PlaySoundAtLocation(USoundBase* Sound, UWorld* World, float V
 		NewActiveSound.Priority = Sound->Priority;
 
 		NewActiveSound.SetOwner(OwningActor);
+		if (!DisableOwnerNotify)
+		{
+			NotifySubsystemsSetOwner(NewActiveSound, OwningActor);
+		}
 
 		AddNewActiveSound(NewActiveSound, Params);
 	}

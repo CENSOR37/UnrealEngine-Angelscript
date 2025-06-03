@@ -13,6 +13,7 @@ class UGeometryCache;
 class UGeometryCacheTrack;
 class UMaterialInterface; 
 class USkinnedAsset;
+class UStaticMesh;
 
 namespace UE::GeometryCacheHelpers
 {
@@ -58,6 +59,12 @@ namespace UE::GeometryCacheHelpers
 			TArray<FVector3f> TangentsX;
 		};
 
+		struct FVisibilitySample
+		{
+			int32 FrameIndex = 0;
+			bool bVisible = true;
+		};
+
 		struct FTrackWriter
 		{
 			GEOMETRYCACHE_API FTrackWriter(FGeometryCacheConstantTopologyWriter& InOwner, FName TrackName = FName());
@@ -91,6 +98,14 @@ namespace UE::GeometryCacheHelpers
 			 * Normals and tangents must have the same size as positions.
 			 */
 			GEOMETRYCACHE_API bool WriteAndClose(TArrayView<FFrameData> FramesToMoveFrom);
+
+			/**
+			 * Move the frame data to the cache track and close the TrackWriter.
+			 * Similar to WriteAndClose(TArrayView<FFrameData> FramesToMoveFrom), but also supports visibility samples.
+			 * Each visibility sample defines the visibility of the track starting from the specified frame to the next visibility sample
+			 */
+			GEOMETRYCACHE_API bool WriteAndClose(TArrayView<FFrameData> FramesToMoveFrom, const TArray<FVisibilitySample>& VisibilitySamples);
+			
 		private:
 			TStrongObjectPtr<UGeometryCacheTrack> Track;
 			FGeometryCacheConstantTopologyWriter* Owner = nullptr;
@@ -120,6 +135,36 @@ namespace UE::GeometryCacheHelpers
 	 * 	}
 	 */
 	GEOMETRYCACHE_API int32 AddTrackWriterFromSkinnedAsset(FGeometryCacheConstantTopologyWriter& Writer, const USkinnedAsset& Asset);
+
+	/**
+	 * @brief This will create a track writer and fill in the track writer's data (indices, UVs, .etc) from the skinned asset, with the option to specify a set of materials 
+	 * which typically come from a specific skeletal mesh component using this skinned asset.
+	 */
+	GEOMETRYCACHE_API int32 AddTrackWriterFromSkinnedAssetAndMaterials(FGeometryCacheConstantTopologyWriter& Writer, const USkinnedAsset& Asset, int32 LODIndex, const TArray<TObjectPtr<UMaterialInterface>>& Materials);
+
+	/**
+	 * @brief This will create a track writer and fill in the track writer's data (indices, UVs, materials .etc) from the static mesh.
+	 * This only creates one track for the static mesh. If you want to create multiple tracks based on imported mesh info, checkout AddTrackWriterFromSkinnedAsset() in ChaosClothGenerator.cpp.
+	 * Usage:
+	 * @code
+	 * 	FGeometryCacheConstantTopologyWriter Writer(MyCache);
+	 * 	int32 Index = AddTrackWriterFromStaticMesh(Writer, Asset);
+	 * 	if (Index != INDEX_NONE)
+	 * 	{
+	 * 		Writer.GetTrackWriter(Index).WriteAndClose(PositionsToMoveFrom);
+	 * 	}
+	 * @endcode
+	 */
+	GEOMETRYCACHE_API int32 AddTrackWriterFromStaticMesh(FGeometryCacheConstantTopologyWriter& Writer, const UStaticMesh& Asset);
+
+	/**
+	 * @brief This will create a track writer and fill in the track writer's data (indices, UVs, .etc) from the static mesh, with the option to specify a set of materials
+	 */
+	GEOMETRYCACHE_API int32 AddTrackWriterFromStaticMeshAndMaterials(
+		FGeometryCacheConstantTopologyWriter& Writer,
+		const UStaticMesh& StaticMesh,
+		int32 LODIndex,
+		const TArray<TObjectPtr<UMaterialInterface>>& Materials);
 
 	/**
 	 * @brief This will create multiple track writers and fill in the track writer's data (indices, UVs, materials .etc) from the template geometry cache. 

@@ -66,10 +66,73 @@ void FCurveEditorDragOperation_MoveKeys::OnBeginDrag(FVector2D InitialPosition, 
 
 void FCurveEditorDragOperation_MoveKeys::OnDrag(FVector2D InitialPosition, FVector2D CurrentPosition, const FPointerEvent& MouseEvent)
 {
-	TArray<FKeyPosition> NewKeyPositionScratch;
-	FVector2D MousePosition = CurveEditor->GetAxisSnap().GetSnappedPosition(InitialPosition, LastMousePosition, CurrentPosition, MouseEvent, SnappingState);
+	// OnDrag may be called multiple times in the same frame. We'll accumulate the end position and process it in OnFinishedPointerInput.
+	GetOrAddAccumulatedMouseMovement(InitialPosition).EndMousePosition = CurveEditor->GetAxisSnap().GetSnappedPosition(
+		InitialPosition, LastMousePosition, CurrentPosition, MouseEvent, SnappingState
+		);
 	LastMousePosition = CurrentPosition;
+}
 
+void FCurveEditorDragOperation_MoveKeys::OnFinishedPointerInput()
+{
+	// OnFinishedPointerInput is called once the engine is done pumping messages.
+	if (AccumulatedMouseMovement)
+	{
+		UpdateFromDrag(AccumulatedMouseMovement->InitialPosition, AccumulatedMouseMovement->EndMousePosition);
+		AccumulatedMouseMovement.Reset();
+	}
+}
+
+void FCurveEditorDragOperation_MoveKeys::OnCancelDrag()
+{
+	ICurveEditorKeyDragOperation::OnCancelDrag();
+
+	for (FKeyData& KeyData : KeysByCurve)
+	{
+		if (FCurveModel* Curve = CurveEditor->FindCurve(KeyData.CurveID))
+		{
+			FTransform2d InverseInitialDragTransform = KeyData.InitialDragTransform.Inverse();
+			for (FKeyPosition& Position : KeyData.StartKeyPositions)
+			{
+				Position = Position.Transform(InverseInitialDragTransform);
+			}
+
+			Curve->SetKeyPositions(KeyData.Handles, KeyData.StartKeyPositions, EPropertyChangeType::ValueSet);
+		}
+	}
+
+	CurveEditor->SuppressBoundTransformUpdates(false);
+}
+
+void FCurveEditorDragOperation_MoveKeys::OnEndDrag(FVector2D InitialPosition, FVector2D CurrentPosition, const FPointerEvent& MouseEvent)
+{
+	ICurveEditorKeyDragOperation::OnEndDrag(InitialPosition, CurrentPosition, MouseEvent);
+
+	for (const FKeyData& KeyData : KeysByCurve)
+	{
+		if (FCurveModel* Curve = CurveEditor->FindCurve(KeyData.CurveID))
+		{
+			Curve->SetKeyPositions(KeyData.Handles, KeyData.LastDraggedKeyPositions, EPropertyChangeType::ValueSet);
+		}
+	}
+
+	CurveEditor->SuppressBoundTransformUpdates(false);
+}
+
+FCurveEditorDragOperation_MoveKeys::FAccumulatedMouseMovement& FCurveEditorDragOperation_MoveKeys::GetOrAddAccumulatedMouseMovement(
+	const FVector2D& InitialPosition
+	)
+{
+	if (!AccumulatedMouseMovement)
+	{
+		AccumulatedMouseMovement.Emplace(InitialPosition);
+	}
+	return *AccumulatedMouseMovement;
+}
+
+void FCurveEditorDragOperation_MoveKeys::UpdateFromDrag(const FVector2D& InitialPosition, const FVector2D& MousePosition)
+{
+	TArray<FKeyPosition> NewKeyPositionScratch;
 	for (FKeyData& KeyData : KeysByCurve)
 	{
 		const SCurveEditorView* View = CurveEditor->FindFirstInteractiveView(KeyData.CurveID);
@@ -145,88 +208,4 @@ void FCurveEditorDragOperation_MoveKeys::OnDrag(FVector2D InitialPosition, FVect
 		// Make sure the last dragged key positions are up to date
 		Curve->GetKeyPositions(KeyData.Handles, KeyData.LastDraggedKeyPositions);
 	}
-}
-
-void FCurveEditorDragOperation_MoveKeys::OnCancelDrag()
-{
-	ICurveEditorKeyDragOperation::OnCancelDrag();
-
-	for (FKeyData& KeyData : KeysByCurve)
-	{
-		if (FCurveModel* Curve = CurveEditor->FindCurve(KeyData.CurveID))
-		{
-			FTransform2d InverseInitialDragTransform = KeyData.InitialDragTransform.Inverse();
-			for (FKeyPosition& Position : KeyData.StartKeyPositions)
-			{
-				Position = Position.Transform(InverseInitialDragTransform);
-			}
-
-			Curve->SetKeyPositions(KeyData.Handles, KeyData.StartKeyPositions, EPropertyChangeType::ValueSet);
-		}
-	}
-
-	CurveEditor->SuppressBoundTransformUpdates(false);
-}
-
-void FCurveEditorDragOperation_MoveKeys::OnEndDrag(FVector2D InitialPosition, FVector2D CurrentPosition, const FPointerEvent& MouseEvent)
-{
-	ICurveEditorKeyDragOperation::OnEndDrag(InitialPosition, CurrentPosition, MouseEvent);
-
-	for (const FKeyData& KeyData : KeysByCurve)
-	{
-		if (FCurveModel* Curve = CurveEditor->FindCurve(KeyData.CurveID))
-		{
-			// Gather all the final key time positions
-			TArray<FKeyPosition> KeyTimes;
-			for (int32 KeyIndex = 0; KeyIndex < KeyData.Handles.Num(); ++KeyIndex)
-			{
-				const FKeyHandle& KeyHandle = KeyData.Handles[KeyIndex];
-				FKeyPosition KeyTime = KeyData.LastDraggedKeyPositions[KeyIndex];
-				KeyTimes.Add(KeyTime);
-			}
-
-			// For each key time, look for all the keys that match
-			TArray<FKeyHandle> KeysToRemove;
-			for (const FKeyPosition& KeyTime : KeyTimes)
-			{
-				TArray<FKeyHandle> KeysInRange;
-				Curve->GetKeys(KeyTime.InputValue, KeyTime.InputValue, TNumericLimits<double>::Lowest(), TNumericLimits<double>::Max(), KeysInRange);
-
-				// If there's more than 1 key at this time, remove all but the keys that moved the largest amount
-				if (KeysInRange.Num() > 1)
-				{
-					double MaxDist = TNumericLimits<double>::Min();
-					FKeyHandle MaxKeyHandle;
-					for (const FKeyHandle& KeyInRange : KeysInRange)
-					{
-						int32 KeyDataIndex = KeyData.Handles.Find(KeyInRange);
-						if (KeyDataIndex != INDEX_NONE)
-						{
-							double Dist = FMath::Abs(KeyData.StartKeyPositions[KeyDataIndex].InputValue - KeyData.LastDraggedKeyPositions[KeyDataIndex].InputValue);
-							if (Dist > MaxDist)
-							{
-								MaxKeyHandle = KeyInRange;
-								MaxDist = Dist;
-							}
-						}
-					}
-
-					for (const FKeyHandle& KeyInRange : KeysInRange)
-					{
-						if (KeyInRange != MaxKeyHandle)
-						{
-							KeysToRemove.Add(KeyInRange);
-						}
-					}
-				}
-			}
-
-			// Remove any keys that overlap before moving new keys on top
-			Curve->RemoveKeys(KeysToRemove);
-			// Then, move the keys
-			Curve->SetKeyPositions(KeyData.Handles, KeyData.LastDraggedKeyPositions, EPropertyChangeType::ValueSet);
-		}
-	}
-
-	CurveEditor->SuppressBoundTransformUpdates(false);
 }

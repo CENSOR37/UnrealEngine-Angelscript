@@ -23,15 +23,17 @@ namespace uba
 
 	enum ProcessExecutionType : u8
 	{
-		ProcessExecutionType_Native,
-		ProcessExecutionType_Detoured,
-		ProcessExecutionType_FromCache,
+		ProcessExecutionType_Native,    // Local with no detour
+		ProcessExecutionType_Local,     // Local with detour
+		ProcessExecutionType_Remote,    // Remotely with detour
+		ProcessExecutionType_FromCache, // Downloaded from cache (scheduler only)
+		ProcessExecutionType_Skipped,   // Skipped (scheduler only)
 	};
 
 	class ProcessHandle
 	{
 	public:
-
+		bool IsValid() const;								// Returns true if handle points to a process
 		const ProcessStartInfo& GetStartInfo() const;		// Get the info used to start process
 		u32 GetId() const;									// Unique id of process. Is an increasing index internally
 		u32 GetExitCode() const;							// Exit code of process. Will return ~0u if not finished or default error

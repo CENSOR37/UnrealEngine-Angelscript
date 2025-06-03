@@ -2,6 +2,7 @@
 
 #include "MassDebugger.h"
 #if WITH_MASSENTITY_DEBUG
+#include "Algo/ForEach.h"
 #include "MassProcessor.h"
 #include "MassEntityManager.h"
 #include "MassEntityManagerStorage.h"
@@ -15,7 +16,12 @@
 #include "Engine/Engine.h"
 #include "MassEntityUtils.h"
 #include "MassCommandBuffer.h"
+#include "MassEntityTrace.h"
+#include "Misc/MessageDialog.h"
+#include "HAL/PlatformMisc.h"
+#include "ProfilingDebugging/TraceAuxiliary.h"
 
+#define LOCTEXT_NAMESPACE "MassDebugger"
 
 namespace UE::Mass::Debug
 {
@@ -332,39 +338,132 @@ namespace UE::Mass::Debug
 	static FAutoConsoleCommandWithWorldAndArgs SetDebugEntity(
 		TEXT("mass.debug.DebugEntity"),
 		TEXT("ID of a Mass entity that we want to debug.")
+		TEXT("Note that this call results in the same behavior as if the entity was picked via the Mass GameplayDebugger's category.")
 		TEXT("Usage: \"mass.debug.DebugEntity <Entity>\""),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 		{
-			if (Args.Num() != 1)
-			{
-				UE_LOG(LogConsoleResponse, Display, TEXT("Error: Expecting 1 parameter"));
-				return;
-			}
-
-			int32 ID = INDEX_NONE;
-			if (!LexTryParseString<int32>(ID, *Args[0]))
-			{
-				UE_LOG(LogConsoleResponse, Display, TEXT("Error: parameter must be an integer"));
-				return;
-			}
-
 			if (!World)
 			{
 				UE_LOG(LogConsoleResponse, Display, TEXT("Error: invalid world"));
 				return;
 			}
 
+			int32 ID = INDEX_NONE;
+			if (Args.Num() > 0)
+			{
+				LexTryParseString<int32>(ID, *Args[0]);
+			}
+
 			SetDebugEntityRange(ID, ID);
 
 			FMassEntityManager& EntityManager = UE::Mass::Utils::GetEntityManagerChecked(*World);
 			FMassEntityHandle EntityToDebug = EntityManager.DebugGetEntityIndexHandle(ID);
-			if (!EntityToDebug.IsSet())
+			if (!EntityToDebug.IsSet() && ID != INDEX_NONE)
 			{
-				UE_LOG(LogConsoleResponse, Display, TEXT("Error: cannot find entity for this index"));
+				UE_LOG(LogConsoleResponse, Display, TEXT("Cannot find entity for this index, clearing current selection"));
 				return;
 			}
 
 			FMassDebugger::SelectEntity(EntityManager, EntityToDebug);
+		}
+	));
+
+	const UScriptStruct* FindElementTypeByName(const FString& PartialFragmentName)
+	{
+		const UScriptStruct* Result = nullptr;
+#if WITH_STRUCTUTILS_DEBUG
+		Result = FMassFragmentBitSet::DebugFindTypeByPartialName(PartialFragmentName);
+		if (Result == nullptr)
+		{
+			Result = FMassSharedFragmentBitSet::DebugFindTypeByPartialName(PartialFragmentName);
+		}
+		if (Result == nullptr)
+		{
+			Result = FMassConstSharedFragmentBitSet::DebugFindTypeByPartialName(PartialFragmentName);
+		}
+#endif // WITH_STRUCTUTILS_DEBUG
+		return Result;
+	}
+
+	static FAutoConsoleCommandWithWorldAndArgs SetFragmentBreakpoint(
+		TEXT("mass.debug.SetFragmentBreakpoint"),
+		TEXT("Enables fragment write break-point on an arbitrary number of fragment types, on the selected entity (see `mass.debug.DebugEntity`).")
+		TEXT("Usage: `mass.debug.SetFragmentBreakpoint <FragmentTypeName> <FragmentTypeName2> <FragmentTypeName3> <...>`"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			if (!World)
+			{
+				UE_LOG(LogConsoleResponse, Display, TEXT("Error: invalid world"));
+				return;
+			}
+
+			if (Args.Num() == 0)
+			{
+				UE_LOG(LogConsoleResponse, Display, TEXT("No fragment types indicated"));
+			}
+			else
+			{
+				FMassEntityManager& EntityManager = Utils::GetEntityManagerChecked(*World);
+				FMassEntityHandle SelectedEntity = FMassDebugger::GetSelectedEntity(EntityManager);
+				if (SelectedEntity.IsValid())
+				{
+					for (const FString& PartialFragmentName : Args)
+					{
+						if (const UScriptStruct* FragmentType = FindElementTypeByName(PartialFragmentName))
+						{
+							FMassDebugger::SetFragmentWriteBreak(EntityManager, FragmentType, SelectedEntity);
+						}
+						else
+						{
+							UE_LOG(LogConsoleResponse, Display, TEXT("Warning: Unable to find element type %s"), *PartialFragmentName);
+						}
+					}
+				}
+				else
+				{
+					UE_LOG(LogConsoleResponse, Display, TEXT("Warning: No entity selected, no break points set"));
+				}
+			}
+		}
+	));
+
+	static FAutoConsoleCommandWithWorldAndArgs ClearFragmentBreakpoint(
+		TEXT("mass.debug.ClearFragmentBreakpoint"),
+		TEXT("Clears fragment write break-point on an arbitrary number of fragment types, on the selected entity (see `mass.debug.DebugEntity`).")
+		TEXT("If no entity is currently selected then the call will clear the type breakpoints on all entities.")
+		TEXT("Usage: `mass.debug.ClearFragmentBreakpoint <FragmentTypeName> <FragmentTypeName2> <FragmentTypeName3> <...>`"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			if (!World)
+			{
+				UE_LOG(LogConsoleResponse, Display, TEXT("Error: invalid world"));
+				return;
+			}
+
+			if (Args.Num() == 0)
+			{
+				UE_LOG(LogConsoleResponse, Display, TEXT("No fragment types indicated"));
+			}
+			else
+			{
+				FMassEntityManager& EntityManager = Utils::GetEntityManagerChecked(*World);
+				FMassEntityHandle SelectedEntity = FMassDebugger::GetSelectedEntity(EntityManager);
+				const bool bEntityValid = SelectedEntity.IsValid();
+
+				for (const FString& PartialFragmentName : Args)
+				{
+					if (const UScriptStruct* FragmentType = FindElementTypeByName(PartialFragmentName))
+					{
+						bEntityValid
+							? FMassDebugger::ClearFragmentWriteBreak(EntityManager, FragmentType, SelectedEntity)
+							: FMassDebugger::ClearFragmentWriteBreak(EntityManager, FragmentType, FMassEntityHandle());
+					}
+					else
+					{
+						UE_LOG(LogConsoleResponse, Display, TEXT("Warning: Unable to find element type %s"), *PartialFragmentName);
+					}
+				}
+			}
 		}
 	));
 
@@ -373,13 +472,17 @@ namespace UE::Mass::Debug
 //----------------------------------------------------------------------//
 // FMassDebugger
 //----------------------------------------------------------------------//
+FMassDebugger::FOnBreakpointsChanged FMassDebugger::OnBreakpointsChangedDelegate;
 FMassDebugger::FOnEntitySelected FMassDebugger::OnEntitySelectedDelegate;
 
 FMassDebugger::FOnMassEntityManagerEvent FMassDebugger::OnEntityManagerInitialized;
 FMassDebugger::FOnMassEntityManagerEvent FMassDebugger::OnEntityManagerDeinitialized;
+FMassDebugger::FOnEnvironmentEvent FMassDebugger::OnProcessorProviderRegistered;
 FMassDebugger::FOnDebugEvent FMassDebugger::OnDebugEvent;
 TArray<FMassDebugger::FEnvironment> FMassDebugger::ActiveEnvironments;
 UE::FSpinLock FMassDebugger::EntityManagerRegistrationLock;
+bool FMassDebugger::bHasBreakpoint = false;
+TMap<FName, const UScriptStruct*> FMassDebugger::FragmentsByName;
 
 TConstArrayView<FMassEntityQuery*> FMassDebugger::GetProcessorQueries(const UMassProcessor& Processor)
 {
@@ -392,7 +495,7 @@ TConstArrayView<FMassEntityQuery*> FMassDebugger::GetUpToDateProcessorQueries(co
 	{
 		if (Query)
 		{
-			Query->CacheArchetypes(EntityManager);
+			Query->CacheArchetypes();
 		}
 	}
 
@@ -411,6 +514,29 @@ UE::Mass::Debug::FQueryRequirementsView FMassDebugger::GetQueryRequirements(cons
 void FMassDebugger::GetQueryExecutionRequirements(const FMassEntityQuery& Query, FMassExecutionRequirements& OutExecutionRequirements)
 {
 	Query.ExportRequirements(OutExecutionRequirements);
+}
+
+TArray<FMassEntityHandle> FMassDebugger::GetEntitiesMatchingQuery(const FMassEntityManager& EntityManager, const FMassEntityQuery& Query)
+{
+	TArray<FMassEntityHandle> Entities;
+	TArray<FMassArchetypeHandle> Archetypes;
+	EntityManager.GetMatchingArchetypes(Query, Archetypes, 0);
+	for (FMassArchetypeHandle& ArchHandle : Archetypes)
+	{
+		Entities.Append(GetEntitiesOfArchetype(ArchHandle));
+	}
+	return Entities;
+}
+
+void FMassDebugger::ForEachArchetype(const FMassEntityManager& EntityManager, const UE::Mass::Debug::FArchetypeFunction& Function)
+{
+	for (auto& KVP : EntityManager.FragmentHashToArchetypeMap)
+	{
+		for (const TSharedPtr<FMassArchetypeData>& Archetype : KVP.Value)
+		{
+			Function(FMassArchetypeHelper::ArchetypeHandleFromData(Archetype));
+		}
+	}
 }
 
 TArray<FMassArchetypeHandle> FMassDebugger::GetAllArchetypes(const FMassEntityManager& EntityManager)
@@ -434,6 +560,38 @@ const FMassArchetypeCompositionDescriptor& FMassDebugger::GetArchetypeCompositio
 	return ArchetypeData.CompositionDescriptor;
 }
 
+uint64 FMassDebugger::GetArchetypeTraceID(const FMassArchetypeData& ArchetypeData)
+{
+	return reinterpret_cast<uint64>(&ArchetypeData);
+}
+
+uint64 FMassDebugger::GetArchetypeTraceID(const FMassArchetypeHandle& ArchetypeHandle)
+{ 
+	const FMassArchetypeData& ArchetypeData = FMassArchetypeHelper::ArchetypeDataFromHandleChecked(ArchetypeHandle);
+	return GetArchetypeTraceID(ArchetypeData);
+}
+
+TConstArrayView<FMassEntityHandle> FMassDebugger::GetEntitiesViewOfArchetype(const FMassArchetypeData& ArchetypeData, const FMassArchetypeChunk& Chunk)
+{
+	FMassArchetypeChunk& MutableChunk = const_cast<FMassArchetypeChunk&>(Chunk);
+	TConstArrayView<FMassEntityHandle> View(&MutableChunk.GetEntityArrayElementRef(ArchetypeData.EntityListOffsetWithinChunk, 0), Chunk.GetNumInstances());
+	return View;
+}
+
+const FMassArchetypeData* FMassDebugger::GetArchetypeData(const FMassArchetypeHandle& ArchetypeHandle)
+{
+	FMassArchetypeData* ArchetypeData = FMassArchetypeHelper::ArchetypeDataFromHandle(ArchetypeHandle);
+	return ArchetypeData;
+}
+
+void FMassDebugger::EnumerateChunks(const FMassArchetypeData& Archetype, TFunctionRef<void(const FMassArchetypeChunk&)> Fn)
+{
+	for (const FMassArchetypeChunk& Chunk : Archetype.Chunks)
+	{
+		Fn(Chunk);
+	}
+}
+
 void FMassDebugger::GetArchetypeEntityStats(const FMassArchetypeHandle& ArchetypeHandle, UE::Mass::Debug::FArchetypeStats& OutStats)
 {
 	const FMassArchetypeData& ArchetypeData = FMassArchetypeHelper::ArchetypeDataFromHandleChecked(ArchetypeHandle);
@@ -455,7 +613,20 @@ const TConstArrayView<FName> FMassDebugger::GetArchetypeDebugNames(const FMassAr
 	return ArchetypeData.GetDebugNames();
 }
 
-TConstArrayView<struct UMassCompositeProcessor::FDependencyNode> FMassDebugger::GetProcessingGraph(const UMassCompositeProcessor& GraphOwner)
+TArray<FMassEntityHandle> FMassDebugger::GetEntitiesOfArchetype(const FMassArchetypeHandle& ArchetypeHandle)
+{
+	TArray<FMassEntityHandle> EntitiesOfArchetype;
+	FMassArchetypeData& ArchetypeData = FMassArchetypeHelper::ArchetypeDataFromHandleChecked(ArchetypeHandle);
+	EntitiesOfArchetype.Reserve(ArchetypeData.GetNumEntities());
+	for (FMassArchetypeChunk& Chunk : ArchetypeData.Chunks)
+	{
+		TArrayView<FMassEntityHandle> EntityListView = TArrayView<FMassEntityHandle>(&Chunk.GetEntityArrayElementRef(ArchetypeData.EntityListOffsetWithinChunk, 0), Chunk.GetNumInstances());
+		EntitiesOfArchetype.Append(EntityListView);
+	}
+	return EntitiesOfArchetype;
+}
+
+TConstArrayView<UMassCompositeProcessor::FDependencyNode> FMassDebugger::GetProcessingGraph(const UMassCompositeProcessor& GraphOwner)
 {
 	return GraphOwner.FlatProcessingGraph;
 }
@@ -658,44 +829,47 @@ void FMassDebugger::OutputEntityDescription(FOutputDevice& Ar, const FMassEntity
 
 void FMassDebugger::SelectEntity(const FMassEntityManager& EntityManager, const FMassEntityHandle EntityHandle)
 {
-	UE::Mass::Debug::SetDebugEntityRange(EntityHandle.Index, EntityHandle.Index);
-
-	const int32 Index = ActiveEnvironments.IndexOfByPredicate([WeakManager = EntityManager.AsWeak()](const FEnvironment& Element)
-		{
-			return Element.EntityManager == WeakManager;
-		});
-	if (ensure(Index != INDEX_NONE))
+	if (EntityManager.IsEntityValid(EntityHandle))
 	{
-		ActiveEnvironments[Index].SelectedEntity = EntityHandle;
-	}
+		UE::Mass::Debug::SetDebugEntityRange(EntityHandle.Index, EntityHandle.Index);
 
-	OnEntitySelectedDelegate.Broadcast(EntityManager, EntityHandle);
+		GetActiveEnvironment(EntityManager).SelectedEntity = EntityHandle;
+
+		OnEntitySelectedDelegate.Broadcast(EntityManager, EntityHandle);
+	}
 }
 
 FMassEntityHandle FMassDebugger::GetSelectedEntity(const FMassEntityManager& EntityManager)
 {
-	const int32 Index = ActiveEnvironments.IndexOfByPredicate([WeakManager = EntityManager.AsWeak()](const FEnvironment& Element)
-		{
-			return Element.EntityManager == WeakManager;
-		});
-
-	return Index != INDEX_NONE ? ActiveEnvironments[Index].SelectedEntity : FMassEntityHandle();
+	return GetActiveEnvironment(EntityManager).SelectedEntity;
 }
 
-void FMassDebugger::RegisterEntityManager(FMassEntityManager& EntityManager)
+void FMassDebugger::HighlightEntity(const FMassEntityManager& EntityManager, const FMassEntityHandle EntityHandle)
 {
-	UE::TScopeLock<UE::FSpinLock> ScopeLock(EntityManagerRegistrationLock);
+	GetActiveEnvironment(EntityManager).HighlightedEntity = EntityHandle;
+}
 
-	ActiveEnvironments.Emplace(EntityManager);
+FMassEntityHandle FMassDebugger::GetHighlightedEntity(const FMassEntityManager& EntityManager)
+{
+	return GetActiveEnvironment(EntityManager).HighlightedEntity;
+}
+
+int32 FMassDebugger::RegisterEntityManager(FMassEntityManager& EntityManager)
+{
+	int32 NewEnvironmentIndex = INDEX_NONE;
+	{
+		UE::TScopeLock<UE::FSpinLock> ScopeLock(EntityManagerRegistrationLock);
+		NewEnvironmentIndex = ActiveEnvironments.Emplace(EntityManager);
+	}
 	OnEntityManagerInitialized.Broadcast(EntityManager);
+	return NewEnvironmentIndex;
 }
 
 void FMassDebugger::UnregisterEntityManager(FMassEntityManager& EntityManager)
 {
-	UE::TScopeLock<UE::FSpinLock> ScopeLock(EntityManagerRegistrationLock);
-
 	if (EntityManager.DoesSharedInstanceExist())
 	{
+		UE::TScopeLock<UE::FSpinLock> ScopeLock(EntityManagerRegistrationLock);
 		const int32 Index = ActiveEnvironments.IndexOfByPredicate([WeakManager = EntityManager.AsWeak()](const FEnvironment& Element) 
 		{
 			return Element.EntityManager == WeakManager;
@@ -707,12 +881,43 @@ void FMassDebugger::UnregisterEntityManager(FMassEntityManager& EntityManager)
 	}
 	else
 	{
+		UE::TScopeLock<UE::FSpinLock> ScopeLock(EntityManagerRegistrationLock);
 		ActiveEnvironments.RemoveAll([](const FEnvironment& Item)
 			{
 				return Item.IsValid() == false;
 			});
 	}
 	OnEntityManagerDeinitialized.Broadcast(EntityManager);
+}
+
+void FMassDebugger::RegisterProcessorDataProvider(FName ProviderName, const TSharedRef<FMassEntityManager>& EntityManager, const UE::Mass::Debug::FProcessorProviderFunction& ProviderFunction)
+{
+	UE::TScopeLock<UE::FSpinLock> ScopeLock(EntityManagerRegistrationLock);
+	int32 Index = ActiveEnvironments.IndexOfByPredicate([WeakEntityManager = EntityManager->AsWeak()](const FEnvironment& Element) 
+	{
+		return Element.EntityManager == WeakEntityManager;
+	});
+
+	if (Index == INDEX_NONE)
+	{
+		Index = RegisterEntityManager(*EntityManager);
+	}
+	
+	ActiveEnvironments[Index].ProcessorProviders.FindOrAdd(ProviderName, ProviderFunction);
+
+	OnProcessorProviderRegistered.Broadcast(ActiveEnvironments[Index]);
+}
+
+FMassDebugger::FEnvironment* FMassDebugger::FindEnvironmentForEntityManager(const FMassEntityManager& EntityManager)
+{
+	for (FMassDebugger::FEnvironment& Environment : ActiveEnvironments)
+	{
+		if (Environment.EntityManager.HasSameObject(&EntityManager))
+		{
+			return &Environment;
+		}
+	}
+	return nullptr;
 }
 
 bool FMassDebugger::DoesArchetypeMatchRequirements(const FMassArchetypeHandle& ArchetypeHandle, const FMassFragmentRequirements& Requirements, FOutputDevice& OutputDevice)
@@ -724,4 +929,426 @@ bool FMassDebugger::DoesArchetypeMatchRequirements(const FMassArchetypeHandle& A
 	return false;
 }
 
+bool FMassDebugger::ShouldProcessorBreak(const FMassEntityManager& EntityManager, const UMassProcessor* Processor, FMassEntityHandle Entity)
+{
+	if (LIKELY(!bHasBreakpoint))
+	{
+		return false;
+	}
+
+	FEnvironment& ActiveEnvironment = GetActiveEnvironment(EntityManager);
+
+	if (LIKELY(!ActiveEnvironment.bHasBreakpoint))
+	{
+		return false;
+	}
+
+	const FMassEntityHandle* Found = ActiveEnvironment.ProcessorBreakpoints.FindPair(Processor, Entity);
+	
+	return Found != nullptr;
+}
+
+bool FMassDebugger::HasAnyProcessorBreakpoints(const FMassEntityManager& EntityManager, const UMassProcessor* Processor)
+{
+	if (LIKELY(!bHasBreakpoint))
+	{
+		return false;
+	}
+
+	FEnvironment& ActiveEnvironment = GetActiveEnvironment(EntityManager);
+
+	if (LIKELY(!ActiveEnvironment.bHasBreakpoint))
+	{
+		return false;
+	}
+
+	return ActiveEnvironment.ProcessorBreakpoints.Contains(Processor);
+}
+
+bool FMassDebugger::ShouldBreakOnFragmentWrite(const FMassEntityManager& EntityManager, const UScriptStruct* FragmentType, FMassEntityHandle Entity)
+{
+	if (LIKELY(!bHasBreakpoint))
+	{
+		return false;
+	}
+
+	FEnvironment& ActiveEnvironment = GetActiveEnvironment(EntityManager);
+
+	if (LIKELY(!ActiveEnvironment.bHasBreakpoint))
+	{
+		return false;
+	}
+
+	const FMassEntityHandle* Found = ActiveEnvironment.FragmentWriteBreakpoints.FindPair(FragmentType, Entity);
+
+	return Found != nullptr;
+}
+
+bool FMassDebugger::HasAnyFragmentWriteBreakpoints(const FMassEntityManager& EntityManager, const UScriptStruct* FragmentType)
+{
+	if (LIKELY(!bHasBreakpoint))
+	{
+		return false;
+	}
+
+	FEnvironment& ActiveEnvironment = GetActiveEnvironment(EntityManager);
+
+	if (LIKELY(!ActiveEnvironment.bHasBreakpoint))
+	{
+		return false;
+	}
+
+	if (FragmentType == nullptr)
+	{
+		return ActiveEnvironment.FragmentWriteBreakpoints.Num() > 0;
+	}
+
+	return ActiveEnvironment.FragmentWriteBreakpoints.Contains(FragmentType);
+}
+
+void FMassDebugger::SetProcessorBreakpoint(const FMassEntityManager& EntityManager, TNotNull<const UMassProcessor*> Processor, FMassEntityHandle Entity)
+{
+	if (!FPlatformMisc::IsDebuggerPresent())
+	{
+		FMessageDialog::Open(EAppMsgType::Ok, LOCTEXT("NoDebuggerAttached", "Breakpoint set but no debugger is attached."));
+	}
+
+	FEnvironment& ActiveEnvironment = GetActiveEnvironment(EntityManager);
+
+	ActiveEnvironment.bHasBreakpoint = true;
+	bHasBreakpoint = true;
+
+	ActiveEnvironment.ProcessorBreakpoints.AddUnique(Processor, Entity);
+	OnBreakpointsChangedDelegate.Broadcast();
+}
+
+void FMassDebugger::SetFragmentWriteBreak(const FMassEntityManager& EntityManager, const UScriptStruct* FragmentType, FMassEntityHandle Entity)
+{
+	if (!FPlatformMisc::IsDebuggerPresent())
+	{
+		FMessageDialog::Open(EAppMsgType::Ok, LOCTEXT("NoDebuggerAttached", "Breakpoint set but no debugger is attached."));
+	}
+
+	FEnvironment& ActiveEnvironment = GetActiveEnvironment(EntityManager);
+
+	ActiveEnvironment.bHasBreakpoint = true;
+	bHasBreakpoint = true;
+
+	ActiveEnvironment.FragmentWriteBreakpoints.AddUnique(FragmentType, Entity);
+	OnBreakpointsChangedDelegate.Broadcast();
+}
+
+void FMassDebugger::ClearProcessorBreakpoint(const FMassEntityManager& EntityManager, const UMassProcessor* Processor, FMassEntityHandle Entity)
+{
+	FEnvironment& ActiveEnvironment = GetActiveEnvironment(EntityManager);
+
+	ActiveEnvironment.ProcessorBreakpoints.Remove(Processor, Entity);
+
+	UpdateHasBreakpoint();
+	OnBreakpointsChangedDelegate.Broadcast();
+}
+
+void FMassDebugger::ClearAllProcessorBreakpoints(const FMassEntityManager& EntityManager, const UMassProcessor* Processor)
+{
+	FEnvironment& ActiveEnvironment = GetActiveEnvironment(EntityManager);
+	ActiveEnvironment.ProcessorBreakpoints.Remove(Processor);
+	OnBreakpointsChangedDelegate.Broadcast();
+}
+
+void FMassDebugger::ClearFragmentWriteBreak(const FMassEntityManager& EntityManager, const UScriptStruct* FragmentType, FMassEntityHandle Entity)
+{
+	FEnvironment& ActiveEnvironment = GetActiveEnvironment(EntityManager);
+	ActiveEnvironment.FragmentWriteBreakpoints.Remove(FragmentType, Entity);
+	UpdateHasBreakpoint();
+	OnBreakpointsChangedDelegate.Broadcast();
+}
+
+void FMassDebugger::ClearAllFragmentWriteBreak(const FMassEntityManager& EntityManager, const UScriptStruct* FragmentType)
+{
+	FEnvironment& ActiveEnvironment = GetActiveEnvironment(EntityManager);
+	ActiveEnvironment.FragmentWriteBreakpoints.Remove(FragmentType);
+	OnBreakpointsChangedDelegate.Broadcast();
+}
+
+void FMassDebugger::ClearAllEntityBreakpoints(const FMassEntityManager& EntityManager, FMassEntityHandle Entity)
+{
+	FEnvironment& ActiveEnvironment = GetActiveEnvironment(EntityManager);
+	TMultiMap<const UMassProcessor*, FMassEntityHandle>::TIterator ProccessorIterator = ActiveEnvironment.ProcessorBreakpoints.CreateIterator();
+
+	for (; ProccessorIterator; ++ProccessorIterator)
+	{
+		if (ProccessorIterator.Value() == Entity)
+		{
+			ProccessorIterator.RemoveCurrent();
+		}
+	}
+
+	TMultiMap<const UScriptStruct*, FMassEntityHandle>::TIterator FragmentIterator = ActiveEnvironment.FragmentWriteBreakpoints.CreateIterator();
+	for (; FragmentIterator; ++FragmentIterator)
+	{
+		if (FragmentIterator.Value() == Entity)
+		{
+			FragmentIterator.RemoveCurrent();
+		}
+	}
+	OnBreakpointsChangedDelegate.Broadcast();
+}
+ 
+void FMassDebugger::BreakOnFragmentWriteForSelectedEntity(FName FragmentName)
+{
+	for (FEnvironment& Environment : ActiveEnvironments)
+	{
+		if (Environment.EntityManager.Pin()->IsEntityValid(Environment.SelectedEntity))
+		{
+			SetFragmentWriteBreak(*Environment.EntityManager.Pin(), GetFragmentTypeFromName(FragmentName), Environment.SelectedEntity);
+		}
+	}
+	OnBreakpointsChangedDelegate.Broadcast();
+}
+
+void FMassDebugger::ClearAllBreakpoints()
+{
+	for (FEnvironment& Environment : ActiveEnvironments)
+	{
+		Environment.ClearBreakpoints();
+	}
+	bHasBreakpoint = false;
+	OnBreakpointsChangedDelegate.Broadcast();
+}
+
+const UScriptStruct* FMassDebugger::GetFragmentTypeFromName(FName FragmentName)
+{
+	const UScriptStruct** FoundType = FragmentsByName.Find(FragmentName);
+	if (FoundType)
+	{
+		return *FoundType;
+	}
+
+	for (FEnvironment& Environment : ActiveEnvironments)
+	{
+		TArray<FMassArchetypeHandle> ArchetypeHandles = GetAllArchetypes(*Environment.EntityManager.Pin());
+		for (FMassArchetypeHandle& ArchetypeHandle : ArchetypeHandles)
+		{
+			FMassArchetypeCompositionDescriptor Composition = GetArchetypeComposition(ArchetypeHandle);
+
+			FMassFragmentBitSet::FIndexIterator It = Composition.Fragments.GetIndexIterator();
+			while (It)
+			{
+				FName StructName = Composition.Fragments.DebugGetStructTypeName(*It);
+				const UScriptStruct* StructType = Composition.Fragments.GetTypeAtIndex(*It);
+				
+				FragmentsByName.Add(StructName, StructType);
+				++It;
+			}
+
+			FMassChunkFragmentBitSet::FIndexIterator ChunkIt = Composition.ChunkFragments.GetIndexIterator();
+			while (ChunkIt)
+			{
+				FName StructName = Composition.ChunkFragments.DebugGetStructTypeName(*ChunkIt);
+				const UScriptStruct* StructType = Composition.ChunkFragments.GetTypeAtIndex(*ChunkIt);
+
+				FragmentsByName.Add(StructName, StructType);
+				++ChunkIt;
+			}
+
+			FMassSharedFragmentBitSet::FIndexIterator SharedFragIt = Composition.SharedFragments.GetIndexIterator();
+			while (SharedFragIt)
+			{
+				FName StructName = Composition.SharedFragments.DebugGetStructTypeName(*SharedFragIt);
+				const UScriptStruct* StructType = Composition.SharedFragments.GetTypeAtIndex(*SharedFragIt);
+
+				FragmentsByName.Add(StructName, StructType);
+				++SharedFragIt;
+			}
+
+			FMassConstSharedFragmentBitSet::FIndexIterator ConstSharedFragIt = Composition.ConstSharedFragments.GetIndexIterator();
+			while (ConstSharedFragIt)
+			{
+				FName StructName = Composition.ConstSharedFragments.DebugGetStructTypeName(*ConstSharedFragIt);
+				const UScriptStruct* StructType = Composition.ConstSharedFragments.GetTypeAtIndex(*ConstSharedFragIt);
+
+				FragmentsByName.Add(StructName, StructType);
+				++ConstSharedFragIt;
+			}
+		}
+	}
+
+	FoundType = FragmentsByName.Find(FragmentName);
+	if (FoundType)
+	{
+		return *FoundType;
+	}
+
+	return nullptr;
+}
+
+TSharedPtr<FStructOnScope> FMassDebugger::GetFragmentData(const FMassEntityManager& EntityManager, const UScriptStruct* FragmentType, FMassEntityHandle Entity)
+{
+	TSharedPtr<FStructOnScope> StructOnScope = MakeShared<FStructOnScope>(FragmentType);
+	if (GetFragmentData(EntityManager, FragmentType, Entity, StructOnScope))
+	{
+		return StructOnScope;
+	}
+	return nullptr;
+}
+
+bool FMassDebugger::GetFragmentData(const FMassEntityManager& EntityManager, const UScriptStruct* FragmentType, FMassEntityHandle Entity, TSharedPtr<FStructOnScope>& OutStructData)
+{
+	TSharedPtr<FMassArchetypeData> Archetype = EntityManager.DebugGetEntityStorageInterface().GetArchetypeAsShared(Entity.Index);
+	if (Archetype.IsValid())
+	{
+		void* FragmentData = Archetype->GetFragmentDataForEntity(FragmentType, Entity.Index);
+		if (FragmentData)
+		{
+			const UStruct* AsUStruct = FragmentType;
+			if (OutStructData->GetStruct() != AsUStruct)
+			{
+				OutStructData->Initialize(FragmentType);
+			}
+			
+			CastChecked<UScriptStruct>(OutStructData->GetStruct())->CopyScriptStruct(OutStructData->GetStructMemory(), FragmentData);
+			return true;
+		}
+	}
+	return false;
+}
+
+const FMassArchetypeSharedFragmentValues& FMassDebugger::GetSharedFragmentValues(const FMassEntityManager& EntityManager, FMassEntityHandle Entity)
+{
+	TSharedPtr<FMassArchetypeData> Archetype = EntityManager.DebugGetEntityStorageInterface().GetArchetypeAsShared(Entity.Index);
+	if (Archetype.IsValid())
+	{
+		return Archetype->GetSharedFragmentValues(Entity);
+	}
+
+	static FMassArchetypeSharedFragmentValues Dummy;
+	return Dummy;
+}
+
+TSharedPtr<FStructOnScope> FMassDebugger::GetSharedFragmentData(const FMassEntityManager& EntityManager, const UScriptStruct* FragmentType, FMassEntityHandle Entity)
+{
+	TSharedPtr<FStructOnScope> StructOnScope = MakeShared<FStructOnScope>(FragmentType);
+	if (GetSharedFragmentData(EntityManager, FragmentType, Entity, StructOnScope))
+	{
+		return StructOnScope;
+	}
+	return nullptr;
+}
+
+bool FMassDebugger::GetSharedFragmentData(const FMassEntityManager& EntityManager, const UScriptStruct* FragmentType, FMassEntityHandle Entity, TSharedPtr<FStructOnScope>& OutStructData)
+{
+	TSharedPtr<FMassArchetypeData> Archetype = EntityManager.DebugGetEntityStorageInterface().GetArchetypeAsShared(Entity.Index);
+	if (Archetype.IsValid())
+	{
+		const FSharedStruct* SharedFragment = Archetype->GetSharedFragmentValues(Entity).GetSharedFragments().FindByPredicate(FStructTypeEqualOperator(FragmentType));
+		void* FragmentData = (SharedFragment != nullptr) ? SharedFragment->GetMemory() : nullptr;
+
+		if (FragmentData)
+		{
+			const UStruct* AsUStruct = FragmentType;
+			if (OutStructData->GetStruct() != AsUStruct)
+			{
+				OutStructData->Initialize(FragmentType);
+			}
+
+			CastChecked<UScriptStruct>(OutStructData->GetStruct())->CopyScriptStruct(OutStructData->GetStructMemory(), FragmentData);
+			return true;
+		}
+	}
+	return false;
+}
+
+TSharedPtr<FStructOnScope> FMassDebugger::GetConstSharedFragmentData(const FMassEntityManager& EntityManager, const UScriptStruct* FragmentType, FMassEntityHandle Entity)
+{
+	TSharedPtr<FStructOnScope> StructOnScope = MakeShared<FStructOnScope>(FragmentType);
+	if (GetConstSharedFragmentData(EntityManager, FragmentType, Entity, StructOnScope))
+	{
+		return StructOnScope;
+	}
+	return nullptr;
+}
+
+bool FMassDebugger::GetConstSharedFragmentData(const FMassEntityManager& EntityManager, const UScriptStruct* FragmentType, FMassEntityHandle Entity, TSharedPtr<FStructOnScope>& OutStructData)
+{
+	TSharedPtr<FMassArchetypeData> Archetype = EntityManager.DebugGetEntityStorageInterface().GetArchetypeAsShared(Entity.Index);
+	if (Archetype.IsValid())
+	{
+		const FConstSharedStruct* SharedFragment = Archetype->GetSharedFragmentValues(Entity).GetConstSharedFragments().FindByPredicate(FStructTypeEqualOperator(FragmentType));
+		const void* FragmentData = (SharedFragment != nullptr) ? SharedFragment->GetMemory() : nullptr;
+
+		if (FragmentData)
+		{
+			const UStruct* AsUStruct = FragmentType;
+			if (OutStructData->GetStruct() != AsUStruct)
+			{
+				OutStructData->Initialize(FragmentType);
+			}
+
+			CastChecked<UScriptStruct>(OutStructData->GetStruct())->CopyScriptStruct(OutStructData->GetStructMemory(), FragmentData);
+			return true;
+		}
+	}
+	return false;
+}
+
+void FMassDebugger::UpdateHasBreakpoint()
+{
+	bHasBreakpoint = false;
+	for (FEnvironment& Environment : ActiveEnvironments)
+	{
+		Environment.bHasBreakpoint = Environment.ProcessorBreakpoints.Num() != 0
+			|| Environment.FragmentWriteBreakpoints.Num() != 0;
+		bHasBreakpoint |= Environment.bHasBreakpoint;
+	}
+}
+
+FMassDebugger::FEnvironment& FMassDebugger::GetActiveEnvironment(const FMassEntityManager& EntityManager)
+{
+	const int32 Index = ActiveEnvironments.IndexOfByPredicate([WeakManager = EntityManager.AsWeak()](const FEnvironment& Element)
+	{
+		return Element.EntityManager == WeakManager;
+	});
+
+	checkf(Index != INDEX_NONE, TEXT("Mass Debug Environment not found for specified EntitManager"));
+
+	return ActiveEnvironments[Index];
+}
+
+FMassDebugger::FEnvironment::FEnvironment(const FMassEntityManager& InEntityManager)
+	: EntityManager(InEntityManager.AsWeak())
+{
+#if UE_MASS_TRACE_ENABLED
+	TraceStartedDelegateHandle = FTraceAuxiliary::OnTraceStarted.AddLambda([WeakEntityManager = EntityManager](FTraceAuxiliary::EConnectionType TraceType, const FString& TraceDestination)
+	{
+		if (!WeakEntityManager.IsValid())
+		{
+			return;
+		}
+
+		const FMassEntityManager& Manager = *WeakEntityManager.Pin();
+
+		ForEachArchetype(Manager, [](FMassArchetypeHandle ArchetypeHandle)
+		{
+			UE_TRACE_MASS_ARCHETYPE_CREATED(ArchetypeHandle)
+		});
+
+	});
+#endif
+}
+
+FMassDebugger::FEnvironment::~FEnvironment()
+{
+#if UE_MASS_TRACE_ENABLED
+	FTraceAuxiliary::OnTraceStarted.Remove(TraceStartedDelegateHandle);
+#endif
+}
+
+void FMassDebugger::FEnvironment::ClearBreakpoints()
+{
+	ProcessorBreakpoints.Reset();
+	FragmentWriteBreakpoints.Reset();
+	bHasBreakpoint = false;
+}
+
+#undef LOCTEXT_NAMESPACE
 #endif // WITH_MASSENTITY_DEBUG

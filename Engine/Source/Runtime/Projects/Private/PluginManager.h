@@ -86,6 +86,11 @@ public:
 
 	virtual bool IsEnabledByDefault(bool bAllowEnginePluginsEnabledByDefault) const override;
 
+	virtual bool IsMounted() const override
+	{
+		return bIsMounted;
+	}
+
 	virtual bool IsHidden() const override
 	{
 		return Descriptor.bIsHidden;
@@ -106,19 +111,19 @@ public:
 		return Descriptor.VersePath;
 	}
 
-	virtual void SetVersePath(FString&& InVersePath) override
-	{
-		Descriptor.VersePath = MoveTemp(InVersePath);
-	}
-
 	virtual TOptional<uint32> GetVerseVersion() const override
 	{
 		return Descriptor.VerseVersion;
 	}
 
-	virtual void SetVerseVersion(TOptional<uint32> InVerseVersion) override
+	virtual const FString& GetDeprecatedEngineVersion() const override
 	{
-		Descriptor.VerseVersion = InVerseVersion;
+		return Descriptor.DeprecatedEngineVersion;
+	}
+		
+	virtual bool IsSceneGraphEnabled() const override
+	{
+		return Descriptor.bEnableSceneGraph;
 	}
 
 	virtual EPluginType GetType() const override
@@ -133,7 +138,6 @@ public:
 	virtual const TSharedPtr<FJsonObject>& GetDescriptorJson() override;
 #endif // WITH_EDITOR
 
-	bool IsMounted() const { return bIsMounted; }
 	void SetIsMounted(bool bInIsMounted) { bIsMounted = bInIsMounted; }
 };
 
@@ -201,6 +205,7 @@ public:
 	virtual TArray<TSharedRef<IPlugin>> GetEnabledPluginsWithContentOrVerse() const override;
 	virtual TArray<TSharedRef<IPlugin>> GetDiscoveredPlugins() override;
 
+	virtual const TSet<FString>& GetPluginsEnabledAtStartup() const override;
 #if WITH_EDITOR
 	virtual const TSet<FString>& GetBuiltInPluginNames() const override;
 	virtual TSharedPtr<IPlugin> GetModuleOwnerPlugin(FName ModuleName) const override;
@@ -220,18 +225,16 @@ public:
 	virtual bool MountExplicitlyLoadedPlugin(const FString& PluginName) override;
 	virtual bool MountExplicitlyLoadedPlugin_FromFileName(const FString& PluginFileName) override;
 	virtual bool MountExplicitlyLoadedPlugin_FromDescriptor(const FPluginReferenceDescriptor& PluginDescriptor) override;
-	virtual bool MountExplicitlyLoadedPluginLocalizationData(const FString& PluginName) override;
-	virtual bool UnmountExplicitlyLoadedPluginLocalizationData(const FString& PluginName) override;
+	virtual bool MountExplicitlyLoadedPluginLocalizationData(const FString& PluginName, TUniqueFunction<void(bool bLoadedLocalization, const FString& PluginName)>&& Notification = nullptr) override;
+	virtual bool UnmountExplicitlyLoadedPluginLocalizationData(const FString& PluginName, TUniqueFunction<void(bool bUnloadedLocalization, const FString& PluginName)>&& Notification = nullptr) override;
 	virtual bool UnmountExplicitlyLoadedPlugin(const FString& PluginName, FText* OutReason) override { return UnmountExplicitlyLoadedPlugin(PluginName, OutReason, true); }
 	virtual bool UnmountExplicitlyLoadedPlugin(const FString& PluginName, FText* OutReason, bool bAllowUnloadCode) override;
 	virtual bool GetPluginDependencies(const FString& PluginName, TArray<FPluginReferenceDescriptor>& PluginDependencies) override;
 	virtual bool GetPluginDependencies_FromFileName(const FString& PluginFileName, TArray<FPluginReferenceDescriptor>& PluginDependencies) override;
 	virtual bool GetPluginDependencies_FromDescriptor(const FPluginReferenceDescriptor& PluginDescriptor, TArray<FPluginReferenceDescriptor>& PluginDependencies) override;
 	virtual FName PackageNameFromModuleName(FName ModuleName) override;
-	virtual bool TrySplitVersePath(const UE::Core::FVersePath& VersePath, FName& OutPackageName, FString& OutLeafPath) override;
+	virtual void EnumerateVersePathMountPoints(const UE::Core::FVersePath& VersePath, TFunctionRef<bool(FStringView /*MountedAssetPath*/, FStringView /*LeafPath*/)> Callback) override;
 	virtual bool RequiresTempTargetForCodePlugin(const FProjectDescriptor* ProjectDescriptor, const FString& Platform, EBuildConfiguration Configuration, EBuildTargetType TargetType, FText& OutReason) override;
-
-	virtual bool IntegratePluginsIntoConfig(FConfigCacheIni& ConfigSystem, const TCHAR* EngineIniName, const TCHAR* PlatformName, const TCHAR* StagedPluginsFile) override;
 
 	virtual void SetBinariesRootDirectories(const FString& EngineBinariesRootDir, const FString& ProjectBinariesRootDir) override;
 	virtual void SetPreloadBinaries() override;
@@ -336,6 +339,9 @@ private:
 
 	/** Set of plugins enabled for the current target. Plugins in list might not be currently enabled. */
 	TSet<FString> PluginsEnabledForTarget;
+
+	/** Set of plugins which were compiled for the target and enabled at startup. */
+	TSet<FString> PluginsEnabledAtStartup;
 
 #if WITH_EDITOR
 	/** Names of built-in plugins */

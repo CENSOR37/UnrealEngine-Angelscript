@@ -268,8 +268,17 @@ void FAssetRegistryState::InitializeFromExistingAndPrune(const FAssetRegistrySta
 		FAssetRegistryState::FilterTags(AssetData.TagsAndValues, NewTagsAndValues,
 			Options.CookFilterlistTagsByClass.Find(AssetData.AssetClassPath), Options);
 
-		FAssetData* NewAssetData = new FAssetData(AssetData.PackageName, AssetData.PackagePath, AssetData.AssetName,
-			AssetData.AssetClassPath, NewTagsAndValues, AssetData.GetChunkIDs(), AssetData.PackageFlags);
+		FAssetData* NewAssetData = nullptr;
+		if (AssetData.IsTopLevelAsset())
+		{
+			NewAssetData = new FAssetData(AssetData.PackageName, AssetData.PackagePath, AssetData.AssetName,
+				AssetData.AssetClassPath, NewTagsAndValues, AssetData.GetChunkIDs(), AssetData.PackageFlags);
+		}
+		else
+		{
+			NewAssetData = new FAssetData(AssetData.PackageName.ToString(), AssetData.GetObjectPathString(), 
+				AssetData.AssetClassPath, NewTagsAndValues, AssetData.GetChunkIDs(), AssetData.PackageFlags);
+		}
 
 		NewAssetData->TaggedAssetBundles = AssetData.TaggedAssetBundles;
 
@@ -442,17 +451,24 @@ void FAssetRegistryState::InitializeFromExisting(const FAssetDataMap& AssetDataM
 			if (Pair.Value)
 			{
 				// Only add if also in asset data map, or script package
+				FAssetPackageData* NewData = nullptr;
 				if (bIsScriptPackage)
 				{
 					ScriptPackages.Add(Pair.Key);
-
-					FAssetPackageData* NewData = CreateOrGetAssetPackageData(Pair.Key);
-					*NewData = *Pair.Value;
+					NewData = CreateOrGetAssetPackageData(Pair.Key);
 				}
 				else if (CachedAssetsByPackageName.Find(Pair.Key))
 				{
-					FAssetPackageData* NewData = CreateOrGetAssetPackageData(Pair.Key);
+					NewData = CreateOrGetAssetPackageData(Pair.Key);
+				}
+
+				if (NewData)
+				{
+					// Add the new location to any existing location as it's possible we 
+					// have the same content available from more than one location.
+					FPackageName::EPackageLocationFilter OriginalLocation = NewData->GetPackageLocation();
 					*NewData = *Pair.Value;
+					NewData->SetPackageLocation(FPackageName::EPackageLocationFilter(uint8(NewData->GetPackageLocation()) | uint8(OriginalLocation)));
 				}
 			}
 		}
@@ -1018,19 +1034,19 @@ void FilterAssets(TArray<const FAssetData*>&InOutResults,
 	}
 }
 
-bool AssetDataMatchesTag(const FAssetData* AssetData, const TPair<FName, TOptional<FString>>& TagPair)
+bool AssetDataMatchesTag(const FAssetData* AssetData, FName TagName, const TOptional<FString>& TagValue)
 {
 	if (!AssetData)
 	{
 		return false;
 	}
-	if (!TagPair.Value.IsSet())
+	if (!TagValue.IsSet())
 	{
-		return AssetData->TagsAndValues.Contains(TagPair.Key);
+		return AssetData->TagsAndValues.Contains(TagName);
 	}
 	else
 	{
-		return AssetData->TagsAndValues.ContainsKeyValue(TagPair.Key, TagPair.Value.GetValue());
+		return AssetData->TagsAndValues.ContainsKeyValue(TagName, TagValue.GetValue());
 	}
 }
 
@@ -1039,40 +1055,47 @@ void FilterAssets(TArray<const FAssetData*>& InOutResults, const AccelerationMap
 	const TMultiMap<FName, TOptional<FString>>& TagsAndValues,
 	CallbackType&& FunctionToKeepAsset, int32 FilterComplexity, const FAssetDataMap& CachedAssets)
 {
-	TArray<TArray<const FAssetData*>, TInlineAllocator<10>> Matches;
+	// AccelerationMapValueTypePtr is either TArray<FAssetData*>* or TArray<FAssetDataPtrIndex>*
+	using AccelerationMapValueTypePtr = decltype(AccelerationMap.Find(FName()));
+	struct FMatchData
+	{
+		FName TagName;
+		const TOptional<FString>* TagValuePtr;
+		AccelerationMapValueTypePtr AssetsWithTag;
+	};
+
+	TArray<FMatchData, TInlineAllocator<10>> Matches;
 	Matches.Reserve(TagsAndValues.Num());
-	uint32 TotalMatches = 0;
+	uint32 EstimateOfTotalMatches = 0;
 
 	for (const TPair<FName, TOptional<FString>>& TagPair : TagsAndValues)
 	{
-		TArray<const FAssetData*>& Results = Matches.Emplace_GetRef();
-		if (const auto* TagAssets = AccelerationMap.Find(TagPair.Key))
+		AccelerationMapValueTypePtr AssetsWithTag = AccelerationMap.Find(TagPair.Key);
+		if (AssetsWithTag)
 		{
-			Results.Reserve(TagAssets->Num());
-#if !UE_ASSETREGISTRY_INDIRECT_ASSETDATA_POINTERS
-			for (FAssetData* AssetData : *TagAssets)
-			{
-#else
-			for (FAssetDataPtrIndex AssetIndex : *TagAssets)
-			{
-				FAssetData* AssetData = CachedAssets[AssetIndex];
-#endif
-				if (AssetDataMatchesTag(AssetData, TagPair))
-				{
-					Results.Add(AssetData);
-				}
-			}
+			Matches.Add({ TagPair.Key, &TagPair.Value, AssetsWithTag });
+			EstimateOfTotalMatches += AssetsWithTag->Num();
 		}
-		TotalMatches += Results.Num();
 	}
 
 	if (InOutResults.IsEmpty())
 	{
 		// No previous Results; set Results equal to the values found in AccelerationMap
-		InOutResults.Reserve(TotalMatches);
-		for (TArray<const FAssetData*>& Assets : Matches)
+		for (FMatchData& MatchData : Matches)
 		{
-			InOutResults.Append(Assets);
+#if !UE_ASSETREGISTRY_INDIRECT_ASSETDATA_POINTERS
+			for (FAssetData* AssetData : *MatchData.AssetsWithTag)
+			{
+#else
+			for (FAssetDataPtrIndex AssetIndex : *MatchData.AssetsWithTag)
+			{
+				FAssetData* AssetData = CachedAssets[AssetIndex];
+#endif
+				if (AssetDataMatchesTag(AssetData, MatchData.TagName, *MatchData.TagValuePtr))
+				{
+					InOutResults.Add(AssetData);
+				}
+			}
 		}
 		// Remove duplicates
 		Algo::Sort(InOutResults);
@@ -1080,7 +1103,7 @@ void FilterAssets(TArray<const FAssetData*>& InOutResults, const AccelerationMap
 	}
 	else
 	{
-		bool bUseFiltering = DecideIntersectionMethod(InOutResults.Num(), TotalMatches, FilterComplexity);
+		bool bUseFiltering = DecideIntersectionMethod(InOutResults.Num(), EstimateOfTotalMatches, FilterComplexity);
 		if (bUseFiltering)
 		{
 			InOutResults.RemoveAllSwap([&FunctionToKeepAsset](const FAssetData* AssetData)
@@ -1090,10 +1113,34 @@ void FilterAssets(TArray<const FAssetData*>& InOutResults, const AccelerationMap
 		}
 		else
 		{
+			TArray<TArray<const FAssetData*>, TInlineAllocator<10>> MatchArrays;
+			MatchArrays.Reserve(Matches.Num());
+
+			int32 TotalMatches = 0;
+			for (FMatchData& MatchData : Matches)
+			{
+				TArray<const FAssetData*>& MatchArray = MatchArrays.Emplace_GetRef();
+				MatchArray.Reserve(MatchData.AssetsWithTag->Num());
+#if !UE_ASSETREGISTRY_INDIRECT_ASSETDATA_POINTERS
+				for (FAssetData* AssetData : *MatchData.AssetsWithTag)
+				{
+#else
+				for (FAssetDataPtrIndex AssetIndex : *MatchData.AssetsWithTag)
+				{
+					FAssetData* AssetData = CachedAssets[AssetIndex];
+#endif
+					if (AssetDataMatchesTag(AssetData, MatchData.TagName, *MatchData.TagValuePtr))
+					{
+						MatchArray.Add(AssetData);
+						++TotalMatches;
+					}
+				}
+			}
+
 			// Convert Array of Arrays into format required by ArrayIntersection: Array of ArrayViews
 			TArray<TConstArrayView<const FAssetData*>, TInlineAllocator<10>> ArrayViewMatches;
-			ArrayViewMatches.Reserve(Matches.Num());
-			for (TArray<const FAssetData*>& MatchesElement : Matches)
+			ArrayViewMatches.Reserve(MatchArrays.Num());
+			for (TArray<const FAssetData*>& MatchesElement : MatchArrays)
 			{
 				ArrayViewMatches.Emplace(MatchesElement);
 			}
@@ -1153,7 +1200,7 @@ void FilterAssetsByCachedClassesByTag(TArray<const FAssetData*>& InOutResults,
 		for (TArray<const FAssetData*>::TIterator Iter(Results); Iter; ++Iter)
 		{
 			const FAssetData* AssetData = *Iter;
-			if (!AssetDataMatchesTag(AssetData, TagPair))
+			if (!AssetDataMatchesTag(AssetData, TagPair.Key, TagPair.Value))
 			{
 				Iter.RemoveCurrentSwap();
 			}
@@ -1322,7 +1369,7 @@ bool FAssetRegistryState::EnumerateAssets(const FARCompiledFilter& Filter, const
 			{
 				for (const TPair<FName, TOptional<FString>>& TagPair : Filter.TagsAndValues)
 				{
-					if (AssetDataMatchesTag(AssetData, TagPair))
+					if (AssetDataMatchesTag(AssetData, TagPair.Key, TagPair.Value))
 					{
 						return true; // keep
 					}
@@ -1536,6 +1583,20 @@ bool FAssetRegistryState::GetDependencies(const FAssetIdentifier& AssetIdentifie
 	{
 		return false;
 	}
+}
+
+bool FAssetRegistryState::ContainsDependency(const FAssetIdentifier& AssetIdentifier,
+	const FAssetIdentifier& QueryAsset,
+	UE::AssetRegistry::EDependencyCategory Category, const UE::AssetRegistry::FDependencyQuery& Flags) const
+{
+	const FDependsNode* const* NodePtr = CachedDependsNodes.Find(AssetIdentifier);
+	const FDependsNode* const* QueryNodePtr = CachedDependsNodes.Find(QueryAsset);
+	if (!NodePtr || !QueryNodePtr)
+	{
+		return false;
+	}
+
+	return (*NodePtr)->ContainsDependency(*QueryNodePtr, Category, Flags);
 }
 
 bool FAssetRegistryState::GetReferencers(const FAssetIdentifier& AssetIdentifier,
@@ -2190,12 +2251,13 @@ SIZE_T FAssetRegistryState::GetAllocatedSize(bool bLogDetailed) const
 		UE_LOG(LogAssetRegistry, Log, TEXT("AssetData Count: %d"), CachedAssets.Num());
 		UE_LOG(LogAssetRegistry, Log, TEXT("AssetData Static Size: %" SIZE_T_FMT "k"), AssetDataSize / 1024);
 		UE_LOG(LogAssetRegistry, Log, TEXT("Loose Tags: %" SIZE_T_FMT "k"), TagMemoryUsage.GetLooseSize() / 1024);
+		TagMemoryUsage.ReportFixedStoreBreakdown();
 		UE_LOG(LogAssetRegistry, Log, TEXT("Fixed Tags: %" SIZE_T_FMT "k"), TagMemoryUsage.GetFixedSize() / 1024);
 		UE_LOG(LogAssetRegistry, Log, TEXT("TArray<FAssetData*>: %" SIZE_T_FMT "k"), MapArrayMemory / 1024);
-		UE_LOG(LogAssetRegistry, Log, TEXT("AssetBundle Count: %u"), NumAssetBundles);
-		UE_LOG(LogAssetRegistry, Log, TEXT("AssetBundle Size: %uk"), AssetBundlesSize / 1024);
-		UE_LOG(LogAssetRegistry, Log, TEXT("AssetBundle FSoftObjectPath Count: %u"), NumSoftObjectPaths);
-		UE_LOG(LogAssetRegistry, Log, TEXT("AssetBundle FTopLevelAssetPath Count: %u"), NumTopLevelAssetPaths);
+		UE_LOG(LogAssetRegistry, Log, TEXT("AssetBundle Count: %" SIZE_T_FMT ), NumAssetBundles);
+		UE_LOG(LogAssetRegistry, Log, TEXT("AssetBundle Size: %" SIZE_T_FMT "k"), AssetBundlesSize / 1024);
+		UE_LOG(LogAssetRegistry, Log, TEXT("AssetBundle FSoftObjectPath Count: %" SIZE_T_FMT), NumSoftObjectPaths);
+		UE_LOG(LogAssetRegistry, Log, TEXT("AssetBundle FTopLevelAssetPath Count: %" SIZE_T_FMT), NumTopLevelAssetPaths);
 	}
 
 	SIZE_T DependNodesSize = 0, DependenciesSize = 0;
@@ -2280,7 +2342,7 @@ FDependsNode* FAssetRegistryState::ResolveRedirector(FDependsNode* InDependency,
 							return; // Already looked at this dependency node
 						}
 						const FAssetIdentifier& AssetId = InDepends->GetIdentifier();
-						FSoftObjectPath AssetPath(AssetId.PackageName, AssetId.ObjectName, FString());
+						FSoftObjectPath AssetPath(FTopLevelAssetPath(AssetId.PackageName, AssetId.ObjectName), FString());
 						if (InAllowedAssets.Contains(FCachedAssetKey(AssetPath)))
 						{
 							// This asset is in the allowed asset list, so take this as the redirect target
@@ -4003,7 +4065,11 @@ void FAssetRegistryState::Dump(const TArray<FString>& Arguments, TArray<FString>
 			PageBuffer.Append(TEXT("	"));
 			Key.AppendString(PageBuffer);
 			PageBuffer.Append(TEXT(" : "));
+#if WITH_EDITORONLY_DATA
 			PageBuffer << PackageData->GetPackageSavedHash();
+#else
+			PageBuffer << FIoHash();
+#endif
 			PageBuffer.Appendf(TEXT(" : %d bytes"), PackageData->DiskSize);
 			AddLine();
 		}

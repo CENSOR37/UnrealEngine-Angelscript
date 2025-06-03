@@ -125,6 +125,56 @@ namespace UE::Learning::Trainer
 			break;
 		}
 
+		case Observation::EType::DiscreteExclusive:
+		{
+			const Observation::FSchemaDiscreteExclusiveParameters Parameters = ObservationSchema.GetDiscreteExclusive(ObservationSchemaElement);
+
+			Object->SetStringField(TEXT("Type"), TEXT("DiscreteExclusive"));
+			Object->SetNumberField(TEXT("Num"), Parameters.Num);
+			break;
+		}
+
+		case Observation::EType::DiscreteInclusive:
+		{
+			const Observation::FSchemaDiscreteInclusiveParameters Parameters = ObservationSchema.GetDiscreteInclusive(ObservationSchemaElement);
+
+			Object->SetStringField(TEXT("Type"), TEXT("DiscreteInclusive"));
+			Object->SetNumberField(TEXT("Num"), Parameters.Num);
+			break;
+		}
+
+		case Observation::EType::NamedDiscreteExclusive:
+		{
+			const Observation::FSchemaNamedDiscreteExclusiveParameters Parameters = ObservationSchema.GetNamedDiscreteExclusive(ObservationSchemaElement);
+
+			Object->SetStringField(TEXT("Type"), TEXT("NamedDiscreteExclusive"));
+
+			TArray<TSharedPtr<FJsonValue>> ElementNames;
+			for (int32 ElementIdx = 0; ElementIdx < Parameters.ElementNames.Num(); ElementIdx++)
+			{
+				ElementNames.Add(MakeShared<FJsonValueString>(Parameters.ElementNames[ElementIdx].ToString()));
+			}
+
+			Object->SetArrayField(TEXT("ElementNames"), ElementNames);
+			break;
+		}
+
+		case Observation::EType::NamedDiscreteInclusive:
+		{
+			const Observation::FSchemaNamedDiscreteInclusiveParameters Parameters = ObservationSchema.GetNamedDiscreteInclusive(ObservationSchemaElement);
+
+			Object->SetStringField(TEXT("Type"), TEXT("NamedDiscreteInclusive"));
+
+			TArray<TSharedPtr<FJsonValue>> ElementNames;
+			for (int32 ElementIdx = 0; ElementIdx < Parameters.ElementNames.Num(); ElementIdx++)
+			{
+				ElementNames.Add(MakeShared<FJsonValueString>(Parameters.ElementNames[ElementIdx].ToString()));
+			}
+
+			Object->SetArrayField(TEXT("ElementNames"), ElementNames);
+			break;
+		}
+
 		case Observation::EType::And:
 		{
 			const Observation::FSchemaAndParameters Parameters = ObservationSchema.GetAnd(ObservationSchemaElement);
@@ -217,7 +267,7 @@ namespace UE::Learning::Trainer
 		}
 
 		default:
-			UE_LEARNING_NOT_IMPLEMENTED();
+			checkNoEntry();
 		}
 
 		return Object;
@@ -231,6 +281,7 @@ namespace UE::Learning::Trainer
 		Object->SetNumberField(TEXT("VectorSize"), ActionSchema.GetActionVectorSize(ActionSchemaElement));
 		Object->SetNumberField(TEXT("DistributionSize"), ActionSchema.GetActionDistributionVectorSize(ActionSchemaElement));
 		Object->SetNumberField(TEXT("EncodedSize"), ActionSchema.GetEncodedVectorSize(ActionSchemaElement));
+		Object->SetNumberField(TEXT("ModifierSize"), ActionSchema.GetActionModifierVectorSize(ActionSchemaElement));
 
 		switch (ActionSchema.GetType(ActionSchemaElement))
 		{
@@ -264,6 +315,38 @@ namespace UE::Learning::Trainer
 
 			Object->SetStringField(TEXT("Type"), TEXT("DiscreteInclusive"));
 			Object->SetNumberField(TEXT("Num"), Parameters.Num);
+			break;
+		}
+
+		case Action::EType::NamedDiscreteExclusive:
+		{
+			const Action::FSchemaNamedDiscreteExclusiveParameters Parameters = ActionSchema.GetNamedDiscreteExclusive(ActionSchemaElement);
+
+			Object->SetStringField(TEXT("Type"), TEXT("NamedDiscreteExclusive"));
+
+			TArray<TSharedPtr<FJsonValue>> ElementNames;
+			for (int32 ElementIdx = 0; ElementIdx < Parameters.ElementNames.Num(); ElementIdx++)
+			{
+				ElementNames.Add(MakeShared<FJsonValueString>(Parameters.ElementNames[ElementIdx].ToString()));
+			}
+
+			Object->SetArrayField(TEXT("ElementNames"), ElementNames);
+			break;
+		}
+
+		case Action::EType::NamedDiscreteInclusive:
+		{
+			const Action::FSchemaNamedDiscreteInclusiveParameters Parameters = ActionSchema.GetNamedDiscreteInclusive(ActionSchemaElement);
+
+			Object->SetStringField(TEXT("Type"), TEXT("NamedDiscreteInclusive"));
+
+			TArray<TSharedPtr<FJsonValue>> ElementNames;
+			for (int32 ElementIdx = 0; ElementIdx < Parameters.ElementNames.Num(); ElementIdx++)
+			{
+				ElementNames.Add(MakeShared<FJsonValueString>(Parameters.ElementNames[ElementIdx].ToString()));
+			}
+
+			Object->SetArrayField(TEXT("ElementNames"), ElementNames);
 			break;
 		}
 
@@ -342,7 +425,7 @@ namespace UE::Learning::Trainer
 		}
 
 		default:
-			UE_LEARNING_NOT_IMPLEMENTED();
+			checkNoEntry();
 		}
 
 		return Object;
@@ -354,7 +437,7 @@ namespace UE::Learning::Trainer
 		{
 		case ETrainerDevice::GPU: return TEXT("GPU");
 		case ETrainerDevice::CPU: return TEXT("CPU");
-		default: UE_LEARNING_NOT_IMPLEMENTED(); return TEXT("Unknown");
+		default: checkNoEntry(); return TEXT("Unknown");
 		}
 	}
 
@@ -367,7 +450,7 @@ namespace UE::Learning::Trainer
 		case ETrainerResponse::Completed: return TEXT("Training completed");
 		case ETrainerResponse::Stopped: return TEXT("Training stopped");
 		case ETrainerResponse::Timeout: return TEXT("Communication timeout");
-		default: UE_LEARNING_NOT_IMPLEMENTED(); return TEXT("Unknown");
+		default: checkNoEntry(); return TEXT("Unknown");
 		}
 	}
 
@@ -378,21 +461,21 @@ namespace UE::Learning::Trainer
 
 	float DiscountFactorFromHalfLifeSteps(const int32 HalfLifeSteps)
 	{
-		UE_LEARNING_CHECKF(HalfLifeSteps >= 1, TEXT("Number of HalfLifeSteps should be at least 1 but got %i"), HalfLifeSteps);
+		checkf(HalfLifeSteps >= 1, TEXT("Number of HalfLifeSteps should be at least 1 but got %i"), HalfLifeSteps);
 
 		return FMath::Pow(0.5f, 1.0f / FMath::Max(HalfLifeSteps, 1));
 	}
 
 	FString GetPythonExecutablePath(const FString& IntermediateDir)
 	{
-		UE_LEARNING_CHECKF(PLATFORM_WINDOWS || PLATFORM_MAC || PLATFORM_LINUX, TEXT("Python only supported on Windows, Mac, and Linux."));
+		checkf(PLATFORM_WINDOWS || PLATFORM_MAC || PLATFORM_LINUX, TEXT("Python only supported on Windows, Mac, and Linux."));
 
 		return IntermediateDir / TEXT("PipInstall") / (PLATFORM_WINDOWS ? TEXT("Scripts/python.exe") : TEXT("bin/python3"));
 	}
 
 	FString GetSitePackagesPath(const FString& EngineDir)
 	{
-		UE_LEARNING_CHECKF(PLATFORM_WINDOWS || PLATFORM_MAC || PLATFORM_LINUX, TEXT("Python only supported on Windows, Mac, and Linux."));
+		checkf(PLATFORM_WINDOWS || PLATFORM_MAC || PLATFORM_LINUX, TEXT("Python only supported on Windows, Mac, and Linux."));
 
 		return EngineDir / TEXT("Plugins/Experimental/PythonFoundationPackages/Content/Python/Lib") / FPlatformMisc::GetUBTPlatform() / TEXT("site-packages");
 	}

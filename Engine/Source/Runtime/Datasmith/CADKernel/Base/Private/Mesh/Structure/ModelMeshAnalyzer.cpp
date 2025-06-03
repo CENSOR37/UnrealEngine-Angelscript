@@ -37,7 +37,7 @@ void FModelMeshAnalyzer::BuildMesh()
 	{
 		uint32 EdgeVertexIndex0;
 		uint32 EdgeVertexIndex1;
-		GetMinMax(VertexIndex0, VertexIndex1, EdgeVertexIndex0, EdgeVertexIndex1);
+		FMath::GetMinMax(VertexIndex0, VertexIndex1, EdgeVertexIndex0, EdgeVertexIndex1);
 		uint32 EdgeHash = HashCombine(EdgeVertexIndex0, EdgeVertexIndex1);
 		Analyzer::FEdge** EdgePtr = EdgeMap.Find(EdgeHash);
 		if (EdgePtr != nullptr)
@@ -194,10 +194,10 @@ double FModelMeshAnalyzer::ComputeMaxAngle() const
 			continue;
 		}
 
-		FPoint Normal0 = Edge.Triangles[0]->ComputeNormal(NodeCoordinates);
-		FPoint Normal1 = Edge.Triangles[1]->ComputeNormal(NodeCoordinates);
+		FVector Normal0 = Edge.Triangles[0]->ComputeNormal(NodeCoordinates);
+		FVector Normal1 = Edge.Triangles[1]->ComputeNormal(NodeCoordinates);
 
-		double Angle = Normal0.ComputeAngle(Normal1);
+		double Angle = FVectorUtil::ComputeAngle(Normal0, Normal1);
 		if (Angle > MaxAngle)
 		{
 			MaxAngle = Angle;
@@ -247,7 +247,7 @@ void FModelMeshAnalyzer::Display()
 
 void FModelMeshAnalyzer::DisplayTriangle(const Analyzer::FTriangle& Triangle)
 {
-	TArray<FPoint> Vertices;
+	TArray<FVector> Vertices;
 	Vertices.Reserve(3);
 	Vertices.Add(NodeCoordinates[Triangle.Vertices[0]]);
 	Vertices.Add(NodeCoordinates[Triangle.Vertices[1]]);
@@ -260,7 +260,7 @@ void FModelMeshAnalyzer::DisplayEdge(const Analyzer::FEdge& Edge, EVisuProperty 
 	DrawSegment( NodeCoordinates[Edge.VertexIndices[0]], NodeCoordinates[Edge.VertexIndices[1]], Property);
 }
 
-FPoint Analyzer::FTriangle::ComputeNormal(const TArray<FPoint>& NodeCoordinates) const
+FVector Analyzer::FTriangle::ComputeNormal(const TArray<FVector>& NodeCoordinates) const
 {
 	return UE::CADKernel::FTriangle(NodeCoordinates[Vertices[0]], NodeCoordinates[Vertices[1]], NodeCoordinates[Vertices[2]]).ComputeNormal();
 }

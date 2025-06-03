@@ -42,6 +42,14 @@ TAutoConsoleVariable<int32> CVarD3D12ZeroBufferSizeInMB(
 	ECVF_ReadOnly
 	);
 
+static bool GPSOPrecacheD3D12DriverCacheAware = false;
+static FAutoConsoleVariableRef CVarPSOPrecacheD3D12DriverCacheAware(
+	TEXT("r.PSOPrecache.D3D12.DriverCacheAware"),
+	GPSOPrecacheD3D12DriverCacheAware,
+	TEXT("If enabled, the PSO precaching system will not precache PSOs that the D3D12 graphics driver considers similar for caching, i.e. it will not precache PSOs that while technically different will still result in a driver cache hit.\n")
+	TEXT("This is not implemented for all GPU vendors and can result in performance issues or cache misses if the heuristics the engine uses does not match the graphics driver's behavior that decides whether a PSO is in the cache or not."),
+	ECVF_ReadOnly);
+
 FD3D12DynamicRHI* FD3D12DynamicRHI::SingleD3DRHI = nullptr;
 
 FD3D12WorkaroundFlags GD3D12WorkaroundFlags;
@@ -77,6 +85,8 @@ FD3D12DynamicRHI::FD3D12DynamicRHI(const TArray<TSharedPtr<FD3D12Adapter>>& Chos
 	ZeroBufferSize = 0;
 	ZeroBuffer = nullptr;
 #endif // PLATFORM_WINDOWS
+
+	bDriverCacheAwarePSOPrecaching = GPSOPrecacheD3D12DriverCacheAware;
 
 	GRHIGlobals.SupportsMultiDrawIndirect = true;
 
@@ -218,6 +228,7 @@ FD3D12DynamicRHI::FD3D12DynamicRHI(const TArray<TSharedPtr<FD3D12Adapter>>& Chos
 	GRHISupportsRHIThread = true;
 
 	GRHISupportsParallelRHIExecute = true;
+	GRHISupportsParallelRenderPasses = true;
 
 	GRHISupportsRawViewsForAnyBuffer = true;
 
@@ -241,6 +252,10 @@ FD3D12DynamicRHI::FD3D12DynamicRHI(const TArray<TSharedPtr<FD3D12Adapter>>& Chos
 	// All D3D12 hardware supports binding UAVs to Vertex Shaders.
 	// Enable run-time support if corresponding bit is set in DDSPI.
 	GRHIGlobals.SupportsVertexShaderUAVs = true;
+
+	GRHIGlobals.NeedsExtraTransitions = true;
+	GRHIGlobals.NeedsTransientDiscardStateTracking = true;
+	GRHIGlobals.NeedsTransientDiscardOnGraphicsWorkaround = true;
 }
 
 void FD3D12DynamicRHI::PostInit()
@@ -380,6 +395,8 @@ void FD3D12DynamicRHI::RHIFlushResources()
 
 void FD3D12DynamicRHI::EnqueueEndOfPipeTask(TUniqueFunction<void()> TaskFunc, TUniqueFunction<void(FD3D12Payload&)> ModifyPayloadCallback)
 {
+	SCOPED_NAMED_EVENT_TEXT("EnqueueEndOfPipeTask", FColor::Yellow);
+
 	FGraphEventArray Prereqs;
 	Prereqs.Reserve(GD3D12MaxNumQueues + 1);
 	if (EopTask)
@@ -407,7 +424,11 @@ void FD3D12DynamicRHI::EnqueueEndOfPipeTask(TUniqueFunction<void()> TaskFunc, TU
 	SubmitPayloads(MoveTemp(Payloads));
 
 	EopTask = FFunctionGraphTask::CreateAndDispatchWhenReady(
-		MoveTemp(TaskFunc),
+		[Func = MoveTemp(TaskFunc)]()
+		{
+			SCOPED_NAMED_EVENT_TEXT("EndOfPipeTask", FColor::Red);
+			Func();
+		},
 		QUICK_USE_CYCLE_STAT(FExecuteRHIThreadTask, STATGROUP_TaskGraphTasks),
 		&Prereqs
 	);
@@ -427,6 +448,8 @@ void FD3D12DynamicRHI::RHIProcessDeleteQueue()
 	{
 		EnqueueEndOfPipeTask([Array = MoveTemp(Local)]()
 		{
+			SCOPED_NAMED_EVENT_TEXT("EndOfPipeTask_RHIProcessDeleteQueue", FColor::Silver);
+
 			for (FD3D12DeferredDeleteObject const& ObjectToDelete : Array)
 			{
 				switch (ObjectToDelete.Type)
@@ -473,6 +496,11 @@ void FD3D12DynamicRHI::RHIProcessDeleteQueue()
 				case FD3D12DeferredDeleteObject::EType::Func:
 					(*ObjectToDelete.Func)();
 					delete ObjectToDelete.Func;
+					break;
+
+				case FD3D12DeferredDeleteObject::EType::TextureStagingBuffer:
+					ObjectToDelete.TextureStagingBufferData.Texture->ReuseStagingBuffer(MoveTemp(*(TUniquePtr<FD3D12LockedResource>*)ObjectToDelete.TextureStagingBufferData.LockedResourceStorage), ObjectToDelete.TextureStagingBufferData.Subresource);
+					ObjectToDelete.TextureStagingBufferData.Texture->Release();
 					break;
 
 				default:
@@ -572,6 +600,7 @@ void FD3D12DynamicRHI::RHIEndFrame(const FRHIEndFrameArgs& Args)
 	// Close the previous frame's timing and start a new one
 	auto Lambda = [this, OldTiming = MoveTemp(CurrentTimingPerQueue)]()
 	{
+		SCOPED_NAMED_EVENT_TEXT("EndOfPipeTask_RHIEndFrame", FColor::Orange);
 		ProcessTimestamps(OldTiming);
 	};
 
@@ -596,10 +625,13 @@ void FD3D12DynamicRHI::RHIEndFrame(const FRHIEndFrameArgs& Args)
 			break;
 		}
 
-		Payload.EventStream.Emplace<UE::RHI::GPUProfiler::FEvent::FFrameBoundary>(
-			Args.FrameNumber
+		// CPU timestamp for the frame boundary event is filled in by the submission thread
+		Payload.EndFrameEvent = UE::RHI::GPUProfiler::FEvent::FFrameBoundary(0, Args.FrameNumber
 		#if WITH_RHI_BREADCRUMBS
 			, (Pipeline != ERHIPipeline::None) ? Args.GPUBreadcrumbs[Pipeline] : nullptr
+		#endif
+		#if STATS
+			, Args.StatsFrame
 		#endif
 		);
 	#endif
@@ -724,11 +756,9 @@ void FD3D12DynamicRHI::RHIFinishExternalComputeWork(FRHICommandListBase& Executi
 
 void FD3D12DynamicRHI::RHITransitionResource(FRHICommandList& RHICmdList, FRHITexture* InTexture, D3D12_RESOURCE_STATES InState, uint32 InSubResource)
 {
-	FD3D12Texture* D3D12Texture = GetD3D12TextureFromRHITexture(InTexture);
-	for (uint32 GPUIndex : RHICmdList.GetGPUMask())
-	{
-		FD3D12CommandContext::Get(RHICmdList, GPUIndex).TransitionResource(D3D12Texture->GetResource(), D3D12_RESOURCE_STATE_TBD, InState, InSubResource);
-	}
+	FString StateString = ConvertToResourceStateString(InState);
+
+	UE_LOG(LogD3D12RHI, Error, TEXT("RHITransitionResource cannot transition from Unknown state to %s state on Texture %s subresource %d. Use RHICmdList.Transition() instead."), *StateString, *InTexture->GetName().GetPlainNameString(), InSubResource);
 }
 
 void FD3D12DynamicRHI::RHISignalManualFence(FRHICommandList& RHICmdList, ID3D12Fence* Fence, uint64 Value)
@@ -752,6 +782,25 @@ void FD3D12DynamicRHI::RHIWaitManualFence(FRHICommandList& RHICmdList, ID3D12Fen
 void FD3D12DynamicRHI::RHIVerifyResult(ID3D12Device* Device, HRESULT Result, const ANSICHAR* Code, const ANSICHAR* Filename, uint32 Line, FString Message) const
 {
 	D3D12RHI::VerifyD3D12Result(Result, Code, Filename, Line, Device, Message);
+}
+
+void FD3D12DynamicRHI::RHIFlushResourceBarriers(FRHICommandListBase& RHICmdList, uint32 InGPUIndex)
+{
+	FD3D12CommandContext::Get(RHICmdList, InGPUIndex).FlushResourceBarriers();
+}
+
+void FD3D12DynamicRHI::RHIUpdateResourceResidency(FRHICommandListBase& RHICmdList, uint32 InGPUIndex, FRHIResource* InResource)
+{
+	if (InResource->GetType() == RRT_Buffer)
+	{
+		FD3D12Buffer* D3D12Buffer = ResourceCast(static_cast<FRHIBuffer*>(InResource), InGPUIndex);
+		FD3D12CommandContext::Get(RHICmdList, InGPUIndex).UpdateResidency(D3D12Buffer->GetResource());
+	}
+	else if (InResource->GetType() == RRT_Texture || InResource->GetType() == RRT_TextureReference)
+	{
+		FD3D12Texture* D3D12Texture = GetD3D12TextureFromRHITexture(static_cast<FRHITexture*>(InResource), InGPUIndex);
+		FD3D12CommandContext::Get(RHICmdList, InGPUIndex).UpdateResidency(D3D12Texture->GetResource());
+	}
 }
 
 void* FD3D12DynamicRHI::RHIGetNativeDevice()

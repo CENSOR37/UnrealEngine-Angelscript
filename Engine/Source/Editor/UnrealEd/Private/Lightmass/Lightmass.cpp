@@ -59,8 +59,6 @@
 
 extern FSwarmDebugOptions GSwarmDebugOptions;
 
-bool Lightmass_IsSubstrateEnabled();
-
 //@todo_ow: Potentially move to core for sharing ?
 class FObjectMemoryWriter : public  FMemoryWriter 
 {
@@ -1441,7 +1439,7 @@ void FLightmassExporter::GetMaterialHash(const UMaterialInterface* Material, FSH
 		}
 	}
 
-	if (Lightmass_IsSubstrateEnabled())
+	if (Substrate::IsSubstrateEnabled())
 	{
 		uint32 LightmassSubstrateVersion = 0XFA1081D0; // This can be change when the code/logic for converting material to Substrate for lightmap has changed.
 		HashState.Update((const uint8*)&LightmassSubstrateVersion, sizeof(LightmassSubstrateVersion));
@@ -3007,10 +3005,12 @@ bool FLightmassProcessor::BeginRun()
 		TEXT("Binaries/Win32/AgentInterface.dll"),
 		TEXT("Binaries/Win32/UnrealLightmass-SwarmInterface.dll"),
 		TEXT("Binaries/Win32/UnrealLightmass-ApplicationCore.dll"),
+		TEXT("Binaries/Win32/UnrealLightmass-AutoRTFM.dll"),
 		TEXT("Binaries/Win32/UnrealLightmass-Core.dll"),
 		TEXT("Binaries/Win32/UnrealLightmass-CoreUObject.dll"),
 		TEXT("Binaries/Win32/UnrealLightmass-CorePreciseFP.dll"),
 		TEXT("Binaries/Win32/UnrealLightmass-DerivedDataCache.dll"),
+		TEXT("Binaries/Win32/UnrealLightmass-DevHttp.dll"),
 		TEXT("Binaries/Win32/UnrealLightmass-Sockets.dll"),
 		TEXT("Binaries/Win32/UnrealLightmass-Zen.dll"),
 		TEXT("Binaries/Win32/UnrealLightmass-Projects.dll"),
@@ -3028,18 +3028,20 @@ bool FLightmassProcessor::BeginRun()
 		TEXT("Binaries/Win64/AgentInterface.dll"),
 		TEXT("Binaries/Win64/UnrealLightmass-SwarmInterface.dll"),
 		TEXT("Binaries/Win64/UnrealLightmass-ApplicationCore.dll"),
+		TEXT("Binaries/Win64/UnrealLightmass-AutoRTFM.dll"),
 		TEXT("Binaries/Win64/UnrealLightmass-Core.dll"),
 		TEXT("Binaries/Win64/UnrealLightmass-CoreUObject.dll"),
 		TEXT("Binaries/Win64/UnrealLightmass-CorePreciseFP.dll"),
 		TEXT("Binaries/Win64/UnrealLightmass-DerivedDataCache.dll"),
+		TEXT("Binaries/Win64/UnrealLightmass-DevHttp.dll"),
 		TEXT("Binaries/Win64/UnrealLightmass-Sockets.dll"),
 		TEXT("Binaries/Win64/UnrealLightmass-Zen.dll"),
 		TEXT("Binaries/Win64/UnrealLightmass-Projects.dll"),
 		TEXT("Binaries/Win64/UnrealLightmass-Json.dll"),
 		TEXT("Binaries/Win64/UnrealLightmass-SSL.dll"),
 		TEXT("Binaries/Win64/UnrealLightmass-BuildSettings.dll"),
-		TEXT("Binaries/Win64/embree.dll"),
-		TEXT("Binaries/Win64/tbb.dll"),
+		TEXT("Binaries/Win64/embree4.dll"),
+		TEXT("Binaries/Win64/tbb12.dll"),
 		TEXT("Binaries/Win64/tbbmalloc.dll")
 	};
 #elif PLATFORM_MAC
@@ -3048,10 +3050,12 @@ bool FLightmassProcessor::BeginRun()
 	{
 		TEXT("Binaries/DotNET/Mac/AgentInterface.dll"),
 		TEXT("Binaries/Mac/UnrealLightmass-ApplicationCore.dylib"),
+		TEXT("Binaries/Mac/UnrealLightmass-AutoRTFM.dylib"),
 		TEXT("Binaries/Mac/UnrealLightmass-Core.dylib"),
 		TEXT("Binaries/Mac/UnrealLightmass-CoreUObject.dylib"),
 		TEXT("Binaries/Mac/UnrealLightmass-CorePreciseFP.dylib"),
 		TEXT("Binaries/Mac/UnrealLightmass-DerivedDataCache.dylib"),
+		TEXT("Binaries/Mac/UnrealLightmass-DevHttp.dylib"),
 		TEXT("Binaries/Mac/UnrealLightmass-Sockets.dylib"),
 		TEXT("Binaries/Mac/UnrealLightmass-Zen.dylib"),
 		TEXT("Binaries/Mac/UnrealLightmass-Json.dylib"),
@@ -3059,9 +3063,9 @@ bool FLightmassProcessor::BeginRun()
 		TEXT("Binaries/Mac/UnrealLightmass-SSL.dylib"),
 		TEXT("Binaries/Mac/UnrealLightmass-SwarmInterface.dylib"),
 		TEXT("Binaries/Mac/UnrealLightmass-BuildSettings.dylib"),
-		TEXT("Binaries/Mac/libembree.2.dylib"),
-		TEXT("Binaries/Mac/libtbb.dylib"),
-		TEXT("Binaries/Mac/libtbbmalloc.dylib")
+		TEXT("Binaries/Mac/libembree4.4.3.3.dylib"),
+		TEXT("Binaries/Mac/libtbb.12.13.dylib"),
+		TEXT("Binaries/Mac/libtbbmalloc.2.13.dylib")
 	};
 #elif PLATFORM_LINUX
 	static const FString LightmassExecutable64 = FPaths::EngineDir() / TEXT("Binaries/Linux/UnrealLightmass");
@@ -3069,10 +3073,12 @@ bool FLightmassProcessor::BeginRun()
 	{
 		TEXT("Binaries/DotNET/Linux/AgentInterface.dll"),
 		TEXT("Binaries/Linux/libUnrealLightmass-ApplicationCore.so"),
+		TEXT("Binaries/Linux/libUnrealLightmass-AutoRTFM.so"),
 		TEXT("Binaries/Linux/libUnrealLightmass-Core.so"),
 		TEXT("Binaries/Linux/libUnrealLightmass-CoreUObject.so"),
 		TEXT("Binaries/Linux/libUnrealLightmass-CorePrecise.so"),
 		TEXT("Binaries/Linux/libUnrealLightmass-DerivedDataCache.so"),
+		TEXT("Binaries/Linux/libUnrealLightmass-DevHttp.so"),
 		TEXT("Binaries/Linux/libUnrealLightmass-Sockets.so"),
 		TEXT("Binaries/Linux/libUnrealLightmass-Zen.so"),
 		TEXT("Binaries/Linux/libUnrealLightmass-Json.so"),
@@ -4959,7 +4965,6 @@ void FLightmassProcessor::FTextureMappingImportHelper::Serialize(FArchive& Ar)
 				case FShadowMapData2D::SHADOW_FACTOR_DATA_QUANTIZED:
 					ensure(false);
 					return;
-					break;
 			}
 
 			Data->Serialize(&Ar);

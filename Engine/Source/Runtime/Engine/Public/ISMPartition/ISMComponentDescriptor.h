@@ -35,6 +35,8 @@ struct FISMComponentDescriptorBase
 	ENGINE_API bool operator!=(const FISMComponentDescriptorBase& Other) const;
 	ENGINE_API bool operator==(const FISMComponentDescriptorBase& Other) const;
 
+	static UMaterialInterface* DuplicateMaterialInterface(const UMaterialInterface& InMaterialInterface, UObject& NewOuter);
+
 	friend inline uint32 GetTypeHash(const FISMComponentDescriptorBase& Key)
 	{
 		return Key.GetTypeHash();
@@ -82,7 +84,10 @@ public:
 
 	UPROPERTY(EditAnywhere, Category = "Component Settings")
 	FBodyInstance BodyInstance;
-		
+	
+	UPROPERTY(EditAnywhere, Category = "Component Settings")
+	int32 InstanceMinDrawDistance;
+
 	UPROPERTY(EditAnywhere, Category = "Component Settings")
 	int32 InstanceStartCullDistance;
 
@@ -161,6 +166,12 @@ public:
 	uint8 bVisibleInRayTracing : 1;
 
 	UPROPERTY(EditAnywhere, Category = "Component Settings")
+	uint8 bRenderInMainPass : 1;
+
+	UPROPERTY(EditAnywhere, Category = "Component Settings")
+	uint8 bRenderInDepthPass : 1;
+
+	UPROPERTY(EditAnywhere, Category = "Component Settings")
 	uint8 bHiddenInGame : 1;
 
 	UPROPERTY(EditAnywhere, Category = "Component Settings")
@@ -168,6 +179,12 @@ public:
 
 	UPROPERTY(EditAnywhere, Category = "Component Settings")
 	uint8 bVisible : 1;
+
+	UPROPERTY(EditAnywhere, Category = "Component Settings")
+	uint8 bSelectable : 1;
+
+	UPROPERTY(EditAnywhere, Category = "Component Settings")
+	uint8 bHasPerInstanceHitProxies : 1;
 	
 	UPROPERTY(EditAnywhere, Category = "Component Settings")
 	uint8 bEvaluateWorldPositionOffset : 1;
@@ -199,7 +216,13 @@ public:
 	uint8 bForceNavigationObstacle : 1;
 
 	UPROPERTY(EditAnywhere, Category = "Component Settings")
+	uint8 bCanEverAffectNavigation : 1;
+
+	UPROPERTY(EditAnywhere, Category = "Component Settings")
 	uint8 bFillCollisionUnderneathForNavmesh : 1;
+
+	UPROPERTY(EditAnywhere, Category = "Component Settings")
+	uint8 bRasterizeAsFilledConvexVolume : 1;
 
 	UPROPERTY(EditAnywhere, Category = "Component Settings")
 	int32 WorldPositionOffsetDisableDistance;
@@ -225,6 +248,11 @@ struct FISMComponentDescriptor : public FISMComponentDescriptorBase
 	ENGINE_API virtual void InitFrom(const UStaticMeshComponent* Component, bool bInitBodyInstance = true) override;
 	ENGINE_API virtual uint32 ComputeHash() const;
 	ENGINE_API virtual void InitComponent(UInstancedStaticMeshComponent* ISMComponent) const override;
+
+	TWeakObjectPtr<const UStaticMeshComponent> GetStaticMeshComponent() const
+	{
+		return StaticMeshComponent;
+	}
 		
 	ENGINE_API bool operator!=(const FISMComponentDescriptor& Other) const;
 	ENGINE_API bool operator==(const FISMComponentDescriptor& Other) const;
@@ -246,6 +274,13 @@ public:
 
 	UPROPERTY(EditAnywhere, Category = "Component Settings", meta = (DisplayAfter = "ComponentClass"))
 	TArray<TObjectPtr<URuntimeVirtualTexture>> RuntimeVirtualTextures;
+
+	UPROPERTY(EditAnywhere, Category = "Component Settings", meta = (DisplayAfter = "ComponentClass"))
+	FTransform LocalTransform = FTransform::Identity;
+
+private:
+	UPROPERTY(Transient)
+	TWeakObjectPtr<const UStaticMeshComponent> StaticMeshComponent = nullptr;
 };
 
 USTRUCT()

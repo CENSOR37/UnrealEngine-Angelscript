@@ -78,7 +78,7 @@ void FGeometryCollectionRemoveOnBreakDynamicFacade::SetAttributeValues(const Geo
 			const FVector2f RemovalTimer = RemoveOnBreakData.GetRemovalTimer();
 			const float MinRemovalTime = FMath::Max(0.0f, RemovalTimer.X);
 			const float MaxRemovalTime = FMath::Max(MinRemovalTime, RemovalTimer.Y);
-			const bool bIsCluster = DynamicCollection.HasChildren(Idx);
+			const bool bIsCluster = DynamicCollection.IsCluster(Idx);
 			const bool bUseClusterCrumbling = (bIsCluster && RemoveOnBreakData.GetClusterCrumbling());
 			BreakRemovalDuration[Idx] = bUseClusterCrumbling ? CrumblingRemovalTimer : Random.FRandRange(MinRemovalTime, MaxRemovalTime);
 		}
@@ -149,6 +149,26 @@ void FGeometryCollectionRemoveOnSleepDynamicFacade::DefineSchema()
 	LastPositionAttribute.AddAndFill(FVector::ZeroVector);
 }
 
+float FGeometryCollectionRemoveOnSleepDynamicFacade::GetSleepRemovalDuration(int32 TransformIndex) const
+{
+	return SleepRemovalDurationAttribute[TransformIndex];
+}
+
+float FGeometryCollectionRemoveOnSleepDynamicFacade::GetMaxSleepTime(int32 TransformIndex) const
+{
+	return MaxSleepTimeAttribute[TransformIndex];
+}
+
+void FGeometryCollectionRemoveOnSleepDynamicFacade::SetSleepRemovalDuration(int32 TransformIndex, float SleepRemovalDuration)
+{
+	SleepRemovalDurationAttribute.ModifyAt(TransformIndex, SleepRemovalDuration);
+}
+
+void FGeometryCollectionRemoveOnSleepDynamicFacade::SetMaxSleepTime(int32 TransformIndex, float MaxSleepTime)
+{
+	MaxSleepTimeAttribute.ModifyAt(TransformIndex, MaxSleepTime);
+}
+
 void FGeometryCollectionRemoveOnSleepDynamicFacade::SetAttributeValues(const FVector2D& MaximumSleepTime, const FVector2D& RemovalDuration)
 {
 	check(!IsConst());
@@ -177,7 +197,7 @@ void FGeometryCollectionRemoveOnSleepDynamicFacade::SetAttributeValues(const FVe
 
 bool FGeometryCollectionRemoveOnSleepDynamicFacade::IsRemovalActive(int32 TransformIndex) const
 {
-	return (MaxSleepTimeAttribute.Get()[TransformIndex] >= 0);
+	return (MaxSleepTimeAttribute[TransformIndex] >= 0);
 }
 
 bool FGeometryCollectionRemoveOnSleepDynamicFacade::ComputeSlowMovingState(int32 TransformIndex, const FVector& Position, float DeltaTime, FVector::FReal VelocityThreshold)

@@ -30,18 +30,17 @@
 #if WITH_EDITOR
 #include "INiagaraEditorOnlyDataUtlities.h"
 #include "Modules/ModuleManager.h"
-#include "NiagaraModule.h"
 #endif
 
 //////////////////////////////////////////////////////////////////////////
 
 #define LOCTEXT_NAMESPACE "NiagaraDataInterfaceDataChannelRead"
 
-DECLARE_CYCLE_STAT(TEXT("NDIDataChannelRead Read"), STAT_NDIDataChannelRead_Read, STATGROUP_NiagaraDataChannels);
-DECLARE_CYCLE_STAT(TEXT("NDIDataChannelRead Consume"), STAT_NDIDataChannelRead_Consume, STATGROUP_NiagaraDataChannels);
-DECLARE_CYCLE_STAT(TEXT("NDIDataChannelRead Spawn"), STAT_NDIDataChannelRead_Spawn, STATGROUP_NiagaraDataChannels);
-DECLARE_CYCLE_STAT(TEXT("NDIDataChannelRead Tick"), STAT_NDIDataChannelRead_Tick, STATGROUP_NiagaraDataChannels);
-DECLARE_CYCLE_STAT(TEXT("NDIDataChannelRead PostTick"), STAT_NDIDataChannelRead_PostTick, STATGROUP_NiagaraDataChannels);
+DECLARE_CYCLE_STAT_WITH_FLAGS(TEXT("NDIDataChannelRead Read"), STAT_NDIDataChannelRead_Read, STATGROUP_NiagaraDataChannels, EStatFlags::Verbose);
+DECLARE_CYCLE_STAT_WITH_FLAGS(TEXT("NDIDataChannelRead Consume"), STAT_NDIDataChannelRead_Consume, STATGROUP_NiagaraDataChannels, EStatFlags::Verbose);
+DECLARE_CYCLE_STAT_WITH_FLAGS(TEXT("NDIDataChannelRead Spawn"), STAT_NDIDataChannelRead_Spawn, STATGROUP_NiagaraDataChannels, EStatFlags::Verbose);
+DECLARE_CYCLE_STAT_WITH_FLAGS(TEXT("NDIDataChannelRead Tick"), STAT_NDIDataChannelRead_Tick, STATGROUP_NiagaraDataChannels, EStatFlags::Verbose);
+DECLARE_CYCLE_STAT_WITH_FLAGS(TEXT("NDIDataChannelRead PostTick"), STAT_NDIDataChannelRead_PostTick, STATGROUP_NiagaraDataChannels, EStatFlags::Verbose);
 
 static int GNDCReadForceTG = -1;
 static FAutoConsoleVariableRef CVarNDCReadForceTG(
@@ -90,6 +89,13 @@ namespace NDIDataChannelReadLocal
 	static const TCHAR* TemplateShaderFile_Read = TEXT("/Plugin/FX/Niagara/Private/DataChannel/NiagaraDataInterfaceDataChannelTemplate_Read.ush");
 	static const TCHAR* TemplateShaderFile_Consume = TEXT("/Plugin/FX/Niagara/Private/DataChannel/NiagaraDataInterfaceDataChannelTemplate_Consume.ush");
 
+	static const FName NAME_SpawnDirect("SpawnDirect");
+	static const FName NAME_SpawnConditional("SpawnConditional");
+	static const FName NAME_Consume("Consume");
+	static const FName NAME_Read("Read");
+	static const FName NAME_Num("Num");
+	static const FName NAME_ScaleSpawnCount("ScaleSpawnCount");
+
 	//////////////////////////////////////////////////////////////////////////
 	//Function definitions
 	const FNiagaraFunctionSignature& GetFunctionSig_Num()
@@ -97,7 +103,7 @@ namespace NDIDataChannelReadLocal
 		static FNiagaraFunctionSignature Sig;
 		if(!Sig.IsValid())
 		{
-			Sig.Name = TEXT("Num");
+			Sig.Name = NAME_Num;
 #if WITH_EDITORONLY_DATA
 			Sig.Description = LOCTEXT("NumFunctionDescription", "Returns the current number of elements in the Data Channel being read.");
 			NIAGARA_ADD_FUNCTION_SOURCE_INFO(Sig)
@@ -136,7 +142,7 @@ namespace NDIDataChannelReadLocal
 		static FNiagaraFunctionSignature Sig;
 		if(!Sig.IsValid())
 		{
-			Sig.Name = TEXT("Read");
+			Sig.Name = NAME_Read;
 #if WITH_EDITORONLY_DATA
 			Sig.Description = LOCTEXT("ReadFunctionDescription", "Reads Data Channel data at a specific index. Any values we read that are not in the Data Channel data are set to their default values. Returns success if there was a valid Data Channel entry to read from at the given index.");
 			NIAGARA_ADD_FUNCTION_SOURCE_INFO(Sig)
@@ -156,7 +162,7 @@ namespace NDIDataChannelReadLocal
 		static FNiagaraFunctionSignature Sig;
 		if(!Sig.IsValid())
 		{
-			Sig.Name = TEXT("Consume");
+			Sig.Name = NAME_Consume;
 #if WITH_EDITORONLY_DATA
 			Sig.Description = LOCTEXT("ConsumeFunctionDescription", "Consumes an item from the Data Channel and reads the specified values. Any values we read that are not in the Data Channel data are set to their default values. Returns success if an entry was available to be consumed in the Data Channel.");
 			NIAGARA_ADD_FUNCTION_SOURCE_INFO(Sig)
@@ -183,7 +189,7 @@ namespace NDIDataChannelReadLocal
 		static FNiagaraFunctionSignature Sig;
 		if(!Sig.IsValid())
 		{
-			Sig.Name = TEXT("SpawnConditional");
+			Sig.Name = NAME_SpawnConditional;
 #if WITH_EDITORONLY_DATA
 			NIAGARA_ADD_FUNCTION_SOURCE_INFO(Sig)
 			Sig.Description = LOCTEXT("SpawnCustomFunctionDescription", "Will Spawn particles into the given Emitter between Min and Max counts for every element in the Data Channel.\n\
@@ -214,7 +220,7 @@ namespace NDIDataChannelReadLocal
 		static FNiagaraFunctionSignature Sig;
 		if (!Sig.IsValid())
 		{
-			Sig.Name = TEXT("SpawnDirect");
+			Sig.Name = NAME_SpawnDirect;
 #if WITH_EDITORONLY_DATA
 			Sig.Description = LOCTEXT("SpawnDirectFunctionDescription", "Spawns particles into a given emitter for each entry in the Data Channel. Spawn count is determined directly from a value in the Data Channel. Additional per NDC item random scale and a clamp is available.");
 			NIAGARA_ADD_FUNCTION_SOURCE_INFO(Sig)
@@ -241,7 +247,7 @@ namespace NDIDataChannelReadLocal
 		static FNiagaraFunctionSignature Sig;
 		if (!Sig.IsValid())
 		{
-			Sig.Name = TEXT("ScaleSpawnCount");
+			Sig.Name = NAME_ScaleSpawnCount;
 #if WITH_EDITORONLY_DATA
 			Sig.Description = LOCTEXT("ScaleSpawnCountFunctionDescription", "Applies a scaling value for each NDC Item spawn count based on a variable in the NDC data. Optional additional random scale and clamp operations to the value read from each NDC entry.");
 			NIAGARA_ADD_FUNCTION_SOURCE_INFO(Sig)
@@ -270,8 +276,8 @@ namespace NDIDataChannelReadLocal
 		LoadShaderSourceFile(TemplateShaderFile_Common, EShaderPlatform::SP_PCD3D_SM5, &OutCommonTemplateShaders.AddDefaulted_GetRef(), nullptr);
 		LoadShaderSourceFile(TemplateShaderFile_ReadCommon, EShaderPlatform::SP_PCD3D_SM5, &OutCommonTemplateShaders.AddDefaulted_GetRef(), nullptr);
 
-		LoadShaderSourceFile(TemplateShaderFile_Read, EShaderPlatform::SP_PCD3D_SM5, &OutMap.Add(GetFunctionSig_Read().Name), nullptr);
-		LoadShaderSourceFile(TemplateShaderFile_Consume, EShaderPlatform::SP_PCD3D_SM5, &OutMap.Add(GetFunctionSig_Consume().Name), nullptr);
+		LoadShaderSourceFile(TemplateShaderFile_Read, EShaderPlatform::SP_PCD3D_SM5, &OutMap.Add(NAME_Read), nullptr);
+		LoadShaderSourceFile(TemplateShaderFile_Consume, EShaderPlatform::SP_PCD3D_SM5, &OutMap.Add(NAME_Consume), nullptr);
 	}
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FShaderParameters, )
@@ -482,7 +488,7 @@ bool FNDIDataChannelReadInstanceData::Tick(UNiagaraDataInterfaceDataChannelRead*
 		if (DataChannelPtr)
 		{
 			bool bNDCDataIsValid = DataChannelData && DataChannelData->IsLayoutValid(DataChannelPtr);
-			if(bNDCDataIsValid == false || Interface->bUpdateSourceDataEveryTick)
+			if(!bIsInit && (bNDCDataIsValid == false || Interface->bUpdateSourceDataEveryTick))
 			{
 				//TODO: Automatically modify tick group if we have DIs that require current frame info?
 				FNiagaraDataChannelSearchParameters SearchParams(Instance->GetAttachComponent());
@@ -719,7 +725,7 @@ void UNiagaraDataInterfaceDataChannelRead::PostStageTick(FNDICpuPostStageContext
 	{
 		FNDIDataChannelRead_EmitterInstanceData& EmitterInstData = EmitterInstanceDataPair.Value;
 		FNiagaraEmitterInstance* TargetEmitter = EmitterInstanceDataPair.Key;
-		if(TargetEmitter == nullptr)
+		if(TargetEmitter == nullptr || EmitterInstData.NDCSpawnCounts.Num() == 0)
 		{
 			EmitterInstData.Reset();
 			continue;
@@ -729,6 +735,7 @@ void UNiagaraDataInterfaceDataChannelRead::PostStageTick(FNDICpuPostStageContext
 		{
 			InstanceData->NDCElementCountAtSpawn = EmitterInstData.NDCSpawnCounts.Num();
 		}
+		//All emitters with a non-zero spawn count should agree about how many NDC entries there were.
 		check(EmitterInstData.NDCSpawnCounts.Num() == InstanceData->NDCElementCountAtSpawn);
 
 		TArray<uint32> PerNDCSpawnCounts;
@@ -1150,7 +1157,8 @@ bool UNiagaraDataInterfaceDataChannelRead::Equals(const UNiagaraDataInterface* O
 			Channel == OtherTyped->Channel &&
 			bReadCurrentFrame == OtherTyped->bReadCurrentFrame &&
 			bUpdateSourceDataEveryTick == OtherTyped->bUpdateSourceDataEveryTick &&
-			bOverrideSpawnGroupToDataChannelIndex == OtherTyped->bOverrideSpawnGroupToDataChannelIndex)
+			bOverrideSpawnGroupToDataChannelIndex == OtherTyped->bOverrideSpawnGroupToDataChannelIndex &&
+			bOnlySpawnOnceOnSubticks == OtherTyped->bOnlySpawnOnceOnSubticks)
 		{
 			return true;
 		}
@@ -1175,7 +1183,8 @@ bool UNiagaraDataInterfaceDataChannelRead::CopyToInternal(UNiagaraDataInterface*
 		DestTyped->CompiledData = CompiledData;
 		DestTyped->bReadCurrentFrame = bReadCurrentFrame;
 		DestTyped->bUpdateSourceDataEveryTick = bUpdateSourceDataEveryTick;
-		DestTyped->bOverrideSpawnGroupToDataChannelIndex = bOverrideSpawnGroupToDataChannelIndex;		
+		DestTyped->bOverrideSpawnGroupToDataChannelIndex = bOverrideSpawnGroupToDataChannelIndex;
+		DestTyped->bOnlySpawnOnceOnSubticks = bOnlySpawnOnceOnSubticks;
 		return true;
 	}
 
@@ -1200,15 +1209,15 @@ void UNiagaraDataInterfaceDataChannelRead::GetFunctionsInternal(TArray<FNiagaraF
 
 void UNiagaraDataInterfaceDataChannelRead::GetVMExternalFunction(const FVMExternalFunctionBindingInfo& BindingInfo, void* InstanceData, FVMExternalFunction& OutFunc)
 {
-	if (BindingInfo.Name == NDIDataChannelReadLocal::GetFunctionSig_Num().Name)
+	if (BindingInfo.Name == NDIDataChannelReadLocal::NAME_Num)
 	{
 		OutFunc = FVMExternalFunction::CreateLambda([this](FVectorVMExternalFunctionContext& Context) { this->Num(Context); });
 	}
-	else if (BindingInfo.Name == NDIDataChannelReadLocal::GetFunctionSig_GetNDCSpawnData().Name)
+	else if (BindingInfo.Name == NDIDataChannelUtilities::GetNDCSpawnDataName)
 	{
 		OutFunc = FVMExternalFunction::CreateLambda([this](FVectorVMExternalFunctionContext& Context) { this->GetNDCSpawnData(Context); });
 	}
-	else if (BindingInfo.Name == NDIDataChannelReadLocal::GetFunctionSig_SpawnDirect().Name)
+	else if (BindingInfo.Name == NDIDataChannelReadLocal::NAME_SpawnDirect)
 	{
 		//Find the appropriate variable from the function binding and determine it's type to bind to the correct impl for ScaleSpawnCount and provide the variable index.
 		FNiagaraVariableBase FuncSpecVariable = DecodeVariableFromSpecifiers(BindingInfo);
@@ -1225,7 +1234,10 @@ void UNiagaraDataInterfaceDataChannelRead::GetVMExternalFunction(const FVMExtern
 		{
 			FName NDCVarName = NDCVar->GetName();
 			FNiagaraTypeDefinition NDCVarType = NDCVar->GetType();
-			if (NDCVarType == FNiagaraTypeDefinition::GetIntDef()) OutFunc = FVMExternalFunction::CreateLambda([this, NDCVarName](FVectorVMExternalFunctionContext& Context) { this->SpawnDirect<int32>(Context, NDCVarName); });
+			if (NDCVarType == FNiagaraTypeDefinition::GetIntDef()) 
+			{
+				OutFunc = FVMExternalFunction::CreateLambda([this, NDCVarName](FVectorVMExternalFunctionContext& Context) { this->SpawnDirect<int32>(Context, NDCVarName); });
+			}
 			else
 			{
 				UE_LOG(LogTemp, Display, TEXT("Failed to bind Data Interface function as this is not a valid variable type for SpawnDirect.\nDI: %s.\nReceived Name: %s\nNDC: %s"), *GetPathNameSafe(this), *BindingInfo.Name.ToString(), *GetPathNameSafe(Channel));
@@ -1236,7 +1248,7 @@ void UNiagaraDataInterfaceDataChannelRead::GetVMExternalFunction(const FVMExtern
 			UE_LOG(LogTemp, Display, TEXT("Failed to bind Data Interface function due to missing NDC variable for %s.\nReceived Name: %s\nNDC: %s"), *GetPathNameSafe(this), *BindingInfo.Name.ToString(), *GetPathNameSafe(Channel));
 		}
 	}
-	else if (BindingInfo.Name == NDIDataChannelReadLocal::GetFunctionSig_ScaleSpawnCount().Name)
+	else if (BindingInfo.Name == NDIDataChannelReadLocal::NAME_ScaleSpawnCount)
 	{
 		//Find the appropriate variable from the function binding and determine it's type to bind to the correct impl for ScaleSpawnCount and provide the variable index.
 			//Can we do this decode on the PostCompile? Also would be good to validate/warn on missing or invalid types.
@@ -1273,15 +1285,15 @@ void UNiagaraDataInterfaceDataChannelRead::GetVMExternalFunction(const FVMExtern
 	else
 	{
 		int32 FuncIndex = CompiledData.FindFunctionInfoIndex(BindingInfo.Name, BindingInfo.VariadicInputs, BindingInfo.VariadicOutputs);
-		if (BindingInfo.Name == NDIDataChannelReadLocal::GetFunctionSig_Read().Name)
+		if (BindingInfo.Name == NDIDataChannelReadLocal::NAME_Read)
 		{
 			OutFunc = FVMExternalFunction::CreateLambda([this, FuncIndex](FVectorVMExternalFunctionContext& Context) { this->Read(Context, FuncIndex); });
 		}
-		else if (BindingInfo.Name == NDIDataChannelReadLocal::GetFunctionSig_Consume().Name)
+		else if (BindingInfo.Name == NDIDataChannelReadLocal::NAME_Consume)
 		{
 			OutFunc = FVMExternalFunction::CreateLambda([this, FuncIndex](FVectorVMExternalFunctionContext& Context) { this->Consume(Context, FuncIndex); });
 		}
-		else if (BindingInfo.Name == NDIDataChannelReadLocal::GetFunctionSig_SpawnConditional().Name)
+		else if (BindingInfo.Name == NDIDataChannelReadLocal::NAME_SpawnConditional)
 		{
 			OutFunc = FVMExternalFunction::CreateLambda([this, FuncIndex](FVectorVMExternalFunctionContext& Context) { this->SpawnConditional(Context, FuncIndex); });
 		}
@@ -1730,21 +1742,22 @@ void UNiagaraDataInterfaceDataChannelRead::SpawnConditional(FVectorVMExternalFun
 	FNDIVariadicInputHandler<16> VariadicInputs(Context, BindingInfo);//TODO: Make static / avoid allocation
 
 	const FNiagaraEmitterID EmitterID = InEmitterID.GetAndAdvance();
-	const int32 NumEmitters = SystemInstance->GetEmitters().Num();
 	FNiagaraEmitterInstance* EmitterInst = SystemInstance->GetEmitterByID(EmitterID);
 
 	FNiagaraDataChannelData* DataChannelData = InstData->DataChannelData.Get();
 
 	const bool bReadPrevFrame = bReadCurrentFrame == false || GNDCReadForcePrevFrame;
 	FNiagaraDataBuffer* Data = DataChannelData ? DataChannelData->GetCPUData(bReadPrevFrame) : nullptr;
-
-	const bool bSpawn = INiagaraModule::DataChannelsEnabled() && Data && Data->GetNumInstances() > 0 && EmitterInst && EmitterInst->IsActive() && InEnabled.GetAndAdvance();
+	const FNiagaraTickInfo& TickInfo = SystemInstance->GetSystemSimulation()->GetTickInfo();
+	bool bProcessCurrentTick = bOnlySpawnOnceOnSubticks ? TickInfo.TickNumber == TickInfo.TickCount - 1 : true;
+	
+	const bool bSpawn = INiagaraModule::DataChannelsEnabled() && Data && Data->GetNumInstances() > 0 && EmitterInst && EmitterInst->IsActive() && InEnabled.GetAndAdvance() && bProcessCurrentTick;
 	if(bSpawn)
 	{
 		FNDIRandomHelperFromStream RandHelper(Context);
 
-		ENDIDataChannelSpawnMode Mode = (ENDIDataChannelSpawnMode)InMode.GetAndAdvance();
-		ENiagaraConditionalOperator Op = (ENiagaraConditionalOperator)InOp.GetAndAdvance();
+		ENDIDataChannelSpawnMode Mode = static_cast<ENDIDataChannelSpawnMode>(InMode.GetAndAdvance());
+		ENiagaraConditionalOperator Op = static_cast<ENiagaraConditionalOperator>(InOp.GetAndAdvance());
 		int32 NumDataChannelInstances = Data->GetNumInstances();
 
 		//Is mode none or invalid?
@@ -1834,32 +1847,6 @@ template<> FVector2f NDCValueDefault<FVector2f>() { return FVector2f(1.0f); }
 template<> FVector3f NDCValueDefault<FVector3f>() { return FVector3f(1.0f); }
 template<> FVector4f NDCValueDefault<FVector4f>() { return FVector4f(1.0f); }
 
-template <typename T> FNiagaraTypeDefinition GetTypeDef() { return FNiagaraTypeDefinition(); }
-template <typename T> FNiagaraTypeDefinition GetSimTypeDef() { return FNiagaraTypeDefinition(); }
-
-template<> FNiagaraTypeDefinition GetTypeDef<int32>() { return FNiagaraTypeDefinition::GetIntDef(); }
-template<> FNiagaraTypeDefinition GetTypeDef<double>() { return FNiagaraTypeHelper::GetDoubleDef(); }
-template<> FNiagaraTypeDefinition GetTypeDef<FVector2D>() { return FNiagaraTypeHelper::GetVector2DDef(); }
-template<> FNiagaraTypeDefinition GetTypeDef<FVector>() { return FNiagaraTypeHelper::GetVectorDef(); }
-template<> FNiagaraTypeDefinition GetTypeDef<FVector4>() { return FNiagaraTypeHelper::GetVector4Def(); }
-template<> FNiagaraTypeDefinition GetTypeDef<FNiagaraPosition>() { return FNiagaraTypeDefinition::GetPositionDef(); }
-
-template<> FNiagaraTypeDefinition GetSimTypeDef<int32>() { return FNiagaraTypeDefinition::GetIntDef(); }
-template<> FNiagaraTypeDefinition GetSimTypeDef<double>() { return FNiagaraTypeDefinition::GetFloatDef(); }
-template<> FNiagaraTypeDefinition GetSimTypeDef<FVector2D>() { return FNiagaraTypeDefinition::GetVec2Def(); }
-template<> FNiagaraTypeDefinition GetSimTypeDef<FVector>() { return FNiagaraTypeDefinition::GetVec3Def(); }
-template<> FNiagaraTypeDefinition GetSimTypeDef<FVector4>() { return FNiagaraTypeDefinition::GetVec4Def(); }
-template<> FNiagaraTypeDefinition GetSimTypeDef<FNiagaraPosition>() { return FNiagaraTypeDefinition::GetVec3Def(); }
-
-template<typename TLWCType>
-struct TLWCToSimType {};
-
-template<> struct TLWCToSimType<int32> { typedef int32 TSimType; };
-template<> struct TLWCToSimType<double> { typedef float TSimType;  };
-template<> struct TLWCToSimType<FVector2D> { typedef FVector2f TSimType; };
-template<> struct TLWCToSimType<FVector> { typedef FVector3f TSimType; };
-template<> struct TLWCToSimType<FVector4> { typedef FVector4f TSimType; };
-template<> struct TLWCToSimType<FNiagaraPosition> { typedef FVector3f TSimType; };
 
 template<typename T>
 void UNiagaraDataInterfaceDataChannelRead::SpawnDirect(FVectorVMExternalFunctionContext& Context, FName NDCVarName)
@@ -1867,7 +1854,7 @@ void UNiagaraDataInterfaceDataChannelRead::SpawnDirect(FVectorVMExternalFunction
 	//This should only be called from emitter scripts and since it has per instance data then we process them individually.
 	check(Context.GetNumInstances() == 1);
 
-	using TSimType = typename TLWCToSimType<T>::TSimType;
+	using TSimType = typename TNiagaraTypeHelper<T>::TSimType;
 	VectorVM::FUserPtrHandler<FNDIDataChannelReadInstanceData> InstData(Context);
 
 	FNDIInputParam<FNiagaraBool> InEnabled(Context);
@@ -1891,8 +1878,10 @@ void UNiagaraDataInterfaceDataChannelRead::SpawnDirect(FVectorVMExternalFunction
 
 	const bool bReadPrevFrame = bReadCurrentFrame == false || GNDCReadForcePrevFrame;
 	FNiagaraDataBuffer* Data = DataChannelData ? DataChannelData->GetCPUData(bReadPrevFrame) : nullptr;
-
-	const bool bApply = INiagaraModule::DataChannelsEnabled() && Data && Data->GetNumInstances() > 0 && EmitterInst && EmitterInst->IsActive() && InEnabled.GetAndAdvance();
+	const FNiagaraTickInfo& TickInfo = SystemInstance->GetSystemSimulation()->GetTickInfo();
+	bool bProcessCurrentTick = bOnlySpawnOnceOnSubticks ? TickInfo.TickNumber == TickInfo.TickCount - 1 : true;
+	
+	const bool bApply = INiagaraModule::DataChannelsEnabled() && Data && Data->GetNumInstances() > 0 && EmitterInst && EmitterInst->IsActive() && InEnabled.GetAndAdvance() && bProcessCurrentTick;
 	if (bApply)
 	{
 		FNDIRandomHelperFromStream RandHelper(Context);
@@ -1943,7 +1932,7 @@ void UNiagaraDataInterfaceDataChannelRead::ScaleSpawnCount(FVectorVMExternalFunc
 	//This should only be called from emitter scripts and since it has per instance data then we process them individually.
 	check(Context.GetNumInstances() == 1);
 
-	using TSimType = typename TLWCToSimType<T>::TSimType;
+	using TSimType = typename TNiagaraTypeHelper<T>::TSimType;
 	VectorVM::FUserPtrHandler<FNDIDataChannelReadInstanceData> InstData(Context);
 
 	FNDIInputParam<FNiagaraBool> InEnabled(Context);
@@ -2034,7 +2023,7 @@ void UNiagaraDataInterfaceDataChannelRead::GetCommonHLSL(FString& OutHLSL)
 	OutHLSL.Appendf(TEXT("#include \"%s\"\n"), NDIDataChannelReadLocal::CommonShaderFile);
 }
 
-bool UNiagaraDataInterfaceDataChannelRead::GetFunctionHLSL(FNiagaraDataInterfaceHlslGenerationContext& HlslGenContext, FString& OutHLSL)
+bool UNiagaraDataInterfaceDataChannelRead::GetFunctionHLSL(const FNiagaraDataInterfaceHlslGenerationContext& HlslGenContext, FString& OutHLSL)
 {
 	return	HlslGenContext.GetFunctionInfo().DefinitionName == GET_FUNCTION_NAME_CHECKED(UNiagaraDataInterfaceDataChannelRead, Num) ||
 		HlslGenContext.GetFunctionInfo().DefinitionName == GET_FUNCTION_NAME_CHECKED(UNiagaraDataInterfaceDataChannelRead, GetNDCSpawnData) ||
@@ -2042,7 +2031,7 @@ bool UNiagaraDataInterfaceDataChannelRead::GetFunctionHLSL(FNiagaraDataInterface
 		HlslGenContext.GetFunctionInfo().DefinitionName == GET_FUNCTION_NAME_CHECKED(UNiagaraDataInterfaceDataChannelRead, Consume);
 }
 
-void UNiagaraDataInterfaceDataChannelRead::GetParameterDefinitionHLSL(FNiagaraDataInterfaceHlslGenerationContext& HlslGenContext, FString& OutHLSL)
+void UNiagaraDataInterfaceDataChannelRead::GetParameterDefinitionHLSL(const FNiagaraDataInterfaceHlslGenerationContext& HlslGenContext, FString& OutHLSL)
 {
 	Super::GetParameterDefinitionHLSL(HlslGenContext, OutHLSL);
 

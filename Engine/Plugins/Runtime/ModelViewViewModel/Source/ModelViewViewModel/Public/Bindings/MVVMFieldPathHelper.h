@@ -9,7 +9,7 @@ namespace UE::MVVM { struct FFieldContext; }
 namespace UE::MVVM { struct FMVVMConstFieldVariant; }
 namespace UE::MVVM { struct FMVVMFieldVariant; }
 template <typename ValueType, typename ErrorType> class TValueOrError;
-
+class UWidgetBlueprintGeneratedClass;
 
 namespace UE::MVVM::FieldPathHelper
 {
@@ -69,11 +69,11 @@ namespace UE::MVVM::FieldPathHelper
 	 */
 	[[nodiscard]] MODELVIEWVIEWMODEL_API TValueOrError<const UStruct*, void> GetFieldAsContainer(const UE::MVVM::FMVVMConstFieldVariant Field);
 
-} // namespace
+	/**
+	 * Returns the generated widget blueprint class of the widget that owns this component.
+	 * Accessor: the widget blueprint class that owns the binding.
+	 * ComponentPaths: The path to a field on a component.
+	 */
+	[[nodiscard]] MODELVIEWVIEWMODEL_API const UWidgetBlueprintGeneratedClass* GetComponentPropertyPathSource(TArray<UE::MVVM::FMVVMConstFieldVariant> ComponentPaths, const UWidgetBlueprintGeneratedClass* Accessor);
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "Templates/ValueOrError.h"
-#include "Types/MVVMFieldContext.h"
-#include "UObject/FieldPath.h"
-#endif
+} // namespace

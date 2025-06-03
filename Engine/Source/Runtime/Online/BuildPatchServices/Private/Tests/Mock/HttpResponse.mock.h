@@ -28,10 +28,16 @@ namespace BuildPatchServices
 			return FString();
 		}
 
-		virtual FString GetURL() const override
+		virtual FUtf8StringView GetContentAsUtf8StringView() const override
+		{
+			MOCK_FUNC_NOT_IMPLEMENTED("FMockHttpRequest::GetContentAsUtf8StringView");
+			return FUtf8StringView();
+		}
+
+		virtual const FString& GetURL() const override
 		{
 			MOCK_FUNC_NOT_IMPLEMENTED("FMockHttpRequest::GetURL");
-			return FString();
+			return URL;
 		}
 
 		virtual FString GetURLParameter(const FString& ParameterName) const override
@@ -89,6 +95,9 @@ namespace BuildPatchServices
 			static FString None;
 			return None;
 		}
+
+	private:
+		FString URL;
 	};
 }
 

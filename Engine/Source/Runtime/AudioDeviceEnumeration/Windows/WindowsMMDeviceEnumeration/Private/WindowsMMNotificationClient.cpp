@@ -2,8 +2,6 @@
 
 #include "WindowsMMNotificationClient.h"
 
-#if PLATFORM_WINDOWS
-
 #include "Windows/AllowWindowsPlatformTypes.h"
 
 THIRD_PARTY_INCLUDES_START
@@ -19,6 +17,7 @@ THIRD_PARTY_INCLUDES_END
 
 namespace Audio
 {
+#if PLATFORM_WINDOWS
 	bool FWindowsMMNotificationClient::RegisterForSessionNotifications(const TComPtr<IMMDevice>& InDevice)
 	{
 		FScopeLock Lock(&SessionRegistrationCS);
@@ -112,6 +111,7 @@ namespace Audio
 	{
 		return S_OK;
 	}
+#endif //PLATFORM_WINDOWS
 
 	void FWindowsMMNotificationClient::UnRegisterDeviceDeviceChangedListener(Audio::IAudioMixerDeviceChangedListener* DeviceChangedListener)
 	{
@@ -247,6 +247,11 @@ namespace Audio
 		return {};
 	}
 
+	uint32 FWindowsMMNotificationClient::ReleaseClient()
+	{
+		return Release();
+	}
+
 	FString FWindowsMMNotificationClient::GetFriendlyName(const TComPtr<IMMDevice>& InDevice)
 	{
 		FString FriendlyName = TEXT("[No Friendly Name for Device]");
@@ -380,7 +385,7 @@ namespace Audio
 
 	HRESULT STDMETHODCALLTYPE FWindowsMMNotificationClient::OnDefaultDeviceChanged(EDataFlow InFlow, ERole InRole, LPCWSTR pwstrDeviceId)
 	{
-		UE_CLOG(WindowsMMCvarUtils::ShouldLogDeviceSwaps(), LogAudioEnumeration, Warning,
+		UE_CLOG(WindowsMMCvarUtils::ShouldLogDeviceSwaps(), LogAudioEnumeration, Display,
 			TEXT("FWindowsMMNotificationClient: OnDefaultDeviceChanged: %s, %s, %s - %s"), ToString(InFlow), ToString(InRole), pwstrDeviceId, *GetFriendlyName(pwstrDeviceId));
 
 		Audio::EAudioDeviceRole AudioDeviceRole;
@@ -434,19 +439,24 @@ namespace Audio
 
 	FWindowsMMNotificationClient::~FWindowsMMNotificationClient()
 	{
+#if PLATFORM_WINDOWS
 		UnregisterForSessionNotifications();
+#endif //PLATFORM_WINDOWS
 
 		if (DeviceEnumerator)
 		{
 			DeviceEnumerator->UnregisterEndpointNotificationCallback(this);
 		}
 
+#if PLATFORM_WINDOWS
 		if (bComInitialized)
 		{
 			FWindowsPlatformMisc::CoUninitialize();
 		}
+#endif //PLATFORM_WINDOWS
 	}
 
+#if PLATFORM_WINDOWS
 	void FWindowsMMNotificationClient::UnregisterForSessionNotifications()
 	{
 		FScopeLock Lock(&SessionRegistrationCS);
@@ -468,19 +478,21 @@ namespace Audio
 		// Reset this flag.
 		bHasDisconnectSessionHappened = false;
 	}
+#endif //PLATFORM_WINDOWS
 
 	FWindowsMMNotificationClient::FWindowsMMNotificationClient() 
-		: Ref(1)
-		, DeviceEnumerator(nullptr)
-		, bHasDisconnectSessionHappened(false)
 	{
+#if PLATFORM_WINDOWS
 		bComInitialized = FWindowsPlatformMisc::CoInitialize();
+#endif //PLATFORM_WINDOWS
+
 		HRESULT Result = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&DeviceEnumerator));
 		if (Result == S_OK)
 		{
 			DeviceEnumerator->RegisterEndpointNotificationCallback(this);
 		}
 
+#if PLATFORM_WINDOWS
 		// Register for session events from default endpoint.
 		if (DeviceEnumerator)
 		{
@@ -490,8 +502,7 @@ namespace Audio
 				RegisterForSessionNotifications(DefaultDevice);
 			}
 		}
+#endif //PLATFORM_WINDOWS
 	}
 
 }// namespace Audio
-
-#endif //PLATFORM_WINDOWS

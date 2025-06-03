@@ -55,9 +55,9 @@ void SEnvironmentLightingViewer::Construct(const FArguments& InArgs)
 									.Padding(5.0f)
 									.ToolTipText(LOCTEXT("CheckBoxAtmosphericLightsOnlyToolTip", "Wether to only present atmospheric lights."));
 
-	ComboBoxDetailFilterOptions.Add(MakeShared<FString>(TEXT("Minimal")));
-	ComboBoxDetailFilterOptions.Add(MakeShared<FString>(TEXT("Normal")));
-	ComboBoxDetailFilterOptions.Add(MakeShared<FString>(TEXT("Normal+Advanced")));
+	ComboBoxDetailFilterOptions.Add(MakeShared<FString>(LOCTEXT("FilterMinimal",	"Minimal").ToString()));
+	ComboBoxDetailFilterOptions.Add(MakeShared<FString>(LOCTEXT("FilterNormal",		"Normal").ToString()));
+	ComboBoxDetailFilterOptions.Add(MakeShared<FString>(LOCTEXT("FilterNormalAdv",	"Normal+Advanced").ToString()));
 
 	SelectedComboBoxDetailFilterOptions = 0;
 	ComboBoxDetailFilter =	SNew(SComboBox<TSharedPtr<FString>>)
@@ -537,6 +537,7 @@ bool SEnvironmentLightingViewer::GetIsPropertyVisible(const FPropertyAndParent& 
 				|| PropertyAndParent.Property.GetNameCPP().Equals(TEXT("OtherAbsorptionScale"))
 				|| PropertyAndParent.Property.GetNameCPP().Equals(TEXT("OtherAbsorption"))
 				|| PropertyAndParent.Property.GetNameCPP().Equals(TEXT("SkyLuminanceFactor"))
+				|| PropertyAndParent.Property.GetNameCPP().Equals(TEXT("SkyAndAerialPerspectiveLuminanceFactor"))
 				|| PropertyAndParent.Property.GetNameCPP().Equals(TEXT("HeightFogContribution"))
 				|| PropertyAndParent.Property.GetNameCPP().Equals(TEXT("AerialPespectiveViewDistanceScale"))
 				|| PropertyAndParent.Property.GetNameCPP().Equals(TEXT("AerialPerspectiveStartDepth"));

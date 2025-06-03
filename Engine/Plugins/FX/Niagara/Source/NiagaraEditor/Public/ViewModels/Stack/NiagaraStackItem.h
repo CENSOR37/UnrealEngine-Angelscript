@@ -63,7 +63,7 @@ public:
 	virtual bool TestCanResetToBaseWithMessage(FText& OutCanResetToBaseMessage) const { return false; }
 	virtual void ResetToBase() { }
 
-	virtual bool SupportsStackNotes() override { return true; }
+	virtual bool SupportsStackNotes() const override { return true; }
 	
 	virtual bool SupportsEditMode() const { return false; }
 	virtual void OnEditButtonClicked() { }
@@ -75,6 +75,11 @@ public:
 	virtual void GetHeaderValueHandlers(TArray<TSharedRef<INiagaraStackItemHeaderValueHandler>>& OutHeaderValueHandlers) const { };
 
 	virtual bool GetIsInherited() const { return false; }
+
+	virtual bool SupportsDebugDraw() const { return false; }
+	virtual TOptional<FText> GetDebugDrawTooltip() const { return {}; }
+	virtual bool IsDebugDrawEnabled() const { return false; }
+	virtual void SetDebugDrawEnabled(bool bInEnabled) {}
 
 protected:
 	NIAGARAEDITOR_API virtual void RefreshChildrenInternal(const TArray<UNiagaraStackEntry*>& CurrentChildren, TArray<UNiagaraStackEntry*>& NewChildren, TArray<FStackIssue>& NewIssues) override;

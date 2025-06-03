@@ -9,17 +9,19 @@
 #if WITH_RHI_BREADCRUMBS
 
 // Constructor for the sentinel node
-FRHIBreadcrumbNode::FRHIBreadcrumbNode()
-	: Name([]() -> FRHIBreadcrumb const&
-	{
-		static TRHIBreadcrumb<> Breadcrumb(FRHIBreadcrumbData(__FILE__, __LINE__, TStatId(), NAME_None), TEXT("Sentinel"));
-		return Breadcrumb;
-	}())
+FRHIBreadcrumbNode::FRHIBreadcrumbNode(FRHIBreadcrumbData const& Data)
+	: Data(Data)
 {}
 
-RHI_API std::atomic<uint32> FRHIBreadcrumb::NextID;
-FRHIBreadcrumbNode FRHIBreadcrumbNode::SentinelNode;
-RHI_API FRHIBreadcrumbNode* const FRHIBreadcrumbNode::Sentinel = &FRHIBreadcrumbNode::SentinelNode;
+RHI_API FRHIBreadcrumbNode* const FRHIBreadcrumbNode::Sentinel = []()
+{
+	using namespace UE::RHI::Breadcrumbs::Private;
+	static TRHIBreadcrumbDesc<0> StaticData(FRHIBreadcrumbData(TEXT("Sentinel"), __FILE__, __LINE__, RHI_GPU_STAT_ARGS_NONE), nullptr);
+	static TRHIBreadcrumb<TRHIBreadcrumbDesc<0>> SentinelNode(StaticData);
+	return &SentinelNode;
+}();
+
+RHI_API std::atomic<uint32> FRHIBreadcrumbNode::NextID;
 
 RHI_API uint32 FRHIBreadcrumbNode::GetLevel(FRHIBreadcrumbNode const* Node)
 {
@@ -30,6 +32,21 @@ RHI_API uint32 FRHIBreadcrumbNode::GetLevel(FRHIBreadcrumbNode const* Node)
 		Result++;
 	}
 	return Result;
+}
+
+RHI_API FRHIBreadcrumbNode const* FRHIBreadcrumbNode::GetNonNullRoot(FRHIBreadcrumbNode const* Node)
+{
+	if (Node == nullptr || Node == Sentinel)
+	{
+		return nullptr;
+	}
+
+	while (Node->GetParent() != nullptr && Node->GetParent() != Sentinel)
+	{
+		Node = Node->GetParent();
+	}
+
+	return Node;
 }
 
 RHI_API FRHIBreadcrumbNode const* FRHIBreadcrumbNode::FindCommonAncestor(FRHIBreadcrumbNode const* Node0, FRHIBreadcrumbNode const* Node1)
@@ -70,7 +87,7 @@ RHI_API FString FRHIBreadcrumbNode::GetFullPath() const
 
 		Recurse(Recurse, Current->Parent);
 
-		Result += Current->Name.GetTCHAR(Buffer);
+		Result += Current->GetTCHAR(Buffer);
 		if (Current != this)
 		{
 			Result += TEXT("/");
@@ -91,7 +108,7 @@ RHI_API void FRHIBreadcrumbNode::WriteCrashData(struct FCrashContextExtendedWrit
 	FRHIBreadcrumb::FBuffer Buffer;
 	for (FRHIBreadcrumbNode const* Breadcrumb = this; Breadcrumb && Length < UE_ARRAY_COUNT(String); Breadcrumb = Breadcrumb->Parent)
 	{
-		TCHAR const* Str = Breadcrumb->Name.GetTCHAR(Buffer);
+		TCHAR const* Str = Breadcrumb->GetTCHAR(Buffer);
 		Length += FCString::Snprintf(&String[Length], UE_ARRAY_COUNT(String) - Length, TEXT(" - %s\n"), Str);
 	}
 
@@ -188,14 +205,14 @@ RHI_API void FRHIBreadcrumbState::DumpActiveBreadcrumbs(TMap<FQueueID, TArray<FR
 				}
 
 				// Scan for the MarkerOut. Everything before this marker has been completed by the GPU.
-				if (Node->Name.ID == Data.MarkerOut)
+				if (Node->ID == Data.MarkerOut)
 				{
 					check(ActiveRange.First == SearchRange.First);
 					ActiveRange.First = Node;
 				}
 
 				// Scan for the MarkerIn. Everything after this marker has not been started by the GPU.
-				if (Node->Name.ID == Data.MarkerIn)
+				if (Node->ID == Data.MarkerIn)
 				{
 					check(ActiveRange.Last == SearchRange.Last);
 					ActiveRange.Last = Node;
@@ -264,7 +281,7 @@ RHI_API void FRHIBreadcrumbState::DumpActiveBreadcrumbs(TMap<FQueueID, TArray<FR
 				{
 					Tabs += TEXT("\t");
 				}
-				TCHAR const* Name = Node->Name.GetTCHAR(Buffer);
+				TCHAR const* Name = Node->GetTCHAR(Buffer);
 				EState NodeState = NodeStates.FindChecked(Node);
 
 				TCHAR const* StateStr; 
@@ -276,7 +293,7 @@ RHI_API void FRHIBreadcrumbState::DumpActiveBreadcrumbs(TMap<FQueueID, TArray<FR
 				case EState::Finished  : StateStr = TEXT("   Finished"); break;
 				}
 
-				Tree += FString::Printf(TEXT("\r\n\t\t(ID: 0x%08x) [%s]\t%s%s"), Node->Name.ID, StateStr, *Tabs, Name);
+				Tree += FString::Printf(TEXT("\r\n\t\t(ID: 0x%08x) [%s]\t%s%s"), Node->ID, StateStr, *Tabs, Name);
 
 				while (LastLevel >= Level)
 				{

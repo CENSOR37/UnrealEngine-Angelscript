@@ -3,10 +3,14 @@
 #include "LiveLinkCustomTimeStep.h"
 
 #include "Features/IModularFeatures.h"
+#include "GenlockedCustomTimeStep.h"
 #include "ILiveLinkClient.h"
 #include "Misc/App.h"
 
-
+namespace LiveLinkCustomTimeStepUtils
+{
+	static const FString NoSubjectSelected = TEXT("<NO_SUBJECT>");
+}
 
 bool ULiveLinkCustomTimeStep::Initialize(UEngine* InEngine)
 {
@@ -102,6 +106,16 @@ FFrameRate ULiveLinkCustomTimeStep::GetSyncRate() const
 	return LiveLinkDataRate;
 }
 
+FString ULiveLinkCustomTimeStep::GetDisplayName() const
+{
+	const FString PlainName = GetFName().GetPlainNameString();
+	const FText FrameRate = GetFixedFrameRate().ToPrettyText();
+	const int32 NameIndex = GetFName().GetNumber();
+	const FString& SubjectName = !SubjectKey.SubjectName.IsNone() ? SubjectKey.SubjectName.ToString() : LiveLinkCustomTimeStepUtils::NoSubjectSelected;
+
+	return FString::Printf(TEXT("%s %s - %s (%d)"), *PlainName, *FrameRate.ToString(), *SubjectName, NameIndex);
+}
+
 uint32 ULiveLinkCustomTimeStep::GetLastSyncCountDelta() const
 {
 	return LastSyncCountDelta;
@@ -110,6 +124,11 @@ uint32 ULiveLinkCustomTimeStep::GetLastSyncCountDelta() const
 bool ULiveLinkCustomTimeStep::IsLastSyncDataValid() const
 {
 	return true;
+}
+
+uint32 ULiveLinkCustomTimeStep::GetExpectedSyncCountDelta() const
+{
+	return UGenlockedCustomTimeStep::GetExpectedSyncCountDelta();
 }
 
 bool ULiveLinkCustomTimeStep::WaitForSync()
@@ -228,8 +247,10 @@ void ULiveLinkCustomTimeStep::OnLiveLinkClientUnregistered(const FName& Type, cl
 
 void ULiveLinkCustomTimeStep::OnLiveLinkSubjectAdded(FLiveLinkSubjectKey InSubjectKey)
 {
-	if (InSubjectKey == SubjectKey)
+	if (InSubjectKey.SubjectName == SubjectKey.SubjectName)
 	{
+		// Update the subject key, it's possible we didn't save with the same source ID.
+		SubjectKey = InSubjectKey;
 		RegisterLiveLinkSubject();
 	}
 }
@@ -237,7 +258,7 @@ void ULiveLinkCustomTimeStep::OnLiveLinkSubjectAdded(FLiveLinkSubjectKey InSubje
 
 void ULiveLinkCustomTimeStep::OnLiveLinkSubjectRemoved(FLiveLinkSubjectKey InSubjectKey)
 {
-	if (InSubjectKey == RegisteredSubjectKey)
+	if (InSubjectKey.SubjectName == RegisteredSubjectKey.SubjectName)
 	{
 		State = ECustomTimeStepSynchronizationState::Error;
 		UnregisterLiveLinkSubject();

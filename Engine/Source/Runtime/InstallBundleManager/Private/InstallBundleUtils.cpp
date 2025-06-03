@@ -34,6 +34,47 @@ namespace InstallBundleUtil
 			&& ConnectionType != ENetworkConnectionType::None;
 	}
 
+	bool SplitHostUrl(const FStringView Url, FStringView& OutHost, FStringView& OutRemainder)
+	{
+		OutHost = OutRemainder = FStringView();
+
+		const FStringView ProtoHttp = TEXTVIEW("http://");
+		const FStringView ProtoHttps = TEXTVIEW("https://");
+		const FStringView ProtoFile = TEXTVIEW("file://");
+
+		FStringView Proto;
+		if (Url.StartsWith(ProtoHttp))
+		{
+			Proto = ProtoHttp;
+		}
+		else if (Url.StartsWith(ProtoHttps))
+		{
+			Proto = ProtoHttps;
+		}
+		else if (Url.StartsWith(ProtoFile))
+		{
+			Proto = ProtoFile;
+		}
+		else
+		{
+			return false;
+		}
+
+		FStringView ProtoChopped = Url.RightChop(Proto.Len());
+
+		int32 DelimPos = INDEX_NONE;
+		if (!ProtoChopped.FindChar(TEXT('/'), DelimPos))
+		{
+			OutHost = ProtoChopped;
+			return !OutHost.IsEmpty();
+		}
+
+		OutHost = Url.Left(Proto.Len() + DelimPos);
+		OutRemainder = Url.RightChop(OutHost.Len());
+
+		return true;
+	}
+
 	const TCHAR* GetInstallBundlePauseReason(EInstallBundlePauseFlags Flags)
 	{
 		// Return the most appropriate reason given the flags
@@ -111,6 +152,22 @@ namespace InstallBundleUtil
 		{
 			const FString SectionName = InstallBundleUtil::GetInstallBundleSectionPrefix() + BundleName;
 			return InstallBundleConfig->DoesSectionExist(*SectionName);
+		}
+		return false;
+	}
+
+	bool GetMountOptionsFromConfig(const FStringView BundleName, FConfigMountOptions& OutMountOptions)
+	{
+		const FConfigFile* InstallBundleConfig = GConfig->FindConfigFile(GInstallBundleIni);
+		if (InstallBundleConfig)
+		{
+			const FString SectionName = InstallBundleUtil::GetInstallBundleSectionPrefix() + BundleName;
+			if (InstallBundleConfig->DoesSectionExist(*SectionName))
+			{
+				OutMountOptions.bWithSoftReferences = false;
+				InstallBundleConfig->GetBool(*SectionName, TEXT("bMountSoftReferences"), OutMountOptions.bWithSoftReferences);
+				return true;
+			}
 		}
 		return false;
 	}

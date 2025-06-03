@@ -38,7 +38,7 @@ protected:
 	void ProcessAccumulatedPointerInput(float DeltaTime);
 	
 	/** Tells the Enhanced Input Editor subsystem about the given key event */
-	bool InputKeyToSubsystem(const FInputKeyParams& Params);
+	bool InputKeyToSubsystem(const struct FInputKeyEventArgs& Params);
 
 	/**
 	 * The number of cursor samples that happened this frame. The X and Y will be incremented when there is a mouse move event this frame
@@ -49,7 +49,3 @@ protected:
 	/** The value of the mouse cursor from the most recent mouse event */
 	FVector2D CachedCursorDelta = FVector2D::ZeroVector;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

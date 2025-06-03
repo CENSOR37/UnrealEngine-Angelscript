@@ -6,6 +6,8 @@
 #include "Sound/SoundEffectSubmix.h"
 #include "SubmixEffectTapDelay.generated.h"
 
+#define UE_API SYNTHESIS_API
+
 DECLARE_LOG_CATEGORY_EXTERN(LogTapDelay, Log, All);
 
 UENUM()
@@ -21,19 +23,19 @@ enum class ETapLineMode : uint8
 	Disabled
 };
 
-struct SYNTHESIS_API FTapDelayInterpolationInfo
+struct FTapDelayInterpolationInfo
 {
 	FTapDelayInterpolationInfo()
 	{
 	}
 
-	void Init(float SampleRate);
+	UE_API void Init(float SampleRate);
 	
-	void SetGainValue(float Value, float InterpolationTime);
-	float GetGainValue();
+	UE_API void SetGainValue(float Value, float InterpolationTime);
+	UE_API float GetGainValue();
 
-	void SetLengthValue(float Value, float InterpolationTime);
-	float GetLengthValue();
+	UE_API void SetLengthValue(float Value, float InterpolationTime);
+	UE_API float GetLengthValue();
 
 private:
 	Audio::FLinearEase LengthParam;
@@ -41,7 +43,7 @@ private:
 };
 
 USTRUCT(BlueprintType)
-struct SYNTHESIS_API FTapDelayInfo
+struct FTapDelayInfo
 {
 	GENERATED_USTRUCT_BODY()
 
@@ -50,7 +52,7 @@ struct SYNTHESIS_API FTapDelayInfo
 	ETapLineMode TapLineMode;
 
 	// Amount of time before this echo is heard in milliseconds.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Realtime, meta = (ClampMin = "0.0", ClampMax = "10000"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Realtime, meta = (DisplayName = "Delay Length (ms)", ClampMin = "0.0", ClampMax = "10000"))
 	float DelayLength;
 
 	// How loud this echo should be, in decibels.
@@ -58,7 +60,7 @@ struct SYNTHESIS_API FTapDelayInfo
 	float Gain;
 
 	// When the Tap Line Mode is set to Send To Channel, designates index of channel from which the echo should play.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Realtime, meta = (EditCondition="TapLineMode == ETapLineMode::SendToChannel", ClampMin = "0", ClampMax = "8"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Realtime, meta = (EditCondition = "TapLineMode == ETapLineMode::SendToChannel", ClampMin = "0", ClampMax = "8"))
 	int32 OutputChannel;
 
 	// When the Tap Line Mode is set to Panning, designates the angle at which the echo should be panned.
@@ -72,7 +74,7 @@ struct SYNTHESIS_API FTapDelayInfo
 
 public:
 
-	FTapDelayInfo();
+	UE_API FTapDelayInfo();
 };
 
 // ========================================================================
@@ -81,62 +83,56 @@ public:
 // ========================================================================
 
 USTRUCT(BlueprintType)
-struct SYNTHESIS_API FSubmixEffectTapDelaySettings
+struct FSubmixEffectTapDelaySettings
 {
 	GENERATED_USTRUCT_BODY()
 
 	// Maximum possible length for a delay, in milliseconds. Changing this at runtime will reset the effect.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Initialization, meta = (ClampMin = "10.0", UIMin = "10.0", UIMax = "20000.0"))
-	float MaximumDelayLength;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Initialization, meta = (DisplayName = "Maximum Delay Length (ms)", ClampMin = "10.0", UIMin = "10.0", UIMax = "20000.0"))
+	float MaximumDelayLength = 10000.0f;
 
 	// Number of milliseconds over which a tap will reach it's set length and gain. Smaller values are more responsive, while larger values will make pitching less dramatic.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Realtime, meta = (ClampMin = "0.0", UIMin = "0.0", UIMax = "20000.0"))
-	float InterpolationTime;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Realtime, meta = (DisplayName = "Interpolation Time (ms)", ClampMin = "0.0", UIMin = "0.0", UIMax = "20000.0"))
+	float InterpolationTime = 400.0f;
 
 	// Each tap's metadata
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Realtime)
 	TArray<FTapDelayInfo> Taps;
-
-	FSubmixEffectTapDelaySettings()
-		: MaximumDelayLength(10000.0f)
-		, InterpolationTime(400.0f)
-	{
-	}
 };
 
-class SYNTHESIS_API FSubmixEffectTapDelay : public FSoundEffectSubmix
+class FSubmixEffectTapDelay : public FSoundEffectSubmix
 {
 public:
-	FSubmixEffectTapDelay();
+	UE_API FSubmixEffectTapDelay();
 
 	virtual ~FSubmixEffectTapDelay() = default;
 
 	//~ Begin FSoundEffectSubmix
-	virtual void Init(const FSoundEffectSubmixInitData& InData) override;
-	virtual void OnProcessAudio(const FSoundEffectSubmixInputData& InData, FSoundEffectSubmixOutputData& OutData) override;
+	UE_API virtual void Init(const FSoundEffectSubmixInitData& InData) override;
+	UE_API virtual void OnProcessAudio(const FSoundEffectSubmixInputData& InData, FSoundEffectSubmixOutputData& OutData) override;
 	//~ End FSoundEffectSubmix
 
 	//~ Begin FSoundEffectBase
-	virtual void OnPresetChanged() override;
+	UE_API virtual void OnPresetChanged() override;
 	//~End FSoundEffectBase
 
 	// Sets the reverb effect parameters based from audio thread code
-	void SetEffectParameters(const FSubmixEffectTapDelaySettings& InTapEffectParameters);
+	UE_API void SetEffectParameters(const FSubmixEffectTapDelaySettings& InTapEffectParameters);
 
-	void AddTap(int32 TapId);
-	void RemoveTap(int32 TapId);
-	void SetTap(int32 TapId, const FTapDelayInfo& DelayInfo);
+	UE_API void AddTap(int32 TapId);
+	UE_API void RemoveTap(int32 TapId);
+	UE_API void SetTap(int32 TapId, const FTapDelayInfo& DelayInfo);
 
 	// Set the interpolation time
-	void SetInterpolationTime(float Time);
+	UE_API void SetInterpolationTime(float Time);
 
 private:
 
 	// This is called on the audio render thread to query the parameters.
-	void UpdateParameters();
+	UE_API void UpdateParameters();
 
 	// This is called in UpdateParameters to set up our per-sample parameter interpolation.
-	void UpdateInterpolations();
+	UE_API void UpdateInterpolations();
 
 	// Params struct used to pass parameters safely to the audio render thread.
 	Audio::TParams<FSubmixEffectTapDelaySettings> Params;
@@ -170,8 +166,8 @@ private:
 // Class which processes audio streams and uses parameters defined in the preset class.
 // ========================================================================
 
-UCLASS(ClassGroup = AudioSourceEffect, meta = (BlueprintSpawnableComponent), AutoExpandCategories = (Realtime))
-class SYNTHESIS_API USubmixEffectTapDelayPreset : public USoundEffectSubmixPreset
+UCLASS(MinimalAPI, ClassGroup = AudioSourceEffect, meta = (BlueprintSpawnableComponent), AutoExpandCategories = (Realtime))
+class USubmixEffectTapDelayPreset : public USoundEffectSubmixPreset
 {
 	GENERATED_BODY()
 
@@ -180,27 +176,27 @@ public:
 
 	// Set all tap delay setting. This will replace any dynamically added or modified taps.
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects|TapDelay")
-	void SetSettings(const FSubmixEffectTapDelaySettings& InSettings);
+	UE_API void SetSettings(const FSubmixEffectTapDelaySettings& InSettings);
 
 	// Adds a dynamic tap delay with the given settings. Returns the tap id. 
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects|TapDelay")
-	void AddTap(int32& TapId);
+	UE_API void AddTap(int32& TapId);
 
 	// Remove the tap from the preset.
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects|TapDelay")
-	void RemoveTap(int32 TapId);
+	UE_API void RemoveTap(int32 TapId);
 
 	// Modify a specific tap.
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects|TapDelay")
-	void SetTap(int32 TapId, const FTapDelayInfo& TapInfo);
+	UE_API void SetTap(int32 TapId, const FTapDelayInfo& TapInfo);
 
 	// Get the current info about a specific tap.
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects|TapDelay")
-	void GetTap(int32 TapId, FTapDelayInfo& TapInfo);
+	UE_API void GetTap(int32 TapId, FTapDelayInfo& TapInfo);
 
 	// Retrieve an array of all tap ids for the submix effect.
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects|TapDelay")
-	void GetTapIds(TArray<int32>& TapIds);
+	UE_API void GetTapIds(TArray<int32>& TapIds);
 
 	// Get the maximum delay possible.
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects|TapDelay")
@@ -208,11 +204,11 @@ public:
 
 	// Set the time it takes to interpolate between parameters, in milliseconds.
 	UFUNCTION(BlueprintCallable, Category = "Audio|Effects|TapDelay")
-	void SetInterpolationTime(float Time);
+	UE_API void SetInterpolationTime(float Time);
 
 public:
 
-	virtual void OnInit() override;
+	UE_API virtual void OnInit() override;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = SubmixEffectPreset, Meta = (ShowOnlyInnerProperties))
 	FSubmixEffectTapDelaySettings Settings;
@@ -220,7 +216,4 @@ public:
 	FSubmixEffectTapDelaySettings DynamicSettings;
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "AudioEffect.h"
-#include "CoreMinimal.h"
-#endif
+#undef UE_API

@@ -22,6 +22,7 @@
 #include "MeshUtilities.h"
 #endif
 
+struct FAppendToClassSchemaContext;
 struct FAssetCompileData;
 class FAsyncCompilationNotification;
 class FDistanceFieldVolumeData;
@@ -289,7 +290,10 @@ public:
 
 #if WITH_EDITORONLY_DATA
 
+	UE_DEPRECATED(5.6, "Distance fields are always generated from the UStaticMesh's base render data, and platform independent.  Simplified version of function below removes now unused arguments.")
 	ENGINE_API void CacheDerivedData(const FString& InStaticMeshDerivedDataKey, const ITargetPlatform* TargetPlatform, UStaticMesh* Mesh, class FStaticMeshRenderData& RenderData, UStaticMesh* GenerateSource, float DistanceFieldResolutionScale, bool bGenerateDistanceFieldAsIfTwoSided);
+
+	ENGINE_API void CacheDerivedData(UStaticMesh* Mesh, UStaticMesh* GenerateSource, float DistanceFieldResolutionScale, bool bGenerateDistanceFieldAsIfTwoSided);
 
 #endif
 
@@ -336,6 +340,7 @@ public:
 	FString DDCKey;
 	FDistanceFieldVolumeData* GeneratedVolumeData;
 	TUniquePtr<FAsyncTask<FAsyncDistanceFieldTaskWorker>> AsyncTask = nullptr;
+	bool bGeneratedCardRepresentation = false;
 };
 
 /** Class that manages asynchronous building of mesh distance fields. */
@@ -410,6 +415,9 @@ private:
 	/** Handle generic finish compilation */
 	void FinishCompilationForObjects(TArrayView<UObject* const> InObjects) override;
 
+	/** Mark compilation of the provided objects as canceled. */
+	void MarkCompilationAsCanceled(TArrayView<UObject* const> InObjects) override;
+
 	/** Return whether the task has become invalid and should be cancelled (i.e. reference unreachable objects) */
 	bool IsTaskInvalid(FAsyncDistanceFieldTask* Task) const;
 
@@ -440,12 +448,17 @@ private:
 /** Global build queue. */
 extern ENGINE_API FDistanceFieldAsyncQueue* GDistanceFieldAsyncQueue;
 
-extern ENGINE_API FString BuildDistanceFieldDerivedDataKey(const FString& InMeshKey);
+#if WITH_EDITOR
+/**
+ * IncrementalCook: Any UClass that serializes cooked data with data loaded from DDC with key created from
+ * BuildDistanceFieldDerivedDataKey must add the version numbers for that calculation to their ClassSchema,
+ * to invalidate their cooked data when those constants change. This function handles that appending.
+ */
+extern ENGINE_API void AppendDistanceFieldConstantsToClassSchema(FAppendToClassSchemaContext& Context);
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_3
-#include "CoreMinimal.h"
-#include "RenderGraphUtils.h"
+extern ENGINE_API FString BuildDistanceFieldDerivedDataKey(const FString& InMeshKey);
 #endif
+
 
 #if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_4
 #include "AsyncCompilationHelpers.h"

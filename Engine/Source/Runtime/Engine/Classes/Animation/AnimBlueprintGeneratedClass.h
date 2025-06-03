@@ -26,6 +26,7 @@ class UAnimStateTransitionNode;
 class UEdGraph;
 class USkeleton;
 class UPoseWatch;
+class UPoseWatchPoseElement;
 struct FAnimSubsystem;
 struct FAnimSubsystemInstance;
 struct FPropertyAccessLibrary;
@@ -496,7 +497,7 @@ private:
 
 	// Called by the compiler to make sure that data tables are initialized. This is needed to patch the sparse class
 	// data for child anim BP overrides 
-	ENGINE_API void InitializeAnimNodeData(UObject* DefaultObject, bool bForce);
+	ENGINE_API void InitializeAnimNodeData(UObject* DefaultObject, bool bForce) const;
 
 #if WITH_EDITORONLY_DATA
 	// Verify that the serialized NodeTypeMap can be used with the current set of native node data layouts
@@ -632,6 +633,7 @@ public:
 	static ENGINE_API FName GetMutablesStructName();
 	
 #if WITH_EDITOR
+	void HandleReinitializeObjectAfterCompile(UObject* Object) const override;
 	ENGINE_API virtual void PrepareToConformSparseClassData(UScriptStruct* SparseClassDataArchetypeStruct) override;
 	ENGINE_API virtual void ConformSparseClassData(UObject* Object) override;
 #endif

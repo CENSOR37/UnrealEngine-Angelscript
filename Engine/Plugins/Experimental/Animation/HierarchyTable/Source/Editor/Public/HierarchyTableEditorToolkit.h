@@ -5,14 +5,15 @@
 #include "CoreMinimal.h"
 #include "HierarchyTable.h"
 #include "Toolkits/AssetEditorToolkit.h"
-#include "Elements/Common/TypedElementHandles.h"
+
+class SHierarchyTable;
 
 class FHierarchyTableEditorToolkit : public FAssetEditorToolkit
 {
 public:
 	void InitEditor(const TArray<UObject*>& InObjects);
-	virtual void OnClose() override;
 
+	// Begin FAssetEditorToolkit
 	void RegisterTabSpawners(const TSharedRef<class FTabManager>& TabManager) override;
 	void UnregisterTabSpawners(const TSharedRef<class FTabManager>& TabManager) override;
 
@@ -20,19 +21,13 @@ public:
 	FText GetBaseToolkitName() const override { return INVTEXT("Hierarchy Table Editor"); }
 	FString GetWorldCentricTabPrefix() const override { return "Hierarchy Table "; }
 	FLinearColor GetWorldCentricTabColorScale() const override { return {}; }
+	// End FAssetEditorToolkit
 
 	void ExtendToolbar();
-
 private:
-	void AddEntry(const FName Identifier, const EHierarchyTableEntryType EntryType);
+	void HandleOnEntryAdded(const int32 EntryIndex);
 
-	TSharedRef<SWidget> CreateTedsOutliner();
+	TObjectPtr<UHierarchyTable> HierarchyTable;
 
-	UHierarchyTable* HierarchyTable;
-
-	TMap<int32, UE::Editor::DataStorage::RowHandle> EntryIndexToHandleMap;
-
-	UE::Editor::DataStorage::QueryHandle InitialColumnQuery;
-
-	TSharedPtr<class ISceneOutliner> TedsOutlinerPtr;
+	TSharedPtr<SHierarchyTable> HierarchyTableWidget;
 };

@@ -305,11 +305,20 @@ struct FWorldPartitionStreamingQuerySource
 	TArray<FStreamingSourceShape> Shapes;
 
 	/** Helper method that iterates over all shapes. If none is provided, it will still pass a sphere shape using Radius or grid's loading range (see bUseGridLoadingRange). */
-	FORCEINLINE void ForEachShape(float InGridLoadingRange, FName InGridName, bool bInProjectIn2D, TFunctionRef<void(const FSphericalSector&)> InOperation) const
+	FORCEINLINE void ForEachShape(float InGridLoadingRange, bool bInProjectIn2D, TFunctionRef<void(const FSphericalSector&)> InOperation) const
 	{
-		if (bSpatialQuery && FStreamingSourceShapeHelper::IsSourceAffectingGrid(TargetGrids, TargetBehavior, InGridName))
+		if (bSpatialQuery)
 		{
 			FStreamingSourceShapeHelper::ForEachShape(InGridLoadingRange, bUseGridLoadingRange ? InGridLoadingRange : Radius, bInProjectIn2D, Location, Rotation, Shapes, InOperation);
+		}
+	}
+
+	/** Helper method that iterates over all shapes. If none is provided, it will still pass a sphere shape using Radius or grid's loading range (see bUseGridLoadingRange). */
+	FORCEINLINE void ForEachShape(float InGridLoadingRange, FName InGridName, bool bInProjectIn2D, TFunctionRef<void(const FSphericalSector&)> InOperation) const
+	{
+		if (FStreamingSourceShapeHelper::IsSourceAffectingGrid(TargetGrids, TargetBehavior, InGridName))
+		{
+			ForEachShape(InGridLoadingRange, bInProjectIn2D, InOperation);
 		}
 	}
 };
@@ -482,6 +491,9 @@ private:
 	static ENGINE_API int32 RotationQuantization;
 	static ENGINE_API FAutoConsoleVariableRef CVarLocationQuantization;
 	static ENGINE_API FAutoConsoleVariableRef CVarRotationQuantization;
+
+	static ENGINE_API int32 DebugDisplaySpeedUnit;
+	static ENGINE_API FAutoConsoleVariableRef CVarDebugDisplaySpeedUnit;
 
 	/** Hash of streaming source (used to detect changes) */
 	uint32 Hash2D;

@@ -17,6 +17,7 @@
 #include "HairStrandsRendering.h"
 #include "ReflectionEnvironment.h"
 #include "ScenePrivate.h"
+#include "SceneProxies/SkyLightSceneProxy.h"
 #include "RenderGraphEvent.h"
 #include "PostProcess/PostProcessing.h"
 #include "ShaderPrint.h"
@@ -259,9 +260,7 @@ class FHairEnvironmentLightingPS : public FGlobalShader
 		SHADER_PARAMETER(float, SlopeCompareToleranceScale)
 		SHADER_PARAMETER(float, MaxScreenTraceFraction)
 		SHADER_PARAMETER(float, ScreenTraceNoFallbackThicknessScale)
-		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, FurthestHZBTexture)
-		SHADER_PARAMETER_SAMPLER(SamplerState, FurthestHZBTextureSampler)
-		SHADER_PARAMETER(FVector4f, HZBUvFactorAndInvFactor)
+		SHADER_PARAMETER_STRUCT_INCLUDE(FHZBParameters, HZBParameters)
 
 		SHADER_PARAMETER_TEXTURE(Texture2D, PreIntegratedGF)
 		SHADER_PARAMETER_SAMPLER(SamplerState, PreIntegratedGFSampler)
@@ -272,7 +271,7 @@ class FHairEnvironmentLightingPS : public FGlobalShader
 		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, ViewUniformBuffer)
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FReflectionUniformParameters, ReflectionsParameters)
 		SHADER_PARAMETER_STRUCT_REF(FReflectionCaptureShaderData, ReflectionCaptureData)
-		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FForwardLightData, ForwardLightData)
+		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FForwardLightUniformParameters, ForwardLightStruct)
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FHairStrandsViewUniformParameters, HairStrands)
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FVirtualVoxelParameters, VirtualVoxel)
 		SHADER_PARAMETER_RDG_BUFFER_UAV(RWBuffer, OutLightingBuffer)
@@ -402,31 +401,21 @@ static void AddHairStrandsEnvironmentLightingPassPS(
 	FBlueNoise BlueNoise = GetBlueNoiseGlobalParameters();
 	ParametersPS->BlueNoise = CreateUniformBufferImmediate(BlueNoise, EUniformBufferUsage::UniformBuffer_SingleDraw);
 
-	const bool bScreenTrace = View.HZB && GHairStrandsSkyLighting_ScreenTraceOcclusion && IntegrationType != EHairLightingIntegrationType::SceneColor;
-	ParametersPS->FurthestHZBTexture = GSystemTextures.GetDepthDummy(GraphBuilder);
-	ParametersPS->FurthestHZBTextureSampler = TStaticSamplerState<SF_Point>::GetRHI();
+	const bool bScreenTrace = IsHZBValid(View, EHZBType::FurthestHZB) && GHairStrandsSkyLighting_ScreenTraceOcclusion && IntegrationType != EHairLightingIntegrationType::SceneColor;
 	ParametersPS->bScreenTrace = bScreenTrace ? 1u : 0u;
 	if (bScreenTrace)
 	{
 		// Default values, need more more testing/tweaking
 		const float MaxScreenTraceFraction = 128 * 2.0f / (float)View.ViewRect.Width();
 		const float ScreenTraceNoFallbackThicknessScale = View.ViewMatrices.GetPerProjectionDepthThicknessScale();
-
-		const FVector2D ViewportUVToHZBBufferUV(
-			float(View.ViewRect.Width()) / float(2 * View.HZBMipmap0Size.X),
-			float(View.ViewRect.Height()) / float(2 * View.HZBMipmap0Size.Y)
-		);
-
-		ParametersPS->HZBUvFactorAndInvFactor = FVector4f(
-			ViewportUVToHZBBufferUV.X,
-			ViewportUVToHZBBufferUV.Y,
-			1.0f / ViewportUVToHZBBufferUV.X,
-			1.0f / ViewportUVToHZBBufferUV.Y);
-		ParametersPS->FurthestHZBTexture = View.HZB;
-		ParametersPS->FurthestHZBTextureSampler = TStaticSamplerState<SF_Point>::GetRHI();		
+		ParametersPS->HZBParameters = GetHZBParameters(GraphBuilder, View, EHZBType::FurthestHZB);
 		ParametersPS->MaxScreenTraceFraction = MaxScreenTraceFraction;
 		ParametersPS->ScreenTraceNoFallbackThicknessScale = ScreenTraceNoFallbackThicknessScale;	
 		ParametersPS->SlopeCompareToleranceScale = 0.5f;
+	}
+	else
+	{
+		ParametersPS->HZBParameters = GetDummyHZBParameters(GraphBuilder);
 	}
 
 	if (LightingType == EHairLightingSourceType::Lumen)
@@ -435,7 +424,7 @@ static void AddHairStrandsEnvironmentLightingPassPS(
 		const LumenRadianceCache::FRadianceCacheInputs RadianceCacheInputs = LumenScreenProbeGatherRadianceCache::SetupRadianceCacheInputs(View);
 		LumenRadianceCache::GetInterpolationParameters(View, GraphBuilder, RadianceCacheState, RadianceCacheInputs, ParametersPS->RadianceCache);
 	}
-	ParametersPS->ForwardLightData = View.ForwardLightingResources.ForwardLightUniformBuffer;
+	ParametersPS->ForwardLightStruct = View.ForwardLightingResources.ForwardLightUniformBuffer;
 	ParametersPS->OutLightingBuffer = nullptr;
 
 	if (ShaderPrint::IsValid(View.ShaderPrintData))

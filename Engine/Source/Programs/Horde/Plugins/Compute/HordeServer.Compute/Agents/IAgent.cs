@@ -25,6 +25,34 @@ using MongoDB.Bson.Serialization.Attributes;
 namespace HordeServer.Agents
 {
 	/// <summary>
+	/// Defines the operation mode of the agent
+	/// </summary>
+	public enum AgentMode
+	{
+		/// <summary>
+		/// For backwards compatibility
+		/// </summary>
+		Unspecified = 0,
+		
+		/// <summary>
+		/// Dedicated mode
+		/// - Trusted agent running in a controlled environment (e.g., build farm)
+		/// - Does not run any other non-Horde workloads
+		/// - Capable of executing all lease types
+		/// </summary>
+		Dedicated = 1,
+		
+		/// <summary>
+		/// Workstation mode
+		/// - Agent authenticates as the current user through interactive authentication via EpicGames.OIDC
+		/// - Low trust level, typically used for spare on-premise hardware like workstations
+		/// - Lease execution is inherently unreliable as these agents yield to non-Horde workloads
+		/// - Limited to compute leases only, primarily to support remote execution
+		/// </summary>
+		Workstation = 2
+	}
+	
+	/// <summary>
 	/// Mirrors an Agent document in the database
 	/// </summary>
 	public interface IAgent
@@ -63,6 +91,11 @@ namespace HordeServer.Agents
 		/// Whether the agent is ephemeral
 		/// </summary>
 		public bool Ephemeral { get; }
+		
+		/// <summary>
+		/// Operation mode of agent
+		/// </summary>
+		public AgentMode Mode { get; }
 
 		/// <summary>
 		/// Whether the agent should be included on the dashboard. This is set to true for ephemeral agents once they are no longer online, or agents that are explicitly deleted.
@@ -295,10 +328,11 @@ namespace HordeServer.Agents
 	/// Options for creating an agent
 	/// </summary>
 	/// <param name="Id">ID of the agent</param>
+	/// <param name="Mode">Operation mode</param>
 	/// <param name="Ephemeral">Whether the agent is ephemeral or not</param>
 	/// <param name="EnrollmentKey">Key used to identify a unique enrollment for the agent with this ID</param>
 	/// <param name="ServerDefinedProperties">Server-defined properties</param>
-	public record CreateAgentOptions(AgentId Id, bool Ephemeral, string EnrollmentKey, IReadOnlyList<string>? ServerDefinedProperties = null);
+	public record CreateAgentOptions(AgentId Id, AgentMode Mode, bool Ephemeral, string EnrollmentKey, IReadOnlyList<string>? ServerDefinedProperties = null);
 	
 	/// <summary>
 	/// Options for updating an agent
@@ -370,10 +404,17 @@ namespace HordeServer.Agents
 		/// <returns>Identifier for the tool that the agent should be using</returns>
 		public static ToolId GetSoftwareToolId(this IAgent agent, ComputeConfig computeConfig)
 		{
-			ToolId toolId = AgentToolId;
-
-			if (agent.IsSelfContained())
+			ToolId result = AgentToolId;
+			
+			string? reportedToolId = agent.GetToolId();
+			if (reportedToolId != null)
 			{
+				result = new ToolId(reportedToolId);
+			}
+			else if (agent.IsSelfContained())
+			{
+				// Let reported tool ID take precedence, this self-contained path and reporting should be deprecated in favor of that 
+				
 				// Skip support for condition-based software configs below by returning early when self-contained
 				// Getting this wrong can lead to a self-contained agent getting non-self-contained updates and vice versa.
 				return agent.GetOsFamily() switch
@@ -389,11 +430,11 @@ namespace HordeServer.Agents
 			{
 				if (softwareConfig.Condition != null && agent.SatisfiesCondition(softwareConfig.Condition))
 				{
-					toolId = softwareConfig.ToolId;
+					result = softwareConfig.ToolId;
 					break;
 				}
 			}
-			return toolId;
+			return result;
 		}
 
 		/// <summary>
@@ -425,6 +466,27 @@ namespace HordeServer.Agents
 		{
 			List<string> values = agent.GetPropertyValues(KnownPropertyNames.SelfContained).ToList();
 			return values.Count > 0 && values[0].Equals("true", StringComparison.OrdinalIgnoreCase);
+		}
+		
+		/// <summary>
+		/// Checks whether an agent wants to auto-update itself
+		/// </summary>
+		/// <param name="agent">Agent to query</param>
+		/// <returns>Default true, unless explicitly set to false</returns>
+		public static bool IsAutoUpdateEnabled(this IAgent agent)
+		{
+			string? value = agent.GetPropertyValues(KnownPropertyNames.AutoUpdate).FirstOrDefault();
+			return String.IsNullOrEmpty(value) || !String.Equals(value, "false", StringComparison.OrdinalIgnoreCase);
+		}
+		
+		/// <summary>
+		/// Get optional tool ID as reported by agent
+		/// <see cref="KnownPropertyNames.ToolId" />
+		/// </summary>
+		public static string? GetToolId(this IAgent agent)
+		{
+			List<string> values = agent.GetPropertyValues(KnownPropertyNames.ToolId).ToList();
+			return values.Count > 0 ? values[0] : null;
 		}
 
 		/// <summary>

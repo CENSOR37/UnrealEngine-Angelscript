@@ -32,7 +32,10 @@
 #include <libproc.h>
 #include <notify.h>
 #include <uuid/uuid.h>
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
 #include "Apple/PostAppleSystemHeaders.h"
+
+
 
 extern FMacMallocCrashHandler* GCrashMalloc;
 
@@ -270,7 +273,7 @@ void FMacPlatformApplicationMisc::PreInit()
 					[AlertPanel runModal];
 					[AlertPanel release];
 					exit(1);
-				}, NSDefaultRunLoopMode, true);
+				});
 			}
 		}
 	}
@@ -298,10 +301,10 @@ void FMacPlatformApplicationMisc::PostInit()
 		PostInitMacMenuStartupCb();
 	}
 
-	if (!MacApplication)
+	if (IsRunningDedicatedServer() || IsRunningCookCommandlet())
 	{
-		// No MacApplication means that app is a dedicated server, commandline tool or the editor running a commandlet. In these cases we don't want macOS to put our app into App Nap mode.
-		CommandletActivity = [[NSProcessInfo processInfo] beginActivityWithOptions:NSActivityUserInitiated reason:IsRunningCommandlet() ? @"Running commandlet" : @"Running dedicated server"];
+		// During cooking and on dedicated server, we don't want macOS to put our app into App Nap mode.
+		CommandletActivity = [[NSProcessInfo processInfo] beginActivityWithOptions:NSActivityUserInitiated reason:IsRunningCookCommandlet() ? @"Running cook commandlet" : @"Running dedicated server"];
 		[CommandletActivity retain];
 	}
 	
@@ -322,7 +325,7 @@ void FMacPlatformApplicationMisc::TearDown()
 		MainThreadCall(^{
 			[[NSProcessInfo processInfo] endActivity:CommandletActivity];
 			[CommandletActivity release];
-		}, NSDefaultRunLoopMode, false);
+		}, false);
 		CommandletActivity = nil;
 	}
 }
@@ -420,19 +423,88 @@ bool FMacPlatformApplicationMisc::ControlScreensaver(EScreenSaverAction Action)
 FLinearColor FMacPlatformApplicationMisc::GetScreenPixelColor(const FVector2D& InScreenPos, float /*InGamma*/)
 {
 	SCOPED_AUTORELEASE_POOL;
+	__block bool ScreenshotDone = false;
+	__block FColor Color(0, 0, 0);
+#ifdef __MAC_15_2
+	if (@available(macOS 15.2, *))
+	{
+	   const CGPoint Pt = FMacApplication::ConvertSlatePositionToCGPoint(InScreenPos.X, InScreenPos.Y);
+	   [SCScreenshotManager captureImageInRect:CGRectMake(Pt.x, Pt.y, 1, 1) completionHandler:^(CGImageRef sampleBuffer, NSError *error)
+		{
+			if (!error && sampleBuffer)
+			{
+				CFDataRef ImageDataRef = CGDataProviderCopyData(CGImageGetDataProvider(sampleBuffer));
+				const UInt8* rawData = CFDataGetBytePtr(ImageDataRef);
+				Color = FColor(rawData[2], rawData[1], rawData[0]);
+				CFRelease(ImageDataRef);
+				// Somehow we need to release sampleBuffer manually, or else the memory will leak
+				// This is contradictory to Cocoa API naming guidelines, and to a similar API captureImageWithFilter:configuration:completionHandler: 
+				CGImageRelease(sampleBuffer);
+			}
+			ScreenshotDone = true;
+		}];
+	}
+	else
+#endif
+	{
+		[SCShareableContent getShareableContentWithCompletionHandler:^(SCShareableContent *shareableContent, NSError *error)
+		 {
+			if (!error && shareableContent)
+			{
+				const CGPoint Pt = FMacApplication::ConvertSlatePositionToCGPoint(InScreenPos.X, InScreenPos.Y);
+				CGDirectDisplayID matchingDisplay;
+				uint32_t matchingDisplayCount;
+				CGError cgError = CGGetDisplaysWithRect(CGRectMake(Pt.x, Pt.y, 1, 1), 64, &matchingDisplay, &matchingDisplayCount);
+				assert(cgError == kCGErrorSuccess);
+				assert(matchingDisplayCount == 1);
+				SCDisplay* shareableDisplay = nil;
+				for (SCDisplay* scDisplay in shareableContent.displays)
+				{
+					if (scDisplay.displayID == matchingDisplay)
+					{
+						shareableDisplay = scDisplay;
+						break;
+					}
+				}
+				SCContentFilter* Filter = [[[SCContentFilter alloc] initWithDisplay:shareableDisplay excludingWindows:[NSArray array]] autorelease];
+				FMacScreenRef Screen = FMacApplication::FindScreenBySlatePosition(InScreenPos.X, InScreenPos.Y);
+				SCStreamConfiguration* stream = [[[SCStreamConfiguration alloc] init] autorelease];
+				stream.width = 100;
+				stream.height = 100;
+				stream.sourceRect = CGRectMake(Pt.x - Screen->Frame.origin.x, Pt.y - Screen->Frame.origin.y, 1, 1);
+				stream.pixelFormat = 'BGRA';
+				stream.showsCursor = false;
+				[SCScreenshotManager captureImageWithFilter:Filter
+											  configuration:stream
+										  completionHandler:^(CGImageRef sampleBuffer, NSError *error2)
+				 {
+					if (!error2 && sampleBuffer)
+					{
+						CFDataRef ImageDataRef = CGDataProviderCopyData(CGImageGetDataProvider(sampleBuffer));
+						const UInt8* rawData = CFDataGetBytePtr(ImageDataRef);
+						Color = FColor(rawData[2], rawData[1], rawData[0]);
+						CFRelease(ImageDataRef);
+					}
+					ScreenshotDone = true;
+				 }];
+			}
+			else
+			{
+				ScreenshotDone = true;
+			}
+		 }];
+	}
+	
+	float Timer = 0;
+	do {
+		FPlatformProcess::Sleep(0.01f);
+		if (ScreenshotDone || Timer > 1.0f)	// usually takes ~0.05s
+			break; 
+		else 
+			Timer += 0.01f;
+	} while (true);
 
-	const CGPoint Pt = FMacApplication::ConvertSlatePositionToCGPoint(InScreenPos.X, InScreenPos.Y);
-	CGImageRef ScreenImage = CGWindowListCreateImage(CGRectMake(Pt.x, Pt.y, 1, 1), kCGWindowListOptionOnScreenBelowWindow, kCGNullWindowID, kCGWindowImageDefault);
-	
-	CGDataProviderRef provider = CGImageGetDataProvider(ScreenImage);
-	NSData* data = (id)CGDataProviderCopyData(provider);
-	[data autorelease];
-	const uint8* bytes = (const uint8*)[data bytes];
-	
-	// Mac colors are gamma corrected in Pow(2.2) space, so do the conversion using the 2.2 to linear conversion.
-	FColor ScreenColor(bytes[2], bytes[1], bytes[0]);
-	FLinearColor ScreenLinearColor = FLinearColor::FromPow22Color(ScreenColor);
-	CGImageRelease(ScreenImage);
+	FLinearColor ScreenLinearColor = FLinearColor::FromPow22Color(Color);
 
 	return ScreenLinearColor;
 }
@@ -498,8 +570,8 @@ void FMacPlatformApplicationMisc::PumpMessages(bool bFromMainLoop)
 					
 					UpdateApplicationMenu();
 					UpdateWindowMenu();
-					UpdateCocoaButtons();
-				}, NSDefaultRunLoopMode, false);
+					UpdateCocoaWindows();
+				}, false);
 
 				UpdateCachedMacMenuStateCb();
 				
@@ -514,7 +586,7 @@ void FMacPlatformApplicationMisc::ClipboardCopy(const TCHAR* Str)
 {
 	// Don't attempt to copy the text to the clipboard if we've crashed or we'll crash again & become unkillable.
 	// The MallocZone used for crash reporting will be enabled before this call if we've crashed so that will do for testing.
-	if ( GMalloc != GCrashMalloc )
+	if (UE::Private::GMalloc != GCrashMalloc)
 	{
 		SCOPED_AUTORELEASE_POOL;
 
@@ -554,7 +626,7 @@ void FMacPlatformApplicationMisc::ActivateApplication()
 {
 	MainThreadCall(^{
 		[NSApp activateIgnoringOtherApps:YES];
-	}, NSDefaultRunLoopMode, false);
+	}, false);
 }
 
 void FMacPlatformApplicationMisc::UpdateApplicationMenu()
@@ -582,7 +654,7 @@ void FMacPlatformApplicationMisc::UpdateWindowMenu()
 }
 
 
-void FMacPlatformApplicationMisc::UpdateCocoaButtons()
+void FMacPlatformApplicationMisc::UpdateCocoaWindows()
 {
 	MacApplication->GetWindowsArrayMutex().Lock();
 
@@ -599,12 +671,22 @@ void FMacPlatformApplicationMisc::UpdateCocoaButtons()
                 CloseButton.enabled = false;
                 MinimizeButton.enabled = false;
                 MaximizeButton.enabled = false;
+
+            	if (!Window->GetDefinition().IsModalWindow)
+            	{
+            		Window->GetWindowHandle().styleMask &= ~NSWindowStyleMaskResizable;
+            	}
             }
             else if(!bMacApplicationModalMode)
             {
                 CloseButton.enabled = Window->GetDefinition().HasCloseButton;
                 MinimizeButton.enabled = Window->GetDefinition().SupportsMinimize;
                 MaximizeButton.enabled = Window->GetDefinition().SupportsMaximize;
+            	
+            	if (!Window->GetDefinition().IsModalWindow && (Window->GetDefinition().SupportsMaximize || Window->GetDefinition().HasSizingFrame))
+            	{
+            		Window->GetWindowHandle().styleMask |= NSWindowStyleMaskResizable;
+            	}
             }
         }
     }

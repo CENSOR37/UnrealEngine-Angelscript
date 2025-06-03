@@ -20,273 +20,6 @@ namespace UE::MovieScene
 struct FTaskExecutionFlags;
 class FEntitySystemScheduler;
 
-
-
-
-template<typename HashType, typename BucketStorage = TDynamicSparseBitSetBucketStorage<uint8, 4>>
-struct TDynamicSparseBitSet;
-
-/**
- * NOTE: This class is currently considered internal only, and should only be used by engine code.
- * A dynamically sized sparse bitset comprising multiple TSparseBitSets.
- * 
- * In theory this class supports the full integer range, it is optimized for small numbers of set bits within a large range, ideally when they occupy the same adjacent space.
- */
-template<typename HashType, typename BucketStorage>
-struct TDynamicSparseBitSet
-{
-	/**
-	 * Get the maximum number of bits that this bitset supports
-	 */
-	uint32 GetMaxNumBits() const
-	{
-		return MAX_uint32;
-	}
-
-
-	/**
-	 * Set the bit at the specified index.
-	 * Any bits between Num and BitIndex will be considered 0.
-	 *
-	 * @return true if the bit was previously considered 0 and is now set, false if it was already set.
-	 */
-	ESparseBitSetBitResult SetBit(uint32 Bit)
-	{
-		const uint32 Bucket = Bit / NumBitsInBucket;
-
-		Bit -= Bucket*NumBitsInBucket;
-
-		FEntry* EntrPtr = Entries.GetData();
-
-		const int32 Num = Entries.Num();
-		for (int32 EntryIndex = 0; EntryIndex < Num; ++EntryIndex)
-		{
-			if (EntrPtr[EntryIndex].Offset == Bucket)
-			{
-				return EntrPtr[EntryIndex].Bits.SetBit(Bit);
-			}
-			else if (EntrPtr[EntryIndex].Offset > Bucket)
-			{
-				Entries.InsertUninitialized(EntryIndex);
-				new(&Entries[EntryIndex]) FEntry(Bucket, Bit);
-				return ESparseBitSetBitResult::NewlySet;
-			}
-		}
-
-		Entries.Emplace(Bucket, Bit);
-		return ESparseBitSetBitResult::NewlySet;
-	}
-
-
-	/**
-	 * Check whether this container has any bits set
-	 */
-	bool IsEmpty() const
-	{
-		return Entries.Num() == 0;
-	}
-
-
-	/**
-	 * Check whether the specified bit index is set
-	 */
-	bool IsBitSet(uint32 Bit) const
-	{
-		const uint32 Bucket = Bit / NumBitsInBucket;
-
-		const FEntry* EntrPtr = Entries.GetData();
-
-		const int32 Num = Entries.Num();
-		for (int32 EntryIndex = 0; EntryIndex < Num; ++EntryIndex)
-		{
-			if (EntrPtr[EntryIndex].Offset == Bucket)
-			{
-				return EntrPtr[EntryIndex].Bits.IsBitSet(Bit);
-			}
-			if (EntrPtr[EntryIndex].Offset > Bucket)
-			{
-				return false;
-			}
-		}
-
-		return false;
-	}
-
-	/**
-	 * Count the total number of set bits in this container
-	 */
-	uint32 CountSetBits() const
-	{
-		uint32 SetBits = 0;
-		for (const FEntry& Entry : Entries)
-		{
-			SetBits += Entry.Bits.CountSetBits();
-		}
-		return SetBits;
-	}
-
-
-	TDynamicSparseBitSet<HashType, BucketStorage>& operator|=(const TDynamicSparseBitSet<HashType, BucketStorage>& Other)
-	{
-		if (Other.Entries.Num() == 0)
-		{
-			return *this;
-		}
-
-		if (Entries.Num() == 0)
-		{
-			*this = Other;
-			return *this;
-		}
-
-
-		int32 ThisIndex = 0;
-		int32 OtherIndex = 0;
-
-		while (OtherIndex < Other.Entries.Num() && Other.Entries[OtherIndex].Offset < Entries[0].Offset)
-		{
-			++OtherIndex;
-		}
-
-		if (OtherIndex > 0)
-		{
-			Entries.Insert(Other.Entries.GetData(), OtherIndex, 0);
-		}
-
-		while (OtherIndex < Other.Entries.Num() && ThisIndex < Entries.Num())
-		{
-			if (Other.Entries[OtherIndex].Offset < Entries[ThisIndex].Offset)
-			{
-				Entries.Insert(Other.Entries[OtherIndex], ThisIndex);
-				++OtherIndex;
-			}
-			else if (Other.Entries[OtherIndex].Offset == Entries[ThisIndex].Offset)
-			{
-				Entries[ThisIndex].Bits |= Other.Entries[OtherIndex].Bits;
-				++OtherIndex;
-				++ThisIndex;
-			}
-			else
-			{
-				++ThisIndex;
-			}
-		}
-
-		return *this;
-	}
-
-
-private:
-
-	using FBucketBitSet = TSparseBitSet<HashType, BucketStorage>;
-
-	static constexpr uint32 NumBitsInBucket = FBucketBitSet::MaxNumBits;
-
-	struct FEntry
-	{
-		FEntry(uint32 InOffset)
-			: Offset(InOffset)
-		{
-		}
-		FEntry(uint32 InOffset, uint32 InBit)
-			: Offset(InOffset)
-		{
-			checkSlow(InBit < FBucketBitSet::MaxNumBits);
-			Bits.SetBit(InBit);
-		}
-
-		FBucketBitSet Bits;
-		uint32 Offset;
-	};
-
-public:
-
-	struct FIterator
-	{
-		static FIterator Begin(const TDynamicSparseBitSet<HashType, BucketStorage>* InBitSet)
-		{
-			FIterator It;
-			It.Entries = InBitSet->Entries.GetData();
-			It.NumEntries = InBitSet->Entries.Num();
-			It.EntryIndex = 0;
-			It.CurrentOffsetInBits = 0;
-
-			if (It.NumEntries != 0)
-			{
-				It.CurrentOffsetInBits = It.Entries[0].Offset * NumBitsInBucket;
-				It.BucketIt = BucketIterator::Begin(&It.Entries[0].Bits);
-			}
-			return It;
-		}
-		static FIterator End(const TDynamicSparseBitSet<HashType, BucketStorage>* InBitSet)
-		{
-			FIterator It;
-			It.Entries = InBitSet->Entries.GetData();
-			It.NumEntries = InBitSet->Entries.Num();
-			It.EntryIndex = It.NumEntries;
-			It.CurrentOffsetInBits = 0;
-			return It;
-		}
-
-		void operator++()
-		{
-			using namespace Private;
-
-			++BucketIt.GetValue();
-			if (!BucketIt.GetValue())
-			{
-				++EntryIndex;
-				if (EntryIndex < NumEntries)
-				{
-					CurrentOffsetInBits = Entries[EntryIndex].Offset * NumBitsInBucket;
-					BucketIt = BucketIterator::Begin(&Entries[EntryIndex].Bits);
-				}
-				else
-				{
-					CurrentOffsetInBits = 0;
-					BucketIt.Reset();
-				}
-			}
-		}
-
-		int32 operator*() const
-		{
-			return CurrentOffsetInBits + *(BucketIt.GetValue());
-		}
-
-		explicit operator bool() const
-		{
-			return EntryIndex < NumEntries;
-		}
-
-		friend bool operator==(const FIterator& A, const FIterator& B)
-		{
-			return A.Entries == B.Entries && A.EntryIndex == B.EntryIndex && A.BucketIt == B.BucketIt;
-		}
-		friend bool operator!=(const FIterator& A, const FIterator& B)
-		{
-			return !(A == B);
-		}
-private:
-		FIterator() = default;
-
-		using BucketIterator = typename TSparseBitSet<HashType, BucketStorage>::FIterator;
-
-		const typename TDynamicSparseBitSet<HashType, BucketStorage>::FEntry* Entries;
-		TOptional<BucketIterator> BucketIt;
-		int32 NumEntries;
-		int32 EntryIndex;
-		int32 CurrentOffsetInBits;
-	};
-
-	friend FIterator begin(const TDynamicSparseBitSet<HashType, BucketStorage>& In) { return FIterator::Begin(&In); }
-	friend FIterator end(const TDynamicSparseBitSet<HashType, BucketStorage>& In)   { return FIterator::End(&In); }
-
-	TArray<FEntry> Entries;
-};
-
-
-
 using FTaskBitSet = TDynamicSparseBitSet<uint32, TDynamicSparseBitSetBucketStorage<uint16, 0>>; // Buckets of 512 task bits
 
 /**
@@ -421,6 +154,8 @@ struct FScheduledTask
 
 	/** 4 Bytes - This task's parent (or None() if it is not a child task) */
 	FTaskID Parent;
+
+	uint16 NumChildren = 0;
 
 	/** 1 Byte - The type of the TaskFunction function pointer */
 	FScheduledTaskFuncionPtr::EType TaskFunctionType;
@@ -601,8 +336,13 @@ private:
 	/** Sparse bit set of all the tasks that have no prerequisites. Only valid after EndConstruction has been called. */
 	FTaskBitSet InitialTasks;
 
-	/** Map that defines tasks that write to specific components on specific allocations. */
-	TMap<TPair<int32, FComponentTypeID>, FTaskBitSet> ComponentWriteDepedenciesByAllocation;
+	struct FComponentDependencies
+	{
+		FTaskBitSet ReadTasks;
+		FTaskID WriteTask;
+	};
+	/** Map that defines tasks that read from/write to specific components on specific allocations. */
+	TMap<TPair<int32, FComponentTypeID>, FComponentDependencies> ComponentDepedenciesByAllocation;
 
 	TMap<uint16, FTaskPrerequisiteCache> AllPrerequisites;
 

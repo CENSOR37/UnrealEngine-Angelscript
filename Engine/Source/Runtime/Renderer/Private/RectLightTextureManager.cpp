@@ -52,6 +52,18 @@ static TAutoConsoleVariable<int32> CVarRectLighForceUpdate(
 	TEXT("Force rect. light atlas update very frame."),
 	ECVF_RenderThreadSafe);
 
+static TAutoConsoleVariable<int32> CVarRectLighResetOnChange(
+	TEXT("r.RectLightAtlas.ResetOnChange"),
+	0,
+	TEXT("Recreate the atlas layout from scratch each time an update is made to the atlas."),
+	ECVF_RenderThreadSafe);
+
+static TAutoConsoleVariable<int32> CVarRectLighClearAtlas(
+	TEXT("r.RectLightAtlas.ClearAtlas"),
+	0,
+	TEXT("Clear rect light texture atlas each time the atlas is recreated/updated."),
+	ECVF_RenderThreadSafe);
+
 static TAutoConsoleVariable<int32> CVarRectLighFilterQuality(
 	TEXT("r.RectLightAtlas.FilterQuality"),
 	1,
@@ -94,16 +106,20 @@ namespace RectLightAtlas
 static const uint32 InvalidSlotIndex = ~0u;
 static const FIntPoint InvalidOrigin = FIntPoint(-1, -1);
 
-FIntPoint GetSourceResolution(const FRHITexture* Tex)
+static FIntPoint GetSourceResolution(const FRHITexture* Tex, const FVector4f& ScaleOffset)
 {
 	FIntPoint Out(1, 1);
 	if (Tex)
 	{
 		const FIntVector SourceOriginalResolution = Tex->GetSizeXYZ();
-		const float RatioYX = float(SourceOriginalResolution.Y) / float(SourceOriginalResolution.X);
-		const float RatioXY = float(SourceOriginalResolution.X) / float(SourceOriginalResolution.Y);
 
-		Out = FIntPoint(SourceOriginalResolution.X, SourceOriginalResolution.Y);
+		float ScaledResolutionX = ScaleOffset.X * SourceOriginalResolution.X;
+		float ScaledResolutionY = ScaleOffset.Y * SourceOriginalResolution.Y;
+
+		const float RatioYX = ScaledResolutionY / ScaledResolutionX;
+		const float RatioXY = ScaledResolutionX / ScaledResolutionY;
+
+		Out = FIntPoint(ScaledResolutionX, ScaledResolutionY);
 		// Max Ratio of 2
 		const float RatioThreshold = FMath::Clamp(CVarRectLighMaxTextureRatio.GetValueOnAnyThread(), 1, 16);
 		if (RatioYX > RatioThreshold)
@@ -164,7 +180,9 @@ struct FAtlasSlot
 {
 	uint32 Id = InvalidSlotIndex;
 	FAtlasRect Rect;
+	FVector4f SourceScaleOffset;
 	FTextureReferenceRHIRef SourceTexture = nullptr;
+	FIntPoint CachedSourceTextureResolution = FIntPoint(0, 0);
 	uint32 RefCount = 0;
 	bool bForceRefresh = false;
 	bool IsValid() const { return SourceTexture != nullptr; }
@@ -172,7 +190,7 @@ struct FAtlasSlot
 
 	FIntPoint GetSourceResolution() const 
 	{ 
-		return RectLightAtlas::GetSourceResolution(SourceTexture ? SourceTexture->GetReferencedTexture() : nullptr);
+		return RectLightAtlas::GetSourceResolution(SourceTexture ? SourceTexture->GetReferencedTexture() : nullptr, SourceScaleOffset);
 	}
 };
 
@@ -232,6 +250,14 @@ static int32 GetSlotMaxMIPLevel(const FAtlasSlot& In)
 	return MaxMIP > 0u ? MaxMIP-1u : 0u;
 }
 
+// Align the slot resolution to prevent bilinear filtering to leak on neighbors' slot
+static void AlignSlotResolution(FAtlasSlot& In)
+{
+	const uint32 MaxMIP = GetSlotMaxMIPLevel(In);
+	const FIntPoint ResolutionMIP = ToMIP(In.Rect.Resolution, MaxMIP);
+	In.Rect.Resolution = FIntPoint(ResolutionMIP.X << MaxMIP, ResolutionMIP.Y << MaxMIP);
+}
+
 static EPixelFormat GetRectLightAtlasFormat()
 {
 	return CVarRectLighAtlasFormat.GetValueOnRenderThread() > 0 ? PF_FloatRGBA : PF_FloatR11G11B10;
@@ -243,6 +269,7 @@ static bool Traits_IsValid(const FAtlasSlot& In)					{ return In.IsValid(); }
 static const FAtlasRect& Traits_GetRect(const FAtlasRect& In)		{ return In; }
 static const FAtlasRect& Traits_GetRect(const FAtlasHorizon& In)	{ return In.ExtendedLine; }
 static const FAtlasRect& Traits_GetRect(const FAtlasSlot& In)		{ return In.Rect; }
+static const FVector4f&	 Traits_GetScaleOffset(const FAtlasSlot& In) { return In.SourceScaleOffset; }
 
 template<typename T>
 static FRDGBufferRef CreateSlotBuffer(FRDGBuilder& GraphBuilder, const TArray<T>& In, const TCHAR* InBufferName)
@@ -279,6 +306,95 @@ static FRDGBufferRef CreateSlotBuffer(FRDGBuilder& GraphBuilder, const TArray<T>
 	return Buffer;
 }
 
+template<typename T>
+static FRDGBufferRef CreateScaleOffsetBuffer(FRDGBuilder& GraphBuilder, const TArray<T>& In, const TCHAR* InBufferName)
+{
+	struct FAtlasGPUScaleOffset
+	{
+		float  SourceScaleX;
+		float  SourceScaleY;
+		float  SourceOffsetX;
+		float  SourceOffsetY;
+	};
+
+	if (In.IsEmpty())
+	{
+		return GSystemTextures.GetDefaultBuffer(GraphBuilder, sizeof(FAtlasGPUScaleOffset), 0u);
+	}
+
+	TArray<FAtlasGPUScaleOffset> ScaleOffsetData;
+	ScaleOffsetData.Reserve(In.Num());
+	for (const T& I : In)
+	{
+		if (Traits_IsValid(I))
+		{
+			//Traits_GetRect(I);
+			const FVector4f& ScaleOffset = Traits_GetScaleOffset(I);
+			FAtlasGPUScaleOffset& GPUSlot	= ScaleOffsetData.AddDefaulted_GetRef();
+			GPUSlot.SourceScaleX	= ScaleOffset.X;
+			GPUSlot.SourceScaleY	= ScaleOffset.Y;
+			GPUSlot.SourceOffsetX	= ScaleOffset.Z;
+			GPUSlot.SourceOffsetY	= ScaleOffset.W;
+		}
+	}
+	FRDGBufferRef Buffer = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateBufferDesc(sizeof(FAtlasGPUScaleOffset), ScaleOffsetData.Num()), InBufferName);
+	GraphBuilder.QueueBufferUpload(Buffer, ScaleOffsetData.GetData(), ScaleOffsetData.Num() * sizeof(FAtlasGPUScaleOffset));
+	return Buffer;
+}
+
+///////////////////////////////////////////////////////////////////////////////////////////////////
+// Clear
+#define RECT_ATLAS_DEBUG_CLEAR 0
+
+#if RECT_ATLAS_DEBUG_CLEAR
+class FRectLightAtlasClearCS : public FGlobalShader
+{
+	DECLARE_GLOBAL_SHADER(FRectLightAtlasClearCS);
+	SHADER_USE_PARAMETER_STRUCT(FRectLightAtlasClearCS, FGlobalShader);
+
+	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+		SHADER_PARAMETER(FIntPoint, Resolution)
+		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D, OutputTexture)
+	END_SHADER_PARAMETER_STRUCT()
+
+public:
+		static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters) { return true; }
+	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
+	{
+		FGlobalShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
+		OutEnvironment.SetDefine(TEXT("SHADER_CLEAR_TEXTURE"), 1);
+	}
+	static EShaderPermutationPrecacheRequest ShouldPrecachePermutation(const FGlobalShaderPermutationParameters& Parameters)
+	{
+		return EShaderPermutationPrecacheRequest::NotPrecached;
+	}
+};
+
+IMPLEMENT_GLOBAL_SHADER(FRectLightAtlasClearCS, "/Engine/Private/RectLightAtlas.usf", "MainCS", SF_Compute);
+
+static FRDGTextureRef AddRectLightClearPass(
+	FRDGBuilder& GraphBuilder,
+	FGlobalShaderMap* ShaderMap,
+	FRDGTextureRef OutputTexture)
+{
+	const FIntPoint OutputResolution(OutputTexture->Desc.Extent);
+	const uint32 MipCount = FMath::FloorLog2(OutputResolution.X);
+	for (uint32 MipIt = 0; MipIt < MipCount; ++MipIt)
+	{
+		FRectLightAtlasClearCS::FParameters* Parameters = GraphBuilder.AllocParameters<FRectLightAtlasClearCS::FParameters>();
+		Parameters->Resolution.X = OutputResolution.X>>MipIt;
+		Parameters->Resolution.Y = OutputResolution.Y>>MipIt;
+		Parameters->OutputTexture = GraphBuilder.CreateUAV(FRDGTextureUAVDesc(OutputTexture, MipIt));
+
+		TShaderMapRef<FRectLightAtlasClearCS> ComputeShader(ShaderMap);
+		const FIntVector DispatchCount = DispatchCount.DivideAndRoundUp(FIntVector(OutputResolution.X, OutputResolution.Y, 1), FIntVector(8, 8, 1));
+		FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("RectLightAtlas::Clear"), ComputeShader, Parameters, DispatchCount);
+	}
+
+	return OutputTexture;
+}
+#endif
+
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 // Debug
 class FRectLightAtlasDebugInfoCS : public FGlobalShader
@@ -297,6 +413,9 @@ class FRectLightAtlasDebugInfoCS : public FGlobalShader
 		SHADER_PARAMETER(uint32, AtlasMIPIndex)
 		SHADER_PARAMETER(uint32, AtlasSourceTextureMIPBias)
 		SHADER_PARAMETER(uint32, AtlasFormat)
+		SHADER_PARAMETER(uint32, ForceUpdate)
+		SHADER_PARAMETER(uint32, ResetOnChange)
+		SHADER_PARAMETER(uint32, ClearAtlas)
 		SHADER_PARAMETER_SAMPLER(SamplerState, AtlasSampler)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, AtlasTexture)
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D, OutputTexture)
@@ -383,6 +502,9 @@ static FRDGTextureRef AddRectLightDebugInfoPass(
 	Parameters->HorizonCount = Horizons.Num();
 	Parameters->FreeCount = FreeRects.Num();
 	Parameters->OutputResolution = OutputResolution;
+	Parameters->ForceUpdate = CVarRectLighForceUpdate.GetValueOnRenderThread() > 0;
+	Parameters->ResetOnChange = CVarRectLighResetOnChange.GetValueOnRenderThread() > 0;
+	Parameters->ClearAtlas = CVarRectLighClearAtlas.GetValueOnRenderThread() > 0;
 	Parameters->AtlasSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
 	Parameters->AtlasTexture = AtlasTexture;
 	Parameters->SlotBuffer = GraphBuilder.CreateSRV(SlotBuffer, PF_R16G16B16A16_UINT);
@@ -409,9 +531,11 @@ class FRectLightAtlasVS : public FGlobalShader
 	SHADER_USE_PARAMETER_STRUCT(FRectLightAtlasVS, FGlobalShader);
 	
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
-		SHADER_PARAMETER(FIntPoint, AtlasResolution)
-		SHADER_PARAMETER(uint32, SlotBufferOffset)
 		SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer, SlotBuffer)
+		SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer, ScaleOffsetBuffer)
+		SHADER_PARAMETER(uint32, SlotBufferOffset)
+		SHADER_PARAMETER(FIntPoint, AtlasResolution)
+		SHADER_PARAMETER(int32, bHasScaleOffset)
 	END_SHADER_PARAMETER_STRUCT()
 
 public:
@@ -477,7 +601,8 @@ static void AddSlotsPass(
 	const FIntRect Viewport(FIntPoint::ZeroValue, OutAtlas->Desc.Extent);
 	const FIntPoint Resolution(Viewport.Width(), Viewport.Height());
 
-	FRDGBufferRef SlotBuffer = CreateSlotBuffer(GraphBuilder, Slots, TEXT("RectLight.AtlasSlotBuffer"));
+	FRDGBufferRef SlotBuffer		= CreateSlotBuffer(GraphBuilder, Slots, TEXT("RectLight.AtlasSlotBuffer"));
+	FRDGBufferRef ScaleOffsetBuffer = CreateScaleOffsetBuffer(GraphBuilder, Slots, TEXT("RectLight.AtlasScaleOffsetBuffer"));
 
 	// Batch new slots into several passes
 	const uint32 SlotCountPerPass = 8u;
@@ -531,6 +656,8 @@ static void AddSlotsPass(
 		Parameters->VS.AtlasResolution = Resolution;
 		Parameters->VS.SlotBufferOffset = SlotOffset;
 		Parameters->VS.SlotBuffer = GraphBuilder.CreateSRV(SlotBuffer, PF_R16G16B16A16_UINT);
+		Parameters->VS.ScaleOffsetBuffer = GraphBuilder.CreateSRV(ScaleOffsetBuffer, PF_A32B32G32R32F);
+		Parameters->VS.bHasScaleOffset   = true;
 		Parameters->RenderTargets[0] = FRenderTargetBinding(OutAtlas, ERenderTargetLoadAction::ELoad, 0);
 
 		TShaderMapRef<FRectLightAtlasVS> VertexShader(ShaderMap);
@@ -599,6 +726,8 @@ static void CopySlotsPass(
 	const FRDGTextureRef& InAtlas,
 	FRDGTextureRef& OutAtlas)
 {
+	FRDGBufferSRVRef DummyScaleOffsetBuffer = GraphBuilder.CreateSRV(GSystemTextures.GetDefaultBuffer(GraphBuilder, 16u, 1u), PF_A32B32G32R32F);
+
 	// For each MIP, copy the slot from the old atlas (InAtlas) to the new atlas (OutAtlas)	
 	const uint32 MipCount = InAtlas->Desc.NumMips; // FMath::Log2(FMath::Min(InAtlas->Desc.Extent.X, InAtlas->Desc.Extent.Y));
 	for (uint32 MipIt = 0; MipIt < MipCount; ++MipIt)
@@ -644,6 +773,9 @@ static void CopySlotsPass(
 			Parameters->VS.AtlasResolution = Resolution;
 			Parameters->VS.SlotBufferOffset = 0;
 			Parameters->VS.SlotBuffer = GraphBuilder.CreateSRV(DstSlotBuffer, PF_R16G16B16A16_UINT);
+			Parameters->VS.ScaleOffsetBuffer = DummyScaleOffsetBuffer;
+			Parameters->VS.bHasScaleOffset   = false;
+		
 			Parameters->RenderTargets[0] = FRenderTargetBinding(OutAtlas, ERenderTargetLoadAction::ELoad, MipIt);
 
 			TShaderMapRef<FRectLightAtlasVS> VertexShader(ShaderMap);
@@ -714,6 +846,8 @@ static void FilterSlotsPass(
 	const TArray<FAtlasSlot>& InSlots,
 	FRDGTextureRef& InAtlas)
 {
+	FRDGBufferSRVRef DummyScaleOffsetBuffer = GraphBuilder.CreateSRV(GSystemTextures.GetDefaultBuffer(GraphBuilder, 16u, 1u), PF_A32B32G32R32F);
+
 	const uint32 MipCount = InAtlas->Desc.NumMips; // FMath::Log2(FMath::Min(InAtlas->Desc.Extent.X, InAtlas->Desc.Extent.Y));
 	for (uint32 DstMip = 1; DstMip < MipCount; ++DstMip)
 	{
@@ -760,6 +894,8 @@ static void FilterSlotsPass(
 			Parameters->VS.AtlasResolution	= ToMIP(InAtlas->Desc.Extent, DstMip);
 			Parameters->VS.SlotBufferOffset = 0;
 			Parameters->VS.SlotBuffer		= GraphBuilder.CreateSRV(DstSlotBuffer, PF_R16G16B16A16_UINT);
+			Parameters->VS.ScaleOffsetBuffer = DummyScaleOffsetBuffer;
+			Parameters->VS.bHasScaleOffset   = false;
 			Parameters->RenderTargets[0] = FRenderTargetBinding(InAtlas, ERenderTargetLoadAction::ELoad, DstMip);
 
 			TShaderMapRef<FRectLightAtlasVS> VertexShader(ShaderMap);
@@ -1315,11 +1451,13 @@ static void PackAtlas(
 			// Check if the texture resolution has changed (due to streaming)
 			// If the texture resolution has change, reset the slot to be handled as a new slot
 			const FIntPoint TextureResolution = ValidSlot.GetSourceResolution();
-			const bool bHasTextureResolutionChanged = ValidSlot.Rect.Resolution != TextureResolution;
+			const bool bHasTextureResolutionChanged = ValidSlot.CachedSourceTextureResolution != TextureResolution;
 			if (bHasTextureResolutionChanged || ValidSlot.bForceRefresh)
 			{
 				ValidSlot.Rect.Origin = InvalidOrigin;
-				ValidSlot.Rect.Resolution = FIntPoint(TextureResolution.X, TextureResolution.Y);
+				ValidSlot.Rect.Resolution = TextureResolution;
+				AlignSlotResolution(ValidSlot);
+				ValidSlot.CachedSourceTextureResolution = TextureResolution;
 			}
 
 			TargetPixelCount += ValidSlot.Rect.Resolution.X * ValidSlot.Rect.Resolution.Y;
@@ -1424,6 +1562,8 @@ static void PackAtlas(
 						const FIntPoint SourceResolution = Slot.GetSourceResolution();
 						Slot.Rect.Origin = InvalidOrigin;
 						Slot.Rect.Resolution = ToMIP(SourceResolution, CurrentSourceTextureMIPBias);
+						Slot.CachedSourceTextureResolution = Slot.Rect.Resolution;
+						AlignSlotResolution(Slot);
 					}
 				}
 
@@ -1441,7 +1581,7 @@ static void PackAtlas(
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 // API
 
-uint32 AddTexture(UTexture* In)
+uint32 AddTexture(UTexture* In, const FVector4f& ScaleOffset)
 {
 	check(IsInRenderingThread());
 
@@ -1452,7 +1592,8 @@ uint32 AddTexture(UTexture* In)
 		bool bFound = false;
 		for (FAtlasSlot& Slot : GRectLightTextureManager.AtlasSlots)
 		{
-			if (Slot.SourceTexture == In->TextureReference.TextureReferenceRHI)
+			if ((Slot.SourceTexture == In->TextureReference.TextureReferenceRHI) &&
+			    (Slot.SourceScaleOffset == ScaleOffset))
 			{
 				Slot.RefCount++;
 				SlotIndex = Slot.Id;
@@ -1479,10 +1620,15 @@ uint32 AddTexture(UTexture* In)
 
 			*Slot = FAtlasSlot();
 			Slot->SourceTexture = In->TextureReference.TextureReferenceRHI;
+			Slot->SourceScaleOffset = ScaleOffset;
 			Slot->Id = SlotIndex;
 			Slot->Rect.Origin = InvalidOrigin;
-			Slot->Rect.Resolution = GetSourceResolution(Tex);
+			Slot->Rect.Resolution = GetSourceResolution(Tex, ScaleOffset);
+			Slot->CachedSourceTextureResolution = Slot->Rect.Resolution;
 			Slot->RefCount = 1;
+
+			// Force alignement based on the max. MIP-level
+			AlignSlotResolution(*Slot);
 
 			GRectLightTextureManager.bHasPendingAdds = true;
 		}
@@ -1531,10 +1677,10 @@ FAtlasSlotDesc GetAtlasSlot(uint32 InSlotIndex)
 		const FIntPoint Resolution = GRectLightTextureManager.AtlasTexture->GetDesc().Extent;
 		const FVector2f InvResolution(1.f / Resolution.X, 1.f / Resolution.Y);
 
-		// Shrink rect, texture by 1 pixels (0.5px offset, and -1 on resolution) 
-		// so that adjacent slots don't leak during bilinear filtering
-		Out.UVOffset = FVector2f((Slot.Rect.Origin.X + 0.5f)  * InvResolution.X, (Slot.Rect.Origin.Y + 0.5f)   * InvResolution.Y);
-		Out.UVScale  = FVector2f((Slot.Rect.Resolution.X-1.f) * InvResolution.X, (Slot.Rect.Resolution.Y-1.0f) * InvResolution.Y);
+		// UV rect shrinking, to avoid leaking during tri/bi-linear filtering, is done within the shader, as it depends on the selected MIP value.
+		// UVOffset/UVScale gives the rect value without any border/clamping
+		Out.UVOffset = FVector2f(Slot.Rect.Origin.X * InvResolution.X, Slot.Rect.Origin.Y * InvResolution.Y);
+		Out.UVScale  = FVector2f(Slot.Rect.Resolution.X * InvResolution.X, Slot.Rect.Resolution.Y * InvResolution.Y);
 		Out.MaxMipLevel = GetSlotMaxMIPLevel(Slot);
 	}
 
@@ -1565,17 +1711,26 @@ void UpdateAtlasTexture(FRDGBuilder& GraphBuilder, const ERHIFeatureLevel::Type 
 	static int32 CachedMaxAtlasResolution = CVarRectLightTextureResolution.GetValueOnRenderThread();
 	static EPixelFormat CachedAtlasFormat = GetRectLightAtlasFormat();
 	const EPixelFormat AtlasFormat = GetRectLightAtlasFormat();
-	const bool bForceUpdate = CVarRectLighForceUpdate.GetValueOnRenderThread() > 0 || CachedMaxAtlasResolution != CVarRectLightTextureResolution.GetValueOnRenderThread() || CachedAtlasFormat != AtlasFormat;
-	if (bForceUpdate)
+	const bool bForceUpdate = CVarRectLighForceUpdate.GetValueOnRenderThread() > 0 || CachedMaxAtlasResolution != CVarRectLightTextureResolution.GetValueOnRenderThread() || CachedAtlasFormat != AtlasFormat;	
+	const bool bResetOnChange = CVarRectLighResetOnChange.GetValueOnRenderThread() > 0;
+	const bool bClearAtlas = CVarRectLighClearAtlas.GetValueOnRenderThread() > 0;
+	auto ResetAtlas = [&]()
 	{
 		CachedMaxAtlasResolution = CVarRectLightTextureResolution.GetValueOnRenderThread();
 		CachedAtlasFormat = AtlasFormat;
 		GRectLightTextureManager.bHasPendingAdds = true;
 		GRectLightTextureManager.AtlasLayout = FAtlasLayout(FIntPoint(CachedMaxAtlasResolution, CachedMaxAtlasResolution));
+		GRectLightTextureManager.DeletedSlots.Empty();
+		GRectLightTextureManager.FreeSlots.Empty();
 		for (FAtlasSlot& Slot : GRectLightTextureManager.AtlasSlots)
 		{
 			Slot.Rect.Origin = InvalidOrigin;
 		}
+	};
+
+	if (bForceUpdate)
+	{
+		ResetAtlas();
 	}
 
 	// Force update if among the existing valid slot a streamed a higher resolution than the existing one
@@ -1598,6 +1753,12 @@ void UpdateAtlasTexture(FRDGBuilder& GraphBuilder, const ERHIFeatureLevel::Type 
 				}
 			}
 		}
+	}
+
+	// Force the atlas to be reset when some change are detected (optional)
+	if (GRectLightTextureManager.bHasPendingAdds && !bForceUpdate && bResetOnChange)
+	{
+		ResetAtlas();
 	}
 
 	// Update the atlas layout with the delete slots
@@ -1633,6 +1794,11 @@ void UpdateAtlasTexture(FRDGBuilder& GraphBuilder, const ERHIFeatureLevel::Type 
 			if (bRecreateAtlasTexture)
 			{
 				AtlasTexture = CreateRectLightAtlasTexture(GraphBuilder, GRectLightTextureManager.AtlasLayout.AtlasResolution, AtlasFormat);
+
+				#if RECT_ATLAS_DEBUG_CLEAR
+				AddRectLightClearPass(GraphBuilder, ShaderMap, AtlasTexture);
+				#endif
+
 				bNeedExtraction = true;
 				// Sanity check
 				check(CopySlots.Num() == 0);
@@ -1640,6 +1806,16 @@ void UpdateAtlasTexture(FRDGBuilder& GraphBuilder, const ERHIFeatureLevel::Type 
 			else
 			{
 				AtlasTexture = GraphBuilder.RegisterExternalTexture(GRectLightTextureManager.AtlasTexture);
+
+				// Clear the atlas (optional)
+				if (bClearAtlas && bResetOnChange && CopySlots.Num() == 0)
+				{
+					#if RECT_ATLAS_DEBUG_CLEAR
+					AddRectLightClearPass(GraphBuilder, ShaderMap, AtlasTexture);
+					#else
+					AddClearRenderTargetPass(GraphBuilder, AtlasTexture, FLinearColor::Transparent);
+					#endif
+				}
 			}
 
 			// 2.1 Copy slots from previous to new atlas texture
@@ -1647,6 +1823,10 @@ void UpdateAtlasTexture(FRDGBuilder& GraphBuilder, const ERHIFeatureLevel::Type 
 			{
 				FRDGTextureRef NewAtlasTexture = CreateRectLightAtlasTexture(GraphBuilder, GRectLightTextureManager.AtlasLayout.AtlasResolution, AtlasFormat);
 				bNeedExtraction = true;
+
+				#if RECT_ATLAS_DEBUG_CLEAR
+				AddRectLightClearPass(GraphBuilder, ShaderMap, NewAtlasTexture);
+				#endif
 
 				CopySlotsPass(GraphBuilder, ShaderMap, CopySlots, AtlasTexture, NewAtlasTexture);
 
@@ -1745,6 +1925,9 @@ FAtlasTextureInvalidationScope::FAtlasTextureInvalidationScope(const UTexture* I
 {
 	if (In)
 	{
+		// Several rect lights can reference the same animated texture, but with different offset/scale. 
+		// In this case we need to refresh all rects referencing this texture.
+		bool bHasBeenLockedLocally = false;
 		for (FAtlasSlot& Slot : GRectLightTextureManager.AtlasSlots)
 		{
 			// If the input texture is actually part of the atlas, 
@@ -1753,13 +1936,16 @@ FAtlasTextureInvalidationScope::FAtlasTextureInvalidationScope(const UTexture* I
 			// its data during the next update
 			if (Slot.SourceTexture == In->TextureReference.TextureReferenceRHI)
 			{
-				// Sanity check, allow a single lock/capture refresh at a time.
-				check(GRectLightTextureManager.bLock == false);
+				if (!bHasBeenLockedLocally)
+				{
+					// Sanity check, allow a single lock/capture refresh at a time.
+					check(GRectLightTextureManager.bLock == false);
+					GRectLightTextureManager.bLock = true;
+					bHasBeenLockedLocally = true;
+				}
 
 				bLocked = true;
 				Slot.bForceRefresh = true;
-				GRectLightTextureManager.bLock = true;
-				return;
 			}
 		}
 	}

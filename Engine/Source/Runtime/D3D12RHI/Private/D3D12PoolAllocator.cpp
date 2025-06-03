@@ -39,7 +39,6 @@ FD3D12MemoryPool::FD3D12MemoryPool(
 
 FD3D12MemoryPool::~FD3D12MemoryPool()
 {
-	Destroy();
 }
 
 
@@ -111,7 +110,7 @@ void FD3D12MemoryPool::Init()
 			LLM_SCOPE_BYTAG(D3D12AllocatorUnused);
 #endif
 			const D3D12_HEAP_PROPERTIES HeapProps = CD3DX12_HEAP_PROPERTIES(InitConfig.HeapType, GetGPUMask().GetNative(), GetVisibilityMask().GetNative());
-			VERIFYD3D12RESULT(Adapter->CreateBuffer(HeapProps, GetGPUMask(), InitConfig.InitialResourceState, ED3D12ResourceStateMode::SingleState, InitConfig.InitialResourceState, PoolSize, BackingResource.GetInitReference(), TEXT("Resource Allocator Underlying Buffer"), InitConfig.ResourceFlags));
+			VERIFYD3D12RESULT(Adapter->CreateBuffer(HeapProps, GetGPUMask(), InitConfig.InitialResourceState, ED3D12ResourceStateMode::SingleState, InitConfig.InitialResourceState, PoolSize, BackingResource.GetInitReference(), TEXT("Resource PoolAllocator Underlying Buffer"), InitConfig.ResourceFlags));
 #if UE_MEMORY_TRACE_ENABLED
 			MemoryTrace_MarkAllocAsHeap(BackingResource->GetGPUVirtualAddress(), TraceHeapId);
 #endif
@@ -590,6 +589,40 @@ bool FD3D12PoolAllocator::HandleDefragRequest(FRHIContextArray const& Contexts, 
 	uint64 CurrentOffset = Owner->GetOffsetFromBaseOfResource();
 	FD3D12Resource* CurrentResource = Owner->GetResource();
 
+	D3D12_RESOURCE_STATES SourceResourceState = D3D12_RESOURCE_STATE_TBD;
+	if (CurrentResource->RequiresResourceStateTracking())
+	{
+
+		// State tracking is happening at the RHI high level 
+		ERHIAccess SourceResourceAccess = ERHIAccess::Unknown;
+		FD3D12Texture* CurrentResourceRHITexture = nullptr;
+		if (Owner->Owner)
+		{
+			if (CurrentResource->GetDesc().Dimension == D3D12_RESOURCE_DIMENSION_BUFFER)
+			{
+				FD3D12Buffer* CurrentResourceRHIBuffer = (FD3D12Buffer*)Owner->Owner;
+				SourceResourceAccess = CurrentResourceRHIBuffer->GetTrackedAccess_Unsafe();
+			}
+			else
+			{
+				CurrentResourceRHITexture = (FD3D12Texture*)Owner->Owner;
+				SourceResourceAccess = CurrentResourceRHITexture->GetTrackedAccess_Unsafe();
+			}
+		}
+
+		SourceResourceState = SourceResourceAccess == ERHIAccess::Unknown ? CurrentResource->GetInitialResourceState() : GetD3D12ResourceState(SourceResourceAccess, ED3D12QueueType::Direct, CurrentResourceRHITexture);
+
+		if (SourceResourceState == D3D12_RESOURCE_STATE_TBD)
+		{
+			SourceResourceState = CurrentResource->GetReadableState();
+		}
+	}
+	else
+	{
+		//If the resource is a single state type and doesn't need state tracking set the state as TBD so the scoped transition in FlushPendingCopyOps can revert back to the default state
+		SourceResourceState = D3D12_RESOURCE_STATE_TBD;
+	}
+
 	// Release the current allocation (will only be freed on the next frame fence)
 	bool bDefragFree = true;
 	DeallocateResource(*Owner, bDefragFree);
@@ -601,7 +634,21 @@ bool FD3D12PoolAllocator::HandleDefragRequest(FRHIContextArray const& Contexts, 
 	Owner->SetPoolAllocator(this);
 
 	// Notify owner of moved allocation data (recreated resources and SRVs if needed)
-	Owner->OnAllocationMoved(Contexts, InSourceBlock);
+	D3D12_RESOURCE_STATES DestCreateState = D3D12_RESOURCE_STATE_TBD;
+	Owner->OnAllocationMoved(Contexts, InSourceBlock, DestCreateState);
+
+	if (Owner->GetResource()->RequiresResourceStateTracking())
+	{
+		if (DestCreateState == D3D12_RESOURCE_STATE_TBD)
+		{
+			DestCreateState = D3D12_RESOURCE_STATE_COMMON;
+		}
+	}
+	else
+	{
+		//If the resource is a single state type and doesn't need state tracking set the state as TBD so the scoped transition in FlushPendingCopyOps can revert back to the default state
+		DestCreateState = D3D12_RESOURCE_STATE_TBD;
+	}
 
 	// Add request to unlock the source block on the next fence value (copy operation should have been done by then)
 	FD3D12Adapter* Adapter = GetParentDevice()->GetParentAdapter();
@@ -615,8 +662,10 @@ bool FD3D12PoolAllocator::HandleDefragRequest(FRHIContextArray const& Contexts, 
 	// Schedule a copy operation of the actual data
 	FD3D12VRAMCopyOperation CopyOp;
 	CopyOp.SourceResource	= CurrentResource;
+	CopyOp.SourceResourceState = SourceResourceState;
 	CopyOp.SourceOffset		= CurrentOffset;
 	CopyOp.DestResource		= Owner->GetResource();
+	CopyOp.DestResourceState = DestCreateState;
 	CopyOp.DestOffset		= Owner->GetOffsetFromBaseOfResource();
 	CopyOp.Size				= InSourceBlock->GetSize();
 	CopyOp.CopyType			= AllocationStrategy == EResourceAllocationStrategy::kManualSubAllocation ? FD3D12VRAMCopyOperation::ECopyType::BufferRegion : FD3D12VRAMCopyOperation::ECopyType::Resource;
@@ -713,31 +762,8 @@ void FD3D12PoolAllocator::CleanUpAllocations(uint64 InFrameLag, bool bForceFree)
 		}
 	}
 
-	// Update the allocation order
-	Algo::Sort(PoolAllocationOrder, [this](uint32 InLHS, uint32 InRHS)
-		{
-			// first allocate from 'fullest' pools when defrag is enabled, otherwise try and allocate from
-			// default sized pools with stable order
-			if (bDefragEnabled)
-			{
-				uint32 LHSUsePoolSize = Pools[InLHS] ? Pools[InLHS]->GetUsedSize() : UINT32_MAX;
-				uint32 RHSUsePoolSize = Pools[InRHS] ? Pools[InRHS]->GetUsedSize() : UINT32_MAX;
-				return LHSUsePoolSize > RHSUsePoolSize;
-			}
-			else
-			{
-				uint32 LHSPoolSize = Pools[InLHS] ? Pools[InLHS]->GetPoolSize() : UINT32_MAX;
-				uint32 RHSPoolSize = Pools[InRHS] ? Pools[InRHS]->GetPoolSize() : UINT32_MAX;
-				if (LHSPoolSize != RHSPoolSize)
-				{
-					return LHSPoolSize < RHSPoolSize;
-				}
-
-				uint32 LHSPoolIndex = Pools[InLHS] ? Pools[InLHS]->GetPoolIndex() : UINT32_MAX;
-				uint32 RHSPoolIndex = Pools[InRHS] ? Pools[InRHS]->GetPoolIndex() : UINT32_MAX;
-				return LHSPoolIndex < RHSPoolIndex;
-			}
-		});
+	// Sort the pools
+	SortPools();
 }
 
 
@@ -881,32 +907,47 @@ void FD3D12PoolAllocator::FlushPendingCopyOps(FD3D12CommandContext& InCommandCon
 		else
 #endif // D3D12_RHI_RAYTRACING
 		{
-			FScopedResourceBarrier ScopedResourceBarrierSrc(InCommandContext, CopyOperation.SourceResource, nullptr, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES);
-			FScopedResourceBarrier ScopedResourceBarrierDst(InCommandContext, CopyOperation.DestResource  , nullptr, D3D12_RESOURCE_STATE_COPY_DEST  , D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES);
 
-			InCommandContext.FlushResourceBarriers();
+			{
+				FScopedResourceBarrier ScopedResourceBarrierSrc(InCommandContext, CopyOperation.SourceResource, nullptr, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, CopyOperation.SourceResourceState);
+				FScopedResourceBarrier ScopedResourceBarrierDst(InCommandContext, CopyOperation.DestResource, nullptr, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, CopyOperation.DestResourceState);
 
-			switch (CopyOperation.CopyType)
-			{
-			case FD3D12VRAMCopyOperation::BufferRegion:
-			{
-				InCommandContext.GraphicsCommandList()->CopyBufferRegion(
-					CopyOperation.DestResource->GetResource(),
-					CopyOperation.DestOffset,
-					CopyOperation.SourceResource->GetResource(),
-					CopyOperation.SourceOffset,
-					CopyOperation.Size
-				);
-				break;
+				InCommandContext.FlushResourceBarriers();
+
+				switch (CopyOperation.CopyType)
+				{
+				case FD3D12VRAMCopyOperation::BufferRegion:
+				{
+					InCommandContext.CopyBufferRegionChecked(
+						CopyOperation.DestResource->GetResource(), CopyOperation.DestResource->GetName(),
+						CopyOperation.DestOffset,
+						CopyOperation.SourceResource->GetResource(), CopyOperation.SourceResource->GetName(),
+						CopyOperation.SourceOffset,
+						CopyOperation.Size
+					);
+					break;
+				}
+				case FD3D12VRAMCopyOperation::Resource:
+				{
+					InCommandContext.GraphicsCommandList()->CopyResource(
+						CopyOperation.DestResource->GetResource(),
+						CopyOperation.SourceResource->GetResource()
+					);
+					break;
+				}
+				}
 			}
-			case FD3D12VRAMCopyOperation::Resource:
+
+			// if the resource need tracking we are setting the state of the destination equal to the original source state
+			if (CopyOperation.SourceResource->RequiresResourceStateTracking())
 			{
-				InCommandContext.GraphicsCommandList()->CopyResource(
-					CopyOperation.DestResource->GetResource(),
-					CopyOperation.SourceResource->GetResource()
-				);
-				break;
-			}
+				check(CopyOperation.DestResource->RequiresResourceStateTracking());
+				check(CopyOperation.SourceResourceState != D3D12_RESOURCE_STATE_TBD);
+
+				if (CopyOperation.SourceResourceState != CopyOperation.DestResourceState)
+				{
+					InCommandContext.AddTransitionBarrier(CopyOperation.DestResource, CopyOperation.DestResourceState, CopyOperation.SourceResourceState, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES);
+				}
 			}
 		}
 

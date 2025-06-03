@@ -565,46 +565,6 @@ namespace Chaos
 	}
 
 	template<EThreadContext Id>
-	bool FReadPhysicsObjectInterface<Id>::GetPhysicsObjectOverlap(const FConstPhysicsObjectHandle ObjectA, const FConstPhysicsObjectHandle ObjectB, bool bTraceComplex, Chaos::FOverlapInfo& OutOverlap)
-	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(FReadPhysicsObjectInterface<Id>::GetPhysicsObjectOverlap);
-		FPhysicsObjectCollisionInterface Interface{ *this };
-		// This is slow and inefficient and hence deprecated.
-		bool bRetOverlap = false;
-		if (OutOverlap.MTD)
-		{
-			bRetOverlap |= Interface.PhysicsObjectOverlapWithMTD(ObjectA, FTransform::Identity, ObjectB, FTransform::Identity, bTraceComplex, *OutOverlap.MTD);
-		}
-
-		if (OutOverlap.AxisOverlap)
-		{
-			bRetOverlap |= Interface.PhysicsObjectOverlapWithAABB(ObjectA, FTransform::Identity, ObjectB, FTransform::Identity, bTraceComplex, FVector::Zero(), *OutOverlap.AxisOverlap);
-		}
-
-		return bRetOverlap;
-	}
-
-	template<EThreadContext Id>
-	bool FReadPhysicsObjectInterface<Id>::GetPhysicsObjectOverlapWithTransform(const FConstPhysicsObjectHandle ObjectA, const FTransform& InTransformA, const FConstPhysicsObjectHandle ObjectB, const FTransform& InTransformB, bool bTraceComplex, Chaos::FOverlapInfo& OutOverlap)
-	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(FReadPhysicsObjectInterface<Id>::GetPhysicsObjectOverlapWithTransform);
-		FPhysicsObjectCollisionInterface Interface{ *this };
-		// This is slow and inefficient and hence deprecated.
-		bool bRetOverlap = false;
-		if (OutOverlap.MTD)
-		{
-			bRetOverlap |= Interface.PhysicsObjectOverlapWithMTD(ObjectA, InTransformA, ObjectB, InTransformB, bTraceComplex, *OutOverlap.MTD);
-		}
-
-		if (OutOverlap.AxisOverlap)
-		{
-			bRetOverlap |= Interface.PhysicsObjectOverlapWithAABB(ObjectA, InTransformA, ObjectB, InTransformB, bTraceComplex, FVector::Zero(), *OutOverlap.AxisOverlap);
-		}
-
-		return bRetOverlap;
-	}
-
-	template<EThreadContext Id>
 	bool FReadPhysicsObjectInterface<Id>::AreAllValid(TArrayView<const FConstPhysicsObjectHandle> InObjects)
 	{
 		bool bCheck = !InObjects.IsEmpty();
@@ -1087,11 +1047,11 @@ namespace Chaos
 				{
 					if (bVelChange)
 					{
-						Rigid->SetLinearImpulseVelocity(Impulse * Rigid->M(), false);
+						Rigid->SetLinearImpulseVelocity(Impulse, false);
 					}
 					else
 					{
-						Rigid->SetLinearImpulseVelocity(Impulse, false);
+						Rigid->SetLinearImpulseVelocity(Impulse * Rigid->InvM(), false);
 					}
 				}
 			}
@@ -1358,6 +1318,19 @@ namespace Chaos
 
 		return Object->GetBodyName();
 	}
+
+#if CHAOS_DEBUG_NAME
+	const FString& FPhysicsObjectInterface::GetDebugName(const FConstPhysicsObjectHandle Object)
+	{
+		TThreadParticle<EThreadContext::External>* Particle = Object ? Object->GetParticle<EThreadContext::External>() : nullptr;
+		if (!Object)
+		{
+			return Private::EmptyParticleName;
+		}
+
+		return Particle->GetDebugName();
+	}
+#endif
 
 	void FPhysicsObjectInterface::SetId(const FPhysicsObjectHandle Object, int32 InId)
 	{

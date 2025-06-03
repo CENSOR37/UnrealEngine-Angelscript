@@ -8,24 +8,15 @@
 #include "RHIFeatureLevel.h"
 #include "ReadOnlyCVARCache.h"
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "RHI.h"
-#include "RenderResource.h"
-#include "RHIDefinitions.h"
-#include "PackedNormal.h"
-#include "RenderMath.h"
-#include "GlobalRenderResources.h"
-#include "ShaderPlatformCachedIniValue.h"
-#endif
-
 class ITargetPlatform;
+class ITargetPlatformSettings;
 struct IPooledRenderTarget;
 enum class ERayTracingMode : uint8;
 
 extern RENDERCORE_API void RenderUtilsInit();
 
 #define NUM_DEBUG_UTIL_COLORS (32)
-static const FColor DebugUtilColor[NUM_DEBUG_UTIL_COLORS] = 
+inline constexpr FColor DebugUtilColor[NUM_DEBUG_UTIL_COLORS] = 
 {
 	FColor(20,226,64),
 	FColor(210,21,0),
@@ -370,6 +361,9 @@ RENDERCORE_API bool IsWaterDistanceFieldShadowEnabled(const FStaticShaderPlatfor
 /** Returns if water needs a separate main directional light texture. This is for a platofrm so can be used at cook time or at runtime. */
 RENDERCORE_API bool IsWaterSeparateMainDirLightEnabled(const FStaticShaderPlatform Platform);
 
+/** Returns if Mobile Distance Field AO Enabled. */
+RENDERCORE_API bool IsMobileDistanceFieldAOEnabled(const FStaticShaderPlatform Platform);
+
 RENDERCORE_API bool UseGPUScene(const FStaticShaderPlatform Platform, const FStaticFeatureLevel FeatureLevel);
 
 RENDERCORE_API bool UseGPUScene(const FStaticShaderPlatform Platform);
@@ -399,10 +393,9 @@ RENDERCORE_API void QuantizeSceneBufferSize(const FIntPoint& InBufferSize, FIntP
 /**
 * Checks if virtual texturing enabled and supported
 */
-RENDERCORE_API bool UseVirtualTexturing(const FStaticShaderPlatform InShaderPlatform, const ITargetPlatform* TargetPlatform = nullptr);
-
-UE_DEPRECATED(5.4, "Use version that takes FStaticShaderPlatform instead")
-RENDERCORE_API bool UseVirtualTexturing(const FStaticFeatureLevel InFeatureLevel, const ITargetPlatform* TargetPlatform = nullptr);
+RENDERCORE_API bool UseVirtualTexturing(const FStaticShaderPlatform InShaderPlatform);
+RENDERCORE_API bool UseVirtualTexturing(const ITargetPlatformSettings* InTargetPlatform);
+RENDERCORE_API bool UseVirtualTexturing(const FStaticShaderPlatform InShaderPlatform, const ITargetPlatformSettings* InTargetPlatform);
 
 RENDERCORE_API bool NaniteAtomicsSupported();
 RENDERCORE_API bool NaniteWorkGraphMaterialsSupported();
@@ -420,6 +413,11 @@ RENDERCORE_API bool DoesTargetPlatformSupportNanite(const ITargetPlatform* Targe
  * Returns true if Nanite rendering should be used for the given shader platform.
  */
 RENDERCORE_API bool UseNanite(EShaderPlatform ShaderPlatform, bool bCheckForAtomicSupport = true, bool bCheckForProjectSetting = true);
+
+/**
+* Returns true if Nanite Fallback Meshes are enabled for the given shader platform.
+*/
+RENDERCORE_API bool AreNaniteFallbackMeshesEnabledForPlatform(const FStaticShaderPlatform Platform);
 
 /**
  * Returns true if Virtual Shadow Maps should be used for the given shader platform.
@@ -453,10 +451,25 @@ RENDERCORE_API bool UseNonNaniteVirtualShadowMaps(EShaderPlatform ShaderPlatform
 /** Returns if water should evaluate virtual shadow maps a second time for the water surface. This is for a platform so can be used at cook time. */
 RENDERCORE_API bool IsWaterVirtualShadowMapFilteringEnabled(const FStaticShaderPlatform Platform);
 
+/*
+ * Detect (at runtime) if the runtime supports heterogeneous volumes.
+ */
+RENDERCORE_API bool DoesRuntimeSupportHeterogeneousVolumes(EShaderPlatform Platform);
+
 /**
  * Returns true if Heterogeneous Volumes should be used for the given shader platform.
  */
 RENDERCORE_API bool DoesPlatformSupportHeterogeneousVolumes(EShaderPlatform Platform);
+
+/**
+ * Returns true if SparseVolumeTextures are supported on the given shader platform.
+ */
+RENDERCORE_API bool DoesPlatformSupportSparseVolumeTextures(EShaderPlatform Platform);
+
+/**
+ * Returns true if SparseVolumeTextures are supported on the given shader platform and are enabled.
+ */
+RENDERCORE_API bool UseSparseVolumeTextures(EShaderPlatform Platform);
 
 /**
 *	(Non-runtime) Checks if the depth prepass for single layer water is enabled. This also depends on virtual shadow maps to be supported on the platform.
@@ -466,10 +479,7 @@ RENDERCORE_API bool IsSingleLayerWaterDepthPrepassEnabled(const FStaticShaderPla
 /**
 *	Checks if virtual texturing lightmap enabled and supported
 */
-RENDERCORE_API bool UseVirtualTextureLightmap(const FStaticShaderPlatform Platform, const ITargetPlatform* TargetPlatform = nullptr);
-
-UE_DEPRECATED(5.4, "Use version that takes FStaticShaderPlatform instead")
-RENDERCORE_API bool UseVirtualTextureLightmap(const FStaticFeatureLevel InFeatureLevel, const ITargetPlatform* TargetPlatform = nullptr);
+RENDERCORE_API bool UseVirtualTextureLightmap(const FStaticShaderPlatform Platform, const ITargetPlatformSettings* TargetPlatform = nullptr);
 
 /**
 *	Checks if platform uses a Nanite landscape mesh
@@ -555,14 +565,20 @@ RENDERCORE_API bool IsRayTracingUsingReferenceBasedResidency();
 // Returns 'true' when ray tracing can be toggled on/off at runtime.
 RENDERCORE_API bool IsRayTracingEnableOnDemandSupported();
 
+RENDERCORE_API bool ShouldGenerateRayTracingProxiesByDefault();
+
 // Returns 'true' when static lighting is enabled for the project
 inline bool IsStaticLightingAllowed()
 {
 	return FReadOnlyCVARCache::AllowStaticLighting();
 }
 
-extern RENDERCORE_API bool DoesPlatformSupportLumenGI(EShaderPlatform Platform, bool bSkipProjectCheck = false);
+// Returns 'true' when first person primitives are tagged in the GBuffer.
+RENDERCORE_API bool HasFirstPersonGBufferBit(EShaderPlatform ShaderPlatform);
 
+RENDERCORE_API bool DoesProjectSupportLumenGI(EShaderPlatform Platform);
+
+extern RENDERCORE_API bool DoesPlatformSupportLumenGI(EShaderPlatform Platform, bool bSkipProjectCheck = false);
 extern RENDERCORE_API bool DoesProjectSupportLumenRayTracedTranslucentRefraction();
 
 RENDERCORE_API bool DoesProjectSupportExpFogMatchesVolumetricFog();
@@ -575,6 +591,8 @@ RENDERCORE_API bool RenderRectLightsAsSpotLights(const FStaticFeatureLevel Featu
 namespace Substrate
 {
 	RENDERCORE_API bool IsSubstrateEnabled();
+	RENDERCORE_API bool IsSubstrateBlendableGBufferEnabled(EShaderPlatform InPlatform);
+	RENDERCORE_API bool IsStochasticLightingEnabled(EShaderPlatform InPlatform);
 	RENDERCORE_API bool IsRoughDiffuseEnabled();
 	RENDERCORE_API bool IsGlintEnabled();
 	RENDERCORE_API bool IsGlintEnabled(EShaderPlatform InPlatform);
@@ -585,8 +603,11 @@ namespace Substrate
 	RENDERCORE_API bool IsSpecularProfileEnabled(EShaderPlatform InPlatform);
 	RENDERCORE_API bool IsBackCompatibilityEnabled();
 	RENDERCORE_API bool IsDBufferPassEnabled(EShaderPlatform InPlatform);
-	RENDERCORE_API bool IsOpaqueRoughRefractionEnabled();
+	RENDERCORE_API bool IsOpaqueRoughRefractionEnabled(EShaderPlatform InPlatform);
 	RENDERCORE_API bool IsAdvancedVisualizationEnabled();
+	RENDERCORE_API bool IsMaterialLayeringSupportEnabled();
+
+	RENDERCORE_API bool IsHiddenMaterialAssetConversionEnabled();
 
 	RENDERCORE_API uint32 GetRayTracingMaterialPayloadSizeInBytes(bool bFullySimplifiedMaterial);
 
@@ -610,9 +631,33 @@ RENDERCORE_API bool GetSingleLayerWaterUsesLightFunctionAtlas();
 RENDERCORE_API bool GetTranslucentUsesLightFunctionAtlas();
 RENDERCORE_API bool GetTranslucentUsesLightRectLights();
 RENDERCORE_API bool GetTranslucentUsesLightIESProfiles();
+RENDERCORE_API bool GetTranslucentUsesShadowedLocalLights();
 
 RENDERCORE_API bool GetHairStrandsUsesTriangleStrips();
 RENDERCORE_API uint32 GetHairStrandsLODMode();
+
+// Helper function to calculate Z params for froxel grids
+// Used in shaders with ComputeDepthFromZSlice(...)
+inline FVector CalculateGridZParams(float NearPlane, float FarPlane, float DepthDistributionScale, int32 GridSizeZ)
+{
+	// S = distribution scale
+	// B, O are solved for given the z distances of the first+last slice, and the # of slices.
+	//
+	// slice = log2(z*B + O) * S
+
+	// Don't spend lots of resolution right in front of the near plane
+	double NearOffset = .095 * 100;
+	// Space out the slices so they aren't all clustered at the near plane
+	double S = DepthDistributionScale;
+
+	double N = NearPlane + NearOffset;
+	double F = FarPlane;
+
+	double O = (F - N * FMath::Exp2(GridSizeZ / S)) / (F - N);
+	double B = (1 - O) / N;
+
+	return FVector(B, O, S);
+}
 
 // LuminanceMax is the amount of light that will cause the sensor to saturate at EV100.
 //  See also https://en.wikipedia.org/wiki/Film_speed and https://en.wikipedia.org/wiki/Exposure_value for more info.

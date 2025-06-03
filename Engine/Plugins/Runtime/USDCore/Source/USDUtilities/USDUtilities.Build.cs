@@ -14,10 +14,10 @@ namespace UnrealBuildTool.Rules
 			PublicDependencyModuleNames.AddRange(
 				new string[]
 				{
-					"Boost",
 					"Core",
 					"CoreUObject",
 					"UnrealUSDWrapper",
+					"HairStrandsCore", // Objects/USDSchemaTranslator.h references FHairGroupsInterpolation
 					"USDClasses", // So that consumers can also include IUsdClassesModule for the new definition of FDisplayColorMaterial
 				}
 			);
@@ -43,6 +43,7 @@ namespace UnrealBuildTool.Rules
 					"Slate",
 					"SlateCore",
 					"StaticMeshDescription",
+					"SkeletalMeshDescription"
 				}
 			);
 
@@ -52,6 +53,7 @@ namespace UnrealBuildTool.Rules
 					new string[]
 					{
 						"DesktopPlatform", // For OpenFileDialog/SaveFileDialog
+						"DeveloperSettings", // So that we can un/register the diagnostic delegate when the project settings change
 						"MaterialBaking", // For the BakeMaterials function
 						"MaterialEditor",
 						"MeshUtilities",
@@ -63,6 +65,16 @@ namespace UnrealBuildTool.Rules
 			}
 
 			PrivateDefinitions.Add("SUPPRESS_PER_MODULE_INLINE_FILE"); // This module does not use core's standard operator new/delete overloads
+
+			if (Target.Platform == UnrealTargetPlatform.Win64)
+			{
+				PublicDependencyModuleNames.AddRange(
+					new string[]
+					{
+						"MaterialX"
+					}
+				);
+			}
 		}
 	}
 }

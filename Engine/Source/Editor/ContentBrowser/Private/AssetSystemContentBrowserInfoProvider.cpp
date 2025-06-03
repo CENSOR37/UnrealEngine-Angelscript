@@ -2,18 +2,22 @@
 
 #include "AssetSystemContentBrowserInfoProvider.h"
 
-#if UE_CONTENTBROWSER_NEW_STYLE
 #include "ActorFolder.h"
 #include "ActorFolderDesc.h"
+#include "Algo/Sort.h"
 #include "AssetDefinition.h"
 #include "AssetDefinitionAssetInfo.h"
 #include "AssetDefinitionRegistry.h"
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "AssetToolsModule.h"
 #include "AssetViewTypes.h"
 #include "AutoReimport/AssetSourceFilenameCache.h"
 #include "CollectionManagerModule.h"
+#include "Containers/VersePath.h"
 #include "ContentBrowserDataSource.h"
 #include "ContentBrowserUtils.h"
+#include "IAssetTools.h"
+#include "ICollectionContainer.h"
 #include "ICollectionManager.h"
 #include "Misc/EngineBuildSettings.h"
 
@@ -77,6 +81,17 @@ void FAssetSystemContentBrowserInfoProvider::PopulateAssetInfo(TArray<FAssetDisp
 		}
 		OutAssetDisplayInfo.Add(PathInfo);
 
+		if (ItemAssetData.IsValid() && FAssetToolsModule::GetModule().Get().ShowingContentVersePath())
+		{
+			UE::Core::FVersePath VersePath = ItemAssetData.GetVersePath();
+			if (VersePath.IsValid())
+			{
+				FAssetDisplayInfo& VersePathInfo = OutAssetDisplayInfo.AddDefaulted_GetRef();
+				VersePathInfo.StatusTitle = LOCTEXT("TileViewTooltipVersePath", "Verse Path");
+				VersePathInfo.StatusDescription = FText::FromString(VersePath.ToString());
+			}
+		}
+
 		if (ItemAssetData.IsValid() && ItemAssetData.PackageName != NAME_None)
 		{
 			const FString PackagePathWithinRoot = ContentBrowserUtils::GetPackagePathWithinRoot(ItemAssetData.PackageName.ToString());
@@ -98,14 +113,18 @@ void FAssetSystemContentBrowserInfoProvider::PopulateAssetInfo(TArray<FAssetDisp
 			CookPathLenInfo.StatusTitle = LOCTEXT("TileViewTooltipPathLengthForCookingKey", "Cooking Filepath Length");
 			CookPathLenInfo.StatusDescription = FText::Format(LOCTEXT("TileViewTooltipPathLengthForCookingValue", "{0} / {1}"), FText::AsNumber(PackageNameLengthForCooking), FText::AsNumber(MaxCookPathLen));
 			OutAssetDisplayInfo.Add(CookPathLenInfo);
-
-			if (ItemAssetData.PackageFlags & PKG_NotExternallyReferenceable)
+			
+			if (ItemAssetData.GetAssetAccessSpecifier() == EAssetAccessSpecifier::Public)
 			{
-				PublicStateText = LOCTEXT("PrivateAssetState", "Private");
+				PublicStateText = LOCTEXT("PublicAssetState", "Public");
+			}
+			else if (ItemAssetData.GetAssetAccessSpecifier() == EAssetAccessSpecifier::EpicInternal)
+			{
+				PublicStateText = LOCTEXT("EpicInternalAssetState", "Epic Internal");
 			}
 			else
 			{
-				PublicStateText = LOCTEXT("PublicAssetState", "Public");
+				PublicStateText = LOCTEXT("PrivateAssetState", "Private");
 			}
 		}
 
@@ -164,7 +183,7 @@ void FAssetSystemContentBrowserInfoProvider::PopulateAssetInfo(TArray<FAssetDisp
 
 		// Restriction Info
 		FAssetDisplayInfo RestrictionInfo = FAssetDisplayInfo();
-		RestrictionInfo.IsVisible = PublicStateIcon && bIsPublicAssetUIEnabled && !PublicStateText.IsEmpty() ? EVisibility::Visible : EVisibility::Collapsed;
+		RestrictionInfo.IsVisible = bIsPublicAssetUIEnabled && !PublicStateText.IsEmpty() ? EVisibility::Visible : EVisibility::Collapsed;
 		RestrictionInfo.StatusIcon = PublicStateIcon;
 		RestrictionInfo.StatusTitle = LOCTEXT("Restriction", "Restriction");
 		RestrictionInfo.StatusDescription = PublicStateText;
@@ -196,16 +215,37 @@ void FAssetSystemContentBrowserInfoProvider::PopulateAssetInfo(TArray<FAssetDisp
 		{
 			ICollectionManager& CollectionManager = FCollectionManagerModule::GetModule().Get();
 
-			TArray<FCollectionNameType> CollectionsContainingObject;
-			CollectionManager.GetCollectionsContainingObject(ItemAssetData.ToSoftObjectPath(), CollectionsContainingObject);
+			TArray<TSharedPtr<ICollectionContainer>> CollectionContainers;
+			CollectionManager.GetVisibleCollectionContainers(CollectionContainers);
 
-			if (CollectionsContainingObject.Num() > 0)
+			TArray<FCollectionNameType> CollectionsContainingObject;
+			for (const TSharedPtr<ICollectionContainer>& CollectionContainer : CollectionContainers)
 			{
+				CollectionsContainingObject.Reset();
+				CollectionContainer->GetCollectionsContainingObject(ItemAssetData.ToSoftObjectPath(), CollectionsContainingObject);
+
+				Algo::Sort(CollectionsContainingObject, [](const FCollectionNameType& A, const FCollectionNameType& B)
+					{
+						int32 result = A.Name.Compare(B.Name);
+						return result < 0 || (result == 0 && A.Type < B.Type);
+					});
+
+				bool bAddedCollectionHeader = false;
 				for (const FCollectionNameType& CollectionContainingObject : CollectionsContainingObject)
 				{
 					FCollectionStatusInfo CollectionStatusInfo;
-					if (CollectionManager.GetCollectionStatusInfo(CollectionContainingObject.Name, CollectionContainingObject.Type, CollectionStatusInfo))
+					if (CollectionContainer->GetCollectionStatusInfo(CollectionContainingObject.Name, CollectionContainingObject.Type, CollectionStatusInfo))
 					{
+						if (!bAddedCollectionHeader)
+						{
+							// StatusTitle currently used to add a separator for status, need to be changed in future version to allow more configurability
+							bAddedCollectionHeader = true;
+							FAssetDisplayInfo CollectionHeader = FAssetDisplayInfo();
+							CollectionHeader.StatusTitle = LOCTEXT("CollectionHeaderTitle", "Collection(s)");
+							CollectionHeader.StatusDescription = FText::GetEmpty();
+							OutAssetDisplayInfo.Add(CollectionHeader);
+						}
+
 						FAssetDisplayInfo CollectionInfo = FAssetDisplayInfo();
 						CollectionInfo.StatusTitle = FText::FromName(CollectionContainingObject.Name);
 						CollectionInfo.StatusDescription = FText::AsNumber(CollectionStatusInfo.NumObjects);
@@ -574,4 +614,3 @@ FText FAssetSystemContentBrowserInfoProvider::GetAssetUserDescription() const
 }
 
 #undef LOCTEXT_NAMESPACE
-#endif

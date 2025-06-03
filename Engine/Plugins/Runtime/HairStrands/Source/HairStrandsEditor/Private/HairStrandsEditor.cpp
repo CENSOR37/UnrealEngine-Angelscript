@@ -13,7 +13,9 @@
 #include "ToolMenus.h"
 
 #include "GroomAsset.h"
+#include "GroomAssetThumbnailRenderer.h"
 #include "GroomBindingAsset.h"
+#include "GroomBindingAssetThumbnailRenderer.h"
 #include "GroomBindingDetailsCustomization.h"
 #include "GroomCacheImportOptions.h"
 #include "GroomCacheImportSettingsCustomization.h"
@@ -22,6 +24,7 @@
 #include "GroomCreateBindingOptions.h"
 #include "GroomEditorCommands.h"
 #include "GroomEditorMode.h"
+#include "GroomImportOptions.h"
 #include "GroomPluginSettings.h"
 
 #include "AssetRegistry/AssetRegistryModule.h"
@@ -30,6 +33,7 @@
 #include "ISettingsSection.h"
 #include "ISequencerModule.h"
 #include "Delegates/DelegateCombinations.h"
+#include "ThumbnailRendering/ThumbnailManager.h"
 #include "UObject/UObjectIterator.h"
 
 IMPLEMENT_MODULE(FGroomEditor, HairStrandsEditor);
@@ -121,6 +125,7 @@ void FGroomEditor::StartupModule()
 		PropertyModule.RegisterCustomClassLayout(UGroomComponent::StaticClass()->GetFName(), FOnGetDetailCustomizationInstance::CreateStatic(&FGroomComponentDetailsCustomization::MakeInstance));
 		PropertyModule.RegisterCustomClassLayout(UGroomBindingAsset::StaticClass()->GetFName(), FOnGetDetailCustomizationInstance::CreateStatic(&FGroomBindingDetailsCustomization::MakeInstance));
 		PropertyModule.RegisterCustomClassLayout(UGroomCreateBindingOptions::StaticClass()->GetFName(), FOnGetDetailCustomizationInstance::CreateStatic(&FGroomCreateBindingDetailsCustomization::MakeInstance));
+		PropertyModule.RegisterCustomClassLayout(UGroomHairGroupsMapping::StaticClass()->GetFName(), FOnGetDetailCustomizationInstance::CreateStatic(&FGroomHairGroomRemappingDetailsCustomization::MakeInstance));
 		PropertyModule.RegisterCustomPropertyTypeLayout(FGroomCacheImportSettings::StaticStruct()->GetFName(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FGroomCacheImportSettingsCustomization::MakeInstance));
 	}
 
@@ -146,6 +151,9 @@ void FGroomEditor::StartupModule()
 			GetMutableDefault<UGroomPluginSettings>()
 		);
 	}
+
+	UThumbnailManager::Get().RegisterCustomRenderer(UGroomAsset::StaticClass(), UGroomAssetThumbnailRenderer::StaticClass());
+	UThumbnailManager::Get().RegisterCustomRenderer(UGroomBindingAsset::StaticClass(), UGroomBindingAssetThumbnailRenderer::StaticClass());
 }
 
 void FGroomEditor::ShutdownModule()
@@ -178,6 +186,9 @@ void FGroomEditor::ShutdownModule()
 			PropertyModule->UnregisterCustomClassLayout(UGroomCreateBindingOptions::StaticClass()->GetFName());
 			PropertyModule->UnregisterCustomPropertyTypeLayout(FGroomCacheImportSettings::StaticStruct()->GetFName());
 		}
+
+		UThumbnailManager::Get().UnregisterCustomRenderer(UGroomAsset::StaticClass());
+		UThumbnailManager::Get().UnregisterCustomRenderer(UGroomBindingAsset::StaticClass());
 	}
 
 	if (StyleSet.IsValid())

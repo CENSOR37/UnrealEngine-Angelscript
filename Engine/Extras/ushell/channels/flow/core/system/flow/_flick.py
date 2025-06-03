@@ -147,8 +147,8 @@ class Cmd(object):
 
         # Usage
         args = []
-        print("USAGE:", end="" if short else "\n")
-        print("", "[OPTIONS]", end="")
+        print("Usage:", end=" " if short else "\n  ")
+        print("[--<options>]", end="")
         for arg_name, arg in self.read_args():
             if arg.get_default() is None:
                 print("", arg_name, end="")
@@ -156,10 +156,10 @@ class Cmd(object):
                 print("", f"[{arg_name}]", end="")
             args.append((arg_name, arg.get_desc()))
 
-        if arg_many := self.get_many_arg():
-            print(f" [[--] {arg_many[0]}...]", end="")
-            args.append(("--", f"Delineates where '{arg_many[0]}' starts (optional)"))
-            args.append((arg_many[0], arg_many[1].get_desc()))
+        for arg_name, arg, with_sep in self.read_many_args():
+            prefix = "-- " if with_sep else ""
+            print(f" [{prefix}{arg_name}\u2026]", end="")
+            args.append((arg_name, arg.get_desc()))
         print()
 
         if short:
@@ -171,7 +171,7 @@ class Cmd(object):
             if opt.needs_param():
                 value = opt.get_value()
                 if value is None:
-                    opt_name += " " + opt.get_type().__name__.upper()
+                    opt_name += "=" + opt.get_type().__name__.upper()
                 else:
                     opt_name += f"[={opt.get_type().__name__.upper()}]"
             opts.append(("--" + opt_name, opt.get_desc()))
@@ -180,24 +180,24 @@ class Cmd(object):
         # Output
         col_a = 0 if not args else max(len(x[0]) for x in args)
         col_o = max(len(x[0]) for x in opts)
-        col_0 = max(col_a, col_o)
+        col_0 = max(col_a, col_o) + 6
 
         import textwrap
-        width = max(40, 80 - col_0 - 4) # 3 = leader + separator = 2 + 2
+        width = max(40, 80 - col_0) # n = leader + dots = 2 + 4
         def print_param(name, desc):
-            print("  %-*s  " % (col_0, name), end="")
+            print(" ", name, "." * (col_0 - 4 - len(name)), end=" ")
             leader = ""
-            wrapper = textwrap.TextWrapper(width=width, subsequent_indent="  ")
+            wrapper = textwrap.TextWrapper(width=width)
             for line in wrapper.wrap(desc):
                 print(leader, line, sep="")
-                leader = leader or (" " * (col_0 + 4))
+                leader = leader or (" " * col_0)
 
         if args:
-            print("\nARGS:")
+            print("\nArguments:")
             for name, desc in args:
                 print_param(name, desc)
 
-        print("\nOPTIONS:")
+        print("\nOptions:")
         for name, desc in opts:
             print_param(name, desc)
 
@@ -260,43 +260,78 @@ class Cmd(object):
                 positionals.append(arg)
 
         # Parse Args
-        index = -1
+        sep_encountered = False
         cmd_arg = None
         cmd_args = self.read_args()
-        for index, (arg_name, cmd_arg) in enumerate(cmd_args):
-            if index >= len(positionals):
+        for arg_name, cmd_arg in cmd_args:
+            if not positionals:
                 return iter(((arg_name, cmd_arg), *cmd_args))
 
-            in_arg = positionals[index]
-            if in_arg == "--":
+            in_arg = positionals.pop(0)
+            if sep_encountered := (in_arg == "--"):
                 break
 
             result[arg_name] = (cmd_arg.cast_value(in_arg), False)
-        index += 1
 
-        # Trim off a leading "--"
-        if len(positionals) > index and positionals[index] == "--":
-            index += 1
+            if positionals and (sep_encountered := positionals[0] == "--"):
+                positionals.pop(0)
+                break
 
-        # Is there a many-arg sink for what remains?
-        many_cmd_arg = self.get_many_arg()
-        if many_cmd_arg:
-            arg_name, cmd_arg = many_cmd_arg
-            result[arg_name] = (tuple(positionals[index:]), len(positionals[index:]) == 0)
-            return iter(((arg_name, cmd_arg),))
+        # Are there any many-arg sinks for what remains?
+        cmd_many_arg = None
+        for arg_name, cmd_many_arg, sep_expected in self.read_many_args():
+            if sep_expected and not sep_encountered:
+                if positionals:
+                    raise ValueError(positionals)
+                break
+
+            if not positionals:
+                return iter(((arg_name, cmd_many_arg),))
+
+            sep_encountered = False
+            pieces = []
+            while positionals:
+                in_arg = positionals.pop(0)
+                if sep_encountered := (in_arg == "--"):
+                    break
+                pieces.append(in_arg)
+
+            result[arg_name] = (tuple(pieces), False)
+
+            if not sep_encountered and not positionals:
+                break
+
+        if cmd_many_arg is not None:
+            if positionals:
+                result[arg_name] = (
+                    (*result[arg_name][0], "--", *positionals),
+                    False
+                )
+            return iter(((arg_name, cmd_many_arg),))
 
         # Check if there's anything left unparsed
-        if positionals[index:]:
-            raise ValueError(positionals[index:])
+        if positionals:
+            raise ValueError(positionals)
 
     def read_args(self):
         yield from self._read_argopts(_Arg)
 
+    def read_many_args(self):
+        arg_num = sum(1 for x in self.read_args())
+
+        it = self._read_argopts(_ManyArg)
+        staged = next(it, None)
+        if staged is None:
+            return
+        with_sep = False
+        for arg in it:
+            yield *staged, with_sep
+            staged = arg
+            with_sep = True
+        yield *staged, bool(arg_num > 0)
+
     def read_opts(self):
         yield from self._read_argopts(_Opt)
-
-    def get_many_arg(self):
-        return next(self._read_argopts(_ManyArg), None)
 
     @classmethod
     def get_name(self):

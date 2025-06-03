@@ -12,11 +12,17 @@
 #include "MovieSceneTracksComponentTypes.h"
 #include "Systems/MovieScenePropertyInstantiator.h"
 
+#define LOCTEXT_NAMESPACE "EulerTransformPropertyTrackEditor"
+
 TSharedRef<ISequencerTrackEditor> FEulerTransformPropertyTrackEditor::CreateTrackEditor( TSharedRef<ISequencer> InSequencer )
 {
 	return MakeShareable( new FEulerTransformPropertyTrackEditor( InSequencer ) );
 }
 
+FText FEulerTransformPropertyTrackEditor::GetDisplayName() const
+{
+	return LOCTEXT("EulerTransformPropertyTrackEditor_DisplayName", "Euler Transform Property");
+}
 
 TSharedRef<ISequencerSection> FEulerTransformPropertyTrackEditor::MakeSectionInterface(UMovieSceneSection& SectionObject, UMovieSceneTrack& Track, FGuid ObjectBinding)
 {
@@ -41,15 +47,15 @@ TSharedPtr<SWidget> FEulerTransformPropertyTrackEditor::BuildOutlinerEditWidget(
 		return MenuBuilder.MakeWidget();
 	};
 
-	return UE::Sequencer::MakeAddButton(NSLOCTEXT("FEulerTransformPropertyTrackEditor", "AddSection", "Section"), FOnGetContent::CreateLambda(SubMenuCallback), Params.ViewModel);
+	return UE::Sequencer::MakeAddButton(LOCTEXT("AddSection", "Section"), FOnGetContent::CreateLambda(SubMenuCallback), Params.ViewModel);
 }
 
 
-void FEulerTransformPropertyTrackEditor::ProcessKeyOperation(FFrameNumber InKeyTime, const UE::Sequencer::FKeyOperation& Operation, ISequencer& InSequencer)
+void FEulerTransformPropertyTrackEditor::ProcessKeyOperation(FFrameNumber InKeyTime, const UE::Sequencer::FKeyOperation& Operation, ISequencer& InSequencer, TArray<UE::Sequencer::FAddKeyResult>* OutResults)
 {
 	using namespace UE::Sequencer;
 
-	auto Iterator = [this, InKeyTime, &Operation, &InSequencer](UMovieSceneTrack* Track, TArrayView<const UE::Sequencer::FKeySectionOperation> Operations)
+	auto Iterator = [this, InKeyTime, &Operation, &InSequencer, OutResults](UMovieSceneTrack* Track, TArrayView<const UE::Sequencer::FKeySectionOperation> Operations)
 	{
 		FGuid ObjectBinding = Track->FindObjectBindingGuid();
 		if (ObjectBinding.IsValid())
@@ -58,24 +64,26 @@ void FEulerTransformPropertyTrackEditor::ProcessKeyOperation(FFrameNumber InKeyT
 			{
 				if (UObject* Object = WeakObject.Get())
 				{
-					this->ProcessKeyOperation(Object, Operations, InSequencer, InKeyTime);
+					this->ProcessKeyOperation(Object, Operations, InSequencer, InKeyTime, OutResults);
 					return;
 				}
 			}
 		}
 
 		// Default behavior
-		FKeyOperation::ApplyOperations(InKeyTime, Operations, ObjectBinding, InSequencer);
+		FKeyOperation::ApplyOperations(InKeyTime, Operations, ObjectBinding, InSequencer, OutResults);
 	};
 
 	Operation.IterateOperations(Iterator);
 }
 
 
-void FEulerTransformPropertyTrackEditor::ProcessKeyOperation(UObject* ObjectToKey, TArrayView<const UE::Sequencer::FKeySectionOperation> SectionsToKey, ISequencer& InSequencer, FFrameNumber KeyTime)
+void FEulerTransformPropertyTrackEditor::ProcessKeyOperation(UObject* ObjectToKey, TArrayView<const UE::Sequencer::FKeySectionOperation> SectionsToKey, ISequencer& InSequencer, FFrameNumber KeyTime, TArray<UE::Sequencer::FAddKeyResult>* OutResults)
 {
 	using namespace UE::MovieScene;
 	using namespace UE::Sequencer;
+
+	TArray<FAddKeyResult> Results;
 
 	FMovieSceneSequenceID SequenceID = GetSequencer()->GetFocusedTemplateID();
 	const FMovieSceneRootEvaluationTemplateInstance& EvaluationTemplate = GetSequencer()->GetEvaluationTemplate();
@@ -138,11 +146,20 @@ void FEulerTransformPropertyTrackEditor::ProcessKeyOperation(UObject* ObjectToKe
 
 					double Value = RecomposedTransform[Handle.GetChannelIndex()];
 					EMovieSceneKeyInterpolation Interpolation = GetInterpolationMode(Channel, KeyTime, InSequencer.GetKeyInterpolation());
-					AddKeyToChannel(Channel, KeyTime, Value, Interpolation);
+					FKeyHandle KeyHandle = AddKeyToChannel(Channel, KeyTime, Value, Interpolation);
+					
+					FAddKeyResult Result;
+					Result.KeyArea = KeyArea;
+					Result.KeyHandle = KeyHandle;
+					Results.Add(Result);
 				}
 				else
 				{
-					KeyArea->AddOrUpdateKey(KeyTime, FGuid(), InSequencer);
+					FKeyHandle KeyHandle = KeyArea->AddOrUpdateKey(KeyTime, FGuid(), InSequencer);
+					FAddKeyResult Result;
+					Result.KeyArea = KeyArea;
+					Result.KeyHandle = KeyHandle;
+					Results.Add(Result);
 				}
 			}
 		}
@@ -241,3 +258,5 @@ FEulerTransform FEulerTransformPropertyTrackEditor::RecomposeTransform(const FEu
 
 	return InTransform;
 }
+
+#undef LOCTEXT_NAMESPACE

@@ -39,12 +39,12 @@ struct FMeshDrawCommandPassStats
 {
 	friend class FMeshDrawCommandStatsManager;
 	
-	FName PassName;										//< Name of the pass
+	const TCHAR* PassName;										//< Name of the pass
 	bool bBuildRenderingCommandsCalled = false;			//< Have the final render commands been build and is the passed used
 	TArray<FVisibleMeshDrawCommandStatsData> DrawData;	//< All the draw commands
 	TSet<FRHIBuffer*> CustomIndirectArgsBuffers;		//< Set of all the custom indirect args used by the draw commands - needs manual readback requests
 
-	FMeshDrawCommandPassStats(FName InPassName) : PassName(InPassName)
+	FMeshDrawCommandPassStats(const TCHAR* InPassName) : PassName(InPassName)
 	{
 	}
 
@@ -74,7 +74,7 @@ public:
 	FMeshDrawCommandStatsManager();
 
 	/** Create the pass stats - object will only be returned when stat collection for this frame is enabled */
-	FMeshDrawCommandPassStats* CreatePassStats(FName PassName);
+	FMeshDrawCommandPassStats* CreatePassStats(const TCHAR* PassName);
 	/** Queue readback from GPU for given RDG managed indirect arg buffer */
 	FRHIGPUBufferReadback* QueueDrawRDGIndirectArgsReadback(FRDGBuilder& GraphBuilder, FRDGBuffer* DrawIndirectArgsRDG);
 	/** Queue readback from GPU for all custom indirect args buffers used in current frame */
@@ -169,8 +169,10 @@ private:
 	struct FCollectionCategory
 	{
 		FName Name;					// User supplied name for this category
+		FString PassFriendlyName;	// Pipe delimited names of the passes for this category (FString because append to it as it's being created)
 		TSet<FName> Passes;			// Passes this category cares about
 		TSet<FName> LinkedNames;	// LinkedStats this collection cares about
+		int32 PrimitiveBudget;		// Budget for this category
 	};
 
 	struct FStatCollection
@@ -193,7 +195,7 @@ private:
 
 		TArray<FCollectionCategory> Categories;
 		TMap<FName, TArray<int>> StatToCategoryIndices;
-		TMap<FName, FString> CategoryPassFriendlyNames; //< Pipe delimited passes tracked by this category, used for on screen display
+		FCollectionCategory Untracked;
 		int32 PrimitiveBudget;
 	};
 

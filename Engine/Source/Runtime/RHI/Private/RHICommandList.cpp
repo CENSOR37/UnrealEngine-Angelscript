@@ -4,15 +4,19 @@
 #include "Misc/App.h"
 #include "Async/TaskGraphInterfaces.h"
 #include "Containers/ConsumeAllMpmcQueue.h"
+#include "Containers/ResourceArray.h"
 #include "RHI.h"
 #include "ProfilingDebugging/CsvProfiler.h"
+#include "ProfilingDebugging/MemoryTrace.h"
 #include "GenericPlatform/GenericPlatformCrashContext.h"
 #include "RHIBreadcrumbs.h"
 #include "RHIResourceReplace.h"
 #include "RHIContext.h"
 #include "RHIFwd.h"
 #include "RHITransition.h"
+#include "Stats/StatsSystem.h"
 #include "Stats/StatsTrace.h"
+#include "Stats/ThreadIdleStats.h"
 #include "HAL/PlatformMisc.h"
 
 CSV_DEFINE_CATEGORY_MODULE(RHI_API, RHITStalls, false);
@@ -83,10 +87,10 @@ static TAutoConsoleVariable<int32> CVarRHICmdBufferWriteLocks(
 	1,
 	TEXT("Only relevant with an RHI thread. Debugging option to diagnose problems with buffered locks."));
 
-static TAutoConsoleVariable<int32> CVarRHICmdMaxOutstandingMemoryBeforeFlush(
-	TEXT("r.RHICmdMaxOutstandingMemoryBeforeFlush"),
-	256,
-	TEXT("In kilobytes. The amount of outstanding memory before the RHI will force a flush. This should generally be set high enough that it doesn't happen on typical frames."));
+static TAutoConsoleVariable<int32> CVarRHICmdMaxAccelerationStructureBuildScratchSize(
+	TEXT("r.RHICmd.MaxAccelerationStructureBuildScratchSize"),
+	-1,
+	TEXT("Set the maximum size in bytes of scratch buffer used for acceleration structures build. Setting it to 0 will serialize all builds. (default 2GB)"));
 
 FAutoConsoleTaskPriority CPrio_SceneRenderingTask(
 	TEXT("TaskGraph.TaskPriorities.SceneRenderingTask"),
@@ -94,6 +98,8 @@ FAutoConsoleTaskPriority CPrio_SceneRenderingTask(
 	ENamedThreads::NormalThreadPriority,
 	ENamedThreads::HighTaskPriority
 );
+
+extern TAutoConsoleVariable<int32> GProfileGPUTransitions;
 
 DECLARE_CYCLE_STAT(TEXT("Parallel Translate"),                 STAT_ParallelTranslate,      STATGROUP_RHICMDLIST);
 DECLARE_CYCLE_STAT(TEXT("RHI Thread Parallel Translate Wait"), STAT_ParallelTranslateWait,  STATGROUP_RHICMDLIST);
@@ -161,6 +167,58 @@ FRHICommandListBase::~FRHICommandListBase()
 #endif
 }
 
+void FRHICommandListBase::InsertParallelRenderPass_Base(TSharedPtr<FRHIParallelRenderPassInfo> const& InInfo, TArray<FRHISubCommandList*>&& SubCommandLists)
+{
+	ERHIPipeline CurrentPipelines = ActivePipelines;
+
+	bool bRequiresWait = GRHIParallelRHIExecuteChildWait || GRHIParallelRHIExecuteParentWait;
+	
+	// Finish current command list with the start of the parallel RP
+	if(bRequiresWait)
+	{
+		ParallelRenderPassBegin = InInfo;
+	}
+	
+	EnqueueLambda([InInfo](FRHICommandListBase& ExecutingCmdList)
+	{
+		ExecutingCmdList.GetContext().RHIBeginParallelRenderPass(InInfo, InInfo->PassName);
+	});
+
+	FinishRecording();
+
+	// Split the RHICmdList by moving the current commands into a new instance on the heap, and reconstructing 'this'.
+	{
+		FRHICommandListBase* HeapCmdList = new FRHICommandListBase(MoveTemp(*this));
+
+		(this)->~FRHICommandListBase();
+		new (this) FRHICommandListBase(HeapCmdList->PersistentState);
+
+		AttachedCmdLists.Add(HeapCmdList);
+	}
+
+	// Enqueue the children
+	for (FRHISubCommandList* SubCmdList : SubCommandLists)
+	{
+		// All provided sub command lists must have the same parallel RP info struct.
+		check(SubCmdList->SubRenderPassInfo == InInfo);
+		AttachedCmdLists.Add(SubCmdList);
+	}
+
+	// Restore the pipelines we had active
+	ActivatePipelines(CurrentPipelines);
+
+	// Start the new RHICmdList with the end of the parallel render pass.
+	if(bRequiresWait)
+	{	
+		ParallelRenderPassEnd = InInfo;
+	}
+	
+	EnqueueLambda([](FRHICommandListBase& ExecutingCmdList)
+	{
+		ExecutingCmdList.GetContext().RHIEndParallelRenderPass();
+	});
+}
+
 const int32 FRHICommandListBase::GetUsedMemory() const
 {
 	return MemManager.GetByteCount();
@@ -168,19 +226,48 @@ const int32 FRHICommandListBase::GetUsedMemory() const
 
 void FRHICommandListBase::AddDispatchPrerequisite(const FGraphEventRef& Prereq)
 {
-	// Forward the prereq to a lambda on the command list and wait for it during translation.
-	// No need to delay translating the earlier commands in this command list.
-	EnqueueLambda(TEXT("AddDispatchPrerequisite"), [Prereq = Prereq](FRHICommandListBase& ExecutingCmdList)
-	{
-		if (!Prereq->IsComplete())
+// FORT-850657, FORT-859082
+#if PLATFORM_ANDROID || PLATFORM_MAC
+	DispatchEvent->DontCompleteUntil(Prereq);
+#else
+		// Forward the prereq to a lambda on the command list and wait for it during translation.
+		// No need to delay translating the earlier commands in this command list.
+		EnqueueLambda(TEXT("AddDispatchPrerequisite"), [Prereq = Prereq](FRHICommandListBase& ExecutingCmdList)
 		{
-			Prereq->Wait();
-		}
-	});
+			if (!Prereq->IsComplete())
+			{
+				Prereq->Wait();
+			}
+		});
+#endif
 }
 
 void FRHICommandListBase::FinishRecording()
 {
+	checkf(IsImmediate() || PersistentState.CurrentFenceScope == nullptr, TEXT("Finished recording with an open RHI fence scope."));
+
+	if (PersistentState.CurrentFenceScope && PersistentState.CurrentFenceScope->bFenceRequested)
+	{
+		PersistentState.CurrentFenceScope->bFenceRequested = false;
+		RHIThreadFence(true);
+	}
+
+	if (PendingBufferUploads.Num() > 0)
+	{
+		FStringBuilderBase BufferList;
+
+		for (const FRHIBuffer* Buffer : PendingBufferUploads)
+		{
+			if (BufferList.Len() > 0)
+			{
+				BufferList.Append(TEXT(", "));
+			}
+			BufferList.Append(Buffer->GetName().ToString());
+		}
+
+		UE_LOG(LogRHI, Fatal, TEXT("Detected pending buffer uploads on RHICmdList submission: %s"), BufferList.ToString());
+	}
+
 	// "Complete" the dispatch event.
 	DispatchEvent->DispatchSubsequents();
 }
@@ -236,8 +323,10 @@ void FRHICommandListBase::AttachBreadcrumbSubTree(FRHIBreadcrumbAllocator& Alloc
 
 void FRHICommandListBase::ActivatePipelines(ERHIPipeline Pipelines)
 {
+#if DO_CHECK
 	checkf(IsTopOfPipe() || Bypass(), TEXT("Cannot be called from the bottom of pipe."));
 	checkf(Pipelines == ERHIPipeline::None || EnumHasAllFlags(AllowedPipelines, Pipelines), TEXT("At least one of the specified pipelinea are not allowed on this RHI command list."));
+#endif
 
 	if (ActivePipelines == Pipelines)
 	{
@@ -311,10 +400,17 @@ void FRHICommandListBase::ActivatePipelines(ERHIPipeline Pipelines)
 			{
 				if (!Context)
 				{
-					// Need to handle the "immediate" context separately.
-					Context = ExecutingCmdList.AllowParallelTranslate()
-						? GDynamicRHI->RHIGetCommandContext(Pipeline, FRHIGPUMask::All()) // This mask argument specifies which contexts are included in an mGPU redirector (we always want all of them).
-						: ::RHIGetDefaultContext();
+					if (ExecutingCmdList.IsSubCommandList())
+					{
+						Context = GDynamicRHI->RHIGetParallelCommandContext(*ExecutingCmdList.SubRenderPassInfo, FRHIGPUMask::All());
+					}
+					else
+					{
+						// Need to handle the "immediate" context separately.
+						Context = ExecutingCmdList.AllowParallelTranslate()
+							? GDynamicRHI->RHIGetCommandContext(Pipeline, FRHIGPUMask::All()) // This mask argument specifies which contexts are included in an mGPU redirector (we always want all of them).
+							: ::RHIGetDefaultContext();
+					}
 				}
 
 				if (bSinglePipeline)
@@ -327,6 +423,8 @@ void FRHICommandListBase::ActivatePipelines(ERHIPipeline Pipelines)
 
 			case ERHIPipeline::AsyncCompute:
 			{
+				checkf(!ExecutingCmdList.IsSubCommandList(), TEXT("Sub command lists are only allowed to use the graphics pipe."));
+
 				if (!Context)
 				{
 					Context = GDynamicRHI->RHIGetCommandContext(Pipeline, FRHIGPUMask::All()); // This mask argument specifies which contexts are included in an mGPU redirector (we always want all of them).
@@ -562,7 +660,7 @@ void FRHICommandListExecutor::FTaskPipe::Execute(FTask* Task, FGraphEventRef con
 {
 	struct FParallelThreadScope
 	{
-		FOptionalTaskTagScope TaskTag;
+		FTaskTagScope TaskTag;
 		FParallelThreadScope()
 			: TaskTag(ETaskTag::EParallelRhiThread)
 		{}
@@ -573,7 +671,7 @@ void FRHICommandListExecutor::FTaskPipe::Execute(FTask* Task, FGraphEventRef con
 		// This lock is used to implement StallRHIThread()
 		FScopeLock StallCSLock;
 
-		TOptional<FOptionalTaskTagScope> TaskTag;
+		TOptional<FTaskTagScope> TaskTag;
 
 		// Task threads acting as the RHI thread must take ownership of the RHI before calling platform APIs.
 		TOptional<FScopedRHIThreadOwnership> ThreadOwnershipScope;
@@ -664,11 +762,9 @@ FRHICommandListExecutor::FTaskPipe* FRHICommandListExecutor::EnqueueDispatchTask
 	return &DispatchPipe;
 }
 
-FRHICommandListExecutor::FTaskPipe* FRHICommandListExecutor::FTranslateState::EnqueueTranslateTask(FGraphEventArray&& Prereqs, TFunction<void()>&& Lambda)
+FRHICommandListExecutor::FTaskPipe* FRHICommandListExecutor::FTranslateState::GetTranslateTaskPipe(ENamedThreads::Type& NamedThread)
 {
-	// This is called on the dispatch thread
-
-	ENamedThreads::Type NamedThread = ENamedThreads::AnyHiPriThreadHiPriTask;
+	NamedThread = ENamedThreads::AnyHiPriThreadHiPriTask;
 	FTaskPipe* Pipe = &TranslatePipe;
 
 	if (!GRHICommandList.AllowParallel())
@@ -681,6 +777,15 @@ FRHICommandListExecutor::FTaskPipe* FRHICommandListExecutor::FTranslateState::En
 		NamedThread = ENamedThreads::RHIThread;
 		Pipe = &GRHICommandList.RHIThreadPipe;
 	}
+	
+	return Pipe;
+}
+
+FRHICommandListExecutor::FTaskPipe* FRHICommandListExecutor::FTranslateState::EnqueueTranslateTask(FGraphEventArray&& Prereqs, TFunction<void()>&& Lambda)
+{
+	// This is called on the dispatch thread
+	ENamedThreads::Type NamedThread = ENamedThreads::AnyHiPriThreadHiPriTask;
+	FTaskPipe* Pipe = GetTranslateTaskPipe(NamedThread);
 
 	Pipe->Enqueue(NamedThread, MoveTemp(Prereqs), MoveTemp(Lambda));
 	return Pipe;
@@ -698,10 +803,68 @@ FRHICommandListExecutor::FTaskPipe* FRHICommandListExecutor::EnqueueSubmitTask(F
 	return &RHIThreadPipe;
 }
 
-void FRHICommandListExecutor::FSubmitState::FinalizeCurrent()
+FGraphEventRef FRHICommandListExecutor::FSubmitState::FinalizeCurrent()
 {
-	TranslateEvents.Add(CurrentTranslateJob->Finalize());
+	FGraphEventRef Event = CurrentTranslateJob->Finalize();
+	
+	TranslateEvents.Add(Event);
 	CurrentTranslateJob = nullptr;
+	
+	return Event;
+}
+
+bool FRHICommandListExecutor::FSubmitState::ShouldSplitTranslateJob(FRHICommandListBase* CmdList)
+{
+	//
+	// Determine if the current translate batch should be closed, i.e.:
+	//    - We've exceeded the threshold number of RHI commands.
+	//    - The next command list requires single-threaded execution, but we're in a parallel batch.
+	//
+	
+	bool bShouldSplitParallel = bAllowSingleParallelCombine
+			? CurrentTranslateJob->bParallel && !CmdList->AllowParallelTranslate() // Only start a new translate job if we were parallel, but the new command list requires single thread.
+			: CurrentTranslateJob->bParallel !=  CmdList->AllowParallelTranslate(); // Always start a new translate job if bParallel is different. Avoids batching parallel work into single thread translates.
+	
+	bool bShouldSplitForThreshold = MaxCommandsPerTranslate  < 0 ? true  :
+									MaxCommandsPerTranslate == 0 ? false :
+									(CurrentTranslateJob->NumCommands + CmdList->NumCommands) > uint32(MaxCommandsPerTranslate);
+	
+	bool bShouldSplitForParentChild = 	(CmdList->IsSubCommandList() && !CurrentTranslateJob->bUsingSubCmdLists) ||
+										(!CmdList->IsSubCommandList() && CurrentTranslateJob->bUsingSubCmdLists);
+	
+	return bShouldSplitParallel || bShouldSplitForThreshold || bShouldSplitForParentChild;
+}
+
+void FRHICommandListExecutor::FSubmitState::ConditionalSplitTranslateJob(FRHICommandListBase* CmdList)
+{
+	if (CurrentTranslateJob && ShouldSplitTranslateJob(CmdList))
+	{
+		bool bAddChildWait = CurrentTranslateJob->bUsingSubCmdLists && GRHIParallelRHIExecuteChildWait; 
+		bool bAddParentWait = !CurrentTranslateJob->bUsingSubCmdLists && CmdList->IsSubCommandList() && GRHIParallelRHIExecuteParentWait;
+		FGraphEventRef Event = FinalizeCurrent();
+		
+		if (bAddChildWait)
+		{
+			ChildGraphEvents.Add(Event);
+		}
+		else if (bAddParentWait)
+		{
+			BeginGraphEvent = Event;
+		}
+	}
+	
+	if (!CurrentTranslateJob)
+	{
+		// Start a new translate job
+		CurrentTranslateJob = TranslateJobs.Emplace_GetRef(MakeUnique<FTranslateState>()).Get();
+		CurrentTranslateJob->bParallel = CmdList->AllowParallelTranslate();
+		CurrentTranslateJob->bUsingSubCmdLists = CmdList->IsSubCommandList();
+	}
+
+	check(CurrentTranslateJob->bShouldFinalize);
+	CurrentTranslateJob->bShouldFinalize = !(GRHIParallelRHIExecuteChildWait && CmdList->ParallelRenderPassBegin.IsValid());
+
+	CurrentTranslateJob->NumCommands += CmdList->NumCommands;
 }
 
 void FRHICommandListExecutor::FSubmitState::Dispatch(FRHICommandListBase* CmdList)
@@ -713,37 +876,10 @@ void FRHICommandListExecutor::FSubmitState::Dispatch(FRHICommandListBase* CmdLis
 	CmdList->CPUBreadcrumbState.bEmitBreadcrumbs = bEmitBreadcrumbs;
 #endif
 
-	if (CurrentTranslateJob)
-	{
-		//
-		// Determine if the current translate batch should be closed, i.e.:
-		//    - We've exceeded the threshold number of RHI commands.
-		//    - The next command list requires single-threaded execution, but we're in a parallel batch.
-		//
-		if ((bAllowSingleParallelCombine
-				? CurrentTranslateJob->bParallel && !CmdList->AllowParallelTranslate() // Only start a new translate job if we were parallel, but the new command list requires single thread.
-				: CurrentTranslateJob->bParallel !=  CmdList->AllowParallelTranslate() // Always start a new translate job if bParallel is different. Avoids batching parallel work into single thread translates.
-			) || (
-				MaxCommandsPerTranslate  < 0 ? true  :
-				MaxCommandsPerTranslate == 0 ? false :
-				(CurrentTranslateJob->NumCommands + CmdList->NumCommands) > uint32(MaxCommandsPerTranslate)
-			))
-		{
-			FinalizeCurrent();
-		}
-	}
-
-	if (!CurrentTranslateJob)
-	{
-		// Start a new translate job
-		CurrentTranslateJob = TranslateJobs.Emplace_GetRef(MakeUnique<FTranslateState>()).Get();
-		CurrentTranslateJob->bParallel = CmdList->AllowParallelTranslate();
-	}
-
-	CurrentTranslateJob->NumCommands += CmdList->NumCommands;
+	ConditionalSplitTranslateJob(CmdList);	
 
 	{
-	#if WITH_RHI_BREADCRUMBS
+#if WITH_RHI_BREADCRUMBS
 		// Fixup unknown breadcrumb parents
 		for (FRHIBreadcrumbNode* Node : CmdList->CPUBreadcrumbState.UnknownParentList.IterateAndUnlink())
 		{
@@ -825,9 +961,9 @@ void FRHICommandListExecutor::FSubmitState::Dispatch(FRHICommandListBase* CmdLis
 			CmdList->CPUBreadcrumbState.Current = CPUFirst;
 			CmdList->PersistentState.LocalBreadcrumb = CPUFirst;
 		}
-	#endif // WITH_RHI_BREADCRUMBS
+#endif // WITH_RHI_BREADCRUMBS
 
-	#if HAS_GPU_STATS
+#if HAS_GPU_STATS
 		CmdList->InitialDrawStatsCategory = GRHICommandList.CurrentDrawStatsCategory;
 
 		if (CmdList->PersistentState.CurrentDrawStatsCategory.IsSet())
@@ -836,13 +972,34 @@ void FRHICommandListExecutor::FSubmitState::Dispatch(FRHICommandListBase* CmdLis
 		}
 
 		CmdList->PersistentState.CurrentDrawStatsCategory = CmdList->InitialDrawStatsCategory;
-	#endif
+#endif
 
 		FGraphEventArray Prereqs;
 		if (!CmdList->AllowParallelTranslate())
 		{
 			// Wait for all previous translate jobs to complete
 			Prereqs = MoveTemp(TranslateEvents);
+		}
+		
+		// Handle adding prerequisites for Parent end waiting on children
+		if (CmdList->ParallelRenderPassEnd.IsValid())
+		{
+			if (GRHIParallelRHIExecuteChildWait)
+			{
+				Prereqs = TranslateEvents;
+				
+				Prereqs.Add(BeginGraphEvent);
+				Prereqs.Append(ChildGraphEvents);
+			}
+			
+			ChildGraphEvents.Empty();
+			BeginGraphEvent = nullptr;
+		}
+		else if (CmdList->IsSubCommandList() && GRHIParallelRHIExecuteParentWait)
+		{
+			// Children need to wait on the parent begin
+			Prereqs = TranslateEvents;
+			Prereqs.Add(BeginGraphEvent);
 		}
 
 		// Also wait for the previous mutate fence (blocks future translates until the fence has signalled).
@@ -876,18 +1033,36 @@ void FRHICommandListExecutor::FSubmitState::Dispatch(FRHICommandListBase* CmdLis
 
 void FRHICommandListExecutor::FTranslateState::Translate(FRHICommandListBase* CmdList)
 {
-	// Apply the current translate job's contexts to the command list
-	for (ERHIPipeline Pipeline : MakeFlagsRange(ERHIPipeline::All))
+	if (CmdList->ParallelRenderPassEnd)
 	{
-		if (!CmdList->Contexts[Pipeline])
-		{
-			CmdList->Contexts[Pipeline] = PipelineStates[Pipeline].Context;
-		}
-	}
+		// Retrieve the contexts from the previous parent cmdlist.
 
-	if(!CmdList->UploadContext)
+	#if DO_CHECK
+		check(!CmdList->UploadContext);
+		for (auto const& Context : CmdList->Contexts)
+		{
+			check(!Context);
+		}
+	#endif
+
+		CmdList->Contexts = CmdList->ParallelRenderPassEnd->Contexts;
+		CmdList->UploadContext = CmdList->ParallelRenderPassEnd->UploadContext;
+	}
+	else
 	{
-		CmdList->UploadContext = UploadContextState;
+		// Apply the current translate job's contexts to the command list
+		for (ERHIPipeline Pipeline : MakeFlagsRange(ERHIPipeline::All))
+		{
+			if (!CmdList->Contexts[Pipeline])
+			{
+				CmdList->Contexts[Pipeline] = PipelineStates[Pipeline].Context;
+			}
+		}
+
+		if(!CmdList->UploadContext)
+		{
+			CmdList->UploadContext = UploadContextState;
+		}
 	}
 	
 	CmdList->ActivePipelines = ERHIPipeline::None;
@@ -932,6 +1107,13 @@ void FRHICommandListExecutor::FTranslateState::Translate(FRHICommandListBase* Cm
 #endif
 	DrawStats.Accumulate(CmdList->DrawStats);
 
+	if (CmdList->ParallelRenderPassBegin && !bShouldFinalize)
+	{
+		// Forward the acquired contexts to the next chain
+		CmdList->ParallelRenderPassBegin->UploadContext = CmdList->UploadContext;
+		CmdList->ParallelRenderPassBegin->Contexts = CmdList->Contexts;
+	}
+
 	delete CmdList;
 }
 
@@ -941,7 +1123,7 @@ FGraphEventRef FRHICommandListExecutor::FTranslateState::Finalize()
 		[this]()
 		{
 			SCOPED_NAMED_EVENT(RHI_Finalize, FColor::White);
-
+		
 			TRHIPipelineArray<IRHIPlatformCommandList*> PlatformCommandLists {InPlace, nullptr};
 			FDynamicRHI::FRHIFinalizeContextArgs FinalizeArgs;
 			for (auto& State : PipelineStates)
@@ -952,18 +1134,26 @@ FGraphEventRef FRHICommandListExecutor::FTranslateState::Finalize()
 				}
 			}
 		
-			if(GDynamicRHI)
+			if (GDynamicRHI)
 			{
 				FinalizeArgs.UploadContext = UploadContextState;
 				
-				GDynamicRHI->RHIFinalizeContext(MoveTemp(FinalizeArgs), PlatformCommandLists);
-				
-				for (ERHIPipeline Pipeline : MakeFlagsRange(ERHIPipeline::All))
+				if (bUsingSubCmdLists)
 				{
-					auto& State = PipelineStates[Pipeline]; 
-					if (State.Context)
+					auto& State = PipelineStates[ERHIPipeline::Graphics];
+					State.FinalizedCmdList = GDynamicRHI->RHIFinalizeParallelContext(State.Context);
+				}
+				else
+				{
+					GDynamicRHI->RHICloseTranslateChain(MoveTemp(FinalizeArgs), PlatformCommandLists, bShouldFinalize);
+
+					for (ERHIPipeline Pipeline : MakeFlagsRange(ERHIPipeline::All))
 					{
-						State.FinalizedCmdList = PlatformCommandLists[Pipeline];
+						auto& State = PipelineStates[Pipeline];
+						if (State.Context)
+						{
+							State.FinalizedCmdList = PlatformCommandLists[Pipeline];
+						}
 					}
 				}
 			}
@@ -1073,9 +1263,12 @@ void FRHICommandListExecutor::FSubmitState::Submit(const FSubmitArgs& Args)
 		FDynamicRHI::FRHIEndFrameArgs EndFrameArgs
 		{
 			.FrameNumber = GRHICommandList.FrameNumber++,
-#if WITH_RHI_BREADCRUMBS
-			.GPUBreadcrumbs = Args.GPUBreadcrumbs
-#endif
+		#if WITH_RHI_BREADCRUMBS
+			.GPUBreadcrumbs = Args.GPUBreadcrumbs,
+		#endif
+		#if STATS
+			.StatsFrame = Args.StatsFrame,
+		#endif
 		};
 
 		GDynamicRHI->RHIEndFrame(EndFrameArgs);
@@ -1086,7 +1279,7 @@ void FRHICommandListExecutor::FSubmitState::Submit(const FSubmitArgs& Args)
 	delete this;
 }
 
-RHI_API void FRHICommandListExecutor::Submit(TConstArrayView<FRHICommandListBase*> AdditionalCommandLists, ERHISubmitFlags SubmitFlags)
+RHI_API FGraphEventRef FRHICommandListExecutor::Submit(TConstArrayView<FRHICommandListBase*> AdditionalCommandLists, ERHISubmitFlags SubmitFlags)
 {
 	check(IsInRenderingThread());
 	SCOPED_NAMED_EVENT(RHICmdList_Submit, FColor::White);
@@ -1127,9 +1320,21 @@ RHI_API void FRHICommandListExecutor::Submit(TConstArrayView<FRHICommandListBase
 	}
 
 	TArray<FRHICommandListBase*> AllCmdLists;
-	AllCmdLists.Reserve(AdditionalCommandLists.Num() + 1);
-	AllCmdLists.Add(ImmCmdList);
-	AllCmdLists.Append(AdditionalCommandLists);
+	auto ConsumeCmdList = [&](auto& Recurse, FRHICommandListBase* CmdList) -> void
+	{
+		for (FRHICommandListBase* AttachedCmdList : CmdList->AttachedCmdLists)
+		{
+			Recurse(Recurse, AttachedCmdList);
+		}
+
+		AllCmdLists.Add(CmdList);
+	};
+
+	ConsumeCmdList(ConsumeCmdList, ImmCmdList);
+	for (FRHICommandListBase* CmdList : AdditionalCommandLists)
+	{
+		ConsumeCmdList(ConsumeCmdList, CmdList);
+	}
 
 	//
 	// Submission of RHI command lists involves a chain of "dispatch" tasks.
@@ -1220,8 +1425,23 @@ RHI_API void FRHICommandListExecutor::Submit(TConstArrayView<FRHICommandListBase
 
 	if (EnumHasAnyFlags(SubmitFlags, ERHISubmitFlags::SubmitToGPU))
 	{
+	#if STATS
+		TOptional<int64> LocalStatsFrame;
+		if (EnumHasAnyFlags(SubmitFlags, ERHISubmitFlags::EndFrame))
+		{
+			LocalStatsFrame = UE::Stats::FStats::StatsFrameRT;
+			UE::Stats::FStats::StatsFrameRT.Reset();
+		}
+	#endif
+
 		EnqueueDispatchTask({},
-			[this, State = SubmitState]() mutable
+			[
+				  this
+				, State = SubmitState
+			#if STATS
+				, LocalStatsFrame
+			#endif
+			]() mutable
 			{
 				SCOPED_NAMED_EVENT(RHI_FinalizeAndSubmit, FColor::White);
 
@@ -1229,12 +1449,15 @@ RHI_API void FRHICommandListExecutor::Submit(TConstArrayView<FRHICommandListBase
 				State->FinalizeCurrent();
 
 				FSubmitState::FSubmitArgs Args;
-#if WITH_RHI_BREADCRUMBS
+			#if WITH_RHI_BREADCRUMBS
 				for (ERHIPipeline Pipeline : MakeFlagsRange(ERHIPipeline::All))
 				{
 					Args.GPUBreadcrumbs[Pipeline] = GRHICommandList.Breadcrumbs.GPU[Pipeline].Current;
 				}
-#endif
+			#endif
+			#if STATS
+				Args.StatsFrame = LocalStatsFrame;
+			#endif
 
 				// Submission thread
 				EnqueueSubmitTask(MoveTemp(State->TranslateEvents),
@@ -1293,6 +1516,7 @@ RHI_API void FRHICommandListExecutor::Submit(TConstArrayView<FRHICommandListBase
 #endif
 
 	CommandListImmediate.InitializeImmediateContexts();
+	return CompletionEvent;
 }
 
 void FRHICommandListImmediate::InitializeImmediateContexts()
@@ -1367,6 +1591,12 @@ FGraphEventRef FRHICommandListBase::RHIThreadFence(bool bSetLockFence)
 {
 	checkf(IsTopOfPipe() || Bypass(), TEXT("RHI thread fences only work when recording RHI commands (or in bypass mode)."));
 
+	if (PersistentState.CurrentFenceScope && bSetLockFence)
+	{
+		PersistentState.CurrentFenceScope->bFenceRequested = true;
+		return nullptr;
+	}
+
 	bUsesLockFence |= bSetLockFence;
 
 	if (IsRunningRHIInSeparateThread())
@@ -1395,6 +1625,35 @@ FGraphEventRef FRHICommandListBase::RHIThreadFence(bool bSetLockFence)
 
 	return nullptr;
 }
+
+#if ENABLE_LOW_LEVEL_MEM_TRACKER || UE_MEMORY_TRACE_ENABLED
+void FRHICommandListBase::UpdateAllocationTags(FRHIBuffer* Buffer)
+{
+	bool bNeedsUpdateAllocationTags = false;
+	LLM_IF_ENABLED(bNeedsUpdateAllocationTags=true);
+
+#if UE_MEMORY_TRACE_ENABLED
+	if (UE_TRACE_CHANNELEXPR_IS_ENABLED(MemAllocChannel))
+	{
+		bNeedsUpdateAllocationTags = true;
+	}
+#endif
+
+	if (!bNeedsUpdateAllocationTags)
+	{
+		return;
+	}
+
+	UE::FInheritedContextBase ThreadContext;
+	ThreadContext.CaptureInheritedContext();
+
+	EnqueueLambda(TEXT("UpdateAllocationTags"), [Buffer, ThreadContext = MoveTemp(ThreadContext)](FRHICommandListBase& ThisRHICmdList) mutable
+	{
+		UE::FInheritedContextScope InheritedContextScope = ThreadContext.RestoreInheritedContext();
+		GDynamicRHI->RHIUpdateAllocationTags(ThisRHICmdList, Buffer);
+	});
+}
+#endif
 
 FRHICommandList_RecursiveHazardous::FRHICommandList_RecursiveHazardous(IRHICommandContext* Context)
 	: FRHICommandList(Context->RHIGetGPUMask())
@@ -1463,13 +1722,11 @@ void FRHICommandListExecutor::LatchBypass()
 	{
 		if (FParse::Param(FCommandLine::Get(), TEXT("forcerhibypass")) && CVarRHICmdBypass.GetValueOnRenderThread() == 0)
 		{
-			IConsoleVariable* BypassVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.RHICmdBypass"));
-			BypassVar->Set(1, ECVF_SetByCommandline);
+			CVarRHICmdBypass->Set(1, ECVF_SetByCommandline);
 		}
 		else if (FParse::Param(FCommandLine::Get(), TEXT("parallelrendering")) && CVarRHICmdBypass.GetValueOnRenderThread() >= 1)
 		{
-			IConsoleVariable* BypassVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.RHICmdBypass"));
-			BypassVar->Set(0, ECVF_SetByCommandline);
+			CVarRHICmdBypass->Set(0, ECVF_SetByCommandline);
 		}
 	});
 
@@ -1522,7 +1779,7 @@ void FRHICommandListExecutor::WaitOnRHIThreadFence(FGraphEventRef& Fence)
 	check(IsInRenderingThread());
 
 	// Exclude RHIT waits from the RT critical path stat (these waits simply get longer if the RT is running faster, so we don't get useful results)
-	FThreadIdleStats::FScopeNonCriticalPath NonCriticalPathScope;
+	UE::Stats::FThreadIdleStats::FScopeNonCriticalPath NonCriticalPathScope;
 
 	if (Fence.GetReference() && !Fence->IsComplete())
 	{
@@ -1678,43 +1935,17 @@ void FRHICommandListImmediate::EndFrame()
 	GDynamicRHI->RHIEndFrame_RenderThread(*this);
 }
 
+#if WITH_PROFILEGPU && (RHI_NEW_GPU_PROFILER == 0)
+int32 FRHIComputeCommandList::GetGProfileGPUTransitions()
+{
+	return GProfileGPUTransitions.GetValueOnAnyThread();
+}
+#endif
+
 void FRHIComputeCommandList::Transition(TArrayView<const FRHITransitionInfo> Infos, ERHITransitionCreateFlags CreateFlags)
 {
-	const ERHIPipeline Pipeline = GetPipeline();
-
-	if (Bypass())
-	{
-		// Stack allocate the transition
-		FMemStack& MemStack = FMemStack::Get();
-		FMemMark Mark(MemStack);
-		FRHITransition* Transition = new (MemStack.Alloc(FRHITransition::GetTotalAllocationSize(), FRHITransition::GetAlignment())) FRHITransition(Pipeline, Pipeline);
-		GDynamicRHI->RHICreateTransition(Transition, FRHITransitionCreateInfo(Pipeline, Pipeline, CreateFlags | ERHITransitionCreateFlags::NoSplit, Infos));
-
-		GetComputeContext().RHIBeginTransitions(MakeArrayView((const FRHITransition**)&Transition, 1));
-		GetComputeContext().RHIEndTransitions(MakeArrayView((const FRHITransition**)&Transition, 1));
-
-		// Manual release
-		GDynamicRHI->RHIReleaseTransition(Transition);
-		Transition->~FRHITransition();
-	}
-	else
-	{
-		// Allocate the transition in the command list
-		FRHITransition* Transition = new (Alloc(FRHITransition::GetTotalAllocationSize(), FRHITransition::GetAlignment())) FRHITransition(Pipeline, Pipeline);
-		GDynamicRHI->RHICreateTransition(Transition, FRHITransitionCreateInfo(Pipeline, Pipeline, CreateFlags | ERHITransitionCreateFlags::NoSplit, Infos));
-
-		ALLOC_COMMAND(FRHICommandResourceTransition)(Transition);
-	}
-
-	for (const FRHITransitionInfo& Info : Infos)
-	{
-		ensureMsgf(Info.IsWholeResource(), TEXT("The Transition method only supports whole resource transitions."));
-
-		if (FRHIViewableResource* Resource = GetViewableResource(Info))
-		{
-			SetTrackedAccess({ FRHITrackedAccessInfo(Resource, Info.AccessAfter) });
-		}
-	}
+	TransitionInternal(Infos, CreateFlags);
+	SetTrackedAccess(Infos, GetPipelines());
 }
 
 void FRHIComputeCommandList::Transition(TArrayView<const FRHITransitionInfo> Infos, ERHIPipeline SrcPipelines, ERHIPipeline DstPipelines, ERHITransitionCreateFlags TransitionCreateFlags)
@@ -1749,7 +1980,7 @@ void FRHIComputeCommandList::Transition(TArrayView<const FRHITransitionInfo> Inf
 	{
 		// Set the tracked access on only one of the destination pipes.
 		FRHICommandListScopedPipeline Scope(*this, DstPipelines == ERHIPipeline::AsyncCompute ? ERHIPipeline::AsyncCompute : ERHIPipeline::Graphics);
-		SetTrackedAccess(Infos);
+		SetTrackedAccess(Infos, DstPipelines);
 	}
 }
 
@@ -1760,18 +1991,39 @@ void FRHIComputeCommandList::BuildAccelerationStructure(FRHIRayTracingGeometry* 
 	Params.BuildMode = EAccelerationStructureBuildMode::Build;
 
 	FRHIBufferRange ScratchBufferRange{};
-	
-	FRHIResourceCreateInfo ScratchBufferCreateInfo(TEXT("RHIScratchBuffer"));
-	ScratchBufferRange.Buffer = CreateBuffer(Geometry->GetSizeInfo().BuildScratchSize, BUF_StructuredBuffer | BUF_RayTracingScratch, 0, ERHIAccess::UAVCompute, ScratchBufferCreateInfo);
+
+	const FRHIBufferCreateDesc CreateDesc =
+		FRHIBufferCreateDesc::Create(TEXT("RHIScratchBuffer"), Geometry->GetSizeInfo().BuildScratchSize, 0, EBufferUsageFlags::StructuredBuffer | EBufferUsageFlags::RayTracingScratch)
+		.SetInitialState(ERHIAccess::UAVCompute);
+
+	ScratchBufferRange.Buffer = CreateBuffer(CreateDesc);
 
 	BuildAccelerationStructures(MakeArrayView(&Params, 1), ScratchBufferRange);
 }
 
-void FRHIComputeCommandList::BuildAccelerationStructures(const TArrayView<const FRayTracingGeometryBuildParams> Params)
+void FRHIComputeCommandList::BuildAccelerationStructures(TConstArrayView<FRayTracingGeometryBuildParams> Params)
 {
-	// Buffer size is limited to 2Gb, thus split acceleration structure building into pieces to accomodate this limitation
-	const uint64 MaxScratchMemorySize = 2147483647u;
+	// Buffer size is limited to 2Gb, thus split acceleration structure building into pieces to accommodate this limitation
+	const uint64 MaxScratchMemorySize = FMath::Min(uint32(CVarRHICmdMaxAccelerationStructureBuildScratchSize.GetValueOnRenderThread()), 2147483647u);
 	const uint32 ParamTotalCount = Params.Num();
+
+	uint64 TotalScratchMemorySize = 0;
+	uint64 LargestScratchMemorySize = 0;
+	for (const FRayTracingGeometryBuildParams& P : Params)
+	{
+		const uint64 ScratchBufferRequiredSize = P.BuildMode == EAccelerationStructureBuildMode::Update ? P.Geometry->GetSizeInfo().UpdateScratchSize : P.Geometry->GetSizeInfo().BuildScratchSize;
+		TotalScratchMemorySize += ScratchBufferRequiredSize;
+		LargestScratchMemorySize = FMath::Max(ScratchBufferRequiredSize, LargestScratchMemorySize);
+	}
+
+	const uint64 TotalRequiredScratchMemorySize = FMath::Max(LargestScratchMemorySize, FMath::Min(MaxScratchMemorySize, TotalScratchMemorySize));
+
+	FRHIBufferRange ScratchBufferRange{};
+	check(uint32(TotalRequiredScratchMemorySize) == TotalRequiredScratchMemorySize);
+	const FRHIBufferCreateDesc CreateDesc =
+				FRHIBufferCreateDesc::Create(TEXT("RHIScratchBuffer"), TotalRequiredScratchMemorySize, 0, EBufferUsageFlags::StructuredBuffer | EBufferUsageFlags::RayTracingScratch)
+				.SetInitialState(ERHIAccess::UAVCompute);
+	ScratchBufferRange.Buffer = CreateBuffer(CreateDesc);
 
 	uint32 ParamIt = 0;
 	while (ParamIt < ParamTotalCount)
@@ -1780,14 +2032,14 @@ void FRHIComputeCommandList::BuildAccelerationStructures(const TArrayView<const 
 		uint32 ParamCount = 0;
 
 		// Select a sub-range of input params which fits into MaxScratchMemorySize
-		uint64 TotalRequiredScratchMemorySize = 0;
-		for ( ;ParamIt < ParamTotalCount; ++ParamIt)
+		uint64 RequiredScratchMemorySize = 0;
+		for (; ParamIt < ParamTotalCount; ++ParamIt)
 		{
 			const FRayTracingGeometryBuildParams& P = Params[ParamIt];
 			uint64 ScratchBufferRequiredSize = P.BuildMode == EAccelerationStructureBuildMode::Update ? P.Geometry->GetSizeInfo().UpdateScratchSize : P.Geometry->GetSizeInfo().BuildScratchSize;
-			if (ScratchBufferRequiredSize + TotalRequiredScratchMemorySize < MaxScratchMemorySize)
+			if (ScratchBufferRequiredSize + RequiredScratchMemorySize <= TotalRequiredScratchMemorySize)
 			{
-				TotalRequiredScratchMemorySize += ScratchBufferRequiredSize;
+				RequiredScratchMemorySize += ScratchBufferRequiredSize;
 				ParamCount++;
 			}
 			else
@@ -1799,13 +2051,7 @@ void FRHIComputeCommandList::BuildAccelerationStructures(const TArrayView<const 
 		// Allocate scratch buffer and build the acceleration structure for the selected sub-range
 		if (ParamCount > 0)
 		{
-			const TArrayView<const FRayTracingGeometryBuildParams> EffectiveParams = MakeArrayView<const FRayTracingGeometryBuildParams>(&Params[ParamBegin], ParamCount);
-
-			FRHIResourceCreateInfo ScratchBufferCreateInfo(TEXT("RHIScratchBuffer"));
-			FRHIBufferRange ScratchBufferRange{};
-			check(uint32(TotalRequiredScratchMemorySize) == TotalRequiredScratchMemorySize)
-			ScratchBufferRange.Buffer = CreateBuffer(TotalRequiredScratchMemorySize, BUF_StructuredBuffer | BUF_RayTracingScratch, 0, ERHIAccess::UAVCompute, ScratchBufferCreateInfo);
-
+			TConstArrayView<FRayTracingGeometryBuildParams> EffectiveParams = MakeConstArrayView<FRayTracingGeometryBuildParams>(&Params[ParamBegin], ParamCount);
 			BuildAccelerationStructures(EffectiveParams, ScratchBufferRange);
 		}
 	}
@@ -1821,7 +2067,7 @@ void* FDynamicRHI::RHILockBuffer(class FRHICommandListBase& RHICmdList, FRHIBuff
 	if (RHICmdList.IsTopOfPipe())
 	{
 		bool bBuffer = CVarRHICmdBufferWriteLocks.GetValueOnRenderThread() > 0;
-		if (!bBuffer || LockMode != RLM_WriteOnly)
+		if (!bBuffer || LockMode == RLM_ReadOnly)
 		{
 			QUICK_SCOPE_CYCLE_COUNTER(STAT_RHIMETHOD_LockBuffer_FlushAndLock);
 			CSV_SCOPED_TIMING_STAT(RHITFlushes, LockBuffer_BottomOfPipe);
@@ -1857,21 +2103,20 @@ void FDynamicRHI::RHIUnlockBuffer(class FRHICommandListBase& RHICmdList, FRHIBuf
 		FLockTracker::FLockParams Params = GLockTracker.Unlock(Buffer);
 
 		bool bBuffer = CVarRHICmdBufferWriteLocks.GetValueOnRenderThread() > 0;
-		if (!bBuffer || Params.LockMode != RLM_WriteOnly)
+		if (!bBuffer || Params.LockMode == RLM_ReadOnly)
 		{
 			QUICK_SCOPE_CYCLE_COUNTER(STAT_RHIMETHOD_UnlockBuffer_FlushAndUnlock);
 			CSV_SCOPED_TIMING_STAT(RHITFlushes, UnlockBuffer_BottomOfPipe);
 
 			FRHICommandListScopedFlushAndExecute Flush(RHICmdList.GetAsImmediate());
 			GDynamicRHI->UnlockBuffer_BottomOfPipe(RHICmdList, Buffer);
-			GLockTracker.TotalMemoryOutstanding = 0;
 		}
 		else
 		{
 			RHICmdList.EnqueueLambda(TEXT("RHIUnlockBuffer"), [Buffer, Params](FRHICommandListBase& InRHICmdList)
 			{
 				QUICK_SCOPE_CYCLE_COUNTER(STAT_FRHICommandUpdateBuffer_Execute);
-				void* Data = GDynamicRHI->LockBuffer_BottomOfPipe(InRHICmdList, Buffer, Params.Offset, Params.BufferSize, RLM_WriteOnly);
+				void* Data = GDynamicRHI->LockBuffer_BottomOfPipe(InRHICmdList, Buffer, Params.Offset, Params.BufferSize, Params.LockMode);
 				{
 					// If we spend a long time doing this memcpy, it means we got freshly allocated memory from the OS that has never been
 					// initialized and is causing pagefault to bring zeroed pages into our process.
@@ -1882,14 +2127,6 @@ void FDynamicRHI::RHIUnlockBuffer(class FRHICommandListBase& RHICmdList, FRHIBuf
 				GDynamicRHI->UnlockBuffer_BottomOfPipe(InRHICmdList, Buffer);
 			});
 			RHICmdList.RHIThreadFence(true);
-		}
-
-		if (RHICmdList.IsImmediate() && GLockTracker.TotalMemoryOutstanding > uint32(CVarRHICmdMaxOutstandingMemoryBeforeFlush.GetValueOnRenderThread()) * 1024u)
-		{
-			QUICK_SCOPE_CYCLE_COUNTER(STAT_RHIMETHOD_UnlockBuffer_FlushForMem);
-			// we could be loading a level or something, lets get this stuff going
-			RHICmdList.GetAsImmediate().ImmediateFlush(EImmediateFlushType::DispatchToRHIThread); 
-			GLockTracker.TotalMemoryOutstanding = 0;
 		}
 	}
 	else
@@ -1986,20 +2223,6 @@ FTextureRHIRef FDynamicRHI::AsyncReallocateTexture2D_RenderThread(class FRHIComm
 	return GDynamicRHI->RHIAsyncReallocateTexture2D(Texture2D, NewMipCount, NewSizeX, NewSizeY, RequestStatus);
 }
 
-ETextureReallocationStatus FDynamicRHI::FinalizeAsyncReallocateTexture2D_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture2D, bool bBlockUntilCompleted)
-{
-	CSV_SCOPED_TIMING_STAT(RHITStalls, FinalizeAsyncReallocateTexture2D_RenderThread);
-	FScopedRHIThreadStaller StallRHIThread(RHICmdList);
-	return GDynamicRHI->RHIFinalizeAsyncReallocateTexture2D(Texture2D, bBlockUntilCompleted);
-}
-
-ETextureReallocationStatus FDynamicRHI::CancelAsyncReallocateTexture2D_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture2D, bool bBlockUntilCompleted)
-{
-	CSV_SCOPED_TIMING_STAT(RHITStalls, CancelAsyncReallocateTexture2D_RenderThread);
-	FScopedRHIThreadStaller StallRHIThread(RHICmdList);
-	return GDynamicRHI->RHICancelAsyncReallocateTexture2D(Texture2D, bBlockUntilCompleted);
-}
-
 FUpdateTexture3DData FDynamicRHI::RHIBeginUpdateTexture3D(FRHICommandListBase& RHICmdList, FRHITexture* Texture, uint32 MipIndex, const struct FUpdateTextureRegion3D& UpdateRegion)
 {
 	check(IsInParallelRenderingThread());
@@ -2031,71 +2254,10 @@ void FDynamicRHI::RHIEndMultiUpdateTexture3D(FRHICommandListBase& RHICmdList, TA
 	}
 }
 
-void* FDynamicRHI::LockTexture2D_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail, bool bNeedsDefaultRHIFlush, uint64* OutLockedByteCount)
-{
-	if (bNeedsDefaultRHIFlush) 
-	{
-		QUICK_SCOPE_CYCLE_COUNTER(STAT_RHIMETHOD_LockTexture2D_Flush);
-		CSV_SCOPED_TIMING_STAT(RHITFlushes, LockTexture2D_RenderThread);
-		RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThread);
-		return GDynamicRHI->RHILockTexture2D(Texture, MipIndex, LockMode, DestStride, bLockWithinMiptail, OutLockedByteCount);
-	}
-	CSV_SCOPED_TIMING_STAT(RHITStalls, LockTexture2D_RenderThread);
-	FScopedRHIThreadStaller StallRHIThread(RHICmdList);
-	return GDynamicRHI->RHILockTexture2D(Texture, MipIndex, LockMode, DestStride, bLockWithinMiptail, OutLockedByteCount);
-}
-
-void FDynamicRHI::UnlockTexture2D_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 MipIndex, bool bLockWithinMiptail, bool bNeedsDefaultRHIFlush)
-{
-	if (bNeedsDefaultRHIFlush)
-	{
-		QUICK_SCOPE_CYCLE_COUNTER(STAT_RHIMETHOD_UnlockTexture2D_Flush);
-		CSV_SCOPED_TIMING_STAT(RHITFlushes, UnlockTexture2D_RenderThread);
-		RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThread);
-		GDynamicRHI->RHIUnlockTexture2D(Texture, MipIndex, bLockWithinMiptail);
-		return;
-	}
-	CSV_SCOPED_TIMING_STAT(RHITStalls, UnlockTexture2D_RenderThread);
-	FScopedRHIThreadStaller StallRHIThread(RHICmdList);
-	GDynamicRHI->RHIUnlockTexture2D(Texture, MipIndex, bLockWithinMiptail);
-}
-
-void* FDynamicRHI::LockTexture2DArray_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 ArrayIndex, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail)
-{
-	QUICK_SCOPE_CYCLE_COUNTER(STAT_RHIMETHOD_LockTexture2DArray_Flush);
-	CSV_SCOPED_TIMING_STAT(RHITFlushes, LockTexture2DArray_RenderThread);
-	RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThread);
-	return GDynamicRHI->RHILockTexture2DArray(Texture, ArrayIndex, MipIndex, LockMode, DestStride, bLockWithinMiptail);
-}
-
-void FDynamicRHI::UnlockTexture2DArray_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 ArrayIndex, uint32 MipIndex, bool bLockWithinMiptail)
-{
-	QUICK_SCOPE_CYCLE_COUNTER(STAT_RHIMETHOD_UnlockTexture2DArray_Flush);
-	CSV_SCOPED_TIMING_STAT(RHITFlushes, UnlockTexture2DArray_RenderThread);
-	RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThread);
-	GDynamicRHI->RHIUnlockTexture2DArray(Texture, ArrayIndex, MipIndex, bLockWithinMiptail);
-}
-
 FRHIShaderLibraryRef FDynamicRHI::RHICreateShaderLibrary_RenderThread(class FRHICommandListImmediate& RHICmdList, EShaderPlatform Platform, FString FilePath, FString Name)
 {
 	FScopedRHIThreadStaller StallRHIThread(RHICmdList);
 	return GDynamicRHI->RHICreateShaderLibrary(Platform, FilePath, Name);
-}
-
-void* FDynamicRHI::RHILockTextureCubeFace_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 FaceIndex, uint32 ArrayIndex, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail)
-{
-	QUICK_SCOPE_CYCLE_COUNTER(STAT_RHIMETHOD_LockTextureCubeFace_Flush);
-	CSV_SCOPED_TIMING_STAT(RHITFlushes, RHILockTextureCubeFace_RenderThread);
-	RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThread);
-	return GDynamicRHI->RHILockTextureCubeFace(Texture, FaceIndex, ArrayIndex, MipIndex, LockMode, DestStride, bLockWithinMiptail);
-}
-
-void FDynamicRHI::RHIUnlockTextureCubeFace_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 FaceIndex, uint32 ArrayIndex, uint32 MipIndex, bool bLockWithinMiptail)
-{
-	QUICK_SCOPE_CYCLE_COUNTER(STAT_RHIMETHOD_UnlockTextureCubeFace_Flush);
-	CSV_SCOPED_TIMING_STAT(RHITFlushes, RHIUnlockTextureCubeFace_RenderThread);
-	RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThread);
-	GDynamicRHI->RHIUnlockTextureCubeFace(Texture, FaceIndex, ArrayIndex, MipIndex, bLockWithinMiptail);
 }
 
 void FDynamicRHI::RHIMapStagingSurface_RenderThread(class FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, uint32 GPUIndex, FRHIGPUFence* Fence, void*& OutData, int32& OutWidth, int32& OutHeight)
@@ -2178,9 +2340,40 @@ void FRHICommandList::GenerateMips(FRHITexture*)
 	UE_LOG(LogRHI, Fatal, TEXT("GenerateMips on RHI command lists is deprecated and no longer functions. Use the FGenerateMips helper class from the RenderCore module to generate mips on textures."));
 }
 
-void FRHICommandListBase::InvalidBufferFatalError(const FRHIResourceCreateInfo& CreateInfo, EBufferUsageFlags Usage, uint32 Stride)
+void FRHICommandListBase::InvalidBufferFatalError(const FRHIBufferCreateDesc& CreateDesc)
 {
-	UE_LOG(LogRHI, Fatal, TEXT("Attempt to create zero-sized buffer '%s', owner '%s', usage 0x%x, stride %u."), CreateInfo.DebugName ? CreateInfo.DebugName : TEXT("(nullptr)"), *CreateInfo.OwnerName.ToString(), (uint32)Usage, Stride);
+	UE_LOG(LogRHI, Fatal, TEXT("Attempt to create zero-sized buffer '%s', owner '%s', usage 0x%x, stride %u."),
+		   CreateDesc.DebugName ? CreateDesc.DebugName : TEXT("(nullptr)"),
+		   *CreateDesc.OwnerName.ToString(),
+		   static_cast<uint32>(CreateDesc.Usage), CreateDesc.Stride
+	);
+}
+
+void FRHICommandListBase::TransitionInternal(TConstArrayView<FRHITransitionInfo> Infos, ERHITransitionCreateFlags CreateFlags)
+{
+	const ERHIPipeline Pipeline = GetPipeline();
+	CreateFlags |= ERHITransitionCreateFlags::NoSplit;
+
+	if (Bypass())
+	{
+		// Stack allocate the transition
+		FMemStack& MemStack = FMemStack::Get();
+		FMemMark Mark(MemStack);
+		FRHITransition* Transition = new (MemStack.Alloc(FRHITransition::GetTotalAllocationSize(), FRHITransition::GetAlignment())) FRHITransition(Pipeline, Pipeline, CreateFlags);
+		GDynamicRHI->RHICreateTransition(Transition, FRHITransitionCreateInfo(Pipeline, Pipeline, CreateFlags | ERHITransitionCreateFlags::NoSplit, Infos));
+
+		GetComputeContext().RHIBeginTransitions(MakeArrayView((const FRHITransition**)&Transition, 1));
+		GetComputeContext().RHIEndTransitions(MakeArrayView((const FRHITransition**)&Transition, 1));
+
+		// Manual release
+		GDynamicRHI->RHIReleaseTransition(Transition);
+		Transition->~FRHITransition();
+	}
+	else
+	{
+		FRHITransition* Transition = RHICreateTransition(FRHITransitionCreateInfo(Pipeline, Pipeline, CreateFlags, Infos));
+		ALLOC_COMMAND(FRHICommandResourceTransition)(Transition);
+	}
 }
 
 FRayTracingShaderBindings UE::RHI::ConvertRayTracingShaderBindings(const FRHIBatchedShaderParameters& BatchedParameters)
@@ -2239,7 +2432,7 @@ FRayTracingShaderBindings UE::RHI::ConvertRayTracingShaderBindings(const FRHIBat
 	return Result;
 }
 
-void FRHICommandList::RayTraceDispatch(
+void FRHIComputeCommandList::RayTraceDispatch(
 	FRayTracingPipelineState* Pipeline,
 	FRHIRayTracingShader* RayGenShader,
 	FRHIShaderBindingTable* SBT,
@@ -2260,7 +2453,7 @@ void FRHICommandList::RayTraceDispatch(
 	GlobalResourceBindings.Reset();
 }
 
-void FRHICommandList::RayTraceDispatchIndirect(
+void FRHIComputeCommandList::RayTraceDispatchIndirect(
 	FRayTracingPipelineState* Pipeline,
 	FRHIRayTracingShader* RayGenShader,
 	FRHIShaderBindingTable* SBT,
@@ -2280,4 +2473,3 @@ void FRHICommandList::RayTraceDispatchIndirect(
 
 	GlobalResourceBindings.Reset();
 }
-

@@ -216,6 +216,9 @@ FD3D11DynamicRHI::FD3D11DynamicRHI(IDXGIFactory1* InDXGIFactory1, D3D_FEATURE_LE
 	GRHITransitionPrivateData_SizeInBytes = sizeof(FD3D11TransitionData);
 	GRHITransitionPrivateData_AlignInBytes = alignof(FD3D11TransitionData);
 
+	GRHIGlobals.MaxViewSizeBytesForNonTypedBuffer = 1 << 27;
+	GRHIGlobals.MaxViewDimensionForTypedBuffer = 1 << 27;
+	
 	// Initialize the constant buffers.
 	InitConstantBuffers();
 
@@ -235,6 +238,9 @@ FD3D11DynamicRHI::FD3D11DynamicRHI(IDXGIFactory1* InDXGIFactory1, D3D_FEATURE_LE
 FD3D11DynamicRHI::~FD3D11DynamicRHI()
 {
 	// Removed until shutdown crashes in exception handler are fixed.
+#if WITH_DX_PERF
+	//check(Direct3DDeviceIMAnnotation == nullptr);
+#endif
 	//check(Direct3DDeviceIMContext == nullptr);
 	//check(Direct3DDevice == nullptr);
 }
@@ -265,34 +271,61 @@ void FD3D11DynamicRHI::Shutdown()
 		UE::RHICore::Nvidia::Aftermath::D3D11::BeginBreadcrumb(AftermathHandle, Breadcrumb);
 	#endif
 
+		// Only emit formatted strings to platform APIs when requested.
 		if (ShouldEmitBreadcrumbs())
 		{
-		#if RHI_NEW_GPU_PROFILER
-			FlushProfilerStats();
-
-			auto& Event = EmplaceProfilerEvent<UE::RHI::GPUProfiler::FEvent::FBeginBreadcrumb>(Breadcrumb);
-			InsertProfilerTimestamp(&Event.GPUTimestampTOP);
-		#else
-			// @todo dev-pr avoid TCHAR -> ANSI conversion
+			const TCHAR* NameStr = nullptr;
 			FRHIBreadcrumb::FBuffer Buffer;
-			TCHAR const* Name = Breadcrumb->Name.GetTCHAR(Buffer);
+			auto GetNameStr = [&]()
+			{
+				if (!NameStr)
+				{
+					NameStr = Breadcrumb->GetTCHAR(Buffer);
+				}
+				return NameStr;
+			};
 
-			GPUProfilingData.PushEvent(Name, FColor::White);
+		#if WITH_DX_PERF
+			Direct3DDeviceIMAnnotation->BeginEvent(GetNameStr());
 		#endif
 		}
+
+	#if RHI_NEW_GPU_PROFILER
+		FlushProfilerStats();
+
+		auto& Event = EmplaceProfilerEvent<UE::RHI::GPUProfiler::FEvent::FBeginBreadcrumb>(Breadcrumb);
+		InsertProfilerTimestamp(&Event.GPUTimestampTOP);
+	#else
+		if (GPUProfilingData.IsProfilingGPU())
+		{
+			// @todo dev-pr avoid TCHAR -> ANSI conversion
+			FRHIBreadcrumb::FBuffer Buffer;
+			TCHAR const* Name = Breadcrumb->GetTCHAR(Buffer);
+
+			GPUProfilingData.PushEvent(Name, FColor::White);
+		}
+	#endif
 	}
 
 	void FD3D11DynamicRHI::RHIEndBreadcrumbGPU(FRHIBreadcrumbNode* Breadcrumb)
 	{
+	#if RHI_NEW_GPU_PROFILER
+		FlushProfilerStats();
+
+		auto& Event = EmplaceProfilerEvent<UE::RHI::GPUProfiler::FEvent::FEndBreadcrumb>(Breadcrumb);
+		InsertProfilerTimestamp(&Event.GPUTimestampBOP);
+	#else
+		if (GPUProfilingData.IsProfilingGPU())
+		{
+			GPUProfilingData.PopEvent();
+		}
+	#endif
+
+		// Only emit formatted strings to platform APIs when requested.
 		if (ShouldEmitBreadcrumbs())
 		{
-		#if RHI_NEW_GPU_PROFILER
-			FlushProfilerStats();
-
-			auto& Event = EmplaceProfilerEvent<UE::RHI::GPUProfiler::FEvent::FEndBreadcrumb>(Breadcrumb);
-			InsertProfilerTimestamp(&Event.GPUTimestampBOP);
-		#else
-			GPUProfilingData.PopEvent();
+		#if WITH_DX_PERF
+			Direct3DDeviceIMAnnotation->EndEvent();
 		#endif
 		}
 
@@ -616,6 +649,9 @@ void FD3D11DynamicRHI::CleanupD3DDevice()
 	{
 		check(Direct3DDevice);
 		check(Direct3DDeviceIMContext);
+	#if WITH_DX_PERF
+		check(Direct3DDeviceIMAnnotation);
+	#endif
 
 		// Reset the RHI initialized flag.
 		GIsRHIInitialized = false;
@@ -693,6 +729,19 @@ void FD3D11DynamicRHI::CleanupD3DDevice()
 #if !PLATFORM_SEH_EXCEPTIONS_DISABLED
 		if (1) // (IsRHIDeviceNVIDIA())
 		{
+		#if WITH_DX_PERF
+			//UE-18906: Workaround to trap crash in NV driver
+			__try
+			{
+				// Perform a detailed live object report (with resource types)
+				Direct3DDeviceIMAnnotation = nullptr;
+			}
+			__except (ReportDiedDuringDeviceShutdown(GetExceptionInformation()))
+			{
+				FPlatformMisc::MemoryBarrier();
+			}
+		#endif
+
 			//UE-18906: Workaround to trap crash in NV driver
 			__try
 			{
@@ -718,6 +767,9 @@ void FD3D11DynamicRHI::CleanupD3DDevice()
 		else
 #endif
 		{
+		#if WITH_DX_PERF
+			Direct3DDeviceIMAnnotation = nullptr;
+		#endif
 			Direct3DDeviceIMContext = nullptr;
 			Direct3DDevice = nullptr;
 		}

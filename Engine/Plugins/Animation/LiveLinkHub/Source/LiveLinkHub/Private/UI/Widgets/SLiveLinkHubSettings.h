@@ -14,6 +14,7 @@
 #include "ISettingsSection.h"
 #include "Modules/ModuleManager.h"
 #include "Settings/LiveLinkHubSettings.h"
+#include "Styling/ToolBarStyle.h"
 #include "Widgets/Docking/SDockTab.h"
 #include "Widgets/Input/SComboBox.h"
 #include "Widgets/SCompoundWidget.h"
@@ -44,40 +45,34 @@ public:
 		ISettingsEditorModule* SettingsEditorModule = static_cast<ISettingsEditorModule*>(FModuleManager::Get().LoadModule("SettingsEditor"));
 		SettingsEditorModule->SetShouldRegisterSettingCallback(FShouldRegisterSettingsDelegate::CreateLambda([](UDeveloperSettings* Settings) { return false; }));
 
+		// Unregister in case the widget was re-created.
+		FGlobalTabmanager::Get()->UnregisterTabSpawner(SettingsTabId);
+
 		FGlobalTabmanager::Get()->RegisterTabSpawner(SettingsTabId, FOnSpawnTab::CreateRaw(this, &SLiveLinkHubSettings::SpawnSettingsTab))
 			.SetDisplayName(LOCTEXT("LiveLinkHubSettingsTabLabel", "Settings"))
 			.SetIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), "LevelEditor.Tabs.Details"));
 
+		const FToolBarStyle& ToolbarStyle = FAppStyle::Get().GetWidgetStyle<FToolBarStyle>("SlimToolbar");
+
 		ChildSlot
-		[
-			SNew(SComboButton)
-			.ContentPadding(FMargin(2.0f, 4.0f))
-			.ButtonStyle(&FAppStyle::Get().GetWidgetStyle<FButtonStyle>("Button"))
-			.ForegroundColor(FSlateColor::UseStyle())
-			.ButtonContent()
 			[
-				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot()
-				.VAlign(VAlign_Center)
-				.Padding(4.0f, 0.0f)
-				.AutoWidth()
+				SNew(SBox)
+				.Padding(FMargin(0, 4.0f, 4.0f, 4.0f))
 				[
-					SNew(STextBlock)
-					.Font(FAppStyle::Get().GetFontStyle("FontAwesome.14"))
-					.Text(FEditorFontGlyphs::Cogs)
+					SNew(SComboButton)
+					.ContentPadding(FMargin(2.0, 4.0))
+					.ButtonStyle(&ToolbarStyle.ButtonStyle)
+					.ComboButtonStyle(&ToolbarStyle.ComboButtonStyle)
+					.ForegroundColor(FSlateColor::UseStyle())
+					.ToolTipText(LOCTEXT("SettingsToolTip", "Settings"))
+					.ButtonContent()
+					[
+						SNew(SImage)
+						.Image(FAppStyle::Get().GetBrush("FullBlueprintEditor.EditGlobalOptions"))
+					]
+					.OnGetMenuContent(this, &SLiveLinkHubSettings::OnSettingsComboBoxOpen)
 				]
-				+ SHorizontalBox::Slot()
-				.VAlign(VAlign_Center)
-				.Padding(2.0f, 0, 0, 0)
-				.AutoWidth()
-				[
-					SNew(STextBlock)
-					.TextStyle(FAppStyle::Get(), "SmallButtonText")
-					.Text(LOCTEXT("SettingsLabel", "Settings"))
-				]
-			]
-			.OnGetMenuContent(this, &SLiveLinkHubSettings::OnSettingsComboBoxOpen)
-		];
+			];
 	}
 
 	~SLiveLinkHubSettings()
@@ -148,9 +143,9 @@ public:
 			LOCTEXT("PluginsMenuEntry_ToolTip", "Open the Plugins Browser tab."),
 			FSlateIcon("PluginStyle", "Plugins.TabIcon"),
 			FExecuteAction::CreateStatic([]()
-			{
-				FGlobalTabmanager::Get()->TryInvokeTab(FName("PluginsEditor"));
-			}));
+				{
+					FGlobalTabmanager::Get()->TryInvokeTab(FName("PluginsEditor"));
+				}));
 		MenuBuilder.EndSection();
 
 		return MenuBuilder.MakeWidget();

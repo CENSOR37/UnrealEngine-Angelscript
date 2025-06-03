@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "GenericPlatform/GenericPlatformStackWalk.h"
+#include "BuildSettings.h"
 #include "HAL/PlatformStackWalk.h"
 #include "Misc/ConfigCacheIni.h"
 #include "GenericPlatform/GenericPlatformCrashContext.h"
@@ -84,25 +85,25 @@ bool FGenericPlatformStackWalk::SymbolInfoToHumanReadableString( const FProgramC
 		// Start with address
 		ANSICHAR PCAddress[MAX_TEMP_SPRINTF] = { 0 };
 		FCStringAnsi::Snprintf(PCAddress, MAX_TEMP_SPRINTF, "0x%016llx ", SymbolInfo.ProgramCounter);
-		FCStringAnsi::Strncat(StackLine, PCAddress, MAX_SPRINTF);
+		FCStringAnsi::StrncatTruncateDest(StackLine, MAX_SPRINTF, PCAddress);
 		
 		// Module if it's present
 		const bool bHasValidModuleName = FCStringAnsi::Strlen(StrippedModuleName) > 0;
 		if (bHasValidModuleName)
 		{
-			FCStringAnsi::Strncat(StackLine, StrippedModuleName, MAX_SPRINTF);
-			FCStringAnsi::Strncat(StackLine, "!", MAX_SPRINTF);
+			FCStringAnsi::StrncatTruncateDest(StackLine, MAX_SPRINTF, StrippedModuleName);
+			FCStringAnsi::StrncatTruncateDest(StackLine, MAX_SPRINTF, "!");
 		}
 
 		// Function if it's available, unknown if it's not
 		const bool bHasValidFunctionName = FCStringAnsi::Strlen( SymbolInfo.FunctionName ) > 0;
 		if( bHasValidFunctionName )
 		{
-			FCStringAnsi::Strncat(StackLine, SymbolInfo.FunctionName, MAX_SPRINTF);
+			FCStringAnsi::StrncatTruncateDest(StackLine, MAX_SPRINTF, SymbolInfo.FunctionName);
 		}
 		else
 		{
-			FCStringAnsi::Strncat(StackLine, "UnknownFunction", MAX_SPRINTF);
+			FCStringAnsi::StrncatTruncateDest(StackLine, MAX_SPRINTF, "UnknownFunction");
 		}
 
 		// file info
@@ -111,15 +112,15 @@ bool FGenericPlatformStackWalk::SymbolInfoToHumanReadableString( const FProgramC
 		{
 			ANSICHAR FilenameAndLineNumber[MAX_TEMP_SPRINTF] = {0};
 			FCStringAnsi::Snprintf( FilenameAndLineNumber, MAX_TEMP_SPRINTF, " [%s:%i]", SymbolInfo.Filename, SymbolInfo.LineNumber );
-			FCStringAnsi::Strncat(StackLine, FilenameAndLineNumber, MAX_SPRINTF);
+			FCStringAnsi::StrncatTruncateDest(StackLine, MAX_SPRINTF, FilenameAndLineNumber);
 		}
 		else
 		{
-			FCStringAnsi::Strncat(StackLine, " []", MAX_SPRINTF);
+			FCStringAnsi::StrncatTruncateDest(StackLine, MAX_SPRINTF, " []");
 		}
 
 		// Append the stack line.
-		FCStringAnsi::Strncat(HumanReadableString, StackLine, (int32)HumanReadableStringSize);
+		FCStringAnsi::StrncatTruncateDest(HumanReadableString, (int32)HumanReadableStringSize, StackLine);
 
 		// Return true, if we have a valid function name.
 		return bHasValidFunctionName;
@@ -195,7 +196,7 @@ void FGenericPlatformStackWalk::StackWalkAndDump( ANSICHAR* HumanReadableString,
 	while( CurrentDepth < Depth )
 	{
 		FPlatformStackWalk::ProgramCounterToHumanReadableString( CurrentDepth, StackTrace[CurrentDepth], HumanReadableString, HumanReadableStringSize, reinterpret_cast< FGenericCrashContext* >( Context ) );
-		FCStringAnsi::Strncat(HumanReadableString, LINE_TERMINATOR_ANSI, (int32)HumanReadableStringSize);
+		FCStringAnsi::StrncatTruncateDest(HumanReadableString, (int32)HumanReadableStringSize, LINE_TERMINATOR_ANSI);
 		CurrentDepth++;
 	}
 }
@@ -223,7 +224,7 @@ void FGenericPlatformStackWalk::StackWalkAndDump( ANSICHAR* HumanReadableString,
 	for (; CurrentDepth < Depth; CurrentDepth++)
 	{
 		FPlatformStackWalk::ProgramCounterToHumanReadableString( CurrentDepth, StackTrace[CurrentDepth], HumanReadableString, HumanReadableStringSize, reinterpret_cast< FGenericCrashContext* >( Context ) );
-		FCStringAnsi::Strncat(HumanReadableString, LINE_TERMINATOR_ANSI, (int32)HumanReadableStringSize);
+		FCStringAnsi::StrncatTruncateDest(HumanReadableString, (int32)HumanReadableStringSize, LINE_TERMINATOR_ANSI);
 	}
 }
 
@@ -273,4 +274,36 @@ TArray<FProgramCounterSymbolInfo> FGenericPlatformStackWalk::GetStack(int32 Igno
 TMap<FName, FString> FGenericPlatformStackWalk::GetSymbolMetaData()
 {
 	return TMap<FName, FString>();
+}
+
+void FGenericPlatformStackWalk::CopyVirtualPathToLocal(char* Dest, int32 DestCapacity, const char* Source)
+{
+	const char* VfsPathsIt = BuildSettings::GetVfsPaths();
+	while (true)
+	{
+		const char* VirtualPath = VfsPathsIt;
+		const char* VirtualPathEnd = FCStringAnsi::Strchr(VirtualPath, ';');
+		if (!VirtualPathEnd)
+		{
+			break;
+		}
+
+		const char* LocalPath = VirtualPathEnd + 1;
+		const char* LocalPathEnd = FCStringAnsi::Strchr(LocalPath, ';');
+
+		int32 VirtualPathLen = int32(VirtualPathEnd - VirtualPath);
+
+		if (FCStringAnsi::Strncmp(Source, VirtualPath, VirtualPathLen) == 0)
+		{
+			int32 LocalPathLen = int32(LocalPathEnd - LocalPath);
+
+			FCStringAnsi::Strncpy(Dest, LocalPath, FMath::Min(DestCapacity, LocalPathLen+1));
+			FCStringAnsi::StrncatTruncateDest(Dest, DestCapacity, Source + VirtualPathLen);
+			return;
+		}
+
+		VfsPathsIt = LocalPathEnd + 1;
+	}
+
+	FCStringAnsi::Strncpy(Dest, Source, DestCapacity);
 }

@@ -8,12 +8,15 @@
 #include "CoreMinimal.h"
 #include "HAL/Platform.h"
 #include "IAutomationReport.h"
+#include "Misc/TextFilterExpressionEvaluator.h"
 #include "UObject/Object.h"
 #include "UObject/ObjectMacros.h"
 #include "UObject/SoftObjectPath.h"
 #include "UObject/UObjectGlobals.h"
 
 #include "AutomationControllerSettings.generated.h"
+
+#define UE_API AUTOMATIONCONTROLLER_API
 
 /*
 * Describes a base filter for a test group.
@@ -201,8 +204,8 @@ public:
 /**
  * Implements the Editor's user settings.
  */
-UCLASS(config = Engine, defaultconfig)
-class AUTOMATIONCONTROLLER_API UAutomationControllerSettings : public UObject
+UCLASS(MinimalAPI, config = Engine, defaultconfig)
+class UAutomationControllerSettings : public UObject
 {
 	GENERATED_UCLASS_BODY()
 
@@ -266,5 +269,7 @@ public:
 	UPROPERTY(Config)
 	bool bResetTelemetryStorageOnNewSession;
 
-	virtual void PostInitProperties() override;
+	UE_API virtual void PostInitProperties() override;
 };
+
+#undef UE_API

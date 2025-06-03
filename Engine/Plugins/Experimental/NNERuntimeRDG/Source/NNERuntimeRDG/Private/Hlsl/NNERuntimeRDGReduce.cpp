@@ -8,7 +8,7 @@
 #include "NNEHlslShadersLog.h"
 #include "NNEHlslShadersReduceCS.h"
 #include "NNERuntimeRDGHlslHelper.h"
-#include "NNETensor.h"
+#include "NNERuntimeRDGTensor.h"
 #include "NNETypes.h"
 #include "RenderGraphUtils.h"
 
@@ -40,7 +40,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 
 	public:
 
-		virtual int PrepareOutputs(TConstArrayView<NNE::Internal::FTensorRef> InputTensors, TArrayView<NNE::Internal::FTensorRef> OutputTensors) override
+		virtual int PrepareOutputs(TConstArrayView<FTensorRef> InputTensors, TArrayView<FTensorRef> OutputTensors) override
 		{
 			check(bAxesAsInput ? (InputTensors.Num() >= 1 && InputTensors.Num() <= 2) : InputTensors.Num() == 1);
 			check(OutputTensors.Num() == 1);
@@ -49,7 +49,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 			{
 				if(InputTensors.Num() == 2)
 				{
-					const NNE::Internal::FTensorRef AxesTensor = InputTensors[1];
+					const FTensorRef AxesTensor = InputTensors[1];
 					if(!AxesTensor->HasPreparedData())
 					{
 						UE_LOG(LogNNERuntimeRDGHlsl, Warning, TEXT("Reduce: Tensor `axes` (name: %s) must be CPU constant."), *InputTensors[1]->GetName());
@@ -108,7 +108,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 			return 0;
 		};
 
-		virtual bool Initialize(TConstArrayView<NNE::FTensorDesc> InputTensorDescs, TConstArrayView<NNE::FTensorDesc> OutputTensorDescs, const NNE::FAttributeMap& Attributes) override
+		virtual bool Initialize(TConstArrayView<NNE::FTensorDesc> InputTensorDescs, TConstArrayView<NNE::FTensorDesc> OutputTensorDescs, const NNERuntimeRDGData::Internal::FAttributeMap& Attributes) override
 		{
 			check(bAxesAsInput ? (InputTensorDescs.Num() >= 1 && InputTensorDescs.Num() <= 2) : InputTensorDescs.Num() == 1);
 			check(OutputTensorDescs.Num() == 1);
@@ -193,7 +193,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 	};
 
 	template< UE::NNEHlslShaders::Internal::EReduceOperatorType ReduceOperatorType, int Version>
-	bool ValidateReduceOperator(const NNE::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputShapes)
+	bool ValidateReduceOperator(const NNERuntimeRDGData::Internal::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputShapes)
 	{
 		bool bIsValid = true;
 
@@ -202,14 +202,14 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 		// ReduceMean-13 is also supported
 		// https://github.com/onnx/onnx/blob/main/docs/Changelog.md#Reduce-1
 		FAttributeValidator AttributeValidator;
-		AttributeValidator.AddOptional(TEXT("keepdims"), ENNEAttributeDataType::Int32);
+		AttributeValidator.AddOptional(TEXT("keepdims"), ENNERuntimeRDGDataAttributeDataType::Int32);
 		if constexpr (!FReduceOperator<ReduceOperatorType, Version>::bAxesAsInput)
 		{
-			AttributeValidator.AddOptional(TEXT("axes"), ENNEAttributeDataType::Int32Array);
+			AttributeValidator.AddOptional(TEXT("axes"), ENNERuntimeRDGDataAttributeDataType::Int32Array);
 		}
 		else
 		{
-			AttributeValidator.AddOptional(TEXT("noop_with_empty_axes"), ENNEAttributeDataType::Int32);
+			AttributeValidator.AddOptional(TEXT("noop_with_empty_axes"), ENNERuntimeRDGDataAttributeDataType::Int32);
 		}
 		bIsValid &= AttributeValidator.Validate(AttributeMap);
 

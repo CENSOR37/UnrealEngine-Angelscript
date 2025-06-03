@@ -8,6 +8,7 @@
 #include "Online/OnlineSessionNames.h"
 #include "OnlineIdentityErrors.h" // IWYU pragma: keep
 #include "OnlineSessionSettings.h"
+#include "Online/OnlineBase.h"
 
 #include "Interfaces/OnlineChatInterface.h"
 #include "Interfaces/OnlineIdentityInterface.h"
@@ -123,8 +124,8 @@ const FName MCP_SUBSYSTEM(TEXT("MCP"));
 const FName TENCENT_SUBSYSTEM(TEXT("TENCENT"));
 #endif
 
-#ifndef SWITCH_SUBSYSTEM
-const FName SWITCH_SUBSYSTEM(TEXT("SWITCH"));
+#ifndef NINTENDO_SUBSYSTEM
+const FName NINTENDO_SUBSYSTEM(TEXT("NINTENDO"));
 #endif
 
 #ifndef SAMSUNG_SUBSYSTEM
@@ -210,12 +211,7 @@ int32 GetBuildUniqueId()
 	static int32 BuildId = 0;
 	static bool bUseBuildIdOverride = false;
 	static int32 BuildIdOverride = 0;
-
-	// add a cvar so it can be modified at runtime
-	static FAutoConsoleVariableRef CVarBuildIdOverride(
-		TEXT("buildidoverride"), BuildId,
-		TEXT("Sets build id used for matchmaking "),
-		ECVF_Default);
+	
 
 	if (!bStaticCheck)
 	{
@@ -253,19 +249,24 @@ int32 GetBuildUniqueId()
 			BuildId = BuildIdOverride;
 		}
 
+		// use a cvar so it can be modified at runtime
+		TAutoConsoleVariable<int32>& CVarBuildIdOverride = GetBuildIdOverrideCVar();
+		CVarBuildIdOverride->Set(BuildId);
+		
+
 		// Will add an info entry to the console
 		static FTrackedActivity Ta(TEXT("BuildId"), *FString::FromInt(BuildId), FTrackedActivity::ELight::None, FTrackedActivity::EType::Info);
 		CVarBuildIdOverride->SetOnChangedCallback(FConsoleVariableDelegate::CreateLambda([](IConsoleVariable* CVar) { Ta.Update(*CVar->GetString()); }));
 	}
 
-	return BuildId;
+	return GetBuildIdOverrideCVar()->GetInt();
 }
 
 TAutoConsoleVariable<FString> CVarPlatformOverride(
 	TEXT("oss.PlatformOverride"),
 	TEXT(""),
 	TEXT("Overrides the detected platform of this client for various debugging\n")
-	TEXT("Valid values WIN MAC PSN XBL IOS AND LIN SWT OTHER"),
+	TEXT("Valid values WIN MAC PSN XBL IOS AND LIN SWT SWT2 OTHER"),
 	ECVF_Cheat);
 
 FString IOnlineSubsystem::GetLocalPlatformName()
@@ -376,8 +377,8 @@ FAutoConsoleCommand CmdResetAchievements(
 bool IOnlineSubsystem::IsEnabled(const FName& SubsystemName, const FName& InstanceName)
 {
 	bool bIsDisabledByCommandLine = false;
-#if !UE_BUILD_SHIPPING && !UE_BUILD_SHIPPING_WITH_EDITOR
-	// In non-shipping builds, check for a command line override to disable the OSS
+#if (!UE_BUILD_SHIPPING && !UE_BUILD_SHIPPING_WITH_EDITOR) || ENABLE_PGO_PROFILE
+	// In non-shipping builds, or PGO_PROFILE enabled Shipping builds, check for a command line override to disable the OSS
 	bIsDisabledByCommandLine = FParse::Param(FCommandLine::Get(), *FString::Printf(TEXT("no%s"), *SubsystemName.ToString()));
 #endif
 	

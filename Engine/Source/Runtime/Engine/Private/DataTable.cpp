@@ -3,6 +3,7 @@
 #include "Engine/DataTable.h"
 #include "AssetRegistry/AssetData.h"
 #include "Internationalization/StabilizeLocalizationKeys.h"
+#include "Misc/DataValidation.h"
 #include "Misc/PackageName.h"
 #include "Serialization/PropertyLocalizationDataGathering.h"
 #include "Serialization/ObjectWriter.h"
@@ -15,6 +16,8 @@
 #include "StructUtils/UserDefinedStruct.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(DataTable)
+
+#define LOCTEXT_NAMESPACE "DataTable"
 
 LLM_DEFINE_TAG(DataTable);
 
@@ -45,27 +48,43 @@ namespace
 UDataTable::FScopedDataTableChange::FScopedDataTableChange(UDataTable* InTable)
 	: Table(InTable)
 {
-	FScopeLock Lock(&CriticalSection);
+	UE::TScopeLock Lock(CriticalSection);
 	int32& Count = ScopeCount.FindOrAdd(Table);
+	RowName = NAME_None;
+
+	++Count;
+}
+
+UDataTable::FScopedDataTableChange::FScopedDataTableChange(UDataTable* InTable, FName Row)
+	: Table(InTable)
+{
+	UE::TScopeLock Lock(CriticalSection);
+	int32& Count = ScopeCount.FindOrAdd(Table);
+	
+	//Recording RowName so we can emit HandleDataTableChanged with the name when adding\removing item without nested scopes.
+	RowName = Row;
 	++Count;
 }
 
 UDataTable::FScopedDataTableChange::~FScopedDataTableChange()
 {
-	FScopeLock Lock(&CriticalSection);
+	UE::TScopeLock Lock(CriticalSection);
 	int32& Count = ScopeCount.FindChecked(Table);
 	--Count;
 	if (Count == 0)
 	{
-		Table->HandleDataTableChanged();
+		Table->HandleDataTableChanged(RowName);
 		ScopeCount.Remove(Table);
 	}
 }
 
 TMap<UDataTable*, int32> UDataTable::FScopedDataTableChange::ScopeCount;
-FCriticalSection UDataTable::FScopedDataTableChange::CriticalSection;
+FTransactionallySafeCriticalSection UDataTable::FScopedDataTableChange::CriticalSection;
 
 #define DATATABLE_CHANGE_SCOPE()	UDataTable::FScopedDataTableChange ActiveScope(this);
+
+//This macro should only be used for innermost "locks" like adding\removing a single item. 
+#define DATATABLE_CHANGE_SCOPE_SINGLE_ROW(Name)	UDataTable::FScopedDataTableChange ActiveScope(this, Name);
 
 UDataTable::UDataTable(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -215,15 +234,23 @@ void UDataTable::HandleDataTableChanged(FName ChangedRowName)
 
 		if (bIsNativeRowStruct)
 		{
-			for (const TPair<FName, uint8*>& TableRowPair : RowMap)
+			//Avoid iterating on the full table when a specific row was modified. 
+			if (ChangedRowName != NAME_None)
 			{
-				if (ChangedRowName != NAME_None && ChangedRowName != TableRowPair.Key)
+				FTableRowBase* CurRow = reinterpret_cast<FTableRowBase*>(RowMap[ChangedRowName]);
+				
+				if (CurRow)
 				{
-					continue;
+					CurRow->OnDataTableChanged(this, ChangedRowName);
 				}
-
-				FTableRowBase* CurRow = reinterpret_cast<FTableRowBase*>(TableRowPair.Value);
-				CurRow->OnDataTableChanged(this, TableRowPair.Key);
+			}
+			else
+			{
+				for (const TPair<FName, uint8*>& TableRowPair : RowMap)
+				{
+					FTableRowBase* CurRow = reinterpret_cast<FTableRowBase*>(TableRowPair.Value);
+					CurRow->OnDataTableChanged(this, TableRowPair.Key);
+				}
 			}
 		}
 	}
@@ -309,10 +336,6 @@ void UDataTable::FinishDestroy()
 }
 
 #if WITH_EDITORONLY_DATA
-FName UDataTable::GetRowStructName() const
-{
-	return (RowStruct) ? RowStruct->GetFName() : RowStructName_DEPRECATED;
-}
 
 FTopLevelAssetPath UDataTable::GetRowStructPathName() const
 {
@@ -403,10 +426,40 @@ EDataValidationResult UDataTable::IsDataValid(FDataValidationContext& Context) c
 
 	if (RowStruct && RowStruct->IsChildOf(FTableRowBase::StaticStruct()))
 	{
+		FDataValidationContext RowContext(Context.WasAssetLoadedForValidation(), Context.GetValidationUsecase(), Context.GetAssociatedExternalObjects());
+		int32 LastNumIssues = 0;
 		for (const TPair<FName, uint8*>& TableRowPair : RowMap)
 		{
 			const FTableRowBase* CurRow = reinterpret_cast<FTableRowBase*>(TableRowPair.Value);
-			Result = CombineDataValidationResults(Result, CurRow->IsDataValid(Context));
+			Result = CombineDataValidationResults(Result, CurRow->IsDataValid(RowContext));
+
+			const TArray<FDataValidationContext::FIssue>& Issues = RowContext.GetIssues();
+			const int32 NewNumIssues = Issues.Num();
+			for (int32 IssueIdx = LastNumIssues; IssueIdx < NewNumIssues; ++IssueIdx)
+			{
+				const FDataValidationContext::FIssue& Issue = Issues[IssueIdx];
+				if (Issue.TokenizedMessage.IsValid())
+				{
+					TSharedRef<FTokenizedMessage> TokenizedMessage = Issue.TokenizedMessage->Clone();
+					TokenizedMessage->AddText(FText::Format(LOCTEXT("DataTableValidation.RowName", "[Row Name: {0}]"), FText::FromName(TableRowPair.Key)));
+
+					Context.AddMessage(TokenizedMessage);
+				}
+				else
+				{
+					const FText Message = FText::Format(LOCTEXT("DataTableValidation.RowNameWithMsg", "{0} [Row Name: {1}]"), Issue.Message, FText::FromName(TableRowPair.Key));
+					if (Issue.Severity == EMessageSeverity::Error)
+					{
+						Context.AddError(Message);
+					}
+					else
+					{
+						Context.AddWarning(Message);
+					}
+				}
+			}
+
+			LastNumIssues = NewNumIssues;
 		}
 	}
 	
@@ -449,7 +502,7 @@ void UDataTable::EmptyTable()
 
 void UDataTable::RemoveRow(FName RowName)
 {
-	DATATABLE_CHANGE_SCOPE();
+	DATATABLE_CHANGE_SCOPE_SINGLE_ROW(RowName);
 
 	RemoveRowInternal(RowName);
 }
@@ -470,7 +523,7 @@ void UDataTable::RemoveRowInternal(FName RowName)
 
 void UDataTable::AddRow(FName RowName, const FTableRowBase& RowData)
 {
-	DATATABLE_CHANGE_SCOPE();
+	DATATABLE_CHANGE_SCOPE_SINGLE_ROW(RowName);
 
 	UScriptStruct& EmptyUsingStruct = GetEmptyUsingStruct();
 
@@ -488,7 +541,7 @@ void UDataTable::AddRow(FName RowName, const FTableRowBase& RowData)
 
 void UDataTable::AddRow(FName RowName, const uint8* RowData, const UScriptStruct* RowType)
 {
-	DATATABLE_CHANGE_SCOPE();
+	DATATABLE_CHANGE_SCOPE_SINGLE_ROW(RowName);
 
 	UScriptStruct& EmptyUsingStruct = GetEmptyUsingStruct();
 
@@ -1030,3 +1083,4 @@ bool FDataTableCategoryHandle::operator != (FDataTableCategoryHandle const& Othe
 	return DataTable != Other.DataTable || ColumnName != Other.ColumnName || RowContents != Other.RowContents;
 }
 
+#undef LOCTEXT_NAMESPACE

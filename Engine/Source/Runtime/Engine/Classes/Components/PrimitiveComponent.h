@@ -13,6 +13,7 @@
 #include "Templates/SubclassOf.h"
 #include "Engine/EngineTypes.h"
 #include "Engine/ScopedMovementUpdate.h"
+#include "Engine/OverlapInfo.h"
 #include "Components/SceneComponent.h"
 #include "Components/ActorPrimitiveComponentInterface.h"
 #include "RenderCommandFence.h"
@@ -28,7 +29,7 @@
 #include "Interfaces/Interface_AsyncCompilation.h"
 #include "HLOD/HLODBatchingPolicy.h"
 #include "HLOD/HLODLevelExclusion.h"
-#include "Stats/Stats2.h"
+#include "Stats/Stats.h"
 #include "PSOPrecacheFwd.h"
 #include "MeshDrawCommandStatsDefines.h"
 #include "PrimitiveSceneInfoData.h"
@@ -49,6 +50,8 @@ struct FEngineShowFlags;
 struct FNavigableGeometryExport;
 struct FPSOPrecacheParams;
 struct FOverlapResult;
+
+enum class EObjectMigrationSendType : uint8;
 
 namespace PrimitiveComponentCVars
 {
@@ -132,6 +135,9 @@ enum class EFirstPersonPrimitiveType : uint8
 	None UMETA(DisplayName = "None"),
 	/** Primitive is rendered as first person and affected by first person properties on the camera. */
 	FirstPerson UMETA(DisplayName = "First Person"),
+	/** Primitive represents a first person primitive in world space. This is the primitive that other players would see and is used to cast shadow onto the ground among other things.
+		Implicitly sets bCastHiddenShadow=false and bOwnerNoSee=true internally, which is required for first person shadow to work correctly with VSM. */
+	WorldSpaceRepresentation UMETA(DisplayName = "World Space Representation"),
 };
 
 /** Converts a stencil mask from the editor's USTRUCT version to the version the renderer uses. */
@@ -359,7 +365,7 @@ public:
 	 * @see UpdateOverlaps(), BeginComponentOverlap(), EndComponentOverlap()
 	 */
 	UFUNCTION(BlueprintGetter)
-	ENGINE_API bool GetGenerateOverlapEvents() const;
+	bool GetGenerateOverlapEvents() const;
 
 	/** Modifies value returned by GetGenerateOverlapEvents() */
 	UFUNCTION(BlueprintSetter)
@@ -442,8 +448,8 @@ public:
 	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadOnly, Category = Rendering, Interp)
 	uint8 bHoldout : 1;
 
-	/** If this is True, this component won't be visible when the view actor is the component's owner, directly or indirectly. */
-	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadOnly, Category = Rendering)
+	/** If this is True, this component won't be visible when the view actor is the component's owner, directly or indirectly. Will be internally set to true when FirstPersonPrimitiveType is set to WorldSpaceRepresentation. */
+	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadOnly, Category = Rendering, meta=(EditCondition="FirstPersonPrimitiveType != EFirstPersonPrimitiveType::WorldSpaceRepresentation"))
 	uint8 bOwnerNoSee:1;
 
 	/** If this is True, this component will only be visible when the view actor is the component's owner, directly or indirectly. */
@@ -480,8 +486,10 @@ public:
 	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadOnly, Category=TextureStreaming)
 	uint8 bForceMipStreaming:1;
 
-	/** If true a hit-proxy will be generated for each instance of instanced static meshes */
-	UPROPERTY()
+	/** If true a hit-proxy will be generated for each instance of instanced static meshes.
+	 *  This allows for other systems, like selection in viewports, to function at the individual instance.
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, AdvancedDisplay, Category=Rendering)
 	uint8 bHasPerInstanceHitProxies:1;
 
 	// Lighting flags
@@ -502,24 +510,24 @@ public:
 	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadOnly, Category=Lighting, meta=(EditCondition="bAffectDynamicIndirectLighting", DisplayName = "Affect Indirect Lighting While Hidden"), Interp)
 	uint8 bAffectIndirectLightingWhileHidden:1;
 
-	/** Controls whether the primitive should affect dynamic distance field lighting methods.  This flag is only used if CastShadow is true. **/
+	/** Controls whether the primitive should affect dynamic distance field lighting methods.  This flag is only used if CastShadow is true. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=Lighting, AdvancedDisplay)
 	uint8 bAffectDistanceFieldLighting:1;
 
-	/** Controls whether the primitive should cast shadows in the case of non precomputed shadowing.  This flag is only used if CastShadow is true. **/
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=Lighting, AdvancedDisplay, meta=(EditCondition="CastShadow", DisplayName = "Dynamic Shadow"))
+	/** Controls whether the primitive should cast shadows in the case of non precomputed shadowing. This flag is only used if CastShadow is true and if FirstPersonPrimitiveType is not set to FirstPerson. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=Lighting, AdvancedDisplay, meta=(EditCondition="CastShadow && (FirstPersonPrimitiveType != EFirstPersonPrimitiveType::FirstPerson)", DisplayName = "Dynamic Shadow"))
 	uint8 bCastDynamicShadow:1;
 
-	/** Whether the object should cast a static shadow from shadow casting lights.  This flag is only used if CastShadow is true. */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=Lighting, AdvancedDisplay, meta=(EditCondition="CastShadow", DisplayName = "Static Shadow"))
+	/** Whether the object should cast a static shadow from shadow casting lights. This flag is only used if CastShadow is true and if FirstPersonPrimitiveType is not set to FirstPerson. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=Lighting, AdvancedDisplay, meta=(EditCondition="CastShadow && (FirstPersonPrimitiveType != EFirstPersonPrimitiveType::FirstPerson)", DisplayName = "Static Shadow"))
 	uint8 bCastStaticShadow:1;
 
 	/** 
 	 * Whether the object should cast a volumetric translucent shadow.
 	 * Volumetric translucent shadows are useful for primitives with smoothly changing opacity like particles representing a volume, 
-	 * But have artifacts when used on highly opaque surfaces.
+	 * but have artifacts when used on highly opaque surfaces. This flag is only used if CastShadow is true and if FirstPersonPrimitiveType is not set to FirstPerson.
 	 */
-	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadOnly, Category=Lighting, meta=(EditCondition="CastShadow", DisplayName = "Volumetric Translucent Shadow"))
+	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadOnly, Category=Lighting, meta=(EditCondition="CastShadow && (FirstPersonPrimitiveType != EFirstPersonPrimitiveType::FirstPerson)", DisplayName = "Volumetric Translucent Shadow"))
 	uint8 bCastVolumetricTranslucentShadow:1;
 
 	/**
@@ -537,9 +545,9 @@ public:
 	uint8 bSelfShadowOnly:1;
 
 	/** 
-	 * When enabled, the component will be rendering into the far shadow cascades (only for directional lights).
+	 * When enabled, the component will be rendering into the far shadow cascades (only for directional lights). This flag is only used if CastShadow is true and if FirstPersonPrimitiveType is not set to FirstPerson.
 	 */
-	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadOnly, Category=Lighting, meta=(EditCondition="CastShadow", DisplayName = "Far Shadow"))
+	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadOnly, Category=Lighting, meta=(EditCondition="CastShadow && (FirstPersonPrimitiveType != EFirstPersonPrimitiveType::FirstPerson)", DisplayName = "Far Shadow"))
 	uint8 bCastFarShadow:1;
 
 	/** 
@@ -559,9 +567,9 @@ public:
 	/** 
 	 *	If true, the primitive will cast shadows even if bHidden is true.
 	 *	Controls whether the primitive should cast shadows when hidden.
-	 *	This flag is only used if CastShadow is true.
+	 *	This flag is only used if CastShadow is true and if FirstPersonPrimitiveType is not set to WorldSpaceRepresentation.
 	 */
-	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadOnly, Category=Lighting, meta=(EditCondition="CastShadow", DisplayName = "Hidden Shadow"), Interp)
+	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadOnly, Category=Lighting, meta=(EditCondition="CastShadow && (FirstPersonPrimitiveType != EFirstPersonPrimitiveType::WorldSpaceRepresentation)", DisplayName = "Hidden Shadow"), Interp)
 	uint8 bCastHiddenShadow:1;
 
 	/** Whether this primitive should cast dynamic shadows as if it were a two sided material. */
@@ -625,6 +633,12 @@ public:
 	/** If set, navmesh will not be generated under the surface of the geometry */
 	UPROPERTY(EditAnywhere, Category = Navigation)
 	uint8 bFillCollisionUnderneathForNavmesh:1;
+
+	/** If set, the geometry gathered for navigation data generation will be converted into a filled vertical convex volume.
+	 * It means that all collision geometries of the asset are merged vertically resulting in a grid of vertical columns that encompass the asset.
+	 * This can be useful to represent the interior of the surface and prevent navmesh inside. */
+	UPROPERTY(EditAnywhere, Category = Navigation)
+	uint8 bRasterizeAsFilledConvexVolume:1;
 
 	// General flags.
 	
@@ -719,6 +733,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "HLOD", meta = (DisplayName = "Set Excluded From HLOD Level"))
 	ENGINE_API void SetExcludedFromHLODLevel(EHLODLevelExclusion HLODLevel, bool bExcluded);
 
+#if WITH_EDITOR
+	ENGINE_API virtual void ComputeHLODHash(class FHLODHashBuilder& HashBuilder) const override;
+#endif
+
 private:
 	UE_DEPRECATED("5.2", "Use SetExcludedFromHLODLevel instead")
 	UFUNCTION(BlueprintCallable, BlueprintSetter, Category = "HLOD", meta = (BlueprintInternalUseOnly="true"))
@@ -811,6 +829,9 @@ private:
 	/** Custom data that can be read by a material through a material parameter expression. Set data using SetCustomPrimitiveData* functions */
 	UPROPERTY(Transient)
 	FCustomPrimitiveData CustomPrimitiveDataInternal;
+
+	/** Payload used to release BodyInstance resources in asynchronous mode (see OnAsyncDestroyPhysicsState). */
+	TOptional<FBodyInstance::FAsyncTermBodyPayload> AsyncTermBodyPayload;
 	
 public:
 
@@ -921,6 +942,7 @@ private:
 public:	
 
 	FPrimitiveSceneInfoData& GetSceneData() { return SceneData; }
+	FThreadSafeCounter* GetAttachmentCounter() { return &GetSceneData().AttachmentCounter; }
 
 	ENGINE_API int32 GetRayTracingGroupId() const;
 
@@ -1070,7 +1092,7 @@ public:
 	FMaskFilter GetMoveIgnoreMask() const { return MoveIgnoreMask; }
 
 	/** Should the hit result be ignored based on this component */
-	ENGINE_API bool ShouldComponentIgnoreHitResult(FHitResult const& TestHit, EMoveComponentFlags MoveFlags);
+	ENGINE_API virtual bool ShouldComponentIgnoreHitResult(FHitResult const& TestHit, EMoveComponentFlags MoveFlags);
 
 	/** Set the mask filter checked when others move into us. */
 	void SetMaskFilterOnBodyInstance(FMaskFilter InMaskFilter) { BodyInstance.SetMaskFilter(InMaskFilter); }
@@ -1118,13 +1140,29 @@ public:
 	UFUNCTION(BlueprintCallable, Category="Rendering|Material")
 	ENGINE_API void SetCustomPrimitiveDataVector2(int32 DataIndex, FVector2D Value);
 
+	/** Set custom primitive data, two floats at once, from index DataIndex to index DataIndex + 1. This sets the run-time data only, so it doesn't serialize. */
+	ENGINE_API void SetCustomPrimitiveDataVector2f(int32 DataIndex, FVector2f Value);
+
 	/** Set custom primitive data, three floats at once, from index DataIndex to index DataIndex + 2. This sets the run-time data only, so it doesn't serialize. */
 	UFUNCTION(BlueprintCallable, Category="Rendering|Material")
 	ENGINE_API void SetCustomPrimitiveDataVector3(int32 DataIndex, FVector Value);
 
+	/** Set custom primitive data, three floats at once, from index DataIndex to index DataIndex + 2. This sets the run-time data only, so it doesn't serialize. */
+	ENGINE_API void SetCustomPrimitiveDataVector3f(int32 DataIndex, FVector3f Value);
+
 	/** Set custom primitive data, four floats at once, from index DataIndex to index DataIndex + 3. This sets the run-time data only, so it doesn't serialize. */
 	UFUNCTION(BlueprintCallable, Category="Rendering|Material")
 	ENGINE_API void SetCustomPrimitiveDataVector4(int32 DataIndex, FVector4 Value);
+
+	/** Set custom primitive data, four floats at once, from index DataIndex to index DataIndex + 3. This sets the run-time data only, so it doesn't serialize. */
+	ENGINE_API void SetCustomPrimitiveDataVector4f(int32 DataIndex, FVector4f Value);
+
+	/** Set custom primitive data, an array of floats at once, from index DataIndex to index DataIndex + Values.Num(). This sets the run-time data only, so it doesn't serialize. */
+	UFUNCTION(BlueprintCallable, Category="Rendering|Material")
+	ENGINE_API void SetCustomPrimitiveDataFloatArray(int32 DataIndex, const TArray<float>& Values);
+
+	/** Set custom primitive data, an array of floats at once, from index DataIndex to index DataIndex + Values.Num(). This sets the run-time data only, so it doesn't serialize. */
+	ENGINE_API void SetCustomPrimitiveDataFloatArray(int32 DataIndex, TConstArrayView<float> Values);
 
 	/** 
 	 * Get the custom primitive data for this primitive component.
@@ -1159,13 +1197,29 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Rendering|Material")
 	ENGINE_API void SetDefaultCustomPrimitiveDataVector2(int32 DataIndex, FVector2D Value);
 
+	/** Set default custom primitive data, two floats at once, from index DataIndex to index DataIndex + 1, and marks the render state dirty */
+	ENGINE_API void SetDefaultCustomPrimitiveDataVector2f(int32 DataIndex, FVector2f Value);
+
 	/** Set default custom primitive data, three floats at once, from index DataIndex to index DataIndex + 2, and marks the render state dirty */
 	UFUNCTION(BlueprintCallable, Category = "Rendering|Material")
 	ENGINE_API void SetDefaultCustomPrimitiveDataVector3(int32 DataIndex, FVector Value);
 
+	/** Set default custom primitive data, three floats at once, from index DataIndex to index DataIndex + 2, and marks the render state dirty */
+	ENGINE_API void SetDefaultCustomPrimitiveDataVector3f(int32 DataIndex, FVector3f Value);
+
 	/** Set default custom primitive data, four floats at once, from index DataIndex to index DataIndex + 3, and marks the render state dirty */
 	UFUNCTION(BlueprintCallable, Category = "Rendering|Material")
 	ENGINE_API void SetDefaultCustomPrimitiveDataVector4(int32 DataIndex, FVector4 Value);
+
+	/** Set default custom primitive data, four floats at once, from index DataIndex to index DataIndex + 3, and marks the render state dirty */
+	ENGINE_API void SetDefaultCustomPrimitiveDataVector4f(int32 DataIndex, FVector4f Value);
+
+	/** Set default custom primitive data, an array floats at once, from index DataIndex to index DataIndex + Values.Num(), and marks the render state dirty */
+	UFUNCTION(BlueprintCallable, Category="Rendering|Material")
+	ENGINE_API void SetDefaultCustomPrimitiveDataFloatArray(int32 DataIndex, const TArray<float>& Values);
+
+	/** Set default custom primitive data, an array floats at once, from index DataIndex to index DataIndex + Values.Num(), and marks the render state dirty */
+	ENGINE_API void SetDefaultCustomPrimitiveDataFloatArray(int32 DataIndex, TConstArrayView<float> Values);
 
 	/**
 	 * Get the default custom primitive data for this primitive component.
@@ -1182,15 +1236,15 @@ public:
 protected:
 
 	/** Insert an array of floats into the CustomPrimitiveData, starting at the given index */
-	ENGINE_API void SetCustomPrimitiveDataInternal(int32 DataIndex, const TArray<float>& Values);
+	ENGINE_API void SetCustomPrimitiveDataInternal(int32 DataIndex, TConstArrayView<float> Values);
 
 	/** Insert an array of floats into the CustomPrimitiveData defaults, starting at the given index */
-	ENGINE_API void SetDefaultCustomPrimitiveData(int32 DataIndex, const TArray<float>& Values);
+	ENGINE_API void SetDefaultCustomPrimitiveData(int32 DataIndex, TConstArrayView<float> Values);
 
 	/** Set of components that this component is currently overlapping. */
 	TArray<FOverlapInfo> OverlappingComponents;
 
-private:
+public:
 	/** Convert a set of overlaps from a sweep to a subset that includes only those at the end location (filling in OverlapsAtEndLocation). */
 	template<typename AllocatorType>
 	bool ConvertSweptOverlapsToCurrentOverlaps(TArray<FOverlapInfo, AllocatorType>& OutOverlapsAtEndLocation, const TOverlapArrayView& SweptOverlaps, int32 SweptOverlapsIndex, const FVector& EndLocation, const FQuat& EndRotationQuat);
@@ -1199,6 +1253,7 @@ private:
 	template<typename AllocatorType>
 	bool ConvertRotationOverlapsToCurrentOverlaps(TArray<FOverlapInfo, AllocatorType>& OutOverlapsAtEndLocation, const TOverlapArrayView& CurrentOverlaps);
 
+private:
 	template<typename AllocatorType>
 	bool GetOverlapsWithActor_Template(const AActor* Actor, TArray<FOverlapInfo, AllocatorType>& OutOverlaps) const;
 
@@ -1268,7 +1323,7 @@ public:
 	ENGINE_API void GetOverlappingComponents(TSet<UPrimitiveComponent*>& OutOverlappingComponents) const;
 
 	/** Returns list of components this component is overlapping. */
-	ENGINE_API const TArray<FOverlapInfo>& GetOverlapInfos() const;
+	const TArray<FOverlapInfo>& GetOverlapInfos() const;
 
 	/** 
 	 * Queries world and updates overlap tracking state for this component.
@@ -1280,11 +1335,6 @@ public:
 	 * @return							True if we can skip calling this in the future (i.e. no useful work is being done.)
 	 */
 	ENGINE_API virtual bool UpdateOverlapsImpl(const TOverlapArrayView* NewPendingOverlaps=nullptr, bool bDoNotifies=true, const TOverlapArrayView* OverlapsAtEndLocation=nullptr) override;
-
-#if WITH_EDITOR
-	UE_DEPRECATED(5.2, "Use GetIgnoreBoundsForEditorFocus instead")
-	virtual bool IgnoreBoundsForEditorFocus() const { return bIgnoreBoundsForEditorFocus; }
-#endif	
 
 	/**
 	 * Whether or not the bounds of this component should be considered when focusing the editor camera to an actor with this component in it.
@@ -1314,8 +1364,8 @@ public:
 	 *  @param	ObjectQueryParams	List of object types it's looking for. When this enters, we do object query with component shape
 	 *  @return true if OutOverlaps contains any blocking results
 	 */
-	ENGINE_API bool ComponentOverlapMulti(TArray<struct FOverlapResult>& OutOverlaps, const class UWorld* InWorld, const FVector& Pos, const FQuat& Rot, ECollisionChannel TestChannel, const struct FComponentQueryParams& Params = FComponentQueryParams::DefaultComponentQueryParams, const struct FCollisionObjectQueryParams& ObjectQueryParams = FCollisionObjectQueryParams::DefaultObjectQueryParam) const;
-	ENGINE_API bool ComponentOverlapMulti(TArray<struct FOverlapResult>& OutOverlaps, const class UWorld* InWorld, const FVector& Pos, const FRotator& Rot, ECollisionChannel TestChannel, const struct FComponentQueryParams& Params = FComponentQueryParams::DefaultComponentQueryParams, const struct FCollisionObjectQueryParams& ObjectQueryParams = FCollisionObjectQueryParams::DefaultObjectQueryParam) const;
+	bool ComponentOverlapMulti(TArray<struct FOverlapResult>& OutOverlaps, const class UWorld* InWorld, const FVector& Pos, const FQuat& Rot, ECollisionChannel TestChannel, const struct FComponentQueryParams& Params = FComponentQueryParams::DefaultComponentQueryParams, const struct FCollisionObjectQueryParams& ObjectQueryParams = FCollisionObjectQueryParams::DefaultObjectQueryParam) const;
+	bool ComponentOverlapMulti(TArray<struct FOverlapResult>& OutOverlaps, const class UWorld* InWorld, const FVector& Pos, const FRotator& Rot, ECollisionChannel TestChannel, const struct FComponentQueryParams& Params = FComponentQueryParams::DefaultComponentQueryParams, const struct FCollisionObjectQueryParams& ObjectQueryParams = FCollisionObjectQueryParams::DefaultObjectQueryParam) const;
 
 	/**
 	 *	Walks up the attachment tree until a primitive component with LightAttachmentsAsGroup enabled is found. This component will effectively act as the root of the attachment group.
@@ -1434,7 +1484,7 @@ public:
 #if WITH_EDITOR
 	/** Returns the material to show in the editor details panel as being used. Skips Nanite Override materials. */
 	UFUNCTION(BlueprintPure, Category = "Rendering|Material")
-	ENGINE_API virtual class UMaterialInterface* GetEditorMaterial(int32 ElementIndex) const
+	virtual class UMaterialInterface* GetEditorMaterial(int32 ElementIndex) const
 	{
 		return GetMaterial(ElementIndex);
 	}
@@ -2262,7 +2312,7 @@ public:
 	 * Creates a HHitProxy to represent the component at SectionIndex / MaterialIndex
 	 * @return The proxy object.
 	 */
-	ENGINE_API virtual HHitProxy* CreateMeshHitProxy(int32 SectionIndex, int32 MaterialIndex) const
+	virtual HHitProxy* CreateMeshHitProxy(int32 SectionIndex, int32 MaterialIndex) const
 	{
 		return nullptr;
 	}
@@ -2357,40 +2407,12 @@ public:
 	 * Used by the editor in orthographic viewports.
 	 *
 	 * @param	InSelBBox						Bounding box to test against
-	 * @param	ShowFlags						Engine ShowFlags for the viewport
-	 * @param	bConsiderOnlyBSP				If only BSP geometry should be tested
-	 * @param	bMustEncompassEntireComponent	Whether the component bounding box must lay wholly within the supplied bounding box
-	 *
-	 * @return	true if the supplied bounding box is determined to intersect the component (partially or wholly)
-	 */
-	UE_DEPRECATED(5.1, "This function is deprecated. Use the function IsShown and the overload that doesn't take an EngineShowFlags instead.")
-	ENGINE_API virtual bool ComponentIsTouchingSelectionBox(const FBox& InSelBBox, const FEngineShowFlags& ShowFlags, const bool bConsiderOnlyBSP, const bool bMustEncompassEntireComponent) const;
-
-	/**
-	 * Determines whether the supplied bounding box intersects with the component.
-	 * Used by the editor in orthographic viewports.
-	 *
-	 * @param	InSelBBox						Bounding box to test against
 	 * @param	bConsiderOnlyBSP				If only BSP geometry should be tested
 	 * @param	bMustEncompassEntireComponent	Whether the component bounding box must lay wholly within the supplied bounding box
 	 *
 	 * @return	true if the supplied bounding box is determined to intersect the component (partially or wholly)
 	 */
 	ENGINE_API virtual bool ComponentIsTouchingSelectionBox(const FBox& InSelBBox, const bool bConsiderOnlyBSP, const bool bMustEncompassEntireComponent) const;
-
-	/**
-	 * Determines whether the supplied frustum intersects with the component.
-	 * Used by the editor in perspective viewports.
-	 *
-	 * @param	InFrustum						Frustum to test against
-	 * @param	ShowFlags						Engine ShowFlags for the viewport
-	 * @param	bConsiderOnlyBSP				If only BSP geometry should be tested
-	 * @param	bMustEncompassEntireComponent	Whether the component bounding box must lay wholly within the supplied bounding box
-	 *
-	 * @return	true if the supplied bounding box is determined to intersect the component (partially or wholly)
-	 */
-	UE_DEPRECATED(5.1, "This function is deprecated. Use the function IsShown and the overload that doesn't take an EngineShowFlags instead.")
-	ENGINE_API virtual bool ComponentIsTouchingSelectionFrustum(const FConvexVolume& InFrustum, const FEngineShowFlags& ShowFlags, const bool bConsiderOnlyBSP, const bool bMustEncompassEntireComponent) const;
 
 	/**
 	 * Determines whether the supplied frustum intersects with the component.
@@ -2449,6 +2471,14 @@ public:
 #endif // WITH_EDITOR	
 	//~ End UActorComponent Interface
 
+	//~ Begin IAsyncPhysicsStateProcessor
+	ENGINE_API virtual void OnAsyncCreatePhysicsStateEnd_GameThread() override;
+	ENGINE_API virtual bool OnAsyncDestroyPhysicsState(const UE::FTimeout& Timeout) override;
+	ENGINE_API virtual void OnAsyncDestroyPhysicsStateBegin_GameThread() override;
+	ENGINE_API virtual void OnAsyncDestroyPhysicsStateEnd_GameThread() override;
+	ENGINE_API virtual void CollectBodySetupsWithPhysicsMeshesToCreate(TSet<UBodySetup*>& OutBodySetups) const override;
+	//~ End IAsyncPhysicsStateProcessor
+
 protected:
 	/** Internal function that updates physics objects to match the component collision settings. */
 	ENGINE_API virtual void UpdatePhysicsToRBChannels();
@@ -2483,11 +2513,7 @@ public:
 	ENGINE_API virtual bool CanEditChange(const FProperty* InProperty) const override;
 	ENGINE_API virtual void UpdateCollisionProfile();
 	ENGINE_API virtual void PostEditImport() override;
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS // Suppress compiler warning on override of deprecated function
-	UE_DEPRECATED(5.0, "Use version that takes FObjectPreSaveContext instead.")
-	ENGINE_API virtual void PreSave(const class ITargetPlatform* TargetPlatform) override;
-	ENGINE_API PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
+	ENGINE_API virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
 #endif // WITH_EDITOR
 	//~ End UObject Interface.
 
@@ -2499,15 +2525,15 @@ public:
 
 	/** Utility to see if there is any form of collision (query or physics) enabled on this component. */
 	UFUNCTION(BlueprintPure, meta=(DisplayName="Is Collision Enabled", ScriptName="IsCollisionEnabled"), Category="Collision")
-	ENGINE_API bool K2_IsCollisionEnabled() const;
+	bool K2_IsCollisionEnabled() const;
 
 	/** Utility to see if there is any query collision enabled on this component. */
 	UFUNCTION(BlueprintPure, meta=(DisplayName="Is Query Collision Enabled", ScriptName="IsQueryCollisionEnabled"), Category="Collision")
-	ENGINE_API bool K2_IsQueryCollisionEnabled() const;
+	bool K2_IsQueryCollisionEnabled() const;
 
 	/** Utility to see if there is any physics collision enabled on this component. */
 	UFUNCTION(BlueprintPure, meta=(DisplayName="Is Physics Collision Enabled", ScriptName="IsPhysicsCollisionEnabled"), Category="Collision")
-	ENGINE_API bool K2_IsPhysicsCollisionEnabled() const;
+	bool K2_IsPhysicsCollisionEnabled() const;
 
 	/** Gets the response type given a specific channel */
 	UFUNCTION(BlueprintPure, Category="Collision")
@@ -2702,6 +2728,14 @@ public:
 	UFUNCTION(BlueprintPure, Category="Physics")
 	ENGINE_API virtual bool GetUpdateKinematicFromSimulation() const;
 
+	/** Enabled/disables whether this body is affected by gyroscopic torque, mainly useful for long/thin objects that spin */
+	UFUNCTION(BlueprintCallable, Category = "Physics")
+	ENGINE_API void SetGyroscopicTorqueEnabled(bool bInGyroscopicTorqueEnabled);
+
+	/** Returns whether this component is affected by gyroscopic torque. */
+	UFUNCTION(BlueprintPure, Category = "Physics")
+	ENGINE_API virtual bool GetGyroscopicTorqueEnabled() const;
+
 	/** Sets the linear damping of this component. */
 	UFUNCTION(BlueprintCallable, Category="Physics")
 	ENGINE_API virtual void SetLinearDamping(float InDamping);
@@ -2849,8 +2883,16 @@ public:
 	 */
 	ENGINE_API void SetRigidBodyReplicatedTarget(FRigidBodyState& UpdatedState, const FName BoneName = NAME_None, int32 ServerFrame = 0, int32 ServerHandle = 0);
 
+	/** Register this components physics object as a focal particle in Physics Replication LOD */
+	UFUNCTION(BlueprintCallable, Category = Replication)
+	ENGINE_API void RegisterAsFocalPointInPhysicsReplicationLOD() const;
+
+	/** Unregister this components physics object from being a focal particle in Physics Replication LOD */
+	UFUNCTION(BlueprintCallable, Category = Replication)
+	ENGINE_API void UnregisterAsFocalPointInPhysicsReplicationLOD() const;
+
 protected:
-	ENGINE_API virtual bool CanBeUsedInPhysicsReplication(const FName BoneName = NAME_None) const { return true; }
+	virtual bool CanBeUsedInPhysicsReplication(const FName BoneName = NAME_None) const { return true; }
 
 public:
 
@@ -2964,8 +3006,8 @@ public:
 	 *  @param  Params          Parameter for trace. TraceTag is only used.
 	 *  @return true if PrimComp overlaps this component at the specified location/rotation
 	 */
-	ENGINE_API bool ComponentOverlapComponent(class UPrimitiveComponent* PrimComp, const FVector Pos, const FQuat& Rot, const FCollisionQueryParams& Params);
-	ENGINE_API bool ComponentOverlapComponent(class UPrimitiveComponent* PrimComp, const FVector Pos, const FRotator Rot, const FCollisionQueryParams& Params);
+	bool ComponentOverlapComponent(class UPrimitiveComponent* PrimComp, const FVector Pos, const FQuat& Rot, const FCollisionQueryParams& Params);
+	bool ComponentOverlapComponent(class UPrimitiveComponent* PrimComp, const FVector Pos, const FRotator Rot, const FCollisionQueryParams& Params);
 
 	/**
 	 *  Test the collision of the supplied component at the supplied location/rotation, and determine if it overlaps this component.
@@ -2978,8 +3020,8 @@ public:
 	 *  @param  OutOverlap      Also returns all the sub-overlaps within the component.
 	 *  @return true if PrimComp overlaps this component at the specified location/rotation
 	 */
-	ENGINE_API bool ComponentOverlapComponentWithResult(const class UPrimitiveComponent* const PrimComp, const FVector& Pos, const FQuat& Rot, const FCollisionQueryParams& Params, TArray<FOverlapResult>& OutOverlap) const;
-	ENGINE_API bool ComponentOverlapComponentWithResult(const class UPrimitiveComponent* const PrimComp, const FVector& Pos, const FRotator& Rot, const FCollisionQueryParams& Params, TArray<FOverlapResult>& OutOverlap) const;
+	bool ComponentOverlapComponentWithResult(const class UPrimitiveComponent* const PrimComp, const FVector& Pos, const FQuat& Rot, const FCollisionQueryParams& Params, TArray<FOverlapResult>& OutOverlap) const;
+	bool ComponentOverlapComponentWithResult(const class UPrimitiveComponent* const PrimComp, const FVector& Pos, const FRotator& Rot, const FCollisionQueryParams& Params, TArray<FOverlapResult>& OutOverlap) const;
 protected:
 	/** Override this method for custom behavior for ComponentOverlapComponent() */
 	ENGINE_API virtual bool ComponentOverlapComponentImpl(class UPrimitiveComponent* PrimComp, const FVector Pos, const FQuat& Rot, const FCollisionQueryParams& Params);
@@ -3064,7 +3106,7 @@ public:
 	//~ End INavRelevantInterface Interface
 
 	// Returns true if we should check the GetGenerateOverlapEvents() flag when gathering overlaps, otherwise we'll always just do it.
-	ENGINE_API FORCEINLINE_DEBUGGABLE bool ShouldCheckOverlapFlagToQueueOverlaps(const UPrimitiveComponent& ThisComponent) const;
+	FORCEINLINE_DEBUGGABLE bool ShouldCheckOverlapFlagToQueueOverlaps(const UPrimitiveComponent& ThisComponent) const;
 
 	/** Set value of HasCustomNavigableGeometry */
 	ENGINE_API void SetCustomNavigableGeometry(const EHasCustomNavigableGeometry::Type InType);
@@ -3083,6 +3125,30 @@ public:
 	ENGINE_API virtual TArray<Chaos::FPhysicsObject*> GetAllPhysicsObjects() const override;
 	ENGINE_API virtual Chaos::FPhysicsObjectId GetIdFromGTParticle(Chaos::FGeometryParticle* Particle) const override;
 	//~ End IPhysicsComponent Interface.
+
+	/** Whether the physics is static for this component. */
+	FORCEINLINE bool IsStaticPhysics() const { return Mobility != EComponentMobility::Movable && bStaticWhenNotMoveable; }
+
+	/** Wheter the component is relevant for first person */
+	FORCEINLINE bool IsFirstPersonRelevant() const { return FirstPersonPrimitiveType != EFirstPersonPrimitiveType::None; }
+protected:
+
+	UFUNCTION()
+	ENGINE_API virtual void HandlePostMigrationPhysicsStateChanged(UPrimitiveComponent* ChangedComponent, EComponentPhysicsStateChange StateChange);
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+
+	ENGINE_API bool CanSendMigratedPhysicsState(const FUObjectMigrationContext* MigrationContext, EObjectMigrationSendType ObjMigrationSendType) const;
+
+	ENGINE_API virtual void MigratePhysicsState(FArchive& Ar) override;
+	
+	ENGINE_API virtual void ApplyMigratedPhysicsState(Chaos::FSerializedDataBufferPtr MigratedStateData = nullptr) override;
+
+	ENGINE_API virtual void PostMigrate(const struct FUObjectMigrationContext& MigrationContext) override;
+#endif
+
+protected:
+	void AddNavigationModifier(FNavigationRelevantData& OutData) const;
 };
 
 /** 

@@ -20,6 +20,7 @@
 #include "ShaderCore.h"
 #include "Stats/Stats.h"
 #include "Serialization/StaticMemoryReader.h"
+#include "ProfilingDebugging/IoStoreTrace.h"
 
 #if WITH_EDITOR
 #include "Misc/Optional.h"
@@ -190,6 +191,10 @@ bool FSerializedShaderArchive::FindOrAddShader(const FSHAHash& Hash, int32& OutI
 		ShaderEntries.AddDefaulted();
 		check(ShaderEntries.Num() == ShaderHashes.Num());
 		ShaderHashTable.Add(Key, OutIndex);
+#if WITH_EDITOR
+		ShaderTypes.AddDefaulted();
+		checkf(ShaderTypes.Num() == ShaderEntries.Num(), TEXT("Mismatch in number of shader (%d) and shader type (%d) entries when adding shader to archive"), ShaderEntries.Num(), ShaderTypes.Num());
+#endif
 		return true;
 	}
 
@@ -204,6 +209,10 @@ void FSerializedShaderArchive::RemoveLastAddedShader()
 	ShaderHashTable.Remove(Key, ShaderIndex);
 	ShaderHashes.RemoveAt(ShaderIndex);
 	ShaderEntries.RemoveAt(ShaderIndex);
+#if WITH_EDITOR
+	ShaderTypes.RemoveAt(ShaderIndex);
+	checkf(ShaderTypes.Num() == ShaderEntries.Num(), TEXT("Mismatch in number of shader (%d) and shader type (%d) entries when removing last added shader from archive"), ShaderEntries.Num(), ShaderTypes.Num());
+#endif
 }
 
 #if WITH_EDITOR
@@ -214,6 +223,8 @@ FCbWriter& operator<<(FCbWriter& Writer, const FSerializedShaderArchive& Archive
 		FMemoryWriter64 SerializeArchive(SerializedBytes);
 		const_cast<FSerializedShaderArchive&>(Archive).Serialize(SerializeArchive);
 	}
+
+	checkf(Archive.ShaderTypes.Num() == Archive.ShaderEntries.Num(), TEXT("Mismatch in number of shader (%d) and shader type (%d) entries when serializing shader archive"), Archive.ShaderEntries.Num(), Archive.ShaderTypes.Num());
 
 	Writer.BeginObject();
 	{
@@ -230,6 +241,18 @@ FCbWriter& operator<<(FCbWriter& Writer, const FSerializedShaderArchive& Archive
 			for (FName AssetName : Pair.Value)
 			{
 				Writer << AssetName;
+			}
+			Writer.EndArray();
+		}
+		Writer.EndArray();
+
+		Writer.BeginArray("ShaderTypes");
+		for (const FSerializedShaderArchive::FShaderTypeHashes& SingleShaderTypes : Archive.ShaderTypes)
+		{
+			Writer.BeginArray();
+			for (uint64 ShaderTypeHash : SingleShaderTypes.Data)
+			{
+				Writer << ShaderTypeHash;
 			}
 			Writer.EndArray();
 		}
@@ -252,30 +275,58 @@ bool LoadFromCompactBinary(FCbFieldView Field, FSerializedShaderArchive& OutArch
 		}
 	}
 
-	FCbFieldView ShaderCodeToAssetsField = Field["ShaderCodeToAssets"];
-	// Map size is array size divided by two because pairs are written as successive elements
-	int32 NumShaderCodeToAssets = ShaderCodeToAssetsField.AsArrayView().Num()/2;
-	bool bOk = !ShaderCodeToAssetsField.HasError();
-	OutArchive.ShaderCodeToAssets.Empty(NumShaderCodeToAssets);
-	FCbFieldViewIterator It = ShaderCodeToAssetsField.CreateViewIterator();
-	while (It)
+	bool bOk = true;
+
 	{
-		FSHAHash ShaderMapHash;
-		if (!LoadFromCompactBinary(*It++, ShaderMapHash))
+		FCbFieldView ShaderCodeToAssetsField = Field["ShaderCodeToAssets"];
+		// Map size is array size divided by two because pairs are written as successive elements
+		int32 NumShaderCodeToAssets = ShaderCodeToAssetsField.AsArrayView().Num() / 2;
+		bOk = !ShaderCodeToAssetsField.HasError();
+		OutArchive.ShaderCodeToAssets.Empty(NumShaderCodeToAssets);
+		FCbFieldViewIterator It = ShaderCodeToAssetsField.CreateViewIterator();
+		while (It)
 		{
-			bOk = false;
-			continue;
+			FSHAHash ShaderMapHash;
+			if (!LoadFromCompactBinary(*It++, ShaderMapHash))
+			{
+				bOk = false;
+				continue;
+			}
+			FShaderMapAssetPaths& Paths = OutArchive.ShaderCodeToAssets.FindOrAdd(ShaderMapHash);
+			FCbFieldView AssetNameArrayField = *It++;
+			Paths.Reserve((*It).AsArrayView().Num());
+			bOk = (!AssetNameArrayField.HasError()) && bOk;
+			for (FCbFieldView AssetNameField : AssetNameArrayField)
+			{
+				FName AssetName;
+				bOk = LoadFromCompactBinary(AssetNameField, AssetName) && bOk;
+				Paths.Add(AssetName);
+			}
 		}
-		FShaderMapAssetPaths& Paths = OutArchive.ShaderCodeToAssets.FindOrAdd(ShaderMapHash);
-		FCbFieldView AssetNameArrayField = *It++;
-		Paths.Reserve((*It).AsArrayView().Num());
-		bOk = (!AssetNameArrayField.HasError()) & bOk;
-		for (FCbFieldView AssetNameField : AssetNameArrayField)
+	}
+
+	{
+		FCbFieldView ShaderTypesField = Field["ShaderTypes"];
+		bOk = !ShaderTypesField.HasError() && bOk;
+		OutArchive.ShaderTypes.Empty(ShaderTypesField.AsArrayView().Num());
+		FCbFieldViewIterator It = ShaderTypesField.CreateViewIterator();
+		while (It)
 		{
-			FName AssetName;
-			bOk = LoadFromCompactBinary(AssetNameField, AssetName) & bOk;
-			Paths.Add(AssetName);
+			bOk = !It->HasError() && bOk;
+			FSerializedShaderArchive::FShaderTypeHashes& ShaderTypeHashes = OutArchive.ShaderTypes.AddDefaulted_GetRef();
+			FCbArrayView ArrayView = It.AsArrayView();
+			ShaderTypeHashes.Data.Reserve(ArrayView.Num());
+			for (FCbFieldViewIterator ArrayIt = It.AsArrayView().CreateViewIterator(); ArrayIt; ++ArrayIt)
+			{
+				ShaderTypeHashes.Data.Add(ArrayIt.AsUInt64());
+			}
+			It++;
 		}
+
+		checkf(OutArchive.ShaderTypes.Num() == OutArchive.ShaderEntries.Num(), 
+			TEXT("Mismatch in number of shader (%d) and shader type (%d) entries when loading shader archive from compact binary"),
+			OutArchive.ShaderEntries.Num(), 
+			OutArchive.ShaderTypes.Num());
 	}
 
 	return bOk;
@@ -437,7 +488,7 @@ namespace
 		bool bSucceed = FCompression::UncompressMemory(NAME_Oodle, OutDecompressedShader, UncompressedSize, CompressedShaderCode, CompressedSize);
 		if (!bSucceed)
 		{
-			UE_LOG(LogShaderLibrary, Fatal, TEXT("DecompressShaderWithOodleAndExtraLogging(): Could not decompress shader group with Oodle. Group Index: %d Group IoStoreHash:%s Group NumShaders: %d Shader Index: %d Shader In-group Index: %d Shader Hash: %s. %s"),
+			UE_LOG(LogShaderLibrary, Fatal, TEXT("DecompressShaderWithOodleAndExtraLogging(): Could not decompress shader group with Oodle. Group Index: %d Group IoStoreHash:%s Group NumShaders: %d Shader Index: %d Shader In-group Index: %" UINT64_FMT " Shader Hash: %s. %s"),
 				GroupIndex,
 				*LexToString(GroupHash),
 				Entry.NumShaders,
@@ -812,6 +863,9 @@ void FSerializedShaderArchive::CreateAsChunkFrom(const FSerializedShaderArchive&
 
 						// copy the entry as is
 						ShaderEntries[ShaderIndex] = Parent.ShaderEntries[ParentShaderIndex];
+#if WITH_EDITOR
+						ShaderTypes[ShaderIndex] = Parent.ShaderTypes[ParentShaderIndex];
+#endif
 					}
 					ShaderIndices[ShaderMapDescriptor.ShaderIndicesOffset + ShaderIdx] = ShaderIndex;
 				}
@@ -2086,6 +2140,11 @@ void FIoStoreShaderCodeArchive::MarkPreloadEntrySkipped(int32 ShaderGroupIndex
 	}
 }
 
+uint32 FIoStoreShaderCodeArchive::GetShaderSizeBytes(int32 ShaderIndex) const
+{
+	return Header.GetShaderUncompressedSize(ShaderIndex);
+}
+
 void FIoStoreShaderCodeArchive::AddRefPreloadedShaderGroup(int32 ShaderGroupIndex)
 {
 	FWriteScopeLock Lock(PreloadedShaderGroupsLock);
@@ -2146,6 +2205,7 @@ bool FIoStoreShaderCodeArchive::GroupOnlyContainsRaytracingShaders(int32 ShaderG
 bool FIoStoreShaderCodeArchive::PreloadShaderMap(int32 ShaderMapIndex, FGraphEventArray& OutCompletionEvents)
 {
 	LLM_SCOPE(ELLMTag::Shaders);
+	TRACE_IOSTORE_METADATA_SCOPE_TAG(*LibraryName);
 	const FIoStoreShaderMapEntry& ShaderMapEntry = Header.ShaderMapEntries[ShaderMapIndex];
 
 #if UE_SCA_DEBUG_PRELOADING
@@ -2183,6 +2243,7 @@ bool FIoStoreShaderCodeArchive::PreloadShaderMap(int32 ShaderMapIndex, FGraphEve
 bool FIoStoreShaderCodeArchive::PreloadShaderMap(int32 ShaderMapIndex, FCoreDelegates::FAttachShaderReadRequestFunc AttachShaderReadRequestFunc)
 {
 	LLM_SCOPE(ELLMTag::Shaders);
+	TRACE_IOSTORE_METADATA_SCOPE_TAG(*LibraryName);
 	const FIoStoreShaderMapEntry& ShaderMapEntry = Header.ShaderMapEntries[ShaderMapIndex];
 
 	FGraphEventArray Dummy;

@@ -100,10 +100,13 @@ void SAudioCurveView::UpdateCurveToolTip(const FGeometry& InMyGeometry, const FP
 		FCurvePoint ClosestPoint;
 		float ClosestDistance = TNumericLimits<float>::Max();
 
-		for (auto Iter = MetadataPerCurve->CreateConstIterator(); Iter; ++Iter)
+		for (const auto& [CurveId, CurveMetadata] : *MetadataPerCurve)
 		{
-			const FCurveMetadata& CurveMetadata = Iter->Value;
-			const int32 CurveId = CurveMetadata.CurveId;
+			if (CurveMetadata.CurveColor.A == 0.0f)
+			{
+				continue;
+			}
+
 			const TArray<FCurvePoint>* CurvePoints = PointDataPerCurve->Find(CurveId);
 			const int32 NumPoints = CurvePoints->Num();
 			if (NumPoints > 0)
@@ -180,6 +183,64 @@ void SAudioCurveView::UpdateYDataRange()
 	YDataRange.Y = MaxValue;
 }
 
+#if !WITH_EDITOR
+void SAudioCurveView::UpdateYDataRangeFromTimestampRange(const double InLowerBoundTimestamp, const double InUpperBoundTimestamp)
+{
+	const static auto FCurvePointCompare = [](const FCurvePoint& A, const FCurvePoint& B)
+		{
+			return A.Value < B.Value;
+		};
+
+	float MinValue = TNumericLimits<float>::Max();
+	float MaxValue = TNumericLimits<float>::Min();
+
+	if (PointDataPerCurve.IsValid())
+	{
+		for (const auto& [CurveId, CurvePoints] : *PointDataPerCurve)
+		{
+			if (!CurvePoints.IsEmpty())
+			{
+				const int32 FoundLowerIndex = CurvePoints.IndexOfByPredicate([&InLowerBoundTimestamp](const FCurvePoint& InDataPoint)
+				{
+					return InDataPoint.Key >= InLowerBoundTimestamp;
+				});
+
+				const int32 FoundUpperIndex = CurvePoints.IndexOfByPredicate([&InUpperBoundTimestamp](const FCurvePoint& InDataPoint)
+				{
+					return InDataPoint.Key >= InUpperBoundTimestamp;
+				});
+
+				if (FoundLowerIndex != INDEX_NONE && FoundUpperIndex != INDEX_NONE && FoundLowerIndex != FoundUpperIndex)
+				{
+					const TArrayView<const FCurvePoint> CurvePointsArrayView = MakeArrayView(CurvePoints.GetData() + FoundLowerIndex, FoundUpperIndex - FoundLowerIndex);
+
+					const FCurvePoint* MinPoint = Algo::MinElement(CurvePointsArrayView, FCurvePointCompare);
+					const FCurvePoint* MaxPoint = Algo::MaxElement(CurvePointsArrayView, FCurvePointCompare);
+					MinValue = MinPoint ? FMath::Min(MinValue, MinPoint->Value) : 0.0f;
+					MaxValue = MaxPoint ? FMath::Max(MaxValue, MaxPoint->Value) : 1.0f;
+				}
+			}
+		}
+	}
+
+	// Adjust Y range in case MinValue and MaxValue are not updated or if values are too close together
+	constexpr float Epsilon = 0.001f;
+
+	if (MinValue == TNumericLimits<float>::Max())
+	{
+		MinValue = 0.0f;
+	}
+
+	if (MaxValue == TNumericLimits<float>::Min() || FMath::Abs(MaxValue - MinValue) < Epsilon)
+	{
+		MaxValue = MinValue + Epsilon;
+	}
+
+	YDataRange.X = MinValue;
+	YDataRange.Y = MaxValue;
+}
+#endif // !WITH_EDITOR
+
 void SAudioCurveView::SetCurvesPointData(TSharedPtr<TMap<int32, TArray<FCurvePoint>>> InPointDataPerCurve)
 {
 	PointDataPerCurve = InPointDataPerCurve;
@@ -226,7 +287,7 @@ float SAudioCurveView::LocalYToValue(const FVector2f AllottedLocalSize, const fl
 	return FMath::GetMappedRangeValueUnclamped(FVector2f(MarginTop, MarginBase), YDataRange, LocalY);
 }
 
-int32 SAudioCurveView::PaintGridLines(const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled, const SSimpleTimeSlider::FScrubRangeToScreen RangeToScreen) const
+int32 SAudioCurveView::PaintGridLines(const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled, const SSimpleTimeSlider::FScrubRangeToScreen& RangeToScreen) const
 {
 	const FVector2f Size = AllottedGeometry.GetLocalSize();
 	const int32 GridLineLayer = LayerId++;
@@ -238,8 +299,8 @@ int32 SAudioCurveView::PaintGridLines(const FGeometry& AllottedGeometry, const F
 	{
 		const double Factor = 1.0 / HorizontalAxisIncrement.Get();
 		// Start at rounded nearest HorizontalAxisIncrement from the lower bound and increment by HorizontalAxisIncrement (ex. 1.5, 2.0, 2.5... if increment is 0.5)
-		double VerticalLineValue = FMath::RoundToDouble(ViewRange.Get().GetLowerBoundValue() * Factor) / Factor;
-		while (VerticalLineValue < ViewRange.Get().GetUpperBoundValue())
+		double VerticalLineValue = FMath::RoundToDouble(RangeToScreen.ViewInput.GetLowerBoundValue() * Factor) / Factor;
+		while (VerticalLineValue < RangeToScreen.ViewInput.GetUpperBoundValue())
 		{
 			const float WidgetX = RangeToScreen.InputToLocalX(VerticalLineValue);
 			GridPoints[0].X = WidgetX;
@@ -375,10 +436,9 @@ int32 SAudioCurveView::PaintCurves(const FGeometry& AllottedGeometry, const FSla
 	const FVector2f Size = AllottedGeometry.GetLocalSize();
 
 	// Create and draw points per curve
-	for (auto Iter = MetadataPerCurve->CreateConstIterator(); Iter; ++Iter)
+	for (const auto& [CurveId, CurveMetadata] : *MetadataPerCurve)
 	{
-		const FCurveMetadata& CurveMetadata = Iter->Value;
-		const TArray<FCurvePoint>* CurvePointsPtr = PointDataPerCurve->Find(CurveMetadata.CurveId);
+		const TArray<FCurvePoint>* CurvePointsPtr = PointDataPerCurve->Find(CurveId);
 
 		if (!CurvePointsPtr || CurvePointsPtr->IsEmpty())
 		{

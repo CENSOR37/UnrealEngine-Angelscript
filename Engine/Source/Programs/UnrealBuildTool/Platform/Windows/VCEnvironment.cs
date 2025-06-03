@@ -3,10 +3,13 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using EpicGames.Core;
 using Microsoft.Extensions.Logging;
+using UnrealBuildBase;
 
 namespace UnrealBuildTool
 {
@@ -71,6 +74,11 @@ namespace UnrealBuildTool
 		public readonly bool bAllowClangLinker;
 
 		/// <summary>
+		/// Allow use of Rad linker
+		/// </summary>
+		public readonly bool bAllowRadLinker;
+
+		/// <summary>
 		/// The path to the compiler for compiling code
 		/// </summary>
 		public readonly FileReference CompilerPath;
@@ -130,6 +138,7 @@ namespace UnrealBuildTool
 			RedistDir = Params.RedistDir;
 			bUseCPPWinRT = Params.bUseCPPWinRT;
 			bAllowClangLinker = Params.bAllowClangLinker;
+			bAllowRadLinker = Params.bAllowRadLinker;
 
 			// Get the compiler and linker paths from the Toolchain directory
 			CompilerPath = GetCompilerToolPath(Compiler, Architecture, CompilerDir);
@@ -139,6 +148,9 @@ namespace UnrealBuildTool
 
 			// Get the resource compiler path from the Windows SDK
 			ResourceCompilerPath = GetResourceCompilerToolPath(WindowsSdkDir, WindowsSdkVersion, Logger);
+
+			// Register any executables for cross-architecture support with UBA
+			RegisterCrossArchitectureToolPaths(WindowsSdkDir, WindowsSdkVersion);
 
 			// Get all the system include paths
 			SetupEnvironment(Logger);
@@ -165,19 +177,14 @@ namespace UnrealBuildTool
 			// Add the Windows SDK directory to the path too, for mt.exe.
 			if (WindowsSdkVersion >= new VersionNumber(10))
 			{
-				string BuildHostArch = Architecture.ToString();
-				if (Architecture == UnrealArch.Arm64 || Architecture == UnrealArch.Arm64ec)
-				{
-					Debug.Assert(BuildHostPlatform.Current.Platform == UnrealTargetPlatform.Win64);
-					BuildHostArch = "x64";
-				}
+				string BuildHostArch = RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.Arm64 ? "arm64" : "x64";
 				DirectoryReference.AddDirectoryToPath(DirectoryReference.Combine(WindowsSdkDir, "bin", WindowsSdkVersion.ToString(), BuildHostArch));
 
 			}
 		}
 
 		/// <summary>
-		/// Gets the path to the tool binaries.
+		/// Gets the path to the VC tool binaries.
 		/// </summary>
 		/// <param name="VCToolChainDir">Base directory for the VC toolchain</param>
 		/// <param name="Architecture">Target Architecture</param>
@@ -194,17 +201,40 @@ namespace UnrealBuildTool
 		}
 
 		/// <summary>
+		/// Gets the path to the Clang tool binaries.
+		/// </summary>
+		/// <param name="ClangToolChainDir">Base directory for the Clang toolchain</param>
+		/// <returns>Directory containing the 64-bit toolchain binaries</returns>
+		public static DirectoryReference GetClangToolPath(DirectoryReference ClangToolChainDir)
+		{
+			// If on an arm64 host, use arm64 binaries if available, otherwise use x64 
+			if (!MicrosoftPlatformSDK.MSVCHostUnrealArch.bIsX64 && DirectoryReference.Exists(DirectoryReference.Combine(ClangToolChainDir, "bin-woa64")))
+			{
+				return DirectoryReference.Combine(ClangToolChainDir, "bin-woa64");
+			}
+			return DirectoryReference.Combine(ClangToolChainDir, "bin");
+		}
+
+		/// <summary>
 		/// Gets the path to the compiler.
 		/// </summary>
 		static FileReference GetCompilerToolPath(WindowsCompiler Compiler, UnrealArch Architecture, DirectoryReference CompilerDir)
 		{
 			if (Compiler == WindowsCompiler.Clang)
 			{
-				return FileReference.Combine(CompilerDir, "bin", "clang-cl.exe");
+				return FileReference.Combine(GetClangToolPath(CompilerDir), "clang-cl.exe");
 			}
 			else if (Compiler == WindowsCompiler.ClangRTFM)
 			{
-				return FileReference.Combine(CompilerDir, "bin", "verse-clang-cl.exe");
+				return FileReference.Combine(GetClangToolPath(CompilerDir), "verse-clang-cl.exe");
+			}
+			else if (Compiler == WindowsCompiler.ClangInstrument) 
+			{
+				return FileReference.Combine(GetClangToolPath(CompilerDir), "instr-clang-cl.exe");
+			}
+			else if (Compiler == WindowsCompiler.ClangCustom)
+			{
+				return FileReference.Combine(CompilerDir, "bin", "clang-cl.exe");
 			}
 			else if (Compiler == WindowsCompiler.Intel)
 			{
@@ -218,17 +248,19 @@ namespace UnrealBuildTool
 		/// </summary>
 		FileReference GetLinkerToolPath(WindowsCompiler Compiler, UnrealArch Architecture, DirectoryReference CompilerDir, DirectoryReference ToochainDir)
 		{
-			if ((Compiler == WindowsCompiler.Clang || Compiler == WindowsCompiler.ClangRTFM) && bAllowClangLinker)
+			if (bAllowRadLinker)
 			{
-				return FileReference.Combine(CompilerDir, "bin", "lld-link.exe");
+				return FileReference.Combine(UnrealBuildBase.Unreal.EngineDirectory, "Binaries", "Win64", "RadDebugger", Architecture.ToString(), "radlink.exe");
+			}
+			else if ((Compiler == WindowsCompiler.Clang || Compiler == WindowsCompiler.ClangRTFM || Compiler == WindowsCompiler.ClangInstrument || Compiler == WindowsCompiler.ClangCustom) && bAllowClangLinker)
+			{
+				return FileReference.Combine(GetClangToolPath(CompilerDir), "lld-link.exe");
 			}
 			else if (Compiler == WindowsCompiler.Intel && bAllowClangLinker)
 			{
 				return FileReference.Combine(CompilerDir, "bin", "compiler", "lld-link.exe");
-				//return FileReference.Combine(CompilerDir, "bin", "xilink.exe");
 			}
 			return FileReference.Combine(GetVCToolPath(ToochainDir, Architecture), "link.exe");
-
 		}
 
 		/// <summary>
@@ -250,19 +282,36 @@ namespace UnrealBuildTool
 		/// </summary>
 		protected virtual FileReference GetResourceCompilerToolPath(DirectoryReference WindowsSdkDir, VersionNumber WindowsSdkVersion, ILogger Logger)
 		{
-			FileReference ResourceCompilerPath = FileReference.Combine(WindowsSdkDir, "bin", WindowsSdkVersion.ToString(), "x64", "rc.exe");
-			if (FileReference.Exists(ResourceCompilerPath))
-			{
-				return ResourceCompilerPath;
-			}
-
-			ResourceCompilerPath = FileReference.Combine(WindowsSdkDir, "bin", "x64", "rc.exe");
+			string BuildHostArch = RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.Arm64 ? "arm64" : "x64";
+			FileReference ResourceCompilerPath = FileReference.Combine(WindowsSdkDir, "bin", WindowsSdkVersion.ToString(), BuildHostArch, "rc.exe");
 			if (FileReference.Exists(ResourceCompilerPath))
 			{
 				return ResourceCompilerPath;
 			}
 
 			throw new BuildException("Unable to find path to the Windows resource compiler under {0} (version {1})", WindowsSdkDir, WindowsSdkVersion);
+		}
+
+		/// <summary>
+		/// Registers all SDK binaries with UBA for cross-architecture support
+		/// </summary>
+		void RegisterCrossArchitectureToolPaths(DirectoryReference WindowsSdkDir, VersionNumber WindowsSdkVersion)
+		{
+			IEnumerable<DirectoryReference> ToolPaths = [
+				 DirectoryReference.Combine(WindowsSdkDir, "bin", WindowsSdkVersion.ToString()),
+				 DirectoryReference.Combine(Unreal.EngineDirectory, "Binaries", "Win64", "RadDebugger"),
+				 DirectoryReference.Combine(Unreal.EngineDirectory, "Binaries", "Win64", "UnrealBuildAccelerator")
+			];
+
+			foreach (DirectoryReference ToolPath in ToolPaths)
+			{
+				DirectoryReference HostBinDir = DirectoryReference.Combine(ToolPath, MicrosoftPlatformSDK.MSVCHostUnrealArch.bIsX64 ? "x64" : "arm64");
+				DirectoryReference CrossBinDir = DirectoryReference.Combine(ToolPath, !MicrosoftPlatformSDK.MSVCHostUnrealArch.bIsX64 ? "x64" : "arm64");
+				if (FileReference.Exists(HostBinDir) && FileReference.Exists(CrossBinDir))
+				{
+					EpicGames.UBA.Utils.RegisterCrossArchitecturePath(HostBinDir.FullName, CrossBinDir.FullName);
+				}
+			}
 		}
 
 		/// <summary>
@@ -376,12 +425,13 @@ namespace UnrealBuildTool
 		/// <param name="SuppliedSdkDirectoryForVersion">If specified, this is the SDK directory to use, otherwise, attempt to look up via registry. If specified, the WindowsSdkVersion is used directly</param>
 		/// <param name="bUseCPPWinRT">Include the CPP/WinRT language projection</param>
 		/// <param name="bAllowClangLinker">Allow use of Clang linker</param>
+		/// <param name="bAllowRadLinker">Allow use of Rad linker</param>
 		/// <param name="Logger">Logger for output</param>
 		/// <returns>New environment object with paths for the given settings</returns>
 		[SupportedOSPlatform("windows")]
-		public static VCEnvironment Create(WindowsCompiler Compiler, WindowsCompiler ToolChain, UnrealTargetPlatform Platform, UnrealArch Architecture, string? CompilerVersion, string? ToolchainVersion, string? WindowsSdkVersion, string? SuppliedSdkDirectoryForVersion, bool bUseCPPWinRT, bool bAllowClangLinker, ILogger Logger)
+		public static VCEnvironment Create(WindowsCompiler Compiler, WindowsCompiler ToolChain, UnrealTargetPlatform Platform, UnrealArch Architecture, string? CompilerVersion, string? ToolchainVersion, string? WindowsSdkVersion, string? SuppliedSdkDirectoryForVersion, bool bUseCPPWinRT, bool bAllowClangLinker, bool bAllowRadLinker, ILogger Logger)
 		{
-			return Create(new VCEnvironmentParameters(Compiler, ToolChain, Platform, Architecture, CompilerVersion, ToolchainVersion, WindowsSdkVersion, SuppliedSdkDirectoryForVersion, bUseCPPWinRT, bAllowClangLinker, Logger), Logger);
+			return Create(new VCEnvironmentParameters(Compiler, ToolChain, Platform, Architecture, CompilerVersion, ToolchainVersion, WindowsSdkVersion, SuppliedSdkDirectoryForVersion, bUseCPPWinRT, bAllowClangLinker, bAllowRadLinker, Logger), Logger);
 		}
 
 		/// <summary>
@@ -438,6 +488,9 @@ namespace UnrealBuildTool
 		/// <summary>Allow use of Clang linker</summary>
 		public bool bAllowClangLinker;
 
+		/// <summary>Allow use of Rad linker</summary>
+		public bool bAllowRadLinker;
+
 		/// <summary>
 		/// Creates VC environment construction parameters with the given settings
 		/// </summary>
@@ -451,10 +504,11 @@ namespace UnrealBuildTool
 		/// <param name="SuppliedSdkDirectoryForVersion">If specified, this is the SDK directory to use, otherwise, attempt to look up via registry. If specified, the WindowsSdkVersion is used directly</param>
 		/// <param name="bUseCPPWinRT">Include the CPP/WinRT language projection</param>
 		/// <param name="bAllowClangLinker">Allow use of Clang linker</param>
+		/// <param name="bAllowRadLinker">Allow use of Rad linker</param>
 		/// <param name="Logger">Logger for output</param>
 		/// <returns>Creation parameters for VC environment</returns>
 		[SupportedOSPlatform("windows")]
-		public VCEnvironmentParameters(WindowsCompiler Compiler, WindowsCompiler ToolChain, UnrealTargetPlatform Platform, UnrealArch Architecture, string? CompilerVersion, string? ToolchainVersion, string? WindowsSdkVersion, string? SuppliedSdkDirectoryForVersion, bool bUseCPPWinRT, bool bAllowClangLinker, ILogger Logger)
+		public VCEnvironmentParameters(WindowsCompiler Compiler, WindowsCompiler ToolChain, UnrealTargetPlatform Platform, UnrealArch Architecture, string? CompilerVersion, string? ToolchainVersion, string? WindowsSdkVersion, string? SuppliedSdkDirectoryForVersion, bool bUseCPPWinRT, bool bAllowClangLinker, bool bAllowRadLinker, ILogger Logger)
 		{
 			// Get the compiler version info
 			VersionNumber? SelectedCompilerVersion;
@@ -523,6 +577,7 @@ namespace UnrealBuildTool
 			RedistDir = SelectedRedistDir;
 			this.bUseCPPWinRT = bUseCPPWinRT;
 			this.bAllowClangLinker = bAllowClangLinker;
+			this.bAllowRadLinker = bAllowRadLinker;
 		}
 	}
 }

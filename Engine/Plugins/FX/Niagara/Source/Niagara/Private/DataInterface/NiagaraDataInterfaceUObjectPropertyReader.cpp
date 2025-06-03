@@ -784,16 +784,32 @@ bool UNiagaraDataInterfaceUObjectPropertyReader::PerInstanceTick(void* PerInstan
 
 	// Resolve our source object
 	UObject* ObjectBinding = nullptr;
-	if (SourceMode != ENDIObjectPropertyReaderSourceMode::AttachParentActor)
 	{
-		ObjectBinding = InstanceData_GT->UObjectBinding.GetValue();
-		ObjectBinding = ObjectBinding ? ObjectBinding : SourceActor.Get();
-	}
-	if (SourceMode != ENDIObjectPropertyReaderSourceMode::Binding && ObjectBinding == nullptr)
-	{
-		if (USceneComponent* AttachComponent = SystemInstance->GetAttachComponent())
+		// Try Object Binding?
+		const bool bTryObjectBinding =
+			SourceMode == ENDIObjectPropertyReaderSourceMode::Binding ||
+			SourceMode == ENDIObjectPropertyReaderSourceMode::BindingThenAttachParentActor ||
+			SourceMode == ENDIObjectPropertyReaderSourceMode::BindingThenAttachParent;
+		if (bTryObjectBinding)
 		{
-			ObjectBinding = AttachComponent->GetAttachParentActor();
+			ObjectBinding = InstanceData_GT->UObjectBinding.GetValue();
+			ObjectBinding = ObjectBinding ? ObjectBinding : SourceActor.Get();
+		}
+
+		// If that failed do we look at the parent / parent actor?
+		if (ObjectBinding == nullptr)
+		{
+			if (SourceMode == ENDIObjectPropertyReaderSourceMode::AttachParent || SourceMode == ENDIObjectPropertyReaderSourceMode::BindingThenAttachParent )
+			{
+				ObjectBinding = SystemInstance->GetAttachComponent();
+			}
+			else if (SourceMode == ENDIObjectPropertyReaderSourceMode::AttachParentActor || SourceMode == ENDIObjectPropertyReaderSourceMode::BindingThenAttachParentActor)
+			{
+				if (USceneComponent* AttachComponent = SystemInstance->GetAttachComponent())
+				{
+					ObjectBinding = AttachComponent->GetAttachParentActor();
+				}
+			}
 		}
 	}
 
@@ -1041,8 +1057,8 @@ void UNiagaraDataInterfaceUObjectPropertyReader::BuildShaderParameters(FNiagaraS
 {
 	ShaderParametersBuilder.AddNestedStruct<FShaderParameters>();
 
-	const int32 ProperyOffsetsSize = FMath::Max(FMath::DivideAndRoundUp(ShaderParametersBuilder.GetGeneratedFunctions().Num(), 4), 1);
-	ShaderParametersBuilder.AddLooseParamArray<FUintVector4>(TEXT("PropertyOffsets"), ProperyOffsetsSize);
+	const int32 PropertyOffsetsSize = FMath::Max(FMath::DivideAndRoundUp(ShaderParametersBuilder.GetGeneratedFunctions().Num(), 4), 1);
+	ShaderParametersBuilder.AddLooseParamArray<FUintVector4>(TEXT("PropertyOffsets"), PropertyOffsetsSize);
 }
 
 void UNiagaraDataInterfaceUObjectPropertyReader::SetShaderParameters(const FNiagaraDataInterfaceSetShaderParametersContext& Context) const
@@ -1064,8 +1080,8 @@ void UNiagaraDataInterfaceUObjectPropertyReader::SetShaderParameters(const FNiag
 	ShaderParameters->PropertyData			= InstanceData_RT.PropertyData.SRV;
 
 	check((InstanceData_RT.PropertyOffsets.Num() % 4) == 0 && InstanceData_RT.PropertyOffsets.Num() > 0);
-	const int32 ProperyOffsetsSize = InstanceData_RT.PropertyOffsets.Num() / 4;
-	TArrayView<FUintVector4> PropertyOffsets = Context.GetParameterLooseArray<FUintVector4>(ProperyOffsetsSize);
+	const int32 PropertyOffsetsSize = InstanceData_RT.PropertyOffsets.Num() / 4;
+	TArrayView<FUintVector4> PropertyOffsets = Context.GetParameterLooseArray<FUintVector4>(PropertyOffsetsSize);
 	FMemory::Memcpy(PropertyOffsets.GetData(), InstanceData_RT.PropertyOffsets.GetData(), InstanceData_RT.PropertyOffsets.Num() * InstanceData_RT.PropertyOffsets.GetTypeSize());
 }
 

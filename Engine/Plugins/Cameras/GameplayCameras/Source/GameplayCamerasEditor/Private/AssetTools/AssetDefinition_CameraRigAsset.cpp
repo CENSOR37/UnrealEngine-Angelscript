@@ -3,7 +3,6 @@
 #include "AssetTools/AssetDefinition_CameraRigAsset.h"
 
 #include "IGameplayCamerasEditorModule.h"
-#include "Styles/GameplayCamerasEditorStyle.h"
 #include "Toolkits/CameraRigAssetEditorToolkit.h"
 #include "Toolkits/IToolkit.h"
 #include "Modules/ModuleManager.h"
@@ -14,7 +13,7 @@
 
 FText UAssetDefinition_CameraRigAsset::GetAssetDisplayName() const
 {
-	return LOCTEXT("AssetDisplayName", "Camera Rig Prefab");
+	return LOCTEXT("AssetDisplayName", "Camera Rig");
 }
 
 FLinearColor UAssetDefinition_CameraRigAsset::GetAssetColor() const

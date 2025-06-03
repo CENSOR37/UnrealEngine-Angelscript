@@ -93,8 +93,9 @@ struct FVertexFactoryInput
 	// Dynamic instancing related attributes with InstanceIdOffset : ATTRIBUTE13
 	VF_GPUSCENE_DECLARE_INPUT_BLOCK(13)
 
-	// Instanced stereo related params
+	// Stereo rendering related params
 	VF_INSTANCED_STEREO_DECLARE_INPUT_BLOCK()
+	VF_MOBILE_MULTI_VIEW_DECLARE_INPUT_BLOCK()
 
 	uint VertexId : SV_VertexID;
 };
@@ -518,7 +519,7 @@ RAY_TRACING_ENTRY_INTERSECTION(MaterialIS)
 // define this to let shaders know this alternative method is available
 #define VF_SUPPORTS_RAYTRACING_PREPARE_MATERIAL_PIXEL_PARAMETERS 1 
 
-FMaterialPixelParameters GetMaterialPixelParameters(float3 RayOrigin, float3 RayDirection, float HitT, uint HitPrimitiveIndex, FRayTracingIntersectionAttributes HitAttributes, uint HitKind, out float3 WorldGeoNormal)
+FMaterialPixelParameters GetMaterialPixelParameters(float3 RayOrigin, float3 RayDirection, float HitT, uint HitPrimitiveIndex, FRayTracingIntersectionAttributes HitAttributes, uint HitKind, float4 SvPosition, out float3 WorldGeoNormal)
 {
 	FMaterialPixelParameters Result = MakeInitializedMaterialPixelParameters();
 
@@ -832,10 +833,6 @@ FVertexFactoryInterpolantsVSToPS VertexFactoryGetInterpolantsVSToPS(FVertexFacto
 	Interpolants = (FVertexFactoryInterpolantsVSToPS)0;
 
 	SetTangents(Interpolants, Intermediates.TangentToWorld[0], Intermediates.TangentToWorld[2], Intermediates.TangentToWorldSign);
-
-#if INSTANCED_STEREO
-	Interpolants.EyeIndex = 0;
-#endif
 	
 	Interpolants.HairControlPointId = Intermediates.HairControlPointId;
 	Interpolants.HairPrimitiveUV = Intermediates.HairPrimitiveUV;

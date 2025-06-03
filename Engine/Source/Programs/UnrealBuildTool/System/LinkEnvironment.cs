@@ -34,6 +34,11 @@ namespace UnrealBuildTool
 		public UnrealArch Architecture => Architectures.SingleArchitecture;
 
 		/// <summary>
+		/// Root paths for this environment. Used for Clang VFS and UBA
+		/// </summary>
+		public readonly CppRootPaths RootPaths;
+
+		/// <summary>
 		/// On Mac, indicates the path to the target's application bundle
 		/// </summary>
 		public DirectoryReference? BundleDirectory;
@@ -375,6 +380,7 @@ namespace UnrealBuildTool
 			this.Platform = Platform;
 			this.Configuration = Configuration;
 			this.Architectures = new(Architectures);
+			RootPaths = new();
 		}
 
 		/// <summary>
@@ -385,6 +391,7 @@ namespace UnrealBuildTool
 			Platform = Other.Platform;
 			Configuration = Other.Configuration;
 			Architectures = Other.Architectures;
+			RootPaths = new(Other.RootPaths);
 			BundleDirectory = Other.BundleDirectory;
 			OutputDirectory = Other.OutputDirectory;
 			IntermediateDirectory = Other.IntermediateDirectory;
@@ -395,6 +402,7 @@ namespace UnrealBuildTool
 			SystemLibraryPaths.AddRange(Other.SystemLibraryPaths);
 			ExcludedLibraries.AddRange(Other.ExcludedLibraries);
 			RuntimeLibraryPaths.AddRange(Other.RuntimeLibraryPaths);
+			RuntimeDependencies.AddRange(Other.RuntimeDependencies);
 			Frameworks.AddRange(Other.Frameworks);
 			AdditionalFrameworks.AddRange(Other.AdditionalFrameworks);
 			WeakFrameworks.AddRange(Other.WeakFrameworks);
@@ -406,6 +414,7 @@ namespace UnrealBuildTool
 			bIsBuildingLibrary = Other.bIsBuildingLibrary;
 			bDisableSymbolCache = Other.bDisableSymbolCache;
 			bIsBuildingDLL = Other.bIsBuildingDLL;
+			LinkType = Other.LinkType;
 			bUseStaticCRT = Other.bUseStaticCRT;
 			bUseDebugCRT = Other.bUseDebugCRT;
 			bIsBuildingConsoleApplication = Other.bIsBuildingConsoleApplication;

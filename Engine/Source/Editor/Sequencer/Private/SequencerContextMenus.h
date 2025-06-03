@@ -40,6 +40,9 @@ private:
 	/** Add edit menu for trim and split */
 	void AddEditMenu(FMenuBuilder& MenuBuilder);
 
+	void AddScalingMenu(FMenuBuilder& MenuBuilder);
+	bool SelectionSupportsScaling() const;
+
 	/** Add the Order sub-menu. */
 	void AddOrderMenu(FMenuBuilder& MenuBuilder);
 
@@ -227,6 +230,10 @@ private:
 
 	/** Add the Properties sub-menu. */
 	void AddPropertiesMenu(FMenuBuilder& MenuBuilder);
+
+	/** Add the Quantization sub-menu. */
+	void AddQuantizationMenu(FMenuBuilder& MenuBuilder);
+	void QuantizeKeys(int32 QualtizationInterval);
 
 	void PopulateMenu(FMenuBuilder& MenuBuilder, TSharedPtr<FExtender> MenuExtender);
 

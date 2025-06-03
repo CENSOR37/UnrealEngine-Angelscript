@@ -333,7 +333,7 @@ namespace NDIDataChannelUtilities
 
 #if WITH_EDITORONLY_DATA
 
-	void GenerateDataChannelAccessHlsl(FNiagaraDataInterfaceHlslGenerationContext& HlslGenContext, TConstArrayView<FString> CommonTemplateShaderCode, const TMap<FName, FString>& FunctionTemplateMap, FString& OutHLSL)
+	void GenerateDataChannelAccessHlsl(const FNiagaraDataInterfaceHlslGenerationContext& HlslGenContext, TConstArrayView<FString> CommonTemplateShaderCode, const TMap<FName, FString>& FunctionTemplateMap, FString& OutHLSL)
 	{
 		//Desc:
 		// This function iterates over all functions called for this DI in each script and builds the correct hlsl.
@@ -482,7 +482,7 @@ void Write_{FunctionParameterName}_{ParameterName}(FNDCAccessContext_{ParameterN
 			}
 			else if (Struct == FNiagaraTypeDefinition::GetBoolStruct())
 			{
-				FunctionParameterComponentBufferType = TEXT("Int32");
+				FunctionParameterComponentBufferType = TEXT("Bool");
 				FunctionParameterComponentType = HlslGenContext.GetStructHlslTypeName(FNiagaraTypeDefinition::GetIntDef());
 				OutCode += FString::Format(bRead ? *ReadDataTemplate : *WriteDataTemplate, HlslTemplateArgs);
 

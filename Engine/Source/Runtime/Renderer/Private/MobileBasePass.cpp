@@ -8,6 +8,8 @@
 #include "TranslucentRendering.h"
 #include "DynamicPrimitiveDrawing.h"
 #include "ScenePrivate.h"
+#include "SceneProxies/SkyLightSceneProxy.h"
+#include "SceneProxies/ReflectionCaptureProxy.h"
 #include "ShaderPlatformQualitySettings.h"
 #include "MaterialShaderQualitySettings.h"
 #include "PrimitiveSceneInfo.h"
@@ -212,7 +214,6 @@ bool MobileBasePass::GetShaders(
 				VertexShader,
 				PixelShader
 				);
-			break;
 		}
 		case EMobileLocalLightSetting::LOCAL_LIGHTS_ENABLED:
 		{
@@ -224,7 +225,6 @@ bool MobileBasePass::GetShaders(
 				VertexShader,
 				PixelShader
 				);
-			break;
 		}
 		case EMobileLocalLightSetting::LOCAL_LIGHTS_BUFFER:
 		{
@@ -236,7 +236,6 @@ bool MobileBasePass::GetShaders(
 				VertexShader,
 				PixelShader
 				);
-			break;
 		}
 
 		default:
@@ -249,8 +248,15 @@ static bool UseSkyReflectionCapture(const FScene* RenderScene)
 {
 	return RenderScene
 		&& RenderScene->SkyLight
-		&& RenderScene->SkyLight->ProcessedTexture
-		&& RenderScene->SkyLight->ProcessedTexture->TextureRHI;
+		&& 
+		(
+			(
+				   RenderScene->SkyLight->ProcessedTexture
+				&& RenderScene->SkyLight->ProcessedTexture->TextureRHI
+			)
+			||
+			RenderScene->CanSampleSkyLightRealTimeCaptureData()
+		);
 }
 
 const FLightSceneInfo* MobileBasePass::GetDirectionalLightInfo(const FScene* Scene, const FPrimitiveSceneProxy* PrimitiveSceneProxy)
@@ -519,8 +525,6 @@ void MobileBasePass::SetTranslucentRenderState(FMeshPassProcessorRenderState& Dr
 	constexpr ERHIFeatureLevel::Type FeatureLevel = ERHIFeatureLevel::ES3_1;
 	EShaderPlatform ShaderPlatform = GetFeatureLevelShaderPlatform(FeatureLevel);
 
-	const bool bIsUsingMobilePixelProjectedReflection = Material.IsUsingPlanarForwardReflections() && IsUsingMobilePixelProjectedReflection(ShaderPlatform);
-	
 	if (Substrate::IsSubstrateEnabled())
 	{
 		if (Material.IsDualBlendingEnabled(ShaderPlatform) || Material.GetBlendMode() == BLEND_TranslucentColoredTransmittance)
@@ -755,11 +759,17 @@ bool FMobileBasePassMeshProcessor::TryAddMeshBatch(const FMeshBatch& RESTRICT Me
 {
 	if (ShouldDraw(Material))
 	{
-		const FMaterialShadingModelField ShadingModels = Material.GetShadingModels();
-		const bool bCanReceiveCSM = ((Flags & EFlags::CanReceiveCSM) == EFlags::CanReceiveCSM);
+		FMaterialShadingModelField ShadingModels = Material.GetShadingModels();
+#if WITH_EDITOR
+		// Non-Editor builds filter out shading models on a material load
+		const EShaderPlatform ShaderPlatform = GetFeatureLevelShaderPlatform(FeatureLevel);
+		UMaterialInterface::FilterOutPlatformShadingModels(ShaderPlatform, ShadingModels);
+#endif
+		const bool bSingleLayerWater = ShadingModels.HasShadingModel(MSM_SingleLayerWater);
+		const bool bCanReceiveCSM = bSingleLayerWater || ((Flags & EFlags::CanReceiveCSM) == EFlags::CanReceiveCSM);
 		const EBlendMode BlendMode = Material.GetBlendMode();
 		const bool bIsLitMaterial = ShadingModels.IsLit();
-		const bool bIsTranslucent = IsTranslucentBlendMode(BlendMode) || ShadingModels.HasShadingModel(MSM_SingleLayerWater); // Water goes into the translucent pass;
+		const bool bIsTranslucent = IsTranslucentBlendMode(BlendMode) || bSingleLayerWater; // Water goes into the translucent pass;
 		const bool bIsMasked = IsMaskedBlendMode(Material);		
 		ELightMapPolicyType LightmapPolicyType = MobileBasePass::SelectMeshLightmapPolicy(Scene, MeshBatch, PrimitiveSceneProxy, bCanReceiveCSM, bPassUsesDeferredShading, bIsLitMaterial, bIsTranslucent);
 		return Process(MeshBatch, BatchElementMask, StaticMeshId, PrimitiveSceneProxy, MaterialRenderProxy, Material, bIsMasked, bIsTranslucent, ShadingModels, LightmapPolicyType, bCanReceiveCSM, MeshBatch.LCI);
@@ -858,13 +868,10 @@ bool FMobileBasePassMeshProcessor::Process(
 	FMeshDrawCommandSortKey SortKey; 
 	if (bTranslucentBasePass)
 	{
-		const bool bIsUsingMobilePixelProjectedReflection = MaterialResource.IsUsingPlanarForwardReflections() 
-															&& IsUsingMobilePixelProjectedReflection(GetFeatureLevelShaderPlatform(FeatureLevel));
-
 		SortKey = CalculateTranslucentMeshStaticSortKey(PrimitiveSceneProxy, MeshBatch.MeshIdInPrimitive);
 		// We always want water to be rendered first on mobile in order to mimic other renderers where it is opaque. We shift the other priorities by 1.
 		// And we also want to render the meshes used for mobile pixel projected reflection first if it is opaque.
-		SortKey.Translucent.Priority = ShadingModels.HasShadingModel(MSM_SingleLayerWater) || (!bIsTranslucent && bIsUsingMobilePixelProjectedReflection) ? uint16(0) : uint16(FMath::Clamp(uint32(SortKey.Translucent.Priority) + 1, 0u, uint32(USHRT_MAX)));
+		SortKey.Translucent.Priority = ShadingModels.HasShadingModel(MSM_SingleLayerWater) ? uint16(0) : uint16(FMath::Clamp(uint32(SortKey.Translucent.Priority) + 1, 0u, uint32(USHRT_MAX)));
 	}
 	else
 	{
@@ -926,9 +933,22 @@ void FMobileBasePassMeshProcessor::CollectPSOInitializersForLMPolicy(
 	}
 
 	// subpass info set during the submission of the draws in mobile deferred renderer.
-	uint8 SubpassIndex = bTranslucentBasePass ? (bDeferredShading ? 2 : 1) : 0;
+	uint8 SubpassIndex = 0;
 	ESubpassHint SubpassHint = GetSubpassHint(GMaxRHIShaderPlatform, bDeferredShading, RenderTargetsInfo.MultiViewCount > 1, RenderTargetsInfo.NumSamples);
-
+	if (bTranslucentBasePass)
+	{
+		if (MeshPassType == EMeshPass::TranslucencyAfterDOF)
+		{
+			// Separate translucency in subpass 0
+			SubpassIndex = 0;
+			SubpassHint = ESubpassHint::None;
+		}
+		else
+		{
+			SubpassIndex = bDeferredShading ? 2 : 1;
+		}
+	}
+	
 	AddGraphicsPipelineStateInitializer(
 		VertexFactoryData,
 		MaterialResource,

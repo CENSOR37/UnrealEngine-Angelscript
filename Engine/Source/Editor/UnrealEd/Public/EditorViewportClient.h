@@ -76,8 +76,10 @@ public:
 	TSharedPtr< FUICommandInfo > Left;
 	TSharedPtr< FUICommandInfo > Right;
 
-	TSharedPtr< FUICommandInfo > Up;
-	TSharedPtr< FUICommandInfo > Down;
+	TSharedPtr< FUICommandInfo > WorldUp;
+	TSharedPtr< FUICommandInfo > WorldDown;
+	TSharedPtr< FUICommandInfo > LocalUp;
+	TSharedPtr< FUICommandInfo > LocalDown;
 
 	TSharedPtr< FUICommandInfo > FovZoomIn;
 	TSharedPtr< FUICommandInfo > FovZoomOut;
@@ -243,6 +245,11 @@ public:
 		OrthoZoom = InOrthoZoom;
 	}
 
+	void SetMaxLocation( double InMaxLocation )
+	{
+		MaxLocation = InMaxLocation;
+	}
+
 	/** Check if transition curve is playing. */
 	UNREALED_API bool IsPlaying();
 
@@ -296,6 +303,8 @@ private:
 	FVector StartLocation;
 	/** Ortho zoom amount */
 	float OrthoZoom;
+	/** Location is clamped to a box around the origin with this radius */
+	double MaxLocation;
 };
 
 /** Parameter struct for editor viewport view modifiers */
@@ -363,7 +372,8 @@ public:
 	/**
 	 * Removes the most recent realtime override registered with the given system name.
 	 *
-	 * @param Whether to assert if no matching realtime override was found.
+	 * @param SystemDisplayName	The display name of the override to be removed.
+	 * @param bCheckMissingOverride Whether to assert if no matching realtime override was found. Should be `false` if users can operate within the viewport between enable/disable calls as they can remove overrides.
 	 * @return Whether any matching realtime override was found.
 	 */
 	UNREALED_API bool RemoveRealtimeOverride(FText SystemDisplayName, bool bCheckMissingOverride = true);
@@ -416,7 +426,12 @@ public:
 	 * @return true if there are any temp realtime overrides set
 	 */
 	bool IsRealtimeOverrideSet() const { return RealtimeOverrides.Num() > 0; }
-
+	
+	/**
+	 * @return true if the underlying realtime mode and the last override (if any) match the given value.
+	 */
+	UNREALED_API bool DoRealtimeAndOverridesMatch(bool bInValue) const; 
+	
 	/**
 	 * @return  If an override is set this returns the message indicating what set it
 	 */
@@ -584,13 +599,9 @@ public:
 	UNREALED_API virtual bool ProcessScreenShots(FViewport* Viewport) override;
 	UNREALED_API virtual void RedrawRequested(FViewport* Viewport) override;
 	UNREALED_API virtual void RequestInvalidateHitProxy(FViewport* Viewport) override;
-	UE_DEPRECATED(5.1, "This version of InputKey is deprecated. Please use the version that takes FInputKeyEventArgs instead.")
-	UNREALED_API virtual bool InputKey(FViewport* InViewport, int32 ControllerId, FKey Key, EInputEvent Event, float AmountDepressed = 1.f, bool bGamepad=false) override;
 	UNREALED_API virtual bool InputKey(const FInputKeyEventArgs& EventArgs) override;
-	UE_DEPRECATED(5.1, "This version of InputAxis is deprecated. Please use the version that takes a DeviceId instead.")
-	UNREALED_API virtual bool InputAxis(FViewport* InViewport, int32 ControllerId, FKey Key, float Delta, float DeltaTime, int32 NumSamples=1, bool bGamepad=false) override;
-	UNREALED_API virtual bool InputAxis(FViewport* Viewport, FInputDeviceId DeviceID, FKey Key, float Delta, float DeltaTime, int32 NumSamples=1, bool bGamepad=false) override;
-	UNREALED_API virtual bool InputGesture(FViewport* Viewport, EGestureEvent GestureType, const FVector2D& GestureDelta, bool bIsDirectionInvertedFromDevice) override;
+	UNREALED_API virtual bool InputAxis(const FInputKeyEventArgs& Args) override;
+	UNREALED_API virtual bool InputGesture(FViewport* Viewport, const FInputDeviceId DeviceId, EGestureEvent GestureType, const FVector2D& GestureDelta, bool bIsDirectionInvertedFromDevice, const uint64 Timestamp) override;
 	UNREALED_API virtual void ReceivedFocus(FViewport* Viewport) override;
 	UNREALED_API virtual void MouseEnter(FViewport* Viewport,int32 x, int32 y) override;
 	UNREALED_API virtual void MouseMove(FViewport* Viewport,int32 x, int32 y) override;
@@ -835,7 +846,7 @@ public:
 	 *
 	 * Returns true if preview actors were updated
 	 */
-	virtual bool UpdateDropPreviewActors(int32 MouseX, int32 MouseY, const TArray<UObject*>& DroppedObjects, bool& out_bDroppedObjectsVisible, UActorFactory* FactoryToUse = NULL) { return false; }
+	virtual bool UpdateDropPreviewActors(int32 MouseX, int32 MouseY, const TArray<UObject*>& DroppedObjects, bool& out_bDroppedObjectsVisible, UActorFactory* FactoryToUse = nullptr) { return false; }
 
 	//~ TODO: UE_DEPRECATED(5.4,"Use DestroyDropPreviewElements instead.")
 	/**
@@ -910,7 +921,7 @@ public:
 	UE_DEPRECATED(5.4, "Use the overload that takes FDropObjectOptions instead.")
 	UNREALED_API virtual bool DropObjectsAtCoordinates(int32 MouseX, int32 MouseY, const TArray<UObject*>& DroppedObjects, TArray<AActor*>& OutNewActors,
 		bool bOnlyDropOnTarget = false, bool bCreateDropPreview = false, bool bSelectActors = true,
-		UActorFactory* FactoryToUse = NULL) { return false; }
+		UActorFactory* FactoryToUse = nullptr) { return false; }
 
 	/** Returns true if the viewport is allowed to be possessed for previewing cinematic sequences or keyframe animations*/
 	bool AllowsCinematicControl() const { return bAllowCinematicControl; }
@@ -1204,6 +1215,9 @@ public:
 	/** Get the editor viewport widget */
 	TSharedPtr<SEditorViewport> GetEditorViewportWidget() const { return EditorViewportWidget.Pin(); }
 
+
+	UNREALED_API virtual FMatrix CalcViewRotationMatrixForControllingActorView(const FRotator& InViewRotation) const;
+	
 	/**
 	 * Computes a matrix to use for viewport location and rotation
 	 */
@@ -1431,6 +1445,26 @@ public:
 	UNREALED_API FText GetCurrentVirtualShadowMapVisualizationModeDisplayName() const;
 
 	/**
+	* Changes the virtual texture visualization mode for this viewport.
+	*
+	* @param InName	The ID of the required visualization mode
+	*/
+	UNREALED_API void ChangeVirtualTextureVisualizationMode(FName InName);
+
+	/**
+	* Checks if a virtual texture visualization mode is selected.
+	*
+	* @param InName	The ID of the required visualization mode
+	* @return	true if the supplied virtual texture visualization mode is checked
+	*/
+	UNREALED_API bool IsVirtualTextureVisualizationModeSelected(FName InName) const;
+	
+	/**
+	* Returns the FText display name associated with CurrentVirtualTextureVisualizationMode.
+	*/
+	UNREALED_API FText GetCurrentVirtualTextureVisualizationModeDisplayName() const;
+
+	/**
 	* Changes the actor coloration visualization mode for this viewport.
 	*
 	* @param InName	The ID of the required visualization mode
@@ -1615,7 +1649,7 @@ protected:
 	 * @param	InRotation		Specifies the rotation to apply to the axes
 	 * @param	InAxis			Specifies which axes to draw
 	 */
-	UNREALED_API void DrawAxes(FViewport* Viewport,FCanvas* Canvas, const FRotator* InRotation = NULL, EAxisList::Type InAxis = EAxisList::XYZ);
+	UNREALED_API void DrawAxes(FViewport* Viewport,FCanvas* Canvas, const FRotator* InRotation = nullptr, EAxisList::Type InAxis = EAxisList::XYZ);
 
 	/**
 	 * Draws viewport scale units
@@ -1765,7 +1799,7 @@ private:
 	virtual void BeginCameraMovement(bool bHasMovement) {}
 	virtual void EndCameraMovement() {}
 
-	UNREALED_API float GetMinimumOrthoZoom() const;
+	UNREALED_API virtual float GetMinimumOrthoZoom() const;
 
 public:
 	static UNREALED_API const uint32 MaxCameraSpeeds;
@@ -1811,6 +1845,7 @@ public:
 	FName CurrentSubstrateVisualizationMode;
 	FName CurrentGroomVisualizationMode;
 	FName CurrentVirtualShadowMapVisualizationMode;
+	FName CurrentVirtualTextureVisualizationMode;
 
 	FName CurrentRayTracingDebugVisualizationMode;
 	FName CurrentGPUSkinCacheVisualizationMode;
@@ -1996,10 +2031,10 @@ protected:
 	FPreviewScene* PreviewScene;
 
 	/** default set up for toggling back **/
-	FRotator DefaultOrbitRotation;
-	FVector DefaultOrbitLocation;
-	FVector DefaultOrbitZoom;
-	FVector DefaultOrbitLookAt;
+	FRotator DefaultOrbitRotation = FRotator::ZeroRotator;
+	FVector DefaultOrbitLocation = FVector::ZeroVector;
+	FVector DefaultOrbitZoom = FVector::ZeroVector;
+	FVector DefaultOrbitLookAt = FVector::ZeroVector;
 
 	/** 
 	 * Temporary realtime overrides and user messages that are not saved between editor sessions.
@@ -2017,6 +2052,9 @@ protected:
 	
 	/** Custom override function that will be called every ::Draw() until override is disabled */
 	TUniqueFunction<void(FEngineShowFlags&)> OverrideShowFlagsFunc;
+
+	/**  When focusing viewport on a box, treat boxes smaller than this size as being this size */
+	FVector::FReal MinimumFocusRadius = 10.0;
 
 protected:
 	// Used for the display of the current preview light after it has been adjusted

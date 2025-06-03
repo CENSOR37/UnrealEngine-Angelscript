@@ -2,6 +2,7 @@
 
 #include "MultiServerBeaconClient.h"
 #include "MultiServerBeaconHostObject.h"
+#include "MultiServerNetDriver.h"
 #include "MultiServerNode.h"
 #include "Engine/Engine.h"
 #include "Engine/Level.h"
@@ -12,6 +13,12 @@
 #include "Net/UnrealNetwork.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MultiServerBeaconClient)
+
+int32 GMultiServerAllowRemoteObjectReferences = 1;
+static FAutoConsoleVariableRef CVarMultiServerAllowRemoteObjectReferences(
+	TEXT("multiserver.AllowRemoteObjectReferences"),
+	GMultiServerAllowRemoteObjectReferences,
+	TEXT("Whether references to UObjects are replicated as remote object references between servers"));
 
 AMultiServerBeaconClient::AMultiServerBeaconClient() :
 	Super()
@@ -45,6 +52,11 @@ void AMultiServerBeaconClient::OnConnected()
 	if (ensureMsgf(OwningNode, TEXT("No owning node")))
 	{
 		ServerSetRemotePeerId(OwningNode->GetLocalPeerId());
+	}
+
+	if (UNetConnection* Connection = GetNetConnection())
+	{
+		Connection->SetUnlimitedBunchSizeAllowed(true);
 	}
 
 	UWorld* World = GetWorld();
@@ -88,6 +100,7 @@ void AMultiServerBeaconClient::ConnectToServer(const FString& ConnectInfo)
 	FURL ConnectURL(NULL, *ConnectInfo, TRAVEL_Absolute);
 	if (InitClient(ConnectURL))
 	{
+		NetDriver->SetReplicateTransactionally(false);
 		bSuccess = true;
 	}
 	else
@@ -114,6 +127,18 @@ void AMultiServerBeaconClient::ClientPeerConnected_Implementation(const FString&
 void AMultiServerBeaconClient::OnFailure()
 {
 	Super::OnFailure();
+}
+
+bool AMultiServerBeaconClient::InitBase()
+{
+	if (Super::InitBase() && NetDriver)
+	{
+		ensureMsgf(NetDriver->IsA<UMultiServerNetDriver>(), TEXT("Multi-server beacon NetDriver should be a subclass of UMultiServerNetDriver to function correctly. Check the NetDriverDefinition for MultiServerNetDriver."));
+
+		NetDriver->SetUsingRemoteObjectReferences(!!UE_WITH_REMOTE_OBJECT_HANDLE && GMultiServerAllowRemoteObjectReferences);
+		return true;
+	}
+	return false;
 }
 
 void AMultiServerBeaconClient::ServerUpdateLevelVisibility_Implementation(const FUpdateLevelVisibilityLevelInfo& LevelVisibility)
@@ -184,6 +209,16 @@ void AMultiServerBeaconClient::ServerSetRemotePeerId_Implementation(const FStrin
 FString AMultiServerBeaconClient::GetRemotePeerId() const
 {
 	return RemotePeerId;
+}
+
+FString AMultiServerBeaconClient::GetLocalPeerId() const
+{
+	if (ensure(OwningNode))
+	{
+		return OwningNode->GetLocalPeerId();
+	}
+
+	return TEXT("OwningNode was nullptr");
 }
 
 bool AMultiServerBeaconClient::IsAuthorityBeacon() const

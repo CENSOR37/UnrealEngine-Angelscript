@@ -1,5 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+using System.Collections.Generic;
 using System.IO;
 using UnrealBuildTool;
 
@@ -9,60 +10,101 @@ public class Boost : ModuleRules
 	{
 		Type = ModuleType.External;
 
-		string BoostVersion = "1_82_0";
-		string[] BoostLibraries = { "atomic", "chrono", "filesystem", "iostreams", "program_options", "python311", "regex", "system", "thread" };
+		string DeploymentDirectory = Path.Combine(ModuleDirectory, "Deploy", "boost-1.85.0");
 
-		string BoostVersionDir = "boost-" + BoostVersion;
-		string BoostPath = Path.Combine(Target.UEThirdPartySourceDirectory, "Boost", BoostVersionDir);
-		string BoostIncludePath = Path.Combine(BoostPath, "include");
-		PublicSystemIncludePaths.Add(BoostIncludePath);
+		PublicSystemIncludePaths.Add(Path.Combine(DeploymentDirectory, "include"));
 
-		if (Target.Platform == UnrealTargetPlatform.Win64)
+		List<string> BoostLibraries = new List<string> {
+			"atomic",
+			"chrono",
+			"filesystem",
+			"iostreams",
+			"program_options",
+			"regex",
+			"system",
+			"thread"
+		};
+
+		if (Target.Platform == UnrealTargetPlatform.Mac || (!Target.Architectures.bIsMultiArch && Target.Architecture.bIsX64))
 		{
-			string BoostLibPath = Path.Combine(BoostPath, "lib", "Win64");
+			// We have universal binaries for Python on Mac, but currently only x64
+			// builds of Python for Windows and Linux, so we restrict boost::python
+			// to those platforms/architectures.
+			BoostLibraries.Add("python311");
+		}
 
-			foreach (string BoostLib in BoostLibraries)
+		if (Target.IsInPlatformGroup(UnrealPlatformGroup.Windows))
+		{
+			string LibDirectory = Path.Combine(
+				DeploymentDirectory,
+				"VS" + Target.WindowsPlatform.GetVisualStudioCompilerVersionName(),
+				Target.Architecture.WindowsLibDir,
+				"lib");
+
+			string LibArchPostfix = "x64";
+			if (Target.Architecture == UnrealArch.Arm64)
 			{
-				string BoostLibName = "boost_" + BoostLib + "-mt-x64";
-				PublicAdditionalLibraries.Add(Path.Combine(BoostLibPath, BoostLibName + ".lib"));
-				RuntimeDependencies.Add(Path.Combine("$(TargetOutputDir)", BoostLibName + ".dll"), Path.Combine(BoostLibPath, BoostLibName + ".dll"));
+				LibArchPostfix = "a64";
+			}
+
+			foreach (string BoostLibrary in BoostLibraries)
+			{
+				string BoostLibName = "boost_" + BoostLibrary + "-mt-" + LibArchPostfix;
+				PublicAdditionalLibraries.Add(
+					Path.Combine(LibDirectory, BoostLibName + ".lib"));	
+				RuntimeDependencies.Add(
+					Path.Combine("$(TargetOutputDir)", BoostLibName + ".dll"),
+					Path.Combine(LibDirectory, BoostLibName + ".dll"));
 			}
 
 			PublicDefinitions.Add("BOOST_ALL_NO_LIB");
 		}
 		else if (Target.Platform == UnrealTargetPlatform.Mac)
 		{
-			string BoostLibPath = Path.Combine(BoostPath, "lib", "Mac");
+			string LibDirectory = Path.Combine(
+				DeploymentDirectory,
+				"Mac",
+				"lib");
 
-			foreach (string BoostLib in BoostLibraries)
+			foreach (string BoostLibrary in BoostLibraries)
 			{
 				// Note that these file names identify the universal binaries
 				// that support both x86_64 and arm64.
-				string BoostLibName = "libboost_" + BoostLib + "-mt-a64";
-				PublicAdditionalLibraries.Add(Path.Combine(BoostLibPath, BoostLibName + ".a"));
-				RuntimeDependencies.Add(Path.Combine("$(TargetOutputDir)", BoostLibName + ".dylib"), Path.Combine(BoostLibPath, BoostLibName + ".dylib"));
+				string BoostLibName = "libboost_" + BoostLibrary + "-mt-a64";
+				PublicAdditionalLibraries.Add(
+					Path.Combine(LibDirectory, BoostLibName + ".a"));
+				RuntimeDependencies.Add(
+					Path.Combine("$(TargetOutputDir)", BoostLibName + ".dylib"),
+					Path.Combine(LibDirectory, BoostLibName + ".dylib"));
 			}
 		}
 		else if (Target.IsInPlatformGroup(UnrealPlatformGroup.Unix))
 		{
-			string BoostLibPath = Path.Combine(BoostPath, "lib", "Unix", Target.Architecture.LinuxName);
+			string LibDirectory = Path.Combine(
+				DeploymentDirectory,
+				"Unix",
+				Target.Architecture.LinuxName,
+				"lib");
 
-			string BoostLibArchSuffix = "x64";
-			if (Target.Platform == UnrealTargetPlatform.LinuxArm64)
+			string LibArchPostfix = "x64";
+			if (!Target.Architecture.bIsX64)
 			{
-				BoostLibArchSuffix = "a64";
+				LibArchPostfix = "a64";
 			}
 
-			foreach (string BoostLib in BoostLibraries)
+			foreach (string BoostLibrary in BoostLibraries)
 			{
-				string BoostLibName = "libboost_" + BoostLib + "-mt-" + BoostLibArchSuffix;
-				PublicAdditionalLibraries.Add(Path.Combine(BoostLibPath, BoostLibName + ".a"));
+				string BoostLibName = "libboost_" + BoostLibrary + "-mt-" + LibArchPostfix;
+				PublicAdditionalLibraries.Add(
+					Path.Combine(LibDirectory, BoostLibName + ".a"));
 
 				// Declare all version variations of the shared libraries as
 				// runtime dependencies.
-				foreach (string BoostSharedLibPath in Directory.EnumerateFiles(BoostLibPath, BoostLibName + ".so*"))
+				foreach (string BoostSharedLibPath in Directory.EnumerateFiles(LibDirectory, BoostLibName + ".so*"))
 				{
-					RuntimeDependencies.Add(Path.Combine("$(TargetOutputDir)", Path.GetFileName(BoostSharedLibPath)), BoostSharedLibPath);
+					RuntimeDependencies.Add(
+						Path.Combine("$(TargetOutputDir)", Path.GetFileName(BoostSharedLibPath)),
+						BoostSharedLibPath);
 				}
 			}
 		}

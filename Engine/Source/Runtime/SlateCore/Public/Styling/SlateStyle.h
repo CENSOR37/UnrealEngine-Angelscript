@@ -60,7 +60,7 @@ public:
 	SLATECORE_API virtual FString RootToCoreContentDir(const FString& RelativePath);
 
 	SLATECORE_API virtual float GetFloat(const FName PropertyName, const ANSICHAR* Specifier = nullptr, float DefaultValue = FStyleDefaults::GetFloat(), const ISlateStyle* RequestingStyle = nullptr) const override;
-	SLATECORE_API virtual FVector2D GetVector(const FName PropertyName, const ANSICHAR* Specifier = nullptr, FVector2D DefaultValue = FStyleDefaults::GetVector2D(), const ISlateStyle* RequestingStyle = nullptr) const override;
+	SLATECORE_API virtual UE::Slate::FDeprecateVector2DResult GetVector(const FName PropertyName, const ANSICHAR* Specifier = nullptr, UE::Slate::FDeprecateVector2DParameter DefaultValue = FStyleDefaults::GetVector2D(), const ISlateStyle* RequestingStyle = nullptr) const override;
 	SLATECORE_API virtual const FLinearColor& GetColor(const FName PropertyName, const ANSICHAR* Specifier = nullptr, const FLinearColor& DefaultValue = FStyleDefaults::GetColor(), const ISlateStyle* RequestingStyle = nullptr) const override;
 	SLATECORE_API virtual const FSlateColor GetSlateColor(const FName PropertyName, const ANSICHAR* Specifier = nullptr, const FSlateColor& DefaultValue = FStyleDefaults::GetSlateColor(), const ISlateStyle* RequestingStyle = nullptr) const override;
 	SLATECORE_API virtual const FMargin& GetMargin(const FName PropertyName, const ANSICHAR* Specifier = nullptr, const FMargin& DefaultValue = FStyleDefaults::GetMargin(), const ISlateStyle* RequestingStyle = nullptr) const override;
@@ -86,6 +86,7 @@ public:
 	{
 		LLM_SCOPE_BYTAG(UI_Style);
 		WidgetStyleValues.Add(PropertyName, MakeShared<DefinitionType>(InStyleDefintion));
+		KnownWidgetStyles.Add(DefinitionType::TypeName);
 	}
 
 	/**
@@ -212,7 +213,10 @@ protected:
 
 	SLATECORE_API virtual void LogUnusedBrushResources();
 
-	SLATECORE_API TSet<FName> GetStyleKeys() const;
+	SLATECORE_API virtual TSet<FName> GetStyleKeys() const override;
+
+	SLATECORE_API virtual const TSet<FName>& GetWidgetStyleNames() const override;
+
 protected:
 
 	SLATECORE_API bool IsBrushFromFile(const FString& FilePath, const FSlateBrush* Brush);
@@ -227,6 +231,7 @@ protected:
 	FString CoreContentRootDir;
 
 	TMap< FName, TSharedRef< struct FSlateWidgetStyle > > WidgetStyleValues;
+	TSet<FName> KnownWidgetStyles;
 
 	/** float property storage. */
 	TMap< FName, float > FloatValues;

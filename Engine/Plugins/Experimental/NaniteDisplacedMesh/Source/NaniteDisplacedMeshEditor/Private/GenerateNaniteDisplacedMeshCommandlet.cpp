@@ -9,6 +9,7 @@
 #include "Engine/Level.h"
 #include "Engine/World.h"
 #include "HAL/FileManager.h"
+#include "ICollectionContainer.h"
 #include "ICollectionManager.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/PackageName.h"
@@ -106,8 +107,15 @@ int32 UGenerateNaniteDisplacedMeshCommandlet::Main(const FString& CmdLineParams)
 	if (!CollectionFilter.IsEmpty())
 	{
 		UE_LOG(LogNaniteDisplacedMesh, Display, TEXT("Use collection filter: %s"), *CollectionFilter);
-		const ICollectionManager& CollectionManager = FCollectionManagerModule::GetModule().Get();
-		CollectionManager.GetObjectsInCollection(FName(*CollectionFilter), ECollectionShareType::CST_All, Filter.SoftObjectPaths, ECollectionRecursionFlags::SelfAndChildren);
+
+		ICollectionManager& CollectionManager = FCollectionManagerModule::GetModule().Get();
+		TSharedPtr<ICollectionContainer> CollectionContainer;
+		FName CollectionName;
+		ECollectionShareType::Type ShareType = ECollectionShareType::CST_All;
+		if (CollectionManager.TryParseCollectionPath(CollectionFilter, &CollectionContainer, &CollectionName, &ShareType))
+		{
+			CollectionContainer->GetObjectsInCollection(CollectionName, ShareType, Filter.SoftObjectPaths, ECollectionRecursionFlags::SelfAndChildren);
+		}
 	}
 
 	TArray<FTopLevelAssetPath> ClassesPathForActor;
@@ -325,7 +333,7 @@ int32 UGenerateNaniteDisplacedMeshCommandlet::Main(const FString& CmdLineParams)
 	}
 
 	FNaniteDisplacedMeshEditorModule& Module = FNaniteDisplacedMeshEditorModule::GetModule();
-	Module.OnLinkDisplacedMeshOverride.BindUObject(this, &UGenerateNaniteDisplacedMeshCommandlet::OnLinkDisplacedMesh);
+	Module.OverrideNaniteDisplacedMeshLink.BindUObject(this, &UGenerateNaniteDisplacedMeshCommandlet::OnLinkDisplacedMesh);
 
 	const int32 LevelCount = LevelAssets.Num() + LevelAssetsAddedByDependencies.Num();
 	UE_LOG(LogNaniteDisplacedMesh, Display, TEXT("Processing %d level(s)..."), LevelCount);
@@ -351,7 +359,7 @@ int32 UGenerateNaniteDisplacedMeshCommandlet::Main(const FString& CmdLineParams)
 		LoadLevel(LevelAsset);
 	}
 
-	Module.OnLinkDisplacedMeshOverride.Unbind();
+	Module.OverrideNaniteDisplacedMeshLink.Unbind();
 
 	UE_LOG(LogNaniteDisplacedMesh, Display, TEXT("======================= All levels processed ======================"));
 	UE_LOG(LogNaniteDisplacedMesh, Display, TEXT("Linked %d unique mesh(es)"), LinkedPackageNames.Num());
@@ -459,32 +467,40 @@ int32 UGenerateNaniteDisplacedMeshCommandlet::Main(const FString& CmdLineParams)
 	CollectGarbage(RF_NoFlags);
 
 	const FPlatformMemoryStats MemoryStats = FPlatformMemory::GetStats();
-	UE_LOG(LogNaniteDisplacedMesh, Display, TEXT("Peak virtual memory usage: %u MiB"), MemoryStats.PeakUsedVirtual / (1024 * 1024));
-	UE_LOG(LogNaniteDisplacedMesh, Display, TEXT("Peak physical memory usage: %u MiB"), MemoryStats.PeakUsedPhysical / (1024 * 1024));
+	UE_LOG(LogNaniteDisplacedMesh, Display, TEXT("Peak virtual memory usage: %" UINT64_FMT " MiB"), MemoryStats.PeakUsedVirtual / (1024 * 1024));
+	UE_LOG(LogNaniteDisplacedMesh, Display, TEXT("Peak physical memory usage: %" UINT64_FMT " MiB"), MemoryStats.PeakUsedPhysical / (1024 * 1024));
 
 	const uint64 EndTime = FPlatformTime::Cycles64();
 	const int64 DurationInSeconds = FMath::CeilToInt(FPlatformTime::ToSeconds64(EndTime - StartTime));
-	UE_LOG(LogNaniteDisplacedMesh, Display, TEXT("Commandlet duration: %d second(s)"), DurationInSeconds);
+	UE_LOG(LogNaniteDisplacedMesh, Display, TEXT("Commandlet duration: %" INT64_FMT " second(s)"), DurationInSeconds);
 
 	return bSuccess ? 0 : 1;
 }
 
-UNaniteDisplacedMesh* UGenerateNaniteDisplacedMeshCommandlet::OnLinkDisplacedMesh(const FNaniteDisplacedMeshParams& Parameters, const FString& Folder, const ELinkDisplacedMeshAssetSetting& LinkDisplacedMeshAssetSetting)
+UNaniteDisplacedMesh* UGenerateNaniteDisplacedMeshCommandlet::OnLinkDisplacedMesh(UNaniteDisplacedMesh* ExistingDisplacedMesh, FValidatedNaniteDisplacedMeshParams&& InParameters, const FNaniteDisplacedMeshLinkParameters& InLinkParameters)
 {
 	if (!FUObjectThreadContext::Get().IsRoutingPostLoad)
 	{
 		FNaniteDisplacedMeshEditorModule& Module = FNaniteDisplacedMeshEditorModule::GetModule();
-		Module.OnLinkDisplacedMeshOverride.Unbind();
+		Module.OverrideNaniteDisplacedMeshLink.Unbind();
 
 		bool bCreatedNewAsset = false;
-		UNaniteDisplacedMesh* NaniteDisplacedMesh = LinkDisplacedMeshAsset(nullptr, Parameters, Folder, ELinkDisplacedMeshAssetSetting::LinkAgainstPersistentAsset, &bCreatedNewAsset);
+		FNaniteDisplacedMeshLinkParameters ModifiedLinkParameter = InLinkParameters;
+		ModifiedLinkParameter.bOutCreatedNewMesh = &bCreatedNewAsset;
+		ModifiedLinkParameter.LinkDisplacedMeshAssetSetting = ELinkDisplacedMeshAssetSetting::LinkAgainstPersistentAsset;
+		UNaniteDisplacedMesh* NaniteDisplacedMesh = LinkDisplacedMeshAsset(ExistingDisplacedMesh, MoveTemp(InParameters), ModifiedLinkParameter);
+		if (InLinkParameters.bOutCreatedNewMesh)
+		{
+			*InLinkParameters.bOutCreatedNewMesh = bCreatedNewAsset;
+		}
+
 		if (NaniteDisplacedMesh != nullptr)
 		{
 			const FString PackageName = NaniteDisplacedMesh->GetPackage()->GetPathName();
 			UE_LOG(LogNaniteDisplacedMesh, Display, TEXT("Linked mesh: %s"), *PackageName);
 
 			LinkedPackageNames.Add(PackageName);
-			LinkedPackageFolders.Add(Folder);
+			LinkedPackageFolders.Emplace(InLinkParameters.DisplacedMeshFolder);
 
 			if (bCreatedNewAsset)
 			{
@@ -492,20 +508,21 @@ UNaniteDisplacedMesh* UGenerateNaniteDisplacedMeshCommandlet::OnLinkDisplacedMes
 			}
 		}
 
-		Module.OnLinkDisplacedMeshOverride.BindUObject(this, &UGenerateNaniteDisplacedMeshCommandlet::OnLinkDisplacedMesh);
+		Module.OverrideNaniteDisplacedMeshLink.BindUObject(this, &UGenerateNaniteDisplacedMeshCommandlet::OnLinkDisplacedMesh);
 		return NaniteDisplacedMesh;
 	}
 	else
 	{
-		// Capture the request but process it later to avoid some issues during the save of the assets
-		QueuedLinkingRequest.Emplace(Parameters, Folder, LinkDisplacedMeshAssetSetting);
-
 		FNaniteDisplacedMeshEditorModule& Module = FNaniteDisplacedMeshEditorModule::GetModule();
-		Module.OnLinkDisplacedMeshOverride.Unbind();
+		Module.OverrideNaniteDisplacedMeshLink.Unbind();
 
-		UNaniteDisplacedMesh* NaniteDisplacedMesh = LinkDisplacedMeshAsset(nullptr, Parameters, Folder, LinkDisplacedMeshAssetSetting);
-	
-		Module.OnLinkDisplacedMeshOverride.BindUObject(this, &UGenerateNaniteDisplacedMeshCommandlet::OnLinkDisplacedMesh);
+		FValidatedNaniteDisplacedMeshParams ValidatedParameters = InParameters;
+		UNaniteDisplacedMesh* NaniteDisplacedMesh = LinkDisplacedMeshAsset(ExistingDisplacedMesh, MoveTemp(InParameters), InLinkParameters);
+		
+		// Capture the request but process it later to avoid some issues during the save of the assets
+		QueuedLinkingRequest.Emplace(ExistingDisplacedMesh, MoveTemp(ValidatedParameters), InLinkParameters);
+
+		Module.OverrideNaniteDisplacedMeshLink.BindUObject(this, &UGenerateNaniteDisplacedMeshCommandlet::OnLinkDisplacedMesh);
 		return NaniteDisplacedMesh;
 	}
 }
@@ -598,7 +615,7 @@ void UGenerateNaniteDisplacedMeshCommandlet::LoadLevel(const FAssetData& AssetDa
 					while (!QueuedLinkingRequest.IsEmpty())
 					{
 						FOnLinkDisplacedMeshArgs LinkDisplacedMeshArgs = QueuedLinkingRequest.Pop(EAllowShrinking::No);
-						OnLinkDisplacedMesh(LinkDisplacedMeshArgs.Parameters, LinkDisplacedMeshArgs.Folder, LinkDisplacedMeshArgs.LinkDisplacedMeshAssetSetting);
+						OnLinkDisplacedMesh(LinkDisplacedMeshArgs.ExistingNaniteDisplacedMesh.Get(), MoveTemp(LinkDisplacedMeshArgs.Parameters), LinkDisplacedMeshArgs.LinkParameters);
 					}
 
 					if (ShouldKickGC())
@@ -615,7 +632,7 @@ void UGenerateNaniteDisplacedMeshCommandlet::LoadLevel(const FAssetData& AssetDa
 			while (!QueuedLinkingRequest.IsEmpty())
 			{
 				FOnLinkDisplacedMeshArgs LinkDisplacedMeshArgs = QueuedLinkingRequest.Pop(EAllowShrinking::No);
-				OnLinkDisplacedMesh(LinkDisplacedMeshArgs.Parameters, LinkDisplacedMeshArgs.Folder, LinkDisplacedMeshArgs.LinkDisplacedMeshAssetSetting);
+				OnLinkDisplacedMesh(LinkDisplacedMeshArgs.ExistingNaniteDisplacedMesh.Get(), MoveTemp(LinkDisplacedMeshArgs.Parameters), LinkDisplacedMeshArgs.LinkParameters);
 			}
 			if (ShouldKickGC())
 			{

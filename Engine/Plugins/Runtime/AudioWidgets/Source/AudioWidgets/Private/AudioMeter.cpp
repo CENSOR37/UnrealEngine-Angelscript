@@ -8,6 +8,7 @@
 #include "AudioWidgetsStyle.h"
 #include "SAudioMeter.h"
 #include "UObject/UObjectGlobals.h"
+#include "Widgets/Docking/SDockTab.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(AudioMeter)
 
@@ -32,7 +33,7 @@ UAudioMeter::UAudioMeter(const FObjectInitializer& ObjectInitializer)
 	DefaultInfo.PeakValue = -3.0f;
 	MeterChannelInfo.Add(DefaultInfo);
 
-	WidgetStyle = FAudioMeterStyle::GetDefault();
+	WidgetStyle = FAudioWidgetsStyle::Get().GetWidgetStyle<FAudioMeterStyle>("AudioMeter.Style");
 
 #if WITH_EDITORONLY_DATA
 	AccessibleBehavior = ESlateAccessibleBehavior::NotAccessible;
@@ -160,6 +161,8 @@ const FText UAudioMeter::GetPaletteCategory()
 }
 #endif
 
+const FName FAudioMeterDefaultColorStyle::TypeName(TEXT("FAudioMeterDefaultColorStyle"));
+
 const FAudioMeterDefaultColorStyle& FAudioMeterDefaultColorStyle::GetDefault()
 {
 	static FAudioMeterDefaultColorStyle Style;
@@ -168,6 +171,14 @@ const FAudioMeterDefaultColorStyle& FAudioMeterDefaultColorStyle::GetDefault()
 
 namespace AudioWidgets
 {
+	const FAudioAnalyzerRackUnitTypeInfo FAudioMeter::RackUnitTypeInfo
+	{
+		.TypeName = TEXT("FAudioMeter"),
+		.DisplayName = LOCTEXT("AudioMeterDisplayName", "Meter"),
+		.OnMakeAudioAnalyzerRackUnit = FOnMakeAudioAnalyzerRackUnit::CreateStatic(&MakeRackUnit),
+		.VerticalSizeCoefficient = 0.5f,
+	};
+
 	FAudioMeter::FAudioMeter(int32 InNumChannels, UWorld& InWorld, TObjectPtr<UAudioBus> InExternalAudioBus)
 		: FAudioMeter(InNumChannels, InWorld.GetAudioDevice().GetDeviceID(), InExternalAudioBus)
 	{
@@ -175,7 +186,7 @@ namespace AudioWidgets
 
 	FAudioMeter::FAudioMeter(const int32 InNumChannels, const Audio::FDeviceId InAudioDeviceId, const TObjectPtr<UAudioBus> InExternalAudioBus, const FAudioMeterDefaultColorStyle* AudioMeterWidgetStyle)
 	{
-		const FAudioMeterDefaultColorStyle* WidgetStyle = AudioMeterWidgetStyle ? AudioMeterWidgetStyle : &FAudioMeterDefaultColorStyle::GetDefault();
+		const FAudioMeterDefaultColorStyle* WidgetStyle = AudioMeterWidgetStyle ? AudioMeterWidgetStyle : &FAudioWidgetsStyle::Get().GetWidgetStyle<FAudioMeterDefaultColorStyle>("AudioMeter.DefaultColorStyle");
 		Widget = SNew(SAudioMeter)
 			.Orientation(EOrientation::Orient_Vertical)
 			.BackgroundColor(FLinearColor::Transparent)
@@ -225,27 +236,31 @@ namespace AudioWidgets
 
 	void FAudioMeter::Init(const int32 InNumChannels, const Audio::FDeviceId InAudioDeviceId, const TObjectPtr<UAudioBus> InExternalAudioBus)
 	{
-		check(InNumChannels > 0);
-
 		Teardown();
 
 		Settings = TStrongObjectPtr(NewObject<UMeterSettings>());
 		Settings->PeakHoldTime = 4000.0f;
 
-		Analyzer = TStrongObjectPtr(NewObject<UMeterAnalyzer>());
-		Analyzer->Settings = Settings.Get();
+		// Only create analyzers etc if we have an audio device:
+		if (InAudioDeviceId != FAudioBusInfo::InvalidAudioDeviceId)
+		{
+			check(InNumChannels > 0);
 
-		bUseExternalAudioBus = InExternalAudioBus != nullptr;
+			Analyzer = TStrongObjectPtr(NewObject<UMeterAnalyzer>());
+			Analyzer->Settings = Settings.Get();
 
-		AudioBus = bUseExternalAudioBus ? TStrongObjectPtr(InExternalAudioBus.Get()) : TStrongObjectPtr(NewObject<UAudioBus>());
-		AudioBus->AudioBusChannels = EAudioBusChannels(InNumChannels - 1);
+			bUseExternalAudioBus = InExternalAudioBus != nullptr;
 
-		ResultsDelegateHandle = Analyzer->OnLatestPerChannelMeterResultsNative.AddRaw(this, &FAudioMeter::OnMeterOutput);
+			AudioBus = bUseExternalAudioBus ? TStrongObjectPtr(InExternalAudioBus.Get()) : TStrongObjectPtr(NewObject<UAudioBus>());
+			AudioBus->AudioBusChannels = EAudioBusChannels(InNumChannels - 1);
 
-		Analyzer->StartAnalyzing(InAudioDeviceId, AudioBus.Get());
+			ResultsDelegateHandle = Analyzer->OnLatestPerChannelMeterResultsNative.AddRaw(this, &FAudioMeter::OnMeterOutput);
 
-		constexpr float DefaultMeterValue = -60.0f;
-		constexpr float DefaultPeakValue = -60.0f;
+			Analyzer->StartAnalyzing(InAudioDeviceId, AudioBus.Get());
+		}
+
+		constexpr float DefaultMeterValue = -160.0f;
+		constexpr float DefaultPeakValue = -160.0f;
 		ChannelInfo.Init(FMeterChannelInfo{ DefaultMeterValue, DefaultPeakValue }, InNumChannels);
 
 		if (Widget.IsValid())
@@ -297,6 +312,38 @@ namespace AudioWidgets
 		Settings.Reset();
 
 		bUseExternalAudioBus = false;
+	}
+
+	TSharedRef<SDockTab> FAudioMeter::SpawnTab(const FSpawnTabArgs& Args) const
+	{
+		return SNew(SDockTab)
+			.Clipping(EWidgetClipping::ClipToBounds)
+			.Label(RackUnitTypeInfo.DisplayName)
+			[
+				SNew(SVerticalBox)
+					+ SVerticalBox::Slot()
+					.HAlign(HAlign_Center)
+					.VAlign(VAlign_Fill)
+					[
+						GetWidget()
+					]
+			];
+	}
+
+	TSharedRef<IAudioAnalyzerRackUnit> FAudioMeter::MakeRackUnit(const FAudioAnalyzerRackUnitConstructParams& Params)
+	{
+		// If we have an AudioMaterialMeterStyle create as an AudioMaterialMeter, otherwise create as a standard Slate meter:
+		const FName MaterialMeterStyleName("AudioMaterialMeter.Style");
+		if (Params.StyleSet->HasWidgetStyle<FAudioMaterialMeterStyle>(MaterialMeterStyleName))
+		{
+			const FAudioMaterialMeterStyle& AudioMaterialMeterStyle = Params.StyleSet->GetWidgetStyle<FAudioMaterialMeterStyle>(MaterialMeterStyleName);
+			return MakeShared<FAudioMeter>(Params.AudioBusInfo.GetNumChannels(), Params.AudioBusInfo.AudioDeviceId, AudioMaterialMeterStyle, Params.AudioBusInfo.AudioBus);
+		}
+		else
+		{
+			const FAudioMeterDefaultColorStyle& MeterDefaultColorStyle = Params.StyleSet->GetWidgetStyle<FAudioMeterDefaultColorStyle>("AudioMeter.DefaultColorStyle");
+			return MakeShared<FAudioMeter>(Params.AudioBusInfo.GetNumChannels(), Params.AudioBusInfo.AudioDeviceId, Params.AudioBusInfo.AudioBus, &MeterDefaultColorStyle);
+		}
 	}
 } // namespace AudioWidgets
 #undef LOCTEXT_NAMESPACE

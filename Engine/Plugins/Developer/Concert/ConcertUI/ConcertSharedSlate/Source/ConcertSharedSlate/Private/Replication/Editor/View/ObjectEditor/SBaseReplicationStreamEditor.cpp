@@ -78,6 +78,7 @@ namespace UE::ConcertSharedSlate
 						return FHoverRowContent{ OverlayWidget, Alignment };
 					})
 				.NoOutlinerObjects(LOCTEXT("NoObjects", "Add objects to replicate"))
+				.WrapOutliner(InArgs._WrapOutliner)
 		];
 	}
 
@@ -100,6 +101,11 @@ namespace UE::ConcertSharedSlate
 	void SBaseReplicationStreamEditor::RequestPropertyColumnResort(const FName& ColumnId)
 	{
 		ReplicationViewer->RequestPropertyColumnResort(ColumnId);
+	}
+
+	void SBaseReplicationStreamEditor::SetSelectedObjects(TConstArrayView<TSoftObjectPtr<>> Objects)
+	{
+		ReplicationViewer->SetSelectedObjects(Objects);
 	}
 
 	TArray<TSoftObjectPtr<>> SBaseReplicationStreamEditor::GetSelectedObjects() const

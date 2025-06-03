@@ -21,7 +21,6 @@ class UMaterial;
 class UMaterialFunction;
 class UTexture;
 struct FPropertyChangedEvent;
-class FMaterialHLSLGenerator;
 class FMaterialUpdateContext;
 class UMaterialInterface;
 class UMaterialExpression;
@@ -35,9 +34,8 @@ enum class EMaterialFunctionUsage : uint8
 	MaterialLayer,
 	MaterialLayerBlend
 };
-#if ENABLE_MATERIAL_LAYER_PROTOTYPE
-#define DEFAULT_MATERIALLAYERBLEND_PATH TEXT("/Engine/EngineMaterials/Blends/MLB_Horizontal")
-#endif
+
+#define DEFAULT_SUBSTRATE_MATERIALLAYERBLEND_PATH TEXT("/Engine/EngineMaterials/Blends/MLB_Horizontal")
 
 using FMFRecursionGuard = TMaterialRecursionGuard<class UMaterialFunctionInterface>;
 
@@ -58,7 +56,7 @@ public:
 UCLASS(abstract, hidecategories=object, MinimalAPI)
 class UMaterialFunctionInterface : public UObject
 {
-	GENERATED_UCLASS_BODY()
+	GENERATED_BODY()
 
 #if WITH_EDITORONLY_DATA
 protected:
@@ -68,12 +66,13 @@ protected:
 	TObjectPtr<UMaterialFunctionInterfaceEditorOnlyData> EditorOnlyData;
 
 	ENGINE_API virtual const UClass* GetEditorOnlyDataClass() const;
-	ENGINE_API virtual UMaterialFunctionInterfaceEditorOnlyData* CreateEditorOnlyData();
 
 public:
 	UMaterialFunctionInterfaceEditorOnlyData* GetEditorOnlyData() { return EditorOnlyData; }
 	const UMaterialFunctionInterfaceEditorOnlyData* GetEditorOnlyData() const { return EditorOnlyData; }
 #endif // WITH_EDITORONLY_DATA
+
+public:
 
 	//~ Begin UObject Interface.
 	virtual void PostInitProperties() override;
@@ -84,8 +83,7 @@ public:
 #endif
 
 	virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
-	UE_DEPRECATED(5.4, "Implement the version that takes FAssetRegistryTagsContext instead.")
-	virtual void GetAssetRegistryTags(TArray<FAssetRegistryTag>& OutTags) const override;
+
 #if WITH_EDITOR
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 #endif
@@ -99,7 +97,7 @@ public:
 protected:
 	/** The intended usage of this function, required for material layers. */
 	UPROPERTY(AssetRegistrySearchable)
-	EMaterialFunctionUsage MaterialFunctionUsage;
+	EMaterialFunctionUsage MaterialFunctionUsage = EMaterialFunctionUsage::Default;
 
 public:
 	virtual EMaterialFunctionUsage GetMaterialFunctionUsage()
@@ -188,9 +186,6 @@ public:
 
 #if WITH_EDITORONLY_DATA
 	ENGINE_API TConstArrayView<TObjectPtr<UMaterialExpression>> GetExpressions() const;
-
-	UE_DEPRECATED(5.1, "Use GetExpressions()")
-	inline TConstArrayView<TObjectPtr<UMaterialExpression>> GetFunctionExpressions() const { return GetExpressions(); }
 #endif // WITH_EDITORONLY_DATA
 
 #if WITH_EDITOR
@@ -345,7 +340,6 @@ public:
 	ENGINE_API bool OverrideNamedStaticSwitchParameter(const FHashedMaterialParameterInfo& ParameterInfo, bool& OutValue, FGuid& OutExpressionGuid);
 	ENGINE_API bool OverrideNamedStaticComponentMaskParameter(const FHashedMaterialParameterInfo& ParameterInfo, bool& OutR, bool& OutG, bool& OutB, bool& OutA, FGuid& OutExpressionGuid);
 
-	virtual bool IsUsingControlFlow() const { return false; }
 	virtual bool IsUsingNewHLSLGenerator() const { return false; }
 #endif // WITH_EDITOR
 };

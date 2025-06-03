@@ -1,12 +1,13 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
+#include "NNERuntimeRDGCumSum.h"
 #include "NNEHlslShadersCumSumCS.h"
 
 #include "Helper/NNERuntimeRDGOperatorHelper.h"
 #include "NNEHlslShadersLog.h"
 #include "NNERuntimeRDGCumSum.h"
 #include "NNERuntimeRDGHlslHelper.h"
-#include "NNETensor.h"
+#include "NNERuntimeRDGTensor.h"
 #include "NNETypes.h"
 #include "RenderGraphUtils.h"
 
@@ -33,12 +34,12 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 
 	public:
 
-		virtual int PrepareOutputs(TConstArrayView<NNE::Internal::FTensorRef> InputTensors, TArrayView<NNE::Internal::FTensorRef> OutputTensors) override
+		virtual int PrepareOutputs(TConstArrayView<FTensorRef> InputTensors, TArrayView<FTensorRef> OutputTensors) override
 		{
 			check(InputTensors.Num() == 2);
 			check(OutputTensors.Num() == 1);
 
-			const NNE::Internal::FTensorRef AxisTensor = InputTensors[1];
+			const FTensorRef AxisTensor = InputTensors[1];
 			if(!AxisTensor->HasPreparedData())
 			{
 				UE_LOG(LogNNERuntimeRDGHlsl, Warning, TEXT("CumSum: Tensor `axis` (name: %s) must be CPU constant."), *InputTensors[1]->GetName());
@@ -71,7 +72,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 				Axis += InputRank;
 			}
 
-			auto ComputeThreadGroupCount = [Axis=Axis](const NNE::Internal::FTensor& InputTensor) -> FIntVector
+			auto ComputeThreadGroupCount = [Axis=Axis](const FTensor& InputTensor) -> FIntVector
 			{
 				FIntVector OutThreadGroupCount;
 				TConstArrayView<uint32> InputShape = InputTensor.GetShape().GetData();
@@ -127,7 +128,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 			return 0;
 		};
 
-		virtual bool Initialize(TConstArrayView<NNE::FTensorDesc> InputTensorDescs, TConstArrayView<NNE::FTensorDesc> OutputTensorDescs, const NNE::FAttributeMap& Attributes) override
+		virtual bool Initialize(TConstArrayView<NNE::FTensorDesc> InputTensorDescs, TConstArrayView<NNE::FTensorDesc> OutputTensorDescs, const NNERuntimeRDGData::Internal::FAttributeMap& Attributes) override
 		{
 			check(InputTensorDescs.Num() == 2);
 			check(OutputTensorDescs.Num() == 1);
@@ -245,7 +246,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 	};
 
 	template<int Version>
-	bool ValidateCumSumOperator(const NNE::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputShapes)
+	bool ValidateCumSumOperator(const NNERuntimeRDGData::Internal::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputShapes)
 	{
 		bool bIsValid = true;
 
@@ -255,8 +256,8 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 		// https://github.com/onnx/onnx/blob/main/docs/Changelog.md#CumSum-14
 
 		FAttributeValidator AttributeValidator;
-		AttributeValidator.AddOptional(TEXT("exclusive"), ENNEAttributeDataType::Int32);
-		AttributeValidator.AddOptional(TEXT("reverse"), ENNEAttributeDataType::Int32);
+		AttributeValidator.AddOptional(TEXT("exclusive"), ENNERuntimeRDGDataAttributeDataType::Int32);
+		AttributeValidator.AddOptional(TEXT("reverse"), ENNERuntimeRDGDataAttributeDataType::Int32);
 		
 		bIsValid &= AttributeValidator.Validate(AttributeMap);
 

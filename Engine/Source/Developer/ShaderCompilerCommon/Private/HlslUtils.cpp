@@ -10,6 +10,10 @@
 #include "HlslParser.h"
 #include "ShaderCompilerCommon.h"
 
+#if WITH_LOW_LEVEL_TESTS
+#include "Tests/TestHarnessAdapter.h"
+#endif // WITH_LOW_LEVEL_TESTS
+
 static bool bLeaveAllUsed = false;
 
 namespace CrossCompiler
@@ -177,12 +181,17 @@ struct FRemoveAlgorithm
 	{
 	}
 
-	static CrossCompiler::AST::FExpression* MakeIdentifierExpression(CrossCompiler::FLinearAllocator* Allocator, const TCHAR* Name, const CrossCompiler::FSourceInfo& SourceInfo)
+	static CrossCompiler::AST::FExpression* MakeIdentifierExpression(CrossCompiler::FLinearAllocator* Allocator, const CrossCompiler::AST::FIdentifier* Name, const CrossCompiler::FSourceInfo& SourceInfo)
 	{
 		using namespace CrossCompiler::AST;
 		FExpression* Expression = new(Allocator) FExpression(Allocator, EOperators::Identifier, SourceInfo);
-		Expression->Identifier = Allocator->Strdup(Name);
+		Expression->Identifier = Name;
 		return Expression;
+	}
+
+	static CrossCompiler::AST::FExpression* MakeIdentifierExpression(CrossCompiler::FLinearAllocator* Allocator, const TCHAR* Name, const CrossCompiler::FSourceInfo& SourceInfo)
+	{
+		return MakeIdentifierExpression(Allocator, CrossCompiler::AST::FIdentifier::New(Allocator, Name), SourceInfo);
 	}
 
 	CrossCompiler::AST::FFunctionDefinition* FindEntryPointAndPopulateSymbolTable(CrossCompiler::TLinearArray<CrossCompiler::AST::FNode*>& ASTNodes, TArray<CrossCompiler::AST::FStructSpecifier*>& OutMiniSymbolTable, FString* OutOptionalWriteNodes)
@@ -202,7 +211,7 @@ struct FRemoveAlgorithm
 			}
 			else if (FFunctionDefinition* FunctionDefinition = Node->AsFunctionDefinition())
 			{
-				if (FCString::Strcmp(*EntryPoint, FunctionDefinition->Prototype->Identifier) == 0)
+				if (FunctionDefinition->Prototype->Identifier->Equals(EntryPoint))
 				{
 					EntryFunction = FunctionDefinition;
 				}
@@ -239,14 +248,18 @@ struct FRemoveAlgorithm
 		return NewReturnType;
 	}
 
-	CrossCompiler::AST::FFunctionDefinition* CreateNewEntryFunction(CrossCompiler::AST::FCompoundStatement* Body, CrossCompiler::AST::FFullySpecifiedType* ReturnType, TArray<CrossCompiler::AST::FParameterDeclarator*>& Parameters)
+	CrossCompiler::AST::FFunctionDefinition* CreateNewEntryFunction(CrossCompiler::AST::FCompoundStatement* Body, 
+		CrossCompiler::AST::FFullySpecifiedType* ReturnType, 
+		TArray<CrossCompiler::AST::FParameterDeclarator*>& Parameters, 
+		CrossCompiler::TLinearArray<CrossCompiler::AST::FAttribute*>& FunctionAttributes)
 	{
 		using namespace CrossCompiler::AST;
 		// New Entry definition/prototype
 		FFunctionDefinition* NewEntryFunction = new(Allocator) FFunctionDefinition(Allocator, SourceInfo);
 		NewEntryFunction->Prototype = new(Allocator) FFunction(Allocator, SourceInfo);
-		NewEntryFunction->Prototype->Identifier = Allocator->Strdup(*(EntryPoint + TEXT("__OPTIMIZED")));
+		NewEntryFunction->Prototype->Identifier = FIdentifier::New(Allocator, *(EntryPoint + TEXT("__OPTIMIZED")));
 		NewEntryFunction->Prototype->ReturnType = ReturnType;
+		NewEntryFunction->Prototype->Attributes = FunctionAttributes;
 		NewEntryFunction->Body = Body;
 		for (auto* Parameter : Parameters)
 		{
@@ -311,10 +324,10 @@ struct FRemoveAlgorithm
 		// Add copy statement(s)
 		FString LHSName = DestPrefix;
 		LHSName += '.';
-		LHSName += Declaration->Identifier;
+		LHSName += Declaration->Identifier->ToStringView();
 		FString RHSName = SourcePrefix;
 		RHSName += '.';
-		RHSName += Declaration->Identifier;
+		RHSName += Declaration->Identifier->ToStringView();
 
 		if (Declaration->bIsArray)
 		{
@@ -345,16 +358,21 @@ struct FRemoveAlgorithm
 		return true;
 	}
 
-	CrossCompiler::AST::FDeclaratorList* CreateLocalVariable(const TCHAR* Type, const TCHAR* Name, CrossCompiler::AST::FExpression* Initializer = nullptr)
+	CrossCompiler::AST::FDeclaratorList* CreateLocalVariable(const TCHAR* Type, CrossCompiler::AST::FIdentifier* VariableName, CrossCompiler::AST::FExpression* Initializer = nullptr)
 	{
 		using namespace CrossCompiler::AST;
 		auto* LocalVarDeclaratorList = new(Allocator) FDeclaratorList(Allocator, SourceInfo);
 		LocalVarDeclaratorList->Type = MakeSimpleType(Type);
 		auto* LocalVarDeclaration = new(Allocator) FDeclaration(Allocator, SourceInfo);
-		LocalVarDeclaration->Identifier = Allocator->Strdup(Name);
+		LocalVarDeclaration->Identifier = VariableName;
 		LocalVarDeclaration->Initializer = Initializer;
 		LocalVarDeclaratorList->Declarations.Add(LocalVarDeclaration);
 		return LocalVarDeclaratorList;
+	}
+
+	CrossCompiler::AST::FDeclaratorList* CreateLocalVariable( const TCHAR* Type, FStringView VariableName, CrossCompiler::AST::FExpression* Initializer = nullptr)
+	{
+		return CreateLocalVariable(Type, CrossCompiler::AST::FIdentifier::New(Allocator, VariableName), Initializer);
 	}
 
 	CrossCompiler::AST::FCompoundStatement* AddStatementsToBody(FBodyContext& Return, CrossCompiler::AST::FNode* CallInstruction)
@@ -389,14 +407,14 @@ struct FRemoveAlgorithm
 		using namespace CrossCompiler::AST;
 		if (!A->bIsArray)
 		{
-			Errors.Add(FString::Printf(TEXT("RemoveUnusedOutputs: %s is expected to be an array!"), A->Identifier));
+			Errors.Add(FString::Printf(TEXT("RemoveUnusedOutputs: %s is expected to be an array!"), A->Identifier->GetData()));
 			return false;
 		}
 		else
 		{
 			if (A->ArraySize.Num() > 1)
 			{
-				Errors.Add(FString::Printf(TEXT("RemoveUnusedOutputs: No support for multidimensional arrays on %s!"), A->Identifier));
+				Errors.Add(FString::Printf(TEXT("RemoveUnusedOutputs: No support for multidimensional arrays on %s!"), A->Identifier->GetData()));
 				return false;
 			}
 
@@ -405,7 +423,7 @@ struct FRemoveAlgorithm
 				int32 DimA = 0;
 				if (!A->ArraySize[Index]->GetConstantIntValue(DimA))
 				{
-					Errors.Add(FString::Printf(TEXT("RemoveUnusedOutputs: Array %s is not a compile-time constant expression!"), A->Identifier));
+					Errors.Add(FString::Printf(TEXT("RemoveUnusedOutputs: Array %s is not a compile-time constant expression!"), A->Identifier->GetData()));
 					return false;
 				}
 
@@ -553,8 +571,8 @@ struct FRemoveUnusedOutputs : FRemoveAlgorithm
 		auto* CallInstruction = new(Allocator) CrossCompiler::AST::FExpressionStatement(Allocator, BodyContext.CallExpression, SourceInfo);
 
 		FCompoundStatement* Body = AddStatementsToBody(BodyContext, CallInstruction);
-		FFunctionDefinition* NewEntryFunction = CreateNewEntryFunction(Body, MakeSimpleType(BodyContext.NewReturnStruct->Name), BodyContext.NewFunctionParameters);
-		EntryPoint = NewEntryFunction->Prototype->Identifier;
+		FFunctionDefinition* NewEntryFunction = CreateNewEntryFunction(Body, MakeSimpleType(BodyContext.NewReturnStruct->Name), BodyContext.NewFunctionParameters, EntryFunction->Prototype->Attributes);
+		EntryPoint = NewEntryFunction->Prototype->Identifier->ToString();
 		WriteGeneratedOutCode(NewEntryFunction, BodyContext.NewStructs, GeneratedCode);
 		bSuccess = true;
 	}
@@ -563,7 +581,7 @@ struct FRemoveUnusedOutputs : FRemoveAlgorithm
 	{
 		CrossCompiler::AST::FASTWriter Writer(OutGeneratedCode);
 		GeneratedCode = TEXT("#line 1 \"RemoveUnusedOutputs.usf\"\n// Generated Entry Point: ");
-		GeneratedCode += NewEntryFunction->Prototype->Identifier;
+		GeneratedCode += NewEntryFunction->Prototype->Identifier->ToStringView();
 		GeneratedCode += TEXT("\n");
 		if (UsedOutputs.Num() > 0)
 		{
@@ -619,7 +637,7 @@ struct FRemoveUnusedOutputs : FRemoveAlgorithm
 			// Add the parameter to the actual function call
 			FString ParameterName = BodyContext.ReturnVariableName;
 			ParameterName += TEXT(".");
-			ParameterName += ParameterDeclarator->Identifier;
+			ParameterName += ParameterDeclarator->Identifier->ToStringView();
 			auto* Parameter = MakeIdentifierExpression(Allocator, *ParameterName, SourceInfo);
 			BodyContext.CallToOriginalFunction->Expressions.Add(Parameter);
 		}
@@ -643,7 +661,7 @@ struct FRemoveUnusedOutputs : FRemoveAlgorithm
 		auto* MemberDeclaratorList = new(Allocator) FDeclaratorList(Allocator, SourceInfo);
 		MemberDeclaratorList->Type = MakeSimpleType(TypeName);
 		auto* MemberDeclaration = new(Allocator) FDeclaration(Allocator, SourceInfo);
-		MemberDeclaration->Identifier = TEXT("SimpleReturn");
+		MemberDeclaration->Identifier = FIdentifier::New(Allocator, TEXTVIEW("SimpleReturn"));
 		MemberDeclaration->Semantic = new(Allocator) FSemanticSpecifier(Allocator, Semantic, SourceInfo);
 		MemberDeclaratorList->Declarations.Add(MemberDeclaration);
 
@@ -654,7 +672,7 @@ struct FRemoveUnusedOutputs : FRemoveAlgorithm
 		// Create the LHS of the member assignment
 		FString MemberName = BodyContext.ReturnVariableName;
 		MemberName += TEXT(".");
-		MemberName += MemberDeclaration->Identifier;
+		MemberName += MemberDeclaration->Identifier->ToStringView();
 		auto* SimpleTypeMember = MakeIdentifierExpression(Allocator, *MemberName, SourceInfo);
 
 		// Create an assignment from the call the original function
@@ -726,12 +744,12 @@ struct FRemoveUnusedOutputs : FRemoveAlgorithm
 					}
 					else if (CheckSimpleVectorType(ParameterDeclarator->Type->Specifier->TypeName))
 					{
-						Errors.Add(FString::Printf(TEXT("RemoveUnusedOutputs: Function %s with out parameter %s doesn't have a return semantic"), *EntryPoint, ParameterDeclarator->Identifier));
+						Errors.Add(FString::Printf(TEXT("RemoveUnusedOutputs: Function %s with out parameter %s doesn't have a return semantic"), *EntryPoint, ParameterDeclarator->Identifier->GetData()));
 						return false;
 					}
 					else
 					{
-						Errors.Add(FString::Printf(TEXT("RemoveUnusedOutputs: Invalid return type %s for out parameter %s for function %s"), ParameterDeclarator->Type->Specifier->TypeName, ParameterDeclarator->Identifier, *EntryPoint));
+						Errors.Add(FString::Printf(TEXT("RemoveUnusedOutputs: Invalid return type %s for out parameter %s for function %s"), ParameterDeclarator->Type->Specifier->TypeName, ParameterDeclarator->Identifier->GetData(), *EntryPoint));
 						return false;
 					}
 				}
@@ -750,9 +768,20 @@ struct FRemoveUnusedOutputs : FRemoveAlgorithm
 		return true;
 	}
 
-	bool IsSemanticUsed(const TCHAR* SemanticName)
+	// Returns true if the semantic names is explicitly exempt from removal by the shader backend. This applies to output-only system values such as SV_ClipDistance.
+	bool IsSemanticExempt(const TCHAR* SemanticName) const
 	{
-		if (bLeaveAllUsed || IsStringInArray(UsedOutputs, SemanticName) || IsSubstringInArray(Exceptions, SemanticName))
+		return IsSubstringInArray(Exceptions, SemanticName);
+	}
+
+	bool IsSemanticExempt(const CrossCompiler::AST::FSemanticSpecifier* Semantic) const
+	{
+		return Semantic && IsSemanticExempt(Semantic->Semantic);
+	}
+
+	bool IsSemanticUsed(const TCHAR* SemanticName) const
+	{
+		if (bLeaveAllUsed || IsStringInArray(UsedOutputs, SemanticName) || IsSemanticExempt(SemanticName))
 		{
 			return true;
 		}
@@ -768,7 +797,7 @@ struct FRemoveUnusedOutputs : FRemoveAlgorithm
 		return false;
 	}
 
-	bool IsSemanticUsed(const CrossCompiler::AST::FSemanticSpecifier* Semantic)
+	bool IsSemanticUsed(const CrossCompiler::AST::FSemanticSpecifier* Semantic) const
 	{
 		return Semantic ? IsSemanticUsed(Semantic->Semantic) : false;
 	}
@@ -800,7 +829,7 @@ struct FRemoveUnusedOutputs : FRemoveAlgorithm
 							TCHAR* ElementSemanticPrefix = GetNonDigitSemanticPrefix(Allocator, MemberDeclaration->Semantic->Semantic, StartIndex);
 							if (!ElementSemanticPrefix)
 							{
-								Errors.Add(FString::Printf(TEXT("RemoveUnusedOutputs: Member (%s) %s : %s is expected to have an indexed semantic!"), MemberDeclarator->Type->Specifier->TypeName, MemberDeclaration->Identifier, MemberDeclaration->Semantic->Semantic));
+								Errors.Add(FString::Printf(TEXT("RemoveUnusedOutputs: Member (%s) %s : %s is expected to have an indexed semantic!"), MemberDeclarator->Type->Specifier->TypeName, MemberDeclaration->Identifier->GetData(), MemberDeclaration->Semantic->Semantic));
 
 								// Fatal: Array of non-indexed semantic (eg float4 Colors[4] : MYSEMANTIC; )
 								// Assume semantic is used and just fallback
@@ -819,7 +848,7 @@ struct FRemoveUnusedOutputs : FRemoveAlgorithm
 								{
 									auto* NewMemberDeclaration = new(Allocator) FDeclaration(Allocator, MemberDeclaration->SourceInfo);
 									NewMemberDeclaration->Semantic = new(Allocator) FSemanticSpecifier(Allocator, ElementSemantic, MemberDeclaration->SourceInfo);
-									NewMemberDeclaration->Identifier = Allocator->Strdup(FString::Printf(TEXT("%s_%d"), MemberDeclaration->Identifier, Index));
+									NewMemberDeclaration->Identifier = FIdentifier::New(Allocator, FString::Printf(TEXT("%s_%d"), MemberDeclaration->Identifier->GetData(), Index));
 
 									// Add member to struct
 									auto* NewDeclaratorList = new(Allocator) FDeclaratorList(Allocator, MemberDeclarator->SourceInfo);
@@ -827,8 +856,8 @@ struct FRemoveUnusedOutputs : FRemoveAlgorithm
 									NewDeclaratorList->Declarations.Add(NewMemberDeclaration);
 									DestStruct->Members.Add(NewDeclaratorList);
 
-									FString LHSElement = FString::Printf(TEXT("%s.%s"), DestPrefix, NewMemberDeclaration->Identifier);
-									FString RHSElement = FString::Printf(TEXT("%s.%s[%d]"), SourcePrefix, MemberDeclaration->Identifier, Index);
+									FString LHSElement = FString::Printf(TEXT("%s.%s"), DestPrefix, NewMemberDeclaration->Identifier->GetData());
+									FString RHSElement = FString::Printf(TEXT("%s.%s[%d]"), SourcePrefix, MemberDeclaration->Identifier->GetData(), Index);
 
 									auto* LHS = MakeIdentifierExpression(Allocator, *LHSElement, SourceInfo);
 									auto* RHS = MakeIdentifierExpression(Allocator, *RHSElement, SourceInfo);
@@ -860,7 +889,7 @@ struct FRemoveUnusedOutputs : FRemoveAlgorithm
 					{
 						if (!MemberDeclarator->Type || !MemberDeclarator->Type->Specifier || !MemberDeclarator->Type->Specifier->TypeName)
 						{
-							Errors.Add(FString::Printf(TEXT("RemoveUnusedOutputs: Internal error tracking down nested type %s"), MemberDeclaration->Identifier));
+							Errors.Add(FString::Printf(TEXT("RemoveUnusedOutputs: Internal error tracking down nested type %s"), MemberDeclaration->Identifier->GetData()));
 							return false;
 						}
 
@@ -868,14 +897,14 @@ struct FRemoveUnusedOutputs : FRemoveAlgorithm
 						FStructSpecifier* NestedStructSpecifier = FindStructSpecifier(MiniSymbolTable, MemberDeclarator->Type->Specifier->TypeName);
 						if (!NestedStructSpecifier)
 						{
-							Errors.Add(FString::Printf(TEXT("RemoveUnusedOutputs: Member (%s) %s is expected to have a semantic!"), MemberDeclarator->Type->Specifier->TypeName, MemberDeclaration->Identifier));
+							Errors.Add(FString::Printf(TEXT("RemoveUnusedOutputs: Member (%s) %s is expected to have a semantic!"), MemberDeclarator->Type->Specifier->TypeName, MemberDeclaration->Identifier->GetData()));
 							return false;
 						}
 
 						// Add all the elements of this new struct into the return type
 						FString NewSourcePrefix = SourcePrefix;
 						NewSourcePrefix += TEXT(".");
-						NewSourcePrefix += MemberDeclaration->Identifier;
+						NewSourcePrefix += MemberDeclaration->Identifier->ToStringView();
 						AddUsedOutputMembers(DestStruct, DestPrefix, NestedStructSpecifier, *NewSourcePrefix, MiniSymbolTable, BodyContext);
 					}
 				}
@@ -893,6 +922,43 @@ struct FRemoveUnusedOutputs : FRemoveAlgorithm
 */
 			}
 		}
+
+		/*
+		Move output only system values to the end, to ensure they don't occupy an output register that might be used by an input register in the pixel shader stage.
+		The following output struct for example will mismatch with input interpolators:
+
+			struct FOptimizedReturn
+			{
+				float4 Position : SV_POSITION;
+				float ClipDistance : SV_CLIPDISTANCE; // <-- Only available in vertex output
+				nointerpolation uint SomeIndex : SOMEINDEX;
+			};
+
+		The pixel shader will end up with the following input struct, because SV_CLIPDISTANCE is not supported in the pixel shader stage:
+
+			struct FOptimizedReturn
+			{
+				float4 Position : SV_POSITION;
+				nointerpolation uint SomeIndex : SOMEINDEX;
+			};
+
+		Now SV_CLIPDISTANCE will occupy output register 1 but this register is expected for "SOMEINDEX", resulting in a mismatch and PSO creation failure.
+		*/
+
+		auto IsMemberWithExemptSemantic = [this](FNode& Member) -> bool
+			{
+				CrossCompiler::AST::FDeclaratorList* MemberDeclList = Member.AsDeclaratorList();
+				checkf(MemberDeclList->Declarations.Num() == 1, TEXT("Destination structure for removed unused output interpolators must have exactly 1 member in its declaration list per statement, but %d are specified"), MemberDeclList->Declarations.Num());
+				CrossCompiler::AST::FDeclaration* MemberDecl = MemberDeclList->Declarations[0]->AsDeclaration();
+				return IsSemanticExempt(MemberDecl->Semantic);
+			};
+
+		DestStruct->Members.StableSort(
+			[this, &IsMemberWithExemptSemantic](CrossCompiler::AST::FNode& LhsNode, CrossCompiler::AST::FNode& RhsNode) -> bool
+			{
+				return IsMemberWithExemptSemantic(LhsNode) < IsMemberWithExemptSemantic(RhsNode);
+			}
+		);
 
 		return true;
 	}
@@ -912,11 +978,6 @@ bool RemoveUnusedOutputs(FString& InOutSourceCode,
 	{
 		Data.Allocator = Allocator;
 		Data.RemoveUnusedOutputs(ASTNodes);
-		if (!Data.bSuccess)
-		{
-			int i = 0;
-			++i;
-		}
 	};
 	CrossCompiler::FCompilerMessages Messages;
 	if (!CrossCompiler::Parser::Parse(InOutSourceCode, DummyFilename, Messages, InScopedDeclarations, Lambda))
@@ -998,14 +1059,7 @@ struct FRemoveUnusedInputs : FRemoveAlgorithm
 
 		FInputsBodyContext BodyContext;
 
-		// Setup the call to the original entry point
-		BodyContext.CallToOriginalFunction = new(Allocator) FFunctionExpression(Allocator, SourceInfo, MakeIdentifierExpression(Allocator, *EntryPoint, SourceInfo));
-
-		if (!SetupInputAndReturnType(EntryFunction, MiniSymbolTable, BodyContext))
-		{
-			bSuccess = false;
-			return;
-		}
+		BodyContext.NewInputStruct = CreateNewStructSpecifier(BodyContext.InputTypeName, BodyContext.NewStructs);
 
 		if (!ProcessOriginalParameters(EntryFunction, MiniSymbolTable, BodyContext))
 		{
@@ -1013,37 +1067,30 @@ struct FRemoveUnusedInputs : FRemoveAlgorithm
 			return;
 		}
 
-		// Real call statement
-		if (BodyContext.FinalInstruction)
+		// Simply pre-inline the original function body.
+		// This is cheaper for the down-stream shader compilers as their own inlining passes are expensive when dealing with large functions.
+		if (EntryFunction->Body)
 		{
-			auto* JumpStatement = BodyContext.FinalInstruction->AsJumpStatement();
-			if (JumpStatement)
-			{
-				JumpStatement->OptionalExpression = BodyContext.CallToOriginalFunction;
-			}
-		}
-		else
-		{
-			BodyContext.FinalInstruction = new(Allocator) CrossCompiler::AST::FExpressionStatement(Allocator, BodyContext.CallToOriginalFunction, SourceInfo);
+			BodyContext.PostInstructions.Append(EntryFunction->Body->Statements);
 		}
 
-		auto* Body = AddStatementsToBody(BodyContext, nullptr);
+		auto* Body = AddStatementsToBody(BodyContext, nullptr /*CallInstruction*/);
 
 		if (BodyContext.NewInputStruct->Members.Num() > 0)
 		{
 			// If the input struct is not empty, add this as an argument to the new entry function
 			FParameterDeclarator* Declarator = new(Allocator) FParameterDeclarator(Allocator, SourceInfo);
 			Declarator->Type = MakeSimpleType(BodyContext.InputTypeName);
-			Declarator->Identifier = BodyContext.InputVariableName;
+			Declarator->Identifier = FIdentifier::New(Allocator, BodyContext.InputVariableName);
 			BodyContext.NewFunctionParameters.Add(Declarator);
 		}
 
-		FFunctionDefinition* NewEntryFunction = CreateNewEntryFunction(Body, EntryFunction->Prototype->ReturnType, BodyContext.NewFunctionParameters);
+		FFunctionDefinition* NewEntryFunction = CreateNewEntryFunction(Body, EntryFunction->Prototype->ReturnType, BodyContext.NewFunctionParameters, EntryFunction->Prototype->Attributes);
 		NewEntryFunction->Prototype->ReturnSemantic = EntryFunction->Prototype->ReturnSemantic;
 
 		WriteGeneratedInCode(NewEntryFunction, BodyContext.NewStructs, GeneratedCode);
 
-		EntryPoint = NewEntryFunction->Prototype->Identifier;
+		EntryPoint = NewEntryFunction->Prototype->Identifier->ToString();
 		bSuccess = true;
 	}
 
@@ -1073,12 +1120,12 @@ struct FRemoveUnusedInputs : FRemoveAlgorithm
 					}
 					else if (CheckSimpleVectorType(ParameterDeclarator->Type->Specifier->TypeName))
 					{
-						Errors.Add(FString::Printf(TEXT("RemoveUnusedInputs: Function %s with in parameter %s doesn't have a return semantic"), *EntryPoint, ParameterDeclarator->Identifier));
+						Errors.Add(FString::Printf(TEXT("RemoveUnusedInputs: Function %s with in parameter %s doesn't have a return semantic"), *EntryPoint, ParameterDeclarator->Identifier->GetData()));
 						return false;
 					}
 					else
 					{
-						Errors.Add(FString::Printf(TEXT("RemoveUnusedInputs: Invalid return type %s for in parameter %s for function %s"), ParameterDeclarator->Type->Specifier->TypeName, ParameterDeclarator->Identifier, *EntryPoint));
+						Errors.Add(FString::Printf(TEXT("RemoveUnusedInputs: Invalid return type %s for in parameter %s for function %s"), ParameterDeclarator->Type->Specifier->TypeName, ParameterDeclarator->Identifier->GetData(), *EntryPoint));
 						return false;
 					}
 				}
@@ -1087,10 +1134,6 @@ struct FRemoveUnusedInputs : FRemoveAlgorithm
 			{
 				// Add this parameter as an input to the new function
 				BodyContext.NewFunctionParameters.Add(ParameterDeclarator);
-
-				// Add the parameter to the actual function call
-				auto* Parameter = MakeIdentifierExpression(Allocator, ParameterDeclarator->Identifier, SourceInfo);
-				BodyContext.CallToOriginalFunction->Expressions.Add(Parameter);
 			}
 		}
 		return true;
@@ -1102,21 +1145,17 @@ struct FRemoveUnusedInputs : FRemoveAlgorithm
 
 		auto* Zero = new(Allocator) FExpression(Allocator, EOperators::Literal, SourceInfo);
 		Zero->LiteralType = CrossCompiler::ELiteralType::Integer;
-		Zero->Identifier = Allocator->Strdup(TEXT("0"));
+		Zero->Identifier = FIdentifier::New(Allocator,TEXTVIEW("0"));
 		auto* Initializer = new(Allocator) FUnaryExpression(Allocator, EOperators::TypeCast, Zero, SourceInfo);
 		Initializer->TypeSpecifier = MakeSimpleType(OriginalStructSpecifier->Name)->Specifier;
 
-		// Add a local variable to receive the output from the function
-		FString LocalStructVarName = TEXT("Local_");
-		LocalStructVarName += OriginalStructSpecifier->Name;
-		LocalStructVarName += TEXT("_IN");
-		auto* LocalStructVariable = CreateLocalVariable(OriginalStructSpecifier->Name, *LocalStructVarName, Initializer);
+		// Add a local variable to receive the output from the function.
+		// The name is simply the parameter name in the real entry point, since it will be inlined directly in the optimized version.
+
+		auto* LocalStructVariable = CreateLocalVariable(OriginalStructSpecifier->Name, ParameterDeclarator->Identifier, Initializer);
 		BodyContext.PreInstructions.Add(LocalStructVariable);
 
-		// Add the parameter to the actual function call
-		auto* Parameter = MakeIdentifierExpression(Allocator, *LocalStructVarName, SourceInfo);
-		BodyContext.CallToOriginalFunction->Expressions.Add(Parameter);
-		return AddUsedInputMembers(BodyContext.NewInputStruct, BodyContext.InputVariableName, OriginalStructSpecifier, *LocalStructVarName, MiniSymbolTable, BodyContext);
+		return AddUsedInputMembers(BodyContext.NewInputStruct, BodyContext.InputVariableName, OriginalStructSpecifier, ParameterDeclarator->Identifier->GetData(), MiniSymbolTable, BodyContext);
 	}
 
 	bool IsSemanticUsed(const TCHAR* SemanticName)
@@ -1166,7 +1205,7 @@ struct FRemoveUnusedInputs : FRemoveAlgorithm
 			// Make this parameter the initializer of the new local variable
 			FString ParameterName = BodyContext.InputVariableName;
 			ParameterName += TEXT(".");
-			ParameterName += ParameterDeclarator->Identifier;
+			ParameterName += ParameterDeclarator->Identifier->ToStringView();
 			Initializer = MakeIdentifierExpression(Allocator, *ParameterName, SourceInfo);
 		}
 		else
@@ -1174,7 +1213,7 @@ struct FRemoveUnusedInputs : FRemoveAlgorithm
 			// Make a local to generate the in parameter: Type Local = (Type)0;
 			auto* Zero = new(Allocator) FExpression(Allocator, EOperators::Literal, SourceInfo);
 			Zero->LiteralType = CrossCompiler::ELiteralType::Integer;
-			Zero->Identifier = Allocator->Strdup(TEXT("0"));
+			Zero->Identifier = FIdentifier::New(Allocator, TEXTVIEW("0"));
 			Initializer = new(Allocator) FUnaryExpression(Allocator, EOperators::TypeCast, Zero, SourceInfo);
 			Initializer->TypeSpecifier = ParameterDeclarator->Type->Specifier;
 
@@ -1183,46 +1222,13 @@ struct FRemoveUnusedInputs : FRemoveAlgorithm
 
 		auto* LocalVar = CreateLocalVariable(ParameterDeclarator->Type->Specifier->TypeName, ParameterDeclarator->Identifier, Initializer);
 		BodyContext.PreInstructions.Add(LocalVar);
-
-		// Add the parameter to the actual function call
-		auto* Parameter = MakeIdentifierExpression(Allocator, ParameterDeclarator->Identifier, SourceInfo);
-		BodyContext.CallToOriginalFunction->Expressions.Add(Parameter);
-	}
-
-	bool SetupInputAndReturnType(CrossCompiler::AST::FFunctionDefinition* EntryFunction, TArray<CrossCompiler::AST::FStructSpecifier*>& MiniSymbolTable, FInputsBodyContext& BodyContext)
-	{
-		using namespace CrossCompiler::AST;
-
-		// New return type
-		BodyContext.NewInputStruct = CreateNewStructSpecifier(BodyContext.InputTypeName, BodyContext.NewStructs);
-
-		auto* ReturnType = EntryFunction->Prototype->ReturnType;
-		if (ReturnType && ReturnType->Specifier && ReturnType->Specifier->TypeName)
-		{
-			const TCHAR* ReturnTypeName = ReturnType->Specifier->TypeName;
-			if (!EntryFunction->Prototype->ReturnSemantic && !FCString::Strcmp(ReturnTypeName, TEXT("void")))
-			{
-				// No return instruction required
-			}
-			else
-			{
-				auto* ReturnStatement = new(Allocator) FJumpStatement(Allocator, EJumpType::Return, SourceInfo);
-				BodyContext.FinalInstruction = ReturnStatement;
-			}
-			return true;
-		}
-		else
-		{
-			Errors.Add(FString::Printf(TEXT("RemoveUnusedInputs: Internal error trying to determine return type")));
-		}
-		return false;
 	}
 
 	void WriteGeneratedInCode(CrossCompiler::AST::FFunctionDefinition* NewEntryFunction, TArray<CrossCompiler::AST::FStructSpecifier*>& NewStructs, FString& OutGeneratedCode)
 	{
 		CrossCompiler::AST::FASTWriter Writer(OutGeneratedCode);
 		GeneratedCode = TEXT("#line 1 \"RemoveUnusedInputs.usf\"\n// Generated Entry Point: ");
-		GeneratedCode += NewEntryFunction->Prototype->Identifier;
+		GeneratedCode += NewEntryFunction->Prototype->Identifier->ToStringView();
 		GeneratedCode += TEXT("\n");
 		if (UsedInputs.Num() > 0)
 		{
@@ -1281,7 +1287,7 @@ struct FRemoveUnusedInputs : FRemoveAlgorithm
 							TCHAR* ElementSemanticPrefix = GetNonDigitSemanticPrefix(Allocator, MemberDeclaration->Semantic->Semantic, StartIndex);
 							if (!ElementSemanticPrefix)
 							{
-								Errors.Add(FString::Printf(TEXT("RemoveUnusedInputs: Member (%s) %s : %s is expected to have an indexed semantic!"), MemberDeclarator->Type->Specifier->TypeName, MemberDeclaration->Identifier, MemberDeclaration->Semantic->Semantic));
+								Errors.Add(FString::Printf(TEXT("RemoveUnusedInputs: Member (%s) %s : %s is expected to have an indexed semantic!"), MemberDeclarator->Type->Specifier->TypeName, MemberDeclaration->Identifier->GetData(), MemberDeclaration->Semantic->Semantic));
 
 								// Fatal: Array of non-indexed semantic (eg float4 Colors[4] : MYSEMANTIC; )
 								// Assume semantic is used and just fallback
@@ -1301,7 +1307,7 @@ struct FRemoveUnusedInputs : FRemoveAlgorithm
 								{
 									auto* NewMemberDeclaration = new(Allocator) FDeclaration(Allocator, MemberDeclaration->SourceInfo);
 									NewMemberDeclaration->Semantic = new(Allocator) FSemanticSpecifier(Allocator, ElementSemantic, MemberDeclaration->SourceInfo);
-									NewMemberDeclaration->Identifier = Allocator->Strdup(FString::Printf(TEXT("%s_%d"), MemberDeclaration->Identifier, Index));
+									NewMemberDeclaration->Identifier = FIdentifier::New(Allocator, FString::Printf(TEXT("%s_%d"), MemberDeclaration->Identifier->GetData(), Index));
 
 									// Add member to struct
 									auto* NewDeclaratorList = new(Allocator) FDeclaratorList(Allocator, MemberDeclarator->SourceInfo);
@@ -1309,8 +1315,8 @@ struct FRemoveUnusedInputs : FRemoveAlgorithm
 									NewDeclaratorList->Declarations.Add(NewMemberDeclaration);
 									DestStruct->Members.Add(NewDeclaratorList);
 
-									FString LHSElement = FString::Printf(TEXT("%s.%s[%d]"), SourcePrefix, MemberDeclaration->Identifier, Index);
-									FString RHSElement = FString::Printf(TEXT("%s.%s"), DestPrefix, NewMemberDeclaration->Identifier);
+									FString LHSElement = FString::Printf(TEXT("%s.%s[%d]"), SourcePrefix, MemberDeclaration->Identifier->GetData(), Index);
+									FString RHSElement = FString::Printf(TEXT("%s.%s"), DestPrefix, NewMemberDeclaration->Identifier->GetData());
 
 									auto* LHS = MakeIdentifierExpression(Allocator, *LHSElement, SourceInfo);
 									auto* RHS = MakeIdentifierExpression(Allocator, *RHSElement, SourceInfo);
@@ -1353,7 +1359,7 @@ struct FRemoveUnusedInputs : FRemoveAlgorithm
 					{
 						if (!MemberDeclarator->Type || !MemberDeclarator->Type->Specifier || !MemberDeclarator->Type->Specifier->TypeName)
 						{
-							Errors.Add(FString::Printf(TEXT("RemoveUnusedInputs: Internal error tracking down nested type %s"), MemberDeclaration->Identifier));
+							Errors.Add(FString::Printf(TEXT("RemoveUnusedInputs: Internal error tracking down nested type %s"), MemberDeclaration->Identifier->GetData()));
 							return false;
 						}
 
@@ -1361,14 +1367,14 @@ struct FRemoveUnusedInputs : FRemoveAlgorithm
 						FStructSpecifier* NestedStructSpecifier = FindStructSpecifier(MiniSymbolTable, MemberDeclarator->Type->Specifier->TypeName);
 						if (!NestedStructSpecifier)
 						{
-							Errors.Add(FString::Printf(TEXT("RemoveUnusedInputs: Member (%s) %s is expected to have a semantic!"), MemberDeclarator->Type->Specifier->TypeName, MemberDeclaration->Identifier));
+							Errors.Add(FString::Printf(TEXT("RemoveUnusedInputs: Member (%s) %s is expected to have a semantic!"), MemberDeclarator->Type->Specifier->TypeName, MemberDeclaration->Identifier->GetData()));
 							return false;
 						}
 
 						// Add all the elements of this new struct into the return type
 						FString NewSourcePrefix = SourcePrefix;
 						NewSourcePrefix += TEXT(".");
-						NewSourcePrefix += MemberDeclaration->Identifier;
+						NewSourcePrefix += MemberDeclaration->Identifier->ToStringView();
 						AddUsedInputMembers(DestStruct, DestPrefix, NestedStructSpecifier, *NewSourcePrefix, MiniSymbolTable, BodyContext);
 					}
 				}
@@ -1476,7 +1482,7 @@ struct FFindEntryPointParameters
 			}
 			else if (FFunctionDefinition* FunctionDefinition = Node->AsFunctionDefinition())
 			{
-				if (FCString::Strcmp(*EntryPoint, FunctionDefinition->Prototype->Identifier) == 0)
+				if (FunctionDefinition->Prototype->Identifier->Equals(EntryPoint))
 				{
 					EntryFunction = FunctionDefinition;
 				}
@@ -1532,7 +1538,7 @@ struct FFindEntryPointParameters
 				{
 					if (FSemanticSpecifier* Semantic = MemberDecl->Semantic)
 					{
-						if (!ProcessParameterSemantic(*Semantic, MemberDecl->Identifier, bIsOutput))
+						if (!ProcessParameterSemantic(*Semantic, MemberDecl->Identifier->GetData(), bIsOutput))
 						{
 							return false;
 						}
@@ -1546,12 +1552,12 @@ struct FFindEntryPointParameters
 					}
 					else if (CheckSimpleVectorType(DeclList->Type->Specifier->TypeName))
 					{
-						Errors.Add(FString::Printf(TEXT("FindEntryPointParameters: Function %s with parameter %s doesn't have a return semantic"), *EntryPoint, MemberDecl->Identifier));
+						Errors.Add(FString::Printf(TEXT("FindEntryPointParameters: Function %s with parameter %s doesn't have a return semantic"), *EntryPoint, MemberDecl->Identifier->GetData()));
 						return false;
 					}
 					else
 					{
-						Errors.Add(FString::Printf(TEXT("FindEntryPointParameters: Invalid return type %s for parameter %s in function %s"), DeclList->Type->Specifier->TypeName, MemberDecl->Identifier, *EntryPoint));
+						Errors.Add(FString::Printf(TEXT("FindEntryPointParameters: Invalid return type %s for parameter %s in function %s"), DeclList->Type->Specifier->TypeName, MemberDecl->Identifier->GetData(), *EntryPoint));
 						return false;
 					}
 				}
@@ -1570,7 +1576,7 @@ struct FFindEntryPointParameters
 			const bool bIsOutput = ParameterDeclarator->Type->Qualifier.bOut;
 			if (FSemanticSpecifier* Semantic = ParameterDeclarator->Semantic)
 			{
-				if (!ProcessParameterSemantic(*Semantic, ParameterDeclarator->Identifier, bIsOutput))
+				if (!ProcessParameterSemantic(*Semantic, ParameterDeclarator->Identifier->GetData(), bIsOutput))
 				{
 					return false;
 				}
@@ -1584,12 +1590,12 @@ struct FFindEntryPointParameters
 			}
 			else if (CheckSimpleVectorType(ParameterDeclarator->Type->Specifier->TypeName))
 			{
-				Errors.Add(FString::Printf(TEXT("FindEntryPointParameters: Function %s with parameter %s doesn't have a return semantic"), *EntryPoint, ParameterDeclarator->Identifier));
+				Errors.Add(FString::Printf(TEXT("FindEntryPointParameters: Function %s with parameter %s doesn't have a return semantic"), *EntryPoint, ParameterDeclarator->Identifier->GetData()));
 				return false;
 			}
 			else
 			{
-				Errors.Add(FString::Printf(TEXT("FindEntryPointParameters: Invalid return type %s for parameter %s in function %s"), ParameterDeclarator->Type->Specifier->TypeName, ParameterDeclarator->Identifier, *EntryPoint));
+				Errors.Add(FString::Printf(TEXT("FindEntryPointParameters: Invalid return type %s for parameter %s in function %s"), ParameterDeclarator->Type->Specifier->TypeName, ParameterDeclarator->Identifier->GetData(), *EntryPoint));
 				return false;
 			}
 		}
@@ -1624,6 +1630,7 @@ bool FindEntryPointParameters(
 	const FString& InSourceCode,
 	const FString& InEntryPoint,
 	EShaderParameterStorageClass ParameterStorageClass,
+	TConstArrayView<FScopedDeclarations> InScopedDeclarations,
 	TArray<FString>& OutParameterSemantics,
 	TArray<FString>& OutErrors)
 {
@@ -1637,7 +1644,7 @@ bool FindEntryPointParameters(
 			Data.FindEntryPointParameters(ASTNodes);
 		};
 	CrossCompiler::FCompilerMessages Messages;
-	if (!CrossCompiler::Parser::Parse(InSourceCode, DummyFilename, Messages, {}, ResultCallbackFunction))
+	if (!CrossCompiler::Parser::Parse(InSourceCode, DummyFilename, Messages, InScopedDeclarations, ResultCallbackFunction))
 	{
 		Data.Errors.Add(FString(TEXT("FindEntryPointParameters: Failed to parse HLSL source!")));
 		OutErrors = MoveTemp(Data.Errors);
@@ -1669,34 +1676,42 @@ struct FConvertFP32ToFP16 {
 	bool bSuccess;
 };
 
-static void ConvertFromFP32ToFP16(const TCHAR*& TypeName, CrossCompiler::FLinearAllocator* Allocator)
+static FStringView FindFP16Type(const FStringView TypeName)
 {
-	static FString FloatTypes[9] = { "float", "float2", "float3", "float4", "float2x2", "float3x3", "float4x4", "float3x4", "float4x3" };
-	static FString HalfTypes[9] = { "half", "half2", "half3", "half4", "half2x2", "half3x3", "half4x4", "half3x4", "half4x3" };
-	//static FString HalfTypes[9] = { "min16float", "min16float2", "min16float3", "min16float4", "min16float2x2", "min16float3x3", "min16float4x4", "min16float3x4", "min16float4x3" };
-	FString NewType;
-	for (int32 i = 0; i < 9; ++i) 
+	static const FStringView FloatTypes[9] = { TEXTVIEW("float"), TEXTVIEW("float2"), TEXTVIEW("float3"), TEXTVIEW("float4"), TEXTVIEW("float2x2"), TEXTVIEW("float3x3"), TEXTVIEW("float4x4"), TEXTVIEW("float3x4"), TEXTVIEW("float4x3") };
+	static const FStringView HalfTypes[9] = { TEXTVIEW("half"), TEXTVIEW("half2"), TEXTVIEW("half3"), TEXTVIEW("half4"), TEXTVIEW("half2x2"), TEXTVIEW("half3x3"), TEXTVIEW("half4x4"), TEXTVIEW("half3x4"), TEXTVIEW("half4x3") };
+	//static const FStringView HalfTypes[9] = { TEXTVIEW("min16float"), TEXTVIEW("min16float2"), TEXTVIEW("min16float3"), TEXTVIEW("min16float4"), TEXTVIEW("min16float2x2"), TEXTVIEW("min16float3x3"), TEXTVIEW("min16float4x4"), TEXTVIEW("min16float3x4"), TEXTVIEW("min16float4x3") };
+	for (int32 i = 0; i < 9; ++i)
 	{
-		if (FString(TypeName).Equals(FloatTypes[i]))
+		if (TypeName.Equals(FloatTypes[i]))
 		{
-			NewType = HalfTypes[i];
-			break;
+			return HalfTypes[i];
 		}
 	}
+
+	return {};
+}
+
+static void ConvertFromFP32ToFP16(const CrossCompiler::AST::FIdentifier*& IdentifierName, CrossCompiler::FLinearAllocator* Allocator)
+{
+	FStringView NewType = FindFP16Type(IdentifierName->ToStringView());
 	if (NewType.IsEmpty()) return;
 	check(Allocator);
-	*const_cast<TCHAR**>(&TypeName) = Allocator->Strdup(*NewType);
+	IdentifierName = CrossCompiler::AST::FIdentifier::New(Allocator, NewType);
 }
 
 static void ConvertFromFP32ToFP16(CrossCompiler::AST::FTypeSpecifier* Type, CrossCompiler::FLinearAllocator* Allocator)
 {
-    ConvertFromFP32ToFP16(Type->TypeName, Allocator);
+	FStringView NewType = FindFP16Type(FStringView(Type->TypeName));
+	if (NewType.IsEmpty()) return;
+	check(Allocator);
+	Type->TypeName = Allocator->Strdup(NewType.GetData(), NewType.Len());
 }
 
 static void ConvertFromFP32ToFP16Base(CrossCompiler::AST::FNode* Node, CrossCompiler::FLinearAllocator* Allocator);
 static void ConvertFromFP32ToFP16(CrossCompiler::AST::FFunctionDefinition* Node, CrossCompiler::FLinearAllocator* Allocator)
 {
-	if (FString(Node->Prototype->Identifier).Equals("CalcSceneDepth"))
+	if (Node->Prototype->Identifier->Equals(TEXTVIEW("CalcSceneDepth")))
 	{
 		return;
 	}
@@ -1716,7 +1731,7 @@ static void ConvertFromFP32ToFP16(CrossCompiler::AST::FParameterDeclarator* Node
 {
 	if (Node->bIsArray)
 	{
-		if (!FString("MRT").Equals(Node->Identifier))
+		if (!Node->Identifier->Equals(TEXTVIEW("MRT")))
 		{
 			return;
 		}
@@ -1730,7 +1745,7 @@ static void ConvertFromFP32ToFP16(CrossCompiler::AST::FDeclaratorList* Node, Cro
 	{
 		if (Elem->AsDeclaration() && Elem->AsDeclaration()->bIsArray)
 		{
-			if (!FString("MRT").Equals(Elem->AsDeclaration()->Identifier))
+			if (!Elem->AsDeclaration()->Identifier->Equals(TEXTVIEW("MRT")))
 			{
 				return;
 			}
@@ -1997,3 +2012,820 @@ bool PrettyPrintHlslParser(FString& InOutSourceCode, TArray<FString>& OutErrors)
 	InOutSourceCode = Out;
 	return true;
 }
+
+namespace UE::ShaderCompilerCommon
+{
+	static void BuildDiagnosticsSourceInfoMsvc(TStringBuilder<1024>& DiagnosticsStringBuilder, const CrossCompiler::FSourceInfo& SourceInfo)
+	{
+		DiagnosticsStringBuilder.Appendf(TEXT("%s(%d,%d): "), SourceInfo.Filename != nullptr ? **SourceInfo.Filename : TEXT("<unknown>"), SourceInfo.Line, SourceInfo.Column);
+	}
+
+	bool ValidateShaderAgainstKnownIssues(const FString& InSourceCode, TArray<FString>& OutErrors, const TCHAR* InSourceCodeFilename)
+	{
+		struct FShaderValidationContext
+		{
+			TArray<FString> Errors;
+
+			void Error(const FString& InMessage, const CrossCompiler::FSourceInfo* SourceInfo = nullptr)
+			{
+				if (SourceInfo)
+				{
+					TStringBuilder<1024> DiagnosticsStringBuilder;
+					BuildDiagnosticsSourceInfoMsvc(DiagnosticsStringBuilder, *SourceInfo);
+					Errors.Add(FString::Printf(TEXT("%s%s"), DiagnosticsStringBuilder.ToString(), *InMessage));
+				}
+				else
+				{
+					Errors.Add(InMessage);
+				}
+			}
+
+			void ValidateDeclarationIdentifier(const CrossCompiler::AST::FIdentifier* InIdentifier, const CrossCompiler::FSourceInfo* SourceInfo = nullptr)
+			{
+				// Validate identifier against fixed set of names that are known to cause problems with FXC
+				if (InIdentifier->Equals(TEXTVIEW("sample")))
+				{
+					Error(FString::Printf(TEXT("Identifier \"%s\" must not be used as parameter or declaration identifier. FXC (D3D11) will misinterpret it as interpolation qualifier type. Consider renaming it to \"Sample\"."), InIdentifier->GetData()), SourceInfo);
+				}
+				if (InIdentifier->Equals(TEXTVIEW("Buffer")))
+				{
+					Error(FString::Printf(TEXT("Identifier \"%s\" must not be used as parameter or declaration identifier. FXC (D3D11) will misinterpret it as resource type. Consider adding the \"In\" or \"Out\" prefix."), InIdentifier->GetData()), SourceInfo);
+				}
+			}
+
+			void ValidateFunctionDefinition(CrossCompiler::AST::FFunctionDefinition* FunctionDef)
+			{
+				check(FunctionDef->Prototype != nullptr);
+				for (CrossCompiler::AST::FNode* Parameter : FunctionDef->Prototype->Parameters)
+				{
+					Validate(Parameter);
+				}
+			}
+
+			void Validate(CrossCompiler::AST::FNode* Node)
+			{
+				check(Node);
+				// Validate parameter and variable identifiers
+				if (CrossCompiler::AST::FParameterDeclarator* ParameterDecl = Node->AsParameterDeclarator())
+				{
+					ValidateDeclarationIdentifier(ParameterDecl->Identifier, &ParameterDecl->SourceInfo);
+				}
+				else if (CrossCompiler::AST::FDeclaration* Decl = Node->AsDeclaration())
+				{
+					ValidateDeclarationIdentifier(Decl->Identifier, &Decl->SourceInfo);
+				}
+				else if (CrossCompiler::AST::FFunctionDefinition* FunctionDef = Node->AsFunctionDefinition())
+				{
+					ValidateFunctionDefinition(FunctionDef);
+				}
+			}
+		};
+
+		FShaderValidationContext ValidationContext;
+
+		auto ValidateASTLambda = [&ValidationContext](CrossCompiler::FLinearAllocator* Allocator, CrossCompiler::TLinearArray<CrossCompiler::AST::FNode*>& ASTNodes)
+			{
+				for (CrossCompiler::AST::FNode* Node : ASTNodes)
+				{
+					ValidationContext.Validate(Node);
+				}
+			};
+
+		CrossCompiler::FCompilerMessages Messages;
+		const TCHAR* Filename = InSourceCodeFilename != nullptr ? InSourceCodeFilename : TEXT("ShaderValidation.Transient.usf");
+		if (!CrossCompiler::Parser::Parse(InSourceCode, Filename, Messages, {}, ValidateASTLambda))
+		{
+			OutErrors.Add(FString::Printf(TEXT("ValidateShaderAgainstKnownIssues: Failed to parse input file: %s"), Filename));
+			for (auto& Message : Messages.MessageList)
+			{
+				OutErrors.Add(Message.Message);
+			}
+			return false;
+		}
+
+		// Return validation results
+		const bool bSuccess = ValidationContext.Errors.IsEmpty();
+		OutErrors = MoveTemp(ValidationContext.Errors);
+		return bSuccess;
+	}
+}
+
+static void VisitCompoundStatementChildren(
+	CrossCompiler::AST::FCompoundStatement* InRoot,
+	TFunction<void(CrossCompiler::AST::FNode*& Node)> Visitor)
+{
+	using namespace CrossCompiler::AST;
+
+	TArray<FCompoundStatement*, TInlineAllocator<128>> Stack;
+	Stack.Push(InRoot);
+
+	auto VisitAndConditionallyPushNode = [&Stack, &Visitor](FNode*& Node)
+	{
+		if (!Node)
+		{
+			return false;
+		}
+
+		bool bResult = false;
+		if (FCompoundStatement* CompoundStatement = Node->AsCompoundStatement())
+		{
+			Stack.Push(CompoundStatement);
+			bResult = true;
+		}
+
+		Visitor(Node);
+
+		return bResult;
+	};
+
+	while (!Stack.IsEmpty())
+	{
+		FCompoundStatement* Node = Stack.Last();
+		Stack.Pop();
+
+		for (FNode*& ChildStatement : Node->Statements)
+		{
+			if (VisitAndConditionallyPushNode(ChildStatement))
+			{
+				continue;
+			}
+
+			if (FSelectionStatement* SelectionStatement = ChildStatement->AsSelectionStatement())
+			{
+				while (SelectionStatement)
+				{
+					VisitAndConditionallyPushNode(SelectionStatement->ThenStatement);
+					VisitAndConditionallyPushNode(SelectionStatement->ElseStatement);
+
+					// Handle chain of `else if` statements
+					SelectionStatement = SelectionStatement->ElseStatement ? SelectionStatement->ElseStatement->AsSelectionStatement() : nullptr;
+				}
+			}
+			else if (FSwitchStatement* SwitchStatement = ChildStatement->AsSwitchStatement())
+			{
+				if (SwitchStatement->Body && SwitchStatement->Body->CaseList)
+				{
+					for (FCaseStatement* CaseStatement : SwitchStatement->Body->CaseList->Cases)
+					{
+						for (FNode*& CaseStatementChildNode : CaseStatement->Statements)
+						{
+							VisitAndConditionallyPushNode(CaseStatementChildNode);
+						}
+					}
+				}
+			}
+			else if (FIterationStatement* IterationStatement = ChildStatement->AsIterationStatement())
+			{
+				VisitAndConditionallyPushNode(IterationStatement->Body);
+			}
+		}
+	}
+}
+
+static void VisitFunctionIdentifiers(
+	CrossCompiler::AST::FFunctionDefinition* FunctionDefinition,
+	TFunction<void(CrossCompiler::AST::FIdentifier* Identifier)> ProcessIdentifier)
+{
+	using namespace CrossCompiler::AST;
+
+	auto ProcessDeclaration = [&ProcessIdentifier](FDeclaration* DeclarationNode)
+	{
+		if (!DeclarationNode || !DeclarationNode->Identifier)
+		{
+			return;
+		}
+
+		ProcessIdentifier(DeclarationNode->Identifier);
+	};
+
+	auto ProcessDeclaratorList = [&ProcessDeclaration](FDeclaratorList* DeclaratorListNode)
+	{
+		for (FNode* InnerDeclarationNode : DeclaratorListNode->Declarations)
+		{
+			if (FDeclaration* InnerDeclaration = InnerDeclarationNode->AsDeclaration())
+			{
+				ProcessDeclaration(InnerDeclaration);
+			}
+		}
+	};
+
+	for (FNode* ParameterNode : FunctionDefinition->Prototype->Parameters)
+	{
+		FParameterDeclarator* ParameterDeclarator = ParameterNode->AsParameterDeclarator();
+		if (!ParameterDeclarator)
+		{
+			continue;
+		}
+
+		if (ParameterDeclarator->Identifier)
+		{
+			ProcessIdentifier(ParameterDeclarator->Identifier);
+		}
+	}
+
+	VisitCompoundStatementChildren(FunctionDefinition->Body, [&ProcessDeclaratorList, &ProcessDeclaration](FNode*& StatementNode)
+	{
+		if (FIterationStatement* IterationStatement = StatementNode->AsIterationStatement())
+		{
+			FNode* InitStatementNode = IterationStatement->InitStatement;
+			if (FDeclaratorList* DeclaratorListNode = InitStatementNode->AsDeclaratorList())
+			{
+				ProcessDeclaratorList(DeclaratorListNode);
+			}
+		}
+		else if (FDeclaration* Declaration = StatementNode->AsDeclaration())
+		{
+			ProcessDeclaration(Declaration);
+		}
+		else if (FDeclaratorList* DeclaratorListNode = StatementNode->AsDeclaratorList())
+		{
+			ProcessDeclaratorList(DeclaratorListNode);
+		}
+	});
+}
+
+static FString FormatSourceMessage(const CrossCompiler::FSourceInfo& SourceInfo, const TCHAR* Message)
+{
+	const TCHAR* FileName = (SourceInfo.Filename && !SourceInfo.Filename->IsEmpty()) ? **SourceInfo.Filename : TEXT("<unknown>");
+	return FString::Printf(TEXT("%s(%d,%d): %s\n"), FileName, SourceInfo.Line, SourceInfo.Column, Message);
+}
+
+bool InlineFunction(FString& InOutSourceCode, FString& InOutEntryPoint, const FStringView FunctionToInline, TArray<FString>& OutErrors)
+{
+	using namespace CrossCompiler::AST;
+
+	CrossCompiler::FNodeContainer ShaderNodes;
+
+	CrossCompiler::FCompilerMessages CompilerMessages;
+	TArray<FScopedDeclarations> ScopedDeclarations;
+	if (!CrossCompiler::Parser::Parse(InOutSourceCode, TEXT("inliner.hlsl"), CompilerMessages, ScopedDeclarations, ShaderNodes))
+	{
+		for (const auto& Message : CompilerMessages.MessageList)
+		{
+			if (Message.bIsError)
+			{
+				OutErrors.Add(Message.Message);
+			}
+		}
+		return false;
+	}
+
+	auto FindFirstFunctionByName = [&ShaderNodes](FStringView Name) -> FFunctionDefinition*
+		{
+			for (FNode* Node : ShaderNodes.Nodes)
+			{
+				FFunctionDefinition* FunctionDefinition = Node->AsFunctionDefinition();
+				if (FunctionDefinition && FunctionDefinition->Body && FunctionDefinition->Prototype->Identifier->Equals(Name))
+				{
+					return FunctionDefinition;
+				}
+			}
+
+			return nullptr;
+		};
+
+	FFunctionDefinition* EntryFunctionDefinition = FindFirstFunctionByName(InOutEntryPoint);
+	if (!EntryFunctionDefinition)
+	{
+		OutErrors.Add(TEXT("Could not find entry point function definition"));
+		return false;
+	}
+
+	FFunctionDefinition* InlinedFunctionDefinition = FindFirstFunctionByName(FunctionToInline);
+	if (!InlinedFunctionDefinition || !InlinedFunctionDefinition->Body)
+	{
+		OutErrors.Add(TEXT("Could not find inlined function definition"));
+		return false;
+	}
+
+	// Check that the inlined function meets the current big limitation: no return statements.
+
+	bool bInlinedFunctionCompatible = true;
+	VisitCompoundStatementChildren(InlinedFunctionDefinition->Body, [&bInlinedFunctionCompatible, &OutErrors] (FNode*& Node)
+	{
+		if (FJumpStatement* JumpStatement = Node->AsJumpStatement())
+		{
+			if (JumpStatement->Type == EJumpType::Return)
+			{
+				OutErrors.Add(FormatSourceMessage(Node->SourceInfo, TEXT("Inlined functions may not have return statements. Out parameters must be used instead.")));
+				bInlinedFunctionCompatible = false;
+			}
+		}
+	});
+
+	if (!bInlinedFunctionCompatible)
+	{
+		return false;
+	}
+	
+	auto AddPrefixToIdentifier = [&ShaderNodes](FIdentifier* Identifier)
+	{
+		TStringBuilder<256> NewName;
+		NewName << TEXT("INLINE_");
+		NewName << Identifier->ToStringView();
+		Identifier->Rename(&ShaderNodes.Allocator, NewName);
+	};
+
+	// TODO: undo the rename if we need to inline the function multiple times
+	// TODO: could only rename colliding names
+	VisitFunctionIdentifiers(InlinedFunctionDefinition, AddPrefixToIdentifier);
+
+	CrossCompiler::FNodeContainer OutputNodes;
+
+	auto AsCallToInlinedFunction = [&FunctionToInline](FNode* Statement) -> FExpressionStatement*
+		{
+			if (FExpressionStatement* ExpressionStatement = Statement->AsExpressionStatement())
+			{
+				if (ExpressionStatement->Expression->Operator == EOperators::FunctionCall)
+				{
+					FFunctionExpression* FunctionExpression = static_cast<FFunctionExpression*>(ExpressionStatement->Expression);
+					if (FunctionExpression->Callee->Identifier->Equals(FunctionToInline))
+					{
+						return ExpressionStatement;
+					}
+				}
+			}
+
+			return nullptr;
+		};
+
+	const CrossCompiler::FSourceInfo SourceInfo; // todo: more accurate/better one?
+
+	FFunctionDefinition* OutputFunction = OutputNodes.AllocNode<FFunctionDefinition>(SourceInfo);
+
+	TStringBuilder<256> OptimizedEntryPoint;
+	OptimizedEntryPoint << EntryFunctionDefinition->Prototype->Identifier->ToStringView();
+	OptimizedEntryPoint << TEXTVIEW("__INLINED");
+
+	OutputFunction->Prototype = EntryFunctionDefinition->Prototype;
+	OutputFunction->Prototype->Identifier = FIdentifier::New(&OutputNodes.Allocator, OptimizedEntryPoint);
+	OutputFunction->Body = EntryFunctionDefinition->Body; // rewrite the original nodes
+
+	// copy over original statements until we hit a call to the function we're inlining
+
+	VisitCompoundStatementChildren(OutputFunction->Body,
+		[&bInlinedFunctionCompatible, &AsCallToInlinedFunction, &OutputNodes, &SourceInfo, InlinedFunctionDefinition]
+		(FNode*& Node)
+	{
+		if (FExpressionStatement* CallExpressionStatement = AsCallToInlinedFunction(Node))
+		{
+			FCompoundStatement* InlinedBody = OutputNodes.AllocNode<FCompoundStatement>(SourceInfo);
+
+			const FExpression* CallExpression = CallExpressionStatement->Expression;
+
+			// add declarations for function paramters
+			const int32 NumParemeters = InlinedFunctionDefinition->Prototype->Parameters.Num();
+			const int32 NumProvidedParameters = CallExpression ? CallExpression->Expressions.Num() : 0;
+
+			struct FOutParameter
+			{
+				FParameterDeclarator* Declarator = nullptr;
+				FExpression* Expression = nullptr;
+			};
+
+			TArray<FOutParameter> OutParameters;
+
+			for (int32 ParamIndex = 0; ParamIndex < NumParemeters; ++ParamIndex)
+			{
+				FNode* FunParamNode = InlinedFunctionDefinition->Prototype->Parameters[ParamIndex];
+				FParameterDeclarator* FunParam = FunParamNode->AsParameterDeclarator();
+				check(FunParam);
+
+				FDeclaration* LocalDeclaration = OutputNodes.AllocNode<FDeclaration>(SourceInfo);
+
+				LocalDeclaration->Identifier = FunParam->Identifier;
+				LocalDeclaration->Semantic = FunParam->Semantic;
+				LocalDeclaration->bIsArray = FunParam->bIsArray;
+				LocalDeclaration->ArraySize = FunParam->ArraySize;
+
+				const bool bExclusiveOutParam = FunParam->Type->Qualifier.bOut && !FunParam->Type->Qualifier.bIn;
+
+				FExpression* InitializerExpression = ParamIndex < NumProvidedParameters
+					? CallExpression->Expressions[ParamIndex]
+					: LocalDeclaration->Initializer = FunParam->DefaultValue;
+
+					if (!bExclusiveOutParam)
+					{
+						LocalDeclaration->Initializer = InitializerExpression;
+					}
+
+					FDeclaratorList* LocalDeclaratorList = OutputNodes.AllocNode<FDeclaratorList>(SourceInfo);
+					LocalDeclaratorList->Type = OutputNodes.AllocNode<FFullySpecifiedType>(SourceInfo);
+					LocalDeclaratorList->Type->Qualifier = FunParam->Type->Qualifier;
+					// Clear in/out qualifiers when declaring the local
+					LocalDeclaratorList->Type->Qualifier.bIn = 0;
+					LocalDeclaratorList->Type->Qualifier.bOut = 0;
+					LocalDeclaratorList->Type->Specifier = FunParam->Type->Specifier; // shallow clone
+
+					LocalDeclaratorList->Declarations.Add(LocalDeclaration);
+
+					InlinedBody->Statements.Add(LocalDeclaratorList);
+
+					// Save the parameter description
+					if (FunParam->Type->Qualifier.bOut)
+					{
+						FOutParameter OutParam;
+						OutParam.Declarator = FunParam;
+						OutParam.Expression = InitializerExpression;
+						OutParameters.Add(OutParam);
+					}
+			}
+
+			InlinedBody->Statements.Append(InlinedFunctionDefinition->Body->Statements);
+
+			for (const FOutParameter& OutParam : OutParameters)
+			{
+				FExpression* RHS = OutputNodes.AllocNode<FExpression>(EOperators::Identifier, SourceInfo);
+				RHS->Identifier = OutParam.Declarator->Identifier;
+				FBinaryExpression* AssignmentExpression = OutputNodes.AllocNode<FBinaryExpression>(EOperators::Assign, OutParam.Expression, RHS, SourceInfo);
+				FExpressionStatement* AssignmentStatement = OutputNodes.AllocNode<FExpressionStatement>(AssignmentExpression, SourceInfo);
+				InlinedBody->Statements.Add(AssignmentStatement);
+			}
+
+			Node = InlinedBody;
+		}
+	});
+
+	FASTWriter GeneratedCodeWriter(InOutSourceCode);
+
+	OutputFunction->Write(GeneratedCodeWriter);
+
+	InOutEntryPoint = OptimizedEntryPoint;
+
+	return true;
+}
+
+#if WITH_LOW_LEVEL_TESTS
+
+static void GenerateShaderCode(const CrossCompiler::TLinearArray<CrossCompiler::AST::FNode*>& ASTNodes, FString& OutResult)
+{
+	CrossCompiler::AST::FASTWriter Writer(OutResult);
+	for (const CrossCompiler::AST::FNode* Node : ASTNodes)
+	{
+		Node->Write(Writer);
+	}
+}
+
+static TArray<FString> GetShaderInputSemantics(const FString& ShaderSource, const FString& EntryPoint)
+{
+	TArray<FString> Result;
+
+	CrossCompiler::FCompilerMessages CompilerMessages;
+	TArray<FScopedDeclarations> ScopedDeclarations;
+	CrossCompiler::Parser::Parse(ShaderSource, TEXT("shader.hlsl"), CompilerMessages, ScopedDeclarations,
+		[&Result, &EntryPoint](CrossCompiler::FLinearAllocator* Allocator, CrossCompiler::TLinearArray<CrossCompiler::AST::FNode*>& ASTNodes)
+		{
+			using namespace CrossCompiler::AST;
+
+			struct FStructSemantic
+			{
+				const TCHAR* StructName = nullptr;
+				const TCHAR* Semantic = nullptr;
+			};
+
+			TArray<FStructSemantic> KnownStructSemantics;
+
+			for (FNode* Node : ASTNodes)
+			{
+				if (FFunctionDefinition* FunctionDefinition = Node->AsFunctionDefinition())
+				{
+					FFunction* Prototype = FunctionDefinition->Prototype;
+
+					if (!Prototype || !Prototype->Identifier->Equals(EntryPoint))
+					{
+						continue;
+					}
+
+					for (FNode* ParamNode : Prototype->Parameters)
+					{
+						FParameterDeclarator* ParamDeclarator = ParamNode->AsParameterDeclarator();
+						if (!ParamDeclarator)
+						{
+							continue;
+						}
+
+						if (ParamDeclarator->Semantic && ParamDeclarator->Semantic->Semantic)
+						{
+							Result.Add(FString(ParamDeclarator->Semantic->Semantic));
+						}
+						else if (ParamDeclarator->Type && ParamDeclarator->Type->Specifier && ParamDeclarator->Type->Specifier->TypeName)
+						{
+							const TCHAR* TypeName = ParamDeclarator->Type->Specifier->TypeName;
+							for (const FStructSemantic& Semantic : KnownStructSemantics)
+							{
+								if (!FCString::Strcmp(Semantic.StructName, TypeName))
+								{
+									Result.Add(FString(Semantic.Semantic));
+								}
+							}
+						}
+					}
+				}
+				else if (FDeclaratorList* DeclaratorList = Node->AsDeclaratorList())
+				{
+					if (DeclaratorList->Type
+						&& DeclaratorList->Type->Specifier
+						&& DeclaratorList->Type->Specifier->Structure
+						&& DeclaratorList->Type->Specifier->Structure->Name)
+					{
+						auto Struct = DeclaratorList->Type->Specifier->Structure;
+						for (FNode* StructMember : Struct->Members)
+						{
+							FDeclaratorList* MemberDeclaratorList = StructMember->AsDeclaratorList();
+							if (!MemberDeclaratorList)
+							{
+								continue;
+							}
+
+							for (FNode* MemberDeclarationNode : MemberDeclaratorList->Declarations)
+							{
+								FDeclaration* MemberDeclaration = MemberDeclarationNode->AsDeclaration();
+								if (!MemberDeclaration)
+								{
+									continue;
+								}
+
+								if (MemberDeclaration->Semantic && MemberDeclaration->Semantic->Semantic)
+								{
+									FStructSemantic Entry;
+									Entry.StructName = DeclaratorList->Type->Specifier->Structure->Name;
+									Entry.Semantic = MemberDeclaration->Semantic->Semantic;
+									KnownStructSemantics.Add(Entry);
+								}
+							}
+						}
+					}
+				}
+			}
+		});
+
+	return Result;
+}
+
+TEST_CASE_NAMED(FShaderRemoveUnusedInputsLooseParametersTest, "Shaders::RemoveUnusedInputs::LooseParameters", "[EditorContext][EngineFilter]")
+{
+	FString ShaderCodeString(
+		TEXT(R"(
+float4 main(float4 A : TEXCOORD0, float4 B : TEXCOORD1) : SV_Target
+{
+	return B;
+}
+)"));
+
+	FString EntryPoint(TEXT("main"));
+
+	TArray<FString> ParametersToKeep;
+	ParametersToKeep.Add(TEXT("TEXCOORD1"));
+
+	TArray<FString> Errors;
+	const bool bSuccess = RemoveUnusedInputs(ShaderCodeString, ParametersToKeep, EntryPoint, Errors);
+	for (const FString& Message : Errors)
+	{
+		ADD_ERROR(Message);
+	}
+	TEST_TRUE(TEXT("RemoveUnusedInputs succeeded"), bSuccess);
+
+	TArray<FString> RewrittenInputs = GetShaderInputSemantics(ShaderCodeString, EntryPoint);
+	TEST_FALSE(TEXT("Rewritten shader uses TEXCOORD1"), RewrittenInputs.Contains(TEXT("TEXCOORD0")));
+	TEST_TRUE(TEXT("Rewritten shader uses TEXCOORD1"), RewrittenInputs.Contains(TEXT("TEXCOORD1")));
+}
+
+TEST_CASE_NAMED(FShaderRemoveUnusedInputsStructParametersTest, "Shaders::RemoveUnusedInputs::StructParameters", "[EditorContext][EngineFilter]")
+{
+	FString ShaderCodeString(
+		TEXT(R"(
+struct FPSInputs
+{
+	float4 A : TEXCOORD0;
+	float4 B : TEXCOORD1;
+};
+float4 main(FPSInputs Inputs) : SV_Target
+{
+	return Inputs.B;
+}
+)"));
+
+	FString EntryPoint(TEXT("main"));
+
+	TArray<FString> ParametersToKeep;
+	ParametersToKeep.Add(TEXT("TEXCOORD1"));
+
+	TArray<FString> Errors;
+	const bool bSuccess = RemoveUnusedInputs(ShaderCodeString, ParametersToKeep, EntryPoint, Errors);
+	for (const FString& Message : Errors)
+	{
+		ADD_ERROR(Message);
+	}
+	TEST_TRUE(TEXT("RemoveUnusedInputs succeeded"), bSuccess);
+
+	TArray<FString> RewrittenInputs = GetShaderInputSemantics(ShaderCodeString, EntryPoint);
+	TEST_FALSE(TEXT("Rewritten shader uses TEXCOORD0"), RewrittenInputs.Contains(TEXT("TEXCOORD0")));
+	TEST_TRUE(TEXT("Rewritten shader uses TEXCOORD1"), RewrittenInputs.Contains(TEXT("TEXCOORD1")));
+}
+
+TEST_CASE_NAMED(FShaderRemoveUnusedInputsMixedParametersTest, "Shaders::RemoveUnusedInputs::MixedParameters", "[EditorContext][EngineFilter]")
+{
+	FString ShaderCodeString(
+		TEXT(R"(
+struct FPSInputs
+{
+	float4 A : TEXCOORD0;
+	float4 B : TEXCOORD1;
+};
+float4 main(FPSInputs Inputs, float4 C : TEXCOORD2) : SV_Target
+{
+	return Inputs.A + C;
+}
+)"));
+
+	FString EntryPoint(TEXT("main"));
+
+	TArray<FString> ParametersToKeep;
+	ParametersToKeep.Add(TEXT("TEXCOORD1"));
+	ParametersToKeep.Add(TEXT("TEXCOORD2"));
+
+	TArray<FString> Errors;
+	const bool bSuccess = RemoveUnusedInputs(ShaderCodeString, ParametersToKeep, EntryPoint, Errors);
+	for (const FString& Message : Errors)
+	{
+		ADD_ERROR(Message);
+	}
+	TEST_TRUE(TEXT("RemoveUnusedInputs succeeded"), bSuccess);
+
+	TArray<FString> RewrittenInputs = GetShaderInputSemantics(ShaderCodeString, EntryPoint);
+	TEST_FALSE(TEXT("Rewritten shader uses TEXCOORD0"), RewrittenInputs.Contains(TEXT("TEXCOORD0")));
+	TEST_TRUE(TEXT("Rewritten shader uses TEXCOORD1"), RewrittenInputs.Contains(TEXT("TEXCOORD1")));
+	TEST_TRUE(TEXT("Rewritten shader uses TEXCOORD2"), RewrittenInputs.Contains(TEXT("TEXCOORD2")));
+}
+
+TEST_CASE_NAMED(FShaderRenameLocalsTest, "Shaders::RenameLocals", "[EditorContext][EngineFilter]")
+{
+	FString ShaderCodeString(
+		TEXT(R"(
+float fun(float Param_A, float Param_B, float Param_C)
+{
+	float C = 123.0;
+	return Param_B * Param_A + C * Param_C;
+}
+float4 main(float4 Param_C : TEXCOORD0) : SV_Target
+{
+	// test comment
+	float A = 0.1;
+	float B = 0.2 + A;
+	for (int I=0; I < 4; ++I)
+	{
+		B *= 2.0;
+	}
+	for (int J=0, K=1; J < 4; ++J)
+	{
+		B *= 2.0;
+		B += (float)K;
+	}
+
+	int X = int(Param_C.x);
+	switch (X)
+	{
+	case 0:
+		A *= 2.0;
+		break;
+	default:
+		break;
+	}
+
+	return float4(A, B, A+B, fun(A,B)) + Param_C;
+}
+float4 bar(float Param_A, float Param_B, float4 Param_C)
+{
+	return Param_C * Param_A + Param_B;
+}
+)"));
+
+	FString EntryPoint(TEXT("main"));
+
+	FString Result;
+
+	CrossCompiler::FCompilerMessages CompilerMessages;
+	TArray<FScopedDeclarations> ScopedDeclarations;
+	CrossCompiler::Parser::Parse(ShaderCodeString, TEXT("shader.hlsl"), CompilerMessages, ScopedDeclarations,
+		[&Result, &EntryPoint](CrossCompiler::FLinearAllocator* Allocator, CrossCompiler::TLinearArray<CrossCompiler::AST::FNode*>& ASTNodes)
+		{
+			using namespace CrossCompiler::AST;
+
+			auto ProcessIdentifier = [Allocator](FIdentifier* Identifier)
+			{
+				TStringBuilder<256> NewName;
+				NewName << TEXT("Renamed_");
+				NewName << Identifier->ToStringView();
+
+				Identifier->Rename(Allocator, NewName);
+			};
+
+			for (FNode* Node : ASTNodes)
+			{
+				FFunctionDefinition* FunctionDefinition = Node->AsFunctionDefinition();
+				if (!FunctionDefinition || !FunctionDefinition->Body || !FunctionDefinition->Prototype->Identifier->Equals(EntryPoint))
+				{
+					continue;
+				}
+
+				VisitFunctionIdentifiers(FunctionDefinition, ProcessIdentifier);
+			}
+
+			GenerateShaderCode(ASTNodes, Result);
+		});
+
+	// Just a basic check at this point.
+	// TODO: we could parse the rewritten shader and validate that old identifiers are not present and new ones are.
+
+	TEST_TRUE(TEXT("Function signature uses renamed parameters"), Result.Contains(TEXT("float4 main(float4 Renamed_Param_C : TEXCOORD0 ) : SV_Target")));
+	TEST_TRUE(TEXT("Function uses renamed for loop variable I"), Result.Contains(TEXT("for (int Renamed_I = 0; Renamed_I < 4; ++Renamed_I)")));
+	TEST_TRUE(TEXT("Function uses renamed for loop variables J and K"), Result.Contains(TEXT("for (int Renamed_J = 0, Renamed_K = 1; Renamed_J < 4; ++Renamed_J)")));
+	TEST_TRUE(TEXT("Function uses renamed locals"), Result.Contains(TEXT("float4(Renamed_A, Renamed_B, (Renamed_A + Renamed_B), fun(Renamed_A, Renamed_B)) + Renamed_Param_C")));
+	TEST_TRUE(TEXT("Function foo() signature is expected to be unchanged"), Result.Contains(TEXT("fun(float Param_A, float Param_B, float Param_C)")));
+	TEST_TRUE(TEXT("Function bar() signature is expected to be unchanged"), Result.Contains(TEXT("float4 bar(float Param_A, float Param_B, float4 Param_C)")));
+}
+
+TEST_CASE_NAMED(FShaderInlineFunctionTest, "Shaders::InlineFunction", "[EditorContext][EngineFilter]")
+{
+	FString ShaderCodeString(
+		TEXT(R"(// dxc -T ps_6_0 inline.hlsl
+struct FParams
+{
+	float a;
+	float b;
+};
+
+void foo(out float4 res, in FParams params, float a, float b = 0.0, int q=1)
+{
+	if (b > 10.0)
+	{
+		a *= b;
+	}
+
+	if (b < -10.0)
+		b *= 2;
+
+	float c = (a + b + params.a) * params.b;
+	c = c + 1.0;
+	res = float4(a, b, c, 1.0);
+
+	for (int i=0; i<10; ++i)
+	{
+		int j = i * 2;
+		a += 0.1 + (float)j;
+	}
+
+	if (b < 0)
+	{
+		int x = 1;
+		res.x += 1.0;
+	}
+
+	switch (q)
+	{
+		case 0:
+			break;
+		case 1:
+		case 2:
+		{
+			res.x += 1.0;
+			break;
+		}
+		case 3:
+		{
+			int w = q;
+			res.x += (float)w;
+			break;
+		}
+	}
+}
+
+float4 main() : SV_Target
+{
+	float x = 5.0;
+	float c = 3.0;
+	float4 res;
+	FParams params;
+	params.a = 1.5f;
+	params.b = 2.5f;
+	foo(res, params, 1.23f);
+	res.x += x * c;
+	return res;
+})"));
+
+	FString EntryPointString(TEXT("main"));
+	FString FunctionNameString(TEXT("foo"));
+
+	TArray<FString> Errors;
+	const bool bSuccess = InlineFunction(ShaderCodeString, EntryPointString, FunctionNameString, Errors);
+
+	TEST_TRUE(TEXT("Function inlining succeeded"), bSuccess);
+	TEST_TRUE(TEXT("Function arguments are handled"), ShaderCodeString.Contains(TEXT("float4 INLINE_res;")));
+	TEST_TRUE(TEXT("Function arguments with local parameters are handled"), ShaderCodeString.Contains(TEXT("FParams INLINE_params = params;")));
+	TEST_TRUE(TEXT("Function arguments with local parameters are handled"), ShaderCodeString.Contains(TEXT("float INLINE_a = 1.23f;")));
+	TEST_TRUE(TEXT("Function arguments with default values are handled"), ShaderCodeString.Contains(TEXT("float INLINE_b = 0.0;")));
+	TEST_TRUE(TEXT("Function arguments with default values are handled"), ShaderCodeString.Contains(TEXT("int INLINE_q = 1;")));
+	TEST_TRUE(TEXT("Out parameter is handled"), ShaderCodeString.Contains(TEXT("res = INLINE_res")));
+}
+
+#endif // WITH_LOW_LEVEL_TESTS

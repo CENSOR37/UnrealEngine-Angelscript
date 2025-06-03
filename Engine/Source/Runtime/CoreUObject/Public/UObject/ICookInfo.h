@@ -2,13 +2,16 @@
 
 #pragma once
 
+#include "HAL/Platform.h"
+#include "Misc/CoreMiscDefines.h"
+
 #if WITH_EDITOR
 #include "Containers/Array.h"
 #include "Containers/UnrealString.h"
 #include "Delegates/Delegate.h"
-#include "HAL/Platform.h"
 #include "UObject/CookEnums.h"
 #include "UObject/NameTypes.h"
+#include "Templates/Tuple.h"
 #endif
 
 #if WITH_EDITOR
@@ -16,9 +19,45 @@
 enum class EDataValidationResult : uint8;
 class FDataValidationContext;
 class ITargetPlatform;
+class IPlugin;
 class UPackage;
 
 namespace UE::Cook { class IMPCollector; }
+#endif
+
+/**
+ * A scope around loads when cooking that indicates whether the loaded package is needed in game or not.
+ * The default is Unexpected. Declare an FCookLoadScope to set the value.
+ * 
+ * If the package is marked as EditorOnly, that only suppresses the reference from the LoadPackage call.
+ * The package can still be pulled into the cook by UsedInGame references from the AssetRegistry or by being
+ * stored as an import in a cooked package.
+ *
+ * Packages that are declared in the AssetRegistry as an editoronly reference by the package that loads them
+ * are implicitly marked as ECookLoadType::EditorOnly for that load, and do not need an explicitly declared
+ * loadtype to be marked as EditorOnly.
+ *
+ * LoadTypes also apply to Startup packages, or packages loaded by systems without the load being owned by
+ * a referencer package. EditorOnly still suppresses these packages (for that single load) from being added
+ * to the cook, UsedInGame still forces them to be added. For Startup packages, marking the package as
+ * EditorOnly both removes its auto-inclusion in the cook, and also removes the special chunk rule for startup
+ * packages from it, if it ends up being pulled into the cook by another referencer. Startup packages are
+ * automatically added to Chunk0 when the project is using multiple pak files (aka streaming chunks);
+ * ECookLoadType::EditorOnly removes that chunk rule for the given package.
+ *
+ * This enum is declared in non-WITH_EDITOR builds to remove the need for #if WITH_EDITOR boilerplate, but
+ * it is ignored; all of the functions/classes that use it are noops if !WITH_EDITOR.
+ */
+enum class ECookLoadType : uint8
+{
+	Unspecified,
+	EditorOnly,
+	UsedInGame,
+
+	Unexpected UE_DEPRECATED(5.6, "Use ECookLoadType::Unspecified") = Unspecified,
+};
+
+#if WITH_EDITOR
 
 namespace UE::Cook
 {
@@ -35,6 +74,7 @@ namespace UE::Cook
 	CallbackMacro(NotYetRequested, true) \
 	CallbackMacro(Unspecified, false) \
 	CallbackMacro(StartupPackage, true) \
+	CallbackMacro(StartupPackageCookLoadScope, true) \
 	CallbackMacro(AlwaysCookMap, true) \
 	CallbackMacro(IniMapSection, false) \
 	CallbackMacro(IniAllMaps, true) \
@@ -46,14 +86,13 @@ namespace UE::Cook
 	CallbackMacro(InputSettingsIni, true) \
 	CallbackMacro(StartupSoftObjectPath, true) \
 	CallbackMacro(PackagingSettingsMapToCook, true) \
-	CallbackMacro(CookModificationDelegate, true) \
 	CallbackMacro(ModifyCookDelegate, true) \
 	CallbackMacro(AssetManagerModifyCook, true) \
 	CallbackMacro(AssetManagerModifyDLCCook, true) \
 	CallbackMacro(TargetPlatformExtraPackagesToCook, true) \
 	CallbackMacro(ConsoleCommand, true) \
 	CallbackMacro(CookOnTheFly, true) \
-	CallbackMacro(IterativeCook, true) \
+	CallbackMacro(LegacyIterativeCook, true) \
 	CallbackMacro(PreviousAssetRegistry, true) \
 	CallbackMacro(RequestPackageFunction, true) \
 	CallbackMacro(Dependency, false) \
@@ -66,6 +105,7 @@ namespace UE::Cook
 	CallbackMacro(SaveTimeSoftDependency, false) \
 	CallbackMacro(ForceExplorableSaveTimeSoftDependency, false) \
 	CallbackMacro(GeneratedPackage, false) \
+	CallbackMacro(BuildDependency, false) \
 
 
 /** The different ways a package can be discovered by the cooker. */
@@ -94,6 +134,66 @@ struct FInstigator
 	COREUOBJECT_API FString ToString() const;
 };
 
+/**
+ * Values for whether a package should be cooked, used in ModifyCook callbacks by systems that want to
+ * mark packages cooked/not-cooked independently of the usual asset-driven and config-driven cook specifications.
+ */
+enum class EPackageCookRule
+{
+	/* No action specified, the rule will be ignored. */
+	None,
+	/** The package will be cooked (unless specified as NeverCook or not cooked for the platform elsewhere). */
+	AddToCook,
+	/** The package will be not be cooked. */
+	NeverCook,
+
+	// IgnoreStartupPackage is not yet implemented, coming in a future version. For now, only FCookLoadScope
+	// provides this functionality.
+	/**
+	 * Only has an effect if the project configuration specifies that startup packages (packages already loaded before
+	 * the cook starts) are automatically cooked, and the package is a startup package. This turns off that automatic
+	 * inclusion for the given package, and the package will not be cooked unless it is referenced from another source
+	 * of requested packages or from another package that is cooked.
+	 *
+	 * Note: This will also modify the chunking of the package if it is otherwise referenced and therefore cooked.
+	 * Startup packages are added into chunk0, and marking the package as IgnoreStartupPackage will remove that chunk
+	 * rule for the package and it will be chunked only according to the AssetManager's decisions on chunking.
+	 *
+	 * Note: Currently the decision that startup packages are automatically cooked is hardcoded and there is no way
+	 * for a project to turn it off. We expect this to change in the future and eventually Ignored will become
+	 * the default for startup packages.
+	 * 
+	 * Note: This specification can also be indicated, without the need to subscribe to ModifyCook, by wrapping the
+	 * LoadPackage or CreatePackage call of the given package in FCookLoadScope Scope(ECookLoadType::EditorOnly).
+	 */
+	// IgnoreStartupPackage,
+};
+
+/**
+ * Specification of whether a package should be cooked, for use in ModifyCook callbacks by systems that want to
+ * mark packages cooked/not-cooked independently of the usual asset-driven and config-driven cook specifications.
+ */
+struct FPackageCookRule
+{
+	/** Name of the package to specify cooked/notcooked/ignored. */
+	FName PackageName;
+
+	/** Name of the subscriber system, for use by cook users debugging why a package was cooked. */
+	FName InstigatorName;
+
+	// TargetPlatform is not yet implemented, coming in a future version. For now, TargetPlatform is ignored and
+	// all rules apply to all platforms.
+	/**
+	 * For which platforms the behavior change should apply; this is necessary for multiplatform cooks,
+	 * if different platforms can have different values. nullptr indicates it applies to every platform.
+	 * To set different non-defualt cookrules for multiple platforms, use multiple FPackageCookRules.
+	 */
+	//	const ITargetPlatform* TargetPlatform = nullptr;
+
+	/** The desired cook behavior for the package, @see UE::Cook::EPackageCookRule. */
+	EPackageCookRule CookRule = EPackageCookRule::None;
+};
+
 /** Engine interface for information provided by UCookOnTheFlyServer in cook callbacks. */
 class ICookInfo
 {
@@ -111,19 +211,28 @@ public:
 
 	/** The type (e.g. CookByTheBook) of the running cook. This function will not return ECookType::Unknown. */
 	virtual UE::Cook::ECookType GetCookType() = 0;
-	/** Whether dlc is being cooked (e.g. via "-dlcname=<PluginName>"). This function will not return ECookingDLC::Unknown. */
+	/** Whether DLC is being cooked (e.g. via "-dlcname=<PluginName>"). This function will not return ECookingDLC::Unknown. */
 	virtual UE::Cook::ECookingDLC GetCookingDLC() = 0;
+	/** When DLC is being cooked (@see GetCookingDLC), this will return the name of the DLC plugin. */
+	virtual FString GetDLCName() = 0;
 	/** The role the current process plays in its MPCook session, or EProcessType::SingleProcess if it is running standalone. */
 	virtual UE::Cook::EProcessType GetProcessType() = 0;
+	/** Get the validation options used by the running cook, if any. */
+	virtual UE::Cook::ECookValidationOptions GetCookValidationOptions() = 0;
 	/**
 	 * Returns true if the cooker is cooking after a previous cook session and is cooking only the changed files.
 	 * Returns false if the cooker is doing a recook of all packages discovered in the session.
 	 * Returns false if not yet initialized, but it will be initialized whenever a session is in progress (GetSessionPlatforms
 	 * is non-empty).
-	 * When IsIterative is true, systems that write artifacts to the cook output should load/update/resave their
+	 * When IsIncremental is true, systems that write artifacts to the cook output should load/update/resave their
 	 * artifacts.
 	 */
-	virtual bool IsIterative() = 0;
+	virtual bool IsIncremental() = 0;
+	UE_DEPRECATED(5.6, "Use IsIncremental instead.")
+	bool IsIterative()
+	{
+		return IsIncremental();
+	}
 
 	/**
 	 * Returns the list of platforms that will be/are being/have been cooked for the current cook session. Returns
@@ -140,6 +249,15 @@ public:
 	 * Returns the path in FPaths::MakeStandardFilename format ("../../../<ProjectName>/Saved/Cooked/<PlatformName>")
 	 */
 	virtual FString GetCookOutputFolder(const ITargetPlatform* TargetPlatform) = 0;
+
+	/**
+	 * Return the set of plugins that the cooker has determined are enabled on the current platform. This is different
+	 * than IPluginManager::GetEnabledPlugins. The IPluginManager version returns the plugins enabled for the editor
+	 * process, this GetEnabledPlugins returns the plugins that will be enabled on the TargetPlatform.
+	 * 
+	 * Returns nullptr if the given Platform is not a session platform in the current cook.
+	 */
+	virtual const TSet<IPlugin*>* GetEnabledPlugins(const ITargetPlatform* TargetPlatform) = 0;
 
 	/**
 	 * MPCook: register in the current process a collector that replicates system-specific and package-specific
@@ -160,7 +278,6 @@ public:
 	 */
 	virtual void UnregisterCollector(IMPCollector* Collector) = 0;
 
-
 	/**
 	 * Gets the current cultures that are being cooked.
 	 */
@@ -168,7 +285,11 @@ public:
 };
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FCookInfoEvent, ICookInfo&);
-DECLARE_DELEGATE_RetVal_TwoParams(EDataValidationResult, FValidateSourcePackage, UPackage* /*Package*/, FDataValidationContext& /*ValidationContext*/);
+DECLARE_DELEGATE_RetVal_TwoParams(EDataValidationResult, FValidateSourcePackage, UPackage* /*Package*/,
+	FDataValidationContext& /*ValidationContext*/);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FPackageBlockedEvent, const UObject* /* Object */, FStringBuilderBase& OutDebugInfo)
+DECLARE_MULTICAST_DELEGATE_TwoParams(FCookInfoModifyCookDelegate, ICookInfo& /* CookInfo */,
+	TArray<FPackageCookRule>& /* InOutPackageCookRules */);
 
 /** UE::Cook::FDelegates: callbacks for cook events. */
 struct FDelegates
@@ -178,9 +299,19 @@ public:
 	static COREUOBJECT_API FCookInfoEvent CookByTheBookStarted;
 	UE_DEPRECATED(5.5, "Use CookFinished, possibly restricting to the case CookInfo.GetCookType() == ECookType::ByTheBook.")
 	static COREUOBJECT_API FCookInfoEvent CookByTheBookFinished;
+	/** Called after a cook session has been initialized and is about to start ticking and loading/saving packages. */
 	static COREUOBJECT_API FCookInfoEvent CookStarted;
+	/** Called at the end of a cook session, after writing all cook artifacts. */
 	static COREUOBJECT_API FCookInfoEvent CookFinished;
+	/** Called after the cooker has loaded a requested package, before starting to save the package. */
 	static COREUOBJECT_API FValidateSourcePackage ValidateSourcePackage;
+	/** Called when the given package has been blocked from saving for beyond the configured time threshold; can be registered to append additional debug info in this case. */
+	static COREUOBJECT_API FPackageBlockedEvent PackageBlocked;
+	/**
+	 * Called during CookByTheBook to specify packages that should be cooked, not cooked even if referenced
+	 * (aka nevercooked), or have their reference behavior changed in other ways.
+	 */
+	static COREUOBJECT_API FCookInfoModifyCookDelegate ModifyCook;
 };
 
 
@@ -192,22 +323,16 @@ public:
  * It does not include packages from the base game for a DLC cook.
  */
 COREUOBJECT_API const TCHAR* GetReferencedSetFilename();
-
-} // namespace UE::Cook
+/** Return the name of the op used to store the ReferencedSet in the zenserver oplog. */
+COREUOBJECT_API const TCHAR* GetReferencedSetOpName();
 
 /**
- * A scope around loads when cooking that indicates whether the loaded package is needed in game or not.
- * The default is Unexpected. Declare an FCookLoadScope to set the value.
- * Packages loads that are declared via AssetRegistry dependencies (imports or softobjectpaths in
- * the editor package) change the default to UsedInGame or EditorOnly dependending on whether they were saved
- * in an EditorOnly property or scope.
+ * Initialize some globals that are used to track engine activity relevant to the cook before the cooker
+ * is created. This should only be called when setting IsRunningCookCommandlet=true.
  */
-enum class ECookLoadType : uint8
-{
-	Unexpected,
-	EditorOnly,
-	UsedInGame,
-};
+COREUOBJECT_API void InitializeCookGlobals();
+
+} // namespace UE::Cook
 
 /** Set the ECookLoadType value in the current scope.*/
 struct FCookLoadScope
@@ -216,9 +341,27 @@ struct FCookLoadScope
 	COREUOBJECT_API ~FCookLoadScope();
 
 	COREUOBJECT_API static ECookLoadType GetCurrentValue();
+	COREUOBJECT_API static void SetCookerStartupComplete(TArray<TPair<FName, ECookLoadType>>& OutStartupPackageLoadTypes);
 
 private:
 	ECookLoadType PreviousScope;
 };
+
+#else // WITH_EDITOR
+
+/** Defined in !WITH_EDITOR to remove the need for #ifdef boilerplate, but it is a noop. */
+struct FCookLoadScope
+{
+	FORCEINLINE explicit FCookLoadScope(ECookLoadType ScopeType)
+	{
+	}
+
+	FORCEINLINE ~FCookLoadScope()
+	{
+	}
+};
+
+// Provide a forward declare but no definition for ICookInfo, to remove the need to have WITH_EDITOR around some types that include a pointer to it
+namespace UE::Cook { class ICookInfo; }
 
 #endif // WITH_EDITOR

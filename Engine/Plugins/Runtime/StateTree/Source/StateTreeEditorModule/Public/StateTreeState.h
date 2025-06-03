@@ -63,6 +63,15 @@ private:
 };
 
 /**
+ * StateTree's internal delegate listener used exclusively in transitions.
+ */
+USTRUCT()
+struct FStateTreeTransitionDelegateListener
+{
+	GENERATED_BODY()
+};
+
+/**
  * Editor representation of a transition in StateTree
  */
 USTRUCT()
@@ -116,6 +125,10 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	UPROPERTY(EditDefaultsOnly, Category = "Transition")
 	FGuid ID;
+
+	/** Listener to the selected delegate dispatcher. */
+	UPROPERTY(EditDefaultsOnly, Category = "Transition", DisplayName = "Delegate")
+	FStateTreeTransitionDelegateListener DelegateListener;
 
 	/**
 	 * Transition priority when multiple transitions happen at the same time.
@@ -229,7 +242,7 @@ public:
 	/** @returns Default parameters from linked state or asset). */
 	const FInstancedPropertyBag* GetDefaultParameters() const;
 	
-	// StateTree Builder API
+	//~ StateTree Builder API
 	/** @return state link to this state. */
 	FStateTreeStateLink GetLinkToState() const;
 	
@@ -281,13 +294,11 @@ public:
 		return static_cast<TStateTreeEditorNode<T>&>(TaskItem);
 	}
 
+	/** Sets linked state and updates parameters to match the linked state. */
+	void SetLinkedState(FStateTreeStateLink InStateLink);
+
 	/** Sets linked asset and updates parameters to match the linked asset. */
-	void SetLinkedStateAsset(UStateTree* InLinkedAsset)
-	{
-		check(Type == EStateTreeStateType::LinkedAsset);
-		LinkedAsset = InLinkedAsset;
-		UpdateParametersFromLinkedSubtree();
-	}
+	void SetLinkedStateAsset(UStateTree* InLinkedAsset);
 	
 	/**
 	 * Adds Transition.
@@ -312,21 +323,21 @@ public:
 		return FGuid::Combine(ID, FGuid::NewDeterministicGuid(TEXT("Event")));
 	}
 
-	// ~StateTree Builder API
-
-	// IStateTreeSchemaProvider API
-	/**
-	* @return Class of schema used by the state tree containing this state.
-	*/
+	//~ IStateTreeSchemaProvider API
+	/**  @return Class of schema used by the state tree containing this state. */
 	virtual TSubclassOf<UStateTreeSchema> GetSchema() const override;
 
-	// ~IStateTreeSchemaProvider API
+	//~IStateTreeSchemaProvider API
 
-	// Note: these properties are customized out in FStateTreeStateDetails, adding a new property might require to adjust the customization.
+	//~ Note: these properties are customized out in FStateTreeStateDetails, adding a new property might require to adjust the customization.
 	
 	/** Display name of the State */
 	UPROPERTY(EditDefaultsOnly, Category = "State")
 	FName Name;
+
+	/** Description of the State */
+	UPROPERTY(EditDefaultsOnly, Category = "State", meta=(MultiLine))
+	FString Description;
 
 	/** GameplayTag describing the State */
 	UPROPERTY(EditDefaultsOnly, Category = "State")
@@ -343,6 +354,10 @@ public:
 	/** How to treat child states when this State is selected.  */
 	UPROPERTY(EditDefaultsOnly, Category = "State")
 	EStateTreeStateSelectionBehavior SelectionBehavior = EStateTreeStateSelectionBehavior::TrySelectChildrenInOrder;
+	
+	/** How tasks will complete the state. Only tasks that are considered for completion can complete the state. */
+	UPROPERTY(EditDefaultsOnly, Category = "State")
+	EStateTreeTaskCompletionType TasksCompletion = EStateTreeTaskCompletionType::Any;
 
 	/** Subtree to run as extension of this State. */
 	UPROPERTY(EditDefaultsOnly, Category = "State", Meta=(DirectStatesOnly, SubtreesOnly))
@@ -351,6 +366,20 @@ public:
 	/** Another State Tree asset to run as extension of this State. */
 	UPROPERTY(EditDefaultsOnly, Category = "State")
 	TObjectPtr<UStateTree> LinkedAsset = nullptr;
+
+	/** 
+	 * Tick rate in seconds the state tasks and transitions should tick.
+	 * If set the state cannot sleep.
+	 * If set all the other states (children or parents) will also tick at that rate.
+	 * If more than one active states has a custom tick rate then the smallest custom tick rate wins.
+	 * If not set, the state will tick every frame unless the state tree is allowed to sleep.
+	 */
+	UPROPERTY(EditDefaultsOnly, Category = "State", meta = (EditCondition = "bHasCustomTickRate", ClampMin = 0.0f))
+	float CustomTickRate = 0.0f;
+
+	/** Activate the CustomTickRate. */
+	UPROPERTY(EditDefaultsOnly, Category = "State", meta=(InlineEditConditionToggle))
+	bool bHasCustomTickRate = false;
 
 	/** Parameters of this state. If the state is linked to another state or asset, the parameters are for the linked state. */
 	UPROPERTY(EditDefaultsOnly, Category = "State")
@@ -389,7 +418,7 @@ public:
 	UPROPERTY(EditDefaultsOnly, Category = "Transitions")
 	TArray<FStateTreeTransition> Transitions;
 
-	UPROPERTY()
+	UPROPERTY(Instanced)
 	TArray<TObjectPtr<UStateTreeState>> Children;
 
 	UPROPERTY(EditDefaultsOnly, Category = "State", meta = (IgnoreForMemberInitializationTest))

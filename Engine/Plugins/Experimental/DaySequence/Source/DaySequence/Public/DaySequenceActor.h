@@ -13,6 +13,8 @@
 
 #include "DaySequenceActor.generated.h"
 
+#define UE_API DAYSEQUENCE_API
+
 #ifndef ROOT_SEQUENCE_RECONSTRUCTION_ENABLED
 	#define ROOT_SEQUENCE_RECONSTRUCTION_ENABLED WITH_EDITOR
 #endif
@@ -29,6 +31,7 @@ namespace EEndPlayReason { enum Type : int; }
 
 class UCurveFloat;
 class UDaySequence;
+class UDaySequenceCameraModifierManager;
 class UDaySequenceCollectionAsset;
 class UDaySequenceConditionTag;
 class UDaySequencePlayer;
@@ -75,8 +78,18 @@ namespace UE::DaySequence
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnTimeOfDayPreviewChanged, float, Time);
 
-UCLASS(Blueprintable)
-class DAYSEQUENCE_API ADaySequenceActor
+UENUM()
+enum class EDaySequenceStaticTimeMode
+{
+	// Static time will apply a time warp on the RootSequence/global evaluation time.
+	RootTimeWarp,
+	// Static time will apply a time warp local to the modifier's sequence evaluation time.
+	// The local time warp will still influence the apparent time, but not the global time.
+	LocalTimeWarp
+};
+
+UCLASS(MinimalAPI, Blueprintable)
+class ADaySequenceActor
 	: public AInfo
 	, public IMovieScenePlaybackClient
 	, public IMovieSceneBindingOwnerInterface
@@ -84,10 +97,10 @@ class DAYSEQUENCE_API ADaySequenceActor
 	GENERATED_BODY()
 
 public:
-	ADaySequenceActor(const FObjectInitializer& Init);
+	UE_API ADaySequenceActor(const FObjectInitializer& Init);
 
 	/** Access this actor's sequence player, or None if it is invalid (not yet initialized or already destroyed) */
-	IDaySequencePlayer* GetSequencePlayer() const;
+	UE_API IDaySequencePlayer* GetSequencePlayer() const;
 
 	/**
 	 * Returns true if the given InDaySequence is referenced by any entry in the DaySequences map property.
@@ -96,20 +109,20 @@ public:
 	 * @return true if InDaySequence exists in the DaySequences map.
 	 */
 	UFUNCTION(BlueprintCallable, Category="Sequence")
-	bool ContainsDaySequence(const UDaySequence* InDaySequence);
+	UE_API bool ContainsDaySequence(const UDaySequence* InDaySequence);
 
 	/** Set whether or not to replicate playback for this actor */
 	UFUNCTION(BlueprintSetter)
-	void SetReplicatePlayback(bool ReplicatePlayback);
+	UE_API void SetReplicatePlayback(bool ReplicatePlayback);
 
 #if WITH_EDITOR
-	virtual bool GetReferencedContentObjects(TArray<UObject*>& Objects) const override;
+	UE_API virtual bool GetReferencedContentObjects(TArray<UObject*>& Objects) const override;
 
 	/**
 	 * Set the TimeOfDayPreview if it is currently different from the specified time.
 	 * @param InHours preview time to set in hours.
 	 */
-	void ConditionalSetTimeOfDayPreview(float InHours);
+	UE_API void ConditionalSetTimeOfDayPreview(float InHours);
 
 	/**
 	 * Native event invoked when the TimeOfDayPreview property is changed.
@@ -124,27 +137,39 @@ public:
 	 * @param The subsection being removed.
 	 */
 	DECLARE_EVENT_OneParam(ADaySequenceActor, FOnSubSectionRemovedEvent, const UMovieSceneSubSection*)
-	static FOnSubSectionRemovedEvent OnSubSectionRemovedEvent;
+	static UE_API FOnSubSectionRemovedEvent OnSubSectionRemovedEvent;
 #endif //WITH_EDITOR
 
 	/** @return the preview time in hours. */
 	UFUNCTION(BlueprintCallable, Category="TimeOfDay")
-	float GetTimeOfDayPreview() const;
+	UE_API float GetTimeOfDayPreview() const;
 
 	/**
 	 * Set the TimeOfDayPreview and broadcast the event.
 	 * @param InHours preview time to set in hours.
 	 */
 	UFUNCTION(BlueprintCallable, Category="TimeOfDay")
-	void SetTimeOfDayPreview(float InHours);
+	UE_API void SetTimeOfDayPreview(float InHours);
 
+	/**
+     * Get bRunDayCycle, a bool that determines whether or not the day cycle can be played back.
+     * @return bRunDayCycle
+     */
+    UE_API bool GetRunDayCycle() const;
+
+    /**
+     * Set bRunDayCycle, a bool that determines whether or not the day cycle can be played back.
+     * @param bNewRunDayCycle The new value for bRunDayCycle
+     */
+    UE_API void SetRunDayCycle(bool bNewRunDayCycle);
+	
 	/**
 	 * Get the length of each day in hours.
 	 *
 	 * @return float, time in hours.
 	 */
 	UFUNCTION(BlueprintCallable, Category="TimeOfDay")
-	float GetDayLength() const;
+	UE_API float GetDayLength() const;
 
 	/**
 	 * Set the duration of the day in game time in hours.
@@ -154,31 +179,48 @@ public:
 	 *
 	 * @param InHours day length in hours.
 	 */
-	void SetDayLength(float InHours);
+	UE_API void SetDayLength(float InHours);
 
 	/**
-	 * Get the duration of each day cycle in hours.
+	 * Get the duration of each day cycle in hours (assuming PlayRate is 1.0)
 	 *
 	 * @return float, time in hours
 	 */
 	UFUNCTION(BlueprintCallable, Category="TimeOfDay")
-	float GetTimePerCycle() const;
+	UE_API float GetTimePerCycle() const;
 
 	/**
 	 * Set the duration of a day cycle in real time in hours.
 	 *
 	 * This is currently intentionally not exposed to Blueprint since
-	 * this property can only be realized by rebuilding the root sequence.
+	 * the effect is achieved by changing PlayRate at runtime.
 	 *
 	 * @param InHours time per cycle in hours.
 	 */
-	void SetTimePerCycle(float InHours);
+	UE_API void SetTimePerCycle(float InHours);
 
+	/**
+	 * Sets the play rate of the day cycle at runtime.
+	 * A play rate of 2.0 will result in a day cycle that is half as long as Time Per Cycle.
+	 *
+	 * @param NewRate The new play rate.
+	 */
+	UFUNCTION(BlueprintCallable, NetMulticast, Reliable, Category=RuntimeDayCycle)
+	UE_API void SetPlayRate(float NewRate);
+
+	/**
+	 * Gets the play rate of the day cycle at runtime. Always 1 in editor worlds.
+	 *
+	 * @return The current play rate.
+	 */
+	UFUNCTION(BlueprintCallable, Category=RuntimeDayCycle)
+	UE_API float GetPlayRate() const;
+	
 	/**
 	 * Set the duration of a day cycle in real time in hours and update
 	 * the root sequence in game.
 	 *
-	 * This method is the the network multicast variant of SetTimePerCycle.
+	 * This method is the network multicast variant of SetTimePerCycle.
 	 * In game, this will properly update the root sequence and subsequence
 	 * time scales on both the server and the client. These changes must
 	 * be invoked on both server and client since only playback position &
@@ -186,8 +228,9 @@ public:
 	 *
 	 * @param InHours time per cycle in hours.
 	 */
+	UE_DEPRECATED(5.6, "Multicast_SetTimePerCycle is deprecated, use SetPlayRate instead.")
 	UFUNCTION(NetMulticast, Reliable)
-	void Multicast_SetTimePerCycle(float InHours);
+	UE_API void Multicast_SetTimePerCycle(float InHours);
 
 	/**
 	 * Get the initial time of day in hours.
@@ -195,7 +238,7 @@ public:
 	 * @return float, time in hours
 	 */
 	UFUNCTION(BlueprintCallable, Category="TimeOfDay")
-	float GetInitialTimeOfDay() const;
+	UE_API float GetInitialTimeOfDay() const;
 
 	/**
 	 * Set the initial time of day in game time in hours.
@@ -205,7 +248,7 @@ public:
 	 *
 	 * @param InHours initial time of day.
 	 */
-	void SetInitialTimeOfDay(float InHours);
+	UE_API void SetInitialTimeOfDay(float InHours);
 
 	/**
 	 * Get the current time of day in hours.
@@ -213,7 +256,16 @@ public:
 	 * @return float, time in hours
 	 */
 	UFUNCTION(BlueprintCallable, Category="TimeOfDay")
-	float GetTimeOfDay() const;
+	UE_API float GetTimeOfDay() const;
+
+	/**
+	 * Get the current apparent time of day in hours.
+	 * This is distinct from the actual time of day in that it is affected by static time and the day interp curve.
+	 *
+	 * @return float, time in hours
+	 */
+	UFUNCTION(BlueprintCallable, Category="TimeOfDay")
+	UE_API float GetApparentTimeOfDay() const;
 
 	/**
 	 * Set the current time of day in hours (server only).
@@ -221,48 +273,65 @@ public:
 	 * @param InHours time of day in hours
 	 */
 	UFUNCTION(BlueprintCallable, Category="TimeOfDay")
-	bool SetTimeOfDay(float InHours);
+	UE_API bool SetTimeOfDay(float InHours);
 
 	/** Resume playback of the sequence. */
 	UFUNCTION(BlueprintCallable, Category="Playback")
-	void Play();
+	UE_API void Play();
 
 	/** Pause playback of the sequence. */
 	UFUNCTION(BlueprintCallable, Category="Playback")
-	void Pause();
+	UE_API void Pause();
 
 	/** @return true if the sequence is playing. */
 	UFUNCTION(BlueprintCallable, Category="Playback")
-	bool IsPlaying() const;
+	UE_API bool IsPlaying() const;
 
 	/** @return true if the sequence is paused. */
 	UFUNCTION(BlueprintCallable, Category="Playback")
-	bool IsPaused() const;
+	UE_API bool IsPaused() const;
 
 	/**
 	 * Check whether this day sequence actor has a static (fixed) time-of-day
 	 */
 	UFUNCTION(BlueprintCallable, Category="TimeOfDay")
-	bool HasStaticTimeOfDay() const;
+	UE_API bool HasStaticTimeOfDay() const;
 
 	/**
 	 * Get this day sequence actor's static (fixed) time-of-day, or numeric_limits<float>::lowest() if it doesn't have one
 	 */
 	UFUNCTION(BlueprintCallable, Category="TimeOfDay")
-	float GetStaticTimeOfDay() const;
+	UE_API float GetStaticTimeOfDay() const;
 
-	void RegisterStaticTimeContributor(const UE::DaySequence::FStaticTimeContributor& NewContributor) const;
-	void UnregisterStaticTimeContributor(const UObject* InUserObject) const;
+	UE_API void SetStaticTimeMode(EDaySequenceStaticTimeMode Mode);
+	UE_API EDaySequenceStaticTimeMode GetStaticTimeMode() const;
+
+	UE_API void RegisterStaticTimeContributor(const UE::DaySequence::FStaticTimeContributor& NewContributor) const;
+	UE_API void UnregisterStaticTimeContributor(const UObject* InUserObject) const;
 	
-	UDaySequence* GetRootSequence() const;
+	UE_API void RegisterBindingResolveFunction(FMovieSceneSequenceID SequenceID, FGuid Guid, TFunction<bool(TArray<UObject*, TInlineAllocator<1>>&)> InFunction);
+	UE_API void UnregisterBindingResolveFunction(FMovieSceneSequenceID SequenceID, FGuid Guid = FGuid());
 
-	virtual void UpdateRootSequence();
+	UDaySequenceCameraModifierManager* GetCameraModifierManager() { return CameraModifierManager; }
+	
+	UE_API UDaySequence* GetRootSequence() const;
+
+	enum class EUpdateRootSequenceMode
+	{
+		// Compare the current sequence against the new sequence and only add/remove
+		// new/old sequences respectively.
+		Update       = 0,
+		// Reset and rebuild the root sequence from scratch.
+		Reinitialize = 1 << 0,
+	};
+	
+	UE_API virtual void UpdateRootSequence(EUpdateRootSequenceMode Mode = EUpdateRootSequenceMode::Update);
 #if WITH_EDITOR
-	void UpdateRootSequenceOnTick();
+	UE_API void UpdateRootSequenceOnTick(EUpdateRootSequenceMode Mode = EUpdateRootSequenceMode::Update);
 #endif
 
-	bool HasValidRootSequence() const;
-	bool RootSequenceHasValidSections() const;
+	UE_API bool HasValidRootSequence() const;
+	UE_API bool RootSequenceHasValidSections() const;
 
 
 	DECLARE_EVENT(ADaySequenceActor, FOnRootSequenceChanged)
@@ -288,7 +357,7 @@ public:
 	DECLARE_EVENT(ADaySequenceActor, FOnDaySequenceUpdate)
 	FOnDaySequenceUpdate& GetOnDaySequenceUpdate() { return OnDaySequenceUpdate; }
 	
-	void InvalidateMuteStates() const;
+	UE_API void InvalidateMuteStates() const;
 	
 #if DAY_SEQUENCE_ENABLE_DRAW_DEBUG
 	const FName ShowDebug_GeneralCategory = "DaySequence";
@@ -298,21 +367,21 @@ public:
 	FOnDebugLevelChanged& GetOnDebugLevelChanged() { return OnDebugLevelChanged; }
 	int32 GetDebugLevel() const { return CachedDebugLevel; }
 	
-	bool IsDebugCategoryRegistered(const FName& Category) const;
-	void RegisterDebugCategory(const FName& Category, UE::DaySequence::FDebugCategoryDrawFunction DrawFunction);
+	UE_API bool IsDebugCategoryRegistered(const FName& Category) const;
+	UE_API void RegisterDebugCategory(const FName& Category, UE::DaySequence::FDebugCategoryDrawFunction DrawFunction);
 
-	void RegisterDebugEntry(const TWeakPtr<UE::DaySequence::FDaySequenceDebugEntry>& DebugEntry, const FName& Category);
-	void UnregisterDebugEntry(const TWeakPtr<UE::DaySequence::FDaySequenceDebugEntry>& DebugEntry, const FName& Category);
+	UE_API void RegisterDebugEntry(const TWeakPtr<UE::DaySequence::FDaySequenceDebugEntry>& DebugEntry, const FName& Category);
+	UE_API void UnregisterDebugEntry(const TWeakPtr<UE::DaySequence::FDaySequenceDebugEntry>& DebugEntry, const FName& Category);
 
 	// This will be called once per category and is passed the data for all entries associated with this category
-	static void OnShowDebugInfoDrawFunction(UCanvas* Canvas, TArray<TSharedPtr<TMap<FString, FString>>>& Entries, const FString& Category);
+	static UE_API void OnShowDebugInfoDrawFunction(UCanvas* Canvas, TArray<TSharedPtr<TMap<FString, FString>>>& Entries, const FString& Category);
 #endif
 	
 	/**
 	 * Normalizes a subsection's timescale and frame range to the root sequence such
 	 * that the subsection's sequence represents a full day cycle.
 	 */
-	void UpdateSubSectionTimeScale(UMovieSceneSubSection* InSubSection) const;
+	UE_API void UpdateSubSectionTimeScale(UMovieSceneSubSection* InSubSection) const;
 	
 	/**
 	 * TODO [nickolas.drake]
@@ -321,66 +390,73 @@ public:
 	 */
 
 	/* Returns a TObjectPtr which is valid if ConditionTagClass is a subclass of UDaySequenceConditionTag and nullptr otherwise. */
-	TObjectPtr<UDaySequenceConditionTag> GetOrInstantiateConditionTag(const TSubclassOf<UDaySequenceConditionTag>& ConditionClass);
+	UE_API TObjectPtr<UDaySequenceConditionTag> GetOrInstantiateConditionTag(const TSubclassOf<UDaySequenceConditionTag>& ConditionClass);
 	
 	/* Called to evaluate a particular set of conditions. Instantiates conditions if necessary. TODO: remove bInitialMuteState */
-	bool EvaluateSequenceConditions(bool bInitialMuteState, const FDaySequenceConditionSet::FConditionValueMap& InConditions);
+	UE_API bool EvaluateSequenceConditions(bool bInitialMuteState, const FDaySequenceConditionSet::FConditionValueMap& InConditions);
 
 	/* Called to register InFunction as a callback for instances matching InConditions with a lifetime equivalent to LifetimeObject. */
-	void BindToConditionCallbacks(UObject* LifetimeObject, const FDaySequenceConditionSet::FConditionValueMap& InConditions, const TFunction<void(void)>& InFunction);
+	UE_API void BindToConditionCallbacks(UObject* LifetimeObject, const FDaySequenceConditionSet::FConditionValueMap& InConditions, const TFunction<void(void)>& InFunction);
 
 #if WITH_EDITOR
-	void HandleConditionReinstanced(const FCoreUObjectDelegates::FReplacementObjectMap& OldToNewInstanceMap);
+	UE_API void HandleConditionReinstanced(const FCoreUObjectDelegates::FReplacementObjectMap& OldToNewInstanceMap);
 #endif
 	
 protected:
 	//~ Begin UObject interface
-	virtual void PostInitProperties() override;
-	virtual void PostLoad() override;
+	UE_API virtual void PostLoad() override;
+	UE_API virtual void BeginDestroy() override;
 #if WITH_EDITOR
-	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 #endif
 	//~ End UObject interface
 	
 	//~ Begin AActor interface
-	virtual void PostInitializeComponents() override;
-	virtual void BeginPlay() override;
-	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
-	virtual void RewindForReplay() override;
-	virtual void Destroyed() override;
+	UE_API virtual void PostInitializeComponents() override;
+	UE_API virtual void BeginPlay() override;
+	UE_API virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	UE_API virtual void RewindForReplay() override;
+	UE_API virtual void Destroyed() override;
 
 #if WITH_EDITOR
 	virtual bool CanChangeIsSpatiallyLoadedFlag() const override { return false; }
 #endif
 	
 #if WITH_EDITOR
-	virtual void OnConstruction(const FTransform& Transform) override;
+	UE_API virtual void OnConstruction(const FTransform& Transform) override;
 #endif
-	virtual void Tick(float DeltaTime) override;
-	virtual bool ShouldTickIfViewportsOnly() const override;
+	UE_API virtual void Tick(float DeltaTime) override;
+	UE_API virtual bool ShouldTickIfViewportsOnly() const override;
 	//~ End AActor interface
 
 	//~ Begin IMovieScenePlaybackClient interface
-	virtual bool RetrieveBindingOverrides(const FGuid& InBindingId, FMovieSceneSequenceID InSequenceID, TArray<UObject*, TInlineAllocator<1>>& OutObjects) const override;
-	virtual UObject* GetInstanceData() const override;
-	virtual bool GetIsReplicatedPlayback() const override;
-	virtual void WarpEvaluationRange(FMovieSceneEvaluationRange& InOutRange) const override;
+	UE_API virtual bool RetrieveBindingOverrides(const FGuid& InBindingId, FMovieSceneSequenceID InSequenceID, TArray<UObject*, TInlineAllocator<1>>& OutObjects) const override;
+	UE_API virtual UObject* GetInstanceData() const override;
+	UE_API virtual bool GetIsReplicatedPlayback() const override;
+	UE_API virtual void WarpEvaluationRange(FMovieSceneEvaluationRange& InOutRange) const override;
 	//~ End IMovieScenePlaybackClient interface
 
 #if WITH_EDITOR
 	//~ Begin IMovieSceneBindingOwnerInterface
-	virtual TSharedPtr<FStructOnScope> GetObjectPickerProxy(TSharedPtr<IPropertyHandle> PropertyHandle) override;
-	virtual void UpdateObjectFromProxy(FStructOnScope& Proxy, IPropertyHandle& ObjectPropertyHandle) override;
-	virtual UMovieSceneSequence* RetrieveOwnedSequence() const override;
+	UE_API virtual TSharedPtr<FStructOnScope> GetObjectPickerProxy(TSharedPtr<IPropertyHandle> PropertyHandle) override;
+	UE_API virtual void UpdateObjectFromProxy(FStructOnScope& Proxy, IPropertyHandle& ObjectPropertyHandle) override;
+	UE_API virtual UMovieSceneSequence* RetrieveOwnedSequence() const override;
 	//~ End IMovieSceneBindingOwnerInterface
 #endif //WITH_EDITOR
 
 	/** Initialize SequencePlayer with transient root sequence */
-	void InitializePlayer();
-	void InitializeRootSequence();
+	UE_API void InitializePlayer();
+	UE_API void InitializeRootSequence();
+	UE_API void SetRootSequencePlaybackRange();
+
+	// Returns the rate required for the player to have a duration of TimePerCycle
+	UE_API float GetBasePlayRate() const;
+
+	// Returns the duration in hours of the player if its rate is 1
+	UE_API float GetBaseDuration() const;
 
 	/* Internal getter that validates the player. */
-	UDaySequencePlayer* GetSequencePlayerInternal() const;
+	UE_API UDaySequencePlayer* GetSequencePlayerInternal() const;
 
 #if ROOT_SEQUENCE_RECONSTRUCTION_ENABLED
 	/**
@@ -390,7 +466,7 @@ protected:
 	 * @param SectionsToPreserve A map of RootSequence subsections that allows sequence providers to mark if their cached subsections should be kept or removed.
 	 * @return Returns true if we need to remove all sections and reinitialize, false if we can keep all existing sections and bypass initialization.
 	 */
-	bool MarkDaySequences(FSubSectionPreserveMap* SectionsToPreserve);
+	UE_API bool MarkDaySequences(FSubSectionPreserveMap* SectionsToPreserve);
 #endif
 	
 	/**
@@ -398,16 +474,16 @@ protected:
 	 * By default this will initialize sequences in DaySequenceCollection.
 	 * Non-collection sequences should be initialized in an override of this function in order to be properly inspected by the debug overlay.
 	 */
-	virtual void InitializeDaySequences();
+	UE_API virtual void InitializeDaySequences();
 
-	UMovieSceneSubSection* InitializeDaySequence(const FDaySequenceCollectionEntry& SequenceAsset);
+	UE_API UMovieSceneSubSection* InitializeDaySequence(const FDaySequenceCollectionEntry& SequenceAsset);
 
 	/** Compute PlaybackSettings from day cycle properties */
-	FMovieSceneSequencePlaybackSettings GetPlaybackSettings(const UDaySequence* Sequence) const;
+	UE_API FMovieSceneSequencePlaybackSettings GetPlaybackSettings(const UDaySequence* Sequence) const;
 
-	void OnSequencePlayerUpdate(const UDaySequencePlayer& Player, FFrameTime CurrentTime, FFrameTime PreviousTime);
-	virtual void SequencePlayerUpdated(float CurrentTime, float PreviousTime);
-
+	UE_API void OnSequencePlayerUpdate(const UDaySequencePlayer& Player, FFrameTime CurrentTime, FFrameTime PreviousTime);
+	UE_API virtual void SequencePlayerUpdated(float CurrentTime, float PreviousTime);
+	
 public:
 	/**
 	 * User-provided interpolation curve that maps day cycle times to desired cycle times (usually from 0-24 hours).
@@ -415,9 +491,13 @@ public:
 	 **/
 	UPROPERTY(EditAnywhere, replicated, BlueprintReadWrite, Category=RuntimeDayCycle, meta=(EditCondition=bUseInterpCurve, DisplayAfter=bRunDayCycle))
 	TObjectPtr<UCurveFloat> DayInterpCurve;
-	
-	UPROPERTY(EditAnywhere, Category="Sequence")
+
+	UE_DEPRECATED(5.6, "DaySequenceCollection is deprecated in favor of the array property. Please use DaySequenceCollections instead.")
+	UPROPERTY()
 	TObjectPtr<UDaySequenceCollectionAsset> DaySequenceCollection;
+
+	UPROPERTY(EditAnywhere, Category="Sequence")
+	TArray<TObjectPtr<UDaySequenceCollectionAsset>> DaySequenceCollections;
 
 	/** User-defined bias to apply to sequences in DaySequenceCollection. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category="Sequence", DisplayName="Collection Bias", meta=(DisplayAfter="DaySequenceCollection"))
@@ -453,14 +533,14 @@ protected:
 	bool bOverrideRunDayCycle;
 
 public:
-	bool GetOverrideInitialTimeOfDay() const;
-	void SetOverrideInitialTimeOfDay(bool bNewOverrideInitialTimeOfDay);
+	UE_API bool GetOverrideInitialTimeOfDay() const;
+	UE_API void SetOverrideInitialTimeOfDay(bool bNewOverrideInitialTimeOfDay);
 
 	// Variant of SetOverrideInitialTimeOfDay that will update TimeOfDayPreview if necessary.
-	void SetOverrideInitialTimeOfDay(bool bNewOverrideInitialTimeOfDay, float OverrideInitialTimeOfDay);
+	UE_API void SetOverrideInitialTimeOfDay(bool bNewOverrideInitialTimeOfDay, float OverrideInitialTimeOfDay);
 
-	bool GetOverrideRunDayCycle() const;
-	void SetOverrideRunDayCycle(bool bNewOverrideRunDayCycle);
+	UE_API bool GetOverrideRunDayCycle() const;
+	UE_API void SetOverrideRunDayCycle(bool bNewOverrideRunDayCycle);
 	
 	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnOverrideInitialTimeOfDayChanged, bool, float);
 	FOnOverrideInitialTimeOfDayChanged OnOverrideInitialTimeOfDayChanged;
@@ -489,7 +569,7 @@ protected:
 #endif
 
 	/** Whether or not to run a day cycle. If this is unchecked the day cycle will remain fixed at the time specified by the Initial Time setting */
-	UPROPERTY(EditAnywhere, Category = RuntimeDayCycle)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Setter = SetRunDayCycle, Getter = GetRunDayCycle, Category = RuntimeDayCycle)
 	bool bRunDayCycle;
 
 	UPROPERTY(EditAnywhere, replicated, BlueprintReadWrite, Category = RuntimeDayCycle, meta=(InlineEditConditionToggle))
@@ -509,6 +589,12 @@ protected:
 	
 	TSharedPtr<UE::DaySequence::FStaticTimeManager> StaticTimeManager;
 
+	UPROPERTY(EditAnywhere, Category = RuntimeDayCycle)
+	EDaySequenceStaticTimeMode StaticTimeMode = EDaySequenceStaticTimeMode::RootTimeWarp;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UDaySequenceCameraModifierManager> CameraModifierManager;
+	
 #if WITH_EDITORONLY_DATA
 	/**
 	 * Blueprint exposed delegate invoked when the TimeOfDayPreview property
@@ -520,8 +606,13 @@ protected:
 #endif //WITH_EDITORONLY_DATA
 
 #if WITH_EDITOR
+	struct FUpdateRootSequenceState
+	{
+		bool bUpdate = false;
+		EUpdateRootSequenceMode Mode = EUpdateRootSequenceMode::Update;
+	};
 	/** When true, the root sequence will be updated on next Tick. */
-	bool bUpdateRootSequenceOnTick = false;
+	FUpdateRootSequenceState UpdateRootSequenceOnTickState = FUpdateRootSequenceState{false, EUpdateRootSequenceMode::Update};
 #endif
 
 	FOnRootSequenceChanged OnPreRootSequenceChanged;
@@ -534,14 +625,14 @@ protected:
 
 	/** Starts a timer that will broadcast OnDaySequenceUpdate when the sequence player is paused. */
 	UFUNCTION()
-	void StartDaySequenceUpdateTimer();
+	UE_API void StartDaySequenceUpdateTimer();
 
 	/** Stops the timer that was started by DaySequenceUpdateTimerHandle. */
 	UFUNCTION()
-	void StopDaySequenceUpdateTimer();
+	UE_API void StopDaySequenceUpdateTimer();
 	
 #if DAY_SEQUENCE_ENABLE_DRAW_DEBUG
-	void OnShowDebugInfo(AHUD* HUD, UCanvas* Canvas, const FDebugDisplayInfo& DisplayInfo, float& YL, float& YPos);
+	UE_API void OnShowDebugInfo(AHUD* HUD, UCanvas* Canvas, const FDebugDisplayInfo& DisplayInfo, float& YL, float& YPos);
 
 	// The keys in this map are debug categories. When a debug entry is registered, it is is added
 	// to the array corresponding to the category it specified when registering. When OnShowDebugInfo is called on this
@@ -558,7 +649,12 @@ protected:
 
 	TArray<UMovieSceneSubSection*> SubSections;
 	
+	TMap<FMovieSceneSequenceID, TMap<FGuid, TFunction<bool(TArray<UObject*, TInlineAllocator<1>>&)>>> BindingResolveFunctions;
+	
 	UPROPERTY(Transient)
 	TMap<TSubclassOf<UDaySequenceConditionTag>, TObjectPtr<UDaySequenceConditionTag>> TrackConditionMap;
 };
 
+ENUM_CLASS_FLAGS(ADaySequenceActor::EUpdateRootSequenceMode);
+
+#undef UE_API

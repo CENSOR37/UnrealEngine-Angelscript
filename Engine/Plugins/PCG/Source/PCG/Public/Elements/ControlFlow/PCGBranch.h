@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #pragma once
 
-#include "PCGSettings.h"
+#include "PCGControlFlow.h"
 
 #include "PCGBranch.generated.h"
 
@@ -9,7 +9,7 @@
  * Routes input data to one of two outputs, based on a boolean condition.
  */
 UCLASS(BlueprintType, ClassGroup = (Procedural), meta=(Keywords = "if bool switch"))
-class UPCGBranchSettings : public UPCGSettings
+class UPCGBranchSettings : public UPCGControlFlowSettings
 {
 	GENERATED_BODY()
 
@@ -44,4 +44,6 @@ class FPCGBranchElement : public IPCGElement
 {
 protected:
 	virtual bool ExecuteInternal(FPCGContext* Context) const override;
+	virtual bool SupportsGPUResidentData(FPCGContext* InContext) const override { return true; }
+	virtual bool SupportsBasePointDataInputs(FPCGContext* InContext) const { return true; }
 };

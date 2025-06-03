@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "MuT/ErrorLog.h"
 #include "MuR/Ptr.h"
 #include "MuR/RefCounted.h"
 #include "MuR/Image.h"
@@ -14,27 +15,27 @@ namespace mu
 {
     // Forward declarations
     class Compiler;
-    typedef Ptr<Compiler> CompilerPtr;
-    typedef Ptr<const Compiler> CompilerPtrConst;
-
-    class Model;
-    using ModelPtr=Ptr<Model>;
-    using ModelPtrConst=Ptr<const Model>;
+    class FModel;
 
     class Transform;
     using TransformPtr=Ptr<Transform>;
     using TransformPtrConst=Ptr<const Transform>;
 
-    class ErrorLog;
-    using ErrorLogPtr=Ptr<ErrorLog>;
-    using ErrorLogPtrConst=Ptr<const ErrorLog>;
-
     class Node;
     class NodeTransformedObject;
 
-	typedef TFunction<UE::Tasks::FTask(int32, TSharedPtr<Ptr<Image>>, bool)> FReferencedResourceFunc;
+	/** Arguments are Texture ID, output generated texture and a "run immediately" flag. */
+	typedef TFunction<UE::Tasks::FTask(int32, TSharedPtr<TSharedPtr<FImage>>, bool)> FReferencedImageResourceFunc;
 
-    //! \brief Options used to compile the models with a compiler.
+	/** Arguments are 
+	* - Mesh ID, 
+	* - optional morph name, 
+	* - output generated mesh 
+	* - "run immediately" flag. 
+	*/
+	typedef TFunction<UE::Tasks::FTask(int32, const FString&, TSharedPtr<TSharedPtr<FMesh>>, bool)> FReferencedMeshResourceFunc;
+
+    /** Options used to compile the models with a compiler. */
     class MUTABLETOOLS_API CompilerOptions : public RefCounted
     {
     public:
@@ -57,15 +58,12 @@ namespace mu
         //!
         void SetIgnoreStates( bool bIgnore );
 
-		/** Enable concurrent compilation. It's faster, but uses more CPU and memory. */
-		void SetUseConcurrency(bool bEnabled);
-
         //! If enabled, the disk will be used as temporary memory. This will make the compilation
         //! process very slow, but will be able to compile very large models.
         void SetUseDiskCache( bool bEnabled );
 
 		//! Set the quality for the image compression algorithms. The level value is used internally
-		//! with System::SetImagecompressionQuality
+		//! with FSystem::SetImagecompressionQuality
 		void SetImageCompressionQuality(int32 Quality);
 
 		/** Set the image tiling strategy :
@@ -83,7 +81,10 @@ namespace mu
 		void SetImagePixelFormatOverride(const FImageOperator::FImagePixelFormatFunc&);
 
 		/** */
-		void SetReferencedResourceCallback(const FReferencedResourceFunc&);
+		void SetReferencedResourceCallback(const FReferencedImageResourceFunc&, const FReferencedMeshResourceFunc&);
+
+        void SetDisableImageGeneration(bool bDisabled);
+        void SetDisableMeshGeneration(bool bDisabled);
 
         //! Different data packing strategies
         enum class TextureLayoutStrategy : uint8
@@ -117,7 +118,7 @@ namespace mu
 
     protected:
 
-        //! Forbidden. Manage with the Ptr<> template.
+        /** Forbidden. Manage with the Ptr<> template. */
         ~CompilerOptions() override;
 
     private:
@@ -130,67 +131,9 @@ namespace mu
     //!
     struct FStateOptimizationOptions
     {
-		uint8 FirstLOD = 0;
 		uint8 NumExtraLODsToBuildAfterFirstLOD = 0;
 		bool bOnlyFirstLOD = false;
 		ETextureCompressionStrategy TextureCompressionStrategy = ETextureCompressionStrategy::None;
-
-        void Serialise( OutputArchive& arch ) const
-        {
-            const int32_t ver = 4;
-            arch << ver;
-
-			arch << FirstLOD;
-			arch << bOnlyFirstLOD;
-            arch << TextureCompressionStrategy;
-			arch << NumExtraLODsToBuildAfterFirstLOD;
-        }
-
-
-        void Unserialise( InputArchive& arch )
-        {
-            int32_t ver = 0;
-            arch >> ver;
-			check(ver <= 4);
-
-			if (ver >= 2)
-			{
-				arch >> FirstLOD;
-			}
-			else
-			{
-				FirstLOD = 0;
-			}
-
-            arch >> bOnlyFirstLOD;
-
-			if (ver >= 4)
-			{
-				arch >> TextureCompressionStrategy;
-			}
-			else
-			{
-				bool bAvoidRuntimeCompression;
-				arch >> bAvoidRuntimeCompression;
-				TextureCompressionStrategy = bAvoidRuntimeCompression ? ETextureCompressionStrategy::DontCompressRuntime : ETextureCompressionStrategy::None;
-			}
-
-			if (ver == 3)
-			{
-				int32 OldNumExtraLODsToBuildAfterFirstLOD;
-				arch >> OldNumExtraLODsToBuildAfterFirstLOD;
-				NumExtraLODsToBuildAfterFirstLOD = OldNumExtraLODsToBuildAfterFirstLOD;
-			}
-			else if (ver >= 4)
-			{
-				arch >> NumExtraLODsToBuildAfterFirstLOD;
-			}
-			else
-			{
-				NumExtraLODsToBuildAfterFirstLOD = 0;
-			}
-
-		}
     };
 
 
@@ -208,25 +151,22 @@ namespace mu
 	};
 
 	
-    //! This utility class compiles two types of expressions: models and transforms.
-    //! Model expressions are compiled into run-time usable objects.
-    //! Transform expressions are compiled into Transform objects than can be applied to Model
-    //! expressions.
+    /** */
     class MUTABLETOOLS_API Compiler : public RefCounted
     {
     public:
 
-        Compiler( Ptr<CompilerOptions> Options=nullptr );
+        Compiler( Ptr<CompilerOptions> Options, TFunction<void()>& InWaitCallback );
 
         //! Compile the expression into a run-time model.
-		TSharedPtr<Model> Compile( const Ptr<Node>& pNode );
+		TSharedPtr<FModel> Compile( const Ptr<Node>& pNode );
 
         //! Return the log of messages of all the compile operations executed so far.
-        ErrorLogPtrConst GetLog() const;
+        TSharedPtr<FErrorLog> GetLog() const;
 
     protected:
 
-        //! Forbidden. Manage with the Ptr<> template.
+        /** Forbidden. Manage with the Ptr<> template. */
         ~Compiler();
 
     private:

@@ -6,8 +6,10 @@
 #include "UObject/ObjectMacros.h"
 #include "PhysicsEngine/ConvexElem.h"
 #include "PhysicsEngine/LevelSetElem.h"
+#include "PhysicsEngine/MLLevelSetElem.h"
 #include "PhysicsEngine/BoxElem.h"
 #include "PhysicsEngine/SkinnedLevelSetElem.h"
+#include "PhysicsEngine/SkinnedTriangleMeshElem.h"
 #include "PhysicsEngine/SphereElem.h"
 #include "PhysicsEngine/SphylElem.h"
 #include "PhysicsEngine/TaperedCapsuleElem.h"
@@ -43,6 +45,12 @@ struct FKAggregateGeom
 	UPROPERTY(EditAnywhere, editfixedsize, Category = "Aggregate Geometry", meta = (DisplayName = "(Experimental) Skinned Level Sets", TitleProperty = "Name"), Experimental)
 	TArray<FKSkinnedLevelSetElem> SkinnedLevelSetElems;
 
+	UPROPERTY(EditAnywhere, editfixedsize, Category = "Aggregate Geometry", meta = (DisplayName = "(Experimental) ML Level Sets", TitleProperty = "Name"), Experimental)
+	TArray<FKMLLevelSetElem> MLLevelSetElems;
+
+	UPROPERTY(EditAnywhere, editfixedsize, Category = "Aggregate Geometry", meta = (DisplayName = "(Experimental) Skinned Triangle Meshes", TitleProperty = "Name"), Experimental)
+	TArray<FKSkinnedTriangleMeshElem> SkinnedTriangleMeshElems;
+
 	FKAggregateGeom()
 		: RenderInfoPtr(nullptr)
 	{
@@ -63,53 +71,188 @@ struct FKAggregateGeom
 
 	int32 GetElementCount() const
 	{
-		return SphereElems.Num() + SphylElems.Num() + BoxElems.Num() + ConvexElems.Num() + TaperedCapsuleElems.Num() + LevelSetElems.Num() + SkinnedLevelSetElems.Num();
+		return SphereElems.Num() + SphylElems.Num() + BoxElems.Num() + ConvexElems.Num() + TaperedCapsuleElems.Num() + LevelSetElems.Num() + SkinnedLevelSetElems.Num() + MLLevelSetElems.Num() + SkinnedTriangleMeshElems.Num();
 	}
 
 	ENGINE_API int32 GetElementCount(EAggCollisionShape::Type Type) const;
 
-	SIZE_T GetAllocatedSize() const { return SphereElems.GetAllocatedSize() + SphylElems.GetAllocatedSize() + BoxElems.GetAllocatedSize() + ConvexElems.GetAllocatedSize() + TaperedCapsuleElems.GetAllocatedSize() + LevelSetElems.GetAllocatedSize() + SkinnedLevelSetElems.GetAllocatedSize(); }
+	SIZE_T GetAllocatedSize() const { return SphereElems.GetAllocatedSize() + SphylElems.GetAllocatedSize() + BoxElems.GetAllocatedSize() + ConvexElems.GetAllocatedSize() + TaperedCapsuleElems.GetAllocatedSize() + LevelSetElems.GetAllocatedSize() + SkinnedLevelSetElems.GetAllocatedSize() + MLLevelSetElems.GetAllocatedSize() + SkinnedTriangleMeshElems.GetAllocatedSize(); }
 
 	FKShapeElem* GetElement(const EAggCollisionShape::Type Type, const int32 Index)
 	{
 		switch (Type)
 		{
 		case EAggCollisionShape::Sphere:
-			if (ensure(SphereElems.IsValidIndex(Index))) { return &SphereElems[Index]; }
+			if (ensure(SphereElems.IsValidIndex(Index)))
+			{
+				return &SphereElems[Index];
+			}
+			break;
 		case EAggCollisionShape::Box:
-			if (ensure(BoxElems.IsValidIndex(Index))) { return &BoxElems[Index]; }
+			if (ensure(BoxElems.IsValidIndex(Index)))
+			{
+				return &BoxElems[Index];
+			}
+			break;
 		case EAggCollisionShape::Sphyl:
-			if (ensure(SphylElems.IsValidIndex(Index))) { return &SphylElems[Index]; }
+			if (ensure(SphylElems.IsValidIndex(Index)))
+			{
+				return &SphylElems[Index];
+			}
+			break;
 		case EAggCollisionShape::Convex:
-			if (ensure(ConvexElems.IsValidIndex(Index))) { return &ConvexElems[Index]; }
+			if (ensure(ConvexElems.IsValidIndex(Index)))
+			{
+				return &ConvexElems[Index];
+			}
+			break;
 		case EAggCollisionShape::TaperedCapsule:
-			if (ensure(TaperedCapsuleElems.IsValidIndex(Index))) { return &TaperedCapsuleElems[Index]; }
+			if (ensure(TaperedCapsuleElems.IsValidIndex(Index)))
+			{
+				return &TaperedCapsuleElems[Index];
+			}
+			break;
 		case EAggCollisionShape::LevelSet:
-			if (ensure(LevelSetElems.IsValidIndex(Index))) { return &LevelSetElems[Index]; }
+			if (ensure(LevelSetElems.IsValidIndex(Index)))
+			{
+				return &LevelSetElems[Index];
+			}
+			break;
 		case EAggCollisionShape::SkinnedLevelSet:
-			if (ensure(SkinnedLevelSetElems.IsValidIndex(Index))) { return &SkinnedLevelSetElems[Index]; }
+			if (ensure(SkinnedLevelSetElems.IsValidIndex(Index)))
+			{
+				return &SkinnedLevelSetElems[Index];
+			}
+			break;
+		case EAggCollisionShape::MLLevelSet:
+			if (ensure(MLLevelSetElems.IsValidIndex(Index)))
+			{
+				return &MLLevelSetElems[Index];
+			}
+			break;
+		case EAggCollisionShape::SkinnedTriangleMesh:
+			if (ensure(SkinnedTriangleMeshElems.IsValidIndex(Index)))
+			{
+				return &SkinnedTriangleMeshElems[Index];
+			}
+			break;
 		default:
 			ensure(false);
-			return nullptr;
 		}
+		return nullptr;
+	}
+
+	const FKShapeElem* GetElement(const EAggCollisionShape::Type Type, const int32 Index) const
+	{
+		switch (Type)
+		{
+		case EAggCollisionShape::Sphere:
+			if (ensure(SphereElems.IsValidIndex(Index)))
+			{
+				return &SphereElems[Index];
+			}
+			break;
+		case EAggCollisionShape::Box:
+			if (ensure(BoxElems.IsValidIndex(Index)))
+			{
+				return &BoxElems[Index];
+			}
+			break;
+		case EAggCollisionShape::Sphyl:
+			if (ensure(SphylElems.IsValidIndex(Index)))
+			{
+				return &SphylElems[Index];
+			}
+			break;
+		case EAggCollisionShape::Convex:
+			if (ensure(ConvexElems.IsValidIndex(Index)))
+			{
+				return &ConvexElems[Index];
+			}
+			break;
+		case EAggCollisionShape::TaperedCapsule:
+			if (ensure(TaperedCapsuleElems.IsValidIndex(Index)))
+			{
+				return &TaperedCapsuleElems[Index];
+			}
+			break;
+		case EAggCollisionShape::LevelSet:
+			if (ensure(LevelSetElems.IsValidIndex(Index)))
+			{
+				return &LevelSetElems[Index];
+			}
+			break;
+		case EAggCollisionShape::SkinnedLevelSet:
+			if (ensure(SkinnedLevelSetElems.IsValidIndex(Index)))
+			{
+				return &SkinnedLevelSetElems[Index];
+			}
+			break;
+		case EAggCollisionShape::MLLevelSet:
+			if (ensure(MLLevelSetElems.IsValidIndex(Index)))
+			{
+				return &MLLevelSetElems[Index];
+			}
+			break;
+		case EAggCollisionShape::SkinnedTriangleMesh:
+			if (ensure(SkinnedTriangleMeshElems.IsValidIndex(Index)))
+			{
+				return &SkinnedTriangleMeshElems[Index];
+			}
+			break;
+		default:
+			ensure(false);
+		}
+		return nullptr;
 	}
 
 	FKShapeElem* GetElement(const int32 InIndex)
 	{
 		int Index = InIndex;
-		if (Index < SphereElems.Num()) { return &SphereElems[Index]; }
+		if (SphereElems.IsValidIndex(Index))
+		{
+			return &SphereElems[Index];
+		}
 		Index -= SphereElems.Num();
-		if (Index < BoxElems.Num()) { return &BoxElems[Index]; }
+		if (BoxElems.IsValidIndex(Index))
+		{
+			return &BoxElems[Index];
+		}
 		Index -= BoxElems.Num();
-		if (Index < SphylElems.Num()) { return &SphylElems[Index]; }
+		if (SphylElems.IsValidIndex(Index))
+		{
+			return &SphylElems[Index];
+		}
 		Index -= SphylElems.Num();
-		if (Index < ConvexElems.Num()) { return &ConvexElems[Index]; }
+		if (ConvexElems.IsValidIndex(Index))
+		{
+			return &ConvexElems[Index];
+		}
 		Index -= ConvexElems.Num();
-		if (Index < TaperedCapsuleElems.Num()) { return &TaperedCapsuleElems[Index]; }
+		if (TaperedCapsuleElems.IsValidIndex(Index))
+		{
+			return &TaperedCapsuleElems[Index];
+		}
 		Index -= TaperedCapsuleElems.Num();
-		if (Index < LevelSetElems.Num()) { return &LevelSetElems[Index]; }
+		if (LevelSetElems.IsValidIndex(Index))
+		{
+			return &LevelSetElems[Index];
+		}
 		Index -= LevelSetElems.Num();
-		if (Index < SkinnedLevelSetElems.Num()) { return &SkinnedLevelSetElems[Index]; }
+		if (SkinnedLevelSetElems.IsValidIndex(Index))
+		{
+			return &SkinnedLevelSetElems[Index];
+		}
+		Index -= SkinnedLevelSetElems.Num();
+		if (MLLevelSetElems.IsValidIndex(Index))
+		{
+			return &MLLevelSetElems[Index];
+		}
+		Index -= MLLevelSetElems.Num();
+		if (SkinnedTriangleMeshElems.IsValidIndex(Index))
+		{
+			return &SkinnedTriangleMeshElems[Index];
+		}
 		ensure(false);
 		return nullptr;
 	}
@@ -117,19 +260,50 @@ struct FKAggregateGeom
 	const FKShapeElem* GetElement(const int32 InIndex) const
 	{
 		int Index = InIndex;
-		if (Index < SphereElems.Num()) { return &SphereElems[Index]; }
+		if (SphereElems.IsValidIndex(Index))
+		{
+			return &SphereElems[Index];
+		}
 		Index -= SphereElems.Num();
-		if (Index < BoxElems.Num()) { return &BoxElems[Index]; }
+		if (BoxElems.IsValidIndex(Index))
+		{
+			return &BoxElems[Index];
+		}
 		Index -= BoxElems.Num();
-		if (Index < SphylElems.Num()) { return &SphylElems[Index]; }
+		if (SphylElems.IsValidIndex(Index))
+		{
+			return &SphylElems[Index];
+		}
 		Index -= SphylElems.Num();
-		if (Index < ConvexElems.Num()) { return &ConvexElems[Index]; }
+		if (ConvexElems.IsValidIndex(Index))
+		{
+			return &ConvexElems[Index];
+		}
 		Index -= ConvexElems.Num();
-		if (Index < TaperedCapsuleElems.Num()) { return &TaperedCapsuleElems[Index]; }
+		if (TaperedCapsuleElems.IsValidIndex(Index))
+		{
+			return &TaperedCapsuleElems[Index];
+		}
 		Index -= TaperedCapsuleElems.Num();
-		if (Index < LevelSetElems.Num()) { return &LevelSetElems[Index]; }
+		if (LevelSetElems.IsValidIndex(Index))
+		{
+			return &LevelSetElems[Index];
+		}
 		Index -= LevelSetElems.Num();
-		if (Index < SkinnedLevelSetElems.Num()) { return &SkinnedLevelSetElems[Index]; }
+		if (SkinnedLevelSetElems.IsValidIndex(Index))
+		{
+			return &SkinnedLevelSetElems[Index];
+		}
+		Index -= SkinnedLevelSetElems.Num();
+		if (MLLevelSetElems.IsValidIndex(Index))
+		{
+			return &MLLevelSetElems[Index];
+		}
+		Index -= MLLevelSetElems.Num();
+		if (SkinnedTriangleMeshElems.IsValidIndex(Index))
+		{
+			return &SkinnedTriangleMeshElems[Index];
+		}
 		ensure(false);
 		return nullptr;
 	}
@@ -161,6 +335,14 @@ struct FKAggregateGeom
 			return FoundLevelSetElem;
 		}
 		else if (const FKShapeElem* FoundSkinnedLevelSetElem = GetElementByName<FKSkinnedLevelSetElem>(MakeArrayView(SkinnedLevelSetElems), InName))
+		{
+			return FoundSkinnedLevelSetElem;
+		}
+		else if (const FKShapeElem* FoundMLLevelSetElem = GetElementByName<FKMLLevelSetElem>(MakeArrayView(MLLevelSetElems), InName))
+		{
+			return FoundMLLevelSetElem;
+		}
+		else if (const FKShapeElem* FoundSkinnedTriangleMeshElem = GetElementByName<FKSkinnedTriangleMeshElem>(MakeArrayView(SkinnedTriangleMeshElems), InName))
 		{
 			return FoundSkinnedLevelSetElem;
 		}
@@ -219,6 +401,18 @@ struct FKAggregateGeom
 			return FoundIndex + StartIndex;
 		}
 
+		FoundIndex = GetElementIndexByName<FKMLLevelSetElem>(MakeArrayView(MLLevelSetElems), InName);
+		if (FoundIndex != INDEX_NONE)
+		{
+			return FoundIndex + StartIndex;
+		}
+
+		FoundIndex = GetElementIndexByName<FKSkinnedTriangleMeshElem>(MakeArrayView(SkinnedTriangleMeshElems), InName);
+		if (FoundIndex != INDEX_NONE)
+		{
+			return FoundIndex + StartIndex;
+		}
+
 		return INDEX_NONE;
 	}
 
@@ -239,6 +433,8 @@ struct FKAggregateGeom
 		CleanUp(TaperedCapsuleElems);
 		CleanUp(LevelSetElems);
 		CleanUp(SkinnedLevelSetElems);
+		CleanUp(MLLevelSetElems);
+		CleanUp(SkinnedTriangleMeshElems);
 
 		FreeRenderInfo();
 	}
@@ -253,7 +449,8 @@ struct FKAggregateGeom
 		TaperedCapsuleElems.Empty();
 		LevelSetElems.Empty();
 		SkinnedLevelSetElems.Empty();
-
+		MLLevelSetElems.Empty();
+		SkinnedTriangleMeshElems.Empty();
 		FreeRenderInfo();
 	}
 
@@ -298,6 +495,8 @@ private:
 		TaperedCapsuleElems = Other.TaperedCapsuleElems;
 		LevelSetElems = Other.LevelSetElems;
 		SkinnedLevelSetElems = Other.SkinnedLevelSetElems;
+		MLLevelSetElems = Other.MLLevelSetElems;
+		SkinnedTriangleMeshElems = Other.SkinnedTriangleMeshElems;
 	}
 
 	template <class T>

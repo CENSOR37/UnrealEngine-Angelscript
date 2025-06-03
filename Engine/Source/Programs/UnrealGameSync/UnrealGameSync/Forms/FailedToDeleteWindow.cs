@@ -1,10 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-using System.Windows.Forms;
-
 namespace UnrealGameSync
 {
-	public partial class FailedToDeleteWindow : Form
+	public partial class FailedToDeleteWindow : ThemedForm
 	{
 		public FailedToDeleteWindow()
 		{

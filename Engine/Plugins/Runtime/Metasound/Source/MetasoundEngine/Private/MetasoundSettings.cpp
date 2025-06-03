@@ -289,7 +289,7 @@ TArray<FGuid> UMetaSoundSettings::GetCookedTargetPageIDs(FName PlatformName) con
 
 const TArray<FGuid>& UMetaSoundSettings::GetCookedTargetPageIDsInternal(FName PlatformName) const
 {
-	if (PlatformName != CookPlatformTargetPage)
+	if ((PlatformName != CookPlatformTargetPage) || (PlatformName.IsNone() && CookPlatformTargetPageIDs.IsEmpty()))
 	{
 		CookPlatformTargetPage = PlatformName;
 		CookPlatformTargetPageIDs.Reset();
@@ -318,7 +318,10 @@ const TArray<FGuid>& UMetaSoundSettings::GetCookedTargetPageIDsInternal(FName Pl
 		if (CookPlatformTargetPageIDs.IsEmpty())
 		{
 #if WITH_EDITOR
-			const bool bCanTargetDefault = DefaultPageSettings.CanTarget.GetValueForPlatform(PlatformName);
+			// Allow default page to be a target if no platform name is provided.
+			// This can occur when generating reflection code for a MetaSound
+			// in a cloud cooker. 
+			const bool bCanTargetDefault = PlatformName.IsNone() || DefaultPageSettings.CanTarget.GetValueForPlatform(PlatformName);
 #else // !WITH_EDITOR
 			const bool bCanTargetDefault = DefaultPageSettings.CanTarget.GetValue();
 #endif // !WITH_EDITOR
@@ -371,12 +374,12 @@ const FMetaSoundPageSettings& UMetaSoundSettings::GetTargetPageSettings() const
 
 	// Shouldn't hit this, but if for some reason the target page is in a bad state,
 	// try and return any page setting set as a valid target.
-	for (const FMetaSoundPageSettings& Setting : PageSettings)
+	if (PageSettings.Num() > 0)
 	{
 #if !NO_LOGGING
-		WarnIfUninitialized(Setting);
+		WarnIfUninitialized(PageSettings[0]);
 #endif // !NO_LOGGING
-		return Setting;
+		return PageSettings[0];
 	}
 
 #if !NO_LOGGING

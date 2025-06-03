@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "UObject/Class.h"
+#include "Internationalization/Regex.h"
 
 #include "ValidatorDefinition.generated.h"
 
@@ -23,6 +24,18 @@ enum class ETaskArea : uint8
 ENUM_CLASS_FLAGS(ETaskArea)
 
 USTRUCT()
+struct FPathPerExtension
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FString Extension;
+	
+	UPROPERTY()
+	FString Path;
+};
+
+USTRUCT()
 struct FValidatorDefinition
 {
 	GENERATED_BODY()
@@ -35,7 +48,13 @@ struct FValidatorDefinition
 	///
 	UPROPERTY()
 	FString Type;
-	
+
+	///
+	///	If true, this validator will be disabled and not loaded, useful for config overriding a parent validator
+	/// 
+	UPROPERTY()
+	bool bIsDisabled = false;
+
 	/// 
 	/// Whether the validator is required to allow submission or not, a failing required validation will always block submission
 	/// 
@@ -61,17 +80,61 @@ struct FValidatorDefinition
 	FString CustomName;
 
 	///
+	/// Regex to test paths to check if this validator should be applied
+	/// Replaces IncludeFilesWithExtension & IncludeFilesInDirectory
+	/// 
+	UPROPERTY()
+	FString AppliesToCLRegex;
+
+	///
+	/// Optional message to print when the validator doesn't apply to CL to give more context to AppliesToCLRegex
+	/// 
+	UPROPERTY()
+	FString NotApplicableToCLMessage;
+
+	///
+	/// DEPRECATED: USE AppliesToCLRegex
 	/// Files with any of these extensions will be included
 	/// 
 	UPROPERTY()
 	TArray<FString> IncludeFilesWithExtension;
 
 	///
+	/// DEPRECATED: USE AppliesToCLRegex
 	///	Only run this validator for files under this directory
 	/// 
 	UPROPERTY()
 	FString IncludeFilesInDirectory;
+	
 
+	///
+	/// Only run this validator for files with this extension under these directories
+	/// 
+	/// If given, will be used INSTEAD OF IncludeFilesInDirectory for that extension. 
+	/// Multiple entries are taken as an OR
+	/// Extensions must start with a dot. Only exact matches with the full extension will work (i.e. "filename.foo.bar" WILL NOT match ".bar")
+	/// Paths given must be absolute (i.e. start at $(root) ) and are taken as a prefix (i.e. will match any nested subfolders)
+	/// (both extensions and path prefix matches are case insensitive)
+	/// 
+	/// Use as an alternative to AppliesToCLRegex (alongside IncludeFilesInDirectory and IncludeFilesWithExtension) for a human readable finer grained control of which files to select
+	/// 
+	UPROPERTY()
+	TArray<FPathPerExtension> IncludeFilesInDirectoryPerExtension;
+
+	///
+	/// Wildcard pattern: only apply this validator to files/path which the specified pattern is matched at any level in the parent hierarchy
+	/// i.e: *.uproject -> validator will only include files/paths with a uproject in their parent folder structure
+	/// 
+	UPROPERTY()
+	FString RequireFileInHierarchy;
+
+	///
+	/// Wildcard pattern: Opposite of RequireFileInHierarchy this validator will not apply to files that the pattern is matched at any level in the parent hierarchy
+	/// i.e: *.uproject -> validator will never include files/paths with a uproject in their parent folder structure
+	/// 
+	UPROPERTY()
+	FString ExcludeWhenFileInHierarchy;
+	
 	///
 	///	This text will be added to the description if this validation passes
 	/// 
@@ -107,12 +170,6 @@ struct FValidatorDefinition
 	/// 
 	UPROPERTY()
 	TArray<FName> ExecutionBlockGroups;
-	
-	///
-	///	Name of the UI Section this Validator is part of
-	/// 
-	UPROPERTY()
-	FName UIGroup;
 
 	///
 	///	If this Validator runs on files marked for delete
@@ -164,6 +221,9 @@ struct FValidatorRunExecutableDefinition : public FValidatorDefinition
 	
 	UPROPERTY()
 	bool bLaunchReallyHidden = true;
+
+	UPROPERTY()
+	bool bValidateExecutableExists = true;
 
 	///
 	///	Path to the executable that this validator runs
@@ -241,11 +301,16 @@ struct FValidatorRunExecutableDefinition : public FValidatorDefinition
 	UPROPERTY()
 	FString RegexErrorParsing = TEXT("^(?!.*(?:Display: |Warning: |Log: )).*( error |error:).*$");
 
+	TSharedPtr<FRegexPattern> BuiltRegexError;
+
 	///
 	///	Regex for identifying warnings from the output of a process
 	/// 
 	UPROPERTY()
 	FString RegexWarningParsing = TEXT("^(?!.*(?:Display: |Log: ).*( warning |warning:).*$");
+
+	TSharedPtr<FRegexPattern> BuiltRegexWarning;
+
 };
 
 
@@ -290,6 +355,41 @@ struct FUBTValidatorDefinition : public FValidatorRunExecutableDefinition
 	UPROPERTY()
 	bool bUseStaticAnalyser = false;
 };
+
+USTRUCT()
+struct FPackageDataValidatorDefinition : public FValidatorDefinition
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	TArray<FString> ExcludedExtensions;
+};
+
+USTRUCT()
+struct FJsonValidatorDefinition : public FValidatorDefinition
+{
+	GENERATED_BODY()
+
+	///
+	/// Parse the lines of the json and do not include the ones that match this regex (for custom parsing)
+	/// 
+	UPROPERTY()
+	FString RegexLineExclusion;
+};
+
+
+USTRUCT()
+struct FPreflightValidatorDefinition : public FValidatorDefinition
+{
+	GENERATED_BODY()
+
+	///
+	/// The maximum hours since completion that a preflight can be accepted as a success
+	/// 
+	UPROPERTY()
+	int32 MaxPreflightAgeInHours = 12;
+};
+
 
 USTRUCT()
 struct FVirtualizationToolDefinition : public FValidatorRunExecutableDefinition

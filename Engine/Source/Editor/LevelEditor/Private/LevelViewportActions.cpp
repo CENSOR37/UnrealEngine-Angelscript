@@ -16,8 +16,12 @@
 #include "VirtualShadowMapVisualizationData.h"
 #include "Bookmarks/BookmarkUI.h"
 #include "UnrealEdGlobals.h"
+#include "Camera/CameraActor.h"
+#include "Styling/SlateIconFinder.h"
 
 #define LOCTEXT_NAMESPACE "LevelViewportActions"
+
+UE_DEFINE_COMMANDS_TLS(FLevelViewportCommands)
 
 FLevelViewportCommands::FOnNewStatCommandAdded FLevelViewportCommands::NewStatCommandDelegate;
 
@@ -37,7 +41,13 @@ void FLevelViewportCommands::RegisterCommands()
 {
 	UI_COMMAND( ToggleMaximize, "Maximize Viewport", "Toggles the Maximize state of the current viewport", EUserInterfaceActionType::ToggleButton, FInputChord() );
 	UI_COMMAND( ToggleGameView, "Game View", "Toggles game view.  Game view shows the scene as it appears in game", EUserInterfaceActionType::ToggleButton, FInputChord( EKeys::G ) );
-	UI_COMMAND( ToggleImmersive, "Immersive Mode", "Switches this viewport between immersive mode and regular mode", EUserInterfaceActionType::ToggleButton, PLATFORM_MAC ? FInputChord( EModifierKey::Control, EKeys::F11 ) : FInputChord( EKeys::F11 ) );
+	UI_COMMAND(
+		ToggleImmersive,
+		"Immersive View",
+		"Switches this viewport between immersive view and regular view",
+		EUserInterfaceActionType::ToggleButton,
+		PLATFORM_MAC ? FInputChord(EModifierKey::Control, EKeys::F11) : FInputChord(EKeys::F11)
+	);
 	UI_COMMAND(ToggleSidebarAllTabs, "Sidebar All Tabs", "Moves all tabs except the level editor to a sidebar or restores any previous state before if all tabs are already sidebared", EUserInterfaceActionType::ToggleButton, FInputChord(EKeys::F10));
 
 	UI_COMMAND( HighResScreenshot, "High Resolution Screenshot...", "Opens the control panel for high resolution screenshots", EUserInterfaceActionType::Button, FInputChord() );
@@ -62,16 +72,39 @@ void FLevelViewportCommands::RegisterCommands()
 	UI_COMMAND( ViewportConfig_FourPanesBottom, "Layout Four Panes (one bottom, three top)", "Changes the viewport arrangement to four panes, one on the bottom, three on the top", EUserInterfaceActionType::ToggleButton, FInputChord() );
 	UI_COMMAND( ViewportConfig_FourPanes2x2, "Layout Four Panes (2x2)", "Changes the viewport arrangement to four panes, in a 2x2 grid", EUserInterfaceActionType::ToggleButton, FInputChord() );
 
-	UI_COMMAND( SetDefaultViewportType, "Default Viewport", "Reconfigures this viewport to the default arrangement", EUserInterfaceActionType::RadioButton, FInputChord() );
+	FUICommandInfo::MakeCommandInfo(
+		AsShared(),
+		SetDefaultViewportType,
+		TEXT("Default Viewport"),
+		LOCTEXT("DefaultViewportLabel", "Default Viewport"),
+		LOCTEXT("DefaultViewport_Tooltip", "Reconfigures this viewport to the default arrangement"),
+		FSlateIconFinder::FindIconForClass(ACameraActor::StaticClass()),
+		EUserInterfaceActionType::RadioButton,
+		FInputChord()
+	);
 
-	UI_COMMAND( ToggleViewportToolbar, "Show Toolbar", "Defines whether a toolbar should be displayed on this viewport", EUserInterfaceActionType::ToggleButton, FInputChord(EModifierKey::Control | EModifierKey::Shift, EKeys::T) );
+	UI_COMMAND( ToggleViewportToolbar, "Show Viewport Toolbar", "Sets the visibility of the viewport toolbar", EUserInterfaceActionType::ToggleButton, FInputChord(EModifierKey::Control | EModifierKey::Shift, EKeys::T) );
 
 	UI_COMMAND( ApplyMaterialToActor, "Apply Material", "Attempts to apply a dropped material to this object", EUserInterfaceActionType::Button, FInputChord() );
 
 	UI_COMMAND( ToggleCinematicPreview, "Allow Cinematic Control", "If enabled, allows cinematic (Sequencer) previews to play in this viewport", EUserInterfaceActionType::ToggleButton, FInputChord() );
+	UI_COMMAND( ToggleAllowConstrainedAspectRatioInPreview, "Constrained Aspect Ratio Preview", "Allows this viewport to have a Constrained Aspect Ratio in Preview", EUserInterfaceActionType::ToggleButton, FInputChord() );
 
 	UI_COMMAND( FindInLevelScriptBlueprint, "Find In Level Script", "Finds references of a selected actor in the level script blueprint", EUserInterfaceActionType::Button, FInputChord(EModifierKey::Control, EKeys::K) );
-	UI_COMMAND( AdvancedSettings, "Advanced Settings...", "Opens the advanced viewport settings", EUserInterfaceActionType::Button, FInputChord());
+	UI_COMMAND(
+		AdvancedSettings,
+		"Open Viewport Preferences...",
+		"Opens the advanced viewport settings",
+		EUserInterfaceActionType::Button,
+		FInputChord()
+	);
+	UI_COMMAND(
+		PlaySettings,
+		"Open Play Preferences...",
+		"Opens the play settings",
+		EUserInterfaceActionType::Button,
+		FInputChord()
+	);
 
 	// Generate a command for each volume class
 	{
@@ -265,7 +298,10 @@ void FLevelViewportCommands::RegisterShowVolumeCommands()
 		if (!FoundVolumeCommand.IsValid())
 		{
 			FText DisplayName;
-			FEngineShowFlags::FindShowFlagDisplayName(VolumeName.ToString(), DisplayName);
+			if (!FEngineShowFlags::FindShowFlagDisplayName(VolumeName.ToString(), DisplayName))
+			{
+				DisplayName = VolumeClasses[VolumeClassIndex]->GetDisplayNameText();
+			}
 
 			FFormatNamedArguments Args;
 			Args.Add(TEXT("ShowFlagName"), DisplayName);

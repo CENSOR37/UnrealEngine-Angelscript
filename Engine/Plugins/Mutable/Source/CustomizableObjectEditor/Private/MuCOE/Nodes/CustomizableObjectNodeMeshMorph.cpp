@@ -4,9 +4,11 @@
 
 #include "Engine/SkeletalMesh.h"
 #include "MuCO/CustomizableObjectCustomVersion.h"
+#include "MuCOE/CustomizableObjectGraph.h"
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
 #include "MuCOE/GraphTraversal.h"
-#include "MuCOE/ICustomizableObjectEditor.h"
+#include "MuCOE/CustomizableObjectMacroLibrary/CustomizableObjectGraphEditorToolkit.h"
+#include "MuCOE/CustomizableObjectMacroLibrary/CustomizableObjectMacroLibrary.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMeshReshapeCommon.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeSkeletalMesh.h"
 
@@ -37,6 +39,9 @@ void UCustomizableObjectNodeMeshMorph::AllocateDefaultPins(UCustomizableObjectNo
 	PinName = TEXT("Factor");
 	UEdGraphPin* FactorPin = CustomCreatePin(EGPD_Input, Schema->PC_Float, FName(*PinName));
 	FactorPin->bDefaultValueIsIgnored = true;
+
+	PinName = TEXT("Morph Target Name");
+	MorphTargetNamePinRef = CustomCreatePin(EGPD_Input, Schema->PC_String, FName(*PinName));
 }
 
 
@@ -119,7 +124,7 @@ void UCustomizableObjectNodeMeshMorph::PinConnectionListChanged(UEdGraphPin* Pin
 
 	if (Pin->Direction == EGPD_Input && Pin->PinName == "Mesh")
 	{
-		TSharedPtr<ICustomizableObjectEditor> Editor = GetGraphEditor();
+		TSharedPtr<FCustomizableObjectGraphEditorToolkit> Editor = GetGraphEditor();
 
 		if (Editor.IsValid())
 		{
@@ -132,6 +137,12 @@ void UCustomizableObjectNodeMeshMorph::PinConnectionListChanged(UEdGraphPin* Pin
 FText UCustomizableObjectNodeMeshMorph::GetTooltipText() const
 {
 	return LOCTEXT("Mesh_Morph_Tooltip", "Changes the weight of a mesh morph target.");
+}
+
+
+UEdGraphPin* UCustomizableObjectNodeMeshMorph::MorphTargetNamePin() const
+{
+	return MorphTargetNamePinRef.Get();
 }
 
 
@@ -150,6 +161,28 @@ void UCustomizableObjectNodeMeshMorph::Serialize(FArchive& Ar)
 		}
 	}
 }
+
+
+bool UCustomizableObjectNodeMeshMorph::CreateStaticStringPinWidget() const
+{
+	return false;
+}
+
+
+void UCustomizableObjectNodeMeshMorph::BackwardsCompatibleFixup(int32 CustomizableObjectCustomVersion)
+{
+	Super::BackwardsCompatibleFixup(CustomizableObjectCustomVersion);
+
+	if (CustomizableObjectCustomVersion == FCustomizableObjectCustomVersion::EnableMutableMacrosNewVersion)
+	{
+		if (!MorphTargetNamePinRef.Get())
+		{
+			FString PinName = TEXT("Morph Target Name");
+			MorphTargetNamePinRef = CustomCreatePin(EGPD_Input, UEdGraphSchema_CustomizableObject::PC_String, FName(*PinName));
+		}
+	}
+}
+
 
 
 #undef LOCTEXT_NAMESPACE

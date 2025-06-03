@@ -53,6 +53,29 @@ enum EDecompressionType : int
 	DTYPE_MAX,
 };
 
+inline const TCHAR* LexToString(const EDecompressionType InType)
+{
+#define CASE_TO_STRING(X) case X: return TEXT(#X);
+	switch(InType)
+	{
+		FOREACH_ENUM_EDECOMPRESSIONTYPE(CASE_TO_STRING);
+		default: break;
+	}
+	return TEXT("Unknown");
+#undef CASE_TO_STRING
+}
+
+/**
+ * Dictates whether to use the CuePoints and Loop Regions from the .wav file or from the waveform editor
+ * Marker transformations during playback
+ */
+UENUM()
+enum class ESoundWaveCuePointOrigin : uint8
+{
+	WaveFile = 0,
+	MarkerTransformation,
+};
+
 /** Precache states */
 enum class ESoundWavePrecacheState
 {
@@ -84,7 +107,7 @@ struct FStreamedAudioChunk
 	int32 AudioDataSize = 0;
 
 	/** Chunk position in samples frames in the stream. (NOTE: != INDEX_NONE will assume the presence of a seektable). */
-	uint32 SeekOffsetInAudioFrames = INDEX_NONE;
+	uint32 SeekOffsetInAudioFrames = uint32(INDEX_NONE);
 
 	/** Bulk data if stored in the package. */
 	FByteBulkData BulkData;
@@ -345,7 +368,7 @@ enum class ESoundAssetCompressionType : uint8
 
 namespace Audio
 {
-	static FName ToName(ESoundAssetCompressionType InDecoderType)
+	inline FName ToName(ESoundAssetCompressionType InDecoderType)
 	{
 		switch (InDecoderType)
 		{
@@ -362,7 +385,7 @@ namespace Audio
 		}
 	}
 
-	static ESoundAssetCompressionType ToSoundAssetCompressionType(EDefaultAudioCompressionType InDefaultCompressionType)
+	inline ESoundAssetCompressionType ToSoundAssetCompressionType(EDefaultAudioCompressionType InDefaultCompressionType)
 	{
 		switch (InDefaultCompressionType)
 		{
@@ -378,47 +401,6 @@ namespace Audio
 		}
 	}
 }
-
-// Struct defining a cue point in a sound wave asset
-USTRUCT(BlueprintType)
-struct FSoundWaveCuePoint
-{
-	GENERATED_USTRUCT_BODY()
-
-	// Unique identifier for the wave cue point
-	UPROPERTY(Category = Info, VisibleAnywhere, BlueprintReadOnly)
-	int32 CuePointID = 0;
-
-	// The label for the cue point
-	UPROPERTY(Category = Info, VisibleAnywhere, BlueprintReadOnly)
-	FString Label;
-
-	// The frame position of the cue point
-	UPROPERTY(Category = Info, VisibleAnywhere, BlueprintReadOnly)
-	int32 FramePosition = 0;
-
-	// The frame length of the cue point (non-zero if it's a region)
-	UPROPERTY(Category = Info, VisibleAnywhere, BlueprintReadOnly)
-	int32 FrameLength = 0;
-
-	bool IsLoopRegion() const { return bIsLoopRegion; }
-
-#if WITH_EDITORONLY_DATA
-	void ScaleFrameValues(float Factor)
-	{
-		FramePosition = FMath::FloorToInt((float)FramePosition * Factor);
-		FrameLength = FMath::FloorToInt((float)FrameLength * Factor);
-	}
-#endif // WITH_EDITORONLY_DATA
-
-	friend class USoundFactory;
-	friend class USoundWave;
-private:
-	// intentionally kept private.
-	// only USoundFactory should modify this value on import
-	UPROPERTY(Category = Info, VisibleAnywhere)
-	bool bIsLoopRegion = false;
-};
 
 struct ISoundWaveClient
 {
@@ -506,6 +488,12 @@ public:
 	/** Filters for the cue points that are _not_ loop regions and returns those as a new array */
 	UFUNCTION(BlueprintCallable, Category = "Audio")
 	ENGINE_API TArray<FSoundWaveCuePoint> GetCuePoints() const;
+	ENGINE_API void SetAllCuePoints(TArray<FSoundWaveCuePoint> InCuePoints) const;
+
+#if WITH_EDITOR
+	ENGINE_API TArray<FSoundWaveCuePoint> GetSoundWaveCuePoints() const;
+	ENGINE_API void SetSoundWaveCuePoints(const TArray<FSoundWaveCuePoint>& InCuePoints);
+#endif //WITH_EDITOR
 
 	/** Filters for the cue points that _are_ loop regions and returns those as a new array */
 	UFUNCTION(BlueprintCallable, Category = "Audio")
@@ -627,6 +615,10 @@ public:
 #if WITH_EDITOR
 	ENGINE_API const FWaveTransformUObjectConfiguration& GetTransformationChainConfig() const;
 	ENGINE_API const FWaveTransformUObjectConfiguration& UpdateTransformations();
+	ENGINE_API TArray<uint8> CreateNewCueData(const char ChunkName[4]);
+	ENGINE_API void OverwriteSoundWaveDataWithTransformationData();
+	ENGINE_API FWaveformTransformationInfo GetWaveformTransformationInfo() const;
+
 #endif
 
 private:
@@ -790,9 +782,15 @@ protected:
 	UPROPERTY(Category = Info, AssetRegistrySearchable, VisibleAnywhere)
 	int32 ImportedSampleRate;
 
-	/** Cue point data parsed fro the .wav file. Contains "Loop Regions" as cue points as well! */
+	/** Cue point data parsed from the .wav file. Contains "Loop Regions" as cue points as well! */
 	UPROPERTY(Category = Info, VisibleAnywhere, BlueprintGetter = GetCuePoints)
 	TArray<FSoundWaveCuePoint> CuePoints;
+
+	/** Dictates whether to use the CuePoints and Loop Regions from the .wav file or from the waveform editor 
+	 *	Marker transformations during playback.
+	 */
+	UPROPERTY(Category = Info, EditAnywhere)
+	ESoundWaveCuePointOrigin CuePointOrigin;
 #endif
 
 	ENGINE_API virtual void SerializeCuePoints(FArchive& Ar, const bool bIsLoadingFromCookedArchive);
@@ -867,8 +865,8 @@ public:
 	ENGINE_API bool IsCloudStreamingEnabled() const;
 	ENGINE_API void TriggerRecookForCloudStreaming();
 	static FName GetCloudStreamingPlatformSettingsPropertyName() { return GET_MEMBER_NAME_CHECKED(USoundWave, PlatformSettings); }
-	ENGINE_API TMap<FGuid, FSoundWaveCloudStreamingPlatformSettings>& GetCloudStreamingPlatformSettings() { return PlatformSettings; }
-	ENGINE_API const TMap<FGuid, FSoundWaveCloudStreamingPlatformSettings>& GetCloudStreamingPlatformSettings() const { return PlatformSettings; }
+	TMap<FGuid, FSoundWaveCloudStreamingPlatformSettings>& GetCloudStreamingPlatformSettings() { return PlatformSettings; }
+	const TMap<FGuid, FSoundWaveCloudStreamingPlatformSettings>& GetCloudStreamingPlatformSettings() const { return PlatformSettings; }
 #endif // WITH_EDITORONLY_DATA
 
 public:
@@ -925,6 +923,12 @@ public:
 		// resulting in the bulk data not being correlated with our asset.
 		USoundWave* SoundWave;
 
+		enum class EPayloadFlags : uint8
+		{
+			None,
+			ReturnCopyWithTransformationData = 0x01
+		};
+
 		FEditorAudioBulkData()
 			: RawData()
 			, SoundWave()
@@ -938,7 +942,7 @@ public:
 
 		ENGINE_API void CreateFromBulkData(FBulkData& InBulkData, const FGuid& InGuid, UObject* Owner);
 		ENGINE_API void Serialize(FArchive& Ar, UObject* Owner, bool bAllowRegister=true);
-		ENGINE_API TFuture<FSharedBuffer> GetPayload() const;
+		ENGINE_API TFuture<FSharedBuffer> GetPayload(const EPayloadFlags Flags = EPayloadFlags::None) const;
 		ENGINE_API bool HasPayloadData() const;
 		ENGINE_API void UpdatePayload(FSharedBuffer InPayload, UObject* Owner = nullptr);
 
@@ -1064,7 +1068,10 @@ public:
 #pragma endregion
 	} RawData;
 
-	/** Waveform edits to be applied to this SoundWave on cook (editing transformations will trigger a cook) */
+	/** 
+	 * Waveform edits to be applied to this SoundWave on cook (editing transformations will trigger a cook)
+	 * Transformations is a TArray because changing it to TSet will delete user data
+	 */
 	UPROPERTY(EditAnywhere, Instanced, Category = "Waveform Processing")
 	TArray<TObjectPtr<class UWaveformTransformationBase>> Transformations;
 #endif
@@ -1118,7 +1125,8 @@ public:
 
 	ENGINE_API void PostImport();
 	
-	ENGINE_API virtual void PreSave(FObjectPreSaveContext SaveContext);
+	ENGINE_API virtual void PreSave(FObjectPreSaveContext SaveContext) override;
+	ENGINE_API virtual void OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext) override;
 
 private:
 	friend class FSoundWaveCompilingManager;
@@ -1154,6 +1162,7 @@ public:
 	ENGINE_API virtual bool GetSoundWavesWithCookedAnalysisData(TArray<USoundWave*>& OutSoundWaves) override;
 	ENGINE_API virtual bool HasCookedFFTData() const override;
 	ENGINE_API virtual bool HasCookedAmplitudeEnvelopeData() const override;
+	virtual bool IsProcedurallyGenerated() const override { return bProcedural; }
 	//~ End USoundBase Interface.
 
 	ENGINE_API FSoundWaveProxyPtr CreateSoundWaveProxy();
@@ -1205,15 +1214,17 @@ public:
 	/**
 	* Overwrite sample rate. Used for procedural soundwaves, as well as sound waves that are resampled on compress/decompress.
 	*/
-	void SetSampleRate(uint32 InSampleRate)
-	{
-		SampleRate = InSampleRate;
-#if !WITH_EDITOR
-		// Ensure that we invalidate our cached sample rate if the FProperty sample rate is changed.
-		bCachedSampleRateFromPlatformSettings = false;
-		bSampleRateManuallyReset = true;
-#endif //WITH_EDITOR
-	}
+	ENGINE_API void SetSampleRate(uint32 InSampleRate, const bool bFromDecoders=false);
+
+	/**
+	* Overwrite number of frames. Used for procedural soundwaves, as well as sound waves that are resampled on compress/decompress.
+	*/
+	ENGINE_API void SetNumFrames(uint32 InNumFrames);
+
+	/**
+	 * Return the number of frames. (can change after decoders read the headers).
+	 */
+	ENGINE_API uint32 GetNumFrames() const;
 
 	/**
 	 *	@param		Format		Format to check
@@ -1621,13 +1632,15 @@ public:
 
 #if WITH_EDITORONLY_DATA
  	ENGINE_API FString GetDerivedDataKey() const;
-	ENGINE_API FPerPlatformFloat GetSizeOfFirstAudioChunkInSeconds() const { return SizeOfFirstAudioChunkInSeconds; }
+	FPerPlatformFloat GetSizeOfFirstAudioChunkInSeconds() const { return SizeOfFirstAudioChunkInSeconds; }
 #endif // #if WITH_EDITORONLY_DATA
 
 	int32 GetResourceSize() { return ResourceSize; }
 	const uint8* GetResourceData() const { return ResourceData.GetView().GetData(); }
 	uint32 GetNumChannels() { return NumChannels; }
 
+	void SetSampleRate(const int32 InSampleRate) { SampleRate = static_cast<float>(InSampleRate); }
+	void SetNumFrames(const int32 InNumFrames) { NumFrames = InNumFrames; }
 
 private:
 	ENGINE_API void DiscardZerothChunkData();
@@ -1739,6 +1752,7 @@ public:
 	ENGINE_API uint32 GetSizeOfChunk(uint32 ChunkIndex) const;
 	ENGINE_API const TArray<FSoundWaveCuePoint>& GetCuePoints() const;
 	ENGINE_API const TArray<FSoundWaveCuePoint>& GetLoopRegions() const;
+	ENGINE_API const TArray<FSoundWaveCuePoint> GetCuePointsAndLoopRegions() const;
 
 	ENGINE_API bool IsLooping() const;
 	ENGINE_API bool IsTemplate() const;
@@ -1782,6 +1796,6 @@ public:
 	
 private:
 	TSharedPtr<FSoundWaveData, ESPMode::ThreadSafe> SoundWaveDataPtr;
-	uint32 TypeHash = INDEX_NONE;
+	uint32 TypeHash = uint32(INDEX_NONE);
 };
 

@@ -6,6 +6,7 @@
 #include "Containers/UnrealString.h"
 #include "CoreMinimal.h"
 #include "CoreTypes.h"
+#include "IO/IoHash.h"
 #include "Misc/EngineVersion.h"
 #include "Misc/Guid.h"
 #include "Serialization/CustomVersion.h"
@@ -122,6 +123,11 @@ public:
 	int32 		GatherableTextDataOffset;
 
 	/**
+	* Location into the file on disk for the MetaData data
+	*/
+	int32		MetaDataOffset;
+
+	/**
 	* Number of exports contained in this package
 	*/
 	int32		ExportCount;
@@ -140,6 +146,26 @@ public:
 	* Location into the file on disk for the ImportMap data
 	*/
 	int32		ImportOffset;
+
+	/**
+	* Number of cells contained in this package
+	*/
+	int32		CellExportCount;
+
+	/**
+	* Location into the file on disk for the CellExportMap data
+	*/
+	int32		CellExportOffset;
+
+	/**
+	* Number of cell imports contained in this package
+	*/
+	int32		CellImportCount;
+
+	/**
+	* Location into the file on disk for the CellImportMap data
+	*/
+	int32		CellImportOffset;
 
 	/**
 	* Location into the file on disk for the DependsMap data
@@ -166,9 +192,13 @@ public:
 	*/
 	int32		ThumbnailTableOffset;
 
-	UE_DEPRECATED(5.4, "Use GetSavedHash/SetSavedHash instead.")
-	FGuid	Guid;
+private:
+	/**
+	 * Hash of the Package's bytes when it was saved to disk. Accessed through GetSavedHash/SetSavedHash.
+	 */
+	FIoHash		SavedHash;
 
+public:
 #if WITH_EDITORONLY_DATA
 	/**
 	* Current persistent id for this package
@@ -336,6 +366,7 @@ public:
 	/** Hash of the package's .uasset/.umap file when it was last saved by the editor. */
 	COREUOBJECT_API FIoHash GetSavedHash() const;
 	COREUOBJECT_API void SetSavedHash(const FIoHash& InSavedHash);
+	COREUOBJECT_API int64 GetSavedHashRelativeOffset() const;
 #endif
 
 	/** I/O functions */

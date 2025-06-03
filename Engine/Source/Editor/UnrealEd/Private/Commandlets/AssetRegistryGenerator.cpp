@@ -26,9 +26,11 @@
 #include "HAL/LowLevelMemTracker.h"
 #include "HAL/PlatformFileManager.h"
 #include "Hash/xxhash.h"
+#include "ICollectionContainer.h"
 #include "ICollectionManager.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Misc/App.h"
+#include "Misc/AsciiSet.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/DataDrivenPlatformInfoRegistry.h"
 #include "Misc/FileHelper.h"
@@ -200,7 +202,8 @@ public:
 	bool IsChunkReferenced(int32 PakchunkIndex)
 	{
 		TStringBuilder<64> ChunkFileName;
-		ChunkFileName.Appendf(TEXT("pakchunk%d"), PakchunkIndex);
+		ChunkFileName.Append(FGenericPlatformMisc::GetPakFilenamePrefix());
+		ChunkFileName.Appendf(TEXT("%d"), PakchunkIndex);
 		FStringView ChunkFileNameView(ChunkFileName);
 		return ReferencedPaks.ContainsByHash(GetTypeHash(ChunkFileNameView), ChunkFileNameView);
 	}
@@ -277,7 +280,7 @@ int64 FAssetRegistryGenerator::GetMaxChunkSizePerPlatform(const ITargetPlatform*
 	return -1;
 }
 
-TArray<int32> FAssetRegistryGenerator::GetExistingPackageChunkAssignments(FName PackageFName)
+TArray<int32> FAssetRegistryGenerator::GetExistingPackageChunkAssignments(FName PackageFName, const TSet<FName>& StartupPackages)
 {
 	TArray<int32> ExistingChunkIDs;
 	int32 PackageFNameHash = GetTypeHash(PackageFName);
@@ -574,6 +577,8 @@ bool FAssetRegistryGenerator::GenerateStreamingInstallManifest(int64 InOverrideC
 	TArray<FString> AllowPerChunkCompressionWildcards;
 	PlatformIniFile.GetArray(TEXT("/Script/UnrealEd.ProjectPackagingSettings"), TEXT("AllowPerChunkCompressionWildcard"), AllowPerChunkCompressionWildcards);
 
+	const TMap<int32, FString> PakChunkIdToStringOverride = GetPakChunkIdToStringOverrideMap();
+
 	// generate per-chunk pak list files
 	FDefaultPakFileRules DefaultPakFileRules;
 	bool bSucceeded = true;
@@ -627,12 +632,13 @@ bool FAssetRegistryGenerator::GenerateStreamingInstallManifest(int64 InOverrideC
 			}
 		}
 
+		const FString PakChunkName = GetPakChunkNameForId(PakChunkIdToStringOverride, PakchunkIndex);
 		bool bFinishedAllFiles = false;
 		for (int32 SubChunkIndex = 0; !bFinishedAllFiles; ++SubChunkIndex)
 		{
 			const FString PakChunkFilename = (SubChunkIndex > 0)
-				? FString::Printf(TEXT("pakchunk%d_s%d.txt"), PakchunkIndex, SubChunkIndex)
-				: FString::Printf(TEXT("pakchunk%d.txt"), PakchunkIndex);
+				? FString(FGenericPlatformMisc::GetPakFilenamePrefix()) + FString::Printf(TEXT("%s_s%d.txt"), *PakChunkName, SubChunkIndex)
+				: FString(FGenericPlatformMisc::GetPakFilenamePrefix()) + FString::Printf(TEXT("%s.txt"), *PakChunkName);
 
 			const FString PakListFilename = FString::Printf(TEXT("%s/%s"), *ChunkManifestDir, *PakChunkFilename);
 			TUniquePtr<FArchive> PakListFile(IFileManager::Get().CreateFileWriter(*PakListFilename));
@@ -842,7 +848,8 @@ bool FAssetRegistryGenerator::GenerateStreamingInstallManifest(int64 InOverrideC
 }
 
 void FAssetRegistryGenerator::CalculateChunkIdsAndAssignToManifest(const FName& PackageFName, const FString& PackagePathName,
-	const FString& SandboxFilename, const FString& LastLoadedMapName, UE::Cook::FCookSandbox& InSandboxFile)
+	const FString& SandboxFilename, const FString& LastLoadedMapName, UE::Cook::FCookSandbox& InSandboxFile,
+	const TSet<FName>& StartupPackages)
 {
 	TArray<int32> TargetChunks;
 	TArray<int32> ExistingChunkIDs;
@@ -876,7 +883,7 @@ void FAssetRegistryGenerator::CalculateChunkIdsAndAssignToManifest(const FName& 
 			}
 
 			PackageChunkIDs = GetExplicitChunkIDs(PackageNameThatDefinesChunks);
-			ExistingChunkIDs = GetExistingPackageChunkAssignments(PackageNameThatDefinesChunks);
+			ExistingChunkIDs = GetExistingPackageChunkAssignments(PackageNameThatDefinesChunks, StartupPackages);
 			PackageChunkIDs.Append(ExistingChunkIDs);
 			AssetManager.GetPackageChunkIds(PackageNameThatDefinesChunks, TargetPlatform, PackageChunkIDs, TargetChunks);
 		}
@@ -1096,6 +1103,46 @@ void FAssetRegistryGenerator::UpdateKeptPackages()
 	PreviousPackagesToUpdate.Empty();
 }
 
+TMap<int32, FString> FAssetRegistryGenerator::GetPakChunkIdToStringOverrideMap()
+{
+	TMap<int32, FString> ChunkIdStringOverride;
+	UAssetManager::Get().GetPakChunkIdToStringMapping(ChunkIdStringOverride);
+	constexpr FAsciiSet ValidCharacters(VALID_SAVEDDIRSUFFIX_CHARACTERS);
+
+	TArray<int32> InvalidOverrides;
+	for (const TPair<int32, FString>& PakChunkToName : ChunkIdStringOverride)
+	{
+		const FString& PakChunkName = PakChunkToName.Value;
+		for (TCHAR Char : PakChunkName.GetCharArray())
+		{
+			if (!ValidCharacters.Contains(Char))
+			{
+				UE_LOG(LogCook, Error, TEXT("GetPakChunkIdToStringMapping contains invalid string for chunk mapping. Character '%c' within %s. Only the following character are allowed:\n%s"), Char, *PakChunkName, VALID_SAVEDDIRSUFFIX_CHARACTERS);
+				InvalidOverrides.Add(PakChunkToName.Key);
+				break;
+			}
+		}
+	}
+	for (const int32 InvalidOverride : InvalidOverrides)
+	{
+		ChunkIdStringOverride.Remove(InvalidOverride);
+		UE_LOG(LogCook, Log, TEXT("Removing PakChunk name override for chunk - %d due to invalid character."), InvalidOverride);
+	}
+	return ChunkIdStringOverride;
+}
+
+FString FAssetRegistryGenerator::GetPakChunkNameForId(const int32 PakChunkId)
+{
+	return GetPakChunkNameForId(GetPakChunkIdToStringOverrideMap(), PakChunkId);
+}
+
+FString FAssetRegistryGenerator::GetPakChunkNameForId(const TMap<int32, FString>& ChunkIdToStringOveride, const int32 PakChunkId)
+{
+	return ChunkIdToStringOveride.Contains(PakChunkId) ?
+		FString::Printf(TEXT("%c%s%c"), NAMED_PAK_CHUNK_DELIMITER_CHAR, *ChunkIdToStringOveride[PakChunkId], NAMED_PAK_CHUNK_DELIMITER_CHAR) :
+		FString::Printf(TEXT("%d"), PakChunkId);
+}
+
 void FAssetRegistryGenerator::UpdateCollectionAssetData()
 {
 	// Read out the per-platform settings use to build the list of collections to tag
@@ -1115,10 +1162,10 @@ void FAssetRegistryGenerator::UpdateCollectionAssetData()
 	// Build the list of collections we should tag for each asset
 	TMap<FSoftObjectPath, TArray<FName>> AssetPathsToCollectionTags;
 	{
-		ICollectionManager& CollectionManager = FCollectionManagerModule::GetModule().Get();
+		const TSharedRef<ICollectionContainer>& CollectionContainer = FCollectionManagerModule::GetModule().Get().GetProjectCollectionContainer();
 
 		TArray<FCollectionNameType> CollectionNamesToTag;
-		CollectionManager.GetCollections(CollectionNamesToTag);
+		CollectionContainer->GetCollections(CollectionNamesToTag);
 		if (bTagAllCollections)
 		{
 			CollectionNamesToTag.RemoveAll([&CollectionsToIncludeOrExclude](const FCollectionNameType& CollectionNameAndType)
@@ -1140,7 +1187,7 @@ void FAssetRegistryGenerator::UpdateCollectionAssetData()
 			const FName CollectionTagName = *FString::Printf(TEXT("%s%s"), FAssetData::GetCollectionTagPrefix(), *CollectionNameToTag.Name.ToString());
 
 			TmpAssetPaths.Reset();
-			CollectionManager.GetAssetsInCollection(CollectionNameToTag.Name, CollectionNameToTag.Type, TmpAssetPaths);
+			CollectionContainer->GetAssetsInCollection(CollectionNameToTag.Name, CollectionNameToTag.Type, TmpAssetPaths);
 
 			for (const FSoftObjectPath& AssetPath : TmpAssetPaths)
 			{
@@ -1174,10 +1221,9 @@ void FAssetRegistryGenerator::UpdateCollectionAssetData()
 	}
 }
 
-void FAssetRegistryGenerator::Initialize(const TArray<FName> &InStartupPackages, bool bInitializeFromExisting)
+void FAssetRegistryGenerator::Initialize(bool bInitializeFromExisting)
 {
 	LLM_SCOPE_BYTAG(Cooker_GeneratedAssetRegistry);
-	StartupPackages.Append(InStartupPackages);
 
 	FAssetRegistrySerializationOptions SaveOptions;
 
@@ -1220,6 +1266,7 @@ static UE::Cook::ECookResult DiskSizeToCookResult(int64 DiskSize)
 	switch (DiskSize)
 	{
 	case -2: return UE::Cook::ECookResult::NeverCookPlaceholder;
+	case -3: return UE::Cook::ECookResult::NotAttempted;
 	default: return UE::Cook::ECookResult::Failed;
 	}
 }
@@ -1230,6 +1277,7 @@ static int64 CookResultToDiskSize(UE::Cook::ECookResult CookResult)
 	{
 	case UE::Cook::ECookResult::Succeeded: return 0;
 	case UE::Cook::ECookResult::NeverCookPlaceholder: return -2;
+	case UE::Cook::ECookResult::NotAttempted: return -3;
 	default: return -1;
 	}
 }
@@ -1371,6 +1419,7 @@ void FAssetRegistryGenerator::ComputePackageDifferences(const FComputeDifference
 	if (Options.bRecurseModifications)
 	{
 		const FStringView ExternalActorsFolderName(ULevel::GetExternalActorsFolderName());
+		const FStringView ExternalObjectsFolderName = FPackagePath::GetExternalObjectsFolderName();
 
 		// Recurse modified packages to their dependencies. This is needed because we only compare package guids
 		TArray<FName> VisitStack;
@@ -1413,19 +1462,28 @@ void FAssetRegistryGenerator::ComputePackageDifferences(const FComputeDifference
 				// Workaround: Detect external actors by naming convention and suppress their reference to the map package.
 				// See also UAssetManager::ShouldSetManager
 				TStringBuilder<256> ReferencerPackageNameStr(InPlace, ReferencerPackageName);
-				int32 ExternalActorsFolderIndex = UE::String::FindFirst(ReferencerPackageNameStr, ExternalActorsFolderName, ESearchCase::IgnoreCase);
-				if (ExternalActorsFolderIndex != INDEX_NONE)
+				bool bReferencerIsMapExternalPackage = false;
+				for (FStringView ExternalFolderName : { ExternalActorsFolderName, ExternalObjectsFolderName })
 				{
-					if (ModifiedPackageLeafName.IsEmpty())
+					int32 ExternalFolderIndex = UE::String::FindFirst(ReferencerPackageNameStr, ExternalFolderName, ESearchCase::IgnoreCase);
+					if (ExternalFolderIndex != INDEX_NONE)
 					{
-						ModifiedPackageLeafName = FPathViews::GetCleanFilename(WriteToString<256>(ModifiedPackage));
+						if (ModifiedPackageLeafName.IsEmpty())
+						{
+							ModifiedPackageLeafName = FPathViews::GetCleanFilename(WriteToString<256>(ModifiedPackage));
+						}
+						FStringView GeneratedRelativePath = ReferencerPackageNameStr.ToView().RightChop(ExternalFolderIndex + ExternalFolderName.Len());
+						if (GeneratedRelativePath.Contains(ModifiedPackageLeafName))
+						{
+							bReferencerIsMapExternalPackage = true;
+							break;
+						}
 					}
-					FStringView GeneratedRelativePath = ReferencerPackageNameStr.ToView().RightChop(ExternalActorsFolderIndex + ExternalActorsFolderName.Len());
-					if (GeneratedRelativePath.Contains(ModifiedPackageLeafName))
-					{
-						// Suppress this reference; External actors should not be marked dirty if only their map package is dirty
-						continue;
-					}
+				}
+				if (bReferencerIsMapExternalPackage)
+				{
+					// Suppress this reference; External actors should not be marked dirty if only their map package is dirty
+					continue;
 				}
 
 				int32 ReferencerPackageHash = GetTypeHash(ReferencerPackageName);
@@ -1469,9 +1527,9 @@ bool FAssetRegistryGenerator::ComputePackageDifferences_IsPackageFileUnchanged(
 		return false;
 	}
 
-	if (Options.bIterativeUseClassFilters)
+	if (Options.bLegacyIterativeUseClassFilters)
 	{
-		if (!UE::TargetDomain::IsIterativeEnabled(PackageName, false /* bAllowAllClasses */))
+		if (!UE::TargetDomain::IsIncrementalCookEnabled(PackageName, false /* bAllowAllClasses */))
 		{
 			return false;
 		}
@@ -1490,7 +1548,7 @@ FAssetPackageData FAssetRegistryGenerator::CopyAssetPackageDataForIncrementalCoo
 	// CookedHash is not read by the cook
 	// Result.CookedHash = Source.CookedHash;
 	
-	// PackageSavedHash is used during legacy iterative cooks to compare whether the package is modified
+	// PackageSavedHash is used during incremental cooks to compare whether the package is modified
 	Result.SetPackageSavedHash(Source.GetPackageSavedHash());
 
 	// ChunkHashes is not read by the cook
@@ -1604,7 +1662,7 @@ void FAssetRegistryGenerator::ComputePackageRemovals(const FAssetRegistryState& 
 
 void FAssetRegistryGenerator::FinalizeChunkIDs(const TSet<FName>& InCookedPackages,
 	const TSet<FName>& InDevelopmentOnlyPackages, UE::Cook::FCookSandbox& InSandboxFile,
-	bool bGenerateStreamingInstallManifest)
+	bool bGenerateStreamingInstallManifest, const TSet<FName>& StartupPackages)
 {
 	LLM_SCOPE_BYTAG(Cooker_GeneratedAssetRegistry);
 	// bGenerateNoChunks overrides bGenerateStreamingInstallManifest overrides ShouldPlatformGenerateStreamingInstallManifest
@@ -1634,9 +1692,23 @@ void FAssetRegistryGenerator::FinalizeChunkIDs(const TSet<FName>& InCookedPackag
 	AllPackages.Append(DevelopmentOnlyPackages);
 
 	// Prune our asset registry to cooked + dev only list
-	FAssetRegistrySerializationOptions DevelopmentSaveOptions;
-	AssetRegistry.InitializeSerializationOptions(DevelopmentSaveOptions, TargetPlatform->IniPlatformName(), UE::AssetRegistry::ESerializationTarget::ForDevelopment);
-	State.PruneAssetData(AllPackages, TSet<FName>(), DevelopmentSaveOptions);
+	{
+		FAssetRegistrySerializationOptions DevelopmentSaveOptions;
+		AssetRegistry.InitializeSerializationOptions(DevelopmentSaveOptions, TargetPlatform->IniPlatformName(), UE::AssetRegistry::ESerializationTarget::ForDevelopment);
+		DevelopmentSaveOptions.bKeepDevelopmentAssetRegistryTags = true;
+
+		// Create a new FAssetRegistryState and call InitializeFromExistingAndPrune, then move the result to State.
+		// This is faster than calling State.PruneAssetData. PruneAssetData removes iteratively all the packages one by one and it is slow.
+		FAssetRegistryState PrunedAssetRegistry;
+		if (!AllPackages.IsEmpty())
+		{
+			// Only call InitializeFromExistingAndPrune if we recorded at least one package.
+			// InitializeFromExistingAndPrune does not handle the empty case because it assumes
+			// that an empty RequiredPackages means no required packages.
+			PrunedAssetRegistry.InitializeFromExistingAndPrune(State, AllPackages, TSet<FName>(), TSet<int32>(), DevelopmentSaveOptions);
+		}
+		State = MoveTemp(PrunedAssetRegistry);
+	}
 
 	// Development only packages should have been marked via UpdateAssetRegistryData with a negative size indicating why they were not cooked 
 	for (FName DevelopmentOnlyPackage : DevelopmentOnlyPackages)
@@ -1644,7 +1716,9 @@ void FAssetRegistryGenerator::FinalizeChunkIDs(const TSet<FName>& InCookedPackag
 		FAssetPackageData* PackageData = State.GetAssetPackageData(DevelopmentOnlyPackage);
 		if (PackageData && PackageData->DiskSize >= 0)
 		{
-			UE_LOG(LogAssetRegistryGenerator, Warning,
+			// TODO UE-252126: Raise this logseverity to Warning once UE-252126 is fixed;
+			// UE-252126 causes some low-priority occurrences of this warning.
+			UE_LOG(LogAssetRegistryGenerator, Display,
 				TEXT("Package %s is a development-only package but was not marked with DiskSize explaining why it was not cooked. Marking it as a generic skip."),
 				*DevelopmentOnlyPackage.ToString());
 			PackageData->DiskSize = -1;
@@ -1676,6 +1750,34 @@ void FAssetRegistryGenerator::FinalizeChunkIDs(const TSet<FName>& InCookedPackag
 		}
 	});
 
+	if (bGenerateChunks)
+	{
+		TSet<FName> AdditionalUncookedDependenciesForChunkSearch;
+		TSet<FName> ProcessedPackages;
+		ProcessedPackages.Reserve(CookedPackages.Num());
+		TArray<FName> PackagesToProcess = CookedPackages.Array();
+		while (PackagesToProcess.Num() > 0)
+		{
+			const FName PackageName = PackagesToProcess[0];
+			PackagesToProcess.RemoveAtSwap(0);
+			if (ProcessedPackages.Contains(PackageName))
+			{
+				continue;
+			}
+
+			TArray<FName> Dependencies;
+			AssetRegistry.GetDependencies(PackageName, Dependencies, UE::AssetRegistry::EDependencyCategory::Package, UE::AssetRegistry::EDependencyQuery::Game);
+			AssetRegistry.GetDependencies(PackageName, Dependencies, UE::AssetRegistry::EDependencyCategory::Package, UE::AssetRegistry::EDependencyQuery::Build);
+
+			AdditionalUncookedDependenciesForChunkSearch.Append(Dependencies);
+			PackagesToProcess.Append(Dependencies);
+			ProcessedPackages.Add(PackageName);
+		}
+		TSet<FName> CookedPackagesAndMapDependencies = CookedPackages;
+		CookedPackagesAndMapDependencies.Append(AdditionalUncookedDependenciesForChunkSearch);
+		// Update the chunk map based upon what we have cooked and their game dependencies to account for external actors.
+		UAssetManager::Get().UpdateCachedChunkMapAfterCook(CookedPackagesAndMapDependencies, StartupPackages);
+	}
 	// add all the packages to the unassigned package list
 	for (FName CookedPackage : CookedPackages)
 	{
@@ -1695,7 +1797,8 @@ void FAssetRegistryGenerator::FinalizeChunkIDs(const TSet<FName>& InCookedPackag
 		const FString& SandboxFilename = AllCookedPackageSet.FindChecked(PackageFName);
 		const FString PackagePathName = PackageFName.ToString();
 
-		CalculateChunkIdsAndAssignToManifest(PackageFName, PackagePathName, SandboxFilename, FString(), InSandboxFile);
+		CalculateChunkIdsAndAssignToManifest(PackageFName, PackagePathName, SandboxFilename, FString(), InSandboxFile,
+			StartupPackages);
 	}
 	// anything that remains in the UnAssignedPackageSet is put in chunk0 by FixupPackageDependenciesForChunks
 
@@ -1781,7 +1884,7 @@ bool FAssetRegistryGenerator::SaveAssetRegistry(const FString& SandboxPath, bool
 			DevelopmentState.InitializeFromExisting(State, DevelopmentSaveOptions);
 			// No need to call FilterTags; it is called by InitializeFromExisting
 
-			// Create development registry data, used for DLC cooks, iterative cooks, and editor viewing
+			// Create development registry data, used for DLC cooks, incremental cooks, and editor viewing
 			FArrayWriter SerializedAssetRegistry;
 
 			DevelopmentState.Save(SerializedAssetRegistry, DevelopmentSaveOptions);
@@ -2235,13 +2338,15 @@ bool FAssetRegistryGenerator::GenerateAssetChunkInformationCSV(const FString& Ou
 
 	AllChunksFile->Serialize(HeaderText, sizeof(HeaderText)-1);
 
+	const TMap<int32, FString> PakChunkIdToStringOverride = GetPakChunkIdToStringOverrideMap();
 	// Create file for each chunk if needed
 	TArray<TUniquePtr<FArchive>> ChunkFiles;
 	if (bWriteIndividualFiles)
 	{
 		for (int32 PakchunkIndex = 0; PakchunkIndex < FinalChunkManifests.Num(); ++PakchunkIndex)
 		{
-			FArchive* ChunkFile = IFileManager::Get().CreateFileWriter(*FPaths::Combine(*OutputPath, *FString::Printf(TEXT("Chunks%dInfo.csv"), PakchunkIndex)));
+			const FString PakChunkName = GetPakChunkNameForId(PakChunkIdToStringOverride, PakchunkIndex);
+			FArchive* ChunkFile = IFileManager::Get().CreateFileWriter(*FPaths::Combine(*OutputPath, *FString::Printf(TEXT("Chunks%sInfo.csv"), *PakChunkName)));
 			if (ChunkFile == nullptr)
 			{
 				return false;
@@ -2285,13 +2390,15 @@ bool FAssetRegistryGenerator::GenerateAssetChunkInformationCSV(const FString& Ou
 				{
 					if (OtherChunk != PakchunkIndex)
 					{
-						TmpString = FString::Printf(TEXT("%d "), OtherChunk);
+						const FString OtherPakChunkName = GetPakChunkNameForId(PakChunkIdToStringOverride, OtherChunk);
+						TmpString = FString::Printf(TEXT("%s "), *OtherPakChunkName);
 					}
 				}
 
 				// Build csv line
-				TmpString = FString::Printf(TEXT("%d,%s,%s,%s,%lld,%s\n"),
-					PakchunkIndex,
+				const FString PakChunkName = GetPakChunkNameForId(PakChunkIdToStringOverride, PakchunkIndex);
+				TmpString = FString::Printf(TEXT("%s,%s,%s,%s,%lld,%s\n"),
+					*PakChunkName,
 					*AssetData.PackageName.ToString(),
 					*AssetData.AssetClassPath.ToString(),
 					bHardChunk ? TEXT("Hard") : *SoftChain,
@@ -2595,52 +2702,6 @@ FString FAssetRegistryGenerator::FGetShortestReferenceChain::Get(FName TargetPac
 	return FString(Result);
 }
 
-bool FAssetRegistryGenerator::CreateOrEmptyCollection(FName CollectionName)
-{
-	ICollectionManager& CollectionManager = FCollectionManagerModule::GetModule().Get();
-
-	if (CollectionManager.CollectionExists(CollectionName, ECollectionShareType::CST_Local))
-	{
-		return CollectionManager.EmptyCollection(CollectionName, ECollectionShareType::CST_Local);
-	}
-	else if (CollectionManager.CreateCollection(CollectionName, ECollectionShareType::CST_Local, ECollectionStorageMode::Static))
-	{
-		return true;
-	}
-
-	return false;
-}
-
-void FAssetRegistryGenerator::WriteCollection(FName CollectionName, const TArray<FName>& PackageNames)
-{
-	if (CreateOrEmptyCollection(CollectionName))
-	{
-		TArray<FSoftObjectPath> AssetPaths;
-
-		// Convert package names to asset names
-		for (const FName& Name : PackageNames)
-		{
-			FString PackageName = Name.ToString();
-			int32 LastPathDelimiter;
-			if (PackageName.FindLastChar(TEXT('/'), /*out*/ LastPathDelimiter))
-			{
-				const FString AssetName = PackageName.Mid(LastPathDelimiter + 1);
-				PackageName = PackageName + FString(TEXT(".")) + AssetName;
-			}
-			AssetPaths.Add(FSoftObjectPath(PackageName));
-		}
-
-		ICollectionManager& CollectionManager = FCollectionManagerModule::GetModule().Get();
-		CollectionManager.AddToCollection(CollectionName, ECollectionShareType::CST_Local, AssetPaths);
-
-		UE_LOG(LogAssetRegistryGenerator, Log, TEXT("Updated collection %s"), *CollectionName.ToString());
-	}
-	else
-	{
-		UE_LOG(LogAssetRegistryGenerator, Warning, TEXT("Failed to update collection %s"), *CollectionName.ToString());
-	}
-}
-
 int32 FAssetRegistryGenerator::GetPakchunkIndex(int32 ChunkId) const
 {
 	const int32* PakChunkId = ChunkIdPakchunkIndexMapping.Find(ChunkId);
@@ -2653,64 +2714,77 @@ int32 FAssetRegistryGenerator::GetPakchunkIndex(int32 ChunkId) const
 	return ChunkId;
 }
 
-void FAssetRegistryGenerator::GetChunkAssignments(TArray<TSet<FName>>& OutAssignments) const
-{
-	if (ChunkManifests.Num())
-	{
-		// chunk 0 is special as it also contains startup packages
-		TSet<FName> PackagesInChunk0;
-		PackagesInChunk0.Append(StartupPackages);
-
-		if (ChunkManifests[0])
-		{
-			for (const TPair<FName,FString>& Pair: *ChunkManifests[0])
-			{
-				PackagesInChunk0.Add(Pair.Key);
-			}
-		}
-		OutAssignments.Add(PackagesInChunk0);
-
-		for (uint32 ChunkIndex = 1, MaxChunk = ChunkManifests.Num(); ChunkIndex < MaxChunk; ++ChunkIndex)
-		{
-			TSet<FName> PackagesInChunk;
-			if (ChunkManifests[ChunkIndex])
-			{
-				for (const TPair<FName,FString>& Pair : *ChunkManifests[ChunkIndex])
-				{
-					PackagesInChunk.Add(Pair.Key);
-				}
-			}
-
-			OutAssignments.Add(PackagesInChunk);
-		}
-	}
-}
-
 void FAssetRegistryGenerator::UpdateAssetRegistryData(FName PackageName, const UPackage* Package,
 	UE::Cook::ECookResult CookResult, FSavePackageResultStruct* SavePackageResult,
 	TOptional<TArray<FAssetData>>&& AssetDatasFromSave, TOptional<FAssetPackageData>&& OverrideAssetPackageData,
 	TOptional<TArray<FAssetDependency>>&& OverridePackageDependencies, UCookOnTheFlyServer& COTFS)
 {
 	LLM_SCOPE_BYTAG(Cooker_GeneratedAssetRegistry);
-	PreviousPackagesToUpdate.Remove(PackageName);
+	UE::Cook::FAssetRegistryPackageMessage Message = RecordUpdateAssetRegistryData(PackageName, TargetPlatform,
+		CookResult, SavePackageResult, MoveTemp(AssetDatasFromSave), MoveTemp(OverrideAssetPackageData),
+		MoveTemp(OverridePackageDependencies));
+	StoreUpdateAssetRegistryData(PackageName, MoveTemp(Message));
+}
 
-	uint32 NewPackageFlags = 0;
-	bool bSaveSucceeded = CookResult == UE::Cook::ECookResult::Succeeded;
+UE::Cook::FAssetRegistryPackageMessage FAssetRegistryGenerator::RecordUpdateAssetRegistryData(FName PackageName,
+	const ITargetPlatform* TargetPlatform, UE::Cook::ECookResult CookResult,
+	FSavePackageResultStruct* SavePackageResult,
+	TOptional<TArray<FAssetData>>&& AssetDatasFromSave,
+	TOptional<FAssetPackageData>&& OverrideAssetPackageData,
+	TOptional<TArray<FAssetDependency>>&& OverridePackageDependencies)
+{
+	UE::Cook::FAssetRegistryPackageMessage Message;
 
-	// Copy latest data for all Assets in the package into the cooked registry. This should be done even
-	// if not successful so that editor-only packages are recorded as well. When the AssetDatas were not
-	// calculated by SavePackage, copy them instead from the on-disk AssetRegistry.
+	// When the AssetDatas were not calculated by SavePackage, copy them instead from the on-disk AssetRegistry.
 	if (!AssetDatasFromSave)
 	{
 		AssetDatasFromSave.Emplace();
-		AssetRegistry.GetAssetsByPackageName(PackageName, *AssetDatasFromSave, true /* bIncludeOnlyDiskAssets */,
-			false /* SkipARFilteredAssets */);
-	}
-	for (FAssetData& AssetData : *AssetDatasFromSave)
-	{
-		State.UpdateAssetData(MoveTemp(AssetData), true /* bCreateIfNotExists */);
+		IAssetRegistry::GetChecked().GetAssetsByPackageName(PackageName, *AssetDatasFromSave,
+			true /* bIncludeOnlyDiskAssets */, false /* SkipARFilteredAssets */);
 	}
 
+	bool bSaveSucceeded = CookResult == UE::Cook::ECookResult::Succeeded;
+	if (bSaveSucceeded)
+	{
+		check(SavePackageResult);
+
+		// Set the PackageFlags to the recorded value from SavePackage
+		Message.PackageFlags = SavePackageResult->SerializedPackageFlags;
+		Message.DiskSize = SavePackageResult->TotalFileSize;
+	}
+	else
+	{
+		// Set the package flags to zero to indicate that the package failed to save
+		Message.PackageFlags = 0;
+		// Set DiskSize (previous value was disksize in the WorkspaceDomain) to a negative number to indicate the
+		// cooked file does not exist. The magnitude of the negative value indicates CookResult.
+		Message.DiskSize = CookResultToDiskSize(CookResult);
+	}
+
+	Message.PackageName = PackageName;
+	Message.TargetPlatform = TargetPlatform;
+	Message.OverrideAssetPackageData = MoveTemp(OverrideAssetPackageData);
+	Message.OverridePackageDependencies = MoveTemp(OverridePackageDependencies);
+	Message.AssetDatas = MoveTemp(*AssetDatasFromSave);
+
+	return Message;
+}
+
+void FAssetRegistryGenerator::StoreUpdateAssetRegistryData(FName PackageName, UE::Cook::FAssetRegistryPackageMessage&& Message)
+{
+	PreviousPackagesToUpdate.Remove(PackageName);
+
+	// Copy latest data for all Assets in the package into the cooked registry. This should be done even
+	// if not successful so that editor-only packages are recorded as well.
+	for (FAssetData& AssetData : Message.AssetDatas)
+	{
+		AssetData.PackageFlags = Message.PackageFlags;
+		State.UpdateAssetData(MoveTemp(AssetData), true /* bCreateIfNotExists */);
+	}
+	bool bCookSucceeded = Message.DiskSize >= 0;
+	RemovePackageAssetsThatDoNotExistInCookedPackage(PackageName, Message.AssetDatas, bCookSucceeded);
+
+	// Copy AssetPackageData and Dependencies
 	FAssetPackageData* AssetPackageData = GetAssetPackageData(PackageName);
 	if (!bClonedGlobalAssetRegistry)
 	{
@@ -2724,41 +2798,79 @@ void FAssetRegistryGenerator::UpdateAssetRegistryData(FName PackageName, const U
 		AssetRegistry.GetDependencies(PackageName, GlobalDependencies, UE::AssetRegistry::EDependencyCategory::All);
 		State.SetDependencies(FAssetIdentifier(PackageName), GlobalDependencies, UE::AssetRegistry::EDependencyCategory::All);
 	}
-	if (OverrideAssetPackageData)
+	if (Message.OverrideAssetPackageData)
 	{
 		// Generated packages pass in their own AssetPackageData
-		*AssetPackageData = MoveTemp(*OverrideAssetPackageData);
+		*AssetPackageData = MoveTemp(*Message.OverrideAssetPackageData);
 	}
-	if (OverridePackageDependencies)
+	AssetPackageData->DiskSize = Message.DiskSize;
+	// AssetPackageData->CookedHash is assigned during CookByTheBookFinished
+
+	if (Message.OverridePackageDependencies)
 	{
 		// Generated and Generator packages pass in their own dependencies
-		SetOverridePackageDependencies(PackageName, *OverridePackageDependencies);
+		SetOverridePackageDependencies(PackageName, *Message.OverridePackageDependencies);
 	}
+}
 
-	if (bSaveSucceeded)
+void FAssetRegistryGenerator::RemovePackageAssetsThatDoNotExistInCookedPackage(FName PackageName,
+	const TArray<FAssetData>& AssetDatasFromSave, bool bCookSucceeded)
+{
+	TArray<FSoftObjectPath> AssetsToRemove;
+	// The usual number of assets is 1. For that case, and all the way up to say 5, it is faster to make
+	// n^2 cheap compares than to construct a TSet and make n hash lookups.
+	constexpr int32 MaxSizeForLinearCompare = 5;
+	if (AssetDatasFromSave.Num() <= MaxSizeForLinearCompare)
 	{
-		check(SavePackageResult);
-
-		// Set the PackageFlags to the recorded value from SavePackage
-		NewPackageFlags = SavePackageResult->SerializedPackageFlags;
-
-		AssetPackageData->DiskSize = SavePackageResult->TotalFileSize;
-
-		// The CookedHash is assigned during CookByTheBookFinished		
+		State.EnumerateAssetsByPackageName(PackageName,
+			[&AssetsToRemove, &AssetDatasFromSave](const FAssetData* ExistingAsset)
+			{
+				FSoftObjectPath ExistingObjectPath = ExistingAsset->GetSoftObjectPath();
+				if (!AssetDatasFromSave.ContainsByPredicate([&ExistingObjectPath](const FAssetData& AssetFromSave)
+					{
+						return ExistingObjectPath == AssetFromSave.GetSoftObjectPath();
+					}))
+				{
+					AssetsToRemove.Add(ExistingObjectPath);
+				}
+				return true;
+			});
 	}
 	else
 	{
-		// Set the package flags to zero to indicate that the package failed to save
-		NewPackageFlags = 0;
-
-		// Set DiskSize (previous value was disksize in the WorkspaceDomain) to a negative number to indicate the
-		// cooked file does not exist. The magnitude of the negative value indicates CookResult.
-		AssetPackageData->DiskSize = CookResultToDiskSize(CookResult);
+		TSet<FSoftObjectPath> SetOfAssetsFromSave;
+		for (const FAssetData& AssetData : AssetDatasFromSave)
+		{
+			SetOfAssetsFromSave.Add(AssetData.GetSoftObjectPath());
+		}
+		State.EnumerateAssetsByPackageName(PackageName,
+			[&AssetsToRemove, &SetOfAssetsFromSave](const FAssetData* ExistingAsset)
+			{
+				FSoftObjectPath ExistingObjectPath = ExistingAsset->GetSoftObjectPath();
+				if (!SetOfAssetsFromSave.Contains(ExistingObjectPath))
+				{
+					AssetsToRemove.Add(ExistingObjectPath);
+				}
+				return true;
+			});
 	}
-
-	const bool bUpdated = UpdateAssetPackageFlags(PackageName, NewPackageFlags);
-	UE_CLOG(!bUpdated && bSaveSucceeded && !COTFS.bSkipSave, LogAssetRegistryGenerator, Warning,
-		TEXT("Trying to update asset package flags in package '%s' that does not exist"), *PackageName.ToString());
+	for (const FSoftObjectPath& AssetToRemove : AssetsToRemove)
+	{
+		bool bUnusedRemovedAssetData;
+		bool bUnusedRemovedPackageData;
+		if (bCookSucceeded)
+		{
+			// Give a log message to diagnose issues in case deleting the Asset is unexpected.
+			// But the log fires frequently in some cases of __ExternalObject__ packages that are not saved; suppress
+			// it when the package is not saved since deletion of assets in the package is unimportant for the
+			// non-runtime packages.
+			UE_LOG(LogAssetRegistryGenerator, Log,
+				TEXT("Removing Asset %s from the runtime AssetRegistry; it does not exist in the cooked package."),
+				*WriteToString<256>(AssetToRemove));
+		}
+		State.RemoveAssetData(AssetToRemove, false /* bRemoveDependencyData */,
+			bUnusedRemovedAssetData, bUnusedRemovedPackageData);
+	}
 }
 
 void FAssetRegistryGenerator::SetOverridePackageDependencies(FName PackageName, TConstArrayView<FAssetDependency> OverridePackageDependencies)
@@ -2778,24 +2890,8 @@ void FAssetRegistryGenerator::UpdateAssetRegistryData(UE::Cook::FMPCollectorServ
 	LLM_SCOPE_BYTAG(Cooker_GeneratedAssetRegistry);
 	const FName PackageName = Context.GetPackageName();
 	check(!PackageName.IsNone());
-	PreviousPackagesToUpdate.Remove(PackageName);
 
-	for (FAssetData& AssetData : Message.AssetDatas)
-	{
-		AssetData.PackageFlags = Message.PackageFlags;
-		State.UpdateAssetData(MoveTemp(AssetData), true /* bCreateIfNotExists */);
-	}
-	FAssetPackageData* AssetPackageData = GetAssetPackageData(PackageName);
-	if (Message.OverrideAssetPackageData)
-	{
-		*AssetPackageData = MoveTemp(*Message.OverrideAssetPackageData);
-	}
-	AssetPackageData->DiskSize = Message.DiskSize;
-
-	if (Message.OverridePackageDependencies)
-	{
-		SetOverridePackageDependencies(PackageName, *Message.OverridePackageDependencies);
-	}
+	StoreUpdateAssetRegistryData(PackageName, MoveTemp(Message));
 }
 
 namespace UE::Cook
@@ -2812,40 +2908,9 @@ void FAssetRegistryReporterRemote::UpdateAssetRegistryData(FName PackageName, co
 	TOptional<TArray<FAssetData>>&& AssetDatasFromSave, TOptional<FAssetPackageData>&& OverrideAssetPackageData,
 	TOptional<TArray<FAssetDependency>>&& OverridePackageDependencies, UCookOnTheFlyServer& COTFS)
 {
-	uint32 NewPackageFlags = 0;
-	int64 DiskSize = -1;
-	bool bSaveSucceeded = CookResult == UE::Cook::ECookResult::Succeeded;
-	if (bSaveSucceeded)
-	{
-		check(SavePackageResult);
-		NewPackageFlags = SavePackageResult->SerializedPackageFlags;
-		DiskSize = SavePackageResult->TotalFileSize;
-	}
-	else
-	{
-		// Set the package flags to zero to indicate that the package failed to save
-		NewPackageFlags = 0;
-		// Set DiskSize (previous value was disksize in the WorkspaceDomain) to a negative number to indicate the
-		// cooked file does not exist. The magnitude of the negative value indicates CookResult.
-		DiskSize = CookResultToDiskSize(CookResult);
-	}
-
-	FAssetRegistryPackageMessage Message;
-	Message.PackageName = PackageName;
-	Message.TargetPlatform = TargetPlatform;
-	Message.PackageFlags = NewPackageFlags;
-	Message.DiskSize = DiskSize;
-	Message.OverrideAssetPackageData = MoveTemp(OverrideAssetPackageData);
-	Message.OverridePackageDependencies = MoveTemp(OverridePackageDependencies);
-
-	// Add to the message all the AssetDatas in the package
-	if (!AssetDatasFromSave)
-	{
-		AssetDatasFromSave.Emplace();
-		IAssetRegistry::Get()->GetAssetsByPackageName(PackageName, *AssetDatasFromSave,
-			true /* bIncludeOnlyDiskAssets */, false /* SkipARFilteredAssets */);
-	}
-	Message.AssetDatas = MoveTemp(*AssetDatasFromSave);
+	FAssetRegistryPackageMessage Message = FAssetRegistryGenerator::RecordUpdateAssetRegistryData(
+		PackageName, TargetPlatform, CookResult, SavePackageResult,
+		MoveTemp(AssetDatasFromSave), MoveTemp(OverrideAssetPackageData), MoveTemp(OverridePackageDependencies));
 
 	// Send the message to the director
 	FCbWriter Writer;

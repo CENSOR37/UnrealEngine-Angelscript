@@ -12,6 +12,7 @@
 #include "RHIStrings.h"
 #include "RHIAccess.h"
 #include "RHIBreadcrumbs.h"
+#include "Templates/TypeHash.h"
 
 #if ENABLE_RHI_VALIDATION
 extern RHI_API bool GRHIValidationEnabled;
@@ -37,6 +38,15 @@ struct FRHITextureCreateDesc;
 struct FRHITransitionInfo;
 struct FRHIViewDesc;
 
+class FRayTracingPipelineStateInitializer;
+class FRHIRayTracingPipelineState;
+struct FRayTracingShaderBindingTableInitializer;
+struct FRayTracingLocalShaderBindings;
+
+enum class ERayTracingShaderBindingTableLifetime : uint8;
+enum class ERayTracingBindingType : uint8;
+enum class ERayTracingShaderBindingMode : uint8;
+enum class ERayTracingHitGroupIndexingMode : uint8;
 
 namespace RHIValidation
 {
@@ -174,6 +184,9 @@ namespace RHIValidation
 			// True when a BeginTransition has been issued, and false when the transition has been ended.
 			bool bTransitioning = false;
 
+			// True when a transition with EResourceTransitionFlags::IgnoreAfterState happened, another transition with EResourceTransitionFlags::IgnoreAfterState needs to happen before a regular one
+			bool bIgnoringAfterState = false;
+
 			// True when the resource has been used within a Begin/EndUAVOverlap region.
 			bool bUsedWithAllUAVsOverlap = false;
 
@@ -190,9 +203,9 @@ namespace RHIValidation
 		TRHIPipelineArray<FPipelineState> States;
 
 		void BeginTransition   (FResource* Resource, FSubresourceIndex const& SubresourceIndex, const FState& CurrentStateFromRHI, const FState& TargetState, EResourceTransitionFlags NewFlags, ERHITransitionCreateFlags CreateFlags, ERHIPipeline Pipeline, const TRHIPipelineArray<uint64>& PipelineMaxAwaitedFenceValues, void* CreateTrace);
-		void EndTransition     (FResource* Resource, FSubresourceIndex const& SubresourceIndex, const FState& CurrentStateFromRHI, const FState& TargetState, ERHIPipeline Pipeline, uint64 PipelineFenceValue, void* CreateTrace);
+		void EndTransition     (FResource* Resource, FSubresourceIndex const& SubresourceIndex, const FState& CurrentStateFromRHI, const FState& TargetState, EResourceTransitionFlags NewFlags, ERHIPipeline Pipeline, uint64 PipelineFenceValue, void* CreateTrace);
 		void Assert            (FResource* Resource, FSubresourceIndex const& SubresourceIndex, const FState& RequiredState, bool bAllowAllUAVsOverlap);
-		void AssertTracked     (FResource* Resource, FSubresourceIndex const& SubresourceIndex, const FState& TrackedState);
+		void AssertTracked     (FResource* Resource, FSubresourceIndex const& SubresourceIndex, const FState& RequiredState, ERHIPipeline ExecutingPipeline);
 		void SpecificUAVOverlap(FResource* Resource, FSubresourceIndex const& SubresourceIndex, ERHIPipeline Pipeline, bool bAllow);
 	};
 
@@ -231,6 +244,16 @@ namespace RHIValidation
 		inline bool IsWholeResource(FResource& Resource) const;
 	};
 
+	inline uint32 GetTypeHash(const FSubresourceRange& Range)
+	{
+		uint32 Hash = HashCombineFast(Range.MipIndex, Range.NumMips);
+		Hash = HashCombineFast(Hash, Range.ArraySlice);
+		Hash = HashCombineFast(Hash, Range.NumArraySlices);
+		Hash = HashCombineFast(Hash, Range.PlaneIndex);
+		Hash = HashCombineFast(Hash, Range.NumPlanes);
+		return Hash;
+	}
+
 	struct FResourceIdentity
 	{
 		FResource* Resource;
@@ -249,6 +272,13 @@ namespace RHIValidation
 			return !(*this == RHS);
 		}
 	};
+	
+	inline uint32 GetTypeHash(const FResourceIdentity& ResourceIdentiy)
+	{
+		uint32 Hash = PointerHash(ResourceIdentiy.Resource);
+		Hash = HashCombineFast(Hash, GetTypeHash(ResourceIdentiy.SubresourceRange));
+		return Hash;
+	}
 
 	struct FViewIdentity : public FResourceIdentity
 	{
@@ -281,8 +311,8 @@ namespace RHIValidation
 		FORCEINLINE bool IsAcquired() const { return Status == EStatus::Acquired; }
 		FORCEINLINE bool IsDiscarded() const { return Status == EStatus::Discarded; }
 
-		void Acquire(FResource* Resource, void* CreateTrace);
-		void Discard(FResource* Resource, void* CreateTrace, ERHIPipeline DiscardPipelines);
+		void Acquire(FResource* Resource, void* CreateTrace, ERHIPipeline ExecutingPipeline);
+		void Discard(FResource* Resource, void* CreateTrace, ERHIPipeline DiscardPipelines, ERHIPipeline ExecutingPipeline);
 
 		static void AliasingOverlap(FResource* ResourceBefore, FResource* ResourceAfter, void* CreateTrace);
 	};
@@ -302,7 +332,7 @@ namespace RHIValidation
 		uint32 NumArraySlices = 0;
 		uint32 NumPlanes = 0;
 		FTransientState TransientState;
-		ERHIAccess TrackedAccess = ERHIAccess::Unknown;
+		FState TrackedState{ ERHIAccess::Unknown, ERHIPipeline::None };
 
 	private:
 		FString DebugName;
@@ -338,9 +368,9 @@ namespace RHIValidation
 			check(RefCount >= 0);
 		}
 
-		inline ERHIAccess GetTrackedAccess() const
+		inline FState GetTrackedState() const
 		{
-			return TrackedAccess;
+			return TrackedState;
 		}
 
 		inline uint32 GetNumSubresources() const
@@ -370,50 +400,10 @@ namespace RHIValidation
 			return Identity;
 		}
 
-		inline void InitTransient(const TCHAR* InDebugName)
-		{
-			check(TransientState.bTransient && TransientState.Status != FTransientState::EStatus::Acquired);
-			TransientState.Status = FTransientState::EStatus::None;
-			DebugName = InDebugName;
-			TrackedAccess = ERHIAccess::Discard;
-
-			for (ERHIPipeline Pipeline : MakeFlagsRange(ERHIPipeline::All))
-			{
-				auto& State = WholeResourceState.States[Pipeline];
-
-				State.Current.Access = ERHIAccess::Discard;
-				State.Current.Pipelines = Pipeline;
-				State.Previous = State.Current;
-			}
-			SubresourceStates.Reset();
-		}
+		void InitTransient(const TCHAR* InDebugName);
 
 	protected:
-		inline void InitBarrierTracking(int32 InNumMips, int32 InNumArraySlices, int32 InNumPlanes, ERHIAccess InResourceState, const TCHAR* InDebugName)
-		{
-			checkSlow(InNumMips > 0 && InNumArraySlices > 0 && InNumPlanes > 0);
-			check(InResourceState != ERHIAccess::Unknown);
-
-			NumMips = InNumMips;
-			NumArraySlices = InNumArraySlices;
-			NumPlanes = InNumPlanes;
-			TransientState = FTransientState(InResourceState);
-			TrackedAccess = InResourceState;
-
-			for (ERHIPipeline Pipeline : MakeFlagsRange(ERHIPipeline::All))
-			{
-				auto& State = WholeResourceState.States[Pipeline];
-
-				State.Current.Access = InResourceState;
-				State.Current.Pipelines = Pipeline;
-				State.Previous = State.Current;
-			}
-
-			if (InDebugName != nullptr)
-			{
-				SetDebugName(InDebugName);
-			}
-		}
+		void InitBarrierTracking(int32 InNumMips, int32 InNumArraySlices, int32 InNumPlanes, ERHIAccess InResourceState, const TCHAR* InDebugName);
 	};
 
 	inline bool FSubresourceRange::IsWholeResource(FResource& Resource) const
@@ -429,9 +419,10 @@ namespace RHIValidation
 	class FBufferResource : public FResource
 	{
 	public:
-		inline void InitBarrierTracking(ERHIAccess InResourceState, const TCHAR* InDebugName)
+		inline void InitBarrierTracking(ERHIAccess InResourceState, FName InDebugName)
 		{
-			FResource::InitBarrierTracking(1, 1, 1, InResourceState, InDebugName);
+			const FString LocalDebugName = InDebugName.ToString();
+			FResource::InitBarrierTracking(1, 1, 1, InResourceState, *LocalDebugName);
 		}
 	};
 
@@ -439,21 +430,7 @@ namespace RHIValidation
 	{
 	public:
 	};
-
-	class FRayTracingShaderBindingTable
-	{
-	public:
-		void SetCommitted(bool bInCommitted)
-		{
-			bCommitted = bInCommitted;
-		}
-
-		bool IsCommitted() const { return bCommitted; }
-
-	private:
-		bool bCommitted = false;
-	};
-
+	   
 	class FTextureResource
 	{
 	private:
@@ -501,6 +478,84 @@ namespace RHIValidation
 
 			return Identity;
 		}
+	};
+
+	class FRayTracingPipelineState
+	{
+	public:
+
+		RHI_API FRayTracingPipelineState(const FRayTracingPipelineStateInitializer& Initializer);
+		RHI_API FRHIRayTracingShader* GetShader(ERayTracingBindingType BindingType, uint32 Index) const;
+
+	private:
+		
+		// Cache the RHIShaders per binding type so they can be retrieved during SetBindingsOnShaderBindingTable to find all the used resources for a certain RHIShader
+		TArray<FRHIRayTracingShader*> MissShaders;
+		TArray<FRHIRayTracingShader*> HitGroupShaders;
+		TArray<FRHIRayTracingShader*> CallableShaders;
+	};
+		
+	struct FUAVBinding
+	{
+		FRHIUnorderedAccessView* UAV = nullptr;
+		uint32 Slot = 0;
+
+		inline bool operator == (FUAVBinding const& RHS) const
+		{
+			return UAV == RHS.UAV
+			&& Slot == RHS.Slot;
+		}
+
+		inline bool operator != (FUAVBinding const& RHS) const
+		{
+			return !(*this == RHS);
+		}
+	};
+		
+	inline uint32 GetTypeHash(const FUAVBinding& UAVBinding)
+	{
+		uint32 Hash = PointerHash(UAVBinding.UAV);
+		Hash = HashCombineFast(Hash, UAVBinding.Slot);
+		return Hash;
+	}
+
+	class FShaderBindingTable
+	{
+	public:
+
+		RHI_API FShaderBindingTable(const FRayTracingShaderBindingTableInitializer& InInitializer);
+
+		RHI_API void Clear();
+		RHI_API void SetBindingsOnShaderBindingTable(FRayTracingPipelineState* RayTracingPipelineState, uint32 NumBindings, const FRayTracingLocalShaderBindings* Bindings, ERayTracingBindingType BindingType);
+		RHI_API void Commit();
+
+		RHI_API void ValidateStateForDispatch(RHIValidation::FTracker* Tracker) const;
+		
+		void AddSRV(const FResourceIdentity& ResourceIdentity, uint32 WorkerIndex)
+		{
+			WorkerData[WorkerIndex].SRVs.Add(ResourceIdentity);
+		}
+
+		void AddUAV(FRHIUnorderedAccessView* UAV, uint32 InSlot, uint32 WorkerIndex)
+		{
+			WorkerData[WorkerIndex].UAVs.Add({ UAV, InSlot });
+		}
+
+	private:
+		
+		ERayTracingShaderBindingTableLifetime LifeTime;
+		ERayTracingShaderBindingMode ShaderBindingMode;
+		ERayTracingHitGroupIndexingMode HitGroupIndexingMode;
+		bool bIsDirty = true;
+		
+		struct FWorkerThreadData
+		{
+			TSet<FResourceIdentity> SRVs;
+			TSet<FUAVBinding> UAVs;
+		};
+
+		static constexpr uint32 MaxBindingWorkers = 5; // RHI thread + 4 parallel workers.
+		FWorkerThreadData WorkerData[MaxBindingWorkers];
 	};
 
 	struct FFence
@@ -568,13 +623,14 @@ namespace RHIValidation
 				FResourceIdentity Identity;
 				FState PreviousState;
 				FState NextState;
+				EResourceTransitionFlags Flags;
 				void* CreateBacktrace;
 			} Data_EndTransition;
 
 			struct
 			{
 				FResource* Resource;
-				ERHIAccess Access;
+				FState State;
 			} Data_SetTrackedAccess;
 
 			struct
@@ -664,7 +720,7 @@ namespace RHIValidation
 			return MoveTemp(Op);
 		}
 
-		static inline FOperation EndTransitionResource(FResourceIdentity Identity, FState PreviousState, FState NextState, void* CreateBacktrace)
+		static inline FOperation EndTransitionResource(FResourceIdentity Identity, FState PreviousState, FState NextState, EResourceTransitionFlags Flags, void* CreateBacktrace)
 		{
 			for (ERHIPipeline Pipeline : MakeFlagsRange(NextState.Pipelines))
 			{
@@ -676,18 +732,19 @@ namespace RHIValidation
 			Op.Data_EndTransition.Identity = Identity;
 			Op.Data_EndTransition.PreviousState = PreviousState;
 			Op.Data_EndTransition.NextState = NextState;
+			Op.Data_EndTransition.Flags = Flags;
 			Op.Data_EndTransition.CreateBacktrace = CreateBacktrace;
 			return MoveTemp(Op);
 		}
 
-		static inline FOperation SetTrackedAccess(FResource* Resource, ERHIAccess Access)
+		static inline FOperation SetTrackedAccess(FResource* Resource, FState State)
 		{
 			Resource->AddOpRef();
 
 			FOperation Op;
 			Op.Type = EOpType::SetTrackedAccess;
 			Op.Data_SetTrackedAccess.Resource = Resource;
-			Op.Data_SetTrackedAccess.Access = Access;
+			Op.Data_SetTrackedAccess.State = State;
 			return MoveTemp(Op);
 		}
 
@@ -895,7 +952,7 @@ namespace RHIValidation
 		public:
 			FUAVTracker()
 			{
-				UAVs.Reserve(MaxSimultaneousUAVs);
+				UAVs.Reserve(GRHIGlobals.MinGuaranteedSimultaneousUAVs);
 			}
 
 			inline FRHIUnorderedAccessView*& operator[](int32 Slot)
@@ -947,9 +1004,9 @@ namespace RHIValidation
 		}
 #endif
 
-		void SetTrackedAccess(FResource* Resource, ERHIAccess Access)
+		void SetTrackedAccess(FResource* Resource, ERHIAccess Access, ERHIPipeline Pipelines)
 		{
-			AddOp(FOperation::SetTrackedAccess(Resource, Access));
+			AddOp(FOperation::SetTrackedAccess(Resource, FState(Access, Pipelines)));
 		}
 
 		void Rename(FResource* Resource, const TCHAR* NewName, const TCHAR* Suffix = nullptr)
@@ -979,7 +1036,7 @@ namespace RHIValidation
 			// This function exists due to the implicit transitions that RHI functions make (e.g. RHICopyToResolveTarget).
 			// It should be removed when we eventually remove all implicit transitions from the RHI.
 			AddOp(FOperation::BeginTransitionResource(Identity, PreviousState, NextState, Flags, ERHITransitionCreateFlags::None, nullptr));
-			AddOp(FOperation::EndTransitionResource(Identity, PreviousState, NextState, nullptr));
+			AddOp(FOperation::EndTransitionResource(Identity, PreviousState, NextState, Flags, nullptr));
 		}
 
 		void AllUAVsOverlap(bool bAllow)

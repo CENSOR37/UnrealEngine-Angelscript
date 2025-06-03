@@ -8,6 +8,7 @@
 #include "DynamicMesh/MeshBones.h"
 #include "UDynamicMesh.h"
 
+#include "Engine/Engine.h" // for GEngine
 #include "Engine/StaticMesh.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMeshActor.h"
@@ -34,6 +35,9 @@
 #include "AssetUtils/CreateTexture2DUtil.h"
 #include "ModelingObjectsCreationAPI.h"
 #include "Engine/SkinnedAssetCommon.h"
+
+#include "ActorFactories/ActorFactory.h"
+#include "AssetSelection.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(CreateNewAssetUtilityFunctions)
 
@@ -134,9 +138,22 @@ AVolume* UGeometryScriptLibrary_CreateNewAssetFunctions::CreateNewVolumeFromMesh
 
 	GEditor->BeginTransaction(LOCTEXT("CreateNewVolumeFromMesh_Transaction", "Create Volume"));
 
-	FActorSpawnParameters SpawnInfo;
 	FTransform NewActorTransform = FTransform::Identity;
-	AVolume* NewVolumeActor = (AVolume*)CreateInWorld->SpawnActor(VolumeClass, &NewActorTransform, SpawnInfo);
+	AVolume* const NewVolumeActor = [VolumeClass, CreateInWorld, &NewActorTransform]() -> AVolume*
+	{
+		if (UActorFactory* const VolumeFactory = FActorFactoryAssetProxy::GetFactoryForAssetObject(VolumeClass))
+		{
+			AActor* const Actor = VolumeFactory->CreateActor(VolumeClass, CreateInWorld->GetCurrentLevel(), NewActorTransform);
+			return Cast<AVolume>(Actor);
+		}
+		return nullptr;
+	}();
+
+	if (!NewVolumeActor)
+	{
+		UE::Geometry::AppendError(Debug, EGeometryScriptErrorType::InvalidInputs, LOCTEXT("CreateNewVolumeFromMesh_FailedSpawn", "CreateNewVolumeFromMesh: Failed to spawn new volume actor."));
+		return nullptr;
+	}
 
 	NewVolumeActor->BrushType = EBrushType::Brush_Add;
 	UModel* Model = NewObject<UModel>(NewVolumeActor);
@@ -163,7 +180,26 @@ AVolume* UGeometryScriptLibrary_CreateNewAssetFunctions::CreateNewVolumeFromMesh
 }
 
 
-
+AVolume* UGeometryScriptLibrary_CreateNewAssetFunctions::CreateNewVolumeFromMesh_WorldContext(
+	UObject* WorldContextObject,
+	UDynamicMesh* FromDynamicMesh,
+	FTransform ActorTransform,
+	FString BaseActorName,
+	FGeometryScriptCreateNewVolumeFromMeshOptions Options,
+	EGeometryScriptOutcomePins& Outcome,
+	UGeometryScriptDebug* Debug)
+{
+	if (!GEngine)
+	{
+		UE::Geometry::AppendError(Debug, EGeometryScriptErrorType::InvalidInputs, LOCTEXT("CreateNewVolumeFromMesh_NoEngine", "CreateNewVolumeFromMesh: Engine is not available. Cannot get world context object"));
+		return nullptr;
+	}
+	if (UWorld* World = GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::LogAndReturnNull))
+	{
+		return CreateNewVolumeFromMesh(FromDynamicMesh, World, ActorTransform, BaseActorName, Options, Outcome, Debug);
+	}
+	return nullptr;
+}
 
 
 
@@ -343,6 +379,8 @@ USkeletalMesh* UGeometryScriptLibrary_CreateNewAssetFunctions::CreateNewSkeletal
 	
 	AssetOptions.bEnableRecomputeNormals = Options.bEnableRecomputeNormals;
 	AssetOptions.bEnableRecomputeTangents = Options.bEnableRecomputeTangents;
+	AssetOptions.bApplyNaniteSettings = Options.bApplyNaniteSettings;
+	AssetOptions.NaniteSettings = Options.NaniteSettings;
 
 	/**
 	 * We are making a copy of each LOD mesh since UDynamicMesh can potentially be editable asynchronously in the future, 

@@ -5,24 +5,24 @@
 #include "Kismet/BlueprintFunctionLibrary.h"
 #include "LeaderboardBlueprintLibrary.generated.h"
 
+#define UE_API ONLINESUBSYSTEMUTILS_API
+
 class APlayerController;
 
 /**
  * A beacon host used for taking reservations for an existing game session
  */
-UCLASS(meta=(ScriptName="LeaderboardLibrary"))
-class ONLINESUBSYSTEMUTILS_API ULeaderboardBlueprintLibrary : public UBlueprintFunctionLibrary
+UCLASS(MinimalAPI, meta=(ScriptName="LeaderboardLibrary"))
+class ULeaderboardBlueprintLibrary : public UBlueprintFunctionLibrary
 {
 	GENERATED_UCLASS_BODY()
 
 	/** Writes an integer value to the specified leaderboard */
 	UFUNCTION(BlueprintCallable, Category = "Online|Leaderboard")
-	static bool WriteLeaderboardInteger(APlayerController* PlayerController, FName StatName, int32 StatValue);
+	static UE_API bool WriteLeaderboardInteger(APlayerController* PlayerController, FName StatName, int32 StatValue);
 
 private:
 	static bool WriteLeaderboardObject(APlayerController* PlayerController, class FOnlineLeaderboardWrite& WriteObject);
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif
+#undef UE_API

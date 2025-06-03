@@ -23,7 +23,8 @@ IMPLEMENT_COMPLEX_AUTOMATION_TEST(FMetasoundAutomatedNodeTest_Bind, "Audio.Metas
 void FMetasoundAutomatedNodeTest_Bind::GetTests(TArray<FString>& OutBeautifiedNames, TArray<FString>& OutTestCommands) const
 {
 	using namespace Metasound::EngineTest;
-	GetAllRegisteredNativeNodes(OutBeautifiedNames, OutTestCommands);
+	constexpr bool bIncludeDeprecatedNodes = false;
+	GetAllRegisteredNativeNodes(OutBeautifiedNames, OutTestCommands, bIncludeDeprecatedNodes);
 
 	UE_LOG(LogMetaSound, Verbose, TEXT("Found %d metasound nodes to test"), OutTestCommands.Num());
 }
@@ -74,6 +75,7 @@ bool FMetasoundAutomatedNodeTest_Bind::RunTest(const FString& InRegistryKeyStrin
 	if (!Operator.IsValid())
 	{
 		AddError(FString::Printf(TEXT("Failed to create operator from node %s - %s."), *InRegistryKeyString, *GetPrettyName(RegistryKey)));
+		return false;
 	}
 
 	// Query the data on the operator

@@ -63,16 +63,12 @@ FString DataFormatAsString(EAudioMixerStreamDataFormatType type)
 	{
 	case EAudioMixerStreamDataFormatType::Unknown:
 		return FString("Unknown");
-		break;
 	case EAudioMixerStreamDataFormatType::Float:
 		return FString("Float");
-		break;
 	case EAudioMixerStreamDataFormatType::Int16:
 		return FString("Int16");
-		break;
 	case EAudioMixerStreamDataFormatType::Unsupported:
 		return FString("Unsupported");
-		break;
 	default:
 		return FString("Invalid Format Type");
 	}
@@ -291,7 +287,6 @@ USoundWave* UAudioMixerBlueprintLibrary::StopRecordingOutput(const UObject* Worl
 			USoundWave* ResultingSoundWave = RecordingData->Writer.SynchronouslyWriteSoundWave(RecordingData->InputBuffer, &Name, &Path);
 			RecordingData.Reset();
 			return ResultingSoundWave;
-			break;
 		}
 		case EAudioRecordingExportType::WavFile:
 		{
@@ -655,7 +650,7 @@ void UAudioMixerBlueprintLibrary::StartAudioBus(const UObject* WorldContextObjec
 
 		UAudioBusSubsystem* AudioBusSubsystem = MixerDevice->GetSubsystem<UAudioBusSubsystem>();
 		check(AudioBusSubsystem);
-		AudioBusSubsystem->StartAudioBus(Audio::FAudioBusKey(AudioBusId), NumChannels, false);
+		AudioBusSubsystem->StartAudioBus(Audio::FAudioBusKey(AudioBusId), AudioBus->GetPathName(), NumChannels, false);
 	}
 	else
 	{

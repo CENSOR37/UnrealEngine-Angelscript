@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include "FileIoDispatcherBackend.h"
+
 #include "IoDispatcherFileBackendTypes.h"
 #include "IO/IoDispatcher.h"
 #include "IO/IoStore.h"
@@ -47,7 +49,7 @@ public:
 	const FGuid& GetEncryptionKeyGuid() const { return ContainerFile.EncryptionKeyGuid; }
 	void SetEncryptionKey(const FAES::FAESKey& Key) { ContainerFile.EncryptionKey = Key; }
 	const FAES::FAESKey& GetEncryptionKey() const { return ContainerFile.EncryptionKey; }
-	TIoStatusOr<FIoContainerHeader> ReadContainerHeader() const;
+	TIoStatusOr<FIoContainerHeader> ReadContainerHeader(bool bReadSoftRefs) const;
 	void ReopenAllFileHandles();
 
 private:
@@ -59,14 +61,16 @@ private:
 
 	struct FPerfectHashMap
 	{
-		TArray<int32> TocChunkHashSeeds;
-		TArray<FIoChunkId> TocChunkIds;
-		TArray<FIoOffsetAndLength> TocOffsetAndLengths;
+		TConstArrayView<int32> TocChunkHashSeeds;
+		TConstArrayView<FIoChunkId> TocChunkIds;
+		TConstArrayView<FIoOffsetAndLength> TocOffsetAndLengths;
 	};
 	FPerfectHashMap PerfectHashMap;
 	TMap<FIoChunkId, FIoOffsetAndLength> TocImperfectHashMapFallback;
 	FFileIoStoreContainerFile ContainerFile;
 	FIoContainerId ContainerId;
+	// Owns the data for ArrayViews in ContainerFile and in PerfectHash map
+	FIoStoreTocResourceStorage DataContainer;
 	int32 Order;
 	bool bClosed = false;
 	bool bHasPerfectHashMap = false;
@@ -101,15 +105,20 @@ private:
 
 class FFileIoStore final
 	: public FRunnable
-	, public IIoDispatcherBackend
+	, public UE::IoStore::IFileIoDispatcherBackend
 {
 public:
 	FFileIoStore(TUniquePtr<IPlatformFileIoStore>&& PlatformImpl);
 	~FFileIoStore();
 	void Initialize(TSharedRef<const FIoDispatcherBackendContext> Context) override;
 	void Shutdown() override;
-	TIoStatusOr<FIoContainerHeader> Mount(const TCHAR* InTocPath, int32 Order, const FGuid& EncryptionKeyGuid, const FAES::FAESKey& EncryptionKey);
-	bool Unmount(const TCHAR* InTocPath);
+	virtual TIoStatusOr<FIoContainerHeader> Mount(
+		const TCHAR* InTocPath, 
+		int32 Order, 
+		const FGuid& EncryptionKeyGuid, 
+		const FAES::FAESKey& EncryptionKey, 
+		UE::IoStore::ETocMountOptions Options) override;
+	virtual bool Unmount(const TCHAR* InTocPath) override;
 	void ResolveIoRequests(FIoRequestList Requests, FIoRequestList& OutUnresolved) override;
 	void CancelIoRequest(FIoRequestImpl* Request) override;
 	void UpdatePriorityForIoRequest(FIoRequestImpl* Request) override;
@@ -117,7 +126,8 @@ public:
 	TIoStatusOr<uint64> GetSizeForChunk(const FIoChunkId& ChunkId) const;
 	FIoRequestImpl* GetCompletedIoRequests() override;
 	TIoStatusOr<FIoMappedRegion> OpenMapped(const FIoChunkId& ChunkId, const FIoReadOptions& Options) override;
-	void ReopenAllFileHandles();
+	const TCHAR* GetName() const override;
+	virtual void ReopenAllFileHandles() override;
 
 	virtual bool Init() override;
 	virtual uint32 Run() override;

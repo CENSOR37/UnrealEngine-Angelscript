@@ -1,6 +1,5 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-
 #pragma once
 
 #include "CoreMinimal.h"
@@ -20,9 +19,10 @@
 #include "PersonaModule.h"
 #include "SNameComboBox.h"
 
-class SAnimationEditorViewportTabBody;
+class FScopedTransaction;
 class FUICommandList_Pinnable;
 class SAnimViewportToolBar;
+class SAnimationEditorViewportTabBody;
 
 struct FAnimationEditorViewportRequiredArgs
 {
@@ -94,10 +94,13 @@ public:
 	/** Get the viewport toolbar widget */
 	TSharedPtr<SAnimViewportToolBar> GetViewportToolbar() const { return ViewportToolbar; }
 
+	bool IsPhysicsEditor() const { return bShowPhysicsMenu; }
 protected:
 	// SEditorViewport interface
 	virtual TSharedRef<FEditorViewportClient> MakeEditorViewportClient() override;
 	virtual TSharedPtr<SWidget> MakeViewportToolbar() override;
+	virtual TSharedPtr<SWidget> BuildViewportToolbar() override;
+	virtual TSharedPtr<IPreviewProfileController> CreatePreviewProfileController() override;
 	virtual void OnFocusViewportToSelection() override;
 	virtual void PopulateViewportOverlays(TSharedRef<SOverlay> Overlay) override;
 	// End of SEditorViewport interface
@@ -210,6 +213,8 @@ public:
 		SLATE_ARGUMENT(bool, ShowTurnTable)
 
 		SLATE_ARGUMENT(bool, ShowPhysicsMenu)
+
+		SLATE_ARGUMENT(FAnimationScrubPanelDelegates, TimelineDelegates)
 	SLATE_END_ARGS()
 public:
 
@@ -251,12 +256,6 @@ public:
 	bool IsTrackingAttachedMeshLOD() const;
 	int32 GetLODSelection() const;
 
-	/** Function to set the current playback speed*/
-	void OnSetPlaybackSpeed(int32 PlaybackSpeedMode);
-
-	/** Function to return whether the supplied playback speed is the current active one */
-	bool IsPlaybackSpeedSelected(int32 PlaybackSpeedMode);
-
 	/** Function to get anim viewport widget */
 	TSharedPtr<class SEditorViewport> GetViewportWidget() const { return ViewportWidget; }
 
@@ -267,7 +266,7 @@ public:
 	}
 
 	/** Gets the animation viewport client */
-	TSharedRef<class FAnimationViewportClient> GetAnimationViewportClient() const;
+	TSharedPtr<class FAnimationViewportClient> GetAnimationViewportClient() const;
 
 	/** Returns Detail description of what's going with viewport **/
 	FText GetDisplayString() const;
@@ -296,9 +295,6 @@ public:
 	void SetBoneDrawSize(float BoneDrawSize);
 	float GetBoneDrawSize() const;
 
-	void SetCustomAnimationSpeed(float AnimationSpeed);
-	float GetCustomAnimationSpeed() const;
-
 	void SetCustomTurnTableSpeed(float InCustomTurnTableSpeed);
 	float GetCustomTurnTableSpeed() const;
 
@@ -308,14 +304,17 @@ public:
 	void OnLODModelChanged();
 	void OnDebugForcedLODChanged();
 
+	void OnBeginSliderMovementFloorOffset();
+	void OnFloorOffsetChanged(float InNewValue);
+	void OnFloorOffsetCommitted(float InNewValue, ETextCommit::Type InCommitType);
+
+	const TSharedPtr<IPinnedCommandList>& GetPinnedCommands();
+
 	/** Get the preview scene we are viewing */
 	TSharedRef<class FAnimationEditorPreviewScene> GetPreviewScene() const { return PreviewScenePtr.Pin().ToSharedRef(); }
 
 	/** Get the asset editor toolkit we are embedded in */
-	TSharedPtr<class FAssetEditorToolkit> GetAssetEditorToolkit() const { return AssetEditorToolkitPtr.Pin(); }
-
-protected:
-
+	TSharedPtr<class FAssetEditorToolkit> GetAssetEditorToolkit() const;
 
 private:
 	bool IsVisible() const;
@@ -497,6 +496,8 @@ private:
 	/** Focus the viewport on the preview mesh */
 	void HandleFocusCamera();
 
+	void CreatePinnedCommands();
+
 public:
 	/** Called to determine whether the camera mode menu options should be enabled */
 	bool CanChangeCameraMode() const;
@@ -617,6 +618,16 @@ private:
 	/** Delegate used to invoke tabs in the containing asset editor */
 	FOnInvokeTab OnInvokeTab;
 
+	/** Pinned commands widget */
+	TSharedPtr<IPinnedCommandList> PinnedCommands;
+
+	/** Transaction to handle scoping updates for sliders we own that transact objects (i.e. floor mesh) */
+	TUniquePtr<FScopedTransaction> PendingTransaction;
+
+	FName ContextName;
+
+	FAnimationScrubPanelDelegates TimelineDelegates;
+	
 public:
 	/** UV Channel Selector */
 	TSharedPtr< class STextComboBox > UVChannelCombo;

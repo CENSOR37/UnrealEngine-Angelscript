@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 
+#include "RigInstance.h"
 #include "TraitCore/Trait.h"
 #include "TraitInterfaces/IContinuousBlend.h"
 #include "TraitInterfaces/IEvaluate.h"
@@ -45,7 +46,7 @@ namespace UE::AnimNext
 	 */
 	struct RIGLOGICANIMNEXT_API FRigLogicTrait : FBaseTrait, IEvaluate, IUpdate, IUpdateTraversal, IHierarchy
 	{
-		DECLARE_ANIM_TRAIT(FRigLogicTrait, 0x4311e25e, FBaseTrait)
+		DECLARE_ANIM_TRAIT(FRigLogicTrait, FBaseTrait)
 
 		using FSharedData = FAnimNextRigLogicTraitSharedData;
 
@@ -54,6 +55,9 @@ namespace UE::AnimNext
 		{
 			/** Input node from which we receive the input pose as well as the facial expression curves. */
 			FTraitPtr Input;
+
+			/** Actually cloned RigLogic instance owned by this class. */
+			TUniquePtr<FRigInstance> RigInstance;
 		};
 
 		// IEvaluate impl

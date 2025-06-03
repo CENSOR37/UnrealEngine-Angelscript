@@ -5,9 +5,8 @@
 #include "IPCGAttributeAccessorTpl.h"
 
 #include "Metadata/PCGMetadata.h"
-
-template <typename T> class FPCGMetadataAttribute;
-
+#include "Metadata/PCGMetadataAttributeTpl.h"
+#include "Metadata/PCGMetadataDomain.h"
 
 /**
 * Templated accessor class for attributes. Will wrap around a typed attribute.
@@ -21,21 +20,31 @@ public:
 	using Super = IPCGAttributeAccessorT<FPCGAttributeAccessor<T>>;
 
 	// Can't write if metadata is null
-	FPCGAttributeAccessor(FPCGMetadataAttribute<T>* InAttribute, UPCGMetadata* InMetadata, bool bForceReadOnly = false)
-		: Super(/*bInReadOnly=*/ InMetadata == nullptr || bForceReadOnly)
+	FPCGAttributeAccessor(FPCGMetadataAttribute<T>* InAttribute, FPCGMetadataDomain* InMetadataDomain, bool bForceReadOnly = false)
+		: Super(/*bInReadOnly=*/ InMetadataDomain == nullptr || bForceReadOnly)
 		, Attribute(InAttribute)
-		, Metadata(InMetadata)
+		, MetadataDomain(InMetadataDomain)
 	{
-		check(InAttribute);
+		check(InAttribute && (!InMetadataDomain || InAttribute->GetMetadataDomain() == InMetadataDomain));
 	}
 
-	FPCGAttributeAccessor(const FPCGMetadataAttribute<T>* InAttribute, const UPCGMetadata* InMetadata, bool bForceReadOnly = false)
+	FPCGAttributeAccessor(const FPCGMetadataAttribute<T>* InAttribute, const FPCGMetadataDomain* InMetadataDomain, bool bForceReadOnly = false)
 		: Super(/*bInReadOnly=*/ true)
 		, Attribute(const_cast<FPCGMetadataAttribute<T>*>(InAttribute))
-		, Metadata(const_cast<UPCGMetadata*>(InMetadata))
+		, MetadataDomain(const_cast<FPCGMetadataDomain*>(InMetadataDomain))
 	{
-		check(InAttribute);
+		check(InAttribute && (!InMetadataDomain || InAttribute->GetMetadataDomain() == InMetadataDomain));
 	}
+
+	UE_DEPRECATED(5.6, "Use the FPCGMetadataDomain version")
+	FPCGAttributeAccessor(FPCGMetadataAttribute<T>* InAttribute, UPCGMetadata* InMetadata, bool bForceReadOnly = false)
+		: FPCGAttributeAccessor(InAttribute, InMetadata->GetDefaultMetadataDomain(), bForceReadOnly)
+	{}
+
+	UE_DEPRECATED(5.6, "Use the FPCGMetadataDomain version")
+	FPCGAttributeAccessor(FPCGMetadataAttribute<T>* InAttribute, const UPCGMetadata* InMetadata, bool bForceReadOnly = false)
+		: FPCGAttributeAccessor(InAttribute, InMetadata->GetConstDefaultMetadataDomain(), bForceReadOnly)
+	{}
 
 	bool GetRangeImpl(TArrayView<T> OutValues, int32 Index, const IPCGAttributeAccessorKeys& Keys) const
 	{
@@ -105,6 +114,13 @@ public:
 	{
 		//TRACE_CPUPROFILER_EVENT_SCOPE(FPCGAttributeAccessor::Prepare);
 
+		const bool bSupportsMultiEntries = MetadataDomain->SupportsMultiEntries();
+		if (!bSupportsMultiEntries && Count > 1)
+		{
+			UE_LOG(LogPCG, Warning, TEXT("Try to prepare multiple values to set in an attribute from a domain that doesn't support multi entries (%ls)"), *MetadataDomain->GetDomainID().DebugName.ToString());
+			return false;
+		}
+
 		check(!OutEntryKeys || OutEntryKeys->Num() == Count);
 
 		TArray<PCGMetadataEntryKey*, TInlineAllocator<512>> EntryKeys;
@@ -131,7 +147,7 @@ public:
 		for (int EntryIndex = 0; EntryIndex < EntryKeysView.Num(); ++EntryIndex)
 		{
 			PCGMetadataEntryKey& EntryKey = *EntryKeysView[EntryIndex];
-			if (EntryKey == PCGInvalidEntryKey || (EntryKey < Metadata->GetItemKeyCountForParent() && !bCanReuseEntryKeys))
+			if (EntryKey == PCGInvalidEntryKey || (EntryKey < MetadataDomain->GetItemKeyCountForParent() && !bCanReuseEntryKeys))
 			{
 				EntriesToSet.Add(&EntryKey);
 			}
@@ -140,7 +156,14 @@ public:
 		if (!EntriesToSet.IsEmpty())
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(FPCGAttributeAccessor::Prepare::AddEntriesInPlace);
-			Metadata->AddEntriesInPlace(EntriesToSet);
+			if (bSupportsMultiEntries || (MetadataDomain->GetItemCountForChild() == 0 && ensure(EntriesToSet.Num() == 1)))
+			{
+				MetadataDomain->AddEntriesInPlace(EntriesToSet);
+			}
+			else if (!bSupportsMultiEntries && ensure(EntriesToSet.Num() == 1))
+			{
+				*(EntriesToSet[0]) = PCGFirstEntryKey;
+			}
 		}
 
 		if (bPreallocateValues && ensure(!bWasPrepared))
@@ -168,6 +191,6 @@ public:
 
 private:
 	FPCGMetadataAttribute<T>* Attribute = nullptr;
-	UPCGMetadata* Metadata = nullptr;
+	FPCGMetadataDomain* MetadataDomain = nullptr;
 	bool bWasPrepared = false;
 };

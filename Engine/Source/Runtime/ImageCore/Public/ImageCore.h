@@ -267,7 +267,7 @@ struct FImageView : public FImageInfo
 	{
 	}
 
-	// Make an FImageView from an array of FColor pixels as BGRA8
+	// Make an FImageView pointing at an array of FColor pixels as BGRA8 (does not copy the input, points at it)
 	FImageView(const FColor * InColors,int32 InSizeX,int32 InSizeY,EGammaSpace InGammaSpace = EGammaSpace::sRGB)
 	{
 		RawData = (void *) InColors;
@@ -278,7 +278,7 @@ struct FImageView : public FImageInfo
 		GammaSpace = InGammaSpace; 
 	}
 	
-	// Make an FImageView from an array of FLinearColor pixels as RGBA32F
+	// Make an FImageView pointing at an array of FLinearColor pixels as RGBA32F (does not copy the input, points at it)
 	FImageView(const FLinearColor * InColors,int32 InSizeX,int32 InSizeY)
 	{
 		RawData = (void *) InColors;
@@ -289,7 +289,7 @@ struct FImageView : public FImageInfo
 		GammaSpace = EGammaSpace::Linear;
 	}
 	
-	// Make an FImageView from an array of FLinearColor pixels as RGBA16F
+	// Make an FImageView pointing at an array of FLinearColor pixels as RGBA16F (does not copy the input, points at it)
 	FImageView(const FFloat16Color * InColors,int32 InSizeX,int32 InSizeY)
 	{
 		RawData = (void *) InColors;
@@ -422,6 +422,26 @@ public:
 	FImage()
 	{
 	}
+	
+	FImage(const FImage & CopyFrom) = default;
+	FImage& operator=(const FImage & CopyFrom) = default;
+
+	// move constructor
+	FORCEINLINE FImage(FImage && MoveFrom) : FImageInfo(MoveFrom), RawData(MoveTemp(MoveFrom.RawData))
+	{
+		MoveFrom.Reset();
+	}
+	
+	// move assignment
+	FImage& operator=(FImage && MoveFrom)
+	{
+		if (this != &MoveFrom)
+		{
+			Swap(MoveFrom);
+			MoveFrom.Reset();
+		}
+		return *this;
+	}
 
 	/**
 	 * Creates and initializes a new image with the specified number of slices.
@@ -464,11 +484,24 @@ public:
 
 	// Free FImage.RawData
 	//	if bAsyncDetached free is done on a Task, not immediately, but the RawData member is empty upon return
+	//	note that FreeData does not change the FImageInfo fields, only frees RawData, follow up with Reset() if desired
 	IMAGECORE_API void FreeData(bool bAsyncDetached);
 
 	// Swap the contents of this FImage with another
-	IMAGECORE_API void Swap(FImage & Other);
+	FORCEINLINE void Swap(FImage & Other)
+	{
+		::Swap(RawData,Other.RawData);
+		// FImageInfo part be swapped with assignment
+		::Swap<FImageInfo>(*this,Other); // Templates/UnrealTemplate.h
+	}
 	
+	// Reset this FImage to empty default constructed state
+	FORCEINLINE void Reset()
+	{
+		FImage Nada;
+		Swap(Nada);
+	}
+
 	// implicit conversion to FImageView
 	// allows FImage to be passed to functions that take FImageView
 	// functions that read images should use "const FImageView &" as their argument type
@@ -505,10 +538,7 @@ public:
 	 * Copies and resizes the image to a destination image with the specified size and format.
 	 * Resize is done using bilinear filtering; gamma correct (light linear) by converting through RGBA32F.
 	 *
-	 * DEPRECATED! Use ResizeImage() instead.
-	 * This function should only be used where legacy behavior must be maintained.
-	 *
-	 * ResizeTo has a bug a slight translation of the image.
+	 * legacy API, prefer ResizeImage
 	 *
 	 * @param DestImage - The destination image.
 	 * @param DestSizeX - Width of the resized image
@@ -819,13 +849,13 @@ public:
 		return SubImages.Num();
 	}
 
-	IMAGECORE_API FImageView GetMipImage(int32 MipLevel)
+	FImageView GetMipImage(int32 MipLevel)
 	{
 		check(SubImages.IsValidIndex(MipLevel));
 		return FImageView(static_cast<void*>(RawData.GetData() + SubImages[MipLevel].Offset), SubImages[MipLevel].Width, SubImages[MipLevel].Height, 1, Format, GammaSpace);
 	}
 
-	IMAGECORE_API void AddMipImage(TArray64<uint8>&& Buffer, int32 Width, int32 Height)
+	void AddMipImage(TArray64<uint8>&& Buffer, int32 Width, int32 Height)
 	{
 		FMipInfo MipInfo;
 		{
@@ -924,10 +954,7 @@ IMAGECORE_API void SetAlphaOpaque(const FImageView & InImage);
 	* Copies and resizes the image to a destination image with the specified size and format.
 	* Resize is done using bilinear filtering; gamma correct (light linear) by converting through RGBA32F.
 	*
-	* DEPRECATED! Use ResizeImage() instead.
-	* This function should only be used where legacy behavior must be maintained.
-	*
-	* ResizeTo has a bug a slight translation of the image.
+	* legacy API, prefer ResizeImage
 	*
 	* @param DestImage - The destination image.
 	* @param DestSizeX - Width of the resized image

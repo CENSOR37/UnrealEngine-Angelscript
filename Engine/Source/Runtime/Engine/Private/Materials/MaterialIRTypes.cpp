@@ -4,20 +4,20 @@
 
 #if WITH_EDITOR
 
-namespace UE::MIR
+namespace MIR
 {
 
 const TCHAR* TypeKindToString(ETypeKind Kind)
 {
 	switch (Kind)
 	{
-		case TK_Void: return TEXT("void");
-		case TK_Primitive: return TEXT("primitive");
+		case TypeKind_Void: return TEXT("void");
+		case TypeKind_Primitive: return TEXT("primitive");
 		default: UE_MIR_UNREACHABLE();
 	}
 }
 
-FTypePtr FType::FromShaderType(const UE::Shader::FType& InShaderType)
+const FType* FType::FromShaderType(const UE::Shader::FType& InShaderType)
 {
 	check(!InShaderType.IsStruct());
 	check(!InShaderType.IsObject());
@@ -31,26 +31,26 @@ FTypePtr FType::FromShaderType(const UE::Shader::FType& InShaderType)
 		case UE::Shader::EValueType::Float2:
 		case UE::Shader::EValueType::Float3:
 		case UE::Shader::EValueType::Float4:
-			return FPrimitiveType::GetVector(SK_Float, (int)InShaderType.ValueType - (int)UE::Shader::EValueType::Float1 + 1);
+			return FPrimitiveType::GetVector(ScalarKind_Float, (int)InShaderType.ValueType - (int)UE::Shader::EValueType::Float1 + 1);
 
 		case UE::Shader::EValueType::Int1:
 		case UE::Shader::EValueType::Int2:
 		case UE::Shader::EValueType::Int3:
 		case UE::Shader::EValueType::Int4:
-			return FPrimitiveType::GetVector(SK_Int, (int)InShaderType.ValueType - (int)UE::Shader::EValueType::Int1 + 1);
+			return FPrimitiveType::GetVector(ScalarKind_Int, (int)InShaderType.ValueType - (int)UE::Shader::EValueType::Int1 + 1);
 
 		case UE::Shader::EValueType::Bool1:
 		case UE::Shader::EValueType::Bool2:
 		case UE::Shader::EValueType::Bool3:
 		case UE::Shader::EValueType::Bool4:
-			return FPrimitiveType::GetVector(SK_Bool, (int)InShaderType.ValueType - (int)UE::Shader::EValueType::Int1 + 1);
+			return FPrimitiveType::GetVector(ScalarKind_Bool, (int)InShaderType.ValueType - (int)UE::Shader::EValueType::Int1 + 1);
 
 		default:
 			UE_MIR_UNREACHABLE();
 	}
 }
 
-FTypePtr FType::FromMaterialValueType(EMaterialValueType Type)
+const FType* FType::FromMaterialValueType(EMaterialValueType Type)
 {
 	switch (Type)
 	{
@@ -58,41 +58,74 @@ FTypePtr FType::FromMaterialValueType(EMaterialValueType Type)
 			return FType::GetVoid();
 
 		case MCT_Float1:
+			return FPrimitiveType::GetVector(ScalarKind_Float, 1);
 		case MCT_Float2:
+			return FPrimitiveType::GetVector(ScalarKind_Float, 2);
 		case MCT_Float3:
+			return FPrimitiveType::GetVector(ScalarKind_Float, 3);
 		case MCT_Float4:
-			return FPrimitiveType::GetVector(SK_Float, (int)Type - (int)MCT_Float1 + 1);
+			return FPrimitiveType::GetVector(ScalarKind_Float, 4);
 
 		case MCT_Float:
-			return FPrimitiveType::GetVector(SK_Float, 4);
+			return FPrimitiveType::GetVector(ScalarKind_Float, 4);
 
 		case MCT_UInt1:
+			return FPrimitiveType::GetVector(ScalarKind_Int, 1);
 		case MCT_UInt2:
+			return FPrimitiveType::GetVector(ScalarKind_Int, 2);
 		case MCT_UInt3:
+			return FPrimitiveType::GetVector(ScalarKind_Int, 3);
 		case MCT_UInt4:
-			return FPrimitiveType::GetVector(SK_Int, (int)Type - (int)MCT_UInt1 + 1);
+			return FPrimitiveType::GetVector(ScalarKind_Int, 4);
 
 		case MCT_Bool:
-			return FPrimitiveType::GetVector(SK_Bool, (int)Type - (int)UE::Shader::EValueType::Int1 + 1);
+			return FPrimitiveType::GetVector(ScalarKind_Bool, 1);
 
 		default:
 			UE_MIR_UNREACHABLE();
 	}
 }
 
-FTypePtr FType::GetVoid()
+const FType* FType::FromMaterialParameterType(EMaterialParameterType Type)
 {
-	static FType Type{ TK_Void };
+	switch (Type)
+	{
+		case EMaterialParameterType::Scalar: return FPrimitiveType::GetFloat();
+		case EMaterialParameterType::Vector: return FPrimitiveType::GetFloat4();
+		case EMaterialParameterType::DoubleVector: UE_MIR_TODO();
+		case EMaterialParameterType::Texture: return FObjectType::GetTexture2D();
+		case EMaterialParameterType::TextureCollection: UE_MIR_TODO();
+		case EMaterialParameterType::Font: UE_MIR_TODO();
+		case EMaterialParameterType::RuntimeVirtualTexture: UE_MIR_TODO();
+		case EMaterialParameterType::SparseVolumeTexture: UE_MIR_TODO();
+		case EMaterialParameterType::StaticSwitch: return FPrimitiveType::GetBool();
+		default: UE_MIR_UNREACHABLE();
+	}
+}
+
+const FType* FType::GetVoid()
+{
+	static FType Type{ TypeKind_Void };
 	return &Type;
 }
 
 FStringView FType::GetSpelling() const
 {
-	if (auto PrimitiveType = AsPrimitive())
+	if (IsPoison())
+	{
+		return TEXT("Poison");
+	}
+	else if (auto PrimitiveType = AsPrimitive())
 	{
 		return PrimitiveType->Spelling;
 	}
-	
+	else if (auto ObjectType = AsObject())
+	{
+		switch (ObjectType->ObjectKind)
+		{
+			case ObjectKind_Texture2D: return TEXT("Texture2D");
+		}
+	}
 	UE_MIR_UNREACHABLE();
 }
 
@@ -100,13 +133,13 @@ UE::Shader::EValueType FType::ToValueType() const
 {
 	using namespace UE::Shader;
 
-	if (FPrimitiveTypePtr PrimitiveType = AsPrimitive())
+	if (const FPrimitiveType* PrimitiveType = AsPrimitive())
 	{
 		if (PrimitiveType->IsMatrix())
 		{
 			if (PrimitiveType->NumRows == 4 && PrimitiveType->NumColumns == 4)
 			{
-				if (PrimitiveType->ScalarKind == SK_Float)
+				if (PrimitiveType->ScalarKind == ScalarKind_Float)
 				{
 					return EValueType::Float4x4;
 				}
@@ -123,83 +156,150 @@ UE::Shader::EValueType FType::ToValueType() const
 
 		switch (PrimitiveType->ScalarKind)
 		{
-			case SK_Bool: 	return (EValueType)((int)EValueType::Bool1 + PrimitiveType->NumRows - 1); break;
-			case SK_Int: 	return (EValueType)((int)EValueType::Int1 + PrimitiveType->NumRows - 1); break;
-			case SK_Float: 	return (EValueType)((int)EValueType::Float1 + PrimitiveType->NumRows - 1); break;
+			case ScalarKind_Bool: 	return (EValueType)((int)EValueType::Bool1 + PrimitiveType->NumRows - 1);
+			case ScalarKind_Int: 	return (EValueType)((int)EValueType::Int1 + PrimitiveType->NumRows - 1);
+			case ScalarKind_Float: 	return (EValueType)((int)EValueType::Float1 + PrimitiveType->NumRows - 1);
 			default: UE_MIR_UNREACHABLE();
 		}
+	}
+	else if (const FObjectType* ObjectType = AsObject())
+	{
+		return EValueType::Object;
 	}
 	
 	UE_MIR_UNREACHABLE();
 }
 
+const FType* FType::GetPoison()
+{
+	static FType Type{ TypeKind_Poison };
+	return &Type;
+}
+
+bool FType::IsPoison() const
+{
+	return Kind == TypeKind_Poison;
+}
+
+bool FType::IsBoolean() const
+{
+	const FPrimitiveType* Ptr = AsPrimitive();
+	return Ptr && Ptr->ScalarKind == ScalarKind_Bool;
+}
+
+bool FType::IsInteger() const
+{
+	const FPrimitiveType* Ptr = AsPrimitive();
+	return Ptr && Ptr->ScalarKind == ScalarKind_Int;
+}
+
 bool FType::IsBoolScalar() const
 {
-	return this == FPrimitiveType::GetBool1();
+	return this == FPrimitiveType::GetBool();
 }
 
-FPrimitiveTypePtr FType::AsPrimitive() const
+bool FType::IsObjectOfKind(EObjectKind ObjectKind) const
 {
-	return Kind == TK_Primitive ? static_cast<FPrimitiveTypePtr>(this) : nullptr; 
+	if (const FObjectType* ObjectPtr = AsObject())
+	{
+		return ObjectPtr->ObjectKind == ObjectKind;
+	}
+	return false;
 }
 
-FPrimitiveTypePtr FType::AsScalar() const
+bool FType::IsTexture() const
 {
-	FPrimitiveTypePtr Type = AsPrimitive();
+	if (const FObjectType* ObjectPtr = AsObject())
+	{
+		return true;
+	}
+	return false; 
+}
+
+const FPrimitiveType* FType::AsPrimitive() const
+{
+	return Kind == TypeKind_Primitive ? static_cast<const FPrimitiveType*>(this) : nullptr; 
+}
+
+const FPrimitiveType* FType::AsArithmetic() const
+{
+	return Kind == TypeKind_Primitive && static_cast<const FPrimitiveType*>(this)->IsArithmetic()
+		? static_cast<const FPrimitiveType*>(this)
+		: nullptr; 
+}
+
+const FObjectType* FType::AsObject() const
+{
+	return Kind == TypeKind_Object ? static_cast<const FObjectType*>(this) : nullptr; 
+}
+
+const FPrimitiveType* FType::AsScalar() const
+{
+	const FPrimitiveType* Type = AsPrimitive();
 	return Type->IsScalar() ? Type : nullptr;
 }
 
-FPrimitiveTypePtr FType::AsVector() const
+const FPrimitiveType* FType::AsVector() const
 {
-	FPrimitiveTypePtr Type = AsPrimitive();
+	const FPrimitiveType* Type = AsPrimitive();
 	return Type->IsVector() ? Type : nullptr;
 }
 
-FPrimitiveTypePtr FType::AsMatrix() const
+const FPrimitiveType* FType::AsMatrix() const
 {
-	FPrimitiveTypePtr Type = AsPrimitive();
+	const FPrimitiveType* Type = AsPrimitive();
 	return Type->IsMatrix() ? Type : nullptr;
+}
+
+bool ScalarKindIsArithmetic(EScalarKind Kind)
+{
+	return Kind != ScalarKind_Bool;
+}
+
+bool ScalarKindIsAnyFloat(EScalarKind Kind)
+{
+	return Kind == ScalarKind_Float;
 }
 
 const TCHAR* ScalarKindToString(EScalarKind Kind)
 {
 	switch (Kind)
 	{
-		case SK_Bool: return TEXT("bool"); break;
-		case SK_Int: return TEXT("int"); break;
-		case SK_Float: return TEXT("float"); break;
+		case ScalarKind_Bool: return TEXT("bool");
+		case ScalarKind_Int: return TEXT("int");
+		case ScalarKind_Float: return TEXT("MaterialFloat");
 		default: UE_MIR_UNREACHABLE();
 	}
 }
 
-FPrimitiveTypePtr FPrimitiveType::GetBool1()
+const FPrimitiveType* FPrimitiveType::GetBool()
 {
-	return GetScalar(SK_Bool);
+	return GetScalar(ScalarKind_Bool);
 }
 
-FPrimitiveTypePtr FPrimitiveType::GetInt1()
+const FPrimitiveType* FPrimitiveType::GetInt()
 {
-	return GetScalar(SK_Int);
+	return GetScalar(ScalarKind_Int);
 }
 
-FPrimitiveTypePtr FPrimitiveType::GetFloat1()
+const FPrimitiveType* FPrimitiveType::GetFloat()
 {
-	return GetScalar(SK_Float);
+	return GetScalar(ScalarKind_Float);
 }
 
-FPrimitiveTypePtr FPrimitiveType::GetFloat2()
+const FPrimitiveType* FPrimitiveType::GetFloat2()
 {
-	return GetVector(SK_Float, 2);
+	return GetVector(ScalarKind_Float, 2);
 }
 
-FPrimitiveTypePtr FPrimitiveType::GetFloat3()
+const FPrimitiveType* FPrimitiveType::GetFloat3()
 {
-	return GetVector(SK_Float, 3);
+	return GetVector(ScalarKind_Float, 3);
 }
 
-FPrimitiveTypePtr FPrimitiveType::GetFloat4()
+const FPrimitiveType* FPrimitiveType::GetFloat4()
 {
-	return GetVector(SK_Float, 4);
+	return GetVector(ScalarKind_Float, 4);
 }
 
 const FPrimitiveType* FPrimitiveType::GetScalar(EScalarKind InScalarKind)
@@ -207,74 +307,67 @@ const FPrimitiveType* FPrimitiveType::GetScalar(EScalarKind InScalarKind)
 	return Get(InScalarKind, 1, 1);
 }
 
-const FPrimitiveType* FPrimitiveType::GetVector(EScalarKind InScalarKind, int NumComponents)
+const FPrimitiveType* FPrimitiveType::GetVector(EScalarKind InScalarKind, int NumRows)
 {
-	check(NumComponents >= 1 && NumComponents <= 4);
-	return Get(InScalarKind, NumComponents, 1);
+	check(NumRows >= 1 && NumRows <= 4);
+	return Get(InScalarKind, NumRows, 1);
 }
 
-const FPrimitiveType* FPrimitiveType::GetMatrix(EScalarKind InScalarKind, int NumRows, int NumColumns)
+const FPrimitiveType* FPrimitiveType::Get(EScalarKind InScalarKind, int NumRows, int NumColumns)
 {
-	check(NumColumns > 1 && NumColumns <= 4);
-	check(NumRows > 1 && NumRows <= 4);
-	return Get(InScalarKind, NumRows, NumColumns);
-}
-
-FPrimitiveTypePtr FPrimitiveType::Get(EScalarKind InScalarKind, int NumRows, int NumColumns)
-{
-	check(InScalarKind >= 0 && InScalarKind <= SK_Float);
+	check(InScalarKind >= 0 && InScalarKind <= ScalarKind_Float);
 	
 	static const FStringView Invalid = TEXT("invalid");
 
 	static const FPrimitiveType Types[] {
-		{ { TK_Primitive }, { TEXT("bool") }, 		SK_Bool, 1, 1 },
-		{ { TK_Primitive }, Invalid, 				SK_Bool, 1, 2 }, 
-		{ { TK_Primitive }, Invalid, 				SK_Bool, 1, 3 },
-		{ { TK_Primitive }, Invalid, 				SK_Bool, 1, 4 },
-		{ { TK_Primitive }, { TEXT("bool2") },   	SK_Bool, 2, 1 },
-		{ { TK_Primitive }, { TEXT("bool2x2") }, 	SK_Bool, 2, 2 },
-		{ { TK_Primitive }, { TEXT("bool2x3") }, 	SK_Bool, 2, 3 },
-		{ { TK_Primitive }, { TEXT("bool2x4") }, 	SK_Bool, 2, 4 },
-		{ { TK_Primitive }, { TEXT("bool3") },   	SK_Bool, 3, 1 },
-		{ { TK_Primitive }, { TEXT("bool3x2") }, 	SK_Bool, 3, 2 },
-		{ { TK_Primitive }, { TEXT("bool3x3") }, 	SK_Bool, 3, 3 },
-		{ { TK_Primitive }, { TEXT("bool3x4") }, 	SK_Bool, 3, 4 },
-		{ { TK_Primitive }, { TEXT("bool4") },   	SK_Bool, 4, 1 },
-		{ { TK_Primitive }, { TEXT("bool4x2") }, 	SK_Bool, 4, 2 },
-		{ { TK_Primitive }, { TEXT("bool4x3") }, 	SK_Bool, 4, 3 },
-		{ { TK_Primitive }, { TEXT("bool4x4") }, 	SK_Bool, 4, 4 },
-		{ { TK_Primitive }, { TEXT("int") }, 		SK_Int, 1, 1 },
-		{ { TK_Primitive }, Invalid, 				SK_Int, 1, 2 },
-		{ { TK_Primitive }, Invalid, 				SK_Int, 1, 3 },
-		{ { TK_Primitive }, Invalid, 				SK_Int, 1, 4 },
-		{ { TK_Primitive }, { TEXT("int2") },   	SK_Int, 2, 1 },
-		{ { TK_Primitive }, { TEXT("int2x2") }, 	SK_Int, 2, 2 },
-		{ { TK_Primitive }, { TEXT("int2x3") }, 	SK_Int, 2, 3 },
-		{ { TK_Primitive }, { TEXT("int2x4") }, 	SK_Int, 2, 4 },
-		{ { TK_Primitive }, { TEXT("int3") },   	SK_Int, 3, 1 },
-		{ { TK_Primitive }, { TEXT("int3x2") }, 	SK_Int, 3, 2 },
-		{ { TK_Primitive }, { TEXT("int3x3") }, 	SK_Int, 3, 3 },
-		{ { TK_Primitive }, { TEXT("int3x4") }, 	SK_Int, 3, 4 },
-		{ { TK_Primitive }, { TEXT("int4") },   	SK_Int, 4, 1 },
-		{ { TK_Primitive }, { TEXT("int4x2") }, 	SK_Int, 4, 2 },
-		{ { TK_Primitive }, { TEXT("int4x3") }, 	SK_Int, 4, 3 },
-		{ { TK_Primitive }, { TEXT("int4x4") }, 	SK_Int, 4, 4 },
-		{ { TK_Primitive }, { TEXT("float") }, 	SK_Float, 1, 1 },
-		{ { TK_Primitive }, Invalid, 				SK_Float, 1, 2 },
-		{ { TK_Primitive }, Invalid, 				SK_Float, 1, 3 },
-		{ { TK_Primitive }, Invalid, 				SK_Float, 1, 4 },
-		{ { TK_Primitive }, { TEXT("float2") },   	SK_Float, 2, 1 },
-		{ { TK_Primitive }, { TEXT("float2x2") }, 	SK_Float, 2, 2 },
-		{ { TK_Primitive }, { TEXT("float2x3") }, 	SK_Float, 2, 3 },
-		{ { TK_Primitive }, { TEXT("float2x4") }, 	SK_Float, 2, 4 },
-		{ { TK_Primitive }, { TEXT("float3") },   	SK_Float, 3, 1 },
-		{ { TK_Primitive }, { TEXT("float3x2") }, 	SK_Float, 3, 2 },
-		{ { TK_Primitive }, { TEXT("float3x3") }, 	SK_Float, 3, 3 },
-		{ { TK_Primitive }, { TEXT("float3x4") }, 	SK_Float, 3, 4 },
-		{ { TK_Primitive }, { TEXT("float4") },   	SK_Float, 4, 1 },
-		{ { TK_Primitive }, { TEXT("float4x2") }, 	SK_Float, 4, 2 },
-		{ { TK_Primitive }, { TEXT("float4x3") }, 	SK_Float, 4, 3 },
-		{ { TK_Primitive }, { TEXT("float4x4") }, 	SK_Float, 4, 4 },
+		{ { TypeKind_Primitive }, { TEXT("bool") }, 		ScalarKind_Bool, 1, 1 },
+		{ { TypeKind_Primitive }, Invalid, 				ScalarKind_Bool, 1, 2 }, 
+		{ { TypeKind_Primitive }, Invalid, 				ScalarKind_Bool, 1, 3 },
+		{ { TypeKind_Primitive }, Invalid, 				ScalarKind_Bool, 1, 4 },
+		{ { TypeKind_Primitive }, { TEXT("bool2") },   	ScalarKind_Bool, 2, 1 },
+		{ { TypeKind_Primitive }, { TEXT("bool2x2") }, 	ScalarKind_Bool, 2, 2 },
+		{ { TypeKind_Primitive }, { TEXT("bool2x3") }, 	ScalarKind_Bool, 2, 3 },
+		{ { TypeKind_Primitive }, { TEXT("bool2x4") }, 	ScalarKind_Bool, 2, 4 },
+		{ { TypeKind_Primitive }, { TEXT("bool3") },   	ScalarKind_Bool, 3, 1 },
+		{ { TypeKind_Primitive }, { TEXT("bool3x2") }, 	ScalarKind_Bool, 3, 2 },
+		{ { TypeKind_Primitive }, { TEXT("bool3x3") }, 	ScalarKind_Bool, 3, 3 },
+		{ { TypeKind_Primitive }, { TEXT("bool3x4") }, 	ScalarKind_Bool, 3, 4 },
+		{ { TypeKind_Primitive }, { TEXT("bool4") },   	ScalarKind_Bool, 4, 1 },
+		{ { TypeKind_Primitive }, { TEXT("bool4x2") }, 	ScalarKind_Bool, 4, 2 },
+		{ { TypeKind_Primitive }, { TEXT("bool4x3") }, 	ScalarKind_Bool, 4, 3 },
+		{ { TypeKind_Primitive }, { TEXT("bool4x4") }, 	ScalarKind_Bool, 4, 4 },
+		{ { TypeKind_Primitive }, { TEXT("int") }, 		ScalarKind_Int, 1, 1 },
+		{ { TypeKind_Primitive }, Invalid, 				ScalarKind_Int, 1, 2 },
+		{ { TypeKind_Primitive }, Invalid, 				ScalarKind_Int, 1, 3 },
+		{ { TypeKind_Primitive }, Invalid, 				ScalarKind_Int, 1, 4 },
+		{ { TypeKind_Primitive }, { TEXT("int2") },   	ScalarKind_Int, 2, 1 },
+		{ { TypeKind_Primitive }, { TEXT("int2x2") }, 	ScalarKind_Int, 2, 2 },
+		{ { TypeKind_Primitive }, { TEXT("int2x3") }, 	ScalarKind_Int, 2, 3 },
+		{ { TypeKind_Primitive }, { TEXT("int2x4") }, 	ScalarKind_Int, 2, 4 },
+		{ { TypeKind_Primitive }, { TEXT("int3") },   	ScalarKind_Int, 3, 1 },
+		{ { TypeKind_Primitive }, { TEXT("int3x2") }, 	ScalarKind_Int, 3, 2 },
+		{ { TypeKind_Primitive }, { TEXT("int3x3") }, 	ScalarKind_Int, 3, 3 },
+		{ { TypeKind_Primitive }, { TEXT("int3x4") }, 	ScalarKind_Int, 3, 4 },
+		{ { TypeKind_Primitive }, { TEXT("int4") },   	ScalarKind_Int, 4, 1 },
+		{ { TypeKind_Primitive }, { TEXT("int4x2") }, 	ScalarKind_Int, 4, 2 },
+		{ { TypeKind_Primitive }, { TEXT("int4x3") }, 	ScalarKind_Int, 4, 3 },
+		{ { TypeKind_Primitive }, { TEXT("int4x4") }, 	ScalarKind_Int, 4, 4 },
+		{ { TypeKind_Primitive }, { TEXT("float") }, 		ScalarKind_Float, 1, 1 },
+		{ { TypeKind_Primitive }, Invalid, 				ScalarKind_Float, 1, 2 },
+		{ { TypeKind_Primitive }, Invalid, 				ScalarKind_Float, 1, 3 },
+		{ { TypeKind_Primitive }, Invalid, 				ScalarKind_Float, 1, 4 },
+		{ { TypeKind_Primitive }, { TEXT("float2") },   	ScalarKind_Float, 2, 1 },
+		{ { TypeKind_Primitive }, { TEXT("float2x2") }, 	ScalarKind_Float, 2, 2 },
+		{ { TypeKind_Primitive }, { TEXT("float2x3") }, 	ScalarKind_Float, 2, 3 },
+		{ { TypeKind_Primitive }, { TEXT("float2x4") }, 	ScalarKind_Float, 2, 4 },
+		{ { TypeKind_Primitive }, { TEXT("float3") },   	ScalarKind_Float, 3, 1 },
+		{ { TypeKind_Primitive }, { TEXT("float3x2") }, 	ScalarKind_Float, 3, 2 },
+		{ { TypeKind_Primitive }, { TEXT("float3x3") }, 	ScalarKind_Float, 3, 3 },
+		{ { TypeKind_Primitive }, { TEXT("float3x4") }, 	ScalarKind_Float, 3, 4 },
+		{ { TypeKind_Primitive }, { TEXT("float4") },   	ScalarKind_Float, 4, 1 },
+		{ { TypeKind_Primitive }, { TEXT("float4x2") }, 	ScalarKind_Float, 4, 2 },
+		{ { TypeKind_Primitive }, { TEXT("float4x3") }, 	ScalarKind_Float, 4, 3 },
+		{ { TypeKind_Primitive }, { TEXT("float4x4") }, 	ScalarKind_Float, 4, 4 },
 	};
 
 	int Index = InScalarKind * 4 * 4 + (NumRows - 1) * 4 + (NumColumns - 1);
@@ -282,18 +375,27 @@ FPrimitiveTypePtr FPrimitiveType::Get(EScalarKind InScalarKind, int NumRows, int
 	return &Types[Index];
 }
 
-FPrimitiveTypePtr FPrimitiveType::ToScalar() const
+const FPrimitiveType* FPrimitiveType::ToScalar() const
 {
 	return FPrimitiveType::GetScalar(ScalarKind);
 }
 
-FTypePtr FTextureType::Get()
+const FPrimitiveType* FPrimitiveType::WithScalarKind(EScalarKind InScalarKind) const
 {
-	static FTextureType Instance { TK_Texture };
+	return FPrimitiveType::Get(InScalarKind, NumRows, NumColumns);
+}
+
+const FPrimitiveType* FPrimitiveType::ToVector(int InNumRows) const
+{
+	return FPrimitiveType::GetVector(ScalarKind, InNumRows);
+}
+
+const FType* FObjectType::GetTexture2D()
+{
+	static const FObjectType Instance { { TypeKind_Object }, ObjectKind_Texture2D };
 	return &Instance;
 }
 
-
-} // namespace UE::MIR
+} // namespace MIR
 
 #endif // #if WITH_EDITOR

@@ -13,6 +13,7 @@
 #include "UObject/ObjectMacros.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/Object.h"
+#include "UObject/ObjectKey.h"
 #include "Misc/NetworkGuid.h"
 #include "UObject/CoreNet.h"
 #include "Channel.h"
@@ -357,6 +358,7 @@ namespace UE::Net
 namespace UE::Net
 {
 	class FNetTokenStore;
+	class FNetIDVariant;
 
 	class FScopedIgnoreStaticActorDestruction
 	{
@@ -429,7 +431,7 @@ DECLARE_DELEGATE_RetVal(bool, FShouldSkipRepNotifies);
  * @param Connection       NetConnection to process
  * @param bCPUSaturated    Not used by the engine at the moment but kept for compatibility
  */
-struct ENGINE_API ConsiderListUpdateParams
+struct ConsiderListUpdateParams
 {
 	float DeltaSeconds = 0;
 	UNetConnection* Connection = nullptr;
@@ -679,7 +681,7 @@ struct FNetDriverReplicationSystemConfig
 //
 // Priority sortable list.
 //
-struct ENGINE_API FActorPriority
+struct FActorPriority
 {
 	int32						Priority;	// Update priority, higher = more important.
 	
@@ -692,8 +694,8 @@ struct ENGINE_API FActorPriority
 		Priority(0), ActorInfo(NULL), Channel(NULL), DestructionInfo(NULL)
 	{}
 
-	FActorPriority(class UNetConnection* InConnection, UActorChannel* InChannel, FNetworkObjectInfo* InActorInfo, const TArray<struct FNetViewer>& Viewers, bool bLowBandwidth);
-	FActorPriority(class UNetConnection* InConnection, FActorDestructionInfo * DestructInfo, const TArray<struct FNetViewer>& Viewers );
+	ENGINE_API FActorPriority(class UNetConnection* InConnection, UActorChannel* InChannel, FNetworkObjectInfo* InActorInfo, const TArray<struct FNetViewer>& Viewers, bool bLowBandwidth);
+	ENGINE_API FActorPriority(class UNetConnection* InConnection, FActorDestructionInfo * DestructInfo, const TArray<struct FNetViewer>& Viewers );
 };
 
 struct FCompareFActorPriority
@@ -778,8 +780,8 @@ enum class EProcessRemoteFunctionFlags : uint32
 ENUM_CLASS_FLAGS(EProcessRemoteFunctionFlags);
 
 /** A metrics listener that writes a metric to the 'Replication' CSV category. */
-UCLASS()
-class ENGINE_API UNetworkMetricsCSV_Replication : public UNetworkMetricsCSV
+UCLASS(MinimalAPI)
+class UNetworkMetricsCSV_Replication : public UNetworkMetricsCSV
 {
 	GENERATED_BODY()
 
@@ -799,7 +801,7 @@ class UNetDriver : public UObject, public FExec
 
 protected:
 
-	ENGINE_API void InternalProcessRemoteFunction(
+	virtual ENGINE_API void InternalProcessRemoteFunction(
 		class AActor* Actor,
 		class UObject* SubObject,
 		class UNetConnection* Connection,
@@ -905,7 +907,11 @@ public:
 	UPROPERTY(Config)
 	float SpawnPrioritySeconds;
 
-	/** @todo document */
+	/** 
+	 * Amount of time (in seconds) before we close the channel of a replicated actor when it goes out of relevancy. Ex: If the client moves farther then the actor's netculldistance, the actor will still be replicated to that client for the duration of the RelevantTimeout.
+	 * Default value is 5 seconds
+	 * Note: ReplicationGraph and Iris do not use this value directly and instead have their unique config.
+	 */
 	UPROPERTY(Config)
 	float RelevantTimeout;
 
@@ -982,7 +988,8 @@ public:
 	TObjectPtr<class UPackage> WorldPackage;
 
 	/** @todo document */
-	TSharedPtr< class FNetGUIDCache > GuidCache;
+	//UE_DEPRECATED(5.6, "Variable will be made private. Use GetNetGuidCache() methods instead.")
+	TSharedPtr<class FNetGUIDCache> GuidCache;
 
 	TSharedPtr< class FClassNetCacheMgr >	NetCache;
 
@@ -1104,13 +1111,50 @@ public:
 	double GetElapsedTime() const { return ElapsedTime; }
 	void ResetElapsedTime() { ElapsedTime = 0.0; }
 
+	/** Trigger the destruction of this NetDriver. If called while the NetDriver is ticking it will queue the destruction request and execute it after all the NetDriver work is finished. */
+	ENGINE_API void RequestNetDriverDestruction();
+
+	/** True only inside one of the NetDriver's tick function. */
 	bool IsInTick() const { return bInTick; }
 
+	/** Is a destruction request queued to be executed later. */
 	bool GetPendingDestruction() const { return bPendingDestruction; }
-	void SetPendingDestruction(bool bDestroy) { bPendingDestruction = bDestroy; }
+
+	UE_DEPRECATED(5.6, "SetPendingDestruction will be made private. Use RequestNetDriverDestruction instead")
+	ENGINE_API void SetPendingDestruction(bool bDestroy);
+
+	/**
+	 * Get const GuidCache
+	 * Note: GuidCache/FNetworkGUIDs are not used when using Iris replication.
+	*/
+	const TSharedPtr<class FNetGUIDCache>& GetNetGuidCache() const
+	{
+		// Disabled until we have addressed the issues found.
+		//ensureMsgf(!IsUsingIrisReplication(), TEXT("Using NetGuidCache/FNetworkGUIDs is not supported when using Iris replication."));
+	
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		return GuidCache;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+
+	/**
+	* Get const GuidCache
+	* Note: GuidCache/FNetworkGUIDs are not used when using Iris replication.
+	*/
+	TSharedPtr<class FNetGUIDCache>& GetNetGuidCache()
+	{
+		// Disabled until we have addressed the issues found.
+		//ensureMsgf(!IsUsingIrisReplication(), TEXT("Using NetGuidCache/FNetworkGUIDs is not supported using Iris replication."));
+	
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		return GuidCache;
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
 
 private:
-	double						ElapsedTime;
+
+	/** Accumulated delta time since the creation of the NetDriver */
+	double ElapsedTime;
 
 	/** Whether or not the NetDriver is ticking */
 	bool bInTick;
@@ -1285,6 +1329,9 @@ private:
 	/** Cached list of analytic attributes that can be appended via FNetAnalyticsAggregator::AppendGameInstanceAttributes */
 	TMap<FString, FString> CachedNetAnalyticsAttributes;
 
+	/** Maps an object to the respective FReplicationChangelistMgr */
+	TMap<FObjectKey, TSharedPtr<FReplicationChangelistMgr>>	ReplicationChangeListMap;
+
 public:
 
 	const TSet<FNetworkGUID>& GetDestroyedStartupOrDormantActors(const FName& LevelName)
@@ -1310,29 +1357,6 @@ public:
 
 	/** Maps FRepLayout to the respective UClass */
 	TMap<TWeakObjectPtr<UObject>, TSharedPtr<FRepLayout>, FDefaultSetAllocator, TWeakObjectPtrMapKeyFuncs<TWeakObjectPtr<UObject>, TSharedPtr<FRepLayout> > >	RepLayoutMap;
-
-	class FReplicationChangelistMgrWrapper
-	{
-	public:
-		FReplicationChangelistMgrWrapper(UObject* Obj, const TSharedPtr<FReplicationChangelistMgr>& InReplicationChangelistMgr) : ReplicationChangelistMgr(InReplicationChangelistMgr), WeakObjectPtr(Obj) {}
-
-		const FReplicationChangelistMgr* operator->() const { return ReplicationChangelistMgr.Get(); }
-		FReplicationChangelistMgr* operator->() { return ReplicationChangelistMgr.Get(); }
-
-		bool IsValid() const { return ReplicationChangelistMgr.IsValid(); }
-		bool IsObjectValid() const { return WeakObjectPtr.IsValid(); }
-
-		TWeakObjectPtr<UObject> GetWeakObjectPtr() const { return WeakObjectPtr; }
-
-		TSharedPtr<FReplicationChangelistMgr> ReplicationChangelistMgr;
-
-		void CountBytes(FArchive& Ar) const;
-
-	private:
-		TWeakObjectPtr<UObject> WeakObjectPtr;
-	};
-	/** Maps an object to the respective FReplicationChangelistMgr */
-	TMap< UObject*, FReplicationChangelistMgrWrapper >	ReplicationChangeListMap;
 
 	/** Creates if necessary, and returns a FRepLayout that maps to the passed in UClass */
 	TSharedPtr< FRepLayout >	GetObjectClassRepLayout( UClass * InClass );
@@ -1426,6 +1450,29 @@ protected:
 	 */
 	ENGINE_API virtual bool Exec_Dev(UWorld* InWorld, const TCHAR* Cmd, FOutputDevice& Ar=*GLog) override;
 //~ End FExec Interface.
+
+public:
+
+	/** (Generic Replicaton Only) Enable/disable the execution of received RPC functions. */
+	ENGINE_API void EnableExecuteRPCFunctions(bool bEnable);
+	ENGINE_API bool IsExecuteRPCFunctionsEnabled() const;
+
+	/** (Generic Replication Only) Enable/disable calls to AActor::PreReplication(). */
+	ENGINE_API void EnablePreReplication(bool bEnable);
+	ENGINE_API bool IsPreReplicationEnabled() const;
+
+	/** (Generic Replicaton Only) Treat actors with ROLE_AutonomousProxy as ROLE_SimulatedProxy when replicating state (applies to all client connections). */
+	ENGINE_API void ReplicateAutonomousAsSimulated(bool bEnabled);
+	ENGINE_API bool IsReplicatingAutonomousAsSimulated() const;
+
+	/** (Generic Replicaton Only) Return true if an actor's role can be downgraded during replication to a given connection.  */
+	virtual bool CanDowngradeActorRole(UNetConnection* Connection, AActor* Actor) const { return true; };
+
+private:
+
+	bool bExecuteRPCFunctions = true;
+	bool bCallPreReplication = true;
+	bool bReplicatingAutonomousAsSimulated = false;
 
 public:
 
@@ -1537,14 +1584,15 @@ public:
 	 *
 	 * @param Actor actor making the function call
 	 * @param Function function definition called
-	 * @param Params parameters in a UObject memory layout
+	 * @param Parms parameters in a UObject memory layout
+	 * @param OutParms out parameter information (irrelevant for RPC's)
 	 * @param Stack stack frame the UFunction is called in
 	 * @param SubObject optional: sub object to actually call function on
 	 */
-	ENGINE_API virtual void ProcessRemoteFunction(class AActor* Actor, class UFunction* Function, void* Parameters, struct FOutParmRec* OutParms, struct FFrame* Stack, class UObject* SubObject = nullptr );
+	ENGINE_API virtual void ProcessRemoteFunction(class AActor* Actor, class UFunction* Function, void* Parms, struct FOutParmRec* OutParms, struct FFrame* Stack, class UObject* SubObject = nullptr );
 
 	/** Return a reference to the database that holds metrics calcluated by the networking system. */
-	ENGINE_API TObjectPtr<UNetworkMetricsDatabase> GetMetrics() { return NetworkMetricsDatabase; };
+	TObjectPtr<UNetworkMetricsDatabase> GetMetrics() { return NetworkMetricsDatabase; };
 
 	enum class ERemoteFunctionSendPolicy
 	{		
@@ -1703,7 +1751,7 @@ public:
 	ENGINE_API void ForceActorRelevantNextUpdate(AActor* Actor);
 
 	/** Tells the net driver about a networked actor that was spawned */
-	ENGINE_API void AddNetworkActor(AActor* Actor);
+	ENGINE_API virtual void AddNetworkActor(AActor* Actor);
 
 	/** Called when a spawned actor is destroyed. */
 	ENGINE_API virtual void NotifyActorDestroyed( AActor* Actor, bool IsSeamlessTravel=false );
@@ -1922,6 +1970,17 @@ public:
 	/** Returns NetTokenStore that is required to create and serialize NetTokens */
 	const UE::Net::FNetTokenStore* GetNetTokenStore() const { return NetTokenStore.Get(); }
 	UE::Net::FNetTokenStore* GetNetTokenStore() { return NetTokenStore.Get(); }
+	
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnNetTokenStoreReady, UNetDriver*);
+private:
+	FOnNetTokenStoreReady OnNetTokenStoreReadyDelegate;
+public:
+	/** Fired when the NetTokenStore is ready for use and has been initialized, but before it will be used for any NetSerializations */
+	FOnNetTokenStoreReady::RegistrationType& OnNetTokenStoreReady()
+	{
+		return OnNetTokenStoreReadyDelegate;
+	}
+
 #else
 	/** Returns NetTokenStore that is required to create and serialize NetTokens */
 	const UE::Net::FNetTokenStore* GetNetTokenStore() const { return nullptr; }
@@ -1933,6 +1992,15 @@ public:
 
 	/** Adds (fully initialized, ready to go) client connection to the ClientConnections list + any other game related setup */
 	ENGINE_API void	AddClientConnection(UNetConnection * NewConnection);
+
+	/** 
+	 * Enumerate through each client connection (including any child connections).
+	 * 
+	 * Func is a function that is called with the current instance of UNetConnection in the enumeration, and
+	 * should return true if the enumeration must stop (i.e. no more calls to Func) or false for the enumeration
+	 * to continue.
+	 */
+	ENGINE_API void ForEachClientConnection(TFunction<bool(TObjectPtr<UNetConnection>)> Func);
 
 	//~ This method should only be called by internal networking systems.
 	ENGINE_API void NotifyActorFullyDormantForConnection(AActor* Actor, UNetConnection* Connection);
@@ -1998,6 +2066,9 @@ public:
 	/** Returns identifier used for NetTrace */
 	inline uint32 GetNetTraceId() const { return NetTraceId; }
 
+	/** Is the netdriver allowed to create destruction infos */
+	ENGINE_API bool CanCreateDestructionInfo() const;
+
 	/** Sends a message to a client to destroy an actor to the client.  The actor may already be destroyed locally. */
 	ENGINE_API int64 SendDestructionInfo(UNetConnection* Connection, FActorDestructionInfo* DestructionInfo);
 
@@ -2006,6 +2077,29 @@ public:
 	 * Returns true if the destruction info was sent, false if the actor isn't replicated or dormant/recently dormant.
 	 */
 	bool SendDestructionInfoForLevelUnloadIfDormant(AActor* ThisActor, UNetConnection* Connection);
+
+	/**
+	 * Explicitly generates and assigns a new network ID (FNetRefHandle if using Iris, FNetworkGUID if using generic replication)
+	 * to Object and returns it. This can be used in combination with AssignNetIDToObject to associate actor instances
+	 * that are spawned manually for replication, as opposed to the default behavior of letting the engine spawn
+	 * the client's instance of a replicated actor automatically.
+	 * This function would typically be called on a server, and the caller is responsible for communicating
+	 * the returned ID to the remote/client side and calling AssignNetIDToObject to associate the ID with
+	 * the client instance of the object.
+	 * Only actors or Iris root objects are supported.
+	 * @see UNetDriver::AssignNetIDToObject
+	 */
+	ENGINE_API UE::Net::FNetIDVariant CreateNetIDForObject(UObject* Object);
+
+	/**
+	 * Explicitly assigns NetID to Object. Can be called on clients that have received a NetID generated on
+	 * the server by a call to CreateNetIDForObject. These functions can be used to associate actor instances
+	 * that are spawned manually for replication, as opposed to the default behavior of letting the engine spawn
+	 * the client's instance of a replicated actor automatically.
+	 * Only actors or Iris root objects are supported.
+	 * @see UNetDriver::CreateNetIDForObject
+	 */
+	ENGINE_API void AssignNetIDToObject(UE::Net::FNetIDVariant NetID, const UObject* Object);
 
 protected:
 
@@ -2217,6 +2311,49 @@ public:
 	/** Called internally by channels to track how many hit net.QueuedBunchTimeFailsafeSeconds */
 	void AddQueuedBunchFailsafeChannel() { ++QueuedBunchFailsafeNumChannels; }
 
+	/** Sets whether this driver should run certain operations via UE::RemoteExecutor::ExecuteTransactional */
+	void SetReplicateTransactionally(bool bInReplicateTransactionally)
+	{
+		bReplicateTransactionally = bInReplicateTransactionally;
+	}
+
+	/** Returns true if this driver should run certain operations via UE::RemoteExecutor::ExecuteTransactional */
+	bool ShouldReplicateTransactionally() const
+	{
+		return bReplicateTransactionally;
+	}
+
+	void SetDeferTransactionalSend(bool bInDeferTransactionalSend)
+	{
+		bDeferTransactionalSend = bInDeferTransactionalSend;
+	}
+
+	bool ShouldDeferTransactionalSend() const
+	{
+		return bDeferTransactionalSend;
+	}
+
+	/** Returns true if references to UObjects should be serialized as FRemoteObjectReference */
+	bool IsUsingRemoteObjectReferences() const { return bUseRemoteObjectRefs; }
+
+	/** When using remote objects with UE_WITH_REMOTE_OBJECT_HANDLE, determines whether or not references to UObjects (either from TObjectPtr or TWeakObjectPtr) are serialized as FRemoteObjectReference */
+	void SetUsingRemoteObjectReferences(bool bValue)
+	{
+		bUseRemoteObjectRefs = bValue;
+	}
+
+	/** Enable/disable support for NMT_JoinNoPawn and NMT_JoinNoPawnSplit. */
+	void SetSupportForNoPawnConnection(bool bInSupportNoPawnConnection)
+	{
+		bSupportNoPawnConnection = bInSupportNoPawnConnection;
+	}
+
+	/** Return true if the driver supports NMT_JoinNoPawn and NMT_JoinNoPawnSplit. */
+	bool HasSupportForNoPawnConnection();
+
+	/** Enumerate all connections to find one that matches a particular player id. */
+	TObjectPtr<UNetConnection> FindConnection(struct FUniqueNetIdRepl& PlayerId);
+
 protected:
 	
 	/** Stream of random numbers to be used by this instance of UNetDriver */
@@ -2277,9 +2414,14 @@ private:
 
 	void InitNetTraceId();
 
+protected:
 	/** Called from RPC processing code to forward RPC to other NetDrivers if ShouldForwardFunction returns true. */
-	void ForwardRemoteFunction(UObject* RootObject, UObject* SubObject, UFunction* Function, void* Parms);
+	ENGINE_API virtual void ForwardRemoteFunction(UObject* RootObject, UObject* SubObject, UFunction* Function, void* Parms);
 
+	/** Determine the correct value for bNoTimeouts based on config/command line/PIE */
+	void EvaluateNoTimeouts();
+
+private:
 	/** Go over imported network guids and map them to the newly created object. */
 	void UpdateUnmappedObjects();
 
@@ -2351,4 +2493,15 @@ private:
 	/** Accumulated number of channels that hit the net.QueuedBunchTimeFailsafeSeconds this frame */
 	uint32 QueuedBunchFailsafeNumChannels = 0;
 
+	/** When using remote objects with UE_WITH_REMOTE_OBJECT_HANDLE, determines whether or not property replication happens within a transaction */
+	bool bReplicateTransactionally = true;
+
+	/** When using remote objects with UE_WITH_REMOTE_OBJECT_HANDLE, determines whether or not references to UObjects (either from TObjectPtr or TWeakObjectPtr) are serialized as FRemoteObjectReference */
+	bool bUseRemoteObjectRefs = false;
+	
+	/** When using remote objects with UE_WITH_REMOTE_OBJECT_HANDLE, determines whether or not we defer the actual network send until the transaction commits */
+	bool bDeferTransactionalSend = true;
+
+	/** Server support for NMT_JoinNoPawn and NMT_JoinNoPawnSplit. */
+	bool bSupportNoPawnConnection = false;
 };

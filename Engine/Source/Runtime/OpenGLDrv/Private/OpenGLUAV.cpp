@@ -77,7 +77,6 @@ void FOpenGLShaderResourceView::UpdateView()
 
 				// Use a texture stage that's not likely to be used for draws, to avoid waiting
 				FOpenGLDynamicRHI::Get().CachedSetupTextureStage(
-					FOpenGLDynamicRHI::Get().GetContextStateForCurrentContext(),
 					FOpenGL::GetMaxCombinedTextureImageUnits() - 1,
 					GL_TEXTURE_BUFFER,
 					Resource,
@@ -129,8 +128,7 @@ void FOpenGLShaderResourceView::UpdateView()
 		if (Info.Format == PF_X24_G8)
 		{
 			// Use a texture stage that's not likely to be used for draws, to avoid waiting
-			FOpenGLContextState& ContextState = FOpenGLDynamicRHI::Get().GetContextStateForCurrentContext();
-			FOpenGLDynamicRHI::Get().CachedSetupTextureStage(ContextState, FOpenGL::GetMaxCombinedTextureImageUnits() - 1, Target, Resource, LimitMip, Texture->GetNumMips());
+			FOpenGLDynamicRHI::Get().CachedSetupTextureStage(FOpenGL::GetMaxCombinedTextureImageUnits() - 1, Target, Resource, LimitMip, Texture->GetNumMips());
 
 			//set the texture to return the stencil index, and then force the components to match D3D
 			glTexParameteri(Target, GL_DEPTH_STENCIL_TEXTURE_MODE, GL_STENCIL_INDEX);
@@ -208,10 +206,8 @@ void FOpenGLUnorderedAccessView::UpdateView()
 					GLuint TextureID = 0;
 					FOpenGL::GenTextures(1, &TextureID);
 
-					FOpenGLDynamicRHI& RHI = FOpenGLDynamicRHI::Get();
-
 					// Use a texture stage that's not likely to be used for draws, to avoid waiting
-					RHI.CachedSetupTextureStage(RHI.GetContextStateForCurrentContext(), FOpenGL::GetMaxCombinedTextureImageUnits() - 1, GL_TEXTURE_BUFFER, TextureID, -1, 1);
+					FOpenGLDynamicRHI::Get().CachedSetupTextureStage(FOpenGL::GetMaxCombinedTextureImageUnits() - 1, GL_TEXTURE_BUFFER, TextureID, -1, 1);
 					FOpenGL::TexBuffer(GL_TEXTURE_BUFFER, GLFormat.InternalFormat[0], Buffer->Resource);
 
 					// No need to restore texture stage; leave it like this,
@@ -239,7 +235,6 @@ void FOpenGLUnorderedAccessView::UpdateView()
 		auto const Info = ViewDesc.Texture.UAV.GetViewInfo(Texture);
 
 		ensureMsgf(Info.bAllSlices, TEXT("UAV array slice selection is currently unimplemented in OpenGL RHI."));
-		ensureMsgf(Info.MipLevel == 0, TEXT("UAV mip level selection not implemented in OpenGL RHI."));
 
 		const FOpenGLTextureFormat& GLFormat = GOpenGLTextureFormats[Info.Format];
 
@@ -247,6 +242,7 @@ void FOpenGLUnorderedAccessView::UpdateView()
 		this->Resource = Texture->GetResource();
 		this->Format = GLFormat.InternalFormat[0];
 		this->UnrealFormat = Info.Format;
+		this->Level = Info.MipLevel;
 	}
 }
 
@@ -262,6 +258,7 @@ void FOpenGLUnorderedAccessView::Invalidate()
 	BufferResource = 0;
 	Format = 0;
 	UnrealFormat = 0;
+	Level = 0;
 }
 
 FOpenGLUnorderedAccessView::~FOpenGLUnorderedAccessView()

@@ -5,7 +5,7 @@
 #include "CoreTypes.h"
 #include "LowLevelMemTrackerDefines.h" // LLM_ENABLED_IN_CONFIG
 #include "ProfilingDebugging/TagTrace.h"
-#include "AutoRTFM/AutoRTFM.h"
+#include "AutoRTFM.h"
 
 #ifndef PLATFORM_SUPPORTS_LLM
 #define PLATFORM_SUPPORTS_LLM 1
@@ -32,6 +32,12 @@
 // LLM Assets can be viewed in game using 'Stat LLMAssets'.
 #ifndef LLM_ALLOW_ASSETS_TAGS
 	#define LLM_ALLOW_ASSETS_TAGS 0
+#endif
+
+// LLM_ALLOW_UOBJECTCLASSES_TAGS will be enabled when LLM_ALLOW_ASSETS_TAGS is not
+// The intent is to avoid the amount of memory overhead by having 3 active TagSet at once.
+#ifndef LLM_ALLOW_UOBJECTCLASSES_TAGS
+	#define LLM_ALLOW_UOBJECTCLASSES_TAGS !LLM_ALLOW_ASSETS_TAGS
 #endif
 
 // LLM_ALLOW_STATS: Set to 1 to allow stats to be used as tags, 0 to disable.
@@ -125,8 +131,12 @@ enum class ELLMTracker : uint8
 enum class ELLMTagSet : uint8
 {
 	None,
+#if LLM_ALLOW_ASSETS_TAGS
 	Assets,
 	AssetClasses,
+#elif LLM_ALLOW_UOBJECTCLASSES_TAGS
+	UObjectClasses,
+#endif // LLM_ALLOW_UOBJECTCLASSES_TAGS
 	
 	Max, // note: see FLowLevelMemTracker::ShouldReduceThreads and IsAssetTagForAssets if you add any asset-style tagsets
 };
@@ -316,16 +326,12 @@ enum class ELLMAllocType
 extern const ANSICHAR* LLMGetTagNameANSI(ELLMTag Tag);
 extern const TCHAR* LLMGetTagName(ELLMTag Tag);
 extern CORE_API const FName LLMGetUntaggedTagName(ELLMTagSet TagSet);
-UE_DEPRECATED(4.27, "This function was an unused implementation detail; contact Epic if you need to keep its functionality.")
-extern FName LLMGetTagStatGroup(ELLMTag Tag);
-UE_DEPRECATED(4.27, "This function was an unused implementation detail; contact Epic if you need to keep its functionality.")
-extern FName LLMGetTagStat(ELLMTag Tag);
-
 /*
  * LLM utility macros
  */
 #define LLM(x) x
 #define LLM_IF_ENABLED(x) if (FLowLevelMemTracker::IsEnabled()) { x; }
+#define LLM_IS_ENABLED() FLowLevelMemTracker::IsEnabled()
 #define SCOPE_NAME PREPROCESSOR_JOIN(LLMScope,__LINE__)
 
 ///////////////////////////////////////////////////////////////////////////////////////
@@ -355,7 +361,8 @@ extern FName LLMGetTagStat(ELLMTag Tag);
 				{ \
 					SCOPE_NAME.TryAddTagAndActivate(UniqueNameEvaluated, Constructor); \
 				} \
-				if (TagSet == ELLMTagSet::None && Tracker == ELLMTracker::Default) \
+				constexpr int DefaultTracker = (int)ELLMTracker::Default; \
+				if (TagSet == ELLMTagSet::None && (int)Tracker == DefaultTracker) \
 				{ \
 					UE_MEMSCOPE_ACTIVATE(__LINE__, UniqueNameEvaluated); \
 				} \
@@ -414,6 +421,21 @@ extern FName LLMGetTagStat(ELLMTag Tag);
  *        data each frame, or NAME_None if no stat group should be added to.
  */
 #define LLM_DEFINE_TAG(UniqueNameWithUnderscores, ...) FLLMTagDeclaration PREPROCESSOR_JOIN(LLMTagDeclaration_, UniqueNameWithUnderscores)(TEXT(#UniqueNameWithUnderscores), ##__VA_ARGS__)
+
+/**
+ * Statically define a tag which can be used in LLM_SCOPE_BYTAG or referenced by name in other LLM_SCOPEs.
+ * @param UniqueNameWithUnderscores - Modified version of the name of the tag. Used for looking up by name,
+ *        must be unique across all tags passed to LLM_DEFINE_TAG, LLM_SCOPE, or ELLMTag.
+ *        The modification: the usual separator / for parents must be replaced with _ in LLM_DEFINE_TAGs.
+ * @param DisplayName - (Optional) - The name to display when tracing the tag; joined with "/" to the name of its
+ *        parent if it has a parent, or NAME_None to use the UniqueName.
+ * @param ParentTagName - (Optional) - The unique name of the parent tag, or NAME_None if it has no parent.
+ * @param StatName - (Optional) - The name of the stat to populate with this tag's amount when publishing LLM data each
+ *        frame, or NAME_None if no stat should be populated.
+ * @param SummaryStatName - (Optional) - The name of the stat group to add on this tag's amount when publishing LLM
+ *        data each frame, or NAME_None if no stat group should be added to.
+ */
+#define LLM_DEFINE_STATIC_TAG(UniqueNameWithUnderscores, ...) static FLLMTagDeclaration PREPROCESSOR_JOIN(LLMTagDeclaration_, UniqueNameWithUnderscores)(TEXT(#UniqueNameWithUnderscores), ##__VA_ARGS__)
 
  /**
   * Declare a tag defined by LLM_DEFINE_TAG. It is used in LLM_SCOPE_BYTAG or referenced by name in other LLM_SCOPEs.
@@ -673,10 +695,6 @@ public:
 	/** For some tag sets, it's really useful to reduce threads, to attribute allocations to assets, for instance. */
 	CORE_API bool ShouldReduceThreads();
 
-	/** Get the top active tag for the given tracker */
-	UE_DEPRECATED(4.27, "Tags have been changed to FNames and the old ELLMTag is now only the top-level coarse tag. Use GetActivateTagData instead to get the current Tag instead of its toplevel parent.")
-	CORE_API int64 GetActiveTag(ELLMTracker Tracker);
-
 	/** Get an opaque identifier for the top active tag for the given tracker. */
 	CORE_API const UE::LLMPrivate::FTagData* GetActiveTagData(ELLMTracker Tracker, ELLMTagSet TagSet = ELLMTagSet::None);
 
@@ -734,17 +752,6 @@ public:
 
     CORE_API int64 GetTagAmountForTracker(ELLMTracker Tracker, FName Tag, ELLMTagSet TagSet, UE::LLM::ESizeParams SizeParams = UE::LLM::ESizeParams::Default);
 
-	/** Get the amount of memory for an ELLMTag from the given tracker. */
-	UE_DEPRECATED(5.3, "Use version that takes ESizeParams instead")
-	CORE_API int64 GetTagAmountForTracker(ELLMTracker Tracker, ELLMTag Tag, bool bPeakAmount);
-
-	/** Get the amount of memory for a FTagData from the given tracker. */
-	UE_DEPRECATED(5.3, "Use version that takes ESizeParams instead")
-	CORE_API int64 GetTagAmountForTracker(ELLMTracker Tracker, const UE::LLMPrivate::FTagData* TagData, bool bPeakAmount);
-
-	UE_DEPRECATED(5.3, "Use version that takes ESizeParams instead")
-	CORE_API int64 GetTagAmountForTracker(ELLMTracker Tracker, FName Tag, ELLMTagSet TagSet, bool bPeakAmount);
-
 	/** Set the amount of memory for an ELLMTag for a given tracker and optionally update the total tracked memory. */
 	CORE_API void SetTagAmountForTracker(ELLMTracker Tracker, ELLMTag Tag, int64 Amount, bool bAddToTotal);
 
@@ -770,6 +777,12 @@ public:
 	{
 		return bFullyInitialised;
 	}
+
+	FORCEINLINE bool IsConfigured() const
+	{
+		return bConfigurationComplete;
+	}
+
 	/**
 	 * Initialize the data required for tracking allocations if it has not already been done.
 	 * This can occur after construction of the singleton FLowLevelMemTracker. 
@@ -871,6 +884,7 @@ private:
 
 	mutable FRWLock TagDataLock;
 	FCriticalSection UpdateLock;
+	FCriticalSection BootstrapLock;
 
 	uint64 ProgramSize;
 	int64 MemoryUsageCurrentOverhead;
@@ -884,8 +898,9 @@ private:
 	bool bTraceWriterEnabled;
 	bool bInitialisedTracking;
 	bool bIsBootstrapping;
+	bool bBeganInitialisedTracking = false;
 	bool bFullyInitialised;
-	bool bConfigurationComplete;
+	std::atomic<bool> bConfigurationComplete;
 	bool bTagAdded;
 	bool bAutoPublish;
 	bool bPublishSingleFrame;
@@ -902,54 +917,12 @@ public:
 class FLLMScope
 {
 public:
-	FLLMScope(FName TagName, bool bIsStatTag, ELLMTagSet InTagSet, ELLMTracker InTracker, bool bOverride = true)
-	{
-		if (FLowLevelMemTracker::IsEnabled())
-		{
-			// We run the init in the open, because we want to track LLM even in transactions.
-			UE_AUTORTFM_OPEN { Init(TagName, bIsStatTag, InTagSet, InTracker, bOverride); };
-			// But remember that if we abort while we hold the scope, we need to destroy the scope.
-			AutoRTFM::PushOnAbortHandler(this, [this] { if (bEnabled) { Destruct(); } });
-		}
-	}
-
-	FLLMScope(ELLMTag TagEnum, bool bIsStatTag, ELLMTagSet InTagSet, ELLMTracker InTracker, bool bOverride = true)
-	{
-		if (FLowLevelMemTracker::IsEnabled())
-		{
-			// We run the init in the open, because we want to track LLM even in transactions.
-			UE_AUTORTFM_OPEN { Init(TagEnum, bIsStatTag, InTagSet, InTracker, bOverride); };
-			// But remember that if we abort while we hold the scope, we need to destroy the scope.
-			AutoRTFM::PushOnAbortHandler(this, [this] { if (bEnabled) { Destruct(); } });
-		}
-	}
-
-	FLLMScope(const UE::LLMPrivate::FTagData* TagData, bool bIsStatTag, ELLMTagSet Set, ELLMTracker Tracker, bool bOverride = true)
-	{
-		if (FLowLevelMemTracker::IsEnabled())
-		{
-			// We run the init in the open, because we want to track LLM even in transactions.
-			UE_AUTORTFM_OPEN { Init(TagData, bIsStatTag, Set, Tracker, bOverride); };
-			// But remember that if we abort while we hold the scope, we need to destroy the scope.
-			AutoRTFM::PushOnAbortHandler(this, [this] { if (bEnabled) { Destruct(); } });
-		}
-	}
-
-	~FLLMScope()
-	{
-		if (bEnabled)
-		{
-			// We run the destroy in the open, because we want to track LLM even in transactions.
-			UE_AUTORTFM_OPEN { Destruct(); };
-			// But remember to pop our on-abort handler (so that we don't try and double destroy).
-			AutoRTFM::PopOnAbortHandler(this);
-		}
-	}
+	CORE_API explicit FLLMScope(FName TagName, bool bIsStatTag, ELLMTagSet InTagSet, ELLMTracker InTracker, bool bOverride = true);
+	CORE_API explicit FLLMScope(ELLMTag TagEnum, bool bIsStatTag, ELLMTagSet InTagSet, ELLMTracker InTracker, bool bOverride = true);
+	CORE_API explicit FLLMScope(const UE::LLMPrivate::FTagData* TagData, bool bIsStatTag, ELLMTagSet InTagSet, ELLMTracker InTracker, bool bOverride = true);
+	CORE_API ~FLLMScope();
 
 protected:
-	CORE_API void Init(FName TagName, bool bIsStatTag, ELLMTagSet InTagSet, ELLMTracker InTracker, bool bOverride = true);
-	CORE_API void Init(ELLMTag TagEnum, bool bIsStatTag, ELLMTagSet InTagSet, ELLMTracker InTracker, bool bOverride = true);
-	CORE_API void Init(const UE::LLMPrivate::FTagData* TagData, bool bIsStatTag, ELLMTagSet InTagSet, ELLMTracker InTracker, bool bOverride = true);
 	CORE_API void Destruct();
 
 	// All fields other than bEnabled are not initialized by constructor unless bEnabled is true
@@ -1112,8 +1085,17 @@ inline bool FLowLevelMemTracker::IsEnabled()
 
 #else
 
+#ifndef LLM_ALLOW_ASSETS_TAGS
+	#define LLM_ALLOW_ASSETS_TAGS 0
+#endif
+
+#ifndef LLM_ALLOW_UOBJECTCLASSES_TAGS
+	#define LLM_ALLOW_UOBJECTCLASSES_TAGS 0
+#endif
+
 #define LLM(...)
 #define LLM_IF_ENABLED(...)
+#define LLM_IS_ENABLED() false
 #define LLM_SCOPE(...)
 #define LLM_SCOPE_DYNAMIC(...)
 #define LLM_TAGSET_SCOPE(...)
@@ -1134,6 +1116,7 @@ inline bool FLowLevelMemTracker::IsEnabled()
 #define LLM_DUMP_TAG()
 #define LLM_DUMP_PLATFORM_TAG()
 #define LLM_DEFINE_TAG(...)
+#define LLM_DEFINE_STATIC_TAG(...)
 #define LLM_DECLARE_TAG(...)
 #define LLM_DECLARE_TAG_API(...)
 #define LLM_DEFINE_BOOTSTRAP_TAG(...)

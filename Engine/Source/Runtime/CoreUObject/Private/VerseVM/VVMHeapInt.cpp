@@ -50,6 +50,8 @@
 #include "VerseVM/VVMHeapInt.h"
 #include "VerseVM/Inline/VVMCellInline.h"
 #include "VerseVM/VVMCppClassInfo.h"
+#include "VerseVM/VVMStructuredArchiveVisitor.h"
+#include "VerseVM/VVMValuePrinting.h"
 
 namespace Verse
 {
@@ -58,30 +60,22 @@ namespace Verse
 using SignedDigit = int32_t;
 
 DEFINE_DERIVED_VCPPCLASSINFO(VHeapInt);
+DEFINE_TRIVIAL_VISIT_REFERENCES(VHeapInt);
 TGlobalTrivialEmergentTypePtr<&VHeapInt::StaticCppClassInfo> VHeapInt::GlobalTrivialEmergentType;
 
 namespace
 {
-void ToString(FStringBuilderBase& Builder, const VHeapInt& Value)
+consteval uint32 Pow(uint32 Left, uint32 Right)
 {
-	Builder.AppendChar(Value.GetSign() ? TCHAR('-') : TCHAR('+'));
-
-	if (Value.IsZero())
+	uint32 Result = 1;
+	for (auto I = Right; I != 0; --I)
 	{
-		Builder.AppendChar(TCHAR('0'));
+		Result *= Left;
 	}
-	else
-	{
-		for (int32 I = Value.GetLength() - 1; I >= 0; --I)
-		{
-			Builder.Appendf(TEXT(" %08X"), Value.GetDigit(I));
-		}
-	}
-
-	Builder.Append(TEXT("h"));
+	return Result;
 }
 
-VHeapInt& Parse(FAllocationContext Context, FStringView Text)
+VHeapInt& Parse(FAllocationContext Context, FUtf8StringView Text)
 {
 	Text = Text.TrimStartAndEnd();
 
@@ -118,11 +112,11 @@ VHeapInt& Parse(FAllocationContext Context, FStringView Text)
 	while (Text.Len() > 0)
 	{
 		int32 DigitEnd;
-		if (!Text.FindChar(' ', DigitEnd))
+		if (!Text.FindChar(UTF8CHAR(' '), DigitEnd))
 		{
 			DigitEnd = Text.Len();
 		}
-		FStringView Digit = Text.Left(DigitEnd);
+		FUtf8StringView Digit = Text.Left(DigitEnd);
 		Text = Text.RightChop(DigitEnd).TrimStart();
 
 		FString NullText(Digit);
@@ -144,45 +138,85 @@ VHeapInt& Parse(FAllocationContext Context, FStringView Text)
 
 } // namespace
 
-template <typename TVisitor>
-void VHeapInt::VisitReferencesImpl(TVisitor& Visitor)
-{
-	if constexpr (TVisitor::bIsAbstractVisitor)
-	{
-		if (Visitor.IsLoading())
-		{
-			V_DIE("VHeapInt isn't mutable and can not be loaded through the abstract visitors, use the Serialization method");
-		}
-		else
-		{
-			TStringBuilder<128> Builder;
-			ToString(Builder, *this);
-			FString ScratchString(Builder.ToView());
-			Visitor.Visit(ScratchString, TEXT("Value"));
-		}
-	}
-}
-
-void VHeapInt::SerializeImpl(VHeapInt*& This, FAllocationContext Context, FAbstractVisitor& Visitor)
+void VHeapInt::SerializeLayout(FAllocationContext Context, VHeapInt*& This, FStructuredArchiveVisitor& Visitor)
 {
 	if (Visitor.IsLoading())
 	{
-		FString ScratchString;
-		Visitor.Visit(ScratchString, TEXT("Value"));
-		This = &Parse(Context, ScratchString);
+		FUtf8String Text;
+		Visitor.Visit(Text, TEXT("Value"));
+		This = &Parse(Context, Text);
 	}
 	else
 	{
-		TStringBuilder<128> Builder;
-		ToString(Builder, *This);
-		FString ScratchString(Builder.ToView());
-		Visitor.Visit(ScratchString, TEXT("Value"));
+		TUtf8StringBuilder<128> Builder;
+		This->AppendHexToString(Builder);
+		FUtf8String Text(Builder.ToView());
+		Visitor.Visit(Text, TEXT("Value"));
 	}
 }
 
-void VHeapInt::ToStringImpl(FStringBuilderBase& Builder, FAllocationContext Context, const FCellFormatter& Formatter)
+void VHeapInt::SerializeImpl(FAllocationContext Context, FStructuredArchiveVisitor& Visitor)
 {
-	ToString(Builder, *this);
+}
+
+void VHeapInt::AppendDecimalToString(FUtf8StringBuilderBase& Builder, FAllocationContext Context)
+{
+#define NUM_DIGITS 9
+	constexpr uint32 Base = Pow(10, NUM_DIGITS); // Largest uint32 that is a power of 10
+	TArray<uint32, TInlineAllocator<4>> Blocks;
+	auto [Quotient, Remainder] = VHeapInt::DivideModulo(Context, *this, Base);
+	while (!Quotient->IsZero())
+	{
+		Blocks.Add(Remainder);
+		auto Result = VHeapInt::DivideModulo(Context, *Quotient, Base); // std::tie is not possible
+		Quotient = Result.Get<0>();
+		Remainder = Result.Get<1>();
+	}
+	if (GetSign())
+	{
+		Builder.AppendChar(UTF8TEXT('-'));
+	}
+	Builder.Appendf(UTF8TEXT("%" PRIu32), Remainder);
+	for (auto Last = Blocks.GetData(), I = Last + Blocks.Num(); I != Last; --I)
+	{
+#define STRINGIFY2(Arg) #Arg
+#define STRINGIFY(Arg) STRINGIFY2(Arg)
+		Builder.Appendf(UTF8TEXT("%0" STRINGIFY(NUM_DIGITS) PRIu32), *(I - 1));
+#undef STRINGIFY
+#undef STRINGIFY2
+#undef NUM_DIGITS
+	}
+}
+
+void VHeapInt::AppendHexToString(FUtf8StringBuilderBase& Builder)
+{
+	Builder.AppendChar(GetSign() ? UTF8TEXT('-') : UTF8TEXT('+'));
+
+	if (IsZero())
+	{
+		Builder.AppendChar(UTF8TEXT('0'));
+	}
+	else
+	{
+		for (int32 I = GetLength() - 1; I >= 0; --I)
+		{
+			Builder.Appendf(UTF8TEXT(" %08X"), GetDigit(I));
+		}
+	}
+
+	Builder.Append(UTF8TEXT("h"));
+}
+
+void VHeapInt::AppendToStringImpl(FUtf8StringBuilderBase& Builder, FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth)
+{
+	if (IsCellFormat(Format))
+	{
+		AppendHexToString(Builder);
+	}
+	else
+	{
+		AppendDecimalToString(Builder, Context);
+	}
 }
 
 bool VHeapInt::IsInt32() const

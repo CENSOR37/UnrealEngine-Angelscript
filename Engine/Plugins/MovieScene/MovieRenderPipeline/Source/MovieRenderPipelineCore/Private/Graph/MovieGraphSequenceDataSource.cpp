@@ -68,8 +68,13 @@ void UMovieGraphSequenceDataSource::OverrideSequencePlaybackRangeFromGlobalOutpu
 	FMovieGraphTraversalContext TraversalContext;
 	UMoviePipelineExecutorJob* CurrentJob = GetOwningGraph()->GetCurrentJob();
 	TraversalContext.Job = CurrentJob;
+
 	FString OutErrorMessage;
 	UMovieGraphEvaluatedConfig* EvaluatedGraph = CurrentJob->GetGraphPreset()->CreateFlattenedGraph(TraversalContext, OutErrorMessage);
+	if (!EvaluatedGraph)
+	{
+		return;
+	}
 
 	constexpr bool bIncludeCDOs = true;
 	constexpr bool bExactMatch = false;
@@ -81,13 +86,13 @@ void UMovieGraphSequenceDataSource::OverrideSequencePlaybackRangeFromGlobalOutpu
 	FFrameNumber StartFrameTickResolution = CurrentPlaybackRange.GetLowerBound().GetValue();
 	FFrameNumber EndFrameTickResolution = CurrentPlaybackRange.GetUpperBound().GetValue();
 	
-	if (OutputSetting->bOverride_CustomPlaybackRangeStartFrame)
+	if (OutputSetting->bOverride_CustomPlaybackRangeStart && OutputSetting->CustomPlaybackRangeStart.Type == EMovieGraphSequenceRangeType::Custom)
 	{
-		StartFrameTickResolution = FFrameRate::TransformTime(FFrameTime(FFrameNumber(OutputSetting->CustomPlaybackRangeStartFrame)), InSequence->GetMovieScene()->GetDisplayRate(), InSequence->GetMovieScene()->GetTickResolution()).FloorToFrame();
+		StartFrameTickResolution = FFrameRate::TransformTime(FFrameTime(FFrameNumber(OutputSetting->CustomPlaybackRangeStart.Value)), InSequence->GetMovieScene()->GetDisplayRate(), InSequence->GetMovieScene()->GetTickResolution()).FloorToFrame();
 	}
-	if (OutputSetting->bOverride_CustomPlaybackRangeEndFrame)
+	if (OutputSetting->bOverride_CustomPlaybackRangeEnd && OutputSetting->CustomPlaybackRangeEnd.Type == EMovieGraphSequenceRangeType::Custom)
 	{
-		EndFrameTickResolution = FFrameRate::TransformTime(FFrameTime(FFrameNumber(OutputSetting->CustomPlaybackRangeEndFrame)), InSequence->GetMovieScene()->GetDisplayRate(), InSequence->GetMovieScene()->GetTickResolution()).CeilToFrame();
+		EndFrameTickResolution = FFrameRate::TransformTime(FFrameTime(FFrameNumber(OutputSetting->CustomPlaybackRangeEnd.Value)), InSequence->GetMovieScene()->GetDisplayRate(), InSequence->GetMovieScene()->GetTickResolution()).CeilToFrame();
 	}
 
 	TRange<FFrameNumber> NewPlaybackRange = TRange<FFrameNumber>(StartFrameTickResolution, EndFrameTickResolution);

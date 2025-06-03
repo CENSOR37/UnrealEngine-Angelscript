@@ -33,6 +33,7 @@ struct FHeightmapToolTarget;
 struct FViewportActionKeyInput;
 struct FViewportClick;
 template<class ToolTarget> class FLandscapeToolCopyPaste;
+enum class ESplineNavigationFlags : uint8;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogLandscapeEdMode, Log, All);
 
@@ -42,6 +43,10 @@ class ULandscapeLayerInfoObject;
 class FLandscapeToolSplines;
 class UViewportInteractor;
 struct FViewportActionKeyInput;
+namespace ELandscapeViewMode 
+{
+	enum Type : int32;
+}
 
 struct FHeightmapToolTarget;
 template<typename TargetType> class FLandscapeToolCopyPaste;
@@ -65,18 +70,18 @@ struct FLandscapeToolMode
 struct FLandscapeTargetListInfo
 {
 	FText TargetLayerDisplayName;									// UI Display Name
-	ELandscapeToolTargetType TargetType;
+	ELandscapeToolTargetType TargetType = ELandscapeToolTargetType::Invalid;
 	TWeakObjectPtr<ULandscapeInfo> LandscapeInfo;
 
 	TWeakObjectPtr<ULandscapeLayerInfoObject> LayerInfoObj;			// ignored for heightmap
 	FName LayerName;												// ignored for heightmap
 	TWeakObjectPtr<class ALandscapeProxy> Owner;					// ignored for heightmap
 	TWeakObjectPtr<class UMaterialInstanceConstant> ThumbnailMIC;	// ignored for heightmap
-	int32 DebugColorChannel;										// ignored for heightmap
-	uint32 bValid : 1;												// ignored for heightmap
-	int32 LayerIndex;
+	int32 DebugColorChannel = -1;									// ignored for heightmap
+	int32 LayerIndex = INDEX_NONE;
+	bool bIsLayerReferencedByMaterial = false;
 
-	FLandscapeTargetListInfo(FText InTargetLayerDisplayName, ELandscapeToolTargetType InTargetType, const FLandscapeInfoLayerSettings& InLayerSettings, int32 InLayerIndex)
+	FLandscapeTargetListInfo(FText InTargetLayerDisplayName, ELandscapeToolTargetType InTargetType, const FLandscapeInfoLayerSettings& InLayerSettings, int32 InLayerIndex, bool bInIsLayerReferencedByMaterial)
 		: TargetLayerDisplayName(InTargetLayerDisplayName)
 		, TargetType(InTargetType)
 		, LandscapeInfo(InLayerSettings.Owner->GetLandscapeInfo())
@@ -85,12 +90,12 @@ struct FLandscapeTargetListInfo
 		, Owner(InLayerSettings.Owner)
 		, ThumbnailMIC(InLayerSettings.ThumbnailMIC)
 		, DebugColorChannel(InLayerSettings.DebugColorChannel)
-		, bValid(InLayerSettings.bValid)
 		, LayerIndex(InLayerIndex)
+		, bIsLayerReferencedByMaterial(bInIsLayerReferencedByMaterial)
 	{
 	}
 
-	FLandscapeTargetListInfo(FText InTargetLayerDisplayName, ELandscapeToolTargetType InTargetType, ULandscapeInfo* InLandscapeInfo, int32 InLayerIndex)
+	FLandscapeTargetListInfo(FText InTargetLayerDisplayName, ELandscapeToolTargetType InTargetType, ULandscapeInfo* InLandscapeInfo, int32 InLayerIndex, bool bInIsLayerReferencedByMaterial)
 		: TargetLayerDisplayName(InTargetLayerDisplayName)
 		, TargetType(InTargetType)
 		, LandscapeInfo(InLandscapeInfo)
@@ -98,8 +103,8 @@ struct FLandscapeTargetListInfo
 		, LayerName(NAME_None)
 		, Owner(nullptr)
 		, ThumbnailMIC(nullptr)
-		, bValid(true)
 		, LayerIndex(InLayerIndex)
+		, bIsLayerReferencedByMaterial(bInIsLayerReferencedByMaterial)
 	{
 	}
 
@@ -293,6 +298,10 @@ public:
 	int32 CurrentToolIndex;
 	// UI setting for additional UI Tools
 	int32 CurrentBrushSetIndex;
+	// Persistent View Mode when toggling landscape editor
+	ELandscapeViewMode::Type CurrentLandscapeViewMode;
+	// Persistent Target Layer index when entering a layer rename
+	int32 PendingRenameTargetLayerIndex;
 
 	ENewLandscapePreviewMode NewLandscapePreviewMode;
 	EImportExportMode ImportExportMode;
@@ -307,12 +316,18 @@ public:
 	FLandscapeToolSplines* SplinesTool;
 	void ShowSplineProperties();
 	bool HasSelectedSplineSegments() const;
+	bool HasAdjacentLinearSplineConnection(ESplineNavigationFlags Flags) const;
+	bool HasEndLinearSplineConnection(ESplineNavigationFlags Flags) const;
 	void FlipSelectedSplineSegments();
 	void GetSelectedSplineOwners(TSet<AActor*>& SelectedSplineOwners) const;
 	virtual void SelectAllSplineControlPoints();
 	virtual void SelectAllSplineSegments();
 	virtual void SelectAllConnectedSplineControlPoints();
 	virtual void SelectAllConnectedSplineSegments();
+	virtual void SelectAdjacentLinearSplineElement(ESplineNavigationFlags Flags) const;
+	virtual void SelectEndLinearSplineElement(ESplineNavigationFlags Flags) const;
+	virtual void SelectSplineControlPointsFromCurrentSegmentSelection() const;
+	virtual void SelectSplineSegmentsFromCurrentControlPointSelection() const;
 	virtual void SplineMoveToCurrentLevel();
 	virtual bool CanMoveSplineToCurrentLevel() const;
 	virtual void UpdateSplineMeshLevels();
@@ -364,7 +379,7 @@ public:
 	/** ILandscapeEdModeInterface */
 	virtual void PostUpdateLayerContent() override;
 	virtual ELandscapeToolTargetType GetLandscapeToolTargetType() const override;
-	virtual const FLandscapeLayer* GetLandscapeSelectedLayer() const override;
+	virtual const ULandscapeEditLayerBase* GetLandscapeSelectedLayer() const override;
 	virtual ULandscapeLayerInfoObject* GetSelectedLandscapeLayerInfo() const override;
 	virtual void OnCanHaveLayersContentChanged() override;
 
@@ -530,9 +545,10 @@ public:
 	const TArray<FName>* GetTargetDisplayOrderList() const;
 	int32 GetTargetLayerStartingIndex() const;
 	const TArray<FLandscapeListInfo>& GetLandscapeList();
+	const FString GetTargetLayerAssetPackagePath(const bool bIsEmptyPathValid = false) const;
 
 	int32 UpdateLandscapeList();
-	void UpdateTargetList();
+	void UpdateTargetList(bool bRegenerateThumbnails = false);
 	void SetTargetLandscape(const TWeakObjectPtr<ULandscapeInfo>& InLandscapeInfo);
 	bool CanEditCurrentTarget(FText* Reason = nullptr) const;
 
@@ -543,8 +559,10 @@ public:
 	void RequestUpdateLayerUsageInformation();
 	bool ShouldShowLayer(TSharedRef<FLandscapeTargetListInfo> Target) const;
 	void UpdateLayerUsageInformation(TWeakObjectPtr<ULandscapeLayerInfoObject>* LayerInfoObjectThatChanged = nullptr);
-	void OnLandscapeMaterialChangedDelegate();
+	void OnLandscapeMaterialChangedDelegate(ALandscapeProxy* InProxyChanged, const FOnLandscapeProxyMaterialChangedParams& InParams);
 	void RefreshDetailPanel();
+	void RefreshInspectedObjectsDetailPanel();
+	void RegenerateLayerThumbnails();
 
 	bool IsGridBased() const;
 
@@ -552,30 +570,21 @@ public:
 	bool HasValidLandscapeEditLayerSelection() const;
 	bool CanHaveLandscapeLayersContent() const;
 	bool HasLandscapeLayersContent() const;
+	bool HasSplinesEditLayer() const;
 	int32 GetLayerCount() const;
-	void SetCurrentLayer(int32 InLayerIndex);
-	int32 GetCurrentLayerIndex() const;
+	void SetSelectedEditLayer(int32 InLayerIndex);
+	int32 GetSelectedEditLayerIndex() const;
 	ALandscape* GetLandscape() const;
-	const struct FLandscapeLayer* GetLayer(int32 InLayerIndex) const;
-	FName GetLayerName(int32 InLayerIndex) const;
-	void SetLayerName(int32 InLayerIndex, const FName& InName);
-	bool CanRenameLayerTo(int32 InLayerIndex, const FName& InNewName);
-	void SetLayerAlpha(int32 InLayerIndex, float InAlpha);
-	float GetLayerAlpha(int32 InLayerIndex) const;
-	const ULandscapeEditLayerBase* GetEditLayer(int32 InLayerIndex) const;
-	float GetClampedLayerAlpha(float InLayerAlpha) const;
-	void SetLayerVisibility(bool InVisible, int32 InLayerIndex);
-	bool IsLayerVisible(int32 InLayerIndex) const;
-	bool IsLayerLocked(int32 InLayerIndex) const;
+	bool CanRenameLayerTo(int32 InLayerIndex, const FName& InNewName) const;
+	ULandscapeEditLayerBase* GetEditLayer(int32 InLayerIndex) const;
+	const ULandscapeEditLayerBase* GetEditLayerConst(int32 InLayerIndex) const;
 	bool IsLayerAlphaVisible(int32 InLayerIndex) const;
-	void SetLayerLocked(int32 InLayerIndex, bool bInLocked);
-	const struct FLandscapeLayer* GetCurrentLayer() const;
+	const ULandscapeEditLayerBase* GetCurrentEditLayerConst() const;
 	FGuid GetCurrentLayerGuid() const;
-	bool IsCurrentLayerBlendSubstractive(const TWeakObjectPtr<ULandscapeLayerInfoObject>& InLayerInfoObj) const;
-	void SetCurrentLayerSubstractiveBlendStatus(bool InStatus, const TWeakObjectPtr<ULandscapeLayerInfoObject>& InLayerInfoObj);
 	void UpdateLandscapeSplines(bool bUpdateOnlySelected = false);
 	void AutoUpdateDirtyLandscapeSplines();
-	bool CanEditLayer(FText* Reason = nullptr, const FLandscapeLayer* InLayer = nullptr);
+	bool CanEditLayer(FText* Reason = nullptr, const ULandscapeEditLayerBase* InLayer = nullptr);
+	bool CanEditTargetLayer(FText* Reason = nullptr, const ULandscapeEditLayerBase* InLayer = nullptr);
 
 	void AddBrushToCurrentLayer(class ALandscapeBlueprintBrushBase* InBrush);
 	void RemoveBrushFromCurrentLayer(int32 InBrushIndex);
@@ -586,7 +595,6 @@ public:
 	
 	void DuplicateBrush(class ALandscapeBlueprintBrushBase* InBrush);
 
-	bool NeedToFillEmptyMaterialLayers() const;
 	void RequestLayersContentUpdate(ELandscapeLayerUpdateMode InUpdateMode);
 	void RequestLayersContentUpdateForceAll(ELandscapeLayerUpdateMode InUpdateMode = ELandscapeLayerUpdateMode::Update_All);
 
@@ -626,6 +634,8 @@ public:
 		return GetEditingState() == ELandscapeEditingState::Enabled;
 	}
 
+	static bool IsLandscapeViewModeExclusiveToEditorMode(ELandscapeViewMode::Type ViewMode);
+
 	void SetLandscapeInfo(ULandscapeInfo* InLandscapeInfo);
 
 	/** Returns the sum of all landscape actors resolution. */
@@ -643,6 +653,12 @@ public:
 	int32 GetNewLandscapeResolutionX() const;
 	int32 GetNewLandscapeResolutionY() const;
 	
+	TArray<TWeakObjectPtr<UObject>> GetInspectedObjects() const 
+	{ 
+		return InspectedObjects;
+	}
+	void SetInspectedObjects(const TArray<TWeakObjectPtr<UObject>>& InObjects);
+
 private:
 	TArray<TSharedRef<FLandscapeTargetListInfo>> LandscapeTargetList;
 	TArray<FLandscapeListInfo> LandscapeList;
@@ -662,6 +678,7 @@ private:
 	FDelegateHandle OnLevelActorDeletedDelegateHandle;
 	FDelegateHandle OnLevelActorAddedDelegateHandle;
 	FDelegateHandle PreSaveWorldHandle;
+	FDelegateHandle OnIsEditingDisallowedChangedHandle;
 	
 	/** Check if we are painting using the VREditor */
 	bool bIsPaintingInVR;
@@ -672,4 +689,12 @@ private:
 	/** Delayed refresh */
 	bool bNeedsUpdateLayerUsageInformation;
 	bool bUpdatingLandscapeInfo;
+	bool bNeedsUpdateTargetLayerList;
+
+	/** When the map is changed, use this flag to make sure Exit() does not overwrite saved UISettings with default data */
+	bool bHasMapChanged;
+
+	/** The landscape mode panel has the ability to display the properties of certain UObjects if needed (to bypass the fact that the standard details 
+	 panel is not able to display anything else than actors and components) */
+	TArray<TWeakObjectPtr<UObject>> InspectedObjects;
 };

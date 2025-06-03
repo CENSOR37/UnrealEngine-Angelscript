@@ -146,17 +146,44 @@ namespace Chaos
 		return Force;
 	}
 
-	void FAerofoilSimModule::Animate(Chaos::FClusterUnionPhysicsProxy* Proxy)
+	void FAerofoilSimModule::Animate()
 	{
-		if (FPBDRigidClusteredParticleHandle* ClusterChild = GetClusterParticle(Proxy))
+		AnimationData.AnimFlags = EAnimationFlags::AnimateRotation;
+		AnimationData.CombinedRotation = FQuat(Setup().ControlRotationAxis, FMath::DegreesToRadians(ControlSurfaceAngle) * Setup().AnimationMagnitudeMultiplier);
+
+		switch (Setup().Type)
 		{
-			FQuat ControlRotation = FQuat(Setup().ControlRotationAxis, FMath::DegreesToRadians(ControlSurfaceAngle * Setup().AnimationMagnitudeMultiplier));
+		case EAerofoil::Wing:
+		case EAerofoil::Elevator:
+			AnimationData.AnimationRotOffset.Pitch = ControlSurfaceAngle * Setup().AnimationMagnitudeMultiplier;
+			break;
 
-			FTransform InitialTransform = GetInitialParticleTransform();
-			ClusterChild->ChildToParent().SetRotation(InitialTransform.GetRotation() * ControlRotation);
+		case EAerofoil::Rudder:
+			AnimationData.AnimationRotOffset.Yaw = ControlSurfaceAngle * Setup().AnimationMagnitudeMultiplier;
+			break;
 		}
-
 	}
+
+
+	void FAerofoilOutputData::FillOutputState(const ISimulationModuleBase* SimModule)
+	{
+		check(SimModule->IsSimType<class FAerofoilSimModule>());
+
+		FSimOutputData::FillOutputState(SimModule);
+	}
+
+	void FAerofoilOutputData::Lerp(const FSimOutputData& InCurrent, const FSimOutputData& InNext, float Alpha)
+	{
+		FSimOutputData::Lerp(InCurrent, InNext, Alpha);
+	}
+
+#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+	FString FAerofoilOutputData::ToString()
+	{
+		return  FString::Printf(TEXT("%s")
+			, *DebugString);
+	}
+#endif
 
 } // namespace Chaos
 

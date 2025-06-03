@@ -3,6 +3,7 @@
 #include "AssetDataGatherer.h"
 #include "AssetDataGathererPrivate.h"
 #include "AssetRegistry.h"
+#include "AssetRegistry/AssetRegistryTelemetry.h"
 
 #include "Algo/AnyOf.h"
 #include "Algo/Find.h"
@@ -34,41 +35,14 @@
 #include "Misc/ScopeExit.h"
 #include "Misc/TrackedActivity.h"
 #include "Serialization/Archive.h"
+#include "String/Find.h"
 #include "String/LexFromString.h"
 #include "Tasks/Task.h"
+#include "TelemetryRouter.h"
 #include "Templates/UniquePtr.h"
 #include "Templates/UnrealTemplate.h"
 #include "Trace/Trace.h"
 #include "Trace/Trace.inl"
-
-namespace AssetDataGathererConstants
-{
-	constexpr int32 SingleThreadFilesPerBatch = 3;
-	constexpr int32 ExpectedMaxBatchSize = 100;
-	constexpr int32 MinSecondsToElapseBeforeCacheWrite = 30;
-	constexpr int32 MinAssetReadsBeforeCacheWrite = 100000;
-	constexpr int32 CacheShardAssetCount = 250000;
-	static constexpr uint32 CacheSerializationMagic = 0x2779E7E0; // Versioning and integrity checking
-	static constexpr uint64 CurrentVersion = FAssetRegistryVersion::LatestVersion | (uint64(CacheSerializationMagic) << 32);
-	static const FTimespan CachePruneAge = FTimespan(7, 0, 0, 0);
-	/**
-	 * The maximum number of threads used in the ParallelFor in FAssetDataDiscovery::TickInternal.
-	 * Higher values cause more time spent waking up workers. Lower values cause more time spent running the DirectoryEnumeration on each thread.
-	 * Current value was chosen based on experiments on an SSD drive with a warm disk cache.
-	 */
-	static int32 GARDiscoverThreads = 15;
-	/**
-	 * Minimum batch sized used used in the ParallelFor in FAssetDataDiscovery::TickInternal.
-	 * In theory higher minimum values could reduce the cost of waking up workers, but in practice it does not have a significant effect.
-	 */
-	static int32 GARDiscoverMinBatchSize = 1;
-	/**
-	 * The maximum number of threads used in the ParallelFor around ReadAssetFile in FAssetDataGatherer::TickInternal.
-	 * Very high numbers of threads does not reduce wall time of the gather because the threads become IO limited.
-	 * Capping the number of threads allows those threads to be used in other async operations in Engine startup.
-	 */
-	static int32 GARGatherThreads = 60;
-}
 
 namespace UE::AssetDataGather::Private
 {
@@ -165,7 +139,38 @@ void LexFromString(EFeatureEnabledReadWrite& OutValue, FStringView Text)
 	return;
 }
 
-void FPreloadSettings::Initialize()
+EEditorGameScanMode GetEditorGameScanModeFromConfig()
+{
+#if WITH_EDITOR
+	FString EditorGameScansAR = TEXT("Sync");
+	EEditorGameScanMode Result = EEditorGameScanMode::Sync;
+
+	GConfig->GetString(TEXT("AssetRegistry"), TEXT("EditorGameScansAR"), EditorGameScansAR, GEngineIni);
+	if (EditorGameScansAR.Equals(TEXT("Async"), ESearchCase::IgnoreCase))
+	{
+		Result = EEditorGameScanMode::Async;
+	}
+	else if (EditorGameScansAR.Equals(TEXT("False"), ESearchCase::IgnoreCase))
+	{
+		Result = EEditorGameScanMode::None;
+	}
+	else if (EditorGameScansAR.Equals(TEXT("True"), ESearchCase::IgnoreCase))
+	{
+		Result = EEditorGameScanMode::Sync;
+	}
+	else
+	{
+		ensureMsgf(EditorGameScansAR.Equals(TEXT("Sync"), ESearchCase::IgnoreCase),
+			TEXT("Valid values for EditorGameScansAR are: true|false|sync|async. Received %s"), *EditorGameScansAR);
+	}
+
+	return Result;
+#else
+	return EEditorGameScanMode::None;
+#endif
+}
+
+void FGatherSettings::Initialize()
 {
 	if (bInitialized)
 	{
@@ -184,6 +189,12 @@ void FPreloadSettings::Initialize()
 #endif
 	bool bNoAssetRegistryCache = FParse::Param(FCommandLine::Get(), TEXT("NoAssetRegistryCache"));
 	bool bNoAssetRegistryDiscoveryCache = bNoAssetRegistryCache || FParse::Param(FCommandLine::Get(), TEXT("NoAssetRegistryDiscoveryCache"));
+	if (GIsBuildMachine)
+	{
+		// Force discovery cache usage off until UE-274858 is investigated
+		bNoAssetRegistryDiscoveryCache = true;
+	}
+	
 	bool bNoAssetRegistryCacheRead = FParse::Param(FCommandLine::Get(), TEXT("NoAssetRegistryCacheRead"));
 	uint32 MultiprocessId = UE::GetMultiprocessId();
 	bool bMultiprocess = MultiprocessId > 0 || FParse::Param(FCommandLine::Get(), TEXT("multiprocess"));
@@ -194,6 +205,15 @@ void FPreloadSettings::Initialize()
 		|| !GIsEditor;
 	bGatherCacheReadEnabled = !bNoAssetRegistryCache && !bNoAssetRegistryCacheRead;
 	bGatherCacheWriteEnabled = !bNoAssetRegistryCache && !bNoAssetRegistryCacheWrite;
+
+	if (IsInGameThread())
+	{
+		// Ensure the TelemetryRouter is initialized from the game thread. It may need to load modules upon first access, so we 
+		// fetch the singleton here to allow the module loading to remain an implementation detail. 
+		// Modules can only be loaded from the game thread so we ensure we only attempt this during initialization on the game thread.
+		static_cast<void>(FTelemetryRouter::Get());
+	}
+
 	bool bPlatformSupportsDiscoveryCacheInvalidation = FPlatformFileManager::Get().GetPlatformFile().FileJournalIsAvailable();
 
 	bool bSkipInvalidate = FParse::Param(FCommandLine::Get(), TEXT("AssetRegistryCacheSkipInvalidate"));
@@ -264,65 +284,47 @@ void FPreloadSettings::Initialize()
 		break;
 	}
 
-	bool bAsyncEnabled = FPlatformProcess::SupportsMultithreading() && FTaskGraphInterface::IsRunning();
+	EditorGameScanMode = GetEditorGameScanModeFromConfig();
+
+	// If EditorGameScanMode is set to allow async then we will use async for any editor build (editor, game, or server)
+	// Otherwise we will use async for commandlets and editor proper
+	bAsyncEnabled = (!IsRunningGame() && !IsRunningDedicatedServer())
+#if WITH_EDITOR
+		|| (EditorGameScanMode == EEditorGameScanMode::Async)
+#endif
+		;
+
+#if WITH_EDITOR || !UE_BUILD_SHIPPING
+	bool bCommandlineSynchronous;
+	if (FParse::Bool(FCommandLine::Get(), TEXT("AssetGatherSync="), bCommandlineSynchronous))
+	{
+		bAsyncEnabled = !bCommandlineSynchronous;
+	}
+#endif // WITH_EDITOR || !UE_BUILD_SHIPPING
+	if (bAsyncEnabled && (!FPlatformProcess::SupportsMultithreading() || !FTaskGraphInterface::IsRunning()))
+	{
+		bAsyncEnabled = false;
+		UE_LOG(LogAssetRegistry, Warning, TEXT("Requested asynchronous asset data gather, but threading support is disabled. Performing a synchronous gather instead!"));
+	}
 
 	CacheBaseFilename = AssetRegistryCacheRootFolder / (bGatherDependsData ? TEXT("CachedAssetRegistry") : TEXT("CachedAssetRegistryNoDeps"));
 #if UE_EDITOR // See note on FPreloader for why we only allow preloading if UE_EDITOR
-	bPreloadCache = bAsyncEnabled && UE::AssetRegistry::ShouldSearchAllAssetsAtStart();
+	bPreloadGatherCache = bAsyncEnabled && UE::AssetRegistry::ShouldSearchAllAssetsAtStart();
 #else
-	bPreloadCache = false;
+	bPreloadGatherCache = false;
 #endif
-}
-bool FPreloadSettings::IsGatherCacheReadEnabled() const
-{
-	return bGatherCacheReadEnabled;
-}
-bool FPreloadSettings::IsGatherCacheWriteEnabled() const
-{
-	return bGatherCacheWriteEnabled;
-}
-bool FPreloadSettings::IsDiscoveryCacheReadEnabled() const
-{
-	return bDiscoveryCacheReadEnabled;
-}
-EFeatureEnabled FPreloadSettings::IsDiscoveryCacheWriteEnabled() const
-{
-	return DiscoveryCacheWriteEnabled;
-}
-bool FPreloadSettings::IsDiscoveryCacheInvalidateEnabled() const
-{
-	return bDiscoveryCacheInvalidateEnabled;
-}
-bool FPreloadSettings::IsPreloadCache() const
-{
-	return bGatherCacheReadEnabled && bPreloadCache;
-}
-bool FPreloadSettings::IsGatherDependsData() const
-{
-	return bGatherDependsData;
-}
-bool FPreloadSettings::IsForceDependsGathering() const
-{
-	return bForceDependsGathering;
-}
-FString FPreloadSettings::GetLegacyCacheFilename() const
-{
-	return CacheBaseFilename + TEXT(".bin");
-}
-FString FPreloadSettings::GetLegacyNonMonolithicCacheDirectory() const
-{
-	return UE::AssetDataGather::Private::GPreloadSettings.GetAssetRegistryCacheRootFolder() / TEXT("AssetRegistryCache");
-}
-const FString& FPreloadSettings::GetCacheBaseFilename() const
-{
-	return CacheBaseFilename;
-}
-const FString& FPreloadSettings::GetAssetRegistryCacheRootFolder() const
-{
-	return AssetRegistryCacheRootFolder;
+
+	FParse::Value(FCommandLine::Get(), TEXT("-ARDiscoverThreads="), FGatherSettings::GARDiscoverThreads);
+	FParse::Value(FCommandLine::Get(), TEXT("-ARDiscoverMinBatchSize="), FGatherSettings::GARDiscoverMinBatchSize);
+	FParse::Value(FCommandLine::Get(), TEXT("-ARGatherThreads="), FGatherSettings::GARGatherThreads);
+	FParse::Value(FCommandLine::Get(), TEXT("-ARGatherCacheParallelism="), FGatherSettings::GARGatherCacheParallelism);
+	FGatherSettings::GARDiscoverThreads = FMath::Max(0, FGatherSettings::GARDiscoverThreads);
+	FGatherSettings::GARDiscoverMinBatchSize = FMath::Max(1, FGatherSettings::GARDiscoverMinBatchSize);
+	FGatherSettings::GARGatherThreads = FMath::Max(0, FGatherSettings::GARGatherThreads);
+	FGatherSettings::GARGatherCacheParallelism = FMath::Max(1, FGatherSettings::GARGatherCacheParallelism);
 }
 
-TArray<FString> FPreloadSettings::FindShardedCacheFiles() const
+TArray<FString> FGatherSettings::FindShardedCacheFiles() const
 {
 	TArray<FString> CachePaths;
 	IFileManager::Get().FindFiles(CachePaths, *(GetCacheBaseFilename() + TEXT("_*.bin")), /* Files */ true, /* Directories */ false);
@@ -337,12 +339,7 @@ TArray<FString> FPreloadSettings::FindShardedCacheFiles() const
 	return CachePaths;
 }
 
-FPreloadSettings GPreloadSettings;
-
-bool IsPackageBlocked(const FStringView& FilePath)
-{
-	return bBlockPackagesWithMarkOfTheWeb && IPlatformFile::GetPlatformPhysical().HasMarkOfTheWeb(*FString(FilePath));
-}
+FGatherSettings GGatherSettings;
 
 /** A structure to hold serialized cache data from async loads before adding it to the Gatherer's main cache. */
 struct FCachePayload
@@ -381,37 +378,38 @@ void AssignStringWithoutShrinking(FString& InOutResult, FStringView Value)
 	}
 }
 
-FDiscoveredPathData::FDiscoveredPathData(FStringView InLocalAbsPath, FStringView InLongPackageName, FStringView InRelPath, const FDateTime& InPackageTimestamp, EGatherableFileType InType, bool bInBlocked)
+FDiscoveredPathData::FDiscoveredPathData(FStringView InLocalAbsPath, FStringView InLongPackageName,
+	FStringView InRelPath, const FDateTime& InPackageTimestamp, EGatherableFileType InType)
 	: LocalAbsPath(InLocalAbsPath)
 	, LongPackageName(InLongPackageName)
 	, RelPath(InRelPath)
 	, PackageTimestamp(InPackageTimestamp)
 	, Type(InType)
-	, bBlocked(bInBlocked)
 {
 }
 
-FDiscoveredPathData::FDiscoveredPathData(FStringView InLocalAbsPath, FStringView InLongPackageName, FStringView InRelPath, EGatherableFileType InType, bool bInBlocked)
+FDiscoveredPathData::FDiscoveredPathData(FStringView InLocalAbsPath, FStringView InLongPackageName, 
+	FStringView InRelPath, EGatherableFileType InType)
 	: LocalAbsPath(InLocalAbsPath)
 	, LongPackageName(InLongPackageName)
 	, RelPath(InRelPath)
 	, Type(InType)
-	, bBlocked(bInBlocked)
 {
 }
 
-void FDiscoveredPathData::Assign(FStringView InLocalAbsPath, FStringView InLongPackageName, FStringView InRelPath, EGatherableFileType InType, bool bInBlocked)
+void FDiscoveredPathData::Assign(FStringView InLocalAbsPath, FStringView InLongPackageName, FStringView InRelPath,
+	EGatherableFileType InType)
 {
 	AssignStringWithoutShrinking(LocalAbsPath, InLocalAbsPath);
 	AssignStringWithoutShrinking(LongPackageName, InLongPackageName);
 	AssignStringWithoutShrinking(RelPath, InRelPath);
 	Type = InType;
-	bBlocked = bInBlocked;
 }
 
-void FDiscoveredPathData::Assign(FStringView InLocalAbsPath, FStringView InLongPackageName, FStringView InRelPath, const FDateTime& InPackageTimestamp, EGatherableFileType InType, bool bInBlocked)
+void FDiscoveredPathData::Assign(FStringView InLocalAbsPath, FStringView InLongPackageName, FStringView InRelPath,
+	const FDateTime& InPackageTimestamp, EGatherableFileType InType)
 {
-	Assign(InLocalAbsPath, InLongPackageName, InRelPath, InType, bInBlocked);
+	Assign(InLocalAbsPath, InLongPackageName, InRelPath, InType);
 	PackageTimestamp = InPackageTimestamp;
 }
 
@@ -420,17 +418,18 @@ SIZE_T FDiscoveredPathData::GetAllocatedSize() const
 	return LocalAbsPath.GetAllocatedSize() + LongPackageName.GetAllocatedSize() + RelPath.GetAllocatedSize();
 }
 
-FGatheredPathData::FGatheredPathData(FStringView InLocalAbsPath, FStringView InLongPackageName, const FDateTime& InPackageTimestamp, EGatherableFileType InType, bool bInBlocked)
+FGatheredPathData::FGatheredPathData(FStringView InLocalAbsPath, FStringView InLongPackageName,
+	const FDateTime& InPackageTimestamp, EGatherableFileType InType)
 	: LocalAbsPath(InLocalAbsPath)
 	, LongPackageName(InLongPackageName)
 	, PackageTimestamp(InPackageTimestamp)
 	, Type(InType)
-	, bBlocked(bInBlocked)
 {
 }
 
 FGatheredPathData::FGatheredPathData(const FDiscoveredPathData& DiscoveredData)
-	: FGatheredPathData(DiscoveredData.LocalAbsPath, DiscoveredData.LongPackageName, DiscoveredData.PackageTimestamp, DiscoveredData.Type, DiscoveredData.bBlocked)
+	: FGatheredPathData(DiscoveredData.LocalAbsPath, DiscoveredData.LongPackageName,
+		DiscoveredData.PackageTimestamp, DiscoveredData.Type)
 {
 }
 
@@ -439,22 +438,22 @@ FGatheredPathData::FGatheredPathData(FDiscoveredPathData&& DiscoveredData)
 	, LongPackageName(MoveTemp(DiscoveredData.LongPackageName))
 	, PackageTimestamp(MoveTemp(DiscoveredData.PackageTimestamp))
 	, Type(DiscoveredData.Type)
-	, bBlocked(DiscoveredData.bBlocked)
 {
 }
 
-void FGatheredPathData::Assign(FStringView InLocalAbsPath, FStringView InLongPackageName, const FDateTime& InPackageTimestamp, EGatherableFileType InType, bool bInBlocked)
+void FGatheredPathData::Assign(FStringView InLocalAbsPath, FStringView InLongPackageName,
+	const FDateTime& InPackageTimestamp, EGatherableFileType InType)
 {
 	AssignStringWithoutShrinking(LocalAbsPath, InLocalAbsPath);
 	AssignStringWithoutShrinking(LongPackageName, InLongPackageName);
 	PackageTimestamp = InPackageTimestamp;
 	Type = InType;
-	bBlocked = bInBlocked;
 }
 
 void FGatheredPathData::Assign(const FDiscoveredPathData& DiscoveredData)
 {
-	Assign(DiscoveredData.LocalAbsPath, DiscoveredData.LongPackageName, DiscoveredData.PackageTimestamp, DiscoveredData.Type, DiscoveredData.bBlocked);
+	Assign(DiscoveredData.LocalAbsPath, DiscoveredData.LongPackageName, DiscoveredData.PackageTimestamp,
+		DiscoveredData.Type);
 }
 
 SIZE_T FGatheredPathData::GetAllocatedSize() const
@@ -469,7 +468,6 @@ FScanDir::FScanDir(FMountDir& InMountDir, FScanDir* InParent, FStringView InRelP
 {
 	FAssetDataDiscovery& Discovery = InMountDir.GetDiscovery();
 	Discovery.NumDirectoriesToScan.Increment();
-	UE_CLOG(Discovery.bIsIdle, LogAssetRegistry, Warning, TEXT("AssetDataGatherer: FScanDir is constructed while bIsIdle=true."));
 }
 
 FScanDir::~FScanDir()
@@ -725,10 +723,12 @@ FScanDir* FScanDir::GetControllingDir(FStringView InRelPath, bool bIsDirectory, 
 	}
 }
 
-bool FScanDir::TrySetDirectoryProperties(FStringView InRelPath, FInherited& ParentData,
-	const FSetPathProperties& InProperties, bool bConfirmedExists, FScanDirAndParentData& OutControllingDir)
+void FScanDir::TrySetDirectoryProperties(FPathExistence& QueryPath, FStringView InRelPath, FInherited& ParentData,
+	const FSetPathProperties& InProperties, FScanDirAndParentData& OutControllingDir,
+	FStringView& OutControllingDirRelPath, bool& bInOutMadeChanges)
 {
-	// TrySetDirectoryProperties can only be called on valid ScanDirs, which we rely on so we can call FindOrAddSubDir which requires that
+	// TrySetDirectoryProperties can only be called on valid ScanDirs, which we rely on because we call FindOrAddSubDir
+	// which relies on that.
 	check(IsValid()); 
 
 	if (InRelPath.IsEmpty())
@@ -736,6 +736,7 @@ bool FScanDir::TrySetDirectoryProperties(FStringView InRelPath, FInherited& Pare
 		// The properties apply to this entire directory
 		if (InProperties.IsOnAllowList.IsSet() && DirectData.bIsOnAllowList != *InProperties.IsOnAllowList)
 		{
+			bInOutMadeChanges = true;
 			SetComplete(false);
 			if (bScanInFlight)
 			{
@@ -769,6 +770,7 @@ bool FScanDir::TrySetDirectoryProperties(FStringView InRelPath, FInherited& Pare
 		if ((InProperties.MatchesDenyList.IsSet() && DirectData.bMatchesDenyList != *InProperties.MatchesDenyList) ||
 			(InProperties.IgnoreDenyList.IsSet() && DirectData.bIgnoreDenyList != *InProperties.IgnoreDenyList))
 		{
+			bInOutMadeChanges = true;
 			SetComplete(false);
 			if (InProperties.MatchesDenyList.IsSet())
 			{
@@ -804,6 +806,7 @@ bool FScanDir::TrySetDirectoryProperties(FStringView InRelPath, FInherited& Pare
 		}
 		if (InProperties.HasScanned.IsSet())
 		{
+			bInOutMadeChanges = true;
 			SetComplete(false);
 			bool bNewValue = *InProperties.HasScanned;
 			auto SetProperties = [bNewValue](FScanDir& ScanDir)
@@ -821,7 +824,8 @@ bool FScanDir::TrySetDirectoryProperties(FStringView InRelPath, FInherited& Pare
 
 		OutControllingDir.ScanDir = this;
 		OutControllingDir.ParentData = ParentData;
-		return true;
+		OutControllingDirRelPath = FStringView();
+		return;
 	}
 	else
 	{
@@ -832,12 +836,6 @@ bool FScanDir::TrySetDirectoryProperties(FStringView InRelPath, FInherited& Pare
 			// If this directory is set to be monitored, all Monitored flags of its children are unused, are guaranteed set to false, and should not be changed
 			ModifiedProperties = *Properties;
 			ModifiedProperties->IsOnAllowList.Reset();
-			if (!ModifiedProperties->IsSet())
-			{
-				OutControllingDir.ScanDir = this;
-				OutControllingDir.ParentData = ParentData;
-				return false;
-			}
 			Properties = &ModifiedProperties.GetValue();
 		}
 
@@ -845,22 +843,29 @@ bool FScanDir::TrySetDirectoryProperties(FStringView InRelPath, FInherited& Pare
 		FStringView Remainder;
 		FPathViews::SplitFirstComponent(InRelPath, FirstComponent, Remainder);
 
+		FInherited ParentDataForSubDir(ParentData, DirectData);
+
 		FScanDir* SubDir = nullptr;
 		if (bHasScanned &&
 			(!Properties->HasScanned.IsSet() || *Properties->HasScanned == true) &&
-			(!Properties->IsOnAllowList.IsSet()) &&
-			(!Properties->IgnoreDenyList.IsSet()) &&
-			(!Properties->MatchesDenyList.IsSet()))
+			(!Properties->IsOnAllowList.IsSet() || *Properties->IsOnAllowList == ParentDataForSubDir.bIsOnAllowList) &&
+			(!Properties->IgnoreDenyList.IsSet() || *Properties->IgnoreDenyList == ParentDataForSubDir.bIgnoreDenyList) &&
+			(!Properties->MatchesDenyList.IsSet() || *Properties->MatchesDenyList == ParentDataForSubDir.bMatchesDenyList)
+			)
 		{
-			// If this parent directory has already been scanned and we are not changing the target directory's has-been-scanned value,
-			// and the next child subdirectory does not exist, then the child directory has already been scanned and we do not need to set the properties on it.
-			// Therefore call FindSubDir instead of FindOrAddSubDir, and abort if we do not find it
+			// If this parent directory has already been scanned and we are not changing any values on the target
+			// path to a different value than the current directory, and the next child subdirectory is not recorded
+			// on *this, then one of these is true and we can early exit and report *this as the ControllingDir.
+			//     * The QueryPath is a file path instead of a directory and we don't need to take any action for it
+			//     * The next child directory towards the QueryPath has already been completed and we do not need
+			//       to set any properties on it.
 			SubDir = FindSubDir(FirstComponent);
 			if (!SubDir)
 			{
 				OutControllingDir.ScanDir = this;
 				OutControllingDir.ParentData = ParentData;
-				return false;
+				OutControllingDirRelPath = InRelPath;
+				return;
 			}
 		}
 		else
@@ -868,22 +873,33 @@ bool FScanDir::TrySetDirectoryProperties(FStringView InRelPath, FInherited& Pare
 			SubDir = FindSubDir(FirstComponent);
 			if (!SubDir)
 			{
-				if (!bConfirmedExists)
+				if (!QueryPath.HasExistenceData())
 				{
-					TStringBuilder<256> LocalAbsPath;
-					AppendLocalAbsPath(LocalAbsPath);
-					FPathViews::AppendPath(LocalAbsPath, InRelPath);
-					FFileStatData StatData = IFileManager::Get().GetStatData(LocalAbsPath.ToString());
-					if (!StatData.bIsValid || !StatData.bIsDirectory)
-					{
-						UE_LOG(LogAssetRegistry, Warning, TEXT("SetDirectoryProperties called on %s path %.*s. Ignoring the call."),
-							StatData.bIsValid ? TEXT("file") : TEXT("non-existent"), LocalAbsPath.Len(), LocalAbsPath.GetData());
-						OutControllingDir.ScanDir = this;
-						OutControllingDir.ParentData = ParentData;
-						return false;
-					}
-					bConfirmedExists = true;
+					QueryPath.LoadExistenceData();
+					// InRelPath might have been invalidated by the call to LoadExistenceData, and
+					// it's capitalization might have changed anyway. Recreate InRelPath from the QueryPath's
+					// relative path from this.
+					FString ThisDirAbsPath = GetLocalAbsPath();
+					// TryMakeChildPathRelativeTo should succeed because our caller promises that QueryPath's relative
+					// path from this exists in the old InRelPath.
+					ensure(FPathViews::TryMakeChildPathRelativeTo(QueryPath.GetLocalAbsPath(), ThisDirAbsPath, InRelPath));
+					FPathViews::SplitFirstComponent(InRelPath, FirstComponent, Remainder);
 				}
+
+				// If the path does not exist on disk, then contractually we are not required to set any properties for it
+				// and we can return this, the closest existing scandir to its path.
+				// If the path is a file, then we need to create directories down to its parent directory, and set the
+				// requested properties on its parent directory, and we exit out when we have found its parent directory
+				// which we detect by SplitFirstComponent returns a single component with no remainder.
+				if (QueryPath.GetType() == FPathExistence::EType::MissingParentDir
+					|| (Remainder.IsEmpty() && QueryPath.GetType() != FPathExistence::EType::Directory))
+				{
+					OutControllingDir.ScanDir = this;
+					OutControllingDir.ParentData = ParentData;
+					OutControllingDirRelPath = InRelPath;
+					return;
+				}
+
 				SubDir = &FindOrAddSubDir(FirstComponent);
 				// If the current directory has already been scanned then the SubDir we just created must have been
 				// previously discovered, or it was created on disk after the last time we scanned the current
@@ -895,24 +911,24 @@ bool FScanDir::TrySetDirectoryProperties(FStringView InRelPath, FInherited& Pare
 				// then we will set it back to bHasScanned=false in TrySetDirectoryProperties below.
 				if (this->bHasScanned)
 				{
-					FInherited ParentDataForSubDir(ParentData, DirectData);
 					if (SubDir->IsMonitored(ParentDataForSubDir))
 					{
 						SubDir->bHasScanned = true;
 					}
 				}
+				bInOutMadeChanges = true;
 				SetComplete(false);
 			}
 		}
 
-		FInherited ParentDataForSubDir(ParentData, DirectData);
-		bool bResult = SubDir->TrySetDirectoryProperties(Remainder, ParentDataForSubDir, *Properties, bConfirmedExists,
-			OutControllingDir);
+		SubDir->TrySetDirectoryProperties(QueryPath, Remainder, ParentDataForSubDir, *Properties,
+			OutControllingDir, OutControllingDirRelPath, bInOutMadeChanges);
 		if (OutControllingDir.ScanDir && !OutControllingDir.ScanDir->IsComplete())
 		{
+			bInOutMadeChanges = true;
 			SetComplete(false);
 		}
-		return bResult;
+		return;
 	}
 }
 
@@ -950,7 +966,7 @@ void FScanDir::SetScanResults(FStringView LocalAbsPath, const FInherited& Parent
 	{
 		FDiscoveredPathData& SubDirPath = InOutSubDirs[Index];
 		FScanDir& SubScanDir = FindOrAddSubDir(SubDirPath.RelPath);
-		bool bReportResult = SubScanDir.IsMonitored(Accumulated) && MountDir->GetDiscovery().ShouldDirBeReported(SubDirPath.LongPackageName);
+		bool bReportResult = SubScanDir.IsMonitored(Accumulated);
 		if (!bReportResult)
 		{
 			Swap(SubDirPath, InOutSubDirs.Last());
@@ -1116,8 +1132,13 @@ void FScanDir::SetComplete(bool bInIsComplete)
 	else
 	{
 		FAssetDataDiscovery& Discovery = MountDir->GetDiscovery();
+
+		// SetComplete is called within the treelock but not the results lock.
+		// For the two atomics bIsIdle and NumDirectoriesToScan, we have a contract that bIsIdle is never true whenever
+		// NumDirectoriesToScan is non-zero; this is relied upon in GetAndTrimSearchResults. Therefore we need to
+		// SetIsIdle(false) before incrementing NumDirectoriesToScan.
+		Discovery.SetIsIdle(false);
 		Discovery.NumDirectoriesToScan.Increment();
-		UE_CLOG(Discovery.bIsIdle, LogAssetRegistry, Warning, TEXT("AssetDataGatherer: SetComplete(false) is called while bIsIdle=true."));
 	}
 }
 
@@ -1304,17 +1325,27 @@ bool FMountDir::IsMonitored(FStringView InLocalAbsPath) const
 	return MonitorData.IsMonitored();
 }
 
-bool FMountDir::TrySetDirectoryProperties(FStringView InLocalAbsPath, const FSetPathProperties& InProperties, bool bConfirmedExists,
-	FScanDirAndParentData* OutControllingDir)
+void FMountDir::TrySetDirectoryProperties(FPathExistence& QueryPath, const FSetPathProperties& InProperties,
+	FScanDirAndParentData* OutControllingDir, FStringView* OutControllingDirRelPath, bool* bOutMadeChanges)
 {
-	FStringView RelPath;
-	if (!ensure(FPathViews::TryMakeChildPathRelativeTo(InLocalAbsPath, GetLocalAbsPath(), RelPath)))
+	if (OutControllingDir)
 	{
-		if (OutControllingDir)
-		{
-			OutControllingDir->ScanDir.SafeRelease();
-		}
-		return false;
+		OutControllingDir->ScanDir.SafeRelease();
+		OutControllingDir->ParentData = FScanDir::FInherited();
+	}
+	if (OutControllingDirRelPath)
+	{
+		*OutControllingDirRelPath = FStringView();
+	}
+	if (bOutMadeChanges)
+	{
+		*bOutMadeChanges = false;
+	}
+
+	FStringView RelPath;
+	if (!ensure(FPathViews::TryMakeChildPathRelativeTo(QueryPath.GetLocalAbsPath(), GetLocalAbsPath(), RelPath)))
+	{
+		return;
 	}
 	if (InProperties.IgnoreDenyList.IsSet())
 	{
@@ -1326,24 +1357,28 @@ bool FMountDir::TrySetDirectoryProperties(FStringView InLocalAbsPath, const FSet
 			// FAssetDataDiscovery would call it on the child mount dir instead of this parent mountdir
 			FSetPathProperties NewProperties(InProperties);
 			NewProperties.IgnoreDenyList.Reset();
-			if (!NewProperties.IsSet())
-			{
-				if (OutControllingDir)
-				{
-					OutControllingDir->ScanDir.SafeRelease();
-				}
-				return false;
-			}
-			return TrySetDirectoryProperties(InLocalAbsPath, NewProperties, bConfirmedExists, OutControllingDir);
+			return TrySetDirectoryProperties(QueryPath, NewProperties, OutControllingDir,
+				OutControllingDirRelPath, bOutMadeChanges);
 		}
 	}
 	FScanDirAndParentData PlaceHolderOutControllingDir;
+	FStringView PlaceholderOutControllingDirRelPath;
+	bool bPlaceholderOutMadeChanges = false;
 	if (!OutControllingDir)
 	{
 		OutControllingDir = &PlaceHolderOutControllingDir;
 	}
+	if (!OutControllingDirRelPath)
+	{
+		OutControllingDirRelPath = &PlaceholderOutControllingDirRelPath;
+	}
+	if (!bOutMadeChanges)
+	{
+		bOutMadeChanges = &bPlaceholderOutMadeChanges;
+	}
 	FScanDir::FInherited ParentData;
-	return Root->TrySetDirectoryProperties(RelPath, ParentData, InProperties, bConfirmedExists, *OutControllingDir);
+	Root->TrySetDirectoryProperties(QueryPath, RelPath, ParentData, InProperties, *OutControllingDir,
+		*OutControllingDirRelPath, *bOutMadeChanges);
 }
 
 void FMountDir::UpdateDenyList()
@@ -1395,15 +1430,33 @@ void FMountDir::UpdateDenyList()
 		if (FileManager.DirectoryExists(AbsPathDenyList.ToString()))
 		{
 			FScanDirAndParentData UnusedControllingDir;
-			Root->TrySetDirectoryProperties(RelPath, ParentData, ChangeDenyList, true /* bConfirmedExists */, UnusedControllingDir);
+			FStringView UnusedControllingDirRelPath;
+			bool bUnusedMadeChanges = false;
+
+			FPathExistence QueryPath(AbsPathDenyList);
+			QueryPath.SetConfirmedExists(true);
+
+			Root->TrySetDirectoryProperties(QueryPath, RelPath, ParentData, ChangeDenyList,
+				UnusedControllingDir, UnusedControllingDirRelPath, bUnusedMadeChanges);
 		}
 	}
 	ChangeDenyList.MatchesDenyList = false;
 	for (const FString& RelPath : RemovedDenyLists)
 	{
-		// We don't need to check for existence when setting the removal property, because the scandir already exists
 		FScanDirAndParentData UnusedControllingDir;
-		Root->TrySetDirectoryProperties(RelPath, ParentData, ChangeDenyList, false /* bConfirmedExists */, UnusedControllingDir);
+		FStringView UnusedControllingDirRelPath;
+		bool bUnusedMadeChanges = false;
+
+		AbsPathDenyList.Reset();
+		AbsPathDenyList << LocalAbsPath;
+		FPathViews::AppendPath(AbsPathDenyList, RelPath);
+
+		// We don't need to check for existence on QueryPath when setting the removal property, because the scandir
+		// already exists
+		FPathExistence QueryPath(AbsPathDenyList);
+
+		Root->TrySetDirectoryProperties(QueryPath, RelPath, ParentData, ChangeDenyList,
+			UnusedControllingDir, UnusedControllingDirRelPath, bUnusedMadeChanges);
 	}
 }
 
@@ -1546,33 +1599,25 @@ bool FMountDir::IsChildMountPath(FStringView MountRelPath) const
 }
 
 
-FAssetDataDiscovery::FAssetDataDiscovery(const TArray<FString>& InLongPackageNamesDenyList,
-	const TArray<FString>& InMountRelativePathsDenyList, bool bInAsyncEnabled)
-	: LongPackageNamesDenyList(InLongPackageNamesDenyList)
-	, MountRelativePathsDenyList(InMountRelativePathsDenyList)
+FAssetDataDiscovery::FAssetDataDiscovery()
+	: LongPackageNamesDenyList()
+	, MountRelativePathsDenyList()
 	, Thread(nullptr)
-	, bAsyncEnabled(bInAsyncEnabled)
 	, bIsIdle(false)
 	, IsStopped(0)
 	, IsPaused(0)
 	, NumDirectoriesToScan(0)
 {
-	DirLongPackageNamesToNotReport.Add(TEXT("/Game/Collections"));
+	GGatherSettings.Initialize();
+	bAsyncEnabled = GGatherSettings.IsAsyncEnabled();
 
-	if (bAsyncEnabled && !FPlatformProcess::SupportsMultithreading())
+	if (FConfigFile* EngineIni = GConfig->FindConfigFile(GEngineIni))
 	{
-		bAsyncEnabled = false;
-		UE_LOG(LogAssetRegistry, Warning, TEXT("Requested asyncronous asset data discovery, but threading support is disabled. Performing a synchronous discovery instead!"));
+		EngineIni->GetArray(TEXT("AssetRegistry"), TEXT("BlacklistPackagePathScanFilters"), LongPackageNamesDenyList);
+		EngineIni->GetArray(TEXT("AssetRegistry"), TEXT("BlacklistContentSubPathScanFilters"), MountRelativePathsDenyList);
 	}
 
 	PriorityDataUpdated->Trigger();
-
-	FParse::Value(FCommandLine::Get(), TEXT("-ARDiscoverThreads="), AssetDataGathererConstants::GARDiscoverThreads);
-	FParse::Value(FCommandLine::Get(), TEXT("-ARDiscoverMinBatchSize="), AssetDataGathererConstants::GARDiscoverMinBatchSize);
-	FParse::Value(FCommandLine::Get(), TEXT("-ARGatherThreads="), AssetDataGathererConstants::GARGatherThreads);
-	AssetDataGathererConstants::GARDiscoverThreads = FMath::Max(0, AssetDataGathererConstants::GARDiscoverThreads);
-	AssetDataGathererConstants::GARDiscoverMinBatchSize = FMath::Max(1, AssetDataGathererConstants::GARDiscoverMinBatchSize);
-	AssetDataGathererConstants::GARGatherThreads = FMath::Max(0, AssetDataGathererConstants::GARGatherThreads);
 }
 
 FAssetDataDiscovery::~FAssetDataDiscovery()
@@ -1700,6 +1745,12 @@ void FAssetDataDiscovery::OnInitialSearchCompleted()
 {
 	Cache.SaveCache();
 	Cache.Shutdown();
+}
+
+void FAssetDataDiscovery::OnAdditionalMountSearchCompleted()
+{
+	// After the initial search completed, OnInitialSearchCompleted cleared 
+	// out the data for the cache so we no longer have enough data to save it.
 }
 
 void FAssetDataDiscovery::TickInternal(bool bTickAll)
@@ -1954,7 +2005,7 @@ void FAssetDataDiscovery::TickInternal(bool bTickAll)
 						Data.IteratedSubDirs.Emplace();
 					}
 					Data.IteratedSubDirs[Data.NumIteratedDirs++].Assign(Data.DirLocalAbsPath, Data.DirLongPackageName, RelPath,
-						EGatherableFileType::Directory, false /* bBlocked */);
+						EGatherableFileType::Directory);
 				}
 			}
 			for (const FCachedDirScanFile& FileData : PathData->Files)
@@ -1984,9 +2035,8 @@ void FAssetDataDiscovery::TickInternal(bool bTickAll)
 						}
 						FPathViews::AppendPath(Data.DirLongPackageName, BaseName);
 						FPathViews::AppendPath(Data.DirLocalAbsPath, RelPath);
-						const bool bBlocked = FileType == EGatherableFileType::PackageFile && IsPackageBlocked(Data.DirLocalAbsPath);
 						Data.IteratedFiles[Data.NumIteratedFiles++].Assign(Data.DirLocalAbsPath, Data.DirLongPackageName, RelPath,
-							FileData.ModificationTime, FileType, bBlocked);
+							FileData.ModificationTime, FileType);
 					}
 				}
 			}
@@ -2001,9 +2051,9 @@ void FAssetDataDiscovery::TickInternal(bool bTickAll)
 
 		// Otherwise look on disk in parallel for all of the DirToScans
 		int32 NumThreads = FMath::Max(FTaskGraphInterface::Get().GetNumWorkerThreads(), 1);
-		if (AssetDataGathererConstants::GARDiscoverThreads > 0)
+		if (FGatherSettings::GARDiscoverThreads > 0)
 		{
-			NumThreads = FMath::Min(NumThreads, AssetDataGathererConstants::GARDiscoverThreads);
+			NumThreads = FMath::Min(NumThreads, FGatherSettings::GARDiscoverThreads);
 		}
 		int32 DirToScanBuffersNum = FMath::Min(NumThreads, DirToScanDatasNum);
 		if (DirToScanBuffers.Num() < DirToScanBuffersNum)
@@ -2016,7 +2066,7 @@ void FAssetDataDiscovery::TickInternal(bool bTickAll)
 			ScanBuffer.Reset();
 		}
 
-		ParallelForWithExistingTaskContext(LocalScanBuffers, DirToScanDatasNum, AssetDataGathererConstants::GARDiscoverMinBatchSize,
+		ParallelForWithExistingTaskContext(LocalScanBuffers, DirToScanDatasNum, FGatherSettings::GARDiscoverMinBatchSize,
 		[this](FDirToScanBuffer& ScanBuffer, int32 DirToScanDatasIndex)
 		{
 			FDirToScanData& Data = DirToScanDatas[DirToScanDatasIndex];
@@ -2036,7 +2086,7 @@ void FAssetDataDiscovery::TickInternal(bool bTickAll)
 
 			FCachedDirScanDir CacheDataToAdd;
 			auto ProcessIterData = [this, &Data, &CacheDataToAdd]
-			(const TCHAR* IterFilename, bool bIsDirectory, const FDateTime& ModificationTime, FFileJournalFileHandle JournalHandle)
+			(const TCHAR* IterFilename, bool bIsDirectory, const FDateTime& ModificationTime, FFileJournalFileHandle JournalHandle, bool bIsReparsePoint)
 			{
 				FStringView LocalAbsPath(IterFilename);
 				FStringView RelPath;
@@ -2073,7 +2123,7 @@ void FAssetDataDiscovery::TickInternal(bool bTickAll)
 					if (Cache.IsWriteEnabled() != EFeatureEnabled::Never)
 					{
 						CacheDataToAdd.SubDirRelPaths.Add(FString(RelPath));
-						Cache.QueueAdd(FString(LocalAbsPath), JournalHandle);
+						Cache.QueueAdd(FString(LocalAbsPath), JournalHandle, bIsReparsePoint);
 					}
 
 					FPathViews::AppendPath(Data.DirLongPackageName, RelPath);
@@ -2087,7 +2137,7 @@ void FAssetDataDiscovery::TickInternal(bool bTickAll)
 							Data.IteratedSubDirs.Emplace();
 						}
 						Data.IteratedSubDirs[Data.NumIteratedDirs++].Assign(LocalAbsPath, Data.DirLongPackageName, RelPath,
-							EGatherableFileType::Directory, false /* bBlocked */);
+							EGatherableFileType::Directory);
 					}
 				}
 				else
@@ -2112,33 +2162,63 @@ void FAssetDataDiscovery::TickInternal(bool bTickAll)
 								Data.IteratedFiles.Emplace();
 							}
 							FPathViews::AppendPath(Data.DirLongPackageName, BaseName);
-							const bool bBlocked = FileType == EGatherableFileType::PackageFile && IsPackageBlocked(LocalAbsPath);
 							Data.IteratedFiles[Data.NumIteratedFiles++].Assign(LocalAbsPath, Data.DirLongPackageName, RelPath,
-								ModificationTime, FileType, bBlocked);
+								ModificationTime, FileType);
 						}
 					}
 				}
 				return true;
 			};
 
+			bool bIteratedDirectory = false;
 			if (Cache.IsWriteEnabled() != EFeatureEnabled::Never)
 			{
-				FPlatformFileManager::Get().GetPlatformFile().FileJournalIterateDirectory(Data.DirLocalAbsPath.ToString(),
+				// If we fail to iterate this directory, fall back to the old way. Meaning we will fail to cache this but still pick up on the assets in the directories
+				if (FPlatformFileManager::Get().GetPlatformFile().FileJournalIterateDirectory(Data.DirLocalAbsPath.ToString(),
 					[this, &Data, &CacheDataToAdd, &ProcessIterData]
 					(const TCHAR* IterFilename, const FFileJournalData& IterData)
 					{
-						return ProcessIterData(IterFilename, IterData.bIsDirectory, IterData.ModificationTime, IterData.JournalHandle);
-					});
+						return ProcessIterData(IterFilename, IterData.bIsDirectory, IterData.ModificationTime, IterData.JournalHandle, IterData.bIsReparsePoint);
+					}))
+				{
+					bIteratedDirectory = true;
+					Cache.QueueAdd(FString(Data.DirLocalAbsPath), MoveTemp(CacheDataToAdd));
+				}
+				else
+				{
+					// Only run this once to capture more information on why we fail sometimes here
+					static std::atomic<bool> bRunOnce = false;
+					if (bRunOnce)
+					{
+						// If we failed once, run once more time but grab an error so we can send some telemetry on the issue
+						FString OutError;
+						if (!FPlatformFileManager::Get().GetPlatformFile().FileJournalIterateDirectory(Data.DirLocalAbsPath.ToString(),
+							[this, &Data, &CacheDataToAdd, &ProcessIterData]
+							(const TCHAR* IterFilename, const FFileJournalData& IterData)
+							{
+								return true; // if it doesnt return true it acts as a failure for this function
+							}, &OutError))
+						{
+							bRunOnce = true;
 
-				Cache.QueueAdd(FString(Data.DirLocalAbsPath), MoveTemp(CacheDataToAdd));
+							UE_LOG(LogAssetRegistry, Warning, TEXT("Failed to FileJournalIterateDirectory, failing to cache this directory due to:\n  %s"), *OutError);
+
+							UE::Telemetry::AssetRegistry::FFileJournalErrorTelemetry Telemetry;
+							Telemetry.Directory = Data.DirLocalAbsPath.ToString();
+							Telemetry.ErrorString = OutError;
+							FTelemetryRouter::Get().ProvideTelemetry(Telemetry);
+						}
+					}
+				}
 			}
-			else
+
+			if (!bIteratedDirectory)
 			{
 				IFileManager::Get().IterateDirectoryStat(Data.DirLocalAbsPath.ToString(),
 					[this, &Data, &ProcessIterData]
 					(const TCHAR* IterFilename, const FFileStatData& IterData)
 					{
-						return ProcessIterData(IterFilename, IterData.bIsDirectory, IterData.ModificationTime, FFileJournalFileHandle());
+						return ProcessIterData(IterFilename, IterData.bIsDirectory, IterData.ModificationTime, FFileJournalFileHandle(), false /* bIsReparsePoint */);
 					});
 			}
 
@@ -2395,14 +2475,19 @@ void FPathExistence::LoadExistenceData()
 	bHasExistenceData = true;
 }
 
+bool FPathExistence::HasExistenceData() const
+{
+	return bHasExistenceData;
+}
+
+void FPathExistence::SetConfirmedExists(bool bValue)
+{
+	bHasExistenceData = bValue;
+}
+
 void FAssetDataDiscovery::SetPropertiesAndWait(TArrayView<FPathExistence> QueryPaths, bool bAddToAllowList,
 	bool bForceRescan, bool bIgnoreDenyListScanFilters)
 {
-	for (FPathExistence& QueryPath : QueryPaths)
-	{
-		QueryPath.LoadExistenceData();
-	}
-
 	struct FScanDirAndQueryPath
 	{
 		TRefCountPtr<FScanDir> ScanDir;
@@ -2415,8 +2500,97 @@ void FAssetDataDiscovery::SetPropertiesAndWait(TArrayView<FPathExistence> QueryP
 		FGathererScopeLock TreeScopeLock(&TreeLock);
 		for (FPathExistence& QueryPath : QueryPaths)
 		{
+			// Performance note: It is important not to call any functions on QueryPath that access its existence data
+			// until after the early exit for if (ScanDir->IsComplete() && !bForceRescan). Avoiding them lets us skip
+			// the IO cost of reading existence data in the case where we have been asked to add a directory to the
+			// AssetRegistry's list of scanned directories, but it already exists.
+
+			FMountDir* MountDir = FindContainingMountPoint(QueryPath.GetLocalAbsPath());
+			if (!MountDir)
+			{
+				UE_LOG(LogAssetRegistry, Log, TEXT("SetPropertiesAndWait called on %s which is not in a mounted directory. Call will be ignored."),
+					*QueryPath.GetLocalAbsPath());
+				continue;
+			}
+
+			FSetPathProperties Properties;
+			if (bAddToAllowList)
+			{
+				Properties.IsOnAllowList = bAddToAllowList;
+			}
+			if (bForceRescan)
+			{
+				Properties.HasScanned = false;
+			}
+			if (bIgnoreDenyListScanFilters)
+			{
+				Properties.IgnoreDenyList = true;
+			}
+			FScanDirAndParentData ControlDirData;
+			FStringView RelPathFromControlDirView;
+			bool bMadeChanges;
+			MountDir->TrySetDirectoryProperties(QueryPath, Properties, &ControlDirData, &RelPathFromControlDirView, &bMadeChanges);
+			if (bMadeChanges)
+			{
+				SetIsIdle(false);
+			}
+
+			TRefCountPtr<FScanDir>& ScanDir = ControlDirData.ScanDir;
+			FScanDir::FInherited MonitorData;
+			bool bIsAllowedInThisCall = false;
+			bool bIsDeniedInThisCall = false;
+			bool bIsMonitoredInThisCall = false;
+			if (ScanDir)
+			{
+				ScanDir->GetMonitorData(FStringView(), ControlDirData.ParentData, MonitorData);
+				bIsAllowedInThisCall = MonitorData.IsOnAllowList() || bAddToAllowList;
+				bIsDeniedInThisCall = MonitorData.IsOnDenyList() && !bIgnoreDenyListScanFilters;
+				bIsMonitoredInThisCall = bIsAllowedInThisCall && !bIsDeniedInThisCall;
+			}
+			if (!ScanDir || !bIsMonitoredInThisCall)
+			{
+				UE_LOG(LogAssetRegistry, Verbose, TEXT("SetPropertiesAndWait called on %s which is not monitored. Call will be ignored."),
+					*QueryPath.GetLocalAbsPath());
+				continue;
+			}
+
+			if (!bForceRescan && ScanDir->IsComplete() && !QueryPath.HasExistenceData())
+			{
+				// For good performance, we need to avoid fetching existencedata for directories and files that have
+				// already been scanned. Therefore we need to carefully use the information we have to early exit when
+				// it is provable that the scan will produce no new data.
+				// 
+				// If we were asked to forcerescan, then we can't prove there is no new data, so this early exit is
+				// only possible in the !bForceRescan case.
+				// 
+				// Otherwise, if the TrySetDirectoryProperties reports that we've already evaluated monitorability for
+				// the requested settings, and scanned if we needed to because it is monitored, and that scan has
+				// completed, then there is provably no new information that will come from the scan and we can exit.
+				// 
+				// TrySetDirectoryProperties will report that state by keeping the previously-set value of
+				// IsComplete=true if it found there were no directory settings that needed to change. But it can also
+				// find there are no directory settings that need to change if it reaches the parent directory of a file,
+				// notices it does not have an entry for the subdirectory named for the file, and then checks whether
+				// the requested path does not exist or is a file, and finds that it is. It will early exit with no
+				// changes to the directory's completion status in that case, but we can't early exit here because we
+				// still need to scan that file. But in that case, it will necessarily have fetched existencedata on
+				// the QueryPath, so we can require that to not have been set before we allow the early exit from here.
+				// And in that case there will be no further effort to use the existence data so we don't have a
+				// performance problem.
+				// 
+				// So early exit (after check for bForceRescan) if and only if IsComplete && !HasExistenceData.
+				continue;
+			}
+
+			// Save a copy of RelPathFromControlDirView; it points into QueryPath.AbsolutePath which might change
+			FString RelPathFromControlDir(RelPathFromControlDirView);
+
+			// After this point we are no longer in the common case of having no work to do, so now we can pay the IO
+			// cost of loading the querypath's existence data, if we haven't already encountered that not-in-common-case
+			// and fetched the data inside of TrySetDirectoryProperties.
+
 			// We might have been asked to wait on a filename missing the extension, in which case QueryPath.GetType() == MissingButDirExists
-			// We need to handle Directory, File, and MissingButDirExists in unique ways
+			// We need to handle Directory, File, and MissingButDirExists in unique ways.
 			FPathExistence::EType PathType = QueryPath.GetType();
 			if (PathType == FPathExistence::EType::MissingParentDir)
 			{
@@ -2426,57 +2600,28 @@ void FAssetDataDiscovery::SetPropertiesAndWait(TArrayView<FPathExistence> QueryP
 					*QueryPath.GetLocalAbsPath());
 				continue;
 			}
-			FStringView SearchPath = QueryPath.GetLowestExistingPath();
 
-			FMountDir* MountDir = FindContainingMountPoint(SearchPath);
-			if (!MountDir)
-			{
-				UE_LOG(LogAssetRegistry, Log, TEXT("SetPropertiesAndWait called on %s which is not in a mounted directory. Call will be ignored."),
-					*QueryPath.GetLocalAbsPath());
-				continue;
-			}
-
-			if (PathType == FPathExistence::EType::Directory)
-			{
-				FSetPathProperties Properties;
-				if (bAddToAllowList)
-				{
-					Properties.IsOnAllowList = bAddToAllowList;
-				}
-				if (bForceRescan)
-				{
-					Properties.HasScanned = false;
-				}
-				if (bIgnoreDenyListScanFilters)
-				{
-					Properties.IgnoreDenyList = true;
-				}
-				if (Properties.IsSet())
-				{
-					SetIsIdle(false);
-					MountDir->TrySetDirectoryProperties(SearchPath, Properties, true /* bConfirmedExists */, nullptr);
-				}
-			}
-
-			FString RelPath;
-			FScanDir::FInherited MonitorData;
 			bool bSearchPathIsDirectory = PathType == FPathExistence::EType::Directory || PathType == FPathExistence::EType::MissingButDirExists;
-			TRefCountPtr<FScanDir> ScanDir = MountDir->GetControllingDir(SearchPath, bSearchPathIsDirectory, MonitorData, RelPath);
-			bool bIsAllowedInThisCall = MonitorData.IsOnAllowList() || bAddToAllowList;
-			bool bIsDeniedInThisCall = MonitorData.IsOnDenyList() && !bIgnoreDenyListScanFilters;
-			bool bIsMonitoredInThisCall = bIsAllowedInThisCall && !bIsDeniedInThisCall;
-			if (!ScanDir || !bIsMonitoredInThisCall)
-			{
-				UE_LOG(LogAssetRegistry, Log, TEXT("SetPropertiesAndWait called on %s which is not monitored. Call will be ignored."),
-					*QueryPath.GetLocalAbsPath());
-				continue;
-			}
-
 			if (bSearchPathIsDirectory)
 			{
-				// If Relpath from the controlling dir to the requested dir is not empty then we have found a parent directory rather than the requested directory.
-				// This can only occur for a monitored directory when the requested directory is already complete and we do not need to wait on it.
-				if (!RelPath.IsEmpty() || ScanDir->IsComplete())
+				if (ScanDir->IsComplete())
+				{
+					// The requested path (if a directory) or its closest parent directory already had the settings we
+					// were asked to apply, and it is already complete, and (applicable if the requested path is a
+					// file) the file did not exist so we can ignore the request to rescan the file. Therefore there
+					// is no new scanned data to gather. This is similar to the early exit made above, but we also
+					// early exit now even if bForceRescan is true.
+					continue;
+				}
+
+				// If Relpath from the controlling dir to the requested dir (or the parent of the requested file if
+				// the file is missing) is not empty then we have found a parent directory rather than the requested
+				// directory.
+				// This can only occur for a monitored directory when the requested directory is already complete and
+				// we do not need to wait on it.
+				if ((PathType == FPathExistence::EType::Directory && !RelPathFromControlDir.IsEmpty())
+					|| (PathType == FPathExistence::EType::MissingButDirExists 
+						&& UE::String::FindFirstOfAnyChar(RelPathFromControlDir, { '/', '\\' }) != INDEX_NONE))
 				{
 					continue;
 				}
@@ -2491,7 +2636,7 @@ void FAssetDataDiscovery::SetPropertiesAndWait(TArrayView<FPathExistence> QueryP
 					PriorityData = &PriorityScanDirs.Add_GetRef(FPriorityScanDirData{ ScanDir });
 				}
 				++PriorityData->RequestCount;
-				PriorityData->ParentData = MonitorData;
+				PriorityData->ParentData = ControlDirData.ParentData;
 			}
 			else
 			{
@@ -2499,23 +2644,23 @@ void FAssetDataDiscovery::SetPropertiesAndWait(TArrayView<FPathExistence> QueryP
 				bool bAlreadyScanned = ScanDir->HasScanned() && MonitorData.IsMonitored();
 				if (!bAlreadyScanned || bForceRescan)
 				{
-					FStringView RelPathFromParentDir = FPathViews::GetCleanFilename(RelPath);
+					FStringView RelPathFromParentDir = FPathViews::GetCleanFilename(RelPathFromControlDir);
 					EGatherableFileType FileType = GetFileType(RelPathFromParentDir);
 					if (FileType != EGatherableFileType::Invalid)
 					{
-						FStringView FileRelPathNoExt = FPathViews::GetBaseFilenameWithPath(RelPath);
+						FStringView FileRelPathNoExt = FPathViews::GetBaseFilenameWithPath(RelPathFromControlDir);
 						if (!DoesPathContainInvalidCharacters(FileType, FileRelPathNoExt))
 						{
 							TStringBuilder<256> LongPackageName;
 							LongPackageName << MountDir->GetLongPackageName();
 							FPathViews::AppendPath(LongPackageName, ScanDir->GetMountRelPath());
 							FPathViews::AppendPath(LongPackageName, FileRelPathNoExt);
-							const bool bBlocked = FileType == EGatherableFileType::PackageFile && IsPackageBlocked(SearchPath);
-							AddDiscoveredFile(FDiscoveredPathData(SearchPath, LongPackageName, RelPathFromParentDir, QueryPath.GetModificationTime(), FileType, bBlocked));
-							if (FPathViews::IsPathLeaf(RelPath) && !ScanDir->HasScanned())
+							AddDiscoveredFile(FDiscoveredPathData(QueryPath.GetLocalAbsPath(), LongPackageName,
+								RelPathFromParentDir, QueryPath.GetModificationTime(), FileType));
+							if (FPathViews::IsPathLeaf(RelPathFromControlDir) && !ScanDir->HasScanned())
 							{
 								SetIsIdle(false);
-								ScanDir->MarkFileAlreadyScanned(RelPath);
+								ScanDir->MarkFileAlreadyScanned(RelPathFromControlDir);
 							}
 						}
 					}
@@ -2617,7 +2762,8 @@ void FAssetDataDiscovery::PrioritizeSearchPath(const FString& LocalAbsPath, EPri
 
 	FSetPathProperties EmptyProperties;
 	FScanDirAndParentData ScanDirAndParent;
-	MountDir->TrySetDirectoryProperties(LocalAbsPath, EmptyProperties, false, &ScanDirAndParent);
+	FPathExistence QueryPath(LocalAbsPath);
+	MountDir->TrySetDirectoryProperties(QueryPath, EmptyProperties, &ScanDirAndParent);
 	FScanDir* ScanDir = ScanDirAndParent.ScanDir.GetReference();
 	if (ScanDir && ScanDir->IsValid() && !ScanDir->IsComplete())
 	{
@@ -2636,33 +2782,40 @@ void FAssetDataDiscovery::PrioritizeSearchPath(const FString& LocalAbsPath, EPri
 	}
 }
 
-bool FAssetDataDiscovery::TrySetDirectoryProperties(const FString& LocalAbsPath, const FSetPathProperties& InProperties, bool bConfirmedExists)
+void FAssetDataDiscovery::TrySetDirectoryProperties(const FString& LocalAbsPath,
+	const FSetPathProperties& InProperties, bool bConfirmedExists)
 {
 	if (!InProperties.IsSet())
 	{
-		return false;
+		return;
 	}
 	CHECK_IS_NOT_LOCKED_CURRENT_THREAD(ResultsLock);
+	FPathExistence QueryPath(LocalAbsPath);
+	QueryPath.SetConfirmedExists(bConfirmedExists);
 	FGathererScopeLock TreeScopeLock(&TreeLock);
-	SetIsIdle(false);
-	if (!TrySetDirectoryPropertiesInternal(LocalAbsPath, InProperties, bConfirmedExists))
-	{
-		return false;
-	}
-	return true;
+	TrySetDirectoryPropertiesInternal(QueryPath, InProperties);
 }
 
-bool FAssetDataDiscovery::TrySetDirectoryPropertiesInternal(const FString& LocalAbsPath, const FSetPathProperties& InProperties, bool bConfirmedExists)
+void FAssetDataDiscovery::TrySetDirectoryPropertiesInternal(FPathExistence& QueryPath,
+	const FSetPathProperties& InProperties)
 {
 	CHECK_IS_LOCKED_CURRENT_THREAD(TreeLock);
-	FMountDir* MountDir = FindContainingMountPoint(LocalAbsPath);
+	FMountDir* MountDir = FindContainingMountPoint(QueryPath.GetLocalAbsPath());
 	if (!MountDir)
 	{
-		UE_LOG(LogAssetRegistry, Warning, TEXT("FAssetDataGatherer::SetDirectoryProperties called on unmounted path %.*s. Call will be ignored."), LocalAbsPath.Len(), *LocalAbsPath);
-		return false;
+		UE_LOG(LogAssetRegistry, Warning,
+			TEXT("FAssetDataGatherer::SetDirectoryProperties called on unmounted path %s. Call will be ignored."),
+			*QueryPath.GetLocalAbsPath());
+		return;
 	}
 
-	return MountDir->TrySetDirectoryProperties(LocalAbsPath, InProperties, bConfirmedExists, nullptr);
+	bool bMadeChanges;
+	MountDir->TrySetDirectoryProperties(QueryPath, InProperties, nullptr /* OutControllingDir */,
+		nullptr /* OutControllingDirRelPath */, &bMadeChanges);
+	if (bMadeChanges)
+	{
+		SetIsIdle(false);
+	}
 }
 
 bool FAssetDataDiscovery::IsOnAllowList(FStringView LocalAbsPath) const
@@ -2724,7 +2877,6 @@ SIZE_T FAssetDataDiscovery::GetAllocatedSize() const
 	SIZE_T Result = 0;
 	Result += GetArrayRecursiveAllocatedSize(LongPackageNamesDenyList);
 	Result += GetArrayRecursiveAllocatedSize(MountRelativePathsDenyList);
-	Result += GetArrayRecursiveAllocatedSize(DirLongPackageNamesToNotReport);
 	if (Thread)
 	{
 		// TODO: Thread->GetAllocatedSize()
@@ -2780,7 +2932,6 @@ void FAssetDataDiscovery::Shrink()
 	check(TickOwner.IsOwnedByCurrentThread());
 	CHECK_IS_LOCKED_CURRENT_THREAD(TreeLock);
 	CHECK_IS_LOCKED_CURRENT_THREAD(ResultsLock);
-	DirLongPackageNamesToNotReport.Shrink();
 	DiscoveredDirectories.Shrink();
 	DiscoveredFiles.Shrink();
 	DiscoveredSingleFiles.Shrink();
@@ -2808,17 +2959,19 @@ void FAssetDataDiscovery::AddMountPoint(const FString& LocalAbsPath, FStringView
 void FAssetDataDiscovery::AddMountPointInternal(const FString& LocalAbsPath, FStringView LongPackageName, bool& bOutAlreadyExisted)
 {
 	CHECK_IS_LOCKED_CURRENT_THREAD(TreeLock);
+
+	bOutAlreadyExisted = false;
+	if (FMountDir* ExistingMount = FindMountPoint(LocalAbsPath))
+	{
+		bOutAlreadyExisted = true;
+		return;
+	}
+
 	TArray<FMountDir*> ChildMounts;
 	FMountDir* ParentMount = nullptr;
-	bOutAlreadyExisted = false;
 	for (TUniquePtr<FMountDir>& ExistingMount : MountDirs)
 	{
-		if (FPathViews::Equals(ExistingMount->GetLocalAbsPath(), LocalAbsPath))
-		{
-			bOutAlreadyExisted = true;
-			break;
-		}
-		else if (FPathViews::IsParentPathOf(ExistingMount->GetLocalAbsPath(), LocalAbsPath))
+		if (FPathViews::IsParentPathOf(ExistingMount->GetLocalAbsPath(), LocalAbsPath))
 		{
 			// Overwrite any earlier ParentMount; later mounts are more direct parents than earlier mounts
 			ParentMount = ExistingMount.Get();
@@ -2833,10 +2986,6 @@ void FAssetDataDiscovery::AddMountPointInternal(const FString& LocalAbsPath, FSt
 				ChildMounts.Add(ExistingMount.Get());
 			}
 		}
-	}
-	if (bOutAlreadyExisted)
-	{
-		return;
 	}
 	SetIsIdle(false);
 
@@ -2917,12 +3066,6 @@ void FAssetDataDiscovery::OnDirectoryCreated(FStringView LocalAbsPath)
 		return;
 	}
 
-	// Skip reporting the directory if it is in the deny list of directories to not report
-	if (!ShouldDirBeReported(LongPackageName))
-	{
-		return;
-	}
-
 	FDiscoveredPathData DirData;
 	DirData.LocalAbsPath = LocalAbsPath;
 	DirData.LongPackageName = LongPackageName;
@@ -2984,8 +3127,7 @@ void FAssetDataDiscovery::OnFileCreated(const FString& LocalAbsPath)
 			LongPackageName << MountDir->GetLongPackageName();
 			FPathViews::AppendPath(LongPackageName, ScanDir->GetMountRelPath());
 			FPathViews::AppendPath(LongPackageName, FileRelPathNoExt);
-			const bool bBlocked = FileType == EGatherableFileType::PackageFile && IsPackageBlocked(LocalAbsPath);
-			AddDiscoveredFile(FDiscoveredPathData(LocalAbsPath, LongPackageName, RelPathFromParentDir, StatData.ModificationTime, FileType, bBlocked));
+			AddDiscoveredFile(FDiscoveredPathData(LocalAbsPath, LongPackageName, RelPathFromParentDir, StatData.ModificationTime, FileType));
 			if (FPathViews::IsPathLeaf(FileRelPath))
 			{
 				ScanDir->MarkFileAlreadyScanned(FileRelPath);
@@ -3126,10 +3268,6 @@ FAssetDataDiscovery::FDirectoryResult::FDirectoryResult(FStringView InDirAbsPath
 		Files.Emplace(DiscoveredFile); // Emplace passes the FDiscoveredPathData to the FGatheredPathData explicit constructor for it
 	}
 
-}
-bool FAssetDataDiscovery::ShouldDirBeReported(FStringView LongPackageName) const
-{
-	return !DirLongPackageNamesToNotReport.ContainsByHash(GetTypeHash(LongPackageName), LongPackageName);
 }
 
 // Reads an FMemoryView once
@@ -3493,10 +3631,15 @@ private:
 class FMemoryMappedFile
 {
 public:
-	FMemoryMappedFile(const TCHAR* Path)
-		: Handle(FPlatformFileManager::Get().GetPlatformFile().OpenMapped(Path))
-		, Region(Handle ? Handle->MapRegion() : nullptr)
-	{}
+	explicit FMemoryMappedFile(const TCHAR* Path)
+	{
+		FOpenMappedResult Result = FPlatformFileManager::Get().GetPlatformFile().OpenMappedEx(Path);
+		if (!Result.HasError())
+		{
+			Handle = Result.StealValue();
+			Region.Reset(Handle->MapRegion());
+		}
+	}
 
 	void Preload(int64 Size = MAX_int64) const
 	{
@@ -3517,13 +3660,14 @@ private:
 };
 
 #if UE_EDITOR
-/** A class to preload the cache used by FAssetDataGatherer. Preloading the cache allows us to
- * start very early in editor startup, so that we have time to finish the cache load before the engine starts
- * making package load requests that need to use the gathered data.
+/** A class to preload the AssetData cache and start the AssetDataDiscovery thread (which does its own cache loading)
+ * used by the FAssetDataGatherer. Preloading allows us to start very early in editor startup, so that we 
+ * have time to finish the cache loads before the engine starts making package load requests that need to 
+ * use the discovery and gatherer data.
  *
  * In UE_EDITOR, we know the values we need to decide whether we can preload early enough that it is useful to preload
  * In other configurations we do not know those parameters for sure until EDelayedRegisterRunPhase::ShaderTypesReady,
- *  which occurs around the same time as UAssetRegistryImpl is created, so it is not useful to preload.
+ * which occurs around the same time as UAssetRegistryImpl is created, so it is not useful to preload.
  */
 class FPreloader : public FDelayedAutoRegisterHelper
 {
@@ -3546,25 +3690,41 @@ public:
 	TArray<FCachePayload> Consume()
 	{
 		check(bInitialized);
-		if (bConsumed)
+		if (bConsumedGatherCache)
 		{
 			return {};
 		}
-		bConsumed = true;
+		bConsumedGatherCache = true;
 		PreloadReady.Wait();
 		PreloadReady.Reset();
-		return MoveTemp(Payloads);
+		return MoveTemp(GatherCachePayloads);
+	}
+
+	TUniquePtr<FAssetDataDiscovery> ConsumeDiscovery()
+	{
+		check(bInitialized);
+		if (bConsumedDiscoveryCache)
+		{
+			return nullptr;
+		}
+		bConsumedDiscoveryCache = true;
+		return MoveTemp(Discovery);
 	}
 
 private:
 
 	void DelayedInitialize()
 	{
-		GPreloadSettings.Initialize();
+		GGatherSettings.Initialize();
 
-		if (GPreloadSettings.IsPreloadCache())
+		if (GGatherSettings.IsPreloadDiscoveryCache())
 		{
-			TArray<FString> CachePaths = GPreloadSettings.FindShardedCacheFiles();
+			Discovery = MakeUnique<FAssetDataDiscovery>();
+			Discovery->StartAsync();
+		}
+		if (GGatherSettings.IsPreloadGatherCache())
+		{
+			TArray<FString> CachePaths = GGatherSettings.FindShardedCacheFiles();
 			if (CachePaths.Num())
 			{
 				PreloadReady = Async(EAsyncExecution::TaskGraph, [this, CachePaths=MoveTemp(CachePaths)]() { LoadAsync(CachePaths); });
@@ -3576,24 +3736,25 @@ private:
 	void LoadAsync(const TArray<FString>& Paths)
 	{
 		LLM_SCOPE(ELLMTag::AssetRegistry);
-		Payloads = LoadCacheFiles(Paths);
+		GatherCachePayloads = LoadCacheFiles(Paths);
 	}
 
 	TFuture<void> PreloadReady;
-	TArray<FCachePayload> Payloads;
+	TArray<FCachePayload> GatherCachePayloads;
+	TUniquePtr<UE::AssetDataGather::Private::FAssetDataDiscovery> Discovery;
 	bool bInitialized = false;
-	bool bConsumed = false;
+	bool bConsumedGatherCache = false;
+	bool bConsumedDiscoveryCache = false;
 };
 FPreloader GPreloader;
 #endif
 
 } // namespace UE::AssetDataGather::Private
 
-FAssetDataGatherer::FAssetDataGatherer(const TArray<FString>& InLongPackageNamesDenyList,
-	const TArray<FString>& InMountRelativePathsDenyList, bool bInAsyncEnabled, UE::AssetRegistry::FAssetRegistryImpl& InRegistryImpl)
+FAssetDataGatherer::FAssetDataGatherer(UE::AssetRegistry::FAssetRegistryImpl& InRegistryImpl)
 	: AssetRegistry(InRegistryImpl)
 	, Thread(nullptr)
-	, bAsyncEnabled(bInAsyncEnabled)
+	, bAsyncEnabled(false)
 	, GatherStartTime(FDateTime::Now())
 	, IsStopped(0)
 	, IsGatheringPaused(0)
@@ -3608,6 +3769,7 @@ FAssetDataGatherer::FAssetDataGatherer(const TArray<FString>& InLongPackageNames
 	, bFirstTickAfterIdle(true)
 	, bFinishedInitialDiscovery(false)
 	, bIsInitialSearchCompleted(false)
+	, bIsAdditionalMountSearchInProgress(false)
 	, bGatherOnGameThreadOnly(false)
 	, WaitBatchCount(-1)
 	, LastCacheSaveNumUncachedAssetFiles(0)
@@ -3618,37 +3780,36 @@ FAssetDataGatherer::FAssetDataGatherer(const TArray<FString>& InLongPackageNames
 	using namespace UE::AssetDataGather::Private;
 
 	int32 NumGatherThreads = FMath::Max(1, FTaskGraphInterface::Get().GetNumWorkerThreads());
-	if (AssetDataGathererConstants::GARGatherThreads > 0)
+	GGatherSettings.Initialize();
+	if (FGatherSettings::GARGatherThreads > 0)
 	{
-		NumGatherThreads = FMath::Min(NumGatherThreads, AssetDataGathererConstants::GARGatherThreads);
+		NumGatherThreads = FMath::Min(NumGatherThreads, FGatherSettings::GARGatherThreads);
 	}
-	TickInternalBatchSize = NumGatherThreads * AssetDataGathererConstants::SingleThreadFilesPerBatch;
+	TickInternalBatchSize = NumGatherThreads * FGatherSettings::SingleThreadFilesPerBatch;
 
-	GPreloadSettings.Initialize();
 	constexpr bool bEditorExecutable = WITH_EDITOR;
-	bGatherAssetPackageData = bEditorExecutable || GPreloadSettings.IsForceDependsGathering();
-	bGatherDependsData = GPreloadSettings.IsGatherDependsData();
-	bCacheReadEnabled = GPreloadSettings.IsGatherCacheReadEnabled();
-	bCacheWriteEnabled = GPreloadSettings.IsGatherCacheWriteEnabled();
+	bGatherAssetPackageData = bEditorExecutable || GGatherSettings.IsForceDependsGathering();
+	bGatherDependsData = GGatherSettings.IsGatherDependsData();
+	bCacheReadEnabled = GGatherSettings.IsGatherCacheReadEnabled();
+	bCacheWriteEnabled = GGatherSettings.IsGatherCacheWriteEnabled();
+	bAsyncEnabled = GGatherSettings.IsAsyncEnabled();
 	LastCacheWriteTime = FPlatformTime::Seconds();
 
-#if WITH_EDITOR || !UE_BUILD_SHIPPING
-	bool bCommandlineSynchronous;
-	if (FParse::Bool(FCommandLine::Get(), TEXT("AssetGatherSync="), bCommandlineSynchronous))
-	{
-		bAsyncEnabled = !bCommandlineSynchronous;
-	}
-#endif // WITH_EDITOR || !UE_BUILD_SHIPPING
-	if (bAsyncEnabled && !FPlatformProcess::SupportsMultithreading())
-	{
-		bAsyncEnabled = false;
-		UE_LOG(LogAssetRegistry, Warning, TEXT("Requested asynchronous asset data gather, but threading support is disabled. Performing a synchronous gather instead!"));
-	}
-	// Tick is Synchronous until StartAsync is called, even if bAsyncEnabled
+	// Tick is synchronous until StartAsync is called, even if bAsyncEnabled
 	bSynchronousTick = true; 
 
-	Discovery = MakeUnique<UE::AssetDataGather::Private::FAssetDataDiscovery>(InLongPackageNamesDenyList,
-		InMountRelativePathsDenyList, bAsyncEnabled);
+#if UE_EDITOR
+	// If the preloader has already created the FAssetDataDiscovery, take ownership of it now
+	if (TUniquePtr<FAssetDataDiscovery> PreloadedDiscovery = GPreloader.ConsumeDiscovery())
+	{
+		Discovery = MoveTemp(PreloadedDiscovery);
+	}
+	else
+#endif
+	{
+		Discovery = MakeUnique<UE::AssetDataGather::Private::FAssetDataDiscovery>();
+	}
+
 	FilesToSearch = MakeUnique<UE::AssetDataGather::Private::FFilesToSearch>();
 }
 
@@ -3680,6 +3841,16 @@ void FAssetDataGatherer::OnInitialSearchCompleted()
 	bIsInitialSearchCompleted.store(true, std::memory_order_relaxed);
 }
 
+void FAssetDataGatherer::OnAdditionalMountSearchCompleted()
+{
+	if (Discovery)
+	{
+		Discovery->OnAdditionalMountSearchCompleted();
+	}
+
+	bIsAdditionalMountSearchInProgress.store(false, std::memory_order_relaxed);
+}
+
 void FAssetDataGatherer::StartAsync()
 {
 	if (bAsyncEnabled && !Thread)
@@ -3704,7 +3875,8 @@ uint32 FAssetDataGatherer::Run()
 
 	while (!IsStopped)
 	{
-		InnerTickLoop(false /* bInSynchronousTick */, true /* bContributeToCacheSave */, -1. /* EndTimeSeconds */);
+		ETickResult TickResult = InnerTickLoop(false /* bInSynchronousTick */, true /* bContributeToCacheSave */,
+			-1. /* EndTimeSeconds */);
 
 		for (;;)
 		{
@@ -3730,17 +3902,32 @@ uint32 FAssetDataGatherer::Run()
 			if ((Status != UE::AssetRegistry::Impl::EGatherStatus::TickActiveGatherActive)
 				&& (Status != UE::AssetRegistry::Impl::EGatherStatus::TickActiveGatherIdle))
 			{
-				TRACE_CPUPROFILER_EVENT_SCOPE_STR_CONDITIONAL("FAssetDataGatherer Sleep", !bIsInitialSearchCompleted.load(std::memory_order_relaxed));
+				const bool bInitialSearchCompleted = bIsInitialSearchCompleted.load(std::memory_order_relaxed);
+				const bool bAdditionalMountSearchInProgress = bIsAdditionalMountSearchInProgress.load(std::memory_order_relaxed);
+				const bool bShouldLog = !bInitialSearchCompleted || bAdditionalMountSearchInProgress;
+
+				TRACE_CPUPROFILER_EVENT_SCOPE_STR_CONDITIONAL("FAssetDataGatherer Sleep", bShouldLog);
 				FPlatformProcess::Sleep(bLocalIdle ? IdleSleepTime : PausedSleepTime);
+			}
+
+			if (TickResult == ETickResult::PollDiscovery)
+			{
+				using namespace UE::AssetDataGather::Private;
+				// The gatherer thread is waiting on results from the discovery thread, and we should sleep rather
+				// than busy wait on it, to reduce contention. TODO: Change this to an event triggered by discovery
+				// results, rather than sleeping for a fixed time interval.
+				FPlatformProcess::Sleep(FGatherSettings::PollDiscoveryPeriodSeconds);
 			}
 		}
 	}
 	return 0;
 }
 
-void FAssetDataGatherer::InnerTickLoop(bool bInSynchronousTick, bool bContributeToCacheSave, double EndTimeSeconds)
+FAssetDataGatherer::ETickResult FAssetDataGatherer::InnerTickLoop(bool bInSynchronousTick,
+	bool bContributeToCacheSave, double EndTimeSeconds)
 {
 	using namespace UE::AssetDataGather::Private;
+	ETickResult Result = ETickResult::KeepTicking;
 
 	// Synchronous ticks during Wait contribute to saving of the async cache only if there is no dedicated async thread to do it (Thread == nullptr)
 	// The dedicated async thread always contributes
@@ -3755,7 +3942,6 @@ void FAssetDataGatherer::InnerTickLoop(bool bInSynchronousTick, bool bContribute
 		TRACE_CPUPROFILER_EVENT_SCOPE(FAssetDataGatherer::Tick);
 		double TickStartTime = FPlatformTime::Seconds();
 		bool bPollDiscovery = true;
-		constexpr float PollDiscoveryPeriodSeconds = .005f;
 		double LastPollTimeSeconds = 0;
 
 		for (;;)
@@ -3763,14 +3949,17 @@ void FAssetDataGatherer::InnerTickLoop(bool bInSynchronousTick, bool bContribute
 			ETickResult TickResult = TickInternal(TickStartTime, bPollDiscovery);
 			if (EndTimeSeconds > 0. && FPlatformTime::Seconds() > EndTimeSeconds)
 			{
+				Result = ETickResult::Interrupt;
 				break;
 			}
 			if (IsStopped || (!bInSynchronousTick && IsGatheringPaused))
 			{
+				Result = ETickResult::Idle;
 				break;
 			}
 			if (TickResult != ETickResult::KeepTicking && TickResult != ETickResult::PollDiscovery)
 			{
+				Result = TickResult; // Interrupt or Idle
 				break;
 			}
 			double CurrentTimeSeconds = FPlatformTime::Seconds();
@@ -3781,35 +3970,27 @@ void FAssetDataGatherer::InnerTickLoop(bool bInSynchronousTick, bool bContribute
 			if (TickResult == ETickResult::KeepTicking)
 			{
 				// Poll discovery every so often to reduce super-linear costs
-				bPollDiscovery =
-					static_cast<float>(CurrentTimeSeconds - LastPollTimeSeconds) > PollDiscoveryPeriodSeconds;
-			}
-			else if (!bPollDiscovery)
-			{
-				bPollDiscovery = true;
+				float TimeSinceLastPoll = static_cast<float>(CurrentTimeSeconds - LastPollTimeSeconds);
+				bPollDiscovery = TimeSinceLastPoll > FGatherSettings::PollDiscoveryPeriodSeconds;
 			}
 			else
 			{
-				// We just polled discovery; go to sleep to wait for the discovery thread rather than busy-spinning and
-				// causing contention on its critical section
-				float SleepTimeSeconds = PollDiscoveryPeriodSeconds;
-				if (EndTimeSeconds > 0.)
+				// ETickResult::PollDiscovery
+				if (!bPollDiscovery)
 				{
-					SleepTimeSeconds = FMath::Min(SleepTimeSeconds,
-						static_cast<float>(EndTimeSeconds - CurrentTimeSeconds));
+					bPollDiscovery = true;
 				}
-				if (SleepTimeSeconds > 0.f)
+				else
 				{
-					if (TickStartTime >= 0.)
-					{
-						CurrentSearchTime += CurrentTimeSeconds - TickStartTime;
-					}
-					FPlatformProcess::Sleep(SleepTimeSeconds);
-					TickStartTime = FPlatformTime::Seconds();
+					// We just polled discovery, don't poll it again because we want to avoid busy-spinning and
+					// causing contention on the discovery critical section.
+					// Report back to the caller that they should wait for the discovery thread before they tick again.
+					Result = ETickResult::PollDiscovery;
+					break;
 				}
 			}
 		}
-		if (TickStartTime >= 0.)
+		if (TickStartTime >= 0.) // TickInternal might have updated CurrentSearchTime and cleared TickStartTime
 		{
 			CurrentSearchTime += FPlatformTime::Seconds() - TickStartTime;
 			TickStartTime = 0.;
@@ -3828,6 +4009,7 @@ void FAssetDataGatherer::InnerTickLoop(bool bInSynchronousTick, bool bContribute
 	{
 		SaveCacheFile(AssetsToSave);
 	}
+	return Result;
 }
 
 void FAssetDataGatherer::SaveCacheFile(const TArray<TPair<FName,FDiskCachedAssetData*>>& AssetsToSave)
@@ -3850,7 +4032,7 @@ void FAssetDataGatherer::SaveCacheFile(const TArray<TPair<FName,FDiskCachedAsset
 	}
 
 	const int32 MaxShards = FPlatformMisc::NumberOfCores();
-	constexpr int32 CacheShardAssetCount = AssetDataGathererConstants::CacheShardAssetCount;
+	constexpr int32 CacheShardAssetCount = FGatherSettings::CacheShardAssetCount;
 	const int32 CacheShards = FMath::RoundUpToPowerOfTwo(FMath::Min((AssetsToSave.Num() + CacheShardAssetCount-1) / CacheShardAssetCount, MaxShards));
 	const int32 ShardMask = CacheShards - 1;
 	std::atomic<int64> TotalCacheSize{0};
@@ -3884,21 +4066,21 @@ void FAssetDataGatherer::SaveCacheFile(const TArray<TPair<FName,FDiskCachedAsset
 	ParallelFor(CacheShards, [this, &AssetsToSave, &TotalCacheSize, &DataPerShard, ShardMask](int32 Shard) 
 	{
 		TArray<TPair<FName, FDiskCachedAssetData*>>& ShardData = DataPerShard[Shard];
-		FString Filename = FString::Printf(TEXT("%s_%d.bin"), *GPreloadSettings.GetCacheBaseFilename(), Shard);
+		FString Filename = FString::Printf(TEXT("%s_%d.bin"), *GGatherSettings.GetCacheBaseFilename(), Shard);
 		int64 CacheSize = SaveCacheFileInternal(Filename, ShardData);
 		TotalCacheSize += CacheSize;
 	}, EParallelForFlags::BackgroundPriority);
 
 	UE_LOG(LogAssetRegistry, Display, TEXT("Asset registry cache written as %.1f MiB to %s_*.bin"), 
-		static_cast<float>(TotalCacheSize)/1024.f/1024.f, *GPreloadSettings.GetCacheBaseFilename());
+		static_cast<float>(TotalCacheSize)/1024.f/1024.f, *GGatherSettings.GetCacheBaseFilename());
 	// Delete old name of monolithic cache file and old non-monolithic cache directory if they exist
-	IFileManager::Get().Delete(*GPreloadSettings.GetLegacyCacheFilename(), false /* bRequireExists */,
+	IFileManager::Get().Delete(*GGatherSettings.GetLegacyCacheFilename(), false /* bRequireExists */,
 		true /* EvenReadOnly */, true /* Quiet */);
-	IFileManager::Get().DeleteDirectory(*GPreloadSettings.GetLegacyNonMonolithicCacheDirectory(),
+	IFileManager::Get().DeleteDirectory(*GGatherSettings.GetLegacyNonMonolithicCacheDirectory(),
 		false /* bRequireExists */, true /* Tree */);
 
 	// Delete any other shards if number of shards was reduced
-	TArray<FString> CacheFiles = GPreloadSettings.FindShardedCacheFiles();
+	TArray<FString> CacheFiles = GGatherSettings.FindShardedCacheFiles();
 	for (const FString& CacheFile : CacheFiles)
 	{
 		FStringView BaseName = FPathViews::GetBaseFilename(CacheFile);
@@ -3979,7 +4161,7 @@ FAssetDataGatherer::ETickResult FAssetDataGatherer::TickInternal(double& TickSta
 {
 	using namespace UE::AssetDataGather::Private;
 
-	typedef TInlineAllocator<AssetDataGathererConstants::ExpectedMaxBatchSize> FBatchInlineAllocator;
+	typedef TInlineAllocator<FGatherSettings::ExpectedMaxBatchSize> FBatchInlineAllocator;
 
 	TArray<FGatheredPathData, FBatchInlineAllocator> LocalFilesToSearch;
 	TArray<TUniquePtr<FAssetData>, FBatchInlineAllocator> LocalAssetResults;
@@ -4021,7 +4203,7 @@ FAssetDataGatherer::ETickResult FAssetDataGatherer::TickInternal(double& TickSta
 		{
 			if (WaitBatchCount != -1)
 			{
-				WaitBatchCount = -1; // WaitBatchCount was set higher than FilesToSearch->GetNumAvailable(), mark it completed
+				WaitBatchCount = -1; // WaitBatchCount was set equal to or higher than FilesToSearch->GetNumAvailable(), mark it completed
 				TickResult = ETickResult::Interrupt;
 			}
 
@@ -4051,8 +4233,8 @@ FAssetDataGatherer::ETickResult FAssetDataGatherer::TickInternal(double& TickSta
 		{
 			if (WaitBatchCount == 0)
 			{
-				// We've finished executing the caller's requested batchcount (and we have restored idle if we
-				// are idle), so exit now without doing any further work.
+				// We've finished executing the caller's requested batchcount and we have fulfilled our check-for-idle
+				// contract above (and found we are not yet idle), so exit now without doing any further work.
 				WaitBatchCount = -1;
 				return ETickResult::Interrupt;
 			}
@@ -4062,12 +4244,11 @@ FAssetDataGatherer::ETickResult FAssetDataGatherer::TickInternal(double& TickSta
 			bWaitBatchCountDecremented = true;
 			NumToProcess = FMath::Min(NumToProcess, WaitBatchCount);
 			WaitBatchCount -= NumToProcess;
-			if (WaitBatchCount == 0)
-			{
-				// Mark that WaitBatchCount has been consumed and is no longer active
-				WaitBatchCount = -1;
-				TickResult = ETickResult::Interrupt;
-			}
+			// WaitBatchCount might now be 0, but we do not set TickResult == ETickResult::Interrupt until the next
+			// call to TickInternal, because we need to execute the code above to check for whether we are idle; we
+			// have a contract that we set Idle if possible before breaking out of the InnerTickLoop when processing
+			// a WaitBatchCount. This is important for the case of ScanPathsSynchronous on an asset that needs
+			// LoadCalculatedDependencies. LoadCalculatedDependencies can not run until the Gatherer reports Idle.
 		}
 		DependencyResults.Reserve(FilesToSearch->GetNumAvailable() + DependencyResults.Num());
 		check(NumToProcess > 0);
@@ -4088,19 +4269,19 @@ FAssetDataGatherer::ETickResult FAssetDataGatherer::TickInternal(double& TickSta
 		double CacheLoadStartTime = FPlatformTime::Seconds();
 		TArray<FCachePayload> Payloads;
 #if UE_EDITOR
-		if (GPreloadSettings.IsPreloadCache())
+		if (GGatherSettings.IsPreloadGatherCache())
 		{
 			Payloads = GPreloader.Consume();
 		}
 		else
 #endif
 		{
-			TArray<FString> CachePaths = GPreloadSettings.FindShardedCacheFiles();
+			TArray<FString> CachePaths = GGatherSettings.FindShardedCacheFiles();
 			Payloads = UE::AssetDataGather::Private::LoadCacheFiles(CachePaths);
 		}
 		ConsumeCacheFiles(MoveTemp(Payloads));
 		UE_LOG(LogAssetRegistry, Display, TEXT("AssetDataGatherer spent %.3fs loading caches %s_*.bin."),
-			FPlatformTime::Seconds() - CacheLoadStartTime, *GPreloadSettings.GetCacheBaseFilename());
+			FPlatformTime::Seconds() - CacheLoadStartTime, *GGatherSettings.GetCacheBaseFilename());
 
 		FGathererScopeLock ResultsScopeLock(&ResultsLock);
 		bHasLoadedCache = true;
@@ -4120,6 +4301,7 @@ FAssetDataGatherer::ETickResult FAssetDataGatherer::TickInternal(double& TickSta
 		TArray<FAssetData*> AssetDataFromFile;
 		FPackageDependencyData DependencyData;
 		TArray<FString> CookedPackageNamesWithoutAssetData;
+		UE::AssetRegistry::Private::EOptionalBool HasMarkOfTheWeb = UE::AssetRegistry::Private::EOptionalBool::Unset;
 		bool bCanAttemptAssetRetry = false;
 		bool bResult = false;
 		bool bCanceled = false;
@@ -4152,13 +4334,6 @@ FAssetDataGatherer::ETickResult FAssetDataGatherer::TickInternal(double& TickSta
 			continue;
 		}
 
-		// If this is a blocked package, just directly add its file path to the Blocked results
-		if (AssetFileData.bBlocked)
-		{
-			LocalBlockedResults.Add(AssetFileData.LocalAbsPath);
-			continue;
-		}
-
 		const FName PackageName = *AssetFileData.LongPackageName;
 
 		FDiskCachedAssetData** DiskCachedAssetDataPtr = DiskCachedAssetDataMap.Find(PackageName);
@@ -4179,8 +4354,30 @@ FAssetDataGatherer::ETickResult FAssetDataGatherer::TickInternal(double& TickSta
 			}
 		}
 
+		// Check for whether the cache data has the information we need to know to report whether the package is blocked
+		if (bBlockPackagesWithMarkOfTheWeb && DiskCachedAssetData
+			&& DiskCachedAssetData->HasMarkOfTheWeb == UE::AssetRegistry::Private::EOptionalBool::Unset)
+		{
+			DiskCachedAssetData = nullptr;
+		}
+
 		if (DiskCachedAssetData)
 		{
+			// If this is a blocked package, just directly add its file path to the Blocked results
+			if (bBlockPackagesWithMarkOfTheWeb
+				&& DiskCachedAssetData->HasMarkOfTheWeb == UE::AssetRegistry::Private::EOptionalBool::True)
+			{
+				// To avoid falsely blocked packages that have had the mark removed, always recalculate HasMarkOfTheWeb
+				// before allowing it to block the package
+				DiskCachedAssetData->HasMarkOfTheWeb = BoolToOptionalBool(
+					IPlatformFile::GetPlatformPhysical().HasMarkOfTheWeb(AssetFileData.LocalAbsPath));
+				if (DiskCachedAssetData->HasMarkOfTheWeb == UE::AssetRegistry::Private::EOptionalBool::True)
+				{
+					LocalBlockedResults.Add(AssetFileData.LocalAbsPath);
+				}
+				continue;
+			}
+
 			// Add the valid cached data to our results, and to the map of data we keep to write out the new version of the cache file
 			++NewCachedAssetFiles;
 
@@ -4242,7 +4439,7 @@ FAssetDataGatherer::ETickResult FAssetDataGatherer::TickInternal(double& TickSta
 	// NumberOfThreads == ParallelForNum/MinBatchSize == TickInternalBatchSize/SingleThreadFilesPerBatch
 	//                 == Min(WorkerThreads, GARGatherThreads)*SingleThreadFilesPerBatch / SingleThreadFilesPerBatch
 	//                 <= GARGatherThreads
-	const int32 MinBatchSize = AssetDataGathererConstants::SingleThreadFilesPerBatch;
+	const int32 MinBatchSize = FGatherSettings::SingleThreadFilesPerBatch;
 
 	ParallelFor(TEXT("AssetDataGatherReadAssetFile"), ReadContexts.Num(), MinBatchSize,
 		[this, &ReadContexts](int32 Index)
@@ -4254,7 +4451,14 @@ FAssetDataGatherer::ETickResult FAssetDataGatherer::TickInternal(double& TickSta
 				return;
 			}
 			UE_SCOPED_IO_ACTIVITY(*WriteToString<512>(TEXT("Loading Asset"), ReadContext.PackageName.ToString()));
-			ReadContext.bResult = ReadAssetFile(ReadContext.AssetFileData.LongPackageName, ReadContext.AssetFileData.LocalAbsPath, ReadContext.AssetDataFromFile, ReadContext.DependencyData, ReadContext.CookedPackageNamesWithoutAssetData, ReadContext.bCanAttemptAssetRetry);
+			ReadContext.bResult = ReadAssetFile(ReadContext.AssetFileData.LongPackageName,
+				ReadContext.AssetFileData.LocalAbsPath, ReadContext.AssetDataFromFile, ReadContext.DependencyData,
+				ReadContext.CookedPackageNamesWithoutAssetData, ReadContext.bCanAttemptAssetRetry);
+			if (ReadContext.bResult && bBlockPackagesWithMarkOfTheWeb)
+			{
+				ReadContext.HasMarkOfTheWeb = BoolToOptionalBool(
+					IPlatformFile::GetPlatformPhysical().HasMarkOfTheWeb(ReadContext.AssetFileData.LocalAbsPath));
+			}
 		},
 		ParallelFlags
 	);
@@ -4269,13 +4473,9 @@ FAssetDataGatherer::ETickResult FAssetDataGatherer::TickInternal(double& TickSta
 		}
 		else if (ReadContext.bResult)
 		{
-			++NewUncachedAssetFiles;
-
-			// Add the results from a cooked package into our results on cooked package
-			LocalCookedPackageNamesWithoutAssetDataResults.Append(MoveTemp(ReadContext.CookedPackageNamesWithoutAssetData));
 			// Do not add the results from a cooked package into the map of data we keep to write out the new version of the cache file
 			bool bCachePackage = bLocalIsCacheWriteEnabled
-				&& LocalCookedPackageNamesWithoutAssetDataResults.Num() == 0
+				&& ReadContext.CookedPackageNamesWithoutAssetData.Num() == 0
 				&& ensure(ReadContext.AssetFileData.Type == EGatherableFileType::PackageFile);
 			if (bCachePackage)
 			{
@@ -4300,37 +4500,54 @@ FAssetDataGatherer::ETickResult FAssetDataGatherer::TickInternal(double& TickSta
 					NewData->AssetDataList.Add(*BackgroundAssetData);
 				}
 
-				// MoveTemp only used if we don't need DependencyData anymore
 				NewData->DependencyData = ReadContext.DependencyData;
+				NewData->HasMarkOfTheWeb = ReadContext.HasMarkOfTheWeb;
 
 				NewCachedAssetData.Add(NewData);
 				AddToCache(ReadContext.PackageName, NewData);
 			}
 
-			bool MustBeHandledByGameThread = false;
-			// 
-			// In the future, we may need to process certain assets on the game thread because, e.g.,
-			// we may need to support PostLoadAssetRegistryTags running on the game thread. 
-			// The infrastructure is provided here to handle that case. In order to do so,
-			// implement ClassRequiresGameThreadProcessing in UAssetRegistryImpl and call it as shown below
-			// The rest of the functions in the asset registry respect the separation of data into general and 
-			// ForGameThread containers. In particular, these are consumed in FAssetRegistryImpl::TickGatherer.
-			// 
-			//for (const FAssetData* BackgroundAssetData : ReadContext.AssetDataFromFile)
-			//{
-			//	if (AssetRegistry.ClassRequiresGameThreadProcessing(BackgroundAssetData->GetClass()))
-			//	{
-			//		MustBeHandledByGameThread = true;
-			//		break;
-			//	}
-			//}
+			bool bPackageBlocked = bBlockPackagesWithMarkOfTheWeb
+				&& ReadContext.HasMarkOfTheWeb == UE::AssetRegistry::Private::EOptionalBool::True;
+			if (bPackageBlocked)
+			{
+				// If this is a blocked package, add its file path to the Blocked results, and not the published result.
+				// It still will have been cached above, so we don't have to read its data next time.
+				LocalBlockedResults.Add(ReadContext.AssetFileData.LocalAbsPath);
+			}
+			else
+			{
+				++NewUncachedAssetFiles;
+				// Add the results from a cooked package into our results on cooked package
+				LocalCookedPackageNamesWithoutAssetDataResults.Append(MoveTemp(ReadContext.CookedPackageNamesWithoutAssetData));
 
-			TArray<TUniquePtr<FAssetData>, FBatchInlineAllocator>& TargetAssetResults = MustBeHandledByGameThread ? LocalAssetResultsForGameThread : LocalAssetResults;
-			TArray<FPackageDependencyData, FBatchInlineAllocator>& TargetDependencyResults = MustBeHandledByGameThread ? LocalDependencyResultsForGameThread : LocalDependencyResults;
+				bool MustBeHandledByGameThread = false;
+				// 
+				// In the future, we may need to process certain assets on the game thread because, e.g.,
+				// we may need to support PostLoadAssetRegistryTags running on the game thread. 
+				// The infrastructure is provided here to handle that case. In order to do so,
+				// implement ClassRequiresGameThreadProcessing in UAssetRegistryImpl and call it as shown below
+				// The rest of the functions in the asset registry respect the separation of data into general and 
+				// ForGameThread containers. In particular, these are consumed in FAssetRegistryImpl::TickGatherer.
+				// 
+				//for (const FAssetData* BackgroundAssetData : ReadContext.AssetDataFromFile)
+				//{
+				//	if (AssetRegistry.ClassRequiresGameThreadProcessing(BackgroundAssetData->GetClass()))
+				//	{
+				//		MustBeHandledByGameThread = true;
+				//		break;
+				//	}
+				//}
 
-			// Add the results from the package into our output results
-			TargetAssetResults.Append(MoveTemp(ReadContext.AssetDataFromFile));
-			TargetDependencyResults.Add(MoveTemp(ReadContext.DependencyData));
+				TArray<TUniquePtr<FAssetData>, FBatchInlineAllocator>& TargetAssetResults =
+					MustBeHandledByGameThread ? LocalAssetResultsForGameThread : LocalAssetResults;
+				TArray<FPackageDependencyData, FBatchInlineAllocator>& TargetDependencyResults =
+					MustBeHandledByGameThread ? LocalDependencyResultsForGameThread : LocalDependencyResults;
+
+				// Add the results from the package into our output results
+				TargetAssetResults.Append(MoveTemp(ReadContext.AssetDataFromFile));
+				TargetDependencyResults.Add(MoveTemp(ReadContext.DependencyData));
+			}
 		}
 		else if (ReadContext.bCanAttemptAssetRetry)
 		{
@@ -4377,8 +4594,8 @@ FAssetDataGatherer::ETickResult FAssetDataGatherer::TickInternal(double& TickSta
 
 		const int32 NumAssetsReadSinceLastCacheWrite = NumUncachedAssetFiles - LastCacheSaveNumUncachedAssetFiles;
 		if (bCacheWriteEnabled && !bIsSavingAsyncCache 
-			&& FPlatformTime::Seconds() - LocalLastCacheWriteTime >= AssetDataGathererConstants::MinSecondsToElapseBeforeCacheWrite
-			&& NumAssetsReadSinceLastCacheWrite >= AssetDataGathererConstants::MinAssetReadsBeforeCacheWrite)
+			&& FPlatformTime::Seconds() - LocalLastCacheWriteTime >= FGatherSettings::MinSecondsToElapseBeforeCacheWrite
+			&& NumAssetsReadSinceLastCacheWrite >= FGatherSettings::MinAssetReadsBeforeCacheWrite)
 		{
 			bSaveAsyncCacheTriggered = true;
 			TickResult = ETickResult::Interrupt;
@@ -4494,7 +4711,8 @@ void FAssetDataGatherer::AddToCache(FName PackageName, FDiskCachedAssetData* Dis
 	}
 }
 
-void FAssetDataGatherer::GetAndTrimSearchResults(FResults& InOutResults, FResultContext& OutContext)
+void FAssetDataGatherer::GetAndTrimSearchResults(UE::AssetDataGather::FResults& InOutResults,
+	UE::AssetDataGather::FResultContext& OutContext)
 {
 	auto MoveAppendRangeToRingBuffer = [](auto& InOutRingBuffer, auto& InArray)
 	{
@@ -4546,7 +4764,7 @@ FAssetGatherDiagnostics FAssetDataGatherer::GetDiagnostics()
 	return Diag;
 }
 
-void FAssetDataGatherer::GetPackageResults(FResults& InOutResults)
+void FAssetDataGatherer::GetPackageResults(UE::AssetDataGather::FResults& InOutResults)
 {
 	FGathererScopeLock ResultsScopeLock(&ResultsLock);
 
@@ -4675,7 +4893,7 @@ void FAssetDataGatherer::WaitOnPathsInternal(TArrayView<UE::AssetDataGather::Pri
 			int32 NumDiscoveredPaths;
 			SortPathsByPriority(QueryPaths, UE::AssetDataGather::Private::EPriority::Blocking, NumDiscoveredPaths);
 			// Set WaitBatchCount to valid (non-negative) but possibly to 0. If it is 0 we still want to call TickInternal
-			// to SetIdle(false) if necessary.
+			// to SetIsIdle(false) if necessary.
 			WaitBatchCount = NumDiscoveredPaths;
 		}
 	}
@@ -4871,6 +5089,7 @@ void FAssetDataGatherer::GetCacheAssetsToSave(TArray<TPair<FName,FDiskCachedAsse
 
 	for (const TPair<FName, FDiskCachedAssetData*>& Pair : DiskCachedAssetDataMap)
 	{
+		using namespace UE::AssetDataGather::Private;
 		if (NewCachedAssetDataMap.Contains(Pair.Key))
 		{
 			continue; // Data was replaced when populating NewCachedAssetDataMap
@@ -4878,7 +5097,7 @@ void FAssetDataGatherer::GetCacheAssetsToSave(TArray<TPair<FName,FDiskCachedAsse
 		FTimespan Age = GatherStartTime - Pair.Value->LastGatheredTime;
 		// Conservatively persist cached data until final save to avoid pruning the cache too much if discovery is interrupted 
 		// when revisiting a workspace after some delay 
-		if (!bFinishedInitialDiscovery || Age < AssetDataGathererConstants::CachePruneAge)
+		if (!bFinishedInitialDiscovery || Age < FGatherSettings::CachePruneAge)
 		{
 			OutAssetsToSave.Add(Pair);
 		}
@@ -4910,7 +5129,8 @@ int64 FAssetDataGatherer::SaveCacheFileInternal(const FString& CacheFilename, co
 	TUniquePtr<FArchive> FileAr(IFileManager::Get().CreateFileWriter(*TempFilename, 0));
 	if (FileAr)
 	{
-		uint64 CurrentVersion = AssetDataGathererConstants::CurrentVersion;
+		using namespace UE::AssetDataGather::Private;
+		uint64 CurrentVersion = FGatherSettings::CurrentVersion;
 		*FileAr << CurrentVersion;
 
 #if ALLOW_NAME_BATCH_SAVING
@@ -5022,17 +5242,15 @@ TArray<FCachePayload> LoadCacheFiles(TConstArrayView<FString> InCacheFilenames)
 	TRACE_CPUPROFILER_EVENT_SCOPE(LoadCacheFiles);
 	TArray<FCachePayload> Results;
 	Results.AddDefaulted(InCacheFilenames.Num());
-	ParallelFor(InCacheFilenames.Num(), [&InCacheFilenames, &Results](int32 Index)
-	{
-		const FString& CacheFilename = InCacheFilenames[Index];
-		auto DoLoad = [&](FArchive& ChecksummingReader)
+
+	auto DoLoad = [](FArchive& ChecksummingReader)
 		{
 			// We are already using AsyncTasks for our own ParallelFor, passing non-zero NumAsyncWorkers into
 			// FAssetRegistryReader will cause our current task to block waiting for another task to run
 			// the name batch loading. That can cause a deadlock due to running out of task threads
 			// if we don't have a large number of threads, so disable the parallelism.
 			constexpr int32 NumAsyncWorkers = 0;
-			
+
 			// The discovery cache is always serialized with a fixed format.
 			// We discard it before this point if it's not the latest version, and it always includes editor-only data.
 			FAssetRegistryHeader Header;
@@ -5042,44 +5260,184 @@ TArray<FCachePayload> LoadCacheFiles(TConstArrayView<FString> InCacheFilenames)
 			return RegistryReader.IsError() ? FCachePayload() : SerializeCacheLoad(RegistryReader);
 		};
 
-		FCachePayload Payload;
-		if (FPlatformProperties::SupportsMemoryMappedFiles())
+	if (FPlatformProperties::SupportsMemoryMappedFiles())
+	{
+		FCriticalSection ParallelForLock;
+		struct FSharedFileData
 		{
-			FMemoryMappedFile File(*CacheFilename);
-			UE::Tasks::FTask Preload = UE::Tasks::Launch(UE_SOURCE_LOCATION, [&]() { File.Preload(); });
-
-			FMemoryViewReader FileReader(File.View());
-			TOptional<uint64> Version = FileReader.TryLoad<uint64>();
-			if (Version == AssetDataGathererConstants::CurrentVersion)
+			void ConditionalConstruct(const TCHAR* FilePath)
 			{
-				FChecksumViewReader ChecksummingReader(MoveTemp(FileReader), CacheFilename);
-				Payload = DoLoad(ChecksummingReader);
-				UE_CLOG(Payload.bSucceeded, LogAssetRegistry, Display, TEXT("Asset registry cache read as %.1f MiB from %s"), static_cast<float>(FileReader.GetTotalSize())/1024.f/1024.f, *CacheFilename);
-				UE_CLOG(!Payload.bSucceeded, LogAssetRegistry, Warning, TEXT("There was an error loading the asset registry cache using memory mapping"));
+				if (!File)
+				{
+					File.Emplace(FilePath);
+				}
 			}
+			void ConditionalQueueDestruction(TArray<FSharedFileData*>& Queue)
+			{
+				if (bLoadComplete && bAsyncCacheComplete)
+				{
+					Queue.Add(this);
+				}
+			}
+			TOptional<FMemoryMappedFile> File;
+			bool bLoadComplete = false;
+			bool bAsyncCacheComplete = false;
+		};
 
-			Preload.Wait();
-			UE::Tasks::Launch(UE_SOURCE_LOCATION, [KillAsync = MoveTemp(File)](){});
-		}
-		else
+		// Allocate multiple ParallelFor body invocations for each cache file.
+		// Each group of ParallelFor body invocations will work on the same cache file together in parallel,
+		// or in series if we run out of threads.
+		enum class ETaskType : uint8
 		{
+			// Load byts from the MemoryMapped file and parse its data into Results
+			DoLoad = 0,
+			// Call Preload on the MemoryMapped file to swap its bytes into memory.
+			// This starts at the same time or later than DoLoad, but it will outpace DoLoad
+			// because DoLoad is doing a lot of cpuwork, and so the AsyncCache thread will 
+			// be the one that incurs IO costs rather than the DoLoad thread.
+			AsyncCache,
+			Count,
+		};
+		constexpr int32 TasksPerResult = (int32)ETaskType::Count;
+		TArray<FSharedFileData> CacheFiles;
+		TArray<FSharedFileData*> DestructQueue;
+		CacheFiles.SetNum(InCacheFilenames.Num());
+		DestructQueue.Reserve(InCacheFilenames.Num());
+		const int32 NumTasks = InCacheFilenames.Num() * TasksPerResult;
+		int32 NextTaskIndex = 0;
+
+		// We want to restrict the number of threads to reduce maximum memory use due to having multiple intermediate cache files
+		// in parallel. But ParallelFor only provides an API for restricting MinBatchSize.
+		const int32 MaxNumThreads = FGatherSettings::GARGatherCacheParallelism * TasksPerResult;
+		const int32 MinBatchSize = FMath::DivideAndRoundUp(NumTasks, MaxNumThreads);
+
+		ParallelFor(TEXT("AssetDataGatherer::LoadCacheFiles"), NumTasks, MinBatchSize,
+			[&DoLoad, &ParallelForLock, &InCacheFilenames, &Results, &CacheFiles, &DestructQueue, &NextTaskIndex]
+			(int32 /* Unused ParallelFor Index */)
+		{
+			FSharedFileData* FileData = nullptr;
+			const FString* CacheFilename = nullptr;
+			bool bShouldAsyncCache = false;
+
+			int32 ResultIndex = -1;
+			ETaskType TaskType = ETaskType::DoLoad;
+			FSharedFileData* DestructData = nullptr;
+
+			do
+			{
+				// Pick up the next TaskIndex, but before doing that, destruct any previously completed CacheFiles,
+				// to reduce the maximum amount of memory we have allocated at once across the multiple threads.
+				DestructData = nullptr;
+				{
+					FScopeLock ParallelForScopeLock(&ParallelForLock);
+
+					// Peek at what our task would be but don't claim it yet.
+					int32 TaskIndex = NextTaskIndex;
+					ResultIndex = TaskIndex / TasksPerResult;
+					TaskType = (ETaskType)(TaskIndex - ResultIndex * TasksPerResult);
+					check(0 <= (int32)TaskType && TaskType < ETaskType::Count);
+
+					if (!DestructQueue.IsEmpty()
+						// Don't do destruct work on the last AsyncCache thread, save it for after the parallelfor
+						&& (TaskType == ETaskType::DoLoad || ResultIndex + 1 < InCacheFilenames.Num()))
+					{
+						DestructData = DestructQueue.Pop(EAllowShrinking::No);
+						check(DestructData != nullptr);
+					}
+					else
+					{
+						// Claim the task.
+						NextTaskIndex++;
+
+						CacheFilename = &InCacheFilenames[ResultIndex];
+						FileData = &CacheFiles[ResultIndex];
+						FileData->ConditionalConstruct(**CacheFilename);
+						bShouldAsyncCache = TaskType == ETaskType::AsyncCache && !FileData->bLoadComplete;
+					}
+				}
+
+				if (DestructData)
+				{
+					DestructData->File.Reset();
+				}
+			} while (DestructData != nullptr);
+			check(FileData != nullptr && CacheFilename != nullptr); // Required to inform static analysis.
+
+			if (TaskType == ETaskType::AsyncCache)
+			{
+				if (bShouldAsyncCache)
+				{
+					FileData->File->Preload();
+				}
+				FScopeLock ParallelForScopeLock(&ParallelForLock);
+				FileData->bAsyncCacheComplete = true;
+				FileData->ConditionalQueueDestruction(DestructQueue);
+				// Don't do any destruction work on our current loop: we are possibly the last iteration
+				// and should allow the ParallelFor to complete, and destruct in a non-blocking task afterwards.
+			}
+			else // ETaskType::DoLoad
+			{
+				FCachePayload Payload;
+				FMemoryViewReader FileReader(FileData->File->View());
+				TOptional<uint64> Version = FileReader.TryLoad<uint64>();
+				if (Version == FGatherSettings::CurrentVersion)
+				{
+					FChecksumViewReader ChecksummingReader(MoveTemp(FileReader), *CacheFilename);
+					Payload = DoLoad(ChecksummingReader);
+					UE_CLOG(Payload.bSucceeded, LogAssetRegistry, Display,
+						TEXT("Asset registry cache read as %.1f MiB from %s."),
+						static_cast<float>(FileReader.GetTotalSize()) / 1024.f / 1024.f, **CacheFilename);
+					UE_CLOG(!Payload.bSucceeded, LogAssetRegistry, Warning,
+						TEXT("There was an error loading the asset registry cache using memory mapping from %s."),
+						**CacheFilename);
+				}
+				Results[ResultIndex] = MoveTemp(Payload);
+
+				FScopeLock ParallelForScopeLock(&ParallelForLock);
+				FileData->bLoadComplete = true;
+				FileData->ConditionalQueueDestruction(DestructQueue);
+				// Don't do any destruction work on our current loop: we are possibly the last iteration
+				// and should allow the ParallelFor to complete, and destruct in a non-blocking task afterwards.
+			}
+		}, EParallelForFlags::BackgroundPriority);
+		for (FSharedFileData& FileData : CacheFiles)
+		{
+			check(FileData.bLoadComplete && FileData.bAsyncCacheComplete);
+		}
+
+		// Ignore the remaining elements of the DestructQueue, and instead pass the entire set of CacheFiles to another
+		// thread to finish the destruction of any that still need it.
+		DestructQueue.Empty();
+		UE::Tasks::Launch(UE_SOURCE_LOCATION, [KillAsync = MoveTemp(CacheFiles)]() {});
+	}
+	else
+	{
+		ParallelFor(InCacheFilenames.Num(), [&DoLoad, &InCacheFilenames, &Results](int32 Index)
+		{
+			const FString& CacheFilename = InCacheFilenames[Index];
+
+			FCachePayload Payload;
 			TUniquePtr<FArchive> FileAr(IFileManager::Get().CreateFileReader(*CacheFilename, FILEREAD_Silent));
 			if (FileAr && !FileAr->IsError() && FileAr->TotalSize() > sizeof(uint64))
 			{
 				uint64 Version = 0;
 				*FileAr << Version;
-				if (Version == AssetDataGathererConstants::CurrentVersion)
+				if (Version == FGatherSettings::CurrentVersion)
 				{
 					FChecksumArchiveReader ChecksummingReader(*FileAr);
 					Payload = DoLoad(ChecksummingReader);
-					UE_CLOG(Payload.bSucceeded, LogAssetRegistry, Display, TEXT("Asset registry cache read as %.1f MiB from %s"), static_cast<float>(FileAr->TotalSize())/1024.f/1024.f, *CacheFilename);
-					UE_CLOG(!Payload.bSucceeded, LogAssetRegistry, Warning, TEXT("There was an error loading the asset registry cache"));
+					UE_CLOG(Payload.bSucceeded, LogAssetRegistry, Display,
+						TEXT("Asset registry cache read as %.1f MiB from %s"),
+						static_cast<float>(FileAr->TotalSize()) / 1024.f / 1024.f, *CacheFilename);
+					UE_CLOG(!Payload.bSucceeded, LogAssetRegistry, Warning,
+						TEXT("There was an error loading the asset registry cache from %s."),
+						*CacheFilename);
 				}
 			}
-		}
-	
-		Results[Index] = MoveTemp(Payload);
-	}, EParallelForFlags::BackgroundPriority);
+
+			Results[Index] = MoveTemp(Payload);
+		}, EParallelForFlags::BackgroundPriority);
+	}
 
 	return MoveTemp(Results);
 }
@@ -5130,7 +5488,7 @@ SIZE_T FAssetDataGatherer::GetAllocatedSize() const
 	Result += BlockedResults.GetAllocatedSize();
 	Result += SearchTimes.GetAllocatedSize();
 	Result += GetArrayRecursiveAllocatedSize(DiscoveredPaths);
-	Result += GPreloadSettings.GetCacheBaseFilename().GetAllocatedSize();
+	Result += GGatherSettings.GetCacheBaseFilename().GetAllocatedSize();
 
 	Result += NewCachedAssetData.GetAllocatedSize();
 	for (const FDiskCachedAssetData* Value : NewCachedAssetData)
@@ -5277,21 +5635,7 @@ void FAssetDataGatherer::SortPathsByPriority(
 
 	for (UE::AssetDataGather::Private::FPathExistence& QueryPath : LocalAbsPathsToPrioritize)
 	{
-		switch (QueryPath.GetType())
-		{
-		case FPathExistence::EType::Directory:
-			FilesToSearch->PrioritizeDirectory(QueryPath.GetLocalAbsPath(), Priority);
-			break;
-		case FPathExistence::EType::File:
-			// Intentional fall-through
-		case FPathExistence::EType::MissingButDirExists:
-			// We assume MissingButDirExists is a file missing the extension;
-			// PrioritizeFile handles searching for BaseNameWithPath.* and does nothing if no matches are found
-			FilesToSearch->PrioritizeFile(QueryPath.GetLocalAbsPath(), Priority);
-			break;
-		default:
-			break;
-		}
+		FilesToSearch->PrioritizePath(QueryPath, Priority);
 	}
 	OutNumPaths = FilesToSearch->NumBlockingFiles();
 }
@@ -5464,7 +5808,7 @@ void FFilesToSearch::PopFront(TArray<FGatheredPathData, AllocatorType>& Out, int
 	check(AvailableFilesNum >= 0);
 }
 
-void FFilesToSearch::PrioritizeDirectory(FStringView DirAbsPath, EPriority Priority)
+void FFilesToSearch::PrioritizePath(FPathExistence& QueryPath, EPriority Priority)
 {
 	// We may need to prioritize a LaterRetryFile that is now loadable, so add them all into the Root
 	RetryLaterRetryFiles();
@@ -5478,28 +5822,30 @@ void FFilesToSearch::PrioritizeDirectory(FStringView DirAbsPath, EPriority Prior
 		// array linearly when looking for files to accomodate a blocking priority request
 		return;
 	}
-	FTreeNode* TreeNode = Root.FindNode(DirAbsPath);
-	if (TreeNode)
-	{
-		TreeNode->PopAllFiles(BlockingFiles);
-	}
-}
 
-void FFilesToSearch::PrioritizeFile(FStringView FileAbsPathExtOptional, EPriority Priority)
-{
-	// We may need to prioritize a LaterRetryFile that is now loadable, so add them all into the Root
-	RetryLaterRetryFiles();
-
-	if (Priority > EPriority::Blocking)
+	// We want to look for the querypath without knowing whether it is a file or directory,
+	// because to know whether it is a file or directory we would have to do some IO.
+	// So handle both possibilities.
+	const FString& LocalAbsPath = QueryPath.GetLocalAbsPath();
+	FStringView RemainingRelPath;
+	FTreeNode& TreeNode = Root.FindClosestParentNode(LocalAbsPath, RemainingRelPath);
+	if (RemainingRelPath.IsEmpty())
 	{
-		// TODO: Implement High Priority; see note in PrioritizeDirectory
-		return;
+		// The queryPath matches an existing directory in our tree; prioritize that directory by pushing all of its
+		// files (and subdirectory's files) into BlockingFiles
+		TreeNode.PopAllFiles(BlockingFiles);
 	}
-	FTreeNode* TreeNode = Root.FindNode(FPathViews::GetPath(FileAbsPathExtOptional));
-	if (TreeNode)
+	else if (UE::String::FindFirstOfAnyChar(RemainingRelPath, { '/', '\\' }) != INDEX_NONE)
 	{
+		// We found a parent directory of a parent directory. Neither QueryPath itself, nor its parent if it is a file,
+		// is in our tree, so there is nothing we need to prioritize for it
+	}
+	else
+	{
+		// If QueryPath is a directory, it does not exist in our tree and we don't need to prioritize anything for it.
+		// But it might be a file, and its parent directory exists so look for a matching file in the parent directory.
 		int32 BeforeSize = BlockingFiles.Num();
-		TreeNode->PopMatchingDirectFiles(BlockingFiles, FileAbsPathExtOptional);
+		TreeNode.PopMatchingDirectFiles(BlockingFiles, LocalAbsPath);
 	}
 }
 
@@ -5595,6 +5941,26 @@ FFilesToSearch::FTreeNode* FFilesToSearch::FTreeNode::FindNode(FStringView InRel
 	}
 
 	return SubDir->FindNode(RemainingPath);
+}
+
+FFilesToSearch::FTreeNode& FFilesToSearch::FTreeNode::FindClosestParentNode(FStringView InRelPath, FStringView& OutRemainingRelPath)
+{
+	if (InRelPath.IsEmpty())
+	{
+		OutRemainingRelPath = FStringView();
+		return *this;
+	}
+	FStringView FirstComponent;
+	FStringView RemainingPath;
+	FPathViews::SplitFirstComponent(InRelPath, FirstComponent, RemainingPath);
+	FTreeNode* SubDir = FindSubDir(FirstComponent);
+	if (!SubDir)
+	{
+		OutRemainingRelPath = InRelPath;
+		return *this;
+	}
+
+	return SubDir->FindClosestParentNode(RemainingPath, OutRemainingRelPath);
 }
 
 FFilesToSearch::FTreeNode& FFilesToSearch::FTreeNode::FindOrAddSubDir(FStringView SubDirBaseName)

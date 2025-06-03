@@ -13,6 +13,7 @@
 #include "GameFramework/Actor.h"
 #include "GameFramework/PlayerController.h"
 #include "LevelSequence.h"
+#include "Misc/ExpressionParserTypes.h"
 #include "MovieScene.h"
 #include "MovieSceneSequencePlayer.h"
 #include "Slate/SceneViewport.h"
@@ -725,6 +726,24 @@ bool UVCamBlueprintFunctionLibrary::IsAssetDirty(const FAssetData& AssetData)
 		}
 	}
 	return false;
+}
+
+void UVCamBlueprintFunctionLibrary::SetCameraOverscan(UCineCameraComponent* InCameraComponent, const FVector4f& InAsymmetricOverscan, bool bScaleResolution)
+{
+	if (InCameraComponent)
+	{
+		InCameraComponent->AsymmetricOverscan = InAsymmetricOverscan;
+		InCameraComponent->bScaleResolutionWithOverscan = bScaleResolution;
+	}
+}
+
+void UVCamBlueprintFunctionLibrary::ClearCameraOverscan(UCineCameraComponent* InCameraComponent)
+{
+	if (InCameraComponent)
+	{
+		InCameraComponent->AsymmetricOverscan = FVector4f::Zero();
+		InCameraComponent->bScaleResolutionWithOverscan = false;
+	}
 }
 
 #if WITH_EDITOR

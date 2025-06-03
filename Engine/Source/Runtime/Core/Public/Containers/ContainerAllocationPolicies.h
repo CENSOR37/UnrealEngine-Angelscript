@@ -589,7 +589,7 @@ public:
 		/** Default constructor. */
 		ForElementType()
 		{
-			UE_STATIC_DEPRECATE(5.0, alignof(ElementType) > MinimumAlignment, "Using TAlignedHeapAllocator with an alignment lower than the element type's alignment - please update the alignment parameter");
+			static_assert(alignof(ElementType) <= MinimumAlignment, "Using TAlignedHeapAllocator with an alignment lower than the element type's alignment - please update the alignment parameter");
 		}
 
 		FORCEINLINE ElementType* GetAllocation() const
@@ -629,7 +629,7 @@ private:
 	using USizeType = std::make_unsigned_t<SizeType>;
 
 public:
-	enum { NeedsElementType = true };
+	enum { NeedsElementType = false };
 	enum { RequireRangeCheck = true };
 
 	class ForAnyElementType
@@ -814,9 +814,7 @@ public:
 	{
 	public:
 		/** Default constructor. */
-		ForElementType()
-		{
-		}
+		ForElementType() = default;
 
 		FORCEINLINE ElementType* GetAllocation() const
 		{
@@ -826,7 +824,7 @@ public:
 };
 
 // Define the ResizeAllocation functions with the regular allocator as exported to avoid bloat
-#if !IS_MERGEDMODULES
+#if !IS_MERGEDMODULES && !defined(UE_HEADER_UNITS)
 extern template CORE_API FORCENOINLINE void TSizedHeapAllocator<32, FMemory>::ForAnyElementType::ResizeAllocation(SizeType CurrentNum, SizeType NewMax, SIZE_T NumBytesPerElement);
 extern template CORE_API FORCENOINLINE void TSizedHeapAllocator<32, FMemory>::ForAnyElementType::ResizeAllocation(SizeType CurrentNum, SizeType NewMax, SIZE_T NumBytesPerElement, uint32 AlignmentOfElement);
 extern template CORE_API FORCENOINLINE void TSizedHeapAllocator<64, FMemory>::ForAnyElementType::ResizeAllocation(SizeType CurrentNum, SizeType NewMax, SIZE_T NumBytesPerElement);
@@ -1048,7 +1046,7 @@ public:
 		ForElementType()
 			: Data(GetInlineElements())
 		{
-			UE_STATIC_DEPRECATE(5.0, alignof(ElementType) > __STDCPP_DEFAULT_NEW_ALIGNMENT__, "TNonRelocatableInlineAllocator uses GMalloc's default alignment, which is lower than the element type's alignment - please consider a different approach");
+			static_assert(alignof(ElementType) <= __STDCPP_DEFAULT_NEW_ALIGNMENT__, "TNonRelocatableInlineAllocator uses GMalloc's default alignment, which is lower than the element type's alignment - please consider a different approach");
 		}
 
 		~ForElementType()
@@ -1276,7 +1274,7 @@ public:
 		FORCEINLINE SizeType CalculateSlackGrow(SizeType NewMax, SizeType CurrentMax, SIZE_T NumBytesPerElement) const
 		{
 			// Ensure the requested allocation will fit in the inline data area.
-			check(CurrentMax <= NumInlineElements);
+			check(NewMax <= NumInlineElements);
 			return NumInlineElements;
 		}
 

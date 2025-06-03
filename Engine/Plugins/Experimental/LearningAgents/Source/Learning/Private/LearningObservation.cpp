@@ -78,8 +78,8 @@ namespace UE::Learning::Observation
 
 	FSchemaElement FSchema::CreateContinuous(const FSchemaContinuousParameters Parameters, const FName Tag)
 	{
-		UE_LEARNING_CHECK(Parameters.Num >= 0);
-		UE_LEARNING_CHECK(Parameters.Scale >= 0.0f);
+		check(Parameters.Num >= 0);
+		check(Parameters.Scale >= 0.0f);
 
 		FContinuousData ElementData;
 		ElementData.Num = Parameters.Num;
@@ -94,11 +94,79 @@ namespace UE::Learning::Observation
 		return { Index, Generation };
 	}
 
+	FSchemaElement FSchema::CreateDiscreteExclusive(const FSchemaDiscreteExclusiveParameters Parameters, const FName Tag)
+	{
+		FDiscreteExclusiveData ElementData;
+		ElementData.Num = Parameters.Num;
+
+		const int32 Index = Types.Add(EType::DiscreteExclusive);
+		Tags.Add(Tag);
+		ObservationVectorSizes.Add(Parameters.Num);
+		EncodedVectorSizes.Add(Parameters.Num);
+		TypeDataIndices.Add(DiscreteExclusiveData.Add(ElementData));
+
+		return { Index, Generation };
+	}
+
+	FSchemaElement FSchema::CreateDiscreteInclusive(const FSchemaDiscreteInclusiveParameters Parameters, const FName Tag)
+	{
+		FDiscreteInclusiveData ElementData;
+		ElementData.Num = Parameters.Num;
+
+		const int32 Index = Types.Add(EType::DiscreteInclusive);
+		Tags.Add(Tag);
+		ObservationVectorSizes.Add(Parameters.Num);
+		EncodedVectorSizes.Add(Parameters.Num);
+		TypeDataIndices.Add(DiscreteInclusiveData.Add(ElementData));
+
+		return { Index, Generation };
+	}
+
+	FSchemaElement FSchema::CreateNamedDiscreteExclusive(const FSchemaNamedDiscreteExclusiveParameters Parameters, const FName Tag)
+	{
+		check(!Private::ContainsDuplicates(Parameters.ElementNames));
+
+		FNamedDiscreteExclusiveData ElementData;
+		ElementData.Num = Parameters.ElementNames.Num();
+		ElementData.ElementsOffset = SubElementObjects.Num();
+
+		SubElementNames.Append(Parameters.ElementNames);
+		for (int32 Idx = 0; Idx < ElementData.Num; Idx++) { SubElementObjects.Add(FSchemaElement()); }
+
+		const int32 Index = Types.Add(EType::NamedDiscreteExclusive);
+		Tags.Add(Tag);
+		ObservationVectorSizes.Add(Parameters.ElementNames.Num());
+		EncodedVectorSizes.Add(Parameters.ElementNames.Num());
+		TypeDataIndices.Add(NamedDiscreteExclusiveData.Add(ElementData));
+
+		return { Index, Generation };
+	}
+
+	FSchemaElement FSchema::CreateNamedDiscreteInclusive(const FSchemaNamedDiscreteInclusiveParameters Parameters, const FName Tag)
+	{
+		check(!Private::ContainsDuplicates(Parameters.ElementNames));
+
+		FNamedDiscreteInclusiveData ElementData;
+		ElementData.Num = Parameters.ElementNames.Num();
+		ElementData.ElementsOffset = SubElementObjects.Num();
+
+		SubElementNames.Append(Parameters.ElementNames);
+		for (int32 Idx = 0; Idx < ElementData.Num; Idx++) { SubElementObjects.Add(FSchemaElement()); }
+
+		const int32 Index = Types.Add(EType::NamedDiscreteInclusive);
+		Tags.Add(Tag);
+		ObservationVectorSizes.Add(Parameters.ElementNames.Num());
+		EncodedVectorSizes.Add(Parameters.ElementNames.Num());
+		TypeDataIndices.Add(NamedDiscreteInclusiveData.Add(ElementData));
+
+		return { Index, Generation };
+	}
+
 	FSchemaElement FSchema::CreateAnd(const FSchemaAndParameters Parameters, const FName Tag)
 	{
-		UE_LEARNING_CHECK(Parameters.Elements.Num() == Parameters.ElementNames.Num());
-		UE_LEARNING_CHECK(!Private::ContainsDuplicates(Parameters.ElementNames));
-		UE_LEARNING_CHECK(Private::CheckAllValid(*this, Parameters.Elements));
+		check(Parameters.Elements.Num() == Parameters.ElementNames.Num());
+		check(!Private::ContainsDuplicates(Parameters.ElementNames));
+		check(Private::CheckAllValid(*this, Parameters.Elements));
 
 		FAndData ElementData;
 		ElementData.Num = Parameters.Elements.Num();
@@ -118,9 +186,9 @@ namespace UE::Learning::Observation
 
 	FSchemaElement FSchema::CreateOrExclusive(const FSchemaOrExclusiveParameters Parameters, const FName Tag)
 	{
-		UE_LEARNING_CHECK(Parameters.Elements.Num() == Parameters.ElementNames.Num());
-		UE_LEARNING_CHECK(!Private::ContainsDuplicates(Parameters.ElementNames));
-		UE_LEARNING_CHECK(Private::CheckAllValid(*this, Parameters.Elements));
+		check(Parameters.Elements.Num() == Parameters.ElementNames.Num());
+		check(!Private::ContainsDuplicates(Parameters.ElementNames));
+		check(Private::CheckAllValid(*this, Parameters.Elements));
 
 		FOrExclusiveData ElementData;
 		ElementData.Num = Parameters.Elements.Num();
@@ -141,9 +209,9 @@ namespace UE::Learning::Observation
 
 	FSchemaElement FSchema::CreateOrInclusive(const FSchemaOrInclusiveParameters Parameters, const FName Tag)
 	{
-		UE_LEARNING_CHECK(Parameters.Elements.Num() == Parameters.ElementNames.Num());
-		UE_LEARNING_CHECK(!Private::ContainsDuplicates(Parameters.ElementNames));
-		UE_LEARNING_CHECK(Private::CheckAllValid(*this, Parameters.Elements));
+		check(Parameters.Elements.Num() == Parameters.ElementNames.Num());
+		check(!Private::ContainsDuplicates(Parameters.ElementNames));
+		check(Private::CheckAllValid(*this, Parameters.Elements));
 
 		FOrInclusiveData ElementData;
 		ElementData.Num = Parameters.Elements.Num();
@@ -166,8 +234,8 @@ namespace UE::Learning::Observation
 
 	FSchemaElement FSchema::CreateArray(const FSchemaArrayParameters Parameters, const FName Tag)
 	{
-		UE_LEARNING_CHECK(Parameters.Num >= 0);
-		UE_LEARNING_CHECK(IsValid(Parameters.Element));
+		check(Parameters.Num >= 0);
+		check(IsValid(Parameters.Element));
 
 		FArrayData ElementData;
 		ElementData.Num = Parameters.Num;
@@ -187,7 +255,7 @@ namespace UE::Learning::Observation
 
 	FSchemaElement FSchema::CreateSet(const FSchemaSetParameters Parameters, const FName Tag)
 	{
-		UE_LEARNING_CHECK(IsValid(Parameters.Element));
+		check(IsValid(Parameters.Element));
 
 		FSetData ElementData;
 		ElementData.MaxNum = Parameters.MaxNum;
@@ -210,7 +278,7 @@ namespace UE::Learning::Observation
 
 	FSchemaElement FSchema::CreateEncoding(const FSchemaEncodingParameters Parameters, const FName Tag)
 	{
-		UE_LEARNING_CHECK(IsValid(Parameters.Element));
+		check(IsValid(Parameters.Element));
 
 		FEncodingData ElementData;
 		ElementData.ElementIndex = SubElementObjects.Num();
@@ -237,31 +305,31 @@ namespace UE::Learning::Observation
 
 	EType FSchema::GetType(const FSchemaElement Element) const
 	{
-		UE_LEARNING_CHECK(IsValid(Element));
+		check(IsValid(Element));
 		return Types[Element.Index];
 	}
 
 	FName FSchema::GetTag(const FSchemaElement Element) const
 	{
-		UE_LEARNING_CHECK(IsValid(Element));
+		check(IsValid(Element));
 		return Tags[Element.Index];
 	}
 
 	int32 FSchema::GetObservationVectorSize(const FSchemaElement Element) const
 	{
-		UE_LEARNING_CHECK(IsValid(Element));
+		check(IsValid(Element));
 		return ObservationVectorSizes[Element.Index];
 	}
 
 	int32 FSchema::GetEncodedVectorSize(const FSchemaElement Element) const
 	{
-		UE_LEARNING_CHECK(IsValid(Element));
+		check(IsValid(Element));
 		return EncodedVectorSizes[Element.Index];
 	}
 
 	FSchemaContinuousParameters FSchema::GetContinuous(const FSchemaElement Element) const
 	{
-		UE_LEARNING_CHECK(IsValid(Element) && GetType(Element) == EType::Continuous);
+		check(IsValid(Element) && GetType(Element) == EType::Continuous);
 		const FContinuousData& ElementData = ContinuousData[TypeDataIndices[Element.Index]];
 
 		FSchemaContinuousParameters Parameters;
@@ -270,9 +338,49 @@ namespace UE::Learning::Observation
 		return Parameters;
 	}
 
+	FSchemaDiscreteExclusiveParameters FSchema::GetDiscreteExclusive(const FSchemaElement Element) const
+	{
+		check(IsValid(Element) && GetType(Element) == EType::DiscreteExclusive);
+		const FDiscreteExclusiveData& ElementData = DiscreteExclusiveData[TypeDataIndices[Element.Index]];
+
+		FSchemaDiscreteExclusiveParameters Parameters;
+		Parameters.Num = ElementData.Num;
+		return Parameters;
+	}
+
+	FSchemaDiscreteInclusiveParameters FSchema::GetDiscreteInclusive(const FSchemaElement Element) const
+	{
+		check(IsValid(Element) && GetType(Element) == EType::DiscreteInclusive);
+		const FDiscreteInclusiveData& ElementData = DiscreteInclusiveData[TypeDataIndices[Element.Index]];
+
+		FSchemaDiscreteInclusiveParameters Parameters;
+		Parameters.Num = ElementData.Num;
+		return Parameters;
+	}
+
+	FSchemaNamedDiscreteExclusiveParameters FSchema::GetNamedDiscreteExclusive(const FSchemaElement Element) const
+	{
+		check(IsValid(Element) && GetType(Element) == EType::NamedDiscreteExclusive);
+		const FNamedDiscreteExclusiveData& ElementData = NamedDiscreteExclusiveData[TypeDataIndices[Element.Index]];
+
+		FSchemaNamedDiscreteExclusiveParameters Parameters;
+		Parameters.ElementNames = TArrayView<const FName>(SubElementNames.GetData() + ElementData.ElementsOffset, ElementData.Num);
+		return Parameters;
+	}
+
+	FSchemaNamedDiscreteInclusiveParameters FSchema::GetNamedDiscreteInclusive(const FSchemaElement Element) const
+	{
+		check(IsValid(Element) && GetType(Element) == EType::NamedDiscreteInclusive);
+		const FNamedDiscreteInclusiveData& ElementData = NamedDiscreteInclusiveData[TypeDataIndices[Element.Index]];
+
+		FSchemaNamedDiscreteInclusiveParameters Parameters;
+		Parameters.ElementNames = TArrayView<const FName>(SubElementNames.GetData() + ElementData.ElementsOffset, ElementData.Num);
+		return Parameters;
+	}
+
 	FSchemaAndParameters FSchema::GetAnd(const FSchemaElement Element) const
 	{
-		UE_LEARNING_CHECK(IsValid(Element) && GetType(Element) == EType::And);
+		check(IsValid(Element) && GetType(Element) == EType::And);
 		const FAndData& ElementData = AndData[TypeDataIndices[Element.Index]];
 
 		FSchemaAndParameters Parameters;
@@ -283,7 +391,7 @@ namespace UE::Learning::Observation
 
 	FSchemaOrExclusiveParameters FSchema::GetOrExclusive(const FSchemaElement Element) const
 	{
-		UE_LEARNING_CHECK(IsValid(Element) && GetType(Element) == EType::OrExclusive);
+		check(IsValid(Element) && GetType(Element) == EType::OrExclusive);
 		const FOrExclusiveData& ElementData = OrExclusiveData[TypeDataIndices[Element.Index]];
 
 		FSchemaOrExclusiveParameters Parameters;
@@ -295,7 +403,7 @@ namespace UE::Learning::Observation
 
 	FSchemaOrInclusiveParameters FSchema::GetOrInclusive(const FSchemaElement Element) const
 	{
-		UE_LEARNING_CHECK(IsValid(Element) && GetType(Element) == EType::OrInclusive);
+		check(IsValid(Element) && GetType(Element) == EType::OrInclusive);
 		const FOrInclusiveData& ElementData = OrInclusiveData[TypeDataIndices[Element.Index]];
 
 		FSchemaOrInclusiveParameters Parameters;
@@ -309,7 +417,7 @@ namespace UE::Learning::Observation
 
 	FSchemaArrayParameters FSchema::GetArray(const FSchemaElement Element) const
 	{
-		UE_LEARNING_CHECK(IsValid(Element) && GetType(Element) == EType::Array);
+		check(IsValid(Element) && GetType(Element) == EType::Array);
 		const FArrayData& ElementData = ArrayData[TypeDataIndices[Element.Index]];
 
 		FSchemaArrayParameters Parameters;
@@ -320,7 +428,7 @@ namespace UE::Learning::Observation
 
 	FSchemaSetParameters FSchema::GetSet(const FSchemaElement Element) const
 	{
-		UE_LEARNING_CHECK(IsValid(Element) && GetType(Element) == EType::Set);
+		check(IsValid(Element) && GetType(Element) == EType::Set);
 		const FSetData& ElementData = SetData[TypeDataIndices[Element.Index]];
 
 		FSchemaSetParameters Parameters;
@@ -334,7 +442,7 @@ namespace UE::Learning::Observation
 
 	FSchemaEncodingParameters FSchema::GetEncoding(const FSchemaElement Element) const
 	{
-		UE_LEARNING_CHECK(IsValid(Element) && GetType(Element) == EType::Encoding);
+		check(IsValid(Element) && GetType(Element) == EType::Encoding);
 		const FEncodingData& ElementData = EncodingData[TypeDataIndices[Element.Index]];
 
 		FSchemaEncodingParameters Parameters;
@@ -359,6 +467,10 @@ namespace UE::Learning::Observation
 		TypeDataIndices.Empty();
 
 		ContinuousData.Empty();
+		DiscreteExclusiveData.Empty();
+		DiscreteInclusiveData.Empty();
+		NamedDiscreteExclusiveData.Empty();
+		NamedDiscreteInclusiveData.Empty();	
 		AndData.Empty();
 		OrExclusiveData.Empty();
 		OrInclusiveData.Empty();
@@ -386,6 +498,10 @@ namespace UE::Learning::Observation
 		TypeDataIndices.Reset();
 
 		ContinuousData.Reset();
+		DiscreteExclusiveData.Reset();
+		DiscreteInclusiveData.Reset();
+		NamedDiscreteExclusiveData.Reset();
+		NamedDiscreteInclusiveData.Reset();			
 		AndData.Reset();
 		OrExclusiveData.Reset();
 		OrInclusiveData.Reset();
@@ -407,6 +523,9 @@ namespace UE::Learning::Observation
 		ContinuousDataOffsets.Add(ContinuousValues.Num());
 		ContinuousDataNums.Add(0);
 
+		DiscreteDataOffsets.Add(DiscreteValues.Num());
+		DiscreteDataNums.Add(0);
+
 		SubElementDataOffsets.Add(SubElementObjects.Num());
 		SubElementDataNums.Add(0);
 
@@ -421,6 +540,9 @@ namespace UE::Learning::Observation
 		ContinuousDataOffsets.Add(ContinuousValues.Num());
 		ContinuousDataNums.Add(Parameters.Values.Num());
 
+		DiscreteDataOffsets.Add(DiscreteValues.Num());
+		DiscreteDataNums.Add(0);
+
 		SubElementDataOffsets.Add(SubElementObjects.Num());
 		SubElementDataNums.Add(0);
 
@@ -429,17 +551,100 @@ namespace UE::Learning::Observation
 		return { Index, Generation };
 	}
 
+	FObjectElement FObject::CreateDiscreteExclusive(const FObjectDiscreteExclusiveParameters Parameters, const FName Tag)
+	{
+		const int32 Index = Types.Add(EType::DiscreteExclusive);
+		Tags.Add(Tag);
+
+		ContinuousDataOffsets.Add(ContinuousValues.Num());
+		ContinuousDataNums.Add(0);
+
+		DiscreteDataOffsets.Add(DiscreteValues.Num());
+		DiscreteDataNums.Add(1);
+
+		SubElementDataOffsets.Add(SubElementObjects.Num());
+		SubElementDataNums.Add(0);
+
+		DiscreteValues.Add(Parameters.DiscreteIndex);
+
+		return { Index, Generation };
+	}
+
+	FObjectElement FObject::CreateDiscreteInclusive(const FObjectDiscreteInclusiveParameters Parameters, const FName Tag)
+	{
+		const int32 Index = Types.Add(EType::DiscreteInclusive);
+		Tags.Add(Tag);
+
+		ContinuousDataOffsets.Add(ContinuousValues.Num());
+		ContinuousDataNums.Add(0);
+
+		DiscreteDataOffsets.Add(DiscreteValues.Num());
+		DiscreteDataNums.Add(Parameters.DiscreteIndices.Num());
+
+		SubElementDataOffsets.Add(SubElementObjects.Num());
+		SubElementDataNums.Add(0);
+
+		DiscreteValues.Append(Parameters.DiscreteIndices);
+
+		return { Index, Generation };
+	}
+
+	FObjectElement FObject::CreateNamedDiscreteExclusive(const FObjectNamedDiscreteExclusiveParameters Parameters, const FName Tag)
+	{
+		const int32 Index = Types.Add(EType::NamedDiscreteExclusive);
+		Tags.Add(Tag);
+
+		ContinuousDataOffsets.Add(ContinuousValues.Num());
+		ContinuousDataNums.Add(0);
+
+		DiscreteDataOffsets.Add(DiscreteValues.Num());
+		DiscreteDataNums.Add(0);
+
+		SubElementDataOffsets.Add(SubElementObjects.Num());
+		SubElementDataNums.Add(1);
+
+		SubElementNames.Add(Parameters.ElementName);
+		SubElementObjects.Add(FObjectElement());
+
+		return { Index, Generation };
+	}
+
+	FObjectElement FObject::CreateNamedDiscreteInclusive(const FObjectNamedDiscreteInclusiveParameters Parameters, const FName Tag)
+	{
+		check(!Private::ContainsDuplicates(Parameters.ElementNames));
+
+		const int32 Index = Types.Add(EType::NamedDiscreteInclusive);
+		Tags.Add(Tag);
+
+		ContinuousDataOffsets.Add(ContinuousValues.Num());
+		ContinuousDataNums.Add(0);
+
+		DiscreteDataOffsets.Add(DiscreteValues.Num());
+		DiscreteDataNums.Add(0);
+
+		SubElementDataOffsets.Add(SubElementObjects.Num());
+		SubElementDataNums.Add(Parameters.ElementNames.Num());
+
+		SubElementNames.Append(Parameters.ElementNames);
+		for (int32 Idx = 0; Idx < Parameters.ElementNames.Num(); Idx++) { SubElementObjects.Add(FObjectElement()); }
+
+		return { Index, Generation };
+	}
+
 	FObjectElement FObject::CreateAnd(const FObjectAndParameters Parameters, const FName Tag)
 	{
-		UE_LEARNING_CHECK(Parameters.Elements.Num() == Parameters.ElementNames.Num());
-		UE_LEARNING_CHECK(!Private::ContainsDuplicates(Parameters.ElementNames));
-		UE_LEARNING_CHECK(Private::CheckAllValid(*this, Parameters.Elements));
+		check(Parameters.Elements.Num() == Parameters.ElementNames.Num());
+		check(!Private::ContainsDuplicates(Parameters.ElementNames));
+		check(Private::CheckAllValid(*this, Parameters.Elements));
 
 		const int32 Index = Types.Add(EType::And);
 		Tags.Add(Tag);
 
 		ContinuousDataOffsets.Add(ContinuousValues.Num());
 		ContinuousDataNums.Add(0);
+
+		DiscreteDataOffsets.Add(DiscreteValues.Num());
+		DiscreteDataNums.Add(0);
 
 		SubElementDataOffsets.Add(SubElementObjects.Num());
 		SubElementDataNums.Add(Parameters.Elements.Num());
@@ -452,13 +657,16 @@ namespace UE::Learning::Observation
 
 	FObjectElement FObject::CreateOrExclusive(const FObjectOrExclusiveParameters Parameters, const FName Tag)
 	{
-		UE_LEARNING_CHECK(IsValid(Parameters.Element));
+		check(IsValid(Parameters.Element));
 
 		const int32 Index = Types.Add(EType::OrExclusive);
 		Tags.Add(Tag);
 
 		ContinuousDataOffsets.Add(ContinuousValues.Num());
 		ContinuousDataNums.Add(0);
+
+		DiscreteDataOffsets.Add(DiscreteValues.Num());
+		DiscreteDataNums.Add(0);
 
 		SubElementDataOffsets.Add(SubElementObjects.Num());
 		SubElementDataNums.Add(1);
@@ -471,15 +679,18 @@ namespace UE::Learning::Observation
 
 	FObjectElement FObject::CreateOrInclusive(const FObjectOrInclusiveParameters Parameters, const FName Tag)
 	{
-		UE_LEARNING_CHECK(Parameters.Elements.Num() == Parameters.ElementNames.Num());
-		UE_LEARNING_CHECK(!Private::ContainsDuplicates(Parameters.ElementNames));
-		UE_LEARNING_CHECK(Private::CheckAllValid(*this, Parameters.Elements));
+		check(Parameters.Elements.Num() == Parameters.ElementNames.Num());
+		check(!Private::ContainsDuplicates(Parameters.ElementNames));
+		check(Private::CheckAllValid(*this, Parameters.Elements));
 
 		const int32 Index = Types.Add(EType::OrInclusive);
 		Tags.Add(Tag);
 
 		ContinuousDataOffsets.Add(ContinuousValues.Num());
 		ContinuousDataNums.Add(0);
+
+		DiscreteDataOffsets.Add(DiscreteValues.Num());
+		DiscreteDataNums.Add(0);
 
 		SubElementDataOffsets.Add(SubElementObjects.Num());
 		SubElementDataNums.Add(Parameters.Elements.Num());
@@ -492,13 +703,16 @@ namespace UE::Learning::Observation
 
 	FObjectElement FObject::CreateArray(const FObjectArrayParameters Parameters, const FName Tag)
 	{
-		UE_LEARNING_CHECK(Private::CheckAllValid(*this, Parameters.Elements));
+		check(Private::CheckAllValid(*this, Parameters.Elements));
 
 		const int32 Index = Types.Add(EType::Array);
 		Tags.Add(Tag);
 
 		ContinuousDataOffsets.Add(ContinuousValues.Num());
 		ContinuousDataNums.Add(0);
+
+		DiscreteDataOffsets.Add(DiscreteValues.Num());
+		DiscreteDataNums.Add(0);
 
 		SubElementDataOffsets.Add(SubElementObjects.Num());
 		SubElementDataNums.Add(Parameters.Elements.Num());
@@ -514,13 +728,16 @@ namespace UE::Learning::Observation
 
 	FObjectElement FObject::CreateSet(const FObjectSetParameters Parameters, const FName Tag)
 	{
-		UE_LEARNING_CHECK(Private::CheckAllValid(*this, Parameters.Elements));
+		check(Private::CheckAllValid(*this, Parameters.Elements));
 
 		const int32 Index = Types.Add(EType::Set);
 		Tags.Add(Tag);
 
 		ContinuousDataOffsets.Add(ContinuousValues.Num());
 		ContinuousDataNums.Add(0);
+
+		DiscreteDataOffsets.Add(DiscreteValues.Num());
+		DiscreteDataNums.Add(0);
 
 		SubElementDataOffsets.Add(SubElementObjects.Num());
 		SubElementDataNums.Add(Parameters.Elements.Num());
@@ -536,13 +753,16 @@ namespace UE::Learning::Observation
 
 	FObjectElement FObject::CreateEncoding(const FObjectEncodingParameters Parameters, const FName Tag)
 	{
-		UE_LEARNING_CHECK(IsValid(Parameters.Element));
+		check(IsValid(Parameters.Element));
 
 		const int32 Index = Types.Add(EType::Encoding);
 		Tags.Add(Tag);
 
 		ContinuousDataOffsets.Add(ContinuousValues.Num());
 		ContinuousDataNums.Add(0);
+
+		DiscreteDataOffsets.Add(DiscreteValues.Num());
+		DiscreteDataNums.Add(0);
 
 		SubElementDataOffsets.Add(SubElementObjects.Num());
 		SubElementDataNums.Add(1);
@@ -560,28 +780,64 @@ namespace UE::Learning::Observation
 
 	EType FObject::GetType(const FObjectElement Element) const
 	{
-		UE_LEARNING_CHECK(IsValid(Element));
+		check(IsValid(Element));
 		return Types[Element.Index];
 	}
 
 	FName FObject::GetTag(const FObjectElement Element) const
 	{
-		UE_LEARNING_CHECK(IsValid(Element));
+		check(IsValid(Element));
 		return Tags[Element.Index];
 	}
 
 	FObjectContinuousParameters FObject::GetContinuous(const FObjectElement Element) const
 	{
-		UE_LEARNING_CHECK(IsValid(Element) && GetType(Element) == EType::Continuous);
+		check(IsValid(Element) && GetType(Element) == EType::Continuous);
 
 		FObjectContinuousParameters Parameters;
 		Parameters.Values = TArrayView<const float>(ContinuousValues.GetData() + ContinuousDataOffsets[Element.Index], ContinuousDataNums[Element.Index]);
 		return Parameters;
 	}
 
+	FObjectDiscreteExclusiveParameters FObject::GetDiscreteExclusive(const FObjectElement Element) const
+	{
+		check(IsValid(Element) && GetType(Element) == EType::DiscreteExclusive);
+
+		FObjectDiscreteExclusiveParameters Parameters;
+		Parameters.DiscreteIndex = DiscreteValues[DiscreteDataOffsets[Element.Index]];
+		return Parameters;
+	}
+
+	FObjectDiscreteInclusiveParameters FObject::GetDiscreteInclusive(const FObjectElement Element) const
+	{
+		check(IsValid(Element) && GetType(Element) == EType::DiscreteInclusive);
+
+		FObjectDiscreteInclusiveParameters Parameters;
+		Parameters.DiscreteIndices = TArrayView<const int32>(DiscreteValues.GetData() + DiscreteDataOffsets[Element.Index], DiscreteDataNums[Element.Index]);
+		return Parameters;
+	}
+
+	FObjectNamedDiscreteExclusiveParameters FObject::GetNamedDiscreteExclusive(const FObjectElement Element) const
+	{
+		check(IsValid(Element) && GetType(Element) == EType::NamedDiscreteExclusive);
+
+		FObjectNamedDiscreteExclusiveParameters Parameters;
+		Parameters.ElementName = SubElementNames[SubElementDataOffsets[Element.Index]];
+		return Parameters;
+	}
+
+	FObjectNamedDiscreteInclusiveParameters FObject::GetNamedDiscreteInclusive(const FObjectElement Element) const
+	{
+		check(IsValid(Element) && GetType(Element) == EType::NamedDiscreteInclusive);
+
+		FObjectNamedDiscreteInclusiveParameters Parameters;
+		Parameters.ElementNames = TArrayView<const FName>(SubElementNames.GetData() + SubElementDataOffsets[Element.Index], SubElementDataNums[Element.Index]);
+		return Parameters;
+	}
+
 	FObjectAndParameters FObject::GetAnd(const FObjectElement Element) const
 	{
-		UE_LEARNING_CHECK(IsValid(Element) && GetType(Element) == EType::And);
+		check(IsValid(Element) && GetType(Element) == EType::And);
 
 		FObjectAndParameters Parameters;
 		Parameters.ElementNames = TArrayView<const FName>(SubElementNames.GetData() + SubElementDataOffsets[Element.Index], SubElementDataNums[Element.Index]);
@@ -591,7 +847,7 @@ namespace UE::Learning::Observation
 
 	FObjectOrExclusiveParameters FObject::GetOrExclusive(const FObjectElement Element) const
 	{
-		UE_LEARNING_CHECK(IsValid(Element) && GetType(Element) == EType::OrExclusive);
+		check(IsValid(Element) && GetType(Element) == EType::OrExclusive);
 
 		FObjectOrExclusiveParameters Parameters;
 		Parameters.ElementName = SubElementNames[SubElementDataOffsets[Element.Index]];
@@ -601,7 +857,7 @@ namespace UE::Learning::Observation
 
 	FObjectOrInclusiveParameters FObject::GetOrInclusive(const FObjectElement Element) const
 	{
-		UE_LEARNING_CHECK(IsValid(Element) && GetType(Element) == EType::OrInclusive);
+		check(IsValid(Element) && GetType(Element) == EType::OrInclusive);
 
 		FObjectOrInclusiveParameters Parameters;
 		Parameters.ElementNames = TArrayView<const FName>(SubElementNames.GetData() + SubElementDataOffsets[Element.Index], SubElementDataNums[Element.Index]);
@@ -611,7 +867,7 @@ namespace UE::Learning::Observation
 
 	FObjectArrayParameters FObject::GetArray(const FObjectElement Element) const
 	{
-		UE_LEARNING_CHECK(IsValid(Element) && GetType(Element) == EType::Array);
+		check(IsValid(Element) && GetType(Element) == EType::Array);
 
 		FObjectArrayParameters Parameters;
 		Parameters.Elements = TArrayView<const FObjectElement>(SubElementObjects.GetData() + SubElementDataOffsets[Element.Index], SubElementDataNums[Element.Index]);
@@ -620,7 +876,7 @@ namespace UE::Learning::Observation
 
 	FObjectSetParameters FObject::GetSet(const FObjectElement Element) const
 	{
-		UE_LEARNING_CHECK(IsValid(Element) && GetType(Element) == EType::Set);
+		check(IsValid(Element) && GetType(Element) == EType::Set);
 
 		FObjectSetParameters Parameters;
 		Parameters.Elements = TArrayView<const FObjectElement>(SubElementObjects.GetData() + SubElementDataOffsets[Element.Index], SubElementDataNums[Element.Index]);
@@ -629,7 +885,7 @@ namespace UE::Learning::Observation
 
 	FObjectEncodingParameters FObject::GetEncoding(const FObjectElement Element) const
 	{
-		UE_LEARNING_CHECK(IsValid(Element) && GetType(Element) == EType::Encoding);
+		check(IsValid(Element) && GetType(Element) == EType::Encoding);
 
 		FObjectEncodingParameters Parameters;
 		Parameters.Element = SubElementObjects[SubElementDataOffsets[Element.Index]];
@@ -649,10 +905,14 @@ namespace UE::Learning::Observation
 		ContinuousDataOffsets.Empty();
 		ContinuousDataNums.Empty();
 
+		DiscreteDataOffsets.Reset();
+		DiscreteDataNums.Reset();
+
 		SubElementDataOffsets.Empty();
 		SubElementDataNums.Empty();
 
 		ContinuousValues.Empty();
+		DiscreteValues.Empty();
 		SubElementNames.Empty();
 		SubElementObjects.Empty();
 
@@ -672,10 +932,14 @@ namespace UE::Learning::Observation
 		ContinuousDataOffsets.Reset();
 		ContinuousDataNums.Reset();
 
+		DiscreteDataOffsets.Reset();
+		DiscreteDataNums.Reset();
+
 		SubElementDataOffsets.Reset();
 		SubElementDataNums.Reset();
 
 		ContinuousValues.Reset();
+		DiscreteValues.Reset();
 		SubElementNames.Reset();
 		SubElementObjects.Reset();
 
@@ -691,7 +955,8 @@ namespace UE::Learning::Observation
 			case EEncodingActivationFunction::ReLU: return NNE::RuntimeBasic::FModelBuilder::EActivationFunction::ReLU;
 			case EEncodingActivationFunction::ELU: return NNE::RuntimeBasic::FModelBuilder::EActivationFunction::ELU;
 			case EEncodingActivationFunction::TanH: return NNE::RuntimeBasic::FModelBuilder::EActivationFunction::TanH;
-			default: UE_LEARNING_NOT_IMPLEMENTED(); return NNE::RuntimeBasic::FModelBuilder::EActivationFunction::ReLU;
+			case EEncodingActivationFunction::GELU: return NNE::RuntimeBasic::FModelBuilder::EActivationFunction::GELU;
+			default: checkNoEntry(); return NNE::RuntimeBasic::FModelBuilder::EActivationFunction::ReLU;
 			}
 		}
 
@@ -712,6 +977,24 @@ namespace UE::Learning::Observation
 		static inline int32 HashCombine(const TArrayView<const int32> Hashes)
 		{
 			return (int32)CityHash32((const char*)Hashes.GetData(), Hashes.Num() * Hashes.GetTypeSize());
+		}
+
+		static inline int32 HashElements(
+			const FSchema& Schema,
+			const TArrayView<const FName> SchemaElementNames,
+			const int32 Salt)
+		{
+			// Note: Here we xor all entries together. 
+			// This makes the hash in invariant to the ordering of names which is actually what we want 
+			// since this array is representing a set-like structure and it is fine to pass elements in a different order.
+
+			int32 Hash = 0x5592716a;
+			for (int32 SchemaElementIdx = 0; SchemaElementIdx < SchemaElementNames.Num(); SchemaElementIdx++)
+			{
+				Hash ^= HashFNameStable(SchemaElementNames[SchemaElementIdx]);
+			}
+
+			return Hash;
 		}
 
 		static inline int32 HashElements(
@@ -740,7 +1023,7 @@ namespace UE::Learning::Observation
 		const FSchemaElement SchemaElement,
 		const int32 Salt)
 	{
-		UE_LEARNING_CHECK(Schema.IsValid(SchemaElement));
+		check(Schema.IsValid(SchemaElement));
 		const EType SchemaElementType = Schema.GetType(SchemaElement);
 
 		const int32 Hash = Private::HashCombine({ Salt, Private::HashInt((int32)SchemaElementType) });
@@ -750,6 +1033,21 @@ namespace UE::Learning::Observation
 		case EType::Null: return Hash;
 
 		case EType::Continuous: return Private::HashCombine({ Hash, Private::HashInt(Schema.GetContinuous(SchemaElement).Num) });
+
+		case EType::DiscreteExclusive: return Private::HashCombine({ Hash, Private::HashInt(Schema.GetDiscreteExclusive(SchemaElement).Num) });
+		case EType::DiscreteInclusive: return Private::HashCombine({ Hash, Private::HashInt(Schema.GetDiscreteInclusive(SchemaElement).Num) });
+
+		case EType::NamedDiscreteExclusive:
+		{
+			const FSchemaNamedDiscreteExclusiveParameters Parameters = Schema.GetNamedDiscreteExclusive(SchemaElement);
+			return Private::HashCombine({ Hash, Private::HashElements(Schema, Parameters.ElementNames, Salt) });
+		}
+
+		case EType::NamedDiscreteInclusive:
+		{
+			const FSchemaNamedDiscreteInclusiveParameters Parameters = Schema.GetNamedDiscreteInclusive(SchemaElement);
+			return Private::HashCombine({ Hash, Private::HashElements(Schema, Parameters.ElementNames, Salt) });
+		}
 
 		case EType::And:
 		{
@@ -789,7 +1087,7 @@ namespace UE::Learning::Observation
 
 		default:
 		{
-			UE_LEARNING_NOT_IMPLEMENTED();
+			checkNoEntry();
 			return 0;
 		}
 
@@ -802,8 +1100,8 @@ namespace UE::Learning::Observation
 		const FSchema& SchemaB,
 		const FSchemaElement SchemaElementB)
 	{
-		UE_LEARNING_CHECK(SchemaA.IsValid(SchemaElementA));
-		UE_LEARNING_CHECK(SchemaB.IsValid(SchemaElementB));
+		check(SchemaA.IsValid(SchemaElementA));
+		check(SchemaB.IsValid(SchemaElementB));
 
 		const EType SchemaElementTypeA = SchemaA.GetType(SchemaElementA);
 		const EType SchemaElementTypeB = SchemaB.GetType(SchemaElementB);
@@ -823,11 +1121,46 @@ namespace UE::Learning::Observation
 		case EType::Null: return true;
 
 		case EType::Continuous: return SchemaA.GetContinuous(SchemaElementA).Num == SchemaB.GetContinuous(SchemaElementB).Num;
+		
+		case EType::DiscreteExclusive: return SchemaA.GetDiscreteExclusive(SchemaElementA).Num == SchemaB.GetDiscreteExclusive(SchemaElementB).Num;
+		case EType::DiscreteInclusive: return SchemaA.GetDiscreteInclusive(SchemaElementA).Num == SchemaB.GetDiscreteInclusive(SchemaElementB).Num;
+
+		case EType::NamedDiscreteExclusive:
+		{
+			const FSchemaNamedDiscreteExclusiveParameters ParametersA = SchemaA.GetNamedDiscreteExclusive(SchemaElementA);
+			const FSchemaNamedDiscreteExclusiveParameters ParametersB = SchemaB.GetNamedDiscreteExclusive(SchemaElementB);
+
+			if (ParametersA.ElementNames.Num() != ParametersB.ElementNames.Num()) { return false; }
+
+			for (int32 SchemaElementAIdx = 0; SchemaElementAIdx < ParametersA.ElementNames.Num(); SchemaElementAIdx++)
+			{
+				const int32 SchemaElementBIdx = ParametersB.ElementNames.Find(ParametersA.ElementNames[SchemaElementAIdx]);
+				if (SchemaElementBIdx == INDEX_NONE) { return false; }
+			}
+
+			return true;
+		}
+
+		case EType::NamedDiscreteInclusive:
+		{
+			const FSchemaNamedDiscreteInclusiveParameters ParametersA = SchemaA.GetNamedDiscreteInclusive(SchemaElementA);
+			const FSchemaNamedDiscreteInclusiveParameters ParametersB = SchemaB.GetNamedDiscreteInclusive(SchemaElementB);
+
+			if (ParametersA.ElementNames.Num() != ParametersB.ElementNames.Num()) { return false; }
+
+			for (int32 SchemaElementAIdx = 0; SchemaElementAIdx < ParametersA.ElementNames.Num(); SchemaElementAIdx++)
+			{
+				const int32 SchemaElementBIdx = ParametersB.ElementNames.Find(ParametersA.ElementNames[SchemaElementAIdx]);
+				if (SchemaElementBIdx == INDEX_NONE) { return false; }
+			}
+
+			return true;
+		}
 
 		case EType::And:
 		{
 			const FSchemaAndParameters ParametersA = SchemaA.GetAnd(SchemaElementA);
-			const FSchemaAndParameters ParametersB = SchemaA.GetAnd(SchemaElementB);
+			const FSchemaAndParameters ParametersB = SchemaB.GetAnd(SchemaElementB);
 
 			if (ParametersA.Elements.Num() != ParametersB.Elements.Num()) { return false; }
 
@@ -844,7 +1177,7 @@ namespace UE::Learning::Observation
 		case EType::OrExclusive:
 		{
 			const FSchemaOrExclusiveParameters ParametersA = SchemaA.GetOrExclusive(SchemaElementA);
-			const FSchemaOrExclusiveParameters ParametersB = SchemaA.GetOrExclusive(SchemaElementB);
+			const FSchemaOrExclusiveParameters ParametersB = SchemaB.GetOrExclusive(SchemaElementB);
 
 			if (ParametersA.Elements.Num() != ParametersB.Elements.Num()) { return false; }
 
@@ -861,7 +1194,7 @@ namespace UE::Learning::Observation
 		case EType::OrInclusive:
 		{
 			const FSchemaOrInclusiveParameters ParametersA = SchemaA.GetOrInclusive(SchemaElementA);
-			const FSchemaOrInclusiveParameters ParametersB = SchemaA.GetOrInclusive(SchemaElementB);
+			const FSchemaOrInclusiveParameters ParametersB = SchemaB.GetOrInclusive(SchemaElementB);
 
 			if (ParametersA.Elements.Num() != ParametersB.Elements.Num()) { return false; }
 
@@ -878,7 +1211,7 @@ namespace UE::Learning::Observation
 		case EType::Array:
 		{
 			const FSchemaArrayParameters ParametersA = SchemaA.GetArray(SchemaElementA);
-			const FSchemaArrayParameters ParametersB = SchemaA.GetArray (SchemaElementB);
+			const FSchemaArrayParameters ParametersB = SchemaB.GetArray(SchemaElementB);
 
 			return (ParametersA.Num == ParametersB.Num) && AreSchemaObjectsCompatible(SchemaA, ParametersA.Element, SchemaB, ParametersB.Element);
 		}
@@ -886,20 +1219,20 @@ namespace UE::Learning::Observation
 		case EType::Set:
 		{
 			const FSchemaSetParameters ParametersA = SchemaA.GetSet(SchemaElementA);
-			const FSchemaSetParameters ParametersB = SchemaA.GetSet(SchemaElementB);
+			const FSchemaSetParameters ParametersB = SchemaB.GetSet(SchemaElementB);
 
 			return (ParametersA.MaxNum == ParametersB.MaxNum) && AreSchemaObjectsCompatible(SchemaA, ParametersA.Element, SchemaB, ParametersB.Element);
 		}
 
 		case EType::Encoding:
 		{
-			UE_LEARNING_CHECKF(false, TEXT("Encoding elements should always be forwarded..."));
+			checkf(false, TEXT("Encoding elements should always be forwarded..."));
 			return false;
 		}
 
 		default:
 		{
-			UE_LEARNING_NOT_IMPLEMENTED();
+			checkNoEntry();
 			return false;
 		}
 
@@ -929,8 +1262,52 @@ namespace UE::Learning::Observation
 
 			OutElement = Builder.MakeDenormalize(
 				ValueNum,
-				Builder.MakeWeightsZero(ValueNum),
-				Builder.MakeWeightsConstant(ValueNum, 1.0f));
+				Builder.MakeValuesZero(ValueNum),
+				Builder.MakeValuesOne(ValueNum));
+			break;
+		}
+
+		case EType::DiscreteExclusive:
+		{
+			const int32 ValueNum = Schema.GetDiscreteExclusive(SchemaElement).Num;
+
+			OutElement = Builder.MakeDenormalize(
+				ValueNum,
+				Builder.MakeValuesZero(ValueNum),
+				Builder.MakeValuesOne(ValueNum));
+			break;
+		}
+
+		case EType::DiscreteInclusive:
+		{
+			const int32 ValueNum = Schema.GetDiscreteInclusive(SchemaElement).Num;
+
+			OutElement = Builder.MakeDenormalize(
+				ValueNum,
+				Builder.MakeValuesZero(ValueNum),
+				Builder.MakeValuesOne(ValueNum));
+			break;
+		}
+
+		case EType::NamedDiscreteExclusive:
+		{
+			const int32 ValueNum = Schema.GetNamedDiscreteExclusive(SchemaElement).ElementNames.Num();
+
+			OutElement = Builder.MakeDenormalize(
+				ValueNum,
+				Builder.MakeValuesZero(ValueNum),
+				Builder.MakeValuesOne(ValueNum));
+			break;
+		}
+
+		case EType::NamedDiscreteInclusive:
+		{
+			const int32 ValueNum = Schema.GetNamedDiscreteInclusive(SchemaElement).ElementNames.Num();
+
+			OutElement = Builder.MakeDenormalize(
+				ValueNum,
+				Builder.MakeValuesZero(ValueNum),
+				Builder.MakeValuesOne(ValueNum));
 			break;
 		}
 
@@ -965,14 +1342,22 @@ namespace UE::Learning::Observation
 				NNE::RuntimeBasic::FModelBuilderElement BuilderSubElement;
 				MakeEncoderNetworkModelBuilderElementFromSchema(BuilderSubElement, Builder, Schema, SubElement, NetworkSettings);
 				BuilderSubLayers.Emplace(BuilderSubElement);
-				if (NetworkSettings.bUseCompressedLinearLayers)
+
+				NNE::RuntimeBasic::FModelBuilder::FLinearLayerSettings LinearLayerSettings;
+				LinearLayerSettings.Type = NetworkSettings.bUseCompressedLinearLayers ?
+					NNE::RuntimeBasic::FModelBuilder::ELinearLayerType::Compressed :
+					NNE::RuntimeBasic::FModelBuilder::ELinearLayerType::Normal;
+
+				switch (NetworkSettings.WeightInitialization)
 				{
-					BuilderEncoders.Emplace(Builder.MakeCompressedLinearWithRandomKaimingWeights(SubElementEncodedSize, Parameters.EncodingSize));
+				case EWeightInitialization::KaimingGaussian: LinearLayerSettings.WeightInitializationSettings.Type = 
+					NNE::RuntimeBasic::FModelBuilder::EWeightInitializationType::KaimingGaussian; break;
+				case EWeightInitialization::KaimingUniform: LinearLayerSettings.WeightInitializationSettings.Type =
+					NNE::RuntimeBasic::FModelBuilder::EWeightInitializationType::KaimingUniform; break;
+				default: checkNoEntry();
 				}
-				else
-				{
-					BuilderEncoders.Emplace(Builder.MakeLinearWithRandomKaimingWeights(SubElementEncodedSize, Parameters.EncodingSize));
-				}
+
+				BuilderEncoders.Emplace(Builder.MakeLinearLayer(SubElementEncodedSize, Parameters.EncodingSize, LinearLayerSettings));
 			}
 
 			OutElement = Builder.MakeAggregateOrExclusive(Parameters.EncodingSize, BuilderSubLayers, BuilderEncoders);
@@ -996,18 +1381,24 @@ namespace UE::Learning::Observation
 				NNE::RuntimeBasic::FModelBuilderElement BuilderSubElement;
 				MakeEncoderNetworkModelBuilderElementFromSchema(BuilderSubElement, Builder, Schema, SubElement, NetworkSettings);
 				BuilderSubLayers.Emplace(BuilderSubElement);
-				if (NetworkSettings.bUseCompressedLinearLayers)
+
+				NNE::RuntimeBasic::FModelBuilder::FLinearLayerSettings LinearLayerSettings;
+				LinearLayerSettings.Type = NetworkSettings.bUseCompressedLinearLayers ?
+					NNE::RuntimeBasic::FModelBuilder::ELinearLayerType::Compressed :
+					NNE::RuntimeBasic::FModelBuilder::ELinearLayerType::Normal;
+
+				switch (NetworkSettings.WeightInitialization)
 				{
-					BuilderQueryLayers.Emplace(Builder.MakeCompressedLinearWithRandomKaimingWeights(SubElementEncodedSize, Parameters.AttentionHeadNum * Parameters.AttentionEncodingSize));
-					BuilderKeyLayers.Emplace(Builder.MakeCompressedLinearWithRandomKaimingWeights(SubElementEncodedSize, Parameters.AttentionHeadNum * Parameters.AttentionEncodingSize));
-					BuilderValueLayers.Emplace(Builder.MakeCompressedLinearWithRandomKaimingWeights(SubElementEncodedSize, Parameters.AttentionHeadNum * Parameters.ValueEncodingSize));
+				case EWeightInitialization::KaimingGaussian: LinearLayerSettings.WeightInitializationSettings.Type = 
+					NNE::RuntimeBasic::FModelBuilder::EWeightInitializationType::KaimingGaussian; break;
+				case EWeightInitialization::KaimingUniform: LinearLayerSettings.WeightInitializationSettings.Type =
+					NNE::RuntimeBasic::FModelBuilder::EWeightInitializationType::KaimingUniform; break;
+				default: checkNoEntry();
 				}
-				else
-				{
-					BuilderQueryLayers.Emplace(Builder.MakeLinearWithRandomKaimingWeights(SubElementEncodedSize, Parameters.AttentionHeadNum * Parameters.AttentionEncodingSize));
-					BuilderKeyLayers.Emplace(Builder.MakeLinearWithRandomKaimingWeights(SubElementEncodedSize, Parameters.AttentionHeadNum * Parameters.AttentionEncodingSize));
-					BuilderValueLayers.Emplace(Builder.MakeLinearWithRandomKaimingWeights(SubElementEncodedSize, Parameters.AttentionHeadNum * Parameters.ValueEncodingSize));
-				}
+
+				BuilderQueryLayers.Emplace(Builder.MakeLinearLayer(SubElementEncodedSize, Parameters.AttentionHeadNum * Parameters.AttentionEncodingSize, LinearLayerSettings));
+				BuilderKeyLayers.Emplace(Builder.MakeLinearLayer(SubElementEncodedSize, Parameters.AttentionHeadNum * Parameters.AttentionEncodingSize, LinearLayerSettings));
+				BuilderValueLayers.Emplace(Builder.MakeLinearLayer(SubElementEncodedSize, Parameters.AttentionHeadNum * Parameters.ValueEncodingSize, LinearLayerSettings));
 			}
 
 			OutElement = Builder.MakeAggregateOrInclusive(
@@ -1041,30 +1432,29 @@ namespace UE::Learning::Observation
 			NNE::RuntimeBasic::FModelBuilderElement BuilderSubElement;
 			MakeEncoderNetworkModelBuilderElementFromSchema(BuilderSubElement, Builder, Schema, Parameters.Element, NetworkSettings);
 
-			if (NetworkSettings.bUseCompressedLinearLayers)
+			NNE::RuntimeBasic::FModelBuilder::FLinearLayerSettings LinearLayerSettings;
+			LinearLayerSettings.Type = NetworkSettings.bUseCompressedLinearLayers ?
+				NNE::RuntimeBasic::FModelBuilder::ELinearLayerType::Compressed :
+				NNE::RuntimeBasic::FModelBuilder::ELinearLayerType::Normal;
+
+			switch (NetworkSettings.WeightInitialization)
 			{
-				OutElement = Builder.MakeAggregateSet(
-					Parameters.MaxNum,
-					Parameters.ValueEncodingSize,
-					Parameters.AttentionEncodingSize,
-					Parameters.AttentionHeadNum,
-					BuilderSubElement,
-					Builder.MakeCompressedLinearWithRandomKaimingWeights(SubElementEncodedSize, Parameters.AttentionHeadNum * Parameters.AttentionEncodingSize),
-					Builder.MakeCompressedLinearWithRandomKaimingWeights(SubElementEncodedSize, Parameters.AttentionHeadNum * Parameters.AttentionEncodingSize),
-					Builder.MakeCompressedLinearWithRandomKaimingWeights(SubElementEncodedSize, Parameters.AttentionHeadNum * Parameters.ValueEncodingSize));
+			case EWeightInitialization::KaimingGaussian: LinearLayerSettings.WeightInitializationSettings.Type = 
+				NNE::RuntimeBasic::FModelBuilder::EWeightInitializationType::KaimingGaussian; break;
+			case EWeightInitialization::KaimingUniform: LinearLayerSettings.WeightInitializationSettings.Type =
+				NNE::RuntimeBasic::FModelBuilder::EWeightInitializationType::KaimingUniform; break;
+			default: checkNoEntry();
 			}
-			else
-			{
-				OutElement = Builder.MakeAggregateSet(
-					Parameters.MaxNum,
-					Parameters.ValueEncodingSize,
-					Parameters.AttentionEncodingSize,
-					Parameters.AttentionHeadNum,
-					BuilderSubElement,
-					Builder.MakeLinearWithRandomKaimingWeights(SubElementEncodedSize, Parameters.AttentionHeadNum * Parameters.AttentionEncodingSize),
-					Builder.MakeLinearWithRandomKaimingWeights(SubElementEncodedSize, Parameters.AttentionHeadNum * Parameters.AttentionEncodingSize),
-					Builder.MakeLinearWithRandomKaimingWeights(SubElementEncodedSize, Parameters.AttentionHeadNum * Parameters.ValueEncodingSize));
-			}
+
+			OutElement = Builder.MakeAggregateSet(
+				Parameters.MaxNum,
+				Parameters.ValueEncodingSize,
+				Parameters.AttentionEncodingSize,
+				Parameters.AttentionHeadNum,
+				BuilderSubElement,
+				Builder.MakeLinearLayer(SubElementEncodedSize, Parameters.AttentionHeadNum * Parameters.AttentionEncodingSize, LinearLayerSettings),
+				Builder.MakeLinearLayer(SubElementEncodedSize, Parameters.AttentionHeadNum * Parameters.AttentionEncodingSize, LinearLayerSettings),
+				Builder.MakeLinearLayer(SubElementEncodedSize, Parameters.AttentionHeadNum * Parameters.ValueEncodingSize, LinearLayerSettings));
 
 			break;
 		}
@@ -1078,47 +1468,46 @@ namespace UE::Learning::Observation
 			NNE::RuntimeBasic::FModelBuilderElement BuilderSubElement;
 			MakeEncoderNetworkModelBuilderElementFromSchema(BuilderSubElement, Builder, Schema, Parameters.Element, NetworkSettings);
 
-			if (NetworkSettings.bUseCompressedLinearLayers)
+			NNE::RuntimeBasic::FModelBuilder::FLinearLayerSettings LinearLayerSettings;
+			LinearLayerSettings.Type = NetworkSettings.bUseCompressedLinearLayers ?
+				NNE::RuntimeBasic::FModelBuilder::ELinearLayerType::Compressed :
+				NNE::RuntimeBasic::FModelBuilder::ELinearLayerType::Normal;
+
+			switch (NetworkSettings.WeightInitialization)
 			{
-				OutElement = Builder.MakeSequence({
-					BuilderSubElement,
-					Builder.MakeCompressedMLPWithRandomKaimingWeights(
-						SubElementEncodedSize,
-						Parameters.EncodingSize,
-						Parameters.EncodingSize,
-						Parameters.LayerNum + 1, // Add 1 to account for input layer
-						Private::GetNNEActivationFunction(Parameters.ActivationFunction),
-						true)
-					});
+			case EWeightInitialization::KaimingGaussian: LinearLayerSettings.WeightInitializationSettings.Type = 
+				NNE::RuntimeBasic::FModelBuilder::EWeightInitializationType::KaimingGaussian; break;
+			case EWeightInitialization::KaimingUniform: LinearLayerSettings.WeightInitializationSettings.Type =
+				NNE::RuntimeBasic::FModelBuilder::EWeightInitializationType::KaimingUniform; break;
+			default: checkNoEntry();
 			}
-			else
-			{
-				OutElement = Builder.MakeSequence({
-					BuilderSubElement,
-					Builder.MakeMLPWithRandomKaimingWeights(
-						SubElementEncodedSize,
-						Parameters.EncodingSize,
-						Parameters.EncodingSize,
-						Parameters.LayerNum + 1, // Add 1 to account for input layer
-						Private::GetNNEActivationFunction(Parameters.ActivationFunction),
-						true)
-					});
-			}
+
+			OutElement = Builder.MakeSequence({
+				BuilderSubElement,
+				Builder.MakeMLP(
+					SubElementEncodedSize,
+					Parameters.EncodingSize,
+					Parameters.EncodingSize,
+					Parameters.LayerNum + 1, // Add 1 to account for input layer
+					Private::GetNNEActivationFunction(Parameters.ActivationFunction),
+					true,
+					LinearLayerSettings)
+				});
 
 			break;
 		}
 
 		default:
 		{
-			UE_LEARNING_NOT_IMPLEMENTED();
+			checkNoEntry();
 		}
 		}
 
-		UE_LEARNING_CHECKF(OutElement.GetInputSize() == Schema.GetObservationVectorSize(SchemaElement),
+		checkf(OutElement.GetInputSize() == Schema.GetObservationVectorSize(SchemaElement),
 			TEXT("Encoder Network Input unexpected size for %s. Got %i, expected %i according to Schema."),
 			*Schema.GetTag(SchemaElement).ToString(), OutElement.GetInputSize(), Schema.GetObservationVectorSize(SchemaElement));
 
-		UE_LEARNING_CHECKF(OutElement.GetOutputSize() == Schema.GetEncodedVectorSize(SchemaElement),
+		checkf(OutElement.GetOutputSize() == Schema.GetEncodedVectorSize(SchemaElement),
 			TEXT("Encoder Network Output unexpected size for %s. Got %i, expected %i according to Schema."),
 			*Schema.GetTag(SchemaElement).ToString(), OutElement.GetOutputSize(), Schema.GetEncodedVectorSize(SchemaElement));
 	}
@@ -1132,7 +1521,7 @@ namespace UE::Learning::Observation
 		const FNetworkSettings& NetworkSettings,
 		const uint32 Seed)
 	{
-		UE_LEARNING_CHECK(Schema.IsValid(SchemaElement));
+		check(Schema.IsValid(SchemaElement));
 
 		NNE::RuntimeBasic::FModelBuilder Builder(Seed);
 		NNE::RuntimeBasic::FModelBuilderElement Element;
@@ -1147,15 +1536,15 @@ namespace UE::Learning::Observation
 		const FObject& Object,
 		const FObjectElement ObjectElement)
 	{
-		UE_LEARNING_CHECK(Schema.IsValid(SchemaElement));
-		UE_LEARNING_CHECK(Object.IsValid(ObjectElement));
-		UE_LEARNING_CHECK(OutObservationVector.Num() == Schema.GetObservationVectorSize(SchemaElement));
+		check(Schema.IsValid(SchemaElement));
+		check(Object.IsValid(ObjectElement));
+		check(OutObservationVector.Num() == Schema.GetObservationVectorSize(SchemaElement));
 
 		// Check that the types match
 
 		const EType SchemaElementType = Schema.GetType(SchemaElement);
 		const EType ObjectElementType = Object.GetType(ObjectElement);
-		UE_LEARNING_CHECK(ObjectElementType == SchemaElementType);
+		check(ObjectElementType == SchemaElementType);
 
 		// Zero Observation Vector
 
@@ -1175,9 +1564,9 @@ namespace UE::Learning::Observation
 			const FSchemaContinuousParameters SchemaParameters = Schema.GetContinuous(SchemaElement);
 
 			const TArrayView<const float> ObservationValues = Object.GetContinuous(ObjectElement).Values;
-			UE_LEARNING_CHECK(Schema.GetObservationVectorSize(SchemaElement) == ObservationValues.Num());
-			UE_LEARNING_CHECK(Schema.GetObservationVectorSize(SchemaElement) == OutObservationVector.Num());
-			UE_LEARNING_CHECK(Schema.GetObservationVectorSize(SchemaElement) == SchemaParameters.Num);
+			check(Schema.GetObservationVectorSize(SchemaElement) == ObservationValues.Num());
+			check(Schema.GetObservationVectorSize(SchemaElement) == OutObservationVector.Num());
+			check(Schema.GetObservationVectorSize(SchemaElement) == SchemaParameters.Num);
 
 			// Copy in and scale the values from the observation object
 
@@ -1192,13 +1581,72 @@ namespace UE::Learning::Observation
 			return;
 		}
 
+		case EType::DiscreteExclusive:
+		{
+			const int32 ObservationValue = Object.GetDiscreteExclusive(ObjectElement).DiscreteIndex;
+			check(Schema.GetObservationVectorSize(SchemaElement) > ObservationValue && ObservationValue >= 0);
+			check(Schema.GetObservationVectorSize(SchemaElement) == OutObservationVector.Num());
+
+			// Set the single value in the observation vector
+
+			OutObservationVector[ObservationValue] = 1.0f;
+			return;
+		}
+
+		case EType::DiscreteInclusive:
+		{
+			const TArrayView<const int32> ObservationValues = Object.GetDiscreteInclusive(ObjectElement).DiscreteIndices;
+			check(Schema.GetObservationVectorSize(SchemaElement) >= ObservationValues.Num());
+			check(Schema.GetObservationVectorSize(SchemaElement) == OutObservationVector.Num());
+
+			// Set values in the observation vector
+
+			for (int32 ObservationValueIdx = 0; ObservationValueIdx < ObservationValues.Num(); ObservationValueIdx++)
+			{
+				check(Schema.GetObservationVectorSize(SchemaElement) > ObservationValues[ObservationValueIdx] && ObservationValues[ObservationValueIdx] >= 0);
+				OutObservationVector[ObservationValues[ObservationValueIdx]] = 1.0f;
+			}
+
+			return;
+		}
+
+		case EType::NamedDiscreteExclusive:
+		{
+			const TArrayView<const FName> SchemaNames = Schema.GetNamedDiscreteExclusive(SchemaElement).ElementNames;
+			const FName ObservationValue = Object.GetNamedDiscreteExclusive(ObjectElement).ElementName;
+			check(Schema.GetObservationVectorSize(SchemaElement) == OutObservationVector.Num());
+
+			// Set the single value in the observation vector
+			const int32 ObservationIndex = SchemaNames.Find(ObservationValue);
+			check(ObservationIndex != INDEX_NONE);
+			OutObservationVector[ObservationIndex] = 1.0f;
+			return;
+		}
+
+		case EType::NamedDiscreteInclusive:
+		{
+			const TArrayView<const FName> SchemaNames = Schema.GetNamedDiscreteInclusive(SchemaElement).ElementNames;
+			const TArrayView<const FName> ObservationValues = Object.GetNamedDiscreteInclusive(ObjectElement).ElementNames;
+			check(Schema.GetObservationVectorSize(SchemaElement) >= ObservationValues.Num());
+			check(Schema.GetObservationVectorSize(SchemaElement) == OutObservationVector.Num());
+
+			// Set values in the observation vector
+			for (int32 ObservationValueIdx = 0; ObservationValueIdx < ObservationValues.Num(); ObservationValueIdx++)
+			{
+				const int32 ObservationIndex = SchemaNames.Find(ObservationValues[ObservationValueIdx]);
+				check(ObservationIndex != INDEX_NONE);
+				OutObservationVector[ObservationIndex] = 1.0f;
+			}
+			return;
+		}
+
 		case EType::And:
 		{
 			// Check the number of sub-elements match
 
 			const FSchemaAndParameters SchemaParameters = Schema.GetAnd(SchemaElement);
 			const FObjectAndParameters ObjectParameters = Object.GetAnd(ObjectElement);
-			UE_LEARNING_CHECK(SchemaParameters.Elements.Num() == ObjectParameters.Elements.Num());
+			check(SchemaParameters.Elements.Num() == ObjectParameters.Elements.Num());
 
 			// Update Sub-elements
 
@@ -1207,7 +1655,7 @@ namespace UE::Learning::Observation
 			for (int32 SchemaElementIdx = 0; SchemaElementIdx < SchemaParameters.Elements.Num(); SchemaElementIdx++)
 			{
 				const int32 ObjectElementIndex = ObjectParameters.ElementNames.Find(SchemaParameters.ElementNames[SchemaElementIdx]);
-				UE_LEARNING_CHECK(ObjectElementIndex != INDEX_NONE);
+				check(ObjectElementIndex != INDEX_NONE);
 
 				const int32 SubElementSize = Schema.GetObservationVectorSize(SchemaParameters.Elements[SchemaElementIdx]);
 
@@ -1221,7 +1669,7 @@ namespace UE::Learning::Observation
 				SubElementOffset += SubElementSize;
 			}
 
-			UE_LEARNING_CHECK(SubElementOffset == OutObservationVector.Num());
+			check(SubElementOffset == OutObservationVector.Num());
 			return;
 		}
 
@@ -1233,7 +1681,7 @@ namespace UE::Learning::Observation
 			const FObjectOrExclusiveParameters ObjectParameters = Object.GetOrExclusive(ObjectElement);
 
 			const int32 SchemaElementIndex = SchemaParameters.ElementNames.Find(ObjectParameters.ElementName);
-			UE_LEARNING_CHECK(SchemaElementIndex != INDEX_NONE);
+			check(SchemaElementIndex != INDEX_NONE);
 
 			// Update sub-element
 
@@ -1252,7 +1700,7 @@ namespace UE::Learning::Observation
 
 			OutObservationVector[MaxSubElementSize + SchemaElementIndex] = 1.0f;
 
-			UE_LEARNING_CHECK(OutObservationVector.Num() == MaxSubElementSize + SchemaParameters.Elements.Num());
+			check(OutObservationVector.Num() == MaxSubElementSize + SchemaParameters.Elements.Num());
 			return;
 		}
 
@@ -1262,7 +1710,7 @@ namespace UE::Learning::Observation
 
 			const FSchemaOrInclusiveParameters SchemaParameters = Schema.GetOrInclusive(SchemaElement);
 			const FObjectOrInclusiveParameters ObjectParameters = Object.GetOrInclusive(ObjectElement);
-			UE_LEARNING_CHECK(ObjectParameters.Elements.Num() <= SchemaParameters.Elements.Num());
+			check(ObjectParameters.Elements.Num() <= SchemaParameters.Elements.Num());
 
 			// Update sub-elements
 
@@ -1288,12 +1736,12 @@ namespace UE::Learning::Observation
 
 			// Set Mask
 
-			UE_LEARNING_CHECK(SubElementOffset + SchemaParameters.Elements.Num() == OutObservationVector.Num());
+			check(SubElementOffset + SchemaParameters.Elements.Num() == OutObservationVector.Num());
 
 			for (int32 ObjectElementIdx = 0; ObjectElementIdx < ObjectParameters.Elements.Num(); ObjectElementIdx++)
 			{
 				const int32 SchemaElementIdx = SchemaParameters.ElementNames.Find(ObjectParameters.ElementNames[ObjectElementIdx]);
-				UE_LEARNING_CHECK(SchemaElementIdx != INDEX_NONE);
+				check(SchemaElementIdx != INDEX_NONE);
 
 				OutObservationVector[SubElementOffset + SchemaElementIdx] = 1.0f;
 			}
@@ -1307,7 +1755,7 @@ namespace UE::Learning::Observation
 
 			const FSchemaArrayParameters SchemaParameters = Schema.GetArray(SchemaElement);
 			const FObjectArrayParameters ObjectParameters = Object.GetArray(ObjectElement);
-			UE_LEARNING_CHECK(SchemaParameters.Num == ObjectParameters.Elements.Num());
+			check(SchemaParameters.Num == ObjectParameters.Elements.Num());
 
 			// Update sub-elements
 
@@ -1332,7 +1780,7 @@ namespace UE::Learning::Observation
 
 			const FSchemaSetParameters SchemaParameters = Schema.GetSet(SchemaElement);
 			const FObjectSetParameters ObjectParameters = Object.GetSet(ObjectElement);
-			UE_LEARNING_CHECK(SchemaParameters.MaxNum >= ObjectParameters.Elements.Num());
+			check(SchemaParameters.MaxNum >= ObjectParameters.Elements.Num());
 
 			// Update sub-elements
 
@@ -1358,7 +1806,7 @@ namespace UE::Learning::Observation
 
 			Array::Set(OutObservationVector.Slice(SubElementOffset, ObjectParameters.Elements.Num()), 1.0f);
 
-			UE_LEARNING_CHECK(SubElementOffset + SchemaParameters.MaxNum == OutObservationVector.Num());
+			check(SubElementOffset + SchemaParameters.MaxNum == OutObservationVector.Num());
 			return;
 		}
 
@@ -1379,7 +1827,7 @@ namespace UE::Learning::Observation
 
 		default:
 		{
-			UE_LEARNING_NOT_IMPLEMENTED();
+			checkNoEntry();
 			return;
 		}
 
@@ -1393,7 +1841,7 @@ namespace UE::Learning::Observation
 		const FSchemaElement SchemaElement,
 		const TLearningArrayView<1, const float> ObservationVector)
 	{
-		UE_LEARNING_CHECK(Schema.IsValid(SchemaElement));
+		check(Schema.IsValid(SchemaElement));
 
 		// Check that the types match
 
@@ -1403,7 +1851,7 @@ namespace UE::Learning::Observation
 		// Get Observation Vector Size
 
 		const int32 ObservationVectorSize = ObservationVector.Num();
-		UE_LEARNING_CHECK(ObservationVectorSize == Schema.GetObservationVectorSize(SchemaElement));
+		check(ObservationVectorSize == Schema.GetObservationVectorSize(SchemaElement));
 
 		// Logic for each specific element type
 
@@ -1419,7 +1867,7 @@ namespace UE::Learning::Observation
 		case EType::Continuous:
 		{
 			const FSchemaContinuousParameters SchemaParameters = Schema.GetContinuous(SchemaElement);
-			UE_LEARNING_CHECK(ObservationVectorSize == SchemaParameters.Num);
+			check(ObservationVectorSize == SchemaParameters.Num);
 
 			const int32 ValueNum = SchemaParameters.Num;
 			const float ValueScale = FMath::Max(SchemaParameters.Scale, UE_SMALL_NUMBER);
@@ -1432,6 +1880,91 @@ namespace UE::Learning::Observation
 			}
 
 			OutObjectElement = OutObject.CreateContinuous({ MakeArrayView(ObservationValues.GetData(), ObservationValues.Num()) }, SchemaElementTag);
+			return;
+		}
+		
+		case EType::DiscreteExclusive:
+		{
+			check(ObservationVectorSize == Schema.GetDiscreteExclusive(SchemaElement).Num);
+
+			// Find Index
+			int32 ExclusiveIndex = INDEX_NONE;
+			for (int32 Idx = 0; Idx < ObservationVectorSize; Idx++)
+			{
+				check(ObservationVector[Idx] == 0.0f || ObservationVector[Idx] == 1.0f);
+				if (ObservationVector[Idx])
+				{
+					ExclusiveIndex = Idx;
+					break;
+				}
+			}
+			check(ExclusiveIndex != INDEX_NONE);
+
+			OutObjectElement = OutObject.CreateDiscreteExclusive({ ExclusiveIndex }, SchemaElementTag);
+			return;
+		}
+
+		case EType::DiscreteInclusive:
+		{
+			check(ObservationVectorSize == Schema.GetDiscreteInclusive(SchemaElement).Num);
+
+			// Find Indices
+			TArray<int32, TInlineAllocator<8>> InclusiveIndices;
+			InclusiveIndices.Reserve(ObservationVectorSize);
+			for (int32 Idx = 0; Idx < ObservationVectorSize; Idx++)
+			{
+				check(ObservationVector[Idx] == 0.0f || ObservationVector[Idx] == 1.0f);
+				if (ObservationVector[Idx])
+				{
+					InclusiveIndices.Add(Idx);
+				}
+			}
+
+			OutObjectElement = OutObject.CreateDiscreteInclusive({ InclusiveIndices }, SchemaElementTag);
+			return;
+		}
+
+
+		case EType::NamedDiscreteExclusive:
+		{
+			const TArrayView<const FName> SchemaNames = Schema.GetNamedDiscreteExclusive(SchemaElement).ElementNames;
+			check(ObservationVectorSize == Schema.GetNamedDiscreteExclusive(SchemaElement).ElementNames.Num());
+
+			// Find Name
+			FName ExclusiveName = NAME_None;
+			for (int32 Idx = 0; Idx < ObservationVectorSize; Idx++)
+			{
+				check(ObservationVector[Idx] == 0.0f || ObservationVector[Idx] == 1.0f);
+				if (ObservationVector[Idx])
+				{
+					ExclusiveName = SchemaNames[Idx];
+					break;
+				}
+			}
+			check(ExclusiveName != NAME_None);
+
+			OutObjectElement = OutObject.CreateNamedDiscreteExclusive({ ExclusiveName }, SchemaElementTag);
+			return;
+		}
+
+		case EType::NamedDiscreteInclusive:
+		{
+			const TArrayView<const FName> SchemaNames = Schema.GetNamedDiscreteInclusive(SchemaElement).ElementNames;
+			check(ObservationVectorSize == Schema.GetNamedDiscreteInclusive(SchemaElement).ElementNames.Num());
+
+			// Find Names
+			TArray<FName, TInlineAllocator<8>> InclusiveNames;
+			InclusiveNames.Reserve(ObservationVectorSize);
+			for (int32 Idx = 0; Idx < ObservationVectorSize; Idx++)
+			{
+				check(ObservationVector[Idx] == 0.0f || ObservationVector[Idx] == 1.0f);
+				if (ObservationVector[Idx])
+				{
+					InclusiveNames.Add(SchemaNames[Idx]);
+				}
+			}
+
+			OutObjectElement = OutObject.CreateNamedDiscreteInclusive({ InclusiveNames }, SchemaElementTag);
 			return;
 		}
 
@@ -1458,7 +1991,7 @@ namespace UE::Learning::Observation
 
 				SubElementOffset += SubElementSize;
 			}
-			UE_LEARNING_CHECK(SubElementOffset == ObservationVectorSize);
+			check(SubElementOffset == ObservationVectorSize);
 
 			OutObjectElement = OutObject.CreateAnd({ Parameters.ElementNames, SubElements }, SchemaElementTag);
 			return;
@@ -1475,14 +2008,14 @@ namespace UE::Learning::Observation
 			int32 SchemaElementIndex = INDEX_NONE;
 			for (int32 SubElementIdx = 0; SubElementIdx < Parameters.Elements.Num(); SubElementIdx++)
 			{
-				UE_LEARNING_CHECK(ObservationVector[MaxSubElementSize + SubElementIdx] == 0.0f || ObservationVector[MaxSubElementSize + SubElementIdx] == 1.0f);
+				check(ObservationVector[MaxSubElementSize + SubElementIdx] == 0.0f || ObservationVector[MaxSubElementSize + SubElementIdx] == 1.0f);
 				if (ObservationVector[MaxSubElementSize + SubElementIdx])
 				{
 					SchemaElementIndex = SubElementIdx;
 					break;
 				}
 			}
-			UE_LEARNING_CHECK(SchemaElementIndex != INDEX_NONE);
+			check(SchemaElementIndex != INDEX_NONE);
 
 			// Create sub-element
 
@@ -1520,7 +2053,7 @@ namespace UE::Learning::Observation
 			{
 				const int32 SubElementSize = Schema.GetObservationVectorSize(Parameters.Elements[SubElementIdx]);
 
-				UE_LEARNING_CHECK(
+				check(
 					ObservationVector[TotalSubElementSize + SubElementIdx] == 0.0f || 
 					ObservationVector[TotalSubElementSize + SubElementIdx] == 1.0f);
 
@@ -1540,7 +2073,7 @@ namespace UE::Learning::Observation
 
 				SubElementOffset += SubElementSize;
 			}
-			UE_LEARNING_CHECK(SubElementOffset + Parameters.Elements.Num() == ObservationVectorSize);
+			check(SubElementOffset + Parameters.Elements.Num() == ObservationVectorSize);
 
 			OutObjectElement = OutObject.CreateOrInclusive({ SubElementNames, SubElements }, SchemaElementTag);
 			return;
@@ -1584,7 +2117,7 @@ namespace UE::Learning::Observation
 
 			for (int32 SubElementIdx = 0; SubElementIdx < Parameters.MaxNum; SubElementIdx++)
 			{
-				UE_LEARNING_CHECK(
+				check(
 					ObservationVector[SubElementSize * Parameters.MaxNum + SubElementIdx] == 0.0f || 
 					ObservationVector[SubElementSize * Parameters.MaxNum + SubElementIdx] == 1.0f);
 
@@ -1627,7 +2160,7 @@ namespace UE::Learning::Observation
 
 		default:
 		{
-			UE_LEARNING_NOT_IMPLEMENTED();
+			checkNoEntry();
 			OutObjectElement = FObjectElement();
 			return;
 		}
@@ -1641,12 +2174,12 @@ namespace UE::Learning::Observation
 		const FSchemaElement SchemaElement,
 		const float NoiseScale)
 	{
-		UE_LEARNING_CHECK(Schema.IsValid(SchemaElement));
+		check(Schema.IsValid(SchemaElement));
 
 		const EType SchemaElementType = Schema.GetType(SchemaElement);
 
 		const int32 ObservationVectorSize = InOutObservationVector.Num();
-		UE_LEARNING_CHECK(ObservationVectorSize == Schema.GetObservationVectorSize(SchemaElement));
+		check(ObservationVectorSize == Schema.GetObservationVectorSize(SchemaElement));
 
 		switch (SchemaElementType)
 		{
@@ -1659,7 +2192,7 @@ namespace UE::Learning::Observation
 		case EType::Continuous:
 		{
 			const FSchemaContinuousParameters SchemaParameters = Schema.GetContinuous(SchemaElement);
-			UE_LEARNING_CHECK(ObservationVectorSize == SchemaParameters.Num);
+			check(ObservationVectorSize == SchemaParameters.Num);
 
 			TLearningArray<1, float, TInlineAllocator<32>> NoiseValues;
 			NoiseValues.SetNumUninitialized({ SchemaParameters.Num });
@@ -1669,6 +2202,26 @@ namespace UE::Learning::Observation
 				InOutObservationVector[ValueIdx] += NoiseValues[ValueIdx];
 			}
 
+			return;
+		}
+
+		case EType::DiscreteExclusive:
+		{
+			return;
+		}
+
+		case EType::DiscreteInclusive:
+		{
+			return;
+		}
+
+		case EType::NamedDiscreteExclusive:
+		{
+			return;
+		}
+
+		case EType::NamedDiscreteInclusive:
+		{
 			return;
 		}
 
@@ -1690,7 +2243,7 @@ namespace UE::Learning::Observation
 
 				SubElementOffset += SubElementSize;
 			}
-			UE_LEARNING_CHECK(SubElementOffset == ObservationVectorSize);
+			check(SubElementOffset == ObservationVectorSize);
 
 			return;
 		}
@@ -1703,14 +2256,14 @@ namespace UE::Learning::Observation
 			int32 SchemaElementIndex = INDEX_NONE;
 			for (int32 SubElementIdx = 0; SubElementIdx < Parameters.Elements.Num(); SubElementIdx++)
 			{
-				UE_LEARNING_CHECK(InOutObservationVector[MaxSubElementSize + SubElementIdx] == 0.0f || InOutObservationVector[MaxSubElementSize + SubElementIdx] == 1.0f);
+				check(InOutObservationVector[MaxSubElementSize + SubElementIdx] == 0.0f || InOutObservationVector[MaxSubElementSize + SubElementIdx] == 1.0f);
 				if (InOutObservationVector[MaxSubElementSize + SubElementIdx])
 				{
 					SchemaElementIndex = SubElementIdx;
 					break;
 				}
 			}
-			UE_LEARNING_CHECK(SchemaElementIndex != INDEX_NONE);
+			check(SchemaElementIndex != INDEX_NONE);
 
 			const int32 SubElementSize = Schema.GetObservationVectorSize(Parameters.Elements[SchemaElementIndex]);
 
@@ -1734,7 +2287,7 @@ namespace UE::Learning::Observation
 			{
 				const int32 SubElementSize = Schema.GetObservationVectorSize(Parameters.Elements[SubElementIdx]);
 
-				UE_LEARNING_CHECK(
+				check(
 					InOutObservationVector[TotalSubElementSize + SubElementIdx] == 0.0f ||
 					InOutObservationVector[TotalSubElementSize + SubElementIdx] == 1.0f);
 
@@ -1750,7 +2303,7 @@ namespace UE::Learning::Observation
 
 				SubElementOffset += SubElementSize;
 			}
-			UE_LEARNING_CHECK(SubElementOffset + Parameters.Elements.Num() == ObservationVectorSize);
+			check(SubElementOffset + Parameters.Elements.Num() == ObservationVectorSize);
 
 			return;
 		}
@@ -1780,7 +2333,7 @@ namespace UE::Learning::Observation
 
 			for (int32 SubElementIdx = 0; SubElementIdx < Parameters.MaxNum; SubElementIdx++)
 			{
-				UE_LEARNING_CHECK(
+				check(
 					InOutObservationVector[SubElementSize * Parameters.MaxNum + SubElementIdx] == 0.0f ||
 					InOutObservationVector[SubElementSize * Parameters.MaxNum + SubElementIdx] == 1.0f);
 
@@ -1814,7 +2367,7 @@ namespace UE::Learning::Observation
 
 		default:
 		{
-			UE_LEARNING_NOT_IMPLEMENTED();
+			checkNoEntry();
 			return;
 		}
 		}

@@ -1,13 +1,16 @@
 ﻿// Copyright Epic Games, Inc. All Rights Reserved.
 
+using AutomationTool;
 using Gauntlet;
+using System;
+using System.Collections.Generic;
+using System.Data;
+using System.IO;
 using System.Linq;
 using System.Net;
-using System;
-using UnrealBuildTool;
-using AutomationTool;
 using System.Net.NetworkInformation;
-using System.Collections.Generic;
+using UnrealBuildBase;
+using UnrealBuildTool;
 
 namespace EpicGame
 {
@@ -86,6 +89,29 @@ namespace EpicGame
 		[AutoParam]
 		public bool RequiresLogin = false;
 
+		/// <summary>
+		/// If true, do not apply args to client and server as if they were running on the same host
+		/// </summary>
+		[AutoParam]
+		public bool RemoteServer = false;
+
+		/// <summary>
+		/// Optional specifier for client mcp region
+		/// </summary>
+		[AutoParam]
+		public string McpRegion = string.Empty;
+
+		/// <summary>
+		/// Optional specifier for client mcp subregion
+		/// </summary>
+		[AutoParam]
+		public string McpSubRegion = string.Empty;
+
+		/// Set traces to collect for editor roles, saved to a generated file.
+		/// </summary>
+		[AutoParam]
+		public string EditorTraces { get; set; }
+
 
 		// incrementing value to ensure we can assign unique values to ports etc
 		static private int NumberOfConfigsCreated = 0;
@@ -133,7 +159,7 @@ namespace EpicGame
 				string McpString = "";
 				bool bIsBuildMachine = CommandUtils.IsBuildMachine; 
 
-				if (ConfigRole.RoleType.IsServer())
+				if (ConfigRole.RoleType.IsServer() && !RemoteServer)
 				{
 					// set explicit server and beacon port for online services
 					// this is important when running tests in parallel to avoid matchmaking collisions
@@ -186,13 +212,13 @@ namespace EpicGame
 
 
 				// Do we need to add the -multihome argument to bind to specific IP?
-				if (ConfigRole.RoleType.IsServer() && (MultipleInterfaces || !string.IsNullOrEmpty(RequestedServerIP)))
+				if (ConfigRole.RoleType.IsServer() && !RemoteServer && (MultipleInterfaces || !string.IsNullOrEmpty(RequestedServerIP)))
 				{
 					AppConfig.CommandLine += string.Format(" -multihome={0} -multihomehttp={0}", ServerIP);
 				}
 
 				// client too, but only desktop platforms
-				if (ConfigRole.RoleType.IsClient() && (MultipleInterfaces || !string.IsNullOrEmpty(RequestedClientIP)))
+				if (ConfigRole.RoleType.IsClient() && !RemoteServer && (MultipleInterfaces || !string.IsNullOrEmpty(RequestedClientIP)))
 				{
 					if (ConfigRole.Platform == UnrealTargetPlatform.Win64 || ConfigRole.Platform == UnrealTargetPlatform.Mac)
 					{
@@ -202,6 +228,11 @@ namespace EpicGame
 
 				if (NoMCP)
 				{
+					if(RemoteServer)
+					{
+						throw new AutomationException("Attempted to use a remote server when running a test with nomcp, this is not supported.");
+					}
+
 					McpString += " -nomcp -notimeouts";
 
 					// if this is a client, and there is a server role, find our PC's IP address and tell it to connect to us
@@ -220,6 +251,17 @@ namespace EpicGame
 					else
 					{
 						McpString += string.Format(" -epicapp={0} -buildidoverride={1}", EpicApp, BuildIDOverride);
+					}
+
+					bool bRequestRegion = !string.IsNullOrEmpty(McpRegion);
+					if (ConfigRole.RoleType.IsClient() && bRequestRegion)
+					{
+						McpString += string.Format(" -McpRegion={0}", McpRegion);
+
+						if (bRequestRegion && !string.IsNullOrEmpty(McpSubRegion))
+						{
+							McpString += string.Format(" -McpSubRegion={0}", McpSubRegion);
+						}
 					}
 				}
 
@@ -271,6 +313,15 @@ namespace EpicGame
 				if (ConfigRole.Platform == UnrealTargetPlatform.Android)
 				{
 					AppConfig.CommandLine += " -nocrashlytics";
+				}
+			}
+
+			if (ConfigRole.RoleType.IsEditor())
+			{
+				if (!string.IsNullOrEmpty(EditorTraces))
+				{
+					string GeneratedTraceFile = Path.Combine(Unreal.EngineDirectory.FullName, "Programs", "AutomationTool", "Saved", "Logs", "EditorTraces.utrace");
+					AppConfig.CommandLine += $" -trace={EditorTraces} -tracefile={GeneratedTraceFile}";
 				}
 			}
 		}		

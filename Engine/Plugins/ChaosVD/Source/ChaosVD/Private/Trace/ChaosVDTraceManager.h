@@ -7,6 +7,7 @@
 #include "Templates/SharedPointer.h"
 #include "Trace/StoreClient.h"
 
+enum class EChaosVDLoadRecordedDataMode : uint8;
 class FChaosVDEngine;
 class FChaosVDTraceModule;
 
@@ -23,6 +24,17 @@ struct FChaosVDTraceSessionDescriptor
 	bool IsValid() const { return !SessionName.IsEmpty(); }
 };
 
+/** Objects that allows us to use TLS to temporarily store and access a ptr to an existing instance.
+ * This is temporary to workaround the lack of an API method we need in the trace API, and will be removed in the future.
+ * either when we add that to the API, or find another way to pass an existing CVD recording to the trace provider before anaislis starts
+ */
+class FChaosVDTraceManagerThreadContext : public TThreadSingleton<FChaosVDTraceManagerThreadContext>
+{
+public:
+
+	TWeakPtr<FChaosVDRecording> PendingExternalRecordingWeakPtr;
+};
+
 /** Manager class used by Chaos VD to interact/control UE Trace systems */
 class FChaosVDTraceManager
 {
@@ -33,7 +45,9 @@ public:
 	/** Load a trace file and starts analyzing it
 	 * @param InTraceFilename File Name including (Path Included) of the Trace file to load
 	 */
-	FString LoadTraceFile(const FString& InTraceFilename);
+	FString LoadTraceFile(const FString& InTraceFilename, const TSharedPtr<FChaosVDRecording>& ExistingRecordingPtr = nullptr);
+
+	FString LoadTraceFile(TUniquePtr<IFileHandle>&& InFileHandle, const FString& InTraceSessionName, const TSharedPtr<FChaosVDRecording>& ExistingRecordingPtr);
 	
 	/**
 	 * Connects to a live Trace Session and starts analyzing it.
@@ -41,7 +55,7 @@ public:
 	 * @param SessionID Trace ID in the Trace Store provided as host
 	 * @return Session Name
 	 */
-	FString ConnectToLiveSession(FStringView InSessionHost, uint32 SessionID);
+	FString ConnectToLiveSession(FStringView InSessionHost, uint32 SessionID, const TSharedPtr<FChaosVDRecording>& ExistingRecordingPtr = nullptr);
 
 	/** Returns the path to the local trace store */
 	FString GetLocalTraceStoreDirPath();
@@ -52,10 +66,20 @@ public:
 	/** Stops and de-registers a trace session registered with the provided session name */
 	void CloseSession(const FString& InSessionName);
 
+	/** Stops a trace session registered with the provided session name */
+	void StopSession(const FString& InSessionName);
+
 	template<typename TVisitor>
 	static void EnumerateActiveSessions(FStringView InSessionHost, TVisitor Callback);
+	static const UE::Trace::FStoreClient::FSessionInfo* GetTraceSessionInfo(FStringView InSessionHost, FGuid TraceGuid);
 
 private:
+
+	TUniquePtr<UE::Trace::IInDataStream> CreateFileDataStream(TUniquePtr<IFileHandle>&& InFileHandle);
+
+	/** Temporary workaround method to set an existing recording structure in CVD's trace provider before the trace analysis starts
+	 * in the Trace analysis thread.*/
+	void SetPendingExternalRecordingToProcess(const TSharedPtr<FChaosVDRecording>& ExistingRecordingPtr);
 
 	/** The trace analysis session. */
 	TMap<FString, TSharedPtr<const TraceServices::IAnalysisSession>> AnalysisSessionByName;

@@ -274,7 +274,7 @@ namespace UE
 				}
 				else
 				{
-					AppConfig.CommandLine += " -dpcvars=r.RayTracing=0";
+					AppConfig.CommandLine += " -noraytracing";
 				}
 				
 				// Options specific to Desktop platforms
@@ -478,7 +478,7 @@ namespace UE
 			{
 				string BaseName = base.Name;
 
-				var Config = GetConfiguration();
+				var Config = GetCachedConfiguration();
 				if (Config is AutomationTestConfig)
 				{
 					var AutomationConfig = Config as AutomationTestConfig;
@@ -500,7 +500,7 @@ namespace UE
 			get
 			{
 				string BaseSuite = base.Suite;
-				var Config = GetConfiguration();
+				var Config = GetCachedConfiguration();
 				if (Config is AutomationTestConfig)
 				{
 					var AutomationConfig = Config as AutomationTestConfig;
@@ -533,7 +533,7 @@ namespace UE
 			get
 			{
 				string Base = "UE.Automation";
-				var Config = GetConfiguration();
+				var Config = GetCachedConfiguration();
 				if (Config is AutomationTestConfig)
 				{
 					var AutomationConfig = Config as AutomationTestConfig;
@@ -559,7 +559,7 @@ namespace UE
 			LogReader = null;
 			TestPassResults = null;
 
-			if (GetConfiguration() is AutomationTestConfig Config)
+			if (GetCachedConfiguration() is AutomationTestConfig Config)
 			{
 				if ((Config.WriteTestResultsForHorde || Config.ResumeOnCriticalFailure) && string.IsNullOrEmpty(Config.ReportExportPath))
 				{
@@ -590,7 +590,7 @@ namespace UE
 			LogReader = null;
 			TestPassResults = null;
 
-			if (GetConfiguration() is AutomationTestConfig Config)
+			if (GetCachedConfiguration() is AutomationTestConfig Config)
 			{
 				Config.GenerateSessionID();
 			}
@@ -646,7 +646,7 @@ namespace UE
 			if (TestPassResults == null)
 			{
 				string AutomationReportPath = string.Empty;
-				if (GetConfiguration() is AutomationTestConfig Config)
+				if (GetCachedConfiguration() is AutomationTestConfig Config)
 				{
 					AutomationReportPath = Config.ReportExportPath;
 					if (!string.IsNullOrEmpty(AutomationReportPath))
@@ -686,10 +686,10 @@ namespace UE
 							switch (Entry.Level)
 							{
 								case UnrealLog.LogLevel.Error:
-									TestNodeEvents.Add(new UnrealTestEvent(EventSeverity.Error, Entry.Message, Enumerable.Empty<string>()));
+									AddTestEvent(new UnrealTestEvent(EventSeverity.Error, Entry.Message, Enumerable.Empty<string>()));
 									break;
 								case UnrealLog.LogLevel.Warning:
-									TestNodeEvents.Add(new UnrealTestEvent(EventSeverity.Warning, Entry.Message, Enumerable.Empty<string>()));
+									AddTestEvent(new UnrealTestEvent(EventSeverity.Warning, Entry.Message, Enumerable.Empty<string>()));
 									break;
 							}
 						}
@@ -707,8 +707,8 @@ namespace UE
 		private void UpdateTestStateOnCriticalFailure(UnrealAutomatedTestPassResults JsonTestPassResults)
 		{
 			bool HasTimeout = RoleResults != null && RoleResults.Where(R => R.ProcessResult == UnrealProcessResult.TimeOut).Any();
-			string HordeArtifactPath = GetConfiguration().HordeArtifactPath;
-			var MainRole = GetConfiguration().GetMainRequiredRole();
+			string HordeArtifactPath = GetCachedConfiguration().HordeArtifactPath;
+			var MainRole = GetCachedConfiguration().GetMainRequiredRole();
 			// Get any critical error and push it to json report and resave it.
 			UnrealLog.CallstackMessage FatalError = null;
 			UnrealRoleResult FatalErrorRoleResult = null;
@@ -849,7 +849,7 @@ namespace UE
 			{
 				// The test pass did not run at all
 				Log.Verbose("Found not-run tests: {Count}", JsonTestPassResults.NotRun);
-				if ((GetConfiguration() is AutomationTestConfig Config) && Config.ResumeOnCriticalFailure && !HasTimeout)
+				if ((GetCachedConfiguration() is AutomationTestConfig Config) && Config.ResumeOnCriticalFailure && !HasTimeout)
 				{
 					// Reschedule test to resume from last 'in-process' test.
 					if (SetToRetryIfPossible())
@@ -955,17 +955,17 @@ namespace UE
 					// Tests failed so list that as our primary cause of failure
 					if (TestResults != null && TestResults.Failed > 0)
 					{
-						ExitReason = string.Format("{0} of {1} test(s) failed", TestResults.Failed, TestResults.Tests.Count());
+						ExitReason = string.Format("{0} of {1} test(s) failed", TestResults.Failed, TestResults.Tests.Count);
 						ExitCode = -1;
-						return UnrealProcessResult.TestFailure;
+						return UnrealProcessResult.EngineTestError;
 					}
 
 					// If no tests were run then that's a failure (possibly a bad RunTest argument?)
-					if (TestResults == null || TestResults.Tests.Count() == 0)
+					if (TestResults == null || TestResults.Tests.Count == 0)
 					{
 						ExitReason = "No tests were executed!";
 						ExitCode = -1;
-						return UnrealProcessResult.TestFailure;
+						return UnrealProcessResult.InitializationFailure;
 					}
 				}
 			}
@@ -980,7 +980,7 @@ namespace UE
 		public override ITestReport CreateReport(TestResult Result)
 		{
 			ITestReport Report = null;
-			if (GetConfiguration() is AutomationTestConfig Config)
+			if (GetCachedConfiguration() is AutomationTestConfig Config)
 			{
 				// Parse the json test pass results and look for critical failure to add to report
 				var TestPassResults = GetTestPassResults(null);
@@ -1045,27 +1045,28 @@ namespace UE
 				UnrealAutomatedTestPassResults JsonTestPassResults = GetTestPassResults(EditorRole.LogSummary);
 
 				// Filter our tests into categories
-				IEnumerable<UnrealAutomatedTestResult> AllTests = JsonTestPassResults.Tests.Where(T => !T.WasSkipped);
-				IEnumerable<UnrealAutomatedTestResult> IncompleteTests = AllTests.Where(T => !T.IsComplete);
-				IEnumerable<UnrealAutomatedTestResult> FailedTests = AllTests.Where(T => T.IsComplete && T.HasFailed);
-				IEnumerable<UnrealAutomatedTestResult> TestsWithWarnings = AllTests.Where(T => T.HasSucceeded && T.HasWarnings);
+				List<UnrealAutomatedTestResult> AllTests = JsonTestPassResults.Tests.Where(T => !T.WasSkipped).ToList();
+				List<UnrealAutomatedTestResult> IncompleteTests = AllTests.Where(T => !T.IsComplete).ToList();
+				List<UnrealAutomatedTestResult> FailedTests = AllTests.Where(T => T.IsComplete && T.HasFailed).ToList();
+				List<UnrealAutomatedTestResult> TestsWithWarnings = AllTests.Where(T => T.HasSucceeded && T.HasWarnings).ToList();
 
 				Action<IEnumerable<object>> NotifyMoreIfNeeded = E =>
 				{
-					if (E.Count() > MaxEventsDisplayPerTest)
+					int Count = E.Count();
+					if (Count > MaxEventsDisplayPerTest)
 					{
-						Log.Info(" (and {Count} more)", E.Count() - MaxEventsDisplayPerTest);
+						Log.Info(" (and {Count} more)", Count - MaxEventsDisplayPerTest);
 					}
 				};
 				// If there were abnormal exits then look only at the failed and incomplete tests only to avoid confusing things.
 				if (GetRolesThatExitedAbnormally().Any())
 				{
-					if (AllTests.Count() == 0)
+					if (AllTests.Count == 0)
 					{
 						Log.Error(KnownLogEvents.Gauntlet_UnrealEngineTestEvent, " * No tests were executed.");
 						Log.Info("");
 					}
-					else if (FailedTests.Count() > 0 || IncompleteTests.Count() > 0)
+					else if (FailedTests.Count > 0 || IncompleteTests.Count > 0)
 					{
 						var Failures = FailedTests.Concat(IncompleteTests.Where(T => T.State == TestStateType.InProcess));
 						if (Failures.Any())
@@ -1090,10 +1091,10 @@ namespace UE
 								Log.Info("");
 							}
 						}
-						var NotRun = IncompleteTests.Where(T => T.State == TestStateType.NotRun);
+						List<UnrealAutomatedTestResult> NotRun = IncompleteTests.Where(T => T.State == TestStateType.NotRun).ToList();
 						if (NotRun.Any())
 						{
-							int TotalNotRun = NotRun.Count();
+							int TotalNotRun = NotRun.Count;
 							Log.Info(" ### The following Engine test(s) were not run:");
 							Log.Info(string.Join("\n", NotRun.Take(10).Select(T => " * "+T.FullTestPath)));
 							if (TotalNotRun > 10)
@@ -1106,9 +1107,9 @@ namespace UE
 				}
 				else
 				{
-					if (AllTests.Count() == 0)
+					if (AllTests.Count == 0)
 					{
-						Log.Error(KnownLogEvents.Gauntlet_TestEvent, " * No tests were executed.");
+						Log.Error(KnownLogEvents.Gauntlet_UnrealEngineTestEvent, " * No tests were executed.");
 
 						IEnumerable<UnrealTestEvent> Errors = TestNodeEvents.Where(E => E.IsError).Distinct();
 						IEnumerable<UnrealTestEvent> Warnings = TestNodeEvents.Where(E => E.IsWarning).Distinct();
@@ -1135,7 +1136,7 @@ namespace UE
 					else
 					{
 						// Now list the tests that failed
-						if (FailedTests.Count() > 0)
+						if (FailedTests.Count > 0)
 						{
 							Log.Info(" ### The following Engine test(s) failed:");
 
@@ -1152,7 +1153,7 @@ namespace UE
 							}
 						}
 
-						if (TestsWithWarnings.Count() > 0)
+						if (TestsWithWarnings.Count > 0)
 						{
 							Log.Info(" ### The following Engine test(s) completed with warnings:");
 
@@ -1170,7 +1171,7 @@ namespace UE
 							}
 						}
 
-						if (IncompleteTests.Count() > 0)
+						if (IncompleteTests.Count > 0)
 						{
 							Log.Info(" ### The following Engine test(s) timed out or did not run:");
 
@@ -1191,10 +1192,10 @@ namespace UE
 						// show a brief summary at the end where it's most visible
 						List<string> TestSummary = new List<string>();
 
-						int PassedTests = AllTests.Count() - (FailedTests.Count() + IncompleteTests.Count());
-						int TestsPassedWithoutWarnings = PassedTests - TestsWithWarnings.Count();
+						int PassedTests = AllTests.Count - (FailedTests.Count + IncompleteTests.Count);
+						int TestsPassedWithoutWarnings = PassedTests - TestsWithWarnings.Count;
 
-						TestSummary.Add(string.Format(" * {0} Test(s) Requested", AllTests.Count()));
+						TestSummary.Add(string.Format(" * {0} Test(s) Requested", AllTests.Count));
 
 						// Print out a summary of each category of result
 						if (TestsPassedWithoutWarnings > 0)
@@ -1202,19 +1203,19 @@ namespace UE
 							TestSummary.Add(string.Format(" * {0} Test(s) Passed", TestsPassedWithoutWarnings));
 						}
 
-						if (TestsWithWarnings.Count() > 0)
+						if (TestsWithWarnings.Count > 0)
 						{
-							TestSummary.Add(string.Format(" * {0} Test(s) Passed with warnings", TestsWithWarnings.Count()));
+							TestSummary.Add(string.Format(" * {0} Test(s) Passed with warnings", TestsWithWarnings.Count));
 						}
 
-						if (FailedTests.Count() > 0)
+						if (FailedTests.Count > 0)
 						{
-							TestSummary.Add(string.Format(" * {0} Test(s) Failed", FailedTests.Count()));
+							TestSummary.Add(string.Format(" * {0} Test(s) Failed", FailedTests.Count));
 						}
 
-						if (IncompleteTests.Count() > 0)
+						if (IncompleteTests.Count > 0)
 						{
-							TestSummary.Add(string.Format(" * {0} Test(s) didn't complete", IncompleteTests.Count()));
+							TestSummary.Add(string.Format(" * {0} Test(s) didn't complete", IncompleteTests.Count));
 						}
 
 						Log.Info(" ### Summary");
@@ -1227,7 +1228,7 @@ namespace UE
 				{
 					string AutomationReportPath = string.Empty;
 					string AutomationReportURL = string.Empty;
-					if (GetConfiguration() is AutomationTestConfig Config)
+					if (GetCachedConfiguration() is AutomationTestConfig Config)
 					{
 						AutomationReportPath = Config.ReportExportPath;
 						AutomationReportURL = Config.ReportURL;

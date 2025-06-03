@@ -84,7 +84,7 @@ void UE::Interchange::FTaskPreCompletion_GameThread::Execute()
 		//First iteration to call SetupObject_GameThread and pipeline ExecutePostFactoryPipeline
 		for (const FImportAsyncHelper::FImportedObjectInfo& ObjectInfo : ImportedObjects)
 		{
-			UObject* ImportedObject = ObjectInfo.ImportedObject;
+			UObject* ImportedObject = ObjectInfo.ImportedObject.TryLoad();
 			//In case Some factory code cannot run outside of the main thread we offer this callback to finish the work before calling post edit change (building the asset)
 			if (bCallPostImportGameThreadCallback && ObjectInfo.Factory)
 			{
@@ -148,7 +148,7 @@ void UE::Interchange::FTaskPreCompletion_GameThread::Execute()
 		//Second iteration to call BuildObject
 		for (const FImportAsyncHelper::FImportedObjectInfo& ObjectInfo : ImportedObjects)
 		{
-			UObject* ImportedObject = ObjectInfo.ImportedObject;
+			UObject* ImportedObject = ObjectInfo.ImportedObject.TryLoad();
 			if (ImportedObject == nullptr || !IsValid(ImportedObject))
 			{
 				continue;
@@ -166,7 +166,7 @@ void UE::Interchange::FTaskPreCompletion_GameThread::Execute()
 		//Third iteration to register the assets
 		for (const FImportAsyncHelper::FImportedObjectInfo& ObjectInfo : ImportedObjects)
 		{
-			UObject* ImportedObject = ObjectInfo.ImportedObject;
+			UObject* ImportedObject = ObjectInfo.ImportedObject.TryLoad();
 			if (ImportedObject == nullptr || !IsValid(ImportedObject))
 			{
 				continue;
@@ -217,8 +217,13 @@ void UE::Interchange::FTaskCompletion_GameThread::Execute()
 			{
 				for (const FImportAsyncHelper::FImportedObjectInfo& AssetInfo : AssetInfos)
 				{
-					if (UObject* Asset = AssetInfo.ImportedObject)
+					if (UObject* Asset = AssetInfo.ImportedObject.TryLoad())
 					{
+						if (Asset->HasAnyFlags(RF_MirroredGarbage))
+						{
+							continue;
+						}
+
 						if (!AsyncHelper->TaskData.ReimportObject)
 						{
 							//Notify the asset registry, only when we have created the asset
@@ -236,7 +241,7 @@ void UE::Interchange::FTaskCompletion_GameThread::Execute()
 				//Do a second pass for the post broadcast pipeline call
 				for (const FImportAsyncHelper::FImportedObjectInfo& AssetInfo : AssetInfos)
 				{
-					if (UObject* Asset = AssetInfo.ImportedObject)
+					if (UObject* Asset = AssetInfo.ImportedObject.TryLoad())
 					{
 						for (UInterchangePipelineBase* PipelineBase : AsyncHelper->Pipelines)
 						{
@@ -256,7 +261,7 @@ void UE::Interchange::FTaskCompletion_GameThread::Execute()
 			{
 				for (const FImportAsyncHelper::FImportedObjectInfo& SceneObjectInfo : AssetInfos)
 				{
-					if (AActor* Actor = Cast<AActor>(SceneObjectInfo.ImportedObject))
+					if (AActor* Actor = Cast<AActor>(SceneObjectInfo.ImportedObject.TryLoad()))
 					{
 						for (UInterchangePipelineBase* PipelineBase : AsyncHelper->Pipelines)
 						{
@@ -268,20 +273,22 @@ void UE::Interchange::FTaskCompletion_GameThread::Execute()
 					}
 				}
 
-				UE_LOG(LogInterchangeEngine, Display, TEXT("Interchange import cancelled [%s]"), *AsyncHelper->SourceDatas[SourceIndex]->ToDisplayString());
+				UE_LOG(LogInterchangeEngine, Display, TEXT("Interchange import completed [%s]"), *AsyncHelper->SourceDatas[SourceIndex]->ToDisplayString());
 			});
 	}
 	else
 	{
 		//If task is canceled, delete all created assets by this task
-		AsyncHelper->IterateImportedAssetsPerSourceIndex([](int32 SourceIndex, const TArray<FImportAsyncHelper::FImportedObjectInfo>& AssetInfos)
+		AsyncHelper->IterateImportedAssetsPerSourceIndex([AsyncHelper](int32 SourceIndex, const TArray<FImportAsyncHelper::FImportedObjectInfo>& AssetInfos)
 			{
+				UE_LOG(LogInterchangeEngine, Display, TEXT("Interchange import cancelled [%s]"), *AsyncHelper->SourceDatas[SourceIndex]->ToDisplayString());
 				for (const FImportAsyncHelper::FImportedObjectInfo& AssetInfo : AssetInfos)
 				{
 					using namespace UE::Interchange::Private::ObjectDeletionUtils;
 
 					//Make any created asset go away
-					PurgeObject(AssetInfo.ImportedObject);
+					UObject* ObjectToPurge = AssetInfo.ImportedObject.TryLoad();
+					PurgeObject(ObjectToPurge);
 				}
 			});
 
@@ -290,7 +297,7 @@ void UE::Interchange::FTaskCompletion_GameThread::Execute()
 			{
 				for (const FImportAsyncHelper::FImportedObjectInfo& SceneObjectInfo : AssetInfos)
 				{
-					if (AActor* Actor = Cast<AActor>(SceneObjectInfo.ImportedObject))
+					if (AActor* Actor = Cast<AActor>(SceneObjectInfo.ImportedObject.TryLoad()))
 					{
 						if (UWorld* ActorWorld = Actor->GetWorld())
 						{

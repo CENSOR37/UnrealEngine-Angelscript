@@ -9,21 +9,47 @@
 #include "DefaultMovementSet/Settings/CommonLegacyMovementSettings.h"
 #include "MoveLibrary/MovementUtils.h"
 #include "MoveLibrary/MoverBlackboard.h"
-
+#include "DrawDebugHelpers.h"
 
 // -------------------------------------------------------------------
 // FTeleportEffect
 // -------------------------------------------------------------------
 
+static int32 ShowTeleportDiffs = 0;
+static float ShowTeleportDiffsLifetimeSecs = 3.0f;
+FAutoConsoleVariableRef CVarShowTeleportDiffs(
+	TEXT("mover.debug.ShowTeleportDiffs"),
+	ShowTeleportDiffs,
+	TEXT("Whether to draw teleportation differences (red is initially blocked, green is corrected).\n")
+	TEXT("0: Disable, 1: Enable"),
+	ECVF_Cheat);
+
+
 FTeleportEffect::FTeleportEffect()
 	: TargetLocation(FVector::ZeroVector)
+	, bUseActorRotation(true)
+	, TargetRotation(FRotator::ZeroRotator)
 {
 }
 
 bool FTeleportEffect::ApplyMovementEffect(FApplyMovementEffectParams& ApplyEffectParams, FMoverSyncState& OutputState)
 {
-	if (ApplyEffectParams.UpdatedComponent->GetOwner()->TeleportTo(TargetLocation, ApplyEffectParams.UpdatedComponent->GetComponentRotation()))
+	const FRotator Rotation = bUseActorRotation ? ApplyEffectParams.UpdatedComponent->GetComponentRotation() : TargetRotation;
+	
+	if (ApplyEffectParams.UpdatedComponent->GetOwner()->TeleportTo(TargetLocation, Rotation))
 	{
+		if (ShowTeleportDiffs)
+		{
+			const AActor* OwnerActor = ApplyEffectParams.UpdatedComponent->GetOwner();
+
+			if (!(ApplyEffectParams.UpdatedComponent->GetComponentLocation() - TargetLocation).IsNearlyZero())	// if it was adjusted, show the original error
+			{
+				DrawDebugCapsule(OwnerActor->GetWorld(), TargetLocation, OwnerActor->GetSimpleCollisionHalfHeight(), OwnerActor->GetSimpleCollisionRadius(), FQuat::Identity, FColor::Red, false, ShowTeleportDiffsLifetimeSecs);
+			}
+
+			DrawDebugCapsule(OwnerActor->GetWorld(), ApplyEffectParams.UpdatedComponent->GetComponentLocation(), OwnerActor->GetSimpleCollisionHalfHeight(), OwnerActor->GetSimpleCollisionRadius(), FQuat::Identity, FColor(100, 100, 255), false, ShowTeleportDiffsLifetimeSecs);
+		}
+
 		FMoverDefaultSyncState& OutputSyncState = OutputState.SyncStateCollection.FindOrAddMutableDataByType<FMoverDefaultSyncState>();
 		
 		if (const FMoverDefaultSyncState* StartingSyncState = ApplyEffectParams.StartState->SyncState.SyncStateCollection.FindDataByType<FMoverDefaultSyncState>())
@@ -44,6 +70,12 @@ bool FTeleportEffect::ApplyMovementEffect(FApplyMovementEffectParams& ApplyEffec
 		}
 	}
 
+	if (ShowTeleportDiffs)
+	{
+		const AActor* OwnerActor = ApplyEffectParams.UpdatedComponent->GetOwner();
+		DrawDebugCapsule(OwnerActor->GetWorld(), TargetLocation, OwnerActor->GetSimpleCollisionHalfHeight(), OwnerActor->GetSimpleCollisionRadius(), FQuat::Identity, FColor::Red, false, ShowTeleportDiffsLifetimeSecs);
+	}
+
 	return false;
 }
 
@@ -58,6 +90,12 @@ void FTeleportEffect::NetSerialize(FArchive& Ar)
 	Super::NetSerialize(Ar);
 
 	Ar << TargetLocation;
+	
+	Ar.SerializeBits(&bUseActorRotation, 1);
+	if (!bUseActorRotation)
+	{
+		Ar << TargetRotation;
+	}
 }
 
 UScriptStruct* FTeleportEffect::GetScriptStruct() const
@@ -74,6 +112,77 @@ void FTeleportEffect::AddReferencedObjects(FReferenceCollector& Collector)
 {
 	Super::AddReferencedObjects(Collector);
 }
+
+
+// -------------------------------------------------------------------
+// FAsyncTeleportEffect
+// -------------------------------------------------------------------
+
+bool FAsyncTeleportEffect::ApplyMovementEffect(FApplyMovementEffectParams& ApplyEffectParams, FMoverSyncState& OutputState)
+{
+	FVector TeleportLocation = TargetLocation;
+	const FRotator TeleportRotation = bUseActorRotation ? ApplyEffectParams.UpdatedComponent->GetComponentRotation() : TargetRotation;
+
+	if (UMovementUtils::FindTeleportSpot(ApplyEffectParams.MoverComp, OUT TeleportLocation, TeleportRotation))
+	{
+		if (ShowTeleportDiffs)
+		{
+			const AActor* OwnerActor = ApplyEffectParams.UpdatedComponent->GetOwner();
+
+			if (!(TeleportLocation - TargetLocation).IsNearlyZero())	// if it was adjusted, show the original error
+			{
+				DrawDebugCapsule(OwnerActor->GetWorld(), TargetLocation, OwnerActor->GetSimpleCollisionHalfHeight(), OwnerActor->GetSimpleCollisionRadius(), FQuat::Identity, FColor::Red, false, ShowTeleportDiffsLifetimeSecs);
+			}
+
+			DrawDebugCapsule(OwnerActor->GetWorld(), TeleportLocation, OwnerActor->GetSimpleCollisionHalfHeight(), OwnerActor->GetSimpleCollisionRadius(), FQuat::Identity, FColor(100, 100, 255), false, ShowTeleportDiffsLifetimeSecs);
+		}
+
+		FMoverDefaultSyncState& OutputSyncState = OutputState.SyncStateCollection.FindOrAddMutableDataByType<FMoverDefaultSyncState>();
+
+		if (const FMoverDefaultSyncState* StartingSyncState = ApplyEffectParams.StartState->SyncState.SyncStateCollection.FindDataByType<FMoverDefaultSyncState>())
+		{
+			OutputSyncState.SetTransforms_WorldSpace(TeleportLocation,
+				TeleportRotation,
+				OutputSyncState.GetVelocity_WorldSpace(),
+				nullptr); // no movement base
+
+			// TODO: instead of invalidating it, consider checking for a floor. Possibly a dynamic base?
+			if (UMoverBlackboard* SimBlackboard = ApplyEffectParams.MoverComp->GetSimBlackboard_Mutable())
+			{
+				SimBlackboard->Invalidate(CommonBlackboard::LastFloorResult);
+				SimBlackboard->Invalidate(CommonBlackboard::LastFoundDynamicMovementBase);
+			}
+
+			return true;
+		}
+	}
+
+
+	if (ShowTeleportDiffs)
+	{
+		const AActor* OwnerActor = ApplyEffectParams.UpdatedComponent->GetOwner();
+		DrawDebugCapsule(OwnerActor->GetWorld(), TargetLocation, OwnerActor->GetSimpleCollisionHalfHeight(), OwnerActor->GetSimpleCollisionRadius(), FQuat::Identity, FColor::Red, false, ShowTeleportDiffsLifetimeSecs);
+	}
+
+	return false;
+}
+
+FInstantMovementEffect* FAsyncTeleportEffect::Clone() const
+{
+	FAsyncTeleportEffect* CopyPtr = new FAsyncTeleportEffect(*this);
+	return CopyPtr;
+}
+
+UScriptStruct* FAsyncTeleportEffect::GetScriptStruct() const
+{
+	return FAsyncTeleportEffect::StaticStruct();
+}
+
+FString FAsyncTeleportEffect::ToSimpleString() const
+{
+	return FString::Printf(TEXT("Async Teleport"));
+}
+
 
 // -------------------------------------------------------------------
 // FJumpImpulseEffect

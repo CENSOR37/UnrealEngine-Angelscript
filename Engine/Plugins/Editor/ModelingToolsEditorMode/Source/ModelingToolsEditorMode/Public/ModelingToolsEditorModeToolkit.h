@@ -86,6 +86,7 @@ public:
 	void OnActiveViewportChanged(TSharedPtr<IAssetViewport>, TSharedPtr<IAssetViewport> );
 
 	virtual void InvokeUI() override;
+	virtual void ShutdownUI() override;
 	virtual void ExtendSecondaryModeToolbar(UToolMenu *InModeToolbarMenu) override;
 
 	virtual bool RequestAcceptCancelButtonOverride(IToolHostCustomizationAPI::FAcceptCancelButtonOverrideParams& Params);
@@ -239,10 +240,3 @@ private:
 };
 
 #undef LOCTEXT_NAMESPACE
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "ModelingToolsEditorMode.h"
-#include "Widgets/Input/SEditableTextBox.h"
-#include "Widgets/Input/STextComboBox.h"
-#endif

@@ -7,12 +7,13 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Materials/Material.h"
-#include "Math/UnrealMathVectorCommon.h"
 #include "Preferences/PhysicsAssetEditorOptions.h"
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "PhysicsEngine/PhysicsConstraintTemplate.h"
 #include "PhysicsEngine/SkeletalBodySetup.h"
 #include "Chaos/Core.h"
+#include "Chaos/SkinnedTriangleMesh.h"
+#include "SceneView.h"
 #include "SkeletalMeshTypes.h"
 #include "Styling/AppStyle.h"
 #include "Animation/DebugSkelMeshComponent.h"
@@ -70,7 +71,9 @@ FPhysicsAssetRenderSettings::FPhysicsAssetRenderSettings()
 	, bRenderOnlySelectedConstraints(false)
 	, bShowCOM_DEPRECATED(false)
 	, bShowConstraintsAsPoints(false)
+	, bHighlightOverlapingBodies(false)
 	, bDrawViolatedLimits(false)
+	, bHideCenterOfMassForKinematicBodies(true)
 	, BoneUnselectedColor(170, 155, 225)
 	, NoCollisionColor(200, 200, 200)
 	, COMRenderColor(255, 255, 100)
@@ -282,6 +285,7 @@ void FPhysicsAssetRenderSettings::ResetEditorViewportOptions()
 	bRenderOnlySelectedConstraints = DefaultObject.bRenderOnlySelectedConstraints;
 	bShowConstraintsAsPoints = DefaultObject.bShowConstraintsAsPoints;
 	bDrawViolatedLimits = DefaultObject.bDrawViolatedLimits;
+	bHideCenterOfMassForKinematicBodies = DefaultObject.bHideCenterOfMassForKinematicBodies;
 }
 
 namespace PhysicsAssetRender
@@ -425,6 +429,8 @@ namespace PhysicsAssetRender
 				CollectDrawElements(DrawElements, EAggCollisionShape::TaperedCapsule, AggGeom->TaperedCapsuleElems, BoneTM, Scale, i, RenderSettings, PhysicsAsset, PDI, GetPrimitiveColor, GetPrimitiveMaterial, GetPrimitiveTransform, CreateHitProxy);
 				CollectDrawElements(DrawElements, EAggCollisionShape::LevelSet, AggGeom->LevelSetElems, BoneTM, Scale, i, RenderSettings, PhysicsAsset, PDI, GetPrimitiveColor, GetPrimitiveMaterial, GetPrimitiveTransform, CreateHitProxy);
 				CollectDrawElements(DrawElements, EAggCollisionShape::SkinnedLevelSet, AggGeom->SkinnedLevelSetElems, BoneTM, Scale, i, RenderSettings, PhysicsAsset, PDI, GetPrimitiveColor, GetPrimitiveMaterial, GetPrimitiveTransform, CreateHitProxy);
+				CollectDrawElements(DrawElements, EAggCollisionShape::MLLevelSet, AggGeom->MLLevelSetElems, BoneTM, Scale, i, RenderSettings, PhysicsAsset, PDI, GetPrimitiveColor, GetPrimitiveMaterial, GetPrimitiveTransform, CreateHitProxy);
+				CollectDrawElements(DrawElements, EAggCollisionShape::SkinnedTriangleMesh, AggGeom->SkinnedTriangleMeshElems, BoneTM, Scale, i, RenderSettings, PhysicsAsset, PDI, GetPrimitiveColor, GetPrimitiveMaterial, GetPrimitiveTransform, CreateHitProxy);
 
 				// Sort elements
 				DrawElements.Sort([](const DrawElement& DE1, const DrawElement& DE2) {
@@ -450,7 +456,7 @@ namespace PhysicsAssetRender
 		}
 	}
 
-	void DebugDrawCenterOfMass(USkeletalMeshComponent* const SkeletalMeshComponent, class UPhysicsAsset* const PhysicsAsset, FPrimitiveDrawInterface* PDI, TFunctionRef< FVector(const uint32) > GetCoMPosition, TFunctionRef< bool(const uint32) > IsSelected, CreateCoMHitProxyFn CreateHitProxy)
+	void DebugDrawCenterOfMass(USkeletalMeshComponent* const SkeletalMeshComponent, UPhysicsAsset* const PhysicsAsset, FPrimitiveDrawInterface* PDI, TFunctionRef< FVector(const uint32) > GetCoMPosition, TFunctionRef< bool(const uint32) > IsSelected, TFunctionRef< bool(const uint32) > IsHidden, CreateCoMHitProxyFn CreateHitProxy)
 	{
 		static const float SelectedItemRenderSizeMultiplier = 1.5f;
 
@@ -464,11 +470,11 @@ namespace PhysicsAssetRender
 			{
 				const bool bIsSelected = IsSelected(BodyIndex);
 
-				if (!bDrawSelectedOnly || bIsSelected)
+				if (!IsHidden(BodyIndex) && (!bDrawSelectedOnly || bIsSelected))
 				{
 					const FBodyInstance* const BodyInstance = SkeletalMeshComponent->Bodies[BodyIndex];
 
-					if (BodyInstance && BodyInstance->IsValidBodyInstance())
+					if (BodyInstance && BodyInstance->IsValidBodyInstance() && !(RenderSettings->bHideCenterOfMassForKinematicBodies && IsBodyKinematic(PhysicsAsset, BodyIndex)))
 					{
 						float COMRenderSize = RenderSettings->COMRenderSize;
 						float COMRenderLineThickness = RenderSettings->COMRenderLineThickness;
@@ -832,6 +838,16 @@ void FPhysicsAssetRenderInterface::SetDisplayConstraintTransformComponentRelativ
 	{
 		PhysicsAssetRenderSettings->SetDisplayConstraintTransformComponentRelativeToDefault(ComponentFlags, bShouldDisplayRelativeToDefault);
 	}
+}
+
+bool IsBodyKinematic(const UPhysicsAsset* const PhysicsAsset, const int32 BodyIndex)
+{
+	if (PhysicsAsset && PhysicsAsset->SkeletalBodySetups.IsValidIndex(BodyIndex))
+	{
+		return PhysicsAsset->SkeletalBodySetups[BodyIndex]->PhysicsType == EPhysicsType::PhysType_Kinematic;
+	}
+
+	return false;
 }
 
 #undef LOCTEXT_NAMESPACE

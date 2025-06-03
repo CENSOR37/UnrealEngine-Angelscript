@@ -146,6 +146,12 @@ namespace EpicGames.UHT.Tokenizer
 		public UhtToken GetToken();
 
 		/// <summary>
+		/// Method only implemented by the replay reader that returns the current token index
+		/// </summary>
+		/// <returns>Current token index</returns>
+		public int GetReplayTokenIndex();
+
+		/// <summary>
 		/// Tests to see if the given token is the first token of a line
 		/// </summary>
 		/// <param name="token">The token to test</param>
@@ -266,16 +272,16 @@ namespace EpicGames.UHT.Tokenizer
 		/// Join the tokens in the list
 		/// </summary>
 		/// <param name="builder">Destination builder</param>
-		/// <param name="seperator">Separator between the tokens</param>
+		/// <param name="separator">Separator between the tokens</param>
 		/// <returns></returns>
-		public void Join(StringBuilder builder, string seperator = "")
+		public void Join(StringBuilder builder, string separator = "")
 		{
 			builder.Append(Token.Value.ToString());
 			UhtTokenList list = this;
 			while (list.Next != null)
 			{
 				list = list.Next;
-				builder.Append(seperator);
+				builder.Append(separator);
 				builder.Append(list.Token.Value.ToString());
 			}
 		}
@@ -283,16 +289,16 @@ namespace EpicGames.UHT.Tokenizer
 		/// <summary>
 		/// Join the tokens in the list
 		/// </summary>
-		/// <param name="seperator">Separator between the tokens</param>
+		/// <param name="separator">Separator between the tokens</param>
 		/// <returns></returns>
-		public string Join(string seperator = "")
+		public string Join(string separator = "")
 		{
 			if (Next == null)
 			{
 				return Token.Value.ToString();
 			}
 			StringBuilder builder = new();
-			Join(builder, seperator);
+			Join(builder, separator);
 			return builder.ToString();
 		}
 

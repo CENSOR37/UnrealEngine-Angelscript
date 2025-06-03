@@ -2,15 +2,44 @@
 
 #include "SimModule/ModuleInput.h"
 
+#include "HAL/IConsoleManager.h"
+#include "Net/Core/NetBitArray.h"
+
 TArray<struct FModuleInputSetup>* FScopedModuleInputInitializer::InitSetupData = nullptr;
+
+namespace ChaosModularVehicleCVars
+{
+	bool bEnableInputSendingTypeInfo = true;
+	FAutoConsoleVariableRef EnableInputSendingTypeInfo(TEXT("p.ModularVehicle.EnableInputSendingTypeInfo"), bEnableInputSendingTypeInfo, TEXT("Enable/Disable Input sending type info. Default: true"));
+};
 
 DEFINE_LOG_CATEGORY(LogModularInput);
 
+bool FModuleInputValue::IsNonZero(float Tolerance) const
+{
+	switch (ValueType)
+	{
+	case EModuleInputValueType::MBoolean:
+	case EModuleInputValueType::MInteger:
+		return ValueInt != 0;
+
+	case EModuleInputValueType::MAxis2D:
+	case EModuleInputValueType::MAxis1D:
+	case EModuleInputValueType::MAxis3D:
+		return Value.SizeSquared() >= Tolerance * Tolerance;
+	}
+
+	checkf(false, TEXT("Unsupported value type for module input value!"));
+	return false;
+}
 float FModuleInputValue::GetMagnitudeSq() const
 {
 	switch (GetValueType())
 	{
 	case EModuleInputValueType::MBoolean:
+	case EModuleInputValueType::MInteger:
+		return ValueInt * ValueInt;
+
 	case EModuleInputValueType::MAxis1D:
 		return Value.X * Value.X;
 	case EModuleInputValueType::MAxis2D:
@@ -28,6 +57,8 @@ float FModuleInputValue::GetMagnitude() const
 	switch (GetValueType())
 	{
 	case EModuleInputValueType::MBoolean:
+	case EModuleInputValueType::MInteger:
+		return ValueInt;
 	case EModuleInputValueType::MAxis1D:
 		return Value.X;
 	case EModuleInputValueType::MAxis2D:
@@ -40,19 +71,43 @@ float FModuleInputValue::GetMagnitude() const
 	return 0.f;
 }
 
+int32 FModuleInputValue::GetMagnitudeInt() const
+{
+	float Tolerance = KINDA_SMALL_NUMBER;
+
+	switch (GetValueType())
+	{
+	case EModuleInputValueType::MBoolean:
+	case EModuleInputValueType::MInteger:
+		return ValueInt;
+
+	case EModuleInputValueType::MAxis2D:
+	case EModuleInputValueType::MAxis1D:
+	case EModuleInputValueType::MAxis3D:
+		return Value.SizeSquared() >= Tolerance * Tolerance;
+
+	}
+
+	checkf(false, TEXT("Unsupported value type for module input value!"));
+	return 0.f;
+}
+
 void FModuleInputValue::SetMagnitude(float NewSize)
 {
 	switch (GetValueType())
 	{
 	case EModuleInputValueType::MBoolean:
+	case EModuleInputValueType::MInteger:
+		ValueInt = (int32)(NewSize);
+		break;
 	case EModuleInputValueType::MAxis1D:
 		Value.X = NewSize;
 		break;
 	case EModuleInputValueType::MAxis2D:
-		Value.GetSafeNormal2D()* NewSize;
+		Value = Value.GetSafeNormal2D()* NewSize;
 		break;
 	case EModuleInputValueType::MAxis3D:
-		Value.GetSafeNormal()* NewSize;
+		Value = Value.GetSafeNormal()* NewSize;
 		break;
 	default:
 		checkf(false, TEXT("Unsupported value type for module input value!"));
@@ -63,35 +118,143 @@ void FModuleInputValue::SetMagnitude(float NewSize)
 void FModuleInputValue::Serialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess)
 {
 	// #TODO: send only value changes/deltas
-	Ar << ValueType;
 
+	bool bIsNonZero = Ar.IsLoading() ? false : IsQuantizedNonZero();
+	Ar.SerializeBits(&bIsNonZero, 1);
+	Ar.SerializeBits(&ValueType, 3);
+	Ar.SerializeBits(&bApplyInputDecay, 1);
+	
+
+	if (bIsNonZero)
+	{
+		switch (GetValueType())
+		{
+		case EModuleInputValueType::MBoolean:
+			{
+				bool bState = (ValueInt != 0);
+				Ar.SerializeBits(&bState, 1);
+				if (Ar.IsLoading())
+				{
+					ValueInt = bState ? 1 : 0;
+				}
+			}
+			break;
+
+		case EModuleInputValueType::MInteger:
+			{
+				Ar.SerializeIntPacked((uint32&)ValueInt);
+			}
+			break;
+
+		case EModuleInputValueType::MAxis3D:
+			ModularQuantize::SerializeFixedFloat<1, 16>(Value.Z, Ar);
+		case EModuleInputValueType::MAxis2D:
+			ModularQuantize::SerializeFixedFloat<1, 16>(Value.Y, Ar);
+		case EModuleInputValueType::MAxis1D:
+			ModularQuantize::SerializeFixedFloat<1, 16>(Value.X, Ar);
+			break;
+
+		default:
+			checkf(false, TEXT("Unsupported value type for module input value!"));
+			break;
+		}
+	}
+	else
+	{
+		Reset();
+	}
+	bOutSuccess = true;
+}
+
+void FModuleInputValue::NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess)
+{
+	bool bIsNonZero = Ar.IsLoading() ? false : IsQuantizedNonZero();
+	Ar.SerializeBits(&bIsNonZero, 1);
+	if (ChaosModularVehicleCVars::bEnableInputSendingTypeInfo)
+	{
+		Ar.SerializeBits(&ValueType, 3);
+		Ar.SerializeBits(&bApplyInputDecay, 1);
+	}
+
+	if (bIsNonZero)
+	{
+		switch (GetValueType())
+		{
+		case EModuleInputValueType::MBoolean:
+			{
+				bool bState = (ValueInt != 0);
+				Ar.SerializeBits(&bState, 1);
+				if (Ar.IsLoading())
+				{
+					ValueInt = bState ? 1 : 0;
+				}
+			}
+			break;
+
+		case EModuleInputValueType::MInteger:
+			{
+				Ar.SerializeIntPacked((uint32&)ValueInt);
+			}
+			break;
+
+		case EModuleInputValueType::MAxis3D:
+			ModularQuantize::SerializeFixedFloat<1, 16>(Value.Z, Ar);
+		case EModuleInputValueType::MAxis2D:
+			ModularQuantize::SerializeFixedFloat<1, 16>(Value.Y, Ar);
+		case EModuleInputValueType::MAxis1D:
+			ModularQuantize::SerializeFixedFloat<1, 16>(Value.X, Ar);
+			break;
+
+		default:
+			checkf(false, TEXT("Unsupported value type for module input value!"));
+			break;
+		}
+	}
+	else
+	{
+		Reset();
+	}
+	bOutSuccess = true;
+}
+
+void FModuleInputValue::DeltaNetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess, const FModuleInputValue& PreviousInputValue)
+{
+	bool bHasSamePreviousValue = Value == PreviousInputValue.Value;
+	bool bHasSamePreviousType = ValueType == PreviousInputValue.ValueType;
+	bool bHasSamePreviousValueInt = ValueInt == PreviousInputValue.ValueInt;
+	bool bIsSameAsPrevious = bHasSamePreviousValue && bHasSamePreviousType && bHasSamePreviousValueInt;
+	Ar.SerializeBits(&bIsSameAsPrevious, 1);
+	if (bIsSameAsPrevious)
+	{
+		bOutSuccess = true;
+		if (Ar.IsSaving())
+		{
+			return;
+		}
+
+		ConvertToType(PreviousInputValue.ValueType);
+		Value = PreviousInputValue.Value;
+		ValueInt = PreviousInputValue.ValueInt;
+		bApplyInputDecay = PreviousInputValue.bApplyInputDecay;
+		return;
+	}
+
+	NetSerialize(Ar, Map, bOutSuccess);
+}
+
+void FModuleInputValue::Lerp(const FModuleInputValue& Min, const FModuleInputValue& Max, float Alpha)
+{
 	switch (GetValueType())
 	{
 	case EModuleInputValueType::MBoolean:
-		{
-			uint8 State = (Value.X != 0);
-			Ar << State;
-			if (Ar.IsLoading())
-			{
-				Value.X = State ? 1.0f : 0.0f;
-			}
-		}
+	case EModuleInputValueType::MInteger:
+		ValueInt = Max.ValueInt; // don't lerp just use last value, is this correct for both cases?
 		break;
-	case EModuleInputValueType::MAxis1D:
-		ModularQuantize::SerializeFixedFloat<1, 16>(Value.X, Ar);
-		break;
-	case EModuleInputValueType::MAxis2D:
-		ModularQuantize::SerializeFixedFloat<1, 16>(Value.X, Ar);
-		ModularQuantize::SerializeFixedFloat<1, 16>(Value.Y, Ar);
-		break;
-	case EModuleInputValueType::MAxis3D:
-		Value.NetSerialize(Ar, Map, bOutSuccess);
-		break;
+
 	default:
-		checkf(false, TEXT("Unsupported value type for module input value!"));
+		Value = FMath::Lerp(Min.Value, Max.Value, Alpha);
 		break;
 	}
-	bOutSuccess = true;
 }
 
 void FModuleInputValue::Merge(const FModuleInputValue& From)
@@ -100,11 +263,16 @@ void FModuleInputValue::Merge(const FModuleInputValue& From)
 	{
 	case EModuleInputValueType::MBoolean:
 		// ensure we capture edges of digitial inputs by taking largest absolute value
-		if (FMath::Abs(From.Value.X) >= FMath::Abs(Value.X))
+		if (FMath::Abs(From.ValueInt) >= FMath::Abs(ValueInt))
 		{
-			Value.X = From.Value.X;
+			ValueInt = From.ValueInt;
 		}
 		break;
+
+	case EModuleInputValueType::MInteger:
+		ValueInt = From.ValueInt; // use the last known value
+		break;
+
 	case EModuleInputValueType::MAxis1D:
 	case EModuleInputValueType::MAxis2D:
 	case EModuleInputValueType::MAxis3D:
@@ -115,7 +283,33 @@ void FModuleInputValue::Merge(const FModuleInputValue& From)
 		checkf(false, TEXT("Unsupported value type for module input value!"));
 		break;
 	}
+}
 
+void FModuleInputValue::Decay(const float DecayAmount)
+{
+	if (!ShouldApplyInputDecay())
+	{
+		return;
+	}
+
+	switch (GetValueType())
+	{
+	case EModuleInputValueType::MBoolean:
+		// Don't decay boolean
+		break;
+	case EModuleInputValueType::MInteger:
+		// Don't decay integers
+		break;
+	case EModuleInputValueType::MAxis1D:
+	case EModuleInputValueType::MAxis2D:
+	case EModuleInputValueType::MAxis3D:
+		// Reduce input value by DecayAmount
+		Value = (1.0f - DecayAmount) * Value;
+		break;
+	default:
+		checkf(false, TEXT("Unsupported value type for module input value!"));
+		break;
+	}
 }
 
 FString FModuleInputValue::ToString() const
@@ -124,6 +318,8 @@ FString FModuleInputValue::ToString() const
 	{
 	case EModuleInputValueType::MBoolean:
 		return FString(IsNonZero() ? TEXT("true") : TEXT("false"));
+	case EModuleInputValueType::MInteger:
+		return FString(TEXT("%d"), ValueInt);
 	case EModuleInputValueType::MAxis1D:
 		return FString::Printf(TEXT("%3.3f"), Value.X);
 	case EModuleInputValueType::MAxis2D:
@@ -203,6 +399,7 @@ void FModuleInputContainer::Initialize(TArray<FModuleInputSetup>& SetupData, FIn
 	for (FModuleInputSetup& Setup : SetupData)
 	{
 		int Index = AddInput(Setup.Type, Setup.InputModifierClass);
+		InputValues[Index].SetApplyInputDecay(Setup.bApplyInputDecay);
 		NameMapOut.Add(Setup.Name, Index);
 	}
 }
@@ -217,26 +414,21 @@ void FModuleInputContainer::ZeroValues()
 
 void FModuleInputContainer::Serialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess)
 {
+	using namespace UE::Net;
+
 	bOutSuccess = true;
 
 	uint32 Number = InputValues.Num();
-	Ar << Number;
+	Ar.SerializeIntPacked(Number);
+
 	if (Ar.IsLoading())
 	{
-		InputValues.Reset(Number);
-		for (uint32 I = 0; I < Number; I++)
-		{
-			FModuleInputValue Value;
-			Value.Serialize(Ar, Map, bOutSuccess);
-			InputValues.EmplaceAt(I, Value);
-		}
+		InputValues.SetNum(Number);
 	}
-	else
+
+	for (uint32 I = 0; I < Number; I++)
 	{
-		for (uint32 I = 0; I < Number; I++)
-		{
-			InputValues[I].Serialize(Ar, Map, bOutSuccess);
-		}
+		InputValues[I].Serialize(Ar, Map, bOutSuccess);
 	}
 
 	return;
@@ -244,7 +436,17 @@ void FModuleInputContainer::Serialize(FArchive& Ar, UPackageMap* Map, bool& bOut
 
 int FModuleInputContainer::AddInput(EModuleInputValueType Type, TSubclassOf<UDefaultModularVehicleInputModifier>& InputModifierClass)
 {
-	InputValues.Add(FModuleInputValue(Type, FVector::ZeroVector));
+	switch(Type)
+	{
+		case EModuleInputValueType::MBoolean:
+		case EModuleInputValueType::MInteger:
+			InputValues.Add(FModuleInputValue(Type, 0));
+		break;
+
+		default:
+			InputValues.Add(FModuleInputValue(Type, FVector::ZeroVector));
+		break;
+	}
 	return InputValues.Num() - 1;
 }
 
@@ -270,14 +472,21 @@ void FModuleInputContainer::Merge(const FModuleInputContainer& From)
 	}
 }
 
+void FModuleInputContainer::Decay(const float DecayAmount)
+{
+	for (int I = 0; I < InputValues.Num(); I++)
+	{
+		InputValues[I].Decay(DecayAmount);
+	}
+}
 
-void FInputInterface::SetValue(const FName& InName, const FModuleInputValue& InValue)
+void FInputInterface::SetValue(const FName& InName, const FModuleInputValue& InValue, bool Quantize /*= true*/)
 {
 	if (ValueContainer.GetNumInputs() > 0)
 	{
 		if (const int* Index = NameMap.Find(InName))
 		{
-			ValueContainer.SetValueAtIndex(*Index, InValue);
+			ValueContainer.SetValueAtIndex(*Index, InValue, Quantize);
 		}
 		else
 		{
@@ -319,6 +528,24 @@ FModuleInputValue FInputInterface::GetValue(const FName& InName) const
 	return FModuleInputValue(EModuleInputValueType::MBoolean, FVector::ZeroVector);
 }
 
+EModuleInputValueType FInputInterface::GetValueType(const FName& InName) const
+{
+	if (ValueContainer.GetNumInputs() > 0)
+	{
+		if (const int* Index = NameMap.Find(InName))
+		{
+			return ValueContainer.GetValueAtIndex(*Index).GetValueType();
+		}
+		else
+		{
+			UE_LOG(LogModularInput, Warning, TEXT("Trying to get the value type of an undefined control input %s"), *InName.ToString());
+		}
+	}
+
+	return EModuleInputValueType::MBoolean;
+}
+
+
 float FInputInterface::GetMagnitude(const FName& InName) const
 {
 	if (ValueContainer.GetNumInputs() > 0)
@@ -330,6 +557,19 @@ float FInputInterface::GetMagnitude(const FName& InName) const
 	}
 
 	return 0.0f;
+}
+
+int32 FInputInterface::GetMagnitudeInt(const FName& InName) const
+{
+	if (ValueContainer.GetNumInputs() > 0)
+	{
+		if (const int* Index = NameMap.Find(InName))
+		{
+			return ValueContainer.GetValueAtIndex(*Index).GetMagnitudeInt();
+		}
+	}
+
+	return 0;
 }
 
 bool FInputInterface::InputsNonZero() const

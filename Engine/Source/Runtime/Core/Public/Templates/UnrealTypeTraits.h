@@ -59,17 +59,6 @@ struct TIsDerivedFrom
 	static constexpr bool IsDerived = Value;
 };
 
-/**
- * TIsSame
- *
- * Unreal implementation of std::is_same trait.
- */
-template<typename A, typename B>
-struct UE_DEPRECATED(5.2, "TIsSame has been deprecated, please use std::is_same instead.") TIsSame
-{
-	enum { Value = std::is_same_v<A, B>	};
-};
-
 /** Gets the Nth type in a template parameter pack. N must be less than sizeof...(Types) */
 template <int32 N, typename... Types>
 struct TNthTypeFromParameterPack;
@@ -93,14 +82,14 @@ template<typename T>
 struct TFormatSpecifier
 {
 	template <typename CharType = TCHAR>
-	FORCEINLINE static TCHAR const* GetFormatSpecifier()
+	FORCEINLINE static constexpr decltype(auto) GetFormatSpecifier()
 	{
 		// Force the template instantiation to be dependent upon T so the compiler cannot automatically decide that this template can never be instantiated.
 		// If the static_assert below were a constant 0 or something not dependent on T, compilers are free to detect this and fail to compile the template.
 		// As specified in the C++ standard s14.6p8. A compiler is free to give a diagnostic here or not. MSVC ignores it, and clang/gcc instantiates the 
 		// template and triggers the static_assert.
 		static_assert(sizeof(T) < 0, "Format specifier not supported for this type."); // request for a format specifier for a type we do not know about
-		return TEXT("Unknown");
+		return CHARTEXT(CharType, "Unknown"); \
 	}
 };
 #define Expose_TFormatSpecifier(type, format) \
@@ -108,24 +97,9 @@ template<> \
 struct TFormatSpecifier<type> \
 {  \
 	template <typename CharType = TCHAR> \
-	FORCEINLINE static decltype(auto) GetFormatSpecifier() \
+	FORCEINLINE static constexpr decltype(auto) GetFormatSpecifier() \
 	{ \
-        if constexpr (std::is_same_v<CharType, WIDECHAR>) \
-        { \
-            return WIDETEXT(format); \
-        } \
-        else if constexpr (std::is_same_v<CharType, UTF8CHAR>) \
-        { \
-            return UTF8TEXT(format); \
-        } \
-		else if constexpr (std::is_same_v<CharType, ANSICHAR>) \
-        { \
-            return format; \
-        } \
-        else \
-        { \
-            static_assert(sizeof(CharType) == 0, "Unsupported char type"); \
-        } \
+		return CHARTEXT(CharType, format); \
 	} \
 };
 
@@ -273,19 +247,6 @@ struct TCallTraitsParamTypeHelper<T*, true>
 /*-----------------------------------------------------------------------------
 	Helper templates for dealing with 'const' in template code
 -----------------------------------------------------------------------------*/
-
-/**
- * TRemoveConst<> is modeled after boost's implementation.  It allows you to take a templatized type
- * such as 'const Foo*' and use const_cast to convert that type to 'Foo*' without knowing about Foo.
- *
- *		MutablePtr = const_cast< RemoveConst< ConstPtrType >::Type >( ConstPtr );
- */
-template< class T >
-struct UE_DEPRECATED(5.3, "TRemoveConst has been deprecated, please use std::remove_const_t instead.") TRemoveConst
-{
-	using Type = std::remove_const_t<T>;
-};
-
 
 /*-----------------------------------------------------------------------------
  * TCallTraits
@@ -494,6 +455,17 @@ template <> struct TIsBitwiseConstructible<uint32,  int32> { enum { Value = true
 template <> struct TIsBitwiseConstructible< int32, uint32> { enum { Value = true }; };
 template <> struct TIsBitwiseConstructible<uint64,  int64> { enum { Value = true }; };
 template <> struct TIsBitwiseConstructible< int64, uint64> { enum { Value = true }; };
+
+// ANSICHAR can be bitwise converted to a byte or UTF8CHAR
+// conversions in the other direction (to ANSICHAR) are not generally safe
+template <> struct TIsBitwiseConstructible< int8,    ANSICHAR> { enum { Value = true }; };
+template <> struct TIsBitwiseConstructible<uint8,    ANSICHAR> { enum { Value = true }; };
+template <> struct TIsBitwiseConstructible<UTF8CHAR, ANSICHAR> { enum { Value = true }; };
+
+// UTF8CHAR can be bitwise converted to a byte
+// conversions in the other direction (to UTF8CHAR) are not generally safe
+template <> struct TIsBitwiseConstructible< int8, UTF8CHAR> { enum { Value = true }; };
+template <> struct TIsBitwiseConstructible<uint8, UTF8CHAR> { enum { Value = true }; };
 
 #define GENERATE_MEMBER_FUNCTION_CHECK(MemberName, Result, ConstModifier, ...)									\
 template <typename T>																							\

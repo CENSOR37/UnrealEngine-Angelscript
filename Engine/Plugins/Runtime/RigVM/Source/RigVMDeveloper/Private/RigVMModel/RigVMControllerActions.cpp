@@ -91,14 +91,16 @@ bool URigVMActionStack::CloseUndoBracket(URigVMController* InController)
 	{
 		return true;
 	}
-	ensure(BracketActions.Num() > 0);
-	if(BracketActions.Last()->IsEmpty())
+	if (ensure(BracketActions.Num() > 0))
 	{
-		return CancelUndoBracket(InController);
+		if(BracketActions.Last()->IsEmpty())
+		{
+			return CancelUndoBracket(InController);
+		}
+		FRigVMBaseAction* Action = BracketActions.Pop();
+		EndAction(*Action);
+		delete(Action);
 	}
-	FRigVMBaseAction* Action = BracketActions.Pop();
-	EndAction(*Action);
-	delete(Action);
 	return true;
 }
 
@@ -706,6 +708,60 @@ bool FRigVMSetNodeSizeAction::Redo()
 		return false;
 	}
 	if(!GetController()->SetNodeSizeByName(*NodePath, NewSize, false))
+	{
+		return false;
+	}
+	return FRigVMBaseAction::Redo();
+}
+
+FRigVMSetNodeTitleAction::FRigVMSetNodeTitleAction()
+	: FRigVMBaseAction(nullptr)
+	, OldTitle()
+	, NewTitle()
+{
+}
+
+FRigVMSetNodeTitleAction::FRigVMSetNodeTitleAction(URigVMController* InController, URigVMNode* InNode, const FString& InNewTitle)
+	: FRigVMBaseAction(InController)
+	, NodePath(InNode->GetNodePath())
+	, OldTitle(InNode->GetNodeTitleRaw())
+	, NewTitle(InNewTitle)
+{
+}
+
+bool FRigVMSetNodeTitleAction::Merge(const FRigVMBaseAction* Other)
+{
+	if (!FRigVMBaseAction::Merge(Other))
+	{
+		return false;
+	}
+
+	const FRigVMSetNodeTitleAction* Action = (const FRigVMSetNodeTitleAction*)Other;
+	if (NodePath != Action->NodePath)
+	{
+		return false;
+	}
+
+	NewTitle = Action->NewTitle;
+	return true;
+}
+
+bool FRigVMSetNodeTitleAction::Undo()
+{
+	if (!FRigVMBaseAction::Undo())
+	{
+		return false;
+	}
+	return GetController()->SetNodeTitleByName(*NodePath, OldTitle, false);
+}
+
+bool FRigVMSetNodeTitleAction::Redo()
+{
+	if (!CanUndoRedo())
+	{
+		return false;
+	}
+	if (!GetController()->SetNodeTitleByName(*NodePath, NewTitle, false))
 	{
 		return false;
 	}

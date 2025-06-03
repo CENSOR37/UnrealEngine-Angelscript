@@ -407,6 +407,11 @@ public:
 	MEDIAUTILS_API TOptional<FTimecode> GetVideoTimecode() const;
 
 	/**
+	 *	Returns the last video sample time range that has been enqueued in the video sink.
+	 */
+	MEDIAUTILS_API TRange<FMediaTimeStamp> GetLastProcessedVideoSampleTimeRange() const;
+
+	/**
 	 * Get the human readable name of the specified track.
 	 *
 	 * @param TrackType The type of track.
@@ -614,6 +619,24 @@ public:
 	 * @see GetTime, Rewind
 	 */
 	MEDIAUTILS_API bool Seek(const FTimespan& Time);
+
+	/**
+	 * A seek has been requested, waiting to receive samples.
+	 * @see Seek
+	 */
+	MEDIAUTILS_API bool IsSeeking() const;
+	
+	/**
+	 * If valid, returns the current seek request.
+	 * @see Seek, IsSeeking
+	 */
+	MEDIAUTILS_API FMediaTimeStamp GetSeekTarget() const;
+	
+	/**
+	 *	Set seek to be done after current seek is completed.
+	 *	@remark This value is reset if Seek is called directly.
+	 */
+	MEDIAUTILS_API void SetNextSeek(const FTimespan& InTime);
 
 	/**
 	 * Select the active track of the given type.
@@ -923,6 +946,8 @@ private:
 	MEDIAUTILS_API bool IsVideoSampleStillGood(const TRange<FMediaTimeStamp>& LastSampleTimeRange, const TRange<FMediaTimeStamp>& TimeRange, bool bReverse) const;
 	MEDIAUTILS_API void MonitorAudioEnablement();
 	MEDIAUTILS_API void UpdateSeekStatus(const FMediaTimeStamp* pCheckTimeStamp = nullptr);
+	void ExecuteNextSeek();
+	void PrepareSampleQueueForSequenceIndex();
 	MEDIAUTILS_API void PreSampleProcessingTimeHandling();
 	MEDIAUTILS_API bool GetCurrentPlaybackTimeRange(TRange<FMediaTimeStamp>& TimeRange, float Rate, FTimespan DeltaTime, bool bPurgeSampleRelated) const;
 	MEDIAUTILS_API void PostSampleProcessingTimeHandling(FTimespan DeltaTime);
@@ -972,33 +997,33 @@ private:
 		{
 			BlockOnRange = TRange<FMediaTimeStamp>::Empty();
 			CurrentTimeRange = TRange<FTimespan>::Empty();
-			LastTimeRange = TRange<FTimespan>::Empty();
+			LastProcessedTimeRange = TRange<FTimespan>::Empty();
 			RangeIsDirty = false;
-			OnBlockPrimaryIndex = 0;
-			OnBlockSecondaryIndexOffset = 0;
+			OnBlockSequenceIndex = 0;
+			OnBlockLoopIndexOffset = 0;
 		}
 
 	private:
 		/** The hosting player facade */
 		FMediaPlayerFacade* Facade;
 
-		/** The last user set time range to block on */
+		/** The most recently set time range to block on */
 		TRange<FTimespan> CurrentTimeRange;
+
+		/** Last user provided BlockOnRange value */
+		mutable TRange<FTimespan> LastProcessedTimeRange;
 
 		/** The time range to block on sample fetching. */
 		mutable TRange<FMediaTimeStamp> BlockOnRange;
-
-		/** Last user provided BlockOnRange value */
-		mutable TRange<FTimespan> LastTimeRange;
 
 		/** Flag to indicate if internal range is valid or not */
 		mutable bool RangeIsDirty;
 
 		/** Primary ("seek") sequence index used during blocked playback processing */
-		mutable int32 OnBlockPrimaryIndex;
+		mutable int32 OnBlockSequenceIndex;
 
 		/** Secondary (loop) sequence index offset used during blocked playback processing */
-		mutable int32 OnBlockSecondaryIndexOffset;
+		mutable int32 OnBlockLoopIndexOffset;
 	};
 
 	FBlockOnRange BlockOnRange;
@@ -1083,8 +1108,11 @@ private:
 	/** Timestamp of seek target location if seek is pending */
 	FMediaTimeStamp SeekTargetTime;
 
-	/** Current seek index */
-	int32 SeekIndex;
+	/** When multiple consecutive seek are issued while seeking, we keep track of the most recent request. */
+	TOptional<FTimespan> NextSeekTime;
+
+	/** The next sequence index value we expect to see on the samples provided by a v2 timing enabled player. */
+	TOptional<int32> NextSequenceIndex;
 
 	/** Latch for error state of the most recently used player to be queried after it may have been closed. **/
 	bool bDidRecentPlayerHaveError;

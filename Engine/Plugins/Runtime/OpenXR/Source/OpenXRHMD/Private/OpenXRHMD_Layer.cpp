@@ -2,51 +2,10 @@
 
 #include "OpenXRHMD_Layer.h"
 #include "IStereoLayers.h"
+#include "StereoLayerManager.h"
 #include "OpenXRHMD_Swapchain.h"
 #include "OpenXRCore.h"
 #include "OpenXRPlatformRHI.h"
-
-bool FOpenXRLayer::NeedReallocateRightTexture()
-{
-	if (!Desc.Texture.IsValid())
-	{
-		return false;
-	}
-
-	FRHITexture* Texture = Desc.Texture->GetTexture2D();
-	if (!Texture)
-	{
-		return false;
-	}
-
-	if (!RightEye.Swapchain.IsValid())
-	{
-		return true;
-	}
-
-	return RightEye.SwapchainSize != Texture->GetSizeXY();
-}
-
-bool FOpenXRLayer::NeedReallocateLeftTexture()
-{
-	if (!Desc.LeftTexture.IsValid())
-	{
-		return false;
-	}
-
-	FRHITexture* Texture = Desc.LeftTexture->GetTexture2D();
-	if (!Texture)
-	{
-		return false;
-	}
-
-	if (!LeftEye.Swapchain.IsValid())
-	{
-		return true;
-	}
-
-	return LeftEye.SwapchainSize != Texture->GetSizeXY();
-}
 
 FIntRect FOpenXRLayer::GetRightViewportSize() const
 {
@@ -79,12 +38,12 @@ FVector2D FOpenXRLayer::GetLeftQuadSize() const
 	}
 	return Desc.QuadSize;
 }
-TArray<FXrCompositionLayerUnion> FOpenXRLayer::CreateOpenXRLayer(FTransform InvTrackingToWorld, float WorldToMeters, XrSpace Space) const
+TArray<FXrCompositionLayerUnion> FOpenXRLayer::CreateOpenXRLayer(FTransform InvTrackingToWorld, float WorldToMeters, XrSpace Space, EOpenXRLayerCreationFlags CreationFlags) const
 {
 	TArray<FXrCompositionLayerUnion> Headers;
 
 	const bool bNoAlpha = Desc.Flags & IStereoLayers::LAYER_FLAG_TEX_NO_ALPHA_CHANNEL;
-	const bool bIsStereo = Desc.LeftTexture.IsValid();
+	const bool bIsStereo = LeftEye.Texture.IsValid();
 	FTransform PositionTransform = Desc.PositionType == IStereoLayers::ELayerType::WorldLocked ?
 		InvTrackingToWorld : FTransform::Identity;
 
@@ -98,10 +57,37 @@ TArray<FXrCompositionLayerUnion> FOpenXRLayer::CreateOpenXRLayer(FTransform InvT
 	}
 	else if (Desc.HasShape<FEquirectLayer>())
 	{
-		CreateOpenXREquirectLayer(bIsStereo, bNoAlpha, PositionTransform, WorldToMeters, Space, Headers);
+		if(EnumHasAllFlags(CreationFlags, EOpenXRLayerCreationFlags::EquirectLayer2Supported))
+		{
+			CreateOpenXREquirect2Layer(bIsStereo, bNoAlpha, PositionTransform, WorldToMeters, Space, Headers);
+		}
+		else
+		{
+			CreateOpenXREquirectLayer(bIsStereo, bNoAlpha, PositionTransform, WorldToMeters, Space, Headers);
+		}
 	}
 
 	return Headers;
+}
+
+void FOpenXRLayer::ApplyCompositionDepthTestLayer(TArray<FXrCompositionLayerUnion>& Headers, EOpenXRLayerCreationFlags LayerCreationFlags, TArray<XrCompositionLayerDepthTestFB>& InCompositionDepthTestLayers) const
+{
+	const bool bUseDepthTest = EnumHasAllFlags((IStereoLayers::ELayerFlags)Desc.Flags, IStereoLayers::LAYER_FLAG_SUPPORT_DEPTH) &&
+		EnumHasAllFlags(LayerCreationFlags, EOpenXRLayerCreationFlags::DepthTestSupported);
+
+	if (bUseDepthTest)
+	{
+		for (FXrCompositionLayerUnion& Header : Headers)
+		{
+			InCompositionDepthTestLayers.AddUninitialized();
+			XrCompositionLayerDepthTestFB& LayerDepthTest = InCompositionDepthTestLayers.Last();
+			LayerDepthTest.type = XR_TYPE_COMPOSITION_LAYER_DEPTH_TEST_FB;
+			LayerDepthTest.next = Header.Header.next;
+			LayerDepthTest.depthMask = true;
+			LayerDepthTest.compareOp = XR_COMPARE_OP_LESS_FB;
+			Header.Header.next = &LayerDepthTest;
+		}
+	}
 }
 
 void FOpenXRLayer::CreateOpenXRCylinderLayer(bool bIsStereo, bool bNoAlpha, FTransform PositionTransform, float WorldToMeters, XrSpace Space, TArray<FXrCompositionLayerUnion>& Headers) const
@@ -171,6 +157,71 @@ void FOpenXRLayer::CreateOpenXRQuadLayer(bool bIsStereo, bool bNoAlpha, FTransfo
 	}
 }
 
+void FOpenXRLayer::SetupEquirect2(FVector2D UVScale, FVector2D UVBias, FVector2D UVPosition, FVector2D UVSize, FTransform PositionTransform, float WorldToMeters, XrCompositionLayerEquirect2KHR& Equirect2) const
+{
+	const FVector2D AdjustedPosition = FVector2D(
+		(-UVBias.X + UVPosition.X) / UVScale.X, 
+		(-UVBias.Y + UVPosition.Y) / UVScale.Y);
+	const FVector2D AdjustedSize = FVector2D(UVSize.X / UVScale.X, UVSize.Y / UVScale.Y);
+
+	const float CentralHorizontalAngle = (UE_PI * 2.0f) * AdjustedSize.X;
+	const float UpperVerticalAngle = (UE_PI / 2.0f) - ((1.0f - AdjustedPosition.Y - AdjustedSize.Y) * UE_PI);
+	const float LowerVerticalAngle = (-UE_PI / 2.0f) + (AdjustedPosition.Y * UE_PI);
+
+	Equirect2.centralHorizontalAngle = CentralHorizontalAngle;
+	Equirect2.upperVerticalAngle = UpperVerticalAngle; 
+	Equirect2.lowerVerticalAngle = LowerVerticalAngle;
+	Equirect2.pose = ToXrPose(Desc.Transform * PositionTransform, WorldToMeters);
+}
+
+void FOpenXRLayer::CreateOpenXREquirect2Layer(bool bIsStereo, bool bNoAlpha, FTransform PositionTransform, float WorldToMeters, XrSpace Space, TArray<FXrCompositionLayerUnion>& Headers) const
+{
+	const FEquirectLayer& EquirectProps = Desc.GetShape<FEquirectLayer>();
+
+	XrCompositionLayerEquirect2KHR Equirect2 = { XR_TYPE_COMPOSITION_LAYER_EQUIRECT2_KHR, nullptr };
+	Equirect2.layerFlags = bNoAlpha ? 0 : XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT |
+		XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+	Equirect2.space = Space;
+	Equirect2.subImage.imageArrayIndex = 0;
+	FXrCompositionLayerUnion LayerUnion;
+
+	if (RightEye.Swapchain.IsValid())
+	{
+		const FVector2D Size = EquirectProps.RightUVRect.Max - EquirectProps.RightUVRect.Min;
+		SetupEquirect2(EquirectProps.RightScale,
+					   EquirectProps.RightBias,
+					   EquirectProps.RightUVRect.Min,
+					   Size,
+					   PositionTransform,
+					   WorldToMeters,
+					   Equirect2);
+
+		LayerUnion.Equirect2 = Equirect2;
+		LayerUnion.Equirect2.eyeVisibility = bIsStereo ? XR_EYE_VISIBILITY_RIGHT : XR_EYE_VISIBILITY_BOTH;
+		LayerUnion.Equirect2.subImage.imageRect = ToXrRect(GetRightViewportSize());
+		LayerUnion.Equirect2.subImage.swapchain = static_cast<FOpenXRSwapchain*>(RightEye.Swapchain.Get())->GetHandle();
+		Headers.Add(LayerUnion);
+	}
+
+	if (LeftEye.Swapchain.IsValid())
+	{
+		const FVector2D Size = EquirectProps.LeftUVRect.Max - EquirectProps.LeftUVRect.Min;
+		SetupEquirect2(EquirectProps.LeftScale,
+					   EquirectProps.LeftBias,
+					   EquirectProps.LeftUVRect.Min,
+					   Size,
+					   PositionTransform,
+					   WorldToMeters,
+					   Equirect2);
+
+		LayerUnion.Equirect2 = Equirect2;
+		LayerUnion.Equirect2.eyeVisibility = XR_EYE_VISIBILITY_LEFT;
+		LayerUnion.Equirect2.subImage.imageRect = ToXrRect(GetLeftViewportSize());
+		LayerUnion.Equirect2.subImage.swapchain = static_cast<FOpenXRSwapchain*>(LeftEye.Swapchain.Get())->GetHandle();
+		Headers.Add(LayerUnion);
+	}
+}
+
 void FOpenXRLayer::CreateOpenXREquirectLayer(bool bIsStereo, bool bNoAlpha, FTransform PositionTransform, float WorldToMeters, XrSpace Space, TArray<FXrCompositionLayerUnion>& Headers) const
 {
 	XrCompositionLayerEquirectKHR Equirect = { XR_TYPE_COMPOSITION_LAYER_EQUIRECT_KHR, nullptr };
@@ -209,29 +260,4 @@ void FOpenXRLayer::CreateOpenXREquirectLayer(bool bIsStereo, bool bNoAlpha, FTra
 		LayerUnion.Equirect.bias = ToXrVector2f(EquirectProps.LeftBias);
 		Headers.Add(LayerUnion);
 	}
-}
-
-// TStereoLayerManager helper functions
-
-bool GetLayerDescMember(const FOpenXRLayer& Layer, IStereoLayers::FLayerDesc& OutLayerDesc)
-{
-	OutLayerDesc = Layer.Desc;
-	return true;
-}
-
-void SetLayerDescMember(FOpenXRLayer& Layer, const IStereoLayers::FLayerDesc& Desc)
-{
-	Layer.Desc = Desc;
-}
-
-void MarkLayerTextureForUpdate(FOpenXRLayer& Layer)
-{
-	// If the swapchain is static we need to re-allocate it before it can be updated
-	if (!(Layer.Desc.Flags & IStereoLayers::LAYER_FLAG_TEX_CONTINUOUS_UPDATE))
-	{
-		Layer.RightEye.Swapchain.Reset();
-		Layer.LeftEye.Swapchain.Reset();
-	}
-	Layer.RightEye.bUpdateTexture = true;
-	Layer.LeftEye.bUpdateTexture = true;
 }

@@ -29,7 +29,12 @@ FDescriptorHash::FDescriptorHash(const FCustomizableObjectInstanceDescriptor& De
 		Hash = HashCombine(Hash, GetTypeHash(Value));
 	}
 
-	for (const FCustomizableObjectTextureParameterValue& Value : Descriptor.TextureParameters)
+	for (const FCustomizableObjectAssetParameterValue& Value : Descriptor.TextureParameters)
+	{
+		Hash = HashCombine(Hash, GetTypeHash(Value));
+	}
+
+	for (const FCustomizableObjectAssetParameterValue& Value : Descriptor.MeshParameters)
 	{
 		Hash = HashCombine(Hash, GetTypeHash(Value));
 	}
@@ -52,47 +57,53 @@ FDescriptorHash::FDescriptorHash(const FCustomizableObjectInstanceDescriptor& De
 	Hash = HashCombine(Hash, GetTypeHash(Descriptor.State));
 	Hash = HashCombine(Hash, GetTypeHash(Descriptor.GetBuildParameterRelevancy()));
 	
-	MinLOD = Descriptor.MinLOD;
-
-	RequestedLODsPerComponent = Descriptor.RequestedLODLevels;
-}
-
-
-bool FDescriptorHash::operator==(const FDescriptorHash& Other) const
-{
-	return Hash == Other.Hash &&
-		MinLOD == Other.MinLOD &&
-		RequestedLODsPerComponent == Other.RequestedLODsPerComponent;
-}
-
-
-bool FDescriptorHash::operator!=(const FDescriptorHash& Other) const
-{
-	return !(*this == Other);
+	MinLODs = Descriptor.MinLOD;
+	QualitySettingMinLODs = Descriptor.QualitySettingMinLODs;
+	FirstRequestedLOD = Descriptor.FirstRequestedLOD;
 }
 
 
 bool FDescriptorHash::IsSubset(const FDescriptorHash& Other) const
 {
-	if (Hash != Other.Hash || MinLOD < Other.MinLOD)
+	if (Hash != Other.Hash)
 	{
 		return false;
 	}
 
-	if (RequestedLODsPerComponent == Other.RequestedLODsPerComponent)
+	for (const TTuple<FName, uint8>& Pair : MinLODs)
 	{
-		return true;
+		const uint8* Result = Other.MinLODs.Find(Pair.Key);
+		if (!Result)
+		{
+			return false;
+		}
+
+		if (Pair.Value < *Result)
+		{
+			return false;
+		}
+	}
+	
+	// Scalability quality change : Do not care if it is a subset, always update
+	if (QualitySettingMinLODs != Other.QualitySettingMinLODs)
+	{
+		return false;
 	}
 
-	if (RequestedLODsPerComponent.Num() != Other.RequestedLODsPerComponent.Num())
+	if (FirstRequestedLOD.Num() != Other.FirstRequestedLOD.Num())
 	{
 		return false;
 	}
 	
-	for (int32 ComponentIndex = 0; ComponentIndex < RequestedLODsPerComponent.Num(); ++ComponentIndex)
+	for (const TTuple<FName, uint8>& Pair : FirstRequestedLOD)
 	{
-		// It is a subset if the Requested LOD is the same or greater.
-		if (RequestedLODsPerComponent[ComponentIndex] < Other.RequestedLODsPerComponent[ComponentIndex])
+		const uint8* PairOther = Other.FirstRequestedLOD.Find(Pair.Key);
+		if (!PairOther)
+		{
+			return false;
+		}
+
+		if (Pair.Value < *PairOther)
 		{
 			return false;
 		}
@@ -107,14 +118,26 @@ FString FDescriptorHash::ToString() const
 	TStringBuilder<150> Builder;
 
 	Builder.Appendf(TEXT("(Hash=%u,"), Hash);
-	Builder.Appendf(TEXT("MinLOD=%i,"), MinLOD);
-	Builder.Appendf(TEXT("RequestredLODLevels=["));
-
-	for (const uint16 RequestedLODs : RequestedLODsPerComponent)
-	{
-		Builder.Appendf(TEXT("%i,"), RequestedLODs);
-	}
 	
+	Builder.Appendf(TEXT("MinLODs=["));
+	for (const TTuple<FName, uint8>& MinLOD : MinLODs)
+	{
+		Builder.Appendf(TEXT("(%s, %i),"), *MinLOD.Key.ToString(), MinLOD.Value);
+	}
+	Builder.Appendf(TEXT("])"));
+
+	Builder.Appendf(TEXT("FirstLODAvailable=["));
+	for (const TTuple<FName, uint8>& QualitySetting : QualitySettingMinLODs)
+	{
+		Builder.Appendf(TEXT("(%s, %i),"), *QualitySetting.Key.ToString(), QualitySetting.Value);
+	}
+	Builder.Appendf(TEXT("])"));
+
+	Builder.Appendf(TEXT("FirstRequestedLOD=["));
+	for (const TTuple<FName, uint8>& RequestedLODs : FirstRequestedLOD)
+	{
+		Builder.Appendf(TEXT("(%s, %i),"), *RequestedLODs.Key.ToString(), RequestedLODs.Value);
+	}
 	Builder.Appendf(TEXT("])"));
 
 	return Builder.ToString();

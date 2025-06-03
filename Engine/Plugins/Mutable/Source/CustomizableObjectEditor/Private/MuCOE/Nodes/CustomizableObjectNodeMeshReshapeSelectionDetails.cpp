@@ -90,7 +90,7 @@ USkeletalMesh* FMeshReshapeBonesReferenceCustomization::GetSkeletalMesh(TSharedP
 				{
 					if (const UCustomizableObjectNodeSkeletalMesh* SkeletalMeshNode = Cast<UCustomizableObjectNodeSkeletalMesh>(SourceMeshPin->GetOwningNode()))
 					{
-						return SkeletalMeshNode->SkeletalMesh;
+						return MutablePrivate::LoadObject(SkeletalMeshNode->SkeletalMesh);
 					}
 					else if (UCustomizableObjectNodeTable* TableNode = Cast<UCustomizableObjectNodeTable>(SourceMeshPin->GetOwningNode()))
 					{

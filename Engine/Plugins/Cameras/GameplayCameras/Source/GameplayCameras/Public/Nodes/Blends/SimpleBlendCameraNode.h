@@ -25,6 +25,10 @@ class USimpleFixedTimeBlendCameraNode : public USimpleBlendCameraNode
 
 public:
 
+	GAMEPLAYCAMERAS_API void SetBlendTime(float BlendTimeIn) { BlendTime = BlendTimeIn; }
+
+public:
+
 	/** Duration of the blend. */
 	UPROPERTY(EditAnywhere, Category=Blending)
 	float BlendTime = 1.f;
@@ -47,28 +51,44 @@ class FSimpleBlendCameraNodeEvaluator : public FBlendCameraNodeEvaluator
 
 public:
 
+	FSimpleBlendCameraNodeEvaluator();
+
 	/** Gets the last evaluated blend factor. */
 	float GetBlendFactor() const { return BlendFactor; }
 
+	/** Gets whether the blend is currently at 100%. */
+	bool IsBlendFull() const { return BlendFactor >= 1.f; }
+
+	/** 
+	 * Gets whether the blend was flagged as finished.
+	 * A simple blend typically finishes when it reaches 100%, but in rare cases it may
+	 * want to continue running after that, possibly going back below 100% before going
+	 * back up.
+	 */
+	bool IsBlendFinished() const { return bIsBlendFinished; }
+
 protected:
 
-	virtual void OnRun(const FCameraNodeEvaluationParams& Params, FCameraNodeEvaluationResult& OutResult) override;
-	virtual void OnBlendParameters(const FCameraNodePreBlendParams& Params, FCameraNodePreBlendResult& OutResult) override;
-	virtual void OnBlendResults(const FCameraNodeBlendParams& Params, FCameraNodeBlendResult& OutResult) override;
-	virtual void OnSerialize(const FCameraNodeEvaluatorSerializeParams& Params, FArchive& Ar) override;
+	// FBlendCameraNodeEvaluator interface.
+	GAMEPLAYCAMERAS_API virtual void OnRun(const FCameraNodeEvaluationParams& Params, FCameraNodeEvaluationResult& OutResult) override;
+	GAMEPLAYCAMERAS_API virtual void OnBlendParameters(const FCameraNodePreBlendParams& Params, FCameraNodePreBlendResult& OutResult) override;
+	GAMEPLAYCAMERAS_API virtual void OnBlendResults(const FCameraNodeBlendParams& Params, FCameraNodeBlendResult& OutResult) override;
+	GAMEPLAYCAMERAS_API virtual void OnSerialize(const FCameraNodeEvaluatorSerializeParams& Params, FArchive& Ar) override;
+	GAMEPLAYCAMERAS_API virtual bool OnSetReversed(bool bInReverse) override;
 
 	virtual void OnComputeBlendFactor(const FCameraNodeEvaluationParams& Params, FSimpleBlendCameraNodeEvaluationResult& OutResult) {}
 
 	void SetBlendFinished() { bIsBlendFinished = true; }
 
 #if UE_GAMEPLAY_CAMERAS_DEBUG
-	virtual void OnBuildDebugBlocks(const FCameraDebugBlockBuildParams& Params, FCameraDebugBlockBuilder& Builder) override;
+	GAMEPLAYCAMERAS_API virtual void OnBuildDebugBlocks(const FCameraDebugBlockBuildParams& Params, FCameraDebugBlockBuilder& Builder) override;
 #endif  // UE_GAMEPLAY_CAMERAS_DEBUG
 
 private:
 
 	float BlendFactor = 0.f;
 	bool bIsBlendFinished = false;
+	bool bReverse = false;
 };
 
 class FSimpleFixedTimeBlendCameraNodeEvaluator : public FSimpleBlendCameraNodeEvaluator
@@ -77,12 +97,16 @@ class FSimpleFixedTimeBlendCameraNodeEvaluator : public FSimpleBlendCameraNodeEv
 
 protected:
 
-	virtual void OnRun(const FCameraNodeEvaluationParams& Params, FCameraNodeEvaluationResult& OutResult) override;
+	// FBlendCameraNodeEvaluator interface.
+	GAMEPLAYCAMERAS_API virtual void OnInitialize(const FCameraNodeEvaluatorInitializeParams& Params, FCameraNodeEvaluationResult& OutResult) override;
+	GAMEPLAYCAMERAS_API virtual void OnRun(const FCameraNodeEvaluationParams& Params, FCameraNodeEvaluationResult& OutResult) override;
+	GAMEPLAYCAMERAS_API virtual bool OnInitializeFromInterruption(const FCameraNodeBlendInterruptionParams& Params) override;
 
 	float GetTimeFactor() const;
 
 private:
 
+	float TotalTime = 0.f;
 	float CurrentTime = 0.f;
 };
 

@@ -6,12 +6,14 @@
 #include "CoreGlobals.h"
 #include <atomic>
 #include "HAL/MemoryBase.h"
+#include "HAL/PlatformMutex.h"
 #include "HAL/PlatformTLS.h"
-#include "HAL/CriticalSection.h"
-#include "Async/Mutex.h"
+#include "Async/UniqueLock.h"
+#include "Async/WordMutex.h"
 #include "Misc/ScopeLock.h"
 #include "Templates/AlignmentTemplates.h"
 #include "Logging/LogMacros.h"
+#include "ProfilingDebugging/CsvProfiler.h"
 
 
 // A project can define it's own UE_MBC_MAX_LISTED_SMALL_POOL_SIZE and UE_MBC_NUM_LISTED_SMALL_POOLS to reduce runtime memory usage
@@ -43,7 +45,7 @@
 
 #define UE_MBC_MIN_SMALL_POOL_ALIGNMENT					16	// Minimum alignment of bins
 #define UE_MBC_MIN_SMALL_POOL_ALIGNMENT_SHIFT			4	// Alignment of bins, expressed as a shift
-#define UE_MBC_MAX_SMALL_POOL_ALIGNMENT					128
+#define UE_MBC_MAX_SMALL_POOL_ALIGNMENT					256
 
 #if !defined(AGGRESSIVE_MEMORY_SAVING)
 #	error "AGGRESSIVE_MEMORY_SAVING must be defined"
@@ -75,7 +77,7 @@
 #else
 #	define GMallocBinnedPerThreadCaches					UE_DEFAULT_GMallocBinnedPerThreadCaches
 #	define GMallocBinnedBundleSize						UE_DEFAULT_GMallocBinnedBundleSize
-#	define GMallocBinnedBundleCount						UE_DEFAULT_GMallocBinnedBundleSize
+#	define GMallocBinnedBundleCount						UE_DEFAULT_GMallocBinnedBundleCount
 #	define GMallocBinnedAllocExtra						UE_DEFAULT_GMallocBinnedAllocExtra
 #	define GMallocBinnedMaxBundlesBeforeRecycle			UE_DEFAULT_GMallocBinnedMaxBundlesBeforeRecycle
 #endif	//~UE_MBC_ALLOW_RUNTIME_TWEAKING
@@ -84,8 +86,19 @@
 #	define UE_MBC_ALLOCATOR_STATS (!UE_BUILD_SHIPPING || WITH_EDITOR)
 #endif
 
+#if UE_MBC_ALLOCATOR_STATS
+#	define UE_MBC_UPDATE_STATS(x) x
+	extern CORE_API int32 GMallocBinnedEnableCSVStats;
+#else
+#	define UE_MBC_UPDATE_STATS(x)
+#endif
+
+CSV_DECLARE_CATEGORY_EXTERN(MallocBinned);
+
 extern CORE_API float GMallocBinnedFlushThreadCacheMaxWaitTime;
 extern CORE_API int32 GMallocBinnedFlushRegisteredThreadCachesOnOneThread;
+
+struct FGenericMemoryStats;
 
 
 class FBitTree
@@ -374,20 +387,25 @@ protected:
 	FPtrToPoolMapping PtrToPoolMapping;
 	uint64 NumPoolsPerPage;		// Number of AllocType::FPoolInfo
 	static uint32 OsAllocationGranularity;
-	FCriticalSection ExternalAllocMutex;
+	UE::FPlatformRecursiveMutex ExternalAllocMutex;
 
 	static CORE_API uint32 BinnedTlsSlot;
+
+	std::atomic<uint64> MemoryTrimEpoch{ 0 };
 
 #if UE_MBC_ALLOCATOR_STATS
 	static std::atomic<int64> TLSMemory;
 	static std::atomic<int64> ConsolidatedMemory;
-	static std::atomic<int64> AllocatedSmallPoolMemory;
+	static std::atomic<int64> AllocatedSmallPoolMemory;				// requested small pool memory allocations
+	static std::atomic<int64> AllocatedOSSmallPoolMemory;			// total small pool memory allocated by the os, always larger than AllocatedSmallPoolMemory
+	static std::atomic<int64> AllocatedLargePoolMemory;				// memory requests to the OS which don't fit in the small pool
+	static std::atomic<int64> AllocatedLargePoolMemoryWAlignment;	// when we allocate at OS level we need to align to a size
 
 	static int64 PoolInfoMemory;
 	static int64 HashMemory;
-#endif
 
-	std::atomic<uint64> MemoryTrimEpoch{ 0 };
+	void GetAllocatorStatsInternal(FGenericMemoryStats& OutStats, int64 TotalAllocatedSmallPoolMemory);
+#endif
 
 	static CA_NO_RETURN void OutOfMemory(uint64 Size, uint32 Alignment = 0)
 	{
@@ -437,6 +455,14 @@ class TMallocBinnedCommon : public FMallocBinnedCommonBase
 		}
 	};
 
+public:
+	virtual void GetAllocatorStats(FGenericMemoryStats& OutStats) override
+	{
+#if UE_MBC_ALLOCATOR_STATS
+		GetAllocatorStatsInternal(OutStats, GetTotalAllocatedSmallPoolMemory());
+#endif
+	}
+
 protected:
 	struct FPerThreadFreeBlockLists
 	{
@@ -464,9 +490,8 @@ protected:
 			{
 				const int64 TLSSize = Align(sizeof(FPerThreadFreeBlockLists), AllocType::OsAllocationGranularity);
 				ThreadSingleton = new (AllocType::AllocateMetaDataMemory(TLSSize)) FPerThreadFreeBlockLists();
-#if UE_MBC_ALLOCATOR_STATS
-				TLSMemory.fetch_add(TLSSize, std::memory_order_relaxed);
-#endif
+				UE_MBC_UPDATE_STATS(TLSMemory.fetch_add(TLSSize, std::memory_order_relaxed));
+
 				verify(ThreadSingleton);
 				ThreadSingleton->bLockedByOwnerThread = true;
 				ThreadSingleton->Lock();
@@ -502,9 +527,8 @@ protected:
 			if (ThreadSingleton)
 			{
 				const int64 TLSSize = Align(sizeof(FPerThreadFreeBlockLists), AllocType::OsAllocationGranularity);
-#if UE_MBC_ALLOCATOR_STATS
-				TLSMemory.fetch_sub(TLSSize, std::memory_order_relaxed);
-#endif
+				UE_MBC_UPDATE_STATS(TLSMemory.fetch_sub(TLSSize, std::memory_order_relaxed));
+
 				UnregisterThreadFreeBlockLists(ThreadSingleton);
 				ThreadSingleton->bLockedByOwnerThread = false;
 				ThreadSingleton->Unlock();
@@ -583,7 +607,7 @@ protected:
 		int64 AllocatedMemory = 0;
 #endif
 	private:
-		UE::FMutex Mutex;
+		UE::FWordMutex Mutex;
 		uint64 MemoryTrimEpoch = 0;
 		FFreeBlockList FreeLists[NUM_SMALL_POOLS];
 		bool bLockedByOwnerThread = false;
@@ -595,7 +619,7 @@ protected:
 		/**
 		* Gets the PoolInfo for a large block memory address. If no valid info exists one is created.
 		*/
-		static PoolInfo* GetOrCreatePoolInfo(AllocType& Allocator, void* InPtr, typename PoolInfo::ECanary Kind, bool bPreexisting)
+		static PoolInfo* GetOrCreatePoolInfo(AllocType& Allocator, void* InPtr, typename PoolInfo::ECanary Kind)
 		{
 			/**
 			* Creates an array of PoolInfo structures for tracking allocations.
@@ -605,13 +629,12 @@ protected:
 					const uint64 PoolArraySize = NumPools * sizeof(PoolInfo);
 
 					void* Result = Allocator.AllocateMetaDataMemory(PoolArraySize);
-#if UE_MBC_ALLOCATOR_STATS
-					PoolInfoMemory += PoolArraySize;
-#endif
+					UE_MBC_UPDATE_STATS(PoolInfoMemory += PoolArraySize);
+
 					if (!Result)
 					{
-						FScopeUnlock TempUnlock(&Allocator.ExternalAllocMutex);
-						OutOfMemory(PoolArraySize);
+						Allocator.ExternalAllocMutex.Unlock();
+						OutOfMemory(PoolArraySize);  // OutOfMemory is fatal and does not return
 					}
 
 					DefaultConstructItems<PoolInfo>(Result, NumPools);
@@ -631,13 +654,13 @@ protected:
 				{
 					Collision->BucketIndex = BucketIndexCollision;
 					Collision->FirstPool = CreatePoolArray(Allocator.NumPoolsPerPage);
-					Collision->FirstPool[PoolIndex].SetCanary(Kind, bPreexisting, true);
+					Collision->FirstPool[PoolIndex].SetCanary(Kind, false, true);
 					return &Collision->FirstPool[PoolIndex];
 				}
 
 				if (Collision->BucketIndex == BucketIndexCollision)
 				{
-					Collision->FirstPool[PoolIndex].SetCanary(Kind, bPreexisting, false);
+					Collision->FirstPool[PoolIndex].SetCanary(Kind, false, false);
 					return &Collision->FirstPool[PoolIndex];
 				}
 
@@ -648,9 +671,7 @@ protected:
 			if (!Allocator.HashBucketFreeList)
 			{
 				Allocator.HashBucketFreeList = (FPoolHashBucket*)Allocator.AllocateMetaDataMemory(AllocType::OsAllocationGranularity);
-#if UE_MBC_ALLOCATOR_STATS
-				HashMemory += AllocType::OsAllocationGranularity;
-#endif
+				UE_MBC_UPDATE_STATS(HashMemory += AllocType::OsAllocationGranularity);
 
 				for (UPTRINT i = 0, n = AllocType::OsAllocationGranularity / sizeof(FPoolHashBucket); i < n; ++i)
 				{
@@ -672,11 +693,11 @@ protected:
 			if (!NewBucket->FirstPool)
 			{
 				NewBucket->FirstPool = CreatePoolArray(Allocator.NumPoolsPerPage);
-				NewBucket->FirstPool[PoolIndex].SetCanary(Kind, bPreexisting, true);
+				NewBucket->FirstPool[PoolIndex].SetCanary(Kind, false, true);
 			}
 			else
 			{
-				NewBucket->FirstPool[PoolIndex].SetCanary(Kind, bPreexisting, false);
+				NewBucket->FirstPool[PoolIndex].SetCanary(Kind, false, false);
 			}
 
 			NewBucket->BucketIndex = BucketIndexCollision;
@@ -709,9 +730,9 @@ protected:
 		}
 	};
 
-	static FCriticalSection& GetFreeBlockListsRegistrationMutex()
+	static UE::FPlatformRecursiveMutex& GetFreeBlockListsRegistrationMutex()
 	{
-		static FCriticalSection FreeBlockListsRegistrationMutex;
+		static UE::FPlatformRecursiveMutex FreeBlockListsRegistrationMutex;
 		return FreeBlockListsRegistrationMutex;
 	}
 
@@ -721,7 +742,7 @@ protected:
 		return RegisteredFreeBlockLists;
 	}
 
-	CORE_API virtual void SetupTLSCachesOnCurrentThread() override
+	virtual void SetupTLSCachesOnCurrentThread() override
 	{
 		//NOALLOC_SCOPE_CYCLE_COUNTER(STAT_FMallocBinned_SetupTLSCachesOnCurrentThread);
 
@@ -737,7 +758,7 @@ protected:
 		FPerThreadFreeBlockLists::SetTLS();
 	}
 
-	CORE_API virtual void ClearAndDisableTLSCachesOnCurrentThread() override
+	virtual void ClearAndDisableTLSCachesOnCurrentThread() override
 	{
 		//NOALLOC_SCOPE_CYCLE_COUNTER(STAT_FMallocBinned_ClearTLSCachesOnCurrentThread);
 
@@ -750,7 +771,7 @@ protected:
 		FPerThreadFreeBlockLists::ClearTLS();
 	}
 
-	CORE_API virtual void MarkTLSCachesAsUsedOnCurrentThread() override
+	virtual void MarkTLSCachesAsUsedOnCurrentThread() override
 	{
 		//NOALLOC_SCOPE_CYCLE_COUNTER(STAT_FMallocBinned_MarkTLSCachesAsUsedOnCurrentThread);
 
@@ -762,7 +783,7 @@ protected:
 		FPerThreadFreeBlockLists::LockTLS();
 	}
 
-	CORE_API virtual void MarkTLSCachesAsUnusedOnCurrentThread() override
+	virtual void MarkTLSCachesAsUnusedOnCurrentThread() override
 	{
 		//NOALLOC_SCOPE_CYCLE_COUNTER(STAT_FMallocBinned_MarkTLSCachesAsUnusedOnCurrentThread);
 
@@ -864,7 +885,7 @@ protected:
 		typename AllocType::FPoolInfo* Pool;
 		{
 			//NOALLOC_SCOPE_CYCLE_COUNTER(STAT_FMallocBinned_GetAllocationSizeExternal);
-			FScopeLock Lock(&ExternalAllocMutex);
+			UE::TUniqueLock Lock(ExternalAllocMutex);
 			Pool = Internal::FindPoolInfo(*(AllocType*)this, Ptr);
 		}
 
@@ -885,7 +906,7 @@ protected:
 		//NOALLOC_SCOPE_CYCLE_COUNTER(STAT_FMallocBinned_GetTotalAllocatedSmallPoolMemory);
 		int64 FreeBlockAllocatedMemory = 0;
 		{
-			FScopeLock Lock(&GetFreeBlockListsRegistrationMutex());
+			UE::TUniqueLock Lock(GetFreeBlockListsRegistrationMutex());
 			for (const FPerThreadFreeBlockLists* FreeBlockLists : GetRegisteredFreeBlockLists())
 			{
 				FreeBlockAllocatedMemory += FreeBlockLists->AllocatedMemory;
@@ -897,14 +918,65 @@ protected:
 	}
 #endif
 
+	void UpdateStatsCommon(const AllocType& Alloc)
+	{
+#if UE_MBC_ALLOCATOR_STATS && CSV_PROFILER_STATS 
+		if (!GMallocBinnedEnableCSVStats && !FCsvProfiler::Get()->IsCategoryEnabled(CSV_CATEGORY_INDEX(MallocBinned)))
+		{
+			return;
+		}
+
+		FCsvProfiler::Get()->EnableCategoryByIndex(CSV_CATEGORY_INDEX(MallocBinned), true);
+
+		static bool bFirstTime = true;
+		static FName FragmentationsStats[NumSmallPools];
+		static FName WasteStats[NumSmallPools];
+		static FName TotalMemStats[NumSmallPools];
+
+		if (bFirstTime)
+		{
+			for (int32 i = 0; i < NumSmallPools; i++)
+			{
+				const int BinSize = Alloc.PoolIndexToBinSize(i);
+
+				TCHAR Name[64];
+				FCString::Sprintf(Name, TEXT("FragmentationBin%d"), BinSize);
+				FragmentationsStats[i] = FName(Name);
+
+				FCString::Sprintf(Name, TEXT("WasteBin%d"), BinSize);
+				WasteStats[i] = FName(Name);
+
+				FCString::Sprintf(Name, TEXT("TotalMemBin%d"), BinSize);
+				TotalMemStats[i] = FName(Name);
+			}
+
+			bFirstTime = false;
+		}
+
+		for (int32 i = 0; i < NumSmallPools; i++)
+		{
+			const float Fragmentation = 1.0f - (float)Alloc.SmallPoolTables[i].TotalUsedBins / (float)Alloc.SmallPoolTables[i].TotalAllocatedBins;
+			FCsvProfiler::RecordCustomStat(FragmentationsStats[i], CSV_CATEGORY_INDEX(MallocBinned), int(Fragmentation * 100.0f), ECsvCustomStatOp::Set);
+
+			const float TotalMem = (float)Alloc.SmallPoolTables[i].TotalAllocatedMem / 1024.0f / 1024.0f;
+			FCsvProfiler::RecordCustomStat(TotalMemStats[i], CSV_CATEGORY_INDEX(MallocBinned), TotalMem, ECsvCustomStatOp::Set);
+
+			FCsvProfiler::RecordCustomStat(WasteStats[i], CSV_CATEGORY_INDEX(MallocBinned), TotalMem * Fragmentation, ECsvCustomStatOp::Set);
+		}
+
+		CSV_CUSTOM_STAT(MallocBinned, RequestedSmallPoolMemoryMB,		(float)GetTotalAllocatedSmallPoolMemory() / (1024.0f * 1024.0f), ECsvCustomStatOp::Set);
+		CSV_CUSTOM_STAT(MallocBinned, TotalAllocatedSmallPoolMemoryMB,   (float)AllocatedOSSmallPoolMemory.load(std::memory_order_relaxed) / (1024.0f * 1024.0f), ECsvCustomStatOp::Set);
+		CSV_CUSTOM_STAT(MallocBinned, RequestedLargeAllocsMemoryMB,		(float)AllocatedLargePoolMemory.load(std::memory_order_relaxed) / (1024.0f * 1024.0f), ECsvCustomStatOp::Set);
+		CSV_CUSTOM_STAT(MallocBinned, TotalAllocatedLargeAllocsMemoryMB, (float)AllocatedLargePoolMemoryWAlignment.load(std::memory_order_relaxed) / (1024.0f * 1024.0f), ECsvCustomStatOp::Set);
+#endif
+	}
+
 	void AllocateHashBuckets()
 	{
 		const uint64 MaxHashBuckets = PtrToPoolMapping.GetMaxHashBuckets();
 		const uint64 HashAllocSize = Align(MaxHashBuckets * sizeof(FPoolHashBucket), OsAllocationGranularity);
 		HashBuckets = (FPoolHashBucket*)AllocType::AllocateMetaDataMemory(HashAllocSize);
-#if UE_MBC_ALLOCATOR_STATS
-		HashMemory += HashAllocSize;
-#endif
+		UE_MBC_UPDATE_STATS(HashMemory += HashAllocSize);
 		verify(HashBuckets);
 
 		DefaultConstructItems<FPoolHashBucket>(HashBuckets, MaxHashBuckets);
@@ -917,17 +989,19 @@ private:
 	static void RegisterThreadFreeBlockLists(FPerThreadFreeBlockLists* FreeBlockLists)
 	{
 		//NOALLOC_SCOPE_CYCLE_COUNTER(STAT_FMallocBinned_RegisterThreadFreeBlockLists);
-		FScopeLock Lock(&GetFreeBlockListsRegistrationMutex());
+		UE::TUniqueLock Lock(GetFreeBlockListsRegistrationMutex());
 		GetRegisteredFreeBlockLists().Add(FreeBlockLists);
 	}
 
 	static void UnregisterThreadFreeBlockLists(FPerThreadFreeBlockLists* FreeBlockLists)
 	{
 		//NOALLOC_SCOPE_CYCLE_COUNTER(STAT_FMallocBinned_UnregisterThreadFreeBlockLists);
-		FScopeLock Lock(&GetFreeBlockListsRegistrationMutex());
+		UE::TUniqueLock Lock(GetFreeBlockListsRegistrationMutex());
 		GetRegisteredFreeBlockLists().Remove(FreeBlockLists);
-#if UE_MBC_ALLOCATOR_STATS
-		ConsolidatedMemory.fetch_add(FreeBlockLists->AllocatedMemory, std::memory_order_relaxed);
-#endif
+		UE_MBC_UPDATE_STATS(ConsolidatedMemory.fetch_add(FreeBlockLists->AllocatedMemory, std::memory_order_relaxed));
 	}
 };
+
+#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_7
+#	include "HAL/CriticalSection.h"
+#endif

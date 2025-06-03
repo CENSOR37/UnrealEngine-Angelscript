@@ -5,6 +5,7 @@
 #include "RigVMCore/RigVMStruct.h"
 #include <RigVMCore/RigVMTrait.h>
 #include "RigVMTypeUtils.h"
+#include "RigVMStringUtils.h"
 #include "RigVMModule.h"
 #include "Animation/AttributeTypes.h"
 #include "AssetRegistry/AssetRegistryModule.h"
@@ -17,15 +18,14 @@
 #include "Interfaces/IPluginManager.h"
 
 // When the object system has been completely loaded, load in all the engine types that we haven't registered already in InitializeIfNeeded 
-static FDelayedAutoRegisterHelper GRigVMRegistrySingletonHelper(EDelayedRegisterRunPhase::EndOfEngineInit, []() -> void
-{
-	FRigVMRegistry_RWLock::Get().RefreshEngineTypes();
-});
+static FDelayedAutoRegisterHelper GRigVMRegistrySingletonHelper(EDelayedRegisterRunPhase::EndOfEngineInit, &FRigVMRegistry_NoLock::OnEngineInit);
 
+static TAutoConsoleVariable<bool> CVarRigVMUpdateDispatchFactoriesGreedily(TEXT("RigVM.UpdateDispatchFactoriesGreedily"), true, TEXT("Set this to false to avoid loading dispatch factories during engine init / plugin mount."));
 
 FRigVMRegistry_NoLock::FRigVMRegistry_NoLock() :
-	bIsRefreshingEngineTypes(false),
-	bEverRefreshedEngineTypes(false)
+	bAvoidTypePropagation(false),
+	bEverRefreshedEngineTypes(false),
+	bEverRefreshedDispatchFactoriesAfterEngineInit(false)
 {
 }
 
@@ -81,7 +81,7 @@ void FRigVMRegistry_NoLock::AddReferencedObjects(FReferenceCollector& Collector)
 						{
 							if(const FUObjectItem* Item = GUObjectArray.IndexToObject(ObjectIndex))
 							{
-								if(Item->Object == Type.Type.CPPTypeObject)
+								if(Item->GetObject() == Type.Type.CPPTypeObject)
 								{
 									Collector.AddReferencedObject(Type.Type.CPPTypeObject);
 								}
@@ -353,6 +353,7 @@ void FRigVMRegistry_NoLock::Initialize_NoLock()
 			}
 		}
 
+		IPluginManager::Get().OnNewPluginMounted().RemoveAll(this);
 		IPluginManager::Get().OnPluginUnmounted().RemoveAll(this);
 
 		UE::Anim::AttributeTypes::GetOnAttributeTypesChanged().RemoveAll(this);
@@ -370,7 +371,9 @@ void FRigVMRegistry_NoLock::RefreshEngineTypesIfRequired_NoLock()
 
 void FRigVMRegistry_NoLock::RefreshEngineTypes_NoLock()
 {
-	TGuardValue<bool> EnableGuardRefresh(bIsRefreshingEngineTypes, true);
+	TRACE_CPUPROFILER_EVENT_SCOPE(FRigVMRegistry::RefreshEngineTypes);
+
+	TGuardValue<bool> AvoidTypePropagationGuard(bAvoidTypePropagation, true);
 
 	const int32 NumTypesBefore = Types.Num(); 
 	
@@ -384,7 +387,7 @@ void FRigVMRegistry_NoLock::RefreshEngineTypes_NoLock()
 		UScriptStruct* ScriptStruct = *ScriptStructIt;
 		
 		// if this is a C++ type - skip it
-		if(ScriptStruct->IsA<UUserDefinedStruct>() || ScriptStruct->IsChildOf(FRigVMExecuteContext::StaticStruct()))
+		if(ScriptStruct->IsA<UUserDefinedStruct>() || ScriptStruct->IsChildOf(FRigVMExecutePin::StaticStruct()))
 		{
 			// this check for example makes sure we don't add structs defined in verse
 			if(IsAllowedType_NoLock(ScriptStruct))
@@ -443,14 +446,44 @@ void FRigVMRegistry_NoLock::RefreshEngineTypes_NoLock()
 				if(!TemplateProcessed[TemplateIndex])
 				{
 					FRigVMTemplate& Template = Templates[TemplateIndex];
-					(void)Template.UpdateArgumentTypes();
+					(void)Template.UpdateAllArgumentTypesSlow();
 					TemplateProcessed[TemplateIndex] = true;
 				}
 			}
 		}
 	}
+
+	// also refresh the functions and dispatches
+	(void)RefreshFunctionsAndDispatches_NoLock();
 	
 	bEverRefreshedEngineTypes = true;
+}
+
+bool FRigVMRegistry_NoLock::RefreshFunctionsAndDispatches_NoLock()
+{
+	if(!CVarRigVMUpdateDispatchFactoriesGreedily->GetBool())
+	{
+		return false;
+	}
+
+	// nothing to do for functions for now - they are registered by their static initialize
+
+	bool bRegistryChanged = false;
+
+	// factories are also registered by RegisterFactory_NoLock, so we don't need to visit all
+	// currently known UScriptStructs. By the time we get here the factories are registered.
+	for(const FRigVMDispatchFactory* Factory : Factories)
+	{
+		// pulling on the template will cause the template to be initialized.
+		// that may introduce a certain cost - which we don't want to experience during
+		// the game.
+		if(Factory->CachedTemplate == nullptr)
+		{
+			(void)Factory->GetTemplate_NoLock();
+			bRegistryChanged = true;
+		}
+	}
+	return bRegistryChanged; 
 }
 
 void FRigVMRegistry_NoLock::OnAssetRenamed_NoLock(const FAssetData& InAssetData, const FString& InOldObjectPath)
@@ -468,6 +501,16 @@ void FRigVMRegistry_NoLock::OnAssetRenamed_NoLock(const FAssetData& InAssetData,
 bool FRigVMRegistry_NoLock::OnAssetRemoved_NoLock(const FAssetData& InAssetData)
 {
 	return RemoveType_NoLock(InAssetData.ToSoftObjectPath(), InAssetData.GetClass());
+}
+
+bool FRigVMRegistry_NoLock::OnPluginLoaded_NoLock(IPlugin& InPlugin)
+{
+	// only update the functions / dispatches once the engine has initialized.
+	if(!bEverRefreshedDispatchFactoriesAfterEngineInit)
+	{
+		return false;
+	}
+	return RefreshFunctionsAndDispatches_NoLock();
 }
 
 bool FRigVMRegistry_NoLock::OnPluginUnloaded_NoLock(IPlugin& InPlugin)
@@ -574,7 +617,7 @@ TRigVMTypeIndex FRigVMRegistry_NoLock::FindOrAddType_NoLock(const FRigVMTemplate
 		bool bIsExecute = false;
 		if(const UScriptStruct* ScriptStruct = Cast<UScriptStruct>(CPPTypeObject))
 		{
-			bIsExecute = ScriptStruct->IsChildOf(FRigVMExecuteContext::StaticStruct());
+			bIsExecute = ScriptStruct->IsChildOf(FRigVMExecutePin::StaticStruct());
 		}
 
 		TArray<TRigVMTypeIndex> Indices;
@@ -710,7 +753,7 @@ TRigVMTypeIndex FRigVMRegistry_NoLock::FindOrAddType_NoLock(const FRigVMTemplate
 			}
 			else if(const UStruct* Struct = Cast<UStruct>(CPPTypeObject))
 			{
-				if(Struct->IsChildOf(FRigVMExecuteContext::StaticStruct()))
+				if(Struct->IsChildOf(FRigVMExecutePin::StaticStruct()))
 				{
 					if(ArrayDimension == 0)
 					{
@@ -824,7 +867,7 @@ void FRigVMRegistry_NoLock::RegisterTypeInCategory_NoLock(FRigVMTemplateArgument
 
 void FRigVMRegistry_NoLock::PropagateTypeAddedToCategory_NoLock(const FRigVMTemplateArgument::ETypeCategory InCategory, const TRigVMTypeIndex InTypeIndex)
 {
-	if(bIsRefreshingEngineTypes)
+	if(bAvoidTypePropagation)
 	{
 		return;
 	}
@@ -837,7 +880,7 @@ void FRigVMRegistry_NoLock::PropagateTypeAddedToCategory_NoLock(const FRigVMTemp
 		for(const int32 TemplateIndex : TemplatesToUseType)
 		{
 			FRigVMTemplate& Template = Templates[TemplateIndex];
-			(void)Template.UpdateArgumentTypes();
+			(void)Template.HandlePropagatedArgumentType(InTypeIndex);
 		}
 	}
 }
@@ -953,6 +996,13 @@ void FRigVMRegistry_NoLock::RemoveTypeInCategory_NoLock(FRigVMTemplateArgument::
 	}
 }
 
+void FRigVMRegistry_NoLock::OnEngineInit()
+{
+	FRigVMRegistry_RWLock& Registry = FRigVMRegistry_RWLock::Get();
+	Registry.RefreshEngineTypes();
+	Registry.bEverRefreshedDispatchFactoriesAfterEngineInit = true;
+}
+
 // This function needs to be in cpp file instead of header file
 // to avoid confusing certain compilers into creating multiple copies of the registry
 FRigVMRegistry_RWLock& FRigVMRegistry_RWLock::Get()
@@ -972,6 +1022,20 @@ void FRigVMRegistry_RWLock::OnAssetRemoved(const FAssetData& InAssetData)
 	}
 
 	if (bAssetRemoved)
+	{
+		OnRigVMRegistryChangedDelegate.Broadcast();
+	}
+}
+
+void FRigVMRegistry_RWLock::OnPluginLoaded(IPlugin& InPlugin)
+{
+	bool bRegistryChanged = false;
+	{
+		FConditionalWriteScopeLock _(*this);
+		bRegistryChanged = Super::OnPluginLoaded_NoLock(InPlugin);
+	}
+		
+	if (bRegistryChanged)
 	{
 		OnRigVMRegistryChangedDelegate.Broadcast();
 	}
@@ -1049,18 +1113,56 @@ TRigVMTypeIndex FRigVMRegistry_NoLock::GetTypeIndexFromCPPType_NoLock(const FStr
 
 		Result = Types.IndexOfByPredicate(Predicate);
 
-#if !WITH_EDITOR
 		// in game / non-editor it's possible that a user defined struct or enum 
-		// has not been registered. thus we'll call RefreshEngineTypes to bring
-		// things up to date here. 
-		if(Result == INDEX_NONE)
+		// has not been registered. thus we'll try to find it and if not,
+		// we will call RefreshEngineTypes to bring things up to date here.
+		if (Result == INDEX_NONE)
 		{
-			// we may need to update the types again to registry potentially
-			// missing predicate types 
-			FRigVMRegistry_NoLock::GetForWrite().RefreshEngineTypes_NoLock();
-			Result = Types.IndexOfByPredicate(Predicate);
+			const FName BaseCPPTypeName = RigVMTypeUtils::IsArrayType(InCPPType) ? *RigVMTypeUtils::BaseTypeFromArrayType(InCPPType) : *InCPPType;
+
+			for (TObjectIterator<UUserDefinedStruct> ScriptStructIt; ScriptStructIt; ++ScriptStructIt)
+			{
+				UUserDefinedStruct* ScriptStruct = *ScriptStructIt;
+				const FRigVMTemplateArgumentType ArgumentType(ScriptStruct);
+				const FName StuctCppType = *RigVMTypeUtils::GetUniqueStructTypeName(ScriptStruct);
+				if (ArgumentType.CPPType == BaseCPPTypeName)
+				{
+					// this check for example makes sure we don't add structs defined in verse
+					if (IsAllowedType_NoLock(ScriptStruct))
+					{
+						const_cast<FRigVMRegistry_NoLock*>(this)->FindOrAddType_NoLock(ArgumentType, false);
+						Result = Types.IndexOfByPredicate(Predicate);
+						break;
+					}
+				}
+			}
+			if (Result == INDEX_NONE) // if we can not find a struct, lets try an enum
+			{
+				for (TObjectIterator<UUserDefinedEnum> EnumIt; EnumIt; ++EnumIt)
+				{
+					UUserDefinedEnum* Enum = *EnumIt;
+					const FRigVMTemplateArgumentType ArgumentType(Enum);
+					const FName EnumCppType = *RigVMTypeUtils::CPPTypeFromEnum(Enum);
+					if (ArgumentType.CPPType == BaseCPPTypeName)
+					{
+						// this check for example makes sure we don't add enums defined in verse
+						if (IsAllowedType_NoLock(Enum))
+						{
+							const_cast<FRigVMRegistry_NoLock*>(this)->FindOrAddType_NoLock(ArgumentType, false);
+							Result = Types.IndexOfByPredicate(Predicate);
+							break;
+						}
+					}
+				}
+			}
+			if (Result == INDEX_NONE) // else a full scan
+			{
+				// we may need to update the types again to registry potentially
+				// missing predicate types 
+				const_cast<FRigVMRegistry_NoLock*>(this)->RefreshEngineTypes_NoLock();
+				Result = Types.IndexOfByPredicate(Predicate);
+			}
 		}
-#endif
 
 		// If not found, try to find a redirect
 		if (Result == INDEX_NONE)
@@ -1284,6 +1386,10 @@ bool FRigVMRegistry_NoLock::IsAllowedType_NoLock(const FProperty* InProperty) co
 	{
 		return IsAllowedType_NoLock(StructProperty->Struct);
 	}
+	if(const FClassProperty* ClassProperty = CastField<FClassProperty>(InProperty))
+	{
+		return IsAllowedType_NoLock(ClassProperty->MetaClass);
+	}
 	if(const FObjectProperty* ObjectProperty = CastField<FObjectProperty>(InProperty))
 	{
 		return IsAllowedType_NoLock(ObjectProperty->PropertyClass);
@@ -1470,7 +1576,7 @@ void FRigVMRegistry_NoLock::Register_NoLock(const TCHAR* InName, FRigVMFunctionP
 		FString MethodName;
 		if (FString(InName).Split(TEXT("::"), nullptr, &MethodName))
 		{
-			const FString TemplateName = FString::Printf(TEXT("%s::%s"), *TemplateMetadata, *MethodName);
+			const FString TemplateName = RigVMStringUtils::JoinStrings(TemplateMetadata, MethodName, TEXT("::"));
 			FRigVMTemplate Template(InStruct, TemplateName, Function.Index);
 			if (Template.IsValid())
 			{
@@ -1672,20 +1778,25 @@ const FRigVMFunction* FRigVMRegistry_NoLock::FindFunction_NoLock(const TCHAR* In
 			for(const FCoreRedirect* Redirect : Redirects)
 			{
 				FString NewStructOrFactoryName = Redirect->NewName.ObjectName.ToString();
-				if(bIsDispatchFactory)
+
+				// Check name differs - this could just be a struct that moved package
+				if(NewStructOrFactoryName != StructOrFactoryName)
 				{
-					NewStructOrFactoryName = FRigVMDispatchFactory::DispatchPrefix + NewStructOrFactoryName;
-				}
-				else
-				{
-					NewStructOrFactoryName = StructPrefix + NewStructOrFactoryName;
-				}
-				const FRigVMFunction* RedirectedFunction = FindFunction_NoLock(*(NewStructOrFactoryName + TEXT("::") + SuffixString), InTypeResolver);
-				if(RedirectedFunction)
-				{
-					FRigVMRegistry_NoLock& MutableRegistry = Get(LockType_Write);
-					MutableRegistry.FunctionNameToIndex.Add(InName, RedirectedFunction->Index);
-					return RedirectedFunction;
+					if(bIsDispatchFactory)
+					{
+						NewStructOrFactoryName = FRigVMDispatchFactory::DispatchPrefix + NewStructOrFactoryName;
+					}
+					else
+					{
+						NewStructOrFactoryName = StructPrefix + NewStructOrFactoryName;
+					}
+					const FRigVMFunction* RedirectedFunction = FindFunction_NoLock(*(NewStructOrFactoryName + TEXT("::") + SuffixString), InTypeResolver);
+					if(RedirectedFunction)
+					{
+						FRigVMRegistry_NoLock& MutableRegistry = Get(LockType_Write);
+						MutableRegistry.FunctionNameToIndex.Add(InName, RedirectedFunction->Index);
+						return RedirectedFunction;
+					}
 				}
 			}
 		}
@@ -1698,8 +1809,8 @@ const FRigVMFunction* FRigVMRegistry_NoLock::FindFunction_NoLock(UScriptStruct* 
 {
 	check(InStruct);
 	check(InName);
-	
-	const FString FunctionName = FString::Printf(TEXT("%s::%s"), *InStruct->GetStructCPPName(), InName);
+
+	const FString FunctionName = RigVMStringUtils::JoinStrings(InStruct->GetStructCPPName(), InName, TEXT("::"));
 	return FindFunction_NoLock(*FunctionName, InResolvalInfo);
 }
 
@@ -1764,9 +1875,9 @@ const FRigVMTemplate* FRigVMRegistry_NoLock::FindTemplate_NoLock(const FName& In
 #if WITH_EDITOR
 	if(OriginalNotation.StartsWith(FRigVMDispatchFactory::DispatchPrefix))
 	{
-		const FString OriginalDispatchFactoryName = OriginalNotation
-			.Left(OriginalNotation.Find(TEXT("(")))
-			.RightChop(FCString::Strlen(FRigVMDispatchFactory::DispatchPrefix));
+		static const int32 PrefixLen = FCString::Strlen(FRigVMDispatchFactory::DispatchPrefix);
+		const int32 BraceIndex = OriginalNotation.Find(TEXT("("));
+		const FString OriginalDispatchFactoryName = OriginalNotation.Mid(PrefixLen, BraceIndex - PrefixLen); 
 
 		const FCoreRedirectObjectName OldObjectName(OriginalDispatchFactoryName);
 		TArray<const FCoreRedirect*> Redirects;
@@ -1866,7 +1977,9 @@ const FRigVMTemplate* FRigVMRegistry_NoLock::AddTemplateFromArguments_NoLock(con
 			const TRigVMTypeIndex FirstTypeIndex = Argument.GetTypeIndex_NoLock(0);
 			if(IsWildCardType_NoLock(FirstTypeIndex))
 			{
+#if WITH_EDITOR
 				Argument.InvalidatePermutations(FirstTypeIndex);
+#endif
 				if(IsArrayType_NoLock(FirstTypeIndex))
 				{
 					Argument.TypeCategories.Add(FRigVMTemplateArgument::ETypeCategory_ArrayAnyValue);
@@ -1884,73 +1997,92 @@ const FRigVMTemplate* FRigVMRegistry_NoLock::AddTemplateFromArguments_NoLock(con
 	}
 
 	// Remove duplicate permutations
+	/*
+	 * we'll disable this for now since it's not a valid approach.
+	 * most arguments use type indices by categories, so we can't just remove
+	 * single type indices.
+	 */
+
+	TArray<FRigVMTypeCacheScope_NoLock> TypeCaches;
+	if(!Template.Arguments.IsEmpty())
 	{
-		TArray<int32> ToRemove;
-		
+		//TArray<bool> ToRemove;
+		//int32 NumToRemove = 0;
+		//ToRemove.AddZeroed(NumPermutations);
+
+		//TSet<uint32> EncounteredPermutations;
+		//EncounteredPermutations.Reserve(NumPermutations);
+
 		const int32 NumArguments = Template.Arguments.Num();
-		if (NumArguments == 1)
+		TypeCaches.SetNum(NumArguments);
+		
+		bool bAnyArgumentWithZeroTypes = false;
+		for(int32 ArgIndex = 0; ArgIndex < NumArguments; ArgIndex++)
 		{
-			TSet< TRigVMTypeIndex > PermutationTypes; PermutationTypes.Reserve(NumPermutations);
-			const FRigVMTypeCacheScope_NoLock TypeCache(Template.Arguments[0]);
-			for(int32 Index = 0; Index < NumPermutations; Index++)
-			{
-				const TRigVMTypeIndex ArgType = TypeCache.GetTypeIndex_NoLock(Index);
-				if (PermutationTypes.Contains(ArgType))
-				{
-					ToRemove.Add(Index);
-				}
-				else
-				{
-					PermutationTypes.Add(ArgType);
-				}
-			}
+			(void)TypeCaches[ArgIndex].UpdateIfRequired(Template.Arguments[ArgIndex]);
+			bAnyArgumentWithZeroTypes = bAnyArgumentWithZeroTypes || TypeCaches[ArgIndex].GetNumTypes_NoLock() == 0;
 		}
-		else
+
+		/*
+		if(!bAnyArgumentWithZeroTypes)
 		{
-			TSet< TArray<TRigVMTypeIndex> > PermutationTypes;
-			PermutationTypes.Reserve(NumPermutations);
-			TArray<TRigVMTypeIndex> ArgTypes; ArgTypes.SetNum(NumArguments);
-			TArray<FRigVMTypeCacheScope_NoLock> TypeCaches;
-			TypeCaches.SetNum(NumArguments);
 			for(int32 Index = 0; Index < NumPermutations; Index++)
 			{
-				for(int32 ArgIndex = 0; ArgIndex < NumArguments; ArgIndex++)
+				uint32 Hash = GetTypeHash(TypeCaches[0].GetTypeIndex_NoLock(Index));
+				for(int32 ArgIndex = 1; ArgIndex < NumArguments; ArgIndex++)
 				{
-					(void)TypeCaches[ArgIndex].UpdateIfRequired(Template.Arguments[ArgIndex]);
-					ArgTypes[ArgIndex] = TypeCaches[ArgIndex].GetTypeIndex_NoLock(Index);
+					Hash = HashCombine(Hash, GetTypeHash(TypeCaches[ArgIndex].GetTypeIndex_NoLock(Index)));
 				}
-				
-				if (PermutationTypes.Contains(ArgTypes))
+
+				if (EncounteredPermutations.Contains(Hash))
 				{
-					ToRemove.Add(Index);
+					ToRemove[Index] = true;
+					NumToRemove++;
 				}
 				else
 				{
-					PermutationTypes.Add(ArgTypes);
+					EncounteredPermutations.Add(Hash);
 				}
 			}
 		}
 		
-		for (int32 i=ToRemove.Num()-1; i>=0; --i)
+		if(NumToRemove > 0)
 		{
 			for(FRigVMTemplateArgument& Argument : Template.Arguments)
 			{
-				if (Argument.TypeIndices.IsValidIndex(ToRemove[i]))
+				// this is not enough - we may have arguments where the type indices
+				// array is empty...
+				// if(Argument.IsSingleton_NoLock())
+				//{
+				//	continue;
+				//}
+				
+				TArray<TRigVMTypeIndex> NewTypeIndices;
+				NewTypeIndices.Reserve(Argument.TypeIndices.Num() - NumToRemove);
+
+				for(int32 Index = 0; Index < Argument.TypeIndices.Num(); Index++)
 				{
-					Argument.TypeIndices.RemoveAt(ToRemove[i]);
+					if(!ToRemove[Index])
+					{
+						NewTypeIndices.Add(Argument.TypeIndices[Index]);
+					}
 				}
+				Argument.TypeIndices = MoveTemp(NewTypeIndices);
 			}
+			NumPermutations -= NumToRemove;
 		}
-		NumPermutations -= ToRemove.Num();
+		*/
 	}
 
+#if WITH_EDITOR
 	for(FRigVMTemplateArgument& Argument : Template.Arguments)
 	{
-		Argument.UpdateTypeToPermutations();
+		Argument.UpdateTypeToPermutationsSlow();
 	}
+#endif
 
 	Template.Permutations.Init(INDEX_NONE, NumPermutations);
-	Template.RecomputeTypesHashToPermutations();
+	Template.RecomputeTypesHashToPermutations(TypeCaches);
 
 	const int32 Index = Templates.AddElement(Template);
 	Templates[Index].Index = Index;
@@ -2050,6 +2182,7 @@ void FRigVMRegistry_RWLock::Initialize(bool bLockRegistry)
 	AssetRegistryModule.Get().OnAssetRemoved().AddRaw(this, &FRigVMRegistry_RWLock::OnAssetRemoved);
 	AssetRegistryModule.Get().OnAssetRenamed().AddRaw(this, &FRigVMRegistry_RWLock::OnAssetRenamed);
 
+	IPluginManager::Get().OnNewPluginMounted().AddRaw(this, &FRigVMRegistry_RWLock::OnPluginLoaded);
 	IPluginManager::Get().OnPluginUnmounted().AddRaw(this, &FRigVMRegistry_RWLock::OnPluginUnloaded);
 	
 	UE::Anim::AttributeTypes::GetOnAttributeTypesChanged().AddRaw(this, &FRigVMRegistry_RWLock::OnAnimationAttributeTypesChanged);

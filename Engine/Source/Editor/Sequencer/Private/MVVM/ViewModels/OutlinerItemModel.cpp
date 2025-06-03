@@ -199,35 +199,45 @@ void FOutlinerItemModelMixin::SetIdentifier(FName InNewIdentifier)
 
 bool FOutlinerItemModelMixin::IsExpanded() const
 {
-	if (bInitializedExpansion)
+	const FViewModel* ViewModel = AsViewModel();
+
+	if (!bInitializedExpansion)
 	{
-		return bIsExpanded;
+		bInitializedExpansion = true;
+
+		TStringBuilder<256> StringBuilder;
+		IOutlinerExtension::GetPathName(*ViewModel, StringBuilder);
+
+		TSharedPtr<FSequenceModel> SequenceModel = ViewModel->FindAncestorOfType<FSequenceModel>();
+		UMovieSceneSequence*       Sequence      = SequenceModel ? SequenceModel->GetSequence() : nullptr;
+
+		if (Sequence)
+		{
+			FStringView StringView = StringBuilder.ToView();
+			UMovieScene* MovieScene = Sequence->GetMovieScene();
+			FMovieSceneEditorData& EditorData = MovieScene->GetEditorData();
+			if (const FMovieSceneExpansionState* Expansion = EditorData.ExpansionStates.FindByHash(GetTypeHash(StringView), StringView))
+			{
+				const_cast<FOutlinerItemModelMixin*>(this)->bIsExpanded = Expansion->bExpanded;
+			}
+			else
+			{
+				const_cast<FOutlinerItemModelMixin*>(this)->bIsExpanded = GetDefaultExpansionState();
+			}
+		}
 	}
 
-	bInitializedExpansion = true;
-
-	TStringBuilder<256> StringBuilder;
-	IOutlinerExtension::GetPathName(*AsViewModel(), StringBuilder);
-
-	TSharedPtr<FSequenceModel> SequenceModel = AsViewModel()->FindAncestorOfType<FSequenceModel>();
-	UMovieSceneSequence*       Sequence      = SequenceModel ? SequenceModel->GetSequence() : nullptr;
-
-	if (Sequence)
+	if (bIsExpanded)
 	{
-		FStringView StringView = StringBuilder.ToView();
-		UMovieScene* MovieScene = Sequence->GetMovieScene();
-		FMovieSceneEditorData& EditorData = MovieScene->GetEditorData();
-		if (const FMovieSceneExpansionState* Expansion = EditorData.ExpansionStates.FindByHash(GetTypeHash(StringView), StringView))
+		// If there are no children, no need to allow this to be expanded
+		FViewModelListIterator OutlinerChildren = ViewModel->GetChildren(EViewModelListType::Outliner);
+		if (OutlinerChildren)
 		{
-			const_cast<FOutlinerItemModelMixin*>(this)->bIsExpanded = Expansion->bExpanded;
-		}
-		else
-		{
-			const_cast<FOutlinerItemModelMixin*>(this)->bIsExpanded = GetDefaultExpansionState();
+			return true;
 		}
 	}
 
-	return bIsExpanded;
+	return false;
 }
 
 bool FOutlinerItemModelMixin::GetDefaultExpansionState() const
@@ -237,9 +247,17 @@ bool FOutlinerItemModelMixin::GetDefaultExpansionState() const
 
 void FOutlinerItemModelMixin::SetExpansion(bool bInIsExpanded)
 {
+	FViewModel* ViewModel = AsViewModel();
+
+	// If no children, there's no need to set this expanded
+	FViewModelListIterator OutlinerChildren = ViewModel->GetChildren(EViewModelListType::Outliner);
+	if (!OutlinerChildren)
+	{
+		return;
+	}
+
 	SetExpansionWithoutSaving(bInIsExpanded);
 
-	FViewModel* ViewModel = AsViewModel();
 	if (ViewModel->GetParent())
 	{
 		// Expansion state has changed, save it to the movie scene now
@@ -291,21 +309,31 @@ bool FOutlinerItemModelMixin::IsPinned() const
 
 bool FOutlinerItemModelMixin::IsDimmed() const
 {
-	const FViewModel* ViewModel = AsViewModel();
+	const FViewModel* const ViewModel = AsViewModel();
+	const TSharedPtr<FSharedViewModelData> SharedData = ViewModel->GetSharedData();
+	if (!SharedData.IsValid())
+	{
+		return false;
+	}
 
-	FMuteStateCacheExtension* MuteState = ViewModel->GetSharedData()->CastThis<FMuteStateCacheExtension>();
-	FSoloStateCacheExtension* SoloState = ViewModel->GetSharedData()->CastThis<FSoloStateCacheExtension>();
+	const FDeactiveStateCacheExtension* const DeactiveState = SharedData->CastThis<FDeactiveStateCacheExtension>();
+	const FMuteStateCacheExtension* const MuteState = SharedData->CastThis<FMuteStateCacheExtension>();
+	const FSoloStateCacheExtension* const SoloState = SharedData->CastThis<FSoloStateCacheExtension>();
 
-	check(MuteState && SoloState);
+	check(DeactiveState && MuteState && SoloState);
 
-	ECachedMuteState MuteFlags = MuteState->GetCachedFlags(ViewModel->GetModelID());
-	ECachedSoloState SoloFlags = SoloState->GetCachedFlags(ViewModel->GetModelID());
+	const uint32 ModelID = ViewModel->GetModelID();
 
+	const ECachedDeactiveState DeactiveFlags = DeactiveState->GetCachedFlags(ModelID);
+	const ECachedMuteState MuteFlags = MuteState->GetCachedFlags(ModelID);
+	const ECachedSoloState SoloFlags = SoloState->GetCachedFlags(ModelID);
+
+	const bool bIsDeactive   = EnumHasAnyFlags(DeactiveFlags, ECachedDeactiveState::Deactivated | ECachedDeactiveState::ImplicitlyDeactivatedByParent);
 	const bool bAnySoloNodes = EnumHasAnyFlags(SoloState->GetRootFlags(), ECachedSoloState::Soloed | ECachedSoloState::PartiallySoloedChildren);
 	const bool bIsMuted      = EnumHasAnyFlags(MuteFlags, ECachedMuteState::Muted  | ECachedMuteState::ImplicitlyMutedByParent);
 	const bool bIsSoloed     = EnumHasAnyFlags(SoloFlags, ECachedSoloState::Soloed | ECachedSoloState::ImplicitlySoloedByParent);
 
-	const bool bDisableEval = bIsMuted || (bAnySoloNodes && !bIsSoloed);
+	const bool bDisableEval = bIsDeactive || bIsMuted || (bAnySoloNodes && !bIsSoloed);
 	return bDisableEval;
 }
 
@@ -645,6 +673,14 @@ void FOutlinerItemModelMixin::BuildOrganizeContextMenu(FMenuBuilder& MenuBuilder
 			FUIAction(
 				FExecuteAction::CreateSP(SequencerRaw, &FSequencer::RemoveSelectedNodesFromFolders),
 				FCanExecuteAction::CreateLambda([SequencerRaw] { return SequencerRaw->GetSelectedNodesInFolders().Num() > 0; } )));
+	}
+
+	if (!bIsReadOnly)
+	{
+		MenuBuilder.AddSubMenu(
+			LOCTEXT("SortBy", "Sort by"),
+			LOCTEXT("SortByTooltip", "Sort the selected tracks by start time of the first layer bar"),
+			FNewMenuDelegate::CreateSP(SequencerRaw, &FSequencer::BuildSortMenu));
 	}
 }
 
@@ -1118,7 +1154,7 @@ bool FOutlinerItemModelMixin::PassesFilter(const FCurveEditorTreeFilter* InFilte
 
 
 
-bool FMuteSoloOutlinerItemModel::IsSolo() const
+bool FEvaluableOutlinerItemModel::IsSolo() const
 {
 	TSharedPtr<FSequencerEditorViewModel> EditorViewModel = GetEditor();
 	TSharedPtr<FSequencer> Sequencer = EditorViewModel ? EditorViewModel->GetSequencerImpl() : nullptr;
@@ -1140,7 +1176,7 @@ bool FMuteSoloOutlinerItemModel::IsSolo() const
 	return false;
 }
 
-void FMuteSoloOutlinerItemModel::SetIsSoloed(bool bIsSoloed)
+void FEvaluableOutlinerItemModel::SetIsSoloed(bool bIsSoloed)
 {
 	FViewModel* ViewModel = AsViewModel();
 	TSharedPtr<FSequenceModel> SequenceModel = ViewModel->FindAncestorOfType<FSequenceModel>();
@@ -1154,8 +1190,6 @@ void FMuteSoloOutlinerItemModel::SetIsSoloed(bool bIsSoloed)
 		}
 
 		TArray<FString>& SoloNodes = MovieScene->GetSoloNodes();
-
-		MovieScene->Modify();
 
 		// Should be always called on the main thread, but thread_local for safety
 		static thread_local TStringBuilder<256> StaticBuffer;
@@ -1178,7 +1212,7 @@ void FMuteSoloOutlinerItemModel::SetIsSoloed(bool bIsSoloed)
 	}
 }
 
-bool FMuteSoloOutlinerItemModel::IsMuted() const
+bool FEvaluableOutlinerItemModel::IsMuted() const
 {
 	TSharedPtr<FSequencerEditorViewModel> EditorViewModel = GetEditor();
 	TSharedPtr<FSequencer> Sequencer = EditorViewModel ? EditorViewModel->GetSequencerImpl() : nullptr;
@@ -1200,7 +1234,7 @@ bool FMuteSoloOutlinerItemModel::IsMuted() const
 	return false;
 }
 
-void FMuteSoloOutlinerItemModel::SetIsMuted(bool bIsMuted)
+void FEvaluableOutlinerItemModel::SetIsMuted(bool bIsMuted)
 {
 	FViewModel* ViewModel = AsViewModel();
 	TSharedPtr<FSequenceModel> SequenceModel = ViewModel->FindAncestorOfType<FSequenceModel>();
@@ -1223,8 +1257,6 @@ void FMuteSoloOutlinerItemModel::SetIsMuted(bool bIsMuted)
 
 		const TCHAR* NodePath = StaticBuffer.ToString();
 
-		MovieScene->Modify();
-
 		if (bIsMuted)
 		{
 			// Mark Mute, being careful as we might be re-marking an already Mute node
@@ -1235,6 +1267,90 @@ void FMuteSoloOutlinerItemModel::SetIsMuted(bool bIsMuted)
 			// UnMute
 			MuteNodes.Remove(NodePath);
 		}
+	}
+}
+
+bool FEvaluableOutlinerItemModel::IsDeactivated() const
+{
+	const TParentFirstChildIterator<ITrackExtension> Descendants = GetDescendantsOfType<ITrackExtension>(true);
+	if (!Descendants)
+	{
+		return false;
+	}
+
+	bool bNoTrackAreaModels = true;
+
+	for (const TViewModelPtr<ITrackExtension>& TrackNode : Descendants)
+	{
+		const UMovieSceneTrack* const Track = TrackNode->GetTrack();
+		if (!IsValid(Track))
+		{
+			continue;
+		}
+
+		const TViewModelPtr<ITrackAreaExtension> TrackAreaModel = TrackNode.ImplicitCast();
+		if (!TrackAreaModel->GetTrackAreaModelList())
+		{
+			continue;
+		}
+
+		bNoTrackAreaModels = false;
+
+		if (const TViewModelPtr<FTrackRowModel> TrackRowModel = TrackNode.ImplicitCast())
+		{
+			if (!Track->IsRowEvalDisabled(TrackNode->GetRowIndex(), /*bInCheckLocal=*/false))
+			{
+				return false;
+			}
+		}
+		else
+		{
+			if (!Track->IsEvalDisabled(/*bInCheckLocal=*/false))
+			{
+				return false;
+			}
+		}
+	}
+
+	return !bNoTrackAreaModels;
+}
+
+void FEvaluableOutlinerItemModel::SetIsDeactivated(const bool bInIsDeactivated)
+{
+	bool bAnyChanged = false;
+
+	for (const TViewModelPtr<ITrackExtension>& TrackNode : GetDescendantsOfType<ITrackExtension>(true))
+	{
+		UMovieSceneTrack* const Track = TrackNode->GetTrack();
+		if (!IsValid(Track))
+		{
+			continue;
+		}
+
+		// Deactive state (dirtying, saved with asset, evaluation)
+		if (const TViewModelPtr<FTrackRowModel> TrackRowModel = TrackNode.ImplicitCast())
+		{
+			if (bInIsDeactivated != Track->IsRowEvalDisabled(TrackNode->GetRowIndex(), /*bInCheckLocal=*/false))
+			{
+				Track->Modify();
+				Track->SetRowEvalDisabled(bInIsDeactivated, TrackNode->GetRowIndex());
+				bAnyChanged = true;
+			}
+		}
+		else
+		{
+			if (bInIsDeactivated != Track->IsEvalDisabled(/*bInCheckLocal=*/false))
+			{
+				Track->Modify();
+				Track->SetEvalDisabled(bInIsDeactivated);
+				bAnyChanged = true;
+			}
+		}
+	}
+
+	if (bAnyChanged)
+	{
+		GetEditor()->GetSequencer()->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::TrackValueChanged);
 	}
 }
 

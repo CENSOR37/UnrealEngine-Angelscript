@@ -30,6 +30,11 @@ namespace ESplineMeshAxis
 	};
 }
 
+namespace UE::SplineMesh
+{
+	ENGINE_API float RealToFloatChecked(const double Value);
+}
+
 /** 
  * Structure that holds info about spline, passed to renderer to deform UStaticMesh.
  * Also used by Lightmass, so be sure to update Lightmass::FSplineMeshParams and the static lighting code if this changes!
@@ -184,6 +189,7 @@ public:
 	//Begin UObject Interface
 	ENGINE_API virtual void Serialize(FArchive& Ar) override;
 #if WITH_EDITOR
+	ENGINE_API bool IsRelevantForSplinePartitioning() const;
 	ENGINE_API virtual bool IsEditorOnly() const override;
 	ENGINE_API virtual bool Modify(bool bAlwaysMarkDirty = true) override;
 	ENGINE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
@@ -225,6 +231,7 @@ protected:
 
 public:
 	ENGINE_API virtual class UBodySetup* GetBodySetup() override;
+	ENGINE_API class UBodySetup* GetBodySetup() const;
 #if WITH_EDITOR
 	virtual bool ShouldRenderSelected() const override
 	{
@@ -248,6 +255,7 @@ public:
 	ENGINE_API virtual bool ContainsPhysicsTriMeshData(bool InUseAllTriData) const override;
 	virtual bool WantsNegXTriMesh() override { return false; }
 	ENGINE_API virtual void GetMeshId(FString& OutMeshId) override;
+	ENGINE_API void GetMeshId(FString& OutMeshId) const;
 	ENGINE_API virtual bool GetTriMeshSizeEstimates(struct FTriMeshCollisionDataEstimates& OutTriMeshEstimates, bool bInUseAllTriData) const override;
 	//~ End Interface_CollisionDataProvider Interface
 
@@ -422,6 +430,7 @@ public:
 
 	/** Returns a vector which, when componentwise-multiplied by another vector, will zero all the components not corresponding to the supplied ESplineMeshAxis */
 	inline static FVector GetAxisMask(ESplineMeshAxis::Type InAxis);
+	ENGINE_API static bool ShouldRenderNaniteSplineMeshes();
 
 	ENGINE_API virtual float GetTextureStreamingTransformScale() const override;
 

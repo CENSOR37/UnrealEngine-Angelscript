@@ -227,7 +227,7 @@ public:
 	//	Runtime functions
 	// --------------------------------------------------------------------------------------
 
-	NETWORKPREDICTION_API static FGlobalCueTypeTable& Get()
+	static FGlobalCueTypeTable& Get()
 	{
 		return Singleton;
 	}
@@ -435,7 +435,7 @@ TCueDispatchTable<TCueHandler> TCueDispatchTable<TCueHandler>::Singleton;
 // ------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 // Traits for TNetSimCueDispatcher
-struct NETWORKPREDICTION_API FCueDispatcherTraitsBase
+struct FCueDispatcherTraitsBase
 {
 	// Window for replicating a NetSimCue. That is, after a cue is invoked, it has ReplicationWindow time before it will be pruned.
 	// If a client does not get a net update for the sim in this window, they will miss the event.
@@ -933,8 +933,3 @@ private:
 };
 
 #define NETSIMCUESET_REGISTER(THandler, TCueSet) TNetSimCueSetHandlerAutoRegisterHelper<THandler,TCueSet> NetSimCueSetHandlerAr_##THandler_##TCueSet;
-
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Engine/EngineTypes.h"
-#endif

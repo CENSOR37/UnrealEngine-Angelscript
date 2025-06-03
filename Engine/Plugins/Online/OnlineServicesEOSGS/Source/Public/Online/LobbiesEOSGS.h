@@ -2,7 +2,6 @@
 
 #pragma once
 
-#include "CoreMinimal.h"
 #include "Online/LobbiesCommon.h"
 #include "OnlineServicesEOSGSTypes.h"
 
@@ -17,7 +16,7 @@ struct FLobbyPrerequisitesEOS;
 class FLobbyDataEOS;
 class FLobbyDataRegistryEOS;
 class FLobbyInviteDataEOS;
-class FOnlineServicesEOSGS;
+class FOnlineServicesEpicCommon;
 class FLobbySearchEOS;
 struct FClientLobbyDataChanges;
 struct FClientLobbyMemberDataChanges;
@@ -187,23 +186,25 @@ struct FLobbiesProcessLobbyNotificationImpl
 class FLobbiesEOSGS : public FLobbiesCommon
 {
 public:
-	FLobbiesEOSGS(FOnlineServicesEOSGS& InServices);
+	using Super = FLobbiesCommon;
 
-	virtual void Initialize() override;
-	virtual void PreShutdown() override;
+	ONLINESERVICESEOSGS_API FLobbiesEOSGS(FOnlineServicesEpicCommon& InServices);
 
-	virtual TOnlineAsyncOpHandle<FCreateLobby> CreateLobby(FCreateLobby::Params&& Params) override;
-	virtual TOnlineAsyncOpHandle<FFindLobbies> FindLobbies(FFindLobbies::Params&& Params) override;
-	virtual TOnlineAsyncOpHandle<FJoinLobby> JoinLobby(FJoinLobby::Params&& Params) override;
-	virtual TOnlineAsyncOpHandle<FLeaveLobby> LeaveLobby(FLeaveLobby::Params&& Params) override;
-	virtual TOnlineAsyncOpHandle<FInviteLobbyMember> InviteLobbyMember(FInviteLobbyMember::Params&& Params) override;
-	virtual TOnlineAsyncOpHandle<FDeclineLobbyInvitation> DeclineLobbyInvitation(FDeclineLobbyInvitation::Params&& Params) override;
-	virtual TOnlineAsyncOpHandle<FKickLobbyMember> KickLobbyMember(FKickLobbyMember::Params&& Params) override;
-	virtual TOnlineAsyncOpHandle<FPromoteLobbyMember> PromoteLobbyMember(FPromoteLobbyMember::Params&& Params) override;
-	virtual TOnlineAsyncOpHandle<FModifyLobbyJoinPolicy> ModifyLobbyJoinPolicy(FModifyLobbyJoinPolicy::Params&& Params) override;
-	virtual TOnlineAsyncOpHandle<FModifyLobbyAttributes> ModifyLobbyAttributes(FModifyLobbyAttributes::Params&& Params) override;
-	virtual TOnlineAsyncOpHandle<FModifyLobbyMemberAttributes> ModifyLobbyMemberAttributes(FModifyLobbyMemberAttributes::Params&& Params) override;
-	virtual TOnlineResult<FGetJoinedLobbies> GetJoinedLobbies(FGetJoinedLobbies::Params&& Params) override;
+	ONLINESERVICESEOSGS_API virtual void Initialize() override;
+	ONLINESERVICESEOSGS_API virtual void PreShutdown() override;
+
+	ONLINESERVICESEOSGS_API virtual TOnlineAsyncOpHandle<FCreateLobby> CreateLobby(FCreateLobby::Params&& Params) override;
+	ONLINESERVICESEOSGS_API virtual TOnlineAsyncOpHandle<FFindLobbies> FindLobbies(FFindLobbies::Params&& Params) override;
+	ONLINESERVICESEOSGS_API virtual TOnlineAsyncOpHandle<FJoinLobby> JoinLobby(FJoinLobby::Params&& Params) override;
+	ONLINESERVICESEOSGS_API virtual TOnlineAsyncOpHandle<FLeaveLobby> LeaveLobby(FLeaveLobby::Params&& Params) override;
+	ONLINESERVICESEOSGS_API virtual TOnlineAsyncOpHandle<FInviteLobbyMember> InviteLobbyMember(FInviteLobbyMember::Params&& Params) override;
+	ONLINESERVICESEOSGS_API virtual TOnlineAsyncOpHandle<FDeclineLobbyInvitation> DeclineLobbyInvitation(FDeclineLobbyInvitation::Params&& Params) override;
+	ONLINESERVICESEOSGS_API virtual TOnlineAsyncOpHandle<FKickLobbyMember> KickLobbyMember(FKickLobbyMember::Params&& Params) override;
+	ONLINESERVICESEOSGS_API virtual TOnlineAsyncOpHandle<FPromoteLobbyMember> PromoteLobbyMember(FPromoteLobbyMember::Params&& Params) override;
+	ONLINESERVICESEOSGS_API virtual TOnlineAsyncOpHandle<FModifyLobbyJoinPolicy> ModifyLobbyJoinPolicy(FModifyLobbyJoinPolicy::Params&& Params) override;
+	ONLINESERVICESEOSGS_API virtual TOnlineAsyncOpHandle<FModifyLobbyAttributes> ModifyLobbyAttributes(FModifyLobbyAttributes::Params&& Params) override;
+	ONLINESERVICESEOSGS_API virtual TOnlineAsyncOpHandle<FModifyLobbyMemberAttributes> ModifyLobbyMemberAttributes(FModifyLobbyMemberAttributes::Params&& Params) override;
+	ONLINESERVICESEOSGS_API virtual TOnlineResult<FGetJoinedLobbies> GetJoinedLobbies(FGetJoinedLobbies::Params&& Params) override;
 
 private:
 	void HandleLobbyUpdated(const EOS_Lobby_LobbyUpdateReceivedCallbackInfo* Data);
@@ -213,38 +214,40 @@ private:
 	void HandleLobbyInviteAccepted(const EOS_Lobby_LobbyInviteAcceptedCallbackInfo* Data);
 	void HandleJoinLobbyAccepted(const EOS_Lobby_JoinLobbyAcceptedCallbackInfo* Data);
 
+	FAccountId FindAccountId(const EOS_ProductUserId ProductUserId);
+
 protected:
 #if !UE_BUILD_SHIPPING
-	static void CheckMetadata();
+	static ONLINESERVICESEOSGS_API void CheckMetadata();
 #endif
 
-	void RegisterHandlers();
-	void UnregisterHandlers();
+	ONLINESERVICESEOSGS_API void RegisterHandlers();
+	ONLINESERVICESEOSGS_API void UnregisterHandlers();
 
-	void AddActiveLobby(FAccountId LocalAccountId, bool bPresenceEnabled, const TSharedRef<FLobbyDataEOS>& LobbyData);
-	void RemoveActiveLobby(FAccountId LocalAccountId, const TSharedRef<FLobbyDataEOS>& LobbyData);
+	ONLINESERVICESEOSGS_API void AddActiveLobby(FAccountId LocalAccountId, bool bPresenceEnabled, const TSharedRef<FLobbyDataEOS>& LobbyData);
+	ONLINESERVICESEOSGS_API void RemoveActiveLobby(FAccountId LocalAccountId, const TSharedRef<FLobbyDataEOS>& LobbyData);
 
 	// Todo: store list of invites per lobby.
-	void AddActiveInvite(const TSharedRef<FLobbyInviteDataEOS>& Invite);
-	void RemoveActiveInvite(const TSharedRef<FLobbyInviteDataEOS>& Invite);
-	TSharedPtr<FLobbyInviteDataEOS> GetActiveInvite(FAccountId TargetUser, FLobbyId TargetLobbyId);
+	ONLINESERVICESEOSGS_API void AddActiveInvite(const TSharedRef<FLobbyInviteDataEOS>& Invite);
+	ONLINESERVICESEOSGS_API void RemoveActiveInvite(const TSharedRef<FLobbyInviteDataEOS>& Invite);
+	ONLINESERVICESEOSGS_API TSharedPtr<FLobbyInviteDataEOS> GetActiveInvite(FAccountId TargetUser, FLobbyId TargetLobbyId);
 
 	// LobbyData will be fetched from the operation data if not set in Params.
-	TFuture<TDefaultErrorResult<FLobbiesLeaveLobbyImpl>> LeaveLobbyImpl(FLobbiesLeaveLobbyImpl::Params&& Params);
-	TFuture<TDefaultErrorResult<FLobbiesDestroyLobbyImpl>> DestroyLobbyImpl(FLobbiesDestroyLobbyImpl::Params&& Params);
-	TFuture<TDefaultErrorResult<FLobbiesInviteLobbyMemberImpl>> InviteLobbyMemberImpl(FLobbiesInviteLobbyMemberImpl::Params&& Params);
-	TFuture<TDefaultErrorResult<FLobbiesDeclineLobbyInvitationImpl>> DeclineLobbyInvitationImpl(FLobbiesDeclineLobbyInvitationImpl::Params&& Params);
-	TFuture<TDefaultErrorResult<FLobbiesKickLobbyMemberImpl>> KickLobbyMemberImpl(FLobbiesKickLobbyMemberImpl::Params&& Params);
-	TFuture<TDefaultErrorResult<FLobbiesPromoteLobbyMemberImpl>> PromoteLobbyMemberImpl(FLobbiesPromoteLobbyMemberImpl::Params&& Params);
-	TFuture<TDefaultErrorResult<FLobbiesModifyLobbyDataImpl>> ModifyLobbyDataImpl(FLobbiesModifyLobbyDataImpl::Params&& Params);
-	TOnlineAsyncOpHandle<FLobbiesProcessLobbyNotificationImpl> ProcessLobbyNotificationImplOp(FLobbiesProcessLobbyNotificationImpl::Params&& Params);
+	ONLINESERVICESEOSGS_API TFuture<TDefaultErrorResult<FLobbiesLeaveLobbyImpl>> LeaveLobbyImpl(FLobbiesLeaveLobbyImpl::Params&& Params);
+	ONLINESERVICESEOSGS_API TFuture<TDefaultErrorResult<FLobbiesDestroyLobbyImpl>> DestroyLobbyImpl(FLobbiesDestroyLobbyImpl::Params&& Params);
+	ONLINESERVICESEOSGS_API TFuture<TDefaultErrorResult<FLobbiesInviteLobbyMemberImpl>> InviteLobbyMemberImpl(FLobbiesInviteLobbyMemberImpl::Params&& Params);
+	ONLINESERVICESEOSGS_API TFuture<TDefaultErrorResult<FLobbiesDeclineLobbyInvitationImpl>> DeclineLobbyInvitationImpl(FLobbiesDeclineLobbyInvitationImpl::Params&& Params);
+	ONLINESERVICESEOSGS_API TFuture<TDefaultErrorResult<FLobbiesKickLobbyMemberImpl>> KickLobbyMemberImpl(FLobbiesKickLobbyMemberImpl::Params&& Params);
+	ONLINESERVICESEOSGS_API TFuture<TDefaultErrorResult<FLobbiesPromoteLobbyMemberImpl>> PromoteLobbyMemberImpl(FLobbiesPromoteLobbyMemberImpl::Params&& Params);
+	ONLINESERVICESEOSGS_API TFuture<TDefaultErrorResult<FLobbiesModifyLobbyDataImpl>> ModifyLobbyDataImpl(FLobbiesModifyLobbyDataImpl::Params&& Params);
+	ONLINESERVICESEOSGS_API TOnlineAsyncOpHandle<FLobbiesProcessLobbyNotificationImpl> ProcessLobbyNotificationImplOp(FLobbiesProcessLobbyNotificationImpl::Params&& Params);
 
-	EOSEventRegistrationPtr OnLobbyUpdatedEOSEventRegistration;
-	EOSEventRegistrationPtr OnLobbyMemberUpdatedEOSEventRegistration;
-	EOSEventRegistrationPtr OnLobbyMemberStatusReceivedEOSEventRegistration;
-	EOSEventRegistrationPtr OnLobbyInviteReceivedEOSEventRegistration;
-	EOSEventRegistrationPtr OnLobbyInviteAcceptedEOSEventRegistration;
-	EOSEventRegistrationPtr OnJoinLobbyAcceptedEOSEventRegistration;
+	FEOSEventRegistrationPtr OnLobbyUpdatedEOSEventRegistration;
+	FEOSEventRegistrationPtr OnLobbyMemberUpdatedEOSEventRegistration;
+	FEOSEventRegistrationPtr OnLobbyMemberStatusReceivedEOSEventRegistration;
+	FEOSEventRegistrationPtr OnLobbyInviteReceivedEOSEventRegistration;
+	FEOSEventRegistrationPtr OnLobbyInviteAcceptedEOSEventRegistration;
+	FEOSEventRegistrationPtr OnJoinLobbyAcceptedEOSEventRegistration;
 
 	TSharedPtr<FLobbyPrerequisitesEOS> LobbyPrerequisites;
 	TSharedPtr<FLobbyDataRegistryEOS> LobbyDataRegistry;

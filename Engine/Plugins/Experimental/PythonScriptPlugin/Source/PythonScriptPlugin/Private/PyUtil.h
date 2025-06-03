@@ -25,6 +25,19 @@ struct FPropertyAccessChangeNotify;
 /** Cast a string literal to a char* (via a void* to avoid a compiler warning) */
 #define PyCStrCast(STR) (char*)(void*)(STR)
 
+namespace UE::Python::Private
+{
+
+/**
+ * Set to true whenever we're running user-defined Python script.
+ * This is primarily set for FPythonScriptPlugin::EvalString, but should 
+ * also be set whenever calling back into user-defined Python from other
+ * places (eg, PythonGeneratedClass functions, delegates, etc).
+ */
+extern bool GIsRunningUserScript;
+
+}
+
 namespace PyUtil
 {
 	/** Types used by various APIs that change between versions */
@@ -524,6 +537,16 @@ namespace PyUtil
 	FString GetInterpreterExecutablePath(bool* OutIsEnginePython = nullptr);
 
 	/**
+	 * Get the arch-specific path component for potential lib site-packages differences (currently X64/Arm) 
+	 */
+	FString GetArchString();
+
+	/**
+	 * Get static list of site-package subdirs to check
+	 */
+	const TArray<FString>& GetSitePackageSubdirs();
+
+	/**
 	 * Register the given path as a known site-packages path (@see site.addsitedir in Python).
 	 */
 	void AddSitePackagesPath(const FString& InPath);
@@ -652,6 +675,12 @@ namespace PyUtil
 	 * @return True if Python was in an error state, false otherwise.
 	 */
 	bool ReThrowPythonError(FString* OutError = nullptr);
+
+	/**
+	 * Run the Python garbage collector to clean-up objects that have internal reference cycles that can be broken.
+	 * @see https://github.com/python/cpython/blob/main/InternalDocs/garbage_collector.md#optimization-generations
+	 */
+	void CollectGarbage(int32 Generations = 2);
 }
 
 #endif	// WITH_PYTHON

@@ -120,7 +120,9 @@ public:
 	void OnNodeTitleCommitted(const FText& NewText, ETextCommit::Type CommitInfo, UEdGraphNode* NodeBeingChanged);
 
 	/** Callback to create contextual menu on graph panel */
+	UE_DEPRECATED(5.6, "Please use the version of the function accepting FVector2f.")
 	FActionMenuContent OnCreateActionMenu(UEdGraph* InGraph, const FVector2D& InNodePosition, const TArray<UEdGraphPin*>& InDraggedPins, bool bAutoExpand, SGraphEditor::FActionMenuClosed InOnMenuClosed);
+	FActionMenuContent OnCreateActionMenu(UEdGraph* InGraph, const FVector2f& InNodePosition, const TArray<UEdGraphPin*>& InDraggedPins, bool bAutoExpand, SGraphEditor::FActionMenuClosed InOnMenuClosed);
 
 	/** Callback to create contextual menu for graph nodes in graph panel */
 	FActionMenuContent OnCreateNodeOrPinMenu(UEdGraph* CurrentGraph, const UEdGraphNode* InGraphNode, const UEdGraphPin* InGraphPin, FMenuBuilder* MenuBuilder, bool bIsDebugging);
@@ -132,7 +134,7 @@ public:
 
 private:
 	/** Recompute the layout of the displayed graph after a pan, resize and/or zoom */
-	void UpdateLayout( const FVector2D& LocalSize, const FVector2D& Location, float ZoomAmount );
+	void UpdateLayout( const UE::Slate::FDeprecateVector2DParameter& LocalSize, const UE::Slate::FDeprecateVector2DParameter& Location, float ZoomAmount );
 
 	void BuildCommandList();
 
@@ -141,10 +143,10 @@ private:
 	mutable bool bIsComplete;
 
 	/** Last size of the window displaying the graph's canvas */
-	FVector2D LastLocalSize;
+	FDeprecateSlateVector2D LastLocalSize;
 
 	/** Last location of the upper left corner of the visible section of the graph's canvas */
-	FVector2D LastLocation;
+	FDeprecateSlateVector2D LastLocation;
 
 	/** Last zoom factor applied to the graph's canvas */
 	float LastZoomAmount;

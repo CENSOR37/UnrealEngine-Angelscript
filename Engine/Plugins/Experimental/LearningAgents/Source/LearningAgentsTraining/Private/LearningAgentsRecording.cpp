@@ -23,6 +23,11 @@ void ULearningAgentsRecording::ResetRecording()
 	ForceMarkDirty();
 }
 
+void ULearningAgentsRecording::AppendRecording()
+{
+	AppendRecordingFromFile(RecordingFile);
+}
+
 void ULearningAgentsRecording::LoadRecordingFromFile(const FFilePath& File)
 {
 	TArray<uint8> RecordingData;
@@ -31,11 +36,11 @@ void ULearningAgentsRecording::LoadRecordingFromFile(const FFilePath& File)
 	{
 		if (RecordingData.Num() < sizeof(int32) * 3)
 		{
-			UE_LOG(LogLearning, Error, TEXT("%s: Failed to load network. Incorrect Format."), *GetName());
+			UE_LOG(LogLearning, Error, TEXT("%s: Failed to load recording. Incorrect Format."), *GetName());
 			return;
 		}
 
-		int32 Offset = 0;
+		int64 Offset = 0;
 
 		int32 MagicNumber;
 		UE::Learning::DeserializeFromBytes(Offset, RecordingData, MagicNumber);
@@ -67,11 +72,11 @@ void ULearningAgentsRecording::LoadRecordingFromFile(const FFilePath& File)
 			UE::Learning::DeserializeFromBytes(Offset, RecordingData, Records[RecordIdx].ActionDimNum);
 			UE::Learning::DeserializeFromBytes(Offset, RecordingData, Records[RecordIdx].ObservationCompatibilityHash);
 			UE::Learning::DeserializeFromBytes(Offset, RecordingData, Records[RecordIdx].ActionCompatibilityHash);
-			UE::Learning::Array::DeserializeFromBytes<2, float>(Offset, RecordingData, Records[RecordIdx].ObservationData);
-			UE::Learning::Array::DeserializeFromBytes<2, float>(Offset, RecordingData, Records[RecordIdx].ActionData);
+			UE::Learning::Array::DeserializeFromBytes32<2, float>(Offset, RecordingData, Records[RecordIdx].ObservationData);
+			UE::Learning::Array::DeserializeFromBytes32<2, float>(Offset, RecordingData, Records[RecordIdx].ActionData);
 		}
 
-		UE_LEARNING_CHECK(Offset == RecordingData.Num());
+		check(Offset == RecordingData.Num());
 
 		ForceMarkDirty();
 	}
@@ -98,13 +103,13 @@ void ULearningAgentsRecording::SaveRecordingToFile(const FFilePath& File) const
 			sizeof(int32) + // ActionDimNum
 			sizeof(int32) + // ObservationCompatibilityHash
 			sizeof(int32) + // ActionCompatibilityHash
-			UE::Learning::Array::SerializationByteNum<2, float>({ Records[RecordIdx].StepNum, Records[RecordIdx].ObservationDimNum }) + // Observations
-			UE::Learning::Array::SerializationByteNum<2, float>({ Records[RecordIdx].StepNum, Records[RecordIdx].ActionDimNum });	   // Actions
+			UE::Learning::Array::SerializationByteNum32<2, float>({ Records[RecordIdx].StepNum, Records[RecordIdx].ObservationDimNum }) + // Observations
+			UE::Learning::Array::SerializationByteNum32<2, float>({ Records[RecordIdx].StepNum, Records[RecordIdx].ActionDimNum });	   // Actions
 	}
 
 	RecordingData.SetNumUninitialized(TotalByteNum);
 
-	int32 Offset = 0;
+	int64 Offset = 0;
 	UE::Learning::SerializeToBytes(Offset, RecordingData, UE::Learning::Agents::Recording::Private::MagicNumber);
 	UE::Learning::SerializeToBytes(Offset, RecordingData, UE::Learning::Agents::Recording::Private::VersionNumber);
 	UE::Learning::SerializeToBytes(Offset, RecordingData, Records.Num());
@@ -116,11 +121,11 @@ void ULearningAgentsRecording::SaveRecordingToFile(const FFilePath& File) const
 		UE::Learning::SerializeToBytes(Offset, RecordingData, Records[RecordIdx].ActionDimNum);
 		UE::Learning::SerializeToBytes(Offset, RecordingData, Records[RecordIdx].ObservationCompatibilityHash);
 		UE::Learning::SerializeToBytes(Offset, RecordingData, Records[RecordIdx].ActionCompatibilityHash);
-		UE::Learning::Array::SerializeToBytes<2, float>(Offset, RecordingData, { Records[RecordIdx].StepNum, Records[RecordIdx].ObservationDimNum }, Records[RecordIdx].ObservationData);
-		UE::Learning::Array::SerializeToBytes<2, float>(Offset, RecordingData, { Records[RecordIdx].StepNum, Records[RecordIdx].ActionDimNum }, Records[RecordIdx].ActionData);
+		UE::Learning::Array::SerializeToBytes32<2, float>(Offset, RecordingData, { Records[RecordIdx].StepNum, Records[RecordIdx].ObservationDimNum }, Records[RecordIdx].ObservationData);
+		UE::Learning::Array::SerializeToBytes32<2, float>(Offset, RecordingData, { Records[RecordIdx].StepNum, Records[RecordIdx].ActionDimNum }, Records[RecordIdx].ActionData);
 	}
 
-	UE_LEARNING_CHECK(Offset == RecordingData.Num());
+	check(Offset == RecordingData.Num());
 
 	if (!FFileHelper::SaveArrayToFile(RecordingData, *File.FilePath))
 	{

@@ -9,9 +9,13 @@
 #include "RenderGraphFwd.h"
 #include "Engine/EngineTypes.h"
 #include "PrimitiveComponentId.h"
+#include "SceneViewOwner.h"
 #include "ShowFlags.h"
+#include "PathTracingOutputInvalidateReason.h"
 
 class AWorldSettings;
+struct FAnimBankDesc;
+struct FAnimBankRecordHandle;
 class FArchive;
 class FFloat16Color;
 class FInstanceCullingManager;
@@ -47,10 +51,12 @@ class ULightComponent;
 class UPlanarReflectionComponent;
 class UPrimitiveComponent;
 class UReflectionCaptureComponent;
+class URuntimeVirtualTextureComponent;
 class USkyLightComponent;
 class UStaticMeshComponent;
 class UTextureCube;
 enum class EPrimitiveDirtyState : uint8;
+enum class EVTInvalidatePriority : uint8;
 enum class EShadingPath;
 enum EShaderPlatform : uint16;
 namespace ERHIFeatureLevel { enum Type : int; }
@@ -61,8 +67,9 @@ template<int32 MaxSHOrder> class TSHVectorRGB;
 using FSHVectorRGB3 = TSHVectorRGB<3>;
 struct FCustomPrimitiveData;
 class FSceneViewFamily;
+class FGPUSceneWriteDelegate;
 
-
+struct FExponentialHeightFogDynamicState;
 struct FPrimitiveSceneDesc;
 struct FInstancedStaticMeshSceneDesc;
 struct FLightSceneDesc;
@@ -141,11 +148,11 @@ public:
 	virtual void UpdatePrimitiveAttachment(UPrimitiveComponent* Primitive) = 0;
 
 	/**
-	 * Updates all the instances that have been updated through the InstanceUpdateCmdBuffer on the UPrimitiveComponent.
+	 * Call to notify that an instace proxy update has been queued for the primitive.
 	 *
 	 * @param Primitive - primitive component to update
 	 */
-	virtual void UpdatePrimitiveInstances(UInstancedStaticMeshComponent* Primitive) = 0;
+	virtual void UpdatePrimitiveInstances(UPrimitiveComponent* Primitive) = 0;	
 
 	/** 
 	 * Updates the custom primitive data of a primitive component which has already been added to the scene. 
@@ -270,10 +277,10 @@ public:
 	* Updates the contents of the given scene capture by rendering the scene. 
 	* This must be called on the game thread.
 	*/
-	virtual void UpdateSceneCaptureContents(class USceneCaptureComponent2D* CaptureComponent) {}
-	virtual void UpdateSceneCaptureContents(class USceneCaptureComponentCube* CaptureComponent) {}
-	virtual void UpdatePlanarReflectionContents(class UPlanarReflectionComponent* CaptureComponent, class FSceneRenderer& MainSceneRenderer) {}
-	
+	virtual void UpdateSceneCaptureContents(class USceneCaptureComponent2D* CaptureComponent, class ISceneRenderBuilder& SceneRenderBuilder) {}
+	virtual void UpdateSceneCaptureContents(class USceneCaptureComponentCube* CaptureComponent, class ISceneRenderBuilder& SceneRenderBuilder) {}
+	virtual void UpdatePlanarReflectionContents(class UPlanarReflectionComponent* CaptureComponent, class FSceneRenderer& MainSceneRenderer, class ISceneRenderBuilder& SceneRenderBuilder) {}
+
 	virtual void AddPrecomputedLightVolume(const class FPrecomputedLightVolume* Volume) {}
 	virtual void RemovePrecomputedLightVolume(const class FPrecomputedLightVolume* Volume) {}
 
@@ -282,19 +289,28 @@ public:
 	virtual void RemovePrecomputedVolumetricLightmap(const class FPrecomputedVolumetricLightmap* Volume) {}
 
 	/** Add a runtime virtual texture object to the scene. */
-	virtual void AddRuntimeVirtualTexture(class URuntimeVirtualTextureComponent* Component) {}
-
+	virtual void AddRuntimeVirtualTexture(URuntimeVirtualTextureComponent* Component) {}
 	/** Removes a runtime virtual texture object from the scene. */
-	virtual void RemoveRuntimeVirtualTexture(class URuntimeVirtualTextureComponent* Component) {}
-
+	virtual void RemoveRuntimeVirtualTexture(URuntimeVirtualTextureComponent* Component) {}
 	/* Get the bitmasks describing which virtual texture objects will hide the associated primitives. */
 	virtual void GetRuntimeVirtualTextureHidePrimitiveMask(uint8& bHideMaskEditor, uint8& bHideMaskGame) const {}
+	
+	/** 
+	 * Invalidates pages in a runtime virtual texture object. 
+	 * @param Component RVT component containing the runtime virtual texture to invalidate
+	 * @param WorldBounds World-space bounds of the area of the runtime virtual texture to invalidate
+	 * @param InvalidatePriority Ensures the corresponding pages get processed in priority. This allows increased responsiveness when 
+	 *  there are more pages being updated than can be handled in a given frame (when throttling) 
+	 */
+	virtual void InvalidateRuntimeVirtualTexture(URuntimeVirtualTextureComponent* Component, FBoxSphereBounds const& WorldBounds, EVTInvalidatePriority InvalidatePriority) {}
+	UE_DEPRECATED(5.6, "Use the alternate prototype with the Priority param")
+	virtual void InvalidateRuntimeVirtualTexture(URuntimeVirtualTextureComponent* Component, FBoxSphereBounds const& WorldBounds) {}
 
-	/** Invalidates pages in a runtime virtual texture object. */
-	virtual void InvalidateRuntimeVirtualTexture(class URuntimeVirtualTextureComponent* Component, FBoxSphereBounds const& WorldBounds) {}
+	/** Request preload of an area of a runtime virtual texture at a given mip level. */
+	virtual void RequestPreloadRuntimeVirtualTexture(class URuntimeVirtualTextureComponent* Component, FBoxSphereBounds const& WorldBounds, int32 Level) {}
 
 	/** Mark scene as needing to restart path tracer accumulation. */
-	virtual void InvalidatePathTracedOutput() {}
+	virtual void InvalidatePathTracedOutput(PathTracing::EInvalidateReason InvalidateReason = PathTracing::EInvalidateReason::Uncategorized) {}
 
 	/**  Invalidates Lumen surface cache and forces it to be refreshed. Useful to make material updates more responsive. */
 	virtual void InvalidateLumenSurfaceCache_GameThread(UPrimitiveComponent* Component) {}
@@ -340,13 +356,13 @@ public:
 	 * 
 	 * @param FogComponent - fog component to add
 	 */	
-	virtual void AddExponentialHeightFog(class UExponentialHeightFogComponent* FogComponent) = 0;
+	virtual void AddExponentialHeightFog(uint64 Id, const FExponentialHeightFogDynamicState& State) = 0;
 	/** 
 	 * Removes a exponential height fog component from the scene
 	 * 
 	 * @param FogComponent - fog component to remove
 	 */	
-	virtual void RemoveExponentialHeightFog(class UExponentialHeightFogComponent* FogComponent) = 0;
+	virtual void RemoveExponentialHeightFog(uint64 Id) = 0;
 	/**
 	 * @return True if there are any exponential height fog potentially enabled in the scene
 	 */
@@ -389,6 +405,9 @@ public:
 
 	virtual void AddSparseVolumeTextureViewer(FSparseVolumeTextureViewerSceneProxy* SVTV) = 0;
 	virtual void RemoveSparseVolumeTextureViewer(FSparseVolumeTextureViewerSceneProxy* SVTV) = 0;
+
+	virtual TArray<FAnimBankRecordHandle> RegisterAnimBank(const TConstArrayView<FAnimBankDesc> Descs) = 0;
+	virtual void UnregisterAnimBank(const TConstArrayView<FAnimBankRecordHandle> Handles) = 0;
 
 	/**
 	 * Adds the unique volumetric cloud component to the scene
@@ -528,11 +547,20 @@ public:
 	virtual void BatchAddPrimitives(TArrayView<FPrimitiveSceneDesc*> InPrimitives) = 0;
 	virtual void BatchRemovePrimitives(TArrayView<FPrimitiveSceneDesc*> InPrimitives) = 0;
 	virtual void BatchReleasePrimitives(TArrayView<FPrimitiveSceneDesc*> InPrimitives) = 0;
+
+	virtual void BatchRemovePrimitives(TArray<FPrimitiveSceneProxy*>&& InPrimitives) = 0;
 	
 	virtual void UpdateCustomPrimitiveData(FPrimitiveSceneDesc* Primitive, const FCustomPrimitiveData& CustomPrimitiveData) = 0;
 
+	virtual void UpdatePrimitiveInstances(FPrimitiveSceneDesc* Primitive) = 0;	
+
+	UE_EXPERIMENTAL(5.6, "Experimental API, scene writing delegate may be internalized in the future.")
+	virtual void UpdatePrimitiveInstancesFromCompute(FPrimitiveSceneDesc* Primitive, FGPUSceneWriteDelegate&& DataWriterGPU) = 0;
+
+	UE_DEPRECATED(5.6, "StaticMeshBounds is no longer a parameter of this interface, please update FPrimitiveSceneDesc version.")
 	virtual void UpdatePrimitiveInstances(FInstancedStaticMeshSceneDesc* Primitive) = 0;	
 
+	virtual void UpdatePrimitivesDrawnInGame_RenderThread(TArrayView<FPrimitiveSceneProxy*> PrimitiveSceneProxies, bool bDrawnInGame) = 0;
 
 	/**
 	 * Release this scene and remove it from the rendering thread
@@ -577,6 +605,11 @@ public:
 	* Gets the GPU Skin Cache system associated with the scene.
 	*/
 	virtual class FGPUSkinCache* GetGPUSkinCache()
+	{
+		return nullptr;
+	}
+
+	virtual class FSkeletalMeshUpdater* GetSkeletalMeshUpdater()
 	{
 		return nullptr;
 	}
@@ -678,7 +711,10 @@ public:
 	virtual void IncrementFrameNumber() {}
 
 	virtual void UpdateCachedRayTracingState(class FPrimitiveSceneProxy* SceneProxy) {}
+	
+	UE_DEPRECATED(5.6, "FRayTracingDynamicGeometryCollection has been removed - all raytracing dynamic geometries are collected via the FRayTracingInstanceCollector during GetDynamicRayTracingInstances on the proxy.")
 	virtual class FRayTracingDynamicGeometryCollection* GetRayTracingDynamicGeometryCollection() { return nullptr; }
+	UE_DEPRECATED(5.6, "FRayTracingSkinnedGeometryUpdateQueue has been removed - all raytracing dynamic geometries are collected via the FRayTracingInstanceCollector during GetDynamicRayTracingInstances on the proxy.")
 	virtual class FRayTracingSkinnedGeometryUpdateQueue* GetRayTracingSkinnedGeometryUpdateQueue() { return nullptr; }
 
 	virtual bool RequestGPUSceneUpdate(FPrimitiveSceneInfo& PrimitiveSceneInfo, EPrimitiveDirtyState PrimitiveDirtyState) { return false; }
@@ -693,6 +729,7 @@ public:
 		FCustomRenderPassRendererInput()
 			: EngineShowFlags(ESFIM_Game)
 		{
+			EngineShowFlags.DisableFeaturesForUnlit();
 		}
 
 		/** Data used to construct scene view for the custom render pass. */
@@ -702,7 +739,7 @@ public:
 		TSet<FPrimitiveComponentId> HiddenPrimitives;
 		TOptional<TSet<FPrimitiveComponentId>> ShowOnlyPrimitives;
 		FEngineShowFlags EngineShowFlags;
-		const AActor* ViewActor = nullptr;
+		FSceneViewOwner ViewActor;
 		class FSceneViewStateInterface* ViewStateInterface = nullptr;
 		int32 PostVolumeUserFlags = 0;						// UserFlags from Post Process Volume, used if bOverridesPostVolumeUserFlags set, allows per-view material overrides
 		bool bIsSceneCapture = false;

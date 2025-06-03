@@ -45,7 +45,7 @@ namespace UE::Learning::SharedMemoryTraining
 		TLearningArrayView<1, volatile int32> Controls,
 		const int32 NetworkId,
 		ULearningNeuralNetworkData& OutNetwork,
-		FSubprocess& Process,
+		FSubprocess* Process,
 		const TLearningArrayView<1, const uint8> NetworkData,
 		const float Timeout,
 		FRWLock* NetworkLock,
@@ -66,7 +66,7 @@ namespace UE::Learning::SharedMemoryTraining
 			}
 
 			// If we're monitoring a process, then has it has exited?
-			if (!Process.Update())
+			if (Process && !Process->Update())
 			{
 				return ETrainerResponse::Unexpected;
 			}
@@ -99,7 +99,7 @@ namespace UE::Learning::SharedMemoryTraining
 		{
 			FScopeNullableWriteLock ScopeLock(NetworkLock);
 
-			UE_LEARNING_CHECKF(Controls[(uint8)EControls::NetworkId] == NetworkId, TEXT("Received unexpected NetworkId!"));
+			checkf(Controls[(uint8)EControls::NetworkId] == NetworkId, TEXT("Received unexpected NetworkId!"));
 
 			if (NetworkData.Num() != OutNetwork.GetSnapshotByteNum())
 			{
@@ -131,7 +131,7 @@ namespace UE::Learning::SharedMemoryTraining
 		TLearningArrayView<1, volatile int32> Controls,
 		const int32 NetworkId,
 		TLearningArrayView<1, uint8> NetworkData,
-		FSubprocess& Process,
+		FSubprocess* Process,
 		const ULearningNeuralNetworkData& Network,
 		const float Timeout,
 		FRWLock* NetworkLock,
@@ -144,7 +144,7 @@ namespace UE::Learning::SharedMemoryTraining
 		while (!Controls[(uint8)EControls::NetworkSignal])
 		{
 			// If we're monitoring a process, then has it has exited?
-			if (!Process.Update())
+			if (Process && !Process->Update())
 			{
 				return ETrainerResponse::Unexpected;
 			}
@@ -203,10 +203,11 @@ namespace UE::Learning::SharedMemoryTraining
 		TArrayView<TLearningArrayView<2, float>> EpisodeFinalMemoryStates,
 		TArrayView<TLearningArrayView<2, float>> Observations,
 		TArrayView<TLearningArrayView<2, float>> Actions,
+		TArrayView<TLearningArrayView<2, float>> ActionModifiers,
 		TArrayView<TLearningArrayView<2, float>> MemoryStates,
 		TArrayView<TLearningArrayView<2, float>> Rewards,
 		TLearningArrayView<1, volatile int32> Controls,
-		FSubprocess& Process,
+		FSubprocess* Process,
 		const int32 ReplayBufferId,
 		const FReplayBuffer& ReplayBuffer,
 		const float Timeout,
@@ -219,7 +220,7 @@ namespace UE::Learning::SharedMemoryTraining
 		while (Controls[(uint8)EControls::ExperienceSignal])
 		{
 			// If we're monitoring a process, then has it has exited?
-			if (!Process.Update())
+			if (Process && !Process->Update())
 			{
 				return ETrainerResponse::Unexpected;
 			}
@@ -283,6 +284,11 @@ namespace UE::Learning::SharedMemoryTraining
 		for (int32 Index = 0; Index < ReplayBuffer.GetActionsNum(); Index++)
 		{
 			Array::Copy(Actions[Index].Slice(0, StepNum), ReplayBuffer.GetActions(Index));
+		}
+
+		for (int32 Index = 0; Index < ReplayBuffer.GetActionModifiersNum(); Index++)
+		{
+			Array::Copy(ActionModifiers[Index].Slice(0, StepNum), ReplayBuffer.GetActionModifiers(Index));
 		}
 
 		for (int32 Index = 0; Index < ReplayBuffer.GetMemoryStatesNum(); Index++)

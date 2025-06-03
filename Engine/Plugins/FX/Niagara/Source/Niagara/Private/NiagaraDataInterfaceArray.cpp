@@ -2,8 +2,11 @@
 
 #include "NiagaraDataInterfaceArray.h"
 #include "NiagaraCompileHashVisitor.h"
+#include "NiagaraComponent.h"
 #include "NiagaraShaderParametersBuilder.h"
 #include "NiagaraSystemInstance.h"
+
+#include "Engine/World.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraDataInterfaceArray)
 
@@ -108,22 +111,22 @@ bool UNiagaraDataInterfaceArray::SimCacheWriteFrame(UObject* StorageObject, int 
 	return ArrayProxy->SimCacheWriteFrame(CacheData, FrameIndex, SystemInstance);
 }
 
-bool UNiagaraDataInterfaceArray::SimCacheReadFrame(UObject* StorageObject, int FrameA, int FrameB, float Interp, FNiagaraSystemInstance* SystemInstance, void* OptionalPerInstanceData)
+bool UNiagaraDataInterfaceArray::SimCacheReadFrame(const FNiagaraSimCacheDataInterfaceReadContext& ReadContext)
 {
-	check(OptionalPerInstanceData && StorageObject);
-	UNDIArraySimCacheData* CacheData = CastChecked<UNDIArraySimCacheData>(StorageObject);
-
 	INDIArrayProxyBase* ArrayProxy = GetProxyAs<INDIArrayProxyBase>();
-	return ArrayProxy->SimCacheReadFrame(CacheData, FrameA, SystemInstance);
+	return ArrayProxy->SimCacheReadFrame(ReadContext.GetStorageObject<UNDIArraySimCacheData>(), ReadContext.GetFrameIndexA(), ReadContext.GetSystemInstance());
 }
 
 bool UNiagaraDataInterfaceArray::SimCacheCompareFrame(const UObject* LhsStorageObject, const UObject* RhsStorageObject, int FrameIndex, TOptional<float> InTolerance, FString& OutErrors) const
 {
 	const UNDIArraySimCacheData* LhsCacheData = CastChecked<const UNDIArraySimCacheData>(LhsStorageObject);
 	const UNDIArraySimCacheData* RhsCacheData = CastChecked<const UNDIArraySimCacheData>(RhsStorageObject);
+	const bool bHasCpuData = LhsCacheData->CpuFrameData.IsValidIndex(FrameIndex) || RhsCacheData->CpuFrameData.IsValidIndex(FrameIndex);
+	const bool bHasGpuData = LhsCacheData->GpuFrameData.IsValidIndex(FrameIndex) || RhsCacheData->GpuFrameData.IsValidIndex(FrameIndex);
+	const bool bIsCpuFrameIndexValid = LhsCacheData->CpuFrameData.IsValidIndex(FrameIndex) && RhsCacheData->CpuFrameData.IsValidIndex(FrameIndex);
+	const bool bIsGpuFrameIndexValid = !bHasGpuData || (LhsCacheData->GpuFrameData.IsValidIndex(FrameIndex) && RhsCacheData->GpuFrameData.IsValidIndex(FrameIndex));
 
-	if (!LhsCacheData->CpuFrameData.IsValidIndex(FrameIndex) || !RhsCacheData->CpuFrameData.IsValidIndex(FrameIndex) ||
-		!LhsCacheData->GpuFrameData.IsValidIndex(FrameIndex) || !RhsCacheData->GpuFrameData.IsValidIndex(FrameIndex) )
+	if (!bIsCpuFrameIndexValid || !bIsGpuFrameIndexValid )
 	{
 		OutErrors = TEXT("FrameIndex was not valid");
 		return false;
@@ -137,7 +140,7 @@ bool UNiagaraDataInterfaceArray::SimCacheCompareFrame(const UObject* LhsStorageO
 		{
 			if (LhsFrame.NumElements != RhsFrame.NumElements)
 			{
-				OutErrors = FString::Printf(TEXT("Element Count Mismatch (%d -> %d) for %s data"), LhsCacheData->CpuFrameData[FrameIndex].NumElements, RhsCacheData->CpuFrameData[FrameIndex].NumElements, SimType);
+				OutErrors = FString::Printf(TEXT("Element Count Mismatch (%d -> %d) for %s data"), LhsFrame.NumElements, RhsFrame.NumElements, SimType);
 				return false;
 			}
 
@@ -157,8 +160,8 @@ bool UNiagaraDataInterfaceArray::SimCacheCompareFrame(const UObject* LhsStorageO
 		};
 
 	return
-		CompareFrames(LhsCacheData->CpuFrameData[FrameIndex], RhsCacheData->CpuFrameData[FrameIndex], TEXT("CPU")) &&
-		CompareFrames(LhsCacheData->GpuFrameData[FrameIndex], RhsCacheData->GpuFrameData[FrameIndex], TEXT("GPU"));
+		(!bHasCpuData || CompareFrames(LhsCacheData->CpuFrameData[FrameIndex], RhsCacheData->CpuFrameData[FrameIndex], TEXT("CPU"))) &&
+		(!bHasGpuData || CompareFrames(LhsCacheData->GpuFrameData[FrameIndex], RhsCacheData->GpuFrameData[FrameIndex], TEXT("GPU")));
 }
 
 FString UNiagaraDataInterfaceArray::SimCacheVisualizerRead(const UNDIArraySimCacheData* CacheData, const FNDIArraySimCacheDataFrame& FrameData, int Element) const
@@ -167,8 +170,36 @@ FString UNiagaraDataInterfaceArray::SimCacheVisualizerRead(const UNDIArraySimCac
 	return ArrayProxy->SimCacheVisualizerRead(CacheData, FrameData, Element);
 }
 
+#if WITH_EDITOR
+
+void UNiagaraDataInterfaceArray::CreateAndSetVariant(UNiagaraComponent* NiagaraComponent, FName OverrideName, TFunction<void(UNiagaraDataInterfaceArray*)> SetDataDelegate)
+{
+	// We only need to do this for editor instances of the component as we are storing instance data on them
+	// For runtime instances they already have a unique copy of the data interface that we are modifying
+	UWorld* World = NiagaraComponent ? NiagaraComponent->GetWorld() : nullptr;
+	if (World && !World->IsGameWorld())
+	{
+		NiagaraComponent->Modify();
+
+		UNiagaraDataInterfaceArray* VariantDI = CastChecked<UNiagaraDataInterfaceArray>(DuplicateObject(this, NiagaraComponent));
+		CopyTo(VariantDI);
+		SetDataDelegate(VariantDI);
+		NiagaraComponent->SetParameterOverride(FNiagaraVariableBase(FNiagaraTypeDefinition(GetClass()), OverrideName), FNiagaraVariant(VariantDI));
+	
+		// We reinitialize the system as we need to flush out any queue'ed up GPU ticks as the DI could be GCed.
+		// This would normally occur naturally on the next system tick, but we may not tick the system before rendering
+		if (NiagaraComponent->IsActive())
+		{
+			NiagaraComponent->ReinitializeSystem();
+		}
+	}
+}
+#endif
+
 int32 UNDIArraySimCacheData::FindOrAddData(TConstArrayView<uint8> ArrayData)
 {
+	UE::TScopeLock ScopeLock(FindOrAddGuard);
+
 	const int32 Last = BufferData.Num() - ArrayData.Num();
 	for (int32 i = 0; i <= Last; ++i)
 	{

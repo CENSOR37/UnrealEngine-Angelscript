@@ -588,6 +588,7 @@ public class IOSPlatform : ApplePlatform
 
 	private FileReference GetTargetReceiptFileName(UnrealTargetConfiguration Config, string InExecutablePath, DirectoryReference InEngineDir, DirectoryReference InProjectDirectory, FileReference ProjectFile, bool bIsUEGame)
 	{
+Console.WriteLine("target receipt executable path: {0}", InExecutablePath);
 		string TargetName = Path.GetFileNameWithoutExtension(InExecutablePath).Split("-".ToCharArray())[0];
 		FileReference TargetReceiptFileName;
 		UnrealArchitectures Architectures = UnrealArchitectureConfig.ForPlatform(UnrealTargetPlatform.IOS).ActiveArchitectures(ProjectFile, TargetName);
@@ -607,10 +608,9 @@ public class IOSPlatform : ApplePlatform
 		IOSExports.GetProvisioningData(InProject, bDistribution, out MobileProvision, out SigningCertificate, out TeamUUID, out bAutomaticSigning);
 	}
 
-	public virtual bool DeployGeneratePList(FileReference ProjectFile, UnrealTargetConfiguration Config, DirectoryReference ProjectDirectory, bool bIsUEGame, string GameName, bool bIsClient, string ProjectName, DirectoryReference InEngineDir, DirectoryReference AppDirectory, string InExecutablePath)
+	public virtual bool DeployGeneratePList(FileReference ProjectFile, UnrealTargetConfiguration Config, DirectoryReference ProjectDirectory, bool bIsUEGame, string GameName, bool bIsClient, string ProjectName, DirectoryReference InEngineDir, DirectoryReference AppDirectory, TargetReceipt Receipt)
 	{
-		FileReference TargetReceiptFileName = GetTargetReceiptFileName(Config, InExecutablePath, InEngineDir, ProjectDirectory, ProjectFile, bIsUEGame);
-		return IOSExports.GeneratePList(ProjectFile, Config, ProjectDirectory, bIsUEGame, GameName, bIsClient, ProjectName, InEngineDir, AppDirectory, TargetReceiptFileName, Log.Logger);
+		return IOSExports.GeneratePList(ProjectFile, Config, ProjectDirectory, bIsUEGame, GameName, bIsClient, ProjectName, InEngineDir, AppDirectory, Receipt, Log.Logger);
 	}
 
 	protected string MakeIPAFileName(UnrealTargetConfiguration TargetConfiguration, ProjectParams Params, DeploymentContext SC, bool bAllowDistroPrefix)
@@ -1045,13 +1045,8 @@ public class IOSPlatform : ApplePlatform
 
 				// now generate the ipa
 				PackageIPA(Params, ProjectGameExeFilename, SC);
-
-				// generate a .app that can be run directly on an Apple Silicon Mac (the Mac needs to be in the mobileprovision, just like an IOS device)
-				// @todo IOSOnMac
-				// CreateIOSOnMacApp(ProjectGameExeFilename, Params, SC);
 			}
 		}
-
 
 		PrintRunTime();
 	}
@@ -1134,10 +1129,12 @@ public class IOSPlatform : ApplePlatform
 			if (!string.IsNullOrEmpty(Provision))
 			{
 				// read the provision to get the UUID
-				if (File.Exists(Environment.GetEnvironmentVariable("HOME") + "/Library/MobileDevice/Provisioning Profiles/" + Provision))
+				DirectoryReference MobileProvisionDir = AppleExports.GetProvisionDirectory();
+				FileReference MobileProvisionFile = FileReference.Combine(MobileProvisionDir, Provision);
+				if (File.Exists(MobileProvisionFile.FullName))
 				{
 					string UUID = "";
-					string AllText = File.ReadAllText(Environment.GetEnvironmentVariable("HOME") + "/Library/MobileDevice/Provisioning Profiles/" + Provision);
+					string AllText = File.ReadAllText(MobileProvisionDir.FullName);
 					int idx = AllText.IndexOf("<key>UUID</key>");
 					if (idx > 0)
 					{
@@ -1314,26 +1311,6 @@ public class IOSPlatform : ApplePlatform
 		}
 	}
 
-	// Generate a .app that can be run directly on an Apple Silicon Mac (the Mac needs to be in the mobileprovision, just like an IOS device)
-	private void CreateIOSOnMacApp(string ProjectGameExeFilename, ProjectParams Params, DeploymentContext SC)
-	{
-		// make a version that can run on the Mac directly
-		string ExeName = Params.IsCodeBasedProject ? SC.StageExecutables[0] : Path.GetFileNameWithoutExtension(ProjectGameExeFilename);
-		string GameName = ExeName.Split("-".ToCharArray())[0];
-		string SourceApp = Path.Combine(Path.GetDirectoryName(ProjectGameExeFilename), "Payload", $"{GameName}.app");
-		string DestOuterApp = Path.Combine(Path.GetDirectoryName(ProjectGameExeFilename), "IOSOnMac", $"{GameName}.app");
-		string DestSymlink = Path.Combine(DestOuterApp, "WrappedBundle");
-		string DestInnerApp = Path.Combine(DestOuterApp, "Wrapper", $"{GameName}.app");
-
-		Logger.LogInformation("Creating IOSOnMac app {DestOuterApp}", DestOuterApp);
-
-		DeleteDirectory_NoExceptions(DestOuterApp);
-		CopyDirectory_NoExceptions(SourceApp, DestInnerApp);
-		// the link uses path relative to the symlink itself
-		File.CreateSymbolicLink(DestSymlink, $"Wrapper/{GameName}.app");
-	}
-
-
 	public override void GetFilesToDeployOrStage(ProjectParams Params, DeploymentContext SC)
 	{
 		//		if (UnrealBuildTool.BuildHostPlatform.Current.Platform != UnrealTargetPlatform.Mac)
@@ -1389,7 +1366,7 @@ public class IOSPlatform : ApplePlatform
 							SC.IsCodeBasedProject ? false : Params.Client, // Code based projects will have Client in their executable name already
 							SC.ShortProjectName, DirectoryReference.Combine(SC.LocalRoot, "Engine"),
 							DirectoryReference.Combine((SC.IsCodeBasedProject ? SC.ProjectRoot : DirectoryReference.Combine(SC.LocalRoot, "Engine")), "Binaries", PlatformName, AppleExports.UseModernXcode(SC.RawProjectPath) ? "" : "Payload", (SC.IsCodeBasedProject ? SC.ShortProjectName : "UnrealGame") + ".app"),
-							SC.StageExecutables[0]);
+							SC.StageTargets[0].Receipt);
 
 					if (!AppleExports.UseModernXcode(SC.RawProjectPath))
 					{
@@ -1419,7 +1396,6 @@ public class IOSPlatform : ApplePlatform
 		}
 
 		{
-			// Stage any *.metallib files as NonUFS.
 			// Get the final output directory for cooked data
 			DirectoryReference CookOutputDir;
 			if (!String.IsNullOrEmpty(Params.CookOutputDir))
@@ -1433,14 +1409,6 @@ public class IOSPlatform : ApplePlatform
 			else
 			{
 				CookOutputDir = DirectoryReference.Combine(SC.ProjectRoot, "Saved", "Cooked", SC.CookPlatform);
-			}
-			if (DirectoryReference.Exists(CookOutputDir))
-			{
-				List<FileReference> CookedFiles = DirectoryReference.EnumerateFiles(CookOutputDir, "*.metallib", SearchOption.AllDirectories).ToList();
-				foreach (FileReference CookedFile in CookedFiles)
-				{
-					SC.StageFile(StagedFileType.NonUFS, CookedFile, new StagedFileReference(CookedFile.MakeRelativeTo(CookOutputDir)));
-				}
 			}
 		}
 
@@ -1514,7 +1482,7 @@ public class IOSPlatform : ApplePlatform
 			PlatformGameConfig.GetBool("/Script/IOSRuntimeSettings.IOSRuntimeSettings", "bGenerateXCArchive", out bXCArchive);
 		}
 
-		if (bXCArchive && !RuntimePlatform.IsWindows)
+		if (bXCArchive && !OperatingSystem.IsWindows())
 		{
 			// Always put the archive in the current user's Library/Developer/Xcode/Archives path if not on the build machine
 			string ArchivePath = "/Users/" + Environment.UserName + "/Library/Developer/Xcode/Archives";
@@ -1667,7 +1635,7 @@ public class IOSPlatform : ApplePlatform
 			Text.AppendLine("</plist>");
 			File.WriteAllText(Path.Combine(ArchiveName, "Info.plist"), Text.ToString());
 		}
-		else if (bXCArchive && RuntimePlatform.IsWindows)
+		else if (bXCArchive && OperatingSystem.IsWindows())
 		{
 			Logger.LogWarning("Can not produce an XCArchive on windows");
 		}
@@ -1899,6 +1867,22 @@ public class IOSPlatform : ApplePlatform
 			AppToDeploy = StagedIPA;
 		}
 
+		if (Params.DeviceNames[0].Contains(AppleToolChainSettings.LocalMacUUID) || Params.bMakeMacNative)
+		{
+			// Deploy on local mac, not on iOS device
+			String MakeMacNativeSHPath = FileReference.Combine(Unreal.EngineDirectory, "Build/BatchFiles/Mac/MakeMacNative.sh").FullName;
+			String Arg1 = FileReference.FromString(AppToDeploy).Directory.FullName;														// Path to staged ios folder
+			String Arg2 = FileReference.Combine(FileReference.FromString(AppToDeploy).Directory.ParentDirectory, "iOSonMac").FullName;	// Path to destination folder
+			String Arg3 = FileReference.FromString(AppToDeploy).GetFileName();															// App name
+			Logger.LogInformation("Generating {1}/{2} to be run natively on an Apple Silicon Mac", Arg2, Arg3);
+			String Result = Utils.RunLocalProcessAndReturnStdOut("/bin/sh", $"\"{MakeMacNativeSHPath}\" \"{Arg1}\" \"{Arg2}\" \"{Arg3}\"");
+			if (Result.Length > 0)
+			{
+				Logger.LogInformation(Result);
+			}
+
+			return;
+		}
 
 		// if iterative deploy, determine the file delta
 		string BundleIdentifier = "";
@@ -1927,7 +1911,11 @@ public class IOSPlatform : ApplePlatform
 		// deploy the .ipa
 		var DeviceInstaller = GetPathToLibiMobileDeviceTool("ideviceinstaller");
 
-		string LibimobileDeviceArguments =  "-u " + Params.DeviceNames[0] + " -i " + "\"" +  Path.GetFullPath(AppToDeploy) + "\"";
+		string LibimobileDeviceArguments =  "-i " + "\"" +  Path.GetFullPath(AppToDeploy) + "\"";
+		if (Params.DeviceNames[0].Length > 1)
+		{
+			LibimobileDeviceArguments += " -u " + Params.DeviceNames[0];
+		}
 		LibimobileDeviceArguments = GetLibimobileDeviceNetworkedArgument(LibimobileDeviceArguments, Params.DeviceNames[0]);
 
 		// If we deploying to a Simulator, use "xcrun simctl" instead
@@ -2077,7 +2065,16 @@ public class IOSPlatform : ApplePlatform
 
 			string Program;
 			string Arguments;
-			if (OperatingSystem.IsMacOS())
+			if (Params.DeviceNames[0].Contains(AppleToolChainSettings.LocalMacUUID))
+			{
+				// Run iOS app natively on Mac, the binary is in StagedBuilds/iOSonMac
+				string IOSonMacDir = Path.Combine(Params.BaseStageDirectory, "iOSonMac");
+				string AppName = Path.GetFileNameWithoutExtension(ClientApp);
+				Program = "open";
+				Arguments = IOSonMacDir + "/" + AppName + ".app --args";
+			}
+			else if (OperatingSystem.IsMacOS() &&
+				GetDevices().Where(Device => Device.Id == Params.DeviceNames[0] && int.Parse(Device.SoftwareVersion.Split('.').First()) < 17).Count() == 0)
 			{
 				// As of iOS17, Apple changed the remote debugger protocol and libimobiledevice has stopped working for launching apps.
 				// Instead, as of Xcode14(ish), Apple added a new "xcrun devicectl" cli to do pretty much everything libimobiledevice/ios-deploy did.
@@ -2087,10 +2084,7 @@ public class IOSPlatform : ApplePlatform
 				Arguments += " --terminate-existing";	// if it's already running on device, kill it first
 				Arguments += " --console";	// attach to the console so we can get log output
 				Arguments += " --device " + Params.DeviceNames[0];
-				Arguments += " \"" + BundleIdentifier + "\"";
-				
-				// ClientCmdLine is only relevant when running on a Mac
-				Arguments += " " + ClientCmdLine;
+				Arguments += " \"" + BundleIdentifier + "\" --";
 			}
 			else
 			{
@@ -2101,6 +2095,12 @@ public class IOSPlatform : ApplePlatform
 				Arguments += " run '" + BundleIdentifier + "'";
 			}
 
+			if (OperatingSystem.IsMacOS())
+			{
+				// ClientCmdLine is only relevant when running on a Mac
+				Arguments += " " + ClientCmdLine;
+			}
+			
 			IProcessResult ClientProcess = Run(Program, Arguments, null, ClientRunFlags);
 			
 			// This failure mode is now valid only for use of libimobiledevice on Windows.
@@ -2381,16 +2381,7 @@ public class IOSPlatform : ApplePlatform
 		string AppName = SC.IsCodeBasedProject ? SC.StageExecutables[0].Split("-".ToCharArray())[0] : "UnrealGame";
 
 		// mobile provisioning file
-		DirectoryReference MobileProvisionDir;
-		if (BuildHostPlatform.Current.Platform == UnrealTargetPlatform.Mac)
-		{
-			MobileProvisionDir = DirectoryReference.Combine(new DirectoryReference(Environment.GetEnvironmentVariable("HOME")), "Library", "MobileDevice", "Provisioning Profiles");
-		}
-		else
-		{
-			MobileProvisionDir = DirectoryReference.Combine(DirectoryReference.GetSpecialFolder(Environment.SpecialFolder.LocalApplicationData), "Apple Computer", "MobileDevice", "Provisioning Profiles");
-		}
-
+		DirectoryReference MobileProvisionDir = AppleExports.GetProvisionDirectory();
 		FileReference MobileProvisionFile = null;
 		
 		if(MobileProvisionDir != null && Params.Provision != null)

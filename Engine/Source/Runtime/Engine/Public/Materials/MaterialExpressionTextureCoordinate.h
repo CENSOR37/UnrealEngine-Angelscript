@@ -19,11 +19,11 @@ class UMaterialExpressionTextureCoordinate : public UMaterialExpression
 
 	/** Controls how much the texture tiles horizontally, by scaling the U component of the vertex UVs by the specified amount. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=MaterialExpressionTextureCoordinate, meta = (ShowAsInputPin = "Advanced"))
-	float UTiling;
+	float UTiling = 1.0f;
 
 	/** Controls how much the texture tiles vertically, by scaling the V component of the vertex UVs by the specified amount. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=MaterialExpressionTextureCoordinate, meta = (ShowAsInputPin = "Advanced"))
-	float VTiling;
+	float VTiling = 1.0f;
 
 	/** Would like to unmirror U or V 
 	 *  - if the texture is mirrored and if you would like to undo mirroring for this texture sample, use this to unmirror */
@@ -36,12 +36,11 @@ class UMaterialExpressionTextureCoordinate : public UMaterialExpression
 
 	//~ Begin UMaterialExpression Interface
 #if WITH_EDITOR
-	virtual void Build(UE::MIR::FEmitter& Emitter) override;
+	virtual void Build(MIR::FEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual FText GetKeywords() const override { return FText::FromString(TEXT("texcoord")); }
 	virtual bool MatchesSearchQuery(const TCHAR* SearchQuery) override;
-	virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
 #endif
 	//~ End UMaterialExpression Interface
 };

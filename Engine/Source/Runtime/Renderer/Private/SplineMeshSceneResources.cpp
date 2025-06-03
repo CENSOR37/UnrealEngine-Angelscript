@@ -113,7 +113,6 @@ class FSplineMeshTextureFillCS : public FGlobalShader
 		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, InstanceIdLookup)
 		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, UpdateRequests)
 		SHADER_PARAMETER(uint32, NumUpdateRequests)
-		SHADER_PARAMETER(uint32, InstanceDataSOAStride)
 		SHADER_PARAMETER(float, TextureHeight)
 		SHADER_PARAMETER(float, TextureHeightInv)
 	END_SHADER_PARAMETER_STRUCT()
@@ -143,9 +142,9 @@ ISceneExtensionUpdater* FSplineMeshSceneExtension::CreateUpdater()
 	return new FSplineMeshSceneUpdater(*this);
 }
 
-ISceneExtensionRenderer* FSplineMeshSceneExtension::CreateRenderer()
+ISceneExtensionRenderer* FSplineMeshSceneExtension::CreateRenderer(FSceneRendererBase& InSceneRenderer, const FEngineShowFlags& EngineShowFlags)
 {
-	return new FSplineMeshSceneRenderer(*this);	
+	return new FSplineMeshSceneRenderer(InSceneRenderer, *this);	
 }
 
 FSplineMeshSceneExtension::FPrimitiveSlot& FSplineMeshSceneExtension::Register(const FPrimitiveSceneInfo& PrimitiveSceneInfo)
@@ -535,7 +534,7 @@ void FSplineMeshSceneUpdater::AddUpdatePass(
 		UpdateRequestBuffer = GSystemTextures.GetDefaultStructuredBuffer<uint32>(GraphBuilder);
 	}
 
-	FScene& Scene = *SceneData->Scene;
+	FScene& Scene = SceneData->Scene;
 	auto* PassParameters = GraphBuilder.AllocParameters<FSplineMeshTextureFillCS::FParameters>();
 
 	PassParameters->Scene = SceneUniforms.GetBuffer(GraphBuilder);
@@ -544,7 +543,6 @@ void FSplineMeshSceneUpdater::AddUpdatePass(
 	PassParameters->InstanceIdLookup = SceneData->GetInstanceIdLookupSRV(GraphBuilder, bForceUpdate);
 	PassParameters->UpdateRequests = GraphBuilder.CreateSRV(UpdateRequestBuffer);
 	PassParameters->NumUpdateRequests = NumUpdateRequests;
-	PassParameters->InstanceDataSOAStride = Scene.GPUScene.InstanceSceneDataSOAStride;
 	PassParameters->TextureHeight = Extent.Y;
 	PassParameters->TextureHeightInv = InvExtent.Y;
 

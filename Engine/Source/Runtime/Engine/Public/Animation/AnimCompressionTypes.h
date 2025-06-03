@@ -655,12 +655,12 @@ public:
 				MappedHandle = InMappedHandle;
 				MappedRegion = InMappedRegion;
 				Data = (FScriptContainerElement*)MappedRegion->GetMappedPtr(); //@todo mapped files should probably be const-correct
-				check(IsAligned(Data, FPlatformProperties::GetMemoryMappingAlignment()));
 			}
 			else
 			{
 				Data = (FScriptContainerElement*)MallocPtr;
 			}
+			check(IsAligned(Data, alignof(FScriptContainerElement)));
 		}
 
 		bool IsMapped() const
@@ -849,6 +849,8 @@ public:
 	ENGINE_API void ClearCompressedCurveData();
 
 	ENGINE_API bool IsValid(const UAnimSequence* AnimSequence, bool bLogInformation=false) const;
+	ENGINE_API bool IsBoneDataValid(const UAnimSequence* AnimSequence, bool bLogInformation=false) const;
+	ENGINE_API bool IsCurveDataValid(const UAnimSequence* AnimSequence, bool bLogInformation=false) const;
 };
 
 struct FRootMotionReset

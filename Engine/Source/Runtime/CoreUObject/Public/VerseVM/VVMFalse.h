@@ -8,22 +8,28 @@
 #include "VVMGlobalHeapPtr.h"
 #include "VVMGlobalTrivialEmergentTypePtr.h"
 #include "VVMOption.h"
+#include "VVMType.h"
 
 namespace Verse
 {
+enum class EValueStringFormat;
 
-struct VFalse : VHeapValue
+struct VFalse : VType
 {
-	DECLARE_DERIVED_VCPPCLASSINFO(COREUOBJECT_API, VHeapValue);
+	DECLARE_DERIVED_VCPPCLASSINFO(COREUOBJECT_API, VType);
 	COREUOBJECT_API static TGlobalTrivialEmergentTypePtr<&StaticCppClassInfo> GlobalTrivialEmergentType;
 
 	static void InitializeGlobals(FAllocationContext Context);
 
-	COREUOBJECT_API void ToStringImpl(FStringBuilderBase& Builder, FAllocationContext Context, const FCellFormatter& Formatter);
+	COREUOBJECT_API void AppendToStringImpl(FUtf8StringBuilderBase& Builder, FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth);
+
+	static constexpr bool SerializeIdentity = false;
+	COREUOBJECT_API static void SerializeLayout(FAllocationContext Context, VFalse*& This, FStructuredArchiveVisitor& Visitor);
+	COREUOBJECT_API void SerializeImpl(FAllocationContext Context, FStructuredArchiveVisitor& Visitor);
 
 private:
 	VFalse(FAllocationContext Context)
-		: VHeapValue(Context, &GlobalTrivialEmergentType.Get(Context))
+		: VType(Context, &GlobalTrivialEmergentType.Get(Context))
 	{
 	}
 
@@ -37,12 +43,12 @@ COREUOBJECT_API extern TGlobalHeapPtr<VFalse> GlobalFalsePtr;
 COREUOBJECT_API extern TGlobalHeapPtr<VOption> GlobalTruePtr;
 
 // True is represented as VOption(VFalse)
-static VOption& GlobalTrue()
+inline VOption& GlobalTrue()
 {
 	return *GlobalTruePtr.Get();
 }
 
-static VFalse& GlobalFalse()
+inline VFalse& GlobalFalse()
 {
 	return *GlobalFalsePtr.Get();
 }

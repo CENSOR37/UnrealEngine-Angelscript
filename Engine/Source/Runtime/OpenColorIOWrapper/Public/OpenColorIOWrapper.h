@@ -70,7 +70,7 @@ public:
 	*/
 	OPENCOLORIOWRAPPER_API explicit FOpenColorIOWrapperConfig(FStringView InFilePath, EAddWorkingColorSpaceOption InOption = WCS_None);
 
-	OPENCOLORIOWRAPPER_API virtual ~FOpenColorIOWrapperConfig() = default;
+	virtual ~FOpenColorIOWrapperConfig() = default;
 
 	/** Valid when the native config has been successfully created and isn't null. */
 	OPENCOLORIOWRAPPER_API bool IsValid() const;
@@ -86,6 +86,9 @@ public:
 	
 	/** Get the family name for a color space. */
 	OPENCOLORIOWRAPPER_API FString GetColorSpaceFamilyName(const TCHAR* InColorSpaceName) const;
+
+	/** Get a color space description. */
+	OPENCOLORIOWRAPPER_API FString GetColorSpaceDescription(const TCHAR* InColorSpaceName) const;
 	
 	/** Get the number of displays in the configuration. */
 	OPENCOLORIOWRAPPER_API int32 GetNumDisplays() const;
@@ -99,8 +102,14 @@ public:
 	/** Get a view name for its display and index. */
 	OPENCOLORIOWRAPPER_API FString GetViewName(const TCHAR* InDisplayName, int32 Index) const;
 
-	/** Get a display-view trnasform name. */
+	/** Get a display-view transform name. */
 	OPENCOLORIOWRAPPER_API FString GetDisplayViewTransformName(const TCHAR* InDisplayName, const TCHAR* InViewName) const;
+
+	/** Get a display-view transform name. */
+	OPENCOLORIOWRAPPER_API FString GetDisplayViewDescription(const TCHAR* InDisplayName, const TCHAR* InViewName) const;
+
+	/** Get a display-view transform description. */
+	OPENCOLORIOWRAPPER_API FString GetDisplayViewTransformDescription(const TCHAR* InDisplayName, const TCHAR* InViewName) const;
 
 	/** Returns the current context key-value strings. */
 	OPENCOLORIOWRAPPER_API TMap<FString, FString> GetCurrentContextStringVars() const;

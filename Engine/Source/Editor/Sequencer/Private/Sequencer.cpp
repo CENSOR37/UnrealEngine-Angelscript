@@ -5,8 +5,10 @@
 #include "GameFramework/Actor.h"
 #include "Engine/World.h"
 #include "Algo/RemoveIf.h"
+#include "Async/ParallelFor.h"
 #include "MVVM/SharedViewModelData.h"
 #include "MVVM/Selection/Selection.h"
+#include "MVVM/Extensions/IClockExtension.h"
 #include "MVVM/ViewModels/SequenceModel.h"
 #include "MVVM/ViewModels/SectionModel.h"
 #include "MVVM/ViewModels/FolderModel.h"
@@ -56,6 +58,7 @@
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Input/SButton.h"
+#include "Widgets/Input/SComboBox.h"
 #include "Styling/AppStyle.h"
 #include "Editor/UnrealEdEngine.h"
 #include "Camera/CameraActor.h"
@@ -71,6 +74,7 @@
 #include "MovieSceneClipboard.h"
 #include "SequencerCommonHelpers.h"
 #include "SequencerMarkedFrameHelper.h"
+#include "ISequencerNumericTypeInterface.h"
 #include "SSequencer.h"
 #include "SSequencerSection.h"
 #include "SequencerKeyCollection.h"
@@ -82,7 +86,9 @@
 #include "MovieSceneBindingProxy.h"
 #include "MovieSceneSequence.h"
 #include "MovieSceneFolder.h"
+#include "MovieSceneTracksSettings.h"
 #include "PropertyEditorModule.h"
+#include "PropertyHandle.h"
 #include "EditorWidgetsModule.h"
 #include "IAssetViewport.h"
 #include "EditorSupportDelegates.h"
@@ -140,6 +146,7 @@
 #include "Fonts/FontMeasure.h"
 #include "MovieSceneTimeHelpers.h"
 #include "FrameNumberNumericInterface.h"
+#include "FrameNumberDetailsCustomization.h"
 #include "UObject/StrongObjectPtr.h"
 #include "LevelUtils.h"
 #include "Engine/Blueprint.h"
@@ -164,9 +171,13 @@
 #include "Systems/MovieSceneMotionVectorSimulationSystem.h"
 #include "IKeyArea.h"
 #include "Editor/TransBuffer.h"
+#include "Filters/SequencerFilterBar.h"
 #include "Sidebar/SidebarDrawerConfig.h"
 #include "Widgets/Sidebar/SequencerSelectionDrawer.h"
 #include "Misc/Thumbnail/ThumbnailCaptureUtils.h"
+#include "ToolMenus.h"
+#include "SequencerToolMenuContext.h"
+#include "Tools/SequencerSelectionAlignmentUtils.h"
 
 #include "EngineModule.h"
 #include "IViewportSelectableObject.h"
@@ -175,7 +186,8 @@
 #include "Bindings/MovieSceneSpawnableBinding.h"
 #include "Bindings/MovieSceneSpawnableActorBinding.h"
 #include "Bindings/MovieSceneReplaceableActorBinding.h"
-#include "Filters/SequencerFilterBar.h"
+#include "TrackEditors/TimeWarpTrackEditor.h"
+#include "Variants/MovieSceneTimeWarpGetter.h"
 
 #define LOCTEXT_NAMESPACE "Sequencer"
 
@@ -294,6 +306,22 @@ namespace UE
 			TOptional<UE::MovieScene::FScopedSignedObjectModifyDefer> DeferImplicitChanges;
 		};
 
+
+
+		struct FPositionNumericTypeInterface : UE::Sequencer::FSequencerNumericTypeInterface
+		{
+			FPositionNumericTypeInterface(TSharedRef<FFrameNumberInterface> InInterface)
+				: FSequencerNumericTypeInterface(InInterface, ENumericIntent::Position)
+			{}
+		};
+
+		struct FDurationNumericTypeInterface : UE::Sequencer::FSequencerNumericTypeInterface
+		{
+			FDurationNumericTypeInterface(TSharedRef<FFrameNumberInterface> InInterface)
+				: FSequencerNumericTypeInterface(InInterface, ENumericIntent::Duration)
+			{}
+		};
+
 	} // namespace Sequencer
 } // namespace UE
 
@@ -309,6 +337,8 @@ void FSequencer::InitSequencer(const FSequencerInitParams& InitParams
 {
 	using namespace UE::MovieScene;
 	using namespace UE::Sequencer;
+
+	const TSharedRef<FSequencer> SharedThisRef = SharedThis(this);
 
 	bIsEditingWithinLevelEditor = InitParams.bEditWithinLevelEditor;
 	ScrubStyle = InitParams.ViewParams.ScrubberStyle;
@@ -354,9 +384,43 @@ void FSequencer::InitSequencer(const FSequencerInitParams& InitParams
 
 	Settings = USequencerSettingsContainer::GetOrCreate<USequencerSettings>(*InitParams.ViewParams.UniqueName);
 
-	Settings->GetOnEvaluateSubSequencesInIsolationChanged().AddSP(this, &FSequencer::RestorePreAnimatedState);
+	Settings->GetOnEvaluateSubSequencesInIsolationChanged().AddSP(this, &FSequencer::OnEvaluateSubSequencesInIsolationChanged);
 	Settings->GetOnShowSelectedNodesOnlyChanged().AddSP(this, &FSequencer::OnSelectedNodesOnlyChanged);
 	Settings->GetOnTimeDisplayFormatChanged().AddSP(this, &FSequencer::OnTimeDisplayFormatChanged);
+
+	const FString TracksSettingsUniqueName = FString::Format(TEXT("{0}.TracksSettings"), { InitParams.ViewParams.UniqueName });
+	TracksSettings = USequencerSettingsContainer::GetOrCreate<UMovieSceneTracksSettings>(*TracksSettingsUniqueName);
+
+	// Initialize numeric type interfaces
+	{
+
+		TAttribute<EFrameNumberDisplayFormats> GetDisplayFormatAttr = MakeAttributeLambda(
+			[this]
+			{
+				return GetSequencerSettings()->GetTimeDisplayFormat();
+			}
+		);
+		TAttribute<uint8> GetZeroPadFramesAttr = MakeAttributeLambda(
+			[this]()->uint8
+			{
+				return GetSequencerSettings()->GetZeroPadFrames();
+			}
+		);
+
+		TAttribute<FFrameRate> GetTickResolutionAttr = MakeAttributeSP(this, &FSequencer::GetFocusedTickResolution);
+		TAttribute<FFrameRate> GetDisplayRateAttr    = MakeAttributeSP(this, &FSequencer::GetFocusedDisplayRate);
+
+		NumericTypeInterfaces.Add(MakeShared<FPositionNumericTypeInterface>(
+			MakeShared<FFrameNumberInterface>(GetDisplayFormatAttr, GetZeroPadFramesAttr, GetTickResolutionAttr, GetDisplayRateAttr)
+			)
+		);
+
+		NumericTypeInterfaces.Add(MakeShared<FDurationNumericTypeInterface>(
+			MakeShared<FFrameNumberInterface>(GetDisplayFormatAttr, GetZeroPadFramesAttr, GetTickResolutionAttr, GetDisplayRateAttr)
+			)
+		);
+	}
+
 
 	ObjectBindingTagCache = MakeUnique<FObjectBindingTagCache>();
 
@@ -373,7 +437,9 @@ void FSequencer::InitSequencer(const FSequencerInitParams& InitParams
 
 		FDelegateHandle OnBlueprintCompiledHandle = GEditor->OnBlueprintCompiled().AddLambda([&]
 		{
+			PRAGMA_DISABLE_DEPRECATION_WARNINGS
 			State.InvalidateExpiredObjects();
+			PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 			// Force re-evaluation since animated state was restored in PreCompile
 			bNeedsEvaluate = true;
@@ -437,13 +503,6 @@ void FSequencer::InitSequencer(const FSequencerInitParams& InitParams
 				}
 			}
 
-			// If our playback client is getting killed (e.g. it's a Blueprint that has been recompiled), we have
-			// to bail out.
-			if (CachedPlaybackContext.IsStale())
-			{
-				GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->CloseAllEditorsForAsset(GetRootMovieSceneSequence());
-				return;
-			}
 			if (UObject* PlaybackContext = CachedPlaybackContext.Get())
 			{
 				if (ReplacementMap.Contains(PlaybackContext->GetClass()))
@@ -466,7 +525,9 @@ void FSequencer::InitSequencer(const FSequencerInitParams& InitParams
 
 			if (bAnythingReplaced)
 			{
+				PRAGMA_DISABLE_DEPRECATION_WARNINGS
 				State.InvalidateExpiredObjects();
+				PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			}
 		});
 		AcquiredResources.Add([=] { FCoreUObjectDelegates::OnObjectsReplaced.Remove(OnObjectsReplacedHandle); });
@@ -478,7 +539,7 @@ void FSequencer::InitSequencer(const FSequencerInitParams& InitParams
 	PlaybackSpeedBeforePlay = PlaybackSpeed;
 	ShuttleMultiplier = 0;
 	ObjectChangeListener = InObjectChangeListener;
-	PropertyKeyedStatusHandler = MakeShared<FSequencerPropertyKeyedStatusHandler>(SharedThis(this));
+	PropertyKeyedStatusHandler = MakeShared<FSequencerPropertyKeyedStatusHandler>(SharedThisRef);
 
 	check( ObjectChangeListener.IsValid() );
 	
@@ -555,9 +616,11 @@ void FSequencer::InitSequencer(const FSequencerInitParams& InitParams
 		UMovieSceneSignedObject::SetDeferredHandler(DeferredSignedObjectChangeHandler);
 	}
 
-	ViewModel = MakeShared<FSequencerEditorViewModel>(SharedThis(this), GetHostCapabilities());
+	ViewModel = MakeShared<FSequencerEditorViewModel>(SharedThisRef, GetHostCapabilities());
 	ViewModel->InitializeEditor();
 	ViewModel->SetSequence(InitParams.RootSequence);
+	ViewModel->GetRootSequenceModel()->InitializeExtensions();
+	
 
 	ViewModel->GetSelection()->OnChanged.AddRaw(this, &FSequencer::OnSelectionChanged);
 
@@ -575,7 +638,6 @@ void FSequencer::InitSequencer(const FSequencerInitParams& InitParams
 	PlayPosition.Reset(ConvertFrameTime(GetPlaybackRange().GetLowerBoundValue(), GetRootTickResolution(), PlayPosition.GetInputRate()));
 
 	FilterBar = MakeShared<FSequencerFilterBar>(*this);
-	FilterBar->CreateCustomTextFiltersFromConfig();
 
 	// Make internal widgets
 	SequencerWidget = SNew( SSequencer, SharedThis( this ) )
@@ -641,7 +703,7 @@ void FSequencer::InitSequencer(const FSequencerInitParams& InitParams
 	{
 		check(EditorObjectBindingDelegates[DelegateIndex].IsBound());
 		// Object bindings may exist in other modules, call a delegate that will create one for us 
-		TSharedRef<ISequencerEditorObjectBinding> ObjectBinding = EditorObjectBindingDelegates[DelegateIndex].Execute(SharedThis(this));
+		TSharedRef<ISequencerEditorObjectBinding> ObjectBinding = EditorObjectBindingDelegates[DelegateIndex].Execute(SharedThisRef);
 		ObjectBindings.Add(ObjectBinding);
 	}
 
@@ -660,7 +722,7 @@ void FSequencer::InitSequencer(const FSequencerInitParams& InitParams
 	if (CVarTimeUndo->GetBool())
 	{
 		TimeUndoRedoHandler.UndoRedoProxy = NewObject<USequencerTimeChangeUndoRedoProxy>(GetTransientPackage(), NAME_None);
-		TimeUndoRedoHandler.SetSequencer(SharedThis(this));
+		TimeUndoRedoHandler.SetSequencer(SharedThisRef);
 		TimeUndoRedoHandler.UndoRedoProxy->SetFlags(RF_Transactional | RF_Transient);
 	}
 
@@ -706,7 +768,7 @@ void FSequencer::InitSequencer(const FSequencerInitParams& InitParams
 		DetailsDrawer.InitialState = Settings->GetSidebarState().FindOrAddDrawerState(SelectionDrawerId);
 		RegisterDrawer(MoveTemp(DetailsDrawer));
 
-		RegisterDrawerSection(SelectionDrawerId, MakeShared<FSequencerSelectionDrawer>(SharedThis(this)));
+		RegisterDrawerSection(SelectionDrawerId, MakeShared<FSequencerSelectionDrawer>(SharedThisRef));
 	}
 }
 
@@ -732,6 +794,15 @@ void FSequencer::OnPlaybackContextChanged()
 {
 	RootTemplateInstance.PlaybackContextChanged(*this);
 	InitRootSequenceInstance();
+}
+
+void FSequencer::OnEvaluateSubSequencesInIsolationChanged()
+{
+	RestorePreAnimatedState();
+	FMovieSceneSequenceID NewOverrideRoot = Settings->ShouldEvaluateSubSequencesInIsolation() ? ActiveTemplateIDs.Top() : MovieSceneSequenceID::Root;
+	UMovieSceneEntitySystemLinker* Linker = RootTemplateInstance.GetEntitySystemLinker();
+	RootTemplateInstance.FindInstance(MovieSceneSequenceID::Root)->OverrideRootSequence(NewOverrideRoot);
+	ForceEvaluate();
 }
 
 void FSequencer::InitRootSequenceInstance()
@@ -807,7 +878,6 @@ FSequencer::~FSequencer()
 
 	RootTemplateInstance.TearDown();
 }
-
 
 void FSequencer::Close()
 {
@@ -904,8 +974,11 @@ void FSequencer::Tick(float InDeltaTime)
 		SharedModelData->ReportLatentHierarchicalOperations();
 	}
 
-	UMovieSceneSignedObject::ResetImplicitScopedModifyDefer();
-
+	{
+		FViewModelHierarchyOperation Operation(GetViewModel()->GetRootSequenceModel()->GetSharedData());
+		UMovieSceneSignedObject::ResetImplicitScopedModifyDefer();
+	}
+	
 	if (bNeedsInvalidateCachedData)
 	{
 		InvalidateCachedData();
@@ -961,9 +1034,12 @@ void FSequencer::Tick(float InDeltaTime)
 
 			SuppressAutoEvalSignature.Reset();
 
-			if (GetNumericTypeInterface()->GetOnSettingChanged() != nullptr)
+			for (TSharedRef<UE::Sequencer::FSequencerNumericTypeInterface> Interface : GetNumericTypeInterfaces())
 			{
-				GetNumericTypeInterface()->GetOnSettingChanged()->Broadcast();
+				if (Interface->Interface->GetOnSettingChanged() != nullptr)
+				{
+					Interface->Interface->GetOnSettingChanged()->Broadcast();
+				}
 			}
 		}
 	}
@@ -1346,16 +1422,21 @@ void FSequencer::FocusSequenceInstance(UMovieSceneSubSection& InSubSection)
 
 	ScrubPositionParent.Reset();
 
+	// Always reset the hotspot so that it can be regenerated when rebuilding
+	ViewModel->GetTrackArea()->SetHotspot(nullptr);
+
 	// Reset data that is only used for the previous movie scene
 	ResetPerMovieSceneData();
 	SequencerWidget->UpdateBreadcrumbs();
 
 	UMovieSceneSequence* FocusedSequence = GetFocusedMovieSceneSequence();
 
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	if (!State.FindSequence(SequenceID))
 	{
 		State.AssignSequence(SequenceID, *FocusedSequence, *this);
 	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	// Ensure that the director BP is registered with the action database
 	if (FMovieSceneSequenceEditor* SequenceEditor = FMovieSceneSequenceEditor::Find(FocusedSequence))
@@ -1716,10 +1797,12 @@ void FSequencer::RerunConstructionScripts()
 		}
 	}
 
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	for (TPair<FMovieSceneSequenceID, FGuid> BoundGuid : BoundGuids)
 	{
 		State.Invalidate(BoundGuid.Value, BoundGuid.Key);
 	}
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 }
 
 void FSequencer::GetConstructionScriptActors(UMovieScene* MovieScene, FMovieSceneSequenceIDRef SequenceID, TSet<TWeakObjectPtr<AActor> >& BoundActors, TArray < TPair<FMovieSceneSequenceID, FGuid> >& BoundGuids)
@@ -1820,43 +1903,64 @@ void FSequencer::DeleteSections(const TSet<UMovieSceneSection*>& Sections)
 
 void FSequencer::DeleteSelectedKeys()
 {
+	using namespace UE::Sequencer;
+	const bool bUseParallel = true;
+
 	FScopedTransaction DeleteKeysTransaction( NSLOCTEXT("Sequencer", "DeleteSelectedKeys_Transaction", "Delete Selected Keys") );
 	bool bAnythingRemoved = false;
 
 	FSelectedKeysByChannel KeysByChannel(ViewModel->GetSelection()->KeySelection);
 	TSet<UObject*> ModifiedObjects;
-
-	for (const FSelectedChannelInfo& ChannelInfo : KeysByChannel.SelectedChannels)
+	FCriticalSection Mutex;
+	ParallelFor(KeysByChannel.SelectedChannels.Num(), [this, &KeysByChannel, &Mutex, &ModifiedObjects, &bAnythingRemoved](int32 Index)
 	{
+		const FSelectedChannelInfo& ChannelInfo = KeysByChannel.SelectedChannels[Index];
+
 		if (ChannelInfo.OwningSection->IsReadOnly())
 		{
-			continue;
+			return;
 		}
 
-		FMovieSceneChannel* Channel = ChannelInfo.Channel.Get();
-		if (Channel)
+		if (ChannelInfo.KeyHandles.Num() == 0)
 		{
-			UObject* Owner = nullptr;
-			const FMovieSceneChannelMetaData* ChannelMetaData = ChannelInfo.Channel.GetMetaData();
-			if (ChannelMetaData)
-			{
-				Owner = ChannelMetaData->WeakOwningObject.Get();
-			}
-			if (!Owner)
-			{
-				Owner = ChannelInfo.OwningSection;
-			}
+			return;
+		}
 
+		TSharedPtr<FChannelModel> Channel = ViewModel->GetSelection()->KeySelection.GetModelForKey(ChannelInfo.KeyHandles[0]);
+		if (!Channel)
+		{
+			return;
+		}
+
+		TSharedPtr<IKeyArea> KeyArea = Channel->GetKeyArea();
+		if (!KeyArea)
+		{
+			return;
+		}
+
+		UObject* Owner = nullptr;
+		const FMovieSceneChannelMetaData* ChannelMetaData = ChannelInfo.Channel.GetMetaData();
+		if (ChannelMetaData)
+		{
+			Owner = ChannelMetaData->WeakOwningObject.Get();
+		}
+		if (!Owner)
+		{
+			Owner = ChannelInfo.OwningSection;
+		}
+
+		{
+			FScopeLock Lock(&Mutex);
 			if (!ModifiedObjects.Contains(Owner))
 			{
 				Owner->Modify();
 				ModifiedObjects.Add(ChannelInfo.OwningSection);
 			}
-
-			Channel->DeleteKeys(ChannelInfo.KeyHandles);
 			bAnythingRemoved = true;
 		}
-	}
+		KeyArea->DeleteKeys(ChannelInfo.KeyHandles, GetLocalTime().Time.FloorToFrame());
+
+	},bUseParallel ? EParallelForFlags::None : EParallelForFlags::ForceSingleThread);
 
 	if (bAnythingRemoved)
 	{
@@ -2666,7 +2770,9 @@ void FSequencer::NotifyMovieSceneDataChanged( EMovieSceneDataChangeType DataChan
 
 	bGlobalMarkedFramesCached = false;
 	bNeedsEvaluate = true;
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	State.ClearObjectCaches(*this);
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	UpdatePlaybackRange();
 	OnMovieSceneDataChangedDelegate.Broadcast(DataChangeType);
@@ -2841,6 +2947,8 @@ void FSequencer::SelectInSelectionRange(const TSharedPtr<UE::Sequencer::FViewMod
 
 	TSharedPtr<FSequencerSelection> Selection = ViewModel->GetSelection();
 
+	TSet<UMovieSceneSection*> SectionsWithKeys;
+
 	if (bSelectKeys)
 	{
 		TArray<FKeyHandle> HandlesScratch;
@@ -2854,6 +2962,11 @@ void FSequencer::SelectInSelectionRange(const TSharedPtr<UE::Sequencer::FViewMod
 			{
 				HandlesScratch.Reset();
 				KeyArea->GetKeyHandles(HandlesScratch, SelectionRange);
+
+				if (HandlesScratch.Num() > 0)
+				{
+					SectionsWithKeys.Add(Section);
+				}
 
 				for (int32 Index = 0; Index < HandlesScratch.Num(); ++Index)
 				{
@@ -2870,7 +2983,11 @@ void FSequencer::SelectInSelectionRange(const TSharedPtr<UE::Sequencer::FViewMod
 			TRange<FFrameNumber> SectionRange = SectionModel->GetRange();
 			if (SectionRange.Overlaps(SelectionRange) && SectionRange.GetLowerBound().IsClosed() && SectionRange.GetUpperBound().IsClosed())
 			{
-				Selection->TrackArea.Select(SectionModel);
+				UMovieSceneSection* Section = SectionModel->GetSection();
+				if (!SectionsWithKeys.Contains(Section))
+				{
+					Selection->TrackArea.Select(SectionModel);
+				}
 			}
 		}
 	}
@@ -3344,7 +3461,7 @@ void FSequencer::SetLocalTime( FFrameTime NewTime, ESnapTimeMode SnapTimeMode, b
 	}
 
 	// Perform snapping
-	if ((SnapTimeMode & ESnapTimeMode::STM_Interval) && Settings->GetIsSnapEnabled())
+	if ((SnapTimeMode & ESnapTimeMode::STM_Interval) && Settings->GetForceWholeFrames())
 	{
 		FFrameRate LocalDisplayRate = GetFocusedDisplayRate();
 
@@ -3486,7 +3603,7 @@ void FSequencer::SnapSequencerTime(FFrameTime& ScrubTime)
 		ScrubTime = UE::MovieScene::ClampToDiscreteRange(ScrubTime, PlaybackRange);
 	}
 
-	if (GetSequencerSettings()->GetIsSnapEnabled())
+	if (GetSequencerSettings()->GetForceWholeFrames())
 	{
 		FFrameRate TickResolution = GetFocusedTickResolution();
 		FFrameRate DisplayRate = GetFocusedDisplayRate();
@@ -3584,7 +3701,9 @@ void FSequencer::UpdateCachedPlaybackContextAndClient()
 	if (CachedPlaybackContext != NewPlaybackContext || CachedPlaybackClient != NewPlaybackClient)
 	{
 		PrePossessionViewTargets.Reset();
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		State.ClearObjectCaches(*this);
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		RestorePreAnimatedState();
 
 		CachedPlaybackContext = NewPlaybackContext;
@@ -3596,7 +3715,9 @@ void FSequencer::UpdateCachedPlaybackContextAndClient()
 
 void FSequencer::UpdateCachedCameraActors()
 {
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	const uint32 CurrentStateSerial = State.GetSerialNumber();
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	if (CurrentStateSerial == LastKnownStateSerial)
 	{
 		return;
@@ -3636,7 +3757,9 @@ void FSequencer::UpdateCachedCameraActors()
 					BindingGuids.Add(Possessable.GetGuid());
 				}
 
+				PRAGMA_DISABLE_DEPRECATION_WARNINGS
 				const FMovieSceneObjectCache& ObjectCache = State.GetObjectCache(SequenceID);
+				PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				for (const FGuid& BindingGuid : BindingGuids)
 				{
 					for (TWeakObjectPtr<> BoundObject : ObjectCache.IterateBoundObjects(BindingGuid))
@@ -3962,9 +4085,47 @@ ISequencer::FOnCameraCut& FSequencer::OnCameraCut()
 	return OnCameraCutEvent;
 }
 
-TSharedRef<INumericTypeInterface<double>> FSequencer::GetNumericTypeInterface() const
+void FSequencer::AddNumericTypeInterface(TSharedRef<UE::Sequencer::FSequencerNumericTypeInterface> InNumericTypeInterface)
 {
-	return SequencerWidget->GetNumericTypeInterface();
+	NumericTypeInterfaces.AddUnique(InNumericTypeInterface);
+}
+
+void FSequencer::RemoveNumericTypeInterface(TSharedRef<UE::Sequencer::FSequencerNumericTypeInterface> InNumericTypeInterface)
+{
+	NumericTypeInterfaces.Remove(InNumericTypeInterface);
+}
+
+TArrayView<const TSharedRef<UE::Sequencer::FSequencerNumericTypeInterface>> FSequencer::GetNumericTypeInterfaces() const
+{
+	return NumericTypeInterfaces;
+}
+
+TSharedPtr<INumericTypeInterface<double>> FSequencer::GetNumericTypeInterface(UE::Sequencer::ENumericIntent Intent) const
+{
+	TSharedPtr<INumericTypeInterface<double>> Result;
+
+	int32 Score = MIN_int32;
+	for (TSharedRef<UE::Sequencer::FSequencerNumericTypeInterface> Interface : NumericTypeInterfaces)
+	{
+		if (Interface->Intent != Intent)
+		{
+			continue;
+		}
+		const int32 ThisScore = Interface->GetRelevancyScore(*this, nullptr);
+		if (ThisScore > Score)
+		{
+			Result = Interface->Interface;
+			Score = ThisScore;
+		}
+	}
+
+	check(Result);
+	return Result.ToSharedRef();
+}
+
+TSharedRef<IPropertyTypeCustomization> FSequencer::MakeFrameNumberDetailsCustomization()
+{
+	return MakeShared<FFrameNumberDetailsCustomization>(TWeakPtr<ISequencer>(AsShared()));
 }
 
 TSharedRef<SWidget> FSequencer::MakeTimeRange(const TSharedRef<SWidget>& InnerContent, bool bShowWorkingRange, bool bShowViewRange, bool bShowPlaybackRange)
@@ -3994,8 +4155,10 @@ FGuid FSequencer::FindUnspawnedObjectGuid(UObject& InObject)
 				// The only way to find the object now is to resolve all the child bindings, and see if they are the same
 				for (const FGuid& ChildGuid : ParentSpawnable->GetChildPossessables())
 				{
-						TArrayView<TWeakObjectPtr<>> BoundObjects = State.FindBoundObjects(ChildGuid, GetFocusedTemplateID(), GetSharedPlaybackState());
-						const bool bHasObject = BoundObjects.Contains(&InObject);
+					PRAGMA_DISABLE_DEPRECATION_WARNINGS
+					TArrayView<TWeakObjectPtr<>> BoundObjects = State.FindBoundObjects(ChildGuid, GetFocusedTemplateID(), GetSharedPlaybackState());
+					PRAGMA_ENABLE_DEPRECATION_WARNINGS
+					const bool bHasObject = BoundObjects.Contains(&InObject);
 					if (bHasObject)
 					{
 						return ChildGuid;
@@ -4418,10 +4581,14 @@ void FSequencer::ResetPerMovieSceneData()
 
 	SuppressAutoEvalSignature.Reset();
 
-	if (GetNumericTypeInterface()->GetOnSettingChanged() != nullptr)
+	for (TSharedRef<UE::Sequencer::FSequencerNumericTypeInterface> Interface : GetNumericTypeInterfaces())
 	{
-		GetNumericTypeInterface()->GetOnSettingChanged()->Broadcast();
+		if (Interface->Interface->GetOnSettingChanged() != nullptr)
+		{
+			Interface->Interface->GetOnSettingChanged()->Broadcast();
+		}
 	}
+
 	// @todo run through all tracks for new movie scene changes
 	//  needed for audio track decompression
 }
@@ -4487,7 +4654,7 @@ TSharedRef<SWidget> FSequencer::MakeTransportControls(bool bExtended)
 	return EditorWidgetsModule.CreateTransportControl( TransportControlArgs );
 }
 
-TSharedRef<SWidget> FSequencer::MakePlayTimeDisplay(const TSharedRef<INumericTypeInterface<double>>& InNumericTypeInterface)
+TSharedRef<SWidget> FSequencer::MakePlayTimeDisplay()
 {
 	return SNew(STemporarilyFocusedSpinBox<double>)
 		.Style(&FAppStyle::GetWidgetStyle<FSpinBoxStyle>("Sequencer.PlayTimeSpinBox"))
@@ -4521,9 +4688,9 @@ TSharedRef<SWidget> FSequencer::MakePlayTimeDisplay(const TSharedRef<INumericTyp
 			FFrameNumber FrameCount = FFrameRate::TransformTime((CurrentFrame - CurrentRange.GetLowerBoundValue() + 1).Value, TickResolution, DisplayRate).CeilToFrame();
 			FFrameNumber FrameDuration = FFrameRate::TransformTime(CurrentRange.Size<FFrameNumber>().Value, TickResolution, DisplayRate).CeilToFrame();
 
-			return FText::FromString(FString::Printf(TEXT("%d of %d"), FrameCount.Value, FrameDuration.Value));
+			return FText::Format(LOCTEXT("FrameCountTooltip", "{0} of {1}"), FrameCount.Value, FrameDuration.Value);
 		})
-		.TypeInterface(InNumericTypeInterface)
+		.TypeInterface(this, &FSequencer::GetNumericTypeInterface, UE::Sequencer::ENumericIntent::Position)
 		.Delta(this, &FSequencer::GetDisplayRateDeltaFrameCount)
 		.LinearDeltaSensitivity(25)
 		.MinDesiredWidth_Lambda([this] {
@@ -4771,7 +4938,9 @@ UObject* FSequencer::FindSpawnedObjectOrTemplate(const FGuid& BindingId)
 
 		if (ParentObject)
 		{
+			PRAGMA_DISABLE_DEPRECATION_WARNINGS
 			TArrayView<TWeakObjectPtr<>> BoundObjects = State.FindBoundObjects(BindingId, GetFocusedTemplateID(), GetSharedPlaybackState());
+			PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			for (TWeakObjectPtr<> WeakObj : BoundObjects)
 			{
 				if (UObject* Obj = WeakObj.Get())
@@ -4800,8 +4969,6 @@ FSequencer::FCachedViewState::StoreViewState()
 	}
 
 	bValid = true;
-	bIsViewportUIHidden = GLevelEditorModeTools().IsViewportUIHidden();
-	GLevelEditorModeTools().SetHideViewportUI(!GLevelEditorModeTools().IsViewportUIHidden());
 
 	GameViewStates.Empty();
 	for (int32 ViewIndex = 0; ViewIndex < GEditor->GetLevelViewportClients().Num(); ++ViewIndex)
@@ -4824,7 +4991,6 @@ FSequencer::FCachedViewState::RestoreViewState()
 	}
 
 	bValid = false;
-	GLevelEditorModeTools().SetHideViewportUI(bIsViewportUIHidden);
 
 	for (int32 Index = 0; Index < GameViewStates.Num(); ++Index)
 	{
@@ -4965,7 +5131,7 @@ FReply FSequencer::OnJumpToStart()
 FReply FSequencer::OnJumpToEnd()
 {
 	SetPlaybackStatus(EMovieScenePlayerStatus::Stepping);
-	const bool bInsetDisplayFrame = ScrubStyle == ESequencerScrubberStyle::FrameBlock && Settings->GetSnapPlayTimeToInterval() && Settings->GetIsSnapEnabled();
+	const bool bInsetDisplayFrame = ScrubStyle == ESequencerScrubberStyle::FrameBlock && Settings->GetForceWholeFrames();
 
 	FFrameRate LocalResolution = GetFocusedTickResolution();
 	FFrameRate DisplayRate = GetFocusedDisplayRate();
@@ -5754,6 +5920,28 @@ void FSequencer::FindInContentBrowser()
 	}
 }
 
+void FSequencer::BrowseToObject()
+{
+	using namespace UE::Sequencer;
+
+	TArray<UObject*> ObjectsToFocus;
+
+	for (TViewModelPtr<FSectionModel> SectionModel : ViewModel->GetSelection()->TrackArea.Filter<FSectionModel>())
+	{
+		if (UMovieSceneSection* Section = SectionModel->GetSection())
+		{	
+			if (UObject* ObjectToFocus = Section->GetSourceObject())
+			{
+				ObjectsToFocus.Add(ObjectToFocus);
+			}
+		}
+	}
+
+	if (ObjectsToFocus.Num() > 0)
+	{
+		GEditor->SyncBrowserToObjects(ObjectsToFocus);
+	}
+}
 
 UObject* FSequencer::GetCurrentAsset() const
 {
@@ -5942,6 +6130,7 @@ void FSequencer::PostUndo(bool bSuccess)
 	}
 
 	NodeTree->SortAllNodesAndDescendants();
+	NodeTree->RequestFilterUpdate();
 
 	OnActivateSequenceEvent.Broadcast(ActiveTemplateIDs.Top());
 }
@@ -6508,16 +6697,13 @@ void FSequencer::SynchronizeExternalSelectionWithSequencerSelection()
 	TSet<AActor*> SelectedSequencerActors;
 	TSet<UActorComponent*> SelectedSequencerComponents;
 
-	TSet<TWeakViewModelPtr<IOutlinerExtension>> Items = ViewModel->GetSelection()->GetNodesWithSelectedKeysOrSections();
-	Items.Append(ViewModel->GetSelection()->Outliner.GetSelected());
-
 	const FName ControlRigEditModeModeName("EditMode.ControlRig");
 	const bool bHACK_ControlRigEditMode = GLevelEditorModeTools().GetActiveMode(ControlRigEditModeModeName) != nullptr;
 
-	for ( TWeakViewModelPtr<IOutlinerExtension> WeakItem : Items)
+	for (TWeakViewModelPtr<IOutlinerExtension> WeakOutlinerItem : ViewModel->GetSelection()->Outliner.GetSelected())
 	{
-		FViewModelPtr SelectedItem = WeakItem.Pin();
-		if (!SelectedItem)
+		FViewModelPtr OutlinerItem = WeakOutlinerItem.Pin();
+		if (!OutlinerItem)
 		{
 			continue;
 		}
@@ -6525,8 +6711,8 @@ void FSequencer::SynchronizeExternalSelectionWithSequencerSelection()
 		//HACK for DHI, if we have an active control rig then one is selected so don't find a parent actor or compomonent to select	
 		//but if we do select the actor/compoent directly we still select it.
 		TViewModelPtr<IObjectBindingExtension> ObjectBinding = bHACK_ControlRigEditMode
-			? CastViewModel<IObjectBindingExtension>(SelectedItem)
-			: SelectedItem->FindAncestorOfType<IObjectBindingExtension>(true);
+			? CastViewModel<IObjectBindingExtension>(OutlinerItem)
+			: OutlinerItem->FindAncestorOfType<IObjectBindingExtension>(true);
 
 		// If the closest node is an object node, try to get the actor/component nodes from it.
 	if (ObjectBinding)
@@ -6928,51 +7114,34 @@ void FSequencer::OnNodePathChanged(const FString& OldPath, const FString& NewPat
 		// Find any solo/muted nodes with a path that is a child of the renamed node, and rename their paths as well
 		FString PathPrefix = OldPath + '.';
 
-		TArray<FString> PathsToRename;
-		for (const FString& NodePath : MovieScene->GetSoloNodes())
+		auto RenamePathsInArray = [this, &NewPath, &PathPrefix](TArray<FString>& InArray)
 		{
-			if (NodePath.StartsWith(PathPrefix) && NodePath != NewPath)
+			TArray<FString> PathsToRename;
+			for (const FString& NodePath : InArray)
 			{
-				PathsToRename.Add(NodePath);
-			}
-		}
-
-		for (const FString& NodePath : PathsToRename)
-		{
-			FString NewNodePath = NodePath;
-			if (NewNodePath.RemoveFromStart(PathPrefix))
-			{
-				NewNodePath = NewPath + '.' + NewNodePath;
-				if (NodeTree->GetNodeAtPath(NewNodePath))
+				if (NodePath.StartsWith(PathPrefix) && NodePath != NewPath)
 				{
-					MovieScene->GetSoloNodes().Remove(NodePath);
-					MovieScene->GetSoloNodes().Add(NewNodePath);
+					PathsToRename.Add(NodePath);
 				}
 			}
-		}
 
-		PathsToRename.Empty();
-		for (const FString& NodePath : MovieScene->GetMuteNodes())
-		{
-			if (NodePath.StartsWith(PathPrefix) && NodePath != NewPath)
+			for (const FString& NodePath : PathsToRename)
 			{
-				PathsToRename.Add(NodePath);
-			}
-		}
-
-		for (const FString& NodePath : PathsToRename)
-		{
-			FString NewNodePath = NodePath;
-			if (NewNodePath.RemoveFromStart(PathPrefix))
-			{
-				NewNodePath = NewPath + '.' + NewNodePath;
-				if (NodeTree->GetNodeAtPath(NewNodePath))
+				FString NewNodePath = NodePath;
+				if (NewNodePath.RemoveFromStart(PathPrefix))
 				{
-					MovieScene->GetMuteNodes().Remove(NodePath);
-					MovieScene->GetMuteNodes().Add(NewNodePath);
+					NewNodePath = NewPath + '.' + NewNodePath;
+					if (NodeTree->GetNodeAtPath(NewNodePath))
+					{
+						InArray.Remove(NodePath);
+						InArray.Add(NewNodePath);
+					}
 				}
 			}
-		}
+		};
+
+		RenamePathsInArray(MovieScene->GetSoloNodes());
+		RenamePathsInArray(MovieScene->GetMuteNodes());
 	}
 }
 
@@ -6985,10 +7154,14 @@ void FSequencer::OnSelectedNodesOnlyChanged()
 
 void FSequencer::OnTimeDisplayFormatChanged()
 {
-	TSharedPtr<FFrameNumberInterface> FrameNumberInterface = StaticCastSharedPtr<FFrameNumberInterface>(GetNumericTypeInterface().ToSharedPtr());
-	if (FrameNumberInterface.IsValid())
+	using namespace UE::Sequencer;
+
+	for (TSharedRef<FSequencerNumericTypeInterface> Interface : GetNumericTypeInterfaces())
 	{
-		FrameNumberInterface->DisplayFormatChanged();
+		if (Interface->Interface->GetOnSettingChanged() != nullptr)
+		{
+			Interface->Interface->GetOnSettingChanged()->Broadcast();
+		}
 	}
 }
 
@@ -8260,9 +8433,9 @@ void FSequencer::CopySelectedTracks(TArray<TSharedPtr<FViewModel>>& TrackNodes, 
 	}
 }
 
-void FSequencer::CopySelectedFolders(const TArray<UMovieSceneFolder*>& Folders, FString& ExportedText)
+void FSequencer::CopySelectedFolders(const TArray<UMovieSceneFolder*>& Folders, FString& FoldersExportedText, FString& TracksExportedText, FString& ObjectExportedText)
 {
-	FSequencerUtilities::CopyFolders(Folders, ExportedText);
+	FSequencerUtilities::CopyFolders(AsShared(), Folders, FoldersExportedText, TracksExportedText, ObjectExportedText);
 
 	// Make sure to clear the clipboard for the keys
 	GClipboardStack.Empty();
@@ -8310,18 +8483,36 @@ bool FSequencer::DoPaste(bool bClearSelection)
 	}
 	if (EnumHasAnyFlags(PasteSupport, ESequencerPasteSupport::ObjectBindings)) 
 	{
-		bAnythingPasted |= PasteObjectBindings(TextToImport, ParentFolder, PastedFolders, PasteErrors, bClearSelection);
+		EPasteResult PasteObjectBindingsResult = PasteObjectBindings(TextToImport, ParentFolder, PastedFolders, PasteErrors, bClearSelection);
+		if (PasteObjectBindingsResult == EPasteResult::Cancelled)
+		{
+			return false;
+		}
+
+		bAnythingPasted |= PasteObjectBindingsResult == EPasteResult::Success;
 	}
 	if (EnumHasAnyFlags(PasteSupport, ESequencerPasteSupport::Tracks)) 
 	{
-		bAnythingPasted |= PasteTracks(TextToImport, ParentFolder, PastedFolders, PasteErrors, bClearSelection);
+		EPasteResult PasteTracksResult = PasteTracks(TextToImport, ParentFolder, PastedFolders, PasteErrors, bClearSelection);
+		if (PasteTracksResult == EPasteResult::Cancelled)
+		{
+			return false;
+		}
+
+		bAnythingPasted |= PasteTracksResult == EPasteResult::Success;
 	}
 
 	if (!bAnythingPasted)
 	{
 		if (EnumHasAnyFlags(PasteSupport, ESequencerPasteSupport::Sections))
 		{
-			bAnythingPasted |= PasteSections(TextToImport, PasteErrors);
+			EPasteResult PasteSectionsResult = PasteSections(TextToImport, PasteErrors);
+			if (PasteSectionsResult == EPasteResult::Cancelled)
+			{
+				return false;
+			}
+
+			bAnythingPasted |= PasteSectionsResult == EPasteResult::Success;
 		}
 	}
 
@@ -8337,7 +8528,7 @@ bool FSequencer::DoPaste(bool bClearSelection)
 	return bAnythingPasted;
 }
 
-bool FSequencer::PasteObjectBindings(const FString& TextToImport, UMovieSceneFolder* InParentFolder, const TArray<UMovieSceneFolder*>& InFolders, TArray<FNotificationInfo>& PasteErrors, bool bClearSelection)
+FSequencer::EPasteResult FSequencer::PasteObjectBindings(const FString& TextToImport, UMovieSceneFolder* InParentFolder, const TArray<UMovieSceneFolder*>& InFolders, TArray<FNotificationInfo>& PasteErrors, bool bClearSelection)
 {
 	using namespace UE::Sequencer;
 
@@ -8350,6 +8541,8 @@ bool FSequencer::PasteObjectBindings(const FString& TextToImport, UMovieSceneFol
 		}
 	}
 
+	UWorld* World = GCurrentLevelEditingViewportClient ? GCurrentLevelEditingViewportClient->GetWorld() : nullptr;
+
 	bool bDuplicateExistingActors = false;
 	TArray<FString> ObjectNames = FSequencerUtilities::GetPasteBindingsObjectNames(AsShared(), TextToImport);
 
@@ -8361,12 +8554,6 @@ bool FSequencer::PasteObjectBindings(const FString& TextToImport, UMovieSceneFol
 	{
 		FMovieScenePossessable& Possessable = MovieScene->GetPossessable(Index);
 
-		UObject* ResolutionContext = FSequencerUtilities::FindResolutionContext(AsShared()
-			, *MovieScene->GetTypedOuter<UMovieSceneSequence>()
-			, *MovieScene
-			, Possessable.GetParent()
-			, GetPlaybackContext());
-
 		FGuid ThisGuid = Possessable.GetGuid();
 
 		for (TWeakObjectPtr<> WeakObject : FindBoundObjects(ThisGuid, GetFocusedTemplateID()))
@@ -8375,7 +8562,7 @@ bool FSequencer::PasteObjectBindings(const FString& TextToImport, UMovieSceneFol
 			{
 				AActor* Actor = Cast<AActor>(WeakObject.Get());
 
-				if (Actor && ObjectNames.Contains(Actor->GetPathName(ResolutionContext)))
+				if (Actor && ObjectNames.Contains(Actor->GetPathName(World)))
 				{
 					FText DuplicateActorsMsg = FText::Format(LOCTEXT("DuplicateActorsForPastedBinding", "Attempting to paste a binding that is already bound to {0}.\nShould the existing actor be duplicated for the pasted binding?"), FText::FromString(Actor->GetActorLabel()));
 
@@ -8392,7 +8579,7 @@ bool FSequencer::PasteObjectBindings(const FString& TextToImport, UMovieSceneFol
 						break;
 
 					case EAppReturnType::Cancel:
-						return false;
+						return EPasteResult::Cancelled;
 					}
 					bWasPrompted = true;				
 					break;
@@ -8402,10 +8589,14 @@ bool FSequencer::PasteObjectBindings(const FString& TextToImport, UMovieSceneFol
 	}
 
 	TArray<FMovieSceneBindingProxy> OutBindings;
-	return FSequencerUtilities::PasteBindings(TextToImport, AsShared(), FMovieScenePasteBindingsParams(TargetBindings, InParentFolder, InFolders, bDuplicateExistingActors), OutBindings, PasteErrors);
+	if (FSequencerUtilities::PasteBindings(TextToImport, AsShared(), FMovieScenePasteBindingsParams(TargetBindings, InParentFolder, InFolders, bDuplicateExistingActors), OutBindings, PasteErrors))
+	{
+		return EPasteResult::Success;
+	}
+	return EPasteResult::Failure;
 }
 
-bool FSequencer::PasteTracks(const FString& TextToImport, UMovieSceneFolder* InParentFolder, const TArray<UMovieSceneFolder*>& InFolders, TArray<FNotificationInfo>& PasteErrors, bool bClearSelection)
+FSequencer::EPasteResult FSequencer::PasteTracks(const FString& TextToImport, UMovieSceneFolder* InParentFolder, const TArray<UMovieSceneFolder*>& InFolders, TArray<FNotificationInfo>& PasteErrors, bool bClearSelection)
 {
 	using namespace UE::Sequencer;
 
@@ -8421,15 +8612,16 @@ bool FSequencer::PasteTracks(const FString& TextToImport, UMovieSceneFolder* InP
 	TArray<UMovieSceneTrack*> OutTracks;
 	bool bSuccess = FSequencerUtilities::PasteTracks(TextToImport, FMovieScenePasteTracksParams(GetFocusedMovieSceneSequence(), TargetBindings, InParentFolder, InFolders), OutTracks, PasteErrors);
 
-	if(bSuccess)
+	if (bSuccess)
 	{
 		NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemAdded);
+		return EPasteResult::Success;
 	}
 	
-	return bSuccess;
+	return EPasteResult::Failure;
 }
 
-bool FSequencer::PasteSections(const FString& TextToImport, TArray<FNotificationInfo>& PasteErrors)
+FSequencer::EPasteResult FSequencer::PasteSections(const FString& TextToImport, TArray<FNotificationInfo>& PasteErrors)
 {
 	using namespace UE::Sequencer;
 
@@ -8479,7 +8671,7 @@ bool FSequencer::PasteSections(const FString& TextToImport, TArray<FNotification
 	{
 		FNotificationInfo Info(LOCTEXT("PasteSections_NoSelectedTracks", "Can't paste section. No selected tracks to paste sections onto"));
 		PasteErrors.Add(Info);
-		return false;
+		return EPasteResult::Failure;
 	}
 
 	TArray<UMovieSceneTrack*> Tracks;
@@ -8535,7 +8727,7 @@ bool FSequencer::PasteSections(const FString& TextToImport, TArray<FNotification
 	TArray<UMovieSceneSection*> NewSections;
 	if (!FSequencerUtilities::PasteSections(TextToImport, FMovieScenePasteSectionsParams(Tracks, TrackRowIndices, GetLocalTime().Time), NewSections, PasteErrors))
 	{
-		return false;
+		return EPasteResult::Failure;
 	}
 
 	FSectionModelStorageExtension* SectionModelStorage = ViewModel->GetRootModel()->CastDynamic<FSectionModelStorageExtension>();
@@ -8559,7 +8751,7 @@ bool FSequencer::PasteSections(const FString& TextToImport, TArray<FNotification
 
 	NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemAdded);
 
-	return true;
+	return EPasteResult::Success;
 }
 
 bool FSequencer::CanPaste(const FString& TextToImport)
@@ -9487,7 +9679,7 @@ void FSequencer::Pause()
 	SetPlaybackStatus(EMovieScenePlayerStatus::Stopped);
 
 	// When stopping a sequence, we always evaluate a non-empty range if possible. This ensures accurate paused motion blur effects.
-	if (Settings->GetIsSnapEnabled())
+	if (Settings->GetForceWholeFrames())
 	{
 		FQualifiedFrameTime LocalTime          = GetUnwarpedLocalTime();
 		FFrameRate          FocusedDisplayRate = GetFocusedDisplayRate();
@@ -9904,6 +10096,7 @@ void FSequencer::OnSetKeyTimeTextCommitted(const FText& InText, ETextCommit::Typ
 		NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::TrackValueChanged);
 	}
 }
+
 
 bool FSequencer::CanRekey() const
 {
@@ -10356,11 +10549,6 @@ void GatherTracksAndObjectsToCopy(TSharedRef<UE::Sequencer::FViewModel> Node, TA
 	else if (FFolderModel* FolderNode = Node->CastThis<FFolderModel>())
 	{
 		FoldersToCopy.Add(FolderNode->GetFolder());
-
-		for (TSharedPtr<FViewModel> ChildNode : FolderNode->GetChildren())
-		{
-			GatherTracksAndObjectsToCopy(ChildNode.ToSharedRef(), TracksToCopy, ObjectsToCopy, FoldersToCopy);
-		}
 	}
 }
 
@@ -10410,7 +10598,7 @@ void FSequencer::CopySelection()
 
 		if (FoldersToCopy.Num())
 		{
-			CopySelectedFolders(FoldersToCopy, FoldersExportedText);
+			CopySelectedFolders(FoldersToCopy, FoldersExportedText, ObjectsExportedText, TracksExportedText);
 		}
 
 		FString ExportedText;
@@ -10530,6 +10718,7 @@ void FSequencer::CopySelectedKeys()
 	TSharedRef<FMovieSceneClipboard> Clipboard = MakeShareable( new FMovieSceneClipboard(Builder.Commit(TOptional<FFrameNumber>())) );
 	
 	Clipboard->GetEnvironment().TickResolution = GetFocusedTickResolution();
+	Clipboard->GetEnvironment().TimeTransform = GetFocusedMovieSceneSequenceTransform().LinearTransform;
 
 	if (Clipboard->GetKeyTrackGroups().Num())
 	{
@@ -10693,7 +10882,9 @@ void FSequencer::RebindPossessableReferences()
 		}
 
 		TArray<UObject*, TInlineAllocator<1>>& References = AllObjects.FindOrAdd(Possessable.GetGuid());
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		TArrayView<TWeakObjectPtr<>> BoundObjects = State.FindBoundObjects(Possessable.GetGuid(), GetFocusedTemplateID(), GetSharedPlaybackState());
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		for (TWeakObjectPtr<> WeakObj : BoundObjects)
 		{
 			if (UObject* Obj = WeakObj.Get())
@@ -10711,7 +10902,16 @@ void FSequencer::RebindPossessableReferences()
 			FocusedSequence->UnbindPossessableObjects(Pair.Key);
 			for (UObject* Object : Pair.Value)
 			{
-				FocusedSequence->BindPossessableObject(Pair.Key, *Object, PlaybackContext);
+				UObject* BindingContext = PlaybackContext;
+
+				// Find this object's parent object, if it has one.
+				UObject* ParentObject = FocusedSequence->GetParentObject(Object);
+				if (ParentObject)
+				{
+					BindingContext = ParentObject;
+				}
+
+				FocusedSequence->BindPossessableObject(Pair.Key, *Object, BindingContext);
 			}
 		}
 	}
@@ -10888,6 +11088,12 @@ void FSequencer::BindCommands()
 		FIsActionChecked::CreateLambda([this] { return Settings->GetRestoreOriginalViewportOnCameraCutUnlock(); }) );
 
 	SequencerCommandBindings->MapAction(
+		Commands.TogglePreviewCameraCutsInSimulate,
+		FExecuteAction::CreateLambda([this] { TracksSettings->SetPreviewCameraCutsInSimulate(!TracksSettings->GetPreviewCameraCutsInSimulate()); }),
+		FCanExecuteAction::CreateLambda([] { return true; }),
+		FIsActionChecked::CreateLambda([this] { return TracksSettings->GetPreviewCameraCutsInSimulate(); }) );
+
+	SequencerCommandBindings->MapAction(
 		Commands.ToggleExpandCollapseNodes,
 		FExecuteAction::CreateSP(this, &FSequencer::ToggleExpandCollapseNodes));
 
@@ -10972,6 +11178,20 @@ void FSequencer::BindCommands()
 			if (SpawnRegister->CanConvertToPossessable(ObjectBindingNode->GetObjectGuid(), GetFocusedTemplateID(), GetSharedPlaybackState()))
 			{
 				return true;
+			}
+		}
+		return false;
+	};
+
+	auto CanBrowseToObject = [this] {
+		for (TViewModelPtr<FSectionModel> SectionModel : ViewModel->GetSelection()->TrackArea.Filter<FSectionModel>())
+		{
+			if (UMovieSceneSection* Section = SectionModel->GetSection())
+			{
+				if (UObject* ObjectToFocus = Section->GetSourceObject())
+				{
+					return true;
+				}
 			}
 		}
 		return false;
@@ -11102,6 +11322,11 @@ void FSequencer::BindCommands()
 		FExecuteAction::CreateSP( this, &FSequencer::FindInContentBrowser ) );
 
 	SequencerCommandBindings->MapAction(
+		Commands.BrowseToObject,
+		FExecuteAction::CreateSP( this, &FSequencer::BrowseToObject),
+		FCanExecuteAction::CreateLambda(CanBrowseToObject));
+
+	SequencerCommandBindings->MapAction(
 		Commands.ToggleLayerBars,
 		FExecuteAction::CreateLambda( [this]{
 			Settings->SetShowLayerBars( !Settings->GetShowLayerBars() );
@@ -11138,11 +11363,27 @@ void FSequencer::BindCommands()
 	SequencerCommandBindings->MapAction(
 		Commands.ChangeTimeDisplayFormat,
 		FExecuteAction::CreateLambda( [this]{
-			EFrameNumberDisplayFormats NextFormat = (EFrameNumberDisplayFormats)((uint8)Settings->GetTimeDisplayFormat() + 1);
-			if (NextFormat == EFrameNumberDisplayFormats::MAX_Count)
+			
+			const UEnum* FrameNumberDisplayEnum = StaticEnum<EFrameNumberDisplayFormats>();
+			check(FrameNumberDisplayEnum);
+
+			uint8 NextIndex = (uint8)Settings->GetTimeDisplayFormat() + 1;
+			if (NextIndex >= FrameNumberDisplayEnum->NumEnums() - 1)
 			{
-				NextFormat = EFrameNumberDisplayFormats::NonDropFrameTimecode;
+				NextIndex = 0;
 			}
+
+			while (FrameNumberDisplayEnum->HasMetaData(TEXT("Hidden"), NextIndex))
+			{
+				NextIndex++;
+
+				if (NextIndex >= FrameNumberDisplayEnum->NumEnums() - 1)
+				{
+					NextIndex = 0;
+				}
+			}
+
+			EFrameNumberDisplayFormats NextFormat = (EFrameNumberDisplayFormats)(NextIndex);
 
 			// If the next framerate in the list is drop format timecode and we're not in a play rate that supports drop format timecode,
 			// then we will skip over it.
@@ -11172,28 +11413,16 @@ void FSequencer::BindCommands()
 		FIsActionChecked::CreateLambda( [this]{ return Settings->GetIsSnapEnabled(); } ) );
 
 	SequencerCommandBindings->MapAction(
-		Commands.ToggleSnapKeyTimesToInterval,
-		FExecuteAction::CreateLambda( [this]{ Settings->SetSnapKeyTimesToInterval( !Settings->GetSnapKeyTimesToInterval() ); } ),
+		Commands.ToggleSnapKeyTimesToElements,
+		FExecuteAction::CreateLambda( [this]{ Settings->SetSnapKeyTimesToElements( !Settings->GetSnapKeyTimesToElements() ); } ),
 		FCanExecuteAction::CreateLambda( []{ return true; } ),
-		FIsActionChecked::CreateLambda( [this]{ return Settings->GetSnapKeyTimesToInterval(); } ) );
+		FIsActionChecked::CreateLambda( [this]{ return Settings->GetSnapKeyTimesToElements(); } ) );
 
 	SequencerCommandBindings->MapAction(
-		Commands.ToggleSnapKeyTimesToKeys,
-		FExecuteAction::CreateLambda( [this]{ Settings->SetSnapKeyTimesToKeys( !Settings->GetSnapKeyTimesToKeys() ); } ),
+		Commands.ToggleSnapSectionTimesToElements,
+		FExecuteAction::CreateLambda( [this]{ Settings->SetSnapSectionTimesToElements( !Settings->GetSnapSectionTimesToElements() ); } ),
 		FCanExecuteAction::CreateLambda( []{ return true; } ),
-		FIsActionChecked::CreateLambda( [this]{ return Settings->GetSnapKeyTimesToKeys(); } ) );
-
-	SequencerCommandBindings->MapAction(
-		Commands.ToggleSnapSectionTimesToInterval,
-		FExecuteAction::CreateLambda( [this]{ Settings->SetSnapSectionTimesToInterval( !Settings->GetSnapSectionTimesToInterval() ); } ),
-		FCanExecuteAction::CreateLambda( []{ return true; } ),
-		FIsActionChecked::CreateLambda( [this]{ return Settings->GetSnapSectionTimesToInterval(); } ) );
-
-	SequencerCommandBindings->MapAction(
-		Commands.ToggleSnapSectionTimesToSections,
-		FExecuteAction::CreateLambda( [this]{ Settings->SetSnapSectionTimesToSections( !Settings->GetSnapSectionTimesToSections() ); } ),
-		FCanExecuteAction::CreateLambda( []{ return true; } ),
-		FIsActionChecked::CreateLambda( [this]{ return Settings->GetSnapSectionTimesToSections(); } ) );
+		FIsActionChecked::CreateLambda( [this]{ return Settings->GetSnapSectionTimesToElements(); } ) );
 
 	SequencerCommandBindings->MapAction(
 		Commands.ToggleSnapKeysAndSectionsToPlayRange,
@@ -11220,12 +11449,6 @@ void FSequencer::BindCommands()
 		FIsActionChecked::CreateLambda( [this]{ return Settings->GetSnapPlayTimeToMarkers(); } ) );
 
 	SequencerCommandBindings->MapAction(
-		Commands.ToggleSnapPlayTimeToInterval,
-		FExecuteAction::CreateLambda( [this]{ Settings->SetSnapPlayTimeToInterval( !Settings->GetSnapPlayTimeToInterval() ); } ),
-		FCanExecuteAction::CreateLambda( []{ return true; } ),
-		FIsActionChecked::CreateLambda( [this]{ return Settings->GetSnapPlayTimeToInterval(); } ) );
-
-	SequencerCommandBindings->MapAction(
 		Commands.ToggleSnapPlayTimeToPressedKey,
 		FExecuteAction::CreateLambda( [this]{ Settings->SetSnapPlayTimeToPressedKey( !Settings->GetSnapPlayTimeToPressedKey() ); } ),
 		FCanExecuteAction::CreateLambda( []{ return true; } ),
@@ -11242,6 +11465,12 @@ void FSequencer::BindCommands()
 		FExecuteAction::CreateLambda( [this]{ Settings->SetSnapCurveValueToInterval( !Settings->GetSnapCurveValueToInterval() ); } ),
 		FCanExecuteAction::CreateLambda( []{ return true; } ),
 		FIsActionChecked::CreateLambda( [this]{ return Settings->GetSnapCurveValueToInterval(); } ) );
+
+	SequencerCommandBindings->MapAction(
+		Commands.ToggleForceWholeFrames,
+		FExecuteAction::CreateLambda([this] { Settings->SetForceWholeFrames(!Settings->GetForceWholeFrames()); }),
+		FCanExecuteAction::CreateLambda([] { return true; }),
+		FIsActionChecked::CreateLambda([this] { return Settings->GetForceWholeFrames(); }));
 
 	SequencerCommandBindings->MapAction(
 		Commands.ToggleShowCurveEditor,
@@ -11371,24 +11600,6 @@ void FSequencer::BindCommands()
 	);
 
 	SequencerCommandBindings->MapAction(
-		FGenericCommands::Get().Cut,
-		FExecuteAction::CreateSP(this, &FSequencer::CutSelection),
-		FCanExecuteAction::CreateLambda(CanCutOrCopy)
-	);
-
-	SequencerCommandBindings->MapAction(
-		FGenericCommands::Get().Copy,
-		FExecuteAction::CreateSP(this, &FSequencer::CopySelection),
-		FCanExecuteAction::CreateLambda(CanCutOrCopy)
-	);
-
-	SequencerCommandBindings->MapAction(
-		FGenericCommands::Get().Duplicate,
-		FExecuteAction::CreateSP(this, &FSequencer::DuplicateSelection),
-		FCanExecuteAction::CreateLambda(CanDuplicate)
-	);
-
-	SequencerCommandBindings->MapAction(
 		Commands.TogglePlaybackRangeLocked,
 		FExecuteAction::CreateSP( this, &FSequencer::TogglePlaybackRangeLocked ),
 		FCanExecuteAction::CreateLambda( [this] { return GetFocusedMovieSceneSequence() != nullptr;	} ),
@@ -11441,12 +11652,6 @@ void FSequencer::BindCommands()
 		FExecuteAction::CreateLambda( [this]{
 			const bool bNewValue = !Settings->ShouldEvaluateSubSequencesInIsolation();
 			Settings->SetEvaluateSubSequencesInIsolation( bNewValue );
-
-			FMovieSceneSequenceID NewOverrideRoot = bNewValue ? ActiveTemplateIDs.Top() : MovieSceneSequenceID::Root;
-			UMovieSceneEntitySystemLinker* Linker = RootTemplateInstance.GetEntitySystemLinker();
-			RootTemplateInstance.FindInstance(MovieSceneSequenceID::Root)->OverrideRootSequence(NewOverrideRoot);
-
-			ForceEvaluate();
 		} ),
 		FCanExecuteAction::CreateLambda( [this]{ return true; } ),
 		FIsActionChecked::CreateLambda( [this]{ return Settings->ShouldEvaluateSubSequencesInIsolation(); } ) );
@@ -11523,9 +11728,6 @@ void FSequencer::BindCommands()
 		Commands.SnapToFrame,
 		FExecuteAction::CreateSP(this, &FSequencer::SnapToFrame),
 		FCanExecuteAction::CreateSP(this, &FSequencer::CanSnapToFrame));
-	SequencerCommandBindings->MapAction(
-		Commands.DeleteKeys,
-		FExecuteAction::CreateSP(this, &FSequencer::DeleteSelectedKeys));
 
 	SequencerCommandBindings->MapAction(
 		Commands.TogglePilotCamera,
@@ -11537,6 +11739,24 @@ void FSequencer::BindCommands()
 	*SequencerSharedBindings = *SequencerCommandBindings;
 
 	// Sequencer-only bindings
+	SequencerCommandBindings->MapAction(
+		FGenericCommands::Get().Cut,
+		FExecuteAction::CreateSP(this, &FSequencer::CutSelection),
+		FCanExecuteAction::CreateLambda(CanCutOrCopy)
+	);
+
+	SequencerCommandBindings->MapAction(
+		FGenericCommands::Get().Copy,
+		FExecuteAction::CreateSP(this, &FSequencer::CopySelection),
+		FCanExecuteAction::CreateLambda(CanCutOrCopy)
+	);
+
+	SequencerCommandBindings->MapAction(
+		FGenericCommands::Get().Duplicate,
+		FExecuteAction::CreateSP(this, &FSequencer::DuplicateSelection),
+		FCanExecuteAction::CreateLambda(CanDuplicate)
+	);
+
 	SequencerCommandBindings->MapAction(
 		FGenericCommands::Get().Delete,
 		FExecuteAction::CreateSP( this, &FSequencer::DeleteSelectedItems ),
@@ -11752,7 +11972,32 @@ void FSequencer::BindCommands()
 
 	SequencerCommandBindings->MapAction(
 		Commands.ToggleSidebarDrawerDock,
-		FExecuteAction::CreateSP( this, &FSequencer::ToggleSidebarDrawerDocked));
+		FExecuteAction::CreateSP(this, &FSequencer::ToggleSidebarDrawerDocked));
+
+	SequencerCommandBindings->MapAction(
+		Commands.AlignSelectionToPlayhead,
+		FExecuteAction::CreateSP(this, &FSequencer::AlignSelectionToPlayhead),
+		FCanExecuteAction::CreateSP(this, &FSequencer::CanAlignSelectionToPlayhead));
+
+	SequencerCommandBindings->MapAction(
+		Commands.ToggleTrackSelectionPin,
+		FExecuteAction::CreateSP(this, &FSequencer::ToggleTrackSelectionPin));
+
+	SequencerCommandBindings->MapAction(
+		Commands.ToggleTrackSelectionLock,
+		FExecuteAction::CreateSP(this, &FSequencer::ToggleTrackSelectionLock));
+
+	SequencerCommandBindings->MapAction(
+		Commands.ToggleTrackSelectionDeactive,
+		FExecuteAction::CreateSP(this, &FSequencer::ToggleTrackSelectionDeactive));
+
+	SequencerCommandBindings->MapAction(
+		Commands.ToggleTrackSelectionMute,
+		FExecuteAction::CreateSP(this, &FSequencer::ToggleTrackSelectionMute));
+
+	SequencerCommandBindings->MapAction(
+		Commands.ToggleTrackSelectionSolo,
+		FExecuteAction::CreateSP(this, &FSequencer::ToggleTrackSelectionSolo));
 
 	// If this sequencer supports a curve editor, let's add bindings for it.
 	FCurveEditorExtension* CurveEditorExtension = ViewModel->CastDynamic<FCurveEditorExtension>();
@@ -11805,32 +12050,59 @@ void FSequencer::BuildAddTrackMenu(class FMenuBuilder& MenuBuilder)
 		MenuBuilder.AddMenuEntry(
 			LOCTEXT("LoadRecording", "Load Recorded Data"),
 			LOCTEXT("LoadRecordingDataTooltip", "Load in saved data from a previous recording."),
-			FSlateIcon(FAppStyle::GetAppStyleSetName(), "ContentBrowser.AssetTreeFolderOpen"),
+			FSlateIcon(FAppStyle::GetAppStyleSetName(), TEXT("ContentBrowser.AssetTreeFolderOpen")),
 			FUIAction(FExecuteAction::CreateRaw(this, &FSequencer::OnLoadRecordedData)));
 	}
 
 	MenuBuilder.AddMenuEntry(
-		LOCTEXT( "AddFolder", "Add Folder" ),
-		LOCTEXT( "AddFolderToolTip", "Adds a new folder." ),
-		FSlateIcon( FAppStyle::GetAppStyleSetName(), "ContentBrowser.AssetTreeFolderOpen" ),
-		FUIAction( FExecuteAction::CreateRaw( this, &FSequencer::AddFolder ) ) );
+		LOCTEXT("AddFolder", "Add Folder"),
+		LOCTEXT("AddFolderToolTip", "Adds a new folder track."),
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), TEXT("ContentBrowser.AssetTreeFolderOpen")),
+		FUIAction(FExecuteAction::CreateRaw(this, &FSequencer::AddFolder)));
 
-	for (int32 i = 0; i < TrackEditors.Num(); ++i)
+	TArray<TSharedPtr<ISequencerTrackEditor>> SortedAndFilteredTrackEditors = TrackEditors;
+
+	// Filter unsupported
+	for (int32 Index = SortedAndFilteredTrackEditors.Num()-1; Index >= 0; --Index)
 	{
-		if (TrackEditors[i]->SupportsSequence(GetFocusedMovieSceneSequence()))
+		if (!SortedAndFilteredTrackEditors[Index]->SupportsSequence(GetFocusedMovieSceneSequence()))
 		{
-			TrackEditors[i]->BuildAddTrackMenu(MenuBuilder);
+			SortedAndFilteredTrackEditors.RemoveAtSwap(Index, 1, EAllowShrinking::No);
 		}
+	}
+
+	// Sort by name
+	SortedAndFilteredTrackEditors.Sort([](const TSharedPtr<ISequencerTrackEditor>& InA, const TSharedPtr<ISequencerTrackEditor>& InB)
+		{
+			return InA->GetDisplayName().CompareTo(InB->GetDisplayName()) < 0;
+		});
+
+	for (TSharedPtr<ISequencerTrackEditor> TrackEditor : SortedAndFilteredTrackEditors)
+	{
+		TrackEditor->BuildPinnedAddTrackMenu(MenuBuilder);
+	}
+
+	MenuBuilder.AddMenuSeparator(NAME_None);
+
+	for (const TSharedPtr<ISequencerTrackEditor>& TrackEditor : SortedAndFilteredTrackEditors)
+	{
+		TrackEditor->BuildAddTrackMenu(MenuBuilder);
 	}
 }
 
-void FSequencer::BuildAddObjectBindingsMenu(class FMenuBuilder& MenuBuilder)
+void FSequencer::BuildAddObjectBindingsMenu(FMenuBuilder& MenuBuilder)
 {
-	for (int32 i = 0; i < ObjectBindings.Num(); ++i)
-	{
-		if (ObjectBindings[i]->SupportsSequence(GetFocusedMovieSceneSequence()))
+	TArray<TSharedPtr<ISequencerEditorObjectBinding>> SortedObjectBindings = ObjectBindings;
+	SortedObjectBindings.Sort([](const TSharedPtr<ISequencerEditorObjectBinding>& InA, const TSharedPtr<ISequencerEditorObjectBinding>& InB) -> bool
 		{
-			ObjectBindings[i]->BuildSequencerAddMenu(MenuBuilder);
+			return InA->GetDisplayName().CompareTo(InB->GetDisplayName()) < 0;
+		});
+
+	for (const TSharedPtr<ISequencerEditorObjectBinding>& ObjectBinding : SortedObjectBindings)
+	{
+		if (ObjectBinding->SupportsSequence(GetFocusedMovieSceneSequence()))
+		{
+			ObjectBinding->BuildSequencerAddMenu(MenuBuilder);
 		}
 	}
 }
@@ -11967,6 +12239,35 @@ void FSequencer::BuildAddSelectedToNodeGroupMenu(FMenuBuilder& MenuBuilder)
 			}
 		}
 	}
+}
+
+void FSequencer::BuildSortMenu(FMenuBuilder& MenuBuilder)
+{
+	MenuBuilder.AddMenuEntry(
+		LOCTEXT("SortByStartTimeAscending", "Start Time Ascending"),
+		LOCTEXT("SortByStartTimeAscendingTooltip", "Sort the selected tracks by start time of the first layer bar ascending"),
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), TEXT("Profiler.Misc.SortAscending")),
+		FUIAction(FExecuteAction::CreateSP(this, &FSequencer::SortSelectedOutlinerItems, false, false)));
+
+	MenuBuilder.AddMenuEntry(
+		LOCTEXT("SortByStartTimeDescending", "Start Time Descending"),
+		LOCTEXT("SortByStartTimeDescendingTooltip", "Sort the selected tracks by start time of the first layer bar descending"),
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), TEXT("Profiler.Misc.SortDescending")),
+		FUIAction(FExecuteAction::CreateSP(this, &FSequencer::SortSelectedOutlinerItems, false, true)));
+
+	MenuBuilder.AddMenuSeparator();
+
+	MenuBuilder.AddMenuEntry(
+		LOCTEXT("SortBySelectionAscending", "Selection Order Ascending"),
+		LOCTEXT("SortBySelectionAscendingTooltip", "Sort the selected tracks by the order selected ascending"),
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), TEXT("Profiler.Misc.SortAscending")),
+		FUIAction(FExecuteAction::CreateSP(this, &FSequencer::SortSelectedOutlinerItems, true, false)));
+
+	MenuBuilder.AddMenuEntry(
+		LOCTEXT("SortBySelectionDescending", "Selection Order Descending"),
+		LOCTEXT("SortBySelectionDescendingTooltip", "Sort the selected tracks by the order selected descending"),
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), TEXT("Profiler.Misc.SortDescending")),
+		FUIAction(FExecuteAction::CreateSP(this, &FSequencer::SortSelectedOutlinerItems, true, true)));
 }
 
 void FSequencer::UpdateTimeBases()
@@ -12405,6 +12706,254 @@ TSharedRef<ISequencerTrackFilters> FSequencer::GetFilterInterface() const
 TSharedRef<FSequencerFilterBar> FSequencer::GetFilterBar() const
 {
 	return FilterBar.ToSharedRef();
+}
+
+EVisibility FSequencer::GetPlayRateComboVisibility() const
+{
+	using namespace UE::Sequencer;
+
+	TViewModelPtr<IClockExtension> ClockExtension = GetViewModel()->GetRootSequenceModel().ImplicitCast();
+	if (!ClockExtension || ClockExtension->ShouldShowPlayRateCombo(AsShared()))
+	{
+		return EVisibility::Visible;
+	}
+	return EVisibility::Collapsed;
+}
+
+void FSequencer::SortSelectedOutlinerItems(const bool bInSortBySelectOrder, const bool bInDescending)
+{
+	using namespace UE::Sequencer;
+
+	const TSharedPtr<FSequencerSelection> SequencerSelection = ViewModel->GetSelection();
+	if (!SequencerSelection.IsValid())
+	{
+		return;
+	}
+
+	TArray<TViewModelPtr<IOutlinerExtension>> OutlinerItems;
+	for (const TViewModelPtr<IOutlinerExtension> Item : SequencerSelection->Outliner)
+	{
+		OutlinerItems.Add(Item);
+	}
+
+	SequencerHelpers::SortOutlinerItems(*this, OutlinerItems, bInSortBySelectOrder, bInDescending);
+}
+
+bool FSequencer::CanAlignSelectionToPlayhead() const
+{
+	return FSequencerSelectionAlignmentUtils::CanAlignSelection(*this);
+}
+
+void FSequencer::AlignSelectionToPlayhead() const
+{
+	FSequencerSelectionAlignmentUtils::AlignSelectionToPlayhead(*this);
+}
+
+void FSequencer::ToggleTrackSelectionPin()
+{
+	using namespace UE::Sequencer;
+
+	FOutlinerSelection& OutlinerSelection = GetSelection().Outliner;
+
+	const bool bAllSame = Algo::AllOf(OutlinerSelection, [](const FViewModelPtr& InSelection)
+		{
+			for (const TViewModelPtr<IPinnableExtension>& Extension : InSelection->GetDescendantsOfType<IPinnableExtension>(true))
+			{
+				if (Extension.IsValid() && Extension->IsPinned())
+				{
+					return true;
+				}
+			}
+			return false;
+		});
+
+	const bool bNewState = !bAllSame;
+
+	bool bAnyChanged = false;
+
+	for (const TViewModelPtr<IOutlinerExtension>& OutlinerItem : OutlinerSelection)
+	{
+		for (const TViewModelPtr<IPinnableExtension>& Extension : OutlinerItem.AsModel()->GetDescendantsOfType<IPinnableExtension>(true))
+		{
+			if (Extension->IsPinned() != bNewState)
+			{
+				Extension->SetPinned(bNewState);
+				NodeTree->SavePinnedState(*Extension.AsModel(), bNewState);
+				bAnyChanged = true;
+			}
+		}
+	}
+
+	if (bAnyChanged)
+	{
+		RefreshTree();
+	}
+}
+
+void FSequencer::ToggleTrackSelectionLock()
+{
+	using namespace UE::Sequencer;
+
+	FOutlinerSelection& OutlinerSelection = GetSelection().Outliner;
+
+	const bool bAllSame = Algo::AllOf(OutlinerSelection, [](const FViewModelPtr& InSelection)
+		{
+			for (const TViewModelPtr<ILockableExtension>& Extension : InSelection->GetDescendantsOfType<ILockableExtension>(true))
+			{
+				if (Extension.IsValid() && Extension->GetLockState() != ELockableLockState::None)
+				{
+					return true;
+				}
+			}
+			return false;
+		});
+
+	const bool bNewState = !bAllSame;
+
+	bool bAnyChanged = false;
+
+	for (const TViewModelPtr<IOutlinerExtension>& OutlinerItem : OutlinerSelection)
+	{
+		for (const TViewModelPtr<ILockableExtension>& Extension : OutlinerItem.AsModel()->GetDescendantsOfType<ILockableExtension>(true))
+        {
+			const bool bThisState = Extension->GetLockState() == ELockableLockState::Locked;
+			if (bThisState != bNewState)
+			{
+				Extension->SetIsLocked(bNewState);
+				bAnyChanged = true;
+			}
+        }
+	}
+
+	if (bAnyChanged)
+	{
+		RefreshTree();
+	}
+}
+
+void FSequencer::ToggleTrackSelectionDeactive()
+{
+	using namespace UE::Sequencer;
+
+	FOutlinerSelection& OutlinerSelection = GetSelection().Outliner;
+
+	const bool bAllSame = Algo::AllOf(OutlinerSelection, [](const FViewModelPtr& InSelection)
+		{
+			for (const TViewModelPtr<IDeactivatableExtension>& Extension : InSelection->GetDescendantsOfType<IDeactivatableExtension>(true))
+			{
+				if (Extension.IsValid() && Extension->IsDeactivated())
+				{
+					return true;
+				}
+			}
+			return false;
+		});
+
+	const bool bNewState = !bAllSame;
+
+	bool bAnyChanged = false;
+
+	for (const TViewModelPtr<IOutlinerExtension>& OutlinerItem : OutlinerSelection)
+	{
+		for (const TViewModelPtr<IDeactivatableExtension>& Extension : OutlinerItem.AsModel()->GetDescendantsOfType<IDeactivatableExtension>(true))
+		{
+			if (Extension->IsDeactivated() != bNewState)
+			{
+				Extension->SetIsDeactivated(bNewState);
+				bAnyChanged = true;
+			}
+		}
+	}
+
+	if (bAnyChanged)
+	{
+		RefreshTree();
+	}
+}
+
+void FSequencer::ToggleTrackSelectionMute()
+{
+	using namespace UE::Sequencer;
+
+	FOutlinerSelection& OutlinerSelection = GetSelection().Outliner;
+
+	const bool bAllSame = Algo::AllOf(OutlinerSelection, [](const FViewModelPtr& InSelection)
+		{
+			for (const TViewModelPtr<IMutableExtension>& Extension : InSelection->GetDescendantsOfType<IMutableExtension>(true))
+			{
+				if (Extension.IsValid() && Extension->IsMuted())
+				{
+					return true;
+				}
+			}
+			return false;
+		});
+
+	const bool bNewState = !bAllSame;
+
+	bool bAnyChanged = false;
+
+	for (const TViewModelPtr<IOutlinerExtension>& OutlinerItem : OutlinerSelection)
+	{
+		for (const TViewModelPtr<IMutableExtension>& Extension : OutlinerItem.AsModel()->GetDescendantsOfType<IMutableExtension>(true))
+		{
+			if (Extension->IsMuted() != bNewState)
+			{
+				Extension->SetIsMuted(bNewState);
+				bAnyChanged = true;
+			}
+		}
+	}
+
+	if (bAnyChanged)
+	{
+		RefreshTree();
+	}
+}
+
+void FSequencer::ToggleTrackSelectionSolo()
+{
+	using namespace UE::Sequencer;
+
+	FOutlinerSelection& OutlinerSelection = GetSelection().Outliner;
+
+	const bool bAllSame = Algo::AllOf(OutlinerSelection, [](const FViewModelPtr& InSelection)
+		{
+			for (const TViewModelPtr<ISoloableExtension>& Extension : InSelection->GetDescendantsOfType<ISoloableExtension>(true))
+			{
+				if (Extension.IsValid() && Extension->IsSolo())
+				{
+					return true;
+				}
+			}
+			return false;
+		});
+
+	const bool bNewState = !bAllSame;
+
+	bool bAnyChanged = false;
+
+	for (const TViewModelPtr<IOutlinerExtension>& OutlinerItem : OutlinerSelection)
+	{
+		for (const TViewModelPtr<ISoloableExtension>& Extension : OutlinerItem.AsModel()->GetDescendantsOfType<ISoloableExtension>(true))
+		{
+			if (Extension->IsSolo() != bNewState)
+			{
+				Extension->SetIsSoloed(bNewState);
+				bAnyChanged = true;
+			}
+		}
+	}
+
+	if (bAnyChanged)
+	{
+		RefreshTree();
+	}
+}
+
+TSharedPtr<UE::Sequencer::SOutlinerView> FSequencer::GetOutlinerViewWidget() const
+{
+	return SequencerWidget->GetTreeView();
 }
 
 #undef LOCTEXT_NAMESPACE

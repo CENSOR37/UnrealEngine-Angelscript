@@ -19,6 +19,7 @@ struct FEdGraphEditAction;
 namespace UE::Cameras
 {
 
+class IGameplayCamerasLiveEditManager;
 class FStandardToolkitLayout;
 class SCameraRigAssetEditor;
 enum class ECameraRigAssetEditorMode;
@@ -49,7 +50,10 @@ public:
 	void BuildToolbarMenu(UToolMenu* ToolbarMenu);
 	void BindCommands(TSharedRef<FUICommandList> CommandList);
 
-	FSimpleMulticastDelegate& OnCameraRigBuildStatusDirtied() { return CameraRigBuildStatusDirtied; }
+	void SetLiveEditManager(TSharedPtr<IGameplayCamerasLiveEditManager> InLiveEditManager);
+
+	ECameraRigAssetEditorMode GetCameraRigEditorMode() const;
+	bool IsCameraRigEditorMode(ECameraRigAssetEditorMode InEditorMode) const;
 
 protected:
 
@@ -63,7 +67,6 @@ protected:
 protected:
 
 	void SetCameraRigEditorMode(ECameraRigAssetEditorMode InEditorMode);
-	bool IsCameraRigEditorMode(ECameraRigAssetEditorMode InEditorMode) const;
 
 private:
 
@@ -94,8 +97,8 @@ private:
 	/** Toolbox widget */
 	TSharedPtr<SObjectTreeGraphToolbox> ToolboxWidget;
 
-	/** A multicast delegate that is invoked when the camera rig asset is dirtied */
-	FSimpleMulticastDelegate CameraRigBuildStatusDirtied;
+	/** Live editing manager */
+	TSharedPtr<IGameplayCamerasLiveEditManager> LiveEditManager;
 };
 
 }  // namespace UE::Cameras

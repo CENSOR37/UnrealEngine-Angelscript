@@ -5,9 +5,11 @@
 #include "TedsAssetDataStructs.h"
 
 #include "AssetRegistry/AssetData.h"
+#include "AssetViewTypes.h" 
 #include "Containers/UnrealString.h"
 #include "Containers/VersePath.h"
 #include "Elements/Common/TypedElementCommonTypes.h"
+#include "Elements/Common/TypedElementMapKey.h"
 #include "Elements/Interfaces/TypedElementQueryStorageInterfaces.h"
 #include "Internationalization/Text.h"
 #include "Templates/SharedPointer.h"
@@ -25,27 +27,11 @@ struct FAssetPathColumn_Experimental : public FEditorDataStorageColumn
 };
 
 USTRUCT()
-struct FParentAssetPathColumn_Experimental : public FEditorDataStorageColumn
+struct FFolderTypeColumn_Experimental : public FEditorDataStorageColumn
 {
 	GENERATED_BODY()
 	
-	UE::Editor::DataStorage::RowHandle ParentRow;
-};
-
-USTRUCT()
-struct FChildrenAssetPathColumn_Experimental : public FEditorDataStorageColumn
-{
-	GENERATED_BODY()
-	
-	TSet<UE::Editor::DataStorage::RowHandle> ChildrenRows;
-};
-
-USTRUCT()
-struct FAssetsInPathColumn_Experimental : public FEditorDataStorageColumn
-{
-	GENERATED_BODY()
-	
-	TSet<UE::Editor::DataStorage::RowHandle> AssetsRow;
+	EFolderType FolderType;
 };
 
 USTRUCT()
@@ -55,22 +41,6 @@ struct FAssetDataColumn_Experimental : public FEditorDataStorageColumn
 	
 	UPROPERTY()
 	FAssetData AssetData;
-};
-
-USTRUCT()
-struct FUnresolvedParentAssetPathColumn_Experimental : public FEditorDataStorageColumn
-{
-	GENERATED_BODY()
-	
-	UE::Editor::DataStorage::IndexHash Hash;
-};
-
-USTRUCT()
-struct FUnresolvedAssetsInPathColumn_Experimental : public FEditorDataStorageColumn
-{
-	GENERATED_BODY()
-	
-	UE::Editor::DataStorage::IndexHash Hash;
 };
 
 // Tag to identify assets
@@ -87,6 +57,13 @@ struct FPrivateAssetTag final : public FEditorDataStorageTag
 	GENERATED_BODY()
 };
 
+// Tag to identify assets with epic internal visibility
+USTRUCT(meta = (DisplayName = "Epic Internal Asset"))
+struct FEpicInternalAssetTag final : public FEditorDataStorageTag
+{
+	GENERATED_BODY()
+};
+
 // Tag to identify assets with public visibility
 USTRUCT(meta = (DisplayName = "Public Asset"))
 struct FPublicAssetTag final : public FEditorDataStorageTag
@@ -95,7 +72,7 @@ struct FPublicAssetTag final : public FEditorDataStorageTag
 };
 
 // Column to store the type of an asset
-USTRUCT(meta = (DisplayName = "Type Path"))
+USTRUCT(meta = (DisplayName = "Type"))
 struct FAssetClassColumn final : public FEditorDataStorageColumn
 {
 	GENERATED_BODY()
@@ -166,10 +143,12 @@ struct FItemTextAttributeColumn_Experimental : public FItemAttributeBaseColumn_E
 	FText Value;
 };
 
-USTRUCT()
+USTRUCT(meta=(EditorDataStorage_DynamicColumnTemplate))
 struct FItemStringAttributeColumn_Experimental : public FItemAttributeBaseColumn_Experimental
 {
 	GENERATED_BODY()
+
+	struct EditorDataStorage_DynamicColumnTemplate{};
 
 	UPROPERTY()
 	FString Value;

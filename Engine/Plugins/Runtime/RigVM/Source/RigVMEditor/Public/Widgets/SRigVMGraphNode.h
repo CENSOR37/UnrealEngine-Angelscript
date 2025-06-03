@@ -9,6 +9,7 @@
 #include "Widgets/Text/STextBlock.h"
 #include "RigVMModel/RigVMPin.h"
 #include "RigVMBlueprint.h"
+#include "Overrides/SOverrideStatusWidget.h"
 
 class URigVMEdGraphNode;
 class STableViewBase;
@@ -33,7 +34,7 @@ public:
 	virtual TSharedRef<SWidget> CreateTitleWidget(TSharedPtr<SNodeTitle> InNodeTitle) override;
 
 	virtual void EndUserInteraction() const override;
-	virtual void MoveTo(const FVector2D& NewPosition, FNodeSet& NodeFilter, bool bMarkDirty = true) override;
+	virtual void MoveTo(const FVector2f& NewPosition, FNodeSet& NodeFilter, bool bMarkDirty = true) override;
 	virtual void AddPin( const TSharedRef<SGraphPin>& PinToAdd ) override;
 	virtual void CreateStandardPinWidget(UEdGraphPin* CurPin) override;
 	virtual void SetDefaultTitleAreaWidget(TSharedRef<SOverlay> DefaultTitleAreaWidget) override
@@ -45,9 +46,9 @@ public:
 	virtual FReply OnMouseButtonDoubleClick(const FGeometry& InMyGeometry, const FPointerEvent& InMouseEvent) override;
 
 	virtual TSharedRef<SWidget> CreateNodeContentArea() override;
-	virtual void GetOverlayBrushes(bool bSelected, const FVector2D WidgetSize, TArray<FOverlayBrushInfo>& Brushes) const override;
+	virtual void GetOverlayBrushes(bool bSelected, const FVector2f& WidgetSize, TArray<FOverlayBrushInfo>& Brushes) const override;
 	virtual void GetNodeInfoPopups(FNodeInfoContext* Context, TArray<FGraphInformationPopupInfo>& Popups) const override;
-	virtual TArray<FOverlayWidgetInfo> GetOverlayWidgets(bool bSelected, const FVector2D& WidgetSize) const override;
+	virtual TArray<FOverlayWidgetInfo> GetOverlayWidgets(bool bSelected, const FVector2f& WidgetSize) const override;
 
 	virtual void RefreshErrorInfo() override;
 	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
@@ -58,6 +59,8 @@ public:
 	void UpdateCompactNode();
 
 	void CreateAddPinButton();
+
+	void CreateWorkflowWidgets();
 
 	/** Callback function executed when Add pin button is clicked */
 	virtual FReply OnAddPin() override;
@@ -74,7 +77,6 @@ protected:
 	FText GetPinLabel(TWeakPtr<SGraphPin> GraphPin) const;
 
 	virtual TOptional<FSlateColor> GetHighlightColor(const SGraphPin* InGraphPin) const override;
-	virtual TOptional<const FSlateBrush*> GetPinBorder(const SGraphPin* InGraphPin) const override;
 	FSlateColor GetVariableLabelTextColor(TWeakObjectPtr<URigVMFunctionReferenceNode> FunctionReferenceNode, FName InVariableName) const;
 	FText GetVariableLabelTooltipText(TWeakObjectPtr<URigVMBlueprint> InBlueprint, FName InVariableName) const;
 
@@ -87,6 +89,8 @@ protected:
 	FText GetInstructionCountText() const;
 	FText GetInstructionDurationText() const;
 
+	TSharedRef<SWidget> OnOverrideWidgetMenu() const;
+
 protected:
 
 	int32 GetNodeTopologyVersion() const;
@@ -95,8 +99,9 @@ protected:
 	FReply OnExpanderArrowClicked(int32 InPinInfoIndex);
 	void HandleModifiedEvent(ERigVMGraphNotifType InNotifType, URigVMGraph* InGraph, UObject* InSubject);
 	virtual void UpdatePinTreeView();
-	bool HasUserProvidedValue(const SGraphPin* InGraphPin) const;
+	ERigVMNodeDefaultValueOverrideState::Type GetPinDefaultValueOverrideState() const;
 	bool IsCategoryPin(const SGraphPin* InGraphPin) const;
+	EOverrideWidgetStatus::Type GetOverrideStatus() const;
 
 	/** Cached widget title area */
 	TSharedPtr<SOverlay> TitleAreaWidget;
@@ -106,6 +111,7 @@ protected:
 	TSharedPtr<SImage> VisualDebugIndicatorWidget;
 	TSharedPtr<STextBlock> InstructionCountTextBlockWidget;
 	TSharedPtr<STextBlock> InstructionDurationTextBlockWidget;
+	TSharedPtr<SOverrideStatusWidget> OverrideStatusWidget; 
 
 	static const FSlateBrush* CachedImg_CR_Pin_Connected;
 	static const FSlateBrush* CachedImg_CR_Pin_Disconnected;

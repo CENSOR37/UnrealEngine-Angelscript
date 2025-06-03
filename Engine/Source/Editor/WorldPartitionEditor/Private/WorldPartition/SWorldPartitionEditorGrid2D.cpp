@@ -47,6 +47,7 @@
 #include "WorldPartition/WorldPartitionMiniMapVolume.h"
 #include "WorldPartition/WorldPartitionSubsystem.h"
 #include "HAL/PlatformApplicationMisc.h"
+#include "Misc/AxisDisplayInfo.h"
 
 #include "IAssetViewport.h"
 #include "Kismet2/DebuggerCommands.h"
@@ -246,6 +247,7 @@ void SWorldPartitionEditorGrid2D::FEditorCommands::RegisterCommands()
 	UI_COMMAND(ShowMiniMap, "Minimap", "Show the minimap texture.", EUserInterfaceActionType::ToggleButton, FInputChord());
 	UI_COMMAND(ShowCoords, "Coordinates", "Show grid cell coordinates, you might need to zoom closer to see them.", EUserInterfaceActionType::ToggleButton, FInputChord());
 	UI_COMMAND(ShowMouseCoords, "Mouse Coordinates", "Show mouse world coordinates.", EUserInterfaceActionType::ToggleButton, FInputChord());
+	UI_COMMAND(ShowLoadingRegions, "Loading Regions", "Show loading regions.", EUserInterfaceActionType::ToggleButton, FInputChord());
 
 	UI_COMMAND(FocusSelection, "Focus Selection", "Focus Selection.", EUserInterfaceActionType::ToggleButton, FInputChord());
 	UI_COMMAND(FocusLoadedRegions, "Focus Loaded Regions", "Focus Loaded Regions.", EUserInterfaceActionType::ToggleButton, FInputChord());
@@ -406,6 +408,7 @@ TSharedRef<SWidget> SWorldPartitionEditorGrid2D::SToolBar::GenerateShowMenu() co
 	Section.AddMenuEntry(Commands.ShowMiniMap);
 	Section.AddMenuEntry(Commands.ShowCoords);
 	Section.AddMenuEntry(Commands.ShowMouseCoords);
+	Section.AddMenuEntry(Commands.ShowLoadingRegions);
 
 	return UToolMenus::Get()->GenerateWidget(MenuName, FToolMenuContext(CommandList));
 }
@@ -439,6 +442,7 @@ SWorldPartitionEditorGrid2D::SWorldPartitionEditorGrid2D()
 	, bShowActors(false)
 	, bShowHLODActors(false)
 	, bShowGrid(true)
+	, bShowLoadingRegions(true)
 	, bShowMiniMap(true)
 	, bShowMouseCoords(false)
 	, bFollowPlayerInPIE(false)
@@ -619,6 +623,7 @@ void SWorldPartitionEditorGrid2D::BindCommands()
 	CommandList->MapAction(Commands.ShowMiniMap, FExecuteAction::CreateLambda([this]() { bShowMiniMap = !bShowMiniMap; }), FCanExecuteAction(), FIsActionChecked::CreateLambda([this]() { return bShowMiniMap; }));
 	CommandList->MapAction(Commands.ShowCoords, FExecuteAction::CreateLambda([this]() { GetMutableDefault<UWorldPartitionEditorPerProjectUserSettings>()->SetShowCellCoords(!GetMutableDefault<UWorldPartitionEditorPerProjectUserSettings>()->GetShowCellCoords()); }), FCanExecuteAction(), FIsActionChecked::CreateLambda([this]() { return GetMutableDefault<UWorldPartitionEditorPerProjectUserSettings>()->GetShowCellCoords(); }), FIsActionButtonVisible::CreateLambda([this]() { return (GetWorldPartition() && GetWorldPartition()->IsStreamingEnabled()); }));
 	CommandList->MapAction(Commands.ShowMouseCoords, FExecuteAction::CreateLambda([this]() { bShowMouseCoords = !bShowMouseCoords; }), FCanExecuteAction(), FIsActionChecked::CreateLambda([this]() { return bShowMouseCoords; }));
+	CommandList->MapAction(Commands.ShowLoadingRegions, FExecuteAction::CreateLambda([this]() { bShowLoadingRegions = !bShowLoadingRegions; }), FCanExecuteAction(), FIsActionChecked::CreateLambda([this]() { return bShowLoadingRegions; }));
 
 	// Quick Actions
 	CommandList->MapAction(Commands.FocusSelection, FExecuteAction::CreateSP(this, &SWorldPartitionEditorGrid2D::FocusSelection), FCanExecuteAction::CreateLambda(CanFocusSelection));
@@ -1162,7 +1167,7 @@ int32 SWorldPartitionEditorGrid2D::PaintGrid(const FGeometry& AllottedGeometry, 
 		LinePoints[0] = FVector2D(ScreenWorldOrigin.X, ScreenRect.Min.Y);
 		LinePoints[1] = FVector2D(ScreenWorldOrigin.X, ScreenRect.Max.Y);
 
-		FLinearColor YAxisColor = FLinearColor::Green;
+		FLinearColor YAxisColor = AxisDisplayInfo::GetAxisColor(EAxisList::Y);
 		YAxisColor.A = 0.4f;
 		
 		FSlateDrawElement::MakeLines(
@@ -1183,7 +1188,7 @@ int32 SWorldPartitionEditorGrid2D::PaintGrid(const FGeometry& AllottedGeometry, 
 		LinePoints[0] = FVector2D(ScreenRect.Min.X, ScreenWorldOrigin.Y);
 		LinePoints[1] = FVector2D(ScreenRect.Max.X, ScreenWorldOrigin.Y);
 
-		FLinearColor XAxisColor = FLinearColor::Red;
+		FLinearColor XAxisColor = AxisDisplayInfo::GetAxisColor(EAxisList::X);
 		XAxisColor.A = 0.4f;
 		
 		FSlateDrawElement::MakeLines(
@@ -1479,7 +1484,7 @@ uint32 SWorldPartitionEditorGrid2D::PaintActors(const FGeometry& AllottedGeometr
 		}
 	};
 
-	if (ShownLoaderInterfaces.Num())
+	if (bShowLoadingRegions && ShownLoaderInterfaces.Num())
 	{
 		TArray<FVector2D> LinePoints;
 		LinePoints.SetNum(5);
@@ -2081,34 +2086,6 @@ int32 SWorldPartitionEditorGrid2D::PaintMinimap(const FGeometry& AllottedGeometr
 				ESlateDrawEffect::None,
 				USlateThemeManager::Get().GetColor(EStyleColor::Black)
 			);
-		}
-
-		if (Texture2D->IsCurrentlyVirtualTextured())
-		{
-			FVirtualTexture2DResource* VTResource = static_cast<FVirtualTexture2DResource*>(Texture2D->GetResource());
-			const FVector2D ViewportSize = AllottedGeometry.GetLocalSize();
-			const FVector2D ScreenSpaceSize = MinimapBounds.GetSize();
-			const FVector2D ViewportPosition = MinimapBounds.Min;
-
-			FBox2D UVRegion = WorldMiniMapBrush.GetUVRegion();
-			const FVector2D UV0 = UVRegion.Min;
-			const FVector2D UV1 = UVRegion.Max;
-
-			const ERHIFeatureLevel::Type InFeatureLevel = GMaxRHIFeatureLevel;
-			const int32 MipLevel = -1;
-
-			UE::RenderCommandPipe::FSyncScope SyncScope;
-
-			ENQUEUE_RENDER_COMMAND(MakeTilesResident)(
-				[InFeatureLevel, VTResource, ScreenSpaceSize, ViewportPosition, ViewportSize, UV0, UV1, MipLevel](FRHICommandListImmediate& RHICmdList)
-			{
-				// AcquireAllocatedVT() must happen on render thread
-				IAllocatedVirtualTexture* AllocatedVT = VTResource->AcquireAllocatedVT();
-
-				IRendererModule& RenderModule = GetRendererModule();
-				RenderModule.RequestVirtualTextureTiles(AllocatedVT, ScreenSpaceSize, ViewportPosition, ViewportSize, UV0, UV1, MipLevel);
-				RenderModule.LoadPendingVirtualTextureTiles(RHICmdList, InFeatureLevel);
-			});
 		}
 	}
 

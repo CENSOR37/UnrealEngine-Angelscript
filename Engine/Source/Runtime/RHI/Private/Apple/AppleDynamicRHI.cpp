@@ -142,8 +142,7 @@ static IDynamicRHIModule* LoadDynamicRHIModule(ERHIFeatureLevel::Type& Requested
 	}
 
 	ComputeRequestedFeatureLevel(Options, RequestedFeatureLevel);
-
-	FApp::SetGraphicsRHI(TEXT("Metal"));
+	
 	DynamicRHIModule = &FModuleManager::LoadModuleChecked<IDynamicRHIModule>(TEXT("MetalRHI"));
 
 	return DynamicRHIModule;
@@ -163,6 +162,11 @@ FDynamicRHI* PlatformCreateDynamicRHI()
 	if (nullptr != (DynamicRHIModule = LoadDynamicRHIModule(RequestedFeatureLevel)))
 	{
 		DynamicRHI = DynamicRHIModule->CreateRHI(RequestedFeatureLevel);
+
+		// The Feature Level is known after creating the RHI
+		FString FeatureLevelName;
+		GetFeatureLevelName(GMaxRHIFeatureLevel, FeatureLevelName);
+		FApp::SetGraphicsRHI(FString::Printf(TEXT("Metal (%s)"), *FeatureLevelName));
 	}
 
 	return DynamicRHI;

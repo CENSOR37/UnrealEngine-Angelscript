@@ -62,15 +62,7 @@ namespace HarmonixMetasound
 		static constexpr float kTinyTempoSpeed = 0.0001f;
 	};
 
-	class FMidiClockStateNode : public FNodeFacade
-	{
-	public:
-		FMidiClockStateNode(const FNodeInitData& InInitData)
-			: FNodeFacade(InInitData.InstanceName, InInitData.InstanceID, TFacadeOperatorClass<FMidiClockStateOperator>())
-		{}
-		virtual ~FMidiClockStateNode() = default;
-	};
-
+	using FMidiClockStateNode = Metasound::TNodeFacade<FMidiClockStateOperator>;
 	METASOUND_REGISTER_NODE(FMidiClockStateNode)
 		
 	const FNodeClassMetadata& FMidiClockStateOperator::GetNodeInfo()
@@ -134,7 +126,7 @@ namespace HarmonixMetasound
 		const FMidiClockStateNode& TheNode = static_cast<const FMidiClockStateNode&>(InParams.Node);
 
 		const FInputVertexInterfaceData& InputData = InParams.InputData;
-		FMidiClockReadRef InMidiClock = InputData.GetOrConstructDataReadReference<FMidiClock>(METASOUND_GET_PARAM_NAME(Inputs::MidiClock), InParams.OperatorSettings);
+		FMidiClockReadRef InMidiClock = InputData.GetOrCreateDefaultDataReadReference<FMidiClock>(METASOUND_GET_PARAM_NAME(Inputs::MidiClock), InParams.OperatorSettings);
 		FBoolReadRef InEnabled        = InputData.GetOrCreateDefaultDataReadReference<bool>(METASOUND_GET_PARAM_NAME(Inputs::Enable), InParams.OperatorSettings);
 
 		return MakeUnique<FMidiClockStateOperator>(InParams, InEnabled, InMidiClock);
@@ -215,12 +207,12 @@ namespace HarmonixMetasound
 		const int32 NextTick = MidiClockInPin->GetNextMidiTickToProcess();
 
 		bool HasTempoSpeedOrTimeSigChange = false;
-		if (MidiClockInPin->HasTempoChangesInBlock())
+		if (MidiClockInPin->GetTempoAtEndOfBlock() != *CurrentTempoOutPin)
 		{
 			HasTempoSpeedOrTimeSigChange = true;
 			*CurrentTempoOutPin = FMath::Max(kTinyTempoSpeed, MidiClockInPin->GetTempoAtEndOfBlock());
 		}
-		if (MidiClockInPin->HasSpeedChangesInBlock())
+		if (MidiClockInPin->GetSpeedAtEndOfBlock() != *CurrentSpeedOutPin)
 		{
 			HasTempoSpeedOrTimeSigChange = true;
 			*CurrentSpeedOutPin = FMath::Max(kTinyTempoSpeed, MidiClockInPin->GetSpeedAtEndOfBlock());

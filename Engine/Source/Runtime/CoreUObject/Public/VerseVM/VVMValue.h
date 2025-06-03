@@ -4,6 +4,7 @@
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 
+#include "Containers/StringFwd.h"
 #include "CoreTypes.h"
 #include "Misc/AssertionMacros.h"
 #include "Templates/TypeCompatibleBytes.h"
@@ -15,6 +16,7 @@ class UObject;
 
 namespace Verse
 {
+enum class EValueStringFormat;
 struct FPlaceholder;
 struct VCell;
 struct VContext;
@@ -24,8 +26,14 @@ struct FAccessContext;
 struct FAllocationContext;
 struct VPlaceholder;
 struct VSuspension;
-struct FCellFormatter;
 struct FOpResult;
+
+enum class ECompares : uint8
+{
+	Neq,
+	Eq,
+	RuntimeError,
+};
 
 struct VValue
 {
@@ -85,17 +93,22 @@ struct VValue
 	// Note: This is what you want if you want a deep equality check.
 	// This will return true if left and/or right are placeholders.
 	template <typename HandlePlaceholderFunction>
-	static bool Equal(FAllocationContext Context, VValue Left, VValue Right, HandlePlaceholderFunction HandlePlaceholder);
+	static ECompares Equal(FAllocationContext Context, VValue Left, VValue Right, HandlePlaceholderFunction HandlePlaceholder);
 
 	// This may return a placeholder which is suspended upon as a FOpResult::Block result would be.
 	static VValue Melt(FAllocationContext Context, VValue Value);
-	static VValue Freeze(FAllocationContext Context, VValue Value);
+	static FOpResult Freeze(FAllocationContext Context, VValue Value);
 
 	static VValue Decode(uint64 EncodedBits)
 	{
 		VValue Result;
 		Result.EncodedBits = EncodedBits;
 		return Result;
+	}
+
+	uint64 Encode() const
+	{
+		return EncodedBits;
 	}
 
 	VValue(VPlaceholder&) = delete;
@@ -107,7 +120,7 @@ struct VValue
 		return Result;
 	}
 
-	const VValue Follow() const;
+	VValue Follow() const;
 	// This assumes we're a placeholder, does Follow(), and assumes we don't point
 	// (even transitively) to a concrete value. So we must be a placeholder and the
 	// placeholder we point at (transitively) isn't resolved.
@@ -161,7 +174,7 @@ struct VValue
 	template <typename ObjectType>
 	ObjectType* DynamicCast() const;
 
-	bool IsUObject() const { return (EncodedBits & NonCellTagMask) == UObjectTag; }
+	bool IsUObject() const { return (EncodedBits & UObjectTagMask) == UObjectTag; }
 	UObject* AsUObject() const
 	{
 		checkSlow(IsUObject());
@@ -206,8 +219,8 @@ struct VValue
 
 	void EnqueueSuspension(FAccessContext Context, VSuspension& Suspension);
 
-	FString ToString(FAllocationContext Context, const FCellFormatter& Formatter) const;
-	void ToString(FStringBuilderBase& Builder, FAllocationContext Context, const FCellFormatter& Formatter) const;
+	COREUOBJECT_API void AppendToString(FUtf8StringBuilderBase& Builder, FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth = 0) const;
+	COREUOBJECT_API FUtf8String ToString(FAllocationContext Context, EValueStringFormat Format, uint32 RecursionDepth = 0) const;
 
 	static VValue Char(uint8 V)
 	{
@@ -295,12 +308,12 @@ public:
 	// 0b0000... Cell
 	// 0b0001... Placeholder
 	// 0b0010... Root
-	// 0b0011... UObject
+	// 0bX011... UObject
 	// 0b0100... char8
 	// 0b0101... char32
 	// 0b0110... unused
 	// 0b0111... unused
-	// 0b1XXX... unused
+	// 0b1XXX... unused (except for 0xb1011)
 
 	// VValue assumes a 48-bit address space for pointers.
 
@@ -316,7 +329,8 @@ public:
 
 	// Non-number related constants
 	static constexpr uint64 NumLowerEncodingBits = 4;
-	static constexpr uint64 NonCellTagMask = NumberTagMask | 0xfull; // Used for Cell, Placeholder, Root, UObject
+	static constexpr uint64 NonCellTagMask = NumberTagMask | 0xfull; // Used for Placeholder, Root
+	static constexpr uint64 UObjectTagMask = NumberTagMask | 0x7ull; // Used for UObject
 	static constexpr uint64 PlaceholderTag = 0x1ull;
 	static constexpr uint64 RootTag = 0x2ull;
 	static constexpr uint64 UObjectTag = 0x3ull;

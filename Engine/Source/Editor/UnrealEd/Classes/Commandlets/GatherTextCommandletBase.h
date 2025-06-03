@@ -10,11 +10,30 @@
 #include "LocalizedAssetUtil.h"
 #include "GatherTextCommandletBase.generated.h"
 
+struct FGatherTextContext
+{
+	enum class EPreferredPathType : uint8
+	{
+		/** Generic "root" path, eg) the root folder of a plugin */
+		Root,
+		/** Content path, eg) the content folder of a plugin */
+		Content,
+	};
+
+	FTopLevelAssetPath CommandletClass;
+	EPreferredPathType PreferredPathType = EPreferredPathType::Root;
+};
+
 struct FGatherTextDelegates
 {
 	/** Delegate called during a localization gather to allow code to inject new gather and exclude paths for the given localization target */
-	DECLARE_MULTICAST_DELEGATE_ThreeParams(FGetAdditionalGatherPaths, const FString& /*InLocalizationTargetName*/, TArray<FString>& /*InOutIncludePathFilters*/, TArray<FString>& /*InOutExcludePathFilters*/);
+	// TODO: Deprecate in favor of GetAdditionalGatherPathsForContext
+	using FGetAdditionalGatherPaths = TMulticastDelegate<void(const FString& InLocalizationTargetName, TArray<FString>& InOutIncludePathFilters, TArray<FString>& InOutExcludePathFilters)>;
 	static UNREALED_API FGetAdditionalGatherPaths GetAdditionalGatherPaths;
+
+	/** Delegate called during a localization gather to allow code to inject new gather and exclude paths for the given localization target (with context) */
+	using FGetAdditionalGatherPathsForContext = TMulticastDelegate<void(const FString& InLocalizationTargetName, const FGatherTextContext& InContext, TArray<FString>& InOutIncludePathFilters, TArray<FString>& InOutExcludePathFilters)>;
+	static UNREALED_API FGetAdditionalGatherPathsForContext GetAdditionalGatherPathsForContext;
 };
 
 /** Performs fuzzy path matching against a set of include and exclude paths */
@@ -33,22 +52,24 @@ public:
 
 	UNREALED_API EPathMatch TestPath(const FString& InPathToTest) const;
 
-private:
-	enum class EPathType : uint8
-	{
-		Include,
-		Exclude,
-	};
-
 	/**
-	* * The algorithm used to test path matches for a fuzzy path. Defaults to FString::MatchesWildcard
-	*/
+	 * The algorithm used to test path matches for a fuzzy path. Defaults to FString::MatchesWildcard
+	 */
 	enum class EPathTestPolicy : uint8
 	{
 		/** Performs the path test with FString::MatchesWildcard. This is the default algorithm to use for fuzzy paths that can't be optimized with FString::StartsWith.*/
 		MatchesWildcard,
 		/** Uses FSTring::StartsWith to perform the path test against this fuzzy path. This is an optimization for fuzzy paths that only contain a single wildcard and the * wildcard only exists at the end of the fuzzy path. */
 		StartsWith
+	};
+
+	static UNREALED_API EPathTestPolicy CalculatePolicyForPath(const FString& InPath);
+
+private:
+	enum class EPathType : uint8
+	{
+		Include,
+		Exclude,
 	};
 
 	struct FFuzzyPath
@@ -64,6 +85,35 @@ private:
 };
 
 /**
+ * Additional options and hooks that can be specified when running the GatherText commandlet embedded within another process
+ * @see UGatherTextCommandlet::Execute
+ */
+struct FGatherTextCommandletEmbeddedContext
+{
+	/** Optional override for the message of the overall localization slow task */
+	TOptional<FText> SlowTaskMessageOverride;
+
+	/** Callback used to perform additional tick tasks during the gather process */
+	TFunction<void()> TickCallback;
+
+	/** Callback used to allow user termination of the gather process */
+	TFunction<bool()> WasAbortRequestedCallback;
+
+	void RunTick() const
+	{
+		if (TickCallback)
+		{
+			TickCallback();
+		}
+	}
+
+	bool ShouldAbort() const
+	{
+		return WasAbortRequestedCallback && WasAbortRequestedCallback();
+	}
+};
+
+/**
  *	UGatherTextCommandletBase: Base class for localization commandlets. Just to force certain behaviors and provide helper functionality. 
  */
 UCLASS(MinimalAPI)
@@ -72,6 +122,7 @@ class UGatherTextCommandletBase : public UCommandlet
 	GENERATED_UCLASS_BODY()
 
 public:
+	UNREALED_API void SetEmbeddedContext(const TSharedPtr<const FGatherTextCommandletEmbeddedContext>& InEmbeddedContext);
 	UNREALED_API virtual void Initialize( const TSharedRef< FLocTextHelper >& InGatherManifestHelper, const TSharedPtr< FLocalizationSCC >& InSourceControlInfo );
 	UNREALED_API virtual void BeginDestroy() override;
 
@@ -104,6 +155,8 @@ protected:
 	void ResolveLocalizationPath(FString& InOutPath);
 
 	static FName GetSplitPlatformNameFromPath_Static(const FString& InPath, const TMap<FName, FString>& InSplitPlatforms);
+
+	TSharedPtr<const FGatherTextCommandletEmbeddedContext> EmbeddedContext;
 
 	TSharedPtr< FLocTextHelper > GatherManifestHelper;
 

@@ -32,10 +32,12 @@
 #include "EditorPrimitivesRendering.h"
 #include "VisualizeTexturePresent.h"
 #include "ScreenSpaceDenoise.h"
+#include "VT/VirtualTextureFeedbackResource.h"
 #include "VT/VirtualTextureSystem.h"
 #include "PostProcess/TemporalAA.h"
 #include "CanvasRender.h"
 #include "RendererOnScreenNotification.h"
+#include "Nanite/NaniteRayTracing.h"
 #include "Lumen/Lumen.h"
 #include "ScenePrivate.h"
 #include "SceneUniformBuffer.h"
@@ -48,6 +50,7 @@
 #include "Rendering/RayTracingGeometryManager.h"
 #include "PathTracing.h"
 #include "LightFunctionAtlas.h"
+#include "SceneRenderBuilder.h"
 
 DEFINE_LOG_CATEGORY(LogRenderer);
 
@@ -63,7 +66,12 @@ IMPLEMENT_MODULE(FRendererModule, Renderer);
 static int32 bFlushRenderTargetsOnWorldCleanup = 1;
 FAutoConsoleVariableRef CVarFlushRenderTargetsOnWorldCleanup(TEXT("r.bFlushRenderTargetsOnWorldCleanup"), bFlushRenderTargetsOnWorldCleanup, TEXT(""));
 
-
+static int32 bBindTileMeshDrawingDummyRenderTarget = 0;
+static FAutoConsoleVariableRef CVarBindTileMeshDrawingDummyRenderTarget(
+	TEXT("r.DrawTileMesh.DummyRT"),
+	bBindTileMeshDrawingDummyRenderTarget,
+	TEXT("Enable binding of a dummy render target for tile mesh drawing to workaround driver bugs.")
+);
 
 void FRendererModule::StartupModule()
 {
@@ -73,12 +81,14 @@ void FRendererModule::StartupModule()
 
 	GScreenSpaceDenoiser = IScreenSpaceDenoiser::GetDefaultDenoiser();
 
-#if RHI_RAYTRACING
-	GRayTracingGeometryManager = new FRayTracingGeometryManager();
-#endif
-
 	FRendererOnScreenNotification::Get();
 	FVirtualTextureSystem::Initialize();
+
+#if RHI_RAYTRACING
+	GRayTracingGeometryManager = new FRayTracingGeometryManager();
+
+	Nanite::GRayTracingManager.Initialize();
+#endif
 
 	StopRenderingThreadDelegate = RegisterStopRenderingThreadDelegate(FStopRenderingThreadDelegate::CreateLambda([this]
 	{
@@ -86,7 +96,7 @@ void FRendererModule::StartupModule()
 			[](FRHICommandListImmediate& RHICmdList)
 		{
 			FRDGBuilder::WaitForAsyncDeleteTask();
-			FSceneRenderer::CleanUp(RHICmdList);
+			FSceneRenderBuilder::WaitForAsyncDeleteTask();
 		});
 	}));
 
@@ -113,13 +123,15 @@ void FRendererModule::ShutdownModule()
 {
 	UnregisterStopRenderingThreadDelegate(StopRenderingThreadDelegate);
 
-	FVirtualTextureSystem::Shutdown();
-	FRendererOnScreenNotification::TearDown();
-
 #if RHI_RAYTRACING
+	Nanite::GRayTracingManager.Shutdown();
+
 	delete GRayTracingGeometryManager;
 	GRayTracingGeometryManager = nullptr;
 #endif
+
+	FVirtualTextureSystem::Shutdown();
+	FRendererOnScreenNotification::TearDown();
 
 	// Free up the memory of the default denoiser. Responsibility of the plugin to free up theirs.
 	delete IScreenSpaceDenoiser::GetDefaultDenoiser();
@@ -167,8 +179,11 @@ END_SHADER_PARAMETER_STRUCT()
 
 FSceneUniformBuffer* FRendererModule::CreateSinglePrimitiveSceneUniformBuffer(FRDGBuilder& GraphBuilder, const FViewInfo& SceneView, FMeshBatch& Mesh)
 {
-	const auto FeatureLevel = SceneView.GetFeatureLevel();
-	
+	return CreateSinglePrimitiveSceneUniformBuffer(GraphBuilder, SceneView.FeatureLevel, Mesh);
+}
+
+FSceneUniformBuffer* FRendererModule::CreateSinglePrimitiveSceneUniformBuffer(FRDGBuilder& GraphBuilder, ERHIFeatureLevel::Type FeatureLevel, FMeshBatch& Mesh)
+{
 	FSceneUniformBuffer& SceneUniforms = *GraphBuilder.AllocObject<FSceneUniformBuffer>();
 
 	if (Mesh.VertexFactory->GetPrimitiveIdStreamIndex(FeatureLevel, EVertexInputStreamType::PositionOnly) >= 0)
@@ -222,7 +237,7 @@ FSceneUniformBuffer* FRendererModule::CreateSinglePrimitiveSceneUniformBuffer(FR
 			FRDGBufferRef LightmapSceneDataBuffer = CreateStructuredBuffer(GraphBuilder, TEXT("LightmapSceneDataBuffer"), TConstArrayView<FVector4f>(LightmapSceneData.Data));
 			FRDGBufferRef InstanceSceneDataBuffer = CreateStructuredBuffer(GraphBuilder, TEXT("InstanceSceneDataBuffer"), TConstArrayView<FVector4f>(InstanceSceneData.Data));
 			FRDGBufferRef InstancePayloadDataBuffer = GSystemTextures.GetDefaultStructuredBuffer(GraphBuilder, sizeof(FVector4f));
-			FRDGBufferRef DummyBufferLight = GSystemTextures.GetDefaultStructuredBuffer(GraphBuilder, sizeof(FLightSceneData));
+			FRDGBufferRef DummyBufferLight = GSystemTextures.GetDefaultByteAddressBuffer(GraphBuilder, sizeof(FLightSceneData));
 
 			FGPUSceneResourceParameters ShaderParameters;
 			ShaderParameters.GPUScenePrimitiveSceneData = GraphBuilder.CreateSRV(PrimitiveSceneDataBuffer);
@@ -230,10 +245,12 @@ FSceneUniformBuffer* FRendererModule::CreateSinglePrimitiveSceneUniformBuffer(FR
 			ShaderParameters.GPUSceneInstancePayloadData = GraphBuilder.CreateSRV(InstancePayloadDataBuffer);
 			ShaderParameters.GPUSceneLightmapData = GraphBuilder.CreateSRV(LightmapSceneDataBuffer);
 			ShaderParameters.GPUSceneLightData = GraphBuilder.CreateSRV(DummyBufferLight);
-			ShaderParameters.InstanceDataSOAStride = 1;
-			ShaderParameters.NumInstances = 1;
-			ShaderParameters.NumScenePrimitives = 1;
-			
+			ShaderParameters.CommonParameters.GPUSceneMaxAllocatedInstanceId = 1;
+			ShaderParameters.CommonParameters.GPUSceneMaxPersistentPrimitiveIndex = 1;
+			ShaderParameters.CommonParameters.GPUSceneInstanceDataTileSizeLog2 = 0;
+			ShaderParameters.CommonParameters.GPUSceneInstanceDataTileSizeMask = 1;
+			ShaderParameters.CommonParameters.GPUSceneInstanceDataTileStride = 0;
+	
 			SceneUniforms.Set(SceneUB::GPUScene, ShaderParameters);
 		}
 	}
@@ -243,7 +260,12 @@ FSceneUniformBuffer* FRendererModule::CreateSinglePrimitiveSceneUniformBuffer(FR
 
 TRDGUniformBufferRef<FBatchedPrimitiveParameters> FRendererModule::CreateSinglePrimitiveUniformView(FRDGBuilder& GraphBuilder, const FViewInfo& SceneView, FMeshBatch& Mesh)
 {
-	check(PlatformGPUSceneUsesUniformBufferView(SceneView.GetShaderPlatform()));
+	return CreateSinglePrimitiveUniformView(GraphBuilder, SceneView.FeatureLevel, SceneView.GetShaderPlatform(), Mesh);
+}
+
+TRDGUniformBufferRef<FBatchedPrimitiveParameters> FRendererModule::CreateSinglePrimitiveUniformView(FRDGBuilder& GraphBuilder, ERHIFeatureLevel::Type FeatureLevel, EShaderPlatform ShaderPlatform, FMeshBatch& Mesh)
+{
+	check(PlatformGPUSceneUsesUniformBufferView(ShaderPlatform));
 
 	FBatchedPrimitiveParameters* BatchedPrimitiveParameters = GraphBuilder.AllocParameters<FBatchedPrimitiveParameters>();
 
@@ -251,11 +273,10 @@ TRDGUniformBufferRef<FBatchedPrimitiveParameters> FRendererModule::CreateSingleP
 	PrimitiveDataBufferDesc.Usage |= EBufferUsageFlags::UniformBuffer;
 	FRDGBufferRef PrimitiveDataBuffer = nullptr;
 	
-	ERHIFeatureLevel::Type FeatureLevel = SceneView.GetFeatureLevel();
 	if (Mesh.VertexFactory->GetPrimitiveIdStreamIndex(FeatureLevel, EVertexInputStreamType::PositionOnly) >= 0)
 	{
 		FMeshBatchElement& MeshElement = Mesh.Elements[0];
-		checkf(Mesh.Elements.Num() == 1, TEXT("Only 1 batch element currently supported by CreateSinglePrimitiveSceneUniformBuffer"));
+		checkf(Mesh.Elements.Num() == 1, TEXT("Only 1 batch element currently supported by CreateSinglePrimitiveUniformView"));
 		checkf(MeshElement.PrimitiveUniformBuffer == nullptr, TEXT("CreateSinglePrimitiveUniformView does not currently support an explicit primitive uniform buffer on vertex factories which manually fetch primitive data.  Use PrimitiveUniformBufferResource instead."));
 
 		if (MeshElement.PrimitiveUniformBufferResource)
@@ -338,33 +359,29 @@ void FRendererModule::DrawTileMesh(FCanvasRenderContext& RenderContext, FMeshPas
 		const auto FeatureLevel = View.GetFeatureLevel();
 		const EShadingPath ShadingPath = GetFeatureLevelShadingPath(FeatureLevel);
 
-		FScene* Scene = nullptr;
-		if (ViewFamily->Scene)
-		{
-			Scene = ViewFamily->Scene->GetRenderScene();
-		}
+		FScene* Scene = ViewFamily->Scene ? ViewFamily->Scene->GetRenderScene() : nullptr;
 
 		Mesh.MaterialRenderProxy->UpdateUniformExpressionCacheIfNeeded(FeatureLevel);
 		FMaterialRenderProxy::UpdateDeferredCachedUniformExpressions();
 
-
 		FRDGBuilder& GraphBuilder = RenderContext.GraphBuilder;
 		
-		FSceneUniformBuffer& SceneUniforms = *CreateSinglePrimitiveSceneUniformBuffer(GraphBuilder, View, Mesh);
+		FSceneUniformBuffer& SceneUniforms = *CreateSinglePrimitiveSceneUniformBuffer(GraphBuilder, FeatureLevel, Mesh);
 
 		if (!FRDGSystemTextures::IsValid(GraphBuilder))
 		{
 			FRDGSystemTextures::Create(GraphBuilder);
 		}
 
-		// Materials sampling VTs need FVirtualTextureSystem to be updated before being rendered
+		// Materials sampling VTs need FVirtualTextureSystem to be updated before being rendered.
+		// Note that we any VTs dependent on having a SceneRenderer (eg RVT) cannot be warmed up here.
 		const FMaterial& MeshMaterial = Mesh.MaterialRenderProxy->GetIncompleteMaterialWithFallback(FeatureLevel);
 		const bool bUseVirtualTexturing = UseVirtualTexturing(View.GetShaderPlatform()) && !MeshMaterial.GetUniformVirtualTextureExpressions().IsEmpty();
 		if (bUseVirtualTexturing)
 		{
 			FVirtualTextureUpdateSettings Settings;
 			Settings.EnableThrottling(false);
-			FVirtualTextureSystem::Get().Update(GraphBuilder, FeatureLevel, Scene, Settings);
+			FVirtualTextureSystem::Get().Update(GraphBuilder, FeatureLevel, nullptr, Settings);
 
 			VirtualTextureFeedbackBegin(GraphBuilder, TArrayView<const FViewInfo>(&View, 1), RenderContext.GetViewportRect().Size());
 		}
@@ -394,12 +411,18 @@ void FRendererModule::DrawTileMesh(FCanvasRenderContext& RenderContext, FMeshPas
 		PassParameters->InstanceCullingDrawParams.InstanceCulling = FInstanceCullingContext::CreateDummyInstanceCullingUniformBuffer(GraphBuilder);
 		PassParameters->ReflectionCapture = EmptyReflectionCaptureUniformBuffer;
 
-		if (ShadingPath == EShadingPath::Mobile && MobileRequiresSceneDepthAux(ViewFamily->GetShaderPlatform()))
+		// FORT-702555, FORT-819709 It is done to workaround a GLES driver bug on old Adreno 6xx drivers.
+		if (IsAndroidOpenGLESPlatform(ViewFamily->GetShaderPlatform()) && bBindTileMeshDrawingDummyRenderTarget)
 		{
+			// Unfortunately, this unused render-target should match the size of actually
+			// used one to be GL spec conformant. It states the following:
+			// "If the attachment sizes are not all identical, the results of rendering are de-
+			// fined only within the largest area that can fit in all of the attachments."
+			// Hence, this fix hogs some memory.
 			FSceneTexturesConfig& Config = ViewFamily->SceneTexturesConfig;
-			FRDGTextureDesc DepthAuxDesc = FRDGTextureDesc::Create2D(Config.Extent, PF_R16F, FClearValueBinding(FLinearColor::Transparent), TexCreate_RenderTargetable | TexCreate_ShaderResource | TexCreate_InputAttachmentRead);
-			FRDGTextureRef DepthAux = GraphBuilder.CreateTexture(DepthAuxDesc, TEXT("SceneDepthAux"));
-			PassParameters->RenderTargets[1] = FRenderTargetBinding(DepthAux, ERenderTargetLoadAction::EClear);
+			FRDGTextureDesc RenderTargetDesc = FRDGTextureDesc::Create2D(Config.Extent, PF_R16F, FClearValueBinding(FLinearColor::Transparent), TexCreate_RenderTargetable | TexCreate_ShaderResource | TexCreate_InputAttachmentRead);
+			FRDGTextureRef DummyRenderTarget = GraphBuilder.CreateTexture(RenderTargetDesc, TEXT("DummyTileMeshRT"));
+			PassParameters->RenderTargets[1] = FRenderTargetBinding(DummyRenderTarget, ERenderTargetLoadAction::ENoAction);
 		}
 
 		// Disable parallel setup tasks since we are only processing one mesh (not worth the task launch cost).
@@ -551,10 +574,7 @@ void FRendererModule::DrawTileMesh(FCanvasRenderContext& RenderContext, FMeshPas
 
 		if (bUseVirtualTexturing)
 		{
-			RDG_EVENT_SCOPE_STAT(GraphBuilder, VirtualTextureUpdate, "VirtualTextureUpdate");
-			RDG_GPU_STAT_SCOPE(GraphBuilder, VirtualTextureUpdate);
-
-			VirtualTextureFeedbackEnd(GraphBuilder);
+			VirtualTexture::EndFeedback(GraphBuilder);
 		}
 	}
 }

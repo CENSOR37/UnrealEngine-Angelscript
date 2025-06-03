@@ -52,7 +52,7 @@ typedef SListView< TSharedPtr<FInterchangePipelineItemType> > SPipelineListViewT
 enum class ECloseEventType : uint8
 {
 	Cancel,
-	Import,
+	PrimaryButton,
 	WindowClosing
 };
 
@@ -67,6 +67,7 @@ public:
 		SLATE_ARGUMENT(TWeakObjectPtr<UInterchangeSourceData>, SourceData)
 		SLATE_ARGUMENT(bool, bSceneImport)
 		SLATE_ARGUMENT(bool, bReimport)
+		SLATE_ARGUMENT(bool, bTestConfigDialog)
 		SLATE_ARGUMENT(TArray<FInterchangeStackInfo>, PipelineStacks)
 		SLATE_ARGUMENT(TArray<UInterchangePipelineBase*>*, OutPipelines)
 		SLATE_ARGUMENT(TWeakObjectPtr<UInterchangeBaseNodeContainer>, BaseNodeContainer)
@@ -120,6 +121,7 @@ private:
 	void SetEditPipeline(FInterchangePipelineItemType* PipelineItemToEdit);
 	FReply OnEditTranslatorSettings();
 
+	void GatherConflictAndExtraInfo(TArray<FInterchangeConflictInfo>& ConflictInfo, TMap<FString, FString>& ExtraInfo);
 private:
 	TWeakPtr< SWindow > OwnerWindow;
 	double OriginalMinWindowSize = 0.0;
@@ -136,7 +138,7 @@ private:
 	// The available stacks
 	TArray<TSharedPtr<FString>> AvailableStacks;
 	void OnStackSelectionChanged(TSharedPtr<FString> String, ESelectInfo::Type);
-	void RefreshStack(bool bStackSelectionChange);
+	void UpdateStack(const FName& NewStackName);
 
 	//////////////////////////////////////////////////////////////////////////
 	// the pipelines list view
@@ -199,6 +201,9 @@ private:
 	bool bCanceled = false;
 	bool bImportAll = false;
 
+	// This is used to denote that the import dialog is opened from the Interchange Test Plan asset to configure the chosen Pipelines.
+	bool bTestConfigDialog = false;
+
 	bool bFilterOptions = false;
 	bool bShowEssentials = false;
 	bool bShowSettings = false;
@@ -206,4 +211,5 @@ private:
 
 	FName CurrentStackName = NAME_None;
 	TObjectPtr<UInterchangePipelineBase> CurrentSelectedPipeline = nullptr;
+	TWeakPtr<FInterchangePipelineItemType> CurrentSelectedPipelineItem = nullptr;
 };

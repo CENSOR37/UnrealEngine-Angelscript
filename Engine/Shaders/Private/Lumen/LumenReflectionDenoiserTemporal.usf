@@ -19,6 +19,7 @@ Texture2DArray<UNORM float> NumFramesAccumulatedHistoryTexture;
 float4 HistoryScreenPositionScaleBias;
 float4 HistoryUVMinMax;
 float4 HistoryGatherUVMinMax;
+float4 HistoryBufferSizeAndInvSize;
 float PrevSceneColorPreExposureCorrection;
 float TemporalMaxFramesAccumulated;
 float TemporalNeighborhoodClampScale;
@@ -133,11 +134,11 @@ FLightingHistory GetLightingHistory(float2 ScreenPosition, uint ClosureIndex, fl
 	if (History.bValid)
 	{
 		HistoryScreenUV = clamp(HistoryScreenUV, HistoryGatherUVMinMax.xy, HistoryGatherUVMinMax.zw);
-		uint2 HistoryScreenCoord = floor(HistoryScreenUV * View.BufferSizeAndInvSize.xy - 0.5f);
-		float2 HistoryBilinearWeights = frac(HistoryScreenUV * View.BufferSizeAndInvSize.xy - 0.5f);
+		uint2 HistoryScreenCoord = floor(HistoryScreenUV * HistoryBufferSizeAndInvSize.xy - 0.5f);
+		float2 HistoryBilinearWeights = frac(HistoryScreenUV * HistoryBufferSizeAndInvSize.xy - 0.5f);
 
 		float3 HistoryGatherUV;
-		HistoryGatherUV.xy = (HistoryScreenCoord + 1.0f) * View.BufferSizeAndInvSize.zw;
+		HistoryGatherUV.xy = (HistoryScreenCoord + 1.0f) * HistoryBufferSizeAndInvSize.zw;
 		HistoryGatherUV.z = (ClosureIndex + 0.5f) * InvSubstrateMaxClosureCount;
 
 		float4 HistoryWeights = float4(
@@ -249,6 +250,8 @@ FLightingHistory GetLightingHistory(float2 ScreenPosition, uint ClosureIndex, fl
 	return History;
 }
 
+uint ClosureIndex;
+
 [numthreads(REFLECTION_THREADGROUP_SIZE_2D, REFLECTION_THREADGROUP_SIZE_2D, 1)]
 void LumenReflectionDenoiserTemporalCS(
 	uint GroupId : SV_GroupID,
@@ -257,8 +260,7 @@ void LumenReflectionDenoiserTemporalCS(
 	FReflectionTileData TileData;
 	const uint2 ReflectionScreenCoord = GetReflectionResolveScreenCoord(GroupId, GroupThreadId, TileData);
 
-	const FLumenMaterialCoord Coord = GetLumenMaterialCoord_Reflection(ReflectionScreenCoord + View.ViewRectMinAndSize.xy, TileData);
-	bool bIsOverflow = TileData.ClosureIndex > 0;
+	const FLumenMaterialCoord Coord = GetLumenMaterialCoord_Reflection(ReflectionScreenCoord, TileData, ClosureIndex);
 
 	FDebug Debug;
 
@@ -299,7 +301,7 @@ void LumenReflectionDenoiserTemporalCS(
 	if (all(Coord.SvPosition < View.ViewRectMinAndSize.xy + View.ViewRectMinAndSize.zw))
 	{
 		float2 ScreenUV = (Coord.SvPosition + 0.5f) * View.BufferSizeAndInvSize.zw;
-		const FLumenMaterialData Material = ReadMaterialData(Coord.SvPosition);
+		const FLumenMaterialData Material = ReadMaterialData(Coord.SvPosition, false/*bAllowStochaticMaterial*/);
 
 		const float DeviceZ = SceneDepthTexture[Coord.SvPosition].x;
 		const float SceneDepth = ConvertFromDeviceZ(DeviceZ);
@@ -322,7 +324,12 @@ void LumenReflectionDenoiserTemporalCS(
 
 			float4 EncodedVelocity = VelocityTexture[Coord.SvPosition];
 			float ReflectionHitDistance = ResolvedReflectionsDepth[Coord.SvPositionFlatten].x;
+		#if RAY_TRACED_TRANSLUCENCY_LIGHTING
+			// Primary ray HitT is already included
+			float ReflectionHitDeviceZ = ConvertToDeviceZ(ReflectionHitDistance);
+		#else
 			float ReflectionHitDeviceZ = ConvertToDeviceZ(SceneDepth + ReflectionHitDistance);
+		#endif
 
 			float3 TranslatedWorldPosition = GetTranslatedWorldPositionFromScreenUV(ScreenUV, SceneDepth);
 			const float Noise = InterleavedGradientNoise(ReflectionScreenCoord.xy, ReflectionsStateFrameIndexMod8);
@@ -332,6 +339,7 @@ void LumenReflectionDenoiserTemporalCS(
 			{
 				Print(Debug.Context, TEXT("TemporalAccumulation"));
 				Newline(Debug.Context);
+				PrintLineN(Debug.Context, ClosureIndex);
 				Print(Debug.Context, TEXT("ScreenCoord: "));
 				Print(Debug.Context, Coord.SvPosition);
 				Newline(Debug.Context);
@@ -353,7 +361,11 @@ void LumenReflectionDenoiserTemporalCS(
 			// Select preferred history based on the GGX lobe dominant direction
 			float SpecularDominantDirFactor = GetSpecularDominantDirFactor(Material.TopLayerRoughness);
 
+			// Ray traced translucency currently always tries to reproject reflection hits. Material.TopLayerRoughness
+			// is from the opaque gbuffer. It seems wrong to drive reprojection for translucency using opaque roughness
+		#if !RAY_TRACED_TRANSLUCENCY_LIGHTING
 			if (SpecularDominantDirFactor >= 0.5f)
+		#endif
 			{
 				// Lighting history based on the reprojected ray hit
 				LightingHistory = GetLightingHistory(ScreenPosition, Coord.ClosureIndex, DeviceZ, ReflectionHitDeviceZ, EncodedVelocity, /*bFromReflectHit*/ true, TranslatedWorldPosition, Material.WorldNormal, Material.TopLayerRoughness, Noise, Debug);
@@ -380,7 +392,7 @@ void LumenReflectionDenoiserTemporalCS(
 			#endif
 
 			// Speedup accumulation for full screen mirror reflections, where we can rely mostly on TSR to cleanup noise
-			if (ReflectionDownsampleFactor == 1)
+			if (all(ReflectionDownsampleFactorXY == 1))
 			{
 				MaxFramesAccumulated = lerp(2, MaxFramesAccumulated, saturate(Material.TopLayerRoughness / 0.05f));
 			}
@@ -440,9 +452,11 @@ void LumenReflectionDenoiserTemporalCS(
 				#endif
 
 				bool bReconstructedSample = false;
-				if (ReflectionDownsampleFactor > 1)
+				if (ReflectionDownsampleFactorXY.x > 1)
 				{
-					if (all(Coord.SvPosition % 2 == GetScreenTileJitter()))
+					uint2 TracingPixelSize = uint2(2, ReflectionDownsampleFactorXY.y > 1 ? 2 : 1);
+
+					if (any(Coord.SvPosition % TracingPixelSize != GetScreenTileJitter(Coord.SvPosition / TracingPixelSize)))
 					{
 						bReconstructedSample = true;
 					}			

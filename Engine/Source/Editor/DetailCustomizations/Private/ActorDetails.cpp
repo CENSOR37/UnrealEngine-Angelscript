@@ -86,7 +86,7 @@ void FActorDetails::CustomizeDetails( IDetailLayoutBuilder& DetailLayout )
 	}
 
 	// These details only apply when adding an instance of the actor in a level
-	if (!DetailLayout.HasClassDefaultObject() && DetailLayout.GetDetailsView() && DetailLayout.GetDetailsView()->GetSelectedActorInfo().NumSelected > 0)
+	if (TSharedPtr<IDetailsView> DetailsView = DetailLayout.GetDetailsViewSharedPtr(); !DetailLayout.HasClassDefaultObject() && DetailsView && DetailsView->GetSelectedActorInfo().NumSelected > 0)
 	{
 		// Build up a list of unique blueprints in the selection set (recording the first actor in the set for each one)
 		TMap<UBlueprint*, UObject*> UniqueBlueprints;
@@ -352,8 +352,8 @@ TSharedRef<SWidget> FActorDetails::OnGetConvertContent()
 
 	return
 		SNew(SBox)
-		.WidthOverride(280)
-		.MaxDesiredHeight(500)
+		.WidthOverride(280.f)
+		.MaxDesiredHeight(500.f)
 		[
 			ClassPicker
 		];
@@ -369,7 +369,7 @@ TSharedRef<SWidget> FActorDetails::MakeConvertMenu( const FSelectedActorInfo& Se
 	UClass* RootConversionClass = GetConversionRoot(SelectedActorInfo.SelectionClass);
 	return
 		SNew(SComboButton)
-		.ContentPadding(2)
+		.ContentPadding(2.f)
 		.IsEnabled(RootConversionClass != NULL)
 		.Visibility(this, &FActorDetails::GetConvertMenuVisibility)
 		.OnGetMenuContent(this, &FActorDetails::OnGetConvertContent)
@@ -466,7 +466,7 @@ void FActorDetails::AddLayersCategory( IDetailLayoutBuilder& DetailBuilder )
 
 void FActorDetails::AddTransformCategory( IDetailLayoutBuilder& DetailBuilder )
 {
-	const FSelectedActorInfo& SelectedActorInfo = DetailBuilder.GetDetailsView()->GetSelectedActorInfo();
+	const FSelectedActorInfo& SelectedActorInfo = DetailBuilder.GetDetailsViewSharedPtr()->GetSelectedActorInfo();
 
 	bool bAreBrushesSelected = SelectedActorInfo.bHaveBrush;
 	bool bIsOnlyWorldPropsSelected =  SelectedActors.Num() == 1 && SelectedActors[0].IsValid() && SelectedActors[0]->IsA<AWorldSettings>();
@@ -542,12 +542,12 @@ void FActorDetails::AddEventsCategory(IDetailLayoutBuilder& DetailBuilder)
 				+ SHorizontalBox::Slot()
 				.HAlign(HAlign_Left)
 				.VAlign(VAlign_Center)
-				.Padding(0)
+				.Padding(0.f)
 				[
 					// A "Plus" button to add a binding. For dynamic delegates on the CDO, you can always
 					// make a new binding, so always display the "Plus"
 					SNew(SButton)
-					.ContentPadding(FMargin(3.0, 2.0))
+					.ContentPadding(FMargin(3.0f, 2.0f))
 					.HAlign(HAlign_Center)
 					.OnClicked(this, &FActorDetails::HandleAddOrViewEventForVariable, Blueprint, Property)
 					[
@@ -588,7 +588,7 @@ void FActorDetails::AddActorCategory( IDetailLayoutBuilder& DetailBuilder, const
 	const FLevelEditorCommands& Commands = LevelEditor.GetLevelEditorCommands();
 	TSharedRef<const FUICommandList> CommandBindings = LevelEditor.GetGlobalLevelEditorActions();
 
-	const FSelectedActorInfo& SelectedActorInfo = DetailBuilder.GetDetailsView()->GetSelectedActorInfo();
+	const FSelectedActorInfo& SelectedActorInfo = DetailBuilder.GetDetailsViewSharedPtr()->GetSelectedActorInfo();
 	TSharedPtr<SVerticalBox> LevelBox;
 
 	IDetailCategoryBuilder& ActorCategory = DetailBuilder.EditCategory("Actor", FText::GetEmpty(), ECategoryPriority::Uncommon );
@@ -696,7 +696,7 @@ void FActorDetails::AddActorCategory( IDetailLayoutBuilder& DetailBuilder, const
 				.ToolTipText(Tooltip)
 		]
 		.ValueContent()
-		.MaxDesiredWidth(0)
+		.MaxDesiredWidth(0.f)
 		[
 			SNew(STextBlock)
 				.Text(LevelDescription)

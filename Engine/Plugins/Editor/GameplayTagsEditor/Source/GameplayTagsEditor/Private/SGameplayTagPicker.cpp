@@ -17,7 +17,6 @@
 #include "GameplayTagsEditorModule.h"
 #include "Framework/Application/SlateApplication.h"
 #include "SAddNewGameplayTagWidget.h"
-#include "SAddNewRestrictedGameplayTagWidget.h"
 #include "SRenameGameplayTagDialog.h"
 #include "AssetRegistry/AssetData.h"
 #include "Editor.h"
@@ -142,8 +141,6 @@ void SGameplayTagPicker::Construct(const FArguments& InArgs)
 			}
 		}
 	}
-
-	const FText NewTagText = bRestrictedTags ? LOCTEXT("AddNewRestrictedTag", "Add New Restricted Gameplay Tag") : LOCTEXT("AddNewTag", "Add New Gameplay Tag");
 	
 	TSharedPtr<SComboButton> SettingsCombo = SNew(SComboButton)
 		.VAlign(VAlign_Center)
@@ -256,6 +253,7 @@ void SGameplayTagPicker::Construct(const FArguments& InArgs)
 				SAssignNew(AddNewTagWidget, SAddNewGameplayTagWidget )
 				.Padding(FMargin(0, 2))
 				.AddButtonPadding(FMargin(0, 4, 0, 0))
+				.RestrictedTags(bRestrictedTags)
 				.Visibility_Lambda([WeakSelf]()
 				{
 					const TSharedPtr<SGameplayTagPicker> Self = WeakSelf.Pin();
@@ -608,12 +606,12 @@ TSharedRef<ITableRow> SGameplayTagPicker::OnGenerateRow(TSharedPtr<FGameplayTagN
 
 			bIsExplicitTag = Node->bIsExplicitTag;
 
-			TooltipString.Append(FString::Printf(TEXT("\n(%s%s)"), bIsExplicitTag ? TEXT("") : TEXT("Implicit "), *AllSources));
+			TooltipString.Appendf(TEXT("\n(%s%s)"), bIsExplicitTag ? TEXT("") : TEXT("Implicit "), *AllSources);
 
 			// tag comments
 			if (!Node->DevComment.IsEmpty())
 			{
-				TooltipString.Append(FString::Printf(TEXT("\n\n%s"), *Node->DevComment));
+				TooltipString.Appendf(TEXT("\n\n%s"), *Node->DevComment);
 			}
 
 			// info related to conflicts
@@ -633,7 +631,7 @@ TSharedRef<ITableRow> SGameplayTagPicker::OnGenerateRow(TSharedPtr<FGameplayTagN
 			}
 		}
 
-		TooltipText = FText::FromString(TooltipString);
+		TooltipText = FText::FromString(MoveTemp(TooltipString));
 	}
 
 	TSharedPtr<SComboButton> ActionsCombo = SNew(SComboButton)
@@ -1058,99 +1056,6 @@ void SGameplayTagPicker::OnCollapseAllClicked(TSharedPtr<SComboButton> OwnerComb
 	}
 }
 
-void SGameplayTagPicker::OpenAddTagDialog(const EGameplayTagAdd Mode, TSharedPtr<FGameplayTagNode> InTagNode)
-{
-	TSharedPtr<SWindow> NewTagWindow = SNew(SWindow)
-		.Title(LOCTEXT("EditTagWindowTitle", "Edit Gameplay Tag"))
-		.SizingRule(ESizingRule::Autosized)
-		.SupportsMaximize(false)
-		.SupportsMinimize(false);
-
-	UGameplayTagsManager& Manager = UGameplayTagsManager::Get();
-	
-	FString TagName;
-	FName TagFName;
-	FString TagComment;
-	FName TagSource;
-	bool bTagIsExplicit;
-	bool bTagIsRestricted;
-	bool bTagAllowsNonRestrictedChildren;
-
-	if (InTagNode.IsValid())
-	{
-		TagName = InTagNode->GetCompleteTagString();
-		TagFName = InTagNode->GetCompleteTagName();
-	}
-
-	Manager.GetTagEditorData(TagFName, TagComment, TagSource, bTagIsExplicit, bTagIsRestricted, bTagAllowsNonRestrictedChildren);
-
-	TWeakPtr<SGameplayTagPicker> WeakSelf = StaticCastWeakPtr<SGameplayTagPicker>(AsWeak());
-	
-	if (!bRestrictedTags)
-    {
-		TSharedRef<SAddNewGameplayTagWidget> AddNewTagDialog = SNew(SAddNewGameplayTagWidget)
-			.OnGameplayTagAdded_Lambda([WeakSelf, NewTagWindow](const FString& TagName, const FString& TagComment, const FName& TagSource)
-			{
-				if (const TSharedPtr<SGameplayTagPicker> Self = WeakSelf.Pin())
-				{
-					Self->OnGameplayTagAdded(TagName, TagComment, TagSource);
-				}
-				if (NewTagWindow.IsValid())
-				{
-					NewTagWindow->RequestDestroyWindow();
-				}
-			});
-
-		if (Mode == EGameplayTagAdd::Child || Mode == EGameplayTagAdd::Root)
-		{
-			AddNewTagDialog->AddSubtagFromParent(TagName, TagSource);
-		}
-		else if (Mode == EGameplayTagAdd::Duplicate)
-		{
-			AddNewTagDialog->AddDuplicate(TagName, TagSource);
-		}
-
-		NewTagWindow->SetContent(SNew(SBox)
-			.MinDesiredWidth(320.0f)
-			[
-				AddNewTagDialog
-			]);
-    }
-    else if (bRestrictedTags)
-    {
-        TSharedRef<SAddNewRestrictedGameplayTagWidget> AddNewTagDialog = SNew(SAddNewRestrictedGameplayTagWidget)
-			.OnRestrictedGameplayTagAdded_Lambda([WeakSelf, NewTagWindow](const FString& TagName, const FString& TagComment, const FName& TagSource)
-			{
-				if (const TSharedPtr<SGameplayTagPicker> Self = WeakSelf.Pin())
-				{
-					Self->OnGameplayTagAdded(TagName, TagComment, TagSource);
-				}
-				if (NewTagWindow.IsValid())
-				{
-					NewTagWindow->RequestDestroyWindow();
-				}
-			});
-
-    	if (Mode == EGameplayTagAdd::Child || Mode == EGameplayTagAdd::Root)
-    	{
-	        AddNewTagDialog->AddSubtagFromParent(TagName, TagSource, bTagAllowsNonRestrictedChildren);
-    	}
-    	else if (Mode == EGameplayTagAdd::Duplicate)
-    	{
-    		AddNewTagDialog->AddDuplicate(TagName, TagSource, bTagAllowsNonRestrictedChildren);
-    	}
-        
-    	NewTagWindow->SetContent(SNew(SBox)
-			.MinDesiredWidth(320.0f)
-			[
-				AddNewTagDialog
-			]);
-    }
-	
-	TSharedPtr<SWindow> CurrentWindow = FSlateApplication::Get().FindWidgetWindow(AsShared());
-	FSlateApplication::Get().AddModalWindow(NewTagWindow.ToSharedRef(), CurrentWindow);
-}
-
 void SGameplayTagPicker::ShowInlineAddTagWidget(const EGameplayTagAdd Mode, TSharedPtr<FGameplayTagNode> InTagNode)
 {
 	UGameplayTagsManager& Manager = UGameplayTagsManager::Get();
@@ -1185,11 +1090,9 @@ void SGameplayTagPicker::ShowInlineAddTagWidget(const EGameplayTagAdd Mode, TSha
 	}
 }
 
-FReply SGameplayTagPicker::OnAddRootTagClicked()
+bool SGameplayTagPicker::IsNodeSingleRoot(const TSharedPtr<FGameplayTagNode>& InNode) const
 {
-	OpenAddTagDialog(EGameplayTagAdd::Root);
-	
-	return FReply::Handled();
+	return TagItems.Num() == 1 && TagItems[0] == InNode;
 }
 
 TSharedRef<SWidget> SGameplayTagPicker::MakeTagActionsMenu(TSharedPtr<FGameplayTagNode> InTagNode, TSharedPtr<SComboButton> ActionsCombo, bool bInShouldCloseWindowAfterMenuSelection)
@@ -1286,6 +1189,15 @@ TSharedRef<SWidget> SGameplayTagPicker::MakeTagActionsMenu(TSharedPtr<FGameplayT
 		FText::Format(LOCTEXT("GameplayTagPicker_SearchForReferencesTooltip", "Find references to the tag {0}"), FText::AsCultureInvariant(InTagNode->GetCompleteTagString())),
 			FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Search"),
 			FUIAction(FExecuteAction::CreateSP(this, &SGameplayTagPicker::OnSearchForReferences, InTagNode, ActionsCombo)));
+	}
+
+	// Search for References of all children
+	if (FEditorDelegates::OnOpenReferenceViewer.IsBound())
+	{
+		MenuBuilder.AddMenuEntry(LOCTEXT("GameplayTagPicker_SearchForReferencesAsChildren", "Search For References (all children)"),
+			FText::Format(LOCTEXT("GameplayTagPicker_SearchForReferencesAsChildrenTooltip", "Find references to the tag {0} and all its children"), FText::AsCultureInvariant(InTagNode->GetCompleteTagString())),
+			FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Search"),
+			FUIAction(FExecuteAction::CreateSP(this, &SGameplayTagPicker::OnSearchForReferencesAsChildren, InTagNode, ActionsCombo)));
 	}
 
 	// Copy Name to Clipboard
@@ -1433,6 +1345,32 @@ void SGameplayTagPicker::OnSearchForReferences(TSharedPtr<FGameplayTagNode> InTa
 	}
 }
 
+void SGameplayTagPicker::OnSearchForReferencesAsChildren(TSharedPtr<FGameplayTagNode> InTagNode, TSharedPtr<SComboButton> OwnerCombo)
+{
+	if (InTagNode.IsValid())
+	{
+		UGameplayTagsManager& TagManager = UGameplayTagsManager::Get();
+		UScriptStruct* GameplayTagStruct = FGameplayTag::StaticStruct();
+
+		TArray<FAssetIdentifier> AssetIdentifiers;
+		AssetIdentifiers.Add(FAssetIdentifier(GameplayTagStruct, InTagNode->GetCompleteTagName()));
+
+		FGameplayTagContainer TagContainer = TagManager.RequestGameplayTagChildrenInDictionary(InTagNode->GetCompleteTag());
+		for (FGameplayTag ChildTag : TagContainer.GetGameplayTagArray())
+		{
+			FAssetIdentifier ChildAssetIdentifier(GameplayTagStruct, ChildTag.GetTagName());
+			AssetIdentifiers.Add(ChildAssetIdentifier);
+		}
+
+		FEditorDelegates::OnOpenReferenceViewer.Broadcast(AssetIdentifiers, FReferenceViewerParams());
+	}
+
+	if (OwnerCombo.IsValid())
+	{
+		OwnerCombo->SetIsOpen(false);
+	}
+}
+
 void SGameplayTagPicker::OnCopyTagNameToClipboard(TSharedPtr<FGameplayTagNode> InTagNode, TSharedPtr<SComboButton> OwnerCombo)
 {
 	if (InTagNode.IsValid())
@@ -1522,7 +1460,8 @@ void SGameplayTagPicker::SetDefaultTagNodeItemExpansion(TSharedPtr<FGameplayTagN
 	TGuardValue<bool> PersistExpansionChangeGuard(bPersistExpansionChange, false);
 	if (Node.IsValid() && TagTreeWidget.IsValid())
 	{
-		const bool bIsExpanded = CachedExpandedItems.Contains(Node) || IsTagChecked(Node) == ECheckBoxState::Checked;
+		const bool bIsExpanded = CachedExpandedItems.Contains(Node) || IsTagChecked(Node) == ECheckBoxState::Checked || IsNodeSingleRoot(Node);
+
 		TagTreeWidget->SetItemExpansion(Node, bIsExpanded);
 		
 		const TArray<TSharedPtr<FGameplayTagNode>>& ChildTags = Node->GetChildTagNodes();
@@ -1540,7 +1479,11 @@ void SGameplayTagPicker::LoadTagNodeItemExpansion(TSharedPtr<FGameplayTagNode> N
 	{
 		bool bIsExpanded = false;
 
-		if (GConfig->GetBool(*SettingsIniSection, *(SettingsName + Node->GetCompleteTagString() + TEXT(".Expanded")), bIsExpanded, GetGameplayTagsEditorStateIni()))
+		if (IsNodeSingleRoot(Node)) // Single roots are always expanded
+		{
+			TagTreeWidget->SetItemExpansion(Node, true);
+		}
+		else if (GConfig->GetBool(*SettingsIniSection, *(SettingsName + Node->GetCompleteTagString() + TEXT(".Expanded")), bIsExpanded, GetGameplayTagsEditorStateIni()))
 		{
 			TagTreeWidget->SetItemExpansion(Node, bIsExpanded);
 			if (bIsExpanded)
@@ -1878,6 +1821,20 @@ void CloseGameplayTagWindow(TWeakPtr<SGameplayTagPicker> TagWidget)
 	GlobalTagWidget = nullptr;
 }
 
+TSharedRef<SGameplayTagPicker> Create(const FGameplayTagManagerWindowArgs& Args)
+{
+	return SNew(SGameplayTagPicker)
+		.Filter(Args.Filter)
+		.ReadOnly(false)
+		.MaxHeight(0.0f) // unbounded
+		.MultiSelect(false)
+		.SettingsName(TEXT("Manager"))
+		.GameplayTagPickerMode(EGameplayTagPickerMode::ManagementMode)
+		.RestrictedTags(Args.bRestrictedTags)
+		;
+}
+
+
 TWeakPtr<SGameplayTagPicker> OpenGameplayTagManager(const FGameplayTagManagerWindowArgs& Args)
 {
 	TSharedPtr<SWindow> GameplayTagPickerWindow = GlobalTagWidgetWindow.Pin();
@@ -1889,24 +1846,23 @@ TWeakPtr<SGameplayTagPicker> OpenGameplayTagManager(const FGameplayTagManagerWin
 		// Close all other GameplayTag windows.
 		CloseGameplayTagWindow(nullptr);
 
-		const FVector2D WindowSize(800, 800);
-		
-		TagWidget = SNew(SGameplayTagPicker)
-			.Filter(Args.Filter)
-			.ReadOnly(false)
-			.MaxHeight(0.0f) // unbounded
-			.MultiSelect(false)
-			.SettingsName(TEXT("Manager"))
-			.GameplayTagPickerMode(EGameplayTagPickerMode::ManagementMode)
-			.RestrictedTags(Args.bRestrictedTags)
-		;
+
+		TagWidget = Create(Args);
 
 		FText Title = Args.Title;
 		if (Title.IsEmpty())
 		{
-			Title = LOCTEXT("GameplayTagPicker_ManagerTitle", "Gameplay Tag Manager");
+			if (Args.bRestrictedTags)
+			{
+				Title = LOCTEXT("GameplayTagPicker_RestrictedTitle", "Restricted Gameplay Tags");
+			}
+			else
+			{
+				Title = LOCTEXT("GameplayTagPicker_ManagerTitle", "Gameplay Tag Manager");
+			}
 		}
-		
+
+		const FVector2D WindowSize(800, 800);
 		GameplayTagPickerWindow = SNew(SWindow)
 			.Title(Title)
 			.HasCloseButton(true)
@@ -1927,8 +1883,6 @@ TWeakPtr<SGameplayTagPicker> OpenGameplayTagManager(const FGameplayTagManagerWin
 					]
 				]
 			];
-
-		TWeakPtr<SGameplayTagPicker> WeakTagWidget = TagWidget;
 		
 		// NOTE: FGlobalTabmanager::Get()-> is actually dereferencing a SharedReference, not a SharedPtr, so it cannot be null.
 		if (FGlobalTabmanager::Get()->GetRootWindow().IsValid())

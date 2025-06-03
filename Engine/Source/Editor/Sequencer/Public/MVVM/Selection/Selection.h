@@ -41,6 +41,19 @@ struct FKeySelection : TUniqueFragmentSelectionSet<FKeyHandle, FChannelModel>
 	{
 		TUniqueFragmentSelectionSet<FKeyHandle, FChannelModel>::SelectRange(InOwner, Forward<RangeType>(Range), OutAnySelected);
 	}
+
+	/**
+	 * Overridden Deselect function to remove duplicate keys on deselection
+	 */
+	void Deselect(FKeyHandle InKey);
+
+	/**
+	 * Overridden Empty function to remove duplicate keys on deselection
+	 */
+	void Empty();
+
+private:
+	void RemoveDuplicateKeys(TArrayView<FKeyHandle> KeyHandles);
 };
 
 
@@ -162,9 +175,9 @@ private:
 	virtual TSharedPtr<      FOutlinerSelection> GetOutlinerSelection()       override { return TSharedPtr<      FOutlinerSelection>(AsShared(), &Outliner); }
 	virtual TSharedPtr<const FOutlinerSelection> GetOutlinerSelection() const override { return TSharedPtr<const FOutlinerSelection>(AsShared(), &Outliner); }
 
-	virtual void PreSelectionSetChangeEvent(FSelectionBase* InSelectionSet) override;
-
-	void PreBroadcastChangeEvent() override;
+	SEQUENCER_API virtual void PreSelectionSetChangeEvent(FSelectionBase* InSelectionSet) override;
+	SEQUENCER_API virtual void PreBroadcastChangeEvent() override;
+	
 	TSet<TWeakViewModelPtr<IOutlinerExtension>> NodesWithKeysOrSections;
 };
 

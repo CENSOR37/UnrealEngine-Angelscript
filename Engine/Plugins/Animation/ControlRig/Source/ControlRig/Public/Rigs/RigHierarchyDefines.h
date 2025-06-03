@@ -5,10 +5,15 @@
 #include "CoreMinimal.h"
 #include "TransformNoScale.h"
 #include "EulerTransform.h"
+#include "ControlRigObjectVersion.h"
+#include "RigName.h"
 #include "RigHierarchyDefines.generated.h"
+
+#define UE_API CONTROLRIG_API
 
 class URigHierarchy;
 struct FRigBaseElement;
+struct FRigBaseComponent;
 
 // Debug define which performs a full check on the cache validity for all elements of the hierarchy.
 // This can be useful for debugging cache validity bugs.
@@ -27,14 +32,14 @@ enum class ERigElementType : uint8
 	Space = Null UMETA(Hidden),
 	Control = 0x004,
 	Curve = 0x008,
-	Physics = 0x010, 
+	Physics = 0x010 UMETA(Hidden),
 	Reference = 0x020,
 	Connector = 0x040,
 	Socket = 0x080,
 	
 	First = Bone UMETA(Hidden), 
 	Last = Socket UMETA(Hidden), 
-	All = Bone | Null | Control | Curve | Physics | Reference | Connector | Socket,
+	All = Bone | Null | Control | Curve | Reference | Connector | Socket,
 	ToResetAfterConstructionEvent = Bone | Control | Curve | Socket UMETA(Hidden),
 };
 
@@ -99,9 +104,38 @@ enum class ERigHierarchyNotification : uint8
 	SocketDescriptionChanged,
 	SocketDesiredParentChanged,
 	HierarchyCopied,
+	ComponentAdded,
+	ComponentRemoved,
+	ComponentContentChanged,
+	ComponentSelected,
+	ComponentDeselected,
+	ComponentRenamed,
+	ComponentReparented,
+	ShortNameChanged,
 
 	/** MAX - invalid */
 	Max UMETA(Hidden),
+};
+
+/*
+ * Used for notifications - the subject can be a variety of things
+ */
+struct FRigNotificationSubject
+{
+	FRigNotificationSubject() = default;
+
+	FRigNotificationSubject(const FRigBaseElement* InElement)
+	: Element(InElement)
+	, Component(nullptr)
+	{}
+
+	FRigNotificationSubject(const FRigBaseComponent* InComponent)
+	: Element(nullptr)
+	, Component(InComponent)
+	{}
+	
+	const FRigBaseElement* Element = nullptr;
+	const FRigBaseComponent* Component = nullptr;
 };
 
 UENUM(meta = (RigVMTypeAllowed))
@@ -121,6 +155,30 @@ enum class ERigEvent : uint8
 
 	/** MAX - invalid */
 	Max UMETA(Hidden),
+};
+
+struct FRigHierarchySerializationSettings
+{
+	UE_API FRigHierarchySerializationSettings(const FArchive& InArchive);
+	
+	enum ESerializationPhase
+	{
+		StaticData,
+		InterElementData
+	};
+
+	UE_API void Save(FArchive& InArchive);
+	UE_API void Load(FArchive& InArchive);
+
+	FControlRigObjectVersion::Type ControlRigVersion = FControlRigObjectVersion::LatestVersion;
+	bool bIsSerializingToPackage = false;
+	bool bUseCompressedArchive = false;
+	bool bStoreCompactTransforms = true;
+	bool bSerializeLocalTransform = true;
+	bool bSerializeGlobalTransform = true;
+	bool bSerializeInitialTransform = true;
+	bool bSerializeCurrentTransform = true;
+	ESerializationPhase SerializationPhase = ESerializationPhase::StaticData;
 };
 
 /** When setting control values what to do with regards to setting key.*/
@@ -190,7 +248,7 @@ enum class ERigControlAxis : uint8
 };
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigControlLimitEnabled
+struct FRigControlLimitEnabled
 {
 	GENERATED_BODY()
 	
@@ -225,7 +283,7 @@ struct CONTROLRIG_API FRigControlLimitEnabled
 		return *this;
 	}
 
-	void Serialize(FArchive& Ar);
+	UE_API void Serialize(FArchive& Ar);
 	friend FArchive& operator<<(FArchive& Ar, FRigControlLimitEnabled& P)
 	{
 		P.Serialize(Ar);
@@ -244,8 +302,8 @@ struct CONTROLRIG_API FRigControlLimitEnabled
 
 	bool IsOn() const { return bMinimum || bMaximum; }
 	bool IsOff() const { return !bMinimum && !bMaximum; }
-	bool GetForValueType(ERigControlValueType InValueType) const;
-	void SetForValueType(ERigControlValueType InValueType, bool InValue);
+	UE_API bool GetForValueType(ERigControlValueType InValueType) const;
+	UE_API void SetForValueType(ERigControlValueType InValueType, bool InValue);
 
 	template<typename T>
 	T Apply(const T& InValue, const T& InMinimum, const T& InMaximum) const
@@ -283,7 +341,7 @@ struct CONTROLRIG_API FRigControlLimitEnabled
 };
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigControlValueStorage
+struct FRigControlValueStorage
 {
 public:
 
@@ -395,7 +453,7 @@ public:
 };
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigControlValue
+struct FRigControlValue
 {
 	GENERATED_BODY()
 
@@ -1389,7 +1447,7 @@ enum class EControlRigContextChannelToKey : uint32
 ENUM_CLASS_FLAGS(EControlRigContextChannelToKey)
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigControlModifiedContext
+struct FRigControlModifiedContext
 {
 	GENERATED_BODY()
 
@@ -1421,6 +1479,258 @@ struct CONTROLRIG_API FRigControlModifiedContext
 	bool bConstraintUpdate = false;
 };
 
+USTRUCT(BlueprintType)
+struct FRigHierarchyModulePath
+{
+	GENERATED_BODY();
+
+public:
+	
+	FRigHierarchyModulePath()
+		: ModulePath()
+	{}
+
+	FRigHierarchyModulePath(const FString& InModulePath)
+		: ModulePath(InModulePath)
+	{}
+
+	explicit FRigHierarchyModulePath(const FName& InModulePathFName)
+	: ModulePath(InModulePathFName.IsNone() ? FString() : InModulePathFName.ToString())
+	{}
+
+	FRigHierarchyModulePath(const TCHAR* InModulePath)
+		: ModulePath(InModulePath)
+	{}
+
+	template<typename StringTypeA = FString, typename StringTypeB = FString>
+	FRigHierarchyModulePath(const StringTypeA& InModuleName, const StringTypeB& InElementName)
+		: ModulePath()
+	{
+		*this = Join(InModuleName, InElementName);
+	}
+
+	bool IsEmpty() const
+	{
+		return ModulePath.IsEmpty();
+	}
+	
+	UE_API bool IsValid() const;
+	UE_API bool UsesNameSpaceFormat() const;
+	UE_API bool UsesModuleNameFormat() const;
+
+	operator const FString&() const
+	{
+		return ModulePath;
+	}
+
+	const FString& GetPath() const
+	{
+		return ModulePath;
+	}
+
+	UE_API FName GetPathFName() const;
+
+	UE_API FStringView GetModuleName() const;
+	UE_API const FString& GetModuleNameString() const;
+	UE_API const FName& GetModuleFName() const;
+	UE_API FStringView GetModulePrefix() const;
+	UE_API FString GetModulePrefixString() const;
+	UE_API FStringView GetElementName() const;
+	UE_API const FString& GetElementNameString() const;
+	UE_API const FName& GetElementFName() const;
+
+	template<typename StringType = FString>
+	bool HasModuleName(const StringType& InModuleNameString) const
+	{
+		return GetModuleName().Equals(InModuleNameString, ESearchCase::IgnoreCase);
+	}
+
+	template<typename StringType = FString>
+	bool HasElementName(const StringType& InElementNameString) const
+	{
+		return GetElementName().Equals(InElementNameString, ESearchCase::IgnoreCase);
+	}
+
+	template<typename StringType = FString>
+	bool SetModuleName(const StringType& InModuleNameString)
+	{
+		if(!HasModuleName(InModuleNameString))
+		{
+			*this = Join(InModuleNameString, GetElementNameString());
+			return true;
+		}
+		return false;
+	}
+
+	template<typename StringType = FString>
+	bool SetElementName(const StringType& InElementNameString)
+	{
+		if(!HasElementName(InElementNameString))
+		{
+			*this = Join(GetModuleNameString(), InElementNameString);
+			return true;
+		}
+		return false;
+	}
+
+	template<typename StringType = FString>
+	bool ReplaceModuleNameInline(const StringType& InOldModuleName, const StringType& InNewModuleName)
+	{
+		if(HasModuleName(InOldModuleName))
+		{
+			*this = Join(InNewModuleName, GetElementNameString());
+			return true;
+		}
+		return false;
+	}
+
+	template<typename StringType = FString>
+	FRigHierarchyModulePath ReplaceModuleName(const StringType& InOldModuleName, const StringType& InNewModuleName) const
+	{
+		FRigHierarchyModulePath Result = *this;
+		Result.ReplaceModuleNameInline<StringType>(InOldModuleName, InNewModuleName);
+		return Result;
+	}
+
+	template<typename StringType = FString>
+	FRigHierarchyModulePath ReplaceModuleName(const StringType& InNewModuleName) const
+	{
+		FRigHierarchyModulePath Result = *this;
+		Result.SetModuleName(InNewModuleName);
+		return Result;
+	}
+
+	template<typename StringType = FString>
+	bool ReplaceElementNameInline(const StringType& InOldElementName, const StringType& InNewElementName)
+	{
+		if(HasElementName(InOldElementName))
+		{
+			*this = Join(GetModuleNameString(), InNewElementName);
+			return true;
+		}
+		return false;
+	}
+
+	template<typename StringType = FString>
+	FRigHierarchyModulePath ReplaceElementName(const StringType& InOldElementName, const StringType& InNewElementName) const
+	{
+		FRigHierarchyModulePath Result = *this;
+		Result.ReplaceElementNameInline(InOldElementName, InNewElementName);
+		return Result;
+	}
+
+	template<typename StringType = FString>
+	FRigHierarchyModulePath ReplaceElementName(const StringType& InNewElementName) const
+	{
+		FRigHierarchyModulePath Result = *this;
+		Result.SetElementName(InNewElementName);
+		return Result;
+	}
+
+	friend uint32 GetTypeHash(const FRigHierarchyModulePath& InModulePath)
+	{
+		return GetTypeHash(InModulePath.ModulePath.ToLower());
+	}
+
+	bool operator==(const FRigHierarchyModulePath& InOther) const
+	{
+		return ModulePath.ToLower() == InOther.ModulePath.ToLower();
+	}
+
+	bool operator==(const FString& InOther) const
+	{
+		return ModulePath.ToLower() == InOther.ToLower();
+	}
+
+	UE_API bool Split(FStringView* OutModuleName, FStringView* OutElementName) const;
+	UE_API bool Split(FString* OutModuleName, FString* OutElementName) const;
+
+	UE_API FRigHierarchyModulePath ConvertToModuleNameFormat(const TMap<FRigHierarchyModulePath, FName>* InModulePathToModuleName = nullptr) const;
+	UE_API bool ConvertToModuleNameFormatInline(const TMap<FRigHierarchyModulePath, FName>* InModulePathToModuleName = nullptr);
+
+	static inline const TCHAR* NamespaceSeparator_Deprecated = TEXT(":");
+	static inline constexpr TCHAR NamespaceSeparatorChar_Deprecated = TEXT(':');
+	static inline const TCHAR* ModuleNameSuffix = TEXT("/");
+	static inline constexpr TCHAR ModuleNameSuffixChar = TEXT('/');
+
+private:
+
+	static UE_API FRigHierarchyModulePath Join(const FString& InModuleName, const FString& InElementName);
+	static UE_API FRigHierarchyModulePath Join(const FName& InModuleFName, const FName& InElementFName);
+
+	UPROPERTY()
+	FString ModulePath;
+
+	mutable TOptional<FString> CachedModuleNameString;
+	mutable TOptional<FString> CachedElementNameString;
+	mutable TOptional<FName> CachedModuleFName;
+	mutable TOptional<FName> CachedElementFName;
+};
+
+template<>
+inline bool FRigHierarchyModulePath::HasModuleName<FName>(const FName& InModuleFName) const
+{
+	if(InModuleFName.IsNone())
+	{
+		return false;
+	}
+	return GetModuleFName() == InModuleFName;
+}
+
+template<>
+inline bool FRigHierarchyModulePath::HasElementName<FName>(const FName& InElementFName) const
+{
+	if(InElementFName.IsNone())
+	{
+		return false;
+	}
+	return GetElementFName() == InElementFName;
+}
+
+template<>
+inline bool FRigHierarchyModulePath::SetModuleName<FName>(const FName& InModuleFName)
+{
+	if(!HasModuleName(InModuleFName))
+	{
+		*this = Join(InModuleFName, GetElementFName());
+		return true;
+	}
+	return false;
+}
+
+template<>
+inline bool FRigHierarchyModulePath::SetElementName<FName>(const FName& InElementFName)
+{
+	if(!HasElementName(InElementFName))
+	{
+		*this = Join(GetModuleFName(), InElementFName);
+		return true;
+	}
+	return false;
+}
+
+template<>
+inline bool FRigHierarchyModulePath::ReplaceModuleNameInline<FName>(const FName& InOldModuleFName, const FName& InNewModuleFName)
+{
+	if(HasModuleName(InOldModuleFName))
+	{
+		*this = Join(InNewModuleFName, GetElementFName());
+		return true;
+	}
+	return false;
+}
+
+template<>
+inline bool FRigHierarchyModulePath::ReplaceElementNameInline<FName>(const FName& InOldElementFName, const FName& InNewElementFName)
+{
+	if(HasElementName(InOldElementFName))
+	{
+		*this = Join(GetModuleFName(), InNewElementFName);
+		return true;
+	}
+	return false;
+}
+
 /*
  * Because it's bitfield, we support some basic functionality
  */
@@ -1448,7 +1758,7 @@ namespace FRigElementTypeHelper
 }
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigElementKey
+struct FRigElementKey
 {
 public:
 	
@@ -1470,22 +1780,21 @@ public:
 		, Name(InName)
 	{}
 
-	FRigElementKey(const FString& InKeyString)
+	explicit FRigElementKey(const FString& InKeyString)
 	{
 		FString TypeStr, NameStr;
-		check(InKeyString.Split(TEXT("("), &TypeStr, &NameStr));
+		verify(InKeyString.Split(TEXT("("), &TypeStr, &NameStr));
 		NameStr.RemoveFromEnd(TEXT(")"));
 		Name = *NameStr;
 
 		const UEnum* ElementTypeEnum = StaticEnum<ERigElementType>();
 		Type = (ERigElementType)ElementTypeEnum->GetValueByName(*TypeStr);
 		check(Type > ERigElementType::None && Type < ERigElementType::All);
-		
 	}
 
-	void Serialize(FArchive& Ar);
-	void Save(FArchive& Ar);
-	void Load(FArchive& Ar);
+	UE_API void Serialize(FArchive& Ar);
+	UE_API void Save(FArchive& Ar);
+	UE_API void Load(FArchive& Ar);
 	friend FArchive& operator<<(FArchive& Ar, FRigElementKey& P)
 	{
 		P.Serialize(Ar);
@@ -1581,10 +1890,6 @@ public:
 			{
 				return FString::Printf(TEXT("Curve(%s)"), *Name.ToString());
 			}
-			case ERigElementType::Physics:
-			{
-				return FString::Printf(TEXT("Physics(%s)"), *Name.ToString());
-			}
 			case ERigElementType::Reference:
 			{
 				return FString::Printf(TEXT("Reference(%s)"), *Name.ToString());
@@ -1602,10 +1907,296 @@ public:
 		return FString();
 	}
 
-	FString ToPythonString() const;
+	UE_API FString ToPythonString() const;
+
+	UE_API FRigElementKey ConvertToModuleNameFormat(const TMap<FRigHierarchyModulePath, FName>* InModulePathToModuleName = nullptr) const;
+	UE_API bool ConvertToModuleNameFormatInline(const TMap<FRigHierarchyModulePath, FName>* InModulePathToModuleName = nullptr);
+
 };
 
-struct CONTROLRIG_API FRigElementKeyAndIndex
+USTRUCT(BlueprintType)
+struct FRigComponentKey
+{
+public:
+	
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Hierarchy", meta = (DisplayName="Item"))
+	FRigElementKey ElementKey;
+
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Hierarchy", meta = (CustomWidget = "ComponentName"))
+	FName Name;
+
+	FRigComponentKey()
+		: ElementKey()
+		, Name(NAME_None)
+	{
+	}
+
+	FRigComponentKey(const FRigElementKey& InElementKey, const FName& InName)
+		: ElementKey(InElementKey)
+		, Name(InName)
+	{}
+
+	FRigComponentKey(const FString& InKeyString)
+	{
+		FString KeyString = InKeyString;
+		KeyString.RemoveFromStart(TEXT("Component("));
+		KeyString.RemoveFromEnd(TEXT(")"));
+		FString NameStr, ElementKeyStr;
+		verify(KeyString.Split(TEXT(","), &NameStr, &ElementKeyStr));
+		Name = *NameStr;
+		ElementKey = FRigElementKey(ElementKeyStr);
+	}
+	
+	UE_API void Serialize(FArchive& Ar);
+	UE_API void Save(FArchive& Ar);
+	UE_API void Load(FArchive& Ar);
+	friend FArchive& operator<<(FArchive& Ar, FRigComponentKey& P)
+	{
+		P.Serialize(Ar);
+		return Ar;
+	}
+
+	UE_API bool IsValid() const;
+
+	explicit operator bool() const
+	{
+		return IsValid();
+	}
+
+	void Reset()
+	{
+		ElementKey.Reset();
+		Name = NAME_None;
+	}
+
+	friend uint32 GetTypeHash(const FRigComponentKey& Key)
+	{
+		return GetTypeHash(Key.Name) * 15 + GetTypeHash(Key.ElementKey);
+	}
+
+	friend uint32 GetTypeHash(const TArrayView<const FRigComponentKey>& Keys)
+	{
+		uint32 Hash = (uint32)(Keys.Num() * 17 + 3);
+		for (const FRigComponentKey& Key : Keys)
+		{
+			Hash += GetTypeHash(Key);
+		}
+		return Hash;
+	}
+
+	friend uint32 GetTypeHash(const TArray<FRigComponentKey>& Keys)
+	{
+		return GetTypeHash(TArrayView<const FRigComponentKey>(Keys.GetData(), Keys.Num()));
+	}
+
+	bool operator ==(const FRigComponentKey& Other) const
+	{
+		return Name == Other.Name && ElementKey == Other.ElementKey;
+	}
+
+	bool operator !=(const FRigComponentKey& Other) const
+	{
+		return Name != Other.Name || ElementKey != Other.ElementKey;
+	}
+
+	bool operator <(const FRigComponentKey& Other) const
+	{
+		if (ElementKey < Other.ElementKey)
+		{
+			return true;
+		}
+		return Name.LexicalLess(Other.Name);
+	}
+
+	bool operator >(const FRigComponentKey& Other) const
+	{
+		if (ElementKey > Other.ElementKey)
+		{
+			return true;
+		}
+		return Other.Name.LexicalLess(Name);
+	}
+
+	FString ToString() const
+	{
+		return FString::Printf(TEXT("Component(%s,%s)"), *Name.ToString(), *ElementKey.ToString());
+	}
+
+	UE_API FString ToPythonString() const;
+
+	UE_API bool IsTopLevel() const;
+
+	UE_API FRigComponentKey ConvertToModuleNameFormat(const TMap<FRigHierarchyModulePath, FName>* InModulePathToModuleName = nullptr) const;
+	UE_API bool ConvertToModuleNameFormatInline(const TMap<FRigHierarchyModulePath, FName>* InModulePathToModuleName = nullptr);
+};
+
+USTRUCT(BlueprintType)
+struct FRigHierarchyKey
+{
+	GENERATED_BODY()
+
+public:
+	FRigHierarchyKey()
+	{
+	}
+
+	FRigHierarchyKey(const FRigElementKey& InElementKey, bool bForce = false)
+	{
+		if(InElementKey.IsValid() || bForce)
+		{
+			Element = InElementKey;
+		}
+	}
+	
+	FRigHierarchyKey(const FRigComponentKey& InComponentKey, bool bForce = false)
+	{
+		if(InComponentKey.IsValid() || bForce)
+		{
+			Component = InComponentKey;
+		}
+	}
+
+	bool IsElement() const { return Element.IsSet(); }
+	bool IsComponent() const { return Component.IsSet(); }
+	bool IsValid() const
+	{
+		return IsElement() || IsComponent();
+	}
+
+	UE_API const FName& GetFName() const;
+
+	FString GetName() const
+	{
+		return GetFName().ToString();
+	}
+
+	void SetName(const FName& InName)
+	{
+		if(IsElement())
+		{
+			Element.GetValue().Name = InName;
+		}
+		if(IsComponent())
+		{
+			Component.GetValue().Name = InName;
+		}
+	}
+
+	const FRigElementKey& GetElement() const
+	{
+		if(IsElement())
+		{
+			return Element.GetValue();
+		}
+		if(IsComponent())
+		{
+			return Component.GetValue().ElementKey;
+		}
+		static const FRigElementKey InvalidKey;
+		return InvalidKey;
+	}
+
+	const FRigComponentKey& GetComponent() const
+	{
+		if(IsComponent())
+		{
+			return Component.GetValue();
+		}
+		static const FRigComponentKey InvalidComponent;
+		return InvalidComponent;
+	}
+
+	bool operator ==(const FRigHierarchyKey& InOther) const
+	{
+		if(IsElement() != InOther.IsElement() ||
+			IsComponent() != InOther.IsComponent())
+		{
+			return false;
+		}
+		if(IsElement())
+		{
+			return Element == InOther.Element;
+		}
+		if(IsComponent())
+		{
+			return Component == InOther.Component;
+		}
+		return true;
+	}
+
+	bool operator ==(const FRigElementKey& InOther) const
+	{
+		if(IsElement())
+		{
+			return Element == InOther;
+		}
+		return false;
+	}
+
+	bool operator ==(const FRigComponentKey& InOther) const
+	{
+		if(IsComponent())
+		{
+			return Component == InOther;
+		}
+		return false;
+	}
+	
+	bool operator <(const FRigHierarchyKey& Other) const
+	{
+		if(IsElement() && Other.IsComponent())
+		{
+			return false;
+		}
+		if(IsComponent() && Other.IsElement())
+		{
+			return true;
+		}
+		if(IsComponent() && Other.IsComponent())
+		{
+			return GetComponent() < Other.GetComponent();
+		}
+		if(IsElement() && Other.IsElement())
+		{
+			return GetElement() < Other.GetElement();
+		}
+		return false;
+	}
+
+	bool operator >(const FRigHierarchyKey& Other) const
+	{
+		return !(*this < Other);
+	}
+	
+	UE_API void Serialize(FArchive& Ar);
+	friend FArchive& operator<<(FArchive& Ar, FRigHierarchyKey& P)
+	{
+		P.Serialize(Ar);
+		return Ar;
+	}
+
+	friend uint32 GetTypeHash(const FRigHierarchyKey& InKey)
+	{
+		if(InKey.IsElement())
+		{
+			return GetTypeHash(InKey.GetElement());
+		}
+		if(InKey.IsComponent())
+		{
+			return GetTypeHash(InKey.GetComponent());
+		}
+		return 0;
+	}
+
+private:
+	
+	TOptional<FRigElementKey> Element;
+	TOptional<FRigComponentKey> Component;
+};
+
+struct FRigElementKeyAndIndex
 {
 public:
 
@@ -1618,7 +2209,7 @@ public:
 	{
 	}
 
-	explicit FRigElementKeyAndIndex(const FRigBaseElement* InElement);
+	UE_API explicit FRigElementKeyAndIndex(const FRigBaseElement* InElement);
 
 	FRigElementKeyAndIndex(const FRigElementKey& InKey, const int32& InIndex)
 		: Key(InKey)
@@ -1646,7 +2237,7 @@ public:
 };
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigElementKeyCollection
+struct FRigElementKeyCollection
 {
 	GENERATED_BODY()
 
@@ -1747,7 +2338,7 @@ struct CONTROLRIG_API FRigElementKeyCollection
 	}
 
 	// creates a collection containing all of the children of a given 
-	static FRigElementKeyCollection MakeFromChildren(
+	static UE_API FRigElementKeyCollection MakeFromChildren(
 		URigHierarchy* InHierarchy, 
 		const FRigElementKey& InParentKey,
 		bool bRecursive = true,
@@ -1755,47 +2346,47 @@ struct CONTROLRIG_API FRigElementKeyCollection
 		uint8 InElementTypes = (uint8)ERigElementType::All);
 
 	// creates a collection containing all of the elements with a given name
-	static FRigElementKeyCollection MakeFromName(
+	static UE_API FRigElementKeyCollection MakeFromName(
 		URigHierarchy* InHierarchy,
 		const FName& InPartialName,
 		uint8 InElementTypes = (uint8)ERigElementType::All);
 
 	// creates a collection containing an item chain
-	static FRigElementKeyCollection MakeFromChain(
+	static UE_API FRigElementKeyCollection MakeFromChain(
 		URigHierarchy* InHierarchy,
 		const FRigElementKey& InFirstItem,
 		const FRigElementKey& InLastItem,
 		bool bReverse = false);
 
 	// creates a collection containing all keys of a hierarchy
-	static FRigElementKeyCollection MakeFromCompleteHierarchy(
+	static UE_API FRigElementKeyCollection MakeFromCompleteHierarchy(
 		URigHierarchy* InHierarchy,
 		uint8 InElementTypes = (uint8)ERigElementType::All);
 
 	// returns the union between two collections
-	static FRigElementKeyCollection MakeUnion(const FRigElementKeyCollection& A, const FRigElementKeyCollection& B, bool bAllowDuplicates = false);
+	static UE_API FRigElementKeyCollection MakeUnion(const FRigElementKeyCollection& A, const FRigElementKeyCollection& B, bool bAllowDuplicates = false);
 
 	// returns the intersection between two collections
-	static FRigElementKeyCollection MakeIntersection(const FRigElementKeyCollection& A, const FRigElementKeyCollection& B);
+	static UE_API FRigElementKeyCollection MakeIntersection(const FRigElementKeyCollection& A, const FRigElementKeyCollection& B);
 
 	// returns the difference between two collections
-	static FRigElementKeyCollection MakeDifference(const FRigElementKeyCollection& A, const FRigElementKeyCollection& B);
+	static UE_API FRigElementKeyCollection MakeDifference(const FRigElementKeyCollection& A, const FRigElementKeyCollection& B);
 
 	// returns the collection in the reverse order
-	static FRigElementKeyCollection MakeReversed(const FRigElementKeyCollection& InCollection);
+	static UE_API FRigElementKeyCollection MakeReversed(const FRigElementKeyCollection& InCollection);
 
 	// filters a collection by element type
-	FRigElementKeyCollection FilterByType(uint8 InElementTypes) const;
+	UE_API FRigElementKeyCollection FilterByType(uint8 InElementTypes) const;
 
 	// filters a collection by name
-	FRigElementKeyCollection FilterByName(const FName& InPartialName) const;
+	UE_API FRigElementKeyCollection FilterByName(const FName& InPartialName) const;
 
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Collection)
 	TArray<FRigElementKey> Keys;
 };
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigElement
+struct FRigElement
 {
 	GENERATED_BODY()
 
@@ -1823,7 +2414,7 @@ struct CONTROLRIG_API FRigElement
 };
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigEventContext
+struct FRigEventContext
 {
 	GENERATED_BODY()
 
@@ -1857,7 +2448,7 @@ enum class ERigElementResolveState : uint8
 };
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FRigElementResolveResult
+struct FRigElementResolveResult
 {
 	GENERATED_BODY()
 
@@ -1875,7 +2466,7 @@ public:
 	{
 	}
 
-	bool IsValid() const;
+	UE_API bool IsValid() const;
 	const FRigElementKey& GetKey() const
 	{
 		return Key;
@@ -1888,9 +2479,9 @@ public:
 	{
 		return Message;
 	}
-	void SetInvalidTarget(const FText& InMessage);
-	void SetPossibleTarget(const FText& InMessage = FText());
-	void SetDefaultTarget(const FText& InMessage = FText());
+	UE_API void SetInvalidTarget(const FText& InMessage);
+	UE_API void SetPossibleTarget(const FText& InMessage = FText());
+	UE_API void SetDefaultTarget(const FText& InMessage = FText());
 
 private:
 	
@@ -1918,7 +2509,7 @@ enum class EModularRigResolveState : uint8
 
 
 USTRUCT(BlueprintType)
-struct CONTROLRIG_API FModularRigResolveResult
+struct FModularRigResolveResult
 {
 	GENERATED_BODY()
 
@@ -1929,7 +2520,7 @@ public:
 	{
 	}
 
-	bool IsValid() const;
+	UE_API bool IsValid() const;
 
 	const FRigElementKey& GetConnectorKey() const
 	{
@@ -1956,9 +2547,9 @@ public:
 		return Excluded;
 	}
 
-	bool ContainsMatch(const FRigElementKey& InKey, FString* OutErrorMessage = nullptr) const;
-	const FRigElementResolveResult* FindMatch(const FRigElementKey& InKey) const;
-	const FRigElementResolveResult* GetDefaultMatch() const;
+	UE_API bool ContainsMatch(const FRigElementKey& InKey, FString* OutErrorMessage = nullptr) const;
+	UE_API const FRigElementResolveResult* FindMatch(const FRigElementKey& InKey) const;
+	UE_API const FRigElementResolveResult* GetDefaultMatch() const;
 
 private:
 
@@ -1983,3 +2574,27 @@ private:
 	friend struct FRigUnit_DiscardMatches;
 	friend struct FRigUnit_SetDefaultMatch;
 };
+
+/* 
+ * Defines how to retrieve the UI name for an element
+ */
+UENUM(BlueprintType)
+enum class EElementNameDisplayMode : uint8
+{
+	// Relies on the setting in the referenced asset. The setting for each asset can be changed
+	// in the class defaults - HierarchySettings of the Control Rig.
+	// With this setting you can have different name display mode for each control rig in the sequencer.
+	AssetDefault,
+	
+	// Shows full paths only for elements that need it
+	Auto,
+
+	// Always shows short names
+	// (potentially resulting in clashing labels)
+	ForceShort,
+
+	// Always shows full paths
+	ForceLong,
+};
+
+#undef UE_API

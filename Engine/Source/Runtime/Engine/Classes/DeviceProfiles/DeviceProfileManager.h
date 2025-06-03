@@ -22,6 +22,16 @@ DECLARE_MULTICAST_DELEGATE( FOnDeviceProfileManagerUpdated );
 // Delegate used to notify systems when the active device profile changes
 DECLARE_MULTICAST_DELEGATE( FOnActiveDeviceProfileChanged );
 
+#if ALLOW_OTHER_PLATFORM_CONFIG
+// Delegate used to notify systems when the preview device profile changes
+DECLARE_MULTICAST_DELEGATE( FOnPreviewDeviceProfileChanged );
+#endif
+
+// Delegate used to notify systems pre reapply device profiles
+DECLARE_MULTICAST_DELEGATE( FWillReapplyDeviceProfiles );
+// Delegate used to notify systems post reapplied device profiles
+DECLARE_MULTICAST_DELEGATE( FOnReapplyDeviceProfiles );
+
 struct FPushedCVarSetting
 {
 	FPushedCVarSetting() : SetBy(ECVF_Default)	{}
@@ -52,9 +62,9 @@ public:
 
 	/**
 	 * Reapplies the device profile. Useful when configs have changed (i.e. hotfix)
-	 * Applies base and then any overridden device profile.
+	 * Applies base and then any overridden device profile. If ModifiedCVars is specified, then only the given CVars will be updated
 	 */
-	ENGINE_API void ReapplyDeviceProfile(bool bForceReload = false);
+	ENGINE_API void ReapplyDeviceProfile(bool bForceReload = false, TSet<FString>* ModifiedCVars=nullptr);
 
 	/**
 	 * Examine the currently active or overridden profile for references to entries in DeviceProfilesToQuery
@@ -132,6 +142,11 @@ public:
 	* Revert the preview state.
 	*/
 	ENGINE_API void RestorePreviewDeviceProfile(FName PreviewModeTag=NAME_None);
+
+	/**
+	*	Invoked when the preview deviceprofile changes
+	*/
+	FOnPreviewDeviceProfileChanged& OnPreviewDeviceProfileChanged() { return PreviewDeviceProfileChangedDelegate; }
 #endif
 
 	/**
@@ -152,6 +167,20 @@ public:
 	 * @return The delegate.
 	 */
 	ENGINE_API FOnActiveDeviceProfileChanged& OnActiveDeviceProfileChanged();
+
+	/**
+	 * Returns a delegate that is invoked pre reapply device profiles
+	 *
+	 * @return The delegate.
+	 */
+	ENGINE_API FWillReapplyDeviceProfiles& WillReapplyDeviceProfiles();
+
+	/**
+	 * Returns a delegate that is invoked post reapply device profiles
+	 *
+	 * @return The delegate.
+	 */
+	ENGINE_API FOnReapplyDeviceProfiles& OnReapplyDeviceProfiles();
 
 	/**
 	 * Returns the config files for all loaded device profiles, this will include platform-specific ones 
@@ -243,6 +272,8 @@ public:
 		DPM_SetCVars,
 		DPM_CacheValues,
 		DPM_CacheValuesIgnoreMatchingRules, // GatherDeviceProfileCVars will not return any matching rules cvars. Used when entire matching rules state is applied later (see GetAllReferencedDeviceProfileCVars).
+		DPM_SetCVarsForSingleDP,
+		DPM_SetCVarsForSingleFragment,
 	};
 
 	/**
@@ -254,6 +285,12 @@ public:
 	 * Gather all the cvars from the static device profile and then add all of the possible cvars+values from the dynamic/matched rule fragments.
 	 */
 	static ENGINE_API TMap<FName, TSet<FString>> GetAllReferencedDeviceProfileCVars(UDeviceProfile* DeviceProfile);
+
+	/**
+	 * Gets the parent chain and fragment that make up the final DP settings
+	 * @return a list of pairs of DP/fragment name, along with the section name to look up in ConfigSystem
+	 */
+	TArray<TTuple<FName, FString>> GetDPChain(const FString& DeviceProfileName, FConfigCacheIni* ConfigSystem);
 
 private:
 	/**
@@ -325,6 +362,16 @@ private:
 	// Holds a delegate to be invoked when the active deviceprofile changes
 	FOnActiveDeviceProfileChanged ActiveDeviceProfileChangedDelegate;
 
+#if ALLOW_OTHER_PLATFORM_CONFIG
+	// Holds a delegate to be invoked when the preview deviceprofile changes
+	FOnPreviewDeviceProfileChanged PreviewDeviceProfileChangedDelegate;
+#endif
+
+	// Holds a delegate to be invoked pre reapply device profiles
+	FWillReapplyDeviceProfiles PreReapplyDeviceProfilesDelegate;
+	// Holds a delegate to be invoked post reapply device profiles
+	FOnReapplyDeviceProfiles PostReapplyDeviceProfilesDelegate;
+
 	// Holds the selected device profile
 	UDeviceProfile* ActiveDeviceProfile;
 
@@ -343,6 +390,9 @@ private:
 
 	// Stores any scalability group settings set by the active device profile.
 	static ENGINE_API TMap<FString, FString> DeviceProfileScalabilityCVars;
+
+	// Stores any scalability group settings set by the preview device profile.
+	static ENGINE_API TMap<FString, FString> PreviewDeviceProfileScalabilityCVars;
 	
 	// The list of fragments that have been selected by the active profile.
 	static ENGINE_API TArray<FSelectedFragmentProperties> PlatformFragmentsSelected;

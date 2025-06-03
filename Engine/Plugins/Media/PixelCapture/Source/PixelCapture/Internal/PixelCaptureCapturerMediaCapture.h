@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "Containers/Deque.h"
 #include "MediaCapture.h"
 #include "MediaOutput.h"
 #include "PixelCaptureBufferFormat.h"
@@ -30,9 +31,14 @@ class PIXELCAPTURE_API UPixelCaptureMediaCapture : public UMediaCapture
 	GENERATED_BODY()
 
 public:
-	void SetOutputFrame(IPixelCaptureOutputFrame* InOutputFrame)
+	void AddOutputFrame(TSharedPtr<IPixelCaptureOutputFrame> InOutputFrame)
 	{
-		OutputFrame = InOutputFrame;
+		OutputFrames.PushLast(InOutputFrame);
+	}
+
+	void RemoveLastOutputFrame()
+	{
+		OutputFrames.PopLast();
 	}
 
 	void SetFormat(int32 InFormat)
@@ -40,7 +46,7 @@ public:
 		Format = InFormat;
 	}
 
-	DECLARE_EVENT(UPixelCaptureMediaCapture, FOnCaptureComplete)
+	DECLARE_EVENT_OneParam(UPixelCaptureMediaCapture, FOnCaptureComplete, TSharedPtr<IPixelCaptureOutputFrame>);
 	FOnCaptureComplete OnCaptureComplete;
 
 protected:
@@ -70,6 +76,14 @@ protected:
 		FVector2D											   CropU,
 		FVector2D											   CropV) override;
 
+	virtual void OnFrameCaptured_RenderingThread(
+		const FCaptureBaseData& InBaseData,
+		TSharedPtr<FMediaCaptureUserData,ESPMode::ThreadSafe> InUserData,
+		void* InBuffer,
+		int32 Width,
+		int32 Height,
+		int32 BytesPerRow) override;
+
 	virtual bool ShouldCaptureRHIResource() const override
 	{
 		return Format == PixelCaptureBufferFormat::FORMAT_RHI;
@@ -77,14 +91,25 @@ protected:
 
 	virtual bool SupportsAnyThreadCapture() const
 	{
+#if PLATFORM_MAC
+		// On Mac, Media Capture must capture cpu frames on the render thread. 
+		// This is because MediaCapture Lock_Unsafe uses RHIMapStagingSurface 
+		// which needs to run on the rendering thread with Metal.
+		return Format == PixelCaptureBufferFormat::FORMAT_RHI;
+#else // PLATFORM_MAC
 		return true;
+#endif // PLATFORM_MAC
 	}
 
 	virtual ETextureCreateFlags GetOutputTextureFlags() const override;
+	virtual void				WaitForGPU(FRHITexture* InRHITexture) override;
 
 private:
-	IPixelCaptureOutputFrame* OutputFrame = nullptr;
 	int32					  Format = PixelCaptureBufferFormat::FORMAT_UNKNOWN;
+
+	TDeque<FGPUFenceRHIRef> Fences;
+
+	TDeque<TSharedPtr<IPixelCaptureOutputFrame>> OutputFrames;
 };
 
 /**
@@ -103,17 +128,20 @@ public:
 	virtual ~FPixelCaptureCapturerMediaCapture() override;
 
 protected:
-	virtual FString					  GetCapturerName() const override { return "FPixelCaptureCapturerMediaCapture Copy"; }
+	virtual FString					  GetCapturerName() const override { return "MediaCapture Copy"; }
 	virtual IPixelCaptureOutputFrame* CreateOutputBuffer(int32 InputWidth, int32 InputHeight) override;
-	virtual void					  BeginProcess(const IPixelCaptureInputFrame& InputFrame, IPixelCaptureOutputFrame* OutputBuffer) override;
+	virtual void					  BeginProcess(const IPixelCaptureInputFrame& InputFrame, TSharedPtr<IPixelCaptureOutputFrame> OutputBuffer) override;
 
 private:
+	uint64 LastFrameCounterRenderThread = 0;
 	float Scale = 1.0f;
 	int32 Format = PixelCaptureBufferFormat::FORMAT_UNKNOWN;
 	bool  bMediaCaptureInitialized = false;
 
 	FPixelCaptureCapturerMediaCapture(float InScale, int32 InFormat);
 	void InitializeMediaCapture();
+
+	void InvalidateOutputBuffer(TSharedPtr<IPixelCaptureOutputFrame> OutputBuffer);
 
 	UPROPERTY(Transient)
 	TObjectPtr<UPixelCaptureMediaCapture> MediaCapture = nullptr;

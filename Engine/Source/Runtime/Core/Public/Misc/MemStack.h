@@ -49,7 +49,7 @@ public:
 	static CORE_API FPageAllocator& Get();
 
 	CORE_API ~FPageAllocator();
-	CORE_API void* Alloc();
+	CORE_API void* Alloc(int32 Alignment = MIN_ALIGNMENT);
 	CORE_API void Free(void* Mem);
 	CORE_API void* AllocSmall();
 	CORE_API void FreeSmall(void* Mem);
@@ -96,6 +96,7 @@ public:
 
 	FMemStackBase& operator=(FMemStackBase&& Other)
 	{
+		FreeChunks(nullptr);
 		Top = Other.Top;
 		End = Other.End;
 		TopChunk = Other.TopChunk;
@@ -221,25 +222,26 @@ private:
 	CORE_API void FreeChunks( FTaggedMemory* NewTopChunk );
 
 	// Variables.
-	uint8*			Top;				// Top of current chunk (Top<=End).
-	uint8*			End;				// End of current chunk.
-	FTaggedMemory*	TopChunk;			// Only chunks 0..ActiveChunks-1 are valid.
+	uint8*			Top = nullptr;				// Top of current chunk (Top<=End).
+	uint8*			End = nullptr;				// End of current chunk.
+	FTaggedMemory*	TopChunk = nullptr;			// Only chunks 0..ActiveChunks-1 are valid.
 
 	/** The top mark on the stack. */
-	class FMemMark*	TopMark;
+	class FMemMark*	TopMark = nullptr;
 
 	/** The number of marks on this stack. */
-	int32 NumMarks;
+	int32 NumMarks = 0;
 
 	/** The page size to use when allocating. */
-	EPageSize PageSize;
+	EPageSize PageSize = EPageSize::Small;
 
 protected:
-	bool bShouldEnforceAllocMarks;	
+	bool bShouldEnforceAllocMarks = false;
 };
 
+UE_DECLARE_THREAD_SINGLETON_TLS(class FMemStack, CORE_API)
 
-class CORE_API FMemStack : public TThreadSingleton<FMemStack>, public FMemStackBase
+class FMemStack : public TThreadSingleton<FMemStack>, public FMemStackBase
 {
 public:
 	FMemStack()

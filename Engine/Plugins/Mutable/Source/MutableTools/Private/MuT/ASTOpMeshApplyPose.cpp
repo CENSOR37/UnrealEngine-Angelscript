@@ -11,11 +11,9 @@
 namespace mu
 {
 
-
-	//-------------------------------------------------------------------------------------------------
 	ASTOpMeshApplyPose::ASTOpMeshApplyPose()
-		: base(this)
-		, pose(this)
+		: Base(this)
+		, Pose(this)
 	{
 	}
 
@@ -27,13 +25,13 @@ namespace mu
 	}
 
 
-	bool ASTOpMeshApplyPose::IsEqual(const ASTOp& otherUntyped) const
+	bool ASTOpMeshApplyPose::IsEqual(const ASTOp& OtherUntyped) const
 	{
-		if (otherUntyped.GetOpType()==GetOpType())
+		if (OtherUntyped.GetOpType()==GetOpType())
 		{
-			const ASTOpMeshApplyPose* other = static_cast<const ASTOpMeshApplyPose*>(&otherUntyped);
-			return base == other->base &&
-				pose == other->pose;
+			const ASTOpMeshApplyPose* Other = static_cast<const ASTOpMeshApplyPose*>(&OtherUntyped);
+			return Base == Other->Base &&
+				Pose == Other->Pose;
 		}
 		return false;
 	}
@@ -41,70 +39,70 @@ namespace mu
 
 	uint64 ASTOpMeshApplyPose::Hash() const
 	{
-		uint64 res = std::hash<void*>()(base.child().get());
-		hash_combine(res, pose.child().get());
-		return res;
+		uint64 Result = std::hash<void*>()(Base.child().get());
+		hash_combine(Result, Pose.child().get());
+		return Result;
 	}
 
 
-	mu::Ptr<ASTOp> ASTOpMeshApplyPose::Clone(MapChildFuncRef mapChild) const
+	Ptr<ASTOp> ASTOpMeshApplyPose::Clone(MapChildFuncRef MapChild) const
 	{
-		Ptr<ASTOpMeshApplyPose> n = new ASTOpMeshApplyPose();
-		n->base = mapChild(base.child());
-		n->pose = mapChild(pose.child());
-		return n;
+		Ptr<ASTOpMeshApplyPose> New = new ASTOpMeshApplyPose();
+		New->Base = MapChild(Base.child());
+		New->Pose = MapChild(Pose.child());
+		return New;
 	}
 
 
-	void ASTOpMeshApplyPose::ForEachChild(const TFunctionRef<void(ASTChild&)> f)
+	void ASTOpMeshApplyPose::ForEachChild(const TFunctionRef<void(ASTChild&)> Func)
 	{
-		f(base);
-		f(pose);
+		Func(Base);
+		Func(Pose);
 	}
 
 
-	void ASTOpMeshApplyPose::Link(FProgram& program, FLinkerOptions*)
+	void ASTOpMeshApplyPose::Link(FProgram& Program, FLinkerOptions*)
 	{
 		// Already linked?
 		if (!linkedAddress)
 		{
-			OP::MeshApplyPoseArgs args;
-			memset(&args, 0, sizeof(args));
+			OP::MeshApplyPoseArgs Args;
+			FMemory::Memzero(Args);
 
-			if (base) args.base = base->linkedAddress;
-			if (pose) args.pose = pose->linkedAddress;
+			if (Base) Args.base = Base->linkedAddress;
+			if (Pose) Args.pose = Pose->linkedAddress;
 
-			linkedAddress = (OP::ADDRESS)program.m_opAddress.Num();
-			//program.m_code.push_back(op);
-			program.m_opAddress.Add((uint32_t)program.m_byteCode.Num());
-			AppendCode(program.m_byteCode, OP_TYPE::ME_APPLYPOSE);
-			AppendCode(program.m_byteCode, args);
+			linkedAddress = (OP::ADDRESS)Program.OpAddress.Num();
+			Program.OpAddress.Add(Program.ByteCode.Num());
+			AppendCode(Program.ByteCode, GetOpType());
+			AppendCode(Program.ByteCode, Args);
 		}
 
 	}
+
 
 	Ptr<ASTOp> ASTOpMeshApplyPose::OptimiseSink(const FModelOptimizationOptions&, FOptimizeSinkContext&) const
 	{
 		Ptr<ASTOp> NewOp;
 
-		Ptr<ASTOp> MeshAt = base.child();
+		Ptr<ASTOp> MeshAt = Base.child();
 
 		if (!MeshAt)
 		{
 			return nullptr;
 		}
 
-		OP_TYPE MeshType = MeshAt->GetOpType();
+		EOpType MeshType = MeshAt->GetOpType();
 
 		switch (MeshType)
 		{
-			case OP_TYPE::ME_ADDTAGS:
+			case EOpType::ME_ADDTAGS:
 			{
 				Ptr<ASTOpMeshAddTags> New = mu::Clone<ASTOpMeshAddTags>(MeshAt);
 				if (New->Source)
 				{
 					Ptr<ASTOpMeshApplyPose> NewApplyPose = mu::Clone<ASTOpMeshApplyPose>(this);
-					NewApplyPose->base = New->Source.child();
+					NewApplyPose->Base = New->Source.child();
 					New->Source = NewApplyPose;
 				}
 
@@ -121,9 +119,9 @@ namespace mu
 
 	FSourceDataDescriptor ASTOpMeshApplyPose::GetSourceDataDescriptor(FGetSourceDataDescriptorContext* Context) const
 	{
-		if (base)
+		if (Base)
 		{
-			return base->GetSourceDataDescriptor(Context);
+			return Base->GetSourceDataDescriptor(Context);
 		}
 
 		return {};

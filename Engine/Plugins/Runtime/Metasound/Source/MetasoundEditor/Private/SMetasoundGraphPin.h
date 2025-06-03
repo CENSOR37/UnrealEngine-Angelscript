@@ -69,7 +69,7 @@ namespace Metasound
 				const bool bIsHoveringPin,
 				TSharedPtr<SMetasoundPinValueInspector>& OutPinInspector,
 				TWeakPtr<FPinValueInspectorTooltip>& OutInspectorTooltip,
-				TFunctionRef<void(FVector2D&)> InGetTooltipLocation)
+				TFunctionRef<void(FVector2f&)> InGetTooltipLocation)
 			{
 				if (bIsHoveringPin)
 				{
@@ -90,7 +90,7 @@ namespace Metasound
 							TSharedPtr<FPinValueInspectorTooltip> NewTooltip = OutInspectorTooltip.Pin();
 							if (NewTooltip.IsValid())
 							{
-								FVector2D TooltipLocation;
+								FVector2f TooltipLocation;
 								InGetTooltipLocation(TooltipLocation);
 								NewTooltip->MoveTooltip(TooltipLocation);
 							}
@@ -138,7 +138,7 @@ namespace Metasound
 				const bool bIsHoveringPin,
 				TSharedPtr<FMetasoundPinAudioInspector>& OutPinAudioInspector,
 				TWeakPtr<FPinValueInspectorTooltip>& OutInspectorTooltip,
-				TFunctionRef<void(FVector2D&)> InGetTooltipLocation)
+				TFunctionRef<void(FVector2f&)> InGetTooltipLocation)
 			{
 				if (bIsHoveringPin)
 				{
@@ -151,7 +151,7 @@ namespace Metasound
 							TSharedPtr<FPinValueInspectorTooltip> NewTooltip = OutInspectorTooltip.Pin();
 							if (NewTooltip.IsValid())
 							{
-								FVector2D TooltipLocation;
+								FVector2f TooltipLocation;
 								InGetTooltipLocation(TooltipLocation);
 								NewTooltip->MoveTooltip(TooltipLocation);
 							}
@@ -263,7 +263,9 @@ namespace Metasound
 					{
 						if (UMetasoundEditorGraphNode* MetasoundEditorNode = Cast<UMetasoundEditorGraphNode>(Pin->GetOwningNode()))
 						{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
 							FNodeHandle NodeHandle = MetasoundEditorNode->GetNodeHandle();
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 							return NodeHandle->GetInputWithVertexName(Pin->GetFName());
 						}
 					}
@@ -374,6 +376,94 @@ namespace Metasound
 				return DefaultFloat->WidgetType == EMetasoundMemberDefaultWidget::None;
 			}
 
+			TSharedRef<SWidget> CreateResetToDefaultWidget()
+			{
+				return SNew(SButton)
+					.ToolTipText(LOCTEXT("ResetToClassDefaultToolTip", "Reset to class default"))
+					.ButtonStyle(FAppStyle::Get(), TEXT("NoBorder"))
+					.ContentPadding(0.0f)
+					.Visibility(TAttribute<EVisibility>::Create([this]
+					{
+						using namespace Frontend;
+						if (!ParentPinType::IsConnected())
+						{
+							FConstInputHandle InputHandle = GetConstInputHandle();
+							if (const FMetasoundFrontendLiteral* Literal = InputHandle->GetLiteral())
+							{
+								const bool bIsDefaultConstructed = Literal->GetType() == EMetasoundFrontendLiteralType::None;
+								const bool bIsTriggerDataType = InputHandle->GetDataType() == GetMetasoundDataTypeName<FTrigger>();
+								bool bIsRerouteNode = false;
+								if (UEdGraphPin* Pin = ParentPinType::GetPinObj())
+								{
+									if (UMetasoundEditorGraphExternalNode* Node = Cast<UMetasoundEditorGraphExternalNode>(Pin->GetOwningNode()))
+									{
+										if (Node->GetBreadcrumb().ClassName == FRerouteNodeTemplate::ClassName)
+										{
+											bIsRerouteNode = true;
+										}
+									}
+								}
+
+								if (!bIsDefaultConstructed && !bIsTriggerDataType && !bIsRerouteNode)
+								{
+									return EVisibility::Visible;
+								}
+							}
+						}
+
+						return EVisibility::Collapsed;
+					}))
+					.OnClicked(FOnClicked::CreateLambda([this]()
+					{
+						using namespace Editor;
+						using namespace Frontend;
+
+						if (UEdGraphPin* Pin = ParentPinType::GetPinObj())
+						{
+							if (UMetasoundEditorGraphNode* Node = Cast<UMetasoundEditorGraphNode>(Pin->GetOwningNode()))
+							{
+								if (UMetasoundEditorGraph* MetaSoundGraph = CastChecked<UMetasoundEditorGraph>(Node->GetGraph()))
+								{
+									UObject& MetaSound = MetaSoundGraph->GetMetasoundChecked();
+									FMetasoundFrontendDocumentModifyContext& ModifyContext = FGraphBuilder::GetOutermostMetaSoundChecked(MetaSound).GetModifyContext();
+									{
+										const FScopedTransaction Transaction(LOCTEXT("MetaSoundEditorResetToClassDefault", "Reset to Class Default"));
+										MetaSound.Modify();
+										MetaSoundGraph->Modify();
+
+										if (UMetasoundEditorGraphMemberNode* MemberNode = Cast<UMetasoundEditorGraphMemberNode>(Node))
+										{
+											UMetasoundEditorGraphMember* Member = MemberNode->GetMember();
+											if (ensure(Member))
+											{
+												Member->ResetToClassDefault();
+												ModifyContext.AddMemberIDsModified({ Member->GetMemberID() });
+											}
+											else
+											{
+												ModifyContext.SetDocumentModified();
+											}
+										}
+										else
+										{
+											FInputHandle InputHandle = GetInputHandle();
+											InputHandle->ClearLiteral();
+											ModifyContext.SetDocumentModified();
+										}
+									}
+								}
+							}
+						}
+
+						return FReply::Handled();
+					}))
+					.Content()
+					[
+						SNew(SImage)
+							.Image(FAppStyle::GetBrush("PropertyWindow.DiffersFromDefault"))
+					];
+			}
+
 			virtual TSharedRef<SWidget> GetDefaultValueWidget() override
 			{
 				using namespace Frontend;
@@ -403,90 +493,7 @@ namespace Metasound
 					.AutoWidth()
 					.VAlign(VAlign_Center)
 					[
-						SNew(SButton)
-						.ToolTipText(LOCTEXT("ResetToClassDefaultToolTip", "Reset to class default"))
-						.ButtonStyle(FAppStyle::Get(), TEXT("NoBorder"))
-						.ContentPadding(0.0f)
-						.Visibility(TAttribute<EVisibility>::Create([this]
-						{
-							using namespace Frontend;
-							if (!ParentPinType::IsConnected())
-							{
-								FConstInputHandle InputHandle = GetConstInputHandle();
-								if (const FMetasoundFrontendLiteral* Literal = InputHandle->GetLiteral())
-								{
-									const bool bIsDefaultConstructed = Literal->GetType() == EMetasoundFrontendLiteralType::None;
-									const bool bIsTriggerDataType = InputHandle->GetDataType() == GetMetasoundDataTypeName<FTrigger>();
-									bool bIsRerouteNode = false;
-									if (UEdGraphPin* Pin = ParentPinType::GetPinObj())
-									{
-										if (UMetasoundEditorGraphExternalNode* Node = Cast<UMetasoundEditorGraphExternalNode>(Pin->GetOwningNode()))
-										{
-											if (Node->GetBreadcrumb().ClassName == FRerouteNodeTemplate::ClassName)
-											{
-												bIsRerouteNode = true;
-											}
-										}
-									}
-									
-									if (!bIsDefaultConstructed && !bIsTriggerDataType && !bIsRerouteNode)
-									{
-										return EVisibility::Visible;
-									}
-								}
-							}
-
-							return EVisibility::Collapsed;
-						}))
-						.OnClicked(FOnClicked::CreateLambda([this]()
-						{
-							using namespace Editor;
-							using namespace Frontend;
-
-							if (UEdGraphPin* Pin = ParentPinType::GetPinObj())
-							{
-								if (UMetasoundEditorGraphNode* Node = Cast<UMetasoundEditorGraphNode>(Pin->GetOwningNode()))
-								{
-									if (UMetasoundEditorGraph* MetaSoundGraph = CastChecked<UMetasoundEditorGraph>(Node->GetGraph()))
-									{
-										UObject& MetaSound = MetaSoundGraph->GetMetasoundChecked();
-										FMetasoundFrontendDocumentModifyContext& ModifyContext = FGraphBuilder::GetOutermostMetaSoundChecked(MetaSound).GetModifyContext();
-										{
-											const FScopedTransaction Transaction(LOCTEXT("MetaSoundEditorResetToClassDefault", "Reset to Class Default"));
-											MetaSound.Modify();
-											MetaSoundGraph->Modify();
-
-											if (UMetasoundEditorGraphMemberNode* MemberNode = Cast<UMetasoundEditorGraphMemberNode>(Node))
-											{
-												UMetasoundEditorGraphMember* Member = MemberNode->GetMember();
-												if (ensure(Member))
-												{
-													Member->ResetToClassDefault();
-													ModifyContext.AddMemberIDsModified({ Member->GetMemberID() });
-												}
-												else
-												{
-													ModifyContext.SetDocumentModified();
-												}
-											}
-											else
-											{
-												FInputHandle InputHandle = GetInputHandle();
-												InputHandle->ClearLiteral();
-												ModifyContext.SetDocumentModified();
-											}
-										}
-									}
-								}
-							}
-
-							return FReply::Handled();
-						}))
-						.Content()
-						[
-							SNew(SImage)
-							.Image(FAppStyle::GetBrush("PropertyWindow.DiffersFromDefault"))
-						]
+						CreateResetToDefaultWidget()
 					];
 			}
 
@@ -526,7 +533,7 @@ namespace Metasound
 					if (bIsHoveringPin || PinInspector.IsValid())
 					{
 						UpdatePinInspector(*GraphPin, bIsHoveringPin, PinInspector, ParentPinType::ValueInspectorTooltip,
-						[this](FVector2D& OutTooltipLocation)
+						[this](FVector2f& OutTooltipLocation)
 						{
 							ParentPinType::GetInteractiveTooltipLocation(OutTooltipLocation);
 						});
@@ -542,7 +549,7 @@ namespace Metasound
 								if (Vertex->TypeName == GetMetasoundDataTypeName<FAudioBuffer>())
 								{
 									UpdatePinAudioInspector(*GraphPin, bIsHoveringPin, PinAudioInspector, ParentPinType::ValueInspectorTooltip,
-									[this](FVector2D& OutTooltipLocation)
+									[this](FVector2f& OutTooltipLocation)
 									{
 										ParentPinType::GetInteractiveTooltipLocation(OutTooltipLocation);
 									});

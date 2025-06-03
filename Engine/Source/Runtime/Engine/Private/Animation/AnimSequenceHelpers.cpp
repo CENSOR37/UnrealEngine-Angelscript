@@ -207,23 +207,71 @@ FTransform MirrorTransform(const FTransform& Transform, const UMirrorDataTable& 
 	return FTransform(Q, T, S);
 }
 
+FTransform ExtractRootMotionFromAnimationAsset(const UAnimationAsset* Animation, const UMirrorDataTable* MirrorDataTable, float StartTime, float DeltaTime, bool bAllowLooping)
+{
+	if (!Animation)
+	{
+		return FTransform::Identity;
+	}
+
+	// Note: Adapted from 'UAnimSequence::ExtractRootMotion' - since anim sequence doesn't know about MirrorDataTable
+	FRootMotionMovementParams RootMotionParams;
+
+	if (DeltaTime != 0.f)
+	{
+		bool const bPlayingBackwards = (DeltaTime < 0.f);
+
+		float PreviousPosition = StartTime;
+		float CurrentPosition = StartTime;
+		float DesiredDeltaMove = DeltaTime;
+
+		do
+		{
+			// Disable looping here. Advance to desired position, or beginning / end of animation 
+			const ETypeAdvanceAnim AdvanceType = FAnimationRuntime::AdvanceTime(false, DesiredDeltaMove, CurrentPosition, Animation->GetPlayLength());
+
+			// Verify position assumptions
+			ensureMsgf(bPlayingBackwards ? (CurrentPosition <= PreviousPosition) : (CurrentPosition >= PreviousPosition), TEXT("in Animation %s(Skeleton %s) : bPlayingBackwards(%d), PreviousPosition(%0.2f), Current Position(%0.2f)"),
+				*Animation->GetName(), *GetNameSafe(Animation->GetSkeleton()), bPlayingBackwards, PreviousPosition, CurrentPosition);
+			
+			RootMotionParams.Accumulate(UE::Anim::ExtractRootMotionFromAnimationAsset(Animation, MirrorDataTable, PreviousPosition, CurrentPosition));
+
+			// If we've hit the end of the animation, and we're allowed to loop, keep going.
+			if ((AdvanceType == ETAA_Finished) && bAllowLooping)
+			{
+				const double ActualDeltaMove = (CurrentPosition - PreviousPosition);
+				DesiredDeltaMove -= ActualDeltaMove;
+
+				PreviousPosition = bPlayingBackwards ? Animation->GetPlayLength() : 0.f;
+				CurrentPosition = PreviousPosition;
+			}
+			else
+			{
+				break;
+			}
+		} while (true);
+	}
+
+	return RootMotionParams.GetRootMotionTransform();
+}
+
 FTransform ExtractRootMotionFromAnimationAsset(const UAnimationAsset* Animation, const UMirrorDataTable* MirrorDataTable, float StartPosition, float EndPosition)
 {
 	FTransform Result = FTransform::Identity;
 	
 	if (const UAnimMontage* Montage = Cast<UAnimMontage>(Animation))
 	{
-		Result = Montage->ExtractRootMotionFromTrackRange(StartPosition, EndPosition);
+		Result = Montage->ExtractRootMotionFromTrackRange(StartPosition, EndPosition, FAnimExtractContext());
 	}
 	else if (const UAnimComposite* AnimComposite = Cast<UAnimComposite>(Animation))
 	{
 		FRootMotionMovementParams RootMotion;
-		AnimComposite->ExtractRootMotionFromTrack(AnimComposite->AnimationTrack, StartPosition, EndPosition, RootMotion);
+		AnimComposite->ExtractRootMotionFromTrack(AnimComposite->AnimationTrack, StartPosition, EndPosition, FAnimExtractContext(), RootMotion);
 		Result = RootMotion.GetRootMotionTransform();
 	}
 	else if (const UAnimSequence* AnimSequence = Cast<UAnimSequence>(Animation))
 	{
-		Result = AnimSequence->ExtractRootMotionFromRange(StartPosition, EndPosition);
+		Result = AnimSequence->ExtractRootMotionFromRange(StartPosition, EndPosition, FAnimExtractContext());
 	}
 
 	if (MirrorDataTable)
@@ -260,18 +308,18 @@ FTransform ExtractRootTransformFromAnimationAsset(const UAnimationAsset* Animati
 			if (const UAnimSequence* AnimSequence = Cast<UAnimSequence>(Segment->GetAnimReference()))
 			{
 				const float AnimSequenceTime = Segment->ConvertTrackPosToAnimPos(Time);
-				Result = AnimSequence->ExtractRootTrackTransform(AnimSequenceTime, nullptr);
+				Result = AnimSequence->ExtractRootTrackTransform(FAnimExtractContext(static_cast<double>(AnimSequenceTime)), nullptr);
 				bUseNormalizedRootMotionScale = AnimSequence->bUseNormalizedRootMotionScale;
 			}	
 		}
 	}
 	else if (const UAnimComposite* AnimComposite = Cast<UAnimComposite>(Animation))
 	{
-		Result = AnimComposite->ExtractRootTrackTransform(Time, nullptr);
+		Result = AnimComposite->ExtractRootTrackTransform(FAnimExtractContext(static_cast<double>(Time)), nullptr);
 	}
 	else if (const UAnimSequence* AnimSequence = Cast<UAnimSequence>(Animation))
 	{
-		Result = AnimSequence->ExtractRootTrackTransform(Time, nullptr);
+		Result = AnimSequence->ExtractRootTrackTransform(FAnimExtractContext(static_cast<double>(Time)), nullptr);
 		bUseNormalizedRootMotionScale = AnimSequence->bUseNormalizedRootMotionScale;
 	}
 
@@ -754,7 +802,7 @@ bool AnimationData::AddLoopingInterpolation(UAnimSequence* InSequence)
 	return false;
 }
 
-bool AnimationData::Trim(UAnimSequence* InSequence, float TrimStart, float TrimEnd, bool bInclusiveEnd /*=false*/ )
+bool AnimationData::Trim(UAnimSequence* InSequence, TRange<FFrameNumber> TrimRange)
 {
 	const IAnimationDataModel* DataModel = InSequence->GetDataModel();
 	IAnimationDataController& Controller = InSequence->GetController();
@@ -765,19 +813,19 @@ bool AnimationData::Trim(UAnimSequence* InSequence, float TrimStart, float TrimE
 	if (NumTracks > 0 && NumKeys > 0)
 	{
 		const FFrameRate& FrameRate = DataModel->GetFrameRate();
-
-
 		// if there is only one key, there is nothing to trim away
 		if (NumKeys <= 1)
 		{
 			return false;
 		}
 
-		const FFrameNumber StartFrameTrim = FrameRate.AsFrameTime(TrimStart).RoundToFrame();
-		const FFrameNumber EndFrameTrim = FrameRate.AsFrameTime(TrimEnd).RoundToFrame();
+		// Convert frame range to key indices
+		const int32 StartTrimFrameIndex = TrimRange.GetLowerBound().IsInclusive() ? TrimRange.GetLowerBound().GetValue().Value : TrimRange.GetLowerBound().GetValue().Value + 1;
+		const int32 EndTrimFrameIndex = TrimRange.GetUpperBound().IsInclusive() ? TrimRange.GetUpperBound().GetValue().Value : TrimRange.GetUpperBound().GetValue().Value - 1;
+		const int32 NumTrimmedFrames = (EndTrimFrameIndex - StartTrimFrameIndex) + 1;
 
-		const int32 StartTrimKeyIndex = StartFrameTrim.Value;
-		const int32 NumTrimmedFrames = (EndFrameTrim.Value - StartFrameTrim.Value) + (bInclusiveEnd ? 1 : 0);
+		const int32 StartTrimKeyIndex = StartTrimFrameIndex;
+		const int32 NumTrimmedKeys = NumTrimmedFrames;
 
 		if (StartTrimKeyIndex == 0 && NumTrimmedFrames == NumKeys)
 		{
@@ -796,6 +844,17 @@ bool AnimationData::Trim(UAnimSequence* InSequence, float TrimStart, float TrimE
 	}
 
 	return false;
+}
+
+bool AnimationData::Trim(UAnimSequence* InSequence, float TrimStart, float TrimEnd, bool bInclusiveEnd /*=false*/ )
+{
+	const IAnimationDataModel* DataModel = InSequence->GetDataModel();
+	const FFrameRate& FrameRate = DataModel->GetFrameRate();
+	const FFrameNumber StartFrameTrim = FrameRate.AsFrameTime(TrimStart).RoundToFrame();
+	const FFrameNumber EndFrameTrim = FrameRate.AsFrameTime(TrimEnd).RoundToFrame();
+
+	const TRange<FFrameNumber> TrimRange(TRangeBound<FFrameNumber>::Inclusive(StartFrameTrim), bInclusiveEnd ? TRangeBound<FFrameNumber>::Inclusive(EndFrameTrim) : TRangeBound<FFrameNumber>::Exclusive(EndFrameTrim));
+	return Trim(InSequence, TrimRange);
 }
 
 void AnimationData::DuplicateKeys(UAnimSequence* InSequence, int32 StartKeyIndex, int32 NumDuplicates, int32 SourceKeyIndex /*= INDEX_NONE */)
@@ -963,10 +1022,9 @@ void AnimationData::RemoveKeys(UAnimSequence* InSequence, int32 StartKeyIndex, i
 
 		const int32 NewNumberOfFrames = FMath::Max(NewNumberOfKeys - 1, 1);
 
-		const int32 StartKey = FMath::Max(StartKeyIndex, 0);
-
+		const int32 StartFrame = FMath::Max(StartKeyIndex - 1, 0);
 		// Notify will happen with time slice that was removed
-		Controller.ResizeInFrames(NewNumberOfFrames, StartKey, StartKey + NumKeysToRemove);
+		Controller.ResizeInFrames(NewNumberOfFrames, StartFrame, StartFrame + NumKeysToRemove);
 	}
 }
 

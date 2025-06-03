@@ -3,9 +3,10 @@
 #include "SequencerTextFilterExpression_Time.h"
 #include "Filters/SequencerFilterBar.h"
 #include "IKeyArea.h"
+#include "ISequencer.h"
 #include "MovieScene.h"
 #include "MVVM/ViewModels/CategoryModel.h"
-#include "Sequencer.h"
+#include "MVVM/ViewModels/ChannelModel.h"
 
 using namespace UE::Sequencer;
 
@@ -50,19 +51,19 @@ bool FSequencerTextFilterExpression_Time::TestComplexExpression(const FName& InK
 		return true;
 	}
 
-	const TViewModelPtr<FChannelGroupOutlinerModel> ChannelGroupOutlinerModel = CastViewModel<FChannelGroupOutlinerModel>(FilterItem);
-	if (!ChannelGroupOutlinerModel)
-	{
-		return true;
-	}
-
-	UMovieScene* const FocusedMovieScene = GetFocusedGetMovieScene();
+	const UMovieScene* const FocusedMovieScene = GetFocusedGetMovieScene();
 	if (!FocusedMovieScene)
 	{
 		return true;
 	}
 
-	FSequencer& Sequencer = FilterInterface.GetSequencer();
+	const TViewModelPtr<FChannelGroupOutlinerModel> ChannelGroupOutlinerModel = FilterItem.ImplicitCast();
+	if (!ChannelGroupOutlinerModel.IsValid())
+	{
+		return false;
+	}
+
+	ISequencer& Sequencer = FilterInterface.GetSequencer();
 
 	// Assume the value is a specified as a numeric frame number
 	FTextFilterString ValueToCheck = InValue;
@@ -79,26 +80,26 @@ bool FSequencerTextFilterExpression_Time::TestComplexExpression(const FName& InK
 		ValueToCheck = FString::FromInt(FrameTime.Time.FloorToFrame().Value);
 	}
 
-	const TArray<TSharedRef<IKeyArea>> KeyAreas = ChannelGroupOutlinerModel->GetAllKeyAreas();
+	const TArray<TSharedRef<IKeyArea>> CachedKeyAreas = ChannelGroupOutlinerModel->GetAllKeyAreas();
 
-	if (ValueToCheck.CompareFString(TEXT("NOW"), ETextFilterTextComparisonMode::Exact))
+	if (ValueToCheck.CompareFString(TEXT("Now"), ETextFilterTextComparisonMode::Exact))
 	{
 		const FTextFilterString NowTimeValue = FString::FromInt(Sequencer.GetGlobalTime().Time.FrameNumber.Value);
-		return CompareTime(Sequencer, NowTimeValue, KeyAreas, InComparisonOperation);
+		return CompareTime(Sequencer, NowTimeValue, CachedKeyAreas, InComparisonOperation);
 	}
-	if (ValueToCheck.CompareFString(TEXT("START"), ETextFilterTextComparisonMode::Exact))
+	if (ValueToCheck.CompareFString(TEXT("Start"), ETextFilterTextComparisonMode::Exact))
 	{
 		const FTextFilterString NowTimeValue = FString::FromInt(0);
-		return CompareTime(Sequencer, NowTimeValue, KeyAreas, InComparisonOperation);
+		return CompareTime(Sequencer, NowTimeValue, CachedKeyAreas, InComparisonOperation);
 	}
-	if (ValueToCheck.CompareFString(TEXT("END"), ETextFilterTextComparisonMode::Exact))
+	if (ValueToCheck.CompareFString(TEXT("End"), ETextFilterTextComparisonMode::Exact))
 	{
 		const FFrameNumber PlaybackRange = FocusedMovieScene->GetPlaybackRange().Size<FFrameNumber>();
 		const FTextFilterString NowTimeValue = FString::FromInt(PlaybackRange.Value);
-		return CompareTime(Sequencer, NowTimeValue, KeyAreas, InComparisonOperation);
+		return CompareTime(Sequencer, NowTimeValue, CachedKeyAreas, InComparisonOperation);
 	}
 
-	return CompareTime(Sequencer, ValueToCheck, KeyAreas, InComparisonOperation);
+	return CompareTime(Sequencer, ValueToCheck, CachedKeyAreas, InComparisonOperation);
 }
 
 bool FSequencerTextFilterExpression_Time::CompareTime(ISequencer& InSequencer
@@ -112,13 +113,13 @@ bool FSequencerTextFilterExpression_Time::CompareTime(ISequencer& InSequencer
 	}
 
 	const UMovieSceneSequence* const MovieSceneSequence = InSequencer.GetFocusedMovieSceneSequence();
-	if (!IsValid(MovieSceneSequence))
+	if (!MovieSceneSequence)
 	{
 		return false;
 	}
 
 	const UMovieScene* const FocusedMovieScene = MovieSceneSequence->GetMovieScene();
-	if (!IsValid(FocusedMovieScene))
+	if (!FocusedMovieScene)
 	{
 		return false;
 	}

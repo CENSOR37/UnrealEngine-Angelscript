@@ -13,6 +13,7 @@
 #include "UObject/WeakObjectPtrTemplates.h"
 
 #include "HAL/PlatformApplicationMisc.h" // For clipboard
+#include "Styling/ToolBarStyle.h"
 #include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Layout/SSpacer.h"
 
@@ -21,6 +22,95 @@
 #define LOCTEXT_NAMESPACE "ToolMenuSubsystem"
 
 DEFINE_LOG_CATEGORY(LogToolMenus);
+
+namespace UE::ToolMenus::Private
+{
+
+UToolMenus* CreateToolMenusInstance()
+{
+	UToolMenus* Instance = NewObject<UToolMenus>();
+	Instance->AddToRoot();
+	check(Instance);
+	return Instance;
+}
+
+/** Combine two visibility attributes with the first attribute's non-visibility taking precedence. */
+FToolMenuVisibilityChoice CombineVisibility(const FToolMenuVisibilityChoice& PrimaryVisibility, const FToolMenuVisibilityChoice& SecondaryVisibility)
+{
+	if (PrimaryVisibility.IsSet() && SecondaryVisibility.IsSet())
+	{
+		return TAttribute<EVisibility>::CreateLambda(
+			[Primary = PrimaryVisibility, Secondary = SecondaryVisibility]()
+			{
+				const EVisibility PrimaryValue = Primary.Get(); 
+				if (PrimaryValue != EVisibility::Visible)
+				{
+					return PrimaryValue;
+				}
+				return Secondary.Get();
+			}
+		);
+	}
+		
+	if (PrimaryVisibility.IsSet())
+	{
+		return PrimaryVisibility;
+	}
+		
+	if (SecondaryVisibility.IsSet())
+	{
+		return SecondaryVisibility;
+	}
+		
+	return FToolMenuVisibilityChoice();
+}
+
+int32 SortSectionAlignment(EToolMenuSectionAlign A, EToolMenuSectionAlign B)
+{
+	if (A == B)
+	{
+		return 0;
+	}
+	
+	if (A == EToolMenuSectionAlign::First && B == EToolMenuSectionAlign::Default)
+	{
+		return -1;
+	}
+	if (A == EToolMenuSectionAlign::Default && B == EToolMenuSectionAlign::First)
+	{
+		return 1;
+	}
+	return A > B ? 1 : -1;
+}
+
+} // namespace UE::ToolMenus::Private
+
+namespace UE::ToolMenus
+{
+
+FSubBlockReference::FSubBlockReference()
+	: ParentMenu(nullptr)
+	, Section(nullptr)
+	, Entry(nullptr)
+{
+}
+
+FSubBlockReference::FSubBlockReference(const FSubBlockReference& Other)
+	: ParentMenu(Other.ParentMenu)
+	, Section(Other.Section)
+	, Entry(Other.Entry)
+{
+}
+
+FSubBlockReference::FSubBlockReference(UToolMenu* InParent, FToolMenuSection* InSection, FToolMenuEntry* InEntry)
+	: ParentMenu(InParent)
+	, Section(InSection)
+	, Entry(InEntry)
+{
+}
+
+
+} // namespace UE::ToolMenus
 
 UToolMenus* UToolMenus::Singleton = nullptr;
 bool UToolMenus::bHasShutDown = false;
@@ -54,11 +144,11 @@ FName FToolMenuStringCommand::GetTypeName() const
 	return NAME_None;
 }
 
-FExecuteAction FToolMenuStringCommand::ToExecuteAction(const FToolMenuContext& Context) const
+FExecuteAction FToolMenuStringCommand::ToExecuteAction(FName MenuName, const FToolMenuContext& Context) const
 {
 	if (IsBound())
 	{
-		return FExecuteAction::CreateStatic(&UToolMenus::ExecuteStringCommand, *this, Context);
+		return FExecuteAction::CreateStatic(&UToolMenus::ExecuteStringCommand, *this, MenuName, Context);
 	}
 
 	return FExecuteAction();
@@ -121,7 +211,7 @@ public:
 			if (Block.SubMenuData.ConstructMenu.NewToolMenu.IsBound())
 			{
 				// Blocks with no name cannot call PopulateSubMenu()
-				NewMenuDelegate = FNewMenuDelegate::CreateUObject(UToolMenus::Get(), &UToolMenus::PopulateSubMenuWithoutName, TWeakObjectPtr<UToolMenu>(MenuData), Block.SubMenuData.ConstructMenu.NewToolMenu);
+				NewMenuDelegate = FNewMenuDelegate::CreateUObject(UToolMenus::Get(), &UToolMenus::PopulateSubMenuWithoutName, TWeakObjectPtr<UToolMenu>(MenuData), Block);
 			}
 			else
 			{
@@ -158,20 +248,30 @@ public:
 				}
 			}
 
-			NewMenuDelegate = FNewMenuDelegate::CreateUObject(UToolMenus::Get(), &UToolMenus::PopulateSubMenu, TWeakObjectPtr<UToolMenu>(MenuData), BlockNameOverride);
+			NewMenuDelegate = FNewMenuDelegate::CreateUObject(UToolMenus::Get(), &UToolMenus::PopulateSubMenu, TWeakObjectPtr<UToolMenu>(MenuData), Block, BlockNameOverride);
 		}
 
 		if (!bSubMenuAdded)
 		{
+			const FToolMenuVisibilityChoice VisibilityOverride = UE::ToolMenus::Private::CombineVisibility(Section.Visibility, Block.Visibility);
+
 			if (Widget.IsValid())
 			{
 				if (bUIActionIsSet)
 				{
-					MenuBuilder.AddSubMenu(UIAction, Widget.ToSharedRef(), NewMenuDelegate, Block.bShouldCloseWindowAfterMenuSelection);
+					MenuBuilder.AddSubMenu(
+						UIAction, Widget.ToSharedRef(), NewMenuDelegate, Block.bShouldCloseWindowAfterMenuSelection, VisibilityOverride
+					);
 				}
 				else
 				{
-					MenuBuilder.AddSubMenu(Widget.ToSharedRef(), NewMenuDelegate, Block.SubMenuData.bOpenSubMenuOnClick, Block.bShouldCloseWindowAfterMenuSelection);
+					MenuBuilder.AddSubMenu(
+						Widget.ToSharedRef(),
+						NewMenuDelegate,
+						Block.SubMenuData.bOpenSubMenuOnClick,
+						Block.bShouldCloseWindowAfterMenuSelection,
+						VisibilityOverride
+					);
 				}
 			}
 			else
@@ -187,7 +287,9 @@ public:
 						Block.UserInterfaceActionType,
 						Block.SubMenuData.bOpenSubMenuOnClick,
 						Block.Icon.Get(),
-						Block.bShouldCloseWindowAfterMenuSelection
+						Block.bShouldCloseWindowAfterMenuSelection,
+						VisibilityOverride,
+						Block.InputBindingLabel
 					);
 				}
 				else
@@ -200,7 +302,8 @@ public:
 						Block.Icon.Get(),
 						Block.bShouldCloseWindowAfterMenuSelection,
 						BlockNameOverride,
-						Block.TutorialHighlightName
+						Block.TutorialHighlightName,
+						VisibilityOverride
 					);
 				}
 			}
@@ -209,6 +312,8 @@ public:
 
 	void AddStandardEntryToMenuBuilder()
 	{
+		const FToolMenuVisibilityChoice VisibilityOverride = UE::ToolMenus::Private::CombineVisibility(Section.Visibility, Block.Visibility);
+
 		// First, check for a ToolUIAction, otherwise do the rest of this (have CommandList and Command)
 		// Need another variable to store if we are using a keybind from a command
 		if (Block.Command.IsValid())
@@ -228,7 +333,9 @@ public:
 					*MenuData->MenuName.ToString());
 			}
 
-			MenuBuilder.AddMenuEntry(Block.Command, BlockNameOverride, LabelToDisplay, Block.ToolTip, Block.Icon.Get());
+			MenuBuilder.AddMenuEntry(
+				Block.Command, BlockNameOverride, LabelToDisplay, Block.ToolTip, Block.Icon.Get(), NAME_None, VisibilityOverride
+			);
 
 			if (bPopCommandList)
 			{
@@ -249,6 +356,7 @@ public:
 			MenuEntryParams.UserInterfaceActionType = Block.UserInterfaceActionType;
 			MenuEntryParams.TutorialHighlightName = Block.TutorialHighlightName;
 			MenuEntryParams.InputBindingOverride = Block.InputBindingLabel;
+			MenuEntryParams.Visibility = VisibilityOverride;
 
 			MenuBuilder.AddMenuEntry(MenuEntryParams);
 		}
@@ -264,6 +372,7 @@ public:
 				MenuEntryParams.UserInterfaceActionType = Block.UserInterfaceActionType;
 				MenuEntryParams.TutorialHighlightName = Block.TutorialHighlightName;
 				MenuEntryParams.InputBindingOverride = Block.InputBindingLabel;
+				MenuEntryParams.Visibility = VisibilityOverride;
 
 				MenuBuilder.AddMenuEntry(MenuEntryParams);
 			}
@@ -277,7 +386,8 @@ public:
 					BlockNameOverride,
 					Block.UserInterfaceActionType,
 					Block.TutorialHighlightName,
-					Block.InputBindingLabel
+					Block.InputBindingLabel,
+					VisibilityOverride
 				);
 			}
 		}
@@ -294,6 +404,8 @@ public:
 
 			return;
 		}
+
+		const FToolMenuVisibilityChoice VisibilityOverride = UE::ToolMenus::Private::CombineVisibility(Section.Visibility, Block.Visibility);
 
 		UIAction = UToolMenus::ConvertUIAction(Block, MenuData->Context);
 		bUIActionIsSet = UIAction.ExecuteAction.IsBound() || UIAction.CanExecuteAction.IsBound() || UIAction.GetActionCheckState.IsBound() || UIAction.IsActionVisibleDelegate.IsBound();
@@ -332,7 +444,7 @@ public:
 		}
 		else if (Block.Type == EMultiBlockType::Separator)
 		{
-			MenuBuilder.AddSeparator(BlockNameOverride);
+			MenuBuilder.AddSeparator(BlockNameOverride, VisibilityOverride);
 		}
 		else if (Block.Type == EMultiBlockType::Widget)
 		{
@@ -347,13 +459,23 @@ public:
 				MenuEntryParams.UserInterfaceActionType = Block.UserInterfaceActionType;
 				MenuEntryParams.TutorialHighlightName = Block.TutorialHighlightName;
 				MenuEntryParams.InputBindingOverride = Block.InputBindingLabel;
-				
+				MenuEntryParams.Visibility = VisibilityOverride;
+
 				MenuBuilder.AddMenuEntry(MenuEntryParams);
 			}
 			else
 			{
 				Block.WidgetData.StyleParams.bNoIndent = Block.WidgetData.bNoIndent;
-				MenuBuilder.AddWidget(Widget.ToSharedRef(), LabelToDisplay.Get(), Block.WidgetData.StyleParams, Block.WidgetData.bSearchable, Block.ToolTip.Get());
+				MenuBuilder.AddWidget(
+					Widget.ToSharedRef(),
+					LabelToDisplay.Get(),
+					Block.WidgetData.StyleParams,
+					Block.WidgetData.ResizeParams,
+					Block.WidgetData.bSearchable,
+					Block.ToolTip.Get(),
+					Block.Icon,
+					VisibilityOverride
+				);
 			}
 		}
 		else
@@ -395,9 +517,7 @@ UToolMenus* UToolMenus::Get()
 		// Required for StartupModule and ShutdownModule to be called and FindModule to list the ToolsMenus module
 		FModuleManager::LoadModuleChecked<IToolMenusModule>("ToolMenus");
 
-		Singleton = NewObject<UToolMenus>();
-		Singleton->AddToRoot();
-		check(Singleton);
+		Singleton = UE::ToolMenus::Private::CreateToolMenusInstance();
 	}
 
 	return Singleton;
@@ -532,6 +652,19 @@ TArray<UToolMenu*> UToolMenus::CollectHierarchy(const FName InName, const TMap<F
 	Algo::Reverse(Result);
 
 	return Result;
+}
+
+void UToolMenus::ApplyStyleToBuilder(FMenuBuilder& InBuilder, const FToolMenuEntryStyle& InStyle)
+{
+	const ISlateStyle* StyleSet = InBuilder.GetStyleSet();
+
+	// If specified, the provided StyleSet always overrides that specified in the builder
+	if (InStyle.StyleSet.IsSet())
+	{
+		StyleSet = InStyle.StyleSet.GetValue();
+	}
+
+	InBuilder.SetStyle(StyleSet, InStyle.StyleName.Get(InBuilder.GetStyleName()));
 }
 
 TArray<UToolMenu*> UToolMenus::CollectHierarchy(const FName InName)
@@ -826,6 +959,11 @@ void UToolMenus::AssembleMenu(UToolMenu* GeneratedMenu, const UToolMenu* Other)
 				{
 					Section->Construct = RemainingSection.Construct;
 				}
+
+				if (!Section->Visibility.IsSet() && RemainingSection.Visibility.IsSet())
+				{
+					Section->Visibility = RemainingSection.Visibility;
+				}
 			}
 
 			AssembleMenuSection(GeneratedMenu, Other, Section, RemainingSection);
@@ -1011,7 +1149,7 @@ void UToolMenus::ApplyCustomizationAndProfiles(UToolMenu* GeneratedMenu)
 			}
 		}
 	}
-
+	
 	// Apply the customization for the menu (if any)
 	FCustomizedToolMenuHierarchy CustomizationHierarchy = GeneratedMenu->GetMenuCustomizationHierarchy();
 	if (CustomizationHierarchy.Hierarchy.Num() != 0 || CustomizationHierarchy.RuntimeHierarchy.Num() != 0)
@@ -1174,6 +1312,17 @@ void UToolMenus::AssembleMenuHierarchy(UToolMenu* GeneratedMenu, const TArray<UT
 		AssembleMenu(GeneratedMenu, FoundParent);
 	}
 
+	for (FToolMenuSection& Section : GeneratedMenu->Sections)
+	{
+		if (Section.Sorter.IsBound())
+		{
+			Section.Blocks.StableSort([&Section](const FToolMenuEntry& A, const FToolMenuEntry& B)
+			{
+				return Section.Sorter.Execute(A, B, Section.Context);
+			});
+		}
+	}
+	
 	ApplyCustomizationAndProfiles(GeneratedMenu);
 }
 
@@ -1304,16 +1453,20 @@ UToolMenu* UToolMenus::GenerateSubMenu(const UToolMenu* InGeneratedParent, const
 	return nullptr;
 }
 
-void UToolMenus::PopulateSubMenu(FMenuBuilder& MenuBuilder, TWeakObjectPtr<UToolMenu> InParent, const FName InBlockName)
+void UToolMenus::PopulateSubMenu(FMenuBuilder& MenuBuilder, TWeakObjectPtr<UToolMenu> InParent, const FToolMenuEntry InEntry, const FName InBlockName)
 {
 	if (UToolMenu* GeneratedMenu = GenerateSubMenu(InParent.Get(), InBlockName))
 	{
 		MenuBuilder.SetExtendersEnabled(GeneratedMenu->bExtendersEnabled);
+
+		// Apply Style override
+		ApplyStyleToBuilder(MenuBuilder, InEntry.SubMenuData.Style);
+
 		PopulateMenuBuilder(MenuBuilder, GeneratedMenu);
 	}
 }
 
-void UToolMenus::PopulateSubMenuWithoutName(FMenuBuilder& MenuBuilder, TWeakObjectPtr<UToolMenu> InParent, const FNewToolMenuDelegate InNewToolMenuDelegate)
+void UToolMenus::PopulateSubMenuWithoutName(FMenuBuilder& MenuBuilder, TWeakObjectPtr<UToolMenu> InParent, const FToolMenuEntry InEntry)
 {
 	const UToolMenu* InGeneratedParent = InParent.Get();
 	if (InGeneratedParent == nullptr)
@@ -1321,7 +1474,7 @@ void UToolMenus::PopulateSubMenuWithoutName(FMenuBuilder& MenuBuilder, TWeakObje
 		return;
 	}
 
-	if (InNewToolMenuDelegate.IsBound())
+	if (InEntry.SubMenuData.ConstructMenu.NewToolMenu.IsBound())
 	{
 		UToolMenu* Menu = NewToolMenuObject(FName(TEXT("SubMenuWithoutName")), NAME_None); // Menu does not have a name
 		Menu->Context = InGeneratedParent->Context;
@@ -1330,7 +1483,10 @@ void UToolMenus::PopulateSubMenuWithoutName(FMenuBuilder& MenuBuilder, TWeakObje
 		Menu->SubMenuParent = InGeneratedParent;
 		Menu->SubMenuSourceEntryName = NAME_None; // Entry does not have a name
 
-		InNewToolMenuDelegate.Execute(Menu);
+		// Apply Style override
+		ApplyStyleToBuilder(MenuBuilder, InEntry.SubMenuData.Style);
+
+		InEntry.SubMenuData.ConstructMenu.NewToolMenu.Execute(Menu);
 		Menu->MenuName = NAME_None; // Menu does not have a name
 
 		PopulateMenuBuilder(MenuBuilder, Menu);
@@ -1392,11 +1548,11 @@ void UToolMenus::PopulateMenuBuilder(FMenuBuilder& MenuBuilder, UToolMenu* MenuD
 			{
 				LabelText = FText::FromName(Section.Name);
 			}
-			MenuBuilder.BeginSection(Section.Name, LabelText);
+			MenuBuilder.BeginSection(Section.Name, LabelText, Section.Visibility, Section.ResizeParams);
 		}
 		else
 		{
-			MenuBuilder.BeginSection(Section.Name, Section.Label);
+			MenuBuilder.BeginSection(Section.Name, Section.Label, Section.Visibility, Section.ResizeParams);
 		}
 
 		for (FToolMenuEntry& Block : Section.Blocks)
@@ -1412,9 +1568,7 @@ void UToolMenus::PopulateMenuBuilder(FMenuBuilder& MenuBuilder, UToolMenu* MenuD
 	AddReferencedContextObjects(MenuBuilder.GetMultiBox(), MenuData);
 }
 
-void UToolMenus::ExtractChildBlocksFromSubMenu(
-	UToolMenu* ParentMenu, FToolMenuEntry& InBlock, TArray<TTuple<UToolMenu*, FToolMenuEntry*, FName>>& SubMenuBlocks
-)
+void UToolMenus::ExtractChildBlocksFromSubMenu(UToolMenu* ParentMenu, FToolMenuEntry& InBlock, TArray<UE::ToolMenus::FSubBlockReference>& SubMenuBlocks)
 {
 	const bool bBuiltViaDelegate =
 		ConvertWidgetChoice(InBlock.ToolBarData.ComboButtonContextMenuGenerator, ParentMenu->Context).IsBound();
@@ -1442,21 +1596,22 @@ void UToolMenus::ExtractChildBlocksFromSubMenu(
 		for (int j = Section.Blocks.Num() - 1; j >= 0; --j)
 		{
 			FToolMenuEntry& Block = Section.Blocks[j];
-			SubMenuBlocks.Push(TTuple<UToolMenu*, FToolMenuEntry*, FName>(SubMenu, &Block, Section.Name));
+			SubMenuBlocks.Push(UE::ToolMenus::FSubBlockReference(SubMenu, &Section, &Block));
 		}
 	}
 }
 
-void UToolMenus::PopulateToolBarBuilderWithTopLevelChildren(
-	FToolBarBuilder& ToolBarBuilder, UToolMenu* ParentMenu, FToolMenuEntry& InBlock)
+void UToolMenus::PopulateToolBarBuilderWithTopLevelChildren(FToolBarBuilder& ToolBarBuilder, UToolMenu* ParentMenu, FToolMenuEntry& InBlock, bool bAddSpaceAfterRaisedChildren)
 {
-	TArray<TTuple<UToolMenu*, FToolMenuEntry*, FName>> SubMenuBlocks;
+	using namespace UE::ToolMenus;
+
+	TArray<FSubBlockReference> SubMenuBlocks;
 	// Seed the blocks with the passed-in submenu.
 	ExtractChildBlocksFromSubMenu(ParentMenu, InBlock, SubMenuBlocks);
 
 	// Collect the blocks that might be raised to the top level. Also include separators so we can visualize those in
 	// the toolbar when they appear between two raised blocks.
-	TArray<TTuple<UToolMenu*, FToolMenuEntry*, FName>> BlocksToAdd;
+	TArray<FSubBlockReference> BlocksToAdd;
 
 	// Traverse the sub menu blocks we've found thus far to find more grandchild blocks that are raised (raised set to
 	// boolean true) or could be dynamically raised (raised set to a TAttribute<bool> driven by a delegate) to the
@@ -1464,10 +1619,9 @@ void UToolMenus::PopulateToolBarBuilderWithTopLevelChildren(
 	int32 NumIterations = 0;
 	while (SubMenuBlocks.Num() > 0)
 	{
-		const TTuple<UToolMenu*, FToolMenuEntry*, FName> SubMenuBlock = SubMenuBlocks.Pop(EAllowShrinking::No);
-		UToolMenu* const SubMenu = SubMenuBlock.Get<0>();
-		FToolMenuEntry* const Block = SubMenuBlock.Get<1>();
-		const FName SectionName = SubMenuBlock.Get<2>();
+		const FSubBlockReference SubMenuBlock = SubMenuBlocks.Pop(EAllowShrinking::No);
+		UToolMenu* const SubMenu = SubMenuBlock.ParentMenu;
+		FToolMenuEntry* const Block = SubMenuBlock.Entry;
 
 		// Keep track of how many blocks we've visited to ensure we don't loop indefinitely.
 		if (++NumIterations > 5000)
@@ -1478,11 +1632,14 @@ void UToolMenus::PopulateToolBarBuilderWithTopLevelChildren(
 			break;
 		}
 
-		const bool bIsBound = Block->ShowInToolbarTopLevel.IsBound();
-		const bool bIsSetToValue = !bIsBound && Block->ShowInToolbarTopLevel.IsSet();
-		const bool bIsSetToTrueValue = bIsSetToValue && Block->ShowInToolbarTopLevel.Get();
-		const bool bIsBoundOrTrue = bIsBound || bIsSetToTrueValue;
-		if (bIsBoundOrTrue || Block->Type == EMultiBlockType::Separator)
+		const TAttribute<bool> ScriptShowInToolbarTopLevel = Block->ScriptObject
+			? Block->ScriptObject->CreateShowInToolbarTopLevelAttribute(ParentMenu->Context)
+			: TAttribute<bool>();
+
+		const bool bIsBound = Block->ShowInToolbarTopLevel.IsBound() || ScriptShowInToolbarTopLevel.IsBound();
+		const bool bIsSetToValue = !bIsBound && (Block->ShowInToolbarTopLevel.IsSet() || ScriptShowInToolbarTopLevel.IsSet());
+		const bool bIsSetToTrueValue = bIsSetToValue && (Block->ShowInToolbarTopLevel.Get() || ScriptShowInToolbarTopLevel.Get());
+		if (bIsBound || bIsSetToTrueValue || Block->Type == EMultiBlockType::Separator)
 		{
 			BlocksToAdd.Add(SubMenuBlock);
 		}
@@ -1491,13 +1648,13 @@ void UToolMenus::PopulateToolBarBuilderWithTopLevelChildren(
 	}
 
 	// Do not allow leading separators.
-	while (BlocksToAdd.Num() > 0 && BlocksToAdd[0].Get<1>()->Type == EMultiBlockType::Separator)
+	while (BlocksToAdd.Num() > 0 && BlocksToAdd[0].Entry->Type == EMultiBlockType::Separator)
 	{
 		BlocksToAdd.RemoveAt(0);
 	}
 
 	// Do not allow trailing separators.
-	while (BlocksToAdd.Num() > 0 && BlocksToAdd[BlocksToAdd.Num() - 1].Get<1>()->Type == EMultiBlockType::Separator)
+	while (BlocksToAdd.Num() > 0 && BlocksToAdd[BlocksToAdd.Num() - 1].Entry->Type == EMultiBlockType::Separator)
 	{
 		BlocksToAdd.RemoveAt(BlocksToAdd.Num() - 1);
 	}
@@ -1505,8 +1662,8 @@ void UToolMenus::PopulateToolBarBuilderWithTopLevelChildren(
 	// Do not allow rows of separators.
 	for (int i = 1; i < BlocksToAdd.Num(); ++i)
 	{
-		const bool bIsCurrentSeparator = BlocksToAdd[i].Get<1>()->Type == EMultiBlockType::Separator;
-		const bool bWasPreviousSeparator = BlocksToAdd[i - 1].Get<1>()->Type == EMultiBlockType::Separator;
+		const bool bIsCurrentSeparator = BlocksToAdd[i].Entry->Type == EMultiBlockType::Separator;
+		const bool bWasPreviousSeparator = BlocksToAdd[i - 1].Entry->Type == EMultiBlockType::Separator;
 		const bool bPartOfRowOfSeparators = bIsCurrentSeparator && bWasPreviousSeparator;
 
 		if (bPartOfRowOfSeparators)
@@ -1519,6 +1676,9 @@ void UToolMenus::PopulateToolBarBuilderWithTopLevelChildren(
 	{
 		return;
 	}
+
+	// Dynamic visibility of trailing raised-children spacer.
+	TArray<TAttribute<EVisibility>> AllRaisedVisibilities = TArray<TAttribute<EVisibility>>();
 
 	// Dynamic visibility of separators
 	//
@@ -1541,27 +1701,28 @@ void UToolMenus::PopulateToolBarBuilderWithTopLevelChildren(
 	//   sep_vis = anyVisible(nextEntries) && anyVisible(PreviousEntries
 	//
 
-	TArray<TAttribute<bool>> PreviousVisibilities;
+	TArray<TAttribute<EVisibility>> PreviousVisibilities;
 	// This has to be heap allocated so we can still add do it after a separator visibility delegate captures it.
-	TSharedPtr<TArray<TAttribute<bool>>> NextVisibilities = MakeShared<TArray<TAttribute<bool>>>();
+	TSharedPtr<TArray<TAttribute<EVisibility>>> NextVisibilities = MakeShared<TArray<TAttribute<EVisibility>>>();
 
 	bool bHasRaisedEntrySinceLastSeparator = false;
-	// Seed the previous section with the first blocks's section so we don't start with adding a separator because
+	// Seed the previous section with the first block's section so we don't start with adding a separator because
 	// sections seem to have changed.
-	FName PreviousSectionName = BlocksToAdd[0].Get<2>();
+	FName PreviousSectionName = BlocksToAdd[0].Section->Name;
+	FName PreviousBlockGroupName = NAME_None;
 	for (int i = 0; i < BlocksToAdd.Num(); ++i)
 	{
-		UToolMenu* const SubMenu = BlocksToAdd[i].Get<0>();
-		FToolMenuEntry* const Entry = BlocksToAdd[i].Get<1>();
-		const FName SectionName = BlocksToAdd[i].Get<2>();
+		UToolMenu* const SubMenu = BlocksToAdd[i].ParentMenu;
+		FToolMenuSection* const Section = BlocksToAdd[i].Section;
+		FToolMenuEntry* const Entry = BlocksToAdd[i].Entry;
 
 		// Add a separator if one was found or a new section was encountered.
 		if (bHasRaisedEntrySinceLastSeparator
-			&& (SectionName != PreviousSectionName || Entry->Type == EMultiBlockType::Separator))
+			&& (Section->Name != PreviousSectionName || Entry->Type == EMultiBlockType::Separator))
 		{
 			// Step entry visibility delegate records forward now that we encountered a new separator.
 			PreviousVisibilities.Append(*NextVisibilities);
-			NextVisibilities = MakeShared<TArray<TAttribute<bool>>>();
+			NextVisibilities = MakeShared<TArray<TAttribute<EVisibility>>>();
 
 			const TAttribute<EVisibility> VisibilityOverride = TAttribute<EVisibility>::CreateLambda(
 				[Previous = PreviousVisibilities, Next = NextVisibilities]()
@@ -1570,9 +1731,9 @@ void UToolMenus::PopulateToolBarBuilderWithTopLevelChildren(
 					// const bool bVisible = bAnyNext && bAnyPrevious;
 
 					bool bAnyNext = false;
-					for (const TAttribute<bool>& Visibility : *Next)
+					for (const TAttribute<EVisibility>& Visibility : *Next)
 					{
-						if (Visibility.Get())
+						if (Visibility.Get() == EVisibility::Visible)
 						{
 							bAnyNext = true;
 							break;
@@ -1584,9 +1745,9 @@ void UToolMenus::PopulateToolBarBuilderWithTopLevelChildren(
 						return EVisibility::Collapsed;
 					}
 
-					for (const TAttribute<bool>& Visibility : Previous)
+					for (const TAttribute<EVisibility>& Visibility : Previous)
 					{
-						if (Visibility.Get())
+						if (Visibility.Get() == EVisibility::Visible)
 						{
 							return EVisibility::Visible;
 						}
@@ -1597,27 +1758,104 @@ void UToolMenus::PopulateToolBarBuilderWithTopLevelChildren(
 			);
 
 			const FName UnsetExtensionHook = NAME_None;
-			ToolBarBuilder.AddSeparator(UnsetExtensionHook, VisibilityOverride);
+
+			FMenuEntryResizeParams ResizeParams;
+			ResizeParams.VisibleInOverflow = false;
+
+			ToolBarBuilder.AddSeparator(UnsetExtensionHook, VisibilityOverride, ResizeParams);
 			bHasRaisedEntrySinceLastSeparator = false;
 		}
 
 		// Make sure we actually add the entry if the reason we added a separator above was that the section names changed.
 		if (Entry->Type != EMultiBlockType::Separator)
 		{
-			const bool bRaiseToTopLevel = true;
-			PopulateToolBarBuilderWithEntry(ToolBarBuilder, SubMenu, *Entry, bRaiseToTopLevel);
+			const FName EntryBlockGroupName = Entry->ToolBarData.BlockGroupName;
+			if (EntryBlockGroupName != PreviousBlockGroupName)
+			{
+				if (!PreviousBlockGroupName.IsNone())
+				{
+					ToolBarBuilder.EndBlockGroup();
+				}
+				if (!EntryBlockGroupName.IsNone())
+				{
+					ToolBarBuilder.BeginBlockGroup();
+				}
+			}
+			PreviousBlockGroupName = EntryBlockGroupName;
+		
+			constexpr bool bRaiseToTopLevel = true;
+			PopulateToolBarBuilderWithEntry(ToolBarBuilder, SubMenu, *Section, *Entry, bRaiseToTopLevel);
 			bHasRaisedEntrySinceLastSeparator = true;
+			
+			constexpr bool bEmbedActionOrCommand = true;
+			const TAttribute<EVisibility> EntryVisibility = CalculateToolbarVisibility(SubMenu, *Section, *Entry, bRaiseToTopLevel, bEmbedActionOrCommand);
 
 			// Keep track of added entries' visibilities so separators can set their visibility override.
-			NextVisibilities->Add(Entry->ShowInToolbarTopLevel);
+			NextVisibilities->Add(EntryVisibility);
+
+			if (bAddSpaceAfterRaisedChildren)
+			{
+				AllRaisedVisibilities.Add(EntryVisibility);
+			}
 		}
 
-		PreviousSectionName = SectionName;
+		PreviousSectionName = Section->Name;
+	}
+	
+	if (!PreviousBlockGroupName.IsNone())
+	{
+		ToolBarBuilder.EndBlockGroup();
+	}
+
+	if (bAddSpaceAfterRaisedChildren)
+	{
+		const FMenuEntryStyleParams StyleParams;
+		const FName TutorialHighlightName = NAME_None;
+		const bool bSearchable = false;
+		const FNewMenuDelegate CustomMenuDelegate;
+
+		TAttribute<EVisibility> SpacerVisibilityOverride = TAttribute<EVisibility>::CreateLambda(
+			[AllRaisedVisibilities]()
+			{
+				for (const TAttribute<EVisibility>& Visibility : AllRaisedVisibilities)
+				{
+					if (Visibility.Get() == EVisibility::Visible)
+					{
+						return EVisibility::Visible;
+					}
+				}
+
+				return EVisibility::Collapsed;
+			}
+		);
+
+		FMenuEntryResizeParams ResizeParams;
+		// Never show spacers in overflow menus.
+		ResizeParams.VisibleInOverflow = false;
+		// Default clipping priority is 0. Set to a negative number so that the spaces drop before any content.
+		ResizeParams.ClippingPriority = -100;
+
+		const FName StyleName = InBlock.StyleNameOverride.IsNone() ? ParentMenu->StyleName : InBlock.StyleNameOverride;
+		const FToolBarStyle ToolbarStyle = ParentMenu->GetStyleSet()->GetWidgetStyle<FToolBarStyle>(StyleName);
+		ToolBarBuilder.AddWidget(
+			SNew(SSpacer).Size(FVector2D(ToolbarStyle.RaisedChildrenRightPadding, 0)),
+			StyleParams,
+			TutorialHighlightName,
+			bSearchable,
+			CustomMenuDelegate,
+			SpacerVisibilityOverride,
+			ResizeParams
+		);
 	}
 }
 
 void UToolMenus::PopulateToolBarBuilderWithEntry(
-	FToolBarBuilder& ToolBarBuilder, UToolMenu* MenuData, FToolMenuEntry& Block, bool bIsRaisingToTopLevel
+	FToolBarBuilder& ToolBarBuilder,
+	UToolMenu* MenuData,
+	FToolMenuSection& Section,
+	FToolMenuEntry& Block,
+	bool bIsRaisingToTopLevel,
+	bool bIsLastBlockOfLastSection
 )
 {
 	if (Block.ToolBarData.ConstructLegacy.IsBound())
@@ -1628,14 +1866,18 @@ void UToolMenus::PopulateToolBarBuilderWithEntry(
 
 	// Override the style name.
 	{
-		FName OverrideStyleName = Block.StyleNameOverride;
+		FName OverrideStyleName = Block.ToolBarData.StyleNameOverride;
+		if (OverrideStyleName == NAME_None)
+		{
+			OverrideStyleName = Block.StyleNameOverride;
+		}
 
 		// Add the .Raised suffix for menu entries raised to the top level.
 		if (bIsRaisingToTopLevel)
 		{
-			if (Block.StyleNameOverride != NAME_None)
+			if (OverrideStyleName != NAME_None)
 			{
-				OverrideStyleName = ISlateStyle::Join(Block.StyleNameOverride, ".Raised");
+				OverrideStyleName = ISlateStyle::Join(OverrideStyleName, ".Raised");
 			}
 			else
 			{
@@ -1659,23 +1901,20 @@ void UToolMenus::PopulateToolBarBuilderWithEntry(
 		ToolBarBuilder.BeginStyleOverride(OverrideStyleName);
 	}
 
-	TAttribute<EVisibility> VisibilityOverride;
-	if (bIsRaisingToTopLevel && Block.ShowInToolbarTopLevel.IsBound())
-	{
-		VisibilityOverride = TAttribute<EVisibility>::CreateLambda(
-			[ShowInToolbarTopLevel = Block.ShowInToolbarTopLevel]() -> EVisibility
+	constexpr bool bEmbedActionOrCommand = false;
+	const TAttribute<EVisibility> Visibility = CalculateToolbarVisibility(MenuData, Section, Block, bIsRaisingToTopLevel, bEmbedActionOrCommand);
+
+	const FUIAction UIAction = [&Block, MenuData]()
+		{
+			if (Block.ToolBarData.ActionOverride.IsSet())
 			{
-				if (ShowInToolbarTopLevel.IsSet() && !ShowInToolbarTopLevel.Get())
-				{
-					return EVisibility::Collapsed;
-				}
-
-				return EVisibility::Visible;
+				return UToolMenus::ConvertUIAction(Block.ToolBarData.ActionOverride.GetValue(), MenuData->Context);
 			}
-		);
-	}
-
-	const FUIAction UIAction = UToolMenus::ConvertUIAction(Block, MenuData->Context);
+			else
+			{
+				return UToolMenus::ConvertUIAction(Block, MenuData->Context);
+			}
+		}();
 
 	TAttribute<FText> ToolbarLabelOverride;
 	if (Block.ToolBarData.LabelOverride.IsSet())
@@ -1689,6 +1928,12 @@ void UToolMenus::PopulateToolBarBuilderWithEntry(
 		// raising/pinning of icons less annoying because the intended design is for them to not have a label. We can
 		// still use the ToolbarLabelOverride to bypass this.
 		ToolbarLabelOverride = FText();
+	}
+
+	FMenuEntryResizeParams ActualResizeParams = Block.ToolBarData.ResizeParams;
+	if (bIsRaisingToTopLevel && !Block.ToolBarData.ResizeParams.VisibleInOverflow.IsSet())
+	{
+		ActualResizeParams.VisibleInOverflow = false;
 	}
 
 	if (Block.Type == EMultiBlockType::ToolBarButton || (Block.Type == EMultiBlockType::MenuEntry && !Block.IsSubMenu()))
@@ -1717,8 +1962,9 @@ void UToolMenus::PopulateToolBarBuilderWithEntry(
 				Block.Icon,
 				Block.TutorialHighlightName,
 				FNewMenuDelegate(),
-				VisibilityOverride,
-				ToolbarLabelOverride
+				Visibility,
+				ToolbarLabelOverride,
+				ActualResizeParams
 			);
 
 			if (bPopCommandList)
@@ -1729,7 +1975,8 @@ void UToolMenus::PopulateToolBarBuilderWithEntry(
 		else if (Block.ScriptObject)
 		{
 			UToolMenuEntryScript* ScriptObject = Block.ScriptObject;
-			TAttribute<FSlateIcon> Icon = ScriptObject->CreateIconAttribute(MenuData->Context);
+			const TAttribute<FSlateIcon> Icon = ScriptObject->CreateIconAttribute(MenuData->Context);
+
 			ToolBarBuilder.AddToolBarButton(
 				UIAction,
 				ScriptObject->Data.Name,
@@ -1738,8 +1985,9 @@ void UToolMenus::PopulateToolBarBuilderWithEntry(
 				Icon,
 				Block.UserInterfaceActionType,
 				Block.TutorialHighlightName,
-				VisibilityOverride,
-				ToolbarLabelOverride
+				Visibility,
+				ToolbarLabelOverride,
+				ActualResizeParams
 			);
 		}
 		else
@@ -1752,8 +2000,9 @@ void UToolMenus::PopulateToolBarBuilderWithEntry(
 				Block.Icon,
 				Block.UserInterfaceActionType,
 				Block.TutorialHighlightName,
-				VisibilityOverride,
-				ToolbarLabelOverride
+				Visibility,
+				ToolbarLabelOverride,
+				ActualResizeParams
 			);
 		}
 
@@ -1769,52 +2018,59 @@ void UToolMenus::PopulateToolBarBuilderWithEntry(
 				Block.Icon,
 				true,
 				Block.TutorialHighlightName,
-				VisibilityOverride,
-				ToolbarLabelOverride
+				Visibility,
+				ToolbarLabelOverride,
+				Block.ToolBarData.PlacementOverride,
+				Block.UserInterfaceActionType,
+				ActualResizeParams
 			);
 		}
 	}
-	else if (Block.Type == EMultiBlockType::ToolBarComboButton
-			 || (Block.Type == EMultiBlockType::MenuEntry && Block.IsSubMenu()))
+	else if (Block.Type == EMultiBlockType::ToolBarComboButton || (Block.Type == EMultiBlockType::MenuEntry && Block.IsSubMenu()))
 	{
-		FOnGetContent OnGetContent = ConvertWidgetChoice(
-			Block.ToolBarData.ComboButtonContextMenuGenerator, MenuData->Context);
-		if (OnGetContent.IsBound())
+		bool bCouldHaveChildren = false;
+		FOnGetContent OnGetContent = ConvertWidgetChoice(Block.ToolBarData.ComboButtonContextMenuGenerator, MenuData->Context);
+		
+		// Allow non-tool-menu-creating choices to be applied
+		if (!OnGetContent.IsBound() && !Block.SubMenuData.ConstructMenu.NewToolMenu.IsBound())
 		{
-			ToolBarBuilder.AddComboButton(
-				UIAction,
-				OnGetContent,
-				Block.Label,
-				Block.ToolTip,
-				Block.Icon,
-				Block.ToolBarData.bSimpleComboBox,
-				Block.TutorialHighlightName,
-				VisibilityOverride,
-				ToolbarLabelOverride
-			);
+			OnGetContent = ConvertWidgetChoice(Block.SubMenuData.ConstructMenu, MenuData->Context);
 		}
-		else
+		
+		if (!OnGetContent.IsBound())
 		{
-			FOnGetContent Delegate = FOnGetContent::CreateUObject(
-				this, &UToolMenus::GenerateToolbarComboButtonMenu, TWeakObjectPtr<UToolMenu>(MenuData), Block.Name);
-
-			ToolBarBuilder.AddComboButton(
-				UIAction,
-				Delegate,
-				Block.Label,
-				Block.ToolTip,
-				Block.Icon,
-				Block.ToolBarData.bSimpleComboBox,
-				Block.TutorialHighlightName,
-				VisibilityOverride,
-				ToolbarLabelOverride
+			// Handle tool-menu-generating lambdas.
+			// Make sure to keep a strong reference to this submenu so it stays around until it is opened. This is
+			// needed here because we're could be a submenu of a submenu, so not even our parent is added to the Menus
+			// map and therefore our parent could have been gargage collected before this submenu is opened.
+			OnGetContent = FOnGetContent::CreateLambda(
+				[this, StrongMenuData = TStrongObjectPtr<UToolMenu>(MenuData), BlockName = Block.Name]() -> TSharedRef<SWidget>
+				{
+					return this->GenerateToolbarComboButtonMenu(StrongMenuData.Get(), BlockName);
+				}
 			);
-
-			// Also add any top-level flagged children to the toolbar.
-			if (!bIsRaisingToTopLevel)
-			{
-				PopulateToolBarBuilderWithTopLevelChildren(ToolBarBuilder, MenuData, Block);
-			}
+			bCouldHaveChildren = true;
+		}
+		
+		ToolBarBuilder.AddComboButton(
+			UIAction,
+			OnGetContent,
+			Block.Label,
+			Block.ToolTip,
+			Block.Icon,
+			Block.ToolBarData.bSimpleComboBox,
+			Block.TutorialHighlightName,
+			Visibility,
+			ToolbarLabelOverride,
+			Block.ToolBarData.PlacementOverride,
+			Block.UserInterfaceActionType,
+			ActualResizeParams
+		);
+			
+		// Also add any top-level flagged children to the toolbar.
+		if (bCouldHaveChildren && !bIsRaisingToTopLevel)
+		{
+			PopulateToolBarBuilderWithTopLevelChildren(ToolBarBuilder, MenuData, Block, !bIsLastBlockOfLastSection);
 		}
 	}
 	else if (Block.Type == EMultiBlockType::Separator)
@@ -1848,7 +2104,7 @@ void UToolMenus::PopulateToolBarBuilderWithEntry(
 			StyleParams.VerticalAlignment = VAlign_Fill;
 		}
 
-		ToolBarBuilder.AddWidget(Widget.ToSharedRef(), StyleParams, Block.TutorialHighlightName, Block.WidgetData.bSearchable, FNewMenuDelegate(), VisibilityOverride);
+		ToolBarBuilder.AddWidget(Widget.ToSharedRef(), StyleParams, Block.TutorialHighlightName, Block.WidgetData.bSearchable, FNewMenuDelegate(), Visibility, ActualResizeParams);
 	}
 	else
 	{
@@ -1886,65 +2142,105 @@ void UToolMenus::PopulateToolBarBuilder(FToolBarBuilder& ToolBarBuilder, UToolMe
 	// Add the sections grouped by alignment with SSpacers in between. This visually separates them and allows users
 	// to align sections to appear first, middle, or last. Default-aligned sections appear grouped with first-aligned
 	// sections but appear after them.
-	const TArray<EToolMenuSectionAlign> SectionAlignments = { EToolMenuSectionAlign::First,
-															  EToolMenuSectionAlign::Default,
-															  EToolMenuSectionAlign::Middle,
-															  EToolMenuSectionAlign::Last };
-	int32 NumAddedSections = 0;
-	for (const EToolMenuSectionAlign CurrentAlignment : SectionAlignments)
+	TArray<FToolMenuSection*> SortedSections;
+	SortedSections.Reserve(MenuData->Sections.Num());
+	for (int32 Index = 0; Index < MenuData->Sections.Num(); ++Index)
 	{
-		// If we've already added all sections, there's no more work to do. Especially, we don't want to add any more SSpacers.
-		if (NumAddedSections >= MenuData->Sections.Num())
+		SortedSections.Add(&MenuData->Sections[Index]);
+	}
+	
+	SortedSections.StableSort([](const FToolMenuSection& A, const FToolMenuSection& B)
+	{
+		return UE::ToolMenus::Private::SortSectionAlignment(A.Alignment, B.Alignment) < 0;
+	});
+	
+	EToolMenuSectionAlign LastAlignment = EToolMenuSectionAlign::First;
+	for (int32 SectionIndex = 0; SectionIndex < SortedSections.Num(); ++SectionIndex)
+	{
+		FToolMenuSection& Section = *SortedSections[SectionIndex];
+		
+		if (Section.Alignment != LastAlignment)
 		{
-			break;
+			const bool bIsMiddleOrLast = Section.Alignment == EToolMenuSectionAlign::Middle || Section.Alignment == EToolMenuSectionAlign::Last;
+
+			// Add a spacer before the middle and last alignment groups, and only if we've already added a section
+			if (bIsMiddleOrLast && SectionIndex > 0)
+			{
+				static constexpr float AlmostZero = UE_KINDA_SMALL_NUMBER; // Using 0.0f results in different behavior, so we just use a small, sub-1 pixel value (which is also used as a proportion of the overall layout space).
+
+				FMenuEntryStyleParams StyleParams;
+
+				StyleParams.HorizontalAlignment = HAlign_Right;
+				StyleParams.SizeRule = FSizeParam::ESizeRule::SizeRule_Stretch;
+				StyleParams.FillSize = AlmostZero;
+				StyleParams.FillSizeMin = AlmostZero; // Allow the spacer to shrink to nothing if another widget needs the space.
+				StyleParams.MinimumSize = AlmostZero;
+				StyleParams.DesiredWidthOverride = StyleParams.DesiredHeightOverride = AlmostZero;
+
+				FMenuEntryResizeParams ResizeParams;
+				// Never show spacers in overflow menus.
+				ResizeParams.VisibleInOverflow = false;
+				// Prevent our spacers from overflowing. This will keep them in the toolbar, but they will still shrink so
+				// overflow of other entries will not be affected. What will be affected, however, is stretching of the
+				// toolbar after entries have been clipped. By keeping the stretchers in the toolbar, we can grow them to
+				// fill up any space left over when a widget is clipped.
+				ResizeParams.AllowClipping = false;
+
+				ToolBarBuilder.AddWidget(
+					SNew(SSpacer), StyleParams, NAME_None, false, FNewMenuDelegate(), TAttribute<EVisibility>(), ResizeParams
+				);
+			}
+		}
+		
+		if (Section.Construct.NewToolBarDelegateLegacy.IsBound())
+		{
+			Section.Construct.NewToolBarDelegateLegacy.Execute(ToolBarBuilder, MenuData);
+			continue;
+		}
+		
+		const bool bIsLastSection = SectionIndex >= SortedSections.Num() - 1;
+		// "Default" sections are placed directly after "first" sections, but on the same side.
+		// Therefor, they should not be considered "first".
+		const bool bFirstSectionInAlignmentGroup = Section.Alignment != LastAlignment && Section.Alignment != EToolMenuSectionAlign::Default;
+
+		const bool bSectionShouldHaveSeparator = MenuData->bSeparateSections && !bFirstSectionInAlignmentGroup;
+		ToolBarBuilder.BeginSection(Section.Name, bSectionShouldHaveSeparator, Section.ResizeParams);
+
+		FName PreviousBlockGroupName = NAME_None;
+		for (int BlockIndex = 0; BlockIndex < Section.Blocks.Num(); ++BlockIndex)
+		{
+			const bool bIsLastBlock = BlockIndex >= Section.Blocks.Num() - 1;
+			FToolMenuEntry& Block = Section.Blocks[BlockIndex];
+
+			// This is the top level of the toolbar; nothing is being elevated.
+			const bool bRaiseToTopLevel = false;
+			const bool bIsLastBlockOfLastSection = bIsLastBlock && bIsLastSection;
+				
+			const FName EntryBlockGroupName = Block.ToolBarData.BlockGroupName;
+			if (EntryBlockGroupName != PreviousBlockGroupName)
+			{
+				if (!PreviousBlockGroupName.IsNone())
+				{
+					ToolBarBuilder.EndBlockGroup();
+				}
+				if (!EntryBlockGroupName.IsNone())
+				{
+					ToolBarBuilder.BeginBlockGroup();
+				}
+			}
+			PreviousBlockGroupName = EntryBlockGroupName;
+				
+			PopulateToolBarBuilderWithEntry(ToolBarBuilder, MenuData, Section, Block, bRaiseToTopLevel, bIsLastBlockOfLastSection);
+		}
+			
+		if (!PreviousBlockGroupName.IsNone())
+		{
+			ToolBarBuilder.EndBlockGroup();
 		}
 
-		const bool bIsMiddleOrLast = CurrentAlignment == EToolMenuSectionAlign::Middle
-								  || CurrentAlignment == EToolMenuSectionAlign::Last;
-
-		// Add a spacer before the middle and last alignment groups, and only if we've already added a section to a
-		// previous alignment group.
-		if (bIsMiddleOrLast && NumAddedSections > 0)
-		{
-			FMenuEntryStyleParams StyleParams;
-			StyleParams.HorizontalAlignment = HAlign_Right;
-			StyleParams.SizeRule = FSizeParam::ESizeRule::SizeRule_StretchContent;
-			StyleParams.MinSize = 0.5f;
-
-			ToolBarBuilder.AddWidget(SNew(SSpacer), StyleParams, NAME_None, true, {});
-		}
-
-		// Keep track if this is the first section we're adding for the CurrentAlignment. Make an exception if the
-		// current alignment is Default and we already added a first-aligned section, because in that case this
-		// isn't the first section in the "group" since we're displaying first and default-aligned sections together.
-		bool bFirstSectionInAlignmentGroup = CurrentAlignment == EToolMenuSectionAlign::Default ? NumAddedSections == 0
-																								: true;
-		for (FToolMenuSection& Section : MenuData->Sections)
-		{
-			if (Section.Alignment != CurrentAlignment)
-			{
-				continue;
-			}
-
-			if (Section.Construct.NewToolBarDelegateLegacy.IsBound())
-			{
-				Section.Construct.NewToolBarDelegateLegacy.Execute(ToolBarBuilder, MenuData);
-				continue;
-			}
-
-			const bool bSectionShouldHaveSeparator = !bFirstSectionInAlignmentGroup;
-			ToolBarBuilder.BeginSection(Section.Name, bSectionShouldHaveSeparator);
-
-			for (FToolMenuEntry& Block : Section.Blocks)
-			{
-				PopulateToolBarBuilderWithEntry(ToolBarBuilder, MenuData, Block);
-			}
-
-			ToolBarBuilder.EndSection();
-
-			++NumAddedSections;
-			bFirstSectionInAlignmentGroup = false;
-		}
+		ToolBarBuilder.EndSection();
+		
+		LastAlignment = Section.Alignment;
 	}
 
 	AddReferencedContextObjects(ToolBarBuilder.GetMultiBox(), MenuData);
@@ -1980,7 +2276,7 @@ void UToolMenus::PopulateMenuBarBuilder(FMenuBarBuilder& MenuBarBuilder, UToolMe
 				MenuBarBuilder.AddPullDownMenu(
 					Block.Label,
 					Block.ToolTip,
-					FNewMenuDelegate::CreateUObject(this, &UToolMenus::PopulateSubMenu, TWeakObjectPtr<UToolMenu>(MenuData), Block.Name),
+					FNewMenuDelegate::CreateUObject(this, &UToolMenus::PopulateSubMenu, TWeakObjectPtr<UToolMenu>(MenuData), Block, Block.Name),
 					Block.Name
 				);
 			}
@@ -2072,7 +2368,7 @@ FUIAction UToolMenus::ConvertUIAction(const FToolMenuEntry& Block, const FToolMe
 
 	if (!UIAction.ExecuteAction.IsBound() && Block.StringExecuteAction.IsBound())
 	{
-		UIAction.ExecuteAction = Block.StringExecuteAction.ToExecuteAction(Context);
+		UIAction.ExecuteAction = Block.StringExecuteAction.ToExecuteAction(Block.Name, Context);
 	}
 
 	return UIAction;
@@ -2243,7 +2539,7 @@ FUIAction UToolMenus::ConvertScriptObjectToUIAction(UToolMenuEntryScript* Script
 	return UIAction;
 }
 
-void UToolMenus::ExecuteStringCommand(const FToolMenuStringCommand StringCommand, const FToolMenuContext Context)
+void UToolMenus::ExecuteStringCommand(const FToolMenuStringCommand StringCommand, FName MenuName, FToolMenuContext Context)
 {
 	if (StringCommand.IsBound())
 	{
@@ -2260,7 +2556,103 @@ void UToolMenus::ExecuteStringCommand(const FToolMenuStringCommand StringCommand
 		{
 			UE_LOG(LogToolMenus, Warning, TEXT("Unknown string command handler type: '%s'"), *TypeName.ToString());
 		}
+
+		ToolMenus->OnStringCommandExecuted.Broadcast(MenuName, TypeName);
 	}
+}
+
+TAttribute<EVisibility> UToolMenus::CalculateToolbarVisibility(UToolMenu* Menu, FToolMenuSection& Section, FToolMenuEntry& Entry, bool bIsRaisingToTopLevel, bool bEmbedActionOrCommand)
+{
+	// Single values get returned directly. Allow that to cause zero allocations.
+	TArray<FToolMenuVisibilityChoice, TInlineAllocator<1>> Visibilities;
+
+	if (Section.Visibility.IsSet())
+	{
+		Visibilities.Add(Section.Visibility);
+	}
+
+	if (bIsRaisingToTopLevel)
+	{
+		FToolMenuVisibilityChoice ShowInTopLevel = Entry.ShowInToolbarTopLevel;
+		if (Entry.ScriptObject)
+		{
+			// Allow scripts to override ShowInToolbarTopLevel.
+			if (const TAttribute<bool> ScriptShowInToolbarTopLevel = Entry.ScriptObject->CreateShowInToolbarTopLevelAttribute(Menu->Context);
+				ScriptShowInToolbarTopLevel.IsSet())
+			{
+				ShowInTopLevel = UE::ToolMenus::Private::CombineVisibility(
+					ScriptShowInToolbarTopLevel,
+					ShowInTopLevel
+				);
+			}
+		}
+		
+		if (ShowInTopLevel.IsSet())
+		{
+			Visibilities.Add(ShowInTopLevel);
+		}
+	}
+	
+	if (Entry.Visibility.IsSet())
+	{
+		Visibilities.Add(Entry.Visibility);
+	}
+	
+	if (bEmbedActionOrCommand)
+	{
+		if (Entry.Command.IsValid() && !Entry.IsCommandKeybindOnly())
+		{
+			TSharedPtr<const FUICommandList> CommandListForAction;
+			if (const FUIAction* FoundAction = Entry.GetActionForCommand(Menu->Context, CommandListForAction))
+			{
+				if (FoundAction->IsActionVisibleDelegate.IsBound())
+				{
+					Visibilities.Add(FoundAction->IsActionVisibleDelegate);
+				}
+			}
+		}
+	
+		const FUIAction UIAction = [&Entry, Menu]()
+		{
+			if (Entry.ToolBarData.ActionOverride.IsSet())
+			{
+				return UToolMenus::ConvertUIAction(Entry.ToolBarData.ActionOverride.GetValue(), Menu->Context);
+			}
+			else
+			{
+				return UToolMenus::ConvertUIAction(Entry, Menu->Context);
+			}
+		}();
+		
+		if (UIAction.IsActionVisibleDelegate.IsBound())
+		{
+			Visibilities.Add(UIAction.IsActionVisibleDelegate);
+		}
+	}
+	
+	if (Visibilities.Num() == 0)
+	{
+		return TAttribute<EVisibility>();
+	}
+	
+	if (Visibilities.Num() == 1)
+	{
+		return Visibilities[0];
+	}
+	
+	return TAttribute<EVisibility>::CreateLambda([Visibilities]
+	{
+		for (const FToolMenuVisibilityChoice& VisibilityChoice : Visibilities)
+		{
+			const EVisibility Visibility = VisibilityChoice.Get();
+			if (Visibility != EVisibility::Visible)
+			{
+				return Visibility;
+			}
+		}
+		
+		return EVisibility::Visible;
+	});
 }
 
 UToolMenu* UToolMenus::FindSubMenuToGenerateWith(const FName InParentName, const FName InChildName)
@@ -2320,13 +2712,13 @@ void UToolMenus::AddReferencedObjects(UObject* InThis, FReferenceCollector& Coll
 
 	for (auto WidgetsForMenuNameIt = This->GeneratedMenuWidgets.CreateIterator(); WidgetsForMenuNameIt; ++WidgetsForMenuNameIt)
 	{
-		FGeneratedToolMenuWidgets& WidgetsForMenuName = WidgetsForMenuNameIt->Value;
+		TSharedPtr<FGeneratedToolMenuWidgets>& WidgetsForMenuName = WidgetsForMenuNameIt->Value;
 
-		for (auto Instance = WidgetsForMenuName.Instances.CreateIterator(); Instance; ++Instance)
+		for (auto Instance = WidgetsForMenuName->Instances.CreateIterator(); Instance; ++Instance)
 		{
-			if (Instance->Widget.IsValid())
+			if (Instance->Get()->Widget.IsValid())
 			{
-				Collector.AddReferencedObject(Instance->GeneratedMenu, InThis);
+				Collector.AddReferencedObject(Instance->Get()->GeneratedMenu, InThis);
 			}
 			else
 			{
@@ -2334,7 +2726,7 @@ void UToolMenus::AddReferencedObjects(UObject* InThis, FReferenceCollector& Coll
 			}
 		}
 
-		if (WidgetsForMenuName.Instances.Num() == 0)
+		if (WidgetsForMenuName->Instances.Num() == 0)
 		{
 			WidgetsForMenuNameIt.RemoveCurrent();
 		}
@@ -2389,17 +2781,15 @@ void UToolMenus::RemoveSubstitutionDuringGenerate(const FName InMenu)
 		const FName OverrideMenuName = *FoundOverrideMenuName;
 
 		// Update all active widget instances of this menu
-		FGeneratedToolMenuWidgets* OverrideMenuWidgets = GeneratedMenuWidgets.Find(OverrideMenuName);
-		if (OverrideMenuWidgets)
+		if (TSharedPtr<FGeneratedToolMenuWidgets> OverrideMenuWidgets = GeneratedMenuWidgets.FindRef(OverrideMenuName))
 		{
-			FGeneratedToolMenuWidgets* DestMenuWidgets = GeneratedMenuWidgets.Find(InMenu);
-			if (DestMenuWidgets)
+			if (TSharedPtr<FGeneratedToolMenuWidgets> DestMenuWidgets = GeneratedMenuWidgets.FindRef(InMenu))
 			{
 				DestMenuWidgets->Instances.Append(OverrideMenuWidgets->Instances);
 			}
 			else
 			{
-				GeneratedMenuWidgets.Add(InMenu, *OverrideMenuWidgets);
+				GeneratedMenuWidgets.Add(InMenu, OverrideMenuWidgets);
 			}
 
 			GeneratedMenuWidgets.Remove(OverrideMenuName);
@@ -2464,11 +2854,19 @@ TSharedRef<SWidget> UToolMenus::GenerateWidget(UToolMenu* GeneratedMenu)
 {
 	CleanupStaleWidgetsNextTick();
 
+	const ISlateStyle* StyleSetNotNull = GeneratedMenu->GetStyleSet();
+	const bool bHadStyleSet = StyleSetNotNull != nullptr;
+	if (!bHadStyleSet)
+	{
+		// Avoid crash when style sets are unregistered/deleted, GetStyleSet() will report an ensure when that happens but return null and menu builders crash when passed null StyleSet.
+		StyleSetNotNull = &FCoreStyle::Get();
+	}
+
 	TSharedPtr<SWidget> GeneratedWidget;
 	if (GeneratedMenu->IsEditing())
 	{
 		// Convert toolbar into menu during editing
-		if (GeneratedMenu->MenuType == EMultiBoxType::ToolBar || GeneratedMenu->MenuType == EMultiBoxType::VerticalToolBar || GeneratedMenu->MenuType == EMultiBoxType::UniformToolBar || GeneratedMenu->MenuType == EMultiBoxType::SlimHorizontalToolBar)
+		if (GeneratedMenu->MenuType == EMultiBoxType::ToolBar || GeneratedMenu->MenuType == EMultiBoxType::VerticalToolBar || GeneratedMenu->MenuType == EMultiBoxType::UniformToolBar || GeneratedMenu->MenuType == EMultiBoxType::SlimHorizontalToolBar || GeneratedMenu->MenuType == EMultiBoxType::SlimWrappingToolBar)
 		{
 			for (FToolMenuSection& Section : GeneratedMenu->Sections)
 			{
@@ -2479,12 +2877,12 @@ TSharedRef<SWidget> UToolMenus::GenerateWidget(UToolMenu* GeneratedMenu)
 			}
 		}
 
-		FMenuBuilder MenuBuilder(GeneratedMenu->bShouldCloseWindowAfterMenuSelection, GeneratedMenu->Context.CommandList, GeneratedMenu->Context.GetAllExtenders(), GeneratedMenu->bCloseSelfOnly, GeneratedMenu->StyleSet, GeneratedMenu->bSearchable, GeneratedMenu->MenuName);
+		FMenuBuilder MenuBuilder(GeneratedMenu->bShouldCloseWindowAfterMenuSelection, GeneratedMenu->Context.CommandList, GeneratedMenu->Context.GetAllExtenders(), GeneratedMenu->bCloseSelfOnly, StyleSetNotNull, GeneratedMenu->bSearchable, GeneratedMenu->MenuName);
 
 		// Default consistent style is applied, necessary for toolbars to be displayed as menus
-		//if (GeneratedMenu->StyleName != NAME_None)
+		//if (bHadStyleSet && GeneratedMenu->StyleName != NAME_None)
 		//{
-		//	MenuBuilder.SetStyle(GeneratedMenu->StyleSet, GeneratedMenu->StyleName);
+		//	MenuBuilder.SetStyle(StyleSetNotNull, GeneratedMenu->StyleName);
 		//}
 
 		MenuBuilder.SetExtendersEnabled(GeneratedMenu->bExtendersEnabled);
@@ -2498,11 +2896,11 @@ TSharedRef<SWidget> UToolMenus::GenerateWidget(UToolMenu* GeneratedMenu)
 	}
 	else if (GeneratedMenu->MenuType == EMultiBoxType::Menu)
 	{
-		FMenuBuilder MenuBuilder(GeneratedMenu->bShouldCloseWindowAfterMenuSelection, GeneratedMenu->Context.CommandList, GeneratedMenu->Context.GetAllExtenders(), GeneratedMenu->bCloseSelfOnly, GeneratedMenu->StyleSet, GeneratedMenu->bSearchable, GeneratedMenu->MenuName);
+		FMenuBuilder MenuBuilder(GeneratedMenu->bShouldCloseWindowAfterMenuSelection, GeneratedMenu->Context.CommandList, GeneratedMenu->Context.GetAllExtenders(), GeneratedMenu->bCloseSelfOnly, StyleSetNotNull, GeneratedMenu->bSearchable, GeneratedMenu->MenuName);
 
-		if (GeneratedMenu->StyleName != NAME_None)
+		if (bHadStyleSet && GeneratedMenu->StyleName != NAME_None)
 		{
-			MenuBuilder.SetStyle(GeneratedMenu->StyleSet, GeneratedMenu->StyleName);
+			MenuBuilder.SetStyle(StyleSetNotNull, GeneratedMenu->StyleName);
 		}
 
 		MenuBuilder.SetExtendersEnabled(GeneratedMenu->bExtendersEnabled);
@@ -2512,11 +2910,11 @@ TSharedRef<SWidget> UToolMenus::GenerateWidget(UToolMenu* GeneratedMenu)
 	}
 	else if (GeneratedMenu->MenuType == EMultiBoxType::MenuBar)
 	{
-		FMenuBarBuilder MenuBarBuilder(GeneratedMenu->Context.CommandList, GeneratedMenu->Context.GetAllExtenders(), GeneratedMenu->StyleSet, GeneratedMenu->MenuName);
+		FMenuBarBuilder MenuBarBuilder(GeneratedMenu->Context.CommandList, GeneratedMenu->Context.GetAllExtenders(), StyleSetNotNull, GeneratedMenu->MenuName);
 
-		if (GeneratedMenu->StyleName != NAME_None)
+		if (bHadStyleSet && GeneratedMenu->StyleName != NAME_None)
 		{
-			MenuBarBuilder.SetStyle(GeneratedMenu->StyleSet, GeneratedMenu->StyleName);
+			MenuBarBuilder.SetStyle(StyleSetNotNull, GeneratedMenu->StyleName);
 		}
 
 		MenuBarBuilder.SetExtendersEnabled(GeneratedMenu->bExtendersEnabled);
@@ -2524,15 +2922,16 @@ TSharedRef<SWidget> UToolMenus::GenerateWidget(UToolMenu* GeneratedMenu)
 		TSharedRef<SWidget> Result = MenuBarBuilder.MakeWidget();
 		GeneratedWidget = Result;
 	}
-	else if (GeneratedMenu->MenuType == EMultiBoxType::ToolBar || GeneratedMenu->MenuType == EMultiBoxType::VerticalToolBar || GeneratedMenu->MenuType == EMultiBoxType::UniformToolBar || GeneratedMenu->MenuType == EMultiBoxType::SlimHorizontalToolBar)
+	else if (GeneratedMenu->MenuType == EMultiBoxType::ToolBar || GeneratedMenu->MenuType == EMultiBoxType::VerticalToolBar || GeneratedMenu->MenuType == EMultiBoxType::UniformToolBar || GeneratedMenu->MenuType == EMultiBoxType::SlimHorizontalToolBar || GeneratedMenu->MenuType == EMultiBoxType::SlimWrappingToolBar)
 	{
 		FToolBarBuilder ToolbarBuilder(GeneratedMenu->MenuType, GeneratedMenu->Context.CommandList, GeneratedMenu->MenuName, GeneratedMenu->Context.GetAllExtenders(), GeneratedMenu->bToolBarForceSmallIcons);
 		ToolbarBuilder.SetExtendersEnabled(GeneratedMenu->bExtendersEnabled);
 		ToolbarBuilder.SetIsFocusable(GeneratedMenu->bToolBarIsFocusable);
+		ToolbarBuilder.SetAllowWrapButton(GeneratedMenu->bAllowToolBarWrapButton);
 
-		if (GeneratedMenu->StyleName != NAME_None)
+		if (bHadStyleSet && GeneratedMenu->StyleName != NAME_None)
 		{
-			ToolbarBuilder.SetStyle(GeneratedMenu->StyleSet, GeneratedMenu->StyleName);
+			ToolbarBuilder.SetStyle(StyleSetNotNull, GeneratedMenu->StyleName);
 		}
 
 		PopulateToolBarBuilder(ToolbarBuilder, GeneratedMenu);
@@ -2540,16 +2939,20 @@ TSharedRef<SWidget> UToolMenus::GenerateWidget(UToolMenu* GeneratedMenu)
 		GeneratedWidget = Result;
 	}
 
-	FGeneratedToolMenuWidgets& WidgetsForMenuName = GeneratedMenuWidgets.FindOrAdd(GeneratedMenu->MenuName);
+	TSharedPtr<FGeneratedToolMenuWidgets>& WidgetsForMenuName = GeneratedMenuWidgets.FindOrAdd(GeneratedMenu->MenuName);
+	if (!WidgetsForMenuName.IsValid())
+	{
+		WidgetsForMenuName = MakeShared<FGeneratedToolMenuWidgets>();
+	}
 
 	// Store a copy so that we can call 'Refresh' on menus not in the database
-	FGeneratedToolMenuWidget& GeneratedMenuWidget = WidgetsForMenuName.Instances.AddDefaulted_GetRef();
+	FGeneratedToolMenuWidget& GeneratedMenuWidget = *WidgetsForMenuName->Instances.Add_GetRef(MakeShared<FGeneratedToolMenuWidget>());
 	GeneratedMenuWidget.OriginalMenu = GeneratedMenu;
 	GeneratedMenuWidget.GeneratedMenu = DuplicateObject<UToolMenu>(GeneratedMenu, this, MakeUniqueObjectName(this, UToolMenus::StaticClass(), FName("MenuForRefresh")));
 	GeneratedMenuWidget.GeneratedMenu->bShouldCleanupContextOnDestroy = true;
 	// Copy native properties that serialize does not
 	GeneratedMenuWidget.GeneratedMenu->Context = GeneratedMenu->Context;
-	GeneratedMenuWidget.GeneratedMenu->StyleSet = GeneratedMenu->StyleSet;
+	GeneratedMenuWidget.GeneratedMenu->StyleSetName = GeneratedMenu->StyleSetName;
 	GeneratedMenuWidget.GeneratedMenu->StyleName = GeneratedMenu->StyleName;
 
 	if (GeneratedWidget)
@@ -2629,14 +3032,17 @@ void UToolMenus::HandleNextTick()
 		{
 			TGuardValue<bool> SuppressRefreshWidgetsRequestsGuard(bSuppressRefreshWidgetsRequests, true);
 
-			for (auto WidgetsForMenuNameIt = GeneratedMenuWidgets.CreateIterator(); WidgetsForMenuNameIt; ++WidgetsForMenuNameIt)
+			// Copy before enumerate because modified inside RefreshMenuWidget
+			TMap<FName, TSharedPtr<FGeneratedToolMenuWidgets>> GeneratedMenuWidgetsCopy = GeneratedMenuWidgets;
+			for (TPair<FName, TSharedPtr<FGeneratedToolMenuWidgets>>& WidgetsForMenuNameIt : GeneratedMenuWidgetsCopy)
 			{
-				FGeneratedToolMenuWidgets& WidgetsForMenuName = WidgetsForMenuNameIt->Value;
-				for (auto Instance = WidgetsForMenuName.Instances.CreateIterator(); Instance; ++Instance)
+				// Copy before enumerate because modified inside RefreshMenuWidget
+				TArray<TSharedPtr<FGeneratedToolMenuWidget>> InstancesCopy = WidgetsForMenuNameIt.Value->Instances;
+				for (TSharedPtr<FGeneratedToolMenuWidget>& Instance : InstancesCopy)
 				{
 					if (Instance->Widget.IsValid())
 					{
-						RefreshMenuWidget(WidgetsForMenuNameIt->Key, *Instance);
+						RefreshMenuWidget(WidgetsForMenuNameIt.Key, *Instance);
 					}
 				}
 			}
@@ -2653,18 +3059,18 @@ void UToolMenus::CleanupStaleWidgets()
 	bool bModified = false;
 	for (auto WidgetsForMenuNameIt = GeneratedMenuWidgets.CreateIterator(); WidgetsForMenuNameIt; ++WidgetsForMenuNameIt)
 	{
-		FGeneratedToolMenuWidgets& WidgetsForMenuName = WidgetsForMenuNameIt->Value;
+		TSharedPtr<FGeneratedToolMenuWidgets>& WidgetsForMenuName = WidgetsForMenuNameIt->Value;
 
-		for (auto Instance = WidgetsForMenuName.Instances.CreateIterator(); Instance; ++Instance)
+		for (auto Instance = WidgetsForMenuName->Instances.CreateIterator(); Instance; ++Instance)
 		{
-			if (!Instance->Widget.IsValid())
+			if (!(*Instance)->Widget.IsValid())
 			{
 				bModified = true;
 				Instance.RemoveCurrent();
 			}
 		}
 
-		if (WidgetsForMenuName.Instances.Num() == 0)
+		if (WidgetsForMenuName->Instances.Num() == 0)
 		{
 			bModified = true;
 			WidgetsForMenuNameIt.RemoveCurrent();
@@ -2680,9 +3086,13 @@ void UToolMenus::CleanupStaleWidgets()
 bool UToolMenus::RefreshMenuWidget(const FName InName)
 {
 	bool bRefreshedAnyWidget = false;
-	if (FGeneratedToolMenuWidgets* WidgetsForMenuName = GeneratedMenuWidgets.Find(InName))
+
+	// Copy the TSharedPtr because RefreshMenuWidget can modify GeneratedMenuWidgets and delete any memory we point to
+	if (TSharedPtr<FGeneratedToolMenuWidgets> WidgetsForMenuName = GeneratedMenuWidgets.FindRef(InName); WidgetsForMenuName.IsValid())
 	{
-		for (auto Instance = WidgetsForMenuName->Instances.CreateIterator(); Instance; ++Instance)
+		// Copy before enumerate because entries can be added to this array inside RefreshMenuWidget
+		TArray<TSharedPtr<FGeneratedToolMenuWidget>> InstancesCopy = WidgetsForMenuName->Instances;
+		for (TSharedPtr<FGeneratedToolMenuWidget>& Instance : InstancesCopy)
 		{
 			if (RefreshMenuWidget(InName, *Instance))
 			{
@@ -2690,7 +3100,8 @@ bool UToolMenus::RefreshMenuWidget(const FName InName)
 			}
 			else
 			{
-				Instance.RemoveCurrent();
+				// Remove from original instead of InstancesCopy
+				WidgetsForMenuName->Instances.Remove(Instance);
 			}
 		}
 	}
@@ -2717,16 +3128,24 @@ bool UToolMenus::RefreshMenuWidget(const FName InName, FGeneratedToolMenuWidget&
 	UToolMenu* GeneratedMenu = GenerateMenu(InName, GeneratedMenuWidget.GeneratedMenu->Context);
 	GeneratedMenuWidget.GeneratedMenu = GeneratedMenu;
 
+	const ISlateStyle* StyleSetNotNull = GeneratedMenu->GetStyleSet();
+	const bool bHadStyleSet = StyleSetNotNull != nullptr;
+	if (!bHadStyleSet)
+	{
+		// Avoid crash when style sets are unregistered/deleted, GetStyleSet() will report an ensure when that happens but return null and menu builders crash when passed null StyleSet.
+		StyleSetNotNull = &FCoreStyle::Get();
+	}
+
 	// Regenerate Multibox
 	TSharedRef<SMultiBoxWidget> MultiBoxWidget = StaticCastSharedRef<SMultiBoxWidget>(GeneratedMenuWidget.Widget.Pin().ToSharedRef());
 	if (GeneratedMenu->MenuType == EMultiBoxType::Menu)
 	{
-		FMenuBuilder MenuBuilder(GeneratedMenu->bShouldCloseWindowAfterMenuSelection, GeneratedMenu->Context.CommandList, GeneratedMenu->Context.GetAllExtenders(), GeneratedMenu->bCloseSelfOnly, GeneratedMenu->StyleSet, GeneratedMenu->bSearchable);
+		FMenuBuilder MenuBuilder(GeneratedMenu->bShouldCloseWindowAfterMenuSelection, GeneratedMenu->Context.CommandList, GeneratedMenu->Context.GetAllExtenders(), GeneratedMenu->bCloseSelfOnly, StyleSetNotNull, GeneratedMenu->bSearchable);
 		MenuBuilder.SetExtendersEnabled(GeneratedMenu->bExtendersEnabled);
 
-		if (GeneratedMenu->StyleName != NAME_None)
+		if (bHadStyleSet && GeneratedMenu->StyleName != NAME_None)
 		{
-			MenuBuilder.SetStyle(GeneratedMenu->StyleSet, GeneratedMenu->StyleName);
+			MenuBuilder.SetStyle(StyleSetNotNull, GeneratedMenu->StyleName);
 		}
 
 		PopulateMenuBuilder(MenuBuilder, GeneratedMenu);
@@ -2734,26 +3153,27 @@ bool UToolMenus::RefreshMenuWidget(const FName InName, FGeneratedToolMenuWidget&
 	}
 	else if (GeneratedMenu->MenuType == EMultiBoxType::MenuBar)
 	{
-		FMenuBarBuilder MenuBarBuilder(GeneratedMenu->Context.CommandList, GeneratedMenu->Context.GetAllExtenders(), GeneratedMenu->StyleSet);
+		FMenuBarBuilder MenuBarBuilder(GeneratedMenu->Context.CommandList, GeneratedMenu->Context.GetAllExtenders(), StyleSetNotNull);
 		MenuBarBuilder.SetExtendersEnabled(GeneratedMenu->bExtendersEnabled);
 
-		if (GeneratedMenu->StyleName != NAME_None)
+		if (bHadStyleSet && GeneratedMenu->StyleName != NAME_None)
 		{
-			MenuBarBuilder.SetStyle(GeneratedMenu->StyleSet, GeneratedMenu->StyleName);
+			MenuBarBuilder.SetStyle(StyleSetNotNull, GeneratedMenu->StyleName);
 		}
 
 		PopulateMenuBarBuilder(MenuBarBuilder, GeneratedMenu);
 		MultiBoxWidget->SetMultiBox(MenuBarBuilder.GetMultiBox());
 	}
-	else if (GeneratedMenu->MenuType == EMultiBoxType::ToolBar || GeneratedMenu->MenuType == EMultiBoxType::VerticalToolBar || GeneratedMenu->MenuType == EMultiBoxType::UniformToolBar || GeneratedMenu->MenuType == EMultiBoxType::SlimHorizontalToolBar)
+	else if (GeneratedMenu->MenuType == EMultiBoxType::ToolBar || GeneratedMenu->MenuType == EMultiBoxType::VerticalToolBar || GeneratedMenu->MenuType == EMultiBoxType::UniformToolBar || GeneratedMenu->MenuType == EMultiBoxType::SlimHorizontalToolBar || GeneratedMenu->MenuType == EMultiBoxType::SlimWrappingToolBar)
 	{
 		FToolBarBuilder ToolbarBuilder(GeneratedMenu->MenuType, GeneratedMenu->Context.CommandList, GeneratedMenu->MenuName, GeneratedMenu->Context.GetAllExtenders(), GeneratedMenu->bToolBarForceSmallIcons);
 		ToolbarBuilder.SetExtendersEnabled(GeneratedMenu->bExtendersEnabled);
 		ToolbarBuilder.SetIsFocusable(GeneratedMenu->bToolBarIsFocusable);
+		ToolbarBuilder.SetAllowWrapButton(GeneratedMenu->bAllowToolBarWrapButton);
 
-		if (GeneratedMenu->StyleName != NAME_None)
+		if (bHadStyleSet && GeneratedMenu->StyleName != NAME_None)
 		{
-			ToolbarBuilder.SetStyle(GeneratedMenu->StyleSet, GeneratedMenu->StyleName);
+			ToolbarBuilder.SetStyle(StyleSetNotNull, GeneratedMenu->StyleName);
 		}
 
 		PopulateToolBarBuilder(ToolbarBuilder, GeneratedMenu);
@@ -2854,6 +3274,16 @@ bool UToolMenus::AddMenuEntryObject(UToolMenuEntryScript* MenuEntryObject)
 	UToolMenu* Menu = UToolMenus::Get()->ExtendMenu(MenuEntryObject->Data.Menu);
 	Menu->AddMenuEntryObject(MenuEntryObject);
 	return true;
+}
+
+bool UToolMenus::RemoveMenuEntryObject(UToolMenuEntryScript* MenuEntryObject)
+{
+	if (UToolMenu* Menu = UToolMenus::Get()->FindMenu(MenuEntryObject->Data.Menu))
+	{
+		Menu->RemoveMenuEntryObject(MenuEntryObject);
+		return true;
+	}
+	return false;
 }
 
 void UToolMenus::SetSectionLabel(const FName MenuName, const FName SectionName, const FText Label)
@@ -3072,7 +3502,7 @@ FDelegateHandle UToolMenus::RegisterStartupCallback(const FSimpleMulticastDelega
 	return FDelegateHandle();
 }
 
-void UToolMenus::UnRegisterStartupCallback(const void* UserPointer)
+void UToolMenus::UnRegisterStartupCallback(FDelegateUserObjectConst UserPointer)
 {
 	StartupCallbacks.RemoveAll(UserPointer);
 }
@@ -3115,6 +3545,30 @@ void UToolMenus::RemoveAllCustomizations()
 {
 	CustomizedMenus.Reset();
 }
+
+namespace UE::ToolMenus
+{
+
+FToolMenuTestInstanceScoped::FToolMenuTestInstanceScoped()
+{
+	ScopedInstance = Private::CreateToolMenusInstance();
+
+	PreviousInstance = UToolMenus::Get();
+
+	UToolMenus::Singleton = ScopedInstance;
+}
+
+FToolMenuTestInstanceScoped::~FToolMenuTestInstanceScoped()
+{
+	// Reinstate the previous singleton.
+	UToolMenus::Singleton = PreviousInstance;
+
+	// Remove our scoped instance from the root after reinstating the previous instance to not risk our scoped instance
+	// from destroying and taking down the whole ToolMenus system with it.
+	ScopedInstance->RemoveFromRoot();
+}
+
+} // namespace UE::ToolMenus
 
 #undef LOCTEXT_NAMESPACE
 

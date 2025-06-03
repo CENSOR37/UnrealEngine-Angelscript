@@ -12,6 +12,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Serialization;
 using System.Text;
 using System.Text.Json.Serialization;
+using System.Threading;
 using System.Threading.Tasks;
 using EpicGames.Core;
 using EpicGames.UHT.Tables;
@@ -1449,7 +1450,7 @@ namespace UnrealBuildTool
 		/// <returns>true if there are any fatal errors</returns>
 		bool ValidatePlugin(UEBuildPlugin plugin, ILogger logger)
 		{
-			bool anyErrors = plugin.ValidatePlugin(logger);
+			bool anyErrors = plugin.ValidatePlugin(logger, Rules);
 
 			// Check that each plugin declares its dependencies explicitly
 			foreach (UEBuildModule module in plugin.Modules)
@@ -1480,20 +1481,26 @@ namespace UnrealBuildTool
 		/// <returns>true if there are any fatal errors</returns>
 		bool ValidateModules(ILogger logger)
 		{
-			bool anyErrors = false;
-			foreach (UEBuildModule module in Modules.Values.OrderBy(x => x.Name))
+			int errorCount = 0;
+			CaptureLogger[] captureLoggers = new CaptureLogger[Modules.Count];
+			Parallel.ForEach(Modules.Values.OrderBy(x => x.Name), (module, _, index) =>
 			{
-				UEBuildPlatform.GetBuildPlatform(Platform).ValidateModule(module, Rules);
-				anyErrors |= UEBuildPlatform.GetBuildPlatform(Platform).ValidateModuleIncludePaths(module, Rules, Modules.Values);
+				captureLoggers[index] = new();
+				UEBuildPlatform.GetBuildPlatform(Platform).ValidateModule(module, Rules, captureLoggers[index]);
+				bool anyErrors = UEBuildPlatform.GetBuildPlatform(Platform).ValidateModuleIncludePaths(module, Rules, Modules.Values, captureLoggers[index]);
+				anyErrors = ValidateModule(module, captureLoggers[index]) || anyErrors;
+				if (anyErrors)
+				{
+					Interlocked.Increment(ref errorCount);
+				}
+			});
+
+			foreach (CaptureLogger captureLogger in captureLoggers)
+			{
+				captureLogger.RenderTo(logger);
 			}
 
-			// Intentionally not ordered by name to maintain the reference include order
-			foreach (UEBuildModule module in Modules.Values)
-			{
-				anyErrors |= ValidateModule(module, logger);
-			}
-
-			return anyErrors;
+			return errorCount > 0;
 		}
 
 		/// <summary>
@@ -1504,15 +1511,7 @@ namespace UnrealBuildTool
 		/// <returns>true if there are any fatal errors</returns>
 		bool ValidateModule(UEBuildModule module, ILogger logger)
 		{
-			bool anyErrors = module.ValidateModule("Target", logger);
-
-			// Report any [Obsolete("...")] messages from referenced modules.
-			IEnumerable<ObsoleteAttribute> ObsoleteAttributes = module.Rules.GetType().GetCustomAttributes<ObsoleteAttribute>();
-			if (ObsoleteAttributes.Any())
-			{
-				string Message = String.Join(", ", ObsoleteAttributes.Select(x => x.Message ?? "<unknown reason>"));
-				logger.LogWarning($"Warning: Referenced Module '{module.Name}' is obsolete: '{Message}'");
-			}
+			bool anyErrors = module.ValidateModule(logger);
 
 			Lazy<HashSet<UEBuildModule>> referencedModules = new(() => module.GetDependencies(bWithIncludePathModules: true, bWithDynamicallyLoadedModules: true));
 
@@ -1523,14 +1522,15 @@ namespace UnrealBuildTool
 				{
 					if (!module.Rules.Context.Scope.Contains(referencedModule.Rules.Context.Scope) && !IsEngineToPluginReferenceAllowed(module.Name, referencedModule.Name))
 					{
-						logger.LogError("Module '{ModuleName}' ({ScopeName}) should not reference module '{DependencyModuleName}' ({DependencyScopeName}). Hierarchy is {Hierarchy}.", module.Name, module.Rules.Context.Scope.Name, referencedModule.Name, referencedModule.Rules.Context.Scope.Name, referencedModule.Rules.Context.Scope.FormatHierarchy());
+						logger.LogError(KnownLogEvents.Validation, "Module '{ModuleName}' ({ScopeName}) should not reference module '{DependencyModuleName}' ({DependencyScopeName}). Hierarchy is {Hierarchy}.", module.Name, module.Rules.Context.Scope.Name, referencedModule.Name, referencedModule.Rules.Context.Scope.Name, referencedModule.Rules.Context.Scope.FormatHierarchy());
 						anyErrors = true;
 					}
 				}
 			}
 
 			// Check that each project module with a dependency on a plugin module, that the plugin is either enabled by default or it's enabled by the uproject file.
-			if (ProjectDescriptor?.Modules?.Any(x => x.Name == module.Name) == true)
+			ModuleDescriptor? moduleDescriptor = ProjectDescriptor?.Modules?.FirstOrDefault(x => x.Name == module.Name);
+			if (moduleDescriptor != null)
 			{
 				string projectName = ProjectFile?.FullName ?? TargetRulesFile.GetFileName();
 
@@ -1548,25 +1548,26 @@ namespace UnrealBuildTool
 					// Is the modules plugin enabled by default?
 					if (dependencyPluginInfo != null && dependencyPluginInfo.IsEnabledByDefault(bAllowEnginePluginsEnabledByDefault) == false)
 					{
+						ModuleDescriptor? dependencyModuleInfo = dependencyPluginInfo.Descriptor.Modules?.FirstOrDefault(x => x.Name == dependencyModule.Name);
 						// Try and find the project plugin reference in the plugins list.
 						PluginReferenceDescriptor? projectPluginReference = ProjectDescriptor?.Plugins?.FirstOrDefault(x => x.Name == dependencyPluginInfo.Name);
 						if (projectPluginReference != null)
 						{
 							if (!projectPluginReference.bEnabled)
 							{
-								logger.LogWarning("Warning: {ProjectName} plugin dependency '{DependencyPluginName}' is not enabled, but module '{ModuleName}' depends on '{DependencyModuleName}'.", projectName, dependencyPluginInfo.Name, module.Name, dependencyModule.Name);
+								logger.LogWarning(KnownLogEvents.Validation, "{ProjectName} plugin dependency '{DependencyPluginName}' is not enabled, but module '{ModuleName}' depends on '{DependencyModuleName}'.", projectName, dependencyPluginInfo.Name, module.Name, dependencyModule.Name);
 							}
 							else if (!projectPluginReference.IsEnabledForTarget(TargetType))
 							{
-								logger.LogWarning("Warning: {ProjectName} plugin dependency '{DependencyPluginName}' is not enabled for target '{TargetType}', but module '{ModuleName}' depends on '{DependencyModuleName}'.", projectName, dependencyPluginInfo.Name, TargetType.ToString(), module.Name, dependencyModule.Name);
+								logger.LogWarning(KnownLogEvents.Validation, "{ProjectName} plugin dependency '{DependencyPluginName}' is not enabled for target '{TargetType}', but module '{ModuleName}' depends on '{DependencyModuleName}'.", projectName, dependencyPluginInfo.Name, TargetType.ToString(), module.Name, dependencyModule.Name);
 							}
 							else if (!projectPluginReference.IsEnabledForPlatform(Platform))
 							{
-								logger.LogWarning("Warning: {ProjectName} plugin dependency '{DependencyPluginName}' is not enabled for platform '{Platform}', but module '{ModuleName}' depends on '{DependencyModuleName}'.", projectName, dependencyPluginInfo.Name, Platform.ToString(), module.Name, dependencyModule.Name);
+								logger.LogWarning(KnownLogEvents.Validation, "{ProjectName} plugin dependency '{DependencyPluginName}' is not enabled for platform '{Platform}', but module '{ModuleName}' depends on '{DependencyModuleName}'.", projectName, dependencyPluginInfo.Name, Platform.ToString(), module.Name, dependencyModule.Name);
 							}
 							else if (!projectPluginReference.IsEnabledForTargetConfiguration(Configuration))
 							{
-								logger.LogWarning("Warning: {ProjectName} plugin dependency '{DependencyPluginName}' is not enabled for target configuration '{Configuration}', but module '{ModuleName}' depends on '{DependencyModuleName}'.", projectName, dependencyPluginInfo.Name, Configuration.ToString(), module.Name, dependencyModule.Name);
+								logger.LogWarning(KnownLogEvents.Validation, "{ProjectName} plugin dependency '{DependencyPluginName}' is not enabled for target configuration '{Configuration}', but module '{ModuleName}' depends on '{DependencyModuleName}'.", projectName, dependencyPluginInfo.Name, Configuration.ToString(), module.Name, dependencyModule.Name);
 							}
 						}
 						else
@@ -1574,7 +1575,7 @@ namespace UnrealBuildTool
 							// No project plugin reference exists. Check inclusion of a plugin was not made as part of a Target.cs file or Build.cs file
 							if (!Rules.EnablePlugins.Contains(dependencyPluginInfo.Name) && !Rules.InternalPluginDependencies.Contains(dependencyPluginInfo.Name))
 							{
-								logger.LogWarning("Warning: {ProjectName} does not list plugin '{DependencyPluginName}' as a dependency, but module '{ModuleName}' depends on '{DependencyModuleName}'.", projectName, dependencyPluginInfo.Name, module.Name, dependencyModule.Name);
+								logger.LogWarning(KnownLogEvents.Validation, "{ProjectName} does not list plugin '{DependencyPluginName}' as a dependency, but module '{ModuleName}' depends on '{DependencyModuleName}'.", projectName, dependencyPluginInfo.Name, module.Name, dependencyModule.Name);
 							}
 						}
 					}
@@ -2462,11 +2463,11 @@ namespace UnrealBuildTool
 
 			FindSharedPCHs(Binaries, GlobalCompileEnvironment, Logger);
 
-			SingleInstanceMutex? mutex = null;
+			GlobalSingleInstanceMutex? mutex = null;
 			if (Rules.BuildEnvironment == TargetBuildEnvironment.Shared)
 			{
-				string MutexName = SingleInstanceMutex.GetUniqueMutexForPath("UnrealBuildTool_CreateCompileEnvironmentForProjectFiles", Unreal.EngineDirectory.FullName);
-				mutex = new SingleInstanceMutex(MutexName, true);
+				string MutexName = GlobalSingleInstanceMutex.GetUniqueMutexForPath("UnrealBuildTool_CreateCompileEnvironmentForProjectFiles", Unreal.EngineDirectory);
+				mutex = new GlobalSingleInstanceMutex(MutexName, true);
 			}
 
 			CreateSharedPCHInstances(Rules, TargetToolChain, Binaries, GlobalCompileEnvironment, new NullActionGraphBuilder(Logger), Logger);
@@ -2535,7 +2536,7 @@ namespace UnrealBuildTool
 			Makefile.PreBuildTargets = Rules.PreBuildTargets.ToArray();
 
 			// Setup the hot reload module list
-			Makefile.HotReloadModuleNames = GetHotReloadModuleNames();
+			Makefile.HotReloadModuleNames = GetHotReloadModuleNames(TargetDescriptor);
 
 			// If we're compiling monolithic, make sure the executable knows about all referenced modules
 			if (ShouldCompileMonolithic())
@@ -2585,7 +2586,7 @@ namespace UnrealBuildTool
 			// Copy Verse BPVM usage flag
 			Makefile.bUseVerseBPVM = Rules.bUseVerseBPVM;
 
-			Task VNITask = VNIExecution.RunVNIAsync(ModulesToGenerateHeadersFor, RulesAssembly, Rules, Makefile, TargetDescriptor, Logger);
+			Task VNITask = VNIExecution.RunVNIAsync(ModulesToGenerateHeadersFor, Makefile, TargetDescriptor, Logger);
 #endif
 
 			// NOTE: Even in Gather mode, we need to run UHT to make sure the files exist for the static action graph to be setup correctly.  This is because UHT generates .cpp
@@ -2988,6 +2989,13 @@ namespace UnrealBuildTool
 			// Add any toolchain dependencies
 			TargetToolChain.GetExternalDependencies(Makefile.ExternalDependencies);
 
+			// Add any relevent platform sdk info
+			IEnumerable<UnrealTargetPlatform> SdkPlatforms = Rules.Type == TargetType.Editor || Rules.Type == TargetType.Program ? UnrealTargetPlatform.GetValidPlatforms() : [BuildHostPlatform.Current.Platform, Rules.Platform];
+			foreach (UnrealTargetPlatform platform in SdkPlatforms.Distinct())
+			{
+				Makefile.PlatformSDKInfo.Add(platform.ToString(), UEBuildPlatformSDK.GetSDKForPlatform(platform.ToString())?.GetAllSDKInfo().ToString() ?? String.Empty);
+			}
+
 			// Write a header containing public definitions for this target
 			if (Rules.ExportPublicHeader != null)
 			{
@@ -3040,50 +3048,44 @@ namespace UnrealBuildTool
 
 			HashSet<FileItem> allObjects = new(Binaries.SelectMany(x => x.InputObjects));
 
-			void CreateStripAction(string Name, IEnumerable<FileItem> toStrip, DirectoryReference IntermediateDirectory)
+			void CreateStripAction(string Name, UEBuildBinaryType binaryType, IEnumerable< FileItem> toStrip, DirectoryReference IntermediateDirectory)
 			{
 				HashSet<FileItem> otherObjects = new(allObjects.Except(toStrip));
-				FileItem stripRsp = FileItem.GetItemByFileReference(FileReference.Combine(IntermediateDirectory, $"{Name}.strip.rsp"));
-				List<string> arguments = new();
-				arguments.AddRange(toStrip.Select(path => $"/S:{path.Location.ChangeExtension(".exi")}").OrderBy(x => x));
-				arguments.AddRange(otherObjects.Select(path => $"/D:{path.Location.ChangeExtension(".exi")}").OrderBy(x => x));
-
+				FileItem exportsRsp = FileItem.GetItemByFileReference(FileReference.Combine(IntermediateDirectory, $"{Name}.exports.rsp"));
 				string Ext = TargetToolChain.GetExtraLinkFileExtension();
-				FileReference extraObj = FileReference.Combine(IntermediateDirectory, $"{Name}.extra.{Ext}");
-				arguments.Add($"/O:{extraObj}");
-				arguments.Add($"/T:{Platform}");
-				arguments.Add($"/M:{Name}");
+				FileReference extraObj = FileReference.Combine(IntermediateDirectory, $"{Name}.exports.{Ext}");
+				IEnumerable<string> arguments =
+				[
+					.. toStrip.Select(path => $"/S:{path.Location.ChangeExtension(".exi")}").OrderBy(x => x),
+					.. otherObjects.Select(path => $"/D:{path.Location.ChangeExtension(".exi")}").OrderBy(x => x),
+					$"/O:{extraObj}",
+					$"/T:{Platform}",
+					$"/M:{Name}",
+					..TargetToolChain.GetExtraLinkFileAdditionalSymbols(binaryType).Select(symbol=> $"/E:{symbol}"),
+				];
 
-				MakefileBuilder.CreateIntermediateTextFile(stripRsp, arguments);
+				MakefileBuilder.CreateIntermediateTextFile(exportsRsp, arguments);
 
-				Action stripAction = MakefileBuilder.CreateAction(ActionType.Link);
+				Action exportsAction = MakefileBuilder.CreateAction(ActionType.Link);
 
-				stripAction.PrerequisiteItems.Add(stripRsp);
-				stripAction.PrerequisiteItems.UnionWith(allObjects);
-				stripAction.ProducedItems.Add(FileItem.GetItemByFileReference(extraObj));
-				stripAction.CommandPath = commandPath;
-				stripAction.CommandArguments = "@" + stripRsp.FullName;
-				stripAction.CommandDescription = "GenerateExports";
-				stripAction.WorkingDirectory = Unreal.EngineSourceDirectory;
-				stripAction.StatusDescription = Name;
-				stripAction.bCanExecuteRemotely = false; // Can run remotely but is so fast so it would be a waste
-				stripAction.ArtifactMode = ArtifactMode.Enabled;
+				exportsAction.PrerequisiteItems.Add(exportsRsp);
+				exportsAction.PrerequisiteItems.UnionWith(allObjects);
+				exportsAction.ProducedItems.Add(FileItem.GetItemByFileReference(extraObj));
+				exportsAction.CommandPath = commandPath;
+				exportsAction.CommandArguments = $"@\"{TargetToolChain.NormalizeCommandLinePath(exportsRsp.Location, CompileEnvironment.RootPaths)}\"";
+				exportsAction.CommandDescription = "GenerateExports";
+				exportsAction.WorkingDirectory = Unreal.EngineSourceDirectory;
+				exportsAction.StatusDescription = Name;
+				exportsAction.bCanExecuteRemotely = false; // Can run remotely but is so fast so it would be a waste
+				exportsAction.ArtifactMode = ArtifactMode.Enabled;
+				exportsAction.RootPaths = CompileEnvironment.RootPaths;
 
-				List<DirectoryItem> rootPaths = new();
-				rootPaths.Add(DirectoryItem.GetItemByDirectoryReference(Unreal.EngineDirectory));
-				if (ProjectFile != null && (!CompileEnvironment.bUseSharedBuildEnvironment || CompileEnvironment.AllIncludePath.Any(x => x.IsUnderDirectory(ProjectFile.Directory))))
-				{
-					rootPaths.Add(DirectoryItem.GetItemByDirectoryReference(ProjectFile.Directory));
-				}
-				rootPaths.Add(DirectoryItem.GetItemByDirectoryReference(Unreal.RootDirectory));
-				stripAction.RootPaths = rootPaths;
-
-				Makefile.OutputItems.AddRange(stripAction.ProducedItems);
+				Makefile.OutputItems.AddRange(exportsAction.ProducedItems);
 			}
 
 			foreach (UEBuildBinary Binary in Binaries.Where(x => x.bStripUnusedExports))
 			{
-				CreateStripAction(Binary.OutputFilePaths.First().GetFileNameWithoutExtension(), Binary.InputObjects, Binary.IntermediateDirectory);
+				CreateStripAction(Binary.OutputFilePaths.First().GetFileNameWithoutExtension(), Binary.Type, Binary.InputObjects, Binary.IntermediateDirectory);
 			}
 		}
 
@@ -3480,6 +3482,50 @@ namespace UnrealBuildTool
 		/// <param name="Logger"></param>
 		protected void SetupMergeModules(ILogger Logger)
 		{
+			void SetPerModuleInline(UEBuildBinary binary)
+			{
+				binary.PrimaryModule.bCreatePerModuleFile = false;
+
+				var queue = new Queue<(UEBuildModule Module, UEBuildModule Source)>();
+				var visited = new HashSet<UEBuildModule>();
+
+				// Queue up primary module and all direct dependencies
+				queue.Enqueue((binary.PrimaryModule, binary.PrimaryModule));
+				foreach (var m in binary.Modules)
+				{
+					if (visited.Add(m))
+					{
+						queue.Enqueue((m, m));
+					}
+				}
+
+				// Search for non-engine PerModuleInlineFile.. 
+				while (queue.Count > 0)
+				{
+					var current = queue.Dequeue();
+					if (current.Module.RulesFile.IsUnderDirectory(Unreal.EngineDirectory))
+					{
+						continue;
+					}
+					if (current.Module.Rules.PublicDefinitions.Exists(x => x.StartsWith("PER_MODULE_INLINE_FILE")))
+					{
+						((UEBuildModuleCPP)current.Source).bCreatePerModuleFile = true;
+						return;
+					}
+
+					foreach (var dep in current.Module.PublicDependencyModules!.Union(current.Module.PrivateDependencyModules!))
+					{
+						if (visited.Add(dep))
+						{
+							queue.Enqueue((dep, current.Source));
+						}
+					}
+				}
+
+				// No non-eninge PerModuleInline files found, Fall back to Core.
+				((UEBuildModuleCPP)Modules["Core"]).bCreatePerModuleFile = true;
+			}
+
 			void MergeModulesToDLL(string name, IEnumerable<UEBuildModuleCPP> modules)
 			{
 				if (!modules.Any())
@@ -3487,13 +3533,13 @@ namespace UnrealBuildTool
 					return;
 				}
 
-				List<UEBuildModuleCPP> modulesList = modules.OrderBy(m => m.Name).ToList();
-				UEBuildBinary mergedBinary = CreateDynamicLibraryForModules(name, modules.OrderBy(x => x.Name));
+				IEnumerable<UEBuildModuleCPP> modulesList = modules;
+				UEBuildBinary mergedBinary = CreateDynamicLibraryForModules(name, modulesList);
 				foreach (UEBuildModuleCPP module in modules)
 				{
 					module.Binary = mergedBinary;
+					module.bCreatePerModuleFile = false;
 				}
-
 				Binaries.Add(mergedBinary);
 			}
 
@@ -3507,6 +3553,7 @@ namespace UnrealBuildTool
 				{
 					Binaries[0].AddModule(module);
 					module.Binary = Binaries[0];
+					module.bCreatePerModuleFile = false;
 				}
 			}
 
@@ -3521,8 +3568,31 @@ namespace UnrealBuildTool
 					MergeModulesToDLL(name, modules);
 				}
 			}
+
+			void GetPluginDependencies(UEBuildPlugin plugin, ref HashSet<UEBuildPlugin> dependencies, bool recursively = false)
+			{
+				foreach (PluginReferenceDescriptor dependency in plugin.Info.Descriptor.Plugins ?? new())
+				{
+					if (!Rules.ShouldIgnorePluginDependency(plugin.Info, dependency))
+					{
+						IEnumerable<UEBuildPlugin> dependentPluginCandidates = (plugin.Dependencies ?? new()).Where(x => x.Name == dependency.Name);
+						if (dependentPluginCandidates.Any())
+						{
+							UEBuildPlugin dependentPlugin = dependentPluginCandidates.First();
+							if (!dependencies.Contains(dependentPlugin))
+							{
+								dependencies.Add(dependentPlugin);
+								if (recursively)
+								{
+									GetPluginDependencies(dependentPlugin, ref dependencies, recursively);
+								}
+							}
+						}
+					}
+				}
+			}
 		
-			void GetDependenciesRecursively(IEnumerable<UEBuildModuleCPP> Modules, ref HashSet<UEBuildModuleCPP> Needed)
+			void GetModulesDependenciesRecursively(IEnumerable<UEBuildModuleCPP> Modules, ref HashSet<UEBuildModuleCPP> Needed)
 			{
 				IEnumerable<UEBuildModuleCPP> CPPModules = Modules.OfType<UEBuildModuleCPP>();
 
@@ -3539,14 +3609,77 @@ namespace UnrealBuildTool
 					{
 						if (item.PrivateDependencyModules != null && item.PrivateDependencyModules.Count > 0)
 						{
-							GetDependenciesRecursively(item.PrivateDependencyModules.OfType<UEBuildModuleCPP>(), ref Needed);
+							GetModulesDependenciesRecursively(item.PrivateDependencyModules.OfType<UEBuildModuleCPP>(), ref Needed);
 						}
 
 						if (item.PublicDependencyModules != null && item.PublicDependencyModules.Count > 0)
 						{
-							GetDependenciesRecursively(item.PublicDependencyModules.OfType<UEBuildModuleCPP>(), ref Needed);
+							GetModulesDependenciesRecursively(item.PublicDependencyModules.OfType<UEBuildModuleCPP>(), ref Needed);
 						}
 					}
+				}
+			}
+			
+			void HandleSharedLibraries(ref Dictionary<string, HashSet<UEBuildPlugin>> pluginGroups, IReadOnlySet<string> nonRootSharedPlugins)
+			{
+				foreach (KeyValuePair<string, IEnumerable<string>> group in Rules.MergePluginsShared)
+				{
+					// Get the existing groups that will be shared
+					Dictionary<string, HashSet<UEBuildPlugin>> shared = new();
+					foreach (string dependency in group.Value)
+					{
+						if (pluginGroups.TryGetValue(dependency, out HashSet<UEBuildPlugin>? value))
+						{
+							shared.Add(dependency, value);
+						}
+					}
+
+					// Find all plugins that are referenced by more than one group or are forced into the shared set
+					HashSet<UEBuildPlugin> common = new(shared.SelectMany(x => x.Value).Where(x => shared.Count(y => y.Value.Contains(x)) > 1));
+					HashSet<UEBuildPlugin> forced = new();
+					foreach (KeyValuePair<string, HashSet<UEBuildPlugin>> item in shared)
+					{
+						if (nonRootSharedPlugins.Contains(item.Key))
+						{
+							forced.UnionWith(item.Value);
+							pluginGroups.Remove(item.Key);
+						}
+						else
+						{
+							item.Value.ExceptWith(common);
+							pluginGroups.Remove(item.Key);
+							pluginGroups.Add(item.Key, item.Value);
+						}
+					}
+
+					common.UnionWith(forced);
+					pluginGroups.Add(group.Key, common);
+				}
+			}
+
+			void RemoveNonExclusivePlugins(ref Dictionary<string, HashSet<UEBuildPlugin>> pluginGroups, ref HashSet<UEBuildPlugin> conflictingPlugins)
+			{
+				if (pluginGroups.Any())
+				{
+					HashSet<UEBuildPlugin> commonPluginDependencies = new();
+					foreach (KeyValuePair<string, HashSet<UEBuildPlugin>> item in pluginGroups)
+					{
+						IEnumerable<UEBuildPlugin> otherPluginDependencies = pluginGroups
+							.Where(x => x.Key != item.Key)       // get other groups
+							.SelectMany(x => x.Value)            // get plugins
+							.Distinct()                          // unique
+							.Where(x => item.Value.Contains(x)); // that are shared here
+
+						commonPluginDependencies.UnionWith(otherPluginDependencies);
+						conflictingPlugins.UnionWith(otherPluginDependencies);
+					}
+
+					Dictionary<string, HashSet<UEBuildPlugin>> filtered = new();
+					foreach (KeyValuePair<string, HashSet<UEBuildPlugin>> item in pluginGroups)
+					{
+						filtered.Add(item.Key, new(item.Value.Except(commonPluginDependencies)));
+					}
+					pluginGroups = filtered;
 				}
 			}
 
@@ -3558,67 +3691,154 @@ namespace UnrealBuildTool
 
 			if (Rules.MergePlugins.Any() && BuildPlugins != null)
 			{
-				// Find the plugin to merge and gather all dependencies
+				// Dependency rules:
+				// - Regular (non-shared) merged libraries cannot contain plugins that are dependencies of outside plugins.
+				// - Regular (non-shared) merged libraries can depend on any number of shared merged libraries.
+				// - Shared merged libraries cannot have dependencies at all (other than the base executable) to avoid circularity.
+				// - Plugins that are part of no merged library (shared or not) will be pulled into the executable *with their dependencies*, so they should be minimized.
+				// - Some plugins are organizational in nature and should be ignored for dependencies.
+
+				// Syntax
+				// - Rules.MergePlugin represents merged libraries: everything in that plugin, direct plugin dependencies and dependent modules.
+				// - Rules.MergePluginsShared represents shared merged libraries: same as above, except it's a list of plugins, and plugins in a merged library are excluded.
+				// - Rules.MergePluginsIgnored: explicitly ignored plugins.
+
+				// Shared merged libraries hold modules that are common to at least two in a list of root GFPs.
+				// If an entry for a shared merged library isn't also defined as a root, it'll be fully merged into the shared.
+				HashSet<string> nonRootSharedPlugins = Rules.MergePluginsShared.SelectMany(x => x.Value).Except(Rules.MergePlugins).ToHashSet();
+				IEnumerable<string> mergedPlugins = Rules.MergePlugins.Union(nonRootSharedPlugins);
+				IEnumerable<string> sharedPlugins = nonRootSharedPlugins.Where(plugin => Rules.MergePluginsShared.SelectMany(x => x.Value).Where(x => x == plugin).Count() > 1);
+				nonRootSharedPlugins.ExceptWith(sharedPlugins);
+
+				// Find the plugins to merge and gather their direct dependencies
 				Dictionary<string, HashSet<UEBuildPlugin>> pluginGroups = new();
-				foreach (string name in Rules.MergePlugins)
+				foreach (string name in mergedPlugins)
 				{
 					UEBuildPlugin? plugin = BuildPlugins.FirstOrDefault(x => x.Name == name);
 					if (plugin == null)
 					{
-						Logger.LogWarning("Plugin {Name} not found in BuildPlugin and will not be merged", name);
+						Logger.LogWarning("Plugin {Name} not found in BuildPlugins and will not be merged", name);
 						continue;
 					}
 					HashSet<UEBuildPlugin> needed = new();
 					needed.Add(plugin);
-					needed.UnionWith(plugin.Dependencies ?? new());
+					GetPluginDependencies(plugin, ref needed);
 					pluginGroups.Add(plugin.Name, needed);
 				}
 
-				// Move common plugins to a new group
-				foreach (KeyValuePair<string, IEnumerable<string>> group in Rules.MergePluginsShared)
+				// For each group, find out plugin dependencies that would make sense to also merge
+				Dictionary<string, HashSet<UEBuildPlugin>> desiredPluginGroups = new();
+				foreach (KeyValuePair<string, HashSet<UEBuildPlugin>> item in pluginGroups)
 				{
-					// Get the existing groups that will be shared
-					Dictionary<string, HashSet<UEBuildPlugin>> shared = new();
-					foreach (string dependecy in group.Value)
+					HashSet<UEBuildPlugin> desired = new();
+					foreach (UEBuildPlugin plugin in item.Value)
 					{
-						if (pluginGroups.TryGetValue(dependecy, out HashSet<UEBuildPlugin>? value))
+						if (!desiredPluginGroups.ContainsKey(plugin.Name))
 						{
-							shared.Add(dependecy, value);
+							GetPluginDependencies(plugin, ref desired, true);
 						}
 					}
-
-					// Find all plugins that are referenced by more than one group
-					HashSet<UEBuildPlugin> common = new(shared.SelectMany(x => x.Value).Where(x => shared.Count(y => y.Value.Contains(x)) > 1));
-					foreach (KeyValuePair<string, HashSet<UEBuildPlugin>> item in shared)
-					{
-						item.Value.ExceptWith(common);
-						pluginGroups.Remove(item.Key);
-						pluginGroups.Add(item.Key, item.Value);
-					}
-					pluginGroups.Add(group.Key, common);
+					desiredPluginGroups.Add(item.Key, desired);
 				}
 
-				// Remove any plugins that are shared between multiple merge groups
-				if (pluginGroups.Any())
+				// Move common plugins to a new group and then remove duplicates
+				HashSet<UEBuildPlugin> conflictingPlugins = new();
+				HandleSharedLibraries(ref pluginGroups, nonRootSharedPlugins);
+				RemoveNonExclusivePlugins(ref pluginGroups, ref conflictingPlugins);
+
+				// Merge secondary dependencies into their owning set
+				HandleSharedLibraries(ref desiredPluginGroups, nonRootSharedPlugins);
+				RemoveNonExclusivePlugins(ref desiredPluginGroups, ref conflictingPlugins);
+
+				// Merge remaining secondary dependencies into primaries
+				foreach (string group in pluginGroups.Keys.ToArray())
 				{
-					Dictionary<string, HashSet<UEBuildPlugin>> filtered = new();
-					foreach (KeyValuePair<string, HashSet<UEBuildPlugin>> item in pluginGroups)
+					if (desiredPluginGroups.TryGetValue(group, out HashSet<UEBuildPlugin>? value))
 					{
-						IEnumerable<UEBuildPlugin> otherPluginDependencies = pluginGroups.Where(x => x.Key != item.Key).SelectMany(x => x.Value).Distinct();
-						filtered.Add(item.Key, new(item.Value.Except(otherPluginDependencies)));
+						pluginGroups[group].UnionWith(value);
 					}
-					pluginGroups = filtered;
 				}
 
-				// Find remaining unmerged plugins and gather their dependencies
-				HashSet<UEBuildPlugin> unmergablePlugins = new(BuildPlugins);
+				// Find remaining unmerged plugins
+				IEnumerable<UEBuildPlugin> ignoredPlugins = BuildPlugins.Where(x => Rules.MergePluginsIgnored.Contains(x.Name));
+				HashSet<UEBuildPlugin> unmergablePlugins = BuildPlugins.Except(ignoredPlugins).Except(pluginGroups.SelectMany(x => x.Value)).ToHashSet();
+
+				// For all unreferenced plugins, attempt to merge them through their dependencies
+				for (int unreferencedPhaseIndex = 0; unreferencedPhaseIndex < 3; unreferencedPhaseIndex++)
+				{
+					Logger.LogInformation("Unreferenced phase {unreferencedPhaseIndex}", unreferencedPhaseIndex);
+
+					// For all unreferenced plugins, attempt to merge them through their dependencies
+					foreach (UEBuildPlugin plugin in unmergablePlugins)
+					{
+						if (!pluginGroups.SelectMany(x => x.Value).Contains(plugin))
+						{
+							HashSet<UEBuildPlugin> dependencies = new();
+							GetPluginDependencies(plugin, ref dependencies);
+
+							if (dependencies.Count() > 0)
+							{
+								string? foundPluginGroup = pluginGroups.FirstOrDefault(x => x.Value.Intersect(dependencies).Count() == dependencies.Count()).Key;
+
+								if (foundPluginGroup != null)
+								{
+									Logger.LogInformation("{0}: was unreferenced but will be merged with {1}", plugin.Name, foundPluginGroup);
+									pluginGroups[foundPluginGroup].Add(plugin);
+									pluginGroups[foundPluginGroup].UnionWith(dependencies);
+								}
+							}
+						}
+					}
+				}
 				unmergablePlugins.ExceptWith(pluginGroups.SelectMany(x => x.Value));
-				unmergablePlugins = new(unmergablePlugins.Union(unmergablePlugins.SelectMany(x => x.Dependencies ?? new())));
 
+				// At this point, we have to exclude any code that falls under remaining unmergeable plugins, dependencies included.
+				// We need that because there is no way the executable can depend on a merged library, and this remaining chunk would always be loaded as its own library.
+
+				// Update unmergeable plugins by accounting for their dependencies
+				Dictionary<UEBuildPlugin, HashSet<string>> unmergeablePluginDependencies = new();
+				foreach (UEBuildPlugin plugin in unmergablePlugins)
+				{
+					if (conflictingPlugins.Contains(plugin))
+					{
+						Logger.LogInformation("{0}: unmergeable as a conflicted plugin", plugin.Name);
+					}
+					else
+					{
+						Logger.LogInformation("{0}: unmergeable as an unreferenced plugin", plugin.Name);
+					}
+
+					HashSet<UEBuildPlugin> dependencies = new();
+					GetPluginDependencies(plugin, ref dependencies, true);
+
+					foreach (UEBuildPlugin dependency in dependencies)
+					{
+						if (!unmergeablePluginDependencies.ContainsKey(dependency))
+						{
+							HashSet<string> pluginNames = new();
+							pluginNames.Add(plugin.Name);
+							unmergeablePluginDependencies.Add(dependency, pluginNames);
+						}
+						else
+						{
+							unmergeablePluginDependencies[dependency].Add(plugin.Name);
+						}
+					}
+				}
+
+				// Report unmergeable dependencies
+				unmergablePlugins = new(unmergablePlugins.Union(unmergeablePluginDependencies.Keys));
+				foreach (KeyValuePair<UEBuildPlugin, HashSet<string>> dependency in unmergeablePluginDependencies)
+				{
+					if (dependency.Key.Modules.Any())
+					{
+						Logger.LogInformation("{0}: unmergeable as a dependency of: {1}", dependency.Key, string.Join(",", dependency.Value));
+					}
+				}
+				Logger.LogInformation("Found a total of {0} plugins to merge", pluginGroups.SelectMany(x => x.Value).Count());
+
+				// Remove unmergable plugin modules from plugin modules and create a set of all plugin modules
 				HashSet<UEBuildModuleCPP> allPluginModules = new HashSet<UEBuildModuleCPP>();
-
-				// Remove unmergable plugin modules from plugin modules
-				// and create a set of all plugin modules
 				foreach (KeyValuePair<string, HashSet<UEBuildPlugin>> item in pluginGroups)
 				{
 					// Find all modules for the unique plugins to be merged, except those that were unmergable due to being a dependency of an unmerged plugin
@@ -3633,8 +3853,8 @@ namespace UnrealBuildTool
 				allLeftoverModules.ExceptWith(allPluginModules);
 
 				// create a set of all dependencies of leftover modules
-				HashSet<UEBuildModuleCPP> allLeftoverDependenies = new HashSet<UEBuildModuleCPP>();
-				GetDependenciesRecursively(allLeftoverModules.OfType<UEBuildModuleCPP>(), ref allLeftoverDependenies);
+				HashSet<UEBuildModuleCPP> allLeftoverDependencies = new HashSet<UEBuildModuleCPP>();
+				GetModulesDependenciesRecursively(allLeftoverModules.OfType<UEBuildModuleCPP>(), ref allLeftoverDependencies);
 
 				// Remove all leftover dependencies from plugin modules
 				// then remove remaining plugin modules from all modules set
@@ -3644,7 +3864,7 @@ namespace UnrealBuildTool
 					// Find all modules for the unique plugins to be merged, except those that were unmergable due to being a dependency of an unmerged plugin
 					HashSet<UEBuildModuleCPP> pluginModules = item.Value.SelectMany(x => x.Modules).ToHashSet();
 
-					pluginModules.ExceptWith(allLeftoverDependenies);
+					pluginModules.ExceptWith(allLeftoverDependencies);
 					allModules.ExceptWith(pluginModules);
 
 					ConsumeModules(item.Key, pluginModules);
@@ -3662,6 +3882,9 @@ namespace UnrealBuildTool
 			// Remove any binaries that no longer have modules due to merging
 			Binaries.ForEach(x => x.Modules.RemoveAll(y => y.Binary != x));
 			Binaries.RemoveAll(x => !x.Modules.Any());
+
+			// Set module that should pull in PerModuleInline file
+			Binaries.ForEach(binary => SetPerModuleInline(binary));
 		}
 
 		/// <summary>
@@ -3933,15 +4156,19 @@ namespace UnrealBuildTool
 		/// Finds a list of module names which can be hot-reloaded
 		/// </summary>
 		/// <returns>Set of module names</returns>
-		private HashSet<string> GetHotReloadModuleNames()
+		private HashSet<string> GetHotReloadModuleNames(TargetDescriptor TargetDescriptor)
 		{
 			HashSet<string> HotReloadModuleNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 			if (Rules.bAllowHotReload && !ShouldCompileMonolithic())
 			{
-				foreach (UEBuildBinary Binary in Binaries)
+				// Legacy hot reload cannot reload modules from the executable binary
+				IEnumerable<UEBuildBinary> ValidBinaries = TargetDescriptor.HotReloadMode == HotReloadMode.FromEditor || TargetDescriptor.HotReloadMode == HotReloadMode.FromIDE
+					? Binaries.Skip(1)
+					: Binaries;
+				foreach (UEBuildBinary Binary in ValidBinaries)
 				{
-					List<UEBuildModule> GameModules = Binary.FindHotReloadModules();
-					if (GameModules != null && GameModules.Count > 0)
+					IEnumerable<UEBuildModule> GameModules = Binary.FindHotReloadModules();
+					if (GameModules.Any())
 					{
 						if (!Unreal.IsProjectInstalled() || EnabledPlugins!.Where(x => x.Type == PluginType.Mod).Any(x => Binary.OutputFilePaths[0].IsUnderDirectory(x.Directory)))
 						{
@@ -4067,11 +4294,11 @@ namespace UnrealBuildTool
 			}
 
 			// Throw warnings/errors if there are PCH performance issues
-			if (Target.PCHPerformanceIssueWarningLevel != WarningLevel.Off)
+			if (Target.CppCompileWarningSettings.PCHPerformanceIssueWarningLevel != WarningLevel.Off)
 			{
 				bool bFoundIssues = false;
-				LogLevel PCHLoggerLevel = Target.PCHPerformanceIssueWarningLevel == WarningLevel.Warning ? LogLevel.Warning : LogLevel.Error;
-				string Prefix = Target.PCHPerformanceIssueWarningLevel == WarningLevel.Warning ? "Warning:" : "Error:";
+				LogLevel PCHLoggerLevel = Target.CppCompileWarningSettings.PCHPerformanceIssueWarningLevel == WarningLevel.Warning ? LogLevel.Warning : LogLevel.Error;
+				string Prefix = Target.CppCompileWarningSettings.PCHPerformanceIssueWarningLevel == WarningLevel.Warning ? "Warning:" : "Error:";
 				for (int SharedPCHIndex = NumSharedPCHs - 1; SharedPCHIndex >= 0; SharedPCHIndex--)
 				{
 					// Throw warnings or errors if there are module settings that could result in PCH performance issues
@@ -4079,11 +4306,11 @@ namespace UnrealBuildTool
 					if (SharedPCH.Instances.Any())
 					{
 						// UnsafeTypeCastWarningLevel
-						foreach (PrecompiledHeaderInstance UnsafeTypeCastWarningInstance in SharedPCH.Instances.Where(instance => instance.Modules.First().Rules.UnsafeTypeCastWarningLevel == WarningLevel.Warning))
+						foreach (PrecompiledHeaderInstance UnsafeTypeCastWarningInstance in SharedPCH.Instances.Where(instance => instance.Modules.First().Rules.CppCompileWarningSettings.UnsafeTypeCastWarningLevel == WarningLevel.Warning))
 						{
 							CppCompileEnvironment UpdatedCppCompileEnvironment = new CppCompileEnvironment(UnsafeTypeCastWarningInstance.CompileEnvironment);
-							UpdatedCppCompileEnvironment.UnsafeTypeCastWarningLevel = WarningLevel.Error;
-							foreach (PrecompiledHeaderInstance UnsafeTypeCastErrorInstance in SharedPCH.Instances.Where(instance => instance.Modules.First().Rules.UnsafeTypeCastWarningLevel == WarningLevel.Error))
+							UpdatedCppCompileEnvironment.CppCompileWarnings.UnsafeTypeCastWarningLevel = WarningLevel.Error;
+							foreach (PrecompiledHeaderInstance UnsafeTypeCastErrorInstance in SharedPCH.Instances.Where(instance => instance.Modules.First().Rules.CppCompileWarningSettings.UnsafeTypeCastWarningLevel == WarningLevel.Error))
 							{
 								if (UEBuildModuleCPP.IsCompatibleForSharedPCH(UnsafeTypeCastErrorInstance.CompileEnvironment, UpdatedCppCompileEnvironment))
 								{
@@ -4866,8 +5093,36 @@ namespace UnrealBuildTool
 					{
 						foreach (PluginReferenceDescriptor NextReference in Instance.Descriptor.Plugins)
 						{
-							string NextReferenceChain = String.Format("{0} -> {1}", ReferenceChain, Instance.File.GetFileName());
-							AddPlugin(NextReference, NextReferenceChain, ExcludeFolders, NameToInstance, NameToInfos, Logger);
+							
+							PluginInfo? Info = null;
+
+							PluginSet? PluginVersions;
+							if (NameToInfos.TryGetValue(Reference.Name, out PluginVersions))
+							{
+								if (Reference.RequestedVersion.HasValue)
+								{
+									Info = PluginVersions.KnownVersions.Find(x => x.Descriptor.Version == Reference.RequestedVersion.Value);
+									if (Info != null)
+									{
+										PluginVersions.ChoiceVersion = Info;
+									}
+									else
+									{
+										Logger.LogWarning("Failed to find specific version (v{RequestedVersion}) of plugin '{ReferenceName}' (referenced via {ReferenceChain}). Other versions exist, but the explicit version requested could not be found.",
+											Reference.RequestedVersion.Value, Reference.Name, ReferenceChain);
+									}
+								}
+								else
+								{
+									Info = PluginVersions.ChoiceVersion;
+								}
+							}
+
+							if (Info == null || !Rules.ShouldIgnorePluginDependency(Info, NextReference))
+							{
+								string NextReferenceChain = String.Format("{0} -> {1}", ReferenceChain, Instance.File.GetFileName());
+								AddPlugin(NextReference, NextReferenceChain, ExcludeFolders, NameToInstance, NameToInfos, Logger);
+							}
 						}
 					}
 				}
@@ -4961,16 +5216,16 @@ namespace UnrealBuildTool
 				// Detect when a plugin in DisablePlugins has been enabled by another plugin referencing it
 				if (Rules.DisablePlugins.Contains(Reference.Name))
 				{
-					if (Rules.DisablePluginsConflictWarningLevel == WarningLevel.Error)
+					if (Rules.CppCompileWarningSettings.DisablePluginsConflictWarningLevel == WarningLevel.Error)
 					{
 						LogValue PluginLogValue = LogValue.SourceFile(Info.File, Info.File.GetFileName());
 						throw new BuildLogEventException("Error: Plugin '{Plugin}' (referenced via {ReferenceChain}) is being enabled but found in DisablePlugins list. Suppress this message by setting DisablePluginsConflictWarningLevel = WarningLevel.Off in '{TargetRulesFile}'", PluginLogValue, ReferenceChain, TargetRulesFile.GetFileName());
 					}
-					else if (Rules.DisablePluginsConflictWarningLevel == WarningLevel.Warning)
+					else if (Rules.CppCompileWarningSettings.DisablePluginsConflictWarningLevel == WarningLevel.Warning)
 					{
 						Logger.LogWarning("Plugin '{ReferenceName}' (referenced via {ReferenceChain}) is being enabled but found in DisablePlugins list. Suppress this message by setting DisablePluginsConflictWarningLevel = WarningLevel.Off in '{TargetRulesFile}'", Reference.Name, ReferenceChain, TargetRulesFile.GetFileName());
 					}
-					else if (Rules.DisablePluginsConflictWarningLevel != WarningLevel.Off)
+					else if (Rules.CppCompileWarningSettings.DisablePluginsConflictWarningLevel != WarningLevel.Off)
 					{
 						Logger.LogDebug("Plugin '{ReferenceName}' (referenced via {ReferenceChain}) is being enabled but found in DisablePlugins list. Suppress this message by setting DisablePluginsConflictWarningLevel = WarningLevel.Off in '{TargetRulesFile}'", Reference.Name, ReferenceChain, TargetRulesFile.GetFileName());
 					}
@@ -5074,6 +5329,11 @@ namespace UnrealBuildTool
 				throw new BuildException("Build plugins has not be populated");
 			}
 
+			if (Rules.bGenerateProjectFiles)
+			{
+				return;
+			}
+
 			// Collect the plugins
 			UbtPlugins = PluginsBase.EnumerateUbtPlugins(ProjectFile);
 
@@ -5156,7 +5416,7 @@ namespace UnrealBuildTool
 			{
 				// engine programs generally won't be under the directories searched in GetOutputDirectoryForExecutable, so it will return the EngineDir, even tho unique programs
 				// built with a ProjectFile want to be under the Project dir, so just force it into the ProjectDir if one wasn't found otherwise
-				Logger.LogInformation("Overriding output directory for unique build program {Name} from {Output} to {Project}, because it it is being built with external project {ProjectFile}", Rules.Name, GetOutputDirectoryForExecutable(ProjectDirectory, Rules.File), ProjectDirectory, ProjectFile);
+				Logger.LogInformation("Overriding output directory for unique build program {Name} from {Output} to {Project}, because it is being built with external project {ProjectFile}", Rules.Name, GetOutputDirectoryForExecutable(ProjectDirectory, Rules.File), ProjectDirectory, ProjectFile);
 				OutputDirectory = ProjectDirectory;
 			}
 			else if (ProjectFile != null && (bCompileMonolithic || !bUseSharedBuildEnvironment) && (Rules.File.IsUnderDirectory(ProjectDirectory)))
@@ -5167,16 +5427,6 @@ namespace UnrealBuildTool
 			else
 			{
 				OutputDirectory = GetOutputDirectoryForExecutable(Unreal.EngineDirectory, Rules.File);
-			}
-
-			// We only want these defines in the launch module to not create non-deterministic Definitions.h on other modules
-			if (Rules.bWithLiveCoding && Rules.LinkType == TargetLinkType.Monolithic)
-			{
-				LaunchModule.Rules.PrivateDefinitions.Add(String.Format("UE_LIVE_CODING_ENGINE_DIR=\"{0}\"", Unreal.EngineDirectory.FullName.Replace("\\", "\\\\")));
-				if (Rules.ProjectFile != null)
-				{
-					LaunchModule.Rules.PrivateDefinitions.Add(String.Format("UE_LIVE_CODING_PROJECT=\"{0}\"", Rules.ProjectFile.FullName.Replace("\\", "\\\\")));
-				}
 			}
 
 			bool bCompileAsDLL = Rules.bShouldCompileAsDLL && bCompileMonolithic;
@@ -5208,7 +5458,7 @@ namespace UnrealBuildTool
 		{
 			UEBuildPlatform BuildPlatform = UEBuildPlatform.GetBuildPlatform(Platform);
 
-			ToolChain.SetUpGlobalEnvironment(Rules);
+			ToolChain.SetUpGlobalEnvironment(Rules, GlobalCompileEnvironment, GlobalLinkEnvironment);
 
 			// @Hack: This to prevent UHT from listing CoreUObject.init.gen.cpp as its dependency.
 			// We flag the compile environment when we build UHT so that we don't need to check
@@ -5221,13 +5471,10 @@ namespace UnrealBuildTool
 			GlobalCompileEnvironment.Definitions.Add(String.Format("IS_PROGRAM={0}", TargetType == TargetType.Program ? "1" : "0"));
 			GlobalCompileEnvironment.Definitions.AddRange(Rules.GlobalDefinitions);
 			GlobalCompileEnvironment.bUseSharedBuildEnvironment = (Rules.BuildEnvironment == TargetBuildEnvironment.Shared);
-			GlobalCompileEnvironment.bEnableExceptions = Rules.bForceEnableExceptions || Rules.bCompileAgainstEditor;
+			GlobalCompileEnvironment.bEnableExceptions = Rules.bForceEnableExceptions || (Rules.bCompileAgainstEditor && !Rules.bUseAutoRTFMCompiler);
 			GlobalCompileEnvironment.bEnableObjCExceptions = Rules.bForceEnableObjCExceptions || Rules.bCompileAgainstEditor;
 			GlobalCompileEnvironment.DefaultWarningLevel = Rules.DefaultWarningLevel;
-			GlobalCompileEnvironment.DeprecationWarningLevel = Rules.DeprecationWarningLevel;
-			GlobalCompileEnvironment.ShadowVariableWarningLevel = Rules.ShadowVariableWarningLevel;
-			GlobalCompileEnvironment.UnsafeTypeCastWarningLevel = Rules.UnsafeTypeCastWarningLevel;
-			GlobalCompileEnvironment.UndefinedIdentifierWarningLevel = Rules.UndefinedIdentifierWarningLevel;
+			GlobalCompileEnvironment.CppCompileWarnings = Rules.CppCompileWarningSettings.CloneAsWriteable();
 			GlobalCompileEnvironment.bRetainFramePointers = Rules.bRetainFramePointers;
 			GlobalCompileEnvironment.bWarningsAsErrors = Rules.bWarningsAsErrors;
 			GlobalCompileEnvironment.OptimizationLevel = Rules.OptimizationLevel;
@@ -5255,6 +5502,7 @@ namespace UnrealBuildTool
 			GlobalCompileEnvironment.CppStandard = Rules.CppStandard;
 			GlobalCompileEnvironment.CStandard = Rules.CStandard;
 			GlobalCompileEnvironment.MinCpuArchX64 = Rules.MinCpuArchX64;
+			GlobalCompileEnvironment.MinArm64CpuTarget = Rules.MinArm64CpuTarget;
 			GlobalCompileEnvironment.AdditionalArguments = Rules.AdditionalCompilerArguments ?? String.Empty;
 			GlobalCompileEnvironment.bDeterministic = Rules.bDeterministic;
 			GlobalCompileEnvironment.CrashDiagnosticDirectory = Rules.CrashDiagnosticDirectory;
@@ -5303,6 +5551,7 @@ namespace UnrealBuildTool
 			if (Rules.bUseHeaderUnitsForPch)
 			{
 				GlobalCompileEnvironment.Definitions.Add("UE_DEBUG_SECTION=");
+				GlobalCompileEnvironment.Definitions.Add("UE_HEADER_UNITS=");
 			}
 
 			// Toggle to enable vorbis for audio streaming where available
@@ -5699,7 +5948,7 @@ namespace UnrealBuildTool
 				UEBuildBinary ExecutableBinary = Binaries[0];
 
 				bool IsCurrentPlatform;
-				if (!RuntimePlatform.IsWindows)
+				if (!OperatingSystem.IsWindows())
 				{
 					IsCurrentPlatform = Platform == UnrealTargetPlatform.Mac || (UEBuildPlatform.IsPlatformInGroup(Platform, UnrealPlatformGroup.Unix) && Platform == BuildHostPlatform.Current.Platform);
 				}
@@ -5720,10 +5969,29 @@ namespace UnrealBuildTool
 					DirectoryReference OutputDir = new DirectoryReference(OutputFilePath).ParentDirectory!;
 					DirectoryReference RootDir = Unreal.EngineDirectory.ParentDirectory!;
 					string RootPath = RootDir.MakeRelativeTo(OutputDir);
+
 					// now get the cleaned engine path (Root/Engine), and make sure to end with /
 					string EnginePath = Utils.CleanDirectorySeparators(Path.Combine(RootPath, "Engine/"), '/');
 					GlobalCompileEnvironment.Definitions.Add(String.Format("UE_ENGINE_DIRECTORY=\"{0}\"", EnginePath));
 				}
+			}
+
+			// Setup defines for statically selected allocator type
+			string[] Mapping = {
+				"FORCE_ANSI_ALLOCATOR",
+				"USE_MALLOC_BINNED2",
+				"USE_MALLOC_BINNED3",
+			};
+
+			for (int i = 0; i < (int)StaticAllocatorType.None; ++i)
+			{
+				if (GlobalCompileEnvironment.Definitions.Contains(Mapping[i] + "=0") || GlobalCompileEnvironment.Definitions.Contains(Mapping[i] + "=1"))
+				{
+					throw new BuildException("Target `{0}` contains a definition for `{1}` allocator define. It conflicts with the new allocator type declatation via UBT. Please use `StaticAllocator = StaticAllocatorType.{2};` in your *.Target.cs instead", TargetName, Mapping[i], ((StaticAllocatorType)i).ToString());
+				}
+
+				string EnabledValue = Rules.StaticAllocator == (StaticAllocatorType)i ? "=1" : "=0";
+				GlobalCompileEnvironment.Definitions.Add(Mapping[i] + EnabledValue);
 			}
 
 			// Initialize the compile and link environments for the platform, configuration, and project.
@@ -5773,6 +6041,12 @@ namespace UnrealBuildTool
 				}
 			}
 
+			// If compiling with the AutoRTFM compiler, implicitly depend on the AutoRTFM runtime.
+			if (Rules.bUseAutoRTFMCompiler && !RulesObject.bDisableAutoRTFMInstrumentation && ModuleName != "AutoRTFM")
+			{
+				RulesObject.PrivateDependencyModuleNames.Add("AutoRTFM");
+			}
+
 			// Make sure include paths don't end in trailing slashes. This can result in enclosing quotes being escaped when passed to command line tools.
 			RemoveTrailingSlashes(RulesObject.PublicIncludePaths);
 			RemoveTrailingSlashes(RulesObject.PublicSystemIncludePaths);
@@ -5780,56 +6054,10 @@ namespace UnrealBuildTool
 			RemoveTrailingSlashes(RulesObject.PrivateIncludePaths);
 			RemoveTrailingSlashes(RulesObject.PublicSystemLibraryPaths);
 
-			// Validate rules object
-			if (RulesObject.Type == ModuleRules.ModuleType.CPlusPlus)
-			{
-				List<string> InvalidDependencies = RulesObject.DynamicallyLoadedModuleNames.Intersect(RulesObject.PublicDependencyModuleNames.Concat(RulesObject.PrivateDependencyModuleNames)).ToList();
-				if (InvalidDependencies.Count != 0)
-				{
-					throw new BuildException("Module rules for '{0}' should not be dependent on modules which are also dynamically loaded: {1}", ModuleName, String.Join(", ", InvalidDependencies));
-				}
+			RulesObject.PrivateDefinitions.Add($"UE_MODULE_NAME=\"{ModuleName}\"");
+			RulesObject.PrivateDefinitions.Add($"UE_PLUGIN_NAME=\"{(RulesObject.Plugin?.Name ?? String.Empty)}\"");
 
-				// Make sure that engine modules use shared PCHs or have an explicit private PCH
-				if (RulesObject.PCHUsage == ModuleRules.PCHUsageMode.NoSharedPCHs && RulesObject.PrivatePCHHeaderFile == null)
-				{
-					if (ProjectFile == null || !RulesObject.File.IsUnderDirectory(ProjectFile.Directory))
-					{
-						Logger.LogWarning("{ModuleName} module has shared PCHs disabled, but does not have a private PCH set", ModuleName);
-					}
-				}
-
-				// If we can't use a shared PCH, check there's a private PCH set
-				if (RulesObject.PCHUsage != ModuleRules.PCHUsageMode.NoPCHs && RulesObject.PCHUsage != ModuleRules.PCHUsageMode.UseExplicitOrSharedPCHs && RulesObject.PrivatePCHHeaderFile == null)
-				{
-					// Try to figure out the legacy PCH file
-					FileReference? CppFile = DirectoryReference.EnumerateFiles(RulesObject.Directory, "*.cpp", SearchOption.AllDirectories).FirstOrDefault();
-					if (CppFile != null)
-					{
-						string? IncludeFile = MetadataCache.GetFirstInclude(FileItem.GetItemByFileReference(CppFile));
-						if (IncludeFile != null)
-						{
-							FileReference? PchIncludeFile = DirectoryReference.EnumerateFiles(RulesObject.Directory, Path.GetFileName(IncludeFile), SearchOption.AllDirectories).FirstOrDefault();
-							if (PchIncludeFile != null)
-							{
-								RulesObject.PrivatePCHHeaderFile = PchIncludeFile.MakeRelativeTo(RulesObject.Directory).Replace(Path.DirectorySeparatorChar, '/');
-							}
-						}
-					}
-
-					// Print a suggestion for which file to include
-					if (RulesObject.PrivatePCHHeaderFile == null)
-					{
-						Log.TraceWarningOnce(RulesObject.File, "Modules must specify an explicit precompiled header (eg. PrivatePCHHeaderFile = \"Private/{0}PrivatePCH.h\") from UE 4.21 onwards.", ModuleName);
-					}
-					else
-					{
-						Log.TraceWarningOnce(RulesObject.File, "Modules must specify an explicit precompiled header (eg. PrivatePCHHeaderFile = \"{0}\") from UE 4.21 onwards.", RulesObject.PrivatePCHHeaderFile);
-					}
-				}
-			}
-
-			RulesObject.PrivateDefinitions.Add(String.Format("UE_MODULE_NAME=\"{0}\"", ModuleName));
-			RulesObject.PrivateDefinitions.Add(String.Format("UE_PLUGIN_NAME=\"{0}\"", RulesObject.IsPlugin && RulesObject.Plugin != null ? RulesObject.Plugin.Name : ""));
+			// Module validation can be found in UEBuildModuleCPP.ValidateModule()
 
 			return RulesObject;
 		}

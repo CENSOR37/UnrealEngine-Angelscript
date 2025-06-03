@@ -72,10 +72,10 @@ class FStaticMeshInstanceBuffer : public FRenderResource
 public:
 
 	/** Default constructor. */
-	FStaticMeshInstanceBuffer(ERHIFeatureLevel::Type InFeatureLevel, bool InRequireCPUAccess);
+	ENGINE_API FStaticMeshInstanceBuffer(ERHIFeatureLevel::Type InFeatureLevel, bool InRequireCPUAccess);
 
 	/** Destructor. */
-	~FStaticMeshInstanceBuffer();
+	ENGINE_API ~FStaticMeshInstanceBuffer();
 
 	/**
 	 * Initializes the buffer with the component's data.
@@ -86,7 +86,7 @@ public:
 	/**
 	 * Specialized assignment operator, only used when importing LOD's. 
 	 */
-	void operator=(const FStaticMeshInstanceBuffer &Other);
+	ENGINE_API void operator=(const FStaticMeshInstanceBuffer &Other);
 
 	// Other accessors.
 	FORCEINLINE uint32 GetNumInstances() const
@@ -128,14 +128,14 @@ public:
 	}
 
 	// FRenderResource interface.
-	virtual void InitRHI(FRHICommandListBase& RHICmdList) override;
-	virtual void ReleaseRHI() override;
-	virtual void InitResource(FRHICommandListBase& RHICmdList) override;
-	virtual void ReleaseResource() override;
+	ENGINE_API virtual void InitRHI(FRHICommandListBase& RHICmdList) override;
+	ENGINE_API virtual void ReleaseRHI() override;
+	ENGINE_API virtual void InitResource(FRHICommandListBase& RHICmdList) override;
+	ENGINE_API virtual void ReleaseResource() override;
 	virtual FString GetFriendlyName() const override { return TEXT("Static-mesh instances"); }
 	SIZE_T GetResourceSize() const;
 
-	void BindInstanceVertexBuffer(const class FVertexFactory* VertexFactory, struct FInstancedStaticMeshDataType& InstancedStaticMeshData) const;
+	ENGINE_API void BindInstanceVertexBuffer(const class FVertexFactory* VertexFactory, struct FInstancedStaticMeshDataType& InstancedStaticMeshData) const;
 
 	/**
 	 * Call to flush any pending GPU data copies, if bFlushToGPUPending is false it does nothing. Should be called by the Proxy on the render thread
@@ -222,6 +222,7 @@ struct FInstancingUserData
 	class FInstancedStaticMeshRenderData* RenderData;
 	class FStaticMeshRenderData* MeshRenderData;
 
+	int32 MinDrawDistance;
 	int32 StartCullDistance;
 	int32 EndCullDistance;
 
@@ -259,7 +260,7 @@ struct FInstancedStaticMeshDataType
  */
 struct FInstancedStaticMeshVertexFactory : public FLocalVertexFactory
 {
-	DECLARE_VERTEX_FACTORY_TYPE(FInstancedStaticMeshVertexFactory);
+	DECLARE_VERTEX_FACTORY_TYPE_API(FInstancedStaticMeshVertexFactory, ENGINE_API);
 public:
 	FInstancedStaticMeshVertexFactory(ERHIFeatureLevel::Type InFeatureLevel)
 		: FLocalVertexFactory(InFeatureLevel, "FInstancedStaticMeshVertexFactory")
@@ -282,6 +283,16 @@ public:
 	 */
 	static ENGINE_API void GetPSOPrecacheVertexFetchElements(EVertexInputStreamType VertexInputStreamType, FVertexDeclarationElementList& Elements);
 	static ENGINE_API void GetVertexElements(ERHIFeatureLevel::Type FeatureLevel, EVertexInputStreamType InputStreamType, bool bSupportsManualVertexFetch, FDataType& Data, FInstancedStaticMeshDataType& InstanceData, FVertexDeclarationElementList& Elements);
+
+	static ENGINE_API void InitInstancedStaticMeshVertexFactoryComponents(
+		const FStaticMeshVertexBuffers& VertexBuffers,
+		const FColorVertexBuffer* ColorVertexBuffer,
+		const FStaticMeshInstanceBuffer* InstanceBuffer,
+		const FInstancedStaticMeshVertexFactory* VertexFactory,
+		int32 LightMapCoordinateIndex,
+		bool bRHISupportsManualVertexFetch,
+		FInstancedStaticMeshVertexFactory::FDataType& OutData,
+		FInstancedStaticMeshDataType& OutInstanceData);
 
 	/**
 	 * An implementation of the interface used by TSynchronizedResource to update the resource with new data from the game thread.
@@ -442,7 +453,7 @@ public:
 
 	ENGINE_API virtual void DestroyRenderThreadResources() override;
 
-	ENGINE_API virtual void UpdateInstances_RenderThread(FRHICommandListBase& RHICmdList, const FBoxSphereBounds& InBounds, const FBoxSphereBounds& InLocalBounds, const FBoxSphereBounds& InStaticMeshBounds) override;
+	ENGINE_API virtual void UpdateInstances_RenderThread(FRHICommandListBase& RHICmdList, const FBoxSphereBounds& InBounds, const FBoxSphereBounds& InLocalBounds) override;
 
 	virtual FPrimitiveViewRelevance GetViewRelevance(const FSceneView* View) const override
 	{
@@ -468,14 +479,11 @@ public:
 #if RHI_RAYTRACING
 	virtual bool IsRayTracingStaticRelevant() const override
 	{
+		// TODO: support static ray tracing instances when not using WPO
 		return false;
 	}
 
-	ENGINE_API virtual bool HasRayTracingRepresentation() const override;
-
 	ENGINE_API virtual void GetDynamicRayTracingInstances(FRayTracingInstanceCollector& Collector) final override;
-
-	ENGINE_API void SetupRayTracingDynamicInstances(int32 NumDynamicInstances, int32 LODIndex);
 
 #endif
 
@@ -497,7 +505,6 @@ public:
 	ENGINE_API virtual bool GetWireframeMeshElement(int32 LODIndex, int32 BatchIndex, const FMaterialRenderProxy* WireframeRenderProxy, uint8 InDepthPriorityGroup, bool bAllowPreCulledIndices, FMeshBatch& OutMeshBatch) const override;
 
 	ENGINE_API virtual void GetDistanceFieldAtlasData(const FDistanceFieldVolumeData*& OutDistanceFieldData, float& SelfShadowBias) const override;
-	ENGINE_API virtual void GetDistanceFieldInstanceData(TArray<FRenderTransform>& InstanceLocalToPrimitiveTransforms) const override;
 
 	/**
 	 * Creates the hit proxies are used when DrawDynamicElements is called.
@@ -543,6 +550,8 @@ protected:
 	float InstanceLODDistanceScale;
 
 #if RHI_RAYTRACING
+	ENGINE_API void SetupRayTracingDynamicInstances(FRHICommandListBase& RHICmdList, int32 NumDynamicInstances, int32 LODIndex);
+
 	struct FRayTracingDynamicData
 	{
 		FRayTracingGeometry DynamicGeometry;
@@ -562,6 +571,7 @@ protected:
 private:
 
 	void SetupProxy(const FInstancedStaticMeshSceneProxyDesc& InProxyDesc);
+	bool CanSetupInstancedMeshBatch(int32 LODIndex) const;
 
 	/** Stores a loose uniform buffer per LOD, used for static view relevance. */
 	TMap<uint32, FInstancedStaticMeshVFLooseUniformShaderParametersRef> LODLooseUniformBuffers;

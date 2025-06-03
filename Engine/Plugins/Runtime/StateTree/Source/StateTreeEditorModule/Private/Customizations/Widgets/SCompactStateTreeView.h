@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #pragma once
 
@@ -29,18 +29,17 @@ public:
 		, _SelectionMode(ESelectionMode::Single)
 		, _SelectableStatesOnly(false)
 		, _SubtreesOnly(false)
+		, _ShowLinkedStates(false)
 	{}
 		/** Currently selected struct, initially highlighted. */
 		SLATE_ARGUMENT(const UStateTreeEditorData*, StateTreeEditorData)
 		SLATE_ARGUMENT(ESelectionMode::Type, SelectionMode)
 		SLATE_ARGUMENT(bool, SelectableStatesOnly)
 		SLATE_ARGUMENT(bool, SubtreesOnly)
+		SLATE_ARGUMENT(bool, ShowLinkedStates)
 		SLATE_EVENT(FOnSelectionChanged, OnSelectionChanged)
 		SLATE_EVENT(FOnContextMenuOpening, OnContextMenuOpening)
 	SLATE_END_ARGS()
-
-	SCompactStateTreeView();
-	virtual ~SCompactStateTreeView() override;
 
 	void Construct(const FArguments& InArgs, TSharedPtr<FStateTreeViewModel> InViewModel = nullptr);
 
@@ -65,11 +64,21 @@ private:
 		{
 		}
 
+		enum ELinkState
+		{
+			LinkState_None = 0x00,
+			LinkState_LinkingIn = 0x01,
+			LinkState_LinkedOut = 0x02,
+		};
+
+		FSlateColor GetBorderColor() const;
+
 		FText Desc;
 		FText TooltipText;
 		FGuid StateID = {};
 		FSlateColor Color = FSlateColor(FLinearColor::White);
 		const FSlateBrush* Icon = nullptr;
+		uint8 LinkState = LinkState_None;
 		bool bIsSubTree = false;
 		bool bIsLinked = false;
 		bool bIsEnabled = true;
@@ -85,6 +94,7 @@ private:
 
 	void CacheStates();
 	void CacheState(TSharedPtr<FStateTreeStateItem> ParentNode, const UStateTreeState* State);
+	void ResetLinkedStates();
 
 	TSharedRef<ITableRow> GenerateStateItemRow(TSharedPtr<FStateTreeStateItem> Item, const TSharedRef<STableViewBase>& OwnerTable);
 	void GetStateItemChildren(TSharedPtr<FStateTreeStateItem> Item, TArray<TSharedPtr<FStateTreeStateItem>>& OutItems) const;
@@ -115,11 +125,14 @@ private:
 	TWeakObjectPtr<const UStateTreeEditorData> WeakStateTreeEditorData = nullptr;
 
 	TArray<FString> FilterStrings;
-	
+	TArray<TWeakPtr<FStateTreeStateItem>> PreviousLinkedStates;
+
 	// If set, allow to select only states marked as subtrees.
 	bool bSubtreesOnly = false;
 
 	bool bSelectableStatesOnly = false;
+
+	bool bShowLinkedStates = false;
 
 	bool bIsSettingSelection = false;
 

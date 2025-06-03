@@ -11,6 +11,7 @@
 
 class UPCGNode;
 class UPCGPointData;
+class UPCGBasePointData;
 class UPCGSurfaceData;
 class UPCGSurfaceSamplerSettings;
 
@@ -26,6 +27,7 @@ namespace PCGSurfaceSampler
 	{
 		void InitializeFromSettings(const UPCGSurfaceSamplerSettings* Settings);
 
+		bool bUseLegacyGridCreationMethod = false;
 		float PointsPerSquaredMeter = 1.0f;
 		FVector PointExtents = FVector::One() * 0.5f;
 		float Looseness = 0.0f;
@@ -51,6 +53,7 @@ namespace PCGSurfaceSampler
 		/** Computed values **/
 		FVector InterstitialDistance = FVector::ZeroVector;
 		FVector InnerCellSize = FVector::ZeroVector;
+		FVector InnerCellOffset = FVector::ZeroVector;
 		FVector CellSize = FVector::ZeroVector;
 
 		int32 CellMinX = 0;
@@ -78,14 +81,21 @@ namespace PCGSurfaceSampler
 	struct FSurfaceSamplerIterationState
 	{
 		FSurfaceSamplerData SamplerData;
+
+		UPCGBasePointData* OutputData = nullptr;
+
+		// This will be set to the same value as OutputData when using UPCGPointData type to support deprecated code
+		UE_DEPRECATED(5.6, "Use OutputData instead")
 		UPCGPointData* OutputPoints = nullptr;
 	};
 
 	/** Sample a surface and returns the resulting point data. Can't be timesliced. */
+	PCG_API UPCGBasePointData* SampleSurface(FPCGContext* Context, const FSurfaceSamplerParams& ExecutionParams, const UPCGSurfaceData* InSurface, const UPCGSpatialData* InBoundingShape, const FBox& EffectiveBounds, TSubclassOf<UPCGBasePointData> PointDataClass = nullptr);
+		
 	PCG_API UPCGPointData* SampleSurface(FPCGContext* Context, const UPCGSurfaceData* InSurface, const UPCGSpatialData* InBoundingShape, const FBox& EffectiveBounds, const FSurfaceSamplerParams& ExecutionParams);
 
 	/** Sample a surface and write the results in the given point data. Can be timesliced, and will return false if the processing is not done, true otherwise. */
-	bool SampleSurface(FPCGContext* Context, const FSurfaceSamplerData& SamplerData, const UPCGSurfaceData* InSurface, const UPCGSpatialData* InBoundingShape, UPCGPointData* SampledData, const bool bTimeSlicingIsEnabled = false);
+	bool SampleSurface(FPCGContext* Context, const FSurfaceSamplerData& SamplerData, const UPCGSurfaceData* InSurface, const UPCGSpatialData* InBoundingShape, UPCGBasePointData* SampledData, const bool bTimeSlicingIsEnabled = false);
 }
 
 UCLASS(MinimalAPI, BlueprintType, ClassGroup = (Procedural))
@@ -94,7 +104,10 @@ class UPCGSurfaceSamplerSettings : public UPCGSettings
 	GENERATED_BODY()
 
 public:
+	UPCGSurfaceSamplerSettings();
+
 	//~Begin UObject interface
+	virtual void Serialize(FArchive& Ar) override;
 	virtual void PostLoad() override;
 	//~End UObject interface
 
@@ -117,12 +130,15 @@ protected:
 	// ~End UPCGSettings interface
 
 public:
+	/** Controls the grid cell size, down to a minimum size defined by the Point Extents. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(ClampMin="0", PCG_Overridable))
 	float PointsPerSquaredMeter = 0.1f;
 
+	/** Extents of the points to create (e.g. half their total size) */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta = (PCG_Overridable))
-	FVector PointExtents = FVector(100.0f);
+	FVector PointExtents = FVector(50.0f);
 
+	/** Controls how points are placed in their cell with 0 being in the center and 1 being anywhere inside the full cell size. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, meta=(ClampMin="0", PCG_Overridable))
 	float Looseness = 1.0f;
 
@@ -151,14 +167,19 @@ public:
 	UPROPERTY()
 	float PointRadius_DEPRECATED = 0.0f;
 #endif
+
+	/** Controls whether the prior grid creation mechanism (with cells being extents * (1 + steepness), then filtered by points by squared meters) is used. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Settings, AdvancedDisplay)
+	bool bUseLegacyGridCreationMethod = false;
 };
 
 class FPCGSurfaceSamplerElement : public TPCGTimeSlicedElementBase<PCGSurfaceSampler::FSurfaceSamplerExecutionState, PCGSurfaceSampler::FSurfaceSamplerIterationState>
 {
 public:
-	virtual void GetDependenciesCrc(const FPCGDataCollection& InInput, const UPCGSettings* InSettings, UPCGComponent* InComponent, FPCGCrc& OutCrc) const override;
+	virtual void GetDependenciesCrc(const FPCGGetDependenciesCrcParams&, FPCGCrc& OutCrc) const override;
 	// Might be sampling landscape or other external data, worth computing a full CRC in case we can halt change propagation/re-executions
 	virtual bool ShouldComputeFullOutputDataCrc(FPCGContext* Context) const override { return true; }
+	virtual bool SupportsBasePointDataInputs(FPCGContext* InContext) const override { return true; }
 
 protected:
 	virtual bool PrepareDataInternal(FPCGContext* InContext) const override;

@@ -4,6 +4,7 @@
 
 #include "PCGData.h"
 #include "PCGElement.h"
+#include "PCGGraphExecutionStateInterface.h"
 #include "PCGPin.h"
 #include "Graph/PCGPinDependencyExpression.h"
 #include "Graph/PCGStackContext.h"
@@ -11,6 +12,8 @@
 #include "Tasks/Task.h"
 
 #include "PCGGraphTask.generated.h"
+
+class UPCGComputeKernel;
 
 /** Dictates how to recreate an element if it does not exist. */
 UENUM()
@@ -91,6 +94,7 @@ struct FPCGGraphTask
 #endif
 
 	const FPCGStack* GetStack() const;
+	FPCGStackHandle GetStackHandle() const;
 	FPCGTaskId GetGraphExecutionTaskId() const;
 	bool CanExecuteOnlyOnMainThread() const;
 
@@ -133,7 +137,9 @@ struct FPCGGraphTask
 	int32 StackIndex = INDEX_NONE;
 
 	FPCGElementPtr Element; // Added to have tasks that aren't node-bound
-	TWeakObjectPtr<UPCGComponent> SourceComponent = nullptr;
+
+	TWeakInterfacePtr<IPCGGraphExecutionSource> ExecutionSource = nullptr;
+
 	const UPCGNode* Node = nullptr;
 	FPCGContext* Context = nullptr;
 	TSharedPtr<const FPCGStackContext> StackContext;
@@ -160,7 +166,8 @@ struct FPCGGraphTask
 struct FPCGGraphScheduleTask
 {
 	TArray<FPCGGraphTask> Tasks;
-	TWeakObjectPtr<UPCGComponent> SourceComponent = nullptr;
+
+	TWeakInterfacePtr<IPCGGraphExecutionSource> ExecutionSource = nullptr;
 	int32 FirstTaskIndex = 0;
 	int32 LastTaskIndex = 0;
 	bool bHasAbortCallbacks = false;
@@ -198,7 +205,7 @@ struct FPCGGraphActiveTask : TSharedFromThis<FPCGGraphActiveTask>
 
 	// Used to know if task should be in ActiveTasks or ActiveTasksGameThreadOnly
 	bool bIsGameThreadOnly = false;
-	// TaskIndex inside ActiveTasks/ActiveTasksGameThreadOnly/SleepingTasks for fast removal
+	// TaskIndex inside ActiveTasks/ActiveTasksGameThreadOnly/PausedTasks for fast removal
 	int32 TaskIndex = INDEX_NONE;
 
 	static int32 NumExecuting;

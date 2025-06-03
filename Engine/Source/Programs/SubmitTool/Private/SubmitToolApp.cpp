@@ -9,6 +9,7 @@
 #include "StandaloneRenderer.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Docking/TabManager.h"
+#include "Stats/StatsSystem.h"
 
 #include "CommandLine/CmdLineParameters.h"
 
@@ -67,7 +68,6 @@ int RunSubmitTool(const TCHAR* CommandLine, const FGuid& InSessionID)
 	FSlateApplication::InitializeAsStandaloneApplication(GetStandardStandaloneRenderer());
 	FAppStyle::SetAppStyleSet(FSubmitToolStyle::Get());
 	FSlateApplication::InitHighDPI(true);
-
 
 	// App Scope
 	{
@@ -150,26 +150,43 @@ int RunSubmitTool(const TCHAR* CommandLine, const FGuid& InSessionID)
 				Tab->GetParentWindow()->Resize(FDeprecateSlateVector2D(1024, 768));
 			}
 
+
+			if (UserPrefs->bWindowMaximized)
+			{
+				Tab->GetParentWindow()->Maximize();
+			}
+
+			double DeltaTime = 0.0;
+			double LastTime = FPlatformTime::Seconds();
+			const float IdealFrameTime = 1.0f / 60;
+			const float BackgroundFrameTime = 1.0f / 4;
+
 			// Loop the engine
-			while(!IsEngineExitRequested())
+			while (!IsEngineExitRequested())
 			{
 				BeginExitIfRequested();
 
 				FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
-				FStats::AdvanceFrame(false);
-				FTSTicker::GetCoreTicker().Tick(FSlateApplication::Get().GetDeltaTime());
+				FTSTicker::GetCoreTicker().Tick(DeltaTime);
 				FSlateApplication::Get().PumpMessages();
 				FSlateApplication::Get().Tick();
 
-				if(IsEngineExitRequested())
+				if (IsEngineExitRequested())
 				{
 					// Dispose here so SCCProvider has time to clean up
 					ModelInterface->Dispose();
 				}
 
-				FPlatformProcess::Sleep(0.01f);
-				GFrameCounter++;
+				const float FrameTime = !FPlatformApplicationMisc::IsThisApplicationForeground() && (FPlatformTime::Seconds() - FSlateApplication::Get().GetLastUserInteractionTime()) > 5 ? BackgroundFrameTime : IdealFrameTime;
+				FPlatformProcess::Sleep(FMath::Max<float>(0.f, FrameTime - static_cast<float>(FPlatformTime::Seconds() - LastTime)));
 
+				DeltaTime = FPlatformTime::Seconds() - LastTime;
+				LastTime = FPlatformTime::Seconds();
+
+				UE::Stats::FStats::AdvanceFrame(false);
+				FCoreDelegates::OnEndFrame.Broadcast();
+
+				GFrameCounter++;
 			}
 		}
 		// ensure all the telemetry events are flushed before unloading modules

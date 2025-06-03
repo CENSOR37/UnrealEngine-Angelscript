@@ -6,6 +6,8 @@
 
 #include "CoreMinimal.h"
 
+#define UE_API GLTFCORE_API
+
 class FJsonObject;
 
 namespace GLTF
@@ -18,11 +20,11 @@ namespace GLTF
 	class FBinaryFileReader;
 	class FExtensionsHandler;
 
-	class GLTFCORE_API FFileReader : public FBaseLogger
+	class FFileReader : public FBaseLogger
 	{
 	public:
-		FFileReader();
-		~FFileReader();
+		UE_API FFileReader();
+		UE_API ~FFileReader();
 
 		/**
 		 * Loads the contents of a glTF file into the given asset.
@@ -33,7 +35,7 @@ namespace GLTF
 		 * images from a disk path, images from data sources will always be loaded.
 		 * @param OutAsset - asset data destination
 		 */
-		void ReadFile(const FString& InFilePath, bool bInLoadImageData, bool bInLoadMetadata, GLTF::FAsset& OutAsset);
+		UE_API void ReadFile(const FString& InFilePath, bool bInLoadImageData, bool bInLoadMetadata, GLTF::FAsset& OutAsset);
 
 	private:
 		void LoadMetadata(GLTF::FAsset& Asset);
@@ -67,10 +69,11 @@ namespace GLTF
 		void GenerateLocalBindPosesPerSkinIndices() const; //Per node
 		void SetLocalBindPosesForJoints() const; //Per node
 
-		void BuildParentIndices(int32 ParentNodeIndex, int32 CurrentNodeIndex) const;
+		void BuildParentIndices(int32 ParentNodeIndex, int32 ParentJointIndex, int32 CurrentNodeIndex) const;
 		int32 FindRootJointIndex(int32 CurrentNodeIndex) const;
 		void BuildRootJoints() const;
 
+		void ResolveConflictingTextures();
 	private:
 		bool CheckForErrors(int32 StartIndex = 0) const;
 
@@ -92,3 +95,5 @@ namespace GLTF
 	};
 
 }  // namespace GLTF
+
+#undef UE_API

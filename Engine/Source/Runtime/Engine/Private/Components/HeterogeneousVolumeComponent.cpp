@@ -4,6 +4,7 @@
 
 #include "Components/BillboardComponent.h"
 #include "Engine/Texture2D.h"
+#include "Stats/Stats.h"
 #include "HeterogeneousVolumeInterface.h"
 #include "LocalVertexFactory.h"
 #include "MaterialDomain.h"
@@ -13,13 +14,18 @@
 #include "PrimitiveViewRelevance.h"
 #include "PrimitiveSceneProxy.h"
 #include "SceneInterface.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "SceneView.h"
 #include "SparseVolumeTexture/SparseVolumeTexture.h"
 #include "StaticMeshResources.h"
 #include "UObject/ConstructorHelpers.h"
+#include "Engine/World.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(HeterogeneousVolumeComponent)
+
+DECLARE_CYCLE_STAT(TEXT("Get Dynamic Mesh Elements"), STAT_HeterogeneousVolumeComponentGetDynamicMeshElements, STATGROUP_HeterogeneousVolumesRT);
+DECLARE_CYCLE_STAT(TEXT("Post Edit Change Property"), STAT_HeterogeneousVolumeComponentPostEditChangeProperty, STATGROUP_HeterogeneousVolumesGT);
+DECLARE_CYCLE_STAT(TEXT("Component Tick"), STAT_HeterogeneousVolumeComponentTick, STATGROUP_HeterogeneousVolumesGT);
 
 #define LOCTEXT_NAMESPACE "HeterogeneousVolumeComponent"
 
@@ -45,6 +51,7 @@ public:
 	}
 #if RHI_RAYTRACING
 	virtual bool IsRayTracingRelevant() const override  { return true; }
+	virtual bool HasRayTracingRepresentation() const override { return true; }
 #endif // RHI_RAYTRACING
 	virtual uint32 GetMemoryFootprint(void) const override { return sizeof(*this) + GetAllocatedSize(); }
 	uint32 GetAllocatedSize(void) const { return FPrimitiveSceneProxy::GetAllocatedSize(); }
@@ -180,6 +187,8 @@ void FHeterogeneousVolumeSceneProxy::GetDynamicMeshElements(
 	uint32 VisibilityMap,
 	FMeshElementCollector& Collector) const
 {
+	CSV_SCOPED_TIMING_STAT_EXCLUSIVE(Effects);
+	SCOPE_CYCLE_COUNTER(STAT_HeterogeneousVolumeComponentGetDynamicMeshElements);
 	if (Views.IsEmpty())
 	{
 		return;
@@ -392,10 +401,13 @@ void UHeterogeneousVolumeComponent::PostInitProperties()
 {
 	Super::PostInitProperties();
 
-	MaterialInstanceDynamic = nullptr;
-	if (UMaterialInterface* MaterialInterface = GetHeterogeneousVolumeMaterial())
+	if (IsInGameThread())
 	{
-		MaterialInstanceDynamic = CreateOrCastToMID(MaterialInterface);
+		MaterialInstanceDynamic = nullptr;
+		if (UMaterialInterface* MaterialInterface = GetHeterogeneousVolumeMaterial())
+		{
+			MaterialInstanceDynamic = CreateOrCastToMID(MaterialInterface);
+		}
 	}
 }
 
@@ -403,10 +415,13 @@ void UHeterogeneousVolumeComponent::PostReinitProperties()
 {
 	Super::PostReinitProperties();
 
-	MaterialInstanceDynamic = nullptr;
-	if (UMaterialInterface* MaterialInterface = GetHeterogeneousVolumeMaterial())
+	if (IsInGameThread())
 	{
-		MaterialInstanceDynamic = CreateOrCastToMID(MaterialInterface);
+		MaterialInstanceDynamic = nullptr;
+		if (UMaterialInterface* MaterialInterface = GetHeterogeneousVolumeMaterial())
+		{
+			MaterialInstanceDynamic = CreateOrCastToMID(MaterialInterface);
+		}
 	}
 }
 
@@ -501,6 +516,8 @@ UMaterialInterface* UHeterogeneousVolumeComponent::GetHeterogeneousVolumeMateria
 #if WITH_EDITOR
 void UHeterogeneousVolumeComponent::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
+	CSV_SCOPED_TIMING_STAT_EXCLUSIVE(Effects);
+	SCOPE_CYCLE_COUNTER(STAT_HeterogeneousVolumeComponentPostEditChangeProperty);
 	Super::PostEditChangeProperty(PropertyChangedEvent);
 
 	const int32 SVTParameterIndex = 0;
@@ -614,6 +631,8 @@ void UHeterogeneousVolumeComponent::SetMaterial(int32 ElementIndex, UMaterialInt
 
 void UHeterogeneousVolumeComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
+	CSV_SCOPED_TIMING_STAT_EXCLUSIVE(Effects);
+	SCOPE_CYCLE_COUNTER(STAT_HeterogeneousVolumeComponentTick);
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
 	// Forcibly update the MID if it's not initialized
@@ -626,7 +645,8 @@ void UHeterogeneousVolumeComponent::TickComponent(float DeltaTime, ELevelTick Ti
 		}
 	}
 
-	if (ShouldRender() && MaterialInstanceDynamic)
+	// Aligning renderable state behavior with Instanced Static Mesh and Skinned Mesh. HV is currently not supporoted in indirect lighting and ray-tracing far field.
+	if ((ShouldRender() || bCastHiddenShadow) && DoesRuntimeSupportHeterogeneousVolumes(GetWorld()->Scene->GetShaderPlatform()) && MaterialInstanceDynamic)
 	{
 		const int32 SVTParameterIndex = 0;
 		FName SVTParameterName;
@@ -669,6 +689,7 @@ void UHeterogeneousVolumeComponent::TickComponent(float DeltaTime, ELevelTick Ti
 				FIntVector PerFrameVolumeResolution = SparseVolumeTextureFrame->GetVolumeResolution();
 				if (VolumeResolution != PerFrameVolumeResolution)
 				{
+					VolumeResolution = PerFrameVolumeResolution;
 					MarkRenderTransformDirty();
 				}
 

@@ -11,6 +11,7 @@
 #include "AssetToolsModule.h"
 #include "CollectionManagerModule.h"
 #include "IAssetTools.h"
+#include "ICollectionContainer.h"
 #include "IContentBrowserDataModule.h"
 #include "Misc/PackageName.h"
 
@@ -130,8 +131,34 @@ void UContentBrowserAliasDataSource::CompileFilter(const FName InPath, const FCo
 					PathTree.EnumerateSubPaths(Path, Callback, bRecursive);
 				};
 
+			auto CustomCollectionEnumeration = [this](const FCollectionRef& Collection, ECollectionRecursionFlags::Flags RecursionMode, TFunctionRef<void(const FSoftObjectPath&)> Callback)
+				{
+					if (!bFilterShouldMatchCollectionContent)
+					{
+						return;
+					}
+
+					TArray<FSoftObjectPath> ObjectPaths;
+					Collection.Container->GetObjectsInCollection(Collection.Name, Collection.Type, ObjectPaths, RecursionMode);
+
+					for (const FSoftObjectPath& ObjectPath : ObjectPaths)
+					{
+						if (const TArray<FName>* FoundAliases = AliasesForObjectPath.Find(ObjectPath))
+						{
+							for (const FName Alias : *FoundAliases)
+							{
+								if (const FAliasData* AliasData = AllAliases.Find(FContentBrowserUniqueAlias(ObjectPath, Alias)))
+								{
+									Callback(FSoftObjectPath::ConstructFromAssetPath(FTopLevelAssetPath(AliasData->PackageName, AliasData->AssetData.AssetName)));
+								}
+							}
+						}
+					}
+				};
+
 			UContentBrowserAssetDataSource::FSubPathEnumerationFunc CustomSubPathEnumerationRef = CustomSubPathEnumeration;
-			UContentBrowserAssetDataSource::CreateAssetFilter(Params, InPath, InFilter, OutCompiledFilter, &CustomSubPathEnumerationRef);
+			UContentBrowserAssetDataSource::FCollectionEnumerationFunc CustomCollectionEnumerationRef = CustomCollectionEnumeration;
+			UContentBrowserAssetDataSource::CreateAssetFilter(Params, InPath, InFilter, OutCompiledFilter, &CustomSubPathEnumerationRef, &CustomCollectionEnumerationRef);
 		}
 	}
 }
@@ -263,6 +290,12 @@ void UContentBrowserAliasDataSource::EnumerateItemsAtPath(const FName InPath, co
 		}
 		AlreadyAddedOriginalAssets.Reset();
 	}
+}
+
+bool UContentBrowserAliasDataSource::IsFolderVisible(const FName Path, const EContentBrowserIsFolderVisibleFlags Flags, const FContentBrowserFolderContentsFilter& ContentsFilter)
+{
+	FName InternalPath;
+	return TryConvertVirtualPathToInternal(Path, InternalPath) && PathTree.PathExists(InternalPath);
 }
 
 bool UContentBrowserAliasDataSource::DoesItemPassFilter(const FContentBrowserItemData& InItem, const FContentBrowserDataCompiledFilter& InFilter)
@@ -480,12 +513,10 @@ void UContentBrowserAliasDataSource::RemoveFoldersRecursively(FStringView LeafFo
 	}
 }
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
 void UContentBrowserAliasDataSource::RemoveAlias(FName ObjectPath, const FName Alias)
 {
-	RemoveAlias(FSoftObjectPath(ObjectPath), Alias);
+	RemoveAlias(FSoftObjectPath(ObjectPath.ToString()), Alias);
 }
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 void UContentBrowserAliasDataSource::RemoveAlias(const FSoftObjectPath& ObjectPath, const FName Alias)
 {
@@ -565,12 +596,10 @@ void UContentBrowserAliasDataSource::RebuildAliases()
 	OnRebuildAliases().Broadcast();
 }
 
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
 void UContentBrowserAliasDataSource::RemoveAliases(FName ObjectPath)
 {
-	RemoveAliases(FSoftObjectPath(ObjectPath));
+	RemoveAliases(FSoftObjectPath(ObjectPath.ToString()));
 }
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 void UContentBrowserAliasDataSource::RemoveAliases(const FSoftObjectPath& ObjectPath)
 {
@@ -750,6 +779,11 @@ void UContentBrowserAliasDataSource::LogAliases() const
 	}
 }
 
+void UContentBrowserAliasDataSource::SetFilterShouldMatchCollectionContent(bool bInFilterShouldMatchCollectionContent)
+{
+	bFilterShouldMatchCollectionContent = bInFilterShouldMatchCollectionContent;
+}
+
 void UContentBrowserAliasDataSource::OnAssetUpdated(const FAssetData& InAssetData)
 {
 	ReconcileAliasesFromMetaData(InAssetData);
@@ -923,14 +957,14 @@ bool UContentBrowserAliasDataSource::CanPrivatizeItem(const FContentBrowserItemD
 	return ContentBrowserAssetData::CanPrivatizeItem(AssetTools, AssetRegistry, this, InItem, OutErrorMsg);
 }
 
-bool UContentBrowserAliasDataSource::PrivatizeItem(const FContentBrowserItemData& InItem)
+bool UContentBrowserAliasDataSource::PrivatizeItem(const FContentBrowserItemData& InItem, const EAssetAccessSpecifier InAssetAccessSpecifier)
 {
-	return ContentBrowserAssetData::PrivatizeItems(AssetTools, AssetRegistry, this, MakeArrayView(&InItem, 1));
+	return ContentBrowserAssetData::PrivatizeItems(AssetTools, AssetRegistry, this, MakeArrayView(&InItem, 1), InAssetAccessSpecifier);
 }
 
-bool UContentBrowserAliasDataSource::BulkPrivatizeItems(TArrayView<const FContentBrowserItemData> InItems)
+bool UContentBrowserAliasDataSource::BulkPrivatizeItems(TArrayView<const FContentBrowserItemData> InItems, const EAssetAccessSpecifier InAssetAccessSpecifier)
 {
-	return ContentBrowserAssetData::PrivatizeItems(AssetTools, AssetRegistry, this, InItems);
+	return ContentBrowserAssetData::PrivatizeItems(AssetTools, AssetRegistry, this, InItems, InAssetAccessSpecifier);
 }
 
 bool UContentBrowserAliasDataSource::AppendItemReference(const FContentBrowserItemData& InItem, FString& InOutStr)
@@ -955,6 +989,11 @@ bool UContentBrowserAliasDataSource::UpdateThumbnail(const FContentBrowserItemDa
 
 bool UContentBrowserAliasDataSource::TryGetCollectionId(const FContentBrowserItemData& InItem, FSoftObjectPath& OutCollectionId)
 {
+	if (TSharedPtr<const FContentBrowserAssetFileItemDataPayload> AssetPayload = ContentBrowserAssetData::GetAssetFileItemPayload(this, InItem))
+	{
+		OutCollectionId = AssetPayload->GetAssetData().GetSoftObjectPath();
+		return true;
+	}
 	return false;
 }
 
@@ -1026,9 +1065,7 @@ FContentBrowserItemData UContentBrowserAliasDataSource::CreateAssetFileItem(cons
 	{
 		LLM_SCOPE(ELLMTag::UI);
 		FName VirtualizedPath;
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		FName InternalPath = AliasData->ObjectPath.ToFName();
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		FName InternalPath = *AliasData->ObjectPath.ToString();
 		TryConvertInternalPathToVirtual(InternalPath, VirtualizedPath);
 
 		// Since AliasID is PackagePath/AssetName, AssetName should also be passed as the ItemName here. This provides the functionality of

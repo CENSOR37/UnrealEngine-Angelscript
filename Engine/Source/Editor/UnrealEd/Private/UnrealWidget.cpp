@@ -11,9 +11,11 @@
 #include "GenericPlatform/ICursor.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Misc/AxisDisplayInfo.h"
 #include "SceneView.h"
 #include "Settings/LevelEditorViewportSettings.h"
 #include "SnappingUtils.h"
+#include "TransformGizmoEditorSettings.h"
 
 IMPLEMENT_HIT_PROXY(HWidgetAxis, HHitProxy);
 
@@ -28,13 +30,13 @@ constexpr float FWidget::AXIS_LENGTH_SCALE_OFFSET;
 
 FWidget::FWidget()
 {
-	EditorModeTools      = NULL;
+	EditorModeTools      = nullptr;
 	TotalDeltaRotation   = 0;
 	CurrentDeltaRotation = 0;
 
-	AxisColorX       = FLinearColor(0.594f, 0.0197f, 0.0f);
-	AxisColorY       = FLinearColor(0.1349f, 0.3959f, 0.0f);
-	AxisColorZ       = FLinearColor(0.0251f, 0.207f, 0.85f);
+	AxisColorX       = AxisDisplayInfo::GetAxisColor(EAxisList::Forward);
+	AxisColorY       = AxisDisplayInfo::GetAxisColor(EAxisList::Left);
+	AxisColorZ       = AxisDisplayInfo::GetAxisColor(EAxisList::Up);
 	ScreenAxisColor  = FLinearColor(0.76, 0.72, 0.14f);
 	PlaneColorXY     = FColor::Yellow;
 	ArcBallColor     = FColor(128, 128, 128, 6);
@@ -43,29 +45,29 @@ FWidget::FWidget()
 
 	UMaterial* AxisMaterialBase = GEngine->ArrowMaterial;
 
-	AxisMaterialX = UMaterialInstanceDynamic::Create(AxisMaterialBase, NULL);
+	AxisMaterialX = UMaterialInstanceDynamic::Create(AxisMaterialBase, nullptr);
 	AxisMaterialX->SetVectorParameterValue("GizmoColor", AxisColorX);
 
-	AxisMaterialY = UMaterialInstanceDynamic::Create(AxisMaterialBase, NULL);
+	AxisMaterialY = UMaterialInstanceDynamic::Create(AxisMaterialBase, nullptr);
 	AxisMaterialY->SetVectorParameterValue("GizmoColor", AxisColorY);
 
-	AxisMaterialZ = UMaterialInstanceDynamic::Create(AxisMaterialBase, NULL);
+	AxisMaterialZ = UMaterialInstanceDynamic::Create(AxisMaterialBase, nullptr);
 	AxisMaterialZ->SetVectorParameterValue("GizmoColor", AxisColorZ);
 
-	CurrentAxisMaterial = UMaterialInstanceDynamic::Create(AxisMaterialBase, NULL);
+	CurrentAxisMaterial = UMaterialInstanceDynamic::Create(AxisMaterialBase, nullptr);
 	CurrentAxisMaterial->SetVectorParameterValue("GizmoColor", CurrentColor);
 
-	OpaquePlaneMaterialXY = UMaterialInstanceDynamic::Create(AxisMaterialBase, NULL);
+	OpaquePlaneMaterialXY = UMaterialInstanceDynamic::Create(AxisMaterialBase, nullptr);
 	OpaquePlaneMaterialXY->SetVectorParameterValue("GizmoColor", FLinearColor::White);
 
 	TransparentPlaneMaterialXY = (UMaterial*)StaticLoadObject(
-	    UMaterial::StaticClass(), NULL,
-	    TEXT("/Engine/EditorMaterials/WidgetVertexColorMaterial.WidgetVertexColorMaterial"), NULL, LOAD_None, NULL);
+	    UMaterial::StaticClass(), nullptr,
+	    TEXT("/Engine/EditorMaterials/WidgetVertexColorMaterial.WidgetVertexColorMaterial"), nullptr, LOAD_None, nullptr);
 
 	GridMaterial = (UMaterial*)StaticLoadObject(
-	    UMaterial::StaticClass(), NULL,
-	    TEXT("/Engine/EditorMaterials/WidgetGridVertexColorMaterial_Ma.WidgetGridVertexColorMaterial_Ma"), NULL,
-	    LOAD_None, NULL);
+	    UMaterial::StaticClass(), nullptr,
+	    TEXT("/Engine/EditorMaterials/WidgetGridVertexColorMaterial_Ma.WidgetGridVertexColorMaterial_Ma"), nullptr,
+	    LOAD_None, nullptr);
 	if (!GridMaterial)
 	{
 		GridMaterial = TransparentPlaneMaterialXY;
@@ -251,7 +253,7 @@ void FWidget::ConvertMouseToAxis_Rotate(FVector2D TangentDir, FVector2D DragDir,
 			if (Distance < CircleRadius)
 			{
 				const float ScaleInScreen = InView->WorldToScreen(InViewportClient->GetWidgetLocation()).W * (4.0f / InView->UnscaledViewRect.Width() / InView->ViewMatrices.GetProjectionMatrix().M[0][0]);
-				const float SphereRadius = CircleRadius * ScaleInScreen  + GetDefault<ULevelEditorViewportSettings>()->TransformWidgetSizeAdjustment;
+				const float SphereRadius = CircleRadius * ScaleInScreen  + GetDefault<UTransformGizmoEditorSettings>()->TransformGizmoSize;
 				FVector OldLocation, NewLocation;
 				FMath::SphereDistToLine(InViewportClient->GetWidgetLocation(), SphereRadius, MouseViewportRay.GetOrigin(), OldCameraToPixelDir, OldLocation);
 				FMath::SphereDistToLine(InViewportClient->GetWidgetLocation(), SphereRadius, MouseViewportRay.GetOrigin(), CameraToPixelDir, NewLocation);
@@ -267,7 +269,7 @@ void FWidget::ConvertMouseToAxis_Rotate(FVector2D TangentDir, FVector2D DragDir,
 				const float Scale = ScreenLocation.W *
 					(4.0f / InView->UnscaledViewRect.Width() / InView->ViewMatrices.GetProjectionMatrix().M[0][0]);
 				const float Radius = (CircleRadius * Scale) +
-					GetDefault<ULevelEditorViewportSettings>()->TransformWidgetSizeAdjustment;
+					GetDefault<UTransformGizmoEditorSettings>()->TransformGizmoSize;
 				const float LengthOfAdjacent = Length - Radius;
 				RotationAngle = FMath::Acos(FVector::DotProduct(OldCameraToPixelDir, CameraToPixelDir));
 				const float OppositeSize = FMath::Tan(RotationAngle) * LengthOfAdjacent;

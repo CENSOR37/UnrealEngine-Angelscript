@@ -3,9 +3,18 @@
 #pragma once
 
 #include "UObject/ObjectMacros.h"
+#include "Iris/Serialization/NetSerializer.h"
 #include "StructUtils/InstancedStruct.h"
 #include "Tests/ReplicationSystem/ReplicatedTestObject.h"
 #include "TestInstancedStructNetSerializer.generated.h"
+
+namespace UE::Net
+{
+
+UE_NET_DECLARE_SERIALIZER(FStructForInstancedStructTestWithCustomApplyNetSerializer, REPLICATIONSYSTEMTESTPLUGIN_API);
+UE_NET_DECLARE_SERIALIZER(FStructForInstancedStructTestWithCustomSerializerNetSerializer, REPLICATIONSYSTEMTESTPLUGIN_API);
+
+}
 
 USTRUCT()
 struct FTestInstancedStruct
@@ -78,6 +87,45 @@ struct FStructForInstancedStructTestWithObjectReference
 	TObjectPtr<UObject> SomeObject = nullptr;
 };
 
+USTRUCT()
+struct FStructForInstancedStructTestWithCustomApply
+{
+	GENERATED_BODY()
+
+	UPROPERTY();
+	uint32 Uint = 0;
+
+	// Incremented by 1 in this struct's NetSerializer Apply method. It's set to replicate but Apply trumps that.
+	UPROPERTY()
+	uint32 ApplyCallCount = 0;
+};
+
+USTRUCT()
+struct FStructForInstancedStructTestWithCustomSerializer
+{
+	GENERATED_BODY()
+
+	UPROPERTY();
+	uint32 Uint = 0;
+
+	UPROPERTY(NotReplicated)
+	uint32 NotReplicatedUint = 0;
+
+	uint32 NotPropertyUint = 0;
+};
+
+USTRUCT()
+struct FStructForInstancedStructTestWithNonReplicatedProperties
+{
+	GENERATED_BODY()
+
+	UPROPERTY();
+	int IntA = 0;
+
+	UPROPERTY(NotReplicated);
+	int IntB = 0;
+};
+
 UCLASS()
 class UInstancedStructNetSerializerTestObject : public UReplicatedTestObject
 {
@@ -92,5 +140,8 @@ public:
 
 	UPROPERTY(Replicated, Transient)
 	TArray<FInstancedStruct> InstancedStructArray;
+
+	UPROPERTY(Replicated, Transient)
+	FTestInstancedStructArray StructWithInstancedStructArray;
 };
 

@@ -50,6 +50,13 @@ void ALandscapeSplineActor::UpdateSharedProperties(ULandscapeInfo* InLandscapeIn
 #endif // WITH_EDITOR
 }
 
+// Is this in a valid state to be safe to call LandscapeActorToWorld?
+bool ALandscapeSplineActor::IsSplineOwnerValid() const
+{
+	ULandscapeInfo* Info = GetLandscapeInfo();
+	return Info != nullptr && Info->LandscapeActor != nullptr;
+}
+
 #if WITH_EDITOR
 void ALandscapeSplineActor::GetActorDescProperties(FPropertyPairsMap& PropertyPairsMap) const
 {
@@ -192,9 +199,14 @@ AActor* ALandscapeSplineActor::GetSceneOutlinerParent() const
 	return nullptr;
 }
 
+bool ALandscapeSplineActor::ShouldPartitionSpline() const
+{
+	return !IsEditorOnly() && bIsSpatiallyLoaded;
+}
+
 bool ALandscapeSplineActor::HasGeneratedLandscapeSplineMeshesActors() const
 {
-	return IsValid(LandscapeActor) && LandscapeActor->GetUseGeneratedLandscapeSplineMeshesActors();
+	return ShouldPartitionSpline() && IsValid(LandscapeActor) && LandscapeActor->GetUseGeneratedLandscapeSplineMeshesActors();
 }
 
 #endif

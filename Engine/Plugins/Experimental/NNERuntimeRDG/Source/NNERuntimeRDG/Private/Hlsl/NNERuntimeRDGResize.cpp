@@ -8,7 +8,7 @@
 #include "NNEHlslShadersResizeCS.h"
 #include "NNEHlslShadersTypeHelper.h"
 #include "NNERuntimeRDGHlslHelper.h"
-#include "NNETensor.h"
+#include "NNERuntimeRDGTensor.h"
 #include "NNETypes.h"
 #include "RenderGraphUtils.h"
 
@@ -62,13 +62,13 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 
 	public:
 
-		virtual int PrepareOutputs(TConstArrayView<NNE::Internal::FTensorRef> InputTensors, TArrayView<NNE::Internal::FTensorRef> OutputTensors) override
+		virtual int PrepareOutputs(TConstArrayView<FTensorRef> InputTensors, TArrayView<FTensorRef> OutputTensors) override
 		{
 			check(InputTensors.Num() >= 3 && InputTensors.Num() <= 4);
 			check(OutputTensors.Num() == 1);
 
-			const NNE::Internal::FTensor& Input = *InputTensors[0];
-			const NNE::Internal::FTensor& Roi = *InputTensors[1];
+			const FTensor& Input = *InputTensors[0];
+			const FTensor& Roi = *InputTensors[1];
 
 			if(CoordTransMode == UE::NNEHlslShaders::Internal::ECoordTransMode::TfCropAndResize)
 			{
@@ -94,7 +94,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 		
 			if(InputTensors.Num() == 3)
 			{
-				const NNE::Internal::FTensor& Scales = *InputTensors[2];
+				const FTensor& Scales = *InputTensors[2];
 				if(!Scales.HasPreparedData())
 				{
 					UE_LOG(LogNNERuntimeRDGHlsl, Warning, TEXT("Resize: `scales` tensor could not be made constant. (name %s)."), *Scales.GetName());
@@ -126,7 +126,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 			
 			if(InputTensors.Num() == 4)
 			{
-				const NNE::Internal::FTensor& Sizes = *InputTensors[3];
+				const FTensor& Sizes = *InputTensors[3];
 				if(!Sizes.HasPreparedData())
 				{
 					UE_LOG(LogNNERuntimeRDGHlsl, Warning, TEXT("Resize: `sizes` tensor could not be made constant. (name %s)."), *Sizes.GetName());
@@ -170,7 +170,7 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 			return 0;
 		};
 
-		virtual bool Initialize(TConstArrayView<NNE::FTensorDesc> InputTensorDescs, TConstArrayView<NNE::FTensorDesc> OutputTensorDescs, const NNE::FAttributeMap& Attributes) override
+		virtual bool Initialize(TConstArrayView<NNE::FTensorDesc> InputTensorDescs, TConstArrayView<NNE::FTensorDesc> OutputTensorDescs, const NNERuntimeRDGData::Internal::FAttributeMap& Attributes) override
 		{
 			check(InputTensorDescs.Num() >= 1 && InputTensorDescs.Num() <= 4);
 			check(OutputTensorDescs.Num() == 1);
@@ -308,22 +308,22 @@ namespace UE::NNERuntimeRDG::Private::Hlsl
 		}
 	};
 
-	bool ValidateResizeOperator(const NNE::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputShapes)
+	bool ValidateResizeOperator(const NNERuntimeRDGData::Internal::FAttributeMap& AttributeMap, TConstArrayView<ENNETensorDataType> InputTypes, TConstArrayView<NNE::FSymbolicTensorShape> InputShapes)
 	{
 		using namespace UE::NNEHlslShaders::Internal;
 		
 		bool bIsValid = true;
 
 		FAttributeValidator AttributeValidator;
-		AttributeValidator.AddOptional(TEXT("antialias"), ENNEAttributeDataType::Int32);
-		AttributeValidator.AddOptional(TEXT("axes"), ENNEAttributeDataType::Int32Array);
-		AttributeValidator.AddOptional(TEXT("coordinate_transformation_mode"), ENNEAttributeDataType::String);
-		AttributeValidator.AddOptional(TEXT("cubic_coeff_a"), ENNEAttributeDataType::Float);
-		AttributeValidator.AddOptional(TEXT("exclude_outside"), ENNEAttributeDataType::Int32);
-		AttributeValidator.AddOptional(TEXT("extrapolation_value"), ENNEAttributeDataType::Float);
-		AttributeValidator.AddOptional(TEXT("keep_aspect_ratio_policy"), ENNEAttributeDataType::String);
-		AttributeValidator.AddOptional(TEXT("mode"), ENNEAttributeDataType::String);
-		AttributeValidator.AddOptional(TEXT("nearest_mode"), ENNEAttributeDataType::String);
+		AttributeValidator.AddOptional(TEXT("antialias"), ENNERuntimeRDGDataAttributeDataType::Int32);
+		AttributeValidator.AddOptional(TEXT("axes"), ENNERuntimeRDGDataAttributeDataType::Int32Array);
+		AttributeValidator.AddOptional(TEXT("coordinate_transformation_mode"), ENNERuntimeRDGDataAttributeDataType::String);
+		AttributeValidator.AddOptional(TEXT("cubic_coeff_a"), ENNERuntimeRDGDataAttributeDataType::Float);
+		AttributeValidator.AddOptional(TEXT("exclude_outside"), ENNERuntimeRDGDataAttributeDataType::Int32);
+		AttributeValidator.AddOptional(TEXT("extrapolation_value"), ENNERuntimeRDGDataAttributeDataType::Float);
+		AttributeValidator.AddOptional(TEXT("keep_aspect_ratio_policy"), ENNERuntimeRDGDataAttributeDataType::String);
+		AttributeValidator.AddOptional(TEXT("mode"), ENNERuntimeRDGDataAttributeDataType::String);
+		AttributeValidator.AddOptional(TEXT("nearest_mode"), ENNERuntimeRDGDataAttributeDataType::String);
 		bIsValid &= AttributeValidator.Validate(AttributeMap);
 
 		FInputValidator InputValidator;

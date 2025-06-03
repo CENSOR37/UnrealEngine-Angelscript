@@ -6,7 +6,7 @@
 #include "UObject/UObjectGlobals.h"
 #include "UObject/Object.h"
 #include "Serialization/ArchiveCountMem.h"
-#include "Stats/Stats2.h"
+#include "Stats/Stats.h"
 
 DECLARE_CYCLE_STAT(TEXT("PropertyConditions PostGarbageCollect"), STAT_PropertyConditions_PostGarbageCollect, STATGROUP_Net);
 
@@ -124,7 +124,11 @@ void FNetPropertyConditionManager::PostGarbageCollect()
 
 	for (auto It = PropertyTrackerMap.CreateIterator(); It; ++It)
 	{
-		if (!It.Key().ResolveObjectPtr())
+		if (
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+			!FObjectPtr(It.Key().GetRemoteId()).IsResolved() ||
+#endif
+			!It.Key().ResolveObjectPtr())
 		{
 			if (It.Key() == LastFoundTrackerKey)
 			{

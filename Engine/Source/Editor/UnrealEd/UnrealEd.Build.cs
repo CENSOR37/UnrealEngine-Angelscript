@@ -12,6 +12,8 @@ public class UnrealEd : ModuleRules
 			throw new BuildException("Unable to instantiate UnrealEd module for non-editor targets.");
 		}
 
+		bEnableExceptions = !Target.bUseAutoRTFMCompiler;
+
 		PrivatePCHHeaderFile = "Private/UnrealEdPrivatePCH.h";
 		SharedPCHHeaderFile = "Public/UnrealEdSharedPCH.h";
 
@@ -40,7 +42,8 @@ public class UnrealEd : ModuleRules
 				"Blutility",
 				"SlateReflector",
 				"PackagesDialog",
-				"GraphEditor"
+				"GraphEditor",
+				"SourceControlWindows",
 			}
 		);
 
@@ -120,6 +123,7 @@ public class UnrealEd : ModuleRules
 				"ImageWrapper",
 				"ImageWriteQueue",
 				"InputCore",
+				"JsonObjectGraph",
 				"LauncherServices",
 				"MaterialEditor",
 				"MessageLog",
@@ -195,7 +199,6 @@ public class UnrealEd : ModuleRules
 				"FontEditor",
 				"StaticMeshEditor",
 				"TextureEditor",
-				"Cascade",
 				"UMGEditor",
 				"ClassViewer",
 				"StructViewer",
@@ -235,6 +238,7 @@ public class UnrealEd : ModuleRules
 				"ClothPainter",
 				"Media",
 				"VirtualTexturingEditor",
+				"WorldBookmark",
 				"WorldPartitionEditor",
 				"CSVtoSVG",
 				"SourceControlWindowExtender",
@@ -255,7 +259,7 @@ public class UnrealEd : ModuleRules
 			DynamicallyLoadedModuleNames.AddRange(
 				new string[] {
 					"SessionFrontend",
-					"ProjectLauncher",
+					"LegacyProjectLauncher",
 					"DeviceManager",
 					"ProjectTargetPlatformEditor",
 					"PListEditor",
@@ -270,6 +274,7 @@ public class UnrealEd : ModuleRules
 				"GraphEditor",
 				"Kismet",
 				"AudioEditor",
+				"LocalizationService",
 				"ViewportInteraction",
 				"VREditor",
 				"MeshPaint",
@@ -277,7 +282,33 @@ public class UnrealEd : ModuleRules
 				"ToolMenusEditor",
 				"ClothingSystemEditor",
 				"MaterialShaderQualitySettings",
-				"EditorInteractiveToolsFramework"
+				"EditorInteractiveToolsFramework",
+				"AddContentDialog",
+				"AnimationBlueprintLibrary",
+				"AutomationController",
+				"CommonMenuExtensions",
+				"CurveEditor",
+				"HierarchicalLODUtilities",
+				"MaterialUtilities",
+				"StatsViewer",
+				"SubobjectDataInterface",
+				"LevelEditor",
+				"LevelSequence",
+				"MaterialEditor",
+				"GameProjectGeneration",
+				"DataLayerEditor",
+				"VirtualizationEditor",
+				"EditorWidgets",
+				"WidgetRegistration",
+				"StatusBar",
+				"MeshBuilder",
+				"UATHelper",
+				"UncontrolledChangelists",
+				"SubobjectEditor",
+				"FoliageEdit",
+				"UniversalObjectLocatorEditor",
+				"MaterialBaking",
+				"MovieSceneTracks",
 			}
 		);
 

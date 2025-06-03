@@ -16,6 +16,7 @@
 
 #include "LiveLinkRecordingRangeHelpers.h"
 
+enum class ELiveLinkHubPlaybackState : uint8;
 class ILiveLinkClient;
 struct FLiveLinkRecordingData;
 class FRunnableThread;
@@ -63,7 +64,7 @@ public:
 	 * @param EjectCompletionCallback Callback after ejection occurs.
 	 * @param InRecording The specific recording to eject and unload. If null, the RecordingToPlay is used. 
 	 */
-	void EjectAndUnload(TFunction<void()> EjectCompletionCallback = nullptr, const ULiveLinkRecording* InRecording = nullptr);
+	void EjectAndUnload(TFunction<void()> EjectCompletionCallback = nullptr, const ULiveLinkRecording* InRecording = nullptr, bool bClosePlaybackTab = true);
 
 	/**
 	 * Completely unload a recording package.
@@ -148,6 +149,9 @@ public:
 	{
 		bLoopPlayback.store(bInLoop);
 	}
+
+	/** Retrieve the current recording's name. */
+	FString GetRecordingName() const;
 	
 	/** Delegate called when playback is finished (if recording is not set to loop). */
 	FTSSimpleMulticastDelegate& OnPlaybackFinished()
@@ -194,6 +198,12 @@ private:
 	/** Checks if the current playback settings indicates the recording should restart. */
 	bool ShouldRestart() const;
 
+	/** Handles the user clicking the play button to resume playback. */
+	void OnResumePlayback();
+
+	/** Handles the user clicking the pause button to resume playback. */
+	void OnPausePlayback();
+
 private:
 	/** If the system has established a connection with the client. */
 	bool bIsReady = false;
@@ -224,7 +234,7 @@ private:
 	/** Preset used to rollback the hub to its previous state after playing a recording. */
 	TStrongObjectPtr<ULiveLinkPreset> RollbackPreset;
 	/** Atomic bool keeping track of whether we should loop the playback. */
-	std::atomic<bool> bLoopPlayback = false;
+	std::atomic<bool> bLoopPlayback = true;
 	/** Implementation of the playback functionality. */
 	TUniquePtr<ILiveLinkRecordingPlayer> RecordingPlayer;
 

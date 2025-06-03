@@ -7,6 +7,12 @@
 #include "Math/Vector.h"
 #include "Math/Quat.h"
 
+namespace UE::Learning
+{
+	struct FFrameSet;
+	struct FFrameRangeSet;
+}
+
 /**
 * This is a simple hashing-based pseudo-random-number-generator
 * that separates out the generation of random numbers from the
@@ -109,14 +115,6 @@ namespace UE::Learning::Random
 		const FVector Axis0 = FVector::ForwardVector,
 		const FVector Axis1 = FVector::RightVector);
 
-	LEARNING_API void PlanarDirectionVelocity(
-		FVector& OutDirection,
-		FVector& OutVelocity,
-		const uint32 State,
-		const float VelocityScale = 100.0f,
-		const FVector Axis0 = FVector::ForwardVector,
-		const FVector Axis1 = FVector::RightVector);
-
 	LEARNING_API FQuat Rotation(const uint32 Input);
 
 	LEARNING_API void IntArray(
@@ -144,6 +142,13 @@ namespace UE::Learning::Random
 		const float Mean = 0.0f,
 		const float Std = 1.0f);
 
+	LEARNING_API void ClippedGaussianArray(
+		TLearningArrayView<1, float> Output,
+		const uint32 State,
+		const float Mean = 0.0f,
+		const float Std = 1.0f,
+		const float Clip = 10.0f);
+
 	LEARNING_API void PlanarClippedGaussianArray(
 		TLearningArrayView<1, FVector> Output,
 		const uint32 State,
@@ -166,10 +171,26 @@ namespace UE::Learning::Random
 		const TLearningArrayView<1, const float> LogStd,
 		const float Scale);
 
+	LEARNING_API void DistributionIndependantNormalMasked(
+		TLearningArrayView<1, float> Output,
+		const uint32 State,
+		const TLearningArrayView<1, const float> Mean,
+		const TLearningArrayView<1, const float> LogStd,
+		const TLearningArrayView<1, const bool> Masked,
+		const TLearningArrayView<1, const float> MaskedValues,
+		const float Scale);
+
 	LEARNING_API void DistributionMultinoulli(
 		TLearningArrayView<1, float> Output,
 		const uint32 State,
 		const TLearningArrayView<1, const float> Logits,
+		const float Scale);
+
+	LEARNING_API void DistributionMultinoulliMasked(
+		TLearningArrayView<1, float> Output,
+		const uint32 State,
+		const TLearningArrayView<1, const float> Logits,
+		const TLearningArrayView<1, const bool> Masked,
 		const float Scale);
 
 	LEARNING_API void DistributionBernoulli(
@@ -177,6 +198,26 @@ namespace UE::Learning::Random
 		const uint32 State,
 		const TLearningArrayView<1, const float> Logits,
 		const float Scale);
+
+	LEARNING_API void DistributionBernoulliMasked(
+		TLearningArrayView<1, float> Output,
+		const uint32 State,
+		const TLearningArrayView<1, const float> Logits,
+		const TLearningArrayView<1, const bool> Masked,
+		const float Scale);
+
+	LEARNING_API void FrameInFrameSet(
+		int32& OutEntryIdx,
+		int32& OutFrameIdx,
+		const FFrameSet& FrameSet,
+		const uint32 State);
+
+	LEARNING_API void FrameInFrameRangeSet(
+		int32& OutEntryIdx,
+		int32& OutRangeIdx,
+		int32& OutRangeFrame,
+		const FFrameRangeSet& FrameRangeSet,
+		const uint32 State);
 
 	/////////////////////////////////////////////////////////
 	//
@@ -265,6 +306,13 @@ namespace UE::Learning::Random
 		uint32& State,
 		const float Mean = 0.0f,
 		const float Std = 1.0f);
+	
+	LEARNING_API void SampleClippedGaussianArray(
+		TLearningArrayView<1, float> Output,
+		uint32& State,
+		const float Mean = 0.0f,
+		const float Std = 1.0f,
+		const float Clip = 10.0f);
 
 	LEARNING_API void SamplePlanarClippedGaussianArray(
 		TLearningArrayView<1, FVector> Output,
@@ -288,10 +336,26 @@ namespace UE::Learning::Random
 		const TLearningArrayView<1, const float> LogStd,
 		const float Scale);
 
+	LEARNING_API void SampleDistributionIndependantNormalMasked(
+		TLearningArrayView<1, float> Output,
+		uint32& State,
+		const TLearningArrayView<1, const float> Mean,
+		const TLearningArrayView<1, const float> LogStd,
+		const TLearningArrayView<1, const bool> Masked,
+		const TLearningArrayView<1, const float> MaskedValues,
+		const float Scale);
+
 	LEARNING_API void SampleDistributionMultinoulli(
 		TLearningArrayView<1, float> Output,
 		uint32& State,
 		const TLearningArrayView<1, const float> Logits,
+		const float Scale);
+
+	LEARNING_API void SampleDistributionMultinoulliMasked(
+		TLearningArrayView<1, float> Output,
+		uint32& State,
+		const TLearningArrayView<1, const float> Logits,
+		const TLearningArrayView<1, const bool> Masked,
 		const float Scale);
 
 	LEARNING_API void SampleDistributionBernoulli(
@@ -299,4 +363,24 @@ namespace UE::Learning::Random
 		uint32& State,
 		const TLearningArrayView<1, const float> Logits,
 		const float Scale);
+
+	LEARNING_API void SampleDistributionBernoulliMasked(
+		TLearningArrayView<1, float> Output,
+		uint32& State,
+		const TLearningArrayView<1, const float> Logits,
+		const TLearningArrayView<1, const bool> Masked,
+		const float Scale);
+
+	LEARNING_API void SampleFrameInFrameSet(
+		int32& OutEntryIdx,
+		int32& OutFrameIdx,
+		uint32& State,
+		const FFrameSet& FrameSet);
+
+	LEARNING_API void SampleFrameInFrameRangeSet(
+		int32& OutEntryIdx,
+		int32& OutRangeIdx,
+		int32& OutRangeFrame,
+		uint32& State,
+		const FFrameRangeSet& FrameRangeSet);
 }

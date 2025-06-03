@@ -16,10 +16,13 @@
 #include "MuT/ASTOpConditional.h"
 #include "MuT/ASTOpParameter.h"
 #include "MuT/ASTOpSwitch.h"
+#include "MuT/ASTOpConstantColor.h"
+#include "MuT/ASTOpColorArithmetic.h"
+#include "MuT/ASTOpColorSampleImage.h"
+#include "MuT/ASTOpColorFromScalars.h"
 #include "MuT/CodeGenerator.h"
 #include "MuT/CodeGenerator_FirstPass.h"
 #include "MuT/ErrorLog.h"
-#include "MuT/ErrorLogPrivate.h"
 #include "MuT/Node.h"
 #include "MuT/NodeColour.h"
 #include "MuT/NodeColourArithmeticOperation.h"
@@ -32,7 +35,6 @@
 #include "MuT/NodeColourVariation.h"
 #include "MuT/NodeImage.h"
 #include "MuT/NodeImageProject.h"
-#include "MuT/NodeMeshGeometryOperation.h"
 #include "MuT/NodeMeshTable.h"
 #include "MuT/NodeRange.h"
 #include "MuT/NodeScalar.h"
@@ -58,11 +60,14 @@ namespace mu
 		FGeneratedCacheKey Key;
 		Key.Node = Untyped;
 		Key.Options = Options;
-		FGeneratedColorsMap::ValueType* it = GeneratedColors.Find(Key);
-		if (it)
 		{
-			Result = *it;
-			return;
+			UE::TUniqueLock Lock(GeneratedColors.Mutex);
+			FGeneratedColorsMap::ValueType* Found = GeneratedColors.Map.Find(Key);
+			if (Found)
+			{
+				Result = *Found;
+				return;
+			}
 		}
 
 		// Generate for each different type of node
@@ -112,7 +117,10 @@ namespace mu
 		}
 
 		// Cache the result
-		GeneratedColors.Add(Key, Result);
+		{
+			UE::TUniqueLock Lock(GeneratedColors.Mutex);
+			GeneratedColors.Map.Add(Key, Result);
+		}
 	}
 
 
@@ -121,14 +129,10 @@ namespace mu
 	{
 		const NodeColourConstant& node = *Typed;
 
-		Ptr<ASTOpFixed> op = new ASTOpFixed();
-		op->op.type = OP_TYPE::CO_CONSTANT;
-		op->op.args.ColourConstant.value[0] = node.Value.X;
-		op->op.args.ColourConstant.value[1] = node.Value.Y;
-		op->op.args.ColourConstant.value[2] = node.Value.Z;
-		op->op.args.ColourConstant.value[3] = node.Value.W;
+		Ptr<ASTOpConstantColor> Op = new ASTOpConstantColor;
+		Op->Value = node.Value;
 
-		result.op = op;
+		result.op = Op;
 	}
 
 
@@ -139,41 +143,48 @@ namespace mu
 
 		Ptr<ASTOpParameter> op;
 
-		Ptr<ASTOpParameter>* it = FirstPass.ParameterNodes.Find(Typed);
-
-		if (!it)
+		Ptr<ASTOpParameter>* Found = nullptr;
 		{
-			FParameterDesc param;
-			param.m_name = node.Name;
-			const TCHAR* CStr = ToCStr(node.Uid);
-			param.m_uid.ImportTextItem(CStr, 0, nullptr, nullptr);
-			param.m_type = PARAMETER_TYPE::T_COLOUR;
+			UE::TUniqueLock Lock(FirstPass.ParameterNodes.Mutex);
 
-			ParamColorType Value;
-			Value[0] =  node.DefaultValue[0];
-			Value[1] = node.DefaultValue[1];
-			Value[2] = node.DefaultValue[2];
-			Value[3] = node.DefaultValue[3];
+			Found = FirstPass.ParameterNodes.GenericParametersCache.Find(Typed);
+			if (!Found)
+			{
+				FParameterDesc param;
+				param.Name = node.Name;
+				bool bParseOk = FGuid::Parse(node.Uid, param.UID);
+				check(bParseOk);
+				param.Type = EParameterType::Color;
 
-			param.m_defaultValue.Set<ParamColorType>(Value);
-			
-			op = new ASTOpParameter();
-			op->type = OP_TYPE::CO_PARAMETER;
-			op->parameter = param;
+				FParamColorType Value;
+				Value[0] = node.DefaultValue[0];
+				Value[1] = node.DefaultValue[1];
+				Value[2] = node.DefaultValue[2];
+				Value[3] = node.DefaultValue[3];
 
+				param.DefaultValue.Set<FParamColorType>(Value);
+
+				op = new ASTOpParameter();
+				op->Type = EOpType::CO_PARAMETER;
+				op->Parameter = param;
+
+				FirstPass.ParameterNodes.GenericParametersCache.Add(Typed, op);
+			}
+			else
+			{
+				op = *Found;
+			}
+		}
+
+		if (!Found)
+		{
 			// Generate the code for the ranges
 			for (int32 a = 0; a < node.Ranges.Num(); ++a)
 			{
 				FRangeGenerationResult rangeResult;
 				GenerateRange(rangeResult, Options, node.Ranges[a]);
-				op->ranges.Emplace(op.get(), rangeResult.sizeOp, rangeResult.rangeName, rangeResult.rangeUID);
+				op->Ranges.Emplace(op.get(), rangeResult.sizeOp, rangeResult.rangeName, rangeResult.rangeUID);
 			}
-
-			FirstPass.ParameterNodes.Add(Typed, op);
-		}
-		else
-		{
-			op = *it;
 		}
 
 		result.op = op;
@@ -196,33 +207,37 @@ namespace mu
 		}
 
 		Ptr<ASTOpSwitch> op = new ASTOpSwitch();
-		op->type = OP_TYPE::CO_SWITCH;
+		op->Type = EOpType::CO_SWITCH;
 
 		// Variable value
 		if (node.Parameter)
 		{
-			op->variable = Generate_Generic(node.Parameter.get(), Options);
+			FScalarGenerationResult ParamResult;
+			GenerateScalar(ParamResult, Options, node.Parameter.get());
+			op->Variable = ParamResult.op;
 		}
 		else
 		{
 			// This argument is required
-			op->variable = GenerateMissingScalarCode(TEXT("Switch variable"), 0.0f, Typed->GetMessageContext());
+			op->Variable = GenerateMissingScalarCode(TEXT("Switch variable"), 0.0f, Typed->GetMessageContext());
 		}
 
 		// Options
-		for (int32 t = 0; t < node.Options.Num(); ++t)
+		for (int32 OptionIndex = 0; OptionIndex < node.Options.Num(); ++OptionIndex)
 		{
 			Ptr<ASTOp> branch;
-			if (node.Options[t])
+			if (node.Options[OptionIndex])
 			{
-				branch = Generate_Generic(node.Options[t].get(), Options);
+				FColorGenerationResult ParamResult;
+				GenerateColor(ParamResult, Options, node.Options[OptionIndex].get());
+				branch = ParamResult.op;
 			}
 			else
 			{
 				// This argument is required
 				branch = GenerateMissingColourCode(TEXT("Switch option"), Typed->GetMessageContext());
 			}
-			op->cases.Emplace((int16)t, op, branch);
+			op->Cases.Emplace((int16)OptionIndex, op, branch);
 		}
 
 		result.op = op;
@@ -260,7 +275,7 @@ namespace mu
 			if (tagIndex < 0)
 			{
 				FString Msg = FString::Printf(TEXT("Unknown tag found in color variation [%s]."), *tag);
-				ErrorLog->GetPrivate()->Add(Msg, ELMT_WARNING, Typed->GetMessageContext());
+				ErrorLog->Add(Msg, ELMT_WARNING, Typed->GetMessageContext());
 				continue;
 			}
 
@@ -279,7 +294,7 @@ namespace mu
 
 
 			Ptr<ASTOpConditional> conditional = new ASTOpConditional;
-			conditional->type = OP_TYPE::CO_CONDITIONAL;
+			conditional->type = EOpType::CO_CONDITIONAL;
 			conditional->no = currentOp;
 			conditional->yes = variationOp;
 			conditional->condition = FirstPass.Tags[tagIndex].GenericCondition;
@@ -297,12 +312,12 @@ namespace mu
 		const NodeColourSampleImage& node = *Typed;
 
 		// Generate the code
-		Ptr<ASTOpFixed> op = new ASTOpFixed();
-		op->op.type = OP_TYPE::CO_SAMPLEIMAGE;
+		Ptr<ASTOpColorSampleImage> op = new ASTOpColorSampleImage();
 
 		// Source image
 		int32 ComponentId = -1; // TODO.
-		FImageGenerationOptions ImageOptions(ComponentId);
+		int32 LODIndex = 0; // TODO.
+		FImageGenerationOptions ImageOptions(ComponentId, LODIndex);
 		ImageOptions.State = Options.State;
 		ImageOptions.ActiveTags = Options.ActiveTags;
 
@@ -317,10 +332,10 @@ namespace mu
 		else
 		{
 			// This argument is required
-			base = GenerateMissingImageCode(TEXT("Sample image"), EImageFormat::IF_RGB_UBYTE, Typed->GetMessageContext(), ImageOptions);
+			base = GenerateMissingImageCode(TEXT("Sample image"), EImageFormat::RGB_UByte, Typed->GetMessageContext(), ImageOptions);
 		}
-		base = GenerateImageFormat(base, EImageFormat::IF_RGB_UBYTE);
-		op->SetChild(op->op.args.ColourSampleImage.image, base);
+		base = GenerateImageFormat(base, EImageFormat::RGB_UByte);
+		op->Image = base;
 
 		FScalarGenerationResult ChildResult;
 
@@ -328,15 +343,15 @@ namespace mu
 		if (NodeScalar* pX = node.X.get())
 		{
 			GenerateScalar(ChildResult, Options, pX);
-			op->SetChild(op->op.args.ColourSampleImage.x, ChildResult.op);
+			op->X = ChildResult.op;
 		}
 		else
 		{
 			// Set a constant 0.5 value
-			NodeScalarConstantPtr pNode = new NodeScalarConstant();
-			pNode->SetValue(0.5f);
-			GenerateScalar(ChildResult, Options, pNode);
-			op->SetChild(op->op.args.ColourSampleImage.x, ChildResult.op);
+			Ptr<NodeScalarConstant> Node = new NodeScalarConstant();
+			Node->Value = 0.5f;
+			GenerateScalar(ChildResult, Options, Node);
+			op->X = ChildResult.op;
 		}
 
 
@@ -344,19 +359,19 @@ namespace mu
 		if (NodeScalar* pY = node.Y.get())
 		{
 			GenerateScalar(ChildResult, Options, pY);
-			op->SetChild(op->op.args.ColourSampleImage.y, ChildResult.op);
+			op->Y = ChildResult.op;
 		}
 		else
 		{
 			// Set a constant 0.5 value
-			NodeScalarConstantPtr pNode = new NodeScalarConstant();
-			pNode->SetValue(0.5f);
-			GenerateScalar(ChildResult, Options, pNode);
-			op->SetChild(op->op.args.ColourSampleImage.y, ChildResult.op);
+			Ptr<NodeScalarConstant> Node = new NodeScalarConstant();
+			Node->Value = 0.5f;
+			GenerateScalar(ChildResult, Options, Node);
+			op->Y = ChildResult.op;
 		}
 
 		// TODO
-		op->op.args.ColourSampleImage.filter = 0;
+		op->Filter = 0;
 
 		result.op = op;
 	}
@@ -367,8 +382,7 @@ namespace mu
 	{
 		const NodeColourFromScalars& node = *Typed;
 
-		Ptr<ASTOpFixed> op = new ASTOpFixed();
-		op->op.type = OP_TYPE::CO_FROMSCALARS;
+		Ptr<ASTOpColorFromScalars> op = new ASTOpColorFromScalars();
 
 		FScalarGenerationResult ChildResult;
 
@@ -376,56 +390,56 @@ namespace mu
 		if (NodeScalar* pX = node.X.get())
 		{
 			GenerateScalar(ChildResult, Options, pX);
-			op->SetChild(op->op.args.ColourFromScalars.v[0], ChildResult.op );
+			op->V[0] = ChildResult.op;
 		}
 		else
 		{
-			NodeScalarConstantPtr pNode = new NodeScalarConstant();
-			pNode->SetValue(1.0f);
-			GenerateScalar(ChildResult, Options, pNode);
-			op->SetChild(op->op.args.ColourFromScalars.v[0], ChildResult.op);
+			Ptr<NodeScalarConstant> Node = new NodeScalarConstant();
+			Node->Value  = 1.0f;
+			GenerateScalar(ChildResult, Options, Node);
+			op->V[0] = ChildResult.op;
 		}
 
 		// Y
 		if (NodeScalar* pY = node.Y.get())
 		{
 			GenerateScalar(ChildResult, Options, pY);
-			op->SetChild(op->op.args.ColourFromScalars.v[1], ChildResult.op);
+			op->V[1] = ChildResult.op;
 		}
 		else
 		{
-			NodeScalarConstantPtr pNode = new NodeScalarConstant();
-			pNode->SetValue(1.0f);
-			GenerateScalar(ChildResult, Options, pNode);
-			op->SetChild(op->op.args.ColourFromScalars.v[1], ChildResult.op);
+			Ptr<NodeScalarConstant> Node = new NodeScalarConstant();
+			Node->Value = 1.0f;
+			GenerateScalar(ChildResult, Options, Node);
+			op->V[1] = ChildResult.op;
 		}
 
 		// Z
 		if (NodeScalar* pZ = node.Z.get())
 		{
 			GenerateScalar(ChildResult, Options, pZ);
-			op->SetChild(op->op.args.ColourFromScalars.v[2], ChildResult.op);
+			op->V[2] = ChildResult.op;
 		}
 		else
 		{
-			NodeScalarConstantPtr pNode = new NodeScalarConstant();
-			pNode->SetValue(1.0f);
-			GenerateScalar(ChildResult, Options, pNode);
-			op->SetChild(op->op.args.ColourFromScalars.v[2], ChildResult.op);
+			Ptr<NodeScalarConstant> Node = new NodeScalarConstant();
+			Node->Value = 1.0f;
+			GenerateScalar(ChildResult, Options, Node);
+			op->V[2] = ChildResult.op;
 		}
 
 		// W
 		if (NodeScalar* pW = node.W.get())
 		{
 			GenerateScalar(ChildResult, Options, pW);
-			op->SetChild(op->op.args.ColourFromScalars.v[3], ChildResult.op);
+			op->V[3] = ChildResult.op;
 		}
 		else
 		{
-			NodeScalarConstantPtr pNode = new NodeScalarConstant();
-			pNode->SetValue(1.0f);
-			GenerateScalar(ChildResult, Options, pNode);
-			op->SetChild(op->op.args.ColourFromScalars.v[3], ChildResult.op);
+			Ptr<NodeScalarConstant> Node = new NodeScalarConstant();
+			Node->Value = 1.0f;
+			GenerateScalar(ChildResult, Options, Node);
+			op->V[3] = ChildResult.op;
 		}
 
 		result.op = op;
@@ -437,18 +451,17 @@ namespace mu
 	{
 		const NodeColourArithmeticOperation& node = *Typed;
 
-		Ptr<ASTOpFixed> op = new ASTOpFixed();
-		op->op.type = OP_TYPE::CO_ARITHMETIC;
+		Ptr<ASTOpColorArithmetic> op = new ASTOpColorArithmetic;
 
 		switch (node.Operation)
 		{
-		case NodeColourArithmeticOperation::EOperation::Add: op->op.args.ColourArithmetic.operation = OP::ArithmeticArgs::ADD; break;
-		case NodeColourArithmeticOperation::EOperation::Subtract: op->op.args.ColourArithmetic.operation = OP::ArithmeticArgs::SUBTRACT; break;
-		case NodeColourArithmeticOperation::EOperation::Multiply: op->op.args.ColourArithmetic.operation = OP::ArithmeticArgs::MULTIPLY; break;
-		case NodeColourArithmeticOperation::EOperation::Divide: op->op.args.ColourArithmetic.operation = OP::ArithmeticArgs::DIVIDE; break;
+		case NodeColourArithmeticOperation::EOperation::Add: op->Operation = OP::ArithmeticArgs::ADD; break;
+		case NodeColourArithmeticOperation::EOperation::Subtract: op->Operation = OP::ArithmeticArgs::SUBTRACT; break;
+		case NodeColourArithmeticOperation::EOperation::Multiply: op->Operation = OP::ArithmeticArgs::MULTIPLY; break;
+		case NodeColourArithmeticOperation::EOperation::Divide: op->Operation = OP::ArithmeticArgs::DIVIDE; break;
 		default:
 			checkf(false, TEXT("Unknown arithmetic operation."));
-			op->op.args.ColourArithmetic.operation = OP::ArithmeticArgs::NONE;
+			op->Operation = OP::ArithmeticArgs::NONE;
 			break;
 		}
 
@@ -458,24 +471,22 @@ namespace mu
 		if (NodeColour* pA = node.A.get())
 		{
 			GenerateColor(ChildResult, Options, pA );
-			op->SetChild(op->op.args.ColourArithmetic.a, ChildResult.op);
+			op->A = ChildResult.op;
 		}
 		else
 		{
-			op->SetChild(op->op.args.ColourArithmetic.a,
-				CodeGenerator::GenerateMissingColourCode(TEXT("ColourArithmetic A"), Typed->GetMessageContext()));
+			op->A = GenerateMissingColourCode(TEXT("ColourArithmetic A"), Typed->GetMessageContext());
 		}
 
 		// B
 		if (NodeColour* pB = node.B.get())
 		{
 			GenerateColor(ChildResult, Options, pB);
-			op->SetChild(op->op.args.ColourArithmetic.b, ChildResult.op);
+			op->B = ChildResult.op;
 		}
 		else
 		{
-			op->SetChild(op->op.args.ColourArithmetic.b,
-				CodeGenerator::GenerateMissingColourCode(TEXT("ColourArithmetic B"), Typed->GetMessageContext()));
+			op->B = GenerateMissingColourCode(TEXT("ColourArithmetic B"), Typed->GetMessageContext());
 		}
 
 		result.op = op;
@@ -487,11 +498,18 @@ namespace mu
 	{
 		const NodeColourTable& node = *Typed;
 
-		result.op = GenerateTableSwitch<NodeColourTable, ETableColumnType::Color, OP_TYPE::CO_SWITCH>(node,
-			[this, &Options](const NodeColourTable& node, int32 colIndex, int32 row, mu::ErrorLog* pErrorLog)
+		result.op = GenerateTableSwitch<NodeColourTable, ETableColumnType::Color, EOpType::CO_SWITCH>(node,
+			[this, &Options](const NodeColourTable& node, int32 colIndex, int32 row, FErrorLog*)
 			{
 				Ptr<NodeColourConstant> CellData = new NodeColourConstant();
 				FVector4f Colour = node.Table->GetPrivate()->Rows[row].Values[colIndex].Color;
+
+				// Break the NaN codification for colors that will end up generating an image
+				if (Options.bIsImage && FMath::IsNaN(node.Table->GetPrivate()->Rows[row].Values[colIndex].Color[0]))
+				{
+					Colour = FVector4f(0.0f, 0.0f, 0.0f, 1.0f);
+				}
+
 				CellData->Value = Colour;
 				FColorGenerationResult BranchResults;
 				GenerateColor(BranchResults, Options, CellData );
@@ -501,11 +519,11 @@ namespace mu
 
 
 	//---------------------------------------------------------------------------------------------
-	mu::Ptr<ASTOp> CodeGenerator::GenerateMissingColourCode(const TCHAR* strWhere, const void* errorContext)
+	mu::Ptr<ASTOp> CodeGenerator::GenerateMissingColourCode(const TCHAR* StrWhere, const void* ErrorContext)
 	{
 		// Log a warning
-		FString Msg = FString::Printf(TEXT("Required connection not found: %s"), strWhere);
-		ErrorLog->GetPrivate()->Add(Msg, ELMT_ERROR, errorContext);
+		FString Msg = FString::Printf(TEXT("Required connection not found: %s"), StrWhere);
+		ErrorLog->Add(Msg, ELMT_ERROR, ErrorContext);
 
 		// Create a constant colour node
 		Ptr<NodeColourConstant> pNode = new NodeColourConstant();

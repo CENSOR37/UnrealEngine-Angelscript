@@ -27,28 +27,28 @@ struct FQueryTest_ParallelForBasic : FEntityTestBase
 		TArray<FMassEntityHandle> CreatedEntities;
 		EntityManager->BatchCreateEntities(FloatsArchetype, NumEntitiesToCreate, CreatedEntities);
 
-		FMassEntityQuery Query;
+		FMassEntityQuery Query(EntityManager);
 		Query.AddRequirement<FTestFragment_Float>(EMassFragmentAccess::ReadWrite);
 
 		std::atomic<int32> EntitiesProcessed = 0;
-		std::atomic<int32> ConcurrentAcces = 0;
+		std::atomic<int32> ConcurrentAccess = 0;
 		FCriticalSection ParallelDetectionCS;
 
 		FMassExecutionContext Context = EntityManager->CreateExecutionContext(/*DeltaSeconds=*/0.f);
-		Query.ParallelForEachEntityChunk(*EntityManager, Context, [&ParallelDetectionCS, &EntitiesProcessed, &ConcurrentAcces](FMassExecutionContext& Context)
+		Query.ParallelForEachEntityChunk(Context, [&ParallelDetectionCS, &EntitiesProcessed, &ConcurrentAccess](FMassExecutionContext& Context)
 			{
 				EntitiesProcessed += Context.GetNumEntities();
 
 				if (ParallelDetectionCS.TryLock() == false)
 				{
-					++ConcurrentAcces;
+					++ConcurrentAccess;
 					return;
 				}
 				FPlatformProcess::Sleep(0.01f);
-			}, FMassEntityQuery::ForceParallelExecution);
+			}, FMassEntityQuery::EParallelExecutionFlags::Force);
 		
 		AITEST_EQUAL("All created entites should have been processed at this point", EntitiesProcessed.load(), NumEntitiesToCreate);
-		AITEST_TRUE("Some work is expected to be executed in parallel", ConcurrentAcces.load() > 0);
+		AITEST_TRUE("Some work is expected to be executed in parallel", ConcurrentAccess.load() > 0);
 
 		return true;
 	}
@@ -80,33 +80,33 @@ struct FQueryTest_ParallelForCollection : FEntityTestBase
 		const FMassArchetypeEntityCollection EntityCollection(FloatsArchetype, EntitiesToProcess, FMassArchetypeEntityCollection::NoDuplicates);
 		const int32 NumJobs = EntityCollection.GetRanges().Num();
 
-		FMassEntityQuery Query;
+		FMassEntityQuery Query(EntityManager);
 		Query.AddRequirement<FTestFragment_Float>(EMassFragmentAccess::ReadWrite);
 
 		std::atomic<int32> EntitiesProcessed = 0;
-		std::atomic<int32> ConcurrentAcces = 0;
+		std::atomic<int32> ConcurrentAccess = 0;
 		std::atomic<int32> JobsExecuted = 0;
 		FCriticalSection ParallelDetectionCS;
 
 		FMassExecutionContext Context = EntityManager->CreateExecutionContext(/*DeltaSeconds=*/0.f);
 		Context.SetEntityCollection(EntityCollection);
 
-		Query.ParallelForEachEntityChunk(*EntityManager, Context, [&JobsExecuted, &ParallelDetectionCS, &EntitiesProcessed, &ConcurrentAcces](FMassExecutionContext& Context)
+		Query.ParallelForEachEntityChunk(Context, [&JobsExecuted, &ParallelDetectionCS, &EntitiesProcessed, &ConcurrentAccess](FMassExecutionContext& Context)
 			{
 				++JobsExecuted;
 				EntitiesProcessed += Context.GetNumEntities();
 
 				if (ParallelDetectionCS.TryLock() == false)
 				{
-					++ConcurrentAcces;
+					++ConcurrentAccess;
 					return;
 				}
 				FPlatformProcess::Sleep(0.01f);
-			}, FMassEntityQuery::ForceParallelExecution);
+			}, FMassEntityQuery::EParallelExecutionFlags::Force);
 
 		AITEST_EQUAL("All entities passed for processing should have been counted", EntitiesProcessed.load(), EntitiesToProcess.Num());
 		AITEST_EQUAL("The number of jobs should match expectations", NumJobs, JobsExecuted.load());
-		AITEST_TRUE("Some work is expected to be executed in parallel", ConcurrentAcces.load() > 0);
+		AITEST_TRUE("Some work is expected to be executed in parallel", ConcurrentAccess.load() > 0);
 
 		return true;
 	}
@@ -128,7 +128,7 @@ struct FQueryTest_ParallelCommands : FEntityTestBase
 		TArray<FMassEntityHandle> CreatedEntities;
 		EntityManager->BatchCreateEntities(FloatsArchetype, NumEntitiesToCreate, CreatedEntities);
 
-		FMassEntityQuery Query;
+		FMassEntityQuery Query(EntityManager);
 		Query.AddRequirement<FTestFragment_Float>(EMassFragmentAccess::ReadWrite);
 		Query.SetParallelCommandBufferEnabled(true);
 
@@ -136,10 +136,10 @@ struct FQueryTest_ParallelCommands : FEntityTestBase
 		AITEST_EQUAL("Target archetype should only contain freshly created entities", OriginalEntityCount, NumEntitiesToCreate);
 
 		FMassExecutionContext Context = EntityManager->CreateExecutionContext(/*DeltaSeconds=*/0.f);
-		Query.ParallelForEachEntityChunk(*EntityManager, Context, [](FMassExecutionContext& Context)
+		Query.ParallelForEachEntityChunk(Context, [](FMassExecutionContext& Context)
 			{
 				Context.Defer().PushCommand<FMassCommandAddTags<FTestFragment_Tag>>(Context.GetEntities());
-			}, FMassEntityQuery::ForceParallelExecution);
+			}, FMassEntityQuery::EParallelExecutionFlags::Force);
 
 		const int32 OriginalArchetypeCountAfterMove = EntityManager->DebugGetArchetypeEntitiesCount(FloatsArchetype);
 		AITEST_EQUAL("Target archetype should be empty after the move", OriginalArchetypeCountAfterMove, 0);

@@ -45,6 +45,11 @@ namespace UE::ConcertSyncClient::Replication
 	
 	void FClientReplicationDataCollector::AddReplicatedObjectStreams(const FSoftObjectPath& Object, TArrayView<const FGuid> AddedStreams)
 	{
+		if (AddedStreams.IsEmpty())
+		{
+			return;
+		}
+		
 		TArray<FObjectInfo>& ReplicatedObjectInfo = ObjectsToReplicate.FindOrAdd(Object);
 		const bool bIsNewReplicatedObject = ReplicatedObjectInfo.IsEmpty();
 		
@@ -140,19 +145,6 @@ namespace UE::ConcertSyncClient::Replication
 		ObjectsToReplicate.Reset();
 	}
 
-	void FClientReplicationDataCollector::ForEachOwnedObject(
-		TFunctionRef<EBreakBehavior(const FSoftObjectPath&)> Callback
-		) const
-	{
-		for (const TPair<FSoftObjectPath, TArray<FObjectInfo>>& Pair : ObjectsToReplicate)
-		{
-			if (Callback(Pair.Key) == EBreakBehavior::Break)
-			{
-				break;
-			}
-		}
-	}
-
 	void FClientReplicationDataCollector::AppendOwningStreamsForObject(
 		const FSoftObjectPath& ObjectPath,
 		TSet<FGuid>& Paths
@@ -165,6 +157,30 @@ namespace UE::ConcertSyncClient::Replication
 				return ObjectInfo.StreamId;
 			});
 		}
+	}
+
+	bool FClientReplicationDataCollector::OwnsObjectInStream(const FSoftObjectPath& ObjectPath, const FGuid& StreamId) const
+	{
+		const TArray<FObjectInfo>* ObjectInfo = ObjectsToReplicate.Find(ObjectPath);
+		return ObjectInfo && ObjectInfo->ContainsByPredicate([&StreamId](const FObjectInfo& ObjectInfo){ return ObjectInfo.StreamId == StreamId; });
+	}
+
+	bool FClientReplicationDataCollector::OwnsObjectInAnyStream(const FSoftObjectPath& ObjectPath) const
+	{
+		return ObjectsToReplicate.Contains(ObjectPath);
+	}
+
+	TArray<FGuid> FClientReplicationDataCollector::GetStreamsOwningObject(const FSoftObjectPath& ObjectPath) const
+	{
+		const TArray<FObjectInfo>* ObjectInfo = ObjectsToReplicate.Find(ObjectPath);
+		if (!ObjectInfo)
+		{
+			return {};
+		}
+
+		TArray<FGuid> Result;
+		Algo::Transform(*ObjectInfo, Result, [](const FObjectInfo& ObjectInfo){ return ObjectInfo.StreamId; });
+		return Result;
 	}
 
 	void FClientReplicationDataCollector::ForEachPendingObject(TFunctionRef<void(const ConcertSyncCore::FPendingObjectReplicationInfo&)> ProcessItemFunc) const

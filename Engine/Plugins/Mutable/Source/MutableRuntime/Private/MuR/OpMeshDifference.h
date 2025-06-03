@@ -12,7 +12,7 @@ namespace mu
 	//! Create a diff from the mesh vertices. The meshes must have the same amount of vertices.
 	//! If the channel list is empty all the channels will be compared.
 	//---------------------------------------------------------------------------------------------
-    inline void MeshDifference( Mesh* Result, const Mesh* pBase, const Mesh* pTarget,
+    inline void MeshDifference( FMesh* Result, const FMesh* pBase, const FMesh* pTarget,
                                    int32 numChannels,
                                    const EMeshBufferSemantic* semantics,
                                    const int32* semanticIndices,
@@ -54,15 +54,15 @@ namespace mu
 			{
 				for ( int32 c=0; c<pBase->GetVertexBuffers().GetBufferChannelCount(vb); ++c )
 				{
-					EMeshBufferSemantic sem = MBS_NONE;
+					EMeshBufferSemantic sem = EMeshBufferSemantic::None;
 					int32 semIndex = 0;
 					pBase->GetVertexBuffers().GetChannel( vb, c, &sem, &semIndex, nullptr, nullptr, nullptr );			
-					if ( sem != MBS_VERTEXINDEX &&
-					     sem != MBS_BONEINDICES &&
-					     sem != MBS_BONEWEIGHTS &&
-					     sem != MBS_LAYOUTBLOCK &&
-					     sem != MBS_OTHER && 
-					     ( !ignoreTexCoords || sem!=MBS_TEXCOORDS ) )
+					if ( sem != EMeshBufferSemantic::VertexIndex &&
+					     sem != EMeshBufferSemantic::BoneIndices &&
+					     sem != EMeshBufferSemantic::BoneWeights &&
+					     sem != EMeshBufferSemantic::LayoutBlock &&
+					     sem != EMeshBufferSemantic::Other && 
+					     ( !ignoreTexCoords || sem!=EMeshBufferSemantic::TexCoords ) )
 					{
 						allSemantics.Add( sem );
 						allSemanticIndices.Add( semIndex );
@@ -77,13 +77,12 @@ namespace mu
 
 
 		// Make a delta of every vertex
-		// TODO: Not always 4 components
 		// TODO: Not always floats
 		int32 differentVertexCount = 0;
 		TArray<bool> isVertexDifferent;
 		isVertexDifferent.SetNumZeroed(VertexCount);
-		TArray< FVector4f > deltas;
-		deltas.SetNum(VertexCount * numChannels);
+		TArray< FVector3f > deltas;
+		deltas.SetNumZeroed(VertexCount * numChannels);
 
 		for ( int32 c=0; c<numChannels; ++c )
 		{
@@ -95,12 +94,12 @@ namespace mu
 
 			for ( int32 v=0; v<VertexCount; ++v )
 			{
-				FVector4f base = baseIt.GetAsVec4f();
-				FVector4f target = targetIt.GetAsVec4f();
-				FVector4f delta = target-base;
+				FVector3f base = baseIt.GetAsVec3f();
+				FVector3f target = targetIt.GetAsVec3f();
+				FVector3f delta = target-base;
 				deltas[ v*numChannels+c ] = delta;		
 
-				if (!delta.Equals(FVector4f(0,0,0,0),UE_SMALL_NUMBER))
+				if (!delta.Equals(FVector3f(0,0,0),UE_SMALL_NUMBER))
 				{
 					if ( !isVertexDifferent[v] )
 					{
@@ -113,7 +112,7 @@ namespace mu
 				++baseIt;		
 				++targetIt;		
 			}
-		}
+		} 
 
 
 		// Create the morph mesh
@@ -133,29 +132,29 @@ namespace mu
 			{
 				semantic.Add(semantics[c]);
 				semanticIndex.Add(semanticIndices[c]);
-				format.Add(MBF_FLOAT32);
-				components.Add(4);
+				format.Add(EMeshBufferFormat::Float32);
+				components.Add(3);
 				offsets.Add(ElementSize);
-				ElementSize += 4 * sizeof(float);
+				ElementSize += 3 * sizeof(float);
 			}
 
 			int32 BufferIndex = 0;
 			Result->GetVertexBuffers().SetBuffer(BufferIndex, ElementSize, semantic.Num(), semantic.GetData(), semanticIndex.GetData(), format.GetData(), components.GetData(), offsets.GetData());
 
 			// The second buffer will contain the ids of the vertices to morph.
-			semantic = { MBS_VERTEXINDEX };
+			semantic = { EMeshBufferSemantic::VertexIndex };
 			semanticIndex = { 0 };
 			components = { 1 };
 			offsets = { 0 };
 			bool bGenerateRelativeIds = !pBase->AreVertexIdsExplicit();
 			if (bGenerateRelativeIds)
 			{
-				format = { MBF_UINT32 };
+				format = { EMeshBufferFormat::UInt32 };
 				ElementSize = sizeof(uint32);
 			}
 			else
 			{
-				format = { MBF_UINT64 };
+				format = { EMeshBufferFormat::UInt64 };
 				ElementSize = sizeof(uint64);
 			}
 
@@ -192,7 +191,7 @@ namespace mu
 					// all channels
 					for ( int32 c=0; c<numChannels; ++c )
 					{
-						constexpr int32 ChannelSizeBytes = 16;
+						constexpr int32 ChannelSizeBytes = 3*sizeof(float);
 						FMemory::Memcpy(ResultData, &deltas[v * numChannels + c], ChannelSizeBytes);
 						ResultData += ChannelSizeBytes;
 					}

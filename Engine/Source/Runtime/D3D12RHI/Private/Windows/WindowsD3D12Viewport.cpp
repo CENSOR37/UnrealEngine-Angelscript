@@ -232,6 +232,7 @@ void FD3D12Viewport::ConditionalResetSwapChain(bool bIgnoreFocus)
 	}
 }
 
+#if D3D12RHI_USE_DUMMY_BACKBUFFER
 /**
 * Create the dummy back buffer textures - They don't have actual D3D resource but are used to always reference the current back buffer index on the RHI thread
 */
@@ -250,6 +251,7 @@ FD3D12Texture* FD3D12Viewport::CreateDummyBackBufferTextures(FD3D12Adapter* InAd
 		});
 	return Result;
 }
+#endif
 
 void FD3D12Viewport::ResizeInternal()
 {
@@ -302,12 +304,10 @@ void FD3D12Viewport::ResizeInternal()
 	{
 		if (SwapChain1)
 		{
-			auto Lambda = [this, SwapChainFlags]() -> FString
+			VERIFYD3D12RESULT_LAMBDA(SwapChain1->ResizeBuffers(NumBackBuffers, SizeX, SizeY, UE::DXGIUtilities::GetSwapChainFormat(PixelFormat), SwapChainFlags), Adapter->GetD3DDevice(), [this]
 			{
-				return FString::Printf(TEXT("Num=%d, Size=(%d,%d), PF=%d, DXGIFormat=0x%x, Flags=0x%x"), NumBackBuffers, SizeX, SizeY, (int32)PixelFormat, (int32)UE::DXGIUtilities::GetSwapChainFormat(PixelFormat), SwapChainFlags);
-			};
-
-			VERIFYD3D12RESULT_LAMBDA(SwapChain1->ResizeBuffers(NumBackBuffers, SizeX, SizeY, UE::DXGIUtilities::GetSwapChainFormat(PixelFormat), SwapChainFlags), Adapter->GetD3DDevice(), Lambda);
+				return GetStateString();
+			});
 		}
 
 		FD3D12Device* Device = Adapter->GetDevice(0);
@@ -318,14 +318,22 @@ void FD3D12Viewport::ResizeInternal()
 		}
 	}
 
-	SetBackBufferIndex_RHIThread(0);
+	uint32 CurrentBackBufferIndex = 0;
+
+#if DXGI_MAX_SWAPCHAIN_INTERFACE >= 3
+	if (SwapChain3)
+	{
+		CurrentBackBufferIndex = SwapChain3->GetCurrentBackBufferIndex();
+	}
+#endif
+
+	SetBackBufferIndex_RHIThread(CurrentBackBufferIndex);
 
 #if D3D12RHI_USE_DUMMY_BACKBUFFER
 	// Create dummy back buffer which always reference to the actual RHI thread back buffer - can't be bound directly to D3D12
 	DummyBackBuffer_RenderThread = CreateDummyBackBufferTextures(Adapter, PixelFormat, SizeX, SizeY);
 #else
-	static_assert(false, "D3D12RHI_USE_DUMMY_BACKBUFFER==0 has not been tested for viewports");
-	SetBackBufferIndex_RenderThread(0);
+	SetBackBufferIndex_RenderThread(CurrentBackBufferIndex);
 #endif
 }
 

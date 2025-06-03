@@ -2,8 +2,8 @@
 
 #include "Core/CameraSystemEvaluator.h"
 
-#include "Algo/Transform.h"
 #include "Camera/CameraTypes.h"
+#include "Core/BuiltInCameraVariables.h"
 #include "Core/CameraDirectorEvaluator.h"
 #include "Core/CameraEvaluationContext.h"
 #include "Core/CameraEvaluationService.h"
@@ -15,7 +15,12 @@
 #include "Debug/CameraSystemTrace.h"
 #include "Debug/RootCameraDebugBlock.h"
 #include "GameplayCamerasSettings.h"
-#include "Services/AutoResetCameraVariableService.h"
+#include "Math/ColorList.h"
+#include "Serialization/MemoryReader.h"
+#include "Serialization/MemoryWriter.h"
+#include "Services/CameraModifierService.h"
+#include "Services/CameraParameterSetterService.h"
+#include "Services/CameraShakeService.h"
 #include "Services/OrientationInitializationService.h"
 #include "UObject/Package.h"
 #include "UObject/UObjectGlobals.h"
@@ -31,6 +36,7 @@ void FCameraSystemEvaluationResult::Reset()
 {
 	CameraPose.ClearAllChangedFlags();
 	VariableTable.ClearAllWrittenThisFrameFlags();
+	ContextDataTable.ClearAllWrittenThisFrameFlags();
 	bIsCameraCut = false;
 	bIsValid = false;
 }
@@ -43,6 +49,8 @@ void FCameraSystemEvaluationResult::Reset(const FCameraNodeEvaluationResult& Nod
 	CameraPose = NodeResult.CameraPose;
 
 	VariableTable.OverrideAll(NodeResult.VariableTable);
+	ContextDataTable.OverrideAll(NodeResult.ContextDataTable);
+	PostProcessSettings.OverrideAll(NodeResult.PostProcessSettings);
 
 	bIsCameraCut = NodeResult.bIsCameraCut;
 	bIsValid = true;
@@ -68,6 +76,8 @@ void FCameraSystemEvaluator::Initialize(const FCameraSystemEvaluatorCreateParams
 	}
 	WeakOwner = Owner;
 
+	Role = Params.Role;
+
 	if (Params.RootNodeFactory)
 	{
 		RootNode = Params.RootNodeFactory();
@@ -83,6 +93,13 @@ void FCameraSystemEvaluator::Initialize(const FCameraSystemEvaluatorCreateParams
 	BuildParams.RootCameraNode = RootNode;
 	RootEvaluator = static_cast<FRootCameraNodeEvaluator*>(RootEvaluatorStorage.BuildEvaluatorTree(BuildParams));
 
+	RegisterEvaluationService(MakeShared<FCameraModifierService>());
+	RegisterEvaluationService(MakeShared<FCameraParameterSetterService>());
+	RegisterEvaluationService(MakeShared<FCameraShakeService>());
+	RegisterEvaluationService(MakeShared<FOrientationInitializationService>());
+
+	CameraRigCombinationRegistry = MakeShared<FCameraRigCombinationRegistry>();
+
 	if (ensure(RootEvaluator))
 	{
 		FCameraNodeEvaluatorInitializeParams InitParams;
@@ -90,15 +107,17 @@ void FCameraSystemEvaluator::Initialize(const FCameraSystemEvaluatorCreateParams
 		RootEvaluator->Initialize(InitParams, RootNodeResult);
 	}
 
-	VariableAutoResetService = MakeShared<FAutoResetCameraVariableService>();
-	RegisterEvaluationService(VariableAutoResetService.ToSharedRef());
-	RegisterEvaluationService(MakeShared<FOrientationInitializationService>());
-
-	CameraRigCombinationRegistry = MakeShared<FCameraRigCombinationRegistry>();
+#if UE_GAMEPLAY_CAMERAS_DEBUG
+	if (!DebugID.IsValid())
+	{
+		DebugID = FCameraSystemDebugRegistry::Get().RegisterCameraSystemEvaluator(SharedThis(this));
+	}
+#endif  // UE_GAMEPLAY_CAMERAS_DEBUG
 }
 
 FCameraSystemEvaluator::~FCameraSystemEvaluator()
 {
+	ContextStack.OnStackChanged().Clear();
 	ContextStack.Reset();
 
 	{
@@ -110,12 +129,21 @@ FCameraSystemEvaluator::~FCameraSystemEvaluator()
 		}
 		EvaluationServices.Reset();
 	}
+
+#if UE_GAMEPLAY_CAMERAS_DEBUG
+	if (DebugID.IsValid())
+	{
+		FCameraSystemDebugRegistry::Get().UnregisterCameraSystemEvaluator(DebugID);
+		DebugID = FCameraSystemDebugID();
+	}
+#endif  // UE_GAMEPLAY_CAMERAS_TRACE
 }
 
 void FCameraSystemEvaluator::AddReferencedObjects(FReferenceCollector& Collector)
 {
 	Collector.AddReferencedObject(RootNode);
 	ContextStack.AddReferencedObjects(Collector);
+	RootNodeResult.AddReferencedObjects(Collector);
 	if (RootEvaluator)
 	{
 		RootEvaluator->AddReferencedObjects(Collector);
@@ -195,27 +223,30 @@ void FCameraSystemEvaluator::NotifyRootCameraNodeEvent(const FRootCameraNodeCame
 
 void FCameraSystemEvaluator::Update(const FCameraSystemEvaluationParams& Params)
 {
+	UpdateImpl(Params.DeltaTime, ECameraNodeEvaluationType::Standard);
+}
+
+void FCameraSystemEvaluator::UpdateImpl(float DeltaTime, ECameraNodeEvaluationType EvaluationType)
+{
 	SCOPE_CYCLE_COUNTER(CameraSystemEval_Total);
 
-	// Reset our result' flags.
-	RootNodeResult.CameraPose.ClearAllChangedFlags();
-	RootNodeResult.VariableTable.ClearAllWrittenThisFrameFlags();
+	// Reset our result' flags. Don't reset the result itself yet, since we want to return
+	// last frame's values when we don't have anything to run.
+	RootNodeResult.ResetFrameFlags();
 
-	// Run the variable auto-reset service here, because the other (third party) services
-	// should get the reset variable values.
-	if (VariableAutoResetService)
-	{
-		VariableAutoResetService->PerformVariableResets(RootNodeResult.VariableTable, ContextStack);
-	}
+	// Reset variables and data.
+	RootNodeResult.VariableTable.AutoResetValues();
+	RootNodeResult.ContextDataTable.AutoResetValues();
 
 	// Pre-update all services.
-	PreUpdateServices(Params.DeltaTime, ECameraEvaluationServiceFlags::None);
+	PreUpdateServices(DeltaTime, ECameraEvaluationServiceFlags::None);
 
 	// Get the active evaluation context.
 	TSharedPtr<FCameraEvaluationContext> ActiveContext = ContextStack.GetActiveContext();
 	if (UNLIKELY(!ActiveContext.IsValid()))
 	{
 		Result.bIsValid = false;
+		PreVisualResult.bIsValid = false;
 		return;
 	}
 
@@ -223,79 +254,161 @@ void FCameraSystemEvaluator::Update(const FCameraSystemEvaluationParams& Params)
 	FCameraDirectorEvaluator* ActiveDirectorEvaluator = ActiveContext->GetDirectorEvaluator();
 	if (ActiveDirectorEvaluator)
 	{
-		FCameraDirectorEvaluationParams DirectorParams;
-		DirectorParams.DeltaTime = Params.DeltaTime;
-		DirectorParams.OwnerContext = ActiveContext;
-
-		FCameraDirectorEvaluationResult DirectorResult;
-
-		ActiveDirectorEvaluator->Run(DirectorParams, DirectorResult);
-
-		if (DirectorResult.ActiveCameraRigs.Num() == 1)
-		{
-			// Only one camera rig to activate... let's do that.
-			const FActiveCameraRigInfo& ActiveCameraRig = DirectorResult.ActiveCameraRigs[0];
-
-			FActivateCameraRigParams CameraRigParams;
-			CameraRigParams.EvaluationContext = ActiveCameraRig.EvaluationContext;
-			CameraRigParams.CameraRig = ActiveCameraRig.CameraRig;
-			RootEvaluator->ActivateCameraRig(CameraRigParams);
-		}
-		else if (DirectorResult.ActiveCameraRigs.Num() > 1)
-		{
-			// We have a combination of camera rigs to activate. Let's dynamically generate a new camera rig
-			// asset that combines them.
-#if WITH_EDITOR
-			const UGameplayCamerasSettings* Settings = GetDefault<UGameplayCamerasSettings>();
-			if (DirectorResult.ActiveCameraRigs.Num() > Settings->CombinedCameraRigNumThreshold)
-			{
-				UE_LOG(LogCameraSystem, Warning, 
-						TEXT("Activating %d camera rigs combined! Is the camera director doing this on purpose? "
-							"If so, raise the CombinedCameraRigNumThreshold setting to remove this warning."),
-						DirectorResult.ActiveCameraRigs.Num());
-			}
-#endif
-
-			// All combined camera rigs must belong to the same evaluation context.
-			TArray<const UCameraRigAsset*> Combination;
-			TSharedPtr<const FCameraEvaluationContext> CommonContext = DirectorResult.ActiveCameraRigs[0].EvaluationContext;
-			for (const FActiveCameraRigInfo& ActiveCameraRig : DirectorResult.ActiveCameraRigs)
-			{
-				Combination.Add(ActiveCameraRig.CameraRig);
-				ensureMsgf(ActiveCameraRig.EvaluationContext == CommonContext,
-						TEXT("All combined camera rigs must be activated from the same evaluation context."));
-			}
-			const UCameraRigAsset* CombinedCameraRig = CameraRigCombinationRegistry->FindOrCreateCombination(Combination);
-
-			FActivateCameraRigParams CameraRigParams;
-			CameraRigParams.EvaluationContext = CommonContext;
-			CameraRigParams.CameraRig = CombinedCameraRig;
-			RootEvaluator->ActivateCameraRig(CameraRigParams);
-		}
+		UpdateCameraDirector(DeltaTime, ActiveDirectorEvaluator);
 	}
 
+	// Run the camera node tree.
 	{
-		// Setup the params/result for running the root camera node.
 		FCameraNodeEvaluationParams NodeParams;
 		NodeParams.Evaluator = this;
-		NodeParams.DeltaTime = Params.DeltaTime;
+		NodeParams.DeltaTime = DeltaTime;
+		NodeParams.EvaluationType = EvaluationType;
 
 		RootNodeResult.Reset();
 
-		// Run the root camera node.
 		RootEvaluator->Run(NodeParams, RootNodeResult);
 
 		RootNodeResult.bIsValid = true;
 	}
 
 	// Post-update all services.
-	PostUpdateServices(Params.DeltaTime, ECameraEvaluationServiceFlags::None);
+	PostUpdateServices(DeltaTime, ECameraEvaluationServiceFlags::None);
 
 	// Harvest the result.
+	PreVisualResult.Reset(RootEvaluator->GetPreVisualLayerResult());
 	Result.Reset(RootNodeResult);
+
+	// Generate debug information if needed.
+#if UE_GAMEPLAY_CAMERAS_DEBUG
+	BuildDebugBlocksIfNeeded();
+#endif  // UE_GAMEPLAY_CAMERAS_DEBUG
 
 	// End of update things...
 	ContextStack.OnEndCameraSystemUpdate();
+}
+
+void FCameraSystemEvaluator::UpdateCameraDirector(float DeltaTime, FCameraDirectorEvaluator* CameraDirectorEvaluator)
+{
+	check(CameraDirectorEvaluator);
+
+	FCameraDirectorEvaluationResult DirectorResult;
+	{
+		FCameraDirectorEvaluationParams DirectorParams;
+		DirectorParams.DeltaTime = DeltaTime;
+
+		CameraDirectorEvaluator->Run(DirectorParams, DirectorResult);
+	}
+
+	TArray<FCameraRigActivationDeactivationRequest, TInlineAllocator<2>> MainLayerActivations;
+	TArray<FCameraRigActivationDeactivationRequest, TInlineAllocator<2>> MainLayerDeactivations;
+
+	for (FCameraRigActivationDeactivationRequest& Request : DirectorResult.Requests)
+	{
+		if (!ensure(Request.EvaluationContext))
+		{
+			continue;
+		}
+
+		// Resolve camera rig proxies if needed.
+		if (Request.CameraRig == nullptr && Request.CameraRigProxy)
+		{
+			Request.CameraRig = CameraDirectorEvaluator->FindCameraRigByProxy(Request.CameraRigProxy);
+		}
+		if (!ensure(Request.CameraRig))
+		{
+			continue;
+		}
+
+		// Put the main layer requests aside while we handle the other requests.
+		if (Request.Layer == ECameraRigLayer::Main)
+		{
+			if (Request.RequestType == ECameraRigActivationDeactivationRequestType::Activate)
+			{
+				MainLayerActivations.Add(Request);
+			}
+			else if (Request.RequestType == ECameraRigActivationDeactivationRequestType::Deactivate)
+			{
+				MainLayerDeactivations.Add(Request);
+			}
+		}
+		else
+		{
+			RootEvaluator->ExecuteCameraDirectorRequest(Request);
+		}
+	}
+
+	if (MainLayerActivations.Num() == 1)
+	{
+		RootEvaluator->ExecuteCameraDirectorRequest(MainLayerActivations[0]);
+	}
+	else if (MainLayerActivations.Num() > 1)
+	{
+		FCameraRigActivationDeactivationRequest CombinedRequest;
+		CombinedRequest.RequestType = ECameraRigActivationDeactivationRequestType::Activate;
+		GetCombinedCameraRigRequest(MainLayerActivations, CombinedRequest);
+
+		RootEvaluator->ExecuteCameraDirectorRequest(CombinedRequest);
+	}
+
+	if (MainLayerDeactivations.Num() == 1)
+	{
+		RootEvaluator->ExecuteCameraDirectorRequest(MainLayerDeactivations[0]);
+	}
+	else if (MainLayerDeactivations.Num() > 1)
+	{
+		FCameraRigActivationDeactivationRequest CombinedRequest;
+		CombinedRequest.RequestType = ECameraRigActivationDeactivationRequestType::Deactivate;
+		GetCombinedCameraRigRequest(MainLayerDeactivations, CombinedRequest);
+
+		RootEvaluator->ExecuteCameraDirectorRequest(CombinedRequest);
+	}
+}
+
+void FCameraSystemEvaluator::GetCombinedCameraRigRequest(TConstArrayView<FCameraRigActivationDeactivationRequest> Requests, FCameraRigActivationDeactivationRequest& OutCombinedRequest)
+{
+	// We have a combination of camera rigs to activate. Let's dynamically generate a new camera rig
+	// asset that combines them.
+#if WITH_EDITOR
+	const UGameplayCamerasSettings* Settings = GetDefault<UGameplayCamerasSettings>();
+	if (Requests.Num() > Settings->CombinedCameraRigNumThreshold)
+	{
+		UE_LOG(LogCameraSystem, Warning, 
+				TEXT("Activating %d camera rigs combined! Is the camera director doing this on purpose? "
+					"If so, raise the CombinedCameraRigNumThreshold setting to remove this warning."),
+				Requests.Num());
+	}
+#endif
+
+	// All combined camera rigs must belong to the same evaluation context, and we can't have more
+	// than one transition override.
+	TArray<const UCameraRigAsset*> Combination;
+	TSharedPtr<const FCameraEvaluationContext> CommonContext = Requests[0].EvaluationContext;
+	const UCameraRigTransition* FirstTransitionOverride = nullptr;
+	bool bAnyForceActivationDeactivation = false;
+	for (const FCameraRigActivationDeactivationRequest& Request : Requests)
+	{
+		Combination.Add(Request.CameraRig);
+		ensureMsgf(Request.EvaluationContext == CommonContext,
+				TEXT("All combined camera rigs must be activated from the same evaluation context."));
+
+		if (Request.TransitionOverride)
+		{
+			if (ensureMsgf(FirstTransitionOverride == nullptr || FirstTransitionOverride == Request.TransitionOverride,
+					TEXT("Only one transition override can be specified when activating/deactivating multiple main-layer rigs.")))
+			{
+				FirstTransitionOverride = Request.TransitionOverride;
+			}
+		}
+
+		bAnyForceActivationDeactivation |= Request.bForceActivateDeactivate;
+	}
+
+	const UCameraRigAsset* CombinedCameraRig = CameraRigCombinationRegistry->FindOrCreateCombination(Combination);
+
+	OutCombinedRequest.EvaluationContext = CommonContext;
+	OutCombinedRequest.CameraRig = CombinedCameraRig;
+	OutCombinedRequest.TransitionOverride = FirstTransitionOverride;
+	OutCombinedRequest.bForceActivateDeactivate = bAnyForceActivationDeactivation;
 }
 
 void FCameraSystemEvaluator::PreUpdateServices(float DeltaTime, ECameraEvaluationServiceFlags ExtraFlags)
@@ -332,48 +445,134 @@ void FCameraSystemEvaluator::PostUpdateServices(float DeltaTime, ECameraEvaluati
 	}
 }
 
+void FCameraSystemEvaluator::ViewRotationPreviewUpdate(const FCameraSystemEvaluationParams& Params, FCameraSystemViewRotationEvaluationResult& OutResult)
+{
+	SCOPE_CYCLE_COUNTER(CameraSystemEval_Total);
+
+	EvaluatorSnapshot.Reset();
+
+	FMemoryWriter Writer(EvaluatorSnapshot);
+	FCameraNodeEvaluatorHierarchy CameraSystemHierarchy(RootEvaluator);
+
+	FCameraNodeEvaluatorSerializeParams SerializeParams;
+	CameraSystemHierarchy.CallSerialize(SerializeParams, Writer);
+
+	{
+		FCameraNodeEvaluationParams NodeParams;
+		NodeParams.Evaluator = this;
+		NodeParams.DeltaTime = Params.DeltaTime;
+		NodeParams.EvaluationType = ECameraNodeEvaluationType::ViewRotationPreview;
+
+		RootNodeResult.Reset();
+
+		RootEvaluator->Run(NodeParams, RootNodeResult);
+
+		const FRotator3d& PreviewRotation = RootNodeResult.CameraPose.GetRotation();
+		OutResult.DeltaRotation += (PreviewRotation - OutResult.ViewRotation).GetNormalized();
+	}
+
+	FMemoryReader Reader(EvaluatorSnapshot);
+	CameraSystemHierarchy.CallSerialize(SerializeParams, Reader);
+}
+
 void FCameraSystemEvaluator::GetEvaluatedCameraView(FMinimalViewInfo& DesiredView)
 {
 	const FCameraPose& CameraPose = RootNodeResult.CameraPose;
 	DesiredView.Location = CameraPose.GetLocation();
 	DesiredView.Rotation = CameraPose.GetRotation();
 	DesiredView.FOV = CameraPose.GetEffectiveFieldOfView();
+	DesiredView.DesiredFOV = DesiredView.FOV;
 
 	DesiredView.AspectRatio = CameraPose.GetSensorAspectRatio();
 	DesiredView.bConstrainAspectRatio = CameraPose.GetConstrainAspectRatio();
 	DesiredView.AspectRatioAxisConstraint = CameraPose.GetOverrideAspectRatioAxisConstraint() ?
 		CameraPose.GetAspectRatioAxisConstraint() : TOptional<EAspectRatioAxisConstraint>();
 
-	// TODO: add support for ortho cameras.
+	DesiredView.ProjectionMode = CameraPose.GetProjectionMode();
+	if (CameraPose.GetProjectionMode() == ECameraProjectionMode::Orthographic)
+	{
+		DesiredView.OrthoWidth = CameraPose.GetOrthographicWidth();
+	}
+
 	DesiredView.PerspectiveNearClipPlane = CameraPose.GetNearClippingPlane();
+
+	DesiredView.OffCenterProjectionOffset.X = CameraPose.GetHorizontalProjectionOffset();
+	DesiredView.OffCenterProjectionOffset.Y = CameraPose.GetVerticalProjectionOffset();
 
 	const FPostProcessSettingsCollection& PostProcessSettings = RootNodeResult.PostProcessSettings;
 	DesiredView.PostProcessSettings = PostProcessSettings.Get();
 	DesiredView.PostProcessBlendWeight = 1.f;
 	// Create the physical camera settings if needed. Don't overwrite settings that were set by hand.
 	CameraPose.ApplyPhysicalCameraSettings(DesiredView.PostProcessSettings, false);
+
+	DesiredView.ApplyOverscan(CameraPose.GetOverscan());
 }
+
+#if WITH_EDITOR
+
+void FCameraSystemEvaluator::EditorPreviewUpdate(const FCameraSystemEvaluationParams& Params)
+{
+	UpdateImpl(Params.DeltaTime, ECameraNodeEvaluationType::EditorPreview);
+}
+
+void FCameraSystemEvaluator::DrawEditorPreview(const FCameraSystemEditorPreviewParams& Params)
+{	
+	FCameraEditorPreviewDrawParams NodeParams;
+
+	UObject* Owner = WeakOwner.Get();
+	UWorld* OwnerWorld = (Owner && Params.bDrawWorldDebug) ? Owner->GetWorld() : nullptr;
+	FCameraDebugRenderer Renderer(OwnerWorld, Params.SceneView, Params.Canvas, !Params.bIsLockedToCamera);
+
+	Renderer.BeginDrawing();
+
+	if (RootDebugBlock)
+	{
+		RootDebugBlock->RootDebugDraw(Renderer);
+	}
+	else
+	{
+		RootEvaluator->DrawEditorPreview(NodeParams, Renderer);
+
+		if (!Params.bIsLockedToCamera)
+		{
+			const FLinearColor TrailColor(FColorList::LightBlue);
+			TConstArrayView<FVector3d> Trail = RootNodeResult.GetCameraPoseLocationTrail();
+			for (int32 Index = 1; Index < Trail.Num(); ++Index)
+			{
+				const FVector3d& PrevPoint(Trail[Index - 1]);
+				const FVector3d& NextPoint(Trail[Index]);
+				Renderer.DrawLine(PrevPoint, NextPoint, TrailColor, 1.f);
+			}
+		}
+	}
+	Renderer.EndDrawing();
+}
+
+#endif  // WITH_EDITOR
 
 #if UE_GAMEPLAY_CAMERAS_DEBUG
 
-void FCameraSystemEvaluator::DebugUpdate(const FCameraSystemDebugUpdateParams& Params)
+bool FCameraSystemEvaluator::IsDebugTraceEnabled()
 {
 #if UE_GAMEPLAY_CAMERAS_TRACE
-	const bool bTraceEnabled = FCameraSystemTrace::IsTraceEnabled();
+	return FCameraSystemTrace::IsTraceEnabled();
 #else
-	const bool bTraceEnabled = false;
+	return false;
 #endif  // UE_GAMEPLAY_CAMERAS_TRACE
-	if (!bTraceEnabled && !GGameplayCamerasDebugEnable)
-	{
-		return;
-	}
+}
 
-#if UE_GAMEPLAY_CAMERAS_TRACE
-	if (FCameraSystemTrace::IsTraceReplay())
+bool FCameraSystemEvaluator::ShouldBuildOrDrawDebugBlocks()
+{
+	const bool bTraceEnabled = IsDebugTraceEnabled();
+	return bTraceEnabled || GGameplayCamerasDebugEnable;
+}
+
+void FCameraSystemEvaluator::BuildDebugBlocksIfNeeded()
+{
+	if (!ShouldBuildOrDrawDebugBlocks())
 	{
 		return;
 	}
-#endif  // UE_GAMEPLAY_CAMERAS_TRACE
 
 	// Clear previous frame's debug info and make room for this frame's.
 	DebugBlockStorage.DestroyDebugBlocks();
@@ -384,19 +583,27 @@ void FCameraSystemEvaluator::DebugUpdate(const FCameraSystemDebugUpdateParams& P
 	FCameraDebugBlockBuildParams BuildParams;
 	FCameraDebugBlockBuilder DebugBlockBuilder(DebugBlockStorage, *RootDebugBlock);
 	RootDebugBlock->BuildDebugBlocks(*this, BuildParams, DebugBlockBuilder);
+}
+
+void FCameraSystemEvaluator::DebugUpdate(const FCameraSystemDebugUpdateParams& Params)
+{
+	if (!ShouldBuildOrDrawDebugBlocks() || !RootDebugBlock)
+	{
+		return;
+	}
 
 	UObject* Owner = WeakOwner.Get();
 	UWorld* OwnerWorld = Owner ? Owner->GetWorld() : nullptr;
 
 #if UE_GAMEPLAY_CAMERAS_TRACE
-	if (bTraceEnabled)
+	if (IsDebugTraceEnabled())
 	{
 		FCameraSystemTrace::TraceEvaluation(OwnerWorld, Result, *RootDebugBlock);
 	}
 #endif
-	
-	FCameraDebugRenderer Renderer(OwnerWorld, Params.CanvasObject);
-	RootDebugBlock->RootDebugDraw(Renderer);
+
+	FCameraDebugRenderer Renderer(OwnerWorld, Params.CanvasObject, Params.bIsDebugCameraEnabled);
+	RootDebugBlock->RootDebugDraw(Renderer, Params.bForceDraw);
 }
 
 #endif  // UE_GAMEPLAY_CAMERAS_DEBUG

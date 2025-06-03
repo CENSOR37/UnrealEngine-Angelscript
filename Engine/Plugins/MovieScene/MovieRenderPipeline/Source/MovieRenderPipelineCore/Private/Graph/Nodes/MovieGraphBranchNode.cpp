@@ -4,6 +4,7 @@
 
 #include "Graph/MovieGraphConfig.h"
 #include "Graph/MovieGraphEdge.h"
+#include "Graph/MovieGraphUtils.h"
 #include "MovieRenderPipelineCoreModule.h"
 
 #include "Styling/AppStyle.h"
@@ -41,12 +42,13 @@ TArray<UMovieGraphPin*> UMovieGraphBranchNode::EvaluatePinsToFollow(FMovieGraphE
 	}
 
 	UMovieGraphPin* OtherPin = nullptr;
-	for (UMovieGraphEdge* Edge : ConditionalPin->Edges)
+	
+	// We only support a single connection to this pin type anyways.
+	if (ConditionalPin->Edges.Num() > 0)
 	{
-		OtherPin = Edge->GetOtherPin(ConditionalPin);
-
-		// We only support a single connection to this pin type anyways.
-		break;
+		UMovieGraphEdge* Edge = ConditionalPin->Edges[0];
+		constexpr bool bFollowRerouteConnections = true;
+		OtherPin = Edge->GetOtherPin(ConditionalPin, bFollowRerouteConnections);
 	}
 
 	// There may not be a node actually connected. We don't know what to do in this case (as our nodes don't have default values)
@@ -63,12 +65,15 @@ TArray<UMovieGraphPin*> UMovieGraphBranchNode::EvaluatePinsToFollow(FMovieGraphE
 		return PinsToFollow;
 	}
 
+	FString ResolvedValue;
+	UE::MovieGraph::ResolveConnectedPinValue(ConditionalPin, {OtherPin}, InContext, ResolvedValue);
+
 	// TODO: Comparing against a string like this is not ideal. This could use GetPropertyValueContainerForPin() instead,
 	// however that may not work in a general case. This fits variables nicely since they already have a
 	// UMovieGraphValueContainer -- other nodes in the future may not, though, and generating them on every frame may be expensive.
 	// Still an area that needs to be researched.
 	static const FString TrueValue = FString("true");
-	if (ConnectedNode->GetResolvedValueForOutputPin(OtherPin->Properties.Label, &InContext.UserContext) == TrueValue)
+	if (ResolvedValue == TrueValue)
 	{
 		PinsToFollow.Add(GetInputPin(UE::MovieGraph::BranchNode::TrueBranch));
 	}

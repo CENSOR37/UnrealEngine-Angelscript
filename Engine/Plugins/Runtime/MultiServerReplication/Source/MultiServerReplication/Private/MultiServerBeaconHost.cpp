@@ -1,11 +1,14 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "MultiServerBeaconHost.h"
+#include "MultiServerNetDriver.h"
 #include "Misc/CommandLine.h"
 #include "Net/DataChannel.h"
 #include "Engine/NetConnection.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MultiServerBeaconHost)
+
+extern int32 GMultiServerAllowRemoteObjectReferences;
 
 AMultiServerBeaconHost::AMultiServerBeaconHost(const FObjectInitializer& ObjectInitializer) :
 	Super(ObjectInitializer)
@@ -30,6 +33,8 @@ bool AMultiServerBeaconHost::InitHost()
 	{
 		if (InitBase() && NetDriver)
 		{
+			ensureMsgf(NetDriver->IsA<UMultiServerNetDriver>(), TEXT("Multi-server beacon NetDriver should be a subclass of UMultiServerNetDriver to function correctly. Check the NetDriverDefinition for MultiServerNetDriver."));
+
 			FString Error;
 			if (NetDriver->InitListen(this, URL, bReuseAddressAndPort, Error))
 			{
@@ -38,6 +43,8 @@ bool AMultiServerBeaconHost::InitHost()
 				NetDriver->Notify = this;
 				NetDriver->InitialConnectTimeout = BeaconConnectionInitialTimeout;
 				NetDriver->ConnectionTimeout = BeaconConnectionTimeout;
+				NetDriver->SetReplicateTransactionally(false);
+				NetDriver->SetUsingRemoteObjectReferences(!!UE_WITH_REMOTE_OBJECT_HANDLE && GMultiServerAllowRemoteObjectReferences);
 				return true;
 			}
 			else

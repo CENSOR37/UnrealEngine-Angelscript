@@ -70,6 +70,13 @@ public:
 		return new FRHIBoundShaderState(); 
 	}
 
+#if PLATFORM_SUPPORTS_MESH_SHADERS && PLATFORM_USE_FALLBACK_PSO
+	virtual FBoundShaderStateRHIRef RHICreateBoundShaderState(FRHIAmplificationShader* AmplificationShader, FRHIMeshShader* MeshShader, FRHIPixelShader* PixelShader) final override
+	{
+		return new FRHIBoundShaderState();
+	}
+#endif
+
 	virtual void RHISetComputeShader(FRHIComputeShader* ComputeShader) final override
 	{
 
@@ -116,13 +123,39 @@ public:
 
 	}
 
-	virtual FBufferRHIRef RHICreateBuffer(FRHICommandListBase& RHICmdList, FRHIBufferDesc const& Desc, ERHIAccess ResourceState, FRHIResourceCreateInfo& CreateInfo) final override
-	{ 
-		if(CreateInfo.ResourceArray) 
-		{ 
-			CreateInfo.ResourceArray->Discard(); 
-		} 
-		return new FRHIBuffer(Desc);
+	struct FNullBufferInitializer : public FRHIBufferInitializer
+	{
+		FNullBufferInitializer(FRHICommandListBase& RHICmdList, FRHIBuffer* Buffer, void* InWritableData, uint64 InWritableDataSize)
+			: FRHIBufferInitializer(RHICmdList, Buffer, InWritableData, InWritableDataSize,
+				[Buffer = TRefCountPtr<FRHIBuffer>(Buffer)](FRHICommandListBase&) mutable
+				{
+					return MoveTemp(Buffer);
+				}
+			)
+		{
+		}
+	};
+
+	[[nodiscard]]
+	virtual FRHIBufferInitializer RHICreateBufferInitializer(FRHICommandListBase& RHICmdList, const FRHIBufferCreateDesc& CreateDesc) final override
+	{
+		if (CreateDesc.InitAction == ERHIBufferInitAction::ResourceArray && CreateDesc.InitialData)
+		{
+			CreateDesc.InitialData->Discard();
+		}
+
+		void* WritableData = nullptr;
+		uint64 WritableDataSize = 0;
+
+		if (CreateDesc.InitAction == ERHIBufferInitAction::Initializer)
+		{
+			WritableData = GetStaticBuffer(CreateDesc.Size);
+			WritableDataSize = CreateDesc.Size;
+		}
+
+		FRHIBuffer* Buffer = new FRHIBuffer(CreateDesc);
+
+		return FNullBufferInitializer(RHICmdList, Buffer, WritableData, WritableDataSize);
 	}
 
 	virtual void* LockBuffer_BottomOfPipe(FRHICommandListBase& RHICmdList, FRHIBuffer* Buffer, uint32 Offset, uint32 SizeRHI, EResourceLockMode LockMode) final override
@@ -215,32 +248,26 @@ public:
 
 		return new FNullTexture(Desc);
 	}
-	virtual ETextureReallocationStatus RHIFinalizeAsyncReallocateTexture2D(FRHITexture* Texture2D, bool bBlockUntilCompleted) final override
-	{ 
-		return TexRealloc_Succeeded; 
-	}
-	virtual ETextureReallocationStatus RHICancelAsyncReallocateTexture2D(FRHITexture* Texture2D, bool bBlockUntilCompleted) final override
-	{ 
-		return TexRealloc_Succeeded; 
-	}
-	virtual void* RHILockTexture2D(FRHITexture* Texture, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail, uint64* OutLockedByteCount) final override
-	{ 
-		DestStride = 0; 
-		return GetStaticTextureBuffer(Texture->GetSizeX(), Texture->GetSizeY(), Texture->GetFormat(), DestStride, OutLockedByteCount);
-	}
-	virtual void RHIUnlockTexture2D(FRHITexture* Texture, uint32 MipIndex, bool bLockWithinMiptail) final override
-	{
 
-	}
-	virtual void* RHILockTexture2DArray(FRHITexture* Texture, uint32 TextureIndex, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail) final override
-	{ 
-		DestStride = 0; 
-		return GetStaticTextureBuffer(Texture->GetSizeX(), Texture->GetSizeY(), Texture->GetFormat(), DestStride);
-	}
-	virtual void RHIUnlockTexture2DArray(FRHITexture* Texture, uint32 TextureIndex, uint32 MipIndex, bool bLockWithinMiptail) final override
+	virtual FRHILockTextureResult RHILockTexture(FRHICommandListImmediate& RHICmdList, const FRHILockTextureArgs& Arguments) final override
 	{
+		FRHITexture* Texture = Arguments.Texture;
 
+		FRHILockTextureResult Result{};
+		Result.Data = GetStaticTextureBuffer(Texture->GetSizeX(), Texture->GetSizeY(), Texture->GetFormat(), Result.Stride, &Result.ByteCount);
+
+		return Result;
 	}
+	virtual void RHIUnlockTexture(FRHICommandListImmediate& RHICmdList, const FRHILockTextureArgs& Arguments) final override
+	{
+	}
+
+#if ENABLE_LOW_LEVEL_MEM_TRACKER || UE_MEMORY_TRACE_ENABLED
+	virtual void RHIUpdateAllocationTags(FRHICommandListBase& RHICmdList, FRHIBuffer* Buffer) final override
+	{
+	}
+#endif
+
 	virtual void RHIUpdateTexture2D(FRHICommandListBase&, FRHITexture* Texture, uint32 MipIndex, const struct FUpdateTextureRegion2D& UpdateRegion, uint32 SourcePitch, const uint8* SourceData) final override
 	{
 
@@ -248,15 +275,6 @@ public:
 	virtual void RHIUpdateTexture3D(FRHICommandListBase&, FRHITexture* Texture, uint32 MipIndex, const struct FUpdateTextureRegion3D& UpdateRegion, uint32 SourceRowPitch, uint32 SourceDepthPitch, const uint8* SourceData) final override
 	{
 
-	}
-
-	virtual void* RHILockTextureCubeFace(FRHITexture* Texture, uint32 FaceIndex, uint32 ArrayIndex, uint32 MipIndex, EResourceLockMode LockMode, uint32& DestStride, bool bLockWithinMiptail) final override
-	{ 
-		DestStride = 0; 
-		return GetStaticTextureBuffer(Texture->GetSize(), Texture->GetSize(), Texture->GetFormat(), DestStride);
-	}
-	virtual void RHIUnlockTextureCubeFace(FRHITexture* Texture, uint32 FaceIndex, uint32 ArrayIndex, uint32 MipIndex, bool bLockWithinMiptail) final override
-	{
 	}
 
 	virtual void RHICopyTexture(FRHITexture* SourceTexture, FRHITexture* DestTexture, const FRHICopyTextureInfo& CopyInfo) final override
@@ -278,6 +296,31 @@ public:
 		OutData.AddZeroed(Rect.Width() * Rect.Height()); 
 	}
 
+
+	virtual FGPUFenceRHIRef RHICreateGPUFence(const FName& Name)
+	{
+		class FNullGPUFence final : public FRHIGPUFence
+		{
+		public:
+			FNullGPUFence(const FName& Name)
+				: FRHIGPUFence(Name)
+			{}
+
+			virtual void Clear() override
+			{
+			}
+
+			virtual bool Poll() const override
+			{
+				return true;
+			}
+
+			virtual void Wait(FRHICommandListImmediate& RHICmdList, FRHIGPUMask GPUMask) const override
+			{
+			}
+		};
+		return new FNullGPUFence(Name);
+	}
 
 	virtual void RHIMapStagingSurface(FRHITexture* Texture, FRHIGPUFence* Fence, void*& OutData, int32& OutWidth, int32& OutHeight, uint32 GPUIndex) final override
 	{
@@ -340,10 +383,7 @@ public:
 		return new FNullTexture(Desc);
 	}
 
-	virtual void RHIEndFrame(const FRHIEndFrameArgs& Args) final override
-	{
-
-	}
+	virtual void RHIEndFrame(const FRHIEndFrameArgs& Args) final override;
 
 	virtual void RHIAliasTextureResources(FTextureRHIRef& DestTexture, FTextureRHIRef& SrcTexture) final override
 	{
@@ -357,11 +397,6 @@ public:
 	virtual void RHIFlushResources() final override
 	{
 
-	}
-
-	virtual uint32 RHIGetGPUFrameCycles(uint32 GPUIndex = 0) final override
-	{ 
-		return 0; 
 	}
 
 	virtual FViewportRHIRef RHICreateViewport(void* WindowHandle, uint32 SizeX, uint32 SizeY, bool bIsFullscreen, EPixelFormat PreferredPixelFormat) final override
@@ -489,6 +524,14 @@ public:
 		return 0;
 	}
 
+	virtual void RHISetStaticUniformBuffers(const FUniformBufferStaticBindings& InUniformBuffers) final override
+	{
+	}
+
+	virtual void RHISetStaticUniformBuffer(FUniformBufferStaticSlot Slot, FRHIUniformBuffer* UniformBuffer) final override
+	{
+	}
+
 #if WITH_RHI_BREADCRUMBS
 	virtual void RHIBeginBreadcrumbGPU(FRHIBreadcrumbNode* Breadcrumb) final override
 	{
@@ -507,9 +550,20 @@ public:
 	{
 		return nullptr;
 	}
+	
+	virtual IRHIComputeContext* RHIGetParallelCommandContext(FRHIParallelRenderPassInfo const& ParallelRenderPass, FRHIGPUMask GPUMask) final override
+	{
+		return nullptr;
+	}
 
 	virtual void RHIFinalizeContext(FRHIFinalizeContextArgs&& Args, TRHIPipelineArray<IRHIPlatformCommandList*>& Output) final override
 	{
+	}
+	
+	IRHIPlatformCommandList* RHIFinalizeParallelContext(IRHIComputeContext* Context) override final
+	{
+		// TODO: Implement and test this
+		return nullptr;
 	}
 
 	virtual void RHISubmitCommandLists(FRHISubmitCommandListsArgs&& Args) final override

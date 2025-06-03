@@ -26,6 +26,7 @@ FLiveLinkSubject::FSubjectEvaluationStatistics::FSubjectEvaluationStatistics()
 
 FLiveLinkSubject::FLiveLinkSubject(TSharedPtr<FLiveLinkTimedDataInput> InTimedDataGroup)
 	: TimedDataGroup(InTimedDataGroup)
+	, State(ELiveLinkSubjectState::Unknown)
 {
 	check(InTimedDataGroup.IsValid());
 }
@@ -34,6 +35,8 @@ void FLiveLinkSubject::Initialize(FLiveLinkSubjectKey InSubjectKey, TSubclassOf<
 {
 	SubjectKey = InSubjectKey;
 	Role = InRole;
+
+	State = ELiveLinkSubjectState::Disconnected;
 
 	FrameData.Reset();
 	ReceivedOrderedFrames.Empty();
@@ -74,6 +77,16 @@ void FLiveLinkSubject::Update()
 		const int32 NumberOfFrameToRemove = FrameData.Num() - CachedSettings.BufferSettings.MaxNumberOfFrameToBuffered;
 		const int32 Count = CachedSettings.BufferSettings.bKeepAtLeastOneFrame && FrameData.Num() == NumberOfFrameToRemove ? NumberOfFrameToRemove-1 : NumberOfFrameToRemove;
 		RemoveFrames(Count);
+	}
+
+	if (bPaused)
+	{
+		// No need to process if it's paused, just keep the same frame snapshot.
+		if (HasValidFrameSnapshot())
+		{
+			FrameSnapshot.FrameData.GetBaseData()->WorldTime = FPlatformTime::Seconds();
+		}
+		return;
 	}
 
 	if (GetMode() == ELiveLinkSourceMode::EngineTime)
@@ -205,6 +218,8 @@ void FLiveLinkSubject::Update()
 		const FTimecode FrameTC = FTimecode::FromFrameNumber(FrameSnapshot.FrameData.GetBaseData()->MetaData.SceneTime.Time.GetFrame(), FrameSnapshot.FrameData.GetBaseData()->MetaData.SceneTime.Rate);
 		UE_LOG(LogLiveLink, Verbose, TEXT("Subject '%s' created snapshot with frame ID %d - Timecode:[%s.%0.3f] - SourceTime: %0.4f, Offset: %0.6f, CorrectedTime: %0.4f"), *SubjectKey.SubjectName.ToString(), FrameSnapshot.FrameData.GetBaseData()->FrameId, *FrameTC.ToString(), FrameSnapshot.FrameData.GetBaseData()->MetaData.SceneTime.Time.GetSubFrame(), FrameSnapshot.FrameData.GetBaseData()->WorldTime.GetSourceTime(), FrameSnapshot.FrameData.GetBaseData()->WorldTime.GetOffset(), FrameSnapshot.FrameData.GetBaseData()->WorldTime.GetOffsettedTime());
 	}
+
+	UpdateState();
 }
 
 void FLiveLinkSubject::ClearFrames()
@@ -431,20 +446,20 @@ void FLiveLinkSubject::AddFrameData(FLiveLinkFrameDataStruct&& InFrameData)
 		break;
 	}
 
-	//Make sure frame should be inserted. 
-	if(FrameIndex >= 0)
+	// Make sure frame should be inserted. 
+	if (FrameIndex >= 0)
 	{
 		for (ULiveLinkFramePreProcessor::FWorkerSharedPtr PreProcessor : FramePreProcessors)
 		{
-			PreProcessor->PreProcessFrame(InFrameData);
+			PreProcessor->PreProcessFrame(GetStaticData(), InFrameData);
 		}
 
-		//Assign identifier to incoming frame and insert it where it belongs
+		// Assign identifier to incoming frame and insert it where it belongs
 		const FLiveLinkFrameIdentifier ThisFrameIdentifier = NextIdentifier++;
 		ReceivedOrderedFrames.Enqueue(ThisFrameIdentifier);
 		InFrameData.GetBaseData()->FrameId = ThisFrameIdentifier;
 		
-		//Extra verbose logging about new frame being added
+		// Extra verbose logging about new frame being added
 		const FTimecode FrameTC = FTimecode::FromFrameNumber(InFrameData.GetBaseData()->MetaData.SceneTime.Time.GetFrame(), InFrameData.GetBaseData()->MetaData.SceneTime.Rate);
 		UE_LOG(LogLiveLink, Verbose, TEXT("Subject '%s' adding frame ID %d at index %d - Timecode:[%s.%0.3f] - SourceTime: %0.4f, Offset: %0.6f, CorrectedTime: %0.4f"), *SubjectKey.SubjectName.ToString(), ThisFrameIdentifier, FrameIndex, *FrameTC.ToString(), InFrameData.GetBaseData()->MetaData.SceneTime.Time.GetSubFrame(), InFrameData.GetBaseData()->WorldTime.GetSourceTime(), InFrameData.GetBaseData()->WorldTime.GetOffset(), InFrameData.GetBaseData()->WorldTime.GetOffsettedTime());
 		
@@ -469,6 +484,29 @@ void FLiveLinkSubject::PreprocessFrame(FLiveLinkFrameDataStruct& InOutFrameData)
 	for (ULiveLinkFramePreProcessor::FWorkerSharedPtr PreProcessor : FramePreProcessors)
 	{
 		PreProcessor->PreProcessFrame(InOutFrameData);
+	}
+}
+
+bool FLiveLinkSubject::IsPaused() const
+{
+	return bPaused;
+}
+
+void FLiveLinkSubject::PauseSubject()
+{
+	bPaused = true;
+}
+
+void FLiveLinkSubject::UnpauseSubject()
+{
+	bPaused = false;
+}
+
+void FLiveLinkSubject::PreprocessFrame(const FLiveLinkStaticDataStruct& InStaticData, FLiveLinkFrameDataStruct& InOutFrameData)
+{
+	for (ULiveLinkFramePreProcessor::FWorkerSharedPtr PreProcessor : FramePreProcessors)
+	{
+		PreProcessor->PreProcessFrame(InStaticData, InOutFrameData);
 	}
 }
 
@@ -1050,6 +1088,19 @@ void FLiveLinkSubject::RemoveFrames(int32 InCount)
 	}
 }
 
+void FLiveLinkSubject::UpdateState()
+{
+	const ELiveLinkSubjectState PreviousState = State;
+
+	const bool bHasValidFrame = (FApp::GetCurrentTime() - GetLastPushTime() < GetDefault<ULiveLinkSettings>()->GetTimeWithoutFrameToBeConsiderAsInvalid());
+	State = (bHasValidFrame && HasValidFrameSnapshot()) ? ELiveLinkSubjectState::Connected : ELiveLinkSubjectState::Unresponsive;
+
+	if (State != PreviousState)
+	{
+		OnStateChangedDelegate.ExecuteIfBound(State);
+	}
+}
+
 void FLiveLinkSubject::SetStaticData(TSubclassOf<ULiveLinkRole> InRole, FLiveLinkStaticDataStruct&& InStaticData)
 {
 	if (Role == nullptr)
@@ -1163,21 +1214,28 @@ void FLiveLinkSubject::CacheSettings(ULiveLinkSourceSettings* SourceSetting, ULi
 						RemappedStaticData.InitializeWith(StaticData);
 						NewRemapper->RemapStaticData(RemappedStaticData);
 
-						if (HasValidFrameSnapshot())
+						if (NewRemapper->IsRemapperCompatible(StaticData))
 						{
-							NewRemapper->RemapStaticData(FrameSnapshot.StaticData);
-							NewRemapper->RemapFrameData(FrameSnapshot.StaticData, FrameSnapshot.FrameData);
-						}
+							if (HasValidFrameSnapshot())
+							{
+								NewRemapper->RemapStaticData(FrameSnapshot.StaticData);
+								NewRemapper->RemapFrameData(FrameSnapshot.StaticData, FrameSnapshot.FrameData);
+							}
 
-						// Important: Because we changed the static data, we have to update the frame data to match the new static data.
-						for (FLiveLinkFrameDataStruct& FrameDataStruct : FrameData)
+							// Important: Because we changed the static data, we have to update the frame data to match the new static data.
+							for (FLiveLinkFrameDataStruct& FrameDataStruct : FrameData)
+							{
+								NewRemapper->RemapFrameData(RemappedStaticData, FrameDataStruct);
+							}
+
+							OverrideStaticData = MoveTemp(RemappedStaticData);
+
+							SetStaticDataAsRebroadcasted(false);
+						}
+						else
 						{
-							NewRemapper->RemapFrameData(RemappedStaticData, FrameDataStruct);
+							UE_LOG(LogLiveLink, Warning, TEXT("Remapper is not compatible with this static data."));
 						}
-
-						OverrideStaticData = MoveTemp(RemappedStaticData);
-
-						SetStaticDataAsRebroadcasted(false);
 					}
 					else
 					{
@@ -1262,8 +1320,16 @@ FText FLiveLinkSubject::GetDisplayName() const
 
 ETimedDataInputState FLiveLinkSubject::GetState() const
 {
-	bool bHasValidFrame = (FApp::GetCurrentTime() - GetLastPushTime() < GetDefault<ULiveLinkSettings>()->GetTimeWithoutFrameToBeConsiderAsInvalid());
-	return (bHasValidFrame && HasValidFrameSnapshot()) ? ETimedDataInputState::Connected : ETimedDataInputState::Unresponsive;
+	using enum ELiveLinkSubjectState;
+	switch (State)
+	{
+		case Connected: return ETimedDataInputState::Connected;
+		case Unresponsive: return ETimedDataInputState::Unresponsive;
+		case Disconnected: return ETimedDataInputState::Disconnected;
+		default:
+			ensureMsgf(false, TEXT("Unhandled ELiveLinkSubjectState::%d"), State);
+			return ETimedDataInputState::Disconnected;
+	}
 }
 
 FTimedDataChannelSampleTime FLiveLinkSubject::GetOldestDataTime() const

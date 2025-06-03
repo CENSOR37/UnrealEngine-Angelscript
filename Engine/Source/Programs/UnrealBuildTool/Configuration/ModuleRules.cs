@@ -266,6 +266,48 @@ namespace UnrealBuildTool
 		}
 
 		/// <summary>
+		/// File types that can use unity files for this module, if enabled.
+		/// </summary>
+		[Flags]
+		public enum UnityFileType
+		{
+			/// <summary>
+			/// No files
+			/// </summary>
+			None,
+
+			/// <summary>
+			/// C++
+			/// </summary>
+			Cpp,
+
+			/// <summary>
+			/// C
+			/// </summary>
+			C,
+
+			/// <summary>
+			/// C++ (alternate extension)
+			/// </summary>
+			CC,
+
+			/// <summary>
+			/// C++ (alternate extension)
+			/// </summary>
+			CXX,
+
+			/// <summary>
+			/// Objective-C
+			/// </summary>
+			M,
+
+			/// <summary>
+			/// Objective-C++
+			/// </summary>
+			MM,
+		}
+
+		/// <summary>
 		/// Information about a file which is required by the target at runtime, and must be moved around with it.
 		/// </summary>
 		[Serializable]
@@ -829,6 +871,16 @@ namespace UnrealBuildTool
 		private bool? bValidateInternalApiPrivate;
 
 		/// <summary>
+		/// Emits deprecated warnings\errors for experimental API usage for non-engine modules 
+		/// </summary>
+		public bool bValidateExperimentalApi
+		{
+			get => bValidateExperimentalApiPrivate ?? !bTreatAsEngineModule;
+			set => bValidateExperimentalApiPrivate = value;
+		}
+		private bool? bValidateExperimentalApiPrivate;
+
+		/// <summary>
 		/// Which engine version's build settings to use by default. 
 		/// </summary>
 		public BuildSettingsVersion DefaultBuildSettings
@@ -917,26 +969,27 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// How to treat deterministic warnings (experimental).
 		/// </summary>
+		[Obsolete("Deprecated in UE5.6 - Replace with ModuleRules.CppCompileWarningSettings.DeterministicWarningLevel")]
 		public WarningLevel DeterministicWarningLevel
 		{
-			get => (DeterministicWarningLevelPrivate == WarningLevel.Default) ? (Target.bDeterministic ? WarningLevel.Warning : WarningLevel.Off) : DeterministicWarningLevelPrivate;
-			set => DeterministicWarningLevelPrivate = value;
+			get => CppCompileWarningSettings.DeterministicWarningLevel;
+			set => CppCompileWarningSettings.DeterministicWarningLevel = value;
 		}
 
-		/// <inheritdoc cref="DeterministicWarningLevelPrivate"/>
-		private WarningLevel DeterministicWarningLevelPrivate;
+		/// <summary>
+		/// Settings object used by the module.
+		/// </summary>
+		public CppCompileWarnings CppCompileWarningSettings { get; init; }
 
 		/// <summary>
 		/// How to treat shadow variable warnings
 		/// </summary>
+		[Obsolete("Deprecated in UE5.6 - Replace with ModuleRules.CppCompileWarningSettings.ShadowVariableWarningLevel")]
 		public WarningLevel ShadowVariableWarningLevel
 		{
-			get => (ShadowVariableWarningLevelPrivate == WarningLevel.Default) ? ((DefaultBuildSettings >= BuildSettingsVersion.V2) ? WarningLevel.Error : Target.ShadowVariableWarningLevel) : ShadowVariableWarningLevelPrivate;
-			set => ShadowVariableWarningLevelPrivate = value;
+			get => CppCompileWarningSettings.ShadowVariableWarningLevel;
+			set => CppCompileWarningSettings.ShadowVariableWarningLevel = value;
 		}
-
-		/// <inheritdoc cref="ShadowVariableWarningLevelPrivate"/>
-		private WarningLevel ShadowVariableWarningLevelPrivate;
 
 		/// <summary>
 		/// Whether to enable all warnings as errors. UE enables most warnings as errors already, but disables a few (such as deprecation warnings).
@@ -946,26 +999,23 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// How to treat unsafe implicit type cast warnings (e.g., double->float or int64->int32)
 		/// </summary>
+		[Obsolete("Deprecated in UE5.6 - Replace with ModuleRules.CppCompileWarningSettings.UnsafeTypeCastWarningLevel")]
 		public WarningLevel UnsafeTypeCastWarningLevel
 		{
-			get => (UnsafeTypeCastWarningLevelPrivate == WarningLevel.Default) ? Target.UnsafeTypeCastWarningLevel : UnsafeTypeCastWarningLevelPrivate;
-			set => UnsafeTypeCastWarningLevelPrivate = value;
+			get => CppCompileWarningSettings.UnsafeTypeCastWarningLevel;
+			set => CppCompileWarningSettings.UnsafeTypeCastWarningLevel = value;
 		}
 
-		/// <inheritdoc cref="UnsafeTypeCastWarningLevel"/>
-		private WarningLevel UnsafeTypeCastWarningLevelPrivate;
 
 		/// <summary>
 		/// Indicates what warning/error level to treat undefined identifiers in conditional expressions.
 		/// </summary>
+		[Obsolete("Deprecated in UE5.6 - Replace with ModuleRules.CppCompileWarningSettings.UndefinedIdentifierWarningLevel")]
 		public WarningLevel UndefinedIdentifierWarningLevel
 		{
-			get => (_undefinedIdentifierWarningLevelPrivate == WarningLevel.Default) ? Target.UndefinedIdentifierWarningLevel : _undefinedIdentifierWarningLevelPrivate;
-			set => _undefinedIdentifierWarningLevelPrivate = value;
+			get => CppCompileWarningSettings.UndefinedIdentifierWarningLevel;
+			set => CppCompileWarningSettings.UndefinedIdentifierWarningLevel = value;
 		}
-
-		/// <inheritdoc cref="UndefinedIdentifierWarningLevel"/>
-		private WarningLevel _undefinedIdentifierWarningLevelPrivate;
 
 		/// <summary>
 		/// Enable warnings for using undefined identifiers in #if expressions
@@ -976,38 +1026,32 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// How to treat general module include path validation messages
 		/// </summary>
+		[Obsolete("Deprecated in UE5.6 - Replace with ModuleRules.CppCompileWarningSettings.ModuleIncludePathWarningLevel")]
 		public WarningLevel ModuleIncludePathWarningLevel
 		{
-			get => (ModuleIncludePathWarningLevelPrivate == WarningLevel.Default) ? Target.ModuleIncludePathWarningLevel : ModuleIncludePathWarningLevelPrivate;
-			set => ModuleIncludePathWarningLevelPrivate = value;
+			get => CppCompileWarningSettings.ModuleIncludePathWarningLevel;
+			set => CppCompileWarningSettings.ModuleIncludePathWarningLevel = value;
 		}
-
-		/// <inheritdoc cref="ModuleIncludePathWarningLevel"/>
-		private WarningLevel ModuleIncludePathWarningLevelPrivate;
 
 		/// <summary>
 		/// How to treat private module include path validation messages, where a module is adding an include path that exposes private headers
 		/// </summary>
+		[Obsolete("Deprecated in UE5.6 - Replace with ModuleRules.CppCompileWarningSettings.ModuleIncludePrivateWarningLevel")]
 		public WarningLevel ModuleIncludePrivateWarningLevel
 		{
-			get => (ModuleIncludePrivateWarningLevelPrivate == WarningLevel.Default) ? Target.ModuleIncludePrivateWarningLevel : ModuleIncludePrivateWarningLevelPrivate;
-			set => ModuleIncludePrivateWarningLevelPrivate = value;
+			get => CppCompileWarningSettings.ModuleIncludePrivateWarningLevel;
+			set => CppCompileWarningSettings.ModuleIncludePrivateWarningLevel = value;
 		}
-
-		/// <inheritdoc cref="ModuleIncludePrivateWarningLevel"/>
-		private WarningLevel ModuleIncludePrivateWarningLevelPrivate;
 
 		/// <summary>
 		/// How to treat unnecessary module sub-directory include path validation messages
 		/// </summary>
+		[Obsolete("Deprecated in UE5.6 - Replace with ModuleRules.CppCompileWarningSettings.ModuleIncludeSubdirectoryWarningLevel")]
 		public WarningLevel ModuleIncludeSubdirectoryWarningLevel
 		{
-			get => (ModuleIncludeSubdirectoryWarningLevelPrivate == WarningLevel.Default) ? Target.ModuleIncludeSubdirectoryWarningLevel : ModuleIncludeSubdirectoryWarningLevelPrivate;
-			set => ModuleIncludeSubdirectoryWarningLevelPrivate = value;
+			get => CppCompileWarningSettings.ModuleIncludeSubdirectoryWarningLevel;
+			set => CppCompileWarningSettings.ModuleIncludeSubdirectoryWarningLevel = value;
 		}
-
-		/// <inheritdoc cref="ModuleIncludeSubdirectoryWarningLevel"/>
-		private WarningLevel ModuleIncludeSubdirectoryWarningLevelPrivate;
 
 		/// <summary>
 		/// Disable all static analysis - clang, msvc, pvs-studio.
@@ -1097,6 +1141,11 @@ namespace UnrealBuildTool
 		public bool bMergeUnityFiles { get; set; } = true;
 
 		/// <summary>
+		/// Source file types that will be placed into unity files when enabled.
+		/// </summary>
+		public UnityFileType UnityFileTypes { get; set;  } = UnityFileType.Cpp;
+
+		/// <summary>
 		/// The number of source files in this module before unity build will be activated for that module.  If set to
 		/// anything besides -1, will override the default setting which is controlled by MinGameModuleSourceFilesForUnityBuild
 		/// </summary>
@@ -1125,6 +1174,7 @@ namespace UnrealBuildTool
 		/// <summary>
 		/// Enable warnings for when there are .gen.cpp files that could be inlined in a matching handwritten cpp file
 		/// </summary>
+		[Obsolete("Deprecated in UE5.6 - Replace with ModuleRules.CppCompileWarningSettings.NonInlinedGenCppWarningLevel")]
 		public bool bEnableNonInlinedGenCppWarnings { get; set; }
 
 		/// <summary>
@@ -1201,7 +1251,17 @@ namespace UnrealBuildTool
 		/// Disables AutoRTFM instrumentation to this module only when AutoRTFMCompiler is enabled
 		/// </summary>
 		public bool bDisableAutoRTFMInstrumentation { get; set; }
+		
+		/// <summary>
+		/// If true, autogenerated functions of USTRUCTS are always exported
+		/// </summary>
+		public bool bAlwaysExportStructs = true;
 
+		/// <summary>
+		/// If true, autogenerated functions of UENUMS are always exported
+		/// </summary>
+		public bool bAlwaysExportEnums = true;
+		
 		/// <summary>
 		/// List of modules names (no path needed) with header files that our module's public headers needs access to, but we don't need to "import" or link against.
 		/// </summary>
@@ -1270,7 +1330,7 @@ namespace UnrealBuildTool
 		public List<string> PublicAdditionalLibraries = new();
 
 		/// <summary>
-		/// List of additional debug visualizers (.natvis and .natstepfilter) exposed to other modules - typically used for External (third party) modules
+		/// List of additional debug visualizers (.natvis, .natstepfilter, and .natjmc) exposed to other modules - typically used for External (third party) modules
 		/// </summary>
 		public List<string> PublicDebugVisualizerPaths = new();
 
@@ -1399,14 +1459,21 @@ namespace UnrealBuildTool
 		public bool? bRequiresImplementModule { get; set; }
 
 		/// <summary>
+		/// Module can provide ExtraRootPath. This will be part of the rootpaths table and is needed if module is using paths outside normal environment
+		/// Id should be the same for all extra roots with the same path otherwise we can end up with cache misses that could be cache hits
+		/// Make sure path is as long as possible. I.e, don't use "Program Files" as root path but rather "Program Files/MyProgram"
+		/// </summary>
+		public (string id, string path)? ExtraRootPath { get; set; }
+
+		/// <summary>
 		/// If this module has associated Verse code, this is the Verse root path of it
 		/// </summary>
-		public string? VersePath { get; set; }
+		public string? VersePath { get; private set; }
 
 		/// <summary>
 		/// Visibility of Verse code in this module's Source/Verse folder
 		/// </summary>
-		public VerseScope VerseScope { get; set; } = VerseScope.PublicUser;
+		public VerseScope VerseScope { get; private set; } = VerseScope.PublicUser;
 
 		/// <summary>
 		/// Whether this module qualifies included headers from other modules relative to the root of their 'Public' folder. This reduces the number
@@ -1497,6 +1564,17 @@ namespace UnrealBuildTool
 		/// </summary>
 		public string TestsDirectory => IsTestModule ? Directory.FullName : Path.Combine(Directory.FullName, "Tests");
 
+		/// <summary>
+		/// If set, this module will generate a bridging header between C++ and Swift, using this input header
+		/// </summary>
+		public string? SwiftInteropHeader = null;
+
+		/// <summary>
+		/// A List of files to be used as a LLVM FPass-Plugins for all clang compilation units of the current module.
+		///    'clang -fpass-plugin=[FPassPlugin]' 
+		/// </summary>
+		public List<string> FPassPlugins = new();
+
 #nullable disable
 		/// <summary>
 		/// Constructor. For backwards compatibility while the parameterless constructor is being phased out, initialization which would happen here is done by 
@@ -1506,6 +1584,7 @@ namespace UnrealBuildTool
 		public ModuleRules(ReadOnlyTargetRules target)
 		{
 			Target = target;
+			CppCompileWarningSettings = new CppCompileWarnings(this, Logger);
 		}
 #nullable restore
 
@@ -1540,6 +1619,34 @@ namespace UnrealBuildTool
 				PrivateIncludePathModuleNames.AddRange(moduleNames);
 				DynamicallyLoadedModuleNames.AddRange(moduleNames);
 			}
+		}
+
+		/// <summary>
+		/// Make sure the necessary linker dependencies are set for compiling code using VerseVM
+		/// </summary>
+		public void SetupVerse()
+		{
+			if (Target.bUseVerseVM)
+			{
+				PublicDependencyModuleNames.AddRange(
+					new string[]
+					{
+						"libpas",
+						"CorePreciseFP",
+					}
+				);
+			}
+		}
+
+		/// <summary>
+		/// Setup this module for Verse
+		/// </summary>
+		public void SetupVerse(string versePath, VerseScope verseScope)
+		{
+			VersePath = versePath;
+			VerseScope = verseScope;
+
+			SetupVerse();
 		}
 
 		/// <summary>
@@ -1626,13 +1733,20 @@ namespace UnrealBuildTool
 		}
 
 		/// <summary>
+		/// Returns true if the Chaos Visual Debugger is supported by the provided target
+		/// </summary>
+		protected bool IsChaosVisualDebuggerSupported(ReadOnlyTargetRules target)
+		{
+			return target.bCompileChaosVisualDebuggerSupport && target.Configuration != UnrealTargetConfiguration.Shipping && target.bEnableTrace;
+		}
+
+		/// <summary>
 		/// Setup this module for Chaos Visual Debugger support (Required for recording debug data that will be visualized in the Chaos Visual Debugger tool)
 		/// </summary>
 		public void SetupModuleChaosVisualDebuggerSupport(ReadOnlyTargetRules target)
 		{
 			//TODO: Emit some form of warning if CVD support is explicitly enabled, but UE Trace is disabled
-			bool bHasChaosVisualDebuggerSupport = target.bCompileChaosVisualDebuggerSupport && target.Configuration != UnrealTargetConfiguration.Shipping && target.bEnableTrace;
-			if (bHasChaosVisualDebuggerSupport)
+			if (IsChaosVisualDebuggerSupported(target))
 			{
 				PublicDependencyModuleNames.Add("ChaosVDRuntime");
 
@@ -1660,6 +1774,7 @@ namespace UnrealBuildTool
 					"PhysicsCore",
 					"ChaosCore",
 					"Chaos",
+					"NNE",
 					}
 				);
 
@@ -1745,8 +1860,12 @@ namespace UnrealBuildTool
 		/// Determines whether a given platform is available in the context of the current Target
 		/// </summary>
 		/// <param name="inPlatform">The platform to check for</param>
+		/// <param name="bIgnoreSDKCheck">Ignore the sdks presence when checking for platform availablity (many platforms can be cooked as a target platform without requiring sdk)</param>
 		/// <returns>True if it's available, false otherwise</returns>
-		protected bool IsPlatformAvailable(UnrealTargetPlatform inPlatform) => UEBuildPlatform.IsPlatformAvailableForTarget(inPlatform, Target);
+		protected bool IsPlatformAvailable(UnrealTargetPlatform inPlatform, bool bIgnoreSDKCheck = false)
+		{
+			return UEBuildPlatform.IsPlatformAvailableForTarget(inPlatform, Target, bIgnoreSDKCheck);
+		}
 
 		/// <summary>
 		/// Returns all the modules that are in the given module group

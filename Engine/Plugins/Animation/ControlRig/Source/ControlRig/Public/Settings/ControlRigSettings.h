@@ -8,6 +8,7 @@
 
 #include "CoreMinimal.h"
 #include "RigVMSettings.h"
+#include "Rigs/RigHierarchyDefines.h"
 #include "ControlRigGizmoLibrary.h"
 
 #if WITH_EDITOR
@@ -31,8 +32,8 @@ struct FControlRigSettingsPerPinBool
 /**
  * Default ControlRig settings.
  */
-UCLASS(config=Engine, defaultconfig, meta=(DisplayName="Control Rig"))
-class CONTROLRIG_API UControlRigSettings : public UDeveloperSettings
+UCLASS(MinimalAPI, config=Engine, defaultconfig, meta=(DisplayName="Control Rig"))
+class UControlRigSettings : public UDeveloperSettings
 {
 	GENERATED_UCLASS_BODY()
 
@@ -52,8 +53,8 @@ public:
 /**
  * Customize Control Rig Editor.
  */
-UCLASS(config = EditorPerProjectUserSettings, meta=(DisplayName="Control Rig Editor"))
-class CONTROLRIG_API UControlRigEditorSettings : public URigVMEditorSettings
+UCLASS(MinimalAPI, config = EditorPerProjectUserSettings, meta=(DisplayName="Control Rig Editor"))
+class UControlRigEditorSettings : public URigVMEditorSettings
 {
 	GENERATED_UCLASS_BODY()
 
@@ -132,6 +133,44 @@ public:
 	UPROPERTY(EditAnywhere, config, Category = Hierarchy)
 	bool bLeftMouseDragDoesMarquee;
 
+	/**
+	 * If turned on the controls in the Anim Outliner will be arranged by modules in Modular Rigs.
+	 */
+	UPROPERTY(EditAnywhere, config, Category = Outliner)
+	bool bArrangeByModules;
+
+	/**
+	 * If turned on the modules in the Anim Outliner will be arranged in a flat list.
+	 */
+	UPROPERTY(EditAnywhere, config, Category = Outliner)
+	bool bFlattenModules;
+
+	/**
+	 * Defines how the element names will be displayed in treeviews, anim outliner etc
+	 */
+	UPROPERTY(EditAnywhere, config, Category = Outliner)
+	EElementNameDisplayMode ElementNameDisplayMode;
+
+	/**
+	 * If turned on the Anim Outliner will focus on the selection.
+	 */
+	UPROPERTY(EditAnywhere, config, Category = Outliner)
+	bool bFocusOnSelection;
+
+#endif
+#if WITH_EDITOR
+	void PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent)
+	{
+		Super::PostEditChangeProperty(PropertyChangedEvent);
+
+		if (PropertyChangedEvent.ChangeType != EPropertyChangeType::Interactive)
+		{
+			// Dragging spinboxes causes this to be called every frame so we wait until they've finished dragging before saving.
+			SaveConfig();
+		}
+		
+		OnSettingChanged().Broadcast(this, PropertyChangedEvent);
+	}
 #endif
 
 	static UControlRigEditorSettings * Get() { return GetMutableDefault<UControlRigEditorSettings>(); }

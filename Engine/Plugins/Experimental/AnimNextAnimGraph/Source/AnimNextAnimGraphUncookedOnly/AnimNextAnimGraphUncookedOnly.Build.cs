@@ -15,11 +15,12 @@ namespace UnrealBuildTool.Rules
 					"AnimNext",
 					"AnimNextUncookedOnly",
 					"AnimNextAnimGraph",
-					"ControlRigDeveloper",
+					"RigVMDeveloper",
 					"BlueprintGraph",	// For K2 schema
 					"AnimGraph",
 					"RigVM",
-					"ControlRig",
+					"SlateCore",
+					"Slate",
 				}
 			);
 
@@ -30,6 +31,9 @@ namespace UnrealBuildTool.Rules
 					{
 						"UnrealEd",
 						"BlueprintGraph",
+						"WorkspaceEditor",
+						"AnimNextEditor",
+						"RigVMEditor",
 					}
 				);
 			}

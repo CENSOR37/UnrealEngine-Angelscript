@@ -15,8 +15,8 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkeletalMeshSocket.h"
 #include "Engine/SkeletalMeshLODSettings.h"
-#include "Engine/Texture2DArray.h"
 #include "MaterialDomain.h"
+#include "MutableStreamRequest.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/Optional.h"
@@ -25,27 +25,22 @@
 
 #include "MuCO/CustomizableObjectSystemPrivate.h"
 #include "MuCO/CustomizableObjectSkeletalMesh.h"
-#include "MuCO/CustomizableInstanceLODManagement.h"
 #include "MuCO/CustomizableObjectInstancePrivate.h"
 #include "MuCO/CustomizableObjectExtension.h"
 #include "MuCO/CustomizableObjectMipDataProvider.h"
 #include "MuCO/CustomizableObjectPrivate.h"
 #include "MuCO/CustomizableObjectInstanceUsage.h"
 #include "MuCO/CustomizableObjectInstanceAssetUserData.h"
-#include "MuCO/DefaultImageProvider.h"
 #include "MuCO/ICustomizableObjectModule.h"
 #include "MuCO/UnrealConversionUtils.h"
 #include "MuCO/UnrealPortabilityHelpers.h"
 #include "MuCO/LogBenchmarkUtil.h"
-#include "MuR/Model.h"
 
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "Rendering/Texture2DResource.h"
 #include "RenderingThread.h"
 #include "SkeletalMergingLibrary.h"
-#include "UnrealMutableImageProvider.h"
 #include "MuCO/ICustomizableObjectEditorModule.h"
-#include "UObject/ObjectSaveContext.h"
 #include "UObject/UObjectIterator.h"
 #include "Widgets/Notifications/SNotificationList.h"
 #include "PhysicsEngine/AggregateGeom.h"
@@ -53,7 +48,15 @@
 #include "PhysicsEngine/SkeletalBodySetup.h"
 #include "Hash/CityHash.h"
 #include "MuCO/CustomizableObjectCustomVersion.h"
+#include "MuCO/CustomizableObjectResourceData.h"
+#include "MuCO/CustomizableObjectStreamedResourceData.h"
+#include "MuCO/CustomizableObjectResourceDataTypes.h"
+#include "MuCO/LoadUtils.h"
 #include "Serialization/BulkData.h"
+#include "HAL/PlatformFileManager.h"
+
+#include "MuCO/Plugins/IMutableClothingModule.h"
+#include "Rendering/SkeletalMeshModel.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(CustomizableObjectInstance)
 
@@ -62,7 +65,6 @@
 #include "MessageLogModule.h"
 #include "UnrealEdMisc.h"
 #include "Subsystems/AssetEditorSubsystem.h"
-#include "Misc/TransactionObjectEvent.h"
 #include "Application/ThrottleManager.h"
 #endif
 
@@ -85,8 +87,8 @@ static FAutoConsoleVariableRef CVarDisableNotifyComponentsOfTextureUpdates(
 	bDisableNotifyComponentsOfTextureUpdates,
 	TEXT("If set to true, disables Mutable notifying the streaming system that a component has had a change in at least one texture of its components."),
 	ECVF_Default);
-}
 
+}
 
 const FString MULTILAYER_PROJECTOR_PARAMETERS_INVALID = TEXT("Invalid Multilayer Projector Parameters.");
 
@@ -187,11 +189,11 @@ uint32 GetTypeHash(const FMutableMaterialPlaceholder& PlaceHolder)
 }
 
 
-UTexture2D* UCustomizableInstancePrivate::CreateTexture()
+UTexture2D* UCustomizableInstancePrivate::CreateTexture(const FString& TextureName)
 {
 	UTexture2D* NewTexture = NewObject<UTexture2D>(
 		GetTransientPackage(),
-		NAME_None,
+		GetData(TextureName),
 		RF_Transient
 		);
 	UCustomizableObjectSystem::GetInstance()->GetPrivate()->LogBenchmarkUtil.AddTexture(*NewTexture);
@@ -201,7 +203,7 @@ UTexture2D* UCustomizableInstancePrivate::CreateTexture()
 }
 
 
-void UCustomizableInstancePrivate::SetLastMeshId(int32 ObjectComponentIndex, int32 LODIndex, mu::FResourceID MeshId)
+void UCustomizableInstancePrivate::SetLastMeshId(FCustomizableObjectComponentIndex ObjectComponentIndex, int32 LODIndex, mu::FResourceID MeshId)
 {
 	FCustomizableInstanceComponentData* ComponentData = GetComponentData(ObjectComponentIndex);
 	if (ComponentData && ComponentData->LastMeshIdPerLOD.IsValidIndex(LODIndex))
@@ -240,13 +242,7 @@ void UCustomizableInstancePrivate::InitCustomizableObjectData(const UCustomizabl
 	{
 		return;
 	}
-
-	// Init LOD Data
-	const FModelResources& ModelResources = InCustomizableObject->GetPrivate()->GetModelResources();
-	NumLODsAvailable = ModelResources.NumLODs;
-	FirstLODAvailable = ModelResources.FirstLODAvailable;
-	FirstResidentLOD = FMath::Clamp(ModelResources.NumLODsToStream, FirstLODAvailable, NumLODsAvailable);
-
+	
 	// Init Component Data
 	FCustomizableInstanceComponentData TemplateComponentData;
 	TemplateComponentData.LastMeshIdPerLOD.Init(MAX_uint64, MAX_MESH_LOD_COUNT);
@@ -259,35 +255,35 @@ void UCustomizableInstancePrivate::InitCustomizableObjectData(const UCustomizabl
 FCustomizableInstanceComponentData* UCustomizableInstancePrivate::GetComponentData(const FName& ComponentName)
 {
 	UCustomizableObject* Object = GetPublic()->GetCustomizableObject();
-	if (!Object)
+	if (!Object || !Object->IsCompiled())
 	{
 		return nullptr;
 	}
 
-	const int32 ComponentIndex = Object->GetPrivate()->GetModelResources().ComponentNames.IndexOfByKey(ComponentName);
-	if (ComponentIndex == INDEX_NONE)
+	const int32 ObjectComponentIndex = Object->GetPrivate()->GetModelResourcesChecked().ComponentNamesPerObjectComponent.IndexOfByKey(ComponentName);
+	if (ObjectComponentIndex == INDEX_NONE)
 	{
 		return nullptr;
 	}
 
-	if (!ComponentsData.IsValidIndex(ComponentIndex))
+	if (!ComponentsData.IsValidIndex(ObjectComponentIndex))
 	{
 		return nullptr;	
 	}
 
-	return &ComponentsData[ComponentIndex];
+	return &ComponentsData[ObjectComponentIndex];
 }
 
 
-FCustomizableInstanceComponentData* UCustomizableInstancePrivate::GetComponentData(int32 ComponentIndex)
+FCustomizableInstanceComponentData* UCustomizableInstancePrivate::GetComponentData(FCustomizableObjectComponentIndex ObjectComponentIndex)
 {
-	return ComponentsData.IsValidIndex(ComponentIndex) ? &ComponentsData[ComponentIndex] : nullptr;
+	return ComponentsData.IsValidIndex(ObjectComponentIndex.GetValue()) ? &ComponentsData[ObjectComponentIndex.GetValue()] : nullptr;
 }
 
 
-const FCustomizableInstanceComponentData* UCustomizableInstancePrivate::GetComponentData(int32 ComponentIndex) const
+const FCustomizableInstanceComponentData* UCustomizableInstancePrivate::GetComponentData(FCustomizableObjectComponentIndex ObjectComponentIndex) const
 {
-	return ComponentsData.IsValidIndex(ComponentIndex) ? &ComponentsData[ComponentIndex] : nullptr;
+	return ComponentsData.IsValidIndex(ObjectComponentIndex.GetValue()) ? &ComponentsData[ObjectComponentIndex.GetValue()] : nullptr;
 }
 
 
@@ -330,17 +326,12 @@ void UCustomizableInstancePrivate::PrepareForUpdate(const TSharedRef<FUpdateCont
 		ComponentData.PhysicsAssets.PhysicsAssetsToMerge.Empty();
 		ComponentData.ClothingPhysicsAssetsToStream.Empty();
 		ComponentData.StreamedResourceIndex.Empty();
+		ComponentData.OverlayMaterial = nullptr;
 
 #if WITH_EDITORONLY_DATA
 		ComponentData.MeshPartPaths.Empty();
 #endif
 	}
-}
-
-
-UCustomizableInstancePrivate::UCustomizableInstancePrivate()
-{
-	AssetAsyncLoadCompletionEvent.Trigger(); // MakeCompletedEvent does not exist. Trigger the placeholder event.
 }
 
 
@@ -474,13 +465,6 @@ void UCustomizableObjectInstance::BeginDestroy()
 		// Unbind Object delegates
 		PrivateData->BindObjectDelegates(GetCustomizableObject(), nullptr);
 #endif
-
-		if (PrivateData->StreamingHandle.IsValid() && PrivateData->StreamingHandle->IsActive())
-		{
-			PrivateData->StreamingHandle->CancelHandle();
-		}
-
-		PrivateData->StreamingHandle = nullptr;
 
 		PrivateData.Get()->ReleaseMutableResources(true, *this);
 	}
@@ -761,7 +745,7 @@ bool UCustomizableObjectInstance::IsParameterRelevant(const FString& ParamName) 
 	}
 
 	// This should have been precalculated in the last update if the appropriate flag in the instance was set.
-	int32 ParameterIndexInObject = CustomizableObject->FindParameter(ParamName);
+	int32 ParameterIndexInObject = CustomizableObject->GetPrivate()->FindParameter(ParamName);
 	return GetPrivate()->RelevantParameters.Contains(ParameterIndexInObject);
 }
 
@@ -810,12 +794,12 @@ bool UCustomizableObjectInstance::IsParameterDirty(const FString& ParamName, con
 		}		
 	case EMutableParameterType::Texture:
 		{
-			const FCustomizableObjectTextureParameterValue* Result = Descriptor.GetTextureParameters().FindByPredicate([&](const FCustomizableObjectTextureParameterValue& Value)
+			const FCustomizableObjectAssetParameterValue* Result = Descriptor.GetTextureParameters().FindByPredicate([&](const FCustomizableObjectAssetParameterValue& Value)
 				{
 					return Value.ParameterName == ParamName;
 				});
 			
-			const FCustomizableObjectTextureParameterValue* ResultCommited = GetPrivate()->CommittedDescriptor.GetTextureParameters().FindByPredicate([&](const FCustomizableObjectTextureParameterValue& Value)
+			const FCustomizableObjectAssetParameterValue* ResultCommited = GetPrivate()->CommittedDescriptor.GetTextureParameters().FindByPredicate([&](const FCustomizableObjectAssetParameterValue& Value)
 				{
 					return Value.ParameterName == ParamName;
 				});
@@ -988,7 +972,7 @@ void UCustomizableInstancePrivate::PostEditChangePropertyWithoutEditor()
 	{
 		USkeletalMesh* SkeletalMesh = Tuple.Get<1>();
 		
-		if (SkeletalMesh && SkeletalMesh->GetResourceForRendering())
+		if (SkeletalMesh && SkeletalMesh->GetResourceForRendering() && !SkeletalMesh->GetResourceForRendering()->IsInitialized())
 		{
 			MUTABLE_CPUPROFILER_SCOPE(InitResources);
 
@@ -999,18 +983,29 @@ void UCustomizableInstancePrivate::PostEditChangePropertyWithoutEditor()
 }
 
 
-bool UCustomizableObjectInstance::CanUpdateInstance() const
+bool UCustomizableInstancePrivate::CanUpdateInstance() const
 {
-	UCustomizableObject* CustomizableObject = GetCustomizableObject();
-	if (!CustomizableObject)
+	UCustomizableObject* Object = GetPublic()->GetCustomizableObject();
+	if (!Object)
 	{
 		return false;
 	}
 
 #if WITH_EDITOR
-	return CustomizableObject->ConditionalAutoCompile();
+	if (Object->GetPrivate()->IsLocked())
+	{
+		return false;
+	}
+
+	if (!Object->IsCompiled())
+	{
+		return false;
+	}
+
+	return true;
+	
 #else
-	return CustomizableObject->IsCompiled();
+	return Object->IsCompiled();
 #endif
 }
 
@@ -1052,9 +1047,27 @@ void UCustomizableObjectInstance::UpdateSkeletalMeshAsyncResult(FInstanceUpdateN
 	SystemPrivate->EnqueueUpdateSkeletalMesh(Context);
 }
 
+
 void UCustomizableInstancePrivate::TickUpdateCloseCustomizableObjects(UCustomizableObjectInstance& Public, FMutableInstanceUpdateMap& InOutRequestedUpdates)
 {
-	if (!Public.CanUpdateInstance())
+	UCustomizableObject* Object = Public.GetCustomizableObject();
+	if (!Object)
+	{
+		return;
+	}
+
+#if WITH_EDITOR
+	if (!Object->IsCompiled() &&
+		Object->GetPrivate()->CompilationResult != ECompilationResultPrivate::Errors) // Avoid constantly retry failed compilations.
+	{
+		if (ICustomizableObjectEditorModule* EditorModule = ICustomizableObjectEditorModule::Get())
+		{
+			EditorModule->CompileCustomizableObject(*Object, nullptr, true, false);
+		}
+	}
+#endif
+		
+	if (!CanUpdateInstance())
 	{
 		return;
 	}
@@ -1111,7 +1124,7 @@ void UCustomizableInstancePrivate::UpdateInstanceIfNotGenerated(UCustomizableObj
 		return;
 	}
 
-	if (!Public.CanUpdateInstance())
+	if (!CanUpdateInstance())
 	{
 		return;
 	}
@@ -1248,7 +1261,7 @@ bool AreSkeletonsCompatible(const TArray<TObjectPtr<USkeleton>>& InSkeletons)
 #endif
 
 
-USkeleton* UCustomizableInstancePrivate::MergeSkeletons(UCustomizableObject& CustomizableObject, const FMutableRefSkeletalMeshData& RefSkeletalMeshData, int32 ObjectComponentIndex, bool& bOutCreatedNewSkeleton)
+USkeleton* UCustomizableInstancePrivate::MergeSkeletons(UCustomizableObject& CustomizableObject, const FMutableRefSkeletalMeshData& RefSkeletalMeshData, FCustomizableObjectComponentIndex ObjectComponentIndex, bool& bOutCreatedNewSkeleton)
 {
 	MUTABLE_CPUPROFILER_SCOPE(BuildSkeletonData_MergeSkeletons);
 	bOutCreatedNewSkeleton = false;
@@ -1303,6 +1316,10 @@ USkeleton* UCustomizableInstancePrivate::MergeSkeletons(UCustomizableObject& Cus
 	}
 	else
 	{
+#if WITH_EDITOR
+		uint32 CombinedSkeletonHash = INDEX_NONE;
+#endif
+		
 		// Make the final skeleton compatible with all the merged skeletons and their compatible skeletons.
 		for (USkeleton* Skeleton : Params.SkeletonsToMerge)
 		{
@@ -1315,9 +1332,19 @@ USkeleton* UCustomizableInstancePrivate::MergeSkeletons(UCustomizableObject& Cus
 				{
 					FinalSkeleton->AddCompatibleSkeletonSoft(CompatibleSkeleton);
 				}
+
+#if WITH_EDITOR
+				const uint32 SkeletonHash = GetTypeHash(Skeleton->GetName());
+				CombinedSkeletonHash = HashCombine(CombinedSkeletonHash, SkeletonHash);
+#endif
 			}
 		}
 
+		// Add the hash based on the sources for the merged skeleton to make its name unique
+#if WITH_EDITOR
+		FinalSkeleton->Rename(*FString::Printf(TEXT("%s_%lu"), *FinalSkeleton->GetName(), CombinedSkeletonHash));
+#endif
+		
 		// Add Skeleton to the cache
 		CustomizableObject.GetPrivate()->SkeletonCache.Add(ReferencedSkeletons.SkeletonIds, FinalSkeleton);
 		ReferencedSkeletons.SkeletonIds.Empty();
@@ -1330,7 +1357,24 @@ USkeleton* UCustomizableInstancePrivate::MergeSkeletons(UCustomizableObject& Cus
 
 namespace
 {
-	FKAggregateGeom MakeAggGeomFromMutablePhysics(int32 BodyIndex, const mu::PhysicsBody* MutablePhysicsBody)
+	FORCEINLINE TObjectPtr<UPhysicsConstraintTemplate> ClonePhysicsConstraintTemplate(
+			const TObjectPtr<UPhysicsConstraintTemplate>& From, 
+			const TObjectPtr<UObject>& Outer,
+			FName Name = NAME_None)
+	{
+		// We don't use DuplicateObject here beacuse it is too slow.
+		TObjectPtr<UPhysicsConstraintTemplate> Result = NewObject<UPhysicsConstraintTemplate>(Outer, Name);
+		
+		Result->DefaultInstance = From->DefaultInstance;
+		Result->ProfileHandles = From->ProfileHandles;
+#if WITH_EDITOR
+		Result->SetDefaultProfile(From->DefaultInstance);
+#endif
+
+		return Result;
+	}
+
+	FKAggregateGeom MakeAggGeomFromMutablePhysics(int32 BodyIndex, const mu::FPhysicsBody* MutablePhysicsBody)
 	{
 		FKAggregateGeom BodyAggGeom;
 
@@ -1475,8 +1519,8 @@ namespace
 	TObjectPtr<UPhysicsAsset> MakePhysicsAssetFromTemplateAndMutableBody(
 		const TSharedRef<FUpdateContextPrivate>& OperationData,
 		TObjectPtr<UPhysicsAsset> TemplateAsset,
-		const mu::PhysicsBody* MutablePhysics,
-		int32 InstanceComponentIndex)
+		const mu::FPhysicsBody* MutablePhysics,
+		FCustomizableObjectInstanceComponentIndex InstanceComponentIndex)
 	{
 		check(TemplateAsset);
 		TObjectPtr<UPhysicsAsset> Result = NewObject<UPhysicsAsset>();
@@ -1491,7 +1535,7 @@ namespace
 
 		Result->bNotForDedicatedServer = TemplateAsset->bNotForDedicatedServer;
 
-		const TMap<mu::FBoneName, TPair<FName, uint16>>& BoneInfoMap = OperationData->InstanceUpdateData.Skeletons[InstanceComponentIndex].BoneInfoMap;
+		const TMap<mu::FBoneName, TPair<FName, uint16>>& BoneInfoMap = OperationData->InstanceUpdateData.SkeletonsPerInstanceComponent[InstanceComponentIndex.GetValue()].BoneInfoMap;
 		TMap<FName, int32> BonesInUse;
 
 		const int32 MutablePhysicsBodyCount = MutablePhysics->GetBodyCount();
@@ -1554,7 +1598,21 @@ namespace
 		if (!bTemplateBodyNotUsedFound)
 		{
 			Result->CollisionDisableTable = TemplateAsset->CollisionDisableTable;
-			Result->ConstraintSetup = TemplateAsset->ConstraintSetup;
+
+			const int32 NumConstraints = TemplateAsset->ConstraintSetup.Num();
+			Result->ConstraintSetup.SetNum(NumConstraints);	
+	
+			for (int32 ConstraintIndex = 0; ConstraintIndex < NumConstraints; ++ConstraintIndex)
+			{
+				const TObjectPtr<UPhysicsConstraintTemplate>& TemplateConstraint = TemplateAsset->ConstraintSetup[ConstraintIndex];
+
+				if (!TemplateConstraint)
+				{
+					continue;
+				}
+
+				Result->ConstraintSetup[ConstraintIndex] = ClonePhysicsConstraintTemplate(TemplateConstraint, Result);
+			}
 		}
 		else
 		{
@@ -1572,28 +1630,30 @@ namespace
 			}
 
 			// Only add constraints that are part of the bones used for the mutable physics volumes description.
-			for (const TObjectPtr<UPhysicsConstraintTemplate>& Constrain : TemplateAsset->ConstraintSetup)
+			Result->ConstraintSetup.Reserve(TemplateAsset->ConstraintSetup.Num());
+			for (const TObjectPtr<UPhysicsConstraintTemplate>& Constraint : TemplateAsset->ConstraintSetup)
 			{
-				const FName BoneA = Constrain->DefaultInstance.ConstraintBone1;
-				const FName BoneB = Constrain->DefaultInstance.ConstraintBone2;
+				if (!Constraint)
+				{
+					continue;
+				}
+
+				const FName BoneA = Constraint->DefaultInstance.ConstraintBone1;
+				const FName BoneB = Constraint->DefaultInstance.ConstraintBone2;
 
 				if (BonesInUse.Find(BoneA) && BonesInUse.Find(BoneB))
 				{
-					Result->ConstraintSetup.Add(Constrain);
+					Result->ConstraintSetup.AddDefaulted_GetRef() = ClonePhysicsConstraintTemplate(Constraint, Result);
 				}	
 			}
 		}
-		
-		Result->ConstraintSetup = TemplateAsset->ConstraintSetup;
-		
+
 		Result->UpdateBodySetupIndexMap();
 		Result->UpdateBoundsBodiesArray();
 
-
-
-	#if WITH_EDITORONLY_DATA
+#if WITH_EDITORONLY_DATA
 		Result->ConstraintProfiles = TemplateAsset->ConstraintProfiles;
-	#endif
+#endif
 
 		return Result;
 	}
@@ -1602,9 +1662,9 @@ namespace
 UPhysicsAsset* UCustomizableInstancePrivate::GetOrBuildMainPhysicsAsset(
 	const TSharedRef<FUpdateContextPrivate>& OperationData,
 	TObjectPtr<UPhysicsAsset> TemplateAsset,
-	const mu::PhysicsBody* MutablePhysics,
+	const mu::FPhysicsBody* MutablePhysics,
 	bool bDisableCollisionsBetweenDifferentAssets,
-	int32 InstanceComponentIndex)
+	FCustomizableObjectInstanceComponentIndex InstanceComponentIndex)
 {
 
 	MUTABLE_CPUPROFILER_SCOPE(MergePhysicsAssets);
@@ -1613,9 +1673,13 @@ UPhysicsAsset* UCustomizableInstancePrivate::GetOrBuildMainPhysicsAsset(
 
 	UPhysicsAsset* Result = nullptr;
 
-	const FInstanceUpdateData::FComponent& Component = OperationData->InstanceUpdateData.Components[InstanceComponentIndex];
-	int32 ObjectComponentIndex = Component.Id;
+	const FInstanceUpdateData::FComponent* Component = OperationData->GetComponentUpdateData(InstanceComponentIndex);
+	if (!Component)
+	{
+		return nullptr;
+	}
 
+	FCustomizableObjectComponentIndex ObjectComponentIndex = Component->Id;
 	FCustomizableInstanceComponentData* ComponentData = GetComponentData(ObjectComponentIndex);
 	check(ComponentData);
 
@@ -1660,7 +1724,7 @@ UPhysicsAsset* UCustomizableInstancePrivate::GetOrBuildMainPhysicsAsset(
 
 	Result->bNotForDedicatedServer = TemplateAsset->bNotForDedicatedServer;
 
-	const TMap<mu::FBoneName, TPair<FName, uint16>>& BoneInfoMap = OperationData->InstanceUpdateData.Skeletons[InstanceComponentIndex].BoneInfoMap;
+	const TMap<mu::FBoneName, TPair<FName, uint16>>& BoneInfoMap = OperationData->InstanceUpdateData.SkeletonsPerInstanceComponent[InstanceComponentIndex.GetValue()].BoneInfoMap;
 	TMap<FName, int32> BonesInUse;
 
 	const int32 MutablePhysicsBodyCount = MutablePhysics->GetBodyCount();
@@ -1782,7 +1846,6 @@ UPhysicsAsset* UCustomizableInstancePrivate::GetOrBuildMainPhysicsAsset(
 		}
 	
 		// Remap collision indices removing invalid ones.
-
 		CollisionDisableTable.Reserve(CollisionDisableTable.Num() + ValidAssets[CollisionSetIndex]->CollisionDisableTable.Num());
 		for (const TPair<FRigidBodyIndexPair, bool>& DisabledCollision : ValidAssets[CollisionSetIndex]->CollisionDisableTable)
 		{
@@ -1801,14 +1864,20 @@ UPhysicsAsset* UCustomizableInstancePrivate::GetOrBuildMainPhysicsAsset(
 		}
 
 		// Only add constraints that are part of the bones used for the mutable physics volumes description.
-		for (const TObjectPtr<UPhysicsConstraintTemplate>& Constrain : ValidAssets[CollisionSetIndex]->ConstraintSetup)
+		Result->ConstraintSetup.Reserve(Result->ConstraintSetup.Num() + ValidAssets[CollisionSetIndex]->ConstraintSetup.Num());
+		for (const TObjectPtr<UPhysicsConstraintTemplate>& Constraint : ValidAssets[CollisionSetIndex]->ConstraintSetup)
 		{
-			FName BoneA = Constrain->DefaultInstance.ConstraintBone1;
-			FName BoneB = Constrain->DefaultInstance.ConstraintBone2;
+			if (!Constraint)
+			{
+				continue;
+			}
+
+			FName BoneA = Constraint->DefaultInstance.ConstraintBone1;
+			FName BoneB = Constraint->DefaultInstance.ConstraintBone2;
 
 			if (BonesInUse.Find(BoneA) && BonesInUse.Find(BoneB))
 			{
-				Result->ConstraintSetup.Add(Constrain);
+				Result->ConstraintSetup.AddDefaulted_GetRef() = ClonePhysicsConstraintTemplate(Constraint, Result); 
 			}
 		}
 
@@ -1926,6 +1995,8 @@ bool UCustomizableInstancePrivate::DoComponentsNeedUpdate(UCustomizableObjectIns
 		return false;
 	}
 
+	const UModelResources& ModelResources = *CustomizableObject->GetPrivate()->GetModelResources();
+
 	const int32 NumInstanceComponents = OperationData->InstanceUpdateData.Components.Num();
 
 	// To be indexed with instance component index
@@ -1939,12 +2010,13 @@ bool UCustomizableInstancePrivate::DoComponentsNeedUpdate(UCustomizableObjectIns
 	for (int32 InstanceComponentIndex = 0; InstanceComponentIndex < NumInstanceComponents; ++InstanceComponentIndex)
 	{
 		const FInstanceUpdateData::FComponent& Component = OperationData->InstanceUpdateData.Components[InstanceComponentIndex];
-		
-		for (int32 LODIndex = OperationData->GetMinLOD(); LODIndex < Component.LODCount; ++LODIndex)
+		const FName ComponentName = OperationData->ComponentNames[Component.Id.GetValue()];
+
+		for (int32 LODIndex = OperationData->GetFirstRequestedLOD()[ComponentName]; LODIndex < Component.LODCount; ++LODIndex)
 		{
 			const FInstanceUpdateData::FLOD& LOD = OperationData->InstanceUpdateData.LODs[Component.FirstLOD + LODIndex];
 
-			if (!LOD.bGenerated || !LOD.Mesh )
+			if (!LOD.Mesh)
 			{
 				continue;
 			}
@@ -1970,29 +2042,27 @@ bool UCustomizableInstancePrivate::DoComponentsNeedUpdate(UCustomizableObjectIns
 	}
 
 	// Find which components need an update
-	OperationData->MeshChanged.Init(false, NumInstanceComponents);
+	OperationData->MeshChangedPerInstanceComponent.Init(false, NumInstanceComponents);
 
 	for (int32 InstanceComponentIndex = 0; InstanceComponentIndex < NumInstanceComponents; ++InstanceComponentIndex)
 	{
 		const FInstanceUpdateData::FComponent& Component = OperationData->InstanceUpdateData.Components[InstanceComponentIndex];
-		const int32 ObjectComponentIndex = Component.Id;
-
-		if (!CustomizableObject->GetPrivate()->GetModelResources().ComponentNames.IsValidIndex(ObjectComponentIndex))
+		const FCustomizableObjectComponentIndex ObjectComponentIndex = Component.Id;
+		if (!ObjectComponentIndex.IsValid())
 		{
-			ensure(false);
 			continue;
 		}
 
-		const FName ComponentName = CustomizableObject->GetPrivate()->GetModelResources().ComponentNames[ObjectComponentIndex];
+		const FName ComponentName = ModelResources.ComponentNamesPerObjectComponent[ObjectComponentIndex.GetValue()];
 
 		if (OperationData->bUseMeshCache)
 		{
-			USkeletalMesh* CachedMesh = CustomizableObject->GetPrivate()->MeshCache.Get(OperationData->MeshDescriptors[ObjectComponentIndex]);
+			USkeletalMesh* CachedMesh = CustomizableObject->GetPrivate()->MeshCache.Get(*OperationData->GetMeshDescriptors(ObjectComponentIndex));
 			if (CachedMesh)
 			{
 				TObjectPtr<USkeletalMesh>* SkeletalMesh = SkeletalMeshes.Find(ComponentName);
 				const bool bMeshNeedsUpdate = !SkeletalMesh || (*SkeletalMesh != CachedMesh);
-				OperationData->MeshChanged[InstanceComponentIndex] = bMeshNeedsUpdate;
+				OperationData->MeshChangedPerInstanceComponent[InstanceComponentIndex] = bMeshNeedsUpdate;
 				ComponentWithMesh[InstanceComponentIndex] = true;
 				continue;
 			}
@@ -2006,7 +2076,7 @@ bool UCustomizableInstancePrivate::DoComponentsNeedUpdate(UCustomizableObjectIns
 		if (Component.LODCount == 0)
 		{
 			// We don't have a mesh in the component, so it has changed if we had one before.
-			OperationData->MeshChanged[InstanceComponentIndex] = bHadSkeletalMesh;
+			OperationData->MeshChangedPerInstanceComponent[InstanceComponentIndex] = bHadSkeletalMesh;
 			continue;
 		}
 
@@ -2014,18 +2084,18 @@ bool UCustomizableInstancePrivate::DoComponentsNeedUpdate(UCustomizableObjectIns
 		bool bIsReferenced = LOD.Mesh && LOD.Mesh->IsReference();
 		if (!bIsReferenced)
 		{
-			if (ComponentWithMesh[InstanceComponentIndex] && MeshIDs[InstanceComponentIndex * MAX_MESH_LOD_COUNT + OperationData->NumLODsAvailablePerComponent[ObjectComponentIndex] - 1] == MAX_uint64)
+			if (ComponentWithMesh[InstanceComponentIndex] && MeshIDs[InstanceComponentIndex * MAX_MESH_LOD_COUNT + OperationData->NumLODsAvailable[ComponentName] - 1] == MAX_uint64)
 			{
 				UE_LOG(LogMutable, Error, TEXT("Failed to generate SkeletalMesh for CO Instance [%s]. CO [%s] is missing geometry for LOD [%d] Object Component [%d]."),
 					*Public->GetName(), *CustomizableObject->GetName(),
-					OperationData->NumLODsAvailablePerComponent[ObjectComponentIndex] - 1, ObjectComponentIndex);
+					OperationData->NumLODsAvailable[ComponentName] - 1, ObjectComponentIndex.GetValue());
 				bHasInvalidMesh = true;
 				continue;
 			}
 		}
 
 		// If the component wasn't there and now is there, we need to update it.
-		OperationData->MeshChanged[InstanceComponentIndex] = !bHadSkeletalMesh && LOD.Mesh && (LOD.Mesh->GetFaceCount()>0);
+		OperationData->MeshChangedPerInstanceComponent[InstanceComponentIndex] = !bHadSkeletalMesh && LOD.Mesh && (LOD.Mesh->GetFaceCount()>0);
 
 		const FCustomizableInstanceComponentData* ComponentData = GetComponentData(ObjectComponentIndex);
 		if (!ComponentData) // Could be nullptr if the component has not been generated.
@@ -2035,16 +2105,36 @@ bool UCustomizableInstancePrivate::DoComponentsNeedUpdate(UCustomizableObjectIns
 
 		// Update if MeshIDs are different
 		const int32 ComponentOffset = InstanceComponentIndex * MAX_MESH_LOD_COUNT;
-		for (int32 MeshIndex = 0; !OperationData->MeshChanged[InstanceComponentIndex] && MeshIndex < MAX_MESH_LOD_COUNT; ++MeshIndex)
+		for (int32 MeshIndex = 0; !OperationData->MeshChangedPerInstanceComponent[InstanceComponentIndex] && MeshIndex < MAX_MESH_LOD_COUNT; ++MeshIndex)
 		{
-			OperationData->MeshChanged[InstanceComponentIndex] = MeshIDs[ComponentOffset + MeshIndex] != ComponentData->LastMeshIdPerLOD[MeshIndex];
+			OperationData->MeshChangedPerInstanceComponent[InstanceComponentIndex] = MeshIDs[ComponentOffset + MeshIndex] != ComponentData->LastMeshIdPerLOD[MeshIndex];
 		}
+
+		// If the component SkeletalMesh was build with scalability settings different than the current, we need to update.
+		// The mismatch can happen when the scalability setting is changed and an update is requested with a MinLOD lower 
+		// than the new FirstLODAvailable. This is an artifact of our LOD management system setting MinLOD.
+		if (!OperationData->bStreamMeshLODs &&
+			!OperationData->MeshChangedPerInstanceComponent[InstanceComponentIndex] &&
+			bHadSkeletalMesh) 
+		{
+			const int32 FirstRequestedLOD = OperationData->GetFirstRequestedLOD()[ComponentName];
+			for (int32 LODIndex = OperationData->FirstLODAvailable[ComponentName]; LODIndex < FirstRequestedLOD; ++LODIndex)
+			{
+				TIndirectArray<FSkeletalMeshLODRenderData>& LODRenderData = (*SkeletalMeshPtr)->GetResourceForRendering()->LODRenderData;
+				if (LODRenderData[LODIndex].RenderSections.Num() != LODRenderData[FirstRequestedLOD].RenderSections.Num())
+				{
+					OperationData->MeshChangedPerInstanceComponent[InstanceComponentIndex] = true;
+					break;
+				}
+			}
+		}
+
 	}
 
 	bool bChanged =
-		OperationData->MeshChanged.Num() != SkeletalMeshes.Num()
+		OperationData->MeshChangedPerInstanceComponent.Num() != SkeletalMeshes.Num()
 		||
-		OperationData->MeshChanged.Find(true) != INDEX_NONE;
+		OperationData->MeshChangedPerInstanceComponent.Find(true) != INDEX_NONE;
 
 	// It also changed if we removed a component that we did have before
 	if (!bChanged)
@@ -2055,8 +2145,8 @@ bool UCustomizableInstancePrivate::DoComponentsNeedUpdate(UCustomizableObjectIns
 			for (int32 InstanceComponentIndex = 0; InstanceComponentIndex < NumInstanceComponents; ++InstanceComponentIndex)
 			{
 				const FInstanceUpdateData::FComponent& Component = OperationData->InstanceUpdateData.Components[InstanceComponentIndex];
-				const int32 ObjectComponentIndex = Component.Id;
-				const FName ComponentName = OperationData->Instance->GetCustomizableObject()->GetPrivate()->GetModelResources().ComponentNames[ObjectComponentIndex];
+				const FCustomizableObjectComponentIndex ObjectComponentIndex = Component.Id;
+				const FName ComponentName = ModelResources.ComponentNamesPerObjectComponent[ObjectComponentIndex.GetValue()];
 
 				if (ComponentName == OldMesh.Key)
 				{
@@ -2112,7 +2202,7 @@ bool UCustomizableInstancePrivate::UpdateSkeletalMesh_PostBeginUpdate0(UCustomiz
 
 	TMap<FName, TObjectPtr<USkeletalMesh>> OldSkeletalMeshes = SkeletalMeshes;
 
-	const FModelResources& ModelResources = CustomizableObject->GetPrivate()->GetModelResources();
+	const UModelResources& ModelResources = CustomizableObject->GetPrivate()->GetModelResourcesChecked();
 
 	// Collate the Extension Data on the instance into groups based on the extension that produced
 	// it, so that we only need to call extension functions such as OnSkeletalMeshCreated once for
@@ -2155,11 +2245,11 @@ bool UCustomizableInstancePrivate::UpdateSkeletalMesh_PostBeginUpdate0(UCustomiz
 				continue;
 			}
 
-			if (ExtensionOutput.Data->Origin == mu::ExtensionData::EOrigin::Invalid)
+			if (ExtensionOutput.Data->Origin == mu::FExtensionData::EOrigin::Invalid)
 			{
 				// Null data was produced
 				//
-				// This can happen if a node produces an ExtensionData but doesn't initialize it
+				// This can happen if a node produces an FExtensionData but doesn't initialize it
 				UE_LOG(LogMutable, Error, TEXT("Invalid data sent to Object node input pin %s"), *ExtensionOutput.Name.ToString());
 				continue;
 			}
@@ -2177,20 +2267,21 @@ bool UCustomizableInstancePrivate::UpdateSkeletalMesh_PostBeginUpdate0(UCustomiz
 			const FCustomizableObjectResourceData* ReferencedExtensionData = nullptr;
 			switch (ExtensionOutput.Data->Origin)
 			{
-				case mu::ExtensionData::EOrigin::ConstantAlwaysLoaded:
+				case mu::FExtensionData::EOrigin::ConstantAlwaysLoaded:
 				{
-					check(CustomizableObject->GetPrivate()->GetAlwaysLoadedExtensionData().IsValidIndex(ExtensionOutput.Data->Index));
-					ReferencedExtensionData = &CustomizableObject->GetPrivate()->GetAlwaysLoadedExtensionData()[ExtensionOutput.Data->Index];
+					check(ModelResources.AlwaysLoadedExtensionData.IsValidIndex(ExtensionOutput.Data->Index));
+					ReferencedExtensionData = &ModelResources.AlwaysLoadedExtensionData[ExtensionOutput.Data->Index];
 				}
 				break;
 
-				case mu::ExtensionData::EOrigin::ConstantStreamed:
+				case mu::FExtensionData::EOrigin::ConstantStreamed:
 				{
-					check(CustomizableObject->GetPrivate()->GetStreamedExtensionData().IsValidIndex(ExtensionOutput.Data->Index));
-
-					const FCustomizableObjectStreamedResourceData& StreamedData =
-						CustomizableObject->GetPrivate()->GetStreamedExtensionData()[ExtensionOutput.Data->Index];
-
+#if WITH_EDITOR
+					check(ModelResources.StreamedExtensionDataEditor.IsValidIndex(ExtensionOutput.Data->Index));
+					ReferencedExtensionData = &ModelResources.StreamedExtensionDataEditor[ExtensionOutput.Data->Index];
+#else
+					check(ModelResources.StreamedExtensionData.IsValidIndex(ExtensionOutput.Data->Index));
+					const FCustomizableObjectStreamedResourceData& StreamedData = ModelResources.StreamedExtensionData[ExtensionOutput.Data->Index];
 					if (!StreamedData.IsLoaded())
 					{
 						// The data should have been loaded as part of executing the CO program.
@@ -2203,6 +2294,7 @@ bool UCustomizableInstancePrivate::UpdateSkeletalMesh_PostBeginUpdate0(UCustomiz
 					}
 
 					ReferencedExtensionData = &StreamedData.GetLoadedData();
+#endif
 				}
 				break;
 
@@ -2237,12 +2329,23 @@ bool UCustomizableInstancePrivate::UpdateSkeletalMesh_PostBeginUpdate0(UCustomiz
 	SkeletalMeshes.Reset();
 	
 	const int32 NumInstanceComponents = OperationData->InstanceUpdateData.Components.Num();
-	for (int32 InstanceComponentIndex = 0; InstanceComponentIndex < NumInstanceComponents; ++InstanceComponentIndex)
+	for (int32 InstanceComponentIndexValue = 0; InstanceComponentIndexValue < NumInstanceComponents; ++InstanceComponentIndexValue)
 	{
-		const FInstanceUpdateData::FComponent& Component = OperationData->InstanceUpdateData.Components[InstanceComponentIndex];
-		const int32 ObjectComponentIndex = Component.Id;
+		FCustomizableObjectInstanceComponentIndex InstanceComponentIndex(InstanceComponentIndexValue);
+		const FInstanceUpdateData::FComponent* Component = OperationData->GetComponentUpdateData( InstanceComponentIndex );
+		if (!Component)
+		{
+			continue;
+		}
+		const FCustomizableObjectComponentIndex ObjectComponentIndex = Component->Id;
+		if (!ModelResources.ComponentNamesPerObjectComponent.IsValidIndex(ObjectComponentIndex.GetValue()))
+		{
+			continue;
+		}
+		const FName ComponentName = ModelResources.ComponentNamesPerObjectComponent[ObjectComponentIndex.GetValue()];
 
-		if (!ComponentsData.IsValidIndex(ObjectComponentIndex))
+		FCustomizableInstanceComponentData* ComponentData = GetComponentData(ComponentName);
+		if (!ComponentData)
 		{
 			ensure(false);
 			
@@ -2250,10 +2353,8 @@ bool UCustomizableInstancePrivate::UpdateSkeletalMesh_PostBeginUpdate0(UCustomiz
 			return false;
 		}
 
-		const FName ComponentName = OperationData->Instance->GetCustomizableObject()->GetPrivate()->GetModelResources().ComponentNames[ObjectComponentIndex];
-
 		// If the component doesn't need an update copy the previously generated mesh.
-		if (!OperationData->MeshChanged[InstanceComponentIndex])
+		if (!OperationData->MeshChangedPerInstanceComponent[InstanceComponentIndex.GetValue()])
 		{
 			if (TObjectPtr<USkeletalMesh>* Result = OldSkeletalMeshes.Find(ComponentName))
 			{
@@ -2265,47 +2366,70 @@ bool UCustomizableInstancePrivate::UpdateSkeletalMesh_PostBeginUpdate0(UCustomiz
 		
 		if (OperationData->bUseMeshCache)
 		{
-			if (USkeletalMesh* CachedMesh = CustomizableObject->GetPrivate()->MeshCache.Get(OperationData->MeshDescriptors[ObjectComponentIndex]))
+			TArray<mu::FResourceID>* MeshDescriptors = OperationData->GetMeshDescriptors(ObjectComponentIndex);
+			if (!MeshDescriptors)
 			{
-				check(OperationData->MeshDescriptors[ObjectComponentIndex].Num() == MAX_MESH_LOD_COUNT);
-				ComponentsData[ObjectComponentIndex].LastMeshIdPerLOD = OperationData->MeshDescriptors[ObjectComponentIndex];
+				continue;
+			}
+
+			if (USkeletalMesh* CachedMesh = CustomizableObject->GetPrivate()->MeshCache.Get(*MeshDescriptors))
+			{
+				check(MeshDescriptors->Num() == MAX_MESH_LOD_COUNT);
+				ComponentData->LastMeshIdPerLOD = *MeshDescriptors;
 				SkeletalMeshes.Add(ComponentName, CachedMesh);
 				continue;
 			}
 		}
 
 		// Reset last mesh IDs.
-		ComponentsData[ObjectComponentIndex].LastMeshIdPerLOD.Init(MAX_uint64, MAX_MESH_LOD_COUNT);
+		ComponentData->LastMeshIdPerLOD.Init(MAX_uint64, MAX_MESH_LOD_COUNT);
 
 		// We need the first valid mesh. get it from the component, considering that some LOSs may have been skipped.
-		mu::Ptr<const mu::Mesh> ComponentMesh;
-		for (int32 FirstValidLODIndex = Component.FirstLOD; FirstValidLODIndex < OperationData->InstanceUpdateData.LODs.Num() && !ComponentMesh; ++FirstValidLODIndex)
+		TSharedPtr<const mu::FMesh> ComponentMesh;
+		uint32 MeshHash = INDEX_NONE;
+		for (int32 FirstValidLODIndex = Component->FirstLOD; FirstValidLODIndex < OperationData->InstanceUpdateData.LODs.Num() && !ComponentMesh; ++FirstValidLODIndex)
 		{
 			ComponentMesh = OperationData->InstanceUpdateData.LODs[FirstValidLODIndex].Mesh;
+			MeshHash = HashCombine(MeshHash,GetTypeHash(OperationData->InstanceUpdateData.LODs[FirstValidLODIndex].MeshID));
 		}
 		
 		if (!ComponentMesh)
 		{
 			continue;
 		}
-		
+
+		if (ComponentMesh->GetSurfaceCount() == 0 && !ComponentMesh->IsReference())
+		{
+			continue;
+		}
+
 		// If it is a referenced resource, only the first LOD is relevant.
 		if (ComponentMesh->IsReference())
         {
         	int32 ReferenceID = ComponentMesh->GetReferencedMesh();
-        	TSoftObjectPtr<USkeletalMesh> Ref = ModelResources.PassThroughMeshes[ReferenceID];
+        	TSoftObjectPtr<UStreamableRenderAsset> Ref = ModelResources.PassThroughMeshes[ReferenceID];
 
         	if (!Ref.IsValid())
         	{
         		// This shouldn't happen here synchronosuly. It should have been requested as an async load.
-        		UE_LOG(LogMutable, Error, TEXT("Referenced skeletal mesh [%s] was not pre-loaded. It will be sync-loaded probably causing a hitch. CO [%s]"), *Ref.ToString(), *GetNameSafe(CustomizableObject));
+        		UE_LOG(LogMutable, Error, TEXT("Referenced mesh [%s] was not pre-loaded. It will be sync-loaded probably causing a hitch. CO [%s]"), *Ref.ToString(), *GetNameSafe(CustomizableObject));
         	}
 
-        	SkeletalMeshes.Add(ComponentName, Ref.LoadSynchronous());
+			UStreamableRenderAsset* Asset = MutablePrivate::LoadObject(Ref);
+			USkeletalMesh* SkeletalMesh = Cast<USkeletalMesh>(Asset);
+			if (SkeletalMesh)
+			{
+				SkeletalMeshes.Add(ComponentName, SkeletalMesh);
+			}
+			else
+			{
+				// Pass-through static meshes not implemented yet.
+				UE_LOG(LogMutable, Error, TEXT("Referenced static meshes [%s] are not supported yet. CO [%s]"), *Ref.ToString(), *GetNameSafe(CustomizableObject));
+			}
         	continue;
         }
 
-		if (!ModelResources.ReferenceSkeletalMeshesData.IsValidIndex(ObjectComponentIndex))
+		if (!ModelResources.ReferenceSkeletalMeshesData.IsValidIndex(ObjectComponentIndex.GetValue()))
 		{
 			InvalidateGeneratedData();
 			return false;
@@ -2315,27 +2439,28 @@ bool UCustomizableInstancePrivate::UpdateSkeletalMesh_PostBeginUpdate0(UCustomiz
 		MUTABLE_CPUPROFILER_SCOPE(ConstructMesh);
 
 		USkeletalMesh* SkeletalMesh = nullptr;
-
+		
+		FString SkeletalMeshName = FString::Printf (TEXT("SK_%s_%s_%lu"), *Public->GetCustomizableObject()->GetName(), *ComponentName.ToString(), MeshHash);
+		SkeletalMeshName = MakeUniqueObjectName(GetTransientPackage(), USkeletalMesh::StaticClass(), *SkeletalMeshName, EUniqueObjectNameOptions::GloballyUnique).ToString();
 		if (OperationData->bStreamMeshLODs)
 		{
-			SkeletalMesh =UCustomizableObjectSkeletalMesh::CreateSkeletalMesh(OperationData, *Public, *CustomizableObject, InstanceComponentIndex);
+			SkeletalMesh = NewObject<UCustomizableObjectSkeletalMesh>(GetTransientPackage(), FName(*SkeletalMeshName), RF_Transient);
 		}
 		else
 		{
-			FName SkeletalMeshName = GenerateUniqueNameFromCOInstance(*Public);
-			SkeletalMesh = NewObject<USkeletalMesh>(GetTransientPackage(), SkeletalMeshName, RF_Transient);
+			SkeletalMesh = NewObject<USkeletalMesh>(GetTransientPackage(), FName(*SkeletalMeshName), RF_Transient);
 		}
 		
-		check(SkeletalMesh);		
+		check(SkeletalMesh);
 		SkeletalMeshes.Add(ComponentName, SkeletalMesh);
 		
-		const FMutableRefSkeletalMeshData& RefSkeletalMeshData = ModelResources.ReferenceSkeletalMeshesData[ObjectComponentIndex];
+		const FMutableRefSkeletalMeshData& RefSkeletalMeshData = ModelResources.ReferenceSkeletalMeshesData[ObjectComponentIndex.GetValue()];
 
 		// Set up the default information any mesh from this component will have (LODArrayInfos, RenderData, Mesh settings, etc). 
 		InitSkeletalMeshData(OperationData, SkeletalMesh, RefSkeletalMeshData, *CustomizableObject, ObjectComponentIndex);
 		
 		// Construct a new skeleton, fix up ActiveBones and Bonemap arrays and recompute the RefInvMatrices
-		const bool bBuildSkeletonDataSuccess = BuildSkeletonData(OperationData, *SkeletalMesh, RefSkeletalMeshData, *CustomizableObject, InstanceComponentIndex);
+		const bool bBuildSkeletonDataSuccess = BuildSkeletonData(OperationData, *SkeletalMesh, RefSkeletalMeshData, *CustomizableObject, FCustomizableObjectInstanceComponentIndex(InstanceComponentIndex) );
 		if (!bBuildSkeletonDataSuccess)
 		{
 			InvalidateGeneratedData();
@@ -2343,11 +2468,11 @@ bool UCustomizableInstancePrivate::UpdateSkeletalMesh_PostBeginUpdate0(UCustomiz
 		}
 
 		// Build PhysicsAsset merging physics assets coming from SubMeshes of the newly generated Mesh
-		if (mu::Ptr<const mu::PhysicsBody> MutablePhysics = ComponentMesh->GetPhysicsBody())
+		if (TSharedPtr<const mu::FPhysicsBody> MutablePhysics = ComponentMesh->GetPhysicsBody())
 		{
 			constexpr bool bDisallowCollisionBetweenAssets = true;
 			UPhysicsAsset* PhysicsAssetResult = GetOrBuildMainPhysicsAsset(
-				OperationData, RefSkeletalMeshData.PhysicsAsset, MutablePhysics.get(), bDisallowCollisionBetweenAssets, InstanceComponentIndex);
+				OperationData, RefSkeletalMeshData.PhysicsAsset, MutablePhysics.Get(), bDisallowCollisionBetweenAssets, FCustomizableObjectInstanceComponentIndex(InstanceComponentIndex) );
 
 			SkeletalMesh->SetPhysicsAsset(PhysicsAssetResult);
 
@@ -2363,7 +2488,7 @@ bool UCustomizableInstancePrivate::UpdateSkeletalMesh_PostBeginUpdate0(UCustomiz
 		const int32 NumAdditionalPhysicsNum = ComponentMesh->AdditionalPhysicsBodies.Num();
 		for (int32 I = 0; I < NumAdditionalPhysicsNum; ++I)
 		{
-			mu::Ptr<const mu::PhysicsBody> AdditionalPhysiscBody = ComponentMesh->AdditionalPhysicsBodies[I];
+			TSharedPtr<const mu::FPhysicsBody> AdditionalPhysiscBody = ComponentMesh->AdditionalPhysicsBodies[I];
 			
 			check(AdditionalPhysiscBody);
 			if (!AdditionalPhysiscBody->bBodiesModified)
@@ -2376,7 +2501,7 @@ bool UCustomizableInstancePrivate::UpdateSkeletalMesh_PostBeginUpdate0(UCustomiz
 			const FAnimBpOverridePhysicsAssetsInfo& Info = ModelResources.AnimBpOverridePhysiscAssetsInfo[PhysicsBodyExternalId];
 
 			// Make sure the AnimInstance class is loaded. It is expected to be already loaded at this point though. 
-			UClass* AnimInstanceClassLoaded = Info.AnimInstanceClass.LoadSynchronous();
+			UClass* AnimInstanceClassLoaded = MutablePrivate::LoadClass(Info.AnimInstanceClass);
 			TSubclassOf<UAnimInstance> AnimInstanceClass = TSubclassOf<UAnimInstance>(AnimInstanceClassLoaded);
 			if (!ensureAlways(AnimInstanceClass))
 			{
@@ -2394,7 +2519,7 @@ bool UCustomizableInstancePrivate::UpdateSkeletalMesh_PostBeginUpdate0(UCustomiz
 
 			Entry.PropertyIndex = Info.PropertyIndex;
 			Entry.PhysicsAsset = MakePhysicsAssetFromTemplateAndMutableBody(
-				OperationData,PhysicsAssetTemplate, AdditionalPhysiscBody.get(), InstanceComponentIndex);
+				OperationData,PhysicsAssetTemplate, AdditionalPhysiscBody.Get(), InstanceComponentIndex);
 		}
 
 		// Add sockets from the SkeletalMesh of reference and from the MutableMesh
@@ -2402,14 +2527,18 @@ bool UCustomizableInstancePrivate::UpdateSkeletalMesh_PostBeginUpdate0(UCustomiz
 		
 		for (const TPair<const UCustomizableObjectExtension*, TArray<FInputPinDataContainer>>& Pair : ExtensionToExtensionData)
 		{
-			Pair.Key->OnSkeletalMeshCreated(Pair.Value, ObjectComponentIndex, SkeletalMesh);
+			PRAGMA_DISABLE_DEPRECATION_WARNINGS
+			Pair.Key->OnSkeletalMeshCreated(Pair.Value, ObjectComponentIndex.GetValue(), SkeletalMesh);
+			PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+			Pair.Key->OnSkeletalMeshCreated(Pair.Value, ComponentName, SkeletalMesh);
 		}
 		
 		// Mesh to copy data from if possible.
 		TObjectPtr<USkeletalMesh>* OldSkeletalMeshPtr = OldSkeletalMeshes.Find(ComponentName);
 		USkeletalMesh* OldSkeletalMesh = OldSkeletalMeshPtr ? *OldSkeletalMeshPtr : nullptr;
 
-		BuildOrCopyElementData(OperationData, SkeletalMesh, Public, InstanceComponentIndex);
+		BuildOrCopyElementData(OperationData, SkeletalMesh, *CustomizableObject, InstanceComponentIndex);
 		bool const bCopyRenderDataSuccess = BuildOrCopyRenderData(OperationData, SkeletalMesh, OldSkeletalMesh, Public, InstanceComponentIndex);
 		if (!bCopyRenderDataSuccess)
 		{
@@ -2417,22 +2546,33 @@ bool UCustomizableInstancePrivate::UpdateSkeletalMesh_PostBeginUpdate0(UCustomiz
 			return false;
 		}
 
-		BuildOrCopyMorphTargetsData(OperationData, SkeletalMesh, OldSkeletalMesh, Public, InstanceComponentIndex);
-		BuildOrCopyClothingData(OperationData, SkeletalMesh, OldSkeletalMesh, Public, InstanceComponentIndex);
+		BuildOrCopyMorphTargetsData(OperationData, SkeletalMesh, OldSkeletalMesh, *CustomizableObject, InstanceComponentIndex);
+		BuildOrCopyClothingData(OperationData, SkeletalMesh, ModelResources, InstanceComponentIndex, ClothingPhysicsAssets);
 
 		FSkeletalMeshRenderData* RenderData = SkeletalMesh->GetResourceForRendering();
 		ensure(RenderData && RenderData->LODRenderData.Num() > 0);
 		ensure(SkeletalMesh->GetLODNum() > 0);
 
-		for (FSkeletalMeshLODRenderData& LODResource : RenderData->LODRenderData)
+		if(RenderData)
 		{
-			UnrealConversionUtils::UpdateSkeletalMeshLODRenderDataBuffersSize(LODResource);
+			for (FSkeletalMeshLODRenderData& LODResource : RenderData->LODRenderData)
+			{
+				UnrealConversionUtils::UpdateSkeletalMeshLODRenderDataBuffersSize(LODResource);
+			}
 		}
 
 		if (OperationData->bUseMeshCache)
 		{
-			const TArray<mu::FResourceID>& MeshId = OperationData->MeshDescriptors[ObjectComponentIndex];
-			CustomizableObject->GetPrivate()->MeshCache.Add(MeshId, SkeletalMesh);
+			const TArray<mu::FResourceID>* MeshId = OperationData->GetMeshDescriptors(ObjectComponentIndex);
+			if (MeshId)
+			{
+				CustomizableObject->GetPrivate()->MeshCache.Add(*MeshId, SkeletalMesh);
+			}
+		}
+
+		if (UCustomizableObjectSkeletalMesh* StreamableMesh = Cast<UCustomizableObjectSkeletalMesh>(SkeletalMesh))
+		{
+			StreamableMesh->InitMutableStreamingData(OperationData, ComponentName, Component->FirstLOD, Component->LODCount);
 		}
 	}
 
@@ -2729,6 +2869,42 @@ FCustomizableObjectProjector UCustomizableObjectInstance::GetProjector(const FSt
 }
 
 
+bool UCustomizableObjectInstance::ContainsIntParameter(const FString& ParameterName) const
+{
+	return Descriptor.FindTypedParameterIndex(ParameterName, EMutableParameterType::Int) != INDEX_NONE;
+}
+
+
+bool UCustomizableObjectInstance::ContainsFloatParameter(const FString& ParameterName) const
+{
+	return Descriptor.FindTypedParameterIndex(ParameterName, EMutableParameterType::Float) != INDEX_NONE;
+}
+
+
+bool UCustomizableObjectInstance::ContainsBoolParameter(const FString& ParameterName) const
+{
+	return Descriptor.FindTypedParameterIndex(ParameterName, EMutableParameterType::Bool) != INDEX_NONE;
+}
+
+
+bool UCustomizableObjectInstance::ContainsVectorParameter(const FString& ParameterName) const
+{
+	return Descriptor.FindTypedParameterIndex(ParameterName, EMutableParameterType::Color) != INDEX_NONE;
+}
+
+
+bool UCustomizableObjectInstance::ContainsProjectorParameter(const FString& ParameterName) const
+{
+	return Descriptor.FindTypedParameterIndex(ParameterName, EMutableParameterType::Projector) != INDEX_NONE;
+}
+
+
+bool UCustomizableObjectInstance::ContainsTransformParameter(const FString& ParameterName) const
+{
+	return Descriptor.FindTypedParameterIndex(ParameterName, EMutableParameterType::Transform) != INDEX_NONE;
+}
+
+
 int32 UCustomizableObjectInstance::FindIntParameterNameIndex(const FString& ParamName) const
 {
 	return Descriptor.FindTypedParameterIndex(ParamName, EMutableParameterType::Int);
@@ -2758,6 +2934,54 @@ int32 UCustomizableObjectInstance::FindProjectorParameterNameIndex(const FString
 	return Descriptor.FindTypedParameterIndex(ParamName, EMutableParameterType::Projector);
 }
 
+
+int32 UCustomizableInstancePrivate::FindIntParameterNameIndex(const FString& ParamName) const
+{
+	return GetPublic()->Descriptor.FindTypedParameterIndex(ParamName, EMutableParameterType::Int);
+}
+
+
+int32 UCustomizableInstancePrivate::FindFloatParameterNameIndex(const FString& ParamName) const
+{
+	return GetPublic()->Descriptor.FindTypedParameterIndex(ParamName, EMutableParameterType::Float);
+}
+
+
+int32 UCustomizableInstancePrivate::FindBoolParameterNameIndex(const FString& ParamName) const
+{
+	return GetPublic()->Descriptor.FindTypedParameterIndex(ParamName, EMutableParameterType::Bool);
+}
+
+
+int32 UCustomizableInstancePrivate::FindVectorParameterNameIndex(const FString& ParamName) const
+{
+	return GetPublic()->Descriptor.FindTypedParameterIndex(ParamName, EMutableParameterType::Color);
+}
+
+
+int32 UCustomizableInstancePrivate::FindProjectorParameterNameIndex(const FString& ParamName) const
+{
+	return GetPublic()->Descriptor.FindTypedParameterIndex(ParamName, EMutableParameterType::Projector);
+}
+
+
+#if WITH_EDITOR
+
+void UCustomizableInstancePrivate::UpdateSkeletalMeshAsyncResult(FInstanceUpdateNativeDelegate Callback, bool bIgnoreCloseDist, bool bForceHighPriority, TSharedPtr<FMutableSystemSettingsOverrides> MutableSystemSettingsOverride)
+{
+	UCustomizableObjectSystemPrivate* SystemPrivate = UCustomizableObjectSystem::GetInstance()->GetPrivate();
+
+	const TSharedRef<FUpdateContextPrivate> Context = MakeShared<FUpdateContextPrivate>(*GetPublic());
+	Context->bIgnoreCloseDist = bIgnoreCloseDist;
+	Context->bForceHighPriority = bForceHighPriority;
+	Context->UpdateNativeCallback = Callback;
+	Context->UpdateSettingsOverride = MutableSystemSettingsOverride;
+	
+	SystemPrivate->EnqueueUpdateSkeletalMesh(Context);
+}
+
+#endif
+
 void UCustomizableObjectInstance::SetRandomValues()
 {
 	Descriptor.SetRandomValues();
@@ -2776,7 +3000,7 @@ void UCustomizableObjectInstance::SetDefaultValue(const FString& ParamName)
 		return;
 	}
 
-	Descriptor.SetDefaultValue(CustomizableObject->FindParameter(ParamName));
+	Descriptor.SetDefaultValue(CustomizableObject->GetPrivate()->FindParameter(ParamName));
 }
 
 void UCustomizableObjectInstance::SetDefaultValues()
@@ -2910,10 +3134,22 @@ bool UCustomizableInstancePrivate::MigrateProfileParametersToCurrentInstance(int
 		}
 	}
 
-	for (FCustomizableObjectTextureParameterValue& Parameter : TempProfile.TextureParameters)
+	for (FCustomizableObjectAssetParameterValue& Parameter : TempProfile.TextureParameters)
 	{
-		using ParamValType = FCustomizableObjectTextureParameterValue;
+		using ParamValType = FCustomizableObjectAssetParameterValue;
 		ParamValType* Found = Profile.TextureParameters.FindByPredicate(
+			[&Parameter](const ParamValType& P) { return P.ParameterName == Parameter.ParameterName; });
+
+		if (Found)
+		{
+			Parameter.ParameterValue = Found->ParameterValue;
+		}
+	}
+
+	for (FCustomizableObjectAssetParameterValue& Parameter : TempProfile.MeshParameters)
+	{
+		using ParamValType = FCustomizableObjectAssetParameterValue;
+		ParamValType* Found = Profile.MeshParameters.FindByPredicate(
 			[&Parameter](const ParamValType& P) { return P.ParameterName == Parameter.ParameterName; });
 
 		if (Found)
@@ -3012,7 +3248,7 @@ void UCustomizableInstancePrivate::DiscardResources()
 			{
 				USkeletalMesh* SkeletalMesh = Tuple.Get<1>();
 			
-				if (SkeletalMesh->IsValidLowLevel())
+				if (SkeletalMesh->IsValidLowLevel() && !SkeletalMesh->HasPendingInitOrStreaming())
 				{
 					SkeletalMesh->ReleaseResources();
 				}
@@ -3029,16 +3265,25 @@ void UCustomizableInstancePrivate::DiscardResources()
 }
 
 
-void UCustomizableInstancePrivate::SetDefaultSkeletalMesh(bool bSetEmptyMesh) const
+void UCustomizableInstancePrivate::SetReferenceSkeletalMesh() const
 {
 	UCustomizableObjectInstance* Instance = Cast<UCustomizableObjectInstance>(GetOuter());
-	if (!Instance || !Instance->GetCustomizableObject())
+	if (!Instance)
 	{
 		return;
 	}
 
 	UCustomizableObject* CustomizableObject = Instance->GetCustomizableObject();
-	const FModelResources& ModelResources = CustomizableObject->GetPrivate()->GetModelResources();
+	if (!CustomizableObject)
+	{
+		return;
+	}
+	
+	const UModelResources* ModelResources = CustomizableObject->GetPrivate()->GetModelResources();
+	if (!ModelResources)
+	{
+		return;
+	}
 	
 	for (TObjectIterator<UCustomizableObjectInstanceUsage> It; It; ++It)
 	{
@@ -3056,21 +3301,20 @@ void UCustomizableInstancePrivate::SetDefaultSkeletalMesh(bool bSetEmptyMesh) co
 #endif
 
 		const FName& ComponentName = CustomizableObjectInstanceUsage->GetComponentName();
-		const int32 ObjectComponentIndex = Instance->GetCustomizableObject()->GetPrivate()->GetModelResources().ComponentNames.IndexOfByKey(ComponentName);
-		if (!ModelResources.ReferenceSkeletalMeshesData.IsValidIndex(ObjectComponentIndex))
+		const int32 ObjectComponentIndex = ModelResources->ComponentNamesPerObjectComponent.IndexOfByKey(ComponentName);
+		if (!ModelResources->ReferenceSkeletalMeshesData.IsValidIndex(ObjectComponentIndex))
 		{
 			continue;
 		}
-
-		USkeletalMesh* SkeletalMesh = nullptr;
 		
-		if (!bSetEmptyMesh)
+		if (USkeletalMeshComponent* Parent = CustomizableObjectInstanceUsage->GetAttachParent())
 		{
-			// Force load the reference mesh if necessary. 
-			SkeletalMesh = ModelResources.ReferenceSkeletalMeshesData[ObjectComponentIndex].SoftSkeletalMesh.LoadSynchronous();
+			Parent->EmptyOverrideMaterials();
+
+			TSoftObjectPtr<USkeletalMesh> SoftObjectPtr = ModelResources->ReferenceSkeletalMeshesData[ObjectComponentIndex].SoftSkeletalMesh;
+			USkeletalMesh* SkeletalMesh = MutablePrivate::LoadObject(SoftObjectPtr);
+			Parent->SetSkeletalMesh(SkeletalMesh);
 		}
-		
-		CustomizableObjectInstanceUsage->GetPrivate()->SetSkeletalMesh(SkeletalMesh);
 	}
 }
 
@@ -3086,6 +3330,14 @@ namespace
 	}
 }
 
+bool MutableTextureUsesOfflineProcessedData()
+{
+#if PLATFORM_DESKTOP || PLATFORM_ANDROID || PLATFORM_IOS
+	return true;
+#else
+	return false;
+#endif
+}
 
 void SetTexturePropertiesFromMutableImageProps(UTexture2D* Texture, const FMutableModelImageProperties& Props, bool bNeverStream)
 {
@@ -3098,14 +3350,10 @@ void SetTexturePropertiesFromMutableImageProps(UTexture2D* Texture, const FMutab
 	{
 		Texture->NeverStream = bNeverStream;
 	}
-
-#if !PLATFORM_ANDROID && !PLATFORM_IOS
-	Texture->bNotOfflineProcessed = true;
-#endif
-
 #else
 	Texture->NeverStream = bNeverStream;
 #endif
+	Texture->bNotOfflineProcessed = !MutableTextureUsesOfflineProcessedData();
 
 	Texture->SRGB = Props.SRGB;
 	Texture->Filter = Props.Filter;
@@ -3138,8 +3386,9 @@ UCustomizableInstancePrivate* UCustomizableObjectInstance::GetPrivate() const
 FMutableUpdateCandidate::FMutableUpdateCandidate(UCustomizableObjectInstance* InCustomizableObjectInstance): CustomizableObjectInstance(InCustomizableObjectInstance)
 {
 	const FCustomizableObjectInstanceDescriptor& Descriptor = InCustomizableObjectInstance->GetPrivate()->GetDescriptor();
-	MinLOD = Descriptor.GetMinLod();
-	RequestedLODLevels = Descriptor.GetRequestedLODLevels();
+	MinLOD = Descriptor.MinLOD;
+	QualitySettingMinLODs = Descriptor.QualitySettingMinLODs;
+	FirstRequestedLOD = Descriptor.GetFirstRequestedLOD();
 }
 
 
@@ -3158,16 +3407,18 @@ void FMutableUpdateCandidate::Issue()
 void FMutableUpdateCandidate::ApplyLODUpdateParamsToInstance(FUpdateContextPrivate& Context)
 {
 	CustomizableObjectInstance->Descriptor.MinLOD = MinLOD;
-	CustomizableObjectInstance->Descriptor.RequestedLODLevels = RequestedLODLevels;
+	CustomizableObjectInstance->Descriptor.QualitySettingMinLODs = QualitySettingMinLODs;
+	CustomizableObjectInstance->Descriptor.FirstRequestedLOD = FirstRequestedLOD;
 
 	Context.SetMinLOD(MinLOD);
-	Context.SetRequestedLODs(RequestedLODLevels);
+	Context.SetQualitySettingMinLODs(QualitySettingMinLODs);
+	Context.SetFirstRequestedLOD(FirstRequestedLOD);
 }
 
 
 // The memory allocated in the function and pointed by the returned pointer is owned by the caller and must be freed. 
 // If assigned to a UTexture2D, it will be freed by that UTexture2D
-FTexturePlatformData* MutableCreateImagePlatformData(mu::Ptr<const mu::Image> MutableImage, int32 OnlyLOD, uint16 FullSizeX, uint16 FullSizeY)
+FTexturePlatformData* MutableCreateImagePlatformData(TSharedPtr<const mu::FImage> MutableImage, int32 OnlyLOD, uint16 FullSizeX, uint16 FullSizeY)
 {
 	int32 SizeX = FMath::Max(MutableImage->GetSize()[0], FullSizeX);
 	int32 SizeY = FMath::Max(MutableImage->GetSize()[1], FullSizeY);
@@ -3263,29 +3514,29 @@ FTexturePlatformData* MutableCreateImagePlatformData(mu::Ptr<const mu::Image> Mu
 	EPixelFormat PlatformFormat = PF_Unknown;
 	switch (MutableFormat)
 	{
-	case mu::EImageFormat::IF_RGB_UBYTE:
+	case mu::EImageFormat::RGB_UByte:
 		// performance penalty. can happen in states that remove compression.
 		PlatformFormat = PF_R8G8B8A8;	
 		UE_LOG(LogMutable, Display, TEXT("Building instance: a texture was generated in a format not supported by the hardware (RGB), this results in an additional conversion, so a performance penalty."));
 		break; 
 
-	case mu::EImageFormat::IF_BGRA_UBYTE:			
+	case mu::EImageFormat::BGRA_UByte:			
 		// performance penalty. can happen with texture parameter images.
 		PlatformFormat = PF_R8G8B8A8;	
 		UE_LOG(LogMutable, Display, TEXT("Building instance: a texture was generated in a format not supported by the hardware (BGRA), this results in an additional conversion, so a performance penalty."));
 		break;
 
 	// Good cases:
-	case mu::EImageFormat::IF_RGBA_UBYTE:		PlatformFormat = PF_R8G8B8A8;	break;
-	case mu::EImageFormat::IF_BC1:				PlatformFormat = PF_DXT1;		break;
-	case mu::EImageFormat::IF_BC2:				PlatformFormat = PF_DXT3;		break;
-	case mu::EImageFormat::IF_BC3:				PlatformFormat = PF_DXT5;		break;
-	case mu::EImageFormat::IF_BC4:				PlatformFormat = PF_BC4;		break;
-	case mu::EImageFormat::IF_BC5:				PlatformFormat = PF_BC5;		break;
-	case mu::EImageFormat::IF_L_UBYTE:			PlatformFormat = PF_G8;			break;
-	case mu::EImageFormat::IF_ASTC_4x4_RGB_LDR:	PlatformFormat = PF_ASTC_4x4;	break;
-	case mu::EImageFormat::IF_ASTC_4x4_RGBA_LDR:PlatformFormat = PF_ASTC_4x4;	break;
-	case mu::EImageFormat::IF_ASTC_4x4_RG_LDR:	PlatformFormat = PF_ASTC_4x4;	break;
+	case mu::EImageFormat::RGBA_UByte:		PlatformFormat = PF_R8G8B8A8;	break;
+	case mu::EImageFormat::BC1:				PlatformFormat = PF_DXT1;		break;
+	case mu::EImageFormat::BC2:				PlatformFormat = PF_DXT3;		break;
+	case mu::EImageFormat::BC3:				PlatformFormat = PF_DXT5;		break;
+	case mu::EImageFormat::BC4:				PlatformFormat = PF_BC4;		break;
+	case mu::EImageFormat::BC5:				PlatformFormat = PF_BC5;		break;
+	case mu::EImageFormat::L_UByte:			PlatformFormat = PF_G8;			break;
+	case mu::EImageFormat::ASTC_4x4_RGB_LDR:	PlatformFormat = PF_ASTC_4x4;	break;
+	case mu::EImageFormat::ASTC_4x4_RGBA_LDR:PlatformFormat = PF_ASTC_4x4;	break;
+	case mu::EImageFormat::ASTC_4x4_RG_LDR:	PlatformFormat = PF_ASTC_4x4;	break;
 	default:
 		// Cannot prepare texture if it's not in the right format, this can happen if mutable is in debug mode or in case of bugs
 		UE_LOG(LogMutable, Warning, TEXT("Building instance: a texture was generated in an unsupported format, it will be converted to Unreal with a performance penalty."));
@@ -3294,13 +3545,13 @@ FTexturePlatformData* MutableCreateImagePlatformData(mu::Ptr<const mu::Image> Mu
 		{
 		case 1:
 			PlatformFormat = PF_R8;
-			MutableImage = ImOp.ImagePixelFormat(0, MutableImage.get(), mu::EImageFormat::IF_L_UBYTE);
+			MutableImage = ImOp.ImagePixelFormat(0, MutableImage.Get(), mu::EImageFormat::L_UByte);
 			break;
 		case 2:
 		case 3:
 		case 4:
 			PlatformFormat = PF_R8G8B8A8;
-			MutableImage = ImOp.ImagePixelFormat(0, MutableImage.get(), mu::EImageFormat::IF_RGBA_UBYTE);
+			MutableImage = ImOp.ImagePixelFormat(0, MutableImage.Get(), mu::EImageFormat::RGBA_UByte);
 			break;
 		default: 
 			// Absolutely worst case
@@ -3350,13 +3601,13 @@ FTexturePlatformData* MutableCreateImagePlatformData(mu::Ptr<const mu::Image> Mu
 			const uint8* MutableData = MutableImage->GetLODData(MipLevelMutable);
 			const uint32 SourceDataSize = MutableImage->GetLODDataSize(MipLevelMutable);
 
-			uint32 DestDataSize = (MutableFormat == mu::EImageFormat::IF_RGB_UBYTE)
+			uint32 DestDataSize = (MutableFormat == mu::EImageFormat::RGB_UByte)
 					? (SourceDataSize/3) * 4
 					: SourceDataSize;
 			void* pData = Mip->BulkData.Realloc(DestDataSize);
 
 			// Special inefficient cases
-			if (MutableFormat== mu::EImageFormat::IF_BGRA_UBYTE)
+			if (MutableFormat== mu::EImageFormat::BGRA_UByte)
 			{
 				check(SourceDataSize==DestDataSize);
 
@@ -3372,7 +3623,7 @@ FTexturePlatformData* MutableCreateImagePlatformData(mu::Ptr<const mu::Image> Mu
 				}
 			}
 
-			else if (MutableFormat == mu::EImageFormat::IF_RGB_UBYTE)
+			else if (MutableFormat == mu::EImageFormat::RGB_UByte)
 			{
 				MUTABLE_CPUPROFILER_SCOPE(Innefficent_RGB_Format_Conversion);
 
@@ -3440,7 +3691,7 @@ FTexturePlatformData* MutableCreateImagePlatformData(mu::Ptr<const mu::Image> Mu
 }
 
 
-void ConvertImage(UTexture2D* Texture, mu::Ptr<const mu::Image> MutableImage, const FMutableModelImageProperties& Props, int OnlyLOD, int32 ExtractChannel)
+void ConvertImage(UTexture2D* Texture, TSharedPtr<const mu::FImage> MutableImage, const FMutableModelImageProperties& Props, int OnlyLOD, int32 ExtractChannel)
 {
 	MUTABLE_CPUPROFILER_SCOPE(UCustomizableInstancePrivate::ConvertImage);
 
@@ -3453,20 +3704,20 @@ void ConvertImage(UTexture2D* Texture, mu::Ptr<const mu::Image> MutableImage, co
 	{
 		mu::FImageOperator ImOp = mu::FImageOperator::GetDefault(mu::FImageOperator::FImagePixelFormatFunc());
 
-		MutableImage = ImOp.ImagePixelFormat( 4, MutableImage.get(), mu::EImageFormat::IF_RGBA_UBYTE );
+		MutableImage = ImOp.ImagePixelFormat( 4, MutableImage.Get(), mu::EImageFormat::RGBA_UByte );
 
 		uint8_t Channel = uint8_t( FMath::Clamp(ExtractChannel,0,3) );
-		MutableImage = ImOp.ImageSwizzle( mu::EImageFormat::IF_L_UBYTE, &MutableImage, &Channel );
-		MutableFormat = mu::EImageFormat::IF_L_UBYTE;
+		MutableImage = ImOp.ImageSwizzle( mu::EImageFormat::L_UByte, &MutableImage, &Channel );
+		MutableFormat = mu::EImageFormat::L_UByte;
 	}
 
 	// Hack: This format is unsupported in UE, but it shouldn't happen in production.
-	if (MutableFormat == mu::EImageFormat::IF_RGB_UBYTE)
+	if (MutableFormat == mu::EImageFormat::RGB_UByte)
 	{
 		UE_LOG(LogMutable, Warning, TEXT("Building instance: a texture was generated in RGB format, which is slow to convert to Unreal."));
 
 		// Expand the image.
-		mu::ImagePtr Converted = new mu::Image(MutableImage->GetSizeX(), MutableImage->GetSizeY(), MutableImage->GetLODCount(), mu::EImageFormat::IF_RGBA_UBYTE, mu::EInitializationType::NotInitialized);
+		TSharedPtr<mu::FImage> Converted = MakeShared<mu::FImage>(MutableImage->GetSizeX(), MutableImage->GetSizeY(), MutableImage->GetLODCount(), mu::EImageFormat::RGBA_UByte, mu::EInitializationType::NotInitialized);
 
 		for (int32 LODIndex = 0; LODIndex < Converted->GetLODCount(); ++LODIndex)
 		{
@@ -3483,16 +3734,16 @@ void ConvertImage(UTexture2D* Texture, mu::Ptr<const mu::Image> MutableImage, co
 		}
 
 		MutableImage = Converted;
-		MutableFormat = mu::EImageFormat::IF_RGBA_UBYTE;
+		MutableFormat = mu::EImageFormat::RGBA_UByte;
 	}
-	else if (MutableFormat == mu::EImageFormat::IF_BGRA_UBYTE)
+	else if (MutableFormat == mu::EImageFormat::BGRA_UByte)
 	{
 		UE_LOG(LogMutable, Warning, TEXT("Building instance: a texture was generated in BGRA format, which is slow to convert to Unreal."));
 
 		MUTABLE_CPUPROFILER_SCOPE(Swizzle);
 		// Swizzle the image.
 		// \TODO: Raise a warning?
-		mu::ImagePtr Converted = new mu::Image(MutableImage->GetSizeX(), MutableImage->GetSizeY(), 1, mu::EImageFormat::IF_RGBA_UBYTE, mu::EInitializationType::NotInitialized);
+		TSharedPtr<mu::FImage> Converted = MakeShared<mu::FImage>(MutableImage->GetSizeX(), MutableImage->GetSizeY(), 1, mu::EImageFormat::RGBA_UByte, mu::EInitializationType::NotInitialized);
 		int32 PixelCount = MutableImage->GetSizeX() * MutableImage->GetSizeY();
 
 		const uint8* pSource = MutableImage->GetLODData(0);
@@ -3506,7 +3757,7 @@ void ConvertImage(UTexture2D* Texture, mu::Ptr<const mu::Image> MutableImage, co
 		}
 
 		MutableImage = Converted;
-		MutableFormat = mu::EImageFormat::IF_RGBA_UBYTE;
+		MutableFormat = mu::EImageFormat::RGBA_UByte;
 	}
 
 	if (OnlyLOD >= 0)
@@ -3517,12 +3768,22 @@ void ConvertImage(UTexture2D* Texture, mu::Ptr<const mu::Image> MutableImage, co
 	Texture->SetPlatformData(MutableCreateImagePlatformData(MutableImage,OnlyLOD,0,0) );
 }
 
+static int32 EnableRayTracingFix = 0;
+FAutoConsoleVariableRef CVarMutableEnableRayTracingFix(
+	TEXT("mutable.EnableRayTracingFix"),
+	EnableRayTracingFix,
+	TEXT("If 0, Disabled. Generated meshes will have ray tracing enabled.")
+	TEXT("If 1, Enable fix for meshes with mesh LOD streaming. Meshes will have ray tracing disabled.")
+	TEXT("If 2, Enable fix for all generated meshes. Meshes will have ray tracing disabled.")
+	);
 
-void UCustomizableInstancePrivate::InitSkeletalMeshData(const TSharedRef<FUpdateContextPrivate>& OperationData, USkeletalMesh* SkeletalMesh, const FMutableRefSkeletalMeshData& RefSkeletalMeshData, const UCustomizableObject& CustomizableObject, int32 ObjectComponentIndex)
+void UCustomizableInstancePrivate::InitSkeletalMeshData(const TSharedRef<FUpdateContextPrivate>& OperationData, USkeletalMesh* SkeletalMesh, const FMutableRefSkeletalMeshData& RefSkeletalMeshData, const UCustomizableObject& CustomizableObject, FCustomizableObjectComponentIndex ObjectComponentIndex)
 {
 	MUTABLE_CPUPROFILER_SCOPE(UCustomizableInstancePrivate::InitSkeletalMesh);
 
 	check(SkeletalMesh);
+
+	const FName ComponentName = OperationData->ComponentNames[ObjectComponentIndex.GetValue()];
 
 	SkeletalMesh->NeverStream = !OperationData->bStreamMeshLODs;
 
@@ -3530,10 +3791,12 @@ void UCustomizableInstancePrivate::InitSkeletalMeshData(const TSharedRef<FUpdate
 	SkeletalMesh->SetPostProcessAnimBlueprint(RefSkeletalMeshData.PostProcessAnimInst.Get());
 	SkeletalMesh->SetShadowPhysicsAsset(RefSkeletalMeshData.ShadowPhysicsAsset.Get());
 	
-	// Set Min LOD
-	SkeletalMesh->SetMinLod(FMath::Max(CustomizableObject.LODSettings.MinLOD.GetDefault(), (int32)FirstLODAvailable));
-	SkeletalMesh->SetQualityLevelMinLod(CustomizableObject.LODSettings.MinQualityLevelLOD);
-
+	const bool bEnableRayTracingFix = EnableRayTracingFix == 2 || (EnableRayTracingFix == 1 && OperationData->bStreamMeshLODs);
+	if (bEnableRayTracingFix)
+	{
+		SkeletalMesh->SetSupportRayTracing(false);
+	}
+	
 	SkeletalMesh->SetHasVertexColors(false);
 
 	// Set the default Physics Assets
@@ -3542,34 +3805,21 @@ void UCustomizableInstancePrivate::InitSkeletalMeshData(const TSharedRef<FUpdate
 
 	// Asset User Data
 	{
-		for (const FMutableRefAssetUserData& MutAssetUserData : RefSkeletalMeshData.AssetUserData)
-		{
-			if (MutAssetUserData.AssetUserData && MutAssetUserData.AssetUserData->Data.Type == ECOResourceDataType::AssetUserData)
-			{
-				const FCustomizableObjectAssetUserData* DataPtr = MutAssetUserData.AssetUserData->Data.Data.GetPtr<FCustomizableObjectAssetUserData>();
-				check(DataPtr);
-#if WITH_EDITORONLY_DATA
-				SkeletalMesh->AddAssetUserData(DataPtr->AssetUserDataEditor);
-#else
-				SkeletalMesh->AddAssetUserData(DataPtr->AssetUserData);
-#endif
-			}
-		}
-
-		const FCustomizableInstanceComponentData& ComponentData = ComponentsData[ObjectComponentIndex];
-		for (TObjectPtr<UAssetUserData> AssetUserData : ComponentData.AssetUserDataArray)
+		const FCustomizableInstanceComponentData* ComponentData = GetComponentData(ObjectComponentIndex);
+		check(ComponentData);
+		for (TObjectPtr<UAssetUserData> AssetUserData : ComponentData->AssetUserDataArray)
 		{
 			SkeletalMesh->AddAssetUserData(AssetUserData);
 		}
 
 		//Custom Asset User Data
 		if (OperationData->Instance->GetAnimationGameplayTags().Num() ||
-			ComponentData.AnimSlotToBP.Num())
+			ComponentData->AnimSlotToBP.Num())
 		{
 			UCustomizableObjectInstanceUserData* InstanceData = NewObject<UCustomizableObjectInstanceUserData>(SkeletalMesh, NAME_None, RF_Public | RF_Transactional);
 			InstanceData->AnimationGameplayTag = OperationData->Instance->GetAnimationGameplayTags();
 			
-			for (const TTuple<FName, TSoftClassPtr<UAnimInstance>>& AnimSlot : ComponentData.AnimSlotToBP)
+			for (const TTuple<FName, TSoftClassPtr<UAnimInstance>>& AnimSlot : ComponentData->AnimSlotToBP)
 			{
 				FCustomizableObjectAnimationSlot AnimationSlot;
 				AnimationSlot.Name = AnimSlot.Key;
@@ -3586,20 +3836,27 @@ void UCustomizableInstancePrivate::InitSkeletalMeshData(const TSharedRef<FUpdate
 	{
 		MUTABLE_CPUPROFILER_SCOPE(InitSkeletalMesh_AddLODData);
 		SkeletalMesh->AllocateResourceForRendering();
-
+		
 		FSkeletalMeshRenderData* RenderData = SkeletalMesh->GetResourceForRendering();
-		RenderData->NumInlinedLODs = OperationData->NumLODsAvailablePerComponent[ObjectComponentIndex] - OperationData->FirstResidentLOD;
-		RenderData->NumNonOptionalLODs = OperationData->NumLODsAvailablePerComponent[ObjectComponentIndex] - OperationData->FirstLODAvailable;
-		RenderData->CurrentFirstLODIdx = OperationData->FirstResidentLOD;
-		RenderData->LODBiasModifier = 0;
+		int32 NumLODsAvailablePerComponent = OperationData->NumLODsAvailable[ComponentName];
+		RenderData->NumInlinedLODs = NumLODsAvailablePerComponent - OperationData->FirstResidentLOD[ComponentName];
+		RenderData->NumNonOptionalLODs = NumLODsAvailablePerComponent - OperationData->FirstLODAvailable[ComponentName];
+		RenderData->CurrentFirstLODIdx = OperationData->FirstResidentLOD[ComponentName];
+		RenderData->PendingFirstLODIdx = RenderData->CurrentFirstLODIdx;
+		RenderData->LODBiasModifier = OperationData->FirstLODAvailable[ComponentName];		
+		
+		if (bEnableRayTracingFix)
+		{
+			RenderData->bSupportRayTracing = false;
+		}
 
-		for (int32 LODIndex = 0; LODIndex < OperationData->NumLODsAvailablePerComponent[ObjectComponentIndex]; ++LODIndex)
+		for (int32 LODIndex = 0; LODIndex < NumLODsAvailablePerComponent; ++LODIndex)
 		{
 			RenderData->LODRenderData.Add(new FSkeletalMeshLODRenderData());
 			
 			FSkeletalMeshLODRenderData& LODRenderData = RenderData->LODRenderData[LODIndex];
-			LODRenderData.bIsLODOptional = LODIndex < OperationData->FirstLODAvailable;
-			LODRenderData.bStreamedDataInlined = LODIndex >= OperationData->FirstResidentLOD;
+			LODRenderData.bIsLODOptional = LODIndex < OperationData->FirstLODAvailable[ComponentName];
+			LODRenderData.bStreamedDataInlined = LODIndex >= OperationData->FirstResidentLOD[ComponentName];
 
 			const FMutableRefLODData& LODData = RefSkeletalMeshData.LODData[LODIndex];
 			FSkeletalMeshLODInfo& LODInfo = SkeletalMesh->AddLODInfo();
@@ -3607,6 +3864,11 @@ void UCustomizableInstancePrivate::InitSkeletalMeshData(const TSharedRef<FUpdate
 			LODInfo.LODHysteresis = LODData.LODInfo.LODHysteresis;
 			LODInfo.bSupportUniformlyDistributedSampling = LODData.LODInfo.bSupportUniformlyDistributedSampling;
 			LODInfo.bAllowCPUAccess = LODData.LODInfo.bAllowCPUAccess;
+
+			if (bEnableRayTracingFix)
+			{
+				LODInfo.SkinCacheUsage = ESkinCacheUsage::Disabled;
+			}
 
 			// Disable LOD simplification when baking instances
 			LODInfo.ReductionSettings.NumOfTrianglesPercentage = 1.f;
@@ -3651,6 +3913,11 @@ void UCustomizableInstancePrivate::InitSkeletalMeshData(const TSharedRef<FUpdate
 #endif
 	}
 
+	// Set Min LOD (Override the Reference Skeletal Mesh LOD Settings)
+	const UModelResources& ModelResources = CustomizableObject.GetPrivate()->GetModelResourcesChecked();
+	SkeletalMesh->SetMinLod(FMath::Max(ModelResources.MinLODPerComponent.FindChecked(ComponentName).GetDefault(), static_cast<int32>(OperationData->FirstLODAvailable[ComponentName])));
+	SkeletalMesh->SetQualityLevelMinLod(ModelResources.MinQualityLevelLODPerComponent.FindChecked(ComponentName));
+
 	// Set up unreal's default material, will be replaced when building materials
 	{
 		MUTABLE_CPUPROFILER_SCOPE(InitSkeletalMesh_AddDefaultMaterial);
@@ -3665,11 +3932,11 @@ void UCustomizableInstancePrivate::InitSkeletalMeshData(const TSharedRef<FUpdate
 }
 
 
-bool UCustomizableInstancePrivate::BuildSkeletonData(const TSharedRef<FUpdateContextPrivate>& OperationData, USkeletalMesh& SkeletalMesh, const FMutableRefSkeletalMeshData& RefSkeletalMeshData, UCustomizableObject& CustomizableObject, int32 InstanceComponentIndex)
+bool UCustomizableInstancePrivate::BuildSkeletonData(const TSharedRef<FUpdateContextPrivate>& OperationData, USkeletalMesh& SkeletalMesh, const FMutableRefSkeletalMeshData& RefSkeletalMeshData, UCustomizableObject& CustomizableObject, FCustomizableObjectInstanceComponentIndex InstanceComponentIndex)
 {
 	MUTABLE_CPUPROFILER_SCOPE(UCustomizableInstancePrivate::BuildSkeletonData);
 
-	int32 ObjectComponentIndex = OperationData->InstanceUpdateData.Components[InstanceComponentIndex].Id;
+	FCustomizableObjectComponentIndex ObjectComponentIndex = OperationData->GetObjectComponentIndex(InstanceComponentIndex);
 
 	bool bCreatedNewSkeleton = false;
 	const TObjectPtr<USkeleton> Skeleton = MergeSkeletons(CustomizableObject, RefSkeletalMeshData, ObjectComponentIndex, bCreatedNewSkeleton);
@@ -3686,15 +3953,15 @@ bool UCustomizableInstancePrivate::BuildSkeletonData(const TSharedRef<FUpdateCon
 	const TArray<FMeshBoneInfo>& RawRefBoneInfo = ReferenceSkeleton.GetRawRefBoneInfo();
 	const int32 RawRefBoneCount = ReferenceSkeleton.GetRawBoneNum();
 
-	const TArray<FInstanceUpdateData::FBone>& BonePose = OperationData->InstanceUpdateData.Skeletons[InstanceComponentIndex].BonePose;
-	TMap<mu::FBoneName, TPair<FName,uint16>>& BoneInfoMap = OperationData->InstanceUpdateData.Skeletons[InstanceComponentIndex].BoneInfoMap;
+	const TArray<FInstanceUpdateData::FBone>& BonePose = OperationData->InstanceUpdateData.SkeletonsPerInstanceComponent[InstanceComponentIndex.GetValue()].BonePose;
+	TMap<mu::FBoneName, TPair<FName,uint16>>& BoneInfoMap = OperationData->InstanceUpdateData.SkeletonsPerInstanceComponent[InstanceComponentIndex.GetValue()].BoneInfoMap;
 
 	{
 		MUTABLE_CPUPROFILER_SCOPE(BuildSkeletonData_BuildBoneInfoMap);
 
 		BoneInfoMap.Reserve(RawRefBoneCount);
 
-		const FModelResources& ModelResources = CustomizableObject.GetPrivate()->GetModelResources();
+		const UModelResources& ModelResources = CustomizableObject.GetPrivate()->GetModelResourcesChecked();
 		for (int32 Index = 0; Index < RawRefBoneCount; ++Index)
 		{
 			const FName BoneName = RawRefBoneInfo[Index].Name;
@@ -3815,7 +4082,7 @@ bool UCustomizableInstancePrivate::BuildSkeletonData(const TSharedRef<FUpdateCon
 }
 
 
-void UCustomizableInstancePrivate::BuildMeshSockets(const TSharedRef<FUpdateContextPrivate>& OperationData, USkeletalMesh* SkeletalMesh, const FModelResources& ModelResources, const FMutableRefSkeletalMeshData& RefSkeletalMeshData, mu::Ptr<const mu::Mesh> MutableMesh)
+void UCustomizableInstancePrivate::BuildMeshSockets(const TSharedRef<FUpdateContextPrivate>& OperationData, USkeletalMesh* SkeletalMesh, const UModelResources& ModelResources, const FMutableRefSkeletalMeshData& RefSkeletalMeshData, TSharedPtr<const mu::FMesh> MutableMesh)
 {
 	// Build mesh sockets.
 	MUTABLE_CPUPROFILER_SCOPE(UCustomizableInstancePrivate::BuildMeshSockets);
@@ -3835,7 +4102,7 @@ void UCustomizableInstancePrivate::BuildMeshSockets(const TSharedRef<FUpdateCont
 		{
 			const FMutableRefSocket& RefSocket = RefSkeletalMeshData.Sockets[SocketIndex];
 
-			USkeletalMeshSocket* Socket = NewObject<USkeletalMeshSocket>(SkeletalMesh);
+			USkeletalMeshSocket* Socket = NewObject<USkeletalMeshSocket>(SkeletalMesh, RefSocket.SocketName);
 
 			Socket->SocketName = RefSocket.SocketName;
 			Socket->BoneName = RefSocket.BoneName;
@@ -3882,7 +4149,7 @@ void UCustomizableInstancePrivate::BuildMeshSockets(const TSharedRef<FUpdateCont
 					else
 					{
 						// New Socket
-						USkeletalMeshSocket* Socket = NewObject<USkeletalMeshSocket>(SkeletalMesh);
+						USkeletalMeshSocket* Socket = NewObject<USkeletalMeshSocket>(SkeletalMesh, MutableSocket.SocketName);
 						IndexToWriteSocket = Sockets.Add(Socket);
 						SocketMap.Add(MutableSocket.SocketName, TTuple<int32, int32>(IndexToWriteSocket, MutableSocket.Priority));
 					}
@@ -3913,22 +4180,24 @@ void UCustomizableInstancePrivate::BuildMeshSockets(const TSharedRef<FUpdateCont
 }
 
 
-void UCustomizableInstancePrivate::BuildOrCopyElementData(const TSharedRef<FUpdateContextPrivate>& OperationData, USkeletalMesh* SkeletalMesh, UCustomizableObjectInstance* CustomizableObjectInstance, int32 InstanceComponentIndex)
+void UCustomizableInstancePrivate::BuildOrCopyElementData(const TSharedRef<FUpdateContextPrivate>& OperationData, USkeletalMesh* SkeletalMesh, UCustomizableObject& CustomizableObject, 
+	FCustomizableObjectInstanceComponentIndex InstanceComponentIndex)
 {
 	MUTABLE_CPUPROFILER_SCOPE(UCustomizableInstancePrivate::BuildOrCopyElementData);
 
-	const FInstanceUpdateData::FComponent& Component = OperationData->InstanceUpdateData.Components[InstanceComponentIndex];
-
-	for (int32 LODIndex = FirstLODAvailable; LODIndex < Component.LODCount; ++LODIndex)
+	const FInstanceUpdateData::FComponent* Component = OperationData->GetComponentUpdateData(InstanceComponentIndex);
+	if (!Component)
 	{
-		const FInstanceUpdateData::FLOD& LOD = OperationData->InstanceUpdateData.LODs[Component.FirstLOD+LODIndex];
+		return;
+	}
+
+	const FName ComponentName = OperationData->ComponentNames[Component->Id.GetValue()];
+
+	for (int32 LODIndex = OperationData->FirstLODAvailable[ComponentName]; LODIndex < Component->LODCount; ++LODIndex)
+	{
+		const FInstanceUpdateData::FLOD& LOD = OperationData->InstanceUpdateData.LODs[Component->FirstLOD+LODIndex];
 
 		if (!LOD.SurfaceCount)
-		{
-			continue;
-		}
-
-		if (!LOD.bGenerated)
 		{
 			continue;
 		}
@@ -3940,7 +4209,7 @@ void UCustomizableInstancePrivate::BuildOrCopyElementData(const TSharedRef<FUpda
 	}
 }
 
-void UCustomizableInstancePrivate::BuildOrCopyMorphTargetsData(const TSharedRef<FUpdateContextPrivate>& OperationData, USkeletalMesh* SkeletalMesh, const USkeletalMesh* LastUpdateSkeletalMesh, UCustomizableObjectInstance* CustomizableObjectInstance, int32 InstanceComponentIndex)
+void UCustomizableInstancePrivate::BuildOrCopyMorphTargetsData(const TSharedRef<FUpdateContextPrivate>& OperationData, USkeletalMesh* SkeletalMesh, const USkeletalMesh* LastUpdateSkeletalMesh, UCustomizableObject& CustomizableObject, FCustomizableObjectInstanceComponentIndex InstanceComponentIndex)
 {
 	MUTABLE_CPUPROFILER_SCOPE(UCustomizableInstancePrivate::BuildOrCopyMorphTargetsData);
 
@@ -3955,56 +4224,81 @@ void UCustomizableInstancePrivate::BuildOrCopyMorphTargetsData(const TSharedRef<
 		return;
 	}
 	
-	FInstanceUpdateData& UpdateData = OperationData->InstanceUpdateData;
+	FCustomizableObjectComponentIndex ObjectComponentIndex = OperationData->GetObjectComponentIndex(InstanceComponentIndex);
+	const FName ComponentName = OperationData->ComponentNames[ObjectComponentIndex.GetValue()];
 
-	FInstanceUpdateData::FComponent& Component = UpdateData.Components[InstanceComponentIndex];
-	int32 ObjectComponentIndex = Component.Id;
-
-	FInstanceUpdateData::FRealTimeMorphsComponentData* ComponentMorphTargets = 
-		UpdateData.RealTimeMorphTargets.FindByPredicate(
-				[ObjectComponentIndex](const FInstanceUpdateData::FRealTimeMorphsComponentData& Elem)
-				{ 
-					return Elem.ObjectComponentIndex == ObjectComponentIndex;
-				});
-
+	FSkeletalMeshMorphTargets* ComponentMorphTargets = OperationData->InstanceUpdateData.RealTimeMorphTargets.Find(ComponentName);
 	if (!ComponentMorphTargets)
 	{
 		return;
 	}
 
-	TArray<TObjectPtr<UMorphTarget>>& MorphTargets = SkeletalMesh->GetMorphTargets();
-
-	MorphTargets.Empty(ComponentMorphTargets->RealTimeMorphTargetNames.Num());
+	const int32 NumMorphTargets = ComponentMorphTargets->RealTimeMorphTargetNames.Num();
 	
-	const int32 NumMorphs = ComponentMorphTargets->RealTimeMorphTargetNames.Num();
-	for (int32 I = 0; I < NumMorphs; ++I)
+	TArray<TObjectPtr<UMorphTarget>>& MorphTargets = SkeletalMesh->GetMorphTargets();
+	MorphTargets.Empty(NumMorphTargets);
+	
+	for (int32 MorphTargetIndex = 0; MorphTargetIndex < NumMorphTargets; ++MorphTargetIndex)
 	{
-		if (ComponentMorphTargets->RealTimeMorphsLODData[I].IsEmpty())
+		TArray<FMorphTargetLODModel>& MorphTargetData = ComponentMorphTargets->RealTimeMorphsLODData[MorphTargetIndex];
+
+		if (MorphTargetData.IsEmpty())
 		{
 			continue;
 		}
+		
+		const FName& MorphTargetName = ComponentMorphTargets->RealTimeMorphTargetNames[MorphTargetIndex];
 
-		UMorphTarget* NewMorphTarget = NewObject<UMorphTarget>(SkeletalMesh, ComponentMorphTargets->RealTimeMorphTargetNames[I]);
+		UMorphTarget* NewMorphTarget = NewObject<UMorphTarget>(SkeletalMesh, MorphTargetName);
 		NewMorphTarget->BaseSkelMesh = SkeletalMesh;
-		NewMorphTarget->GetMorphLODModels() = MoveTemp(ComponentMorphTargets->RealTimeMorphsLODData[I]);
+
+		TArray<FMorphTargetLODModel>& MorphLODModels = NewMorphTarget->GetMorphLODModels();
+
+		if (OperationData->bStreamMeshLODs)
+		{
+			MorphLODModels.SetNum(ComponentMorphTargets->RealTimeMorphsLODData[MorphTargetIndex].Num());
+			
+			// Streamed LODs
+			const int32 FirstLODAvailable = OperationData->FirstLODAvailable[ComponentName];
+			for (int32 LODIndex = FirstLODAvailable; LODIndex < OperationData->FirstResidentLOD[ComponentName]; ++LODIndex)
+			{
+				// Copy data required for streaming
+				MorphLODModels[LODIndex].NumVertices = 1; // Trick the engine
+				MorphLODModels[LODIndex].SectionIndices = MoveTemp(MorphTargetData[LODIndex].SectionIndices);
+			}
+			
+			// Residents LODs
+			for (int32 LODIndex = OperationData->GetFirstRequestedLOD()[ComponentName]; LODIndex < OperationData->NumLODsAvailable[ComponentName]; ++LODIndex)
+			{
+				MorphLODModels[LODIndex] = ComponentMorphTargets->RealTimeMorphsLODData[MorphTargetIndex][LODIndex];
+			}
+		}
+		else
+		{
+			MorphLODModels = MoveTemp(ComponentMorphTargets->RealTimeMorphsLODData[MorphTargetIndex]);
+		}
+
 		MorphTargets.Add(NewMorphTarget);
 	}
 
-	// Copy MorphTargets from the FirstGeneratedLOD to the LODs below
-	const int32 FirstGeneratedLOD = FMath::Max((int32)OperationData->GetRequestedLODs()[ObjectComponentIndex], OperationData->GetMinLOD());
-	for (int32 LODIndex = OperationData->FirstLODAvailable; LODIndex < FirstGeneratedLOD; ++LODIndex)
+	// Mutable hacky LOD Streaming
+	if (!OperationData->bStreamMeshLODs)
 	{
-		MUTABLE_CPUPROFILER_SCOPE(CopyMorphTargetsData);
-
-		const int32 NumMorphTargets = MorphTargets.Num();
-		for (int32 MorphTargetIndex = 0; MorphTargetIndex < NumMorphTargets; ++MorphTargetIndex)
+		// Copy MorphTargets from the FirstGeneratedLOD to the LODs below
+		const int32 FirstRequestedLOD = OperationData->GetFirstRequestedLOD()[ComponentName];
+		for (int32 LODIndex = OperationData->FirstLODAvailable[ComponentName]; LODIndex < FirstRequestedLOD; ++LODIndex)
 		{
-			MorphTargets[MorphTargetIndex]->GetMorphLODModels()[LODIndex] =
-					MorphTargets[MorphTargetIndex]->GetMorphLODModels()[FirstGeneratedLOD];
+			MUTABLE_CPUPROFILER_SCOPE(CopyMorphTargetsData);
+
+			for (int32 MorphTargetIndex = 0; MorphTargetIndex < MorphTargets.Num(); ++MorphTargetIndex)
+			{
+				MorphTargets[MorphTargetIndex]->GetMorphLODModels()[LODIndex] = MorphTargets[MorphTargetIndex]->GetMorphLODModels()[FirstRequestedLOD];
+			}
 		}
 	}
 
-	SkeletalMesh->InitMorphTargets();
+	const bool bInKeepEmptyMorphTargets = OperationData->bStreamMeshLODs;
+	SkeletalMesh->InitMorphTargets(bInKeepEmptyMorphTargets); // True to avoid removing streamed Morph Targets.
 }
 
 namespace 
@@ -4021,15 +4315,33 @@ namespace
 
 }
 
-void UCustomizableInstancePrivate::BuildOrCopyClothingData(const TSharedRef<FUpdateContextPrivate>& OperationData, USkeletalMesh * SkeletalMesh, const USkeletalMesh* LastUpdateSkeletalMesh, UCustomizableObjectInstance* CustomizableObjectInstance, int32 InstanceComponentIndex)
+void UCustomizableInstancePrivate::BuildOrCopyClothingData(
+		const TSharedRef<FUpdateContextPrivate>& OperationData, 
+		USkeletalMesh* SkeletalMesh, 
+		const UModelResources& ModelResources,
+		FCustomizableObjectInstanceComponentIndex InstanceComponentIndex,
+		const TArray<TObjectPtr<UPhysicsAsset>>& ClothingPhysicsAssets)
 {
 	MUTABLE_CPUPROFILER_SCOPE(UCustomizableInstancePrivate::BuildOrCopyClothingData);
 
-	UCustomizableObject* CustomizableObject = CustomizableObjectInstance->GetCustomizableObject();
-	// It must be not null as it's checked in the calling function
-	check(CustomizableObject);
+	struct FSectionClothMetadata
+	{
+		int32 SectionIndex;
+		int32 LODIndex;
+		int32 ClothAssetIndex;
+		int32 ClothAssetLodIndex;
+		uint32 NumVertices; // Upper bound
+	};
 
-	const FModelResources& ModelResources = CustomizableObject->GetPrivate()->GetModelResources();
+	struct FPerClothAssetData
+	{
+		int32 MinLOD = 0;
+		TArray<TArray<int32, TInlineAllocator<8>>, TInlineAllocator<8>> AttachedSections; // Indices in SectionsWithCloth for render sections attached to this ClothAsset.
+		FName Name;
+		UPhysicsAsset* PhysicsAsset = nullptr;
+		UClothingAssetCommon* ClothingAsset = nullptr;
+	};
+	
 	const TArray<FCustomizableObjectClothingAssetData>& ClothingAssetsData = ModelResources.ClothingAssetsData;
 	const TArray<FCustomizableObjectClothConfigData>& ClothSharedConfigsData = ModelResources.ClothSharedConfigsData;
 
@@ -4038,121 +4350,62 @@ void UCustomizableInstancePrivate::BuildOrCopyClothingData(const TSharedRef<FUpd
 		return;
 	}
 
-	const bool bAllowClothingPhysicsEdits = !bDisableClothingPhysicsEditsPropagation && ModelResources.bAllowClothingPhysicsEditsPropagation;
-	// First we need to discover if any clothing asset is used for the instance. 
-
-	struct FSectionWithClothData
+	const FInstanceUpdateData::FComponent* Component = OperationData->GetComponentUpdateData(InstanceComponentIndex);
+	if (!Component)
 	{
-		int32 ClothAssetIndex;
-		int32 ClothAssetLodIndex;
-		int32 Section;
-		int32 Lod;
-		int32 BaseVertex;
-		TArrayView<const uint16> SectionIndex16View;
-		TArrayView<const uint32> SectionIndex32View;
-		TArrayView<const int32> ClothingDataIndicesView;
-		TArrayView<FCustomizableObjectMeshToMeshVertData> ClothingDataView;
-		TArray<FMeshToMeshVertData> MappingData;
-	};
+		return;
+	}
 
-	TArray<FSectionWithClothData> SectionsWithCloth;
-	SectionsWithCloth.Reserve(32);
+	const FName& ComponentName = OperationData->ComponentNames[Component->Id.GetValue()];
 
-	int32 NumClothingDataNotFound = 0;
+	TArray<FSectionClothMetadata> SectionClothMetadata; // Sections must be sorted ascending
+	SectionClothMetadata.Reserve(32);
+	
+	TBitArray<> LODsWithClothing;
+	LODsWithClothing.Init(false, Component->LODCount);
 
-	const int32 LODCount = OperationData->InstanceUpdateData.LODs.Num();
-
-	FInstanceUpdateData::FComponent& Component = OperationData->InstanceUpdateData.Components[InstanceComponentIndex];
-	int32 ObjectComponentIndex = Component.Id;
-
+	// Keep in mind that clothing does not do the Hacky Mutable Streaming Copy. This is because LOD data can not be shared between LODs.
+	// This means that LOD loops are a bit different form usual. With the hacky Mutable streaming, we must generate the requested and the hacky copied ones.
+	
+	// Metadata
 	{
-		MUTABLE_CPUPROFILER_SCOPE(DiscoverSectionsWithCloth);
-
-		for (int32 LODIndex = OperationData->FirstLODAvailable; LODIndex < Component.LODCount; ++LODIndex)
+		int32 NumClothingDataNotFound = 0;
+			
+		for (int32 LODIndex = OperationData->FirstLODAvailable[ComponentName]; LODIndex < Component->LODCount; ++LODIndex)
 		{
-			const FInstanceUpdateData::FLOD& LOD = OperationData->InstanceUpdateData.LODs[Component.FirstLOD+LODIndex];
+			const FInstanceUpdateData::FLOD& LOD = OperationData->InstanceUpdateData.LODs[Component->FirstLOD+LODIndex];
 
-			if (!LOD.bGenerated)
+			if (TSharedPtr<const mu::FMesh> MutableMesh = LOD.Mesh)
 			{
-				continue;
-			}
-
-			if (mu::MeshPtrConst MutableMesh = LOD.Mesh)
-			{
-				const mu::FMeshBufferSet& MeshSet = MutableMesh->GetVertexBuffers();
-				const mu::FMeshBufferSet& IndicesSet = MutableMesh->GetIndexBuffers();
-
-				int32 ClothingIndexBuffer, ClothingIndexChannel;
-				MeshSet.FindChannel(mu::MBS_OTHER, 2, &ClothingIndexBuffer, &ClothingIndexChannel);
-
-				int32 ClothingResourceBuffer, ClothingResourceChannel;
-				MeshSet.FindChannel(mu::MBS_OTHER, 3, &ClothingResourceBuffer, &ClothingResourceChannel);
-
-				if (ClothingIndexBuffer < 0 || ClothingResourceBuffer < 0)
+				for (int32 SectionIndex = 0; SectionIndex < MutableMesh->GetSurfaceCount(); ++SectionIndex)
 				{
-					continue;
-				}
-
-				const int32* const ClothingDataBuffer = reinterpret_cast<const int32*>(MeshSet.GetBufferData(ClothingIndexBuffer));
-				const uint32* const ClothingDataResource = reinterpret_cast<const uint32*>(MeshSet.GetBufferData(ClothingResourceBuffer));
-
-				const int32 SurfaceCount = MutableMesh->GetSurfaceCount();
-				for (int32 Section = 0; Section < SurfaceCount; ++Section)
-				{
-					int32 FirstVertex, VerticesCount, FirstIndex, IndicesCount, UnusedBoneIndex, UnusedBoneCount;
-					MutableMesh->GetSurface(Section, FirstVertex, VerticesCount, FirstIndex, IndicesCount, UnusedBoneIndex, UnusedBoneCount);
-
-					if (VerticesCount == 0 || IndicesCount == 0)
+					if (!MutableMesh->Surfaces[SectionIndex].SubMeshes.IsValidIndex(0))
 					{
 						continue;
 					}
 					
-					// A Section has cloth data on all its vertices or it does not have it in any.
-					// It can be determined if this section has clothing data just looking at the 
-					// first vertex of the section.
-					TArrayView<const int32> ClothingDataView(ClothingDataBuffer + FirstVertex, VerticesCount);
-					TArrayView<const uint32> ClothingResourceView(ClothingDataResource + FirstVertex, VerticesCount);
+					const mu::FSurfaceSubMesh& SubMesh = MutableMesh->Surfaces[SectionIndex].SubMeshes[0];
+					const uint32 ClothResourceId = ModelResources.MeshMetadata[SubMesh.ExternalId].ClothingMetadataId;
 
-					const int32 IndexCount = MutableMesh->GetIndexBuffers().GetElementCount();
-
-					TArrayView<const uint16> IndicesView16Bits;
-					TArrayView<const uint32> IndicesView32Bits;
-					
-					if (IndexCount)
-					{
-						 if (MutableMesh->GetIndexBuffers().GetElementSize(0) == 2)
-						 {
-						 	const uint16* IndexPtr = (const uint16*)MutableMesh->GetIndexBuffers().GetBufferData(0);
-							IndicesView16Bits = TArrayView<const uint16>(IndexPtr + FirstIndex, IndicesCount);
-						 }
-						 else
-						 {
-						 	const uint32* IndexPtr = (const uint32*)MutableMesh->GetIndexBuffers().GetBufferData(0);
-							IndicesView32Bits = TArrayView<const uint32>(IndexPtr + FirstIndex, IndicesCount);
-						 }
-					}
-				
-					if (!ClothingDataView.Num())
-					{
-						continue;
-					}
-
-					const uint32 ClothResourceId = ClothingResourceView[0];
 					if (ClothResourceId == 0)
 					{
 						continue;
 					}
 
-					FInstanceUpdateData::FClothingMeshData* SectionClothingData = 
-							OperationData->InstanceUpdateData.ClothingMeshData.Find(ClothResourceId);
-	
+					if (MutableMesh->Surfaces[SectionIndex].SubMeshes.Num() > 1)
+					{
+						UE_LOG(LogMutable, Error, TEXT("Section %d has more than one submesh! Skipping section."), SectionIndex);
+						continue;
+					}
+					
+					FClothingMeshData* SectionClothingData = OperationData->InstanceUpdateData.ClothingMeshData.Find(ClothResourceId);
+
 					if (!SectionClothingData)
 					{
 						++NumClothingDataNotFound;
 						continue;
 					}
 
-					check(SectionClothingData->Data.Num());
 					check(SectionClothingData->ClothingAssetIndex != INDEX_NONE);
 					check(SectionClothingData->ClothingAssetLOD != INDEX_NONE);
 
@@ -4169,693 +4422,83 @@ void UCustomizableInstancePrivate::BuildOrCopyClothingData(const TSharedRef<FUpd
 						continue;
 					}
 
-					SectionsWithCloth.Add(FSectionWithClothData
-							{
-							 	ClothAssetIndex, ClothAssetLodIndex, 
-								Section, LODIndex, FirstVertex, 
-								IndicesView16Bits, IndicesView32Bits, 
-								ClothingDataView, 
-								MakeArrayView(SectionClothingData->Data.GetData(), SectionClothingData->Data.Num()),
-								TArray<FMeshToMeshVertData>() 
-							});
+					const uint32 NumVertices = SubMesh.VertexEnd - SubMesh.VertexBegin;
+					SectionClothMetadata.Add(FSectionClothMetadata { SectionIndex, LODIndex, ClothAssetIndex, ClothAssetLodIndex, NumVertices });
+
+					LODsWithClothing[LODIndex] = true;
 				}
 			}
 		}
-	}
-
-	if (NumClothingDataNotFound > 0)
-	{
-		UE_LOG(LogMutable, Error, TEXT("Some clothing data could not be loaded properly, clothing assets may not behave as expected."));
-	}
-
-	if (!SectionsWithCloth.Num())
-	{
-		return; // Nothing to do.
-	}
 		
-	TArray<FCustomizableObjectClothingAssetData> NewClothingAssetsData;
-	NewClothingAssetsData.SetNum(ClothingAssetsData.Num());
-
-	{
-		for (FSectionWithClothData& SectionWithCloth : SectionsWithCloth)
+		if (NumClothingDataNotFound > 0)
 		{
-			const FCustomizableObjectClothingAssetData& SrcAssetData = ClothingAssetsData[SectionWithCloth.ClothAssetIndex];
-			FCustomizableObjectClothingAssetData& DstAssetData = NewClothingAssetsData[SectionWithCloth.ClothAssetIndex];
-		
-			// Only initilialize once, multiple sections with cloth could point to the same cloth asset.
-			if (!DstAssetData.LodMap.Num())
-			{
-				DstAssetData.LodMap.Init(INDEX_NONE, OperationData->NumLODsAvailablePerComponent[ObjectComponentIndex]);
-
-				DstAssetData.UsedBoneNames = SrcAssetData.UsedBoneNames;
-				DstAssetData.UsedBoneIndices = SrcAssetData.UsedBoneIndices;
-				DstAssetData.ReferenceBoneIndex = SrcAssetData.ReferenceBoneIndex;
-				DstAssetData.Name = SrcAssetData.Name;
-
-				if (!bAllowClothingPhysicsEdits)
-				{
-					DstAssetData.LodData = SrcAssetData.LodData;
-				}
-				else
-				{
-					DstAssetData.LodData.SetNum(SrcAssetData.LodData.Num());
-				}
-			}
-
-			DstAssetData.LodMap[SectionWithCloth.Lod] = SectionWithCloth.ClothAssetLodIndex;
+			UE_LOG(LogMutable, Error, TEXT("Some clothing data could not be loaded properly, clothing assets may not behave as expected."));
 		}
 	}
 
+	// No clothing, early out.
+	if (!SectionClothMetadata.Num())
 	{
-		MUTABLE_CPUPROFILER_SCOPE(CopyMeshToMeshData)
-		
-		// Copy MeshToMeshData.
-		for (FSectionWithClothData& SectionWithCloth : SectionsWithCloth)
-		{
-			const int32 NumVertices = SectionWithCloth.ClothingDataIndicesView.Num();
-			
-			TArray<FMeshToMeshVertData>& ClothMappingData = SectionWithCloth.MappingData;
-			ClothMappingData.SetNum(NumVertices);
-
-			// Copy mesh to mesh data indexed by the index stored per vertex at compile time. 
-			for (int32 VertexIdx = 0; VertexIdx < NumVertices; ++VertexIdx)
-			{
-				// Possible Optimization: Gather consecutive indices in ClothingDataView and Memcpy the whole range.
-				// FMeshToMeshVertData and FCustomizableObjectMeshToMeshVertData have the same memory footprint and
-				// bytes in a FCustomizableObjectMeshToMeshVertData form a valid FMeshToMeshVertData (not the other way around).
-
-				static_assert(sizeof(FCustomizableObjectMeshToMeshVertData) == sizeof(FMeshToMeshVertData), "");
-				static_assert(TIsTrivial<FCustomizableObjectMeshToMeshVertData>::Value, "");
-				static_assert(TIsTrivial<FMeshToMeshVertData>::Value, "");
-
-				const int32 VertexDataIndex = SectionWithCloth.ClothingDataIndicesView[VertexIdx];
-				check(VertexDataIndex >= 0);
-
-				const FCustomizableObjectMeshToMeshVertData& SrcData = SectionWithCloth.ClothingDataView[VertexDataIndex];
-
-				FMeshToMeshVertData& DstData = ClothMappingData[VertexIdx];
-				FMemory::Memcpy(&DstData, &SrcData, sizeof(FMeshToMeshVertData));
-			}
-		}
+		return;
 	}
+	
+	TMap<int32, FPerClothAssetData> PerClothAssetData;
+	PerClothAssetData.Reserve(32);
 
-	if (bAllowClothingPhysicsEdits)
+	// Per Cloth Asset data
 	{
-		// Indices remaps for {Section, AssetLod}, needed to recreate the lod transition data.
-		TMap<int32, TArray<TArray<int32>>> PhysicsSectionLodsIndicesRemaps;
-
-		check( SectionsWithCloth.Num() > 0 );
-		FSectionWithClothData* MaxSection = Algo::MaxElement(SectionsWithCloth, 
-				[](const FSectionWithClothData& A, const FSectionWithClothData& B) { return  A.ClothAssetIndex < B.ClothAssetIndex; } );
-		
-		PhysicsSectionLodsIndicesRemaps.Reserve(MaxSection->ClothAssetIndex + 1);
-			
-		for (FSectionWithClothData& SectionLods : SectionsWithCloth)
+		// Gather attached sections clothing asset LOD.
+		for (int32 MetadataIndex = 0; MetadataIndex < SectionClothMetadata.Num(); ++MetadataIndex)
 		{
-			TArray<TArray<int32>>& Value = PhysicsSectionLodsIndicesRemaps.FindOrAdd(SectionLods.ClothAssetIndex, {});
-			Value.SetNum(FMath::Max(Value.Num(), SectionLods.ClothAssetLodIndex + 1));
+			const FSectionClothMetadata& SectionClothing = SectionClothMetadata[MetadataIndex];
+			FPerClothAssetData& AssetData = PerClothAssetData.FindOrAdd(SectionClothing.ClothAssetIndex); 
+
+			AssetData.MinLOD = FMath::Min(AssetData.MinLOD, SectionClothing.ClothAssetLodIndex);
+
+			int32 MaxLOD = FMath::Max<int32>(AssetData.AttachedSections.Num() - 1, SectionClothing.ClothAssetLodIndex);
+
+			AssetData.AttachedSections.SetNum(MaxLOD + 1);
+			AssetData.AttachedSections[SectionClothing.ClothAssetLodIndex].Add(MetadataIndex);
 		}
 
+		for (TPair<int32, FPerClothAssetData>& Data : PerClothAssetData)
 		{
-			MUTABLE_CPUPROFILER_SCOPE(RemapPhysicsMesh)
-
-			for (FSectionWithClothData& SectionWithCloth : SectionsWithCloth)
-			{
-				const FCustomizableObjectClothingAssetData& SrcClothingAssetData = ClothingAssetsData[SectionWithCloth.ClothAssetIndex];
-				FCustomizableObjectClothingAssetData& NewClothingAssetData = NewClothingAssetsData[SectionWithCloth.ClothAssetIndex];
-						
-				const FClothLODDataCommon& SrcLodData = SrcClothingAssetData.LodData[SectionWithCloth.ClothAssetLodIndex];
-				FClothLODDataCommon& NewLodData = NewClothingAssetData.LodData[SectionWithCloth.ClothAssetLodIndex];
-				
-				const int32 PhysicalMeshVerticesNum = SrcLodData.PhysicalMeshData.Vertices.Num();
-
-				if (!PhysicalMeshVerticesNum)
-				{
-					// Nothing to do.
-					continue;
-				}
-				
-				// Vertices not indexed in the mesh to mesh data generated for this section need to be removed.
-				TArray<uint8> VertexUtilizationBuffer;
-				VertexUtilizationBuffer.Init(0, PhysicalMeshVerticesNum);
-			
-				// Discover used vertices.
-				const int32 SectionVerticesNum = SectionWithCloth.ClothingDataIndicesView.Num();
-
-				TArray<uint8> RenderVertexUtilizationBuffer;
-				RenderVertexUtilizationBuffer.Init(0, SectionVerticesNum);
-
-				// Sometimes, at least when a clip morph is applied, vertices are not removed from the section
-				// and only the triangles (indices) that form the mesh are modified.
-
-				auto GenerateRenderUtilizationBuffer = [&RenderVertexUtilizationBuffer](const auto& IndicesView, int32 SectionBaseVertex)
-				{
-					const int32 IndicesCount = IndicesView.Num();
-					check(IndicesCount % 3 == 0);
-					for ( int32 I = 0; I < IndicesCount; I += 3 )
-					{
-						RenderVertexUtilizationBuffer[int32(IndicesView[I + 0]) - SectionBaseVertex] = 1;
-						RenderVertexUtilizationBuffer[int32(IndicesView[I + 1]) - SectionBaseVertex] = 1;
-						RenderVertexUtilizationBuffer[int32(IndicesView[I + 2]) - SectionBaseVertex] = 1;
-					}
-				};
-				
-				if (SectionWithCloth.SectionIndex16View.Num())
-				{
-					GenerateRenderUtilizationBuffer(SectionWithCloth.SectionIndex16View, SectionWithCloth.BaseVertex);
-				}
-				else
-				{
-					check(SectionWithCloth.SectionIndex32View.Num());
-					GenerateRenderUtilizationBuffer(SectionWithCloth.SectionIndex32View, SectionWithCloth.BaseVertex);
-				}
-
-				const TArray<FMeshToMeshVertData>& SectionClothMappingData = SectionWithCloth.MappingData;
-				for (int32 Idx = 0; Idx < SectionVerticesNum; ++Idx)
-				{
-					if (RenderVertexUtilizationBuffer[Idx])
-					{
-						const uint16* Indices = SectionClothMappingData[Idx].SourceMeshVertIndices;
-
-						VertexUtilizationBuffer[Indices[0]] = 1;
-						VertexUtilizationBuffer[Indices[1]] = 1;
-						VertexUtilizationBuffer[Indices[2]] = 1;
-					}
-				}
-
-				TArray<int32>& IndexMap = PhysicsSectionLodsIndicesRemaps[SectionWithCloth.ClothAssetIndex][SectionWithCloth.ClothAssetLodIndex];
-				IndexMap.SetNumUninitialized(PhysicalMeshVerticesNum);
-
-				// Compute index remap and number of remaining physics vertices.
-				// -1 indicates the vertex has been removed.
-				int32 NewPhysicalMeshVerticesNum = 0;
-				for (int32 Idx = 0; Idx < PhysicalMeshVerticesNum; ++Idx)
-				{
-					IndexMap[Idx] = VertexUtilizationBuffer[Idx] ? NewPhysicalMeshVerticesNum++ : -1;
-				}
-
-				const bool bHasVerticesRemoved = NewPhysicalMeshVerticesNum < PhysicalMeshVerticesNum;
-				if (!bHasVerticesRemoved)
-				{
-					// If no vertices are removed the IndexMap is no longer needed. The lack of data in the map 
-					// can indicates that no vertex has been removed to subsequent operations.
-					IndexMap.Reset();
-				}
-				
-				const auto CopyIfUsed = [&VertexUtilizationBuffer, bHasVerticesRemoved](auto& Dst, const auto& Src)
-				{	
-					const int32 SrcNumElems = Src.Num();
-
-					if (!bHasVerticesRemoved)
-					{
-						for (int32 Idx = 0; Idx < SrcNumElems; ++Idx)
-						{
-							Dst[Idx] = Src[Idx];
-						}
-
-						return;
-					}
-
-					for (int32 Idx = 0, DstNumElems = 0; Idx < SrcNumElems; ++Idx)
-					{
-						if (VertexUtilizationBuffer[Idx])
-						{
-							Dst[DstNumElems++] = Src[Idx];
-						}
-					}
-				};
-
-				NewLodData.PhysicalMeshData.MaxBoneWeights = SrcLodData.PhysicalMeshData.MaxBoneWeights;
-
-				NewLodData.PhysicalMeshData.Vertices.SetNum(NewPhysicalMeshVerticesNum);
-				NewLodData.PhysicalMeshData.Normals.SetNum(NewPhysicalMeshVerticesNum);
-				NewLodData.PhysicalMeshData.BoneData.SetNum(NewPhysicalMeshVerticesNum);
-				NewLodData.PhysicalMeshData.InverseMasses.SetNum(NewPhysicalMeshVerticesNum);
-
-				CopyIfUsed(NewLodData.PhysicalMeshData.Vertices, SrcLodData.PhysicalMeshData.Vertices);
-				CopyIfUsed(NewLodData.PhysicalMeshData.Normals, SrcLodData.PhysicalMeshData.Normals);
-				CopyIfUsed(NewLodData.PhysicalMeshData.BoneData, SrcLodData.PhysicalMeshData.BoneData);
-				CopyIfUsed(NewLodData.PhysicalMeshData.InverseMasses, SrcLodData.PhysicalMeshData.InverseMasses);
-
-				const int32 PrevIndex = SectionWithCloth.Lod - 1;
-				const bool bNeedsTransitionUpData = NewClothingAssetData.LodMap.IsValidIndex(PrevIndex) && NewClothingAssetData.LodMap[PrevIndex] != INDEX_NONE;
-				if (bNeedsTransitionUpData)
-				{
-					NewLodData.TransitionUpSkinData.SetNum(SrcLodData.TransitionUpSkinData.Num() ? NewPhysicalMeshVerticesNum : 0);	
-					CopyIfUsed(NewLodData.TransitionUpSkinData, SrcLodData.TransitionUpSkinData);
-				}
-
-				const int32 NextIndex = SectionWithCloth.Lod + 1;
-				const bool bNeedsTransitionDownData = NewClothingAssetData.LodMap.IsValidIndex(NextIndex) && NewClothingAssetData.LodMap[NextIndex] != INDEX_NONE;
-				if (bNeedsTransitionDownData)
-				{
-					NewLodData.TransitionDownSkinData.SetNum(SrcLodData.TransitionDownSkinData.Num() ? NewPhysicalMeshVerticesNum : 0);
-					CopyIfUsed(NewLodData.TransitionDownSkinData, SrcLodData.TransitionDownSkinData);
-				}
-				
-				const TMap<uint32, FPointWeightMap>& SrcPhysWeightMaps = SrcLodData.PhysicalMeshData.WeightMaps;
-				TMap<uint32, FPointWeightMap>& NewPhysWeightMaps = NewLodData.PhysicalMeshData.WeightMaps;
-
-				for (const TPair<uint32, FPointWeightMap>& WeightMap : SrcPhysWeightMaps)
-				{
-					if (WeightMap.Value.Values.Num() > 0)
-					{
-						FPointWeightMap& NewWeightMap = NewLodData.PhysicalMeshData.AddWeightMap(WeightMap.Key);
-						NewWeightMap.Values.SetNum(NewPhysicalMeshVerticesNum);
-
-						CopyIfUsed(NewWeightMap.Values, WeightMap.Value.Values);
-					}
-				}
-				// Remap render mesh to mesh indices.
-				if (bHasVerticesRemoved)
-				{
-					for (FMeshToMeshVertData& VertClothData : SectionWithCloth.MappingData)
-					{
-						uint16* Indices = VertClothData.SourceMeshVertIndices;
-						Indices[0] = (uint16)IndexMap[Indices[0]];
-						Indices[1] = (uint16)IndexMap[Indices[1]];
-						Indices[2] = (uint16)IndexMap[Indices[2]];
-					}
-				}
-
-				// Remap and trim physics mesh vertices and self collision indices. 
-				
-				// Returns the final size of Dst.
-				const auto TrimAndRemapTriangles = [&IndexMap](TArray<uint32>& Dst, const TArray<uint32>& Src) -> int32
-				{
-					check(Src.Num() % 3 == 0);
-
-					const int32 SrcNumElems = Src.Num();
-					if (!IndexMap.Num())
-					{
-						//for (int32 Idx = 0; Idx < SrcNumElems; ++Idx)
-						//{
-						//	Dst[Idx] = Src[Idx];
-						//}
-
-						FMemory::Memcpy( Dst.GetData(), Src.GetData(), SrcNumElems*sizeof(uint32) );
-						return SrcNumElems;
-					}
-
-					int32 DstNumElems = 0;
-					for (int32 Idx = 0; Idx < SrcNumElems; Idx += 3)
-					{
-						const int32 Idx0 = IndexMap[Src[Idx + 0]];
-						const int32 Idx1 = IndexMap[Src[Idx + 1]];
-						const int32 Idx2 = IndexMap[Src[Idx + 2]];
-
-						// triangles are only copied if all vertices are used.
-						if (!((Idx0 < 0) | (Idx1 < 0) | (Idx2 < 0)))
-						{
-							Dst[DstNumElems + 0] = Idx0;
-							Dst[DstNumElems + 1] = Idx1;
-							Dst[DstNumElems + 2] = Idx2;
-
-							DstNumElems += 3;
-						}
-					}
-
-					return DstNumElems;
-				};
-
-				const TArray<uint32>& SrcPhysicalMeshIndices = SrcLodData.PhysicalMeshData.Indices;
-				TArray<uint32>& NewPhysicalMeshIndices = NewLodData.PhysicalMeshData.Indices;
-				NewPhysicalMeshIndices.SetNum(SrcPhysicalMeshIndices.Num());
-				NewPhysicalMeshIndices.SetNum(TrimAndRemapTriangles(NewPhysicalMeshIndices, SrcPhysicalMeshIndices), EAllowShrinking::No);
-			
-				const auto TrimAndRemapVertexSet = [&IndexMap](TSet<int32>& Dst, const TSet<int32>& Src)
-				{	
-					if (!IndexMap.Num())
-					{
-						Dst = Src;
-						return;
-					}
-
-					Dst.Reserve(Src.Num());
-					for(const int32 SrcIdx : Src)
-					{
-						const int32 MappedIdx = IndexMap[SrcIdx];
-
-						if (MappedIdx >= 0)
-						{
-							Dst.Add(MappedIdx);
-						}
-					}
-				};
-
-				const TSet<int32>& SrcSelfCollisionVertexSet = SrcLodData.PhysicalMeshData.SelfCollisionVertexSet;
-				TSet<int32>& NewSelfCollisionVertexSet = NewLodData.PhysicalMeshData.SelfCollisionVertexSet;
-				TrimAndRemapVertexSet(NewSelfCollisionVertexSet, SrcSelfCollisionVertexSet);
-							
-				{
-					MUTABLE_CPUPROFILER_SCOPE(BuildClothTetherData)
-
-					auto TrimAndRemapTethers = [&IndexMap](FClothTetherData& Dst, const FClothTetherData& Src)
-					{
-						if (!IndexMap.Num())
-						{
-							Dst.Tethers = Src.Tethers;
-							return;
-						}
-
-						Dst.Tethers.Reserve(Src.Tethers.Num());
-						for ( const TArray<TTuple<int32, int32, float>>& SrcTetherCluster : Src.Tethers )
-						{
-							TArray<TTuple<int32, int32, float>>& DstTetherCluster = Dst.Tethers.Emplace_GetRef();
-							DstTetherCluster.Reserve(SrcTetherCluster.Num());
-							for ( const TTuple<int32, int32, float>& Tether : SrcTetherCluster )
-							{
-								const int32 Index0 = IndexMap[Tether.Get<0>()];
-								const int32 Index1 = IndexMap[Tether.Get<1>()];
-								if ((Index0 >= 0) & (Index1 >= 0))
-								{
-									DstTetherCluster.Emplace(Index0, Index1, Tether.Get<2>());
-								}
-							}
-
-							if (!DstTetherCluster.Num())
-							{
-								Dst.Tethers.RemoveAt( Dst.Tethers.Num() - 1, 1, EAllowShrinking::No );
-							}
-						}
-					};
-
-					TrimAndRemapTethers(NewLodData.PhysicalMeshData.GeodesicTethers, SrcLodData.PhysicalMeshData.GeodesicTethers);
-					TrimAndRemapTethers(NewLodData.PhysicalMeshData.EuclideanTethers, SrcLodData.PhysicalMeshData.EuclideanTethers);
-				}
-			}
-		}
-
-		// Try to find plausible values for LodTransitionData vertices that have lost the triangle to which are attached.
-		{
-			MUTABLE_CPUPROFILER_SCOPE(BuildLodTransitionData)
-			
-			for (const FSectionWithClothData& SectionWithCloth : SectionsWithCloth)
-			{
-
-				FCustomizableObjectClothingAssetData& NewClothingAssetData = NewClothingAssetsData[SectionWithCloth.ClothAssetIndex];
-				FClothLODDataCommon& NewLodData = NewClothingAssetData.LodData[SectionWithCloth.ClothAssetLodIndex];
-
-				const int32 PhysicalMeshVerticesNum = NewLodData.PhysicalMeshData.Vertices.Num();
-
-				if (!PhysicalMeshVerticesNum)
-				{
-					// Nothing to do.
-					continue;
-				}
-			
-				auto RemapTransitionMeshToMeshVertData = []( TArray<FMeshToMeshVertData>& InOutVertData, TArray<int32>& IndexMap )
-				{
-					for (FMeshToMeshVertData& VertData : InOutVertData)
-					{
-						uint16* Indices = VertData.SourceMeshVertIndices;
-						Indices[0] = (uint16)IndexMap[Indices[0]];
-						Indices[1] = (uint16)IndexMap[Indices[1]];
-						Indices[2] = (uint16)IndexMap[Indices[2]];
-					}
-				};
-
-				if (NewLodData.TransitionDownSkinData.Num() > 0)
-				{	
-					TArray<int32>& IndexMap = PhysicsSectionLodsIndicesRemaps[SectionWithCloth.ClothAssetIndex][SectionWithCloth.ClothAssetLodIndex + 1];
-
-					if (IndexMap.Num())
-					{
-						RemapTransitionMeshToMeshVertData( NewLodData.TransitionDownSkinData, IndexMap );
-					}
-				}
-				
-				if (NewLodData.TransitionUpSkinData.Num() > 0)
-				{	
-					TArray<int32>& IndexMap = PhysicsSectionLodsIndicesRemaps[SectionWithCloth.ClothAssetIndex][SectionWithCloth.ClothAssetLodIndex - 1];
-					if (IndexMap.Num())
-					{
-						RemapTransitionMeshToMeshVertData( NewLodData.TransitionUpSkinData, IndexMap );
-					}
-				}
-
-				struct FMeshPhysicsDesc
-				{
-					const TArray<FVector3f>& Vertices;
-					const TArray<FVector3f>& Normals;
-					const TArray<uint32>& Indices;
-				};	
-			
-				auto RebindVertex = [](const FMeshPhysicsDesc& Mesh, const FVector3f& InPosition, const FVector3f& InNormal, FMeshToMeshVertData& Out)
-				{
-					const FVector3f Normal = InNormal;
-
-					// We don't have the mesh tangent, find something plausible.
-					FVector3f Tan0, Tan1;
-					Normal.FindBestAxisVectors(Tan0, Tan1);
-					const FVector3f Tangent = Tan0;
-					
-					// Some of the math functions take as argument FVector, we'd want to be FVector3f. 
-					// This should be changed once support for the single type in the FMath functions is added. 
-					const FVector Position = (FVector)InPosition;
-					int32 BestBaseTriangleIdx = INDEX_NONE;
-					FVector::FReal BestDistanceSq = TNumericLimits<FVector::FReal>::Max();
-					
-					const int32 NumIndices = Mesh.Indices.Num();
-					check(NumIndices % 3 == 0);
-
-					for (int32 I = 0; I < NumIndices; I += 3)
-					{
-						const FVector& A = (FVector)Mesh.Vertices[Mesh.Indices[I + 0]];
-						const FVector& B = (FVector)Mesh.Vertices[Mesh.Indices[I + 1]];
-						const FVector& C = (FVector)Mesh.Vertices[Mesh.Indices[I + 2]];
-
-						FVector ClosestTrianglePoint = FMath::ClosestPointOnTriangleToPoint(Position, (FVector)A, (FVector)B, (FVector)C);
-
-						const FVector::FReal CurrentDistSq = (ClosestTrianglePoint - Position).SizeSquared();
-						if (CurrentDistSq < BestDistanceSq)
-						{
-							BestDistanceSq = CurrentDistSq;
-							BestBaseTriangleIdx = I;
-						}
-					}
-
-					check(BestBaseTriangleIdx >= 0);
-
-					auto ComputeBaryCoordsAndDist = [](const FVector3f& A, const FVector3f& B, const FVector3f& C, const FVector3f& P) -> FVector4f
-					{
-						FPlane4f TrianglePlane(A, B, C);
-
-						const FVector3f PointOnTriPlane = FVector3f::PointPlaneProject(P, TrianglePlane);
-						const FVector3f BaryCoords = (FVector3f)FMath::ComputeBaryCentric2D((FVector)PointOnTriPlane, (FVector)A, (FVector)B, (FVector)C);
-
-						return FVector4f(BaryCoords, TrianglePlane.PlaneDot((FVector3f)P));
-					};
-
-					const FVector3f& A = Mesh.Vertices[Mesh.Indices[BestBaseTriangleIdx + 0]];
-					const FVector3f& B = Mesh.Vertices[Mesh.Indices[BestBaseTriangleIdx + 1]];
-					const FVector3f& C = Mesh.Vertices[Mesh.Indices[BestBaseTriangleIdx + 2]];
-
-					Out.PositionBaryCoordsAndDist = ComputeBaryCoordsAndDist(A, B, C, (FVector3f)Position );
-					Out.NormalBaryCoordsAndDist = ComputeBaryCoordsAndDist(A, B, C, (FVector3f)Position + Normal );
-					Out.TangentBaryCoordsAndDist = ComputeBaryCoordsAndDist(A, B, C, (FVector3f)Position + Tangent );
-					Out.SourceMeshVertIndices[0] = (uint16)Mesh.Indices[BestBaseTriangleIdx + 0];
-					Out.SourceMeshVertIndices[1] = (uint16)Mesh.Indices[BestBaseTriangleIdx + 1]; 
-					Out.SourceMeshVertIndices[2] = (uint16)Mesh.Indices[BestBaseTriangleIdx + 2];
-				};
-			
-				auto RecreateTransitionData = [&PhysicsSectionLodsIndicesRemaps, &RebindVertex]( 
-					const FMeshPhysicsDesc& ToMesh, const FMeshPhysicsDesc& FromMesh, const TArray<int32>& IndexMap, TArray<FMeshToMeshVertData>& InOutTransitionData )
-				{
-					if (!IndexMap.Num())
-					{
-						return;
-					}
-
-					if (!InOutTransitionData.Num())
-					{
-						return;
-					}
-
-					const int32 TransitionDataNum = InOutTransitionData.Num();
-					
-					for (int32 I = 0; I < TransitionDataNum; ++I)
-					{
-						FMeshToMeshVertData& VertData = InOutTransitionData[I];
-						uint16* Indices = VertData.SourceMeshVertIndices;
-
-						// If any original indices are missing but the vertex is still alive rebind the vertex.
-						// In general, the number of rebinds should be small.
-
-						// Currently, if any index is missing we rebind to the closest triangle but it could be nice to use the remaining indices, 
-						// if any, to find the most appropriate triangle to bind to. 
-						const bool bNeedsRebind = (Indices[0] == 0xFFFF) | (Indices[1] == 0xFFFF) | (Indices[2] == 0xFFFF);
-
-						if (bNeedsRebind)
-						{
-							RebindVertex( ToMesh, FromMesh.Vertices[I], FromMesh.Normals[I], VertData );
-						}
-					}
-				};
-
-				const FMeshPhysicsDesc CurrentPhysicsMesh {
-					NewClothingAssetData.LodData[SectionWithCloth.ClothAssetLodIndex].PhysicalMeshData.Vertices,
-					NewClothingAssetData.LodData[SectionWithCloth.ClothAssetLodIndex].PhysicalMeshData.Normals,
-					NewClothingAssetData.LodData[SectionWithCloth.ClothAssetLodIndex].PhysicalMeshData.Indices };
-
-				const TArray<TArray<int32>>& SectionIndexRemaps = PhysicsSectionLodsIndicesRemaps[SectionWithCloth.ClothAssetIndex];
-				
-				if (SectionWithCloth.ClothAssetLodIndex < SectionIndexRemaps.Num() - 1)
-				{
-					const TArray<int32>& IndexMap = SectionIndexRemaps[SectionWithCloth.ClothAssetLodIndex + 1];
-					
-					const FMeshPhysicsDesc TransitionDownTarget {  
-						NewClothingAssetData.LodData[SectionWithCloth.ClothAssetLodIndex + 1].PhysicalMeshData.Vertices,
-						NewClothingAssetData.LodData[SectionWithCloth.ClothAssetLodIndex + 1].PhysicalMeshData.Normals,
-						NewClothingAssetData.LodData[SectionWithCloth.ClothAssetLodIndex + 1].PhysicalMeshData.Indices };
-						
-					RecreateTransitionData( TransitionDownTarget, CurrentPhysicsMesh, IndexMap, NewLodData.TransitionDownSkinData );
-				}
-				
-				if (SectionWithCloth.ClothAssetLodIndex > 0)
-				{
-					const TArray<int32>& IndexMap = SectionIndexRemaps[SectionWithCloth.ClothAssetLodIndex - 1];
-					
-					FMeshPhysicsDesc TransitionUpTarget{  
-						NewClothingAssetData.LodData[SectionWithCloth.ClothAssetLodIndex - 1].PhysicalMeshData.Vertices,
-						NewClothingAssetData.LodData[SectionWithCloth.ClothAssetLodIndex - 1].PhysicalMeshData.Normals,
-						NewClothingAssetData.LodData[SectionWithCloth.ClothAssetLodIndex - 1].PhysicalMeshData.Indices };
-			
-					RecreateTransitionData( TransitionUpTarget, CurrentPhysicsMesh, IndexMap, NewLodData.TransitionUpSkinData );
-				}
-			}
-		}
-	}
-
-	// Remove empty LODs and redo LodMaps.
-	{
-		const int32 NumClothingAssets = NewClothingAssetsData.Num();
-		for (int32 I = 0; I < NumClothingAssets; ++I)
-		{
-			// Skip assets not set.
-			if (!NewClothingAssetsData[I].LodData.Num())
-			{
-				continue;
-			}
-
-			TArray<int32>& LodMap = NewClothingAssetsData[I].LodMap;
-			TArray<FClothLODDataCommon>& LodData = NewClothingAssetsData[I].LodData;
-
-			const int32 LodMapNum = LodMap.Num();
-			for (int32 LODIndex = 0; LODIndex < LodMapNum; ++LODIndex)
-			{
-				int32 MappedLODIndex = LodMap[LODIndex];
-				
-				if (MappedLODIndex != INDEX_NONE && !NewClothingAssetsData[I].LodData[MappedLODIndex].PhysicalMeshData.Vertices.Num())
-				{
-					LodMap[LODIndex] = INDEX_NONE;
-				}
-			}
-
-			TArray<int32> RemappedLODDataIndices;
-			RemappedLODDataIndices.Init(INDEX_NONE, LodData.Num());
-
-			TArray<FClothLODDataCommon> TrimmedLodData;
-			TrimmedLodData.Reserve(NewClothingAssetsData[I].LodData.Num());
-
-			for (int32 LODIndex = 0; LODIndex < LodMapNum; ++LODIndex)
-			{
-				const int32 MappedLODIndex = LodMap[LODIndex];
-				if (MappedLODIndex != INDEX_NONE)
-				{
-					if (RemappedLODDataIndices[MappedLODIndex] == INDEX_NONE)
-					{
-						const int32 RemappedIndex = TrimmedLodData.Emplace(MoveTemp(LodData[MappedLODIndex]));
-						LodMap[LODIndex] = RemappedIndex; 
-						RemappedLODDataIndices[MappedLODIndex] = RemappedIndex;
-					}
-					else
-					{
-						LodMap[LODIndex] = RemappedLODDataIndices[MappedLODIndex];
-					}
-				}
-			}
-
-			LodData = MoveTemp(TrimmedLodData);
+			int32 ClothAssetIndex = Data.Key;
+			FPerClothAssetData& ClothAssetData = Data.Value; 
+	
+			ClothAssetData.Name = ClothingAssetsData[ClothAssetIndex].Name;
+			ClothAssetData.PhysicsAsset = ClothingPhysicsAssets[ClothAssetIndex];
 		}
 	}
 	
-	// From here up, could be moved to an async task similar to what is done with the other prepare tasks.  
- 
-	// Create Clothing Assets.
-
-	// Based on FSkeletalMeshLODModel::GetClothMappingData().
-	TArray<TArray<FMeshToMeshVertData>> LodMappingData;
-	LodMappingData.SetNum(LODCount);
-
-	TArray<TArray<FClothBufferIndexMapping>> LodClothingIndexMapping;
-	LodClothingIndexMapping.SetNum(LODCount);
-	{
-		int32 NumSectionsWithClothProcessed = 0;
-
-		for (int32 LODIndex = OperationData->GetMinLOD(); LODIndex < Component.LODCount; ++LODIndex)
-		{
-			const FInstanceUpdateData::FLOD& LOD = OperationData->InstanceUpdateData.LODs[Component.FirstLOD+LODIndex];
-
-			if (mu::MeshPtrConst MutableMesh = LOD.Mesh)
-			{
-				TArray<FMeshToMeshVertData>& MappingData = LodMappingData[LODIndex];
-				TArray<FClothBufferIndexMapping>& ClothingIndexMapping = LodClothingIndexMapping[LODIndex];
-				ClothingIndexMapping.Reserve(32);
-
-				const int32 SurfaceCount = MutableMesh->GetSurfaceCount();
-				for (int32 Section = 0; Section < SurfaceCount; ++Section)
-				{
-					// Check that is a valid surface.
-					int32 FirstVertex, VerticesCount, FirstIndex, IndicesCount, UnusedBoneIndex, UnusedBoneCount;
-					MutableMesh->GetSurface(Section, FirstVertex, VerticesCount, FirstIndex, IndicesCount, UnusedBoneIndex, UnusedBoneCount);
-
-					if (VerticesCount == 0 || IndicesCount == 0)
-					{
-						continue;
-					}					
-			
-					// An entry is added for all sections.	
-					FClothBufferIndexMapping& ClothBufferIndexMapping = ClothingIndexMapping.AddZeroed_GetRef();
-
-					if (NumSectionsWithClothProcessed < SectionsWithCloth.Num())
-					{
-						const FSectionWithClothData& SectionWithCloth = SectionsWithCloth[NumSectionsWithClothProcessed];
-						// Section with cloth are sorted by {LOD, Section}
-						if (SectionWithCloth.Lod == LODIndex && SectionWithCloth.Section == Section)
-						{	
-							ClothBufferIndexMapping.BaseVertexIndex = SectionWithCloth.BaseVertex;
-							ClothBufferIndexMapping.MappingOffset = (uint32)MappingData.Num();
-							ClothBufferIndexMapping.LODBiasStride = (uint32)SectionWithCloth.MappingData.Num();
-						
-							MappingData += SectionWithCloth.MappingData; 
-
-							++NumSectionsWithClothProcessed;
-						}
-					}
-				}
-			}
-		}
-	}
-
-	FSkeletalMeshRenderData* RenderResource = SkeletalMesh->GetResourceForRendering();
-	{
-		MUTABLE_CPUPROFILER_SCOPE(InitClothRenderData)
-		// Based on FSkeletalMeshLODModel::GetClothMappingData().
-		for (int32 LODIndex = OperationData->GetMinLOD(); LODIndex < OperationData->NumLODsAvailablePerComponent[ObjectComponentIndex]; ++LODIndex)
-		{
-			FSkeletalMeshLODRenderData& LODModel = RenderResource->LODRenderData[LODIndex];
+	TArray<UnrealConversionUtils::FSectionClothData> SectionsClothData; // Sorted by LOD, Section
+	SectionsClothData.Reserve(32);
 	
-			if (LodMappingData[LODIndex].Num() > 0)
+	// Data
+	{
+		MUTABLE_CPUPROFILER_SCOPE(DiscoverSectionsWithCloth);
+
+		int32 NumClothingDataNotFound = 0;
+
+		for (int32 LODIndex = OperationData->FirstResidentLOD[ComponentName]; LODIndex < Component->LODCount; ++LODIndex)
+		{
+			const FInstanceUpdateData::FLOD& LOD = OperationData->InstanceUpdateData.LODs[Component->FirstLOD+LODIndex];
+
+			if (TSharedPtr<const mu::FMesh> MutableMesh = LOD.Mesh)
 			{
-				LODModel.ClothVertexBuffer.Init(LodMappingData[LODIndex], LodClothingIndexMapping[LODIndex]);
+				GetSectionClothData(*MutableMesh, LODIndex, OperationData->InstanceUpdateData.ClothingMeshData, SectionsClothData, NumClothingDataNotFound);
 			}
 		}
+
+		if (NumClothingDataNotFound > 0)
+		{
+			UE_LOG(LogMutable, Error, TEXT("Some clothing data could not be loaded properly, clothing assets may not behave as expected."));
+		}
+		
+		CopyMeshToMeshClothData(SectionsClothData);
 	}
 
-	TArray<UCustomizableObjectClothingAsset*> NewClothingAssets;
-	NewClothingAssets.Init(nullptr, ClothingAssetsData.Num());
-
+	// Create Clothing Assets
 	{ 
 		MUTABLE_CPUPROFILER_SCOPE(CreateClothingAssets)
 
@@ -4888,23 +4531,14 @@ void UCustomizableInstancePrivate::BuildOrCopyClothingData(const TSharedRef<FUpd
 				SharedConfigs.Emplace(ConfigData.ConfigName, ClothConfig);
 			}
 		}
-
-		const int32 NumClothingAssets = NewClothingAssetsData.Num(); 
-		check(NumClothingAssets == ClothingPhysicsAssets.Num());
 	
 		bool bAllNamesUnique = true;
 		TArray<FName, TInlineAllocator<8>> UniqueAssetNames;
 
-		for (int32 I = 0; I < NumClothingAssets; ++I)
+		for (TPair<int32, FPerClothAssetData>& AssetData : PerClothAssetData)
 		{
-			// Skip assets not set.
-			if (!NewClothingAssetsData[I].LodData.Num())
-			{
-				continue;
-			}
-
 			const int32 PrevNumUniqueElems = UniqueAssetNames.Num();
-			const int32 ElemIndex = UniqueAssetNames.AddUnique(NewClothingAssetsData[I].Name);
+			const int32 ElemIndex = UniqueAssetNames.AddUnique(AssetData.Value.Name);
 
 			if (ElemIndex < PrevNumUniqueElems)
 			{
@@ -4913,72 +4547,214 @@ void UCustomizableInstancePrivate::BuildOrCopyClothingData(const TSharedRef<FUpd
 			}
 		}
 
-		for (int32 I = 0; I < NumClothingAssets; ++I)
+		for (TPair<int32, FPerClothAssetData>& AssetData : PerClothAssetData)
 		{
-			// Skip assets not set.
-			if (!NewClothingAssetsData[I].LodData.Num())
-			{
-				continue;
-			}
+			int32 AssetIndex = AssetData.Key;
+			FPerClothAssetData& ClothAssetData = AssetData.Value;  
 
 			FName ClothingAssetObjectName = bAllNamesUnique 
-					? NewClothingAssetsData[I].Name
-					: FName(FString::Printf(TEXT("%s_%d"), *NewClothingAssetsData[I].Name.ToString(), I));;
+					? ClothAssetData.Name
+					: FName(FString::Printf(TEXT("%s_%d"), *ClothAssetData.Name.ToString(), AssetIndex));
 
-			NewClothingAssets[I] = NewObject<UCustomizableObjectClothingAsset>(SkeletalMesh, ClothingAssetObjectName);
+			UCustomizableObjectClothingAsset* NewClothingAsset = NewObject<UCustomizableObjectClothingAsset>(SkeletalMesh, ClothingAssetObjectName);
+			NewClothingAsset->AssignNewGuid();
+		
+			const int32 NumClothLODs = ClothingAssetsData[AssetIndex].LodData.Num() - ClothAssetData.MinLOD;
 
-			// The data can be moved to the actual asset since it will not be used anymore.
-			NewClothingAssets[I]->LodMap = MoveTemp(NewClothingAssetsData[I].LodMap);
-			NewClothingAssets[I]->LodData = MoveTemp(NewClothingAssetsData[I].LodData);
-			NewClothingAssets[I]->UsedBoneIndices = MoveTemp(NewClothingAssetsData[I].UsedBoneIndices);
-			NewClothingAssets[I]->UsedBoneNames = MoveTemp(NewClothingAssetsData[I].UsedBoneNames);
-			NewClothingAssets[I]->ReferenceBoneIndex = NewClothingAssetsData[I].ReferenceBoneIndex;
-			NewClothingAssets[I]->AssignNewGuid();
-			NewClothingAssets[I]->RefreshBoneMapping(SkeletalMesh);
-			NewClothingAssets[I]->CalculateReferenceBoneIndex();	
-			NewClothingAssets[I]->PhysicsAsset = ClothingPhysicsAssets[I];
-
-			for (const FCustomizableObjectClothConfigData& ConfigData : ClothingAssetsData[I].ConfigsData)
+			NewClothingAsset->LodData.SetNum(NumClothLODs);
+			for (int32 LODIndex = 0; LODIndex < NumClothLODs; ++LODIndex)
 			{
-				UClothConfigCommon* ClothConfig = CreateNewClothConfigFromData(NewClothingAssets[I], ConfigData);
+				NewClothingAsset->LodData[LODIndex] = ClothingAssetsData[AssetIndex].LodData[LODIndex + ClothAssetData.MinLOD];
+			}
+
+			// Reconstruct clothing asset lod map.
+			NewClothingAsset->LodMap.Init(INDEX_NONE, Component->LODCount);
+			for (int32 LODIndex = 0; LODIndex < NumClothLODs; ++LODIndex)
+			{
+				for (int32 SectionWithClothIndex : ClothAssetData.AttachedSections[LODIndex])
+				{
+					NewClothingAsset->LodMap[SectionClothMetadata[SectionWithClothIndex].LODIndex] = LODIndex; 
+				}
+			}
+
+			NewClothingAsset->UsedBoneIndices = ClothingAssetsData[AssetIndex].UsedBoneIndices;
+			NewClothingAsset->UsedBoneNames = ClothingAssetsData[AssetIndex].UsedBoneNames;
+			NewClothingAsset->ReferenceBoneIndex = ClothingAssetsData[AssetIndex].ReferenceBoneIndex;
+			NewClothingAsset->RefreshBoneMapping(SkeletalMesh);
+			NewClothingAsset->CalculateReferenceBoneIndex();	
+			NewClothingAsset->PhysicsAsset = ClothAssetData.PhysicsAsset;
+
+			for (const FCustomizableObjectClothConfigData& ConfigData : ClothingAssetsData[AssetIndex].ConfigsData)
+			{
+				UClothConfigCommon* ClothConfig = CreateNewClothConfigFromData(NewClothingAsset, ConfigData);
 				if (ClothConfig)
 				{
-					NewClothingAssets[I]->ClothConfigs.Add(ConfigData.ConfigName, ClothConfig);
+					NewClothingAsset->ClothConfigs.Add(ConfigData.ConfigName, ClothConfig);
 				}
 			}
 
 			for (const TTuple<FName, UClothConfigCommon*>& SharedConfig : SharedConfigs)
 			{
-				NewClothingAssets[I]->ClothConfigs.Add(SharedConfig);
+				NewClothingAsset->ClothConfigs.Add(SharedConfig);
 			}
 
-			SkeletalMesh->GetMeshClothingAssets().AddUnique(NewClothingAssets[I]);
-		}	
+			ClothAssetData.ClothingAsset = NewClothingAsset;
+			SkeletalMesh->GetMeshClothingAssets().AddUnique(NewClothingAsset);
+		}
 	}
 
-	for ( FSectionWithClothData& SectionWithCloth : SectionsWithCloth )
+	const bool bAllowClothingPhysicsEdits = !bDisableClothingPhysicsEditsPropagation &&
+		ModelResources.bAllowClothingPhysicsEditsPropagation &&
+		!OperationData->bStreamMeshLODs;
+	
+	if (bAllowClothingPhysicsEdits)
 	{
-		FSkeletalMeshLODRenderData& LODModel = RenderResource->LODRenderData[SectionWithCloth.Lod];
-		FSkelMeshRenderSection& SectionData = LODModel.RenderSections[SectionWithCloth.Section];
-        
-		UClothingAssetCommon* NewClothingAsset = NewClothingAssets[SectionWithCloth.ClothAssetIndex];
-		if (!NewClothingAsset)
+		if (IMutableClothingModule* MutableClothingModule = FModuleManager::GetModulePtr<IMutableClothingModule>(MUTABLE_CLOTHING_MODULE_NAME))
+		{
+			for (TPair<int32, FPerClothAssetData>& Data : PerClothAssetData)
+			{
+				FPerClothAssetData& ClothAssetData = Data.Value; 
+				UClothingAssetCommon* ClothingAsset = ClothAssetData.ClothingAsset;
+			
+				if (!ClothingAsset)
+				{
+					continue;
+				}
+
+				bool bNeedsLodTransitionUpdate = false;
+				for (int32 LODIndex = 0; LODIndex < ClothingAsset->LodData.Num(); ++LODIndex)
+				{
+					TArray<TArrayView<FMeshToMeshVertData>, TInlineAllocator<8>> MeshToMeshDataViews;
+
+					for (int32 AttachedSectionIndex : ClothAssetData.AttachedSections[LODIndex])
+					{
+						MeshToMeshDataViews.Add(MakeArrayView(SectionsClothData[AttachedSectionIndex].MappingData));
+					}
+
+					bool bModified = MutableClothingModule->UpdateClothSimulationLOD(
+							LODIndex, *ClothingAsset, MakeConstArrayView(MeshToMeshDataViews));
+				
+					bNeedsLodTransitionUpdate = bNeedsLodTransitionUpdate || bModified;
+				}
+
+				if (bNeedsLodTransitionUpdate)
+				{
+					// This needs to happen after all LODs have been processed.
+					for (int32 LODIndex = 0; LODIndex < ClothingAsset->LodData.Num(); ++LODIndex)
+					{
+						MutableClothingModule->FixLODTransitionMappings(LODIndex, *ClothingAsset);
+					}
+				}
+			}	
+		}
+		else
+		{
+			UE_LOG(LogMutable, Warning, TEXT("MutableClothing plugin could not be found. Make sure the plugin is enabled if you want to use advanced clothing features."));
+		}
+	}
+
+	TArray<TArray<FMeshToMeshVertData>> ResidentLODMappingData;
+	ResidentLODMappingData.SetNum(Component->LODCount);
+
+	TArray<TArray<FClothBufferIndexMapping>> ResidentLODClothIndexMapping;
+	ResidentLODClothIndexMapping.SetNum(Component->LODCount);
+
+	// Zero all LODs (even those which do not use cloth).
+	for (int32 LODIndex = OperationData->FirstLODAvailable[ComponentName]; LODIndex < Component->LODCount; ++LODIndex)
+	{
+		const FInstanceUpdateData::FLOD& LOD = OperationData->InstanceUpdateData.LODs[Component->FirstLOD + LODIndex];
+		
+		TSharedPtr<const mu::FMesh> MutableMesh = LOD.Mesh;
+		if (!MutableMesh)
 		{
 			continue;
 		}
-       
-		SectionData.ClothMappingDataLODs.AddDefaulted(1);
-		SectionData.ClothMappingDataLODs[0] = MoveTemp(SectionWithCloth.MappingData);
 		
-		SectionData.CorrespondClothAssetIndex = SkeletalMesh->GetClothingAssetIndex(NewClothingAsset);
-		SectionData.ClothingData.AssetGuid = NewClothingAsset->GetAssetGuid();
-		SectionData.ClothingData.AssetLodIndex = SectionWithCloth.ClothAssetLodIndex;
+		ResidentLODClothIndexMapping[LODIndex].SetNumZeroed(MutableMesh->GetSurfaceCount());
 	}
 
-	SkeletalMesh->SetHasActiveClothingAssets( static_cast<bool>( SectionsWithCloth.Num() ) );
+	// Create the mapping of cloth LODs.
+	for (const UnrealConversionUtils::FSectionClothData& Data : SectionsClothData)
+	{
+		CreateClothMapping(Data, ResidentLODMappingData[Data.LODIndex], ResidentLODClothIndexMapping[Data.LODIndex]);
+	}
+
+	FSkeletalMeshRenderData* RenderResource = SkeletalMesh->GetResourceForRendering();
+	{
+		MUTABLE_CPUPROFILER_SCOPE(InitClothRenderData)
+
+		// Streamed
+		for (int32 LODIndex = OperationData->FirstLODAvailable[ComponentName]; LODIndex < OperationData->FirstResidentLOD[ComponentName]; ++LODIndex)
+		{
+			FSkeletalMeshLODRenderData& LODModel = RenderResource->LODRenderData[LODIndex];
+
+			if (LODsWithClothing[LODIndex])
+			{
+				TArray<FClothBufferIndexMapping> ClothIndexMapping;
+				ClothIndexMapping.SetNumZeroed(LODModel.RenderSections.Num());
+
+				int32 Stride = sizeof(FMeshToMeshVertData);
+			
+				int32 NumVertices = 0; // Upper bound
+				for (const FSectionClothMetadata& Metadata : SectionClothMetadata)
+				{
+					if (Metadata.LODIndex == LODIndex)
+					{
+						// Based on FSkeletalMeshLODModel::GetClothMappingData().
+
+						FSkelMeshRenderSection& RenderSection = LODModel.RenderSections[Metadata.SectionIndex];
+						
+						check(Metadata.NumVertices == RenderSection.NumVertices); // Both values are upper bounds since we can not know the exact number of vertices without executing the code. 
+						
+						ClothIndexMapping[Metadata.SectionIndex].BaseVertexIndex = RenderSection.BaseVertexIndex;
+						ClothIndexMapping[Metadata.SectionIndex].MappingOffset = NumVertices;
+						ClothIndexMapping[Metadata.SectionIndex].LODBiasStride = Metadata.NumVertices;
+						
+						NumVertices += Metadata.NumVertices;
+					}
+				}
+				
+				LODModel.ClothVertexBuffer.SetMetadata(ClothIndexMapping, Stride, NumVertices);
+			}
+		}
+
+
+		// Resident
+		for (int32 LODIndex = OperationData->FirstResidentLOD[ComponentName]; LODIndex < OperationData->NumLODsAvailable[ComponentName]; ++LODIndex)
+		{
+			FSkeletalMeshLODRenderData& LODModel = RenderResource->LODRenderData[LODIndex];
+	
+			if (LODsWithClothing[LODIndex])
+			{
+				LODModel.ClothVertexBuffer.Init(ResidentLODMappingData[LODIndex], ResidentLODClothIndexMapping[LODIndex]);
+			}
+		}
+	}
+	
+	for (const FSectionClothMetadata& Metadata : SectionClothMetadata)
+	{
+		FSkeletalMeshLODRenderData& LODModel = RenderResource->LODRenderData[Metadata.LODIndex];
+		FSkelMeshRenderSection& SectionData = LODModel.RenderSections[Metadata.SectionIndex];
+
+		// Ideally we would copy the data of all LODs, but we do not have this information in the initial generation. In any case,
+		// ClothMappingDataLODs is only used for CPU Skinning, and some engine checks (they only check the array size).
+		// The size must be a multiple of SectionData.NumVertices. Currently Mutable only supports one influence per vertex (NumVertices * 1).
+		SectionData.ClothMappingDataLODs.AddDefaulted(1);
+		SectionData.ClothMappingDataLODs[0].SetNum(SectionData.NumVertices); // = MoveTemp(SectionWithCloth.MappingData);
+
+		FPerClothAssetData& AssetData = PerClothAssetData.FindChecked(Metadata.ClothAssetIndex);
+
+		SectionData.CorrespondClothAssetIndex = SkeletalMesh->GetClothingAssetIndex(AssetData.ClothingAsset);
+		SectionData.ClothingData.AssetGuid = AssetData.ClothingAsset->GetAssetGuid();
+		SectionData.ClothingData.AssetLodIndex = AssetData.ClothingAsset->LodMap[Metadata.LODIndex];
+	}
+	
+	SkeletalMesh->SetHasActiveClothingAssets(!SectionClothMetadata.IsEmpty());
 }
 
-bool UCustomizableInstancePrivate::BuildOrCopyRenderData(const TSharedRef<FUpdateContextPrivate>& OperationData, USkeletalMesh* SkeletalMesh, const USkeletalMesh* LastUpdateSkeletalMesh, UCustomizableObjectInstance* Public, int32 InstanceComponentIndex)
+
+bool UCustomizableInstancePrivate::BuildOrCopyRenderData(const TSharedRef<FUpdateContextPrivate>& OperationData, USkeletalMesh* SkeletalMesh, const USkeletalMesh* LastUpdateSkeletalMesh, 
+	UCustomizableObjectInstance* Public, FCustomizableObjectInstanceComponentIndex InstanceComponentIndex)
 {
 	MUTABLE_CPUPROFILER_SCOPE(UCustomizableInstancePrivate::BuildOrCopyRenderData);
 
@@ -4990,39 +4766,54 @@ bool UCustomizableInstancePrivate::BuildOrCopyRenderData(const TSharedRef<FUpdat
 	// It must be not null as it's checked in the calling function
 	check(CustomizableObject);
 
-	FInstanceUpdateData::FComponent& Component = OperationData->InstanceUpdateData.Components[InstanceComponentIndex];
-	int32 ObjectComponentIndex = Component.Id;
+	const FInstanceUpdateData::FComponent* Component = OperationData->GetComponentUpdateData(InstanceComponentIndex);
+	if (!Component)
+	{
+		return false;
+	}
 
-	const FModelResources& ModelResources = CustomizableObject->GetPrivate()->GetModelResources();
+	const UModelResources& ModelResources = CustomizableObject->GetPrivate()->GetModelResourcesChecked();
+	const FName ComponentName = ModelResources.ComponentNamesPerObjectComponent[Component->Id.GetValue()];
 
-	const int32 FirstGeneratedLOD = FMath::Max((int32)OperationData->GetRequestedLODs()[ObjectComponentIndex], OperationData->GetMinLOD());
+	for (int32 LODIndex = OperationData->GetFirstRequestedLOD()[ComponentName]; LODIndex < Component->LODCount; ++LODIndex)
+	{
+		const FInstanceUpdateData::FLOD& LOD = OperationData->InstanceUpdateData.LODs[Component->FirstLOD+LODIndex];
 
+		if (!LOD.Mesh || LOD.SurfaceCount == 0)
+		{
+			continue;	
+		}
 
-	for (int32 LODIndex = FirstGeneratedLOD; LODIndex < Component.LODCount; ++LODIndex)
+		SetLastMeshId(Component->Id, LODIndex, LOD.MeshID);
+	}
+	
+	const int32 FirstLOD = OperationData->bStreamMeshLODs ?
+		OperationData->FirstLODAvailable[ComponentName] :
+		OperationData->GetFirstRequestedLOD()[ComponentName];
+	
+	for (int32 LODIndex = FirstLOD; LODIndex < Component->LODCount; ++LODIndex)
 	{
 		MUTABLE_CPUPROFILER_SCOPE(BuildRenderData);
-
-		const FInstanceUpdateData::FLOD& LOD = OperationData->InstanceUpdateData.LODs[Component.FirstLOD+LODIndex];
+		
+		const FInstanceUpdateData::FLOD& LOD = OperationData->InstanceUpdateData.LODs[Component->FirstLOD+LODIndex];
 
 		// There could be components without a mesh in LODs
-		if (!LOD.bGenerated || !LOD.Mesh || LOD.SurfaceCount == 0)
+		if (!LOD.Mesh || LOD.SurfaceCount == 0)
 		{
 			UE_LOG(LogMutable, Warning, TEXT("Building instance: generated mesh [%s] has LOD [%d] of object component index [%d] with no mesh.")
 				, *SkeletalMesh->GetName()
 				, LODIndex
-				, ObjectComponentIndex);
+				, Component->Id.GetValue());
 
 			// End with failure
 			return false;
 		}
 
-		TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*FString::Printf(TEXT("BuildRenderData: Component index %d, LOD %d"), ObjectComponentIndex, LODIndex));
-
-		SetLastMeshId(ObjectComponentIndex, LODIndex, LOD.MeshID);
-
+		TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*FString::Printf(TEXT("BuildRenderData: Component index %d, LOD %d"), Component->Id.GetValue(), LODIndex));
+		
 		FSkeletalMeshLODRenderData& LODResource = RenderData->LODRenderData[LODIndex];
 
-		const TMap<mu::FBoneName, TPair<FName, uint16>>& BoneInfoMap = OperationData->InstanceUpdateData.Skeletons[InstanceComponentIndex].BoneInfoMap;
+		const TMap<mu::FBoneName, TPair<FName, uint16>>& BoneInfoMap = OperationData->InstanceUpdateData.SkeletonsPerInstanceComponent[InstanceComponentIndex.GetValue()].BoneInfoMap;
 		
 		// Set active and required bones
 		{
@@ -5039,7 +4830,6 @@ bool UCustomizableInstancePrivate::BuildOrCopyRenderData(const TSharedRef<FUpdat
 			LODResource.RequiredBones.Sort();
 		}
 
-
 		// Find referenced surface metadata.
 		const int32 MeshNumSurfaces = LOD.Mesh->Surfaces.Num();
 		TArray<const FMutableSurfaceMetadata*> MeshSurfacesMetadata;
@@ -5048,14 +4838,14 @@ bool UCustomizableInstancePrivate::BuildOrCopyRenderData(const TSharedRef<FUpdat
 		for (int32 MeshSectionIndex = 0; MeshSectionIndex < MeshNumSurfaces; ++MeshSectionIndex)
 		{
 			uint32 MeshSurfaceId = LOD.Mesh->GetSurfaceId(MeshSectionIndex);
-			int32 InstanceSurfaceIndex = OperationData->MutableInstance->FindSurfaceById(InstanceComponentIndex, LODIndex, MeshSurfaceId);
+			int32 InstanceSurfaceIndex = OperationData->MutableInstance->FindSurfaceById(InstanceComponentIndex.GetValue(), LODIndex, MeshSurfaceId);
 			
 			if (InstanceSurfaceIndex < 0)
 			{
 				continue;
 			}
 			
-			uint32 SurfaceMetadataId = OperationData->MutableInstance->GetSurfaceCustomId(InstanceComponentIndex, LODIndex, InstanceSurfaceIndex);
+			uint32 SurfaceMetadataId = OperationData->MutableInstance->GetSurfaceCustomId(InstanceComponentIndex.GetValue(), LODIndex, InstanceSurfaceIndex);
 			
 			uint32 UsedSurfaceMetadataId = 0;
 			if (SurfaceMetadataId != 0)
@@ -5089,92 +4879,100 @@ bool UCustomizableInstancePrivate::BuildOrCopyRenderData(const TSharedRef<FUpdat
 		// Set RenderSections
 		UnrealConversionUtils::SetupRenderSections(
 			LODResource,
-			LOD.Mesh,
+			LOD.Mesh.Get(),
 			OperationData->InstanceUpdateData.BoneMaps,
 			BoneInfoMap,
 			LOD.FirstBoneMap,
 			MeshSurfacesMetadata);
+
+		// Set SkinWeightProfiles
+		LODResource.SkinWeightProfilesData.Init(&LODResource.SkinWeightVertexBuffer);
+		
+		// Active SkinWeightProfiles ID and Name
+		TArray<TPair<uint32, FName>> ActiveSkinWeightProfiles;
+		
+		const mu::FMeshBufferSet& MutableMeshVertexBuffers = LOD.Mesh->GetVertexBuffers();
+		const int32 NumBuffers = MutableMeshVertexBuffers.GetBufferCount();
+
+		for (int32 BufferIndex = 0; BufferIndex < NumBuffers; ++BufferIndex)
+		{
+			if (MutableMeshVertexBuffers.Buffers[BufferIndex].Channels.IsEmpty())
+			{
+				continue;
+			}
+
+			mu::EMeshBufferSemantic Semantic;
+			int32 SemanticIndex;
+			MutableMeshVertexBuffers.GetChannel(BufferIndex, 0, &Semantic, &SemanticIndex, nullptr, nullptr, nullptr);
+
+			if (Semantic != mu::EMeshBufferSemantic::AltSkinWeight)
+			{
+				continue;
+			}
+
+			const FMutableSkinWeightProfileInfo* ProfileInfo = ModelResources.SkinWeightProfilesInfo.FindByPredicate(
+				[&SemanticIndex](const FMutableSkinWeightProfileInfo& P) { return P.NameId == SemanticIndex; });
+
+			if (ensure(ProfileInfo))
+			{
+				const FSkinWeightProfileInfo* ExistingProfile = SkeletalMesh->GetSkinWeightProfiles().FindByPredicate(
+					[&ProfileInfo](const FSkinWeightProfileInfo& P) { return P.Name == ProfileInfo->Name; });
+
+				if (!ExistingProfile)
+				{
+					SkeletalMesh->AddSkinWeightProfile({ ProfileInfo->Name, ProfileInfo->DefaultProfile, ProfileInfo->DefaultProfileFromLODIndex });
+				}
+
+				ActiveSkinWeightProfiles.Add({ ProfileInfo->NameId, ProfileInfo->Name });
+
+				LODResource.SkinWeightProfilesData.AddOverrideData(ProfileInfo->Name);
+
+			}
+		}
 
 		if (LODResource.bStreamedDataInlined) // Non-streamable LOD
 		{
 			// Copy Vertices
 			UnrealConversionUtils::CopyMutableVertexBuffers(
 				LODResource,
-				LOD.Mesh,
+				LOD.Mesh.Get(),
 				SkeletalMesh->GetLODInfo(LODIndex)->bAllowCPUAccess);
 
+			// SurfaceIDs. Required to copy index buffers with padding
+			TArray<uint32> SurfaceIDs;
+			SurfaceIDs.SetNum(LOD.SurfaceCount);
+
+			for (int32 SurfaceIndex = 0; SurfaceIndex < LOD.SurfaceCount; ++SurfaceIndex)
+			{
+				SurfaceIDs[SurfaceIndex] = LOD.Mesh->GetSurfaceId(SurfaceIndex);
+			}
+
 			// Copy indices.
-			if (!UnrealConversionUtils::CopyMutableIndexBuffers(LODResource, LOD.Mesh))
+			bool bMarkRenderStateDirty = false;
+			if (!UnrealConversionUtils::CopyMutableIndexBuffers(LODResource, LOD.Mesh.Get(), SurfaceIDs, bMarkRenderStateDirty))
 			{
 				// End with failure
 				return false;
 			}
 
 			// Copy SkinWeightProfiles
-			if (!ModelResources.SkinWeightProfilesInfo.IsEmpty())
-			{
-				const mu::FMeshBufferSet& MutableMeshVertexBuffers = LOD.Mesh->GetVertexBuffers();
-
-				bool bHasSkinWeightProfiles = false;
-			
-				const int32 NumBuffers = MutableMeshVertexBuffers.GetBufferCount();
-				for (int32 BufferIndex = 0; BufferIndex < NumBuffers; ++BufferIndex)
-				{
-					// Skin Weight Profiles have 3 channels
-					if (MutableMeshVertexBuffers.GetBufferChannelCount(BufferIndex) != 3)
-					{
-						continue;
-					}
-
-					mu::EMeshBufferSemantic Semantic;
-					int32 SemanticIndex;
-					MutableMeshVertexBuffers.GetChannel(BufferIndex, 0, &Semantic, &SemanticIndex, nullptr, nullptr, nullptr);
-
-					if (Semantic != mu::EMeshBufferSemantic::MBS_ALTSKINWEIGHT)
-					{
-						continue;
-					}
-
-					const FMutableSkinWeightProfileInfo* ProfileInfo = ModelResources.SkinWeightProfilesInfo.FindByPredicate(
-							[&SemanticIndex](const FMutableSkinWeightProfileInfo& P) { return P.NameId == SemanticIndex; });
-
-					if (ensure(ProfileInfo))
-					{
-						if (!bHasSkinWeightProfiles)
-						{
-							LODResource.SkinWeightProfilesData.Init(&LODResource.SkinWeightVertexBuffer);
-							bHasSkinWeightProfiles = true;
-						}
-						
-						const FSkinWeightProfileInfo* ExistingProfile = SkeletalMesh->GetSkinWeightProfiles().FindByPredicate(
-							[&ProfileInfo](const FSkinWeightProfileInfo& P) { return P.Name == ProfileInfo->Name; });
-
-						if (!ExistingProfile)
-						{
-							SkeletalMesh->AddSkinWeightProfile({ ProfileInfo->Name, ProfileInfo->DefaultProfile, ProfileInfo->DefaultProfileFromLODIndex });
-						}
-
-						UnrealConversionUtils::CopyMutableSkinWeightProfilesBuffers(
-							LODResource,
-							ProfileInfo->Name,
-							MutableMeshVertexBuffers,
-							BufferIndex);
-					}
-				}
-			}
+			UnrealConversionUtils::CopyMutableSkinWeightProfilesBuffers(
+				LODResource,
+				*SkeletalMesh,
+				LODIndex,
+				LOD.Mesh.Get(),
+				ActiveSkinWeightProfiles);
 		}
 		else // Streamable LOD. 
 		{
 			// Init VertexBuffers for streaming
 			UnrealConversionUtils::InitVertexBuffersWithDummyData(
 				LODResource,
-				LOD.Mesh,
+				LOD.Mesh.Get(),
 				SkeletalMesh->GetLODInfo(LODIndex)->bAllowCPUAccess);
 
 			// Init IndexBuffers for streaming
-			UnrealConversionUtils::InitIndexBuffersWithDummyData(LODResource, LOD.Mesh);
-
-			// SkinWeightProfilesInfo Not supported yet
+			UnrealConversionUtils::InitIndexBuffersWithDummyData(LODResource, LOD.Mesh.Get());
 		}
 
 		if (LODResource.StaticVertexBuffers.ColorVertexBuffer.GetNumVertices())
@@ -5199,49 +4997,48 @@ bool UCustomizableInstancePrivate::BuildOrCopyRenderData(const TSharedRef<FUpdat
 #endif
 		}
 	}
+	
 
-	// Copy LODRenderData from the FirstGeneratedLOD to the LODs below
-	for (int32 LODIndex = OperationData->FirstLODAvailable; LODIndex < FirstGeneratedLOD; ++LODIndex)
+	// Mutable hacky LOD Streaming
+	if (!OperationData->bStreamMeshLODs)
 	{
-		TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*FString::Printf(TEXT("CopyRenderData: From LOD %d to LOD %d"), FirstGeneratedLOD, LODIndex));
+		// Copy LODRenderData from the FirstRequestedLOD to the LODs below
+		const int32 FirstRequestedLOD = OperationData->GetFirstRequestedLOD()[ComponentName];
+		for (int32 LODIndex = OperationData->FirstLODAvailable[ComponentName]; LODIndex < FirstRequestedLOD; ++LODIndex)
+		{
+			TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*FString::Printf(TEXT("CopyRenderData: From LOD %d to LOD %d"), FirstRequestedLOD, LODIndex));
 
-		// Render Data will be reused from the previously generated component
-		FSkeletalMeshLODRenderData& SourceLODResource = RenderData->LODRenderData[FirstGeneratedLOD];
-		FSkeletalMeshLODRenderData& LODResource = RenderData->LODRenderData[LODIndex];
+			// Render Data will be reused from the previously generated component
+			FSkeletalMeshLODRenderData& SourceLODResource = RenderData->LODRenderData[FirstRequestedLOD];
+			FSkeletalMeshLODRenderData& LODResource = RenderData->LODRenderData[LODIndex];
 
-		UnrealConversionUtils::CopySkeletalMeshLODRenderData(
-			LODResource,
-			SourceLODResource,
-			*SkeletalMesh,
-			SkeletalMesh->GetLODInfo(LODIndex)->bAllowCPUAccess
-		);
+			UnrealConversionUtils::CopySkeletalMeshLODRenderData(
+				LODResource,
+				SourceLODResource,
+				*SkeletalMesh,
+				LODIndex,
+				SkeletalMesh->GetLODInfo(LODIndex)->bAllowCPUAccess
+			);
+		}
 	}
 
 	return true;
 }
 
-static bool bEnableHighPriorityLoading = true;
-FAutoConsoleVariableRef CVarMutableHighPriorityLoading(
-	TEXT("Mutable.EnableLoadingAssetsWithHighPriority"),
-	bEnableHighPriorityLoading,
-	TEXT("If enabled, the request to load additional assets will have high priority."));
 
-
-UE::Tasks::FTask UCustomizableInstancePrivate::LoadAdditionalAssetsAndData(
-		const TSharedRef<FUpdateContextPrivate>& OperationData, FStreamableManager& StreamableManager)
+UE::Tasks::FTask UCustomizableInstancePrivate::LoadAdditionalAssetsAndData(const TSharedRef<FUpdateContextPrivate>& OperationData)
 {
 	MUTABLE_CPUPROFILER_SCOPE(UCustomizableInstancePrivate::LoadAdditionalAssetsAndDataAsync);
 
 	UCustomizableObject* CustomizableObject = GetPublic()->GetCustomizableObject();
 
-	const FModelResources& ModelResources = CustomizableObject->GetPrivate()->GetModelResources();
+	const UModelResources& ModelResources = CustomizableObject->GetPrivate()->GetModelResourcesChecked();
 	const TSharedPtr<FModelStreamableBulkData>& ModelStreamableBulkData = CustomizableObject->GetPrivate()->GetModelStreamableBulkData();
+	
+	FMutableStreamRequest StreamRequest(ModelStreamableBulkData);
 
-	AssetsToStream.Empty();
-	TArray<uint32> RealTimeMorphStreamableBlocksToStream;
-	TArray<uint32> ClothingStreamableBlocksToStream;
+	TArray<FSoftObjectPath> AssetsToStream;
 
-	TArray<FInstanceUpdateData::FLOD>& LODs = OperationData->InstanceUpdateData.LODs;
 	TArray<FInstanceUpdateData::FComponent>& Components = OperationData->InstanceUpdateData.Components;
 
 	ObjectToInstanceIndexMap.Empty();
@@ -5275,13 +5072,36 @@ UE::Tasks::FTask UCustomizableInstancePrivate::LoadAdditionalAssetsAndData(
 		}
 	}
 
+	for (const FInstanceUpdateData::FComponent& Component : OperationData->InstanceUpdateData.Components)
+	{
+		if (Component.OverlayMaterial == INDEX_NONE || ObjectToInstanceIndexMap.Contains(Component.OverlayMaterial))
+		{
+			continue;
+		}
+
+		TSoftObjectPtr<UMaterialInterface> AssetPtr = ModelResources.Materials.IsValidIndex(Component.OverlayMaterial) ? ModelResources.Materials[Component.OverlayMaterial] : nullptr;
+		UMaterialInterface* LoadedMaterial = AssetPtr.Get();
+
+		const int32 ReferencedMaterialsIndex = ReferencedMaterials.Add(LoadedMaterial);
+		ObjectToInstanceIndexMap.Add(Component.OverlayMaterial, ReferencedMaterialsIndex);
+
+		if (!LoadedMaterial && !AssetPtr.IsNull())
+		{
+			AssetsToStream.Add(AssetPtr.ToSoftObjectPath());
+		}
+	}
+
 
 	// Load Skeletons required by the SubMeshes of the newly generated Mesh, will be merged later
 	for (int32 InstanceComponentIndex = 0; InstanceComponentIndex < OperationData->NumInstanceComponents; ++InstanceComponentIndex)
 	{
-		int32 ObjectComponentIndex = OperationData->InstanceUpdateData.Components[InstanceComponentIndex].Id;
+		FCustomizableObjectComponentIndex ObjectComponentIndex = OperationData->GetObjectComponentIndex(FCustomizableObjectInstanceComponentIndex(InstanceComponentIndex));
+		if (!ObjectComponentIndex.IsValid())
+		{
+			continue;
+		}
 
-		const FInstanceUpdateData::FSkeletonData& SkeletonData = OperationData->InstanceUpdateData.Skeletons[InstanceComponentIndex];
+		const FInstanceUpdateData::FSkeletonData& SkeletonData = OperationData->InstanceUpdateData.SkeletonsPerInstanceComponent[InstanceComponentIndex];
 		
 		FCustomizableInstanceComponentData* ComponentData = GetComponentData(ObjectComponentIndex);
 		if (!ComponentData)
@@ -5320,115 +5140,186 @@ UE::Tasks::FTask UCustomizableInstancePrivate::LoadAdditionalAssetsAndData(
 			}
 		}
 	}
-
-	const bool bMorphTargetsEnabled = CVarEnableRealTimeMorphTargets.GetValueOnAnyThread();
+	
+	bool bHasInvalidMesh = false;
+	const bool bUpdateMeshes = DoComponentsNeedUpdate(GetPublic(), OperationData, bHasInvalidMesh);
 
 	// Load assets coming from SubMeshes of the newly generated Mesh
 	if (OperationData->InstanceUpdateData.LODs.Num())
 	{
-		for (int32 ComponentIndex = 0; ComponentIndex < OperationData->InstanceUpdateData.Components.Num(); ++ComponentIndex)
+		for (int32 InstanceComponentIndex = 0; InstanceComponentIndex < OperationData->InstanceUpdateData.Components.Num(); ++InstanceComponentIndex)
 		{
-			const FInstanceUpdateData::FComponent& Component = Components[ComponentIndex];
+			const FInstanceUpdateData::FComponent& Component = Components[InstanceComponentIndex];
+			FCustomizableInstanceComponentData* ComponentData = GetComponentData(Component.Id);
 
-			for (int32 LODIndex = OperationData->FirstLODAvailable; LODIndex < Component.LODCount; ++LODIndex)
+			TSharedPtr<const mu::FMesh> FirstComponentMesh = OperationData->InstanceUpdateData.LODs.IsValidIndex(Component.FirstLOD) ?
+				OperationData->InstanceUpdateData.LODs[Component.FirstLOD].Mesh :
+				nullptr;
+
+			if (FirstComponentMesh && FirstComponentMesh->IsReference())
 			{
-				const FInstanceUpdateData::FLOD& LOD = OperationData->InstanceUpdateData.LODs[Component.FirstLOD + LODIndex];
+				// Pass-through components don't have a Reference Mesh so don't access it
+				continue;
+			}
+			
+			const FCustomizableObjectComponentIndex ObjectComponentIndex = Component.Id;
+			const FMutableRefSkeletalMeshData& RefSkeletalMeshData = ModelResources.ReferenceSkeletalMeshesData[ObjectComponentIndex.GetValue()];
 
-				mu::Ptr<const mu::Mesh> MutableMesh = LOD.Mesh;
-				if (!MutableMesh)
+			for (int32 AssetUserDataIndex : RefSkeletalMeshData.AssetUserDataIndices)
+			{
+#if !WITH_EDITOR
+				OperationData->StreamedResourceIndex.AddUnique(AssetUserDataIndex); // Used to hold/release streamed resources in non-editor builds.
+#endif
+				ComponentData->StreamedResourceIndex.AddUnique(AssetUserDataIndex);
+			}
+
+			const FName ComponentName = OperationData->ComponentNames[Component.Id.GetValue()];
+
+			if (bUpdateMeshes)
+			{
+				// Morphs
 				{
-					continue;
+					// Data
+					for (int32 LODIndex = OperationData->GetFirstRequestedLOD()[ComponentName]; LODIndex < Component.LODCount; ++LODIndex)
+					{
+						const FInstanceUpdateData::FLOD& LOD = OperationData->InstanceUpdateData.LODs[Component.FirstLOD + LODIndex];
+
+						TSharedPtr<const mu::FMesh> MutableMesh = LOD.Mesh;
+						if (!MutableMesh)
+						{
+							continue;
+						}
+
+						LoadMorphTargetsData(StreamRequest, MutableMesh.ToSharedRef(), OperationData->InstanceUpdateData.RealTimeMorphTargetMeshData);
+					}
+
+					// Metadata
+					const int32 FirstLOD = OperationData->bStreamMeshLODs ?
+						OperationData->FirstResidentLOD[ComponentName] :
+						OperationData->GetFirstRequestedLOD()[ComponentName];
+				
+					for (int32 LODIndex = FirstLOD; LODIndex < Component.LODCount; ++LODIndex)
+					{
+						const FInstanceUpdateData::FLOD& LOD = OperationData->InstanceUpdateData.LODs[Component.FirstLOD + LODIndex];
+
+						TSharedPtr<const mu::FMesh> MutableMesh = LOD.Mesh;
+						if (!MutableMesh)
+						{
+							continue;
+						}
+
+						LoadMorphTargetsMetadata(StreamRequest, MutableMesh.ToSharedRef(), OperationData->InstanceUpdateData.RealTimeMorphTargetMeshData);
+					}
 				}
 
-				FCustomizableInstanceComponentData* ComponentData = GetComponentData(ComponentIndex);
-
-				const TArray<uint64>& StreamedResources = MutableMesh->GetStreamedResources();
-
-				for (uint64 ResourceId : StreamedResources)
+				// Cloth
 				{
-					FCustomizableObjectStreameableResourceId TypedResourceId = BitCast<FCustomizableObjectStreameableResourceId>(ResourceId);	
-		
-					if (TypedResourceId.Type == (uint8)FCustomizableObjectStreameableResourceId::EType::AssetUserData)
+					// Data
+					// From FirstResidentLOD instead of FirstRequestedLOD since clothing we generate all LODs, even the hacky streaming copied ones.
+					for (int32 LODIndex = OperationData->FirstResidentLOD[ComponentName]; LODIndex < Component.LODCount; ++LODIndex)
 					{
-						const uint32 ResourceIndex = TypedResourceId.Id;
-						if (!ModelResources.StreamedResourceData.IsValidIndex(ResourceIndex))
+						const FInstanceUpdateData::FLOD& LOD = OperationData->InstanceUpdateData.LODs[Component.FirstLOD + LODIndex];
+
+						TSharedPtr<const mu::FMesh> MutableMesh = LOD.Mesh;
+						if (!MutableMesh)
 						{
-							UE_LOG(LogMutable, Error, TEXT("Invalid streamed resource index. Max Index [%d]. Resource Index [%d]."), ModelResources.StreamedResourceData.Num(), ResourceIndex);
-							continue; 
+							continue;
 						}
 
-						const FCustomizableObjectStreamedResourceData& StreamedResource = ModelResources.StreamedResourceData[ResourceIndex];
-						if (!StreamedResource.IsLoaded())
+						if (bUpdateMeshes)
 						{
-							AssetsToStream.AddUnique(StreamedResource.GetPath().ToSoftObjectPath());
-						}
-
-						ComponentData->StreamedResourceIndex.Add(ResourceIndex);
-					}
-					else if (TypedResourceId.Type == (uint8)FCustomizableObjectStreameableResourceId::EType::RealTimeMorphTarget)
-					{
-						if (bMorphTargetsEnabled)
-						{
-							check(TypedResourceId.Id != 0 && TypedResourceId.Id <= TNumericLimits<uint32>::Max());
-
-							const TMap<uint32, FRealTimeMorphStreamable>& MorphsStreamables = ModelStreamableBulkData->RealTimeMorphStreamables;
-							if (MorphsStreamables.Contains((uint32)TypedResourceId.Id))
-							{
-								RealTimeMorphStreamableBlocksToStream.AddUnique(TypedResourceId.Id);
-							}
-							else
-							{
-								UE_LOG(LogMutable, Error, TEXT("Invalid streamed real time morph target data block [%d] found."), TypedResourceId.Id);
-							}
+							LoadClothing(StreamRequest, MutableMesh.ToSharedRef(), OperationData->InstanceUpdateData.ClothingMeshData);
 						}
 					}
-					else if (TypedResourceId.Type == (uint8)FCustomizableObjectStreameableResourceId::EType::Clothing)
-					{
-						check(TypedResourceId.Id != 0 && TypedResourceId.Id <= TNumericLimits<uint32>::Max());
-						
-						const TMap<uint32, FClothingStreamable>& ClothingStreamables = ModelStreamableBulkData->ClothingStreamables;
-						if (const FClothingStreamable* ClothingStreamable = ClothingStreamables.Find(TypedResourceId.Id))
-						{
-							// TODO: Add async loading of ClothingAsset Data. This could be loaded as an streamead resource similar to and the asset user data.
-							int32 ClothingAssetIndex = ClothingStreamable->ClothingAssetIndex; 
-							int32 PhysicsAssetIndex = ClothingStreamable->PhysicsAssetIndex;					
-							const TSoftObjectPtr<UPhysicsAsset>& PhysicsAsset = ModelResources.PhysicsAssets.IsValidIndex(PhysicsAssetIndex) 
-									? ModelResources.PhysicsAssets[PhysicsAssetIndex] 
-								    : nullptr;
 
-							// The entry should always be in the map
-							if (!PhysicsAsset.IsNull())
+					// Metadata
+					for (int32 LODIndex = OperationData->FirstLODAvailable[ComponentName]; LODIndex < Component.LODCount; ++LODIndex)
+					{
+						const FInstanceUpdateData::FLOD& LOD = OperationData->InstanceUpdateData.LODs[Component.FirstLOD + LODIndex];
+
+						TSharedPtr<const mu::FMesh> MutableMesh = LOD.Mesh;
+						if (!MutableMesh)
+						{
+							continue;
+						}
+					
+						const TArray<uint64>& StreamedResources = MutableMesh->GetStreamedResources();
+
+						for (uint64 ResourceId : StreamedResources)
+						{
+							FCustomizableObjectStreameableResourceId TypedResourceId = BitCast<FCustomizableObjectStreameableResourceId>(ResourceId);
+
+							if (TypedResourceId.Type == (uint8)FCustomizableObjectStreameableResourceId::EType::Clothing)
 							{
-								if (PhysicsAsset.Get())
+								check(TypedResourceId.Id != 0 && TypedResourceId.Id <= TNumericLimits<uint32>::Max());
+
+								const TMap<uint32, FClothingStreamable>& ClothingStreamables = ModelStreamableBulkData->ClothingStreamables;
+								if (const FClothingStreamable* ClothingStreamable = ClothingStreamables.Find(TypedResourceId.Id))
 								{
-									if (ClothingPhysicsAssets.IsValidIndex(ClothingAssetIndex))
+									FClothingMeshData& ReadDestData = OperationData->InstanceUpdateData.ClothingMeshData.FindOrAdd(TypedResourceId.Id);
+									ReadDestData.ClothingAssetIndex = ClothingStreamable->ClothingAssetIndex;
+									ReadDestData.ClothingAssetLOD = ClothingStreamable->ClothingAssetLOD;
+ 								
+									// TODO: Add async loading of ClothingAsset Data. This could be loaded as an streamead resource similar to and the asset user data.
+									int32 ClothingAssetIndex = ClothingStreamable->ClothingAssetIndex; 
+									int32 PhysicsAssetIndex = ClothingStreamable->PhysicsAssetIndex;					
+									const TSoftObjectPtr<UPhysicsAsset>& PhysicsAsset = ModelResources.PhysicsAssets.IsValidIndex(PhysicsAssetIndex) 
+											? ModelResources.PhysicsAssets[PhysicsAssetIndex] 
+											: nullptr;
+
+									// The entry should always be in the map
+									if (!PhysicsAsset.IsNull())
 									{
-										ClothingPhysicsAssets[ClothingAssetIndex] = PhysicsAsset.Get();
+										if (PhysicsAsset.Get())
+										{
+											if (ClothingPhysicsAssets.IsValidIndex(ClothingAssetIndex))
+											{
+												ClothingPhysicsAssets[ClothingAssetIndex] = PhysicsAsset.Get();
+											}
+										}
+										else
+										{
+											ComponentData->ClothingPhysicsAssetsToStream.Emplace(ClothingAssetIndex, PhysicsAssetIndex);
+											AssetsToStream.AddUnique(PhysicsAsset.ToSoftObjectPath());
+										}
 									}
 								}
 								else
 								{
-									ComponentData->ClothingPhysicsAssetsToStream.Emplace(ClothingAssetIndex, PhysicsAssetIndex);
-									AssetsToStream.AddUnique(PhysicsAsset.ToSoftObjectPath());
+									UE_LOG(LogMutable, Error, TEXT("Invalid streamed clothing data block [%d] found."), TypedResourceId.Id);
 								}
 							}
-
-							ClothingStreamableBlocksToStream.AddUnique(TypedResourceId.Id);
 						}
-						else
-						{
-							UE_LOG(LogMutable, Error, TEXT("Invalid streamed clothing data block [%d] found."), TypedResourceId.Id);
-						}
-					}
-					else
-					{
-						UE_LOG(LogMutable, Error, TEXT("Unknown streamed resource type found."));
-						check(false);
 					}
 				}
+			}
+			
+			for (int32 LODIndex = OperationData->FirstLODAvailable[ComponentName]; LODIndex < Component.LODCount; ++LODIndex)
+			{
+				const FInstanceUpdateData::FLOD& LOD = OperationData->InstanceUpdateData.LODs[Component.FirstLOD + LODIndex];
 
-				const bool bReplacePhysicsAssets = HasCOInstanceFlags(ReplacePhysicsAssets);
+				TSharedPtr<const mu::FMesh> MutableMesh = LOD.Mesh;
+				if (!MutableMesh)
+				{
+					continue;
+				}
+				
+				const TArray<uint64>& StreamedResources = MutableMesh->GetStreamedResources();
 
+				for (uint64 ResourceId : StreamedResources)
+				{
+					FCustomizableObjectStreameableResourceId TypedResourceId = BitCast<FCustomizableObjectStreameableResourceId>(ResourceId);
+
+					if (TypedResourceId.Type == (uint8)FCustomizableObjectStreameableResourceId::EType::AssetUserData)
+					{
+						const uint32 ResourceIndex = TypedResourceId.Id;
+#if !WITH_EDITOR
+						OperationData->StreamedResourceIndex.AddUnique(ResourceIndex); // Used to hold/release streamed resources in non-editor builds.
+#endif
+						ComponentData->StreamedResourceIndex.AddUnique(ResourceIndex);
+					}
+				}
+				
 				for (int32 TagIndex = 0; TagIndex < MutableMesh->GetTagCount(); ++TagIndex)
 				{
 					FString Tag = MutableMesh->GetTag(TagIndex);
@@ -5496,10 +5387,10 @@ UE::Tasks::FTask UCustomizableInstancePrivate::LoadAdditionalAssetsAndData(
 
 									FString WarningMessage = FString::Printf(TEXT("Two submeshes have the same anim slot index [%s] in a Mutable Instance."), *SlotIndex.ToString());
 									UE_LOG(LogMutable, Warning, TEXT("%s"), *WarningMessage);
-	#if WITH_EDITOR
+#if WITH_EDITOR
 									FMessageLog MessageLog("Mutable");
 									MessageLog.Notify(FText::FromString(WarningMessage), EMessageSeverity::Warning, true);
-	#endif
+#endif
 								}
 							}
 						}
@@ -5508,12 +5399,12 @@ UE::Tasks::FTask UCustomizableInstancePrivate::LoadAdditionalAssetsAndData(
 					{
 						AnimBPGameplayTags.AddTag(FGameplayTag::RequestGameplayTag(*Tag));
 					}
-	#if WITH_EDITORONLY_DATA
+#if WITH_EDITORONLY_DATA
 					else if (Tag.RemoveFromStart("__MeshPath:"))
 					{
 						ComponentData->MeshPartPaths.Add(Tag);
 					}
-	#endif
+#endif
 				}
 
 				const int32 AdditionalPhysicsNum = MutableMesh->AdditionalPhysicsBodies.Num();
@@ -5524,6 +5415,35 @@ UE::Tasks::FTask UCustomizableInstancePrivate::LoadAdditionalAssetsAndData(
 					ComponentData->PhysicsAssets.AdditionalPhysicsAssetsToLoad.Add(ExternalId);
 					AssetsToStream.Add(ModelResources.AnimBpOverridePhysiscAssetsInfo[ExternalId].SourceAsset.ToSoftObjectPath());
 				}
+			}
+
+
+			for (int32 ResourceIndex : ComponentData->StreamedResourceIndex)
+			{
+#if WITH_EDITOR
+				if (!ModelResources.StreamedResourceDataEditor.IsValidIndex(ResourceIndex))
+				{
+					UE_LOG(LogMutable, Error, TEXT("Invalid streamed resource index. Max Index [%d]. Resource Index [%d]."), ModelResources.StreamedResourceDataEditor.Num(), ResourceIndex);
+					continue;
+				}
+
+				if (const FCustomizableObjectAssetUserData* AUDResource = ModelResources.StreamedResourceDataEditor[ResourceIndex].Data.GetPtr<FCustomizableObjectAssetUserData>())
+				{
+					AssetsToStream.AddUnique(AUDResource->AssetUserDataEditor.ToSoftObjectPath());
+				}
+#else
+				if (!ModelResources.StreamedResourceData.IsValidIndex(ResourceIndex))
+				{
+					UE_LOG(LogMutable, Error, TEXT("Invalid streamed resource index. Max Index [%d]. Resource Index [%d]."), ModelResources.StreamedResourceData.Num(), ResourceIndex);
+					continue;
+				}
+
+				const FCustomizableObjectStreamedResourceData& StreamedResource = ModelResources.StreamedResourceData[ResourceIndex];
+				if (!StreamedResource.IsLoaded())
+				{
+					AssetsToStream.AddUnique(StreamedResource.GetPath().ToSoftObjectPath());
+				}
+#endif
 			}
 		}
 	}
@@ -5538,353 +5458,83 @@ UE::Tasks::FTask UCustomizableInstancePrivate::LoadAdditionalAssetsAndData(
 		AssetsToStream.Add(MeshRef.ToSoftObjectPath());
 	}
 
-	TArray<UE::Tasks::FTaskEvent> StreamingCompletionEvents;
+	// Copy FExtensionData Object node input from the Instance to the InstanceUpdateData
+	for (int32 ExtensionDataIndex = 0; ExtensionDataIndex < OperationData->MutableInstance->GetExtensionDataCount(); ExtensionDataIndex++)
+	{
+		TSharedPtr<const mu::FExtensionData> ExtensionData;
+		FName Name;
+		OperationData->MutableInstance->GetExtensionData(ExtensionDataIndex, ExtensionData, Name);
+
+		check(ExtensionData);
+
+		FInstanceUpdateData::FNamedExtensionData& NewEntry = OperationData->InstanceUpdateData.ExtendedInputPins.AddDefaulted_GetRef();
+		NewEntry.Data = ExtensionData;
+		NewEntry.Name = Name;
+		check(NewEntry.Name != NAME_None);
+
+#if WITH_EDITOR
+		if (!ModelResources.StreamedExtensionDataEditor.IsValidIndex(ExtensionData->Index))
+		{
+			// The compiled data appears to be out of sync with the CO's properties
+
+			UE_LOG(LogMutable, Error, TEXT("Couldn't find streamed Extension Data with index %d in %s. Compiled data may be stale."),
+				ExtensionData->Index, *CustomizableObject->GetFullName());
+		}
+#else
+		if (!ModelResources.StreamedExtensionData.IsValidIndex(ExtensionData->Index))
+		{
+			// The compiled data appears to be out of sync with the CO's properties
+
+			UE_LOG(LogMutable, Error, TEXT("Couldn't find streamed Extension Data with index %d in %s. Compiled data may be stale."),
+				ExtensionData->Index, *CustomizableObject->GetFullName());
+
+			continue;
+		}
+
+		const FCustomizableObjectStreamedResourceData& StreamedData = ModelResources.StreamedExtensionData[ExtensionData->Index];
+		if (StreamedData.IsLoaded())
+		{
+			continue;
+		}
+
+		// Note that this just checks if the path is non-null, NOT if the object is loaded
+		check(!StreamedData.GetPath().IsNull());
+
+		OperationData->ExtensionStreamedResourceIndex.Add(ExtensionData->Index);
+		AssetsToStream.Add(StreamedData.GetPath().ToSoftObjectPath());
+#endif
+	}
+
+	TArray<UE::Tasks::FTask, TInlineAllocator<2>> Prerequisites;
+	
 	if (AssetsToStream.Num() > 0)
 	{
-		check(AssetAsyncLoadCompletionEvent.IsCompleted());
-		AssetAsyncLoadCompletionEvent = StreamingCompletionEvents.Emplace_GetRef(TEXT("AssetAsyncLoadCompletionEvent"));
-
 #if WITH_EDITOR
 		// TODO: Remove with UE-217665 when the underlying bug in the ColorPicker is solved
 		// Disable the Slate throttling, otherwise the AsyncLoad may not complete until the editor window is clicked on due to a bug in
 		// some widgets such as the ColorPicker's throttling handling
 		FSlateThrottleManager::Get().DisableThrottle(true);
 #endif
-
-		StreamingHandle = StreamableManager.RequestAsyncLoad(
-				AssetsToStream, 
-				FStreamableDelegate::CreateUObject(this, &UCustomizableInstancePrivate::AdditionalAssetsAsyncLoaded),
-				bEnableHighPriorityLoading ? FStreamableManager::AsyncLoadHighPriority : FStreamableManager::DefaultAsyncLoadPriority);			
-	}
-
-	
-	// File handles will end up owned by the gather task.
-	TArray<TUniquePtr<IAsyncReadFileHandle>> OpenFileHandles;
-	TArray<UE::Tasks::TTask<TUniquePtr<IAsyncReadRequest>>> ReadRequestTasks;
-	TArray<UE::Tasks::TTask<TUniquePtr<IBulkDataIORequest>>> BulkReadRequestTasks;
-	
-	bool bHasInvalidMesh = false;
-	bool bUpdateMeshes = DoComponentsNeedUpdate(GetPublic(), OperationData, bHasInvalidMesh);
-
-	bool bIsDataBlocksStreamNeeded = RealTimeMorphStreamableBlocksToStream.Num() || ClothingStreamableBlocksToStream.Num();
-
-	if (bIsDataBlocksStreamNeeded && bUpdateMeshes)
-	{
-#if WITH_EDITOR
-		// On editor the data is always loaded, load directly form the ModelResources.
-		if (bMorphTargetsEnabled)
-		{
-			MUTABLE_CPUPROFILER_SCOPE(RealTimeMorphStreamingEditor);
-			for (uint32 BlockId : RealTimeMorphStreamableBlocksToStream)
-			{	
-				const FRealTimeMorphStreamable& RealTimeMorphStreamable = ModelStreamableBulkData->RealTimeMorphStreamables[BlockId];
-			
-				const FMutableStreamableBlock& Block = RealTimeMorphStreamable.Block;
-
-				FInstanceUpdateData::FMorphTargetMeshData& MeshData = 
-						OperationData->InstanceUpdateData.RealTimeMorphTargetMeshData.FindOrAdd(BlockId);
-				
-				MeshData.NameResolutionMap = RealTimeMorphStreamable.NameResolutionMap;
-
-				const TArray<FMorphTargetVertexData>& SourceData = ModelResources.EditorOnlyMorphTargetReconstructionData;	
-				const uint32 NumElems = RealTimeMorphStreamable.Size / sizeof(FMorphTargetVertexData);
-				const uint32 OffsetInElems = Block.Offset / sizeof(FMorphTargetVertexData);
-				MeshData.Data.SetNumUninitialized(NumElems);
-
-				check(SourceData.Num()*sizeof(FMorphTargetVertexData) >= Block.Offset + RealTimeMorphStreamable.Size);
-				FMemory::Memcpy(MeshData.Data.GetData(), SourceData.GetData() + OffsetInElems, RealTimeMorphStreamable.Size);
-			}
-		}
-		{
-			MUTABLE_CPUPROFILER_SCOPE(ClothingStreamingEditor);
-			for (uint32 BlockId : ClothingStreamableBlocksToStream)
-			{	
-				const FClothingStreamable& ClothingStreamable = ModelStreamableBulkData->ClothingStreamables[BlockId]; 
-			
-				const FMutableStreamableBlock& Block = ClothingStreamable.Block;
-
-				FInstanceUpdateData::FClothingMeshData& MeshData = 
-						OperationData->InstanceUpdateData.ClothingMeshData.FindOrAdd(BlockId);
-				
-				MeshData.ClothingAssetIndex = ClothingStreamable.ClothingAssetIndex;
-				MeshData.ClothingAssetLOD = ClothingStreamable.ClothingAssetLOD;
-				MeshData.PhysicsAssetIndex = ClothingStreamable.PhysicsAssetIndex;
-
-				const TArray<FCustomizableObjectMeshToMeshVertData>& SourceData = ModelResources.EditorOnlyClothingMeshToMeshVertData;
-				const uint32 NumElems = ClothingStreamable.Size / sizeof(FCustomizableObjectMeshToMeshVertData);
-				const uint32 OffsetInElems = Block.Offset / sizeof(FCustomizableObjectMeshToMeshVertData);
-				MeshData.Data.SetNumUninitialized(NumElems);
-
-				check(SourceData.Num()*sizeof(FCustomizableObjectMeshToMeshVertData) >= Block.Offset + ClothingStreamable.Size);
-				FMemory::Memcpy(MeshData.Data.GetData(), SourceData.GetData() + OffsetInElems, ClothingStreamable.Size);
-			}
-		}
-#else	
-		MUTABLE_CPUPROFILER_SCOPE(RealTimeMorphStreaming);
-		struct FBlockReadInfo
-		{
-			uint64 Offset;
-			IAsyncReadFileHandle* FileHandle;
-			TArrayView<uint8> AllocatedMemoryView;
-			uint32 FileId;
-		};
-
-		const bool bUseFBulkData = !ModelStreamableBulkData->StreamableBulkData.IsEmpty();
-
-		TArray<FBlockReadInfo> BlockReadInfos;
-		BlockReadInfos.Reserve(16);
 		
-		const UCustomizableObjectBulk* BulkData = CustomizableObject->GetPrivate()->GetStreamableBulkData();
-		if (!bUseFBulkData)
-		{
-			UE_CLOG(!BulkData, LogMutable, Error, TEXT("BulkData object for CustomizableObject [%s] not found."),
-				*CustomizableObject->GetFName().ToString());
-			check(BulkData);
-		}
+		UE::Tasks::FTaskEvent Event(TEXT("AssetsStreamed"));
+		Prerequisites.Add(Event);
 
-		TArray<uint32> OpenFilesIds;
-
-		auto OpenOrGetFileHandleForBlock = [&OpenFilesIds, &OpenFileHandles, BulkData](const FMutableStreamableBlock& Block) 
-			-> IAsyncReadFileHandle*
-		{
-			int32 FileHandleIndex = OpenFilesIds.Find(Block.FileId);
-			if (FileHandleIndex == INDEX_NONE && BulkData)
-			{
-				TUniquePtr<IAsyncReadFileHandle> ReadFileHandle = BulkData->OpenFileAsyncRead(Block.FileId, Block.Flags);
-
-				OpenFileHandles.Emplace(MoveTemp(ReadFileHandle));
-				FileHandleIndex = OpenFilesIds.Add(Block.FileId);
-				
-				check(OpenFileHandles.Num() == OpenFilesIds.Num());
-			}
-
-			if (OpenFileHandles.IsValidIndex(FileHandleIndex))
-			{
-				return OpenFileHandles[FileHandleIndex].Get();
-			}
-
-			return nullptr;
-		};
-
-		if (bMorphTargetsEnabled)
-		{
-			const int32 NumMorphBlocks = RealTimeMorphStreamableBlocksToStream.Num();
-			for (int32 I = 0; I < NumMorphBlocks; ++I)
-			{
-				MUTABLE_CPUPROFILER_SCOPE(RealTimeMorphStreamingRequest_Alloc);
-
-				const int32 BlockId = RealTimeMorphStreamableBlocksToStream[I];
-				const FRealTimeMorphStreamable& Streamable = ModelStreamableBulkData->RealTimeMorphStreamables[BlockId];
-				const FMutableStreamableBlock& Block = Streamable.Block; 
-			
-				FInstanceUpdateData::FMorphTargetMeshData& ReadDestData = 
-						OperationData->InstanceUpdateData.RealTimeMorphTargetMeshData.FindOrAdd(BlockId);
-
-				// Only request blocks once.
-				if (ReadDestData.Data.Num())
-				{
-					continue;
-				}
-
-				ReadDestData.NameResolutionMap = ModelStreamableBulkData->RealTimeMorphStreamables[BlockId].NameResolutionMap;
-
-				check(Streamable.Size % sizeof(FMorphTargetVertexData) == 0);
-				uint32 NumElems = Streamable.Size / sizeof(FMorphTargetVertexData);
-
-				ReadDestData.Data.SetNumUninitialized(NumElems);
-
-				IAsyncReadFileHandle* FileHandle = nullptr;
-				if (!bUseFBulkData)
-				{	
-					FileHandle = OpenOrGetFileHandleForBlock(Block);
-				}
-
-				BlockReadInfos.Emplace(FBlockReadInfo
-				{ 
-					Block.Offset,
-					FileHandle,
-					MakeArrayView(reinterpret_cast<uint8*>(ReadDestData.Data.GetData()), ReadDestData.Data.Num()*sizeof(FMorphTargetVertexData)),
-					Block.FileId
-				});
-			}
-		}
-		const int32 NumClothBlocks = ClothingStreamableBlocksToStream.Num();
-		for (int32 I = 0; I < NumClothBlocks; ++I)
-		{
-			MUTABLE_CPUPROFILER_SCOPE(ClothingStreamingRequest_Alloc);
-
-			const int32 BlockId = ClothingStreamableBlocksToStream[I];
-			const FClothingStreamable& ClothingStreamable = ModelStreamableBulkData->ClothingStreamables[BlockId];
-			const FMutableStreamableBlock& Block = ClothingStreamable.Block;
+		UCustomizableObjectSystemPrivate* PrivateSystem = UCustomizableObjectSystem::GetInstance()->GetPrivate();
 		
-			FInstanceUpdateData::FClothingMeshData& ReadDestData = 
-					OperationData->InstanceUpdateData.ClothingMeshData.FindOrAdd(BlockId);
-
-			// Only request blocks once.
-			if (ReadDestData.Data.Num())
-			{
-				continue;
-			}
-
-			ReadDestData.ClothingAssetIndex = ClothingStreamable.ClothingAssetIndex;
-			ReadDestData.ClothingAssetLOD = ClothingStreamable.ClothingAssetLOD;
-			ReadDestData.PhysicsAssetIndex = ClothingStreamable.PhysicsAssetIndex;
-
-			check(ClothingStreamable.Size % sizeof(FCustomizableObjectMeshToMeshVertData) == 0);
-			const uint32 NumElems = ClothingStreamable.Size / sizeof(FCustomizableObjectMeshToMeshVertData);
-
-			ReadDestData.Data.SetNumUninitialized(NumElems);
-
-			IAsyncReadFileHandle* FileHandle = nullptr;
-			if (!bUseFBulkData)
-			{
-				FileHandle = OpenOrGetFileHandleForBlock(Block);
-			}
-
-			BlockReadInfos.Emplace(FBlockReadInfo
-			{ 
-				Block.Offset,
-				FileHandle,
-				MakeArrayView(reinterpret_cast<uint8*>(ReadDestData.Data.GetData()), ReadDestData.Data.Num()*sizeof(FCustomizableObjectMeshToMeshVertData)),
-				Block.FileId
-			});
-		}
-
-
-		for (const FBlockReadInfo& BlockReadInfo : BlockReadInfos)
-		{
-			if (bUseFBulkData)
-			{
-				BulkReadRequestTasks.Emplace(UE::Tasks::Launch(TEXT("CustomizableObjectInstanceBulkReadRequestTask"),
-					[
-						OwnedOperationData = OperationData.ToSharedPtr(), // Keep a reference to make sure allocated memory is always alive.
-							ModelStreamableBulkData,
-							ReadDataReadyEvent = StreamingCompletionEvents.Emplace_GetRef(TEXT("AsyncReadDataReadyEvent")),
-							Block = BlockReadInfo,
-							Priority = bEnableHighPriorityLoading ? AIOP_High : AIOP_Normal
-					]() -> TUniquePtr<IBulkDataIORequest>
-					{
-						MUTABLE_CPUPROFILER_SCOPE(CustomizableInstanceLoadBlocksAsyncRead_Request);
-						FBulkDataIORequestCallBack IOCallback = 
-							[OwnedOperationData, ReadDataReadyEvent, FileId = Block.FileId](bool bWasCancelled, IBulkDataIORequest*) mutable
-							{
-								if (bWasCancelled)
-								{
-									UE_LOG(LogMutable, Warning, TEXT("An AsyncReadRequest to file %08x was cancelled. The file may not exist."), FileId);
-								}
-								ReadDataReadyEvent.Trigger();
-							};
-
-						check(ModelStreamableBulkData->StreamableBulkData.IsValidIndex(Block.FileId));
-						FByteBulkData& ByteBulkData = ModelStreamableBulkData->StreamableBulkData[Block.FileId];
-
-						return TUniquePtr<IBulkDataIORequest>(ByteBulkData.CreateStreamingRequest(
-							Block.Offset,
-							(int64)Block.AllocatedMemoryView.Num(),
-							Priority,
-							&IOCallback,
-							Block.AllocatedMemoryView.GetData()));
-					},
-					bEnableHighPriorityLoading ? UE::Tasks::ETaskPriority::High : UE::Tasks::ETaskPriority::Normal));
-			}
-			else if (BlockReadInfo.FileHandle)
-			{
-				ReadRequestTasks.Emplace(UE::Tasks::Launch(TEXT("CustomizableObjectInstanceReadRequestTask"),
-					[
-						OwnedOperationData = OperationData.ToSharedPtr(), // Keep a reference to make sure allocated memory is always alive.
-							ReadDataReadyEvent = StreamingCompletionEvents.Emplace_GetRef(TEXT("AsyncReadDataReadyEvent")),
-							Block = BlockReadInfo,
-							Priority = bEnableHighPriorityLoading ? AIOP_High : AIOP_Normal
-					]() -> TUniquePtr<IAsyncReadRequest>
-					{
-						MUTABLE_CPUPROFILER_SCOPE(CustomizableInstanceLoadBlocksAsyncRead_Request);
-						FAsyncFileCallBack ReadRequestCallBack =
-							[OwnedOperationData, ReadDataReadyEvent, FileId = Block.FileId](bool bWasCancelled, IAsyncReadRequest*) mutable
-							{
-								if (bWasCancelled)
-								{
-									UE_LOG(LogMutable, Warning, TEXT("An AsyncReadRequest to file %08x was cancelled. The file may not exist."), FileId);
-								}
-								ReadDataReadyEvent.Trigger();
-							};
-
-						return TUniquePtr<IAsyncReadRequest>(Block.FileHandle->ReadRequest(
-							Block.Offset,
-							(int64)Block.AllocatedMemoryView.Num(),
-							Priority,
-							&ReadRequestCallBack,
-							Block.AllocatedMemoryView.GetData()));
-					},
-					bEnableHighPriorityLoading ? UE::Tasks::ETaskPriority::High : UE::Tasks::ETaskPriority::Normal));
-			}
-		}	
-
-#endif
-
+		PrivateSystem->StreamableManager->RequestAsyncLoad(
+			AssetsToStream,
+			FStreamableDelegate::CreateUObject(this, &UCustomizableInstancePrivate::AdditionalAssetsAsyncLoaded, OperationData, Event),
+			CVarMutableHighPriorityLoading.GetValueOnAnyThread() ? FStreamableManager::AsyncLoadHighPriority : FStreamableManager::DefaultAsyncLoadPriority);
 	}
 	
-	if (AssetsToStream.Num() > 0 || OpenFileHandles.Num() > 0 || BulkReadRequestTasks.Num() > 0)
-	{
-		return UE::Tasks::Launch(TEXT("GatherStreamingRequestsCompletionTask"),
-				[
-					ReadRequestTasks = MoveTemp(ReadRequestTasks),
-					OpenFileHandles  = MoveTemp(OpenFileHandles),
-					BulkReadRequestTasks = MoveTemp(BulkReadRequestTasks)
-				]() mutable 
-				{
-					for (UE::Tasks::TTask<TUniquePtr<IAsyncReadRequest>>& ReadRequestTask : ReadRequestTasks)
-					{
-						// GetResult() may wait for the task to complete, this should not be a problem as this task
-						// prerequisites guarantee ReadRequestTask has at least started execution.
-						TUniquePtr<IAsyncReadRequest>& ReadRequest = ReadRequestTask.GetResult();
-						if (ReadRequest)
-						{
-							ReadRequest->WaitCompletion();
-						}
-					}
-					
-					for (UE::Tasks::TTask<TUniquePtr<IBulkDataIORequest>>& BulkReadRequestTask : BulkReadRequestTasks)
-					{
-						// GetResult() may wait for the task to complete, this should not be a problem as this task
-						// prerequisites guarantee ReadRequestTask has at least started execution.
-						TUniquePtr<IBulkDataIORequest>& ReadRequest = BulkReadRequestTask.GetResult();
-						if (ReadRequest)
-						{
-							ReadRequest->WaitCompletion();
-						}
-					}
+	// Stream files
+	UE::Tasks::FTask StreamingTask = StreamRequest.Stream();
+	Prerequisites.Add(StreamingTask);
 
-					ReadRequestTasks.Empty();
-					OpenFileHandles.Empty();
-					BulkReadRequestTasks.Empty();
-				},
-				StreamingCompletionEvents,
-				bEnableHighPriorityLoading ? UE::Tasks::ETaskPriority::High : UE::Tasks::ETaskPriority::Normal);
-	}
-	else
-	{
-		check(ReadRequestTasks.Num() == 0);
-		check(BulkReadRequestTasks.Num() == 0);
-		return UE::Tasks::MakeCompletedTask<void>();
-	}
+	return UE::Tasks::Launch(TEXT("CaptureOperationData"), [OperationData]() {}, // Keep a reference to make sure allocated memory is always alive.
+	Prerequisites,
+	UE::Tasks::ETaskPriority::Inherit);
 }
-
-void UCustomizableInstancePrivate::AdditionalAssetsAsyncLoaded()
-{
-	// TODO: Do we need this separated?
-	//check(IsInGameThread())
-	AdditionalAssetsAsyncLoaded(GetPublic());
-	AssetAsyncLoadCompletionEvent.Trigger(); // TODO: we know it is game thread?
-
-	StreamingHandle = nullptr;
-
-#if WITH_EDITOR
-	// TODO: Remove with UE-217665 when the underlying bug in the ColorPicker is solved
-	// Reenable the throttling which disabled when launching the Async Load
-	FSlateThrottleManager::Get().DisableThrottle(false);
-#endif
-}
-
 
 FCustomizableObjectInstanceDescriptor& UCustomizableInstancePrivate::GetDescriptor() const
 {
@@ -5892,21 +5542,47 @@ FCustomizableObjectInstanceDescriptor& UCustomizableInstancePrivate::GetDescript
 }
 
 
-const TArray<TObjectPtr<UMaterialInterface>>* UCustomizableObjectInstance::GetOverrideMaterials(int32 ComponentIndex) const
+TArray<UMaterialInterface*> UCustomizableObjectInstance::GetSkeletalMeshComponentOverrideMaterials(const FName& ComponentName) const
 {
-	FCustomizableInstanceComponentData* ComponentData = PrivateData->GetComponentData(ComponentIndex);
-	return ComponentData ? &ComponentData->OverrideMaterials : nullptr;
+	FCustomizableInstanceComponentData* ComponentData = PrivateData->GetComponentData(ComponentName);
+	if (!ComponentData)
+	{
+		return {};
+	}
+	
+	TArray<UMaterialInterface*> Result;
+
+	for (const TObjectPtr<UMaterialInterface>& OverrideMaterial : ComponentData->OverrideMaterials)
+	{
+		Result.Add(OverrideMaterial);
+	}
+	
+	return Result;
 }
 
 
-void UCustomizableInstancePrivate::AdditionalAssetsAsyncLoaded(UCustomizableObjectInstance* Public)
+void UCustomizableInstancePrivate::AdditionalAssetsAsyncLoaded(const TSharedRef<FUpdateContextPrivate> OperationData, UE::Tasks::FTaskEvent Event)
 {
 	MUTABLE_CPUPROFILER_SCOPE(UCustomizableInstancePrivate::AdditionalAssetsAsyncLoaded);
 
-	UCustomizableObjectPrivate* CustomizableObjectPrivate = Public->GetCustomizableObject()->GetPrivate();
+	check(IsInGameThread())
 
-	const FModelResources& ModelResources = CustomizableObjectPrivate->GetModelResources();
+	Event.Trigger();
 
+	UCustomizableObjectPrivate* CustomizableObjectPrivate = GetPublic()->GetCustomizableObject()->GetPrivate();
+
+	UModelResources& ModelResources = *CustomizableObjectPrivate->GetModelResources();
+
+	for (int32 ResourceIndex : OperationData->StreamedResourceIndex)
+	{
+		ModelResources.StreamedResourceData[ResourceIndex].Hold();
+	}
+	
+	for (int32 ResourceIndex : OperationData->ExtensionStreamedResourceIndex)
+	{
+		ModelResources.StreamedExtensionData[ResourceIndex].Hold();
+	}
+	
 	// Loaded Materials
 	check(ObjectToInstanceIndexMap.Num() == ReferencedMaterials.Num());
 
@@ -5938,31 +5614,25 @@ void UCustomizableInstancePrivate::AdditionalAssetsAsyncLoaded(UCustomizableObje
 	{
 		for (int32 ResourceIndex : ComponentData.StreamedResourceIndex)
 		{
-			const FCustomizableObjectResourceData* ResourceData = CustomizableObjectPrivate->LoadStreamedResource(ResourceIndex);
-			if (!ResourceData)
+#if WITH_EDITOR
+			if (ModelResources.StreamedResourceDataEditor.IsValidIndex(ResourceIndex))
 			{
-				check(false); // Invalid resource index?
-				continue;
-			}
-
-			switch (ResourceData->Type)
-			{
-				case ECOResourceDataType::AssetUserData:
+				if (const FCustomizableObjectAssetUserData* AUDResource = ModelResources.StreamedResourceDataEditor[ResourceIndex].Data.GetPtr<FCustomizableObjectAssetUserData>())
 				{
-					const FCustomizableObjectAssetUserData* AUDResource = ResourceData->Data.GetPtr<FCustomizableObjectAssetUserData>();
-#if WITH_EDITORONLY_DATA
-					ComponentData.AssetUserDataArray.Add(AUDResource->AssetUserDataEditor);
-#else
-					ComponentData.AssetUserDataArray.Add(AUDResource->AssetUserData);
-#endif
-					break;
+					ComponentData.AssetUserDataArray.Add(MutablePrivate::LoadObject(AUDResource->AssetUserDataEditor)); // Already loaded
 				}
-				default:
-					break;
 			}
+#else
+			if (ModelResources.StreamedResourceData.IsValidIndex(ResourceIndex) && ModelResources.StreamedResourceData[ResourceIndex].IsLoaded())
+			{
+				const FCustomizableObjectResourceData& ResourceData = ModelResources.StreamedResourceData[ResourceIndex].GetLoadedData();
 
-			// Unload by removing the reference to the container. Only if the platform has cooked data.
-			CustomizableObjectPrivate->UnloadStreamedResource(ResourceIndex);
+				if (const FCustomizableObjectAssetUserData* AUDResource = ResourceData.Data.GetPtr<FCustomizableObjectAssetUserData>())
+				{
+					ComponentData.AssetUserDataArray.Add(AUDResource->AssetUserData);
+				}
+			}
+#endif
 		}
 
 		// Loaded Skeletons
@@ -6067,6 +5737,12 @@ void UCustomizableInstancePrivate::AdditionalAssetsAsyncLoaded(UCustomizableObje
 	}
 
 	PassThroughMeshesToLoad.Empty();
+	
+#if WITH_EDITOR
+	// TODO: Remove with UE-217665 when the underlying bug in the ColorPicker is solved
+	// Reenable the throttling which disabled when launching the Async Load
+	FSlateThrottleManager::Get().DisableThrottle(false);
+#endif
 }
 
 
@@ -6167,7 +5843,7 @@ void UCustomizableInstancePrivate::BuildMaterials(const TSharedRef<FUpdateContex
 
 	UCustomizableObject* CustomizableObject = Public->GetCustomizableObject();
 
-	const FModelResources& ModelResources = CustomizableObject->GetPrivate()->GetModelResources();
+	const UModelResources& ModelResources = *CustomizableObject->GetPrivate()->GetModelResources();
 
 	TArray<FGeneratedTexture> NewGeneratedTextures;
 
@@ -6183,6 +5859,7 @@ void UCustomizableInstancePrivate::BuildMaterials(const TSharedRef<FUpdateContex
 		Public->GetPathName(),
 		UCustomizableObjectSystem::GetInstance()->GetPrivate()->MutableSystem,
 		OperationData->Model,
+		CustomizableObject->GetPrivate()->GetModelStreamableBulkData(),
 		OperationData->Parameters,
 	    OperationData->GetCapturedDescriptor().GetState());
 
@@ -6208,8 +5885,13 @@ void UCustomizableInstancePrivate::BuildMaterials(const TSharedRef<FUpdateContex
 	{
 		const FInstanceUpdateData::FComponent& Component = OperationData->InstanceUpdateData.Components[InstanceComponentIndex];
 
-		const int32 ObjectComponentIndex = Component.Id;
-		const FName& ComponentName = GetPublic()->GetCustomizableObject()->GetPrivate()->GetModelResources().ComponentNames[ObjectComponentIndex];
+		const FCustomizableObjectComponentIndex ObjectComponentIndex = Component.Id;
+
+		if (!ModelResources.ComponentNamesPerObjectComponent.IsValidIndex(ObjectComponentIndex.GetValue()))
+		{
+			continue;
+		}
+		const FName& ComponentName = ModelResources.ComponentNamesPerObjectComponent[ObjectComponentIndex.GetValue()];
 
 		TObjectPtr<USkeletalMesh>* Result = SkeletalMeshes.Find(ComponentName);
 		TObjectPtr<USkeletalMesh> SkeletalMesh = Result ? *Result : nullptr;
@@ -6218,7 +5900,7 @@ void UCustomizableInstancePrivate::BuildMaterials(const TSharedRef<FUpdateContex
 			continue;
 		}
 
-		const bool bReuseMaterials = !OperationData->MeshChanged[InstanceComponentIndex];
+		const bool bReuseMaterials = !OperationData->MeshChangedPerInstanceComponent[InstanceComponentIndex];
 
 		// If the mesh is not transient, it means it's pass-through so it should use material overrides and not be modified in any way
 		const bool bIsTransientMesh = static_cast<bool>(SkeletalMesh->HasAllFlags(EObjectFlags::RF_Transient));
@@ -6226,7 +5908,29 @@ void UCustomizableInstancePrivate::BuildMaterials(const TSharedRef<FUpdateContex
 		// It is not safe to replace the materials of a SkeletalMesh whose resources are initialized. Use overrides instead.
 		const bool bUseOverrideMaterialsOnly = !bIsTransientMesh || (OperationData->bUseMeshCache && SkeletalMesh->GetResourceForRendering()->IsInitialized());
 
-		ComponentsData[ObjectComponentIndex].OverrideMaterials.Reset();
+		UMaterialInterface* OverlayMaterial = nullptr;
+
+		FCustomizableInstanceComponentData* ComponentData = GetComponentData(ObjectComponentIndex);
+		if (ComponentData)
+		{
+			ComponentData->OverrideMaterials.Reset();
+			ComponentData->OverlayMaterial = nullptr;
+
+			if (const uint32* ReferencedMaterialIndex = ObjectToInstanceIndexMap.Find(Component.OverlayMaterial))
+			{
+				if (ReferencedMaterials.IsValidIndex(*ReferencedMaterialIndex))
+				{
+					ComponentData->OverlayMaterial = ReferencedMaterials[*ReferencedMaterialIndex];
+					OverlayMaterial = ComponentData->OverlayMaterial;
+				}
+			}
+		}
+
+		if (!bUseOverrideMaterialsOnly)
+		{
+			RecreateRenderStateOnInstanceComponent[InstanceComponentIndex] |= SkeletalMesh->GetOverlayMaterial() != OverlayMaterial;
+			SkeletalMesh->SetOverlayMaterial(OverlayMaterial);
+		}
 
 		TArray<FSkeletalMaterial> Materials;
 
@@ -6238,17 +5942,14 @@ void UCustomizableInstancePrivate::BuildMaterials(const TSharedRef<FUpdateContex
 
 		MUTABLE_CPUPROFILER_SCOPE(BuildMaterials_LODLoop);
 
-		const int32 FirstGeneratedLOD = FMath::Max((int32)OperationData->GetRequestedLODs()[ObjectComponentIndex], OperationData->GetMinLOD());
+		const int32 FirstLOD = OperationData->bStreamMeshLODs ?
+			OperationData->FirstLODAvailable[ComponentName] :
+			OperationData->GetFirstRequestedLOD()[ComponentName];
 
-		for (int32 LODIndex = FirstGeneratedLOD; LODIndex < Component.LODCount; LODIndex++)
+		for (int32 LODIndex = FirstLOD; LODIndex < Component.LODCount; LODIndex++)
 		{
 			const FInstanceUpdateData::FLOD& LOD = OperationData->InstanceUpdateData.LODs[Component.FirstLOD+LODIndex];
-
-			if (!LOD.bGenerated)
-			{
-				continue;
-			}
-
+			
 			if (!bUseOverrideMaterialsOnly && LODIndex < SkeletalMesh->GetLODNum())
 			{
 				SkeletalMesh->GetLODInfo(LODIndex)->LODMaterialMap.Reset();
@@ -6256,9 +5957,9 @@ void UCustomizableInstancePrivate::BuildMaterials(const TSharedRef<FUpdateContex
 
 			// Pass-through components will not have a reference mesh.
 			const FMutableRefSkeletalMeshData* RefSkeletalMeshData = nullptr;
-			if (ModelResources.ReferenceSkeletalMeshesData.IsValidIndex(ObjectComponentIndex))
+			if (ModelResources.ReferenceSkeletalMeshesData.IsValidIndex(ObjectComponentIndex.GetValue()))
 			{
-				RefSkeletalMeshData = &ModelResources.ReferenceSkeletalMeshesData[ObjectComponentIndex];
+				RefSkeletalMeshData = &ModelResources.ReferenceSkeletalMeshesData[ObjectComponentIndex.GetValue()];
 			}
 
 			for (int32 SurfaceIndex = 0; SurfaceIndex < LOD.SurfaceCount; ++SurfaceIndex)
@@ -6351,8 +6052,16 @@ void UCustomizableInstancePrivate::BuildMaterials(const TSharedRef<FUpdateContex
 
 				if (!bUseOverrideMaterialsOnly)
 				{
-					const int32 LODMaterialIndex = SkeletalMesh->GetLODInfo(LODIndex)->LODMaterialMap.Add(MaterialSlotIndex);
-					SkeletalMesh->GetResourceForRendering()->LODRenderData[LODIndex].RenderSections[SurfaceIndex].MaterialIndex = LODMaterialIndex;
+					if (SkeletalMesh->GetResourceForRendering()->LODRenderData.IsValidIndex(LODIndex) &&
+						SkeletalMesh->GetResourceForRendering()->LODRenderData[LODIndex].RenderSections.IsValidIndex(SurfaceIndex))
+					{
+						const int32 LODMaterialIndex = SkeletalMesh->GetLODInfo(LODIndex)->LODMaterialMap.Add(MaterialSlotIndex);
+						SkeletalMesh->GetResourceForRendering()->LODRenderData[LODIndex].RenderSections[SurfaceIndex].MaterialIndex = LODMaterialIndex;
+					}
+					else
+					{
+						ensure(false);
+					}
 				}
 
 				FMutableMaterialPlaceholder MutableMaterialPlaceholder;
@@ -6443,13 +6152,13 @@ void UCustomizableInstancePrivate::BuildMaterials(const TSharedRef<FUpdateContex
 					{
 						const FInstanceUpdateData::FImage& Image = OperationData->InstanceUpdateData.Images[Surface.FirstImage + ImageIndex];
 						FString KeyName = Image.Name.ToString();
-						mu::ImagePtrConst MutableImage = Image.Image;
+						TSharedPtr<const mu::FImage> MutableImage = Image.Image;
 
 						UTexture2D* MutableTexture = nullptr; // Texture generated by mutable
 						UTexture* PassThroughTexture = nullptr; // Texture not generated by mutable
 
 						// \TODO: Change this key to a struct.
-						FString TextureReuseCacheRef = bReuseTextures ? FString::Printf(TEXT("%d-%d-%d-%d"), Image.BaseLOD, ObjectComponentIndex, Surface.SurfaceId, ImageIndex) : FString();
+						FString TextureReuseCacheRef = bReuseTextures ? FString::Printf(TEXT("%d-%d-%d-%d"), Image.BaseLOD, ObjectComponentIndex.GetValue(), Surface.SurfaceId, ImageIndex) : FString();
 
 						// If the mutable image is null, it must be in the cache
 						FMutableImageCacheKey ImageCacheKey = { Image.ImageID, OperationData->MipsToSkip };
@@ -6485,7 +6194,7 @@ void UCustomizableInstancePrivate::BuildMaterials(const TSharedRef<FUpdateContex
 										TEXT("Pass-through texture with name %s hasn't been loaded yet in BuildMaterials(). Forcing sync load."),
 										*Ref.ToSoftObjectPath().ToString());
 									ensure(false);
-									PassThroughTexture = Ref.LoadSynchronous();
+									PassThroughTexture = MutablePrivate::LoadObject(Ref);
 								}
 							}
 
@@ -6511,6 +6220,11 @@ void UCustomizableInstancePrivate::BuildMaterials(const TSharedRef<FUpdateContex
 								// and delete it automatically
 								TSharedPtr<FTexturePlatformData, ESPMode::ThreadSafe> ReusedTexturePlatformData;
 
+								// Ensure the name of the texture is unique (prevents black textures in editor previews)
+								FString MutableTextureName = FString::Printf(TEXT("T_%s_%llu"), *Props.TextureParameterName, Image.ImageID);
+								MutableTextureName.ReplaceInline(TEXT(" "), TEXT("_"));
+								MutableTextureName = MakeUniqueObjectName(GetTransientPackage(), UTexture2D::StaticClass(), *MutableTextureName, EUniqueObjectNameOptions::GloballyUnique).ToString();
+									
 								if (ReusedTexture && (*ReusedTexture).IsValid() && !(*ReusedTexture)->HasAnyFlags(RF_BeginDestroyed))
 								{
 									// Only uncompressed textures can be reused. This also fixes an issue in the editor where textures supposedly 
@@ -6526,8 +6240,7 @@ void UCustomizableInstancePrivate::BuildMaterials(const TSharedRef<FUpdateContex
 									else
 									{
 										ReusedTexture = nullptr;
-										MutableTexture = CreateTexture();
-
+										MutableTexture = CreateTexture(MutableTextureName);
 #if WITH_EDITOR
 										UE_LOG(LogMutable, Warning,
 											TEXT("Tried to reuse an uncompressed texture with name %s. Make sure the selected Mutable state disables texture compression/streaming, that one of the state's runtime parameters affects the texture and that the CO is compiled with max. optimization settings."),
@@ -6538,7 +6251,7 @@ void UCustomizableInstancePrivate::BuildMaterials(const TSharedRef<FUpdateContex
 								else
 								{
 									ReusedTexture = nullptr;
-									MutableTexture = CreateTexture();
+									MutableTexture = CreateTexture(MutableTextureName);
 								}
 
 								if (MutableTexture)
@@ -6571,7 +6284,7 @@ void UCustomizableInstancePrivate::BuildMaterials(const TSharedRef<FUpdateContex
 										UE_LOG(LogMutable, Error, TEXT("Required image [%s] with ID [%lld] was not generated in the mutable thread, and it is not cached. LOD [%d]. Object Component [%d]"),
 											*Props.TextureParameterName,
 											Image.ImageID,
-											LODIndex, ObjectComponentIndex);
+											LODIndex, ObjectComponentIndex.GetValue());
 										continue;
 									}
 
@@ -6634,6 +6347,7 @@ void UCustomizableInstancePrivate::BuildMaterials(const TSharedRef<FUpdateContex
 														MutableMipDataProviderFactory->ImageRef.Component = uint8(InstanceComponentIndex);
 														MutableMipDataProviderFactory->ImageRef.Image = uint8(ImageIndex);
 														MutableMipDataProviderFactory->ImageRef.BaseMip = uint8(Image.BaseMip);
+														MutableMipDataProviderFactory->ImageRef.ConstantImagesNeededToGenerate = Image.ConstantImagesNeededToGenerate;
 														MutableMipDataProviderFactory->UpdateContext = UpdateContext;
 														MutableTexture->AddAssetUserData(MutableMipDataProviderFactory);
 													}
@@ -6724,8 +6438,12 @@ void UCustomizableInstancePrivate::BuildMaterials(const TSharedRef<FUpdateContex
 					Material.MaterialIndex = Surface.MaterialIndex;
 					Material.MaterialInterface = MaterialInterface;
 
+#if WITH_EDITORONLY_DATA
+					Material.ComponentName = ComponentName;
+#endif
+
 					UMaterialInstanceDynamic* MaterialInstance = nullptr;
-					
+
 					if (const int32 OldMaterialIndex = OldGeneratedMaterials.Find(Material); bReuseMaterials && OldMaterialIndex != INDEX_NONE)
 					{
 						const FGeneratedMaterial& OldMaterial = OldGeneratedMaterials[OldMaterialIndex];
@@ -6735,7 +6453,37 @@ void UCustomizableInstancePrivate::BuildMaterials(const TSharedRef<FUpdateContex
 					
 					if (!MaterialInstance && MutableMaterialPlaceholder.GetParams().Num() != 0)
 					{
+#if WITH_EDITOR
+						// Remove the MI_ or M_ prefixes from the material string so we use it as the name of the MID
+						FString MIDName = MaterialTemplate->GetName();
+						{
+							const FString MaterialPrefix = TEXT("M_");						// Material
+							const FString MaterialInstancePrefix = TEXT("MI_");				// Material Instance
+							const FString MaterialInstanceConstantPrefix = TEXT("MIC_");	// Material Instance Constant
+							
+							if (MIDName.Find(MaterialInstancePrefix, ESearchCase::CaseSensitive) == 0)
+							{
+								MIDName = MIDName.RightChop(MaterialInstancePrefix.Len());
+							}
+							else if (MIDName.Find(MaterialPrefix, ESearchCase::CaseSensitive) == 0)
+							{
+								MIDName = MIDName.RightChop(MaterialPrefix.Len());
+							}
+							else if (MIDName.Find(MaterialInstanceConstantPrefix, ESearchCase::CaseSensitive) == 0)
+							{
+								MIDName = MIDName.RightChop(MaterialInstanceConstantPrefix.Len());
+							}
+
+							const uint32 MaterialPlaceHolderHash = GetTypeHash(MutableMaterialPlaceholder);
+							MIDName = FString::Printf(TEXT("%s%s_%u"),TEXT("MID_"),*MIDName, MaterialPlaceHolderHash);
+							MIDName = MakeUniqueObjectName(GetTransientPackage(), UMaterialInstanceDynamic::StaticClass(), *MIDName).ToString();
+						}
+						
+						MaterialInstance = UMaterialInstanceDynamic::Create(MaterialTemplate, GetTransientPackage(), FName(MIDName));
+#else
 						MaterialInstance = UMaterialInstanceDynamic::Create(MaterialTemplate, GetTransientPackage());
+#endif
+						
 						Material.MaterialInterface = MaterialInstance;
 					}
 
@@ -6750,7 +6498,9 @@ void UCustomizableInstancePrivate::BuildMaterials(const TSharedRef<FUpdateContex
 								{
 									FLinearColor Color = Param.Vector;
 
-									if (FVector4f(Color) == mu::DefaultMutableColorValue)
+									// HACK: We encode an invalid value (Nan) for table option "None.
+									// Decoding "None" color parameters that use the material color
+									if (FMath::IsNaN(Color.R))
 									{
 										FMaterialParameterInfo ParameterInfo(Param.ParamName);
 										MaterialTemplate->GetVectorParameterValue(ParameterInfo, Color);
@@ -6807,34 +6557,41 @@ void UCustomizableInstancePrivate::BuildMaterials(const TSharedRef<FUpdateContex
 
 				// Assign the material to the slot, and add it to the  OverrideMaterials
 				MaterialSlot.MaterialInterface = MaterialInterface;
-				ComponentsData[ObjectComponentIndex].OverrideMaterials.Add(MaterialInterface);
+				if (ComponentData)
+				{
+					ComponentData->OverrideMaterials.Add(MaterialInterface);
+				}
 			}
 		}
 
-		if(!bUseOverrideMaterialsOnly)
+		if (!bUseOverrideMaterialsOnly)
 		{
-			// Copy data from the FirstGeneratedLOD into the LODs below.
-			for (int32 LODIndex = OperationData->FirstLODAvailable; LODIndex < FirstGeneratedLOD; ++LODIndex)
+			// Mutable hacky LOD Streaming
+			if (!OperationData->bStreamMeshLODs)
 			{
-				SkeletalMesh->GetLODInfo(LODIndex)->LODMaterialMap = SkeletalMesh->GetLODInfo(FirstGeneratedLOD)->LODMaterialMap;
-
-				TIndirectArray<FSkeletalMeshLODRenderData>& LODRenderData = SkeletalMesh->GetResourceForRendering()->LODRenderData;
-
-				const int32 NumRenderSections = LODRenderData[LODIndex].RenderSections.Num();
-				check(NumRenderSections == LODRenderData[FirstGeneratedLOD].RenderSections.Num());
-
-				if (NumRenderSections == LODRenderData[FirstGeneratedLOD].RenderSections.Num())
+				// Copy data from the FirstLODAvailable into the LODs below.
+				for (int32 LODIndex = OperationData->FirstLODAvailable[ComponentName]; LODIndex < FirstLOD; ++LODIndex)
 				{
-					for (int32 RenderSectionIndex = 0; RenderSectionIndex < NumRenderSections; ++RenderSectionIndex)
+					SkeletalMesh->GetLODInfo(LODIndex)->LODMaterialMap = SkeletalMesh->GetLODInfo(FirstLOD)->LODMaterialMap;
+
+					TIndirectArray<FSkeletalMeshLODRenderData>& LODRenderData = SkeletalMesh->GetResourceForRendering()->LODRenderData;
+
+					const int32 NumRenderSections = LODRenderData[LODIndex].RenderSections.Num();
+					check(NumRenderSections == LODRenderData[FirstLOD].RenderSections.Num());
+
+					if (NumRenderSections == LODRenderData[FirstLOD].RenderSections.Num())
 					{
-						const int32 MaterialIndex = LODRenderData[FirstGeneratedLOD].RenderSections[RenderSectionIndex].MaterialIndex;
-						LODRenderData[LODIndex].RenderSections[RenderSectionIndex].MaterialIndex = MaterialIndex;
+						for (int32 RenderSectionIndex = 0; RenderSectionIndex < NumRenderSections; ++RenderSectionIndex)
+						{
+							const int32 MaterialIndex = LODRenderData[FirstLOD].RenderSections[RenderSectionIndex].MaterialIndex;
+							LODRenderData[LODIndex].RenderSections[RenderSectionIndex].MaterialIndex = MaterialIndex;
+						}
 					}
 				}
 			}
 
 			// Force recreate render state after replacing the materials to avoid a crash in the render pipeline if the old materials are GCed while in use.
-			RecreateRenderStateOnInstanceComponent[InstanceComponentIndex] = SkeletalMesh->GetResourceForRendering()->IsInitialized() && SkeletalMesh->GetMaterials() != Materials;
+			RecreateRenderStateOnInstanceComponent[InstanceComponentIndex] |= SkeletalMesh->GetResourceForRendering()->IsInitialized() && SkeletalMesh->GetMaterials() != Materials;
 
 			SkeletalMesh->SetMaterials(Materials);
 
@@ -6874,12 +6631,12 @@ void UCustomizableInstancePrivate::BuildMaterials(const TSharedRef<FUpdateContex
 #endif
 
 			const FName& ComponentName = CustomizableObjectInstanceUsage->GetComponentName();
-			const int32 ObjectComponentIndex = OperationData->Instance->GetCustomizableObject()->GetPrivate()->GetModelResources().ComponentNames.IndexOfByKey(ComponentName);
+			const int32 ObjectComponentIndex = ModelResources.ComponentNamesPerObjectComponent.IndexOfByKey(ComponentName);
 			
 			int32 InstanceComponentIndex = -1;
 			for (int32 CurrentInstanceIndex=0; CurrentInstanceIndex<OperationData->InstanceUpdateData.Components.Num(); ++CurrentInstanceIndex)
 			{
-				if (OperationData->InstanceUpdateData.Components[CurrentInstanceIndex].Id == ObjectComponentIndex)
+				if (OperationData->InstanceUpdateData.Components[CurrentInstanceIndex].Id.GetValue() == ObjectComponentIndex)
 				{
 					InstanceComponentIndex = CurrentInstanceIndex;
 					break;
@@ -7008,33 +6765,11 @@ int32 UCustomizableObjectInstance::GetNumComponents() const
 }
 
 
-int32 UCustomizableObjectInstance::GetMinLODToLoad() const
-{
-	return Descriptor.MinLOD;	
-}
-
-
-int32 UCustomizableObjectInstance::GetCurrentMinLOD() const
-{
-	return GetPrivate()->CommittedDescriptor.GetMinLod();
-}
-
-
-#if !UE_BUILD_SHIPPING
-static bool bIgnoreMinLOD = false;
-FAutoConsoleVariableRef CVarMutableIgnoreMinMaxLOD(
-	TEXT("Mutable.IgnoreMinMaxLOD"),
-	bIgnoreMinLOD,
-	TEXT("The limits on the number of LODs to generate will be ignored."));
-#endif
-
-
-void UCustomizableObjectInstance::SetRequestedLODs(int32 InMinLOD, int32 , const TArray<uint16>& InRequestedLODsPerComponent, 
-	                                               FMutableInstanceUpdateMap& InOutRequestedUpdates)
+void UCustomizableObjectInstance::SetRequestedLODs(const TMap<FName, uint8>& InMinLODs, const TMap<FName, uint8>& InFirstRequestedLOD, FMutableInstanceUpdateMap& InOutRequestedUpdates)
 {
 	check(PrivateData);
-
-	if (!CanUpdateInstance())
+	
+	if (!GetPrivate()->CanUpdateInstance())
 	{
 		return;
 	}
@@ -7051,6 +6786,11 @@ void UCustomizableObjectInstance::SetRequestedLODs(int32 InMinLOD, int32 , const
 		return;
 	}
 
+	if (IsStreamingEnabled(*CustomizableObject))
+	{
+		return;
+	}
+
 	if (CVarPreserveUserLODsOnFirstGeneration.GetValueOnGameThread() &&
 		CustomizableObject->bPreserveUserLODsOnFirstGeneration &&
 		GetPrivate()->SkeletalMeshStatus != ESkeletalMeshStatus::Success)
@@ -7058,79 +6798,93 @@ void UCustomizableObjectInstance::SetRequestedLODs(int32 InMinLOD, int32 , const
 		return;
 	}
 	
-#if !UE_BUILD_SHIPPING
-	// Ignore Min LOD limits. Mainly used for debug
-	if (bIgnoreMinLOD)
-	{
-		InMinLOD = 0;
-	}
-#endif
-
 	FMutableUpdateCandidate MutableUpdateCandidate(this);
 
 	// Clamp Min LOD
-	const int32 MinLODIdx = CustomizableObject->GetPrivate()->GetMinLODIndex();
-	const int32 MaxLODIdx = PrivateData->NumLODsAvailable - 1;
-	InMinLOD = FMath::Clamp(InMinLOD, MinLODIdx, MaxLODIdx);
-
-	const bool bMinLODChanged = Descriptor.MinLOD != InMinLOD;
-
-	PrivateData->SetCOInstanceFlags(InMinLOD > GetCurrentMinLOD() ? PendingLODsDowngrade : ECONone);
-
-	// Save the new LODs
-	MutableUpdateCandidate.MinLOD = InMinLOD;
-	MutableUpdateCandidate.RequestedLODLevels = Descriptor.GetRequestedLODLevels();
-
-	bool bUpdateRequestedLODs = false;
-	if (UCustomizableObjectSystem::GetInstance()->IsOnlyGenerateRequestedLODsEnabled())
+	const UModelResources* ModelResources = CustomizableObject->GetPrivate()->GetModelResources();
+	if (!ModelResources)
 	{
-		const uint16 FirstNonStreamedLODIndex = FMath::Clamp(PrivateData->FirstResidentLOD, 0, MaxLODIdx);
-
-		const int32 ComponentCount = GetNumComponents();
-		if (ComponentCount != MutableUpdateCandidate.RequestedLODLevels.Num())
-		{
-			MutableUpdateCandidate.RequestedLODLevels.Init(FirstNonStreamedLODIndex, ComponentCount);
-		}
-
-		const TArray<uint16>& GeneratedLODsPerComponent = GetPrivate()->CommittedDescriptorHash.RequestedLODsPerComponent;
-
-		const bool bIgnoreGeneratedLODs = GeneratedLODsPerComponent.Num() != ComponentCount;
-
-		if (bMinLODChanged || bIgnoreGeneratedLODs || Descriptor.GetRequestedLODLevels() != InRequestedLODsPerComponent)
-		{
-			check(InRequestedLODsPerComponent.Num() == ComponentCount);
-
-			bUpdateRequestedLODs = bIgnoreGeneratedLODs;
-			for (int32 ComponentIndex = 0; ComponentIndex < ComponentCount; ++ComponentIndex)
-			{
-				uint16 PredictedLOD = FMath::Min(InRequestedLODsPerComponent[ComponentIndex], FirstNonStreamedLODIndex);
-
-				if (!bIgnoreGeneratedLODs)
-				{
-					PredictedLOD = FMath::Min(PredictedLOD, GeneratedLODsPerComponent[ComponentIndex]);
-				}
-
-				bUpdateRequestedLODs |= (PredictedLOD != MutableUpdateCandidate.RequestedLODLevels[ComponentIndex]);
-
-				// Save new RequestedLODs
-				MutableUpdateCandidate.RequestedLODLevels[ComponentIndex] = PredictedLOD;
-			}
-		}
+		return;
 	}
 
-	if (bMinLODChanged || bUpdateRequestedLODs)
+	bool bMinLODChanged = false;
+	
+	// Save the new LODs
+	MutableUpdateCandidate.MinLOD = InMinLODs;
+	MutableUpdateCandidate.FirstRequestedLOD = Descriptor.GetFirstRequestedLOD();
+	
+	const TMap<FName, uint8>& FirstRequestedLOD = GetPrivate()->CommittedDescriptorHash.FirstRequestedLOD;
+	
+	for (const FName& ComponentName : ModelResources->ComponentNamesPerObjectComponent)
+	{	
+		uint8& InMinLOD = MutableUpdateCandidate.MinLOD.FindOrAdd(ComponentName);
+		if (const uint8* Result = InMinLODs.Find(ComponentName))
+		{
+			InMinLOD = *Result;
+		}
+
+		const uint8 MinLODIdx = CustomizableObject->GetPrivate()->GetMinLODIndex(ComponentName);
+		MutableUpdateCandidate.QualitySettingMinLODs.Add(ComponentName, MinLODIdx);
+
+		int32 MaxLODIdx = 0;
+		if (const uint8* Found = ModelResources->NumLODsAvailable.Find(ComponentName))
+		{
+			MaxLODIdx = *Found - 1;
+		}
+
+		InMinLOD = FMath::Clamp(InMinLOD, MinLODIdx, MaxLODIdx);
+
+		uint8 DescriptorMinLOD = 0;
+		if (const uint8* Result = Descriptor.MinLOD.Find(ComponentName))
+		{
+			DescriptorMinLOD = *Result;
+		}
+
+		bMinLODChanged |= DescriptorMinLOD != InMinLOD;
+
+		if (UCustomizableObjectSystem::GetInstance()->IsOnlyGenerateRequestedLODsEnabled())
+		{
+			uint8 CurrentMinLOD = 0;
+			if (const uint8* Result = GetPrivate()->CommittedDescriptor.MinLOD.Find(ComponentName))
+			{
+				CurrentMinLOD = *Result;
+			}
+
+			PrivateData->SetCOInstanceFlags(InMinLOD > CurrentMinLOD ? PendingLODsDowngrade : ECONone);
+
+			uint8 FirstNonStreamedLODIndex = 0;
+			if (const uint8* Found = ModelResources->NumLODsToStream.Find(ComponentName))
+			{
+				FirstNonStreamedLODIndex = *Found;
+			}
+
+			MutableUpdateCandidate.FirstRequestedLOD.Add(ComponentName, FirstNonStreamedLODIndex);
+
+			uint8 PredictedLOD = FirstNonStreamedLODIndex;
+			if (const uint8* Result = InFirstRequestedLOD.Find(ComponentName))
+			{
+				PredictedLOD = FMath::Min(*Result, PredictedLOD);
+			}
+
+			if (const uint8* Result = FirstRequestedLOD.Find(ComponentName))
+			{
+				PredictedLOD = FMath::Min(*Result, PredictedLOD);
+			}
+
+			PredictedLOD = FMath::Clamp(PredictedLOD, MinLODIdx, MaxLODIdx);
+
+			// Save new RequestedLODs
+			MutableUpdateCandidate.FirstRequestedLOD[ComponentName] = PredictedLOD;
+		}
+	}
+	
+	if (bMinLODChanged || FirstRequestedLOD != MutableUpdateCandidate.FirstRequestedLOD)
 	{
 		// TODO: Remove this flag as it will become redundant with the new InOutRequestedUpdates system
 		PrivateData->SetCOInstanceFlags(PendingLODsUpdate);
 
 		InOutRequestedUpdates.Add(this, MutableUpdateCandidate);
 	}
-}
-
-
-const TArray<uint16>& UCustomizableObjectInstance::GetRequestedLODsPerComponent() const
-{
-	return Descriptor.RequestedLODLevels;
 }
 
 
@@ -7182,13 +6936,32 @@ bool UCustomizableObjectInstance::HasAnyParameters() const
 }
 
 
-TSubclassOf<UAnimInstance> UCustomizableObjectInstance::GetAnimBP(int32 ComponentIndex, const FName& SlotName) const
+TArray<FName> UCustomizableObjectInstance::GetComponentNames() const
 {
-	FCustomizableInstanceComponentData* ComponentData =	GetPrivate()->GetComponentData(ComponentIndex);
+	TArray<FName> GeneratedComponents;
+
+	// For now, the instances don't really hold a direct array of generated components FNames. 
+	// They can be identified with the ones having a valid SkeletalMesh in the SkeletalMeshes array, but this will 
+	// not longer work when we have components that don't have a SkeletalMesh, like grooms, or panel clothing. (TODO)
+	for ( const TPair<FName, TObjectPtr<USkeletalMesh>>& Entry : GetPrivate()->SkeletalMeshes )
+	{
+		if (Entry.Value)
+		{
+			GeneratedComponents.Add(Entry.Key);
+		}
+	}
+
+	return GeneratedComponents;
+}
+
+
+TSubclassOf<UAnimInstance> UCustomizableObjectInstance::GetAnimBP(FName ComponentName, const FName& SlotName) const
+{
+	FCustomizableInstanceComponentData* ComponentData =	GetPrivate()->GetComponentData(ComponentName);
 	
 	if (!ComponentData)
 	{
-		FString ErrorMsg = FString::Printf(TEXT("Tried to access an invalid component index [%d] in a Mutable Instance."), ComponentIndex);
+		FString ErrorMsg = FString::Printf(TEXT("Tried to access an invalid component index [%s] in a Mutable Instance."), *ComponentName.ToString());
 		UE_LOG(LogMutable, Error, TEXT("%s"), *ErrorMsg);
 #if WITH_EDITOR
 		FMessageLogModule& MessageLogModule = FModuleManager::LoadModuleChecked<FMessageLogModule>("MessageLog");
@@ -7211,62 +6984,102 @@ const FGameplayTagContainer& UCustomizableObjectInstance::GetAnimationGameplayTa
 	return GetPrivate()->AnimBPGameplayTags;
 }
 
-void UCustomizableObjectInstance::ForEachAnimInstance(int32 ComponentIndex, FEachComponentAnimInstanceClassDelegate Delegate) const
+namespace MutablePrivate
 {
-	// allow us to log out both bad states with one pass
-	bool bAnyErrors = false;
-
-	if (!Delegate.IsBound())
+	template<typename DELEGATE>
+	void InternalForEachAnimInstance(UCustomizableInstancePrivate* Private, FName ComponentName, DELEGATE Delegate)
 	{
-		FString ErrorMsg = FString::Printf(TEXT("Attempting to iterate over AnimInstances with an unbound delegate - does nothing!"), ComponentIndex);
-		UE_LOG(LogMutable, Warning, TEXT("%s"), *ErrorMsg);
-#if WITH_EDITOR
-		FMessageLogModule& MessageLogModule = FModuleManager::LoadModuleChecked<FMessageLogModule>("MessageLog");
-		MessageLogModule.RegisterLogListing(FName("Mutable"), FText::FromString(FString("Mutable")));
-		FMessageLog MessageLog("Mutable");
+		// allow us to log out both bad states with one pass
+		bool bAnyErrors = false;
 
-		MessageLog.Notify(FText::FromString(ErrorMsg), EMessageSeverity::Warning, true);
-#endif
-		bAnyErrors = true;
-	}
-
-	const FCustomizableInstanceComponentData* ComponentData =	GetPrivate()->GetComponentData(ComponentIndex);
-	
-	if (!ComponentData)
-	{
-		FString ErrorMsg = FString::Printf(TEXT("Tried to access an invalid component index [%d] in a Mutable Instance."), ComponentIndex);
-		UE_LOG(LogMutable, Error, TEXT("%s"), *ErrorMsg);
-#if WITH_EDITOR
-		FMessageLogModule& MessageLogModule = FModuleManager::LoadModuleChecked<FMessageLogModule>("MessageLog");
-		MessageLogModule.RegisterLogListing(FName("Mutable"), FText::FromString(FString("Mutable")));
-		FMessageLog MessageLog("Mutable");
-
-		MessageLog.Notify(FText::FromString(ErrorMsg), EMessageSeverity::Error, true);
-#endif
-
-		bAnyErrors = true;
-	}
-
-	if (bAnyErrors)
-	{
-		return;
-	}
-
-	for (const TPair<FName, TSoftClassPtr<UAnimInstance>>& MapElem : ComponentData->AnimSlotToBP)
-	{
-		const FName& Index = MapElem.Key;
-		const TSoftClassPtr<UAnimInstance>& AnimBP = MapElem.Value;
-
-		// if this _can_ resolve to a real AnimBP
-		if (!AnimBP.IsNull())
+		if (!Delegate.IsBound())
 		{
-			// force a load right now - we don't know whether we would have loaded already - this could be called in editor
-			const TSubclassOf<UAnimInstance> LiveAnimBP = AnimBP.LoadSynchronous();
-			if (LiveAnimBP)
+			FString ErrorMsg = FString::Printf(TEXT("Attempting to iterate over AnimInstances with an unbound delegate for component [%s]."), *ComponentName.ToString());
+			UE_LOG(LogMutable, Warning, TEXT("%s"), *ErrorMsg);
+#if WITH_EDITOR
+			FMessageLogModule& MessageLogModule = FModuleManager::LoadModuleChecked<FMessageLogModule>("MessageLog");
+			MessageLogModule.RegisterLogListing(FName("Mutable"), FText::FromString(FString("Mutable")));
+			FMessageLog MessageLog("Mutable");
+
+			MessageLog.Notify(FText::FromString(ErrorMsg), EMessageSeverity::Warning, true);
+#endif
+			bAnyErrors = true;
+		}
+
+		const FCustomizableInstanceComponentData* ComponentData = Private->GetComponentData(ComponentName);
+
+		if (!ComponentData)
+		{
+			FString ErrorMsg = FString::Printf(TEXT("Tried to access an invalid component [%s] in a Mutable Instance."), *ComponentName.ToString());
+			UE_LOG(LogMutable, Error, TEXT("%s"), *ErrorMsg);
+#if WITH_EDITOR
+			FMessageLogModule& MessageLogModule = FModuleManager::LoadModuleChecked<FMessageLogModule>("MessageLog");
+			MessageLogModule.RegisterLogListing(FName("Mutable"), FText::FromString(FString("Mutable")));
+			FMessageLog MessageLog("Mutable");
+
+			MessageLog.Notify(FText::FromString(ErrorMsg), EMessageSeverity::Error, true);
+#endif
+
+			bAnyErrors = true;
+		}
+
+		if (bAnyErrors)
+		{
+			return;
+		}
+
+		for (const TPair<FName, TSoftClassPtr<UAnimInstance>>& MapElem : ComponentData->AnimSlotToBP)
+		{
+			const FName& Index = MapElem.Key;
+			const TSoftClassPtr<UAnimInstance>& AnimBP = MapElem.Value;
+
+			// if this _can_ resolve to a real AnimBP
+			if (!AnimBP.IsNull())
 			{
-				Delegate.Execute(Index, LiveAnimBP);
+				// force a load right now - we don't know whether we would have loaded already - this could be called in editor
+				const TSubclassOf<UAnimInstance> LiveAnimBP = MutablePrivate::LoadClass(AnimBP);
+				if (LiveAnimBP)
+				{
+					Delegate.Execute(Index, LiveAnimBP);
+				}
 			}
 		}
+	}
+
+}
+
+
+void UCustomizableObjectInstance::ForEachComponentAnimInstance(FName ComponentName, FEachComponentAnimInstanceClassDelegate Delegate) const
+{
+	MutablePrivate::InternalForEachAnimInstance<>(GetPrivate(), ComponentName, Delegate);
+}
+
+
+void UCustomizableObjectInstance::ForEachComponentAnimInstance(FName ComponentName, FEachComponentAnimInstanceClassNativeDelegate Delegate) const
+{
+	MutablePrivate::InternalForEachAnimInstance<>(GetPrivate(), ComponentName, Delegate);
+}
+
+// Deprecated
+void UCustomizableObjectInstance::ForEachAnimInstance(int32 ObjectComponentIndex, FEachComponentAnimInstanceClassDelegate Delegate) const
+{
+	UCustomizableObject* CO = GetCustomizableObject();
+	if (CO)
+	{
+		FName ComponentName = CO->GetPrivate()->GetComponentName(FCustomizableObjectComponentIndex(ObjectComponentIndex));
+		MutablePrivate::InternalForEachAnimInstance<>(GetPrivate(), ComponentName, Delegate);
+	}
+}
+
+
+// Deprecated
+void UCustomizableObjectInstance::ForEachAnimInstance(int32 ObjectComponentIndex, FEachComponentAnimInstanceClassNativeDelegate Delegate) const
+{
+	UCustomizableObject* CO = GetCustomizableObject();
+	if (CO)
+	{
+		FName ComponentName = CO->GetPrivate()->GetComponentName(FCustomizableObjectComponentIndex(ObjectComponentIndex));
+		MutablePrivate::InternalForEachAnimInstance<>(GetPrivate(), ComponentName, Delegate);
 	}
 }
 
@@ -7360,65 +7173,6 @@ const TArray<FAnimInstanceOverridePhysicsAsset>* UCustomizableInstancePrivate::G
 	return &Found->AnimInstancePropertyIndexAndPhysicsAssets;
 }
 
-void UCustomizableObjectInstance::ForEachAnimInstance(int32 ComponentIndex, FEachComponentAnimInstanceClassNativeDelegate Delegate) const
-{
-	// allow us to log out both bad states with one pass
-	bool bAnyErrors = false;
-
-	if (!Delegate.IsBound())
-	{
-		FString ErrorMsg = FString::Printf(TEXT("Attempting to iterate over AnimInstances with an unbound delegate - does nothing!"), ComponentIndex);
-		UE_LOG(LogMutable, Warning, TEXT("%s"), *ErrorMsg);
-#if WITH_EDITOR
-		FMessageLogModule& MessageLogModule = FModuleManager::LoadModuleChecked<FMessageLogModule>("MessageLog");
-		MessageLogModule.RegisterLogListing(FName("Mutable"), FText::FromString(FString("Mutable")));
-		FMessageLog MessageLog("Mutable");
-
-		MessageLog.Notify(FText::FromString(ErrorMsg), EMessageSeverity::Warning, true);
-#endif
-		bAnyErrors = true;
-	}
-
-	const FCustomizableInstanceComponentData* ComponentData =	GetPrivate()->GetComponentData(ComponentIndex);
-	
-	if (!ComponentData)
-	{
-		FString ErrorMsg = FString::Printf(TEXT("Tried to access an invalid component index [%d] in a Mutable Instance."), ComponentIndex);
-		UE_LOG(LogMutable, Error, TEXT("%s"), *ErrorMsg);
-#if WITH_EDITOR
-		FMessageLogModule& MessageLogModule = FModuleManager::LoadModuleChecked<FMessageLogModule>("MessageLog");
-		MessageLogModule.RegisterLogListing(FName("Mutable"), FText::FromString(FString("Mutable")));
-		FMessageLog MessageLog("Mutable");
-
-		MessageLog.Notify(FText::FromString(ErrorMsg), EMessageSeverity::Error, true);
-#endif
-
-		bAnyErrors = true;
-	}
-
-	if (bAnyErrors)
-	{
-		return;
-	}
-
-	for (const TPair<FName, TSoftClassPtr<UAnimInstance>>& MapElem : ComponentData->AnimSlotToBP)
-	{
-		const FName& Index = MapElem.Key;
-		const TSoftClassPtr<UAnimInstance>& AnimBP = MapElem.Value;
-
-		// if this _can_ resolve to a real AnimBP
-		if (!AnimBP.IsNull())
-		{
-			// force a load right now - we don't know whether we would have loaded already - this could be called in editor
-			const TSubclassOf<UAnimInstance> LiveAnimBP = AnimBP.LoadSynchronous();
-			if (LiveAnimBP)
-			{
-				Delegate.Execute(Index, LiveAnimBP);
-			}
-		}
-	}
-}
-
 
 FInstancedStruct UCustomizableObjectInstance::GetExtensionInstanceData(const UCustomizableObjectExtension* Extension) const
 {
@@ -7456,6 +7210,12 @@ TSet<UAssetUserData*> UCustomizableObjectInstance::GetMergedAssetUserData(int32 
 }
 
 
+bool UCustomizableObjectInstance::CanUpdateInstance() const
+{
+	return GetPrivate()->CanUpdateInstance();
+}
+
+
 #if WITH_EDITORONLY_DATA
 
 void CalculateBonesToRemove(const FSkeletalMeshLODRenderData& LODResource, const FReferenceSkeleton& RefSkeleton, TArray<FBoneReference>& OutBonesToRemove)
@@ -7486,6 +7246,29 @@ void UCustomizableInstancePrivate::RegenerateImportedModels()
 {
 	MUTABLE_CPUPROFILER_SCOPE(RegenerateImportedModels);
 
+	using UVsVectorType = typename TDecay<decltype(DeclVal<FSoftSkinVertex>().UVs[0])>::Type;
+	struct FMeshDataConvertJob
+	{
+		int32 NumIndices = 0;
+		int32 IndicesOffset = 0;
+		const FRawStaticIndexBuffer16or32Interface* IndexBuffer = nullptr;
+		uint32* DestIndexBuffer = nullptr;
+
+		int32 NumVertices = 0;
+		int32 VerticesOffset = 0;
+		const FStaticMeshVertexBuffers*	StaticVertexBuffers = nullptr;
+		const FSkinWeightVertexBuffer* SkinWeightVertexBuffer = nullptr;
+		FSoftSkinVertex* DestVertexBuffer = nullptr;
+	};
+	
+	constexpr int32 MaxJobCost = 1 << 18;
+	constexpr int32 MaxVerticesPerJob = FMath::Max<int32>(1, MaxJobCost / sizeof(FSoftSkinVertex));
+	constexpr int32 MaxIndicesPerJob =  FMath::Max<int32>(1, MaxJobCost / sizeof(int32));
+
+	TArray<FMeshDataConvertJob, TInlineAllocator<64>> Jobs;   
+	TArray<int32, TInlineAllocator<64>> JobRanges;
+	JobRanges.Add(0);
+	
 	for (const TTuple<FName, TObjectPtr<USkeletalMesh>>& Tuple : SkeletalMeshes)
 	{
 		USkeletalMesh* SkeletalMesh = Tuple.Get<1>();
@@ -7547,7 +7330,7 @@ void UCustomizableInstancePrivate::RegenerateImportedModels()
 		ImportedModel->SkeletalMeshModelGUID = FGuid::NewGuid();
 
 		ImportedModel->LODModels.Empty();
-
+	
 		int32 OriginalIndex = 0;
 		for (int32 LODIndex = 0; LODIndex < RenderData->LODRenderData.Num(); ++LODIndex)
 		{
@@ -7555,7 +7338,6 @@ void UCustomizableInstancePrivate::RegenerateImportedModels()
 			FSkeletalMeshLODModel& LODModel = ImportedModel->LODModels[LODIndex];
 
 			FSkeletalMeshLODRenderData& LODRenderData = RenderData->LODRenderData[LODIndex];
-			int32 CurrentSectionInitialVertex = 0;
 
 			LODModel.ActiveBoneIndices = LODRenderData.ActiveBoneIndices;
 			LODModel.NumTexCoords = LODRenderData.GetNumTexCoords();
@@ -7565,18 +7347,37 @@ void UCustomizableInstancePrivate::RegenerateImportedModels()
 			// Indices
 			if (LODRenderData.MultiSizeIndexContainer.IsIndexBufferValid())
 			{
-				const int32 NumIndices = LODRenderData.MultiSizeIndexContainer.GetIndexBuffer()->Num();
+				const FRawStaticIndexBuffer16or32Interface* IndexBuffer =
+						LODRenderData.MultiSizeIndexContainer.GetIndexBuffer();
+
+				const int32 NumIndices = IndexBuffer->Num();
 				LODModel.IndexBuffer.SetNum(NumIndices);
-				for (int32 Index = 0; Index < NumIndices; ++Index)
+
+				uint32* BaseDestIndexBuffer = LODModel.IndexBuffer.GetData();
+				
+				const int32 NumIndicesJobs = FMath::DivideAndRoundUp(NumIndices, MaxIndicesPerJob);
+
+				int32 CurrentJobIndex = Jobs.Num();
+				Jobs.SetNum(Jobs.Num() + NumIndicesJobs);
+		
+				for (int32 I = 0; I < NumIndicesJobs; ++I)
 				{
-					LODModel.IndexBuffer[Index] = LODRenderData.MultiSizeIndexContainer.GetIndexBuffer()->Get(Index);
+					FMeshDataConvertJob Job;
+					Job.NumIndices = FMath::Min(MaxIndicesPerJob, NumIndices - I*MaxIndicesPerJob); 
+					Job.IndexBuffer = IndexBuffer;
+					Job.IndicesOffset = I*MaxIndicesPerJob; 
+					Job.DestIndexBuffer = BaseDestIndexBuffer + I*MaxIndicesPerJob;
+
+					Jobs[I + CurrentJobIndex] = Job;  
 				}
 			}
 
 			LODModel.Sections.SetNum(LODRenderData.RenderSections.Num());
 
-			for (int SectionIndex = 0; SectionIndex < LODRenderData.RenderSections.Num(); ++SectionIndex)
+			for (int32 SectionIndex = 0; SectionIndex < LODRenderData.RenderSections.Num(); ++SectionIndex)
 			{
+				check(!LODRenderData.StaticVertexBuffers.StaticMeshVertexBuffer.GetUseHighPrecisionTangentBasis());
+				
 				const FSkelMeshRenderSection& RenderSection = LODRenderData.RenderSections[SectionIndex];
 				FSkelMeshSection& ImportedSection = ImportedModel->LODModels[LODIndex].Sections[SectionIndex];
 
@@ -7585,8 +7386,15 @@ void UCustomizableInstancePrivate::RegenerateImportedModels()
 
 				if (RenderSection.ClothMappingDataLODs.Num())
 				{
-					ImportedSection.ClothMappingDataLODs.SetNum(1);
-					ImportedSection.ClothMappingDataLODs[0] = RenderSection.ClothMappingDataLODs[0];
+					TArray<FMeshToMeshVertData>& ImportedClothMappingData = ImportedSection.ClothMappingDataLODs.AddDefaulted_GetRef();
+					
+					const int32 NumClothVerts = LODRenderData.ClothVertexBuffer.GetNumVertices();
+					ImportedClothMappingData.SetNumUninitialized(NumClothVerts);
+				
+					for (int32 ClothVertDataIndex = 0; ClothVertDataIndex < NumClothVerts; ++ClothVertDataIndex)
+					{
+						ImportedClothMappingData[ClothVertDataIndex] = LODRenderData.ClothVertexBuffer.MappingData(ClothVertDataIndex);
+					}
 				}
 
 				// Vertices
@@ -7595,57 +7403,29 @@ void UCustomizableInstancePrivate::RegenerateImportedModels()
 				ImportedSection.SoftVertices.AddUninitialized(RenderSection.NumVertices);
 				ImportedSection.bUse16BitBoneIndex = LODRenderData.DoesVertexBufferUse16BitBoneIndex();
 
-				TArray<FColor> VertexColors;
-				LODRenderData.StaticVertexBuffers.ColorVertexBuffer.GetVertexColors(VertexColors);
+				const int32 SectionNumVertices = RenderSection.NumVertices;
+				const int32 SectionBaseVertexIndex = RenderSection.BaseVertexIndex;
+				const FStaticMeshVertexBuffers*	StaticVertexBuffers = &LODRenderData.StaticVertexBuffers;
+				const FSkinWeightVertexBuffer* SkinWeightVertexBuffer = &LODRenderData.SkinWeightVertexBuffer;
 
-				for (uint32 i = 0; i < RenderSection.NumVertices; ++i)
+				FSoftSkinVertex* BaseSectionSoftVertex = ImportedSection.SoftVertices.GetData();
+
+				int32 NumSectionJobs = FMath::DivideAndRoundUp<int32>(RenderSection.NumVertices, MaxVerticesPerJob);
+
+				int32 FirstSectionJobIndex = Jobs.Num();
+				Jobs.SetNum(Jobs.Num() + NumSectionJobs);
+
+				for (int32 I = 0; I < NumSectionJobs; ++I)
 				{
-					const FPositionVertex* PosPtr = static_cast<const FPositionVertex*>(LODRenderData.StaticVertexBuffers.PositionVertexBuffer.GetVertexData());
-					PosPtr += (CurrentSectionInitialVertex + i);
+					FMeshDataConvertJob Job;
+					Job.NumVertices = FMath::Min(MaxVerticesPerJob, SectionNumVertices - I*MaxVerticesPerJob); 
+					Job.StaticVertexBuffers = StaticVertexBuffers;
+					Job.SkinWeightVertexBuffer = SkinWeightVertexBuffer;
+					Job.VerticesOffset = SectionBaseVertexIndex + I*MaxVerticesPerJob; 
+					Job.DestVertexBuffer = BaseSectionSoftVertex + I*MaxVerticesPerJob;
 
-					check(!LODRenderData.StaticVertexBuffers.StaticMeshVertexBuffer.GetUseHighPrecisionTangentBasis());
-					const FPackedNormal* TangentPtr = static_cast<const FPackedNormal*>(LODRenderData.StaticVertexBuffers.StaticMeshVertexBuffer.GetTangentData());
-					TangentPtr += ((CurrentSectionInitialVertex + i) * 2);
-
-					check(LODRenderData.StaticVertexBuffers.StaticMeshVertexBuffer.GetUseFullPrecisionUVs());
-
-					using UVsVectorType = typename TDecay<decltype(DeclVal<FSoftSkinVertex>().UVs[0])>::Type;
-
-					const UVsVectorType* TexCoordPosPtr = static_cast<const UVsVectorType*>(LODRenderData.StaticVertexBuffers.StaticMeshVertexBuffer.GetTexCoordData());
-					const uint32 NumTexCoords = LODRenderData.StaticVertexBuffers.StaticMeshVertexBuffer.GetNumTexCoords();
-					TexCoordPosPtr += ((CurrentSectionInitialVertex + i) * NumTexCoords);
-
-					FSoftSkinVertex& Vertex = ImportedSection.SoftVertices[i];
-					for (int32 j = 0; j < RenderSection.MaxBoneInfluences; ++j)
-					{
-						Vertex.InfluenceBones[j] = LODRenderData.SkinWeightVertexBuffer.GetBoneIndex(CurrentSectionInitialVertex + i, j);
-						Vertex.InfluenceWeights[j] = LODRenderData.SkinWeightVertexBuffer.GetBoneWeight(CurrentSectionInitialVertex + i, j);
-					}
-
-					for (int32 j = RenderSection.MaxBoneInfluences; j < MAX_TOTAL_INFLUENCES; ++j)
-					{
-						Vertex.InfluenceBones[j] = 0;
-						Vertex.InfluenceWeights[j] = 0;
-					}
-
-					Vertex.Color = VertexColors.IsValidIndex(i) ?
-						VertexColors[i] :
-						FColor::White;
-
-					Vertex.Position = PosPtr->Position;
-
-					Vertex.TangentX = TangentPtr[0].ToFVector3f();
-					Vertex.TangentZ = TangentPtr[1].ToFVector3f();
-					float TangentSign = TangentPtr[1].Vector.W < 0 ? -1.f : 1.f;
-					Vertex.TangentY = FVector3f::CrossProduct(Vertex.TangentZ, Vertex.TangentX) * TangentSign;
-
-					Vertex.UVs[0] = TexCoordPosPtr[0];
-					Vertex.UVs[1] = NumTexCoords > 1 ? TexCoordPosPtr[1] : UVsVectorType::ZeroVector;
-					Vertex.UVs[2] = NumTexCoords > 2 ? TexCoordPosPtr[2] : UVsVectorType::ZeroVector;
-					Vertex.UVs[3] = NumTexCoords > 3 ? TexCoordPosPtr[3] : UVsVectorType::ZeroVector;
+					Jobs[I + FirstSectionJobIndex] = Job;  
 				}
-
-				CurrentSectionInitialVertex += RenderSection.NumVertices;
 
 				// Triangles
 				ImportedSection.NumTriangles = RenderSection.NumTriangles;
@@ -7702,6 +7482,138 @@ void UCustomizableInstancePrivate::RegenerateImportedModels()
 				LODModel.BuildStringID = LODModel.GetLODModelDeriveDataKey();
 			}
 		}
+
+		// Try to bundle Jobs so all cost roughly the same. Large Jobs are already split so they cost about MaxJobCost.
+		// It uses a gready approach and assumes in general Jobs are sorted by cost.
+		const int32 NumJobs = Jobs.Num();
+		for (int32 JobIndex = 0; JobIndex < NumJobs;)
+		{
+			int32 RangeJobCost = 0;
+			for (; JobIndex < NumJobs;)
+			{
+				int32 CurrentJobCost = Jobs[JobIndex].NumVertices*sizeof(FSoftSkinVertex) + Jobs[JobIndex].NumIndices*sizeof(int32);
+
+				RangeJobCost += CurrentJobCost;
+				if (RangeJobCost >= MaxJobCost)
+				{
+					// Go to the next Job if the current job alone cost is larger than MaxJobCost
+					// and no other job has been processed for the range.
+					JobIndex += static_cast<int32>(CurrentJobCost == RangeJobCost);
+					break;
+				}
+
+				++JobIndex;
+			}
+
+			JobRanges.Add(JobIndex);
+		}
+	}
+
+	{
+		MUTABLE_CPUPROFILER_SCOPE(DoImportedModelMeshDataConversion)
+
+		ParallelFor(JobRanges.Num() - 1, [&JobRanges, &Jobs](int32 JobId)
+		{
+			int32 JobRangeBegin = JobRanges[JobId];
+			int32 JobRangeEnd = JobRanges[JobId + 1];
+			for (int32 J = JobRangeBegin; J < JobRangeEnd; ++J)
+			{
+				FMeshDataConvertJob Job = Jobs[J];
+		
+				if (Job.NumIndices > 0)
+				{
+					MUTABLE_CPUPROFILER_SCOPE(DoImportedModelMeshDataConversion_Indices)
+
+					for (int32 Index = 0; Index < Job.NumIndices; ++Index)
+					{
+						Job.DestIndexBuffer[Index] = Job.IndexBuffer->Get(Job.IndicesOffset + Index);
+					}
+				}
+
+				if (Job.NumVertices > 0)
+				{
+					MUTABLE_CPUPROFILER_SCOPE(DoImportedModelMeshDataConversion_Vertices)
+
+					check(Job.StaticVertexBuffers);
+					check(Job.SkinWeightVertexBuffer);
+					check(Job.DestVertexBuffer);
+
+					const FPositionVertex* PositionBuffer = 
+							static_cast<const FPositionVertex*>(Job.StaticVertexBuffers->PositionVertexBuffer.GetVertexData()) + Job.VerticesOffset;
+
+					const FPackedNormal* TangentBuffer = 
+							static_cast<const FPackedNormal*>(Job.StaticVertexBuffers->StaticMeshVertexBuffer.GetTangentData()) + Job.VerticesOffset*2;
+
+					const int32 NumTexCoords = Job.StaticVertexBuffers->StaticMeshVertexBuffer.GetNumTexCoords();
+					const int32 UVSize = Job.StaticVertexBuffers->StaticMeshVertexBuffer.GetUseFullPrecisionUVs() ? 2 * sizeof(float) : 2 * sizeof(FFloat16);
+					const uint8* TexCoordBuffer = 
+							static_cast<const uint8*>(Job.StaticVertexBuffers->StaticMeshVertexBuffer.GetTexCoordData()) + Job.VerticesOffset*NumTexCoords*UVSize;
+					
+					const FColor* ColorBuffer = 
+							static_cast<const FColor*>(Job.StaticVertexBuffers->ColorVertexBuffer.GetVertexData());
+			
+					const bool bHasColor = !!ColorBuffer;
+					ColorBuffer += Job.VerticesOffset;
+
+					const FSkinWeightVertexBuffer* SkinWeightBuffer = Job.SkinWeightVertexBuffer;
+
+					const int32 MaxBoneInfluences = Job.SkinWeightVertexBuffer->GetMaxBoneInfluences();
+
+					for (int32 JobVertexIndex = 0; JobVertexIndex < Job.NumVertices; ++JobVertexIndex)
+					{
+						FSoftSkinVertex* Vertex = Job.DestVertexBuffer + JobVertexIndex;
+						FMemory::Memzero(Vertex, sizeof(FSoftSkinVertex));
+
+						Vertex->Position = PositionBuffer[JobVertexIndex].Position;
+
+						const FPackedNormal* Tangent = TangentBuffer + JobVertexIndex*2;
+					
+						Vertex->TangentX = Tangent[0].ToFVector3f();
+						Vertex->TangentZ = Tangent[1].ToFVector3f();
+						float TangentSign = Tangent[1].Vector.W < 0 ? -1.0f : 1.0f;
+						Vertex->TangentY = FVector3f::CrossProduct(Vertex->TangentZ, Vertex->TangentX) * TangentSign;
+
+						const void* TexCoord = TexCoordBuffer + JobVertexIndex*NumTexCoords*UVSize;
+
+						// Switch based jumptable.
+						if (UVSize == 4)
+						{
+							const FFloat16* TypedSource = reinterpret_cast<const FFloat16*>(TexCoord);
+							switch (NumTexCoords)
+							{
+							case 4: Vertex->UVs[3] = { TypedSource[6], TypedSource[7] }; // Fall through
+							case 3: Vertex->UVs[2] = { TypedSource[4], TypedSource[5] }; // Fall through
+							case 2: Vertex->UVs[1] = { TypedSource[2], TypedSource[3] }; // Fall through
+							case 1: Vertex->UVs[0] = { TypedSource[0], TypedSource[1] }; // Fall through
+							default: break;
+							}
+						}
+						else
+						{
+							const FVector2f* TypedSource = reinterpret_cast<const FVector2f*>(TexCoord);
+							switch (NumTexCoords)
+							{
+							case 4: Vertex->UVs[3] = TypedSource[3]; // Fall through
+							case 3: Vertex->UVs[2] = TypedSource[2]; // Fall through
+							case 2: Vertex->UVs[1] = TypedSource[1]; // Fall through
+							case 1: Vertex->UVs[0] = TypedSource[0]; // Fall through
+							default: break;
+							}
+						}
+
+						Vertex->Color = bHasColor ? ColorBuffer[JobVertexIndex] : FColor::White;
+
+						const int32 SourceVertexIndex = (JobVertexIndex + Job.VerticesOffset);
+
+						for (int32 InfluenceIndex = 0; InfluenceIndex < MaxBoneInfluences; ++InfluenceIndex)
+						{
+							Vertex->InfluenceBones[InfluenceIndex] = SkinWeightBuffer->GetBoneIndex(SourceVertexIndex, InfluenceIndex);
+							Vertex->InfluenceWeights[InfluenceIndex] = SkinWeightBuffer->GetBoneWeight(SourceVertexIndex, InfluenceIndex);
+						}
+					}
+				}
+			}
+		});
 	}
 }
 

@@ -7,6 +7,8 @@
 #include "GeometryScript/GeometryScriptTypes.h"
 #include "MeshVoxelFunctions.generated.h"
 
+#define UE_API GEOMETRYSCRIPTINGCORE_API
+
 class UDynamicMesh;
 
 UENUM(BlueprintType)
@@ -21,7 +23,7 @@ enum class EGeometryScriptGridSizingMethod : uint8
  * Parameters for 3D grids, eg grids used for sampling, SDFs, voxelization, etc
  */
 USTRUCT(BlueprintType)
-struct GEOMETRYSCRIPTINGCORE_API FGeometryScript3DGridParameters
+struct FGeometryScript3DGridParameters
 {
 	GENERATED_BODY()
 public:
@@ -40,22 +42,31 @@ public:
 
 
 USTRUCT(BlueprintType)
-struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptSolidifyOptions
+struct FGeometryScriptSolidifyOptions
 {
 	GENERATED_BODY()
 public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Options)
 	FGeometryScript3DGridParameters GridParameters;
 
+	// If valid, will be used to define the region of space to operate on.
+	// Otherwise, standard bounds based on the input mesh will be computed.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Options)
+	FBox CustomBounds = FBox(EForceInit::ForceInit);
+
+	// Space with generalized winding number higher than this threshold is considered to be inside the input surface.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Options)
 	float WindingThreshold = 0.5;
 
+	// If the solid surface extends beyond the bounds provided, whether to close off the surface at that boundary or leave it open
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Options)
 	bool bSolidAtBoundaries = true;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Options)
+	// Amount to extend bounds, applied to both min and max extents. Only applied to default input-mesh-based bounds, *not* Custom Bounds.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Options, meta = (DisplayName = "Extend Mesh Bounds"))
 	float ExtendBounds = 1.0;
 
+	// Number of search steps to take when finding the marching cubes surface vertex positions.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Options)
 	int SurfaceSearchSteps = 3;
 
@@ -89,7 +100,7 @@ enum class EGeometryScriptMorphologicalOpType : uint8
 
 
 USTRUCT(BlueprintType)
-struct GEOMETRYSCRIPTINGCORE_API FGeometryScriptMorphologyOptions
+struct FGeometryScriptMorphologyOptions
 {
 	GENERATED_BODY()
 public:
@@ -102,6 +113,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Options)
 	FGeometryScript3DGridParameters MeshGridParameters;
 
+	// If valid, will be used to define the region of space to operate on.
+	// Otherwise, standard bounds based on the input mesh will be computed.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Options)
+	FBox CustomBounds = FBox(EForceInit::ForceInit);
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Options)
 	EGeometryScriptMorphologicalOpType Operation = EGeometryScriptMorphologicalOpType::Dilate;
 
@@ -113,8 +129,8 @@ public:
 
 
 
-UCLASS(meta = (ScriptName = "GeometryScript_MeshVoxelProcessing"))
-class GEOMETRYSCRIPTINGCORE_API UGeometryScriptLibrary_MeshVoxelFunctions : public UBlueprintFunctionLibrary
+UCLASS(MinimalAPI, meta = (ScriptName = "GeometryScript_MeshVoxelProcessing"))
+class UGeometryScriptLibrary_MeshVoxelFunctions : public UBlueprintFunctionLibrary
 {
 	GENERATED_BODY()
 public:
@@ -122,21 +138,23 @@ public:
 	/**
 	* Replaces the mesh with a voxelized-and-meshed approximation (VoxWrap operation).
 	*/
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Voxel", meta=(ScriptMethod))
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh*
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Voxel", meta = (ScriptMethod, Keywords = "Vox Wrap", DisplayName = "Apply Mesh Solidify (Voxel Wrap)"))
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh*
 	ApplyMeshSolidify(
 		UDynamicMesh* TargetMesh,
 		FGeometryScriptSolidifyOptions Options,
 		UGeometryScriptDebug* Debug = nullptr);
 	
 	/**
-	* Replaces the mesh with an SDF-based offset mesh approximation.
+	* Replaces the mesh with an SDF-based offset mesh approximation (VoxOffset operation).
 	*/
-	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Voxel", meta=(ScriptMethod))
-	static UPARAM(DisplayName = "Target Mesh") UDynamicMesh*
+	UFUNCTION(BlueprintCallable, Category = "GeometryScript|Voxel", meta=(ScriptMethod, Keywords="Vox Offset Dilate Contract", DisplayName = "Apply Mesh Morphology (Voxel Offset)"))
+	static UE_API UPARAM(DisplayName = "Target Mesh") UDynamicMesh*
 	ApplyMeshMorphology(
 		UDynamicMesh* TargetMesh,
 		FGeometryScriptMorphologyOptions Options,
 		UGeometryScriptDebug* Debug = nullptr);
 
 };
+
+#undef UE_API

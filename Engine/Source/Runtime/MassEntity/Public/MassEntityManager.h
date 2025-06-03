@@ -3,6 +3,7 @@
 #pragma once
 
 #include "UObject/GCObject.h"
+#include "Containers/StaticArray.h"
 #include "MassEntityTypes.h"
 #include "MassProcessingTypes.h"
 #include "MassEntityQuery.h"
@@ -15,7 +16,13 @@
 #include "MassRequirementAccessDetector.h"
 #include "Templates/FunctionFwd.h"
 #include "MassEntityManagerStorage.h"
+#include "MassArchetypeGroup.h"
 
+#if WITH_MASSENTITY_DEBUG
+#include "Misc/EnumClassFlags.h"
+#endif
+
+#define UE_API MASSENTITY_API
 
 struct FInstancedStruct;
 struct FMassEntityQuery;
@@ -27,12 +34,38 @@ class FOutputDevice;
 struct FMassDebugger;
 enum class EMassFragmentAccess : uint8;
 enum class EForkProcessRole : uint8;
-namespace UE::Mass::Private
+namespace UE::Mass
 {
-	struct FEntityStorageInitializer;
+	struct FEntityBuilder;
+	struct FTypeManager;
+	namespace Private
+	{
+		struct FEntityStorageInitializer;
+	}
+	namespace ObserverManager
+	{
+		struct FObserverLock;
+		struct FCreationContext;
+	}
 }
 
-#define MASS_CONCURRENT_RESERVE 1
+// use REQUESTED_MASS_CONCURRENT_RESERVE=0 in your project's Build.cs file to disable concurrent storage
+// NOTE that it will always be enabled in WITH_EDITOR since editor code requires it. 
+// @see WITH_MASS_CONCURRENT_RESERVE
+#ifndef REQUESTED_MASS_CONCURRENT_RESERVE
+#define REQUESTED_MASS_CONCURRENT_RESERVE 1
+#endif
+
+#define WITH_MASS_CONCURRENT_RESERVE (REQUESTED_MASS_CONCURRENT_RESERVE || WITH_EDITOR)
+
+namespace UE::Mass
+{
+#if WITH_MASS_CONCURRENT_RESERVE
+	using FStorageType = IEntityStorageInterface;
+#else
+	using FStorageType = FSingleThreadedEntityStorage;
+#endif //WITH_MASS_CONCURRENT_RESERVE
+}
 
 /** 
  * The type responsible for hosting Entities managing Archetypes.
@@ -48,7 +81,7 @@ namespace UE::Mass::Private
  * (as supplied by deriving from TSharedFromThis<FMassEntityManager>).
  * IMPORTANT: if you create your own FMassEntityManager instance remember to call Initialize() before using it.
  */
-struct MASSENTITY_API FMassEntityManager : public TSharedFromThis<FMassEntityManager>, public FGCObject
+struct FMassEntityManager : public TSharedFromThis<FMassEntityManager>, public FGCObject
 {
 	friend FMassEntityQuery;
 	friend FMassDebugger;
@@ -75,32 +108,32 @@ public:
 	};
 	using FStructInitializationCallback = TFunctionRef<void(void* Fragment, const UScriptStruct& FragmentType)>;
 
-	const static FMassEntityHandle InvalidEntity;
+	const UE_API static FMassEntityHandle InvalidEntity;
 
-	explicit FMassEntityManager(UObject* InOwner = nullptr);
+	UE_API explicit FMassEntityManager(UObject* InOwner = nullptr);
 	FMassEntityManager(const FMassEntityManager& Other) = delete;
-	virtual ~FMassEntityManager();
+	UE_API virtual ~FMassEntityManager();
 
 	// FGCObject interface
-	virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
+	UE_API virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
 	virtual FString GetReferencerName() const override
 	{
 		return TEXT("FMassEntityManager");
 	}
 	// End of FGCObject interface
-	void GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize);
+	UE_API void GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize);
 
 	// Default to use single threaded implementation
-	void Initialize();
-	void Initialize(const FMassEntityManagerStorageInitParams& InitializationParams);
-	void PostInitialize();
-	void Deinitialize();
+	UE_API void Initialize();
+	UE_API void Initialize(const FMassEntityManagerStorageInitParams& InitializationParams);
+	UE_API void PostInitialize();
+	UE_API void Deinitialize();
 
 	/** 
 	 * A special, relaxed but slower version of CreateArchetype functions that allows FragmentAngTagsList to contain 
 	 * both fragments and tags. 
 	 */
-	FMassArchetypeHandle CreateArchetype(TConstArrayView<const UScriptStruct*> FragmentsAndTagsList, const FMassArchetypeCreationParams& CreationParams = FMassArchetypeCreationParams());
+	UE_API FMassArchetypeHandle CreateArchetype(TConstArrayView<const UScriptStruct*> FragmentsAndTagsList, const FMassArchetypeCreationParams& CreationParams = FMassArchetypeCreationParams());
 
 	/**
 	 * A special, relaxed but slower version of CreateArchetype functions that allows FragmentAngTagsList to contain
@@ -110,7 +143,7 @@ public:
 	 * @param SourceArchetype The archetype where the composition will be copied from.
 	 * @param FragmentsAndTagsList The list of fragments and tags to add to the copied composition.
 	 */
-	FMassArchetypeHandle CreateArchetype(FMassArchetypeHandle SourceArchetype, TConstArrayView<const UScriptStruct*> FragmentsAndTagsList);
+	UE_API FMassArchetypeHandle CreateArchetype(FMassArchetypeHandle SourceArchetype, TConstArrayView<const UScriptStruct*> FragmentsAndTagsList);
 	
 	/**
 	 * A special, relaxed but slower version of CreateArchetype functions that allows FragmentAngTagsList to contain
@@ -121,7 +154,7 @@ public:
 	 * @param FragmentsAndTagsList The list of fragments and tags to add to the copied composition.
 	 * @param CreationParams Additional arguments used to create the new archetype.
 	 */
-	FMassArchetypeHandle CreateArchetype(FMassArchetypeHandle SourceArchetype, TConstArrayView<const UScriptStruct*> FragmentsAndTagsList, 
+	UE_API FMassArchetypeHandle CreateArchetype(FMassArchetypeHandle SourceArchetype, TConstArrayView<const UScriptStruct*> FragmentsAndTagsList, 
 		const FMassArchetypeCreationParams& CreationParams);
 
 	/**
@@ -131,7 +164,7 @@ public:
 	 * @param CreationParams Parameters used during archetype construction
 	 * @return a handle of a new archetype 
 	 */
-	FMassArchetypeHandle CreateArchetype(const FMassArchetypeCompositionDescriptor& Composition, const FMassArchetypeCreationParams& CreationParams = FMassArchetypeCreationParams());
+	UE_API FMassArchetypeHandle CreateArchetype(const FMassArchetypeCompositionDescriptor& Composition, const FMassArchetypeCreationParams& CreationParams = FMassArchetypeCreationParams());
 
 	/**
 	 *  Creates an archetype like SourceArchetype + InFragments.
@@ -143,7 +176,7 @@ public:
 	 *   types that SourceArchetype doesn't already have. If the caller cannot guarantee it use of AddFragment functions
 	 *   family is recommended.
 	 */
-	FMassArchetypeHandle CreateArchetype(const TSharedPtr<FMassArchetypeData>& SourceArchetype, const FMassFragmentBitSet& InFragments);
+	UE_API FMassArchetypeHandle CreateArchetype(const TSharedPtr<FMassArchetypeData>& SourceArchetype, const FMassFragmentBitSet& InFragments);
 	
 	/** 
 	 *  Creates an archetype like SourceArchetype + InFragments. 
@@ -156,7 +189,7 @@ public:
 	 *   types that SourceArchetype doesn't already have. If the caller cannot guarantee it use of AddFragment functions
 	 *   family is recommended.
 	 */
-	FMassArchetypeHandle CreateArchetype(const TSharedPtr<FMassArchetypeData>& SourceArchetype, const FMassFragmentBitSet& InFragments, 
+	UE_API FMassArchetypeHandle CreateArchetype(const TSharedPtr<FMassArchetypeData>& SourceArchetype, const FMassFragmentBitSet& InFragments, 
 		const FMassArchetypeCreationParams& CreationParams);
 
 	/** 
@@ -166,95 +199,80 @@ public:
 	 * @param SharedFragmentBitSet indicates which shared fragments we want the target archetype to have. If ArchetypeHandle 
 	 *	doesn't have these a new archetype will be created.
 	 */
-	FMassArchetypeHandle GetOrCreateSuitableArchetype(const FMassArchetypeHandle& ArchetypeHandle
+	UE_API FMassArchetypeHandle GetOrCreateSuitableArchetype(const FMassArchetypeHandle& ArchetypeHandle
 		, const FMassSharedFragmentBitSet& SharedFragmentBitSet
 		, const FMassConstSharedFragmentBitSet& ConstSharedFragmentBitSet
 		, const FMassArchetypeCreationParams& CreationParams = FMassArchetypeCreationParams());
 
-	/** Fetches the archetype for a given Entity. If Entity is not valid it will still return a handle, just with an invalid archetype */
-	FMassArchetypeHandle GetArchetypeForEntity(FMassEntityHandle Entity) const;
+	/** Fetches the archetype for a given EntityHandle. If EntityHandle is not valid it will still return a handle, just with an invalid archetype */
+	UE_API FMassArchetypeHandle GetArchetypeForEntity(FMassEntityHandle EntityHandle) const;
 	/**
-	 * Fetches the archetype for a given Entity. Note that it's callers responsibility the given Entity handle is valid.
+	 * Fetches the archetype for a given EntityHandle. Note that it's callers responsibility the given EntityHandle handle is valid.
 	 * If you can't ensure that call GetArchetypeForEntity.
 	 */
-	FMassArchetypeHandle GetArchetypeForEntityUnsafe(FMassEntityHandle Entity) const;
+	UE_API FMassArchetypeHandle GetArchetypeForEntityUnsafe(FMassEntityHandle EntityHandle) const;
+
+	/**
+	 * Searches through all known archetypes and matches them to the provided requirements. All archetypes that pass the requirement check are returned.
+	 * @param Requirements The set of fragments and tags that need to be on available in the request form on an archetype before it's added.
+	 * @param OutValidArchetypes Archetypes that pass the requirements test are added here.
+	 */
+	UE_API void GetMatchingArchetypes(const FMassFragmentRequirements& Requirements, TArray<FMassArchetypeHandle>& OutValidArchetypes) const;
 
 	/** Method to iterate on all the fragment types of an archetype */
-	static void ForEachArchetypeFragmentType(const FMassArchetypeHandle& ArchetypeHandle, TFunction< void(const UScriptStruct* /*FragmentType*/)> Function);
+	static UE_API void ForEachArchetypeFragmentType(const FMassArchetypeHandle& ArchetypeHandle, TFunction< void(const UScriptStruct* /*FragmentType*/)> Function);
 
 	/**
 	 * Go through all archetypes and compact entities
 	 * @param TimeAllowed to do entity compaction, once it reach that time it will stop and return
 	 */
-	void DoEntityCompaction(const double TimeAllowed);
+	UE_API void DoEntityCompaction(const double TimeAllowed);
 
 	/**
 	 * Creates fully built entity ready to be used by the subsystem
 	 * @param ArchetypeHandle you want this entity to be
 	 * @param SharedFragmentValues to be associated with the entity
 	 * @return FMassEntityHandle id of the newly created entity */
-	FMassEntityHandle CreateEntity(const FMassArchetypeHandle& ArchetypeHandle, const FMassArchetypeSharedFragmentValues& SharedFragmentValues = {});
+	UE_API FMassEntityHandle CreateEntity(const FMassArchetypeHandle& ArchetypeHandle, const FMassArchetypeSharedFragmentValues& SharedFragmentValues = {});
 
 	/**
 	 * Creates fully built entity ready to be used by the subsystem
 	 * @param FragmentInstanceList is the fragments to create the entity from and initialize values
 	 * @param SharedFragmentValues to be associated with the entity
 	 * @return FMassEntityHandle id of the newly created entity */
-	FMassEntityHandle CreateEntity(TConstArrayView<FInstancedStruct> FragmentInstanceList, const FMassArchetypeSharedFragmentValues& SharedFragmentValues = {}, const FMassArchetypeCreationParams& CreationParams = FMassArchetypeCreationParams());
+	UE_API FMassEntityHandle CreateEntity(TConstArrayView<FInstancedStruct> FragmentInstanceList, const FMassArchetypeSharedFragmentValues& SharedFragmentValues = {}, const FMassArchetypeCreationParams& CreationParams = FMassArchetypeCreationParams());
 
-	/**
-	 * A dedicated structure for ensuring the "on entities creation" observers get notified only once all other 
-	 * initialization operations are done and this creation context instance gets released. 
-	 */
-	struct MASSENTITY_API FEntityCreationContext
-	{
-	private:
-		FEntityCreationContext();
-		explicit FEntityCreationContext(FMassEntityManager& InManager, const TConstArrayView<FMassEntityHandle> InCreatedEntities = {});
-		FEntityCreationContext(FMassEntityManager& InManager, const TConstArrayView<FMassEntityHandle> InCreatedEntities, FMassArchetypeEntityCollection&& EntityCollection);
-		
-	public:
-		~FEntityCreationContext();
+	using FEntityCreationContext = UE::Mass::ObserverManager::FCreationContext;
 
-		/** Returns EntityCollections, reconstructing them if needed (empty or dirtied). */
-		TConstArrayView<FMassArchetypeEntityCollection> GetEntityCollections() const;
-		int32 GetSpawnedNum() const { return CreatedEntities.Num(); }
-		void MarkDirty();
-		FORCEINLINE bool IsDirty() const { return EntityCollections.IsEmpty() && (CreatedEntities.IsEmpty() == false); }
-		void AppendEntities(const TConstArrayView<FMassEntityHandle> EntitiesToAppend);
-		void AppendEntities(const TConstArrayView<FMassEntityHandle> EntitiesToAppend, FMassArchetypeEntityCollection&& EntityCollection);
-
-		/** Function for debugging/testing purposes. We don't expect users to ever call it, always get collections via GetEntityCollections */
-		bool DebugAreEntityCollectionsUpToDate() const { return EntityCollections.IsEmpty() == CreatedEntities.IsEmpty(); }
-
-		UE_DEPRECATED(5.5, "This constructor is now deprecated and defunct. Use one of the others instead.")
-		explicit FEntityCreationContext(const int32 InNumSpawned) : FEntityCreationContext() {}
-		UE_DEPRECATED(5.5, "This function is now deprecated since FEntityCreationContext can contain more than a single collection now. Use GetEntityCollections instead.")
-		const FMassArchetypeEntityCollection& GetEntityCollection() const;
-
-	private:
-		friend FMassEntityManager;
-		/** To be called in case of processor forking. */
-		void ForceUpdateCurrentThreadID();
-
-		/**
-		 * Identifies the thread where given FEntityCreationContext instance was created. All subsequent operations are 
-		 * expected to be run in the same thread.
-		 */
-		uint32 OwnerThreadId;
-		mutable TArray<FMassArchetypeEntityCollection> EntityCollections;
-		TArray<FMassEntityHandle> CreatedEntities;
-		FMassArchetypeEntityCollection::EDuplicatesHandling CollectionCreationDuplicatesHandling = FMassArchetypeEntityCollection::EDuplicatesHandling::NoDuplicates;
-		TSharedPtr<FMassEntityManager> Manager;
-	};
 	/**
 	 * The main use-case for this function is to create a blank FEntityCreationContext and hold on to it while creating 
 	 * a bunch of entities (with multiple calls to BatchCreate* and/or BatchBuild*) and modifying them (with mutating batched API)
 	 * while not causing multiple Observers to trigger. All the observers will be triggered at one go, once the FEntityCreationContext 
-	 * instance gets destroyed. 
-	 * @return ActiveCreationContext. If it's valid FEntityCreationContext instance will be created and assigned to ActiveCreationContext first.
+	 * instance gets destroyed.
+	 * 
+	 * !Important note: the "Creation Context" is a specialized wrapper for an "Observers Lock" (@see GetOrMakeObserversLock).
+	 * As long as the creation context is alive all the operations will be assumed to affect the newly created entities.
+	 * The consequence of that is operations performed on already existing entities won't be tracked, as long
+	 * as the creation context is alive.
+	 * Note that you can hold a FMassObserverManager::FObserverLock instance while the creation lock gets destroyed, the
+	 * observers lock is a lower-level concept than the creation context.
+	 * 
+	 * @return the existing (if valid) or a newly created creation context
 	 */
-	TSharedRef<FEntityCreationContext> GetOrMakeCreationContext();
+	UE_API TSharedRef<FEntityCreationContext> GetOrMakeCreationContext();
+
+	/**
+	 * Fetches the observers lock (as hosted by FMassObserverManager). If one is not currently active,
+	 * one will be created. While the lock is active all the observers notifications are suspended, and
+	 * will be sent out when FMassObserverManager::FObserverLock instance gets destroyed.
+	 * Locking observers needs to be used when entities are being configured with multiple operations,
+	 * and we want observers to be triggered only once all the operations are executed.
+	 *
+	 * Note that while the observers are locked we're unable to send "Remove" notifications, so once
+	 * the lock is released and the observers get notified, the data being removed won't be available anymore
+	 * (which is a difference in behavior as compared to removal notifications while the observers are not locked).
+	 */
+	TSharedRef<UE::Mass::ObserverManager::FObserverLock> GetOrMakeObserversLock();
 
 	/**
 	 * A version of CreateEntity that's creating a number of entities (Count) in one go
@@ -262,7 +280,7 @@ public:
 	 * @param SharedFragmentValues to be associated with the entities
 	 * @param ReservedEntities a list of reserved entities that have not yet been assigned to an archetype.
 	 * @return a creation context that will notify all the interested observers about newly created fragments once the context is released */
-	TSharedRef<FEntityCreationContext> BatchCreateReservedEntities(const FMassArchetypeHandle& ArchetypeHandle,
+	UE_API TSharedRef<FEntityCreationContext> BatchCreateReservedEntities(const FMassArchetypeHandle& ArchetypeHandle,
 		const FMassArchetypeSharedFragmentValues& SharedFragmentValues, TConstArrayView<FMassEntityHandle> ReservedEntities);
 	FORCEINLINE TSharedRef<FEntityCreationContext> BatchCreateReservedEntities(const FMassArchetypeHandle& ArchetypeHandle,
 		TConstArrayView<FMassEntityHandle> OutEntities)
@@ -276,7 +294,7 @@ public:
 	 * @param Count number of entities to create
 	 * @param InOutEntities the newly created entities are appended to given array, i.e. the pre-existing content of OutEntities won't be affected by the call
 	 * @return a creation context that will notify all the interested observers about newly created fragments once the context is released */
-	TSharedRef<FEntityCreationContext> BatchCreateEntities(const FMassArchetypeHandle& ArchetypeHandle, const FMassArchetypeSharedFragmentValues& SharedFragmentValues, const int32 Count, TArray<FMassEntityHandle>& InOutEntities);
+	UE_API TSharedRef<FEntityCreationContext> BatchCreateEntities(const FMassArchetypeHandle& ArchetypeHandle, const FMassArchetypeSharedFragmentValues& SharedFragmentValues, const int32 Count, TArray<FMassEntityHandle>& InOutEntities);
 	FORCEINLINE TSharedRef<FEntityCreationContext> BatchCreateEntities(const FMassArchetypeHandle& ArchetypeHandle, const int32 Count, TArray<FMassEntityHandle>& InOutEntities)
 	{
 		return BatchCreateEntities(ArchetypeHandle, FMassArchetypeSharedFragmentValues(), Count, InOutEntities);
@@ -284,34 +302,34 @@ public:
 
 	/**
 	 * Destroys a fully built entity, use ReleaseReservedEntity if entity was not yet built.
-	 * @param Entity to destroy */
-	void DestroyEntity(FMassEntityHandle Entity);
+	 * @param EntityHandle identifying the entity to destroy */
+	UE_API void DestroyEntity(FMassEntityHandle EntityHandle);
 
 	/**
 	 * Reserves an entity in the subsystem, the entity is still not ready to be used by the subsystem, need to call BuildEntity()
 	 * @return FMassEntityHandle id of the reserved entity */
-	FMassEntityHandle ReserveEntity();
+	UE_API FMassEntityHandle ReserveEntity();
 
 	/**
 	 * Builds an entity for it to be ready to be used by the subsystem
-	 * @param Entity to build which was retrieved with ReserveEntity() method
+	 * @param EntityHandle identifying the entity to build, which was retrieved with ReserveEntity() method
 	 * @param ArchetypeHandle you want this entity to be
 	 * @param SharedFragmentValues to be associated with the entity
 	 */
-	void BuildEntity(FMassEntityHandle Entity, const FMassArchetypeHandle& ArchetypeHandle, const FMassArchetypeSharedFragmentValues& SharedFragmentValues = {});
+	UE_API void BuildEntity(FMassEntityHandle EntityHandle, const FMassArchetypeHandle& ArchetypeHandle, const FMassArchetypeSharedFragmentValues& SharedFragmentValues = {});
 
 	/**
 	 * Builds an entity for it to be ready to be used by the subsystem
-	 * @param Entity to build which was retrieved with ReserveEntity() method
+	 * @param EntityHandle identifying the entity to build, which was retrieved with ReserveEntity() method
 	 * @param FragmentInstanceList is the fragments to create the entity from and initialize values
 	 * @param SharedFragmentValues to be associated with the entity
 	 */
-	void BuildEntity(FMassEntityHandle Entity, TConstArrayView<FInstancedStruct> FragmentInstanceList, const FMassArchetypeSharedFragmentValues& SharedFragmentValues = {});
+	UE_API void BuildEntity(FMassEntityHandle EntityHandle, TConstArrayView<FInstancedStruct> FragmentInstanceList, const FMassArchetypeSharedFragmentValues& SharedFragmentValues = {});
 
 	/*
-	 * Releases a previously reserved entity that was not yet built, otherwise call DestroyEntity
-	 * @param Entity to release */
-	void ReleaseReservedEntity(FMassEntityHandle Entity);
+	 * Releases a previously reserved entity handle that was not yet built, otherwise call DestroyEntity
+	 * @param EntityHandle to release */
+	UE_API void ReleaseReservedEntity(FMassEntityHandle EntityHandle);
 
 	/**
 	 * Destroys all the entities in the provided array of entities. The function will also gracefully handle entities
@@ -319,165 +337,233 @@ public:
 	 * @note the function doesn't handle duplicates in InEntities.
 	 * @param InEntities to destroy
 	 */
-	void BatchDestroyEntities(TConstArrayView<FMassEntityHandle> InEntities);
+	UE_API void BatchDestroyEntities(TConstArrayView<FMassEntityHandle> InEntities);
 
 	/**
 	 * Destroys all the entities provided via the Collection. The function will also gracefully handle entities
 	 * that have been reserved but not created yet.
 	 * @param Collection to destroy
 	 */
-	void BatchDestroyEntityChunks(const FMassArchetypeEntityCollection& Collection);
-	void BatchDestroyEntityChunks(TConstArrayView<FMassArchetypeEntityCollection> Collections);
+	UE_API void BatchDestroyEntityChunks(const FMassArchetypeEntityCollection& Collection);
+	UE_API void BatchDestroyEntityChunks(TConstArrayView<FMassArchetypeEntityCollection> Collections);
 
-	void AddFragmentToEntity(FMassEntityHandle Entity, const UScriptStruct* FragmentType);
-	void AddFragmentToEntity(FMassEntityHandle Entity, const UScriptStruct* FragmentType, const FStructInitializationCallback& Initializer);
+	/**
+	 * Assigns all entities indicated by Collections to a given archetype group.
+	 * Note that depending on their individual composition each entity can end up in a different archetype.
+	 * @paramm GroupHandle indicates the target group. Passing an invalid group handle will get logged as warning and ignored.
+	 */
+	UE_API void BatchGroupEntities(const UE::Mass::FArchetypeGroupHandle GroupHandle, TConstArrayView<FMassArchetypeEntityCollection> Collections);
+
+	/**
+	 * Assigns all entities indicated by InEntities to a given archetype group.
+	 * Note that depending on their individual composition each entity can end up in a different archetype.
+	 * @paramm GroupHandle indicates the target group. Passing an invalid group handle will get logged as warning and ignored.
+	 */
+	UE_API void BatchGroupEntities(const UE::Mass::FArchetypeGroupHandle GroupHandle, TConstArrayView<FMassEntityHandle> InEntities);
+
+	/**
+	 * Fetches FArchetypeGroupType instance (copy) associated with the given GroupName. A new group type
+	 * is created if GroupName has not been used in the past.
+	 */
+	UE_API UE::Mass::FArchetypeGroupType FinOrAddArchetypeGroupType(const FName GroupName);
+
+	UE_API const UE::Mass::FArchetypeGroups& GetGroupsForArchetype(const FMassArchetypeHandle& ArchetypeHandle) const;
+
+	UE_API void AddFragmentToEntity(FMassEntityHandle EntityHandle, const UScriptStruct* FragmentType);
+	UE_API void AddFragmentToEntity(FMassEntityHandle EntityHandle, const UScriptStruct* FragmentType, const FStructInitializationCallback& Initializer);
 
 	/** 
 	 *  Ensures that only unique fragments are added. 
-	 *  @note It's caller's responsibility to ensure Entity's and FragmentList's validity. 
+	 *  @note It's caller's responsibility to ensure EntityHandle's and FragmentList's validity. 
 	 */
-	void AddFragmentListToEntity(FMassEntityHandle Entity, TConstArrayView<const UScriptStruct*> FragmentList);
+	UE_API void AddFragmentListToEntity(FMassEntityHandle EntityHandle, TConstArrayView<const UScriptStruct*> FragmentList);
 
-	void AddFragmentInstanceListToEntity(FMassEntityHandle Entity, TConstArrayView<FInstancedStruct> FragmentInstanceList);
-	void RemoveFragmentFromEntity(FMassEntityHandle Entity, const UScriptStruct* FragmentType);
-	void RemoveFragmentListFromEntity(FMassEntityHandle Entity, TConstArrayView<const UScriptStruct*> FragmentList);
+	UE_API void AddFragmentInstanceListToEntity(FMassEntityHandle EntityHandle, TConstArrayView<FInstancedStruct> FragmentInstanceList);
+	UE_API void RemoveFragmentFromEntity(FMassEntityHandle EntityHandle, const UScriptStruct* FragmentType);
+	UE_API void RemoveFragmentListFromEntity(FMassEntityHandle EntityHandle, TConstArrayView<const UScriptStruct*> FragmentList);
 
-	void AddTagToEntity(FMassEntityHandle Entity, const UScriptStruct* TagType);
-	void RemoveTagFromEntity(FMassEntityHandle Entity, const UScriptStruct* TagType);
-	void SwapTagsForEntity(FMassEntityHandle Entity, const UScriptStruct* FromFragmentType, const UScriptStruct* ToFragmentType);
+	UE_API void AddTagToEntity(FMassEntityHandle EntityHandle, const UScriptStruct* TagType);
+	UE_API void RemoveTagFromEntity(FMassEntityHandle EntityHandle, const UScriptStruct* TagType);
+	UE_API void SwapTagsForEntity(FMassEntityHandle EntityHandle, const UScriptStruct* FromFragmentType, const UScriptStruct* ToFragmentType);
 
 	/** 
 	 * Adds a new const shared fragment to the given entity. Note that it only works if the given entity doesn't have
 	 * a shared fragment of the given type. The function will give a soft "pass" if the entity has the shared fragment
 	 * of the same value. Setting shared fragment value (i.e. changing) is not supported and the function will log
 	 * a warning if that's attempted.
-	 * @return whether the Entity has the Fragment value assigned to it, regardless of its original state (i.e. the function will
-	 *	return true also if the Entity already had the same values associated with it)
+	 * @return whether the entity has the Fragment value assigned to it, regardless of its original state (i.e. the function will
+	 *	return true also if the entity already had the same values associated with it)
 	 */
-	bool AddConstSharedFragmentToEntity(const FMassEntityHandle Entity, const FConstSharedStruct& InConstSharedFragment);
+	UE_API bool AddConstSharedFragmentToEntity(const FMassEntityHandle EntityHandle, const FConstSharedStruct& InConstSharedFragment);
 
 	/**
 	 * Removes a const shared fragment of the given type from the entity.
 	 * Will do nothing if entity did not have the shared fragment.
 	 * @return True if fragment removed from entity, false otherwise.
 	 */
-	bool RemoveConstSharedFragmentFromEntity(const FMassEntityHandle Entity, const UScriptStruct& ConstSharedFragmentType);
+	UE_API bool RemoveConstSharedFragmentFromEntity(const FMassEntityHandle EntityHandle, const UScriptStruct& ConstSharedFragmentType);
 
-	/** 
+	/**
+	 * Adds a new shared fragment to the given entity. Note that it only works if the given entity doesn't have
+	 * a shared fragment of the given type. The function will give a soft "pass" if the entity has the shared fragment
+	 * of the same value. Setting shared fragment value (i.e. changing) is not supported and the function will log
+	 * a warning if that's attempted.
+	 * @return whether the entity has the Fragment value assigned to it, regardless of its original state (i.e. the function will
+	 *	return true also if the entity already had the same values associated with it)
+	 */
+	UE_API bool AddSharedFragmentToEntity(const FMassEntityHandle EntityHandle, const FSharedStruct& InSharedFragment);
+
+	/**
+	 * Removes a shared fragment of the given type from the entity.
+	 * Will do nothing if entity did not have the shared fragment.
+	 * @return True if fragment removed from entity, false otherwise.
+	 */
+	UE_API bool RemoveSharedFragmentFromEntity(const FMassEntityHandle EntityHandle, const UScriptStruct& SharedFragmentType);
+
+	/**
+	 * Removes EntityHandle from any-and-all groups of given type - i.e. the entity will be moved to an archetype
+	 * not in any of the groups of the given type.
+	 */
+	UE_API void RemoveEntityFromGroupType(FMassEntityHandle EntityHandle, UE::Mass::FArchetypeGroupType GroupType);
+
+	/**
+	 * @return the group handle of the specific group of type GroupType that the entity belongs to
+	 */
+	UE_API UE::Mass::FArchetypeGroupHandle GetGroupForEntity(FMassEntityHandle EntityHandle, UE::Mass::FArchetypeGroupType GroupType) const;
+
+	/**
 	 * Reserves Count number of entities and appends them to InOutEntities
 	 * @return a view into InOutEntities containing only the freshly reserved entities
 	 */
-	TConstArrayView<FMassEntityHandle> BatchReserveEntities(const int32 Count, TArray<FMassEntityHandle>& InOutEntities);
+	UE_API TConstArrayView<FMassEntityHandle> BatchReserveEntities(const int32 Count, TArray<FMassEntityHandle>& InOutEntities);
 	
 	/**
 	 * Reserves number of entities corresponding to number of entries in the provided array view InOutEntities.
 	 * As a result InOutEntities gets filled with handles of reserved entities
 	 * @return the number of entities reserved
 	 */
-	int32 BatchReserveEntities(TArrayView<FMassEntityHandle> InOutEntities);
+	UE_API int32 BatchReserveEntities(TArrayView<FMassEntityHandle> InOutEntities);
 
-	TSharedRef<FEntityCreationContext> BatchBuildEntities(const FMassArchetypeEntityCollectionWithPayload& EncodedEntitiesWithPayload, const FMassFragmentBitSet& FragmentsAffected
+	UE_API TSharedRef<FEntityCreationContext> BatchBuildEntities(const FMassArchetypeEntityCollectionWithPayload& EncodedEntitiesWithPayload, const FMassFragmentBitSet& FragmentsAffected
 		, const FMassArchetypeSharedFragmentValues& SharedFragmentValues = {}, const FMassArchetypeCreationParams& CreationParams = FMassArchetypeCreationParams());
-	TSharedRef<FEntityCreationContext> BatchBuildEntities(const FMassArchetypeEntityCollectionWithPayload& EncodedEntitiesWithPayload, FMassArchetypeCompositionDescriptor&& Composition
+	UE_API TSharedRef<FEntityCreationContext> BatchBuildEntities(const FMassArchetypeEntityCollectionWithPayload& EncodedEntitiesWithPayload, const FMassArchetypeCompositionDescriptor& Composition
 		, const FMassArchetypeSharedFragmentValues& SharedFragmentValues = {}, const FMassArchetypeCreationParams& CreationParams = FMassArchetypeCreationParams());
-	void BatchChangeTagsForEntities(TConstArrayView<FMassArchetypeEntityCollection> EntityCollections, const FMassTagBitSet& TagsToAdd, const FMassTagBitSet& TagsToRemove);
-	void BatchChangeFragmentCompositionForEntities(TConstArrayView<FMassArchetypeEntityCollection> EntityCollections, const FMassFragmentBitSet& FragmentsToAdd, const FMassFragmentBitSet& FragmentsToRemove);
-	void BatchAddFragmentInstancesForEntities(TConstArrayView<FMassArchetypeEntityCollectionWithPayload> EntityCollections, const FMassFragmentBitSet& FragmentsAffected);
+	UE_API void BatchChangeTagsForEntities(TConstArrayView<FMassArchetypeEntityCollection> EntityCollections, const FMassTagBitSet& TagsToAdd, const FMassTagBitSet& TagsToRemove);
+	UE_API void BatchChangeFragmentCompositionForEntities(TConstArrayView<FMassArchetypeEntityCollection> EntityCollections, const FMassFragmentBitSet& FragmentsToAdd, const FMassFragmentBitSet& FragmentsToRemove);
+	UE_API void BatchAddFragmentInstancesForEntities(TConstArrayView<FMassArchetypeEntityCollectionWithPayload> EntityCollections, const FMassFragmentBitSet& FragmentsAffected);
 	/** 
 	 * Adds a new const and non-const shared fragments to all entities provided via EntityCollections 
 	 */
-	void BatchAddSharedFragmentsForEntities(TConstArrayView<FMassArchetypeEntityCollection> EntityCollections, const FMassArchetypeSharedFragmentValues& AddedFragmentValues);
+	UE_API void BatchAddSharedFragmentsForEntities(TConstArrayView<FMassArchetypeEntityCollection> EntityCollections, const FMassArchetypeSharedFragmentValues& AddedFragmentValues);
 
 	/**
-	 * Adds fragments and tags indicated by InOutDescriptor to the Entity. The function also figures out which elements
+	 * Adds elements indicated by InOutDescriptor to the entity indicated by EntityHandle. The function also figures out which elements
 	 * in InOutDescriptor are missing from the current composition of the given entity and then returns the resulting 
 	 * delta via InOutDescriptor.
+	 * If InOutDescriptor indicates shared fragments to be added the caller is required to provide matching values for the indicated
+	 * shared fragment types, via AddedSharedFragmentValues.
 	 */
-	void AddCompositionToEntity_GetDelta(FMassEntityHandle Entity, FMassArchetypeCompositionDescriptor& InOutDescriptor);
-	void RemoveCompositionFromEntity(FMassEntityHandle Entity, const FMassArchetypeCompositionDescriptor& InDescriptor);
+	UE_API void AddCompositionToEntity_GetDelta(FMassEntityHandle EntityHandle, FMassArchetypeCompositionDescriptor& InOutDescriptor, const FMassArchetypeSharedFragmentValues* AddedSharedFragmentValues = nullptr);
+	UE_API void RemoveCompositionFromEntity(FMassEntityHandle EntityHandle, const FMassArchetypeCompositionDescriptor& InDescriptor);
 
-	const FMassArchetypeCompositionDescriptor& GetArchetypeComposition(const FMassArchetypeHandle& ArchetypeHandle) const;
+	UE_API const FMassArchetypeCompositionDescriptor& GetArchetypeComposition(const FMassArchetypeHandle& ArchetypeHandle) const;
 
 	/** 
 	 * Moves an entity over to a new archetype by copying over fragments common to both archetypes
-	 * @param Entity is the entity to move 
+	 * @param EntityHandle idicates the entity to move 
 	 * @param NewArchetypeHandle the handle to the new archetype
+	 * @param SharedFragmentValuesOverride if provided will override all given entity's shared fragment values
 	 */
-	void MoveEntityToAnotherArchetype(FMassEntityHandle Entity, FMassArchetypeHandle NewArchetypeHandle);
+	UE_API void MoveEntityToAnotherArchetype(FMassEntityHandle EntityHandle, FMassArchetypeHandle NewArchetypeHandle, const FMassArchetypeSharedFragmentValues* SharedFragmentValuesOverride = nullptr);
 
-	/** Copies values from FragmentInstanceList over to Entity's fragment. Caller is responsible for ensuring that 
-	 *  the given entity does have given fragments. Failing this assumption will cause a check-fail.*/
-	void SetEntityFragmentsValues(FMassEntityHandle Entity, TArrayView<const FInstancedStruct> FragmentInstanceList);
+	/** 
+	 *  Copies values from FragmentInstanceList over to target entity's fragment. Caller is responsible for ensuring that 
+	 *  the given entity does have given fragments. Failing this assumption will cause a check-fail.
+	 *  @param EntityHandle idicates the target entity
+	 */
+	UE_API void SetEntityFragmentValues(FMassEntityHandle EntityHandle, TArrayView<const FInstancedStruct> FragmentInstanceList);
 
 	/** Copies values from FragmentInstanceList over to fragments of given entities collection. The caller is responsible 
 	 *  for ensuring that the given entity archetype (FMassArchetypeEntityCollection .Archetype) does have given fragments. 
 	 *  Failing this assumption will cause a check-fail. */
-	static void BatchSetEntityFragmentsValues(const FMassArchetypeEntityCollection& SparseEntities, TArrayView<const FInstancedStruct> FragmentInstanceList);
+	UE_API void BatchSetEntityFragmentValues(const FMassArchetypeEntityCollection& SparseEntities, TArrayView<const FInstancedStruct> FragmentInstanceList);
 
-	static void BatchSetEntityFragmentsValues(TConstArrayView<FMassArchetypeEntityCollection> EntityCollections, TArrayView<const FInstancedStruct> FragmentInstanceList);
+	UE_API void BatchSetEntityFragmentValues(TConstArrayView<FMassArchetypeEntityCollection> EntityCollections, TArrayView<const FInstancedStruct> FragmentInstanceList);
 
-	// Return true if it is an valid built entity
-	bool IsEntityActive(FMassEntityHandle Entity) const 
+	/**
+	 * @return whether the given handle represents a valid and built entity
+	 *	 (i.e., the handle is valid and the entity represent has been constructed already)
+	 */
+	bool IsEntityActive(FMassEntityHandle EntityHandle) const 
 	{
-		return IsEntityValid(Entity) && IsEntityBuilt(Entity);
+		return IsEntityValid(EntityHandle) && IsEntityBuilt(EntityHandle);
 	}
 
-	// Returns true if Entity is valid
-	bool IsEntityValid(FMassEntityHandle Entity) const;
+	/**
+	 * @return whether the given entity handle is valid, i.e. it points
+	 *	 to a valid spot in the entity storage and the handle's serial number is up to date
+	 */
+	UE_API bool IsEntityValid(FMassEntityHandle EntityHandle) const;
 
-	// Returns true if Entity is has been fully built (expecting a valid Entity)
-	bool IsEntityBuilt(FMassEntityHandle Entity) const;
+	/** whether the entity handle represents an entity that has been fully built (expecting a valid EntityHandle) */
+	UE_API bool IsEntityBuilt(FMassEntityHandle EntityHandle) const;
 
-	// Asserts that IsEntityValid
-	void CheckIfEntityIsValid(FMassEntityHandle Entity) const;
+	/**
+	 * @return whether the given EntityHandle is valid and the entity it represents is in `Reserved` state
+	 *	 (i.e. it will also fail if the entity has already been `Created`)
+	 */
+	UE_API bool IsEntityReserved(FMassEntityHandle EntityHandle) const;
 
-	// Asserts that IsEntityBuilt
-	void CheckIfEntityIsActive(FMassEntityHandle Entity) const;
+	/** Asserts that IsEntityValid */
+	UE_API void CheckIfEntityIsValid(FMassEntityHandle EntityHandle) const;
+
+	/** Asserts that IsEntityBuilt */
+	UE_API void CheckIfEntityIsActive(FMassEntityHandle EntityHandle) const;
 
 	template<typename FragmentType>
-	FragmentType& GetFragmentDataChecked(FMassEntityHandle Entity) const
+	FragmentType& GetFragmentDataChecked(FMassEntityHandle EntityHandle) const
 	{
-		static_assert(TIsDerivedFrom<FragmentType, FMassFragment>::IsDerived
+		static_assert(UE::Mass::CFragment<FragmentType>
 			, "Given struct doesn't represent a valid fragment type. Make sure to inherit from FMassFragment or one of its child-types.");
-		return *((FragmentType*)InternalGetFragmentDataChecked(Entity, FragmentType::StaticStruct()));
+		return *((FragmentType*)InternalGetFragmentDataChecked(EntityHandle, FragmentType::StaticStruct()));
 	}
 
 	template<typename FragmentType>
-	FragmentType* GetFragmentDataPtr(FMassEntityHandle Entity) const
+	FragmentType* GetFragmentDataPtr(FMassEntityHandle EntityHandle) const
 	{
-		static_assert(TIsDerivedFrom<FragmentType, FMassFragment>::IsDerived
+		static_assert(UE::Mass::CFragment<FragmentType>
 			, "Given struct doesn't represent a valid fragment type. Make sure to inherit from FMassFragment or one of its child-types.");
-		return (FragmentType*)InternalGetFragmentDataPtr(Entity, FragmentType::StaticStruct());
+		return (FragmentType*)InternalGetFragmentDataPtr(EntityHandle, FragmentType::StaticStruct());
 	}
 
-	FStructView GetFragmentDataStruct(FMassEntityHandle Entity, const UScriptStruct* FragmentType) const
+	FStructView GetFragmentDataStruct(FMassEntityHandle EntityHandle, const UScriptStruct* FragmentType) const
 	{
-		checkf((FragmentType != nullptr) && FragmentType->IsChildOf(FMassFragment::StaticStruct())
+		checkf(UE::Mass::IsA<FMassFragment>(FragmentType)
 			, TEXT("GetFragmentDataStruct called with an invalid fragment type '%s'"), *GetPathNameSafe(FragmentType));
-		return FStructView(FragmentType, static_cast<uint8*>(InternalGetFragmentDataPtr(Entity, FragmentType)));
+		return FStructView(FragmentType, static_cast<uint8*>(InternalGetFragmentDataPtr(EntityHandle, FragmentType)));
 	}
 
 	template<typename ConstSharedFragmentType>
-	ConstSharedFragmentType* GetConstSharedFragmentDataPtr(FMassEntityHandle Entity) const
+	ConstSharedFragmentType* GetConstSharedFragmentDataPtr(FMassEntityHandle EntityHandle) const
 	{
-		static_assert(TIsDerivedFrom<ConstSharedFragmentType, FMassConstSharedFragment>::IsDerived, "Given struct doesn't represent a valid const shared fragment type. Make sure to inherit from FMassConstSharedFragment or one of its child-types.");
-		const FConstSharedStruct* ConstSharedStruct = InternalGetConstSharedFragmentPtr(Entity, ConstSharedFragmentType::StaticStruct());
+		static_assert(UE::Mass::CConstSharedFragment<ConstSharedFragmentType>, "Given struct doesn't represent a valid const shared fragment type. Make sure to inherit from FMassConstSharedFragment or one of its child-types.");
+		const FConstSharedStruct* ConstSharedStruct = InternalGetConstSharedFragmentPtr(EntityHandle, ConstSharedFragmentType::StaticStruct());
 		return (ConstSharedFragmentType*)(ConstSharedStruct ? ConstSharedStruct->GetMemory() : nullptr);
 	}
 
 	template<typename ConstSharedFragmentType>
-	ConstSharedFragmentType& GetConstSharedFragmentDataChecked(FMassEntityHandle Entity) const
+	ConstSharedFragmentType& GetConstSharedFragmentDataChecked(FMassEntityHandle EntityHandle) const
 	{
-		ConstSharedFragmentType* TypePtr = GetConstSharedFragmentDataPtr<ConstSharedFragmentType>(Entity);
+		ConstSharedFragmentType* TypePtr = GetConstSharedFragmentDataPtr<ConstSharedFragmentType>(EntityHandle);
 		check(TypePtr);
 		return *TypePtr;
 	}
 
-	FConstStructView GetConstSharedFragmentDataStruct(FMassEntityHandle Entity, const UScriptStruct* ConstSharedFragmentType) const
+	FConstStructView GetConstSharedFragmentDataStruct(FMassEntityHandle EntityHandle, const UScriptStruct* ConstSharedFragmentType) const
 	{
-		checkf((ConstSharedFragmentType != nullptr) && ConstSharedFragmentType->IsChildOf(FMassConstSharedFragment::StaticStruct())
+		checkf(UE::Mass::IsA<FMassConstSharedFragment>(ConstSharedFragmentType)
 			, TEXT("GetConstSharedFragmentDataStruct called with an invalid fragment type '%s'"), *GetPathNameSafe(ConstSharedFragmentType));
-		const FConstSharedStruct* ConstSharedStruct = InternalGetConstSharedFragmentPtr(Entity, ConstSharedFragmentType);
+		const FConstSharedStruct* ConstSharedStruct = InternalGetConstSharedFragmentPtr(EntityHandle, ConstSharedFragmentType);
 		return ConstSharedStruct
 			? FConstStructView(*ConstSharedStruct)
 			: FConstStructView();
@@ -486,38 +572,60 @@ public:
 	template<typename SharedFragmentType>
 	TConstArrayView<FSharedStruct> GetSharedFragmentsOfType()
 	{
-		static_assert(TIsDerivedFrom<SharedFragmentType, FMassSharedFragment>::IsDerived
+		static_assert(UE::Mass::CSharedFragment<SharedFragmentType>
 			, "Given struct doesn't represent a valid shared fragment type. Make sure to inherit from FMassSharedFragment or one of its child-types.");
 
-		TArray<FSharedStruct>* InstancesOfType = SharedFragmentsTypeMap.Find(SharedFragmentType::StaticStruct());
+		TArray<FSharedStruct>* InstancesOfType = SharedFragmentsContainer.Find(SharedFragmentType::StaticStruct());
 		return InstancesOfType ? *InstancesOfType : TConstArrayView<FSharedStruct>();
 	}
 
 	template<typename SharedFragmentType>
-	SharedFragmentType* GetSharedFragmentDataPtr(FMassEntityHandle Entity) const
+	SharedFragmentType* GetSharedFragmentDataPtr(FMassEntityHandle EntityHandle) const
 	{
-		static_assert(TIsDerivedFrom<SharedFragmentType, FMassSharedFragment>::IsDerived
+		static_assert(UE::Mass::CSharedFragment<SharedFragmentType>
 			, "Given struct doesn't represent a valid shared fragment type. Make sure to inherit from FMassSharedFragment or one of its child-types.");
-		const FSharedStruct* FragmentPtr = InternalGetSharedFragmentPtr(Entity, SharedFragmentType::StaticStruct());
+		const FSharedStruct* FragmentPtr = InternalGetSharedFragmentPtr(EntityHandle, SharedFragmentType::StaticStruct());
 		return (SharedFragmentType*)(FragmentPtr ? FragmentPtr->GetMemory() : nullptr);
 	}
 
 	template<typename SharedFragmentType>
-	SharedFragmentType& GetSharedFragmentDataChecked(FMassEntityHandle Entity) const
+	SharedFragmentType& GetSharedFragmentDataChecked(FMassEntityHandle EntityHandle) const
 	{
-		SharedFragmentType* TypePtr = GetSharedFragmentDataPtr<SharedFragmentType>(Entity);
+		SharedFragmentType* TypePtr = GetSharedFragmentDataPtr<SharedFragmentType>(EntityHandle);
 		check(TypePtr);
 		return *TypePtr;
 	}
 
-	FConstStructView GetSharedFragmentDataStruct(FMassEntityHandle Entity, const UScriptStruct* SharedFragmentType) const
+	FConstStructView GetSharedFragmentDataStruct(FMassEntityHandle EntityHandle, const UScriptStruct* SharedFragmentType) const
 	{
-		checkf((SharedFragmentType != nullptr) && SharedFragmentType->IsChildOf(FMassSharedFragment::StaticStruct())
+		checkf(UE::Mass::IsA<FMassSharedFragment>(SharedFragmentType)
 			, TEXT("GetSharedFragmentDataStruct called with an invalid fragment type '%s'"), *GetPathNameSafe(SharedFragmentType));
-		const FSharedStruct* FragmentPtr = InternalGetSharedFragmentPtr(Entity, SharedFragmentType);
+		const FSharedStruct* FragmentPtr = InternalGetSharedFragmentPtr(EntityHandle, SharedFragmentType);
 		return FragmentPtr
 			? FConstStructView(*FragmentPtr)
 			: FConstStructView();
+	}
+
+	template<typename T>
+	FConstStructView GetElementDataStruct(FMassEntityHandle EntityHandle, TNotNull<const UScriptStruct*> FragmentType) const
+	{
+		if constexpr (std::is_same_v<T, FMassFragment>)
+		{
+			return GetFragmentDataStruct(EntityHandle, FragmentType);
+		}
+		else if constexpr (std::is_same_v<T, FMassSharedFragment>)
+		{
+			return GetSharedFragmentDataStruct(EntityHandle, FragmentType);
+		}
+		else if constexpr (std::is_same_v<T, FMassConstSharedFragment>)
+		{
+			return GetConstSharedFragmentDataStruct(EntityHandle, FragmentType);
+		}
+		else
+		{
+			static_assert(UE::Mass::TAlwaysFalse<T>, "Unsupported element type passed to GetElementDataStruct");
+			return {};
+		}
 	}
 
 	uint32 GetArchetypeDataVersion() const { return ArchetypeDataVersion; }
@@ -525,7 +633,7 @@ public:
 	/**
 	 * Creates and initializes a FMassExecutionContext instance.
 	 */
-	FMassExecutionContext CreateExecutionContext(const float DeltaSeconds);
+	UE_API FMassExecutionContext CreateExecutionContext(const float DeltaSeconds);
 
 	FScopedProcessing NewProcessingScope() { return FScopedProcessing(ProcessingScopeCount); }
 
@@ -540,105 +648,76 @@ public:
 	/** 
 	 * @param InCommandBuffer if not set then the default command buffer will be flushed. If set and there's already 
 	 *		a command buffer being flushed (be it the main one or a previously requested one) then this command buffer 
-	 *		will be queue itself.
+	 *		will be queued itself.
 	 */
-	void FlushCommands(TSharedPtr<FMassCommandBuffer>& InCommandBuffer);
+	UE_API void FlushCommands(const TSharedPtr<FMassCommandBuffer>& InCommandBuffer);
 
-	void FlushCommands();
+	UE_API void FlushCommands();
 
 	/** 
 	 * Depending on the current state of Manager's command buffer the function will either move all the commands out of 
 	 * InOutCommandBuffer into the main command buffer or append it to the list of command buffers waiting to be flushed.
 	 * @note as a consequence of the call InOutCommandBuffer can get its contents emptied due some of the underlying code using Move semantics
 	 */
-	void AppendCommands(TSharedPtr<FMassCommandBuffer>& InOutCommandBuffer);
+	UE_API void AppendCommands(const TSharedPtr<FMassCommandBuffer>& InOutCommandBuffer);
 
 	template<typename T>
 	UE_DEPRECATED(5.5, "This method will no longer be exposed. Use GetOrCreateConstSharedFragment instead.")
 	const FConstSharedStruct& GetOrCreateConstSharedFragmentByHash(const uint32 Hash, const T& Fragment)
 	{
-		static_assert(TIsDerivedFrom<T, FMassConstSharedFragment>::IsDerived, "Given struct doesn't represent a valid const shared fragment type. Make sure to inherit from FMassConstSharedFragment or one of its child-types.");
-		int32& Index = ConstSharedFragmentsMap.FindOrAddByHash(Hash, Hash, INDEX_NONE);
-		if (Index == INDEX_NONE)
-		{
-			Index = ConstSharedFragments.Add(FConstSharedStruct::Make(Fragment));
-		}
-		return ConstSharedFragments[Index];
+		static_assert(UE::Mass::CConstSharedFragment<T>, "Given struct doesn't represent a valid const shared fragment type. Make sure to inherit from FMassConstSharedFragment or one of its child-types.");
+		return ConstSharedFragmentsContainer.FindOrAdd(Hash, T::StaticStruct(), reinterpret_cast<const uint8*>(&Fragment));
 	}
 
 private:
 	template<typename T>
 	const FSharedStruct& GetOrCreateSharedFragmentByHash(const uint32 Hash, const T& Fragment)
 	{
-		static_assert(TIsDerivedFrom<T, FMassSharedFragment>::IsDerived, "Given struct doesn't represent a valid shared fragment type. Make sure to inherit from FMassSharedFragment or one of its child-types.");
-		int32& Index = SharedFragmentsMap.FindOrAddByHash(Hash, Hash, INDEX_NONE);
-		if (Index == INDEX_NONE)
-		{
-			Index = SharedFragments.Add(FSharedStruct::Make(Fragment));
-			// note that even though we're copying the freshly created FSharedStruct instance it's perfectly fine since 
-			// FSharedStruct do guarantee there's not going to be data duplication (via a member shared pointer to hosted data)
-			TArray<FSharedStruct>& InstancesOfType = SharedFragmentsTypeMap.FindOrAdd(T::StaticStruct(), {});
-			InstancesOfType.Add(SharedFragments[Index]);
-		}
-
-		return SharedFragments[Index];
+		static_assert(UE::Mass::CSharedFragment<T>, "Given struct doesn't represent a valid shared fragment type. Make sure to inherit from FMassSharedFragment or one of its child-types.");
+		return SharedFragmentsContainer.FindOrAdd(Hash, T::StaticStruct(), reinterpret_cast<const uint8*>(&Fragment));
 	}
 
 	const FConstSharedStruct& GetOrCreateConstSharedFragmentByHash(const uint32 Hash, const UScriptStruct* InScriptStruct, const uint8* InStructMemory)
 	{
-		int32& Index = ConstSharedFragmentsMap.FindOrAddByHash(Hash, Hash, INDEX_NONE);
-		if (Index == INDEX_NONE)
-		{
-			Index = ConstSharedFragments.Add(FConstSharedStruct::Make(InScriptStruct, InStructMemory));
-		}
-		return ConstSharedFragments[Index];
+		return ConstSharedFragmentsContainer.FindOrAdd(Hash, InScriptStruct, InStructMemory);
 	}
 
 	const FSharedStruct& GetOrCreateSharedFragmentByHash(const uint32 Hash, const UScriptStruct* InScriptStruct, const uint8* InStructMemory)
 	{
-		int32& Index = SharedFragmentsMap.FindOrAddByHash(Hash, Hash, INDEX_NONE);
-		if (Index == INDEX_NONE)
-		{
-			Index = SharedFragments.Add(FSharedStruct::Make(InScriptStruct, InStructMemory));
-			// note that even though we're copying the freshly created FSharedStruct instance it's perfectly fine since 
-			// FSharedStruct do guarantee there's not going to be data duplication (via a member shared pointer to hosted data)
-			TArray<FSharedStruct>& InstancesOfType = SharedFragmentsTypeMap.FindOrAdd(InScriptStruct, {});
-			InstancesOfType.Add(SharedFragments[Index]);
-		}
-		return SharedFragments[Index];
+		return SharedFragmentsContainer.FindOrAdd(Hash, InScriptStruct, InStructMemory);
 	}
 
 	template<typename T, typename... TArgs>
 	const FConstSharedStruct& GetOrCreateConstSharedFragmentByHash(const uint32 Hash, TArgs&&... InArgs)
 	{
-		static_assert(TIsDerivedFrom<T, FMassConstSharedFragment>::IsDerived, "Given struct doesn't represent a valid const shared fragment type. Make sure to inherit from FMassConstSharedFragment or one of its child-types.");
-		int32& Index = ConstSharedFragmentsMap.FindOrAddByHash(Hash, Hash, INDEX_NONE);
-		if (Index == INDEX_NONE)
-		{
-			Index = ConstSharedFragments.Add(FConstSharedStruct::Make<T>(Forward<TArgs>(InArgs)...));
-		}
-
-		return ConstSharedFragments[Index];
+		static_assert(UE::Mass::CConstSharedFragment<T>, "Given struct doesn't represent a valid const shared fragment type. Make sure to inherit from FMassConstSharedFragment or one of its child-types.");
+		return ConstSharedFragmentsContainer.FindOrAdd<T>(Hash, Forward<TArgs>(InArgs)...);
 	}
 
 public:
+
+#if WITH_EDITOR || WITH_MASSENTITY_DEBUG
+	template<typename CallableT>
+	void ForEachArchetype(int32 BeginRange, int32 EndRange, const CallableT& Callable) const
+	{
+		if (EndRange > AllArchetypes.Num())
+		{
+			EndRange = AllArchetypes.Num();
+		}
+		for (int32 Cursor = BeginRange; Cursor < EndRange; ++Cursor)
+		{
+			FMassArchetypeHandle Handle(AllArchetypes[Cursor]);
+			Callable(*this, Handle);
+		}
+	}
+#endif
 
 	template<typename T, typename... TArgs>
 	UE_DEPRECATED(5.5, "This method will no longer be exposed. Use GetOrCreateSharedFragment instead.")
 	const FSharedStruct& GetOrCreateSharedFragmentByHash(const uint32 Hash, TArgs&&... InArgs)
 	{
-		static_assert(TIsDerivedFrom<T, FMassSharedFragment>::IsDerived, "Given struct doesn't represent a valid shared fragment type. Make sure to inherit from FMassSharedFragment or one of its child-types.");
-		int32& Index = SharedFragmentsMap.FindOrAddByHash(Hash, Hash, INDEX_NONE);
-		if (Index == INDEX_NONE)
-		{
-			Index = SharedFragments.Add(FSharedStruct::Make<T>(Forward<TArgs>(InArgs)...));
-			// note that even though we're copying the freshly created FSharedStruct instance it's perfectly fine since 
-			// FSharedStruct do guarantee there's not going to be data duplication (via a member shared pointer to hosted data)
-			TArray<FSharedStruct>& InstancesOfType = SharedFragmentsTypeMap.FindOrAdd(T::StaticStruct(), {});
-			InstancesOfType.Add(SharedFragments[Index]);
-		}
-
-		return SharedFragments[Index];
+		static_assert(UE::Mass::CSharedFragment<T>, "Given struct doesn't represent a valid shared fragment type. Make sure to inherit from FMassSharedFragment or one of its child-types.");
+		return SharedFragmentsContainer.FindOrAdd<T>(Hash, Forward<TArgs>(InArgs)...);
 	}
 
 	/**
@@ -666,7 +745,7 @@ public:
 	template<typename T>
 	const FConstSharedStruct& GetOrCreateConstSharedFragment(const T& Fragment)
 	{
-		static_assert(TIsDerivedFrom<T, FMassConstSharedFragment>::IsDerived,
+		static_assert(UE::Mass::CConstSharedFragment<T>,
 			"Given struct doesn't represent a valid const shared fragment type. Make sure to inherit from FMassConstSharedFragment or one of its child-types.");
 		const uint32 Hash = UE::StructUtils::GetStructCrc32(FConstStructView::Make(Fragment));
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
@@ -699,7 +778,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	template<typename T>
 	const FSharedStruct& GetOrCreateSharedFragment(const T& Fragment)
 	{
-		static_assert(TIsDerivedFrom<T, FMassSharedFragment>::IsDerived,
+		static_assert(UE::Mass::CSharedFragment<T>,
 			"Given struct doesn't represent a valid shared fragment type. Make sure to inherit from FMassSharedFragment or one of its child-types.");
 		const uint32 Hash = UE::StructUtils::GetStructCrc32(FConstStructView::Make(Fragment));
 		return GetOrCreateSharedFragmentByHash(Hash, Fragment);
@@ -730,7 +809,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	template<typename T, typename... TArgs>
 	const FConstSharedStruct& GetOrCreateConstSharedFragment(TArgs&&... InArgs)
 	{
-		static_assert(TIsDerivedFrom<T, FMassConstSharedFragment>::IsDerived,
+		static_assert(UE::Mass::CConstSharedFragment<T>,
 			"Given struct doesn't represent a valid const shared fragment type. Make sure to inherit from FMassConstSharedFragment or one of its child-types.");
 		T Struct(Forward<TArgs>(InArgs)...);
 		const uint32 Hash = UE::StructUtils::GetStructCrc32(FConstStructView::Make(Struct));
@@ -764,7 +843,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	template<typename T, typename... TArgs>
 	const FSharedStruct& GetOrCreateSharedFragment(TArgs&&... InArgs)
 	{
-		static_assert(TIsDerivedFrom<T, FMassSharedFragment>::IsDerived,
+		static_assert(UE::Mass::CSharedFragment<T>,
 			"Given struct doesn't represent a valid shared fragment type. Make sure to inherit from FMassSharedFragment or one of its child-types.");
 		T Struct(Forward<TArgs>(InArgs)...);
 		const uint32 Hash = UE::StructUtils::GetStructCrc32(FConstStructView::Make(Struct));
@@ -849,7 +928,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	template<typename T, typename... TArgs>
 	const FConstSharedStruct& GetOrCreateConstSharedFragment(const FConstStructView HashingHelperStruct, TArgs&&... InArgs)
 	{
-		static_assert(TIsDerivedFrom<T, FMassConstSharedFragment>::IsDerived,
+		static_assert(UE::Mass::CConstSharedFragment<T>,
 			"Given struct doesn't represent a valid const shared fragment type. Make sure to inherit from FMassConstSharedFragment or one of its child-types.");
 		T Fragment(Forward<TArgs>(InArgs)...);
 		const uint32 Hash = UE::StructUtils::GetStructCrc32(HashingHelperStruct);
@@ -896,40 +975,29 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	template<typename T, typename... TArgs>
 	const FSharedStruct& GetOrCreateSharedFragment(const FConstStructView HashingHelperStruct, TArgs&&... InArgs)
 	{
-		static_assert(TIsDerivedFrom<T, FMassSharedFragment>::IsDerived,
+		static_assert(UE::Mass::CSharedFragment<T>,
 			"Given struct doesn't represent a valid shared fragment type. Make sure to inherit from FMassSharedFragment or one of its child-types.");
 		T Fragment(Forward<TArgs>(InArgs)...);
 		const uint32 Hash = UE::StructUtils::GetStructCrc32(HashingHelperStruct);
 		return GetOrCreateSharedFragmentByHash(Hash, MoveTemp(Fragment));
 	}
 
-	template<typename T>
-	void ForEachSharedFragment(TFunctionRef< void(T& /*SharedFragment*/) > ExecuteFunction)
-	{
-		if (TArray<FSharedStruct>* InstancesOfType = SharedFragmentsTypeMap.Find(T::StaticStruct()))
-		{
-			for (const FSharedStruct& SharedStruct : *InstancesOfType)
-			{
-				ExecuteFunction(SharedStruct.Get<T>());
-			}
-		}
-	}
+	template<UE::Mass::CSharedFragment T>
+	void ForEachSharedFragment(TFunctionRef< void(T& /*SharedFragment*/) > ExecuteFunction);
 
-	template<typename T>
-	void ForEachSharedFragmentConditional(TFunctionRef< bool(T& /*SharedFragment*/) > ConditionFunction, TFunctionRef< void(T& /*SharedFragment*/) > ExecuteFunction)
-	{
-		if (TArray<FSharedStruct>* InstancesOfType = SharedFragmentsTypeMap.Find(T::StaticStruct()))
-		{
-			for (const FSharedStruct& SharedStruct : *InstancesOfType)
-			{
-				T& StructInstanceRef = SharedStruct.Get<T>();
-				if (ConditionFunction(StructInstanceRef))
-				{
-					ExecuteFunction(StructInstanceRef);
-				}
-			}
-		}
-	}
+	template<UE::Mass::CSharedFragment T>
+	void ForEachSharedFragmentConditional(TFunctionRef< bool(T& /*SharedFragment*/) > ConditionFunction, TFunctionRef< void(T& /*SharedFragment*/) > ExecuteFunction);
+
+	template<UE::Mass::CConstSharedFragment T>
+	void ForEachConstSharedFragment(TFunctionRef< void(const T& /*ConstSharedFragment*/) > ExecuteFunction);
+
+	template<UE::Mass::CConstSharedFragment T>
+	void ForEachConstSharedFragmentConditional(TFunctionRef< bool(const T& /*ConstSharedFragment*/) > ConditionFunction, TFunctionRef< void(const T& /*ConstSharedFragment*/) > ExecuteFunction);
+
+	[[nodiscard]] UE_API UE::Mass::FEntityBuilder MakeEntityBuilder();
+
+	const UE::Mass::FTypeManager& GetTypeManager() const;
+	UE::Mass::FTypeManager& GetTypeManager();
 
 	FMassObserverManager& GetObserverManager() { return ObserverManager; }
 
@@ -941,125 +1009,118 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	UWorld* GetWorld() const { return Owner.IsValid() ? Owner->GetWorld() : nullptr; }
 	UObject* GetOwner() const { return Owner.Get(); }
 
-	void SetDebugName(const FString& NewDebugGame);
+	bool IsDuringEntityCreation() const;
+
+	UE_API void SetDebugName(const FString& NewDebugGame);
 #if WITH_MASSENTITY_DEBUG
-	void DebugPrintArchetypes(FOutputDevice& Ar, const bool bIncludeEmpty = true) const;
-	void DebugGetArchetypesStringDetails(FOutputDevice& Ar, const bool bIncludeEmpty = true) const;
-	void DebugGetArchetypeFragmentTypes(const FMassArchetypeHandle& Archetype, TArray<const UScriptStruct*>& InOutFragmentList) const;
-	int32 DebugGetArchetypeEntitiesCount(const FMassArchetypeHandle& Archetype) const;
-	int32 DebugGetArchetypeEntitiesCountPerChunk(const FMassArchetypeHandle& Archetype) const;
-	int32 DebugGetEntityCount() const;
-	int32 DebugGetArchetypesCount() const;
-	void DebugRemoveAllEntities();
-	void DebugForceArchetypeDataVersionBump();
-	void DebugGetArchetypeStrings(const FMassArchetypeHandle& Archetype, TArray<FName>& OutFragmentNames, TArray<FName>& OutTagNames);
-	FMassEntityHandle DebugGetEntityIndexHandle(const int32 EntityIndex) const;
-	const FString& DebugGetName() const;
+	UE_API void DebugPrintArchetypes(FOutputDevice& Ar, const bool bIncludeEmpty = true) const;
+	UE_API void DebugGetArchetypesStringDetails(FOutputDevice& Ar, const bool bIncludeEmpty = true) const;
+	UE_API void DebugGetArchetypeFragmentTypes(const FMassArchetypeHandle& Archetype, TArray<const UScriptStruct*>& InOutFragmentList) const;
+	UE_API int32 DebugGetArchetypeEntitiesCount(const FMassArchetypeHandle& Archetype) const;
+	UE_API int32 DebugGetArchetypeEntitiesCountPerChunk(const FMassArchetypeHandle& Archetype) const;
+	UE_API int32 DebugGetEntityCount() const;
+	UE_API int32 DebugGetArchetypesCount() const;
+	UE_API void DebugRemoveAllEntities();
+	UE_API void DebugForceArchetypeDataVersionBump();
+	UE_API void DebugGetArchetypeStrings(const FMassArchetypeHandle& Archetype, TArray<FName>& OutFragmentNames, TArray<FName>& OutTagNames);
+	UE_API FMassEntityHandle DebugGetEntityIndexHandle(const int32 EntityIndex) const;
+	UE_API const FString& DebugGetName() const;
 
-	FMassRequirementAccessDetector& GetRequirementAccessDetector();
+	enum class EDebugFeatures
+	{
+		None,
+		TraceProcessors = 1 << 0, // Used to track information about processors such as their name.
+		All = TraceProcessors
+	};
+
+	UE_API void DebugEnableDebugFeature(EDebugFeatures Features);
+	UE_API void DebugDisableDebugFeature(EDebugFeatures Features);
+	UE_API bool DebugHasAllDebugFeatures(EDebugFeatures Features) const;
+
+	UE_API FMassRequirementAccessDetector& GetRequirementAccessDetector();
 
 	// For use by the friend MassDebugger
-	UE::Mass::IEntityStorageInterface& DebugGetEntityStorageInterface();
+	UE_API UE::Mass::FStorageType& DebugGetEntityStorageInterface();
 	// For use by the friend MassDebugger
-	const UE::Mass::IEntityStorageInterface& DebugGetEntityStorageInterface() const;
+	UE_API const UE::Mass::FStorageType& DebugGetEntityStorageInterface() const;
+
+	UE_API bool DebugHasCommandsToFlush() const;
 #endif // WITH_MASSENTITY_DEBUG
 
 protected:
 	/** Called on the child process upon process's forking */
-	void OnPostFork(EForkProcessRole Role);
+	UE_API void OnPostFork(EForkProcessRole Role);
 
-	void GetMatchingArchetypes(const FMassFragmentRequirements& Requirements, TArray<FMassArchetypeHandle>& OutValidArchetypes, const uint32 FromArchetypeDataVersion) const;
+	UE_API void GetMatchingArchetypes(const FMassFragmentRequirements& Requirements, TArray<FMassArchetypeHandle>& OutValidArchetypes, const uint32 FromArchetypeDataVersion) const;
 	
 	/** 
 	 * A "similar" archetype is an archetype exactly the same as SourceArchetype except for one composition aspect 
 	 * like Fragments or "Tags" 
 	 */
-	FMassArchetypeHandle InternalCreateSimilarArchetype(const TSharedPtr<FMassArchetypeData>& SourceArchetype, const FMassTagBitSet& OverrideTags);
-	FMassArchetypeHandle InternalCreateSimilarArchetype(const TSharedPtr<FMassArchetypeData>& SourceArchetype, const FMassFragmentBitSet& OverrideFragments);
+	UE_API FMassArchetypeHandle InternalCreateSimilarArchetype(const TSharedPtr<FMassArchetypeData>& SourceArchetype, const FMassTagBitSet& OverrideTags);
+	UE_API FMassArchetypeHandle InternalCreateSimilarArchetype(const TSharedPtr<FMassArchetypeData>& SourceArchetype, const FMassFragmentBitSet& OverrideFragments);
+	UE_API FMassArchetypeHandle InternalCreateSimilarArchetype(const TSharedPtr<FMassArchetypeData>& SourceArchetype, const UE::Mass::FArchetypeGroups& GroupsOverride);
+	UE_API FMassArchetypeHandle InternalCreateSimilarArchetype(const FMassArchetypeData& SourceArchetypeRef, FMassArchetypeCompositionDescriptor&& NewComposition, const UE::Mass::FArchetypeGroups& GroupsOverride);
 
-	FMassArchetypeHandle InternalCreateSimilarArchetype(const FMassArchetypeData& SourceArchetypeRef, FMassArchetypeCompositionDescriptor&& NewComposition);
-
-	void InternalAppendFragmentsAndTagsToArchetypeCompositionDescriptor(FMassArchetypeCompositionDescriptor& InOutComposition,
+	UE_API void InternalAppendFragmentsAndTagsToArchetypeCompositionDescriptor(FMassArchetypeCompositionDescriptor& InOutComposition,
 		TConstArrayView<const UScriptStruct*> FragmentsAndTagsList) const;
 
 private:
-	void InternalBuildEntity(FMassEntityHandle Entity, const FMassArchetypeHandle& ArchetypeHandle, const FMassArchetypeSharedFragmentValues& SharedFragmentValues);
-	void InternalReleaseEntity(FMassEntityHandle Entity);
+	void InternalBuildEntity(FMassEntityHandle EntityHandle, const FMassArchetypeHandle& ArchetypeHandle, const FMassArchetypeSharedFragmentValues& SharedFragmentValues);
+	void InternalReleaseEntity(FMassEntityHandle EntityHandle);
 
 	/** 
-	 *  Adds fragments in FragmentList to Entity. Only the unique fragments will be added.
+	 *  Adds fragments in FragmentList to the entity indicated by EntityHandle. Only the unique fragments will be added.
 	 *  @return Bitset for the added fragments (might be empty or a subset of `InFragments` depending on the current archetype fragments)
 	 */
-	FMassFragmentBitSet InternalAddFragmentListToEntityChecked(FMassEntityHandle Entity, const FMassFragmentBitSet& InFragments);
+	FMassFragmentBitSet InternalAddFragmentListToEntityChecked(FMassEntityHandle EntityHandle, const FMassFragmentBitSet& InFragments);
 
 	/** 
 	 *  Similar to InternalAddFragmentListToEntity but expects NewFragmentList not overlapping with current entity's
 	 *  fragment list. It's callers responsibility to ensure that's true. Failing this will cause a `check` fail.
 	 */
-	void InternalAddFragmentListToEntity(FMassEntityHandle Entity, const FMassFragmentBitSet& InFragments);
+	void InternalAddFragmentListToEntity(FMassEntityHandle EntityHandle, const FMassFragmentBitSet& InFragments);
 	/** Note that it's the caller's responsibility to ensure `FragmentType` is a kind of FMassFragment */
-	void* InternalGetFragmentDataChecked(FMassEntityHandle Entity, const UScriptStruct* FragmentType) const;
+	UE_API void* InternalGetFragmentDataChecked(FMassEntityHandle EntityHandle, const UScriptStruct* FragmentType) const;
 	/** Note that it's the caller's responsibility to ensure `FragmentType` is a kind of FMassFragment */
-	void* InternalGetFragmentDataPtr(FMassEntityHandle Entity, const UScriptStruct* FragmentType) const;
+	UE_API void* InternalGetFragmentDataPtr(FMassEntityHandle EntityHandle, const UScriptStruct* FragmentType) const;
 	/** Note that it's the caller's responsibility to ensure `ConstSharedFragmentType` is a kind of FMassSharedFragment */
-	const FConstSharedStruct* InternalGetConstSharedFragmentPtr(FMassEntityHandle Entity, const UScriptStruct* ConstSharedFragmentType) const;
+	UE_API const FConstSharedStruct* InternalGetConstSharedFragmentPtr(FMassEntityHandle EntityHandle, const UScriptStruct* ConstSharedFragmentType) const;
 	/** Note that it's the caller's responsibility to ensure `SharedFragmentType` is a kind of FMassSharedFragment */
-	const FSharedStruct* InternalGetSharedFragmentPtr(FMassEntityHandle Entity, const UScriptStruct* SharedFragmentType) const;
+	UE_API const FSharedStruct* InternalGetSharedFragmentPtr(FMassEntityHandle EntityHandle, const UScriptStruct* SharedFragmentType) const;
 
 	TSharedRef<FEntityCreationContext> InternalBatchCreateReservedEntities(const FMassArchetypeHandle& ArchetypeHandle,
 		const FMassArchetypeSharedFragmentValues& SharedFragmentValues, TConstArrayView<FMassEntityHandle> ReservedEntities);
-	
-#if MASS_CONCURRENT_RESERVE
-	UE::Mass::IEntityStorageInterface& GetEntityStorageInterface();
-	const UE::Mass::IEntityStorageInterface& GetEntityStorageInterface() const;
-#else
-	UE::Mass::FSingleThreadedEntityStorage& GetEntityStorageInterface();
-	const UE::Mass::FSingleThreadedEntityStorage& GetEntityStorageInterface() const;
-#endif
 
-	/**
-	 * If ActiveCreationContext is not valid the function creates a new shared FEntityCreationContext instance and returns that.
-	 * Otherwise ActiveCreationContext will get extended with ReservedEntities and EntityCollection, and returned by the function.
-	 */
-	TSharedRef<FEntityCreationContext> GetOrMakeCreationContext(TConstArrayView<FMassEntityHandle> ReservedEntities, FMassArchetypeEntityCollection&& EntityCollection);
-	bool IsDuringEntityCreation() const { return ActiveCreationContext.IsValid(); }
-	
-	/** 
-	 * This type is used in entity mutating batched API to ensure the active FEntityCreationContext gets dirtied 
-	 * upon function's end (since the mutating operations render FEntityCreationContext.EntityCollections invalid).
-	 * It also serves as a cached IsDuringEntityCreation value.
-	 */
-	struct FScopedCreationContextOperations
+	UE::Mass::FStorageType& GetEntityStorageInterface() const
 	{
-		FScopedCreationContextOperations(FMassEntityManager& InManager)
-			: bIsDuringEntityCreation(InManager.IsDuringEntityCreation())
-			, Manager(InManager)
-		{}
-		~FScopedCreationContextOperations()
+#if WITH_MASS_CONCURRENT_RESERVE
+		using namespace UE::Mass;
+		struct StorageSelector
 		{
-			if (bIsDuringEntityCreation)
+			UE::Mass::IEntityStorageInterface* operator()(FEmptyVariantState&) const
 			{
-				Manager.DirtyCreationContext();
+				checkf(false, TEXT("Attempt to use EntityStorageInterface without initialization"));
+				return nullptr;
 			}
-			// else, there's nothing to do, there's no creation context to call functions for
-		}
+			UE::Mass::IEntityStorageInterface* operator()(FSingleThreadedEntityStorage& Storage) const
+			{
+				return &Storage;
+			}
+			UE::Mass::IEntityStorageInterface* operator()(FConcurrentEntityStorage& Storage) const
+			{
+				return &Storage;
+			}
+		};
 
-		bool IsAllowedToTriggerObservers() const { return (bIsDuringEntityCreation == false); }
+		UE::Mass::IEntityStorageInterface* Interface = Visit(StorageSelector{}, EntityStorage);
 
-	private:
-		const bool bIsDuringEntityCreation = false;
-		FMassEntityManager& Manager;
-	};
-	friend FScopedCreationContextOperations;
+		return *Interface;
+#else	
+		return EntityStorage.Get<UE::Mass::FSingleThreadedEntityStorage>();
+#endif
+	}
 
-	/** @return whether actual context dirtying took place which is equivalent to IsDuringEntityCreation */
-	bool DirtyCreationContext();
-
-	/** 
-	 * @return whether it's allowed for observers to get triggered. If not then the active creation context will be dirtied
-	 *	to cause observers triggering upon context's destruction
-	 */
-	bool IsAllowedToTriggerObservers() { return DirtyCreationContext() == false; }
 	bool DebugDoCollectionsOverlapCreationContext(TConstArrayView<FMassArchetypeEntityCollection> EntityCollections) const;
 		
 private:
@@ -1069,23 +1130,11 @@ private:
 		FEmptyVariantState,
 		UE::Mass::FSingleThreadedEntityStorage,
 		UE::Mass::FConcurrentEntityStorage>;
-	FEntityStorageContainerType EntityStorage;
+	mutable FEntityStorageContainerType EntityStorage;
+#if WITH_MASSENTITY_DEBUG
+	UE::Mass::FStorageType* DebugEntityStoragePtr = nullptr;
+#endif // WITH_MASSENTITY_DEBUG
 
-	/** Never access directly, use GetOrMakeCreationContext instead. */
-	TWeakPtr<FEntityCreationContext> ActiveCreationContext;
-
-	std::atomic<bool> bCommandBufferFlushingInProgress = false;
-
-	/**
-	 * This index will be enough to control which buffer is available for pushing commands since flashing is taking place 
-	 * in the game thread and pushing commands to the buffer fetched by Defer() is only supported also on the game thread
-	 * (due to checking the cached thread ID).
-	 * The whole CL aims to support non-mass code trying to push commands while the flushing is going on (as triggered
-	 * by MassObservers reacting to the commands being flushed currently).
-	 */
-	uint8 OpenedCommandBufferIndex = 0;
-	TStaticArray<TSharedPtr<FMassCommandBuffer>, 2> DeferredCommandBuffers;
-	
 	std::atomic<int32> ProcessingScopeCount = 0;
 
 	// the "version" number increased every time an archetype gets added
@@ -1101,30 +1150,223 @@ private:
 	// throughout its lifetime, and the index is never reused for another archetype. 
 	TArray<TSharedPtr<FMassArchetypeData>> AllArchetypes;
 
-	// Shared fragments
-	TArray<FConstSharedStruct> ConstSharedFragments;
-	// Hash/Index in array pair
-	TMap<uint32, int32> ConstSharedFragmentsMap;
+	/**
+	 * This is a struct wrapping shared fragment management to ensure consistency between how
+	 * shared and const shared fragment are added and fetched, across all the functions that do that
+	 */
+	template<typename TSharedStructType>
+	struct TSharedFragmentsContainer
+	{
+		TArray<TSharedStructType>* Find(const UScriptStruct* Type)
+		{
+			return TypeToInstanceMap.Find(Type);
+		}
 
-	TArray<FSharedStruct> SharedFragments;
-	// Hash/Index in array pair, indices point at SharedFragments
-	TMap<uint32, int32> SharedFragmentsMap;
-	// Maps specific struct type to a collection of FSharedStruct instances of that type
-	TMap<const UScriptStruct*, TArray<FSharedStruct>> SharedFragmentsTypeMap;
+		TSharedStructType& FindOrAdd(const uint32 Hash, const UScriptStruct* Type, const uint8* Data)
+		{
+			int32& Index = HashToInstanceIndexMap.FindOrAddByHash(Hash, Hash, INDEX_NONE);
+			if (Index == INDEX_NONE)
+			{
+				Index = Add(TSharedStructType::Make(Type, Data));
+			}
+			return Instances[Index];
+		}
+
+		template<typename T, typename... TArgs>
+		TSharedStructType& FindOrAdd(const uint32 Hash, TArgs&&... InArgs)
+		{
+			int32& Index = HashToInstanceIndexMap.FindOrAddByHash(Hash, Hash, INDEX_NONE);
+			if (Index == INDEX_NONE)
+			{
+				Index = Add(TSharedStructType::template Make<T>(Forward<TArgs>(InArgs)...));
+			}
+			return Instances[Index];
+		}
+
+		TSharedStructType& operator[](const int32 Index)
+		{
+			return Instances[Index];
+		}
+
+		TArrayView<TSharedStructType> GetAllInstances()
+		{
+			return Instances;
+		}
+
+	private:
+		int32 Add(TSharedStructType&& SharedStruct)
+		{
+			TArray<TSharedStructType>& InstancesOfType = TypeToInstanceMap.FindOrAdd(SharedStruct.GetScriptStruct(), {});
+			const int32 Index = Instances.Add(Forward<TSharedStructType>(SharedStruct));
+			// note that even though we're copying the input F[Const]SharedStruct instance it's perfectly fine since 
+			// F[Const]SharedStruct does guarantee there's not going to be data duplication (via a member shared pointer to hosted data)
+			InstancesOfType.Add(Instances[Index]);
+			return Index;
+		}
+
+		TArray<TSharedStructType> Instances;
+		// Hash/Index in array pair
+		TMap<uint32, int32> HashToInstanceIndexMap;
+		// Maps specific struct type to a collection of FSharedStruct instances of that type
+		TMap<const UScriptStruct*, TArray<TSharedStructType>> TypeToInstanceMap;
+	};
+
+	TSharedFragmentsContainer<FConstSharedStruct> ConstSharedFragmentsContainer;
+	TSharedFragmentsContainer<FSharedStruct> SharedFragmentsContainer;
 
 	FMassObserverManager ObserverManager;
+
+	TSharedRef<UE::Mass::FTypeManager> TypeManager;
+
+	TMap<const FName, const int32> GroupNameToTypeIndex;
+	// @todo we'll probably have some "GroupTypeInformation" here in the future
+	TArray<const FName> GroupTypes;
 
 #if WITH_MASSENTITY_DEBUG
 	FMassRequirementAccessDetector RequirementAccessDetector;
 	FString DebugName;
+	EDebugFeatures EnabledDebugFeatures = EDebugFeatures::All;
 #endif // WITH_MASSENTITY_DEBUG
 
 	TWeakObjectPtr<UObject> Owner;
 
 	FOnNewArchetypeDelegate OnNewArchetypeEvent;
 
-	bool bInitialized = false;
+	FDelegateHandle OnPostForkHandle;
+
+	/**
+	 * This index will be enough to control which buffer is available for pushing commands since flashing is taking place 
+	 * in the game thread and pushing commands to the buffer fetched by Defer() is only supported also on the game thread
+	 * (due to checking the cached thread ID).
+	 * The whole CL aims to support non-mass code trying to push commands while the flushing is going on (as triggered
+	 * by MassObservers reacting to the commands being flushed currently).
+	 */
+	static constexpr int32 NumCommandBuffers = 2;
+	TStaticArray<TSharedPtr<FMassCommandBuffer>, NumCommandBuffers> DeferredCommandBuffers;
+	uint8 OpenedCommandBufferIndex = 0;
+	std::atomic<bool> bCommandBufferFlushingInProgress = false;
 	bool bFirstCommandFlush = true;
 
-	FDelegateHandle OnPostForkHandle;
+	enum class EInitializationState : uint8
+	{
+		Uninitialized,
+		Initialized,
+		Deinitialized
+	};
+
+	EInitializationState InitializationState = EInitializationState::Uninitialized;
+
+	//-----------------------------------------------------------------------------
+	// DEPRECATED
+	//-----------------------------------------------------------------------------
+protected:
+	UE_DEPRECATED(5.6, "This flavor of InternalCreateSimilarArchetype is deprecated due to the introduction of archetype grouping. Use InternalCreateSimilarArchetype with a FArchetypeGroups parameter instead")
+	UE_API FMassArchetypeHandle InternalCreateSimilarArchetype(const FMassArchetypeData& SourceArchetypeRef, FMassArchetypeCompositionDescriptor&& NewComposition);
+public:
+	UE_DEPRECATED(5.6, "SetEntityFragmentsValues is deprecated. Use SetEntityFragmentValues instead (note the slight change in name).")
+	UE_API void SetEntityFragmentsValues(FMassEntityHandle EntityHandle, TArrayView<const FInstancedStruct> FragmentInstanceList);
+
+	UE_DEPRECATED(5.6, "Static BatchSetEntityFragmentsValues is deprecated. Use EntityManager's member function BatchSetEntityFragmentValues (note the slight change in name).")
+	static UE_API void BatchSetEntityFragmentsValues(const FMassArchetypeEntityCollection& SparseEntities, TArrayView<const FInstancedStruct> FragmentInstanceList);
+
+	UE_DEPRECATED(5.6, "Static BatchSetEntityFragmentsValues is deprecated. Use EntityManager's member function BatchSetEntityFragmentValues (note the slight change in name).")
+	static UE_API void BatchSetEntityFragmentsValues(TConstArrayView<FMassArchetypeEntityCollection> EntityCollections, TArrayView<const FInstancedStruct> FragmentInstanceList);
+
+	template<UE::Mass::CConstSharedFragment T>
+	UE_DEPRECATED(5.6, "Using ForEachSharedFragment for Const Shared Fragments has been deprecated. Use ForEachConstSharedFragment instead.")
+	void ForEachSharedFragment(TFunctionRef< void(T& /*SharedFragment*/) > ExecuteFunction)
+	{
+	}
+
+	template<UE::Mass::CConstSharedFragment T>
+	UE_DEPRECATED(5.6, "Using ForEachSharedFragmentConditional for Const Shared Fragments has been deprecated. Use ForEachConstSharedFragmentConditional instead.")
+	void ForEachSharedFragmentConditional(TFunctionRef< bool(T& /*SharedFragment*/) > ConditionFunction, TFunctionRef< void(T& /*SharedFragment*/) > ExecuteFunction)
+	{
+	}
 };
+
+//-----------------------------------------------------------------------------
+// INLINE
+//-----------------------------------------------------------------------------
+
+#if WITH_MASSENTITY_DEBUG
+ENUM_CLASS_FLAGS(FMassEntityManager::EDebugFeatures);
+#endif
+
+template<UE::Mass::CSharedFragment T>
+void FMassEntityManager::ForEachSharedFragment(TFunctionRef< void(T& /*SharedFragment*/) > ExecuteFunction)
+{
+	if (TArray<FSharedStruct>* InstancesOfType = SharedFragmentsContainer.Find(T::StaticStruct()))
+	{
+		for (const FSharedStruct& SharedStruct : *InstancesOfType)
+		{
+			ExecuteFunction(SharedStruct.Get<T>());
+		}
+	}
+}
+
+template<UE::Mass::CSharedFragment T>
+void FMassEntityManager::ForEachSharedFragmentConditional(TFunctionRef< bool(T& /*SharedFragment*/) > ConditionFunction, TFunctionRef< void(T& /*SharedFragment*/) > ExecuteFunction)
+{
+	if (TArray<FSharedStruct>* InstancesOfType = SharedFragmentsContainer.Find(T::StaticStruct()))
+	{
+		for (const FSharedStruct& SharedStruct : *InstancesOfType)
+		{
+			T& StructInstanceRef = SharedStruct.Get<T>();
+			if (ConditionFunction(StructInstanceRef))
+			{
+				ExecuteFunction(StructInstanceRef);
+			}
+		}
+	}
+}
+
+template<UE::Mass::CConstSharedFragment T>
+void FMassEntityManager::ForEachConstSharedFragment(TFunctionRef< void(const T& /*ConstSharedFragment*/) > ExecuteFunction)
+{
+	if (TArray<FConstSharedStruct>* InstancesOfType = ConstSharedFragmentsContainer.Find(T::StaticStruct()))
+	{
+		for (const FConstSharedStruct& SharedStruct : *InstancesOfType)
+		{
+			ExecuteFunction(SharedStruct.Get<const T>());
+		}
+	}
+}
+
+template<UE::Mass::CConstSharedFragment T>
+void FMassEntityManager::ForEachConstSharedFragmentConditional(TFunctionRef< bool(const T& /*ConstSharedFragment*/) > ConditionFunction, TFunctionRef< void(const T& /*ConstSharedFragment*/) > ExecuteFunction)
+{
+	if (TArray<FConstSharedStruct>* InstancesOfType = ConstSharedFragmentsContainer.Find(T::StaticStruct()))
+	{
+		for (const FConstSharedStruct& SharedStruct : *InstancesOfType)
+		{
+			const T& StructInstanceRef = SharedStruct.Get<const T>();
+			if (ConditionFunction(StructInstanceRef))
+			{
+				ExecuteFunction(StructInstanceRef);
+			}
+		}
+	}
+}
+
+inline const UE::Mass::FTypeManager& FMassEntityManager::GetTypeManager() const
+{
+	return *TypeManager;
+}
+
+inline UE::Mass::FTypeManager& FMassEntityManager::GetTypeManager()
+{
+	return *TypeManager;
+}
+
+inline bool FMassEntityManager::IsDuringEntityCreation() const
+{
+	return ObserverManager.GetCreationContext().IsValid();
+}
+
+inline TSharedRef<FMassObserverManager::FObserverLock> FMassEntityManager::GetOrMakeObserversLock()
+{
+	return ObserverManager.GetOrMakeObserverLock();
+}
+
+#undef UE_API 

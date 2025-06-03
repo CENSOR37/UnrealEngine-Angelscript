@@ -60,7 +60,7 @@ public:
 	using PARTICLE_TYPE = FGeometryParticle;
 	using FParticleHandle = FGeometryParticleHandle;
 
-	static CHAOS_API FSingleParticlePhysicsProxy* Create(TUniquePtr<FGeometryParticle>&& Particle);
+	static FSingleParticlePhysicsProxy* Create(TUniquePtr<FGeometryParticle>&& Particle, UObject* InOwner);
 
 	FSingleParticlePhysicsProxy() = delete;
 	FSingleParticlePhysicsProxy(const FSingleParticlePhysicsProxy&) = delete;
@@ -172,17 +172,7 @@ public:
 		return Reference.Get();
 	}
 
-protected:
-	TUniquePtr<PARTICLE_TYPE> Particle;
-	FParticleHandle* Handle;
-	FPhysicsObjectUniquePtr Reference;
-
-	int32 GravityGroupIndex;
-
-private:
-	TUniquePtr<FProxyInterpolationBase> InterpolationData;
-
-	/** Get or create a derived FProxyInterpolationBase that handles error corrections */
+	/** Get or create a derived FProxyInterpolationBase that handles render interpolation error corrections */
 	template<typename ErrorDataType>
 	ErrorDataType* GetOrCreateErrorInterpolationData()
 	{
@@ -197,6 +187,16 @@ private:
 
 		return static_cast<ErrorDataType*>(InterpolationData.Get());
 	}
+
+protected:
+	TUniquePtr<PARTICLE_TYPE> Particle;
+	FParticleHandle* Handle;
+	FPhysicsObjectUniquePtr Reference;
+
+	int32 GravityGroupIndex;
+
+private:
+	TUniquePtr<FProxyInterpolationBase> InterpolationData;
 
 	//use static Create
 	CHAOS_API FSingleParticlePhysicsProxy(TUniquePtr<PARTICLE_TYPE>&& InParticle, FParticleHandle* InHandle, UObject* InOwner = nullptr);
@@ -457,6 +457,30 @@ public:
 				return Rigid->SetUpdateKinematicFromSimulation(InUpdateKinematicFromSimulation);
 			}
 		});
+	}
+
+	bool GyroscopicTorqueEnabled() const
+	{
+		return Read([](auto* Particle)
+			{
+				if (auto Rigid = Particle->CastToRigidParticle())
+				{
+					return Rigid->GyroscopicTorqueEnabled();
+				}
+
+				return false;
+			});
+	}
+
+	void SetGyroscopicTorqueEnabled(const bool InGyroscopicTorqueEnabled)
+	{
+		Write([InGyroscopicTorqueEnabled](auto* Particle)
+			{
+				if (auto Rigid = Particle->CastToRigidParticle())
+				{
+					return Rigid->SetGyroscopicTorqueEnabled(InGyroscopicTorqueEnabled);
+				}
+			});
 	}
 
 	bool CCDEnabled() const
@@ -1563,10 +1587,10 @@ public:
 
 static_assert(sizeof(FRigidBodyHandle_Internal) == sizeof(FSingleParticlePhysicsProxy), "Derived types only used to constrain API, all data lives in base class ");
 
-inline FSingleParticlePhysicsProxy* FSingleParticlePhysicsProxy::Create(TUniquePtr<FGeometryParticle>&& Particle)
+inline FSingleParticlePhysicsProxy* FSingleParticlePhysicsProxy::Create(TUniquePtr<FGeometryParticle>&& Particle, UObject* InOwner = nullptr)
 {
 	ensure(Particle->GetProxy() == nullptr);	//not already owned by another proxy. TODO: use TUniquePtr
-	auto Proxy = new FSingleParticlePhysicsProxy(MoveTemp(Particle), nullptr);
+	auto Proxy = new FSingleParticlePhysicsProxy(MoveTemp(Particle), nullptr, InOwner);
 	return Proxy;
 }
 }

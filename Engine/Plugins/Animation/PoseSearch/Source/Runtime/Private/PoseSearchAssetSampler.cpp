@@ -1,9 +1,11 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "PoseSearch/PoseSearchAssetSampler.h"
+#include "Animation/AnimComposite.h"
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/BlendSpace.h"
+#include "Interfaces/ITargetPlatformManagerModule.h"
 #include "PoseSearch/PoseSearchAnimNotifies.h"
 #include "PoseSearch/PoseSearchDefines.h"
 
@@ -48,7 +50,7 @@ static FTransform ExtrapolateRootMotion(FTransform SampleToExtrapolate, float Sa
 	return ExtrapolatedRootMotion;
 }
 
-static FTransform ExtractRootTransformInternal(const UAnimMontage* AnimMontage, float StartTime, float EndTime)
+static FTransform ExtractRootTransformInternal(const UAnimMontage* AnimMontage, float StartTime, float EndTime, bool bEnforceCompressedDataSampling)
 {
 	// @todo: add support for SlotName / multiple SlotAnimTracks
 	if (AnimMontage->SlotAnimTracks.Num() != 1)
@@ -56,6 +58,12 @@ static FTransform ExtractRootTransformInternal(const UAnimMontage* AnimMontage, 
 		UE_LOG(LogPoseSearch, Error, TEXT("ExtractRootTransformInternal: so far we support only montages with one SlotAnimTracks. %s has %d"), *AnimMontage->GetName(), AnimMontage->SlotAnimTracks.Num());
 		return FTransform::Identity;
 	}
+
+	FAnimExtractContext ExtractionCtx(0.0, true, FDeltaTimeRecord(StartTime), true);
+#if WITH_EDITOR
+	ExtractionCtx.bEnforceCompressedDataSampling = bEnforceCompressedDataSampling;
+	ExtractionCtx.TargetPlatform = GetTargetPlatformManagerRef().GetRunningTargetPlatform();
+#endif // WITH_EDITOR
 
 	const FAnimTrack& RootMotionAnimTrack = AnimMontage->SlotAnimTracks[0].AnimTrack;
 	TArray<FRootMotionExtractionStep> RootMotionExtractionSteps;
@@ -65,7 +73,7 @@ static FTransform ExtractRootTransformInternal(const UAnimMontage* AnimMontage, 
 	{
 		if (CurStep.AnimSequence)
 		{
-			AccumulatedRootMotionParams.Accumulate(CurStep.AnimSequence->ExtractRootMotionFromRange(CurStep.StartPosition, CurStep.EndPosition));
+			AccumulatedRootMotionParams.Accumulate(CurStep.AnimSequence->ExtractRootMotionFromRange(CurStep.StartPosition, CurStep.EndPosition, ExtractionCtx));
 		}
 	}
 	return AccumulatedRootMotionParams.GetRootMotionTransform();
@@ -146,10 +154,10 @@ static FTransform ExtractBlendSpaceRootMotion(float StartTime, float DeltaTime, 
 }
 
 static void ProcessRootTransform(const UBlendSpace* BlendSpace, const FVector& BlendParameters, float CachedPlayLength,
-	int32 RootTransformSamplingRate, bool bIsLoopable, TArray<FTransform>& AccumulatedRootTransform)
+	int32 RootTransformSamplingRate, bool bIsLoopable, TArray<FTransform>& AccumulatedRootTransform, bool bEnforceCompressedDataSampling)
 {
 	// Pre-compute root motion
-	const int32 NumRootSamples = FMath::Max(CachedPlayLength * RootTransformSamplingRate + 1, 1);
+	const int32 NumRootSamples = FMath::Max(FMath::CeilToInt(CachedPlayLength * RootTransformSamplingRate) + 1, 1);
 	AccumulatedRootTransform.Init(FTransform::Identity, NumRootSamples);
 	
 	TArray<FBlendSampleData> BlendSamplesData;
@@ -175,6 +183,12 @@ static void ProcessRootTransform(const UBlendSpace* BlendSpace, const FVector& B
 			const float SampleTime = static_cast<float>(SampleIdx) / (NumRootSamples - 1);
 			BlendSpace->ResetBlendSamples(BlendSamplesData, SampleTime, bIsLoopable, true);
 
+			FAnimExtractContext ExtractionCtx(0.0, true, {}, bIsLoopable);
+#if WITH_EDITOR
+			ExtractionCtx.bEnforceCompressedDataSampling = bEnforceCompressedDataSampling;
+			ExtractionCtx.TargetPlatform = GetTargetPlatformManagerRef().GetRunningTargetPlatform();
+#endif // WITH_EDITOR
+			
 			// Accumulate root motion after samples have been updated.
 			FRootMotionMovementParams RootMotionMovementParams;
 			for (int32 BlendSampleIndex = 0; BlendSampleIndex < BlendSamplesData.Num(); BlendSampleIndex++)
@@ -191,7 +205,9 @@ static void ProcessRootTransform(const UBlendSpace* BlendSpace, const FVector& B
 						DeltaTime += BlendSample.Animation->GetPlayLength();
 					}
 					
-					const FTransform BlendSampleRootMotion = BlendSample.Animation->ExtractRootMotion(PrevSampleTimes[BlendSampleIndex], DeltaTime, bIsLoopable);
+					ExtractionCtx.CurrentTime = PrevSampleTimes[BlendSampleIndex];
+					ExtractionCtx.DeltaTimeRecord.Delta = DeltaTime;
+					const FTransform BlendSampleRootMotion = BlendSample.Animation->ExtractRootMotion(ExtractionCtx);
 					RootMotionMovementParams.AccumulateWithBlend(BlendSampleRootMotion, BlendSample.GetClampedWeight());
 				}
 			}
@@ -222,18 +238,28 @@ static int32 GetHighestWeightSample(const TArray<struct FBlendSampleData>& Sampl
 
 //////////////////////////////////////////////////////////////////////////
 // FAssetSamplerBase
-FAnimationAssetSampler::FAnimationAssetSampler(TObjectPtr<const UAnimationAsset> InAnimationAsset, const FTransform& InRootTransformOrigin, const FVector& InBlendParameters, int32 InRootTransformSamplingRate, bool bPreProcessRootTransform)
+FAnimationAssetSampler::FAnimationAssetSampler(const UAnimationAsset* InAnimationAsset, const FTransform& InRootTransformOrigin, const FVector& InBlendParameters, int32 InRootTransformSamplingRate, bool bPreProcessRootTransform, bool bInEnforceCompressedDataSampling)
 {
-	Init(InAnimationAsset, InRootTransformOrigin, InBlendParameters, InRootTransformSamplingRate, bPreProcessRootTransform);
+	Init(InAnimationAsset, InRootTransformOrigin, InBlendParameters, InRootTransformSamplingRate, bPreProcessRootTransform, bInEnforceCompressedDataSampling);
 }
 
-void FAnimationAssetSampler::Init(TObjectPtr<const UAnimationAsset> InAnimationAsset, const FTransform& InRootTransformOrigin, const FVector& InBlendParameters, int32 InRootTransformSamplingRate, bool bPreProcessRootTransform)
+void FAnimationAssetSampler::Init(const UAnimationAsset* InAnimationAsset, const FTransform& InRootTransformOrigin, const FVector& InBlendParameters, int32 InRootTransformSamplingRate, bool bPreProcessRootTransform, bool bInEnforceCompressedDataSampling)
 {
 	AnimationAssetPtr = InAnimationAsset;
 	RootTransformOrigin = InRootTransformOrigin;
 	BlendParameters = InBlendParameters;
 	RootTransformSamplingRate = InRootTransformSamplingRate;
 	CachedPlayLength = GetPlayLength(AnimationAssetPtr.Get(), BlendParameters);
+
+#if WITH_EDITOR
+	bEnforceCompressedDataSampling = bInEnforceCompressedDataSampling;
+	ITargetPlatform* TargetPlatform = GetTargetPlatformManagerRef().GetRunningTargetPlatform();		
+	PlatformHash = FIoHash::Zero;
+	if (const UAnimSequence* AnimSequence = Cast<UAnimSequence>(InAnimationAsset))
+	{		
+		PlatformHash = AnimSequence->GetDerivedDataKeyHash(TargetPlatform);
+	}
+#endif
 
 	if (bPreProcessRootTransform)
 	{
@@ -255,10 +281,8 @@ float FAnimationAssetSampler::GetPlayLength(const UAnimationAsset* AnimAsset, co
 		{
 			TArray<FBlendSampleData> BlendSamples;
 			int32 TriangulationIndex = 0;
-			if (BlendSpace->GetSamplesFromBlendInput(BlendParameters, BlendSamples, TriangulationIndex, true))
-			{
-				PlayLength = BlendSpace->GetAnimationLengthFromSampleData(BlendSamples);
-			}
+			BlendSpace->GetSamplesFromBlendInput(BlendParameters, BlendSamples, TriangulationIndex, true);
+			PlayLength = BlendSpace->GetAnimationLengthFromSampleData(BlendSamples);
 		}
 		else
 		{
@@ -360,13 +384,16 @@ FTransform FAnimationAssetSampler::GetTotalRootTransform() const
 
 void FAnimationAssetSampler::ExtractPose(const FAnimExtractContext& ExtractionCtx, FAnimationPoseData& OutAnimPoseData) const
 {
+#if WITH_EDITOR
+	check(ExtractionCtx.TargetPlatformHash == FIoHash::Zero);
+#endif // WITH_EDITOR
 	if (const UBlendSpace* BlendSpace = Cast<UBlendSpace>(AnimationAssetPtr.Get()))
 	{
 		TArray<FBlendSampleData> BlendSamples;
 		int32 TriangulationIndex = 0;
 		if (BlendSpace->GetSamplesFromBlendInput(BlendParameters, BlendSamples, TriangulationIndex, true))
 		{
-			BlendSpace->ResetBlendSamples(BlendSamples, ToNormalizedTime(ExtractionCtx.CurrentTime), ExtractionCtx.bLooping, false);
+			BlendSpace->ResetBlendSamples(BlendSamples, ToNormalizedTime(ExtractionCtx.CurrentTime), ExtractionCtx.bLooping, true);
 			BlendSpace->GetAnimationPose(BlendSamples, ExtractionCtx, OutAnimPoseData);
 		}
 		else
@@ -390,7 +417,15 @@ void FAnimationAssetSampler::ExtractPose(const FAnimExtractContext& ExtractionCt
 	}
 	else if (const UAnimSequenceBase* SequenceBase = Cast<UAnimSequenceBase>(AnimationAssetPtr.Get()))
 	{
-		SequenceBase->GetAnimationPose(OutAnimPoseData, ExtractionCtx);
+		FAnimExtractContext SequenceContext = ExtractionCtx;
+#if WITH_EDITOR
+		if (Cast<UAnimSequence>(SequenceBase))
+		{
+			check(PlatformHash != FIoHash::Zero);
+			SequenceContext.TargetPlatformHash = PlatformHash;
+		}
+#endif // WITH_EDITOR
+		SequenceBase->GetAnimationPose(OutAnimPoseData, SequenceContext);
 	}
 	else
 	{
@@ -411,6 +446,8 @@ void FAnimationAssetSampler::ExtractPose(float Time, FCompactPose& OutPose) cons
 
 #if WITH_EDITOR
 	ExtractionCtx.bExtractWithRootMotionProvider = false;
+	ExtractionCtx.bEnforceCompressedDataSampling = bEnforceCompressedDataSampling;
+	ExtractionCtx.TargetPlatform = GetTargetPlatformManagerRef().GetRunningTargetPlatform();
 #endif // WITH_EDITOR
 
 	ExtractPose(ExtractionCtx, AnimPoseData);
@@ -428,6 +465,8 @@ void FAnimationAssetSampler::ExtractPose(float Time, FCompactPose& OutPose, FBle
 
 #if WITH_EDITOR
 	ExtractionCtx.bExtractWithRootMotionProvider = false;
+	ExtractionCtx.bEnforceCompressedDataSampling = bEnforceCompressedDataSampling;
+	ExtractionCtx.TargetPlatform = GetTargetPlatformManagerRef().GetRunningTargetPlatform();
 #endif // WITH_EDITOR
 
 	ExtractPose(ExtractionCtx, AnimPoseData);
@@ -483,7 +522,7 @@ FTransform FAnimationAssetSampler::ExtractRootTransform(float Time) const
 	{
 		if (IsLoopable())
 		{
-			RootTransform = ExtractRootTransformInternal(AnimMontage, 0.f, Time);
+			RootTransform = ExtractRootTransformInternal(AnimMontage, 0.f, Time, bEnforceCompressedDataSampling);
 		}
 		else
 		{
@@ -495,7 +534,7 @@ FTransform FAnimationAssetSampler::ExtractRootTransform(float Time) const
 			// animation to estimate where the root would be at Time
 			if (ExtrapolationTime < -SMALL_NUMBER)
 			{
-				FTransform SampleToExtrapolate = ExtractRootTransformInternal(AnimMontage, 0.f, ExtrapolationSampleTime);
+				FTransform SampleToExtrapolate = ExtractRootTransformInternal(AnimMontage, 0.f, ExtrapolationSampleTime, bEnforceCompressedDataSampling);
 
 				const FTransform ExtrapolatedRootMotion = UE::PoseSearch::ExtrapolateRootMotion(
 					SampleToExtrapolate,
@@ -505,13 +544,13 @@ FTransform FAnimationAssetSampler::ExtractRootTransform(float Time) const
 			}
 			else
 			{
-				RootTransform = ExtractRootTransformInternal(AnimMontage, 0.f, ClampedTime);
+				RootTransform = ExtractRootTransformInternal(AnimMontage, 0.f, ClampedTime, bEnforceCompressedDataSampling);
 
 				// If Time is greater than PlayLength, ExtrapolationTime will be a positive number. In this case, we extrapolate
 				// the end of the animation to estimate where the root would be at Time
 				if (ExtrapolationTime > SMALL_NUMBER)
 				{
-					FTransform SampleToExtrapolate = ExtractRootTransformInternal(AnimMontage, PlayLength - ExtrapolationSampleTime, PlayLength);
+					FTransform SampleToExtrapolate = ExtractRootTransformInternal(AnimMontage, PlayLength - ExtrapolationSampleTime, PlayLength, bEnforceCompressedDataSampling);
 
 					const FTransform ExtrapolatedRootMotion = UE::PoseSearch::ExtrapolateRootMotion(
 						SampleToExtrapolate,
@@ -524,9 +563,15 @@ FTransform FAnimationAssetSampler::ExtractRootTransform(float Time) const
 	}
 	else if (const UAnimSequenceBase* SequenceBase = Cast<UAnimSequenceBase>(AnimationAssetPtr.Get()))
 	{
+		FAnimExtractContext ExtractionCtx(0.0, true, FDeltaTimeRecord(Time), true);
+#if WITH_EDITOR
+		ExtractionCtx.bEnforceCompressedDataSampling = bEnforceCompressedDataSampling;
+		ExtractionCtx.TargetPlatformHash = PlatformHash;
+#endif // WITH_EDITOR
+		
 		if (IsLoopable())
 		{
-			RootTransform = SequenceBase->ExtractRootMotion(0.0f, Time, true);
+			RootTransform = SequenceBase->ExtractRootMotion(ExtractionCtx);
 		}
 		else
 		{
@@ -538,7 +583,7 @@ FTransform FAnimationAssetSampler::ExtractRootTransform(float Time) const
 			// animation to estimate where the root would be at Time
 			if (ExtrapolationTime < -SMALL_NUMBER)
 			{
-				FTransform SampleToExtrapolate = SequenceBase->ExtractRootMotionFromRange(0.0f, ExtrapolationSampleTime);
+				FTransform SampleToExtrapolate = SequenceBase->ExtractRootMotionFromRange(0.0f, ExtrapolationSampleTime, ExtractionCtx);
 
 				const FTransform ExtrapolatedRootMotion = UE::PoseSearch::ExtrapolateRootMotion(
 					SampleToExtrapolate,
@@ -548,13 +593,13 @@ FTransform FAnimationAssetSampler::ExtractRootTransform(float Time) const
 			}
 			else
 			{
-				RootTransform = SequenceBase->ExtractRootMotionFromRange(0.0f, ClampedTime);
+				RootTransform = SequenceBase->ExtractRootMotionFromRange(0.0f, ClampedTime, ExtractionCtx);
 
 				// If Time is greater than PlayLength, ExtrapolationTime will be a positive number. In this case, we extrapolate
 				// the end of the animation to estimate where the root would be at Time
 				if (ExtrapolationTime > SMALL_NUMBER)
 				{
-					FTransform SampleToExtrapolate = SequenceBase->ExtractRootMotionFromRange(PlayLength - ExtrapolationSampleTime, PlayLength);
+					FTransform SampleToExtrapolate = SequenceBase->ExtractRootMotionFromRange(PlayLength - ExtrapolationSampleTime, PlayLength, ExtractionCtx);
 
 					const FTransform ExtrapolatedRootMotion = UE::PoseSearch::ExtrapolateRootMotion(
 						SampleToExtrapolate,
@@ -573,14 +618,31 @@ void FAnimationAssetSampler::Process()
 {
 	if (const UBlendSpace* BlendSpace = Cast<UBlendSpace>(AnimationAssetPtr.Get()))
 	{
-		ProcessRootTransform(BlendSpace, BlendParameters, CachedPlayLength, RootTransformSamplingRate, IsLoopable(), AccumulatedRootTransform);
+		ProcessRootTransform(BlendSpace, BlendParameters, CachedPlayLength, RootTransformSamplingRate, IsLoopable(), AccumulatedRootTransform, bEnforceCompressedDataSampling);
 	}
 }
 
 void FAnimationAssetSampler::ExtractPoseSearchNotifyStates(float Time, const TFunction<bool(UAnimNotifyState_PoseSearchBase*)>& ProcessPoseSearchBase) const
 {
+	FAnimNotifyContext PreAllocatedNotifyContext;
+	ExtractAnimNotifyStates(Time, PreAllocatedNotifyContext, [&ProcessPoseSearchBase](UAnimNotifyState* AnimNotifyState)
+		{
+			if (UAnimNotifyState_PoseSearchBase* PoseSearchAnimNotify = Cast<UAnimNotifyState_PoseSearchBase>(AnimNotifyState))
+			{
+				return ProcessPoseSearchBase(PoseSearchAnimNotify);
+			}
+			return true;
+		});
+}
+
+void FAnimationAssetSampler::ExtractAnimNotifyStates(float Time, FAnimNotifyContext& PreAllocatedNotifyContext, const TFunction<bool(UAnimNotifyState*)>& ProcessAnimNotifyState) const
+{
 	float SampleTime = Time;
-	FAnimNotifyContext NotifyContext;
+
+	// resetting PreAllocatedNotifyContext without losing ActiveNotifies allocation 
+	PreAllocatedNotifyContext.TickRecord = nullptr;
+	PreAllocatedNotifyContext.ActiveNotifies.Reset();
+
 	if (const UBlendSpace* BlendSpace = Cast<UBlendSpace>(AnimationAssetPtr.Get()))
 	{
 		if (BlendSpace->NotifyTriggerMode == ENotifyTriggerMode::HighestWeightedAnimation)
@@ -603,7 +665,7 @@ void FAnimationAssetSampler::ExtractPoseSearchNotifyStates(float Time, const TFu
 
 					// Get notifies for highest weighted
 					const float ExtractionStartTime = FMath::Min(SampleTime, BlendSample.Animation->GetPlayLength()) - (ExtractionInterval * 0.5f);
-					BlendSample.Animation->GetAnimNotifies(ExtractionStartTime, ExtractionInterval, NotifyContext);
+					BlendSample.Animation->GetAnimNotifies(ExtractionStartTime, ExtractionInterval, PreAllocatedNotifyContext);
 				}
 			}
 		}
@@ -616,7 +678,7 @@ void FAnimationAssetSampler::ExtractPoseSearchNotifyStates(float Time, const TFu
 	{
 		// getting pose search notifies in an interval of size ExtractionInterval, centered on Time
 		const float ExtractionStartTime = FMath::Min(Time, SequenceBase->GetPlayLength()) - (ExtractionInterval * 0.5f);
-		SequenceBase->GetAnimNotifies(ExtractionStartTime, ExtractionInterval, NotifyContext);
+		SequenceBase->GetAnimNotifies(ExtractionStartTime, ExtractionInterval, PreAllocatedNotifyContext);
 	}
 	else
 	{
@@ -624,16 +686,13 @@ void FAnimationAssetSampler::ExtractPoseSearchNotifyStates(float Time, const TFu
 	}
 
 	// check which notifies actually overlap Time and are of the right base type
-	for (const FAnimNotifyEventReference& EventReference : NotifyContext.ActiveNotifies)
+	for (const FAnimNotifyEventReference& EventReference : PreAllocatedNotifyContext.ActiveNotifies)
 	{
 		if (const FAnimNotifyEvent* NotifyEvent = EventReference.GetNotify())
 		{
-			if (UAnimNotifyState_PoseSearchBase* PoseSearchAnimNotify = Cast<UAnimNotifyState_PoseSearchBase>(NotifyEvent->NotifyStateClass))
+			if (NotifyEvent->NotifyStateClass && !ProcessAnimNotifyState(NotifyEvent->NotifyStateClass))
 			{
-				if (!ProcessPoseSearchBase(PoseSearchAnimNotify))
-				{
-					break;
-				}
+				break;
 			}
 		}
 	}

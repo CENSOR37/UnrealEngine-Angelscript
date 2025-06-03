@@ -2,8 +2,10 @@
 
 #pragma once
 
+#include "Camera/CameraTypes.h"
 #include "CoreTypes.h"
 #include "Engine/EngineTypes.h"
+#include "EngineDefines.h"
 #include "Math/MathFwd.h"
 #include "Math/Transform.h"
 
@@ -24,12 +26,16 @@ enum EAspectRatioAxisConstraint : int;
 	UE_CAMERA_POSE_FOR_PROPERTY(float,  FocusDistance)\
 	UE_CAMERA_POSE_FOR_PROPERTY(float,  SensorWidth)\
 	UE_CAMERA_POSE_FOR_PROPERTY(float,  SensorHeight)\
+	UE_CAMERA_POSE_FOR_PROPERTY(float,  SensorHorizontalOffset)\
+	UE_CAMERA_POSE_FOR_PROPERTY(float,  SensorVerticalOffset)\
 	UE_CAMERA_POSE_FOR_PROPERTY(float,  ISO)\
 	UE_CAMERA_POSE_FOR_PROPERTY(float,  SqueezeFactor)\
+	UE_CAMERA_POSE_FOR_PROPERTY(float,  Overscan)\
 	UE_CAMERA_POSE_FOR_PROPERTY(int32,  DiaphragmBladeCount)\
 	UE_CAMERA_POSE_FOR_PROPERTY(float,  PhysicalCameraBlendWeight)\
 	UE_CAMERA_POSE_FOR_PROPERTY(float,  NearClippingPlane)\
-	UE_CAMERA_POSE_FOR_PROPERTY(float,  FarClippingPlane)
+	UE_CAMERA_POSE_FOR_PROPERTY(float,  FarClippingPlane)\
+	UE_CAMERA_POSE_FOR_PROPERTY(float,  OrthographicWidth)
 
 #define UE_CAMERA_POSE_FOR_FOV_PROPERTIES()\
 	UE_CAMERA_POSE_FOR_PROPERTY(float, FieldOfView)\
@@ -39,7 +45,8 @@ enum EAspectRatioAxisConstraint : int;
 	UE_CAMERA_POSE_FOR_PROPERTY(bool, EnablePhysicalCamera)\
 	UE_CAMERA_POSE_FOR_PROPERTY(bool, ConstrainAspectRatio)\
 	UE_CAMERA_POSE_FOR_PROPERTY(bool, OverrideAspectRatioAxisConstraint)\
-	UE_CAMERA_POSE_FOR_PROPERTY(EAspectRatioAxisConstraint, AspectRatioAxisConstraint)
+	UE_CAMERA_POSE_FOR_PROPERTY(EAspectRatioAxisConstraint, AspectRatioAxisConstraint)\
+	UE_CAMERA_POSE_FOR_PROPERTY(ECameraProjectionMode::Type, ProjectionMode)
 
 #define UE_CAMERA_POSE_FOR_ALL_PROPERTIES()\
 	UE_CAMERA_POSE_FOR_TRANSFORM_PROPERTIES()\
@@ -53,7 +60,7 @@ enum EAspectRatioAxisConstraint : int;
 struct GAMEPLAYCAMERAS_API FCameraPoseFlags
 {
 #define UE_CAMERA_POSE_FOR_PROPERTY(PropType, PropName)\
-	bool PropName = false;
+	bool PropName:1 = false;
 
 UE_CAMERA_POSE_FOR_ALL_PROPERTIES()
 
@@ -144,17 +151,23 @@ public:
 	FTransform3d GetTransform() const;
 
 	/** Sets the transform of the camera. */
-	void SetTransform(FTransform3d Transform);
+	void SetTransform(FTransform3d Transform, bool bForceSet = false);
 
 	/**
 	 * Computes the horizontal field of view of the camera.
 	 * The effective field of view can be driven by the FieldOfView property, or
 	 * the FocalLength property in combination with the sensor size.
 	 */
-	double GetEffectiveFieldOfView() const;
+	double GetEffectiveFieldOfView(bool bIncludeOverscan = true) const;
 
 	/** Gets the aspect ratio of the camera sensor. */
 	double GetSensorAspectRatio() const;
+
+	/** Gets the horizontal projection offset. */
+	double GetHorizontalProjectionOffset() const;
+
+	/** Gets the vertical projection offset. */
+	double GetVerticalProjectionOffset() const;
 
 	/** Gets the aiming ray of the camera. */
 	FRay3d GetAimRay() const;
@@ -171,7 +184,7 @@ public:
 public:
 
 	/** Computes the horizontal field of view of a camera. */
-	static double GetEffectiveFieldOfView(float FocalLength, float FieldOfView, float SensorWidth, float SensorHeight, float SqueezeFactor);
+	static double GetEffectiveFieldOfView(float FocalLength, float FieldOfView, float SensorWidth, float SensorHeight, float SqueezeFactor = 1.f, float Overscan = 1.f);
 	
 	/** Computes the aspect ratio of a camera sensor. */
 	static double GetSensorAspectRatio(float SensorWidth, float SensorHeight);
@@ -248,6 +261,12 @@ private:
 	UPROPERTY()
 	float FocalLength = 35.f;
 
+	/**
+	 * The desired width (in world units) of the orthographic view (ignored in Perspective mode) 
+	 */
+	UPROPERTY()
+	float OrthographicWidth = DEFAULT_ORTHOWIDTH;
+
 	/** The aperture of the camera's lens, in f-stops */
 	UPROPERTY()
 	float Aperture = 2.8f;
@@ -268,6 +287,14 @@ private:
 	UPROPERTY()
 	float SensorHeight = 18.67f;
 
+	/** Horizontal offset of the sensor, in mm. */
+	UPROPERTY()
+	float SensorHorizontalOffset = 0.f;
+
+	/** Vertical offset of the sensor, in mm. */
+	UPROPERTY()
+	float SensorVerticalOffset = 0.f;
+
 	/** The camera sensor sensitivity in ISO. */
 	UPROPERTY()
 	float ISO = 100.f;
@@ -275,6 +302,10 @@ private:
 	/** Squeeze factor for anamorphic lenses */
 	UPROPERTY()
 	float SqueezeFactor = 1.f;
+
+	/** Sensor overscan in percentage */
+	UPROPERTY()
+	float Overscan = 0.f;
 
 	/** Number of blades in the lens diaphragm */
 	UPROPERTY()
@@ -313,6 +344,10 @@ private:
 	/** If ConstrainAspectRatio is false and OverrideAspectRatioAxisConstraint is true, how we should compute FieldOfView */
 	UPROPERTY()
 	TEnumAsByte<EAspectRatioAxisConstraint> AspectRatioAxisConstraint = EAspectRatioAxisConstraint::AspectRatio_MaintainYFOV;
+
+	/** Projection mode - Perspective or orthographic */
+	UPROPERTY()
+	TEnumAsByte<ECameraProjectionMode::Type> ProjectionMode = ECameraProjectionMode::Perspective;
 
 private:
 	

@@ -9,7 +9,7 @@
 #include "MuCOE/CustomizableObjectGraph.h"
 #include "MuCOE/EdGraphSchema_CustomizableObject.h"
 #include "MuCOE/GraphTraversal.h"
-#include "MuCOE/ICustomizableObjectEditor.h"
+#include "MuCOE/CustomizableObjectEditor.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMaterial.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeComponentMesh.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMaterialVariation.h"
@@ -21,6 +21,7 @@
 #include "MuCOE/Nodes/CustomizableObjectNodeComponentMeshAddTo.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeCopyMaterial.h"
 #include "MuCOE/Nodes/CustomizableObjectNodeMaterialSwitch.h"
+#include "MuCOE/CustomizableObjectMacroLibrary/CustomizableObjectMacroLibrary.h"
 #include "Settings/EditorStyleSettings.h"
 
 class UCustomizableObjectNodeRemapPins;
@@ -139,20 +140,20 @@ void UCustomizableObjectNodeObject::BackwardsCompatibleFixup(int32 CustomizableO
 	{
 		auto NodeComponentMeshBaseAllocateDefaultPins = [](UCustomizableObjectNode* Node, UCustomizableObjectNodeRemapPins*)
 		{
-			UCustomizableObjectNodeComponentMeshBase* NodeComponentMesh = CastChecked<UCustomizableObjectNodeComponentMeshBase>(Node);
+			ICustomizableObjectNodeComponentMeshInterface* NodeComponentMesh = CastChecked<ICustomizableObjectNodeComponentMeshInterface>(Node);
 						
 			const UEdGraphSchema_CustomizableObject* Schema = GetDefault<UEdGraphSchema_CustomizableObject>();
 
-			NodeComponentMesh->LODPins.Empty(NodeComponentMesh->NumLODs);
-			for (int32 NodeComponentLODIndex = 0; NodeComponentLODIndex < NodeComponentMesh->NumLODs; ++NodeComponentLODIndex)
+			NodeComponentMesh->GetLODPins().Empty(NodeComponentMesh->GetNumLODs());
+			for (int32 NodeComponentLODIndex = 0; NodeComponentLODIndex < NodeComponentMesh->GetNumLODs(); ++NodeComponentLODIndex)
 			{
 				FString LODName = FString::Printf(TEXT("LOD %d"), NodeComponentLODIndex);
 
-				UEdGraphPin* Pin = NodeComponentMesh->CustomCreatePin(EGPD_Input, Schema->PC_Material, FName(*LODName), true);
-				NodeComponentMesh->LODPins.Add(Pin);
+				UEdGraphPin* Pin = Node->CustomCreatePin(EGPD_Input, Schema->PC_Material, FName(*LODName), true);
+				NodeComponentMesh->GetLODPins().Add(Pin);
 			}
 						
-			NodeComponentMesh->OutputPin = NodeComponentMesh->CustomCreatePin(EGPD_Output, Schema->PC_Component, TEXT("Component"));
+			NodeComponentMesh->SetOutputPin(Node->CustomCreatePin(EGPD_Output, Schema->PC_Component, TEXT("Component")));
 		};
 
 		auto NodeObjectAllocateDefaultPins = [](UCustomizableObjectNode* Node, UCustomizableObjectNodeRemapPins*)
@@ -254,7 +255,7 @@ void UCustomizableObjectNodeObject::BackwardsCompatibleFixup(int32 CustomizableO
 				NodePosX += 400; // Move it a bit to make space for the new component nodes.
 			}
 
-			for (const FMutableMeshComponentData& MeshComponent : GetRootObject(*this)->GetPrivate()->MutableMeshComponents_DEPRECATED)
+			for (const FMutableMeshComponentData& MeshComponent : GraphTraversal::GetObject(*this)->GetPrivate()->MutableMeshComponents_DEPRECATED)
 			{
 				UCustomizableObjectNodeComponentMesh* NewNode = NewObject<UCustomizableObjectNodeComponentMesh>(this);
 				UEdGraphNode* Node = CreateNewNode(GetGraph(), ComponentsPin(), FVector2D(NodePosX - 300.0,  NodePosY + 200.0 * NodesCreated), NewNode);
@@ -262,11 +263,11 @@ void UCustomizableObjectNodeObject::BackwardsCompatibleFixup(int32 CustomizableO
 
 				++NodesCreated;
 				
-				NodeComponentMesh->ComponentName = MeshComponent.Name;
+				NodeComponentMesh->SetComponentName(MeshComponent.Name);
 				NodeComponentMesh->NumLODs = NumLODs_DEPRECATED;
 				if (FComponentSettings* Result = ComponentSettings_DEPRECATED.FindByPredicate([&](const FComponentSettings& Settings)
 				{
-					return Settings.ComponentName == NodeComponentMesh->ComponentName;
+					return Settings.ComponentName == MeshComponent.Name;
 				}))
 				{
 					NodeComponentMesh->LODReductionSettings = Result->LODReductionSettings;
@@ -313,7 +314,7 @@ void UCustomizableObjectNodeObject::BackwardsCompatibleFixup(int32 CustomizableO
 
 					++NodesCreated;
 
-					NodeComponentMeshAddTo->ParentComponentName = MeshComponentName;
+					NodeComponentMeshAddTo->SetParentComponentName(MeshComponentName);
 					NodeComponentMeshAddTo->NumLODs = NumLODs_DEPRECATED;
 					NodeComponentMeshAddTo->AutoLODStrategy = AutoLODStrategy_DEPRECATED;
 					
@@ -322,7 +323,7 @@ void UCustomizableObjectNodeObject::BackwardsCompatibleFixup(int32 CustomizableO
 
 					ComponentsPin()->MakeLinkTo(NodeComponentMeshAddTo->OutputPin.Get());
 
-					ExistingNodeComponentMeshAddTo.Add(NodeComponentMeshAddTo->ParentComponentName ,NodeComponentMeshAddTo);
+					ExistingNodeComponentMeshAddTo.Add(MeshComponentName, NodeComponentMeshAddTo);
 					
 					return NodeComponentMeshAddTo;
 				};
@@ -392,9 +393,11 @@ void UCustomizableObjectNodeObject::BackwardsCompatibleFixup(int32 CustomizableO
 						FName ComponentName;
 						bool bFirst = true;
 
-						if (UEdGraphPin* ConnectedPin = FollowInputPin(*NodeMaterialVariation->DefaultPin()))
+						TArray<UEdGraphPin*> ConnectedDefaultPins = FollowInputPinArray(*NodeMaterialVariation->DefaultPin(), nullptr);
+						if (ConnectedDefaultPins.Num() > 0)
 						{
-							if (UCustomizableObjectNodeMaterialBase* FirstNodeMaterialBase = Cast<UCustomizableObjectNodeMaterialBase>(ConnectedPin->GetOwningNode()))
+							UEdGraphPin* FirstDefaultPin = ConnectedDefaultPins[0];
+							if (UCustomizableObjectNodeMaterialBase* FirstNodeMaterialBase = Cast<UCustomizableObjectNodeMaterialBase>(FirstDefaultPin->GetOwningNode()))
 							{
 								if (UCustomizableObjectNodeMaterial* FirstNodeMaterial = FirstNodeMaterialBase->GetMaterialNode())
 								{
@@ -409,8 +412,10 @@ void UCustomizableObjectNodeObject::BackwardsCompatibleFixup(int32 CustomizableO
 							UEdGraphPin* VariationPin = NodeMaterialVariation->VariationPin(ElementIndex);
 							if (VariationPin)
 							{
-								if (UEdGraphPin* ConnectedPin = FollowInputPin(*VariationPin))
+								TArray<UEdGraphPin*> ConnectedPins = FollowInputPinArray(*VariationPin, nullptr);
+								if (ConnectedPins.Num() > 0)
 								{
+									UEdGraphPin* ConnectedPin = ConnectedPins[0];
 									if (UCustomizableObjectNodeMaterialBase* FirstNodeMaterialBase = Cast<UCustomizableObjectNodeMaterialBase>(ConnectedPin->GetOwningNode()))
 									{
 										if (UCustomizableObjectNodeMaterial* FirstNodeMaterial = FirstNodeMaterialBase->GetMaterialNode())
@@ -471,7 +476,7 @@ void UCustomizableObjectNodeObject::BackwardsCompatibleFixup(int32 CustomizableO
 			{
 				if (UCustomizableObjectNodeComponentMesh* NodeComponentMesh = Cast<UCustomizableObjectNodeComponentMesh>(Pin->GetOwningNode()))
 				{
-					NodeComponentMeshes.Emplace(NodeComponentMesh->ComponentName, NodeComponentMesh);
+					NodeComponentMeshes.Emplace(NodeComponentMesh->GetComponentName(), NodeComponentMesh);
 				}
 			}
 
@@ -482,7 +487,7 @@ void UCustomizableObjectNodeObject::BackwardsCompatibleFixup(int32 CustomizableO
 			{
 				if (UCustomizableObjectNodeComponentMeshAddTo* NodeComponentMeshAddTo = Cast<UCustomizableObjectNodeComponentMeshAddTo>(Pin->GetOwningNode()))
 				{
-					UCustomizableObjectNodeComponentMesh** Result = NodeComponentMeshes.Find(NodeComponentMeshAddTo->ParentComponentName);
+					UCustomizableObjectNodeComponentMesh** Result = NodeComponentMeshes.Find(NodeComponentMeshAddTo->GetParentComponentName());
 					if (!Result)
 					{
 						continue;
@@ -595,10 +600,18 @@ void UCustomizableObjectNodeObject::AllocateDefaultPins(UCustomizableObjectNodeR
 }
 
 
+bool UCustomizableObjectNodeObject::IsNodeSupportedInMacros() const
+{
+	return false;
+}
+
+
 FText UCustomizableObjectNodeObject::GetNodeTitle(ENodeTitleType::Type TitleType) const
 {
-	if (TitleType == ENodeTitleType::ListView ||
-		ObjectName.IsEmpty())
+	FFormatNamedArguments Args;
+	Args.Add(TEXT("ObjectName"), FText::FromString(ObjectName));
+
+	if (TitleType == ENodeTitleType::ListView)
 	{
 		if (bIsBase)
 		{
@@ -609,11 +622,12 @@ FText UCustomizableObjectNodeObject::GetNodeTitle(ENodeTitleType::Type TitleType
 			return LOCTEXT("Base_Object_Deprecated", "Base Object (Deprecated)");
 		}
 	}
+	else if (TitleType == ENodeTitleType::EditableTitle)
+	{
+		return FText::Format(LOCTEXT("Base_Object_Edit", "{ObjectName}"), Args);
+	}
 	else
 	{
-		FFormatNamedArguments Args;	
-		Args.Add(TEXT("ObjectName"), FText::FromString(ObjectName) );
-
 		if (bIsBase)
 		{
 			return FText::Format(LOCTEXT("Base_Object_Title", "{ObjectName}\nBase Object"), Args);
@@ -679,21 +693,17 @@ void UCustomizableObjectNodeObject::PostDuplicate(bool bDuplicateForPIE)
 
 void UCustomizableObjectNodeObject::SetParentObject(UCustomizableObject* CustomizableParentObject)
 {
-	if (CustomizableParentObject != GetGraphEditor()->GetCustomizableObject())
+	if (TSharedPtr<FCustomizableObjectEditor> Editor = StaticCastSharedPtr<FCustomizableObjectEditor>(GetGraphEditor()))
 	{
-		ParentObject = CustomizableParentObject;
-
-		// Update the cached flag in the main object
-		UCustomizableObject* CustomizableObject = Cast<UCustomizableObject>(GetCustomizableObjectGraph()->GetOuter());
-		if (CustomizableObject)
+		if (CustomizableParentObject != Editor->GetCustomizableObject())
 		{
-			CustomizableObject->GetPrivate()->SetIsChildObject(ParentObject != nullptr);
+			ParentObject = CustomizableParentObject;
 
-			TSharedPtr<ICustomizableObjectEditor> Editor = GetGraphEditor();
-
-			if (Editor.IsValid())
+			// Update the cached flag in the main object
+			UCustomizableObject* CustomizableObject = Cast<UCustomizableObject>(GetCustomizableObjectGraph()->GetOuter());
+			if (CustomizableObject)
 			{
-				Editor->UpdateObjectProperties();
+				CustomizableObject->GetPrivate()->SetIsChildObject(ParentObject != nullptr);
 			}
 		}
 	}
@@ -710,6 +720,27 @@ FText UCustomizableObjectNodeObject::GetTooltipText() const
 bool UCustomizableObjectNodeObject::IsSingleOutputNode() const
 {
 	return true;
+}
+
+
+void UCustomizableObjectNodeObject::OnRenameNode(const FString& NewName)
+{
+	if (!NewName.IsEmpty())
+	{
+		ObjectName = NewName;
+	}
+}
+
+
+FString UCustomizableObjectNodeObject::GetObjectName(TArray<const UCustomizableObjectNodeMacroInstance*>* MacroContext ) const
+{
+	return ObjectName;
+}
+
+
+void UCustomizableObjectNodeObject::SetObjectName(const FString& Name)
+{
+	ObjectName = Name;
 }
 
 

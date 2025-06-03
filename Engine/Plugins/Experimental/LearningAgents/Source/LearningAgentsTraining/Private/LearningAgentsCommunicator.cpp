@@ -5,17 +5,27 @@
 #include "LearningAgentsInteractor.h"
 #include "LearningExternalTrainer.h"
 
+#include "Misc/CommandLine.h"
+#include "Misc/Guid.h"
 #include "Misc/Paths.h"
 
-FLearningAgentsTrainerProcess ULearningAgentsCommunicatorLibrary::SpawnSharedMemoryTrainingProcess(
+FLearningAgentsCommunicator ULearningAgentsCommunicatorLibrary::MakeSharedMemoryTrainingProcess(
 	const FLearningAgentsTrainerProcessSettings& TrainerProcessSettings,
 	const FLearningAgentsSharedMemoryCommunicatorSettings& SharedMemorySettings)
 {
-	FLearningAgentsTrainerProcess TrainerProcess;
+	FLearningAgentsSharedMemoryTrainerProcess TrainerProcess = SpawnSharedMemoryTrainingProcess(TrainerProcessSettings, SharedMemorySettings);
+	return MakeSharedMemoryCommunicator(TrainerProcess, TrainerProcessSettings, SharedMemorySettings);
+}
 
-	if (PLATFORM_MAC)
+FLearningAgentsSharedMemoryTrainerProcess ULearningAgentsCommunicatorLibrary::SpawnSharedMemoryTrainingProcess(
+	const FLearningAgentsTrainerProcessSettings& TrainerProcessSettings,
+	const FLearningAgentsSharedMemoryCommunicatorSettings& SharedMemorySettings)
+{
+	FLearningAgentsSharedMemoryTrainerProcess TrainerProcess;
+
+	if (FParse::Param(FCommandLine::Get(), TEXT("LearningAgentsUseExternalTrainingProcess")) || SharedMemorySettings.bUseExternalTrainingProcess)
 	{
-		UE_LOG(LogLearning, Error, TEXT("SpawnSharedMemoryTrainingProcess: Shared Memory not supported on Mac. Switch to Socket Communicator instead."));
+		UE_LOG(LogLearning, Display, TEXT("SpawnSharedMemoryTrainingProcess: Skipping spawning because bUseExternalTrainingProcess is True."));
 		return TrainerProcess;
 	}
 
@@ -43,50 +53,88 @@ FLearningAgentsTrainerProcess ULearningAgentsCommunicatorLibrary::SpawnSharedMem
 	}
 
 	TrainerProcess.TrainerProcess = MakeShared<UE::Learning::FSharedMemoryTrainerServerProcess>(
-		SharedMemorySettings.TaskName,
+		TrainerProcessSettings.TaskName,
 		CustomTrainerModulePath,
 		TrainerProcessSettings.TrainerFileName,
 		PythonExecutablePath,
 		PythonContentPath,
 		IntermediatePath,
-		1, // ProcessNum hard-coded to 1 for now
 		SharedMemorySettings.Timeout);
 
 	return TrainerProcess;
 }
 
 FLearningAgentsCommunicator ULearningAgentsCommunicatorLibrary::MakeSharedMemoryCommunicator(
-	const FLearningAgentsTrainerProcess& TrainerProcess,
+	FLearningAgentsSharedMemoryTrainerProcess TrainerProcess,
+	const FLearningAgentsTrainerProcessSettings& TrainerProcessSettings,
 	const FLearningAgentsSharedMemoryCommunicatorSettings& SharedMemorySettings)
 {
 	FLearningAgentsCommunicator Communicator;
 
-	if (PLATFORM_MAC)
+	// Task Name
+	FString CmdLineTaskName;
+	bool bTaskNameOverridden = FParse::Value(FCommandLine::Get(), TEXT("LearningAgentsTaskName="), CmdLineTaskName);
+	if (bTaskNameOverridden)
 	{
-		UE_LOG(LogLearning, Error, TEXT("MakeSharedMemoryCommunicator: Shared Memory not supported on Mac. Switch to Socket Communicator instead."));
-		return Communicator;
+		UE_LOG(LogLearning, Display, TEXT("Overriding Task Name from the cmdline: %s"), *CmdLineTaskName);
 	}
 
-	if (!TrainerProcess.TrainerProcess)
+	// Timeout
+	float CmdLineTimeout;
+	bool bTimeoutOverridden = FParse::Value(FCommandLine::Get(), TEXT("LearningAgentsTimeout="), CmdLineTimeout);
+	if (bTimeoutOverridden)
 	{
-		UE_LOG(LogLearning, Error, TEXT("MakeSharedMemoryCommunicator: TrainerProcess is nullptr"));
-		return Communicator;
+		UE_LOG(LogLearning, Display, TEXT("Overriding Timeout with value from the cmdline: %f"), CmdLineTimeout);
+	}
+
+	// Controls Guid
+	// We have to use FGuid::Parse to accept more guid formats
+	FString CmdLineControlsGuidString;
+	FGuid CmdLineControlsGuid;
+	if (FParse::Value(FCommandLine::Get(), TEXT("LearningAgentsControlsGuid="), CmdLineControlsGuidString) && FGuid::Parse(CmdLineControlsGuidString, CmdLineControlsGuid))
+	{
+		UE_LOG(LogLearning, Display, TEXT("Overriding Controls Guid with value from the cmdline: %s"), *CmdLineControlsGuid.ToString(PLATFORM_MAC ? EGuidFormats::Short : EGuidFormats::DigitsWithHyphensInBraces));
+	}
+
+	// Config Path
+	FString CmdLineConfigPath;
+	bool bConfigPathOverridden = FParse::Value(FCommandLine::Get(), TEXT("LearningAgentsConfigPath="), CmdLineConfigPath);
+	if (bConfigPathOverridden)
+	{
+		UE_LOG(LogLearning, Display, TEXT("Overriding Config Path with value from the cmdline: %s"), *CmdLineConfigPath);
 	}
 
 	Communicator.Trainer = MakeShared<UE::Learning::FSharedMemoryTrainer>(
-		SharedMemorySettings.TaskName,
-		1, // ProcessNum hard-coded to 1 for now
+		bTaskNameOverridden ? CmdLineTaskName : TrainerProcessSettings.TaskName,
 		TrainerProcess.TrainerProcess,
-		SharedMemorySettings.Timeout);
+		FParse::Param(FCommandLine::Get(), TEXT("LearningAgentsUseExternalTrainingProcess")) || SharedMemorySettings.bUseExternalTrainingProcess,
+		CmdLineControlsGuid.IsValid() ? CmdLineControlsGuid : SharedMemorySettings.ControlsGuid,
+		bConfigPathOverridden ? CmdLineConfigPath : SharedMemorySettings.ConfigPath.Path,
+		UE::Learning::Trainer::GetIntermediatePath(TrainerProcessSettings.GetIntermediatePath()),
+		bTimeoutOverridden ? CmdLineTimeout : SharedMemorySettings.Timeout);
 
 	return Communicator;
 }
 
-FLearningAgentsTrainerProcess ULearningAgentsCommunicatorLibrary::SpawnSocketTrainingProcess(
+FLearningAgentsCommunicator ULearningAgentsCommunicatorLibrary::MakeSocketTrainingProcess(
 	const FLearningAgentsTrainerProcessSettings& TrainerProcessSettings,
 	const FLearningAgentsSocketCommunicatorSettings& SocketSettings)
 {
-	FLearningAgentsTrainerProcess TrainerProcess;
+	FLearningAgentsSocketTrainerProcess TrainerProcess = SpawnSocketTrainingProcess(TrainerProcessSettings, SocketSettings);
+	return MakeSocketCommunicator(TrainerProcess, SocketSettings);
+}
+
+FLearningAgentsSocketTrainerProcess ULearningAgentsCommunicatorLibrary::SpawnSocketTrainingProcess(
+	const FLearningAgentsTrainerProcessSettings& TrainerProcessSettings,
+	const FLearningAgentsSocketCommunicatorSettings& SocketSettings)
+{
+	FLearningAgentsSocketTrainerProcess TrainerProcess;
+
+	if (FParse::Param(FCommandLine::Get(), TEXT("LearningAgentsUseExternalTrainingProcess")) || SocketSettings.bUseExternalTrainingProcess)
+	{
+		UE_LOG(LogLearning, Display, TEXT("SpawnSocketTrainingProcess: Skipping spawning because bUseExternalTrainingProcess is True."));
+		return TrainerProcess;
+	}
 
 	const FString PythonExecutablePath = UE::Learning::Trainer::GetPythonExecutablePath(TrainerProcessSettings.GetIntermediatePath());
 	if (!FPaths::FileExists(PythonExecutablePath))
@@ -112,6 +160,7 @@ FLearningAgentsTrainerProcess ULearningAgentsCommunicatorLibrary::SpawnSocketTra
 	}
 
 	TrainerProcess.TrainerProcess = MakeShared<UE::Learning::FSocketTrainerServerProcess>(
+		TrainerProcessSettings.TaskName,
 		CustomTrainerModulePath,
 		TrainerProcessSettings.TrainerFileName,
 		PythonExecutablePath,
@@ -125,18 +174,54 @@ FLearningAgentsTrainerProcess ULearningAgentsCommunicatorLibrary::SpawnSocketTra
 }
 
 FLearningAgentsCommunicator ULearningAgentsCommunicatorLibrary::MakeSocketCommunicator(
-	FLearningAgentsTrainerProcess TrainerProcess,
+	FLearningAgentsSocketTrainerProcess TrainerProcess,
 	const FLearningAgentsSocketCommunicatorSettings& SocketSettings)
 {
 	UE::Learning::ETrainerResponse Response = UE::Learning::ETrainerResponse::Success;
+
+	// Ip Address
+	FString CmdLineIpAddress;
+	bool bIpAddressOverridden = FParse::Value(FCommandLine::Get(), TEXT("LearningAgentsIpAddress="), CmdLineIpAddress);
+
+	// Hostname
+	FString CmdLineHostname;
+	bool bHostnameOverridden = FParse::Value(FCommandLine::Get(), TEXT("LearningAgentsHostname="), CmdLineHostname);
+	if (bHostnameOverridden)
+	{
+		UE_LOG(LogLearning, Display, TEXT("Using Hostname override from the cmdline: %s"), *CmdLineHostname);
+	}
+	else if (bIpAddressOverridden)
+	{
+		UE_LOG(LogLearning, Display, TEXT("Using Ip Address override from the cmdline: %s"), *CmdLineIpAddress);
+	}
+
+	// Port
+	uint32 CmdLinePort;
+	bool bPortOverridden = FParse::Value(FCommandLine::Get(), TEXT("LearningAgentsPort="), CmdLinePort);
+	if (bPortOverridden)
+	{
+		UE_LOG(LogLearning, Display, TEXT("Using Port override from the cmdline: %u"), CmdLinePort);
+	}
+
+	// Timeout
+	float CmdLineTimeout;
+	bool bTimeoutOverridden = FParse::Value(FCommandLine::Get(), TEXT("LearningAgentsTimeout="), CmdLineTimeout);
+	if (bTimeoutOverridden)
+	{
+		UE_LOG(LogLearning, Display, TEXT("Overriding Timeout with value from the cmdline: %f"), CmdLineTimeout);
+	}
 
 	FLearningAgentsCommunicator Communicator;
 	Communicator.Trainer = MakeShared<UE::Learning::FSocketTrainer>(
 		Response,
 		TrainerProcess.TrainerProcess,
-		*SocketSettings.IpAddress,
-		SocketSettings.Port,
-		SocketSettings.Timeout);
+		FParse::Param(FCommandLine::Get(), TEXT("LearningAgentsUseExternalTrainingProcess")) || SocketSettings.bUseExternalTrainingProcess,
+		bHostnameOverridden
+			? *CmdLineHostname
+			: bIpAddressOverridden ? *CmdLineIpAddress: *SocketSettings.IpAddress,
+		bPortOverridden ? CmdLinePort : SocketSettings.Port,
+		bTimeoutOverridden ? CmdLineTimeout : SocketSettings.Timeout,
+		bHostnameOverridden);
 
 	if (Response != UE::Learning::ETrainerResponse::Success)
 	{

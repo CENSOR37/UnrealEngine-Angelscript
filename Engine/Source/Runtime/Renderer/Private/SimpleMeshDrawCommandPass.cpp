@@ -14,16 +14,15 @@ FSimpleMeshDrawCommandPass::FSimpleMeshDrawCommandPass(const FSceneView& View, F
 	const FViewInfo* ViewInfo = static_cast<const FViewInfo*>(&View);
 	
 	TArray<int32, TFixedAllocator<2> > ViewIds;
-	ViewIds.Add(ViewInfo->GPUSceneViewId);
+	ViewIds.Add(ViewInfo->SceneRendererPrimaryViewId);
 	bUsingStereo = bEnableStereo && ViewInfo->bIsInstancedStereoEnabled && !ViewInfo->bIsMobileMultiViewEnabled && IStereoRendering::IsStereoEyeView(View);
 	if (bUsingStereo)
 	{
 		check(ViewInfo->GetInstancedView() != nullptr);
-		ViewIds.Add(ViewInfo->GetInstancedView()->GPUSceneViewId);
+		ViewIds.Add(ViewInfo->GetInstancedView()->SceneRendererPrimaryViewId);
 	}
 
-	static FName NAME_SimpleMDCPass("SimpleMDCPass");
-	InstanceCullingContext = FInstanceCullingContext(NAME_SimpleMDCPass, ViewInfo->GetShaderPlatform(), InstanceCullingManager, ViewIds, nullptr, bUsingStereo ? EInstanceCullingMode::Stereo : EInstanceCullingMode::Normal);
+	InstanceCullingContext = FInstanceCullingContext(TEXT("SimpleMDCPass"), ViewInfo->GetShaderPlatform(), InstanceCullingManager, ViewIds, nullptr, bUsingStereo ? EInstanceCullingMode::Stereo : EInstanceCullingMode::Normal);
 
 	InstanceFactor = ViewInfo->GetStereoPassInstanceFactor();
 }
@@ -81,9 +80,15 @@ void FSimpleMeshDrawCommandPass::SubmitDraw(FRHICommandList& RHICmdList, const F
 		else
 		{
 			FMeshDrawCommandSceneArgs SceneArgs;
-			SceneArgs.PrimitiveIdsBuffer = GetMeshDrawCommandOverrideArgs(InstanceCullingDrawParams).InstanceBuffer;
+			if (InstanceCullingContext.bUsesUniformBufferView)
+			{
+				SceneArgs.BatchedPrimitiveSlot = InstanceCullingContext.InstanceCullingStaticSlot;
+			}
+			else
+			{
+				SceneArgs.PrimitiveIdsBuffer = GetMeshDrawCommandOverrideArgs(InstanceCullingDrawParams).InstanceBuffer;
+			}
 			SceneArgs.PrimitiveIdOffset = 0u;
-			SceneArgs.BatchedPrimitiveSlot = InstanceCullingContext.BatchedPrimitiveSlot;
 			const uint32 PrimitiveIdBufferStride = FInstanceCullingContext::GetInstanceIdBufferStride(InstanceCullingContext.ShaderPlatform);
 
 			SubmitMeshDrawCommandsRange(VisibleMeshDrawCommands, GraphicsMinimalPipelineStateSet, SceneArgs, PrimitiveIdBufferStride, false, 0, VisibleMeshDrawCommands.Num(), InstanceFactor, RHICmdList);

@@ -1,13 +1,15 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #include "InterchangeEditorModule.h"
 
+#include "AssetRegistry/IAssetRegistry.h"
 #include "AssetToolsModule.h"
 #include "Engine/Engine.h"
 #include "IMessageLogListing.h"
 #include "InterchangeEditorLog.h"
 #include "InterchangeFbxAssetImportDataConverter.h"
 #include "InterchangeManager.h"
-#include "InterchangeUsdTranslatorSettingsCustomization.h"
+#include "InterchangeResetContextMenuExtender.h"
+#include "InterchangePipelineSettingsCacheHandler.h"
 #include "MessageLogModule.h"
 #include "Misc/App.h"
 #include "Misc/CoreDelegates.h"
@@ -98,6 +100,11 @@ bool FInterchangeEditorModule::IsAvailable()
 
 void FInterchangeEditorModule::StartupModule()
 {
+	if (IsRunningCookCommandlet())
+	{
+		return;
+	}
+
 	using namespace UE::Interchange;
 
 	auto RegisterItems = [this]()
@@ -133,13 +140,7 @@ void FInterchangeEditorModule::StartupModule()
 		};
 
 		InterchangeManager.OnPreDestroyInterchangeManager.AddLambda(UnregisterItems);
-
-		// Translator settings customizations
-		FPropertyEditorModule& PropertyModule = FModuleManager::LoadModuleChecked<FPropertyEditorModule>(TEXT("PropertyEditor"));
-		PropertyModule.RegisterCustomClassLayout(
-			TEXT("InterchangeUsdTranslatorSettings"),
-			FOnGetDetailCustomizationInstance::CreateStatic(&FInterchangeUsdTranslatorSettingsCustomization::MakeInstance)
-		);
+		FInterchangePipelineSettingsCacheHandler::InitializeCacheHandler();
 	};
 
 	if (GEngine)
@@ -150,15 +151,14 @@ void FInterchangeEditorModule::StartupModule()
 	{
 		FCoreDelegates::OnPostEngineInit.AddLambda(RegisterItems);
 	}
+
+	FInterchangeResetContextMenuExtender::SetupLevelEditorContextMenuExtender();
+	FCoreDelegates::OnPreExit.AddStatic(FInterchangePipelineSettingsCacheHandler::ShutdownCacheHandler);
 }
 
 void FInterchangeEditorModule::ShutdownModule()
 {
-	//Translator settings customizations
-	if (FPropertyEditorModule* PropertyModule = FModuleManager::GetModulePtr<FPropertyEditorModule>(TEXT("PropertyEditor")))
-	{
-		PropertyModule->UnregisterCustomClassLayout(TEXT("InterchangeUsdTranslatorSettings"));
-	}
+	FInterchangeResetContextMenuExtender::RemoveLevelEditorContextMenuExtender();
 }
 
 IMPLEMENT_MODULE(FInterchangeEditorModule, InterchangeEditor)

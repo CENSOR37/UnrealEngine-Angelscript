@@ -2,347 +2,518 @@
 
 #include "Compute/PCGDataBinding.h"
 
+#include "PCGContext.h"
 #include "PCGNode.h"
 #include "PCGParamData.h"
 #include "PCGSettings.h"
 #include "Compute/PCGComputeCommon.h"
 #include "Compute/PCGComputeGraph.h"
+#include "Compute/PCGComputeKernel.h"
+#include "Compute/Data/PCGProxyForGPUData.h"
 #include "Data/PCGPointData.h"
+#include "Elements/Metadata/PCGMetadataElementCommon.h"
 #include "Metadata/PCGMetadata.h"
+#include "Metadata/Accessors/PCGAttributeAccessorHelpers.h"
 
-void UPCGDataBinding::Initialize(
-	const UPCGComputeGraph* InComputeGraph,
-	TWeakObjectPtr<UPCGComponent> InSourceComponent,
-	const FPCGDataCollection& InComputeGraphElementInputData,
-	const TMap<FName, FPCGKernelAttributeIDAndType>& InStaticAttributeTable)
+void UPCGDataBinding::Initialize(const UPCGComputeGraph* InComputeGraph, FPCGContext* InContext)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGDataBinding::Initialize);
 	check(InComputeGraph);
+	check(InContext);
 
 	Graph = InComputeGraph;
-	SourceComponent = InSourceComponent;
-	GlobalAttributeLookupTable = InStaticAttributeTable;
 
-	InitializeInputData(InComputeGraphElementInputData);
-
-	FillInMissingAttributeTableTypes(InComputeGraphElementInputData);
-
-#if PCG_KERNEL_LOGGING_ENABLED
-	if (Graph->bLogDataDescriptions)
-	{
-		DebugLogDataDescriptions();
-	}
-#endif
-}
-
-bool UPCGDataBinding::ComputeCPUOutputPinDataDesc(const UPCGPin* OutputPin, FPCGDataCollectionDesc& OutDesc) const
-{
-	check(OutputPin);
-	check(Graph);
-
-	// Find the unique alias for the virtual pin created during compilation to receive the data from the upstream OutputPin.
-	// OutputPin can either be on a CPU node or on a GPU node in a different compute graph.
-	const FName* FoundPinAlias = Graph->OutputCPUPinToInputGPUPinAlias.Find(OutputPin);
-	if (!FoundPinAlias)
-	{
-		return false;
-	}
-
-	// Create description from compute graph element input data.
-	OutDesc = FPCGDataCollectionDesc::BuildFromInputDataCollectionAndInputPinLabel(
-		DataForGPU.InputDataCollection,
-		*FoundPinAlias,
-		GetAttributeLookupTable(),
-		GetStringTable());
-
-	return true;
-}
-
-void UPCGDataBinding::InitializeInputData(const FPCGDataCollection& InComputeGraphElementInputData)
-{
-	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGDataBinding::InitializeInputData);
+	ContextHandle = InContext->GetOrCreateHandle();
 
 	// Add compatible data objects from input collection.
-	DataForGPU.InputDataCollection.TaggedData.Reserve(InComputeGraphElementInputData.TaggedData.Num());
-	for (const FPCGTaggedData& InputData : InComputeGraphElementInputData.TaggedData)
+	InputDataCollection.TaggedData.Reserve(InContext->InputData.TaggedData.Num());
+	for (const FPCGTaggedData& InputData : InContext->InputData.TaggedData)
 	{
 		if (InputData.Data && PCGComputeHelpers::IsTypeAllowedAsInput(InputData.Data->GetDataType()))
 		{
-			DataForGPU.InputDataCollection.TaggedData.Add(InputData);
+			InputDataCollection.TaggedData.Add(InputData);
 		}
 		else if (InputData.Data)
 		{
 			UE_LOG(LogPCG, Warning, TEXT("Stripped input data that is not currently supported by GPU execution: %s"), *InputData.Data->GetName());
 		}
 	}
-
-	// Link each input pin to the data collection, so that data providers can find the data.
-	for (const TSoftObjectPtr<const UPCGPin>& InputPinPtr : Graph->PinsReceivingDataFromCPU)
-	{
-		if (const UPCGPin* InputPin = InputPinPtr.Get())
-		{
-			DataForGPU.InputPins.Add(InputPin);
-		}
-	}
-
-	DataForGPU.InputPinLabelAliases = Graph->InputPinLabelAliases;
-
-	BuildStringTable();
-
-	AddInputDataAttributesToTable(InComputeGraphElementInputData);
 }
 
-void UPCGDataBinding::AddInputDataAttributesToTable(const FPCGDataCollection& InComputeGraphElementInputData)
+void UPCGDataBinding::InitializeTables(FPCGContext* InContext)
 {
-	const UEnum* PCGKernelAttributeTypeEnum = StaticEnum<EPCGKernelAttributeType>();
-	check(PCGKernelAttributeTypeEnum);
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGDataBinding::InitializeTables);
+	check(InContext);
 
-	int32 LargestExistingId = PCGComputeConstants::NUM_RESERVED_ATTRS - 1;
+	AttributeTable = Graph->GetStaticAttributeTable();
 
-	for (TPair<FName /* Attribute name */, FPCGKernelAttributeIDAndType>& Pair : GlobalAttributeLookupTable)
-	{
-		LargestExistingId = FMath::Max(LargestExistingId, Pair.Value.Id);
-	}
-
-	for (const FPCGTaggedData& Data : InComputeGraphElementInputData.TaggedData)
-	{
-		const UPCGMetadata* Metadata = Data.Data ? Data.Data->ConstMetadata() : nullptr;
-
-		if (!Metadata)
-		{
-			continue;
-		}
-
-		TArray<FName> AttributeNames;
-		TArray<EPCGMetadataTypes> AttributeTypes;
-		Metadata->GetAttributes(AttributeNames, AttributeTypes);
-
-		for (int Index = 0; Index < AttributeNames.Num(); ++Index)
-		{
-			const FName AttributeName = AttributeNames[Index];
-			const EPCGKernelAttributeType AttributeType = PCGDataForGPUHelpers::GetAttributeTypeFromMetadataType(AttributeTypes[Index]);
-
-			FPCGKernelAttributeIDAndType* KernelAttribute = GlobalAttributeLookupTable.Find(AttributeName);
-
-			if (!KernelAttribute)
-			{
-				GlobalAttributeLookupTable.Add(AttributeName, FPCGKernelAttributeIDAndType(++LargestExistingId, AttributeType));
-			}
-			else if (KernelAttribute->Type != AttributeType)
-			{
-				UE_LOG(LogPCG, Warning, TEXT("Encountered attribute '%s' multiple times with different types (%s vs %s). Attributes currently must have a single type in compute graphs."),
-					*AttributeName.ToString(),
-					*PCGKernelAttributeTypeEnum->GetNameStringByValue(static_cast<int64>(AttributeType)),
-					*PCGKernelAttributeTypeEnum->GetNameStringByValue(static_cast<int64>(KernelAttribute->Type)));
-			}
-		}
-	}
-}
-
-void UPCGDataBinding::BuildStringTable()
-{
-	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGDataBinding::BuildStringTable);
-	check(Graph);
-
-	// String table always contains empty string in index 0 (and string key attributes are 0-initialized).
+	// String table always contains empty string in index 0 (and string key attributes are 0-initialized), and then any strings known statically at compilation time.
 	StringTable = { FString() };
+	StringTable.Append(Graph->GetStaticStringTable());
 
-	// Add any strings known statically at compilation time.
-	StringTable.Append(Graph->GetStringTable());
+	// Augment static tables with data incoming from CPU.
+	AddInputDataAttributesToTable();
+	AddInputDataStringsToTable();
+	AddInputDataTagsToTable();
 
-	for (const FPCGTaggedData& Data : DataForGPU.InputDataCollection.TaggedData)
+	bTablesInitialized = true;
+}
+
+void UPCGDataBinding::ReleaseTransientResources()
+{
+	AttributeIdRemap.Reset();
+	OutputDataCollection.TaggedData.Reset();
+	InputDataCollection.TaggedData.Reset();
+	MeshSpawnersToPrimitives.Reset();
+	DataToDebug.Reset();
+	DataToInspect.Reset();
+	ContextHandle = nullptr;
+}
+
+void UPCGDataBinding::PrimeDataDescriptionCache()
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGDataBinding::PrimeDataDescriptionCache);
+
+	if (bIsDataDescriptionCachePrimed || !DataDescriptionCache.IsEmpty())
 	{
-		const UPCGMetadata* Metadata = Data.Data ? Data.Data->ConstMetadata() : nullptr;
-		if (!Metadata)
+		ensureMsgf(false, TEXT("Attempted to prime the data description cache, but it was already populated."));
+		return;
+	}
+
+	if (ensure(Graph))
+	{
+		TArray<FPCGKernelPin> KernelPins;
+		Graph->GetKernelPins(KernelPins);
+
+		// Compute and cache a description for every kernel pin in the graph (including both input and output pins).
+		// Note: It is fine for some kernel pins to fail to compute a description, e.g. DataLabelResolver pins, as they will never need a data description.
+		// @todo_pcg: Could add a ParallelFor if this becomes a bottle neck.
+		for (const FPCGKernelPin& KernelPin : KernelPins)
 		{
-			continue;
+			ComputeKernelPinDataDesc(KernelPin, /*OutDesc=*/nullptr);
+		}
+	}
+
+	bIsDataDescriptionCachePrimed = true;
+}
+
+bool UPCGDataBinding::ComputeKernelPinDataDesc(const FPCGKernelPin& InKernelPin, FPCGDataCollectionDesc* OutDesc)
+{
+	// Uncomment to be notified when a kernel pin description is computed late:
+	//ensureAlwaysMsgf(!IsInGameThread(), TEXT("Data descriptions should only be computed when priming the cache, which takes place on a worker thread."));
+	ensure(!bIsDataDescriptionCachePrimed);
+	ensure(bTablesInitialized);
+
+	if (!ensure(Graph))
+	{
+		return false;
+	}
+
+	const int32 GraphBindingIndex = Graph->GetBindingIndex(InKernelPin);
+
+	if (GraphBindingIndex == -1)
+	{
+		UE_LOG(LogPCG, Error, TEXT("Failed to compute data description for kernel pin '%s'."), *InKernelPin.PinLabel.ToString());
+		return false;
+	}
+
+	if (FPCGDataCollectionDesc* FoundDesc = DataDescriptionCache.Find(GraphBindingIndex))
+	{
+		if (OutDesc)
+		{
+			*OutDesc = *FoundDesc;
 		}
 
-		TArray<FName> AttributeNames;
-		TArray<EPCGMetadataTypes> AttributeTypes;
-		Metadata->GetAttributes(AttributeNames, AttributeTypes);
+		return true;
+	}
 
-		for (int AttributeIndex = 0; AttributeIndex < AttributeNames.Num(); ++AttributeIndex)
+	FPCGDataCollectionDesc ComputedDesc;
+	
+	if (Graph->ComputeKernelBindingDataDesc(GraphBindingIndex, this, ComputedDesc))
+	{
+		DataDescriptionCache.Add(GraphBindingIndex, ComputedDesc);
+
+		if (OutDesc)
 		{
-			const FName AttributeName = AttributeNames[AttributeIndex];
-			const EPCGKernelAttributeType AttributeType = PCGDataForGPUHelpers::GetAttributeTypeFromMetadataType(AttributeTypes[AttributeIndex]);
-
-			if (AttributeType == EPCGKernelAttributeType::StringKey || AttributeType == EPCGKernelAttributeType::Name)
-			{
-				const FPCGMetadataAttributeBase* AttributeBase = Metadata->GetConstAttribute(AttributeName);
-				if (!AttributeBase)
-				{
-					UE_LOG(LogPCG, Warning, TEXT("Attribute '%s' not found."), *AttributeName.ToString());
-					continue;
-				}
-
-				auto AddEntryToStringTable = [AttributeBase, &StringTable=StringTable](int64 InValueKey)
-				{
-					if (AttributeBase->GetTypeId() == PCG::Private::MetadataTypes<FSoftObjectPath>::Id)
-					{
-						StringTable.AddUnique(static_cast<const FPCGMetadataAttribute<FSoftObjectPath>*>(AttributeBase)->GetValue(InValueKey).ToString());
-					}
-					else if (AttributeBase->GetTypeId() == PCG::Private::MetadataTypes<FString>::Id)
-					{
-						StringTable.AddUnique(static_cast<const FPCGMetadataAttribute<FString>*>(AttributeBase)->GetValue(InValueKey));
-					}
-					else if (AttributeBase->GetTypeId() == PCG::Private::MetadataTypes<FSoftClassPath>::Id)
-					{
-						StringTable.AddUnique(static_cast<const FPCGMetadataAttribute<FSoftClassPath>*>(AttributeBase)->GetValue(InValueKey).ToString());
-					}
-					else if (AttributeBase->GetTypeId() == PCG::Private::MetadataTypes<FName>::Id)
-					{
-						StringTable.AddUnique(static_cast<const FPCGMetadataAttribute<FName>*>(AttributeBase)->GetValue(InValueKey).ToString());
-					}
-					else
-					{
-						checkNoEntry();
-					}
-				};
-
-				if (const UPCGPointData* PointData = Cast<UPCGPointData>(Data.Data))
-				{
-					for (const FPCGPoint& Point : PointData->GetPoints())
-					{
-						AddEntryToStringTable(AttributeBase->GetValueKey(Point.MetadataEntry));
-					}
-				}
-				else if (const UPCGParamData* ParamData = Cast<UPCGParamData>(Data.Data))
-				{
-					const int32 NumElements = Metadata->GetItemCountForChild();
-
-					for (int64 MetadataKey = 0; MetadataKey < NumElements; ++MetadataKey)
-					{
-						AddEntryToStringTable(AttributeBase->GetValueKey(MetadataKey));
-					}
-				}
-				else { /** TODO: More attribute types! */ }
-			}
+			*OutDesc = MoveTemp(ComputedDesc);
 		}
+
+		return true;
+	}
+
+	return false;
+}
+
+const FPCGDataCollectionDesc* UPCGDataBinding::GetCachedKernelPinDataDesc(const UPCGComputeKernel* InKernel, FName InPinLabel, bool bIsInput) const
+{
+	if (!ensure(Graph) || !ensure(InKernel))
+	{
+		return nullptr;
+	}
+
+	return GetCachedKernelPinDataDesc(Graph->GetBindingIndex(FPCGKernelPin(InKernel->GetKernelIndex(), InPinLabel, bIsInput)));
+}
+
+const FPCGDataCollectionDesc* UPCGDataBinding::GetCachedKernelPinDataDesc(int32 InGraphBindingIndex) const
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGDataBinding::GetCachedKernelPinDataDesc);
+
+	if (!ensure(bIsDataDescriptionCachePrimed))
+	{
+		UE_LOG(LogPCG, Error, TEXT("Tried to get a kernel pin data description before the data description cache was primed."));
+		return nullptr;
+	}
+
+	const FPCGDataCollectionDesc* FoundDescription = DataDescriptionCache.Find(InGraphBindingIndex);
+
+	// We should never land here, all data descriptions should have been computed at this point.
+	ensureMsgf(FoundDescription, TEXT("Cache miss when trying to look up a kernel pin data description."));
+
+	return FoundDescription;
+}
+
+void UPCGDataBinding::ReceiveDataFromGPU_GameThread(
+	UPCGData* InData,
+	const UPCGSettings* InProducerSettings,
+	EPCGExportMode InExportMode,
+	FName InPinLabel,
+	FName InPinLabelAlias)
+{
+	ReceiveDataFromGPU_GameThread(InData, InProducerSettings, InExportMode, InPinLabel, InPinLabelAlias, /*InAdditionalTags=*/{});
+}
+
+void UPCGDataBinding::ReceiveDataFromGPU_GameThread(
+	UPCGData* InData,
+	const UPCGSettings* InProducerSettings,
+	EPCGExportMode InExportMode,
+	FName InPinLabel,
+	FName InPinLabelAlias,
+	const TSet<FString>& InAdditionalTags)
+{
+	check(IsInGameThread());
+
+	if (!!(InExportMode & EPCGExportMode::ComputeGraphOutput))
+	{
+		FPCGTaggedData& TaggedData = OutputDataCollection.TaggedData.Emplace_GetRef();
+		TaggedData.Pin = InPinLabelAlias;
+		TaggedData.Data = InData;
+		TaggedData.Tags = InAdditionalTags;
+	}
+
+	if (!!(InExportMode & EPCGExportMode::DebugVisualization))
+	{
+		DataToDebug.Add(FPCGDataToDebug{ .Data = InData, .ProducerSettings = InProducerSettings, .PinLabel = InPinLabel, .PinLabelAlias = InPinLabelAlias, .AdditionalTags = InAdditionalTags });
+	}
+
+	if (!!(InExportMode & EPCGExportMode::Inspection))
+	{
+		DataToInspect.Add(FPCGDataToDebug{ .Data = InData, .ProducerSettings = InProducerSettings, .PinLabel = InPinLabel, .PinLabelAlias = InPinLabelAlias, .AdditionalTags = InAdditionalTags });
 	}
 }
 
-void UPCGDataBinding::FillInMissingAttributeTableTypes(const FPCGDataCollection& InComputeGraphElementInputData)
+void UPCGDataBinding::ReceiveElementCountsFromGPU_GameThread(FName InPinLabel, const TArray<uint32>& InCounters)
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGDataBinding::FillInMissingAttributeTableTypes);
-
-	// Local to loop body but hoisted for perf.
-	TArray<FName> AttributeNames;
-	TArray<EPCGMetadataTypes> AttributeTypes;
-
-	for (TPair<FName, FPCGKernelAttributeIDAndType>& Entry : GlobalAttributeLookupTable)
-	{
-		if (Entry.Value.Type != EPCGKernelAttributeType::None)
-		{
-			continue;
-		}
-
-		for (const FPCGTaggedData& Data : InComputeGraphElementInputData.TaggedData)
-		{
-			AttributeNames.Reset();
-			AttributeTypes.Reset();
-
-			if (const UPCGMetadata* Metadata = Data.Data ? Data.Data->ConstMetadata() : nullptr)
-			{
-				Metadata->GetAttributes(AttributeNames, AttributeTypes);
-			}
-
-			for (int Index = 0; Index < AttributeNames.Num(); ++Index)
-			{
-				if (AttributeNames[Index] == Entry.Key)
-				{
-					Entry.Value.Type = PCGDataForGPUHelpers::GetAttributeTypeFromMetadataType(AttributeTypes[Index]);
-					break;
-				}
-			}
-
-			if (Entry.Value.Type != EPCGKernelAttributeType::None)
-			{
-				break;
-			}
-		}
-	}
+	PinToElementCounts.FindOrAdd(InPinLabel) = InCounters;
 }
 
-void UPCGDataBinding::DebugLogDataDescriptions()
+void UPCGDataBinding::ApplyElementCounts_GameThread()
 {
-#if PCG_KERNEL_LOGGING_ENABLED
-	UE_LOG(LogPCG, Display, TEXT("\n### ATTRIBUTE TABLE ###"));
-	for (TPair<FName, FPCGKernelAttributeIDAndType>& AttributeEntry : GlobalAttributeLookupTable)
+	for (FPCGTaggedData& Output : OutputDataCollection.TaggedData)
 	{
-		UE_LOG(LogPCG, Display, TEXT("\tName: %s\t\tID: %d\t\tType: %d"), *AttributeEntry.Get<0>().ToString(), AttributeEntry.Get<1>().Id, AttributeEntry.Get<1>().Type);
-	}
-
-	UE_LOG(LogPCG, Display, TEXT("\n### STRING TABLE ###"));
-	for (int32 i = 0; i < StringTable.Num(); ++i)
-	{
-		UE_LOG(LogPCG, Display, TEXT("\t%d: %s"), i, *StringTable[i]);
-	}
-
-	const UEnum* PCGDataTypeEnum = StaticEnum<EPCGDataType>();
-	const UEnum* PCGKernelAttributeTypeEnum = StaticEnum<EPCGKernelAttributeType>();
-	check(PCGDataTypeEnum && PCGKernelAttributeTypeEnum);
-
-	auto LogDataDescription = [this, PCGDataTypeEnum, PCGKernelAttributeTypeEnum](const FPCGDataCollectionDesc& InDataDesc)
-	{
-		for (int32 DataIndex = 0; DataIndex < InDataDesc.DataDescs.Num(); ++DataIndex)
+		if (const TArray<uint32>* FoundElementCounts = PinToElementCounts.Find(Output.Pin))
 		{
-			const FPCGDataDesc& DataDesc = InDataDesc.DataDescs[DataIndex];
-
-			UE_LOG(LogPCG, Display, TEXT("\t\tData Index %d"), DataIndex);
-			UE_LOG(LogPCG, Display, TEXT("\t\t\tType: %s"), *PCGDataTypeEnum->GetNameStringByValue(static_cast<int64>(DataDesc.Type)));
-			UE_LOG(LogPCG, Display, TEXT("\t\t\tElementCount: %d"), DataDesc.ElementCount);
-			UE_LOG(LogPCG, Display, TEXT("\t\t\tAttributes (%d)"), DataDesc.AttributeDescs.Num());
-				
-			for (int32 AttributeIndex = 0; AttributeIndex < DataDesc.AttributeDescs.Num(); ++AttributeIndex)
+			if (UPCGProxyForGPUData* Data = const_cast<UPCGProxyForGPUData*>(Cast<UPCGProxyForGPUData>(Output.Data)))
 			{
-				const FPCGKernelAttributeDesc& AttributeDesc = DataDesc.AttributeDescs[AttributeIndex];
+				Data->UpdateElementCountsFromReadback(*FoundElementCounts);
+			}
+		}
+	}
 
-				FString UniqueStringKeys;
-				for (int32 StringKey : AttributeDesc.UniqueStringKeys)
+	auto UpdateCountsOnDebugData = [This=this](TArray<FPCGDataToDebug>& DebugData)
+	{
+		for (FPCGDataToDebug& Data : DebugData)
+		{
+			if (UPCGProxyForGPUData* Proxy = Cast<UPCGProxyForGPUData>(Data.Data))
+			{
+				const TArray<uint32>* FoundElementCounts = This->PinToElementCounts.Find(Data.PinLabelAlias);
+				if (FoundElementCounts)
 				{
-					UniqueStringKeys += TEXT(", ");
-					UniqueStringKeys += FString::Format(TEXT("{0}"), { StringKey });
+					Proxy->UpdateElementCountsFromReadback(*FoundElementCounts);
 				}
-
-				UE_LOG(LogPCG, Display, TEXT("\t\t\t\tID: %d\t\tName: %s\t\tType: %s\t\tUniqueStringKeys%s"),
-					AttributeDesc.Index,
-					*AttributeDesc.Name.ToString(),
-					*(PCGKernelAttributeTypeEnum->GetNameStringByValue(static_cast<int64>(AttributeDesc.Type))),
-					UniqueStringKeys.IsEmpty() ? TEXT(": ") : *UniqueStringKeys);
 			}
 		}
 	};
 
-	UE_LOG(LogPCG, Display, TEXT("\n### INPUT PIN DATA DESCRIPTIONS ###"));
-	for (const TSoftObjectPtr<const UPCGNode>& Node : Graph->KernelToNode)
+	UpdateCountsOnDebugData(DataToInspect);
+	UpdateCountsOnDebugData(DataToDebug);
+}
+
+IPCGGraphExecutionSource* UPCGDataBinding::GetExecutionSource() const
+{
+	if (TSharedPtr<FPCGContextHandle> SharedHandle = ContextHandle.Pin())
 	{
-		const UPCGSettings* Settings = Node.IsValid() ? Node->GetSettings() : nullptr;
-		if (Settings && Settings->bDumpDataDescriptions)
+		if (FPCGContext* ContextPtr = SharedHandle->GetContext())
 		{
-			UE_LOG(LogPCG, Display, TEXT("Node: %s"), *Node->GetNodeTitle(EPCGNodeTitleType::ListView).ToString());
+			return ContextPtr->ExecutionSource.Get();
+		}
+	}
 
-			for (const UPCGPin* Pin : Node->GetInputPins())
-			{
-				const FPCGDataCollectionDesc DataDesc = PCGDataForGPUHelpers::ComputeInputPinDataDesc(Pin, this);
-				UE_LOG(LogPCG, Display, TEXT("\tInput Pin: %s (%d data)"), *Pin->Properties.Label.ToString(), DataDesc.DataDescs.Num());
-				LogDataDescription(DataDesc);
-			}
+	return nullptr;
+}
 
-			for (const UPCGPin* Pin : Node->GetOutputPins())
+int32 UPCGDataBinding::GetFirstInputDataIndex(const UPCGComputeKernel* InKernel, FName InPinLabel) const
+{
+	int32 FirstDataIndex = INDEX_NONE;
+
+	const int32 BindingIndex = Graph ? Graph->GetBindingIndex(FPCGKernelPin(InKernel->GetKernelIndex(), InPinLabel, /*bIsInput=*/true)) : INDEX_NONE;
+
+	if (ensure(BindingIndex != INDEX_NONE))
+	{
+		if (const FName* VirtualLabel = Graph->GetVirtualPinLabelFromBindingIndex(BindingIndex))
+		{
+			FirstDataIndex = InputDataCollection.TaggedData.IndexOfByPredicate([VirtualLabel](const FPCGTaggedData& InData)
 			{
-				FPCGDataCollectionDesc DataDesc;
-				if (ensure(Settings->ComputeOutputPinDataDesc(Pin, this, DataDesc)))
+				return InData.Pin == *VirtualLabel;
+			});
+		}
+	}
+
+	return FirstDataIndex;
+}
+
+bool UPCGDataBinding::ReadbackInputDataToCPU(int32 InInputDataIndex)
+{
+	const UPCGProxyForGPUData* DataWithGPUSupport = InputDataCollection.TaggedData.IsValidIndex(InInputDataIndex) ? Cast<UPCGProxyForGPUData>(InputDataCollection.TaggedData[InInputDataIndex].Data) : nullptr;
+
+	if (!DataWithGPUSupport)
+	{
+		// No work to do, signal completion.
+		return true;
+	}
+
+	TSharedPtr<FPCGContextHandle> Context = ContextHandle.Pin();
+
+	UPCGProxyForGPUData::FReadbackResult Result = DataWithGPUSupport->GetCPUData(Context ? Context->GetContext() : nullptr);
+
+	if (!Result.bComplete)
+	{
+		// Read back pending - wait for it to complete.
+		return false;
+	}
+
+	if (ensure(Result.TaggedData.Data))
+	{
+		InputDataCollection.TaggedData[InInputDataIndex].Data = Result.TaggedData.Data;
+		InputDataCollection.TaggedData[InInputDataIndex].Tags = MoveTemp(Result.TaggedData.Tags);
+	}
+
+	return true;
+}
+
+void UPCGDataBinding::AddInputDataAttributesToTable()
+{
+	for (const FPCGTaggedData& Data : InputDataCollection.TaggedData)
+	{
+		if (const UPCGProxyForGPUData* Proxy = Cast<UPCGProxyForGPUData>(Data.Data))
+		{
+			FPCGDataDesc SourceDesc;
+			if (Proxy->GetDescription(SourceDesc))
+			{
+				for (FPCGKernelAttributeDesc& SourceAttrDesc : SourceDesc.AttributeDescs)
 				{
-					UE_LOG(LogPCG, Display, TEXT("\tOutput Pin: %s (%d data)"), *Pin->Properties.Label.ToString(), DataDesc.DataDescs.Num());
-					LogDataDescription(DataDesc);
-				}
-				else
-				{
-					UE_LOG(LogPCG, Display, TEXT("\tOutput Pin: %s MISSING!"), *Pin->Properties.Label.ToString());
+					// Convert from absolute ID to index into metadata attributes.
+					const int32 SourceAttributeTableIndex = PCGComputeHelpers::GetMetadataAttributeIndexFromAttributeId(SourceAttrDesc.AttributeId);
+					if (SourceAttributeTableIndex == INDEX_NONE)
+					{
+						// Invalid index means the attribute is a property rather than metadata.
+						continue;
+					}
+
+					const int32 ExistingAttributeIndex = AttributeTable.AddAttribute(SourceAttrDesc.AttributeKey.Identifier, SourceAttrDesc.AttributeKey.Type);
+
+					if (ExistingAttributeIndex != SourceAttributeTableIndex)
+					{
+						AttributeIdRemap.Add(FSourceBufferAndAttributeIndex(Proxy->GetGPUInfo(), SourceAttributeTableIndex), ExistingAttributeIndex);
+					}
 				}
 			}
 		}
+		else if (const UPCGMetadata* Metadata = (Data.Data && PCGComputeHelpers::ShouldImportAttributesFromData(Data.Data)) ? Data.Data->ConstMetadata() : nullptr)
+		{
+			const FPCGMetadataDomainID MetadataDefaultDomainID = Metadata->GetConstDefaultMetadataDomain()->GetDomainID();
+			
+			TArray<FPCGAttributeIdentifier> AttributeIdentifiers;
+			TArray<EPCGMetadataTypes> AttributeTypes;
+			Metadata->GetAllAttributes(AttributeIdentifiers, AttributeTypes);
+
+			// @todo_pcg: Attributes on other domains than the default are ignored at the moment, until we have a better way of representing
+			// different domains in the GPU header.
+			// It means those are lost.
+
+			for (int Index = 0; Index < AttributeIdentifiers.Num(); ++Index)
+			{
+				FPCGAttributeIdentifier AttributeIdentifier = AttributeIdentifiers[Index];
+				if (AttributeIdentifier.MetadataDomain != PCGMetadataDomainID::Default && AttributeIdentifier.MetadataDomain != MetadataDefaultDomainID)
+				{
+					continue;
+				}
+
+				// If the domain is the default domain, force it to the default identifier.
+				if (AttributeIdentifier.MetadataDomain == MetadataDefaultDomainID)
+				{
+					AttributeIdentifier.MetadataDomain = PCGMetadataDomainID::Default;
+				}
+					
+				const EPCGKernelAttributeType AttributeType = PCGDataForGPUHelpers::GetAttributeTypeFromMetadataType(AttributeTypes[Index]);
+
+				if (AttributeTable.AddAttribute(AttributeIdentifier, AttributeType) == INDEX_NONE)
+				{
+					UE_LOG(LogPCG, Error, TEXT("Attribute table exceeded maximum size (%d), use the 'Dump Data Descriptions' setting on the GPU node(s) to list attributes that are present."), PCGComputeConstants::MAX_NUM_CUSTOM_ATTRS);
+					break;
+				}
+			}
+		}
+	}
+
+	ensure(AttributeTable.Num() <= PCGComputeConstants::MAX_NUM_CUSTOM_ATTRS);
+}
+
+void UPCGDataBinding::AddInputDataStringsToTable()
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UPCGDataBinding::AddInputDataStringsToTable);
+	check(Graph);
+
+	// Often many data items come from a small number of buffers, so make sure we only grab strings from each buffer once.
+	TArray<TSharedPtr<const FPCGProxyForGPUDataCollection>> ProcessedBuffers;
+
+	for (const FPCGTaggedData& Data : InputDataCollection.TaggedData)
+	{
+		// GPU proxies hold a pointer to GPU buffer info which contains the string table.
+		if (const UPCGProxyForGPUData* Proxy = Cast<UPCGProxyForGPUData>(Data.Data))
+		{
+			if (TSharedPtr<const FPCGProxyForGPUDataCollection> GPUInfo = Proxy->GetGPUInfo())
+			{
+				if (ProcessedBuffers.Contains(GPUInfo))
+				{
+					continue;
+				}
+
+				ProcessedBuffers.Add(GPUInfo);
+
+				if (GPUInfo->GetStringTable().IsEmpty())
+				{
+					continue;
+				}
+
+				if (StringTable.IsEmpty())
+				{
+					StringTable = GPUInfo->GetStringTable();
+				}
+				else
+				{
+					for (const FString& String : GPUInfo->GetStringTable())
+					{
+						StringTable.AddUnique(String);
+					}
+				}
+
+				continue;
+			}
+		}
+		// Non-GPU-proxy: collect strings from metadata.
+		else
+		{
+			const UPCGMetadata* Metadata = Data.Data ? Data.Data->ConstMetadata() : nullptr;
+			if (!Metadata)
+			{
+				continue;
+			}
+			
+			const FPCGMetadataDomainID MetadataDefaultDomainID = Metadata->GetConstDefaultMetadataDomain()->GetDomainID();
+
+			TArray<FPCGAttributeIdentifier> AttributeIdentifiers;
+			TArray<EPCGMetadataTypes> AttributeTypes;
+			Metadata->GetAllAttributes(AttributeIdentifiers, AttributeTypes);
+
+			// Cache the keys to a given domain, so we don't recreate them
+			TMap<FPCGMetadataDomainID, TUniquePtr<const IPCGAttributeAccessorKeys>> AllKeys;
+
+			for (int AttributeIndex = 0; AttributeIndex < AttributeIdentifiers.Num(); ++AttributeIndex)
+			{
+				// @todo_pcg: Attributes on other domains than the default are ignored at the moment, until we have a better way of representing
+				// different domains in the GPU header.
+				// It means those are lost.
+				FPCGAttributeIdentifier AttributeIdentifier = AttributeIdentifiers[AttributeIndex];
+				if (AttributeIdentifier.MetadataDomain != PCGMetadataDomainID::Default && AttributeIdentifier.MetadataDomain != MetadataDefaultDomainID)
+				{
+					continue;
+				}
+
+				// If the domain is the default domain, force it to the default identifier.
+				if (AttributeIdentifier.MetadataDomain == MetadataDefaultDomainID)
+				{
+					AttributeIdentifier.MetadataDomain = PCGMetadataDomainID::Default;
+				}
+				
+				const EPCGKernelAttributeType AttributeType = PCGDataForGPUHelpers::GetAttributeTypeFromMetadataType(AttributeTypes[AttributeIndex]);
+
+				if (AttributeType == EPCGKernelAttributeType::StringKey || AttributeType == EPCGKernelAttributeType::Name)
+				{
+					const FPCGMetadataDomain* MetadataDomain = Metadata->GetConstMetadataDomain(AttributeIdentifier.MetadataDomain);
+					const FPCGMetadataAttributeBase* AttributeBase = MetadataDomain->GetConstAttribute(AttributeIdentifier.Name);
+					check(MetadataDomain && AttributeBase);
+
+					const TUniquePtr<const IPCGAttributeAccessor> Accessor = PCGAttributeAccessorHelpers::CreateConstAccessor(AttributeBase, MetadataDomain);
+					TUniquePtr<const IPCGAttributeAccessorKeys>& Keys = AllKeys.FindOrAdd(AttributeIdentifier.MetadataDomain);
+					if (!Keys.IsValid())
+					{
+						FPCGAttributePropertySelector Selector = FPCGAttributePropertySelector::CreateAttributeSelector(AttributeIdentifier.Name);
+						Data.Data->SetDomainFromDomainID(AttributeIdentifier.MetadataDomain, Selector);
+						Keys = PCGAttributeAccessorHelpers::CreateConstKeys(Data.Data, Selector);
+					}
+
+					check(Accessor && Keys);
+
+					PCGMetadataElementCommon::ApplyOnAccessor<FString>(*Keys, *Accessor, [&StringTable = StringTable](FString&& InValue, int32)
+					{
+						StringTable.AddUnique(std::move(InValue));
+					});
+				}
+			}
+		}
+	}
+}
+
+void UPCGDataBinding::AddInputDataTagsToTable()
+{
+	for (const FPCGTaggedData& Data : InputDataCollection.TaggedData)
+	{
+		for (const FString& Tag : Data.Tags)
+		{
+			StringTable.AddUnique(Tag);
+		}
+	}
+}
+
+void UPCGDataBinding::DebugLogDataDescriptions() const
+{
+#if PCG_KERNEL_LOGGING_ENABLED
+	ensure(IsDataDescriptionCachePrimed());
+
+	if (Graph && Graph->bLogDataDescriptions)
+	{
+		UE_LOG(LogPCG, Display, TEXT("\n### METADATA ATTRIBUTE TABLE ###"));
+		AttributeTable.DebugLog();
+
+		UE_LOG(LogPCG, Display, TEXT("\n### STRING TABLE ###"));
+		for (int32 i = 0; i < StringTable.Num(); ++i)
+		{
+			UE_LOG(LogPCG, Display, TEXT("\t%d: %s"), i, *StringTable[i]);
+		}
+
+		// @todo_pcg: We don't have explicit pin lists for kernels because we don't need them. Decide how to bring this back or pivot the feature.
+		UE_LOG(LogPCG, Display, TEXT("\n### INPUT PIN DATA DESCRIPTIONS ###"));
+		Graph->DebugLogDataDescriptions(this);
 	}
 #endif
 }

@@ -22,7 +22,6 @@
 #include "NiagaraNodeFunctionCall.h"
 #include "NiagaraSettings.h"
 #include "Toolkits/SystemToolkitModes/NiagaraSystemToolkitModeBase.h"
-#include "Widgets/SNiagaraHierarchyEditor.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraStackEmitterSettingsGroup)
 
@@ -200,6 +199,37 @@ void UNiagaraStackEmitterPropertiesItem::RefreshIssues(TArray<FStackIssue>& NewI
 
 								PinnedEmitter.Emitter->Modify();
 								PinnedEmitter.GetEmitterData()->bGpuAlwaysRunParticleUpdateScript = false;
+								UNiagaraSystem::RequestCompileForEmitter(PinnedEmitter);
+							}
+						}
+					)
+				)
+			);
+		}
+
+		if (ActualEmitterData->UsesInterpolatedSpawning() == false)
+		{
+			const FText InterpolatedSpawningDisabledInfoFix = LOCTEXT("InterpolatedSpawningDisabledInfoFix", "Run update script on spawn");
+			FVersionedNiagaraEmitterWeakPtr WeakEmitter = GetEmitterViewModel()->GetEmitter().ToWeakPtr();
+
+			NewIssues.Emplace(
+				EStackIssueSeverity::Info,
+				LOCTEXT("InterpolatedSpawningDisabledInfo", "Interpolated spawning disabled, particle update will not run on the first frame."),
+				LOCTEXT("InterpolatedSpawningDisabledDetailed", "When interpolated spawning is disabled only the spawn script runs on the first frame."),
+				GetStackEditorDataKey(),
+				true,
+				FStackIssueFix(
+					InterpolatedSpawningDisabledInfoFix,
+					FStackIssueFixDelegate::CreateLambda(
+						[WeakEmitter, InterpolatedSpawningDisabledInfoFix]()
+						{
+							FVersionedNiagaraEmitter PinnedEmitter = WeakEmitter.ResolveWeakPtr();
+							if (PinnedEmitter.Emitter)
+							{
+								FScopedTransaction ScopedTransaction(InterpolatedSpawningDisabledInfoFix);
+
+								PinnedEmitter.Emitter->Modify();
+								PinnedEmitter.GetEmitterData()->InterpolatedSpawnMode = ENiagaraInterpolatedSpawnMode::RunUpdateScript;
 								UNiagaraSystem::RequestCompileForEmitter(PinnedEmitter);
 							}
 						}

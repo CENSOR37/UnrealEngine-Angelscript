@@ -9,6 +9,7 @@
 #include "Engine/StaticMesh.h"
 #include "NiagaraRenderer.h"
 #include "Misc/LargeWorldRenderPosition.h"
+#include "NiagaraSceneComponentUtils.h"
 #include "NiagaraSettings.h"
 #include "NiagaraCompileHashVisitor.h"
 #include "NiagaraFunctionLibrary.h"
@@ -92,7 +93,6 @@ namespace NDIStaticMeshLocal
 		SHADER_PARAMETER(FVector3f,				MeshBoundsWSCenter)
 		SHADER_PARAMETER(FVector3f,				MeshBoundsWSExtents)
 		SHADER_PARAMETER(FVector3f,				OwnerToMeshVector)
-		SHADER_PARAMETER(FVector3f,				SystemLWCTile)
 
 		SHADER_PARAMETER_SRV(Buffer<int>,		UvMappingBuffer)
 		SHADER_PARAMETER(uint32,				UvMappingBufferLength)
@@ -447,7 +447,11 @@ namespace NDIStaticMeshLocal
 				if (bCanCreateIndexSRV)
 				{
 					bool b32Bit = GpuInitializeData.LODResource->IndexBuffer.Is32Bit();
-					MeshIndexBufferSRV = RHICmdList.CreateShaderResourceView(IndexBufferRHIRef, b32Bit ? 4 : 2, b32Bit ? PF_R32_UINT : PF_R16_UINT);
+					MeshIndexBufferSRV = RHICmdList.CreateShaderResourceView(
+						IndexBufferRHIRef, 
+						FRHIViewDesc::CreateBufferSRV()
+							.SetType(FRHIViewDesc::EBufferType::Typed)
+							.SetFormat(b32Bit ? PF_R32_UINT : PF_R16_UINT));
 				}
 				else
 				{
@@ -573,8 +577,10 @@ namespace NDIStaticMeshLocal
 
 	struct FInstanceData_GameThread
 	{
+		const INiagaraSceneComponentUtils* SceneComponentUtils = nullptr;
+
 		/** Cached ptr to StaticMeshComponent we sample from, when found. Otherwise, the SceneComponent to use to transform the Default or Preview mesh. */
-		TWeakObjectPtr<USceneComponent> SceneComponentWeakPtr;
+		TWeakObjectPtr<UObject> ComponentWeakPtr;
 
 		/** Cached ptr to the mesh so that we can make sure that we haven't been deleted. */
 		TWeakObjectPtr<UStaticMesh> StaticMeshWeakPtr;
@@ -744,34 +750,18 @@ namespace NDIStaticMeshLocal
 		}
 #endif
 
-		void UpdateTransforms(USceneComponent* SceneComponent, FNiagaraSystemInstance* SystemInstance)
+		void UpdateTransforms(UObject* Component, FNiagaraSystemInstance* SystemInstance)
 		{
 			SystemInstanceWorldTransform = SystemInstance->GetWorldTransform();
 			LWCTileOffset = FVector(SystemInstance->GetLWCTile()) * -FLargeWorldRenderScalar::GetTileSize();
 
 			FTransform ComponentTransform;
-			if (SceneComponent)
+			if (SceneComponentUtils->GetStaticMeshTransforms(Component, ComponentTransform, ISMTransforms))
 			{
-				ComponentTransform = SceneComponent->GetComponentToWorld();
-				if (UInstancedStaticMeshComponent* ISMComponent = Cast<UInstancedStaticMeshComponent>(SceneComponent))
+				if (ISMTransforms.IsValidIndex(InstanceIndex))
 				{
-					const int32 NumInstances = ISMComponent->PerInstanceSMData.Num();
-					ISMTransforms.SetNum(NumInstances);
-					for (int32 i = 0; i < NumInstances; ++i)
-					{
-						ISMComponent->GetInstanceTransform(i, ISMTransforms[i], true);
-					}
-
-					if (ISMTransforms.IsValidIndex(InstanceIndex))
-					{
-						ComponentTransform = ISMTransforms[InstanceIndex];
-					}
+					ComponentTransform = ISMTransforms[InstanceIndex];
 				}
-				else
-				{
-					ISMTransforms.Empty();
-				}
-
 				OwnerToMeshVector = FVector3f(ComponentTransform.GetLocation() - SystemInstanceWorldTransform.GetLocation());
 				ComponentTransform.AddToTranslation(LWCTileOffset);
 			}
@@ -787,20 +777,20 @@ namespace NDIStaticMeshLocal
 			Rotation = FQuat4f(ComponentTransform.GetRotation());
 		}
 
-		void UpdateTransformsResetPrevious(USceneComponent* SceneComponent, FNiagaraSystemInstance* SystemInstance)
+		void UpdateTransformsResetPrevious(UObject* Component, FNiagaraSystemInstance* SystemInstance)
 		{
-			UpdateTransforms(SceneComponent, SystemInstance);
+			UpdateTransforms(Component, SystemInstance);
 			PrevTransform = Transform;
 			PrevTransformInverseTransposed = TransformInverseTransposed;
 			PrevRotation = Rotation;
 		}
 
-		void UpdateTransformsCopyPrevious(USceneComponent* SceneComponent, FNiagaraSystemInstance* SystemInstance)
+		void UpdateTransformsCopyPrevious(UObject* Component, FNiagaraSystemInstance* SystemInstance)
 		{
 			PrevTransform = Transform;
 			PrevTransformInverseTransposed = TransformInverseTransposed;
 			PrevRotation = Rotation;
-			UpdateTransforms(SceneComponent, SystemInstance);
+			UpdateTransforms(Component, SystemInstance);
 		}
 
 		void UpdateTransformsInstanceIndexChanged()
@@ -824,7 +814,10 @@ namespace NDIStaticMeshLocal
 			check(SystemInstance);
 
 			// Initialize members
-			SceneComponentWeakPtr = nullptr;
+			PRAGMA_DISABLE_DEPRECATION_WARNINGS
+			SceneComponentUtils = &FNiagaraSystemInstance::GetSceneComponentUtils(SystemInstance);
+			PRAGMA_ENABLE_DEPRECATION_WARNINGS
+			ComponentWeakPtr = nullptr;
 			StaticMeshWeakPtr = nullptr;
 			Transform = FMatrix::Identity;
 			TransformInverseTransposed = FMatrix::Identity;
@@ -860,20 +853,17 @@ namespace NDIStaticMeshLocal
 			MeshParameterBinding.Init(SystemInstance->GetInstanceParameters(), Interface->MeshParameterBinding.Parameter);
 
 			// Get component / mesh we are using
-			USceneComponent* SceneComponent = nullptr;
-			UStaticMesh* StaticMesh = Interface->GetStaticMesh(SceneComponent, SystemInstance, MeshParameterBinding.GetValue());
-			SceneComponentWeakPtr = SceneComponent;
+			UObject* Component = nullptr;
+			UStaticMesh* StaticMesh = Interface->ResolveStaticMesh(Component, SystemInstance, MeshParameterBinding.GetValue());
+			ComponentWeakPtr = Component;
 
 			// Gather attached information
 			InstanceIndex = Interface->InstanceIndex;
-			UpdateTransformsResetPrevious(SceneComponent, SystemInstance);
+			UpdateTransformsResetPrevious(Component, SystemInstance);
 
 			if (bUsePhysicsVelocity)
 			{
-				if (UStaticMeshComponent* MeshComponent = Cast<UStaticMeshComponent>(SceneComponent))
-				{
-					PhysicsVelocity = MeshComponent->GetPhysicsLinearVelocity();
-				}
+				PhysicsVelocity = SceneComponentUtils->GetPhysicsLinearVelocity(Component);
 			}
 
 			if (GNiagaraFailStaticMeshDataInterface != 0)
@@ -882,10 +872,17 @@ namespace NDIStaticMeshLocal
 				return false;
 			}
 
+			const EShaderPlatform ShaderPlatform = GShaderPlatformForFeatureLevel[SystemInstance->GetFeatureLevel()];
+
 			// Report missing or inaccessible meshes to the log
 			if (StaticMesh == nullptr)
 			{
 				UE_LOG(LogNiagara, Log, TEXT("StaticMesh data interface has no valid mesh - %s"), *Interface->GetFullName());
+			}
+			else if (StaticMesh->HasValidNaniteData() && !StaticMesh->HasNaniteFallbackMesh(ShaderPlatform))
+			{
+				UE_LOG(LogNiagara, Warning, TEXT("NiagaraStaticMeshDataInterface does not have a fallback mesh. Enable Nanite fallback mesh to fix this issue. System: %s, Mesh: %s"), *GetFullNameSafe(SystemInstance->GetSystem()), *GetFullNameSafe(StaticMesh));
+				StaticMesh = nullptr;
 			}
 			else if (!StaticMesh->bAllowCPUAccess)
 			{
@@ -1005,7 +1002,7 @@ namespace NDIStaticMeshLocal
 				{
 					if (NumMeshSockets > TNumericLimits<uint16>::Max())
 					{
-						UE_LOG(LogNiagara, Warning, TEXT("Static Mesh Data Interface '%s' requires more sockets '%d' than we currently support '%d' Mesh '%s' Component '%s'"), *GetFullNameSafe(Interface), NumMeshSockets, TNumericLimits<uint16>::Max(), *GetFullNameSafe(StaticMesh), *GetFullNameSafe(SceneComponent));
+						UE_LOG(LogNiagara, Warning, TEXT("Static Mesh Data Interface '%s' requires more sockets '%d' than we currently support '%d' Mesh '%s' Component '%s'"), *GetFullNameSafe(Interface), NumMeshSockets, TNumericLimits<uint16>::Max(), *GetFullNameSafe(StaticMesh), *GetFullNameSafe(Component));
 						return false;
 					}
 
@@ -1027,7 +1024,7 @@ namespace NDIStaticMeshLocal
 							const int32 SocketIndex = StaticMesh->Sockets.IndexOfByPredicate([&](const UStaticMeshSocket* Socket) { return Socket->SocketName == FilteredSocketName; });
 							if (SocketIndex == INDEX_NONE)
 							{
-								UE_LOG(LogNiagara, Warning, TEXT("Static Mesh Data Interface '%s' could not find socket '%s' Mesh '%s' Component '%s'"), *GetFullNameSafe(Interface), *FilteredSocketName.ToString(), *GetFullNameSafe(StaticMesh), *GetFullNameSafe(SceneComponent));
+								UE_LOG(LogNiagara, Warning, TEXT("Static Mesh Data Interface '%s' could not find socket '%s' Mesh '%s' Component '%s'"), *GetFullNameSafe(Interface), *FilteredSocketName.ToString(), *GetFullNameSafe(StaticMesh), *GetFullNameSafe(Component));
 								continue;
 							}
 							++NumFilteredSockets;
@@ -1100,22 +1097,15 @@ namespace NDIStaticMeshLocal
 
 			DeltaSeconds = InDeltaSeconds;
 
-			USceneComponent* SceneComponent = SceneComponentWeakPtr.Get();
+			UObject* Component = ComponentWeakPtr.Get();
 			if (bCaptureTransformsPerFrame)
 			{
-				UpdateTransformsCopyPrevious(SceneComponent, SystemInstance);
+				UpdateTransformsCopyPrevious(Component, SystemInstance);
 			}
 
 			if (bUsePhysicsVelocity)
 			{
-				if (UStaticMeshComponent* MeshComponent = Cast<UStaticMeshComponent>(SceneComponent))
-				{
-					PhysicsVelocity = MeshComponent->GetPhysicsLinearVelocity();
-				}
-				else
-				{
-					PhysicsVelocity = FVector::ZeroVector;
-				}
+				PhysicsVelocity = SceneComponentUtils->GetPhysicsLinearVelocity(Component);
 			}
 
 			if (UvMappingIndexSet != INDEX_NONE && !UvMapping)
@@ -1139,7 +1129,7 @@ namespace NDIStaticMeshLocal
 
 		bool ResetRequired(UNiagaraDataInterfaceStaticMesh* Interface, FNiagaraSystemInstance* Instance)
 		{
-			USceneComponent* Component = SceneComponentWeakPtr.Get();
+			UObject* Component = ComponentWeakPtr.Get();
 			if (bComponentValid && !Component)
 			{
 				// The component we were bound to is no longer valid so we have to trigger a reset.
@@ -1160,8 +1150,13 @@ namespace NDIStaticMeshLocal
 			}
 
 			// Check to see if we would resolve to a different mesh / component
-			USceneComponent* ResolvedComponent = nullptr;
-			UStaticMesh* ResolvedMesh = Interface->GetStaticMesh(ResolvedComponent, Instance, MeshParameterBinding.GetValue());
+			UObject* ResolvedComponent = nullptr;
+			UStaticMesh* ResolvedMesh = nullptr;
+			if (Interface != nullptr)
+			{
+				ResolvedMesh = Interface->ResolveStaticMesh(ResolvedComponent, Instance, MeshParameterBinding.GetValue());
+			}
+
 			if (Component != ResolvedComponent || Mesh != ResolvedMesh)
 			{
 				return true;
@@ -1216,13 +1211,7 @@ namespace NDIStaticMeshLocal
 
 				if (CachedLODIdx >= CurrentFirstLOD && StaticMesh->GetRenderData()->LODResources.IsValidIndex(CachedLODIdx))
 				{
-					if(UStaticMeshComponent* SMComp = Cast<UStaticMeshComponent>(SceneComponentWeakPtr.Get()))
-					{
-						if(SMComp->LODData.IsValidIndex(CachedLODIdx))
-						{
-							OutVertexColorOverrides = SMComp->LODData[CachedLODIdx].OverrideVertexColors;
-						}
-					}
+					OutVertexColorOverrides = SceneComponentUtils->GetStaticMeshOverrideColors(ComponentWeakPtr.Get(), CachedLODIdx);
 				
 					if (const FStaticMeshLODResources* LODResource = &StaticMesh->GetRenderData()->LODResources[CachedLODIdx])
 					{
@@ -1936,10 +1925,7 @@ void UNiagaraDataInterfaceStaticMesh::ProvidePerInstanceDataForRenderThread(void
 	InstanceData->GetCurrentLODWithVertexColorOverrides(DataFromGT->OverrideVertexColors);
 #endif
 
-	if ( UPrimitiveComponent* PrimitiveComponent = Cast<UPrimitiveComponent>(InstanceData->SceneComponentWeakPtr) )
-	{
-		DataFromGT->DistanceFieldPrimitiveId = PrimitiveComponent->GetPrimitiveSceneId();
-	}
+	DataFromGT->DistanceFieldPrimitiveId = InstanceData->SceneComponentUtils->GetPrimitiveSceneId(InstanceData->ComponentWeakPtr.Get());
 }
 
 #if WITH_EDITORONLY_DATA
@@ -2363,7 +2349,6 @@ void UNiagaraDataInterfaceStaticMesh::GetUVMappingFunctions(TArray<FNiagaraFunct
 		Sig.Outputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetIntDef(), TEXT("Triangle")));
 		Sig.Outputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetVec3Def(), TEXT("BaryCoord")));
 		Sig.Outputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetBoolDef(), TEXT("IsValid")));
-		Sig.bExperimental = true;
 	}
 
 	{
@@ -2377,7 +2362,6 @@ void UNiagaraDataInterfaceStaticMesh::GetUVMappingFunctions(TArray<FNiagaraFunct
 		Sig.Outputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetIntDef(), TEXT("Triangle")));
 		Sig.Outputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetVec3Def(), TEXT("BaryCoord")));
 		Sig.Outputs.Add(FNiagaraVariable(FNiagaraTypeDefinition::GetBoolDef(), TEXT("IsValid")));
-		Sig.bExperimental = true;
 	}
 
 	{
@@ -2388,8 +2372,6 @@ void UNiagaraDataInterfaceStaticMesh::GetUVMappingFunctions(TArray<FNiagaraFunct
 		Sig.bRequiresExecPin = true;
 
 		Sig.Inputs.Emplace(FNiagaraVariable(FNiagaraTypeDefinition::GetIntDef(), TEXT("UvSet")));
-
-		Sig.bExperimental = true;
 	}
 }
 
@@ -2403,11 +2385,10 @@ void UNiagaraDataInterfaceStaticMesh::GetDistanceFieldFunctions(TArray<FNiagaraF
 		FNiagaraFunctionSignature& Sig = OutFunctions.Add_GetRef(BaseSignature);
 		Sig.Name = QueryDistanceFieldName;
 		Sig.bSupportsCPU = false;
-		Sig.bExperimental = true;
 		Sig.Inputs.Emplace_GetRef(FNiagaraTypeDefinition::GetBoolDef(), TEXT("Execute")).SetValue(true);
 		Sig.Inputs.Emplace(FNiagaraTypeDefinition::GetPositionDef(), TEXT("World Position"));
-		Sig.Inputs.Emplace_GetRef(UseMaxDistanceVar);
-		Sig.Inputs.Emplace_GetRef(MaxDistanceVar);
+		Sig.Inputs.Emplace(UseMaxDistanceVar);
+		Sig.Inputs.Emplace(MaxDistanceVar);
 		Sig.Outputs.Emplace(FNiagaraTypeDefinition::GetBoolDef(), TEXT("IsValid"));
 		Sig.Outputs.Emplace(FNiagaraTypeDefinition::GetFloatDef(), TEXT("Distance"));
 		
@@ -3265,8 +3246,6 @@ void UNiagaraDataInterfaceStaticMesh::SetShaderParameters(const FNiagaraDataInte
 	ShaderParameters->MeshBoundsWSExtents = WorldBounds.GetExtent();
 	ShaderParameters->OwnerToMeshVector = InstanceData.OwnerToMeshVector;
 
-	ShaderParameters->SystemLWCTile = Context.GetSystemLWCTile();
-
 	if (InstanceData.UvMappingBuffer)
 	{
 		ShaderParameters->UvMappingBuffer = InstanceData.UvMappingBuffer->GetSrv();
@@ -3345,9 +3324,9 @@ void UNiagaraDataInterfaceStaticMesh::DrawDebugHud(FNDIDrawDebugHudContext& Debu
 		return;
 	}
 
-	USceneComponent* SceneComponent = InstanceData_GT->SceneComponentWeakPtr.Get();
+	UObject* Component = InstanceData_GT->ComponentWeakPtr.Get();
 	UStaticMesh* SkeletalMesh = InstanceData_GT->StaticMeshWeakPtr.Get();
-	DebugHudContext.GetOutputString().Appendf(TEXT("StaticMesh(%s) StaticMeshComp(%s)"), *GetNameSafe(SkeletalMesh), *GetNameSafe(SceneComponent));
+	DebugHudContext.GetOutputString().Appendf(TEXT("StaticMesh(%s) StaticMeshComp(%s)"), *GetNameSafe(SkeletalMesh), *GetNameSafe(Component));
 }
 #endif
 
@@ -3458,132 +3437,46 @@ void UNiagaraDataInterfaceStaticMesh::GetFeedback(UNiagaraSystem* Asset, UNiagar
 }
 #endif //WITH_EDITOR
 
-UStaticMesh* UNiagaraDataInterfaceStaticMesh::GetStaticMesh(USceneComponent*& OutComponent, class FNiagaraSystemInstance* SystemInstance, UObject* ParameterBindingValue)
+UStaticMesh* UNiagaraDataInterfaceStaticMesh::ResolveStaticMesh(UObject*& OutComponent, FNiagaraSystemInstance* SystemInstance, UObject* ParameterBindingValue) const
 {
-	// Helper to scour an actor (or its parents) for a valid Static mesh component
-	auto FindActorMeshComponent = [](AActor* Actor, bool bRecurseParents = false) -> UStaticMeshComponent*
-	{
-		if (AStaticMeshActor* MeshActor = Cast<AStaticMeshActor>(Actor))
-		{
-			UStaticMeshComponent* Comp = MeshActor->GetStaticMeshComponent();
-			if (::IsValid(Comp))
-			{
-				return Comp;
-			}
-		}
-
-		// Fall back on any valid component on the actor
-		while (Actor)
-		{
-			for (UActorComponent* ActorComp : Actor->GetComponents())
-			{
-				UStaticMeshComponent* Comp = Cast<UStaticMeshComponent>(ActorComp);
-				if (::IsValid(Comp) && Comp->GetStaticMesh() != nullptr)
-				{
-					return Comp;
-				}
-			}
-
-			if (bRecurseParents)
-			{
-				Actor = Actor->GetParentActor();
-			}
-			else
-			{
-				break;
-			}
-		}
-
-		return nullptr;
-	};
-
 	const bool bTrySource = SourceMode == ENDIStaticMesh_SourceMode::Default || SourceMode == ENDIStaticMesh_SourceMode::Source;
 	const bool bTryMeshParameter = SourceMode == ENDIStaticMesh_SourceMode::Default || SourceMode == ENDIStaticMesh_SourceMode::MeshParameterBinding;
 	const bool bTryAttachParent = SourceMode == ENDIStaticMesh_SourceMode::Default || SourceMode == ENDIStaticMesh_SourceMode::AttachParent;
 	const bool bTryDefaultMesh = SourceMode == ENDIStaticMesh_SourceMode::Default || SourceMode == ENDIStaticMesh_SourceMode::DefaultMeshOnly;
 
 	UStaticMesh* OutMesh = nullptr;
-	UStaticMeshComponent* OutStaticMeshComponent = nullptr;
-	if (bTrySource && ::IsValid(SourceComponent))
+	if (bTrySource && SourceComponent.IsValid())
 	{
-		OutStaticMeshComponent = SourceComponent;
-		OutMesh = OutStaticMeshComponent->GetStaticMesh();
+		OutComponent = SourceComponent.Get();
+		OutMesh = SourceComponent->GetStaticMesh();
 	}
 	else if (bTrySource && SoftSourceActor.Get())
 	{
-		OutStaticMeshComponent = FindActorMeshComponent(SoftSourceActor.Get());
-		if (OutStaticMeshComponent)
-		{
-			OutMesh = OutStaticMeshComponent->GetStaticMesh();
-		}
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		const INiagaraSceneComponentUtils& SceneComponentUtils = FNiagaraSystemInstance::GetSceneComponentUtils(SystemInstance);
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
+		SceneComponentUtils.ResolveStaticMesh(SoftSourceActor.Get(), false, OutComponent, OutMesh);
 	}
 	else
 	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		const INiagaraSceneComponentUtils& SceneComponentUtils = FNiagaraSystemInstance::GetSceneComponentUtils(SystemInstance);
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+
 		// Try parameter binding, this could either be a component or a static mesh
 		if (bTryMeshParameter && ParameterBindingValue)
 		{
-			if (AActor* Actor = Cast<AActor>(ParameterBindingValue))
-			{
-				OutStaticMeshComponent = FindActorMeshComponent(Actor, true);
-				if (OutStaticMeshComponent)
-				{
-					OutMesh = OutStaticMeshComponent->GetStaticMesh();
-				}
-			}
-			else
-			{
-				OutStaticMeshComponent = Cast<UStaticMeshComponent>(ParameterBindingValue);
-				if (OutStaticMeshComponent)
-				{
-					OutMesh = OutStaticMeshComponent->GetStaticMesh();
-				}
-				else
-				{
-					OutMesh = Cast<UStaticMesh>(ParameterBindingValue);
-				}
-			}
+			SceneComponentUtils.ResolveStaticMesh(ParameterBindingValue, true, OutComponent, OutMesh);
 		}
 
 		// Try attached parent, only if we did not already find a valid component / mesh
-		if (bTryAttachParent && SystemInstance && !OutStaticMeshComponent && !OutMesh)
+		if (bTryAttachParent && SystemInstance && !OutComponent && !OutMesh)
 		{
-			if (USceneComponent* AttachComponent = SystemInstance->GetAttachComponent())
-			{
-				// First, try to find the mesh component up the attachment hierarchy
-				for (USceneComponent* Curr = AttachComponent; Curr; Curr = Curr->GetAttachParent())
-				{
-					UStaticMeshComponent* ParentComp = Cast<UStaticMeshComponent>(Curr);
-					if (::IsValid(ParentComp))
-					{
-						OutStaticMeshComponent = ParentComp;
-						break;
-					}
-				}
-
-				if (!OutStaticMeshComponent)
-				{
-					// Next, try to find one in our outer chain
-					UStaticMeshComponent* OuterComp = AttachComponent->GetTypedOuter<UStaticMeshComponent>();
-					if (::IsValid(OuterComp))
-					{
-						OutStaticMeshComponent = OuterComp;
-					}
-					else if (AActor* Actor = AttachComponent->GetAttachmentRootActor())
-					{
-						// Final fall-back, look for any mesh component on our root actor or any of its parents
-						OutStaticMeshComponent = FindActorMeshComponent(Actor, true);
-					}
-				}
-
-				if (OutStaticMeshComponent)
-				{
-					OutMesh = OutStaticMeshComponent->GetStaticMesh();
-				}
-			}
+			SceneComponentUtils.ResolveStaticMesh(true, OutComponent, OutMesh);
 		}
 	}
 
-	OutComponent = OutStaticMeshComponent;
 	if (bTryDefaultMesh && !OutComponent && !OutMesh)
 	{
 		OutMesh = DefaultMesh;
@@ -3628,7 +3521,7 @@ void UNiagaraDataInterfaceStaticMesh::BindSourceDelegates()
 	{
 		Source->OnEndPlay.AddDynamic(this, &UNiagaraDataInterfaceStaticMesh::OnSourceEndPlay);
 	}
-	else if (SourceComponent)
+	else if (SourceComponent.IsValid())
 	{
 		UE_CLOG(!UObjectBaseUtility::IsGarbageEliminationEnabled(),
 			LogNiagara, Warning, TEXT("%s: Unable to bind OnEndPlay for actor-less source component %s, this may extend the lifetime of the component"),

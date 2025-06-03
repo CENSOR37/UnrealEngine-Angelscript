@@ -2,6 +2,7 @@
 
 
 #include "InputRouter.h"
+#include "Framework/Application/SlateApplication.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(InputRouter)
 
@@ -21,6 +22,12 @@ UInputRouter::UInputRouter()
 	bAutoInvalidateOnCapture = false;
 
 	ActiveInputBehaviors = NewObject<UInputBehaviorSet>(this, "InputBehaviors");
+
+	if (FSlateApplication::IsInitialized())
+	{
+		// Terminate all captures when editor loses focus
+		FSlateApplication::Get().OnApplicationActivationStateChanged().AddUObject(this, &UInputRouter::OnApplicationFocusChanged);
+	}
 }
 
 
@@ -322,6 +329,14 @@ bool UInputRouter::UpdateExistingHoverCaptureIfPresent(const FInputDeviceState& 
 	return false;
 }
 
+void UInputRouter::OnApplicationFocusChanged(bool bInIsFocused)
+{
+	if (!bInIsFocused)
+	{
+		ForceTerminateAll();
+	}
+}
+
 bool UInputRouter::ProcessMouseHover(const FInputDeviceState& Input)
 {
 	TArray<FInputCaptureRequest> CaptureRequests;
@@ -408,6 +423,13 @@ void UInputRouter::ForceTerminateAll()
 	if (ActiveLeftHoverCapture != nullptr)
 	{
 		TerminateHover(EInputCaptureSide::Left);
+	}
+
+	TArray<UInputBehavior*> ForceEndCaptureBehaviors;
+	ActiveInputBehaviors->CollectWantsForceEndCapture(ForceEndCaptureBehaviors);
+	for (UInputBehavior* const Behavior : ForceEndCaptureBehaviors)
+	{
+		Behavior->ForceEndCapture(FInputCaptureData());
 	}
 }
 

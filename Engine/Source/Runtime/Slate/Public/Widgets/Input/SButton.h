@@ -69,7 +69,13 @@ public:
 	
 		/** Spacing between button's border and the content. */
 		SLATE_ATTRIBUTE( FMargin, ContentPadding )
-	
+
+		/** If set, overrides the button style's additional spacing between the button's border and the content when not pressed. */
+		SLATE_ATTRIBUTE( FMargin, NormalPaddingOverride )
+
+		/** If set, overrides the button style's additional spacing between the button's border and the content when pressed. */
+		SLATE_ATTRIBUTE( FMargin, PressedPaddingOverride )
+
 		/** The text to display in this button, if no custom content is specified */
 		SLATE_ATTRIBUTE( FText, Text )
 	
@@ -108,6 +114,9 @@ public:
 
 		/** The sound to play when the button is pressed */
 		SLATE_ARGUMENT( TOptional<FSlateSound>, PressedSoundOverride )
+
+		/** The sound to play when the button is clicked */
+		SLATE_ARGUMENT( TOptional<FSlateSound>, ClickedSoundOverride )
 
 		/** The sound to play when the button is hovered */
 		SLATE_ARGUMENT( TOptional<FSlateSound>, HoveredSoundOverride )
@@ -161,6 +170,9 @@ public:
 
 	/** See PressedSound attribute */
 	SLATE_API void SetPressedSound(TOptional<FSlateSound> InPressedSound);
+
+	/** See ClickedSound attribute */
+	SLATE_API void SetClickedSound(TOptional<FSlateSound> InClickedSound);
 
 	/** See OnClicked event */
 	SLATE_API void SetOnClicked(FOnClicked InOnClicked);
@@ -230,6 +242,9 @@ protected:
 	/** Play the pressed sound */
 	SLATE_API void PlayPressedSound() const;
 
+	/** Play the clicked sound */
+	SLATE_API void PlayClickedSound() const;
+
 	/** Play the hovered sound */
 	SLATE_API void PlayHoverSound() const;
 
@@ -293,6 +308,9 @@ private:
 	/** The Sound to play when the button is pressed */
 	FSlateSound PressedSound;
 
+	/** The Sound to play when the button is clicked */
+	FSlateSound ClickedSound;
+
 	/** Sets whether a click should be triggered on mouse down, mouse up, or that both a mouse down and up are required. */
 	TEnumAsByte<EButtonClickMethod::Type> ClickMethod;
 
@@ -308,11 +326,21 @@ private:
 	/** True if this button is currently in a pressed state */
 	uint8 bIsPressed:1;
 
+	/** True if NormalPaddingAttribute is overriding the button style's normal padding */
+	uint8 bIsStyleNormalPaddingOverridden:1;
+
+	/** True if PressedPaddingAttribute is overriding the button style's pressed padding */
+	uint8 bIsStylePressedPaddingOverridden:1;
+
 private:
 	/** Optional foreground color that will be inherited by all of this widget's contents */
 	TSlateAttribute<FSlateColor> BorderForegroundColorAttribute;
 	/** Padding specified by the user; it will be combind with the button's internal padding. */
 	TSlateAttribute<FMargin> ContentPaddingAttribute;
+	/** Normal padding override specified by the user, or the button style's normal padding if not being overridden. */
+	TSlateAttribute<FMargin> NormalPaddingAttribute;
+	/** Pressed padding override specified by the user, or the button style's pressed padding if not being overridden. */
+	TSlateAttribute<FMargin> PressedPaddingAttribute;
 	/** Optional foreground color that will be inherited by all of this widget's contents */
 	TSlateAttribute<bool> AppearPressedAttribute;
 };

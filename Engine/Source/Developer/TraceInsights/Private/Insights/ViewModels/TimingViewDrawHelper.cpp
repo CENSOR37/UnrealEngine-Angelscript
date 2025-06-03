@@ -327,14 +327,8 @@ void FTimingViewDrawHelper::DrawEvents(const FTimingEventsTrackDrawState& DrawSt
 		NumMergedBoxes += DrawState.GetNumMergedBoxes();
 
 		float TopLaneY = Track.GetPosY();
-		if (!Track.IsChildTrack())
-		{
-			TopLaneY += OffsetY + Layout.TimelineDY;
-		}
-		if (Track.GetChildTrack().IsValid() && Track.ChildTrack->GetHeight() > 0.0f)
-		{
-			TopLaneY += Track.ChildTrack->GetHeight() + Layout.ChildTimelineDY;
-		}
+		TopLaneY += OffsetY + Layout.TimelineDY;
+		TopLaneY += Track.GetChildTracksTopHeight(Layout);
 
 		// Draw filled boxes (merged borders).
 		//if (Layout.EventH > 0.0f)
@@ -418,14 +412,8 @@ void FTimingViewDrawHelper::DrawFadedEvents(const FTimingEventsTrackDrawState& D
 		NumMergedBoxes += DrawState.GetNumMergedBoxes();
 
 		float TopLaneY = Track.GetPosY();
-		if (!Track.IsChildTrack())
-		{
-			TopLaneY += OffsetY + Layout.TimelineDY;
-		}
-		if (Track.GetChildTrack().IsValid() && Track.ChildTrack->GetHeight() > 0.0f)
-		{
-			TopLaneY += Track.ChildTrack->GetHeight() + Layout.ChildTimelineDY;
-		}
+		TopLaneY += OffsetY + Layout.TimelineDY;
+		TopLaneY += Track.GetChildTracksTopHeight(Layout);
 
 		// Draw filled boxes (merged borders).
 		//if (Layout.EventH > 0.0f)
@@ -511,14 +499,8 @@ void FTimingViewDrawHelper::DrawLineEvents(const FTimingEventsTrackDrawState& Dr
 		NumMergedBoxes += DrawState.GetNumMergedBoxes();
 
 		float TopLaneY = Track.GetPosY();
-		if (!Track.IsChildTrack())
-		{
-			TopLaneY += OffsetY + Layout.TimelineDY;
-		}
-		if (Track.GetChildTrack().IsValid() && Track.ChildTrack->GetHeight() > 0.0f)
-		{
-			TopLaneY += Track.ChildTrack->GetHeight() + Layout.ChildTimelineDY;
-		}
+		TopLaneY += OffsetY + Layout.TimelineDY;
+		TopLaneY += Track.GetChildTracksTopHeight(Layout);
 
 		constexpr float LineH = 3.0f;
 		constexpr float LineEndsDH = 1.0f;
@@ -528,7 +510,7 @@ void FTimingViewDrawHelper::DrawLineEvents(const FTimingEventsTrackDrawState& Dr
 		//if (Layout.EventH > 0.0f)
 		{
 			const int32 EventFillLayerId = ReservedLayerId + ToInt32(EDrawLayer::EventFill);
-			const float Y = TopLaneY + Layout.EventH - LineEndsH + LineEndsDH + 1.0f;
+			const float Y = TopLaneY + Layout.EventH - LineEndsH + LineEndsDH;
 			for (const FTimingEventsTrackDrawState::FBoxPrimitive& Box : DrawState.Boxes)
 			{
 				DrawContext.DrawBox(EventFillLayerId, Box.X, Y, Box.W, LineEndsH, WhiteBrush, Box.Color);
@@ -540,7 +522,7 @@ void FTimingViewDrawHelper::DrawLineEvents(const FTimingEventsTrackDrawState& Dr
 		if (Layout.EventH > 2.0f)
 		{
 			const int32 EventFillLayerId = ReservedLayerId + ToInt32(EDrawLayer::EventFill);
-			const float Y = TopLaneY + Layout.EventH - LineEndsH + LineEndsDH + 2.0f;
+			const float Y = TopLaneY + Layout.EventH - LineEndsH + LineEndsDH + 1.0f;
 			for (const FTimingEventsTrackDrawState::FBoxPrimitive& Box : DrawState.InsideBoxes)
 			{
 				DrawContext.DrawBox(EventFillLayerId, Box.X, Y, Box.W, LineH, WhiteBrush, Box.Color);
@@ -552,7 +534,7 @@ void FTimingViewDrawHelper::DrawLineEvents(const FTimingEventsTrackDrawState& Dr
 		//if (Layout.EventH > 0.0f)
 		{
 			const int32 EventBorderLayerId = ReservedLayerId + ToInt32(EDrawLayer::EventBorder);
-			const float Y = TopLaneY + Layout.EventH - LineEndsH + LineEndsDH + 1.0f;
+			const float Y = TopLaneY + Layout.EventH - LineEndsH + LineEndsDH;
 			for (const FTimingEventsTrackDrawState::FBoxPrimitive& Box : DrawState.Borders)
 			{
 				DrawContext.DrawBox(EventBorderLayerId, Box.X, Y, 1.0f, LineEndsH, WhiteBrush, Box.Color);
@@ -571,7 +553,7 @@ void FTimingViewDrawHelper::DrawLineEvents(const FTimingEventsTrackDrawState& Dr
 				TextOpacity *= (Layout.EventH - TextMinEventH + 1.0f) / (FTimingViewLayout::NormalLayoutEventH - TextMinEventH + 1.0f);
 			}
 
-			const float TextY = TopLaneY - (FTimingViewLayout::NormalLayoutEventH - Layout.EventH) / 2.0f;
+			const float TextY = TopLaneY - (FTimingViewLayout::NormalLayoutEventH - Layout.EventH) / 2.0f - 1.0f;
 
 			const int32 EventTextLayerId = ReservedLayerId + ToInt32(EDrawLayer::EventText);
 			for (const FTimingEventsTrackDrawState::FTextPrimitive& Text : DrawState.Texts)
@@ -719,12 +701,6 @@ void FTimingViewDrawHelper::DrawTrackHeader(const FBaseTimingTrack& Track, const
 			const float FontScale = DrawContext.Geometry.Scale;
 			float TextWidth = static_cast<float>(FontMeasureService->Measure(Track.GetName(), EventFont, FontScale).X / FontScale);
 
-			constexpr float PinWidth = 8.0f;
-			if (Track.IsSelected())
-			{
-				TextWidth += PinWidth;
-			}
-
 			const float HeaderX = 0.0f;
 			const float HeaderW = TextWidth + 4.0f;
 
@@ -733,21 +709,13 @@ void FTimingViewDrawHelper::DrawTrackHeader(const FBaseTimingTrack& Track, const
 
 			if (HeaderH > 0)
 			{
-				DrawContext.DrawBox(HeaderLayerId, HeaderX, HeaderY, HeaderW, HeaderH, WhiteBrush, EdgeColor);
+				const FLinearColor HeaderBackgroundColor = GetTrackNameBackgroundColor(Track);
+				DrawContext.DrawBox(HeaderLayerId, HeaderX, HeaderY, HeaderW, HeaderH, WhiteBrush, HeaderBackgroundColor);
 
-				const FLinearColor TextColor = GetTrackNameTextColor(Track);
-
-				float TextX = HeaderX + 2.0f;
+				const float TextX = HeaderX + 2.0f;
 				const float TextY = HeaderY + HeaderH / 2.0f - 7.0f;
-
-				if (Track.IsSelected())
-				{
-					// TODO: Use a "pin" image brush instead.
-					DrawContext.DrawText(HeaderTextLayerId, TextX, TextY, TEXT("\u25CA"), EventFont, TextColor); // lozenge shape
-					TextX += PinWidth;
-				}
-
-				DrawContext.DrawText(HeaderTextLayerId, TextX, TextY, Track.GetName(), EventFont, TextColor);
+				const FLinearColor HeaderTextColor = GetTrackNameTextColor(Track);
+				DrawContext.DrawText(HeaderTextLayerId, TextX, TextY, Track.GetName(), EventFont, HeaderTextColor);
 			}
 		}
 	}
@@ -889,9 +857,27 @@ void FTimingViewDrawHelper::DrawTimingEventHighlight(double StartTime, double En
 
 FLinearColor FTimingViewDrawHelper::GetTrackNameTextColor(const FBaseTimingTrack& Track) const
 {
-	return  Track.IsHovered() ?  FLinearColor(1.0f, 1.0f, 0.0f, 1.0f) :
-			Track.IsSelected() ? FLinearColor(1.0f, 1.0f, 0.5f, 1.0f) :
-			                     FLinearColor(1.0f, 1.0f, 1.0f, 1.0f);
+	return Track.IsHovered() ?
+		FLinearColor(1.0f, 1.0f, 0.5f, 1.0f) :
+		FLinearColor(1.0f, 1.0f, 1.0f, 1.0f);
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+FLinearColor FTimingViewDrawHelper::GetTrackNameBackgroundColor(const FBaseTimingTrack& Track) const
+{
+	if (Track.IsSelected())
+	{
+		return Track.IsHovered() ?
+			FLinearColor(0.00f, 0.1f, 0.4f, 1.0f) :
+			FLinearColor(0.00f, 0.2f, 0.5f, 1.0f);
+	}
+	else
+	{
+		return Track.IsHovered() ?
+			FLinearColor(0.04f, 0.04f, 0.04f, 1.0f) :
+			FLinearColor(0.05f, 0.05f, 0.05f, 1.0f);
+	}
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

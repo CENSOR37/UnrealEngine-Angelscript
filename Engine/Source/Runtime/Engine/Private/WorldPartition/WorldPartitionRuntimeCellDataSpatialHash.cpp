@@ -27,21 +27,23 @@ static FAutoConsoleVariableRef CVarRuntimeSpatialHashSortUsingCellPriority(
 UWorldPartitionRuntimeCellDataSpatialHash::UWorldPartitionRuntimeCellDataSpatialHash(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 	, Extent(0)
-	, CachedMinSquareDistanceToSource(MAX_dbl)
 	, CachedMinBlockOnSlowStreamingRatio2D(MAX_dbl)
 	, CachedMinSquareDistanceToBlockingSource2D(MAX_dbl)
+	, CachedMinSlowStreamingRatio2D(MAX_dbl)
+	, CachedMinSquareDistanceToSource2D(MAX_dbl)
 {}
 
 void UWorldPartitionRuntimeCellDataSpatialHash::ResetStreamingSourceInfo(const FWorldPartitionStreamingContext& Context) const
 {
 	Super::ResetStreamingSourceInfo(Context);
 
-	CachedMinSquareDistanceToSource = MAX_dbl;
 	CachedSourcePriorityWeights.Reset();
 	CachedSourceSquaredDistances.Reset();
 	CachedInstersectingShapes.Reset();
 	CachedMinBlockOnSlowStreamingRatio2D = MAX_dbl;
 	CachedMinSquareDistanceToBlockingSource2D = MAX_dbl;
+	CachedMinSlowStreamingRatio2D = MAX_dbl;
+	CachedMinSquareDistanceToSource2D = MAX_dbl;
 }
 
 float UWorldPartitionRuntimeCellDataSpatialHash::ComputeSourceToCellAngleFactor(const FSphericalSector& SourceShape) const
@@ -85,16 +87,24 @@ float UWorldPartitionRuntimeCellDataSpatialHash::ComputeSourceToCellAngleFactor(
 
 void UWorldPartitionRuntimeCellDataSpatialHash::AppendStreamingSourceInfo(const FWorldPartitionStreamingSource& Source, const FSphericalSector& SourceShape, const FWorldPartitionStreamingContext& Context) const
 {
-	Super::AppendStreamingSourceInfo(Source, SourceShape, Context);
+	Super::AppendStreamingSourceInfo(Source, SourceShape, Context, false);
+}
+
+void UWorldPartitionRuntimeCellDataSpatialHash::AppendStreamingSourceInfo(const FWorldPartitionStreamingSource& Source, const FSphericalSector& SourceShape, const FWorldPartitionStreamingContext& Context, bool bBlockOnSlowLoading) const
+{
+	Super::AppendStreamingSourceInfo(Source, SourceShape, Context, bBlockOnSlowLoading);
 
 	const double SquareDistance2D = FVector::DistSquared2D(SourceShape.GetCenter(), Position);
 
 	// Update cached values based on the 2D distance
-	if (Source.bBlockOnSlowLoading)
+	if (bBlockOnSlowLoading && Source.bBlockOnSlowLoading)
 	{
 		CachedMinSquareDistanceToBlockingSource2D = FMath::Min(SquareDistance2D, CachedMinSquareDistanceToBlockingSource2D);
 		CachedMinBlockOnSlowStreamingRatio2D = FMath::Min(CachedMinBlockOnSlowStreamingRatio2D, FMath::Sqrt(CachedMinSquareDistanceToBlockingSource2D) / SourceShape.GetRadius());
 	}
+	CachedMinSquareDistanceToSource2D = FMath::Min(SquareDistance2D, CachedMinSquareDistanceToSource2D);
+	CachedMinSlowStreamingRatio2D = FMath::Min(CachedMinSlowStreamingRatio2D, FMath::Sqrt(CachedMinSquareDistanceToSource2D) / SourceShape.GetRadius());
+
 	CachedSourceSquaredDistances.Add(SquareDistance2D);
 	CachedSourcePriorityWeights.Add(1.0f - ((float)Source.Priority / (float)EStreamingSourcePriority::Lowest));
 	CachedInstersectingShapes.Add(SourceShape);
@@ -108,9 +118,10 @@ void UWorldPartitionRuntimeCellDataSpatialHash::MergeStreamingSourceInfo() const
 	check(Count == CachedSourcePriorityWeights.Num());
 	check(Count == CachedInstersectingShapes.Num());
 
-	CachedMinSquareDistanceToSource = Count ? FMath::Min(CachedSourceSquaredDistances) : MAX_dbl;
 	CachedMinBlockOnSlowStreamingRatio = CachedMinBlockOnSlowStreamingRatio2D;
 	CachedMinSquareDistanceToBlockingSource = CachedMinSquareDistanceToBlockingSource2D;
+	CachedMinSquareDistanceToSource = CachedMinSquareDistanceToSource2D;
+	CachedMinSlowStreamingRatio = CachedMinSlowStreamingRatio2D;
 
 	if (Count)
 	{
@@ -169,7 +180,7 @@ int32 UWorldPartitionRuntimeCellDataSpatialHash::SortCompare(const UWorldPartiti
 					const double Diff = CachedSourceSortingDistance - Other->CachedSourceSortingDistance;
 					if (FMath::IsNearlyZero(Diff))
 					{
-						const double RawDistanceDiff = CachedMinSquareDistanceToSource - Other->CachedMinSquareDistanceToSource;
+						const double RawDistanceDiff = CachedMinSquareDistanceToSource2D - Other->CachedMinSquareDistanceToSource2D;
 						Result = RawDistanceDiff < 0 ? -1 : (RawDistanceDiff > 0.f ? 1 : 0);
 					}
 					else

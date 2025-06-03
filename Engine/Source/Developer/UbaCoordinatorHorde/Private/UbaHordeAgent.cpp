@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "UbaHordeAgent.h"
+#include "UbaHordeConfig.h"
 
 #include "Misc/Paths.h"
 #include "HAL/FileManager.h"
@@ -8,6 +9,7 @@
 #include "Compute/ComputeSocket.h"
 #include "Compute/ComputeTransport.h"
 #include "UbaHordeComputeTransport.h"
+#include "UbaHordeComputeTransportAES.h"
 
 DEFINE_LOG_CATEGORY(LogUbaHordeAgent);
 
@@ -17,20 +19,32 @@ FUbaHordeAgent::FUbaHordeAgent(const FHordeRemoteMachineInfo& InMachineInfo)
 	, MachineInfo(InMachineInfo)
 {
 	// Create the compute transport object and directly send over the nonce.
-	TUniquePtr<FUbaHordeComputeTransport> ComputeTransport = MakeUnique<FUbaHordeComputeTransport>(MachineInfo, bHasErrors);
+	TUniquePtr<FComputeTransport> ComputeTransport = MakeUnique<FUbaHordeComputeTransport>(MachineInfo, bHasErrors);
 	if (!ComputeTransport->IsValid())
 	{
 		return;
 	}
 
+	// Send initial nonce to establish connection
 	ComputeTransport->Send(MachineInfo.Nonce, sizeof(MachineInfo.Nonce));
+
+	// If encryption protocol is requested, wrap initial transport layer around an encryption layer *after* initial nonce was sent unencrypted
+	if (InMachineInfo.Encryption == EUbaHordeEncryption::AES)
+	{
+		ComputeTransport = MakeUnique<FUbaHordeComputeTransportAES>(MachineInfo, MoveTemp(ComputeTransport));
+		if (!ComputeTransport->IsValid())
+		{
+			return;
+		}
+	}
 
 	// Create the compute socket and initialize a compute channel with the recv/send buffers.
 	// This will allow us to create the agent channel object which will allow us to communicate
 	// with the agent directly.
+	bool Anonymous = true; // There is no point wasting resources creating named events and file mappings if we use sockets for transport
 	HordeComputeSocket = CreateComputeSocket(MoveTemp(ComputeTransport), EComputeSocketEndpoint::Remote);
-	TSharedPtr<FComputeChannel> ComputeChannel = HordeComputeSocket->CreateChannel(0);
-	TSharedPtr<FComputeChannel> SecondComputeChannel = HordeComputeSocket->CreateChannel(100);
+	TSharedPtr<FComputeChannel> ComputeChannel = HordeComputeSocket->CreateChannel(0, Anonymous);
+	TSharedPtr<FComputeChannel> SecondComputeChannel = HordeComputeSocket->CreateChannel(100, Anonymous);
 
 	if (!ComputeChannel.IsValid() || !SecondComputeChannel.IsValid())
 	{
@@ -87,7 +101,7 @@ bool FUbaHordeAgent::BeginCommunication()
 	return true;
 }
 
-bool FUbaHordeAgent::UploadBinaries(const FString& BundleDirectory, const char* BundleLocator)
+bool FUbaHordeAgent::UploadBinaries(const FString& BundleDirectory, const char* BundleLocator, FEvent* CancelEvent)
 {
 	// Prepare for giving the remote machine work.
 	// 1) Send binaries to remote machine.
@@ -131,12 +145,30 @@ bool FUbaHordeAgent::UploadBinaries(const FString& BundleDirectory, const char* 
 
 	EAgentMessageType Type = EAgentMessageType::None;
 
+	constexpr int kReadResponseTimeoutMS = 1000;
+
 	for (;;)
 	{
-		Type = ChildChannel->ReadResponse();
+		// Try to read channel response and check for cancel event periodically
+		bool bTimedOut = false;
+		Type = ChildChannel->ReadResponse(kReadResponseTimeoutMS, &bTimedOut);
 		if (Type != EAgentMessageType::ReadBlob)
 		{
-			break;
+			if (bTimedOut)
+			{
+				// If the cancel event was triggered, stop waiting for channel messages
+				if (CancelEvent != nullptr && CancelEvent->Wait(0))
+				{
+					UE_LOG(LogUbaHordeAgent, Log, TEXT("Uploading UBA agent binaries has been canceled"));
+					return false;
+				}
+				continue;
+			}
+			else
+			{
+				// End of stream reached
+				break;
+			}
 		}
 
 		AgentMessage::FBlobRequest BlobRequest;
@@ -169,7 +201,7 @@ bool FUbaHordeAgent::UploadBinaries(const FString& BundleDirectory, const char* 
 	return bSuccess;
 }
 
-void FUbaHordeAgent::Execute(const char* Exe, const char** Args, size_t NumArgs, const char* WorkingDir, const char** EnvVars, size_t NumEnvVars, bool bUseWine)
+void FUbaHordeAgent::Execute(const char* Exe, const char* const * Args, size_t NumArgs, const char* WorkingDir, const char* const * EnvVars, size_t NumEnvVars, bool bUseWine)
 {
 	ChildChannel->Execute(Exe, Args, NumArgs, WorkingDir, EnvVars, NumEnvVars, bUseWine ? EExecuteProcessFlags::UseWine : EExecuteProcessFlags::None);
 }

@@ -4,6 +4,8 @@
 
 #include "Containers/Array.h"
 #include "EdGraph/EdGraphNode.h"
+#include "Editors/ObjectTreeGraphConfig.h"
+#include "Misc/EngineVersionComparison.h"
 #include "UObject/UObjectGlobals.h"
 
 #include "ObjectTreeGraphNode.generated.h"
@@ -11,8 +13,6 @@
 class FObjectProperty;
 class UEdGraphPin;
 class UObjectTreeGraph;
-struct FObjectTreeGraphConfig;
-struct FObjectTreeGraphClassConfig;
 
 /**
  * A graph node that represents an object inside an object tree graph.
@@ -47,10 +47,10 @@ public:
 
 	/** Finds the pin for the given object property. */
 	UEdGraphPin* GetPinForProperty(FObjectProperty* InProperty) const;
+	/** Finds the invisible parent pin for the given array property. */
+	UEdGraphPin* GetPinForProperty(FArrayProperty* InProperty) const;
 	/** Finds the pin for the given item in an array property. */
 	UEdGraphPin* GetPinForProperty(FArrayProperty* InProperty, int32 Index) const;
-	/** Finds the extra free pin used to add new items in an array property. */
-	UEdGraphPin* GetPinForPropertyNewItem(FArrayProperty* InProperty, bool bCreateNew);
 	/** Gets the underlying property represented by the given pin. */
 	FProperty* GetPropertyForPin(const UEdGraphPin* InPin) const;
 	/** Gets the type of object that can connect to the given pin. */
@@ -64,6 +64,9 @@ public:
 	virtual FText GetNodeTitle(ENodeTitleType::Type TitleType) const override;
 	virtual TSharedPtr<SGraphNode> CreateVisualWidget() override;
 	virtual FLinearColor GetNodeTitleColor() const override;
+#if UE_VERSION_NEWER_THAN_OR_EQUAL(5,6,0)
+	virtual FLinearColor GetNodeTitleTextColor() const override;
+#endif
 	virtual FLinearColor GetNodeBodyTintColor() const override;
 	virtual FText GetTooltipText() const override;
 	virtual void AllocateDefaultPins() override;
@@ -72,6 +75,7 @@ public:
 	virtual void PinConnectionListChanged(UEdGraphPin* Pin) override;
 	virtual void NodeConnectionListChanged() override;
 	virtual void OnPinRemoved(UEdGraphPin* InRemovedPin) override;
+	virtual void ReconstructNode() override;
 	virtual void GetNodeContextMenuActions(class UToolMenu* Menu, class UGraphNodeContextMenuContext* Context) const override;
 	virtual bool GetCanRenameNode() const override;
 	virtual void OnRenameNode(const FString& NewName) override;
@@ -81,14 +85,17 @@ public:
 	virtual void OnUpdateCommentText(const FString& NewComment) override;
 
 	// UObjectTreeGraphNode interface.
+	virtual void OnInitialize() {}
 	virtual void OnGraphNodeMoved(bool bMarkDirty);
 	virtual void OnDoubleClicked() {}
 
 public:
 
 	// Internal API.
-	void CreateNewItemPin(FArrayProperty& InArrayProperty);
-	void CreateNewItemPin(UEdGraphPin* InParentArrayPin);
+	void GetArrayProperties(TArray<FArrayProperty*>& OutArrayProperties, EEdGraphPinDirection Direction) const;
+	void CreateNewItemPins(FArrayProperty& InArrayProperty, int32 NumExtraPins);
+	void CreateNewItemPins(UEdGraphPin* InParentArrayPin, int32 NumExtraPins);
+	void InsertNewItemPin(UEdGraphPin* InParentArrayPin, int32 Index);
 	void RemoveItemPin(UEdGraphPin* InItemPin);
 	void RefreshArrayPropertyPinNames();
 
@@ -99,11 +106,11 @@ protected:
 		UClass* ObjectClass;
 		UObjectTreeGraph* Graph;
 		const FObjectTreeGraphConfig& GraphConfig;
-		const FObjectTreeGraphClassConfig& ObjectClassConfig;
+		const FObjectTreeGraphClassConfigs ObjectClassConfigs;
 	};
 
 	FNodeContext GetNodeContext() const;
-	const FObjectTreeGraphClassConfig& GetObjectClassConfig() const;
+	const FObjectTreeGraphClassConfigs GetObjectClassConfigs() const;
 
 private:
 

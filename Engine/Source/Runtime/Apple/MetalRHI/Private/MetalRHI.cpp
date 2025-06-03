@@ -46,6 +46,17 @@ static TAutoConsoleVariable<int32> CVarUseIOSRHIThread(
 													ECVF_Default | ECVF_RenderThreadSafe
 													);
 
+static TAutoConsoleVariable<int32> CVarMetalParallel(
+													TEXT("r.Metal.Parallel"),
+													0,
+													TEXT("Controls Parallel Translate support for MacOS/IOS:\n")
+													TEXT("\t0: No Parallel support.\n")
+													TEXT("\t1: Parallel enabled.\n")
+													TEXT("Default is 0."),
+													ECVF_Default | ECVF_RenderThreadSafe
+													);
+
+
 // If precaching is active we should not need the file cache.
 // however, precaching and filecache are compatible with each other, there maybe some scenarios in which both could be used.
 static TAutoConsoleVariable<bool> CVarEnableMetalPSOFileCacheWhenPrecachingActive(
@@ -53,6 +64,13 @@ static TAutoConsoleVariable<bool> CVarEnableMetalPSOFileCacheWhenPrecachingActiv
 	false,
 	TEXT("false: If precaching is available (r.PSOPrecaching=1, then disable the PSO filecache. (default)\n")
 	TEXT("true: Allow both PSO file cache and precaching."),
+	ECVF_RenderThreadSafe | ECVF_ReadOnly);
+
+static TAutoConsoleVariable<bool> CVarEnableMetalDeferredDeleteLatency(
+	TEXT("r.Metal.EnableMetalDeferredDeleteLatency"),
+	false,
+	TEXT("false: No added latency on deferred delete \n")
+	TEXT("true: Extra latency on deferred delete"),
 	ECVF_RenderThreadSafe | ECVF_ReadOnly);
 
 extern int32 GMetalResourcePurgeOnDelete;
@@ -74,11 +92,11 @@ static void ValidateTargetedRHIFeatureLevelExists(EShaderPlatform Platform)
 		}
 	}
 #else
-	if (Platform == SP_METAL || Platform == SP_METAL_TVOS || Platform == SP_METAL_SIM)
+	if (Platform == SP_METAL_ES3_1_IOS || Platform == SP_METAL_ES3_1_TVOS || Platform == SP_METAL_SIM)
 	{
 		GConfig->GetBool(TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings"), TEXT("bSupportsMetal"), bSupportsShaderPlatform, GEngineIni);
 	}
-	else if (Platform == SP_METAL_MRT || Platform == SP_METAL_MRT_TVOS)
+	else if (Platform == SP_METAL_SM5_IOS || Platform == SP_METAL_SM5_TVOS)
 	{
 		GConfig->GetBool(TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings"), TEXT("bSupportsMetalMRT"), bSupportsShaderPlatform, GEngineIni);
 	}
@@ -279,36 +297,37 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
     GConfig->GetBool(TEXT("/Script/IOSRuntimeSettings.IOSRuntimeSettings"), TEXT("bSupportsMetalMRT"), bProjectSupportsMRTs, GEngineIni);
 
 	bool const bRequestedMetalMRT = ((RequestedFeatureLevel >= ERHIFeatureLevel::SM5) || (!bRequestedFeatureLevel && FParse::Param(FCommandLine::Get(),TEXT("metalmrt"))));
+	bool const bForceES3_1 = FParse::Param(FCommandLine::Get(),TEXT("es31"));
 
     // Only allow SM5 MRT on A9 or above devices
-    if (bProjectSupportsMRTs && bRequestedMetalMRT && !bIsA8FeatureSet)
+    if (bProjectSupportsMRTs && bRequestedMetalMRT && !bIsA8FeatureSet && !bForceES3_1)
     {
 #if PLATFORM_TVOS
-		ValidateTargetedRHIFeatureLevelExists(SP_METAL_MRT);
-		GMaxRHIShaderPlatform = SP_METAL_MRT_TVOS;
+		ValidateTargetedRHIFeatureLevelExists(SP_METAL_SM5_IOS);
+		GMaxRHIShaderPlatform = SP_METAL_SM5_TVOS;
 #else
-		ValidateTargetedRHIFeatureLevelExists(SP_METAL_MRT);
-        GMaxRHIShaderPlatform = SP_METAL_MRT;
+		ValidateTargetedRHIFeatureLevelExists(SP_METAL_SM5_IOS);
+        GMaxRHIShaderPlatform = SP_METAL_SM5_IOS;
 #endif
 		GMaxRHIFeatureLevel = ERHIFeatureLevel::SM5;
     }
     else
 	{
-		if (bRequestedMetalMRT)
+		if (bRequestedMetalMRT && !bForceES3_1)
 		{
 			UE_LOG(LogMetal, Warning, TEXT("Metal MRT support requires an iOS or tvOS device with an A8 processor or later. Falling back to Metal ES 3.1."));
 		}
 		
 #if PLATFORM_TVOS
-		ValidateTargetedRHIFeatureLevelExists(SP_METAL_TVOS);
-		GMaxRHIShaderPlatform = SP_METAL_TVOS;
+		ValidateTargetedRHIFeatureLevelExists(SP_METAL_ES3_1_TVOS);
+		GMaxRHIShaderPlatform = SP_METAL_ES3_1_TVOS;
 #else
 #if WITH_IOS_SIMULATOR
 		ValidateTargetedRHIFeatureLevelExists(SP_METAL_SIM);
 		GMaxRHIShaderPlatform = SP_METAL_SIM;
 #else
-		ValidateTargetedRHIFeatureLevelExists(SP_METAL);
-		GMaxRHIShaderPlatform = SP_METAL;
+		ValidateTargetedRHIFeatureLevelExists(SP_METAL_ES3_1_IOS);
+		GMaxRHIShaderPlatform = SP_METAL_ES3_1_IOS;
 #endif	// WITH_IOS_SIMULATOR
 #endif	// PLATFORM_TVOS
         GMaxRHIFeatureLevel = ERHIFeatureLevel::ES3_1;
@@ -331,13 +350,13 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 	
 #if PLATFORM_TVOS
 	GShaderPlatformForFeatureLevel[ERHIFeatureLevel::ES2_REMOVED] = SP_NumPlatforms;
-	GShaderPlatformForFeatureLevel[ERHIFeatureLevel::ES3_1] = SP_METAL_TVOS;
+	GShaderPlatformForFeatureLevel[ERHIFeatureLevel::ES3_1] = SP_METAL_ES3_1_TVOS;
 #else
 	GShaderPlatformForFeatureLevel[ERHIFeatureLevel::ES2_REMOVED] = SP_NumPlatforms;
 #if WITH_IOS_SIMULATOR
 	GShaderPlatformForFeatureLevel[ERHIFeatureLevel::ES3_1] = SP_METAL_SIM;
 #else
-	GShaderPlatformForFeatureLevel[ERHIFeatureLevel::ES3_1] = SP_METAL;
+	GShaderPlatformForFeatureLevel[ERHIFeatureLevel::ES3_1] = SP_METAL_ES3_1_IOS;
 #endif
 #endif
 	GShaderPlatformForFeatureLevel[ERHIFeatureLevel::SM4_REMOVED] = SP_NumPlatforms;
@@ -460,14 +479,7 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 	else if(bSupportsSM5 && bRequestedSM5)
 	{
 		GMaxRHIFeatureLevel = ERHIFeatureLevel::SM5;
-		if (!FParse::Param(FCommandLine::Get(),TEXT("metalmrt")))
-		{
-			GMaxRHIShaderPlatform = SP_METAL_SM5;
-		}
-		else
-		{
-			GMaxRHIShaderPlatform = SP_METAL_MRT_MAC;
-		}
+		GMaxRHIShaderPlatform = SP_METAL_SM5;
 	}
 	else
 	{
@@ -477,19 +489,6 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 
     GRHIBindlessSupport = RHIGetBindlessSupport(GMaxRHIShaderPlatform);
 	
-	if(GRHIAdapterName.Contains("Apple"))
-	{
-		if(GRHIBindlessSupport == ERHIBindlessSupport::Unsupported)
-		{
-			// Switch back to single page allocation for VSM (Metal does not support atomic operations on Texture2DArrays...).
-			IConsoleVariable* VSMCacheStaticSeparateCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Shadow.Virtual.Cache.StaticSeparate"));
-			if (VSMCacheStaticSeparateCVar != nullptr)
-			{
-				VSMCacheStaticSeparateCVar->Set(0);
-			}
-		}
-	}
-
 #if PLATFORM_SUPPORTS_MESH_SHADERS
     GRHISupportsMeshShadersTier0 = RHISupportsMeshShadersTier0(GMaxRHIShaderPlatform);
     GRHISupportsMeshShadersTier1 = RHISupportsMeshShadersTier1(GMaxRHIShaderPlatform);
@@ -504,21 +503,24 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 		GMaxRHIFeatureLevel = PreviewFeatureLevel;
 		if (GMaxRHIFeatureLevel == ERHIFeatureLevel::ES3_1)
 		{
-			GMaxRHIShaderPlatform = SP_METAL_MACES3_1;
+			GMaxRHIShaderPlatform = SP_METAL_ES3_1;
 		}
 	}
 
+	// Bindless is technically unlimited so we set 32 as Max UAV's, < SM5 8 
+	GRHIGlobals.MaxSimultaneousUAVs = GMaxRHIFeatureLevel >= ERHIFeatureLevel::SM6 ? 32 : 8;
+	
 	ValidateTargetedRHIFeatureLevelExists(GMaxRHIShaderPlatform);
 	
 	GShaderPlatformForFeatureLevel[ERHIFeatureLevel::ES2_REMOVED] = SP_NumPlatforms;
-	GShaderPlatformForFeatureLevel[ERHIFeatureLevel::ES3_1] = (GMaxRHIFeatureLevel >= ERHIFeatureLevel::ES3_1) ? SP_METAL_MACES3_1 : SP_NumPlatforms;
+	GShaderPlatformForFeatureLevel[ERHIFeatureLevel::ES3_1] = (GMaxRHIFeatureLevel >= ERHIFeatureLevel::ES3_1) ? SP_METAL_ES3_1 : SP_NumPlatforms;
 	GShaderPlatformForFeatureLevel[ERHIFeatureLevel::SM4_REMOVED] = SP_NumPlatforms;
 	GShaderPlatformForFeatureLevel[ERHIFeatureLevel::SM5] = (GMaxRHIFeatureLevel >= ERHIFeatureLevel::SM5) ? GMaxRHIShaderPlatform : SP_NumPlatforms;
     GShaderPlatformForFeatureLevel[ERHIFeatureLevel::SM6] = (GMaxRHIFeatureLevel >= ERHIFeatureLevel::SM6) ? GMaxRHIShaderPlatform : SP_NumPlatforms;
 	
 	// Mac GPUs support layer indexing.
-	GSupportsVolumeTextureRendering = (GMaxRHIShaderPlatform != SP_METAL_MRT_MAC);
-	bSupportsPointLights &= (GMaxRHIShaderPlatform != SP_METAL_MRT_MAC);
+	GSupportsVolumeTextureRendering = true;
+	bSupportsPointLights &= true;
 	
 	// Make sure the vendors match - the assumption that order in IORegistry is the order in Metal may not hold up forever.
 	if(GPUDesc.GPUVendorId == GRHIVendorId)
@@ -601,7 +603,13 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 	{
 		GRHISupportsRHIThread = FParse::Param(FCommandLine::Get(),TEXT("rhithread")) || (CVarUseIOSRHIThread.GetValueOnAnyThread() > 0);
 	}
-	GRHISupportsParallelRHIExecute = FParse::Param(FCommandLine::Get(),TEXT("rhiparallel"));
+	
+	bool bSupportsParallel = CVarMetalParallel.GetValueOnAnyThread() || FParse::Param(FCommandLine::Get(),TEXT("rhiparallel"));
+	
+	GRHISupportsParallelRHIExecute = bSupportsParallel;
+	GRHIParallelRHIExecuteChildWait = true;
+	GRHIParallelRHIExecuteParentWait = true;
+	GRHISupportsParallelRenderPasses = bSupportsParallel;
 	
 	if (FPlatformMisc::IsDebuggerPresent() && UE_BUILD_DEBUG)
 	{
@@ -650,7 +658,7 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 	SetEmitDrawEvents(GetEmitDrawEvents() | ENABLE_METAL_GPUEVENTS);
 #endif
 
-	GSupportsShaderFramebufferFetch = !PLATFORM_MAC && GMaxRHIShaderPlatform != SP_METAL_MRT && GMaxRHIShaderPlatform != SP_METAL_MRT_TVOS && MobileAllowFramebufferFetch(GMaxRHIShaderPlatform);
+	GSupportsShaderFramebufferFetch = !PLATFORM_MAC && GMaxRHIShaderPlatform != SP_METAL_SM5_IOS && GMaxRHIShaderPlatform != SP_METAL_SM5_TVOS && MobileAllowFramebufferFetch(GMaxRHIShaderPlatform);
 	GSupportsShaderMRTFramebufferFetch = GSupportsShaderFramebufferFetch;
 	GHardwareHiddenSurfaceRemoval = true;
 	GSupportsRenderTargetFormat_PF_G8 = false;
@@ -660,13 +668,8 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 
 	GRHISupportsPSOPrecaching = true;
 	GRHISupportsPipelineFileCache = !GRHISupportsPSOPrecaching || CVarEnableMetalPSOFileCacheWhenPrecachingActive.GetValueOnAnyThread();
-	
-	// Appears to be no queryable value for max texture_buffer size and its not specified in the docs.  However,
-	// current testing across Apple Silicon macs, AMD and iPhone all quote a max value of 268435456 (1 << 28)
-	// from the Metal validation layer.  For certain pixel formats this appears to be larger than max buffer
-	// size on some devices.  Due to the way we are using texture_buffers allocated from a backing buffer,
-	// keep this safe by using a step down.  This is the current default value anyway but set here too in case that changes.
-	GMaxBufferDimensions = 1 << 27;
+	GRHIGlobals.MaxViewSizeBytesForNonTypedBuffer = MTLDevice->maxBufferLength();
+	GRHIGlobals.MaxViewDimensionForTypedBuffer = 1 << 28;
 
 #if PLATFORM_MAC
 	check(MTLDevice->supportsFamily(MTL::GPUFamilyMac2));
@@ -836,7 +839,8 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 	GMetalBufferFormats[PF_ASTC_8x8_NORM_RG		] = { MTL::PixelFormatInvalid, (uint8)EMetalBufferFormat::Unknown };
 	GMetalBufferFormats[PF_ASTC_10x10_NORM_RG	] = { MTL::PixelFormatInvalid, (uint8)EMetalBufferFormat::Unknown };
 	GMetalBufferFormats[PF_ASTC_12x12_NORM_RG	] = { MTL::PixelFormatInvalid, (uint8)EMetalBufferFormat::Unknown };
-	static_assert(PF_MAX == 93, "Please setup GMetalBufferFormats properly for the new pixel format");
+	GMetalBufferFormats[PF_R8G8B8				] = { MTL::PixelFormatInvalid, (uint8)EMetalBufferFormat::Unknown };
+	static_assert(PF_MAX == 94, "Please setup GMetalBufferFormats properly for the new pixel format");
 
 	// Initialize the platform pixel format map.
 	GPixelFormats[PF_Unknown			].PlatformFormat	= (uint32)MTL::PixelFormatInvalid;
@@ -936,8 +940,8 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 		GPixelFormats[PF_FloatR11G11B10		].Supported			= true;
 	}
 	
-		GPixelFormats[PF_DepthStencil		].PlatformFormat	= (uint32)MTL::PixelFormatDepth32Float_Stencil8;
-		GPixelFormats[PF_DepthStencil		].BlockBytes		= 4;
+	GPixelFormats[PF_DepthStencil		].PlatformFormat	= (uint32)MTL::PixelFormatDepth32Float_Stencil8;
+	GPixelFormats[PF_DepthStencil		].BlockBytes		= 4;
 
 	GPixelFormats[PF_DepthStencil		].Supported			= true;
 	GPixelFormats[PF_ShadowDepth		].PlatformFormat	= (uint32)MTL::PixelFormatDepth16Unorm;
@@ -1174,14 +1178,21 @@ FMetalDynamicRHI::FMetalDynamicRHI(ERHIFeatureLevel::Type RequestedFeatureLevel)
 		GRHIRayTracingAccelerationStructureAlignment = 16;
 		GRHIRayTracingScratchBufferAlignment = 4;
 		GRHIRayTracingInstanceDescriptorSize = uint32(sizeof(MTLAccelerationStructureUserIDInstanceDescriptor));
+
+		static auto CVarRayTracingAllowCompaction = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Metal.RayTracing.AllowCompaction"));
+		GRHIGlobals.RayTracing.SupportsAccelerationStructureCompaction = CVarRayTracingAllowCompaction->GetInt() != 0;
 	}
 #endif
 		
 	GDynamicRHI = this;
+	
+	// Start the submission and interrupt handler threads
+	InitializeSubmissionPipe();
+	
 	GIsMetalInitialized = true;
 
 	ImmediateContext.SetProfiler(nullptr);
-#if ENABLE_METAL_GPUPROFILE
+#if ENABLE_METAL_GPUPROFILE && RHI_NEW_GPU_PROFILER == 0
 	FMetalProfiler* Profiler = FMetalProfiler::CreateProfiler(ImmediateContext);
 	ImmediateContext.SetProfiler(Profiler);
 	
@@ -1208,6 +1219,9 @@ FMetalDynamicRHI::~FMetalDynamicRHI()
 {
 	check(IsInGameThread() && IsInRenderingThread());
 	
+	RHIBlockUntilGPUIdle();
+	ShutdownSubmissionPipe();
+	
 	GIsMetalInitialized = false;
 	GIsRHIInitialized = false;
 
@@ -1218,7 +1232,7 @@ FMetalDynamicRHI::~FMetalDynamicRHI()
     IRCompilerDestroy(CompilerInstance);
 #endif
 
-#if ENABLE_METAL_GPUPROFILE
+#if ENABLE_METAL_GPUPROFILE && RHI_NEW_GPU_PROFILER == 0
 	FMetalProfiler::DestroyProfiler();
 #endif
 }
@@ -1249,10 +1263,12 @@ void FMetalDynamicRHI::RHIEndFrame_RenderThread(FRHICommandListImmediate& RHICmd
 	{
 		MTL_SCOPED_AUTORELEASE_POOL;
 
-		FMetalGPUProfiler::ResetFrameBufferTimings();
 		
+#if RHI_NEW_GPU_PROFILER == 0
+		FMetalCommandBufferTimer::ResetFrameBufferTimings();
 #if ENABLE_METAL_GPUPROFILE
 		Contexts[ERHIPipeline::Graphics]->GetProfiler()->EndFrame();
+#endif
 #endif
 
 #if METAL_RHI_RAYTRACING
@@ -1268,7 +1284,9 @@ void FMetalDynamicRHI::RHIEndFrame_RenderThread(FRHICommandListImmediate& RHICmd
 		MTL_SCOPED_AUTORELEASE_POOL;
 		
 #if ENABLE_METAL_GPUPROFILE
+#if RHI_NEW_GPU_PROFILER == 0
 		Contexts[ERHIPipeline::Graphics]->GetProfiler()->BeginFrame();
+#endif
 #endif
 	});
 }
@@ -1278,6 +1296,43 @@ void FMetalDynamicRHI::RHIEndFrame(const FRHIEndFrameArgs& Args)
 	// increment the internal frame counter
 	Device->IncrementFrameRHIThread();
     Device->GarbageCollect();
+
+#if RHI_NEW_GPU_PROFILER	
+	// Close the previous frame's timing and start a new one
+	auto Lambda = [this, OldTiming = MoveTemp(CurrentTimingPerQueue)]()
+	{
+		TArray<UE::RHI::GPUProfiler::FEventStream, TInlineAllocator<GMetalMaxNumQueues>> Streams;
+		for (auto const& Timing : OldTiming)
+		{
+			Streams.Add(MoveTemp(Timing->EventStream));
+		}
+		
+		UE::RHI::GPUProfiler::ProcessEvents(Streams);
+	};
+	
+	EnqueueEndOfPipeTask(MoveTemp(Lambda), [&](FMetalPayload& Payload)
+	{
+		// Modify the payloads the EOP task will submit to include
+		// a new timing struct and a frame boundary event.
+		Payload.Timing = CurrentTimingPerQueue.CreateNew(Payload.Queue);
+		
+		ERHIPipeline Pipeline = ERHIPipeline::Graphics;
+		
+		Payload.EndFrameEvent = UE::RHI::GPUProfiler::FEvent::FFrameBoundary(
+			0, Args.FrameNumber
+		#if WITH_RHI_BREADCRUMBS
+			, (Pipeline != ERHIPipeline::None) ? Args.GPUBreadcrumbs[Pipeline] : nullptr
+		#endif
+		#if STATS
+			, Args.StatsFrame
+		#endif
+		);
+	});
+#endif
+	
+	// Pump the interrupt queue to gather completed events
+	// (required if we're not using an interrupt thread).
+	ProcessInterruptQueueUntil(nullptr);
 }
 
 #if WITH_RHI_BREADCRUMBS
@@ -1289,7 +1344,7 @@ void FMetalRHICommandContext::RHIBeginBreadcrumbGPU(FRHIBreadcrumbNode* Breadcru
 	{
 		if (!NameStr)
 		{
-			NameStr = Breadcrumb->Name.GetTCHAR(Buffer);
+			NameStr = Breadcrumb->GetTCHAR(Buffer);
 		}
 		return NameStr;
 	};
@@ -1306,20 +1361,62 @@ void FMetalRHICommandContext::RHIBeginBreadcrumbGPU(FRHIBreadcrumbNode* Breadcru
 	}
 
 #if ENABLE_METAL_GPUPROFILE
+#if RHI_NEW_GPU_PROFILER
+	if(!CurrentEncoder.IsParallelEncoding())
+	{
+		if(!CurrentEncoder.GetCommandBuffer())
+		{
+			StartCommandBuffer();
+		}
+		
+		FMetalCommandBuffer* CmdBuffer = CurrentEncoder.GetCommandBuffer();
+		
+		// Can't process breadcrumbs if we are within a render pass
+		if(Device.SupportsFeature(EMetalFeaturesStageCounterSampling))
+		{
+			FMetalBreadcrumbEvent& Event = FMetalBreadcrumbProfiler::GetInstance()->GetBreadcrumbEvent(Breadcrumb, bWithinRenderPass);
+			Event.TimestampTOP = &CmdBuffer->EmplaceProfilerEvent<UE::RHI::GPUProfiler::FEvent::FBeginBreadcrumb>(Breadcrumb).GPUTimestampTOP;
+			*Event.TimestampTOP = 0;
+			CmdBuffer->BeginBreadcrumb(Breadcrumb);
+		}
+	}
+#else
 	if (Profiler && Profiler->IsProfilingGPU())
 	{
 		Profiler->PushEvent(GetNameStr(), FColor::White);
 	}
+#endif
 #endif
 }
 
 void FMetalRHICommandContext::RHIEndBreadcrumbGPU(FRHIBreadcrumbNode* Breadcrumb)
 {
 #if ENABLE_METAL_GPUPROFILE
+#if RHI_NEW_GPU_PROFILER
+	if(!CurrentEncoder.IsParallelEncoding())
+	{
+		if(!CurrentEncoder.GetCommandBuffer())
+		{
+			StartCommandBuffer();	
+		}
+		
+		FMetalCommandBuffer* CmdBuffer = CurrentEncoder.GetCommandBuffer();
+		
+		if(Device.SupportsFeature(EMetalFeaturesStageCounterSampling))
+		{
+			FMetalBreadcrumbEvent& Event = FMetalBreadcrumbProfiler::GetInstance()->GetBreadcrumbEvent(Breadcrumb, bWithinRenderPass);
+			Event.TimestampBOP = &CmdBuffer->EmplaceProfilerEvent<UE::RHI::GPUProfiler::FEvent::FEndBreadcrumb>(Breadcrumb).GPUTimestampBOP;
+			*Event.TimestampBOP = 0;
+			
+			CmdBuffer->EndBreadcrumb(Breadcrumb);
+		}
+	}
+#else
 	if (Profiler && Profiler->IsProfilingGPU())
 	{
 		Profiler->PopEvent();
 	}
+#endif
 #endif
 
 	if (ShouldEmitBreadcrumbs())
@@ -1481,14 +1578,31 @@ uint16 FMetalDynamicRHI::RHIGetPlatformTextureMaxSampleCount()
 
 void FMetalDynamicRHI::RHIBlockUntilGPUIdle()
 {
-	Device->WaitForGPUIdle();
-	ProcessDeferredDeleteQueue();
-}
+	// Submit a new sync point to each queue
+	TArray<FMetalPayload*> Payloads;
+	Payloads.Reserve(int32(EMetalQueueType::Count));
 
-uint32 FMetalDynamicRHI::RHIGetGPUFrameCycles(uint32 GPUIndex)
-{
-	check(GPUIndex == 0);
-	return GGPUFrameTime;
+	TArray<FMetalSyncPointRef, TInlineAllocator<(uint32)EMetalQueueType::Count>> SyncPoints;
+
+	for (uint32 QueueTypeIndex = 0; QueueTypeIndex < (uint32)EMetalQueueType::Count; ++QueueTypeIndex)
+	{
+		FMetalSyncPointRef SyncPoint = FMetalSyncPoint::Create(EMetalSyncPointType::GPUAndCPU);
+
+		FMetalPayload* Payload = new FMetalPayload(Device->GetCommandQueue((EMetalQueueType)QueueTypeIndex));
+		Payload->SyncPointsToSignal.Add(SyncPoint);
+		Payload->bAlwaysSignal = true;
+
+		Payloads.Add(Payload);
+		SyncPoints.Add(SyncPoint);
+	}
+
+	SubmitPayloads(MoveTemp(Payloads));
+
+	// Block this thread until the sync points have signaled.
+	for (FMetalSyncPointRef& SyncPoint : SyncPoints)
+	{
+		SyncPoint->Wait();
+	}
 }
 
 IRHICommandContext* FMetalDynamicRHI::RHIGetDefaultContext()
@@ -1511,6 +1625,22 @@ IRHIComputeContext* FMetalDynamicRHI::RHIGetCommandContext(ERHIPipeline Pipeline
 	return static_cast<IRHIComputeContext*>(Context);
 }
 
+IRHIComputeContext* FMetalDynamicRHI::RHIGetParallelCommandContext(FRHIParallelRenderPassInfo const& ParallelRenderPass, FRHIGPUMask GPUMask)
+{
+	check(GRHISupportsParallelRHIExecute);
+	
+	FMetalRHICommandContext* Context = MetalCommandContextPool.Pop();
+	if (!Context)
+	{
+		Context = new FMetalRHICommandContext(*Device, nullptr);
+	}
+	
+	Context->ResetContext();
+	Context->SetupParallelContext(&ParallelRenderPass);
+	
+	return static_cast<IRHIComputeContext*>(Context);
+}
+
 class FMetalPlatformCommandList final : public IRHIPlatformCommandList
 {
 public:
@@ -1518,28 +1648,14 @@ public:
 	TArray<FMetalCommandBuffer*> CommandBuffers;
 };
 
-static TLockFreePointerListUnordered<FMetalRHIUploadContext, PLATFORM_CACHE_LINE_SIZE> MetalUploadContextPool;
-
-void FMetalDynamicRHI::ProcessDeferredDeleteQueue()
+void FMetalDynamicRHI::RHIProcessDeleteQueue()
 {
-	uint32 Index = 0;
-	while(Index < DeferredDeleteQueue.Num())
+	FScopeLock Lock(&ObjectsToDeleteCS);
+	TArray<FMetalDeferredDeleteObject> Objects = MoveTemp(ObjectsToDelete);
+	
+	EnqueueEndOfPipeTask([this, LocalDeleteObjects = MoveTemp(Objects)]() mutable
 	{
-		FDeferredDeleteData& Data = DeferredDeleteQueue[Index];
-		
-		bool bFencesReady = true;
-		for (TSharedPtr<FMetalCommandBufferFence, ESPMode::ThreadSafe> Fence : Data.WaitFences)
-		{
-			bFencesReady &= Fence->Wait(0);
-		}
-		
-		if(!bFencesReady)
-		{
-			Index++;
-			break;
-		}
-		
-		for(FMetalDeferredDeleteObject& Object : Data.DeferredDeleteObjects)
+		for(FMetalDeferredDeleteObject& Object : LocalDeleteObjects)
 		{	
 			switch (Object.Storage.GetIndex())
 			{
@@ -1550,18 +1666,9 @@ void FMetalDynamicRHI::ProcessDeferredDeleteQueue()
 				}
 				case FMetalDeferredDeleteObject::TObjectStorage::IndexOfType<FMetalBufferPtr>():
 				{
-					FMetalBufferPtr Buffer = Object.Storage.Get<FMetalBufferPtr>();
-					
+					FMetalBufferPtr Buffer = Object.Storage.Get<FMetalBufferPtr>();	
 					Buffer->MarkDeleted();
-					
-#if METAL_DEBUG_OPTIONS
-					MTL::Buffer* MTLBuffer = Buffer->GetMTLBuffer();
-					if (GMetalResourcePurgeOnDelete && !MTLBuffer->heap() &&
-						Buffer->GetOffset() == 0 && Buffer->GetLength() == MTLBuffer->length())
-					{
-						MTLBuffer->setPurgeableState(MTL::PurgeableStateEmpty);
-					}
-#endif
+				
 					break;
 				}
 				case FMetalDeferredDeleteObject::TObjectStorage::IndexOfType<MTLTexturePtr>():
@@ -1570,29 +1677,23 @@ void FMetalDynamicRHI::ProcessDeferredDeleteQueue()
 					
 					if (!Texture->buffer() && !Texture->parentTexture())
 					{
-#if METAL_DEBUG_OPTIONS
-						if (GMetalResourcePurgeOnDelete && !Texture->heap())
-						{
-							Texture->setPurgeableState(MTL::PurgeableStateEmpty);
-						}
-#endif
 						Device->GetResourceHeap().ReleaseTexture(nullptr, Texture);
 					}
 					break;
 				}
-#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
+	#if PLATFORM_SUPPORTS_BINDLESS_RENDERING
 				case FMetalDeferredDeleteObject::TObjectStorage::IndexOfType<FRHIDescriptorHandle>():
 				{
 					FRHIDescriptorHandle Handle = Object.Storage.Get<FRHIDescriptorHandle>();
 					
 					FMetalBindlessDescriptorManager* BindlessDescriptorManager = Device->GetBindlessDescriptorManager();
 					check(BindlessDescriptorManager);
-	
+
 					BindlessDescriptorManager->FreeDescriptor(Handle);
 					
 					break;
 				}
-#endif
+	#endif
 				case FMetalDeferredDeleteObject::TObjectStorage::IndexOfType<FMetalFence*>():
 				{
 					FMetalFence* Fence = Object.Storage.Get<FMetalFence*>();
@@ -1614,103 +1715,48 @@ void FMetalDynamicRHI::ProcessDeferredDeleteQueue()
 				}
 			}
 		}
-		
-		DeferredDeleteQueue.RemoveAt(Index, EAllowShrinking::No);
-	}
+	});
 }
 
-void FMetalDynamicRHI::RHIProcessDeleteQueue()
+void FMetalDynamicRHI::EnqueueEndOfPipeTask(TUniqueFunction<void()> TaskFunc, TUniqueFunction<void(FMetalPayload&)> ModifyPayloadCallback)
 {
-	FDeferredDeleteData NewData;	
-	GatherDeferredDeleteObjects(NewData.DeferredDeleteObjects, NewData.WaitFences);
-	
-	DeferredDeleteQueue.Add(MoveTemp(NewData));
-	
-	ProcessDeferredDeleteQueue();
-}
-
-void FMetalDynamicRHI::RHIFinalizeContext(FRHIFinalizeContextArgs&& Args, TRHIPipelineArray<IRHIPlatformCommandList*>& Output)
-{
-	MTL_SCOPED_AUTORELEASE_POOL;
-	
-	FMetalRHIUploadContext* UploadContext = static_cast<FMetalRHIUploadContext*>(Args.UploadContext);
-
-	TArray<FMetalCommandBuffer*>* UploadCommandBuffers = nullptr;
-	
-	if(UploadContext)
+	FGraphEventArray Prereqs;
+	Prereqs.Reserve(GMetalMaxNumQueues + 1);
+	if (EopTask)
 	{
-		UploadCommandBuffers = UploadContext->Finalize();
-		MetalUploadContextPool.Push(UploadContext);
+		Prereqs.Add(EopTask);
 	}
 	
-	for(IRHIComputeContext* Context : Args.Contexts)
-	{
-		FMetalRHICommandContext* CmdContext = static_cast<FMetalRHICommandContext*>(Context);
-
-		FMetalPlatformCommandList* PlatformCmdList = new FMetalPlatformCommandList();
-		
-		if(UploadCommandBuffers)
-		{
-			PlatformCmdList->CommandBuffers.Append(*UploadCommandBuffers);
-			
-			delete UploadCommandBuffers;
-			UploadCommandBuffers = nullptr;
-		}
-		
-		if(!CmdContext->IsInsideRenderPass())
-		{
-			PlatformCmdList->CommandBuffers.Append(CmdContext->Finalize());
-
-			CmdContext->ResetContext();
-			if(GRHISupportsParallelRHIExecute)
-			{
-				if(CmdContext != RHIGetDefaultContext())
-				{
-					MetalCommandContextPool.Push(CmdContext);
-				}
-			}
-		}
-		
-		Output[Context->GetPipeline()] = PlatformCmdList;
-	}
+	TArray<FMetalPayload*> Payloads;
+	Payloads.Reserve(GMetalMaxNumQueues);
 	
-	check(UploadCommandBuffers == nullptr);
-}
-
-void FMetalDynamicRHI::RHISubmitCommandLists(FRHISubmitCommandListsArgs&& Args)
-{
-	for (IRHIPlatformCommandList* Ptr : Args.CommandLists)
+	ForEachQueue([&](FMetalCommandQueue& Queue)
 	{
-		FMetalPlatformCommandList* PlatformCmdList = static_cast<FMetalPlatformCommandList*>(Ptr);
+		FMetalPayload* Payload = new FMetalPayload(Queue);
 		
-		for(FMetalCommandBuffer* CommandBuffer : PlatformCmdList->CommandBuffers)
-		{
-			if(CommandBuffer)
-			{
-				AddDeferredDeleteFence(CommandBuffer->GetCompletionFence());
-				Device->GetCommandQueue().CommitCommandBuffer(CommandBuffer);
-			}
-		}
+		FMetalSyncPointRef SyncPoint = FMetalSyncPoint::Create(EMetalSyncPointType::GPUAndCPU);
+		Payload->SyncPointsToSignal.Emplace(SyncPoint);
+		Prereqs.Add(SyncPoint->GetGraphEvent());
 		
-		delete PlatformCmdList;
-	}
-}
-
-IRHIUploadContext* FMetalDynamicRHI::RHIGetUploadContext()
-{
-	FMetalRHIUploadContext* Context = MetalUploadContextPool.Pop();
-	if (!Context)
-	{
-		Context = new FMetalRHIUploadContext(*Device);
-	}
+		if (ModifyPayloadCallback)
+			ModifyPayloadCallback(*Payload);
+		
+		Payloads.Add(Payload);
+	});
 	
-	return static_cast<IRHIUploadContext*>(Context);
+	SubmitPayloads(MoveTemp(Payloads));
+	
+	EopTask = FFunctionGraphTask::CreateAndDispatchWhenReady(
+					 MoveTemp(TaskFunc),
+					 QUICK_USE_CYCLE_STAT(FExecuteRHIThreadTask, STATGROUP_TaskGraphTasks),
+					 &Prereqs
+					 );
 }
 
 void FMetalDynamicRHI::RHIReplaceResources(FRHICommandListBase& RHICmdList, TArray<FRHIResourceReplaceInfo>&& ReplaceInfos)
 {
 	RHICmdList.EnqueueLambda(TEXT("FMetalDynamicRHI::RHIReplaceResources"),
-		[ReplaceInfos = MoveTemp(ReplaceInfos)](FRHICommandListBase&)
+		[ReplaceInfos = MoveTemp(ReplaceInfos)](FRHICommandListBase& InRHICmdList)
 		{
 			MTL_SCOPED_AUTORELEASE_POOL;
 
@@ -1739,7 +1785,7 @@ void FMetalDynamicRHI::RHIReplaceResources(FRHICommandListBase& RHICmdList, TArr
 							Dst->ReleaseOwnership();
 						}
 
-						Dst->UpdateLinkedViews();
+						Dst->UpdateLinkedViews(&FMetalRHICommandContext::Get(InRHICmdList));
 					}
 					break;
 
@@ -1774,3 +1820,9 @@ FRHIResourceCollectionRef FMetalDynamicRHI::RHICreateResourceCollection(FRHIComm
 	return new FMetalResourceCollection(RHICmdList, InMembers);
 }
 #endif
+
+void FMetalDynamicRHI::ForEachQueue(TFunctionRef<void(FMetalCommandQueue&)> Callback)
+{
+	// TODO - Carl: Multiple Queues
+	Callback(Device->GetCommandQueue(EMetalQueueType::Direct));
+}

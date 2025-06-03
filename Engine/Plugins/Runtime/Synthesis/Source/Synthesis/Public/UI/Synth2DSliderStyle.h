@@ -8,19 +8,21 @@
 #include "Styling/SlateWidgetStyle.h"
 #include "Synth2DSliderStyle.generated.h"
 
+#define UE_API SYNTHESIS_API
+
 /**
 * Represents the appearance of an SSynth2DSlider
 */
 USTRUCT(BlueprintType)
-struct SYNTHESIS_API FSynth2DSliderStyle : public FSlateWidgetStyle
+struct FSynth2DSliderStyle : public FSlateWidgetStyle
 {
 	GENERATED_USTRUCT_BODY()
 
-	FSynth2DSliderStyle();
+	UE_API FSynth2DSliderStyle();
 
-	virtual ~FSynth2DSliderStyle();
+	UE_API virtual ~FSynth2DSliderStyle();
 
-	static void Initialize();
+	static UE_API void Initialize();
 
 	// Image to use for the 2D handle
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Appearance)
@@ -42,21 +44,13 @@ struct SYNTHESIS_API FSynth2DSliderStyle : public FSlateWidgetStyle
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = Appearance)
 	float BarThickness;
 
-	static const FName TypeName;
+	static UE_API const FName TypeName;
 	virtual const FName GetTypeName() const override { return TypeName; };
 
-	virtual void GetResources(TArray< const FSlateBrush* >& OutBrushes) const override;
+	UE_API virtual void GetResources(TArray< const FSlateBrush* >& OutBrushes) const override;
 
-	static const FSynth2DSliderStyle& GetDefault();
+	static UE_API const FSynth2DSliderStyle& GetDefault();
 
 };
 
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Brushes/SlateImageBrush.h"
-#include "Components/Widget.h"
-#include "CoreMinimal.h"
-#include "Styling/SlateTypes.h"
-#include "UI/SynthSlateStyle.h"
-#include "Widgets/SWidget.h"
-#endif
+#undef UE_API

@@ -10,7 +10,10 @@ using System.Threading.Tasks;
 using EpicGames.Core;
 using EpicGames.Horde;
 using EpicGames.Horde.Artifacts;
+using EpicGames.Horde.Storage;
+using EpicGames.Horde.Storage.Nodes;
 using EpicGames.Perforce;
+using EpicGames.Serialization;
 using Microsoft.Extensions.Logging;
 
 namespace UnrealGameSync
@@ -18,6 +21,7 @@ namespace UnrealGameSync
 	public interface IArchive
 	{
 		public string Key { get; }
+		bool? RemoveOldBinaries { get; }
 
 		Task<bool> DownloadAsync(IPerforceConnection perforce, DirectoryReference localRootPath, FileReference manifestFileName, ILogger logger, ProgressValue progress, CancellationToken cancellationToken);
 	}
@@ -120,6 +124,7 @@ namespace UnrealGameSync
 		class PerforceArchive : IArchive
 		{
 			public string Key { get; }
+			public bool? RemoveOldBinaries { get; } = true;
 
 			public PerforceArchive(string key)
 				=> Key = key;
@@ -267,6 +272,7 @@ namespace UnrealGameSync
 			readonly ArtifactId _artifactId;
 
 			public string Key { get; }
+			public bool? RemoveOldBinaries { get; } = true;
 
 			public HordeArchive(IHordeClient hordeClient, ArtifactId artifactId)
 			{
@@ -277,33 +283,41 @@ namespace UnrealGameSync
 
 			public async Task<bool> DownloadAsync(IPerforceConnection perforce, DirectoryReference localRootPath, FileReference manifestFileName, ILogger logger, ProgressValue progress, CancellationToken cancellationToken)
 			{
-				DirectoryReference configDir = UserSettings.GetConfigDir(localRootPath);
-				UserSettings.CreateConfigDir(configDir);
-
-				FileReference tempZipFileName = FileReference.Combine(configDir, "archive.zip");
-				try
+				IArtifact? artifact = await _hordeClient.Artifacts.GetAsync(_artifactId, cancellationToken);
+				if (artifact == null)
 				{
-					HordeHttpClient hordeHttpClient = _hordeClient.CreateHttpClient();
-
-					using (FileStream stream = FileReference.Open(tempZipFileName, FileMode.Create, FileAccess.Write, FileShare.None))
-					{
-						await using Stream sourceStream = await hordeHttpClient.GetArtifactZipAsync(_artifactId, cancellationToken);
-						await sourceStream.CopyToAsync(stream, cancellationToken);
-					}
-
-					if (tempZipFileName.ToFileInfo().Length == 0)
-					{
-						return false;
-					}
-					ArchiveUtils.ExtractFiles(tempZipFileName, localRootPath, manifestFileName, progress, logger);
+					return false;
 				}
-				finally
+
+				ExtractOptions options = new() { Progress = new ExtractStatsLogger(logger) };
+				await artifact.Content.ExtractAsync(localRootPath.ToDirectoryInfo(), options, logger, cancellationToken);
+
+				FileReference.Delete(manifestFileName);
+
+				ArchiveManifest manifest = new();
+				await GatherFilesForManifestAsync(String.Empty, artifact.Content, manifest, DateTime.UtcNow, cancellationToken);
+
+				await using (FileStream manifestStream = FileReference.Open(manifestFileName, FileMode.Create, FileAccess.Write))
 				{
-					FileReference.SetAttributes(tempZipFileName, FileAttributes.Normal);
-					FileReference.Delete(tempZipFileName);
+					manifest.Write(manifestStream);
 				}
 
 				return true;
+			}
+
+			private static async Task GatherFilesForManifestAsync(string directoryPath, IBlobRef<DirectoryNode> directoryRef, ArchiveManifest manifest, DateTime timeStamp, CancellationToken cancellationToken)
+			{
+				DirectoryNode directoryNode = await directoryRef.ReadBlobAsync(cancellationToken);
+
+				foreach (FileEntry fileEntry in directoryNode.Files)
+				{
+					manifest.Files.Add(new ArchiveManifestFile(Path.Combine(directoryPath, fileEntry.Name), fileEntry.Length, fileEntry.ModTime));
+				}
+
+				foreach (DirectoryEntry directoryEntry in directoryNode.Directories)
+				{
+					await GatherFilesForManifestAsync(Path.Combine(directoryPath, directoryEntry.Name), directoryEntry.Handle, manifest, timeStamp, cancellationToken);
+				}
 			}
 		}
 
@@ -352,13 +366,196 @@ namespace UnrealGameSync
 			return channels;
 		}
 	}
+	
+	public class CloudArchiveChannel : BaseArchiveChannel
+	{
+		private readonly string _archiveType;
+		private readonly string _streamName;
+
+		public CloudArchiveChannel(string name, string type, string archiveType, string streamName, bool bIgnoreRequiredBadges = false)
+			: base(name, type, bIgnoreRequiredBadges)
+		{
+			_archiveType = archiveType;
+			_streamName = streamName;
+		}
+
+		public override bool Equals(object? other)
+		{
+			CloudArchiveChannel? otherArchive = other as CloudArchiveChannel;
+			return otherArchive != null && Name == otherArchive.Name && Type == otherArchive.Type
+				&& Enumerable.SequenceEqual(ChangeNumberToArchive.Select(x => (x.Key, x.Value)), otherArchive.ChangeNumberToArchive.Select(x => (x.Key, x.Value)));
+		}
+
+		public override int GetHashCode()
+		{
+			throw new NotSupportedException();
+		}
+
+		class CloudArchive : IArchive
+		{
+			readonly ICloudStorage _cloudStorageClient;
+			private readonly string _host;
+			private readonly string _namespaceId;
+			private readonly string _bucketId;
+
+			public string Key { get; }
+			public bool? RemoveOldBinaries { get; } = false;
+
+			public CloudArchive(ICloudStorage cloudStorageClient, string host, string namespaceId, string bucketId, string buildId)
+			{
+				_cloudStorageClient = cloudStorageClient;
+				_host = host;
+				_namespaceId = namespaceId;
+				_bucketId = bucketId;
+				Key = buildId;
+			}
+
+			public async Task<bool> DownloadAsync(IPerforceConnection perforce, DirectoryReference localRootPath, FileReference manifestFileName, ILogger logger, ProgressValue progress, CancellationToken cancellationToken)
+			{
+				DirectoryReference configDir = UserSettings.GetConfigDir(localRootPath);
+				UserSettings.CreateConfigDir(configDir);
+
+				DirectoryReference zenStateFolder = DirectoryReference.Combine(configDir, ".zen");
+
+				Progress<string> progressCallback = new Progress<string>((s =>
+				{
+#pragma warning disable CA2254
+					logger.LogInformation(s);
+#pragma warning restore CA2254
+				}));
+
+				await _cloudStorageClient.DownloadBuildAsync(_host, _namespaceId, _bucketId,Key, localRootPath, zenStateDirectory: zenStateFolder, progressCallback, cancellationToken);
+
+				FileReference.Delete(manifestFileName);
+
+				ArchiveManifest manifest = new();
+				
+				// we do not output a list of files we wrote as zencli keeps this state internally and will remove any old files when it updates next
+				// and we explicitly do not want UGS to be removing files that we could use to patch the new build
+				//manifest.Files.Add();
+
+				await using (FileStream manifestStream = FileReference.Open(manifestFileName, FileMode.Create, FileAccess.Write))
+				{
+					manifest.Write(manifestStream);
+				}
+
+				return true;
+			}
+		}
+
+		public static async Task<List<CloudArchiveChannel>> GetChannelsAsync(ICloudStorage cloudStorage, ConfigFile latestProjectConfigFile, string projectIdentifier, CancellationToken cancellationToken)
+		{
+			List<CloudArchiveChannel> channels = new List<CloudArchiveChannel>();
+			try
+			{
+				string? host = null;
+				string? namespaceId = null;
+				ConfigSection? cloudStorageSection = latestProjectConfigFile.FindSection("CloudStorage");
+				if (cloudStorageSection != null)
+				{
+					namespaceId = cloudStorageSection.GetValue("Namespace", null);
+					host = cloudStorageSection.GetValue("Host", null);
+				}
+
+				if (namespaceId == null || host == null)
+				{
+					return channels;
+				}
+
+				ConfigSection? projectConfigSection = latestProjectConfigFile.FindSection(projectIdentifier);
+				if (projectConfigSection != null)
+				{
+					foreach (string archiveValue in projectConfigSection.GetValues("Archives", Array.Empty<string>()))
+					{
+						CloudArchiveChannel? channel;
+						if (CloudArchiveChannel.TryParseConfigEntryAsync(archiveValue, out channel))
+						{
+							await channel.FindArtifactsAsync(cloudStorage, projectIdentifier, host, namespaceId, cancellationToken);
+							channels.Add(channel!);
+						}
+					}
+				}
+			}
+			catch (Exception)
+			{
+			}
+			return channels;
+		}
+
+		private async Task FindArtifactsAsync(ICloudStorage cloudStorage, string projectIdentifier, string host, string namespaceId, CancellationToken cancellationToken)
+		{
+			CbWriter queryWriter = new CbWriter();
+			queryWriter.BeginObject();
+			queryWriter.BeginObject("query");
+			queryWriter.BeginObject("ugs-project");
+			queryWriter.WriteString("$eq", projectIdentifier);
+			queryWriter.EndObject(); // ugs-project
+			queryWriter.EndObject(); // query
+			queryWriter.EndObject();
+
+			CbObject query = queryWriter.ToObject();
+
+			string SanitizeBucketComponent(string s)
+			{
+				// . is reserved for bucket component separation
+				return s.Replace(".", "-", StringComparison.OrdinalIgnoreCase);
+			}
+			string projectName = Path.GetFileNameWithoutExtension(projectIdentifier);
+			string platform = "windows";
+			string bucketId = $"{SanitizeBucketComponent(projectName)}.{SanitizeBucketComponent(_archiveType)}.{SanitizeBucketComponent(_streamName)}.{SanitizeBucketComponent(platform)}";
+			bucketId = bucketId.ToLower();
+
+			IAsyncEnumerable<FoundBuildResponse> artifactResponses = cloudStorage.FindBuildAsync(host, namespaceId, bucketId, query, cancellationToken: cancellationToken);
+			await foreach (FoundBuildResponse response in artifactResponses)
+			{
+				if (Int32.TryParse(response.Commit, out int commit))
+				{
+					CloudArchive archive = new CloudArchive(cloudStorage, host, namespaceId, bucketId, response.BuildId);
+					ChangeNumberToArchive[commit] = archive;
+				}
+				// not a integer commit, unable to map to perforce
+			}
+		}
+
+		public static bool TryParseConfigEntryAsync(string text, [NotNullWhen(true)] out CloudArchiveChannel? channel)
+		{
+			ConfigObject obj = new ConfigObject(text);
+
+			string? name = obj.GetValue("Name", null);
+			if (name == null)
+			{
+				channel = null;
+				return false;
+			}
+
+			string? streamName = obj.GetValue("StreamName", null);
+			if (streamName == null)
+			{
+				channel = null;
+				return false;
+			}
+
+			string type = obj.GetValue("Type", IArchiveChannel.EditorArchiveType);
+			string archiveType = obj.GetValue("ArchiveType", "ugs-pcb");
+			bool bIgnoreRequiredBadges = obj.GetValue("bIgnoreRequiredBadges", false);
+
+			channel = new CloudArchiveChannel(name, type, archiveType, streamName, bIgnoreRequiredBadges);
+			return true;
+		}
+	}
 
 	public static class BaseArchive
 	{
-		public static async Task<List<BaseArchiveChannel>> EnumerateChannelsAsync(IPerforceConnection perforce, IHordeClient? hordeClient, ConfigFile latestProjectConfigFile, string projectIdentifier, CancellationToken cancellationToken)
+		public static async Task<List<BaseArchiveChannel>> EnumerateChannelsAsync(IPerforceConnection perforce, IHordeClient? hordeClient, ICloudStorage? cloudStorage, ConfigFile latestProjectConfigFile, string projectIdentifier, CancellationToken cancellationToken)
 		{
 			List<BaseArchiveChannel> newArchives = new List<BaseArchiveChannel>();
 			newArchives.AddRange(await PerforceArchiveChannel.GetChannelsAsync(perforce, latestProjectConfigFile, projectIdentifier, cancellationToken));
+			// prefer Cloud Storage pcbs over horde artifacts
+			if (cloudStorage != null && cloudStorage.IsEnabled(latestProjectConfigFile)) 
+			{
+				newArchives.AddRange(await CloudArchiveChannel.GetChannelsAsync(cloudStorage, latestProjectConfigFile, projectIdentifier, cancellationToken));
+			}
+
 			if (hordeClient != null)
 			{
 				newArchives.AddRange(await HordeArchiveChannel.GetChannelsAsync(hordeClient, projectIdentifier, cancellationToken));

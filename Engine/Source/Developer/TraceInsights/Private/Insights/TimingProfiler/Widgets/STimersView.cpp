@@ -38,8 +38,10 @@
 // TraceInsights
 #include "Insights/InsightsStyle.h"
 #include "Insights/Log.h"
+#include "Insights/Table/ViewModels/TableCommands.h"
 #include "Insights/TimingProfiler/TimingProfilerManager.h"
-#include "Insights/TimingProfiler/Tracks/ThreadTimingTrack.h"
+#include "Insights/TimingProfiler/Tracks/GpuTimingTrack.h"
+#include "Insights/TimingProfiler/Tracks/VerseTimingTrack.h"
 #include "Insights/TimingProfiler/ViewModels/TimerAggregator.h"
 #include "Insights/TimingProfiler/ViewModels/TimerNodeHelper.h"
 #include "Insights/TimingProfiler/ViewModels/TimersViewColumnFactory.h"
@@ -51,7 +53,6 @@
 #include "Insights/TimingProfilerCommon.h"
 #include "Insights/ViewModels/TimingGraphTrack.h"
 #include "Insights/Widgets/STimingView.h"
-#include "Insights/Table/ViewModels/TableCommands.h"
 
 #include <limits>
 
@@ -72,7 +73,7 @@ public:
 		TEXT("TimersViewCommands"),
 		NSLOCTEXT("Contexts", "TimersViewCommands", "Insights - Timers View"),
 		NAME_None,
-		FInsightsStyle::Get().GetStyleSetName())
+		FInsightsStyle::GetStyleSetName())
 	{
 	}
 
@@ -166,7 +167,6 @@ public:
 	TSharedPtr<FUICommandInfo> Command_ExportThreads;
 	TSharedPtr<FUICommandInfo> Command_ExportTimers;
 	TSharedPtr<FUICommandInfo> Command_OpenSource;
-
 	TSharedPtr<FUICommandInfo> Command_FindMaxInstance;
 	TSharedPtr<FUICommandInfo> Command_FindMinInstance;
 	TSharedPtr<FUICommandInfo> Command_FindMaxInstanceInSelection;
@@ -179,11 +179,6 @@ public:
 
 STimersView::STimersView()
 	: Table(MakeShared<FTable>())
-	, bExpansionSaved(false)
-	, bFilterOutZeroCountTimers(false)
-	, GroupingMode(ETimerGroupingMode::ByType)
-	, AvailableSorters()
-	, CurrentSorter(nullptr)
 	, ColumnBeingSorted(GetDefaultColumnBeingSorted())
 	, ColumnSortMode(GetDefaultColumnSortMode())
 	, Aggregator(MakeShared<FTimerAggregator>())
@@ -278,6 +273,17 @@ void STimersView::Construct(const FArguments& InArgs)
 					GetToggleButtonForTimerType(ETimerNodeType::GpuScope)
 				]
 
+#if UE_EXPERIMENTAL_VERSE_INSIGHTS_ENABLED
+				// Filter by type (Verse)
+				+ SHorizontalBox::Slot()
+				.Padding(4.0f, 0.0f, 4.0f, 0.0f)
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				[
+					GetToggleButtonForTimerType(ETimerNodeType::VerseScope)
+				]
+#endif
+
 				// Filter by type (CPU)
 				+ SHorizontalBox::Slot()
 				.Padding(4.0f, 0.0f, 4.0f, 0.0f)
@@ -358,6 +364,7 @@ void STimersView::Construct(const FArguments& InArgs)
 					[
 						SNew(STextBlock)
 						.Text(LOCTEXT("Mode", "Mode"))
+						.ToolTipText(LOCTEXT("ModeToolTip", "Aggregation Mode"))
 					]
 
 					+ SHorizontalBox::Slot()
@@ -449,9 +456,13 @@ void STimersView::Construct(const FArguments& InArgs)
 			[
 				SNew(STextBlock)
 				.Margin(FMargin(4.0f, 1.0f, 4.0f, 1.0f))
-				.Text(LOCTEXT("EmptyAggregationNote", "-- Select a time region to update the aggregated statistics! --"))
+				.Text(LOCTEXT("EmptyAggregationNote", "Please select a time range to update the aggregated statistics!"))
 				.ColorAndOpacity(FLinearColor(1.0f, 0.75f, 0.5f, 1.0f))
-				.Visibility_Lambda([this]() { return Aggregator->IsEmptyTimeInterval() && !Aggregator->IsRunning() ? EVisibility::Visible : EVisibility::Collapsed; })
+				.Visibility_Lambda([this]()
+				{
+					return Aggregator->IsEmptyTimeInterval() && !Aggregator->IsRunning() ?
+						EVisibility::Visible : EVisibility::Collapsed;
+				})
 			]
 		]
 	];
@@ -813,7 +824,9 @@ void STimersView::TreeView_BuildViewColumnMenu(FMenuBuilder& MenuBuilder)
 
 void STimersView::TreeView_BuildExportMenu(FMenuBuilder& MenuBuilder)
 {
-	MenuBuilder.BeginSection("Export", LOCTEXT("ContextMenu_Section_Export", "Export"));
+	MenuBuilder.SetSearchable(false);
+
+	MenuBuilder.BeginSection("Export");
 	{
 		MenuBuilder.AddMenuEntry
 		(
@@ -849,6 +862,8 @@ void STimersView::TreeView_BuildExportMenu(FMenuBuilder& MenuBuilder)
 
 void STimersView::TreeView_BuildPlotTimerMenu(FMenuBuilder& MenuBuilder)
 {
+	MenuBuilder.SetSearchable(false);
+
 	const TArray<FTimerNodePtr> SelectedNodes = TreeView->GetSelectedItems();
 	const int32 NumSelectedNodes = SelectedNodes.Num();
 	FTimerNodePtr SelectedNode = NumSelectedNodes ? SelectedNodes[0] : nullptr;
@@ -1054,6 +1069,8 @@ void STimersView::TreeView_BuildPlotTimerMenu(FMenuBuilder& MenuBuilder)
 
 void STimersView::TreeView_FindMenu(FMenuBuilder& MenuBuilder)
 {
+	MenuBuilder.SetSearchable(false);
+
 	MenuBuilder.AddMenuEntry
 	(
 		FTimersViewCommands::Get().Command_FindMaxInstance,
@@ -1330,7 +1347,8 @@ void STimersView::ApplyFiltering()
 		int32 NumVisibleChildren = 0;
 		for (const FBaseTreeNodePtr& ChildPtr : GroupChildren)
 		{
-			const FTimerNodePtr& NodePtr = StaticCastSharedPtr<FTimerNode, FBaseTreeNode>(ChildPtr);
+			check(ChildPtr->Is<FTimerNode>());
+			const FTimerNodePtr& NodePtr = StaticCastSharedPtr<FTimerNode>(ChildPtr);
 
 			const bool bIsChildVisible = (!bFilterOutZeroCountTimers || NodePtr->GetAggregatedStats().InstanceCount > 0)
 									  && bTimerTypeIsVisible[static_cast<int>(NodePtr->GetType())]
@@ -1401,7 +1419,8 @@ void STimersView::ApplyFiltering()
 		const TArray<FBaseTreeNodePtr>& GroupChildren = GroupPtr->GetFilteredChildren();
 		for (const FBaseTreeNodePtr& ChildPtr : GroupChildren)
 		{
-			const FTimerNodePtr& NodePtr = StaticCastSharedPtr<FTimerNode, FBaseTreeNode>(ChildPtr);
+			check(ChildPtr->Is<FTimerNode>());
+			const FTimerNodePtr& NodePtr = StaticCastSharedPtr<FTimerNode>(ChildPtr);
 			const TraceServices::FTimingProfilerAggregatedStats& NodeAggregatedStats = NodePtr->GetAggregatedStats();
 
 			if (NodeAggregatedStats.InstanceCount > 0)
@@ -1533,8 +1552,7 @@ FTimerNodePtr STimersView::GetSingleSelectedTimerNode() const
 		return nullptr;
 	}
 	const TArray<FTimerNodePtr> SelectedNodes = TreeView->GetSelectedItems();
-	const int32 NumSelectedNodes = SelectedNodes.Num();
-	if (NumSelectedNodes == 1)
+	if (SelectedNodes.Num() == 1)
 	{
 		return SelectedNodes[0];
 	}
@@ -1549,7 +1567,8 @@ void STimersView::TreeView_OnGetChildren(FTimerNodePtr InParent, TArray<FTimerNo
 	OutChildren.Reset(Children.Num());
 	for (const FBaseTreeNodePtr& Child : Children)
 	{
-		OutChildren.Add(StaticCastSharedPtr<FTimerNode, FBaseTreeNode>(Child));
+		check(Child->Is<FTimerNode>());
+		OutChildren.Add(StaticCastSharedPtr<FTimerNode>(Child));
 	}
 }
 
@@ -1936,13 +1955,10 @@ FText STimersView::Mode_GetText(ETraceFrameType InFrameType) const
 	{
 	case ETraceFrameType::TraceFrameType_Count:
 		return LOCTEXT("InstanceMode", "Instance");
-		break;
 	case ETraceFrameType::TraceFrameType_Game:
 		return LOCTEXT("GameFrameMode", "Game Frame");
-		break;
 	case ETraceFrameType::TraceFrameType_Rendering:
 		return LOCTEXT("RenderingFrameMode", "Rendering Frame");
-		break;
 	}
 
 	return FText();
@@ -1962,14 +1978,11 @@ FText STimersView::Mode_GetTooltipText(ETraceFrameType InFrameType) const
 	switch (InFrameType)
 	{
 	case ETraceFrameType::TraceFrameType_Count:
-		return LOCTEXT("ModeInstanceTooltip", "Calculate the stats per event instance.");
-		break;
+		return LOCTEXT("ModeInstanceTooltip", "'Instance' Aggregation Mode\nCalculates the stats per event instance.");
 	case ETraceFrameType::TraceFrameType_Game:
-		return LOCTEXT("ModeGameFrameTooltip", "Calculate the timer stats per game frame.");
-		break;
+		return LOCTEXT("ModeGameFrameTooltip", "'Game Frame' Aggregation Mode\nCalculates the timer stats per game frame.");
 	case ETraceFrameType::TraceFrameType_Rendering:
-		return LOCTEXT("ModeRenderingFrameTooltip", "Calculate the timer stats per rendering frame.");
-		break;
+		return LOCTEXT("ModeRenderingFrameTooltip", "'Rendering Frame' Aggregation Mode\nCalculates the timer stats per rendering frame.");
 	}
 
 	return FText();
@@ -2059,6 +2072,7 @@ void STimersView::SortTreeNodesRec(FTimerNode& Node, const ITableCellValueSorter
 	{
 		if (ChildPtr->GetChildrenCount() > 0)
 		{
+			check(ChildPtr->Is<FTimerNode>());
 			SortTreeNodesRec(*StaticCastSharedPtr<FTimerNode>(ChildPtr), Sorter);
 		}
 	}
@@ -2461,37 +2475,24 @@ void STimersView::RebuildTree(bool bResync)
 			check(TimerCount > PreviousNodeCount);
 			TimerNodes.Reserve(TimerCount);
 
-			TSharedPtr<FTimingGraphTrack> GraphTrack = GetTimingViewMainGraphTrack();
 			TSharedPtr<SFrameTrack> FrameTrack = GetFrameTrack();
+			TSharedPtr<FTimingGraphTrack> GraphTrack = GetTimingViewMainGraphTrack();
 
 			// Add nodes only for new timers.
 			for (uint32 TimerIndex = PreviousNodeCount; TimerIndex < TimerCount; ++TimerIndex)
 			{
 				const TraceServices::FTimingProfilerTimer& Timer = *(TimerReader->GetTimer(TimerIndex));
 				ensure(Timer.Id == TimerIndex);
-				const ETimerNodeType Type = Timer.IsGpuTimer ? ETimerNodeType::GpuScope : ETimerNodeType::CpuScope;
+				const ETimerNodeType Type = Timer.IsGpuTimer ?	 ETimerNodeType::GpuScope :
+											Timer.IsVerseTimer ? ETimerNodeType::VerseScope :
+																 ETimerNodeType::CpuScope;
 				FTimerNodePtr TimerNodePtr = MakeShared<FTimerNode>(Timer.Id, Timer.Name, Type, false);
 				TimerNodePtr->SetDefaultSortOrder(TimerIndex + 1);
 
-				if (GraphTrack.IsValid())
-				{
-					uint32 NumSeries = GraphTrack->GetNumSeriesForTimer(Timer.Id);
-					while (NumSeries > 0)
-					{
-						TimerNodePtr->OnAddedToGraph();
-						--NumSeries;
-					}
-				}
-
-				if (FrameTrack.IsValid())
-				{
-					uint32 NumSeries = FrameTrack->GetNumSeriesForTimer(Timer.Id);
-					while (NumSeries > 0)
-					{
-						TimerNodePtr->OnAddedToGraph();
-						--NumSeries;
-					}
-				}
+				const bool bIsTimerAddedToGraphs =
+					(FrameTrack.IsValid() && FrameTrack->HasAnySeriesForTimer(Timer.Id)) ||
+					(GraphTrack.IsValid() && GraphTrack->HasAnySeriesForTimer(Timer.Id));
+				TimerNodePtr->SetAddedToGraphsFlag(bIsTimerAddedToGraphs);
 
 				TimerNodes.Add(TimerNodePtr);
 			}
@@ -2698,12 +2699,12 @@ void STimersView::ToggleTimingViewMainGraphEventSeries(FTimerNodePtr TimerNode) 
 void STimersView::ToggleGraphInstanceSeries(TSharedRef<FTimingGraphTrack> GraphTrack, FTimerNodeRef NodePtr) const
 {
 	const uint32 TimerId = NodePtr->GetTimerId();
+
 	TSharedPtr<FTimingGraphSeries> Series = GraphTrack->GetTimerSeries(TimerId);
 	if (Series.IsValid())
 	{
 		GraphTrack->RemoveTimerSeries(TimerId);
 		GraphTrack->SetDirtyFlag();
-		NodePtr->OnRemovedFromGraph();
 	}
 	else
 	{
@@ -2711,7 +2712,12 @@ void STimersView::ToggleGraphInstanceSeries(TSharedRef<FTimingGraphTrack> GraphT
 		Series = GraphTrack->AddTimerSeries(TimerId, NodePtr->GetColor());
 		Series->SetName(FText::FromName(NodePtr->GetName()));
 		GraphTrack->SetDirtyFlag();
-		NodePtr->OnAddedToGraph();
+	}
+
+	TSharedPtr<STimingProfilerWindow> ProfilerWindow = FTimingProfilerManager::Get()->GetProfilerWindow();
+	if (ProfilerWindow.IsValid())
+	{
+		ProfilerWindow->OnTimerAddedToGraphsChanged(TimerId);
 	}
 }
 
@@ -2748,12 +2754,12 @@ void STimersView::ToggleTimingViewMainGraphEventInstanceSeries(FTimerNodePtr Tim
 void STimersView::ToggleGraphFrameStatsSeries(TSharedRef<FTimingGraphTrack> GraphTrack, FTimerNodeRef NodePtr, ETraceFrameType FrameType) const
 {
 	const uint32 TimerId = NodePtr->GetTimerId();
+
 	TSharedPtr<FTimingGraphSeries> Series = GraphTrack->GetFrameStatsTimerSeries(TimerId, FrameType);
 	if (Series.IsValid())
 	{
 		GraphTrack->RemoveFrameStatsTimerSeries(TimerId, FrameType);
 		GraphTrack->SetDirtyFlag();
-		NodePtr->OnRemovedFromGraph();
 	}
 	else
 	{
@@ -2764,7 +2770,12 @@ void STimersView::ToggleGraphFrameStatsSeries(TSharedRef<FTimingGraphTrack> Grap
 			FFrameTrackDrawHelper::FrameTypeToText(FrameType));
 		Series->SetName(SeriesName);
 		GraphTrack->SetDirtyFlag();
-		NodePtr->OnAddedToGraph();
+	}
+
+	TSharedPtr<STimingProfilerWindow> ProfilerWindow = FTimingProfilerManager::Get()->GetProfilerWindow();
+	if (ProfilerWindow.IsValid())
+	{
+		ProfilerWindow->OnTimerAddedToGraphsChanged(TimerId);
 	}
 }
 
@@ -2821,18 +2832,24 @@ void STimersView::ToggleFrameTrackSeries(FTimerNodePtr TimerNode, ETraceFrameTyp
 		return;
 	}
 
-	if (FrameTrack->HasFrameStatSeries(FrameType, TimerNode->GetTimerId()))
+	const uint32 TimerId = TimerNode->GetTimerId();
+
+	if (FrameTrack->HasFrameStatSeries(FrameType, TimerId))
 	{
-		FrameTrack->RemoveTimerFrameStatSeries(FrameType, TimerNode->GetTimerId());
-		TimerNode->OnRemovedFromGraph();
+		FrameTrack->RemoveTimerFrameStatSeries(FrameType, TimerId);
 	}
 	else
 	{
 		FText SeriesName = FText::Format(LOCTEXT("FrameStatsTimerSeriesName_Fmt", "{0} ({1})"),
 			TimerNode->GetDisplayName(),
 			FFrameTrackDrawHelper::FrameTypeToText(FrameType));
-		TSharedPtr<FTimerFrameStatsTrackSeries> Series = FrameTrack->AddTimerFrameStatSeries(FrameType, TimerNode->GetTimerId(), TimerNode->GetColor(), SeriesName);
-		TimerNode->OnAddedToGraph();
+		FrameTrack->AddTimerFrameStatSeries(FrameType, TimerId, TimerNode->GetColor(), SeriesName);
+	}
+
+	TSharedPtr<STimingProfilerWindow> ProfilerWindow = FTimingProfilerManager::Get()->GetProfilerWindow();
+	if (ProfilerWindow.IsValid())
+	{
+		ProfilerWindow->OnTimerAddedToGraphsChanged(TimerId);
 	}
 }
 
@@ -2874,6 +2891,8 @@ void STimersView::ContextMenu_CopyTimerNameToClipboard_Execute()
 	}
 }
 
+////////////////////////////////////////////////////////////////////////////////////////////////////
+// Export
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 bool STimersView::ContextMenu_Export_CanExecute() const
@@ -3034,6 +3053,7 @@ void STimersView::AddTimerNodeRecursive(FTimerNodePtr InNode, TSet<uint32>& InOu
 	{
 		for (FBaseTreeNodePtr ChildNode : InNode->GetFilteredChildren())
 		{
+			check(ChildNode->Is<FTimerNode>());
 			AddTimerNodeRecursive(StaticCastSharedPtr<FTimerNode>(ChildNode), InOutIncludedTimers);
 		}
 	}
@@ -3081,6 +3101,23 @@ void STimersView::ContextMenu_ExportTimingEventsSelection_Execute() const
 		ExcludedThreads.Add(FGpuTimingTrack::Gpu1ThreadId);
 		ExcludedThreads.Add(FGpuTimingTrack::Gpu2ThreadId);
 
+		// Add Gpu Queues for the new Gpu Profiler
+		{
+			TraceServices::FAnalysisSessionReadScope SessionReadScope(*Session.Get());
+
+			const TraceServices::ITimingProfilerProvider* TimingProfilerProvider = TraceServices::ReadTimingProfilerProvider(*Session.Get());
+			if (TimingProfilerProvider)
+			{
+				TimingProfilerProvider->EnumerateGpuQueues([&ExcludedThreads](const TraceServices::FGpuQueueInfo& QueueInfo)
+					{
+						ExcludedThreads.Add(QueueInfo.Id + (1 << 16));
+					});
+			}
+		}
+
+		// Add the Verse Sampling fake thread to the ExcludedThreads list.
+		ExcludedThreads.Add(FVerseTimingTrack::VerseThreadId);
+
 		// Add available CPU threads to the ExcludedThreads list.
 		{
 			TraceServices::FAnalysisSessionReadScope SessionReadScope(*Session.Get());
@@ -3095,11 +3132,20 @@ void STimersView::ContextMenu_ExportTimingEventsSelection_Execute() const
 		// Move the threads corresponding to visible CPU/GPU tracks to the IncludedThreads list.
 		TimingView->EnumerateAllTracks([&IncludedThreads, &ExcludedThreads](TSharedPtr<FBaseTimingTrack>& Track) -> bool
 			{
-				if (Track->IsVisible() && Track->Is<FThreadTimingTrack>())
+				if (Track->IsVisible())
 				{
-					const uint32 ThreadId = Track->As<FThreadTimingTrack>().GetThreadId();
-					ExcludedThreads.Remove(ThreadId);
-					IncludedThreads.Add(ThreadId);
+					if (Track->Is<FGpuQueueTimingTrack>())
+					{
+						const uint32 ThreadId = Track->As<FGpuQueueTimingTrack>().GetQueueId() + (1 << 16);
+						ExcludedThreads.Remove(ThreadId);
+						IncludedThreads.Add(ThreadId);
+					}
+					else if (Track->Is<FThreadTimingTrack>())
+					{
+						const uint32 ThreadId = Track->As<FThreadTimingTrack>().GetThreadId();
+						ExcludedThreads.Remove(ThreadId);
+						IncludedThreads.Add(ThreadId);
+					}
 				}
 				return true;
 			});
@@ -3294,6 +3340,8 @@ IFileHandle* STimersView::OpenExportFile(const TCHAR* InFilename) const
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
+// OpenSource
+////////////////////////////////////////////////////////////////////////////////////////////////////
 
 bool STimersView::ContextMenu_OpenSource_CanExecute() const
 {
@@ -3327,6 +3375,36 @@ void STimersView::ContextMenu_OpenSource_Execute() const
 	}
 }
 
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void STimersView::OpenSourceFileInIDE(FTimerNodePtr InNode) const
+{
+	if (!InNode.IsValid() || InNode->GetType() == ETimerNodeType::Group)
+	{
+		return;
+	}
+
+	FString File;
+	uint32 Line = 0;
+	if (!InNode->GetSourceFileAndLine(File, Line))
+	{
+		return;
+	}
+
+	ISourceCodeAccessModule& SourceCodeAccessModule = FModuleManager::LoadModuleChecked<ISourceCodeAccessModule>("SourceCodeAccess");
+	if (FPaths::FileExists(File))
+	{
+		ISourceCodeAccessor& SourceCodeAccessor = SourceCodeAccessModule.GetAccessor();
+		SourceCodeAccessor.OpenFileAtLine(File, Line);
+	}
+	else
+	{
+		SourceCodeAccessModule.OnOpenFileFailed().Broadcast(File);
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+// Find Min/Max Instance
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 bool STimersView::ContextMenu_FindInstance_CanExecute() const
@@ -3395,51 +3473,7 @@ void STimersView::ContextMenu_FindInstanceInSelection_Execute(bool bFindMax) con
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
-
-void STimersView::OpenSourceFileInIDE(FTimerNodePtr InNode) const
-{
-	if (!InNode.IsValid() || InNode->GetType() == ETimerNodeType::Group)
-	{
-		return;
-	}
-
-	FString File;
-	uint32 Line = 0;
-	if (!InNode->GetSourceFileAndLine(File, Line))
-	{
-		return;
-	}
-
-	ISourceCodeAccessModule& SourceCodeAccessModule = FModuleManager::LoadModuleChecked<ISourceCodeAccessModule>("SourceCodeAccess");
-	if (FPaths::FileExists(File))
-	{
-		ISourceCodeAccessor& SourceCodeAccessor = SourceCodeAccessModule.GetAccessor();
-		SourceCodeAccessor.OpenFileAtLine(File, Line);
-	}
-	else
-	{
-		SourceCodeAccessModule.OnOpenFileFailed().Broadcast(File);
-	}
-}
-
-////////////////////////////////////////////////////////////////////////////////////////////////////
-
-FReply STimersView::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
-{
-	return CommandList->ProcessCommandBindings(InKeyEvent) == true ? FReply::Handled() : FReply::Unhandled();
-}
-
-////////////////////////////////////////////////////////////////////////////////////////////////////
-
-void STimersView::SetTimingViewFrameType()
-{
-	TSharedPtr<STimingView> TimingView = GetTimingView();
-	if (TimingView.IsValid())
-	{
-		TimingView->SelectTimeInterval(TimingView->GetSelectionStartTime(), TimingView->GetSelectionEndTime() - TimingView->GetSelectionStartTime());
-	}
-}
-
+// Persistent Settings
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 void STimersView::SaveVisibleColumnsSettings()
@@ -3485,8 +3519,9 @@ void STimersView::SaveSettings()
 
 	Settings.SetTimersViewMode(static_cast<int32>(ModeFrameType));
 	Settings.SetTimersViewGroupingMode(static_cast<int32>(GroupingMode));
-	Settings.SetTimersViewShowCpuEvents(static_cast<int32>(bTimerTypeIsVisible[static_cast<int32>(ETimerNodeType::CpuScope)]));
 	Settings.SetTimersViewShowGpuEvents(static_cast<int32>(bTimerTypeIsVisible[static_cast<int32>(ETimerNodeType::GpuScope)]));
+	Settings.SetTimersViewShowVerseEvents(static_cast<int32>(bTimerTypeIsVisible[static_cast<int32>(ETimerNodeType::VerseScope)]));
+	Settings.SetTimersViewShowCpuEvents(static_cast<int32>(bTimerTypeIsVisible[static_cast<int32>(ETimerNodeType::CpuScope)]));
 	Settings.SetTimersViewShowZeroCountTimers(!bFilterOutZeroCountTimers);
 
 	Settings.SaveToConfig();
@@ -3540,11 +3575,24 @@ void STimersView::LoadSettings()
 
 	ModeFrameType = static_cast<ETraceFrameType>(Settings.GetTimersViewMode());
 	GroupingMode = static_cast<ETimerGroupingMode>(Settings.GetTimersViewGroupingMode());
-	bTimerTypeIsVisible[static_cast<int32>(ETimerNodeType::CpuScope)] = Settings.GetTimersViewShowCpuEvents();
 	bTimerTypeIsVisible[static_cast<int32>(ETimerNodeType::GpuScope)] = Settings.GetTimersViewShowGpuEvents();
+	bTimerTypeIsVisible[static_cast<int32>(ETimerNodeType::VerseScope)] = Settings.GetTimersViewShowVerseEvents();
+	bTimerTypeIsVisible[static_cast<int32>(ETimerNodeType::CpuScope)] = Settings.GetTimersViewShowCpuEvents();
 	bFilterOutZeroCountTimers = !Settings.GetTimersViewShowZeroCountTimers();
 
 	LoadVisibleColumnsSettings();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void STimersView::SetTimingViewFrameType()
+{
+	TSharedPtr<STimingView> TimingView = GetTimingView();
+	if (TimingView.IsValid())
+	{
+		TimingView->SelectTimeInterval(TimingView->GetSelectionStartTime(), TimingView->GetSelectionEndTime() - TimingView->GetSelectionStartTime());
+	}
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -3565,6 +3613,13 @@ TSharedPtr<STimingView> STimersView::GetTimingView() const
 {
 	TSharedPtr<STimingProfilerWindow> ProfilerWindow = FTimingProfilerManager::Get()->GetProfilerWindow();
 	return ProfilerWindow.IsValid() ? ProfilerWindow->GetTimingView() : nullptr;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+FReply STimersView::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
+{
+	return CommandList->ProcessCommandBindings(InKeyEvent) == true ? FReply::Handled() : FReply::Unhandled();
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

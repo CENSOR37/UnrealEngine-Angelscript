@@ -25,7 +25,6 @@ class IContentBrowserSingleton;
 struct FARFilter;
 struct FAssetData;
 
-
 /** Extra state generator that adds an icon and a corresponding legend entry on an asset. */
 class FAssetViewExtraStateGenerator
 {
@@ -188,6 +187,7 @@ public:
 	FOnSourcesViewChanged& GetOnSourcesViewChanged() { return OnSourcesViewChanged; }
 	FOnAssetPathChanged& GetOnAssetPathChanged() { return OnAssetPathChanged; }
 	FOnContentBrowserSettingChanged& GetOnContentBrowserSettingChanged() { return OnContentBrowserSettingChanged; }
+	FOnDeleteFolders& GetOnDeleteFolders() { return OnDeleteFolders; }
 
 	/** Override list of paths to select by default */
 	FDefaultSelectedPathsDelegate& GetDefaultSelectedPathsDelegate() { return DefaultSelectedPathsDelegate; }
@@ -260,6 +260,7 @@ private:
 	FOnSourcesViewChanged OnSourcesViewChanged;
 	FOnAssetPathChanged OnAssetPathChanged;
 	FOnContentBrowserSettingChanged OnContentBrowserSettingChanged;
+	FOnDeleteFolders OnDeleteFolders;
 
 	FDefaultSelectedPathsDelegate DefaultSelectedPathsDelegate;
 	FDefaultPathsToExpandDelegate DefaultPathsToExpandDelegate;

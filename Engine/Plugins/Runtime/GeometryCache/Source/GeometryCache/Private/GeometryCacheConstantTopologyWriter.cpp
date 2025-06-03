@@ -4,12 +4,15 @@
 
 #include "Engine/SkinnedAsset.h"
 #include "Engine/SkinnedAssetCommon.h"
+#include "Engine/StaticMesh.h"
 #include "GeometryCache.h"
 #include "GeometryCacheCodecV1.h"
 #include "GeometryCacheMeshData.h"
 #include "GeometryCacheTrackStreamable.h"
 #include "Rendering/SkeletalMeshRenderData.h"
 #include "Rendering/SkeletalMeshModel.h"
+#include "MeshDescription.h"
+#include "MeshDescriptionToDynamicMesh.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogGeometryCacheWriter, Log, All);
 
@@ -184,9 +187,8 @@ namespace UE::GeometryCacheHelpers
 			return BatchesInfo;
 		}
 
-		TArray<uint32> GetImportedVertexNumbers(const USkinnedAsset& Asset)
+		TArray<uint32> GetImportedVertexNumbers(const USkinnedAsset& Asset, int32 LODIndex)
 		{
-			constexpr int32 LODIndex = 0;
 			const FSkeletalMeshModel* const ImportedModel = Asset.GetImportedModel();
 			if (!ImportedModel || !ImportedModel->LODModels.IsValidIndex(LODIndex))
 			{
@@ -297,6 +299,11 @@ namespace UE::GeometryCacheHelpers
 	}
 
 	bool FGeometryCacheConstantTopologyWriter::FTrackWriter::WriteAndClose(TArrayView<FFrameData> FramesToMoveFrom)
+	{
+		return WriteAndClose(FramesToMoveFrom, {});
+	}
+
+	bool FTrackWriter::WriteAndClose(TArrayView<FFrameData> FramesToMoveFrom, const TArray<FVisibilitySample>& VisibilitySamples)
 	{
 		if (!Owner->Cache.IsValid() || !Track.IsValid())
 		{
@@ -424,6 +431,12 @@ namespace UE::GeometryCacheHelpers
 		TArray<FMatrix> Mats { FMatrix::Identity, FMatrix::Identity };
 		TArray<float> MatTimes { 0.0f, static_cast<float>(MaxRecordedFrame) / ConfigRef.FPS };
 		TrackStreamable->SetMatrixSamples(Mats, MatTimes);
+
+		for (const FVisibilitySample& Sample : VisibilitySamples)
+		{
+			const float Time = static_cast<float>(Sample.FrameIndex) / ConfigRef.FPS;
+			TrackStreamable->AddVisibilitySample(Sample.bVisible, Time);
+		}
 		
 		if (ensureAlways(TrackStreamable->EndCoding()))
 		{
@@ -437,8 +450,13 @@ namespace UE::GeometryCacheHelpers
 
 	int32 AddTrackWriterFromSkinnedAsset(FGeometryCacheConstantTopologyWriter& Writer, const USkinnedAsset& Asset)
 	{
-		const FSkeletalMeshRenderData* RenderData = Asset.GetResourceForRendering();
 		constexpr int32 LODIndex = 0;
+		return AddTrackWriterFromSkinnedAssetAndMaterials(Writer, Asset, LODIndex, {});
+	}
+
+	int32 AddTrackWriterFromSkinnedAssetAndMaterials(FGeometryCacheConstantTopologyWriter& Writer, const USkinnedAsset& Asset, int32 LODIndex, const TArray<TObjectPtr<UMaterialInterface>>& Materials)
+	{
+		const FSkeletalMeshRenderData* RenderData = Asset.GetResourceForRendering();
 		if (!RenderData || !RenderData->LODRenderData.IsValidIndex(LODIndex))
 		{
 			return INDEX_NONE;
@@ -456,11 +474,20 @@ namespace UE::GeometryCacheHelpers
 		TrackWriter.Indices = Indices;
 		TrackWriter.UVs = UVs;
 		TrackWriter.Colors = Colors;
-		TrackWriter.ImportedVertexNumbers = GetImportedVertexNumbers(Asset);
+		TrackWriter.ImportedVertexNumbers = GetImportedVertexNumbers(Asset, LODIndex);
 		const int32 MaterialOffset = Writer.GetNumMaterials();
 		TrackWriter.BatchesInfo = GetBatchesInfo(LODData, MaterialOffset);
 
-		Writer.AddMaterials(GetMaterialInterfaces(Asset));
+		TArray<TObjectPtr<UMaterialInterface>> AssetMaterials = GetMaterialInterfaces(Asset);
+		if (Materials.Num() == AssetMaterials.Num())
+		{
+			Writer.AddMaterials(Materials);
+		}
+		else
+		{
+			Writer.AddMaterials(AssetMaterials);
+		}
+
 		return Writer.GetNumTracks() - 1;
 	}
 
@@ -491,6 +518,78 @@ namespace UE::GeometryCacheHelpers
 
 		Writer.AddMaterials(TemplateCache.Materials);
 		return NumAddedTracks;
+	}
+
+	int32 AddTrackWriterFromStaticMesh(FGeometryCacheConstantTopologyWriter& Writer, const UStaticMesh& Asset)
+	{
+		constexpr int32 LODIndex = 0;
+		return AddTrackWriterFromStaticMeshAndMaterials(Writer, Asset, LODIndex, {});
+	}
+
+	int32 AddTrackWriterFromStaticMeshAndMaterials(
+		FGeometryCacheConstantTopologyWriter& Writer,
+		const UStaticMesh& StaticMesh,
+		int32 LODIndex,
+		const TArray<TObjectPtr<UMaterialInterface>>& Materials)
+	{
+		FMeshDescription* MeshDescription = nullptr;
+#if WITH_EDITORONLY_DATA
+		MeshDescription = StaticMesh.GetMeshDescription(LODIndex);
+#endif //WITH_EDITORONLY_DATA
+		if (!MeshDescription)
+		{
+			return INDEX_NONE;
+		}
+		
+		FMeshDescriptionToDynamicMesh Converter;
+		UE::Geometry::FDynamicMesh3 DynamicMesh;
+		Converter.Convert(MeshDescription, DynamicMesh);
+		const int VertexCount = DynamicMesh.VertexCount();
+		const int TriangleCount = DynamicMesh.TriangleCount();
+		// Write data
+		FTrackWriter& TrackWriter = Writer.AddTrackWriter();
+		TArray<uint32> Indices;
+		TArray<FVector2f> UVs;
+		TArray<FColor> Colors;
+
+		Indices.SetNumUninitialized(3 * TriangleCount);
+		for (int32 TriIdx = 0; TriIdx < TriangleCount; ++TriIdx)
+		{
+			const UE::Geometry::FIndex3i& Tri = DynamicMesh.GetTriangle(TriIdx);
+			for (int32 CornerIdx = 0; CornerIdx < 3; ++CornerIdx)
+			{
+				Indices[3 * TriIdx + CornerIdx] = Tri[CornerIdx];
+			}
+		}
+		
+		TrackWriter.Indices = MoveTemp(Indices);
+		UVs.SetNumUninitialized(VertexCount);
+		Colors.SetNumUninitialized(VertexCount);
+		TrackWriter.ImportedVertexNumbers.SetNum(VertexCount);
+		for (int VertexIdx = 0; VertexIdx < VertexCount; ++VertexIdx)
+		{
+			TrackWriter.ImportedVertexNumbers[VertexIdx] = VertexIdx;
+			UVs[VertexIdx] = DynamicMesh.GetVertexUV(VertexIdx);
+			Colors[VertexIdx] = FLinearColor(DynamicMesh.GetVertexColor(VertexIdx)).ToFColor(false);
+		}
+		TrackWriter.UVs = MoveTemp(UVs);
+		TrackWriter.Colors = MoveTemp(Colors);
+
+		const int32 MaterialOffset = Writer.GetNumMaterials();
+		const TArray<FStaticMaterial>& AssetMaterials = StaticMesh.GetStaticMaterials();
+		TArray<TObjectPtr<UMaterialInterface>> MaterialPtrs;
+		for (const FStaticMaterial& Mat : AssetMaterials)
+		{
+			MaterialPtrs.Add(Mat.MaterialInterface);
+		}
+		Writer.AddMaterials(MaterialPtrs);
+		// Only one batch
+		FGeometryCacheMeshBatchInfo BatchInfo;
+		BatchInfo.StartIndex = 0;
+		BatchInfo.NumTriangles = TriangleCount;
+		BatchInfo.MaterialIndex = MaterialOffset;
+		TrackWriter.BatchesInfo.Add(BatchInfo);
+		return Writer.GetNumTracks() - 1;
 	}
 
 #endif // WITH_EDITOR

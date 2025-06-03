@@ -27,15 +27,23 @@
 	],
 	"Plugins": [
 		{
+			"Name": "AnimationWarping",
+			"Enabled": true
+		},
+		{
+			"Name": "BlendStack",
+			"Enabled": true
+		},
+		{
+			"Name": "Chooser",
+			"Enabled": true
+		},
+		{
 			"Name": "GameplayInsights",
 			"Enabled": true,
 			"TargetAllowList": [
 				"Editor"
 			]
-		},
-		{
-			"Name": "BlendStack",
-			"Enabled": true
 		}
 	]
 }

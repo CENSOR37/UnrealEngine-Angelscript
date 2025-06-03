@@ -36,6 +36,11 @@ public static class KnownPropertyNames
 	/// Whether the agent is a .NET self-contained app
 	/// </summary>
 	public const string SelfContained = "SelfContained";
+	
+	/// <summary>
+	/// Self-reported tool ID of an agent. Used by the server when pushing updates to select the correct tool package.
+	/// </summary>
+	public const string ToolId = "ToolId";
 
 	/// <summary>
 	/// Pools that this agent belongs to
@@ -88,7 +93,18 @@ public static class KnownPropertyNames
 	public const string WineEnabled = "WineEnabled";
 	
 	/// <summary>
-	/// Whether the agent is trusted
+	/// Whether the agent is trusted (boolean)
 	/// </summary>
 	public const string Trusted = "Trusted";
+	
+	/// <summary>
+	/// Whether the agent want to receive software updates from the server (boolean)
+	/// In some cases, an external script/process will take care of updating the agent (for example, Unreal Toolbox)
+	/// </summary>
+	public const string AutoUpdate = "AutoUpdate";
+	
+	/// <summary>
+	/// ID of current lease
+	/// </summary>
+	public const string LeaseId = "LeaseId";
 }

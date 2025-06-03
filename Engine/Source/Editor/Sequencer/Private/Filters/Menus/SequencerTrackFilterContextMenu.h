@@ -5,14 +5,13 @@
 #include "Templates/SharedPointer.h"
 
 class FSequencerTrackFilter;
-class SSequencerFilter;
 class SWidget;
 class UToolMenu;
 
 class FSequencerTrackFilterContextMenu : public TSharedFromThis<FSequencerTrackFilterContextMenu>
 {
 public:
-	TSharedRef<SWidget> CreateMenuWidget(const TSharedRef<SSequencerFilter>& InFilterWidget);
+	TSharedRef<SWidget> CreateMenuWidget(const TSharedRef<FSequencerTrackFilter>& InFilter);
 
 protected:
 	void PopulateMenu(UToolMenu* const InMenu);
@@ -24,7 +23,6 @@ protected:
 	FText GetFilterDisplayName() const;
 
 	void OnDisableFilter();
-	void OnResetFilters();
 
 	void OnActivateWithFilterException();
 
@@ -35,5 +33,5 @@ protected:
 
 	const TSharedPtr<FSequencerTrackFilter> GetFilter() const;
 
-	TWeakPtr<SSequencerFilter> WeakFilterWidget;
+	TWeakPtr<FSequencerTrackFilter> WeakFilter;
 };

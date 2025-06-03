@@ -9,14 +9,9 @@
 #include "MeshMaterialShaderType.h"
 #include "MaterialShader.h"
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#include "ShaderParameters.h"
-#include "VertexFactory.h"
-#include "MeshDrawShaderBindings.h"
-#endif
-
 class FPrimitiveSceneProxy;
+class FSceneView;
+struct FMeshBatch;
 struct FMeshBatchElement;
 struct FMeshDrawingRenderState;
 struct FMeshPassProcessorRenderState;
@@ -88,20 +83,6 @@ public:
 		const FMaterial& Material,
 		const FMeshMaterialShaderElementData& ShaderElementData,
 		FMeshDrawSingleShaderBindings& ShaderBindings) const;
-
-	UE_DEPRECATED(5.4, "GetShaderBindings no longer has a DrawRenderState argument. Please update your shader type to use the new function signature to ensure it is set up correctly.")
-	void GetShaderBindings(
-		const FScene* Scene,
-		ERHIFeatureLevel::Type FeatureLevel,
-		const FPrimitiveSceneProxy* PrimitiveSceneProxy,
-		const FMaterialRenderProxy& MaterialRenderProxy,
-		const FMaterial& Material,
-		const FMeshPassProcessorRenderState& DrawRenderState,
-		const FMeshMaterialShaderElementData& ShaderElementData,
-		FMeshDrawSingleShaderBindings& ShaderBindings) const
-	{
-		checkNoEntry();
-	}
 
 	RENDERER_API void GetElementShaderBindings(
 		const FShaderMapPointerTable& PointerTable,

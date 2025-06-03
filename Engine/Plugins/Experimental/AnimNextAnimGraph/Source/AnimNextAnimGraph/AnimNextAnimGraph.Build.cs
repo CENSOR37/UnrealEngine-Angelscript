@@ -6,6 +6,13 @@ namespace UnrealBuildTool.Rules
 	{
 		public AnimNextAnimGraph(ReadOnlyTargetRules Target) : base(Target)
 		{
+			PrivateDependencyModuleNames.AddRange(
+				new string[]
+				{
+					"AssetRegistry",
+				}
+			);
+
 			PublicDependencyModuleNames.AddRange(
 				new string[]
 				{
@@ -14,9 +21,22 @@ namespace UnrealBuildTool.Rules
 					"RigVM",
 					"Engine",
 					"AnimNext",
-					"Chooser",
+					"HierarchyTableRuntime",
+					"HierarchyTableAnimationRuntime",
+					"TraceLog",
 				}
 			);
+
+			if (Target.bBuildEditor == true)
+			{
+				PrivateDependencyModuleNames.AddRange(
+					new string[]
+					{
+						"AssetRegistry",
+						"RigVMDeveloper",
+					}
+				);
+			}
 		}
 	}
 }

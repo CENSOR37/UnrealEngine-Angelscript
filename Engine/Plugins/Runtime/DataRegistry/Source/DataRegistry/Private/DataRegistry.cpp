@@ -991,7 +991,7 @@ float UDataRegistry::GetCurrentTime()
 	return (float)(FApp::GetCurrentTime() - GStartTime);
 }
 
-
+UE_NO_PROFILE_ATTRIBUTE	// this is a workaround for a bug in clang that applies musttail attribute to Source->TimerUpdate call in some cases
 void UDataRegistry::TimerUpdate()
 {
 	if (!bIsInitialized)

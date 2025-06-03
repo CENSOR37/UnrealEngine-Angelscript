@@ -6,7 +6,7 @@
 #include "CoreMinimal.h"
 #include "Input/Reply.h"
 #include "ViewModels/TNiagaraViewModelManager.h"
-#include "ViewModels/HierarchyEditor/NiagaraHierarchyViewModelBase.h"
+#include "DataHierarchyViewModelBase.h"
 #include "ViewModels/HierarchyEditor/NiagaraUserParametersHierarchyViewModel.h"
 
 class IDetailLayoutBuilder;
@@ -17,6 +17,7 @@ class SNiagaraParameterEditor;
 class FNiagaraParameterViewModelCustomDetails;
 class FNiagaraSimCacheCapture;
 class UNiagaraSystem;
+class INiagaraVerseReflectionUtilities;
 
 /** A specialized class to generate user parameters for a system asset's editor. Due to reliance on the system view model this should only be used within the asset editor. */
 class FNiagaraSystemUserParameterBuilder : public FNiagaraUserParameterNodeBuilder
@@ -43,7 +44,7 @@ private:
 	void AddParameter(FNiagaraVariable NewParameter) const;
 	void OnParameterAdded(FNiagaraVariable UserParameter);
 	bool OnAllowMakeType(const FNiagaraTypeDefinition& InType) const;
-	void DeleteParameter(FNiagaraVariable UserParameter) const;
+	void DeleteParameter(FNiagaraVariable UserParameter);
 
 	virtual TSharedRef<SWidget> CreateUserParameterNameWidget(FNiagaraVariable UserParameter) override;
 	
@@ -51,7 +52,7 @@ private:
 	void SelectAllSection();
 	
 	void RequestRename(FNiagaraVariable UserParameter);
-	void RenameParameter(FNiagaraVariable UserParameter, FName NewName) const;
+	void RenameParameter(FNiagaraVariable UserParameter, FName NewName);
 
 	void RequestDuplication(FNiagaraVariable NiagaraVariable);
 
@@ -73,6 +74,12 @@ private:
 	void OnDataInterfacePropertyValuePreChange();
 	void OnDataInterfacePropertyValueChangedWithData(const FPropertyChangedEvent& PropertyChangedEvent);
 	
+	bool IsParameterExposedToVerse(FNiagaraVariable UserParameter) const;
+	ENiagaraParameterAccessLevel GetParameterAccessLevel(FNiagaraVariable UserParameter) const;
+	const FSlateBrush* GetParameterAccessLevelBrush(FNiagaraVariable UserParameter) const;
+	FText GetParameterAccessLevelTooltip(FNiagaraVariable UserParameter) const;
+	bool CanExposeParameterToVerse(FNiagaraVariable UserParameter) const;
+
 private:
 	TWeakObjectPtr<UNiagaraSystem> System;
 	TWeakPtr<FNiagaraSystemViewModel> SystemViewModel;
@@ -80,4 +87,5 @@ private:
 	TSharedPtr<SWidget> AdditionalHeaderWidgetsContainer;
 	TSharedPtr<class SComboButton> AddParameterButton;
 	TSharedPtr<class SNiagaraAddParameterFromPanelMenu> AddParameterMenu;
+	const INiagaraVerseReflectionUtilities* VerseReflectionUtilities = nullptr;
 };

@@ -21,11 +21,22 @@
 #include "VulkanDescriptorSets.h"
 #include "VulkanChunkedPipelineCache.h"
 
-TAutoConsoleVariable<int32> GRHIAllowAsyncComputeCvar(
+static TAutoConsoleVariable<int32> GRHIAllowAsyncComputeCvar(
 	TEXT("r.Vulkan.AllowAsyncCompute"),
 	0,
-	TEXT("0 to disable async compute queue(if available)")
-	TEXT("1 to allow async compute queue")
+	TEXT("0 to disable async compute queue (if available)\n")
+	TEXT("1 to allow async compute queue"),
+	ECVF_ReadOnly
+);
+
+int32 GVulkanAllowConcurrentBuffer = 1;
+static TAutoConsoleVariable<int32> GCVarAllowConcurrentBuffer(
+	TEXT("r.Vulkan.AllowConcurrentBuffer"),
+	GVulkanAllowConcurrentBuffer,
+	TEXT("When async compute is supported: \n")
+	TEXT(" 0 to use queue family ownership transfers with buffers\n")
+	TEXT(" 1 to use sharing mode concurrent with buffers"),
+	ECVF_ReadOnly
 );
 
 TAutoConsoleVariable<int32> GAllowPresentOnComputeQueue(
@@ -50,6 +61,13 @@ static TAutoConsoleVariable<int32> CVarVulkanUseD24(
 	ECVF_ReadOnly
 );
 
+static TAutoConsoleVariable<int32> GCVarVulkanTempBlockSizeKB(
+	TEXT("r.Vulkan.TempBlockSizeKB"),
+	4096,
+	TEXT("Size in KB of the temporary blocks allocate by contexts, used for single use ub allocs and copies (default: 4096KB)."),
+	ECVF_ReadOnly
+);
+
 // Mirror GPixelFormats with format information for buffers
 VkFormat GVulkanBufferFormat[PF_MAX];
 
@@ -63,22 +81,14 @@ TAutoConsoleVariable<int32> CVarDelayAcquireBackBuffer(
 	1,
 	TEXT("Whether to delay acquiring the back buffer \n")
 	TEXT(" 0: acquire next image on frame start \n")
-	TEXT(" 1: acquire next image just before presenting, rendering is done to intermediate image which is then copied to a real backbuffer (default) \n")
-	TEXT(" 2: acquire next image on first use"),
+	TEXT(" 1: acquire next image just before presenting, rendering is done to intermediate image which is then copied to a real backbuffer (default) \n"),
 	ECVF_ReadOnly
 );
 
 static EDelayAcquireImageType DelayAcquireBackBuffer()
 {
-	int32 DelayType = CVarDelayAcquireBackBuffer.GetValueOnAnyThread();
-	switch (DelayType)
-	{
-	case 1:
-		return EDelayAcquireImageType::DelayAcquire;
-	case 2:
-		return EDelayAcquireImageType::LazyAcquire;
-	}
-	return EDelayAcquireImageType::None;
+	const int32 DelayType = CVarDelayAcquireBackBuffer.GetValueOnAnyThread();
+	return (DelayType == 0) ? EDelayAcquireImageType::None : EDelayAcquireImageType::DelayAcquire;
 }
 
 #if VULKAN_SUPPORTS_VALIDATION_CACHE
@@ -212,18 +222,12 @@ FVulkanDevice::FVulkanDevice(FVulkanDynamicRHI* InRHI, VkPhysicalDevice InGpu)
 	: Device(VK_NULL_HANDLE)
 	, MemoryManager(this)
 	, DeferredDeletionQueue(this)
-	, DefaultSampler(nullptr)
-	, DefaultTexture(nullptr)
 	, Gpu(InGpu)
-	, GfxQueue(nullptr)
-	, ComputeQueue(nullptr)
-	, TransferQueue(nullptr)
-	, PresentQueue(nullptr)
 	, ImmediateContext(nullptr)
-	, ComputeContext(nullptr)
 	, PipelineStateCache(nullptr)
 {
 	RHI = InRHI;
+	FMemory::Memzero(Queues);
 	FMemory::Memzero(GpuProps);
 	FMemory::Memzero(FormatProperties);
 	FMemory::Memzero(PixelFormatComponentMapping);
@@ -247,6 +251,7 @@ FVulkanDevice::FVulkanDevice(FVulkanDynamicRHI* InRHI, VkPhysicalDevice InGpu)
 	UE_LOG(LogVulkanRHI, Display, TEXT("- API=%d.%d.%d (0x%x) Driver=0x%x VendorId=0x%x"), VK_VERSION_MAJOR(GpuProps.apiVersion), VK_VERSION_MINOR(GpuProps.apiVersion), VK_VERSION_PATCH(GpuProps.apiVersion), GpuProps.apiVersion, GpuProps.driverVersion, GpuProps.vendorID);
 	UE_LOG(LogVulkanRHI, Display, TEXT("- DeviceID=0x%x Type=%s"), GpuProps.deviceID, VK_TYPE_TO_STRING(VkPhysicalDeviceType, GpuProps.deviceType));
 	UE_LOG(LogVulkanRHI, Display, TEXT("- Max Descriptor Sets Bound %d, Timestamps %d"), GpuProps.limits.maxBoundDescriptorSets, GpuProps.limits.timestampComputeAndGraphics);
+	UE_LOG(LogVulkanRHI, Display, TEXT("- Calibrated Timestamp Domain: %s."), VK_TYPE_TO_STRING(VkTimeDomainKHR, FVulkanPlatform::GetTimeDomain()));
 
 	ensureMsgf(VendorId != EGpuVendorId::Unknown, TEXT("Unknown vendor ID 0x%x"), GpuProps.vendorID);
 }
@@ -321,7 +326,7 @@ void FVulkanDevice::CreateDevice(TArray<const ANSICHAR*>& DeviceLayers, FVulkanD
 		const VkQueueFamilyProperties& CurrProps = QueueFamilyProps[FamilyIndex];
 
 		bool bIsValidQueue = false;
-		if ((CurrProps.queueFlags & VK_QUEUE_GRAPHICS_BIT) == VK_QUEUE_GRAPHICS_BIT)
+		if (VKHasAllFlags(CurrProps.queueFlags, VK_QUEUE_GRAPHICS_BIT))
 		{
 			if (GfxQueueFamilyIndex == -1)
 			{
@@ -334,20 +339,27 @@ void FVulkanDevice::CreateDevice(TArray<const ANSICHAR*>& DeviceLayers, FVulkanD
 			}
 		}
 
-		if ((CurrProps.queueFlags & VK_QUEUE_COMPUTE_BIT) == VK_QUEUE_COMPUTE_BIT)
+		if (VKHasAllFlags(CurrProps.queueFlags, VK_QUEUE_COMPUTE_BIT))
 		{
-			if (ComputeQueueFamilyIndex == -1 &&
-				(GRHIAllowAsyncComputeCvar.GetValueOnAnyThread() != 0 || GAllowPresentOnComputeQueue.GetValueOnAnyThread() != 0) && GfxQueueFamilyIndex != FamilyIndex)
+			// Allocate a queue for async compute if:
+ 			// - async compute queue hasn't been found already
+			// - cvars allow for a dedicated async compute queue
+			// - a new family index is available
+			// - Sync2 is available
+			if ((ComputeQueueFamilyIndex == -1) &&
+				(GRHIAllowAsyncComputeCvar.GetValueOnAnyThread() != 0 || GAllowPresentOnComputeQueue.GetValueOnAnyThread() != 0) && 
+				(GfxQueueFamilyIndex != FamilyIndex) && 
+				SupportsParallelRendering())
 			{
 				ComputeQueueFamilyIndex = FamilyIndex;
 				bIsValidQueue = true;
 			}
 		}
-
-		if ((CurrProps.queueFlags & VK_QUEUE_TRANSFER_BIT) == VK_QUEUE_TRANSFER_BIT)
+		
+		if (VKHasAllFlags(CurrProps.queueFlags, VK_QUEUE_TRANSFER_BIT))
 		{
 			// Prefer a non-gfx transfer queue
-			if (TransferQueueFamilyIndex == -1 && (CurrProps.queueFlags & VK_QUEUE_GRAPHICS_BIT) != VK_QUEUE_GRAPHICS_BIT && (CurrProps.queueFlags & VK_QUEUE_COMPUTE_BIT) != VK_QUEUE_COMPUTE_BIT)
+			if (TransferQueueFamilyIndex == -1 && !VKHasAnyFlags(CurrProps.queueFlags, VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT))
 			{
 				TransferQueueFamilyIndex = FamilyIndex;
 				bIsValidQueue = true;
@@ -360,9 +372,7 @@ void FVulkanDevice::CreateDevice(TArray<const ANSICHAR*>& DeviceLayers, FVulkanD
 			continue;
 		}
 
-		int32 QueueIndex = QueueFamilyInfos.Num();
-		QueueFamilyInfos.AddZeroed(1);
-		VkDeviceQueueCreateInfo& CurrQueue = QueueFamilyInfos[QueueIndex];
+		VkDeviceQueueCreateInfo& CurrQueue = QueueFamilyInfos.AddZeroed_GetRef();
 		CurrQueue.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
 		CurrQueue.queueFamilyIndex = FamilyIndex;
 		CurrQueue.queueCount = CurrProps.queueCount;
@@ -399,8 +409,11 @@ void FVulkanDevice::CreateDevice(TArray<const ANSICHAR*>& DeviceLayers, FVulkanD
 
 	FVulkanPlatform::NotifyFoundDeviceLayersAndExtensions(Gpu, DeviceLayers, DeviceExtensions);
 
+	ActiveQueueFamilies.Reserve((int32)EVulkanQueueType::Count);
+
 	// Create Graphics Queue, here we submit command buffers for execution
-	GfxQueue = new FVulkanQueue(this, GfxQueueFamilyIndex);
+	Queues[(int32)EVulkanQueueType::Graphics] = new FVulkanQueue(*this, GfxQueueFamilyIndex, EVulkanQueueType::Graphics);
+	ActiveQueueFamilies.Add(GfxQueueFamilyIndex);
 	if (ComputeQueueFamilyIndex == -1)
 	{
 		// If we didn't find a dedicated Queue, use the default one
@@ -408,19 +421,20 @@ void FVulkanDevice::CreateDevice(TArray<const ANSICHAR*>& DeviceLayers, FVulkanD
 	}
 	else
 	{
-		// Dedicated queue
-		if (GRHIAllowAsyncComputeCvar.GetValueOnAnyThread() != 0)
-		{
-			bAsyncComputeQueue = true;
-		}
+		bAsyncComputeQueue = true;
+		ActiveQueueFamilies.Add(ComputeQueueFamilyIndex);
 	}
-	ComputeQueue = new FVulkanQueue(this, ComputeQueueFamilyIndex);
+	Queues[(int32)EVulkanQueueType::AsyncCompute] = new FVulkanQueue(*this, ComputeQueueFamilyIndex, EVulkanQueueType::AsyncCompute);
 	if (TransferQueueFamilyIndex == -1)
 	{
 		// If we didn't find a dedicated Queue, use the default one
 		TransferQueueFamilyIndex = ComputeQueueFamilyIndex;
 	}
-	TransferQueue = new FVulkanQueue(this, TransferQueueFamilyIndex);
+	else
+	{
+		ActiveQueueFamilies.Add(TransferQueueFamilyIndex);
+	}
+	Queues[(int32)EVulkanQueueType::Transfer] = new FVulkanQueue(*this, TransferQueueFamilyIndex, EVulkanQueueType::Transfer);
 
 	uint64 NumBits = QueueFamilyProps[GfxQueueFamilyIndex].timestampValidBits;
 	if (NumBits > 0)
@@ -476,33 +490,153 @@ void FVulkanDevice::CreateDevice(TArray<const ANSICHAR*>& DeviceLayers, FVulkanD
 	SetupDrawMarkers();
 }
 
+#if VULKAN_ENABLE_DRAW_MARKERS
+TAutoConsoleVariable<int32> CVarVulkanDebugMarkers(
+	TEXT("r.Vulkan.DebugMarkers"),
+	4,
+	TEXT("0 to disable all debug markers\n")
+	TEXT("1 to enable debug names for resources\n")
+	TEXT("2 to enable debug labels for commands\n")
+	TEXT("3 to enable debug resource names command labels\n")
+	TEXT("4 to automatically enable markers depending on tool detection (default)\n"),
+	ECVF_ReadOnly | ECVF_RenderThreadSafe
+);
+#endif // VULKAN_ENABLE_DRAW_MARKERS
+
 void FVulkanDevice::SetupDrawMarkers()
 {
 #if VULKAN_ENABLE_DRAW_MARKERS
-	if (RHI->SupportsDebugUtilsExt())
+	const bool bGPUCrashDebugging = UE::RHI::UseGPUCrashDebugging();
+	bool bTraceToolFound = bGPUCrashDebugging;
+
+#if VULKAN_HAS_DEBUGGING_ENABLED
+	bTraceToolFound |= GRenderDocFound;
+#endif // VULKAN_HAS_DEBUGGING_ENABLED
+
+	if (RHI->SupportsDebugUtilsExt() || bUseLegacyDebugMarkerExt)
 	{
-		// HOTFIX for UE-218250: Disable vulkan draw markers to get around crash/performance issues
-		if (FParse::Param(FCommandLine::Get(), TEXT("forcevulkanddrawmarkers")))
+		bool bUseLabel = bGPUCrashDebugging;
+		bool bUseName = false;
+
+		if (OptionalDeviceExtensions.HasEXTToolingInfo)
 		{
-			DebugMarkers.CmdBeginDebugLabel = (PFN_vkCmdBeginDebugUtilsLabelEXT)(void*)VulkanRHI::vkGetInstanceProcAddr(RHI->GetInstance(), "vkCmdBeginDebugUtilsLabelEXT");
-			DebugMarkers.CmdEndDebugLabel = (PFN_vkCmdEndDebugUtilsLabelEXT)(void*)VulkanRHI::vkGetInstanceProcAddr(RHI->GetInstance(), "vkCmdEndDebugUtilsLabelEXT");
-			DebugMarkers.SetDebugName = (PFN_vkSetDebugUtilsObjectNameEXT)(void*)VulkanRHI::vkGetInstanceProcAddr(RHI->GetInstance(), "vkSetDebugUtilsObjectNameEXT");
+			uint32_t ToolCount = 0;
+			VulkanRHI::vkGetPhysicalDeviceToolPropertiesEXT(Gpu, &ToolCount, nullptr);
+			TArray<VkPhysicalDeviceToolPropertiesEXT> ToolProperties;
+			ToolProperties.SetNumUninitialized(ToolCount);
+			for (VkPhysicalDeviceToolPropertiesEXT& Tool : ToolProperties)
+			{
+				ZeroVulkanStruct(Tool, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TOOL_PROPERTIES);
+			}
+
+			VulkanRHI::vkGetPhysicalDeviceToolPropertiesEXT(Gpu, &ToolCount, ToolProperties.GetData());
+			for (VkPhysicalDeviceToolPropertiesEXT const& Tool : ToolProperties)
+			{
+				if (Tool.purposes & VK_TOOL_PURPOSE_DEBUG_MARKERS_BIT_EXT)
+				{
+					bUseName = true;
+					if (Tool.purposes & VK_TOOL_PURPOSE_TRACING_BIT_EXT)
+					{
+						bUseLabel = true;
+					}
+				}
+				if (Tool.purposes & VK_TOOL_PURPOSE_TRACING_BIT_EXT)
+				{
+					bTraceToolFound = true;
+				}
+				UE_LOG(LogVulkanRHI, Display, TEXT("Tool \"%s\" version %s PurposeFlags=0x%x"), ANSI_TO_TCHAR(Tool.name), ANSI_TO_TCHAR(Tool.version), Tool.purposes);
+			}
 		}
 
-		if (DebugMarkers.CmdBeginDebugLabel && DebugMarkers.CmdEndDebugLabel && DebugMarkers.SetDebugName)
+		const int VulkanDebugMarkers = FParse::Param(FCommandLine::Get(), TEXT("forcevulkandrawmarkers")) ? 3 : CVarVulkanDebugMarkers.GetValueOnRenderThread();
+		if (VulkanDebugMarkers != 4)
 		{
-			bDebugMarkersFound = true;
+			bUseLabel = bUseLabel || (VulkanDebugMarkers & 2);
+			bUseName = bUseName || (VulkanDebugMarkers & 1);
 		}
+
+		if (bUseLegacyDebugMarkerExt)
+		{
+			if (bUseLabel)
+			{
+				static PFN_vkCmdDebugMarkerBeginEXT LegacyCmdBeginDebugLabel;
+				static PFN_vkCmdDebugMarkerEndEXT LegacyCmdEndDebugLabel;
+				LegacyCmdBeginDebugLabel = (PFN_vkCmdDebugMarkerBeginEXT)(void*)VulkanRHI::vkGetDeviceProcAddr(Device, "vkCmdDebugMarkerBeginEXT");
+				LegacyCmdEndDebugLabel = (PFN_vkCmdDebugMarkerEndEXT)(void*)VulkanRHI::vkGetDeviceProcAddr(Device, "vkCmdDebugMarkerEndEXT");
+				if (LegacyCmdBeginDebugLabel && LegacyCmdEndDebugLabel)
+				{
+					struct Wrap
+					{
+						static VKAPI_ATTR void VKAPI_CALL CmdBeginDebugLabel(VkCommandBuffer CommandBuffer, const VkDebugUtilsLabelEXT* LabelInfo)
+						{
+							VkDebugMarkerMarkerInfoEXT MarkerInfo{ VK_STRUCTURE_TYPE_DEBUG_MARKER_MARKER_INFO_EXT };
+							MarkerInfo.pMarkerName = LabelInfo->pLabelName;
+							memcpy(MarkerInfo.color, LabelInfo->color, sizeof(LabelInfo->color));
+							LegacyCmdBeginDebugLabel(CommandBuffer, &MarkerInfo);
+						}
+						static VKAPI_ATTR void VKAPI_CALL CmdEndDebugLabel(VkCommandBuffer CommandBuffer)
+						{
+							LegacyCmdEndDebugLabel(CommandBuffer);
+						}
+					};
+					DebugMarkers.CmdBeginDebugLabel = &Wrap::CmdBeginDebugLabel;
+					DebugMarkers.CmdEndDebugLabel = &Wrap::CmdEndDebugLabel;
+				}
+			}
+			if (bUseName)
+			{
+				static PFN_vkDebugMarkerSetObjectNameEXT LegacySetObjectName;
+				LegacySetObjectName = (PFN_vkDebugMarkerSetObjectNameEXT)(void*)VulkanRHI::vkGetDeviceProcAddr(Device, "vkDebugMarkerSetObjectNameEXT");
+				if (LegacySetObjectName)
+				{
+					struct Wrap
+					{
+						static VKAPI_ATTR VkResult VKAPI_CALL SetObjectName(VkDevice Device, const VkDebugUtilsObjectNameInfoEXT* NameInfo)
+						{
+							if (NameInfo->objectType <= 25)
+							{
+								VkDebugMarkerObjectNameInfoEXT MarkerInfo{ VK_STRUCTURE_TYPE_DEBUG_MARKER_OBJECT_NAME_INFO_EXT };
+								MarkerInfo.pObjectName = NameInfo->pObjectName;
+								MarkerInfo.object = NameInfo->objectHandle;
+								MarkerInfo.objectType = static_cast<VkDebugReportObjectTypeEXT>(NameInfo->objectType);
+								LegacySetObjectName(Device, &MarkerInfo);
+							}
+							return VK_SUCCESS;
+						}
+					};
+
+					DebugMarkers.SetDebugName = &Wrap::SetObjectName;
+				}
+			}
+		}
+		else
+		{
+			if (bUseLabel)
+			{
+				DebugMarkers.CmdBeginDebugLabel = (PFN_vkCmdBeginDebugUtilsLabelEXT)(void*)VulkanRHI::vkGetInstanceProcAddr(RHI->GetInstance(), "vkCmdBeginDebugUtilsLabelEXT");
+				DebugMarkers.CmdEndDebugLabel = (PFN_vkCmdEndDebugUtilsLabelEXT)(void*)VulkanRHI::vkGetInstanceProcAddr(RHI->GetInstance(), "vkCmdEndDebugUtilsLabelEXT");
+			}
+			if (bUseName)
+			{
+				DebugMarkers.SetDebugName = (PFN_vkSetDebugUtilsObjectNameEXT)(void*)VulkanRHI::vkGetInstanceProcAddr(RHI->GetInstance(), "vkSetDebugUtilsObjectNameEXT");
+			}
+		}
+
+		UE_LOG(LogVulkanRHI, Display, TEXT("Vulkan debug markers support: resource names %s, begin/end labels %s."), bUseName ? TEXT("enabled") : TEXT("disabled"), bUseLabel ? TEXT("enabled") : TEXT("disabled"));
 	}
 
 #if VULKAN_HAS_DEBUGGING_ENABLED
-	if (bDebugMarkersFound && GRenderDocFound)
+	if (DebugMarkers.CmdBeginDebugLabel && DebugMarkers.CmdEndDebugLabel && bTraceToolFound)
 	{
 		// We're running under RenderDoc or other trace tool, so enable capturing mode
 		FDynamicRHI::EnableIdealGPUCaptureOptions(true);
 	}
-#endif
-#endif
+	else if(bTraceToolFound)
+	{
+		UE_LOG(LogVulkanRHI, Warning, TEXT("Vulkan API trace tool detected but not running in ideal GPU capture mode."));
+	}
+#endif // VULKAN_HAS_DEBUGGING_ENABLED
+#endif // VULKAN_ENABLE_DRAW_MARKERS
 
 #if VULKAN_ENABLE_DUMP_LAYER
 	FDynamicRHI::EnableIdealGPUCaptureOptions(true);
@@ -590,6 +724,7 @@ void FVulkanDevice::SetupFormats()
 	MapFormatSupport(PF_R32G32B32_SINT, { VK_FORMAT_R32G32B32_SINT }, ComponentMappingRGB1);
 	MapFormatSupport(PF_R32G32B32F, { VK_FORMAT_R32G32B32_SFLOAT }, ComponentMappingRGB1);
 	MapFormatSupport(PF_R8_SINT, { VK_FORMAT_R8_SINT }, ComponentMappingR001);
+	MapFormatSupport(PF_R8G8B8, { VK_FORMAT_R8G8B8_UNORM }, ComponentMappingRGB1, ColorRenderTargetRequiredCapabilities);
 
 	// This will be the format used for 64bit image atomics
 	// This format is SM5 only, skip it for mobile to not confuse QA with a logged error about missing pixel format
@@ -622,6 +757,7 @@ void FVulkanDevice::SetupFormats()
 		// prefer VK_FORMAT_D32_SFLOAT_S8_UINT
 		MapFormatSupport(PF_DepthStencil, { VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D16_UNORM_S8_UINT }, ComponentMappingRIII);
 		MapFormatSupport(PF_X24_G8, { VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D16_UNORM_S8_UINT }, ComponentMappingRR01);
+		GPixelFormats[PF_DepthStencil].bIs24BitUnormDepthStencil = false;
 	}
 
 	if (FVulkanPlatform::SupportsBCTextureFormats())
@@ -911,10 +1047,15 @@ void FVulkanDevice::MapImageFormatSupport(FPixelFormatInfo& PixelFormatInfo, con
 	};
 
 	EPixelFormatCapabilities Capabilities = EPixelFormatCapabilities::None;
-	auto ConvertImageCap = [&Capabilities](const VkFormatProperties& InFormatProperties, EPixelFormatCapabilities UnrealCap, VkFormatFeatureFlags InFlag)
+	auto ConvertImageCap = [&Capabilities](const VkFormatProperties& InFormatProperties, EPixelFormatCapabilities UnrealCap, VkFormatFeatureFlags InFlag, bool bOnlyOptimalTiling)
 	{
 		// Do not distinguish between Linear and Optimal for now.
-		const bool HasImageFeature = VKHasAllFlags(InFormatProperties.linearTilingFeatures, InFlag) || VKHasAllFlags(InFormatProperties.optimalTilingFeatures, InFlag);
+		bool HasImageFeature = VKHasAllFlags(InFormatProperties.optimalTilingFeatures, InFlag);
+		if (!bOnlyOptimalTiling)
+		{
+			HasImageFeature |= VKHasAllFlags(InFormatProperties.linearTilingFeatures, InFlag);
+		}
+
 		if (HasImageFeature)
 		{
 			EnumAddFlags(Capabilities, UnrealCap);
@@ -933,14 +1074,14 @@ void FVulkanDevice::MapImageFormatSupport(FPixelFormatInfo& PixelFormatInfo, con
 		const VkFormatProperties& LocalFormatProperties = GetFormatProperties(VulkanFormat);
 
 		// Check for individual texture caps
-		ConvertImageCap(LocalFormatProperties, EPixelFormatCapabilities::AnyTexture | EPixelFormatCapabilities::TextureSample | EPixelFormatCapabilities::TextureLoad, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
-		ConvertImageCap(LocalFormatProperties, EPixelFormatCapabilities::DepthStencil, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT);
-		ConvertImageCap(LocalFormatProperties, EPixelFormatCapabilities::RenderTarget, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT);
-		ConvertImageCap(LocalFormatProperties, EPixelFormatCapabilities::TextureBlendable, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT);
-		ConvertImageCap(LocalFormatProperties, EPixelFormatCapabilities::AllUAVFlags | EPixelFormatCapabilities::TextureStore, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT);
+		ConvertImageCap(LocalFormatProperties, EPixelFormatCapabilities::AnyTexture | EPixelFormatCapabilities::TextureSample | EPixelFormatCapabilities::TextureLoad, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT, false);
+		ConvertImageCap(LocalFormatProperties, EPixelFormatCapabilities::DepthStencil, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT, true);
+		ConvertImageCap(LocalFormatProperties, EPixelFormatCapabilities::RenderTarget, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT, true);
+		ConvertImageCap(LocalFormatProperties, EPixelFormatCapabilities::TextureBlendable, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT, true);
+		ConvertImageCap(LocalFormatProperties, EPixelFormatCapabilities::AllUAVFlags | EPixelFormatCapabilities::TextureStore, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT, false);
 
-		ConvertImageCap(LocalFormatProperties, EPixelFormatCapabilities::TextureAtomics, VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT);
-		ConvertImageCap(LocalFormatProperties, EPixelFormatCapabilities::TextureFilterable, VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT);
+		ConvertImageCap(LocalFormatProperties, EPixelFormatCapabilities::TextureAtomics, VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT, false);
+		ConvertImageCap(LocalFormatProperties, EPixelFormatCapabilities::TextureFilterable, VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT, false);
 
 		if (EnumHasAllFlags(Capabilities, EPixelFormatCapabilities::AnyTexture))
 		{
@@ -953,6 +1094,28 @@ void FVulkanDevice::MapImageFormatSupport(FPixelFormatInfo& PixelFormatInfo, con
 			if (SupportsMipMap(VulkanFormat))
 			{
 				EnumAddFlags(Capabilities, EPixelFormatCapabilities::TextureMipmaps);
+			}
+
+			if (OptionalDeviceExtensions.HasEXTImageCompressionControl)
+			{
+				VkImageCompressionPropertiesEXT ImageCompressionProperties{ VK_STRUCTURE_TYPE_IMAGE_COMPRESSION_PROPERTIES_EXT };
+				VkImageFormatProperties2 ImageFormatProperties{ VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2 };
+				ImageFormatProperties.pNext = &ImageCompressionProperties;
+				VkImageCompressionControlEXT CompressionControl{ VK_STRUCTURE_TYPE_IMAGE_COMPRESSION_CONTROL_EXT };
+				CompressionControl.flags = VK_IMAGE_COMPRESSION_FIXED_RATE_DEFAULT_EXT;
+
+				VkPhysicalDeviceImageFormatInfo2 ImageFormatInfo{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2 };
+				ImageFormatInfo.pNext = &CompressionControl;
+				ImageFormatInfo.format = VulkanFormat;
+				ImageFormatInfo.type = VK_IMAGE_TYPE_2D;
+				ImageFormatInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+				ImageFormatInfo.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+
+				if (VulkanRHI::vkGetPhysicalDeviceImageFormatProperties2(Gpu, &ImageFormatInfo, &ImageFormatProperties) == VK_SUCCESS &&
+					(ImageCompressionProperties.imageCompressionFlags & VK_IMAGE_COMPRESSION_FIXED_RATE_EXPLICIT_EXT) != 0)
+				{
+					EnumAddFlags(Capabilities, EPixelFormatCapabilities::LossyCompressible);
+				};
 			}
 		}
 
@@ -1114,7 +1277,7 @@ void FVulkanDevice::InitGPU()
 
 	// Setup layers and extensions
 	FVulkanDeviceExtensionArray UEExtensions = FVulkanDeviceExtension::GetUESupportedDeviceExtensions(this, RHI->GetApiVersion());
-	TArray<const ANSICHAR*> DeviceLayers = FVulkanDevice::SetupDeviceLayers(Gpu, UEExtensions);
+	TArray<const ANSICHAR*> DeviceLayers = SetupDeviceLayers(UEExtensions);
 
 	// Query advanced features
 	{
@@ -1185,6 +1348,23 @@ void FVulkanDevice::InitGPU()
 
 	StagingManager.Init(this);
 
+	// TempBlockAllocator is currently used for UB uploads and copies
+	{
+		uint32 BlockAlignment = FMath::Max<uint32>(GetLimits().minUniformBufferOffsetAlignment, 16u);
+		VkBufferUsageFlags BufferUsageFlags =
+			(GetOptionalExtensions().HasBufferDeviceAddress ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0) |
+			VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+			VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+		if (GetOptionalExtensions().HasRayTracingPipeline)
+		{
+			BufferUsageFlags |= VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR;
+			BlockAlignment = FMath::Max<uint32>(GetOptionalExtensionProperties().RayTracingPipelineProps.shaderGroupBaseAlignment, BlockAlignment);
+		}
+
+		const int32 VulkanTempBlockSize = GCVarVulkanTempBlockSizeKB.GetValueOnAnyThread() * 1024;
+		TempBlockAllocator = new VulkanRHI::FTempBlockAllocator(this, VulkanTempBlockSize, BlockAlignment, BufferUsageFlags);
+	}
+
 #if VULKAN_SUPPORTS_GPU_CRASH_DUMPS
 	if (UE::RHI::UseGPUCrashDebugging())
 	{
@@ -1209,7 +1389,7 @@ void FVulkanDevice::InitGPU()
 	}
 #endif
 
-	RenderPassManager = new FVulkanRenderPassManager(this);
+	RenderPassManager = new FVulkanRenderPassManager(*this);
 
 	if (UseVulkanDescriptorCache())
 	{
@@ -1219,8 +1399,10 @@ void FVulkanDevice::InitGPU()
 	DescriptorPoolsManager = new FVulkanDescriptorPoolsManager();
 	DescriptorPoolsManager->Init(this);
 
-	BindlessDescriptorManager = new FVulkanBindlessDescriptorManager(this);
+	BindlessDescriptorManager = new FVulkanBindlessDescriptorManager(*this);
 	BindlessDescriptorManager->Init();
+
+	InitGlobalSamplers();
 
 	PipelineStateCache = new FVulkanPipelineStateCacheManager(this);
 
@@ -1229,27 +1411,7 @@ void FVulkanDevice::InitGPU()
 	// always look in the saved directory (for the cache from previous run that wasn't moved over to stage directory)
 	CacheFilenames.Add(VulkanRHI::GetPipelineCacheFilename());
 
-	ImmediateContext = new FVulkanCommandListContextImmediate(GVulkanRHI, this, GfxQueue);
-
-	if (GfxQueue->GetFamilyIndex() != ComputeQueue->GetFamilyIndex() && GRHIAllowAsyncComputeCvar.GetValueOnAnyThread() != 0)
-	{
-		ComputeContext = new FVulkanCommandListContextImmediate(GVulkanRHI, this, ComputeQueue);
-	}
-	else
-	{
-		ComputeContext = ImmediateContext;
-	}
-
-	extern TAutoConsoleVariable<int32> GRHIThreadCvar;
-	if (GRHIThreadCvar->GetInt() > 1)
-	{
-		int32 Num = FTaskGraphInterface::Get().GetNumWorkerThreads();
-		for (int32 Index = 0; Index < Num; Index++)
-		{
-			FVulkanCommandListContext* CmdContext = new FVulkanCommandListContext(GVulkanRHI, this, GfxQueue, ImmediateContext);
-			CommandContexts.Add(CmdContext);
-		}
-	}
+	ImmediateContext = new FVulkanCommandListContextImmediate(*this);
 
 #if VULKAN_SUPPORTS_VALIDATION_CACHE
 	if (OptionalDeviceExtensions.HasEXTValidationCache)
@@ -1261,20 +1423,6 @@ void FVulkanDevice::InitGPU()
 	FVulkanChunkedPipelineCacheManager::Init();
 
 	PipelineStateCache->InitAndLoad(CacheFilenames);
-
-	// Setup default resource
-	{
-		FSamplerStateInitializerRHI Default(SF_Point);
-		DefaultSampler = ResourceCast(RHICreateSamplerState(Default).GetReference());
-
-		const FRHITextureCreateDesc Desc =
-			FRHITextureCreateDesc::Create2D(TEXT("FVulkanDevice_DefaultImage"), 1, 1, PF_B8G8R8A8)
-			.SetClearValue(FClearValueBinding::None)
-			.SetFlags(ETextureCreateFlags::RenderTargetable | ETextureCreateFlags::ShaderResource)
-			.SetInitialState(ERHIAccess::SRVMask);
-
-		DefaultTexture = new FVulkanTexture(*this, Desc, nullptr);
-	}
 
 	if (RHISupportsRayTracing(GMaxRHIShaderPlatform) && GetOptionalExtensions().HasRaytracingExtensions())
 	{
@@ -1306,10 +1454,6 @@ void FVulkanDevice::Destroy()
 
 	// Release pending state that might hold references to RHI resources before we do final FlushPendingDeletes
 	ImmediateContext->ReleasePendingState();
-	if (ComputeContext && ComputeContext != ImmediateContext)
-	{
-		ComputeContext->ReleasePendingState();
-	}
 
 	if (TransientHeapCache)
 	{
@@ -1326,40 +1470,20 @@ void FVulkanDevice::Destroy()
 	delete DescriptorPoolsManager;
 	DescriptorPoolsManager = nullptr;
 
-	// No need to delete as it's stored in SamplerMap
-	DefaultSampler = nullptr;
-
-	delete DefaultTexture;
-	DefaultTexture = nullptr;
-
-	for (int32 Index = CommandContexts.Num() - 1; Index >= 0; --Index)
-	{
-		delete CommandContexts[Index];
-	}
-	CommandContexts.Reset();
-
-	if (ComputeContext != ImmediateContext)
-	{
-		delete ComputeContext;
-	}
-	ComputeContext = nullptr;
-
 	delete ImmediateContext;
 	ImmediateContext = nullptr;
 
 	delete RenderPassManager;
 	RenderPassManager = nullptr;
 
-	for (FVulkanOcclusionQueryPool* Pool : UsedOcclusionQueryPools)
+	for (TArray<FVulkanQueryPool*>& PoolArray : FreeQueryPools)
 	{
-		delete Pool;
+		for (FVulkanQueryPool* Pool : PoolArray)
+		{
+			delete Pool;
+		}
+		PoolArray.Empty();
 	}
-	UsedOcclusionQueryPools.SetNum(0, EAllowShrinking::No);
-	for (FVulkanOcclusionQueryPool* Pool : FreeOcclusionQueryPools)
-	{
-		delete Pool;
-	}
-	FreeOcclusionQueryPools.SetNum(0, EAllowShrinking::No);
 
 	delete PipelineStateCache;
 	PipelineStateCache = nullptr;
@@ -1388,11 +1512,24 @@ void FVulkanDevice::Destroy()
 	delete BindlessDescriptorManager;
 	BindlessDescriptorManager = nullptr;
 
+	FVulkanUploadContext::DestroyPool();
+
+	for (VkEvent Event : BarrierEvents)
+	{
+		VulkanRHI::vkDestroyEvent(Device, Event, VULKAN_CPU_ALLOCATOR);
+	}
+	BarrierEvents.Empty();
+
+	delete TempBlockAllocator;
+	TempBlockAllocator = nullptr;
+
 	MemoryManager.Deinit();
 
-	delete TransferQueue;
-	delete ComputeQueue;
-	delete GfxQueue;
+	for (int32 QueueIndex = 0; QueueIndex < (int32)EVulkanQueueType::Count; ++QueueIndex)
+	{
+		delete Queues[QueueIndex];
+		Queues[QueueIndex] = nullptr;
+	}
 
 	FenceManager.Deinit();
 	DeviceMemoryManager.Deinit();
@@ -1404,10 +1541,9 @@ void FVulkanDevice::Destroy()
 
 void FVulkanDevice::WaitUntilIdle()
 {
-	VERIFYVULKANRESULT(VulkanRHI::vkDeviceWaitIdle(Device));
+	RHI->RHIBlockUntilGPUIdle();
 
-	//#todo-rco: Loop through all contexts!
-	GetImmediateContext().GetCommandBufferManager()->RefreshFenceStatus();
+	VERIFYVULKANRESULT(VulkanRHI::vkDeviceWaitIdle(Device));
 }
 
 const VkComponentMapping& FVulkanDevice::GetFormatComponentMapping(EPixelFormat UEFormat) const
@@ -1425,50 +1561,10 @@ void FVulkanDevice::NotifyDeletedImage(VkImage Image, bool bRenderTarget)
 		// Delete framebuffers using this image
 		GetRenderPassManager().NotifyDeletedRenderTarget(Image);
 	}
-
-	//#todo-jn: Loop through all contexts!  And all queues!
-	GetImmediateContext().NotifyDeletedImage(Image);
-}
-
-void FVulkanDevice::PrepareForCPURead()
-{
-	//#todo-rco: Process other contexts first!
-	ImmediateContext->PrepareForCPURead();
-}
-
-void FVulkanDevice::SubmitCommands(FVulkanCommandListContext* Context)
-{
-	FVulkanCommandBufferManager* CmdMgr = Context->GetCommandBufferManager();
-	if (CmdMgr->HasPendingUploadCmdBuffer())
-	{
-		CmdMgr->SubmitUploadCmdBuffer();
-	}
-	if (CmdMgr->HasPendingActiveCmdBuffer())
-	{
-		CmdMgr->SubmitActiveCmdBuffer();
-	}
-	CmdMgr->PrepareForNewActiveCommandBuffer();
-}
-
-void FVulkanDevice::SubmitCommandsAndFlushGPU()
-{
-	if (ComputeContext != ImmediateContext)
-	{
-		SubmitCommands(ComputeContext);
-	}
-
-	SubmitCommands(ImmediateContext);
-
-	//#todo-rco: Process other contexts first!
 }
 
 void FVulkanDevice::NotifyDeletedGfxPipeline(class FVulkanRHIGraphicsPipelineState* Pipeline)
 {
-	if (ComputeContext != ImmediateContext)
-	{
-		//ensure(0);
-	}
-
 	//#todo-rco: Loop through all contexts!
 	if (ImmediateContext && ImmediateContext->PendingGfxState)
 	{
@@ -1478,11 +1574,6 @@ void FVulkanDevice::NotifyDeletedGfxPipeline(class FVulkanRHIGraphicsPipelineSta
 
 void FVulkanDevice::NotifyDeletedComputePipeline(class FVulkanComputePipeline* Pipeline)
 {
-	if (ComputeContext && ComputeContext != ImmediateContext && ComputeContext->PendingComputeState)
-	{
-		ComputeContext->PendingComputeState->NotifyDeletedPipeline(Pipeline);
-	}
-
 	//#todo-rco: Loop through all contexts!
 	if (ImmediateContext && ImmediateContext->PendingComputeState)
 	{
@@ -1492,26 +1583,6 @@ void FVulkanDevice::NotifyDeletedComputePipeline(class FVulkanComputePipeline* P
 	if (PipelineStateCache)
 	{
 		PipelineStateCache->NotifyDeletedComputePipeline(Pipeline);
-	}
-}
-
-static FCriticalSection GContextCS;
-FVulkanCommandListContext* FVulkanDevice::AcquireDeferredContext()
-{
-	FScopeLock Lock(&GContextCS);
-	if (CommandContexts.Num() == 0)
-	{
-		return new FVulkanCommandListContext(GVulkanRHI, this, GfxQueue, ImmediateContext);
-	}
-	return CommandContexts.Pop(EAllowShrinking::No);
-}
-
-void FVulkanDevice::ReleaseDeferredContext(FVulkanCommandListContext* InContext)
-{
-	check(InContext);
-	{
-		FScopeLock Lock(&GContextCS);
-		CommandContexts.Push(InContext);
 	}
 }
 
@@ -1540,7 +1611,59 @@ FVulkanTransientHeapCache& FVulkanDevice::GetOrCreateTransientHeapCache()
 	return *TransientHeapCache;
 }
 
-#if (RHI_NEW_GPU_PROFILER == 0)
+#if RHI_NEW_GPU_PROFILER
+void FVulkanDevice::GetCalibrationTimestamp(FVulkanTiming& InOutTiming)
+{
+	// TimestampPeriod is the number of nanoseconds required for a timestamp query to be incremented by 1
+	InOutTiming.GPUFrequency = (uint64)((1000.0 * 1000.0 * 1000.0) / (double)GetDeviceProperties().limits.timestampPeriod);
+	InOutTiming.CPUFrequency = uint64(1.0 / FPlatformTime::GetSecondsPerCycle64());
+
+	if (GetOptionalExtensions().HasEXTCalibratedTimestamps)
+	{
+		uint64_t Timestamps[2] = { 0, 0 };
+		uint64_t MaxDeviations[2] = { 0, 0 };
+		VkCalibratedTimestampInfoKHR CalibratedTimestampInfo[2];
+		ZeroVulkanStruct(CalibratedTimestampInfo[0], VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR);
+		ZeroVulkanStruct(CalibratedTimestampInfo[1], VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR);
+		CalibratedTimestampInfo[0].timeDomain = VK_TIME_DOMAIN_DEVICE_KHR;
+		CalibratedTimestampInfo[1].timeDomain = FVulkanPlatform::GetTimeDomain();
+
+		const bool bHasHostTimeDomain = (CalibratedTimestampInfo[1].timeDomain != VK_TIME_DOMAIN_DEVICE_KHR);
+		const uint32 TimestampCount = bHasHostTimeDomain ? 2 : 1;
+
+		VERIFYVULKANRESULT(VulkanDynamicAPI::vkGetCalibratedTimestampsEXT(GetInstanceHandle(), TimestampCount, CalibratedTimestampInfo, Timestamps, MaxDeviations));
+
+		InOutTiming.GPUTimestamp = Timestamps[0];
+		switch (CalibratedTimestampInfo[1].timeDomain)
+		{
+		case VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR:
+			// Divide to match values returned by Cycles64() (to be moved to FVulkanPlatform)
+#if PLATFORM_ANDROID
+			InOutTiming.CPUTimestamp = Timestamps[1] / 1000ULL;  // Android Cycle64 divides by 1000
+#else
+			InOutTiming.CPUTimestamp = Timestamps[1] / 100ULL;  // Linux Cycle64 divides by 100
+#endif
+			break;
+
+		case VK_TIME_DOMAIN_QUERY_PERFORMANCE_COUNTER_KHR:
+			InOutTiming.CPUTimestamp = Timestamps[1];
+			break;
+
+		default:
+			InOutTiming.CPUTimestamp = FPlatformTime::Cycles64();
+			break;
+
+		}
+
+		checkf(InOutTiming.CPUTimestamp <= FPlatformTime::Cycles64(), TEXT("New calibration timestamp (%llu) ahead of current time (%llu)."), InOutTiming.CPUTimestamp, FPlatformTime::Cycles64());
+	}
+	else
+	{
+		InOutTiming.GPUTimestamp = 0;
+		InOutTiming.CPUTimestamp = 0;
+	}
+}
+#else
 FGPUTimingCalibrationTimestamp FVulkanDevice::GetCalibrationTimestamp()
 {
 	auto ToMicroseconds = [](uint64_t Timestamp)
@@ -1568,3 +1691,105 @@ FGPUTimingCalibrationTimestamp FVulkanDevice::GetCalibrationTimestamp()
 	return CalibrationTimestamp;
 }
 #endif // (RHI_NEW_GPU_PROFILER == 0)
+
+void FVulkanDevice::ForEachQueue(TFunctionRef<void(FVulkanQueue&)> Callback)
+{
+	for (int32 QueueIndex = 0; QueueIndex < (int32)EVulkanQueueType::Count; ++QueueIndex)
+	{
+		Callback(*Queues[QueueIndex]);
+	}
+}
+
+void FVulkanDevice::InitGlobalSamplers()
+{
+	checkf(SamplerMap.Num() == 0, TEXT("Global Samplers should be the first samplers created."));
+
+	GlobalSamplers[(uint32)FVulkanShaderHeader::EGlobalSamplerType::PointClampedSampler] =
+		ResourceCast(RHICreateSamplerState(FSamplerStateInitializerRHI(SF_Point, AM_Clamp, AM_Clamp, AM_Clamp)).GetReference());
+
+	GlobalSamplers[(uint32)FVulkanShaderHeader::EGlobalSamplerType::PointWrappedSampler] = 
+		ResourceCast(RHICreateSamplerState(FSamplerStateInitializerRHI(SF_Point, AM_Wrap, AM_Wrap, AM_Wrap)).GetReference());
+
+	GlobalSamplers[(uint32)FVulkanShaderHeader::EGlobalSamplerType::BilinearClampedSampler] =
+		ResourceCast(RHICreateSamplerState(FSamplerStateInitializerRHI(SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp)).GetReference());
+
+	GlobalSamplers[(uint32)FVulkanShaderHeader::EGlobalSamplerType::BilinearWrappedSampler] =
+		ResourceCast(RHICreateSamplerState(FSamplerStateInitializerRHI(SF_Bilinear, AM_Wrap, AM_Wrap, AM_Wrap)).GetReference());
+
+	GlobalSamplers[(uint32)FVulkanShaderHeader::EGlobalSamplerType::TrilinearClampedSampler] =
+		ResourceCast(RHICreateSamplerState(FSamplerStateInitializerRHI(SF_Trilinear, AM_Clamp, AM_Clamp, AM_Clamp)).GetReference());
+
+	GlobalSamplers[(uint32)FVulkanShaderHeader::EGlobalSamplerType::TrilinearWrappedSampler] =
+		ResourceCast(RHICreateSamplerState(FSamplerStateInitializerRHI(SF_Trilinear, AM_Wrap, AM_Wrap, AM_Wrap)).GetReference());
+
+	static_assert((uint32)FVulkanShaderHeader::EGlobalSamplerType::Count == 6, "Need to add new global sampler decl!");
+
+	// Make sure if bindless handles are being generated that these samplers are the very first
+	check(!GlobalSamplers[0]->GetBindlessHandle().IsValid() || GlobalSamplers[0]->GetBindlessHandle().GetIndex() == 1);
+}
+
+VkBuffer FVulkanDevice::CreateBuffer(VkDeviceSize BufferSize, VkBufferUsageFlags BufferUsageFlags, VkBufferCreateFlags BufferCreateFlags) const
+{
+	VkBufferCreateInfo BufferCreateInfo;
+	BufferCreateInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+	BufferCreateInfo.pNext = nullptr;
+	BufferCreateInfo.size = BufferSize;
+	BufferCreateInfo.usage = BufferUsageFlags;
+	BufferCreateInfo.flags = BufferCreateFlags;
+
+	// For descriptors buffers
+	if (GetOptionalExtensions().HasBufferDeviceAddress)
+	{
+		BufferCreateInfo.usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+	}
+
+	if (bAsyncComputeQueue && GVulkanAllowConcurrentBuffer)
+	{
+		BufferCreateInfo.sharingMode = VK_SHARING_MODE_CONCURRENT;
+		BufferCreateInfo.queueFamilyIndexCount = ActiveQueueFamilies.Num();
+		BufferCreateInfo.pQueueFamilyIndices = (uint32_t*)ActiveQueueFamilies.GetData();
+	}
+	else
+	{
+		BufferCreateInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+		BufferCreateInfo.queueFamilyIndexCount = 0;
+		BufferCreateInfo.pQueueFamilyIndices = nullptr;
+	}
+
+	VkBuffer BufferHandle = VK_NULL_HANDLE;
+	VERIFYVULKANRESULT(VulkanRHI::vkCreateBuffer(Device, &BufferCreateInfo, VULKAN_CPU_ALLOCATOR, &BufferHandle));
+	return BufferHandle;
+}
+
+VkEvent FVulkanDevice::GetBarrierEvent()
+{
+	check(SupportsParallelRendering());
+
+	VkEvent Handle = VK_NULL_HANDLE;
+
+	// Check if we already have one
+	{
+		FScopeLock Lock(&BarrierEventLock);
+		if (BarrierEvents.Num())
+		{
+			Handle = BarrierEvents.Pop(EAllowShrinking::No);
+		}
+	}
+
+	// Create a new handle if none were available
+	if (!Handle)
+	{
+		VkEventCreateInfo Info;
+		ZeroVulkanStruct(Info, VK_STRUCTURE_TYPE_EVENT_CREATE_INFO);
+		Info.flags = VK_EVENT_CREATE_DEVICE_ONLY_BIT;
+		VERIFYVULKANRESULT(VulkanRHI::vkCreateEvent(Device, &Info, VULKAN_CPU_ALLOCATOR, &Handle));
+	}
+
+	return Handle;
+}
+
+void FVulkanDevice::ReleaseBarrierEvent(VkEvent Handle)
+{
+	FScopeLock Lock(&BarrierEventLock);
+	BarrierEvents.Add(Handle);
+}

@@ -11,6 +11,8 @@
 
 #include "OptimusNode.generated.h"
 
+#define UE_API OPTIMUSCORE_API
+
 struct FOptimusNodePinStorageConfig;
 enum class EOptimusNodePinDirection : uint8;
 enum class EOptimusNodePinStorageType : uint8;
@@ -21,8 +23,8 @@ struct FOptimusCompoundAction;
 struct FOptimusDataTypeRef;
 struct FOptimusParameterBinding;
 
-UCLASS(Abstract)
-class OPTIMUSCORE_API UOptimusNode : public UObject
+UCLASS(MinimalAPI, Abstract)
+class UOptimusNode : public UObject
 {
 	GENERATED_BODY()
 public:
@@ -44,46 +46,61 @@ public:
 		OPTIMUSCORE_API static const FName AllowParameters;
 	};
 public:
-	UOptimusNode();
-	virtual ~UOptimusNode();
+	UE_API UOptimusNode();
+	UE_API virtual ~UOptimusNode();
 	/** 
 	 * Returns the node class category. This is used for categorizing the node for display.
 	 * @return The node class category.
 	 */
 	UFUNCTION(BlueprintCallable, Category = OptimusNodeGraph)
-	virtual FName GetNodeCategory() const PURE_VIRTUAL(, return NAME_None;);
+	UE_API virtual FName GetNodeCategory() const PURE_VIRTUAL(, return NAME_None;);
 
 	/** Returns true if the node can be deleted by the user */
 	virtual bool CanUserDeleteNode() const { return true; }
+	
+	/** Recreate the pins from the definition */
+	virtual void RecreatePinsFromPinDefinitions() {};
+
+	/** Rename the pin from the definition */
+	virtual void RenamePinFromPinDefinition(FName InOld, FName InNew) {};
+
+	/** Update the display name */
+	virtual void UpdateDisplayNameFromDataInterface() {};
 
 	/**
 	 * Returns the node class name. This name is immutable for the given node class.
 	 * @return The node class name.
 	 */
 	UFUNCTION(BlueprintCallable, Category = OptimusNodeGraph)
-	FName GetNodeName() const;
+	UE_API FName GetNodeName() const;
 
 	/**
 	 * Returns the display name to use on the graphical node in the graph editor.
 	 * @return The display name to show to the user.
 	*/ 
 	UFUNCTION(BlueprintCallable, Category = OptimusNodeGraph)
-	virtual FText GetDisplayName() const;
+	UE_API virtual FText GetDisplayName() const;
 
 	/**
 	 * Set the display name for this node.
 	 * @param InDisplayName The display name to use. Can not be empty. 
 	 * @return true if the call was successful and the node name updated.
 	 */ 
-	bool SetDisplayName(FText InDisplayName);
+	UE_API bool SetDisplayName(FText InDisplayName);
 
+	/**
+	 * Returns the tool tip.
+	 * @return The tool tip to show to the user.
+	 */
+	UE_API virtual FText GetTooltipText() const;
+	
 	/**
 	 * Sets the position in the graph UI that the node should be shown at.
 	 * @param InPosition The coordinates of the node's position.
 	 * @return true if setting the position was successful.
 	 */
 	UFUNCTION(BlueprintCallable, Category = OptimusNodeGraph)
-	bool SetGraphPosition(const FVector2D& InPosition);
+	UE_API bool SetGraphPosition(const FVector2D& InPosition);
 
 	/**
 	 * Returns the position in the graph UI where the node is shown.
@@ -97,16 +114,19 @@ public:
 	 * IOptimusPathResolver interface to resolve to a node object.
 	 * @return The absolute path of this node, rooted within the deformer.
 	 */
-	FString GetNodePath() const;
+	UE_API FString GetNodePath() const;
 
 	/** Returns the owning node graph of this node. */
-	UOptimusNodeGraph *GetOwningGraph() const;
+	UE_API UOptimusNodeGraph *GetOwningGraph() const;
 
 	/** Returns the list of all the pins on this node */
 	TArrayView<UOptimusNodePin* const> GetPins() const { return Pins; }
 
+	/** Return the pin with a specific name */
+	UE_API UOptimusNodePin* GetPinByName(const FName& PinName) const;
+
 	/** Returns the list of pins on this node filtered by direction */
-	TArray<UOptimusNodePin*> GetPinsByDirection(EOptimusNodePinDirection InDirection, bool bInRecursive) const;
+	UE_API TArray<UOptimusNodePin*> GetPinsByDirection(EOptimusNodePinDirection InDirection, bool bInRecursive) const;
 	
 	/**
 	 * Preliminary check for whether valid connection can be made between two existing pins.
@@ -116,7 +136,7 @@ public:
 	 * @param OutReason The reason that the connection is cannot be made if it is invalid
 	 * @return true if the other Pin can be connected to the specified side of the node.
 	 */
-	bool CanConnectPinToPin(
+	UE_API bool CanConnectPinToPin(
 		const UOptimusNodePin& InThisNodesPin,
 		const UOptimusNodePin& InOtherNodesPin,
 		FString* OutReason = nullptr
@@ -130,7 +150,7 @@ public:
 	 * @param OutReason The reason that the connection is cannot be made if it is invalid
 	 * @return true if the other Pin can be connected to the specified side of the node.
 	 */
-	bool CanConnectPinToNode(
+	UE_API bool CanConnectPinToNode(
 		const UOptimusNodePin* InOtherPin,
 		EOptimusNodePinDirection InConnectionDirection,
 		FString* OutReason = nullptr
@@ -145,16 +165,16 @@ public:
 	/**
 	 * Sets the node diagnostic level (e.g. error state).
 	 */
-	void SetDiagnosticLevel(EOptimusDiagnosticLevel InDiagnosticLevel);
+	UE_API void SetDiagnosticLevel(EOptimusDiagnosticLevel InDiagnosticLevel);
 
 	/** Find the pin associated with the given dot-separated pin path.
 	 * @param InPinPath The path of the pin.
 	 * @return The pin object, if found, otherwise nullptr.
 	 */
-	UOptimusNodePin* FindPin(const FStringView InPinPath) const;
+	UE_API UOptimusNodePin* FindPin(const FStringView InPinPath) const;
 
 	/** Find the pin from the given path array. */
-	UOptimusNodePin* FindPinFromPath(const TArray<FName>& InPinPath) const;
+	UE_API UOptimusNodePin* FindPinFromPath(const TArray<FName>& InPinPath) const;
 
 	/**
 	 * Find the pin associated with the given FProperty object(s).
@@ -162,7 +182,7 @@ public:
 	 * @param InSubProperty The property representing the actual pin the value changed on.
 	 * @return The pin object, if found, otherwise nullptr.
 	 */
-	UOptimusNodePin* FindPinFromProperty(
+	UE_API UOptimusNodePin* FindPinFromProperty(
 	    const FProperty* InRootProperty,
 	    const FProperty* InSubProperty
 		) const;
@@ -172,25 +192,32 @@ public:
 	 * in no particular order.
 	 * @return List of all classes that derive from UOptimusNodeBase.
 	 */
-	static TArray<UClass*> GetAllNodeClasses();
+	static UE_API TArray<UClass*> GetAllNodeClasses();
 
 	/**
 	 * Called just after the node is created, either via direct creation or deletion undo.
 	 * By default it creates the pins representing connectable properties.
 	 */
-	void PostCreateNode();
+	UE_API void PostCreateNode();
+
+	/**
+	 * Called just after the node is deserialized, either via loading or pasting.
+	 * It does not recreate the pins, instead it only initializes transient data.
+	 */
+	UE_API void PostDeserializeNode();
 
 	//== UObject overrides
-	void Serialize(FArchive& Ar) override;
+	UE_API void Serialize(FArchive& Ar) override;
 	
 	// Using "final" here to make sure all derive nodes have InitializeTransientData() automatically called on them during PostLoad(),
 	// so please use PostLoadNodeSpecificData instead for any PostLoad fix-ups
-	void PostLoad() override final;
+	UE_API void PostLoad() override final;
 
 	// Derived nodes should override this function for any PostLoad fix-ups
-	virtual void PostLoadNodeSpecificData();
+	UE_API virtual void PostLoadNodeSpecificData();
 #if WITH_EDITOR
-	void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	UE_API void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	bool IsCreatedFromUI() const {return bCreatedFromUI;}
 #endif
 	
 protected:
@@ -217,16 +244,19 @@ protected:
 	 * an action instead of prior to an action. Though ideally there should be only one way to generate
 	 * pin names
 	 */
-	static FName GetAvailablePinNameStable(const UObject* InNodeOrPin, FName InName);
+	static UE_API FName GetAvailablePinNameStable(const UObject* InNodeOrPin, FName InName);
 	
 	// Return the action stack for this node.
-	UOptimusActionStack* GetActionStack() const;
+	UE_API UOptimusActionStack* GetActionStack() const;
 
 	// Called when the node is being constructed
-	virtual void ConstructNode();
+	UE_API virtual void ConstructNode();
 
 	// Allows the node to initialize any transient data that can be derived from serialized properties
-	virtual void InitializeTransientData();
+	UE_API virtual void InitializeTransientData();
+
+	/** Allows the node to initialize all the pins display names from the definitions */
+	virtual void InitializePinsDisplayName() {}
 
 	virtual bool ValidateConnection(
 		const UOptimusNodePin& InThisNodesPin,
@@ -253,14 +283,14 @@ protected:
 		const UOptimusNodeGraph* InTargetGraph, 
 		FOptimusCompoundAction *InCompoundAction) {}
 
-	virtual void ExportState(FArchive& Ar) const;
-	virtual void ImportState(FArchive& Ar);
+	UE_API virtual void ExportState(FArchive& Ar) const;
+	UE_API virtual void ImportState(FArchive& Ar);
 
-	void EnableDynamicPins();
+	UE_API void EnableDynamicPins();
 
 	virtual void OnDataTypeChanged(FName InTypeName) {};
 
-	UOptimusNodePin* AddPin(
+	UE_API UOptimusNodePin* AddPin(
 		FName InName,
 		EOptimusNodePinDirection InDirection,
 		const FOptimusDataDomain& InDataDomain,
@@ -270,14 +300,14 @@ protected:
 		);
 
 	/** Add a new pin based on a parameter binding definition. Only allowed for top-level pins. */
-	UOptimusNodePin* AddPin(
+	UE_API UOptimusNodePin* AddPin(
 		const FOptimusParameterBinding& InBinding,
 		EOptimusNodePinDirection InDirection,
 		UOptimusNodePin* InBeforePin = nullptr
 		);
 
 	/** Create a pin and add it to the node in the location specified. */ 
-	UOptimusNodePin* AddPinDirect(
+	UE_API UOptimusNodePin* AddPinDirect(
 		FName InName,
 		EOptimusNodePinDirection InDirection,
 		const FOptimusDataDomain& InDataDomain,
@@ -287,7 +317,7 @@ protected:
 		);
 
 	/** Add a new pin based on a parameter binding definition. Only allowed for top-level pins. */
-	UOptimusNodePin* AddPinDirect(
+	UE_API UOptimusNodePin* AddPinDirect(
 		const FOptimusParameterBinding& InBinding,
 		EOptimusNodePinDirection InDirection,
 		UOptimusNodePin* InBeforePin = nullptr
@@ -295,63 +325,63 @@ protected:
 
 	/** Add a new grouping pin. This is a pin that takes no connections but is shown as
 	  * collapsible in the node UI. */
-	UOptimusNodePin* AddGroupingPin(
+	UE_API UOptimusNodePin* AddGroupingPin(
 		FName InName,
 		EOptimusNodePinDirection InDirection,
 		UOptimusNodePin* InBeforePin = nullptr
 		);
 	
-	UOptimusNodePin* AddGroupingPinDirect(
+	UE_API UOptimusNodePin* AddGroupingPinDirect(
 		FName InName,
 		EOptimusNodePinDirection InDirection,
 		UOptimusNodePin* InBeforePin = nullptr
 		);
 
 	// Remove a pin.
-	bool RemovePin(
+	UE_API bool RemovePin(
 		UOptimusNodePin* InPin
 		);
 
 	// Remove the pin with no undo.
-	bool RemovePinDirect(
+	UE_API bool RemovePinDirect(
 		UOptimusNodePin* InPin
 		);
 
 	/** Swap two sibling pins */
-	bool MovePin(
+	UE_API bool MovePin(
 		UOptimusNodePin* InPinToMove,
 		const UOptimusNodePin* InPinBefore
 		);
 	
-	bool MovePinDirect(
+	UE_API bool MovePinDirect(
 		UOptimusNodePin* InPinToMove,
 		const UOptimusNodePin* InPinBefore
 		);
 
-	bool MovePinToGroupPinDirect(
+	UE_API bool MovePinToGroupPinDirect(
 		UOptimusNodePin* InPinToMove,
 		UOptimusNodePin* InGroupPin
 		);
 	
 	/** Set the pin data type. */
-	bool SetPinDataType(
+	UE_API bool SetPinDataType(
 		UOptimusNodePin* InPin,
 		FOptimusDataTypeRef InDataType
 		);
 	
-	bool SetPinDataTypeDirect(
+	UE_API bool SetPinDataTypeDirect(
 		UOptimusNodePin* InPin,
 		FOptimusDataTypeRef InDataType
 		);
 
 	/** Set the pin name. */
 	// FIXME: Hoist to public
-	bool SetPinName(
+	UE_API bool SetPinName(
 		UOptimusNodePin* InPin,
 		FName InNewName
 		);
 	
-	bool SetPinNameDirect(
+	UE_API bool SetPinNameDirect(
 	    UOptimusNodePin* InPin,
 	    FName InNewName
 		);
@@ -359,35 +389,35 @@ protected:
 	/// @brief Set a new position of the node in the graph UI.
 	/// @param InPosition The coordinates of the new position.
 	/// @return true if the position setting was successful (i.e. the coordinates are valid).
-	bool SetGraphPositionDirect(
+	UE_API bool SetGraphPositionDirect(
 		const FVector2D &InPosition
 		);
 	
 	/** Set the pin's resource context names. */
-	bool SetPinDataDomain(
+	UE_API bool SetPinDataDomain(
 		UOptimusNodePin* InPin,
 		const FOptimusDataDomain& InDataDomain
 		);
 
-	bool SetPinDataDomainDirect(
+	UE_API bool SetPinDataDomainDirect(
 		UOptimusNodePin* InPin,
 		const FOptimusDataDomain& InDataDomain
 		);
 	
-	void SetPinExpanded(const UOptimusNodePin* InPin, bool bInExpanded);
-	bool GetPinExpanded(const UOptimusNodePin* InPin) const;
+	UE_API void SetPinExpanded(const UOptimusNodePin* InPin, bool bInExpanded);
+	UE_API bool GetPinExpanded(const UOptimusNodePin* InPin) const;
 
 	// A sentinel to indicate whether sending notifications is allowed.
 	bool bSendNotifications = true;
 	
 private:
-	void InsertPinIntoHierarchy(
+	UE_API void InsertPinIntoHierarchy(
 		UOptimusNodePin* InNewPin, 
 		UOptimusNodePin* InParentPin,
 		UOptimusNodePin* InInsertBeforePin
 		);
 	
-	void Notify(
+	UE_API void Notify(
 		EOptimusGraphNotifyType InNotifyType
 		);
 
@@ -397,12 +427,12 @@ private:
 	}
 	
 	
-	void CreatePinsFromStructLayout(
+	UE_API void CreatePinsFromStructLayout(
 		const UStruct *InStruct, 
 		UOptimusNodePin *InParentPin = nullptr
 		);
 
-	UOptimusNodePin* CreatePinFromProperty(
+	UE_API UOptimusNodePin* CreatePinFromProperty(
 	    EOptimusNodePinDirection InDirection,
 		const FProperty* InProperty,
 		UOptimusNodePin* InParentPin = nullptr
@@ -433,7 +463,14 @@ private:
 
 	// A sentinel to indicate we're doing node construction.
 	bool bConstructingNode = false;
-
+	
+#if WITH_EDITOR
+	// Optionally one can mark this node as created from UI during node creation for the Editor
+	// to do special things when the node is spawned
+	bool bCreatedFromUI = false;
+#endif
 	/// Cached pin lookups
 	mutable TMap<TArray<FName>, UOptimusNodePin*> CachedPinLookup;
 };
+
+#undef UE_API

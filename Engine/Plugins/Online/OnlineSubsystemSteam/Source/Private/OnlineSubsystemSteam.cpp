@@ -2,12 +2,9 @@
 
 #include "OnlineSubsystemSteam.h"
 #include "HAL/FileManager.h"
-#include "HAL/PlatformFile.h"
 #include "HAL/RunnableThread.h"
 #include "Interfaces/IPluginManager.h"
 #include "Misc/StringBuilder.h"
-
-#include "SocketSubsystemSteam.h"
 
 #include "OnlineSessionInterfaceSteam.h"
 #include "OnlineIdentityInterfaceSteam.h"
@@ -35,12 +32,7 @@
  * if your game is launched outside of Steam.
  */
 #ifndef UE_PROJECT_STEAMSHIPPINGID
-#ifdef UE4_PROJECT_STEAMSHIPPINGID
-UE_DEPRECATED(5.0, "UE4_PROJECT_STEAMSHIPPINGID has been renamed to UE_PROJECT_STEAMSHIPPINGID.")
-#define UE_PROJECT_STEAMSHIPPINGID UE4_PROJECT_STEAMSHIPPINGID
-#else
 #define UE_PROJECT_STEAMSHIPPINGID 0
-#endif
 #endif
 
 namespace FNetworkProtocolTypes
@@ -100,79 +92,22 @@ static void __cdecl SteamworksWarningMessageHookNoOp(int Severity, const char *M
 	// no-op.
 }
 
-inline FString GetSteamAppIdFilename()
-{
-	return FString::Printf(TEXT("%s%s"), FPlatformProcess::BaseDir(), STEAMAPPIDFILENAME);
-}
-
-#if !UE_BUILD_SHIPPING && !UE_BUILD_SHIPPING_WITH_EDITOR
-/** 
- * Write out the steam app id to the steam_appid.txt file before initializing the API
- * @param SteamAppId id assigned to the application by Steam
- */
-static bool WriteSteamAppIdToDisk(int32 SteamAppId)
-{
-	if (SteamAppId > 0)
-	{
-		// Access the physical file writer directly so that we still write next to the executable in CotF builds.
-		FString SteamAppIdFilename = GetSteamAppIdFilename();
-		TUniquePtr<IFileHandle> Handle(IPlatformFile::GetPlatformPhysical().OpenWrite(*SteamAppIdFilename, false, false));
-		if (!Handle)
-		{
-			UE_LOG_ONLINE(Error, TEXT("Failed to create file: %s"), *SteamAppIdFilename);
-			return false;
-		}
-		else
-		{
-			TAnsiStringBuilder<16> AppId(InPlace, SteamAppId);
-			Handle->Write((const uint8*)AppId.GetData(), AppId.Len());
-			return true;
-		}
-	}
-
-	UE_LOG_ONLINE(Warning, TEXT("Steam App Id provided (%d) is invalid, must be greater than 0!"), SteamAppId);
-	return false;
-}
-
 /**
- * Deletes the app id file from disk
- */
-static void DeleteSteamAppIdFromDisk()
-{
-	const FString SteamAppIdFilename = GetSteamAppIdFilename();
-	IPlatformFile& Physical = IPlatformFile::GetPlatformPhysical();
-	if (Physical.FileExists(*SteamAppIdFilename))
-	{
-		Physical.DeleteFile(*SteamAppIdFilename);
-	}
-}
-
-#endif // !UE_BUILD_SHIPPING && !UE_BUILD_SHIPPING_WITH_EDITOR
-
-/**
- * Configure various dev options before initializing Steam
+ * Get relaunch settings from OnlineSubsystemSteam configuration
  *
  * @param RequireRelaunch enforce the Steam client running precondition
  * @param RelaunchAppId appid to launch when the Steam client is loaded
  *
  * @return if this sequence completed without any serious errors
  */
-bool ConfigureSteamInitDevOptions(bool& RequireRelaunch, int32& RelaunchAppId)
+bool GetRelaunchSettings(bool& RequireRelaunch, int32& RelaunchAppId)
 {
 #if !UE_BUILD_SHIPPING && !UE_BUILD_SHIPPING_WITH_EDITOR
-	// Write out the steam_appid.txt file before launching
+	// Get SteamDevAppId and set it as RelaunchAppId
 	if (!GConfig->GetInt(TEXT("OnlineSubsystemSteam"), TEXT("SteamDevAppId"), RelaunchAppId, GEngineIni))
 	{
 		UE_LOG_ONLINE(Warning, TEXT("Missing SteamDevAppId key in OnlineSubsystemSteam of DefaultEngine.ini"));
 		return false;
-	}
-	else
-	{
-		if (!WriteSteamAppIdToDisk(RelaunchAppId))
-		{
-			UE_LOG_ONLINE(Warning, TEXT("Could not create/update the steam_appid.txt file! Make sure the directory is writable and there isn't another instance using this file"));
-			return false;
-		}
 	}
 
 	// Should the game force a relaunch in Steam if the client isn't already loaded
@@ -251,6 +186,7 @@ IOnlineLeaderboardsPtr FOnlineSubsystemSteam::GetLeaderboardsInterface() const
 
 IOnlineVoicePtr FOnlineSubsystemSteam::GetVoiceInterface() const
 {
+#if WITH_ENGINE
 	if (VoiceInterface.IsValid() && !bVoiceInterfaceInitialized)
 	{
 		if (!VoiceInterface->Init())
@@ -260,6 +196,7 @@ IOnlineVoicePtr FOnlineSubsystemSteam::GetVoiceInterface() const
 
 		bVoiceInterfaceInitialized = true;
 	}
+#endif //WITH_ENGINE
 
 	return VoiceInterface;
 }
@@ -380,10 +317,12 @@ bool FOnlineSubsystemSteam::Tick(float DeltaTime)
 		SessionInterface->Tick(DeltaTime);
 	}
 
+#if WITH_ENGINE
 	if (VoiceInterface.IsValid() && bVoiceInterfaceInitialized)
 	{
 		VoiceInterface->Tick(DeltaTime);
 	}
+#endif //WITH_ENGINE
 
 	if (AuthInterface.IsValid())
 	{
@@ -398,7 +337,7 @@ bool FOnlineSubsystemSteam::Init()
 	bool bRelaunchInSteam = false;
 	int RelaunchAppId = 0;
 
-	if (!ConfigureSteamInitDevOptions(bRelaunchInSteam, RelaunchAppId))
+	if (!GetRelaunchSettings(bRelaunchInSteam, RelaunchAppId))
 	{
 		UE_LOG_ONLINE(Warning, TEXT("Could not set up the steam environment! Falling back to another OSS."));
 		return false;
@@ -419,14 +358,6 @@ bool FOnlineSubsystemSteam::Init()
 
 	if (bClientInitSuccess && bServerInitSuccess)
 	{
-		TSharedPtr<IPlugin> SocketsPlugin = IPluginManager::Get().FindPlugin(TEXT("SteamSockets"));
-		if (!SocketsPlugin.IsValid() || (SocketsPlugin.IsValid() && !SocketsPlugin->IsEnabled()))
-		{
-			UE_LOG_ONLINE(Log, TEXT("Initializing SteamNetworking Layer"));
-			CreateSteamSocketSubsystem();
-			bUsingSteamNetworking = true;
-		}
-
 		// Create the online async task thread
 		OnlineAsyncTaskThreadRunnable = new FOnlineAsyncTaskManagerSteam(this);
 		check(OnlineAsyncTaskThreadRunnable);		
@@ -450,7 +381,9 @@ bool FOnlineSubsystemSteam::Init()
 			UserCloudInterface = MakeShareable(new FOnlineUserCloudSteam(this));
 			SharedCloudInterface = MakeShareable(new FOnlineSharedCloudSteam(this));
 			LeaderboardsInterface = MakeShareable(new FOnlineLeaderboardsSteam(this));
+#if WITH_ENGINE
 			VoiceInterface = MakeShareable(new FOnlineVoiceSteam(this));
+#endif //WITH_ENGINE
 			ExternalUIInterface = MakeShareable(new FOnlineExternalUISteam(this));
 			AchievementsInterface = MakeShareable(new FOnlineAchievementsSteam(this));
 			EncryptedAppTicketInterface = MakeShareable(new FOnlineEncryptedAppTicketSteam(this));
@@ -462,8 +395,10 @@ bool FOnlineSubsystemSteam::Init()
 		}
 		else
 		{
+#if WITH_ENGINE
 			// Need a voice interface here to serialize packets but NOT add to VoiceData.RemotePackets
 			VoiceInterface = MakeShareable(new FOnlineVoiceSteam(this));
+#endif //WITH_ENGINE
 		}
 	}
 	else
@@ -498,9 +433,11 @@ bool FOnlineSubsystemSteam::Shutdown()
 		OnlineAsyncTaskThreadRunnable = nullptr;
 	}
 
+#if WITH_ENGINE
 	if (VoiceInterface.IsValid() && bVoiceInterfaceInitialized) {
 		VoiceInterface->Shutdown();
 	}
+#endif //WITH_ENGINE
 
 #define DESTRUCT_INTERFACE(Interface) \
 	if (Interface.IsValid()) \
@@ -531,16 +468,7 @@ bool FOnlineSubsystemSteam::Shutdown()
 
 	ClearUserCloudFiles();
 
-	if (bUsingSteamNetworking)
-	{
-		DestroySteamSocketSubsystem();
-	}
-
 	ShutdownSteamworks();
-
-#if !UE_BUILD_SHIPPING && !UE_BUILD_SHIPPING_WITH_EDITOR
-	DeleteSteamAppIdFromDisk();
-#endif // !UE_BUILD_SHIPPING && !UE_BUILD_SHIPPING_WITH_EDITOR
 
 	return true;
 }

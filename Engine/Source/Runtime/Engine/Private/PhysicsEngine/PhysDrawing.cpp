@@ -4,7 +4,7 @@
 #include "RenderUtils.h"
 #include "Engine/Engine.h"
 #include "Math/RotationMatrix.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "SceneView.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "DynamicMeshBuilder.h"
@@ -18,10 +18,12 @@
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "PhysicsEngine/SkeletalBodySetup.h"
 #include "PhysicsEngine/SkinnedLevelSetElem.h"
+#include "PhysicsEngine/SkinnedTriangleMeshElem.h"
 #include "PhysicsEngine/TaperedCapsuleElem.h"
 #include "ReferenceSkeleton.h"
 #include "StaticMeshResources.h"
 #include "Chaos/Levelset.h"
+#include "Chaos/SkinnedTriangleMesh.h"
 #include "Chaos/UniformGrid.h"
 #include "Chaos/WeightedLatticeImplicitObject.h"
 #include "Chaos/PBDJointConstraintUtilities.h"
@@ -424,8 +426,10 @@ void FKSphylElem::DrawElemSolid(FPrimitiveDrawInterface* PDI, const FTransform& 
 // FKTaperedCapsuleElem
 /////////////////////////////////////////////////////////////////////////////////////
 
-void FKTaperedCapsuleElem::DrawTaperedCapsuleSides(FPrimitiveDrawInterface* PDI, const FTransform& ElemTM, const FVector& InCenter0, const FVector& InCenter1, float InRadius0, float InRadius1, const FColor& Color)
+void FKTaperedCapsuleElem::DrawTaperedCapsuleSides(FPrimitiveDrawInterface* PDI, const FTransform& ElemTM, const FVector& InCenter0, const FVector& InCenter1, float InRadius0, float InRadius1, const FColor& Color, bool bInSplitTaperedCylinder)
 {
+	const FColor HalfTaperedColor = bInSplitTaperedCylinder ? (FLinearColor(Color) * .2f).ToFColor(true) : Color;
+
 	// Draws just the sides of a tapered capsule specified by provided Spheres that can have different radii.  Does not draw the spheres, just the sleeve.
 	// Extent geometry endpoints not necessarily coplanar with sphere origins (uses hull horizon)
 	// Otherwise uses the great-circle cap assumption.
@@ -440,22 +444,34 @@ void FKTaperedCapsuleElem::DrawTaperedCapsuleSides(FPrimitiveDrawInterface* PDI,
 	FQuat CapsuleOrientation = ElemTM.GetRotation();
 	float OffsetZ = (InRadius1 - InRadius0) / Distance;
 	float ScaleXY = FMath::Sqrt(1.0f - FMath::Square(OffsetZ));
-	FVector StartVertex = CapsuleOrientation.RotateVector(FVector(ScaleXY, 0, OffsetZ));
+
+	FVector StartVertex = CapsuleOrientation.RotateVector(FVector(0, ScaleXY, OffsetZ));
 	FVector VertexPrevious = StartVertex;
-	for(float Angle = AngleIncrementCircle; Angle <= 360.0f; Angle += AngleIncrementCircle)  // iterate over unit circle about capsule's major axis (which is orientation.AxisZ)
+	for(float Angle = AngleIncrementCircle; Angle <= 180.0f; Angle += AngleIncrementCircle)  // iterate over unit circle about capsule's major axis (which is orientation.AxisZ)
 	{
-		FVector VertexCurrent = CapsuleOrientation.RotateVector(FVector(FMath::Cos(FMath::DegreesToRadians(Angle))*ScaleXY, FMath::Sin(FMath::DegreesToRadians(Angle))*ScaleXY, OffsetZ));
-		PDI->DrawLine(InCenter0 + VertexPrevious * InRadius0, InCenter0 + VertexCurrent * InRadius0, Color, SDPG_World);  // cap-circle segment on sphere S0
-		PDI->DrawLine(InCenter1 + VertexPrevious * InRadius1, InCenter1 + VertexCurrent * InRadius1, Color, SDPG_World);  // cap-circle segment on sphere S1
+		FVector VertexCurrent = CapsuleOrientation.RotateVector(FVector(FMath::Sin(FMath::DegreesToRadians(Angle)) * ScaleXY, FMath::Cos(FMath::DegreesToRadians(Angle))*ScaleXY, OffsetZ));
+		PDI->DrawTranslucentLine(InCenter0 + VertexPrevious * InRadius0, InCenter0 + VertexCurrent * InRadius0, Color, SDPG_World);  // cap-circle segment on sphere S0
+		PDI->DrawTranslucentLine(InCenter1 + VertexPrevious * InRadius1, InCenter1 + VertexCurrent * InRadius1, Color, SDPG_World);  // cap-circle segment on sphere S1
 		VertexPrevious = VertexCurrent;
 	}
 
-	VertexPrevious = StartVertex;
-	for(float Angle = AngleIncrementSides; Angle <= 360.0f; Angle += AngleIncrementSides)  // iterate over unit circle about capsule's major axis (which is orientation.AxisZ)
+	for (float Angle = 180.f + AngleIncrementCircle; Angle <= 360.0f; Angle += AngleIncrementCircle)  // iterate over unit circle about capsule's major axis (which is orientation.AxisZ)
 	{
-		FVector VertexCurrent = CapsuleOrientation.RotateVector(FVector(FMath::Cos(FMath::DegreesToRadians(Angle))*ScaleXY, FMath::Sin(FMath::DegreesToRadians(Angle))*ScaleXY, OffsetZ));
-		PDI->DrawLine(InCenter0 + VertexCurrent  * InRadius0, InCenter1 + VertexCurrent * InRadius1, Color, SDPG_World);  // capsule side segment between spheres
+		FVector VertexCurrent = CapsuleOrientation.RotateVector(FVector(FMath::Sin(FMath::DegreesToRadians(Angle)) * ScaleXY, FMath::Cos(FMath::DegreesToRadians(Angle)) * ScaleXY, OffsetZ));
+		PDI->DrawTranslucentLine(InCenter0 + VertexPrevious * InRadius0, InCenter0 + VertexCurrent * InRadius0, HalfTaperedColor, SDPG_World);  // cap-circle segment on sphere S0
+		PDI->DrawTranslucentLine(InCenter1 + VertexPrevious * InRadius1, InCenter1 + VertexCurrent * InRadius1, HalfTaperedColor, SDPG_World);  // cap-circle segment on sphere S1
 		VertexPrevious = VertexCurrent;
+	}
+
+	for (float Angle = 0; Angle <= 180.f; Angle += AngleIncrementSides)  // iterate over unit circle about capsule's major axis (which is orientation.AxisZ)
+	{
+		FVector VertexCurrent = CapsuleOrientation.RotateVector(FVector(FMath::Sin(FMath::DegreesToRadians(Angle)) * ScaleXY, FMath::Cos(FMath::DegreesToRadians(Angle)) * ScaleXY, OffsetZ));
+		PDI->DrawTranslucentLine(InCenter0 + VertexCurrent * InRadius0, InCenter1 + VertexCurrent * InRadius1, Color, SDPG_World);  // capsule side segment between spheres
+	}
+	for(float Angle = 180.f + AngleIncrementSides; Angle < 360.0f; Angle += AngleIncrementSides)  // iterate over unit circle about capsule's major axis (which is orientation.AxisZ)
+	{
+		FVector VertexCurrent = CapsuleOrientation.RotateVector(FVector(FMath::Sin(FMath::DegreesToRadians(Angle)) * ScaleXY, FMath::Cos(FMath::DegreesToRadians(Angle)) * ScaleXY, OffsetZ));
+		PDI->DrawTranslucentLine(InCenter0 + VertexCurrent  * InRadius0, InCenter1 + VertexCurrent * InRadius1, HalfTaperedColor, SDPG_World);  // capsule side segment between spheres
 	}
 }
 
@@ -471,6 +487,7 @@ void FKTaperedCapsuleElem::DrawElemSolid(class FPrimitiveDrawInterface* PDI, con
 
 void FKTaperedCapsuleElem::DrawElemWire(class FPrimitiveDrawInterface* PDI, const FTransform& ElemTM, const FVector& Scale3D, const FColor Color) const
 {
+	const FColor HalfTaperedColor = bOneSidedCollision ? ( FLinearColor(Color) * .2f).ToFColor(true) : Color;
 	const FVector Origin = ElemTM.GetLocation();
 	const FVector XAxis = ElemTM.GetScaledAxis(EAxis::X);
 	const FVector YAxis = ElemTM.GetScaledAxis(EAxis::Y);
@@ -492,14 +509,20 @@ void FKTaperedCapsuleElem::DrawElemWire(class FPrimitiveDrawInterface* PDI, cons
 		// Degenerate or one end encompasses the other - draw a sphere
 		if(ScaledRadius0 > ScaledRadius1)
 		{
-			DrawCircle(PDI, TopEnd, XAxis, YAxis, Color, ScaledRadius0, DrawCollisionSides, SDPG_World);
-			DrawCircle(PDI, TopEnd, XAxis, ZAxis, Color, ScaledRadius0, DrawCollisionSides, SDPG_World);
+			DrawArc(PDI, TopEnd, XAxis, YAxis, -90.f, 90.f, ScaledRadius0, DrawCollisionSides, Color, SDPG_World);
+			DrawArc(PDI, TopEnd, XAxis, ZAxis, -90.f, 90.f, ScaledRadius0, DrawCollisionSides, Color, SDPG_World);
+
+			DrawArc(PDI, TopEnd, XAxis, YAxis, 90.f, 270.f, ScaledRadius0, DrawCollisionSides, HalfTaperedColor, SDPG_World);
+			DrawArc(PDI, TopEnd, XAxis, ZAxis, 90.f, 270.f, ScaledRadius0, DrawCollisionSides, HalfTaperedColor, SDPG_World);
 			DrawCircle(PDI, TopEnd, YAxis, ZAxis, Color, ScaledRadius0, DrawCollisionSides, SDPG_World);
 		}
 		else
 		{
-			DrawCircle(PDI, BottomEnd, XAxis, YAxis, Color, ScaledRadius1, DrawCollisionSides, SDPG_World);
-			DrawCircle(PDI, BottomEnd, XAxis, ZAxis, Color, ScaledRadius1, DrawCollisionSides, SDPG_World);
+			DrawArc(PDI, BottomEnd, XAxis, YAxis, -90.f, 90.f, ScaledRadius1, DrawCollisionSides, Color, SDPG_World);
+			DrawArc(PDI, BottomEnd, XAxis, ZAxis, -90.f, 90.f, ScaledRadius1, DrawCollisionSides, Color, SDPG_World);
+
+			DrawArc(PDI, BottomEnd, XAxis, YAxis, 90.f, 270.f, ScaledRadius1, DrawCollisionSides, HalfTaperedColor, SDPG_World);
+			DrawArc(PDI, BottomEnd, XAxis, ZAxis, 90.f, 270.f, ScaledRadius1, DrawCollisionSides, HalfTaperedColor, SDPG_World);
 			DrawCircle(PDI, BottomEnd, YAxis, ZAxis, Color, ScaledRadius1, DrawCollisionSides, SDPG_World);
 		}
 	}
@@ -507,11 +530,13 @@ void FKTaperedCapsuleElem::DrawElemWire(class FPrimitiveDrawInterface* PDI, cons
 	{
 		if(ScaledRadius0 > ScaledRadius1)
 		{
-			DrawCircle(PDI, TopEnd, XAxis, YAxis, Color, ScaledRadius0, DrawCollisionSides, SDPG_World);
+			DrawArc(PDI, TopEnd, XAxis, YAxis, -90.f, 90.f, ScaledRadius0, DrawCollisionSides, Color, SDPG_World);
+			DrawArc(PDI, TopEnd, XAxis, YAxis, 90.f, 270.f, ScaledRadius0, DrawCollisionSides, HalfTaperedColor, SDPG_World);
 		}
 		else
 		{
-			DrawCircle(PDI, BottomEnd, XAxis, YAxis, Color, ScaledRadius1, DrawCollisionSides, SDPG_World);
+			DrawArc(PDI, BottomEnd, XAxis, YAxis, -90.f, 90.f, ScaledRadius1, DrawCollisionSides, Color, SDPG_World);
+			DrawArc(PDI, BottomEnd, XAxis, YAxis, 90.f, 270.f, ScaledRadius1, DrawCollisionSides, HalfTaperedColor, SDPG_World);
 		}	
 
 		const FVector NegZAxis = -ZAxis;
@@ -519,15 +544,17 @@ void FKTaperedCapsuleElem::DrawElemWire(class FPrimitiveDrawInterface* PDI, cons
 		const float OffsetZ0 = ((ScaledRadius0 - ScaledRadius1) * ScaledRadius0) / Distance;
 		float TopLimit = 90.0f - FMath::RadiansToDegrees(FMath::Asin(OffsetZ0 / ScaledRadius0));
 		DrawArc(PDI, TopEnd, NegZAxis, YAxis, TopLimit, 360.0f-TopLimit, ScaledRadius0, DrawCollisionSides, Color, SDPG_World);
-		DrawArc(PDI, TopEnd, NegZAxis, XAxis, TopLimit, 360.0f-TopLimit, ScaledRadius0, DrawCollisionSides, Color, SDPG_World);
+		DrawArc(PDI, TopEnd, NegZAxis, XAxis, TopLimit, 180.f, ScaledRadius0, DrawCollisionSides, Color, SDPG_World);
+		DrawArc(PDI, TopEnd, NegZAxis, XAxis, 180.f,360.0f - TopLimit , ScaledRadius0, DrawCollisionSides, HalfTaperedColor, SDPG_World);
 
 		const float OffsetZ1 = ((ScaledRadius0 - ScaledRadius1) * ScaledRadius1) / Distance;
 		float BottomLimit =  180.0f - TopLimit;
  		DrawArc(PDI, BottomEnd, ZAxis, YAxis, BottomLimit, 360.0f-BottomLimit, ScaledRadius1, DrawCollisionSides, Color, SDPG_World);
- 		DrawArc(PDI, BottomEnd, ZAxis, XAxis, BottomLimit, 360.0f-BottomLimit, ScaledRadius1, DrawCollisionSides, Color, SDPG_World);
+		DrawArc(PDI, BottomEnd, ZAxis, XAxis, BottomLimit, 180.f, ScaledRadius1, DrawCollisionSides, Color, SDPG_World);
+		DrawArc(PDI, BottomEnd, ZAxis, XAxis, 180.f, 360.0f - BottomLimit, ScaledRadius1, DrawCollisionSides, HalfTaperedColor, SDPG_World);
 
 		// Draw connecty lines
-		DrawTaperedCapsuleSides(PDI, ElemTM, TopEnd, BottomEnd, ScaledRadius0, ScaledRadius1, Color);
+		DrawTaperedCapsuleSides(PDI, ElemTM, TopEnd, BottomEnd, ScaledRadius0, ScaledRadius1, Color, bOneSidedCollision);
 	}
 }
 
@@ -1035,6 +1062,138 @@ void FKSkinnedLevelSetElem::GetElemSolid(const FTransform& ElemTM, const FVector
 }
 
 /////////////////////////////////////////////////////////////////////////////////////
+// FKMLLevelSetElem
+/////////////////////////////////////////////////////////////////////////////////////
+
+void FKMLLevelSetElem::DrawElemWire(class FPrimitiveDrawInterface* PDI, const FTransform& ElemTM, float Scale, const FColor Color) const
+{
+	TArray<FBox> Boxes;
+
+	if (GridResolution().GetMax() < 30)	// Don't render individual cells if the resolution is too high
+	{
+		// Cells with negative Phi values
+		const double Threshold = UE_KINDA_SMALL_NUMBER;		// allow slightly greater than zero for visualization purposes
+		GetInteriorGridCells(Boxes, UE_KINDA_SMALL_NUMBER);
+	}
+	else
+	{
+		// Just render the bounding box of the grid itself
+		Boxes.Add(UntransformedAABB());
+	}
+
+	PDI->AddReserveLines(SDPG_World, Boxes.Num() * 12);
+	for (const FBox& Box : Boxes)
+	{
+		constexpr float Thickness = 0.f;
+		DrawWireBox(PDI, ElemTM.ToMatrixWithScale(), Box, Color, SDPG_World, Thickness);
+	}
+}
+
+void FKMLLevelSetElem::DrawElemSolid(class FPrimitiveDrawInterface* PDI, const FTransform& ElemTM, float Scale, const FMaterialRenderProxy* MaterialRenderProxy) const
+{
+	TArray<FVector3f> Vertices;
+	TArray<FIntVector> Tris;
+	GetZeroIsosurfaceGridCellFaces(Vertices, Tris);
+
+	FDynamicMeshBuilder MeshBuilder(PDI->View->GetFeatureLevel());
+	for (const FVector3f& V : Vertices)
+	{
+		MeshBuilder.AddVertex(FDynamicMeshVertex(V));
+	}
+	for (const FIntVector& T : Tris)
+	{
+		MeshBuilder.AddTriangle(T[0], T[1], T[2]);
+	}
+
+	MeshBuilder.Draw(PDI, ElemTM.ToMatrixWithScale(), MaterialRenderProxy, SDPG_World, 0.f);
+}
+
+void FKMLLevelSetElem::GetElemSolid(const FTransform& ElemTM, const FVector& Scale3D, const FMaterialRenderProxy* MaterialRenderProxy, int32 ViewIndex, class FMeshElementCollector& Collector) const
+{
+	TArray<FVector3f> Vertices;
+	TArray<FIntVector> Tris;
+	GetZeroIsosurfaceGridCellFaces(Vertices, Tris);
+
+	FDynamicMeshBuilder MeshBuilder(Collector.GetFeatureLevel());
+	for (const FVector3f& V : Vertices)
+	{
+		MeshBuilder.AddVertex(FDynamicMeshVertex(V));
+	}
+	for (const FIntVector& T : Tris)
+	{
+		MeshBuilder.AddTriangle(T[0], T[1], T[2]);
+	}
+
+	MeshBuilder.GetMesh(ElemTM.ToMatrixWithScale(), MaterialRenderProxy, SDPG_World, false, false, ViewIndex, Collector);
+}
+
+/////////////////////////////////////////////////////////////////////////////////////
+// FKSkinnedTriangleMesh
+/////////////////////////////////////////////////////////////////////////////////////
+void FKSkinnedTriangleMeshElem::DrawElemWire(class FPrimitiveDrawInterface* PDI, const FTransform& ElemTM, float Scale, const FColor Color) const
+{
+	if (SkinnedTriangleMesh.IsValid())
+	{
+		const TArray<Chaos::TVec3<int32>>& Elements = SkinnedTriangleMesh->GetTriangleMesh().GetElements();
+		const TConstArrayView<Chaos::Softs::FSolverVec3>& Positions = SkinnedTriangleMesh->GetLocalPositions();
+		PDI->AddReserveLines(SDPG_World, Elements.Num() * 3);
+		for (const Chaos::TVec3<int32>& Element : Elements)
+		{
+			const FVector P0 = ElemTM.TransformPosition(FVector(Positions[Element[0]]));
+			const FVector P1 = ElemTM.TransformPosition(FVector(Positions[Element[1]]));
+			const FVector P2 = ElemTM.TransformPosition(FVector(Positions[Element[2]]));
+			PDI->DrawLine(P0, P1, Color, SDPG_World);
+			PDI->DrawLine(P1, P2, Color, SDPG_World);
+			PDI->DrawLine(P2, P0, Color, SDPG_World);
+		}
+	}
+}
+
+void FKSkinnedTriangleMeshElem::DrawElemSolid(class FPrimitiveDrawInterface* PDI, const FTransform& ElemTM, const float Scale, const FMaterialRenderProxy* MaterialRenderProxy) const
+{
+	if (SkinnedTriangleMesh.IsValid())
+	{
+		const TArray<Chaos::TVec3<int32>>& Elements = SkinnedTriangleMesh->GetTriangleMesh().GetElements();
+		const TConstArrayView<Chaos::Softs::FSolverVec3>& Positions = SkinnedTriangleMesh->GetLocalPositions();
+
+		FDynamicMeshBuilder MeshBuilder(PDI->View->GetFeatureLevel());
+		for (const Chaos::Softs::FSolverVec3& Position : Positions)
+		{
+			MeshBuilder.AddVertex(FDynamicMeshVertex(FVector3f(Position)));
+		}
+		for (const Chaos::TVec3<int32>& Element : Elements)
+		{
+			MeshBuilder.AddTriangle(Element[0], Element[1], Element[2]);
+		}
+
+		MeshBuilder.Draw(PDI, ElemTM.ToMatrixWithScale(), MaterialRenderProxy, SDPG_World, 0.f);
+	}
+}
+
+
+
+void FKSkinnedTriangleMeshElem::GetElemSolid(const FTransform& ElemTM, const FVector& Scale3D, const FMaterialRenderProxy* MaterialRenderProxy, int32 ViewIndex, class FMeshElementCollector& Collector) const
+{
+	if (SkinnedTriangleMesh.IsValid())
+	{
+		const TArray<Chaos::TVec3<int32>>& Elements = SkinnedTriangleMesh->GetTriangleMesh().GetElements();
+		const TConstArrayView<Chaos::Softs::FSolverVec3>& Positions = SkinnedTriangleMesh->GetLocalPositions();
+
+		FDynamicMeshBuilder MeshBuilder(Collector.GetFeatureLevel());
+		for (const Chaos::Softs::FSolverVec3& Position : Positions)
+		{
+			MeshBuilder.AddVertex(FDynamicMeshVertex(FVector3f(Position)));
+		}
+		for (const Chaos::TVec3<int32>& Element : Elements)
+		{
+			MeshBuilder.AddTriangle(Element[0], Element[1], Element[2]);
+		}
+
+		MeshBuilder.GetMesh(ElemTM.ToMatrixWithScale(), MaterialRenderProxy, SDPG_World, false, false, ViewIndex, Collector);
+	}
+}
+
+/////////////////////////////////////////////////////////////////////////////////////
 // FKConvexGeomRenderInfo
 /////////////////////////////////////////////////////////////////////////////////////
 
@@ -1231,6 +1390,30 @@ void FKAggregateGeom::GetAggGeom(const FTransform& Transform, const FColor Color
 			SkinnedLevelSetElems[i].DrawElemWire(Collector.GetPDI(ViewIndex), Transform, 1.f, Color);
 		}
 	}
+
+	for (int32 i = 0; i < MLLevelSetElems.Num(); i++)
+	{
+		if (bDrawSolid)
+		{
+			MLLevelSetElems[i].GetElemSolid(Transform, Scale3D, MatInst, ViewIndex, Collector);
+		}
+		else
+		{
+			MLLevelSetElems[i].DrawElemWire(Collector.GetPDI(ViewIndex), Transform, 1.f, Color);
+		}
+	}
+
+	for (int32 i = 0; i < SkinnedTriangleMeshElems.Num(); i++)
+	{
+		if (bDrawSolid)
+		{
+			SkinnedTriangleMeshElems[i].GetElemSolid(Transform, Scale3D, MatInst, ViewIndex, Collector);
+		}
+		else
+		{
+			SkinnedTriangleMeshElems[i].DrawElemWire(Collector.GetPDI(ViewIndex), Transform, 1.f, Color);
+		}
+	}
 }
 
 /** Release the RenderInfo (if its there) and safely clean up any resources. Can be called from any thread. */
@@ -1305,7 +1488,7 @@ FTransform GetSkelBoneTransform(int32 BoneIndex, const TArray<FTransform>& Space
 	}
 }
 
-void UPhysicsAsset::GetCollisionMesh(int32 ViewIndex, FMeshElementCollector& Collector, const FReferenceSkeleton& RefSkeleton, const TArray<FTransform>& SpaceBases, const FTransform& LocalToWorld, const FVector& Scale3D)
+void UPhysicsAsset::GetCollisionMesh(int32 ViewIndex, FMeshElementCollector& Collector, const FReferenceSkeleton& RefSkeleton, const TArray<FTransform>& SpaceBases, const FTransform& LocalToWorld, const FVector& Scale3D) const
 {
 	for( int32 i=0; i<SkeletalBodySetups.Num(); i++)
 	{
@@ -1332,7 +1515,7 @@ void UPhysicsAsset::GetUsedMaterials(TArray<UMaterialInterface*>& Materials)
 	}
 }
 
-void UPhysicsAsset::DrawConstraints(int32 ViewIndex, FMeshElementCollector& Collector, const FReferenceSkeleton& RefSkeleton, const TArray<FTransform>& SpaceBases, const FTransform& LocalToWorld, float Scale)
+void UPhysicsAsset::DrawConstraints(int32 ViewIndex, FMeshElementCollector& Collector, const FReferenceSkeleton& RefSkeleton, const TArray<FTransform>& SpaceBases, const FTransform& LocalToWorld, float Scale) const
 {
 	for (int32 i = 0; i < ConstraintSetup.Num(); i++)
 	{

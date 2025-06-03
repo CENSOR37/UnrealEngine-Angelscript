@@ -3,12 +3,17 @@
 #include "MassProcessorDependencySolver.h"
 #include "MassProcessingTypes.h"
 #include "MassProcessor.h"
+#include "MassTypeManager.h"
 #include "Logging/MessageLog.h"
 #include "HAL/FileManager.h"
-#include "Misc/Paths.h"
 #include "Engine/World.h"
+#if WITH_MASSENTITY_DEBUG
+#include "Algo/Count.h"
+#endif // WITH_MASSENTITY_DEBUG
 
 #define LOCTEXT_NAMESPACE "Mass"
+
+DEFINE_LOG_CATEGORY_STATIC(LogMassDependencies, Warning, All);
 
 namespace UE::Mass::Private
 {
@@ -36,6 +41,91 @@ namespace UE::Mass::Private
 			}
 		}
 		return false;
+	}
+
+#if WITH_MASSENTITY_DEBUG
+	void LogCycle(TArray<FMassProcessorDependencySolver::FNode> AllNodes, TConstArrayView<int32> CycleIndices, TArray<uint32>& InOutReportedCycleHashes)
+	{
+		check(CycleIndices.Num());
+		// We extract unique indices involved in the cycle below.
+		// Note that we want to preserve the order since it will provide more meaningful debugging context.
+		// But we do find the "lowest node index" so that we can generate a deterministic
+		// hash representing the cycle, regardless of which node was being processed when the cycle was found.
+		// We use this information to not report the same cycle multiple times.
+
+		// Finding the cycle start (the first node that has been encountered more than once)
+		int32 CycleStartElementIndex = INDEX_NONE;
+		for (const int32 CycleNodeIndex : CycleIndices)
+		{
+			if (Algo::Count(CycleIndices, CycleNodeIndex) > 1)
+			{
+				CycleStartElementIndex = CycleIndices.Find(CycleNodeIndex);
+				break;
+			}
+		}
+
+		// Finding the cycle length by finding the other occurence of cycle-starting node
+		const int32 CycleLength = MakeArrayView(&CycleIndices[CycleStartElementIndex + 1], CycleIndices.Num() - CycleStartElementIndex - 1).Find(CycleIndices[CycleStartElementIndex]) + 1;
+		check(CycleLength > 0);
+
+		TConstArrayView<int32> CycleView = MakeArrayView(&CycleIndices[CycleStartElementIndex], CycleLength);
+		// Find the deterministic cycle start, only used for hash generation.
+		const int32* MinElementIndex = Algo::MinElement(CycleView);
+		check(MinElementIndex);
+		const int32 LowestCycleElementIndex = CycleView.Find(*MinElementIndex);
+
+		// Calculate cycle's hash
+		int32 ElementIndex = LowestCycleElementIndex;
+		uint32 CycleHash = static_cast<uint32>(CycleView[ElementIndex++]);
+		for (int32 CycleCounter = 1; CycleCounter < CycleView.Num(); ++CycleCounter)
+		{
+			ElementIndex %= CycleView.Num();
+			CycleHash = HashCombine(CycleHash, CycleView[ElementIndex++]);
+		}
+
+		if (InOutReportedCycleHashes.Find(CycleHash) == INDEX_NONE)
+		{
+			InOutReportedCycleHashes.Add(CycleHash);
+
+			UE_LOG(LogMassDependencies, Error, TEXT("Detected processing dependency cycle:"));
+
+			for (const int32 CycleNodeIndex : CycleView)
+			{
+				if (const UMassProcessor* Processor = AllNodes[CycleNodeIndex].Processor)
+				{
+					UE_LOG(LogMassDependencies, Warning, TEXT("\t%s, group: %s, before: %s, after %s")
+						, *Processor->GetName()
+						, *Processor->GetExecutionOrder().ExecuteInGroup.ToString()
+						, *NameViewToString(Processor->GetExecutionOrder().ExecuteBefore)
+						, *NameViewToString(Processor->GetExecutionOrder().ExecuteAfter));
+				}
+				else
+				{
+					// group
+					UE_LOG(LogMassDependencies, Warning, TEXT("\tGroup %s"), *AllNodes[CycleNodeIndex].Name.ToString());
+				}
+			}
+		}
+	}
+#endif // WITH_MASSENTITY_DEBUG
+
+	bool bProcessorExecutionPriorityEnabled = true;
+	bool bPickHigherPriorityNodesRegardlessOfRequirements = true;
+	namespace
+	{
+		FAutoConsoleVariableRef ConsoleVariables[] =
+		{
+			FAutoConsoleVariableRef(
+				TEXT("mass.dependencies.ProcessorExecutionPriorityEnabled"),
+				bProcessorExecutionPriorityEnabled,
+				TEXT("Controls whether UMassProcessor.ExecutionPriority value is being used during dependency calculations"),
+				ECVF_Default)
+			, FAutoConsoleVariableRef(
+				TEXT("mass.dependencies.PickHigherPriorityNodesRegardlessOfRequirements"),
+				bPickHigherPriorityNodesRegardlessOfRequirements,
+				TEXT("If enabled, will result in lower priority nodes not being picked, even if they could run without obstructing anything else"),
+				ECVF_Default)
+		};
 	}
 }
 
@@ -120,6 +210,10 @@ void FMassProcessorDependencySolver::FResourceUsage::HandleElementType(TMassExec
 {
 	using UE::Mass::Private::DoArchetypeContainersOverlap;
 
+	// when considering subsystem access we don't care about archetypes, so we cache the information whether
+	// we're dealing with subsystems and use that to potentially short-circuit the checks below.
+	constexpr bool bSubsystems = std::is_same_v<TBitSet, FMassExternalSubsystemBitSet>;
+
 	// for every bit set in TestedRequirements we do the following:
 	// 1. For every read-only requirement we make InOutNode depend on the currently stored Writer of this resource
 	//    - note that this operation is not destructive, meaning we don't destructively consume the data, since all 
@@ -144,7 +238,7 @@ void FMassProcessorDependencySolver::FResourceUsage::HandleElementType(TMassExec
 	{
 		for (int32 UserIndex : ElementAccess.Write.Access[*It].Users)
 		{
-			if (DoArchetypeContainersOverlap(AllNodesView[UserIndex].ValidArchetypes, InOutNode.ValidArchetypes))
+			if (bSubsystems || DoArchetypeContainersOverlap(AllNodesView[UserIndex].ValidArchetypes, InOutNode.ValidArchetypes))
 			{
 				InOutNode.OriginalDependencies.Add(UserIndex);
 			}
@@ -157,7 +251,7 @@ void FMassProcessorDependencySolver::FResourceUsage::HandleElementType(TMassExec
 		for (int32 i = ElementAccess.Read.Access[*It].Users.Num() - 1; i >= 0; --i)
 		{
 			const int32 UserIndex = ElementAccess.Read.Access[*It].Users[i];
-			if (DoArchetypeContainersOverlap(AllNodesView[UserIndex].ValidArchetypes, InOutNode.ValidArchetypes))
+			if (bSubsystems || DoArchetypeContainersOverlap(AllNodesView[UserIndex].ValidArchetypes, InOutNode.ValidArchetypes))
 			{	
 				InOutNode.OriginalDependencies.Add(UserIndex);
 				ElementAccess.Read.Access[*It].Users.RemoveAtSwap(i);
@@ -167,7 +261,7 @@ void FMassProcessorDependencySolver::FResourceUsage::HandleElementType(TMassExec
 		for (int32 i = ElementAccess.Write.Access[*It].Users.Num() - 1; i >= 0; --i)
 		{
 			const int32 UserIndex = ElementAccess.Write.Access[*It].Users[i];
-			if (DoArchetypeContainersOverlap(AllNodesView[UserIndex].ValidArchetypes, InOutNode.ValidArchetypes))
+			if (bSubsystems || DoArchetypeContainersOverlap(AllNodesView[UserIndex].ValidArchetypes, InOutNode.ValidArchetypes))
 			{
 				InOutNode.OriginalDependencies.Add(UserIndex);
 				ElementAccess.Write.Access[*It].Users.RemoveAtSwap(i);
@@ -257,12 +351,14 @@ void FMassProcessorDependencySolver::FResourceUsage::SubmitNode(const int32 Node
 //----------------------------------------------------------------------//
 //  FProcessorDependencySolver::FNode
 //----------------------------------------------------------------------//
-void FMassProcessorDependencySolver::FNode::IncreaseWaitingNodesCount(TArrayView<FMassProcessorDependencySolver::FNode> InAllNodes)
+bool FMassProcessorDependencySolver::FNode::IncreaseWaitingNodesCount(TArrayView<FMassProcessorDependencySolver::FNode> InAllNodes
+	, const int32 IterationsLimit, TArray<int32>& OutCycleIndices)
 {
 	// cycle-protection check. If true it means we have a cycle and the whole algorithm result will be unreliable 
-	if (TotalWaitingNodes >= FMath::Square(InAllNodes.Num()))
+	if (IterationsLimit < 0)
 	{
-		return;
+		OutCycleIndices.Add(NodeIndex);
+		return false;
 	}
 
 	++TotalWaitingNodes;
@@ -270,8 +366,40 @@ void FMassProcessorDependencySolver::FNode::IncreaseWaitingNodesCount(TArrayView
 	for (const int32 DependencyIndex : OriginalDependencies)
 	{
 		check(&InAllNodes[DependencyIndex] != this);
-		InAllNodes[DependencyIndex].IncreaseWaitingNodesCount(InAllNodes);
+		if (InAllNodes[DependencyIndex].IncreaseWaitingNodesCount(InAllNodes, IterationsLimit - 1, OutCycleIndices) == false)
+		{
+			OutCycleIndices.Add(NodeIndex);
+			return false;
+		}
 	}
+
+	return true;
+}
+
+bool FMassProcessorDependencySolver::FNode::IncreaseWaitingNodesCountAndPriority(TArrayView<FNode> InAllNodes, const int32 IterationsLimit
+	, TArray<int32>& OutCycleIndices, const int32 InChildPriority)
+{
+	// cycle-protection check. If true it means we have a cycle and the whole algorithm result will be unreliable 
+	if (IterationsLimit < 0)
+	{
+		OutCycleIndices.Add(NodeIndex);
+		return false;
+	}
+
+	++TotalWaitingNodes;
+	UpdateExecutionPriority(InChildPriority);
+
+	for (const int32 DependencyIndex : OriginalDependencies)
+	{
+		check(&InAllNodes[DependencyIndex] != this);
+		if (InAllNodes[DependencyIndex].IncreaseWaitingNodesCountAndPriority(InAllNodes, IterationsLimit - 1, OutCycleIndices, MaxExecutionPriority) == false)
+		{
+			OutCycleIndices.Add(NodeIndex);
+			return false;
+		}
+	}
+
+	return true;
 }
 //----------------------------------------------------------------------//
 //  FProcessorDependencySolver
@@ -286,6 +414,7 @@ bool FMassProcessorDependencySolver::PerformSolverStep(FResourceUsage& ResourceU
 	int32 AcceptedNodeIndex = INDEX_NONE;
 	int32 FallbackAcceptedNodeIndex = INDEX_NONE;
 
+	const int32 HighestPriority = AllNodes[InOutIndicesRemaining[0]].MaxExecutionPriority;
 	for (int32 i = 0; i < InOutIndicesRemaining.Num(); ++i)
 	{
 		const int32 NodeIndex = InOutIndicesRemaining[i];
@@ -303,6 +432,15 @@ bool FMassProcessorDependencySolver::PerformSolverStep(FResourceUsage& ResourceU
 				// we'll just pick this one up and go with it. 
 				FallbackAcceptedNodeIndex = NodeIndex;
 			}
+			else if (UE::Mass::Private::bPickHigherPriorityNodesRegardlessOfRequirements 
+				&& AllNodes[NodeIndex].MaxExecutionPriority < HighestPriority)
+			{
+				// subsequent nodes are of lower execution priority, we break now and will use FallbackAcceptedNodeIndex
+				check(FallbackAcceptedNodeIndex != INDEX_NONE);
+				checkf(UE::Mass::Private::bProcessorExecutionPriorityEnabled == true
+					, TEXT("We never expect to hit this case when execution priorities are disabled - all nodes should have the same priority."))
+				break;
+			}
 		}
 	}
 
@@ -317,7 +455,7 @@ bool FMassProcessorDependencySolver::PerformSolverStep(FResourceUsage& ResourceU
 		// But that can't last forever, at some point we'll end up in a situation where every node left waits for 
 		// something that has been submitted already. Then we just pick one of the waiting ones (the one indicated by 
 		// FallbackAcceptedNodeIndex), "run it" and proceed.
-		UE_CLOG(AcceptedNodeIndex == INDEX_NONE, LogMass, Verbose, TEXT("No dependency-free node can be picked, due to resource requirements. Picking %s as the next node.")
+		UE_CLOG(AcceptedNodeIndex == INDEX_NONE, LogMassDependencies, Verbose, TEXT("No dependency-free node can be picked, due to resource requirements. Picking %s as the next node.")
 			, *Node.Name.ToString());
 
 		ResourceUsage.SubmitNode(NodeIndex, Node);
@@ -374,12 +512,12 @@ int32 FMassProcessorDependencySolver::CreateNodes(UMassProcessor& Processor)
 	{
 		if (Processor.ShouldAllowMultipleInstances())
 		{
-			UE_LOG(LogMass, Warning, TEXT("%hs Processor %s, name %s, already registered. This processor class does suport duplicates, but individual instances need to have a unique name.")
+			UE_LOG(LogMassDependencies, Warning, TEXT("%hs Processor %s, name %s, already registered. This processor class does suport duplicates, but individual instances need to have a unique name.")
 				, __FUNCTION__, *Processor.GetFullName(), *ProcName.ToString());
 		}
 		else
 		{
-			UE_LOG(LogMass, Warning, TEXT("%hs Processor %s already registered. Duplicates are not supported by this processor class.")
+			UE_LOG(LogMassDependencies, Warning, TEXT("%hs Processor %s already registered. Duplicates are not supported by this processor class.")
 				, __FUNCTION__, *ProcName.ToString());
 		}
 		return *NodeIndexPtr;
@@ -431,7 +569,14 @@ int32 FMassProcessorDependencySolver::CreateNodes(UMassProcessor& Processor)
 	ProcessorNode.ExecuteAfter.Append(ExecutionOrder.ExecuteAfter);
 	ProcessorNode.ExecuteBefore.Append(ExecutionOrder.ExecuteBefore);
 	Processor.ExportRequirements(ProcessorNode.Requirements);
+	// we're clearing out information about the thread-safe subsystems since
+	// we don't need to consider them while tracking subsystem access for thread-safety purposes
+	ProcessorNode.Requirements.RequiredSubsystems.Write -= MultiThreadedSystemsBitSet;
+	ProcessorNode.Requirements.RequiredSubsystems.Read -= MultiThreadedSystemsBitSet;
 	ProcessorNode.Requirements.CountResourcesUsed();
+	ProcessorNode.MaxExecutionPriority = UE::Mass::Private::bProcessorExecutionPriorityEnabled
+		? Processor.GetExecutionPriority()
+		: 0;
 
 	if (ParentGroupNodeIndex > 0)
 	{
@@ -462,7 +607,7 @@ void FMassProcessorDependencySolver::BuildDependencies()
 				NodeIndexMap.Add(BeforeDependencyName, DependentNodeIndex);
 				AllNodes.Add({ BeforeDependencyName, nullptr, DependentNodeIndex });
 
-				UE_LOG(LogMass, Log, TEXT("Unable to find dependency \"%s\" declared by %s. Creating a dummy dependency node.")
+				UE_LOG(LogMassDependencies, Log, TEXT("Unable to find dependency \"%s\" declared by %s. Creating a dummy dependency node.")
 					, *BeforeDependencyName.ToString(), *AllNodes[NodeIndex].Name.ToString());
 			}
 			else
@@ -503,7 +648,7 @@ void FMassProcessorDependencySolver::BuildDependencies()
 				NodeIndexMap.Add(AfterDependencyName, PrerequisiteNodeIndex);
 				AllNodes.Add({ AfterDependencyName, nullptr, PrerequisiteNodeIndex });
 
-				UE_LOG(LogMass, Log, TEXT("Unable to find dependency \"%s\" declared by %s. Creating a dummy dependency node.")
+				UE_LOG(LogMassDependencies, Log, TEXT("Unable to find dependency \"%s\" declared by %s. Creating a dummy dependency node.")
 					, *AfterDependencyName.ToString(), *AllNodes[NodeIndex].Name.ToString());
 			}
 			else
@@ -561,7 +706,7 @@ void FMassProcessorDependencySolver::LogNode(const FNode& Node, int Indent)
 
 	if (Node.IsGroup())
 	{
-		UE_LOG(LogMass, Log, TEXT("%*s%s before:%s after:%s"), Indent, TEXT(""), *Node.Name.ToString()
+		UE_LOG(LogMassDependencies, Log, TEXT("%*s%s before:%s after:%s"), Indent, TEXT(""), *Node.Name.ToString()
 			, *NameViewToString(Node.ExecuteBefore)
 			, *NameViewToString(Node.ExecuteAfter));
 
@@ -573,401 +718,11 @@ void FMassProcessorDependencySolver::LogNode(const FNode& Node, int Indent)
 	else
 	{
 		CA_ASSUME(Node.Processor); // as implied by Node.IsGroup() == false
-		UE_LOG(LogMass, Log, TEXT("%*s%s before:%s after:%s"), Indent, TEXT(""), *Node.Name.ToString()
+		UE_LOG(LogMassDependencies, Log, TEXT("%*s%s before:%s after:%s"), Indent, TEXT(""), *Node.Name.ToString()
 			, *NameViewToString(Node.Processor->GetExecutionOrder().ExecuteBefore)
 			, *NameViewToString(Node.Processor->GetExecutionOrder().ExecuteAfter));
 	}
 }
-
-#if 0 // disabled the graph building for now, leaving the old code here for reference
-struct FDumpGraphDependencyUtils
-{
-	static void DumpGraphNode(FArchive& LogFile, const FProcessorDependencySolver::FNode& Node, int Indent, TSet<const FProcessorDependencySolver::FNode*>& AllNodes, const bool bRoot)
-	{
-		const FString NodeName = Node.Name.ToString();
-		if (!Node.Processor)
-		{
-			const FString ClusterNodeName = NodeName.Replace(TEXT("."), TEXT("_"));
-			const FString GraphNodeName = NodeName.Replace(TEXT("."), TEXT(" "));
-
-			int32 Index = -1;
-			Node.Name.ToString().FindLastChar(TEXT('.'), Index);
-			const FString GroupName = NodeName.Mid(Index+1);
-
-			LogFile.Logf(TEXT("%*ssubgraph cluster_%s"), Indent, TEXT(""), *ClusterNodeName);
-			LogFile.Logf(TEXT("%*s{"), Indent, TEXT(""));
-			LogFile.Logf(TEXT("%*slabel =\"%s\";"), Indent + 4, TEXT(""), *GroupName);
-			LogFile.Logf(TEXT("%*s\"%s Start\"%s;"), Indent + 4, TEXT(""), *GraphNodeName, bRoot ? TEXT("") : TEXT("[shape=point style=invis]"));
-			LogFile.Logf(TEXT("%*s\"%s End\"%s;"), Indent + 4, TEXT(""), *GraphNodeName, bRoot ? TEXT("") : TEXT("[shape=point style=invis]"));
-			for (const FProcessorDependencySolver::FNode& SubNode : Node.SubNodes)
-			{
-				DumpGraphNode(LogFile, SubNode, Indent + 4, AllNodes, false);
-			}
-			LogFile.Logf(TEXT("%*s}"), Indent, TEXT(""));
-		}
-		else
-		{
-			LogFile.Logf(TEXT("%*s\"%s\""), Indent, TEXT(""), *NodeName);
-			AllNodes.Add(&Node);
-		}
-	}
-
-	static const FProcessorDependencySolver::FNode* FindDepNodeInParents(const TArray<const FProcessorDependencySolver::FNode*>& Parents, FName DependencyName)
-	{
-		for (int32 i = Parents.Num() - 1; i >= 0; --i)
-		{
-			const FProcessorDependencySolver::FNode* CurNode = Parents[i];
-			int32 DependencyIndex = CurNode->FindNodeIndex(DependencyName);
-			while(DependencyIndex != INDEX_NONE)
-			{
-				if(CurNode->SubNodes[DependencyIndex].Name == DependencyName)
-				{
-					return &CurNode->SubNodes[DependencyIndex];
-				}
-				else
-				{
-					// Dig down the chain
-					CurNode = &CurNode->SubNodes[DependencyIndex];
-					DependencyIndex = CurNode->FindNodeIndex(DependencyName);
-				}
-			}
-		}
-		return nullptr;
-	};
-
-	static bool DoAllSubNodeHasDependency(const FProcessorDependencySolver::FNode& Node, const FName DependencyName, bool bBeforeDep)
-	{
-		bool bDepExistInAllSibling = true;
-		for (const FProcessorDependencySolver::FNode& SiblingSubNode : Node.SubNodes)
-		{
-			if (SiblingSubNode.Processor)
-			{
-				const TArray<FName>& ExecuteDep = bBeforeDep ? SiblingSubNode.Processor->GetExecutionOrder().ExecuteBefore : SiblingSubNode.Processor->GetExecutionOrder().ExecuteAfter;
-				if (ExecuteDep.Find(DependencyName) == INDEX_NONE)
-				{
-					bDepExistInAllSibling = false;
-					break;
-				}
-			}
-			else if (!DoAllSubNodeHasDependency(SiblingSubNode, DependencyName, bBeforeDep))
-			{
-				bDepExistInAllSibling = false;
-				break;
-			}
-		}
-		return bDepExistInAllSibling;
-	}
-
-	static bool DoesDependencyExistIndirectly(const TArray<const FProcessorDependencySolver::FNode*>& Parents, const FProcessorDependencySolver::FNode& Node, const FName DepNameToFind, bool bBeforeDep)
-	{
-		check(Node.Processor);
-		const TArray<FName>& ExecuteDep = bBeforeDep ? Node.Processor->GetExecutionOrder().ExecuteBefore : Node.Processor->GetExecutionOrder().ExecuteAfter;
-		for (const FName& DependencyName : ExecuteDep)
-		{
-			if (DependencyName == DepNameToFind)
-			{
-				continue;
-			}
-			if (const FProcessorDependencySolver::FNode* DepNode = FindDepNodeInParents(Parents, DependencyName))
-			{
-				if(DepNode->Processor)
-				{
-					const TArray<FName>& ExecuteDepDep = bBeforeDep ? DepNode->Processor->GetExecutionOrder().ExecuteBefore : DepNode->Processor->GetExecutionOrder().ExecuteAfter;
-					if(ExecuteDepDep.Find(DepNameToFind) != INDEX_NONE)
-					{
-						return true;
-					}
-				}
-				else if(DoAllSubNodeHasDependency(*DepNode, DepNameToFind, bBeforeDep))
-				{
-					return true;
-				}
-			}
-		}
-		return false;
-	}
-
-	static void RemoveAllProcessorFromSet(const FProcessorDependencySolver::FNode& DepNode, TSet<const FProcessorDependencySolver::FNode*>& Set)
-	{
-		if (DepNode.Processor)
-		{
-			Set.Remove(&DepNode);
-		}
-		else
-		{
-			for (const FProcessorDependencySolver::FNode& SubNode : DepNode.SubNodes)
-			{
-				RemoveAllProcessorFromSet(SubNode, Set);
-			}
-		}
-	}
-
-	static bool AreAllProcessorInSet(const FProcessorDependencySolver::FNode& DepNode, TSet<const FProcessorDependencySolver::FNode*>& Set)
-	{
-		if (DepNode.Processor)
-		{
-			if (!Set.Contains(&DepNode))
-			{
-				return false;
-			}
-		}
-		else
-		{
-			for (const FProcessorDependencySolver::FNode& SubNode : DepNode.SubNodes)
-			{
-				if (!AreAllProcessorInSet(SubNode, Set))
-				{
-					return false;
-				}
-			}
-		}
-		return true;
-	}
-
-	static void DumpGraphDependencies(FArchive& LogFile, const FProcessorDependencySolver::FNode& Node, TArray<const FProcessorDependencySolver::FNode*> Parents, TArray<const FProcessorDependencySolver::FNode*> CommonBeforeDep, TArray<const FProcessorDependencySolver::FNode*> CommonAfterDep, TSet<const FProcessorDependencySolver::FNode*>& DependsOnStart, TSet<const FProcessorDependencySolver::FNode*>& LinkToEnd)
-	{
-		const FString NodeName = Node.Name.ToString();
-		const FProcessorDependencySolver::FNode* ParentNode = Parents.Num() > 0 ? Parents.Last() : nullptr;
-		const FString ParentNodeName = ParentNode ? ParentNode->Name.ToString() : TEXT("");
-		const FString ParentGraphNodeName = ParentNodeName.Replace(TEXT("."), TEXT(" "));
-		const FString ParentClusterNodeName = ParentNodeName.Replace(TEXT("."), TEXT("_"));
-		if (Node.Processor)
-		{
-			for (const FName& DependencyName : Node.Processor->GetExecutionOrder().ExecuteBefore)
-			{
-				if (const FProcessorDependencySolver::FNode* DepNode = FindDepNodeInParents(Parents, DependencyName))
-				{
-					LinkToEnd.Remove(&Node);
-					RemoveAllProcessorFromSet(*DepNode, DependsOnStart);
-
-					if (CommonBeforeDep.Find(DepNode) != INDEX_NONE)
-					{
-						continue;
-					}
-					if (DoesDependencyExistIndirectly(Parents, Node, DependencyName, true))
-					{
-						continue;
-					}
-
-					const FString DepNodeName = DepNode->Name.ToString();
-					if (DepNode->Processor)
-					{
-						LogFile.Logf(TEXT("    \"%s\" -> \"%s\";"), *NodeName, *DepNodeName);
-					}
-					else
-					{
-						const FString DepClusterNodeName = DepNodeName.Replace(TEXT("."), TEXT("_"));
-						const FString DepGraphNodeName = DepNodeName.Replace(TEXT("."), TEXT(" "));
-						LogFile.Logf(TEXT("    \"%s\" -> \"%s Start\"[lhead=cluster_%s];"), *NodeName, *DepGraphNodeName, *DepClusterNodeName);
-					}
-
-				}
-			}
-			for (const FName& DependencyName : Node.Processor->GetExecutionOrder().ExecuteAfter)
-			{
-				if (const FProcessorDependencySolver::FNode* DepNode = FindDepNodeInParents(Parents, DependencyName))
-				{
-					DependsOnStart.Remove(&Node);
-					RemoveAllProcessorFromSet(*DepNode, LinkToEnd);
-
-					if (CommonAfterDep.Find(DepNode) != INDEX_NONE)
-					{
-						continue;
-					}
-					if (DoesDependencyExistIndirectly(Parents, Node, DependencyName, false))
-					{
-						continue;
-					}
-
-					const FString DepNodeName = DepNode->Name.ToString();
-					if (DepNode->Processor)
-					{
-						LogFile.Logf(TEXT("    \"%s\" -> \"%s\";"), *DepNodeName, *NodeName);
-					}
-					else
-					{
-						const FString DepClusterNodeName = DepNodeName.Replace(TEXT("."), TEXT("_"));
-						const FString DepGraphNodeName = DepNodeName.Replace(TEXT("."), TEXT(" "));
-						LogFile.Logf(TEXT("    \"%s End\" -> \"%s\"[ltail=cluster_%s];"), *DepGraphNodeName, *NodeName, *DepClusterNodeName);
-					}
-				}
-			}
-
-			// Layouting
-			LogFile.Logf(TEXT("    \"%s Start\" -> \"%s\" -> \"%s End\"[style=invis];"), *ParentGraphNodeName, *NodeName, *ParentGraphNodeName);
-		}
-		else if (ParentNode)
-		{
-
-			const FString ClusterNodeName = NodeName.Replace(TEXT("."), TEXT("_"));
-			const FString GraphNodeName = NodeName.Replace(TEXT("."), TEXT(" "));
-
-			// Find common dependency through out all sub nodes
- 			TSet<FName> BeforeDepOuputed;
- 			TSet<FName> AfterDepOutputed;
-			for (const FProcessorDependencySolver::FNode& SubNode : Node.SubNodes)
-			{
-				if(SubNode.Processor)
-				{
-					for (const FName& DependencyName : SubNode.Processor->GetExecutionOrder().ExecuteBefore)
-					{
-						if (const FProcessorDependencySolver::FNode* DepNode = FindDepNodeInParents(Parents, DependencyName))
-						{
-							if (DoAllSubNodeHasDependency(Node, DependencyName, true /*bBeforeDep*/))
-							{
-								CommonBeforeDep.Add(DepNode);
-
-								if (!DoesDependencyExistIndirectly(Parents, SubNode, DependencyName, true))
-								{
-									if (BeforeDepOuputed.Contains(DependencyName))
-									{
-										continue;
-									}
-									BeforeDepOuputed.Add(DependencyName);
-
-									const FString DepNodeName = DepNode->Name.ToString();
-									if (DepNode->Processor)
-									{
-										LogFile.Logf(TEXT("    \"%s End\" -> \"%s\"[ltail=cluster_%s];"), *GraphNodeName, *DepNodeName, *ClusterNodeName);
-									}
-									else
-									{
-										const FString DepClusterNodeName = DepNodeName.Replace(TEXT("."), TEXT("_"));
-										const FString DepGraphNodeName = DepNodeName.Replace(TEXT("."), TEXT(" "));
-										LogFile.Logf(TEXT("    \"%s End\" -> \"%s Start\"[ltail=cluster_%s, lhead=cluster_%s];"), *GraphNodeName, *DepGraphNodeName, *ClusterNodeName, *DepClusterNodeName);
-									}
-								}
-							}
-						}
-					}
-
-					for (const FName& DependencyName : SubNode.Processor->GetExecutionOrder().ExecuteAfter)
-					{
-						if (const FProcessorDependencySolver::FNode* DepNode = FindDepNodeInParents(Parents, DependencyName))
-						{
-							if (DoAllSubNodeHasDependency(Node, DependencyName, false /*bBeforeDep*/))
-							{
-								CommonAfterDep.Add(DepNode);
-
-								if (!DoesDependencyExistIndirectly(Parents, SubNode, DependencyName, false))
-								{
-									if (AfterDepOutputed.Contains(DependencyName))
-									{
-										continue;
-									}
-									AfterDepOutputed.Add(DependencyName);
-
-									const FString DepNodeName = DepNode->Name.ToString();
-									if (DepNode->Processor)
-									{
-										LogFile.Logf(TEXT("    \"%s\" -> \"%s Start\"[lhead=cluster_%s];"), *DepNodeName, *GraphNodeName, *ClusterNodeName);
-									}
-									else
-									{
-										const FString DepClusterNodeName = DepNodeName.Replace(TEXT("."), TEXT("_"));
-										const FString DepGraphNodeName = DepNodeName.Replace(TEXT("."), TEXT(" "));
-										LogFile.Logf(TEXT("    \"%s End\" -> \"%s Start\"[ltail=cluster_%s, lhead=cluster_%s];"), *DepGraphNodeName,*GraphNodeName, *DepClusterNodeName, *ClusterNodeName);
-									}
-								}
-							}
-						}
-					}
-				}
-			}
-
- 			// Layouting
-			LogFile.Logf(TEXT("    \"%s Start\" -> \"%s Start\" -> \"%s End\" -> \"%s End\"[style=invis];"), *ParentGraphNodeName, *GraphNodeName, *GraphNodeName, *ParentGraphNodeName);
-		}
-
-		Parents.Push(&Node);
-		for (const FProcessorDependencySolver::FNode& SubNode : Node.SubNodes)
-		{
-			DumpGraphDependencies(LogFile, SubNode, Parents, CommonBeforeDep, CommonAfterDep, DependsOnStart, LinkToEnd);
-		}
-	}
-
-	static void PromoteStartAndEndDependency(FArchive& LogFile, const FString& GraphName, const FProcessorDependencySolver::FNode& Node, TSet<const FProcessorDependencySolver::FNode*>& DependsOnStart, TSet<const FProcessorDependencySolver::FNode*>& LinkToEnd)
-	{
-		if (Node.Processor)
-		{
-			return;
-		}
-
-		bool bAllDependsOnStart = true;
-		bool bAllLinkedToEnd = true;
-		for (const FProcessorDependencySolver::FNode& SubNode : Node.SubNodes)
-		{
-			if (!AreAllProcessorInSet(SubNode, DependsOnStart))
-			{
-				bAllDependsOnStart = false;
-			}
-
-			if (!AreAllProcessorInSet(SubNode, LinkToEnd))
-			{
-				bAllLinkedToEnd = false;
-			}
-
-			if (!bAllDependsOnStart && !bAllLinkedToEnd)
-			{
-				break;
-			}
-		}
-
-		const FString NodeName = Node.Name.ToString();
-		const FString ClusterNodeName = NodeName.Replace(TEXT("."), TEXT("_"));
-		const FString GraphNodeName = NodeName.Replace(TEXT("."), TEXT(" "));
-		if (bAllDependsOnStart)
-		{
-			RemoveAllProcessorFromSet(Node, DependsOnStart);
-			LogFile.Logf(TEXT("    \"%s Start\" -> \"%s Start\"[lhead=cluster_%s, weight=0];"), *GraphName, *GraphNodeName, *ClusterNodeName);
-		}
-
-		if (bAllLinkedToEnd)
-		{
-			RemoveAllProcessorFromSet(Node, LinkToEnd);
-			LogFile.Logf(TEXT("    \"%s End\" -> \"%s End\"[ltail=cluster_%s, weight=0];"), *GraphNodeName, *GraphName, *ClusterNodeName);
-		}
-
-		if(!bAllDependsOnStart || !bAllLinkedToEnd)
-		{
-			for (const FProcessorDependencySolver::FNode& SubNode : Node.SubNodes)
-			{
-				PromoteStartAndEndDependency(LogFile, GraphName, SubNode, DependsOnStart, LinkToEnd);
-			}
-		}
-	}
-
-	static void DumpAllGraphDependencies(FArchive& LogFile, const FProcessorDependencySolver::FNode& GroupRootNode, const TSet<const FProcessorDependencySolver::FNode*>& AllNodes)
-	{
-		TSet<const FProcessorDependencySolver::FNode*> DependsOnStart = AllNodes;
-		TSet<const FProcessorDependencySolver::FNode*> LinkToEnd = AllNodes;
-		const FString GraphName = GroupRootNode.Name.ToString();
-		FDumpGraphDependencyUtils::DumpGraphDependencies(LogFile, GroupRootNode, TArray<const FProcessorDependencySolver::FNode*>(), TArray<const FProcessorDependencySolver::FNode*>(), TArray<const FProcessorDependencySolver::FNode*>(), DependsOnStart, LinkToEnd);
-		FDumpGraphDependencyUtils::PromoteStartAndEndDependency(LogFile, GraphName, GroupRootNode, DependsOnStart, LinkToEnd);
-		for (const FProcessorDependencySolver::FNode* Node : DependsOnStart)
-		{
-			LogFile.Logf(TEXT("    \"%s Start\" -> \"%s\"[weight=0];"), *GraphName, *Node->Name.ToString());
-		}
-		for (const FProcessorDependencySolver::FNode* Node : LinkToEnd)
-		{
-			LogFile.Logf(TEXT("    \"%s\" -> \"%s End\"[weight=0];"), *Node->Name.ToString(), *GraphName);
-		}
-	}
-};
-
-void FProcessorDependencySolver::DumpGraph(FArchive& LogFile) const
-{
-	TSet<const FNode*> AllNodes;
-	LogFile.Logf(TEXT("digraph MassProcessorGraph"));
-	LogFile.Logf(TEXT("{"));
-	LogFile.Logf(TEXT("    compound = true;"));
-	LogFile.Logf(TEXT("    newrank = true;"));
-	FDumpGraphDependencyUtils::DumpGraphNode(LogFile, GroupRootNode, 4/* Indent */, AllNodes, true/* bRoot */);
-	FDumpGraphDependencyUtils::DumpAllGraphDependencies(LogFile, GroupRootNode, AllNodes);
-	LogFile.Logf(TEXT("}"));
-}
-
-#endif // 0; disabled the graph building for now, leaving the old code here for reference
 
 void FMassProcessorDependencySolver::Solve(TArray<FMassProcessorOrderInfo>& OutResult)
 {
@@ -978,27 +733,75 @@ void FMassProcessorDependencySolver::Solve(TArray<FMassProcessorOrderInfo>& OutR
 		return;
 	}
 
+	// for more efficient cycle detection and breaking it will be useful to know how many
+	// nodes do not depend on anything - we can use this number as a limit for the longest dependency chain
+	int32 TotalDependingNodes = 0;
+
 	for (FNode& Node : AllNodes)
 	{
 		Node.TransientDependencies = Node.OriginalDependencies;
 		Node.TotalWaitingNodes = 0;
+		TotalDependingNodes += (Node.OriginalDependencies.Num() > 0) ? 1 : 0;
 	}
+
+	TArray<int32> CycleIndices;
+#if WITH_MASSENTITY_DEBUG
+	TArray<uint32> ReportedCycleHashes;
+#endif // WITH_MASSENTITY_DEBUG
 
 	TArray<int32> IndicesRemaining;
-	IndicesRemaining.Reserve(AllNodes.Num());
-	for (int32 i = 0; i < AllNodes.Num(); ++i)
+	// @todo code duplication in this if-else block is temporary, will be reduced to one or the other
+	// once the bProcessorExecutionPriorityEnabled feature is accepted or removed. 
+	if (UE::Mass::Private::bProcessorExecutionPriorityEnabled)
 	{
-		// skip all the group nodes, all group dependencies have already been converted to individual processor dependencies
-		if (AllNodes[i].IsGroup() == false)
+		IndicesRemaining.Reserve(AllNodes.Num());
+		for (int32 NodeIndex = 0; NodeIndex < AllNodes.Num(); ++NodeIndex)
 		{
-			IndicesRemaining.Add(i);
-			AllNodes[i].IncreaseWaitingNodesCount(AllNodes);
+			// skip all the group nodes, all group dependencies have already been converted to individual processor dependencies
+			if (AllNodes[NodeIndex].IsGroup() == false)
+			{
+				IndicesRemaining.Add(NodeIndex);
+				if (AllNodes[NodeIndex].IncreaseWaitingNodesCountAndPriority(AllNodes, TotalDependingNodes, CycleIndices) == false)
+				{
+#if WITH_MASSENTITY_DEBUG
+					// we have a cycle. Report it here
+					UE::Mass::Private::LogCycle(AllNodes, CycleIndices, ReportedCycleHashes);
+#endif // WITH_MASSENTITY_DEBUG
+					CycleIndices.Reset();
+				}
+			}
 		}
-	}
 
-	IndicesRemaining.Sort([this](const int32 IndexA, const int32 IndexB){
-		return AllNodes[IndexA].TotalWaitingNodes > AllNodes[IndexB].TotalWaitingNodes;
-	});
+		IndicesRemaining.Sort([this](const int32 IndexA, const int32 IndexB){
+			return AllNodes[IndexA].MaxExecutionPriority > AllNodes[IndexB].MaxExecutionPriority
+				|| (AllNodes[IndexA].MaxExecutionPriority == AllNodes[IndexB].MaxExecutionPriority
+					&& AllNodes[IndexA].TotalWaitingNodes > AllNodes[IndexB].TotalWaitingNodes);
+		});
+	}
+	else
+	{
+		IndicesRemaining.Reserve(AllNodes.Num());
+		for (int32 NodeIndex = 0; NodeIndex < AllNodes.Num(); ++NodeIndex)
+		{
+			// skip all the group nodes, all group dependencies have already been converted to individual processor dependencies
+			if (AllNodes[NodeIndex].IsGroup() == false)
+			{
+				IndicesRemaining.Add(NodeIndex);
+				if (AllNodes[NodeIndex].IncreaseWaitingNodesCount(AllNodes, TotalDependingNodes, CycleIndices) == false)
+				{
+#if WITH_MASSENTITY_DEBUG
+					// we have a cycle. Report it here
+					UE::Mass::Private::LogCycle(AllNodes, CycleIndices, ReportedCycleHashes);
+#endif // WITH_MASSENTITY_DEBUG
+					CycleIndices.Reset();
+				}
+			}
+		}
+
+		IndicesRemaining.Sort([this](const int32 IndexA, const int32 IndexB){
+			return AllNodes[IndexA].TotalWaitingNodes > AllNodes[IndexB].TotalWaitingNodes;
+		});
+	}
 
 	// this is where we'll be tracking what's being accessed by whom
 	FResourceUsage ResourceUsage(AllNodes);
@@ -1012,27 +815,7 @@ void FMassProcessorDependencySolver::Solve(TArray<FMassProcessorOrderInfo>& OutR
 
 		if (bStepSuccessful == false)
 		{
-			bAnyCyclesDetected = true;
-
-			UE_LOG(LogMass, Error, TEXT("Detected processing dependency cycle:"));
-			for (const int32 Index : IndicesRemaining)
-			{
-				UMassProcessor* Processor = AllNodes[Index].Processor;
-				if (Processor)
-				{
-					UE_LOG(LogMass, Warning, TEXT("\t%s, group: %s, before: %s, after %s")
-						, *Processor->GetName()
-						, *Processor->GetExecutionOrder().ExecuteInGroup.ToString()
-						, *NameViewToString(Processor->GetExecutionOrder().ExecuteBefore)
-						, *NameViewToString(Processor->GetExecutionOrder().ExecuteAfter));
-				}
-				else
-				{
-					// group
-					UE_LOG(LogMass, Warning, TEXT("\tGroup %s"), *AllNodes[Index].Name.ToString());
-				}
-			}
-			UE_LOG(LogMass, Warning, TEXT("Cutting the chain at an arbitrary location."));
+			UE_LOG(LogMassDependencies, Error, TEXT("Encountered processing dependency cycle - cutting the chain at an arbitrary location."));
 
 			// remove first dependency
 			// note that if we're in a cycle handling scenario every node does have some dependencies left
@@ -1078,9 +861,7 @@ void FMassProcessorDependencySolver::ResolveDependencies(TArray<FMassProcessorOr
 		DependencyGraphFileName = InOutOptionalResult->DependencyGraphFileName;
 	}
 
-	bAnyCyclesDetected = false;
-
-	UE_LOG(LogMass, Log, TEXT("Gathering dependencies data:"));
+	UE_LOG(LogMassDependencies, Log, TEXT("Gathering dependencies data:"));
 
 	AllNodes.Reset();
 	NodeIndexMap.Reset();
@@ -1101,12 +882,14 @@ void FMassProcessorDependencySolver::ResolveDependencies(TArray<FMassProcessorOr
 		EntityManager = MakeShareable(new FMassEntityManager());
 	}
 
+	GatherSubsystemInformation(EntityManager->GetTypeManager());
+
 	// gather the processors information first
 	for (UMassProcessor* Processor : Processors)
 	{
 		if (Processor == nullptr)
 		{
-			UE_LOG(LogMass, Warning, TEXT("%s nullptr found in Processors collection being processed"), ANSI_TO_TCHAR(__FUNCTION__));
+			UE_LOG(LogMassDependencies, Warning, TEXT("%s nullptr found in Processors collection being processed"), ANSI_TO_TCHAR(__FUNCTION__));
 			continue;
 		}
 
@@ -1120,7 +903,7 @@ void FMassProcessorDependencySolver::ResolveDependencies(TArray<FMassProcessorOr
 		}
 	}
 
-	UE_LOG(LogMass, Verbose, TEXT("Pruning processors..."));
+	UE_LOG(LogMassDependencies, Verbose, TEXT("Pruning processors..."));
 
 	int32 PrunedProcessorsCount = 0;
 	for (FNode& Node : AllNodes)
@@ -1129,18 +912,29 @@ void FMassProcessorDependencySolver::ResolveDependencies(TArray<FMassProcessorOr
 		{
 			CA_ASSUME(Node.Processor); // as implied by Node.IsGroup() == false
 
-			// for each processor-representing node we cache information on which archetypes among the once we've created 
-			// above (see the EntityManager.CreateArchetype call in the previous loop) match this processor. 
-			Node.Processor->GetArchetypesMatchingOwnedQueries(*EntityManager.Get(), Node.ValidArchetypes);
+			const bool bDoQueryBasedPruning = Node.Processor->ShouldAllowQueryBasedPruning(bGameRuntime);
+
+			// we gather archetypes for processors that have queries OR allow query-based pruning.
+			// The main point of this condition is to allow calling GetArchetypesMatchingOwnedQueries
+			// on pruning-supporting processors, while having no queries - that will emmit a warning
+			// that will let the user know their processor is misconfigured.
+			// We do collect archetype information for the processors that never get pruned because we're
+			// using this information for the dependency calculations, regardless of ShouldAllowQueryBasedPruning
+			if (bDoQueryBasedPruning || Node.Processor->GetOwnedQueriesNum())
+			{
+				// for each processor-representing node we cache information on which archetypes among the once we've created 
+				// above (see the EntityManager.CreateArchetype call in the previous loop) match this processor. 
+				Node.Processor->GetArchetypesMatchingOwnedQueries(*EntityManager.Get(), Node.ValidArchetypes);
+			}
 
 			// prune the archetype-less processors
-			if (Node.ValidArchetypes.Num() == 0 && Node.Processor->ShouldAllowQueryBasedPruning(bGameRuntime))
+			if (Node.ValidArchetypes.Num() == 0 && bDoQueryBasedPruning)
 			{
-				UE_LOG(LogMass, Verbose, TEXT("\t%s"), *Node.Processor->GetName());
+				UE_LOG(LogMassDependencies, Verbose, TEXT("\t%s"), *Node.Processor->GetName());
 
 				if (InOutOptionalResult)
 				{
-					InOutOptionalResult->PrunedProcessorClasses.Add(Node.Processor->GetClass());
+					InOutOptionalResult->PrunedProcessors.Add(Node.Processor);
 				}
 
 				// clearing out the processor will result in the rest of the algorithm to treat it as a group - we still 
@@ -1151,7 +945,7 @@ void FMassProcessorDependencySolver::ResolveDependencies(TArray<FMassProcessorOr
 		}
 	}
 
-	UE_LOG(LogMass, Verbose, TEXT("Number of processors pruned: %d"), PrunedProcessorsCount);
+	UE_LOG(LogMassDependencies, Verbose, TEXT("Number of processors pruned: %d"), PrunedProcessorsCount);
 
 	check(AllNodes.Num());
 	LogNode(AllNodes[0]);
@@ -1164,10 +958,10 @@ void FMassProcessorDependencySolver::ResolveDependencies(TArray<FMassProcessorOr
 
 	Solve(OutResult);
 
-	UE_LOG(LogMass, Verbose, TEXT("Dependency order:"));
+	UE_LOG(LogMassDependencies, Verbose, TEXT("Dependency order:"));
 	for (const FMassProcessorOrderInfo& Info : OutResult)
 	{
-		UE_LOG(LogMass, Verbose, TEXT("\t%s"), *Info.Name.ToString());
+		UE_LOG(LogMassDependencies, Verbose, TEXT("\t%s"), *Info.Name.ToString());
 	}
 
 	int32 MaxSequenceLength = 0;
@@ -1176,7 +970,7 @@ void FMassProcessorDependencySolver::ResolveDependencies(TArray<FMassProcessorOr
 		MaxSequenceLength = FMath::Max(MaxSequenceLength, Node.SequencePositionIndex);
 	}
 
-	UE_LOG(LogMass, Verbose, TEXT("Max sequence length: %d"), MaxSequenceLength);
+	UE_LOG(LogMassDependencies, Verbose, TEXT("Max sequence length: %d"), MaxSequenceLength);
 
 	if (InOutOptionalResult)
 	{
@@ -1187,24 +981,47 @@ void FMassProcessorDependencySolver::ResolveDependencies(TArray<FMassProcessorOr
 
 bool FMassProcessorDependencySolver::IsResultUpToDate(const FMassProcessorDependencySolver::FResult& InResult, TSharedPtr<FMassEntityManager> EntityManager)
 {
-	if (InResult.PrunedProcessorClasses.Num() == 0 || !EntityManager || InResult.ArchetypeDataVersion == EntityManager->GetArchetypeDataVersion())
+	if (InResult.PrunedProcessors.Num() == 0 
+		|| !EntityManager 
+		|| InResult.ArchetypeDataVersion == EntityManager->GetArchetypeDataVersion())
 	{
 		return true;
 	}
 
-	// this is inefficient right now since we're using CDOs and need to check all archetypes every time.
 	// Would be more efficient if we had a common place where all processors live, both active and inactive, so that we can utilize those. 
-	for (const TSubclassOf<UMassProcessor>& ProcessorClass : InResult.PrunedProcessorClasses)
+	for (UMassProcessor* PrunedProcessor : InResult.PrunedProcessors)
 	{
-		if (UMassProcessor* ProcessorCDO = ProcessorClass.GetDefaultObject())
+		if (PrunedProcessor && PrunedProcessor->DoesAnyArchetypeMatchOwnedQueries(*EntityManager.Get()))
 		{
-			if (ProcessorCDO->DoesAnyArchetypeMatchOwnedQueries(*EntityManager.Get()))
-			{
-				return false;
-			}
+			return false;
 		}
 	}
 	return true;
 }
 
-#undef LOCTEXT_NAMESPACE 
+void FMassProcessorDependencySolver::GatherSubsystemInformation(const UE::Mass::FTypeManager& TypeManager)
+{
+	using namespace UE::Mass;
+
+	if (TypeManager.IsEmpty())
+	{
+		return;
+	}
+
+	for (FTypeManager::FSubsystemTypeConstIterator SubsystemTypeIterator = TypeManager.MakeSubsystemIterator(); SubsystemTypeIterator; ++SubsystemTypeIterator)
+	{
+		if (const FTypeInfo* TypeInfo = TypeManager.GetTypeInfo(*SubsystemTypeIterator))
+		{
+			const FSubsystemTypeTraits* SubsystemTraits = TypeInfo->GetAsSystemTraits();
+			check(SubsystemTraits);
+			if (SubsystemTraits->bThreadSafeWrite)
+			{
+				const UClass* SubsystemClass = SubsystemTypeIterator->GetClass();
+				check(SubsystemClass);
+				MultiThreadedSystemsBitSet.Add(*SubsystemClass);
+			}
+		}
+	}
+}
+
+#undef LOCTEXT_NAMESPACE

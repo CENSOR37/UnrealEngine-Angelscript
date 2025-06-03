@@ -35,6 +35,18 @@
 #include "TextureFormatManager.h"
 #include "VT/VirtualTextureChunkDDCCache.h"
 #include "VT/VirtualTextureDataBuilder.h"
+#include "ProfilingDebugging/CookStats.h"
+
+#if ENABLE_COOK_STATS
+namespace TextureCookStats
+{
+	static FCookStats::FDDCResourceUsageStats TaskUsageStats;
+	static FCookStatsManager::FAutoRegisterCallback RegisterTaskCookStats([](FCookStatsManager::AddStatFuncRef AddStat)
+	{
+		TextureCookStats::TaskUsageStats.LogStats(AddStat, TEXT("Texture.Usage"), TEXT("Task"));
+	});
+}
+#endif
 
 static TAutoConsoleVariable<int32> CVarVTValidateCompressionOnLoad(
 	TEXT("r.VT.ValidateCompressionOnLoad"),
@@ -1002,10 +1014,16 @@ static void DDC1_BuildTexture(
 		FVirtualTextureDataBuilder Builder(*DerivedData->VTData, TexturePathName, Compressor, ImageWrapper);
 		if ( ! Builder.Build(TextureData, CompositeTextureData, &InBuildSettingsPerLayer[0], true) )
 		{
-			UE_LOG(LogTexture, Warning, TEXT("VT Build failed: %s"), *TexturePathName);
 			delete DerivedData->VTData;
 			DerivedData->VTData = nullptr;
 			bSucceeded = false;
+
+			if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+			{
+				return;
+			}
+
+			UE_LOG(LogTexture, Warning, TEXT("VT Build failed: %s"), *TexturePathName);
 			return;		
 		}
 
@@ -1096,6 +1114,11 @@ static void DDC1_BuildTexture(
 			ExtData,
 			nullptr); // OutMetadata
 			
+		if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+		{
+			return;
+		}
+
 		if ( bSucceeded )
 		{
 			// BuildTexture can free the source images passed to it
@@ -1159,6 +1182,11 @@ static void DDC1_BuildTexture(
 				} // end if need to detile here.
 			} // end if decoding for PC
 
+			if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+			{
+				return;
+			}
+
 			if (bSucceeded)
 			{
 				check(CompressedMips.Num());
@@ -1188,6 +1216,11 @@ static void DDC1_BuildTexture(
 			// will log below
 			check( DerivedData->Mips.Num() == 0 );
 			DerivedData->Mips.Empty();
+
+			if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+			{
+				return;
+			}
 
 			UE_LOG(LogTexture, Warning, TEXT("BuildTexture failed to build %s derived data for %s"), *InBuildSettingsPerLayer[0].TextureFormatName.GetPlainNameString(), *TexturePathName);
 		}
@@ -1311,7 +1344,6 @@ FTextureCacheDerivedDataWorker::FTextureCacheDerivedDataWorker(
 	DerivedData->Reset();
 	UTexture::GetPixelFormatEnum();
 		
-	const bool bAllowAsyncBuild = EnumHasAnyFlags(CacheFlags, ETextureCacheFlags::AllowAsyncBuild);
 	const bool bAllowAsyncLoading = EnumHasAnyFlags(CacheFlags, ETextureCacheFlags::AllowAsyncLoading);
 	const bool bForVirtualTextureStreamingBuild = EnumHasAnyFlags(CacheFlags, ETextureCacheFlags::ForVirtualTextureStreamingBuild);
 
@@ -1695,8 +1727,7 @@ static bool DDC1_LoadAndValidateTextureData(
 	UTexture& Texture,
 	FTextureSourceData& TextureData,
 	FTextureSourceData& CompositeTextureData,
-	IImageWrapperModule* ImageWrapper,
-	bool bAllowAsyncLoading
+	IImageWrapperModule* ImageWrapper
 )
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(Texture.DDC1_LoadAndValidateTextureData);
@@ -1791,7 +1822,7 @@ bool DDC1_BuildTiledClassicTexture(
 	if (bHasLinearDerivedData == false)
 	{
 		// Linear data didn't exist, need to build it.
-		bool bGotSourceTextureData = DDC1_LoadAndValidateTextureData(Texture, TextureData, CompositeTextureData, ImageWrapper, EnumHasAnyFlags(CacheFlags, ETextureCacheFlags::AllowAsyncLoading));
+		bool bGotSourceTextureData = DDC1_LoadAndValidateTextureData(Texture, TextureData, CompositeTextureData, ImageWrapper);
 		if (bGotSourceTextureData)
 		{
 			// We know we want all the mips for tiling, so force inline
@@ -1981,7 +2012,15 @@ void FTextureCacheDerivedDataWorker::DoWork()
 	using namespace UE;
 	using namespace UE::DerivedData;
 
+	if (CancellationToken.IsCanceled())
+	{
+		return;
+	}
+
+	UE::Tasks::FCancellationTokenScope CancellationScope(CancellationToken);
+
 	TRACE_CPUPROFILER_EVENT_SCOPE(FTextureCacheDerivedDataWorker::DoWork);
+	COOK_STAT(auto Timer = TextureCookStats::TaskUsageStats.TimeSyncWork());
 
 	const bool bAllowAsyncBuild = EnumHasAnyFlags(CacheFlags, ETextureCacheFlags::AllowAsyncBuild);
 	const bool bAllowAsyncLoading = EnumHasAnyFlags(CacheFlags, ETextureCacheFlags::AllowAsyncLoading);
@@ -1997,6 +2036,11 @@ void FTextureCacheDerivedDataWorker::DoWork()
 	if (bSucceeded)
 	{
 		bLoadedFromDDC = true;
+	}
+
+	if (CancellationToken.IsCanceled())
+	{
+		return;
 	}
 
 	if (BuildSettingsPerLayerFetchOrBuild[0].Tiler && !bForVirtualTextureStreamingBuild)
@@ -2017,8 +2061,13 @@ void FTextureCacheDerivedDataWorker::DoWork()
 
 	if (!bSucceeded && bAllowAsyncBuild)
 	{
-		if (DDC1_LoadAndValidateTextureData(Texture, TextureData, CompositeTextureData, ImageWrapper, bAllowAsyncLoading))
+		if (DDC1_LoadAndValidateTextureData(Texture, TextureData, CompositeTextureData, ImageWrapper))
 		{
+			if (CancellationToken.IsCanceled())
+			{
+				return;
+			}
+
 			for (int32 LayerIndex = 0; LayerIndex < BuildSettingsPerLayerFetchOrBuild.Num(); LayerIndex++)
 			{
 				if (LayerIndex < TextureData.LayerChannelMinMax.Num())
@@ -2045,6 +2094,11 @@ void FTextureCacheDerivedDataWorker::DoWork()
 				DDC1_BuildTexture(
 					Compressor, ImageWrapper, Texture, TexturePathName, CacheFlags, TextureData, CompositeTextureData, BuildSettingsPerLayerFetchOrBuild, FetchOrBuildMetadata, 
 					KeySuffix, bReplaceExistingDDC, RequiredMemoryEstimate, DerivedData, BytesCached, bSucceeded);
+			}
+
+			if (CancellationToken.IsCanceled())
+			{
+				return;
 			}
 
 			// TextureData may have been freed by Build, don't use it anymore
@@ -2097,6 +2151,11 @@ void FTextureCacheDerivedDataWorker::DoWork()
 		CompositeTextureData.ReleaseMemory();
 	}
 
+	if (CancellationToken.IsCanceled())
+	{
+		return;
+	}
+
 	if ( bSucceeded )
 	{
 		// Populate the VT DDC Cache now if we're asynchronously loading to avoid too many high prio/synchronous request on the render thread
@@ -2115,6 +2174,16 @@ void FTextureCacheDerivedDataWorker::Finalize()
 	//		in the editor and is missing for some reason.
 	// --	always with a lighting build, as the async light/shadowmap tasks will disallow async builds. 
 	// --	if the texture compiler cvar disallows async texture compilation  "Editor.AsyncTextureCompilation 0"
+
+	TRACE_CPUPROFILER_EVENT_SCOPE(FTextureCacheDerivedDataWorker::Finalize);
+
+	if (CancellationToken.IsCanceled())
+	{
+		return;
+	}
+
+	COOK_STAT(auto Timer = TextureCookStats::TaskUsageStats.TimeSyncWork());
+	COOK_STAT(Timer.TrackCyclesOnly());
 
 	if ( bTriedAndFailed )
 	{
@@ -2253,29 +2322,6 @@ static bool UnpackPlatformDataFromBuild(FTexturePlatformData& OutPlatformData, U
 	check(NumEncodedMips >= NumStreamingMips);
 
 	//
-	// Mips are split up:
-	//	Streaming mips are all stored independently under value FTexturePlatformData::MakeMipId(MipIndex);
-	//	Nonstreaming ("inlined") mips are stored in one buffer under value "MipTail". To disentangle the separate mips
-	//	we need their size. If EncodedTextureExtendedData is present, we have the ::MipSizesInBytes field. If that isn't
-	//	present, then we know it's nothing fancy and we can directly compute mip sizes.
-	//
-	TArray<uint64, TInlineAllocator<MAX_TEXTURE_MIP_COUNT>> MipSizesFromBuild;
-	if (EncodedTextureExtendedData.MipSizesInBytes.Num() == 0)
-	{
-		// Normal mip sizes - generate from texture description
-		MipSizesFromBuild.AddUninitialized(EncodedTextureDescription.NumMips);
-		for (int32 MipIndex = 0; MipIndex < EncodedTextureDescription.NumMips; MipIndex++)
-		{
-			MipSizesFromBuild[MipIndex] = EncodedTextureDescription.GetMipSizeInBytes(MipIndex);
-		}
-	}
-
-	// For the moment, we don't necessarily have the sizes from the extended data, in that case we must have them from the build.
-	TArray<uint64, TInlineAllocator<MAX_TEXTURE_MIP_COUNT>>& MipSizesInBytes = EncodedTextureExtendedData.MipSizesInBytes.Num() ? EncodedTextureExtendedData.MipSizesInBytes : MipSizesFromBuild;
-	check(MipSizesInBytes.Num() == NumEncodedMips);
-
-
-	//
 	//
 	// We have all the metadata we need, we can grab the data
 	//
@@ -2307,6 +2353,13 @@ static bool UnpackPlatformDataFromBuild(FTexturePlatformData& OutPlatformData, U
 
 
 
+	//
+	// Mips are split up:
+	//	Streaming mips are all stored independently under value FTexturePlatformData::MakeMipId(MipIndex);
+	//	Nonstreaming ("inlined") mips are stored in one buffer under value "MipTail". To disentangle the separate mips
+	//	we need their size.
+	//
+
 	uint64 CurrentMipTailOffset = 0;
 	for (int32 MipIndex = 0; MipIndex < EncodedTextureDescription.NumMips; MipIndex++)
 	{
@@ -2330,7 +2383,7 @@ static bool UnpackPlatformDataFromBuild(FTexturePlatformData& OutPlatformData, U
 			// coincidentally be the same. All mips past NumStreamingMips need to be copied into the bulk data
 			// and are always resident in memory with the texture.
 
-			uint64 MipSizeInBytes = MipSizesInBytes[MipIndex];
+			uint64 MipSizeInBytes = EncodedTextureExtendedData.MipSizesInBytes[MipIndex];
 			FMemoryView MipView = MipTailData.GetView().Mid(CurrentMipTailOffset, MipSizeInBytes);
 			CurrentMipTailOffset += MipSizeInBytes;
 

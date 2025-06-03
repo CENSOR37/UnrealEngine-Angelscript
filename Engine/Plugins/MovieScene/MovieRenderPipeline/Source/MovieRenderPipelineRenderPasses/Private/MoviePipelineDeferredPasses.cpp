@@ -87,8 +87,11 @@ void UMoviePipelineDeferredPassBase::PostLoad()
 
 FIntPoint UMoviePipelineDeferredPassBase::GetEffectiveOutputResolutionForCamera(const int32 InCameraIndex) const
 {
-	// Add here the the output resolution for each camera. Now only one size is implemented, obtained from the settings.
+	return GetOverscannedResolutionForCamera(InCameraIndex);
+}
 
+FIntPoint UMoviePipelineDeferredPassBase::GetOverscannedResolutionForCamera(const int32 InCameraIndex) const
+{
 	UMoviePipelinePrimaryConfig* PrimaryConfig = GetPipeline()->GetPipelinePrimaryConfig();
 	UMoviePipelineExecutorShot* CurrentShot = GetPipeline()->GetActiveShotList()[GetPipeline()->GetCurrentShotIndex()];
 
@@ -100,7 +103,7 @@ FIntPoint UMoviePipelineDeferredPassBase::GetEffectiveOutputResolutionForCamera(
 	}
 	else
 	{
-		// Get the camera view info to retrieve the camera's overscan, which is used when the settings to not override the overscan
+		// Get the camera view info to retrieve the camera's overscan, which is used when the settings do not override the overscan
 		FMinimalViewInfo CameraViewInfo;
 
 		if (GetNumCamerasToRender() == 1)
@@ -117,9 +120,42 @@ FIntPoint UMoviePipelineDeferredPassBase::GetEffectiveOutputResolutionForCamera(
 		GetPipeline()->CacheCameraOverscan(InCameraIndex, CameraOverscan);
 	}
 	
-	const FIntPoint OutputResolution = UMoviePipelineBlueprintLibrary::GetEffectiveOutputResolution(PrimaryConfig, CurrentShot, CameraOverscan);
+	return UMoviePipelineBlueprintLibrary::GetOverscannedResolution(PrimaryConfig, CurrentShot, CameraOverscan);
+}
 
-	return OutputResolution;
+bool UMoviePipelineDeferredPassBase::GetManualExposureEnabledForCamera(const int32 InCameraIndex) const
+{
+	UMoviePipelineExecutorShot* CurrentShot = GetPipeline()->GetActiveShotList()[GetPipeline()->GetCurrentShotIndex()];
+
+	if (GetNumCamerasToRender() == 1)
+	{
+		APlayerCameraManager* PlayerCameraManager = GetPipeline()->GetWorld()->GetFirstPlayerController()->PlayerCameraManager;
+
+		// By design, we don't use PlayerCameraManager->GetCameraCacheView() or PlayerCameraManager->ViewTarget.POV, as these cached
+		// values haven't been initialized at the beginning of the first tick where the movie passes are initialized.  Instead, we
+		// need to pull values from the component on the target actor.
+		if (PlayerCameraManager->ViewTarget.Target)
+		{
+			UCameraComponent* CameraComponent = MovieSceneHelpers::CameraComponentFromActor(PlayerCameraManager->ViewTarget.Target);
+			if (CameraComponent && CameraComponent->PostProcessBlendWeight > 0.0f && CameraComponent->PostProcessSettings.bOverride_AutoExposureMethod)
+			{
+				return CameraComponent->PostProcessSettings.AutoExposureMethod == AEM_Manual;
+			}
+		}
+	}
+	else
+	{
+		FMinimalViewInfo CameraViewInfo;
+		UCameraComponent* CameraComponent;
+		GetPipeline()->GetSidecarCameraData(CurrentShot, InCameraIndex, CameraViewInfo, &CameraComponent);
+
+		if (CameraViewInfo.PostProcessBlendWeight > 0.0f && CameraViewInfo.PostProcessSettings.bOverride_AutoExposureMethod)
+		{
+			return CameraViewInfo.PostProcessSettings.AutoExposureMethod == AEM_Manual;
+		}
+	}
+
+	return false;
 }
 
 FMoviePipelineRenderPassMetrics UMoviePipelineDeferredPassBase::GetRenderPassMetricsForCamera(const int32 InCameraIndex, const FMoviePipelineRenderPassMetrics& InSampleState) const
@@ -130,7 +166,7 @@ FMoviePipelineRenderPassMetrics UMoviePipelineDeferredPassBase::GetRenderPassMet
 	check(PrimaryConfig);
 	check(CurrentShot);
 
-	return UE::MoviePipeline::GetRenderPassMetrics(PrimaryConfig, CurrentShot, InSampleState, GetEffectiveOutputResolutionForCamera(InCameraIndex));
+	return UE::MoviePipeline::GetRenderPassMetrics(PrimaryConfig, CurrentShot, InSampleState, GetOverscannedResolutionForCamera(InCameraIndex));
 }
 
 int32 UMoviePipelineDeferredPassBase::GetNumCamerasToRender() const
@@ -225,12 +261,12 @@ void UMoviePipelineDeferredPassBase::SetupImpl(const MoviePipeline::FMoviePipeli
 	int32 TotalNumberOfAccumulators = 0;
 	for (int32 CamIndex = 0; CamIndex < NumCameras; CamIndex++)
 	{
-		const FIntPoint OutputCameraResolution = GetEffectiveOutputResolutionForCamera(CamIndex);
+		const FIntPoint CameraResolution = GetOverscannedResolutionForCamera(CamIndex);
 
 		// Figure out how big each sub-region (tile) is.
 		FIntPoint BackbufferResolution = FIntPoint(
-			FMath::CeilToInt((float)OutputCameraResolution.X / (float)HighResSettings->TileCount),
-			FMath::CeilToInt((float)OutputCameraResolution.Y / (float)HighResSettings->TileCount));
+			FMath::CeilToInt((float)CameraResolution.X / (float)HighResSettings->TileCount),
+			FMath::CeilToInt((float)CameraResolution.Y / (float)HighResSettings->TileCount));
 
 		// Then increase each sub-region by the overlap amount.
 		BackbufferResolution = HighResSettings->CalculatePaddedBackbufferSize(BackbufferResolution);
@@ -244,6 +280,19 @@ void UMoviePipelineDeferredPassBase::SetupImpl(const MoviePipeline::FMoviePipeli
 		// We don't always want to allocate a unique history per tile as very large resolutions can OOM the GPU in backbuffer images alone.
 		// But we do need the history for some features (like Lumen) to work, so it's optional.
 		int32 HighResTileCount = HighResSettings->bAllocateHistoryPerTile ? HighResSettings->TileCount : 1;
+
+		if (HighResTileCount > 1 && HighResSettings->bPageToSystemMemory)
+		{
+			CameraData.SystemMemoryMirror = FSceneViewStateInterface::SystemMemoryMirrorAllocate();
+		}
+
+		if (HighResTileCount > 1 && bRenderMainPass && !GetManualExposureEnabledForCamera(CamIndex))
+		{
+			// Add view state for auto-exposure render pass
+			FMultiCameraViewStateData::FPerTile& PerTile = CameraData.TileData.FindOrAdd(FIntPoint(-1, -1));
+			PerTile.SceneViewStates.AddDefaulted();
+		}
+
 		for (int32 TileIndexX = 0; TileIndexX < HighResTileCount; TileIndexX++)
 		{
 			for (int32 TileIndexY = 0; TileIndexY < HighResTileCount; TileIndexY++)
@@ -446,6 +495,26 @@ FSceneViewStateInterface* UMoviePipelineDeferredPassBase::GetSceneViewStateInter
 	return nullptr;
 }
 
+FSceneViewStateInterface* UMoviePipelineDeferredPassBase::GetExposureSceneViewStateInterface(IViewCalcPayload* OptPayload, int32 CubeFaceIndex)
+{
+	UE::MoviePipeline::FDeferredPassRenderStatePayload* Payload = (UE::MoviePipeline::FDeferredPassRenderStatePayload*)OptPayload;
+	check(Payload);
+
+	// When not using multi-camera support, CameraIndex is -1, but means "first entry" in the array.
+	int32 LocalCameraIndex = FMath::Clamp(Payload->CameraIndex, 0, Payload->CameraIndex);
+
+	// Special tile {-1,-1} holds the auto-exposure view state, if present
+	FMultiCameraViewStateData& CameraData = CameraViewStateData[LocalCameraIndex];
+	if (FMultiCameraViewStateData::FPerTile* TileData = CameraData.TileData.Find(FIntPoint(-1,-1)))
+	{
+		return TileData->SceneViewStates[0].GetReference();
+	}
+	else
+	{
+		return nullptr;
+	}
+}
+
 void UMoviePipelineDeferredPassBase::GatherOutputPassesImpl(TArray<FMoviePipelinePassIdentifier>& ExpectedRenderPasses)
 {
 	// No super call here because multiple cameras makes this all complicated
@@ -532,73 +601,101 @@ void UMoviePipelineDeferredPassBase::RenderSample_GameThreadImpl(const FMoviePip
 		// Main Render Pass
 		if (bRenderMainPass)
 		{
-			FMoviePipelineRenderPassMetrics InOutSampleState = GetRenderPassMetricsForCamera(CameraIndexForRenderPass, InSampleState);
-			// InOutSampleState.OutputState.CameraCount = NumCameras;
-			InOutSampleState.OutputState.CameraIndex = CameraIndexForRenderPass;
-			InOutSampleState.OutputState.CameraNameOverride = GetCameraNameOverride(CameraIndex);
+			// We have an auto-exposure pass if we allocated a view state for it
+			bool bHasAutoExposurePass = CameraViewStateData.Num() && CameraViewStateData[0].TileData.Contains(FIntPoint(-1, -1));
 
-			UE::MoviePipeline::FDeferredPassRenderStatePayload Payload;
-			Payload.CameraIndex = CameraIndexForRenderPass;
-			Payload.TileIndex = InOutSampleState.TileIndexes;
+			// Auto-exposure pass is rendered only for the first tile and sample, actual pass is always rendered
+			bool bAutoExposurePass = bHasAutoExposurePass && InSampleState.TileIndexes.X == 0 && InSampleState.TileIndexes.Y == 0 && InSampleState.TemporalSampleIndex == 0 && InSampleState.SpatialSampleIndex == 0;
+			bool bActualPass = true;
 
-			// Main renders use index 0.
-			Payload.SceneViewIndex = 0;
-
-			TSharedPtr<FSceneViewFamilyContext> ViewFamily = CalculateViewFamily(InOutSampleState, &Payload);
-
-			// Add post-processing materials if needed
-			FSceneView* View = const_cast<FSceneView*>(ViewFamily->Views[0]);
-			View->FinalPostProcessSettings.BufferVisualizationOverviewMaterials.Empty();
-			View->FinalPostProcessSettings.BufferVisualizationPipes.Empty();
-
-			for (UMaterialInterface* Material : ActivePostProcessMaterials)
+			while (bAutoExposurePass || bActualPass)
 			{
-				if (Material)
-				{
-					View->FinalPostProcessSettings.BufferVisualizationOverviewMaterials.Add(Material);
-				}
-			}
+				FMoviePipelineRenderPassMetrics InOutSampleState = GetRenderPassMetricsForCamera(CameraIndexForRenderPass, InSampleState);
+				// InOutSampleState.OutputState.CameraCount = NumCameras;
+				InOutSampleState.OutputState.CameraIndex = CameraIndexForRenderPass;
+				InOutSampleState.OutputState.CameraNameOverride = GetCameraNameOverride(CameraIndex);
 
-			for (UMaterialInterface* VisMaterial : View->FinalPostProcessSettings.BufferVisualizationOverviewMaterials)
-			{
-				// If this was just to contribute to the history buffer, no need to go any further.
-				if (InOutSampleState.bDiscardResult)
+				if (bAutoExposurePass)
 				{
-					continue;
+					// Auto exposure reference pass uses tile indices -1,-1
+					InOutSampleState.TileIndexes = FIntPoint(-1, -1);
 				}
 
-				FMoviePipelinePassIdentifier LayerPassIdentifier = FMoviePipelinePassIdentifier(PassIdentifier.Name + GetNameForPostProcessMaterial(VisMaterial), PassIdentifierForCurrentCamera.CameraName);
+				UE::MoviePipeline::FDeferredPassRenderStatePayload Payload;
+				Payload.CameraIndex = CameraIndexForRenderPass;
+				Payload.TileIndex = InOutSampleState.TileIndexes;
 
-				auto BufferPipe = MakeShared<FImagePixelPipe, ESPMode::ThreadSafe>();
-				BufferPipe->bIsExpecting32BitPixelData = ActiveHighPrecisionPostProcessMaterials.Contains(VisMaterial);
-				BufferPipe->AddEndpoint(MakeForwardingEndpoint(LayerPassIdentifier, InOutSampleState));
+				// Main renders use index 0.
+				Payload.SceneViewIndex = 0;
 
-				View->FinalPostProcessSettings.BufferVisualizationPipes.Add(VisMaterial->GetFName(), BufferPipe);
-			}
+				TSharedPtr<FSceneViewFamilyContext> ViewFamily = CalculateViewFamily(InOutSampleState, &Payload);
+
+				// Add post-processing materials if needed
+				FSceneView* View = const_cast<FSceneView*>(ViewFamily->Views[0]);
+				View->FinalPostProcessSettings.BufferVisualizationOverviewMaterials.Empty();
+				View->FinalPostProcessSettings.BufferVisualizationPipes.Empty();
+
+				for (UMaterialInterface* Material : ActivePostProcessMaterials)
+				{
+					if (Material)
+					{
+						View->FinalPostProcessSettings.BufferVisualizationOverviewMaterials.Add(Material);
+					}
+				}
+
+				for (UMaterialInterface* VisMaterial : View->FinalPostProcessSettings.BufferVisualizationOverviewMaterials)
+				{
+					// If this was just to contribute to the history buffer, no need to go any further.
+					if (InOutSampleState.bDiscardResult)
+					{
+						continue;
+					}
+
+					FMoviePipelinePassIdentifier LayerPassIdentifier = FMoviePipelinePassIdentifier(PassIdentifier.Name + GetNameForPostProcessMaterial(VisMaterial), PassIdentifierForCurrentCamera.CameraName);
+
+					auto BufferPipe = MakeShared<FImagePixelPipe, ESPMode::ThreadSafe>();
+					BufferPipe->bIsExpecting32BitPixelData = ActiveHighPrecisionPostProcessMaterials.Contains(VisMaterial);
+					BufferPipe->AddEndpoint(MakeForwardingEndpoint(LayerPassIdentifier, InOutSampleState));
+
+					View->FinalPostProcessSettings.BufferVisualizationPipes.Add(VisMaterial->GetFName(), BufferPipe);
+				}
 
 
-			int32 NumValidMaterials = View->FinalPostProcessSettings.BufferVisualizationPipes.Num();
-			View->FinalPostProcessSettings.bBufferVisualizationDumpRequired = NumValidMaterials > 0;
+				int32 NumValidMaterials = View->FinalPostProcessSettings.BufferVisualizationPipes.Num();
+				View->FinalPostProcessSettings.bBufferVisualizationDumpRequired = NumValidMaterials > 0;
 
-			// Submit to be rendered. Main render pass always uses target 0.
-			TWeakObjectPtr<UTextureRenderTarget2D> ViewRenderTarget = GetOrCreateViewRenderTarget(InOutSampleState.BackbufferSize, (IViewCalcPayload*)(&Payload));
-			check(ViewRenderTarget.IsValid());
+				// Submit to be rendered. Main render pass always uses target 0.
+				TWeakObjectPtr<UTextureRenderTarget2D> ViewRenderTarget = GetOrCreateViewRenderTarget(InOutSampleState.BackbufferSize, (IViewCalcPayload*)(&Payload));
+				check(ViewRenderTarget.IsValid());
 
-			FRenderTarget* RenderTarget = ViewRenderTarget->GameThread_GetRenderTargetResource();
-			check(RenderTarget);
+				FRenderTarget* RenderTarget = ViewRenderTarget->GameThread_GetRenderTargetResource();
+				check(RenderTarget);
 
-			FCanvas Canvas = FCanvas(RenderTarget, nullptr, GetPipeline()->GetWorld(), View->GetFeatureLevel(), FCanvas::CDM_DeferDrawing, 1.0f);
-			GetRendererModule().BeginRenderingViewFamily(&Canvas, ViewFamily.Get());
+				FCanvas Canvas = FCanvas(RenderTarget, nullptr, GetPipeline()->GetWorld(), View->GetFeatureLevel(), FCanvas::CDM_DeferDrawing, 1.0f);
+				GetRendererModule().BeginRenderingViewFamily(&Canvas, ViewFamily.Get());
 			
-			ENQUEUE_RENDER_COMMAND(TransitionTextureSRVState)(
-			[RenderTarget](FRHICommandListImmediate& RHICmdList) mutable
-			{
-				// Transition our render target from a render target view to a shader resource view to allow the UMG preview material to read from this Render Target.
-				RHICmdList.Transition(FRHITransitionInfo(RenderTarget->GetRenderTargetTexture(), ERHIAccess::RTV, ERHIAccess::SRVGraphicsPixel));
-			});
+				ENQUEUE_RENDER_COMMAND(TransitionTextureSRVState)(
+				[RenderTarget](FRHICommandListImmediate& RHICmdList) mutable
+				{
+					// Transition our render target from a render target view to a shader resource view to allow the UMG preview material to read from this Render Target.
+					RHICmdList.Transition(FRHITransitionInfo(RenderTarget->GetRenderTargetTexture(), ERHIAccess::RTV, ERHIAccess::SRVGraphicsPixel));
+				});
 
-			// Readback + Accumulate.
-			PostRendererSubmission(InOutSampleState, PassIdentifierForCurrentCamera, GetOutputFileSortingOrder(), Canvas);
+				if (bAutoExposurePass)
+				{
+					// Finished rendering auto-exposure pass
+					bAutoExposurePass = false;
+				}
+				else
+				{
+					// Readback + Accumulate.
+					PostRendererSubmission(InOutSampleState, PassIdentifierForCurrentCamera, GetOutputFileSortingOrder(), Canvas);
+
+					// Finished rendering actual pass
+					bActualPass = false;
+				}
+			}
+
 		}
 
 
@@ -743,6 +840,36 @@ void UMoviePipelineDeferredPassBase::RenderSample_GameThreadImpl(const FMoviePip
 				KVP.Key->SetCustomDepthStencilValue(KVP.Value.CustomStencil);
 				KVP.Key->SetCustomDepthStencilWriteMask(KVP.Value.StencilMask);
 				KVP.Key->SetRenderCustomDepth(KVP.Value.bRenderCustomDepth);
+			}
+		}
+	}
+}
+
+void UMoviePipelineDeferredPassBase::OnTileStartImpl(FIntPoint TileIndexes)
+{
+	for (FMultiCameraViewStateData& CameraData : CameraViewStateData)
+	{
+		if (CameraData.SystemMemoryMirror && bRenderMainPass)
+		{
+			FMultiCameraViewStateData::FPerTile* TileData = CameraData.TileData.Find(TileIndexes);
+			if (TileData && TileData->SceneViewStates.Num())
+			{
+				TileData->SceneViewStates[0].GetReference()->SystemMemoryMirrorRestore(CameraData.SystemMemoryMirror.Get());
+			}
+		}
+	}
+}
+
+void UMoviePipelineDeferredPassBase::OnTileEndImpl(FIntPoint TileIndexes)
+{
+	for (FMultiCameraViewStateData& CameraData : CameraViewStateData)
+	{
+		if (CameraData.SystemMemoryMirror && bRenderMainPass)
+		{
+			FMultiCameraViewStateData::FPerTile* TileData = CameraData.TileData.Find(TileIndexes);
+			if (TileData && TileData->SceneViewStates.Num())
+			{
+				TileData->SceneViewStates[0].GetReference()->SystemMemoryMirrorBackup(CameraData.SystemMemoryMirror.Get());
 			}
 		}
 	}
@@ -913,8 +1040,12 @@ void UMoviePipelineDeferredPassBase::PostRendererSubmission(const FMoviePipeline
 	{
 		return;
 	}
-	
-	// Draw letterboxing
+
+	// Draw letterboxing, except for 1 pixel outline for anti-aliasing purposes.
+	// This extra pixel thickness will be done later after accumulating the last tile.
+
+	MoviePipeline::FLetterboxData LetterboxData;
+
 	APlayerCameraManager* PlayerCameraManager = GetPipeline()->GetWorld()->GetFirstPlayerController()->PlayerCameraManager;
 	if(PlayerCameraManager && PlayerCameraManager->GetCameraCacheView().bConstrainAspectRatio)
 	{
@@ -923,7 +1054,7 @@ void UMoviePipelineDeferredPassBase::PostRendererSubmission(const FMoviePipeline
 		check(OutputSettings);
 		
 		// Taking overscan into account.
-		const FIntPoint FullOutputSize = InSampleState.EffectiveOutputResolution;
+		const FIntPoint FullOutputSize = InSampleState.OverscannedResolution;
 
 		const float OutputSizeAspectRatio = FullOutputSize.X / (float)FullOutputSize.Y;
 		const float CameraAspectRatio = bAllowCameraAspectRatio ? CameraCache.AspectRatio : OutputSizeAspectRatio;
@@ -935,40 +1066,69 @@ void UMoviePipelineDeferredPassBase::PostRendererSubmission(const FMoviePipeline
 		const FIntPoint TileViewMin = InSampleState.OverlappedOffset;
 		const FIntPoint TileViewMax = TileViewMin + InSampleState.BackbufferSize;
 
-		// Camera ratio constrained rect, clipped by the tile rect
+		// Calculate camera ratio constrained rect.
+
 		FIntPoint ConstrainedViewMin = (FullOutputSize - ConstrainedFullSize) / 2;
 		FIntPoint ConstrainedViewMax = ConstrainedViewMin + ConstrainedFullSize;
+
+		// When there is overlap, adjust the offsets to leave a 1-pixel margin around the active pixel area, so that
+		// anti-aliasing is able to sample the original pixel during accumulation, instead of 
+		// the letterbox pixel which would otherwise darken the edges of the active area.
+		LetterboxData.bDrawLetterboxBorder = InSampleState.OverlappedPad != FIntPoint::ZeroValue;
+		LetterboxData.FrameActiveArea = FIntRect(ConstrainedViewMin, ConstrainedViewMax);
+
+		// Clip it by the tile rect.
+
 		ConstrainedViewMin = FIntPoint(FMath::Clamp(ConstrainedViewMin.X, TileViewMin.X, TileViewMax.X),
 			FMath::Clamp(ConstrainedViewMin.Y, TileViewMin.Y, TileViewMax.Y));
+
 		ConstrainedViewMax = FIntPoint(FMath::Clamp(ConstrainedViewMax.X, TileViewMin.X, TileViewMax.X),
 			FMath::Clamp(ConstrainedViewMax.Y, TileViewMin.Y, TileViewMax.Y));
 
 		// Difference between the clipped constrained rect and the tile rect
+
 		const FIntPoint OffsetMin = ConstrainedViewMin - TileViewMin;
 		const FIntPoint OffsetMax = TileViewMax - ConstrainedViewMax;
 
+		const int32 AntiAliasMargin = LetterboxData.bDrawLetterboxBorder ? 1 : 0;
+
+		const int32 LeftThickness   = FMath::Max(OffsetMin.X - AntiAliasMargin, 0);
+		const int32 RightThickness  = FMath::Max(OffsetMax.X - AntiAliasMargin, 0);
+		const int32 TopThickness    = FMath::Max(OffsetMin.Y - AntiAliasMargin, 0);
+		const int32 BottomThickness = FMath::Max(OffsetMax.Y - AntiAliasMargin, 0);
+
+		// These thicknesses will inform a later stage which pixels have been cleared out and that 
+		// should not be sampled.
+		LetterboxData.LeftSamplePixelsClearedBeforeAccumulation = LeftThickness;
+		LetterboxData.RightSamplePixelsClearedBeforeAccumulation = RightThickness;
+		LetterboxData.TopSamplePixelsClearedBeforeAccumulation = TopThickness;
+		LetterboxData.BottomSamplePixelsClearedBeforeAccumulation = BottomThickness;
+
 		// Clear left
-		if (OffsetMin.X > 0)
+		if (LeftThickness > 0)
 		{
-			InCanvas.DrawTile(0, 0, OffsetMin.X, InSampleState.BackbufferSize.Y,
+			InCanvas.DrawTile(0, 0, LeftThickness, InSampleState.BackbufferSize.Y,
 				0.0f, 0.0f, 1.0f, 1.0f, FLinearColor::Black, nullptr, false);
 		}
+
 		// Clear right
-		if (OffsetMax.X > 0)
+		if (RightThickness > 0)
 		{
-			InCanvas.DrawTile(InSampleState.BackbufferSize.X - OffsetMax.X, 0, InSampleState.BackbufferSize.X, InSampleState.BackbufferSize.Y,
+			InCanvas.DrawTile(InSampleState.BackbufferSize.X - RightThickness, 0, InSampleState.BackbufferSize.X, InSampleState.BackbufferSize.Y,
 				0.0f, 0.0f, 1.0f, 1.0f, FLinearColor::Black, nullptr, false);
 		}
+
 		// Clear top
-		if (OffsetMin.Y > 0)
+		if (TopThickness > 0)
 		{
-			InCanvas.DrawTile(0, 0, InSampleState.BackbufferSize.X, OffsetMin.Y,
+			InCanvas.DrawTile(0, 0, InSampleState.BackbufferSize.X, TopThickness,
 				0.0f, 0.0f, 1.0f, 1.0f, FLinearColor::Black, nullptr, false);
 		}
+
 		// Clear bottom
-		if (OffsetMax.Y > 0)
+		if (BottomThickness > 0)
 		{
-			InCanvas.DrawTile(0, InSampleState.BackbufferSize.Y - OffsetMax.Y, InSampleState.BackbufferSize.X, InSampleState.BackbufferSize.Y,
+			InCanvas.DrawTile(0, InSampleState.BackbufferSize.Y - BottomThickness, InSampleState.BackbufferSize.X, InSampleState.BackbufferSize.Y,
 				0.0f, 0.0f, 1.0f, 1.0f, FLinearColor::Black, nullptr, false);
 		}
 
@@ -997,6 +1157,7 @@ void UMoviePipelineDeferredPassBase::PostRendererSubmission(const FMoviePipeline
 		AccumulationArgs.OutputMerger = GetPipeline()->OutputBuilder;
 		AccumulationArgs.ImageAccumulator = StaticCastSharedPtr<FImageOverlappedAccumulator>(SampleAccumulator->Accumulator);
 		AccumulationArgs.bAccumulateAlpha = bAccumulatorIncludesAlpha;
+		AccumulationArgs.LetterboxData = LetterboxData;
 	}
 
 	auto Callback = [this, FramePayload, AccumulationArgs, SampleAccumulator](TUniquePtr<FImagePixelData>&& InPixelData)
@@ -1012,6 +1173,7 @@ void UMoviePipelineDeferredPassBase::PostRendererSubmission(const FMoviePipeline
 		{
 			// Enqueue a encode for this frame onto our worker thread.
 			MoviePipeline::AccumulateSample_TaskThread(MoveTemp(PixelData), AccumulationArgs);
+
 			if (bFinalSample)
 			{
 				// Final sample has now been executed, break the pre-req chain and free the accumulator for reuse.
@@ -1037,8 +1199,8 @@ void UMoviePipelineDeferredPassBase::PostRendererSubmission(const FMoviePipeline
 
 bool UMoviePipelineDeferredPassBase::IsAutoExposureAllowed(const FMoviePipelineRenderPassMetrics& InSampleState) const
 {
-	// High-res tiling doesn't support auto-exposure.
-	return !(InSampleState.GetTileCount() > 1);
+	// For high-res tiling, check if a view state exists for auto-exposure, with key {-1,-1}
+	return (InSampleState.GetTileCount() == 1) || (CameraViewStateData.Num() && CameraViewStateData[0].TileData.Contains(FIntPoint(-1, -1)));
 }
 
 #if WITH_EDITOR

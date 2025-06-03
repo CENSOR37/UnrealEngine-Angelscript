@@ -6,17 +6,23 @@
 
 #include "RHI.h"
 #include "RHICore.h"
+#include "ShaderBinaryUtilities.h"
 #include "HAL/FileManager.h"
 #include "Misc/App.h"
 #include "Misc/Paths.h"
 #include "Misc/CommandLine.h"
 #include "HAL/PlatformCrashContext.h"
+#include "Misc/ScopeRWLock.h"
 
 #if PLATFORM_WINDOWS
 	#include "Windows/AllowWindowsPlatformTypes.h"
 #endif
 
 THIRD_PARTY_INCLUDES_START
+	#define VULKAN_H_
+	#if PLATFORM_WINDOWS
+		#include "d3d12.h"
+	#endif // PLATFORM_WINDOWS
 	#include "GFSDK_Aftermath.h"
 	#include "GFSDK_Aftermath_GpuCrashdump.h"
 	#include "GFSDK_Aftermath_GpuCrashDumpDecoding.h"
@@ -27,6 +33,22 @@ THIRD_PARTY_INCLUDES_END
 #endif
 
 DEFINE_LOG_CATEGORY_STATIC(LogNvidiaAftermath, Log, All);
+
+// Aftermath loads nvoglv64.dll on Windows. The enterprise/AWS version of this driver DLL hooks VirtualAlloc in its
+// DllMain function, which causes ASAN to abort. We're force-disabling Aftermath on ASAN Windows builds for this reason.
+#if PLATFORM_WINDOWS && PLATFORM_HAS_ASAN_INCLUDE
+#	if defined(__SANITIZE_ADDRESS__)
+#		define AFTERMATH_DISABLE_DUE_TO_ASAN 1
+#	elif defined(__has_feature)
+#		if __has_feature(address_sanitizer)
+#			define AFTERMATH_DISABLE_DUE_TO_ASAN 1
+#		endif
+#	endif
+#endif
+
+#ifndef AFTERMATH_DISABLE_DUE_TO_ASAN
+#	define AFTERMATH_DISABLE_DUE_TO_ASAN 0
+#endif
 
 namespace UE::RHICore::Nvidia::Aftermath
 {
@@ -65,6 +87,13 @@ namespace UE::RHICore::Nvidia::Aftermath
 		ECVF_ReadOnly
 	);
 
+	static TAutoConsoleVariable<int> CVarAftermath_ShaderRegistration(
+		TEXT("r.GPUCrashDebugging.Aftermath.ShaderRegistration"),
+		1,
+		TEXT("Enable registration of shaders and pipelines in Aftermath."),
+		ECVF_ReadOnly
+	);
+
 	static TAutoConsoleVariable<float> CVarAftermath_DumpShaderDebugInfo(
 		TEXT("r.GPUCrashDebugging.Aftermath.DumpShaderDebugInfo"),
 		0,
@@ -72,10 +101,31 @@ namespace UE::RHICore::Nvidia::Aftermath
 		ECVF_ReadOnly
 	);
 
-	static TAutoConsoleVariable<float> CVar_DumpWaitTime(
-		TEXT("r.GPUCrashDebugging.Aftermath.DumpWaitTime"),
+	static TAutoConsoleVariable<float> CVarAftermath_LateShaderAssociationsTimeLimit(
+		TEXT("r.GPUCrashDebugging.Aftermath.LateShaderAssociations.TimeLimit"),
+		7.5f,
+		TEXT("Time limit (s) before the late associations are stopped\n"),
+		ECVF_Default
+	);
+
+	static TAutoConsoleVariable<int32> CVarAftermath_LateShaderAssociationsFrameLimit(
+		TEXT("r.GPUCrashDebugging.Aftermath.LateShaderAssociations.FrameLimit"),
+		10,
+		TEXT("Max last since used number of frames to consider when collecting pipelines\n"),
+		ECVF_Default
+	);
+
+	static TAutoConsoleVariable<float> CVarAftermath_DumpProcessWaitTime(
+		TEXT("r.GPUCrashDebugging.Aftermath.DumpProcessWaitTime"),
 		10.0f,
 		TEXT("Amount of time (in seconds) to wait for Aftermath to finish processing GPU crash dumps."),
+		ECVF_Default
+	);
+
+	static TAutoConsoleVariable<float> CVarAftermath_DumpStartWaitTime(
+		TEXT("r.GPUCrashDebugging.Aftermath.DumpStartWaitTime"),
+		3.0f,
+		TEXT("Amount of time (in seconds) to wait for Aftermath to start processing GPU crash dumps."),
 		ECVF_Default
 	);
 
@@ -83,6 +133,27 @@ namespace UE::RHICore::Nvidia::Aftermath
 	static bool bEnabled = false;
 	static uint32 Flags = 0;
 	static FResolveMarkerFunc GResolveMarkerFunc;
+	static FAssociateShadersFunc GLateShaderAssociateFunc;
+
+	struct FShaderDebugInfo
+	{
+		FString HashName;
+		FString DebugName;
+	};
+	
+	struct FShaderRegistration
+	{
+		FCriticalSection               Lock;
+		TMap<uint64, FShaderDebugInfo> ShaderBinaryToDebugHash;
+	} static ShaderRegistration;
+
+	struct FCrashIntermediates
+	{
+		FRWLock                     Lock;
+		TArray<FCrashResult>        Results;
+		TMap<uint64, TArray<uint8>> ShaderDebugLookup;
+		std::atomic_uint32_t        Counter{0};
+	} static CrashIntermediates;
 
 #if WITH_RHI_BREADCRUMBS
 	static TIndirectArray<FRHIBreadcrumb::FBuffer> NameStorage;
@@ -90,9 +161,8 @@ namespace UE::RHICore::Nvidia::Aftermath
 	static constexpr TCHAR const BreadcrumbsDisabledStr[] = TEXT("<RHI breadcrumbs disabled>");
 #endif
 
-	static FCrashResult CrashResult {};
-
 	RHICORE_API bool IsEnabled() { return bEnabled; }
+	RHICORE_API bool IsShaderRegistrationEnabled() { return bEnabled && CVarAftermath_ShaderRegistration->GetInt(); }
 	RHICORE_API bool AreMarkersEnabled() { return bEnabled && (Flags & GFSDK_Aftermath_FeatureFlags_EnableMarkers); }
 
 	static void GFSDK_AFTERMATH_CALL Callback_GpuCrashDump    (const void* GPUCrashDumpData, const uint32_t GPUCrashDumpSize, void* UserData);
@@ -103,6 +173,9 @@ namespace UE::RHICore::Nvidia::Aftermath
 	// Loads the Aftermath DLL unless Aftermath initialization is disabled.
 	void LoadAftermathDLL()
 	{
+#if AFTERMATH_DISABLE_DUE_TO_ASAN
+		UE_LOG(LogNvidiaAftermath, Log, TEXT("Nvidia Aftermath is not compatible with Windows ASAN builds, so it is disabled."));
+#else
 		if (GDynamicRHI && GDynamicRHI->GetInterfaceType() == ERHIInterfaceType::D3D11)
 		{
 			UE_LOG(LogNvidiaAftermath, Log, TEXT("Nvidia Aftermath is disabled in D3D11 due to instability issues."));
@@ -131,6 +204,12 @@ namespace UE::RHICore::Nvidia::Aftermath
 		{
 			UE_LOG(LogNvidiaAftermath, Warning, TEXT("Failed to load GFSDK_Aftermath_Lib.x64.dll"));
 		}
+#endif
+	}
+	
+	RHICORE_API void SetLateShaderAssociateCallback(FAssociateShadersFunc ShaderAssociateFunc)
+	{
+		GLateShaderAssociateFunc = MoveTemp(ShaderAssociateFunc);
 	}
 
 	RHICORE_API void InitializeBeforeDeviceCreation(FResolveMarkerFunc ResolveMarkerFunc)
@@ -152,13 +231,14 @@ namespace UE::RHICore::Nvidia::Aftermath
 			;
 
 		Flags = GFSDK_Aftermath_FeatureFlags_Minimum;
-		Flags |= (FParse::Param(FCommandLine::Get(), TEXT("nvaftermathmarkers"  )) || (CVarAftermath_Markers  ->GetInt())) ? GFSDK_Aftermath_FeatureFlags_EnableMarkers          : 0;
-		Flags |= (FParse::Param(FCommandLine::Get(), TEXT("nvaftermathresources")) || (CVarAftermath_Resources->GetInt())) ? GFSDK_Aftermath_FeatureFlags_EnableResourceTracking : 0;
-		Flags |= (FParse::Param(FCommandLine::Get(), TEXT("nvaftermathcallstack")) || (CVarAftermath_Callstack->GetInt())) ? GFSDK_Aftermath_FeatureFlags_CallStackCapturing     : 0;
-		Flags |= (FParse::Param(FCommandLine::Get(), TEXT("nvaftermathall"      )) || (CVarAftermath_TrackAll ->GetInt())) ? AllFlags                                            : 0;
+		Flags |= (FParse::Param(FCommandLine::Get(), TEXT("nvaftermathmarkers"            )) || (CVarAftermath_Markers            ->GetInt())) ? GFSDK_Aftermath_FeatureFlags_EnableMarkers           : 0;
+		Flags |= (FParse::Param(FCommandLine::Get(), TEXT("nvaftermathresources"          )) || (CVarAftermath_Resources          ->GetInt())) ? GFSDK_Aftermath_FeatureFlags_EnableResourceTracking  : 0;
+		Flags |= (FParse::Param(FCommandLine::Get(), TEXT("nvaftermathcallstack"          )) || (CVarAftermath_Callstack          ->GetInt())) ? GFSDK_Aftermath_FeatureFlags_CallStackCapturing      : 0;
+		Flags |= (FParse::Param(FCommandLine::Get(), TEXT("nvAftermathDumpShaderDebugInfo")) || (CVarAftermath_DumpShaderDebugInfo->GetInt())) ? GFSDK_Aftermath_FeatureFlags_GenerateShaderDebugInfo : 0;
+		Flags |= (FParse::Param(FCommandLine::Get(), TEXT("nvaftermathall"                )) || (CVarAftermath_TrackAll           ->GetInt())) ? AllFlags                                             : 0;
 
-		const bool bDumpShaderDebugInfo = (FParse::Param(FCommandLine::Get(), TEXT("nvAftermathDumpShaderDebugInfo")) || (CVarAftermath_DumpShaderDebugInfo->GetInt()));
-
+		const bool bResolveMarkers = NV_AFTERMATH_USE_BREADCRUMB_PTRS || GResolveMarkerFunc.IsSet();
+		
 		GFSDK_Aftermath_Result Result = GFSDK_Aftermath_EnableGpuCrashDumps(
 			GFSDK_Aftermath_Version_API,
 #if PLATFORM_WINDOWS
@@ -168,9 +248,9 @@ namespace UE::RHICore::Nvidia::Aftermath
 #endif
 			GFSDK_Aftermath_GpuCrashDumpFeatureFlags_DeferDebugInfoCallbacks,
 			&Callback_GpuCrashDump,
-			bDumpShaderDebugInfo ? &Callback_ShaderDebugInfo : nullptr,
+			(Flags & GFSDK_Aftermath_FeatureFlags_GenerateShaderDebugInfo) ? &Callback_ShaderDebugInfo : nullptr,
 			&Callback_GpuCrashDumpDesc,
-			&Callback_ResolveMarker,
+			bResolveMarkers ? &Callback_ResolveMarker : nullptr,
 			nullptr // user data
 		);
 
@@ -234,6 +314,158 @@ namespace UE::RHICore::Nvidia::Aftermath
 		return true;
 	}
 
+	static void AppendGpuCrashShaderBinaryInfo(GFSDK_Aftermath_GpuCrashDump_Decoder Decoder, const GFSDK_Aftermath_GpuCrashDump_ShaderInfo& Shader, FCrashResult& CrashResult)
+	{
+		GFSDK_Aftermath_ShaderBinaryHash BinaryHash;
+
+		GFSDK_Aftermath_Result Result = GFSDK_Aftermath_GetShaderHashForShaderInfo(Decoder, &Shader, &BinaryHash);
+		if (Result != GFSDK_Aftermath_Result_Success)
+		{
+			CrashResult.OutputLog += FString::Printf(TEXT("\n\t\t\t! Failed to get binary hash (%u)"), static_cast<uint32>(Result));
+			return;
+		}
+
+		// Report binary hash separately, may not be the same
+		CrashResult.OutputLog += FString::Printf(TEXT("\n\t\t\tBinary Hash = %llu"), BinaryHash.hash);
+
+		FShaderDebugInfo* Candidate = ShaderRegistration.ShaderBinaryToDebugHash.Find(BinaryHash.hash);
+		if (!Candidate)
+		{
+			CrashResult.OutputLog += TEXT("\n\t\t\t! Failed to associate Aftermath hash");
+			return;
+		}
+
+		if (!Candidate->HashName.IsEmpty())
+		{
+			CrashResult.OutputLog += FString::Printf(TEXT("\n\t\t\tHash = %s"), *Candidate->HashName);
+		}
+
+		if (!Candidate->DebugName.IsEmpty())
+		{
+			CrashResult.OutputLog += FString::Printf(TEXT("\n\t\t\tDebugName = '%s'"), *Candidate->DebugName);
+		}
+	}
+
+	static void AppendGpuCrashShaderInfo(GFSDK_Aftermath_GpuCrashDump_Decoder Decoder, FCrashResult& CrashResult)
+	{
+		uint32 ShaderCount = 0;
+
+		FScopeLock Lock(&ShaderRegistration.Lock);
+		
+		// Total number of faulting shaders
+		GFSDK_Aftermath_Result Result = GFSDK_Aftermath_GpuCrashDump_GetActiveShadersInfoCount(Decoder, &ShaderCount);
+		if (Result != GFSDK_Aftermath_Result_Success)
+		{
+			CrashResult.OutputLog += FString::Printf(TEXT("\n\t\tFailed to get shader count (%u)."), static_cast<uint32>(Result));
+			return;
+		}
+		
+		if (!ShaderCount)
+		{
+			CrashResult.OutputLog += TEXT("\n\t\tNo Shaders.");
+			return;
+		}
+		
+		TArray<GFSDK_Aftermath_GpuCrashDump_ShaderInfo> Shaders;
+		Shaders.SetNumUninitialized(ShaderCount);
+
+		// Get all faulting shaders
+		Result = GFSDK_Aftermath_GpuCrashDump_GetActiveShadersInfo(Decoder, ShaderCount, Shaders.GetData());
+		if (Result != GFSDK_Aftermath_Result_Success)
+		{
+			CrashResult.OutputLog += FString::Printf(TEXT("\n\t\tFailed to get shaders (%u)."), static_cast<uint32>(Result));
+			return;
+		}
+
+		CrashResult.OutputLog += FString::Printf(TEXT("\n\t\t%u total."), ShaderCount);
+
+		for (uint32 ShaderIndex = 0; ShaderIndex < ShaderCount; ++ShaderIndex)
+		{
+			CrashResult.OutputLog += FString::Printf(TEXT("\n\t\t[%u]:"), ShaderIndex);
+
+			const GFSDK_Aftermath_GpuCrashDump_ShaderInfo& Shader = Shaders[ShaderIndex];
+			
+			if (Shader.isInternal)
+			{
+				CrashResult.OutputLog += TEXT("\n\t\t\t! Internal");
+			}
+
+			// Translate faulting shader type
+			const TCHAR* ShaderType = nullptr;
+			switch (Shader.shaderType)
+			{
+			default:
+			case GFSDK_Aftermath_ShaderType_Unknown:
+				ShaderType = TEXT("Unknown");
+				break;
+			case GFSDK_Aftermath_ShaderType_Vertex:
+				ShaderType = TEXT("Vertex");
+				break;
+			case GFSDK_Aftermath_ShaderType_Tessellation_Control:
+				ShaderType = TEXT("Tessellation Control / Hull");
+				break;
+			case GFSDK_Aftermath_ShaderType_Tessellation_Evaluation:
+				ShaderType = TEXT("Tessellation Evaluation / Domain");
+				break;
+			case GFSDK_Aftermath_ShaderType_Geometry:
+				ShaderType = TEXT("Geometry");
+				break;
+			case GFSDK_Aftermath_ShaderType_Fragment:
+				ShaderType = TEXT("Pixel");
+				break;
+			case GFSDK_Aftermath_ShaderType_Compute:
+				ShaderType = TEXT("Compute");
+				break;
+			case GFSDK_Aftermath_ShaderType_RayTracing_RayGeneration:
+				ShaderType = TEXT("RayTracing Generation");
+				break;
+			case GFSDK_Aftermath_ShaderType_RayTracing_Miss:
+				ShaderType = TEXT("RayTracing Miss");
+				break;
+			case GFSDK_Aftermath_ShaderType_RayTracing_Intersection:
+				ShaderType = TEXT("RayTracing Intersection");
+				break;
+			case GFSDK_Aftermath_ShaderType_RayTracing_AnyHit:
+				ShaderType = TEXT("RayTracing AnyHit");
+				break;
+			case GFSDK_Aftermath_ShaderType_RayTracing_ClosestHit:
+				ShaderType = TEXT("RayTracing ClosestHit");
+				break;
+			case GFSDK_Aftermath_ShaderType_RayTracing_Callable:
+				ShaderType = TEXT("RayTracing Callable");
+				break;
+			case GFSDK_Aftermath_ShaderType_RayTracing_Internal:
+				ShaderType = TEXT("RayTracing Internal");
+				break;
+			case GFSDK_Aftermath_ShaderType_Mesh:
+				ShaderType = TEXT("Mesh");
+				break;
+			case GFSDK_Aftermath_ShaderType_Task:
+				ShaderType = TEXT("Task");
+				break;
+			}
+			
+			CrashResult.OutputLog += FString::Printf(TEXT("\n\t\t\tType = %s"), ShaderType);
+			CrashResult.OutputLog += FString::Printf(TEXT("\n\t\t\tHash = %llu"), Shader.shaderHash);
+
+			AppendGpuCrashShaderBinaryInfo(Decoder, Shader, CrashResult);
+		}
+	}
+
+	static void GFSDK_AFTERMATH_CALL Callback_ShaderDebugInfoLookup(const GFSDK_Aftermath_ShaderDebugInfoIdentifier* Identifier, PFN_GFSDK_Aftermath_SetData SetShaderDebugInfo, void* UserData)
+	{
+		FRWScopeLock Lock(CrashIntermediates.Lock, SLT_ReadOnly);
+
+		TArray<uint8>* DebugData = CrashIntermediates.ShaderDebugLookup.Find(Identifier->id[0]);
+		if (!DebugData)
+		{
+			UE_LOG(LogRHICore, Error, TEXT("Shader debug data not found (%llu)"), Identifier->id[0]);
+			return;
+		}
+		
+		SetShaderDebugInfo(DebugData->GetData(), DebugData->Num());
+	}
+	
 	static void GFSDK_AFTERMATH_CALL Callback_GpuCrashDump(const void* GPUCrashDumpData, const uint32_t GPUCrashDumpSize, void* UserData)
 	{
 		ON_SCOPE_EXIT
@@ -243,10 +475,18 @@ namespace UE::RHICore::Nvidia::Aftermath
 			NameStorage.Reset();
 		#endif
 		};
+		
+		FCrashResult CrashResult;
 
 		// Write out crash dump to project log dir
-		CrashResult.DumpPath = FPaths::Combine(FPaths::ProjectLogDir(), FString::Printf(TEXT("%s.%s.nv-gpudmp"), GDynamicRHI->GetNonValidationRHI()->GetName(), *FDateTime::Now().ToString()));
-
+		CrashResult.DumpPath = FPaths::Combine(FPaths::ProjectLogDir(), FString::Printf(
+			TEXT("%s.%u.%s.nv-gpudmp"),
+			GDynamicRHI->GetNonValidationRHI()->GetName(),
+			CrashIntermediates.Counter++,
+			*FDateTime::Now().ToString()
+		));
+		FGenericCrashContext::AddFile(*CrashResult.DumpPath);
+		
 		CrashResult.OutputLog += FString::Printf(TEXT("\n\nWriting Aftermath dump to: %s"), *CrashResult.DumpPath.GetValue());
 		if (FArchive* Writer = IFileManager::Get().CreateFileWriter(*CrashResult.DumpPath.GetValue()))
 		{
@@ -412,7 +652,7 @@ namespace UE::RHICore::Nvidia::Aftermath
 						const GFSDK_Aftermath_GpuCrashDump_ResourceInfo& FaultResInfo = FaultResources[ResIdx];
 						CrashResult.OutputLog += FString::Printf(
 							TEXT("\n\t\tResource %d/%d:")
-							TEXT("\n\t\t\tName                : '%s'")
+							TEXT("\n\t\t\tName                : '%hs'")
 							TEXT("\n\t\t\tGPU VA              : 0x%016llx")
 							TEXT("\n\t\t\tSize                : 0x%016llx")
 							TEXT("\n\t\t\tWidth               : %d")
@@ -514,7 +754,7 @@ namespace UE::RHICore::Nvidia::Aftermath
 								FRHIBreadcrumbNode const* Node = static_cast<FRHIBreadcrumbNode const*>(Marker.markerData);
 								Name = Node == FRHIBreadcrumbNode::Sentinel
 									? RootNodeName
-									: Node->Name.GetTCHAR(Buffer);
+									: Node->GetTCHAR(Buffer);
 						#else
 							Name = BreadcrumbsDisabledStr;
 						#endif
@@ -533,6 +773,21 @@ namespace UE::RHICore::Nvidia::Aftermath
 			}
 		}
 
+		// Append shader information
+		CrashResult.OutputLog += TEXT("\n\n\tActive Shaders:");
+		{
+			// Allow association after a fault
+			if (GLateShaderAssociateFunc)
+			{
+				GLateShaderAssociateFunc(
+					CVarAftermath_LateShaderAssociationsTimeLimit->GetFloat(),
+					CVarAftermath_LateShaderAssociationsFrameLimit->GetInt()
+				);
+			}
+			
+			AppendGpuCrashShaderInfo(Decoder, CrashResult);
+		}
+
 		// Append JSON dump generated by the decoder.
 		CrashResult.OutputLog += TEXT("\n\n\tJSON Data:");
 		{
@@ -541,11 +796,14 @@ namespace UE::RHICore::Nvidia::Aftermath
 				Decoder,
 				GFSDK_Aftermath_GpuCrashDumpDecoderFlags_ALL_INFO,
 				GFSDK_Aftermath_GpuCrashDumpFormatterFlags_UTF8_OUTPUT,
-				nullptr,
+				Callback_ShaderDebugInfoLookup,
 				nullptr,
 				nullptr,
 				nullptr,
 				&JsonSize);
+
+			// Cleanup
+			CrashIntermediates.ShaderDebugLookup.Empty();
 
 			if (Result != GFSDK_Aftermath_Result_Success)
 			{
@@ -563,9 +821,16 @@ namespace UE::RHICore::Nvidia::Aftermath
 			}
 			else
 			{
-				CrashResult.OutputLog += FString::Printf(TEXT("\n\n%hs\n\n"), JsonStr.GetData());
+				CrashResult.OutputLog += FString::Printf(TEXT("\n\n%s\n\n"), StringCast<TCHAR>(JsonStr.GetData()).Get());
 			}
 		}
+
+		// Report the decoded results, this is to avoid cases where Aftermath fails to collect data
+		// post crash handling.
+		UE_LOG(LogNvidiaAftermath, Error, TEXT("%s"), *CrashResult.OutputLog);
+
+		FRWScopeLock Guard(CrashIntermediates.Lock, SLT_Write);
+		CrashIntermediates.Results.Emplace(MoveTemp(CrashResult));
 	}
 
 	static void GFSDK_AFTERMATH_CALL Callback_GpuCrashDumpDesc(PFN_GFSDK_Aftermath_AddGpuCrashDumpDescription AddValue, void* UserData)
@@ -602,7 +867,7 @@ namespace UE::RHICore::Nvidia::Aftermath
 				FRHIBreadcrumb::FBuffer* Buffer = new FRHIBreadcrumb::FBuffer;
 				NameStorage.Add(Buffer);
 
-				TCHAR const* NameStr = Breadcrumb->Name.GetTCHAR(*Buffer);
+				TCHAR const* NameStr = Breadcrumb->GetTCHAR(*Buffer);
 
 				*ResolvedMarkerData = const_cast<TCHAR*>(NameStr);
 				*ResolvedMarkerDataSize = (FCString::Strlen(NameStr) + 1) * sizeof(TCHAR); // Include null terminator
@@ -630,16 +895,114 @@ namespace UE::RHICore::Nvidia::Aftermath
 				Writer->Serialize((void*)ShaderDebugInfo, ShaderDebugInfoSize);
 				Writer->Close();
 			}
+
+			// Make sure the crash handler picks up the file
+			FGenericCrashContext::AddFile(Filename);
+
+			// Keep around for json dumping
+			FRWScopeLock Lock(CrashIntermediates.Lock, SLT_Write);
+			CrashIntermediates.ShaderDebugLookup.Add(Identifier.id[0], TArray(static_cast<const uint8*>(ShaderDebugInfo), ShaderDebugInfoSize));
 		}
+	}
+
+	FShaderHash RegisterShaderBinary(const void* ShaderBinary, uint32 ByteSize, const FStringView& DebugName)
+	{
+		if (ByteSize < sizeof(uint32))
+		{
+			UE_LOG(LogRHICore, Display, TEXT("Shader byte size too small, expected magic dword"));
+			return InvalidShaderHash;
+		}
+
+		FShaderDebugInfo DebugInfo;
+
+		if (!DebugName.IsEmpty())
+		{
+			DebugInfo.DebugName = DebugName;
+		}
+
+		// Internal aftermath hash
+		GFSDK_Aftermath_ShaderBinaryHash AftermathHash{};
+		
+		switch (*static_cast<const uint32*>(ShaderBinary))
+		{
+			default:
+			{
+				UE_LOG(LogRHICore, Display, TEXT("Unknown shader format"));
+				return InvalidShaderHash;
+			}
+			case 'CBXD': // DXBC container header
+			{
+				ShaderBinaryUtilities::GetShaderBinaryDebugHashDXBC(ShaderBinary, ByteSize, DebugInfo.HashName);
+					
+#ifdef __d3d12_h__
+				D3D12_SHADER_BYTECODE ByteCode;
+				ByteCode.pShaderBytecode = ShaderBinary;
+				ByteCode.BytecodeLength = ByteSize;
+
+				GFSDK_Aftermath_Result Result = GFSDK_Aftermath_GetShaderHash(GFSDK_Aftermath_Version_API, &ByteCode, &AftermathHash);
+				if (Result != GFSDK_Aftermath_Result_Success)
+				{
+					UE_LOG(LogNvidiaAftermath, Display, TEXT("Failed to get aftermath shader hash (%u)"), Result);
+					return InvalidShaderHash;
+				}
+#else // __d3d12_h__
+				UE_LOG(LogNvidiaAftermath, Display, TEXT("DXBC container without D3D12 support"));
+				return InvalidShaderHash;
+#endif // __d3d12_h__
+					
+				break;
+			}
+			case 0x07230203: // Vulkan magic header
+			{
+				// Consider extracting DebugStoragePath from NonSemantic.Shader.DebugInfo.100
+					
+#ifdef VULKAN_H_
+				GFSDK_Aftermath_SpirvCode SPIRV;
+				SPIRV.pData = ShaderBinary;
+				SPIRV.size = ByteSize;
+					
+				GFSDK_Aftermath_Result Result = GFSDK_Aftermath_GetShaderHashSpirv(GFSDK_Aftermath_Version_API, &SPIRV, &AftermathHash);
+				if (Result != GFSDK_Aftermath_Result_Success)
+				{
+					UE_LOG(LogNvidiaAftermath, Display, TEXT("Failed to get aftermath shader hash (%u)"), Result);
+					return InvalidShaderHash;
+				}
+#else // VULKAN_H_
+				UE_LOG(LogNvidiaAftermath, Display, TEXT("SPIRV container without Vulkan support"));
+				return InvalidShaderHash;
+#endif // VULKAN_H_
+			}
+		}
+
+		FScopeLock Lock(&ShaderRegistration.Lock);
+		ShaderRegistration.ShaderBinaryToDebugHash.Add(AftermathHash.hash, DebugInfo);
+		
+		return AftermathHash.hash;
+	}
+	
+	void DeregisterShaderBinary(FShaderHash Hash)
+	{
+		FScopeLock Lock(&ShaderRegistration.Lock);
+		ShaderRegistration.ShaderBinaryToDebugHash.Remove(Hash);
 	}
 
 	FCrashResult OnGPUCrash()
 	{
+		TArray<FCrashResult> Results;
+		OnGPUCrash(Results);
+
+		// Just report the last one, this method is pending deprecation
+		return !Results.IsEmpty() ? Results.Last() : FCrashResult {};
+	}
+	
+	bool OnGPUCrash(TArray<FCrashResult>& OutResults)
+	{
 		if (!bEnabled)
-			return {};
+			return false;
 
 		const double StartTime = FPlatformTime::Seconds();
-		const double EndTime = StartTime + CVar_DumpWaitTime->GetFloat();
+		const double ProcessingEndTime = StartTime + CVarAftermath_DumpProcessWaitTime->GetFloat();
+		const double NotStartedEndTime = StartTime + CVarAftermath_DumpStartWaitTime->GetFloat();
 
 		// Wait for GPU crash dump processing to complete.
 		while (true)
@@ -650,42 +1013,67 @@ namespace UE::RHICore::Nvidia::Aftermath
 			if (Result != GFSDK_Aftermath_Result_Success)
 			{
 				UE_LOG(LogNvidiaAftermath, Warning, TEXT("GFSDK_Aftermath_GetCrashDumpStatus failed: 0x%08x. Skipping crash dump processing."), Result);
-				return {};
+				return false;
 			}
 
 			switch (Status)
 			{
-			default: [[fallthrough]];
-			case GFSDK_Aftermath_CrashDump_Status_Unknown:
-				UE_LOG(LogNvidiaAftermath, Warning, TEXT("Unknown aftermath crash dump state. Skipping crash dump processing."));
-				return {};
-
-			case GFSDK_Aftermath_CrashDump_Status_NotStarted:
-				UE_LOG(LogNvidiaAftermath, Warning, TEXT("Aftermath did not detect a GPU crash. Skipping crash dump processing."));
-				return {};
-
-			case GFSDK_Aftermath_CrashDump_Status_CollectingData:
-			case GFSDK_Aftermath_CrashDump_Status_InvokingCallback:
-				// Crash dump is still in progress...
-				if (FPlatformTime::Seconds() >= EndTime)
+				default: [[fallthrough]];
+				case GFSDK_Aftermath_CrashDump_Status_Unknown:
 				{
-					UE_LOG(LogNvidiaAftermath, Warning, TEXT("Timed out while waiting for Aftermath to complete GPU crash dump."));
-					return {};
+					UE_LOG(LogNvidiaAftermath, Warning, TEXT("Unknown aftermath crash dump state. Skipping crash dump processing."));
+					return false;
 				}
-				else
+				case GFSDK_Aftermath_CrashDump_Status_NotStarted:
 				{
-					FPlatformProcess::Sleep(0.01f);
+					// Driver may take time before starting the dump
+					if (FPlatformTime::Seconds() >= NotStartedEndTime)
+					{
+						UE_LOG(LogNvidiaAftermath, Warning, TEXT("Timed out while waiting for Aftermath to start the GPU crash dump."));
+						return false;
+					}
+					else
+					{
+						FPlatformProcess::Sleep(0.01f);
+					}
+					break;
 				}
-				break;
+				case GFSDK_Aftermath_CrashDump_Status_CollectingData:
+				case GFSDK_Aftermath_CrashDump_Status_InvokingCallback:
+				{
+					// Crash dump is still in progress...
+					if (FPlatformTime::Seconds() >= ProcessingEndTime)
+					{
+						UE_LOG(LogNvidiaAftermath, Warning, TEXT("Timed out while waiting for Aftermath to complete GPU crash dump."));
+						return false;
+					}
+					else
+					{
+						FPlatformProcess::Sleep(0.01f);
+					}
+					break;
+				}
 
-			case GFSDK_Aftermath_CrashDump_Status_CollectingDataFailed:
-				UE_LOG(LogNvidiaAftermath, Warning, TEXT("Aftermath failed to collect GPU crash data."));
-				return {};
+				case GFSDK_Aftermath_CrashDump_Status_CollectingDataFailed:
+				{
+					UE_LOG(LogNvidiaAftermath, Warning, TEXT("Aftermath failed to collect GPU crash data."));
+					return false;
+				}
 
-			case GFSDK_Aftermath_CrashDump_Status_Finished:
-				UE_LOG(LogNvidiaAftermath, Error, TEXT("%s"), *CrashResult.OutputLog);
-				FGenericCrashContext::SetEngineData(TEXT("RHI.HasAftermathCrashDump"), CrashResult.DumpPath.IsSet() ? TEXT("true") : TEXT("false"));
-				return CrashResult;
+				case GFSDK_Aftermath_CrashDump_Status_Finished:
+				{
+					FRWScopeLock Guard(CrashIntermediates.Lock, SLT_ReadOnly);
+					OutResults = MoveTemp(CrashIntermediates.Results);
+
+					// Any valid dump?
+					const bool bHasDump = OutResults.ContainsByPredicate([](const FCrashResult& Result)
+					{
+						return Result.DumpPath.IsSet();
+					});
+
+					FGenericCrashContext::SetEngineData(TEXT("RHI.HasAftermathCrashDump"), bHasDump ? TEXT("true") : TEXT("false"));
+					return true;
+				}
 			}
 		}
 	}

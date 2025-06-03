@@ -11,9 +11,7 @@
 uint NumSamples;
 uint TemporalSeed;
 uint Iteration;
-int UseCloudMap;
 
-Texture3D<uint4> CloudMap;
 RWTexture2D<float4> CloudAccelerationMap;
 
 [numthreads(THREADGROUPSIZE_X, THREADGROUPSIZE_Y, 1)]
@@ -23,6 +21,8 @@ void PathTracingBuildCloudAccelerationMapCS(uint2 DispatchThreadId : SV_Dispatch
 	{
 		return;
 	}
+
+	ResolvedView = ResolveView();
 
 	// get min and max altitude of the clouds
 	const float T = CloudLayerTopKm;
@@ -61,24 +61,18 @@ void PathTracingBuildCloudAccelerationMapCS(uint2 DispatchThreadId : SV_Dispatch
 		float H = length(ClipPos);
 
 		float3 WorldPos = mul(ClipPos, GetCloudClipBasis()) + CloudClipCenterKm; // TangentToWorld
+		FDFVector3 AbsoluteWorldPosition = DFMultiply(WorldPos, SKY_UNIT_TO_CM);
+		// run the material and encode the result, which includes the effect that quantization will have during rendering
+		FSampleCloudMaterialResult Result = SampleCloudMaterial(AbsoluteWorldPosition, H, B, T);
+		
+		float Density   = MATVEC_Max(Result.Extinction);
+		float DensityLo = MATVEC_Min(Result.Extinction);
 
-		uint4 Data = 0;
-		if (UseCloudMap)
+		// If shader had no density but some emission, we need to artificially boost the density so that we get at least _some_ raymarch steps in the empty regions
+		if (Density == 0 && any(Result.Emission > 0))
 		{
-			const float3 UVW = GetUVWFromCloudClipPos(ClipPos);
-			const int3 GridCoord = int3(floor(float3(CloudMapResolution) * UVW));
-			Data = CloudMap.Load(int4(GridCoord, 0));
+			Density = CloudInvVoxelWidth; // ~1 step per voxel
 		}
-		else
-		{
-			FDFVector3 AbsoluteWorldPosition = DFMultiply(WorldPos, SKY_UNIT_TO_CM);
-			// run the material and encode the result, which includes the effect that quantization will have during rendering
-			Data = EncodeCloudResult(SampleCloudMaterial(AbsoluteWorldPosition, H, B, T));
-
-		}
-		const float3 Extinction = DecodeCloudResult(Data).Extinction;
-		const float Density   = max3(Extinction.x, Extinction.y, Extinction.z);
-		const float DensityLo = min3(Extinction.x, Extinction.y, Extinction.z);
 
 		if (Density > 0)
 		{

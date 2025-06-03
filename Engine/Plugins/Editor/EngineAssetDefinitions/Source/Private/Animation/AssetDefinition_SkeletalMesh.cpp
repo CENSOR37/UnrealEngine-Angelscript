@@ -3,10 +3,12 @@
 #include "Animation/AssetDefinition_SkeletalMesh.h"
 
 #include "AnimationEditorUtils.h"
+#include "AssetDefinitionAssetInfo.h"
 #include "AssetNotifications.h"
 #include "ContentBrowserMenuContexts.h"
 #include "EditorReimportHandler.h"
 #include "FbxMeshUtils.h"
+#include "IAssetStatusInfoProvider.h"
 #include "ISkeletalMeshEditorModule.h"
 #include "Animation/SkeletalMeshUtilities.h"
 #include "AssetRegistry/AssetRegistryModule.h"
@@ -75,6 +77,18 @@ EAssetCommandResult UAssetDefinition_SkeletalMesh::OpenAssets(const FAssetOpenAr
 	return EAssetCommandResult::Handled;
 }
 
+void UAssetDefinition_SkeletalMesh::GetAssetStatusInfo(const TSharedPtr<IAssetStatusInfoProvider>& InAssetStatusInfoProvider, TArray<FAssetDisplayInfo>& OutStatusInfo) const
+{
+	Super::GetAssetStatusInfo(InAssetStatusInfoProvider, OutStatusInfo);
+
+	FAssetDisplayInfo SkinningStatus;
+	SkinningStatus.StatusIcon = FAppStyle::GetBrush("ClassThumbnailOverlays.SkeletalMesh_NeedSkinning");
+	SkinningStatus.Priority = FAssetStatusPriority(EStatusSeverity::Warning, 1);
+	SkinningStatus.StatusDescription = LOCTEXT("AssetDefintion_SkeletalMesh_NeedSkinningStatus_ToolTip", "Asset geometry was imported, the skinning needs to be validated");
+	SkinningStatus.IsVisible = MakeAttributeUObject(this, &UAssetDefinition_SkeletalMesh::GetThumbnailSkinningStatusVisibility, InAssetStatusInfoProvider);
+	OutStatusInfo.Add(SkinningStatus);
+}
+
 UThumbnailInfo* UAssetDefinition_SkeletalMesh::LoadThumbnailInfo(const FAssetData& InAssetData) const
 {
 	return UE::Editor::FindOrCreateThumbnailInfo(InAssetData.GetAsset(), USceneThumbnailInfo::StaticClass());
@@ -109,6 +123,16 @@ EVisibility UAssetDefinition_SkeletalMesh::GetThumbnailSkinningOverlayVisibility
 	}
 #endif
 	
+	return EVisibility::Collapsed;
+}
+
+EVisibility UAssetDefinition_SkeletalMesh::GetThumbnailSkinningStatusVisibility(const TSharedPtr<IAssetStatusInfoProvider> InAssetStatusInfoProvider) const
+{
+	const FAssetData AssetData = InAssetStatusInfoProvider->TryGetAssetData();
+	if (AssetData.IsValid())
+	{
+		return GetThumbnailSkinningOverlayVisibility(AssetData);
+	}
 	return EVisibility::Collapsed;
 }
 
@@ -533,52 +557,56 @@ namespace MenuExtension_SkeletalMesh
 			FToolMenuSection& Section = Menu->FindOrAddSection("GetAssetActions");
 			Section.AddDynamicEntry(NAME_None, FNewToolMenuSectionDelegate::CreateLambda([](FToolMenuSection& InSection)
 			{
+				const UContentBrowserAssetContextMenuContext* Context = UContentBrowserAssetContextMenuContext::FindContextWithAssets(InSection);
+				if (Context && Context->bCanBeModified)
 				{
-					InSection.AddSubMenu(
-						"CreateSkeletalMeshSubmenu",
-						LOCTEXT("CreateSkeletalMeshSubmenu", "Create"),
-						LOCTEXT("CreateSkeletalMeshSubmenu_ToolTip", "Create related assets"),
-						FNewToolMenuDelegate::CreateStatic(&FillCreateMenu),
-						false,
-						FSlateIcon(FAppStyle::GetAppStyleSetName(), "Persona.AssetActions.CreateAnimAsset")
-					);
-				}
+					{
+						InSection.AddSubMenu(
+							"CreateSkeletalMeshSubmenu",
+							LOCTEXT("CreateSkeletalMeshSubmenu", "Create"),
+							LOCTEXT("CreateSkeletalMeshSubmenu_ToolTip", "Create related assets"),
+							FNewToolMenuDelegate::CreateStatic(&FillCreateMenu),
+							false,
+							FSlateIcon(FAppStyle::GetAppStyleSetName(), "Persona.AssetActions.CreateAnimAsset")
+						);
+					}
 
-				static const auto AllowSkinnedMeshes = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.Nanite.AllowSkinnedMeshes"));
-				static const bool bAllowSkinnedMeshes = (AllowSkinnedMeshes && AllowSkinnedMeshes->GetValueOnAnyThread() != 0);
-				if (bAllowSkinnedMeshes)
-				{
-					InSection.AddSubMenu(
-						"SkeletalMesh_NaniteSubmenu",
-						LOCTEXT("SkeletalMesh_NaniteMenu", "Nanite"),
-						LOCTEXT("SkeletalMesh_NaniteTooltip", "Nanite Options and Tools"),
-						FNewToolMenuDelegate::CreateStatic(&GetNaniteMenu),
-						false,
-						FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Adjust")
-					);
-				}
+					static const auto AllowSkinnedMeshes = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.Nanite.AllowSkinnedMeshes"));
+					static const bool bAllowSkinnedMeshes = (AllowSkinnedMeshes && AllowSkinnedMeshes->GetValueOnAnyThread() != 0);
+					if (bAllowSkinnedMeshes)
+					{
+						InSection.AddSubMenu(
+							"SkeletalMesh_NaniteSubmenu",
+							LOCTEXT("SkeletalMesh_NaniteMenu", "Nanite"),
+							LOCTEXT("SkeletalMesh_NaniteTooltip", "Nanite Options and Tools"),
+							FNewToolMenuDelegate::CreateStatic(&GetNaniteMenu),
+							false,
+							FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Adjust")
+						);
+					}
 
-				if (UContentBrowserAssetContextMenuContext::GetNumAssetsSelected(InSection))
-				{
-					InSection.AddSubMenu(
-						"SkeletalMesh_LODImport",	
-						LOCTEXT("SkeletalMesh_LODImport", "Import LOD"),
-						LOCTEXT("SkeletalMesh_LODImportTooltip", "Select which LODs to import."),
-						FNewToolMenuDelegate::CreateStatic(&GetLODMenu),
-						false,
-						FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.LOD")
-					);
-				}
+					if (UContentBrowserAssetContextMenuContext::GetNumAssetsSelected(InSection))
+					{
+						InSection.AddSubMenu(
+							"SkeletalMesh_LODImport",	
+							LOCTEXT("SkeletalMesh_LODImport", "Import LOD"),
+							LOCTEXT("SkeletalMesh_LODImportTooltip", "Select which LODs to import."),
+							FNewToolMenuDelegate::CreateStatic(&GetLODMenu),
+							false,
+							FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.LOD")
+						);
+					}
 
-				{
-					InSection.AddSubMenu(
-						"SkeletonSubmenu",
-						LOCTEXT("SkeletonSubmenu", "Skeleton"),
-						LOCTEXT("SkeletonSubmenu_ToolTip", "Skeleton related actions"),
-						FNewToolMenuDelegate::CreateStatic(&FillSkeletonMenu),
-						false,
-						FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.SkeletalMesh")
-					);
+					{
+						InSection.AddSubMenu(
+							"SkeletonSubmenu",
+							LOCTEXT("SkeletonSubmenu", "Skeleton"),
+							LOCTEXT("SkeletonSubmenu_ToolTip", "Skeleton related actions"),
+							FNewToolMenuDelegate::CreateStatic(&FillSkeletonMenu),
+							false,
+							FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.SkeletalMesh")
+						);
+					}
 				}
 			}));
 		}));

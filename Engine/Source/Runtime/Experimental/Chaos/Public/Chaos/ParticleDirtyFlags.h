@@ -349,10 +349,10 @@ public:
 
 private:
 	FVec3 MCenterOfMass;
+	FReal MM;
 	FRotation3 MRotationOfMass;
 	TVec3<FRealSingle> MI;
 	TVec3<FRealSingle> MInvI;
-	FReal MM;
 	FReal MInvM;
 
 
@@ -540,11 +540,14 @@ public:
 	bool UpdateKinematicFromSimulation() const { return MControlFlags.GetUpdateKinematicFromSimulation(); }
 	void SetUpdateKinematicFromSimulation(bool bUpdateKinematicFromSimulation) { MControlFlags.SetUpdateKinematicFromSimulation(bUpdateKinematicFromSimulation); }
 
+	bool GyroscopicTorqueEnabled() const { return MControlFlags.GetGyroscopicTorqueEnabled(); }
+	void SetGyroscopicTorqueEnabled(bool bInGyroscopicTorqueEnabled) { MControlFlags.SetGyroscopicTorqueEnabled(bInGyroscopicTorqueEnabled); }
+
 	bool CCDEnabled() const { return MControlFlags.GetCCDEnabled(); }
 	void SetCCDEnabled(bool bInCCDEnabled) { MControlFlags.SetCCDEnabled(bInCCDEnabled); }
 
 	bool MACDEnabled() const { return MControlFlags.GetMACDEnabled(); }
-	void SetMACDEnabled(bool bInCCDEnabled) { MControlFlags.SetMACDEnabled(bInCCDEnabled); }
+	void SetMACDEnabled(bool bInMACDEnabled) { MControlFlags.SetMACDEnabled(bInMACDEnabled); }
 
 	void SetPositionSolverIterationCount(const int32 PositionSolverIterationCountIn) { MIterationSettings.SetNumPositionIterations(PositionSolverIterationCountIn); }
 	void SetVelocitySolverIterationCount(const int32 VelocitySolverIterationCountIn) { MIterationSettings.SetNumVelocityIterations(VelocitySolverIterationCountIn); }
@@ -624,8 +627,11 @@ public:
 		SetGeometry(Other.GetGeometry());
 		SetUniqueIdx(Other.UniqueIdx());
 		SetSpatialIdx(Other.SpatialIdx());
+
+		// Todo, can these be removed?
 		SetResimType(Other.ResimType());
 		SetEnabledDuringResim(Other.EnabledDuringResim());
+
 #if CHAOS_DEBUG_NAME
 		SetDebugName(Other.DebugName());
 #endif
@@ -636,9 +642,7 @@ public:
 	{
 		return GetGeometry() == Other.GetGeometry()
 			&& UniqueIdx() == Other.UniqueIdx()
-			&& SpatialIdx() == Other.SpatialIdx()
-			&& ResimType() == Other.ResimType()
-			&& EnabledDuringResim() == Other.EnabledDuringResim();
+			&& SpatialIdx() == Other.SpatialIdx();
 	}
 
 	bool operator==(const FParticleNonFrequentData& Other) const
@@ -693,9 +697,9 @@ private:
 	FImplicitObjectPtr MGeometry;
 	FUniqueIdx MUniqueIdx;
 	FSpatialAccelerationIdx MSpatialIdx;
-	FParticleID MParticleID;
 	EResimType MResimType;
 	bool MEnabledDuringResim;
+	FParticleID MParticleID;
 #if CHAOS_DEBUG_NAME
 	TSharedPtr<FString, ESPMode::ThreadSafe> MDebugName;
 #endif
@@ -914,6 +918,11 @@ inline FChaosArchive& operator<<(FChaosArchive& Ar,FMaterialData& Data)
 		bool IsClean() const
 		{
 			return Bits == 0;
+		}
+
+		int32 GetBits() const
+		{
+			return Bits;
 		}
 
 	private:
@@ -1135,6 +1144,13 @@ public:
 		return Flags.IsDirty(InBits);
 	}
 
+	void MoveData(FDirtyPropertiesManager& Manager, int32 FromIdx, int32 ToIdx)
+	{
+#define CHAOS_PROPERTY(PropName, Type, ProxyType) MoveDataHelper<Type, EChaosProperty::PropName>(Manager, FromIdx, ToIdx);
+#include "ParticleProperties.inl"
+#undef CHAOS_PROPERTY
+	}
+
 #define CHAOS_PROPERTY(PropName, Type, ProxyType)\
 Type const & Get##PropName(const FDirtyPropertiesManager& Manager, int32 Idx) const { return ReadImp<Type, EChaosProperty::PropName>(Manager, Idx); }\
 bool Has##PropName() const { return Flags.IsDirty(ChaosPropertyToFlag(EChaosProperty::PropName)); }\
@@ -1160,6 +1176,16 @@ private:
 		if(Flags.IsDirty(ChaosPropertyToFlag(PropName)))
 		{
 			Manager.GetChaosPropertyPool<T, PropName>().Reset(Idx);
+		}
+	}
+
+	template <typename T, EChaosProperty PropName>
+	void MoveDataHelper(FDirtyPropertiesManager& Manager, int32 FromIdx, int32 ToIdx)
+	{
+		if (Flags.IsDirty(ChaosPropertyToFlag(PropName)))
+		{
+			Manager.GetChaosPropertyPool<T, PropName>().GetElement(ToIdx) = Manager.GetChaosPropertyPool<T, PropName>().GetElement(FromIdx);
+			Manager.GetChaosPropertyPool<T, PropName>().Reset(FromIdx);
 		}
 	}
 };

@@ -7,6 +7,7 @@
 
 namespace Verse
 {
+enum class ECompares : uint8;
 struct VClass;
 
 template <typename CppStructType>
@@ -21,6 +22,8 @@ struct VNativeStruct : VObject
 	CppStructType& GetStruct();
 	void* GetStruct();
 
+	static UScriptStruct* GetUScriptStruct(VEmergentType& EmergentType);
+
 	/// Allocate a new VNativeStruct and move an existing struct into it
 	template <class CppStructType>
 	static VNativeStruct& New(FAllocationContext Context, VEmergentType& InEmergentType, CppStructType&& InStruct);
@@ -30,11 +33,8 @@ struct VNativeStruct : VObject
 
 protected:
 	friend class FInterpreter;
-	friend struct VNativeRef;
 
 	static std::byte* AllocateCell(FAllocationContext Context, VEmergentType& EmergentType);
-
-	static UScriptStruct* GetUScriptStruct(VEmergentType& EmergentType);
 
 	template <class CppStructType>
 	VNativeStruct(FAllocationContext Context, VEmergentType& InEmergentType, CppStructType&& InStruct);
@@ -43,10 +43,10 @@ protected:
 
 	VNativeStruct& Duplicate(FAllocationContext Context);
 
-	COREUOBJECT_API bool EqualImpl(FAllocationContext Context, VCell* Other, const TFunction<void(::Verse::VValue, ::Verse::VValue)>& HandlePlaceholder);
+	COREUOBJECT_API ECompares EqualImpl(FAllocationContext Context, VCell* Other, const TFunction<void(::Verse::VValue, ::Verse::VValue)>& HandlePlaceholder);
 	COREUOBJECT_API uint32 GetTypeHashImpl();
 	COREUOBJECT_API VValue MeltImpl(FAllocationContext Context);
-	COREUOBJECT_API VValue FreezeImpl(FAllocationContext Context);
+	COREUOBJECT_API FOpResult FreezeImpl(FAllocationContext Context);
 };
 
 } // namespace Verse

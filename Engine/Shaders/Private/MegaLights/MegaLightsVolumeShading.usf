@@ -4,12 +4,13 @@
 #define ALLOW_SSS_MATERIAL_OVERRIDE 0
 
 #include "../Common.ush"
+#include "../SHCommon.ush"
 #include "../BlueNoise.ush"
 #include "MegaLights.ush"
 #include "MegaLightsVolume.ush"
 #include "../Lumen/LumenReflectionDenoiserCommon.ush"
+#include "../StochasticLighting/StochasticLightingUpsample.ush"
 
-int VolumeDebugSliceIndex;
 float3 VolumeFrameJitterOffset;
 float VolumeInverseSquaredLightDistanceBiasScale;
 uint3 VolumeSampleViewSize;
@@ -17,7 +18,15 @@ uint3 DownsampledVolumeViewSize;
 uint3 NumSamplesPerVoxel;
 Texture3D<uint> VolumeLightSamples;
 
+#if TRANSLUCENCY_LIGHTING_VOLUME
+RWTexture3D<float4> RWTranslucencyVolumeResolvedLightingAmbient;
+RWTexture3D<float4> RWTranslucencyVolumeResolvedLightingDirectional;
+#else
 RWTexture3D<float3> RWVolumeResolvedLighting;
+#endif
+
+float VolumeMaxShadingWeight;
+uint DebugLightId;
 
 void LoadPackedLightSamples(inout uint PackedLightSamples[NUM_SAMPLES_PER_VOXEL_1D], int3 DownsampledVolumeCoord)
 {
@@ -64,44 +73,6 @@ void AccumulateLightSample(uint PackedLightSamples[NUM_SAMPLES_PER_VOXEL_1D], ui
 	}
 }
 
-uint3 GetStochasticOffset(float RandomScalar, float4 InterpolationWeights0, float4 InterpolationWeights1)
-{
-	uint3 StochasticTrilinearOffset = 0;
-	if (RandomScalar < InterpolationWeights0.x)
-	{
-		StochasticTrilinearOffset = uint3(0, 0, 0);
-	}
-	else if (RandomScalar < InterpolationWeights0.x + InterpolationWeights0.y)
-	{
-		StochasticTrilinearOffset = uint3(1, 0, 0);
-	}
-	else if (RandomScalar < InterpolationWeights0.x + InterpolationWeights0.y + InterpolationWeights0.z)
-	{
-		StochasticTrilinearOffset = uint3(0, 1, 0);
-	}
-	else if (RandomScalar < InterpolationWeights0.x + InterpolationWeights0.y + InterpolationWeights0.z + InterpolationWeights0.w)
-	{
-		StochasticTrilinearOffset = uint3(1, 1, 0);
-	}
-	else if (RandomScalar < InterpolationWeights0.x + InterpolationWeights0.y + InterpolationWeights0.z + InterpolationWeights0.w + InterpolationWeights1.x)
-	{
-		StochasticTrilinearOffset = uint3(0, 0, 1);
-	}
-	else if (RandomScalar < InterpolationWeights0.x + InterpolationWeights0.y + InterpolationWeights0.z + InterpolationWeights0.w + InterpolationWeights1.x + InterpolationWeights1.y)
-	{
-		StochasticTrilinearOffset = uint3(1, 0, 1);
-	}
-	else if (RandomScalar < InterpolationWeights0.x + InterpolationWeights0.y + InterpolationWeights0.z + InterpolationWeights0.w + InterpolationWeights1.x + InterpolationWeights1.y + InterpolationWeights1.z)
-	{
-		StochasticTrilinearOffset = uint3(0, 1, 1);
-	}
-	else
-	{
-		StochasticTrilinearOffset = uint3(1, 1, 1);
-	}
-	return StochasticTrilinearOffset;
-}
-
 /**
  * Upsample light samples and apply all lights per voxel
  */
@@ -114,39 +85,34 @@ void VolumeShadeLightSamplesCS(
 	uint3 VolumeCoord = DispatchThreadId.xyz;
 	if (all(VolumeCoord < VolumeViewSize))
 	{
-		FDebug Debug;
-		#if DEBUG_MODE
-		{
-			int2 DebugScreenCoord = GetDebugScreenCoord();
-			Debug.bActive = all(VolumeCoord == int3(DebugScreenCoord >> MegaLightsVolumePixelSizeShift, VolumeDebugSliceIndex));
-			Debug.Context = InitShaderPrintContext(true, float2(0.5, 0.05));
-		}
-		#endif
+		FShaderPrintContext DebugContext = InitVolumeDebugContext(VolumeCoord, /*bDownsampled*/ false, float2(0.5, 0.05));
 
 		float SceneDepth = 0.0f;
 		const float3 TranslatedWorldPosition = ComputeCellTranslatedWorldPosition(VolumeCoord, VolumeFrameJitterOffset, SceneDepth);
 		const float3 CameraVector = normalize(TranslatedWorldPosition - View.TranslatedWorldCameraOrigin);
 
-		#if DEBUG_MODE
-		if (Debug.bActive)
+		if (DebugContext.bIsActive)
 		{
-			Print(Debug.Context, TEXT("VolumeShadeLightSamples"));
-			Newline(Debug.Context);
-			Print(Debug.Context, TEXT("Coord: "));
-			Print(Debug.Context, VolumeCoord);
-			Newline(Debug.Context);
-			Print(Debug.Context, TEXT("TileCoord: "));
-			Print(Debug.Context, GroupId.xyz);
-			Newline(Debug.Context);
-			Print(Debug.Context, TEXT("TWS: "));
-			Print(Debug.Context, TranslatedWorldPosition);
-			AddCrossTWS(Debug.Context, TranslatedWorldPosition, 5.0f, float4(0, 0, 1, 1));
+			Print(DebugContext, TEXT("VolumeShadeLightSamples"), FontTitle);
+			Newline(DebugContext);
+			Print(DebugContext, TEXT("Coord    : "));
+			Print(DebugContext, VolumeCoord, FontValue);
+			Newline(DebugContext);
+			Print(DebugContext, TEXT("TileCoord: "));
+			Print(DebugContext, GroupId.xyz, FontValue);
+			Newline(DebugContext);
+			Print(DebugContext, TEXT("TWS      : "));
+			Print(DebugContext, TranslatedWorldPosition, FontValue);
+			AddCrossTWS(DebugContext, TranslatedWorldPosition, 5.0f, float4(0, 0, 1, 1));
 
-			Newline(Debug.Context);
-			Print(Debug.Context, TEXT("LightId   | Weight    | Lighting"));
+			Newline(DebugContext);
+			Print(DebugContext, TEXT("LightId   | Weight    | Lighting"), FontSilver);
 		}
-		#endif
 
+#if TRANSLUCENCY_LIGHTING_VOLUME
+		float DistanceBiasSqr = 0.0f;
+		float LightVolumetricSoftFadeDistance = 0.0f;
+#else
 		float SceneDepth2 = 0.0f;
 		float SceneDepth3 = 0.0f;
 		float CellRadius = length(TranslatedWorldPosition - ComputeCellTranslatedWorldPosition(VolumeCoord + uint3(1, 1, 1), VolumeFrameJitterOffset, SceneDepth2));
@@ -155,8 +121,10 @@ void VolumeShadeLightSamplesCS(
 		// Bias the inverse squared light falloff based on voxel size to prevent aliasing near the light source
 		float DistanceBiasSqr = max(CellRadius * VolumeInverseSquaredLightDistanceBiasScale, 1);
 		DistanceBiasSqr *= DistanceBiasSqr;
+#endif
 
-		int3 DownsampledVolumeCoord000 = int3(VolumeCoord - 1) / DOWNSAMPLE_FACTOR;
+#if VOLUME_DOWNSAMPLE_FACTOR == 2
+		int3 DownsampledVolumeCoord000 = int3(VolumeCoord - 1) / VOLUME_DOWNSAMPLE_FACTOR;
 		int3 VolumeCoordOffset = VolumeCoord - DownsampledVolumeCoord000 * 2;
 		int3 SampleOffset000 = GetSampleVoxelCoordJitter(DownsampledVolumeCoord000 + uint3(0, 0, 0)) + uint3(0, 0, 0) * 2 - VolumeCoordOffset;
 		int3 SampleOffset100 = GetSampleVoxelCoordJitter(DownsampledVolumeCoord000 + uint3(1, 0, 0)) + uint3(1, 0, 0) * 2 - VolumeCoordOffset;
@@ -182,25 +150,47 @@ void VolumeShadeLightSamplesCS(
 		// Normalize weights
 		InterpolationWeights0 /= 8.0f;
 		InterpolationWeights1 /= 8.0f;
+#endif
 
 		float3 LightScattering = 0.0f;
 
+		float4 LightAmbient = 0.0f;
+		float4 LightDirectional = 0.0f;
+
+#if !TRANSLUCENCY_LIGHTING_VOLUME
 		const float FroxelFootprintMargin = 0.5f; // trilinear interpolation
 		if (IsFroxelVisible(VolumeCoord, FroxelFootprintMargin))
+#endif
 		{
+#if VOLUME_DOWNSAMPLE_FACTOR == 2
 			// Stochastic sample interpolation. Need to use at least samples 2 for good quality.
 			const float RandomScalar = BlueNoiseScalar(VolumeCoordToNoiseCoord(VolumeCoord), MegaLightsStateFrameIndex);
-			uint3 StochasticTrilinearOffset0 = GetStochasticOffset((RandomScalar + 0.0f) / 2.0f, InterpolationWeights0, InterpolationWeights1);
-			uint3 StochasticTrilinearOffset1 = GetStochasticOffset((RandomScalar + 1.0f) / 2.0f, InterpolationWeights0, InterpolationWeights1);
+			uint3 StochasticTrilinearOffset0 = GetStochasticTrilinearOffset((RandomScalar + 0.0f) / 2.0f, InterpolationWeights0, InterpolationWeights1);
+			uint3 StochasticTrilinearOffset1 = GetStochasticTrilinearOffset((RandomScalar + 1.0f) / 2.0f, InterpolationWeights0, InterpolationWeights1);
 
+			if (DebugContext.bIsActive)
+			{
+				Newline(DebugContext);
+				Print(DebugContext, StochasticTrilinearOffset0, FontValue);
+				Print(DebugContext, StochasticTrilinearOffset1, FontValue);
+			}
+#endif
+
+#if VOLUME_DOWNSAMPLE_FACTOR == 2
 			uint PackedLightSamples0[NUM_SAMPLES_PER_VOXEL_1D];
 			uint PackedLightSamples1[NUM_SAMPLES_PER_VOXEL_1D];
 			LoadPackedLightSamples(PackedLightSamples0, DownsampledVolumeCoord000 + StochasticTrilinearOffset0);
 			LoadPackedLightSamples(PackedLightSamples1, DownsampledVolumeCoord000 + StochasticTrilinearOffset1);
+#else
+			uint PackedLightSamples0[NUM_SAMPLES_PER_VOXEL_1D];
+			LoadPackedLightSamples(PackedLightSamples0, VolumeCoord);
+#endif
 
 			uint NextLocalLightIndex = MAX_LOCAL_LIGHT_INDEX;
 			AccumulateLightSample(PackedLightSamples0, NextLocalLightIndex);
+#if VOLUME_DOWNSAMPLE_FACTOR == 2
 			AccumulateLightSample(PackedLightSamples1, NextLocalLightIndex);
+#endif
 
 			while (NextLocalLightIndex < MAX_LOCAL_LIGHT_INDEX)
 			{
@@ -210,39 +200,65 @@ void VolumeShadeLightSamplesCS(
 					NextLocalLightIndex = MAX_LOCAL_LIGHT_INDEX;
 					float SampleWeight = 0.0f;
 
+#if VOLUME_DOWNSAMPLE_FACTOR == 2
 					AccumulateLightSample(PackedLightSamples0, LocalLightIndex, 0.5f, NextLocalLightIndex, SampleWeight);
 					AccumulateLightSample(PackedLightSamples1, LocalLightIndex, 0.5f, NextLocalLightIndex, SampleWeight);
+#else
+					AccumulateLightSample(PackedLightSamples0, LocalLightIndex, 1.0f, NextLocalLightIndex, SampleWeight);
+#endif
+					SampleWeight = min(SampleWeight, VolumeMaxShadingWeight);
 
-					const FLocalLightData LocalLightData = GetLocalLightDataNonStereo(LocalLightIndex);
-					const FDeferredLightData LightData = ConvertToDeferredLight(LocalLightData);
+					const FForwardLightData ForwardLightData = GetForwardLightData(LocalLightIndex, 0);
+					const FDeferredLightData LightData = ConvertToDeferredLight(ForwardLightData);
 
-					#if DEBUG_MODE
-					if (Debug.bActive)
+					if (DebugContext.bIsActive)
 					{
-						Newline(Debug.Context);
-						Print(Debug.Context, LocalLightIndex);
-						Print(Debug.Context, SampleWeight);
-						Print(Debug.Context, LightScattering);
+						Newline(DebugContext);
+						Print(DebugContext, ForwardLightData.LightSceneId, Select(ForwardLightData.LightSceneId == DebugLightId, FontSelected, FontValue));
+						Print(DebugContext, SampleWeight, FontValue);
 					}
-					#endif
 
 					if (SampleWeight > 0.01f)
 					{
-						LightScattering += GetMegaLightsVolumeLighting(TranslatedWorldPosition, CameraVector, DistanceBiasSqr, LightVolumetricSoftFadeDistance, LocalLightData, LightData) * SampleWeight;
+						float3 L;
+						const float VolumetricScatteringIntensity = UnpackVolumetricScatteringIntensity(ForwardLightData);
+						float3 Lighting = GetMegaLightsVolumeLighting(TranslatedWorldPosition, CameraVector, DistanceBiasSqr, LightVolumetricSoftFadeDistance, LightData, VolumetricScatteringIntensity, L) * SampleWeight;
+						LightScattering += Lighting;
+
+						{
+							FTwoBandSHVectorRGB SHLighting = MulSH(SHBasisFunction(L), Lighting);
+
+							// Directional light contribution in w
+							LightAmbient += float4(SHLighting.R.V.x, SHLighting.G.V.x, SHLighting.B.V.x, 0.0f);
+
+							float3 LuminanceWeights = LuminanceFactors();
+							float3 Coefficient0 = float3(SHLighting.R.V.y, SHLighting.G.V.y, SHLighting.B.V.y);
+							float3 Coefficient1 = float3(SHLighting.R.V.z, SHLighting.G.V.z, SHLighting.B.V.z);
+							float3 Coefficient2 = float3(SHLighting.R.V.w, SHLighting.G.V.w, SHLighting.B.V.w);
+							LightDirectional += float4(dot(Coefficient0, LuminanceWeights), dot(Coefficient1, LuminanceWeights), dot(Coefficient2, LuminanceWeights), 0);
+						}
+
+						if (DebugContext.bIsActive)
+						{
+							Print(DebugContext, Lighting, FontValue);
+						}
 					}
 				}
 			}
 		}
 
-		#if DEBUG_MODE
-		if (Debug.bActive)
+		if (DebugContext.bIsActive)
 		{
-			Newline(Debug.Context);
-			Print(Debug.Context, TEXT("Lighting: "));
-			Print(Debug.Context, LightScattering);
+			Newline(DebugContext);
+			Print(DebugContext, TEXT("Lighting: "));
+			Print(DebugContext, LightScattering, FontValue);
 		}
-		#endif
 
+#if TRANSLUCENCY_LIGHTING_VOLUME
+		RWTranslucencyVolumeResolvedLightingAmbient[VolumeCoord] = LightAmbient;
+		RWTranslucencyVolumeResolvedLightingDirectional[VolumeCoord] = LightDirectional;
+#else
 		RWVolumeResolvedLighting[VolumeCoord] = LightScattering * View.PreExposure;
+#endif
 	}
 }

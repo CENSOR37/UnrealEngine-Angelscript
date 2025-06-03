@@ -118,7 +118,7 @@ UClass* URigVMDetailsViewWrapperObject::GetClassForStruct(UScriptStruct* InStruc
 	};
 
 	// duplicate all properties from the struct to the wrapper object
-	FField** LinkToProperty = &WrapperClass->ChildProperties;
+	FField::FLinkedListBuilder PropertyListBuilder(&WrapperClass->ChildProperties);
 
 	for (TFieldIterator<FProperty> PropertyIt(InStruct); PropertyIt; ++PropertyIt)
 	{
@@ -133,7 +133,7 @@ UClass* URigVMDetailsViewWrapperObject::GetClassForStruct(UScriptStruct* InStruc
 			bool bIsEditable = true;
 			if (FStructProperty* StructProperty = CastField<FStructProperty>(NewProperty))
 			{
-				if (StructProperty->Struct->IsChildOf(FRigVMExecuteContext::StaticStruct()))
+				if (StructProperty->Struct->IsChildOf(FRigVMExecutePin::StaticStruct()))
 				{
 					bIsEditable = false;
 				}
@@ -145,8 +145,7 @@ UClass* URigVMDetailsViewWrapperObject::GetClassForStruct(UScriptStruct* InStruc
 			}
 		}
 
-		*LinkToProperty = NewProperty;
-		LinkToProperty = &(*LinkToProperty)->Next;
+		PropertyListBuilder.AppendNoTerminate(*NewProperty);
 	}
 
 	// Update the class
@@ -428,7 +427,7 @@ UClass* URigVMDetailsViewWrapperObject::GetClassForNodes(TArray<URigVMNode*> InN
 	WrapperClass->SetMetaData(TEXT("DisplayName"), TEXT("RigVM Node"));
 
 	// create properties - one for each pin to inspect
-	FField** LinkToProperty = &WrapperClass->ChildProperties;
+	FField::FLinkedListBuilder PropertyListBuilder(&WrapperClass->ChildProperties);
 
 	for(URigVMPin* Pin : PinsToInspect)
 	{
@@ -496,9 +495,19 @@ UClass* URigVMDetailsViewWrapperObject::GetClassForNodes(TArray<URigVMNode*> InN
 			}
 			else if(UClass* Class = Cast<UClass>(Pin->GetCPPTypeObject()))
 			{
-				FObjectProperty* ObjectProperty = new FObjectProperty(PropertyOwner, Pin->GetFName(), RF_Public);
-				ObjectProperty->PropertyClass = Class; 
-				(*ElementProperty) = ObjectProperty;
+				const bool bIsClass = RigVMTypeUtils::IsUClassType(Pin->GetCPPType());
+				if(bIsClass)
+				{
+					FClassProperty* ClassProperty = new FClassProperty(PropertyOwner, Pin->GetFName(), RF_Public);
+					ClassProperty->MetaClass = Class; 
+					(*ElementProperty) = ClassProperty;
+				}
+				else
+				{
+					FObjectProperty* ObjectProperty = new FObjectProperty(PropertyOwner, Pin->GetFName(), RF_Public);
+					ObjectProperty->PropertyClass = Class; 
+					(*ElementProperty) = ObjectProperty;
+				}
 			}
 			else if(UScriptStruct* ScriptStruct = Cast<UScriptStruct>(Pin->GetCPPTypeObject()))
 			{
@@ -532,8 +541,7 @@ UClass* URigVMDetailsViewWrapperObject::GetClassForNodes(TArray<URigVMNode*> InN
 
 		Property->SetMetaData(TEXT("Category"), TEXT("Nodes"));
 
-		*LinkToProperty = Property;
-		LinkToProperty = &(*LinkToProperty)->Next;
+		PropertyListBuilder.AppendNoTerminate(*Property);
 	}
 
 	// Update the class

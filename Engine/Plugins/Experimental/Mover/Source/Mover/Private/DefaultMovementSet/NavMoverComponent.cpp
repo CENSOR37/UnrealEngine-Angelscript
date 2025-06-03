@@ -24,49 +24,134 @@ void UNavMoverComponent::InitializeComponent()
 		MoverComponent = MovementCompOwner->FindComponentByClass<UMoverComponent>();
 	}
 	
-	if (!MoverComponent)
+	if (!MoverComponent.IsValid())
 	{
 		UE_LOG(LogMover, Warning, TEXT("NavMoverComponent on %s could not find a valid MoverComponent and will not function properly."), *GetNameSafe(GetOwner()));
 	}
 }
 
+void UNavMoverComponent::BeginPlay()
+{
+	Super::BeginPlay();
+
+	if (MoverComponent.IsValid() && MoverComponent->GetUpdatedComponent())
+	{
+		UpdateNavAgent(*MoverComponent->GetUpdatedComponent());
+	}
+	else
+	{
+		UpdateNavAgent(*GetOwner());
+	}
+}
+
 float UNavMoverComponent::GetMaxSpeedForNavMovement() const
 {
-	const UCommonLegacyMovementSettings* MovementSettings = MoverComponent->FindSharedSettings_Mutable<UCommonLegacyMovementSettings>();
-	return MovementSettings ? MovementSettings->MaxSpeed : 0;
+	float MaxSpeed = 0.0f;
+	
+	if (MoverComponent.IsValid())
+	{
+		if (const UCommonLegacyMovementSettings* MovementSettings = MoverComponent.Get()->FindSharedSettings_Mutable<UCommonLegacyMovementSettings>())
+		{
+			MaxSpeed = MovementSettings->MaxSpeed;
+		}
+	}
+
+	return MaxSpeed;
 }
 
 void UNavMoverComponent::StopMovementImmediately()
 {
-	TSharedPtr<FApplyVelocityEffect> VelocityEffect = MakeShared<FApplyVelocityEffect>();
-	MoverComponent->QueueInstantMovementEffect(VelocityEffect);
+	if (MoverComponent.IsValid())
+	{
+		TSharedPtr<FApplyVelocityEffect> VelocityEffect = MakeShared<FApplyVelocityEffect>();
+		MoverComponent->QueueInstantMovementEffect(VelocityEffect);
+	}
+	
+	CachedNavMoveInputIntent = FVector::ZeroVector;
+	CachedNavMoveInputVelocity = FVector::ZeroVector;
+}
+
+bool UNavMoverComponent::ConsumeNavMovementData(FVector& OutMoveInputIntent, FVector& OutMoveInputVelocity)
+{
+	const bool bHasFrameAdvanced = GFrameCounter > GameFrameNavMovementConsumed;
+	const bool bNoNewRequests = GameFrameNavMovementConsumed > GameFrameNavMovementRequested;
+	bool bHasNavMovement = false;
+	
+	if (bHasFrameAdvanced && bNoNewRequests)
+	{
+		CachedNavMoveInputIntent = FVector::ZeroVector;
+		CachedNavMoveInputVelocity = FVector::ZeroVector;
+	}
+	else
+	{
+		OutMoveInputIntent = CachedNavMoveInputIntent;
+		OutMoveInputVelocity = CachedNavMoveInputVelocity;
+		bHasNavMovement = true;
+		
+		UE_LOG(LogMover, VeryVerbose, TEXT("Applying %s as NavMoveInputIntent."), *CachedNavMoveInputIntent.ToString());
+		UE_LOG(LogMover, VeryVerbose, TEXT("Applying %s as NavMoveInputVelocity."), *CachedNavMoveInputVelocity.ToString());
+	}
+
+	GameFrameNavMovementConsumed = GFrameCounter;
+
+	return bHasNavMovement;
 }
 
 FVector UNavMoverComponent::GetLocation() const
 {
-	const USceneComponent* UpdatedComponent = Cast<USceneComponent>(GetUpdatedObject());
-	return UpdatedComponent ? UpdatedComponent->GetComponentLocation() : FVector(FLT_MAX);
+	if (MoverComponent.IsValid())
+	{
+		if (const USceneComponent* UpdatedComponent = MoverComponent->GetUpdatedComponent())
+		{
+			return UpdatedComponent->GetComponentLocation();
+		}
+	}
+	
+	return FVector(FLT_MAX);
 }
 
 FVector UNavMoverComponent::GetFeetLocation() const
 {
-	const USceneComponent* UpdatedComponent = Cast<USceneComponent>(GetUpdatedObject());
-	return UpdatedComponent ? (UpdatedComponent->GetComponentLocation() - FVector(0,0,UpdatedComponent->Bounds.BoxExtent.Z)) : FNavigationSystem::InvalidLocation;
+	if (MoverComponent.IsValid())
+	{
+		if (const USceneComponent* UpdatedComponent = MoverComponent->GetUpdatedComponent())
+		{
+			return UpdatedComponent->GetComponentLocation() - FVector(0,0,UpdatedComponent->Bounds.BoxExtent.Z);
+		}
+	}
+
+	return FNavigationSystem::InvalidLocation;
+}
+
+FVector UNavMoverComponent::GetFeetLocationAt(FVector ComponentLocation) const
+{
+	if (MoverComponent.IsValid())
+	{
+		if (const USceneComponent* UpdatedComponent = MoverComponent->GetUpdatedComponent())
+		{
+			return ComponentLocation - FVector(0, 0, UpdatedComponent->Bounds.BoxExtent.Z);
+		}
+	}
+	
+	return FNavigationSystem::InvalidLocation;
 }
 
 FBasedPosition UNavMoverComponent::GetFeetLocationBased() const
 {
 	FBasedPosition BasedPosition(NULL, GetFeetLocation());
 	
-	FRelativeBaseInfo MovementBaseInfo;
-	if (const UMoverBlackboard* Blackboard = MoverComponent->GetSimBlackboard())
+	if (MoverComponent.IsValid())
 	{
-		if (Blackboard->TryGet(CommonBlackboard::LastFoundDynamicMovementBase, MovementBaseInfo)) 
+		if (const UMoverBlackboard* Blackboard = MoverComponent->GetSimBlackboard())
 		{
-			BasedPosition.Base = MovementBaseInfo.MovementBase->GetOwner();
-			BasedPosition.Position = MovementBaseInfo.Location;
-			BasedPosition.CachedBaseLocation = MovementBaseInfo.ContactLocalPosition;
-			BasedPosition.CachedBaseRotation = MovementBaseInfo.Rotation.Rotator();
+			FRelativeBaseInfo MovementBaseInfo;
+			if (Blackboard->TryGet(CommonBlackboard::LastFoundDynamicMovementBase, MovementBaseInfo)) 
+			{
+				BasedPosition.Base = MovementBaseInfo.MovementBase->GetOwner();
+				BasedPosition.Position = MovementBaseInfo.Location;
+				BasedPosition.CachedBaseLocation = MovementBaseInfo.ContactLocalPosition;
+				BasedPosition.CachedBaseRotation = MovementBaseInfo.Rotation.Rotator();
+			}
 		}
 	}
 
@@ -79,9 +164,6 @@ void UNavMoverComponent::UpdateNavAgent(const UObject& ObjectToUpdateFrom)
 	{
 		return;
 	}
-
-	// initialize properties from navigation system
-	NavAgentProps.NavWalkingSearchHeightScale = FNavigationSystem::GetDefaultSupportedAgent().NavWalkingSearchHeightScale;
 	
 	if (const UCapsuleComponent* CapsuleComponent = Cast<UCapsuleComponent>(&ObjectToUpdateFrom))
 	{
@@ -106,6 +188,8 @@ void UNavMoverComponent::RequestDirectMove(const FVector& MoveVelocity, bool bFo
 		return;
 	}
 
+	GameFrameNavMovementRequested = GFrameCounter;
+	
 	if (IsFalling())
 	{
 		const FVector FallVelocity = MoveVelocity.GetClampedToMaxSize(GetMaxSpeedForNavMovement());
@@ -116,7 +200,6 @@ void UNavMoverComponent::RequestDirectMove(const FVector& MoveVelocity, bool bFo
 	}
 
 	CachedNavMoveInputVelocity = MoveVelocity;
-	bRequestedNavMovement = true;
 	
 	if (IsMovingOnGround())
 	{
@@ -137,8 +220,8 @@ void UNavMoverComponent::RequestPathMove(const FVector& MoveInput)
 		AdjustedMoveInput = MoveInput.GetSafeNormal2D() * Mag;
 	}
 
-	bRequestedNavMovement = true;
-	CachedNavMoveInputIntent += AdjustedMoveInput;
+	GameFrameNavMovementRequested = GFrameCounter;
+	CachedNavMoveInputIntent = AdjustedMoveInput.GetSafeNormal();
 }
 
 bool UNavMoverComponent::CanStopPathFollowing() const
@@ -183,27 +266,27 @@ bool UNavMoverComponent::CanStartPathFollowing() const
 
 bool UNavMoverComponent::IsCrouching() const
 {
-	return MoverComponent->HasGameplayTag(Mover_IsCrouching, true);
+	return MoverComponent.IsValid() ? MoverComponent->HasGameplayTag(Mover_IsCrouching, true) : false;
 }
 
 bool UNavMoverComponent::IsFalling() const
 {
-	return MoverComponent->HasGameplayTag(Mover_IsFalling, true);
+	return MoverComponent.IsValid() ? MoverComponent->HasGameplayTag(Mover_IsFalling, true) : false;
 }
 
 bool UNavMoverComponent::IsMovingOnGround() const
 {
-	return MoverComponent->HasGameplayTag(Mover_IsOnGround, true);
+	return MoverComponent.IsValid() ? MoverComponent->HasGameplayTag(Mover_IsOnGround, true) : false;
 }
 
 bool UNavMoverComponent::IsSwimming() const
 {
-	return MoverComponent->HasGameplayTag(Mover_IsSwimming, true);
+	return MoverComponent.IsValid() ? MoverComponent->HasGameplayTag(Mover_IsSwimming, true) : false;
 }
 
 bool UNavMoverComponent::IsFlying() const
 {
-	return MoverComponent->HasGameplayTag(Mover_IsFlying, true);
+	return MoverComponent.IsValid() ? MoverComponent->HasGameplayTag(Mover_IsFlying, true) : false;
 }
 
 void UNavMoverComponent::GetSimpleCollisionCylinder(float& CollisionRadius, float& CollisionHalfHeight) const
@@ -223,5 +306,5 @@ FVector UNavMoverComponent::GetForwardVector() const
 
 FVector UNavMoverComponent::GetVelocityForNavMovement() const
 {
-	return MoverComponent->GetVelocity();
+	return MoverComponent.IsValid() ? MoverComponent->GetVelocity() : FVector::ZeroVector;
 }

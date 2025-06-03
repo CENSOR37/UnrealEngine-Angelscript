@@ -50,6 +50,7 @@ UBlueprintEditorSettings::UBlueprintEditorSettings(const FObjectInitializer& Obj
 	, bNavigateToNativeFunctionsFromCallNodes(true)
 	, bDoubleClickNavigatesToParent(true)
 	, bEnableTypePromotion(true)
+	, bShowPanelContextMenuForIncompatibleConnections(true)
 	, TypePromotionPinDenyList { UEdGraphSchema_K2::PC_String, UEdGraphSchema_K2::PC_Text }
 	, BreakpointReloadMethod(EBlueprintBreakpointReloadMethod::RestoreAll)
 	, bEnablePinValueInspectionTooltips(true)
@@ -275,14 +276,41 @@ bool UBlueprintEditorSettings::IsClassPathAllowedOnPin(const FTopLevelAssetPath&
 	return true;
 }
 
-bool UBlueprintEditorSettings::IsFunctionAllowed(const UBlueprint* InBlueprint, const FName FunctionName) const
+void UBlueprintEditorSettings::RegisterIsFunctionAllowedForAssetDelegate(const FName OwnerName, FOnIsFunctionAllowedForAsset Delegate)
 {
-	if (!FunctionPermissions.HasFiltering())
+	IsFunctionAllowedForAssetDelegates.Add(OwnerName, MoveTemp(Delegate));
+}
+
+void UBlueprintEditorSettings::UnregisterIsFunctionAllowedForAssetDelegate(const FName OwnerName)
+{
+	IsFunctionAllowedForAssetDelegates.Remove(OwnerName);
+}
+
+bool UBlueprintEditorSettings::IsFunctionAllowed(const UBlueprint* InBlueprint, const FName InFunctionName) const
+{
+	return IsFunctionAllowedForPermissions(InBlueprint, InFunctionName, FunctionPermissions);
+}
+
+bool UBlueprintEditorSettings::IsFunctionAllowedForAsset(const UBlueprint* InBlueprint, const FName InFunctionName) const
+{
+	for (const TPair<FName, FOnIsFunctionAllowedForAsset>& DelegatePair : IsFunctionAllowedForAssetDelegates)
+	{
+		if (!DelegatePair.Value.Execute(InBlueprint, InFunctionName))
+		{
+			return false;
+		}
+	}
+	return IsFunctionAllowed(InBlueprint, InFunctionName);
+}
+
+bool UBlueprintEditorSettings::IsFunctionAllowedForPermissions(const UBlueprint* InBlueprint, const FName InFunctionName, const FPathPermissionList& InFunctionPermissions)
+{
+	if (!InFunctionPermissions.HasFiltering())
 	{
 		return true;
 	}
 
-	if (FunctionPermissions.PassesFilter(FunctionName))
+	if (InFunctionPermissions.PassesFilter(InFunctionName))
 	{
 		return true;
 	}
@@ -291,9 +319,9 @@ bool UBlueprintEditorSettings::IsFunctionAllowed(const UBlueprint* InBlueprint, 
 	{
 		if (const UClass* NativeParentClass = FBlueprintEditorUtils::FindFirstNativeClass(InBlueprint->ParentClass))
 		{
-			if (const UFunction* NativeParentFunction = NativeParentClass->FindFunctionByName(FunctionName))
+			if (const UFunction* NativeParentFunction = NativeParentClass->FindFunctionByName(InFunctionName))
 			{
-				if (FunctionPermissions.PassesFilter(NativeParentFunction->GetPathName()))
+				if (InFunctionPermissions.PassesFilter(NativeParentFunction->GetPathName()))
 				{
 					return true;
 				}

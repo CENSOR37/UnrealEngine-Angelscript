@@ -31,9 +31,13 @@ namespace UE::Insights
 	class SAsyncOperationStatus;
 }
 
+class FTimingGraphTrack;
+
 namespace UE::Insights::TimingProfiler
 {
 
+class SFrameTrack;
+class STimingView;
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 /**
@@ -58,7 +62,10 @@ public:
 	void Construct(const FArguments& InArgs, const FText& InViewName);
 
 	void Reset();
+
 	void SetTree(const TraceServices::FTimingProfilerButterflyNode& Root);
+
+	FTimerNodePtr GetTimerNode(uint32 TimerId) const;
 
 	virtual FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
 
@@ -74,11 +81,38 @@ private:
 	void TreeView_BuildSortByMenu(FMenuBuilder& MenuBuilder);
 	void TreeView_BuildViewColumnMenu(FMenuBuilder& MenuBuilder);
 
-	bool ContextMenu_CopySelectedToClipboard_CanExecute() const;
-	void ContextMenu_CopySelectedToClipboard_Execute();
+	//////////////////////////////////////////////////
+	// Copy to Clipboard
 
-	bool ContextMenu_CopySelectedTimerNameToClipboard_CanExecute() const;
-	void ContextMenu_CopySelectedTimerNameToClipboard_Execute();
+	bool ContextMenu_CopyToClipboard_CanExecute() const;
+	void ContextMenu_CopyToClipboard_Execute();
+
+	bool ContextMenu_CopyTimerNameToClipboard_CanExecute() const;
+	void ContextMenu_CopyTimerNameToClipboard_Execute();
+
+	//////////////////////////////////////////////////
+	// Open Source File in IDE
+
+	bool ContextMenu_OpenSource_CanExecute() const;
+	void ContextMenu_OpenSource_Execute() const;
+
+	void OpenSourceFileInIDE(FTimerNodePtr InNode) const;
+
+	//////////////////////////////////////////////////
+	// Plot (Graph Series)
+
+	void TreeView_BuildPlotTimerMenu(FMenuBuilder& MenuBuilder);
+
+	//////////////////////////////////////////////////
+	// Find Instance
+
+	void TreeView_FindMenu(FMenuBuilder& MenuBuilder);
+
+	bool ContextMenu_FindInstance_CanExecute() const;
+	void ContextMenu_FindInstance_Execute(bool bFindMax) const;
+
+	bool ContextMenu_FindInstanceInSelection_CanExecute() const;
+	void ContextMenu_FindInstanceInSelection_Execute(bool bFindMax) const;
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////
 	// Tree View - Columns' Header
@@ -103,6 +137,8 @@ private:
 
 	/** Called by STreeView when selection has changed. */
 	void TreeView_OnSelectionChanged(FTimerNodePtr SelectedItem, ESelectInfo::Type SelectInfo);
+
+	FTimerNodePtr GetSingleSelectedTimerNode() const;
 
 	/** Called by STreeView when a tree item is double clicked. */
 	void TreeView_OnMouseButtonDoubleClick(FTimerNodePtr TreeNode);
@@ -138,7 +174,7 @@ private:
 	void OnSortModeChanged(const EColumnSortPriority::Type SortPriority, const FName& ColumnId, const EColumnSortMode::Type SortMode);
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////
-	// Sorting actions
+	// Sorting Actions
 
 	// SortMode (HeaderMenu)
 	bool HeaderMenu_SortMode_IsChecked(const FName ColumnId, const EColumnSortMode::Type InSortMode);
@@ -156,7 +192,7 @@ private:
 	void ContextMenu_SortByColumn_Execute(const FName ColumnId);
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////
-	// Column visibility actions
+	// Column Visibility Actions
 
 	// ShowColumn
 	bool CanShowColumn(const FName ColumnId) const;
@@ -167,7 +203,7 @@ private:
 	void HideColumn(const FName ColumnId);
 
 	// ToggleColumnVisibility
-	bool IsColumnVisible(const FName ColumnId);
+	bool IsColumnVisible(const FName ColumnId) const;
 	bool CanToggleColumnVisibility(const FName ColumnId) const;
 	void ToggleColumnVisibility(const FName ColumnId);
 
@@ -180,6 +216,32 @@ private:
 	void ContextMenu_ResetColumns_Execute();
 
 	////////////////////////////////////////////////////////////////////////////////////////////////////
+	// Event Highlight/Filtering in Timing View
+
+	void ToggleTimingViewEventFilter(FTimerNodePtr TimerNode) const;
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
+	// Plot (Graph Series)
+
+	TSharedPtr<FTimingGraphTrack> GetTimingViewMainGraphTrack() const;
+	TSharedPtr<SFrameTrack> GetFrameTrack() const;
+
+	void ToggleGraphInstanceSeries(TSharedRef<FTimingGraphTrack> GraphTrack, FTimerNodeRef NodePtr) const;
+	bool IsInstanceSeriesInTimingViewMainGraph(FTimerNodePtr TimerNode) const;
+	void ToggleTimingViewMainGraphEventInstanceSeries(FTimerNodePtr TimerNode) const;
+
+	void ToggleGraphFrameStatsSeries(TSharedRef<FTimingGraphTrack> GraphTrack, FTimerNodeRef NodePtr, ETraceFrameType FrameType) const;
+	bool IsFrameStatsSeriesInTimingViewMainGraph(FTimerNodePtr TimerNode, ETraceFrameType FrameType) const;
+	void ToggleTimingViewMainGraphEventFrameStatsSeries(FTimerNodePtr TimerNode, ETraceFrameType FrameType) const;
+
+	bool IsSeriesInFrameTrack(FTimerNodePtr TimerNode, ETraceFrameType FrameType) const;
+	void ToggleFrameTrackSeries(FTimerNodePtr TimerNode, ETraceFrameType FrameType) const;
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
+
+	TSharedPtr<STimingView> GetTimingView() const;
+
+	FTimerNodePtr GetTimerNodeRec(uint32 TimerId, const FTimerNodePtr TimerNode) const;
 
 private:
 	/** Table view model. */
@@ -233,7 +295,9 @@ private:
 	FName ColumnBeingSorted;
 
 	/** How we sort the nodes? Ascending or Descending. */
-	EColumnSortMode::Type ColumnSortMode;
+	EColumnSortMode::Type ColumnSortMode = EColumnSortMode::Type::Ascending;
+
+	//////////////////////////////////////////////////
 
 	TSharedPtr<SAsyncOperationStatus> AsyncOperationStatus;
 };

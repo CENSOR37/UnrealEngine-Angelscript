@@ -67,6 +67,18 @@ public:
 	UFUNCTION(Exec)
 	static FInterchangeTestFunctionResult CheckVertexIndexNormal(USkeletalMesh* Mesh, int32 LodIndex, int32 VertexIndex, const FVector& ExpectedVertexNormal);
 
+	/** Check whether the vertex of the given index is at the expected normal */
+	UFUNCTION(Exec)
+	static FInterchangeTestFunctionResult CheckVertexIndexColor(USkeletalMesh* Mesh, int32 LodIndex, int32 VertexIndex, const FColor& ExpectedVertexColor);
+
+	/** Check whether the mesh has the expected number of morph targets */
+	UFUNCTION(Exec)
+	static FInterchangeTestFunctionResult CheckMorphTargetCount(USkeletalMesh* Mesh, int32 ExpectedNumberOfMorphTargets);
+
+	/** Check whether the imported morph target name is as expected */
+	UFUNCTION(Exec)
+	static FInterchangeTestFunctionResult CheckMorphTargetName(USkeletalMesh* Mesh, int32 MorphTargetIndex, const FString& ExpectedMorphTargetName);
+
 	/** Check whether the mesh has the expected number of bones */
 	UFUNCTION(Exec)
 	static FInterchangeTestFunctionResult CheckBoneCount(USkeletalMesh* Mesh, int32 ExpectedNumberOfBones);
@@ -75,11 +87,19 @@ public:
 	UFUNCTION(Exec)
 	static FInterchangeTestFunctionResult CheckBonePosition(USkeletalMesh* Mesh, int32 BoneIndex, const FVector& ExpectedBonePosition);
 
+	/** Check whether the static mesh expected number of sockets were imported */
+	UFUNCTION(Exec)
+	static FInterchangeTestFunctionResult CheckSocketCount(USkeletalMesh* Mesh, int32 ExpectedSocketCount);
+
+	/** Check whether the static mesh given socket index has the expected name */
+	UFUNCTION(Exec)
+	static FInterchangeTestFunctionResult CheckSocketName(USkeletalMesh* Mesh, int32 SocketIndex, const FString& ExpectedSocketName);
+
+	/** Check whether the static mesh given socket index has the expected location */
+	UFUNCTION(Exec)
+	static FInterchangeTestFunctionResult CheckSocketLocation(USkeletalMesh* Mesh, int32 SocketIndex, const FVector& ExpectedSocketLocation);
+
 	/** Check that the specified bone name is skinned with the expected number of vertices */
 	UFUNCTION(Exec)
 	static FInterchangeTestFunctionResult CheckSkinnedVertexCountForBone(USkeletalMesh* Mesh, const FString& BoneName, bool bTestFirstAlternateProfile, int32 ExpectedSkinnedVertexCount);
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "InterchangeTestFunction.h"
-#endif

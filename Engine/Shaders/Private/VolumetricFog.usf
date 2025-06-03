@@ -144,16 +144,26 @@ void MaterialSetupCS(
 	float Extinction = max(GlobalDensity * GlobalExtinctionScale, 0);
 
 	float3 Scattering = Albedo * Extinction;
-	float Absorption = max(Extinction - Luminance(Scattering), 0.0f);
 
 	float3 AdditionalEmissive = 0.0f;
 
 #if USE_LOCAL_FOG_VOLUMES
 	float CellOffset = .5f;
 	float SceneDepth;
-	float3 TranslatedWorldPosition = ComputeCellTranslatedWorldPosition(GridCoordinate, CellOffset, SceneDepth);
-	if(GetDistanceToCameraFromViewVector(TranslatedWorldPosition - PrimaryView.TranslatedWorldCameraOrigin) > LFVGlobalStartDistance)
+	const float3 TranslatedWorldPosition			= ComputeCellTranslatedWorldPosition(GridCoordinate, CellOffset, SceneDepth);
+	const float3 BackCellTranslatedWorldPosition	= ComputeCellTranslatedWorldPosition(GridCoordinate, float3(CellOffset, CellOffset, 1.0f), SceneDepth);
+	const float  DistanceToCellBack					= GetDistanceToCameraFromViewVector(BackCellTranslatedWorldPosition - PrimaryView.TranslatedWorldCameraOrigin);
+	if(DistanceToCellBack > LFVGlobalStartDistance)
 	{
+		const float3 FrontCellTranslatedWorldPosition	= ComputeCellTranslatedWorldPosition(GridCoordinate, float3(CellOffset, CellOffset, 0.0f), SceneDepth);
+		const float DistanceToCellFront					= GetDistanceToCameraFromViewVector(FrontCellTranslatedWorldPosition - PrimaryView.TranslatedWorldCameraOrigin);
+		float SoftDensityScale = 1;
+		if (DistanceToCellFront < LFVGlobalStartDistance && LFVGlobalStartDistance < DistanceToCellBack)
+		{
+			// Smoothly transition from the front clip planes of LFV to avoid bad straircase/aliasing visual effect.
+			// Extinction is basically scaled as a fonction of the start distance position inside the froxel along V.
+			SoftDensityScale = (DistanceToCellBack - LFVGlobalStartDistance) / max(0.0001, DistanceToCellBack - DistanceToCellFront);
+		}
 
 		float4 VertexClipSpacePosition = mul(float4(TranslatedWorldPosition.xyz, 1), PrimaryView.TranslatedWorldToClip);
 		float2 SvPosition = (VertexClipSpacePosition.xy / VertexClipSpacePosition.w * float2(.5f, -.5f) + .5f) * PrimaryView.ViewSizeAndInvSize.xy;
@@ -212,12 +222,12 @@ void MaterialSetupCS(
 			// Convert extinction from unit volume 1/m into extinction for volumetric fog as 1/cm
 			LFVExtinction *= (1.0f / METER_TO_CENTIMETER);
 
-			LFVExtinction = min(LFVMaxDensityIntoVolumetricFog, LFVExtinction);
+			LFVExtinction = min(LFVMaxDensityIntoVolumetricFog, LFVExtinction) * SoftDensityScale;
 
 			float3 LFVScattering = LFVExtinction * FogInstance.Albedo;
 
 			Scattering += LFVScattering;
-			Absorption += max(LFVExtinction - Luminance(LFVScattering), 0.0f);
+			Extinction += LFVExtinction;
 
 	#if USE_EMISSIVE
 			// Emissive follow the density of the medium
@@ -229,7 +239,7 @@ void MaterialSetupCS(
 
 	if (all((int3)GridCoordinate < VolumetricFog.ResourceGridSizeInt))
 	{
-		RWVBufferA[GridCoordinate] = float4(Scattering, Absorption);
+		RWVBufferA[GridCoordinate] = float4(Scattering, Extinction);
 #if USE_EMISSIVE
 		float3 HeightFogEmissive = GlobalEmissive.rgb;
 	#if PROJECT_EXPFOG_MATCHES_VFOG
@@ -370,7 +380,7 @@ float4 InjectShadowedLocalLightCommon(uint3 GridCoordinate)
 		uint NumSuperSamples = 1;
 
 #if USE_TEMPORAL_REPROJECTION
-		float3 HistoryUV = ComputeHistoryVolumeUV_DEPRECATED(ComputeCellTranslatedWorldPosition(GridCoordinate, .5f), UnjitteredPrevTranslatedWorldToClip);
+		float3 HistoryUV = ComputeHistoryVolumeUVFromTranslatedPos(ComputeCellTranslatedWorldPosition(GridCoordinate, .5f), UnjitteredPrevTranslatedWorldToClip);
 		float HistoryAlpha = HistoryWeight;
 
 		FLATTEN
@@ -524,7 +534,7 @@ RAY_TRACING_ENTRY_RAYGEN(InjectShadowedDirectionalLightRGS)
 	float3 CellOffset = FrameJitterOffsets[SampleIndex].xyz + LightScatteringSampleJitterMultiplier * Rand3D;
 
 	const float3 TranslatedWorldPosition = ComputeCellTranslatedWorldPosition(Position, CellOffset);
-	OutShadowVolumeTexture[Position] = ComputeRayTracedShadowFactor(TranslatedWorldPosition, ForwardLightData.DirectionalLightDirection, 1.0e27);
+	OutShadowVolumeTexture[Position] = ComputeRayTracedShadowFactor(TranslatedWorldPosition, ForwardLightStruct.DirectionalLightDirection, 1.0e27);
 }
 
 #endif // USE_RAYTRACED_SHADOWS
@@ -764,7 +774,7 @@ void LightScatteringCS(
 	uint NumSuperSamples = 1;
 
 #if USE_TEMPORAL_REPROJECTION
-	float3 HistoryUV = ComputeHistoryVolumeUV_DEPRECATED(ComputeCellTranslatedWorldPosition(GridCoordinate, .5f), UnjitteredPrevTranslatedWorldToClip);
+	float3 HistoryUV = ComputeHistoryVolumeUVFromTranslatedPos(ComputeCellTranslatedWorldPosition(GridCoordinate, .5f), UnjitteredPrevTranslatedWorldToClip);
 	bool bHasValidHistory = true;
 #endif
 
@@ -800,7 +810,7 @@ void LightScatteringCS(
 #if USE_TEMPORAL_REPROJECTION
 	float HistoryAlpha = HistoryWeight;
 
-	// We need to test with View.VolumetricFogPrevUVMaxForTemporalBlend for HistoryUV because that is what we clamp with in ComputeHistoryVolumeUV_DEPRECATED.
+	// We need to test with View.VolumetricFogPrevUVMaxForTemporalBlend for HistoryUV because that is what we clamp with in ComputeHistoryVolumeUVFromTranslatedPos.
 	FLATTEN
 	if (any(HistoryUV < 0) || any(HistoryUV >= float3(View.VolumetricFogPrevUVMaxForTemporalBlend, 1.0f)) || !bHasValidHistory)
 	{
@@ -829,13 +839,15 @@ void LightScatteringCS(
 		const bool	 bHasDirectionalLight		= MobileHasDirectionalLight > 0;
 		const float3 InDirectionalLightColor	= MobileDirectionalLightColor;	// DirectionalLightVolumetricScatteringIntensity is baked in MobileDirectionalLightColor
 		const float3 InDirectionalLightDirection= MobileDirectionalLightDirection;
+		const bool   bEvaluateDirectionalLight	= true;
 	#else
-		const bool	 bHasDirectionalLight		= ForwardLightData.HasDirectionalLight;
-		const float3 InDirectionalLightColor	= ForwardLightData.DirectionalLightColor * ForwardLightData.DirectionalLightVolumetricScatteringIntensity;
-		const float3 InDirectionalLightDirection= ForwardLightData.DirectionalLightDirection;
+		const bool	 bHasDirectionalLight		= ForwardLightStruct.HasDirectionalLight;
+		const float3 InDirectionalLightColor	= ForwardLightStruct.DirectionalLightColor * ForwardLightStruct.DirectionalLightVolumetricScatteringIntensity;
+		const float3 InDirectionalLightDirection= ForwardLightStruct.DirectionalLightDirection;
+		const bool   bEvaluateDirectionalLight	= !USE_MEGA_LIGHTS || !ForwardLightStruct.DirectionalLightHandledByMegaLights;
 	#endif
 		BRANCH
-		if (bHasDirectionalLight)
+		if (bHasDirectionalLight && bEvaluateDirectionalLight)
 		{
 			float ShadowFactor = 1;
 			
@@ -846,7 +858,7 @@ void LightScatteringCS(
 				ShadowFactor *= ComputeDirectionalLightDynamicShadowing(TranslatedWorldPosition, SceneDepth, bUnused);
 
 #if VIRTUAL_SHADOW_MAP
-				FVirtualShadowMapSampleResult VirtualShadowMapSample = SampleVirtualShadowMapTranslatedWorld(ForwardLightData.DirectionalLightVSM, TranslatedWorldPosition);
+				FVirtualShadowMapSampleResult VirtualShadowMapSample = SampleVirtualShadowMapTranslatedWorld(ForwardLightStruct.DirectionalLightVSM, TranslatedWorldPosition);
 				ShadowFactor *= VirtualShadowMapSample.ShadowFactor;
 #endif
 
@@ -934,7 +946,7 @@ void LightScatteringCS(
 #endif
 
 		uint GridIndex = ComputeLightGridCellIndex(GridCoordinate.xy * VolumetricFog.FogGridToPixelXY, SceneDepth, 0);
-		const FCulledLightsGridHeader CulledLightsGridHeader = GetCulledLightsGridHeader(GridIndex, 0);
+		const FCulledLightsGridHeader CulledLightsGridHeader = GetCulledLightsGridHeader(GridIndex);
 
 		float CellRadius = length(TranslatedWorldPosition - ComputeCellTranslatedWorldPosition(GridCoordinate + uint3(1, 1, 1), CellOffset));
 		float Cell2DRadius = length(TranslatedWorldPosition - ComputeCellTranslatedWorldPosition(GridCoordinate + uint3(1, 1, 0), CellOffset));
@@ -954,9 +966,9 @@ void LightScatteringCS(
 		LOOP
 		for (uint GridLightListIndex = 0; GridLightListIndex < NumLights; GridLightListIndex++)
 		{
-			const FLocalLightData LocalLight = GetLocalLightData(CulledLightsGridHeader.DataStartIndex + GridLightListIndex, 0);
+			const FLocalLightData LocalLight = GetLocalLightDataFromGrid(CulledLightsGridHeader.DataStartIndex + GridLightListIndex, 0);
 #if USE_MEGA_LIGHTS
-			checkSlow(!LocalLight.bMegaLightsSupported);
+			checkSlow(!UnpackIsHandledByMegaLights(LocalLight));
 #endif
 
 			const float VolumetricScatteringIntensity = UnpackVolumetricScatteringIntensity(LocalLight);
@@ -1012,7 +1024,7 @@ void LightScatteringCS(
 				LightScattering += LightData.Color * LightFunctionColor * (PhaseFunction(PhaseG, dot(L, -CameraVector)) * CombinedAttenuation * VolumetricScatteringIntensity);
 
 				// To debug culling
-				//LightScattering += LocalLight.LightColorAndFalloffExponent.xyz * .0000001f;
+				//LightScattering += UnpackLightColor(LocalLight) * .0000001f;
 			}
 		}
 	}
@@ -1030,15 +1042,15 @@ void LightScatteringCS(
 	}
 	#endif
 
-	float4 MaterialScatteringAndAbsorption = VBufferA[GridCoordinate];
-	float Extinction = MaterialScatteringAndAbsorption.w + Luminance(MaterialScatteringAndAbsorption.xyz);
+	float4 MaterialScatteringAndExtinction = VBufferA[GridCoordinate];
+	float Extinction = MaterialScatteringAndExtinction.w;
 	float3 MaterialEmissive = 0.0f;
 	BRANCH
 	if (UseEmissive > 0)
 	{
 		MaterialEmissive = VBufferB[GridCoordinate].xyz;
 	}
-	float4 PreExposedScatteringAndExtinction = float4(View.PreExposure * (LightScattering * MaterialScatteringAndAbsorption.xyz + MaterialEmissive), Extinction);
+	float4 PreExposedScatteringAndExtinction = float4(View.PreExposure * (LightScattering * MaterialScatteringAndExtinction.xyz + MaterialEmissive), Extinction);
 
 #if USE_TEMPORAL_REPROJECTION
 	BRANCH

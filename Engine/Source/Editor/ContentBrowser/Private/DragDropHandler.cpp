@@ -53,11 +53,12 @@ namespace DragDropHandlerUtilsPrivate
 			const bool bCollectionFolder = EnumHasAnyFlags(InFolder.GetItemCategory(), EContentBrowserItemFlags::Category_Collection);
 			if (bCollectionFolder)
 			{
+				TSharedPtr<ICollectionContainer> CollectionContainer;
 				FName CollectionName;
 				ECollectionShareType::Type CollectionFolderShareType = ECollectionShareType::CST_All;
-				ContentBrowserUtils::IsCollectionPath(InFolder.GetVirtualPath().ToString(), &CollectionName, &CollectionFolderShareType);
+				ContentBrowserUtils::IsCollectionPath(InFolder.GetVirtualPath().ToString(), &CollectionContainer, &CollectionName, &CollectionFolderShareType);
 			
-				if (TOptional<FLinearColor> Color = CollectionViewUtils::GetCustomColor(CollectionName, CollectionFolderShareType))
+				if (TOptional<FLinearColor> Color = CollectionViewUtils::GetCustomColor(CollectionContainer.Get(), CollectionName, CollectionFolderShareType))
 				{
 					OutFolderOverrideColor = Color.GetValue();
 				}
@@ -165,10 +166,15 @@ bool ValidateGenericDragEvent(const FContentBrowserItem& InItem, const FDragDrop
 		{
 			int32 NumDraggedItems = ContentDragDropOp->GetDraggedItems().Num();
 			int32 NumCanMoveOrCopy = 0;
+			bool bCanCopyOnce = false;
+			bool bCanMoveOnce = false;
 			for (const FContentBrowserItem& DraggedItem : ContentDragDropOp->GetDraggedItems())
 			{
-				const bool bCanMoveOrCopy = DraggedItem.CanMove(InItem.GetVirtualPath()) || DraggedItem.CanCopy(InItem.GetVirtualPath());
-				if (bCanMoveOrCopy)
+				const bool bCanMove = DraggedItem.CanMove(InItem.GetVirtualPath());
+				const bool bCanCopy = DraggedItem.CanCopy(InItem.GetVirtualPath());
+				bCanCopyOnce |= bCanCopy;
+				bCanMoveOnce |= bCanMove;
+				if (bCanMove || bCanCopy)
 				{
 					++NumCanMoveOrCopy;
 				}
@@ -180,10 +186,24 @@ bool ValidateGenericDragEvent(const FContentBrowserItem& InItem, const FDragDrop
 			}
 			else
 			{
+				FText MoveOrCopyString = FText::GetEmpty();
+				if (bCanCopyOnce && bCanMoveOnce)
+				{
+					MoveOrCopyString = LOCTEXT("DragAndDropMoveOrCopy", "Move or copy");
+				}
+				else if (bCanCopyOnce)
+				{
+					MoveOrCopyString = LOCTEXT("DragAndDropCopy", "Copy");
+				}
+				else
+				{
+					MoveOrCopyString = LOCTEXT("DragAndDropMove", "Move");
+				}
+
 				const FText FirstItemText = ContentDragDropOp->GetDraggedItems()[0].GetDisplayName();
 				const FText MoveOrCopyText = (NumCanMoveOrCopy > 1)
-					? FText::Format(LOCTEXT("OnDragAssetsOverFolder_MultipleItems", "Move or copy '{0}' and {1} {1}|plural(one=other,other=others)"), FirstItemText, NumDraggedItems - 1)
-					: FText::Format(LOCTEXT("OnDragAssetsOverFolder_SingularItems", "Move or copy '{0}'"), FirstItemText);
+					? FText::Format(LOCTEXT("OnDragAssetsOverFolder_MultipleItems", "{0} '{1}' and {2} {2}|plural(one=other,other=others)"), MoveOrCopyString, FirstItemText, NumDraggedItems - 1)
+					: FText::Format(LOCTEXT("OnDragAssetsOverFolder_SingularItems", "{0} '{1}'"), MoveOrCopyString, FirstItemText);
 
 				if (NumCanMoveOrCopy < NumDraggedItems)
 				{
@@ -289,23 +309,25 @@ void HandleDragDropMoveOrCopy(const FContentBrowserItem& InDropTargetItem, const
 	}
 
 	// Show a message if the move or copy was successful
-	if (NumMovedOrCopiedItems > 0 && InParentWidget)
+	if (InParentWidget)
 	{
-		const FText Message = FText::Format(InMoveOrCopyMsg, NumMovedOrCopiedItems, FText::FromName(InDropTargetPath));
+		const bool bWasSuccessful = NumMovedOrCopiedItems > 0;
+		const ContentBrowserUtils::EDisplayMessageType MessageType = bWasSuccessful ? ContentBrowserUtils::EDisplayMessageType::Successful : ContentBrowserUtils::EDisplayMessageType::Info;
+		const FText Message = FText::Format(InMoveOrCopyMsg, NumMovedOrCopiedItems, InDropTargetItem.GetDisplayName());
 		const FVector2f& CursorPos = FSlateApplication::Get().GetCursorPos();
 		FSlateRect MessageAnchor(CursorPos.X, CursorPos.Y, CursorPos.X, CursorPos.Y);
-		ContentBrowserUtils::DisplayMessage(Message, MessageAnchor, InParentWidget.ToSharedRef());
+		ContentBrowserUtils::DisplayMessage(Message, MessageAnchor, InParentWidget.ToSharedRef(), MessageType);
 	}
 }
 
 void HandleDragDropMove(const FContentBrowserItem& InDropTargetItem, const TArray<FContentBrowserItem>& InDraggedItems, const TSharedPtr<SWidget>& InParentWidget)
 {
-	return HandleDragDropMoveOrCopy(InDropTargetItem, InDraggedItems, InParentWidget, LOCTEXT("ItemsDroppedMove", "{0} {0}|plural(one=item,other=items) moved to '{1}'"), &UContentBrowserDataSource::CanMoveItem, &UContentBrowserDataSource::BulkMoveItems);
+	return HandleDragDropMoveOrCopy(InDropTargetItem, InDraggedItems, InParentWidget, LOCTEXT("ItemsDroppedMove", "{0} {0}|plural(one=item,other=items) moved to '.../{1}'"), &UContentBrowserDataSource::CanMoveItem, &UContentBrowserDataSource::BulkMoveItems);
 }
 
 void HandleDragDropCopy(const FContentBrowserItem& InDropTargetItem, const TArray<FContentBrowserItem>& InDraggedItems, const TSharedPtr<SWidget>& InParentWidget)
 {
-	return HandleDragDropMoveOrCopy(InDropTargetItem, InDraggedItems, InParentWidget, LOCTEXT("ItemsDroppedCopy", "{0} {0}|plural(one=item,other=items) copied to '{1}'"), &UContentBrowserDataSource::CanCopyItem, &UContentBrowserDataSource::BulkCopyItems);
+	return HandleDragDropMoveOrCopy(InDropTargetItem, InDraggedItems, InParentWidget, LOCTEXT("ItemsDroppedCopy", "{0} {0}|plural(one=item,other=items) copied to '.../{1}'"), &UContentBrowserDataSource::CanCopyItem, &UContentBrowserDataSource::BulkCopyItems);
 }
 
 bool HandleDragDropOnItem(const FContentBrowserItem& InItem, const FDragDropEvent& InDragDropEvent, const TSharedRef<SWidget>& InParentWidget)

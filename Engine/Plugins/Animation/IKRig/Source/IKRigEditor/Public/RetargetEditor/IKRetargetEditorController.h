@@ -10,12 +10,13 @@
 #include "Input/Reply.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/SWindow.h"
+#include "EditorUndoClient.h"
 
 class SRetargetOpStack;
 enum class ERetargetSourceOrTarget : uint8;
 class SIKRetargetHierarchy;
 class SIKRigOutputLog;
-class UIKRetargetProcessor;
+struct FIKRetargetProcessor;
 class SIKRetargetChainMapList;
 class UIKRetargetAnimInstance;
 class FIKRetargetEditor;
@@ -39,15 +40,6 @@ enum class ESelectionEdit : uint8
 	Add,	// add to selection set
 	Remove,	// remove from selection
 	Replace	// replace selection entirely
-};
-
-enum class ERetargetSelectionType : uint8
-{
-	BONE,
-	CHAIN,
-	MESH,
-	ROOT,
-	NONE
 };
 
 struct FBoundIKRig
@@ -80,7 +72,10 @@ private:
 };
 
 // a home for cross-widget communication to synchronize state across all tabs and viewport
-class FIKRetargetEditorController : public TSharedFromThis<FIKRetargetEditorController>, FGCObject
+class FIKRetargetEditorController :
+	public TSharedFromThis<FIKRetargetEditorController>,
+	public FSelfRegisteringEditorUndoClient,
+	FGCObject 
 {
 public:
 
@@ -90,6 +85,11 @@ public:
 	void Initialize(TSharedPtr<FIKRetargetEditor> InEditor, UIKRetargeter* InAsset);
 	// Close the editor
 	void Close();
+
+	/** FSelfRegisteringEditorUndoClient interface */
+	virtual void PostUndo( bool bSuccess );
+	virtual void PostRedo( bool bSuccess );
+	/** END FSelfRegisteringEditorUndoClient interface */
 	
 	// Bind callbacks to this IK Rig
 	void BindToIKRigAssets();
@@ -106,6 +106,8 @@ public:
 	// reinitialize retargeter without refreshing UI
 	void ReinitializeRetargeterNoUIRefresh() const;
 	FDelegateHandle RetargeterReInitDelegateHandle;
+	// refresh op stack whenever it's modified
+	FDelegateHandle OpStackModifiedDelegateHandle;
 	// callback when IK Rig asset has been swapped out
 	void HandleIKRigReplaced(ERetargetSourceOrTarget SourceOrTarget);
 	FDelegateHandle IKRigReplacedDelegateHandle;
@@ -144,7 +146,6 @@ public:
 	// store pointers to various tabs of UI,
 	// have to manage access to these because they can be null if the tabs are closed
 	void SetDetailsView(const TSharedPtr<IDetailsView>& InDetailsView) { DetailsView = InDetailsView; };
-	void SetChainsView(const TSharedPtr<SIKRetargetChainMapList>& InChainsView) { ChainsView = InChainsView; };
 	void SetAssetBrowserView(const TSharedPtr<SIKRetargetAssetBrowser>& InAssetBrowserView) { AssetBrowserView = InAssetBrowserView; };
 	void SetOutputLogView(const TSharedPtr<SIKRigOutputLog>& InOutputLogView) { OutputLogView = InOutputLogView; };
 	void SetHierarchyView(const TSharedPtr<SIKRetargetHierarchy>& InHierarchyView) { HierarchyView = InHierarchyView; };
@@ -154,24 +155,18 @@ public:
 	// force refresh all views in the editor
 	void RefreshAllViews() const;
 	void RefreshDetailsView() const;
-	void RefreshChainsView() const;
 	void RefreshAssetBrowserView() const;
 	void RefreshHierarchyView() const;
 	void RefreshOpStackView() const;
 	void RefreshPoseList() const;
 	void SetDetailsObject(UObject* DetailsObject) const;
 	void SetDetailsObjects(const TArray<UObject*>& DetailsObjects) const;
+	void ShowDetailsForOp(const int32 OpIndex) const;
 
 	// retargeter state
 	bool IsReadyToRetarget() const;
 	bool IsCurrentMeshLoaded() const;
 	bool IsEditingPose() const;
-
-	// display settings in the details panel
-	void ShowGlobalSettings();
-	void ShowRootSettings();
-	void ShowPostPhaseSettings();
-	FRetargetGlobalSettings& GetGlobalSettings() const;
 
 	// clear the output log
 	void ClearOutputLog() const;
@@ -183,7 +178,7 @@ public:
 	// get currently edited debug skeletal mesh
 	UDebugSkelMeshComponent* GetEditedSkeletalMesh() const;
 	// get the currently edited retarget skeleton
-	const FRetargetSkeleton& GetCurrentlyEditedSkeleton(const UIKRetargetProcessor& Processor) const;
+	const FRetargetSkeleton& GetCurrentlyEditedSkeleton(const FIKRetargetProcessor& Processor) const;
 	
 	// get world space pose of a bone (with component scale / offset applied)
 	FTransform GetGlobalRetargetPoseOfBone(
@@ -202,9 +197,9 @@ public:
 		TArray<FVector>& OutChildrenPositions);
 
 	// get the retargeter that is running in the viewport (which is a duplicate of the source asset)
-	UIKRetargetProcessor* GetRetargetProcessor() const;
+	FIKRetargetProcessor* GetRetargetProcessor() const;
 	// Reset the planting state of the IK (when scrubbing or animation loops over)
-	void ResetIKPlantingState() const;
+	void OnPlaybackReset() const;
 
 	// Set viewport / editor tool mode
 	void SetRetargeterMode(ERetargeterOutputMode Mode);
@@ -223,12 +218,25 @@ public:
 
 	// ------------------------- SELECTION -----------------------------
 
+	// GENERAL SELECTION
+	//
+	// access to all selection state for the editor
+	const FIKRetargetDebugDrawState& GetSelectionState() const { return Selection; };
+	void CleanSelection(ERetargetSourceOrTarget SourceOrTarget);
+	void ClearSelection(const bool bKeepBoneSelection=false);
+	// to frame selection when pressing "f" in viewport
+	bool GetCameraTargetForSelection(FSphere& OutTarget) const;
+
 	// SELECTION - BONES (viewport or hierarchy view)
 	void EditBoneSelection(
 		const TArray<FName>& InBoneNames,
 		ESelectionEdit EditMode,
 		const bool bFromHierarchyView = false);
-	const TArray<FName>& GetSelectedBones() const {return SelectedBoneNames[CurrentlyEditingSourceOrTarget]; };
+	const TArray<FName>& GetSelectedBones() const {return Selection.SelectedBoneNames[CurrentlyEditingSourceOrTarget]; };
+	void SetRootSelected(const bool bIsSelected);
+	bool GetRootSelected() const { return Selection.bIsRootSelected; };
+	bool IsEditingPoseWithAnyBoneSelected() const;
+	TArray<FName> GetSelectedBonesAndChildren() const;
 	// END bone selection
 
 	// SELECTION - CHAINS (viewport or chains view)
@@ -236,25 +244,15 @@ public:
 		const TArray<FName>& InChainNames,
 		ESelectionEdit EditMode,
 		const bool bFromChainsView);
-	const TArray<FName>& GetSelectedChains() const {return SelectedChains; };
+	const TArray<FName>& GetSelectedChains() const {return Selection.SelectedChains; };
 	// END chain selection
 
-	void SetRootSelected(const bool bIsSelected);
-	bool GetRootSelected() const { return bIsRootSelected; };
-
-	void CleanSelection(ERetargetSourceOrTarget SourceOrTarget);
-	void ClearSelection(const bool bKeepBoneSelection=false);
-	ERetargetSelectionType GetLastSelectedItemType() const { return LastSelectedItem; };
-
-	// op stack selection
-	URetargetOpBase* GetSelectedOp() const;
-	int32 LastSelectedOpIndex = 0;
-
-	// to frame selection when pressing "f" in viewport
-	bool GetCameraTargetForSelection(FSphere& OutTarget) const;
-
-	// check if any bone is selected
-	bool IsEditingPoseWithAnyBoneSelected() const;
+	// SELECTION - OP STACK
+	void SetOpSelected(const int32 InOpIndex);
+	FName GetSelectedOpName() const;
+	FIKRetargetOpBase* GetSelectedOp() const;
+	int32 GetSelectedOpIndex() const;
+	// END op selection
 
 	// ------------------------- END SELECTION -----------------------------
 
@@ -279,9 +277,9 @@ public:
 	void HandleResetSelectedAndChildrenBones() const;
 	
 	// auto generate retarget pose
-	void HandleAlignAllBones() const;
-	void HandleAlignSelectedBones(const ERetargetAutoAlignMethod Method, const bool bIncludeChildren) const;
+	void HandleAlignBones(const bool bIncludeChildren, const bool bIncludeAllBones) const;
 	void HandleSnapToGround() const;
+	ERetargetAutoAlignMethod CurrentPoseAlignmentMode;
 
 	// create new retarget pose
 	void HandleNewPose();
@@ -318,20 +316,16 @@ public:
 	// render the skeleton's in the viewport (either source or target)
 	void RenderSkeleton(FPrimitiveDrawInterface* PDI, ERetargetSourceOrTarget SourceOrTarget) const;
 
-	void UpdateMeshOffset(ERetargetSourceOrTarget SourceOrTarget) const;
+	void UpdateSkeletalMeshComponents() const;
 
 private:
-
-	TArray<FName> GetSelectedBonesAndChildren() const;
-
+	
 	// modal dialog to ask user if they want to fix root bones that are "on the ground"
-	bool PromptToFixRootHeight(ERetargetSourceOrTarget SourceOrTarget) const;
+	bool PromptToFixPelvisHeight(ERetargetSourceOrTarget SourceOrTarget) const;
 	bool bAskedToFixRoot = false;
 
 	// asset properties tab
 	TSharedPtr<IDetailsView> DetailsView;
-	// chain list view
-	TSharedPtr<SIKRetargetChainMapList> ChainsView;
 	// asset browser view
 	TSharedPtr<SIKRetargetAssetBrowser> AssetBrowserView;
 	// output log view
@@ -354,11 +348,7 @@ private:
 	ERetargetSourceOrTarget CurrentlyEditingSourceOrTarget = ERetargetSourceOrTarget::Target;
 
 	// current selection set
-	bool bIsRootSelected = false;
-	UPrimitiveComponent* SelectedMesh = nullptr;
-	TArray<FName> SelectedChains;
-	TMap<ERetargetSourceOrTarget, TArray<FName>> SelectedBoneNames;
-	ERetargetSelectionType LastSelectedItem = ERetargetSelectionType::NONE;
+	FIKRetargetDebugDrawState Selection;
 	UPROPERTY()
 	TMap<FName,TObjectPtr<UIKRetargetBoneDetails>> AllBoneDetails;
 

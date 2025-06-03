@@ -59,13 +59,11 @@ static bool CanEvaluateRawAnimationData(const UAnimSequence* AnimSequence)
 #endif
 }
 
-static bool UseRawDataForPoseExtraction(const UAnimSequence* AnimSequence, const FLODPose& AnimationPoseData)
+bool FDecompressionTools::UseRawDataForPoseExtraction(const UAnimSequence* AnimSequence, const FLODPose& AnimationPoseData)
 {
 	return CanEvaluateRawAnimationData(AnimSequence) && (
 #if WITH_EDITOR
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		AnimSequence->OnlyUseRawData() ||
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+		!AnimSequence->IsCompressedDataValid() ||
 #endif
 		(AnimSequence->GetSkeletonVirtualBoneGuid() != AnimSequence->GetSkeleton()->GetVirtualBoneGuid()) || AnimationPoseData.GetDisableRetargeting() || AnimationPoseData.ShouldUseRawData() ||
 #if WITH_EDITOR
@@ -180,13 +178,17 @@ void FDecompressionTools::GetBonePose(const UAnimSequence* AnimSequence, const F
 		}
 	}
 
+	UAnimSequence::FScopedCompressedAnimSequence PlatformCompressedData = AnimSequence->GetCompressedData(ExtractionContext);
+	int32 NumTracks = 0;
+	{
 #if WITH_EDITOR
-	const int32 NumTracks = bForceUseRawData ? AnimSequence->GetDataModelInterface()->GetNumBoneTracks() : AnimSequence->CompressedData.CompressedTrackToSkeletonMapTable.Num();
+		NumTracks = bForceUseRawData ? AnimSequence->GetDataModelInterface()->GetNumBoneTracks() : PlatformCompressedData.Get().CompressedTrackToSkeletonMapTable.Num();
 #else
-	const int32 NumTracks = AnimSequence->CompressedData.CompressedTrackToSkeletonMapTable.Num();
-#endif 
+		NumTracks = PlatformCompressedData.Get().CompressedTrackToSkeletonMapTable.Num();
+#endif
+	}
 	const bool bTreatAnimAsAdditive = (AnimSequence->IsValidAdditive() && !bForceUseRawData); // Raw data is never additive
-	const FRootMotionReset RootMotionReset(AnimSequence->bEnableRootMotion, AnimSequence->RootMotionRootLock, AnimSequence->bForceRootLock, AnimSequence->ExtractRootTrackTransform(0.0f, /*&RequiredBones*/nullptr), bTreatAnimAsAdditive);
+	const FRootMotionReset RootMotionReset(AnimSequence->bEnableRootMotion, AnimSequence->RootMotionRootLock, AnimSequence->bForceRootLock, AnimSequence->ExtractRootTrackTransform(FAnimExtractContext(0.0), /*&RequiredBones*/nullptr), bTreatAnimAsAdditive);
 
 #if WITH_EDITOR
 	// Evaluate raw (source) curve and bone data
@@ -219,40 +221,35 @@ void FDecompressionTools::GetBonePose(const UAnimSequence* AnimSequence, const F
 				, AnimSequence->GetSamplingFrameRate().AsFrameTime(AnimSequence->GetPlayLength()).RoundToFrame().Value
 				, AnimSequence->Interpolation
 				, AnimSequence->GetRetargetTransformsSourceName()
-				, *AnimSequence->CompressedData.CompressedDataStructure
+				, *PlatformCompressedData.Get().CompressedDataStructure
 				, AnimSequence->GetSkeleton()->GetRefLocalPoses()
-				, AnimSequence->CompressedData.CompressedTrackToSkeletonMapTable
+				, PlatformCompressedData.Get().CompressedTrackToSkeletonMapTable
 				, AnimSequence->GetSkeleton()
 				, AnimSequence->IsValidAdditive()
 				, AnimSequence->GetAdditiveAnimType());
 
-			DecompressPose(OutAnimationPoseData, AnimSequence->CompressedData, ExtractionContext, DecompContext, AnimSequence->GetRetargetTransforms(), RootMotionReset);
+			DecompressPose(OutAnimationPoseData, PlatformCompressedData.Get(), ExtractionContext, DecompContext, AnimSequence->GetRetargetTransforms(), RootMotionReset);
 		}
 	}
 }
 
 void FDecompressionTools::GetBonePose_Additive(const UAnimSequence* AnimSequence, const FAnimExtractContext& ExtractionContext, FLODPose& OutAnimationPoseData)
 {
+	// @TODO: Implement now that we have additive, only used for 'bForceUseRawData' for now.
+	// Below exists to prevent reading garbage / warnings about non-normalized rotations
+	GetBonePose(AnimSequence, ExtractionContext, OutAnimationPoseData);
 }
 
 void FDecompressionTools::GetBonePose_AdditiveMeshRotationOnly(const UAnimSequence* AnimSequence, const FAnimExtractContext& ExtractionContext, FLODPose& OutAnimationPoseData)
 {
+	// @TODO: Implement now that we have additive, only used for 'bForceUseRawData' for now.
+	// Below exists to prevent reading garbage / warnings about non-normalized rotations
+	GetBonePose(AnimSequence, ExtractionContext, OutAnimationPoseData);
 }
 
 void FDecompressionTools::GetAnimationCurves(const UAnimSequence* AnimSequence, const FAnimExtractContext& ExtractionContext, FBlendedCurve& OutCurves, bool bForceUseRawData)
 {
-	check(!bForceUseRawData || CanEvaluateRawAnimationData(AnimSequence));
-
-	if (bForceUseRawData)
-	{
-		//FAnimationPoseData RemappedPoseData(OutAnimationPoseData.GetPose(), OutCurves, OutAnimationPoseData.GetAttributes());
-		//const UE::Anim::DataModel::FEvaluationContext EvaluationContext(ExtractionContext.CurrentTime, DataModelInterface->GetFrameRate(), GetRetargetTransformsSourceName(), GetRetargetTransforms(), Interpolation);
-		//DataModelInterface->Evaluate(RemappedPoseData, EvaluationContext);
-	}
-	else
-	{
-		AnimSequence->EvaluateCurveData(OutCurves, ExtractionContext.CurrentTime, bForceUseRawData);
-	}
+	AnimSequence->EvaluateCurveData(OutCurves, ExtractionContext.CurrentTime, bForceUseRawData);
 }
 
 void FDecompressionTools::GetAnimationAttributes(const UAnimSequence* AnimSequence, const FAnimExtractContext& ExtractionContext, const FReferencePose& RefPose, UE::Anim::FStackAttributeContainer& OutAttributes, bool bForceUseRawData)
@@ -313,14 +310,19 @@ void FDecompressionTools::DecompressPose(FLODPose& OutAnimationPoseData,
 										const FRootMotionReset& RootMotionReset)
 {
 	const FReferencePose& ReferencePose = OutAnimationPoseData.GetRefPose();
-	const TArrayView<const FBoneIndexType> LODBoneIndexToSkeletonBoneIndexMap = OutAnimationPoseData.GetLODBoneIndexToMeshBoneIndexMap();
-	const TArrayView<const FBoneIndexType> SkeletonToLODBoneIndexes = ReferencePose.GetSkeletonBoneIndexToLODBoneIndexMap(0); // Full list of Skeleton to LOD conversion
+	const TArrayView<const FBoneIndexType> LODBoneIndexToSkeletonBoneIndexMap = OutAnimationPoseData.GetLODBoneIndexToSkeletonBoneIndexMap();
+	const TArrayView<const FBoneIndexType> SkeletonToLODBoneIndexes = ReferencePose.GetSkeletonBoneIndexToLODBoneIndexMap(); // Full list of Skeleton to LOD conversion
 	const int32 NumLODBoneIndexes = LODBoneIndexToSkeletonBoneIndexMap.Num();
 
 	const int32 NumTracks = CompressedData.CompressedTrackToSkeletonMapTable.Num();
 
+	const USkeleton* SourceSkeleton = DecompressionContext.GetSourceSkeleton();
 	const USkeleton* TargetSkeleton = OutAnimationPoseData.GetSkeletonAsset();
-	const FSkeletonRemapping& SkeletonRemapping = UE::Anim::FSkeletonRemappingRegistry::Get().GetRemapping(DecompressionContext.GetSourceSkeleton(), TargetSkeleton);
+	const FSkeletonRemapping& SkeletonRemapping = UE::Anim::FSkeletonRemappingRegistry::Get().GetRemapping(SourceSkeleton, TargetSkeleton);
+	const bool bIsSkeletonRemappingValid = SkeletonRemapping.IsValid();
+
+	const bool bUseSourceRetargetModes = TargetSkeleton->GetUseRetargetModesFromCompatibleSkeleton();
+	const bool bDisableRetargeting = OutAnimationPoseData.GetDisableRetargeting();
 
 	FGetBonePoseScratchArea& ScratchArea = FGetBonePoseScratchArea::Get();
 	BoneTrackArray& RotationScalePairs = ScratchArea.RotationScalePairs;
@@ -341,6 +343,11 @@ void FDecompressionTools::DecompressPose(FLODPose& OutAnimationPoseData,
 	if (bIsMeshSpaceAdditive)
 	{
 		AnimatedCompactRotations.Init(false, NumLODBoneIndexes);
+		OutAnimationPoseData.Flags |= ELODPoseFlags::MeshSpaceAdditive;
+	}
+	else if (DecompressionContext.GetAdditiveType() == AAT_LocalSpaceBase)
+	{
+		OutAnimationPoseData.Flags |= ELODPoseFlags::LocalSpaceAdditive;
 	}
 
 	// Optimization: assuming first index is root bone. That should always be the case in Skeletons.
@@ -355,7 +362,7 @@ void FDecompressionTools::DecompressPose(FLODPose& OutAnimationPoseData,
 		for (int32 TrackIndex = (bFirstTrackIsRootBone ? 1 : 0); TrackIndex < NumTracks; TrackIndex++)
 		{
 			const int32 SourceSkeletonBoneIndex = CompressedData.GetSkeletonIndexFromTrackIndex(TrackIndex);
-			const int32 TargetSkeletonBoneIndex = SkeletonRemapping.IsValid() ? SkeletonRemapping.GetTargetSkeletonBoneIndex(SourceSkeletonBoneIndex) : SourceSkeletonBoneIndex;
+			const int32 TargetSkeletonBoneIndex = bIsSkeletonRemappingValid ? SkeletonRemapping.GetTargetSkeletonBoneIndex(SourceSkeletonBoneIndex) : SourceSkeletonBoneIndex;
 
 			if (TargetSkeletonBoneIndex != INDEX_NONE)
 			{
@@ -370,8 +377,17 @@ void FDecompressionTools::DecompressPose(FLODPose& OutAnimationPoseData,
 						AnimatedCompactRotations[LODBoneIndex] = true;
 					}
 
+					// Check what retarget mode to use for the translational retargeting for this specific bone.
+					const EBoneTranslationRetargetingMode::Type RetargetMode = FAnimationRuntime::GetBoneTranslationRetargetingMode(
+						bUseSourceRetargetModes,
+						SourceSkeletonBoneIndex,
+						TargetSkeletonBoneIndex,
+						SourceSkeleton,
+						TargetSkeleton,
+						bDisableRetargeting);
+
 					// Skip extracting translation component for EBoneTranslationRetargetingMode::Skeleton.
-					switch (TargetSkeleton->GetBoneTranslationRetargetingMode(TargetSkeletonBoneIndex, OutAnimationPoseData.GetDisableRetargeting()))
+					switch (RetargetMode)
 					{
 					case EBoneTranslationRetargetingMode::Animation:
 						TranslationPairs.Add(BoneTrackPair(LODBoneIndex, TrackIndex));
@@ -427,12 +443,21 @@ void FDecompressionTools::DecompressPose(FLODPose& OutAnimationPoseData,
 				// Root bone does not require fix-up for additive animations as there is no parent delta rotation to account for
 				if (!DecompressionContext.IsAdditiveAnimation())
 				{
-					const int32 TargetSkeletonBoneIndex = 0;
+					constexpr int32 SkeletonBoneIndex = 0;
 
-					RootAtom.SetRotation(SkeletonRemapping.RetargetBoneRotationToTargetSkeleton(TargetSkeletonBoneIndex, RootAtom.GetRotation()));
-					if (TargetSkeleton->GetBoneTranslationRetargetingMode(TargetSkeletonBoneIndex, OutAnimationPoseData.GetDisableRetargeting()) != EBoneTranslationRetargetingMode::Skeleton)
+					// Check what retarget mode to use for the translational retargeting for this specific bone.
+					const EBoneTranslationRetargetingMode::Type RetargetMode = FAnimationRuntime::GetBoneTranslationRetargetingMode(
+						bUseSourceRetargetModes,
+						SkeletonBoneIndex,
+						SkeletonBoneIndex,
+						SourceSkeleton,
+						TargetSkeleton,
+						bDisableRetargeting);
+
+					RootAtom.SetRotation(SkeletonRemapping.RetargetBoneRotationToTargetSkeleton(SkeletonBoneIndex, RootAtom.GetRotation()));
+					if (RetargetMode != EBoneTranslationRetargetingMode::Skeleton)
 					{
-						RootAtom.SetTranslation(SkeletonRemapping.RetargetBoneTranslationToTargetSkeleton(TargetSkeletonBoneIndex, RootAtom.GetTranslation()));
+						RootAtom.SetTranslation(SkeletonRemapping.RetargetBoneTranslationToTargetSkeleton(SkeletonBoneIndex, RootAtom.GetTranslation()));
 					}
 				}
 			}
@@ -472,7 +497,7 @@ void FDecompressionTools::DecompressPose(FLODPose& OutAnimationPoseData,
 		{
 			for (int32 LODBoneIndex = (bFirstTrackIsRootBone ? 1 : 0); LODBoneIndex < NumLODBoneIndexes; ++LODBoneIndex)
 			{
-				const int32 TargetSkeletonBoneIndex = ReferencePose.GetSkeletonBoneIndexFromLODBoneIndex(LODBoneIndex);
+				const int32 TargetSkeletonBoneIndex = LODBoneIndexToSkeletonBoneIndexMap[LODBoneIndex];
 
 				// Mesh space additives do not require fix-up
 				if (DecompressionContext.GetAdditiveType() == AAT_LocalSpaceBase)
@@ -480,7 +505,17 @@ void FDecompressionTools::DecompressPose(FLODPose& OutAnimationPoseData,
 					OutAnimationPoseData.LocalTransformsView[LODBoneIndex].SetRotation(SkeletonRemapping.RetargetAdditiveRotationToTargetSkeleton(TargetSkeletonBoneIndex, OutAnimationPoseData.LocalTransformsView[LODBoneIndex].GetRotation()));
 				}
 
-				if (TargetSkeleton->GetBoneTranslationRetargetingMode(TargetSkeletonBoneIndex, OutAnimationPoseData.GetDisableRetargeting()) != EBoneTranslationRetargetingMode::Skeleton)
+				// Check what retarget mode to use for the translational retargeting for this specific bone.
+				const int32 SourceSkeletonBoneIndex = SkeletonRemapping.GetSourceSkeletonBoneIndex(TargetSkeletonBoneIndex);
+				const EBoneTranslationRetargetingMode::Type RetargetMode = FAnimationRuntime::GetBoneTranslationRetargetingMode(
+					bUseSourceRetargetModes,
+					SourceSkeletonBoneIndex,
+					TargetSkeletonBoneIndex,
+					SourceSkeleton,
+					TargetSkeleton,
+					bDisableRetargeting);
+
+				if (RetargetMode != EBoneTranslationRetargetingMode::Skeleton)
 				{
 					OutAnimationPoseData.LocalTransformsView[LODBoneIndex].SetTranslation(SkeletonRemapping.RetargetAdditiveTranslationToTargetSkeleton(TargetSkeletonBoneIndex, OutAnimationPoseData.LocalTransformsView[LODBoneIndex].GetTranslation()));
 				}
@@ -490,9 +525,20 @@ void FDecompressionTools::DecompressPose(FLODPose& OutAnimationPoseData,
 		{
 			for (int32 LODBoneIndex = (bFirstTrackIsRootBone ? 1 : 0); LODBoneIndex < NumLODBoneIndexes; ++LODBoneIndex)
 			{
-				const int32 TargetSkeletonBoneIndex = LODBoneIndexToSkeletonBoneIndexMap[LODBoneIndex]; // ReferencePose.GetSkeletonBoneIndexFromLODBoneIndex(LODBoneIndex);
+				const int32 TargetSkeletonBoneIndex = LODBoneIndexToSkeletonBoneIndexMap[LODBoneIndex];
 				OutAnimationPoseData.LocalTransformsView[LODBoneIndex].SetRotation(SkeletonRemapping.RetargetBoneRotationToTargetSkeleton(TargetSkeletonBoneIndex, OutAnimationPoseData.LocalTransformsView[LODBoneIndex].GetRotation()));
-				if (TargetSkeleton->GetBoneTranslationRetargetingMode(TargetSkeletonBoneIndex, OutAnimationPoseData.GetDisableRetargeting()) != EBoneTranslationRetargetingMode::Skeleton)
+
+				// Check what retarget mode to use for the translational retargeting for this specific bone.
+				const int32 SourceSkeletonBoneIndex = SkeletonRemapping.GetSourceSkeletonBoneIndex(TargetSkeletonBoneIndex);
+				const EBoneTranslationRetargetingMode::Type RetargetMode = FAnimationRuntime::GetBoneTranslationRetargetingMode(
+					bUseSourceRetargetModes,
+					SourceSkeletonBoneIndex,
+					TargetSkeletonBoneIndex,
+					SourceSkeleton,
+					TargetSkeleton,
+					bDisableRetargeting);
+
+				if (RetargetMode != EBoneTranslationRetargetingMode::Skeleton)
 				{
 					OutAnimationPoseData.LocalTransformsView[LODBoneIndex].SetTranslation(SkeletonRemapping.RetargetBoneTranslationToTargetSkeleton(TargetSkeletonBoneIndex, OutAnimationPoseData.LocalTransformsView[LODBoneIndex].GetTranslation()));
 				}
@@ -518,6 +564,10 @@ void FDecompressionTools::DecompressPose(FLODPose& OutAnimationPoseData,
 		{
 			const int32 LODBoneIndex(BonePair.AtomIndex);
 			const int32 SourceSkeletonBoneIndex = BonePair.TrackIndex;
+			if (!AuthoredOnRefSkeleton.IsValidIndex(SourceSkeletonBoneIndex))
+			{
+				continue;
+			}
 
 			// @todo - precache that in FBoneContainer when we have SkeletonIndex->TrackIndex mapping. So we can just apply scale right away.
 			float const SourceTranslationLength = AuthoredOnRefSkeleton[SourceSkeletonBoneIndex].GetTranslation().Size();
@@ -539,6 +589,10 @@ void FDecompressionTools::DecompressPose(FLODPose& OutAnimationPoseData,
 		{
 			const int32 LODBoneIndex(BonePair.AtomIndex);
 			const int32 SourceSkeletonBoneIndex = BonePair.TrackIndex;
+			if (!AuthoredOnRefSkeleton.IsValidIndex(SourceSkeletonBoneIndex))
+			{
+				continue;
+			}
 
 			const FTransform& RefPoseTransform = ReferencePose.GetRefPoseTransform(LODBoneIndex);
 
@@ -591,6 +645,7 @@ void FDecompressionTools::DecompressPose(FLODPose& OutAnimationPoseData,
 	//		}
 	//	}
 	//}
+	ensureMsgf(OrientAndScaleRetargetingPairs.Num() == 0, TEXT("OrientAndScaleRetargetingPairs found for %s (%s -> %s), Orient and Scale retargeting is not yet supported in AnimNext"), *DecompressionContext.AnimName.ToString(), SourceSkeleton ? *SourceSkeleton->GetName() : TEXT("None"), TargetSkeleton ? *TargetSkeleton->GetName() : TEXT("None"));
 
 	if (bIsMeshSpaceAdditive)
 	{
@@ -652,20 +707,29 @@ void FDecompressionTools::RetargetBoneTransform(const FReferencePose& ReferenceP
 		//const USkeleton* TargetSkeleton = RequiredBones.GetSkeletonAsset();
 		const FSkeletonRemapping& SkeletonRemapping = UE::Anim::FSkeletonRemappingRegistry::Get().GetRemapping(SourceSkeleton, TargetSkeleton);
 
+		// TODO this assumes ReferencePose to have single LOD entry, or target LOD index being 0 
 		const int32 TargetSkeletonBoneIndex = ReferencePose.GetSkeletonBoneIndexFromLODBoneIndex(LODBoneIndex);
 		const int32 SourceSkeletonBoneIndex = SkeletonRemapping.IsValid() ? SkeletonRemapping.GetSourceSkeletonBoneIndex(TargetSkeletonBoneIndex) : SkeletonBoneIndex;
 
-		switch (TargetSkeleton->GetBoneTranslationRetargetingMode(TargetSkeletonBoneIndex, bDisableRetargeting))
+		const bool UseSourceRetargetModes = TargetSkeleton->GetUseRetargetModesFromCompatibleSkeleton();
+		const EBoneTranslationRetargetingMode::Type RetargetMode = UseSourceRetargetModes 
+			? SourceSkeleton->GetBoneTranslationRetargetingMode(SourceSkeletonBoneIndex, bDisableRetargeting) 
+			: TargetSkeleton->GetBoneTranslationRetargetingMode(TargetSkeletonBoneIndex, bDisableRetargeting);
+
+		switch (RetargetMode)
 		{
 		case EBoneTranslationRetargetingMode::AnimationScaled:
 		{
 			// @todo - precache that in FBoneContainer when we have SkeletonIndex->TrackIndex mapping. So we can just apply scale right away.
-			const TArray<FTransform>& SkeletonRefPoseArray = RetargetTransforms;
-			const float SourceTranslationLength = SkeletonRefPoseArray[SourceSkeletonBoneIndex].GetTranslation().Size();
-			if (SourceTranslationLength > UE_KINDA_SMALL_NUMBER)
+			if (RetargetTransforms.IsValidIndex(SourceSkeletonBoneIndex))
 			{
-				const float TargetTranslationLength = ReferencePose.GetRefPoseTranslation(LODBoneIndex).Size();
-				BoneTransform.ScaleTranslation(TargetTranslationLength / SourceTranslationLength);
+				const TArray<FTransform>& SkeletonRefPoseArray = RetargetTransforms;
+				const float SourceTranslationLength = SkeletonRefPoseArray[SourceSkeletonBoneIndex].GetTranslation().Size();
+				if (SourceTranslationLength > UE_KINDA_SMALL_NUMBER)
+				{
+					const float TargetTranslationLength = ReferencePose.GetRefPoseTranslation(LODBoneIndex).Size();
+					BoneTransform.ScaleTranslation(TargetTranslationLength / SourceTranslationLength);
+				}
 			}
 			break;
 		}
@@ -686,17 +750,20 @@ void FDecompressionTools::RetargetBoneTransform(const FReferencePose& ReferenceP
 				const FTransform& RefPoseTransform = ReferencePose.GetRefPoseTransform(LODBoneIndex);
 
 				// Remap the base pose onto the target skeleton so that we are working entirely in target space
-				FTransform BaseTransform = AuthoredOnRefSkeleton[SourceSkeletonBoneIndex];
-				if (SkeletonRemapping.RequiresReferencePoseRetarget())
+				if (AuthoredOnRefSkeleton.IsValidIndex(SourceSkeletonBoneIndex))
 				{
-					BaseTransform = SkeletonRemapping.RetargetBoneTransformToTargetSkeleton(TargetSkeletonBoneIndex, BaseTransform);
-				}
+					FTransform BaseTransform = AuthoredOnRefSkeleton[SourceSkeletonBoneIndex];
+					if (SkeletonRemapping.RequiresReferencePoseRetarget())
+					{
+						BaseTransform = SkeletonRemapping.RetargetBoneTransformToTargetSkeleton(TargetSkeletonBoneIndex, BaseTransform);
+					}
 
-				// Apply the retargeting as if it were an additive difference between the current skeleton and the retarget skeleton. 
-				BoneTransform.SetRotation(BoneTransform.GetRotation() * BaseTransform.GetRotation().Inverse() * RefPoseTransform.GetRotation());
-				BoneTransform.SetTranslation(BoneTransform.GetTranslation() + (RefPoseTransform.GetTranslation() - BaseTransform.GetTranslation()));
-				BoneTransform.SetScale3D(BoneTransform.GetScale3D() * (RefPoseTransform.GetScale3D() * BaseTransform.GetSafeScaleReciprocal(BaseTransform.GetScale3D())));
-				BoneTransform.NormalizeRotation();
+					// Apply the retargeting as if it were an additive difference between the current skeleton and the retarget skeleton. 
+					BoneTransform.SetRotation(BoneTransform.GetRotation() * BaseTransform.GetRotation().Inverse() * RefPoseTransform.GetRotation());
+					BoneTransform.SetTranslation(BoneTransform.GetTranslation() + (RefPoseTransform.GetTranslation() - BaseTransform.GetTranslation()));
+					BoneTransform.SetScale3D(BoneTransform.GetScale3D() * (RefPoseTransform.GetScale3D() * BaseTransform.GetSafeScaleReciprocal(BaseTransform.GetScale3D())));
+					BoneTransform.NormalizeRotation();
+				}
 			}
 			break;
 		}

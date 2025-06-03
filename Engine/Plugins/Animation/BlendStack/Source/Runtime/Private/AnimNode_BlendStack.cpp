@@ -2,27 +2,33 @@
 
 #include "BlendStack/AnimNode_BlendStack.h"
 #include "Algo/MaxElement.h"
+#include "Animation/AnimBlendDebugScope.h"
 #include "Animation/AnimComposite.h"
+#include "Animation/AnimInertializationSyncScope.h"
 #include "Animation/AnimInstanceProxy.h"
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimNode_Inertialization.h"
 #include "Animation/AnimPoseSearchProvider.h"
 #include "Animation/AnimSequence.h"
+#include "Animation/AnimTrace.h"
 #include "Animation/BlendSpace.h"
+#include "Animation/NamedValueArray.h"
+#include "BlendedCurveUtils.h"
 #include "BlendStack/AnimNode_BlendStackInput.h"
-#include "BlendStackAnimEventsFilterScope.h"
-#include "Animation/AnimInertializationSyncScope.h"
 #include "BlendStack/BlendStackDefines.h"
+#include "BlendStackAnimEventsFilterScope.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(AnimNode_BlendStack)
 
-#if ENABLE_ANIM_DEBUG
-static TAutoConsoleVariable<bool> CVarAnimBlendStackEnable(TEXT("a.AnimNode.BlendStack.Enable"), true, TEXT("Enable / Disable Blend Stack"));
-#endif
-
 #define LOCTEXT_NAMESPACE "AnimNode_BlendStack"
 
-static constexpr FBoneIndexType RootBoneIndexType = 0;
+namespace UE::BlendStack
+{
+#if ENABLE_ANIM_DEBUG
+	static bool GVarAnimBlendStackEnable = true;
+	static FAutoConsoleVariableRef CVarAnimBlendStackEnable(TEXT("a.AnimNode.BlendStack.Enable"), GVarAnimBlendStackEnable, TEXT("Enable / Disable Blend Stack"));
+#endif
+} // namespace UE::BlendStack
 
 /////////////////////////////////////////////////////
 // FBlendStackAnimPlayer
@@ -117,6 +123,20 @@ void FBlendStackAnimPlayer::Initialize(const FAnimationInitializeContext& Contex
 	PoseLinkIndex = InPoseLinkIdx;
 
 	OverrideCurve.Empty();
+
+#if OBJECT_TRACE_ENABLED && (ENABLE_ANIM_DEBUG || ENABLE_VISUAL_LOG)
+	// Matches 'MakeBlendWeightCurveColor' in DebugWeightsTrack.cpp to match rewind debugger color (Does not depend since do not want dependency on debug for color).
+	auto MakeDebugColor = [](uint32 InSeed)
+	{
+		FRandomStream Stream(InSeed);
+		const uint8 Hue = (uint8)(Stream.FRand() * 255.0f);
+		const uint8 SatVal = 196;
+		return FLinearColor::MakeFromHSV8(Hue, SatVal, SatVal);
+	};
+
+	uint64 AssetId = FObjectTrace::GetObjectId(AnimationAsset);
+	DebugColor = MakeDebugColor(CityHash32(reinterpret_cast<char*>(&AssetId), 8)).ToFColor(true);
+#endif
 }
 
 void FBlendStackAnimPlayer::UpdatePlayRate(float PlayRate)
@@ -353,6 +373,13 @@ FAnimNode_AssetPlayerBase* FBlendStackAnimPlayer::GetAssetPlayerNode()
 	return nullptr;
 }
 
+#if ENABLE_ANIM_DEBUG || ENABLE_VISUAL_LOG 
+FColor FBlendStackAnimPlayer::GetDebugColor() const
+{
+	return DebugColor;
+}
+#endif
+
 void FBlendStackAnimPlayer::UpdateWithDeltaTime(float DeltaTime, int32 PlayerDepth, float PlayerDepthBlendInTimeMultiplier)
 {
 	const bool bIsMainPlayer = PlayerDepth == 0;
@@ -492,8 +519,13 @@ void GetBlendInWeightsCompactPose(const FBlendStackAnimPlayer& AnimPlayer, const
 	const float WeightForZeroBlendInTime = AnimPlayer.GetTimeToActivation() > 0.f ? 0.f : 1.f;
 	for (int32 CompactPoseBoneIdx = 0; CompactPoseBoneIdx < CompactPoseNumBones; ++CompactPoseBoneIdx)
 	{
-		const int32 SkeletonBoneIdx = BoneContainer.GetSkeletonIndex(FCompactPoseBoneIndex(CompactPoseBoneIdx));
-		check(SkeletonBoneIdx != INDEX_NONE);
+		const FSkeletonPoseBoneIndex SkeletonBoneIdx = BoneContainer.GetSkeletonPoseIndexFromCompactPoseIndex(FCompactPoseBoneIndex(CompactPoseBoneIdx));
+		if(!SkeletonBoneIdx.IsValid())
+		{
+			Weights[CompactPoseBoneIdx] = 0.0f;
+			continue;
+		}
+
 		const float TotalBlendInTimeBoneIdx = TotalBlendInTimePerBone[SkeletonBoneIdx];
 		if (TotalBlendInTimeBoneIdx < UE_SMALL_NUMBER)
 		{
@@ -563,7 +595,7 @@ void FAnimNode_BlendStack_Standalone::Evaluate_AnyThread(FPoseContext& Output)
 
 	bool bDisableBlendStack = false;
 #if ENABLE_ANIM_DEBUG
-	bDisableBlendStack = !CVarAnimBlendStackEnable.GetValueOnAnyThread();
+	bDisableBlendStack = !UE::BlendStack::GVarAnimBlendStackEnable;
 
 	if (UE_TRACE_CHANNELEXPR_IS_ENABLED(AnimationChannel))
 	{
@@ -761,8 +793,14 @@ void FAnimNode_BlendStack_Standalone::UpdateAssetPlayer(const FAnimationUpdateCo
 		const float BlendInPercentage = bIsLastAnimPlayers ? 1.f : AnimPlayer.GetBlendInWeight();
 		const float AnimPlayerBlendWeight = CurrentWeightMultiplier * BlendInPercentage;
 
-		FAnimationUpdateContext AnimPlayerContext = Context.FractionalWeightAndRootMotion(AnimPlayerBlendWeight, AnimPlayerBlendWeight);
-		UpdateSample((AnimPlayerIndex == 0) ? AnimPlayerContext : AnimPlayerContext.AsInactive(), AnimPlayerIndex);
+		FAnimationUpdateContext AnimPlayerContext = Context.FractionalWeight(AnimPlayerBlendWeight);
+		{
+
+#if ENABLE_ANIM_DEBUG || ENABLE_VISUAL_LOG 
+			UE::Anim::TScopedGraphMessage<UE::Anim::FAnimBlendDebugScope> BlendDebugMessage(Context, Context, AnimPlayerIndex, BlendStackSize, AnimPlayer.GetDebugColor());
+#endif
+			UpdateSample((AnimPlayerIndex == 0) ? AnimPlayerContext : AnimPlayerContext.AsInactive(), AnimPlayerIndex);
+		}
 		CurrentWeightMultiplier *= (1.f - BlendInPercentage);
 
 		++AnimPlayerIndex;
@@ -910,10 +948,20 @@ float FAnimNode_BlendStack_Standalone::GetAccumulatedTime() const
 	return AnimPlayers.IsEmpty() ? 0.f : AnimPlayers[0].GetAccumulatedTime();
 }
 
-static void RequestInertialBlend(const FAnimationUpdateContext& Context, float BlendTime, const UBlendProfile* BlendProfile, EAlphaBlendOption BlendOption)
+bool FAnimNode_BlendStack_Standalone::GetMirror() const
+{
+	return AnimPlayers.IsEmpty() ? false : AnimPlayers[0].GetMirror();
+}
+
+FVector FAnimNode_BlendStack_Standalone::GetBlendParameters() const
+{
+	return AnimPlayers.IsEmpty() ? FVector::ZeroVector : AnimPlayers[0].GetBlendParameters();
+}
+
+static void RequestInertialBlend(const FAnimationUpdateContext& Context, float BlendTime, const UBlendProfile* BlendProfile, EAlphaBlendOption BlendOption, FName InertialBlendNodeTag)
 {
 #if ENABLE_ANIM_DEBUG
-	if (!CVarAnimBlendStackEnable.GetValueOnAnyThread())
+	if (!UE::BlendStack::GVarAnimBlendStackEnable)
 	{
 		return;
 	}
@@ -929,6 +977,7 @@ static void RequestInertialBlend(const FAnimationUpdateContext& Context, float B
 			Request.BlendProfile = BlendProfile;
 			Request.bUseBlendMode = true;
 			Request.BlendMode = BlendOption;
+			Request.Tag = InertialBlendNodeTag;
 #if ANIM_TRACE_ENABLED
 			Request.NodeId = Context.GetCurrentNodeId();
 			Request.AnimInstance = Context.AnimInstanceProxy->GetAnimInstanceObject();
@@ -944,7 +993,7 @@ static void RequestInertialBlend(const FAnimationUpdateContext& Context, float B
 }
 
 void FAnimNode_BlendStack_Standalone::BlendTo(const FAnimationUpdateContext& Context, UAnimationAsset* AnimationAsset, float AccumulatedTime, bool bLoop,
-	bool bMirrored, UMirrorDataTable* MirrorDataTable, float BlendTime, const UBlendProfile* BlendProfile, EAlphaBlendOption BlendOption, bool bUseInertialBlend,
+	bool bMirrored, UMirrorDataTable* MirrorDataTable, float BlendTime, const UBlendProfile* BlendProfile, EAlphaBlendOption BlendOption, bool bUseInertialBlend, FName InertialBlendNodeTag,
 	const FVector& BlendParameters, float PlayRate, float ActivationDelay, FName GroupName, EAnimGroupRole::Type GroupRole, EAnimSyncMethod GroupMethod, bool bOverridePositionWhenJoiningSyncGroupAsLeader)
 {
 	using namespace UE::Anim;
@@ -963,6 +1012,8 @@ void FAnimNode_BlendStack_Standalone::BlendTo(const FAnimationUpdateContext& Con
 				IPoseSearchProvider::FSearchPlayingAsset PlayingAsset;
 				PlayingAsset.Asset = GetAnimAsset();
 				PlayingAsset.AccumulatedTime = GetAccumulatedTime();
+				PlayingAsset.bMirrored = GetMirror();
+				PlayingAsset.BlendParameters = GetBlendParameters();
 
 				IPoseSearchProvider::FSearchFutureAsset FutureAsset;
 				FutureAsset.Asset = AnimationAsset;
@@ -976,13 +1027,13 @@ void FAnimNode_BlendStack_Standalone::BlendTo(const FAnimationUpdateContext& Con
 					{
 						// blend to the selected animation stitch
 						InternalBlendTo(Context, StitchAnimationAsset, SearchResult.TimeOffsetSeconds, false, SearchResult.bMirrored, MirrorDataTable,
-							StitchBlendTime, BlendProfile, BlendOption, bUseInertialBlend, BlendParameters, SearchResult.WantedPlayRate, ActivationDelay, GroupName, GroupRole, GroupMethod, bOverridePositionWhenJoiningSyncGroupAsLeader);
+							StitchBlendTime, BlendProfile, BlendOption, bUseInertialBlend, InertialBlendNodeTag, BlendParameters, SearchResult.WantedPlayRate, ActivationDelay, GroupName, GroupRole, GroupMethod, bOverridePositionWhenJoiningSyncGroupAsLeader);
 
 						// blend with an ActivationDelay of BlendTime - StitchBlendTime + ActivationDelay seconds
 						// to the AnimationAsset at AccumulatedTime + BlendTime - StitchBlendTime seconds in the future,
 						// so at BlendTime seconds ahead the AnimationAsset is playing the fully blended in pose at AccumulatedTime + BlendTime
 						InternalBlendTo(Context, AnimationAsset, AccumulatedTime + BlendTime - StitchBlendTime, bLoop, bMirrored, MirrorDataTable,
-							StitchBlendTime, BlendProfile, BlendOption, bUseInertialBlend, BlendParameters, PlayRate, BlendTime - StitchBlendTime + ActivationDelay, GroupName, GroupRole, GroupMethod, bOverridePositionWhenJoiningSyncGroupAsLeader);
+							StitchBlendTime, BlendProfile, BlendOption, bUseInertialBlend, InertialBlendNodeTag, BlendParameters, PlayRate, BlendTime - StitchBlendTime + ActivationDelay, GroupName, GroupRole, GroupMethod, bOverridePositionWhenJoiningSyncGroupAsLeader);
 
 						bNeedToBlendTo = false;
 					}
@@ -1010,12 +1061,12 @@ void FAnimNode_BlendStack_Standalone::BlendTo(const FAnimationUpdateContext& Con
 	if (bNeedToBlendTo)
 	{
 		InternalBlendTo(Context, AnimationAsset, AccumulatedTime, bLoop, bMirrored, MirrorDataTable,
-			BlendTime, BlendProfile, BlendOption, bUseInertialBlend, BlendParameters, PlayRate, ActivationDelay, GroupName, GroupRole, GroupMethod, bOverridePositionWhenJoiningSyncGroupAsLeader);
+			BlendTime, BlendProfile, BlendOption, bUseInertialBlend, InertialBlendNodeTag, BlendParameters, PlayRate, ActivationDelay, GroupName, GroupRole, GroupMethod, bOverridePositionWhenJoiningSyncGroupAsLeader);
 	}
 }
 
 void FAnimNode_BlendStack_Standalone::InternalBlendTo(const FAnimationUpdateContext& Context, UAnimationAsset* AnimationAsset, float AccumulatedTime, bool bLoop,
-	bool bMirrored, UMirrorDataTable* MirrorDataTable, float BlendTime, const UBlendProfile* BlendProfile, EAlphaBlendOption BlendOption, bool bUseInertialBlend,
+	bool bMirrored, UMirrorDataTable* MirrorDataTable, float BlendTime, const UBlendProfile* BlendProfile, EAlphaBlendOption BlendOption, bool bUseInertialBlend, FName InertialBlendNodeTag,
 	const FVector& BlendParameters, float PlayRate, float ActivationDelay, FName GroupName, EAnimGroupRole::Type GroupRole, EAnimSyncMethod GroupMethod, bool bOverridePositionWhenJoiningSyncGroupAsLeader)
 {
 	const bool bBlendStackIsEmpty = AnimPlayers.IsEmpty();
@@ -1028,7 +1079,7 @@ void FAnimNode_BlendStack_Standalone::InternalBlendTo(const FAnimationUpdateCont
 
 	if (bUseInertialBlend)
 	{
-		RequestInertialBlend(Context, BlendTime, BlendProfile, BlendOption);
+		RequestInertialBlend(Context, BlendTime, BlendProfile, BlendOption, InertialBlendNodeTag);
 		BlendTime = 0.0f;
 	}
 
@@ -1124,6 +1175,7 @@ void FAnimNode_BlendStack_Standalone::GatherDebugData(FNodeDebugData& DebugData)
 void FAnimNode_BlendStack_Standalone::BlendWithPosePerBone(FAnimationPoseData& InOutPoseData, const FAnimationPoseData& OtherPoseData, TConstArrayView<float> OtherPoseWeights)
 {
 	using namespace UE::Anim;
+	using namespace UE::BlendStack;
 
 	FCompactPose& InOutPose = InOutPoseData.GetPose();
 	FBlendedCurve& InOutCurve = InOutPoseData.GetCurve();
@@ -1152,11 +1204,7 @@ void FAnimNode_BlendStack_Standalone::BlendWithPosePerBone(FAnimationPoseData& I
 	// Ensure that all of the resulting rotations are normalized
 	InOutPose.NormalizeRotations();
 
-	// @note : This isn't perfect as curve can link to joint, and it would be the best to use that information
-	// but that is very expensive option as we have to have another indirect look up table to search. 
-	// For now, replacing with combine (non-zero will be overriden)
-	// in the future, we might want to do this outside if we want per bone blend to apply curve also UE-39182
-	InOutPoseData.GetCurve().Combine(OtherPoseData.GetCurve());
+	FBlendedCurveUtils::LerpToPerBoneEx(InOutCurve, OtherPoseData.GetCurve(), InOutPoseData.GetPose().GetBoneContainer(), OtherPoseWeights);
 
 	// @todo: optimize away the copy
 	FStackAttributeContainer CustomAttributes;
@@ -1169,6 +1217,7 @@ void FAnimNode_BlendStack_Standalone::BlendWithPosePerBone(FAnimationPoseData& I
 void FAnimNode_BlendStack_Standalone::BlendWithPose(FAnimationPoseData& InOutPoseData, const FAnimationPoseData& OtherPoseData, const float InOutPoseWeight)
 {
 	using namespace UE::Anim;
+	using namespace UE::BlendStack;
 
 	FCompactPose& InOutPose = InOutPoseData.GetPose();
 	FBlendedCurve& InOutCurve = InOutPoseData.GetCurve();
@@ -1191,7 +1240,7 @@ void FAnimNode_BlendStack_Standalone::BlendWithPose(FAnimationPoseData& InOutPos
 	// Ensure that all of the resulting rotations are normalized
 	InOutPose.NormalizeRotations();
 
-	InOutCurve.LerpTo(OtherPoseData.GetCurve(), OtherPoseWeight);
+	FBlendedCurveUtils::LerpToEx(InOutCurve, OtherPoseData.GetCurve(), OtherPoseWeight);
 	
 	// @todo: optimize away the copy
 	FStackAttributeContainer CustomAttributes;
@@ -1253,7 +1302,7 @@ bool FAnimNode_BlendStack::ConditionalBlendTo(const FAnimationUpdateContext& Con
 	if (bExecuteBlendTo)
 	{
 		BlendTo(Context, AnimationAsset, AnimationTime, bLoop, bMirrored, MirrorDataTable.Get(),
-			BlendTime, BlendProfile, BlendOption, bUseInertialBlend, BlendParameters, WantedPlayRate, ActivationDelayTime,
+			BlendTime, BlendProfile, BlendOption, bUseInertialBlend, InertialBlendNodeTag, BlendParameters, WantedPlayRate, ActivationDelayTime,
 			GetGroupName(), GetGroupRole(), GetGroupMethod());
 	}
 

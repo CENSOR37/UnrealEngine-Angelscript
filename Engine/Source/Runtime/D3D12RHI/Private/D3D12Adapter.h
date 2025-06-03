@@ -50,7 +50,7 @@ struct FD3D12DeviceBasicInfo
 	uint32                      NumDeviceNodes;
 	bool                        bSupportsWaveOps;
 	bool                        bSupportsAtomic64;
-
+	bool						bUMA;
 	ERHIFeatureLevel::Type      MaxRHIFeatureLevel;
 };
 
@@ -86,8 +86,8 @@ struct FD3D12AdapterDesc
 	/** Number of device nodes (read: GPUs) */
 	uint32 NumDeviceNodes = 1;
 
-	/** Whether the GPU is integrated or discrete. */
-	bool bIsIntegrated = false;
+	/** Whether the GPU has unified memory. This can be used to identify integrated GPU as well. */
+	bool bUMA = false;
 
 	/** Whether SM6.0 wave ops are supported */
 	bool bSupportsWaveOps = false;
@@ -238,7 +238,10 @@ public:
 
 	const FD3D12RootSignature* GetRootSignature(const FBoundShaderStateInput& BoundShaderState);
 	const FD3D12RootSignature* GetRootSignature(const class FD3D12ComputeShader* Shader);
+	
 	const FD3D12RootSignature* GetRootSignature(const class FD3D12WorkGraphShader* Shader);
+	const FD3D12RootSignature* GetGlobalWorkGraphRootSignature(const FRHIShaderBindingLayout& ShaderBindingLayout);
+	const FD3D12RootSignature* GetWorkGraphGraphicsRootSignature(const FBoundShaderStateInput& BoundShaderState);
 
 	const FD3D12RootSignature* GetLocalRootSignature(const class FD3D12RayTracingShader* Shader);
 	const FD3D12RootSignature* GetGlobalRayTracingRootSignature(const FRHIShaderBindingLayout& ShaderBindingLayout);
@@ -376,15 +379,13 @@ public:
 
 	FD3D12Buffer* CreateRHIBuffer(
 		const D3D12_RESOURCE_DESC& Desc,
-		uint32 Alignment, FRHIBufferDesc const& BufferDesc,
+		uint32 Alignment,
+		const FRHIBufferCreateDesc& CreateDesc,
 		ED3D12ResourceStateMode InResourceStateMode,
 		D3D12_RESOURCE_STATES InCreateState,
-		bool bHasInitialData,
-		const FRHIGPUMask& InGPUMask,
-		ID3D12ResourceAllocator* ResourceAllocator,
-		const TCHAR* InDebugName,
-		const FName& InOwnerName = NAME_None,
-		const FName& InClassName = NAME_None);
+		bool bKeepUnlocked = false,
+		ID3D12ResourceAllocator* ResourceAllocator = nullptr
+	);
 
 	void CreateUAVAliasResource(
 		D3D12_CLEAR_VALUE* ClearValuePtr,
@@ -457,6 +458,8 @@ protected:
 
 	virtual void CreateRootDevice(bool bWithDebug);
 
+	void CreateD3DInfoQueue();
+
 	virtual void AllocateBuffer(FD3D12Device* Device,
 		const D3D12_RESOURCE_DESC& Desc,
 		uint32 Size,
@@ -467,7 +470,8 @@ protected:
 		FD3D12Buffer* Buffer,
 		FD3D12ResourceLocation& ResourceLocation,
 		ID3D12ResourceAllocator* ResourceAllocator,
-		const TCHAR* InDebugName);
+		const TCHAR* InDebugName,
+		const FName& OwnerName);
 
 	// Creates default root and execute indirect signatures
 	virtual void CreateCommandSignatures();

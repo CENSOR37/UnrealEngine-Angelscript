@@ -104,6 +104,13 @@ void AWorldDataLayers::PostRegisterAllComponents()
 	}
 }
 
+void AWorldDataLayers::PostUnregisterAllComponents()
+{
+	Super::PostUnregisterAllComponents();
+
+	ResetDataLayerRuntimeStates();
+}
+
 #define AWORLDDATALAYERS_UPDATE_REPLICATED_DATALAYERS(ReplicatedArray, SourceArray) \
 	MARK_PROPERTY_DIRTY_FROM_NAME(AWorldDataLayers, ReplicatedArray, this); \
 	ReplicatedArray = SourceArray;
@@ -615,20 +622,6 @@ void AWorldDataLayers::OnLoadedActorRemovedFromLevel()
 		// Validation will sometimes load the world without invoking the full initialization of its systems so
 		// perform a minimal initialization on ExternalPackage DataLayerInstances so that we can iterate over them
 		InitializeExternalPackageDataLayerInstances();
-
-		// Iterate on Data Layer Instances excluding Transient Data Layer Instances
-		for (UDataLayerInstance* DataLayerInstance : GetDataLayerInstances())
-		{
-			check(DataLayerInstance->IsPackageExternal())
-			ForEachObjectWithPackage(DataLayerInstance->GetPackage(), [](UObject* Object)
-			{
-				if (Object->HasAnyFlags(RF_Public | RF_Standalone))
-				{
-					CastChecked<UMetaData>(Object)->ClearFlags(RF_Public | RF_Standalone);
-				}
-				return true;
-			}, false);
-		}
 	}
 }
 
@@ -751,6 +744,17 @@ int32 AWorldDataLayers::RemoveDataLayers(const TArray<UDataLayerInstance*>& InDa
 			if (DataLayerInstance->IsA<UDeprecatedDataLayerInstance>())
 			{
 				DeprecatedDataLayerNameToDataLayerInstance.Remove(DataLayerInstance->GetDataLayerFName());
+			}
+			else if (!DeprecatedDataLayerNameToDataLayerInstance.IsEmpty())
+			{
+				for (TMap<FName, TWeakObjectPtr<UDataLayerInstance>>::TIterator It = DeprecatedDataLayerNameToDataLayerInstance.CreateIterator(); It; ++It)
+				{
+					if (It.Value().Get() == DataLayerInstance)
+					{
+						It.RemoveCurrent();
+						break;
+					}
+				}
 			}
 			if (DataLayerInstance->IsPackageExternal())
 			{
@@ -1040,6 +1044,11 @@ const UDataLayerInstance* AWorldDataLayers::GetDataLayerInstance(const FName& In
 
 const UDataLayerInstance* AWorldDataLayers::GetDataLayerInstanceFromAssetName(const FName& InDataLayerAssetPathName) const
 {
+	if (InDataLayerAssetPathName.IsNone())
+	{
+		return nullptr;
+	}
+
 #if WITH_EDITOR	
 	const UDataLayerInstance* FoundDataLayerInstance = nullptr;
 	ForEachDataLayerInstance([InDataLayerAssetPathName, &FoundDataLayerInstance](UDataLayerInstance* DataLayerInstance)
@@ -1225,19 +1234,19 @@ void AWorldDataLayers::OnDataLayerManagerInitialized()
 	});
 
 	// Initialize DataLayer's IsLoadedInEditor based on DataLayerEditorPerProjectUserSettings
-	TArray<FName> SettingsDataLayersNotLoadedInEditor = GetMutableDefault<UWorldPartitionEditorPerProjectUserSettings>()->GetWorldDataLayersNotLoadedInEditor(GetWorld());
-	for (const FName& DataLayerName : SettingsDataLayersNotLoadedInEditor)
+	TArray<UDataLayerInstance*> SettingsDataLayersNotLoadedInEditor = GetMutableDefault<UWorldPartitionEditorPerProjectUserSettings>()->GetWorldDataLayersNotLoadedInEditor(GetWorld());
+	for (UDataLayerInstance* DataLayerInstance : SettingsDataLayersNotLoadedInEditor)
 	{
-		if (UDataLayerInstance* DataLayerInstance = const_cast<UDataLayerInstance*>(GetDataLayerInstance(DataLayerName)))
+		if (DataLayerInstance)
 		{
 			DataLayerInstance->SetIsLoadedInEditor(false, /*bFromUserChange*/false);
 		}
 	}
 
-	TArray<FName> SettingsDataLayersLoadedInEditor = GetMutableDefault<UWorldPartitionEditorPerProjectUserSettings>()->GetWorldDataLayersLoadedInEditor(GetWorld());
-	for (const FName& DataLayerName : SettingsDataLayersLoadedInEditor)
+	TArray<UDataLayerInstance*> SettingsDataLayersLoadedInEditor = GetMutableDefault<UWorldPartitionEditorPerProjectUserSettings>()->GetWorldDataLayersLoadedInEditor(GetWorld());
+	for (UDataLayerInstance* DataLayerInstance : SettingsDataLayersLoadedInEditor)
 	{
-		if (UDataLayerInstance* DataLayerInstance = const_cast<UDataLayerInstance*>(GetDataLayerInstance(DataLayerName)))
+		if (DataLayerInstance)
 		{
 			DataLayerInstance->SetIsLoadedInEditor(true, /*bFromUserChange*/false);
 		}

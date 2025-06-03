@@ -69,7 +69,7 @@ namespace mu
 		if (!linkedAddress)
 		{
 			OP::MeshMorphReshapeArgs Args;
-			memset(&Args, 0, sizeof(Args));
+			FMemory::Memzero(Args);
 
 			if (Morph)
 			{
@@ -81,10 +81,10 @@ namespace mu
 				Args.Reshape = Reshape->linkedAddress;
 			}
 
-			linkedAddress = (OP::ADDRESS)program.m_opAddress.Num();
-			program.m_opAddress.Add((uint32_t)program.m_byteCode.Num());
-			AppendCode(program.m_byteCode, OP_TYPE::ME_MORPHRESHAPE);
-			AppendCode(program.m_byteCode, Args);
+			linkedAddress = (OP::ADDRESS)program.OpAddress.Num();
+			program.OpAddress.Add((uint32_t)program.ByteCode.Num());
+			AppendCode(program.ByteCode, EOpType::ME_MORPHRESHAPE);
+			AppendCode(program.ByteCode, Args);
 		}
 
 	}

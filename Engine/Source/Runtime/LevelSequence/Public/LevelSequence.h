@@ -79,6 +79,7 @@ public:
 
 #if WITH_EDITOR
 	LEVELSEQUENCE_API virtual ETrackSupport IsTrackSupportedImpl(TSubclassOf<class UMovieSceneTrack> InTrackClass) const override;
+	LEVELSEQUENCE_API virtual bool IsFilterSupportedImpl(const FString& InFilterName) const override;
 	LEVELSEQUENCE_API virtual void GetAssetRegistryTagMetadata(TMap<FName, FAssetRegistryTagMetadata>& OutMetadata) const override;
 	LEVELSEQUENCE_API virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
 	UE_DEPRECATED(5.4, "Implement the version that takes FAssetRegistryTagsContext instead.")
@@ -99,9 +100,6 @@ public:
 	LEVELSEQUENCE_API virtual void PostDuplicate(bool bDuplicateForPIE) override;
 
 	using UMovieSceneSequence::LocateBoundObjects;
-
-	UE_DEPRECATED(5.3, "Use LocateBoundObjects with FLocateBoundObjectsParams parameter instead")
-	void LocateBoundObjects(const FGuid& ObjectId, UObject* Context, const FTopLevelAssetPath& StreamedLevelAssetPath, TArray<UObject*, TInlineAllocator<1>>& OutObjects) const	{}
 
 	UE_DEPRECATED(5.4, "Use the base class LocateBoundObjects()")
 	LEVELSEQUENCE_API void LocateBoundObjects(const FGuid& ObjectId, UObject* Context, const FLevelSequenceBindingReference::FResolveBindingParams& InResolveBindingParams, TArray<UObject*, TInlineAllocator<1>>& OutObjects) const;
@@ -142,6 +140,7 @@ private:
 	bool ConvertOldSpawnables();
 	// Used to convert possessables using deprecated 'DynamicBinding' to a custom director blueprint binding
 	void ConvertDynamicBindingPossessable(FMovieScenePossessable& Possessable);
+	void OnEndLoadPackage(const FEndLoadPackageContext& Context);
 #endif
 
 #endif // WITH_EDITOR

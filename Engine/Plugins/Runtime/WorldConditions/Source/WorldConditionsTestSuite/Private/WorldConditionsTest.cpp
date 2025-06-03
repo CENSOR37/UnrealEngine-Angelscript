@@ -3,6 +3,7 @@
 #include "AITestsCommon.h"
 #include "Engine/World.h"
 #include "WorldConditionTestTypes.h"
+#include "Logging/LogScopedVerbosityOverride.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
@@ -36,7 +37,7 @@ struct FWorldConditionTest_Init : FAITestBase
 		return true;
 	}
 };
-IMPLEMENT_AI_INSTANT_TEST(FWorldConditionTest_Init, "System.WorldConditions.Init");
+IMPLEMENT_AI_INSTANT_TEST(FWorldConditionTest_Init, "System.AI.WorldConditions.Init");
 
 struct FWorldConditionTest_Eval : FAITestBase
 {
@@ -71,7 +72,7 @@ struct FWorldConditionTest_Eval : FAITestBase
 		return true;
 	}
 };
-IMPLEMENT_AI_INSTANT_TEST(FWorldConditionTest_Eval, "System.WorldConditions.Eval");
+IMPLEMENT_AI_INSTANT_TEST(FWorldConditionTest_Eval, "System.AI.WorldConditions.Eval");
 
 struct FWorldConditionTest_EvalInvert : FAITestBase
 {
@@ -106,7 +107,7 @@ struct FWorldConditionTest_EvalInvert : FAITestBase
 		return true;
 	}
 };
-IMPLEMENT_AI_INSTANT_TEST(FWorldConditionTest_EvalInvert, "System.WorldConditions.EvalInvert");
+IMPLEMENT_AI_INSTANT_TEST(FWorldConditionTest_EvalInvert, "System.AI.WorldConditions.EvalInvert");
 
 struct FWorldConditionTest_CachedEval : FAITestBase
 {
@@ -159,7 +160,7 @@ struct FWorldConditionTest_CachedEval : FAITestBase
 		return true;
 	}
 };
-IMPLEMENT_AI_INSTANT_TEST(FWorldConditionTest_CachedEval, "System.WorldConditions.CachedEval");
+IMPLEMENT_AI_INSTANT_TEST(FWorldConditionTest_CachedEval, "System.AI.WorldConditions.CachedEval");
 
 struct FWorldConditionTest_EvalComplex : FAITestBase
 {
@@ -202,7 +203,7 @@ struct FWorldConditionTest_EvalComplex : FAITestBase
 		return true;
 	}
 };
-IMPLEMENT_AI_INSTANT_TEST(FWorldConditionTest_EvalComplex, "System.WorldConditions.EvalComplex");
+IMPLEMENT_AI_INSTANT_TEST(FWorldConditionTest_EvalComplex, "System.AI.WorldConditions.EvalComplex");
 
 struct FWorldConditionTest_Empty : FAITestBase
 {
@@ -232,7 +233,7 @@ struct FWorldConditionTest_Empty : FAITestBase
 		return true;
 	}
 };
-IMPLEMENT_AI_INSTANT_TEST(FWorldConditionTest_Empty, "System.WorldConditions.Empty");
+IMPLEMENT_AI_INSTANT_TEST(FWorldConditionTest_Empty, "System.AI.WorldConditions.Empty");
 
 struct FWorldConditionTest_FailingActivate : FAITestBase
 {
@@ -253,11 +254,14 @@ struct FWorldConditionTest_FailingActivate : FAITestBase
 		FWorldConditionContextData ContextData(*TestSchema);
 		const bool bContextDataSet = ContextData.SetContextData(TestSchema->GetValueRef(), &TestData);
 		AITEST_TRUE("Query context data should be set", bContextDataSet);
-		
-		const bool bActivated = Query.Activate(GetWorld(), ContextData);
-		AITEST_FALSE("Query should not get activated", bActivated);
-		AITEST_FALSE("Query should not be active", Query.IsActive());
-		
+
+		{
+			LOG_SCOPE_VERBOSITY_OVERRIDE(LogWorldCondition, ELogVerbosity::Fatal);
+			const bool bActivated = Query.Activate(GetWorld(), ContextData);
+			AITEST_FALSE("Query should not get activated", bActivated);
+			AITEST_FALSE("Query should not be active", Query.IsActive());
+		}
+
 		const bool bResult = Query.IsTrue(ContextData);
 		AITEST_FALSE("Query result should be false", bResult);
 
@@ -267,7 +271,7 @@ struct FWorldConditionTest_FailingActivate : FAITestBase
 		return true;
 	}
 };
-IMPLEMENT_AI_INSTANT_TEST(FWorldConditionTest_FailingActivate, "System.WorldConditions.FailingActivate");
+IMPLEMENT_AI_INSTANT_TEST(FWorldConditionTest_FailingActivate, "System.AI.WorldConditions.FailingActivate");
 
 struct FWorldConditionTest_Serialization : FAITestBase
 {
@@ -300,7 +304,7 @@ struct FWorldConditionTest_Serialization : FAITestBase
 		return true;
 	}
 };
-IMPLEMENT_AI_INSTANT_TEST(FWorldConditionTest_Serialization, "System.WorldConditions.Serialization");
+IMPLEMENT_AI_INSTANT_TEST(FWorldConditionTest_Serialization, "System.AI.WorldConditions.Serialization");
 
 struct FWorldConditionTest_Description : FAITestBase
 {
@@ -339,7 +343,7 @@ struct FWorldConditionTest_Description : FAITestBase
 		return true;
 	}
 };
-IMPLEMENT_AI_INSTANT_TEST(FWorldConditionTest_Description, "System.WorldConditions.Description");
+IMPLEMENT_AI_INSTANT_TEST(FWorldConditionTest_Description, "System.AI.WorldConditions.Description");
 
 UE_ENABLE_OPTIMIZATION_SHIP
 

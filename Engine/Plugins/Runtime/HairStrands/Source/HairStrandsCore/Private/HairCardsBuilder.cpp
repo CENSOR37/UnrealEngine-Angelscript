@@ -66,12 +66,12 @@ namespace FHairCardsBuilder
 FString GetVersion()
 {
 	// Important to update the version when cards building or importing changes
-	return TEXT("11");
+	return TEXT("12");
 }
 
-bool InternalCreateCardsGuides(
+static bool InternalCreateCardsGuides(
 	FHairCardsGeometry& InCards,
-	FHairStrandsDatas& OutGuides,
+	FHairStrandsRawDatas& OutGuides,
 	TArray<float>& OutCardLengths)
 {
 	// Build the guides from the triangles that form the card
@@ -85,7 +85,6 @@ bool InternalCreateCardsGuides(
 	OutGuides.StrandsPoints.PointsRadius.Reserve(MaxGuidePoints);
 	OutGuides.StrandsPoints.PointsCoordU.Reserve(MaxGuidePoints);
 	OutGuides.StrandsCurves.SetNum(NumCards, 0u);
-	OutGuides.BoundingBox.Init();
 
 	InCards.CoordU.SetNum(InCards.Positions.Num());
 	InCards.LocalUVs.SetNum(InCards.Positions.Num());
@@ -329,8 +328,6 @@ bool InternalCreateCardsGuides(
 		{
 			const FVector3f P0 = CenterPoints[PointIt];
 
-			OutGuides.BoundingBox += P0;
-
 			OutGuides.StrandsPoints.PointsPosition.Add(P0);
 			OutGuides.StrandsPoints.PointsCoordU.Add(FMath::Clamp(CurrentLength / TotalLength, 0.f, 1.f));
 			OutGuides.StrandsPoints.PointsRadius.Add(1);
@@ -351,7 +348,7 @@ bool InternalCreateCardsGuides(
 // Build interpolation data between the cards geometry and the guides
 void InternalCreateCardsInterpolation(
 	const FHairCardsGeometry& InCards,
-	const FHairStrandsDatas& InGuides,
+	const FHairStrandsRawDatas& InGuides,
 	FHairCardsInterpolationDatas& Out)
 {		
 	const uint32 TotalVertexCount = InCards.Positions.Num();
@@ -542,6 +539,7 @@ static bool InternalImportGeometry_WithGeneratedGuides(
 	Out.Cards.Normals.SetNum(VertexCount);
 	Out.Cards.Tangents.SetNum(VertexCount);
 	Out.Cards.UVs.SetNum(VertexCount);
+	Out.Cards.VertexColors.Empty();
 	TArray<float> TangentFrameSigns;
 	TangentFrameSigns.SetNum(VertexCount);
 
@@ -553,7 +551,13 @@ static bool InternalImportGeometry_WithGeneratedGuides(
 	const TVertexInstanceAttributesRef<const FVector3f> VertexInstanceTangents	= MeshDescription->VertexInstanceAttributes().GetAttributesRef<FVector3f>(MeshAttribute::VertexInstance::Tangent);
 	const TVertexInstanceAttributesRef<const float> VertexInstanceBinormalSigns	= MeshDescription->VertexInstanceAttributes().GetAttributesRef<float>(MeshAttribute::VertexInstance::BinormalSign);
 	const TVertexInstanceAttributesRef<const FVector2f> VertexInstanceUVs		= MeshDescription->VertexInstanceAttributes().GetAttributesRef<FVector2f>(MeshAttribute::VertexInstance::TextureCoordinate);
+	const TVertexInstanceAttributesRef<const FVector4f> VertexColors			= MeshDescription->VertexInstanceAttributes().GetAttributesRef<FVector4f>(MeshAttribute::VertexInstance::Color);
 
+	const bool bHasVertexColor = VertexColors.GetNumElements() > 0;
+	if (bHasVertexColor)
+	{
+		Out.Cards.VertexColors.SetNum(VertexCount);
+	}
 	for (const FVertexID VertexId : MeshDescription->Vertices().GetElementIDs())
 	{
 		TArrayView<const FVertexInstanceID> VertexInstanceIds = MeshDescription->GetVertexVertexInstanceIDs(VertexId);
@@ -570,12 +574,16 @@ static bool InternalImportGeometry_WithGeneratedGuides(
 		Out.Cards.UVs[VertexIndex]			= FVector4f(VertexInstanceUVs[VertexInstanceId0].Component(0), VertexInstanceUVs[VertexInstanceId0].Component(1), 0, 0); // RootUV are not set here, but will be 'patched' later once guides & interpolation data are built
 		Out.Cards.Tangents[VertexIndex]		= VertexInstanceTangents[VertexInstanceId0];
 		Out.Cards.Normals[VertexIndex]		= VertexInstanceNormals[VertexInstanceId0];
-
-		TangentFrameSigns[VertexIndex] = VertexInstanceBinormalSigns[VertexInstanceId0];
+		TangentFrameSigns[VertexIndex] 		= VertexInstanceBinormalSigns[VertexInstanceId0];
+		if (bHasVertexColor)
+		{
+			Out.Cards.VertexColors[VertexIndex] = FLinearColor(VertexColors[VertexInstanceId0]);
+		}
 
 		Out.Cards.BoundingBox += Out.Cards.Positions[VertexIndex];
 	}
-	OutBulk.BoundingBox = ToFBox3d(Out.Cards.BoundingBox);
+	OutBulk.Header.BoundingBox = ToFBox3d(Out.Cards.BoundingBox);
+	OutBulk.Header.bVertexColor = bHasVertexColor;
 
 	// Fill in render resources (do we need to keep it separated? e.g, format compression, packing)
 	const uint32 PointCount = Out.Cards.Positions.Num();
@@ -583,6 +591,11 @@ static bool InternalImportGeometry_WithGeneratedGuides(
 	OutBulk.Normals.SetNum(PointCount * FHairCardsNormalFormat::ComponentCount);
 	OutBulk.UVs.SetNum(PointCount);
 	OutBulk.Materials.SetNum(PointCount);
+	OutBulk.VertexColors.Empty();
+	if (bHasVertexColor)
+	{
+		OutBulk.VertexColors.SetNum(PointCount);
+	}
 	for (uint32 PointIt = 0; PointIt < PointCount; ++PointIt)
 	{
 		OutBulk.Positions[PointIt] = FVector4f(Out.Cards.Positions[PointIt], 0);
@@ -590,6 +603,10 @@ static bool InternalImportGeometry_WithGeneratedGuides(
 		OutBulk.Normals[PointIt * 2] = FVector4f(Out.Cards.Tangents[PointIt], 0);
 		OutBulk.Normals[PointIt * 2 + 1] = FVector4f(Out.Cards.Normals[PointIt], TangentFrameSigns[PointIt]);
 		OutBulk.Materials[PointIt] = 0;
+		if (bHasVertexColor)
+		{
+			OutBulk.VertexColors[PointIt] = Out.Cards.VertexColors[PointIt].ToFColor(true/*sRGB*/).Bits;
+		}
 	}
 
 	OutBulk.Indices.SetNum(IndexCount);
@@ -605,13 +622,14 @@ static bool InternalImportGeometry_WithGeneratedGuides(
 
 	const uint32 CardsCount = Out.Cards.IndexOffsets.Num();
 
+	FHairStrandsRawDatas OutRawGuides;
 	TArray<float> CardLengths;
 	CardLengths.Reserve(CardsCount);
-	bool bSuccess = InternalCreateCardsGuides(Out.Cards, OutGuides, CardLengths);
+	bool bSuccess = InternalCreateCardsGuides(Out.Cards, OutRawGuides, CardLengths);
 	if (bSuccess)
 	{
 		FHairCardsInterpolationDatas InterpolationData;
-		InternalCreateCardsInterpolation(Out.Cards, OutGuides, InterpolationData);
+		InternalCreateCardsInterpolation(Out.Cards, OutRawGuides, InterpolationData);
 
 		// Fill out the interpolation data
 		static_assert(sizeof(FHairCardsInterpolationVertex) == HAIR_INTERPOLATION_CARDS_GUIDE_STRIDE);
@@ -865,6 +883,10 @@ static bool InternalImportGeometry_WithGeneratedGuides(
 		}
 	}
 
+	// Build the FHairStrandsData from the FHairStrandsRawData
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	FGroomBuilder::BuildData(OutRawGuides, OutGuides);
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	return bSuccess;
 }
 
@@ -895,12 +917,20 @@ static bool InternalImportGeometry_WithImportedGuides(
 	const TVertexInstanceAttributesRef<const FVector3f> VertexInstanceTangents	= MeshDescription->VertexInstanceAttributes().GetAttributesRef<FVector3f>(MeshAttribute::VertexInstance::Tangent);
 	const TVertexInstanceAttributesRef<const float> VertexInstanceBinormalSigns	= MeshDescription->VertexInstanceAttributes().GetAttributesRef<float>(MeshAttribute::VertexInstance::BinormalSign);
 	const TVertexInstanceAttributesRef<const FVector2f> VertexInstanceUVs		= MeshDescription->VertexInstanceAttributes().GetAttributesRef<FVector2f>(MeshAttribute::VertexInstance::TextureCoordinate);
+	const TVertexInstanceAttributesRef<const FVector4f> VertexColors			= MeshDescription->VertexInstanceAttributes().GetAttributesRef<FVector4f>(MeshAttribute::VertexInstance::Color);
+
+	const bool bHasVertexColor = VertexColors.GetNumElements() > 0;
 
 	// Write out BulkData
 	OutBulk.Positions.SetNum(PointCount);
 	OutBulk.Normals.SetNum(PointCount * FHairCardsNormalFormat::ComponentCount);
 	OutBulk.UVs.SetNum(PointCount);
 	OutBulk.Materials.SetNum(PointCount);
+	OutBulk.VertexColors.Empty();
+	if (bHasVertexColor)
+	{
+		OutBulk.VertexColors.SetNum(PointCount);
+	}
 	FBox3f BoundingBox = FBox3f(EForceInit::ForceInit);
 	for (const FVertexID VertexId : MeshDescription->Vertices().GetElementIDs())
 	{
@@ -919,10 +949,15 @@ static bool InternalImportGeometry_WithImportedGuides(
 		OutBulk.Normals[VertexIndex * 2]	= FVector4f(VertexInstanceTangents[VertexInstanceId0], 0);
 		OutBulk.Normals[VertexIndex * 2 + 1]= FVector4f(VertexInstanceNormals[VertexInstanceId0], VertexInstanceBinormalSigns[VertexInstanceId0] /*TangentFrameSigns*/);
 		OutBulk.Materials[VertexIndex] 		= 0;
+		if (bHasVertexColor)
+		{
+			OutBulk.VertexColors[VertexIndex]= FLinearColor(VertexColors[VertexInstanceId0]).ToFColor(true/*sRGB*/).Bits;
+		}
 
 		BoundingBox += OutBulk.Positions[VertexIndex];
 	}
-	OutBulk.BoundingBox = ToFBox3d(BoundingBox);
+	OutBulk.Header.BoundingBox = ToFBox3d(BoundingBox);
+	OutBulk.Header.bVertexColor = bHasVertexColor;
 
 	TArray<FVector3f> CardBaseColor;
 	TArray<float> CardsRoughness;
@@ -1141,7 +1176,7 @@ namespace FHairMeshesBuilder
 FString GetVersion()
 {
 	// Important to update the version when meshes building or importing changes
-	return TEXT("3");
+	return TEXT("4");
 }
 
 void BuildGeometry(
@@ -1248,6 +1283,7 @@ void BuildGeometry(
 	OutBulk.Positions.SetNum(PointCount);
 	OutBulk.Normals.SetNum(PointCount * FHairCardsNormalFormat::ComponentCount);
 	OutBulk.UVs.SetNum(PointCount);
+	OutBulk.VertexColors.Empty();
 	for (uint32 PointIt = 0; PointIt < PointCount; ++PointIt)
 	{
 		OutBulk.Positions[PointIt] = FVector4f(Out.Meshes.Positions[PointIt], 0);
@@ -1257,8 +1293,9 @@ void BuildGeometry(
 
 		Out.Meshes.BoundingBox += FVector4f(OutBulk.Positions[PointIt]);
 	}
-	OutBulk.BoundingBox = ToFBox3d(Out.Meshes.BoundingBox);
-
+	OutBulk.Header.BoundingBox = ToFBox3d(Out.Meshes.BoundingBox);
+	OutBulk.Header.bVertexColor = false;
+	
 	const uint32 IndexCount = Out.Meshes.Indices.Num();
 	OutBulk.Indices.SetNum(IndexCount);
 	for (uint32 IndexIt = 0; IndexIt < IndexCount; ++IndexIt)
@@ -1282,12 +1319,19 @@ void ImportGeometry(
 	const FStaticMeshLODResources& LODData = StaticMesh->GetLODForExport(MeshLODIndex);
 	const uint32 VertexCount = LODData.VertexBuffers.PositionVertexBuffer.GetNumVertices();
 	const uint32 IndexCount = LODData.IndexBuffer.GetNumIndices();
+	const bool bHasVertexColor = LODData.VertexBuffers.ColorVertexBuffer.GetNumVertices() > 0;
 
 	Out.Meshes.Positions.SetNum(VertexCount);
 	Out.Meshes.Normals.SetNum(VertexCount);
 	Out.Meshes.Tangents.SetNum(VertexCount);
 	Out.Meshes.UVs.SetNum(VertexCount);
+	Out.Meshes.VertexColors.Empty();
 	Out.Meshes.Indices.SetNum(IndexCount);
+	if (bHasVertexColor)
+	{
+		Out.Meshes.VertexColors.SetNum(VertexCount);
+		LODData.VertexBuffers.ColorVertexBuffer.GetVertexColors(Out.Meshes.VertexColors);
+	}
 
 	Out.Meshes.BoundingBox.Init();
 	for (uint32 VertexIt = 0; VertexIt < VertexCount; ++VertexIt)
@@ -1306,18 +1350,28 @@ void ImportGeometry(
 	}
 
 	// Fill in render resources (do we need to keep it separated? e.g, format compression, packing)
-	OutBulk.BoundingBox = ToFBox3d(Out.Meshes.BoundingBox);
+	OutBulk.Header.BoundingBox = ToFBox3d(Out.Meshes.BoundingBox);
+	OutBulk.Header.bVertexColor = bHasVertexColor;
 
 	const uint32 PointCount = Out.Meshes.Positions.Num();
 	OutBulk.Positions.SetNum(PointCount);
 	OutBulk.Normals.SetNum(PointCount * FHairCardsNormalFormat::ComponentCount);
 	OutBulk.UVs.SetNum(PointCount);
+	OutBulk.VertexColors.Empty();
+	if (bHasVertexColor)
+	{
+		OutBulk.VertexColors.SetNum(PointCount);
+	}
 	for (uint32 PointIt = 0; PointIt < PointCount; ++PointIt)
 	{
 		OutBulk.Positions[PointIt] = FVector4f(Out.Meshes.Positions[PointIt], 0);
 		OutBulk.UVs[PointIt] = FVector4f(Out.Meshes.UVs[PointIt].X, Out.Meshes.UVs[PointIt].Y, 0, 0);
 		OutBulk.Normals[PointIt * 2] = FVector4f(Out.Meshes.Tangents[PointIt], 0);
 		OutBulk.Normals[PointIt * 2 + 1] = FVector4f(Out.Meshes.Normals[PointIt], 1);
+		if (bHasVertexColor)
+		{
+			OutBulk.VertexColors[PointIt] = Out.Meshes.VertexColors[PointIt].Bits;
+		}
 	}
 
 	OutBulk.Indices.SetNum(IndexCount);

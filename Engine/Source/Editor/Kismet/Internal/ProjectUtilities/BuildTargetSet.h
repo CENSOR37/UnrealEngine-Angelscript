@@ -5,8 +5,10 @@
 #include "Containers/UnrealString.h"
 #include "Misc/EnumClassFlags.h"
 
+namespace EHostType { enum Type : int; }
 class UClass;
 class UFunction;
+class UPackage;
 
 namespace UE::ProjectUtilities
 {
@@ -52,4 +54,10 @@ namespace UE::ProjectUtilities
 		EBuildTargetFlags BuildTargetFlags = EBuildTargetFlags::None;
 	};
 	ENUM_CLASS_FLAGS(FBuildTargetSet::EBuildTargetFlags);
+
+	/**
+	 * Given a native UPackage attempts to find the module descriptor host type, returning EHostType::Max 
+	 * if it cannot be determined.
+	 */
+	KISMET_API const EHostType::Type FindModuleDescriptorHostType(const UPackage* ForNativePackage);
 } 

@@ -8,6 +8,8 @@
 #include "Animation/AnimSequenceBase.h"
 #include "Channels/MovieSceneFloatChannel.h"
 #include "EntitySystem/IMovieSceneEntityProvider.h"
+#include "StructUtils/InstancedStruct.h"
+#include "MovieSceneMixedAnimationTarget.h"
 #include "MovieSceneSkeletalAnimationSection.generated.h"
 
 struct FMovieSceneSkeletalAnimRootMotionTrackParams;
@@ -33,47 +35,47 @@ struct FMovieSceneSkeletalAnimationParams
 	 * Convert a sequence frame to a time in seconds inside the animation clip, taking into account start/end offsets,
 	 * looping, etc.
 	 */
-	double MapTimeToAnimation(const UMovieSceneSection* InSection, FFrameTime InPosition, FFrameRate InFrameRate) const;
+	double MOVIESCENETRACKS_API MapTimeToAnimation(const UMovieSceneSection* InSection, FFrameTime InPosition, FFrameRate InFrameRate, UAnimSequenceBase* OverrideSequence = nullptr) const;
 
 	/**
 	 * As above, but with already computed section bounds.
 	 */
-	double MapTimeToAnimation(FFrameNumber InSectionStartTime, FFrameNumber InSectionEndTime, FFrameTime InPosition, FFrameRate InFrameRate) const;
+	double MOVIESCENETRACKS_API MapTimeToAnimation(FFrameNumber InSectionStartTime, FFrameNumber InSectionEndTime, FFrameTime InPosition, FFrameRate InFrameRate, UAnimSequenceBase* OverrideSequence = nullptr) const;
 
 	/**
 	 * Make a transform structure from these animation parameters
 	 */
-	MOVIESCENETRACKS_API FMovieSceneSequenceTransform MakeTransform(const FFrameRate& OuterFrameRate, const TRange<FFrameNumber>& OuterRange) const;
+	MOVIESCENETRACKS_API FMovieSceneSequenceTransform MakeTransform(const FFrameRate& OuterFrameRate, const TRange<FFrameNumber>& OuterRange, UAnimSequenceBase* OverrideSequence = nullptr) const;
 
 	/** The animation this section plays */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category="Animation", meta=(AllowedClasses = "/Script/Engine.AnimSequence,/Script/Engine.AnimComposite,/Script/Engine.AnimStreamable"))
 	TObjectPtr<UAnimSequenceBase> Animation;
 
 	/** The offset into the beginning of the animation clip for the first loop of play. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category="Animation")
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category="Animation|Offset")
 	FFrameNumber FirstLoopStartFrameOffset;
 
 	/** The offset into the beginning of the animation clip */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category="Animation")
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category="Animation|Offset")
 	FFrameNumber StartFrameOffset;
 
 	/** The offset into the end of the animation clip */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category="Animation")
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category="Animation|Offset")
 	FFrameNumber EndFrameOffset;
 
 	/** The playback rate of the animation clip */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category="Animation")
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category="Animation|Playback")
 	FMovieSceneTimeWarpVariant PlayRate;
 
 	/** Reverse the playback of the animation clip */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category="Animation")
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category="Animation|Playback")
 	uint32 bReverse:1;
 
 	/** The slot name to use for the animation */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Animation" )
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Animation|Playback" )
 	FName SlotName;
 
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Animation")
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Animation|Playback")
 	TObjectPtr<class UMirrorDataTable> MirrorDataTable;
 
 	/** The weight curve for this animation section */
@@ -81,16 +83,19 @@ struct FMovieSceneSkeletalAnimationParams
 	FMovieSceneFloatChannel Weight;
 
 	/** If on will skip sending animation notifies */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Animation")
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Animation|Playback")
 	bool bSkipAnimNotifiers;
 
 	/** If on animation sequence will always play when active even if the animation is controlled by a Blueprint or Anim Instance Class*/
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Animation")
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Animation|Playback")
 	bool bForceCustomMode;
 
 	/** If on the root bone transform will be swapped to the specified root*/
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Animation")
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Animation|Playback")
 	ESwapRootBone SwapRootBone;
+
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Animation|Playback")
+	bool bLinearPlaybackWhenScaled;
 
 	UPROPERTY()
 	float StartOffset_DEPRECATED;
@@ -103,7 +108,7 @@ struct FMovieSceneSkeletalAnimationParams
 /**
  * Movie scene section that control skeletal animation
  */
-UCLASS( MinimalAPI )
+UCLASS( MinimalAPI, DisplayName="Anim Sequence" )
 class UMovieSceneSkeletalAnimationSection
 	: public UMovieSceneSection
 	, public IMovieSceneEntityProvider
@@ -117,13 +122,17 @@ public:
 
 	/** Get Frame Time as Animation Time*/
 	MOVIESCENETRACKS_API double MapTimeToAnimation(FFrameTime InPosition, FFrameRate InFrameRate) const;
-	
+
+	MOVIESCENETRACKS_API UAnimSequenceBase* GetAnimation() const;
+	MOVIESCENETRACKS_API UAnimSequenceBase* GetPlaybackAnimation() const;
+
 	//~ UMovieSceneSection interface
 	virtual EMovieSceneChannelProxyType CacheChannelProxy() override;
 	virtual void SetRange(const TRange<FFrameNumber>& NewRange) override;
 	virtual void SetStartFrame(TRangeBound<FFrameNumber> NewStartFrame) override;
 	virtual void SetEndFrame(TRangeBound<FFrameNumber> NewEndFrame)override;
 	virtual FMovieSceneTimeWarpVariant* GetTimeWarp() override;
+	virtual UObject* GetSourceObject() const override;
 
 	MOVIESCENETRACKS_API void DeleteChannels(TArrayView<const FName> ChannelNames);
 
@@ -150,6 +159,7 @@ protected:
 
 	/** ~IMovieSceneEntityProvider interface */
 	virtual void ImportEntityImpl(UMovieSceneEntitySystemLinker* EntityLinker, const FEntityImportParams& InParams, FImportedEntity* OutImportedEntity) override;
+	virtual bool PopulateEvaluationFieldImpl(const TRange<FFrameNumber>& EffectiveRange, const FMovieSceneEvaluationFieldEntityMetaData& InMetaData, FMovieSceneEntityComponentFieldBuilder* OutFieldBuilder) override;
 
 private:
 
@@ -238,6 +248,13 @@ public:
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Root Motions")
 	uint8 bShowSkeleton : 1;
 #endif
+
+	UPROPERTY(EditAnywhere, Category = "Mixed Animation")
+	TInstancedStruct<FMovieSceneMixedAnimationTarget> MixedAnimationTarget;
+
+	UPROPERTY(EditAnywhere, Category = "Mixed Animation")
+	int32 MixedAnimationPriority = 0;
+
 	//Previous transform used to specify the global OffsetTransform while calculting the root motions.
 	FTransform PreviousTransform;
 

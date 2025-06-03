@@ -51,7 +51,7 @@ namespace FHttpRetrySystem
 		{}
 
 		/** The domains to use */
-		const TArray<FString> Domains;
+		TArray<FString> Domains;
 		/**
 		 * Index into Domains to attempt
 		 * Domains are cycled through on some errors, and when we succeed on one domain, we remain on that domain until that domain results in an error
@@ -204,19 +204,6 @@ public:
 
 	HTTP_API virtual ~FManager();
 
-	/**
-	 * Updates the entries in the list of retry requests. Optional parameters are for future connection health assessment
-	 *
-	 * @param FileCount       optional parameter that will be filled with the total files updated
-	 * @param FailingCount    optional parameter that will be filled with the total files that have are in a retrying state
-	 * @param FailedCount     optional parameter that will be filled with the total files that have failed
-	 * @param CompletedCount  optional parameter that will be filled with the total files that have completed
-	 *
-	 * @return                true if there are no failures or retries
-	 */
-	UE_DEPRECATED(5.4, "HttpRetrySystem::Update has been deprecated, all logic will be processed in http thread instead")
-	HTTP_API bool Update(uint32* FileCount = NULL, uint32* FailingCount = NULL, uint32* FailedCount = NULL, uint32* CompletedCount = NULL);
-
 	void SetRandomFailureRate(float Value) { RandomFailureRate = FRandomFailureRateSetting(Value); }
 	void SetDefaultRetryLimit(uint32 Value) { RetryLimitCountDefault = FRetryLimitCountSetting(Value); }
 
@@ -270,10 +257,10 @@ protected:
 
 	// @return true if there is a no formal response to the request
 	// @TODO return true if a variety of 5xx errors are the result of a formal response
-	bool ShouldRetry(const FHttpRetryRequestEntry& HttpRetryRequestEntry);
+	bool ShouldRetry(const FHttpRetryRequestEntry& HttpRetryRequestEntry) const;
 
 	// @return true if retry chances have not been exhausted
-	bool CanRetry(const FHttpRetryRequestEntry& HttpRetryRequestEntry);
+	bool CanRetry(const FHttpRetryRequestEntry& HttpRetryRequestEntry) const;
 
 	// @return true if the retry request has timed out
 	bool HasTimedOut(const FHttpRetryRequestEntry& HttpRetryRequestEntry, const double NowAbsoluteSeconds);
@@ -297,9 +284,9 @@ protected:
 	// @return number of seconds to lockout for
 	float GetLockoutPeriodSeconds(const FHttpRetryRequestEntry& HttpRetryRequestEntry);
 
-	bool RetryLimitForConnectionErrorIsSet(const FHttpRetryRequestEntry& HttpRetryRequestEntry);
-	bool CanRetryForConnectionError(const FHttpRetryRequestEntry& HttpRetryRequestEntry);
-	bool CanRetryInGeneral(const FHttpRetryRequestEntry& HttpRetryRequestEntry);
+	bool RetryLimitForConnectionErrorIsSet(const FHttpRetryRequestEntry& HttpRetryRequestEntry) const;
+	bool CanRetryForConnectionError(const FHttpRetryRequestEntry& HttpRetryRequestEntry) const;
+	bool CanRetryInGeneral(const FHttpRetryRequestEntry& HttpRetryRequestEntry) const;
 
 	// Default configuration for the retry system
 	FRandomFailureRateSetting RandomFailureRate;

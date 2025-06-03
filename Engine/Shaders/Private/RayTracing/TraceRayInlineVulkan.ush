@@ -10,7 +10,7 @@
 #include "/Engine/Shared/RayTracingDefinitions.h"
 #include "/Engine/Private/RayTracing/RayTracingCommon.ush"
 
-#if COMPILER_DXC && COMPILER_VULKAN && PLATFORM_SUPPORTS_INLINE_RAY_TRACING
+#if COMPILER_DXC && (COMPILER_VULKAN || PLATFORM_USE_TRACE_RAY_INLINE_VULKAN_USH) && PLATFORM_SUPPORTS_INLINE_RAY_TRACING
 
 #ifndef VULKAN_SUPPORTS_RAY_TRACING_POSITION_FETCH
 #define VULKAN_SUPPORTS_RAY_TRACING_POSITION_FETCH 0
@@ -129,6 +129,18 @@ struct FVulkanRayTracingGeometryParameters
 // Create a generic alias for the Vulkan-specific metadata type
 #define FRayTracingSceneMetadataRecord FVulkanRayTracingGeometryParameters
 
+uint GetInlineRayTracingHitGroupFirstPrimitive(
+	StructuredBuffer<FRayTracingSceneMetadataRecord> RayTracingSceneMetadata,
+	uint InstanceContributionToHitGroupIndex,
+	uint MultiplierForGeometryContributionToHitGroupIndex,
+	uint GeometryIndex)
+{
+	uint RecordIndex = InstanceContributionToHitGroupIndex / MultiplierForGeometryContributionToHitGroupIndex + GeometryIndex;
+	FRayTracingSceneMetadataRecord Params = RayTracingSceneMetadata[RecordIndex];
+
+	return 0; // TODO
+}
+
 FTriangleBaseAttributes LoadInlineRayTracingTriangleAttributes(
 	StructuredBuffer<FRayTracingSceneMetadataRecord> RayTracingSceneMetadata,
 	uint InstanceContributionToHitGroupIndex,
@@ -174,4 +186,4 @@ FTriangleBaseAttributes LoadInlineRayTracingTriangleAttributes(
 
 #endif // VULKAN_SUPPORTS_RAY_TRACING_POSITION_FETCH
 
-#endif // COMPILER_DXC && COMPILER_VULKAN && PLATFORM_SUPPORTS_INLINE_RAY_TRACING
+#endif // COMPILER_DXC && (COMPILER_VULKAN || PLATFORM_USE_TRACE_RAY_INLINE_VULKAN_USH) && PLATFORM_SUPPORTS_INLINE_RAY_TRACING

@@ -11,6 +11,7 @@
 
 namespace uba
 {
+	class Config;
 	class NetworkBackend;
 	class NetworkBackendTcp;
 	struct BinaryReader;
@@ -23,9 +24,11 @@ namespace uba
 		NetworkClientCreateInfo(LogWriter& w = g_consoleLogWriter) : logWriter(w) {}
 		LogWriter& logWriter;
 		u32 sendSize = SendDefaultSize;
-		u32 receiveTimeoutSeconds = 0;
-		u32 workerCount = 0; // Zero means logical processor count will be used
+		u32 receiveTimeoutSeconds = DefaultNetworkReceiveTimeoutSeconds;
+		u32 workerCount = ~0u; // ~0u means logical processor count will be used
+		u32 desiredConnectionCount = 1; // Desired connection count to server when connected
 		const u8* cryptoKey128 = nullptr;
+		void Apply(Config& config, const tchar* tableName = TC("NetworkClient"));
 	};
 
 	class NetworkClient : public WorkManagerImpl
@@ -35,15 +38,18 @@ namespace uba
 		~NetworkClient();
 
 		bool Connect(NetworkBackend& backend, const tchar* ip, u16 port = DefaultPort, bool* timedOut = nullptr);
-		void Disconnect();
+		void Disconnect(bool flushWork = true);
 
 		bool StartListen(NetworkBackend& backend, u16 port = DefaultPort, const tchar* ip = TC("0.0.0.0"));
 		bool SetConnectionCount(u32 count);
 		bool SendKeepAlive();
 
+		bool FetchConfig(Config& config);
+
 		bool IsConnected(u32 waitTimeoutMs = 0);
 		bool IsOrWasConnected(u32 waitTimeoutMs = 0);
 
+		void ValidateNetwork(Logger& logger);
 		void PrintSummary(Logger& logger);
 
 		using OnConnectedFunction = Function<void()>;
@@ -53,7 +59,7 @@ namespace uba
 		void RegisterOnDisconnected(const OnDisconnectedFunction& function);
 
 		using OnVersionMismatchFunction = Function<void(const CasKey& exeKey, const CasKey& dllKey)>;
-		void RegisterOnVersionMismatch(const OnVersionMismatchFunction& function);
+		void RegisterOnVersionMismatch(OnVersionMismatchFunction&& function);
 		void InvokeVersionMismatch(const CasKey& exeKey, const CasKey& dllKey);
 
 		u64 GetMessageHeaderSize();
@@ -64,6 +70,7 @@ namespace uba
 		u32 GetConnectionCount() { return m_connectionCount; }
 		u64 GetTotalSentBytes() { return m_sendBytes; }
 		u64 GetTotalRecvBytes() { return m_recvBytes; }
+		u32 GetDesiredConnectionCount() { return m_desiredConnectionCount; } 
 
 		NetworkBackend* GetFirstConnectionBackend();
 
@@ -76,6 +83,12 @@ namespace uba
 			Atomic<u32> connected;
 			Event disconnectedEvent;
 			NetworkBackend* backend = nullptr;
+
+			#if UBA_TRACK_NETWORK_TIMES
+			Atomic<u64> lastSendTime;
+			Atomic<u64> lastHeaderRecvTime;
+			Atomic<u64> lastBodyRecvTime;
+			#endif
 		};
 
 		bool AddConnection(NetworkBackend& backend, void* backendConnection, bool* timedOut);
@@ -85,7 +98,6 @@ namespace uba
 		static bool ReceiveResponseBody(void* context, bool recvError, u8* headerData, void* bodyContext, u8* bodyData, u32 bodySize);
 		void OnDisconnected(Connection& connection, u32 reason);
 		bool Send(NetworkMessage& message, void* response, u32 responseCapacity, bool async);
-		void ReturnMessageId(u16 id);
 		const tchar* SetGetPrefix(const tchar* originalPrefix);
 
 		LogWriter& m_logWriter;
@@ -94,19 +106,20 @@ namespace uba
 		LoggerWithWriter m_logger;
 		u32 m_sendSize;
 		u32 m_receiveTimeoutSeconds;
+		u32 m_desiredConnectionCount;
 		Atomic<u64> m_sendBytes;
 		Atomic<u64> m_recvBytes;
 		Atomic<u32> m_recvCount;
 		Atomic<bool> m_isDisconnecting;
 		Timer m_sendTimer;
 
-		ReaderWriterLock m_serverUidLock;
+		Futex m_serverUidLock;
 		Guid m_serverUid;
 
 		Event m_isConnected;
 		Event m_isOrWasConnected;
 		Atomic<u32> m_connectionCount;
-		ReaderWriterLock m_onConnectedFunctionsLock;
+		Futex m_onConnectedFunctionsLock;
 		Vector<OnConnectedFunction> m_onConnectedFunctions;
 		ReaderWriterLock m_onDisconnectedFunctionsLock;
 		Vector<OnDisconnectedFunction> m_onDisconnectedFunctions;
@@ -114,7 +127,7 @@ namespace uba
 
 		ReaderWriterLock m_connectionsLock;
 		List<Connection> m_connections;
-		ReaderWriterLock m_connectionsItLock;
+		Futex m_connectionsItLock;
 		List<Connection>::iterator m_connectionsIt;
 
 
@@ -126,6 +139,10 @@ namespace uba
 		CryptoKey m_cryptoKey = InvalidCryptoKey;
 		Timer m_encryptTimer;
 		Timer m_decryptTimer;
+
+		#if UBA_TRACK_NETWORK_TIMES
+		u64 m_startTime = 0;
+		#endif
 
 		friend NetworkMessage;
 

@@ -81,26 +81,44 @@ struct FCommands_FragmentMemoryCleanup : FEntityTestBase
 
 		AITEST_EQUAL(TEXT("All entities created should be in ArrayArchetype"), EntityManager->DebugGetArchetypeEntitiesCount(ArrayArchetype), Entities.Num());
 
-		TArray<int32> EntitiesModified;
-		for (int i = 0; i < Count; ++i)
+		TArray<int32> EntitiesWithArray;
+		for (int EntityIndex = 0; EntityIndex < Count; ++EntityIndex)
 		{
 			if (FMath::FRand() < 0.2)
 			{	
 				FTestFragment_Array A;
-				A.Value.Add(i);
-				EntityManager->Defer().PushCommand<FMassCommandAddFragmentInstances>(Entities[i], A);
-				EntityManager->Defer().AddFragment<FTestFragment_Int>(Entities[i]);
-				EntitiesModified.Add(i);
+				A.Value.Add(EntityIndex);
+				EntityManager->Defer().PushCommand<FMassCommandAddFragmentInstances>(Entities[EntityIndex], A);
+				EntityManager->Defer().AddFragment<FTestFragment_Int>(Entities[EntityIndex]);
+				EntitiesWithArray.Add(EntityIndex);
 			}
 		}
 
 		EntityManager->FlushCommands();
 
-		for (int32 i : EntitiesModified)
+		for (int32 EntityIndex : EntitiesWithArray)
 		{
-			FMassEntityView View(ArrayIntArchetype, Entities[i]);
+			FMassEntityView View(ArrayIntArchetype, Entities[EntityIndex]);
 			AITEST_EQUAL(TEXT("Should have predicted values"), View.GetFragmentData<FTestFragment_Array>().Value.Num(), 1);
-			AITEST_EQUAL(TEXT("Should have predicted values"), View.GetFragmentData<FTestFragment_Array>().Value[0], i);
+			AITEST_EQUAL(TEXT("Should have predicted values"), View.GetFragmentData<FTestFragment_Array>().Value[0], EntityIndex);
+		}
+
+		// not move things a round by adding yet another fragment. That will force moving of some array-hosting fragments
+		for (int EntityIndex = 0; EntityIndex < Count; ++EntityIndex)
+		{
+			if (FMath::FRand() < 0.5)
+			{	
+				EntityManager->Defer().AddFragment<FTestFragment_Float>(Entities[EntityIndex]);
+			}
+		}
+
+		EntityManager->FlushCommands();
+
+		for (int32 EntityIndex : EntitiesWithArray)
+		{
+			FMassEntityView View(*EntityManager, Entities[EntityIndex]);
+			AITEST_EQUAL(TEXT("Potentially moved array fragment should have predicted values"), View.GetFragmentData<FTestFragment_Array>().Value.Num(), 1);
+			AITEST_EQUAL(TEXT("Potentially moved array fragment should have predicted values"), View.GetFragmentData<FTestFragment_Array>().Value[0], EntityIndex);
 		}
 
 		return true;
@@ -221,7 +239,7 @@ struct FCommands_DeferredFunction : FEntityTestBase
 			FMassEntityView View(IntsArchetype, Entity);
 			View.GetFragmentData<FTestFragment_Int>().Value = Offset + i++;
 
-			EntityManager->Defer().PushCommand<FMassDeferredSetCommand>([Entity, Archetype = IntsArchetype, Offset](FMassEntityManager& System)
+			EntityManager->Defer().PushCommand<FMassDeferredSetCommand>([Entity, Archetype = IntsArchetype, Offset](FMassEntityManager&)
 				{
 					FMassEntityView View(Archetype, Entity);
 					View.GetFragmentData<FTestFragment_Int>().Value -= Offset;
@@ -264,7 +282,7 @@ struct FCommands_PushWhileFlushing : FEntityTestBase
 		}
 
 
-		UMassTestProcessorBase* ObserverProcessor = NewObject<UMassTestProcessorBase>();
+		UMassTestProcessorBase* ObserverProcessor = NewTestProcessor<UMassTestProcessorBase>(EntityManager);
 		ObserverProcessor->ForEachEntityChunkExecutionFunction = [](FMassExecutionContext& Context)
 			{
 				for (const FMassEntityHandle& EntityHandle : Context.GetEntities())
@@ -294,6 +312,38 @@ struct FCommands_PushWhileFlushing : FEntityTestBase
 	}
 };
 IMPLEMENT_AI_INSTANT_TEST(FCommands_PushWhileFlushing, "System.Mass.Commands.PushWhileFlushing");
+
+struct FCommands_MoveHandleArrays : FEntityTestBase
+{
+	virtual bool InstantTest() override
+	{
+		const int32 EntitiesPerChunk = EntityManager->DebugGetArchetypeEntitiesCountPerChunk(FloatsIntsArchetype);
+		const int32 Count = static_cast<int32>(static_cast<float>(EntitiesPerChunk) * 2.5f);
+
+		TArray<FMassEntityHandle> Entities;
+		EntityManager->BatchCreateEntities(IntsArchetype, Count, Entities);
+		EntityManager->BatchCreateEntities(FloatsArchetype, Count, Entities);
+		
+		TArray<FMassArchetypeEntityCollection> EntityCollections;
+		UE::Mass::Utils::CreateEntityCollections(*EntityManager.Get(), Entities, FMassArchetypeEntityCollection::NoDuplicates, EntityCollections);
+		EntityManager->BatchChangeTagsForEntities(EntityCollections, FMassTagBitSet(*FTestTag_A::StaticStruct()), FMassTagBitSet());
+
+		// verify that original archetypes no longer host any entities
+		AITEST_TRUE("Original archetypes are empty after adding a tag to all entities"
+			, EntityManager->DebugGetArchetypeEntitiesCount(IntsArchetype) == 0
+				&& EntityManager->DebugGetArchetypeEntitiesCount(FloatsArchetype) == 0);
+
+		EntityManager->Defer().PushCommand<FMassCommandRemoveTag<FTestTag_A>>(MoveTemp(Entities));
+		EntityManager->FlushCommands();
+
+		AITEST_TRUE("All the entities moved back to the original archetypes"
+			, EntityManager->DebugGetArchetypeEntitiesCount(IntsArchetype) == Count
+				&& EntityManager->DebugGetArchetypeEntitiesCount(FloatsArchetype) == Count);
+		
+		return true;
+	}
+};
+IMPLEMENT_AI_INSTANT_TEST(FCommands_MoveHandleArrays, "System.Mass.Commands.MoveHandleArrays");
 
 #endif // WITH_MASSENTITY_DEBUG
 } // FMassCommandsTest

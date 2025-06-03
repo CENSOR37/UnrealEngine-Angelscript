@@ -32,12 +32,6 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogLightmassRender, Error, All);
 
-extern bool Lightmass_IsSubstrateEnabled()
-{
-	static const auto CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.Substrate"));
-	return CVar && CVar->GetValueOnAnyThread() > 0;
-}
-
 // FLightmassMaterialCompiler - A proxy compiler that overrides various compiler functions for potential problem expressions.
 struct FLightmassMaterialCompiler : public FProxyMaterialCompiler
 {
@@ -177,13 +171,13 @@ struct FLightmassMaterialCompiler : public FProxyMaterialCompiler
 		return Compiler->Constant3(0.0f,0.0f,-1.0f);
 	}
 
-	virtual int32 TransformVector(EMaterialCommonBasis SourceCoordBasis, EMaterialCommonBasis DestCoordBasis, int32 A) override
+	virtual int32 TransformVector(EMaterialCommonBasis SourceCoordBasis, EMaterialCommonBasis DestCoordBasis, FTransformParameters& Parameters, int32 A) override
 	{
 		//UE_LOG(LogLightmassRender, Log, TEXT("Lightmass material compiler has encountered TransformVector... Passing thru source vector untouched."));
 		return A;
 	}
 
-	virtual int32 TransformPosition(EMaterialCommonBasis SourceCoordBasis, EMaterialCommonBasis DestCoordBasis, int32 A) override
+	virtual int32 TransformPosition(EMaterialCommonBasis SourceCoordBasis, EMaterialCommonBasis DestCoordBasis, FTransformParameters& Parameters, int32 A) override
 	{
 		//UE_LOG(LogLightmassRender, Log, TEXT("Lightmass material compiler has encountered TransformPosition... Passing thru source vector untouched."));
 		return A;
@@ -260,7 +254,7 @@ public:
 	{
 		if (InMaterialInterface)
 		{
-			bSubstrateEnabled = Lightmass_IsSubstrateEnabled();
+			bSubstrateEnabled = Substrate::IsSubstrateEnabled();
 			MaterialInterface = InMaterialInterface;
 			Material = MaterialInterface ? MaterialInterface->GetMaterial() : NULL;
 			PropertyToCompile = InPropertyToCompile;
@@ -395,7 +389,7 @@ public:
 
 			if (Usage == EMaterialShaderMapUsage::LightmassExportDiffuse)
 			{
-				Compiler->SetSubstrateMaterialExportType(SME_Diffuse, SubstrateMaterialExportContext, BlendMode);
+				Compiler->SetSubstrateMaterialExportType(SME_BaseColorPostCoverage, SubstrateMaterialExportContext, BlendMode);
 			}
 			else if (Usage == EMaterialShaderMapUsage::LightmassExportNormal)
 			{
@@ -638,7 +632,7 @@ public:
 	{ 
 		// Substrate needs the real material shading model since the expressions access GetMaterialShadingModels() through the compiler to generate the substrate operators, 
 		// and we do not want unlit materials when it is a Slab or a ShadingModel node.
-		return Lightmass_IsSubstrateEnabled() ? Material->GetShadingModels() : MSM_Unlit; 
+		return Substrate::IsSubstrateEnabled() ? Material->GetShadingModels() : MSM_Unlit; 
 	} 
 	/**
 	 * Should shaders compiled for this material be saved to disk?
@@ -926,7 +920,6 @@ public:
 			case MP_Opacity:
 			{
 				return InBlendMode != BLEND_Opaque;
-				break;
 			}
 			default:
 			{
@@ -1080,7 +1073,7 @@ void FLightmassMaterialRenderer::BeginGenerateMaterialData(
 	if (BaseMaterial)
 	{
 		check(!MaterialExportData.Contains(InMaterial));
-		const bool bSubstrateEnabled = Lightmass_IsSubstrateEnabled();
+		const bool bSubstrateEnabled = Substrate::IsSubstrateEnabled();
 
 		FMaterialExportDataEntry& MaterialData = MaterialExportData.Add(InMaterial, FMaterialExportDataEntry(ChannelName));
 
@@ -1141,7 +1134,7 @@ bool FLightmassMaterialRenderer::GenerateMaterialData(
 	check(BaseMaterial);
 
 	EBlendMode BlendMode = InMaterial.GetBlendMode();
-	const bool bSubstrateEnabled = Lightmass_IsSubstrateEnabled();
+	const bool bSubstrateEnabled = Substrate::IsSubstrateEnabled();
 
 	FMaterialShadingModelField ShadingModels = InMaterial.GetShadingModels();
  	if (!bSubstrateEnabled &&		// Shading models are irrelevant when using Substrate

@@ -2,11 +2,14 @@
 
 #pragma once
 
+#include "PCGCollisionShape.h"
 #include "PCGVolumeData.h"
 #include "PCGSurfaceData.h"
 #include "Helpers/PCGWorldQueryHelpers.h"
 
+#include "CollisionQueryParams.h"
 #include "Engine/EngineTypes.h"
+#include "UObject/ObjectKey.h"
 
 #include "PCGWorldData.generated.h"
 
@@ -17,11 +20,25 @@ class UPCGMetadata;
 class UPCGComponent;
 
 UENUM()
-enum class EPCGWorldQueryFilterByTag
+enum class UE_DEPRECATED(5.6, "Not used anymore, replaced by EPCGWorldQueryFilter.") EPCGWorldQueryFilterByTag
 {
 	NoTagFilter,
 	IncludeTagged,
 	ExcludeTagged
+};
+
+UENUM(Blueprintable)
+enum class EPCGWorldQueryFilter : uint8
+{
+	None    UMETA(Tooltip = "Filter disabled"),
+	Include UMETA(Tooltip = "Includes the actor if no other filter explicitly filters it out (either by exclusion or by requiring an unmet criteria)."),
+	Exclude UMETA(Tooltip = "Always exclude an actor if it matches this filter."),
+	Require UMETA(Tooltip = "Requires the actor to match to this filter to be included."),
+
+	// Deprecation values to support deserializing from EPCGWorldQueryFilterByTag, since it is deserialized by name. To be removed when EPCGWorldQueryFilterByTag is removed.
+	NoTagFilter = None UMETA(Hidden),
+	IncludeTagged = Include UMETA(Hidden),
+	ExcludeTagged = Exclude UMETA(Hidden)
 };
 
 UENUM()
@@ -36,6 +53,8 @@ namespace PCGWorldRayHitConstants
 {
 	UE_DEPRECATED(5.5, "Please use 'PCGWorldQueryConstants::PhysicalMaterialReferenceAttribute' instead.")
 	const FName PhysicalMaterialReferenceAttribute = PCGWorldQueryConstants::PhysicalMaterialReferenceAttribute;
+	
+	const FName FilterActorPinLabel = TEXT("FilterActors");
 }
 
 USTRUCT(BlueprintType)
@@ -62,10 +81,24 @@ struct FPCGWorldCommonQueryParams
 	bool bTraceComplex = false;
 
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Data|Filtering", meta = (PCG_Overridable))
-	EPCGWorldQueryFilterByTag ActorTagFilter = EPCGWorldQueryFilterByTag::NoTagFilter;
+	EPCGWorldQueryFilter ActorTagFilter = EPCGWorldQueryFilter::None;
 
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Data|Filtering", meta = (PCG_Overridable, EditCondition = "ActorTagFilter != EPCGWorldQueryFilterByTag::NoTagFilter"))
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Data|Filtering", meta = (PCG_Overridable, EditCondition = "ActorTagFilter != EPCGWorldQueryFilter::None"))
 	FString ActorTagsList;
+	
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Data|Filtering", meta = (PCG_Overridable))
+	EPCGWorldQueryFilter ActorClassFilter = EPCGWorldQueryFilter::None;
+	
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Data|Filtering", meta = (PCG_Overridable, EditCondition = "ActorClassFilter != EPCGWorldQueryFilter::None"))
+	TSubclassOf<AActor> ActorClass;
+
+	/** Will add an input pin to pass a list of actor references for filtering if this value is not set to None. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Data|Filtering", meta = (PCG_Overridable))
+	EPCGWorldQueryFilter ActorFilterFromInput = EPCGWorldQueryFilter::None;
+
+	/** Input source for the attribute to read from the Filter Actor pin. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Data|Filtering", meta = (PCG_Overridable, EditCondition = "ActorFilterFromInput != EPCGWorldQueryFilter::None"))
+	FPCGAttributePropertyInputSelector ActorFilterInputSource;
 
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Data|Filtering", meta = (PCG_Overridable, PCG_OverrideAliases="bIgnoreLandscapeHits"))
 	EPCGWorldQuerySelectLandscapeHits SelectLandscapeHits = EPCGWorldQuerySelectLandscapeHits::Include;
@@ -84,6 +117,15 @@ struct FPCGWorldCommonQueryParams
 	// Not exposed, will be filled in when initializing this
 	UPROPERTY()
 	TSet<FName> ParsedActorTagsList;
+
+	/** Utility function to add a filter pin with the right label and tooltip to the pin properties. */
+	PCG_API void AddFilterPinIfNeeded(TArray<FPCGPinProperties>& PinProperties) const;
+
+	/** Utility function to extract the Actor Filters from the incoming data using the selector in this struct. Return true if the extraction succeeded. */
+	PCG_API bool ExtractActorFiltersIfNeeded(const UPCGData* InData, TArray<TSoftObjectPtr<AActor>>& OutArray, FPCGContext* InContext = nullptr) const;
+
+	/** Utility function to extract the Actor Filters (from loaded actors) from the incoming data using the selector in this struct. Return true if the extraction succeeded. */
+	PCG_API bool ExtractLoadedActorFiltersIfNeeded(const UPCGData* InData, TSet<TObjectKey<AActor>>& OutSet, FPCGContext* InContext = nullptr) const;
 
 protected:
 	/** Sets up the data we need to efficiently perform the queries */
@@ -126,7 +168,7 @@ struct FPCGWorldRaycastQueryParams : public FPCGWorldCommonQueryParams
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Data|Attributes", meta = (PCG_Overridable))
 	uint8 bGetLocalImpactPoint : 1 = false;
 
-	/** Create an attribute for the render material. */
+	/** Create an attribute for the render material. Requires 'bTraceComplex' for use with Primitive Components. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Data|Attributes", meta = (PCG_Overridable))
 	uint8 bGetReferenceToRenderMaterial : 1 = false;
 
@@ -146,17 +188,46 @@ struct FPCGWorldRaycastQueryParams : public FPCGWorldCommonQueryParams
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Data|Attributes", meta = (PCG_Overridable))
 	uint8 bGetElementIndex : 1 = false;
 
+	/** Create an attribute for the index of the section hit. Currently only works for Static Meshes. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Data|Attributes", meta = (PCG_Overridable, EditCondition = "bTraceComplex"))
+	uint8 bGetSectionIndex : 1 = false;
+
 	/** Will apply landscape layers and their values at the impact point. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Data|Attributes", meta = (PCG_Overridable, EditCondition = "SelectLandscapeHits != EPCGWorldQuerySelectLandscapeHits::Exclude"))
 	uint8 bApplyMetadataFromLandscape : 1 = false;
 
-	/** The index of the render material when it is queried from the hit. */
-	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Data|Attributes", meta = (PCG_Overridable, EditCondition = "bGetReferenceToRenderMaterial", EditConditionHides, DisplayAfter = "bGetReferenceToRenderMaterial"))
+	/** Retrieve the material index explicitly. If false, the render material will be assumed from the primitive. Currently only works for Static Meshes. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Data|Attributes", DisplayName = "Set Render Material Index", meta = (PCG_Overridable, EditCondition = "bTraceComplex && bGetReferenceToRenderMaterial", EditConditionHides, DisplayAfter = "bGetReferenceToRenderMaterial"))
+	uint8 bUseRenderMaterialIndex : 1 = false;
+
+	/** Define the index of the render material to retrieve when a primitive is hit. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Data|Attributes", meta = (PCG_Overridable, EditCondition = "bTraceComplex && bUseRenderMaterialIndex", EditConditionHides, DisplayAfter = "bUseRenderMaterialIndex"))
 	int32 RenderMaterialIndex = 0;
+
+	/** The index of the render material to query when a primitive is hit. Currently only works for Static Meshes. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Data|Attributes", meta = (PCG_Overridable, EditCondition = "bTraceComplex && !bUseRenderMaterialIndex", EditConditionHides, DisplayAfter = "bUseRenderMaterialIndex"))
+	uint8 bGetRenderMaterialIndex : 1 = false;
 
 	/** This UV Channel will be selected when retrieving UV Coordinates from a raycast query. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Data|Attributes", meta = (PCG_Overridable, EditCondition = "bTraceComplex && bGetUVCoords", EditConditionHides, DisplayAfter = "bGetUVCoords"))
 	int32 UVChannel = 0;
+
+	// Helper function to ensure cohesive conversion of FPCGWorldRaycastQueryParams->FCollisionQueryParams.
+	FCollisionQueryParams ToCollisionQuery() const
+	{
+		FCollisionQueryParams Params;
+		Params.bTraceComplex = bTraceComplex;
+		Params.bReturnPhysicalMaterial = bGetReferenceToPhysicalMaterial;
+		// We need the face index to calculate UVs, Render Material, and Mesh information.
+		Params.bReturnFaceIndex =
+			bGetFaceIndex
+			|| bGetUVCoords
+			|| bGetSectionIndex
+			|| bGetRenderMaterialIndex
+			|| bGetReferenceToRenderMaterial;
+
+		return Params;
+	}
 };
 
 template<>
@@ -224,6 +295,36 @@ struct TStructOpsTypeTraits<FPCGWorldRayHitQueryParams> : public TStructOpsTypeT
 	};
 };
 
+USTRUCT()
+struct FPCGWorldQueryActorFilterCache
+{
+	GENERATED_BODY();
+	
+public:
+	PCG_API const TSet<TObjectKey<AActor>>& GetCachedFilterActors() const;
+	TArray<TSoftObjectPtr<AActor>>& GetFilterActorsMutable() { CachedFilterActorsDirty = true; return FilterActors; }
+	const TArray<TSoftObjectPtr<AActor>>& GetFilterActorsConst() const { return FilterActors; }
+	
+private:
+	UPROPERTY()
+	TArray<TSoftObjectPtr<AActor>> FilterActors;
+
+	// Transient data to cache filter actors
+	mutable TSet<TObjectKey<AActor>> CachedFilterActors;
+	mutable FCriticalSection CachedFilterActorsLock;
+	mutable bool CachedFilterActorsDirty = false;
+};
+
+// Not copyable because of the lock, but FilterActors will be copied in the Copy Internal of the data.
+template<>
+struct TStructOpsTypeTraits<FPCGWorldQueryActorFilterCache> : public TStructOpsTypeTraitsBase2<FPCGWorldQueryActorFilterCache>
+{
+	enum
+	{
+		WithCopy = false,
+	};
+};
+
 /** Queries volume for presence of world collision or not. Can be used to voxelize environment. */
 UCLASS(MinimalAPI, BlueprintType, ClassGroup = (Procedural))
 class UPCGWorldVolumetricData : public UPCGVolumeData
@@ -247,8 +348,12 @@ public:
 	virtual bool SupportsBoundedPointData() const { return true; }
 	virtual const UPCGPointData* CreatePointData(FPCGContext* Context) const override { return CreatePointData(Context, FBox(EForceInit::ForceInit)); }
 	virtual const UPCGPointData* CreatePointData(FPCGContext* Context, const FBox& InBounds) const override;
+	virtual const UPCGPointArrayData* CreatePointArrayData(FPCGContext* Context, const FBox& InBounds) const override;
 	//~End UPCGSpatialDataWithPointCache
+private:
+	const UPCGBasePointData* CreateBasePointData(FPCGContext* Context, const FBox& InBounds, TSubclassOf<UPCGBasePointData> PointDataClass) const;
 
+public:
 	UPROPERTY()
 	TWeakObjectPtr<UWorld> World = nullptr;
 
@@ -257,6 +362,9 @@ public:
 
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Data, meta = (ShowOnlyInnerProperties))
 	FPCGWorldVolumetricQueryParams QueryParams;
+	
+	UPROPERTY()
+	FPCGWorldQueryActorFilterCache ActorFilter;
 };
 
 /** Executes collision queries against world collision. */
@@ -276,18 +384,21 @@ public:
 	virtual FBox GetBounds() const override { return Bounds; }
 	virtual FBox GetStrictBounds() const override { return Bounds; }
 	virtual bool IsBounded() const override { return !!Bounds.IsValid; }
-	virtual bool SamplePoint(const FTransform& Transform, const FBox& Bounds, FPCGPoint& OutPoint, UPCGMetadata* OutMetadata) const override;
+	PCG_API virtual bool SamplePoint(const FTransform& Transform, const FBox& Bounds, FPCGPoint& OutPoint, UPCGMetadata* OutMetadata) const override;
 	virtual bool HasNonTrivialTransform() const override { return true; }
 	virtual FVector GetNormal() const override { return Transform.GetRotation().GetUpVector(); }
+	PCG_API virtual void InitializeTargetMetadata(const FPCGInitializeFromDataParams& InParams, UPCGMetadata* MetadataToInitialize) const override;
 protected:
 	virtual UPCGSpatialData* CopyInternal(FPCGContext* Context) const override;
 	//~End UPCGSpatialData interface
 
+	const UPCGBasePointData* CreateBasePointData(FPCGContext* Context, const FBox& InBounds, TSubclassOf<UPCGBasePointData> PointDataClass) const;
 public:
 	// ~Begin UPCGSpatialDataWithPointCache interface
 	virtual bool SupportsBoundedPointData() const { return true; }
 	virtual const UPCGPointData* CreatePointData(FPCGContext* Context) const override { return CreatePointData(Context, FBox(EForceInit::ForceInit)); }
 	virtual const UPCGPointData* CreatePointData(FPCGContext* Context, const FBox& InBounds) const override;
+	virtual const UPCGPointArrayData* CreatePointArrayData(FPCGContext* Context, const FBox& InBounds) const override;
 	// ~End UPCGSpatialDataWithPointCache interface
 
 	UPROPERTY()
@@ -299,6 +410,17 @@ public:
 	UPROPERTY()
 	FBox Bounds = FBox(EForceInit::ForceInit);
 
+	/** Parameters for either using a line trace or specifying a collision shape for a sweep. */
+	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Data, meta = (ShowOnlyInnerProperties))
+	FPCGCollisionShape CollisionShape;
+
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = Data, meta = (ShowOnlyInnerProperties))
 	FPCGWorldRayHitQueryParams QueryParams;
+	
+	UPROPERTY()
+	FPCGWorldQueryActorFilterCache ActorFilter;
+	
+	/** Attributes related to landscape layers are added when we initialize the target metadata, so we need to cache them when this data gets initialized. */
+	UPROPERTY()
+	TSet<FName> CachedLandscapeLayerNames;
 };

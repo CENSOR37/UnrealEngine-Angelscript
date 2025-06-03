@@ -3,10 +3,10 @@
 #pragma once
 
 #include "NiagaraMergeable.h"
-#include "NiagaraStatelessCommon.h"
-#include "NiagaraStatelessDistribution.h"
-#include "NiagaraStatelessSetShaderParameterContext.h"
-#include "NiagaraStatelessShaderParametersBuilder.h"
+#include "Stateless/NiagaraStatelessCommon.h"
+#include "Stateless/NiagaraStatelessDistribution.h"
+#include "Stateless/NiagaraStatelessSetShaderParameterContext.h"
+#include "Stateless/NiagaraStatelessShaderParametersBuilder.h"
 
 #include "NiagaraStatelessModule.generated.h"
 
@@ -30,7 +30,7 @@ protected:
 #endif
 
 public:
-	bool IsModuleEnabled() const { return bModuleEnabled; }
+	NIAGARA_API bool IsModuleEnabled() const;
 #if WITH_EDITOR
 	bool IsDebugDrawEnabled() const { return bModuleEnabled && bDebugDrawEnabled; }
 
@@ -61,8 +61,8 @@ public:
 
 	//~UObject interface Begin
 #if WITH_EDITOR
-	virtual bool CanEditChange(const FProperty* InProperty) const override;
-	virtual void PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent) override;
+	NIAGARA_API virtual bool CanEditChange(const FProperty* InProperty) const override;
+	NIAGARA_API virtual void PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent) override;
 #endif //WITH_EDITOR
 	//~UObject interface End
 };

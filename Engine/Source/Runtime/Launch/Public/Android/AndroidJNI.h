@@ -70,6 +70,7 @@ public:
 	static jmethodID AndroidThunkJava_GetIntentExtrasBoolean;
 	static jmethodID AndroidThunkJava_GetIntentExtrasInt;
 	static jmethodID AndroidThunkJava_GetIntentExtrasString;
+	static jmethodID AndroidThunkJava_GetIntentDataAsString;
 	static jmethodID AndroidThunkJava_SetSustainedPerformanceMode;
 	static jmethodID AndroidThunkJava_PushSensorEvents;
 	static jmethodID AndroidThunkJava_SetOrientation;
@@ -89,9 +90,8 @@ public:
 	static jmethodID AndroidThunkJava_IsScreenCaptureDisabled;
 	static jmethodID AndroidThunkJava_DisableScreenCapture;
 
-	static jmethodID AndroidThunkCpp_VirtualInputIgnoreClick;
-	static jmethodID AndroidThunkCpp_IsVirtualKeyboardShown;
-	static jmethodID AndroidThunkCpp_IsWebViewShown;
+	// Native view click filtering
+	static jmethodID AndroidThunkJava_HasExtraIgnoreView;
 
 	// InputDeviceInfo member field ids
 	static jclass InputDeviceInfoClass;
@@ -101,6 +101,7 @@ public:
 	static jfieldID InputDeviceInfo_Name;
 	static jfieldID InputDeviceInfo_Descriptor;
 	static jfieldID InputDeviceInfo_FeedbackMotorCount;
+	static jfieldID InputDeviceInfo_IsExternal;
 
 	// IDs related to google play services
 	static jclass GoogleServicesClassID;

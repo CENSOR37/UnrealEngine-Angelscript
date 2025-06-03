@@ -5,10 +5,15 @@
 #include "VulkanRHIPrivate.h"
 
 #include "RayTracingBuiltInResources.h"
+#include "VulkanPipeline.h"
+#include "VulkanQuery.h"
 
 class FVulkanCommandListContext;
-class FVulkanResourceMultiBuffer;
+class FVulkanBuffer;
 struct FVulkanRayTracingGeometryParameters;
+
+using FVulkanSyncPoint = FGraphEvent;
+using FVulkanSyncPointRef = TRefCountPtr<FVulkanSyncPoint>;
 
 class FVulkanRayTracingPlatform
 {
@@ -72,7 +77,7 @@ public:
 
 	void SetSlot(EShaderFrequency Frequency, uint32 DstSlot, uint32 SrcHandleIndex, TConstArrayView<uint8> SrcHandleData);
 
-	void CommitRayGenShader(FVulkanCommandListContext& Context, EShaderFrequency ShaderFrequency, uint32 SrcHandleIndex, TConstArrayView<uint8> SrcHandleData);
+	VkStridedDeviceAddressRegionKHR CommitRayGenShader(FVulkanCommandListContext& Context, uint32 SrcHandleIndex, TConstArrayView<uint8> SrcHandleData);
 
 	template <typename T>
 	void SetLocalShaderParameters(EShaderFrequency Frequency, uint32 RecordIndex, uint32 InOffsetWithinRootSignature, const T& Parameters)
@@ -94,9 +99,9 @@ public:
 
 	void SetInlineGeometryParameters(uint32 SegmentIndex, const void* InData, uint32 InDataSize);
 
-	void Commit(FVulkanCommandListContext& Context);
-	
-	virtual FRHIShaderResourceView* GetOrCreateInlineBufferSRV(FRHICommandListBase& RHICmdList) override final;
+	void Commit(FVulkanCommandListContext& Context, FRHIBuffer* InlineBindingDataBuffer);
+
+	virtual FRHISizeAndStride GetInlineBindingDataSizeAndStride() const override final;
 
 	void AddUBRef(FRHIUniformBuffer* UB)
 	{
@@ -152,16 +157,12 @@ private:
 	ERayTracingShaderBindingMode ShaderBindingMode = ERayTracingShaderBindingMode::Disabled;
 	ERayTracingHitGroupIndexingMode HitGroupIndexingMode = ERayTracingHitGroupIndexingMode::Allow;
 
-	UE::FMutex RaygenMutex;
-	FVulkanShaderTableAllocation Raygen;
 	FVulkanShaderTableAllocation Miss;
 	FVulkanShaderTableAllocation HitGroup;
 	FVulkanShaderTableAllocation Callable;
 		
 	// Buffer that contains per-hitrecord index and vertex buffer binding data
 	TArray<uint8> InlineGeometryParameterData;
-	TRefCountPtr<FVulkanResourceMultiBuffer> InlineGeometryParameterBuffer;
-	FShaderResourceViewRHIRef InlineGeometryParameterSRV;
 
 	TArray<TRefCountPtr<FRHIUniformBuffer>> ReferencedUniformBuffers;
 
@@ -187,7 +188,7 @@ public:
 	using FRHIRayTracingGeometry::SizeInfo;
 	
 	void RemoveCompactionRequest();
-	void CompactAccelerationStructure(FVulkanCmdBuffer& CmdBuffer, uint64 InSizeAfterCompaction);
+	void CompactAccelerationStructure(FVulkanCommandBuffer& CmdBuffer, uint64 InSizeAfterCompaction);
 
 	void SetupHitGroupSystemParameters();
 	void ReleaseBindlessHandles();
@@ -196,7 +197,7 @@ public:
 
 	VkAccelerationStructureKHR Handle = VK_NULL_HANDLE;
 	VkDeviceAddress Address = 0;
-	TRefCountPtr<FVulkanResourceMultiBuffer> AccelerationStructureBuffer;
+	TRefCountPtr<FVulkanBuffer> AccelerationStructureBuffer;
 	bool bHasPendingCompactionRequests = false;
 	uint64 AccelerationStructureCompactedSize = 0;
 
@@ -226,7 +227,7 @@ public:
 	{
 		for (auto& Pair : ShaderTables)
 		{
-			Pair.Value->Commit(Context);
+			Pair.Value->Commit(Context, nullptr);
 		}
 	}
 
@@ -244,8 +245,6 @@ public:
 	// Unique list of geometries referenced by all instances in this scene.
 	// Any referenced geometry is kept alive while the scene is alive.
 	TArray<TRefCountPtr<FRHIRayTracingGeometry>> ReferencedGeometries;
-	// One entry per instance
-	TArray<FRHIRayTracingGeometry*> PerInstanceGeometries;
 
 	// Native TLAS handles are owned by SRV objects in Vulkan RHI.
 	// D3D12 and other RHIs allow creating TLAS SRVs from any GPU address at any point
@@ -259,7 +258,7 @@ public:
 
 	uint32 NumInstances = 0;
 	
-	TRefCountPtr<FVulkanResourceMultiBuffer> AccelerationStructureBuffer;
+	TRefCountPtr<FVulkanBuffer> AccelerationStructureBuffer;
 	
 	TMap<const FVulkanRayTracingPipelineState*, TRefCountPtr<FVulkanRayTracingShaderTable>> ShaderTables;
 
@@ -278,13 +277,19 @@ public:
 	FVulkanRayTracingPipelineState(FVulkanDevice* const InDevice, const FRayTracingPipelineStateInitializer& Initializer);
 	~FVulkanRayTracingPipelineState();
 
-	inline VkPipeline GetPipeline() const
+	VkPipeline GetPipeline() const
 	{
 		return Pipeline;
 	}
 
+	bool IsPartialPipeline() const
+	{
+		return bIsPartialPipeline;
+	}
+
 	int32 GetShaderIndex(const FVulkanRayTracingShader* Shader) const;
 	const FVulkanRayTracingShader* GetVulkanShader(EShaderFrequency Frequency, int32 ShaderIndex) const;
+	int32 GetVulkanShaderNum(EShaderFrequency Frequency) const;
 	const TArray<uint8>& GetShaderHandles(EShaderFrequency Frequency) const;
 
 private:
@@ -304,9 +309,13 @@ private:
 
 	VkPipeline Pipeline = VK_NULL_HANDLE;
 
+	const bool bIsPartialPipeline;
+
 public:
 	UE_DEPRECATED(5.5, "bAllowHitGroupIndexing is now stored in the ShaderBindingTable.")
 	bool bAllowHitGroupIndexing = true;
+
+	VulkanResourceFrameCounter FrameCounter;
 
 	friend FVulkanCommandListContext;
 	friend FVulkanRayTracingScene;
@@ -315,16 +324,14 @@ public:
 class FVulkanRayTracingCompactedSizeQueryPool : public FVulkanQueryPool
 {
 public:
-	FVulkanRayTracingCompactedSizeQueryPool(FVulkanDevice* InDevice, uint32 InMaxQueries)
-		: FVulkanQueryPool(InDevice, nullptr, InMaxQueries, VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR, false)
-	{}
+	FVulkanRayTracingCompactedSizeQueryPool(FVulkanDevice& InDevice, uint32 InMaxQueries);
 
-	void EndBatch(FVulkanCmdBuffer* InCmdBuffer);
+	void EndBatch(FVulkanCommandListContext& CommandContext);
 	bool TryGetResults(uint32 NumResults);
-	void Reset(FVulkanCmdBuffer* InCmdBuffer);
+	void Reset(FVulkanCommandBuffer& InCmdBuffer);
 
-	FVulkanCmdBuffer* CmdBuffer = nullptr;
-	uint64 FenceSignaledCounter = 0;
+	TArray<uint64> QueryOutput;
+	FVulkanSyncPointRef SyncPoint;
 };
 
 // Manages all the pending BLAS compaction requests
@@ -345,8 +352,6 @@ public:
 
 	void Update(FVulkanCommandListContext& InCommandContext);
 
-	bool IsUsingCmdBuffer(FVulkanCmdBuffer* CmdBuffer);
-
 private:
 
 	FCriticalSection CS;
@@ -355,8 +360,7 @@ private:
 
 	// Keep references on FVulkanRayTracingGeometry until lifetime issue is found (this prevents cancellation)
 	TArray<TRefCountPtr<FVulkanRayTracingGeometry>> ActiveRequests;
-	FVulkanCmdBuffer* ActiveRequestsCmdBuffer = nullptr;
-	uint64 ActiveRequestsFenceCounter = MAX_uint64;
+	FVulkanSyncPointRef ActiveRequestsSyncPoint;
 
 	FVulkanRayTracingCompactedSizeQueryPool* QueryPool = nullptr;
 };

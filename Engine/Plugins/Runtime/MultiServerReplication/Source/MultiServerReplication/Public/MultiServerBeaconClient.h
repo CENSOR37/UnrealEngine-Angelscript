@@ -31,6 +31,10 @@ public:
 	virtual void OnFailure() override;
 //~ End AOnlineBeaconClient interface
 
+//~ Begin AOnlineBeacon interface
+	virtual bool InitBase() override;
+//~ End AOnlineBeacon interface
+
 	/**
 	 * Attempt to connect to another specified MultiServer node.
 	 * AOnlineBeaconClient::OnFailure will be called immediately if there's a problem
@@ -48,7 +52,11 @@ public:
 	UFUNCTION(Reliable, Server, WithValidation, SealedEvent)
 	void ServerUpdateMultipleLevelsVisibility(const TArray<FUpdateLevelVisibilityLevelInfo>& LevelVisibilities);
 
+	/** The Id on the other side of the connection */
 	FString GetRemotePeerId() const;
+
+	/** The Id on the local side of the connection */
+	FString GetLocalPeerId() const;
 
 	/**
 	 * Actor Role on client beacons stays as authority, so this function can be used to determine whether this instance is acting as an authority.

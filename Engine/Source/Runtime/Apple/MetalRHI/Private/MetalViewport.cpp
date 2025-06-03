@@ -134,7 +134,7 @@ FMetalViewport::FMetalViewport(FMetalDevice& InDevice, void* WindowHandle, uint3
 
 		[Window setContentView:View];
 		[[Window standardWindowButton:NSWindowCloseButton] setAction:@selector(performClose:)];
-	}, NSDefaultRunLoopMode, true);
+	});
 #endif
 	Resize(InSizeX, InSizeY, bInIsFullscreen, Format);
 	
@@ -237,7 +237,7 @@ void FMetalViewport::Resize(uint32 InSizeX, uint32 InSizeY, bool bInIsFullscreen
 			MetalLayer.wantsExtendedDynamicRangeContent = bUseHDR;
 		}
 		
-	}, NSDefaultRunLoopMode, true);
+	});
 #else
 	// A note on HDR in iOS
 	// Setting the pixel format to one of the Apple XR formats is all you need.
@@ -317,6 +317,8 @@ TRefCountPtr<FMetalSurface> FMetalViewport::GetBackBuffer(EMetalViewportAccessFl
 
 CA::MetalDrawable* FMetalViewport::GetDrawable(EMetalViewportAccessFlag Accessor)
 {
+	FScopeLock Lock(&Mutex);
+	
 #if PLATFORM_VISIONOS
 	// no CAMetalDrawable in Swift mode
 	if (SwiftLayer != nullptr)
@@ -433,7 +435,7 @@ void FMetalViewport::ReleaseDrawable()
 
 		if (!GMetalSupportsIntermediateBackBuffer && IsValidRef(BackBuffer[GetViewportIndex(EMetalViewportAccessRHI)]))
 		{
-			BackBuffer[GetViewportIndex(EMetalViewportAccessRHI)]->Texture.reset();
+			BackBuffer[GetViewportIndex(EMetalViewportAccessRHI)]->ReleaseDrawableTexture();
 		}
 	}
 }
@@ -449,11 +451,9 @@ void FMetalViewport::Present(FMetalCommandQueue& CommandQueue, bool bLockToVsync
 {
 	FScopeLock Lock(&Mutex);
 	
-	bool bIsLiveResize = false;
 #if PLATFORM_MAC
 	NSNumber* ScreenId = [View.window.screen.deviceDescription objectForKey:@"NSScreenNumber"];
 	DisplayID = ScreenId.unsignedIntValue;
-	bIsLiveResize = View.inLiveResize;
 	{
 		FCAMetalLayer* CurrentLayer = (FCAMetalLayer*)[View layer];
 		CurrentLayer.displaySyncEnabled = bLockToVsync || (!(IsRunningGame() && bIsFullScreen));
@@ -473,7 +473,12 @@ void FMetalViewport::Present(FMetalCommandQueue& CommandQueue, bool bLockToVsync
 #endif
 			bool bIsInLiveResize = false;
 #if PLATFORM_MAC
-			bIsInLiveResize = View.inLiveResize;
+			// DisplayID is always equal to 0 when GMetalSeparatePresentThread == false so we don't need to access inLiveResize outside of main thread here
+			// @TODO: UE-227397
+			if (GMetalSeparatePresentThread)
+			{
+				bIsInLiveResize = View.inLiveResize;
+			}
 #endif
 			if (FrameAvailable > 0 && (InDisplayID == 0 || (DisplayID == InDisplayID && !bIsInLiveResize)))
 			{
@@ -485,15 +490,22 @@ void FMetalViewport::Present(FMetalCommandQueue& CommandQueue, bool bLockToVsync
 				{
 					FScopeLock BlockLock(&Mutex);
 #if PLATFORM_MAC
-					bIsInLiveResize = View.inLiveResize;
+					// DisplayID is always equal to 0 when GMetalSeparatePresentThread == false so we don't need to access inLiveResize outside of main thread here
+					// @TODO: UE-227397
+					if (GMetalSeparatePresentThread)
+					{
+						bIsInLiveResize = View.inLiveResize;
+					}
 #endif
+					
+					FMetalRHICommandContext& Context = *static_cast<FMetalRHICommandContext*>(FMetalDynamicRHI::Get().RHIGetDefaultContext());
+					FMetalCommandBuffer* CurrentCommandBuffer = Context.GetCurrentCommandBuffer();
 					
 					if (DrawableTexture && (InDisplayID == 0 || !bIsInLiveResize))
 					{
-						FMetalCommandBuffer* CurrentCommandBuffer = CommandQueue.CreateCommandBuffer();
 						check(CurrentCommandBuffer);
 						
-#if ENABLE_METAL_GPUPROFILE
+#if ENABLE_METAL_GPUPROFILE && RHI_NEW_GPU_PROFILER == 0
 						FMetalProfiler* Profiler = FMetalProfiler::GetProfiler();
 						FMetalCommandBufferStats* Stats = Profiler->AllocateCommandBuffer(CurrentCommandBuffer->GetMTLCmdBuffer(), 0);
 #endif
@@ -519,6 +531,8 @@ void FMetalViewport::Present(FMetalCommandQueue& CommandQueue, bool bLockToVsync
 							Drawable->release();
 							Drawable = nullptr;
 						}
+
+						METAL_GPUPROFILE(Stats->End(CurrentCommandBuffer->GetMTLCmdBuffer()));
 						
 						// This is a bit different than the usual pattern.
 						// This command buffer here is committed directly, instead of going through
@@ -540,13 +554,15 @@ void FMetalViewport::Present(FMetalCommandQueue& CommandQueue, bool bLockToVsync
 							dispatch_semaphore_signal(FrameSemaphore);
 							dispatch_release(FrameSemaphore);
 							
-							FMetalGPUProfiler::RecordPresent(cmd_buf);
+#if RHI_NEW_GPU_PROFILER == 0
+							FMetalCommandBufferTimer::RecordPresent(cmd_buf);
+#endif
 							LocalDrawable->release();
 #if PLATFORM_MAC
 							MainThreadCall(^{
 								FCocoaWindow* Window = (FCocoaWindow*)[theView window];
 								[Window startRendering];
-							}, NSDefaultRunLoopMode, false);
+							}, false);
 #endif
 						};
 						
@@ -574,8 +590,11 @@ void FMetalViewport::Present(FMetalCommandQueue& CommandQueue, bool bLockToVsync
                             }
                         }
 #endif // PLATFORM_MAC
-                        METAL_GPUPROFILE(Stats->End(CurrentCommandBuffer->GetMTLCmdBuffer()));
-                        CommandQueue.CommitCommandBuffer(CurrentCommandBuffer);
+						
+						TArray<FMetalPayload*> Payloads;
+						Context.Finalize(Payloads);
+
+						FMetalDynamicRHI::Get().SubmitPayloads(MoveTemp(Payloads));
 						
 						// Wait for the frame semaphore
 						dispatch_semaphore_wait(Device.GetFrameSemaphore(), DISPATCH_TIME_FOREVER);
@@ -590,7 +609,11 @@ void FMetalViewport::Present(FMetalCommandQueue& CommandQueue, bool bLockToVsync
 		}
 	}
 	
-	if (bIsLiveResize || !GMetalSeparatePresentThread)
+	if (!GMetalSeparatePresentThread
+#if PLATFORM_MAC
+		|| View.inLiveResize
+#endif
+		)
 	{
 		Block(0, 0.0, 0.0);
 	}
@@ -696,14 +719,11 @@ void FMetalViewport::PresentImmersive(const MetalRHIVisionOS::PresentImmersivePa
 					}
 				}
 				
-				TArray<FMetalCommandBuffer*> Buffers = Context.Finalize();
-				check(Buffers.Num() > 0);
-				
 				// We need to attach the completion handler and the present signal to the final
 				// command buffer
-				FMetalCommandBuffer* FinalCommandBuffer = Buffers.Last();
+				FMetalCommandBuffer* FinalCommandBuffer = Context.GetCurrentCommandBuffer();;
 				
-#if ENABLE_METAL_GPUPROFILE
+#if ENABLE_METAL_GPUPROFILE && RHI_NEW_GPU_PROFILER == 0
 				FMetalProfiler* Profiler = FMetalProfiler::GetProfiler();
 				FMetalCommandBufferStats* Stats = Profiler->AllocateCommandBuffer(FinalCommandBuffer->GetMTLCmdBuffer(), 0);
 #endif
@@ -716,20 +736,23 @@ void FMetalViewport::PresentImmersive(const MetalRHIVisionOS::PresentImmersivePa
 						dispatch_semaphore_signal(FrameSemaphore);
 						dispatch_release(FrameSemaphore);
 						
-						FMetalGPUProfiler::RecordPresent(cmd_buf);
+#if RHI_NEW_GPU_PROFILER == 0
+						FMetalCommandBufferTimer::RecordPresent(cmd_buf);
+#endif
 					};
 					FinalCommandBuffer->GetMTLCmdBuffer()->addCompletedHandler(CommandBufferHandler);
 				}
 				
-				cp_drawable_encode_present(VisionOSParams.SwiftDrawable, (__bridge id<MTLCommandBuffer>)FinalCommandBuffer->GetMTLCmdBuffer().get());
+				cp_drawable_encode_present(VisionOSParams.SwiftDrawable, (__bridge id<MTLCommandBuffer>)FinalCommandBuffer->GetMTLCmdBuffer());
 				cp_frame_t CompositorServicesFrame = VisionOSParams.SwiftFrame;
 
 				METAL_GPUPROFILE(Stats->End(FinalCommandBuffer->GetMTLCmdBuffer()));			
 				
-				for(FMetalCommandBuffer* Buffer : Buffers)
-				{
-					Context.GetDevice().GetCommandQueue().CommitCommandBuffer(Buffer);
-				}
+				TArray<FMetalPayload*> Payloads;
+				Context.Finalize(Payloads);
+
+				FMetalDynamicRHI::Get().SubmitPayloads(MoveTemp(Payloads));
+				
 				Context.ResetContext();
 				
 				cp_frame_end_submission(CompositorServicesFrame);
@@ -740,7 +763,9 @@ void FMetalViewport::PresentImmersive(const MetalRHIVisionOS::PresentImmersivePa
 		}
 	}
 	
-	FMetalGPUProfiler::ResetFrameBufferTimings();
+#if RHI_NEW_GPU_PROFILER == 0
+	FMetalCommandBufferTimer::ResetFrameBufferTimings();
+#endif
 }
 #endif //PLATFORM_VISIONOS
 
@@ -836,6 +861,10 @@ void FMetalRHICommandContext::RHIEndDrawingViewport(FRHIViewport* ViewportRHI,bo
                 SetCustomPresentViewport(nullptr);
 			}
 			
+			if (!CurrentEncoder.GetCommandBuffer())
+			{
+				StartCommandBuffer();
+			}
 			FMetalCommandBuffer* CurrentCommandBuffer = CurrentEncoder.GetCommandBuffer();
 			check(CurrentCommandBuffer && CurrentCommandBuffer->GetMTLCmdBuffer());
 			

@@ -30,7 +30,7 @@ template <typename T> struct TObjectPtr;
 /**
  * The Interchange UInterchangeBaseNode graph is a format used to feed factories and writers when they import, reimport, and
  * export an asset or scene.
- * 
+ *
  * This container holds a flat list of all nodes that have been translated from the source data.
  * Translators fill this container, and the import/export managers read it to execute the import/export process.
  */
@@ -45,10 +45,19 @@ public:
 	 * Empty the container.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Node Container")
-	INTERCHANGECORE_API void Reset()
+	void Reset()
 	{
 		Nodes.Reset();
 		ChildrenCache.Reset();
+	}
+
+	/**
+	 * Removes node from Nodes map with the given NodeUniqueID.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Node Container")
+	INTERCHANGECORE_API void RemoveNode(const FString& NodeUniqueID)
+	{
+		Nodes.Remove(NodeUniqueID);
 	}
 
 	/**
@@ -68,6 +77,20 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Node Container")
 	INTERCHANGECORE_API bool IsNodeUidValid(const FString& NodeUniqueID) const;
 
+	/**
+	 * Set a namespace to all node of the target class in this container. A valid node namespace is prefix to the unique ID in UInterchangeBaseNode::GetUniqueId().
+	 * After adding the namespace this function will find any string attribute in all the node that reference the node unique ID and replace the attribute value with the new unique id.
+	 * The last step is to remap the node container with the new Ids.
+	 * 
+	 * @Param Namespace - Is the new namespace you want to set. Pass an empty string to remove an existing namespace.
+	 * @Param TargetClass - Optional, this parameter represent the node class we want to apply the namespace on. If null all node will be tagged with the namespace
+	 * 
+	 * @Note - Changing all node namespace wont work since some node class use a combinaison of the unique ID in there attributes and we cannot change those attribute
+	 *         in a generic way.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Node Container")
+	INTERCHANGECORE_API void SetNamespace(const FString& Namespace, UClass* TargetClass);
+
 	/** Unordered iteration of the all nodes. */
 	INTERCHANGECORE_API void IterateNodes(TFunctionRef<void(const FString&, UInterchangeBaseNode*)> IterationLambda) const;
 
@@ -79,6 +102,18 @@ public:
 			if (T* Node = Cast<T>(NodeKeyValue.Value))
 			{
 				IterationLambda(NodeKeyValue.Key, Node);
+			}
+		}
+	}
+
+	template <typename T>
+	void GetNodeUIDsOfType(TArray<FString>& OutNodeUIDs) const
+	{
+		for (const TPair<FString, TObjectPtr<UInterchangeBaseNode>>& NodeKeyValue : Nodes)
+		{
+			if (T* Node = Cast<T>(NodeKeyValue.Value))
+			{
+				OutNodeUIDs.Add(NodeKeyValue.Key);
 			}
 		}
 	}
@@ -104,7 +139,7 @@ public:
 	/**
 	 * Recursively traverse the hierarchy starting with the specified node unique ID.
 	 * If the iteration lambda returns true, the iteration will stop. If the iteration lambda returns false, the iteration will continue.
-	 * 
+	 *
 	 * @return - Return true if the iteration was broken, or false otherwise.
 	 */
 	bool BreakableIterateNodeChildren(const FString& NodeUniqueID, TFunctionRef<bool(const UInterchangeBaseNode*)> IterationLambda) const
@@ -165,6 +200,14 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Node Container")
 	INTERCHANGECORE_API bool SetNodeParentUid(const FString& NodeUniqueID, const FString& NewParentNodeUid);
 
+	/* Remove the node's ParentUid, making it into a top-level node */
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Node Container")
+	INTERCHANGECORE_API bool ClearNodeParentUid(const FString& NodeUniqueID);
+
+	/** Set the desired child index of the node. */
+	UFUNCTION(BlueprintCallable, Category = "Interchange | Node Container")
+	INTERCHANGECORE_API bool SetNodeDesiredChildIndex(const FString& NodeUniqueID, const int32& NewNodeDesiredChildIndex);
+
 	/** Get the number of children the node has. */
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Node Container")
 	INTERCHANGECORE_API int32 GetNodeChildrenCount(const FString& NodeUniqueID) const;
@@ -201,6 +244,12 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Node Container")
 	INTERCHANGECORE_API void ComputeChildrenCache();
 
+	/* Sets the children cache from an incoming data set. */
+	INTERCHANGECORE_API void SetChildrenCache(const TMap<FString, TArray<FString>>& InChildrenCache);
+
+	/* Gets the children cache. */
+	INTERCHANGECORE_API TMap<FString, TArray<FString>>& GetChildrenCache();
+
 	/* Reset the cache of children UIDs. */
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Node Container")
 	void ResetChildrenCache()
@@ -214,9 +263,20 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Interchange | Node")
 	INTERCHANGECORE_API bool GetIsAncestor(const FString& NodeUniqueID, const FString& AncestorUID) const;
 
+	INTERCHANGECORE_API void SetupNode(UInterchangeBaseNode* Node, const FString& NodeUID,
+		const FString& DisplayLabel, EInterchangeNodeContainerType ContainerType,
+		const FString& ParentNodeUID = TEXT(""));
+
+	INTERCHANGECORE_API void SetupAndReplaceFactoryNode(UInterchangeFactoryBaseNode* Node, const FString& NodeUID,
+		const FString& DisplayLabel, EInterchangeNodeContainerType ContainerType,
+		const FString& OldNodeUID,
+		const FString& ParentNodeUID = TEXT(""));
+
 private:
 
-	INTERCHANGECORE_API UInterchangeBaseNode* GetNodeChildrenInternal(const FString& NodeUniqueID, int32 ChildIndex);
+	void InternalReorderChildren(TArray<FString>& Children) const;
+
+	UInterchangeBaseNode* GetNodeChildrenInternal(const FString& NodeUniqueID, int32 ChildIndex);
 
 	/** Flat List of the nodes. Since the nodes are variable size, we store a pointer. */
 	UPROPERTY(VisibleAnywhere, Category = "Interchange | Node Container")

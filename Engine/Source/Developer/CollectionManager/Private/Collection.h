@@ -93,7 +93,7 @@ public:
 	bool TestDynamicQuery(const ITextFilterExpressionContext& InContext) const;
 
 	/** Get the status info for this collection */
-	FCollectionStatusInfo GetStatusInfo() const;
+	FCollectionStatusInfo GetStatusInfo(bool bIsReadOnly) const;
 
 	/** Does this collection contain unsaved changes? */
 	bool IsDirty() const;
@@ -148,6 +148,9 @@ private:
 	  * @return true if the header was valid and loaded properly
 	  */
 	bool LoadHeaderPairs(const TMap<FString,FString>& InHeaderPairs);
+
+	template <typename CharType>
+	bool ParseCollection(TStringView<CharType> FullFileContentsString, FText& OutError);
 
 	/** Merges the assets from the specified collection with this collection */
 	bool MergeWithCollection(const FCollection& Other);

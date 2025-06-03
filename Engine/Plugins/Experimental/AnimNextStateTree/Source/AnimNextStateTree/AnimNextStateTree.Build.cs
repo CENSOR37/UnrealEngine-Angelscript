@@ -12,7 +12,7 @@ namespace UnrealBuildTool.Rules
 					"AnimNextAnimGraph",
 					"RigVM"
 				});
-			
+
 			PublicDependencyModuleNames.AddRange(
 				new string[]
 				{
@@ -20,10 +20,24 @@ namespace UnrealBuildTool.Rules
 					"CoreUObject",
 					"StateTreeModule",
 					"Engine",
-					"Chooser",
-					"AnimNext", 
+					"AnimNext",
 				}
 			);
+
+			if (Target.bBuildEditor == true)
+			{
+				PrivateDependencyModuleNames.AddRange(
+					new string[]
+					{
+						"AnimNextAnimGraph",
+						"AnimNextAnimGraphUncookedOnly",
+						"AnimNextEditor",
+						"AnimNextUncookedOnly",
+						"RigVMDeveloper",
+						"StateTreeEditorModule",
+						"UnrealEd"
+					});
+			}
 		}
 	}
 }

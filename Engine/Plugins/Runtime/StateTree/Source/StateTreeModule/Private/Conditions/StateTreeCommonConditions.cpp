@@ -54,6 +54,13 @@ bool FStateTreeCompareIntCondition::TestCondition(FStateTreeExecutionContext& Co
 	const FInstanceDataType& InstanceData = Context.GetInstanceData(*this);
 
 	const bool bResult = UE::StateTree::Conditions::CompareNumbers<int32>(InstanceData.Left, InstanceData.Right, Operator);
+
+	SET_NODE_CUSTOM_TRACE_TEXT(Context, Override, TEXT("%s%s %s %s")
+		, *UE::StateTree::DescHelpers::GetInvertText(bInvert, EStateTreeNodeFormatting::Text).ToString()
+		, *LexToString(InstanceData.Left)
+		, *UE::StateTree::DescHelpers::GetOperatorText(Operator, EStateTreeNodeFormatting::Text).ToString()
+		, *LexToString(InstanceData.Right));
+
 	return bResult ^ bInvert;
 }
 
@@ -63,13 +70,13 @@ FText FStateTreeCompareIntCondition::GetDescription(const FGuid& ID, FStateTreeD
 	const FInstanceDataType* InstanceData = InstanceDataView.GetPtr<FInstanceDataType>();
 	check(InstanceData);
 
-	FText LeftValue = BindingLookup.GetBindingSourceDisplayName(FStateTreePropertyPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, Left)), Formatting);
+	FText LeftValue = BindingLookup.GetBindingSourceDisplayName(FPropertyBindingPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, Left)), Formatting);
 	if (LeftValue.IsEmpty())
 	{
 		LeftValue = FText::AsNumber(InstanceData->Left);
 	}
 
-	FText RightValue = BindingLookup.GetBindingSourceDisplayName(FStateTreePropertyPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, Right)), Formatting);
+	FText RightValue = BindingLookup.GetBindingSourceDisplayName(FPropertyBindingPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, Right)), Formatting);
 	if (RightValue.IsEmpty())
 	{
 		RightValue = FText::AsNumber(InstanceData->Right);
@@ -95,6 +102,13 @@ bool FStateTreeCompareFloatCondition::TestCondition(FStateTreeExecutionContext& 
 	const FInstanceDataType& InstanceData = Context.GetInstanceData(*this);
 
 	const bool bResult = UE::StateTree::Conditions::CompareNumbers<double>(InstanceData.Left, InstanceData.Right, Operator);
+
+	SET_NODE_CUSTOM_TRACE_TEXT(Context, Override, TEXT("%s%s %s %s")
+		, *UE::StateTree::DescHelpers::GetInvertText(bInvert, EStateTreeNodeFormatting::Text).ToString()
+		, *LexToString(InstanceData.Left)
+		, *UE::StateTree::DescHelpers::GetOperatorText(Operator, EStateTreeNodeFormatting::Text).ToString()
+		, *LexToString(InstanceData.Right));
+
 	return bResult ^ bInvert;
 }
 
@@ -108,13 +122,13 @@ FText FStateTreeCompareFloatCondition::GetDescription(const FGuid& ID, FStateTre
 	Options.MinimumFractionalDigits = 1;
 	Options.MaximumFractionalDigits = 3;
 
-	FText LeftValue = BindingLookup.GetBindingSourceDisplayName(FStateTreePropertyPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, Left)), Formatting);
+	FText LeftValue = BindingLookup.GetBindingSourceDisplayName(FPropertyBindingPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, Left)), Formatting);
 	if (LeftValue.IsEmpty())
 	{
 		LeftValue = FText::AsNumber(InstanceData->Left, &Options);
 	}
 
-	FText RightValue = BindingLookup.GetBindingSourceDisplayName(FStateTreePropertyPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, Right)), Formatting);
+	FText RightValue = BindingLookup.GetBindingSourceDisplayName(FPropertyBindingPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, Right)), Formatting);
 	if (RightValue.IsEmpty())
 	{
 		RightValue = FText::AsNumber(InstanceData->Right, &Options);
@@ -138,7 +152,12 @@ FText FStateTreeCompareFloatCondition::GetDescription(const FGuid& ID, FStateTre
 bool FStateTreeCompareBoolCondition::TestCondition(FStateTreeExecutionContext& Context) const
 {
 	const FInstanceDataType& InstanceData = Context.GetInstanceData(*this);
-	
+
+	SET_NODE_CUSTOM_TRACE_TEXT(Context, Override, TEXT("%s%s is %s")
+		, *UE::StateTree::DescHelpers::GetInvertText(bInvert, EStateTreeNodeFormatting::Text).ToString()
+		, *UE::StateTree::DescHelpers::GetBoolText(InstanceData.bLeft, EStateTreeNodeFormatting::Text).ToString()
+		, *UE::StateTree::DescHelpers::GetBoolText(InstanceData.bRight, EStateTreeNodeFormatting::Text).ToString());
+
 	return (InstanceData.bLeft == InstanceData.bRight) ^ bInvert;
 }
 
@@ -148,13 +167,13 @@ FText FStateTreeCompareBoolCondition::GetDescription(const FGuid& ID, FStateTree
 	const FInstanceDataType* InstanceData = InstanceDataView.GetPtr<FInstanceDataType>();
 	check(InstanceData);
 
-	FText LeftValue = BindingLookup.GetBindingSourceDisplayName(FStateTreePropertyPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, bLeft)), Formatting);
+	FText LeftValue = BindingLookup.GetBindingSourceDisplayName(FPropertyBindingPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, bLeft)), Formatting);
 	if (LeftValue.IsEmpty())
 	{
 		LeftValue = UE::StateTree::DescHelpers::GetBoolText(InstanceData->bLeft, Formatting);
 	}
 
-	FText RightValue = BindingLookup.GetBindingSourceDisplayName(FStateTreePropertyPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, bRight)), Formatting);
+	FText RightValue = BindingLookup.GetBindingSourceDisplayName(FPropertyBindingPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, bRight)), Formatting);
 	if (RightValue.IsEmpty())
 	{
 		RightValue = UE::StateTree::DescHelpers::GetBoolText(InstanceData->bRight, Formatting);
@@ -181,6 +200,11 @@ bool FStateTreeCompareEnumCondition::TestCondition(FStateTreeExecutionContext& C
 {
 	const FInstanceDataType& InstanceData = Context.GetInstanceData(*this);
 
+	SET_NODE_CUSTOM_TRACE_TEXT(Context, Override, TEXT("%s%s is %s")
+		, *UE::StateTree::DescHelpers::GetInvertText(bInvert, EStateTreeNodeFormatting::Text).ToString()
+		, *InstanceData.Left.Enum->GetNameStringByValue(InstanceData.Left.Value)
+		, *InstanceData.Right.Enum->GetNameStringByValue(InstanceData.Right.Value));
+
 	return (InstanceData.Left == InstanceData.Right) ^ bInvert;
 }
 
@@ -190,7 +214,7 @@ FText FStateTreeCompareEnumCondition::GetDescription(const FGuid& ID, FStateTree
 	const FInstanceDataType* InstanceData = InstanceDataView.GetPtr<FInstanceDataType>();
 	check(InstanceData);
 
-	FText LeftValue = BindingLookup.GetBindingSourceDisplayName(FStateTreePropertyPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, Left)), Formatting);
+	FText LeftValue = BindingLookup.GetBindingSourceDisplayName(FPropertyBindingPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, Left)), Formatting);
 	if (LeftValue.IsEmpty())
 	{
 		if (InstanceData->Left.Enum)
@@ -203,7 +227,7 @@ FText FStateTreeCompareEnumCondition::GetDescription(const FGuid& ID, FStateTree
 		}
 	}
 
-	FText RightValue = BindingLookup.GetBindingSourceDisplayName(FStateTreePropertyPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, Right)), Formatting);
+	FText RightValue = BindingLookup.GetBindingSourceDisplayName(FPropertyBindingPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, Right)), Formatting);
 	if (RightValue.IsEmpty())
 	{
 		if (InstanceData->Left.Enum)
@@ -228,7 +252,7 @@ FText FStateTreeCompareEnumCondition::GetDescription(const FGuid& ID, FStateTree
 		TEXT("Right"),RightValue);
 }
 
-void FStateTreeCompareEnumCondition::OnBindingChanged(const FGuid& ID, FStateTreeDataView InstanceData, const FStateTreePropertyPath& SourcePath, const FStateTreePropertyPath& TargetPath, const IStateTreeBindingLookup& BindingLookup)
+void FStateTreeCompareEnumCondition::OnBindingChanged(const FGuid& ID, FStateTreeDataView InstanceData, const FPropertyBindingPath& SourcePath, const FPropertyBindingPath& TargetPath, const IStateTreeBindingLookup& BindingLookup)
 {
 	if (!TargetPath.GetStructID().IsValid())
 	{
@@ -285,6 +309,15 @@ bool FStateTreeCompareDistanceCondition::TestCondition(FStateTreeExecutionContex
 	const FVector::FReal Left = FVector::DistSquared(InstanceData.Source, InstanceData.Target);
 	const FVector::FReal Right = FMath::Square(InstanceData.Distance);
 	const bool bResult = UE::StateTree::Conditions::CompareNumbers<FVector::FReal>(Left, Right, Operator);
+
+	SET_NODE_CUSTOM_TRACE_TEXT(Context, Override, TEXT("%sDistance %s %s %s (from [%s] to [%s])")
+		, *UE::StateTree::DescHelpers::GetInvertText(bInvert, EStateTreeNodeFormatting::Text).ToString()
+		, *LexToString(FMath::Sqrt(Left))
+		, *UE::StateTree::DescHelpers::GetOperatorText(Operator, EStateTreeNodeFormatting::Text).ToString()
+		, *LexToString(InstanceData.Distance)
+		, *InstanceData.Source.ToString()
+		, *InstanceData.Target.ToString());
+
 	return bResult ^ bInvert;
 }
 
@@ -298,19 +331,19 @@ FText FStateTreeCompareDistanceCondition::GetDescription(const FGuid& ID, FState
 	Options.MinimumFractionalDigits = 1;
 	Options.MaximumFractionalDigits = 3;
 
-	FText SourceValue = BindingLookup.GetBindingSourceDisplayName(FStateTreePropertyPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, Source)), Formatting);
+	FText SourceValue = BindingLookup.GetBindingSourceDisplayName(FPropertyBindingPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, Source)), Formatting);
 	if (SourceValue.IsEmpty())
 	{
 		SourceValue = InstanceData->Source.ToText();
 	}
 
-	FText TargetValue = BindingLookup.GetBindingSourceDisplayName(FStateTreePropertyPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, Target)), Formatting);
+	FText TargetValue = BindingLookup.GetBindingSourceDisplayName(FPropertyBindingPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, Target)), Formatting);
 	if (TargetValue.IsEmpty())
 	{
 		TargetValue = InstanceData->Target.ToText();
 	}
 
-	FText DistanceValue = BindingLookup.GetBindingSourceDisplayName(FStateTreePropertyPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, Distance)), Formatting);
+	FText DistanceValue = BindingLookup.GetBindingSourceDisplayName(FPropertyBindingPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, Distance)), Formatting);
 	if (DistanceValue.IsEmpty())
 	{
 		DistanceValue = FText::AsNumber(InstanceData->Distance, &Options);
@@ -339,8 +372,13 @@ FText FStateTreeCompareDistanceCondition::GetDescription(const FGuid& ID, FState
 bool FStateTreeRandomCondition::TestCondition(FStateTreeExecutionContext& Context) const
 {
 	const FInstanceDataType& InstanceData = Context.GetInstanceData(*this);
+	const float RandomValue = FMath::FRandRange(0.0f, 1.0f);
 
-	return FMath::FRandRange(0.0f, 1.0f) < InstanceData.Threshold;
+	SET_NODE_CUSTOM_TRACE_TEXT(Context, Override, TEXT("Random value %f < %s")
+		, RandomValue
+		, *LexToString(InstanceData.Threshold));
+
+	return RandomValue < InstanceData.Threshold;
 }
 
 #if WITH_EDITOR
@@ -353,7 +391,7 @@ FText FStateTreeRandomCondition::GetDescription(const FGuid& ID, FStateTreeDataV
 	Options.MinimumFractionalDigits = 1;
 	Options.MaximumFractionalDigits = 3;
 
-	FText ThresholdValue = BindingLookup.GetBindingSourceDisplayName(FStateTreePropertyPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, Threshold)), Formatting);
+	FText ThresholdValue = BindingLookup.GetBindingSourceDisplayName(FPropertyBindingPath(ID, GET_MEMBER_NAME_CHECKED(FInstanceDataType, Threshold)), Formatting);
 	if (ThresholdValue.IsEmpty())
 	{
 		ThresholdValue = FText::AsNumber(InstanceData->Threshold, &Options);

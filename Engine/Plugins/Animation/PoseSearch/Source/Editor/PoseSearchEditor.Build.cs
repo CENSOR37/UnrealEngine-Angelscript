@@ -22,6 +22,7 @@ public class PoseSearchEditor : ModuleRules
 				"CoreUObject",
 				"Engine",
 				"PoseSearch",
+				"Chooser",
 				
 				// Trace-related dependencies
 				"TraceLog",
@@ -36,7 +37,8 @@ public class PoseSearchEditor : ModuleRules
 				"SlateCore",
 				"RewindDebuggerInterface",
 				"UnrealEd",
-				"InputCore"
+				"InputCore",
+				"ChooserEditor"
 			}
 		);
 

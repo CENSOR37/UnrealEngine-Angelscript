@@ -73,7 +73,7 @@ namespace EQuitPreference
 
 /** States a property value queried by IsEditorPropertyOverridden can be in */
 UENUM()
-enum class EEditorPropertyValueState
+enum class EEditorPropertyValueState : uint8
 {
 	/** This property is in a default state */
 	Default,
@@ -110,13 +110,22 @@ class UKismetSystemLibrary : public UBlueprintFunctionLibrary
 		StackTraceImpl(Stack);
 	}
 
+	/**
+	 * Raises an error in the form of a Blueprint exception.
+	 * Logs the error to the Output and Message Log with information pertaining to where the error was raised.
+	 *
+	 * @param ErrorMessage		The error message to display
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Utilities|Debugging", meta=(Keywords = "raise error", DevelopmentOnly))
+	static void RaiseScriptError(const FString& ErrorMessage = FString(TEXT("An error occurred")));
+
 	// Return true if the object is usable : non-null and not pending kill
 	UFUNCTION(BlueprintPure, Category = "Utilities")
-	static ENGINE_API bool IsValid(const UObject* Object);
+	static bool IsValid(const UObject* Object);
 
 	// Return true if the class is usable : non-null and not pending kill
 	UFUNCTION(BlueprintPure, Category = "Utilities")
-	static ENGINE_API bool IsValidClass(UClass* Class);
+	static bool IsValidClass(UClass* Class);
 
 	// Returns the actual object name.
 	UFUNCTION(BlueprintPure, Category = "Utilities")
@@ -164,6 +173,28 @@ class UKismetSystemLibrary : public UBlueprintFunctionLibrary
 	// Returns the outer object of an object.
 	UFUNCTION(BlueprintPure, Category = "Utilities")
 	static ENGINE_API UObject* GetOuterObject(const UObject* Object);
+
+#if WITH_EDITOR
+	/** Returns true if the object is cooked */
+	UFUNCTION(BlueprintPure, Category = "Utilities")
+	static ENGINE_API bool IsObjectCooked(const UObject* Object);
+
+	/** Returns true if the object has its editor-only data */
+	UFUNCTION(BlueprintPure, Category = "Utilities")
+	static ENGINE_API bool ObjectHasEditorOnlyData(const UObject* Object);
+
+	/**
+	 * Duplicate an object to a new instance
+	 *
+	 * @param SourceObject	The object being duplicated
+	 * @param Outer			The outer to use for the new instance
+	 * @param Name			The optional name of the new instance
+	 *
+	 * @return The duplicated object or null if it failed for some reason
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Utilities")
+	static ENGINE_API UObject* DuplicateObject(const UObject* SourceObject, UObject* Outer, const FName Name = NAME_None);
+#endif	// WITH_EDITOR
 
 	// Engine build number, for displaying to end users.
 	UFUNCTION(BlueprintPure, Category="Development", meta=(BlueprintThreadSafe))
@@ -424,7 +455,7 @@ class UKismetSystemLibrary : public UBlueprintFunctionLibrary
 	 * @return	The literal integer
 	 */
 	UFUNCTION(BlueprintPure, Category="Math|Integer", meta=(BlueprintThreadSafe))
-	static ENGINE_API int32 MakeLiteralInt(int32 Value);
+	static int32 MakeLiteralInt(int32 Value);
 
 	/**
 	 * Creates a literal 64-bit integer
@@ -432,7 +463,7 @@ class UKismetSystemLibrary : public UBlueprintFunctionLibrary
 	 * @return	The literal 64-bit integer
 	 */
 	UFUNCTION(BlueprintPure, Category = "Math|Integer", meta = (BlueprintThreadSafe))
-	static ENGINE_API int64 MakeLiteralInt64(int64 Value);
+	static int64 MakeLiteralInt64(int64 Value);
 
 	/**
 	 * Creates a literal float
@@ -440,7 +471,7 @@ class UKismetSystemLibrary : public UBlueprintFunctionLibrary
 	 * @return	The literal float
 	 */
 	UE_DEPRECATED(5.1, "This method has been deprecated and will be removed.")
-	static ENGINE_API float MakeLiteralFloat(float Value);
+	static float MakeLiteralFloat(float Value);
 
 	/**
 	 * Creates a literal float (double-precision)
@@ -448,7 +479,7 @@ class UKismetSystemLibrary : public UBlueprintFunctionLibrary
 	 * @return	The literal float (double-precision)
 	 */
 	UFUNCTION(BlueprintPure, Category = "Math|Float", meta = (BlueprintThreadSafe, DisplayName = "Make Literal Float"))
-	static ENGINE_API double MakeLiteralDouble(double Value);
+	static double MakeLiteralDouble(double Value);
 
 	/**
 	 * Creates a literal bool
@@ -456,7 +487,7 @@ class UKismetSystemLibrary : public UBlueprintFunctionLibrary
 	 * @return	The literal bool
 	 */
 	UFUNCTION(BlueprintPure, Category="Math|Boolean", meta=(BlueprintThreadSafe))
-	static ENGINE_API bool MakeLiteralBool(bool Value);
+	static bool MakeLiteralBool(bool Value);
 
 	/**
 	 * Creates a literal name
@@ -464,7 +495,7 @@ class UKismetSystemLibrary : public UBlueprintFunctionLibrary
 	 * @return	The literal name
 	 */
 	UFUNCTION(BlueprintPure, Category="Utilities|Name", meta=(BlueprintThreadSafe))
-	static ENGINE_API FName MakeLiteralName(FName Value);
+	static FName MakeLiteralName(FName Value);
 
 	/**
 	 * Creates a literal byte
@@ -472,7 +503,7 @@ class UKismetSystemLibrary : public UBlueprintFunctionLibrary
 	 * @return	The literal byte
 	 */
 	UFUNCTION(BlueprintPure, Category="Math|Byte", meta=(BlueprintThreadSafe))
-	static ENGINE_API uint8 MakeLiteralByte(uint8 Value);
+	static uint8 MakeLiteralByte(uint8 Value);
 
 	/**
 	 * Creates a literal string
@@ -480,7 +511,7 @@ class UKismetSystemLibrary : public UBlueprintFunctionLibrary
 	 * @return	The literal string
 	 */
 	UFUNCTION(BlueprintPure, Category="Utilities|String", meta=(BlueprintThreadSafe))
-	static ENGINE_API FString MakeLiteralString(FString Value);
+	static FString MakeLiteralString(FString Value);
 
 	/**
 	 * Creates a literal FText
@@ -488,7 +519,7 @@ class UKismetSystemLibrary : public UBlueprintFunctionLibrary
 	 * @return	The literal FText
 	 */
 	UFUNCTION(BlueprintPure, Category="Utilities|Text", meta=(BlueprintThreadSafe))
-	static ENGINE_API FText MakeLiteralText(FText Value);
+	static FText MakeLiteralText(FText Value);
 
 	/**
 	 * Prints a string to the log
@@ -1063,6 +1094,21 @@ class UKismetSystemLibrary : public UBlueprintFunctionLibrary
 	static ENGINE_API bool BoxOverlapActors(const UObject* WorldContextObject, const FVector BoxPos, FVector BoxExtent, const TArray<TEnumAsByte<EObjectTypeQuery> > & ObjectTypes, UClass* ActorClassFilter, const TArray<AActor*>& ActorsToIgnore, TArray<class AActor*>& OutActors);
 
 	/**
+	 * Returns an array of actors that overlap the given axis-aligned box.
+	 * @param WorldContext	World context
+	 * @param BoxPos		Center of box.
+	 * @param BoxExtent		Extents of box.
+	 * @param Orientation	Orientation of the box.
+	 * @param Filter		Option to restrict results to only static or only dynamic.  For efficiency.
+	 * @param ClassFilter	If set, will only return results of this class or subclasses of it.
+	 * @param ActorsToIgnore		Ignore these actors in the list
+	 * @param OutActors		Returned array of actors. Unsorted.
+	 * @return				true if there was an overlap that passed the filters, false otherwise.
+	 */
+	UFUNCTION(BlueprintCallable, Category="Collision", meta=(WorldContext="WorldContextObject", AutoCreateRefTerm="ActorsToIgnore", DisplayName="Box Overlap Actors With Orientation"))
+	static ENGINE_API bool BoxOverlapActorsWithOrientation(const UObject* WorldContextObject, const FVector BoxPos, FVector BoxExtent, FRotator Orientation, const TArray<TEnumAsByte<EObjectTypeQuery> > & ObjectTypes, UClass* ActorClassFilter, const TArray<AActor*>& ActorsToIgnore, TArray<class AActor*>& OutActors);
+
+	/**
 	 * Returns an array of components that overlap the given axis-aligned box.
 	 * @param WorldContext	World context
 	 * @param BoxPos		Center of box.
@@ -1075,6 +1121,21 @@ class UKismetSystemLibrary : public UBlueprintFunctionLibrary
 	 */
 	UFUNCTION(BlueprintCallable, Category="Collision", meta=(WorldContext="WorldContextObject", AutoCreateRefTerm="ActorsToIgnore", DisplayName="Box Overlap Components"))
 	static ENGINE_API bool BoxOverlapComponents(const UObject* WorldContextObject, const FVector BoxPos, FVector Extent, const TArray<TEnumAsByte<EObjectTypeQuery> > & ObjectTypes, UClass* ComponentClassFilter, const TArray<AActor*>& ActorsToIgnore, TArray<class UPrimitiveComponent*>& OutComponents);
+
+	/**
+	 * Returns an array of components that overlap the given box.
+	 * @param WorldContext	World context
+	 * @param BoxPos		Center of box.
+	 * @param Extent		Extents of box.
+	 * @param Orientation	Orientation of the box.
+	 * @param Filter		Option to restrict results to only static or only dynamic.  For efficiency.
+	 * @param ClassFilter	If set, will only return results of this class or subclasses of it.
+	 * @param ActorsToIgnore		Ignore these actors in the list
+	 * @param OutActors		Returned array of actors. Unsorted.
+	 * @return				true if there was an overlap that passed the filters, false otherwise.
+	 */
+	UFUNCTION(BlueprintCallable, Category="Collision", meta=(WorldContext="WorldContextObject", AutoCreateRefTerm="ActorsToIgnore", DisplayName="Box Overlap Components With Orientation"))
+	static ENGINE_API bool BoxOverlapComponentsWithOrientation(const UObject* WorldContextObject, const FVector BoxPos, FVector Extent, FRotator Orientation, const TArray<TEnumAsByte<EObjectTypeQuery> > & ObjectTypes, UClass* ComponentClassFilter, const TArray<AActor*>& ActorsToIgnore, TArray<class UPrimitiveComponent*>& OutComponents);
 
 
 	/**
@@ -1093,6 +1154,22 @@ class UKismetSystemLibrary : public UBlueprintFunctionLibrary
 	static ENGINE_API bool CapsuleOverlapActors(const UObject* WorldContextObject, const FVector CapsulePos, float Radius, float HalfHeight, const TArray<TEnumAsByte<EObjectTypeQuery> > & ObjectTypes, UClass* ActorClassFilter, const TArray<AActor*>& ActorsToIgnore, TArray<class AActor*>& OutActors);
 
 	/**
+	 * Returns an array of actors that overlap the given capsule.
+	 * @param WorldContext	World context
+	 * @param CapsulePos	Center of the capsule.
+	 * @param Radius		Radius of capsule hemispheres and radius of center cylinder portion.
+	 * @param HalfHeight	Half-height of the capsule (from center of capsule to tip of hemisphere.
+	 * @param Orientation	Orientation of the box.
+	 * @param Filter		Option to restrict results to only static or only dynamic.  For efficiency.
+	 * @param ClassFilter	If set, will only return results of this class or subclasses of it.
+	 * @param ActorsToIgnore		Ignore these actors in the list
+	 * @param OutActors		Returned array of actors. Unsorted.
+	 * @return				true if there was an overlap that passed the filters, false otherwise.
+	 */
+	UFUNCTION(BlueprintCallable, Category="Collision", meta=(WorldContext="WorldContextObject", AutoCreateRefTerm="ActorsToIgnore", DisplayName="Capsule Overlap Actors With Orientation"))
+	static ENGINE_API bool CapsuleOverlapActorsWithOrientation(const UObject* WorldContextObject, const FVector CapsulePos, float Radius, float HalfHeight, FRotator Orientation, const TArray<TEnumAsByte<EObjectTypeQuery> > & ObjectTypes, UClass* ActorClassFilter, const TArray<AActor*>& ActorsToIgnore, TArray<class AActor*>& OutActors);
+
+	/**
 	 * Returns an array of components that overlap the given capsule.
 	 * @param WorldContext	World context
 	 * @param CapsulePos	Center of the capsule.
@@ -1107,6 +1184,21 @@ class UKismetSystemLibrary : public UBlueprintFunctionLibrary
 	UFUNCTION(BlueprintCallable, Category="Collision", meta=(WorldContext="WorldContextObject", AutoCreateRefTerm="ActorsToIgnore", DisplayName="Capsule Overlap Components") )
 	static ENGINE_API bool CapsuleOverlapComponents(const UObject* WorldContextObject, const FVector CapsulePos, float Radius, float HalfHeight, const TArray<TEnumAsByte<EObjectTypeQuery> > & ObjectTypes, UClass* ComponentClassFilter, const TArray<AActor*>& ActorsToIgnore, TArray<class UPrimitiveComponent*>& OutComponents);
 
+	/**
+	 * Returns an array of components that overlap the given capsule.
+	 * @param WorldContext	World context
+	 * @param CapsulePos	Center of the capsule.
+	 * @param Radius		Radius of capsule hemispheres and radius of center cylinder portion.
+	 * @param HalfHeight	Half-height of the capsule (from center of capsule to tip of hemisphere.
+	 * @param Orientation	Orientation of the box.
+	 * @param Filter		Option to restrict results to only static or only dynamic.  For efficiency.
+	 * @param ClassFilter	If set, will only return results of this class or subclasses of it.
+	 * @param ActorsToIgnore		Ignore these actors in the list
+	 * @param OutActors		Returned array of actors. Unsorted.
+	 * @return				true if there was an overlap that passed the filters, false otherwise.
+	 */
+	UFUNCTION(BlueprintCallable, Category="Collision", meta=(WorldContext="WorldContextObject", AutoCreateRefTerm="ActorsToIgnore", DisplayName="Capsule Overlap Components With Orientation") )
+	static ENGINE_API bool CapsuleOverlapComponentsWithOrientation(const UObject* WorldContextObject, const FVector CapsulePos, float Radius, float HalfHeight, FRotator Orientation, const TArray<TEnumAsByte<EObjectTypeQuery> > & ObjectTypes, UClass* ComponentClassFilter, const TArray<AActor*>& ActorsToIgnore, TArray<class UPrimitiveComponent*>& OutComponents);
 
 	/**
 	 * Returns an array of actors that overlap the given component.

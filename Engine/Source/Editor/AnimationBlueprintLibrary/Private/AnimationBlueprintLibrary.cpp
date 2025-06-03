@@ -221,7 +221,7 @@ FTransform UAnimationBlueprintLibrary::ExtractRootTrackTransform(const UAnimSequ
 		return FTransform::Identity;
 	}
 	
-	return AnimationSequenceBase->ExtractRootTrackTransform(Time, nullptr);
+	return AnimationSequenceBase->ExtractRootTrackTransform(FAnimExtractContext(static_cast<double>(Time)), nullptr);
 }
 
 const FRawAnimSequenceTrack& UAnimationBlueprintLibrary::GetRawAnimationTrackByName(const UAnimSequenceBase* AnimationSequenceBase, const FName TrackName)
@@ -522,7 +522,7 @@ void UAnimationBlueprintLibrary::AddAnimationSyncMarker(UAnimSequence* Animation
 
 			if (!bIsValidTime)
 			{
-				UE_LOG(LogAnimationBlueprintLibrary, Warning, TEXT("%f is side of Animation Sequence %s range"), Time, *AnimationSequence->GetName());
+				UE_LOG(LogAnimationBlueprintLibrary, Warning, TEXT("%f is outside of Animation Sequence %s range"), Time, *AnimationSequence->GetName());
 			}
 		}
 	}
@@ -696,7 +696,7 @@ UAnimNotify* UAnimationBlueprintLibrary::AddAnimationNotifyEvent(UAnimSequenceBa
 
 			if (!bIsValidTime)
 			{
-				UE_LOG(LogAnimationBlueprintLibrary, Warning, TEXT("%f is side of Animation Sequence %s range"), StartTime, *AnimationSequenceBase->GetName());
+				UE_LOG(LogAnimationBlueprintLibrary, Warning, TEXT("%f is outside of Animation Sequence %s range"), StartTime, *AnimationSequenceBase->GetName());
 			}
 		}
 	}
@@ -757,7 +757,7 @@ UAnimNotifyState* UAnimationBlueprintLibrary::AddAnimationNotifyStateEvent(UAnim
 
 			if (!bIsValidTime)
 			{
-				UE_LOG(LogAnimationBlueprintLibrary, Warning, TEXT("%f is side of Animation Sequence %s range"), StartTime, *AnimationSequenceBase->GetName());
+				UE_LOG(LogAnimationBlueprintLibrary, Warning, TEXT("%f is outside of Animation Sequence %s range"), StartTime, *AnimationSequenceBase->GetName());
 			}
 		}
 	}
@@ -813,7 +813,7 @@ void UAnimationBlueprintLibrary::AddAnimationNotifyEventObject(UAnimSequenceBase
 
 			if (!bIsValidTime)
 			{
-				UE_LOG(LogAnimationBlueprintLibrary, Warning, TEXT("%f is side of Animation Sequence %s range"), StartTime, *AnimationSequenceBase->GetName());
+				UE_LOG(LogAnimationBlueprintLibrary, Warning, TEXT("%f is outside of Animation Sequence %s range"), StartTime, *AnimationSequenceBase->GetName());
 			}
 		}
 	}
@@ -869,7 +869,7 @@ void UAnimationBlueprintLibrary::AddAnimationNotifyStateEventObject(UAnimSequenc
 
 			if (!bIsValidTime)
 			{
-				UE_LOG(LogAnimationBlueprintLibrary, Warning, TEXT("%f is side of Animation Sequence %s range"), StartTime, *AnimationSequenceBase->GetName());
+				UE_LOG(LogAnimationBlueprintLibrary, Warning, TEXT("%f is outside of Animation Sequence %s range"), StartTime, *AnimationSequenceBase->GetName());
 			}
 		}
 	}
@@ -2437,6 +2437,87 @@ void UAnimationBlueprintLibrary::RemoveBoneAnimation(UAnimSequence* AnimationSeq
 		{
 			// print warning with track index
 			UE_LOG(LogAnimationBlueprintLibrary, Warning, TEXT("Invalid Bone Name for the animation."));
+		}
+	}
+}
+
+
+void UAnimationBlueprintLibrary::RemoveBoneSelectiveAnimation(UAnimSequence* AnimationSequence, FName BoneName, TArray<FName> ChildrenExcluded, bool bIncludeChildren /*= true*/, bool bExcludeRecursively /*= false*/, bool bFinalize /*= true*/)
+{
+	if (AnimationSequence)
+	{
+		TArray<FName> TrackNames;
+		AnimationSequence->GetDataModel()->GetBoneTrackNames(TrackNames);
+		
+		if (TrackNames.Contains(BoneName))
+		{
+			TArray<FName> TracksToRemove;
+			TracksToRemove.Add(BoneName);
+
+
+			// remove all children if required
+			if (bIncludeChildren)
+			{
+				USkeleton* Skeleton = AnimationSequence->GetSkeleton();
+				if (Skeleton)
+				{
+					const FReferenceSkeleton& RefSkeleton = Skeleton->GetReferenceSkeleton();
+					const int32 ParentBoneIndex = RefSkeleton.FindBoneIndex(BoneName);
+			
+					TArray<FName> ChildrenExcludedDescendents;
+					
+					if (bExcludeRecursively)
+					{
+						// create full list of child exclude with descendent search
+						for (const FName& ChildExcludedTrackName : ChildrenExcluded)
+						{
+							const int32 ChildExcludedIndex = RefSkeleton.FindBoneIndex(ChildExcludedTrackName);
+							if (RefSkeleton.IsValidIndex(ChildExcludedIndex))
+							{
+								for (const FName& ChildCandidateTrackName : TrackNames)
+								{
+									const int32 ChildCandidateTrackIndex = RefSkeleton.FindBoneIndex(ChildCandidateTrackName);
+									if (RefSkeleton.BoneIsChildOf(ChildCandidateTrackIndex, ChildExcludedIndex))
+									{
+										ChildrenExcludedDescendents.Add(ChildCandidateTrackName);
+									}
+								}
+							}
+							else
+							{
+								// print info with track index
+								UE_LOG(LogAnimationBlueprintLibrary, Display, TEXT("Invalid Child Exclusion Bone:"));
+							}
+						} 
+					}
+					
+					// slow
+					for (const FName& TrackName : TrackNames)
+					{
+						if (TrackName != BoneName && !ChildrenExcluded.Contains(TrackName) && !ChildrenExcludedDescendents.Contains(TrackName))
+						{
+							const int32 ChildBoneIndex = RefSkeleton.FindBoneIndex(TrackName);
+							if (RefSkeleton.BoneIsChildOf(ChildBoneIndex, ParentBoneIndex))
+							{
+								TracksToRemove.Add(TrackName);
+							}
+						}
+					}
+				}
+			}
+
+			IAnimationDataController& Controller = AnimationSequence->GetController();
+
+			IAnimationDataController::FScopedBracket ScopedBracket(Controller, LOCTEXT("RemoveBoneAnimation_Bracket", "Removing Bone Animation Track"));
+			for (const FName& TrackName : TracksToRemove)
+			{
+				Controller.RemoveBoneTrack(TrackName);
+			}
+		}
+		else
+		{
+			// print info with track index
+			UE_LOG(LogAnimationBlueprintLibrary, Display, TEXT("Invalid Bone Name for the animation."));
 		}
 	}
 }

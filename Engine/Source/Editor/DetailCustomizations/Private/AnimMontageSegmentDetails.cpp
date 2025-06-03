@@ -373,7 +373,7 @@ void FAnimMontageSegmentDetails::CustomizeDetails( IDetailLayoutBuilder& DetailB
 							{									
 								if(const IAnimationDataModel* DataModel = AnimSegment->GetAnimReference()->GetDataModel())
 								{
-									const float NewPlayLength = DataModel->GetPlayLength();
+									const float NewPlayLength = static_cast<float>(DataModel->GetPlayLength());
 									PlayLengthHandle->SetValue(NewPlayLength);
 								}
 							}
@@ -397,7 +397,7 @@ void FAnimMontageSegmentDetails::CustomizeDetails( IDetailLayoutBuilder& DetailB
 							{
 								if(const IAnimationDataModel* DataModel = AnimSegment->GetAnimReference()->GetDataModel())
 								{
-									const float NewPlayLength = DataModel->GetPlayLength();
+									const float NewPlayLength = static_cast<float>(DataModel->GetPlayLength());
 									AnimEndTimeProperty->SetValue(NewPlayLength);
 								}
 							}
@@ -695,7 +695,7 @@ void SAnimationSegmentViewport::Tick( const FGeometry& AllottedGeometry, const d
 		const float End = EndTimeAttribute.Get().Get(0.f);
 		const float PlayRate = PlayRateAttribute.Get().Get(0.f);
 
-		if (Component->PreviewInstance->GetCurrentTime() > End || Component->PreviewInstance->GetCurrentTime() < Start)
+		if (Component->PreviewInstance && (Component->PreviewInstance->GetCurrentTime() > End || Component->PreviewInstance->GetCurrentTime() < Start))
 		{
 			const float NewStart = PlayRate > 0.f ? Start : End;
 			Component->PreviewInstance->SetPosition(NewStart, false);
@@ -745,7 +745,7 @@ float SAnimationSegmentViewport::GetViewMinInput() const
 		}
 		else if (PreviewComponent->GetAnimInstance() != NULL)
 		{
-			return FMath::Max<float>((float)(PreviewComponent->GetAnimInstance()->LifeTimer - 30.0), 0.0f);
+			return FMath::Max(static_cast<float>(PreviewComponent->GetAnimInstance()->LifeTimer - 30.0), 0.0f);
 		}
 	}
 
@@ -762,7 +762,7 @@ float SAnimationSegmentViewport::GetViewMaxInput() const
 		}
 		else if (PreviewComponent->GetAnimInstance() != NULL)
 		{
-			return PreviewComponent->GetAnimInstance()->LifeTimer;
+			return static_cast<float>(PreviewComponent->GetAnimInstance()->LifeTimer);
 		}
 	}
 

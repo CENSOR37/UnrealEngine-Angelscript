@@ -27,7 +27,7 @@ class UNiagaraDataInterface;
 class FNiagaraCompileRequestDataBase;
 class FNiagaraCompileRequestDuplicateDataBase;
 class UNiagaraConvertInPlaceUtilityBase;
-class UNiagaraHierarchyRoot;
+class UHierarchyRoot;
 
 #define NIAGARA_INVALID_MEMORY (0xBA)
 
@@ -247,15 +247,19 @@ public:
 	UPROPERTY()
 	FGuid CompilerVersionID;
 
-	/** The type of script this was used for.*/
+	/** Do we require interpolated spawning */
 	UPROPERTY()
-	ENiagaraScriptUsage ScriptUsageType;
+	ENiagaraInterpolatedSpawnMode InterpolatedSpawnMode;
 
+#if WITH_EDITORONLY_DATA
 	/** The instance id of this script usage type.*/
 	UPROPERTY()
 	FGuid ScriptUsageTypeID;
-
-#if WITH_EDITORONLY_DATA
+	
+	/** The type of script this was used for.*/
+	UPROPERTY()
+	ENiagaraScriptUsage ScriptUsageType;
+	
 	/** Configuration options*/
 	UPROPERTY()
 	TArray<FString> AdditionalDefines;
@@ -264,30 +268,20 @@ public:
 	TArray<FNiagaraVariableBase> AdditionalVariables;
 
 	NIAGARA_API TArray<FString> GetAdditionalVariableStrings() const;
-#endif
-
-	/** Whether or not we need to bake Rapid Iteration params. True to keep params, false to bake.*/
-	UPROPERTY()
-	uint32 bUsesRapidIterationParams : 1;
 
 	/** Whether or not we allow debug switches to be used. */
 	UPROPERTY()
 	uint32 bDisableDebugSwitches : 1;
-
-	/** Do we require interpolated spawning */
-	UPROPERTY()
-	uint32 bInterpolatedSpawn : 1;
-
+	
 	/** Do we require persistent IDs */
 	UPROPERTY()
 	uint32 bRequiresPersistentIDs : 1;
 
-	/**
-	* The GUID of the subgraph this shader primarily represents.
-	*/
+	/** Whether or not we need to bake Rapid Iteration params. True to keep params, false to bake.*/
 	UPROPERTY()
-	FGuid BaseScriptID_DEPRECATED;
-
+	uint32 bUsesRapidIterationParams : 1;
+#endif
+	
 	/**
 	* The hash of the subgraph this shader primarily represents.
 	*/
@@ -298,20 +292,21 @@ public:
 	/** Compile hashes of any top level scripts the script was dependent on that might trigger a recompile if they change. */
 	UPROPERTY()
 	TArray<FNiagaraCompileHash> ReferencedCompileHashes;
-#endif
-
+	
 	/** The version of the script that was compiled. If empty then just the latest version. */
 	UPROPERTY()
 	FGuid ScriptVersionID;
+#endif
 
 	FNiagaraVMExecutableDataId()
 		: CompilerVersionID()
+		, InterpolatedSpawnMode(ENiagaraInterpolatedSpawnMode::NoInterpolation)
+#if WITH_EDITORONLY_DATA
 		, ScriptUsageType(ENiagaraScriptUsage::Function)
-		, bUsesRapidIterationParams(true)
 		, bDisableDebugSwitches(false)
-		, bInterpolatedSpawn(false)
 		, bRequiresPersistentIDs(false)
-		, BaseScriptID_DEPRECATED(0, 0, 0, 0)
+		, bUsesRapidIterationParams(true)
+#endif
 	{ }
 
 
@@ -332,7 +327,6 @@ public:
 	}
 
 	NIAGARA_API bool HasInterpolatedParameters() const;
-	NIAGARA_API bool RequiresPersistentIDs() const;
 #if 0
 	/** Hashes the script-specific part of this shader map Id. */
 	NIAGARA_API void GetScriptHash(FSHAHash& OutHash) const;
@@ -601,22 +595,6 @@ public:
 #endif
 
 	NIAGARA_API bool HasByteCode() const;
-
-#if VECTORVM_SUPPORTS_EXPERIMENTAL
-	NIAGARA_API bool SupportsExperimentalVM() const;
-	NIAGARA_API FVectorVMOptimizeContext BuildExperimentalContext() const;
-#endif //VECTORVM_SUPPORTS_EXPERIMENTAL
-
-	NIAGARA_API void PostSerialize(const FArchive& Ar);
-};
-
-template<>
-struct TStructOpsTypeTraits<FNiagaraVMExecutableData> : public TStructOpsTypeTraitsBase2<FNiagaraVMExecutableData>
-{
-	enum
-	{
-		WithPostSerialize = true,
-	};
 };
 
 struct FNiagaraGraphCachedDataBase
@@ -816,7 +794,7 @@ public:
 	TArray<FParameterDefinitionsSubscription> ParameterDefinitionsSubscriptions;
 	NIAGARA_API TArray<ENiagaraScriptUsage> GetSupportedUsageContexts() const;
 	
-	NIAGARA_API class UNiagaraScriptSourceBase* GetSource() { return Source; }
+	class UNiagaraScriptSourceBase* GetSource() { return Source; }
 
 	UPROPERTY()
 	TArray<FNiagaraStackSection> InputSections_DEPRECATED;
@@ -1233,12 +1211,12 @@ public:
 				}
 				else if (const int32* Offset = RapidIterationParameters.FindParameterOffset(FNiagaraVariableBase(Tag.Variable.GetType(), *Tag.StringValue)))
 				{
-					return TOptional<T>(*(T*)RapidIterationParameters.GetParameterData(*Offset));
+					return TOptional<T>(*(T*)RapidIterationParameters.GetParameterData(*Offset, Tag.Variable.GetType()));
 				}
 				else if (FallbackParameterStore)
 				{
 					if (const int32* OffsetAlternate = FallbackParameterStore->FindParameterOffset(FNiagaraVariableBase(Tag.Variable.GetType(), *Tag.StringValue)))
-						return TOptional<T>(*(T*)FallbackParameterStore->GetParameterData(*OffsetAlternate));
+						return TOptional<T>(*(T*)FallbackParameterStore->GetParameterData(*OffsetAlternate, Tag.Variable.GetType()));
 				}
 			}
 		}
@@ -1513,7 +1491,25 @@ private:
 	private :
 
 #if WITH_EDITORONLY_DATA
-		void ComputeVMCompilationId_EmitterShared(FNiagaraVMExecutableDataId& Id, const FVersionedNiagaraEmitter& Emitter, ENiagaraRendererSourceDataMode InSourceMode) const;
+	void ComputeVMCompilationId_EmitterShared(FNiagaraVMExecutableDataId& Id, const FVersionedNiagaraEmitter& Emitter, ENiagaraRendererSourceDataMode InSourceMode) const;
+
+	// These data interfaces are populated via InvalidateAndEmptyDefaultDataInterfaces().  This helps avoid naming conflicts of the DataInterfaces stored within
+	// CachedDefaultDataInterfaces.  When we are updating the compiled data we end up creating new DataInterfaces but we want to ensure that they are deterministically
+	// named, and simply having the original DI become unreferenced leaves us in a state where a non-deterministic GC during the cook process could free the DI, but
+	// is not guaranteed.  We resolve this by renaming our invalidated DI, thus creating room for the newly created DI to be named properly.  The last caveat is that
+	// we have to be careful about when we rename the DI as the package containing the DI may get reloaded, which would recreate the DI (with the original name) leaving
+	// us, once again, in a state where the named slot is taken.
+	UPROPERTY(Transient, DuplicateTransient)
+	TArray<TObjectPtr<UNiagaraDataInterface>> DataInterfacesPendingInvalidation;
+
+	enum EDataInterfaceInvalidationMode
+	{
+		QueueInvaliation,	// data interfaces will be queued up to invalidate in the future
+		ProcessInvaliation, // immediately invalidates any new or previously queued data interfaces
+	};
+
+	// Empties CachedDefaultDataInterfaces and moves the referenced DI to DataInterfacesPendingInvalidation.
+	void InvalidateAndEmptyDefaultDataInterfaces(int32 SlackCount, EDataInterfaceInvalidationMode InvalidationMode);
 #endif
 };
 

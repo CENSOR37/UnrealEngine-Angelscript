@@ -189,8 +189,8 @@ static bool DoesTypeNotMatchProperty(UEdGraphPin* SourcePin, const FEdGraphPinTy
 			ObjectType->HasAnyFlags(RF_Transient) &&
 			ObjectType->HasAnyClassFlags(CLASS_NewerVersionExists) &&
 			!ObjectType->IsRooted() && 
-			ObjectType->ClassDefaultObject &&
-			!ObjectType->ClassDefaultObject->IsRooted())
+			ObjectType->GetDefaultObject(false) &&
+			!ObjectType->GetDefaultObject(false)->IsRooted())
 		{
 			MessageLog.Error(*LOCTEXT("InvalidClassForPin_Error", "Class for pin @@ is invalid! It has likely been deleted.").ToString(), SourcePin);
 		}
@@ -506,13 +506,13 @@ void FKismetCompilerUtilities::ConsignToOblivion(UClass* OldClass, bool bForceNo
 		// Use the Kismet class reinstancer to ensure that the CDO and any existing instances of this class are cleaned up!
 		TSharedPtr<FBlueprintCompileReinstancer> CTOResinstancer = FBlueprintCompileReinstancer::Create(OldClass);
 
-		UPackage* OwnerOutermost = OldClass->GetOutermost();
-		if( OldClass->ClassDefaultObject )
+		UPackage* OwnerPackage = OldClass->GetPackage();
+		if (UObject* OldClassDefaultObject = OldClass->GetDefaultObject(false))
 		{
 			// rename to a temp name, move into transient package
-			OldClass->ClassDefaultObject->ClearFlags(RF_Public);
-			OldClass->ClassDefaultObject->SetFlags(RF_Transient);
-			OldClass->ClassDefaultObject->RemoveFromRoot(); // make sure no longer in root set
+			OldClassDefaultObject->ClearFlags(RF_Public);
+			OldClassDefaultObject->SetFlags(RF_Transient);
+			OldClassDefaultObject->RemoveFromRoot(); // make sure no longer in root set
 		}
 		
 		OldClass->SetMetaData(FBlueprintMetadata::MD_IsBlueprintBase, TEXT("false"));
@@ -531,7 +531,7 @@ void FKismetCompilerUtilities::ConsignToOblivion(UClass* OldClass, bool bForceNo
 		OldClass->Rename(*BaseName, GetTransientPackage(), (REN_DontCreateRedirectors | REN_NonTransactional));
 
 		// Make sure MetaData doesn't have any entries to the class we just renamed out of package
-		OwnerOutermost->GetMetaData()->RemoveMetaDataOutsidePackage();
+		OwnerPackage->GetMetaData().RemoveMetaDataOutsidePackage(OwnerPackage);
 	}
 }
 
@@ -816,9 +816,9 @@ UEdGraphPin* FKismetCompilerUtilities::GenerateAssignmentNodes(class FKismetComp
 
 					if (!FBlueprintCompilationManager::GetDefaultValue(ForClass, Property, DefaultValueAsString))
 					{
-						if (ForClass->ClassDefaultObject)
+						if (ForClass->GetDefaultObject(false))
 						{
-							FBlueprintEditorUtils::PropertyValueToString(Property, (uint8*)ForClass->ClassDefaultObject.Get(), DefaultValueAsString);
+							FBlueprintEditorUtils::PropertyValueToString(Property, (uint8*)ForClass->GetDefaultObject(false), DefaultValueAsString);
 						}
 					}
 
@@ -1113,8 +1113,8 @@ TTuple<UEdGraphPin*, UEdGraphPin*> FKismetCompilerUtilities::GenerateFieldNotifi
 	// Set Net args pin
 	{
 		K2Schema->TrySetDefaultValue(*CallFuncNode->FindPinChecked(FName("bHasLocalRepNotify")), bHasLocalRepNotify ? TEXT("True") : TEXT("False"));
-		K2Schema->TrySetDefaultValue(*CallFuncNode->FindPinChecked(FName("bShouldFlushDormancyOnSet")), bHasLocalRepNotify ? TEXT("True") : TEXT("False"));
-		K2Schema->TrySetDefaultValue(*CallFuncNode->FindPinChecked(FName("bIsNetProperty")), bHasLocalRepNotify ? TEXT("True") : TEXT("False"));
+		K2Schema->TrySetDefaultValue(*CallFuncNode->FindPinChecked(FName("bShouldFlushDormancyOnSet")), bShouldFlushDormancyOnSet ? TEXT("True") : TEXT("False"));
+		K2Schema->TrySetDefaultValue(*CallFuncNode->FindPinChecked(FName("bIsNetProperty")), bIsNetProperty ? TEXT("True") : TEXT("False"));
 	}
 
 	TTuple<UEdGraphPin*, UEdGraphPin*> Result = {CallFuncNode->GetExecPin(), CallFuncNode->GetThenPin()};
@@ -2485,7 +2485,6 @@ FKismetFunctionContext::FKismetFunctionContext(FCompilerResultsLog& InMessageLog
 	, EntryPoint(nullptr)
 	, Function(nullptr)
 	, NewClass(InNewClass)
-	, LastFunctionPropertyStorageLocation(nullptr)
 	, MessageLog(InMessageLog)
 	, Schema(InSchema)
 	, bIsUbergraph(false)

@@ -25,10 +25,10 @@
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Layout/SScaleBox.h"
+#include "Widgets/Layout/SWidgetSwitcher.h"
 #include "Widgets/Input/SComboButton.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Widgets/Views/STreeView.h"
-
 
 struct FGuid;
 class FLiveLinkHub;
@@ -43,6 +43,37 @@ DECLARE_DELEGATE_OneParam(FOnRemoveClientFromSession, FLiveLinkHubClientId/*Clie
 static const FName NameColumnId = "Name";
 static const FName StatusColumnId = "Status";
 static const FName EnabledIconColumnId = "EnabledIcon";
+static const FName DisabledIconName = "LiveLinkHub.AutoConnect.Disabled";
+static const FName GlobalIconName = "LiveLinkHub.AutoConnect.Global";
+static const FName LocalOnlyIconName = "LiveLinkHub.AutoConnect.Local";
+
+namespace LiveLinkHubClientsViewUtils
+{
+	static FSlateIcon GetAutoConnectIcon(ELiveLinkHubAutoConnectMode Mode)
+	{
+		FName IconName;
+
+		switch (Mode)
+		{
+			case ELiveLinkHubAutoConnectMode::Disabled:
+				IconName = DisabledIconName;
+				break;
+			
+			case ELiveLinkHubAutoConnectMode::All:
+				IconName = GlobalIconName;
+				break;
+
+			case ELiveLinkHubAutoConnectMode::LocalOnly:
+				IconName = LocalOnlyIconName;
+				break;
+			default:
+				checkNoEntry();
+		}
+
+		return FSlateIcon("LiveLinkStyle", IconName);
+	}
+}
+
 
 /** Tree view item that represents either a client or a livelink subject. */
 struct FClientTreeViewItem
@@ -213,6 +244,7 @@ public:
 
 		SMultiColumnTableRow<TSharedPtr<FClientTreeViewItem>>::Construct(
 			FSuperRowType::FArguments()
+			.Style(&FAppStyle().GetWidgetStyle<FTableRowStyle>("TableView.AlternatingRow"))
 			.Padding(1.0f),
 			InOwnerTableView
 		);
@@ -347,6 +379,28 @@ public:
 				+ SHorizontalBox::Slot()
 				.HAlign(HAlign_Right)
 				.AutoWidth()
+				.Padding(FMargin(4.0, 2.0))
+				[
+					SNew(SComboButton)
+					.ComboButtonStyle( FAppStyle::Get(), "SimpleComboButton" )
+					.ContentPadding(0.0f)
+					.ForegroundColor( FSlateColor::UseForeground() )
+					.ToolTipText_Lambda([]() 
+						{
+							const UEnum* Enum = StaticEnum<ELiveLinkHubAutoConnectMode>();
+							const int32 Index = Enum->GetIndexByValue(static_cast<int64>(GetDefault<ULiveLinkHubSettings>()->AutoConnectClients));
+							return Enum->GetToolTipTextByIndex(Index);
+						})
+					.OnGetMenuContent_Raw(this, &SLiveLinkHubClientsView::GetAutoConnectMenuContent)
+					.ButtonContent()
+					[
+						CreateAutoConnectModeSwitcher()
+					]
+				]
+				
+				+ SHorizontalBox::Slot()
+				.HAlign(HAlign_Right)
+				.AutoWidth()
 				[
 					SNew(SPositiveActionButton)
                 	.Icon(FAppStyle::Get().GetBrush("Icons.Plus"))
@@ -432,18 +486,17 @@ public:
 		}
 	}
 
-	/** Get the currently selected client, or an invalid optional when nothing is selected. */
-	TOptional<FLiveLinkHubClientId> GetSelectedClient() const
+	/** Get the currently selected clients. */
+	TArray<FLiveLinkHubClientId> GetSelectedClients() const
 	{
-		TOptional<FLiveLinkHubClientId> ClientId;
+		TArray<FLiveLinkHubClientId> ClientIds;
 
 		TArray<FClientTreeItemPtr> SelectedClients = TreeView->GetSelectedItems();
-		if (SelectedClients.Num())
-		{
-			ClientId = SelectedClients[0]->ClientId;
-		}
+		Algo::TransformIf(SelectedClients, ClientIds, 
+			[](const FClientTreeItemPtr& ClientPtr) { return ClientPtr.IsValid(); },
+			[](const FClientTreeItemPtr& ClientPtr) { return ClientPtr->ClientId; });
 
-		return ClientId;
+		return ClientIds;
 	}
 
 private:
@@ -519,9 +572,9 @@ private:
     {
 		if (InKeyEvent.GetKey() == EKeys::Delete || InKeyEvent.GetKey() == EKeys::BackSpace)
     	{
-			if (TOptional<FLiveLinkHubClientId> Id = GetSelectedClient())
+			for (const FLiveLinkHubClientId& ClientId : GetSelectedClients())
 			{
-				OnRemoveClientFromSessionDelegate.ExecuteIfBound(*Id);
+				OnRemoveClientFromSessionDelegate.ExecuteIfBound(ClientId);
 			}
     		return FReply::Handled();
     	}
@@ -532,9 +585,9 @@ private:
 	/** Remove the selected client from the list. This will stop all livelink messages from being transmitted to it. */
 	void RemoveSelectedClient() const
 	{
-		if (TOptional<FLiveLinkHubClientId> Id = GetSelectedClient())
+		for (const FLiveLinkHubClientId& ClientId : GetSelectedClients())
 		{
-			OnRemoveClientFromSessionDelegate.ExecuteIfBound(*Id);
+			OnRemoveClientFromSessionDelegate.ExecuteIfBound(ClientId);
 		}
 	}
 
@@ -810,6 +863,64 @@ private:
 			Clients.Add(ClientItem);
 		}
 	}
+
+	/** Generate a dropdown to select an autoconnect modes. */
+	TSharedRef<SWidget> GetAutoConnectMenuContent()
+	{
+		FMenuBuilder MenuBuilder(true, NULL);
+		if (TSharedPtr<FLiveLinkHub> LiveLinkHub = FLiveLinkHub::Get())
+		{
+			MenuBuilder.BeginSection(NAME_None, LOCTEXT("AutoConnectLabel", "Auto Connect Mode"));
+			UEnum* Enum = StaticEnum<ELiveLinkHubAutoConnectMode>();
+
+			for (int32 Index = 0; Index < Enum->NumEnums() - 1; Index++)
+			{
+				const ELiveLinkHubAutoConnectMode Mode = (ELiveLinkHubAutoConnectMode)Enum->GetValueByIndex(Index);
+
+				const FSlateIcon Icon = LiveLinkHubClientsViewUtils::GetAutoConnectIcon(Mode);
+				MenuBuilder.AddMenuEntry(Enum->GetDisplayNameTextByIndex(Index), Enum->GetToolTipTextByIndex(Index), Icon, FExecuteAction::CreateRaw(this, &SLiveLinkHubClientsView::SetAutoConnectMode, Mode));
+			}
+
+			MenuBuilder.EndSection();
+		}
+
+		return MenuBuilder.MakeWidget();
+	}
+
+	/** Configure UE client AutoConnect mode. */
+	void SetAutoConnectMode(ELiveLinkHubAutoConnectMode AutoConnectMode)
+	{
+		GetMutableDefault<ULiveLinkHubSettings>()->AutoConnectClients = AutoConnectMode;
+		GetMutableDefault<ULiveLinkHubSettings>()->TryUpdateDefaultConfigFile();
+	}
+
+	/** Create the widget for switching autoconnect mode. */
+	TSharedRef<SWidget> CreateAutoConnectModeSwitcher()
+	{
+		TSharedRef<SWidgetSwitcher> Switcher =
+			SNew(SWidgetSwitcher)
+			.WidgetIndex_Lambda([]()
+			{
+				return StaticEnum<ELiveLinkHubAutoConnectMode>()->GetIndexByValue(static_cast<int64>(GetDefault<ULiveLinkHubSettings>()->AutoConnectClients));
+			});
+
+		const UEnum* Enum = StaticEnum<ELiveLinkHubAutoConnectMode>();
+
+		for (int32 Index = 0; Index < Enum->NumEnums() - 1; Index++)
+		{
+			const int32 Value = Enum->GetValueByIndex(Index);
+
+			const FSlateIcon Icon = LiveLinkHubClientsViewUtils::GetAutoConnectIcon((ELiveLinkHubAutoConnectMode)Value);
+
+			Switcher->AddSlot()
+				[
+					SNew(SImage)
+						.Image(Icon.GetIcon())
+				];
+		}
+		return Switcher;
+	}
+
 
 private:
 	/** Delegate called when a client is selected. */

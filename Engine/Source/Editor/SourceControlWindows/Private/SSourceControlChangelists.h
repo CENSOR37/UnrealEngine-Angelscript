@@ -17,6 +17,7 @@
 #include "Widgets/Views/STreeView.h"
 
 class FChangelistGroupTreeItem;
+class IPlugin;
 class SExpandableArea;
 class SExpandableChangelistArea;
 class SWidgetSwitcher;
@@ -78,6 +79,7 @@ private:
 	EColumnSortMode::Type GetColumnSortMode(const FName ColumnId) const;
 	void OnColumnSortModeChanged(const EColumnSortPriority::Type SortPriority, const FName& ColumnId, const EColumnSortMode::Type InSortMode);
 	bool IsFileViewSortedByFileStatusIcon() const;
+	bool IsFileViewSortedByFileShelveIcon() const;
 	bool IsFileViewSortedByLastModifiedTimestamp() const;
 	void SortFileView();
 
@@ -202,6 +204,8 @@ private:
 	/** Invoked when a package is saved, to refresh the last saved timestamp. */
 	void OnPackageSaved(const FString& PackageFilename, UPackage* Package, FObjectPostSaveContext ObjectSaveContext);
 
+	void OnPluginEdited(IPlugin& InPlugin);
+
 private:
 	TSharedPtr<SExpandableChangelistArea> UnsavedAssetsExpandableArea;
 	TSharedPtr<STreeView<FChangelistTreeItemPtr>> UnsavedAssetsTreeView;
@@ -237,6 +241,8 @@ private:
 	int64 UpdateRequestNum = 0;
 	bool bInitialRefreshDone = false;
 	bool bShouldRefresh = false;
+	bool bShouldRefreshVersePaths = false;
+	bool bShowingContentVersePath = false;
 	bool bSourceControlAvailable = false;
 	bool bUpdateMonitoredFileStatusList = false;
 

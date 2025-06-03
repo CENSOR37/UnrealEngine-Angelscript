@@ -3,9 +3,8 @@
 #include "ContentBrowserClassDataSource.h"
 #include "ContentBrowserClassDataCore.h"
 #include "AssetToolsModule.h"
-#include "CollectionManagerModule.h"
 #include "ContentBrowserClassDataPayload.h"
-#include "ICollectionManager.h"
+#include "ICollectionContainer.h"
 #include "ContentBrowserDataFilter.h"
 #include "ToolMenus.h"
 #include "ContentBrowserDataMenuContexts.h"
@@ -30,8 +29,6 @@ void UContentBrowserClassDataSource::Initialize(const bool InAutoRegister)
 {
 	Super::Initialize(InAutoRegister);
 
-	CollectionManager = &FCollectionManagerModule::GetModule().Get();
-
 	// Bind the class specific menu extensions
 	{
 		if (UToolMenu* Menu = UToolMenus::Get()->ExtendMenu("ContentBrowser.AddNewContextMenu"))
@@ -51,8 +48,6 @@ void UContentBrowserClassDataSource::Initialize(const bool InAutoRegister)
 
 void UContentBrowserClassDataSource::Shutdown()
 {
-	CollectionManager = nullptr;
-
 	NativeClassHierarchy.Reset();
 
 	Super::Shutdown();
@@ -300,7 +295,7 @@ void UContentBrowserClassDataSource::CompileFilter(const FName InPath, const FCo
 			if (CollectionFilter)
 			{
 				TArray<FTopLevelAssetPath> ClassPathsForCollections;
-				if (GetClassPathsForCollections(CollectionFilter->SelectedCollections, CollectionFilter->bIncludeChildCollections, ClassPathsForCollections) && ClassPathsForCollections.Num() == 0)
+				if (GetClassPathsForCollections(CollectionFilter->Collections, CollectionFilter->bIncludeChildCollections, ClassPathsForCollections) && ClassPathsForCollections.Num() == 0)
 				{
 					// If we had collections but they contained no classes then we can bail as nothing will pass the filter
 					return;
@@ -416,10 +411,10 @@ bool UContentBrowserClassDataSource::EnumerateItemsForObjects(const TArrayView<U
 	return true;
 }
 
-bool UContentBrowserClassDataSource::IsFolderVisible(const FName InPath, const EContentBrowserIsFolderVisibleFlags InFlags, TOptional<FContentBrowserFolderContentsFilter> InContentsFilter)
+bool UContentBrowserClassDataSource::IsFolderVisible(const FName InPath, const EContentBrowserIsFolderVisibleFlags InFlags, const FContentBrowserFolderContentsFilter& InContentsFilter)
 {
 	// We only contain classes, bail if the caller wants to filter out folders that contain only classes
-	if (InContentsFilter.IsSet() && !EnumHasAnyFlags(InContentsFilter->ItemCategoryFilter, EContentBrowserItemCategoryFilter::IncludeClasses))
+	if (!EnumHasAnyFlags(InContentsFilter.ItemCategoryFilter, EContentBrowserItemCategoryFilter::IncludeClasses))
 	{
 		return false;
 	}
@@ -450,7 +445,7 @@ bool UContentBrowserClassDataSource::IsFolderVisible(const FName InPath, const E
 	}
 
 	// Class flag was checked above - if we are filtering out folders that don't contain "class" elements, we are filtering out all empty folders from this provider
-	if (InContentsFilter.IsSet() && !NativeClassHierarchy->HasClasses(ConvertedPath, /*bRecursive*/ true))
+	if (!NativeClassHierarchy->HasClasses(ConvertedPath, /*bRecursive*/ true))
 	{
 		return false;
 	}
@@ -600,15 +595,18 @@ bool UContentBrowserClassDataSource::IsKnownClassPath(const FName InPackagePath)
 	return FStringView(PackagePathStr).StartsWith(TEXT("/Classes_"));
 }
 
-bool UContentBrowserClassDataSource::GetClassPathsForCollections(TArrayView<const FCollectionNameType> InCollections, const bool bIncludeChildCollections, TArray<FTopLevelAssetPath>& OutClassPaths)
+bool UContentBrowserClassDataSource::GetClassPathsForCollections(TArrayView<const FCollectionRef> InCollections, const bool bIncludeChildCollections, TArray<FTopLevelAssetPath>& OutClassPaths)
 {
 	if (InCollections.Num() > 0)
 	{
 		const ECollectionRecursionFlags::Flags CollectionRecursionMode = bIncludeChildCollections ? ECollectionRecursionFlags::SelfAndChildren : ECollectionRecursionFlags::Self;
 		
-		for (const FCollectionNameType& CollectionNameType : InCollections)
+		for (const FCollectionRef& Collection : InCollections)
 		{
-			CollectionManager->GetClassesInCollection(CollectionNameType.Name, CollectionNameType.Type, OutClassPaths, CollectionRecursionMode);
+			if (Collection.Container)
+			{
+				Collection.Container->GetClassesInCollection(Collection.Name, Collection.Type, OutClassPaths, CollectionRecursionMode);
+			}
 		}
 
 		return true;

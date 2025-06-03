@@ -7,21 +7,29 @@
 #include "PCGComponent.h"
 #include "PCGParamData.h"
 #include "Data/PCGPointData.h"
+#include "Helpers/PCGActorHelpers.h"
 #include "Helpers/PCGBlueprintHelpers.h"
 #include "Helpers/PCGDynamicTrackingHelpers.h"
 #include "Helpers/PCGPropertyHelpers.h"
 #include "Helpers/PCGHelpers.h"
 #include "Metadata/PCGAttributePropertySelector.h"
 
+#include "UObject/FortniteReleaseBranchCustomObjectVersion.h"
+
 #define LOCTEXT_NAMESPACE "PCGPropertyToParamDataElement"
 
 UPCGGetActorPropertySettings::UPCGGetActorPropertySettings(const FObjectInitializer& ObjectInitializer)
 {
 	// To not break previous behavior, we keep this false by default, but will force it to true for new nodes as it makes more sense to process them all,
-	// as we have no guarantee on the order components are found.
+	// as we have no guarantee on the order components are found. Also the new default is @Source for the output attribute
 	if (PCGHelpers::IsNewObjectAndNotDefault(this))
 	{
 		bProcessAllComponents = true;
+		OutputAttributeName.SetAttributeName(PCGMetadataAttributeConstants::SourceAttributeName);
+	}
+	else
+	{
+		OutputAttributeName.SetAttributeName(NAME_None);
 	}
 }
 
@@ -96,13 +104,22 @@ void UPCGGetActorPropertySettings::PostLoad()
 	{
 		ActorSelector.ActorSelectionClass = TSubclassOf<AActor>();
 	}
+
+	if (GetLinkerCustomVersion(FFortniteReleaseBranchCustomObjectVersion::GUID) < FFortniteReleaseBranchCustomObjectVersion::OptionSanitizeOutputAttributeNamesPCG)
+	{
+		// For all previous nodes, we'll force this option to false. for retro-compatibility
+		bSanitizeOutputAttributeName = false;
+	}
 #endif // WITH_EDITOR
 }
 
 FString UPCGGetActorPropertySettings::GetAdditionalTitleInformation() const
 {
 #if WITH_EDITOR
-	return FString::Printf(TEXT("%s, %s"), *ActorSelector.GetTaskNameSuffix().ToString(), *PropertyName.ToString());
+	const FText Suffix = ActorSelector.GetTaskNameSuffix();
+	return Suffix.IsEmpty()
+		? FString::Printf(TEXT("%s, %s"), *ActorSelector.GetTaskName().ToString(), *PropertyName.ToString())
+		: FString::Printf(TEXT("%s: %s, %s"), *ActorSelector.GetTaskName().ToString(), *Suffix.ToString(), *PropertyName.ToString());
 #else
 	return Super::GetAdditionalTitleInformation();
 #endif
@@ -153,6 +170,38 @@ bool FPCGGetActorPropertyElement::IsCacheable(const UPCGSettings* InSettings) co
 	else
 	{
 		return false;
+	}
+}
+
+void FPCGGetActorPropertyElement::GetDependenciesCrc(const FPCGGetDependenciesCrcParams& InParams, FPCGCrc& OutCrc) const
+{
+	FPCGCrc Crc;
+	IPCGElement::GetDependenciesCrc(InParams, Crc);
+
+	// If we track self or original, we are dependent on the actor data
+	if (const UPCGGetActorPropertySettings* Settings = Cast<const UPCGGetActorPropertySettings>(InParams.Settings))
+	{
+		if (Settings->bAlwaysRequeryActors)
+		{
+			return;
+		}
+
+		UPCGComponent* PCGComponent = Cast<UPCGComponent>(InParams.ExecutionSource);
+		if (PCGComponent)
+		{
+			const bool bDependsOnSelfOrHierarchy = (Settings->ActorSelector.ActorFilter == EPCGActorFilter::Self || Settings->ActorSelector.ActorFilter == EPCGActorFilter::Original);
+			UPCGComponent* ComponentToCheck = (Settings->ActorSelector.ActorFilter == EPCGActorFilter::Original) ? PCGComponent->GetOriginalComponent() : PCGComponent;
+
+			// If it is depending on Self, we need to CRC the tags (as they will be passed to the output data)
+			// and also the owner path.
+			if (bDependsOnSelfOrHierarchy && ComponentToCheck)
+			{
+				if (const AActor* Owner = ComponentToCheck->GetOwner())
+				{
+					Crc.Combine(UPCGActorHelpers::ComputeHashFromActorTagsAndReference(Owner, /*bIncludeTags=*/true, /*bIncludeActorReference=*/true));
+				}
+			}
+		}
 	}
 }
 
@@ -239,6 +288,12 @@ bool FPCGGetActorPropertyElement::ExecuteInternal(FPCGContext* InContext) const
 		DynamicTracking.EnableAndInitialize(Context, Context->PathsToObjectsAndDataIndex.Num());
 		for (const TTuple<FSoftObjectPath, int32, int32>& Path : Context->PathsToObjectsAndDataIndex)
 		{
+			// Skip tracking for references that weren't successfully resolved
+			if (!Path.Get<0>().ResolveObject())
+			{
+				continue;
+			}
+
 			DynamicTracking.AddToTracking(FPCGSelectionKey::CreateFromPath(Path.Get<0>()), Settings->ActorSelector.bMustOverlapSelf);
 		}
 
@@ -291,7 +346,10 @@ bool FPCGGetActorPropertyElement::ExecuteInternal(FPCGContext* InContext) const
 
 		for (UObject* ObjectToInspect : ObjectsToInspect)
 		{
-			PCGPropertyHelpers::FExtractorParameters Parameters(ObjectToInspect, ObjectToInspect->GetClass(), Settings->PropertyName.ToString(), Settings->OutputAttributeName, Settings->bForceObjectAndStructExtraction, /*bPropertyNeedsToBeVisible=*/true);
+			const FName OutputAttributeName = Settings->OutputAttributeName.GetName();
+
+			PCGPropertyHelpers::FExtractorParameters Parameters(ObjectToInspect, ObjectToInspect->GetClass(), Settings->PropertyName.ToString(), OutputAttributeName, Settings->bForceObjectAndStructExtraction, /*bPropertyNeedsToBeVisible=*/true);
+			Parameters.bStrictSanitizeOutputAttributeNames = Settings->bSanitizeOutputAttributeName;
 
 			// Don't care for object traversed in non-editor build, since it is only useful for tracking.
 			TSet<FSoftObjectPath>* ObjectTraversedPtr = nullptr;

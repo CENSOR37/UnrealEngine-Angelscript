@@ -1,7 +1,9 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Animation/AnimNode_ApplyMeshSpaceAdditive.h"
+#include "Animation/AnimInstance.h"
 #include "Animation/AnimInstanceProxy.h"
+#include "Animation/AnimTrace.h"
 #include "Animation/AnimationPoseData.h"
 #include "Animation/AnimStats.h"
 #include "Animation/ExposedValueHandler.h"
@@ -89,7 +91,17 @@ void FAnimNode_ApplyMeshSpaceAdditive::Evaluate_AnyThread(FPoseContext& Output)
 
 		FAnimationPoseData BaseAnimationPoseData(Output);
 		const FAnimationPoseData AdditiveAnimationPoseData(AdditiveEvalContext);
-		FAnimationRuntime::AccumulateAdditivePose(BaseAnimationPoseData, AdditiveAnimationPoseData, ActualAlpha, AAT_RotationOffsetMeshSpace);
+
+		
+		if (bRootSpaceAdditive)
+		{
+			FAnimationRuntime::AccumulateRootSpaceRotationAdditiveToLocalPose(BaseAnimationPoseData, AdditiveAnimationPoseData, ActualAlpha);
+		}
+		else
+		{
+			FAnimationRuntime::AccumulateAdditivePose(BaseAnimationPoseData, AdditiveAnimationPoseData, ActualAlpha, AAT_RotationOffsetMeshSpace);
+		}
+
 		Output.Pose.NormalizeRotations();
 	}
 	else
@@ -99,7 +111,8 @@ void FAnimNode_ApplyMeshSpaceAdditive::Evaluate_AnyThread(FPoseContext& Output)
 }
 
 FAnimNode_ApplyMeshSpaceAdditive::FAnimNode_ApplyMeshSpaceAdditive()
-	: AlphaInputType(EAnimAlphaInputType::Float)
+	: bRootSpaceAdditive(false)
+	, AlphaInputType(EAnimAlphaInputType::Float)
 	, Alpha(1.0f)
 	, bAlphaBoolEnabled(true)
 	, AlphaCurveName(NAME_None)

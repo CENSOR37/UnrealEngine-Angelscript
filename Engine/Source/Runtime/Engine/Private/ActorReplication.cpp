@@ -442,7 +442,7 @@ void AActor::GatherCurrentMovement()
 
 			UWorld* World = GetWorld();
 			int ServerFrame = 0; 
-			if (bShouldUsePhysicsReplicationCache)
+			if (bShouldUsePhysicsReplicationCache && World && !World->IsRecordingClientReplay())
 			{
 				if (FPhysScene_Chaos* Scene = static_cast<FPhysScene_Chaos*>(World->GetPhysicsScene()))
 				{
@@ -618,7 +618,7 @@ void AActor::SetReplicatedComponentNetCondition(const UActorComponent* Replicate
 		if (NetCondition != ComponentInfo->NetCondition)
 		{
 #if UE_WITH_IRIS
-			UE::Net::FReplicationSystemUtil::SetActorComponentNetCondition(ReplicatedComponent, NetCondition);
+			UE::Net::FReplicationSystemUtil::SetNetConditionForActorComponent(ReplicatedComponent, NetCondition);
 #endif
 			ComponentInfo->NetCondition = NetCondition;
 		}
@@ -718,7 +718,7 @@ void AActor::AddReplicatedSubObject(UObject* SubObject, ELifetimeCondition NetCo
 		*GetName(), this, *SubObject->GetName(), SubObject, *StaticEnum<ELifetimeCondition>()->GetValueAsString(ReplicatedSubObjects.GetNetCondition(SubObject)), *StaticEnum<ELifetimeCondition>()->GetValueAsString(NetCondition));
 
 #if UE_WITH_IRIS
-	if (GetIsReplicated() && HasActorBegunPlay())
+	if (GetIsReplicated() && (ActorHasBegunPlay != EActorBeginPlayState::HasNotBegunPlay))
 	{
 		UE::Net::FReplicationSystemUtil::BeginReplicationForActorSubObject(this, SubObject, NetCondition);
 	}
@@ -1141,16 +1141,14 @@ void AActor::UpdateOwningNetConnection()
 				{
 					ReplicationSystem->SetOwningNetConnection(RefHandle, NewOwningNetConnectionId);
 					// Update autonomous proxy condition
-					if (Actor->GetRemoteRole() == ROLE_AutonomousProxy)
-					{
-						const bool bEnableAutonomousCondition = true;
-						ReplicationSystem->SetReplicationConditionConnectionFilter(RefHandle, EReplicationCondition::RoleAutonomous, NewOwningNetConnectionId, bEnableAutonomousCondition);
-					}
+					const bool bEnableAutonomousCondition = Actor->GetRemoteRole() == ROLE_AutonomousProxy;
+					ReplicationSystem->SetReplicationConditionConnectionFilter(RefHandle, EReplicationCondition::RoleAutonomous, NewOwningNetConnectionId, bEnableAutonomousCondition);
 				}
 			}
 		}
 	} while (EveryChildren.Num());
 }
+
 #endif // UE_WITH_IRIS
 
 void AActor::UpdateReplicatePhysicsCondition()
@@ -1194,6 +1192,23 @@ void AActor::SetPhysicsReplicationMode(const EPhysicsReplicationMode Replication
 EPhysicsReplicationMode AActor::GetPhysicsReplicationMode()
 {
 	return PhysicsReplicationMode;
+}
+
+
+void AActor::RegisterAsFocalPointInPhysicsReplicationLOD() const
+{
+	if (UPrimitiveComponent* RootPrimComp = Cast<UPrimitiveComponent>(RootComponent))
+	{
+		RootPrimComp->RegisterAsFocalPointInPhysicsReplicationLOD();
+	}
+}
+
+void AActor::UnregisterAsFocalPointInPhysicsReplicationLOD() const
+{
+	if (UPrimitiveComponent* RootPrimComp = Cast<UPrimitiveComponent>(RootComponent))
+	{
+		RootPrimComp->UnregisterAsFocalPointInPhysicsReplicationLOD();
+	}
 }
 
 float AActor::GetResimulationThreshold() const

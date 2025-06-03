@@ -10,21 +10,23 @@
 #include "GPUProfiler.h"
 #include "VulkanConfiguration.h"
 
-class FVulkanCmdBuffer;
-class FVulkanCommandListContext;
+class FVulkanCommandBuffer;
+class FVulkanContextCommon;
 class FVulkanDevice;
-class FVulkanTimingQueryPool;
 
 #if (RHI_NEW_GPU_PROFILER == 0)
+
+using FVulkanSyncPoint = FGraphEvent;
+using FVulkanSyncPointRef = TRefCountPtr<FVulkanSyncPoint>;
 
 class FVulkanGPUTiming : public FGPUTiming
 {
 public:
-	FVulkanGPUTiming(FVulkanCommandListContext* InCmd, FVulkanDevice* InDevice)
+	FVulkanGPUTiming(FVulkanContextCommon* InContext, FVulkanDevice* InDevice)
 		: Device(InDevice)
+		, Context(InContext)
 		, bIsTiming(false)
 		, bEndTimestampIssued(false)
-		, CmdContext(InCmd)
 	{
 	}
 
@@ -33,13 +35,13 @@ public:
 	/**
 	 * Start a GPU timing measurement.
 	 */
-	void StartTiming(FVulkanCmdBuffer* CmdBuffer = nullptr);
+	void StartTiming(FVulkanContextCommon* InContext = nullptr);
 
 	/**
 	 * End a GPU timing measurement.
 	 * The timing for this particular measurement will be resolved at a later time by the GPU.
 	 */
-	void EndTiming(FVulkanCmdBuffer* CmdBuffer = nullptr);
+	void EndTiming(FVulkanContextCommon* InContext = nullptr);
 
 	/**
 	 * Retrieves the most recently resolved timing measurement.
@@ -65,45 +67,50 @@ public:
 		return true;
 	}
 
+	bool IsTiming() const
+	{
+		return bIsTiming;
+	}
+
 	static void CalibrateTimers(FVulkanDevice& Device);
 
 private:
 
-	/**
-	 * If results weren't available when first queried, make sure we try again.
-	 */
-	void RefreshPendingQueries(FVulkanCmdBuffer& CmdBuffer);
-
-	/**
-	 * Remove expired queries to make space for new ones
-	 */
-	void DiscardExpiredQueries(bool bNeedSpace);
+	void DiscardOldestQuery();
 
 	/**
 	 * Initializes the static variables, if necessary.
 	 */
 	static void PlatformStaticInitialize(void* UserData);
 
-	FVulkanDevice* Device;
+	FVulkanDevice* Device = nullptr;
+	FVulkanContextCommon* Context = nullptr;
 
 	/** Whether we are currently timing the GPU: between StartTiming() and EndTiming(). */
 	bool bIsTiming;
 	bool bEndTimestampIssued;
-	uint64 PreviousFrame = UINT64_MAX;
-	uint64 PreviousTime = 0;
+	uint64 LastTime = 0;
+
+	struct FPendingQuery
+	{
+		FVulkanSyncPointRef StartSyncPoint;
+		uint64 StartResult = 0;
+		FVulkanSyncPointRef EndSyncPoint;
+		uint64 EndResult = 0;
+	};
+	const uint32 MaxPendingQueries = 4;
 	uint32 NumPendingQueries = 0;
-	TQueue<uint32> PendingQueries;
-	FVulkanCommandListContext* CmdContext;
-	FVulkanTimingQueryPool* Pool = nullptr;
+	TQueue<FPendingQuery*> PendingQueries;
+	FPendingQuery* ActiveQuery = nullptr;
 };
 
 /** A single perf event node, which tracks information about a appBeginDrawEvent/appEndDrawEvent range. */
 class FVulkanEventNode : public FGPUProfilerEventNode
 {
 public:
-	FVulkanEventNode(const TCHAR* InName, FGPUProfilerEventNode* InParent, FVulkanCommandListContext* InCmd, FVulkanDevice* InDevice) :
+	FVulkanEventNode(const TCHAR* InName, FGPUProfilerEventNode* InParent, FVulkanContextCommon* InContext, FVulkanDevice* InDevice) :
 		FGPUProfilerEventNode(InName, InParent),
-		Timing(InCmd, InDevice)
+		Timing(InContext, InDevice)
 	{
 		// Initialize Buffered timestamp queries 
 		Timing.Initialize();
@@ -139,8 +146,8 @@ class FVulkanEventNodeFrame : public FGPUProfilerEventNodeFrame
 {
 public:
 
-	FVulkanEventNodeFrame(FVulkanCommandListContext* InCmd, FVulkanDevice* InDevice)
-		: RootEventTiming(InCmd, InDevice)
+	FVulkanEventNodeFrame(FVulkanContextCommon* InContext, FVulkanDevice* InDevice)
+		: RootEventTiming(InContext, InDevice)
 	{
 		RootEventTiming.Initialize();
 	}
@@ -174,7 +181,7 @@ struct FVulkanGPUProfiler : public FGPUProfiler
 	/** GPU hitch profile histories */
 	TIndirectArray<FVulkanEventNodeFrame> GPUHitchEventNodeFrames;
 
-	FVulkanGPUProfiler(FVulkanCommandListContext* InCmd, FVulkanDevice* InDevice);
+	FVulkanGPUProfiler(FVulkanContextCommon* InContext, FVulkanDevice* InDevice);
 
 	virtual ~FVulkanGPUProfiler();
 
@@ -191,12 +198,12 @@ struct FVulkanGPUProfiler : public FGPUProfiler
 
 	bool bCommandlistSubmitted;
 	FVulkanDevice* Device;
-	FVulkanCommandListContext* CmdContext;
+	FVulkanContextCommon* CmdContext;
 
 #if VULKAN_SUPPORTS_GPU_CRASH_DUMPS
 	void PrepareCrashMarkerkBuffer();
-	void PushMarkerForCrash(FVulkanCmdBuffer* CmdBuffer, VkBuffer DestBuffer, const TCHAR* Name);
-	void PopMarkerForCrash(FVulkanCmdBuffer* CmdBuffer, VkBuffer DestBuffer);
+	void PushMarkerForCrash(FVulkanCommandBuffer* CmdBuffer, VkBuffer DestBuffer, const TCHAR* Name);
+	void PopMarkerForCrash(FVulkanCommandBuffer* CmdBuffer, VkBuffer DestBuffer);
 	void DumpCrashMarkers(void* BufferData);
 #endif
 

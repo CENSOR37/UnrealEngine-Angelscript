@@ -2,7 +2,7 @@
 
 #include "PhysicsControlComponent.h"
 #include "PhysicsControlLog.h"
-#include "PhysicsControlComponentHelpers.h"
+#include "PhysicsControlHelpers.h"
 
 #include "PhysicsEngine/BodySetup.h"
 #include "PhysicsEngine/BodyInstance.h"
@@ -467,9 +467,8 @@ void UPhysicsControlComponent::CalculateControlTargetData(
 		if (SkeletalDeltaTime * Record.PhysicsControl.ControlData.AngularTargetVelocityMultiplier != 0)
 		{
 			const FQuat Q = OutSkeletalTargetTM.GetRotation();
-			FQuat PrevQ = Record.PreviousSkeletalTargetTM.GetRotation();
-			PrevQ.EnforceShortestArcWith(Q);
-			const FQuat DeltaQ = Q * PrevQ.Inverse();
+			const FQuat PrevQ = Record.PreviousSkeletalTargetTM.GetRotation();
+			const FQuat DeltaQ = (Q * PrevQ.Inverse()).GetShortestArcWith(FQuat::Identity);
 			OutTargetAngularVelocity = DeltaQ.ToRotationVector() * (
 				Record.PhysicsControl.ControlData.AngularTargetVelocityMultiplier / SkeletalDeltaTime);
 		}

@@ -1065,6 +1065,10 @@ public:
 	UPROPERTY(globalconfig)
 	FString TextureColorViewModeMaterialName;
 
+	/** Path of the texture used to indicate zen streaming is active. */
+	UPROPERTY(globalconfig)
+	FSoftObjectPath DefaultZenStreamingTextureName;
+
 #if WITH_EDITORONLY_DATA
 	/** Material used to render bone weights on skeletal meshes */
 	UPROPERTY()
@@ -1078,19 +1082,35 @@ public:
 	UPROPERTY()
 	TObjectPtr<class UMaterial> ClothPaintMaterial;
 	UPROPERTY()
+	TObjectPtr<class UMaterial> ClothPaintOpaqueMaterial;
+	UPROPERTY()
 	TObjectPtr<class UMaterial> ClothPaintMaterialWireframe;
+	UPROPERTY()
+	TObjectPtr<class UMaterial> ClothPaintOpaqueMaterialWireframe;
 	UPROPERTY()
 	TObjectPtr<class UMaterialInstanceDynamic> ClothPaintMaterialInstance;
 	UPROPERTY()
+	TObjectPtr<class UMaterialInstanceDynamic> ClothPaintOpaqueMaterialInstance;
+	UPROPERTY()
 	TObjectPtr<class UMaterialInstanceDynamic> ClothPaintMaterialWireframeInstance;
+	UPROPERTY()
+	TObjectPtr<class UMaterialInstanceDynamic> ClothPaintOpaqueMaterialWireframeInstance;
 
 	/** Name of the material used to render cloth in the clothing tools */
 	UPROPERTY(globalconfig)
 	FSoftObjectPath ClothPaintMaterialName;
 
+	/** Name of the material used to render cloth in the clothing tools with full opacity */
+	UPROPERTY(globalconfig)
+	FSoftObjectPath ClothPaintOpaqueMaterialName;
+
 	/** Name of the material used to render cloth wireframe in the clothing tools */
 	UPROPERTY(globalconfig)
 	FSoftObjectPath ClothPaintMaterialWireframeName;
+
+	/** Name of the material used to render cloth wireframe in the clothing tools with full opacity */
+	UPROPERTY(globalconfig)
+	FSoftObjectPath ClothPaintOpaqueMaterialWireframeName;
 
 	/** A material used to render physical material mask on mesh. */
 	UPROPERTY()
@@ -1353,6 +1373,10 @@ public:
 	/** Path of the tiled blue-noise texture */
 	UPROPERTY(globalconfig)
 	FSoftObjectPath BlueNoiseScalarTextureName;
+
+	/** Path of the tiled blue-noise texture */
+	UPROPERTY(globalconfig)
+	FSoftObjectPath BlueNoiseScalarMobileTextureName;
 
 	/** Path of the tiled blue-noise texture */
 	UPROPERTY(globalconfig)
@@ -1652,10 +1676,6 @@ public:
 	UPROPERTY()
 	FColor C_BrushShape;
 
-	/** Fudge factor for tweaking the distance based miplevel determination. No longer used. */
-	UE_DEPRECATED(5.2, "This setting is no longer used.")
-	float StreamingDistanceFactor;
-
 	/** The save directory for newly created screenshots */
 	UPROPERTY(config, EditAnywhere, Category = Screenshots)
 	FDirectoryPath GameScreenshotSaveDirectory;
@@ -1880,6 +1900,9 @@ private:
 	/** Whether a full purge has been triggered, so that the next GarbageCollect will do a full purge no matter what. */
 	bool bFullPurgeTriggered;
 
+	/** Whether a full purge is being performed during GC. */
+	bool bGCPerformingFullPurge = false;
+
 	/** Whether we should delay GC for one frame to finish some pending operation */
 	bool bShouldDelayGarbageCollect; 
 
@@ -1982,7 +2005,7 @@ public:
 	/** Delay loading this texture until it is needed by the renderer.
 	* The texture is uncompressed and contains no mips so it can't be streamed.
 	*/
-	ENGINE_API void LoadBlueNoiseTexture();
+	ENGINE_API void LoadBlueNoiseTexture(bool LoadVector2BlueNoiseTexture);
 
 	/** Delay loading this texture until it is needed by the renderer. */
 	ENGINE_API void LoadDefaultFilmGrainTexture();
@@ -2320,7 +2343,7 @@ public:
 	ENGINE_API bool HandleDumpParticleMemCommand( const TCHAR* Cmd, FOutputDevice& Ar );
 #endif
 
-#if WITH_PROFILEGPU
+#if WITH_PROFILEGPU && (RHI_NEW_GPU_PROFILER == 0)
 	ENGINE_API bool HandleProfileGPUCommand( const TCHAR* Cmd, FOutputDevice& Ar );	
 #endif
 
@@ -2632,6 +2655,20 @@ public:
 		return true;
 	}
 
+	/** 
+	 * Computes the amount of time in seconds that should be used for unified asset/level streaming for this frame.
+	 * This is only used if UseUnifiedTimeBudgetForStreaming is enabled, and can be overridden by a game engine.
+	 * @param DeltaSeconds		How long the last frame tick took
+	 * @param bHighPriority		True if this is considered a high priority load such as during a loading screen
+	 */
+	ENGINE_API virtual double GetUnifiedTimeBudgetForStreaming(float DeltaSeconds, bool bHighPriority);
+
+	/**
+	 * Called once per frame to execute unified async asset and level streaming using the time budget from GetUnifiedTimeBudgetForStreaming.
+	 * This is only used if UseUnifiedTimeBudgetForStreaming is enabled, and can be overridden by a game engine.
+	 */
+	ENGINE_API virtual void HandleUnifiedStreaming(float DeltaSeconds);
+
 	/**
 	 * @return true if level streaming should prefer to stream levels from disk instead of duplicating them from editor world
 	 */
@@ -2831,12 +2868,6 @@ public:
 	 * @param OverrideDuration		How long the streaming system should keep checking this location if bOverrideLocation is true, in seconds. 0 means just for the next Tick.
 	 */
 	ENGINE_API void AddTextureStreamingLoc(FVector InLoc, float BoostFactor, bool bOverrideLocation, float OverrideDuration);
-
-	UE_DEPRECATED(5.1, "This is deprecated to follow inclusive naming rules. Use AddTextureStreamingLoc() instead.")
-	void AddTextureStreamingSlaveLoc(FVector InLoc, float BoostFactor, bool bOverrideLocation, float OverrideDuration)
-	{
-		AddTextureStreamingLoc(InLoc, BoostFactor, bOverrideLocation, OverrideDuration);
-	}
 
 	/** 
 	 * Obtain a world object pointer from an object with has a world context.
@@ -3459,23 +3490,17 @@ public:
 
 	ENGINE_API virtual void DestroyWorldContext(UWorld * InWorld);
 
-#if WITH_EDITOR
 	/** Triggered when a world context is destroyed. */
 	DECLARE_EVENT_OneParam(UEngine, FWorldContextDestroyedEvent, FWorldContext&);
 
 	/** Return the world context destroyed event. */
 	FWorldContextDestroyedEvent&	OnWorldContextDestroyed() { return WorldContextDestroyedEvent; }
-#endif // #if WITH_EDITOR
 
 private:
-
-#if WITH_EDITOR
 	/** Delegate broadcast when a world context is destroyed */
 	FWorldContextDestroyedEvent WorldContextDestroyedEvent;
-#endif // #if WITH_EDITOR
 
 public:
-
 	/** 
 	 * Called from GetFunctionCallspace on specific objects to check for authority/cosmetic function tags using global state
 	 *
@@ -3503,8 +3528,8 @@ public:
 	virtual bool AreEditorAnalyticsEnabled() const { return false; }
 	virtual void CreateStartupAnalyticsAttributes( TArray<struct FAnalyticsEventAttribute>& StartSessionAttributes ) const {}
 	
-	/** @return true if the engine is autosaving a package */
-	virtual bool IsAutosaving() const { return false; }
+	/** @return true if the engine is autosaving a package (default is to only check for transient auto-saves for legacy reasons) */
+	virtual bool IsAutosaving(const EPackageAutoSaveType AutoSaveType = EPackageAutoSaveType::Transient) const { return false; }
 
 	virtual bool ShouldDoAsyncEndOfFrameTasks() const { return false; }
 
@@ -3672,7 +3697,9 @@ public:
 	 */
 	UEngineSubsystem* GetEngineSubsystemBase(TSubclassOf<UEngineSubsystem> SubsystemClass) const
 	{
-		checkSlow(this != nullptr);
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		checkSlow(IsThisNotNull(this, "UEngine::GetEditorSubsystemBase"));
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		return EngineSubsystemCollection.GetSubsystem<UEngineSubsystem>(SubsystemClass);
 	}
 
@@ -3682,7 +3709,9 @@ public:
 	template <typename TSubsystemClass>
 	TSubsystemClass* GetEngineSubsystem() const
 	{
-		checkSlow(this != nullptr);
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		checkSlow(IsThisNotNull(this, "UEngine::GetEditorSubsystem"));
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		return EngineSubsystemCollection.GetSubsystem<TSubsystemClass>(TSubsystemClass::StaticClass());
 	}
 
@@ -3719,7 +3748,7 @@ public:
 		}, TSubsystemClass::StaticClass());
 	}
 
-private:
+protected:
 	FObjectSubsystemCollection<UEngineSubsystem> EngineSubsystemCollection;
 
 public:

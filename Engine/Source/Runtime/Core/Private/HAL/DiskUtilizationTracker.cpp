@@ -4,6 +4,10 @@
 
 #if TRACK_DISK_UTILIZATION
 #include "ProfilingDebugging/CsvProfiler.h"
+#include "HAL/IConsoleManager.h"
+#include "HAL/PlatformTime.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 
 CSV_DEFINE_CATEGORY(DiskIO, true); 
 

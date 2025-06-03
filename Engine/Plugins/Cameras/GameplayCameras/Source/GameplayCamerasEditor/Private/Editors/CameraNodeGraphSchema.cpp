@@ -2,22 +2,19 @@
 
 #include "Editors/CameraNodeGraphSchema.h"
 
-#include "Core/BlendCameraNode.h"
+#include "Core/BaseCameraObject.h"
 #include "Core/CameraNode.h"
-#include "Core/CameraNodeHierarchy.h"
-#include "Core/CameraRigAsset.h"
+#include "Core/CameraParameters.h"
+#include "Core/CameraVariableReferences.h"
+#include "Core/ICustomCameraNodeParameterProvider.h"
 #include "EdGraph/EdGraphPin.h"
+#include "EdGraphSchema_K2.h"
 #include "Editors/CameraNodeGraphNode.h"
-#include "Editors/CameraRigInterfaceParameterGraphNode.h"
-#include "Editors/CameraRigNodeGraphNode.h"
+#include "Editors/CameraObjectInterfaceParameterGraphNode.h"
 #include "Editors/ObjectTreeGraph.h"
 #include "Editors/ObjectTreeGraphConfig.h"
 #include "Editors/ObjectTreeGraphNode.h"
-#include "Framework/Notifications/NotificationManager.h"
 #include "GameplayCamerasEditorSettings.h"
-#include "Nodes/Common/CameraRigCameraNode.h"
-#include "Widgets/Notifications/SNotificationList.h"
-
 #include "ScopedTransaction.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(CameraNodeGraphSchema)
@@ -25,36 +22,30 @@
 #define LOCTEXT_NAMESPACE "CameraNodeGraphSchema"
 
 const FName UCameraNodeGraphSchema::PC_CameraParameter("CameraParameter");
+const FName UCameraNodeGraphSchema::PC_CameraVariableReference("CameraVariableReference");
+const FName UCameraNodeGraphSchema::PC_CameraContextData("CameraContextData");
 
-FObjectTreeGraphConfig UCameraNodeGraphSchema::BuildGraphConfig() const
+UCameraNodeGraphSchema::UCameraNodeGraphSchema(const FObjectInitializer& ObjInit)
+	: Super(ObjInit)
+{
+	PinColors.Initialize();
+}
+
+void UCameraNodeGraphSchema::BuildBaseGraphConfig(FObjectTreeGraphConfig& OutGraphConfig) const
 {
 	const UGameplayCamerasEditorSettings* Settings = GetDefault<UGameplayCamerasEditorSettings>();
 
-	FObjectTreeGraphConfig GraphConfig;
-	GraphConfig.GraphName = UCameraRigAsset::NodeTreeGraphName;
-	GraphConfig.ConnectableObjectClasses.Add(UCameraRigAsset::StaticClass());
-	GraphConfig.ConnectableObjectClasses.Add(UCameraNode::StaticClass());
-	GraphConfig.ConnectableObjectClasses.Add(UCameraRigInterfaceParameter::StaticClass());
-	GraphConfig.NonConnectableObjectClasses.Add(UBlendCameraNode::StaticClass());
-	GraphConfig.GraphDisplayInfo.PlainName = LOCTEXT("NodeGraphPlainName", "CameraNodes");
-	GraphConfig.GraphDisplayInfo.DisplayName = LOCTEXT("NodeGraphDisplayName", "Camera Nodes");
-	GraphConfig.ObjectClassConfigs.Emplace(UCameraRigAsset::StaticClass())
-		.OnlyAsRoot()
-		.HasSelfPin(false)
-		.NodeTitleUsesObjectName(true)
-		.NodeTitleColor(Settings->CameraRigAssetTitleColor);
-	GraphConfig.ObjectClassConfigs.Emplace(UCameraNode::StaticClass())
+	OutGraphConfig.GraphDisplayInfo.PlainName = LOCTEXT("NodeGraphPlainName", "CameraNodes");
+	OutGraphConfig.GraphDisplayInfo.DisplayName = LOCTEXT("NodeGraphDisplayName", "Camera Nodes");
+	OutGraphConfig.DefaultSelfPinName = NAME_None;
+	OutGraphConfig.ObjectClassConfigs.Emplace(UCameraNode::StaticClass())
 		.StripDisplayNameSuffix(TEXT("Camera Node"))
 		.CreateCategoryMetaData(TEXT("CameraNodeCategories"))
+		.NodeTitleColor(Settings->CameraNodeTitleColor)
 		.GraphNodeClass(UCameraNodeGraphNode::StaticClass());
-	GraphConfig.ObjectClassConfigs.Emplace(UCameraRigCameraNode::StaticClass())
-		.GraphNodeClass(UCameraRigNodeGraphNode::StaticClass());
-	GraphConfig.ObjectClassConfigs.Emplace(UCameraRigInterfaceParameter::StaticClass())
-		.SelfPinName(NAME_None)  // No self pin name, we just want the title
-		.CanCreateNew(false)
-		.GraphNodeClass(UCameraRigInterfaceParameterGraphNode::StaticClass());
 
-	return GraphConfig;
+	// Note that we don't add the interface parameter types to the config, we will manage
+	// them ourselves.
 }
 
 void UCameraNodeGraphSchema::CollectAllObjects(UObjectTreeGraph* InGraph, TSet<UObject*>& OutAllObjects) const
@@ -63,34 +54,6 @@ void UCameraNodeGraphSchema::CollectAllObjects(UObjectTreeGraph* InGraph, TSet<U
 
 	// Only get the graph objects from the root interface.
 	CollectAllConnectableObjectsFromRootInterface(InGraph, OutAllObjects, false);
-
-	// See if we are missing objects from AllNodeTreeObjects... if so, add them and notify the user.
-	UCameraRigAsset* CameraRig = Cast<UCameraRigAsset>(InGraph->GetRootObject());
-	if (CameraRig)
-	{
-		FCameraNodeHierarchy Hierarchy(CameraRig);
-
-		TSet<UObject*> AllNodeTreeObjects;
-		((IObjectTreeGraphRootObject*)CameraRig)->GetConnectableObjects(UCameraRigAsset::NodeTreeGraphName, AllNodeTreeObjects);
-
-		TSet<UObject*> MissingNodeTreeObjects;
-		if (Hierarchy.FindMissingConnectableObjects(AllNodeTreeObjects, MissingNodeTreeObjects))
-		{
-			FNotificationInfo NotificationInfo(
-					FText::Format(
-						LOCTEXT("AllNodeTreeObjectsMismatch", 
-							"Found {0} nodes missing from the internal list. Please re-save the asset."),
-						MissingNodeTreeObjects.Num()));
-			NotificationInfo.ExpireDuration = 4.0f;
-			FSlateNotificationManager::Get().AddNotification(NotificationInfo);
-
-			for (UObject* MissingObject : MissingNodeTreeObjects)
-			{
-				((IObjectTreeGraphRootObject*)CameraRig)->AddConnectableObject(UCameraRigAsset::NodeTreeGraphName, MissingObject);
-				OutAllObjects.Add(MissingObject);
-			}
-		}
-	}
 }
 
 void UCameraNodeGraphSchema::OnCreateAllNodes(UObjectTreeGraph* InGraph, const FCreatedNodes& InCreatedNodes) const
@@ -103,77 +66,219 @@ void UCameraNodeGraphSchema::OnCreateAllNodes(UObjectTreeGraph* InGraph, const F
 		return;
 	}
 
-	UCameraRigAsset* CameraRig = Cast<UCameraRigAsset>(InGraph->GetRootObject());
-	if (!ensure(CameraRig))
+	UBaseCameraObject* CameraObject = Cast<UBaseCameraObject>(InGraph->GetRootObject());
+	if (!ensure(CameraObject))
 	{
 		return;
 	}
 	
-	for (UCameraRigInterfaceParameter* InterfaceParameter : CameraRig->Interface.InterfaceParameters)
+	// Add nodes for all interface parameters that have been added to the graph.
+	// These nodes are UObjectTreeGraphNode instances, but they are "unmanaged" by the UObjectTreeGraphSchema since
+	// their object types are not in the ConnectableObjectClasses. Instead, we manage them ourselves in this schema.
+	TArray<TObjectPtr<UCameraObjectInterfaceParameterBase>> InterfaceParameters;
+	InterfaceParameters.Append(CameraObject->Interface.BlendableParameters);
+	InterfaceParameters.Append(CameraObject->Interface.DataParameters);
+
+	for (UCameraObjectInterfaceParameterBase* InterfaceParameter : InterfaceParameters)
 	{
-		UObjectTreeGraphNode* const* InterfaceParameterNode = InCreatedNodes.CreatedNodes.Find(InterfaceParameter);
-		UObjectTreeGraphNode* const* CameraNodeNode = InCreatedNodes.CreatedNodes.Find(InterfaceParameter->Target);
-		if (InterfaceParameterNode && CameraNodeNode)
+		if (!InterfaceParameter->bHasGraphNode)
 		{
-			UEdGraphPin* InterfaceParameterSelfPin = (*InterfaceParameterNode)->GetSelfPin();
-			UEdGraphPin* CameraParameterPin = Cast<UCameraNodeGraphNode>(*CameraNodeNode)->GetPinForCameraParameterProperty(InterfaceParameter->TargetPropertyName);
-			InterfaceParameterSelfPin->MakeLinkTo(CameraParameterPin);
+			continue;
+		}
+		
+		UCameraObjectInterfaceParameterGraphNode* InterfaceParameterNode = CreateInterfaceParameterNode(InGraph, InterfaceParameter);
+		UObjectTreeGraphNode* CameraNodeNode = Cast<UObjectTreeGraphNode>(InCreatedNodes.CreatedNodes.FindRef(InterfaceParameter->Target));
+		if (CameraNodeNode)
+		{
+			UEdGraphPin* InterfaceParameterSelfPin = InterfaceParameterNode->GetSelfPin();
+			UEdGraphPin* NodePin = FindPin(CameraNodeNode, InterfaceParameter->TargetPropertyName, NAME_None);
+			if (NodePin &&
+					(NodePin->PinType.PinCategory == PC_CameraParameter ||
+					 NodePin->PinType.PinCategory == PC_CameraVariableReference ||
+					 NodePin->PinType.PinCategory == PC_CameraContextData))
+			{
+				InterfaceParameterSelfPin->MakeLinkTo(NodePin);
+			}
+			else
+			{
+				FName ErrorPinCategory = NAME_None;
+				if (InterfaceParameter->IsA<UCameraObjectInterfaceBlendableParameter>())
+				{
+					ErrorPinCategory = PC_CameraParameter;
+				}
+				else if (InterfaceParameter->IsA<UCameraObjectInterfaceDataParameter>())
+				{
+					ErrorPinCategory = PC_CameraContextData;
+				}
+
+				UEdGraphPin* ErrorPin = CameraNodeNode->CreatePin(
+						EGPD_Input, ErrorPinCategory, InterfaceParameter->TargetPropertyName);
+				InterfaceParameterSelfPin->MakeLinkTo(ErrorPin);
+				ErrorPin->bOrphanedPin = true;
+			}
 		}
 	}
 }
 
-void UCameraNodeGraphSchema::OnAddConnectableObject(UObjectTreeGraph* InGraph, UObjectTreeGraphNode* InNewNode) const
+UCameraObjectInterfaceParameterGraphNode* UCameraNodeGraphSchema::CreateInterfaceParameterNode(UEdGraph* InGraph, UCameraObjectInterfaceParameterBase* InterfaceParameter) const
 {
-	Super::OnAddConnectableObject(InGraph, InNewNode);
-
-	if (UCameraRigInterfaceParameter* InterfaceParameter = Cast<UCameraRigInterfaceParameter>(InNewNode->GetObject()))
-	{
-		UCameraRigAsset* CameraRig = Cast<UCameraRigAsset>(InGraph->GetRootObject());
-		if (ensure(CameraRig))
-		{
-			CameraRig->Modify();
-
-			const int32 Index = CameraRig->Interface.InterfaceParameters.AddUnique(InterfaceParameter);
-			ensure(Index == CameraRig->Interface.InterfaceParameters.Num() - 1);
-		}
-	}
-}
-
-void UCameraNodeGraphSchema::OnRemoveConnectableObject(UObjectTreeGraph* InGraph, UObjectTreeGraphNode* InRemovedNode) const
-{
-	Super::OnRemoveConnectableObject(InGraph, InRemovedNode);
-
-	if (UCameraRigInterfaceParameter* InterfaceParameter = Cast<UCameraRigInterfaceParameter>(InRemovedNode->GetObject()))
-	{
-		UCameraRigAsset* CameraRig = Cast<UCameraRigAsset>(InGraph->GetRootObject());
-		if (ensure(CameraRig))
-		{
-			CameraRig->Modify();
-
-			const int32 NumRemoved = CameraRig->Interface.InterfaceParameters.Remove(InterfaceParameter);
-			ensure(NumRemoved == 1);
-		}
-	}
+	FGraphNodeCreator<UCameraObjectInterfaceParameterGraphNode> GraphNodeCreator(*InGraph);
+	UCameraObjectInterfaceParameterGraphNode* InterfaceParameterNode = GraphNodeCreator.CreateNode(false);
+	InterfaceParameterNode->Initialize(InterfaceParameter);
+	GraphNodeCreator.Finalize();
+	return InterfaceParameterNode;
 }
 
 void UCameraNodeGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& ContextMenuBuilder) const
 {
-	// See if we were dragging a camera parameter pin.
+	// See if we were dragging a camera parameter pin or camera variable reference pin.
 	if (const UEdGraphPin* DraggedPin = ContextMenuBuilder.FromPin)
 	{
-		if (DraggedPin->PinType.PinCategory == PC_CameraParameter)
+		UCameraNodeGraphNode* CameraNodeNode = Cast<UCameraNodeGraphNode>(DraggedPin->GetOwningNode());
+
+		if (DraggedPin->PinType.PinCategory == PC_CameraParameter ||
+				DraggedPin->PinType.PinCategory == PC_CameraVariableReference ||
+				DraggedPin->PinType.PinCategory == PC_CameraContextData)
 		{
-			UCameraNodeGraphNode* CameraNodeNode = Cast<UCameraNodeGraphNode>(DraggedPin->GetOwningNode());
-			const FName PropertyName = CameraNodeNode->GetCameraParameterPropertyForPin(DraggedPin);
-			ensure(PropertyName != NAME_None);
+			ensure(DraggedPin->PinName != NAME_None);
+
+			// If this is an invalid parameter/data pin, don't show any actions.
+			if (DraggedPin->bOrphanedPin)
+			{
+				return;
+			}
+
+			// Find the property being dragged, so we know what kind of parameter to create.
+			const UClass* CameraNodeClass = CameraNodeNode->GetObject()->GetClass();
+			FProperty* Property = CameraNodeClass->FindPropertyByName(DraggedPin->PinName);
+
+			FCustomCameraNodeParameterInfos CustomParameters;
+			ICustomCameraNodeParameterProvider* CustomParameterProvider = Cast<ICustomCameraNodeParameterProvider>(CameraNodeNode->GetObject());
+			if (CustomParameterProvider)
+			{
+				CustomParameterProvider->GetCustomCameraNodeParameters(CustomParameters);
+			}
 
 			TSharedRef<FCameraNodeGraphSchemaAction_NewInterfaceParameterNode> Action = 
 				MakeShared<FCameraNodeGraphSchemaAction_NewInterfaceParameterNode>(
 						FText::GetEmpty(),
-						LOCTEXT("NewInterfaceParameterAction", "Camera Rig Parameter"),
-						LOCTEXT("NewInterfaceParameterActionToolTip", "Exposes this parameter on the camera rig"));
-			Action->Target = Cast<UCameraNode>(CameraNodeNode->GetObject());
-			Action->TargetPropertyName = PropertyName;
+						LOCTEXT("NewInterfaceParameterAction", "Camera Interface Parameter"),
+						LOCTEXT("NewInterfaceParameterActionToolTip", "Exposes this parameter on the camera object"));
+
+			if (DraggedPin->PinType.PinCategory == PC_CameraParameter ||
+				DraggedPin->PinType.PinCategory == PC_CameraVariableReference)
+			{
+				ECameraVariableType VariableType;
+				const UScriptStruct* BlendableStructType = nullptr;
+
+				FCustomCameraNodeBlendableParameter BlendableParameter;
+				if (CustomParameters.FindBlendableParameter(DraggedPin->PinName, BlendableParameter))
+				{
+					VariableType = BlendableParameter.ParameterType;
+					BlendableStructType = BlendableParameter.BlendableStructType;
+				}
+				else if (FStructProperty* StructProperty = CastField<FStructProperty>(Property))
+				{
+#define UE_CAMERA_VARIABLE_FOR_TYPE(ValueType, ValueName)\
+					if ((StructProperty->Struct == F##ValueName##CameraParameter::StaticStruct()) ||\
+						(StructProperty->Struct == F##ValueName##CameraVariableReference::StaticStruct()))\
+					{\
+						VariableType = ECameraVariableType::ValueName;\
+					}\
+					else
+					UE_CAMERA_VARIABLE_FOR_ALL_TYPES()
+#undef UE_CAMERA_VARIABLE_FOR_TYPE
+					{
+						// Unexpected: if there was a camera parameter pin or a variable reference pin, we should
+						// have had a camera parameter property or variable reference property!
+						ensure(false);
+						return;
+					}
+				}
+				else
+				{
+					// Unexpected as per previous comments.
+					ensure(false);
+					return;
+				}
+
+				FCameraObjectInterfaceParameterDefinition NewParameterDefinition;
+				NewParameterDefinition.ParameterType = ECameraObjectInterfaceParameterType::Blendable;
+				NewParameterDefinition.VariableType = VariableType;
+				NewParameterDefinition.BlendableStructType = BlendableStructType;
+				Action->ParameterDefinition = NewParameterDefinition;
+			}
+			else if (DraggedPin->PinType.PinCategory == PC_CameraContextData)
+			{
+				ECameraContextDataType DataType;
+				ECameraContextDataContainerType DataContainerType = ECameraContextDataContainerType::None;
+				const UObject* DataTypeObject = nullptr;
+				
+				FCustomCameraNodeDataParameter DataParameter;
+				if (CustomParameters.FindDataParameter(DraggedPin->PinName, DataParameter))
+				{
+					DataType = DataParameter.ParameterType;
+					DataContainerType = DataParameter.ParameterContainerType;
+					DataTypeObject = DataParameter.ParameterTypeObject;
+				}
+				else if (Property)
+				{
+					if (FArrayProperty* ArrayProperty = CastField<FArrayProperty>(Property))
+					{
+						DataContainerType = ECameraContextDataContainerType::Array;
+						Property = ArrayProperty->Inner;
+					}
+
+					if (FNameProperty* NameProperty = CastField<FNameProperty>(Property))
+					{
+						DataType = ECameraContextDataType::Name;
+					}
+					else if (FStrProperty* StringProperty = CastField<FStrProperty>(Property))
+					{
+						DataType = ECameraContextDataType::String;
+					}
+					else if (FEnumProperty* EnumProperty = CastField<FEnumProperty>(Property))
+					{
+						DataType = ECameraContextDataType::Enum;
+						DataTypeObject = EnumProperty->GetEnum();
+					}
+					else if (FStructProperty* StructProperty = CastField<FStructProperty>(Property))
+					{
+						DataType = ECameraContextDataType::Struct;
+						DataTypeObject = StructProperty->Struct;
+					}
+					else if (FClassProperty* ClassProperty = CastField<FClassProperty>(Property))
+					{
+						DataType = ECameraContextDataType::Class;
+						DataTypeObject = ClassProperty->PropertyClass;
+					}
+					else if (FObjectProperty* ObjectProperty = CastField<FObjectProperty>(Property))
+					{
+						DataType = ECameraContextDataType::Object;
+						DataTypeObject = ObjectProperty->PropertyClass;
+					}
+					else
+					{
+						// Unexpected as per previous comments.
+						ensure(false);
+						return;
+					}
+				}
+				else
+				{
+					// Unexpected as per previous comments.
+					ensure(false);
+					return;
+				}
+
+				FCameraObjectInterfaceParameterDefinition NewParameterDefinition;
+				NewParameterDefinition.ParameterType = ECameraObjectInterfaceParameterType::Data;
+				NewParameterDefinition.DataType = DataType;
+				NewParameterDefinition.DataContainerType = DataContainerType;
+				NewParameterDefinition.DataTypeObject = DataTypeObject;
+				Action->ParameterDefinition = NewParameterDefinition;
+			}
+
 			ContextMenuBuilder.AddAction(StaticCastSharedPtr<FEdGraphSchemaAction>(Action.ToSharedPtr()));
 
 			return;
@@ -185,137 +290,217 @@ void UCameraNodeGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Co
 
 const FPinConnectionResponse UCameraNodeGraphSchema::CanCreateConnection(const UEdGraphPin* A, const UEdGraphPin* B) const
 {
-	if (A->PinType.PinCategory == PC_CameraParameter && B->PinType.PinCategory == PC_Self)
+	// Check if we are connecting parameter pins of compatible types.
+	if ((A->PinType.PinCategory == PC_CameraParameter || 
+				A->PinType.PinCategory == PC_CameraVariableReference ||
+				A->PinType.PinCategory == PC_CameraContextData) && 
+			B->PinType.PinCategory == PC_Self &&
+			!A->bOrphanedPin)
 	{
-		UObjectTreeGraphNode* NodeB = Cast<UObjectTreeGraphNode>(B->GetOwningNode());
-		if (NodeB && NodeB->IsObjectA<UCameraRigInterfaceParameter>())
+		UCameraObjectInterfaceParameterGraphNode* NodeB = Cast<UCameraObjectInterfaceParameterGraphNode>(B->GetOwningNode());
+		if (NodeB)
 		{
-			return FPinConnectionResponse(CONNECT_RESPONSE_BREAK_OTHERS_AB, TEXT("Compatible pin types"));
+			UCameraObjectInterfaceBlendableParameter* BlendableParameter = NodeB->CastObject<UCameraObjectInterfaceBlendableParameter>();
+			if (BlendableParameter && 
+					A->PinType.PinSubCategory == UEnum::GetValueAsName(BlendableParameter->ParameterType))
+			{
+				return FPinConnectionResponse(CONNECT_RESPONSE_BREAK_OTHERS_AB, TEXT("Compatible pin types"));
+			}
+			UCameraObjectInterfaceDataParameter* DataParameter = NodeB->CastObject<UCameraObjectInterfaceDataParameter>();
+			if (DataParameter && 
+					A->PinType.PinSubCategory == UEnum::GetValueAsName(DataParameter->DataType) &&
+					A->PinType.PinSubCategoryObject == DataParameter->DataTypeObject)
+			{
+				return FPinConnectionResponse(CONNECT_RESPONSE_BREAK_OTHERS_AB, TEXT("Compatible pin types"));
+			}
 		}
 	}
-	else if (A->PinType.PinCategory == PC_Self && B->PinType.PinCategory == PC_CameraParameter)
+	else if (A->PinType.PinCategory == PC_Self && 
+			(B->PinType.PinCategory == PC_CameraParameter || 
+			 B->PinType.PinCategory == PC_CameraVariableReference ||
+			 B->PinType.PinCategory == PC_CameraContextData) &&
+			!B->bOrphanedPin)
 	{
-		UObjectTreeGraphNode* NodeA = Cast<UObjectTreeGraphNode>(A->GetOwningNode());
-		if (NodeA && NodeA->IsObjectA<UCameraRigInterfaceParameter>())
+		UCameraObjectInterfaceParameterGraphNode* NodeA = Cast<UCameraObjectInterfaceParameterGraphNode>(A->GetOwningNode());
+		if (NodeA)
 		{
-			return FPinConnectionResponse(CONNECT_RESPONSE_BREAK_OTHERS_AB, TEXT("Compatible pin types"));
+			UCameraObjectInterfaceBlendableParameter* BlendableParameter = NodeA->CastObject<UCameraObjectInterfaceBlendableParameter>();
+			if (BlendableParameter && 
+					B->PinType.PinSubCategory == UEnum::GetValueAsName(BlendableParameter->ParameterType))
+			{
+				return FPinConnectionResponse(CONNECT_RESPONSE_BREAK_OTHERS_AB, TEXT("Compatible pin types"));
+			}
+			UCameraObjectInterfaceDataParameter* DataParameter = NodeA->CastObject<UCameraObjectInterfaceDataParameter>();
+			if (DataParameter && 
+					B->PinType.PinSubCategory == UEnum::GetValueAsName(DataParameter->DataType) &&
+					B->PinType.PinSubCategoryObject == DataParameter->DataTypeObject)
+			{
+				return FPinConnectionResponse(CONNECT_RESPONSE_BREAK_OTHERS_AB, TEXT("Compatible pin types"));
+			}
 		}
 	}
 
 	return Super::CanCreateConnection(A, B);
 }
 
-bool UCameraNodeGraphSchema::OnApplyConnection(UEdGraphPin* A, UEdGraphPin* B, FDelayedPinActions& Actions) const
+bool UCameraNodeGraphSchema::OnTryCreateCustomConnection(UEdGraphPin* A, UEdGraphPin* B) const
 {
-	// Try to make a connection between a camera node's parameter pin and a camera rig interface parameter.
-	// First, figure out which is which.
-	UEdGraphPin* RigInterfacePin = nullptr;
-	UEdGraphPin* CameraParameterPin = nullptr;
+	// See if we are in the situation of connecting an interface parameter to a camera node property.
+	UEdGraphPin* TargetPin = nullptr;
+	UObjectTreeGraphNode* TargetNode = nullptr;
+	UCameraObjectInterfaceParameterGraphNode* InterfaceParameterNode = nullptr;
 
-	if (A->PinType.PinCategory == PC_CameraParameter && B->PinType.PinCategory == PC_Self)
+	if ((A->PinType.PinCategory == PC_CameraParameter || 
+				A->PinType.PinCategory == PC_CameraVariableReference ||
+				A->PinType.PinCategory == PC_CameraContextData) && 
+			B->PinType.PinCategory == PC_Self)
 	{
-		RigInterfacePin = B;
-		CameraParameterPin = A;
+		TargetPin = A;
+		TargetNode = Cast<UObjectTreeGraphNode>(A->GetOwningNode());
+		InterfaceParameterNode = Cast<UCameraObjectInterfaceParameterGraphNode>(B->GetOwningNode());
 	}
-	else if (A->PinType.PinCategory == PC_Self && B->PinType.PinCategory == PC_CameraParameter)
+	else if (A->PinType.PinCategory == PC_Self && 
+			(B->PinType.PinCategory == PC_CameraParameter || 
+			 B->PinType.PinCategory == PC_CameraVariableReference ||
+			 B->PinType.PinCategory == PC_CameraContextData))
 	{
-		RigInterfacePin = A;
-		CameraParameterPin = B;
-	}
-
-	if (!RigInterfacePin || !CameraParameterPin)
-	{
-		return false;
-	}
-
-	// Now make sure both nodes are what we expect, and that they have what we need.
-	UObjectTreeGraphNode* RigParameterNode = Cast<UObjectTreeGraphNode>(RigInterfacePin->GetOwningNode());
-	if (!RigParameterNode)
-	{
-		return false;
-	}
-	UCameraRigInterfaceParameter* RigParameter = RigParameterNode->CastObject<UCameraRigInterfaceParameter>();
-	if (!RigParameter)
-	{
-		return false;
+		InterfaceParameterNode = Cast<UCameraObjectInterfaceParameterGraphNode>(A->GetOwningNode());
+		TargetNode = Cast<UObjectTreeGraphNode>(B->GetOwningNode());
+		TargetPin = B;
 	}
 
-	UCameraNodeGraphNode* CameraNodeNode = Cast<UCameraNodeGraphNode>(CameraParameterPin->GetOwningNode());
-	if (!CameraNodeNode)
+	if (TargetNode && TargetPin && InterfaceParameterNode)
 	{
-		return false;
-	}
-	UCameraNode* CameraNode = CameraNodeNode->CastObject<UCameraNode>();
-	if (!CameraNode)
-	{
-		return false;
-	}
-	const FName PropertyName = CameraNodeNode->GetCameraParameterPropertyForPin(CameraParameterPin);
-	if (PropertyName.IsNone())
-	{
-		return false;
+		UCameraNode* Target = TargetNode->CastObject<UCameraNode>();
+		UCameraObjectInterfaceParameterBase* InterfaceParameter = InterfaceParameterNode->GetInterfaceParameter();
+		if (Target && InterfaceParameter)
+		{
+			InterfaceParameter->Modify();
+
+			InterfaceParameter->Target = Target;
+			InterfaceParameter->TargetPropertyName = TargetPin->PinName;
+		}
+
+		return true;
 	}
 
-	// Make the connection.
-	RigParameter->Modify();
+	return false;
+}
 
-	RigParameter->Target = CameraNode;
-	RigParameter->TargetPropertyName = PropertyName;
-	if (RigParameter->InterfaceParameterName.IsEmpty())
+bool UCameraNodeGraphSchema::OnBreakCustomPinLinks(UEdGraphPin& TargetPin) const
+{
+	// See if we are in the situation of an interface parameter node being disconnected from 
+	// a camera node property pin.
+	UCameraObjectInterfaceParameterGraphNode* InterfaceParameterNode = nullptr;
+
+	if (TargetPin.PinType.PinCategory == PC_CameraParameter ||
+			TargetPin.PinType.PinCategory == PC_CameraVariableReference ||
+			TargetPin.PinType.PinCategory == PC_CameraContextData)
 	{
-		RigParameter->InterfaceParameterName = PropertyName.ToString();
+		if (TargetPin.LinkedTo.Num() > 0)
+		{
+			InterfaceParameterNode = Cast<UCameraObjectInterfaceParameterGraphNode>(TargetPin.LinkedTo[0]->GetOwningNode());
+		}
+	}
+	else if (TargetPin.PinType.PinCategory == PC_Self)
+	{
+		InterfaceParameterNode = Cast<UCameraObjectInterfaceParameterGraphNode>(TargetPin.GetOwningNode());
+	}
+
+	if (InterfaceParameterNode)
+	{
+		UCameraObjectInterfaceParameterBase* InterfaceParameter = InterfaceParameterNode->GetInterfaceParameter();
+		if (InterfaceParameter)
+		{
+			InterfaceParameter->Modify();
+
+			InterfaceParameter->Target = nullptr;
+			InterfaceParameter->TargetPropertyName = NAME_None;
+		}
+
+		return true;
+	}
+
+	return false;
+}
+
+bool UCameraNodeGraphSchema::OnBreakSingleCustomPinLink(UEdGraphPin* SourcePin, UEdGraphPin* TargetPin) const
+{
+	// See if we are in the situation of an interface parameter node being disconnected from 
+	// a camera node property pin.
+	UCameraObjectInterfaceParameterGraphNode* InterfaceParameterNode = nullptr;
+	if (SourcePin->PinType.PinCategory == PC_Self)
+	{
+		InterfaceParameterNode = Cast<UCameraObjectInterfaceParameterGraphNode>(SourcePin->GetOwningNode());
+	}
+	else if (TargetPin->PinType.PinCategory == PC_Self)
+	{
+		InterfaceParameterNode = Cast<UCameraObjectInterfaceParameterGraphNode>(TargetPin->GetOwningNode());
+	}
+
+	if (InterfaceParameterNode)
+	{
+		UCameraObjectInterfaceParameterBase* InterfaceParameter = InterfaceParameterNode->GetInterfaceParameter();
+		if (InterfaceParameter)
+		{
+			InterfaceParameter->Modify();
+
+			InterfaceParameter->Target = nullptr;
+			InterfaceParameter->TargetPropertyName = NAME_None;
+		}
+
+		return true;
+	}
+
+	return false;
+}
+
+FLinearColor UCameraNodeGraphSchema::GetPinTypeColor(const FEdGraphPinType& PinType) const
+{
+	if (PinType.PinCategory == PC_CameraParameter || PinType.PinCategory == PC_CameraVariableReference)
+	{
+		const FName TypeName = PinType.PinSubCategory;
+		return PinColors.GetPinColor(TypeName);
+	}
+	if (PinType.PinCategory == PC_CameraContextData)
+	{
+		return PinColors.GetStructPinColor();
+	}
+
+	return UObjectTreeGraphSchema::GetPinTypeColor(PinType);
+}
+
+bool UCameraNodeGraphSchema::SafeDeleteNodeFromGraph(UEdGraph* Graph, UEdGraphNode* Node) const
+{
+	Super::SafeDeleteNodeFromGraph(Graph, Node);
+
+	// Deleting an interface parameter node simply removes its bHasGraphNode flag.
+	// To actually delete the parameter, the user needs to remove it from the "parameters" panel.
+	if (UCameraObjectInterfaceParameterGraphNode* InterfaceParameterNode = Cast<UCameraObjectInterfaceParameterGraphNode>(Node))
+	{
+		if (UCameraObjectInterfaceParameterBase* InterfaceParameter = InterfaceParameterNode->GetInterfaceParameter())
+		{
+			InterfaceParameter->Modify();
+			InterfaceParameter->bHasGraphNode = false;
+		}
 	}
 
 	return true;
 }
 
-bool UCameraNodeGraphSchema::OnApplyDisconnection(UEdGraphPin* TargetPin, FDelayedPinActions& Actions, bool bIsReconnecting) const
+UEdGraphPin* UCameraNodeGraphSchema::FindPin(UEdGraphNode* InNode, const FName& InPinName, const FName& InPinCategoryName) const
 {
-	// See if we have a rig parameter connection to break.
-	if (TargetPin->PinType.PinCategory == PC_Self || TargetPin->PinType.PinCategory == PC_CameraParameter)
+	UEdGraphPin* const* FoundItem = InNode->Pins.FindByPredicate(
+			[InPinName, InPinCategoryName](UEdGraphPin* Item)
+			{ 
+				return Item->GetFName() == InPinName &&
+					(InPinCategoryName.IsNone() || Item->PinType.PinCategory == InPinCategoryName);
+			});
+	if (FoundItem)
 	{
-		UEdGraphPin* RigParameterSelfPin = TargetPin;
-		if (TargetPin->PinType.PinCategory == PC_CameraParameter)
-		{
-			RigParameterSelfPin = TargetPin->LinkedTo[0];
-		}
-
-		UObjectTreeGraphNode* RigParameterNode = Cast<UObjectTreeGraphNode>(RigParameterSelfPin->GetOwningNode());
-		if (!RigParameterNode)
-		{
-			return false;
-		}
-
-		UCameraRigInterfaceParameter* RigParameter = RigParameterNode->CastObject<UCameraRigInterfaceParameter>();
-		if (RigParameter)
-		{
-			RigParameter->Modify();
-
-			RigParameter->Target = nullptr;
-			RigParameter->TargetPropertyName = NAME_None;
-			RigParameter->PrivateVariable = nullptr;
-
-			return true;
-		}
+		return *FoundItem;
 	}
-
-	return false;
-}
-
-bool UCameraNodeGraphSchema::OnApplyDisconnection(UEdGraphPin* SourcePin, UEdGraphPin* TargetPin, FDelayedPinActions& Actions) const
-{
-	UObjectTreeGraphNode* RigParameterNode = nullptr;
-
-	if (SourcePin->PinType.PinCategory == PC_Self && TargetPin->PinType.PinCategory == PC_CameraParameter)
-	{
-		return OnApplyDisconnection(SourcePin, Actions, false);
-	}
-	else if (SourcePin->PinType.PinCategory == PC_CameraParameter && TargetPin->PinType.PinCategory == PC_Self)
-	{
-		return OnApplyDisconnection(TargetPin, Actions, false);
-	}
-
-	return false;
+	return nullptr;
 }
 
 FCameraNodeGraphSchemaAction_NewInterfaceParameterNode::FCameraNodeGraphSchemaAction_NewInterfaceParameterNode()
@@ -327,7 +512,7 @@ FCameraNodeGraphSchemaAction_NewInterfaceParameterNode::FCameraNodeGraphSchemaAc
 {
 }
 
-UEdGraphNode* FCameraNodeGraphSchemaAction_NewInterfaceParameterNode::PerformAction(UEdGraph* ParentGraph, UEdGraphPin* FromPin, const FVector2D Location, bool bSelectNewNode)
+UEdGraphNode* FCameraNodeGraphSchemaAction_NewInterfaceParameterNode::PerformAction(UEdGraph* ParentGraph, UEdGraphPin* FromPin, FPerformGraphActionLocation Location, bool bSelectNewNode)
 {
 	UObjectTreeGraph* ObjectTreeGraph = Cast<UObjectTreeGraph>(ParentGraph);
 	if (!ensure(ObjectTreeGraph))
@@ -335,31 +520,109 @@ UEdGraphNode* FCameraNodeGraphSchemaAction_NewInterfaceParameterNode::PerformAct
 		return nullptr;
 	}
 
-	UCameraRigAsset* CameraRig = Cast<UCameraRigAsset>(ObjectTreeGraph->GetRootObject());
-	if (!ensure(CameraRig))
+	UBaseCameraObject* CameraObject = Cast<UBaseCameraObject>(ObjectTreeGraph->GetRootObject());
+	if (!ensure(CameraObject))
 	{
 		return nullptr;
 	}
 
 	const FScopedTransaction Transaction(LOCTEXT("CreateNewNodeAction", "Create New Node"));
 
-	const UObjectTreeGraphSchema* Schema = CastChecked<UObjectTreeGraphSchema>(ParentGraph->GetSchema());
+	const UCameraNodeGraphSchema* Schema = CastChecked<UCameraNodeGraphSchema>(ParentGraph->GetSchema());
 
-	UCameraRigInterfaceParameter* NewInterfaceParameter = NewObject<UCameraRigInterfaceParameter>(CameraRig, NAME_None, RF_Transactional);
-	// The interface parameter's properties will be set correctly inside AutowireNewNode by virtue
+	CameraObject->Modify();
+
+	// Create a new interface parameter and set it up based on the pin we're creating it from, if any.
+	UCameraObjectInterfaceParameterBase* NewInterfaceParameter = nullptr;
+	if (ParameterDefinition.ParameterType == ECameraObjectInterfaceParameterType::Blendable)
+	{
+		UCameraObjectInterfaceBlendableParameter* NewBlendableParameter = NewObject<UCameraObjectInterfaceBlendableParameter>(CameraObject, NAME_None, RF_Transactional);
+		NewBlendableParameter->ParameterType = ParameterDefinition.VariableType;
+		NewBlendableParameter->BlendableStructType = ParameterDefinition.BlendableStructType;
+		CameraObject->Interface.BlendableParameters.Add(NewBlendableParameter);
+		NewInterfaceParameter = NewBlendableParameter;
+	}
+	else if (ParameterDefinition.ParameterType == ECameraObjectInterfaceParameterType::Data)
+	{
+		UCameraObjectInterfaceDataParameter* NewDataParameter = NewObject<UCameraObjectInterfaceDataParameter>(CameraObject, NAME_None, RF_Transactional);
+		NewDataParameter->DataType = ParameterDefinition.DataType;
+		NewDataParameter->DataContainerType = ParameterDefinition.DataContainerType;
+		NewDataParameter->DataTypeObject = ParameterDefinition.DataTypeObject;
+		CameraObject->Interface.DataParameters.Add(NewDataParameter);
+		NewInterfaceParameter = NewDataParameter;
+	}
+
+	if (ensure(NewInterfaceParameter))
+	{
+		NewInterfaceParameter->InterfaceParameterName = FromPin ? FromPin->GetName() : NewInterfaceParameter->GetName();
+		NewInterfaceParameter->bHasGraphNode = true;
+	}
+
+	// The interface parameter's other properties will be set correctly inside AutowireNewNode by virtue
 	// of getting connected to the dragged camera node pin.
 
 	ObjectTreeGraph->Modify();
 
-	UObjectTreeGraphNode* NewGraphNode = Schema->CreateObjectNode(ObjectTreeGraph, NewInterfaceParameter);
-
-	Schema->AddConnectableObject(ObjectTreeGraph, NewGraphNode);
+	UCameraObjectInterfaceParameterGraphNode* NewGraphNode = Schema->CreateInterfaceParameterNode(ObjectTreeGraph, NewInterfaceParameter);
 
 	NewGraphNode->NodePosX = Location.X;
 	NewGraphNode->NodePosY = Location.Y;
 	NewGraphNode->OnGraphNodeMoved(false);
 
 	NewGraphNode->AutowireNewNode(FromPin);
+
+	CameraObject->EventHandlers.Notify(&UE::Cameras::ICameraObjectEventHandler::OnCameraObjectInterfaceChanged);
+
+	return NewGraphNode;
+}
+
+FCameraNodeGraphSchemaAction_AddInterfaceParameterNode::FCameraNodeGraphSchemaAction_AddInterfaceParameterNode()
+{
+}
+
+FCameraNodeGraphSchemaAction_AddInterfaceParameterNode::FCameraNodeGraphSchemaAction_AddInterfaceParameterNode(FText InNodeCategory, FText InMenuDesc, FText InToolTip, const int32 InGrouping, FText InKeywords)
+	: FEdGraphSchemaAction(InNodeCategory, InMenuDesc, InToolTip, InGrouping, InKeywords)
+{
+}
+
+UEdGraphNode* FCameraNodeGraphSchemaAction_AddInterfaceParameterNode::PerformAction(UEdGraph* ParentGraph, UEdGraphPin* FromPin, FPerformGraphActionLocation Location, bool bSelectNewNode)
+{
+	if (!InterfaceParameter || InterfaceParameter->bHasGraphNode)
+	{
+		return nullptr;
+	}
+
+	UObjectTreeGraph* ObjectTreeGraph = Cast<UObjectTreeGraph>(ParentGraph);
+	if (!ensure(ObjectTreeGraph))
+	{
+		return nullptr;
+	}
+
+	UBaseCameraObject* CameraObject = Cast<UBaseCameraObject>(ObjectTreeGraph->GetRootObject());
+	if (!ensure(CameraObject))
+	{
+		return nullptr;
+	}
+
+	const FScopedTransaction Transaction(LOCTEXT("CreateNewNodeAction", "Create New Node"));
+
+	const UCameraNodeGraphSchema* Schema = CastChecked<UCameraNodeGraphSchema>(ParentGraph->GetSchema());
+
+	// Simply flag the interface parameter has having been added to the graph, and create a node for it.
+	InterfaceParameter->Modify();
+	InterfaceParameter->bHasGraphNode = true;
+
+	ParentGraph->Modify();
+	
+	UCameraObjectInterfaceParameterGraphNode* NewGraphNode = Schema->CreateInterfaceParameterNode(ParentGraph, InterfaceParameter);
+
+	NewGraphNode->NodePosX = Location.X;
+	NewGraphNode->NodePosY = Location.Y;
+	NewGraphNode->OnGraphNodeMoved(false);
+
+	NewGraphNode->AutowireNewNode(FromPin);
+
+	CameraObject->EventHandlers.Notify(&UE::Cameras::ICameraObjectEventHandler::OnCameraObjectInterfaceChanged);
 
 	return NewGraphNode;
 }

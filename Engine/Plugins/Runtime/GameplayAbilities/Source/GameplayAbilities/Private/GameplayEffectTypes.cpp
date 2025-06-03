@@ -352,9 +352,9 @@ bool FGameplayEffectContext::IsLocallyControlledPlayer() const
 	{
 		Pawn = Cast<APawn>(EffectCauser.Get());
 	}
-	if (Pawn && Pawn->Controller)
+	if (Pawn && Pawn->GetController())
 	{
-		return Pawn->Controller->IsLocalPlayerController();
+		return Pawn->GetController()->IsLocalPlayerController();
 	}
 	return false;
 }
@@ -616,6 +616,11 @@ bool FGameplayTagCountContainer::GatherTagChangeDelegates(const FGameplayTag& Ta
 
 bool FGameplayTagCountContainer::UpdateTagMap_Internal(const FGameplayTag& Tag, int32 CountDelta)
 {
+	if (!ensureMsgf(Tag.IsValid(), TEXT("FGameplayTagCountContainer attempted to update tag map with an invalid Tag (None)!")))
+	{
+		return false;
+	}
+
 	if (!UpdateExplicitTags(Tag, CountDelta, false))
 	{
 		return false;
@@ -773,6 +778,12 @@ void FGameplayTagBlueprintPropertyMap::Unregister()
 
 void FGameplayTagBlueprintPropertyMap::GameplayTagEventCallback(const FGameplayTag Tag, int32 NewCount, TWeakObjectPtr<UObject> RegisteredOwner)
 {
+	if (!RegisteredOwner.IsValid() || !CachedOwner.IsValid())
+	{
+		ABILITY_LOG(Warning, TEXT("FGameplayTagBlueprintPropertyMap::GameplayTagEventCallback called with corrupted RegisteredOwner or corrupted CachedOwner!"));
+		return;
+	}
+	
 	// If the index and serial don't match with registered owner, the memory might be trashed so abort
 	if (!ensure(RegisteredOwner.HasSameIndexAndSerialNumber(CachedOwner)))
 	{
@@ -1261,9 +1272,9 @@ bool FGameplayCueParameters::IsInstigatorLocallyControlledPlayer(AActor* Fallbac
 			}
 		}
 
-		if (Pawn && Pawn->Controller)
+		if (Pawn && Pawn->GetController())
 		{
-			return Pawn->Controller->IsLocalPlayerController();
+			return Pawn->GetController()->IsLocalPlayerController();
 		}
 	}
 
@@ -1463,8 +1474,15 @@ void FMinimalReplicationTagCountMap::UpdateOwnerTagMap()
 	{
 		for (auto It = TagMap.CreateIterator(); It; ++It)
 		{
-			Owner->SetTagMapCount(It->Key, It->Value);
+			const FGameplayTag Tag = It->Key;
+			const int32 NewValue = It->Value;
 
+			Owner->SetTagMapCount(Tag, NewValue);
+			UE_CLOG((NewValue != It->Value), LogAbilitySystem, Warning, TEXT("Callback for SetTagMapCount(%s, %d) caused its own TagCount to change to %d (likely an unwanted recursion in your registered TagChanged Listeners)"), *Tag.ToString(), NewValue, It->Value);
+		}
+
+		for (auto It = TagMap.CreateIterator(); It; ++It)
+		{
 			// Remove tags with a count of zero from the map. This prevents them
 			// from being replicated incorrectly when recording client replays.
 			if (It->Value == 0)

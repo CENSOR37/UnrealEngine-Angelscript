@@ -227,6 +227,8 @@ namespace EpicGames.Horde.Storage.Nodes
 		/// <param name="cancellationToken">Cancellation token for the operation</param>
 		public async Task AppendAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken)
 		{
+			_hasher.Update(data.Span);
+
 			for (; ; )
 			{
 				int appendLength = AppendToLeafNode(_writer.WrittenMemory.Span, data.Span, ref _leafHash, _leafChunkOptions);
@@ -243,7 +245,6 @@ namespace EpicGames.Horde.Storage.Nodes
 
 				await FlushLeafNodeAsync(cancellationToken);
 			}
-			_hasher.Update(data.Span);
 		}
 
 		/// <summary>
@@ -330,8 +331,9 @@ namespace EpicGames.Horde.Storage.Nodes
 		/// <returns>Handle to the root node</returns>
 		public async Task<LeafChunkedData> CompleteAsync(CancellationToken cancellationToken)
 		{
+			IoHash hash = IoHash.FromBlake3(_hasher);
 			await FlushLeafNodeAsync(cancellationToken);
-			LeafChunkedData leafChunkedData = new LeafChunkedData(IoHash.FromBlake3(_hasher), new List<ChunkedDataNodeRef>(_leafHandles));
+			LeafChunkedData leafChunkedData = new LeafChunkedData(hash, new List<ChunkedDataNodeRef>(_leafHandles));
 
 			_leafHandles.Clear();
 			_hasher.Reset();
@@ -359,7 +361,33 @@ namespace EpicGames.Horde.Storage.Nodes
 	/// </summary>
 	/// <param name="StreamHash">Hash of the stream as a contiguous buffer</param>
 	/// <param name="Root">Handle to the root chunk containing the data</param>
-	public record class ChunkedData(IoHash StreamHash, ChunkedDataNodeRef Root);
+	public record class ChunkedData(IoHash StreamHash, ChunkedDataNodeRef Root)
+	{
+		static readonly ChunkingOptions s_defaultChunkingOptions = new ChunkingOptions();
+
+		/// <summary>
+		/// Creates chunked data from a block of memory
+		/// </summary>
+		/// <param name="blobWriter">Writer for output blobs</param>
+		/// <param name="data">Data to create from</param>
+		/// <param name="cancellationToken">Cancellation token for the operation</param>
+		public static Task<ChunkedData> CreateAsync(IBlobWriter blobWriter, ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)
+			=> CreateAsync(blobWriter, data, s_defaultChunkingOptions, cancellationToken);
+
+		/// <summary>
+		/// Creates chunked data from a block of memory
+		/// </summary>
+		/// <param name="blobWriter">Writer for output blobs</param>
+		/// <param name="data">Data to create from</param>
+		/// <param name="chunkingOptions">Options controlling the chunking</param>
+		/// <param name="cancellationToken">Cancellation token for the operation</param>
+		public static async Task<ChunkedData> CreateAsync(IBlobWriter blobWriter, ReadOnlyMemory<byte> data, ChunkingOptions chunkingOptions, CancellationToken cancellationToken = default)
+		{
+			using ChunkedDataWriter chunkedWriter = new ChunkedDataWriter(blobWriter, chunkingOptions);
+			await chunkedWriter.AppendAsync(data, cancellationToken);
+			return await chunkedWriter.FlushAsync(cancellationToken);
+		}
+	}
 
 	/// <summary>
 	/// Writes chunked data to an output writer
@@ -428,7 +456,7 @@ namespace EpicGames.Horde.Storage.Nodes
 		/// </summary>
 		/// <param name="data">Data to append</param>
 		/// <param name="cancellationToken">Cancellation token for the operation</param>
-		public async Task AppendAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken)
+		public async Task AppendAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)
 		{
 			await _leafWriter.AppendAsync(data, cancellationToken);
 		}

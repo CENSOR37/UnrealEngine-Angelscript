@@ -17,13 +17,28 @@
 
 FModuleInstanceHandle::FModuleInstanceHandle(const UModularRig* InModularRig, const FString& InPath)
 : ModularRig(const_cast<UModularRig*>(InModularRig))
-, Path(InPath)
+, ModuleName(NAME_None)
+{
+	FRigHierarchyModulePath Path(InPath);
+	if(Path.IsValid())
+	{
+		ModuleName = Path.GetElementFName();
+	}
+	else if(!InPath.IsEmpty())
+	{
+		ModuleName = *InPath;
+	}
+}
+
+FModuleInstanceHandle::FModuleInstanceHandle(const UModularRig* InModularRig, const FName& InModuleName)
+: ModularRig(const_cast<UModularRig*>(InModularRig))
+, ModuleName(InModuleName)
 {
 }
 
 FModuleInstanceHandle::FModuleInstanceHandle(const UModularRig* InModularRig, const FRigModuleInstance* InModule)
 : ModularRig(const_cast<UModularRig*>(InModularRig))
-, Path(InModule->GetPath())
+, ModuleName(InModule->Name)
 {
 }
 
@@ -31,7 +46,7 @@ const FRigModuleInstance* FModuleInstanceHandle::Get() const
 {
 	if(const UModularRig* ResolvedRig = ModularRig.Get())
 	{
-		return ResolvedRig->FindModule(Path);
+		return ResolvedRig->FindModule(ModuleName);
 	}
 	return nullptr;
 }
@@ -55,33 +70,6 @@ void UModularRig::BeginDestroy()
 #if WITH_EDITOR
 	FCoreUObjectDelegates::OnObjectsReinstanced.RemoveAll(this);
 #endif
-}
-
-FString FRigModuleInstance::GetShortName() const
-{
-	if(const FRigModuleReference* ModuleReference = GetModuleReference())
-	{
-		const FString ShortName = ModuleReference->GetShortName();
-		if(!ShortName.IsEmpty())
-		{
-			return ShortName;
-		}
-	}
-	return Name.ToString();
-}
-
-FString FRigModuleInstance::GetPath() const
-{
-	if (!IsRootModule())
-	{
-		return URigHierarchy::JoinNameSpace(ParentPath, Name.ToString()); 
-	}
-	return Name.ToString();
-}
-
-FString FRigModuleInstance::GetNamespace() const
-{
-	return FString::Printf(TEXT("%s:"), *GetPath());
 }
 
 UControlRig* FRigModuleInstance::GetRig() const
@@ -127,7 +115,7 @@ const FRigModuleReference* FRigModuleInstance::GetModuleReference() const
 		if(const UModularRig* ModularRig = Cast<UModularRig>(Rig->GetParentRig()))
 		{
 			const FModularRigModel& Model = ModularRig->GetModularRigModel();
-			return Model.FindModule(GetPath());
+			return Model.FindModule(Name);
 		}
 	}
 	return nullptr;
@@ -135,15 +123,19 @@ const FRigModuleReference* FRigModuleInstance::GetModuleReference() const
 
 const FRigModuleInstance* FRigModuleInstance::GetParentModule() const
 {
-	if(ParentPath.IsEmpty())
+	if(ParentModuleName.IsNone())
 	{
-		return this;
+		return nullptr;
+	}
+	if(CachedParentModule)
+	{
+		return CachedParentModule;
 	}
 	if(const UControlRig* Rig = GetRig())
 	{
 		if(const UModularRig* ModularRig = Cast<UModularRig>(Rig->GetParentRig()))
 		{
-			return ModularRig->FindModule(ParentPath);
+			return ModularRig->FindModule(ParentModuleName);
 		}
 	}
 	return nullptr;
@@ -151,46 +143,41 @@ const FRigModuleInstance* FRigModuleInstance::GetParentModule() const
 
 const FRigModuleInstance* FRigModuleInstance::GetRootModule() const
 {
-	if(ParentPath.IsEmpty())
+	if(ParentModuleName.IsNone())
 	{
 		return this;
 	}
-	if(const UControlRig* Rig = GetRig())
+	if(const FRigModuleInstance* ParentModule = GetParentModule())
 	{
-		if(const UModularRig* ModularRig = Cast<UModularRig>(Rig->GetParentRig()))
-		{
-			FString RootPath = ParentPath;
-			(void)URigHierarchy::SplitNameSpace(ParentPath, &RootPath, nullptr, false);
-			return ModularRig->FindModule(RootPath);
-		}
+		return ParentModule->GetRootModule();
 	}
 	return nullptr;
 }
 
 const FRigConnectorElement* FRigModuleInstance::FindPrimaryConnector() const
 {
-	if(PrimaryConnector)
-	{
-		return PrimaryConnector;
-	}
-	
 	if(const UControlRig* Rig = GetRig())
 	{
 		if(const URigHierarchy* Hierarchy = Rig->GetHierarchy())
 		{
-			const FString MyModulePath = GetPath();
+			PrimaryConnector.UpdateCache(Hierarchy);
+			if(PrimaryConnector.IsValid())
+			{
+				return Cast<FRigConnectorElement>(PrimaryConnector.GetElement());
+			}
+
 			const TArray<FRigConnectorElement*> AllConnectors = Hierarchy->GetConnectors();
 			for(const FRigConnectorElement* Connector : AllConnectors)
 			{
 				if(Connector->IsPrimary())
 				{
-					const FString ModulePath = Hierarchy->GetModulePath(Connector->GetKey());
-					if(!ModulePath.IsEmpty())
+					const FName ConnectorModuleName = Hierarchy->GetModuleFName(Connector->GetKey());
+					if(!ConnectorModuleName.IsNone())
 					{
-						if(ModulePath.Equals(MyModulePath, ESearchCase::IgnoreCase))
+						if(ConnectorModuleName == Name)
 						{
-							PrimaryConnector = Connector;
-							return PrimaryConnector;
+							PrimaryConnector.UpdateCache(Connector->GetKey(), Hierarchy);
+							return Cast<FRigConnectorElement>(PrimaryConnector.GetElement());
 						}
 					}
 				}
@@ -207,14 +194,13 @@ TArray<const FRigConnectorElement*> FRigModuleInstance::FindConnectors() const
 	{
 		if(const URigHierarchy* Hierarchy = Rig->GetHierarchy())
 		{
-			const FString MyModulePath = GetPath();
 			const TArray<FRigConnectorElement*> AllConnectors = Hierarchy->GetConnectors();
 			for(const FRigConnectorElement* Connector : AllConnectors)
 			{
-				const FString ModulePath = Hierarchy->GetModulePath(Connector->GetKey());
-				if(!ModulePath.IsEmpty())
+				const FName ConnectorModuleName = Hierarchy->GetModuleFName(Connector->GetKey());
+				if(!ConnectorModuleName.IsNone())
 				{
-					if(ModulePath.Equals(MyModulePath, ESearchCase::IgnoreCase))
+					if(ConnectorModuleName == Name)
 					{
 						Connectors.Add(Connector);
 					}
@@ -227,7 +213,42 @@ TArray<const FRigConnectorElement*> FRigModuleInstance::FindConnectors() const
 
 bool FRigModuleInstance::IsRootModule() const
 {
-	return ParentPath.IsEmpty();
+	return ParentModuleName.IsNone();
+}
+
+FString FRigModuleInstance::GetModulePrefix() const
+{
+	return Name.ToString() + FRigHierarchyModulePath::ModuleNameSuffix;
+}
+
+FString FRigModuleInstance::GetModulePath_Deprecated() const
+{
+	return ParentPath_DEPRECATED.IsEmpty() ?
+		Name.ToString() :
+		URigHierarchy::JoinNameSpace_Deprecated(ParentPath_DEPRECATED, Name.ToString());
+}
+
+bool FRigModuleInstance::HasChildModule(const FName& InModuleName, bool bRecursive) const
+{
+	if(InModuleName.IsNone())
+	{
+		return false;
+	}
+	for(const FRigModuleInstance* ChildModule : CachedChildren)
+	{
+		if(ChildModule->Name == InModuleName)
+		{
+			return true;
+		}
+		if(bRecursive)
+		{
+			if(ChildModule->HasChildModule(InModuleName, bRecursive))
+			{
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 void UModularRig::PostInitProperties()
@@ -246,6 +267,7 @@ void UModularRig::Serialize(FArchive& Ar)
 	{
 		ModularRigModel.UpdateCachedChildren();
 		ModularRigModel.Connections.UpdateFromConnectionList();
+		UpdateCachedChildren();
 	}
 }
 
@@ -254,7 +276,6 @@ void UModularRig::PostLoad()
 	Super::PostLoad();
 	ModularRigModel.UpdateCachedChildren();
 	ModularRigModel.Connections.UpdateFromConnectionList();
-	ResetShortestDisplayPathCache();
 }
 
 void UModularRig::InitializeVMs(bool bRequestInit)
@@ -304,7 +325,7 @@ void UModularRig::UpdateModuleHierarchyFromCDO()
 			{
 				if(IsValid(ModuleRig))
 				{
-					PreviousModuleRigs.Add(Module.GetPath(), ModuleRig);
+					PreviousModuleRigs.Add(Module.Name, ModuleRig);
 				}
 			}
         }
@@ -329,9 +350,9 @@ void UModularRig::UpdateModuleHierarchyFromCDO()
 				(void)AddModuleInstance(
 					InModuleReference->Name,
 					InModuleReference->Class.Get(),
-					FindModule(InModuleReference->ParentPath),
-					Model.Connections.GetModuleConnectionMap(InModuleReference->GetPath()),
-					InModuleReference->ConfigValues);
+					FindModule(InModuleReference->ParentModuleName),
+					Model.Connections.GetModuleConnectionMap(InModuleReference->Name),
+					InModuleReference->ConfigOverrides);
 			}
 
 			// continue to the next module
@@ -339,7 +360,7 @@ void UModularRig::UpdateModuleHierarchyFromCDO()
 		});
 
 		// discard any remaining rigs
-		for(const TPair<FString, UControlRig*>& Pair : PreviousModuleRigs)
+		for(const TPair<FName, UControlRig*>& Pair : PreviousModuleRigs)
 		{
 			DiscardModuleRig(Pair.Value);
 		}
@@ -349,9 +370,9 @@ void UModularRig::UpdateModuleHierarchyFromCDO()
 		// modules have to exist first
 		ForEachModule([this, Model](const FRigModuleInstance* Module) -> bool
 		{
-			if(const FRigModuleReference* ModuleReference = Model.FindModule(Module->GetPath()))
+			if(const FRigModuleReference* ModuleReference = Model.FindModule(Module->Name))
 			{
-				(void)SetModuleVariableBindings(ModuleReference->GetPath(), ModuleReference->Bindings);
+				(void)SetModuleVariableBindings(ModuleReference->Name, ModuleReference->Bindings);
 			}
 			if(UControlRig* ModuleRig = Module->GetRig())
 			{
@@ -387,11 +408,10 @@ bool UModularRig::Execute_Internal(const FName& InEventName)
 				// belong to the module's namespace
 				if (InEventName == FRigUnit_InteractionExecution::EventName)
 				{
-					const FString ModuleNamespace = Module->GetNamespace();
 					const bool bIsInteracting = UnitContext.ElementsBeingInteracted.ContainsByPredicate(
-						[ModuleNamespace, Hierarchy](const FRigElementKey& InteractionElement)
+						[Module, Hierarchy](const FRigElementKey& InteractionElement)
 						{
-							return ModuleNamespace == Hierarchy->GetNameSpace(InteractionElement);
+							return Module->Name == Hierarchy->GetModuleFName(InteractionElement);
 						});
 					if (!bIsInteracting)
 					{
@@ -405,6 +425,12 @@ bool UModularRig::Execute_Internal(const FName& InEventName)
 		});
 
 		ExecuteQueue();
+
+		if (bAccumulateTime)
+		{
+			AbsoluteTime += DeltaTime;
+		}
+		
 		return true;
 	}
 	return false;
@@ -428,6 +454,42 @@ const TArray<FName>& UModularRig::GetSupportedEvents() const
 		UpdateSupportedEvents();
 	}
 	return SupportedEvents;
+}
+
+void UModularRig::GetControlsInOrder(TArray<FRigControlElement*>& SortedControls) const
+{
+	SortedControls.Reset();
+
+	if(DynamicHierarchy == nullptr)
+	{
+		return;
+	}
+
+	TMap<FName, TArray<FRigControlElement*>> ControlsByModule;
+
+	DynamicHierarchy->Traverse([&](FRigBaseElement* Element, bool& bContinue)
+	{
+		if (FRigControlElement* Control = Cast<FRigControlElement>(Element))
+		{
+			const FName ModuleName = DynamicHierarchy->GetModuleFName(Control->GetKey());
+			ControlsByModule.FindOrAdd(ModuleName).AddUnique(Control);
+		}
+		bContinue = true;
+	});
+
+	ForEachModule([ControlsByModule, &SortedControls](const FRigModuleInstance* Module) -> bool
+	{
+		if (const TArray<FRigControlElement*>* Controls = ControlsByModule.Find(Module->Name))
+		{
+			SortedControls.Append(*Controls);
+		}
+		return true;
+	});
+	
+	if (TArray<FRigControlElement*>* Controls = ControlsByModule.Find(NAME_None))
+	{
+		SortedControls.Append(*Controls);
+	}
 }
 
 const FModularRigSettings& UModularRig::GetModularRigSettings() const
@@ -521,21 +583,17 @@ void UModularRig::ExecuteQueue()
 					}
 
 					// put the variable defaults back
-					if(const FRigModuleReference* ModuleReference = GetModularRigModel().FindModule(ExecutionElement.ModulePath))
+					if(const FRigModuleReference* ModuleReference = GetModularRigModel().FindModule(ExecutionElement.ModuleName))
 					{
-						for (const TPair<FName, FString>& Variable : ModuleReference->ConfigValues)
-						{
-							ModuleRig->SetVariableFromString(Variable.Key, Variable.Value);
-						}
+						ModuleReference->ConfigOverrides.CopyToUObject(ModuleRig);
 					}
 				}
 
 				// Update the interaction elements to show only the ones belonging to this module
-				const FString ModuleNamespace = FString::Printf(TEXT("%s:"), *ExecutionElement.ModulePath);
 				RigUnitContext.ElementsBeingInteracted = RigUnitContext.ElementsBeingInteracted.FilterByPredicate(
-					[ModuleNamespace, Hierarchy](const FRigElementKey& Key)
+					[&ExecutionElement, Hierarchy](const FRigElementKey& Key)
 				{
-					return ModuleNamespace == Hierarchy->GetNameSpace(Key);
+					return ExecutionElement.ModuleName == Hierarchy->GetModuleFName(Key);
 				});
 				RigUnitContext.InteractionType = RigUnitContext.ElementsBeingInteracted.IsEmpty() ?
 					(uint8) EControlRigInteractionType::None
@@ -562,17 +620,7 @@ void UModularRig::ExecuteQueue()
 				}
 
 				// Copy variable bindings
-				for (TPair<FName, FRigVMExternalVariable>& Pair : ExecutionElement.ModuleInstance->VariableBindings)
-				{
-					const FRigVMExternalVariable TargetVariable = ExecutionElement.ModuleInstance->GetRig()->GetPublicVariableByName(Pair.Key);
-					if(ensure(TargetVariable.Property))
-					{
-						if (RigVMTypeUtils::AreCompatible(Pair.Value.Property, TargetVariable.Property))
-						{
-							Pair.Value.Property->CopyCompleteValue(TargetVariable.Memory, Pair.Value.Memory);
-						}
-					}
-				}
+				UpdateModuleVariables(ExecutionElement.ModuleInstance);
 			
 				ModuleRig->Execute_Internal(ExecutionElement.EventName);
 				ExecutionElement.bExecuted = true;
@@ -614,11 +662,11 @@ void UModularRig::OnObjectsReplaced(const TMap<UObject*, UObject*>& OldToNewInst
 		UControlRig* NewRig = CastChecked<UControlRig>(NewObject);
 
 		// relying on GetFName since URigVMHost is overloading GetName()
-		const FString& Path = NewRig->GetFName().ToString();
+		const FName& ModuleName = NewRig->GetFName();
 
 		// if we find a matching module update it.
 		// FRigModuleInstance::SetRig takes care of disregarding the previous module instance.
-		if(FRigModuleInstance* Module = const_cast<FRigModuleInstance*>(FindModule(Path)))
+		if(FRigModuleInstance* Module = const_cast<FRigModuleInstance*>(FindModule(ModuleName)))
 		{
 			Module->SetRig(NewRig);
 			NewRig->bCopyHierarchyBeforeConstruction = false;
@@ -640,6 +688,7 @@ void UModularRig::ResetModules(bool bDestroyModuleRigs)
 	for (FRigModuleInstance& Module : Modules)
 	{
 		Module.CachedChildren.Reset();
+		Module.PrimaryConnector.Reset();
 
 		if(bDestroyModuleRigs)
 		{
@@ -655,7 +704,6 @@ void UModularRig::ResetModules(bool bDestroyModuleRigs)
 	RootModules.Reset();
 	Modules.Reset();
 	SupportedEvents.Reset();
-	ResetShortestDisplayPathCache();
 }
 
 const FModularRigModel& UModularRig::GetModularRigModel() const
@@ -670,11 +718,35 @@ const FModularRigModel& UModularRig::GetModularRigModel() const
 
 void UModularRig::UpdateCachedChildren()
 {
-	TMap<FString, FRigModuleInstance*> PathToModule;
+	bool bContainsDeprecatedParentPaths = false;
 	for (FRigModuleInstance& Module : Modules)
 	{
+		if(!Module.ParentPath_DEPRECATED.IsEmpty())
+		{
+			bContainsDeprecatedParentPaths = true;
+			break;
+		}
+	}
+
+	TMap<FName, FRigModuleInstance*> NameToModule;
+	NameToModule.Reserve(Modules.Num());
+
+	TMap<FString, FRigModuleInstance*> PathToModule;
+	if(bContainsDeprecatedParentPaths)
+	{
+		PathToModule.Reserve(Modules.Num());
+	}
+
+	for (FRigModuleInstance& Module : Modules)
+	{
+		Module.CachedParentModule = nullptr;
 		Module.CachedChildren.Reset();
-		PathToModule.Add(Module.GetPath(), &Module);
+		NameToModule.Add(Module.Name, &Module);
+
+		if(bContainsDeprecatedParentPaths)
+		{
+			PathToModule.Add(Module.GetModulePath_Deprecated(), &Module);
+		}
 	}
 	
 	RootModules.Reset();
@@ -686,9 +758,15 @@ void UModularRig::UpdateCachedChildren()
 		}
 		else
 		{
-			if (FRigModuleInstance** ParentModule = PathToModule.Find(Module.ParentPath))
+			if (FRigModuleInstance** ParentModule = NameToModule.Find(Module.ParentModuleName))
 			{
+				Module.CachedParentModule = *ParentModule;
 				(*ParentModule)->CachedChildren.Add(&Module);
+			}
+			else if (FRigModuleInstance** ParentModuleByPath = PathToModule.Find(Module.GetModulePath_Deprecated()))
+			{
+				Module.CachedParentModule = *ParentModuleByPath;
+				(*ParentModuleByPath)->CachedChildren.Add(&Module);
 			}
 		}
 	}
@@ -714,16 +792,38 @@ void UModularRig::UpdateSupportedEvents() const
 	});
 }
 
-void UModularRig::RunPostConstructionEvent()
+TArray<FString> UModularRig::GetModulePaths() const
 {
-	RecomputeShortestDisplayPathCache();
-	Super::RunPostConstructionEvent();
+	TArray<FString> Paths;
+	Paths.Reserve(Modules.Num());
+	ForEachModule([&Paths](const FRigModuleInstance* Module) -> bool
+	{
+		// don't need to use AddUnique since module paths are
+		// guaranteed to be unique already.
+		Paths.Add(Module->GetModuleReference()->GetModulePath());
+		return true;
+	});
+	return Paths;
+}
+
+TArray<FName> UModularRig::GetModuleNames() const
+{
+	TArray<FName> Names;
+	Names.Reserve(Modules.Num());
+	ForEachModule([&Names](const FRigModuleInstance* Module) -> bool
+	{
+		// module names are unique
+		Names.Add(Module->Name);
+		return true;
+	});
+	return Names;
 }
 
 FRigModuleInstance* UModularRig::AddModuleInstance(const FName& InModuleName, TSubclassOf<UControlRig> InModuleClass, const FRigModuleInstance* InParent,
-                                                   const TMap<FRigElementKey, FRigElementKey>& InConnectionMap, const TMap<FName, FString>& InVariableDefaultValues) 
+                                                   const FRigElementKeyRedirector::FKeyMap& InConnectionMap, const FControlRigOverrideContainer& InConfigValues) 
 {
 	// Make sure there are no name clashes
+	FName ParentName = NAME_None;
 	if (InParent)
 	{
 		for (const FRigModuleInstance* Child : InParent->CachedChildren)
@@ -733,6 +833,7 @@ FRigModuleInstance* UModularRig::AddModuleInstance(const FName& InModuleName, TS
 				return nullptr;
 			}
 		}
+		ParentName = InParent->Name;
 	}
 	else
 	{
@@ -751,23 +852,21 @@ FRigModuleInstance* UModularRig::AddModuleInstance(const FName& InModuleName, TS
 		return nullptr;
 	}
 
+	// after this add_getref we shouldn't access the InParent directly
+	// since the pointer likely is garbage at this point.
 	FRigModuleInstance& NewModule = Modules.Add_GetRef(FRigModuleInstance());
 	NewModule.Name = InModuleName;
-	if (InParent)
-	{
-		NewModule.ParentPath = InParent->GetPath();
-	}
-	const FString Name = NewModule.GetPath();
+	NewModule.ParentModuleName = ParentName;
 
 	UControlRig* NewModuleRig = nullptr;
 
 	// reuse existing module rig instances first
-	if(UControlRig** ExistingModuleRigPtr = PreviousModuleRigs.Find(Name))
+	if(UControlRig** ExistingModuleRigPtr = PreviousModuleRigs.Find(InModuleName))
 	{
 		if(UControlRig* ExistingModuleRig = *ExistingModuleRigPtr)
 		{
 			// again relying on GetFName since RigVMHost overloads GetName
-			if(ExistingModuleRig->GetFName().ToString().Equals(Name) && ExistingModuleRig->GetClass() == InModuleClass)
+			if(ExistingModuleRig->GetFName() == InModuleName && ExistingModuleRig->GetClass() == InModuleClass)
 			{
 				NewModuleRig = ExistingModuleRig;
 			}
@@ -775,19 +874,32 @@ FRigModuleInstance* UModularRig::AddModuleInstance(const FName& InModuleName, TS
 			{
 				DiscardModuleRig(ExistingModuleRig);
 			}
-			PreviousModuleRigs.Remove(Name);
+			PreviousModuleRigs.Remove(InModuleName);
 		}
 	}
 
 	if(NewModuleRig == nullptr)
 	{
-		NewModuleRig = NewObject<UControlRig>(this, InModuleClass, *Name);
+		NewModuleRig = NewObject<UControlRig>(this, InModuleClass, InModuleName);
+	}
+	else
+	{
+		// make sure to reset its public variables back to the value from the CDO
+		const UControlRig* CDO = NewModuleRig->GetClass()->GetDefaultObject<UControlRig>();
+		for (TFieldIterator<FProperty> PropertyIt( NewModuleRig->GetClass()); PropertyIt; ++PropertyIt)
+		{
+			const FProperty* Property = *PropertyIt;
+			if(Property->IsNative())
+			{
+				continue;
+			}
+			Property->CopyCompleteValue_InContainer(NewModuleRig, CDO);
+		}
 	}
 	
 	NewModule.SetRig(NewModuleRig);
 
 	UpdateCachedChildren();
-	ResetShortestDisplayPathCache();
 	for (const FName& EventName : NewModule.GetRig()->GetSupportedEvents())
 	{
 		SupportedEvents.AddUnique(EventName);
@@ -803,38 +915,36 @@ FRigModuleInstance* UModularRig::AddModuleInstance(const FName& InModuleName, TS
 		NewModuleRig->SetDynamicHierarchy(Hierarchy);
 		ModulePublicContext.Hierarchy = Hierarchy;
 		ModulePublicContext.ControlRig = this;
-		ModulePublicContext.RigModuleNameSpace = NewModuleRig->GetRigModuleNameSpace();
-		ModulePublicContext.RigModuleNameSpaceHash = GetTypeHash(ModulePublicContext.RigModuleNameSpace);
+		ModulePublicContext.RigModulePrefix = NewModuleRig->GetRigModulePrefix();
+		ModulePublicContext.RigModulePrefixHash = GetTypeHash(ModulePublicContext.RigModulePrefix);
 		NewModuleRig->SetElementKeyRedirector(FRigElementKeyRedirector(InConnectionMap, Hierarchy));
 
-		for (const TPair<FName, FString>& Variable : InVariableDefaultValues )
-		{
-			NewModule.GetRig()->SetVariableFromString(Variable.Key, Variable.Value);
-		}
+		UControlRig* ModuleRig = NewModule.GetRig();
+		InConfigValues.CopyToUObject(ModuleRig);
 	}
 
 	return &NewModule;
 }
 
-bool UModularRig::SetModuleVariableBindings(const FString& InModulePath, const TMap<FName, FString>& InVariableBindings)
+bool UModularRig::SetModuleVariableBindings(const FName& InModuleName, const TMap<FName, FString>& InVariableBindings)
 {
-	if(FRigModuleInstance* Module = const_cast<FRigModuleInstance*>(FindModule(InModulePath)))
+	if(FRigModuleInstance* Module = const_cast<FRigModuleInstance*>(FindModule(InModuleName)))
 	{
 		Module->VariableBindings.Reset();
 		
 		for (const TPair<FName, FString>& Pair : InVariableBindings)
 		{
-			FString SourceModulePath, SourceVariableName = Pair.Value;
-			(void)URigHierarchy::SplitNameSpace(Pair.Value, &SourceModulePath, &SourceVariableName);
+			FString SourceModuleName, SourceVariableName = Pair.Value;
+			(void)FRigHierarchyModulePath(Pair.Value).Split(&SourceModuleName, &SourceVariableName);
 			FRigVMExternalVariable SourceVariable;
-			if (SourceModulePath.IsEmpty())
+			if (SourceModuleName.IsEmpty())
 			{
 				if (const FProperty* Property = GetClass()->FindPropertyByName(*SourceVariableName))
 				{
 					SourceVariable = FRigVMExternalVariable::Make(Property, (UObject*)this);
 				}
 			}
-			else if(const FRigModuleInstance* SourceModule = FindModule(SourceModulePath))
+			else if(const FRigModuleInstance* SourceModule = FindModule(*SourceModuleName))
 			{
 				SourceVariable = SourceModule->GetRig()->GetPublicVariableByName(*SourceVariableName);
 			}
@@ -853,6 +963,24 @@ bool UModularRig::SetModuleVariableBindings(const FString& InModulePath, const T
 	return false;
 }
 
+void UModularRig::UpdateModuleVariables(const FRigModuleInstance* InModule)
+{
+	if(const UControlRig* ModuleRig = InModule->GetRig())
+	{
+		for (const TPair<FName, FRigVMExternalVariable>& Pair : InModule->VariableBindings)
+		{
+			const FRigVMExternalVariable TargetVariable = ModuleRig->GetPublicVariableByName(Pair.Key);
+			if(ensure(TargetVariable.Property))
+			{
+				if (RigVMTypeUtils::AreCompatible(Pair.Value.Property, TargetVariable.Property))
+				{
+					Pair.Value.Property->CopyCompleteValue(TargetVariable.Memory, Pair.Value.Memory);
+				}
+			}
+		}
+	}
+}
+
 void UModularRig::DiscardModuleRig(UControlRig* InControlRig)
 {
 	if(InControlRig)
@@ -865,109 +993,50 @@ void UModularRig::DiscardModuleRig(UControlRig* InControlRig)
 	}
 }
 
-void UModularRig::ResetShortestDisplayPathCache() const
+const FRigModuleInstance* UModularRig::FindModule(const FName& InModuleName) const
 {
-	ElementKeyToShortestDisplayPath.Reset();
+	return const_cast<UModularRig*>(this)->FindModule(InModuleName);
 }
 
-void UModularRig::RecomputeShortestDisplayPathCache() const
+FRigModuleInstance* UModularRig::FindModule(const FName& InModuleName)
 {
-	ResetShortestDisplayPathCache();
-	
-	const URigHierarchy* Hierarchy = GetHierarchy();
-	check(Hierarchy);
-
-	TArray<FRigElementKey> AllKeys = Hierarchy->GetAllKeys();
-
-	// add all of the keys from the connections. we may be in a situation where
-	// the keys in the connections are actually referring to invalid / unloaded elements
-	// but we still want to show pretty short names.
-	for(const FModularRigSingleConnection& Connection : ModularRigModel.Connections)
+	FRigModuleInstance* Result = Modules.FindByPredicate([InModuleName](const FRigModuleInstance& Module)
 	{
-		AllKeys.AddUnique(Connection.Connector);
-		AllKeys.AddUnique(Connection.Target);
-	}
-
-	auto GetNameForElement = [Hierarchy](const FRigElementKey& InElementKey)
-	{
-		const FName DesiredName = Hierarchy->GetNameMetadata(InElementKey, URigHierarchy::DesiredNameMetadataName, NAME_None);
-		if(!DesiredName.IsNone())
-		{
-			return DesiredName;
-		}
-		return InElementKey.Name;
-	};
-	
-	TMap<FName, bool> IsNameUniqueInHierarchy;
-	for(const FRigElementKey& Key : AllKeys)
-	{
-		auto UpdateNameUniqueness = [](const FName& InName, TMap<FName, bool>& UniqueMap)
-		{
-			if(bool* Unique = UniqueMap.Find(InName))
-			{
-				*Unique = false;
-			}
-			else
-			{
-				UniqueMap.Add(InName, true);
-			}
-		};
-		UpdateNameUniqueness(GetNameForElement(Key), IsNameUniqueInHierarchy);
-	}
-
-	const FModularRigModel& Model = GetModularRigModel();
-	for(const FRigElementKey& Key : AllKeys)
-	{
-		const FName Name = GetNameForElement(Key);
-		const FName ModulePath = Hierarchy->GetModulePathFName(Key);
-		
-		if(!ModulePath.IsNone())
-		{
-			if(const FRigModuleReference* Module = Model.FindModule(ModulePath.ToString()))
-			{
-				const FString ModulePathString = ModulePath.ToString();
-				const FString ModulePathPrefix = ModulePath.ToString() + NamespaceSeparator;
-				FString NameString = Name.ToString();
-				if(NameString.StartsWith(ModulePathPrefix))
-				{
-					NameString = NameString.Mid(ModulePathPrefix.Len());
-				}
-				const FString ModuleShortName = Module->GetShortName();
-				const FString NameSpacedName = URigHierarchy::JoinNameSpace(ModuleShortName, NameString);
-				ElementKeyToShortestDisplayPath.Add(Key, { NameSpacedName, IsNameUniqueInHierarchy.FindChecked(Name) ? NameString : NameSpacedName });
-				continue;
-			}
-		}
-
-		if(IsNameUniqueInHierarchy.FindChecked(Name))
-		{
-			const FString NameString = Name.ToString();
-			ElementKeyToShortestDisplayPath.Add(Key, { NameString, NameString});
-		}
-		else
-		{
-			const FString NameString = Key.ToString();
-			ElementKeyToShortestDisplayPath.Add(Key, { Name.ToString(), Name.ToString()});
-		}
-	}
-}
-
-const FRigModuleInstance* UModularRig::FindModule(const FString& InPath) const
-{
-	if(InPath.EndsWith(NamespaceSeparator))
-	{
-		return FindModule(InPath.Left(InPath.Len() - 1));
-	}
-	return Modules.FindByPredicate([InPath](const FRigModuleInstance& Module)
-	{
-		return Module.GetPath() == InPath;
+		return Module.Name == InModuleName;
 	});
+	if(Result == nullptr)
+	{
+		if(InModuleName.ToString().EndsWith(FRigHierarchyModulePath::ModuleNameSuffix))
+		{
+			// we should remove this and make sure clients call with proper names
+			Result = FindModule(*InModuleName.ToString().LeftChop(1));
+		}
+	}
+	return Result;
+}
+
+FRigModuleInstance* UModularRig::FindModule_Deprecated(const FString& InModulePath)
+{
+	return Modules.FindByPredicate([InModulePath](const FRigModuleInstance& Module)
+	{
+		return Module.GetModulePath_Deprecated().Equals(InModulePath, ESearchCase::IgnoreCase);
+	});
+}
+
+const FRigModuleInstance* UModularRig::FindModule_Deprecated(const FString& InModulePath) const
+{
+	return const_cast<UModularRig*>(this)->FindModule_Deprecated(InModulePath);
 }
 
 const FRigModuleInstance* UModularRig::FindModule(const UControlRig* InModuleInstance) const
 {
-	const FRigModuleInstance* FoundModule = nullptr;
-	ForEachModule([InModuleInstance, &FoundModule](const FRigModuleInstance* Module) -> bool
+	return const_cast<UModularRig*>(this)->FindModule(InModuleInstance);
+}
+
+FRigModuleInstance* UModularRig::FindModule(const UControlRig* InModuleInstance)
+{
+	FRigModuleInstance* FoundModule = nullptr;
+	ForEachModule([InModuleInstance, &FoundModule](FRigModuleInstance* Module) -> bool
 	{
 		if(Module->GetRig() == InModuleInstance)
 		{
@@ -983,6 +1052,11 @@ const FRigModuleInstance* UModularRig::FindModule(const UControlRig* InModuleIns
 
 const FRigModuleInstance* UModularRig::FindModule(const FRigBaseElement* InElement) const
 {
+	return const_cast<UModularRig*>(this)->FindModule(InElement);
+}
+
+FRigModuleInstance* UModularRig::FindModule(const FRigBaseElement* InElement)
+{
 	if(InElement)
 	{
 		return FindModule(InElement->GetKey());
@@ -992,33 +1066,88 @@ const FRigModuleInstance* UModularRig::FindModule(const FRigBaseElement* InEleme
 
 const FRigModuleInstance* UModularRig::FindModule(const FRigElementKey& InElementKey) const
 {
+	return const_cast<UModularRig*>(this)->FindModule(InElementKey);
+}
+
+FRigModuleInstance* UModularRig::FindModule(const FRigElementKey& InElementKey)
+{
 	if(const URigHierarchy* Hierarchy = GetHierarchy())
 	{
-		const FString ModulePath = Hierarchy->GetModulePath(InElementKey);
-		if(!ModulePath.IsEmpty())
+		const FName ModuleName = Hierarchy->GetModuleFName(InElementKey);
+		if(!ModuleName.IsNone())
 		{
-			return FindModule(ModulePath);
+			return FindModule(ModuleName);
 		}
 	}
 	return nullptr;
 }
 
-FString UModularRig::GetParentPath(const FString& InPath) const
+const UControlRig* UModularRig::GetModuleRig_Deprecated(FString InModulePath) const
 {
-	if (const FRigModuleInstance* Element = FindModule(InPath))
+	return const_cast<UModularRig*>(this)->GetModuleRig(InModulePath);
+}
+
+UControlRig* UModularRig::GetModuleRig(FString InModulePath)
+{
+	if(const FRigModuleInstance* Module = FindModule_Deprecated(InModulePath))
 	{
-		return Element->ParentPath;
+		UpdateModuleVariables(Module);
+		if(UControlRig* ModuleRig = Module->GetRig())
+		{
+			return ModuleRig;
+		}
+		UE_LOG(LogControlRig, Error, TEXT("Module '%s' doesn't contain a rig instance."), *InModulePath);
+		return nullptr;
+	}
+	UE_LOG(LogControlRig, Error, TEXT("Module '%s' doesn't exist."), *InModulePath);
+	return nullptr;
+}
+
+const UControlRig* UModularRig::GetModuleRigByName(FName InModuleName) const
+{
+	return const_cast<UModularRig*>(this)->GetModuleRigByName(InModuleName);
+}
+
+UControlRig* UModularRig::GetModuleRigByName(FName InModuleName)
+{
+	if(const FRigModuleInstance* Module = FindModule(InModuleName))
+	{
+		UpdateModuleVariables(Module);
+		if(UControlRig* ModuleRig = Module->GetRig())
+		{
+			return ModuleRig;
+		}
+		UE_LOG(LogControlRig, Error, TEXT("Module '%s' doesn't contain a rig instance."), *InModuleName.ToString());
+		return nullptr;
+	}
+	UE_LOG(LogControlRig, Error, TEXT("Module '%s' doesn't exist."), *InModuleName.ToString());
+	return nullptr;
+}
+
+FString UModularRig::GetParentPathForBP(FString InModulePath) const
+{
+	if (const FRigModuleInstance* Module = FindModule(*InModulePath))
+	{
+		if(const FRigModuleReference* Reference = Module->GetModuleReference())
+		{
+			return Reference->GetModulePath();
+		}
 	}
 	return FString();
 }
 
-FString UModularRig::GetShortestDisplayPathForElement(const FRigElementKey& InElementKey, bool bAlwaysShowNameSpace) const
+FName UModularRig::GetParentModuleNameForBP(FName InModuleName) const
 {
-	if(const TTuple<FString, FString>* ShortestDisplayPaths = ElementKeyToShortestDisplayPath.Find(InElementKey))
+	return GetParentModuleName(InModuleName);
+}
+
+FName UModularRig::GetParentModuleName(const FName& InModuleName) const
+{
+	if (const FRigModuleInstance* Module = FindModule(InModuleName))
 	{
-		return bAlwaysShowNameSpace ? ShortestDisplayPaths->Get<0>() : ShortestDisplayPaths->Get<1>();
+		return Module->ParentModuleName;
 	}
-	return FString();
+	return NAME_None;
 }
 
 void UModularRig::ForEachModule(TFunctionRef<bool(FRigModuleInstance*)> PerModuleFunction)
@@ -1071,23 +1200,151 @@ void UModularRig::ExecuteConnectorEvent(const FRigElementKey& InConnector, const
 		return;
 	}
 
-	TArray<FRigElementResolveResult> Candidates = InOutCandidates;
+	const TArray<FRigElementResolveResult> Candidates = InOutCandidates;
 	
 	FControlRigExecuteContext& PublicContext = GetRigVMExtendedExecuteContext().GetPublicDataSafe<FControlRigExecuteContext>();
 
 	FString ShortConnectorName = InConnector.Name.ToString();
-	ShortConnectorName.RemoveFromStart(Module->GetNamespace());
+	ShortConnectorName.RemoveFromStart(Module->GetModulePrefix());
 	TGuardValue<FRigElementKey> ConnectorGuard(PublicContext.UnitContext.ConnectionResolve.Connector, FRigElementKey(*ShortConnectorName, InConnector.Type));
 	TGuardValue<TArray<FRigElementResolveResult>> CandidatesGuard(PublicContext.UnitContext.ConnectionResolve.Matches, Candidates);
 	TGuardValue<TArray<FRigElementResolveResult>> MatchesGuard(PublicContext.UnitContext.ConnectionResolve.Excluded, {});
 	
-	FRigModuleExecutionElement ExecutionElement(Module, FRigUnit_ConnectorExecution::EventName);
-	TGuardValue<TArray<FRigModuleExecutionElement>> ExecutionGuard(ExecutionQueue, {ExecutionElement});
-	TGuardValue<int32> ExecutionFrontGuard(ExecutionQueueFront, 0);
 	TGuardValue<FRigElementKeyRedirector> RedirectorGuard(ElementKeyRedirector, *InRedirector);
+	ExecuteEventOnModule(FRigUnit_ConnectorExecution::EventName, Module);
 	ExecuteQueue();
 
 	InOutCandidates = PublicContext.UnitContext.ConnectionResolve.Matches;
+}
+
+TArray<FName> UModularRig::GetEventsForAllModules() const
+{
+	TArray<FName> Events;
+	ForEachModule([&Events](const FRigModuleInstance* Module) -> bool
+	{
+		if(const UControlRig* ModuleRig = Module->GetRig())
+		{
+			const TArray<FName> ModuleSupportedEvents = ModuleRig->GetSupportedEvents();
+			for(const FName& SupportedEvent : ModuleSupportedEvents)
+			{
+				Events.AddUnique(SupportedEvent);
+			}
+		}
+		return true;
+	});
+	return Events;
+}
+
+TArray<FName> UModularRig::GetEventsForModule(FString InModulePath) const
+{
+	if(const UControlRig* ModuleRig = GetModuleRig_Deprecated(InModulePath))
+	{
+		return ModuleRig->GetSupportedEvents();
+	}
+	return TArray<FName>();
+}
+
+TArray<FName> UModularRig::GetEventsForModuleByName(FName InModuleName) const
+{
+	if(const UControlRig* ModuleRig = GetModuleRigByName(InModuleName))
+	{
+		return ModuleRig->GetSupportedEvents();
+	}
+	return TArray<FName>();
+}
+
+TArray<FName> UModularRig::ExecuteEventOnAllModules(FName InEvent)
+{
+	TArray<FRigModuleExecutionElement> QueueForEvent;
+
+	ForEachModule([&QueueForEvent, InEvent](FRigModuleInstance* Module) -> bool
+	{
+		if(const UControlRig* ModuleRig = Module->GetRig())
+		{
+			if(ModuleRig->SupportsEvent(InEvent))
+			{
+				QueueForEvent.Emplace(Module, InEvent);
+			}
+		}
+		return true;
+	});
+
+	TArray<FName> ModulesWhichRanEvent;
+	if(QueueForEvent.IsEmpty())
+	{
+		UE_LOG(LogControlRig, Error, TEXT("Event '%s' is not supported by any module on this modular rig."), *InEvent.ToString());
+		return ModulesWhichRanEvent;
+	}
+	
+	TGuardValue<TArray<FRigModuleExecutionElement>> ExecutionGuard(ExecutionQueue, QueueForEvent);
+	TGuardValue<int32> ExecutionFrontGuard(ExecutionQueueFront, 0);
+	ExecuteQueue();
+
+	for(const FRigModuleExecutionElement& ExecutionElement : ExecutionQueue)
+	{
+		if(ExecutionElement.bExecuted)
+		{
+			ModulesWhichRanEvent.Add(ExecutionElement.ModuleName);
+		}
+		else
+		{
+			UE_LOG(LogControlRig, Error, TEXT("Module '%s' did not run event '%s' successfully."), *ExecutionElement.ModuleName.ToString(), *InEvent.ToString());
+		}
+	}
+		
+	return ModulesWhichRanEvent;
+}
+
+bool UModularRig::ExecuteEventOnModuleForBP(FName InEvent, FString InModulePath)
+{
+	if(FRigModuleInstance* Module = FindModule_Deprecated(InModulePath))
+	{
+		if(const UControlRig* ModuleRig = Module->GetRig())
+		{
+			if(ModuleRig->SupportsEvent(InEvent))
+			{
+				return ExecuteEventOnModule(InEvent, Module); 
+			}
+			UE_LOG(LogControlRig, Error, TEXT("Module '%s' doesn't support the event '%s'."), *InModulePath, *InEvent.ToString());
+			return false;
+		}
+		UE_LOG(LogControlRig, Error, TEXT("Module '%s' doesn't contain a rig instance."), *InModulePath);
+		return false;
+	}
+	UE_LOG(LogControlRig, Error, TEXT("Module '%s' doesn't exist."), *InModulePath);
+	return false;
+}
+
+bool UModularRig::ExecuteEventOnModuleByNameForBP(FName InEvent, FName InModuleName)
+{
+	if(FRigModuleInstance* Module = FindModule(InModuleName))
+	{
+		if(const UControlRig* ModuleRig = Module->GetRig())
+		{
+			if(ModuleRig->SupportsEvent(InEvent))
+			{
+				return ExecuteEventOnModule(InEvent, Module); 
+			}
+			UE_LOG(LogControlRig, Error, TEXT("Module '%s' doesn't support the event '%s'."), *InModuleName.ToString(), *InEvent.ToString());
+			return false;
+		}
+		UE_LOG(LogControlRig, Error, TEXT("Module '%s' doesn't contain a rig instance."), *InModuleName.ToString());
+		return false;
+	}
+	UE_LOG(LogControlRig, Error, TEXT("Module '%s' doesn't exist."), *InModuleName.ToString());
+	return false;
+}
+
+bool UModularRig::ExecuteEventOnModule(const FName& InEvent, FRigModuleInstance* InModule)
+{
+	check(InModule);
+
+	TArray<FRigModuleExecutionElement> QueueForEvent;
+	QueueForEvent.Emplace(InModule, InEvent);
+	TGuardValue<TArray<FRigModuleExecutionElement>> ExecutionGuard(ExecutionQueue, QueueForEvent);
+	TGuardValue<int32> ExecutionFrontGuard(ExecutionQueueFront, 0);
+	ExecuteQueue();
+	return ExecutionQueue[0].bExecuted;
 }
 
 #undef LOCTEXT_NAMESPACE

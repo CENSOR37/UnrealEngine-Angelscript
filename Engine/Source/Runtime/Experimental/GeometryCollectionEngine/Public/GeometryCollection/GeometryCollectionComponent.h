@@ -8,15 +8,6 @@
 #include "Field/FieldSystemActor.h"
 #include "Field/FieldSystemNodes.h"
 #include "GameFramework/Actor.h"
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "Field/FieldSystemObjects.h"
-#include "GeometryCollection/GeometryCollection.h"
-#include "GeometryCollection/GeometryCollectionSimulationTypes.h"
-#include "GeometryCollection/GeometryCollectionSimulationCoreTypes.h"
-#include "GeometryCollectionObject.h"
-#include "GeometryCollectionProxyData.h"
-#include "Physics/Experimental/PhysScene_Chaos.h"
-#endif
 #include "GeometryCollectionEditorSelection.h"
 #include "GeometryCollection/GeometryCollection.h"
 #include "GeometryCollection/GeometryCollectionDamagePropagationData.h"
@@ -50,9 +41,9 @@ struct FGeometryCollectionDecayContext;
 struct FGeometryCollectionSection;
 struct FDamageCollector;
 class FPhysScene_Chaos;
-class AGeometryCollectionISMPoolActor;
+class AISMPoolActor;
 class IGeometryCollectionExternalRenderInterface;
-enum ESimulationInitializationState : uint8;
+enum class ESimulationInitializationState : uint8;
 enum class EClusterConnectionTypeEnum : uint8;
 enum class EInitialVelocityTypeEnum : uint8;
 enum class EObjectStateTypeEnum : uint8;
@@ -591,10 +582,11 @@ class UGeometryCollectionComponent : public UMeshComponent, public IChaosNotifyH
 	friend class FScopedColorEdit;
 #endif
 	friend class FGeometryCollectionCommands;
-	friend class FGeometryCollectionSceneProxy;
-	friend class FNaniteGeometryCollectionSceneProxy;
+	friend class FGeometryCollectionSceneProxyBase;
 
 public:
+
+	GEOMETRYCOLLECTIONENGINE_API virtual ~UGeometryCollectionComponent();
 
 	// Collision profile name that indicates we should use the geometry collection's default collision profile.
 	GEOMETRYCOLLECTIONENGINE_API static FName DefaultCollisionProfileName;
@@ -607,7 +599,10 @@ public:
 	GEOMETRYCOLLECTIONENGINE_API virtual bool ShouldCreateRenderState() const override;
 	GEOMETRYCOLLECTIONENGINE_API virtual void CreateRenderState_Concurrent(FRegisterComponentContext* Context) override;
 	GEOMETRYCOLLECTIONENGINE_API virtual void SendRenderDynamicData_Concurrent() override;
+
+	UE_DEPRECATED(5.6, "Render state dirty state is now based on the geometry collection change events")
 	FORCEINLINE void SetRenderStateDirty() { /* Deprecated. */ }
+
 	GEOMETRYCOLLECTIONENGINE_API virtual void SetCollisionObjectType(ECollisionChannel Channel) override;
 	GEOMETRYCOLLECTIONENGINE_API virtual void OnActorEnableCollisionChanged() override;
 	GEOMETRYCOLLECTIONENGINE_API virtual void BeginPlay() override;
@@ -818,7 +813,7 @@ public:
 
 	/** return true if the root cluster is not longer active at runtime */
 	UFUNCTION(BlueprintCallable, Category = "ChaosPhysics")
-	GEOMETRYCOLLECTIONENGINE_API bool IsRootBroken() const { return BrokenAndDecayedStates.GetIsRootBroken(); }
+	bool IsRootBroken() const { return BrokenAndDecayedStates.GetIsRootBroken(); }
 
 	/** 
 	* Get the initial rest transforms in component (local) space  space, 
@@ -991,7 +986,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ChaosPhysics|Clustering")
 	bool EnableClustering;
 
-	/** Maximum level for cluster breaks. */
+	/** Cluster group index - Geometry Collections using the same index will simulate as one single cluster. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ChaosPhysics|Clustering")
 	int32 ClusterGroupIndex;
 
@@ -1329,18 +1324,20 @@ public:
 	GEOMETRYCOLLECTIONENGINE_API const FGeometryDynamicCollection* GetDynamicCollection() const;
 	GEOMETRYCOLLECTIONENGINE_API FGeometryDynamicCollection* GetDynamicCollection();  // TEMP HACK?
 
-	GEOMETRYCOLLECTIONENGINE_API void SetUpdateNavigationInTick(const bool bUpdateInTick) { bUpdateNavigationInTick = bUpdateInTick; }
+	void SetUpdateNavigationInTick(const bool bUpdateInTick) { bUpdateNavigationInTick = bUpdateInTick; }
+
+	void SetUseRootProxyForNavigation(const bool bUseRootProxyForNav) { bUseRootProxyForNavigation = bUseRootProxyForNav; }
 
 	// todo(chaos): Remove this and move to a cook time approach of the SM data based on the GC property
 	UFUNCTION(BlueprintPure, BlueprintInternalUseOnly, Category = "Physics")
-	GEOMETRYCOLLECTIONENGINE_API bool GetUseStaticMeshCollisionForTraces() const { return bUseStaticMeshCollisionForTraces; }
+	bool GetUseStaticMeshCollisionForTraces() const { return bUseStaticMeshCollisionForTraces; }
 
 	// todo(chaos): Remove this and move to a cook time approach of the SM data based on the GC property
 	UFUNCTION(BlueprintCallable, BlueprintInternalUseOnly, Category = "Physics")
 	GEOMETRYCOLLECTIONENGINE_API void SetUseStaticMeshCollisionForTraces(bool bInUseStaticMeshCollisionForTraces);
 
 	/** Get any custom renderer. Returns nullptr if none is set. */
-	GEOMETRYCOLLECTIONENGINE_API IGeometryCollectionExternalRenderInterface* GetCustomRenderer() { return CustomRenderer.GetInterface(); }
+	IGeometryCollectionExternalRenderInterface* GetCustomRenderer() { return CustomRenderer.GetInterface(); }
 
 	/** Force any custom renderer to render using the broken/decayed path. This can be set at runtime */
 	UFUNCTION(BlueprintCallable, Category = "Physics")
@@ -1364,24 +1361,24 @@ public:
 	static GEOMETRYCOLLECTIONENGINE_API void ReregisterAllCustomRenderers();
 
 	/** update of the custom renderer when post physics sync callback is executing ( valid if custom redner is being used ) - true by default */
-	GEOMETRYCOLLECTIONENGINE_API void SetUpdateCustomRendererOnPostPhysicsSync(bool bValue) { bUpdateCustomRendererOnPostPhysicsSync = bValue; }
-	GEOMETRYCOLLECTIONENGINE_API bool GetUpdateCustomRendererOnPostPhysicsSync() const { return bUpdateCustomRendererOnPostPhysicsSync; }
+	void SetUpdateCustomRendererOnPostPhysicsSync(bool bValue) { bUpdateCustomRendererOnPostPhysicsSync = bValue; }
+	bool GetUpdateCustomRendererOnPostPhysicsSync() const { return bUpdateCustomRendererOnPostPhysicsSync; }
 
 	UE_DEPRECATED(5.5, "SetUpdateCustomRenderer() shouldn't be called")
-	GEOMETRYCOLLECTIONENGINE_API void SetUpdateCustomRenderer(bool bValue) {}
+	void SetUpdateCustomRenderer(bool bValue) {}
 	
 	UE_DEPRECATED(5.5, "Please use ForceBrokenForCustomRenderer() instead")
 	UFUNCTION(BlueprintCallable, Category = "Physics", meta = (DeprecatedFunction, DeprecationMessage = "Please use ForceBrokenForCustomRenderer() instead"))
-	GEOMETRYCOLLECTIONENGINE_API void EnableRootProxyForCustomRenderer(bool bEnable) { ForceBrokenForCustomRenderer(!bEnable); }
+	void EnableRootProxyForCustomRenderer(bool bEnable) { ForceBrokenForCustomRenderer(!bEnable); }
 
-	GEOMETRYCOLLECTIONENGINE_API bool ShouldUpdateComponentTransformToRootBone() const { return bUpdateComponentTransformToRootBone; }
+	bool ShouldUpdateComponentTransformToRootBone() const { return bUpdateComponentTransformToRootBone; }
 
-	GEOMETRYCOLLECTIONENGINE_API double GetRootBrokenElapsedTimeInMs() const { return BrokenAndDecayedStates.GetRootBrokenElapsedTimeInMs(); }
+	double GetRootBrokenElapsedTimeInMs() const { return BrokenAndDecayedStates.GetRootBrokenElapsedTimeInMs(); }
 
 	/** Attn: these replication methods are helpers meant to be called before the component is fully registered, like a constructor! */
-	GEOMETRYCOLLECTIONENGINE_API void SetEnableReplication(bool bInEnableReplication) { bEnableReplication = bInEnableReplication; }
-	GEOMETRYCOLLECTIONENGINE_API void SetReplicationAbandonAfterLevel(int32 InReplicationAbandonAfterLevel) { ReplicationAbandonAfterLevel = InReplicationAbandonAfterLevel; }
-	GEOMETRYCOLLECTIONENGINE_API void SetReplicationMaxPositionAndVelocityCorrectionLevel(int32 InReplicationMaxPositionAndVelocityCorrectionLevel) { ReplicationMaxPositionAndVelocityCorrectionLevel = InReplicationMaxPositionAndVelocityCorrectionLevel; }
+	void SetEnableReplication(bool bInEnableReplication) { bEnableReplication = bInEnableReplication; }
+	void SetReplicationAbandonAfterLevel(int32 InReplicationAbandonAfterLevel) { ReplicationAbandonAfterLevel = InReplicationAbandonAfterLevel; }
+	void SetReplicationMaxPositionAndVelocityCorrectionLevel(int32 InReplicationMaxPositionAndVelocityCorrectionLevel) { ReplicationMaxPositionAndVelocityCorrectionLevel = InReplicationMaxPositionAndVelocityCorrectionLevel; }
 	
 	GEOMETRYCOLLECTIONENGINE_API const FTransform& GetPreviousComponentToWorld() const;
 public:
@@ -1504,7 +1501,7 @@ protected:
 
 	/** Deprecated for CustomRendererType. */
 	UPROPERTY()
-	TObjectPtr<AGeometryCollectionISMPoolActor> ISMPool_DEPRECATED;
+	TObjectPtr<AISMPoolActor> ISMPool_DEPRECATED;
 
 	/** Custom class type that will be used to render the geometry collection instead of using the native rendering. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ChaosPhysics|Rendering", meta = (editcondition = "bOverrideCustomRenderer", MustImplement = "/Script/GeometryCollectionEngine.GeometryCollectionExternalRenderInterface"))
@@ -1556,7 +1553,7 @@ protected:
 	GEOMETRYCOLLECTIONENGINE_API static Chaos::FPhysicsSolver* GetSolver(const UGeometryCollectionComponent& GeometryCollectionComponent);
 
 	UE_DEPRECATED(5.4, "CalculateLocalBounds is now Deprecated as it does not need to be called anymore, see ComponentSpaceBounds which replace LocalBounds")
-	GEOMETRYCOLLECTIONENGINE_API void CalculateLocalBounds() {};
+	void CalculateLocalBounds() {};
 
 	UE_DEPRECATED(5.3, "Use ComputeBoundsFromComponentSpaceTransforms instead")
 	GEOMETRYCOLLECTIONENGINE_API FBox ComputeBoundsFromGlobalMatrices(const FMatrix& LocalToWorldWithScale, const TArray<FMatrix>& GlobalMatricesArray) const;
@@ -1741,8 +1738,8 @@ private:
 
 	TArray<bool> EventsPlayed;
 
-	FGeometryCollectionPhysicsProxy* PhysicsProxy;
-	TUniquePtr<FGeometryDynamicCollection> DynamicCollection;
+	FGeometryCollectionPhysicsProxy* PhysicsProxy = nullptr;
+	TSharedPtr<FGeometryDynamicCollection> DynamicCollection;
 
 	// Temporary storage for body setup in order to initialise a dummy body instance
 	UPROPERTY(Transient)
@@ -1781,6 +1778,7 @@ private:
 	/** return true if a custom renderer is active */
 	GEOMETRYCOLLECTIONENGINE_API bool IsUsingCustomRenderer() const;
 
+	void InitializeCustomRenderer();
 	GEOMETRYCOLLECTIONENGINE_API void RegisterCustomRenderer();
 	GEOMETRYCOLLECTIONENGINE_API void UnregisterCustomRenderer();
 
@@ -1798,7 +1796,7 @@ private:
 
 	/** BP internal function to get the solver actor */
 	UFUNCTION(BlueprintPure, BlueprintInternalUseOnly)
-	GEOMETRYCOLLECTIONENGINE_API AChaosSolverActor* GetSolverActor() const { return ChaosSolverActor; }
+	AChaosSolverActor* GetSolverActor() const { return ChaosSolverActor; }
 
 	/** BP internal function to set the solver actor */
 	UFUNCTION(BlueprintCallable, BlueprintInternalUseOnly)
@@ -1929,7 +1927,7 @@ public:
 /** Struct to be used as Transaction object used to make updates on particle per particle basis within a scope.
  * It makes sure the collision profile names containers is up to date and the Collision profiles are loaded if needed when it goes out of scope
  */
-struct GEOMETRYCOLLECTIONENGINE_API FGCCollisionProfileScopedTransaction
+struct FGCCollisionProfileScopedTransaction
 {
 	explicit FGCCollisionProfileScopedTransaction(UGeometryCollectionComponent* InGCComponentInstance) : GCComponentInstance(InGCComponentInstance)
 	{

@@ -49,6 +49,13 @@ import java.io.File;
 //Class that handles setting up and managing Fetch2 requests
 public class FetchManager implements FetchDownloadProgressOwner, FetchEnqueueResultListener
 {
+	private enum ETaskRunningState
+	{
+		Unknown,
+		Running,
+		Paused
+	};
+
 	public FetchManager()
 	{
 		RequestedDownloads =  new HashMap<String,DownloadDescription>();
@@ -57,6 +64,7 @@ public class FetchManager implements FetchDownloadProgressOwner, FetchEnqueueRes
 	public synchronized void StopWork(String WorkID)
 	{
 		Log.debug("StopWork called");
+		runningState = ETaskRunningState.Unknown;
 
 		//Immediately remove FetchListener to prevent us from getting late callbacks after work has stopped
 		if (FetchListener != null)
@@ -83,6 +91,7 @@ public class FetchManager implements FetchDownloadProgressOwner, FetchEnqueueRes
 	
 	private synchronized void DeleteAllInProgressRequests()
 	{
+		runningState = ETaskRunningState.Unknown;
 		if (!IsFetchInstanceValid())
 		{
 			Log.error("Call to DeleteAllInProgressRequests with an unexpected invalid FetchInstance");
@@ -98,6 +107,7 @@ public class FetchManager implements FetchDownloadProgressOwner, FetchEnqueueRes
 
 	public synchronized void EnqueueRequests(Context context, DownloadQueueDescription QueueDescription)
 	{
+		runningState = ETaskRunningState.Unknown;
 		InitFetch(context);
 		
 		int NumDownloads = QueueDescription.DownloadDescriptions.size();
@@ -240,6 +250,8 @@ public class FetchManager implements FetchDownloadProgressOwner, FetchEnqueueRes
 
 	public synchronized void PauseDownload(String RequestID, boolean bPause)
 	{
+		runningState = ETaskRunningState.Unknown;
+
 		//Early out if we have invalidated our FetchInstance and thus would crash if trying to do work
 		if (!IsFetchInstanceValid())
 		{
@@ -267,11 +279,21 @@ public class FetchManager implements FetchDownloadProgressOwner, FetchEnqueueRes
 
 	public synchronized void PauseAllDownloads()
 	{
-		if (!IsFetchInstanceValid())
+		if (runningState == ETaskRunningState.Paused)
 		{
+			Log.debug("Fetch - PauseAllDownloads - Already paused!");
 			return;
 		}
-		
+
+		if (!IsFetchInstanceValid())
+		{
+			Log.debug("Fetch - PauseAllDownloads - Not valid!");
+			return;
+		}
+
+		int pauseCount = 0;
+		int totalCount = 0;
+
 		HashMap<String,DownloadDescription> TempRequestedDownloadsCopy =  new HashMap<String,DownloadDescription>(RequestedDownloads);
 		for(Map.Entry<String, DownloadDescription> entry : RequestedDownloads.entrySet()) 
 		{
@@ -282,17 +304,37 @@ public class FetchManager implements FetchDownloadProgressOwner, FetchEnqueueRes
 				return;
 			}
 			
-			MatchedDesc.bIsPaused = true;
-			FetchInstance.pause(MatchedDesc.CachedFetchID);
+			if (!MatchedDesc.bIsPaused)
+			{
+				MatchedDesc.bIsPaused = true;
+				FetchInstance.pause(MatchedDesc.CachedFetchID);
+
+				pauseCount++;
+			}
+
+			totalCount++;
 		}
+
+		runningState = ETaskRunningState.Paused;
+		Log.debug("Fetch - PauseAllDownloads - Paused " + pauseCount + " of " + totalCount);
 	}
 
 	public synchronized void ResumeAllDownloads()
 	{
-		if (!IsFetchInstanceValid())
+		if (runningState == ETaskRunningState.Running)
 		{
+			Log.debug("Fetch - ResumeAllDownloads - Already resumed!");
 			return;
 		}
+		
+		if (!IsFetchInstanceValid())
+		{
+			Log.debug("Fetch - ResumeAllDownloads - Not valid!");
+			return;
+		}
+
+		int resumeCount = 0;
+		int totalCount = 0;
 		
 		HashMap<String,DownloadDescription> TempRequestedDownloadsCopy =  new HashMap<String,DownloadDescription>(RequestedDownloads);
 		for(Map.Entry<String, DownloadDescription> entry : RequestedDownloads.entrySet()) 
@@ -304,9 +346,19 @@ public class FetchManager implements FetchDownloadProgressOwner, FetchEnqueueRes
 				return;
 			}
 			
-			MatchedDesc.bIsPaused = false;
-			FetchInstance.resume(MatchedDesc.CachedFetchID);
+			if (MatchedDesc.bIsPaused)
+			{
+				MatchedDesc.bIsPaused = false;
+				FetchInstance.resume(MatchedDesc.CachedFetchID);
+
+				resumeCount++;
+			}
+
+			totalCount++;
 		}
+
+		runningState = ETaskRunningState.Running;
+		Log.debug("Fetch - ResumeAllDownloads - Resumed " + resumeCount + " of " + totalCount);
 	}
 
 
@@ -737,6 +789,8 @@ public class FetchManager implements FetchDownloadProgressOwner, FetchEnqueueRes
 	@Override
 	public synchronized void OnDownloadChangePauseState(@NonNull Download download, boolean bIsPaused)
 	{
+		runningState = ETaskRunningState.Unknown;
+
 		String DownloadRequestID = GetRequestID(download);
 		Log.verbose("OnDownloadChangePauseState: " + DownloadRequestID);
 
@@ -834,6 +888,14 @@ public class FetchManager implements FetchDownloadProgressOwner, FetchEnqueueRes
 	public synchronized void OnFetchEnqueueErrorCallback(@NonNull String RequestID, @NonNull Error EnqueueError)
 	{
 		Log.error("Error Enqueing Request! " + RequestID + " Error: " + EnqueueError);
+
+		Throwable thrown = EnqueueError.getThrowable();
+		if (thrown != null) {
+			String message = thrown.getMessage();
+			if (message != null && message.contains("database is locked")) {
+				Log.error("Enqueue Error due to locked SQLITE database, likely from previous deleteAll request");
+			}
+		}	
 		
 		//If no real error supplied, lets check for fetch having already enqueued this in a separate listener
 		if (IsFetchInstanceValid() && IsErrorPossiblyIndicatingPreviouslyQueued(EnqueueError))
@@ -1334,6 +1396,8 @@ public class FetchManager implements FetchDownloadProgressOwner, FetchEnqueueRes
 
 	private volatile OkHttpClient okHttpClient = null;
 	private volatile boolean AllowHTTP2 = true;
+
+	private volatile ETaskRunningState runningState = ETaskRunningState.Unknown;
 
 	private volatile HashMap<String, DownloadDescription> RequestedDownloads = new HashMap<String, DownloadDescription>();
 	private volatile HashMap<String, DownloadDescription> CompletedDownloads = new HashMap<String, DownloadDescription>();

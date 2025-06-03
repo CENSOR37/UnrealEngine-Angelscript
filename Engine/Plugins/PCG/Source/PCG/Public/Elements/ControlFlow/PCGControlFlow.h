@@ -2,10 +2,25 @@
 
 #pragma once
 
+#include "PCGSettings.h"
+
 #include "PCGControlFlow.generated.h"
 
+#define UE_API PCG_API
+
+UCLASS(MinimalAPI, Abstract, BlueprintType, ClassGroup = (Procedural))
+class UPCGControlFlowSettings : public UPCGSettings
+{
+	GENERATED_BODY()
+
+	//~Begin UPCGSettings interface
+protected:
+	virtual bool HasExecutionDependencyPin() const override { return false; }
+	//~End UPCGSettings interface
+};
+
 USTRUCT(BlueprintType, meta = (Hidden))
-struct PCG_API FEnumSelector
+struct FEnumSelector
 {
 	GENERATED_BODY()
 
@@ -15,8 +30,8 @@ struct PCG_API FEnumSelector
 	UPROPERTY(DisplayName="Enum Value")
 	int64 Value = 0;
 
-	FText GetDisplayName() const;
-	FString GetCultureInvariantDisplayName() const;
+	UE_API FText GetDisplayName() const;
+	UE_API FString GetCultureInvariantDisplayName() const;
 };
 
 UENUM()
@@ -34,3 +49,5 @@ namespace PCGControlFlowConstants
 	inline const FText SubtitleString = NSLOCTEXT("FPCGControlFlow", "SubtitleString", "String Selection");
 	inline const FName DefaultPathPinLabel = TEXT("Default");
 }
+
+#undef UE_API

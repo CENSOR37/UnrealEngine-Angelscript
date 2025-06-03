@@ -204,7 +204,7 @@ public:
 
 	FString GetCurrentAssetPath() const
 	{
-		UObject* CurrentObject = nullptr;
+		TObjectPtr<UObject> CurrentObject = nullptr;
 		
 		TWeakObjectPtr<UNiagaraComponent> RawComponent = GetComponent();
 
@@ -227,7 +227,7 @@ public:
 			}
 		}
 
-		return CurrentObject != nullptr ? CurrentObject->GetPathName() : FString();
+		return CurrentObject != nullptr ? CurrentObject.GetPathName() : FString();
 	}
 
 	void SetParameterEditor(TSharedRef<SNiagaraParameterEditor> InParameterEditor)
@@ -501,9 +501,9 @@ void FNiagaraComponentUserParametersNodeBuilder::RegisterRebuildOnHierarchyChang
 			if(SystemViewModel.IsValid())
 			{
 				SystemViewModel->GetUserParametersHierarchyViewModel()->OnHierarchyChanged().RemoveAll(this);
-				SystemViewModel->GetUserParametersHierarchyViewModel()->OnHierarchyChanged().Add(UNiagaraHierarchyViewModelBase::FOnHierarchyChanged::FDelegate::CreateSP(this, &FNiagaraComponentUserParametersNodeBuilder::Rebuild));
+				SystemViewModel->GetUserParametersHierarchyViewModel()->OnHierarchyChanged().Add(UDataHierarchyViewModelBase::FOnHierarchyChanged::FDelegate::CreateSP(this, &FNiagaraComponentUserParametersNodeBuilder::Rebuild));
 				SystemViewModel->GetUserParametersHierarchyViewModel()->OnHierarchyPropertiesChanged().RemoveAll(this);
-				SystemViewModel->GetUserParametersHierarchyViewModel()->OnHierarchyPropertiesChanged().Add(UNiagaraHierarchyViewModelBase::FOnHierarchyPropertiesChanged::FDelegate::CreateSP(this, &FNiagaraComponentUserParametersNodeBuilder::Rebuild));
+				SystemViewModel->GetUserParametersHierarchyViewModel()->OnHierarchyPropertiesChanged().Add(UDataHierarchyViewModelBase::FOnHierarchyPropertiesChanged::FDelegate::CreateSP(this, &FNiagaraComponentUserParametersNodeBuilder::Rebuild));
 			}
 		}
 	}

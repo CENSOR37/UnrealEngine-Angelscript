@@ -8,6 +8,7 @@
 #include "Metadata/Accessors/PCGAttributeAccessorHelpers.h"
 #include "Metadata/Accessors/PCGAttributeAccessorKeys.h"
 
+#include "StructUtils/PropertyBag.h"
 #include "UObject/UnrealType.h" // IWYU pragma: keep
 
 enum class EPCGMetadataTypes : uint8;
@@ -15,6 +16,7 @@ enum class EPCGMetadataTypes : uint8;
 struct FPCGContext;
 class UPCGData;
 class UPCGParamData;
+class UUserDefinedStruct;
 
 namespace PCGPropertyHelpers
 {
@@ -45,6 +47,14 @@ namespace PCGPropertyHelpers
 	*/
 	PCG_API EPCGMetadataTypes GetMetadataTypeFromProperty(const FProperty* InProperty);
 
+	/**
+	 * Conversion between StructUtils' PropertyBag types and PCG type.
+	 * @param InPropertyName - The name of the property.
+	 * @param Type - The PCG metadata type.
+	 * @returns The property bag property type.
+	 */
+	PCG_API FPropertyBagPropertyDesc CreatePropertyBagDescWithMetadataType(FName InPropertyName, EPCGMetadataTypes Type);
+
 	struct FExtractorParameters
 	{
 		// Disable deprecation warning on the rule of 5 because of the PropertySelector member.
@@ -72,7 +82,7 @@ namespace PCGPropertyHelpers
 
 		TArray<FPCGAttributePropertySelector> PropertySelectors;
 
-		// Optional name of the attribute that will receive the extracted property. If None, will take the property name. 
+		// Optional name of the attribute that will receive the extracted property. If @Source or @SourceName, will take the property name. 
 		// Also not used for Structs/Object extraction, as we will create multiple attributes, and they will be the name of all the extracted members.
 		FName OutputAttributeName = NAME_None;
 
@@ -82,6 +92,11 @@ namespace PCGPropertyHelpers
 
 		// Extra flag if the property needs to be visible to be extractable.
 		bool bPropertyNeedsToBeVisible = false;
+
+		// Output attribute name are already sanitized by default but it keeps some characters like spaces.
+		// This is a stricter option and if the name is not following the object name rule (pretty much only alphanumerical and "_"), it will be sanitized.
+		// Necessary if we have cases with spaces, which doesn't play nicely with PCG attributes.
+		bool bStrictSanitizeOutputAttributeNames = false;
 	};
 
 	/**
@@ -100,6 +115,18 @@ namespace PCGPropertyHelpers
 	*/
 	template <typename T>
 	TArray<T> ExtractAttributeSetAsArrayOfStructs(const UPCGParamData* InParamData, const TMap<FName, TTuple<FName, bool>>* OptionalNameMapping = nullptr, FPCGContext* OptionalContext = nullptr);
+
+	/**
+	* More permissive search for a property name in a UserDefinedStruct.
+	* Since the names in editor and at runtime can be different for the properties defined in a UserDefinedStruct, the search will also look for sanitized version of the name if it is not a valid name.
+	*/
+	const FProperty* FindPropertyInUserDefinedStruct(const UUserDefinedStruct* InStruct, const FName InName);
+
+	namespace Constants
+	{
+		const FName EnableCategoriesMetadataName("EnableCategories");
+		const FName CategoryMetadataName("Category");
+	}
 }
 
 //////
@@ -171,7 +198,7 @@ inline bool PCGPropertyHelpers::SetPropertyValueFromCallback(ObjectType* InObjec
 	{
 		using Type = decltype(Dummy);
 		Type Value{};
-		FPCGAttributeAccessorKeysSingleObjectPtr<ObjectType> Key(InObject);
+		FPCGAttributeAccessorKeysSingleObjectPtr<std::remove_const_t<ObjectType>> Key(InObject);
 
 		if (InFunc(Value))
 		{

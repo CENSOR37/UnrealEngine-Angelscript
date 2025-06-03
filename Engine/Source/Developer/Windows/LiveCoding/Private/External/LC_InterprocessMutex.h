@@ -2,8 +2,10 @@
 
 #pragma once
 
+#if LC_VERSION == 1
+
 // BEGIN EPIC MOD
-#include "Windows/MinimalWindowsAPI.h"
+#include "Windows/MinimalWindowsApi.h"
 #include "LC_Platform.h"
 #include "LC_Foundation_Windows.h"
 // END EPIC MOD
@@ -45,3 +47,6 @@ private:
 	Windows::HANDLE m_mutex;
 	// END EPIC MOD
 };
+
+
+#endif // LC_VERSION

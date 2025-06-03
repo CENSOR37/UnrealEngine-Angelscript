@@ -102,9 +102,9 @@ int32 FMovieSceneStringChannel::GetIndex(FKeyHandle Handle)
 	return GetData().GetIndex(Handle);
 }
 
-void FMovieSceneStringChannel::ChangeFrameResolution(FFrameRate SourceRate, FFrameRate DestinationRate)
+void FMovieSceneStringChannel::RemapTimes(const UE::MovieScene::IRetimingInterface& Retimer)
 {
-	GetData().ChangeFrameResolution(SourceRate, DestinationRate);
+	GetData().RemapTimes(Retimer);
 }
 
 TRange<FFrameNumber> FMovieSceneStringChannel::ComputeEffectiveRange() const

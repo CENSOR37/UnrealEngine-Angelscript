@@ -27,7 +27,7 @@ namespace PerfReportTool
 			BinaryCsv,
 			SummaryTableCachePrc
 		};
-		public CachedCsvFile(string inFilename, bool useCacheFiles, DerivedMetadataMappings derivedMetadataMappings)
+		public CachedCsvFile(string inFilename, bool useCacheFiles, DerivedMetadataMappings inDerivedMetadataMappings, DerivedCsvStatDefinition[] inDerivedCsvStatDefinitions)
 		{
 			if (inFilename.ToLower().EndsWith(".csv"))
 			{
@@ -75,7 +75,7 @@ namespace PerfReportTool
 					}
 					else
 					{
-						Console.WriteLine("CSV file " + inFilename + " is contains no lines!");
+						Console.WriteLine("CSV file " + inFilename + " contains no lines!");
 						dummyCsvStats = new CsvStats();
 					}
 				}
@@ -86,21 +86,7 @@ namespace PerfReportTool
 					cachedSummaryTableRowData = SummaryTableRowData.TryReadFromCacheFile(inFilename, true);
 					if (cachedSummaryTableRowData != null)
 					{
-						foreach (KeyValuePair<string, SummaryTableElement> entry in cachedSummaryTableRowData.dict)
-						{
-							if (entry.Value.type == SummaryTableElement.Type.CsvMetadata)
-							{
-								if (metadata == null)
-								{
-									metadata = new CsvMetadata();
-								}
-								metadata.Values.Add(entry.Key, entry.Value.value);
-							}
-							if (entry.Value.type == SummaryTableElement.Type.CsvStatAverage)
-							{
-								break;
-							}
-						}
+						metadata = cachedSummaryTableRowData.ReadCsvMetadata();
 					}
 					else
 					{
@@ -110,19 +96,34 @@ namespace PerfReportTool
 			}
 			filename = inFilename;
 
-			// Setup initial metadata variable mappings and derived metadata (which can read from the initial variableMappings). 
+			// Setup initial metadata variable mappings derived metadata (which can read from the initial variableMappings). 
 			// Note: we skip for PRCs (dummyCsvStats==null), since these already have mappings cached
 			if (dummyCsvStats != null)
 			{
 				xmlVariableMappings = new XmlVariableMappings();
 
-				// Note: We could apply the global variable set here, but that is slow and leads to complexity and correctness issues
+				// Note: We could apply the global variable set here, but that is slow and leads to complexity and correctness issues due to dependency order
 				if (dummyCsvStats.metaData != null)
 				{
 					metadata = dummyCsvStats.metaData;
 					xmlVariableMappings.SetMetadataVariables(metadata);
-					derivedMetadataMappings.ApplyMapping(metadata, xmlVariableMappings);
+					inDerivedMetadataMappings.ApplyMapping(metadata, xmlVariableMappings);
 				}
+
+				// Add the derived csv stats to dummyStats
+				derivedCsvStatDefinitions = inDerivedCsvStatDefinitions;
+				foreach (DerivedCsvStatDefinition derivedCsvStatDefinition in derivedCsvStatDefinitions)
+				{
+					dummyCsvStats.AddStat(new StatSamples(derivedCsvStatDefinition.name, 0, true));
+				}
+			}
+		}
+
+		private void AddDerivedMetadataToCsv(CsvStats csvStats)
+		{
+			foreach (DerivedCsvStatDefinition derivedStat in derivedCsvStatDefinitions)
+			{
+				finalCsv.AddDerivedStatFromExpression(derivedStat.getExpressionStr());
 			}
 		}
 
@@ -131,12 +132,12 @@ namespace PerfReportTool
 			if (fileType == FileType.BinaryCsv)
 			{
 				finalCsv = CsvStats.ReadBinFile(filename);
+				AddDerivedMetadataToCsv(finalCsv);
 				// If we already have metadata then use it. This avoids the need to remap it multiple times
 				if (metadata != null)
 				{
 					finalCsv.metaData = metadata;
 				}
-
 			}
 			else
 			{
@@ -155,19 +156,20 @@ namespace PerfReportTool
 			}
 			if (fileType == FileType.TextCsv)
 			{
+				// TODO: Investigate moving this to the PrepareCsvData function so it can be done in parallel like with binary CSVs
+				// Not sure why it's not like that currently - maybe mem usage was the issue, or it was faster for some reason
 				finalCsv = CsvStats.ReadCSVFromLines(textCsvLines, null);
+				AddDerivedMetadataToCsv(finalCsv);
 
 				// If we already have metadata then use it. This avoids the need to remap it multiple times
 				if ( metadata != null )
 				{
 					finalCsv.metaData = metadata;
 				}
-
 				return finalCsv;
 			}
 			return null;
 		}
-
 
 		public bool DoesMetadataMatchQuery(QueryExpression metadataQuery)
 		{
@@ -226,7 +228,117 @@ namespace PerfReportTool
 		public SummaryTableRowData cachedSummaryTableRowData;
 		public ReportTypeInfo reportTypeInfo;
 		public XmlVariableMappings xmlVariableMappings;
+		public DerivedCsvStatDefinition[] derivedCsvStatDefinitions;
+
 		FileType fileType;
+	};
+
+	class ExternalMetadata : Dictionary<string, string>
+	{
+
+	}
+
+	class ExternalMetadataCache
+	{
+		public ExternalMetadataCache(List<string> inExternalMetadataSourceStrings)
+		{
+			externalMetadataSourceStrings = inExternalMetadataSourceStrings;
+		}
+		public void InjectExternalMetadata(SummaryTableRowData summaryTableRowData)
+		{
+			foreach (string filename in externalMetadataSourceStrings)
+			{
+				string resolvedFilename = ResolveExternalMetadataFilename(filename, summaryTableRowData);
+				if (resolvedFilename == null)
+				{
+					continue;
+				}
+				ExternalMetadata fileDict = LoadExternalMetadataFile(resolvedFilename);
+				foreach (KeyValuePair<string, string> entry in fileDict)
+				{
+					// Add metadata if it doesn't already exist
+					SummaryTableElement element = summaryTableRowData.Get(entry.Key);
+					if (element == null)
+					{
+						summaryTableRowData.Add(SummaryTableElement.Type.ExternalMetadata, entry.Key, entry.Value);
+					}
+				}
+			}
+		}
+
+		ExternalMetadata LoadExternalMetadataFile(string filename)
+		{
+			lock (cachedExternalMetadataFiles)
+			{
+				if (cachedExternalMetadataFiles.TryGetValue(filename, out ExternalMetadata cachedDict))
+				{
+					return cachedDict;
+				}
+			}
+			ExternalMetadata dict = new ExternalMetadata();
+			if (System.IO.File.Exists(filename))
+			{
+				string[] lines = System.IO.File.ReadAllLines(filename);
+				foreach (string line in lines)
+				{
+					int idx = line.IndexOf('=');
+					if (idx == -1)
+					{
+						break;
+					}
+					string key = line[..idx];
+					string value = line[(idx + 1)..];
+					dict[key] = value;
+				}
+			}
+			// Add to the cache if it wasn't added while we were reading the file
+			lock (cachedExternalMetadataFiles)
+			{
+				if (!cachedExternalMetadataFiles.ContainsKey(filename))
+				{
+					cachedExternalMetadataFiles[filename] = dict;
+				}				
+			}			
+			return dict;
+		}
+
+
+		// Converts an external metadata file path (including {} metadata entries) to an actual filename by resolving the metadata entries
+		// Returns null on failure
+		static string ResolveExternalMetadataFilename(string sourceFilename, SummaryTableRowData summaryTableRowData)
+		{
+			string filenameOut = "";
+			// Replace {meta} entries with actual metadata
+			int readIndex = 0;
+			int startIndex = sourceFilename.IndexOf('{');
+			while (startIndex >= 0)
+			{
+				int endIndex = sourceFilename.IndexOf('}', startIndex);
+				if (endIndex == -1)
+				{
+					throw new Exception("Warning: bad external metadata filename (mismatched {): " + sourceFilename);
+				}
+				string key = sourceFilename[(startIndex+1)..endIndex].ToLowerInvariant();
+				
+				SummaryTableElement sourceElement = summaryTableRowData.Get(key);
+				if (sourceElement == null || sourceElement.type != SummaryTableElement.Type.CsvMetadata)
+				{
+					// If we fail to find the metadata, that's probably fine. Just return null. Ignore other types
+					return null;
+				}
+				string value = sourceElement.value;
+				filenameOut += sourceFilename[readIndex..startIndex] + value;
+				readIndex = endIndex+1;
+
+				startIndex = sourceFilename.IndexOf('{', endIndex);
+			}
+			filenameOut += sourceFilename[readIndex..];
+			return filenameOut;
+		}
+
+
+		Dictionary<string, ExternalMetadata> cachedExternalMetadataFiles = new Dictionary<string, ExternalMetadata>();
+		List<string> externalMetadataSourceStrings;
 	};
 
 	class CsvFileCache
@@ -245,7 +357,8 @@ namespace PerfReportTool
 			bool inRemoveDuplicates,
 			bool inRequireMetadata,
 			string inSummaryTableCacheDir,
-			bool inListFilesMode)
+			bool inListFilesMode,
+			ExternalMetadataCache inExternalMetadataCache)
 		{
 			csvFileInfos = new CsvFileInfo[inCsvFilenames.Length];
 			for (int i = 0; i < inCsvFilenames.Length; i++)
@@ -269,9 +382,12 @@ namespace PerfReportTool
 			bRemoveDuplicates = inRemoveDuplicates;
 			bRequireMetadata = inRequireMetadata;
 			bListFilesMode = inListFilesMode;
+			derivedCsvStatDefinitions = reportXml.derivedCsvStatDefinitions.Values.ToArray();
 
 			csvIdToFilename = new Dictionary<string, string>();
 			outCsvQueue = new BlockingCollection<CsvFileInfo>(lookaheadCount);
+
+			externalMetadataCache = inExternalMetadataCache;
 
 			// Kick off the workers (must be done last)
 			if (inLookaheadCount > 0)
@@ -301,7 +417,7 @@ namespace PerfReportTool
 			if (precacheThreads == null)
 			{
 				CsvFileInfo fileInfo = csvFileInfos[readIndex];
-				file = new CachedCsvFile(fileInfo.filename, useCacheFiles, derivedMetadataMappings);
+				file = new CachedCsvFile(fileInfo.filename, useCacheFiles, derivedMetadataMappings, derivedCsvStatDefinitions);
 				if (!file.DoesMetadataMatchQuery(metadataQuery)) // TODO do we need to check this here and in the thread?
 				{
 					return null;
@@ -348,7 +464,7 @@ namespace PerfReportTool
 				CsvFileInfo fileInfo = csvFileInfos[threadWriteIndex];
 
 				// Process the file
-				CachedCsvFile file = new CachedCsvFile(fileInfo.filename, useCacheFiles, derivedMetadataMappings);
+				CachedCsvFile file = new CachedCsvFile(fileInfo.filename, useCacheFiles, derivedMetadataMappings, derivedCsvStatDefinitions);
 
 				bool bProcessThisFile = true;
 				if (bRequireMetadata && file.metadata == null)
@@ -417,6 +533,12 @@ namespace PerfReportTool
 							fileInfo.isValid = true;
 						}
 					}
+					// Inject external metadata into the cached row data
+					if (file.cachedSummaryTableRowData != null)
+					{
+						externalMetadataCache.InjectExternalMetadata(file.cachedSummaryTableRowData);
+					}
+
 				}
 				fileInfo.cachedFile = file;
 				// TODO: only add valid files to the queue? Need alternative stopping condition
@@ -462,6 +584,7 @@ namespace PerfReportTool
 		ReportXML reportXml;
 		ReportTypeParams reportTypeParams;
 		DerivedMetadataMappings derivedMetadataMappings;
+		DerivedCsvStatDefinition[] derivedCsvStatDefinitions;
 
 		Dictionary<string, string> csvIdToFilename;
 		public int duplicateCount = 0;
@@ -485,5 +608,6 @@ namespace PerfReportTool
 		}
 		CsvFileInfo[] csvFileInfos;
 
+		ExternalMetadataCache externalMetadataCache;
 	}
 }

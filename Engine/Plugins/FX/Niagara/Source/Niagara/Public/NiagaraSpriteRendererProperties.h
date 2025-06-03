@@ -133,7 +133,7 @@ public:
 	NIAGARA_API virtual FNiagaraRenderer* CreateEmitterRenderer(ERHIFeatureLevel::Type FeatureLevel, const FNiagaraEmitterInstance* Emitter, const FNiagaraSystemInstanceController& InController) override;
 	NIAGARA_API virtual class FNiagaraBoundsCalculator* CreateBoundsCalculator() override;
 	NIAGARA_API virtual void GetUsedMaterials(const FNiagaraEmitterInstance* InEmitter, TArray<UMaterialInterface*>& OutMaterials) const override;
-	NIAGARA_API virtual float GetMaterialStreamingScale() const override { return static_cast<float>(FMath::Max(FMath::Max(SubImageSize.X, SubImageSize.Y), 1.0)); }
+	virtual float GetMaterialStreamingScale() const override { return static_cast<float>(FMath::Max(FMath::Max(SubImageSize.X, SubImageSize.Y), 1.0)); }
 	NIAGARA_API virtual const FVertexFactoryType* GetVertexFactoryType() const override;
 	virtual bool IsSimTargetSupported(ENiagaraSimTarget InSimTarget) const override { return true; };
 	NIAGARA_API virtual bool PopulateRequiredBindings(FNiagaraParameterStore& InParameterStore)  override;
@@ -220,6 +220,14 @@ public:
 	*/
 	UPROPERTY(EditAnywhere, Category = "Rendering")
 	uint8 bCastShadows : 1 = 1; //-V570
+
+#if WITH_EDITORONLY_DATA
+	/**
+	When disabled the mesh batches do not contribute to the hit proxy, i.e. they are not part of editor selection.
+	*/
+	UPROPERTY(EditAnywhere, Category = "Rendering")
+	uint8 bIncludeInHitProxy : 1 = 1;
+#endif
 
 	/** Sort precision to use when sorting is active. */
 	UPROPERTY(EditAnywhere, Category = "Sorting", meta = (EditCondition = "SortMode != ENiagaraSortMode::None", EditConditionHides))

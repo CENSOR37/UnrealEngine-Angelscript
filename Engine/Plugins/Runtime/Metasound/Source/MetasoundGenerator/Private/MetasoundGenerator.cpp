@@ -12,6 +12,7 @@
 #include "MetasoundOperatorCache.h"
 #include "MetasoundParameterTransmitter.h"
 #include "MetasoundRouter.h"
+#include "MetasoundThreadLocalDebug.h"
 #include "MetasoundTrace.h"
 #include "MetasoundTrigger.h"
 #include "MetasoundVertexData.h"
@@ -21,12 +22,15 @@
 #include "DSP/FloatArrayMath.h"
 #include "Interfaces/MetasoundFrontendSourceInterface.h"
 #include "Modules/ModuleManager.h"
+#include "AutoRTFM.h"
+#include "ProfilingDebugging/AssetMetadataTrace.h"
 
 #ifndef ENABLE_METASOUNDGENERATOR_INVALID_SAMPLE_VALUE_LOGGING 
 #define ENABLE_METASOUNDGENERATOR_INVALID_SAMPLE_VALUE_LOGGING !UE_BUILD_SHIPPING
 #endif
 
 CSV_DECLARE_CATEGORY_MODULE_EXTERN(METASOUNDGRAPHCORE_API, Audio_Metasound);
+LLM_DEFINE_TAG(Audio_MetaSound_Generator_Execute);
 
 namespace Metasound
 {
@@ -325,19 +329,6 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		ParameterPackSendAddress = UMetasoundParameterPack::CreateSendAddressFromEnvironment(InInitParams.Environment);
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		ParameterPackReceiver = FDataTransmissionCenter::Get().RegisterNewReceiver<FMetasoundParameterStorageWrapper>(ParameterPackSendAddress, FReceiverInitParams{ OperatorSettings });
-
-		if (InInitParams.GraphRenderCost.IsValid())
-		{
-			// Use the provided render cost if it exists
-			GraphRenderCost = InInitParams.GraphRenderCost;
-		}
-		else
-		{
-			// If no render cost object is provided make one. 
-			GraphRenderCost = FGraphRenderCost::MakeGraphRenderCost();
-			// Add to the init params so that it is available to metasound graph being built.
-			InInitParams.GraphRenderCost = GraphRenderCost;
-		}
 	}
 
 	bool FMetasoundGenerator::RemoveGraphSetCallback(const FDelegateHandle& Handle)
@@ -502,7 +493,11 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	void FMetasoundGenerator::QueueParameterPack(TSharedPtr<FMetasoundParameterPackStorage> ParameterPack)
 	{
-		ParameterPackQueue.Enqueue(ParameterPack);
+		// We can't start processing Metasound data until the Verse transaction completes, since it might be rolled back.
+		UE_AUTORTFM_ONCOMMIT(this, ParameterPack)
+		{
+			ParameterPackQueue.Enqueue(ParameterPack);
+		};
 	}
 
 	int32 FMetasoundGenerator::GetNumChannels() const
@@ -641,7 +636,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			OverflowBuffer.RemoveAtSwap(0 /* Index */, NumSamplesWritten /* Count */, EAllowShrinking::No);
 		}
 
-		while (NumSamplesRemaining > 0)
+		while (NumSamplesRemaining > 0 && !bIsFinishTriggered)
 		{
 			if (GraphRenderCost)
 			{
@@ -651,16 +646,18 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			// Create a scoped timed section for the bulk of the processing...
 			{
 				MetasoundGeneratorPrivate::FBlockRenderScope RuntimelBlockRenderScope(RenderTimer.Get());
-
+				
+				LLM_SCOPE_BYTAG(Audio_MetaSound_Generator_Execute);
+				
 				ApplyPendingUpdatesToInputs();
 
 				// Call metasound graph operator.
-				RootExecuter.Execute();
+ 				RootExecuter.Execute();
 				
 				// Check if generated finished during this execute call
 				if (*OnFinishedTriggerRef)
 				{
-					FinishSample = ((*OnFinishedTriggerRef)[0] * NumChannels);
+					FinishSample = FMath::Max(0, ((*OnFinishedTriggerRef)[0] * NumChannels));
 				}
 
 				// Interleave audio because ISoundGenerator interface expects interleaved audio.
@@ -668,7 +665,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 
 				// Add audio generated during graph execution to the output buffer.
-				int32 ThisLoopNumSamplesWritten = FillWithBuffer(InterleavedAudioBuffer, &OutAudio[NumSamplesWritten], NumSamplesRemaining);
+				const int32 ThisLoopNumSamplesWritten = FillWithBuffer(InterleavedAudioBuffer, &OutAudio[NumSamplesWritten], NumSamplesRemaining);
 
 				NumSamplesRemaining -= ThisLoopNumSamplesWritten;
 				NumSamplesWritten += ThisLoopNumSamplesWritten;
@@ -689,6 +686,12 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				for (const TUniquePtr<Frontend::IVertexAnalyzer>& Analyzer : OutputAnalyzers)
 				{
 					Analyzer->Execute();
+				}
+				
+				if (ThisLoopNumSamplesWritten <= 0)
+				{
+					UE_LOG(LogMetasoundGenerator, Warning, TEXT("Terminating OnGenerateAudio() loop for MetaSound %s -- FillWithBuffer() returned %i"), *MetasoundName, ThisLoopNumSamplesWritten);
+					break;
 				}
 			}
 
@@ -755,27 +758,41 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	int32 FMetasoundGenerator::FillWithBuffer(const Audio::FAlignedFloatBuffer& InBuffer, float* OutAudio, int32 MaxNumOutputSamples)
 	{
-		int32 InNum = InBuffer.Num();
-
-		if (InNum > 0)
+		const int32 InNum = InBuffer.Num();
+		if (!InNum)
 		{
-			int32 NumSamplesToCopy = FMath::Min(InNum, MaxNumOutputSamples);
-			FMemory::Memcpy(OutAudio, InBuffer.GetData(), NumSamplesToCopy * sizeof(float));
-
-			if (FinishSample != INDEX_NONE)
-			{
-				FinishSample -= NumSamplesToCopy;
-				if (FinishSample <= 0)
-				{
-					bIsFinishTriggered = true;
-					FinishSample = INDEX_NONE;
-				}
-			}
-
-			return NumSamplesToCopy;
+			return 0;
 		}
 
-		return 0;
+		const int32 NumSamplesToCopy = FMath::Min(InNum, MaxNumOutputSamples);
+		
+		if (bIsFinishTriggered)
+		{
+		    FMemory::Memcpy(OutAudio, InBuffer.GetData(), MaxNumOutputSamples * sizeof(float));
+			return NumSamplesToCopy;
+		}
+		
+		
+		if (FinishSample != INDEX_NONE)
+		{
+			if (FinishSample > NumSamplesToCopy)
+			{
+				FinishSample -= NumSamplesToCopy;
+			}
+			else
+			{
+				bIsFinishTriggered = true;
+			}
+		}
+		
+		const int32 NumFramesToWrite = bIsFinishTriggered? FinishSample : NumSamplesToCopy;
+		const int32 NumFramesToZero = MaxNumOutputSamples - NumFramesToWrite;
+		FinishSample = bIsFinishTriggered? INDEX_NONE : FinishSample;
+		
+		FMemory::Memcpy(OutAudio, InBuffer.GetData(), NumFramesToWrite * sizeof(float));
+		FMemory::Memzero(OutAudio + NumFramesToWrite, NumFramesToZero * sizeof(float));
+		
+		return NumSamplesToCopy;
 	}
 
 	void FMetasoundGenerator::InterleaveGeneratedAudio()
@@ -908,6 +925,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 		if (!bDidUseCachedOperator)
 		{
+			GraphRenderCost = FGraphRenderCost::MakeGraphRenderCost();
+			InParams.GraphRenderCost = GraphRenderCost;
 			BuildGraph(MoveTemp(InParams));
 		}
 	}
@@ -950,11 +969,19 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				// Apply and default inputs to the operator.
 				GeneratorBuilder::ResetGraphOperatorInputs(OperatorSettings, MoveTemp(InInitParams.DefaultParameters), GraphOperatorAndInputs.Inputs);
 
+				GraphRenderCost = GraphOperatorAndInputs.RenderCost;
+				if (!GraphRenderCost)
+				{
+					GraphRenderCost = FGraphRenderCost::MakeGraphRenderCost();
+				}
+				
+				InInitParams.GraphRenderCost = GraphRenderCost;
+
 				// Reset operator internal state before playing it.
 				if (IOperator::FResetFunction Reset = GraphOperatorAndInputs.Operator->GetResetFunction())
 				{
 					EnvironmentPtr = MakeUnique<FMetasoundEnvironment>(InInitParams.Environment);
-					IOperator::FResetParams ResetParams {OperatorSettings, *EnvironmentPtr};
+					IOperator::FResetParams ResetParams {OperatorSettings, *EnvironmentPtr, GraphRenderCost.Get()};
 					Reset(GraphOperatorAndInputs.Operator.Get(), ResetParams);
 				}
 				
@@ -1006,8 +1033,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 				// references may result in a race condition on deallocating references.
 				ClearGraph();
 
-				OperatorPool->AddOperator(*OperatorPoolID, MoveTemp(GraphOperator), MoveTemp(InputData));
-
+				OperatorPool->AddOperator(*OperatorPoolID, MoveTemp(GraphOperator), MoveTemp(InputData), MoveTemp(GraphRenderCost));
 			}
 		}
 	}

@@ -15,7 +15,7 @@
 #include "Engine/World.h"
 #include "BonePose.h"
 #include "AnimationRuntime.h"
-
+#include "Dataflow/Interfaces/DataflowInterfaceGeometryCachable.h"
 #define LOCTEXT_NAMESPACE "DataflowSimulationGenerator"
 
 namespace UE::Dataflow
@@ -100,6 +100,15 @@ namespace UE::Dataflow
 			TInlineComponentArray<UPrimitiveComponent*> PrimComponents;
 			PreviewActor->GetComponents(PrimComponents);
 
+			TArray<IDataflowGeometryCachable*> GeometryCachables;
+			for (UPrimitiveComponent* PrimComponent : PrimComponents)
+			{
+				if (IDataflowGeometryCachable* SkeletalMeshComponent = Cast<IDataflowGeometryCachable>(PrimComponent))
+				{
+					GeometryCachables.Add(SkeletalMeshComponent);
+				}
+			}
+
 			for(UPrimitiveComponent* PrimComponent : PrimComponents)
 			{
 				if(USkeletalMeshComponent* SkeletalMeshComponent = Cast<USkeletalMeshComponent>(PrimComponent))
@@ -110,6 +119,13 @@ namespace UE::Dataflow
 					
 					if(UAnimSingleNodeInstance* AnimNodeInstance = SkeletalMeshComponent->GetSingleNodeInstance())
 					{
+						for (IDataflowGeometryCachable* GeometryCachable : GeometryCachables)
+						{
+							if (!GeometryCachable->IsSkeletalMeshAnimationCompatible(SkeletalMeshComponent))
+							{
+								UE_LOG(LogChaosSimulation, Warning, TEXT("Asset is not compatible with the skeletal mesh [%s] for animation updates, check if Skeletons match"), *SkeletalMeshComponent->GetSkeletalMeshAsset()->GetName());
+							}
+						}
 						// Setup the animation instance
 						AnimNodeInstance->SetAnimationAsset(SkeletalMeshComponent->AnimationData.AnimToPlay);
 						AnimNodeInstance->InitializeAnimation();
@@ -130,24 +146,27 @@ namespace UE::Dataflow
 		}
 	}
 
-	static void FillAnimationDatas(const UAnimSequenceBase* AnimSequence, const float CurrentTime, USkeletalMesh* InSkeletalMesh, TArray<FTransform>& ComponentSpaceTransforms)
+	static void FillAnimationDatas(const UAnimSequenceBase* AnimSequence, const float CurrentTime, USkeletalMeshComponent* SkeletalMeshComponent)
 	{
+		const USkeletalMesh* InSkeletalMesh = SkeletalMeshComponent->GetSkeletalMeshAsset();
 		const FAnimExtractContext ExtractionContext(FMath::Clamp(CurrentTime, 0., AnimSequence->GetPlayLength()));
 
 		if(const FReferenceSkeleton* ReferenceSkeleton = &InSkeletalMesh->GetRefSkeleton())
 		{
+			TArray<FTransform> ComponentSpaceTransforms = SkeletalMeshComponent->GetComponentSpaceTransforms();
 			const int32 NumBones = ReferenceSkeleton->GetNum();
 
 			TArray<FBoneIndexType> BoneIndices;
 			BoneIndices.SetNumUninitialized(NumBones);
 			for (int32 Index = 0; Index < NumBones; ++Index)
 			{
-				BoneIndices[Index] = StaticCast<FBoneIndexType>(Index);
+				int32 SkeletonBoneIndex = InSkeletalMesh->GetSkeleton()->GetReferenceSkeleton().FindBoneIndex(ReferenceSkeleton->GetBoneName(Index));
+				BoneIndices[Index] = StaticCast<FBoneIndexType>(SkeletonBoneIndex);
 			}
 
 			FBoneContainer BoneContainer;
 			BoneContainer.SetUseRAWData(true);
-			BoneContainer.InitializeTo(BoneIndices, UE::Anim::FCurveFilterSettings(), *InSkeletalMesh);
+			BoneContainer.InitializeTo(BoneIndices, UE::Anim::FCurveFilterSettings(), *InSkeletalMesh->GetSkeleton());
 		
 			FCompactPose CompactPose;
 			CompactPose.SetBoneContainer(&BoneContainer);
@@ -160,6 +179,12 @@ namespace UE::Dataflow
 			AnimSequence->GetAnimationPose(AnimationPoseData, ExtractionContext);
 		
 			FAnimationRuntime::FillUpComponentSpaceTransforms(*ReferenceSkeleton, AnimationPoseData.GetPose().GetBones(), ComponentSpaceTransforms);
+			SkeletalMeshComponent->GetEditableComponentSpaceTransforms() = ComponentSpaceTransforms;
+
+			FBlendedHeapCurve BlendedHeapCurve;
+			BlendedHeapCurve.CopyFrom(AnimationPoseData.GetCurve());
+			SkeletalMeshComponent->GetEditableAnimationCurves() = BlendedHeapCurve;
+			SkeletalMeshComponent->ApplyEditedComponentSpaceTransforms();
 		}
 	}
 
@@ -169,7 +194,6 @@ namespace UE::Dataflow
 		{
 			TInlineComponentArray<UPrimitiveComponent*> PrimComponents;
 			PreviewActor->GetComponents(PrimComponents);
-
 			// Update all the animation time 
 			for(UPrimitiveComponent* PrimComponent : PrimComponents)
 			{
@@ -179,11 +203,7 @@ namespace UE::Dataflow
 					{
 						if(const UAnimSequenceBase* AnimSequence = Cast<UAnimSequenceBase>(SingleNodeInstance->GetAnimationAsset()))
 						{
-							TArray<FTransform> ComponentSpaceTransforms = SkeletalMeshComponent->GetComponentSpaceTransforms();
-							FillAnimationDatas(AnimSequence, SimulationTime, SkeletalMeshComponent->GetSkeletalMeshAsset(), ComponentSpaceTransforms);
-							
-							SkeletalMeshComponent->GetEditableComponentSpaceTransforms() = ComponentSpaceTransforms;
-							SkeletalMeshComponent->ApplyEditedComponentSpaceTransforms();
+							FillAnimationDatas(AnimSequence, SimulationTime, SkeletalMeshComponent);
 						}
 					}
 				}

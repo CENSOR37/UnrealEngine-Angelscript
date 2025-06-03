@@ -12,10 +12,14 @@
 #include "UObject/ScriptMacros.h"
 #include "Interfaces/Interface_AssetUserData.h"
 #include "UObject/StructOnScope.h"
+#include "PhysicsInterfaceDeclaresCore.h"
 #include "PropertyPairsMap.h"
 #include "ComponentInstanceDataCache.h"
 #include "Experimental/ConcurrentLinearAllocator.h"
-#include "Misc/TransactionallySafeRWScopeLock.h"
+#include "Misc/ScopeRWLock.h"
+#include "Misc/Timeout.h"
+#include "Misc/TransactionallySafeRWLock.h"
+#include "Physics/Experimental/AsyncPhysicsStateProcessorInterface.h"
 #include "ActorComponent.generated.h"
 
 struct FTypedElementHandle;
@@ -28,6 +32,7 @@ class ULevel;
 class UWorld;
 class UPrimitiveComponent;
 struct FSimpleMemberReference;
+struct FAsyncRegisterLevelContext;
 class IPrimitiveComponent;
 
 ENGINE_API extern int32 GEnableDeferredPhysicsCreation;
@@ -35,31 +40,43 @@ ENGINE_API extern int32 GEnableDeferredPhysicsCreation;
 class FRegisterComponentContext
 {
 public:
-	FRegisterComponentContext(UWorld* InWorld)
-		: World(InWorld)
-	{}
+	using FPrimitiveBatch = TArray<UPrimitiveComponent*, FConcurrentLinearArrayAllocator>;
 
-	void AddPrimitive(UPrimitiveComponent* PrimitiveComponent)
-	{
-		checkSlow(!AddPrimitiveBatches.Contains(PrimitiveComponent));
-		AddPrimitiveBatches.Add(PrimitiveComponent);
-	}
+	FRegisterComponentContext(UWorld* InWorld);
+	~FRegisterComponentContext();
 
-	void AddSendRenderDynamicData(UPrimitiveComponent* PrimitiveComponent)
-	{
-		checkSlow(!SendRenderDynamicDataPrimitives.Contains(PrimitiveComponent));
-		SendRenderDynamicDataPrimitives.Add(PrimitiveComponent);
-	}
+	FRegisterComponentContext& SetIncrementalUpdateTimeout(const UE::FTimeout& InTimeout);
+	FRegisterComponentContext& SetIncrementalUpdateAddPrimitiveBatchSize(int32 Value);
+	FRegisterComponentContext& SetIncrementalUpdateNumComponentsToUpdate(int32 Value);
+	FRegisterComponentContext& SetAsyncRegisterLevelContext(FAsyncRegisterLevelContext* Value);
+
+	const UE::FTimeout& GetIncrementalUpdateTimeout() const { return Timeout; }
+	int32 GetIncrementalUpdateAddPrimitiveBatchSize() const { return IncrementalUpdateAddPrimitiveBatchSize; }
+	int32 GetIncrementalUpdateNumComponentsToUpdate() const { return IncrementalUpdateNumComponentsToUpdate; }
+
+	void AddPrimitive(UPrimitiveComponent* PrimitiveComponent);
+	void AddSendRenderDynamicData(UPrimitiveComponent* PrimitiveComponent);
 
 	ENGINE_API static void SendRenderDynamicData(FRegisterComponentContext* Context, UPrimitiveComponent* PrimitiveComponent);
 
+	UE_DEPRECATED(5.5, "This function is not used anymore")
 	int32 Count() const { return AddPrimitiveBatches.Num(); }
+
 	void Process();
 
 private:
+	bool OnIncrementalRegisterComponentsDone();
+
 	UWorld* World;
-	TArray<UPrimitiveComponent*, FConcurrentLinearArrayAllocator> AddPrimitiveBatches;
-	TArray<UPrimitiveComponent*, FConcurrentLinearArrayAllocator> SendRenderDynamicDataPrimitives;
+	UE::FTimeout Timeout;
+	int32	IncrementalUpdateAddPrimitiveBatchSize;
+	int32	IncrementalUpdateNumComponentsToUpdate;
+	FAsyncRegisterLevelContext* AsyncRegisterLevelContext;
+	
+	FPrimitiveBatch AddPrimitiveBatches;
+	FPrimitiveBatch SendRenderDynamicDataPrimitives;
+
+	friend class ULevel;
 };
 
 #if WITH_EDITOR
@@ -125,7 +142,7 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FActorComponentGlobalDestroyPhysicsSignature
  * @see UPrimitiveComponent
  */
 UCLASS(DefaultToInstanced, BlueprintType, abstract, meta=(ShortTooltip="An ActorComponent is a reusable component that can be added to any actor."), config=Engine, MinimalAPI)
-class UActorComponent : public UObject, public IInterface_AssetUserData
+class UActorComponent : public UObject, public IInterface_AssetUserData, public IAsyncPhysicsStateProcessor
 {
 	GENERATED_BODY()
 
@@ -169,6 +186,24 @@ private:
 	int32 UCSSerializationIndex;
 
 protected:
+
+	enum class EComponentRegistrationState
+	{
+		/** Component is not in any of the listed states, code should rely on bRegistered to determine if component is registered or not. */
+		None,
+		/** Component is pre-registering (not registered) */
+		PreRegistering,
+		/** Component is pre-registered (not registered) */
+		PreRegistered,
+		/** Component is pre-unregistering (registered) */
+		PreUnregistering,
+		/** Component is pre-unregistered (registered) */
+		PreUnregistered
+	};
+
+	/** Indicates if this ActorComponent is currently pre-registering or pre-registered with a scene. */
+	EComponentRegistrationState RegistrationState;
+
 	/** 
 	 *  Indicates if this ActorComponent is currently registered with a scene. 
 	 */
@@ -187,6 +222,9 @@ protected:
 
 	/** If the physics state is currently created for this component */
 	uint8 bPhysicsStateCreated:1;
+
+	/** If the physics state was created while component was pre-registering, notification to GameThread is deferred next time CreatePhysicsState is called. */
+	uint8 bCallAsyncPhysicsStateCreatedDelegate:1;
 
 	/** Is this component safe to ID over the network by name?  */
 	UPROPERTY()
@@ -311,6 +349,18 @@ private:
 	/** Whether we've tried to register tick functions. Reset when they are unregistered. */
 	uint8 bTickFunctionsRegistered:1;
 
+	/** If non-null, physics state creation/destruction is done asynchronously by FPhysScene_Chaos::ProcessAsyncPhysicsStateJobs. */
+	FPhysScene* PhysicsStateAsyncCreationScene;
+	
+	/** Cached pointer to owning actor */
+	mutable AActor* OwnerPrivate;
+
+	/** 
+	 * Pointer to the world that this component is currently registered with. 
+	 * This is only non-NULL when the component is registered.
+	 */
+	UWorld* WorldPrivate;
+
 #if WITH_EDITOR
 	/** During undo/redo it isn't safe to cache owner */
 	uint8 bCanUseCachedOwner:1;
@@ -330,6 +380,20 @@ private:
 
 	/** Whether to use use the async physics tick with this component. */
 	uint8 bAsyncPhysicsTickEnabled : 1;
+
+	enum struct EPhysicsStateAsyncCreationState : uint8
+	{
+		None,
+		Creating,
+		Destroying
+	};
+
+	/** Whether the component is creating/destroying its physics state asynchronously (or not) */
+	EPhysicsStateAsyncCreationState PhysicsStateAsyncCreationState : 2;
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	uint8 bComponentTickEnabled : 1 = false;
+#endif
 
 public:
 
@@ -356,6 +420,18 @@ private:
 	ENGINE_API void DetermineUCSSerializationIndexForLegacyComponent();
 
 public:
+
+	/** Whether asynchronous physics state creation is running or not. */
+	bool IsAsyncCreatePhysicsStateRunning() const
+	{
+		return PhysicsStateAsyncCreationScene && (PhysicsStateAsyncCreationState == EPhysicsStateAsyncCreationState::Creating);
+	}
+
+	/** Whether asynchronous physics state destruction is running or not. */
+	bool IsAsyncDestroyPhysicsStateRunning() const
+	{
+		return PhysicsStateAsyncCreationScene && (PhysicsStateAsyncCreationState == EPhysicsStateAsyncCreationState::Destroying);
+	}
 
 	/** Tracks whether the component has been added to one of the world's end of frame update lists */
 	uint32 GetMarkedForEndOfFrameUpdateState() const { return MarkedForEndOfFrameUpdateState; }
@@ -412,7 +488,7 @@ private:
 public:
 	/** Follow the Outer chain to get the  AActor  that 'Owns' this component */
 	UFUNCTION(BlueprintCallable, Category="Components", meta=(Keywords = "Actor Owning Parent"))
-	ENGINE_API AActor* GetOwner() const;
+	AActor* GetOwner() const;
 
 	/** Templated version of GetOwner(), will return nullptr if cast fails */
 	template< class T >
@@ -608,7 +684,7 @@ public:
 #endif
 
 	/** Returns true if we are replicating and this client is not authoritative */
-	ENGINE_API bool IsNetSimulating() const;
+	bool IsNetSimulating() const;
 
 	/** Get the network role of the Owner, or ROLE_None if there is no owner. */
 	ENGINE_API ENetRole GetOwnerRole() const;
@@ -617,14 +693,14 @@ public:
 	 * Get the network mode (dedicated server, client, standalone, etc) for this component.
 	 * @see IsNetMode()
 	 */
-	ENGINE_API ENetMode GetNetMode() const;
+	ENetMode GetNetMode() const;
 
 	/**
 	* Test whether net mode is the given mode.
 	* In optimized non-editor builds this can be more efficient than GetNetMode()
 	* because it can check the static build flags without considering PIE.
 	*/
-	ENGINE_API bool IsNetMode(ENetMode Mode) const;
+	bool IsNetMode(ENetMode Mode) const;
 
 	/** Returns true if this component was owned by a net startup actor during level load. */
 	bool IsNetStartupComponent() const { return bIsNetStartupComponent; }
@@ -650,14 +726,6 @@ public:
 #endif // UE_WITH_IRIS
 
 private:
-	/** Cached pointer to owning actor */
-	mutable AActor* OwnerPrivate;
-
-	/** 
-	 * Pointer to the world that this component is currently registered with. 
-	 * This is only non-NULL when the component is registered.
-	 */
-	UWorld* WorldPrivate;
 
 	/** If WorldPrivate isn't set this will determine the world from outers */
 	ENGINE_API UWorld* GetWorld_Uncached() const;
@@ -665,11 +733,6 @@ private:
 	/** Private version without inlining that does *not* check Dedicated server build flags (which should already have been done). */
 	ENGINE_API ENetMode InternalGetNetMode() const;
 
-protected:
-	/** Return true if this component is in a state where it can be activated normally. */
-	ENGINE_API virtual bool ShouldActivate() const;
-
-private:
 	/** Calls OnUnregister, DestroyRenderState_Concurrent and OnDestroyPhysicsState. */
 	ENGINE_API void ExecuteUnregisterEvents();
 
@@ -678,7 +741,28 @@ private:
 
 	/** Utility function for each of the PostEditChange variations to call for the same behavior */
 	ENGINE_API void ConsolidatedPostEditChange(const FPropertyChangedEvent& PropertyChangedEvent);
+
 protected:
+	/** Return true if this component is in a state where it can be activated normally. */
+	ENGINE_API virtual bool ShouldActivate() const;
+
+	/** Returns whether this component should create its physics state asynchronously. */
+	ENGINE_API virtual bool ShouldAsyncCreatePhysicsState(UWorld* WorldContext) const;
+
+	/** Returns whether this component should destroy its physics state asynchronously. */
+	ENGINE_API virtual bool ShouldAsyncDestroyPhysicsState() const;
+
+	/** Called by PreRegisterComponentWithWorld when the component is being pre-registered. */
+	ENGINE_API virtual void OnPreRegister();
+
+	/** Called once the component is pre-registered. */
+	ENGINE_API virtual void OnPreRegistered();
+
+	/** Called by PreUnregisterComponentFromWorld when the component is being pre-unregistered. */
+	ENGINE_API virtual void OnPreUnregister();
+
+	/** Called once the component is pre-unregistered. */
+	ENGINE_API virtual void OnPreUnregistered();
 
 	/**
 	 * Called when a component is registered, after Scene is set, but before CreateRenderState_Concurrent or OnCreatePhysicsState are called.
@@ -743,6 +827,30 @@ protected:
 	ENGINE_API virtual void RegisterComponentTickFunctions(bool bRegister);
 
 public:
+
+	/** Returns whether PreRegisterComponentWithWorld should be called for this component when its Level is being added to the world. */
+	ENGINE_API virtual bool ShouldIncrementalPreRegister(UWorld* WorldContext) const;
+
+	/** Returns whether PreUnregisterComponentFromWorld should be called for this component when its Level is being removed from the world. */
+	ENGINE_API virtual bool ShouldIncrementalPreUnregister() const;
+
+	//~ Begin IAsyncPhysicsStateProcessor
+	virtual bool AllowsAsyncPhysicsStateCreation() const
+	{
+		return false;
+	}
+	virtual bool AllowsAsyncPhysicsStateDestruction() const
+	{
+		return false;
+	}
+	ENGINE_API virtual bool IsAsyncPhysicsStateCreated() const override final;
+	ENGINE_API virtual UObject* GetAsyncPhysicsStateObject() const override final;
+	ENGINE_API virtual bool OnAsyncCreatePhysicsState(const UE::FTimeout& Timeout) override;
+	ENGINE_API virtual void OnAsyncCreatePhysicsStateEnd_GameThread() override;
+	virtual bool OnAsyncDestroyPhysicsState(const UE::FTimeout& Timeout) override { return true; }
+	ENGINE_API virtual void OnAsyncDestroyPhysicsStateBegin_GameThread() override;
+	ENGINE_API virtual void OnAsyncDestroyPhysicsStateEnd_GameThread() override;
+	//~ End IAsyncPhysicsStateProcessor
 	/**
 	 * Initializes the component.  Occurs at level startup or actor spawn. This is before BeginPlay (Actor or Component).  
 	 * All Components in the level will be Initialized on load before any Actor/Component gets BeginPlay
@@ -864,6 +972,18 @@ public:
 	ENGINE_API float GetComponentTickInterval() const;
 
 	/**
+	 * Pre-registers a component with a specific world. Only called on components that return ShouldIncrementalPreRegister().
+	 * Will initialize the necessary before calling OnPreRegister().
+	 * @param InWorld - The world to pre-register the component with.
+	 */
+	ENGINE_API void PreRegisterComponentWithWorld(UWorld* InWorld);
+
+	/**
+	 * Pre-unregisters a component from a specific world. Only called on components that return ShouldIncrementalPreUnregister().
+	 */
+	ENGINE_API void PreUnregisterComponentFromWorld();
+
+	/**
 	 * Registers a component with a specific world, which creates any visual/physical state
 	 * @param InWorld - The world to register the component with.
 	 */
@@ -963,7 +1083,7 @@ public:
 	ENGINE_API void MarkForNeededEndOfFrameRecreate();
 
 	/** If we belong to a world, clear the request to do a deferred update. */
-	ENGINE_API void ClearNeedEndOfFrameUpdate();
+	void ClearNeedEndOfFrameUpdate();
 
 	/** return true if this component requires end of frame updates to happen from the game thread. */
 	ENGINE_API virtual bool RequiresGameThreadEndOfFrameUpdates() const;
@@ -1055,6 +1175,9 @@ public:
 	ENGINE_API virtual bool CallRemoteFunction( UFunction* Function, void* Parameters, FOutParmRec* OutParms, FFrame* Stack ) override;
 	ENGINE_API virtual void PostInitProperties() override;
 	ENGINE_API virtual void PostLoad() override;
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	ENGINE_API virtual void PostMigrate(const struct FUObjectMigrationContext& MigrationContext) override;
+#endif
 	ENGINE_API virtual bool Rename( const TCHAR* NewName=NULL, UObject* NewOuter=NULL, ERenameFlags Flags=REN_None ) override;
 	ENGINE_API virtual void PostRename(UObject* OldOuter, const FName OldName) override;
 	ENGINE_API virtual void Serialize(FArchive& Ar) override;
@@ -1091,6 +1214,30 @@ public:
 
 	/** See if the owning Actor is currently running the UCS */
 	ENGINE_API bool IsOwnerRunningUserConstructionScript() const;
+
+	/** See if this component is currently pre-registering */
+	FORCEINLINE bool IsPreRegistering() const
+	{
+		return RegistrationState == EComponentRegistrationState::PreRegistering;
+	}
+
+	/** See if this component is currently pre-registered */
+	FORCEINLINE bool IsPreRegistered() const
+	{
+		return RegistrationState == EComponentRegistrationState::PreRegistered;
+	}
+
+	/** See if this component is currently pre-unregistering */
+	FORCEINLINE bool IsPreUnregistering() const
+	{
+		return RegistrationState == EComponentRegistrationState::PreUnregistering;
+	}
+
+	/** See if this component is currently pre-unregistered */
+	FORCEINLINE bool IsPreUnregistered() const
+	{
+		return RegistrationState == EComponentRegistrationState::PreUnregistered;
+	}
 
 	/** See if this component is currently registered */
 	FORCEINLINE bool IsRegistered() const { return bRegistered; }
@@ -1164,7 +1311,7 @@ public:
 	virtual void ApplyWorldOffset(const FVector& InOffset, bool bWorldShift) {};
 
 	/** Can this component potentially influence navigation */
-	ENGINE_API bool CanEverAffectNavigation() const;
+	bool CanEverAffectNavigation() const;
 
 	/**
 	 * Sets value of bCanEverAffectNavigation flag and update navigation octree if needed.
@@ -1184,6 +1331,9 @@ public:
 #if WITH_EDITOR
 	/** Override to provide a custom set of components to be used in place of the current component for the HLOD generation. */
 	virtual TArray<UActorComponent*> GetHLODProxyComponents() const { return TArray<UActorComponent*>(); }
+
+	/** Override to allow a component subclass to compute an hash for the purpose of HLOD generation. */
+	virtual void ComputeHLODHash(class FHLODHashBuilder& HashBuilder) const	{}
 #endif
 
 	/** Suffix used to identify template component instances */
@@ -1195,6 +1345,9 @@ public:
 	static ENGINE_API FOnMarkRenderStateDirty MarkRenderStateDirtyEvent;
 
 protected:
+	/** Utility method used by subclasses to test basic conditions a component must fulfill to be considered HLOD relevant. */
+	static ENGINE_API bool CanBeHLODRelevant(const UActorComponent* ActorComponent);
+
 	/** Makes sure navigation system has up to date information regarding component's navigation relevancy 
 	 *	and if it can affect navigation at all 
 	 *	@param bForceUpdate by default updating navigation system will take place only if the component has

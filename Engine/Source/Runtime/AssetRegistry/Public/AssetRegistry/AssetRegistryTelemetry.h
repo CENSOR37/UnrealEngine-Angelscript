@@ -40,6 +40,8 @@ namespace UE::Telemetry::AssetRegistry
         bool bInitialSearchStarted = false;
         // Whether the main background async gather was completed at this time
         bool bInitialSearchCompleted = false;
+		// Whether an additional main background async gather was started at this time
+		bool bAdditionalMountSearchInProgress = false;
     };
 
     // Information about the initial asset registry scan triggered when launching the process. 
@@ -81,5 +83,28 @@ namespace UE::Telemetry::AssetRegistry
         bool bInitialSearchStarted = false;
         // Whether the main background async gather was completed at this time
         bool bInitialSearchCompleted = false;
+		// Whether an additional main background async gather was started at this time
+		bool bAdditionalMountSearchInProgress = false;
     };
+
+	// Information about a failure in our FileJournal area
+	struct FFileJournalErrorTelemetry
+	{
+		static constexpr inline FGuid TelemetryID = FGuid(0x761ebe19, 0x2f0c427e, 0xaec0f06d, 0xe116ff82);
+
+		// Directory that failed for our FileJournal calls
+		FString Directory;
+
+		// The error string returned from our lower level FileJournal calls
+		FString ErrorString;
+	};
+
+	struct FFileJournalWrappedTelemetry
+	{
+		static constexpr inline FGuid TelemetryID = FGuid(0x542713AA, 0x04724D77, 0x8F7E2319, 0xA0204815);
+
+		FString VolumeName;
+		// Size of journal that wrapped
+		uint64 JournalMaximumSize;
+	};
 }

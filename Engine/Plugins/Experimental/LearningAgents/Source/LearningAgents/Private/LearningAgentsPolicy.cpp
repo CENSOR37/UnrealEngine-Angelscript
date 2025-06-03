@@ -206,8 +206,8 @@ void ULearningAgentsPolicy::SetupPolicy(
 			UE::Learning::Observation::FNetworkSettings(),
 			UE::Learning::Random::Int(Seed ^ 0x658868dd));
 
-		UE_LEARNING_CHECK(EncoderInputSize == ObservationVectorSize);
-		UE_LEARNING_CHECK(EncoderOutputSize == ObservationEncodedVectorSize);
+		check(EncoderInputSize == ObservationVectorSize);
+		check(EncoderOutputSize == ObservationEncodedVectorSize);
 
 		EncoderNetwork->NeuralNetworkData->Init(EncoderInputSize, EncoderOutputSize, ObservationCompatibilityHash, FileData);
 		EncoderNetwork->ForceMarkDirty();
@@ -260,25 +260,29 @@ void ULearningAgentsPolicy::SetupPolicy(
 		const ELearningAgentsActivationFunction PolicyActivationFunction = PolicySettings.ActivationFunction;
 		const float PolicyInitialEncodedActionScale = PolicySettings.InitialEncodedActionScale;
 
+		// Scale down memory cell initial weights to improve stability at beginning of training
+		UE::NNE::RuntimeBasic::FModelBuilder::FLinearLayerSettings MemoryCellWeightSettings;
+		MemoryCellWeightSettings.WeightInitializationSettings.Scale = 0.1f;
+
 		TArray<uint8> FileData;
 		uint32 PolicyInputSize, PolicyOutputSize;
 		Builder.WriteFileDataAndReset(FileData, PolicyInputSize, PolicyOutputSize,
 			Builder.MakeMemoryBackbone(
 				MemoryStateSize,
-				Builder.MakeMLPWithRandomKaimingWeights(
+				Builder.MakeMLP(
 					ObservationEncodedVectorSize,
 					PolicyHiddenLayerSize,
 					PolicyHiddenLayerSize,
 					PolicyHiddenLayerNum / 2 + 2, // Add 2 to account for input and output layers
 					UE::Learning::Agents::Policy::Private::GetBuilderActivationFunction(PolicyActivationFunction),
 					true),
-				Builder.MakeMemoryCellWithLinearRandomKaimingWeights(
+				Builder.MakeMemoryCellLayer(
 					PolicyHiddenLayerSize,
 					PolicyHiddenLayerSize,
 					MemoryStateSize,
-					0.1f),
+					MemoryCellWeightSettings),
 				Builder.MakeSequence({
-					Builder.MakeMLPWithRandomKaimingWeights(
+					Builder.MakeMLP(
 						PolicyHiddenLayerSize,
 						ActionEncodedVectorSize,
 						PolicyHiddenLayerSize,
@@ -286,13 +290,13 @@ void ULearningAgentsPolicy::SetupPolicy(
 						UE::Learning::Agents::Policy::Private::GetBuilderActivationFunction(PolicyActivationFunction)),
 					Builder.MakeDenormalize(
 						ActionEncodedVectorSize,
-						Builder.MakeWeightsZero(ActionEncodedVectorSize),
-						Builder.MakeWeightsConstant(ActionEncodedVectorSize, PolicyInitialEncodedActionScale))
+						Builder.MakeValuesZero(ActionEncodedVectorSize),
+						Builder.MakeValuesConstant(ActionEncodedVectorSize, PolicyInitialEncodedActionScale))
 					})
 			));
 
-		UE_LEARNING_CHECK(PolicyInputSize == ObservationEncodedVectorSize + MemoryStateSize);
-		UE_LEARNING_CHECK(PolicyOutputSize == ActionEncodedVectorSize + MemoryStateSize);
+		check(PolicyInputSize == ObservationEncodedVectorSize + MemoryStateSize);
+		check(PolicyOutputSize == ActionEncodedVectorSize + MemoryStateSize);
 
 		PolicyNetwork->NeuralNetworkData->Init(PolicyInputSize, PolicyOutputSize, PolicyCompatibilityHash, FileData);
 		PolicyNetwork->ForceMarkDirty();
@@ -349,19 +353,21 @@ void ULearningAgentsPolicy::SetupPolicy(
 			UE::Learning::Action::FNetworkSettings(),
 			UE::Learning::Random::Int(Seed ^ 0xfa88bb7f));
 
-		UE_LEARNING_CHECK(DecoderInputSize == ActionEncodedVectorSize);
-		UE_LEARNING_CHECK(DecoderOutputSize == ActionDistributionVectorSize);
+		check(DecoderInputSize == ActionEncodedVectorSize);
+		check(DecoderOutputSize == ActionDistributionVectorSize);
 
 		DecoderNetwork->NeuralNetworkData->Init(DecoderInputSize, DecoderOutputSize, ActionCompatibilityHash, FileData);
 		DecoderNetwork->ForceMarkDirty();
 	}
 
 	// Create Encoder / Policy / Decoder Objects
+	UE::Learning::FNeuralNetworkInferenceSettings InferenceSettings;
+	InferenceSettings.bParallelEvaluation = PolicySettings.bUseParallelEvaluation;
 
 	EncoderObject = MakeShared<UE::Learning::FNeuralNetworkFunction>(
 		Manager->GetMaxAgentNum(),
 		EncoderNetwork->NeuralNetworkData->GetNetwork(),
-		UE::Learning::FNeuralNetworkInferenceSettings());
+		InferenceSettings);
 
 	PolicyObject = MakeShared<UE::Learning::FNeuralNetworkPolicy>(
 		Manager->GetMaxAgentNum(),
@@ -369,12 +375,12 @@ void ULearningAgentsPolicy::SetupPolicy(
 		ActionEncodedVectorSize,
 		MemoryStateSize,
 		PolicyNetwork->NeuralNetworkData->GetNetwork(),
-		UE::Learning::FNeuralNetworkInferenceSettings());
+		InferenceSettings);
 
 	DecoderObject = MakeShared<UE::Learning::FNeuralNetworkFunction>(
 		Manager->GetMaxAgentNum(),
 		DecoderNetwork->NeuralNetworkData->GetNetwork(),
-		UE::Learning::FNeuralNetworkInferenceSettings());
+		InferenceSettings);
 
 	// State Variables
 
@@ -533,7 +539,7 @@ ULearningAgentsNeuralNetwork* ULearningAgentsPolicy::GetDecoderNetworkAsset()
 
 void ULearningAgentsPolicy::EncodeObservations()
 {
-	UE_LEARNING_TRACE_CPUPROFILER_EVENT_SCOPE(ULearningAgentsPolicy::EncodeObservations);
+	TRACE_CPUPROFILER_EVENT_SCOPE(ULearningAgentsPolicy::EncodeObservations);
 
 	if (!IsSetup())
 	{
@@ -565,10 +571,10 @@ void ULearningAgentsPolicy::EncodeObservations()
 
 	// Encode Observations
 
-	if (EncoderObject->GetNeuralNetwork()->GetInputSize() != Interactor->GetObservationVectorArrayView().Num<1>())
+	if (EncoderObject->GetNeuralNetwork()->GetInputSize() != Interactor->GetObservationVectorSize())
 	{
 		UE_LOG(LogLearning, Error, TEXT("%s: Encoder Network Input size doesn't match. Network input size is %i but Encoder expects %i."), *GetName(),
-			EncoderObject->GetNeuralNetwork()->GetInputSize(), Interactor->GetObservationVectorArrayView().Num<1>());
+			EncoderObject->GetNeuralNetwork()->GetInputSize(), Interactor->GetObservationVectorSize());
 		return;
 	}
 
@@ -579,7 +585,7 @@ void ULearningAgentsPolicy::EncodeObservations()
 		return;
 	}
 
-	EncoderObject->Evaluate(ObservationVectorsEncoded, Interactor->GetObservationVectorArrayView(), ValidAgentSet);
+	EncoderObject->Evaluate(ObservationVectorsEncoded, Interactor->GetObservationVectorsArrayView(), ValidAgentSet);
 
 	for (const int32 AgentId : ValidAgentSet)
 	{
@@ -589,7 +595,7 @@ void ULearningAgentsPolicy::EncodeObservations()
 
 void ULearningAgentsPolicy::EvaluatePolicy()
 {
-	UE_LEARNING_TRACE_CPUPROFILER_EVENT_SCOPE(ULearningAgentsPolicy::EvaluatePolicy);
+	TRACE_CPUPROFILER_EVENT_SCOPE(ULearningAgentsPolicy::EvaluatePolicy);
 
 	if (!IsSetup())
 	{
@@ -658,7 +664,7 @@ void ULearningAgentsPolicy::EvaluatePolicy()
 
 void ULearningAgentsPolicy::DecodeAndSampleActions(const float ActionNoiseScale)
 {
-	UE_LEARNING_TRACE_CPUPROFILER_EVENT_SCOPE(ULearningAgentsPolicy::DecodeAndSampleActions);
+	TRACE_CPUPROFILER_EVENT_SCOPE(ULearningAgentsPolicy::DecodeAndSampleActions);
 
 	if (!IsSetup())
 	{
@@ -671,7 +677,7 @@ void ULearningAgentsPolicy::DecodeAndSampleActions(const float ActionNoiseScale)
 		UE_LOG(LogLearning, Warning, TEXT("%s: No agents added to Manager."), *GetName());
 	}
 
-	// Check which agents have had their encoded action vector set
+	// Check which agents have had their encoded action vector set and action modifiers made
 
 	ValidAgentIds.Empty(Manager->GetMaxAgentNum());
 
@@ -680,6 +686,12 @@ void ULearningAgentsPolicy::DecodeAndSampleActions(const float ActionNoiseScale)
 		if (ActionVectorEncodedIteration[AgentId] == 0)
 		{
 			UE_LOG(LogLearning, Warning, TEXT("%s: Agent with id %i does not have an encoded action so actions will not be decoded for it. Was EvaluatePolicy run without error?"), *GetName(), AgentId);
+			continue;
+		}
+
+		if (Interactor->GetActionModifierIteration(AgentId) == 0)
+		{
+			UE_LOG(LogLearning, Warning, TEXT("%s: Agent with id %i does not have an action modifier made so actions will not be decoded for it. Was MakeActionModifiers run without error?"), *GetName(), AgentId);
 			continue;
 		}
 
@@ -706,7 +718,7 @@ void ULearningAgentsPolicy::DecodeAndSampleActions(const float ActionNoiseScale)
 	}
 
 	DecoderObject->Evaluate(ActionDistributionVectors, ActionVectorsEncoded, ValidAgentSet);
-
+	
 	// Sample actions from action distribution vectors
 
 	for (const int32 AgentId : ValidAgentSet)
@@ -715,6 +727,7 @@ void ULearningAgentsPolicy::DecodeAndSampleActions(const float ActionNoiseScale)
 			Seeds[AgentId],
 			Interactor->GetActionVectorsArrayView()[AgentId],
 			ActionDistributionVectors[AgentId],
+			Interactor->GetActionModifierVectorsArrayView()[AgentId],
 			Interactor->GetActionSchema()->ActionSchema,
 			Interactor->GetActionSchemaElement().SchemaElement,
 			ActionNoiseScale);
@@ -728,7 +741,7 @@ void ULearningAgentsPolicy::DecodeAndSampleActions(const float ActionNoiseScale)
 
 void ULearningAgentsPolicy::RunInference(const float ActionNoiseScale)
 {
-	UE_LEARNING_TRACE_CPUPROFILER_EVENT_SCOPE(ULearningAgentsPolicy::RunInference);
+	TRACE_CPUPROFILER_EVENT_SCOPE(ULearningAgentsPolicy::RunInference);
 
 	if (!IsSetup())
 	{
@@ -737,6 +750,7 @@ void ULearningAgentsPolicy::RunInference(const float ActionNoiseScale)
 	}
 
 	Interactor->GatherObservations();
+	Interactor->MakeActionModifiers();
 	EncodeObservations();
 	EvaluatePolicy();
 	DecodeAndSampleActions(ActionNoiseScale);

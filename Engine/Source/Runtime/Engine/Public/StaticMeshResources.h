@@ -8,6 +8,7 @@
 
 #include "CoreMinimal.h"
 #include "Containers/IndirectArray.h"
+#include "Containers/Set.h"
 #include "Misc/Guid.h"
 #include "Engine/EngineTypes.h"
 #include "UObject/UObjectIterator.h"
@@ -31,6 +32,7 @@
 #include "Rendering/PositionVertexBuffer.h"
 #include "Rendering/StaticMeshVertexDataInterface.h"
 #include "Rendering/NaniteInterface.h"
+#include "Rendering/RayTracingStreamableAsset.h"
 #include "RenderTransform.h"
 #include "Templates/UniquePtr.h"
 #include "Serialization/BulkData.h"
@@ -48,7 +50,8 @@ class USimpleConstructionScript;
 #if RHI_RAYTRACING
 namespace RayTracing
 {
-	using GeometryGroupHandle = int32;
+	using FGeometryGroupHandle = int32;
+	using GeometryGroupHandle UE_DEPRECATED(5.6, "Use FGeometryGroupHandle instead.") = FGeometryGroupHandle;
 }
 #endif
 
@@ -317,8 +320,10 @@ struct FStaticMeshVertexBuffers
 {
 	/** The buffer containing vertex data. */
 	FStaticMeshVertexBuffer StaticMeshVertexBuffer;
+
 	/** The buffer containing the position vertex data. */
 	FPositionVertexBuffer PositionVertexBuffer;
+
 	/** The buffer containing the vertex color data. */
 	FColorVertexBuffer ColorVertexBuffer;
 
@@ -355,22 +360,29 @@ struct FStaticMeshVertexBuffers
 	void ENGINE_API InitModelBuffers(TArray<FModelVertex>& Vertices);
 	void ENGINE_API InitComponentVF(FLocalVertexFactory* VertexFactory, int32 LightMapCoordinateIndex, bool bOverrideColorVertexBuffer, FLocalVertexFactory::FDataType& OutDat) const;
 
-	inline void ENGINE_API InitModelVF(FRHICommandListBase& RHICmdList, FLocalVertexFactory* VertexFactory)
+	inline void InitModelVF(FRHICommandListBase& RHICmdList, FLocalVertexFactory* VertexFactory)
 	{
 		InitModelVF(&RHICmdList, nullptr, VertexFactory);
 	}
 
-	inline void ENGINE_API InitModelVF(FRenderCommandPipe* RenderCommandPipe, FLocalVertexFactory* VertexFactory)
+	inline void InitModelVF(FRenderCommandPipe* RenderCommandPipe, FLocalVertexFactory* VertexFactory)
 	{
 		InitModelVF(nullptr, RenderCommandPipe, VertexFactory);
 	}
 
-	inline void ENGINE_API InitModelVF(FLocalVertexFactory* VertexFactory)
+	inline void InitModelVF(FLocalVertexFactory* VertexFactory)
 	{
 		InitModelVF(nullptr, nullptr, VertexFactory);
 	}
 
-	void ENGINE_API SetOwnerName(const FName& OwnerName);
+	void SetOwnerName(FName OwnerName)
+	{
+#if RHI_ENABLE_RESOURCE_INFO
+		PositionVertexBuffer.SetOwnerName(OwnerName);
+		StaticMeshVertexBuffer.SetOwnerName(OwnerName);
+		ColorVertexBuffer.SetOwnerName(OwnerName);
+#endif
+	}
 
 private:
 	void ENGINE_API InitWithDummyData(FRHICommandListBase* RHICmdList, FRenderCommandPipe* RenderCommandPipe, FLocalVertexFactory* VertexFactory, uint32 NumVertices, uint32 NumTexCoords, uint32 LightMapIndex);
@@ -425,6 +437,9 @@ public:
 
 	/** Geometry for ray tracing. */
 	FRayTracingGeometry* RayTracingGeometry = nullptr;
+
+	/** The bounds of the source mesh data for this LOD */
+	FBoxSphereBounds SourceMeshBounds { ForceInit };
 
 	/** The maximum distance by which this LOD deviates from the base from which it was generated. */
 	float MaxDeviation;
@@ -658,7 +673,7 @@ struct FStaticMeshVertexFactories
 	ENGINE_API void InitVertexFactory(const FStaticMeshVertexBuffers& VertexBuffers, FLocalVertexFactory& InOutVertexFactory, uint32 LODIndex, const UStaticMesh* InParentMesh, bool bInOverrideColorVertexBuffer);
 
 	UE_DEPRECATED(5.5, "Provide FStaticMeshVertexBuffers instead of FStaticMeshLODResources")
-	ENGINE_API void InitVertexFactory(const FStaticMeshLODResources& LodResources, FLocalVertexFactory& InOutVertexFactory, uint32 LODIndex, const UStaticMesh* InParentMesh, bool bInOverrideColorVertexBuffer)
+	void InitVertexFactory(const FStaticMeshLODResources& LodResources, FLocalVertexFactory& InOutVertexFactory, uint32 LODIndex, const UStaticMesh* InParentMesh, bool bInOverrideColorVertexBuffer)
 	{
 		InitVertexFactory(LodResources.VertexBuffers, InOutVertexFactory, LODIndex, InParentMesh, bInOverrideColorVertexBuffer);
 	}
@@ -667,7 +682,7 @@ struct FStaticMeshVertexFactories
 	ENGINE_API void InitResources(const FStaticMeshVertexBuffers& VertexBuffers, uint32 LODIndex, const UStaticMesh* Parent);
 
 	UE_DEPRECATED(5.5, "Provide FStaticMeshVertexBuffers instead of FStaticMeshLODResources")
-	ENGINE_API void InitResources(const FStaticMeshLODResources& LodResources, uint32 LODIndex, const UStaticMesh* Parent)
+	void InitResources(const FStaticMeshLODResources& LodResources, uint32 LODIndex, const UStaticMesh* Parent)
 	{
 		InitResources(LodResources.VertexBuffers, LODIndex, Parent);
 	}
@@ -679,7 +694,7 @@ struct FStaticMeshVertexFactories
 using FStaticMeshLODResourcesArray = TIndirectArray<FStaticMeshLODResources>;
 using FStaticMeshVertexFactoriesArray = TArray<FStaticMeshVertexFactories>;
 
-struct FStaticMeshRayTracingProxyLOD
+struct FStaticMeshRayTracingProxyLOD : public FRayTracingStreamableAsset
 {
 	FRayTracingGeometry* RayTracingGeometry = nullptr;
 
@@ -689,19 +704,27 @@ struct FStaticMeshRayTracingProxyLOD
 	FRawStaticIndexBuffer* IndexBuffer = nullptr;
 
 	FByteBulkData StreamableData;
+	uint32 BuffersSize = 0;
+	uint32 OfflineBVHOffset = 0;
+	uint32 OfflineBVHSize = 0;
 
 	bool bOwnsRayTracingGeometry : 1 = true;
 	bool bOwnsBuffers : 1 = true;
 	bool bBuffersInlined : 1 = false;
 
-	ENGINE_API ~FStaticMeshRayTracingProxyLOD();
+	bool bRayTracingGeometryStreamedIn : 1 = false;
+	bool bBuffersStreamedIn : 1 = false;
+
+	ENGINE_API virtual ~FStaticMeshRayTracingProxyLOD();
 
 	void InitResources(UStaticMesh* Owner, int32 LODIndex);
 	void ReleaseResources();
 
 	void Serialize(FArchive& Ar, UObject* Owner, int32 Index);
 
-	uint32 SerializeBuffers(FArchive& Ar, UStaticMesh* OwnerStaticMesh, uint8 InStripFlags);
+	void SerializeBuffers(FArchive& Ar, UStaticMesh* OwnerStaticMesh, uint8 InStripFlags);
+	void SerializeRayTracingGeometry(FArchive& Ar, UStaticMesh* OwnerStaticMesh, uint8 InStripFlags);
+	void SerializeMetaData(FArchive& Ar);
 
 	/** Discard loaded data. Used when a streaming request is cancelled */
 	void DiscardCPUData();
@@ -709,6 +732,18 @@ struct FStaticMeshRayTracingProxyLOD
 #if RHI_RAYTRACING
 	void SetupRayTracingGeometryInitializer(FRayTracingGeometryInitializer& Initializer, const FDebugName& DebugName, const FName& OwnerName) const;
 #endif // RHI_RAYTRACING
+
+	// FRayTracingStreamableAsset
+	ENGINE_API virtual uint32 GetRequestSize() const override;
+	ENGINE_API virtual uint32 GetRequestSizeBVH() const override;
+	ENGINE_API virtual uint32 GetRequestSizeBuffers() const override;
+	ENGINE_API virtual bool AreBuffersStreamedIn() const override;
+	ENGINE_API virtual bool IsBVHStreamedIn() const override;
+	ENGINE_API virtual void IssueRequest(FBulkDataBatchRequest& Request, FIoBuffer& RequestBuffer, bool bBuffersOnly = false) override;
+	ENGINE_API virtual void InitWithStreamedData(FRHICommandListBase& RHICmdList, FMemoryView StreamedData, bool bBuffersOnly = false) override;
+	ENGINE_API virtual void ReleaseForStreaming(FRHIResourceReplaceBatcher& Batcher) override;
+	ENGINE_API virtual void ReleaseBVHForStreaming(FRHIResourceReplaceBatcher& Batcher) override;
+	ENGINE_API virtual void ReleaseBuffersForStreaming(FRHIResourceReplaceBatcher& Batcher) override;
 };
 
 using FStaticMeshRayTracingProxyLODArray = TIndirectArray<FStaticMeshRayTracingProxyLOD>;
@@ -719,6 +754,10 @@ struct FStaticMeshRayTracingProxy
 	FStaticMeshVertexFactoriesArray* LODVertexFactories = nullptr;
 
 	bool bUsingRenderingLODs = false;
+
+#if WITH_EDITORONLY_DATA
+	int32 PreviewLODLevel = INDEX_NONE;
+#endif
 
 	~FStaticMeshRayTracingProxy();
 
@@ -758,7 +797,7 @@ public:
 	FBoxSphereBounds Bounds;
 
 #if RHI_RAYTRACING
-	RayTracing::GeometryGroupHandle RayTracingGeometryGroupHandle = INDEX_NONE;
+	RayTracing::FGeometryGroupHandle RayTracingGeometryGroupHandle = INDEX_NONE;
 #endif
 
 	bool IsInitialized() const
@@ -768,8 +807,12 @@ public:
 
 	ENGINE_API bool HasValidNaniteData() const;
 
+	ENGINE_API bool HasNaniteFallbackMesh(EShaderPlatform ShaderPlatform) const;
+
 	/** True if LODs share static lighting data. */
 	bool bLODsShareStaticLighting;
+
+	bool bHasNaniteFallbackMesh;
 
 	/** True if rhi resources are initialized */
 	bool bReadyForStreaming;
@@ -784,6 +827,14 @@ public:
 
 	/** The derived data key associated with this render data. */
 	FString DerivedDataKey;
+
+	/**
+	 * The platform(s) that are using using this RenderData. There may be more than one if multiple
+	 * platforms share the same key.
+	 */
+	TSet<const ITargetPlatform*> SupportedPlatforms;
+	/** The number of times Cache has been called. Used to log errors when we are calling it repeatedly. */
+	int32 NumCacheAttempts = 0;
 
 	/** Map of material index -> original material index at import time. */
 	TArray<int32> MaterialIndexToImportIndex;
@@ -809,6 +860,9 @@ public:
 	/** Estimate of compressed size of Nanite streaming data. */
 	uint64 EstimatedNaniteStreamingCompressedSize = 0;
 
+	/** Derived from NaniteSettings to be used in HasNaniteFallbackMesh(...) in builds with editor-only data. */
+	bool bForceGenerateNaniteFallbackMesh = false;
+
 	void SyncUVChannelData(const TArray<FStaticMaterial>& ObjectData);
 
 	/**
@@ -816,6 +870,11 @@ public:
 	 * level of detail settings.
 	 */
 	ENGINE_API void Cache(const ITargetPlatform* TargetPlatform, UStaticMesh* Owner, const FStaticMeshLODSettings& LODSettings);
+	/**
+	 * Copies data from an earlier FStaticMeshRenderData for the same platform which should persist across
+	 * retries; the persistent data is used to track repeated failures and error exit.
+	 */
+	ENGINE_API void CopyCacheRetryData(FStaticMeshRenderData& Other);
 #endif // #if WITH_EDITORONLY_DATA
 
 	/** Count the number of LODs that are inlined and not streamable. Starting from the last LOD and stopping at the first non inlined LOD. */

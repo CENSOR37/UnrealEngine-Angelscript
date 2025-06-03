@@ -113,7 +113,7 @@ void UMVVMBlueprintViewExtension_PanelWidget::Precompile(UE::MVVM::Compiler::IMV
 
 		if (!bFoundSetterBinding && EntryViewModelId.IsValid())
 		{
-			Compiler->AddMessage(FText::Format(LOCTEXT("PreCompileMVVMWidgetExtensionNoSetterBindingFound", "No binding found from an array of viewmodels to {0} -> SetItems. Please add this binding or remove the Viewmodel extension on widget {0} from its details panel."), FText::FromName(WidgetName)), UE::MVVM::Compiler::EMessageType::Warning);
+			Compiler->AddMessage(FText::Format(LOCTEXT("PreCompileMVVMWidgetExtensionNoSetterBindingFound", "No binding found from an array of viewmodels to {0} -> SetItems. Please find {0} on the root widget and add this binding or remove the Viewmodel extension on widget {1} from its details panel."), FText::FromName(PanelPropertyName), FText::FromName(WidgetName)), UE::MVVM::Compiler::EMessageType::Warning);
 		}
 	};
 	 
@@ -133,7 +133,7 @@ void UMVVMBlueprintViewExtension_PanelWidget::Precompile(UE::MVVM::Compiler::IMV
 				}
 				WidgetPathHandle = FieldPathResult.StealValue();
 
-				if (const UUserWidget* EntryUserWidget = Cast<UUserWidget>(EntryWidgetClass->ClassDefaultObject))
+				if (const UUserWidget* EntryUserWidget = Cast<UUserWidget>(EntryWidgetClass->GetDefaultObject(false)))
 				{
 					if (const UMVVMBlueprintView* EntryBPView = GetEntryWidgetBlueprintView(EntryUserWidget))
 					{
@@ -209,7 +209,7 @@ void UMVVMBlueprintViewExtension_PanelWidget::Compile(UE::MVVM::Compiler::IMVVMB
 
 				// Check that we have a valid entry view and valid entry viewmodel
 				// Otherwise, no runtime extension will be created.
-				if (const UUserWidget* EntryUserWidget = Cast<UUserWidget>(EntryWidgetClass->ClassDefaultObject))
+				if (const UUserWidget* EntryUserWidget = Cast<UUserWidget>(EntryWidgetClass->GetDefaultObject(false)))
 				{
 					if (const UMVVMBlueprintView* EntryBPView = GetEntryWidgetBlueprintView(EntryUserWidget))
 					{

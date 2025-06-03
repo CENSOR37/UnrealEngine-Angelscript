@@ -4,11 +4,12 @@
 
 #include "InteractiveGizmo.h" // ETransformGizmoSubElements
 #include "Math/Axis.h"
+#include "VectorTypes.h"
 
+class UGizmoConstantFrameAxisSource;
 class UGizmoScaledAndUnscaledTransformSources;
 class UGizmoViewContext;
 class UInteractiveGizmoManager;
-
 namespace UE::GizmoUtil
 {
 	struct FTransformSubGizmoCommonParams;
@@ -35,6 +36,12 @@ namespace UE::GizmoUtil
 	UGizmoViewContext* GetGizmoViewContext(UInteractiveGizmoManager* GizmoManager);
 
 	/**
+	 * Helper to update an axis source that is based on the camera location, called from tick.
+	 */
+	bool UpdateCameraAxisSource(UGizmoConstantFrameAxisSource& CameraAxisSource,
+		UInteractiveGizmoManager* GizmoManager, const FVector3d& AxisOrigin);
+
+	/**
 	 * Helper that sets some common properties on sub gizmos, namely AxisSource, HitTarget, 
 	 *  and StateTarget. Also returns a TransformSource, which typically gets wrapped up in
 	 *  a parameter source.
@@ -49,4 +56,10 @@ namespace UE::GizmoUtil
 		UE::GizmoUtil::FTransformSubGizmoSharedState* SharedState,
 		UGizmoScaledAndUnscaledTransformSources*& TransformSourceOut);
 
+	/**
+	 * Helper to ensure that the ray origin is not too far in orthographic views to avoid numerical imprecision later
+	 * @return the depth bias between the current ray origin and the updated one if the ray origin is greater than InMaxDepth
+	 */
+	double ClampRayOrigin(const UGizmoViewContext* InViewContext, FVector& InOutRayOrigin, const FVector& InRayDirection, const double InMaxDepth = UE_OLD_HALF_WORLD_MAX);
+	
 }// end UE::GizmoUtil

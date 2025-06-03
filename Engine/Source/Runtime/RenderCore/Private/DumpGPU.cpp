@@ -1024,16 +1024,20 @@ public:
 		(*Texture)->DisableLifetimeExtension();
 	}
 
-	FShaderResourceViewRHIRef CreateSRVNoLifetimeExtension(FRHICommandList& RHICmdList, FRHITexture* Texture, const FRHITextureSRVCreateInfo& Desc)
+	FShaderResourceViewRHIRef CreateSRVNoLifetimeExtension(FRHICommandList& RHICmdList, FRHITexture* Texture, FRHIViewDesc::FTextureSRV::FInitializer const& CreateInfo)
 	{
-		FShaderResourceViewRHIRef SRV = RHICmdList.CreateShaderResourceView(Texture, Desc);
+		FShaderResourceViewRHIRef SRV = RHICmdList.CreateShaderResourceView(Texture, CreateInfo);
 		SRV->DisableLifetimeExtension();
 		return SRV;
 	}
 
 	FUnorderedAccessViewRHIRef CreateUAVNoLifetimeExtension(FRHICommandList& RHICmdList, FRHITexture* Texture, uint32 MipLevel)
 	{
-		FUnorderedAccessViewRHIRef UAV = RHICmdList.CreateUnorderedAccessView(Texture, MipLevel);
+		FUnorderedAccessViewRHIRef UAV = RHICmdList.CreateUnorderedAccessView(
+			Texture,
+			FRHIViewDesc::CreateTextureUAV()
+				.SetDimensionFromTexture(Texture)
+				.SetMipLevel(uint8(MipLevel)));
 		UAV->DisableLifetimeExtension();
 		return UAV;
 	}
@@ -1925,7 +1929,8 @@ public:
 		{
 			if (FRDGScope_RHI const* RHIScope = ParentScope->Get<FRDGScope_RHI>())
 			{
-				bDumpPass = WildcardFilter.IsMatch(RHIScope->Name.GetTCHAR());
+				FRHIBreadcrumb::FBuffer Buffer;
+				bDumpPass = WildcardFilter.IsMatch(RHIScope->GetTCHAR(Buffer));
 			}
 		}
 #endif // RDG_EVENTS
@@ -2352,7 +2357,7 @@ static const TCHAR* GetPassEventNameWithGPUMask(const FRDGPass* Pass, FString& O
 		// Prepend GPU mask on the event name of each pass, so you can see which GPUs the pass ran on.  Putting the mask at the
 		// front rather than the back makes all the masks line up, and easier to read (or ignore if you don't care about them).
 		// Also, it's easy to globally search for passes with a particular GPU mask using name search in the dump browser.
-		OutNameStorage = FString::Printf(TEXT("[%x] %s"), Pass->GetGPUMask().GetNative(), Pass->GetEventName().GetTCHAR());
+		OutNameStorage = FString::Printf(TEXT("[%x] %s"), Pass->GetGPUMask().GetForDisplay(), Pass->GetEventName().GetTCHAR());
 		return *OutNameStorage;
 	}
 	else
@@ -2590,7 +2595,8 @@ void FRDGBuilder::DumpResourcePassOutputs(const FRDGPass* Pass)
 			{
 				if (FRDGScope_RHI const* RHIScope = ParentScope->Get<FRDGScope_RHI>())
 				{
-					ParentEventScopeNames.Add(MakeShareable(new FJsonValueString(RHIScope->Name.GetTCHAR())));
+					FRHIBreadcrumb::FBuffer Buffer;
+					ParentEventScopeNames.Add(MakeShareable(new FJsonValueString(RHIScope->GetTCHAR(Buffer))));
 				}
 			}
 #endif // RDG_EVENTS
@@ -2652,6 +2658,19 @@ bool FRDGBuilder::IsDumpingFrame()
 
 namespace UE::RenderCore::DumpGPU
 {
+
+RENDERCORE_API FDumpScope::FDumpScope(bool bInCondition)
+	: bCondition(bInCondition && !IsDumpingFrame())
+{
+	if (bCondition)
+	{
+		// Pass "-oneframe" to override CVar that could enable multiple frames of capture
+		FRDGBuilder::BeginResourceDump(TEXT("-oneframe"));
+
+		// Tick the DumpGPU system, which will start the dump
+		TickEndFrame();
+	}
+}
 
 void TickEndFrame()
 {

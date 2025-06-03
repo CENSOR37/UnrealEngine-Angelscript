@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "MassLODSubsystem.h"
+#include "MassLODTypes.h"
 #include "GameFramework/PlayerController.h"
 #include "WorldPartition/WorldPartition.h"
 #include "WorldPartition/WorldPartitionStreamingSource.h"
@@ -404,18 +405,6 @@ void UMassLODSubsystem::SynchronizeViewers()
 				ViewerInfo.Rotation = StreamingSource->Rotation;
 			}
 		}
-	}
-}
-
-void UMassLODSubsystem::AddViewer(APlayerController* PlayerController, FName StreamingSourceName /* = NAME_None*/)
-{
-	if (PlayerController)
-	{
-		AddPlayerViewer(*PlayerController);
-	}
-	else
-	{
-		AddStreamingSourceViewer(StreamingSourceName);
 	}
 }
 

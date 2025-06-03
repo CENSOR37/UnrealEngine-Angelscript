@@ -15,6 +15,7 @@
 #define LOCTEXT_NAMESPACE "XcodeProjectSettings"
 
 static constexpr FStringView kDefaultMacResourcesFolder(TEXTVIEW("Build/Mac/Resources/"));
+static constexpr FStringView kDefaultIOSResourcesFolder(TEXTVIEW("Build/IOS/Resources/"));
 static constexpr FStringView kDefaultIOSGeneratedFolder(TEXTVIEW("Build/IOS/UBTGenerated/"));
 
 TSharedRef<IDetailCustomization> FXcodeProjectSettingsDetailsCustomization::MakeInstance()
@@ -27,8 +28,10 @@ void FXcodeProjectSettingsDetailsCustomization::CustomizeDetails(IDetailLayoutBu
     TemplateMacPlist = DetailLayout.GetProperty(GET_MEMBER_NAME_CHECKED(UXcodeProjectSettings, TemplateMacPlist));
     TemplateIOSPlist = DetailLayout.GetProperty(GET_MEMBER_NAME_CHECKED(UXcodeProjectSettings, TemplateIOSPlist));
     PremadeMacEntitlements = DetailLayout.GetProperty(GET_MEMBER_NAME_CHECKED(UXcodeProjectSettings, PremadeMacEntitlements));
-    ShippingEntitlements = DetailLayout.GetProperty(GET_MEMBER_NAME_CHECKED(UXcodeProjectSettings, ShippingSpecificMacEntitlements));
-    
+    ShippingMacEntitlements = DetailLayout.GetProperty(GET_MEMBER_NAME_CHECKED(UXcodeProjectSettings, ShippingSpecificMacEntitlements));
+    PremadeIOSEntitlements = DetailLayout.GetProperty(GET_MEMBER_NAME_CHECKED(UXcodeProjectSettings, PremadeIOSEntitlements));
+    ShippingIOSEntitlements = DetailLayout.GetProperty(GET_MEMBER_NAME_CHECKED(UXcodeProjectSettings, ShippingSpecificIOSEntitlements));
+
     IDetailCategoryBuilder& PlistCategory = DetailLayout.EditCategory(TEXT("Plist Files"));
     PlistCategory.AddCustomRow(LOCTEXT("InfoPlist", "Info.plist"), false)
     .WholeRowWidget
@@ -102,26 +105,29 @@ void FXcodeProjectSettingsDetailsCustomization::CustomizeDetails(IDetailLayoutBu
     });
 }
 
-FReply FXcodeProjectSettingsDetailsCustomization::OnRestorePlistClicked()
+void FXcodeProjectSettingsDetailsCustomization::RestoreDefault(const FStringView& SubFolder, const TCHAR* Filename, TSharedPtr<IPropertyHandle> Property)
 {
-    const UXcodeProjectSettings* Settings = GetDefault<UXcodeProjectSettings>();
-    
-    // Copy the default plist template from Engine
-    FText ErrorMessage;
-    if (!SourceControlHelpers::CopyFileUnderSourceControl(FPaths::ProjectDir() + kDefaultMacResourcesFolder + TEXT("Info.Template.plist"),
-                                                          FPaths::EngineDir() + kDefaultMacResourcesFolder + TEXT("Info.Template.plist"),
-                                                          FText::FromString(TEXT("Info.Template.plist")),
-                                                          /*out*/ ErrorMessage))
-    {
-        FNotificationInfo Info(ErrorMessage);
-        Info.ExpireDuration = 3.0f;
-        FSlateNotificationManager::Get().AddNotification(Info);
-    }
-    
-    TemplateMacPlist->SetValueFromFormattedString(TEXT("(FilePath=\"/Game/") + (FString)kDefaultMacResourcesFolder + TEXT("Info.Template.plist\")"));
+	FText ErrorMessage;
+	// Copy the default from Engine
+	if (!SourceControlHelpers::CopyFileUnderSourceControl(FPaths::ProjectDir() + SubFolder + Filename,
+														  FPaths::EngineDir() + SubFolder + Filename,
+														  FText::FromString(Filename),
+														  /*out*/ ErrorMessage))
+	{
+		FNotificationInfo Info(ErrorMessage);
+		Info.ExpireDuration = 3.0f;
+		FSlateNotificationManager::Get().AddNotification(Info);
+	}
+	
+	Property->SetValueFromFormattedString(TEXT("(FilePath=\"/Game/") + (FString)SubFolder + Filename + TEXT("\")"));
+}
+
+
+FReply FXcodeProjectSettingsDetailsCustomization::OnRestorePlistClicked()
+{    
+	RestoreDefault(kDefaultMacResourcesFolder, TEXT("Info.Template.plist"), TemplateMacPlist);
     
     // No need to copy iOS template, it uses generated plist
-    
     TemplateIOSPlist->SetValueFromFormattedString(TEXT("(FilePath=\"/Game/") + (FString)kDefaultIOSGeneratedFolder + TEXT("Info.Template.plist\")"));
 
     return FReply::Handled();
@@ -131,33 +137,12 @@ FReply FXcodeProjectSettingsDetailsCustomization::OnRestoreEntitlementClicked()
 {
     const UXcodeProjectSettings* Settings = GetDefault<UXcodeProjectSettings>();
     
-    // Copy the default entitlememt from Engine
-    FText ErrorMessage;
-    if (!SourceControlHelpers::CopyFileUnderSourceControl(FPaths::ProjectDir() + kDefaultMacResourcesFolder + TEXT("Sandbox.Server.entitlements"),
-                                                          FPaths::EngineDir() + kDefaultMacResourcesFolder + TEXT("Sandbox.Server.entitlements"),
-                                                          FText::FromString(TEXT("Sandbox.Server.entitlements")),
-                                                          /*out*/ ErrorMessage))
-    {
-        FNotificationInfo Info(ErrorMessage);
-        Info.ExpireDuration = 3.0f;
-        FSlateNotificationManager::Get().AddNotification(Info);
-    }
-    
-    PremadeMacEntitlements->SetValueFromFormattedString(TEXT("(FilePath=\"/Game/") + (FString)kDefaultMacResourcesFolder + TEXT("Sandbox.Server.entitlements\")"));
-    
-    // Copy the default entitlememt from Engine
-    if (!SourceControlHelpers::CopyFileUnderSourceControl(FPaths::ProjectDir() + kDefaultMacResourcesFolder + TEXT("Sandbox.NoNet.entitlements"),
-                                                          FPaths::EngineDir() + kDefaultMacResourcesFolder + TEXT("Sandbox.NoNet.entitlements"),
-                                                          FText::FromString(TEXT("Sandbox.NoNet.entitlements")),
-                                                          /*out*/ ErrorMessage))
-    {
-        FNotificationInfo Info(ErrorMessage);
-        Info.ExpireDuration = 3.0f;
-        FSlateNotificationManager::Get().AddNotification(Info);
-    }
-    
-    ShippingEntitlements->SetValueFromFormattedString(TEXT("(FilePath=\"/Game/") + (FString)kDefaultMacResourcesFolder + TEXT("Sandbox.NoNet.entitlements\")"));
-
+    RestoreDefault(kDefaultMacResourcesFolder, TEXT("Sandbox.Server.entitlements"), PremadeMacEntitlements);
+	RestoreDefault(kDefaultMacResourcesFolder, TEXT("Sandbox.NoNet.entitlements"), ShippingMacEntitlements);
+	
+	PremadeIOSEntitlements->SetValueFromFormattedString(TEXT("(FilePath=\"\")"));
+	ShippingIOSEntitlements->SetValueFromFormattedString(TEXT("(FilePath=\"\")"));
+	
     return FReply::Handled();
 }
 

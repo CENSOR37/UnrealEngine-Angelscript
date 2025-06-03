@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "RetargetComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "LiveLinkInstance.h"
 #include "RetargetAnimInstance.h"
 
@@ -44,6 +45,12 @@ FRetargetProfile URetargetComponent::GetCustomRetargetProfile()
 		}
 	}
 	return OutProfile;
+}
+
+void URetargetComponent::SetForceMeshesFollowLeader(const bool bInBool)
+{
+	bForceOtherMeshesToFollowControlledMesh = bInBool;
+	SetForceOtherMeshesToFollowControlledMesh(bForceOtherMeshesToFollowControlledMesh);
 }
 
 void URetargetComponent::SetSourcePerformerMesh(USkeletalMeshComponent* InPerformerMesh)
@@ -116,7 +123,7 @@ void URetargetComponent::DestroyComponent(bool bPromoteChildren)
 {
 	//When the component is removed, reset the state of the skelmeshes in the owner actor
 	TArray<USkeletalMeshComponent*> OwnerSkeletalMeshComponents;
-	GetOwner()->GetComponents(OwnerSkeletalMeshComponents);
+	GetOwner()->GetComponents<USkeletalMeshComponent>(OwnerSkeletalMeshComponents);
 	
 	for (USkeletalMeshComponent* OwnerSkeletalMeshComponent : OwnerSkeletalMeshComponents)
 	{
@@ -180,8 +187,12 @@ void URetargetComponent::SetForceOtherMeshesToFollowControlledMesh(bool bInBool)
 	const USkeletalMeshComponent* SourceMesh = Cast<USkeletalMeshComponent>(SourceSkeletalMeshComponent.GetComponent(GetOwner()));
 	
 	TArray<USkeletalMeshComponent*> OwnerSkeletalMeshComponents;
-	GetOwner()->GetComponents(OwnerSkeletalMeshComponents);
-
+	//Check the owner is valid because it can be Null if being reconstructed in the BP editor.
+	if(GetOwner()) 
+	{
+		GetOwner()->GetComponents<USkeletalMeshComponent>(OwnerSkeletalMeshComponents);
+	}
+	
 	if(IsValid(ControlledMesh) && IsValid(SourceMesh))
 	{
 		for (USkeletalMeshComponent* OwnerSkeletalMeshComponent : OwnerSkeletalMeshComponents)
@@ -222,9 +233,9 @@ void URetargetComponent::SetForceOtherMeshesToFollowControlledMesh(bool bInBool)
 void URetargetComponent::InitiateAnimation()
 {
 	USkeletalMeshComponent* ControlledMesh = Cast<USkeletalMeshComponent> (ControlledSkeletalMeshComponent.GetComponent(GetOwner()));
-	USkeletalMeshComponent* SourceMesh = Cast<USkeletalMeshComponent>(SourceSkeletalMeshComponent.GetComponent(GetOwner()));
+	USkeletalMeshComponent* SourceMesh = Cast<USkeletalMeshComponent>(SourceSkeletalMeshComponent.GetComponent(nullptr));
 	
-	const bool bShouldBeReinitialized = IsValid(SourceMesh) && IsValid(RetargetAsset) && IsValid(ControlledMesh);
+	const bool bShouldBeReinitialized = IsValid(RetargetAsset) && IsValid(ControlledMesh);
 	
 	if(bShouldBeReinitialized)
 	{
@@ -232,13 +243,17 @@ void URetargetComponent::InitiateAnimation()
 		ControlledMesh->SetAnimInstanceClass(URetargetAnimInstance::StaticClass());
 
 		TObjectPtr<URetargetAnimInstance> AnimInstance = Cast<URetargetAnimInstance>(ControlledMesh->GetAnimInstance());
+
+		if (SourceMesh && SourceMesh->GetOwner())
+		{
+			ControlledMesh->AddTickPrerequisiteActor(SourceMesh->GetOwner());
+		}
 		
 		if(AnimInstance)
 		{
 			RetargetAsset->IncrementVersion();
 			AnimInstance->ConfigureAnimInstance(RetargetAsset, SourceMesh, CustomRetargetProfile);
 			ControlledMesh->SetUpdateAnimationInEditor(true);
-			ControlledMesh->AddTickPrerequisiteActor(SourceMesh->GetOwner());
 			ControlledMesh->bPropagateCurvesToFollowers = true;
 			ControlledMesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
 			ControlledMesh->InitAnim(true /*bForceReinit*/);

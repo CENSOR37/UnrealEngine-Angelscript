@@ -10,8 +10,8 @@
  * Blend nodes take two 1-4 channel inputs and apply the same operator to all channels.
  * Blend nodes support an optional float input mix , which can be used
  * to mix the original B value with the result of the blend operation.
- * Operation: abs(A - B)
- * Result: Lerp(B, abs(A - B), Alpha)
+ * Operation: abs(B - A)
+ * Result: Lerp(B, abs(B - A), Alpha)
  */
 UCLASS(MinimalAPI, collapsecategories, hidecategories = Object, meta = (Private))
 class UMaterialExpressionMaterialXDifference : public UMaterialExpression
@@ -35,7 +35,6 @@ class UMaterialExpressionMaterialXDifference : public UMaterialExpression
 #if WITH_EDITOR
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-	virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
 #endif
 	//~ End UMaterialExpressionMaterialX Interface
 };

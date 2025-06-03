@@ -6,12 +6,25 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #include "MaterialExpressionIO.h"
+#include "MaterialTypes.h"
 #include "Materials/MaterialExpressionTextureBase.h"
 #include "MaterialExpressionTextureSample.generated.h"
 
 struct FPropertyChangedEvent;
 enum ETextureMipValueMode : int;
 enum ESamplerSourceMode : int;
+
+UENUM()
+enum ETextureGatherMode : int
+{
+	TGM_None UMETA(DisplayName = "None"),
+	TGM_Red UMETA(DisplayName = "Red"),
+	TGM_Green UMETA(DisplayName = "Green"),
+	TGM_Blue UMETA(DisplayName = "Blue"),
+	TGM_Alpha UMETA(DisplayName = "Alpha"),
+
+	TGM_MAX,
+};
 
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionTextureSample : public UMaterialExpressionTextureBase
@@ -56,16 +69,25 @@ class UMaterialExpressionTextureSample : public UMaterialExpressionTextureBase
 	UPROPERTY(EditAnywhere, Category=MaterialExpressionTextureSample, Meta = (ShowAsInputPin = "Advanced"))
 	TEnumAsByte<ESamplerSourceMode> SamplerSource;
 
+	/**
+	 * Whether to do a Gather of the given component from 4 neighboring texels (xyzw in counter clockwise order starting with the sample to the lower left).
+	 * Only works with Texture2D or TextureCube.  Doesn't work with virtual textures.
+	 */
+	UPROPERTY(EditAnywhere, Category = MaterialExpressionTextureSample)
+	TEnumAsByte<ETextureGatherMode> GatherMode;
+
 	/** Whether the texture should be sampled with per view mip biasing for sharper output with Temporal AA. */
 	UPROPERTY(EditAnywhere, Category = MaterialExpressionTextureSample)
 	uint8 AutomaticViewMipBias : 1;
+
+	UPROPERTY(EditAnywhere, Category = ParameterCustomization)
+	FParameterChannelNames ChannelNames;
 
 protected:
 	// Inherited parameter expressions can hide unused input pin
 	uint8 bShowTextureInputPin : 1;
 
 #if WITH_EDITOR
-	ENGINE_API bool GenerateHLSLExpressionBase(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, const UE::HLSLTree::FExpression* TextureExpression, UE::HLSLTree::FExpression const*& OutExpression) const;
 #endif
 
 public:
@@ -83,11 +105,18 @@ public:
 	ENGINE_API virtual bool CanEditChange(const FProperty* InProperty) const override;
 	ENGINE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	ENGINE_API virtual void PostLoad() override;
+
+	ENGINE_API void ApplyChannelNames();
+	FParameterChannelNames GetTextureChannelNames() const
+	{
+		return ChannelNames;
+	}
 #endif // WITH_EDITOR
 	//~ End UObject Interface
 
 	//~ Begin UMaterialExpression Interface
 #if WITH_EDITOR
+	ENGINE_API virtual void Build(MIR::FEmitter& Emitter) override;
 	ENGINE_API virtual TArrayView<FExpressionInput*> GetInputsView() override;
 	ENGINE_API virtual FExpressionInput* GetInput(int32 InputIndex) override;
 	ENGINE_API virtual FName GetInputName(int32 InputIndex) const override;
@@ -96,10 +125,8 @@ public:
 	virtual int32 GetLabelPadding() override { return 8; }
 	ENGINE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	ENGINE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-	ENGINE_API virtual uint32 GetInputType(int32 InputIndex) override;
+	ENGINE_API virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
 	virtual bool CanIgnoreOutputIndex() { return true; }
-	ENGINE_API virtual bool GenerateHLSLExpression(FMaterialHLSLGenerator& Generator, UE::HLSLTree::FScope& Scope, int32 OutputIndex, UE::HLSLTree::FExpression const*& OutExpression) const override;
-	ENGINE_API virtual void Build(UE::MIR::FEmitter& Emitter) override;
 	#endif // WITH_EDITOR
 	//~ End UMaterialExpression Interface
 

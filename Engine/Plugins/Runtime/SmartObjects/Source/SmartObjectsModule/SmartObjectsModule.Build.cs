@@ -6,7 +6,7 @@ namespace UnrealBuildTool.Rules
 	{
 		public SmartObjectsModule(ReadOnlyTargetRules Target) : base(Target)
 		{
-			UnsafeTypeCastWarningLevel = WarningLevel.Warning;
+			CppCompileWarningSettings.UnsafeTypeCastWarningLevel = WarningLevel.Warning;
 
 			PublicIncludePaths.AddRange(
 			new string[] {
@@ -27,6 +27,7 @@ namespace UnrealBuildTool.Rules
 				"NavigationSystem",
 				"TargetingSystem",
 				"PropertyBindingUtils",
+				"MassEntity",
 			}
 			);
 

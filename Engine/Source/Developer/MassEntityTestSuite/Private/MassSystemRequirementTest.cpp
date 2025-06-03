@@ -11,9 +11,9 @@
 
 UE_DISABLE_OPTIMIZATION_SHIP
 
-
-//////////////////////////////////////////////////////////////////////////
+//-----------------------------------------------------------------------------
 // Tests
+//----------------------------------------------------------------------------- 
 namespace FMassSystemRequirementTest
 {
 
@@ -32,6 +32,7 @@ struct FSystemRequirementTestBase : FEntityTestBase
 		if (Super::SetUp())
 		{
 			EntityManager->CreateEntity(FloatsArchetype);
+			EntityQuery.Initialize(EntityManager.ToSharedRef());
 			EntityQuery.AddRequirement<FTestFragment_Float>(EMassFragmentAccess::ReadOnly);
 			return true;
 		}
@@ -40,9 +41,10 @@ struct FSystemRequirementTestBase : FEntityTestBase
 	}
 };	
 
-//////////////////////////////////////////////////////////////////////////
+//-----------------------------------------------------------------------------
 // The main point of this specific test is to verify that we're getting the same answers from both
 // FMassEntityQuery and FMassSubsystemAccess.
+//----------------------------------------------------------------------------- 
 struct FGenericSubsystemAccessAPI : FSystemRequirementTestBase
 {
 	virtual bool InstantTest() override
@@ -68,7 +70,7 @@ struct FGenericSubsystemAccessAPI : FSystemRequirementTestBase
 		const UMassTestEngineSubsystem* ConstAccessEngineSubsystem = nullptr;
 
 		FMassExecutionContext ExecutionContext(*EntityManager);
-		EntityQuery.ForEachEntityChunk(*EntityManager, ExecutionContext, [&](FMassExecutionContext& Context)
+		EntityQuery.ForEachEntityChunk(ExecutionContext, [&](FMassExecutionContext& Context)
 			{
 				AccessWorldSubsystem = Context.GetMutableSubsystem<UMassTestWorldSubsystem>();
 				AccessEngineSubsystem = Context.GetMutableSubsystem<UMassTestEngineSubsystem>();
@@ -136,7 +138,7 @@ struct FGameSubsystemAccessAPI : FSystemRequirementTestBase
 		const UMassTestGameInstanceSubsystem* ConstAccessGameInstanceSubsystem = nullptr;
 
 		FMassExecutionContext ExecutionContext(*EntityManager);
-		EntityQuery.ForEachEntityChunk(*EntityManager, ExecutionContext, [&](FMassExecutionContext& Context)
+		EntityQuery.ForEachEntityChunk(ExecutionContext, [&](FMassExecutionContext& Context)
 			{
 				AccessLocalPlayerSubsystem = Context.GetMutableSubsystem<UMassTestLocalPlayerSubsystem>();
 				AccessGameInstanceSubsystem = Context.GetMutableSubsystem<UMassTestGameInstanceSubsystem>();

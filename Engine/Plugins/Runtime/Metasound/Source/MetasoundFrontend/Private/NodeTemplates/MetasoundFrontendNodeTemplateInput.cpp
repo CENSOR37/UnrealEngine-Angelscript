@@ -69,19 +69,17 @@ namespace Metasound::Frontend
 					{
 						if (!Node->Style.Display.Locations.IsEmpty())
 						{
-							for (const TPair<FGuid, FVector2D>& Pair : Node->Style.Display.Locations)
+							auto It = Node->Style.Display.Locations.CreateConstIterator();
+							const TPair<FGuid, FVector2D>& Pair = *It;
+							const FGuid ConnectedVertexID = ConnectedVertices.Last().VertexID;
+							const uint32 Index = Node->Interface.Inputs.IndexOfByPredicate([&ConnectedVertexID](const FMetasoundFrontendVertex& Input)
 							{
-								const FGuid ConnectedVertexID = ConnectedVertices.Last().VertexID;
-								const uint32 Index = Node->Interface.Inputs.IndexOfByPredicate([&ConnectedVertexID](const FMetasoundFrontendVertex& Input)
-								{
-									return Input.VertexID == ConnectedVertexID;
-								});
-								NewLocation = Pair.Value;
-								NewLocation -= DisplayStyle::NodeLayout::DefaultOffsetX;
-								// Offset Y position based on connected input index to avoid overlapping nodes
-								NewLocation += Index * DisplayStyle::NodeLayout::DefaultOffsetY;
-								break;
-							}
+								return Input.VertexID == ConnectedVertexID;
+							});
+							NewLocation = Pair.Value;
+							NewLocation -= DisplayStyle::NodeLayout::DefaultOffsetX;
+							// Offset Y position based on connected input index to avoid overlapping nodes
+							NewLocation += Index * DisplayStyle::NodeLayout::DefaultOffsetY;
 						}
 					}
 					
@@ -215,9 +213,11 @@ namespace Metasound::Frontend
 		const FMetasoundFrontendNode* ConnectedInputNode = nullptr;
 		if (const FMetasoundFrontendVertex* ConnectedInputOutput = InBuilder.FindNodeOutputConnectedToNodeInput(InNodeID, InVertexID, &ConnectedInputNode, &InPageID))
 		{
+			check(ConnectedInputNode);
 			const FMetasoundFrontendClass* InputClass = InBuilder.FindDependency(ConnectedInputNode->ClassID);
 			check(InputClass);
-			return (InputClass->Interface.Outputs.Last().AccessType);
+
+			return InputClass->GetInterfaceForNode(*ConnectedInputNode).Outputs.Last().AccessType;
 		}
 
 		return EMetasoundFrontendVertexAccessType::Unset;
@@ -287,7 +287,7 @@ namespace Metasound::Frontend
 	{
 		bool bInjectedNodes = false;
 
-		const TArray<FMetasoundFrontendClassInput>& Inputs = InOutBuilder.GetConstDocumentChecked().RootGraph.Interface.Inputs;
+		const TArray<FMetasoundFrontendClassInput>& Inputs = InOutBuilder.GetConstDocumentChecked().RootGraph.GetDefaultInterface().Inputs;
 		for (const FMetasoundFrontendClassInput& Input : Inputs)
 		{
 			// Potentially not used input, which is perfectly valid so early out

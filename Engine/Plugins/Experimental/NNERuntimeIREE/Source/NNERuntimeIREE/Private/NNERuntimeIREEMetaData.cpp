@@ -359,7 +359,7 @@ bool UNNERuntimeIREEModuleMetaData::ParseFromString(const FString& ModuleString)
 	// @: Have exactly one @
 	// [^(]*: Skip zero or more characters not being (
 	// (: Have exactly one (
-	const FRegexPattern FunctionNamePattern(TEXT("func\\.func[^@]*@[^(]*\\("));
+	const FRegexPattern FunctionNamePattern(TEXT("[func|util]\\.func[^@]*@[^(]*\\("));
 	FRegexMatcher FunctionNameMatcher(FunctionNamePattern, *ModuleString);
 	while (FunctionNameMatcher.FindNext())
 	{
@@ -378,7 +378,7 @@ bool UNNERuntimeIREEModuleMetaData::ParseFromString(const FString& ModuleString)
 		check(FunctionNameStart != INDEX_NONE);
 
 		UE::NNERuntimeIREE::FFunctionMetaData MetaData;
-		MetaData.Name = MatchedFunctionPattern.Mid(FunctionNameStart+1).TrimStartAndEnd();
+		MetaData.Name = MatchedFunctionPattern.Mid(FunctionNameStart+1).TrimStartAndEnd().TrimQuotes();
 		check(MetaData.Name.Len() > 0);
 
 		// Regex does not support recursive matching but mlir can contain paranthesis inside arguments

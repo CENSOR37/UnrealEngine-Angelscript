@@ -74,7 +74,7 @@ public:
 
 public:
 	// OutputFrameTargetableResources frame offset on backbuffer (special for 'side_by_side' and 'top_bottom' DCRenderDevices)
-	FIntPoint BackbufferFrameOffset;
+	FIntPoint BackbufferFrameOffset = FIntPoint::ZeroValue;
 };
 
 /**
@@ -108,7 +108,7 @@ public:
 		return GetResourceSettings().GetSizeXY();
 	}
 
-	virtual float GetDisplayGamma() const 
+	virtual float GetDisplayGamma() const override
 	{
 		return GetResourceSettings().GetDisplayGamma();
 	}

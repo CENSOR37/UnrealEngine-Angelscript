@@ -11,9 +11,12 @@
 #include "Logging/MessageLog.h"
 #include "Misc/MapErrors.h"
 #include "Misc/UObjectToken.h"
+#include "MeshElementCollector.h"
 #include "SceneInterface.h"
+#include "SceneProxies/SkyAtmosphereSceneProxy.h"
+#include "StateStream/SkyAtmosphereStateStream.h"
 #include "UObject/UObjectIterator.h"
-#include "SceneManagement.h"
+#include "PrimitiveDrawingUtils.h"
 #include "UObject/ConstructorHelpers.h"
 #include "Components/DirectionalLightComponent.h"
 #include "UObject/UE5MainStreamObjectVersion.h"
@@ -28,11 +31,60 @@
 
 #define LOCTEXT_NAMESPACE "SkyAtmosphereComponent"
 
+#if WITH_STATE_STREAM_ACTOR
+constexpr bool UseSkyAtmosphereStateStream = true;
+#endif
 
 
 /*=============================================================================
 	USkyAtmosphereComponent implementation.
 =============================================================================*/
+
+//#define USKYATMOSPHERE_VARIABLE(Type, Owner, Dot, Prefix, Name)
+
+#define USKYATMOSPHERE_VARIABLES \
+		USKYATMOSPHERE_VARIABLE(ESkyAtmosphereTransformMode, , , , TransformMode) \
+		USKYATMOSPHERE_VARIABLE(float, , , , TraceSampleCountScale) \
+		USKYATMOSPHERE_VARIABLE(float, OtherTentDistribution, ., , TipAltitude) \
+		USKYATMOSPHERE_VARIABLE(float, OtherTentDistribution, ., , TipValue) \
+		USKYATMOSPHERE_VARIABLE(float, OtherTentDistribution, ., , Width) \
+		USKYATMOSPHERE_VARIABLE(uint8, , , b, Holdout) \
+		USKYATMOSPHERE_VARIABLE(uint8, , , b, RenderInMainPass) \
+		USKYATMOSPHERE_VARIABLES_WITH_SETFUNCTION
+
+#define USKYATMOSPHERE_VARIABLES_WITH_SETFUNCTION \
+		USKYATMOSPHERE_VARIABLE(float, , , , BottomRadius) \
+		USKYATMOSPHERE_VARIABLE(const FColor&, , , , GroundAlbedo) \
+		USKYATMOSPHERE_VARIABLE(float, , , , AtmosphereHeight) \
+		USKYATMOSPHERE_VARIABLE(float, , , , MultiScatteringFactor) \
+		USKYATMOSPHERE_VARIABLE(float, , , , RayleighScatteringScale) \
+		USKYATMOSPHERE_VARIABLE(FLinearColor, , , , RayleighScattering) \
+		USKYATMOSPHERE_VARIABLE(float, , , , RayleighExponentialDistribution) \
+		USKYATMOSPHERE_VARIABLE(float, , , , MieScatteringScale) \
+		USKYATMOSPHERE_VARIABLE(FLinearColor, , , , MieScattering) \
+		USKYATMOSPHERE_VARIABLE(float, , , , MieAbsorptionScale) \
+		USKYATMOSPHERE_VARIABLE(FLinearColor, , , , MieAbsorption) \
+		USKYATMOSPHERE_VARIABLE(float, , , , MieAnisotropy) \
+		USKYATMOSPHERE_VARIABLE(float, , , , MieExponentialDistribution) \
+		USKYATMOSPHERE_VARIABLE(float, , , , OtherAbsorptionScale) \
+		USKYATMOSPHERE_VARIABLE(FLinearColor, , , , OtherAbsorption) \
+		USKYATMOSPHERE_VARIABLE(FLinearColor, , , , SkyLuminanceFactor) \
+		USKYATMOSPHERE_VARIABLE(FLinearColor, , , , SkyAndAerialPerspectiveLuminanceFactor) \
+		USKYATMOSPHERE_VARIABLE(float, , , , AerialPespectiveViewDistanceScale) \
+		USKYATMOSPHERE_VARIABLE(float, , , , AerialPerspectiveStartDepth) \
+		USKYATMOSPHERE_VARIABLE(float, , , , HeightFogContribution) \
+		USKYATMOSPHERE_VARIABLE(float, , , , TransmittanceMinLightElevationAngle) \
+
+FOverrideAtmosphericLight ConvertAtmosphericLightOverride(bool* Enabled, FVector* Direction)
+{
+	FOverrideAtmosphericLight Override;
+	for (uint32 I=0; I!=NUM_ATMOSPHERE_LIGHTS; ++I)
+	{
+		Override.EnabledMask |= uint8(Enabled[I]) << I;
+		Override.Direction[I] = Direction[I];
+	}
+	return Override;
+}
 
 USkyAtmosphereComponent::USkyAtmosphereComponent(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -72,6 +124,7 @@ USkyAtmosphereComponent::USkyAtmosphereComponent(const FObjectInitializer& Objec
 	OtherTentDistribution.Width       = 15.0f;
 
 	SkyLuminanceFactor = FLinearColor(FLinearColor::White);
+	SkyAndAerialPerspectiveLuminanceFactor = FLinearColor(FLinearColor::White);
 	MultiScatteringFactor = 1.0f;
 	AerialPespectiveViewDistanceScale = 1.0f;
 	HeightFogContribution = 1.0f;
@@ -160,9 +213,25 @@ void USkyAtmosphereComponent::CreateRenderState_Concurrent(FRegisterComponentCon
 	if (GetVisibleFlag() && !bHidden &&
 		ShouldComponentAddToScene() && ShouldRender() && IsRegistered() && (GetOuter() == NULL || !GetOuter()->HasAnyFlags(RF_ClassDefaultObject)))
 	{
+		bool bBuilt = SkyAtmosphereComponentStaticLightingBuilt(this);
+		#if WITH_STATE_STREAM_ACTOR
+		if (UseSkyAtmosphereStateStream)
+		{
+			FSkyAtmosphereDynamicState Ds;
+			#define USKYATMOSPHERE_VARIABLE(Type, Owner, Dot, Prefix, Name) Ds.Set##Owner##Name(Owner Dot Prefix##Name);
+			USKYATMOSPHERE_VARIABLES
+			#undef USKYATMOSPHERE_VARIABLE
+			Ds.SetBuilt(bBuilt);
+			Ds.SetComponentTransform(GetComponentTransform());
+			Ds.SetOverrideAtmosphericLight(ConvertAtmosphericLightOverride(OverrideAtmosphericLight, OverrideAtmosphericLightDirection));
+			Handle = GetWorld()->GetStateStream<ISkyAtmosphereStateStream>().Game_CreateInstance({}, Ds);
+			return;
+		}
+		#endif
+
 		// Create the scene proxy.
 		SkyAtmosphereSceneProxy = new FSkyAtmosphereSceneProxy(this);
-		GetWorld()->Scene->AddSkyAtmosphere(SkyAtmosphereSceneProxy, SkyAtmosphereComponentStaticLightingBuilt(this));
+		GetWorld()->Scene->AddSkyAtmosphere(SkyAtmosphereSceneProxy, bBuilt);
 	}
 
 }
@@ -176,6 +245,10 @@ void USkyAtmosphereComponent::SendRenderTransform_Concurrent()
 void USkyAtmosphereComponent::DestroyRenderState_Concurrent()
 {
 	Super::DestroyRenderState_Concurrent();
+
+	#if WITH_STATE_STREAM_ACTOR
+	Handle = {};
+	#endif
 
 	if (SkyAtmosphereSceneProxy)
 	{
@@ -306,9 +379,18 @@ void USkyAtmosphereComponent::OverrideAtmosphereLightDirection(int32 AtmosphereL
 	if (AreDynamicDataChangesAllowed() && SkyAtmosphereSceneProxy &&
 		(!OverrideAtmosphericLight[AtmosphereLightIndex] || OverrideAtmosphericLightDirection[AtmosphereLightIndex]!=LightDirection))
 	{
-		FSceneInterface* Scene = GetWorld()->Scene;
 		OverrideAtmosphericLight[AtmosphereLightIndex] = true;
 		OverrideAtmosphericLightDirection[AtmosphereLightIndex] = LightDirection;
+
+		#if WITH_STATE_STREAM_ACTOR
+		if (UseSkyAtmosphereStateStream)
+		{
+			FSkyAtmosphereDynamicState Ds;
+			Ds.SetOverrideAtmosphericLight(ConvertAtmosphericLightOverride(OverrideAtmosphericLight, OverrideAtmosphericLightDirection));
+			Handle.Update(Ds);
+			return;
+		}
+		#endif
 		MarkRenderStateDirty();
 	}
 }
@@ -355,53 +437,50 @@ void USkyAtmosphereComponent::SetPositionToMatchDeprecatedAtmosphericFog()
 	SetWorldLocation(FVector(0.0f, 0.0f, -100000.0f));
 }
 
-#define SKY_DECLARE_BLUEPRINT_SETFUNCTION(MemberType, MemberName) void USkyAtmosphereComponent::Set##MemberName(MemberType NewValue)\
-{\
-	if (AreDynamicDataChangesAllowed() && MemberName != NewValue)\
-	{\
-		MemberName = NewValue;\
-		MarkRenderStateDirty();\
-	}\
-}\
+FLinearColor SkyAtmosphereGetClamped(FLinearColor Value) { return Value.GetClamped(0.0f, 1e38f); }
+template<typename T> T SkyAtmosphereGetClamped(T Value) { return Value; }
 
-#define SKY_DECLARE_BLUEPRINT_SETFUNCTION_LINEARCOEFFICIENT(MemberName) void USkyAtmosphereComponent::Set##MemberName(FLinearColor NewValue)\
-{\
-	if (AreDynamicDataChangesAllowed() && MemberName != NewValue)\
-	{\
-		MemberName = NewValue.GetClamped(0.0f, 1e38f); \
-		MarkRenderStateDirty();\
-	}\
-}\
+#if WITH_STATE_STREAM_ACTOR
+	#define USKYATMOSPHERE_SETHANDLE(Field) \
+		if (UseSkyAtmosphereStateStream) \
+		{ \
+			FSkyAtmosphereDynamicState Ds; \
+			Ds.Set##Field(Field); \
+			Handle.Update(Ds); \
+			return; \
+		}
+#else
+	#define USKYATMOSPHERE_SETHANDLE(Field)
+#endif
 
-SKY_DECLARE_BLUEPRINT_SETFUNCTION(float, BottomRadius);
-SKY_DECLARE_BLUEPRINT_SETFUNCTION(const FColor&, GroundAlbedo);
+#define USKYATMOSPHERE_VARIABLE(Type, Owner, Dot, Prefix, Name) \
+	void USkyAtmosphereComponent::Set##Name(Type NewValue) \
+	{ \
+		if (AreDynamicDataChangesAllowed() && Name != NewValue) \
+		{ \
+			Name = SkyAtmosphereGetClamped(NewValue); \
+			USKYATMOSPHERE_SETHANDLE(Name) \
+			MarkRenderStateDirty(); \
+		} \
+	}
 
-SKY_DECLARE_BLUEPRINT_SETFUNCTION(float, AtmosphereHeight);
-SKY_DECLARE_BLUEPRINT_SETFUNCTION(float, MultiScatteringFactor);
-
-SKY_DECLARE_BLUEPRINT_SETFUNCTION(float, RayleighScatteringScale);
-SKY_DECLARE_BLUEPRINT_SETFUNCTION_LINEARCOEFFICIENT(RayleighScattering);
-SKY_DECLARE_BLUEPRINT_SETFUNCTION(float, RayleighExponentialDistribution);
-
-SKY_DECLARE_BLUEPRINT_SETFUNCTION(float, MieScatteringScale);
-SKY_DECLARE_BLUEPRINT_SETFUNCTION_LINEARCOEFFICIENT(MieScattering);
-SKY_DECLARE_BLUEPRINT_SETFUNCTION(float, MieAbsorptionScale);
-SKY_DECLARE_BLUEPRINT_SETFUNCTION_LINEARCOEFFICIENT(MieAbsorption);
-SKY_DECLARE_BLUEPRINT_SETFUNCTION(float, MieAnisotropy);
-SKY_DECLARE_BLUEPRINT_SETFUNCTION(float, MieExponentialDistribution);
-
-SKY_DECLARE_BLUEPRINT_SETFUNCTION(float, OtherAbsorptionScale);
-SKY_DECLARE_BLUEPRINT_SETFUNCTION_LINEARCOEFFICIENT(OtherAbsorption);
-
-SKY_DECLARE_BLUEPRINT_SETFUNCTION_LINEARCOEFFICIENT(SkyLuminanceFactor);
-SKY_DECLARE_BLUEPRINT_SETFUNCTION(float, AerialPespectiveViewDistanceScale);
-SKY_DECLARE_BLUEPRINT_SETFUNCTION(float, HeightFogContribution);
+USKYATMOSPHERE_VARIABLES_WITH_SETFUNCTION
+#undef USKYATMOSPHERE_VARIABLE
 
 void USkyAtmosphereComponent::SetHoldout(bool bNewHoldout)
 {
 	if (bHoldout != bNewHoldout)
 	{
 		bHoldout = bNewHoldout;
+#if WITH_STATE_STREAM_ACTOR
+		if (UseSkyAtmosphereStateStream)
+		{
+			FSkyAtmosphereDynamicState Ds;
+			Ds.SetHoldout(bNewHoldout);
+			Handle.Update(Ds);
+			return;
+		}
+#endif
 		MarkRenderStateDirty();
 	}
 }
@@ -411,6 +490,15 @@ void USkyAtmosphereComponent::SetRenderInMainPass(bool bValue)
 	if (bRenderInMainPass != bValue)
 	{
 		bRenderInMainPass = bValue;
+#if WITH_STATE_STREAM_ACTOR
+		if (UseSkyAtmosphereStateStream)
+		{
+			FSkyAtmosphereDynamicState Ds;
+			Ds.SetRenderInMainPass(bValue);
+			Handle.Update(Ds);
+			return;
+		}
+#endif
 		MarkRenderStateDirty();
 	}
 }
@@ -510,12 +598,34 @@ FSkyAtmosphereSceneProxy::FSkyAtmosphereSceneProxy(const USkyAtmosphereComponent
 	, bRenderInMainPass(InComponent->bRenderInMainPass > 0)
 {
 	SkyLuminanceFactor = InComponent->SkyLuminanceFactor;
+	SkyAndAerialPerspectiveLuminanceFactor = InComponent->SkyAndAerialPerspectiveLuminanceFactor;
 	AerialPespectiveViewDistanceScale = InComponent->AerialPespectiveViewDistanceScale;
 	HeightFogContribution = InComponent->HeightFogContribution;
 	AerialPerspectiveStartDepthKm = InComponent->AerialPerspectiveStartDepth;
 	TraceSampleCountScale = InComponent->TraceSampleCountScale;
 
 	InComponent->GetOverrideLightStatus(OverrideAtmosphericLight, OverrideAtmosphericLightDirection);
+}
+
+FSkyAtmosphereSceneProxy::FSkyAtmosphereSceneProxy(const FSkyAtmosphereDynamicState& Ds)
+	: bStaticLightingBuilt(false)
+	, AtmosphereSetup(Ds)
+	, bHoldout(Ds.bHoldout > 0)
+	, bRenderInMainPass(Ds.bRenderInMainPass > 0)
+{
+	SkyLuminanceFactor = Ds.SkyLuminanceFactor;
+	SkyAndAerialPerspectiveLuminanceFactor = Ds.SkyAndAerialPerspectiveLuminanceFactor;
+	AerialPespectiveViewDistanceScale = Ds.AerialPespectiveViewDistanceScale;
+	HeightFogContribution = Ds.HeightFogContribution;
+	AerialPerspectiveStartDepthKm = Ds.AerialPerspectiveStartDepth;
+	TraceSampleCountScale = Ds.TraceSampleCountScale;
+
+	const FOverrideAtmosphericLight& Overrides = Ds.OverrideAtmosphericLight;
+	for (uint32 I=0; I!=NUM_ATMOSPHERE_LIGHTS; ++I)
+	{
+		OverrideAtmosphericLight[I] = (Overrides.EnabledMask & (1 << I)) != 0;
+		OverrideAtmosphericLightDirection[I] = Overrides.Direction[I];
+	}
 }
 
 FSkyAtmosphereSceneProxy::~FSkyAtmosphereSceneProxy()

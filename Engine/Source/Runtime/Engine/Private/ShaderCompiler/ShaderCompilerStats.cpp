@@ -18,6 +18,7 @@
 #include "ProfilingDebugging/LoadTimeTracker.h"
 #include "ProfilingDebugging/StallDetector.h"
 #include "Serialization/CompactBinaryWriter.h"
+#include "Misc/FileHelper.h"
 
 static int32 GLogShaderCompilerStats = 0;
 static FAutoConsoleVariableRef CVarLogShaderCompilerStats(
@@ -25,12 +26,25 @@ static FAutoConsoleVariableRef CVarLogShaderCompilerStats(
 	GLogShaderCompilerStats,
 	TEXT("When set to 1, Log detailed shader compiler stats."));
 
-int32 GMaxShaderStatsToLog = 5;
+static int32 GMaxShaderStatsToLog = 5;
 static FAutoConsoleVariableRef CVarShaderCompilerMaxShaderStatsToPrint(
 	TEXT("r.ShaderCompiler.MaxShaderStatsToPrint"),
 	GMaxShaderStatsToLog,
 	TEXT("Max number of shaders FShaderJobCache stats logs out"),
 	ECVF_Default);
+
+static bool GDumpShaderTimeStats = false;
+static FAutoConsoleVariableRef CVarDumpShaderTimeStats(
+	TEXT("r.ShaderCompiler.DumpShaderTimeStats"),
+	GDumpShaderTimeStats,
+	TEXT("When set to true, dump shader compiler timing statistics to a CSV file."));
+
+bool GShaderCompilerDumpWorkerDiagnostics = false;
+static FAutoConsoleVariableRef CVarDumpWorkerDiagnostics(
+	TEXT("r.ShaderCompiler.DumpWorkerDiagnostics"),
+	GShaderCompilerDumpWorkerDiagnostics,
+	TEXT("If enabled, the shader compiler will dump CSV files into the ShaderDebugInfo folder with diagnostics for each batch of shader compile jobs."),
+	ECVF_ReadOnly);
 
 
 FShaderCompilerStats* GShaderCompilerStats = nullptr;
@@ -125,57 +139,6 @@ void FShaderCompilerStats::WriteStats(FOutputDevice* Ar)
 			}
 		}
 	}
-	{
-
-		FString FileName = FString::Printf(TEXT("%s/MaterialStatsDebug/StatsDebug-%s.csv"), *FPaths::ProjectSavedDir(), *FDateTime::Now().ToString());
-		auto DebugWriter = IFileManager::Get().CreateFileWriter(*FileName);
-		FDiagnosticTableWriterCSV StatWriter(DebugWriter);
-		const TSparseArray<ShaderCompilerStats>& PlatformStats = GetShaderCompilerStats();
-		StatWriter.AddColumn(TEXT("Name"));
-		StatWriter.AddColumn(TEXT("Platform"));
-		StatWriter.AddColumn(TEXT("Compiles"));
-		StatWriter.AddColumn(TEXT("CompilesDouble"));
-		StatWriter.AddColumn(TEXT("Uses"));
-		StatWriter.AddColumn(TEXT("UsesDouble"));
-		StatWriter.AddColumn(TEXT("PermutationString"));
-		StatWriter.CycleRow();
-
-
-		for (int32 Platform = 0; Platform < PlatformStats.GetMaxIndex(); ++Platform)
-		{
-			if (PlatformStats.IsValidIndex(Platform))
-			{
-				const ShaderCompilerStats& Stats = PlatformStats[Platform];
-				for (const auto& Pair : Stats)
-				{
-					const FString& Path = Pair.Key;
-					const FShaderStats& SingleStats = Pair.Value;
-					for (const FShaderCompilerSinglePermutationStat& Stat : SingleStats.PermutationCompilations)
-					{
-						StatWriter.AddColumn(*Path);
-						StatWriter.AddColumn(TEXT("%u"), Platform);
-						StatWriter.AddColumn(TEXT("%u"), Stat.Compiled);
-						StatWriter.AddColumn(TEXT("%u"), Stat.CompiledDouble);
-						StatWriter.AddColumn(TEXT("%u"), Stat.Cooked);
-						StatWriter.AddColumn(TEXT("%u"), Stat.CookedDouble);
-						StatWriter.AddColumn(TEXT("%s"), *Stat.PermutationString);
-						StatWriter.CycleRow();
-					}
-				}
-
-			}
-		}
-
-		FString FullFileName = FPaths::ConvertRelativePathToFull(FileName);
-		if (Ar)
-		{
-			Ar->Logf(DebugText, *FullFileName);
-		}
-		else
-		{
-			UE_LOG(LogShaderCompilers, Log, DebugText, *FullFileName);
-		}
-	}
 #endif // ALLOW_DEBUG_FILES
 }
 
@@ -201,6 +164,94 @@ static FString PrintJobsCompletedPercentageToString(int64 JobsAssigned, int64 Jo
 	// the output might be rounded up to 100%. To avoid a misleading output, we clamp this value to 99.99%
 	double JobsCompletedPercentage = 100.0 * (double)JobsCompleted / (double)JobsAssigned;
 	return FString::Printf(TEXT("%.2f%%"), FMath::Min(JobsCompletedPercentage, 99.99));
+}
+
+static void DumpShaderTimingsToCSVFile(const TCHAR* Filename, const TMap<FString, FShaderTimings>& ShaderTimings)
+{
+#if ALLOW_DEBUG_FILES
+	// Ensure output folder exists
+	const FString& OutputDirectory = GShaderCompilingManager->GetAbsoluteShaderDebugInfoDirectory();
+	if (!IFileManager::Get().DirectoryExists(*OutputDirectory))
+	{
+		IFileManager::Get().MakeDirectory(*OutputDirectory, true);
+	}
+
+	// Write CSV table to file
+	const FString OutputFilename = FPaths::Combine(OutputDirectory, Filename);
+	if (TUniquePtr<FArchive> OutputFile = TUniquePtr<FArchive>(IFileManager::Get().CreateFileWriter(*OutputFilename)))
+	{
+		FDiagnosticTableWriterCSV Table(OutputFile.Get());
+
+		Table.AddColumn(TEXT("SHADER"));
+		Table.AddColumn(TEXT("NUMBER OF COMPILATIONS"));
+		Table.AddColumn(TEXT("TOTAL COMPILE TIME (s)"));
+		Table.AddColumn(TEXT("TOTAL PREPROCESS TIME (s)"));
+		Table.AddColumn(TEXT("AVERAGE TIME (s)"));
+		Table.AddColumn(TEXT("MAX TIME (s)"));
+		Table.AddColumn(TEXT("MIN TIME (s)"));
+		Table.CycleRow();
+
+		for (TMap<FString, FShaderTimings>::TConstIterator Iter(ShaderTimings); Iter; ++Iter)
+		{
+			const FShaderTimings& Timings = Iter.Value();
+			Table.AddColumn(TEXT("%s"), *Iter.Key());
+			Table.AddColumn(TEXT("%d"), Timings.NumCompiled);
+			Table.AddColumn(TEXT("%.2f"), Timings.TotalCompileTime);
+			Table.AddColumn(TEXT("%.2f"), Timings.TotalPreprocessTime);
+			Table.AddColumn(TEXT("%.2f"), Timings.AverageCompileTime);
+			Table.AddColumn(TEXT("%.2f"), Timings.MaxCompileTime);
+			Table.AddColumn(TEXT("%.2f"), Timings.MinCompileTime);
+			Table.CycleRow();
+		}
+	}
+#endif // ALLOW_DEBUG_FILES
+}
+
+static void DumpShaderWorkerDiagnosticsToCSVFile(const TCHAR* Filename, const TArray<FShaderCompilerStats::FWorkerDiagnosticsInfo>& InWorkerDiagnostics)
+{
+#if ALLOW_DEBUG_FILES
+	// Ensure output folder exists
+	const FString& OutputDirectory = GShaderCompilingManager->GetAbsoluteShaderDebugInfoDirectory();
+	if (!IFileManager::Get().DirectoryExists(*OutputDirectory))
+	{
+		IFileManager::Get().MakeDirectory(*OutputDirectory, true);
+	}
+
+	// Write CSV table to file
+	const FString OutputFilename = FPaths::Combine(OutputDirectory, Filename);
+	if (TUniquePtr<FArchive> OutputFile = TUniquePtr<FArchive>(IFileManager::Get().CreateFileWriter(*OutputFilename)))
+	{
+		FDiagnosticTableWriterCSV Table(OutputFile.Get());
+
+		Table.AddColumn(TEXT("BATCH LABEL"));
+		Table.AddColumn(TEXT("BATCH INDEX"));
+		Table.AddColumn(TEXT("BATCH SIZE"));
+		Table.AddColumn(TEXT("WORKER ID"));
+		Table.AddColumn(TEXT("MAIN TIMESTAMP"));
+		Table.AddColumn(TEXT("PREPARATION (s)"));
+		Table.AddColumn(TEXT("DURATION (s)"));
+		Table.CycleRow();
+
+		for (const FShaderCompilerStats::FWorkerDiagnosticsInfo& Info : InWorkerDiagnostics)
+		{
+			Table.AddColumn(TEXT("%s"), *Info.BatchLabel);
+			Table.AddColumn(TEXT("%d"), Info.WorkerDiagnosticsOutput.BatchIndex);
+			Table.AddColumn(TEXT("%d"), Info.BatchSize);
+			if (Info.WorkerId == 0)
+			{
+				Table.AddColumn(TEXT("n/a"));
+			}
+			else
+			{
+				Table.AddColumn(TEXT("%u"), Info.WorkerId);
+			}
+			Table.AddColumn(TEXT("%.2f"), Info.WorkerDiagnosticsOutput.EntryPointTimestamp);
+			Table.AddColumn(TEXT("%.2f"), Info.WorkerDiagnosticsOutput.BatchPreparationTime);
+			Table.AddColumn(TEXT("%.2f"), Info.WorkerDiagnosticsOutput.BatchProcessTime);
+			Table.CycleRow();
+		}
+	}
+#endif // ALLOW_DEBUG_FILES
 }
 
 void FShaderCompilerStats::WriteStatSummary()
@@ -278,10 +329,12 @@ void FShaderCompilerStats::WriteStatSummary()
 
 	if (Counters.NumAccumulatedShaderCodes > 0)
 	{
+		const FString TotalCodeSizeStr = FText::AsMemory(Counters.AccumulatedShaderCodeSize).ToString();
+		const FString NumShadersStr = FormatNumber(Counters.NumAccumulatedShaderCodes);
 		const FString AvgCodeSizeStr = FText::AsMemory((uint64)((double)Counters.AccumulatedShaderCodeSize / (double)Counters.NumAccumulatedShaderCodes)).ToString();
 		const FString MinCodeSizeStr = FText::AsMemory((uint64)Counters.MinShaderCodeSize).ToString();
 		const FString MaxCodeSizeStr = FText::AsMemory((uint64)Counters.MaxShaderCodeSize).ToString();
-		UE_LOG(LogShaderCompilers, Display, TEXT("Shader code size: average %s, min %s, max %s"), *AvgCodeSizeStr, *MinCodeSizeStr, *MaxCodeSizeStr);
+		UE_LOG(LogShaderCompilers, Display, TEXT("Shader code size: total %s, numShaders %s, average %s, min %s, max %s"), *TotalCodeSizeStr, *NumShadersStr, *AvgCodeSizeStr, *MinCodeSizeStr, *MaxCodeSizeStr);
 	}
 
 	UE_LOG(LogShaderCompilers, Display, TEXT("Time at least one job was in flight (either pending or executed): %.2f s"), TotalTimeAtLeastOneJobWasInFlight);
@@ -345,7 +398,7 @@ void FShaderCompilerStats::WriteStatSummary()
 			double EffectiveParallelization = TotalThreadTimeForAllShaders / TotalTimeAtLeastOneJobWasInFlight;
 			if (Counters.DistributedJobBatchesSeen == 0)
 			{
-				UE_LOG(LogShaderCompilers, Display, TEXT("Effective parallelization: %.2f (times faster than compiling all shaders on one thread). Compare with number of workers: %d"), EffectiveParallelization, GShaderCompilingManager->GetNumLocalWorkers());
+				UE_LOG(LogShaderCompilers, Display, TEXT("Effective parallelization: %.2f (times faster than compiling all shaders on one thread). Compare with number of workers: %d - %f"), EffectiveParallelization, GShaderCompilingManager->GetNumLocalWorkers(), EffectiveParallelization/(double)GShaderCompilingManager->GetNumLocalWorkers());
 			}
 			else
 			{
@@ -372,6 +425,11 @@ void FShaderCompilerStats::WriteStatSummary()
 			}
 		}
 
+		if (GDumpShaderTimeStats)
+		{
+			DumpShaderTimingsToCSVFile(TEXT("ShaderTimings.SortedByAverageTime.csv"), ShaderTimings);
+		}
+
 		// sort by total time
 		ShaderTimings.ValueSort([](const FShaderTimings& A, const FShaderTimings& B) { return A.TotalCompileTime > B.TotalCompileTime; });
 
@@ -388,6 +446,19 @@ void FShaderCompilerStats::WriteStatSummary()
 			{
 				break;
 			}
+		}
+
+		if (GDumpShaderTimeStats)
+		{
+			DumpShaderTimingsToCSVFile(TEXT("ShaderTimings.SortedByTotalTime.csv"), ShaderTimings);
+		}
+	}
+
+	if (WorkerDiagnostics.Num())
+	{
+		if (GShaderCompilerDumpWorkerDiagnostics)
+		{
+			DumpShaderWorkerDiagnosticsToCSVFile(TEXT("ShaderCompileWorker.Diagnostics.csv"), WorkerDiagnostics);
 		}
 	}
 
@@ -576,6 +647,11 @@ void FShaderCompilerStats::Aggregate(FShaderCompilerStats& Other)
 	}
 
 	MaterialCounters += Other.MaterialCounters;
+
+	if (GShaderCompilerDumpWorkerDiagnostics)
+	{
+		WorkerDiagnostics.Append(Other.WorkerDiagnostics);
+	}
 }
 
 
@@ -675,7 +751,7 @@ void FShaderCompilerStats::WriteToCompactBinary(FCbWriter& Writer)
 				Writer << "CompiledDouble" << Stat.CompiledDouble;
 				Writer << "Cooked" << Stat.Cooked;
 				Writer << "CookedDouble" << Stat.CookedDouble;
-				Writer << "PermutationString" << Stat.PermutationString;
+				Writer << "PermutationHash" << Stat.PermutationHash;
 				Writer.EndObject();
 			}
 			Writer.EndArray();
@@ -762,7 +838,7 @@ void FShaderCompilerStats::ReadFromCompactBinary(FCbObjectView& Reader)
 				FCbObjectView PermutationObject = CompilationField.AsObjectView();
 				uint32 Index = ShaderStats.PermutationCompilations.Emplace
 				(
-					FString(PermutationObject["PermutationString"].AsString()),
+					PermutationObject["PermutationHash"].AsUInt64(),
 					PermutationObject["Compiled"].AsUInt32(),
 					PermutationObject["Cooked"].AsUInt32()
 				);
@@ -946,6 +1022,16 @@ void FShaderCompilerStats::RegisterDistributedBuildStats(const FDistributedBuild
 	Counters.MaxActiveAgentCores = FMath::Max(Counters.MaxActiveAgentCores, InStats.MaxActiveAgentCores);
 }
 
+void FShaderCompilerStats::RegisterWorkerDiagnostics(const FShaderCompileWorkerDiagnostics& InDiagnostics, FString&& InBatchLabel, int32 InBatchSize, uint32 InWorkerId)
+{
+	FScopeLock Lock(&CompileStatsLock);
+	FWorkerDiagnosticsInfo& NewDiagnosticsInfo = WorkerDiagnostics.AddDefaulted_GetRef();
+	NewDiagnosticsInfo.WorkerDiagnosticsOutput = InDiagnostics;
+	NewDiagnosticsInfo.BatchLabel = MoveTemp(InBatchLabel);
+	NewDiagnosticsInfo.BatchSize = InBatchSize;
+	NewDiagnosticsInfo.WorkerId = InWorkerId;
+}
+
 void FShaderCompilerMaterialCounters::WriteStatSummary(const TCHAR* AggregatedSuffix)
 {
 	auto CalcTimePercentage = [&](double Val) {
@@ -1006,9 +1092,10 @@ void FShaderCompilerStats::RegisterCookedShaders(uint32 NumCooked, float Compile
 	FShaderStats& Stats = CompileStats[Platform].FindOrAdd(MaterialPath);
 	Stats.CompileTime += CompileTime;
 	bool bFound = false;
+	uint64 PermutationHash = FShaderCompilerSinglePermutationStat::GetPermutationHash(PermutationString);
 	for (FShaderCompilerSinglePermutationStat& Stat : Stats.PermutationCompilations)
 	{
-		if (PermutationString == Stat.PermutationString)
+		if (PermutationHash == Stat.PermutationHash)
 		{
 			bFound = true;
 			if (Stat.Cooked != 0)
@@ -1029,7 +1116,7 @@ void FShaderCompilerStats::RegisterCookedShaders(uint32 NumCooked, float Compile
 	}
 	if (!bFound)
 	{
-		Stats.PermutationCompilations.Emplace(PermutationString, 0, NumCooked);
+		Stats.PermutationCompilations.Emplace(PermutationHash, 0, NumCooked);
 	}
 }
 
@@ -1044,9 +1131,10 @@ void FShaderCompilerStats::RegisterCompiledShaders(uint32 NumCompiled, EShaderPl
 	FShaderStats& Stats = CompileStats[Platform].FindOrAdd(MaterialPath);
 
 	bool bFound = false;
+	uint64 PermutationHash = FShaderCompilerSinglePermutationStat::GetPermutationHash(PermutationString);
 	for (FShaderCompilerSinglePermutationStat& Stat : Stats.PermutationCompilations)
 	{
-		if (PermutationString == Stat.PermutationString)
+		if (PermutationHash == Stat.PermutationHash)
 		{
 			bFound = true;
 			if (Stat.Compiled != 0)
@@ -1069,7 +1157,7 @@ void FShaderCompilerStats::RegisterCompiledShaders(uint32 NumCompiled, EShaderPl
 
 	if (!bFound)
 	{
-		Stats.PermutationCompilations.Emplace(PermutationString, NumCompiled, 0);
+		Stats.PermutationCompilations.Emplace(PermutationHash, NumCompiled, 0);
 	}
 }
 

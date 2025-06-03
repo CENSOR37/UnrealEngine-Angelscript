@@ -72,6 +72,7 @@ void SRenameMorphTargetDialog::Construct(const FArguments& InArgs)
 				SAssignNew(NewMorphTargetNameTextBox, SEditableTextBox)
 				.Font(FAppStyle::GetFontStyle( TEXT("PropertyWindow.NormalFont")))
 				.Text(FText::FromName(MorphTarget->GetFName()))
+				.MaximumLength(NAME_SIZE-1)
 				.OnVerifyTextChanged(this, &SRenameMorphTargetDialog::OnVerifyNameChanged)
 				.OnTextCommitted(this, &SRenameMorphTargetDialog::OnRenameTextCommitted)
 			]
@@ -178,9 +179,12 @@ void SRenameMorphTargetDialog::RenameAndClose()
 								if (FMorphTargetImportedSourceFileInfo* MorphTargetImportedSourceFileInfo = LodInfo->ImportedMorphTargetSourceFilename.Find(MorphTargetToRename))
 								{
 									const FString OriginalSourceFile = MorphTargetImportedSourceFileInfo->GetSourceFilename();
+									const bool bIsGeneratedByEngine = MorphTargetImportedSourceFileInfo->IsGeneratedByEngine();
 									LodInfo->ImportedMorphTargetSourceFilename.Remove(MorphTargetToRename);
 									//Add the mapping to the lod info so we can re-import the morph target
-									LodInfo->ImportedMorphTargetSourceFilename.FindOrAdd(NewMorphTargetName).SetSourceFilename(OriginalSourceFile);
+									FMorphTargetImportedSourceFileInfo& NewData = LodInfo->ImportedMorphTargetSourceFilename.FindOrAdd(NewMorphTargetName);
+									NewData.SetSourceFilename(OriginalSourceFile);
+									NewData.SetGeneratedByEngine(bIsGeneratedByEngine);
 								}
 							}
 						}

@@ -491,7 +491,6 @@ TestFiles()
 		memset(TempBuffer.get(), 0, TestFileSize);
 
 		TestFile.Read(TempBuffer.get(), 0, TestFileSize);
-		TestFile.FlushAll();
 		VerifyRandomBytes(TempBuffer.get(), TestFileSize, 321);
 	}
 
@@ -502,7 +501,6 @@ TestFiles()
 		UNSYNC_ASSERT(TestFile.IsValid());
 		UNSYNC_ASSERT(TestFile.GetSize() == TestFileSize);
 		TestFile.Read(TempBuffer.get(), 0, TestFileSize);
-		TestFile.FlushAll();
 		VerifyRandomBytes(TempBuffer.get(), TestFileSize, 321);
 	}
 
@@ -856,6 +854,12 @@ RunTests(const std::string& Preset)
 	if (Preset == "files" || Preset == "all")
 	{
 		TestFiles();
+	}
+
+	if (Preset == "file_async_read" || Preset == "all")
+	{
+		extern void TestFileAsyncRead();
+		TestFileAsyncRead();
 	}
 
 	if (Preset == "build_target" || Preset == "all")

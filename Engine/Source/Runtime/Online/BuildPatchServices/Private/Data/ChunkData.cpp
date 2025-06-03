@@ -3,6 +3,7 @@
 #include "Data/ChunkData.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
+#include "Memory/SharedBuffer.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Compression.h"
 #include "Common/FileSystem.h"
@@ -498,7 +499,97 @@ namespace BuildPatchServices
 		{
 		}
 
+		static bool CheckChunkHash(const FChunkHeader& Header, const void* Data, uint64 DataLen)
+		{
+			// If we have both hashes, only check Sha1 instead of both.
+			if (EnumHasAnyFlags(Header.HashType, EChunkHashFlags::Sha1))
+			{
+				FSHAHash ShaHashCheck;
+				TRACE_CPUPROFILER_EVENT_SCOPE(Chunk_ShaHash);
+				FSHA1::HashBuffer(Data, DataLen, ShaHashCheck.Hash);
+				return ShaHashCheck == Header.SHAHash;
+			}
+
+			if (EnumHasAnyFlags(Header.HashType, EChunkHashFlags::RollingPoly64))
+			{
+				return Header.RollingHash == FRollingHash::GetHashForDataSet((const uint8*)Data, DataLen);
+			}
+
+			return false;
+		}
+
 		// IChunkDataAccess interface begin.
+		virtual bool ValidateAndRead(FArchive& InArchive, FMutableMemoryView InDestinationBuffer, FChunkHeader& OutHeader, FUniqueBuffer& OutCompressedBuffer) const override
+		{
+			// Read and check the header.
+			InArchive << OutHeader;
+
+			if (!OutHeader.Guid.IsValid() || // Must have a valid guid
+				(!EnumHasAnyFlags(OutHeader.HashType, EChunkHashFlags::RollingPoly64) && !EnumHasAnyFlags(OutHeader.HashType, EChunkHashFlags::Sha1)) || // Must have a valid hash
+				((OutHeader.StoredAs & EChunkStorageFlags::Encrypted) != EChunkStorageFlags::None) || // Must not be encrypted
+				(InDestinationBuffer.GetSize() > OutHeader.DataSizeUncompressed)) // Unexpected buffer size.
+			{
+				return false;
+			}
+
+			// If the chunk isn't compressed and is the entire block, we can read directly in to the destination buffer.
+			// We seem to be getting chunkinfos that report window sizes that are not the full chunk size, so we need to be
+			// able to catch these subchunks and copy them out as needed.
+			if ((OutHeader.StoredAs & EChunkStorageFlags::Compressed) == EChunkStorageFlags::None &&
+				InDestinationBuffer.GetSize() == OutHeader.DataSizeUncompressed)
+			{
+				InArchive.Serialize(InDestinationBuffer.GetData(), InDestinationBuffer.GetSize());
+			}
+			else
+			{
+				// We need to allocate and read in to another buffer for decompression.
+				OutCompressedBuffer = FUniqueBuffer::Alloc(OutHeader.DataSizeCompressed);
+				InArchive.Serialize(OutCompressedBuffer.GetData(), OutCompressedBuffer.GetSize());
+			}
+
+			if (InArchive.IsError())
+			{
+				return false;
+			}
+			return true;
+		}
+
+
+		virtual bool DecompressValidatedRead(const FChunkHeader& InHeader, FMutableMemoryView InDestinationBuffer, const FUniqueBuffer& InCompressedBuffer) const override
+		{			
+			FMutableMemoryView UseDestinationBuffer = InDestinationBuffer;
+
+			FUniqueBuffer TempDestinationBuffer;
+			if (InHeader.DataSizeUncompressed != InDestinationBuffer.GetSize())
+			{
+				TempDestinationBuffer = FUniqueBuffer::Alloc(InHeader.DataSizeUncompressed);
+				UseDestinationBuffer = TempDestinationBuffer.GetView();
+			}
+
+			if ((InHeader.StoredAs & EChunkStorageFlags::Compressed) != EChunkStorageFlags::None)
+			{
+				if (!FCompression::UncompressMemory(
+					NAME_Zlib,
+					UseDestinationBuffer.GetData(),
+					UseDestinationBuffer.GetSize(),
+					InCompressedBuffer.GetData(),
+					InCompressedBuffer.GetSize()))
+				{
+					return false;
+				}
+			}
+
+			bool bHashMatches = CheckChunkHash(InHeader, UseDestinationBuffer.GetData(), UseDestinationBuffer.GetSize());
+			if (bHashMatches && InHeader.DataSizeUncompressed != InDestinationBuffer.GetSize())
+			{
+				// We routed through a temp buffer, copy out as necessary.
+				FMemory::Memcpy(InDestinationBuffer.GetData(), TempDestinationBuffer.GetData(), InDestinationBuffer.GetSize());
+			}
+
+			return bHashMatches;
+		}
+
+
 		virtual IChunkDataAccess* LoadFromFile(const FString& Filename, EChunkLoadResult& OutLoadResult) const override
 		{
 			IChunkDataAccess* ChunkData = nullptr;
@@ -622,117 +713,125 @@ namespace BuildPatchServices
 			Reader << HeaderCheck;
 
 			// Get file size.
-			const int64 FileSize = HeaderCheck.HeaderSize + HeaderCheck.DataSizeCompressed;
+			const uint64 FileSize = (uint64)HeaderCheck.HeaderSize + (uint64)HeaderCheck.DataSizeCompressed;
 
-			if (HeaderCheck.Guid.IsValid())
+			// Check that Filesize can fit into a uint32 for FChunkDataAccessFactory::Create()
+			if (IntFitsIn<uint32>(FileSize))
 			{
-				if (HeaderCheck.HashType != EChunkHashFlags::None)
+				if (HeaderCheck.Guid.IsValid())
 				{
-					if ((HeaderCheck.HeaderSize + HeaderCheck.DataSizeCompressed) <= AvailableSize)
+					if (HeaderCheck.HashType != EChunkHashFlags::None)
 					{
-						if ((HeaderCheck.StoredAs & EChunkStorageFlags::Encrypted) == EChunkStorageFlags::None)
+						if ((HeaderCheck.HeaderSize + HeaderCheck.DataSizeCompressed) <= AvailableSize)
 						{
-							// Create the data.
-							ChunkData = FChunkDataAccessFactory::Create(FileSize);
-
-							// Lock data.
-							FChunkHeader* Header;
-							uint8* Data;
-							ChunkData->GetDataLock(&Data, &Header);
-							*Header = HeaderCheck;
-
-							// Read the data.
+							if ((HeaderCheck.StoredAs & EChunkStorageFlags::Encrypted) == EChunkStorageFlags::None)
 							{
-								TRACE_CPUPROFILER_EVENT_SCOPE(Chunk_Serialize);
-								Reader.Serialize(Data, Header->DataSizeCompressed);
-							}
-							if (Reader.IsError() == false)
-							{
-								OutLoadResult = EChunkLoadResult::Success;
-								// Decompress.
-								if ((Header->StoredAs & EChunkStorageFlags::Compressed) != EChunkStorageFlags::None)
+								// Create the data.
+								ChunkData = FChunkDataAccessFactory::Create(FileSize);
+
+								// Lock data.
+								FChunkHeader* Header;
+								uint8* Data;
+								ChunkData->GetDataLock(&Data, &Header);
+								*Header = HeaderCheck;
+
+								// Read the data.
 								{
-									// Create a new data instance.
-									IChunkDataAccess* NewChunkData = FChunkDataAccessFactory::Create(Header->DataSizeUncompressed);
-									// Lock data.
-									FChunkHeader* NewHeader;
-									uint8* NewData;
-									NewChunkData->GetDataLock(&NewData, &NewHeader);
-									// Uncompress the memory.
-									bool bSuccess = FCompression::UncompressMemory(
-										NAME_Zlib,
-										NewData,
-										Header->DataSizeUncompressed,
-										Data,
-										Header->DataSizeCompressed);
-									// If successful, switch over to new data.
-									if (bSuccess)
+									TRACE_CPUPROFILER_EVENT_SCOPE(Chunk_Serialize);
+									Reader.Serialize(Data, Header->DataSizeCompressed);
+								}
+								if (Reader.IsError() == false)
+								{
+									OutLoadResult = EChunkLoadResult::Success;
+									// Decompress.
+									if ((Header->StoredAs & EChunkStorageFlags::Compressed) != EChunkStorageFlags::None)
 									{
-										FMemory::Memcpy(*NewHeader, *Header);
-										NewHeader->StoredAs = EChunkStorageFlags::None;
-										NewHeader->DataSizeCompressed = Header->DataSizeUncompressed;
-										ChunkData->ReleaseDataLock();
-										delete ChunkData;
-										ChunkData = NewChunkData;
-										Header = NewHeader;
-										Data = NewData;
+										// Create a new data instance.
+										IChunkDataAccess* NewChunkData = FChunkDataAccessFactory::Create(Header->DataSizeUncompressed);
+										// Lock data.
+										FChunkHeader* NewHeader;
+										uint8* NewData;
+										NewChunkData->GetDataLock(&NewData, &NewHeader);
+										// Uncompress the memory.
+										bool bSuccess = FCompression::UncompressMemory(
+											NAME_Zlib,
+											NewData,
+											Header->DataSizeUncompressed,
+											Data,
+											Header->DataSizeCompressed);
+										// If successful, switch over to new data.
+										if (bSuccess)
+										{
+											FMemory::Memcpy(*NewHeader, *Header);
+											NewHeader->StoredAs = EChunkStorageFlags::None;
+											NewHeader->DataSizeCompressed = Header->DataSizeUncompressed;
+											ChunkData->ReleaseDataLock();
+											delete ChunkData;
+											ChunkData = NewChunkData;
+											Header = NewHeader;
+											Data = NewData;
+										}
+										// Otherwise delete new data.
+										else
+										{
+											OutLoadResult = EChunkLoadResult::DecompressFailure;
+											NewChunkData->ReleaseDataLock();
+											delete NewChunkData;
+											NewChunkData = nullptr;
+										}
 									}
-									// Otherwise delete new data.
-									else
+									// Verify.
+
+									// If we have both hashes, only check Sha1 instead of both.
+									bool bHasRollingHash = EnumHasAnyFlags(Header->HashType, EChunkHashFlags::RollingPoly64);
+									bool bHasSha1Hash = EnumHasAnyFlags(Header->HashType, EChunkHashFlags::Sha1);
+
+									if (OutLoadResult == EChunkLoadResult::Success && bHasRollingHash && !bHasSha1Hash) // Don't bother verifying the rolling hash if we have a sha1
 									{
-										OutLoadResult = EChunkLoadResult::DecompressFailure;
-										NewChunkData->ReleaseDataLock();
-										delete NewChunkData;
-										NewChunkData = nullptr;
+										if (Header->DataSizeCompressed != Header->DataSizeUncompressed || Header->RollingHash != FRollingHash::GetHashForDataSet(Data, Header->DataSizeUncompressed))
+										{
+											OutLoadResult = EChunkLoadResult::HashCheckFailed;
+										}
+									}
+									FSHAHash ShaHashCheck;
+									if (OutLoadResult == EChunkLoadResult::Success && bHasSha1Hash)
+									{
+										TRACE_CPUPROFILER_EVENT_SCOPE(Chunk_ShaHash);
+										FSHA1::HashBuffer(Data, Header->DataSizeUncompressed, ShaHashCheck.Hash);
+										if (!(ShaHashCheck == Header->SHAHash))
+										{
+											OutLoadResult = EChunkLoadResult::HashCheckFailed;
+										}
 									}
 								}
-								// Verify.
-
-								// If we have both hashes, only check Sha1 instead of both.
-								bool bHasRollingHash = EnumHasAnyFlags(Header->HashType, EChunkHashFlags::RollingPoly64);
-								bool bHasSha1Hash = EnumHasAnyFlags(Header->HashType, EChunkHashFlags::Sha1);
-
-								if (OutLoadResult == EChunkLoadResult::Success && bHasRollingHash && !bHasSha1Hash) // Don't bother verifying the rolling hash if we have a sha1
+								else
 								{
-									if (Header->DataSizeCompressed != Header->DataSizeUncompressed || Header->RollingHash != FRollingHash::GetHashForDataSet(Data, Header->DataSizeUncompressed))
-									{
-										OutLoadResult = EChunkLoadResult::HashCheckFailed;
-									}
-								}
-								FSHAHash ShaHashCheck;
-								if (OutLoadResult == EChunkLoadResult::Success && bHasSha1Hash)
-								{
-									TRACE_CPUPROFILER_EVENT_SCOPE(Chunk_ShaHash);
-									FSHA1::HashBuffer(Data, Header->DataSizeUncompressed, ShaHashCheck.Hash);
-									if (!(ShaHashCheck == Header->SHAHash))
-									{
-										OutLoadResult = EChunkLoadResult::HashCheckFailed;
-									}
+									OutLoadResult = EChunkLoadResult::SerializationError;
 								}
 							}
 							else
 							{
-								OutLoadResult = EChunkLoadResult::SerializationError;
+								OutLoadResult = EChunkLoadResult::UnsupportedStorage;
 							}
 						}
 						else
 						{
-							OutLoadResult = EChunkLoadResult::UnsupportedStorage;
+							OutLoadResult = EChunkLoadResult::IncorrectFileSize;
 						}
 					}
 					else
 					{
-						OutLoadResult = EChunkLoadResult::IncorrectFileSize;
+						OutLoadResult = EChunkLoadResult::MissingHashInfo;
 					}
 				}
 				else
 				{
-					OutLoadResult = EChunkLoadResult::MissingHashInfo;
+					OutLoadResult = EChunkLoadResult::CorruptHeader;
 				}
 			}
 			else
 			{
-				OutLoadResult = EChunkLoadResult::CorruptHeader;
+				OutLoadResult = EChunkLoadResult::FileSizeTooBig;
 			}
 
 			if (ChunkData != nullptr)

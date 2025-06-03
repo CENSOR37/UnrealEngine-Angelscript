@@ -2,11 +2,13 @@
 
 #pragma once
 
+#include "EngineDefines.h"
 #include "UObject/ObjectMacros.h"
 #include "Math/BoxSphereBounds.h"
 #include "UObject/UObjectGlobals.h"
 #include "ComponentInstanceDataCache.h"
 #include "Components/ActorComponent.h"
+#include "TransformStateStreamHandle.h"
 
 #include "SceneComponent.generated.h"
 
@@ -60,7 +62,7 @@ enum EMoveComponentFlags
 	/** avoid dispatching blocking hit events when the hit started in penetration (and is not ignored, see MOVECOMP_NeverIgnoreBlockingOverlaps). */
 	MOVECOMP_DisableBlockingOverlapDispatch		= 0x0008,	
 	/** Compare the root actor of a blocking hit with the ignore UPrimitiveComponent::MoveIgnoreActors array */
-	MOVECOMP_CheckBlockingRootActorInIgnoreList	= 0x0016,	
+	MOVECOMP_CheckBlockingRootActorInIgnoreList	= 0x0010,	
 };
 // Declare bitwise operators to allow EMoveComponentFlags to be combined but still retain type safety
 ENUM_CLASS_FLAGS(EMoveComponentFlags);
@@ -245,13 +247,13 @@ public:
 
 	/** Gets whether or not the cached PhysicsVolume this component overlaps should be updated when the component is moved.	*/
 	UFUNCTION(BlueprintGetter)
-	ENGINE_API bool GetShouldUpdatePhysicsVolume() const;
+	bool GetShouldUpdatePhysicsVolume() const;
 
 	/** Sets whether or not the cached PhysicsVolume this component overlaps should be updated when the component is moved. */
 	UFUNCTION(BlueprintSetter)
 	ENGINE_API void SetShouldUpdatePhysicsVolume(bool bInShouldUpdatePhysicsVolume);
 
-	/** If true, this component stops the the walk up the attachment chain in GetActorPositionForRenderer(). Instead this component's child will be used as the attachment root. */
+	/** If true, this component stops the walk up the attachment chain in GetActorPositionForRenderer(). Instead this component's child will be used as the attachment root. */
 	UPROPERTY()
 	uint8 bIsNotRenderAttachmentRoot : 1;
 
@@ -261,6 +263,12 @@ protected:
 
 	/** If true, OnUpdateTransform virtual will be called each time this component is moved. */
 	uint8 bWantsOnUpdateTransform:1;
+	
+	/**
+    * If true, then this scene component has requested to have some movement
+    * applied as part of a deferred group. 
+    */
+    uint8 bHasGroupedMoveThisFrame : 1 = false;
 
 private:
 	uint8 bNetUpdateTransform : 1;
@@ -305,7 +313,20 @@ public:
 	FTransformUpdated TransformUpdated;
 
 	/** Returns the current scoped movement update, or NULL if there is none. @see FScopedMovementUpdate */
-	ENGINE_API FScopedMovementUpdate* GetCurrentScopedMovement() const;
+	FScopedMovementUpdate* GetCurrentScopedMovement() const;
+
+	/**
+	* Process a single instance of a scoped movement. This is called from the world when we are flushing the 
+	* deferred group movement queue.
+	* @see UWorld::ProcessPendingGroupMoves
+	*/
+	void ProcessDeferredMovementGroup(const struct FDeferredComponentMoveData& MoveData);
+
+	/**
+	 * @return true if grouped component movement can be used, set by s.GroupedComponentMovement.Enable
+	 */
+	UFUNCTION()
+	static ENGINE_API bool IsGroupedComponentMovementEnabled();
 
 private:
 	/** Stack of current movement scopes. */
@@ -313,6 +334,9 @@ private:
 
 	ENGINE_API void BeginScopedMovementUpdate(FScopedMovementUpdate& ScopedUpdate);
 	ENGINE_API void EndScopedMovementUpdate(FScopedMovementUpdate& ScopedUpdate);
+
+	/** Internally called by OnRegister() or OnPreRegister() to handle parent attachement. */
+	void AttachToParent();
 
 	/** Cache that avoids Quat<->Rotator conversions if possible. Only to be used with GetComponentTransform().GetRotation(). */
 	FRotationConversionCache WorldRotationCache;
@@ -329,6 +353,15 @@ public:
 	
 	/** Get the RelativeRotationCache.  */
 	FORCEINLINE const FRotationConversionCache& GetRelativeRotationCache() const { return RelativeRotationCache; }
+
+
+#if WITH_STATE_STREAM_ACTOR
+protected:
+	FTransformHandle TransformHandle;
+
+public:
+	ENGINE_API FTransformHandle& GetOrCreateTransformHandle();
+#endif
 
 private:
 	UFUNCTION()
@@ -380,7 +413,7 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category="Transformation", meta=(DisplayName="Set Relative Location", ScriptName="SetRelativeLocation"))
 	ENGINE_API void K2_SetRelativeLocation(FVector NewLocation, bool bSweep, FHitResult& SweepHitResult, bool bTeleport);
-	ENGINE_API void SetRelativeLocation(FVector NewLocation, bool bSweep=false, FHitResult* OutSweepHitResult=nullptr, ETeleportType Teleport = ETeleportType::None);
+	void SetRelativeLocation(FVector NewLocation, bool bSweep=false, FHitResult* OutSweepHitResult=nullptr, ETeleportType Teleport = ETeleportType::None);
 
 	/**
 	 * Set the rotation of the component relative to its parent
@@ -394,7 +427,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category="Transformation", meta=(DisplayName="Set Relative Rotation", ScriptName="SetRelativeRotation", AdvancedDisplay="bSweep,SweepHitResult,bTeleport"))
 	ENGINE_API void K2_SetRelativeRotation(FRotator NewRotation, bool bSweep, FHitResult& SweepHitResult, bool bTeleport);
 	ENGINE_API void SetRelativeRotation(FRotator NewRotation, bool bSweep=false, FHitResult* OutSweepHitResult=nullptr, ETeleportType Teleport = ETeleportType::None);
-	ENGINE_API void SetRelativeRotation(const FQuat& NewRotation, bool bSweep=false, FHitResult* OutSweepHitResult=nullptr, ETeleportType Teleport = ETeleportType::None);
+	void SetRelativeRotation(const FQuat& NewRotation, bool bSweep=false, FHitResult* OutSweepHitResult=nullptr, ETeleportType Teleport = ETeleportType::None);
 
 	/**
 	 * Set the transform of the component relative to its parent
@@ -434,7 +467,7 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category="Transformation", meta=(DisplayName="Add Relative Location", ScriptName="AddRelativeLocation"))
 	ENGINE_API void K2_AddRelativeLocation(FVector DeltaLocation, bool bSweep, FHitResult& SweepHitResult, bool bTeleport);
-	ENGINE_API void AddRelativeLocation(FVector DeltaLocation, bool bSweep=false, FHitResult* OutSweepHitResult=nullptr, ETeleportType Teleport = ETeleportType::None);
+	void AddRelativeLocation(FVector DeltaLocation, bool bSweep=false, FHitResult* OutSweepHitResult=nullptr, ETeleportType Teleport = ETeleportType::None);
 
 	/**
 	 * Adds a delta the rotation of the component relative to its parent
@@ -447,7 +480,7 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category="Transformation", meta=(DisplayName="Add Relative Rotation", ScriptName="AddRelativeRotation", AdvancedDisplay="bSweep,SweepHitResult,bTeleport"))
 	ENGINE_API void K2_AddRelativeRotation(FRotator DeltaRotation, bool bSweep, FHitResult& SweepHitResult, bool bTeleport);
-	ENGINE_API void AddRelativeRotation(FRotator DeltaRotation, bool bSweep=false, FHitResult* OutSweepHitResult=nullptr, ETeleportType Teleport = ETeleportType::None);
+	void AddRelativeRotation(FRotator DeltaRotation, bool bSweep=false, FHitResult* OutSweepHitResult=nullptr, ETeleportType Teleport = ETeleportType::None);
 	ENGINE_API void AddRelativeRotation(const FQuat& DeltaRotation, bool bSweep=false, FHitResult* OutSweepHitResult=nullptr, ETeleportType Teleport = ETeleportType::None);
 
 	/**
@@ -643,15 +676,15 @@ public:
 	ENGINE_API virtual bool IsAnySimulatingPhysics() const;
 
 	/** Get the SceneComponents that are attached to this component. */
-	ENGINE_API const TArray<TObjectPtr<USceneComponent>>& GetAttachChildren() const;
+	const TArray<TObjectPtr<USceneComponent>>& GetAttachChildren() const;
 
 	/** Get the SceneComponent we are attached to. */
 	UFUNCTION(BlueprintCallable, Category="Transformation")
-	ENGINE_API USceneComponent* GetAttachParent() const;
+	USceneComponent* GetAttachParent() const;
 
 	/** Get the socket we are attached to. */
 	UFUNCTION(BlueprintCallable, Category="Transformation")
-	ENGINE_API FName GetAttachSocketName() const;
+	FName GetAttachSocketName() const;
 
 	/** Gets all attachment parent components up to and including the root component */
 	UFUNCTION(BlueprintCallable, Category="Components")
@@ -886,6 +919,7 @@ public:
 
 	//~ Begin ActorComponent Interface
 	ENGINE_API virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+	ENGINE_API virtual void OnPreRegister() override;
 	ENGINE_API virtual void OnRegister() override;
 	ENGINE_API virtual void OnUnregister() override;
 	ENGINE_API virtual void EndPlay(EEndPlayReason::Type Reason) override;
@@ -969,7 +1003,7 @@ public:
 	 * @param Teleport      Determines whether to teleport the physics body or not. Teleporting will maintain constant velocity and avoid collisions along the path
 	 * @return				True if some movement occurred, false if no movement occurred.
 	 */
-	ENGINE_API bool MoveComponent( const FVector& Delta, const FQuat& NewRotation,    bool bSweep, FHitResult* Hit=NULL, EMoveComponentFlags MoveFlags = MOVECOMP_NoFlags, ETeleportType Teleport = ETeleportType::None);
+	bool MoveComponent( const FVector& Delta, const FQuat& NewRotation,    bool bSweep, FHitResult* Hit=NULL, EMoveComponentFlags MoveFlags = MOVECOMP_NoFlags, ETeleportType Teleport = ETeleportType::None);
 	ENGINE_API bool MoveComponent( const FVector& Delta, const FRotator& NewRotation, bool bSweep, FHitResult* Hit=NULL, EMoveComponentFlags MoveFlags = MOVECOMP_NoFlags, ETeleportType Teleport = ETeleportType::None);
 
 protected:
@@ -978,12 +1012,17 @@ protected:
 
 	ENGINE_API bool IsDeferringMovementUpdates(const FScopedMovementUpdate& ScopedUpdate) const;
 
+	ENGINE_API bool HasGroupedMovementUpdate(const FScopedMovementUpdate& ScopedUpdate) const;
+
 public:
 	/** Call UpdateComponentToWorld if bComponentToWorldUpdated is false. */
-	ENGINE_API void ConditionalUpdateComponentToWorld();
+	void ConditionalUpdateComponentToWorld();
 
 	/** Returns true if movement is currently within the scope of an FScopedMovementUpdate. */
-	ENGINE_API bool IsDeferringMovementUpdates() const;
+	bool IsDeferringMovementUpdates() const;
+
+	/** Returns true if this component is part of a grouped movement update that will apply later */
+	bool HasGroupedMovementUpdates() const;
 
 	/** Called when AttachParent changes, to allow the scene to update its attachment state. */
 	virtual void OnAttachmentChanged() {}
@@ -1337,7 +1376,7 @@ public:
 	* Can be overridden in derived components to make use of replication data locally.
 	* Note that replication still applies when overriding this, it's not intended to replace replication.
 	*/
-	ENGINE_API virtual void OnReceiveReplicatedState(const FVector X, const FQuat R, const FVector V, const FVector W) {};
+	virtual void OnReceiveReplicatedState(const FVector X, const FQuat R, const FVector V, const FVector W) {};
 
 	/**
 	 * Gets the property name for RelativeLocation.
@@ -1585,6 +1624,14 @@ public:
 	ENGINE_API void SetVisibleFlag(const bool bInVisible);
 	
 	//~ End Methods for Replicated Members.
+
+	/** 
+	 * Return the Mobility of this component.
+	 */
+	EComponentMobility::Type GetMobility() const
+	{
+		return Mobility;
+	}
 };
 
 /** 
@@ -1670,10 +1717,10 @@ struct FSceneComponentInstanceData : public FActorComponentInstanceData
 {
 	GENERATED_BODY()
 
-	FSceneComponentInstanceData() = default;
+	ENGINE_API FSceneComponentInstanceData();
 	ENGINE_API FSceneComponentInstanceData(const USceneComponent* SourceComponent);
 			
-	virtual ~FSceneComponentInstanceData() = default;
+	ENGINE_API virtual ~FSceneComponentInstanceData();
 
 	ENGINE_API virtual bool ContainsData() const override;
 
@@ -1712,10 +1759,10 @@ private:
 
 	// This class can only be created on the stack, otherwise the ordering constraints
 	// of the constructor and destructor between encapsulated scopes could be violated.
-	void*	operator new		(size_t);
-	void*	operator new[]		(size_t);
-	void	operator delete		(void *);
-	void	operator delete[]	(void*);
+	void* operator new (size_t) = delete;
+	void* operator new[] (size_t) = delete;
+	void operator delete (void *) = delete;
+	void operator delete[] (void*) = delete;
 };
 
 FORCEINLINE_DEBUGGABLE FScopedMovementUpdate* USceneComponent::GetCurrentScopedMovement() const
@@ -1737,11 +1784,14 @@ FORCEINLINE_DEBUGGABLE bool USceneComponent::IsDeferringMovementUpdates() const
 	return false;
 }
 
-FORCEINLINE_DEBUGGABLE void USceneComponent::BeginScopedMovementUpdate(FScopedMovementUpdate& ScopedUpdate)
+FORCEINLINE_DEBUGGABLE bool USceneComponent::HasGroupedMovementUpdates() const
 {
-	checkSlow(IsInGameThread());
-	checkSlow(IsDeferringMovementUpdates(ScopedUpdate));
-	ScopedMovementStack.Push(&ScopedUpdate);
+	if (ScopedMovementStack.Num() > 0)
+	{
+		checkSlow(HasGroupedMovementUpdate(*ScopedMovementStack.Last()));
+		return true;
+	}
+	return false;
 }
 
 FORCEINLINE_DEBUGGABLE bool USceneComponent::GetShouldUpdatePhysicsVolume() const

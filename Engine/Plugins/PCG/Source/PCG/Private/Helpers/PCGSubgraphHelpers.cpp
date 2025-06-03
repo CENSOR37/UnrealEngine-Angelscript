@@ -230,12 +230,23 @@ namespace PCGSubgraphHelpersExtra
 #if WITH_EDITOR
 		// Also duplicate the extra nodes and assign them to the new graph
 		TArray<TObjectPtr<const UObject>> NewExtraGraphNodes;
+		TArray<FPCGGraphCommentNodeData> NewCommentNodes;
+		
 		for (const UObject* ExtraNode : ExtraNodesToCollapse)
 		{
-			NewExtraGraphNodes.Add(DuplicateObject(ExtraNode, NewGraph));
+			// Special treatment of comment nodes
+			if (const UEdGraphNode_Comment* CommentNode = Cast<const UEdGraphNode_Comment>(ExtraNode))
+			{
+				NewCommentNodes.Emplace_GetRef().InitializeFromCommentNode(*CommentNode);
+			}
+			else
+			{
+				NewExtraGraphNodes.Add(DuplicateObject(ExtraNode, NewGraph));
+			}
 		}
 
 		NewGraph->SetExtraEditorNodes(NewExtraGraphNodes);
+		NewGraph->SetCommentNodes(std::move(NewCommentNodes));
 #endif ///WITH_EDITOR
 	}
 
@@ -249,7 +260,15 @@ namespace PCGSubgraphHelpersExtra
 #if WITH_EDITOR
 		for (const UObject* ExtraNode : ExtraNodesToCollapse)
 		{
-			OriginalGraph->RemoveExtraEditorNode(ExtraNode);
+			// Special treatment of comment nodes
+			if (const UEdGraphNode_Comment* CommentNode = Cast<const UEdGraphNode_Comment>(ExtraNode))
+			{
+				OriginalGraph->RemoveCommentNode(CommentNode->NodeGuid);
+			}
+			else
+			{
+				OriginalGraph->RemoveExtraEditorNode(ExtraNode);
+			}
 		}
 #endif // WITH_EDITOR
 
@@ -663,7 +682,7 @@ namespace PCGSubgraphHelpersExtra
 			// Also keep track of all seen nodes, so our algorithm stops even if there are cycles already existing.
 			TSet<const UPCGNode*> SeenNodes;
 
-			auto Visitor = [&NodesToCollapse, &SeenNodes](const UPCGNode* CurrentNode, bool bInSubgraphBoundary, auto VisitorRecurse) -> bool
+			auto Visitor = [&NodesToCollapse, &SeenNodes](const UPCGNode* CurrentNode, bool bInSubgraphBoundary, auto&& VisitorRecurse) -> bool
 			{
 				if (!CurrentNode || SeenNodes.Contains(CurrentNode))
 				{

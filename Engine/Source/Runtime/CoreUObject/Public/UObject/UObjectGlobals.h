@@ -16,7 +16,6 @@
 #include "Containers/StringFwd.h"
 #include "Containers/StringView.h"
 #include "Containers/UnrealString.h"
-#include "Containers/VersePathFwd.h"
 #include "CoreGlobals.h"
 #include "CoreTypes.h"
 #include "Delegates/Delegate.h"
@@ -30,7 +29,6 @@
 #include "Serialization/ArchiveUObject.h"
 #include "Serialization/MemoryLayout.h"
 #include "Stats/Stats.h"
-#include "Stats/Stats2.h"
 #include "Templates/Function.h"
 #include "Templates/IsArrayOrRefOfTypeByPredicate.h"
 #include "Templates/PointerIsConvertibleFromTo.h"
@@ -40,9 +38,11 @@
 #include "Traits/IsCharEncodingCompatibleWith.h"
 #include "UObject/NameTypes.h"
 #include "UObject/ObjectMacros.h"
+#include "UObject/ObjectHandle.h"
 #include "UObject/PrimaryAssetId.h"
 #include "UObject/Script.h"
 #include "UObject/TopLevelAssetPath.h"
+#include "UObject/RemoteObjectTypes.h"
 #include "UObject/UnrealNames.h"
 #include "VerseTypesFwd.h"
 
@@ -82,7 +82,7 @@ DECLARE_CYCLE_STAT_EXTERN(TEXT("AllocateObject"),STAT_AllocateObject,STATGROUP_O
 DECLARE_CYCLE_STAT_EXTERN(TEXT("PostConstructInitializeProperties"),STAT_PostConstructInitializeProperties,STATGROUP_ObjectVerbose, );
 DECLARE_CYCLE_STAT_EXTERN(TEXT("LoadConfig"),STAT_LoadConfig,STATGROUP_Object, );
 DECLARE_CYCLE_STAT_EXTERN(TEXT("LoadObject"),STAT_LoadObject,STATGROUP_Object, );
-DECLARE_CYCLE_STAT_EXTERN(TEXT("InitProperties"),STAT_InitProperties,STATGROUP_Object, );
+DECLARE_CYCLE_STAT_WITH_FLAGS_EXTERN(TEXT("InitProperties"),STAT_InitProperties,STATGROUP_Object, EStatFlags::Verbose, );
 DECLARE_DWORD_ACCUMULATOR_STAT_EXTERN(TEXT("NameTable Entries"),STAT_NameTableEntries,STATGROUP_Object, );
 DECLARE_DWORD_ACCUMULATOR_STAT_EXTERN(TEXT("NameTable ANSI Entries"),STAT_NameTableAnsiEntries,STATGROUP_Object, );
 DECLARE_DWORD_ACCUMULATOR_STAT_EXTERN(TEXT("NameTable Wide Entries"),STAT_NameTableWideEntries,STATGROUP_Object, );
@@ -242,6 +242,10 @@ namespace UE
 
 } // namespace UE
 
+namespace UE::RemoteObject::Serialization
+{
+	class FRemoteObjectConstructionOverrides;
+} // namespace UE::RemoteObject::Serialization
 
 /** Parses a bit mask of property flags into an array of string literals that match the flags */
 COREUOBJECT_API TArray<const TCHAR*> ParsePropertyFlags(EPropertyFlags Flags);
@@ -385,17 +389,6 @@ COREUOBJECT_API UObject* StaticFindObjectChecked( UClass* Class, UObject* InOute
 
 /** Internal version of StaticFindObject that will not assert on GIsSavingPackage or IsGarbageCollectingAndLockingUObjectHashTables() */
 COREUOBJECT_API UObject* StaticFindObjectSafe( UClass* Class, UObject* InOuter, const TCHAR* Name, bool ExactClass=false );
-
-/**
- * Tries to find an object in memory, using a Verse path.
- *
- * @param	VersePath		The path to the object to find.
- * @param	ObjectPath		FName pair representing the outer package object and the inner top level object (asset)
- * @param	ExactClass		Whether to require an exact match with the passed in class
- *
- * @return	Returns a pointer to the found object or nullptr if none could be found
- */
-COREUOBJECT_API UObject* StaticFindObject(UClass* Class, const UE::Core::FVersePath& VersePath);
 
 /**
  * Tries to find an object in memory. This version uses FTopLevelAssetPath to find the object.
@@ -664,10 +657,16 @@ COREUOBJECT_API UPackage* LoadPackage(UPackage* InOuter, const FPackagePath& InP
 /** Async package and object loading result */
 namespace EAsyncLoadingResult
 {
-	enum Type
+	enum Type : uint8
 	{
 		/** Package or object failed to load */
 		Failed,
+		/** Package or object failed to load because it is missing */
+		FailedMissing,
+		/** Package or object failed to load due to a linker error */
+		FailedLinker,
+		/** Package or object failed to load because its data is not local */
+		FailedNotInstalled,
 		/** Package or object loaded successfully */
 		Succeeded,
 		/** Async loading was canceled */
@@ -709,18 +708,50 @@ DECLARE_DELEGATE_ThreeParams(FLoadPackageAsyncDelegate, const FName& /*PackageNa
 struct FLoadPackageAsyncProgressParams
 {
 	/* Name of the package. */
-	FName PackageName { NAME_None };
+	const FName PackageName { NAME_None };
 	/* Pointer to UPackage being loaded, can be nullptr depending on async loading progress. */
-	UPackage* LoadedPackage { nullptr };
+	const UPackage* LoadedPackage { nullptr };
 	/* Progress of async loading. */
-	EAsyncLoadingProgress ProgressType { EAsyncLoadingProgress::Failed };
+	const EAsyncLoadingProgress ProgressType { EAsyncLoadingProgress::Failed };
+	/* Whether the current delegate should be released or destroyed when not required anymore. */
+	bool bReleaseDelegate { false };
 };
 
 /**
  * Thread-safe delegate called on progress of async package loading.
- * @param	Params        Struct containing the parameters for the callback.
  */
-using FLoadPackageAsyncProgressDelegate = TTSDelegate<void(const FLoadPackageAsyncProgressParams& Params)>;
+class FLoadPackageAsyncProgressDelegate
+{
+public:
+	using DelegateType = TTSDelegate<void(FLoadPackageAsyncProgressParams& Params)>;
+
+	FLoadPackageAsyncProgressDelegate(DelegateType&& InDelegate, uint32 InMask = MAX_uint32)
+		: Delegate(InDelegate)
+		, Mask(InMask)
+	{}
+
+	constexpr static inline uint32 BuildMask(EAsyncLoadingProgress Progress)
+	{
+		return 1 << (uint32)Progress;
+	}
+
+	constexpr static inline uint32 BuildMask(auto... Types)
+	{
+		return (0 | ... | BuildMask(Types));
+	}
+
+	void Invoke(FLoadPackageAsyncProgressParams& Params)
+	{
+		if (Mask & BuildMask(Params.ProgressType))
+		{
+			Delegate.ExecuteIfBound(Params);
+		}
+	}
+
+private:
+	TTSDelegate<void(FLoadPackageAsyncProgressParams& Params)> Delegate;
+	const uint32 Mask { MAX_uint32 };
+};
 
 /**
  * Optional parameters passed to the LoadPackageAsync function.
@@ -953,7 +984,8 @@ COREUOBJECT_API void IncrementalPurgeGarbage( bool bUseTimeLimit, double TimeLim
 enum class EUniqueObjectNameOptions
 {
 	None = 0,
-	GloballyUnique = 1 << 1, // Whether to make the object name unique globally (across all objects that currently exist)
+	GloballyUnique		= 1 << 1,	// Whether to make the object name unique globally (across all objects that currently exist in the current session)
+	UniversallyUnique	= 1 << 2	// Whether to make the object name unique universally (across all objects that currently exist in all sessions)
 };
 ENUM_CLASS_FLAGS(EUniqueObjectNameOptions);
 
@@ -961,7 +993,7 @@ ENUM_CLASS_FLAGS(EUniqueObjectNameOptions);
  * Create a unique name by combining a base name and an arbitrary number string.
  * The object name returned is guaranteed not to exist.
  *
- * @param	Parent		the outer for the object that needs to be named
+ * @param	Outer		the outer for the object that needs to be named
  * @param	Class		the class for the object
  * @param	BaseName	optional base name to use when generating the unique object name; if not specified, the class's name is used
  * @param	Options		Additional options. See EUniqueObjectNameOptions.
@@ -970,6 +1002,39 @@ ENUM_CLASS_FLAGS(EUniqueObjectNameOptions);
  *			type that have been created since the last time the class was garbage collected.
  */
 COREUOBJECT_API FName MakeUniqueObjectName( UObject* Outer, const UClass* Class, FName BaseName = NAME_None, EUniqueObjectNameOptions Options = EUniqueObjectNameOptions::None);
+
+/**
+ * Generator class that can be used as a session to generate universally unique object names.
+ */
+struct FUniversallyUniqueObjectNameGenerator
+{
+	COREUOBJECT_API FUniversallyUniqueObjectNameGenerator(const FGuid& Seed);
+	COREUOBJECT_API uint32 GetNewValue() const;
+
+	TCHAR SessionIdBase36[14];
+	mutable std::atomic<uint32> Seed;
+};
+
+/**
+ * Create a universally unique name by combining a base name, a GUID and a timestamp.
+ * The object name returned is guaranteed not to locally and globally exist.
+ *
+ * @param	Outer		the outer for the object that needs to be named
+ * @param	BaseName	optional base name to use when generating the globally unique object name.
+ * @param	Generator	optional generator session that can be passed to not use instead of the global one.
+ * 
+ * @return	name is the form BaseName_##, where ## a universally unique identifier making sure that name is universally unique.
+ */
+COREUOBJECT_API FName MakeUniversallyUniqueObjectName(UObject* Outer, FName InBaseName = NAME_None, FUniversallyUniqueObjectNameGenerator const* Generator = nullptr);
+
+/**
+ * Checks if the given FName is marked as a Universally Unique Object Name.
+ * Note: This is an early out check. This function may return true for FNames that are not Universally Unique Object Names.
+ *
+ * @param	Name	The name to check.
+ * @return	True if the FName is marked as a Universally Unique Object Name, otherwise false.
+  */
+COREUOBJECT_API bool HasUniversallyUniqueObjectNameIdentifier(FName Name);
 
 /**
  * Given a display label string, generates an FName slug that is a valid FName for that label.
@@ -988,7 +1053,7 @@ COREUOBJECT_API FName MakeObjectNameFromDisplayLabel(const FString& DisplayLabel
 /**
  * Returns whether an object is referenced, not counting references from itself
  *
- * @param	Obj			Object to check
+ * @param	Res			Object to check
  * @param	KeepFlags	Objects with these flags will be considered as being referenced
  * @param	InternalKeepFlags	Objects with these internal flags will be considered as being referenced
  * @param	bCheckSubObjects	Treat subobjects as if they are the same as passed in object
@@ -1167,9 +1232,11 @@ bool StaticAllocateObjectErrorTests( const UClass* Class, UObject* InOuter, FNam
  * @param bCanReuseSubobjects	if set to true, SAO will not attempt to destroy a subobject if it already exists in memory.
  * @param bOutReusedSubobject	flag indicating if the object is a subobject that has already been created (in which case further initialization is not necessary).
  * @param ExternalPackage	External Package assigned to the allocated object, if any	
+ * @param RemoteId		Globally unique id for this object
+ * @param GCGuard		Special synchronization object that prevents GC from running when reconstructing an object on top of existing one
  * @return	a pointer to a fully initialized object of the specified class.
  */
-COREUOBJECT_API UObject* StaticAllocateObject(const UClass* Class, UObject* InOuter, FName Name, EObjectFlags SetFlags, EInternalObjectFlags InternalSetFlags = EInternalObjectFlags::None, bool bCanReuseSubobjects = false, bool* bOutReusedSubobject = nullptr, UPackage* ExternalPackage = nullptr);
+COREUOBJECT_API UObject* StaticAllocateObject(const UClass* Class, UObject* InOuter, FName Name, EObjectFlags SetFlags, EInternalObjectFlags InternalSetFlags = EInternalObjectFlags::None, bool bCanReuseSubobjects = false, bool* bOutReusedSubobject = nullptr, UPackage* ExternalPackage = nullptr, int32 SerialNumber = 0, FRemoteObjectId RemoteId = FRemoteObjectId(), class FGCReconstructionGuard* GCGuard = nullptr);
 
 /** FObjectInitializer options */
 enum class EObjectInitializerOptions
@@ -1177,6 +1244,7 @@ enum class EObjectInitializerOptions
 	None							= 0,
 	CopyTransientsFromClassDefaults = 1 << 0, // copy transient from the class defaults instead of the pass in archetype ptr
 	InitializeProperties			= 1 << 1, // initialize property values with the archetype values
+	SkipPostConstructInit     = 1 << 2
 };
 ENUM_CLASS_FLAGS(EObjectInitializerOptions)
 
@@ -1212,7 +1280,7 @@ public:
 	}
 
 	/** Special constructor for static construct object internal that passes along the params block directly */
-	COREUOBJECT_API FObjectInitializer(UObject* InObj, const FStaticConstructObjectParameters& StaticConstructParams);
+	COREUOBJECT_API FObjectInitializer(UObject* InObj, const FStaticConstructObjectParameters& StaticConstructParams, UE::RemoteObject::Serialization::FRemoteObjectConstructionOverrides* RemoteObjectOverides = nullptr);
 
 private:
 	/** Helper for the common behaviors in the constructors */
@@ -1605,6 +1673,7 @@ private:
 	bool bCopyTransientsFromClassDefaults;
 	/**  If true, initialize the properties **/
 	bool bShouldInitializePropsFromArchetype;
+	bool bShouldSkipPostConstructInit{false};
 	/**  Only true until ObjectInitializer has not reached the base UObject class */
 	bool bSubobjectClassInitializationAllowed = true;
 #if USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
@@ -1639,6 +1708,17 @@ private:
 	/** List of FGCObjects created during UObject construction */
 	TArray<FGCObject*> CreatedGCObjects;
 #endif // WITH_EDITORONLY_DATA
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	/** Existing remote id for the object */
+	UE::RemoteObject::Serialization::FRemoteObjectConstructionOverrides* RemoteSubObjectOverrides = nullptr;
+
+public:
+	UE::RemoteObject::Serialization::FRemoteObjectConstructionOverrides* GetRemoteSubObjectOverrides() const
+	{
+		return RemoteSubObjectOverrides;
+	}
+#endif // UE_WITH_REMOTE_OBJECT_HANDLE
 };
 
 /**
@@ -1682,6 +1762,16 @@ struct FStaticConstructObjectParameters
 
 	/** Callback for custom code to initialize properties before PostInitProperties runs */
 	TFunction<void()> PropertyInitCallback;
+
+	/** Existing serial number for the object */
+	int32 SerialNumber = 0;
+
+#if UE_WITH_REMOTE_OBJECT_HANDLE
+	/** Existing remote id for the object */
+	FRemoteObjectId RemoteId;
+
+	UE::RemoteObject::Serialization::FRemoteObjectConstructionOverrides* RemoteSubObjectOverrides = nullptr;
+#endif // UE_WITH_REMOTE_OBJECT_HANDLE
 
 private:
 	FObjectInitializer::FOverrides* SubobjectOverrides = nullptr;
@@ -1761,13 +1851,14 @@ COREUOBJECT_API void CheckIsClassChildOf_Internal(const UClass* Parent, const UC
  * @param	Template	the object to use for initializing the new object.  If not specified, the class's default object will be used
  * @param	bCopyTransientsFromClassDefaults	if true, copy transient from the class defaults instead of the pass in archetype ptr (often these are the same)
  * @param	InInstanceGraph						contains the mappings of instanced objects and components to their templates
- * @param	ExternalPackage						Assign an external Package to the created object if non-null
+ * @param	InExternalPackage					Assign an external Package to the created object if non-null
+ * @param 	RemoteId	Globally unique id for this object
  *
  * @return	a pointer of type T to a new object of the specified class
  */
 template< class T >
 FUNCTION_NON_NULL_RETURN_START
-	T* NewObject(UObject* Outer, const UClass* Class, FName Name = NAME_None, EObjectFlags Flags = RF_NoFlags, UObject* Template = nullptr, bool bCopyTransientsFromClassDefaults = false, FObjectInstancingGraph* InInstanceGraph = nullptr, UPackage* ExternalPackage = nullptr)
+	T* NewObject(UObject* Outer, const UClass* Class, FName Name = NAME_None, EObjectFlags Flags = RF_NoFlags, UObject* Template = nullptr, bool bCopyTransientsFromClassDefaults = false, FObjectInstancingGraph* InInstanceGraph = nullptr, UPackage* InExternalPackage = nullptr)
 FUNCTION_NON_NULL_RETURN_END
 {
 	if (Name == NAME_None)
@@ -1787,7 +1878,7 @@ FUNCTION_NON_NULL_RETURN_END
 	Params.Template = Template;
 	Params.bCopyTransientsFromClassDefaults = bCopyTransientsFromClassDefaults;
 	Params.InstanceGraph = InInstanceGraph;
-	Params.ExternalPackage = ExternalPackage;
+	Params.ExternalPackage = InExternalPackage;
 
 	T* Result = static_cast<T*>(StaticConstructObject_Internal(Params));
 	return Result;
@@ -1810,7 +1901,7 @@ FUNCTION_NON_NULL_RETURN_END
 
 template< class T >
 FUNCTION_NON_NULL_RETURN_START
-	T* NewObject(UObject* Outer, FName Name, EObjectFlags Flags = RF_NoFlags, UObject* Template = nullptr, bool bCopyTransientsFromClassDefaults = false, FObjectInstancingGraph* InInstanceGraph = nullptr)
+	T* NewObject(UObject* Outer, FName Name, EObjectFlags Flags = RF_NoFlags, UObject* Template = nullptr, bool bCopyTransientsFromClassDefaults = false, FObjectInstancingGraph* InInstanceGraph = nullptr, UPackage* InExternalPackage = nullptr)
 FUNCTION_NON_NULL_RETURN_END
 {
 	if (Name == NAME_None)
@@ -1825,6 +1916,7 @@ FUNCTION_NON_NULL_RETURN_END
 	Params.Template = Template;
 	Params.bCopyTransientsFromClassDefaults = bCopyTransientsFromClassDefaults;
 	Params.InstanceGraph = InInstanceGraph;
+	Params.ExternalPackage = InExternalPackage;
 
 	T* Result = static_cast<T*>(StaticConstructObject_Internal(Params));
 	return Result;
@@ -2539,7 +2631,7 @@ public:
 	template<class UObjectType>
 	void AddReferencedObject(TObjectPtr<UObjectType>& Object, const UObject* ReferencingObject = nullptr, const FProperty* ReferencingProperty = nullptr)
 	{
-		if (Object.IsResolved())
+		if (IsObjectHandleResolved_ForGC(*reinterpret_cast<FObjectHandle*>(&Object)))
 		{
 			HandleObjectReference(*reinterpret_cast<UObject**>(&Object), ReferencingObject, ReferencingProperty);
 		}
@@ -3109,6 +3201,16 @@ struct FCoreUObjectDelegates
 		}
 	}
 
+	/** Called when an object is renamed this gets called in both the editor and standalone game editor builds, for every object renamed */
+	DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnObjectRenamed, UObject*, UObject*, FName);
+	static COREUOBJECT_API FOnObjectRenamed OnObjectRenamed;
+
+	/** Broadcast OnObjectRenamed event */
+	static void BroadcastOnObjectRenamed(UObject* Object, UObject* OldOuter, FName OldName)
+	{
+		OnObjectRenamed.Broadcast(Object, OldOuter, OldName);
+	}
+
 	/** Callback for an object being transacted */
 	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnObjectTransacted, UObject*, const class FTransactionObjectEvent&);
 	static COREUOBJECT_API FOnObjectTransacted OnObjectTransacted;
@@ -3129,6 +3231,12 @@ struct FCoreUObjectDelegates
 	 */
 	DECLARE_MULTICAST_DELEGATE_OneParam(FOnObjectsReinstanced, const FReplacementObjectMap&);
 	static COREUOBJECT_API FOnObjectsReinstanced OnObjectsReinstanced;
+
+	/**
+	 * Called when verse found instances of object that their classes is now dead (renamed or deleted)
+	 */
+	DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnVerseDeadReferences, const TSet<UClass*>& /*DeadClasses*/, const TSet<UObject*>& /*ActiveInstances*/, const TSet<UObject*>& /*TemplateInstances*/);
+	static COREUOBJECT_API FOnVerseDeadReferences OnVerseDeadObjectReferences;
 
 	/**
 	 * Called after the Blueprint compiler has finished generating the Class Default Object (CDO) for a class. This can only happen in the editor.
@@ -3310,9 +3418,10 @@ public:
 	inline explicit FAssetLog(const FPackagePath& InPath UE_LIFETIMEBOUND) : PackagePath(&InPath) {}
 	inline explicit FAssetLog(const UObject* InObject UE_LIFETIMEBOUND) : Object(InObject) {}
 
-	COREUOBJECT_API friend void SerializeForLog(FCbWriter& Writer, const FAssetLog& AssetLog);
+	friend void SerializeForLog(FCbWriter& Writer, const FAssetLog& AssetLog) { AssetLog.SerializeForLog(Writer); }
 
 private:
+	COREUOBJECT_API void SerializeForLog(FCbWriter& Writer) const;
 	const TCHAR* Path = nullptr;
 	const FPackagePath* PackagePath = nullptr;
 	const UObject* Object = nullptr;
@@ -3468,9 +3577,11 @@ namespace UECodeGen_Private
 		FieldPath         = 0x1F,
 		LargeWorldCoordinatesReal = 0x20,
 		Optional          = 0x21,
-		VValue            = 0x22,
+		VerseValue        = 0x22,
 		Utf8Str           = 0x23,
 		AnsiStr           = 0x24,
+		VerseString       = 0x25,
+		VerseCell         = 0x26,
 
 		// Property-specific flags
 		NativeBool        = 0x40,
@@ -3850,14 +3961,13 @@ namespace UECodeGen_Private
 	typedef FGenericPropertyParams FVerseValuePropertyParams;
 	typedef FGenericPropertyParams FUtf8StrPropertyParams;
 	typedef FGenericPropertyParams FAnsiStrPropertyParams;
+	typedef FGenericPropertyParams FVerseStringPropertyParams;
 
-	struct FFunctionParams
+	struct FFunctionBaseParams
 	{
 		UObject*                          (*OuterFunc)();
 		UFunction*                        (*SuperFunc)();
 		const char*                         NameUTF8;
-		const char*                         OwningClassName;
-		const char*                         DelegateName;
 		const FPropertyParamsBase* const*   PropertyArray;
 		uint16                              NumProperties;
 		uint16                              StructureSize;
@@ -3869,6 +3979,25 @@ namespace UECodeGen_Private
 		uint16                              NumMetaData;
 		const FMetaDataPairParam*           MetaDataArray;
 #endif
+	};
+
+	struct FFunctionParams : FFunctionBaseParams
+	{
+	};
+
+	struct FDelegateFunctionParams : FFunctionBaseParams
+	{
+	};
+
+	struct FSparseDelegateFunctionParams : FFunctionBaseParams
+	{
+		const char*                         OwningClassName;
+		const char*							DelegateName;
+	};
+
+	struct FVerseFunctionParams : FFunctionBaseParams
+	{
+		const char*							AlternateName;
 	};
 
 	struct FEnumParams
@@ -3888,6 +4017,11 @@ namespace UECodeGen_Private
 #endif
 	};
 
+	struct FVerseEnumParams : FEnumParams
+	{
+		const char*					QaulifiedName;
+	};
+
 	struct FStructParams
 	{
 		UObject*                          (*OuterFunc)();
@@ -3904,6 +4038,11 @@ namespace UECodeGen_Private
 		uint16                              NumMetaData;
 		const FMetaDataPairParam*           MetaDataArray;
 #endif
+	};
+
+	struct FVerseStructParams : FStructParams
+	{
+		const char*							QaulifiedName;
 	};
 
 	struct FPackageParams
@@ -3925,6 +4064,7 @@ namespace UECodeGen_Private
 		UClass* (*ClassFunc)();
 		int32     Offset;
 		bool      bImplementedByK2;
+		bool      bDirectInterface = false; // Used by verse
 	};
 
 	struct FClassParams
@@ -3947,9 +4087,14 @@ namespace UECodeGen_Private
 #endif
 	};
 
-	UE_DEPRECATED(5.0, "ConstructUFunction deprecated.  Please use the version of ConstructUFunction which retains the singleton pointer.")
-	COREUOBJECT_API void ConstructUFunction(UFunction*& OutFunction, const FFunctionParams& Params);
+	struct FVerseClassParams : FClassParams
+	{
+		const char*									MangledPackageVersePath;
+	};
+
 	COREUOBJECT_API void ConstructUFunction(UFunction** SingletonPtr, const FFunctionParams& Params);
+	COREUOBJECT_API void ConstructUDelegateFunction(UFunction** SingletonPtr, const FDelegateFunctionParams& Params);
+	COREUOBJECT_API void ConstructUSparseDelegateFunction(UFunction** SingletonPtr, const FSparseDelegateFunctionParams& Params);
 	COREUOBJECT_API void ConstructUEnum(UEnum*& OutEnum, const FEnumParams& Params);
 	COREUOBJECT_API void ConstructUScriptStruct(UScriptStruct*& OutStruct, const FStructParams& Params);
 	COREUOBJECT_API void ConstructUPackage(UPackage*& OutPackage, const FPackageParams& Params);
@@ -3998,7 +4143,3 @@ enum class EDataValidationResult : uint8
  * @return	Returns the combined data validation result
  */
 COREUOBJECT_API EDataValidationResult CombineDataValidationResults(EDataValidationResult Result1, EDataValidationResult Result2);
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

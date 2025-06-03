@@ -21,6 +21,7 @@ import com.google.android.gms.tasks.OnCompleteListener;
 import com.google.android.gms.tasks.Task;
 import com.google.android.gms.tasks.Tasks;
 import com.google.firebase.FirebaseApp;
+import com.google.firebase.FirebaseOptions;
 import com.google.firebase.messaging.FirebaseMessaging;
 import com.google.firebase.messaging.FirebaseMessagingService;
 import com.google.firebase.messaging.RemoteMessage;
@@ -32,6 +33,10 @@ import org.json.JSONObject;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
+import java.io.InputStreamReader;
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.util.stream.Collectors;
 
 import static com.epicgames.unreal.GameActivity.Get;
 import static com.epicgames.unreal.GameActivity.LocalNotificationGetID;
@@ -63,6 +68,8 @@ public class EpicFirebaseMessagingService extends FirebaseMessagingService {
 	public static final String KEY_NOTIFICATION_BODY = "ue4_fb.body";
 	private static final String KEY_MESSAGE_ID = "ue4_fb.messageId";
 	private static final String KEY_NOTIFICATION_TYPE = "ue4_fb.type";
+
+	public static native void OnFirebaseTokenChange(String PreviousToken, String NewToken);
 
 	@Override
 	public void onMessageReceived(@NonNull RemoteMessage remoteMessage) {
@@ -260,6 +267,7 @@ public class EpicFirebaseMessagingService extends FirebaseMessagingService {
 	// Formally in EpicFirebaseInstanceIDService.java
 	private static final String PREFS_FILE_FIREBASE = "com.epicgames.firebase";
 	private static final String KEY_FIREBASE_TOKEN = "firebasetoken";
+	private static final String KEY_FIREBASE_PROJECT_ID = "firebaseProjectID";
 	private static final String KEY_IS_UPDATED_TOKEN = "isUpdatedToken";
 	private static final String KEY_IS_REGISTERED = "isRegistered";
 
@@ -270,12 +278,14 @@ public class EpicFirebaseMessagingService extends FirebaseMessagingService {
 			Log.error("Firebase token is empty or null");
 		} else {
 			saveFirebaseToken(this, firebaseToken);
+			setLastFirebaseProjectID(this, FirebaseApp.getInstance().getOptions().getGcmSenderId());
 		}
 	}
 
 	private static void saveFirebaseToken(@NonNull Context context, @NonNull String firebaseToken) {
 		Log.debug("Saving Firebase token");
 		String storedToken = getFirebaseTokenFromCache(context);
+		OnFirebaseTokenChange(storedToken == null ? "" : storedToken, firebaseToken);
 		boolean isUpdatedToken = !TextUtils.isEmpty(storedToken);
 		SharedPreferences sharedPreferences = context.getSharedPreferences(PREFS_FILE_FIREBASE, Context.MODE_PRIVATE);
 		SharedPreferences.Editor editor = sharedPreferences.edit();
@@ -319,25 +329,60 @@ public class EpicFirebaseMessagingService extends FirebaseMessagingService {
 		SharedPreferences sharedPreferences = context.getSharedPreferences(PREFS_FILE_FIREBASE, Context.MODE_PRIVATE);
 		return sharedPreferences.getString(KEY_FIREBASE_TOKEN, null);
 	}
-	
+
+	private static String getLastFirebaseProjectID(@NonNull Context context)
+	{
+		SharedPreferences sharedPreferences = context.getSharedPreferences(PREFS_FILE_FIREBASE, Context.MODE_PRIVATE);
+		return sharedPreferences.getString(KEY_FIREBASE_PROJECT_ID, null);
+	}
+
+	private static void setLastFirebaseProjectID(@NonNull Context context, String projectID)
+	{
+		SharedPreferences sharedPreferences = context.getSharedPreferences(PREFS_FILE_FIREBASE, Context.MODE_PRIVATE);
+		SharedPreferences.Editor editor = sharedPreferences.edit();
+		editor.putString(KEY_FIREBASE_PROJECT_ID, projectID);
+		editor.apply();
+	}
+
+	private static Task<String> queryFirebaseToken(@NonNull Context context, String projectID)
+	{
+		Task<String> tokenTask = FirebaseMessaging.getInstance().getToken();
+		tokenTask.addOnCompleteListener(new OnCompleteListener<String>() {
+			@Override
+			public void onComplete(@NonNull Task<String> task) {
+				if (task.isSuccessful()) {
+					String token = task.getResult();
+					if(!TextUtils.isEmpty(token)) {
+						Log.debug("Firebase token retrieved from Firebase");
+						saveFirebaseToken(context, token);
+						setLastFirebaseProjectID(context, projectID);
+					}
+				}
+			}
+		});
+		return tokenTask;
+	}
+
 	@Nullable
 	public static String getFirebaseToken(@NonNull Context context) {
 		EnsureFirebaseIsInitialized(context);
-		String token = getFirebaseTokenFromCache(context);
+
+		String projectID = FirebaseApp.getInstance().getOptions().getGcmSenderId();
+		String lastProjectID = getLastFirebaseProjectID(context);
+		String token;
+		if (lastProjectID == null || !projectID.contentEquals(lastProjectID))
+		{
+			Log.debug("Firebase project changed, querying new token");
+			token = null;
+			saveFirebaseToken(context, "");
+		}
+		else
+		{
+			token = getFirebaseTokenFromCache(context);
+		}
+
 		if(TextUtils.isEmpty(token)) {
-			Task<String> tokenTask = FirebaseMessaging.getInstance().getToken();
-			tokenTask.addOnCompleteListener(new OnCompleteListener<String>() {
-				@Override
-				public void onComplete(@NonNull Task<String> task) {
-					if (task.isSuccessful()) {
-						String token = task.getResult();
-						if(!TextUtils.isEmpty(token)) {
-							Log.debug("Firebase token retrieved from Firebase");
-							saveFirebaseToken(context, token);
-						}
-					}
-				}
-			});
+			Task<String> tokenTask = queryFirebaseToken(context, projectID);
 			// wait on task
 			try {
 				Tasks.await(tokenTask);
@@ -347,10 +392,15 @@ public class EpicFirebaseMessagingService extends FirebaseMessagingService {
 				Log.error("Failed to retrieve Firebase token", e);
 			}
 		} else {
+			OnFirebaseTokenChange("", token);
 			Log.debug("Firebase token retrieved from cache");
+
+			// Schedule token query anyway in case cached token is stale, do it after OnFirebaseTokenChange to make sure we notify with cached token first
+			queryFirebaseToken(context, projectID);
 		}
 
-		if (!Get().nativeIsShippingBuild()) {
+		if (!GameActivity.IS_SHIPPING_CONFIG)
+		{
 			Log.debug("Firebase token is " + token);
 		}
 
@@ -365,9 +415,78 @@ public class EpicFirebaseMessagingService extends FirebaseMessagingService {
 		}
 	}
 
-	public static void EnsureFirebaseIsInitialized(@NonNull Context context)
-	{
+	public static void EnsureFirebaseIsInitialized(@NonNull Context context) {
 		if (FirebaseApp.getApps(context).isEmpty()) {
+			FirebaseApp.initializeApp(context);
+		}
+	}
+
+	public static void deleteFirebaseToken(@NonNull Context context) {
+		saveFirebaseToken(context, "");
+		FirebaseMessaging.getInstance().deleteToken();
+	}
+
+	public static void initializeFirebaseWithCustomFile(@NonNull Context context, String fileName) {
+		if (!FirebaseApp.getApps(context).isEmpty())
+		{
+			Log.error("Failed to initialize Firebase with custom file. Firebase is already initialized!");
+			return;
+		}
+
+		try
+		{
+			InputStream inputStream = context.getAssets().open(fileName);
+			String result = new BufferedReader(new InputStreamReader(inputStream)).lines().collect(Collectors.joining("\n"));
+
+			/*
+				Expected JSON format :
+				{
+				  "project_info": {
+					"project_number": "X",
+					"firebase_url": "X",
+					"project_id": "X",
+					"storage_bucket": "X"
+				  },
+				  "client": [
+					{
+					  "client_info": {
+						"mobilesdk_app_id": "X"
+					  },
+					  "api_key": [
+						{
+						  "current_key": "X"
+						}
+					  ]
+					}
+				  ]
+				}
+			*/
+
+			JSONObject root = new JSONObject(result);
+			JSONObject projectInfo = root.getJSONObject("project_info");
+			JSONObject client = root.getJSONArray("client").getJSONObject(0);
+
+			String projectNumber = projectInfo.getString("project_number");
+			String firebaseUrl = projectInfo.getString("firebase_url");
+			String projectId = projectInfo.getString("project_id");
+			String storageBucket = projectInfo.getString("storage_bucket");
+			String apiKey = client.getJSONArray("api_key").getJSONObject(0).getString("current_key");
+			String appID = client.getJSONObject("client_info").getString("mobilesdk_app_id");
+
+			FirebaseOptions.Builder optionsBuilder = new FirebaseOptions.Builder();
+			optionsBuilder.setApiKey(apiKey);
+			optionsBuilder.setApplicationId(appID);
+			optionsBuilder.setDatabaseUrl(firebaseUrl);
+			optionsBuilder.setGcmSenderId(projectNumber);
+			optionsBuilder.setProjectId(projectId);
+			optionsBuilder.setStorageBucket(storageBucket);
+			FirebaseOptions options = optionsBuilder.build();
+
+			FirebaseApp.initializeApp(context, options);
+		}
+		catch(Exception e)
+		{
+			Log.error("Failed to initialize Firebase with custom file, using default initialization, exception : ", e);
 			FirebaseApp.initializeApp(context);
 		}
 	}

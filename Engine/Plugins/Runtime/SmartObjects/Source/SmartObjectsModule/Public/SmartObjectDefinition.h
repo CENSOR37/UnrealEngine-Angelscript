@@ -10,15 +10,22 @@
 #include "SmartObjectTypes.h"
 #include "StructUtils/PropertyBag.h"
 #include "PropertyBindingPath.h"
+#include "PropertyBindingBindingCollection.h"
+#include "PropertyBindingBindingCollectionOwner.h"
+#include "SmartObjectBindingCollection.h"
 #include "SmartObjectDefinition.generated.h"
 
-struct FSmartObjectSlotIndex;
+#define UE_API SMARTOBJECTSMODULE_API
+
 class UGameplayBehaviorConfig;
 class USmartObjectSlotValidationFilter;
 class USmartObjectDefinition;
 enum class ESmartObjectTagFilteringPolicy: uint8;
 enum class ESmartObjectTagMergingPolicy: uint8;
-
+namespace EMessageSeverity
+{
+	enum Type : int;
+}
 
 namespace UE::SmartObject::Delegates
 {
@@ -55,15 +62,15 @@ enum class ESmartObjectSlotShape : uint8
  * Abstract class that can be extended to bind a new type of behavior framework
  * to the smart objects by defining the required definition.
  */
-UCLASS(Abstract, NotBlueprintable, EditInlineNew, CollapseCategories, HideDropdown)
-class SMARTOBJECTSMODULE_API USmartObjectBehaviorDefinition : public UObject
+UCLASS(MinimalAPI, Abstract, NotBlueprintable, EditInlineNew, CollapseCategories, HideDropdown)
+class USmartObjectBehaviorDefinition : public UObject
 {
 	GENERATED_BODY()
 };
 
 /** Helper struct for definition data, which allows to identify items based on GUID in editor (even empty ones). */
 USTRUCT()
-struct SMARTOBJECTSMODULE_API FSmartObjectDefinitionDataProxy
+struct FSmartObjectDefinitionDataProxy
 {
 	GENERATED_BODY()
 
@@ -95,7 +102,7 @@ using FSmartObjectSlotDefinitionDataProxy UE_DEPRECATED(5.4, "Deprecated struct.
  * Persistent and sharable definition of a smart object slot.
  */
 USTRUCT(BlueprintType)
-struct SMARTOBJECTSMODULE_API FSmartObjectSlotDefinition
+struct FSmartObjectSlotDefinition
 {
 	GENERATED_BODY()
 
@@ -224,158 +231,38 @@ struct SMARTOBJECTSMODULE_API FSmartObjectSlotDefinition
 /**
  * Data used for previewing in the Smart Object editor. 
  */
-USTRUCT()
-struct SMARTOBJECTSMODULE_API FSmartObjectDefinitionPreviewData
+USTRUCT(BlueprintType)
+struct FSmartObjectDefinitionPreviewData
 {
 	GENERATED_BODY()
 	
 	/** Actor class used as the object for previewing the definition in the asset editor. */
-	UPROPERTY(EditDefaultsOnly, Category = "Object Preview")
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Object Preview")
 	TSoftClassPtr<AActor> ObjectActorClass;
 
 	/** Path of the static mesh used as the object for previewing the definition in the asset editor. */
-	UPROPERTY(EditDefaultsOnly, Category = "Object Preview", meta = (AllowedClasses = "/Script/Engine.StaticMesh"))
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Object Preview", meta = (AllowedClasses = "/Script/Engine.StaticMesh"))
 	FSoftObjectPath ObjectMeshPath;
 
 	/** Actor class used for previewing the smart object user actor in the asset editor. */
-	UPROPERTY(EditDefaultsOnly, Category = "User Preview")
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "User Preview")
 	TSoftClassPtr<AActor> UserActorClass;
 
 	/** Validation filter used for previewing the smart object user in the asset editor. */
-	UPROPERTY(EditDefaultsOnly, Category = "User Preview")
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "User Preview")
 	TSoftClassPtr<USmartObjectSlotValidationFilter> UserValidationFilterClass;
-};
-
-/** Used internally by USmartObjectDefinition to point to a specific piece of data. */
-USTRUCT()
-struct SMARTOBJECTSMODULE_API FSmartObjectDefinitionDataHandle
-{
-	GENERATED_BODY()
-
-	static const FSmartObjectDefinitionDataHandle Invalid;
-	static const FSmartObjectDefinitionDataHandle Root;
-	static const FSmartObjectDefinitionDataHandle Parameters;
-
-	FSmartObjectDefinitionDataHandle() = default;
-	
-	explicit FSmartObjectDefinitionDataHandle(const int32 InSlotIndex, const int32 InDataIndex = INDEX_NONE)
-	{
-		check(InSlotIndex < InvalidIndex || InSlotIndex == INDEX_NONE);
-		check(InDataIndex < InvalidIndex || InDataIndex == INDEX_NONE);
-		SlotIndex = InSlotIndex == INDEX_NONE ? InvalidIndex : (uint16)InSlotIndex;
-		DataIndex = InDataIndex == INDEX_NONE ? InvalidIndex : (uint16)InDataIndex;
-	}
-
-	FSmartObjectDefinitionDataHandle& operator=(const FSmartObjectDefinitionDataHandle& Other)
-	{
-		SlotIndex = Other.SlotIndex;
-		DataIndex = Other.DataIndex;
-		return *this;
-	}
-
-	bool operator==(const FSmartObjectDefinitionDataHandle& Other) const
-	{
-		return SlotIndex == Other.SlotIndex && DataIndex == Other.DataIndex;
-	}
-
-	bool operator!=(const FSmartObjectDefinitionDataHandle& Other) const
-	{
-		return !(*this == Other);
-	}
-
-	bool IsSlotValid() const
-	{
-		return SlotIndex != InvalidIndex;
-	}
-
-	bool IsDataValid() const
-	{
-		return DataIndex != InvalidIndex;
-	}
-
-	bool IsRoot() const
-	{
-		return SlotIndex == RootIndex;
-	}
-
-	bool IsParameters() const
-	{
-		return SlotIndex == ParametersIndex;
-	}
-
-	int32 GetSlotIndex() const
-	{
-		return SlotIndex == InvalidIndex ? INDEX_NONE : SlotIndex;
-	}
-
-	int32 GetDataIndex() const
-	{
-		return DataIndex == InvalidIndex ? INDEX_NONE : DataIndex;
-	}
-	
-protected:
-
-	static constexpr uint16 InvalidIndex = MAX_uint16;
-	static constexpr uint16 RootIndex = MAX_uint16 - 1;
-	static constexpr uint16 ParametersIndex = MAX_uint16 - 2;
-	
-	UPROPERTY()
-	uint16 SlotIndex = InvalidIndex;
-	
-	UPROPERTY()
-	uint16 DataIndex = InvalidIndex;
-};
-
-/** Used internally by USmartObjectDefinition to store a property binding. */
-USTRUCT()
-struct SMARTOBJECTSMODULE_API FSmartObjectDefinitionPropertyBinding
-{
-	GENERATED_BODY()
-
-	FSmartObjectDefinitionPropertyBinding() = default;
-
-	FSmartObjectDefinitionPropertyBinding(const FPropertyBindingPath& InSourcePath, const FPropertyBindingPath& InTargetPath)
-		: SourcePath(InSourcePath)
-		, TargetPath(InTargetPath)
-	{
-	}
-
-	const FPropertyBindingPath& GetSourcePath() const
-	{
-		return SourcePath;
-	}
-
-	const FPropertyBindingPath& GetTargetPath() const
-	{
-		return TargetPath;
-	}
-
-protected:
-	UPROPERTY()
-	FPropertyBindingPath SourcePath;
-
-	UPROPERTY()
-	FPropertyBindingPath TargetPath;
-
-	UPROPERTY()
-	FSmartObjectDefinitionDataHandle SourceDataHandle;
-
-	UPROPERTY()
-	FSmartObjectDefinitionDataHandle TargetDataHandle;
-
-	friend USmartObjectDefinition;
 };
 
 /**
  * SmartObject definition asset. Contains sharable information that can be used by multiple SmartObject instances at runtime.
  */
-UCLASS(BlueprintType, Blueprintable, CollapseCategories)
-class SMARTOBJECTSMODULE_API USmartObjectDefinition : public UDataAsset
+UCLASS(MinimalAPI, BlueprintType, Blueprintable, CollapseCategories)
+class USmartObjectDefinition : public UDataAsset, public IPropertyBindingBindingCollectionOwner
 {
 	GENERATED_BODY()
 
 public:
-	explicit USmartObjectDefinition(const FObjectInitializer& ObjectInitializer);
+	UE_API explicit USmartObjectDefinition(const FObjectInitializer& ObjectInitializer);
 
 	/**
 	 * Retrieves a specific type of behavior definition for a given slot.
@@ -386,7 +273,7 @@ public:
 	 * @param DefinitionClass	Type of the requested behavior definition
 	 * @return The behavior definition found or null if none are available for the requested type.
 	 */
-	const USmartObjectBehaviorDefinition* GetBehaviorDefinition(const int32 SlotIndex, const TSubclassOf<USmartObjectBehaviorDefinition>& DefinitionClass) const;
+	UE_API const USmartObjectBehaviorDefinition* GetBehaviorDefinition(const int32 SlotIndex, const TSubclassOf<USmartObjectBehaviorDefinition>& DefinitionClass) const;
 
 	/** @return Preconditions that must pass for the object to be found/used. */
 	const FWorldConditionQueryDefinition& GetPreconditions() const { return Preconditions; }
@@ -416,10 +303,10 @@ public:
 	TArrayView<FSmartObjectSlotDefinition> GetMutableSlots() { return Slots; }
 
 	/** @return validation filter class for preview. */
-	TSubclassOf<USmartObjectSlotValidationFilter> GetPreviewValidationFilterClass() const;
+	UE_API TSubclassOf<USmartObjectSlotValidationFilter> GetPreviewValidationFilterClass() const;
 
 	/** @return Index of the slot that has the specified ID, or INDEX_NONE if not found. */
-	int32 FindSlotByID(const FGuid ID) const;
+	UE_API int32 FindSlotByID(const FGuid ID) const;
 
 	/**
 	 * Returns slot and definition data indices the ID represents.
@@ -427,14 +314,16 @@ public:
 	 * @param OutSlotIndex Index of the slot the ID points to
 	 * @param OutDefinitionDataIndex Index of the definition data the ID points to, or INDEX_NONE, if ID points directly to a slot.
 	 * @return true if ID matches data in the definition. */
-	bool FindSlotAndDefinitionDataIndexByID(const FGuid ID, int32& OutSlotIndex, int32& OutDefinitionDataIndex) const;
+	UE_API bool FindSlotAndDefinitionDataIndexByID(const FGuid ID, int32& OutSlotIndex, int32& OutDefinitionDataIndex) const;
 
-	virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
+	UE_API virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
 #endif // WITH_EDITOR
+
+	UE_API virtual void PostDuplicate(EDuplicateMode::Type DuplicateMode) override;
 
 	/** Return bounds encapsulating all slots */
 	UFUNCTION(BlueprintCallable, Category="SmartObject")
-	FBox GetBounds() const;
+	UE_API FBox GetBounds() const;
 
 	/** Adds and returns a reference to a defaulted slot (used for testing purposes) */
 	FSmartObjectSlotDefinition& DebugAddSlot() { return Slots.AddDefaulted_GetRef(); }
@@ -447,7 +336,7 @@ public:
 	 * @note Method will ensure on invalid slot index.
 	 */
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category="SmartObject")
-	FTransform GetSlotWorldTransform(const int32 SlotIndex, const FTransform& OwnerTransform) const;
+	UE_API FTransform GetSlotWorldTransform(const int32 SlotIndex, const FTransform& OwnerTransform) const;
 
 	/**
 	 * Fills the provided GameplayTagContainer with the activity tags associated to the slot according to the tag merging policy.
@@ -455,14 +344,14 @@ public:
 	 * @param OutActivityTags Tag container to fill with the activity tags associated to the slot
 	 */
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category="SmartObject", meta = (DisplayName="Get Slot Activity Tags (By Index)", ScriptName="GetSlotActivityTagsByIndex", AutoCreateRefTerm = "OutActivityTags"))
-	void GetSlotActivityTags(const int32 SlotIndex, FGameplayTagContainer& OutActivityTags) const;
+	UE_API void GetSlotActivityTags(const int32 SlotIndex, FGameplayTagContainer& OutActivityTags) const;
 
 	/**
 	 * Fills the provided GameplayTagContainer with the activity tags associated to the slot according to the tag merging policy.
 	 * @param SlotDefinition Definition of the slot for which the tags are requested
 	 * @param OutActivityTags Tag container to fill with the activity tags associated to the slot
 	 */
-	void GetSlotActivityTags(const FSmartObjectSlotDefinition& SlotDefinition, FGameplayTagContainer& OutActivityTags) const;
+	UE_API void GetSlotActivityTags(const FSmartObjectSlotDefinition& SlotDefinition, FGameplayTagContainer& OutActivityTags) const;
 
 	/** Returns the tag query to run on the user tags provided by a request to accept this definition */
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category="SmartObject")
@@ -500,7 +389,9 @@ public:
 	 *	@param ErrorsToReport Optional list of error messages that could be provided to report them
 	 *	@return true if the definition is valid
 	 */
-	bool Validate(TArray<FText>* ErrorsToReport = nullptr) const;
+	UE_API bool Validate(TArray<TPair<EMessageSeverity::Type, FText>>* ErrorsToReport = nullptr) const;
+	UE_DEPRECATED(5.6, "Use the version allowing to specify the verbosity.")
+	UE_API bool Validate(TArray<FText>* ErrorsToReport) const;
 
 	/** Provides a description of the definition */
 	friend FString LexToString(const USmartObjectDefinition& Definition)
@@ -548,7 +439,7 @@ public:
 	FSoftObjectPath PreviewMeshPath_DEPRECATED;
 
 	/** Actor class used for previewing the user in the asset editor. */
-	UPROPERTY()
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "SmartObject")
 	FSmartObjectDefinitionPreviewData PreviewData;
 #endif // WITH_EDITORONLY_DATA
 
@@ -609,50 +500,76 @@ public:
 	 * Returns a variation of this asset with specified parameters applied.
 	 * The variations are cached, and if a variation with same parameters is already in use, the existing asset is returned.
 	 * @return Pointer to an asset variation.
-	*/
-	USmartObjectDefinition* GetAssetVariation(const FInstancedPropertyBag& Parameters);
+	 */
+	USmartObjectDefinition* GetAssetVariation(const FInstancedPropertyBag& Parameters, UWorld* World);
 
-	static bool ArePropertiesCompatible(const FProperty* SourceProperty, const FProperty* TargetProperty);
+	UE_DEPRECATED(5.6, "Use the overload taking a UWorld as parameter.")
+	USmartObjectDefinition* GetAssetVariation(const FInstancedPropertyBag&)
+	{
+		return nullptr;
+	}
 
-#if WITH_EDITOR
-	void AddPropertyBinding(const FPropertyBindingPath& SourcePath, const FPropertyBindingPath& TargetPath);
-	void RemovePropertyBindings(const FPropertyBindingPath& TargetPath);
-	const FPropertyBindingPath* GetPropertyBindingSource(const FPropertyBindingPath& TargetPath);
-	void GetAccessibleStructs(const FGuid TargetStructID, TArray<FBindableStructDesc>& OutStructDescs);
-	bool GetDataViewByID(const FGuid StructID, FPropertyBindingDataView& OutDataView);
-	bool GetStructDescByID(const FGuid StructID, FBindableStructDesc& OutDesc);
-	FGuid GetDataRootID() const;
-	bool AddParameterAndBindingFromPropertyPath(const FPropertyBindingPath& TargetPath);
-#endif // WITH_EDITOR
+	/**
+	 * Calculates hash of the parameters.
+	 * @return hash calculated for the provided bag of parameters.
+	 */
+	static UE_API uint64 GetVariationParametersHash(const FInstancedPropertyBag& Parameters);
+
+	UE_DEPRECATED(5.6, "Use UE::PropertyBinding::GetPropertyCompatibility instead")
+	static UE_API bool ArePropertiesCompatible(const FProperty* SourceProperty, const FProperty* TargetProperty);
 
 protected:
 
-#if WITH_EDITOR
-	void UpdateSlotReferences();
-	void UpdateBindingPaths();
-	bool UpdateAndValidatePath(FPropertyBindingPath& Path);
-	FSmartObjectDefinitionDataHandle GetDataHandleByID(const FGuid StructID);
+	//~ Begin IPropertyBindingBindingCollectionOwner interface
+	UE_API virtual bool GetBindingDataView(const FPropertyBindingBinding& InBinding, EBindingSide InSide, FPropertyBindingDataView& OutDataView) override;
 
-	virtual void PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent) override;
-	virtual void PreSave(FObjectPreSaveContext SaveContext) override;
-	virtual void CollectSaveOverrides(FObjectCollectSaveOverridesContext SaveContext) override;
-	virtual EDataValidationResult IsDataValid(class FDataValidationContext& Context) const override;
+#if WITH_EDITOR
+	UE_API virtual bool GetBindingDataViewByID(const FGuid InStructID, FPropertyBindingDataView& OutDataView) const override;
+	UE_API virtual bool GetBindableStructByID(const FGuid InStructID, TInstancedStruct<FPropertyBindingBindableStructDescriptor>& OutDesc) const override;
+	UE_API virtual void GetBindableStructs(const FGuid InTargetStructID, TArray<TInstancedStruct<FPropertyBindingBindableStructDescriptor>>& OutStructDescs) const override;
+	UE_API virtual void CreateParametersForStruct(const FGuid InStructID, TArrayView<UE::PropertyBinding::FPropertyCreationDescriptor> InOutCreationDescs) override;
+	UE_API virtual void OnPropertyBindingChanged(const FPropertyBindingPath& InSourcePath, const FPropertyBindingPath& InTargetPath) override;
+	UE_API virtual FPropertyBindingBindingCollection* GetEditorPropertyBindings() override;
+	UE_API virtual const FPropertyBindingBindingCollection* GetEditorPropertyBindings() const override;
+	UE_API virtual FGuid GetFallbackStructID() const override;
+	//~ End IPropertyBindingBindingCollectionOwner interface
+
+	UE_API void UpdateSlotReferences();
+
+	/** Updates the path for all bindings from the associated value and remove invalid ones. */
+	UE_API void UpdateBindingPaths();
+
+	/**
+	 * Updates a single path and returns whether it is still valid.
+	 * @param Path The path to update and validate
+	 * @return Whether the path has been updated successfully and still valid
+	 */
+	UE_API bool UpdateAndValidatePath(FPropertyBindingPath& Path) const;
+
+	UE_API FSmartObjectDefinitionDataHandle GetDataHandleByID(const FGuid StructID);
+
+	UE_API virtual void GetPreloadDependencies(TArray<UObject*>& OutDeps) override;
+	UE_API virtual void PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent) override;
+	UE_API virtual void PreSave(FObjectPreSaveContext SaveContext) override;
+	UE_API virtual void CollectSaveOverrides(FObjectCollectSaveOverridesContext SaveContext) override;
+	UE_API virtual EDataValidationResult IsDataValid(class FDataValidationContext& Context) const override;
 #endif // WITH_EDITOR
 
-	virtual void PostInitProperties() override;
-	virtual void PostLoad() override;
+	UE_API virtual void PostInitProperties() override;
+	UE_API virtual void PostLoad() override;
 
 private:
+	friend FSmartObjectBindingCollection;
+
 	/** Finds first behavior definition of a given class in the provided list of definitions. */
 	static const USmartObjectBehaviorDefinition* GetBehaviorDefinitionByType(const TArray<USmartObjectBehaviorDefinition*>& BehaviorDefinitions, const TSubclassOf<USmartObjectBehaviorDefinition>& DefinitionClass);
 
 	void ApplyParameters();
-	bool CopyProperty(FPropertyBindingDataView SourceDataView, const FPropertyBindingPath& SourcePath, FPropertyBindingDataView TargetDataView, const FPropertyBindingPath& TargetPath);
 	bool GetDataView(const FSmartObjectDefinitionDataHandle DataHandle, FPropertyBindingDataView& OutDataView);
 
 #if WITH_EDITOR
 	void EnsureValidGuids();
-	void UpdateBindingDataHandles();
+	void UpdatePropertyBindings();
 #endif // WITH_EDITOR
 
 	/** Used internally by USmartObjectDefinition to store a variation of a definition asset. */
@@ -689,9 +606,9 @@ private:
 	FGuid RootID;
 
 	/** Property bindings. */
-	UPROPERTY()
-	TArray<FSmartObjectDefinitionPropertyBinding> PropertyBindings;
-	
+	UPROPERTY(VisibleAnywhere, Category = "SmartObject", AdvancedDisplay)
+	FSmartObjectBindingCollection BindingCollection;
+
 	/**
 	 * Where SmartObject's user needs to stay to be able to activate it. These
 	 * will be used by AI to approach the object. Locations are relative to object's location.
@@ -708,6 +625,10 @@ private:
 	FGameplayTagQuery UserTagFilter;
 
 #if WITH_EDITORONLY_DATA
+	UE_DEPRECATED(5.6, "Use BindingCollection instead.")
+	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "Use BindingCollection instead."))
+	TArray<FSmartObjectDefinitionPropertyBinding> PropertyBindings_DEPRECATED;
+
 	/** This object is available if instance tags match this query; always available if query is empty. */
 	UE_DEPRECATED(5.2, "FWorldCondition_SmartObjectActorTagQuery or FSmartObjectWorldConditionObjectTagQuery used in Preconditions instead.")
 	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "Use FWorldCondition_SmartObjectActorTagQuery or FSmartObjectWorldConditionObjectTagQuery in Preconditions instead."))
@@ -746,6 +667,4 @@ private:
 	friend class FSmartObjectDefinitionDetails;
 };
 
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "SmartObjectTypes.h"
-#endif
+#undef UE_API

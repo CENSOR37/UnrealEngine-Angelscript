@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "HarmonixMetasound/Nodes/MidiStreamWriterNode.h"
 
@@ -90,7 +90,7 @@ namespace HarmonixMetasound::Nodes::MidiStreamWriter
 
 			FBoolReadRef InEnabled = InputData.GetOrCreateDefaultDataReadReference<bool>(METASOUND_GET_PARAM_NAME(Inputs::Enable), InParams.OperatorSettings);
 			FStringReadRef InFilenamePrefix = InputData.GetOrCreateDefaultDataReadReference<FString>(METASOUND_GET_PARAM_NAME(Inputs::FilenamePrefix), InParams.OperatorSettings);
-			FMidiStreamReadRef InMidiStream = InputData.GetOrConstructDataReadReference<FMidiStream>(METASOUND_GET_PARAM_NAME(Inputs::MidiStream));
+			FMidiStreamReadRef InMidiStream = InputData.GetOrCreateDefaultDataReadReference<FMidiStream>(METASOUND_GET_PARAM_NAME(Inputs::MidiStream), InParams.OperatorSettings);
 			
 			return MakeUnique<FMidiStreamWriterOperator>(InParams, InEnabled, InFilenamePrefix, InMidiStream);
 		}
@@ -173,14 +173,7 @@ namespace HarmonixMetasound::Nodes::MidiStreamWriter
 		TUniquePtr<Harmonix::Midi::Ops::FMidiStreamWriter> MidiStreamWriter;
 	};
 
-	class FMidiStreamWriterNode : public FNodeFacade
-	{
-	public:
-		FMidiStreamWriterNode(const FNodeInitData& InInitData)
-			: FNodeFacade(InInitData.InstanceName, InInitData.InstanceID, TFacadeOperatorClass<FMidiStreamWriterOperator>())
-		{}
-	};
-	
+	using FMidiStreamWriterNode = Metasound::TNodeFacade<FMidiStreamWriterOperator>;
 	METASOUND_REGISTER_NODE(FMidiStreamWriterNode);
 }
 

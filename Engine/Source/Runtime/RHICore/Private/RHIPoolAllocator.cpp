@@ -303,6 +303,7 @@ FRHIMemoryPool::~FRHIMemoryPool()
 	*/
 
 	Validate();
+	Destroy();
 }
 
 
@@ -333,6 +334,18 @@ void FRHIMemoryPool::Init()
 void FRHIMemoryPool::Destroy()
 {
 	// Validate state?
+
+	for (FRHIPoolAllocationData* FreeBlock : FreeBlocks)
+	{
+		ReleaseAllocationData(FreeBlock);
+	}
+	FreeBlocks.Empty();
+	
+	for (FRHIPoolAllocationData* AllocationData : AllocationDataPool)
+	{
+		delete AllocationData;
+	}
+	AllocationDataPool.Empty();
 }
 
 
@@ -702,14 +715,15 @@ bool FRHIPoolAllocator::TryAllocateInternal(uint32 InSizeInBytes, uint32 InAlloc
 		}
 	}
 
+	uint32 AlignedSize = FRHIMemoryPool::GetAlignedSize(InSizeInBytes, PoolAlignment, InAllocationAlignment);
 	if (NewPoolIndex >= 0)
 	{
-		Pools[NewPoolIndex] = CreateNewPool(NewPoolIndex, InSizeInBytes, InAllocationResourceType);
+		Pools[NewPoolIndex] = CreateNewPool(NewPoolIndex, AlignedSize, InAllocationResourceType);
 	}
 	else
 	{
 		NewPoolIndex = Pools.Num();		
-		Pools.Add(CreateNewPool(NewPoolIndex, InSizeInBytes, InAllocationResourceType));
+		Pools.Add(CreateNewPool(NewPoolIndex, AlignedSize, InAllocationResourceType));
 		PoolAllocationOrder.Add(NewPoolIndex);
 	}
 
@@ -724,6 +738,35 @@ void FRHIPoolAllocator::DeallocateInternal(FRHIPoolAllocationData& AllocationDat
 	check(AllocationData.IsAllocated());
 	check(AllocationData.GetPoolIndex() < Pools.Num());
 	Pools[AllocationData.GetPoolIndex()]->Deallocate(AllocationData);
+}
+
+
+void FRHIPoolAllocator::SortPools()
+{
+	Algo::Sort(PoolAllocationOrder, [this](uint32 InLHS, uint32 InRHS)
+		{
+			// first allocate from 'fullest' pools when defrag is enabled, otherwise try and allocate from
+			// default sized pools with stable order
+			if (bDefragEnabled)
+			{
+				uint32 LHSUsePoolSize = Pools[InLHS] ? Pools[InLHS]->GetUsedSize() : UINT32_MAX;
+				uint32 RHSUsePoolSize = Pools[InRHS] ? Pools[InRHS]->GetUsedSize() : UINT32_MAX;
+				return LHSUsePoolSize > RHSUsePoolSize;
+			}
+			else
+			{
+				uint32 LHSPoolSize = Pools[InLHS] ? Pools[InLHS]->GetPoolSize() : UINT32_MAX;
+				uint32 RHSPoolSize = Pools[InRHS] ? Pools[InRHS]->GetPoolSize() : UINT32_MAX;
+				if (LHSPoolSize != RHSPoolSize)
+				{
+					return LHSPoolSize < RHSPoolSize;
+				}
+
+				uint32 LHSPoolIndex = Pools[InLHS] ? Pools[InLHS]->GetPoolIndex() : UINT32_MAX;
+				uint32 RHSPoolIndex = Pools[InRHS] ? Pools[InRHS]->GetPoolIndex() : UINT32_MAX;
+				return LHSPoolIndex < RHSPoolIndex;
+			}
+		});
 }
 
 

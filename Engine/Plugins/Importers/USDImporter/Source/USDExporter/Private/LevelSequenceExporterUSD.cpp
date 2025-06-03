@@ -9,9 +9,9 @@
 #include "USDConversionUtils.h"
 #include "USDErrorUtils.h"
 #include "USDExporterModule.h"
+#include "USDExportUtils.h"
 #include "USDGeomMeshConversion.h"
 #include "USDLayerUtils.h"
-#include "USDLog.h"
 #include "USDObjectUtils.h"
 #include "USDOptionsWindow.h"
 #include "USDPrimConversion.h"
@@ -76,7 +76,8 @@ namespace UE::LevelSequenceExporterUSD::Private
 		const TArray<UE::FUsdStage>& ExportedStages,
 		bool bAutomated,
 		double ElapsedSeconds,
-		const FString& Extension
+		const FString& Extension,
+		TArray<FAnalyticsEventAttribute> EventAttributes
 	)
 	{
 		if (!LevelSequence || ExportedStages.Num() == 0 || !FEngineAnalytics::IsAvailable())
@@ -84,9 +85,8 @@ namespace UE::LevelSequenceExporterUSD::Private
 			return;
 		}
 
-		FString ClassName = LevelSequence->GetClass()->GetName();
+		const FString ClassName = IUsdClassesModule::GetClassNameForAnalytics(LevelSequence);
 
-		TArray<FAnalyticsEventAttribute> EventAttributes;
 		EventAttributes.Emplace(TEXT("AssetType"), ClassName);
 		EventAttributes.Emplace(TEXT("NumExportedLevelSequenceLayers"), ExportedStages.Num());
 
@@ -97,8 +97,21 @@ namespace UE::LevelSequenceExporterUSD::Private
 			UsdUtils::AddAnalyticsAttributes(*Options, EventAttributes);
 		}
 
+		// Go through a map because we'll get some overlapping attributes here due to reading analytics
+		// produced by the level import. Whenever they conflict, we want the LevelSequence values.
+		// This will naturally happen here anyway because we add all the LevelSequence attributes afterward,
+		// which will overwrite in the map
+		TMap<FString, FAnalyticsEventAttribute> AttributesByName;
+		AttributesByName.Reserve(EventAttributes.Num());
+		for (const FAnalyticsEventAttribute& Attribute : EventAttributes)
+		{
+			AttributesByName.FindOrAdd(Attribute.GetName()) = Attribute;
+		}
+		TArray<FAnalyticsEventAttribute> UniqueAttributes;
+		AttributesByName.GenerateValueArray(UniqueAttributes);
+
 		IUsdClassesModule::SendAnalytics(
-			MoveTemp(EventAttributes),
+			MoveTemp(UniqueAttributes),
 			FString::Printf(TEXT("Export.%s"), *ClassName),
 			bAutomated,
 			ElapsedSeconds,
@@ -161,18 +174,6 @@ namespace UE::LevelSequenceExporterUSD::Private
 			if (int32* ExistingIndex = SpawnableIndices.Find(InstanceKey))
 			{
 				Object = ExistingInstancesForGuid[*ExistingIndex];
-
-				UE_LOG(
-					LogUsd,
-					VeryVerbose,
-					TEXT("Already spawned '%s' (%0x) for RootSequence '%s', TemplateID '%u', Guid '%s' (index %d)"),
-					*Object->GetPathName(),
-					Object,
-					*RootSequence->GetPathName(),
-					TemplateID.GetInternalValue(),
-					*Guid.ToString(),
-					*ExistingIndex
-				);
 			}
 			else if (!bExportSeparatePrimsPerSpawnableInstance && ExistingInstancesForGuid.Num() > 0)
 			{
@@ -213,18 +214,6 @@ namespace UE::LevelSequenceExporterUSD::Private
 				{
 					Object = ExistingInstancesForGuid[IndexToReuse];
 					SpawnableIndices.Add(InstanceKey, IndexToReuse);
-
-					UE_LOG(
-						LogUsd,
-						VeryVerbose,
-						TEXT("Reusing '%s' (%0x) for RootSequence '%s', TemplateID '%u', Guid '%s' (index %d)"),
-						*Object->GetPathName(),
-						Object,
-						*RootSequence->GetPathName(),
-						TemplateID.GetInternalValue(),
-						*Guid.ToString(),
-						IndexToReuse
-					);
 				}
 			}
 
@@ -241,16 +230,6 @@ namespace UE::LevelSequenceExporterUSD::Private
 			{
 				// SpawnObject will add an entry into the Register for us
 				Object = FMovieSceneSpawnRegister::SpawnObject(Guid, MovieScene, TemplateID, SharedPlaybackState, BindingIndex);
-				UE_LOG(
-					LogUsd,
-					VeryVerbose,
-					TEXT("Spawning '%s' (%0x) for RootSequence '%s', TemplateID '%u', Guid '%s'"),
-					*Object->GetPathName(),
-					Object,
-					*RootSequence->GetPathName(),
-					TemplateID.GetInternalValue(),
-					*Guid.ToString()
-				);
 
 				ExistingInstancesForGuid.Add(Object);
 				SpawnableIndices.Add(InstanceKey, ExistingInstancesForGuid.Num() - 1);
@@ -644,7 +623,7 @@ namespace UE::LevelSequenceExporterUSD::Private
 					AActor* Actor = OutSelectedNonSpawnableActors[Index];
 
 					TArray<FMovieSceneObjectBindingID> Bindings;
-					PinnedSequencer->State.FilterObjectBindings(Actor, *PinnedSequencer, &Bindings);
+					PinnedSequencer->GetEvaluationState()->FilterObjectBindings(Actor, *PinnedSequencer, &Bindings);
 
 					OutSelectedSpawnableBindings.Reserve(Bindings.Num() + OutSelectedSpawnableBindings.Num());
 					for (const FMovieSceneObjectBindingID& Binding : Bindings)
@@ -790,13 +769,14 @@ namespace UE::LevelSequenceExporterUSD::Private
 			// section. If we tried exporting another section here we'd need a fully separate prim for it, which opens
 			// a can of worms as we so far only had one prim per binding. Furthermore we'd need to pay attention to this
 			// split when opening the stage as well, otherwise we'd roundtrip the audio track incorrectly
-			UE_LOG(
-				LogUsd,
-				Warning,
-				TEXT("The audio track '%s' has %d sections, but only the first audio section of an audio track can be written out to USD for now"),
-				*AudioTrack.GetPathName(),
+			USD_LOG_USERWARNING(FText::Format(
+				LOCTEXT(
+					"MultipleAudioSections",
+					"The audio track '{0}' has {1} sections, but only the first audio section of an audio track can be written out to USD for now"
+				),
+				FText::FromString(AudioTrack.GetPathName()),
 				Sections.Num()
-			);
+			));
 		}
 
 		if (Sections.Num() > 0)
@@ -812,15 +792,14 @@ namespace UE::LevelSequenceExporterUSD::Private
 		{
 			if (*SourceTracksForPrim > 1)
 			{
-				UE_LOG(
-					LogUsd,
-					Warning,
-					TEXT(
-						"Exporting multiple audio tracks (like '%s') to the same prim ('%s') is currently not supported and may lead to incorrect output"
+				USD_LOG_USERWARNING(FText::Format(
+					LOCTEXT(
+						"MultipleAudioTracks",
+						"Exporting multiple audio tracks (like '{0}') to the same prim ('{1}') is currently not supported and may lead to incorrect output"
 					),
-					*AudioTrack.GetPathName(),
-					*PrimPath
-				);
+					FText::FromString(AudioTrack.GetPathName()),
+					FText::FromString(PrimPath)
+				));
 			}
 		}
 	}
@@ -876,7 +855,7 @@ namespace UE::LevelSequenceExporterUSD::Private
 
 		for (FMovieSceneSequenceID SequenceInstance : *InstancesOfThisSequence)
 		{
-			FMovieSceneObjectCache& ObjectCache = Context.Sequencer->State.GetObjectCache(SequenceInstance);
+			FMovieSceneObjectCache& ObjectCache = Context.Sequencer->GetEvaluationState()->GetObjectCache(SequenceInstance);
 
 			// Possessables
 			int32 NumPossessables = MovieScene->GetPossessableCount();
@@ -1028,7 +1007,8 @@ namespace UE::LevelSequenceExporterUSD::Private
 			FString PrimPath = UsdUtils::GetPrimPathForObject(
 				BoundComponent,
 				TEXT(""),
-				Context.ExportOptions && Context.ExportOptions->LevelExportOptions.bExportActorFolders
+				Context.ExportOptions && Context.ExportOptions->LevelExportOptions.bExportActorFolders,
+				Context.ExportOptions->LevelExportOptions.RootPrimName
 			);
 			if (PrimPath.IsEmpty())
 			{
@@ -1058,7 +1038,8 @@ namespace UE::LevelSequenceExporterUSD::Private
 							FString ParentStageActorPrimPathOnExport = UsdUtils::GetPrimPathForObject(
 								StageActor,
 								TEXT(""),
-								Context.ExportOptions && Context.ExportOptions->LevelExportOptions.bExportActorFolders
+								Context.ExportOptions && Context.ExportOptions->LevelExportOptions.bExportActorFolders,
+								Context.ExportOptions->LevelExportOptions.RootPrimName
 							);
 							if (!ParentStageActorPrimPathOnExport.IsEmpty())
 							{
@@ -1084,18 +1065,15 @@ namespace UE::LevelSequenceExporterUSD::Private
 								}
 								else
 								{
-									FUsdLogManager::LogMessage(
-										EMessageSeverity::Warning,
-										FText::Format(
-											LOCTEXT(
-												"NonIdealComposition",
-												"Exported animation for prim '{0}' may not compose correctly with the prims from referenced layer '{1}' on the exported stage for the LevelSequence '{2}'. For best results, make sure the referenced layer is saved to disk (i.e. not anonymous), has a defaultPrim setup, and that the animation tracks are only bound to prims that are descendents of the defaultPrim."
-											),
-											FText::FromString(PrimPathInSourceStage),
-											FText::FromString(LoadedStage.GetRootLayer().GetIdentifier()),
-											FText::FromString(Context.RootSequence.GetPathName())
-										)
-									);
+									USD_LOG_USERWARNING(FText::Format(
+										LOCTEXT(
+											"NonIdealComposition",
+											"Exported animation for prim '{0}' may not compose correctly with the prims from referenced layer '{1}' on the exported stage for the LevelSequence '{2}'. For best results, make sure the referenced layer is saved to disk (i.e. not anonymous), has a defaultPrim setup, and that the animation tracks are only bound to prims that are descendents of the defaultPrim."
+										),
+										FText::FromString(PrimPathInSourceStage),
+										FText::FromString(LoadedStage.GetRootLayer().GetIdentifier()),
+										FText::FromString(Context.RootSequence.GetPathName())
+									));
 								}
 							}
 						}
@@ -1107,10 +1085,11 @@ namespace UE::LevelSequenceExporterUSD::Private
 			{
 				FString PrimPath = PrimPathStr ? *PrimPathStr
 											   : UsdUtils::GetPrimPathForObject(
-												   &Component,
-												   TEXT(""),
-												   Context.ExportOptions && Context.ExportOptions->LevelExportOptions.bExportActorFolders
-											   );
+													 &Component,
+													 TEXT(""),
+													 Context.ExportOptions && Context.ExportOptions->LevelExportOptions.bExportActorFolders,
+													 Context.ExportOptions->LevelExportOptions.RootPrimName
+												 );
 				if (PrimPath.IsEmpty())
 				{
 					return {};
@@ -1165,12 +1144,7 @@ namespace UE::LevelSequenceExporterUSD::Private
 						}
 						else
 						{
-							UE_LOG(
-								LogUsd,
-								Warning,
-								TEXT("Failed to generate Skeleton or SkelAnimation prim when baking out SkelRoot '%s'"),
-								*PrimPath
-							);
+							USD_LOG_WARNING(TEXT("Failed to generate Skeleton or SkelAnimation prim when baking out SkelRoot '%s'"), *PrimPath);
 						}
 					}
 					else
@@ -1487,7 +1461,7 @@ namespace UE::LevelSequenceExporterUSD::Private
 			}
 		}
 
-		// Convert all prims back to overs (so that this layer doesn't define anything on a stage that doesn't
+		// Convert all prims back to typeless overs (so that this layer doesn't define anything on a stage that doesn't
 		// previously have it - it's only supposed to carry animation data)
 		// We need to do this in this way because when going from 'def' to 'over' we need to do it from leaf towards the
 		// root, as USD doesn't like a parent 'over' with a child 'def'
@@ -1499,7 +1473,12 @@ namespace UE::LevelSequenceExporterUSD::Private
 				RecursiveSetOver(Child);
 			}
 
-			Prim.SetSpecifier(ESdfSpecifier::Over);
+			// Retain SkelAnimations though: Those are actually authored directly on the LevelSequence layer
+			if (!Prim.IsA("SkelAnimation"))
+			{
+				Prim.ClearTypeName();
+				Prim.SetSpecifier(ESdfSpecifier::Over);
+			}
 		};
 		FUsdPrim Root = UsdStage.GetPseudoRoot();
 		for (FUsdPrim& TopLevelPrim : Root.GetChildren())
@@ -1613,13 +1592,11 @@ namespace UE::LevelSequenceExporterUSD::Private
 		{
 			if (!Context.bReplaceIdentical)
 			{
-				UE_LOG(
-					LogUsd,
-					Log,
-					TEXT("Skipping export of asset '%s' as the target file '%s' already exists."),
-					*MovieSceneSequence.GetPathName(),
-					*UExporter::CurrentFilename
-				);
+				USD_LOG_USERINFO(FText::Format(
+					LOCTEXT("FileAlreadyExists", "Skipping export of asset '{0}' as the target file '{1}' already exists."),
+					FText::FromString(MovieSceneSequence.GetPathName()),
+					FText::FromString(UExporter::CurrentFilename)
+				));
 				return;
 			}
 			// If we don't want to re-export this level sequence we need to check if its the same version
@@ -1642,13 +1619,14 @@ namespace UE::LevelSequenceExporterUSD::Private
 
 						if (bVersionMatches && bAssetTypeMatches)
 						{
-							UE_LOG(
-								LogUsd,
-								Log,
-								TEXT("Skipping export of asset '%s' as the target file '%s' already contains up-to-date exported data."),
-								*MovieSceneSequence.GetPathName(),
-								*UniqueFilePath
-							);
+							USD_LOG_USERINFO(FText::Format(
+								LOCTEXT(
+									"FileUpToDate",
+									"Skipping export of asset '{0}' as the target file '{1}' already contains up-to-date exported data."
+								),
+								FText::FromString(MovieSceneSequence.GetPathName()),
+								FText::FromString(UExporter::CurrentFilename)
+							));
 							return;
 						}
 					}
@@ -1673,7 +1651,8 @@ namespace UE::LevelSequenceExporterUSD::Private
 		// the same DisplayRate as the original exported sequence
 		UsdStage.SetFramesPerSecond(MovieScene->GetDisplayRate().AsDecimal());
 
-		UE::FUsdPrim RootPrim = UsdStage.OverridePrim(UE::FSdfPath(TEXT("/Root")));
+		const FString RootPrimPath = TEXT("/") + UsdUtils::SanitizeUsdIdentifier(*Context.ExportOptions->LevelExportOptions.RootPrimName);
+		UE::FUsdPrim RootPrim = UsdStage.OverridePrim(UE::FSdfPath(*RootPrimPath));
 		if (!RootPrim)
 		{
 			return;
@@ -1836,6 +1815,7 @@ bool ULevelSequenceExporterUsd::ExportBinary(
 		return false;
 	}
 
+	UsdUnreal::ExportUtils::FUniquePathScope UniquePathScope;
 	FScopedUsdMessageLog UsdMessageLog;
 
 	FSequencerInitParams Params;
@@ -1951,6 +1931,8 @@ bool ULevelSequenceExporterUsd::ExportBinary(
 		}
 	}
 
+	TArray<FAnalyticsEventAttribute> AnalyticsAttributes;
+
 	// Export level if we need to
 	if (Options && Options->bExportLevel)
 	{
@@ -1986,7 +1968,19 @@ bool ULevelSequenceExporterUsd::ExportBinary(
 			LevelExportTask->bWriteEmptyFiles = false;
 			LevelExportTask->bAutomated = true;	   // Pretend this is an automated task so it doesn't pop the options dialog
 
-			UExporter::RunAssetExportTask(LevelExportTask);
+			// We don't want the level export to send a separate event
+			IUsdClassesModule::BlockAnalyticsEvents();
+			{
+				UExporter::RunAssetExportTask(LevelExportTask);
+			}
+			IUsdClassesModule::ResumeAnalyticsEvents();
+
+			// Grab the analytics that the level exporter produced, because that also includes some asset counts that would be
+			// awkward to collect from here
+			if (const TArray<FAnalyticsEventAttribute>* LevelAnalytics = IUsdClassesModule::GetAccumulatedAnalytics().Find(TEXT("Export.World")))
+			{
+				AnalyticsAttributes = *LevelAnalytics;
+			}
 		}
 	}
 
@@ -2010,7 +2004,15 @@ bool ULevelSequenceExporterUsd::ExportBinary(
 		double ElapsedSeconds = FPlatformTime::ToSeconds64(FPlatformTime::Cycles64() - StartTime);
 		FString Extension = FPaths::GetExtension(UExporter::CurrentFilename);
 
-		UE::LevelSequenceExporterUSD::Private::SendAnalytics(LevelSequence, Options, ExportedStages, bAutomated, ElapsedSeconds, Extension);
+		UE::LevelSequenceExporterUSD::Private::SendAnalytics(
+			LevelSequence,
+			Options,
+			ExportedStages,
+			bAutomated,
+			ElapsedSeconds,
+			Extension,
+			AnalyticsAttributes
+		);
 	}
 
 	return true;

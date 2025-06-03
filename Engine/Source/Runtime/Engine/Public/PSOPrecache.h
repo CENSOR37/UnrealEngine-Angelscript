@@ -15,6 +15,13 @@
 #include "Shader.h"
 
 class FVertexFactoryType;
+struct FSceneTexturesConfig;
+
+enum class EPSOPrecacheType : uint8 
+{
+	Global = 0,
+	MeshPass,
+};
 
 /**
  * Parameters which are needed to collect all possible PSOs used by the PSO collectors
@@ -26,6 +33,8 @@ struct FPSOPrecacheParams
 		PrimitiveType = (uint8)PT_TriangleList;
 		bDefaultMaterial = false;
 		bCanvasMaterial = false;
+		bSplineMesh = false;
+		bSkinnedMesh = false;
 		bRenderInMainPass = true;
 		bRenderInDepthPass = true;
 		bStaticLighting = true;
@@ -101,6 +110,9 @@ struct FPSOPrecacheParams
 			
 			uint64 bDefaultMaterial : 1;
 			uint64 bCanvasMaterial : 1;
+
+			uint64 bSplineMesh : 1;
+			uint64 bSkinnedMesh : 1;
 			
 			uint64 bRenderInMainPass : 1;
 			uint64 bRenderInDepthPass : 1;
@@ -121,7 +133,7 @@ struct FPSOPrecacheParams
 
 			uint64 BasePassPixelFormat : 16;
 
-			uint64 Unused : 20;
+			uint64 Unused : 18;
 		};
 		uint64 Data;
 	};
@@ -289,6 +301,79 @@ struct FMaterialPSOPrecacheParams
 	}
 };
 
+/**
+* Predeclared global PSOCollector function
+*/
+typedef void (*GlobalPSOCollectorFunction)(const FSceneTexturesConfig& SceneTexturesConfig, int32 GlobalPSOCollectorIndex, TArray<FPSOPrecacheData>& PSOInitializers);
+
+/**
+* Manages all collect functions of the globally declared PSOCollectorCreateFunction
+*/
+class FGlobalPSOCollectorManager
+{
+public:
+	constexpr static uint32 MaxPSOCollectorCount = 4;
+
+	static int32 GetPSOCollectorCount() { return PSOCollectorCount; }
+	static GlobalPSOCollectorFunction GetCollectFunction(int32 Index)
+	{
+		check(Index < MaxPSOCollectorCount);
+		return PSOCollectors[Index].CollectFunction;
+	}
+	static const TCHAR* GetName(int32 Index)
+	{
+		if (Index == INDEX_NONE)
+		{
+			return TEXT("Unknown");
+		}
+		check(Index < MaxPSOCollectorCount);
+		return PSOCollectors[Index].Name;
+	}
+	static ENGINE_API int32 GetIndex(const TCHAR* Name);
+
+private:
+
+	// Have to used fixed size array instead of TArray because of order of initialization of static member variables
+	static inline int32 PSOCollectorCount = 0;
+
+	struct FPSOCollectorData
+	{
+		GlobalPSOCollectorFunction CollectFunction;
+		const TCHAR* Name = nullptr;
+	};
+	static ENGINE_API FPSOCollectorData PSOCollectors[MaxPSOCollectorCount];
+
+	friend class FRegisterGlobalPSOCollectorFunction;
+};
+
+/**
+* Helper class used to register/unregister the GlobalPSOCollectorFunction to the manager at static startup time
+*/
+class FRegisterGlobalPSOCollectorFunction
+{
+public:
+	FRegisterGlobalPSOCollectorFunction(GlobalPSOCollectorFunction InCollectFunction, const TCHAR* InName)
+	{
+		Index = FGlobalPSOCollectorManager::PSOCollectorCount;
+		check(Index < FGlobalPSOCollectorManager::MaxPSOCollectorCount);
+
+		FGlobalPSOCollectorManager::PSOCollectors[Index].CollectFunction = InCollectFunction;
+		FGlobalPSOCollectorManager::PSOCollectors[Index].Name = InName;
+		FGlobalPSOCollectorManager::PSOCollectorCount++;
+	}
+
+	~FRegisterGlobalPSOCollectorFunction()
+	{
+		FGlobalPSOCollectorManager::PSOCollectors[Index].CollectFunction = nullptr;
+		FGlobalPSOCollectorManager::PSOCollectors[Index].Name = nullptr;
+	}
+
+	int32 GetIndex() const { return Index; }
+
+private:
+	uint32 Index;
+};
+
 
 
 /**
@@ -338,3 +423,8 @@ extern ENGINE_API bool ProxyCreationWhenPSOReady();
  * Boost the primitive's precache PSO jobs to highest priority.
  */
 extern ENGINE_API void BoostPrecachedPSORequestsOnDraw(const class FPrimitiveSceneInfo* SceneInfo);
+
+/**
+ * Start the actual async PSO precache request from the given list of initializers
+ */
+extern ENGINE_API FPSOPrecacheRequestResultArray RequestPrecachePSOs(EPSOPrecacheType PSOPrecacheType, const FPSOPrecacheDataArray& PSOInitializers);

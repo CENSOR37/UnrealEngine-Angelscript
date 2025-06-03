@@ -7,11 +7,15 @@
 #include "Dataflow/DataflowConstructionVisualization.h"
 #include "Dataflow/DataflowEditorCommands.h"
 #include "Dataflow/DataflowEditorMode.h"
+#include "Dataflow/DataflowPreviewProfileController.h"
 #include "Dataflow/DataflowRenderingViewMode.h"
+#include "Dataflow/DataflowSceneProfileIndexStorage.h"
 #include "EditorModeManager.h"
 #include "SEditorViewportViewMenu.h"
 #include "ToolMenus.h"
 #include "Widgets/Layout/SBorder.h"
+#include "EditorViewportCommands.h"
+#include "ViewportToolbar/UnrealEdViewportToolbar.h"
 
 #define LOCTEXT_NAMESPACE "SDataflowConstructionViewportSelectionToolBar"
 
@@ -71,6 +75,18 @@ void SDataflowConstructionViewportSelectionToolBar::Construct(const FArguments& 
 		]
 	];
 
+	// Options menu
+	MainBoxPtr->AddSlot()
+		.AutoWidth()
+		.Padding(ToolbarSlotPadding)
+		[
+			SNew(SEditorViewportToolbarMenu)
+				.ParentToolBar(SharedThis(this))
+				.Cursor(EMouseCursor::Default)
+				.Image("EditorViewportToolBar.OptionsDropdown")
+				.OnGetMenuContent(this, &SDataflowConstructionViewportSelectionToolBar::GenerateOptionsMenu)
+		];
+
 	// Display (Lit, Unlit, Wireframe, etc.)
 	MainBoxPtr->AddSlot()
 		.AutoWidth()
@@ -89,6 +105,17 @@ void SDataflowConstructionViewportSelectionToolBar::Construct(const FArguments& 
 				.Cursor(EMouseCursor::Default)
 				.ParentToolBar(SharedThis(this))
 				.OnGetMenuContent(this, &SDataflowConstructionViewportSelectionToolBar::GenerateShowMenu)
+		];
+
+	// Preview Profile selector
+	MainBoxPtr->AddSlot()
+		.AutoWidth()
+		.Padding(ToolbarSlotPadding)
+		[
+			SNew(SPreviewSceneProfileSelector).PreviewProfileController(
+				MakeShared<FDataflowPreviewProfileController>(
+					MakeShared<FDataflowConstructionSceneProfileIndexStorage>(
+						InDataflowViewport->GetConstructionScene())))
 		];
 
 	// View mode (Sim2D/Sim3D/Render)

@@ -11,6 +11,7 @@ struct FImageOverlappedAccumulator;
 class FSceneViewFamily;
 class FSceneView;
 struct FAccumulatorPool;
+struct FSceneViewStateSystemMemoryMirror;
 
 USTRUCT(BlueprintType)
 struct MOVIERENDERPIPELINERENDERPASSES_API FMoviePipelinePostProcessPass
@@ -58,6 +59,8 @@ protected:
 	// UMoviePipelineRenderPass API
 	virtual void SetupImpl(const MoviePipeline::FMoviePipelineRenderPassInitSettings& InPassInitSettings) override;
 	virtual void RenderSample_GameThreadImpl(const FMoviePipelineRenderPassMetrics& InSampleState) override;
+	virtual void OnTileStartImpl(FIntPoint TileIndexes) override;
+	virtual void OnTileEndImpl(FIntPoint TileIndexes) override;
 	virtual void TeardownImpl() override;
 #if WITH_EDITOR
 	virtual FText GetDisplayText() const override { return NSLOCTEXT("MovieRenderPipeline", "DeferredBasePassSetting_DisplayName_Lit", "Deferred Rendering"); }
@@ -66,8 +69,8 @@ protected:
 	virtual void GatherOutputPassesImpl(TArray<FMoviePipelinePassIdentifier>& ExpectedRenderPasses) override;
 	virtual bool IsAntiAliasingSupported() const { return !bDisableMultisampleEffects; }
 	virtual int32 GetOutputFileSortingOrder() const override { return 0; }
-	virtual bool IsAlphaInTonemapperRequiredImpl() const override { return bAccumulatorIncludesAlpha; }
 	virtual FSceneViewStateInterface* GetSceneViewStateInterface(IViewCalcPayload* OptPayload = nullptr) override;
+	virtual FSceneViewStateInterface* GetExposureSceneViewStateInterface(IViewCalcPayload* OptPayload = nullptr, int32 CubeFaceIndex = INDEX_NONE) override;
 	virtual void AddViewExtensions(FSceneViewFamilyContext& InContext, FMoviePipelineRenderPassMetrics& InOutSampleState) override;
 	virtual bool IsAutoExposureAllowed(const FMoviePipelineRenderPassMetrics& InSampleState) const override;
 	virtual void BlendPostProcessSettings(FSceneView* InView, FMoviePipelineRenderPassMetrics& InOutSampleState, IViewCalcPayload* OptPayload = nullptr);
@@ -87,7 +90,11 @@ protected:
 	virtual FString GetCameraNameOverride(const int32 InCameraIndex) const;
 
 	virtual FMoviePipelineRenderPassMetrics GetRenderPassMetricsForCamera(const int32 InCameraIndex, const FMoviePipelineRenderPassMetrics& InSampleState) const;
+
+	UE_DEPRECATED(5.6, "GetEffectiveOutputResolutionForCamera is deprecated. Use GetOverscannedResolutionForCamera instead")
 	virtual FIntPoint GetEffectiveOutputResolutionForCamera(const int32 InCameraIndex) const;
+	virtual FIntPoint GetOverscannedResolutionForCamera(const int32 InCameraIndex) const;
+	bool GetManualExposureEnabledForCamera(const int32 InCameraIndex) const;
 
 	bool IsUsingDataLayers() const;
 	int32 GetNumStencilLayers() const;
@@ -107,9 +114,8 @@ private:
 
 public:
 	/**
-	* Should multiple temporal/spatial samples accumulate the alpha channel? This requires r.PostProcessing.PropagateAlpha
-	* to be enabled (see "Alpha Output" under Project Settings > Rendering). This adds
-	* ~30% cost to the accumulation so you should not enable it unless necessary. You must delete both the sky and fog to ensure
+	* Should multiple temporal/spatial samples accumulate the alpha channel? This adds ~30% cost to the
+	* accumulation so you should not enable it unless necessary. You must delete both the sky and fog to ensure
 	* that they do not make all pixels opaque.
 	*/
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Settings")
@@ -190,6 +196,7 @@ protected:
 		};
 
 		TMap<FIntPoint, FPerTile> TileData;
+		TPimplPtr<FSceneViewStateSystemMemoryMirror> SystemMemoryMirror;
 	};
 
 	TArray<FMultiCameraViewStateData> CameraViewStateData;

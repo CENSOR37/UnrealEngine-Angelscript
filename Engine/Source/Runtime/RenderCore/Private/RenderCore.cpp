@@ -198,6 +198,7 @@ DEFINE_STAT(STAT_RemoveScenePrimitiveGT);
 DEFINE_STAT(STAT_AddScenePrimitiveGT);
 DEFINE_STAT(STAT_UpdatePrimitiveTransformGT);
 DEFINE_STAT(STAT_UpdatePrimitiveInstanceGT);
+DEFINE_STAT(STAT_UpdatePrimitiveInstanceFromComputeGT);
 
 DEFINE_STAT(STAT_Scene_SetShaderMapsOnMaterialResources_RT);
 DEFINE_STAT(STAT_Scene_UpdateStaticDrawLists_RT);
@@ -422,6 +423,15 @@ static TAutoConsoleVariable<float> CVarHDRAcesGamutCompression(
 	ECVF_RenderThreadSafe
 );
 
+static TAutoConsoleVariable<int32> CVarHDRAcesVersion(
+	TEXT("r.HDR.Aces.Version"),
+	1,
+	TEXT("Version of the ACES transform:\n")
+	TEXT("1: ACES 1.3 (default)\n")
+	TEXT("2: ACES 2.0\n"),
+	ECVF_RenderThreadSafe
+);
+
 TAutoConsoleVariable<int32> CVarHDROutputEnabled(
 	TEXT("r.HDR.EnableHDROutput"),
 	0,
@@ -460,6 +470,18 @@ RENDERCORE_API bool IsHDRAllowed()
 	}
 
 	return (CVarAllowHDR.GetValueOnAnyThread() != 0);
+}
+
+RENDERCORE_API bool IsDefaultBackBufferLinearSDR()
+{
+	// Note: Renderer settings console variable requires project restart, so we can statically cache this check.
+	static const bool bIsDefaultBackBufferLinear = []() -> bool
+		{
+			const TConsoleVariableData<int32>* CVarDefaultBackBufferPixelFormat = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.DefaultBackBufferPixelFormat"));
+			return CVarDefaultBackBufferPixelFormat ? CVarDefaultBackBufferPixelFormat->GetValueOnAnyThread() == 3 /* EDefaultBackBufferPixelFormat::DBBPF_FloatRGBA */ : false;
+		}();
+	
+	return bIsDefaultBackBufferLinear && !IsHDREnabled();
 }
 
 RENDERCORE_API EDisplayOutputFormat HDRGetDefaultDisplayOutputFormat()

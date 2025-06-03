@@ -6,6 +6,8 @@
 #include "Sampling/MeshBakerCommon.h"
 #include "Image/ImageBuilder.h"
 
+#define UE_API DYNAMICMESH_API
+
 namespace UE
 {
 namespace Geometry
@@ -27,7 +29,7 @@ enum class EMeshPropertyMapType
 /**
  * A mesh evaluator for mesh properties as color data.
  */
-class DYNAMICMESH_API FMeshPropertyMapEvaluator : public FMeshMapEvaluator
+class FMeshPropertyMapEvaluator : public FMeshMapEvaluator
 {
 public:
 	EMeshPropertyMapType Property = EMeshPropertyMapType::Normal;
@@ -37,12 +39,12 @@ public:
 	FMeshPropertyMapEvaluator() = default;
 	FMeshPropertyMapEvaluator(const FMeshPropertyMapEvaluator&) = default;
 	FMeshPropertyMapEvaluator& operator=(const FMeshPropertyMapEvaluator&) = default;
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	UE_API PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	// Begin FMeshMapEvaluator interface
 	virtual void Setup(const FMeshBaseBaker& Baker, FEvaluationContext& Context) override;
 
-	virtual const TArray<EComponents>& DataLayout() const override;
+	UE_API virtual const TArray<EComponents>& DataLayout() const override;
 
 	virtual EMeshMapEvaluatorType Type() const override { return EMeshMapEvaluatorType::Property; }
 	// End FMeshMapEvaluator interface
@@ -50,12 +52,14 @@ public:
 	template <bool bUseDetailNormalMap>
 	static void EvaluateSample(float*& Out, const FCorrespondenceSample& Sample, void* EvalData);
 
-	static void EvaluateDefault(float*& Out, void* EvalData);
+	static UE_API void EvaluateDefault(float*& Out, void* EvalData);
 
-	static void EvaluateColor(const int DataIdx, float*& In, FVector4f& Out, void* EvalData);
-	static void EvaluateChannel(const int DataIdx, float*& In, float& Out, void* EvalData);
+	static UE_API void EvaluateColor(const int DataIdx, float*& In, FVector4f& Out, void* EvalData);
+	static UE_API void EvaluateChannel(const int DataIdx, float*& In, float& Out, void* EvalData);
 
 protected:
+	UE_API FVector4f GetDefaultValue(EMeshPropertyMapType InProperty) const;
+	
 	// Cached data
 	const IMeshBakerDetailSampler* DetailSampler = nullptr;
 
@@ -65,33 +69,38 @@ protected:
 	
 	bool bHasDetailNormalTextures = false;
 	FAxisAlignedBox3d Bounds;
-	FVector3f DefaultValue = FVector3f::Zero();
 
+	UE_DEPRECATED(5.6, "DefaultValue is deprecated. Please use GetDefaultValue() instead.")
+	FVector3f DefaultValue = FVector3f::Zero();
+	
 private:
-	static FVector3f NormalToColor(const FVector3d Normal) 
+	static FVector4f NormalToColor(const FVector3f Normal) 
 	{
-		return (FVector3f)((Normal + FVector3d::One()) * 0.5);
+		return FVector4f((Normal + FVector3f::One()) * 0.5f, 1.0f);
 	}
 
-	static FVector3f UVToColor(const FVector2f UV)
+	static FVector4f UVToColor(const FVector2f UV)
 	{
 		const float X = FMathf::Clamp(UV.X, 0.0, 1.0);
 		const float Y = FMathf::Clamp(UV.Y, 0.0, 1.0);
-		return FVector3f(X, Y, 0);
+		return FVector4f(X, Y, 0.f, 1.f);
 	}
 
-	static FVector3f PositionToColor(const FVector3d Position, const FAxisAlignedBox3d SafeBounds)
+	static FVector4f PositionToColor(const FVector3d Position, const FAxisAlignedBox3d SafeBounds)
 	{
-		double X = (Position.X - SafeBounds.Min.X) / SafeBounds.Width();
-		double Y = (Position.Y - SafeBounds.Min.Y) / SafeBounds.Height();
-		double Z = (Position.Z - SafeBounds.Min.Z) / SafeBounds.Depth();
-		return (FVector3f)FVector3d(X, Y, Z);
+		const float X = static_cast<float>((Position.X - SafeBounds.Min.X) / SafeBounds.Width());
+		const float Y = static_cast<float>((Position.Y - SafeBounds.Min.Y) / SafeBounds.Height());
+		const float Z = static_cast<float>((Position.Z - SafeBounds.Min.Z) / SafeBounds.Depth());
+		return FVector4f(X, Y, Z, 1.f);
 	}
 
 	template <bool bUseDetailNormalMap>
-	FVector3f SampleFunction(const FCorrespondenceSample& SampleData) const;
+	FVector4f SampleFunction(const FCorrespondenceSample& SampleData) const;
+
+	FVector4f DefaultValue4f = FVector4f();
 };
 
 } // end namespace UE::Geometry
 } // end namespace UE
 
+#undef UE_API

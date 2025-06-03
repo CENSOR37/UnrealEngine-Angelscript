@@ -24,21 +24,12 @@ namespace
 			if (!ElementToDraw->Description.IsEmpty())
 			{
 				const FSceneView* View = Canvas->SceneView;
-				if (View->CullingFrustum.IntersectPoint(Position))
+				if (View->GetCullingFrustum().IntersectPoint(Position))
 				{
-					const FPlane Proj = View->Project(Position);
-					if (Proj.W > 0.f)
-					{
-						const int32 HalfX = Canvas->SizeX / 2;
-						const int32 HalfY = Canvas->SizeY / 2;
-
-						const int32 XPos = HalfX + static_cast<int32>(HalfX * Proj.X);
-						const int32 YPos = HalfY + static_cast<int32>(HalfY * (Proj.Y * -1));
-					
-						const FString PrintString = Count == 1 ? ElementToDraw->Description : FString::Printf(TEXT("%s_%d"), *ElementToDraw->Description, Index);
-
-						Canvas->Canvas->DrawShadowedString(XPos, YPos, PrintString, Font, Color);
-					}
+					const FVector3f ScreenLoc = UE::DebugDrawHelper::GetScaleAdjustedScreenLocation(Canvas, Position);
+					Canvas->SetDrawColor(Color);
+					const FString PrintString = Count == 1 ? ElementToDraw->Description : FString::Printf(TEXT("%s_%d"), *ElementToDraw->Description, Index);
+					Canvas->Canvas->DrawShadowedString(ScreenLoc.X, ScreenLoc.Y, PrintString, Font, Color);
 				}
 			}
 		}
@@ -117,11 +108,13 @@ namespace
 void FVisualLogEntryRenderer::RenderLogEntry(class UWorld* World, const FVisualLogEntry& Entry, TFunctionRef<bool (const FName&, ELogVerbosity::Type)> MatchCategoryFilters,
 	UCanvas* Canvas, UFont* Font, UFont* MonospaceFont, int32& ScreenTextY)
 {
+	const float InverseDPI = 1.f / Canvas->GetDPIScale();
+	
 	for(const FVisualLogLine& LogLine : Entry.LogLines)
 	{
 		if (MatchCategoryFilters(LogLine.Category, LogLine.Verbosity))
 		{
-			Canvas->Canvas->DrawShadowedString(20, ScreenTextY+=16, LogLine.Line, (LogLine.bMonospace && MonospaceFont) ? MonospaceFont : Font, LogLine.Color);
+			ScreenTextY += Canvas->Canvas->DrawShadowedString(20, ScreenTextY, LogLine.Line, (LogLine.bMonospace && MonospaceFont) ? MonospaceFont : Font, LogLine.Color) * InverseDPI;
 		}
 	}
 	
@@ -227,7 +220,7 @@ void FVisualLogEntryRenderer::RenderLogEntry(class UWorld* World, const FVisualL
 			break;
 		case EVisualLoggerShapeElement::Segment:
 		{
-			const float Thickness = float(ElementToDraw->Thicknes);
+			const float Thickness = float(ElementToDraw->Thickness);
 			const bool bDrawLabel = (ElementToDraw->Description.IsEmpty() == false);
 			const FVector* Location = ElementToDraw->Points.GetData();
 			const int32 NumPoints = ElementToDraw->Points.Num();
@@ -241,7 +234,7 @@ void FVisualLogEntryRenderer::RenderLogEntry(class UWorld* World, const FVisualL
 			break;
 		case EVisualLoggerShapeElement::Path:
 		{
-			const float Thickness = float(ElementToDraw->Thicknes);
+			const float Thickness = float(ElementToDraw->Thickness);
 			FVector Location = ElementToDraw->Points[0];
 			for (int32 Index = 1; Index < ElementToDraw->Points.Num(); ++Index)
 			{
@@ -254,7 +247,7 @@ void FVisualLogEntryRenderer::RenderLogEntry(class UWorld* World, const FVisualL
 		case EVisualLoggerShapeElement::Box:
 		case EVisualLoggerShapeElement::WireBox:
 		{
-			const float Thickness = float(ElementToDraw->Thicknes);
+			const float Thickness = float(ElementToDraw->Thickness);
 			const bool bDrawLabel = (ElementToDraw->Description.IsEmpty() == false);
 			const FVector* BoxExtent = ElementToDraw->Points.GetData();
 			const int32 NumPoints = ElementToDraw->Points.Num();
@@ -272,7 +265,7 @@ void FVisualLogEntryRenderer::RenderLogEntry(class UWorld* World, const FVisualL
 		case EVisualLoggerShapeElement::Cone:
 		case EVisualLoggerShapeElement::WireCone:
 		{
-		 	const float Thickness = float(ElementToDraw->Thicknes);
+		 	const float Thickness = float(ElementToDraw->Thickness);
 		 	const bool bDrawLabel = ElementToDraw->Description.IsEmpty() == false;
 		 	for (int32 Index = 0; Index + 2 < ElementToDraw->Points.Num(); Index += 3)
 		 	{
@@ -292,7 +285,7 @@ void FVisualLogEntryRenderer::RenderLogEntry(class UWorld* World, const FVisualL
 		case EVisualLoggerShapeElement::Cylinder:
 		case EVisualLoggerShapeElement::WireCylinder:
 		{
-			const float Thickness = float(ElementToDraw->Thicknes);
+			const float Thickness = float(ElementToDraw->Thickness);
 			const bool bDrawLabel = ElementToDraw->Description.IsEmpty() == false;
 			for (int32 Index = 0; Index + 2 < ElementToDraw->Points.Num(); Index += 3)
 			{
@@ -309,7 +302,7 @@ void FVisualLogEntryRenderer::RenderLogEntry(class UWorld* World, const FVisualL
 		case EVisualLoggerShapeElement::Capsule:
 		case EVisualLoggerShapeElement::WireCapsule:
 		{
-			const float Thickness = float(ElementToDraw->Thicknes);
+			const float Thickness = float(ElementToDraw->Thickness);
 			const bool bDrawLabel = ElementToDraw->Description.IsEmpty() == false;
 			for (int32 Index = 0; Index + 2 < ElementToDraw->Points.Num(); Index += 3)
 			{
@@ -319,9 +312,10 @@ void FVisualLogEntryRenderer::RenderLogEntry(class UWorld* World, const FVisualL
 				const float HalfHeight = static_cast<float>(FirstData.X);
 				const float Radius = static_cast<float>(FirstData.Y);
 				const FQuat Rotation = FQuat(FirstData.Z, SecondData.X, SecondData.Y, SecondData.Z);
-		
-				DrawDebugCapsule(World, Base, HalfHeight, Radius, Rotation, Color, false, -1.f, DepthPriority, Thickness);
-				RenderDescription(World, Canvas, Font, ElementToDraw, Base, Color, Index/3, ElementToDraw->Points.Num()/3);
+
+				const FVector Center = Base + Rotation.RotateVector(FVector(0, 0, HalfHeight));
+				DrawDebugCapsule(World, Center, HalfHeight, Radius, Rotation, Color, false, -1.f, DepthPriority, Thickness);
+				RenderDescription(World, Canvas, Font, ElementToDraw, Center, Color, Index/3, ElementToDraw->Points.Num()/3);
 			}
 		}
 			break;
@@ -415,12 +409,30 @@ void FVisualLogEntryRenderer::RenderLogEntry(class UWorld* World, const FVisualL
 				const FVector Center = ElementToDraw->Points[Index + 0];
 				const FVector UpAxis = ElementToDraw->Points[Index + 1];
 				const double Radius = ElementToDraw->Points[Index + 2].X;
-				const float Thickness = float(ElementToDraw->Thicknes);
+				const float Thickness = float(ElementToDraw->Thickness);
 
 				RenderCircle(World, Center, UpAxis, Radius, Thickness, Color, DepthPriority);
 				RenderDescription(World, Canvas, Font, ElementToDraw, Center, Color, Index/3, ElementToDraw->Points.Num()/3);
 			}
 		}
+			break;
+		case EVisualLoggerShapeElement::CoordinateSystem:
+		{
+			const float Thickness = float(ElementToDraw->Thickness);
+			const bool bDrawLabel = ElementToDraw->Description.IsEmpty() == false;
+			const int32 NumPoints = ElementToDraw->Points.Num();
+
+			for (int32 Index = 0; Index + 2 < NumPoints; Index += 3)
+			{
+				const FVector AxisLoc = ElementToDraw->Points[Index];
+				const FRotator AxisRot = ElementToDraw->Points[Index + 1].ToOrientationRotator();
+				const float Scale = ElementToDraw->Points[Index + 2].X;
+
+				DrawDebugCoordinateSystem(World, AxisLoc, AxisRot, Scale, /*bPersistentLines*/false, /*LifeTime*/-1, DepthPriority, Thickness);
+				RenderDescription(World, Canvas, Font, ElementToDraw, AxisLoc, Color, Index/3, ElementToDraw->Points.Num()/3);
+			}
+		}
+
 			break;
 		case EVisualLoggerShapeElement::Invalid:
 			UE_LOG(LogVisual, Warning, TEXT("Invalid element type"));

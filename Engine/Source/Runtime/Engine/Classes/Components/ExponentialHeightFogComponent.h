@@ -4,41 +4,11 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "StateStream/ExponentialHeightFogStateStreamHandle.h"
 #include "UObject/ObjectMacros.h"
 #include "Components/SceneComponent.h"
+#include "Rendering/ExponentialHeightFogData.h"
 #include "ExponentialHeightFogComponent.generated.h"
-
-/**
-*	Data for an individual fog line integral.
-*	This is the data which is not shared between fogs when multiple fogs are set up on a single UExponentialHeightFogComponent
-*/
-USTRUCT(BlueprintType)
-struct FExponentialHeightFogData
-{
-	GENERATED_USTRUCT_BODY()
-
-	/** Global density factor for this fog. */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, interp, Category=ExponentialHeightFogComponent, meta = (UIMin = "0", UIMax = ".05"))
-	float FogDensity = 0.02f;
-
-	/**
-	* Height density factor, controls how the density increases as height decreases.
-	* Smaller values make the visible transition larger.
-	*/
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, interp, Category=ExponentialHeightFogComponent, meta = (UIMin = "0.001", UIMax = "2"))
-	float FogHeightFalloff = 0.2f;
-
-	/** Height offset, relative to the actor position Z. */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, interp, Category=ExponentialHeightFogComponent)
-	float FogHeightOffset = 0.0f;
-
-	/** Clamp to valid ranges. This might be different from the UI clamp. */
-	void ClampToValidRanges()
-	{
-		FogDensity = FMath::Clamp(FogDensity, 0.0f, 10.0f);
-		FogHeightFalloff = FMath::Clamp(FogHeightFalloff, 0.0f, 2.0f);
-	}
-};
 
 /**
  *	Used to create fogging effects such as clouds but with a density that is related to the height of the fog.
@@ -221,6 +191,14 @@ class UExponentialHeightFogComponent : public USceneComponent
 	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadOnly, Category = Rendering)
 	uint8 bRenderInMainPass : 1;
 
+	/** If true, this component will be visible in reflection captures. */
+	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadOnly, Category = Rendering)
+	uint8 bVisibleInReflectionCaptures : 1;
+
+	/** If true, this component will be visible in real-time sky light reflection captures. */
+	UPROPERTY(EditAnywhere, AdvancedDisplay, BlueprintReadOnly, Category = Rendering)
+	uint8 bVisibleInRealTimeSkyCaptures : 1;
+
 
 public:
 	UFUNCTION(BlueprintCallable, Category="Rendering|Components|ExponentialHeightFog")
@@ -310,6 +288,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Rendering")
 	ENGINE_API void SetRenderInMainPass(bool bValue);
 
+	UFUNCTION(BlueprintCallable, Category="Rendering|DirectionalInscattering")
+	ENGINE_API void SetSkyAtmosphereAmbientContributionColorScale(FLinearColor NewValue);
+
 protected:
 	//~ Begin UActorComponent Interface.
 	ENGINE_API virtual void CreateRenderState_Concurrent(FRegisterComponentContext* Context) override;
@@ -318,6 +299,10 @@ protected:
 	//~ End UActorComponent Interface.
 
 	ENGINE_API void AddFogIfNeeded();
+
+	#if WITH_STATE_STREAM_ACTOR
+	FExponentialHeightFogHandle Handle;
+	#endif
 
 public:
 	//~ Begin UObject Interface

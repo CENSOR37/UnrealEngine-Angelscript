@@ -4,7 +4,9 @@ using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Threading;
 
@@ -16,6 +18,12 @@ namespace Gauntlet
 	/// </summary>
 	public class RpcLibrary
 	{
+		public class SimpleResponse
+		{
+			public bool Succeeded;
+			public string Value;
+		}
+
 		public static bool ValidateTarget(RpcTarget InTarget)
 		{
 			try
@@ -146,8 +154,54 @@ namespace Gauntlet
 
 		}
 
+		public static SimpleResponse GetSimpleResponse(HttpResponseMessage InResponse, bool bExceptionIfEmpty = false)
+		{
+			try
+			{
+				if (!bExceptionIfEmpty && InResponse == null)
+				{
+					return new SimpleResponse { Succeeded = false, Value = string.Empty };
+				}
+				StreamReader responseReader = new StreamReader(InResponse.Content.ReadAsStream());
+				if (!bExceptionIfEmpty && responseReader == null)
+				{
+					return new SimpleResponse { Succeeded = false, Value = string.Empty };
+				}
+				string ResponseString = responseReader.ReadToEnd();
+				responseReader.Close();
+				SimpleResponse ResponseObject = JsonConvert.DeserializeObject<SimpleResponse>(ResponseString);
+
+				if (ResponseObject == null)
+				{
+					if (bExceptionIfEmpty)
+					{
+						throw new TestException("Failed to deserialize HTTP Response!");
+					}
+					else
+					{
+						return new SimpleResponse { Succeeded = false, Value = string.Empty };
+					}
+				}
+
+				return ResponseObject;
+			}
+			catch (TestException)
+			{
+				throw;
+			}
+			catch (Exception Ex)
+			{
+				string ErrorMsg = string.Format("Failed to Get Response as Object. Message: {0}, Stacktrace: {1}", Ex.Message, Ex.StackTrace);
+				Log.Error(ErrorMsg);
+				throw new TestException(ErrorMsg);
+			}
+
+		}
+
+		public delegate void OnBeforeTimeoutDelegate();
+
 		public static bool DoWhile(string FuncName, Func<bool> RpcCall, 
-			int DelayInMilliseconds = 5 * 1000, int TimeoutInMilliseconds = 60 * 1000, bool bSuppressExceptions = false)
+			int DelayInMilliseconds = 5 * 1000, int TimeoutInMilliseconds = 60 * 1000, bool bSuppressExceptions = false, bool bSuppressTimeoutException = false, OnBeforeTimeoutDelegate OnBeforeTimeout = null)
 		{
 			Stopwatch StopTimer = Stopwatch.StartNew();
 			while (true)
@@ -170,11 +224,19 @@ namespace Gauntlet
 
 				if (StopTimer.ElapsedMilliseconds > TimeoutInMilliseconds)
 				{
-					throw new TestException($"{FuncName} timed out after {TimeoutInMilliseconds}ms");
+					OnBeforeTimeout?.Invoke();
+					string TimeoutErrorMessage = $"{FuncName} timed out after {TimeoutInMilliseconds}ms";
+					if (!bSuppressTimeoutException)
+					{
+						throw new TestException(TimeoutErrorMessage);
+					}
+					Log.Info(TimeoutErrorMessage);
+					break;
 				}
 
 				Thread.Sleep(DelayInMilliseconds);
 			}
+			return false;
 		}
 
 		public static bool DoUntil(string FuncName, Func<bool> RpcCall,
@@ -239,6 +301,20 @@ namespace Gauntlet
 			return RequestHistory;
 		}
 
+		public static bool LogMessageInTarget(RpcTarget InTarget, string Message)
+		{
+			if (InTarget == null)
+			{
+				return false;
+			}
+			Dictionary<string, object> RequestArgs = new Dictionary<string, object>
+			{
+				{ "Message", Message }
+			};
+			RpcExecutor.CallRpc(InTarget, "Log", 5000, RequestArgs);
+			return true;
+		}
+
 		public static bool RunAndWaitForCheatCommand(RpcTarget InTarget, string CheatString)
         {
         	if (InTarget == null)
@@ -261,18 +337,6 @@ namespace Gauntlet
 	        return true;
         }
 
-		public static bool ExecuteConsoleCommand(RpcTarget InTarget, string ConsoleCommandString)
-		{
-			if (InTarget == null)
-			{
-				return false;
-			}
-			Dictionary<string, object> RequestArgs = new Dictionary<string, object>();
-			RequestArgs.Add("Command", ConsoleCommandString);
-			RpcExecutor.CallRpc(InTarget, "ExecuteConsoleCommand", 5000, RequestArgs);
-			return true;
-		}
-
 		public static bool ExitClient(RpcTarget InTarget)
 		{
 			if (InTarget == null)
@@ -283,8 +347,17 @@ namespace Gauntlet
 			return true;
 		}
 
+		/// <summary>
+		/// Works with core editor and UEFN
+		/// </summary>
+		/// <returns>Is edit quit successfully</returns>
 		public static bool QuitEditor(RpcTarget InTarget)
 		{
+			if (!InTarget.TargetType.IsEditor())
+			{
+				throw new TestException("QuitEditor failed! The target is not an editor. 'QuitEditor' can only be executed in an editor context.");
+			}
+
 			try
 			{
 				ValidateTarget(InTarget);
@@ -297,7 +370,7 @@ namespace Gauntlet
 
 				FortBaseRpcHttpResponse ResponseObject = GetResponseAsObject<FortBaseRpcHttpResponse>(Response);
 
-				if (ResponseObject.WasSuccessful == false)
+				if (!ResponseObject.WasSuccessful)
 				{
 					if (!string.IsNullOrEmpty(ResponseObject.Message))
 					{
@@ -343,14 +416,14 @@ namespace Gauntlet
 					return false;
 				}
 
-				FortBaseRpcHttpResponse ResponseObject = GetResponseAsObject<FortBaseRpcHttpResponse>(Response);
-
-				if (ResponseObject.WasSuccessful == false && !string.IsNullOrEmpty(ResponseObject.Message))
+				SimpleResponse SimpleResponse = GetSimpleResponse(Response);
+				if (!SimpleResponse.Succeeded)
 				{
-					throw new TestException("CheckFEngineLoopInitComplete failed! Error: {0}", ResponseObject.Message);
+					InTarget.LogInfo("CheckFEngineLoopInitComplete failed! Error: {0}", SimpleResponse.Value);
+					return false;
 				}
 
-				return ResponseObject.WasSuccessful;
+				return true;
 
 			}
 			catch (TestException)
@@ -391,7 +464,8 @@ namespace Gauntlet
 		public static void WaitForIncomingTargetMessage(List<RpcTarget> InTargets, string MessageCategory,
 		string MessageContents, int TimeoutInSeconds = 300, int TimeBetweenRetriesInSeconds = 60)
 		{
-			int TotalTargets = InTargets.Count;
+			int DeferedRolesAmount = InTargets.Count(Target => Target.IsDeferStart);
+			int TotalTargets = InTargets.Count - DeferedRolesAmount;
 			int TotalMatches = 0;
 
 			DateTime TimeoutEnd = DateTime.UtcNow.AddSeconds(TimeoutInSeconds);
@@ -499,7 +573,8 @@ namespace Gauntlet
 		/// <exception cref="TestException"></exception>
 		public static void WaitForAllTargetsToGetEndpoints(List<RpcTarget> InTargets, int TimeoutInSeconds = 300, int TimeBetweenRetriesInSeconds = 60)
 		{
-			int TotalTargets = InTargets.Count;
+			int DeferedRolesAmount = InTargets.Count(Target => Target.IsDeferStart);
+			int TotalTargets = InTargets.Count - DeferedRolesAmount;
 			int TargetsThatHaveRpcs = 0;
 			DateTime TimeoutEnd = DateTime.UtcNow.AddSeconds(TimeoutInSeconds);
 
@@ -510,6 +585,12 @@ namespace Gauntlet
 
 				foreach (RpcTarget Target in InTargets)
 				{
+					if (Target.IsDeferStart)
+					{
+						Target.LogInfo("Target {0} is marked as a defer start. Move on to the next target.", Target.TargetName);
+						continue;
+					}
+
 					Target.LogInfo("Attempting to get RPC's from Remote Process");
 
 					// target already retrieved RPC's, don't re-query
@@ -551,14 +632,66 @@ namespace Gauntlet
 
 	public static class RpcLibraryExtensions
 	{
-		public static bool SaveDirtyAssets(this RpcTarget InTarget)
+		// Adds an RPC argument to the dictionary if it's value is not null
+#nullable enable
+		public static bool AddOptional<T>(this Dictionary<string, object> InArgs, string InKey, [NotNullWhen(true)] T? InValue)
 		{
-			return RpcLibrary.ExecuteRpcCheckSuccess(InTarget, "EditorSaveDirtyPackages");
+			if (InValue is not null)
+			{
+				InArgs.Add(InKey, InValue);
+
+				return true;
+			}
+
+			return false;
+		}
+#nullable disable
+
+
+		// Check if the RPC in the available list
+		public static bool IsRpcAvailable(this RpcTarget RpcTarget, string RPCName)
+		{
+			return RpcTarget.AvailableRPCs.Any(R => Equals(RPCName, R.Name));
 		}
 
 		public static bool AutomationControllerClearReports(this RpcTarget InTarget)
 		{
-			return RpcLibrary.ExecuteRpcCheckSuccess(InTarget, "AutomationControllerClearReports");
+			const string RPCName = "AutomationControllerClearReports";
+			using (HttpResponseMessage RpcResponse = RpcExecutor.CallRpc(InTarget, RPCName))
+			{
+				RpcLibrary.SimpleResponse Response = RpcLibrary.GetSimpleResponse(RpcResponse);
+				if (!Response.Succeeded)
+				{
+					throw new TestException($"RPC '{RPCName}' failed: {Response.Value}");
+				}
+
+				return true;
+			}
+		}
+
+		public static bool AutomationControllerSummarizeReports(this RpcTarget InTarget, out Dictionary<string, string> OutResponse)
+		{
+			const string RPCName = "AutomationControllerSummarizeReports";
+			try
+			{
+				using (HttpResponseMessage RpcResponse = RpcExecutor.CallRpc(InTarget, RPCName))
+				{
+					if (RpcResponse != null)
+					{
+						OutResponse = RpcLibrary.GetResponseAsObject<Dictionary<string, string>>(RpcResponse);
+						return true;
+					}
+
+					OutResponse = null;
+					return false;
+				}
+			}
+			catch (TestException Exception)
+			{
+				Log.Error($"Automation test caused {Exception}");
+				OutResponse = null;
+				return false;
+			}
 		}
 	}
 

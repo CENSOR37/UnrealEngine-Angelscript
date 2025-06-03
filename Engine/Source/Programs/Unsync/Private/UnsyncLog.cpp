@@ -15,8 +15,10 @@
 #include <vector>
 #include <chrono>
 
+UNSYNC_THIRD_PARTY_INCLUDES_START
 #include <fmt/format.h>
 #include <fmt/chrono.h>
+UNSYNC_THIRD_PARTY_INCLUDES_END
 
 #if UNSYNC_PLATFORM_WINDOWS
 #	include <Dbghelp.h>
@@ -25,6 +27,11 @@
 #endif	// UNSYNC_PLATFORM_WINDOWS
 
 namespace unsync {
+
+static constexpr size_t TimestampStringSize = sizeof("YYYY-MM-DDTHH:MM:SS.sssZ");
+using FTimestampString = fmt::basic_memory_buffer<char, TimestampStringSize>;
+static FTimestampString FormatTimestamp(std::chrono::system_clock::time_point Timestamp);
+static FTimestampString FormatWindowsFileTime(uint64 Ticks);
 
 #if UNSYNC_PLATFORM_WINDOWS
 bool
@@ -119,7 +126,8 @@ struct FLogFile
 #if UNSYNC_PLATFORM_WINDOWS
 		Handle = _wfopen(InFilename, L"wt, ccs=UNICODE");
 #else
-		// TODO
+		std::string FilenameUtf8 = ConvertWideToUtf8(std::wstring_view(InFilename));
+		Handle					 = fopen(FilenameUtf8.c_str(), "wt");
 #endif
 	}
 
@@ -137,6 +145,44 @@ struct FLogFile
 
 std::unique_ptr<FLogFile> GLogFile;
 
+static void
+RotateLogs(const FPath& LogFilename)
+{
+	static const FPath ExpectedSuffix(".log");
+
+	std::error_code ErrorCode;
+	FFileAttributes ExistingAttrib = GetFileAttrib(LogFilename);
+
+	if (!LogFilename.has_parent_path() || !ExistingAttrib.bValid)
+	{
+		return;
+	}
+
+	FTimestampString TimestampString	= FormatWindowsFileTime(ExistingAttrib.Mtime);
+	std::string		 BackupExtensionStr = TimestampString.data();
+	std::replace_if(
+		BackupExtensionStr.begin(),
+		BackupExtensionStr.end(),
+		[](char C) { return C == ':' || C == '.'; },
+		'-');
+	BackupExtensionStr += ".log";
+
+	FPath BackupExtension	= FPath(BackupExtensionStr);
+	FPath BackupLogFilename = LogFilename;
+	BackupLogFilename.replace_extension(BackupExtension);
+
+	FileRename(LogFilename, BackupLogFilename, ErrorCode);
+
+	FPath LogDirectory = LogFilename.parent_path();
+
+	FPathFilterCallback Filter = [](const FPath& CandidatePath)
+	{
+		return CandidatePath.has_extension() && CandidatePath.native().ends_with(ExpectedSuffix.native());
+	};
+
+	DeleteOldFilesInDirectory(LogDirectory, 10 /*files to keep*/, true /*allow in dry run*/, Filter);
+}
+
 void
 LogSetFileInternal(const wchar_t* Filename)
 {
@@ -153,6 +199,8 @@ std::vector<std::unique_ptr<FLogFile>> GLogFileStack;
 FLogFileScope::FLogFileScope(const wchar_t* Filename)
 {
 	std::wstring CommandLine;
+
+	RotateLogs(FPath(Filename));
 
 	{
 		std::lock_guard<std::mutex> LockGuard(GLogMutex);
@@ -240,10 +288,6 @@ LogFlush()
 	}
 }
 
-static constexpr size_t TimestampStringSize = sizeof("YYYY-MM-DDTHH:MM:SS.sssZ");
-
-using FTimestampString = fmt::basic_memory_buffer<char, TimestampStringSize>;
-
 static FTimestampString
 FormatTimestamp(std::chrono::system_clock::time_point Timestamp)
 {
@@ -259,6 +303,13 @@ FormatTimestamp(std::chrono::system_clock::time_point Timestamp)
 	UNSYNC_ASSERT(Result.size() == TimestampStringSize);
 
 	return Result;
+}
+
+static FTimestampString
+FormatWindowsFileTime(uint64 Ticks)
+{
+	std::filesystem::file_time_type FileTime = FromWindowsFileTime(Ticks);
+	return FormatTimestamp(SystemTimeFromFileTime(FileTime));
 }
 
 void

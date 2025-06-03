@@ -43,7 +43,7 @@ public:
 	virtual ~FD3D12Texture();
 
 	// IRefCountedObject interface overrides from FD3D12BaseShaderResource
-	virtual uint32 AddRef() const override						{ return FRHIResource::AddRef();	}
+	virtual FReturnedRefCountValue AddRef() const override		{ return FReturnedRefCountValue{FRHIResource::AddRef()};	}
 	virtual uint32 Release() const override						{ return FRHIResource::Release();	}
 	virtual uint32 GetRefCount() const override					{ return FRHIResource::GetRefCount(); }
 
@@ -53,7 +53,11 @@ public:
 #endif
 
 	// FRHITexture overrides
-	virtual void* GetTextureBaseRHI() override final			{ return this; }
+#if D3D12RHI_USE_DUMMY_BACKBUFFER
+	virtual void* GetTextureBaseRHI() override	{ return this; }
+#else
+	virtual void* GetTextureBaseRHI() override final { return this; }
+#endif
 	virtual void* GetNativeResource() const override final;
 	virtual FRHIDescriptorHandle GetDefaultBindlessHandle() const override;
 			
@@ -119,8 +123,8 @@ public:
 	}
 
 	// Locking/update functions
-	void* Lock(FRHICommandListImmediate& RHICmdList, uint32 MipIndex, uint32 ArrayIndex, EResourceLockMode LockMode, uint32& DestStride, uint64* OutLockedByteCount = nullptr);
-	void Unlock(FRHICommandListBase& RHICmdList, uint32 MipIndex, uint32 ArrayIndex);
+	FRHILockTextureResult Lock(FRHICommandListBase& RHICmdList, const FRHILockTextureArgs& Arguments);
+	void Unlock(FRHICommandListBase& RHICmdList, const FRHILockTextureArgs& Arguments);
 
 	void UpdateTexture2D(FRHICommandListBase& RHICmdList, uint32 MipIndex, const struct FUpdateTextureRegion2D& UpdateRegion, uint32 SourcePitch, const uint8* SourceData);
 	void UpdateTexture(FD3D12CommandContext& Context, uint32 MipIndex, uint32 DestX, uint32 DestY, uint32 DestZ, const D3D12_TEXTURE_COPY_LOCATION& SourceCopyLocation);
@@ -130,6 +134,9 @@ public:
 	// Resource aliasing
 	void AliasResources(FD3D12Texture* Texture);
 	void SetAliasingSource(FTextureRHIRef& SourceTextureRHI)	{ AliasingSourceTexture = SourceTextureRHI; }
+
+	// Staging buffer reuse
+	void ReuseStagingBuffer(TUniquePtr<FD3D12LockedResource>&& LockedResource, uint32 Subresource);
 
 protected:
 	// A shader resource view of the texture.
@@ -207,6 +214,9 @@ public:
 	FRHITexture* GetBackBufferTexture() const;
 	virtual FRHIDescriptorHandle GetDefaultBindlessHandle() const override;
 
+	// FRHITexture overrides
+	virtual void* GetTextureBaseRHI() override { return (void*)GetBackBufferTexture(); }
+
 private:
 	FD3D12Viewport* const Viewport;
 };
@@ -220,16 +230,7 @@ FORCEINLINE FD3D12Texture* GetD3D12TextureFromRHITexture(FRHITexture* Texture)
 		return NULL;
 	}
 	
-	// If it's the dummy backbuffer then swap with actual current RHI backbuffer right now
 	FRHITexture* RHITexture = Texture;
-#if D3D12RHI_USE_DUMMY_BACKBUFFER
-	if (RHITexture && EnumHasAnyFlags(RHITexture->GetFlags(), TexCreate_Presentable))
-	{
-		FD3D12BackBufferReferenceTexture2D* BufferBufferReferenceTexture = (FD3D12BackBufferReferenceTexture2D*)RHITexture;
-		RHITexture = BufferBufferReferenceTexture->GetBackBufferTexture();
-	}
-#endif
-
 	FD3D12Texture* Result((FD3D12Texture*)RHITexture->GetTextureBaseRHI());
 	check(Result);
 	return Result;

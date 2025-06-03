@@ -69,9 +69,9 @@ struct FChaosVDConstraintDataWrapperBase : public FChaosVDWrapperDataBase
 	GENERATED_BODY()
 	virtual ~FChaosVDConstraintDataWrapperBase() override = default;
 
-	CHAOSVDRUNTIME_API virtual int32 GetSolverID() const  { return INDEX_NONE; }
-	CHAOSVDRUNTIME_API virtual int32 GetParticleIDAtSlot (EChaosVDParticlePairIndex IndexSlot) const { return INDEX_NONE;}
-	CHAOSVDRUNTIME_API virtual int32 GetConstraintIndex () const {  return INDEX_NONE; }
+	virtual int32 GetSolverID() const  { return INDEX_NONE; }
+	virtual int32 GetParticleIDAtSlot (EChaosVDParticlePairIndex IndexSlot) const { return INDEX_NONE;}
+	virtual int32 GetConstraintIndex () const {  return INDEX_NONE; }
 };
 
 USTRUCT()
@@ -86,6 +86,7 @@ struct FChaosVDFRigidParticleControlFlags : public FChaosVDWrapperDataBase
 		  bInertiaConditioningEnabled(false), 
 		  GravityGroupIndex(0),
 		  bMACDEnabled(false), 
+		  bGyroscopicTorqueEnabled(false),
 		  PositionSolverIterationCount(8),
 		  VelocitySolverIterationCount(1),
 		  ProjectionSolverIterationCount(1)
@@ -103,8 +104,21 @@ struct FChaosVDFRigidParticleControlFlags : public FChaosVDWrapperDataBase
 		bInertiaConditioningEnabled = Other.GetInertiaConditioningEnabled();
 		GravityGroupIndex = Other.GetGravityGroupIndex();
 		bMACDEnabled = Other.GetMACDEnabled();
+		bGyroscopicTorqueEnabled = Other.GetGyroscopicTorqueEnabled();
 
 		bHasValidData = true;
+	}
+
+	template <typename TOther>
+	void CopyTo(TOther& Other) const
+	{
+		Other.SetGravityEnabled(bGravityEnabled);
+		Other.SetCCDEnabled(bCCDEnabled);
+		Other.SetOneWayInteractionEnabled(bOneWayInteractionEnabled);
+		Other.SetInertiaConditioningEnabled(bInertiaConditioningEnabled);
+		Other.SetGravityGroupIndex(GravityGroupIndex);
+		Other.SetMACDEnabled(bMACDEnabled);
+		Other.SetGyroscopicTorqueEnabled(bGyroscopicTorqueEnabled);
 	}
 
 	UPROPERTY(VisibleAnywhere, Category= "Particle Control Flags")
@@ -120,6 +134,8 @@ struct FChaosVDFRigidParticleControlFlags : public FChaosVDWrapperDataBase
 	UPROPERTY(VisibleAnywhere, Category = "Particle Control Flags")
 	bool bMACDEnabled;
 	UPROPERTY(VisibleAnywhere, Category = "Particle Control Flags")
+	bool bGyroscopicTorqueEnabled;
+	UPROPERTY(VisibleAnywhere, Category = "Particle Control Flags")
 	uint8 PositionSolverIterationCount;
 	UPROPERTY(VisibleAnywhere, Category = "Particle Control Flags")
 	uint8 VelocitySolverIterationCount;
@@ -127,11 +143,7 @@ struct FChaosVDFRigidParticleControlFlags : public FChaosVDWrapperDataBase
 	uint8 ProjectionSolverIterationCount;
 };
 
-inline FArchive& operator<<(FArchive& Ar, FChaosVDFRigidParticleControlFlags& Data)
-{
-	Data.Serialize(Ar);
-	return Ar;
-}
+CVD_IMPLEMENT_SERIALIZER(FChaosVDFRigidParticleControlFlags)
 
 template<>
 struct TStructOpsTypeTraits<FChaosVDFRigidParticleControlFlags> : public TStructOpsTypeTraitsBase2<FChaosVDFRigidParticleControlFlags>
@@ -154,13 +166,43 @@ struct FChaosVDParticlePositionRotation : public FChaosVDWrapperDataBase
 	{
 	}
 
-	template <typename TOther>
-	void CopyFrom(const TOther& Other)
+	enum class EAccessorType
 	{
-		MX = Other->GetP();
-		MR = Other->GetQ();
-		
+		PQ,
+		XR
+	};
+
+	template <typename OtherType, EAccessorType AccessorType>
+	void CopyFrom(const OtherType& Other)
+	{
+		if constexpr (AccessorType == EAccessorType::PQ)
+		{
+			MX = Other.GetP();
+			MR = Other.GetQ();
+
+		}
+		else if (AccessorType == EAccessorType::XR)
+		{
+			MX = Other.GetX();
+			MR = Other.GetR();
+		}
+
 		bHasValidData = true;
+	}
+
+	template <typename OtherType, EAccessorType AccessorType>
+	void CopyTo(OtherType& Other) const
+	{
+		if constexpr (AccessorType == EAccessorType::PQ)
+		{
+			Other.SetP(MX);
+			Other.SetQ(MR);
+		}
+		else if (AccessorType == EAccessorType::XR)
+		{
+			Other.SetX(MX);
+			Other.SetR(MR);
+		}
 	}
 
 	CHAOSVDRUNTIME_API bool Serialize(FArchive& Ar);
@@ -172,20 +214,7 @@ struct FChaosVDParticlePositionRotation : public FChaosVDWrapperDataBase
 	FQuat MR = FQuat(ForceInit);
 };
 
-inline FArchive& operator<<(FArchive& Ar, FChaosVDParticlePositionRotation& Data)
-{
-	Data.Serialize(Ar);
-	return Ar;
-}
-
-template<>
-struct TStructOpsTypeTraits<FChaosVDParticlePositionRotation> : public TStructOpsTypeTraitsBase2<FChaosVDParticlePositionRotation>
-{
-	enum
-	{
-		WithSerializer = true,
-	};
-};
+CVD_IMPLEMENT_SERIALIZER(FChaosVDParticlePositionRotation)
 
 /** Simplified UStruct version of FParticleVelocities.
  * Used to be able to show the values in the editor and allow changes via the Property Editor.
@@ -209,6 +238,13 @@ struct FChaosVDParticleVelocities : public FChaosVDWrapperDataBase
 		bHasValidData = true;
 	}
 	
+	template <typename TOther>
+	void CopyTo(TOther& Other) const
+	{
+		Other.SetV(MV);
+		Other.SetW(MW);
+	}
+	
 	UPROPERTY(VisibleAnywhere, Category= "Particle Velocities")
 	FVector MV = FVector(ForceInit);
 
@@ -216,20 +252,41 @@ struct FChaosVDParticleVelocities : public FChaosVDWrapperDataBase
 	FVector MW = FVector(ForceInit);
 };
 
-inline FArchive& operator<<(FArchive& Ar, FChaosVDParticleVelocities& Data)
-{
-	Data.Serialize(Ar);
-	return Ar;
-}
+CVD_IMPLEMENT_SERIALIZER(FChaosVDParticleVelocities)
 
-template<>
-struct TStructOpsTypeTraits<FChaosVDParticleVelocities> : public TStructOpsTypeTraitsBase2<FChaosVDParticleVelocities>
+USTRUCT()
+struct FChaosVDParticleBounds : public FChaosVDWrapperDataBase
 {
-	enum
+	GENERATED_BODY()
+
+	FChaosVDParticleBounds()
 	{
-		WithSerializer = true,
-	};
+	}
+
+	CHAOSVDRUNTIME_API bool Serialize(FArchive& Ar);
+
+	template <typename TOther>
+	void CopyFrom(const TOther& Other)
+	{
+		MMin = Other.WorldSpaceInflatedBounds().Min();
+		MMax = Other.WorldSpaceInflatedBounds().Max();
+		bHasValidData = true;
+	}
+
+	template <typename TOther>
+	void CopyTo(TOther& Other) const
+	{
+		// TODO:
+	}
+
+	UPROPERTY(VisibleAnywhere, Category = "Particle Bounds Min")
+	FVector MMin = FVector(ForceInit);
+
+	UPROPERTY(VisibleAnywhere, Category = "Particle Bounds Max")
+	FVector MMax = FVector(ForceInit);
 };
+
+CVD_IMPLEMENT_SERIALIZER(FChaosVDParticleBounds)
 
 /** Simplified UStruct version of FParticleDynamics.
  * Used to be able to show the values in the editor and allow changes via the Property Editor.
@@ -246,7 +303,7 @@ struct FChaosVDParticleDynamics : public FChaosVDWrapperDataBase
 	CHAOSVDRUNTIME_API bool Serialize(FArchive& Ar);
 
 	template <typename TOther>
-	void CopyFrom(const TOther& Other)
+	void CopyFrom(TOther& Other)
 	{
 		MAcceleration = Other.Acceleration();
 		MAngularAcceleration = Other.AngularAcceleration();
@@ -254,6 +311,15 @@ struct FChaosVDParticleDynamics : public FChaosVDWrapperDataBase
 		MAngularImpulseVelocity = Other.AngularImpulseVelocity();
 
 		bHasValidData = true;
+	}
+
+	template <typename TOther>
+	void CopyTo(TOther& Other) const
+	{
+		Other.SetAcceleration(MAcceleration);
+        Other.SetAngularAcceleration(MAngularAcceleration);
+		Other.SetLinearImpulseVelocity(MLinearImpulseVelocity);
+        Other.SetAngularImpulseVelocity(MAngularImpulseVelocity);
 	}
 
 	UPROPERTY(VisibleAnywhere, Category= "Particle Dynamics")
@@ -269,21 +335,7 @@ struct FChaosVDParticleDynamics : public FChaosVDWrapperDataBase
 	FVector MAngularImpulseVelocity = FVector(ForceInit);
 };
 
-inline FArchive& operator<<(FArchive& Ar, FChaosVDParticleDynamics& Data)
-{
-	Data.Serialize(Ar);
-	return Ar;
-}
-
-template<>
-struct TStructOpsTypeTraits<FChaosVDParticleDynamics> : public TStructOpsTypeTraitsBase2<FChaosVDParticleDynamics>
-{
-	enum
-	{
-		WithSerializer = true,
-	};
-};
-
+CVD_IMPLEMENT_SERIALIZER(FChaosVDParticleDynamics)
 
 /** Simplified UStruct version of FParticleMassProps.
  * Used to be able to show the values in the editor and allow changes via the Property Editor.
@@ -312,6 +364,17 @@ struct FChaosVDParticleMassProps : public FChaosVDWrapperDataBase
 		bHasValidData = true;
 	}
 	
+	template <typename TOther>
+	void CopyTo(TOther& Other) const
+	{
+		Other.SetCenterOfMass(MCenterOfMass);
+		Other.SetRotationOfMass(MRotationOfMass);
+		Other.SetI(MI);
+		Other.SetInvI(MInvI);
+		Other.SetM(MM);
+		Other.SetInvM(MInvM);
+	}
+	
 	UPROPERTY(VisibleAnywhere, Category= "Particle Mass Props")
 	FVector MCenterOfMass = FVector(ForceInit);
 
@@ -331,20 +394,7 @@ struct FChaosVDParticleMassProps : public FChaosVDWrapperDataBase
 	double MInvM = 0.0;
 };
 
-inline FArchive& operator<<(FArchive& Ar, FChaosVDParticleMassProps& Data)
-{
-	Data.Serialize(Ar);
-	return Ar;
-}
-
-template<>
-struct TStructOpsTypeTraits<FChaosVDParticleMassProps> : public TStructOpsTypeTraitsBase2<FChaosVDParticleMassProps>
-{
-	enum
-	{
-		WithSerializer = true,
-	};
-};
+CVD_IMPLEMENT_SERIALIZER(FChaosVDParticleMassProps)
 
 /** Simplified UStruct version of FParticleDynamicMisc.
  * Used to be able to show the values in the editor and allow changes via the Property Editor.
@@ -354,7 +404,7 @@ struct FChaosVDParticleDynamicMisc : public FChaosVDWrapperDataBase
 {
 	GENERATED_BODY()
 
-	FChaosVDParticleDynamicMisc(): MAngularEtherDrag(0), MMaxLinearSpeedSq(0), MMaxAngularSpeedSq(0), MInitialOverlapDepenetrationVelocity(0), MSleepThresholdMultiplier(1),
+	FChaosVDParticleDynamicMisc(): MLinearEtherDrag(0), MAngularEtherDrag(0), MMaxLinearSpeedSq(0), MMaxAngularSpeedSq(0), MInitialOverlapDepenetrationVelocity(0), MSleepThresholdMultiplier(1),
 	                               MCollisionGroup(0), MObjectState(), MSleepType(), bDisabled(false)
 	{
 	}
@@ -364,7 +414,7 @@ struct FChaosVDParticleDynamicMisc : public FChaosVDWrapperDataBase
 	template <typename TOther>
 	void CopyFrom(const TOther& Other)
 	{
-		MAngularEtherDrag = Other.LinearEtherDrag();
+		MLinearEtherDrag = Other.LinearEtherDrag();
 		MAngularEtherDrag = Other.AngularEtherDrag();
 		MMaxLinearSpeedSq = Other.MaxLinearSpeedSq();
 		MMaxAngularSpeedSq = Other.MaxAngularSpeedSq();
@@ -381,6 +431,30 @@ struct FChaosVDParticleDynamicMisc : public FChaosVDWrapperDataBase
 
 		bHasValidData = true;
 	}
+	
+	template <typename OtherType, typename ControlFlagsType, typename SleepStateType>
+	void CopyWithoutStateTo(OtherType& Other) const
+	{
+		Other.SetLinearEtherDrag(MLinearEtherDrag);
+		Other.SetAngularEtherDrag(MAngularEtherDrag);
+		Other.SetMaxLinearSpeedSq(MMaxLinearSpeedSq);
+		Other.SetMaxAngularSpeedSq(MMaxAngularSpeedSq);
+		Other.SetInitialOverlapDepenetrationVelocity(MInitialOverlapDepenetrationVelocity);
+		Other.SetSleepThresholdMultiplier(MSleepThresholdMultiplier);
+		Other.SetCollisionGroup(MCollisionGroup);
+		Other.SetSleepType(static_cast<SleepStateType>(MSleepType));
+		Other.SetCollisionConstraintFlags(MCollisionConstraintFlag);
+
+		ControlFlagsType ControlFlags;
+		MControlFlags.CopyTo(ControlFlags);
+
+		Other.SetControlFlags(ControlFlags);
+		
+		Other.SetDisabled(bDisabled);
+	}
+
+	UPROPERTY(VisibleAnywhere, Category= "Particle Dynamic Misc")
+	double MLinearEtherDrag;
 
 	UPROPERTY(VisibleAnywhere, Category= "Particle Dynamic Misc")
 	double MAngularEtherDrag;
@@ -416,20 +490,7 @@ struct FChaosVDParticleDynamicMisc : public FChaosVDWrapperDataBase
 	bool bDisabled;
 };
 
-inline FArchive& operator<<(FArchive& Ar, FChaosVDParticleDynamicMisc& Data)
-{
-	Data.Serialize(Ar);
-	return Ar;
-}
-
-template<>
-struct TStructOpsTypeTraits<FChaosVDParticleDynamicMisc> : public TStructOpsTypeTraitsBase2<FChaosVDParticleDynamicMisc>
-{
-	enum
-	{
-		WithSerializer = true,
-	};
-};
+CVD_IMPLEMENT_SERIALIZER(FChaosVDParticleDynamicMisc)
 
 /** Represents the data of a connectivity Edge that CVD can use to reconstruct it during playback */
 USTRUCT()
@@ -443,7 +504,7 @@ struct FChaosVDConnectivityEdge
 	UPROPERTY(VisibleAnywhere, Category=ConnectivityEdge)
 	float Strain = 0.0f;
 
-	CHAOSVDRUNTIME_API bool Serialize(FArchive& Ar)
+	bool Serialize(FArchive& Ar)
 	{
 		Ar << SiblingParticleID;
 		Ar << Strain;
@@ -452,20 +513,7 @@ struct FChaosVDConnectivityEdge
 	}
 };
 
-inline FArchive& operator<<(FArchive& Ar, FChaosVDConnectivityEdge& Data)
-{
-	Data.Serialize(Ar);
-	return Ar;
-}
-
-template<>
-struct TStructOpsTypeTraits<FChaosVDConnectivityEdge> : public TStructOpsTypeTraitsBase2<FChaosVDConnectivityEdge>
-{
-	enum
-	{
-		WithSerializer = true,
-	};
-};
+CVD_IMPLEMENT_SERIALIZER(FChaosVDConnectivityEdge)
 
 /** Structure contained data from a Clustered Particle.
  * Used to be able to show the values in the editor and allow changes via the Property Editor.
@@ -510,6 +558,12 @@ struct FChaosVDParticleCluster : public FChaosVDWrapperDataBase
 		
 		bHasValidData = true;
 	}
+	
+	template <typename TOther>
+	void CopyTo(TOther& Other) const
+	{
+		//TODO:
+	}
 
 	UPROPERTY(VisibleAnywhere, Category= "Particle Cluster")
 	int32 ParentParticleID = INDEX_NONE;
@@ -551,21 +605,95 @@ struct FChaosVDParticleCluster : public FChaosVDWrapperDataBase
 	bool bIsChildToParentLocked = false;
 };
 
-inline FArchive& operator<<(FArchive& Ar, FChaosVDParticleCluster& Data)
-{
-	Data.Serialize(Ar);
-	return Ar;
-}
+CVD_IMPLEMENT_SERIALIZER(FChaosVDParticleCluster)
 
-template<>
-struct TStructOpsTypeTraits<FChaosVDParticleCluster> : public TStructOpsTypeTraitsBase2<FChaosVDParticleCluster>
+UENUM()
+enum class EChaosVDParticleContext
 {
-	enum
-	{
-		WithSerializer = true,
-	};
+	Invalid,
+	GameThread,
+	PhysicsThread,
 };
 
+UENUM()
+enum class EChaosVDKinematicTargetMode
+{
+	None,			/** Particle does not move and no data is changed */
+	Reset,			/** Particle does not move, velocity and angular velocity are zeroed, then mode is set to "None". */
+	Position,		/** Particle is moved to Kinematic Target transform, velocity and angular velocity updated to reflect the change, then mode is set to "Reset". */
+	Velocity,		/** Particle is moved based on velocity and angular velocity, mode remains as "Velocity" until changed. */
+};
+
+USTRUCT()
+struct FChaosVDKinematicTarget : public FChaosVDWrapperDataBase
+{
+	GENERATED_BODY()
+
+	CHAOSVDRUNTIME_API bool Serialize(FArchive& Ar);
+
+	template <typename OtherType>
+	void CopyFrom(const OtherType& Other)
+	{
+		Mode = static_cast<EChaosVDKinematicTargetMode>(Other.GetMode());
+
+		if (Mode == EChaosVDKinematicTargetMode::Position)
+		{
+			Position = Other.GetPosition();
+			Rotation = FQuat(Other.GetRotation());
+		}
+
+		bHasValidData = true;
+	}
+
+	template <typename OtherType, class ModeType>
+	void CopyTo(OtherType& Other) const
+	{
+		Other.SetTargetMode(Position, Rotation);
+		Other.SetMode(static_cast<ModeType>(Mode));
+	}
+
+	UPROPERTY(VisibleAnywhere, Category= "Kinematic Target")
+	FQuat Rotation = FQuat(ForceInit);
+
+	UPROPERTY(VisibleAnywhere, Category= "Kinematic Target")
+	FVector Position = FVector(ForceInit);;
+
+	UPROPERTY(VisibleAnywhere, Category= "Kinematic Target")
+	EChaosVDKinematicTargetMode Mode = EChaosVDKinematicTargetMode::None;
+};
+
+CVD_IMPLEMENT_SERIALIZER(FChaosVDKinematicTarget)
+
+USTRUCT()
+struct FChaosVDVSmooth : public FChaosVDWrapperDataBase
+{
+	GENERATED_BODY()
+
+	CHAOSVDRUNTIME_API bool Serialize(FArchive& Ar);
+
+	template <typename OtherType>
+	void CopyFrom(const OtherType& Other)
+	{
+		MV = Other.VSmooth();
+		MW = Other.WSmooth();
+
+		bHasValidData = true;
+	}
+
+	template <typename OtherType>
+	void CopyTo(OtherType& Other) const
+	{
+		Other.SetVSmooth(MV);
+		Other.SetWSmooth(MW);
+	}
+
+	UPROPERTY(VisibleAnywhere, Category= "VSmooth")
+	FVector MV = FVector(ForceInit);
+	UPROPERTY(VisibleAnywhere, Category= "VSmooth")
+	FVector MW = FVector(ForceInit);
+};
+
+CVD_IMPLEMENT_SERIALIZER(FChaosVDVSmooth)
 
 /** Simplified UStruct version of FChaosVDParticleDataWrapper.
  * Used to be able to show the values in the editor and allow changes via the Property Editor.
@@ -583,11 +711,20 @@ struct FChaosVDParticleDataWrapper : public FChaosVDWrapperDataBase
 	{
 	}
 
+	UPROPERTY()
+	int32 DirtyFlagsBits = 0;
+
+	UPROPERTY()
+	EChaosVDParticleContext ParticleContext = EChaosVDParticleContext::Invalid;
+
 	UPROPERTY(VisibleAnywhere, Category= "General")
 	uint32 GeometryHash = 0;
 
 	UPROPERTY(VisibleAnywhere, Category= "General")
 	FString DebugName;
+
+	/** Hash used during CVD Playback to compare names */
+	uint64 DebugNameHash = 0;
 
 	UPROPERTY(VisibleAnywhere, Category= "General")
 	int32 ParticleIndex = INDEX_NONE;
@@ -603,6 +740,15 @@ struct FChaosVDParticleDataWrapper : public FChaosVDWrapperDataBase
 
 	UPROPERTY(VisibleAnywhere, Category= "Particle Velocities")
 	FChaosVDParticleVelocities ParticleVelocities;
+
+	UPROPERTY(VisibleAnywhere, Category = "Particle Inflated Bounds")
+	FChaosVDParticleBounds ParticleInflatedBounds;
+
+	UPROPERTY(VisibleAnywhere, Category= "Particle Kinematic Target")
+	FChaosVDKinematicTarget ParticleKinematicTarget;
+
+	UPROPERTY(VisibleAnywhere, Category= "Particle V/W Smooth")
+	FChaosVDVSmooth ParticleVWSmooth;
 
 	UPROPERTY(VisibleAnywhere, Category= "Particle Dynamics")
 	FChaosVDParticleDynamics ParticleDynamics;
@@ -628,17 +774,4 @@ struct FChaosVDParticleDataWrapper : public FChaosVDWrapperDataBase
 	CHAOSVDRUNTIME_API bool Serialize(FArchive& Ar);
 };
 
-inline FArchive& operator<<(FArchive& Ar,FChaosVDParticleDataWrapper& Data)
-{
-	Data.Serialize(Ar);
-	return Ar;
-}
-
-template<>
-struct TStructOpsTypeTraits<FChaosVDParticleDataWrapper> : public TStructOpsTypeTraitsBase2<FChaosVDParticleDataWrapper>
-{
-	enum
-	{
-		WithSerializer = true,
-	};
-};
+CVD_IMPLEMENT_SERIALIZER(FChaosVDParticleDataWrapper)

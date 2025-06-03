@@ -29,14 +29,10 @@ class SLiveLinkHubRecordingListView : public SCompoundWidget
 {
 public:
 	DECLARE_DELEGATE_OneParam(FOnImportRecording, const struct FAssetData&);
-	DECLARE_DELEGATE(FOnEject);
-	DECLARE_DELEGATE_RetVal(bool, FCanEject)
 	
 	SLATE_BEGIN_ARGS(SLiveLinkHubRecordingListView)
 		{}
 		SLATE_EVENT(FOnImportRecording, OnImportRecording)
-		SLATE_EVENT(FOnEject, OnEject)
-		SLATE_EVENT(FCanEject, CanEject)
 	SLATE_END_ARGS()
 
 	SLiveLinkHubRecordingListView()
@@ -66,63 +62,31 @@ public:
 	void Construct(const FArguments& InArgs)
 	{
 		OnImportRecordingDelegate = InArgs._OnImportRecording;
-		OnEjectDelegate = InArgs._OnEject;
-		OnCanEjectDelegate = InArgs._CanEject;
 		
 		ChildSlot
 		[
 			SNew(SVerticalBox)
 			+ SVerticalBox::Slot()
-			.AutoHeight()
+			.VAlign(VAlign_Fill)
 			[
-				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot()
-				.HAlign(HAlign_Fill)
-				.VAlign(VAlign_Center)
-				.Padding(4.f)
+				SAssignNew(BoxWidget, SBox)
+				.Visibility(this, &SLiveLinkHubRecordingListView::GetRecordingPickerVisibility)
 				[
-					SNew(STextBlock)
-					.Text(LOCTEXT("RecordingTitle", "Recordings"))
-				]
-				+ SHorizontalBox::Slot()
-				.AutoWidth()
-				.HAlign(HAlign_Right)
-				.VAlign(VAlign_Center)
-				.Padding(4.f)
-				[
-					SNew(SButton)
-					.Visibility(this, &SLiveLinkHubRecordingListView::GetRecordingPickerVisibility)
-					.Text(LOCTEXT("EjectButton", "Exit Playback"))
-					.OnClicked(this, &SLiveLinkHubRecordingListView::OnEjectClicked)
-					.IsEnabled(this, &SLiveLinkHubRecordingListView::CanEjectRecording)
+					CreateRecordingPicker()
 				]
 			]
-			+ SVerticalBox::Slot()
-			.FillHeight(1.0f)
+			+SVerticalBox::Slot()
+			.AutoHeight()
+			.VAlign(VAlign_Top)
+			.HAlign(HAlign_Center)
 			[
-				SNew(SVerticalBox)
-				+ SVerticalBox::Slot()
-				.VAlign(VAlign_Fill)
-				[
-					SNew(SBox)
-					.Visibility(this, &SLiveLinkHubRecordingListView::GetRecordingPickerVisibility)
-					[
-						CreateRecordingPicker()
-					]
-				]
-				+SVerticalBox::Slot()
-				.AutoHeight()
-				.VAlign(VAlign_Top)
-				.HAlign(HAlign_Center)
-				[
-					SNew(STextBlock)
-					.Visibility_Lambda([this]()
-					{
-						EVisibility RecordingPickerVisibility = GetRecordingPickerVisibility();
-						return RecordingPickerVisibility == EVisibility::Visible ? EVisibility::Collapsed : EVisibility::Visible;
-					})
-					.Text(GetNoAssetsWarningText())
-				]
+				SNew(STextBlock)
+				.Visibility_Lambda([this]()
+				{
+					EVisibility RecordingPickerVisibility = GetRecordingPickerVisibility();
+					return RecordingPickerVisibility == EVisibility::Visible ? EVisibility::Collapsed : EVisibility::Visible;
+				})
+				.Text(GetNoAssetsWarningText())
 			]
 		];
 	}
@@ -133,18 +97,6 @@ private:
 	void OnImportRecording(const FAssetData& AssetData) const
 	{
 		OnImportRecordingDelegate.Execute(AssetData);
-	}
-
-	FReply OnEjectClicked()
-	{
-		OnEjectDelegate.ExecuteIfBound();
-		return FReply::Handled();
-	}
-
-	bool CanEjectRecording() const
-	{
-		check(OnCanEjectDelegate.IsBound());
-		return OnCanEjectDelegate.Execute();
 	}
 
 	/** When an asset is added to the asset registry. */
@@ -188,7 +140,7 @@ private:
 	}
 
 	/** Creates the asset picker widget for selecting a recording. */
-	TSharedRef<SWidget> CreateRecordingPicker()
+	TSharedRef<SWidget> CreateRecordingPicker(TOptional<FAssetData> AssetData = {})
 	{
 		FMenuBuilder MenuBuilder(true, nullptr);
 
@@ -206,6 +158,7 @@ private:
 			AssetPickerConfig.bCanShowClasses = false;
 			AssetPickerConfig.bShowPathInColumnView = true;
 			AssetPickerConfig.bSortByPathInColumnView = false;
+			AssetPickerConfig.InitialThumbnailSize = EThumbnailSize::Tiny;
 			AssetPickerConfig.AssetShowWarningText = GetNoAssetsWarningText();
 
 			AssetPickerConfig.bForceShowEngineContent = true;
@@ -214,6 +167,11 @@ private:
 			AssetPickerConfig.Filter = MakeAssetFilter();
 			AssetPickerConfig.OnAssetDoubleClicked = FOnAssetSelected::CreateRaw(this, &SLiveLinkHubRecordingListView::OnImportRecording);
 			AssetPickerConfig.OnGetAssetContextMenu = FOnGetAssetContextMenu::CreateRaw(this, &SLiveLinkHubRecordingListView::GetAssetContextMenu);
+
+			if (AssetData.IsSet())
+			{
+				AssetPickerConfig.InitialAssetSelection = *AssetData;
+			}
 		}
 
 		MenuBuilder.BeginSection(NAME_None, LOCTEXT("ImportRecording_MenuSection", "Import Recording"));
@@ -245,7 +203,7 @@ private:
 		return Filter;
 	}
 
-	TSharedPtr<SWidget> GetAssetContextMenu(const TArray<FAssetData>& SelectedAssets) const
+	TSharedPtr<SWidget> GetAssetContextMenu(const TArray<FAssetData>& SelectedAssets)
 	{
 		if (SelectedAssets.Num() <= 0)
 		{
@@ -284,7 +242,7 @@ private:
 				LOCTEXT("DuplicateRecordingTooltip", "Duplicate the recording"),
 				FSlateIcon(FAppStyle::GetAppStyleSetName(), "GenericCommands.Duplicate"),
 				FUIAction(
-					FExecuteAction::CreateLambda([SelectedAsset] ()
+					FExecuteAction::CreateLambda([this, SelectedAsset] ()
 					{
 						if (SelectedAsset.IsValid())
 						{
@@ -311,6 +269,23 @@ private:
 							{
 								CastChecked<ULiveLinkUAssetRecording>(SelectedAsset)->UnloadRecordingData();
 							}
+
+							// There is no inherent way to update the selection of the asset picker, so instead we'll recreate one that is already selecting the new asset.
+							BoxWidget->SetContent(CreateRecordingPicker(FAssetData{ NewAsset }));
+
+							// It may take a few frames for the selection to fully update in the new picker, so give it ample time to do so before triggering the rename.
+							GEditor->GetTimerManager()->SetTimer(TimerHandle, [this]() 
+							{
+								if (TimerHandle.IsValid())
+								{
+									if (const FContentBrowserModule* ContentBrowserModule = FModuleManager::Get().GetModulePtr<FContentBrowserModule>("ContentBrowser"))
+									{
+										ContentBrowserModule->Get().ExecuteRename(AssetPicker);
+									}
+								}
+							}, 0.3, false);
+
+							
 						}
 					}),
 					FCanExecuteAction::CreateLambda([] () { return true; })
@@ -352,17 +327,16 @@ private:
 private:
 	/** Delegate used for noticing the hub that a recording was selected for playback. */
 	FOnImportRecording OnImportRecordingDelegate;
-	/** Delegate used when ejecting a recording. */
-	FOnEject OnEjectDelegate;
-	/** Delegate used to determine a recording can be ejected. */
-	FCanEject OnCanEjectDelegate;
 	/** The asset picker used for selecting recordings. */
 	TSharedPtr<SWidget> AssetPicker;
-	
 	/** Handle for when an asset is added to the asset registry. */
 	FDelegateHandle OnAssetAddedHandle;
 	/** Handle for when an asset is removed from the asset registry. */
 	FDelegateHandle OnAssetRemovedHandle;
+	/** Box widget used to hold the asset picker. */
+	TSharedPtr<SBox> BoxWidget;
+	/** Timer handle used for triggering a rename after duplicating a recording. */
+	FTimerHandle TimerHandle;
 	/** True if there are recording assets that exist. */
 	mutable TOptional<bool> bAssetsAvailableCached;
 };

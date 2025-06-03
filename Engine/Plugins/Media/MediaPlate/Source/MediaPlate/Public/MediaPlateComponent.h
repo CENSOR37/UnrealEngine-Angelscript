@@ -11,6 +11,8 @@
 
 #include "MediaPlateComponent.generated.h"
 
+#define UE_API MEDIAPLATE_API
+
 class FMediaComponentClockSink;
 class UMediaComponent;
 class UMediaPlayer;
@@ -52,17 +54,27 @@ struct FMediaTextureResourceSettings
 	UPROPERTY(EditAnywhere, Category = "MediaTexture", meta = (DisplayName = "Enable RealTime Mips"))
 	bool bEnableGenMips = false;
 
-	/** Current number of mips to be generated as output */
-	UPROPERTY(EditAnywhere, Category = "MediaTexture", meta = (DisplayName = "Mips Quantity"))
-	uint8 CurrentNumMips = 1;
+#if WITH_EDITORONLY_DATA
+	UE_DEPRECATED(5.6, "Only 'Enable RealTime Mips' is needed now. When true, the full mip chain will be generated.")
+	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "Only 'Enable RealTime Mips' is needed now. When true, the full mip chain will be generated."))
+	uint8 CurrentNumMips_DEPRECATED = 1;
+#endif
+
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+	FMediaTextureResourceSettings() = default;
+	FMediaTextureResourceSettings(const FMediaTextureResourceSettings& InOther) = default;
+	FMediaTextureResourceSettings(FMediaTextureResourceSettings&& InOther) = default;
+	FMediaTextureResourceSettings& operator=(const FMediaTextureResourceSettings&) = default;
+	FMediaTextureResourceSettings& operator=(FMediaTextureResourceSettings&&) = default;
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
 };
 
 
 /**
  * This is a component for AMediaPlate that can play and show media in the world.
  */
-UCLASS()
-class MEDIAPLATE_API UMediaPlateComponent : public UActorComponent,
+UCLASS(MinimalAPI)
+class UMediaPlateComponent : public UActorComponent,
 	public IMediaPlayerProxyInterface
 {
 	GENERATED_UCLASS_BODY()
@@ -70,62 +82,87 @@ class MEDIAPLATE_API UMediaPlateComponent : public UActorComponent,
 public:
 	//~ UActorComponent interface.
 #if WITH_EDITOR
-	virtual void PostLoad() override;
+	UE_API virtual void PostLoad() override;
 #endif // WITH_EDITOR
-	virtual void OnRegister() override;
-	virtual void BeginPlay() override;
-	virtual void BeginDestroy() override;
-	virtual void TickComponent(float DeltaTime, enum ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
-	virtual void OnUnregister() override;
+	UE_API virtual void OnRegister() override;
+	UE_API virtual void BeginPlay() override;
+	UE_API virtual void EndPlay(const EEndPlayReason::Type InEndPlayReason) override;
+	UE_API virtual void BeginDestroy() override;
+	UE_API virtual void TickComponent(float DeltaTime, enum ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+	UE_API virtual void OnUnregister() override;
+	UE_API virtual void OnComponentDestroyed(bool bDestroyingHierarchy) override;
 #if WITH_EDITOR
-	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	UE_API virtual void PostEditChangeChainProperty(FPropertyChangedChainEvent& InPropertyChangedEvent) override;
+	UE_API virtual void PostEditUndo() override;
 #endif // WITH_EDITOR
 
 	/**
 	 * Call this get our media player.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Media|MediaPlateComponent")
-	UMediaPlayer* GetMediaPlayer();
+	UE_API UMediaPlayer* GetMediaPlayer();
 
 	/**
 	 * Call this get our media texture.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Media|MediaPlateComponent")
-	UMediaTexture* GetMediaTexture(int32 Index = 0);
+	UE_API UMediaTexture* GetMediaTexture(int32 Index = 0);
+
+	/**
+	 * Indicates if switching to the given event state (open, play, etc) is currently allowed by
+	 * the backend.
+	 * @param InRequestEventState Requested event state to switch to (Open, Play, etc)
+	 * @return true if the state switch is allowed, false otherwise.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Media|MediaPlateComponent")
+	UE_API bool IsEventStateChangeAllowed(EMediaPlateEventState InRequestEventState) const;
 
 	/**
 	 * Call this to open the media.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Media|MediaPlateComponent")
-	void Open();
+	UE_API void Open();
 
+	/**
+	 * Open the media using a latent action.
+	 *
+	 * @param InTimeout Wait timeout in seconds
+	 * @param bInWaitForTexture Wait for the media texture to have rendered a sample.
+	 * @param bOutSuccess The media was opened successfully.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Media|MediaPlateComponent", meta = (Latent, LatentInfo="InLatentInfo", WorldContext="InWorldContextObject", InTimeout="10.0f", bInWaitForTexture="true"))	
+	UE_API void OpenLatent(const UObject* InWorldContextObject, struct FLatentActionInfo InLatentInfo, float InTimeout, bool bInWaitForTexture, bool& bOutSuccess);
+	
 	/**
 	 * Play the next item in the playlist.
 	 *
 	 * returns	True if it played something.
 	 */
-	bool Next();
+	UFUNCTION(BlueprintCallable, Category = "Media|MediaPlateComponent")
+	UE_API bool Next();
 
 	/**
 	 * Call this to start playing.
 	 * Open must be called before this.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Media|MediaPlateComponent")
-	void Play();
+	UE_API void Play();
 
 	/**
 	 * Call this to pause playback.
 	 * Play can be called to resume playback.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Media|MediaPlateComponent")
-	void Pause();
+	UE_API void Pause();
 
 	/**
 	 * Play the previous item in the playlist.
 	 *
 	 * returns	True if it played something.
 	 */
-	bool Previous();
+	UFUNCTION(BlueprintCallable, Category = "Media|MediaPlateComponent")
+	UE_API bool Previous();
 
 	/**
 	 * Rewinds the media to the beginning.
@@ -135,7 +172,7 @@ public:
 	 * @return				True if rewinding, false otherwise.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Media|MediaPlateComponent")
-	bool Rewind();
+	UE_API bool Rewind();
 
 	/**
 	 * Call this to seek to the specified playback time.
@@ -144,13 +181,13 @@ public:
 	 * @return				True on success, false otherwise.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Media|MediaPlateComponent")
-	bool Seek(const FTimespan& Time);
+	UE_API bool Seek(const FTimespan& Time);
 
 	/**
 	 * Call this to close the media.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Media|MediaPlateComponent")
-	void Close();
+	UE_API void Close();
 
 	/**
 	 * Call this to see if the media plate is playing.
@@ -162,23 +199,44 @@ public:
 	 * Call this to see if we want to loop.
 	 */
 	UFUNCTION(BlueprintGetter)
-	bool GetLoop();
+	UE_API bool GetLoop();
 
 	/**
 	 * Call this enable/disable looping.
 	 */
 	UFUNCTION(BlueprintSetter)
-	void SetLoop(bool bInLoop);
+	UE_API void SetLoop(bool bInLoop);
 
 	/**
 	 * Get the currently active Media Playlist
 	 */
-	UMediaPlaylist* GetMediaPlaylist() const;
+	UE_API UMediaPlaylist* GetMediaPlaylist() const;
 
+	/**
+	 * @brief Select the external media file (non-UE asset) to be opened.
+	 * @param InFilePath non-UFS path (absolute or relative to executable) to the media file.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Media|MediaPlateComponent")
+	UE_API void SelectExternalMedia(const FString& InFilePath);
+	
+	/**
+	 * @brief Select the media source asset to be opened. 
+	 * @param InMediaSource media source asset to open.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Media|MediaPlateComponent")
+	UE_API void SelectMediaSourceAsset(const UMediaSource* InMediaSource);
+
+	/**
+	 * @brief Select the media playlist asset to be opened. 
+	 * @param InMediaPlaylist media playlist asset to open.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Media|MediaPlateComponent")
+	UE_API void SelectMediaPlaylistAsset(const UMediaPlaylist* InMediaPlaylist);
+	
 	/**
 	 * Update Media Player Resource. This will also refresh Playlist accordingly.
 	 */
-	void SetMediaPlateResource(const FMediaPlateResource& InMediaPlayerResource);
+	UE_API void SetMediaPlateResource(const FMediaPlateResource& InMediaPlayerResource);
 
 	/** If set then play when opening the media. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Control")
@@ -226,9 +284,12 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Cache", meta = (DisplayName = "Cache", ShowOnlyInnerProperties))
 	FMediaSourceCacheSettings CacheSettings;
 
+	UFUNCTION(BlueprintCallable, Category = "Media|MediaPlateComponent")
+	UE_API void SetEnableAudio(bool bInEnableAudio);
+
 	/** Set the arc size in degrees used for visible mips and tiles calculations, specific to the sphere. */
 	UFUNCTION(BlueprintCallable, Category = "Media|MediaPlateComponent")
-	void SetMeshRange(FVector2D InMeshRange);
+	UE_API void SetMeshRange(FVector2D InMeshRange);
 
 	/** Return the arc size in degrees used for visible mips and tiles calculations, specific to the sphere. */
 	UFUNCTION(BlueprintCallable, Category = "Media|MediaPlateComponent")
@@ -236,17 +297,17 @@ public:
 
 	/** Call this to set bPlayOnlyWhenVisible. */
 	UFUNCTION(BlueprintCallable, Category = "Media|MediaPlateComponent")
-	void SetPlayOnlyWhenVisible(bool bInPlayOnlyWhenVisible);
+	UE_API void SetPlayOnlyWhenVisible(bool bInPlayOnlyWhenVisible);
 
 	/**
 	 * Call this to get the aspect ratio of the mesh.
 	 */
-	float GetAspectRatio();
+	UE_API float GetAspectRatio();
 
 	/**
 	 * Call this to set the aspect ratio of the mesh.
 	 */
-	void SetAspectRatio(float AspectRatio);
+	UE_API void SetAspectRatio(float AspectRatio);
 
 	/**
 	 * Gets whether automatic aspect ratio is enabled.
@@ -258,7 +319,7 @@ public:
 	 * Sets whether automatic aspect ratio is enabled.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Media|MediaPlateComponent")
-	void SetIsAspectRatioAuto(bool bInIsAspectRatioAuto);
+	UE_API void SetIsAspectRatioAuto(bool bInIsAspectRatioAuto);
 
 	/**
 	 * Call this to get the aspect ratio of the screen.
@@ -270,7 +331,7 @@ public:
 	 * Call this to set the aspect ratio of the screen.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Media|MediaPlateComponent")
-	void SetLetterboxAspectRatio(float AspectRatio);
+	UE_API void SetLetterboxAspectRatio(float AspectRatio);
 
 	/**
 	 * Call this to see if this plate wants to play when it becomes visible.
@@ -280,7 +341,7 @@ public:
 	/**
 	 * Called from AMediaPlate to set how many media textures the material needs.
 	 */
-	void SetNumberOfTextures(int32 NumTextures);
+	UE_API void SetNumberOfTextures(int32 NumTextures);
 
 #if WITH_EDITOR
 	/**
@@ -290,57 +351,57 @@ public:
 	/**
 	 * Call this to set the mip tile calculations mesh mode. (Note: restarts playback to apply changes.)
 	 */
-	void SetVisibleMipsTilesCalculations(EMediaTextureVisibleMipsTiles InVisibleMipsTilesCalculations);
+	UE_API void SetVisibleMipsTilesCalculations(EMediaTextureVisibleMipsTiles InVisibleMipsTilesCalculations);
 #endif
 
 	/**
 	 * Called whenever a button was pressed locally or on a remote endpoint.
 	 */
-	void SwitchStates(EMediaPlateEventState State);
+	UE_API void SwitchStates(EMediaPlateEventState State);
 
 	/**
 	 * Called from the media clock.
 	 */
-	void TickOutput();
+	UE_API void TickOutput();
 
 	//~ IMediaPlayerProxyInterface.
-	virtual float GetProxyRate() const override;
-	virtual bool SetProxyRate(float Rate) override;
-	virtual bool IsExternalControlAllowed() override;
-	virtual const FMediaSourceCacheSettings& GetCacheSettings() const override;
-	virtual UMediaSource* ProxyGetMediaSourceFromIndex(int32 Index) const override;
-	virtual UMediaTexture* ProxyGetMediaTexture(int32 LayerIndex, int32 TextureIndex) override;
-	virtual void ProxyReleaseMediaTexture(int32 LayerIndex, int32 TextureIndex) override;
-	virtual bool ProxySetAspectRatio(UMediaPlayer* InMediaPlayer) override;
-	virtual void ProxySetTextureBlend(int32 LayerIndex, int32 TextureIndex, float Blend) override;
+	UE_API virtual float GetProxyRate() const override;
+	UE_API virtual bool SetProxyRate(float Rate) override;
+	UE_API virtual bool IsExternalControlAllowed() override;
+	UE_API virtual const FMediaSourceCacheSettings& GetCacheSettings() const override;
+	UE_API virtual UMediaSource* ProxyGetMediaSourceFromIndex(int32 Index) const override;
+	UE_API virtual UMediaTexture* ProxyGetMediaTexture(int32 LayerIndex, int32 TextureIndex) override;
+	UE_API virtual void ProxyReleaseMediaTexture(int32 LayerIndex, int32 TextureIndex) override;
+	UE_API virtual bool ProxySetAspectRatio(UMediaPlayer* InMediaPlayer) override;
+	UE_API virtual void ProxySetTextureBlend(int32 LayerIndex, int32 TextureIndex, float Blend) override;
 
 public:
 	/**
 	 * Get the rate to use when we press the forward button.
 	 */
-	static float GetForwardRate(UMediaPlayer* MediaPlayer);
+	static UE_API float GetForwardRate(UMediaPlayer* MediaPlayer);
 
 	/**
 	 * Get the rate to use when we press the reverse button.
 	 */
-	static float GetReverseRate(UMediaPlayer* MediaPlayer);
+	static UE_API float GetReverseRate(UMediaPlayer* MediaPlayer);
 
 private:
 	/**
 	 * Adds our media texture to the media texture tracker.
 	 */
-	void RegisterWithMediaTextureTracker();
+	UE_API void RegisterWithMediaTextureTracker();
 	/**
 	 * Removes our texture from the media texture tracker.
 	 */
-	void UnregisterWithMediaTextureTracker();
+	UE_API void UnregisterWithMediaTextureTracker();
 
 	/**
 	 * Should be called when bPlayOnlyWhenVisible changes.
 	 */
-	void PlayOnlyWhenVisibleChanged();
+	UE_API void PlayOnlyWhenVisibleChanged();
 
-	bool RestartPlayer();
+	UE_API bool RestartPlayer();
 
 	/**
 	 * If true, then we want the media plate to play.
@@ -410,9 +471,9 @@ private:
 	FVector2D MeshRange = FVector2D(360.0f, 180.0f);
 
 	/** Name for our media component. */
-	static FLazyName MediaComponentName;
+	static UE_API FLazyName MediaComponentName;
 	/** Name for our playlist. */
-	static FLazyName MediaPlaylistName;
+	static UE_API FLazyName MediaPlaylistName;
 
 #if WITH_EDITORONLY_DATA
 	/** Superseded by MediaTextures. */
@@ -432,6 +493,17 @@ private:
 	UPROPERTY(Instanced)
 	TObjectPtr<UMediaPlayer> MediaPlayer;
 
+	/** Embedded Media Source loaded from external path specified in MediaPlateResource. */
+	UPROPERTY(Instanced)
+	TObjectPtr<UMediaSource> ExternalMediaSource;
+
+	/**
+	 * Currently running Playlist.
+	 * It can either be a stand alone or embedded asset depending on the media plate resource type. 
+	 */
+	UPROPERTY(Instanced)
+	TObjectPtr<UMediaPlaylist> ActivePlaylist;
+	
 	/** Info representing this object. */
 	TSharedPtr<FMediaTextureTrackerObject, ESPMode::ThreadSafe> MediaTextureTrackerObject;
 	/** Our media clock sink. */
@@ -466,103 +538,134 @@ private:
 	TArray<Layer> TextureLayers;
 
 	/**
+	 * Map of TextureIndex to proxy count.
+	 * 
+	 * This accurately reflects the set of textures that are actively being used externally
+	 * through the IMediaPlayerProxyInterface's Get/ReleaseMediaTexture functions.
+	 * Given that Get/Release calls can be out of order depending on the playback or scrubbing direction,
+	 * we need to keep track of this state using a ref counting method. Some texture can temporarily be
+	 * referenced by 2 (or more) sections (even if not actually used internally).
+	 */
+	TMap<int32, int32> MediaTextureProxyCount;
+
+	/** Called when the given media texture starts being proxied by a media section to increase the proxy count. */ 
+	UE_API void IncreaseMediaTextureProxyCount(int32 InTextureIndex);
+
+	/** Called when the given media texture stops being proxied by a media section to decrease the proxy count. */ 
+	UE_API void DecreaseMediaTextureProxyCount(int32 InTextureIndex);
+
+	/** Determines if the given texture index is being proxied. */
+	UE_API bool IsMediaTextureProxied(int32 InTextureIndex) const;
+
+	/**
 	 * Plays a media source.
 	 *
 	 * @param	InMediaSource		Media source to play.
 	 * @param	bInPlayOnOpen		True to play, false to just open.
 	 * @return	True if we played anything.
 	 */
-	bool PlayMediaSource(UMediaSource* InMediaSource, bool bInPlayOnOpen);
+	UE_API bool PlayMediaSource(UMediaSource* InMediaSource, bool bInPlayOnOpen);
 
 	/**
 	 * If the player is currently active, then this will set the aspect ratio
 	 * according to the media.
 	 */
-	void TryActivateAspectRatioAuto();
+	UE_API void TryActivateAspectRatioAuto();
 
 	/**
 	 * Returns true if auto aspect ratio is enabled and our mesh supports this (e.g. planar).
 	 */
-	bool IsAspectRatioAutoAllowed();
+	UE_API bool IsAspectRatioAutoAllowed();
 
 	/**
 	 * Stops the clock sink so we no longer tick.
 	 */
-	void StopClockSink();
+	UE_API void StopClockSink();
 
 	/**
 	 * Call this to see if this media plate is visible.
 	 */
-	bool IsVisible();
+	UE_API bool IsVisible();
 
 	/**
 	 * Call this to resume playback when the media plate is visible.
 	 */
-	void ResumeWhenVisible();
+	UE_API void ResumeWhenVisible();
 
 	/**
 	 * Returns the time to seek to when resuming playback.
 	 */
-	FTimespan GetResumeTime();
+	UE_API FTimespan GetResumeTime();
 
 	/**
 	 * Updates if we should tick or not based on current state.
 	 */
-	void UpdateTicking();
+	UE_API void UpdateTicking();
 
 	/**
 	 * Updates letterboxes based on the current state.
 	 */
-	void UpdateLetterboxes();
+	UE_API void UpdateLetterboxes();
 
 	/**
 	 * Adds ability to have letterboxes.
 	 */
-	void AddLetterboxes();
+	UE_API void AddLetterboxes();
 
 	/**
 	 * Removes ability to have letterboxes.
 	 */
-	void RemoveLetterboxes();
+	UE_API void RemoveLetterboxes();
 
 	/**
 	 * Called by the media player when the media opens.
 	 */
 	UFUNCTION()
-	void OnMediaOpened(FString DeviceUrl);
+	UE_API void OnMediaOpened(FString DeviceUrl);
 
 	/**
 	 * Called by the media player when the video ends.
 	 */
 	UFUNCTION()
-	void OnMediaEnd();
+	UE_API void OnMediaEnd();
 
 	/**
 	 * Called by the media player when the video resumes.
 	 */
 	UFUNCTION()
-	void OnMediaResumed();
+	UE_API void OnMediaResumed();
 
 	/**
 	 * Called by the media player when the video pauses.
 	 */
 	UFUNCTION()
-	void OnMediaSuspended();
+	UE_API void OnMediaSuspended();
 
 	/**
 	 * Sets up the textures we have.
 	 */
-	void SetUpTextures(UE::MediaPlateComponent::ESetUpTexturesFlags Flags);
+	UE_API void SetUpTextures(UE::MediaPlateComponent::ESetUpTexturesFlags Flags);
 
 	/**
 	 * Sets either normal mode or proxy mode for something like Sequencer.
 	 */
-	void SetNormalMode(bool bInIsNormalMode);
+	UE_API void SetNormalMode(bool bInIsNormalMode);
+
+	/**
+	 * Returns true if normal mode of false if proxy mode.
+	 */
+	UE_API bool IsNormalMode() const;
+
+	/**
+	 * @brief Indicates if any media texture is currently being proxied by sequencer.
+	 * @return true if at least one media texture is in use by sequencer.
+	 */
+	UE_API bool IsAnyMediaTextureProxied() const;
 
 	/**
 	 * Sets textures in our material according to the layer assignments.
 	 */
-	void UpdateTextureLayers();
+	UE_API void UpdateTextureLayers();
 
 #if WITH_EDITORONLY_DATA
 	/**
@@ -572,11 +675,39 @@ private:
 	 * If playlist has only one entry, then the function will check for that entry Outer.
 	 * If the Outer is this media plate component, then type will be set to External, otherwise to Asset.
 	 */
-	void InitializeMediaPlateResource();
+	UE_API void InitializeMediaPlateResource();
 #endif
 
 	/**
 	 * Can be called after updating MediaPlayerResource, to ensure the Playlist and player state are up to date
 	 */
-	void RefreshMediaPlateResource();
+	UE_API void RefreshMediaPlateResource();
+
+	/**
+	 * If the current resource type is external path, this will load a new media source from that path.
+	 */
+	UE_API void RefreshExternalMediaSource();
+	
+	/**
+	 * Refresh the ActivePlaylist from the current configuration of MediaPlateResource.
+	 */
+	UE_API void RefreshActivePlaylist();
+	
+	/**
+	 * Refresh the media sound component according to the bEnableAudio variable.
+	 */
+	UE_API void RefreshMediaSoundComponent();
+
+	/**
+	 * Create the media sound component with initial setup (but not registered).
+	 * @return created component on success, nullptr on failure.
+	 */
+	UE_API UMediaSoundComponent* CreateMediaSoundComponent();
+
+	/**
+	 * Removes the audio component.
+	 */
+	UE_API void RemoveMediaSoundComponent();
 };
+
+#undef UE_API

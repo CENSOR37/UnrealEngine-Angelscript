@@ -29,8 +29,18 @@ struct FWorldMetricCollection
 	GENERATED_BODY()
 
 public:
-	WORLDMETRICSCORE_API FWorldMetricCollection() = default;
+	FWorldMetricCollection() = default;
 	WORLDMETRICSCORE_API ~FWorldMetricCollection();
+
+	[[nodiscard]] const UWorldMetricInterface* operator[](int32 Index) const
+	{
+		return Metrics[Index].Get();
+	}
+
+	[[nodiscard]] UWorldMetricInterface* operator[](int32 Index)
+	{
+		return Metrics[Index].Get();
+	}
 
 	/**
 	 * Initializes the collection. Initializing a container with a valid object resets the current collection.
@@ -107,17 +117,26 @@ public:
 	 */
 	WORLDMETRICSCORE_API bool Add(const TSubclassOf<UWorldMetricInterface>& InMetricClass);
 
-	/**
-	 * Adds a metric instance of the type parameter class unless a metric of the same class already exists.
-	 *
-	 * @tparam MetricType The UWorldMetricInterface's subclass of the metric to add.
-	 * @return True if a metric of the parameter metric class is added and false otherwise.
-	 */
 	template <typename MetricType>
 		requires(std::is_base_of_v<UWorldMetricInterface, MetricType>)
 	bool Add()
 	{
 		return Add(MetricType::StaticClass());
+	}
+
+	/**
+	 * Gets the metric instance of the parameter class or adds a new one if missing.
+	 *
+	 * @param InMetricClass The class of the metric to add or get.
+	 * @return The added or previously existing instance of the parameter class.
+	 */
+	[[nodiscard]] WORLDMETRICSCORE_API UWorldMetricInterface* GetOrAdd(const TSubclassOf<UWorldMetricInterface>& InMetricClass);
+
+	template <typename MetricType>
+		requires(std::is_base_of_v<UWorldMetricInterface, MetricType>)
+	[[nodiscard]] MetricType* GetOrAdd()
+	{
+		return static_cast<MetricType*>(GetOrAdd(MetricType::StaticClass()));
 	}
 
 	/**

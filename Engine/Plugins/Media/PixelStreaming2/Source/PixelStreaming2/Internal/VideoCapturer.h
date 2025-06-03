@@ -19,7 +19,7 @@ namespace UE::PixelStreaming2
 	{
 	public:
 		static TSharedPtr<FVideoCapturer> Create(TSharedPtr<FVideoProducer> VideoProducer = nullptr);
-		virtual ~FVideoCapturer() = default;
+		virtual ~FVideoCapturer();
 
 		// Begin IPixelCaptureCapturerSource Interface
 		virtual TSharedPtr<FPixelCaptureCapturer> CreateCapturer(int32 FinalFormat, float FinalScale) override;
@@ -31,11 +31,11 @@ namespace UE::PixelStreaming2
 
 		TSharedPtr<FVideoProducer> GetVideoProducer() { return VideoProducer; }
 
-		TRefCountPtr<EpicRtcVideoBufferInterface> GetFrameBuffer();
-
 		TSharedPtr<IPixelCaptureOutputFrame> RequestFormat(int32 Format, int32 LayerIndex = -1);
 
 		void ResetFrameCapturer();
+
+		void OnFrame(const IPixelCaptureInputFrame& InputFrame);
 
 		/**
 		 * This is broadcast each time a frame exits the adapt process. Used to synchronize framerates with input rates.
@@ -44,7 +44,14 @@ namespace UE::PixelStreaming2
 		DECLARE_MULTICAST_DELEGATE(FOnFrameCaptured);
 		FOnFrameCaptured OnFrameCaptured;
 
-	private:
+		/**
+		 * Each time the frame capturer is created. This could be triggered by a multitude of situations such as cvar changes, frame
+		 * resizes, etc
+		 */
+		DECLARE_MULTICAST_DELEGATE(FOnFrameCapturerCreated);
+		FOnFrameCapturerCreated OnFrameCapturerCreated;
+
+	protected:
 		FVideoCapturer(TSharedPtr<FVideoProducer> VideoProducer);
 
 		int32 LastFrameWidth = -1;
@@ -55,15 +62,17 @@ namespace UE::PixelStreaming2
 		TSharedPtr<FVideoProducer>					 VideoProducer;
 		TSharedPtr<FPixelCaptureCapturerMultiFormat> FrameCapturer;
 		FDelegateHandle								 CaptureCompleteHandle;
-		FDelegateHandle								 SimulcastEnabledChangedHandle;
-		FDelegateHandle								 CaptureUseFenceChangedHandle;
 		FDelegateHandle								 FramePushedHandle;
+
+		FDelegateHandle SimulcastEnabledChangedHandle;
+		FDelegateHandle CaptureUseFenceChangedHandle;
+		FDelegateHandle UseMediaCaptureChangedHandle;
 
 		void CreateFrameCapturer();
 		void OnSimulcastEnabledChanged(IConsoleVariable* Var);
 		void OnCaptureUseFenceChanged(IConsoleVariable* Var);
+		void OnUseMediaCaptureChanged(IConsoleVariable* Var);
 		void OnCaptureComplete();
-		void OnFrame(const IPixelCaptureInputFrame& InputFrame);
 	};
 
 } // namespace UE::PixelStreaming2

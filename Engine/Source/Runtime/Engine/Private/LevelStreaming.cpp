@@ -96,6 +96,14 @@ namespace LevelStreamingCVars
 		TEXT("Whether incremental removal of a streaming level can be done while there's a pending visible streaming level being processed.\n")
 		TEXT("0: Disable, 1: Enable"),
 		ECVF_Default);
+
+	int32 GLevelStreamingPriorityBias = 0;
+	FAutoConsoleVariableRef CVarLevelStreamingPriorityBias(
+		TEXT("LevelStreaming.LevelStreamingPriorityBias"),
+		GLevelStreamingPriorityBias,
+		TEXT("PriorityBias added to level streaming priority when making async load requests"),
+		ECVF_Default
+	);
 }
 
 bool ULevelStreaming::DefaultAllowClientUseMakingInvisibleTransactionRequests()
@@ -184,9 +192,9 @@ static void NetDriverRenameStreamingLevelPackageForPIE(const UWorld* World, FNam
 
 	for (FNamedNetDriver& Driver : WorldContext->ActiveNetDrivers)
 	{
-		if (Driver.NetDriver && Driver.NetDriver->GuidCache.IsValid())
+		if (Driver.NetDriver && Driver.NetDriver->GetNetGuidCache().IsValid())
 		{
-			for (TPair<FNetworkGUID, FNetGuidCacheObject>& GuidPair : Driver.NetDriver->GuidCache->ObjectLookup)
+			for (TPair<FNetworkGUID, FNetGuidCacheObject>& GuidPair : Driver.NetDriver->GetNetGuidCache()->ObjectLookup)
 			{
 				// Only look for packages, which will have a static GUID and an invalid OuterGUID.
 				const bool bIsPackage = GuidPair.Key.IsStatic() && !GuidPair.Value.OuterGUID.IsValid();
@@ -412,7 +420,7 @@ ULevelStreaming::ULevelStreaming(const FObjectInitializer& ObjectInitializer)
 	bGarbageCollectionClusteringEnabled = true;
 
 #if ENABLE_ACTOR_PRIMITIVE_COLOR_HANDLER
-	if (HasAnyFlags(RF_ClassDefaultObject) && ExactCast<ULevelStreaming>(this))
+	if (HasAnyFlags(RF_ClassDefaultObject) && !HasAnyFlags(RF_ImmutableDefaultObject) && ExactCast<ULevelStreaming>(this))
 	{
 		FActorPrimitiveColorHandler::Get().RegisterPrimitiveColorHandler(TEXT("LevelColor"), LOCTEXT("LevelColor", "Level Color"), [](const UPrimitiveComponent* InPrimitiveComponent)
 		{
@@ -662,7 +670,7 @@ ELevelStreamingTargetState ULevelStreaming::DetermineTargetState() const
 	{
 	case ELevelStreamingState::MakingVisible:
 		ensure(LoadedLevel);
-		if (!ShouldBeVisible() && GetWorld()->GetCurrentLevelPendingVisibility() != LoadedLevel)
+		if (!ShouldBeVisible() && !World->IsLevelMakingVisible(LoadedLevel))
 		{
 			// Since level doesn't need to be visible anymore, change TargetState to ELevelStreamingTargetState::LoadedNotVisible.
 			// Next UpdateStreamingState will handle switching CurrentState to ELevelStreamingState::LoadedNotVisible.
@@ -853,7 +861,7 @@ bool ULevelStreaming::CanMakeInvisible()
 	// This is one hypothetical example. Detecting this will prevent any future case that could trigger an infinte loop in BlockTillLevelStreamingCompleted.
 	//
 	UWorld* World = GetWorld();
-	if (World && World->IsGameWorld() && LoadedLevel && (LoadedLevel == World->GetCurrentLevelPendingInvisibility()))
+	if (World && World->IsGameWorld() && LoadedLevel && World->IsLevelMakingInvisible(LoadedLevel))
 	{
 		return true;
 	}
@@ -878,7 +886,7 @@ bool ULevelStreaming::CanMakeVisible()
 	{
 		// Once the Level becomes the current pending visibility level, this function must return true or else it could
 		// block indefinitely if called inside UWorld::BlockTillLevelStreamingCompleted (same reason as CanMakeInvisible but with World's CurrentLevelPendingVisibility)
-		if (LoadedLevel == World->GetCurrentLevelPendingVisibility())
+		if (World->IsLevelMakingVisible(LoadedLevel))
 		{
 			return true;
 		}
@@ -931,7 +939,7 @@ void ULevelStreaming::UpdateNetVisibilityTransactionState(bool bInShouldBeVisibl
 			if (!bInShouldBeVisible && ShouldClientUseMakingInvisibleTransactionRequest())
 			{
 				// If this is a client request to make invisible, we will conditionally send a notification to the server before we make the level invisible
-				if (!LoadedLevel || (World->GetCurrentLevelPendingInvisibility() != LoadedLevel))
+				if (!LoadedLevel || !World->IsLevelMakingInvisible(LoadedLevel))
 				{
 					NetVisibilityState.bHasClientPendingRequest = true;
 					NetVisibilityState.PendingRequestType = ENetLevelVisibilityRequest::MakingInvisible;
@@ -940,7 +948,7 @@ void ULevelStreaming::UpdateNetVisibilityTransactionState(bool bInShouldBeVisibl
 			else if (bInShouldBeVisible && ShouldClientUseMakingVisibleTransactionRequest())
 			{
 				// If this is a client request to make visible, we will conditionally send a notification to the server before we make the level visible
-				if (!LoadedLevel || (World->GetCurrentLevelPendingVisibility() != LoadedLevel))
+				if (!LoadedLevel || !World->IsLevelMakingVisible(LoadedLevel))
 				{
 					NetVisibilityState.bHasClientPendingRequest = true;
 					NetVisibilityState.PendingRequestType = ENetLevelVisibilityRequest::MakingVisible;
@@ -978,7 +986,7 @@ void ULevelStreaming::AckNetVisibilityTransaction(FNetLevelVisibilityTransaction
 	}
 }
 
-void ULevelStreaming::UpdateStreamingState(bool& bOutUpdateAgain, bool& bOutRedetermineTarget)
+void ULevelStreaming::UpdateStreamingState(bool& bOutUpdateAgain, bool& bOutRedetermineTarget, const TOptional<const UE::FTimeout>& InExternalTimeout)
 {
 	FScopeCycleCounterUObject ContextScope(this);
 
@@ -1039,11 +1047,11 @@ void ULevelStreaming::UpdateStreamingState(bool& bOutUpdateAgain, bool& bOutRede
 				// Calling CanMakeVisible will trigger a request for visibility if necessary
 				if (!CanMakeVisible())
 				{
-					check(LoadedLevel != World->GetCurrentLevelPendingVisibility());
+					check(!World->IsLevelMakingVisible(LoadedLevel))
 					break;
 				}
 
-				World->AddToWorld(LoadedLevel, LevelTransform, !bShouldBlockOnLoad, TransactionId, this);
+				World->AddToWorld(LoadedLevel, LevelTransform, !bShouldBlockOnLoad, InExternalTimeout, TransactionId, this);
 
 				if (LoadedLevel->bIsVisible)
 				{
@@ -1081,7 +1089,7 @@ void ULevelStreaming::UpdateStreamingState(bool& bOutUpdateAgain, bool& bOutRede
 			// We do not want to have any changes in flights when ending play, so before making invisible we wait for server acknowledgment
 			if (!CanMakeInvisible())
 			{
-				check(LoadedLevel != World->GetCurrentLevelPendingInvisibility());
+				check(!World->IsLevelMakingInvisible(LoadedLevel));
 				break;
 			}
 
@@ -1089,7 +1097,7 @@ void ULevelStreaming::UpdateStreamingState(bool& bOutUpdateAgain, bool& bOutRede
 			TransactionId.SetTransactionIndex(NetVisibilityState.ServerRequestIndex);
 
 			// Hide loaded level, incrementally if necessary
-			World->RemoveFromWorld(LoadedLevel, !ShouldBlockOnUnload() && World->IsGameWorld(), TransactionId, this);
+			World->RemoveFromWorld(LoadedLevel, !ShouldBlockOnUnload() && World->IsGameWorld(), InExternalTimeout, TransactionId, this);
 
 			// Hide loaded level immediately if bRequireFullVisibilityToRender is set
 			const bool LevelBecameInvisible = bWasVisible && !LoadedLevel->bIsVisible;
@@ -1337,13 +1345,16 @@ void ULevelStreaming::RemoveLevelAnnotation(const ULevel* Level)
 ULevelStreaming* ULevelStreaming::FindStreamingLevel(const ULevel* Level)
 {
 	ULevelStreaming* FoundLevelStreaming = nullptr;
-	if (Level && Level->OwningWorld && !Level->IsPersistentLevel())
+	if (Level && ensure(IsValid(Level)))
 	{
-		FLevelAnnotation LevelAnnotation = LevelAnnotations.GetAnnotation(Level);
-		if (LevelAnnotation.LevelStreaming)
+		if (Level->OwningWorld && !Level->IsPersistentLevel())
 		{
-			check(LevelAnnotation.LevelStreaming->GetLoadedLevel() == Level);
-			FoundLevelStreaming = LevelAnnotation.LevelStreaming;
+			FLevelAnnotation LevelAnnotation = LevelAnnotations.GetAnnotation(Level);
+			if (LevelAnnotation.LevelStreaming)
+			{
+				check(LevelAnnotation.LevelStreaming->GetLoadedLevel() == Level);
+				FoundLevelStreaming = LevelAnnotation.LevelStreaming;
+			}
 		}
 	}
 
@@ -1444,8 +1455,7 @@ void ULevelStreaming::PrepareLoadedLevel(ULevel* InLevel, UPackage* InLevelPacka
 
 	if (ensure(LevelOwningWorld))
 	{
-		ULevel* PendingLevelVisOrInvis = (LevelOwningWorld->GetCurrentLevelPendingVisibility() ? LevelOwningWorld->GetCurrentLevelPendingVisibility() : LevelOwningWorld->GetCurrentLevelPendingInvisibility());
-		if (PendingLevelVisOrInvis && PendingLevelVisOrInvis == LoadedLevel)
+		if (LoadedLevel && (LevelOwningWorld->IsLevelMakingVisible(LoadedLevel) || LevelOwningWorld->IsLevelMakingInvisible(LoadedLevel)))
 		{
 			// We can't change current loaded level if it's still processing visibility request
 			// On next UpdateLevelStreaming call this loaded package will be found in memory by RequestLevel function in case visibility request has finished
@@ -1570,8 +1580,7 @@ bool ULevelStreaming::RequestLevel(UWorld* PersistentWorld, bool bAllowLevelLoad
 	}
 
 	// Can not load new level now either, we're still processing visibility for this one
-	ULevel* PendingLevelVisOrInvis = (PersistentWorld->GetCurrentLevelPendingVisibility() ? PersistentWorld->GetCurrentLevelPendingVisibility() : PersistentWorld->GetCurrentLevelPendingInvisibility());
-    if (PendingLevelVisOrInvis && PendingLevelVisOrInvis == LoadedLevel)
+    if (LoadedLevel && (PersistentWorld->IsLevelMakingVisible(LoadedLevel) || PersistentWorld->IsLevelMakingInvisible(LoadedLevel)))
     {
 		UE_LOG(LogLevelStreaming, Verbose, TEXT("Delaying load of new level %s, because %s still processing visibility request."), *DesiredPackageName.ToString(), *CachedLoadedLevelPackageName.ToString());
 		return false;
@@ -1674,7 +1683,12 @@ bool ULevelStreaming::RequestLevel(UWorld* PersistentWorld, bool bAllowLevelLoad
 				return false;
 			}
 #endif
-			check(ULevelStreaming::ShouldReuseUnloadedButStillAroundLevels(World->PersistentLevel));
+			if (!ensure(ULevelStreaming::ShouldReuseUnloadedButStillAroundLevels(World->PersistentLevel)))
+			{
+				UE_LOG(LogLevelStreaming, Log, TEXT("Trying to reuse level %s but ShouldReuseUnloadedButStillAroundLevels returns false. Trash the current package and reload"), *LevelPackage->GetName())
+				FLevelStreamingGCHelper::TrashPackage(LevelPackage);
+				return false;
+			}
 			if (World->PersistentLevel != LoadedLevel)
 			{
 				// Level already exists but may have the wrong type due to being inactive before, so copy data over
@@ -1697,72 +1711,70 @@ bool ULevelStreaming::RequestLevel(UWorld* PersistentWorld, bool bAllowLevelLoad
 		NormalizedPackageName = FPackageName::ObjectPathToPackageName(NormalizedPackageName);
 		FPackagePath PackagePath = FPackagePath::FromPackageNameChecked(NormalizedPackageName);
 
-		if (FPackageName::DoesPackageExist(PackagePath, &PackagePath))
-		{
-			SetCurrentState(ELevelStreamingState::Loading);
-			OnLoadingStarted();
+		SetCurrentState(ELevelStreamingState::Loading);
+		OnLoadingStarted();
 			
-			ULevel::StreamedLevelsOwningWorld.Add(DesiredPackageName, PersistentWorld);
-			UWorld::WorldTypePreLoadMap.FindOrAdd(DesiredPackageName) = PersistentWorld->WorldType;
+		ULevel::StreamedLevelsOwningWorld.Add(DesiredPackageName, PersistentWorld);
+		UWorld::WorldTypePreLoadMap.FindOrAdd(DesiredPackageName) = PersistentWorld->WorldType;
 
-			// Kick off async load request.
-			STAT_ADD_CUSTOMMESSAGE_NAME( STAT_NamedMarker, *(FString( TEXT( "RequestLevel - " ) + DesiredPackageName.ToString() )) );
-			TRACE_BOOKMARK(TEXT("RequestLevel - %s"), *DesiredPackageName.ToString());
+		// Kick off async load request.
+		STAT_ADD_CUSTOMMESSAGE_NAME( STAT_NamedMarker, *(FString( TEXT( "RequestLevel - " ) + DesiredPackageName.ToString() )) );
+		TRACE_BOOKMARK(TEXT("RequestLevel - %s"), *DesiredPackageName.ToString());
 			
-			FLinkerInstancingContext* InstancingContextPtr = nullptr;
+		FLinkerInstancingContext* InstancingContextPtr = nullptr;
 #if WITH_EDITOR
-			FLinkerInstancingContext InstancingContext;
-			if (DesiredPackageName != NAME_None && PackagePath.GetPackageFName() != DesiredPackageName)
-			{
-				// When loading an instanced package we want to avoid it being processed as an asset so we make sure to set it RF_Transient.
-				// If the package is not created here, it will get created by the LoadPackageAsync call. 
-				// Gameworld packages (PIE) are already ignored so we can let LoadPackageAsync do its job.
-				if (!bIsGameWorld)
-				{
-					UPackage* NewPackage = CreatePackage(*DesiredPackageName.ToString());
-					NewPackage->SetFlags(RF_Transient);
-				}
-
-				// When loading an instanced package we need to invoke an instancing context function in case non external actors part of the level are 
-				// pulling on external actors.
-				const FString ExternalActorsPathStr = ULevel::GetExternalActorsPath(PackagePath.GetPackageName());
-				const FString DesiredPackageNameStr = DesiredPackageName.ToString();
-
-				InstancingContext.AddPackageMappingFunc([ExternalActorsPathStr, DesiredPackageNameStr](FName Original)
-				{
-					const FString OriginalStr = Original.ToString();
-					if (OriginalStr.StartsWith(ExternalActorsPathStr))
-					{
-						return FName(*ULevel::GetExternalActorPackageInstanceName(DesiredPackageNameStr, OriginalStr));
-					}
-					return Original;
-				});
-
-				InstancingContextPtr = &InstancingContext;
-			}
-#endif
-			AsyncRequestIDs.Add(LoadPackageAsync(PackagePath, DesiredPackageName, FLoadPackageAsyncDelegate::CreateUObject(this, &ULevelStreaming::AsyncLevelLoadComplete), PackageFlags, PIEInstanceID, GetPriority(), InstancingContextPtr));
-
-			// streamingServer: server loads everything?
-			// Editor immediately blocks on load and we also block if background level streaming is disabled.
-			if (BlockPolicy == AlwaysBlock || (ShouldBeAlwaysLoaded() && BlockPolicy != NeverBlock))
-			{
-				if (IsAsyncLoading())
-				{
-					UE_LOG(LogStreaming, Display, TEXT("ULevelStreaming::RequestLevel(%s) is flushing async loading"), *DesiredPackageName.ToString());
-				}
-
-				// Finish all async loading. Since we will clear our requests upon completion of all loads, 
-				// we take a copy so FlushAsyncLoading won't touch an invalidated array view
-				TArray<int32> LocalRequestIDs = AsyncRequestIDs;
-				FlushAsyncLoading(LocalRequestIDs);
-			}
-		}
-		else
+		FLinkerInstancingContext InstancingContext;
+		if (DesiredPackageName != NAME_None && PackagePath.GetPackageFName() != DesiredPackageName)
 		{
-			UE_LOG(LogStreaming, Error,TEXT("Couldn't find file for package %s."), *PackagePath.GetDebugName());
-			SetCurrentState(ELevelStreamingState::FailedToLoad);
-			return false;
+			// When loading an instanced package we want to avoid it being processed as an asset so we make sure to set it RF_Transient.
+			// If the package is not created here, it will get created by the LoadPackageAsync call. 
+			// Gameworld packages (PIE) are already ignored so we can let LoadPackageAsync do its job.
+			if (!bIsGameWorld)
+			{
+				UPackage* NewPackage = CreatePackage(*DesiredPackageName.ToString());
+				NewPackage->SetFlags(RF_Transient);
+			}
+
+			// When loading an instanced package we need to invoke an instancing context function in case non external actors part of the level are 
+			// pulling on external actors.
+			const FString ExternalActorsPathStr = ULevel::GetExternalActorsPath(PackagePath.GetPackageName());
+			const FString DesiredPackageNameStr = DesiredPackageName.ToString();
+
+			InstancingContext.AddPackageMappingFunc([ExternalActorsPathStr, DesiredPackageNameStr](FName Original)
+			{
+				const FString OriginalStr = Original.ToString();
+				if (OriginalStr.StartsWith(ExternalActorsPathStr))
+				{
+					return FName(*ULevel::GetExternalActorPackageInstanceName(DesiredPackageNameStr, OriginalStr));
+				}
+				return Original;
+			});
+
+			InstancingContextPtr = &InstancingContext;
+		}
+#endif
+		LastAsyncLoadPackagePath = PackagePath;
+
+		int32 OutAsyncLoadPriority;
+		if (!FMath::AddAndCheckForOverflow(LevelStreamingCVars::GLevelStreamingPriorityBias, GetPriority(), OutAsyncLoadPriority))
+		{
+			OutAsyncLoadPriority = MAX_int32;
+		}
+		AsyncRequestIDs.Add(LoadPackageAsync(PackagePath, DesiredPackageName, FLoadPackageAsyncDelegate::CreateUObject(this, &ULevelStreaming::AsyncLevelLoadComplete), PackageFlags, PIEInstanceID, OutAsyncLoadPriority, InstancingContextPtr));
+
+		// streamingServer: server loads everything?
+		// Editor immediately blocks on load and we also block if background level streaming is disabled.
+		if (BlockPolicy == AlwaysBlock || (ShouldBeAlwaysLoaded() && BlockPolicy != NeverBlock))
+		{
+			if (IsAsyncLoading())
+			{
+				UE_LOG(LogStreaming, Display, TEXT("ULevelStreaming::RequestLevel(%s) is flushing async loading"), *DesiredPackageName.ToString());
+			}
+
+			// Finish all async loading. Since we will clear our requests upon completion of all loads, 
+			// we take a copy so FlushAsyncLoading won't touch an invalidated array view
+			TArray<int32> LocalRequestIDs = AsyncRequestIDs;
+			FlushAsyncLoading(LocalRequestIDs);
 		}
 	}
 
@@ -1774,6 +1786,7 @@ void ULevelStreaming::AsyncLevelLoadComplete(const FName& InPackageName, UPackag
 	// TODO: Should not set state here so that observers will have access to LoadedLevel
 	SetCurrentState(ELevelStreamingState::LoadedNotVisible);
 	OnLoadingFinished();
+	FPackagePath PackagePath = MoveTemp(LastAsyncLoadPackagePath);
 
 	if (InLoadedPackage)
 	{
@@ -1872,6 +1885,12 @@ void ULevelStreaming::AsyncLevelLoadComplete(const FName& InPackageName, UPackag
 					SetWorldAsset(DestinationWorld);
 				}
 			}
+			else
+			{
+				UE_LOG(LogLevelStreaming, Warning, TEXT("Failed to find a world in package '%s'"), *InPackageName.ToString());
+				SetCurrentState(ELevelStreamingState::FailedToLoad);
+				SetShouldBeLoaded(false);
+			}
 		}
 	}
 	else if (Result == EAsyncLoadingResult::Canceled)
@@ -1882,8 +1901,11 @@ void ULevelStreaming::AsyncLevelLoadComplete(const FName& InPackageName, UPackag
 	}
 	else
 	{
-		UE_LOG(LogLevelStreaming, Warning, TEXT("Failed to load package '%s'"), *InPackageName.ToString() );
-		
+		UE_LOG(LogLevelStreaming, Warning, TEXT("Failed to load package '%s'"), *InPackageName.ToString());
+		if (!FPackageName::DoesPackageExist(PackagePath, &PackagePath))
+		{
+			UE_LOG(LogLevelStreaming, Error, TEXT("Couldn't find file for package %s."), *PackagePath.GetDebugName());
+		}
 		SetCurrentState(ELevelStreamingState::FailedToLoad);
  		SetShouldBeLoaded(false);
 	}
@@ -2172,6 +2194,25 @@ void ULevelStreaming::SetPriority(const int32 NewPriority)
 	}
 }
 
+void ULevelStreaming::SetPriorityOverride(const int32 PriorityOverride)
+{
+	if (!StreamingPriorityOverrideBackup.IsSet())
+	{
+		StreamingPriorityOverrideBackup = StreamingPriority;
+	}
+
+	SetPriority(PriorityOverride);
+}
+
+void ULevelStreaming::ResetPriorityOverride()
+{
+	if (StreamingPriorityOverrideBackup.IsSet())
+	{
+		SetPriority(StreamingPriorityOverrideBackup.GetValue());
+		StreamingPriorityOverrideBackup.Reset();
+	}
+}
+
 void ULevelStreaming::SetLevelLODIndex(const int32 LODIndex)
 {
 	if (LODIndex != LevelLODIndex)
@@ -2375,7 +2416,7 @@ EStreamingStatus ULevelStreaming::GetLevelStreamingStatus() const
 		{
 			return LEVEL_Visible;
 		}
-		else if ((CurrentState == ELevelStreamingState::MakingVisible) && (GetWorld()->GetCurrentLevelPendingVisibility() == LoadedLevel))
+		else if ((CurrentState == ELevelStreamingState::MakingVisible) && (GetWorld()->IsLevelMakingVisible(LoadedLevel)))
 		{
 			return LEVEL_MakingVisible;
 		}
@@ -2389,6 +2430,13 @@ EStreamingStatus ULevelStreaming::GetLevelStreamingStatus() const
 		}
 
 		check(CurrentState == ELevelStreamingState::Removed || CurrentState == ELevelStreamingState::Unloaded);
+
+		// We can't use FindObjectFast() while the GC is running... Let's treat the level as unloaded at this point.
+		if (IsGarbageCollecting())
+		{
+			return LEVEL_Unloaded;
+		}
+
 		// See whether the level's world object is still around.
 		UPackage* LevelPackage = FindObjectFast<UPackage>(nullptr, GetWorldAssetPackageFName());
 		UWorld* LevelWorld = LevelPackage ? UWorld::FindWorldInPackage(LevelPackage) : nullptr;

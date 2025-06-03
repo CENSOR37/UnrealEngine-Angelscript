@@ -58,6 +58,8 @@ public class Sequencer : ModuleRules
 		CircularlyReferencedDependentModules.AddRange(
 			new string[] {
 				"ViewportInteraction",
+				"MovieSceneCaptureDialog",
+				"UniversalObjectLocatorEditor",
 				}
 			);
 
@@ -81,7 +83,6 @@ public class Sequencer : ModuleRules
 		DynamicallyLoadedModuleNames.AddRange(
 			new string[] {
 				"LevelEditor",
-				"WorkspaceMenuStructure",
 				"MainFrame",
 				}
 			);

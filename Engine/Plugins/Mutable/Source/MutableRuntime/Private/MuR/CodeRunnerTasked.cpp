@@ -13,7 +13,6 @@
 #include "Misc/AssertionMacros.h"
 #include "MuR/CodeRunner.h"
 #include "MuR/System.h"
-#include "MuR/ExtensionDataStreamer.h"
 #include "MuR/Image.h"
 #include "MuR/ImagePrivate.h"
 #include "MuR/Layout.h"
@@ -35,7 +34,7 @@
 #include "MuR/Settings.h"
 #include "MuR/SystemPrivate.h"
 #include "MuR/MutableRuntimeModule.h"
-#include "Stats/Stats2.h"
+#include "Stats/Stats.h"
 #include "Templates/RefCounting.h"
 #include "Templates/SharedPointer.h"
 #include "Templates/Tuple.h"
@@ -43,17 +42,72 @@
 #include "ProfilingDebugging/CountersTrace.h"
 #include "Async/Fundamental/Scheduler.h"
 
+#if MUTABLE_DEBUG_CODERUNNER_TASK_SCHEDULE_CALLSTACK
+#include "GenericPlatform/GenericPlatformStackWalk.h"
+#endif
+
+static TAutoConsoleVariable<bool> CVarCodeRunnerForceInline(
+	TEXT("mutable.CodeRunnerForceInline"),
+	false,
+	TEXT("If true, force all Code Runners to be inline (do not split them into tasks)."),
+	ECVF_Default);
+
 
 DECLARE_CYCLE_STAT(TEXT("MutableCoreTask"), STAT_MutableCoreTask, STATGROUP_Game);
 
 namespace mu
 {
 
-	//---------------------------------------------------------------------------------------------
 	TRACE_DECLARE_INT_COUNTER(MutableRuntime_OpenTask, TEXT("MutableRuntime/OpenTask"));
 	TRACE_DECLARE_INT_COUNTER(MutableRuntime_ClosedTasks, TEXT("MutableRuntime/ClosedTasks"));
 	TRACE_DECLARE_INT_COUNTER(MutableRuntime_IssuedTasks, TEXT("MutableRuntime/IssuedTasks"));
 	TRACE_DECLARE_INT_COUNTER(MutableRuntime_IssuedTasksOnHold, TEXT("MutableRuntime/IssuedHoldTasks"));
+
+	void CodeRunner::AddChildren(const FScheduledOp& dep)
+	{
+		FCacheAddress at(dep);
+		if (dep.At && !GetMemory().IsValid(at))
+		{
+			if (ScheduledStagePerOp.get(at) <= dep.Stage)
+			{
+#if MUTABLE_DEBUG_CODERUNNER_TASK_SCHEDULE_CALLSTACK
+				FScheduledOp& AddedOp = OpenTasks.Add_GetRef(dep);
+				AddedOp.StackDepth = FPlatformStackWalk::CaptureStackBackTrace(&AddedOp.ScheduleCallstack[0], FScheduledOp::CallstackMaxDepth);
+#else
+				OpenTasks.Add(dep);
+#endif
+				ScheduledStagePerOp[at] = dep.Stage + 1;
+			}
+		}
+
+		if (dep.Type == FScheduledOp::EType::Full)
+		{
+			System->WorkingMemoryManager.CurrentInstanceCache->IncreaseHitCount(at);
+		}
+	}
+
+
+	bool CodeRunner::ShouldIssueTask() const
+	{
+		// Can we afford to delay issued tasks?
+		bool bCanDelayTasks = IssuedTasks.Num() > 0 || OpenTasks.Num() > 0;
+		if (!bCanDelayTasks)
+		{
+			return true;
+		}
+		else
+		{
+			// We could wait. Let's see if we have enough memory to issue tasks anyway.
+			bool bHaveEnoughMemory = !System->WorkingMemoryManager.IsMemoryBudgetFull();
+			if (bHaveEnoughMemory)
+			{
+				return  true;
+			}
+		}
+
+		return false;
+	}
+
 
 	void CodeRunner::UpdateTraces()
 	{
@@ -65,176 +119,6 @@ namespace mu
 	}
 
 
-	//---------------------------------------------------------------------------------------------
-	/** This table encodes an heuristic for every execution stage of every operation  that tries to 
-	* guess the memory delta of that stage: 
-	* - if negative: after the stage the working memory may have reduced
-	* - if positive: after the stage the working memory may have increased
-	* The actual number is just a unit-less weight that represents "amount of additional memory that will be used".
-	* Some operations don't have a constant memory delta and are dealt with specially, but still need 
-	* to be in this table.
-	*/
-	static constexpr int32 sMemoryWeightsStageCount = 4;
-	static const int8 sMemoryWeights[int32(OP_TYPE::COUNT)][sMemoryWeightsStageCount] =
-	{ 
-		{   0,   0,   0,   0 },	// NONE
-		    
-		{   0,   0,   0,   0 },	// BO_CONSTANT
-		{   0,   0,   0,   0 },	// NU_CONSTANT
-		{   0,   0,   0,   0 },	// SC_CONSTANT
-		{   0,   0,   0,   0 },	// CO_CONSTANT
-		{  20,   0,   0,   0 },	// IM_CONSTANT
-		{  20,   0,   0,   0 },	// ME_CONSTANT
-		{   0,   0,   0,   0 },	// LA_CONSTANT
-		{   0,   0,   0,   0 },	// PR_CONSTANT
-		{   0,   0,   0,   0 },	// ST_CONSTANT
-		    
-		{   0,   0,   0,   0 },	// BO_PARAMETER
-		{   0,   0,   0,   0 },	// NU_PARAMETER
-		{   0,   0,   0,   0 },	// SC_PARAMETER
-		{   0,   0,   0,   0 },	// CO_PARAMETER
-		{   0,   0,   0,   0 },	// PR_PARAMETER
-		{  20,   0,   0,   0 },	// IM_PARAMETER
-		{   0,   0,   0,   0 },	// ST_PARAMETER
-		    
-		{   0,   0,   0,   0 },	// IM_REFERENCE
-		{   0,   0,   0,   0 },	// ME_REFERENCE
-
-		{   0,   0,   0,   0 },	// NU_CONDITIONAL
-		{   0,   0,   0,   0 },	// SC_CONDITIONAL
-		{   0,   0,   0,   0 },	// CO_CONDITIONAL
-		{   0,   0,   0,   0 },	// IM_CONDITIONAL
-		{   0,   0,   0,   0 },	// ME_CONDITIONAL
-		{   0,   0,   0,   0 },	// LA_CONDITIONAL
-		{   0,   0,   0,   0 },	// IN_CONDITIONAL
-		{   0,   0,   0,   0 },	// ED_CONDITIONAL
-		    
-		{   0,   0,   0,   0 },	// NU_SWITCH
-		{   0,   0,   0,   0 },	// SC_SWITCH
-		{   0,   0,   0,   0 },	// CO_SWITCH
-		{   0,   0,   0,   0 },	// IM_SWITCH
-		{   0,   0,   0,   0 },	// ME_SWITCH
-		{   0,   0,   0,   0 },	// LA_SWITCH
-		{   0,   0,   0,   0 },	// IN_SWITCH
-		{   0,   0,   0,   0 },	// ED_SWITCH
-		    
-		{   0,   0,   0,   0 },	// BO_LESS
-		{   0,   0,   0,   0 },	// BO_EQUAL_SC_CONST
-		{   0,   0,   0,   0 },	// BO_AND
-		{   0,   0,   0,   0 },	// BO_OR
-		{   0,   0,   0,   0 },	// BO_NOT
-		    
-		{   0,   0,   0,   0 },	// SC_MULTIPLYADD
-		{   0,   0,   0,   0 },	// SC_ARITHMETIC
-		{   0,   0,   0,   0 },	// SC_CURVE
-		    
-		{   0,   0,   0,   0 },	// CO_SAMPLEIMAGE
-		{   0,   0,   0,   0 },	// CO_SWIZZLE
-		{   0,   0,   0,   0 },	// CO_FROMSCALARS
-		{   0,   0,   0,   0 },	// CO_ARITHMETIC
-		    
-		{   0, -20, -20,   0 },	// IM_LAYER
-		{   0,   0,   0,   0 },	// IM_LAYERCOLOUR
-		{   0,   0,   0,   0 },	// IM_PIXELFORMAT	(special case)
-		{   0,  10,   0,   0 },	// IM_MIPMAP
-		{   0,   0,   0,   0 },	// IM_RESIZE		(special case)
-		{   0,   0,   0,   0 },	// IM_RESIZELIKE	(to be deprecated?)
-		{   0,   0,   0,   0 },	// IM_RESIZEREL		(special case)
-		{   0,  20,   0,   0 },	// IM_BLANKLAYOUT
-		{   0, -20, -20,   0 },	// IM_COMPOSE
-		{   0,   0, -20,   0 },	// IM_INTERPOLATE
-		{   0,   0,   0,   0 },	// IM_SATURATE
-		{   0,   0,   0,   0 },	// IM_LUMINANCE
-		{   0,   0,   0,   0 },	// IM_SWIZZLE
-		{   0,   0,   0,   0 },	// IM_COLOURMAP
-		{   0,   5,   0,   0 },	// IM_GRADIENT
-		{   0,   0,   0,   0 },	// IM_BINARISE
-		{   0,  20,   0,   0 },	// IM_PLAINCOLOUR
-		{   0, -10,   0,   0 },	// IM_CROP
-		{   0, -10,   0,   0 },	// IM_PATCH
-		{   0,  10,  10,   0 },	// IM_RASTERMESH
-		{   0,   0,   0,   0 },	// IM_MAKEGROWMAP
-		{   0, -10,   0,   0 },	// IM_DISPLACE
-		{   0,   0, -20, -20 },	// IM_MULTILAYER
-		{   0,   0,   0,   0 },	// IM_INVERT
-		{   0,   0,   0,   0 },	// IM_NORMALCOMPOSITE
-		{   0,   0,   0,   0 },	// IM_TRANSFORM
-		    
-		{   0,   0,   0,   0 },	// ME_APPLYLAYOUT
-		{   0, -20,   0,   0 },	// ME_DIFFERENCE
-		{   0,   0, -10,   0 },	// ME_MORPH2
-		{   0,   0,   0,   0 },	// ME_MERGE
-		{   0,   0, -20,   0 },	// ME_INTERPOLATE
-		{   0, -10,   0,   0 },	// ME_MASKCLIPMESH
-		{   0, -10,   0,   0 },	// ME_MASKCLIPUVMASK
-		{   0, -10,   0,   0 },	// ME_MASKDIFF
-		{   0,   0, -10,   0 },	// ME_REMOVEMASK
-		{   0,   0,   0,   0 },	// ME_FORMAT
-		{   0, -10,   0,   0 },	// ME_EXTRACTLAYOUTBLOCK
-		{   0,   0,   0,   0 },	// ME_TRANSFORM
-		{   0, -10,   0,   0 },	// ME_CLIPMORPHPLANE
-		{   0, -10,   0,   0 },	// ME_CLIPWITHMESH
-		{   0,   0,   0,   0 },	// ME_SETSKELETON
-		{   0,   0,   0,   0 },	// ME_PROJECT
-		{   0,   0,   0,   0 },	// ME_APPLYPOSE
-		{   0,   0,   0,   0 },	// ME_GEOMETRYOPERATION
-		{   0, -20,   0,   0 },	// ME_BINDSHAPE
-		{   0, -10,   0,   0 },	// ME_APPLYSHAPE
-		{   0, -10,   0,   0 },	// ME_CLIPDEFORM
-		{   0, -10,   0,   0 },	// ME_MORPHRESHAPE
-		{   0,   0,   0,   0 },	// ME_OPTIMIZESKINNING
-		{	0,   0,	  0,   0 },	// ME_ADDTAGS
-
-		{   0,   0,   0,   0 },	// IN_ADDMESH
-		{   0,   0,   0,   0 },	// IN_ADDIMAGE
-		{   0,   0,   0,   0 },	// IN_ADDVECTOR
-		{   0,   0,   0,   0 },	// IN_ADDSCALAR
-		{   0,   0,   0,   0 },	// IN_ADDSTRING
-		{   0,   0,   0,   0 },	// IN_ADDSURFACE
-		{   0,   0,   0,   0 },	// IN_ADDCOMPONENT
-		{	0,   0,   0,   0 },	// IN_ADDLOD
-		{	0,   0,   0,   0 },	// IN_ADDEXTENSIONDATA
-
-		{   0,   0,   0,   0 },	// LA_PACK
-		{   0,   0,   0,   0 },	// LA_MERGE
-		{   0,  -1,   0,   0 },	// LA_REMOVEBLOCKS
-		{   0,   0,   0,   0 },	// LA_FROMMESH
-	};
-
-	static_assert(sizeof(sMemoryWeights)/sMemoryWeightsStageCount == int32(OP_TYPE::COUNT));
-
-
-	int32 CodeRunner::GetOpEstimatedMemoryDelta( const FScheduledOp& Candidate, const FProgram& Program )
-	{
-		int32 OpDelta = 0;
-		int32 Stage = FMath::Min(int32(Candidate.Stage), sMemoryWeightsStageCount - 1);
-		OP_TYPE OpType = Program.GetOpType(Candidate.At);
-
-		if (OpType == OP_TYPE::IM_PIXELFORMAT && Stage == 1)
-		{
-			// TODO: We should get the actual format from the arguments for a more precise calculation.
-			OP::ImagePixelFormatArgs args = Program.GetOpArgs<OP::ImagePixelFormatArgs>(Candidate.At);
-			bool bIsCompressed = GetUncompressedFormat(args.format) != args.format;
-			bool bIsSmallish = GetImageFormatData(args.format).BytesPerBlock < 2;
-			if (bIsCompressed || bIsSmallish)
-			{
-				OpDelta = -10;
-			}
-			else
-			{
-				OpDelta = 10;
-			}
-		}
-		else
-		{
-			OpDelta = sMemoryWeights[int32(OpType)][Stage];
-		}
-
-		return OpDelta;
-	}
-
-
-	//---------------------------------------------------------------------------------------------
 	void CodeRunner::LaunchIssuedTask( const TSharedPtr<FIssuedTask>& TaskToIssue, bool& bOutFailed )
 	{
 		bool bFailed = false;
@@ -269,11 +153,17 @@ namespace mu
 	{
 		check(RunnerCompletionEvent.IsCompleted());
 
+		if (CVarCodeRunnerForceInline.GetValueOnAnyThread())
+		{
+			bForceInlineExecution = true;
+		}
+		
 		bUnrecoverableError = false;
 
-		m_heapData.SetNum(0, EAllowShrinking::No);
-		m_heapImageDesc.SetNum(0, EAllowShrinking::No);
-		
+		HeapData.SetNum(0, EAllowShrinking::No);
+		ImageDescResults.Reset();
+		ImageDescConstantImages.Reset();
+
 		RunnerCompletionEvent = UE::Tasks::FTaskEvent(TEXT("CodeRunnerCompletionEvent"));
 		
 		bool bProfile = false;
@@ -364,31 +254,9 @@ namespace mu
 				{
 				//case EExecutionStrategy::MinimizeMemory:
 				//{
-				//	// TODO: This should be done when an operation is added to the OpenTasks array instead of every time.
-				//	int32 BestOp = 0;
-				//	int8 BestDelta = TNumericLimits<int8>::Max();
-				//	int32 OpenOpCount = OpenTasks.Num();
-				//	const FProgram& Program = m_pModel->GetPrivate()->m_program;
-				//	for (int32 OpIndex = 0; OpIndex < OpenOpCount; ++OpIndex)
-				//	{
-				//		const FScheduledOp& Candidate = OpenTasks[OpIndex];
-				//		int32 OpDelta = GetOpEstimatedMemoryDelta(Candidate, Program);
-
-				//		if (OpDelta < BestDelta)
-				//		{
-				//			BestOp = OpIndex;
-				//			BestDelta = OpDelta;
-
-				//			// Shortcut: If we are freeing memory, we don't care how much: it is already the best op
-				//			if (BestDelta < 0)
-				//			{
-				//				break;
-				//			}
-				//		}
-				//	}
-
-				//	item = OpenTasks[BestOp];
-				//	OpenTasks.RemoveAtSwap(BestOp,EAllowShrinking::No);
+				//	// TODO: Prioritize operation strages that have a negative memory delta somehow (the result uses less memory than the inputs)
+				//  // An attempt to do this with an heurisitc estimation per-stage of each operation in a static table was tested in the past but maybe
+				//  // there are better ways. 
 				//	break;
 				//}
 
@@ -403,7 +271,7 @@ namespace mu
 				// Special processing in case it is an ImageDesc operation
 				if (item.Type == FScheduledOp::EType::ImageDesc)
 				{
-					RunCodeImageDesc(item, m_pParams, m_pModel.Get(), m_lodMask);
+					RunCodeImageDesc(item, Params, Model.Get(), LODMask);
 					continue;
 				}
 
@@ -435,7 +303,7 @@ namespace mu
 				else
 				{
 					// Run immediately
-					RunCode(item, m_pParams, m_pModel, m_lodMask);
+					RunCode(item, Params, Model, LODMask);
 
 					if (ScheduledStagePerOp[item] == item.Stage + 1)
 					{
@@ -448,7 +316,7 @@ namespace mu
 				if (ProfileContext)
 				{
 					++ProfileContext->NumRunOps;
-					++ProfileContext->RunOpsPerType[int32(m_pModel->GetPrivate()->m_program.GetOpType(item.At))];
+					++ProfileContext->RunOpsPerType[int32(Model->GetPrivate()->Program.GetOpType(item.At))];
 				}
 			}
 
@@ -540,12 +408,12 @@ namespace mu
 						}
 					}
 
-					m_pSystem->WorkingMemoryManager.InvalidateRunnerThread();
+					System->WorkingMemoryManager.InvalidateRunnerThread();
 
 					UE::Tasks::Launch(TEXT("CodeRunnerFromIssuedTasksTask"),
 						[Runner = AsShared(), ProfileContext = MoveTemp(ProfileContext)]() mutable
 						{
-							Runner->m_pSystem->WorkingMemoryManager.ResetRunnerThread();
+							Runner->System->WorkingMemoryManager.ResetRunnerThread();
 
 							constexpr bool bForceInlineExecution = false;
 							Runner->Run(MoveTemp(ProfileContext), bForceInlineExecution);
@@ -574,12 +442,12 @@ namespace mu
 			{
 				if (FTimespan::FromSeconds(FPlatformTime::Seconds()) > TimeOut)
 				{
-					m_pSystem->WorkingMemoryManager.InvalidateRunnerThread();
+					System->WorkingMemoryManager.InvalidateRunnerThread();
 
 					UE::Tasks::Launch(TEXT("CodeRunnerFromTimeoutTask"),
 						[Runner = AsShared(), ProfileContext = MoveTemp(ProfileContext)]() mutable
 						{
-							Runner->m_pSystem->WorkingMemoryManager.ResetRunnerThread();
+							Runner->System->WorkingMemoryManager.ResetRunnerThread();
 
 							constexpr bool bForceInlineExecution = false;
 							Runner->Run(MoveTemp(ProfileContext), bForceInlineExecution);
@@ -593,12 +461,12 @@ namespace mu
 
 		if (ProfileContext)
 		{
-			UE_LOG(LogMutableCore, Log, TEXT("Mutable Heap Bytes: %d"), m_heapData.Num()* m_heapData.GetTypeSize());
+			UE_LOG(LogMutableCore, Log, TEXT("Mutable Heap Bytes: %d"), HeapData.Num()* HeapData.GetTypeSize());
 			UE_LOG(LogMutableCore, Log, TEXT("Ran ops : %5d "), ProfileContext->NumRunOps);
 
 			constexpr int32 HistogramSize = 8;
 			int32 MostCommonOps[HistogramSize] = {};
-			for (int32 OpIndex = 0; OpIndex < int32(OP_TYPE::COUNT); ++OpIndex)
+			for (int32 OpIndex = 0; OpIndex < int32(EOpType::COUNT); ++OpIndex)
 			{
 				for (int32 HistIndex = 0; HistIndex < HistogramSize; ++HistIndex)
 				{
@@ -627,11 +495,13 @@ namespace mu
     }
 
 	
-	//---------------------------------------------------------------------------------------------
-	void CodeRunner::GetImageDescResult(FImageDesc& OutDesc)
+	/** */
+	const FExtendedImageDesc& CodeRunner::GetImageDescResult(OP::ADDRESS ResultAddress)
 	{
-		check( m_heapImageDesc.Num()>0 );
-		OutDesc = m_heapImageDesc[0];
+		FExtendedImageDesc& Result = ImageDescResults.FindChecked(ResultAddress);
+		Result.ConstantImagesNeededToGenerate = ImageDescConstantImages;
+
+		return Result;
 	}
 
 	//---------------------------------------------------------------------------------------------
@@ -652,10 +522,10 @@ namespace mu
 	private:
 		int32 ImageCompressionQuality = 0;
 		OP::ImageLayerArgs Args;
-		Ptr<const Image> Blended;
-		Ptr<const Image> Mask;
-		Ptr<Image> Result;
-		EImageFormat InitialFormat = EImageFormat::IF_NONE;
+		TSharedPtr<const FImage> Blended;
+		TSharedPtr<const FImage> Mask;
+		TSharedPtr<FImage> Result;
+		EImageFormat InitialFormat = EImageFormat::None;
 	};
 
 
@@ -665,16 +535,16 @@ namespace mu
 		MUTABLE_CPUPROFILER_SCOPE(FImageLayerTask_Prepare);
 		bOutFailed = false;
 
-		ImageCompressionQuality = Runner->m_pSettings->ImageCompressionQuality;
+		ImageCompressionQuality = Runner->Settings.ImageCompressionQuality;
 
-		Ptr<const Image> Base = Runner->LoadImage({ Args.base, Op.ExecutionIndex, Op.ExecutionOptions });
-		check(!Base || Base->GetFormat() < EImageFormat::IF_COUNT);
+		TSharedPtr<const FImage> Base = Runner->LoadImage({ Args.base, Op.ExecutionIndex, Op.ExecutionOptions });
+		check(!Base || Base->GetFormat() < EImageFormat::Count);
 
 		Blended = Runner->LoadImage({ Args.blended, Op.ExecutionIndex, Op.ExecutionOptions });
 		if (Args.mask)
 		{
 			Mask = Runner->LoadImage({ Args.mask, Op.ExecutionIndex, Op.ExecutionOptions });
-			check(!Mask || Mask->GetFormat() < EImageFormat::IF_COUNT);
+			check(!Mask || Mask->GetFormat() < EImageFormat::Count);
 		}
 
 		// Shortcuts
@@ -703,9 +573,9 @@ namespace mu
 		if (IsCompressedFormat(InitialFormat))
 		{
 			EImageFormat UncompressedFormat = GetUncompressedFormat(InitialFormat);
-			Ptr<Image> Formatted = Runner->CreateImage( Base->GetSizeX(), Base->GetSizeY(), Base->GetLODCount(), UncompressedFormat, EInitializationType::NotInitialized );
+			TSharedPtr<FImage> Formatted = Runner->CreateImage( Base->GetSizeX(), Base->GetSizeY(), Base->GetLODCount(), UncompressedFormat, EInitializationType::NotInitialized );
 			bool bSuccess = false;
-			ImOp.ImagePixelFormat(bSuccess, ImageCompressionQuality, Formatted.get(), Base.get());
+			ImOp.ImagePixelFormat(bSuccess, ImageCompressionQuality, Formatted.Get(), Base.Get());
 			check(bSuccess); // Decompression cannot fail
 			Runner->Release(Base);
 			Base = Formatted;
@@ -714,9 +584,9 @@ namespace mu
 		bool bMustHaveSameFormat = !(Args.flags & (OP::ImageLayerArgs::F_BASE_RGB_FROM_ALPHA | OP::ImageLayerArgs::F_BLENDED_RGB_FROM_ALPHA));
 		if (Blended && InitialFormat != Blended->GetFormat() && bMustHaveSameFormat)
 		{
-			Ptr<Image> Formatted = Runner->CreateImage(Blended->GetSizeX(), Blended->GetSizeY(), Blended->GetLODCount(), Base->GetFormat(), EInitializationType::NotInitialized);
+			TSharedPtr<FImage> Formatted = Runner->CreateImage(Blended->GetSizeX(), Blended->GetSizeY(), Blended->GetLODCount(), Base->GetFormat(), EInitializationType::NotInitialized);
 			bool bSuccess = false;
-			ImOp.ImagePixelFormat(bSuccess, ImageCompressionQuality, Formatted.get(), Blended.get());
+			ImOp.ImagePixelFormat(bSuccess, ImageCompressionQuality, Formatted.Get(), Blended.Get());
 			check(bSuccess); // Decompression cannot fail
 			Runner->Release(Blended);
 			Blended = Formatted;
@@ -725,8 +595,8 @@ namespace mu
 		if (Base->GetSize() != Blended->GetSize())
 		{
 			MUTABLE_CPUPROFILER_SCOPE(ImageResize_EmergencyFix);
-			Ptr<Image> Resized = Runner->CreateImage(Base->GetSizeX(), Base->GetSizeY(), 1, Blended->GetFormat(), EInitializationType::NotInitialized);
-			ImOp.ImageResizeLinear(Resized.get(), ImageCompressionQuality, Blended.get());
+			TSharedPtr<FImage> Resized = Runner->CreateImage(Base->GetSizeX(), Base->GetSizeY(), 1, Blended->GetFormat(), EInitializationType::NotInitialized);
+			ImOp.ImageResizeLinear(Resized.Get(), ImageCompressionQuality, Blended.Get());
 			Runner->Release(Blended);
 			Blended = Resized;
 
@@ -737,14 +607,13 @@ namespace mu
 			if (Base->GetSize() != Mask->GetSize())
 			{
 				MUTABLE_CPUPROFILER_SCOPE(ImageResize_EmergencyFix);
-				Ptr<Image> Resized = Runner->CreateImage(Base->GetSizeX(), Base->GetSizeY(), 1, Mask->GetFormat(), EInitializationType::NotInitialized);
-				ImOp.ImageResizeLinear(Resized.get(), ImageCompressionQuality, Mask.get());
+				TSharedPtr<FImage> Resized = Runner->CreateImage(Base->GetSizeX(), Base->GetSizeY(), 1, Mask->GetFormat(), EInitializationType::NotInitialized);
+				ImOp.ImageResizeLinear(Resized.Get(), ImageCompressionQuality, Mask.Get());
 				Runner->Release(Mask);
 				Mask = Resized;
 
 			}
 
-			// emergy fix c36adf47-e40d-490f-b709-41142bafad78
 			if (Mask->GetLODCount() < Base->GetLODCount())
 			{
 				MUTABLE_CPUPROFILER_SCOPE(ImageLayer_EmergencyFix);
@@ -753,15 +622,15 @@ namespace mu
 				int32 LevelCount = Base->GetLODCount();
 
 				// Uncompress mask to avoid excessive RLE-compression and decompression in the following ops.
-				Ptr<Image> UncompressedMask = Runner->CreateImage(Mask->GetSizeX(), Mask->GetSizeY(), Mask->GetLODCount(), GetUncompressedFormat(Mask->GetFormat()), EInitializationType::NotInitialized);
+				TSharedPtr<FImage> UncompressedMask = Runner->CreateImage(Mask->GetSizeX(), Mask->GetSizeY(), Mask->GetLODCount(), GetUncompressedFormat(Mask->GetFormat()), EInitializationType::NotInitialized);
 				bool bSuccess = false;
-				ImOp.ImagePixelFormat(bSuccess, ImageCompressionQuality, UncompressedMask.get(), Mask.get());
+				ImOp.ImagePixelFormat(bSuccess, ImageCompressionQuality, UncompressedMask.Get(), Mask.Get());
 
-				Ptr<Image> MaskFix = UncompressedMask;
+				TSharedPtr<FImage> MaskFix = UncompressedMask;
 				MaskFix->DataStorage.SetNumLODs(LevelCount);
 
 				FMipmapGenerationSettings Settings{};
-				ImOp.ImageMipmap(ImageCompressionQuality, MaskFix.get(), MaskFix.get(), StartLevel, LevelCount, Settings);
+				ImOp.ImageMipmap(ImageCompressionQuality, MaskFix.Get(), MaskFix.Get(), StartLevel, LevelCount, Settings);
 
 				Runner->Release(Mask);
 				Mask = MaskFix;
@@ -805,11 +674,11 @@ namespace mu
 			constexpr bool bUseVectorImplementation = false;	
 			if constexpr (bUseVectorImplementation)
 			{
-				BufferLayerCompositeVector<VectorBlendChannelMasked, VectorLightenChannel, false>(Result.get(), Blended.get(), bOnlyOneMip, Args.BlendAlphaSourceChannel);
+				BufferLayerCompositeVector<VectorBlendChannelMasked, VectorLightenChannel, false>(Result.Get(), Blended.Get(), bOnlyOneMip, Args.BlendAlphaSourceChannel);
 			}
 			else
 			{
-				BufferLayerComposite<BlendChannelMasked, LightenChannel, false>(Result.get(), Blended.get(), bOnlyOneMip, Args.BlendAlphaSourceChannel);
+				BufferLayerComposite<BlendChannelMasked, LightenChannel, false>(Result.Get(), Blended.Get(), bOnlyOneMip, Args.BlendAlphaSourceChannel);
 			}
 		}
 
@@ -826,16 +695,16 @@ namespace mu
 
 			switch (EBlendType(Args.blendType))
 			{
-			case EBlendType::BT_NORMAL_COMBINE: ImageNormalCombine(Result.get(), Result.get(), Mask.get(), Blended.get(), bOnlyOneMip); break;
-			case EBlendType::BT_SOFTLIGHT: BufferLayer<SoftLightChannelMasked, SoftLightChannel, true>(Result.get(), Result.get(), Mask.get(), Blended.get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
-			case EBlendType::BT_HARDLIGHT: BufferLayer<HardLightChannelMasked, HardLightChannel, true>(Result.get(), Result.get(), Mask.get(), Blended.get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
-			case EBlendType::BT_BURN: BufferLayer<BurnChannelMasked, BurnChannel, true>(Result.get(), Result.get(), Mask.get(), Blended.get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
-			case EBlendType::BT_DODGE: BufferLayer<DodgeChannelMasked, DodgeChannel, true>(Result.get(), Result.get(), Mask.get(), Blended.get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
-			case EBlendType::BT_SCREEN: BufferLayer<ScreenChannelMasked, ScreenChannel, true>(Result.get(), Result.get(), Mask.get(), Blended.get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
-			case EBlendType::BT_OVERLAY: BufferLayer<OverlayChannelMasked, OverlayChannel, true>(Result.get(), Result.get(), Mask.get(), Blended.get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
-			case EBlendType::BT_LIGHTEN: BufferLayer<LightenChannelMasked, LightenChannel, true>(Result.get(), Result.get(), Mask.get(), Blended.get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
-			case EBlendType::BT_MULTIPLY: BufferLayer<MultiplyChannelMasked, MultiplyChannel, true>(Result.get(), Result.get(), Mask.get(), Blended.get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
-			case EBlendType::BT_BLEND: BufferLayer<BlendChannelMasked, BlendChannel, true>(Result.get(), Result.get(), Mask.get(), Blended.get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
+			case EBlendType::BT_NORMAL_COMBINE: ImageNormalCombine(Result.Get(), Result.Get(), Mask.Get(), Blended.Get(), bOnlyOneMip); break;
+			case EBlendType::BT_SOFTLIGHT: BufferLayer<SoftLightChannelMasked, SoftLightChannel, true>(Result.Get(), Result.Get(), Mask.Get(), Blended.Get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
+			case EBlendType::BT_HARDLIGHT: BufferLayer<HardLightChannelMasked, HardLightChannel, true>(Result.Get(), Result.Get(), Mask.Get(), Blended.Get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
+			case EBlendType::BT_BURN: BufferLayer<BurnChannelMasked, BurnChannel, true>(Result.Get(), Result.Get(), Mask.Get(), Blended.Get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
+			case EBlendType::BT_DODGE: BufferLayer<DodgeChannelMasked, DodgeChannel, true>(Result.Get(), Result.Get(), Mask.Get(), Blended.Get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
+			case EBlendType::BT_SCREEN: BufferLayer<ScreenChannelMasked, ScreenChannel, true>(Result.Get(), Result.Get(), Mask.Get(), Blended.Get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
+			case EBlendType::BT_OVERLAY: BufferLayer<OverlayChannelMasked, OverlayChannel, true>(Result.Get(), Result.Get(), Mask.Get(), Blended.Get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
+			case EBlendType::BT_LIGHTEN: BufferLayer<LightenChannelMasked, LightenChannel, true>(Result.Get(), Result.Get(), Mask.Get(), Blended.Get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
+			case EBlendType::BT_MULTIPLY: BufferLayer<MultiplyChannelMasked, MultiplyChannel, true>(Result.Get(), Result.Get(), Mask.Get(), Blended.Get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
+			case EBlendType::BT_BLEND: BufferLayer<BlendChannelMasked, BlendChannel, true>(Result.Get(), Result.Get(), Mask.Get(), Blended.Get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
 			case EBlendType::BT_NONE: break;
 			default: check(false);
 			}
@@ -850,15 +719,15 @@ namespace mu
 			switch (EBlendType(Args.blendType))
 			{
 			case EBlendType::BT_NORMAL_COMBINE: check(false); break;
-			case EBlendType::BT_SOFTLIGHT: BufferLayerEmbeddedMask<SoftLightChannelMasked, SoftLightChannel, false>(Result.get(), Result.get(), Blended.get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
-			case EBlendType::BT_HARDLIGHT: BufferLayerEmbeddedMask<HardLightChannelMasked, HardLightChannel, false>(Result.get(), Result.get(), Blended.get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
-			case EBlendType::BT_BURN: BufferLayerEmbeddedMask<BurnChannelMasked, BurnChannel, false>(Result.get(), Result.get(), Blended.get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
-			case EBlendType::BT_DODGE: BufferLayerEmbeddedMask<DodgeChannelMasked, DodgeChannel, false>(Result.get(), Result.get(), Blended.get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
-			case EBlendType::BT_SCREEN: BufferLayerEmbeddedMask<ScreenChannelMasked, ScreenChannel, false>(Result.get(), Result.get(), Blended.get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
-			case EBlendType::BT_OVERLAY: BufferLayerEmbeddedMask<OverlayChannelMasked, OverlayChannel, false>(Result.get(), Result.get(), Blended.get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
-			case EBlendType::BT_LIGHTEN: BufferLayerEmbeddedMask<LightenChannelMasked, LightenChannel, false>(Result.get(), Result.get(), Blended.get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
-			case EBlendType::BT_MULTIPLY: BufferLayerEmbeddedMask<MultiplyChannelMasked, MultiplyChannel, false>(Result.get(), Result.get(), Blended.get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
-			case EBlendType::BT_BLEND: BufferLayerEmbeddedMask<BlendChannelMasked, BlendChannel, false>(Result.get(), Result.get(), Blended.get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
+			case EBlendType::BT_SOFTLIGHT: BufferLayerEmbeddedMask<SoftLightChannelMasked, SoftLightChannel, false>(Result.Get(), Result.Get(), Blended.Get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
+			case EBlendType::BT_HARDLIGHT: BufferLayerEmbeddedMask<HardLightChannelMasked, HardLightChannel, false>(Result.Get(), Result.Get(), Blended.Get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
+			case EBlendType::BT_BURN: BufferLayerEmbeddedMask<BurnChannelMasked, BurnChannel, false>(Result.Get(), Result.Get(), Blended.Get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
+			case EBlendType::BT_DODGE: BufferLayerEmbeddedMask<DodgeChannelMasked, DodgeChannel, false>(Result.Get(), Result.Get(), Blended.Get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
+			case EBlendType::BT_SCREEN: BufferLayerEmbeddedMask<ScreenChannelMasked, ScreenChannel, false>(Result.Get(), Result.Get(), Blended.Get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
+			case EBlendType::BT_OVERLAY: BufferLayerEmbeddedMask<OverlayChannelMasked, OverlayChannel, false>(Result.Get(), Result.Get(), Blended.Get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
+			case EBlendType::BT_LIGHTEN: BufferLayerEmbeddedMask<LightenChannelMasked, LightenChannel, false>(Result.Get(), Result.Get(), Blended.Get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
+			case EBlendType::BT_MULTIPLY: BufferLayerEmbeddedMask<MultiplyChannelMasked, MultiplyChannel, false>(Result.Get(), Result.Get(), Blended.Get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
+			case EBlendType::BT_BLEND: BufferLayerEmbeddedMask<BlendChannelMasked, BlendChannel, false>(Result.Get(), Result.Get(), Blended.Get(), bApplyColorBlendToAlpha, bOnlyOneMip); break;
 			case EBlendType::BT_NONE: break;
 			default: check(false);
 			}
@@ -868,16 +737,16 @@ namespace mu
 			// Apply blend without mask to RGB
 			switch (EBlendType(Args.blendType))
 			{
-			case EBlendType::BT_NORMAL_COMBINE: ImageNormalCombine(Result.get(), Result.get(), Blended.get(), bOnlyOneMip); check(!bUseBlendSourceFromBlendAlpha);  break;
-			case EBlendType::BT_SOFTLIGHT: BufferLayer<SoftLightChannel, true>(Result.get(), Result.get(), Blended.get(), bApplyColorBlendToAlpha, bOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
-			case EBlendType::BT_HARDLIGHT: BufferLayer<HardLightChannel, true>(Result.get(), Result.get(), Blended.get(), bApplyColorBlendToAlpha, bOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
-			case EBlendType::BT_BURN: BufferLayer<BurnChannel, true>(Result.get(), Result.get(), Blended.get(), bApplyColorBlendToAlpha, bOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
-			case EBlendType::BT_DODGE: BufferLayer<DodgeChannel, true>(Result.get(), Result.get(), Blended.get(), bApplyColorBlendToAlpha, bOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
-			case EBlendType::BT_SCREEN: BufferLayer<ScreenChannel, true>(Result.get(), Result.get(), Blended.get(), bApplyColorBlendToAlpha, bOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
-			case EBlendType::BT_OVERLAY: BufferLayer<OverlayChannel, true>(Result.get(), Result.get(), Blended.get(), bApplyColorBlendToAlpha, bOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
-			case EBlendType::BT_LIGHTEN: BufferLayer<LightenChannel, true>(Result.get(), Result.get(), Blended.get(), bApplyColorBlendToAlpha, bOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
-			case EBlendType::BT_MULTIPLY: BufferLayer<MultiplyChannel, true>(Result.get(), Result.get(), Blended.get(), bApplyColorBlendToAlpha, bOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
-			case EBlendType::BT_BLEND: BufferLayer<BlendChannel, true>(Result.get(), Result.get(), Blended.get(), bApplyColorBlendToAlpha, bOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
+			case EBlendType::BT_NORMAL_COMBINE: ImageNormalCombine(Result.Get(), Result.Get(), Blended.Get(), bOnlyOneMip); check(!bUseBlendSourceFromBlendAlpha);  break;
+			case EBlendType::BT_SOFTLIGHT: BufferLayer<SoftLightChannel, true>(Result.Get(), Result.Get(), Blended.Get(), bApplyColorBlendToAlpha, bOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
+			case EBlendType::BT_HARDLIGHT: BufferLayer<HardLightChannel, true>(Result.Get(), Result.Get(), Blended.Get(), bApplyColorBlendToAlpha, bOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
+			case EBlendType::BT_BURN: BufferLayer<BurnChannel, true>(Result.Get(), Result.Get(), Blended.Get(), bApplyColorBlendToAlpha, bOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
+			case EBlendType::BT_DODGE: BufferLayer<DodgeChannel, true>(Result.Get(), Result.Get(), Blended.Get(), bApplyColorBlendToAlpha, bOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
+			case EBlendType::BT_SCREEN: BufferLayer<ScreenChannel, true>(Result.Get(), Result.Get(), Blended.Get(), bApplyColorBlendToAlpha, bOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
+			case EBlendType::BT_OVERLAY: BufferLayer<OverlayChannel, true>(Result.Get(), Result.Get(), Blended.Get(), bApplyColorBlendToAlpha, bOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
+			case EBlendType::BT_LIGHTEN: BufferLayer<LightenChannel, true>(Result.Get(), Result.Get(), Blended.Get(), bApplyColorBlendToAlpha, bOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
+			case EBlendType::BT_MULTIPLY: BufferLayer<MultiplyChannel, true>(Result.Get(), Result.Get(), Blended.Get(), bApplyColorBlendToAlpha, bOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
+			case EBlendType::BT_BLEND: BufferLayer<BlendChannel, true>(Result.Get(), Result.Get(), Blended.Get(), bApplyColorBlendToAlpha, bOnlyOneMip, bUseBlendSourceFromBlendAlpha); break;
 			case EBlendType::BT_NONE: break;
 			default: check(false);
 			}
@@ -889,15 +758,15 @@ namespace mu
 			// Separate alpha operation ignores the mask.
 			switch (EBlendType(Args.blendTypeAlpha))
 			{
-			case EBlendType::BT_SOFTLIGHT: BufferLayerInPlace<SoftLightChannel, false, 1>(Result.get(), Blended.get(), bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
-			case EBlendType::BT_HARDLIGHT: BufferLayerInPlace<HardLightChannel, false, 1>(Result.get(), Blended.get(), bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
-			case EBlendType::BT_BURN: BufferLayerInPlace<BurnChannel, false, 1>(Result.get(), Blended.get(), bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
-			case EBlendType::BT_DODGE: BufferLayerInPlace<DodgeChannel, false, 1>(Result.get(), Blended.get(), bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
-			case EBlendType::BT_SCREEN: BufferLayerInPlace<ScreenChannel, false, 1>(Result.get(), Blended.get(), bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
-			case EBlendType::BT_OVERLAY: BufferLayerInPlace<OverlayChannel, false, 1>(Result.get(), Blended.get(), bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
-			case EBlendType::BT_LIGHTEN: BufferLayerInPlace<LightenChannel, false, 1>(Result.get(), Blended.get(), bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
-			case EBlendType::BT_MULTIPLY: BufferLayerInPlace<MultiplyChannel, false, 1>(Result.get(), Blended.get(), bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
-			case EBlendType::BT_BLEND: BufferLayerInPlace<BlendChannel, false, 1>(Result.get(), Blended.get(), bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+			case EBlendType::BT_SOFTLIGHT: BufferLayerInPlace<SoftLightChannel, false, 1>(Result.Get(), Blended.Get(), bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+			case EBlendType::BT_HARDLIGHT: BufferLayerInPlace<HardLightChannel, false, 1>(Result.Get(), Blended.Get(), bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+			case EBlendType::BT_BURN: BufferLayerInPlace<BurnChannel, false, 1>(Result.Get(), Blended.Get(), bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+			case EBlendType::BT_DODGE: BufferLayerInPlace<DodgeChannel, false, 1>(Result.Get(), Blended.Get(), bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+			case EBlendType::BT_SCREEN: BufferLayerInPlace<ScreenChannel, false, 1>(Result.Get(), Blended.Get(), bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+			case EBlendType::BT_OVERLAY: BufferLayerInPlace<OverlayChannel, false, 1>(Result.Get(), Blended.Get(), bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+			case EBlendType::BT_LIGHTEN: BufferLayerInPlace<LightenChannel, false, 1>(Result.Get(), Blended.Get(), bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+			case EBlendType::BT_MULTIPLY: BufferLayerInPlace<MultiplyChannel, false, 1>(Result.Get(), Blended.Get(), bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+			case EBlendType::BT_BLEND: BufferLayerInPlace<BlendChannel, false, 1>(Result.Get(), Blended.Get(), bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
 			case EBlendType::BT_NONE: break;
 			default: check(false);
 			}
@@ -907,11 +776,11 @@ namespace mu
 		{
 			MUTABLE_CPUPROFILER_SCOPE(ImageLayer_MipFix);
 			FMipmapGenerationSettings DummyMipSettings{};
-			ImageMipmapInPlace(ImageCompressionQuality, Result.get(), DummyMipSettings);
+			ImageMipmapInPlace(ImageCompressionQuality, Result.Get(), DummyMipSettings);
 		}
 
 		// Reset relevancy map.
-		Result->m_flags &= ~Image::EImageFlags::IF_HAS_RELEVANCY_MAP;
+		Result->Flags &= ~FImage::EImageFlags::IF_HAS_RELEVANCY_MAP;
 	}
 
 
@@ -926,11 +795,11 @@ namespace mu
 		{
 			if (InitialFormat != Result->GetFormat())
 			{
-				Ptr<Image> Formatted = Runner->CreateImage(Result->GetSizeX(), Result->GetSizeY(), Result->GetLODCount(), InitialFormat, EInitializationType::NotInitialized);
+				TSharedPtr<FImage> Formatted = Runner->CreateImage(Result->GetSizeX(), Result->GetSizeY(), Result->GetLODCount(), InitialFormat, EInitializationType::NotInitialized);
 				bool bSuccess = false;
 
 				FImageOperator ImOp = MakeImageOperator(Runner);
-				ImOp.ImagePixelFormat(bSuccess, ImageCompressionQuality, Formatted.get(), Result.get());
+				ImOp.ImagePixelFormat(bSuccess, ImageCompressionQuality, Formatted.Get(), Result.Get());
 				check(bSuccess);
 
 				Runner->Release(Result);
@@ -964,9 +833,9 @@ namespace mu
 		int32 ImageCompressionQuality = 0;
 		OP::ImageLayerColourArgs Args;
 		FVector4f Color;
-		Ptr<const Image> Mask;
-		Ptr<Image> Result;
-		EImageFormat InitialFormat = EImageFormat::IF_NONE;
+		TSharedPtr<const FImage> Mask;
+		TSharedPtr<FImage> Result;
+		EImageFormat InitialFormat = EImageFormat::None;
 	};
 
 
@@ -976,16 +845,16 @@ namespace mu
 		MUTABLE_CPUPROFILER_SCOPE(FImageLayerColourTask_Prepare);
 		bOutFailed = false;
 
-		ImageCompressionQuality = Runner->m_pSettings->ImageCompressionQuality;
+		ImageCompressionQuality = Runner->Settings.ImageCompressionQuality;
 
-		Ptr<const Image> Base = Runner->LoadImage({ Args.base, Op.ExecutionIndex, Op.ExecutionOptions });
-		check(!Base || Base->GetFormat() < EImageFormat::IF_COUNT);
+		TSharedPtr<const FImage> Base = Runner->LoadImage({ Args.base, Op.ExecutionIndex, Op.ExecutionOptions });
+		check(!Base || Base->GetFormat() < EImageFormat::Count);
 
 		Color = Runner->LoadColor({ Args.colour, Op.ExecutionIndex, 0 });
 		if (Args.mask)
 		{
 			Mask = Runner->LoadImage({ Args.mask, Op.ExecutionIndex, Op.ExecutionOptions });
-			check(!Mask || Mask->GetFormat() < EImageFormat::IF_COUNT);
+			check(!Mask || Mask->GetFormat() < EImageFormat::Count);
 		}
 
 		// Shortcuts
@@ -1006,33 +875,46 @@ namespace mu
 
 		// Fix input data
 		InitialFormat = Base->GetFormat();
-		check(InitialFormat < EImageFormat::IF_COUNT);
+		check(InitialFormat < EImageFormat::Count);
 
 		if (Args.mask && Mask)
 		{
 			FImageOperator ImOp = MakeImageOperator(Runner);
 
+			if (Mask->GetFormat() != EImageFormat::L_UByte &&
+				static_cast<EBlendType>(Args.blendType) == EBlendType::BT_NORMAL_COMBINE) // TODO Optimize. BT_NORMAL_COMBINE (ImageLayerCombineColour with mask) does not support formats such as RLE. Hence why we are changing the format here.
+			{
+				MUTABLE_CPUPROFILER_SCOPE(EmergencyFix_Format);
+				TSharedPtr<FImage> Formatted = Runner->CreateImage(Mask->GetSizeX(), Mask->GetSizeY(), Mask->GetLODCount(), EImageFormat::L_UByte, EInitializationType::NotInitialized);
+
+				bool bSuccess = false;
+				ImOp.ImagePixelFormat(bSuccess, ImageCompressionQuality, Formatted.Get(), Mask.Get());
+				check(bSuccess); // Decompression cannot fail
+
+				Runner->Release(Mask);
+				Mask = Formatted;
+			}
+			
 			if (Base->GetSize() != Mask->GetSize())
 			{
-				MUTABLE_CPUPROFILER_SCOPE(ImageResize_EmergencyFixSize);
-				Ptr<Image> Resized = Runner->CreateImage(Base->GetSizeX(), Base->GetSizeY(), 1, Mask->GetFormat(), EInitializationType::NotInitialized);
-				ImOp.ImageResizeLinear(Resized.get(), ImageCompressionQuality, Mask.get() );
+				MUTABLE_CPUPROFILER_SCOPE(EmergencyFix_Size);
+				TSharedPtr<FImage> Resized = Runner->CreateImage(Base->GetSizeX(), Base->GetSizeY(), 1, Mask->GetFormat(), EInitializationType::NotInitialized);
+				ImOp.ImageResizeLinear(Resized.Get(), ImageCompressionQuality, Mask.Get() );
 				Runner->Release(Mask);
 				Mask = Resized;
 			}
 
-			// emergy fix c36adf47-e40d-490f-b709-41142bafad78
 			if (Mask->GetLODCount() < Base->GetLODCount())
 			{
-				MUTABLE_CPUPROFILER_SCOPE(ImageResize_EmergencyFixMips);
+				MUTABLE_CPUPROFILER_SCOPE(EmergencyFix_LOD);
 				int32 StartLevel = Mask->GetLODCount() - 1;
 				int32 LevelCount = Base->GetLODCount();
 
-				Ptr<Image> MaskFix = Runner->CloneOrTakeOver(Mask);
+				TSharedPtr<FImage> MaskFix = Runner->CloneOrTakeOver(Mask);
 				MaskFix->DataStorage.SetNumLODs(LevelCount);
 
 				FMipmapGenerationSettings Settings{};
-				ImOp.ImageMipmap(ImageCompressionQuality, MaskFix.get(), MaskFix.get(), StartLevel, LevelCount, Settings);
+				ImOp.ImageMipmap(ImageCompressionQuality, MaskFix.Get(), MaskFix.Get(), StartLevel, LevelCount, Settings);
 
 				Mask = MaskFix;
 			}
@@ -1063,16 +945,16 @@ namespace mu
 				// \todo: precalculated tables for softlight
 				switch (EBlendType(Args.blendType))
 				{
-				case EBlendType::BT_NORMAL_COMBINE: ImageNormalCombine(Result.get(), Result.get(), Mask.get(), Color); break;
-				case EBlendType::BT_SOFTLIGHT: BufferLayerColour<SoftLightChannelMasked, SoftLightChannel>(Result.get(), Result.get(), Mask.get(), Color); break;
-				case EBlendType::BT_HARDLIGHT: BufferLayerColour<HardLightChannelMasked, HardLightChannel>(Result.get(), Result.get(), Mask.get(), Color); break;
-				case EBlendType::BT_BURN: BufferLayerColour<BurnChannelMasked, BurnChannel>(Result.get(), Result.get(), Mask.get(), Color); break;
-				case EBlendType::BT_DODGE: BufferLayerColour<DodgeChannelMasked, DodgeChannel>(Result.get(), Result.get(), Mask.get(), Color); break;
-				case EBlendType::BT_SCREEN: BufferLayerColour<ScreenChannelMasked, ScreenChannel>(Result.get(), Result.get(), Mask.get(), Color); break;
-				case EBlendType::BT_OVERLAY: BufferLayerColour<OverlayChannelMasked, OverlayChannel>(Result.get(), Result.get(), Mask.get(), Color); break;
-				case EBlendType::BT_LIGHTEN: BufferLayerColour<LightenChannelMasked, LightenChannel>(Result.get(), Result.get(), Mask.get(), Color); break;
-				case EBlendType::BT_MULTIPLY: BufferLayerColour<MultiplyChannelMasked, MultiplyChannel>(Result.get(), Result.get(), Mask.get(), Color); break;
-				case EBlendType::BT_BLEND: BufferLayerColour<BlendChannelMasked, BlendChannel>(Result.get(), Result.get(), Mask.get(), Color); break;
+				case EBlendType::BT_NORMAL_COMBINE: ImageNormalCombine(Result.Get(), Result.Get(), Mask.Get(), Color); break;
+				case EBlendType::BT_SOFTLIGHT: BufferLayerColour<SoftLightChannelMasked, SoftLightChannel>(Result.Get(), Result.Get(), Mask.Get(), Color); break;
+				case EBlendType::BT_HARDLIGHT: BufferLayerColour<HardLightChannelMasked, HardLightChannel>(Result.Get(), Result.Get(), Mask.Get(), Color); break;
+				case EBlendType::BT_BURN: BufferLayerColour<BurnChannelMasked, BurnChannel>(Result.Get(), Result.Get(), Mask.Get(), Color); break;
+				case EBlendType::BT_DODGE: BufferLayerColour<DodgeChannelMasked, DodgeChannel>(Result.Get(), Result.Get(), Mask.Get(), Color); break;
+				case EBlendType::BT_SCREEN: BufferLayerColour<ScreenChannelMasked, ScreenChannel>(Result.Get(), Result.Get(), Mask.Get(), Color); break;
+				case EBlendType::BT_OVERLAY: BufferLayerColour<OverlayChannelMasked, OverlayChannel>(Result.Get(), Result.Get(), Mask.Get(), Color); break;
+				case EBlendType::BT_LIGHTEN: BufferLayerColour<LightenChannelMasked, LightenChannel>(Result.Get(), Result.Get(), Mask.Get(), Color); break;
+				case EBlendType::BT_MULTIPLY: BufferLayerColour<MultiplyChannelMasked, MultiplyChannel>(Result.Get(), Result.Get(), Mask.Get(), Color); break;
+				case EBlendType::BT_BLEND: BufferLayerColour<BlendChannelMasked, BlendChannel>(Result.Get(), Result.Get(), Mask.Get(), Color); break;
 				default: check(false);
 				}
 
@@ -1084,14 +966,14 @@ namespace mu
 					switch (EBlendType(Args.blendType))
 					{
 					case EBlendType::BT_NORMAL_COMBINE: check(false); break;
-					case EBlendType::BT_SOFTLIGHT: BufferLayerColourFromAlpha<SoftLightChannel>(Result.get(), Result.get(), Color); break;
-					case EBlendType::BT_HARDLIGHT: BufferLayerColourFromAlpha<HardLightChannel>(Result.get(), Result.get(), Color); break;
-					case EBlendType::BT_BURN: BufferLayerColourFromAlpha<BurnChannel>(Result.get(), Result.get(), Color); break;
-					case EBlendType::BT_DODGE: BufferLayerColourFromAlpha<DodgeChannel>(Result.get(), Result.get(), Color); break;
-					case EBlendType::BT_SCREEN: BufferLayerColourFromAlpha<ScreenChannel>(Result.get(), Result.get(), Color); break;
-					case EBlendType::BT_OVERLAY: BufferLayerColourFromAlpha<OverlayChannel>(Result.get(), Result.get(), Color); break;
-					case EBlendType::BT_LIGHTEN: BufferLayerColourFromAlpha<LightenChannel>(Result.get(), Result.get(), Color); break;
-					case EBlendType::BT_MULTIPLY: BufferLayerColourFromAlpha<MultiplyChannel>(Result.get(), Result.get(), Color); break;
+					case EBlendType::BT_SOFTLIGHT: BufferLayerColourFromAlpha<SoftLightChannel>(Result.Get(), Result.Get(), Color); break;
+					case EBlendType::BT_HARDLIGHT: BufferLayerColourFromAlpha<HardLightChannel>(Result.Get(), Result.Get(), Color); break;
+					case EBlendType::BT_BURN: BufferLayerColourFromAlpha<BurnChannel>(Result.Get(), Result.Get(), Color); break;
+					case EBlendType::BT_DODGE: BufferLayerColourFromAlpha<DodgeChannel>(Result.Get(), Result.Get(), Color); break;
+					case EBlendType::BT_SCREEN: BufferLayerColourFromAlpha<ScreenChannel>(Result.Get(), Result.Get(), Color); break;
+					case EBlendType::BT_OVERLAY: BufferLayerColourFromAlpha<OverlayChannel>(Result.Get(), Result.Get(), Color); break;
+					case EBlendType::BT_LIGHTEN: BufferLayerColourFromAlpha<LightenChannel>(Result.Get(), Result.Get(), Color); break;
+					case EBlendType::BT_MULTIPLY: BufferLayerColourFromAlpha<MultiplyChannel>(Result.Get(), Result.Get(), Color); break;
 					case EBlendType::BT_BLEND: check(false); break;
 					default: check(false);
 					}
@@ -1100,20 +982,20 @@ namespace mu
 				{
 					switch (EBlendType(Args.blendType))
 					{
-					case EBlendType::BT_NORMAL_COMBINE: ImageNormalCombine(Result.get(), Result.get(), Color); break;
-					case EBlendType::BT_SOFTLIGHT: BufferLayerColour<SoftLightChannel>(Result.get(), Result.get(), Color); break;
-					case EBlendType::BT_HARDLIGHT: BufferLayerColour<HardLightChannel>(Result.get(), Result.get(), Color); break;
-					case EBlendType::BT_BURN: BufferLayerColour<BurnChannel>(Result.get(), Result.get(), Color); break;
-					case EBlendType::BT_DODGE: BufferLayerColour<DodgeChannel>(Result.get(), Result.get(), Color); break;
-					case EBlendType::BT_SCREEN: BufferLayerColour<ScreenChannel>(Result.get(), Result.get(), Color); break;
-					case EBlendType::BT_OVERLAY: BufferLayerColour<OverlayChannel>(Result.get(), Result.get(), Color); break;
-					case EBlendType::BT_LIGHTEN: BufferLayerColour<LightenChannel>(Result.get(), Result.get(), Color); break;
-					case EBlendType::BT_MULTIPLY: BufferLayerColour<MultiplyChannel>(Result.get(), Result.get(), Color); break;
+					case EBlendType::BT_NORMAL_COMBINE: ImageNormalCombine(Result.Get(), Result.Get(), Color); break;
+					case EBlendType::BT_SOFTLIGHT: BufferLayerColour<SoftLightChannel>(Result.Get(), Result.Get(), Color); break;
+					case EBlendType::BT_HARDLIGHT: BufferLayerColour<HardLightChannel>(Result.Get(), Result.Get(), Color); break;
+					case EBlendType::BT_BURN: BufferLayerColour<BurnChannel>(Result.Get(), Result.Get(), Color); break;
+					case EBlendType::BT_DODGE: BufferLayerColour<DodgeChannel>(Result.Get(), Result.Get(), Color); break;
+					case EBlendType::BT_SCREEN: BufferLayerColour<ScreenChannel>(Result.Get(), Result.Get(), Color); break;
+					case EBlendType::BT_OVERLAY: BufferLayerColour<OverlayChannel>(Result.Get(), Result.Get(), Color); break;
+					case EBlendType::BT_LIGHTEN: BufferLayerColour<LightenChannel>(Result.Get(), Result.Get(), Color); break;
+					case EBlendType::BT_MULTIPLY: BufferLayerColour<MultiplyChannel>(Result.Get(), Result.Get(), Color); break;
 					case EBlendType::BT_BLEND: 
 					{
 						// In this case we know it is already an uncompressed image, and we won't need additional allocations;
 						FImageOperator ImOp = FImageOperator::GetDefault(FImageOperator::FImagePixelFormatFunc());
-						ImOp.FillColor( Result.get(), Color); 
+						ImOp.FillColor( Result.Get(), Color); 
 						break;
 					}
 					default: check(false);
@@ -1131,15 +1013,15 @@ namespace mu
 				switch (EBlendType(Args.blendTypeAlpha))
 				{
 				case EBlendType::BT_NORMAL_COMBINE: check(false); break;
-				case EBlendType::BT_SOFTLIGHT: BufferLayerColourInPlace<SoftLightChannelMasked, SoftLightChannel, 1>(Result.get(), Mask.get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
-				case EBlendType::BT_HARDLIGHT: BufferLayerColourInPlace<HardLightChannelMasked, HardLightChannel, 1>(Result.get(), Mask.get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
-				case EBlendType::BT_BURN: BufferLayerColourInPlace<BurnChannelMasked, BurnChannel, 1>(Result.get(), Mask.get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
-				case EBlendType::BT_DODGE: BufferLayerColourInPlace<DodgeChannelMasked, DodgeChannel, 1>(Result.get(), Mask.get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
-				case EBlendType::BT_SCREEN: BufferLayerColourInPlace<ScreenChannelMasked, ScreenChannel, 1>(Result.get(), Mask.get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
-				case EBlendType::BT_OVERLAY: BufferLayerColourInPlace<OverlayChannelMasked, OverlayChannel, 1>(Result.get(), Mask.get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
-				case EBlendType::BT_LIGHTEN: BufferLayerColourInPlace<LightenChannelMasked, LightenChannel, 1>(Result.get(), Mask.get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
-				case EBlendType::BT_MULTIPLY: BufferLayerColourInPlace<MultiplyChannelMasked, MultiplyChannel, 1>(Result.get(), Mask.get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
-				case EBlendType::BT_BLEND: BufferLayerColourInPlace<BlendChannelMasked, BlendChannel, 1>(Result.get(), Mask.get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+				case EBlendType::BT_SOFTLIGHT: BufferLayerColourInPlace<SoftLightChannelMasked, SoftLightChannel, 1>(Result.Get(), Mask.Get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+				case EBlendType::BT_HARDLIGHT: BufferLayerColourInPlace<HardLightChannelMasked, HardLightChannel, 1>(Result.Get(), Mask.Get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+				case EBlendType::BT_BURN: BufferLayerColourInPlace<BurnChannelMasked, BurnChannel, 1>(Result.Get(), Mask.Get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+				case EBlendType::BT_DODGE: BufferLayerColourInPlace<DodgeChannelMasked, DodgeChannel, 1>(Result.Get(), Mask.Get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+				case EBlendType::BT_SCREEN: BufferLayerColourInPlace<ScreenChannelMasked, ScreenChannel, 1>(Result.Get(), Mask.Get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+				case EBlendType::BT_OVERLAY: BufferLayerColourInPlace<OverlayChannelMasked, OverlayChannel, 1>(Result.Get(), Mask.Get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+				case EBlendType::BT_LIGHTEN: BufferLayerColourInPlace<LightenChannelMasked, LightenChannel, 1>(Result.Get(), Mask.Get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+				case EBlendType::BT_MULTIPLY: BufferLayerColourInPlace<MultiplyChannelMasked, MultiplyChannel, 1>(Result.Get(), Mask.Get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+				case EBlendType::BT_BLEND: BufferLayerColourInPlace<BlendChannelMasked, BlendChannel, 1>(Result.Get(), Mask.Get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
 				default: check(false);
 				}
 
@@ -1149,22 +1031,22 @@ namespace mu
 				switch (EBlendType(Args.blendTypeAlpha))
 				{
 				case EBlendType::BT_NORMAL_COMBINE: check(false); break;
-				case EBlendType::BT_SOFTLIGHT: BufferLayerColourInPlace<SoftLightChannel, 1>(Result.get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
-				case EBlendType::BT_HARDLIGHT: BufferLayerColourInPlace<HardLightChannel, 1>(Result.get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
-				case EBlendType::BT_BURN: BufferLayerColourInPlace<BurnChannel, 1>(Result.get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
-				case EBlendType::BT_DODGE: BufferLayerColourInPlace<DodgeChannel, 1>(Result.get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
-				case EBlendType::BT_SCREEN: BufferLayerColourInPlace<ScreenChannel, 1>(Result.get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
-				case EBlendType::BT_OVERLAY: BufferLayerColourInPlace<OverlayChannel, 1>(Result.get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
-				case EBlendType::BT_LIGHTEN: BufferLayerColourInPlace<LightenChannel, 1>(Result.get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
-				case EBlendType::BT_MULTIPLY: BufferLayerColourInPlace<MultiplyChannel, 1>(Result.get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
-				case EBlendType::BT_BLEND: BufferLayerColourInPlace<BlendChannel, 1>(Result.get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+				case EBlendType::BT_SOFTLIGHT: BufferLayerColourInPlace<SoftLightChannel, 1>(Result.Get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+				case EBlendType::BT_HARDLIGHT: BufferLayerColourInPlace<HardLightChannel, 1>(Result.Get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+				case EBlendType::BT_BURN: BufferLayerColourInPlace<BurnChannel, 1>(Result.Get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+				case EBlendType::BT_DODGE: BufferLayerColourInPlace<DodgeChannel, 1>(Result.Get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+				case EBlendType::BT_SCREEN: BufferLayerColourInPlace<ScreenChannel, 1>(Result.Get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+				case EBlendType::BT_OVERLAY: BufferLayerColourInPlace<OverlayChannel, 1>(Result.Get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+				case EBlendType::BT_LIGHTEN: BufferLayerColourInPlace<LightenChannel, 1>(Result.Get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+				case EBlendType::BT_MULTIPLY: BufferLayerColourInPlace<MultiplyChannel, 1>(Result.Get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
+				case EBlendType::BT_BLEND: BufferLayerColourInPlace<BlendChannel, 1>(Result.Get(), Color, bOnlyOneMip, 3, Args.BlendAlphaSourceChannel); break;
 				default: check(false);
 				}
 			}
 		}
 
 		// Reset relevancy map.
-		Result->m_flags &= ~Image::EImageFlags::IF_HAS_RELEVANCY_MAP;
+		Result->Flags &= ~FImage::EImageFlags::IF_HAS_RELEVANCY_MAP;
 	}
 
 
@@ -1202,9 +1084,9 @@ namespace mu
 	private:
 		int ImageCompressionQuality = 0;
 		OP::ImagePixelFormatArgs Args;
-		EImageFormat TargetFormat = EImageFormat::IF_NONE;
-		Ptr<const Image> Base;
-		Ptr<Image> Result;
+		EImageFormat TargetFormat = EImageFormat::None;
+		TSharedPtr<const FImage> Base;
+		TSharedPtr<FImage> Result;
 		FImageOperator::FImagePixelFormatFunc ImagePixelFormatFunc;
 	};
 
@@ -1215,10 +1097,10 @@ namespace mu
 		MUTABLE_CPUPROFILER_SCOPE(FImageLayerPixelFormatTask_Prepare);
 		bOutFailed = false;
 
-		ImageCompressionQuality = Runner->m_pSettings->ImageCompressionQuality;
+		ImageCompressionQuality = Runner->Settings.ImageCompressionQuality;
 
 		Base = Runner->LoadImage({ Args.source, Op.ExecutionIndex, Op.ExecutionOptions });
-		check(!Base || Base->GetFormat() < EImageFormat::IF_COUNT);		
+		check(!Base || Base->GetFormat() < EImageFormat::Count);		
 
 		// Shortcuts
 		if (!Base)
@@ -1235,20 +1117,20 @@ namespace mu
 		}
 
 		TargetFormat = Args.format;
-		if (Args.formatIfAlpha != EImageFormat::IF_NONE
+		if (Args.formatIfAlpha != EImageFormat::None
 			&&
 			GetImageFormatData(Base->GetFormat()).Channels > 3)
 		{
 			TargetFormat = Args.formatIfAlpha;
 		}
 
-		if (TargetFormat == EImageFormat::IF_NONE || TargetFormat == Base->GetFormat())
+		if (TargetFormat == EImageFormat::None || TargetFormat == Base->GetFormat())
 		{
 			Runner->StoreImage(Op, Base);
 			return false;
 		}
 
-		ImagePixelFormatFunc = Runner->m_pSystem->ImagePixelFormatOverride;
+		ImagePixelFormatFunc = Runner->System->ImagePixelFormatOverride;
 
 		// Create destination data
 		Result = Runner->CreateImage(Base->GetSizeX(), Base->GetSizeY(), Base->GetLODCount(), TargetFormat, EInitializationType::NotInitialized);
@@ -1263,7 +1145,7 @@ namespace mu
 		
 		bool bSuccess = false;
 		FImageOperator ImOp = FImageOperator::GetDefault(ImagePixelFormatFunc);
-		ImOp.ImagePixelFormat(bSuccess, ImageCompressionQuality, Result.get(), Base.get(), -1);
+		ImOp.ImagePixelFormat(bSuccess, ImageCompressionQuality, Result.Get(), Base.Get(), -1);
 		check(bSuccess);
 	}
 
@@ -1299,8 +1181,8 @@ namespace mu
 		int32 ImageCompressionQuality = 0;
 		int32 StartLevel = -1;
 		OP::ImageMipmapArgs Args;
-		Ptr<const Image> Base;
-		Ptr<Image> Result;
+		TSharedPtr<const FImage> Base;
+		TSharedPtr<FImage> Result;
 		FImageOperator::FScratchImageMipmap Scratch;
 		FImageOperator::FImagePixelFormatFunc ImagePixelFormatFunc;
 	};
@@ -1312,10 +1194,10 @@ namespace mu
 		MUTABLE_CPUPROFILER_SCOPE(FImageMipmapTask_Prepare);
 		bOutFailed = false;
 
-		ImageCompressionQuality = Runner->m_pSettings->ImageCompressionQuality;
+		ImageCompressionQuality = Runner->Settings.ImageCompressionQuality;
 
 		Base = Runner->LoadImage({ Args.source, Op.ExecutionIndex, Op.ExecutionOptions });
-		check(!Base || Base->GetFormat() < EImageFormat::IF_COUNT);
+		check(!Base || Base->GetFormat() < EImageFormat::Count);
 
 		// Shortcuts
 		if (!Base)
@@ -1332,7 +1214,7 @@ namespace mu
 		}
 
 		int32 LevelCount = Args.levels;
-		int32 MaxLevelCount = Image::GetMipmapCount(Base->GetSizeX(), Base->GetSizeY());
+		int32 MaxLevelCount = FImage::GetMipmapCount(Base->GetSizeX(), Base->GetSizeY());
 		if (LevelCount == 0)
 		{
 			LevelCount = MaxLevelCount;
@@ -1361,9 +1243,9 @@ namespace mu
 		Result->DataStorage.SetNumLODs(LevelCount);
 
 		FImageOperator ImOp = MakeImageOperator(Runner);
-		ImOp.ImageMipmap_PrepareScratch(Result.get(), StartLevel, LevelCount, Scratch);
+		ImOp.ImageMipmap_PrepareScratch(Result.Get(), StartLevel, LevelCount, Scratch);
 
-		ImagePixelFormatFunc = Runner->m_pSystem->ImagePixelFormatOverride;
+		ImagePixelFormatFunc = Runner->System->ImagePixelFormatOverride;
 
 		return true;
 	}
@@ -1378,7 +1260,7 @@ namespace mu
 
 		FMipmapGenerationSettings Settings{Args.FilterType, Args.AddressMode};
 		FImageOperator ImOp = FImageOperator::GetDefault(ImagePixelFormatFunc);
-		ImOp.ImageMipmap(Scratch, ImageCompressionQuality, Result.get(), Result.get(), StartLevel, Result->GetLODCount(), Settings);
+		ImOp.ImageMipmap(Scratch, ImageCompressionQuality, Result.Get(), Result.Get(), StartLevel, Result->GetLODCount(), Settings);
 	}
 
 
@@ -1421,8 +1303,8 @@ namespace mu
 
 	private:
 		OP::ImageSwizzleArgs Args;
-		Ptr<const Image> Sources[MUTABLE_OP_MAX_SWIZZLE_CHANNELS];
-		Ptr<Image> Result;
+		TSharedPtr<const FImage> Sources[MUTABLE_OP_MAX_SWIZZLE_CHANNELS];
+		TSharedPtr<FImage> Result;
 	};
 
 
@@ -1477,10 +1359,10 @@ namespace mu
 				MUTABLE_CPUPROFILER_SCOPE(ImageFormat_ForSwizzle);
 
 				EImageFormat UncompressedFormat = GetUncompressedFormat(Sources[SourceIndex]->GetFormat());
-				Ptr<Image> Formatted = Runner->CreateImage(Sources[SourceIndex]->GetSizeX(), Sources[SourceIndex]->GetSizeY(), 1, UncompressedFormat, EInitializationType::NotInitialized);
+				TSharedPtr<FImage> Formatted = Runner->CreateImage(Sources[SourceIndex]->GetSizeX(), Sources[SourceIndex]->GetSizeY(), 1, UncompressedFormat, EInitializationType::NotInitialized);
 				bool bSuccess = false;
 				int32 ImageCompressionQuality = 4; // TODO
-				ImOp.ImagePixelFormat(bSuccess, ImageCompressionQuality, Formatted.get(), Sources[SourceIndex].get());
+				ImOp.ImagePixelFormat(bSuccess, ImageCompressionQuality, Formatted.Get(), Sources[SourceIndex].Get());
 				check(bSuccess); // Decompression cannot fail
 				Runner->Release(Sources[SourceIndex]);
 				Sources[SourceIndex] = Formatted;
@@ -1496,8 +1378,8 @@ namespace mu
 			if (Sources[SourceIndex] && ResultSize != Sources[SourceIndex]->GetSize())
 			{
 				MUTABLE_CPUPROFILER_SCOPE(ImageResize_ForSwizzle);
-				Ptr<Image> Resized = Runner->CreateImage(ResultSize.X, ResultSize.Y, 1, Sources[SourceIndex]->GetFormat(), EInitializationType::NotInitialized);
-				ImOp.ImageResizeLinear(Resized.get(), 0, Sources[SourceIndex].get());
+				TSharedPtr<FImage> Resized = Runner->CreateImage(ResultSize.X, ResultSize.Y, 1, Sources[SourceIndex]->GetFormat(), EInitializationType::NotInitialized);
+				ImOp.ImageResizeLinear(Resized.Get(), 0, Sources[SourceIndex].Get());
 				Runner->Release(Sources[SourceIndex]);
 				Sources[SourceIndex] = Resized;
 				ResultLODs = 1;
@@ -1523,7 +1405,7 @@ namespace mu
 		// This runs in a worker thread
 		MUTABLE_CPUPROFILER_SCOPE(FImageSwizzleTask);
 
-		ImageSwizzle(Result.get(), Sources, Args.sourceChannels);
+		ImageSwizzle(Result.Get(), Sources, Args.sourceChannels);
 	}
 
 
@@ -1563,7 +1445,7 @@ namespace mu
 
 	private:
 		const OP::ImageSaturateArgs Args;
-		Ptr<Image> Result;
+		TSharedPtr<FImage> Result;
 		float Factor;
 	};
 
@@ -1582,8 +1464,8 @@ namespace mu
 		MUTABLE_CPUPROFILER_SCOPE(FImageSaturateTask_Prepare);
 		bOutFailed = false;
 
-		Ptr<const Image> Source = Runner->LoadImage(FCacheAddress(Args.base, Op));
-		Factor = Runner->LoadScalar(FScheduledOp::FromOpAndOptions(Args.factor, Op, 0));
+		TSharedPtr<const FImage> Source = Runner->LoadImage(FCacheAddress(Args.Base, Op));
+		Factor = Runner->LoadScalar(FScheduledOp::FromOpAndOptions(Args.Factor, Op, 0));
 
 		if (!Source)
 		{
@@ -1609,7 +1491,7 @@ namespace mu
 		MUTABLE_CPUPROFILER_SCOPE(FImageSaturateTask);
 
 		constexpr bool bUseVectorIntrinsics = true;
-		ImageSaturate<bUseVectorIntrinsics>(Result.get(), Factor);
+		ImageSaturate<bUseVectorIntrinsics>(Result.Get(), Factor);
 	}
 
 	//---------------------------------------------------------------------------------------------
@@ -1646,8 +1528,8 @@ namespace mu
 	private:
 		int32 ImageCompressionQuality = 0;
 		OP::ImageResizeArgs Args;
-		Ptr<const Image> Base;
-		Ptr<Image> Result;
+		TSharedPtr<const FImage> Base;
+		TSharedPtr<FImage> Result;
 		FImageOperator::FImagePixelFormatFunc ImagePixelFormatFunc;
 	};
 
@@ -1658,16 +1540,16 @@ namespace mu
 		MUTABLE_CPUPROFILER_SCOPE(FImageResizeTask_Prepare);
 		bOutFailed = false;
 
-		ImageCompressionQuality = Runner->m_pSettings->ImageCompressionQuality;
+		ImageCompressionQuality = Runner->Settings.ImageCompressionQuality;
 
-		FImageSize destSize = FImageSize(Args.size[0], Args.size[1]);
+		FImageSize destSize = FImageSize(Args.Size[0], Args.Size[1]);
 
 		// Apply the mips-to-skip to the dest size
 		int32 MipsToSkip = Op.ExecutionOptions;
 		destSize[0] = FMath::Max(destSize[0] >> MipsToSkip, 1);
 		destSize[1] = FMath::Max(destSize[1] >> MipsToSkip, 1);
 
-		Base = Runner->LoadImage(FCacheAddress(Args.source, Op));
+		Base = Runner->LoadImage(FCacheAddress(Args.Source, Op));
 		if (!Base 
 			|| 
 			( Base->GetSizeX()==destSize[0] && Base->GetSizeY()==destSize[1] )
@@ -1686,7 +1568,7 @@ namespace mu
 		bool bSourceHasMips = Base->GetLODCount() > 1;
 		if (bSourceHasMips)
 		{
-			Lods = Image::GetMipmapCount(destSize[0], destSize[1]);
+			Lods = FImage::GetMipmapCount(destSize[0], destSize[1]);
 		}
 
 		if (Base->IsReference())
@@ -1698,7 +1580,7 @@ namespace mu
 
 		Result = Runner->CreateImage( destSize[0], destSize[1], Lods, Base->GetFormat(), EInitializationType::NotInitialized );
 
-		ImagePixelFormatFunc = Runner->m_pSystem->ImagePixelFormatOverride;
+		ImagePixelFormatFunc = Runner->System->ImagePixelFormatOverride;
 
 		return true;
 	}
@@ -1710,7 +1592,7 @@ namespace mu
 		// This runs on a random worker thread
 		MUTABLE_CPUPROFILER_SCOPE(FImageResizeTask);
 
-		FImageSize destSize = FImageSize( Args.size[0], Args.size[1]);
+		FImageSize destSize = FImageSize( Args.Size[0], Args.Size[1]);
 
 		// Apply the mips-to-skip to the dest size
 		int32 MipsToSkip = Op.ExecutionOptions;
@@ -1720,13 +1602,13 @@ namespace mu
 		// Warning: This will actually allocate temp memory that may exceed the budget.
 		// \TODO: Fix it.
 		FImageOperator ImOp = FImageOperator::GetDefault(ImagePixelFormatFunc);
-		ImOp.ImageResizeLinear( Result.get(), ImageCompressionQuality, Base.get());
+		ImOp.ImageResizeLinear( Result.Get(), ImageCompressionQuality, Base.Get());
 
 		int32 LodCount = Result->GetLODCount();
 		if (LodCount>1)
 		{
 			FMipmapGenerationSettings mipSettings{};
-			ImageMipmapInPlace( ImageCompressionQuality, Result.get(), mipSettings );
+			ImageMipmapInPlace( ImageCompressionQuality, Result.Get(), mipSettings );
 		}
 	}
 
@@ -1766,8 +1648,8 @@ namespace mu
 	private:
 		OP::ImageResizeRelArgs Args;
 		int32 ImageCompressionQuality=0;
-		Ptr<const Image> Base;
-		Ptr<Image> Result;
+		TSharedPtr<const FImage> Base;
+		TSharedPtr<FImage> Result;
 		FImageSize DestSize;
 		FImageOperator::FImagePixelFormatFunc ImagePixelFormatFunc;
 	};
@@ -1779,9 +1661,9 @@ namespace mu
 		MUTABLE_CPUPROFILER_SCOPE(FImageResizeRelTask_Prepare);
 		bOutFailed = false;
 
-		ImageCompressionQuality = Runner->m_pSettings->ImageCompressionQuality;
+		ImageCompressionQuality = Runner->Settings.ImageCompressionQuality;
 
-		Base = Runner->LoadImage(FCacheAddress(Args.source, Op));
+		Base = Runner->LoadImage(FCacheAddress(Args.Source, Op));
 		if (!Base)
 		{
 			Runner->StoreImage(Op, Base);
@@ -1789,8 +1671,8 @@ namespace mu
 		}
 
 		DestSize = FImageSize(
-			uint16(FMath::Max(1.0, Base->GetSizeX() * Args.factor[0] + 0.5f)),
-			uint16(FMath::Max(1.0, Base->GetSizeY() * Args.factor[1] + 0.5f)));
+			uint16(FMath::Max(1.0, Base->GetSizeX() * Args.Factor[0] + 0.5f)),
+			uint16(FMath::Max(1.0, Base->GetSizeY() * Args.Factor[1] + 0.5f)));
 
 		if (Base->GetSizeX() == DestSize[0] && Base->GetSizeY() == DestSize[1])
 		{
@@ -1807,7 +1689,7 @@ namespace mu
 		bool bSourceHasMips = Base->GetLODCount() > 1;
 		if (bSourceHasMips)
 		{
-			Lods = Image::GetMipmapCount(DestSize[0], DestSize[1]);
+			Lods = FImage::GetMipmapCount(DestSize[0], DestSize[1]);
 		}
 
 		if (Base->IsReference())
@@ -1819,7 +1701,7 @@ namespace mu
 
 		Result = Runner->CreateImage(DestSize[0], DestSize[1], Lods, Base->GetFormat(), EInitializationType::NotInitialized);
 
-		ImagePixelFormatFunc = Runner->m_pSystem->ImagePixelFormatOverride;
+		ImagePixelFormatFunc = Runner->System->ImagePixelFormatOverride;
 
 		return true;
 	}
@@ -1832,13 +1714,13 @@ namespace mu
 
 		// \TODO: Track allocs
 		FImageOperator ImOp = FImageOperator::GetDefault(ImagePixelFormatFunc);
-		ImOp.ImageResizeLinear(Result.get(), ImageCompressionQuality, Base.get());
+		ImOp.ImageResizeLinear(Result.Get(), ImageCompressionQuality, Base.Get());
 
 		int32 LodCount = Result->GetLODCount();
 		if (LodCount > 1)
 		{
 			FMipmapGenerationSettings mipSettings{};
-			ImageMipmapInPlace(ImageCompressionQuality, Result.get(), mipSettings);
+			ImageMipmapInPlace(ImageCompressionQuality, Result.Get(), mipSettings);
 		}
 	}
 
@@ -1875,7 +1757,7 @@ namespace mu
 		virtual bool Complete(CodeRunner* Runner) override;
 
 	private:
-		Ptr<Image> Result;
+		TSharedPtr<FImage> Result;
 		OP::ImageInvertArgs Args;
 	};
 
@@ -1886,7 +1768,7 @@ namespace mu
 		MUTABLE_CPUPROFILER_SCOPE(FImageInvertTask_Prepare);
 		bOutFailed = false;
 
-		Ptr<const Image> Source = Runner->LoadImage({ Args.base, Op.ExecutionIndex, Op.ExecutionOptions });
+		TSharedPtr<const FImage> Source = Runner->LoadImage({ Args.Base, Op.ExecutionIndex, Op.ExecutionOptions });
 
 		// Create destination data
 		Result = Runner->CloneOrTakeOver(Source);
@@ -1899,7 +1781,7 @@ namespace mu
 		// This runs on a random worker thread
 		MUTABLE_CPUPROFILER_SCOPE(FImageInvertTask);
 
-		ImageInvert(Result.get());
+		ImageInvert(Result.Get());
 	}
 
 
@@ -1922,7 +1804,7 @@ namespace mu
 	class FImageComposeTask : public CodeRunner::FIssuedTask
 	{
 	public:
-		FImageComposeTask(const FScheduledOp& InOp, const OP::ImageComposeArgs& InArgs, const Ptr<const Layout>& InLayout)
+		FImageComposeTask(const FScheduledOp& InOp, const OP::ImageComposeArgs& InArgs, const TSharedPtr<const FLayout>& InLayout)
 			: FIssuedTask(InOp), Args(InArgs), Layout(InLayout)
 		{}
 
@@ -1934,10 +1816,10 @@ namespace mu
 	private:
 		int32 ImageCompressionQuality = 0;
 		OP::ImageComposeArgs Args;
-		Ptr<const Layout> Layout;
-		Ptr<const Image> Block;
-		Ptr<const Image> Mask;
-		Ptr<Image> Result;
+		TSharedPtr<const FLayout> Layout;
+		TSharedPtr<const FImage> Block;
+		TSharedPtr<const FImage> Mask;
+		TSharedPtr<FImage> Result;
 		box<FIntVector2> Rect;
 		FImageOperator::FImagePixelFormatFunc ImagePixelFormatFunc;
 	};
@@ -1949,9 +1831,9 @@ namespace mu
 		MUTABLE_CPUPROFILER_SCOPE(FImageComposeTask_Prepare);
 		bOutFailed = false;
 
-		ImageCompressionQuality = Runner->m_pSettings->ImageCompressionQuality;
+		ImageCompressionQuality = Runner->Settings.ImageCompressionQuality;
 
-		Ptr<const Image> Base = Runner->LoadImage({ Args.base, Op.ExecutionIndex, Op.ExecutionOptions });
+		TSharedPtr<const FImage> Base = Runner->LoadImage({ Args.base, Op.ExecutionIndex, Op.ExecutionOptions });
 
 		int32 RelBlockIndex = Layout->FindBlock(Args.BlockId);
 
@@ -1993,7 +1875,7 @@ namespace mu
 
 		// Create destination data
 		Result = Runner->CloneOrTakeOver(Base);
-		Result->m_flags = 0;
+		Result->Flags = 0;
 
 		bool useMask = Args.mask != 0;
 		if (!useMask)
@@ -2011,8 +1893,8 @@ namespace mu
 
 				// This now happens more often since the generation of specific mips on request. For this reason
 				// this warning is usually acceptable.
-				Ptr<Image> Resized = Runner->CreateImage(Rect.size[0], Rect.size[1], 1, Block->GetFormat(), EInitializationType::NotInitialized );
-				ImOp.ImageResizeLinear(Resized.get(), ImageCompressionQuality, Block.get());
+				TSharedPtr<FImage> Resized = Runner->CreateImage(Rect.size[0], Rect.size[1], 1, Block->GetFormat(), EInitializationType::NotInitialized );
+				ImOp.ImageResizeLinear(Resized.Get(), ImageCompressionQuality, Block.Get());
 				Runner->Release(Block);
 				Block = Resized;
 			}
@@ -2025,18 +1907,18 @@ namespace mu
 
 				if (Result->GetFormat() != Format)
 				{
-					Ptr<Image> Formatted = Runner->CreateImage(Result->GetSizeX(), Result->GetSizeY(), Result->GetLODCount(), Format, EInitializationType::NotInitialized);
+					TSharedPtr<FImage> Formatted = Runner->CreateImage(Result->GetSizeX(), Result->GetSizeY(), Result->GetLODCount(), Format, EInitializationType::NotInitialized);
 					bool bSuccess = false;
-					ImOp.ImagePixelFormat(bSuccess, ImageCompressionQuality, Formatted.get(), Result.get());
+					ImOp.ImagePixelFormat(bSuccess, ImageCompressionQuality, Formatted.Get(), Result.Get());
 					check(bSuccess); // Decompression cannot fail
 					Runner->Release(Result);
 					Result = Formatted;
 				}
 				if (Block->GetFormat() != Format)
 				{
-					Ptr<Image> Formatted = Runner->CreateImage(Block->GetSizeX(), Block->GetSizeY(), Block->GetLODCount(), Format, EInitializationType::NotInitialized);
+					TSharedPtr<FImage> Formatted = Runner->CreateImage(Block->GetSizeX(), Block->GetSizeY(), Block->GetLODCount(), Format, EInitializationType::NotInitialized);
 					bool bSuccess = false;
-					ImOp.ImagePixelFormat(bSuccess, ImageCompressionQuality, Formatted.get(), Block.get());
+					ImOp.ImagePixelFormat(bSuccess, ImageCompressionQuality, Formatted.Get(), Block.Get());
 					check(bSuccess); // Decompression cannot fail
 					Runner->Release(Block);
 					Block = Formatted;
@@ -2044,7 +1926,7 @@ namespace mu
 			}
 		}
 
-		ImagePixelFormatFunc = Runner->m_pSystem->ImagePixelFormatOverride;
+		ImagePixelFormatFunc = Runner->System->ImagePixelFormatOverride;
 
 		return true;
 	}
@@ -2063,14 +1945,14 @@ namespace mu
 			// Compose without a mask
 			// \TODO: track allocs
 			FImageOperator ImOp = FImageOperator::GetDefault(ImagePixelFormatFunc);
-			ImOp.ImageCompose(Result.get(), Block.get(), Rect);
+			ImOp.ImageCompose(Result.Get(), Block.Get(), Rect);
 		}
 		else
 		{
 			MUTABLE_CPUPROFILER_SCOPE(ImageComposeWithMask);
 
 			// Compose with a mask
-			ImageBlendOnBaseNoAlpha(Result.get(), Mask.get(), Block.get(), Rect);
+			ImageBlendOnBaseNoAlpha(Result.Get(), Mask.Get(), Block.Get(), Rect);
 		}
 
 		Layout = nullptr;
@@ -2093,256 +1975,87 @@ namespace mu
 		return bSuccess;
 	}
 
-
-	//---------------------------------------------------------------------------------------------
-	//---------------------------------------------------------------------------------------------
-	//---------------------------------------------------------------------------------------------
+	
 	bool CodeRunner::FLoadMeshRomTask::Prepare(CodeRunner* Runner, bool& bOutFailed)
 	{
 		// This runs in the mutable Runner thread
 		MUTABLE_CPUPROFILER_SCOPE(FLoadMeshRomTask_Prepare);
 
-		if (!Runner || !Runner->m_pSystem)
+		if (!Runner || !Runner->System)
 		{
 			return false;
 		}
 
 		bOutFailed = false;
 
-		const FProgram& Program = Runner->m_pModel->GetPrivate()->m_program;
-
-		check(RomIndex < Program.m_roms.Num());
+		const FProgram& Program = Runner->Model->GetPrivate()->Program;
+		FWorkingMemoryManager::FModelCacheEntry* ModelCache = Runner->System->WorkingMemoryManager.FindModelCache(Runner->Model.Get());
 		
-		FWorkingMemoryManager::FModelCacheEntry* ModelCache = Runner->m_pSystem->WorkingMemoryManager.FindModelCache(Runner->m_pModel.Get());
-		++ModelCache->PendingOpsPerRom[RomIndex];
+		TArray<UE::Tasks::FTask, TInlineAllocator<4>> ReadCompleteEvents;
+		ReadCompleteEvents.Reserve(4); 
 
-		if (Program.IsRomLoaded(RomIndex))
+		TArray<int32, TInlineAllocator<4>> RomsToLoad;
+
+		// Rom indices are sorted by flag value
+		static_assert(EMeshContentFlags::GeometryData < EMeshContentFlags::PoseData);
+		static_assert(EMeshContentFlags::PoseData     < EMeshContentFlags::PhysicsData);
+		static_assert(EMeshContentFlags::PhysicsData  < EMeshContentFlags::MetaData);
+
+		int32 RomContentIndex = 0;
+
+		if (EnumHasAnyFlags(ExecutionContentFlags, EMeshContentFlags::GeometryData) && 
+			EnumHasAnyFlags(RomContentFlags, EMeshContentFlags::GeometryData))
 		{
-			return false;
+			RomsToLoad.Add(RomContentIndex);
 		}
+		RomContentIndex += EnumHasAnyFlags(RomContentFlags, EMeshContentFlags::GeometryData);
 
-		if (const FRomLoadOp* Result = Runner->RomLoadOps.Find(RomIndex))
+		if (EnumHasAnyFlags(ExecutionContentFlags, EMeshContentFlags::PoseData) && 
+			EnumHasAnyFlags(RomContentFlags, EMeshContentFlags::PoseData))
 		{
-			Event = Result->Event;  // Wait for the read operation started by other task
-			return false;
+			RomsToLoad.Add(RomContentIndex);
 		}
-
-		FRomLoadOp& RomLoadOp = Runner->RomLoadOps.Create(RomIndex);
+		RomContentIndex += EnumHasAnyFlags(RomContentFlags, EMeshContentFlags::PoseData);
 		
-		check(Runner->m_pSystem->StreamInterface);
-
-		const uint32 RomSize = Program.m_roms[RomIndex].Size;
-		check(RomSize > 0);
-
-		// Free roms if necessary
+		if (EnumHasAnyFlags(ExecutionContentFlags, EMeshContentFlags::PhysicsData) && 
+			EnumHasAnyFlags(RomContentFlags, EMeshContentFlags::PhysicsData))
 		{
-			MUTABLE_CPUPROFILER_SCOPE(FreeingRoms);
-
-			Runner->m_pSystem->WorkingMemoryManager.MarkRomUsed(RomIndex, Runner->m_pModel);
-			Runner->m_pSystem->WorkingMemoryManager.EnsureBudgetBelow(RomSize);
+			RomsToLoad.Add(RomContentIndex);
 		}
+		RomContentIndex += EnumHasAnyFlags(RomContentFlags, EMeshContentFlags::PhysicsData);
 
-		const int32 SizeBefore = RomLoadOp.m_streamBuffer.GetAllocatedSize();
-		RomLoadOp.m_streamBuffer.SetNumUninitialized(RomSize);
-		const int32 SizeAfter = RomLoadOp.m_streamBuffer.GetAllocatedSize();
-
-	 	UE::Tasks::FTaskEvent ReadCompletionEvent = UE::Tasks::FTaskEvent(TEXT("FLoadMeshRomTask"));	
-		RomLoadOp.Event = ReadCompletionEvent;
-		
-		TFunction<void(bool)> Callback = [ReadCompletionEvent](bool bSuccess) mutable
+		if (EnumHasAnyFlags(ExecutionContentFlags, EMeshContentFlags::MetaData) && 
+			EnumHasAnyFlags(RomContentFlags, EMeshContentFlags::MetaData))
 		{
-			ReadCompletionEvent.Trigger();
-		};
-		
-		const uint32 RomId = Program.m_roms[RomIndex].Id;
-		RomLoadOp.m_streamID = Runner->m_pSystem->StreamInterface->BeginReadBlock(Runner->m_pModel.Get(), RomId, RomLoadOp.m_streamBuffer.GetData(), RomSize, &Callback);
-		if (RomLoadOp.m_streamID < 0)
-		{
-			bOutFailed = true;
-			return false;
+			RomsToLoad.Add(RomContentIndex);
 		}
+		RomContentIndex += EnumHasAnyFlags(RomContentFlags, EMeshContentFlags::MetaData);
 
-		Event = ReadCompletionEvent; // Wait for read operation to end
-		return false; // No worker thread work
-	}
-	
+		check(RomContentIndex == FMath::CountBits((uint64)RomContentFlags));
 
-	//---------------------------------------------------------------------------------------------
-	bool CodeRunner::FLoadMeshRomTask::Complete(CodeRunner* Runner)
-	{
-		// This runs in the Runner thread
-		MUTABLE_CPUPROFILER_SCOPE(FLoadMeshRomTask_Complete);
-
-		if (!Runner || !Runner->m_pSystem)
+		for (const int32 MeshContentRomIndex : RomsToLoad)
 		{
-			return false;
-		}
+			FConstantResourceIndex CurrentIndex = 
+					Program.ConstantMeshContentIndices[MeshContentRomIndex + FirstIndex];
 
-		FProgram& Program = Runner->m_pModel->GetPrivate()->m_program;
-
-		// Since task could be reordered, we need to make sure we end the rom read before continuing
-		if (FRomLoadOp* RomLoadOp = Runner->RomLoadOps.Find(RomIndex))
-		{
-			Runner->m_pSystem->StreamInterface->EndRead(RomLoadOp->m_streamID);									
-
-			const int32 ResIndex = Program.m_roms[RomIndex].ResourceIndex;
-			check(!Program.ConstantMeshes[ResIndex].Value)
-			MUTABLE_CPUPROFILER_SCOPE(Unserialise);
-
-			InputMemoryStream Stream(RomLoadOp->m_streamBuffer.GetData(), RomLoadOp->m_streamBuffer.Num());
-			InputArchive Arch(&Stream);
-
-			check(!Program.ConstantMeshes[ResIndex].Value);
-			Ptr<Mesh> Value = Mesh::StaticUnserialise(Arch);
-			Program.SetMeshRomValue(RomIndex, Value);
-
-			check(Program.ConstantMeshes[ResIndex].Value);
-
-			Runner->RomLoadOps.Remove(*RomLoadOp);
-		}
-
-		// Process the constant op normally, now that the rom is loaded.
-		Runner->RunCode(Op, Runner->m_pParams, Runner->m_pModel, Runner->m_lodMask);
-
-		FWorkingMemoryManager::FModelCacheEntry* ModelCache = Runner->m_pSystem->WorkingMemoryManager.FindModelCache(Runner->m_pModel.Get());
-
-		Runner->m_pSystem->WorkingMemoryManager.MarkRomUsed(RomIndex, Runner->m_pModel);
-		--ModelCache->PendingOpsPerRom[RomIndex];
-
-		bool bSuccess = true;
-		return bSuccess;
-	}
-
-
-	//---------------------------------------------------------------------------------------------
-	//---------------------------------------------------------------------------------------------
-	//---------------------------------------------------------------------------------------------
-	bool CodeRunner::FLoadExtensionDataTask::Prepare(CodeRunner* Runner, bool& bOutFailed)
-	{
-		// This runs in the mutable Runner thread
-		MUTABLE_CPUPROFILER_SCOPE(FLoadExtensionDataTask_Prepare);
-		bOutFailed = false;
-
-		FProgram& Program = Runner->m_pModel->GetPrivate()->m_program;
-		check(Program.m_constantExtensionData.IsValidIndex(ModelConstantIndex));
-
-		const FExtensionDataConstant& Constant = Program.m_constantExtensionData[ModelConstantIndex];
-		check(Constant.Data == Data);
-
-		if (Constant.LoadState == FExtensionDataConstant::ELoadState::FailedToLoad)
-		{
-			// This already failed before, so don't waste time trying again.
-			//
-			// This behavior could be made an option in future if needed.
-			bOutFailed = true;
-			return false;
-		}
-
-		TArray<ExtensionDataPtrConst> UnloadedConstants;
-		LoadHandle = Runner->m_pSystem->GetExtensionDataStreamer()->StartLoad(Data, UnloadedConstants);
-		check(LoadHandle.IsValid());
-
-		// Update the load state of any constants that were unloaded
-		for (const ExtensionDataPtrConst& Unloaded : UnloadedConstants)
-		{
-			check(Unloaded->Origin == ExtensionData::EOrigin::ConstantStreamed);
-
-			FExtensionDataConstant* FoundConstant = Algo::FindBy(Program.m_constantExtensionData, Unloaded, &FExtensionDataConstant::Data);
-			check(FoundConstant);
-
-			FoundConstant->LoadState = FExtensionDataConstant::ELoadState::Unloaded;
-		}
-
-		// No worker thread work
-		return false;
-	}
-
-
-	//---------------------------------------------------------------------------------------------
-	bool CodeRunner::FLoadExtensionDataTask::Complete(CodeRunner* Runner)
-	{
-		MUTABLE_CPUPROFILER_SCOPE(FLoadExtensionDataTask_Complete);
-
-		bool bSuccess = true;
-
-		// Complete should only be called if the load is finished
-		check(LoadHandle->LoadState != FExtensionDataLoadHandle::ELoadState::Pending);
-
-		FProgram& Program = Runner->m_pModel->GetPrivate()->m_program;
-		check(Program.m_constantExtensionData.IsValidIndex(ModelConstantIndex));
-
-		FExtensionDataConstant& Constant = Program.m_constantExtensionData[ModelConstantIndex];
-		check(Constant.Data == Data);
-
-		// Update the load state in the Program
-		if (LoadHandle->LoadState == FExtensionDataLoadHandle::ELoadState::Loaded)
-		{
-			Constant.LoadState = FExtensionDataConstant::ELoadState::CurrentlyLoaded;
-		}
-		else
-		{
-			check(LoadHandle->LoadState == FExtensionDataLoadHandle::ELoadState::FailedToLoad);
-			Constant.LoadState = FExtensionDataConstant::ELoadState::FailedToLoad;
-			bSuccess = false;
-		}
-
-		// Process the constant op normally, now that the data is loaded.
-		Runner->RunCode(Op, Runner->m_pParams, Runner->m_pModel, Runner->m_lodMask);
-
-		return bSuccess;
-	}
-
-
-	//---------------------------------------------------------------------------------------------
-	bool CodeRunner::FLoadExtensionDataTask::IsComplete(CodeRunner* Runner)
-	{
-		check(LoadHandle.IsValid());
-		return LoadHandle->LoadState != FExtensionDataLoadHandle::ELoadState::Pending;
-	}
-
-
-	//---------------------------------------------------------------------------------------------
-	//---------------------------------------------------------------------------------------------
-	//---------------------------------------------------------------------------------------------
-	bool CodeRunner::FLoadImageRomsTask::Prepare(CodeRunner* Runner, bool& bOutFailed )
-	{
-		if (!Runner || !Runner->m_pSystem)
-		{
-			return false;
-		}
-
-		// This runs in the mutable Runner thread
-		MUTABLE_CPUPROFILER_SCOPE(FLoadImageRomsTask_Prepare);
-		bOutFailed = false;
-
-		FProgram& program = Runner->m_pModel->GetPrivate()->m_program;
-
-		FWorkingMemoryManager::FModelCacheEntry* ModelCache = Runner->m_pSystem->WorkingMemoryManager.FindModelCache(Runner->m_pModel.Get());
-
-		TArray<UE::Tasks::FTask> ReadCompleteEvents;
-
-		ReadCompleteEvents.Reserve(LODIndexCount); 
-
-		for (int32 LODIndex = 0; LODIndex < LODIndexCount; ++LODIndex)
-		{
-			const int32 CurrentIndexIndex = LODIndexIndex + LODIndex;
-			const int32 CurrentIndex = program.ConstantImageLODIndices[CurrentIndexIndex];
-
-			if (program.ConstantImageLODs[CurrentIndex].Key < 0)
+			if (!CurrentIndex.Streamable)
 			{
 				// This data is always resident.
 				continue;
 			}
 
-			int32 RomIndex = program.ConstantImageLODs[CurrentIndex].Key;
-			check(RomIndex < program.m_roms.Num());
+			int32 RomIndex = CurrentIndex.Index;
+
+			check(RomIndex < Program.Roms.Num());
 
 			++ModelCache->PendingOpsPerRom[RomIndex];
 
 			if (DebugRom && (DebugRomAll || RomIndex == DebugRomIndex))
+			{
 				UE_LOG(LogMutableCore, Log, TEXT("Preparing rom %d, now peding ops is %d."), RomIndex, ModelCache->PendingOpsPerRom[RomIndex]);
+			}
 
-			if (program.IsRomLoaded(RomIndex))
+			if (Program.IsRomLoaded(RomIndex))
 			{
 				continue;
 			}
@@ -2357,15 +2070,186 @@ namespace mu
 
 			FRomLoadOp& RomLoadOp = Runner->RomLoadOps.Create(RomIndex);
 			
-			check(Runner->m_pSystem->StreamInterface);
+			check(Runner->System->StreamInterface);
 
-			const uint32 RomSize = program.m_roms[RomIndex].Size;
+			const uint32 RomSize = Program.Roms[RomIndex].Size;
 			check(RomSize > 0);
 
 			// Free roms if necessary
 			{
-				Runner->m_pSystem->WorkingMemoryManager.MarkRomUsed(RomIndex, Runner->m_pModel);
-				Runner->m_pSystem->WorkingMemoryManager.EnsureBudgetBelow(RomSize);
+				Runner->System->WorkingMemoryManager.MarkRomUsed(RomIndex, Runner->Model);
+				Runner->System->WorkingMemoryManager.EnsureBudgetBelow(RomSize);
+			}
+
+			const int32 SizeBefore = RomLoadOp.m_streamBuffer.GetAllocatedSize();
+			RomLoadOp.m_streamBuffer.SetNumUninitialized(RomSize);
+			const int32 SizeAfter = RomLoadOp.m_streamBuffer.GetAllocatedSize();
+
+			UE::Tasks::FTaskEvent ReadCompletionEvent(TEXT("FLoadMeshRomsTaskRom"));
+			ReadCompleteEvents.Add(ReadCompletionEvent);
+			RomLoadOp.Event = ReadCompletionEvent;
+
+			TFunction<void(bool)> Callback = [ReadCompletionEvent](bool bSuccess) mutable // Mutable due Trigger not being const
+			{
+				ReadCompletionEvent.Trigger();
+			};
+
+		
+			const uint32 RomId = RomIndex;
+			RomLoadOp.m_streamID = Runner->System->StreamInterface->BeginReadBlock(Runner->Model.Get(), RomId, RomLoadOp.m_streamBuffer.GetData(), RomSize, EDataType::Mesh, &Callback);
+			if (RomLoadOp.m_streamID < 0)
+			{
+				bOutFailed = true;
+				return false;
+			}
+		}
+
+		// Wait for all read operations to end
+		UE::Tasks::FTaskEvent GatherReadsCompletionEvent(TEXT("FLoadMeshRomsTask"));
+		GatherReadsCompletionEvent.AddPrerequisites(ReadCompleteEvents);
+		GatherReadsCompletionEvent.Trigger();
+
+		Event = GatherReadsCompletionEvent;
+			
+		return false; // No worker thread work
+
+	}	
+
+	//---------------------------------------------------------------------------------------------
+		bool CodeRunner::FLoadMeshRomTask::Complete(CodeRunner* Runner)
+	{
+		// This runs in the Runner thread
+		MUTABLE_CPUPROFILER_SCOPE(FLoadMeshRomTask_Complete);
+
+		if (!Runner || !Runner->System)
+		{
+			return false;
+		}
+
+		FProgram& Program = Runner->Model->GetPrivate()->Program;
+		FWorkingMemoryManager::FModelCacheEntry* ModelCache = Runner->System->WorkingMemoryManager.FindModelCache(Runner->Model.Get());
+		
+		bool bSomeMissingData = false;
+		for (const int32 RomIndex : RomIndices)
+		{
+			// Since task could be reordered, we need to make sure we end the rom read before continuing
+			if (FRomLoadOp* RomLoadOp = Runner->RomLoadOps.Find(RomIndex))
+			{				
+				bool bSuccess = Runner->System->StreamInterface->EndRead(RomLoadOp->m_streamID);
+
+				MUTABLE_CPUPROFILER_SCOPE(Unserialise);
+
+				if (bSuccess)
+				{
+					FInputMemoryStream Stream(RomLoadOp->m_streamBuffer.GetData(), RomLoadOp->m_streamBuffer.Num());
+					FInputArchive Arch(&Stream);
+
+					TSharedPtr<FMesh> Value = FMesh::StaticUnserialise(Arch);
+
+					Program.SetMeshRomValue(RomIndex, Value);
+				}
+				else
+				{
+					bSomeMissingData = true;
+				}
+				
+				Runner->RomLoadOps.Remove(*RomLoadOp);
+			}
+		}
+
+		if (bSomeMissingData)
+		{
+			// Some data may be missing. We can try to go on if some requested mesh parts are there. 
+			UE_LOG(LogMutableCore, Verbose, TEXT("FLoadMeshRomsTask::Complete failed: missing data?"));
+		}
+
+		// Process the constant op normally, now that the rom is loaded.	
+		bool bSuccess = Runner->RunCode_ConstantResource(Op, Runner->Model.Get());
+
+		if (bSuccess)
+		{
+			for (int32 RomIndex : RomIndices)
+			{
+				check(RomIndex < Program.Roms.Num());
+
+				Runner->System->WorkingMemoryManager.MarkRomUsed(RomIndex, Runner->Model);
+				--ModelCache->PendingOpsPerRom[RomIndex];
+
+				if (DebugRom && (DebugRomAll || RomIndex == DebugRomIndex))
+				{
+					UE_LOG(LogMutableCore, Log, TEXT("FLoadMeshRomsTask::Complete rom %d, now peding ops is %d."), RomIndex, ModelCache->PendingOpsPerRom[RomIndex]);
+				}
+			}
+		}
+
+		return bSuccess;
+	}
+	
+	//---------------------------------------------------------------------------------------------
+	//---------------------------------------------------------------------------------------------
+	//---------------------------------------------------------------------------------------------
+	bool CodeRunner::FLoadImageRomsTask::Prepare(CodeRunner* Runner, bool& bOutFailed )
+	{
+		if (!Runner || !Runner->System)
+		{
+			return false;
+		}
+
+		// This runs in the mutable Runner thread
+		MUTABLE_CPUPROFILER_SCOPE(FLoadImageRomsTask_Prepare);
+		bOutFailed = false;
+
+		FProgram& Program = Runner->Model->GetPrivate()->Program;
+
+		FWorkingMemoryManager::FModelCacheEntry* ModelCache = Runner->System->WorkingMemoryManager.FindModelCache(Runner->Model.Get());
+
+		TArray<UE::Tasks::FTask> ReadCompleteEvents;
+
+		ReadCompleteEvents.Reserve(LODIndexCount); 
+
+		for (int32 LODIndex = 0; LODIndex < LODIndexCount; ++LODIndex)
+		{
+			const int32 CurrentIndexIndex = LODIndexIndex + LODIndex;
+			const FConstantResourceIndex CurrentIndex = Program.ConstantImageLODIndices[CurrentIndexIndex];
+
+			if (!CurrentIndex.Streamable)
+			{
+				// This data is always resident.
+				continue;
+			}
+
+			int32 RomIndex = CurrentIndex.Index;
+			check(RomIndex < Program.Roms.Num());
+
+			++ModelCache->PendingOpsPerRom[RomIndex];
+
+			if (DebugRom && (DebugRomAll || RomIndex == DebugRomIndex))
+				UE_LOG(LogMutableCore, Log, TEXT("Preparing rom %d, now peding ops is %d."), RomIndex, ModelCache->PendingOpsPerRom[RomIndex]);
+
+			if (Program.IsRomLoaded(RomIndex))
+			{
+				continue;
+			}
+
+			RomIndices.Add(RomIndex);
+
+			if (const FRomLoadOp* Result = Runner->RomLoadOps.Find(RomIndex))
+			{
+				ReadCompleteEvents.Add(Result->Event); // Wait for the read operation started by other task
+				continue;
+			}
+
+			FRomLoadOp& RomLoadOp = Runner->RomLoadOps.Create(RomIndex);
+			
+			check(Runner->System->StreamInterface);
+
+			const uint32 RomSize = Program.Roms[RomIndex].Size;
+			check(RomSize > 0);
+
+			// Free roms if necessary
+			{
+				Runner->System->WorkingMemoryManager.MarkRomUsed(RomIndex, Runner->Model);
+				Runner->System->WorkingMemoryManager.EnsureBudgetBelow(RomSize);
 			}
 
 			const int32 SizeBefore = RomLoadOp.m_streamBuffer.GetAllocatedSize();
@@ -2381,8 +2265,8 @@ namespace mu
 				ReadCompletionEvent.Trigger();
 			};
 			
-			const uint32 RomId = program.m_roms[RomIndex].Id;
-			RomLoadOp.m_streamID = Runner->m_pSystem->StreamInterface->BeginReadBlock(Runner->m_pModel.Get(), RomId, RomLoadOp.m_streamBuffer.GetData(), RomSize, &Callback);
+			const uint32 RomId = RomIndex;
+			RomLoadOp.m_streamID = Runner->System->StreamInterface->BeginReadBlock(Runner->Model.Get(), RomId, RomLoadOp.m_streamBuffer.GetData(), RomSize, EDataType::Image, &Callback);
 			if (RomLoadOp.m_streamID < 0)
 			{
 				bOutFailed = true;
@@ -2407,14 +2291,14 @@ namespace mu
 		// This runs in the Runner thread
 		MUTABLE_CPUPROFILER_SCOPE(FLoadImageRomsTask_Complete);
 
-		if (!Runner || !Runner->m_pSystem)
+		if (!Runner || !Runner->System)
 		{
 			return false;
 		}
 
-		FProgram& Program = Runner->m_pModel->GetPrivate()->m_program;
+		FProgram& Program = Runner->Model->GetPrivate()->Program;
 		
-		FWorkingMemoryManager::FModelCacheEntry* ModelCache = Runner->m_pSystem->WorkingMemoryManager.FindModelCache(Runner->m_pModel.Get());
+		FWorkingMemoryManager::FModelCacheEntry* ModelCache = Runner->System->WorkingMemoryManager.FindModelCache(Runner->Model.Get());
 
 		bool bSomeMissingData = false;
 
@@ -2423,23 +2307,19 @@ namespace mu
 			// Since task could be reordered, we need to make sure we end the rom read before continuing
 			if (FRomLoadOp* RomLoadOp = Runner->RomLoadOps.Find(RomIndex))
 			{				
-				bool bSuccess = Runner->m_pSystem->StreamInterface->EndRead(RomLoadOp->m_streamID);
+				bool bSuccess = Runner->System->StreamInterface->EndRead(RomLoadOp->m_streamID);
 
 				MUTABLE_CPUPROFILER_SCOPE(Unserialise);
 
 				if (bSuccess)
 				{
-					InputMemoryStream Stream(RomLoadOp->m_streamBuffer.GetData(), RomLoadOp->m_streamBuffer.Num());
-					InputArchive Arch(&Stream);
-
-					const int32 ResIndex = Program.m_roms[RomIndex].ResourceIndex;
+					FInputMemoryStream Stream(RomLoadOp->m_streamBuffer.GetData(), RomLoadOp->m_streamBuffer.Num());
+					FInputArchive Arch(&Stream);
 
 					// TODO: Try to reuse buffer from PooledImages.
-					check(!Program.ConstantImageLODs[ResIndex].Value);
-					Ptr<Image> Value = Image::StaticUnserialise(Arch);
+					TSharedPtr<FImage> Value = FImage::StaticUnserialise(Arch);
 
 					Program.SetImageRomValue(RomIndex, Value);
-					check(Program.ConstantImageLODs[ResIndex].Value);
 				}
 				else
 				{
@@ -2457,23 +2337,23 @@ namespace mu
 		}
 
 		// Process the constant op normally, now that the rom is loaded.	
-		bool bSuccess = Runner->RunCode_ConstantResource(Op, Runner->m_pModel.Get());
+		bool bSuccess = Runner->RunCode_ConstantResource(Op, Runner->Model.Get());
 
 		for (int32 LODIndex = 0; bSuccess && (LODIndex < LODIndexCount); ++LODIndex)
 		{
 			int32 CurrentIndexIndex = LODIndexIndex + LODIndex;
-			int32 CurrentIndex = Program.ConstantImageLODIndices[CurrentIndexIndex];
+			FConstantResourceIndex CurrentIndex = Program.ConstantImageLODIndices[CurrentIndexIndex];
 
-			if (Program.ConstantImageLODs[CurrentIndex].Key < 0)
+			if (!CurrentIndex.Streamable)
 			{
 				// This data is always resident.
 				continue;
 			}
 
-			int32 RomIndex = Program.ConstantImageLODs[CurrentIndex].Key;
-			check(RomIndex < Program.m_roms.Num());
+			int32 RomIndex = CurrentIndex.Index;
+			check(RomIndex < Program.Roms.Num());
 
-			Runner->m_pSystem->WorkingMemoryManager.MarkRomUsed(RomIndex, Runner->m_pModel);
+			Runner->System->WorkingMemoryManager.MarkRomUsed(RomIndex, Runner->Model);
 			--ModelCache->PendingOpsPerRom[RomIndex];
 
 			if (DebugRom && (DebugRomAll || RomIndex == DebugRomIndex))
@@ -2502,7 +2382,7 @@ namespace mu
 		uint8 MipmapsToSkip;
 		CodeRunner::FExternalResourceId Id;
 
-		Ptr<Image> Result;
+		TSharedPtr<FImage> Result;
 		
 		TFunction<void()> ExternalCleanUpFunc;
 	};
@@ -2528,7 +2408,7 @@ namespace mu
 		// the task and the later will always outlive the former. 
 		
 		// Probably we could simply pass a reference to the result image. 
-		TFunction<void (Ptr<Image>)> ResultCallback = [this](Ptr<Image> InResult)
+		TFunction<void (TSharedPtr<FImage>)> ResultCallback = [this](TSharedPtr<FImage> InResult)
 		{
 			Result = InResult;
 		};
@@ -2560,7 +2440,7 @@ namespace mu
 	{
 	public:
 
-		FMeshExternalLoadTask(const FScheduledOp&, CodeRunner::FExternalResourceId);
+		FMeshExternalLoadTask(const FScheduledOp&, CodeRunner::FExternalResourceId, int32 InLODIndex, int32 InSectionIndex, uint32 MeshID);
 
 		// FIssuedTask interface
 		virtual bool Prepare(CodeRunner*, bool& bOutFailed) override;
@@ -2569,16 +2449,22 @@ namespace mu
 	private:
 		uint8 MipmapsToSkip;
 		CodeRunner::FExternalResourceId Id;
+		int32 LODIndex = 0;
+		int32 SectionIndex = 0;
+		uint32 MeshID = 0;
 
-		Ptr<Mesh> Result;
+		TSharedPtr<FMesh> Result;
 
 		TFunction<void()> ExternalCleanUpFunc;
 	};
 
 
-	FMeshExternalLoadTask::FMeshExternalLoadTask(const FScheduledOp& InOp, CodeRunner::FExternalResourceId InId)
+	FMeshExternalLoadTask::FMeshExternalLoadTask(const FScheduledOp& InOp, CodeRunner::FExternalResourceId InId, int32 InLODIndex, int32 InSectionIndex, uint32 InMeshID)
 		: FIssuedTask(InOp)
 		, Id(InId)
+		, LODIndex(InLODIndex)
+		, SectionIndex(InSectionIndex)
+		, MeshID(InMeshID)
 	{
 	}
 
@@ -2595,12 +2481,12 @@ namespace mu
 		// the task and the later will always outlive the former. 
 
 		// Probably we could simply pass a reference to the result mesh. 
-		TFunction<void(Ptr<Mesh>)> ResultCallback = [this](Ptr<Mesh> InResult)
+		TFunction<void(TSharedPtr<FMesh>)> ResultCallback = [this](TSharedPtr<FMesh> InResult)
 			{
 				Result = InResult;
 			};
 
-		Tie(Event, ExternalCleanUpFunc) = Runner->LoadExternalMeshAsync(Id, ResultCallback);
+		Tie(Event, ExternalCleanUpFunc) = Runner->LoadExternalMeshAsync(Id, LODIndex, SectionIndex, ResultCallback);
 
 		// return false indicating there is no work to do so Event is not overriden by a DoWork task.
 		return false;
@@ -2614,6 +2500,7 @@ namespace mu
 			Invoke(ExternalCleanUpFunc);
 		}
 
+		Result->MeshIDPrefix = MeshID;
 		Runner->StoreMesh(Op, Result);
 
 		bool bSuccess = true;
@@ -2628,55 +2515,32 @@ namespace mu
 	{
 		TSharedPtr<FIssuedTask> Issued;
 
-		FProgram& program = m_pModel->GetPrivate()->m_program;
+		FProgram& Program = Model->GetPrivate()->Program;
 
-		OP_TYPE type = program.GetOpType(item.At);
+		EOpType type = Program.GetOpType(item.At);
 
 		switch (type)
 		{
-		case OP_TYPE::ME_CONSTANT:
+		case EOpType::ME_CONSTANT:
 		{
-			OP::MeshConstantArgs args = program.GetOpArgs<OP::MeshConstantArgs>(item.At);
-			int32 RomIndex = program.ConstantMeshes[args.value].Key;
-			if (RomIndex >= 0 && !program.ConstantMeshes[args.value].Value)
-			{
-				Issued = MakeShared<FLoadMeshRomTask>(item, RomIndex);
-			}
-			else
-			{
-				// If already available, the rest of the constant code will run right away.
-			}
-			break;
-		}
+			OP::MeshConstantArgs Args = Program.GetOpArgs<OP::MeshConstantArgs>(item.At);
 		
-		case OP_TYPE::ED_CONSTANT:
-		{
-			OP::ResourceConstantArgs Args = program.GetOpArgs<OP::ResourceConstantArgs>(item.At);
-
-			const FExtensionDataConstant::ELoadState LoadState = program.m_constantExtensionData[Args.value].LoadState;
-
-			check(LoadState != FExtensionDataConstant::ELoadState::Invalid);
+			const FMeshContentRange MeshContentRange = Program.ConstantMeshes[Args.Value];
+			const EMeshContentFlags ContentFilterFlags = static_cast<EMeshContentFlags>(item.ExecutionOptions);
 			
-			if (LoadState == FExtensionDataConstant::ELoadState::AlwaysLoaded
-				|| LoadState == FExtensionDataConstant::ELoadState::CurrentlyLoaded)
-			{
-				// Already loaded. The rest of the constant code will run right away.
-			}
-			else
-			{
-				Issued = MakeShared<FLoadExtensionDataTask>(item, program.m_constantExtensionData[Args.value].Data, Args.value);
-			}
+			Issued = MakeShared<FLoadMeshRomTask>(item, 
+					MeshContentRange.GetFirstIndex(), MeshContentRange.GetContentFlags(), ContentFilterFlags);
 			break;
 		}
 
-		case OP_TYPE::IM_CONSTANT:
+		case EOpType::IM_CONSTANT:
 		{
-			OP::ResourceConstantArgs args = program.GetOpArgs<OP::ResourceConstantArgs>(item.At);
+			OP::ResourceConstantArgs args = Program.GetOpArgs<OP::ResourceConstantArgs>(item.At);
 			int32 MipsToSkip = item.ExecutionOptions;
 			int32 ImageIndex = args.value;
-			int32 ReallySkip = FMath::Min(MipsToSkip, program.ConstantImages[ImageIndex].LODCount - 1);
-			int32 LODIndexIndex = program.ConstantImages[ImageIndex].FirstIndex + ReallySkip;
-			int32 LODIndexCount = program.ConstantImages[ImageIndex].LODCount - ReallySkip;
+			int32 ReallySkip = FMath::Min(MipsToSkip, Program.ConstantImages[ImageIndex].LODCount - 1);
+			int32 LODIndexIndex = Program.ConstantImages[ImageIndex].FirstIndex + ReallySkip;
+			int32 LODIndexCount = Program.ConstantImages[ImageIndex].LODCount - ReallySkip;
 			check(LODIndexCount > 0);
 
 			// We always need to follow this path, or roms may not be protected for long enough and might be unloaded 
@@ -2685,8 +2549,8 @@ namespace mu
 			//bool bAnyMissing = false;
 			//for (int32 i=0; i<LODIndexCount; ++i)
 			//{
-			//	uint32 LODIndex = program.ConstantImageLODIndices[LODIndexIndex+i];
-			//	if ( !program.ConstantImageLODs[LODIndex].Value )
+			//	uint32 LODIndex = Program.ConstantImageLODIndices[LODIndexIndex+i];
+			//	if ( !Program.ConstantImageLODs[LODIndex].Value )
 			//	{
 			//		bAnyMissing = true;
 			//		break;
@@ -2709,12 +2573,12 @@ namespace mu
 			break;
 		}		
 
-		case OP_TYPE::IM_PARAMETER:
+		case EOpType::IM_PARAMETER:
 		{
-			OP::ParameterArgs args = program.GetOpArgs<OP::ParameterArgs>(item.At);
-			Ptr<RangeIndex> Index = BuildCurrentOpRangeIndex(item, m_pParams, m_pModel.Get(), args.variable);
+			OP::ParameterArgs args = Program.GetOpArgs<OP::ParameterArgs>(item.At);
+			TSharedPtr<FRangeIndex> Index = BuildCurrentOpRangeIndex(item, Params, Model.Get(), args.variable);
 
-			const FName Id = m_pParams->GetImageValue(args.variable, Index);
+			const FName Id = Params->GetImageValue(args.variable, Index.Get());
 
 			check(ImageLOD < TNumericLimits<uint8>::Max() && ImageLOD >= 0);
 			check(ImageLOD + static_cast<int32>(item.ExecutionOptions) < TNumericLimits<uint8>::Max());
@@ -2728,9 +2592,9 @@ namespace mu
 			break;
 		}
 
-		case OP_TYPE::IM_REFERENCE:
+		case EOpType::IM_REFERENCE:
 		{
-			OP::ResourceReferenceArgs Args = m_pModel->GetPrivate()->m_program.GetOpArgs<OP::ResourceReferenceArgs>(item.At);
+			OP::ResourceReferenceArgs Args = Model->GetPrivate()->Program.GetOpArgs<OP::ResourceReferenceArgs>(item.At);
 
 			// We only convert references to images if indicated in the operation.
 			if (Args.ForceLoad)
@@ -2747,9 +2611,26 @@ namespace mu
 			break;
 		}
 
-		case OP_TYPE::ME_REFERENCE:
+		case EOpType::ME_PARAMETER:
 		{
-			OP::ResourceReferenceArgs Args = m_pModel->GetPrivate()->m_program.GetOpArgs<OP::ResourceReferenceArgs>(item.At);
+			OP::MeshParameterArgs Args = Program.GetOpArgs<OP::MeshParameterArgs>(item.At);
+			TSharedPtr<FRangeIndex> Index = BuildCurrentOpRangeIndex(item, Params, Model.Get(), Args.variable);
+
+			const FName Id = Params->GetMeshValue(Args.variable, Index.Get());
+
+			int32 LODIndex = Args.LOD;
+			int32 SectionIndex = Args.Section;
+
+			CodeRunner::FExternalResourceId FullId;
+			FullId.ParameterId = Id;
+			Issued = MakeShared<FMeshExternalLoadTask>(item, FullId, LODIndex, SectionIndex, Args.MeshID);
+
+			break;
+		}
+
+		case EOpType::ME_REFERENCE:
+		{
+			OP::ResourceReferenceArgs Args = Model->GetPrivate()->Program.GetOpArgs<OP::ResourceReferenceArgs>(item.At);
 
 			// We only convert references to meshes if indicated in the operation.
 			if (Args.ForceLoad)
@@ -2758,112 +2639,118 @@ namespace mu
 
 				FExternalResourceId FullId;
 				FullId.ReferenceResourceId = Args.ID;
-				Issued = MakeShared<FMeshExternalLoadTask>(item, FullId);
+
+				// TODO
+				int32 LODIndex = 0;
+				int32 SectionIndex = 0;
+				int32 MeshID = 0;
+
+				Issued = MakeShared<FMeshExternalLoadTask>(item, FullId, LODIndex, SectionIndex, MeshID);
 			}
 
 			break;
 		}
 
-		case OP_TYPE::IM_PIXELFORMAT:
+		case EOpType::IM_PIXELFORMAT:
 		{
 			if (item.Stage == 1)
 			{
-				OP::ImagePixelFormatArgs Args = program.GetOpArgs<OP::ImagePixelFormatArgs>(item.At);
+				OP::ImagePixelFormatArgs Args = Program.GetOpArgs<OP::ImagePixelFormatArgs>(item.At);
 				Issued = MakeShared<FImagePixelFormatTask>(item, Args);
 			}
 			break;
 		}
 
-		case OP_TYPE::IM_LAYERCOLOUR:
+		case EOpType::IM_LAYERCOLOUR:
 		{
 			if (item.Stage == 1)
 			{
-				OP::ImageLayerColourArgs Args = program.GetOpArgs<OP::ImageLayerColourArgs>(item.At);
+				OP::ImageLayerColourArgs Args = Program.GetOpArgs<OP::ImageLayerColourArgs>(item.At);
 				Issued = MakeShared<FImageLayerColourTask>(item, Args);
 			}
 			break;
 		}
 
-		case OP_TYPE::IM_LAYER:
+		case EOpType::IM_LAYER:
 		{
 			if ((ExecutionStrategy == EExecutionStrategy::MinimizeMemory && item.Stage == 2)
 				||
 				(ExecutionStrategy != EExecutionStrategy::MinimizeMemory && item.Stage == 1)
 				)
 			{
-				OP::ImageLayerArgs Args = program.GetOpArgs<OP::ImageLayerArgs>(item.At);
+				OP::ImageLayerArgs Args = Program.GetOpArgs<OP::ImageLayerArgs>(item.At);
 				Issued = MakeShared<FImageLayerTask>(item, Args);
 			}
 			break;
 		}
 
-		case OP_TYPE::IM_MIPMAP:
+		case EOpType::IM_MIPMAP:
 		{
 			if (item.Stage == 1)
 			{
-				OP::ImageMipmapArgs Args = program.GetOpArgs<OP::ImageMipmapArgs>(item.At);
+				OP::ImageMipmapArgs Args = Program.GetOpArgs<OP::ImageMipmapArgs>(item.At);
 				Issued = MakeShared<FImageMipmapTask>(item, Args);
 			}
 			break;
 		}
 
-		case OP_TYPE::IM_SWIZZLE:
+		case EOpType::IM_SWIZZLE:
 		{
 			if (item.Stage == 1)
 			{
-				OP::ImageSwizzleArgs Args = program.GetOpArgs<OP::ImageSwizzleArgs>(item.At);
+				OP::ImageSwizzleArgs Args = Program.GetOpArgs<OP::ImageSwizzleArgs>(item.At);
 				Issued = MakeShared<FImageSwizzleTask>(item, Args);
 			}
 			break;
 		}
 
-		case OP_TYPE::IM_SATURATE:
+		case EOpType::IM_SATURATE:
 		{
 			if (item.Stage == 1)
 			{
-				OP::ImageSaturateArgs Args = program.GetOpArgs<OP::ImageSaturateArgs>(item.At);
+				OP::ImageSaturateArgs Args = Program.GetOpArgs<OP::ImageSaturateArgs>(item.At);
 				Issued = MakeShared<FImageSaturateTask>(item, Args);
 			}
 			break;
 		}
 
-		case OP_TYPE::IM_INVERT:
+		case EOpType::IM_INVERT:
 		{
 			if (item.Stage == 1)
 			{
-				OP::ImageInvertArgs Args = program.GetOpArgs<OP::ImageInvertArgs>(item.At);
+				OP::ImageInvertArgs Args = Program.GetOpArgs<OP::ImageInvertArgs>(item.At);
 				Issued = MakeShared<FImageInvertTask>(item, Args);
 			}
 			break;
 		}
 
-		case OP_TYPE::IM_RESIZE:
+		case EOpType::IM_RESIZE:
 		{
 			if (item.Stage == 1)
 			{
-				OP::ImageResizeArgs Args = program.GetOpArgs<OP::ImageResizeArgs>(item.At);
+				OP::ImageResizeArgs Args = Program.GetOpArgs<OP::ImageResizeArgs>(item.At);
 				Issued = MakeShared<FImageResizeTask>(item, Args);
 			}
 			break;
 		}
 
-		case OP_TYPE::IM_RESIZEREL:
+		case EOpType::IM_RESIZEREL:
 		{
 			if (item.Stage == 1)
 			{
-				OP::ImageResizeRelArgs Args = program.GetOpArgs<OP::ImageResizeRelArgs>(item.At);
+				OP::ImageResizeRelArgs Args = Program.GetOpArgs<OP::ImageResizeRelArgs>(item.At);
 				Issued = MakeShared<FImageResizeRelTask>(item, Args);
 			}
 			break;
 		}
 
-		case OP_TYPE::IM_COMPOSE:
+		case EOpType::IM_COMPOSE:
 		{
 			if ((ExecutionStrategy == EExecutionStrategy::MinimizeMemory && item.Stage == 3) ||
 				(ExecutionStrategy != EExecutionStrategy::MinimizeMemory && item.Stage == 2))
 			{
-				OP::ImageComposeArgs Args = program.GetOpArgs<OP::ImageComposeArgs>(item.At);
-				Ptr<const Layout> ComposeLayout = static_cast<const Layout*>( m_heapData[item.CustomState].Resource.get());
+				OP::ImageComposeArgs Args = Program.GetOpArgs<OP::ImageComposeArgs>(item.At);
+				TSharedPtr<const FLayout> ComposeLayout = StaticCastSharedPtr<const FLayout>( HeapData[item.CustomState].Resource);
 				Issued = MakeShared<FImageComposeTask>(item, Args, ComposeLayout);
 			}
 			break;

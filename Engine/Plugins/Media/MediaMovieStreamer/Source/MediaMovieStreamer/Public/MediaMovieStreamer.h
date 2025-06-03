@@ -56,7 +56,7 @@ public:
 	/**
 	 * Returns the current MediaSoundComponent
 	 */
-	MEDIAMOVIESTREAMER_API UMediaSoundComponent* GetMediaSoundComponent() { return MediaSoundComponent.Get(); }
+	UMediaSoundComponent* GetMediaSoundComponent() { return MediaSoundComponent.Get(); }
 
 	/**
 	 * Sets what to play.
@@ -128,7 +128,3 @@ private:
 	/** Stores the previous time source so we can restore it when we are done. */
 	TSharedPtr<IMediaTimeSource, ESPMode::ThreadSafe> PreviousTimeSource;
 };
-
-#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_2
-#include "CoreMinimal.h"
-#endif

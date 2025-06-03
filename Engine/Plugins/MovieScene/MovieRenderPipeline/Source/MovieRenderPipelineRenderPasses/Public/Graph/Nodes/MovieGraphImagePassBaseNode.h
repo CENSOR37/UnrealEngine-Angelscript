@@ -50,6 +50,9 @@ public:
 	/** How many spatial samples should be used during warm-up frames? */
 	virtual int32 GetNumSpatialSamplesDuringWarmUp() const { return GetNumSpatialSamples(); }
 
+	/** Offset to apply to random number generator seed. */
+	virtual int32 GetSeedOffset() const { return 0; }
+
 	/** Should the tone curve be disabled while rendering? Allows for linear values in exrs but changes the look of the final image. */
 	virtual bool GetDisableToneCurve() const { return false; }
 
@@ -59,15 +62,32 @@ public:
 	/** Should the denoiser be run on the resulting image (only has any effect with the Path Tracer) */
 	virtual bool GetAllowDenoiser() const { return true; }
 
+	/** Should we override the anti-aliasing setting specified by the Project Settings? */
+	virtual bool GetOverrideAntiAliasing() const { return false; }
+
 	/** Which AA Method should be used? */
 	virtual EAntiAliasingMethod GetAntiAliasingMethod() const { return EAntiAliasingMethod::AAM_None; }
-
+	
 	/** Whether this node allows changing the Show Flags in the details panel. */
 	virtual bool GetAllowsShowFlagsCustomization() const { return true; }
 
 	/** Whether this pass allows other passes to be composited on it. */
 	virtual bool GetAllowsCompositing() const { return true; }
+	
+	/** Are we using high resolution tiling? */
+	virtual bool GetEnableHighResolutionTiling() const { return false; }
 
+	/** If using high resolution tiling, how many tiles are being rendered? If not using tiling should be (1, 1). */
+	virtual FIntPoint GetTileCount() const { return FIntPoint(1, 1); }
+	
+	/** If using high resolution tiling, what percentage of overlap should be used between tiles? 0-100 scale. */
+	virtual float GetTileOverlapPercentage() const { return 0.f; }
+	
+	/** If using high resolution tiling, should each tile be paged to system memory after rendering? */
+	virtual bool GetEnablePageToSystemMemory() const { return false; }
+	
+	/** If using high resolution tiling, do we keep a unique scene view history for each tile? */
+	virtual bool GetEnableHistoryPerTile() const { return false; }
 protected:
 	// Note: Since *individual* show flags are overridden instead of the entire ShowFlags property, manually set to
 	// overridden so the traversal picks the changes up (otherwise they will be ignored).
